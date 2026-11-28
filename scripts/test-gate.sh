@@ -78851,7 +78851,7 @@ check "122: 원장 확인 호출 넷이 모두 결정을 낸다 (아래 단언�
 if cmp -s "$TG/h122-ledger.before" "$TG_L"; then
   ok "122: 엔진을 적재한 훅 호출 전후로 원장 바이트가 같다"
 else
-  bad "122: 엔진을 적재한 훅 호출 전후로 원장 바이트가 같다" "$(diff "$TG/h122-ledger.before" "$TG_L" | head -n 5)"
+  bad "122: 엔진을 적재한 훅 호출 전후로 원장 바이트가 같다" "$(diff "$TG/h122-ledger.before" "$TG_L" | sed -n '1,5p')"
 fi
 check "122: 엔진을 적재한 훅 호출은 ledger-path·notify.label 을 만들지 않는다" \
   "$( [ -e "$TG_RD/ledger-path" ] && echo 있음 || echo 없음)/$( [ -e "$TG_RD/notify.label" ] && echo 있음 || echo 없음)" "없음/없음"
