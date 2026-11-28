@@ -29187,8 +29187,8 @@ gate_bound_cones() {
       [ "$halt" != "-" ] || halt=""
       # The window must still show the cone: what it reads as released is
       # released here too.
-      printf '%s\n' "$standing" | LC_ALL=C awk -F '\t' -v k="$key" -v r="$reason" \
-        '$1 == k && $2 == r { f = 1 } END { exit !f }' || continue
+      LC_ALL=C awk -F '\t' -v k="$key" -v r="$reason" \
+        '$1 == k && $2 == r { f = 1 } END { exit !f }' <<<"$standing" || continue
       if [ -n "$halt" ]; then
         case "$halt" in
           */halt/*)
@@ -29272,7 +29272,7 @@ EOF
     gate_bound_reaches "$id" "$keys" || return 1
   done
   plan=$(manifest_plan_json 2>/dev/null)
-  printf '%s' "$plan" | jq -e '.steps | type == "array"' >/dev/null 2>&1 || return 1
+  jq -e '.steps | type == "array"' <<<"$plan" >/dev/null 2>&1 || return 1
   for k in design audit split visual visual-publish; do
     sid=$(gate_run_scope_step "$k" 2>/dev/null) || continue
     last=$(gate_run_scope_last_row "$sid" "$k")
@@ -38222,7 +38222,7 @@ gate_cone_bound_fit() {
     i=$((i + 1))
   done
   if [ "$gi" -ge 0 ]; then
-    w=$(printf '%s' "$g" | wc -c | tr -d ' ')
+    w=$(LC_ALL=C; printf '%s' "${#g}")
     while [ "$w" -gt 0 ]; do
       w=$((w - 20)); [ "$w" -ge 0 ] || w=0
       GATE_CONE_FIT[$gi]="근거=$(gate_row_safe "$g" "$w")"
@@ -62585,19 +62585,19 @@ gate_bound_fresh_at() {
   prior=$( { route_lease_of "$(run_pace_root)/leases" "$RUN_ID" "$GATE_ROUTE_LINEAGE" 2>/dev/null || true; } \
            | { jq -r '.nonce // empty' 2>/dev/null || true; })
   if env=$(gate_launch_route_ask "$seg" "$kind" first "" 2>/dev/null); then
-    v=$(printf '%s' "$env" | jq -r '.verdict // ""' 2>/dev/null || true)
-    r=$(printf '%s' "$env" | jq -r '.reason // ""' 2>/dev/null || true)
+    v=$(jq -r '.verdict // ""' <<<"$env" 2>/dev/null || true)
+    r=$(jq -r '.reason // ""' <<<"$env" 2>/dev/null || true)
     case "$v" in
       GRANT)
         gate_launch_route_take "$env" "$prior"
         gate_launch_route_drop
         out=지금 ;;
       WAIT)
-        u=$(printf '%s' "$env" | jq -r '.until_epoch | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)
+        u=$(jq -r '.until_epoch | if type == "number" then floor | tostring else "" end' <<<"$env" 2>/dev/null || true)
         [ -z "$u" ] || out=$(wait_epoch_iso "$u") ;;
       PARK)
         if [ "$r" = "deadline" ]; then
-          u=$(printf '%s' "$env" | jq -r '.ready_at | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)
+          u=$(jq -r '.ready_at | if type == "number" then floor | tostring else "" end' <<<"$env" 2>/dev/null || true)
           [ -z "$u" ] || out=$(wait_epoch_iso "$u")
         fi ;;
     esac
