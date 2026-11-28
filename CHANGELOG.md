@@ -5,6 +5,22 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.73.0] - 2026-11-29
+
+시각 디자인 화면에 Recraft 로 생성한 그림을 넣을 기반을 더합니다. 받은 자산을 검사해 원본으로 보관하고 화면에 인라인으로 펼치거나 표지 한 줄로 접는 도우미가 생기고, 기계 검사가 펼친 자산 영역을 알아보며, 킥오프가 Recraft 생성 상한과 생성 자리를 묻고 인터뷰 기록에 남깁니다.
+
+### Added
+
+- **자산 도우미 `visual-asset.sh`** — `fetch` 는 Recraft 이미지 호스트의 URL 만 https·리다이렉트 없이 받고, 형식(SVG·webp·png·jpeg)과 크기(10 MiB, 래스터 1 MiB)를 보며, 외부 참조나 실행 요소를 담은 SVG 는 쓰지 않고 거절합니다. `render`·`place`·`collapse` 는 화면의 `<!-- cc-asset:<id> -->` 표지를 원본 자산으로 펼치고 다시 접습니다.
+- **`visual-check.sh stopped`** — 사이드카 `### 자산 정지` 블록에서 정지한 화면 id 를 겹치지 않게 내고, 꼴이 틀리면 판독 실패로 끝납니다.
+- **기계 검사 규칙 `asset-region`** — 짝이 맞지 않거나 원본과 바이트가 다른 자산 영역, 펼치지 않은 표지 줄을 발견으로 냅니다.
+- **킥오프의 Recraft 질문** — 시각 단계가 있는 런에서 `**Recraft 상한**`(생성 장수 상한)과 `### Recraft 자리`(화면별 생성 자리)를 묻고 인터뷰 기록 `## 시각 방향` 에 적습니다. 대상 화면을 설계에 맡기면 상한만 묻습니다.
+
+### Changed
+
+- **기계 검사의 자산 영역 면제** — 원본 자산의 렌더와 바이트가 같은 영역 안의 `token-color`·`token-space` 발견은 버리고, 외부 참조·정의 없는 토큰·금지 목록 발견은 그대로 남깁니다.
+- **시각 연결 파일 계약** — 원본 자산 자리, `### 자산 <id>`·`### 자산 정지`·`### Recraft 추천` 블록과 그 순서, 모든 대상 화면이 정지했을 때의 화면 블록 없는 `검토 통과` 사이드카, 화면 id 의 `asset-` 접두 금지를 적습니다. 시각 계약에는 자산 표지 규칙, 모델에게 접은 사본만 준다는 규칙, 자산 종류별 Recraft 모델을 적습니다.
+
 ## [3.72.0] - 2026-11-29
 
 라우터와 fleet 이 cc-lane 발행 에이전트가 계정마다 OAuth 사용량 주소를 직접 불러 얻은 사용량 창(출처 `oauth-usage`)을 쓸 수 있는 값으로 읽습니다. 옛 발행기가 내는 `tracker` 창도 그대로 읽습니다.
