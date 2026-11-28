@@ -2200,7 +2200,15 @@ check "12d: 하한이 없는 마감 끝은 허용이고 하한 줄이 없다" "$
 seat_floor RKJ-D4 "$FL1"
 fx_approval AP-D4 대기
 out=$(jdg RKJ-D4)
+check "12d: 원천이 기다리는 기록이 있으면 하한이 있어도 대기다" "$(col "$out" 판정)/$(fact "$out" '시작 하한')" "대기/"
+
+P_KAT="$FL_KAT" P_DL="$FL_DL" P_EXTRA="$SEAT_ROW" mk_prev RKJ-D4B
+fx_row 'cycle' "id=1" "상태=완료"
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=픽스처" "재킥 원인=마감" "종료 부류=포기" "재킥 하한=$FL1" "근거=픽스처"
+fx_done
+out=$(jdg RKJ-D4B)
 check "12d: 금지선이 있으면 하한이 있어도 금지다" "$(col "$out" 판정)/$(fact "$out" '시작 하한')" "금지/"
+has "12d: 그 금지선은 종료 부류의 L3 이다" "$(fired "$out")" "L3 "
 
 # The interval cannot be carried (deadline not after kickoff), so the helper
 # falls back to the consent row's 길이 of 48 hours; the judge takes that W too.
