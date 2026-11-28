@@ -5,6 +5,22 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.72.0] - 2026-11-29
+
+라우터와 fleet 이 cc-lane 발행 에이전트가 계정마다 OAuth 사용량 주소를 직접 불러 얻은 사용량 창(출처 `oauth-usage`)을 쓸 수 있는 값으로 읽습니다. 옛 발행기가 내는 `tracker` 창도 그대로 읽습니다.
+
+### Added
+
+- **`oauth-usage` 출처 TTL** — 라우터에 `ROUTE_TTL_OAUTH_USAGE_S=1800` 을 더하고 설정의 `ttl_s` 에 `oauth-usage` 키를 싣습니다. 라우터의 창 판정과 fleet 의 창 상한은 같은 표를 출처로 찾으므로, 이 출처의 창도 관측 뒤 1800초 동안 알려진 값으로 읽고 그 뒤에는 모름으로 읽습니다. 리셋 시각이 지난 창은 지금처럼 리셋 경과로 읽습니다.
+
+### Changed
+
+- **사용량 계약 고정 입력의 출처** — `tests/fixtures/route-usage-contract/usage-reset-passes.json` 의 창 출처를 `tracker` 에서 `oauth-usage` 로 바꿨습니다. 이 바이트가 cc-lane 쪽 사본의 기준입니다. `tracker` 창 판독은 라우터·fleet 시험의 별도 사례가 맡습니다.
+
+### Why
+
+- cc-lane 이 Claude Usage 앱 대신 사용량을 스스로 얻도록 바뀌면 발행되는 창의 출처가 `oauth-usage` 가 됩니다. 라우터가 그 출처의 TTL 을 먼저 알아야, 새 발행기가 설치된 뒤에도 계정이 쓸 수 없는 값으로 떨어지지 않습니다. 두 반영 사이에 옛 발행기가 `tracker` 창을 내는 시간이 있어 `tracker` 키는 남깁니다.
+
 ## [3.71.1] - 2026-11-29
 
 호스트에 부하가 걸리면 가끔 빨갛게 나오던 notify-focus 와 statusline 시험이 이제 시계가 아니라 픽스처가 정한 값으로 판정됩니다. 제품 동작은 바뀌지 않으며, notify-focus 에는 시험이 쓰는 가상 시계 이음새 하나가 더해졌습니다.
