@@ -11927,8 +11927,9 @@ stage_wait_loop() {
   #       marker and FIFO entry are gone.
   #
   # The callbacks: <heartbeat-fn> <envelope> writes one `stage-wait` row and
-  # fails when it is refused; <deadline-fn> <ready-at> <basis> <recovery> writes
-  # the deadline park; <stop-fn> <why> records any other stop; <ended-fn>
+  # fails when it is refused; <deadline-fn> <ready-at> <basis> <recovery>
+  # <expected-duration> writes the deadline park, the last argument the stage
+  # kind's expected run time in seconds; <stop-fn> <why> records any other stop; <ended-fn>
   # succeeds while the run may still launch a stage and fails once a boundary
   # has ended it. The lineage, the holder and the release time are read from
   # the marker, which the caller has written before the first turn.
@@ -11970,7 +11971,7 @@ stage_wait_loop() {
     if wait_past_deadline "$ready" "$e"; then
       d=$(deadline_epoch)
       basis="계보=$lin ready_at=$(wait_epoch_iso "$ready") 예상 소요=${e}초 마감=$(wait_epoch_iso "$d")"
-      "$dl" "$(wait_epoch_iso "$ready")" "$basis" "$WAIT_LOOP_DEADLINE_RECOVERY"
+      "$dl" "$(wait_epoch_iso "$ready")" "$basis" "$WAIT_LOOP_DEADLINE_RECOVERY" "$e"
       wait_drop "$m"; return 2
     fi
     if [ -n "$endedfn" ] && ! "$endedfn"; then

@@ -29072,6 +29072,260 @@ EOF
   return 0
 }
 
+gate_bound_cones() {
+  # gate_bound_cones — the bound-resume cones still in force, one line each:
+  # `<key>\t<ready_at>\t<observed>\t<fresh ready_at>\t<expected duration>`.
+  # The early end of a run whose work is all held by such cones, the keys its
+  # reason names and the re-kickoff floor of its ending row all read this one
+  # list, so none of them judges a cone's force on its own.
+  #
+  # THE CONE OF A KEY is that segment key's latest deadline cone row — `사유`
+  # `마감 초과 — <key>`, or `중단 답 이월 — 마감 안에 자리 없음` anchored on
+  # it — and it is bound when that row carries `묶인 재개=예`.
+  #
+  # IT IS IN FORCE ONLY WHEN NO RELEASE RULE READS IT RELEASED. The rules are
+  # the cone window's (`cc_cone_blocked`, called here, so the snapshot and the
+  # early end never read one ledger two ways) and the stage-cone fold's: a later
+  # `segment` row of the key that is not `park`, the halt record its
+  # `중단 기록=` names answered, a later `stage-wait`, `stage-lease` or
+  # `stage-result` of the key with an attempt above the cone's lineage
+  # attempt (any such row when the cone carries no lineage), and a later
+  # `원인=해소` row on the key. Reading more as released only makes the early
+  # end hold less often.
+  #
+  # `ready_at` and `observed` are the second and first tokens of the row's
+  # `관측` (`<ISO> ready_at=<ISO>`), and `-` when either is not an ISO 8601
+  # UTC instant — a carry-over row's `관측` is free text, so its `ready_at` is
+  # never a time. The fresh time is the row's `새 세션 ready_at` (`미상` when
+  # it is not an instant or `지금`), the duration its `예상 소요` (`-` when not
+  # a number). Writes no row.
+  local segs standing line rest halt pre tail key reason
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
+  segs=" $(gate_segment_ids | tr '\n' ' ') "
+  standing=$(cc_cone_blocked "$LEDGER" 2>/dev/null | LC_ALL=C awk -F '\t' '{ print $2 "\t" $4 }')
+  { SEGS="$segs" LC_ALL=C awk -F'|' '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function field(name,   i, f, n) {
+      n = length(name)
+      for (i = 2; i <= NF; i++) {
+        f = trim($i)
+        if (substr(f, 1, n) == name) return substr(f, n + 1)
+      }
+      return ""
+    }
+    function iso(s) { return s ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ }
+    function lin_att(s, key,   tok, lk, ln) {
+      while (match(s, /계보=B:[^ |#]+#[0-9]+/)) {
+        tok = substr(s, RSTART + length("계보=B:"), RLENGTH - length("계보=B:"))
+        s = substr(s, RSTART + RLENGTH)
+        lk = tok; sub(/#[0-9]+$/, "", lk); ln = tok; sub(/^.*#/, "", ln)
+        if (lk == key) return ln + 0
+      }
+      return -1
+    }
+    BEGIN { ns = split(ENVIRON["SEGS"], sa, " "); for (i = 1; i <= ns; i++) if (sa[i] != "") isseg[sa[i]] = 1 }
+    /^- `segment`/ {
+      id = field("id=")
+      if (id != "" && field("상태=") != "park") moved[id] = NR
+      next
+    }
+    /^- `stage-wait`/ || /^- `stage-lease`/ {
+      l = field("계보=")
+      if (l ~ /^B:[^#]+#[0-9]+$/) {
+        lk = substr(l, 3); sub(/#[0-9]+$/, "", lk); ln = l; sub(/^.*#/, "", ln)
+        ne++; evK[ne] = lk; evN[ne] = ln + 0; evNR[ne] = NR
+      }
+      next
+    }
+    /^- `stage-result`/ {
+      sk = field("스테이지="); sn = field("실행 버전=")
+      if (sk != "" && sn ~ /^[0-9]+$/) { ne++; evK[ne] = sk; evN[ne] = sn + 0; evNR[ne] = NR }
+      next
+    }
+    /^- `blocked`/ {
+      if (field("원인=") == "해소") {
+        k = field("앵커 세그먼트="); if (k != "") rel[k] = NR
+        k = field("세그먼트="); if (k != "") rel[k] = NR
+        k = field("스테이지="); if (k != "") rel[k] = NR
+        next
+      }
+      if (field("스코프=") != "cone") next
+      key = field("앵커 세그먼트=")
+      if (!(key in isseg)) next
+      reason = field("사유=")
+      if (reason != "마감 초과 — " key && reason != "중단 답 이월 — 마감 안에 자리 없음") next
+      if (!(key in cNR)) order[++nk] = key
+      cNR[key] = NR; cReason[key] = reason
+      cBound[key] = (field("묶인 재개=") == "예")
+      cObs[key] = field("관측="); cFresh[key] = field("새 세션 ready_at=")
+      cDur[key] = field("예상 소요="); cHalt[key] = field("중단 기록=")
+      cAtt[key] = lin_att(field("근거="), key)
+    }
+    END {
+      for (i = 1; i <= nk; i++) {
+        key = order[i]
+        if (!cBound[key]) continue
+        if ((key in moved) && moved[key] > cNR[key]) continue
+        if ((key in rel) && rel[key] > cNR[key]) continue
+        passed = 0
+        for (e = 1; e <= ne && !passed; e++)
+          if (evK[e] == key && evNR[e] > cNR[key] && evN[e] > cAtt[key]) passed = 1
+        if (passed) continue
+        n = split(cObs[key], ob, " ")
+        obs = (n >= 1 && iso(ob[1])) ? ob[1] : "-"
+        rdy = "-"
+        if (n >= 2 && substr(ob[2], 1, 9) == "ready_at=" && iso(substr(ob[2], 10))) rdy = substr(ob[2], 10)
+        fr = cFresh[key]; if (fr != "지금" && !iso(fr)) fr = "미상"
+        du = cDur[key]; if (du !~ /^[0-9]+$/) du = "-"
+        hl = cHalt[key]; if (hl == "") hl = "-"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", key, rdy, obs, fr, du, cReason[key], hl
+      }
+    }
+  ' "$LEDGER" 2>/dev/null || true; } \
+  | while IFS="$(printf '\t')" read -r key rdy obs fr du reason halt; do
+      [ -n "$key" ] || continue
+      [ "$halt" != "-" ] || halt=""
+      # The window must still show the cone: what it reads as released is
+      # released here too.
+      printf '%s\n' "$standing" | LC_ALL=C awk -F '\t' -v k="$key" -v r="$reason" \
+        '$1 == k && $2 == r { f = 1 } END { exit !f }' || continue
+      if [ -n "$halt" ]; then
+        case "$halt" in
+          */halt/*)
+            pre=${halt%/halt/*}
+            tail="/${pre##*/}/halt/${halt#"$pre"/halt/}"
+            cc_halt_answered "$LEDGER" "$tail" "$halt" && continue ;;
+        esac
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "$key" "$rdy" "$obs" "$fr" "$du"
+    done
+  return 0
+}
+
+gate_bound_reaches() {
+  # gate_bound_reaches <id> <keys, space-separated> — 0 when <id> is one of the
+  # keys or reaches one through `선행 ∪ 머지 순서`, read at each node from the
+  # node's last `segment` row when the ledger has one (`gate_chain_deps_of`) and
+  # from the frozen document's slicing otherwise (`slice_chain_tokens`), so a
+  # slice not planned yet is followed by what it declares. Writes no row.
+  local keys=" $2 " todo="$1" seen=" " d
+  while [ -n "$todo" ]; do
+    d=${todo%% *}
+    case "$todo" in *" "*) todo=${todo#* } ;; *) todo="" ;; esac
+    [ -n "$d" ] || continue
+    case "$seen" in *" $d "*) continue ;; esac
+    seen="$seen$d "
+    case "$keys" in *" $d "*) return 0 ;; esac
+    if [ -n "$(gate_segment_field "$d" '상태')" ]; then
+      todo="${todo:+$todo }$(gate_chain_deps_of "$d")"
+    else
+      todo="${todo:+$todo }$(slice_chain_tokens "$DOC" "$d" 2>/dev/null || true)"
+    fi
+  done
+  return 1
+}
+
+gate_bound_deadline_only_left() {
+  # gate_bound_deadline_only_left — 0 when everything the run has left is held
+  # by bound-resume cones past the deadline, so it may end now with `마감`
+  # instead of waiting out the night; 1 otherwise, and on any read that fails.
+  # All of:
+  #   1. the manifest carries a `재킥오프` consent row;
+  #   2. the run has not ended;
+  #   3. no stage or waiting supervisor is alive;
+  #   4. no unanswered halt record, no open (`열림`) answer, no pending act or
+  #      person approval — the reads `gate_defer_only_left` makes, called one
+  #      by one, since that function wants every segment terminal;
+  #   5. at least one bound cone in force (`gate_bound_cones`);
+  #   6. `cc_unresolved_blocked` names carry-over rows only — a segment cone is
+  #      not in it, so any run-scope block fails here;
+  #   7. every slice of the plan — the ledger's segments and the frozen
+  #      document's declared slices — has landed (`gate_segment_landed_now` 0
+  #      and no apply pending; a slice with no `segment` row has not), or
+  #      reaches a bound key (`gate_bound_reaches`);
+  #   8. every run-scope step of the plan ended its last row `정상 완료`.
+  # Writes no row.
+  local tab cause why keys id rc k sid last plan
+  tab=$(printf '\t')
+  [ -n "${MANIFEST:-}" ] && [ -n "$(manifest_rekick_rows 2>/dev/null)" ] || return 1
+  [ ! -s "$RUN_DIR/done" ] && [ -z "$(gate_end_token)" ] || return 1
+  [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] || return 1
+  [ "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" = "0" ] || return 1
+  [ -z "$(gate_halt_answers_by_state '열림')" ] || return 1
+  [ -z "$(gate_pending_approval_ids act)" ] || return 1
+  [ -z "$(gate_pending_approval_ids 사람)" ] || return 1
+  keys=$(gate_bound_cones | cut -f1 | awk 'NF && !s[$0]++' | tr '\n' ' ')
+  [ -n "${keys// /}" ] || return 1
+  while IFS="$tab" read -r cause why; do
+    [ -n "$why" ] || continue
+    case "$why" in '중단 답 이월 — '*) continue ;; esac
+    return 1
+  done <<EOF
+$(cc_unresolved_blocked "$LEDGER" 2>/dev/null)
+EOF
+  [ -n "${DOC:-}" ] && [ -r "$DOC" ] || return 1
+  for id in $( { gate_segment_ids; slice_ids "$DOC" 2>/dev/null; } | awk 'NF && !s[$0]++'); do
+    if [ -n "$(gate_segment_field "$id" '상태')" ]; then
+      rc=0; gate_segment_landed_now "$id" >/dev/null 2>&1 || rc=$?
+      if [ "$rc" = "0" ] && ! gate_segment_apply_pending "$id"; then continue; fi
+    fi
+    gate_bound_reaches "$id" "$keys" || return 1
+  done
+  plan=$(manifest_plan_json 2>/dev/null)
+  printf '%s' "$plan" | jq -e '.steps | type == "array"' >/dev/null 2>&1 || return 1
+  for k in design audit split visual visual-publish; do
+    sid=$(gate_run_scope_step "$k" 2>/dev/null) || continue
+    last=$(gate_run_scope_last_row "$sid" "$k")
+    case "$last" in *'| 종단 부류=정상 완료 |'*) ;; *) return 1 ;; esac
+  done
+  return 0
+}
+
+gate_bound_end_why() {
+  # The ending reason of the early end, naming the bound keys.
+  printf '묶인 재개 마감 초과 — 남은 일이 모두 마감 뒤 리셋에 묶인 키(%s)와 그 의존 세그먼트에 막혔다' \
+    "$(gate_bound_cones | cut -f1 | awk 'NF && !s[$0]++' | paste -sd ',' - | sed 's/,/, /g')"
+}
+
+gate_rekick_floor() {
+  # gate_rekick_floor — the `재킥 하한` of a run ending on `마감`: for each
+  # bound cone in force, T = the earlier of its `ready_at` and its fresh time
+  # (`지금` read as the row's observed time, `미상` left out) and F = T + the
+  # duration, the larger of the row's `예상 소요` and the largest stage-kind
+  # constant, so whatever kind the next run dispatches first fits. Prints the
+  # latest F as an ISO instant; prints nothing when there is no cone, or when
+  # T or the duration of any one key cannot be read.
+  local tab key rdy obs fr du t f e max="" dmax cands c
+  tab=$(printf '\t')
+  dmax=0
+  for c in "$EXPECTED_DURATION_DESIGN_S" "$EXPECTED_DURATION_AUDIT_S" "$EXPECTED_DURATION_IMPLEMENT_S" \
+           "$EXPECTED_DURATION_REVIEW_S" "$EXPECTED_DURATION_RECONVERGE_S" "$EXPECTED_DURATION_GENERIC_S"; do
+    [ "$c" -le "$dmax" ] 2>/dev/null || dmax=$c
+  done
+  cands=$(gate_bound_cones)
+  [ -n "$cands" ] || return 0
+  while IFS="$tab" read -r key rdy obs fr du; do
+    [ -n "$key" ] || continue
+    t=""
+    [ "$rdy" = "-" ] || t=$(cc_iso_to_epoch "$rdy")
+    case "$fr" in
+      지금) [ "$obs" = "-" ] || e=$(cc_iso_to_epoch "$obs") ;;
+      미상) e="" ;;
+      *) e=$(cc_iso_to_epoch "$fr") ;;
+    esac
+    if [ -n "$e" ] && { [ -z "$t" ] || [ "$e" -lt "$t" ]; }; then t=$e; fi
+    [ -n "$t" ] || return 0
+    case "$du" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$du" -ge "$dmax" ] || du=$dmax
+    f=$((t + du))
+    if [ -z "$max" ] || [ "$f" -gt "$max" ]; then max=$f; fi
+    e=""
+  done <<EOF
+$cands
+EOF
+  [ -z "$max" ] || wait_epoch_iso "$max"
+}
+
 gate_text_names_file() {
   # gate_text_names_file <text> <name> — true when <name> appears in <text> at a
   # token boundary: the bytes on either side are not a letter, a digit or one of
@@ -29156,13 +29410,19 @@ gate_carry_defer_row() {
   # the gate refuses (a run-scope key with no `segment` row) falls back to the
   # act scope with the same four fields, so every reader finds it by `사유` and
   # `중단 답 줄` and never by its scope.
+  #
+  # Any arguments past the sixth are the bound-resume marker fields
+  # (`gate_bound_mark_fields`), handed to the cone row only: the act-scope row
+  # that stands in for a refused cone never carries them.
   local alias="$1" rowseg="$2" key="$3" lin="$4" ln="$5" obs="$6" rc=0
   local why='중단 답 이월 — 마감 안에 자리 없음'
   local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다'
+  local mark=()
+  [ $# -le 6 ] || mark=("${@:7}")
   gate_record_cone "$alias" "스코프=cone" "원인=막힘" "사유=$why" "중단 답 줄=$ln" \
     "앵커 세그먼트=$key" "세그먼트=$rowseg" "스테이지=$key" \
     "근거=계보=$lin" "관측=$(gate_row_safe "$obs" 300)" \
-    "재개 명령=$(gate_row_safe "$redo" 360)" || rc=$?
+    "재개 명령=$(gate_row_safe "$redo" 360)" ${mark[@]+"${mark[@]}"} || rc=$?
   if [ "$rc" != "0" ]; then
     warn "the carry-over cone row was refused (rc=$rc) — an act-scope row stands in ($key)"
     gate_append 'blocked' "대상=$alias" "스코프=act" "원인=막힘" "사유=$why" "중단 답 줄=$ln" \
@@ -37929,13 +38189,52 @@ gate_record_cone() {
       warn "the declared \`의존 세그먼트\` is a proper subset of the derived result — missing:${missing}"
       return "$GATE_EXIT_GRADE"
     fi
-    gate_append 'blocked' "대상=$alias" "$@" ${stamp[@]+"${stamp[@]}"} "의존 세그먼트 수=$nderived" || return $?
+  fi
+  local tailf=("의존 세그먼트 수=$nderived")
+  [ -n "$declared" ] || tailf+=("의존 세그먼트=$(gate_row_safe "$derived" "$GATE_CONE_LIST_MAX")")
+  # A BOUND-RESUME ROW IS MEASURED HERE, where every field is settled. Only a
+  # call carrying `묶인 재개=예` is measured, so every other row keeps its bytes.
+  local a fit=0
+  for a in "$@"; do [ "$a" != "묶인 재개=예" ] || fit=1; done
+  if [ "$fit" = "1" ]; then
+    gate_cone_bound_fit "대상=$alias" "$@" ${stamp[@]+"${stamp[@]}"} "${tailf[@]}"
+    gate_append 'blocked' ${GATE_CONE_FIT[@]+"${GATE_CONE_FIT[@]}"} || return $?
   else
-    gate_append 'blocked' "대상=$alias" "$@" ${stamp[@]+"${stamp[@]}"} "의존 세그먼트 수=$nderived" \
-      "의존 세그먼트=$(gate_row_safe "$derived" "$GATE_CONE_LIST_MAX")" || return $?
+    gate_append 'blocked' "대상=$alias" "$@" ${stamp[@]+"${stamp[@]}"} "${tailf[@]}" || return $?
   fi
   printf 'gate: full cone list (anchor %s · %s entries): %s\n' "$anchor" "$nderived" "$derived" >&2
   log "의존 원뿔 기록 — 앵커 $anchor · $nderived 개"
+}
+
+gate_cone_bound_fit() {
+  # gate_cone_bound_fit <key=value>... — the fields of a bound-resume cone row,
+  # fitted under `GATE_ROW_MAX` by the ruler `gate_append` uses, left in the
+  # array GATE_CONE_FIT. A row that fits is left as given. One over the cap has
+  # its `근거` narrowed first, since the bound reading takes the three marker
+  # fields only; one still over the cap with `근거` emptied loses the three
+  # marker fields instead, and is then written with its `근거` as given, the
+  # row an unmarked call writes. `재개 명령` and `의존 세그먼트` are never cut.
+  local f g="" w gi=-1 i=0
+  GATE_CONE_FIT=("$@")
+  [ "$(gate_row_projected_bytes 'blocked' "$@")" -gt "$GATE_ROW_MAX" ] || return 0
+  for f in "$@"; do
+    case "$f" in 근거=*) g=${f#근거=}; gi=$i ;; esac
+    i=$((i + 1))
+  done
+  if [ "$gi" -ge 0 ]; then
+    w=$(printf '%s' "$g" | wc -c | tr -d ' ')
+    while [ "$w" -gt 0 ]; do
+      w=$((w - 20)); [ "$w" -ge 0 ] || w=0
+      GATE_CONE_FIT[$gi]="근거=$(gate_row_safe "$g" "$w")"
+      [ "$(gate_row_projected_bytes 'blocked' "${GATE_CONE_FIT[@]}")" -gt "$GATE_ROW_MAX" ] || return 0
+    done
+  fi
+  GATE_CONE_FIT=()
+  for f in "$@"; do
+    case "$f" in 묶인\ 재개=*|새\ 세션\ ready_at=*|예상\ 소요=*) continue ;; esac
+    GATE_CONE_FIT+=("$f")
+  done
+  warn "the bound-resume cone row does not fit in ${GATE_ROW_MAX} bytes even with its \`근거\` emptied — it is written without the three marker fields"
 }
 
 # ---------------------------------------------------------------------------
@@ -45353,10 +45652,18 @@ EOF
         "대상=$alias" "기록 시각=$(now_iso)"
       log "교대 $hn 기록 — 사유 $hwhy"
       [ -z "$hre" ] || log "교대 $hn 의 중단 인계는 판독기 실패로 이관이 거부된 종단 뒤 절 때문이다 — 다음 교대를 사람 없이 사유=중단 으로 띄운다"
+      # A RUN WHOSE WORK IS ALL HELD BY BOUND-RESUME CONES ENDS HERE. The shift
+      # handed off because it had nothing left to launch, and every key left
+      # waits on an account that resets past the deadline, so the night has
+      # nothing to wait for: the same act ends the run `마감`, and the ending
+      # row carries the floor the seat's re-kickoff waits for.
+      if { [ "$hwhy" = "중단" ] || [ "$hwhy" = "이월" ]; } && gate_bound_deadline_only_left; then
+        gate_end_run 마감 "$(gate_bound_end_why)" 마감 || true
+      fi
       # PAST THE DEADLINE THERE IS NOTHING FOR THE RELAY TO WAKE FOR, so the
       # same act ends the run: a run with a progress axis that carried an answer
       # over after its deadline would otherwise never end.
-      if [ "$hwhy" = "이월" ] && gate_defer_end_due; then
+      if [ ! -s "$RUN_DIR/done" ] && [ "$hwhy" = "이월" ] && gate_defer_end_due; then
         gate_end_run 마감 "$(gate_defer_end_why)" 마감 || true
       fi
       ;;
@@ -47698,13 +48005,27 @@ gate_end_row() {
     fp=$(gate_p0_residual_fingerprint "$_p0")
   fi
   case "$cause" in 결함|P0잔존) : ;; *) fp="" ;; esac
+  # `재킥 하한` on a deadline ending with a bound-resume cone in force: the
+  # earliest instant the seat's re-kickoff should start a run that can finish
+  # the held keys (`gate_rekick_floor`). Every ending with cause `마감` passes
+  # here, the early end and the clock's end alike.
+  local floor=""
+  [ "$cause" != "마감" ] || floor=$(gate_rekick_floor 2>/dev/null) || floor=""
   # `유도 절단점=-` for the reason the boundary approval row carries it: an
   # ending has no act, so there is no argv to derive a rung from. Every row that
   # fills `절단점` fills this slot beside it, and a reader holding one without
   # the other cannot tell an ending from a row a writer forgot to finish.
   _why_free=$(gate_free_budget "kind=boundary" "결정=종료" "대상=-" "세그먼트=-" \
     "절단점=경계" "유도 절단점=-" "축2=읽기" "등급=1" "기준=$std" "되돌리는 법=새 런으로 다시 킥오프" \
-    "재킥 원인=$cause" ${ekind:+"종료 부류=$ekind"} ${fp:+"재킥 지문=$fp"})
+    "재킥 원인=$cause" ${ekind:+"종료 부류=$ekind"} ${fp:+"재킥 지문=$fp"} ${floor:+"재킥 하한=$floor"})
+  # A floor the row has no room for is left out, and the budget measured
+  # again: without it the seat opens the next run at once, as before.
+  if [ -n "$floor" ] && [ "${_why_free:-0}" -le 0 ]; then
+    floor=""
+    _why_free=$(gate_free_budget "kind=boundary" "결정=종료" "대상=-" "세그먼트=-" \
+      "절단점=경계" "유도 절단점=-" "축2=읽기" "등급=1" "기준=$std" "되돌리는 법=새 런으로 다시 킥오프" \
+      "재킥 원인=$cause" ${ekind:+"종료 부류=$ekind"} ${fp:+"재킥 지문=$fp"})
+  fi
   # A `P0잔존` fingerprint the row cannot carry is unknown, not clipped: a
   # clipped component list would compare as a different set, and `(미상)`
   # stops the chain.
@@ -47718,7 +48039,7 @@ gate_end_row() {
   gate_append '자율 승인' "kind=boundary" "결정=종료" "대상=-" "세그먼트=-" \
     "절단점=경계" "유도 절단점=-" "축2=읽기" "등급=1" "기준=$std" \
     "되돌리는 법=새 런으로 다시 킥오프" "재킥 원인=$cause" \
-    ${ekind:+"종료 부류=$ekind"} ${fp:+"재킥 지문=$fp"} \
+    ${ekind:+"종료 부류=$ekind"} ${fp:+"재킥 지문=$fp"} ${floor:+"재킥 하한=$floor"} \
     "근거=$(gate_row_safe "$why" "$_why_free")" || _rc=$?
   # The run-end attention seat's first trigger: the ending row is written, so
   # the run may now be due. The kick never changes this function's status.
@@ -62197,7 +62518,14 @@ gate_wait_deadline_park() {
   # the lineage; the lineage rides in `근거` so this attempt's park can be
   # recognised. On a run-scope step it holds the run (termination condition 5)
   # until a later attempt of the key or a `원인=해소` row releases it.
+  #
+  # Any arguments past the eighth are the bound-resume marker fields
+  # (`gate_bound_mark_fields`), handed on to `gate_record_cone` as they are;
+  # that function measures the row. Without them the row is the one it always
+  # was.
   local alias="$1" rowseg="$2" key="$3" lin="$4" ready="$5" basis="$6" rec="$7" redo="$8" rc=0
+  local mark=()
+  [ $# -le 8 ] || mark=("${@:9}")
   case "$basis" in *"계보=$lin"*) ;; *) basis="계보=$lin $basis" ;; esac
   [ -n "$rec" ] || rec="$WAIT_LOOP_DEADLINE_RECOVERY"
   # The router and the wait loop pass one neutral recovery text; whether the
@@ -62208,12 +62536,75 @@ gate_wait_deadline_park() {
   gate_record_cone "$alias" "스코프=cone" "원인=막힘" "사유=마감 초과 — $key" \
     "앵커 세그먼트=$key" "세그먼트=$rowseg" "스테이지=$key" \
     "근거=$(gate_row_safe "$basis" 200)" "관측=$(now_iso) ready_at=$ready" \
-    "재개 명령=$(gate_row_safe "$rec — $redo" 360)" || rc=$?
+    "재개 명령=$(gate_row_safe "$rec — $redo" 360)" ${mark[@]+"${mark[@]}"} || rc=$?
   if [ "$rc" != "0" ]; then
     warn "the deadline cone row was refused (rc=$rc) — an act-scope row stands in ($key)"
     gate_launch_route_park "$alias" "$rowseg" "$key" "마감 초과 — ready_at $ready ($rec)" "$lin"
   fi
   warn "마감 초과 — $key 는 마감 안에 끝낼 수 없어 기동하지 않습니다 (ready_at $ready)"
+}
+
+gate_bound_mark_fields() {
+  # gate_bound_mark_fields <key> <fresh ready_at> <expected duration> — set the
+  # array GATE_BOUND_MARK to the three fields that mark a deadline cone row as a
+  # bound resume: `묶인 재개=예`, `새 세션 ready_at=<ISO|지금|미상>` and
+  # `예상 소요=<seconds>`. Empty when the key is not a segment with a `segment`
+  # row (a run-scope step never carries the mark) or the duration is not a
+  # number. A fresh time that is neither an ISO instant nor `지금` is `미상`.
+  local key="$1" fresh="$2" dur="$3"
+  GATE_BOUND_MARK=()
+  case "$dur" in ''|*[!0-9]*) return 0 ;; esac
+  gate_segment_ids | grep -qxF -- "$key" || return 0
+  case "$fresh" in
+    지금) ;;
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+    *) fresh=미상 ;;
+  esac
+  GATE_BOUND_MARK=("묶인 재개=예" "새 세션 ready_at=$fresh" "예상 소요=$dur")
+}
+
+gate_bound_fresh_at() {
+  # gate_bound_fresh_at <segment> <stage kind> <lineage> — the earliest time a
+  # new session of the key could start: one fresh question (`event=first`) to
+  # the router under <lineage>. `지금` on a grant (its lease handed back at
+  # once, when this question minted it), the `until` of a wait, the `ready_at`
+  # of a deadline park, `미상` for anything else and for a question that fails.
+  # Judges only; it launches nothing.
+  #
+  # THE CALLER'S ROUTE GLOBALS ARE KEPT. `gate_launch_route_ask` and
+  # `gate_launch_route_drop` read the lineage and the lease from GATE_ROUTE_*
+  # alone, and the launch path calls this with its own already set, so they are
+  # saved on the way in and put back on the way out. The prior nonce is
+  # measured before the question, as the carry path does, so a lease the
+  # lineage held before is never the one handed back.
+  local seg="$1" kind="$2" lin="$3" env v r u out=미상 prior
+  local s_lin="${GATE_ROUTE_LINEAGE:-}" s_env="${GATE_ROUTE_ENV:-}" s_nonce="${GATE_ROUTE_NONCE:-}"
+  local s_acct="${GATE_ROUTE_ACCOUNT:-}" s_cfg="${GATE_ROUTE_CFG:-}" s_minted="${GATE_ROUTE_MINTED:-0}"
+  GATE_ROUTE_LINEAGE=$lin
+  prior=$( { route_lease_of "$(run_pace_root)/leases" "$RUN_ID" "$GATE_ROUTE_LINEAGE" 2>/dev/null || true; } \
+           | { jq -r '.nonce // empty' 2>/dev/null || true; })
+  if env=$(gate_launch_route_ask "$seg" "$kind" first "" 2>/dev/null); then
+    v=$(printf '%s' "$env" | jq -r '.verdict // ""' 2>/dev/null || true)
+    r=$(printf '%s' "$env" | jq -r '.reason // ""' 2>/dev/null || true)
+    case "$v" in
+      GRANT)
+        gate_launch_route_take "$env" "$prior"
+        gate_launch_route_drop
+        out=지금 ;;
+      WAIT)
+        u=$(printf '%s' "$env" | jq -r '.until_epoch | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)
+        [ -z "$u" ] || out=$(wait_epoch_iso "$u") ;;
+      PARK)
+        if [ "$r" = "deadline" ]; then
+          u=$(printf '%s' "$env" | jq -r '.ready_at | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)
+          [ -z "$u" ] || out=$(wait_epoch_iso "$u")
+        fi ;;
+    esac
+  fi
+  GATE_ROUTE_LINEAGE=$s_lin GATE_ROUTE_ENV=$s_env GATE_ROUTE_NONCE=$s_nonce
+  GATE_ROUTE_ACCOUNT=$s_acct GATE_ROUTE_CFG=$s_cfg GATE_ROUTE_MINTED=$s_minted
+  case "$out" in -|'') out=미상 ;; esac
+  printf '%s' "$out"
 }
 
 gate_launch_route_drop() {
@@ -62374,11 +62765,18 @@ gate_launch_route() {
       return 0 ;;
     PARK)
       if [ "$(printf '%s' "$GATE_ROUTE_ENV" | jq -r '.reason // ""' 2>/dev/null || true)" = "deadline" ]; then
+        # A resume re-attached to its bound account carries the bound-resume
+        # mark, with the fresh-session time asked once more here.
+        GATE_BOUND_MARK=()
+        if [ -n "${GATE_RESUME:-}" ] && [ -n "$GATE_ROUTE_BIND" ] && [ "$GATE_ROUTE_BIND" != "-" ]; then
+          gate_bound_mark_fields "$seg" "$(gate_bound_fresh_at "$seg" "$kind" "$GATE_ROUTE_LINEAGE")" \
+            "$(stage_expected_duration "$kind")"
+        fi
         gate_wait_deadline_park "$alias" "$rowseg" "$seg" "$GATE_ROUTE_LINEAGE" \
           "$(wait_epoch_iso "$(printf '%s' "$GATE_ROUTE_ENV" | jq -r '.ready_at | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)")" \
           "계보=$GATE_ROUTE_LINEAGE 라우터 마감 판정" \
           "$(printf '%s' "$GATE_ROUTE_ENV" | jq -r '.recovery // ""' 2>/dev/null || true)" \
-          "$(gate_redispatch_line "$alias" "$rowseg")"
+          "$(gate_redispatch_line "$alias" "$rowseg")" ${GATE_BOUND_MARK[@]+"${GATE_BOUND_MARK[@]}"}
       else
         gate_launch_route_park "$alias" "$rowseg" "$seg" "$why"
       fi
@@ -62787,8 +63185,17 @@ gate_launch_route_carry() {
     defer)
       GATE_ROUTE_EVENT=first; GATE_ROUTE_BIND=-; GATE_ROUTE_ENV=$fenv
       GATE_ROUTE_VERDICT=PARK; GATE_ROUTE_WHY=$(gate_launch_route_why "$fenv")
-      obs="묶인 판정: ${bv:-없음} ${breason:--} ($bwhy) · 새 판정: PARK deadline ready_at $(wait_epoch_iso "$(printf '%s' "$fenv" | jq -r '.ready_at | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)")"
-      gate_carry_defer_row "$alias" "$rowseg" "$seg" "$GATE_ROUTE_LINEAGE" "$GATE_HA_LINE" "$obs"
+      local fready
+      fready=$(wait_epoch_iso "$(printf '%s' "$fenv" | jq -r '.ready_at | if type == "number" then floor | tostring else "" end' 2>/dev/null || true)")
+      obs="묶인 판정: ${bv:-없음} ${breason:--} ($bwhy) · 새 판정: PARK deadline ready_at $fready"
+      # A bound question asked on a bound account marks the row as a bound
+      # resume; its fresh-session time is the fresh park's, already asked.
+      GATE_BOUND_MARK=()
+      if [ -n "$bound" ] && [ -n "$bind" ] && [ "$bind" != "-" ]; then
+        gate_bound_mark_fields "$seg" "$fready" "$(stage_expected_duration "$kind")"
+      fi
+      gate_carry_defer_row "$alias" "$rowseg" "$seg" "$GATE_ROUTE_LINEAGE" "$GATE_HA_LINE" "$obs" \
+        ${GATE_BOUND_MARK[@]+"${GATE_BOUND_MARK[@]}"}
       return "$GATE_EXIT_ROUTE" ;;
   esac
   GATE_ROUTE_EVENT=first; GATE_ROUTE_BIND=-; GATE_ROUTE_ENV=$fenv
@@ -62912,17 +63319,26 @@ gate_sup_wait_heartbeat() {
 }
 
 gate_sup_wait_deadline() {
-  # <ready-at iso> <basis> <recovery>
+  # <ready-at iso> <basis> <recovery> [<expected duration>]
   #
   # An attempt that waited holding a person's answer keeps the answer for the
   # next run: the `이월` row with the card's line, not the deadline row.
+  #
+  # A wait on a bound account (GATE_SUP_BIND not empty; the supervisor passes
+  # an unbound wait's `-` as empty) marks either row as a bound resume, with
+  # the fresh-session time asked once here. No expected duration, no mark.
+  GATE_BOUND_MARK=()
+  if [ -n "${GATE_SUP_BIND:-}" ] && [ -n "${4:-}" ]; then
+    gate_bound_mark_fields "$GATE_SUP_KEY" \
+      "$(gate_bound_fresh_at "$GATE_SUP_KEY" "${GATE_SUP_KIND:-}" "$GATE_SUP_LINEAGE")" "$4"
+  fi
   if [ -n "${GATE_SUP_CARRY:-}" ]; then
     gate_carry_defer_row "$GATE_SUP_ALIAS" "$GATE_SUP_ROWSEG" "$GATE_SUP_KEY" "$GATE_SUP_LINEAGE" \
-      "$GATE_SUP_CARRY" "$(gate_row_safe "$2" 200) ready_at=$1"
+      "$GATE_SUP_CARRY" "$(gate_row_safe "$2" 200) ready_at=$1" ${GATE_BOUND_MARK[@]+"${GATE_BOUND_MARK[@]}"}
     return 0
   fi
   gate_wait_deadline_park "$GATE_SUP_ALIAS" "$GATE_SUP_ROWSEG" "$GATE_SUP_KEY" "$GATE_SUP_LINEAGE" \
-    "$1" "$2" "$3" "$(cc_waiting_field "$GATE_SUP_MARKER" '재파견')"
+    "$1" "$2" "$3" "$(cc_waiting_field "$GATE_SUP_MARKER" '재파견')" ${GATE_BOUND_MARK[@]+"${GATE_BOUND_MARK[@]}"}
 }
 
 gate_sup_wait_stop() {
@@ -63653,6 +64069,7 @@ gate_verb_supervise_stage() {
       return "$GATE_EXIT_RULE"
     fi
     GATE_SUP_ALIAS=$alias GATE_SUP_KEY=$seg GATE_SUP_LINEAGE=$r_lineage GATE_SUP_BIND=$r_bound GATE_SUP_MARKER=$wm
+    GATE_SUP_KIND=$kind
     GATE_SUP_ROWSEG=$(gate_stage_row_segment "$seg" "$kind")
     GATE_SUP_CARRY=$(gate_halt_card_line "$seg#$attempt")
     # THE WAIT KEEPS THE CONSTRAINTS OF THE LAUNCH THAT OPENED IT. A
