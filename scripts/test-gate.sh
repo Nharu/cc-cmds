@@ -103,10 +103,13 @@ export CC_CMDS_ATTENTION
 # runs from whatever process starts it, including a pipeline stage, which
 # exports a set of these names that grows with the gate.
 #
-# The name that moves ledger writes today is `CC_PIPELINE_MANIFEST`: the pre-tool
-# hook the fixtures drive passes it to `gate.sh digest-path --manifest`, so an
-# inherited value opened the REAL manifest's ledger and appended fixture rows to
-# the run that was executing this suite. Every other name is cleared as well
+# The name that moved ledger writes is `CC_PIPELINE_MANIFEST`: the pre-tool hook
+# the fixtures drive passed it to `gate.sh digest-path --manifest` on every
+# call, so an inherited value opened the REAL manifest's ledger and appended
+# fixture rows to the run that was executing this suite. The hook now passes it
+# only from its two denials and only when it could not load
+# `target-hook-probe.sh`; clearing by prefix keeps that branch, and whatever
+# reader of the name comes next, off the live run. Every other name is cleared as well
 # because which of them a gate path starts reading tomorrow is not something this
 # file can know. A list of names was used here and missed three the gate began
 # exporting after it was written; the prefix cannot fall behind that way, and the
@@ -11053,11 +11056,13 @@ else
     "gate-digest-S5-SEG-2.json"
   check "스테이지 id 는 축자로 실린다 (소비자의 대조가 성립한다)" \
     "$(jq -r .actor "$EMIT/gate-digest-S5-SEG-2.json" 2>/dev/null)" "S5:SEG:2"
-  # AND THE PRINTED PATH IS THE WRITTEN PATH. The hook hands a stage this value
-  # instead of rebuilding it, so if `digest-path` and the emitter ever disagreed
-  # the stage would open a name nothing writes — silently, because the gate
-  # emits fine and the caller just falls back forever. The hook suite asserts it
-  # asks; this asserts the answer is true.
+  # AND THE PRINTED PATH IS THE WRITTEN PATH. A hook that loaded its engine
+  # computes this path itself with the same rule (`thp_key_norm` over the stage
+  # id), and one that did not asks `digest-path`; if that rule and the emitter
+  # ever disagreed the stage would open a name nothing writes — silently,
+  # because the gate emits fine and the caller just falls back forever. The hook
+  # section compares the hook's path with `digest-path`; this asserts that
+  # `digest-path` names the file the gate actually wrote.
   printed=$( cd "$WT" && CC_PIPELINE_STAGE_ID='S5:SEG:2' gate_inproc digest-path \
              --manifest "$FX_MANIFEST" 2>/dev/null | tail -1 )
   check "인쇄한 경로가 실제로 쓴 파일이다" "$printed" "$EMIT/gate-digest-S5-SEG-2.json"
@@ -54541,8 +54546,9 @@ p69_gate plan --manifest "$P69_MAN" --kind x --target infra --cutpoint 커밋 --
 check "69: plan 은 부르지 않는다" "$(p69_calls)" "2"
 check "69: plan 은 스탬프를 쓰지 않는다" "$(cat "$P69_STAMP")" "$p69_stamp_before"
 
-# H — digest-path. PreToolUse 훅이 도구 호출마다 부르는 동사라, 여기서 회차가 돌면 도구 호출
-# 하나가 회차 전체를 기다린다. 스탬프는 만료된 채로 남아 다음 비제외 동사가 회차를 돈다.
+# H — digest-path. 판정 엔진을 적재하지 못한 PreToolUse 훅의 거부 갈래와 시험이 부르는 동사라,
+# 여기서 회차가 돌면 그 도구 호출 하나가 회차 전체를 기다린다. 스탬프는 만료된 채로 남아 다음
+# 비제외 동사가 회차를 돈다.
 p69_gate digest-path --manifest "$P69_MAN"
 check "69: digest-path 는 부르지 않는다" "$(p69_calls)" "2"
 check "69: digest-path 는 스탬프를 쓰지 않는다" "$(cat "$P69_STAMP")" "$p69_stamp_before"
@@ -78754,6 +78760,162 @@ unset U121_ENV_S U121_ENV_R U121_NEXT U121_I u121_pub u121_wd u121_w u121_w2 u12
       s121_render a121_body a121_want a121_call a121_k T121 L121 g121 g121_none V121 v121_0 r121_0 v121_bad \
       r121_world u121_fill_bad n121sb v121_pre d121_disp d121_before d121_after
 unset -f u121_sdig
+
+# ---------------------------------------------------------------------------
+# 122. 엔진을 적재한 훅은 gate 를 띄우지 않고 다이제스트 경로를 스스로 만든다
+# --- section: 122 | group: tguard | covers: hook, digest-path | anchors: 122: 엔진을 적재한 훅은 허용 갈래에서 gate 를 띄우지 않는다, 122: 엔진을 적재한 훅은 CLAUDE.md 거부 갈래에서 gate 를 띄우지 않는다, 122: 엔진을 적재한 훅은 기본 거부 갈래에서 gate 를 띄우지 않는다, 122: 두 거부 문면의 경로가 여섯 스테이지 id 모두에서 digest-path 출력과 같다, 122: --run-dir 이 gate 의 런 디렉터리와 다르면 두 거부 문면의 경로가 --run-dir 아래다, 122: 엔진을 적재한 훅 호출 전후로 원장 바이트가 같다, 122: 엔진을 적재한 훅 호출은 ledger-path·notify.label 을 만들지 않는다, 122: 엔진을 적재한 훅 호출은 세션 색인을 만들지 않는다, 122: 엔진이 없는 훅의 두 거부 문면은 gate 에 물은 경로를 싣는다, 122: 엔진이 없는 훅은 gate 가 답하지 않으면 라우터 경로로 물러난다 ---
+#
+# 실행 전 훅이 판정 엔진(`target-hook-probe.sh`)을 적재하면 다이제스트 경로를 gate 와
+# 같은 식(`<--run-dir>/digest/gate-digest-<thp_key_norm 스테이지 id>.json`)으로 스스로
+# 만들고, 그 값은 거부 두 갈래(CLAUDE.md 갈래와 기본 갈래)에서만 계산한다. 그래서 허용·두
+# 거부 갈래 어디서도 gate 를 띄우지 않고, 훅 호출은 원장·`ledger-path`·`notify.label`·세션
+# 색인을 건드리지 않는다. 엔진을 적재하지 못한 훅만 지금처럼 `gate.sh digest-path` 에 묻고,
+# 답이 없으면 라우터 경로로 물러난다.
+#
+# 같음 비교는 `--run-dir` 이 gate 가 호출 환경(`XDG_STATE_HOME`, 런 id)에서 파생하는 런
+# 디렉터리와 같은 픽스처(`tg_world` 의 `TG_RD`)에서 하고, 두 값이 다른 픽스처 하나에서는
+# 문면의 경로가 `--run-dir` 아래임을 본다 — 그 경우의 문면은 gate 의 방출 파일이 아니다.
+# 이 절은 프리앰블의 `pre_tguard` 말고는 다른 절의 헬퍼·변수에 기대지 않는다.
+# ---------------------------------------------------------------------------
+pre_tguard
+tg_world h122 -
+check "122: 픽스처 세계가 선다 (아래 단언의 전제)" "$rc" "0"
+H122_ORCH="$repo_root/plugins/cc-cmds/orchestrator"
+# 감싸개 gate — 불릴 때마다 표지 파일에 한 줄을 더하고 진짜 gate 로 넘긴다. 훅은
+# `${GATE%/*}/attention.sh` 로 스풀 자리를 묻으므로 그 파일을 곁에 둔다.
+H122_WD="$TG/h122-wrap"; H122_MARK="$TG/h122-marker"
+mkdir -p "$H122_WD"
+ln -s "$H122_ORCH/attention.sh" "$H122_WD/attention.sh"
+printf '#!/usr/bin/env bash\nprintf "x\\n" >> %q\nexec bash %q "$@"\n' "$H122_MARK" "$GATE" > "$H122_WD/gate.sh"
+chmod +x "$H122_WD/gate.sh"
+: > "$H122_MARK"
+# 엔진이 없는 훅 — 훅 디렉터리 사본에서 `target-hook-probe.sh` 만 뺀다.
+H122_NOTHP="$TG/h122-nothp"
+mkdir -p "$H122_NOTHP"
+for h122_f in "$repo_root/plugins/cc-cmds/hooks/"*; do
+  case "${h122_f##*/}" in target-hook-probe.sh) ;; *) cp -R "$h122_f" "$H122_NOTHP/" ;; esac
+done
+H122_CLAUDE_MD="$TG_WT/sub/CLAUDE.md"
+mkdir -p "$TG_WT/sub"
+# h122_hook <훅> <gate> <런 디렉터리> <스테이지 id|-> <Bash 명령|@claude|@write:<경로>> [<환경 대입>…]
+# — 훅 한 번. `h122_dec` 은 결정, `h122_reason` 은 거부·허용 문면이다.
+h122_hook() {
+  local hk="$1" g="$2" rd="$3" sid="$4" what="$5" p; shift 5
+  case "$what" in
+    @claude) p=$(jq -nc --arg f "$H122_CLAUDE_MD" '{tool_name:"Write", tool_input:{file_path:$f, content:"x\n"}}') ;;
+    @write:*) p=$(jq -nc --arg f "${what#@write:}" '{tool_name:"Write", tool_input:{file_path:$f, content:"x\n"}}') ;;
+    *) p=$(jq -nc --arg c "$what" --arg cwd "$TG_WT" '{tool_name:"Bash", tool_use_id:"tu-h122", cwd:$cwd, tool_input:{command:$c}}') ;;
+  esac
+  if [ "$sid" = - ]; then
+    h122_out=$(printf '%s' "$p" | ( cd "$TG_WT" && env -u CC_PIPELINE_STAGE_ID "${TG_ENV[@]}" CLAUDE_PROJECT_DIR="$TG_PD" "$@" \
+                 bash "$hk" --run-dir "$rd" --gate "$g" --ledger "$TG_L" --grant "$TG_GR" --manifest "$TG_M" 2>/dev/null ))
+  else
+    h122_out=$(printf '%s' "$p" | ( cd "$TG_WT" && env "${TG_ENV[@]}" CLAUDE_PROJECT_DIR="$TG_PD" CC_PIPELINE_STAGE_ID="$sid" "$@" \
+                 bash "$hk" --run-dir "$rd" --gate "$g" --ledger "$TG_L" --grant "$TG_GR" --manifest "$TG_M" 2>/dev/null ))
+  fi
+  h122_dec=$(printf '%s' "$h122_out" | jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null)
+  h122_reason=$(printf '%s' "$h122_out" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null)
+}
+# h122_path <claude|default> — 거부 문면이 이름한 방출 파일 경로.
+h122_path() {
+  case "$1" in
+    claude)  printf '%s' "$h122_reason" | sed -n 's/.* emitted into \(.*\) (open it with the Read tool).*/\1/p' ;;
+    default) printf '%s' "$h122_reason" | sed -n 's/.*, open \(.*\) with the Read tool and copy the H field.*/\1/p' ;;
+  esac
+}
+# h122_dp <스테이지 id|-> — 같은 환경에서 gate 가 인쇄하는 방출 경로.
+h122_dp() {
+  if [ "$1" = - ]; then
+    ( cd "$TG_A" && env -u CC_PIPELINE_STAGE_ID "${TG_ENV[@]}" bash "$GATE" digest-path --manifest "$TG_M" 2>/dev/null ) | tail -n 1
+  else
+    ( cd "$TG_A" && env "${TG_ENV[@]}" CC_PIPELINE_STAGE_ID="$1" bash "$GATE" digest-path --manifest "$TG_M" 2>/dev/null ) | tail -n 1
+  fi
+}
+
+# --- (다) 원장과 런 디렉터리 파일 — 다른 무엇이 gate 를 부르기 전에 잰다 -------------
+# 두 파일은 gate 서두가 같은 바이트로 덮어쓰므로 미리 지워 둔다. 스위트는
+# `CLAUDE_CODE_SESSION_ID` 를 지우므로 색인 쓰기 갈래가 돌게 절 안에서 둔다.
+# 스테이지처럼 `CC_PIPELINE_MANIFEST` 도 둔다 — 엔진이 없는 훅은 그 값으로 gate 에
+# 묻고, 빈 값이면 gate 가 서두에 닿기 전에 끝나 이 셋을 쓰지 않는다.
+rm -f "$TG_RD/ledger-path" "$TG_RD/notify.label"
+cp "$TG_L" "$TG/h122-ledger.before"
+H122_SESS="h122-session"
+H122_IDX="$TG_STATE/cc-cmds/session/$H122_SESS"
+rm -f "$H122_IDX"
+h122_c_bad=""
+for h122_in in true "$GATE snapshot --manifest $TG_M --fields H" @claude "@write:$TG_WT/h122-note.txt"; do
+  h122_hook "$TG_HOOK" "$GATE" "$TG_RD" 'SA#1' "$h122_in" CLAUDE_CODE_SESSION_ID="$H122_SESS" CC_PIPELINE_MANIFEST="$TG_M"
+  [ "$h122_dec" != none ] || h122_c_bad="$h122_c_bad [$h122_in: 결정 없음]"
+done
+check "122: 원장 확인 호출 넷이 모두 결정을 낸다 (아래 단언의 전제)" "${h122_c_bad:-없음}" "없음"
+if cmp -s "$TG/h122-ledger.before" "$TG_L"; then
+  ok "122: 엔진을 적재한 훅 호출 전후로 원장 바이트가 같다"
+else
+  bad "122: 엔진을 적재한 훅 호출 전후로 원장 바이트가 같다" "$(diff "$TG/h122-ledger.before" "$TG_L" | head -n 5)"
+fi
+check "122: 엔진을 적재한 훅 호출은 ledger-path·notify.label 을 만들지 않는다" \
+  "$( [ -e "$TG_RD/ledger-path" ] && echo 있음 || echo 없음)/$( [ -e "$TG_RD/notify.label" ] && echo 있음 || echo 없음)" "없음/없음"
+check "122: 엔진을 적재한 훅 호출은 세션 색인을 만들지 않는다" "$( [ -e "$H122_IDX" ] && echo 있음 || echo 없음)" "없음"
+
+# --- (가) 엔진을 적재한 훅은 세 갈래에서 gate 를 띄우지 않는다 -----------------------
+h122_hook "$TG_HOOK" "$H122_WD/gate.sh" "$TG_RD" 'SA#1' "$H122_WD/gate.sh snapshot --manifest $TG_M --fields H"
+check "122: 엔진을 적재한 훅은 허용 갈래에서 gate 를 띄우지 않는다" "$h122_dec/$(grep -c . "$H122_MARK")" "allow/0"
+h122_hook "$TG_HOOK" "$H122_WD/gate.sh" "$TG_RD" 'SA#1' @claude
+check "122: 엔진을 적재한 훅은 CLAUDE.md 거부 갈래에서 gate 를 띄우지 않는다" \
+  "$h122_dec/$( [ -n "$(h122_path claude)" ] && echo 경로 || echo 경로없음)/$(grep -c . "$H122_MARK")" "deny/경로/0"
+h122_hook "$TG_HOOK" "$H122_WD/gate.sh" "$TG_RD" 'SA#1' true
+check "122: 엔진을 적재한 훅은 기본 거부 갈래에서 gate 를 띄우지 않는다" \
+  "$h122_dec/$( [ -n "$(h122_path default)" ] && echo 경로 || echo 경로없음)/$(grep -c . "$H122_MARK")" "deny/경로/0"
+
+# --- (나) 여섯 스테이지 id 와 두 거부 갈래의 경로 -------------------------------------
+h122_b_bad=""
+for h122_id in - 'S1#1' 'D1-1#1' 'a:b#2' 'S 1#1' 'é한#4'; do
+  h122_want=$(h122_dp "$h122_id")
+  [ -n "$h122_want" ] || h122_b_bad="$h122_b_bad [$h122_id: digest-path 가 비었다]"
+  h122_hook "$TG_HOOK" "$GATE" "$TG_RD" "$h122_id" @claude
+  h122_got=$(h122_path claude)
+  [ "$h122_got" = "$h122_want" ] || h122_b_bad="$h122_b_bad [$h122_id CLAUDE.md: $h122_got ≠ $h122_want]"
+  h122_hook "$TG_HOOK" "$GATE" "$TG_RD" "$h122_id" true
+  h122_got=$(h122_path default)
+  [ "$h122_got" = "$h122_want" ] || h122_b_bad="$h122_b_bad [$h122_id 기본: $h122_got ≠ $h122_want]"
+done
+check "122: 두 거부 문면의 경로가 여섯 스테이지 id 모두에서 digest-path 출력과 같다" "${h122_b_bad:-없음}" "없음"
+H122_OTHER="$TG/h122-other-rundir"
+mkdir -p "$H122_OTHER"
+h122_hook "$TG_HOOK" "$GATE" "$H122_OTHER" 'SA#1' @claude
+h122_o1=$(h122_path claude)
+h122_hook "$TG_HOOK" "$GATE" "$H122_OTHER" 'SA#1' true
+h122_o2=$(h122_path default)
+case "$h122_o1|$h122_o2" in
+  "$H122_OTHER/digest/gate-digest-SA-1.json|$H122_OTHER/digest/gate-digest-SA-1.json")
+    ok "122: --run-dir 이 gate 의 런 디렉터리와 다르면 두 거부 문면의 경로가 --run-dir 아래다" ;;
+  *) bad "122: --run-dir 이 gate 의 런 디렉터리와 다르면 두 거부 문면의 경로가 --run-dir 아래다" "$h122_o1 | $h122_o2" ;;
+esac
+
+# --- (라) 엔진이 없는 훅의 두 거부 문면 -------------------------------------------------
+# 옛 훅의 식 그대로 — 환경의 매니페스트로 gate 에 묻고, 답이 없으면 라우터 경로.
+h122_want=$( ( cd "$TG_WT" && env "${TG_ENV[@]}" CC_PIPELINE_STAGE_ID='SA#1' CC_PIPELINE_MANIFEST="$TG_M" \
+               bash "$GATE" digest-path --manifest "$TG_M" 2>/dev/null ) || true )
+[ -n "$h122_want" ] || h122_want="$TG_RD/digest/gate-digest-router.json"
+h122_hook "$H122_NOTHP/gate-pretool.sh" "$GATE" "$TG_RD" 'SA#1' @claude CC_PIPELINE_MANIFEST="$TG_M"
+h122_d1="$h122_dec|$(h122_path claude)"
+h122_hook "$H122_NOTHP/gate-pretool.sh" "$GATE" "$TG_RD" 'SA#1' true CC_PIPELINE_MANIFEST="$TG_M"
+h122_d2="$h122_dec|$(h122_path default)"
+check "122: 엔진이 없는 훅의 두 거부 문면은 gate 에 물은 경로를 싣는다" \
+  "$h122_d1 / $h122_d2" "deny|$h122_want / deny|$h122_want"
+case "$h122_want" in
+  */gate-digest-router.json) bad "122: 엔진이 없는 훅의 비교가 gate 의 답을 쓴다 (위 단언의 전제)" "gate 가 답하지 않았다" ;;
+  *) ok "122: 엔진이 없는 훅의 비교가 gate 의 답을 쓴다 (위 단언의 전제)" ;;
+esac
+h122_hook "$H122_NOTHP/gate-pretool.sh" "$GATE" "$TG_RD" 'SA#1' @claude CC_PIPELINE_MANIFEST=
+h122_e1="$h122_dec|$(h122_path claude)"
+h122_hook "$H122_NOTHP/gate-pretool.sh" "$GATE" "$TG_RD" 'SA#1' true CC_PIPELINE_MANIFEST=
+h122_e2="$h122_dec|$(h122_path default)"
+check "122: 엔진이 없는 훅은 gate 가 답하지 않으면 라우터 경로로 물러난다" \
+  "$h122_e1 / $h122_e2" "deny|$TG_RD/digest/gate-digest-router.json / deny|$TG_RD/digest/gate-digest-router.json"
+unset H122_ORCH H122_WD H122_MARK H122_NOTHP H122_CLAUDE_MD H122_SESS H122_IDX H122_OTHER h122_f h122_in h122_id \
+      h122_c_bad h122_b_bad h122_want h122_got h122_o1 h122_o2 h122_d1 h122_d2 h122_e1 h122_e2 h122_out h122_dec h122_reason
+unset -f h122_hook h122_path h122_dp
 
 # --- epilogue-begin ---
 #

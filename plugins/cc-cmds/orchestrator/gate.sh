@@ -361,8 +361,9 @@
 # `--emit-digest` writes, after this call's LAST ledger row, a
 # one-line JSON object
 # `{"H":…,"obligations_total":…,"pending_approvals_total":…,"actor":…}` into
-# `<run-dir>/digest/gate-digest-<actor>.json` — a path the GATE derives, so no
-# caller names one,
+# `<run-dir>/digest/gate-digest-<actor>.json` — a path the GATE derives; the
+# pre-tool hook computes the same rule on its own side, and no caller hands a
+# path to the gate,
 # whose `H` is the value the NEXT acting call passes to `--snapshot-digest`, and
 # whose `actor` is the emitting stage id verbatim (`router` when there is none)
 # so a reader can tell a foreign emission from a stale one. The same `H` and
@@ -21374,9 +21375,13 @@ gate_digest_path() {
   # correctly, the stage opened a name that did not exist, and it fell back to
   # the round trip the flag exists to remove — with the run green throughout.
   #
-  # Anything that needs the path asks for it now. `gate.sh digest-path` prints
-  # this same value, so a second copy of the rule cannot exist; the character
-  # rule itself is `thp_key_norm`, which names every file under `admit/` too.
+  # The character rule is `thp_key_norm`, which names every file under `admit/`
+  # too, and both sides take it from `target-hook-probe.sh`. `gate.sh
+  # digest-path` prints this value. The pre-tool hook builds the same string
+  # itself — this shape over the same `thp_key_norm` of the same key — and asks
+  # `digest-path` only when it could not load that file; the gate suite's hook
+  # section compares the two strings, so this is the one other copy of the
+  # shape and a drift in it fails there.
   printf '%s/digest/gate-digest-%s.json' "$RUN_DIR" \
     "$(gate_thp thp_key_norm "${CC_PIPELINE_STAGE_ID:-router}")"
 }
@@ -25559,8 +25564,8 @@ gate_main() {
   # `gate_transcript_files` searches to find the transcript an approval was
   # answered in, so every id in it is an id allowed to ANSWER. Promoting the
   # call to the entry point without this test would enrol every stage: stages
-  # reach the gate too — the pre-tool hook routes each of their Bash, Write and
-  # Edit through it — and each carries its own session id. The run's approvals
+  # reach the gate too — every Bash call a stage makes reaches it as `gate.sh
+  # exec` — and each carries its own session id. The run's approvals
   # would then be answerable from inside the very stages they gate, which is the
   # self-approval path the separation exists to keep shut.
   #
@@ -25771,8 +25776,9 @@ gate_main() {
   # lock and the launch only — the round itself runs in a detached child — so
   # no verb waits for the collector. `|| true` as the reaper has it: whatever
   # the round runs into, it is not the verb's work. `digest-path` is kept out
-  # too: the PreToolUse hook calls it before every tool call, and it has no
-  # business paying even for the launch. The stamp is not touched, so the round
+  # too: a PreToolUse hook that could not load its engine calls it from its
+  # denials, and tests call it, and none of them has business paying even for
+  # the launch. The stamp is not touched, so the round
   # starts on the next verb that is not excluded.
   # The halt-report round is started from the same place under the same
   # exclusions, on its own stamp and lock. `pair-residue` and
@@ -25788,8 +25794,11 @@ gate_main() {
 
   case "$verb" in
     digest-path)
-      # Reading, not acting: it prints where an emission would land and writes
-      # nothing. The hook calls this instead of rebuilding the path.
+      # Reading, not acting: the verb prints where an emission would land, and
+      # its own arm writes nothing; the prelude above (the lost-dispatch
+      # settlement and the entry writes) has already run for it. A hook that
+      # could not load its engine and the tests call it; a hook that loaded the
+      # engine builds the same path itself.
       gate_digest_path; printf '\n' ;;
     snapshot)
       if [ "$render" = "1" ]; then gate_render_snapshot
@@ -64401,8 +64410,9 @@ gate_dashboard_ensure() {
   # THE VERB FILTER IS HERE, NOT AT THE CALL SITE, because the run-open branch
   # has no verb condition: the first entry of a new run can be `plan` or
   # `digest-path`. Both are kept out for the reasons the metrics round keeps
-  # them out — `plan` writes nothing by contract, and the PreToolUse hook calls
-  # `digest-path` before every tool call. A run whose first entry is one of them
+  # them out — `plan` writes nothing by contract, and `digest-path` is what a
+  # PreToolUse hook that could not load its engine calls from its denials. A
+  # run whose first entry is one of them
   # opens without a server and gets one from `/cc-cmds:dashboard` or the next
   # run's opening. `pair-residue` is kept out with them: it reads the ledger
   # and starts nothing.
