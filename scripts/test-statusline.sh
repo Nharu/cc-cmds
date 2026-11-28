@@ -314,6 +314,51 @@ sl() {
   return "$rc"
 }
 
+# AN AGE A CASE EXPECTS TO BE YOUNG IS STAMPED AGAIN JUST BEFORE THE RENDER. A
+# session built in one block and drawn hundreds of lines later carries the ages
+# of the moment it was built, and a loaded host can spend the minutes between
+# that moment and the render: a heartbeat stamped "now" reads as stale past 120
+# seconds, a ledger that grew 5 seconds ago reads as stalled past 180, and the
+# stand-in stage holds for 120 seconds and then shows `스테이지 0`. So a case that
+# expects a fresh watcher, a running arm or a live stage stamps those three
+# again at the render, with the `fx_*` helpers that built them. Every age the
+# cases use sits at least 60 seconds from the threshold on the side where
+# ageing cannot carry it across.
+#
+# sl_restamp <run-id> <heartbeat-age> <growth-age> [<segment>] — rewrite the
+# run's heartbeat with those two ages and, with a segment, start its live stage
+# again.
+sl_restamp() {
+  local keep=$FX_RUN_DIR
+  FX_RUN_DIR="$XDG_STATE_HOME/cc-cmds/run/$1"
+  fx_heartbeat "$2" "$3"
+  [ -z "${4:-}" ] || fx_stage_live "$4"
+  FX_RUN_DIR=$keep
+}
+
+# ONE ELAPSED FOR BOTH RENDERS OF A PAIR. `strip_clock` takes the elapsed slot
+# out of both sides, and this takes the elapsed itself out of the reading: under
+# `pinned`, `ps -o etime= -p <pid>` stores its first answer and exit status for
+# that pid in `$PIN_PSC` and gives them again on every later reading, and every
+# other `ps` call goes to the real one. `pin_pair` empties the store, so each
+# compared pair starts from its own first reading. Only `ps` is in the
+# directory; the clock and python3 stay real, unlike the stubs `slcmp` uses.
+PIN_BIN="$WORK/pin-bin"; PIN_PSC="$WORK/pin-ps"
+mkdir -p "$PIN_BIN" "$PIN_PSC"
+cat > "$PIN_BIN/ps" <<STUB
+#!/bin/sh
+if [ "\$#" -eq 4 ] && [ "\$1" = "-o" ] && [ "\$2" = "etime=" ] && [ "\$3" = "-p" ]; then
+  if [ -f "$PIN_PSC/\$4" ]; then cat "$PIN_PSC/\$4"; exit "\$(cat "$PIN_PSC/\$4.rc")"; fi
+  "$SLCMP_REAL_PS" "\$@" > "$PIN_PSC/\$4.tmp"; rc=\$?
+  printf '%s\n' "\$rc" > "$PIN_PSC/\$4.rc"
+  mv "$PIN_PSC/\$4.tmp" "$PIN_PSC/\$4"; cat "$PIN_PSC/\$4"; exit \$rc
+fi
+exec "$SLCMP_REAL_PS" "\$@"
+STUB
+chmod +x "$PIN_BIN/ps"
+pin_pair() { rm -rf "$PIN_PSC"; mkdir -p "$PIN_PSC"; }
+pinned()   { ( PATH="$PIN_BIN:$PATH"; export PATH; "$@" ); }
+
 # ---------------------------------------------------------------------------
 # 1-2. No run for this session
 # ---------------------------------------------------------------------------
@@ -546,6 +591,7 @@ check "10 깨진 stdin JSON — 폴백과 바이트 동일" "$out" "$FALLBACK"
 # worth pinning separately: the id is still recoverable, so the line resolves
 # the run rather than degrading. Both must exit 0 — that is what the scenario
 # is about — but only the unrecoverable one owes a fallback.
+sl_restamp run-live 0 5 S1
 out=$(printf '%s' '{"session_id": "sess-live", broken' | bash "$SL"); rc=$?
 check "10b session_id 뒤에서 끊긴 JSON — exit 0" "$rc" "0"
 has "10b session_id 가 살아 있으면 런을 해소한다" "$out" "⟳"
@@ -559,6 +605,7 @@ cat > "$WORK/poison/jq" <<'STUB'
 printf 'JQ-WAS-CALLED\n'; exit 1
 STUB
 chmod +x "$WORK/poison/jq"
+sl_restamp run-live 0 5 S1
 out=$(PATH="$WORK/poison:$PATH" sl sess-live)
 has "11 jq 부재 — 크래시 없이 유효한 출력" "$out" "⟳"
 hasnt "11 상태줄은 jq 를 부르지 않는다" "$out" "JQ-WAS-CALLED"
@@ -590,8 +637,9 @@ fx_segment S1 실행중
 fx_heartbeat 0 5
 fx_session_index sess-14-a run-14
 fx_session_index sess-14-b run-14
+sl_restamp run-14 0 5; pin_pair
 check "14 --resume 으로 갈린 세션 id 둘이 같은 런으로 해소된다" \
-  "$(sl sess-14-a | strip_clock)" "$(sl sess-14-b | strip_clock)"
+  "$(pinned sl sess-14-a | strip_clock)" "$(pinned sl sess-14-b | strip_clock)"
 
 fx_mkrun run-15-term; fx_ledger_path; fx_segment S1 머지됨; fx_heartbeat 0 5
 fx_mkrun run-15-live; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
@@ -920,7 +968,15 @@ for p in "sess-live:도는중:도는중:ok" "sess-7b:진행중:진행중:ok" \
          "sess-9c:진행중:진행중:unstarted"; do
   s=${p%%:*}; rest=${p#*:}; tok=${rest%%:*}; rest=${rest#*:}
   word=${rest%%:*}; verdict=${rest#*:}
-  plain=$(sl "$s"); with=$(slp "$s")
+  case "$s" in
+    sess-live) sl_restamp run-live 0 5 S1 ;;
+    sess-7b)   sl_restamp run-7b 0 100 ;;
+    sess-7a)   sl_restamp run-7a 0 200 ;;
+    sess-appr) sl_restamp run-appr 0 5 ;;
+    sess-9)    sl_restamp run-9 300 5 ;;
+  esac
+  pin_pair
+  plain=$(pinned sl "$s"); with=$(pinned slp "$s")
   check "P1 $s — 변수가 없으면 한 줄" "$(nlines "$plain")" "1"
   check "P1 $s — 변수가 있으면 두 줄" "$(nlines "$with")" "2"
   check "P1 $s — 변수 유무와 상관없이 첫 줄이 같다" \
@@ -1013,6 +1069,7 @@ fi
 # the scrubber matching nothing, and the comparisons below quietly go back to
 # being decided by a clock. So the live render is required to actually lose
 # something here.
+sl_restamp run-live 0 5 S1
 sl_live_raw=$(sl sess-live)
 if [ "$sl_live_raw" != "$(printf '%s\n' "$sl_live_raw" | strip_clock)" ]; then
   ok "실제 렌더에도 시계 슬롯이 실려 있다 (벗기기가 공회전이 아니다)"
@@ -1034,9 +1091,10 @@ else bad "statusline.sh 실행 비트" "가드가 영구히 거짓이 된다"; f
 mkdir -p "$WORK/absent"
 f1_cmd="[ -x \"$SL\" ] && exec bash \"$SL\" || printf 'PRE-APPLY-LITERAL'"
 f2_cmd="[ -x \"$WORK/absent/orchestrator/statusline.sh\" ] && exec bash \"$WORK/absent/orchestrator/statusline.sh\" || printf 'PRE-APPLY-LITERAL'"
+sl_restamp run-live 0 5 S1; pin_pair
 check "F1 플러그인 경로가 실행 가능하면 그 스크립트가 불린다" \
-  "$(fx_statusline_stdin sess-live | sh -c "$f1_cmd" | strip_clock)" \
-  "$(sl sess-live | strip_clock)"
+  "$(fx_statusline_stdin sess-live | pinned sh -c "$f1_cmd" | strip_clock)" \
+  "$(pinned sl sess-live | strip_clock)"
 check "F2 플러그인 경로 부재 — 적용 전 리터럴과 바이트 동일" \
   "$(fx_statusline_stdin sess-live | sh -c "$f2_cmd")" "PRE-APPLY-LITERAL"
 
@@ -1676,24 +1734,37 @@ check "G8 폴링 상한이 1초다: 1초를 넘겨 실패했다고 말한다" \
 # G9/G9b. THE WORK DIRECTORY IS CREATED ONLY AFTER THE LOCK ATTEMPT RESOLVES.
 # G9b is what fixes the decision: an early `mktemp -d` with a trap passes G9 and
 # fails here, because SIGKILL does not run traps.
-g9_before=$(nglob "${TMPDIR:-/tmp}"/cc-apply-statusline.*)
+#
+# EACH OF G9, G9b AND G10 COUNTS IN A `TMPDIR` OF ITS OWN. The shared `$TMPDIR`
+# also holds the work directories of other suites running on the host, so a
+# count there taken before and after moves with them. The runs here get an
+# empty directory under `$WORK` as `TMPDIR`, and what is left in it afterwards
+# must be nothing. That only reads the installer's work directory if the
+# installer makes it under `$TMPDIR`, so the line that makes it is pinned here.
+if grep -qF 'mktemp -d "${TMPDIR:-/tmp}/cc-apply-statusline.XXXXXX"' "$APPLY"; then
+  ok "G9 전제 — 적용 스크립트가 작업 디렉터리를 TMPDIR 아래에 만든다"
+else
+  bad "G9 전제 — 적용 스크립트가 작업 디렉터리를 TMPDIR 아래에 만든다" "'$APPLY' 에 mktemp -d \"\${TMPDIR:-/tmp}/cc-apply-statusline.XXXXXX\" 줄이 없다"
+fi
+G9T="$WORK/g9-tmp"; G9BT="$WORK/g9b-tmp"; G10T="$WORK/g10-tmp"
+mkdir -p "$G9T" "$G9BT" "$G10T"
 G9="$WORK/g9.json"; mk_settings_empty "$G9"; mkdir "$G9.cc-statusline.lock"
 i=0
 while [ "$i" -lt 20 ]; do
-  apply "$G9" "$APLUG" empty >/dev/null
+  TMPDIR="$G9T" apply "$G9" "$APLUG" empty >/dev/null
   i=$((i + 1))
 done
-check "G9 경합 20회 뒤 임시 디렉터리 수가 그대로다" "$(nglob "${TMPDIR:-/tmp}"/cc-apply-statusline.*)" "$g9_before"
+check "G9 경합 20회 뒤 이 단언의 TMPDIR 에 임시 디렉터리가 없다" "$(nglob "$G9T"/cc-apply-statusline.*)" "0"
 check "G9 미리 만들어 둔 락이 살아 있다" "$([ -d "$G9.cc-statusline.lock" ] && printf y || printf n)" "y"
 i=0
 while [ "$i" -lt 10 ]; do
-  bash "$APPLY" --apply --settings "$G9" --plugin-dir "$APLUG" --require-state empty >/dev/null 2>/dev/null &
+  TMPDIR="$G9BT" bash "$APPLY" --apply --settings "$G9" --plugin-dir "$APLUG" --require-state empty >/dev/null 2>/dev/null &
   kp=$!
   kill -9 "$kp" 2>/dev/null
   wait "$kp" 2>/dev/null
   i=$((i + 1))
 done
-check "G9b trap 이 돌기 전 SIGKILL 에도 임시 디렉터리 수가 그대로다" "$(nglob "${TMPDIR:-/tmp}"/cc-apply-statusline.*)" "$g9_before"
+check "G9b trap 이 돌기 전 SIGKILL 에도 이 단언의 TMPDIR 에 임시 디렉터리가 없다" "$(nglob "$G9BT"/cc-apply-statusline.*)" "0"
 rmdir "$G9.cc-statusline.lock"
 
 # G10/G12. THE SAME EIGHT TERMINALS, TWO DIFFERENT COLUMNS. G10 reads the work
@@ -1749,13 +1820,12 @@ CAS_RC=0
 cas_race "$WORK/cas-probe.json"
 check "G10/G12 전제 — 전체 파일 CAS 패배를 결정적으로 몬다" "$CAS_RC" "31"
 
-g10_before=$(nglob "${TMPDIR:-/tmp}"/cc-apply-statusline.*)
 for term in probe foreign requirestate verifyfail renderfail caslost converged success; do
   tf="$WORK/g10-$term.json"
   [ "$term" = probe ] && mk_settings_empty "$tf"
-  drive_terminal "$term" "$tf"
-  check "G10 종단 $term — TMPDIR 아래 작업 디렉터리 수가 실행 전후로 같다" \
-    "$(nglob "${TMPDIR:-/tmp}"/cc-apply-statusline.*)" "$g10_before"
+  ( TMPDIR="$G10T"; export TMPDIR; drive_terminal "$term" "$tf" )
+  check "G10 종단 $term — 이 단언의 TMPDIR 에 작업 디렉터리가 없다" \
+    "$(nglob "$G10T"/cc-apply-statusline.*)" "0"
   check "G12 종단 $term — 설정 디렉터리의 임시 파일 수가 실행 전후로 같다" \
     "$(nglob "$tf".cc-statusline.tmp.* "$tf".cc-statusline.bak-tmp.*)" "0"
 done
@@ -2286,19 +2356,11 @@ reeval_ok_case() {
   chmod +x "$dir/orchestrator/statusline.sh"
   sf="$WORK/settings-reeval-$tag.json"; mk_settings_empty "$sf"
   check "$label — 적용이 성공한다" "$(apply "$sf" "$dir" empty)" "10"
+  sl_restamp run-live 0 5 S1; pin_pair
   check "$label — 설치된 명령이 폴백이 아니라 그 스크립트를 부른다" \
-    "$(fx_statusline_stdin sess-live | sh -c "$(cmd_of "$sf")" | strip_clock)" \
-    "$(sl sess-live | strip_clock)"
+    "$(fx_statusline_stdin sess-live | pinned sh -c "$(cmd_of "$sf")" | strip_clock)" \
+    "$(pinned sl sess-live | strip_clock)"
 }
-
-# The comparisons below draw `sess-live` twice and expect one line. Its stand-in
-# stage was started in section 3 and lives 120 seconds, which a loaded host can
-# spend before this point, so the stage is started afresh here: one that expired
-# between the two draws would show `S1` on one side and `스테이지 0` on the other.
-sl_live_rd_keep=$FX_RUN_DIR
-FX_RUN_DIR="$XDG_STATE_HOME/cc-cmds/run/run-live"
-fx_stage_live S1
-FX_RUN_DIR=$sl_live_rd_keep
 
 # `$(printf ...)` is how the newline gets into the name at all — a literal one
 # cannot be written into the word list above without ending it.
@@ -2312,9 +2374,10 @@ cp "$SL" "$LIVENESS" "$CMDLIB" "$SPACED/orchestrator/"
 chmod +x "$SPACED/orchestrator/statusline.sh"
 S9F="$WORK/settings-spaced.json"; mk_settings_empty "$S9F"
 check "공백이 든 절대경로 — 적용이 성공한다" "$(apply "$S9F" "$SPACED" empty)" "10"
+sl_restamp run-live 0 5 S1; pin_pair
 check "공백이 든 절대경로 — 설치된 명령이 폴백이 아니라 그 스크립트를 부른다" \
-  "$(fx_statusline_stdin sess-live | sh -c "$(cmd_of "$S9F")" | strip_clock)" \
-  "$(sl sess-live | strip_clock)"
+  "$(fx_statusline_stdin sess-live | pinned sh -c "$(cmd_of "$S9F")" | strip_clock)" \
+  "$(pinned sl sess-live | strip_clock)"
 
 # The throwaway worktree — the one shape that passes all three checks above and
 # is gone seconds later. Its sibling assertion matters as much: an ordinary
@@ -2535,6 +2598,11 @@ dm_awake "살아 있는 보유자의 *.waiting" dm-b5
 dm_run dm-b6 aband 1800
 dm_awake "원장 30분 전(정지경고)" dm-b6 "⚠ dm-b6"
 dm_run dm-b7 aband 3540
+# 3540 seconds is the one age here that sits below a threshold it must not
+# reach, and `DM_NOW` was read when this block began, so the ledger is stamped
+# again from the present just before the renders that expect it inside
+# `CC_SL_ABANDON`.
+fx_age_file "$FX_LEDGER" 3540
 dm_awake "원장 59분 전(CC_SL_ABANDON 안)" dm-b7 "⚠ dm-b7"
 dm_run dm-b8 aband 1800
 mv "$FX_LEDGER" "$FX_RUN_DIR/target-ledger.md"; ln -s "$FX_RUN_DIR/target-ledger.md" "$FX_LEDGER"
