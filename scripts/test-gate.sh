@@ -57823,7 +57823,8 @@ check "95bd: 재킥 하한은 이른 T 에 cone 소요와 상수 최댓값 중 �
 # 이른 마감 종료 — 술어가 서고, 중단 인계가 그 자리에서 런을 끝내며 끝 행이 하한을 싣는다.
 check "95bd: 묶인 cone 하나에 막힌 런은 술어가 서고 동의 없는 매니페스트는 서지 않는다" \
   "$(lsr95bd_p "$lsr95bd_l")|$(lsr95bd_p "$lsr95bd_l" "$FX_MANIFEST")" "y|n"
-lsr95bd_h=$(lsr93_hand "$lsr95bd_l" "$lsr95bd_mf" 중단 '묶인 재개 리셋 대기' | head -n 1 | cut -d'|' -f1)
+lsr95bd_h=$(lsr93_hand "$lsr95bd_l" "$lsr95bd_mf" 중단 '묶인 재개 리셋 대기')
+lsr95bd_h=${lsr95bd_h%%$'\n'*}; lsr95bd_h=${lsr95bd_h%%|*}
 check "95bd: 남은 일이 모두 묶인 cone 에 막힌 중단 인계는 런을 마감으로 끝내고 재킥 하한을 적는다" \
   "$lsr95bd_h|$( [ -s "${lsr95bd_l%/*}/done" ] && printf done)|$(lsr93_end_rows "$lsr95bd_l")|$( { grep -F '| 결정=종료 |' "$lsr95bd_l" || true; } | { grep -cF '| 재킥 하한=2099-01-01T00:33:20Z' || true; } | tr -d ' ')|$(lsr93_n "$lsr95bd_l" '묶인 재개 마감 초과 — 남은 일이 모두 마감 뒤 리셋에 묶인 키(S3)')" \
   "0|done|1|1|1"
@@ -57887,7 +57888,8 @@ lsr95bd_m=$(lsr95bd_cy bd11 미상)
 check "95bd: 이월만 남은 런은 술어가 서고 하한은 새 세션 시각에서 재며 읽을 수 없으면 없다" \
   "$(lsr95bd_p "$lsr95bd_l")|$(lsr95bd_floor "$lsr95bd_l")|$(lsr95bd_p "$lsr95bd_m")|$(lsr95bd_floor "$lsr95bd_m")" \
   "y|2099-01-01T02:15:00Z|y|"
-lsr95bd_h=$(lsr93_hand "$lsr95bd_m" "$lsr95bd_mf" 이월 '다음 런의 답' | head -n 1 | cut -d'|' -f1)
+lsr95bd_h=$(lsr93_hand "$lsr95bd_m" "$lsr95bd_mf" 이월 '다음 런의 답')
+lsr95bd_h=${lsr95bd_h%%$'\n'*}; lsr95bd_h=${lsr95bd_h%%|*}
 check "95bd: 하한을 읽을 수 없는 이른 종료의 끝 행은 재킥 하한을 싣지 않는다" \
   "$lsr95bd_h|$(lsr93_end_rows "$lsr95bd_m")|$(lsr93_n "$lsr95bd_m" '재킥 하한=')" "0|1|0"
 

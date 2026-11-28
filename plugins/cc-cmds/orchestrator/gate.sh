@@ -62551,10 +62551,11 @@ gate_bound_mark_fields() {
   # `예상 소요=<seconds>`. Empty when the key is not a segment with a `segment`
   # row (a run-scope step never carries the mark) or the duration is not a
   # number. A fresh time that is neither an ISO instant nor `지금` is `미상`.
-  local key="$1" fresh="$2" dur="$3"
+  local key="$1" fresh="$2" dur="$3" ids
   GATE_BOUND_MARK=()
   case "$dur" in ''|*[!0-9]*) return 0 ;; esac
-  gate_segment_ids | grep -qxF -- "$key" || return 0
+  ids=$(gate_segment_ids)
+  case $'\n'"$ids"$'\n' in *$'\n'"$key"$'\n'*) ;; *) return 0 ;; esac
   case "$fresh" in
     지금) ;;
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
