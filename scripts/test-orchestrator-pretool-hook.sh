@@ -506,15 +506,19 @@ case "$reason" in
   *) ok "Bash 거부 문면이 옛 파이프 폴백을 처방하지 않는다" ;;
 esac
 
-# THE HOOK DOES NOT BUILD THE PATH; IT ASKS. Two programs agreeing on one
-# string disagreed for every stage in the pipeline — the gate sanitizes the
-# stage id into the filename and this hook interpolated it verbatim, so the two
-# matched only for the router, the one actor this hook is never installed for.
-# The failure is silent at both ends: the gate emits correctly, the stage opens
-# a name that does not exist, and it falls back to the round trip the flag
-# exists to remove. What this suite can measure is that the derivation lives in
-# one place; that the printed value equals the file actually written is the
-# gate suite's half.
+# THE HOOK BUILDS THE PATH WITH THE GATE'S OWN CHARACTER RULE. Two programs
+# agreeing on one string once disagreed for every stage in the pipeline — the
+# gate sanitized the stage id into the filename and this hook interpolated it
+# verbatim, so the two matched only for the router. The failure is silent at
+# both ends: the gate emits correctly, the stage opens a name that does not
+# exist, and it falls back to the round trip the flag exists to remove. A hook
+# that loaded `target-hook-probe.sh` now computes the path itself through the
+# `thp_key_norm` the gate uses; a hook that did not load it still asks
+# `gate.sh digest-path`. The first check below sees that this asking branch is
+# still in the hook; the second, that no copy of the old verbatim
+# interpolation came back. That the hook's computed path equals what
+# `digest-path` prints, and the printed value equals the file actually written,
+# is the gate suite's half.
 if grep -q 'digest-path' "$HOOK"; then
   ok "훅이 게이트에게 방출 경로를 묻는다"
 else

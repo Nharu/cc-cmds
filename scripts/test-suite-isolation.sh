@@ -4,11 +4,13 @@
 #
 # A suite started inside a pipeline stage inherits every `CC_PIPELINE_*` name
 # the gate exported to that stage. The pre-tool hook the hook-decision sections
-# drive reads `CC_PIPELINE_MANIFEST` from the environment and hands it to
-# `gate.sh digest-path --manifest`, and the gate derives the ledger from that
-# manifest — so fixture `run` rows landed in the live run's ledger. Both suites
-# now clear every name with that prefix at the top of the file. This test proves
-# the channel is closed rather than asserting the clearing line exists.
+# drive used to read `CC_PIPELINE_MANIFEST` from the environment and hand it to
+# `gate.sh digest-path --manifest` on every call, and the gate derives the
+# ledger from that manifest — so fixture `run` rows landed in the live run's
+# ledger. The hook now hands it over only when it could not load
+# `target-hook-probe.sh`, and only from its two denials. Both suites clear
+# every name with that prefix at the top of the file. This test proves the
+# channel is closed rather than asserting the clearing line exists.
 #
 # THE SHAPE, and why each piece is there:
 #
@@ -20,10 +22,11 @@
 #     real incident had exactly this alignment: the suite ran inside the checkout
 #     the live manifest named. Tracked files are never truncated; the cut copy
 #     below lives in the mirror.
-#   - A CONTROL call comes first: the real hook, called the way `hook_decide`
-#     calls it, with a copy of the scratch manifest exported. Its ledger must
-#     appear. Without that, "no ledger appeared" below could mean the channel is
-#     closed or merely that this environment never opens it.
+#   - A CONTROL call comes first: a copy of the hook with its engine left out,
+#     called the way `hook_decide` calls it on a Bash command it denies, with a
+#     copy of the scratch manifest exported. Its output must be a denial and its
+#     ledger must appear. Without that, "no ledger appeared" below could mean the
+#     channel is closed or merely that this environment never opens it.
 #   - The measured runs: `test-run.sh` cut just before its `# --- T17` marker, so
 #     every hook-decision section (T13 to T16) and everything before them runs;
 #     and `test-gate.sh --sections` over the sections that open a run and launch
@@ -37,8 +40,14 @@
 #   - The assertion is that the scratch ledger FILE does not exist. That covers
 #     every row family at once — `run`, `blocked` and whatever is added later.
 #
-# WHAT THIS CATCHES, measured by mutating a scratch copy when the suites still
-# cleared a list of names: moving `test-run.sh`'s clearing line behind T13, or
+# WHAT THIS CATCHES. The control shows that the branch where the channel is
+# left — a hook without its engine, on a denial — opens in this environment.
+# The measured runs go through the hook as it ships, which loads its engine and
+# so has no such channel: their "no ledger appeared" now holds wherever
+# `test-run.sh` clears the names, and they have lost the sensitivity to that
+# clearing line which the next sentences record. Measured by mutating a scratch
+# copy when the suites still cleared a list of names and the hook called the
+# gate on every call: moving `test-run.sh`'s clearing line behind T13, or
 # dropping `CC_PIPELINE_MANIFEST` from it, made the `test-run.sh` assertion
 # fail. Dropping `CC_PIPELINE_MANIFEST` from `test-gate.sh`'s clearing did NOT
 # fail anything, and no choice of sections changes that: the only place that
@@ -146,18 +155,42 @@ mkdir -p "$ROOT/rundir" "$ROOT/hh"
 # --- control: the channel is open in this environment ------------------------
 # The shape of `hook_decide` in test-run.sh: prefix assignments only, no
 # `env -i`, cwd inside the manifest's repository.
-( cd "$MIRROR" \
-  && printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$ROOT/rundir/x.md" \
+#
+# The hook is a copy of the mirror's hook directory without
+# `target-hook-probe.sh`, so it runs with its engine unloaded — the one branch
+# that still hands the inherited manifest to `gate.sh digest-path`, and it does
+# so only from a denial. A plain Bash command whose first word is not the gate
+# reaches the default denial. The mirror's own hook directory stays as it is,
+# so the measured runs below go through the hook as it ships.
+CTL_HOOKS="$ROOT/ctl-hooks"
+mkdir -p "$CTL_HOOKS"
+for f in "$MIRROR/plugins/cc-cmds/hooks/"*; do
+  case "${f##*/}" in
+    target-hook-probe.sh) ;;
+    *) cp -R "$f" "$CTL_HOOKS/" ;;
+  esac
+done
+ctl_out=$( cd "$MIRROR" \
+  && printf '{"tool_name":"Bash","tool_input":{"command":"true"}}' \
      | CC_PIPELINE_MANIFEST="$ROOT/control.md" HOME="$ROOT/hh" \
        CLAUDE_CONFIG_DIR="$ROOT/hh/.claude-x" XDG_CONFIG_HOME="$ROOT/hh/.config" \
        XDG_STATE_HOME="$ROOT/hh/.local/state" \
-       bash "$MIRROR/plugins/cc-cmds/hooks/gate-pretool.sh" \
+       bash "$CTL_HOOKS/gate-pretool.sh" \
          --run-dir "$ROOT/rundir" --gate "$MIRROR/plugins/cc-cmds/orchestrator/gate.sh" \
-     >/dev/null 2>&1 )
+     2>/dev/null )
+case "$ctl_out" in
+  *'"permissionDecision":"deny"'*)
+    ok "대조군: 엔진을 적재하지 못한 훅이 평문 Bash 명령을 거부한다 (거부 갈래에 닿았다)" ;;
+  *)
+    bad "대조군: 엔진을 적재하지 못한 훅이 평문 Bash 명령을 거부한다" \
+        "거부가 아니라 아래 원장 단언이 무엇을 재는지 알 수 없다: ${ctl_out:-(출력 없음)}"
+    echo "test-suite-isolation: $passed passed, $failures failed"
+    exit 1 ;;
+esac
 if [ -f "$CTL_LEDGER" ]; then
-  ok "대조군: 매니페스트를 물려받은 진짜 훅이 그 원장을 만든다 (채널이 이 환경에서 열려 있다)"
+  ok "대조군: 매니페스트를 물려받은 엔진 없는 훅이 그 원장을 만든다 (채널이 이 환경에서 열려 있다)"
 else
-  bad "대조군: 매니페스트를 물려받은 진짜 훅이 그 원장을 만든다" \
+  bad "대조군: 매니페스트를 물려받은 엔진 없는 훅이 그 원장을 만든다" \
       "원장이 생기지 않아 아래 「생기지 않음」 단언이 공허하다"
   echo "test-suite-isolation: $passed passed, $failures failed"
   exit 1

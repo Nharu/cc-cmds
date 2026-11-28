@@ -83,19 +83,44 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# ASKED, NOT REBUILT. This used to interpolate the stage id verbatim while the
-# gate sanitizes it, so the path handed to a stage disagreed with the one the
-# gate writes for every id this pipeline mints — and agreed only for the router,
-# which never meets this hook. The gate owns the derivation; this asks for it.
-DIGEST_FILE=$(bash "$GATE" digest-path --manifest "${CC_PIPELINE_MANIFEST:-}" 2>/dev/null || true)
-[ -n "$DIGEST_FILE" ] || DIGEST_FILE="${RUN_DIR}/digest/gate-digest-router.json"
+hook_digest_file() {
+  # hook_digest_file — puts the path of this stage's digest emission into
+  # `DIGEST_FILE`. Only the two denials that name the file call it; an allowed
+  # call never reads the value, so it never pays for it.
+  #
+  # COMPUTED HERE, WITH THE GATE'S OWN RULE, when the engine is loaded. The gate
+  # emits into `<run dir>/digest/gate-digest-<key>.json`, the key being the
+  # stage id (`router` when there is none) through `thp_key_norm`
+  # (`gate_digest_path`). This hook sources the same `thp_key_norm`, so the two
+  # spell every key the same way and the hook starts no gate to learn the path.
+  # The key is the stage id and not `thp_caller_key`: that one falls back to the
+  # shift id, and the gate's rule does not. The run directory is the
+  # `--run-dir` the gate wrote into the settings, which is the gate's own
+  # `RUN_DIR` on every install the pipeline generates.
+  #
+  # ASKED OF THE GATE when the engine did not load: `thp_key_norm` is missing
+  # then, so the hook asks `gate.sh digest-path` as it always did, and falls
+  # back to the router's file when the gate prints nothing. That call runs the
+  # gate's prelude (the lost-dispatch settlement and the entry writes) under the
+  # manifest this stage's environment names.
+  local dk
+  if [ "$THP_OK" = 1 ]; then
+    dk="${CC_PIPELINE_STAGE_ID:-router}"
+    dk=$(thp_key_norm "$dk")
+    DIGEST_FILE="$RUN_DIR/digest/gate-digest-$dk.json"
+    return 0
+  fi
+  DIGEST_FILE=$(bash "$GATE" digest-path --manifest "${CC_PIPELINE_MANIFEST:-}" 2>/dev/null || true)
+  [ -n "$DIGEST_FILE" ] || DIGEST_FILE="${RUN_DIR}/digest/gate-digest-router.json"
+}
 
 # THE TARGET-HOOK ENGINE IS SOURCED, NOT STARTED. The file names under `admit/`
 # take the caller key through the same normalization the gate's digest file
 # takes, and the gate sources this same file for it — so the two cannot spell
-# one key two ways, and this hook does not start the whole gate on every call to
-# learn it. A missing engine leaves the gate call and the default deny exactly
-# as they were; only the request, the ticket and the prediction need it.
+# one key two ways, and `hook_digest_file` builds the digest path from the same
+# function instead of starting the gate. A missing engine leaves the default
+# deny as it was, with the digest path asked of the gate; only the request, the
+# ticket and the prediction need the engine.
 #
 # This file's own directory is computed once and shared by the two sources here
 # and by the edit branch's `hook_self`. The parent is taken with a parameter
@@ -685,6 +710,7 @@ hook_suffix_verdict() {
     # reroute; a tracked but ignored one cannot, and goes into the same record
     # as a file left to a person.
     지침파일)
+      hook_digest_file
       deny "$(jstr "gate: CLAUDE.md is a live prefix git does not track, so fixing it with Write/Edit leaves no ledger row at all. Applying it has to go through the gate — ${GATE} exec --manifest \"\$CC_PIPELINE_MANIFEST\" --target \"\$CC_PIPELINE_TARGET\" --segment \"\$CC_PIPELINE_SEGMENT\" --cutpoint 커밋 --surface 트리밖쓰기 --reach 기기전역 --snapshot-digest <snapshot hash> --emit-digest --rationale 'applying the reviewed copy' -- cp <proposed copy> ${p} — reach defaults to \`기기전역\`, and only a slot application that has passed review proceeds — <snapshot hash> is the H of the last \`[gate-digest]\` line among the gate calls your immediately preceding response made — when it made several, the line of the last of them — else the H field the last of those calls emitted into ${DIGEST_FILE} (open it with the Read tool), and when that file is absent take it from 『 ${GATE} snapshot --manifest \"\$CC_PIPELINE_MANIFEST\" --fields H 』 (only what is inside 『 』 is the command). If --emit-digest comes back refused as 'unknown argument', drop just that flag and run it again. When the segment worktree's HEAD tracks this file and it is not ignored, do not apply it this way: implement-unattended puts the edit in a \`Step 3 강제 표면 좌석 적용\` halt record and stops; when HEAD tracks it but it is ignored, it goes into the same record as a \`사람 몫 파일\`")" ;;
   esac
   return 0
@@ -2010,6 +2036,7 @@ if [ -n "$caller_key" ]; then
     fi
   fi
 fi
+hook_digest_file
 default_text="gate: bash in this run reaches the ledger only by going through the gate. Take the --snapshot-digest value in this order. First, the H of the last \`[gate-digest] H=<H> actor=<actor>\` line among the gate calls your immediately preceding response made — when that response made several, the line of the last of them — and never a line from an earlier response, which is a remembered value. Second, when no such line is visible (the output was truncated, the context was compacted, or the gate copy predates the line), open ${DIGEST_FILE} with the Read tool and copy the H field verbatim (Read is not bash and this hook does not see it); if the actor field of that file differs from \$CC_PIPELINE_STAGE_ID you have read the emission of another actor, so do not use it. Third, when that file is absent or another actor's, take the value from the snapshot command below. There is exactly one form to run: 『 ${GATE} exec --manifest \"\$CC_PIPELINE_MANIFEST\" --target \"\$CC_PIPELINE_TARGET\" --segment \"\$CC_PIPELINE_SEGMENT\" --cutpoint 커밋 --surface 'one of 읽기·워크트리쓰기·트리밖쓰기·외부상태변경' --reach 'one of 런로컬·기기전역·dev·prod·협업·배포트리거·미상' [--destructive] --snapshot-digest 'the H value taken in that order' --emit-digest --rationale 'why this command is needed' -- ${cmd} 』 --reach is required for a write and for a remote-capable tool call, and may be omitted for a local read and for a worktree write that is not opaque. Add --destructive for a deletion or destruction that cannot be undone. Declare git push with --cutpoint push (\`머지\` when the destination is the base branch of the target) and --reach 협업. If there is neither a line nor the emitted file (the first call of this run, or an emission that failed), run this command on its own first to get the value (only what is inside 『 』 is the command) — joining it onto one line or wrapping it in \$( ) makes the first token something other than the gate path, and this hook refuses again: 『 ${GATE} snapshot --manifest \"\$CC_PIPELINE_MANIFEST\" --fields H 』 And if --emit-digest comes back refused as 'unknown argument', the gate copy is older than this flag: drop just that flag, run it again, and keep taking the value from the snapshot command from then on. A remote command (a push, a pull request, checks, a merge) in a repository whose own Bash hook refuses it inside a gate call goes the other way: issue it bare, then the gate's admit line, then the same command again."
 if [ -n "$req_note" ]; then
   deny "$(jstr "${req_note} ${default_text}")"
