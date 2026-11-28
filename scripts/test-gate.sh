@@ -8736,6 +8736,8 @@ for f in "$SETTINGS_DIR"/*.json; do
   case "$(basename "$f")" in
     visual-publish.json)
       want1b='["Artifact","ArtifactComments","ArtifactData","WebFetch","WebSearch"]' ;;
+    visual.json)
+      want1b='["WebFetch","WebSearch","mcp__recraft__generate_image","mcp__recraft__get_user"]' ;;
     reconverge.json | audit.json)
       want1b=$(jq -cn --arg r "$wc1b_read" --arg e "$wc1b_edit" '["WebFetch","WebSearch",$r,$e] | sort') ;;
     *)
@@ -8747,7 +8749,7 @@ for f in "$SETTINGS_DIR"/*.json; do
     printf '      %s: %s\n' "$(basename "$f")" "$(jq -c '.permissions.allow' "$f")" >&2
   fi
 done
-check "allow 목록에 CLAUDE.md 읽기와 웹 조사 도구(시각 발행 변종은 Artifact 세 도구까지, 재수렴·감사 변종은 작업 사본 규칙 둘까지) 말고는 없다" "$allow_wide" "0"
+check "allow 목록에 CLAUDE.md 읽기와 웹 조사 도구(시각 발행 변종은 Artifact 세 도구까지, 시각 변종은 Recraft 두 도구까지, 재수렴·감사 변종은 작업 사본 규칙 둘까지) 말고는 없다" "$allow_wide" "0"
 check "allow 를 세는 설정에 시각 발행 변종이 있다 (위가 공허하지 않다)" \
   "$( [ -f "$SETTINGS_DIR/visual-publish.json" ] && printf 있음 || printf 없음)" "있음"
 # The two working-copy rules, each exactly once, in the two variants that edit
@@ -8968,6 +8970,164 @@ for k in reconverge audit; do
     || { pi_wc_bad=$((pi_wc_bad + 1)); printf '      %s: %s\n' "$k" "$(jq -c '.permissions.allow' "$PI_DIR/out-glob/$k.json" 2>&1)" >&2; }
 done
 check "그 렌더의 재수렴·감사 변종 allow 에 작업 사본 항목이 없다 (닫힌 쪽 실패)" "$pi_wc_bad" "0"
+
+# ---------------------------------------------------------------------------
+# 1d. The visual variant's Recraft connection
+# --- section: 1d | group: base | covers: - | anchors: 시각 변종에만 Recraft 허용 두 개와 상한 훅 항목이 있다 ---
+#
+# The visual stage alone gets the two Recraft tools, a cap hook, and — while
+# the cap has images left after a re-kickoff's carry — the server file its
+# launch hands to the wrapper. The cap comes from `visual-config.sh snapshot
+# --part recraft`; here a stub stands in for that helper so the render's own
+# parsing, key and file rules are what is measured. The real helper's reading
+# of a record is measured in `scripts/test-visual-config.sh`.
+# ---------------------------------------------------------------------------
+RC_DIR="$WORK/recraft-settings"
+RC_RD="$RC_DIR/run"
+RC_STUB="$RC_DIR/stub"
+mkdir -p "$RC_RD" "$RC_STUB"
+cat > "$RC_STUB/visual-config.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${CC_PIPELINE_RUN_ID:-}" "${CC_PIPELINE_MANIFEST:-}" > "$RC_SEEN"
+[ "${1:-}:${2:-}:${3:-}" = "snapshot:--part:recraft" ] || exit 9
+printf '%s\n' "$RC_STUB_OUT"
+exit "${RC_STUB_RC:-0}"
+STUB
+RC_MAN="$RC_DIR/manifest.md"
+cp "$FX_MANIFEST" "$RC_MAN"
+# rc_gate <stub output> <stub rc> <function> [<settings override>] [args...] —
+# one gate function in-process against the fixture run directory, with the
+# cap reader pointed at the stub helper.
+rc_gate() {
+  RC_STUB_OUT="$1" RC_STUB_RC="$2" RC_SEEN="$RC_DIR/seen" CC_GATE_SETTINGS_OVERRIDE="${4:-}" bash -c '
+    CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null
+    RUN_DIR="$2"; MANIFEST="$3"; LEDGER="$4"; GRANT="$4"; BASE="$5"; RUN_ID="R-rc"
+    DOC=""; DOC_DIR=""; DOC_BASE=""
+    [ -n "$CC_GATE_SETTINGS_OVERRIDE" ] || unset CC_GATE_SETTINGS_OVERRIDE
+    eval "rc_orig_$(declare -f gate_recraft_cap_read)"
+    gate_recraft_cap_read() { local GATE_DIR="$rc_stub_dir"; rc_orig_gate_recraft_cap_read; }
+    rc_stub_dir="$7"; rc_fn="$6"; shift 7
+    "$rc_fn" "$@"' _ "$GATE" "$RC_RD" "$RC_MAN" "$FX_LEDGER" "$WT" "$3" "$RC_STUB" "${@:5}"
+}
+RC_SERVER='{"mcpServers":{"recraft":{"type":"http","url":"https://mcp.recraft.ai/mcp"}}}'
+RC_HOOK="$(cd "$repo_root/plugins/cc-cmds" && pwd)/hooks/recraft-pretool.sh"
+
+rc_rc=0
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/o3" >/dev/null 2>&1 || rc_rc=$?
+check "상한 3 으로 설정 변종을 렌더한다" "$rc_rc" "0"
+check "렌더가 상한 판독기에 런 id 와 매니페스트를 내보낸다" "$(cat "$RC_DIR/seen" 2>/dev/null)" "R-rc|$RC_MAN"
+rc_vis_allow=$(jq -c '[.permissions.allow[] | select(startswith("mcp__"))]' "$RC_DIR/o3/visual.json" 2>/dev/null)
+rc_vis_hook=$(jq -r '[.hooks.PreToolUse | length, .[1].matcher, .[1].hooks[0].command] | map(tostring) | join("|")' "$RC_DIR/o3/visual.json" 2>/dev/null)
+if [ "$rc_vis_allow" = '["mcp__recraft__get_user","mcp__recraft__generate_image"]' ] \
+   && [ "$rc_vis_hook" = "2|mcp__recraft__.*|bash '$RC_HOOK' --run-dir '$RC_RD' --cap 3" ]; then
+  ok "시각 변종에만 Recraft 허용 두 개와 상한 훅 항목이 있다"
+else
+  bad "시각 변종 Recraft" "$rc_vis_allow / $rc_vis_hook"
+fi
+rc_other=0
+for f in "$RC_DIR/o3"/*.json; do
+  case "$(basename "$f")" in visual.json | visual.mcp.json) continue ;; esac
+  if grep -q -e 'mcp__recraft' -e 'recraft-pretool' "$f"; then
+    rc_other=$((rc_other + 1)); printf '      %s\n' "$(basename "$f")" >&2
+  fi
+done
+check "시각을 뺀 변종에는 Recraft 도구도 상한 훅도 없다" "$rc_other" "0"
+check "상한이 1장 이상이면 서버 파일이 그 한 서버로 생긴다" "$(cat "$RC_DIR/o3/visual.mcp.json" 2>/dev/null)" "$RC_SERVER"
+rc_gate '상한 0' 0 gate_write_settings "$RC_DIR/o0" >/dev/null 2>&1
+check "상한 0 이면 서버 파일이 없다" "$( [ -e "$RC_DIR/o0/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+check "상한 0 의 시각 변종도 허용 두 개와 --cap 0 훅을 싣는다" \
+  "$(jq -r '[(.permissions.allow | map(select(startswith("mcp__"))) | length), .hooks.PreToolUse[1].hooks[0].command] | map(tostring) | join("|")' "$RC_DIR/o0/visual.json" 2>/dev/null)" \
+  "2|bash '$RC_HOOK' --run-dir '$RC_RD' --cap 0"
+rc_same=0
+for f in "$RC_DIR/o3"/*.json; do
+  case "$(basename "$f")" in visual.json | visual.mcp.json) continue ;; esac
+  cmp -s "$f" "$RC_DIR/o0/$(basename "$f")" || { rc_same=$((rc_same + 1)); printf '      %s\n' "$(basename "$f")" >&2; }
+done
+check "상한은 시각을 뺀 변종의 바이트를 움직이지 않는다" "$rc_same" "0"
+rc_gate '' 1 gate_write_settings "$RC_DIR/oF" >/dev/null 2>&1
+check "판독 실패면 서버 파일이 없고 훅은 --cap 0 이다" \
+  "$( [ -e "$RC_DIR/oF/visual.mcp.json" ] && printf 있음 || printf 없음)|$(jq -r '.hooks.PreToolUse[1].hooks[0].command' "$RC_DIR/oF/visual.json" 2>/dev/null)" \
+  "없음|bash '$RC_HOOK' --run-dir '$RC_RD' --cap 0"
+check "꼴이 틀린 판독 출력도 판독 실패로 읽는다" "$(rc_gate '상한 3장' 0 gate_recraft_cap_read)" "읽기 실패"
+# The key: a failed read is a value of its own, distinct from cap 0.
+rc_k3=$(rc_gate '상한 3' 0 gate_settings_key 2>/dev/null)
+rc_k0=$(rc_gate '상한 0' 0 gate_settings_key 2>/dev/null)
+rc_kF=$(rc_gate '' 1 gate_settings_key 2>/dev/null)
+check "같은 상한의 재유도 키는 같다" "$(rc_gate '상한 3' 0 gate_settings_key 2>/dev/null)" "$rc_k3"
+if [ -n "$rc_k3" ] && [ "$rc_k3" != "$rc_k0" ] && [ "$rc_k0" != "$rc_kF" ] && [ "$rc_k3" != "$rc_kF" ]; then
+  ok "재유도 키가 상한과 판독 실패로 움직인다"
+else
+  bad "상한과 재유도 키" "$rc_k3 / $rc_k0 / $rc_kF"
+fi
+
+# The carry of a re-kickoff. The source run sits beside this one under the run
+# root, as every run directory does.
+mkdir -p "$RC_DIR/src2/recraft" "$RC_DIR/src-empty"
+printf '2026-11-01T00:00:00Z\tA#1\t1\tmodel-x\n\n2026-11-01T00:01:00Z\tA#1\t1\t-\n' > "$RC_DIR/src2/recraft/usage.tsv"
+rc_prov() { cp "$FX_MANIFEST" "$RC_MAN"; [ -z "${1:-}" ] || printf -- '- `사전 인가` | 이어받은 런=%s | 매니페스트 sha256=%s | 인가 기록 sha256=%s\n' "$1" "$(printf '0%.0s' $(seq 64))" "$(printf '0%.0s' $(seq 64))" >> "$RC_MAN"; }
+rc_prov src2
+rc_k_src2=$(rc_gate '상한 3' 0 gate_settings_key 2>/dev/null)
+if [ -n "$rc_k_src2" ] && [ "$rc_k_src2" != "$rc_k3" ]; then
+  ok "이어받은 런 행이 생기면 재유도 키가 바뀐다"
+else
+  bad "원천 런과 재유도 키" "$rc_k3 → $rc_k_src2"
+fi
+rm -rf "$RC_RD/recraft"
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c1" >/dev/null 2>&1
+check "탐침 렌더는 런 디렉터리에 이월 행을 쓰지 않는다" "$( [ -e "$RC_RD/recraft" ] && printf 있음 || printf 없음)" "없음"
+check "원천 런 합 2 가 상한 3 보다 작으면 서버 파일이 생긴다" "$( [ -f "$RC_DIR/c1/visual.mcp.json" ] && printf 있음 || printf 없음)" "있음"
+rc_gate '상한 2' 0 gate_write_settings "$RC_DIR/c2" >/dev/null 2>&1
+check "원천 런 합이 상한 이상이면 서버 파일이 없다" "$( [ -e "$RC_DIR/c2/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "이월 행은 스테이지 id 이월·모델 - 로 원천 런의 합을 싣는다" \
+  "$(awk -F '\t' '{ print NF "|" $2 "|" $3 "|" $4 }' "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "4|이월|2|-"
+printf '2026-11-02T00:00:00Z\tV#1\t1\tm\n' >> "$RC_RD/recraft/usage.tsv"
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "사용 기록이 있으면 이월 행을 다시 쓰지 않는다" "$(grep -c . "$RC_RD/recraft/usage.tsv")" "2"
+check "사용 기록이 생긴 뒤의 이월 합은 그 이월 행이다 (런 안의 사용은 세지 않는다)" \
+  "$(rc_gate '상한 3' 0 gate_recraft_carry_sum '' 3)" "2"
+rm -rf "$RC_RD/recraft"
+rc_prov gone
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c3" >/dev/null 2>&1
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "원천 런 디렉터리가 없으면 상한 전부를 이월하고 서버 파일이 없다" \
+  "$( [ -e "$RC_DIR/c3/visual.mcp.json" ] && printf 있음 || printf 없음)|$(awk -F '\t' '{ print $2 "|" $3 }' "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "없음|이월|3"
+rm -rf "$RC_RD/recraft"
+mkdir -p "$RC_DIR/src-bad/recraft"
+printf 'ts\tA#1\tx\t-\n' > "$RC_DIR/src-bad/recraft/usage.tsv"
+rc_prov src-bad
+check "원천 런의 사용 기록이 깨졌으면 상한 전부를 이월한다" "$(rc_gate '상한 3' 0 gate_recraft_carry_sum '' 3)" "3"
+rc_prov src-empty
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c4" >/dev/null 2>&1
+check "사용 기록이 없는 원천 런도 읽지 못한 것으로 보고 상한 전부를 이월한다" \
+  "$( [ -e "$RC_DIR/c4/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+mkdir -p "$RC_DIR/src-empty/recraft"; : > "$RC_DIR/src-empty/recraft/usage.tsv"
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c6" >/dev/null 2>&1
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "빈 사용 기록의 원천 런은 0 을 이월하고 이 런의 기록은 빈 채로 생긴다" \
+  "$( [ -f "$RC_DIR/c6/visual.mcp.json" ] && printf 있음 || printf 없음)|$( [ -f "$RC_RD/recraft/usage.tsv" ] && printf 있음 || printf 없음)|$(grep -c . "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "있음|있음|0"
+rm -rf "$RC_RD/recraft"
+rc_prov ''
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "이어받은 런 행이 없으면 이월 행 없이 빈 사용 기록만 생긴다" \
+  "$( [ -f "$RC_RD/recraft/usage.tsv" ] && printf 있음 || printf 없음)|$(grep -c . "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "있음|0"
+# A render whose condition no longer holds removes the file an earlier render
+# left in the same directory.
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c5" >/dev/null 2>&1
+rc_gate '상한 0' 0 gate_write_settings "$RC_DIR/c5" >/dev/null 2>&1
+check "조건이 서지 않는 렌더는 있던 서버 파일을 지운다" "$( [ -e "$RC_DIR/c5/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+# The launches: the supervisor and the driver hand the file to a visual stage
+# only, and the shift launch names no server file.
+rc_shift_body=$(awk '/^gate_launch_shift\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$GATE")
+case "$rc_shift_body" in
+  *mcp-config*|*visual.mcp.json*) bad "교대 기동" "gate_launch_shift 가 서버 파일을 넘긴다" ;;
+  '') bad "교대 기동" "gate_launch_shift 본문을 찾지 못했다" ;;
+  *) ok "교대 기동은 서버 파일을 넘기지 않는다" ;;
+esac
+check "게이트의 스테이지 기동은 시각 종류에 있을 때만 서버 파일을 넘긴다" \
+  "$(grep -c -F -e 'if [ "$kind" = "visual" ] && [ -f "$(gate_settings_dir)/visual.mcp.json" ]; then' -e '${mcp_cfg:+--mcp-config "$mcp_cfg"} \' "$GATE")" "2"
+check "드라이버의 스테이지 기동도 시각 종류에 있을 때만 서버 파일을 넘긴다" \
+  "$(grep -c -F -e 'if [ "$kind" = "visual" ] && [ -f "$RUN_DIR/settings/visual.mcp.json" ]; then' -e '${mcp_cfg:+--mcp-config "$mcp_cfg"} \' "$repo_root/plugins/cc-cmds/orchestrator/run.sh")" "2"
 
 # ---------------------------------------------------------------------------
 # 2. Vocabulary — closed sets refuse by status, never by `die`

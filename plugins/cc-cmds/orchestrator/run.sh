@@ -9006,6 +9006,13 @@ stage_spawn() {
   [ -z "$thp_par" ] || prompt="$prompt
 
 $thp_par"
+  # THE RECRAFT SERVER FILE, by the name the gate's render gives it beside the
+  # per-kind settings: a visual stage gets it, fresh or re-attached, whenever
+  # the render left one, and no other kind does.
+  local mcp_cfg=""
+  if [ "$kind" = "visual" ] && [ -f "$RUN_DIR/settings/visual.mcp.json" ]; then
+    mcp_cfg="$RUN_DIR/settings/visual.mcp.json"
+  fi
   ( cd "$cwd" && stage_cache_ttl_env \
       && { if [ -n "$reentry_card" ]; then export CC_PIPELINE_REENTRY_CARD="$reentry_card"; else unset CC_PIPELINE_REENTRY_CARD; fi; } \
       && CLAUDE_CONFIG_DIR="$cfg" CC_PIPELINE_STAGE_ID="$stage#$attempt" \
@@ -9016,6 +9023,7 @@ $thp_par"
       exec nohup bash "$ORCH_DIR/stage-wrapper.sh" \
         --settings "$stage_settings" \
         --plugin-dir "$plugin_dir" \
+        ${mcp_cfg:+--mcp-config "$mcp_cfg"} \
         "${id_flag[@]}" \
         $launch_flags \
         -- -p "$prompt" "$@" \
