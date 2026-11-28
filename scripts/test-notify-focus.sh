@@ -309,11 +309,30 @@ CLICK_ENV=(
 # Each click starts from an empty cache unless KEEP=1 — a leg that wants the
 # entry an earlier click wrote says so.
 KEEP=0
+# The handler's test clock. A click run through click() or click_argv() reads
+# this file as its clock, so the key-window watch, the raise-and-follow loop
+# and the deadline close on the waits the handler made, whatever the load on
+# the machine. fresh() puts it back to the same start before every click.
+# REALCLOCK=1 runs one click on the wall clock instead: a leg that expects a
+# deadline to pass while a stub really sleeps (the stub's sleep does not move
+# the test clock, so the deadline would never come), and a click that runs
+# beside another process of the handler (two writers would move one clock).
+NF_CLK="$WORK/clock.ms"
+NF_CLK_START=1000000
+REALCLOCK=0
 fresh() {
   : > "$LOG"
   rm -f "$LOG".seq.*
   if [ "$KEEP" != 1 ]; then
     rm -rf "$CACHE"
+  fi
+  printf '%s\n' "$NF_CLK_START" > "$NF_CLK"
+}
+clock_env() {
+  if [ "$REALCLOCK" = 1 ]; then
+    printf '%s\n' CC_CMDS_NOTIFY_FOCUS_CLOCK=
+  else
+    printf '%s\n' CC_CMDS_NOTIFY_FOCUS_CLOCK="$NF_CLK"
   fi
 }
 
@@ -324,7 +343,7 @@ click() {
   shift 3
   fresh
   env -i HOME="$WORK" PATH="$WORK/bin:/usr/bin:/bin" \
-    "${CLICK_ENV[@]}" CC_CMDS_NOTIFY_FOCUS_TMUX="$tm" "$@" \
+    "${CLICK_ENV[@]}" "$(clock_env)" CC_CMDS_NOTIFY_FOCUS_TMUX="$tm" "$@" \
     /bin/sh -c "$v" >"$WORK/out" 2>"$WORK/err"
   rc=$?
   check "$label: 종료 코드 0" "$rc" "0"
@@ -338,7 +357,7 @@ click_argv() {
   shift
   fresh
   env -i HOME="$WORK" PATH="$WORK/bin:/usr/bin:/bin" \
-    "${CLICK_ENV[@]}" CC_CMDS_NOTIFY_FOCUS_TMUX="$WORK/bin/tmux" STUB_DISPLAY="$D_OK" \
+    "${CLICK_ENV[@]}" "$(clock_env)" CC_CMDS_NOTIFY_FOCUS_TMUX="$WORK/bin/tmux" STUB_DISPLAY="$D_OK" \
     /bin/bash "$H" focus "$@" >"$WORK/out" 2>"$WORK/err"
   rc=$?
   check "$label: 종료 코드 0" "$rc" "0"
@@ -754,7 +773,9 @@ wait_for "$NLOG" '^--$' || true
 check "L10 CLT 안내 한 번" "$(grep -c 'Command Line Tools' "$NLOG" 2>/dev/null || true)" "1"
 check "L10 guide.clt 스탬프" "$([ -f "$CACHE/guide.clt" ] && echo 있음 || echo 없음)" "있음"
 
-# prime_run <label> [VAR=value ...] — a prime in the foreground.
+# prime_run <label> [VAR=value ...] — a prime in the foreground, on the wall
+# clock: L11 and L21 run two primes at once, and Q4 expects the resolver limit
+# to pass while its stub really sleeps.
 prime_run() {
   local label=$1 rc
   shift
@@ -858,7 +879,8 @@ check "L11 넘겨진 잠금: 남은 잠금·옆으로 옮긴 것 없음" "$(left
 # L12. Detached: the click returns at once and the work lands afterwards. That
 # it did not wait is read from the state at the moment it returned, not from a
 # clock: the body opens only after its two-second raise, so a click that waited
-# for the body comes back with the `open` line already written.
+# for the body comes back with the `open` line already written. On the wall
+# clock: the detached body runs on beside the legs that follow.
 fresh
 env -i HOME="$WORK" PATH="$WORK/bin:/usr/bin:/bin" "${CLICK_ENV[@]}" \
   CC_CMDS_NOTIFY_FOCUS_TMUX="$WORK/bin/tmux" CC_CMDS_NOTIFY_FOCUS_FOREGROUND= \
@@ -892,7 +914,8 @@ exec_arg() {
 
 # L13 / L15 / L27. Whether exec-arg starts a prime is read from the trace line
 # the starting side writes, not from anything the prime leaves behind — a prime
-# against a dead socket leaves nothing either way.
+# against a dead socket leaves nothing either way. These run on the wall clock:
+# exec-arg detaches the prime it starts, which then runs beside the next leg.
 TR="$WORK/trace"
 PRIME_ON=(CC_CMDS_NOTIFY_FOCUS_PRIME= CC_CMDS_NOTIFY_FOCUS_TRACE="$TR"
   CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1 PATH="$WORK/brew/bin:/usr/bin:/bin"
@@ -931,7 +954,11 @@ env -i HOME="$WORK" PATH="$WORK/bin:/usr/bin:/bin" "${CLICK_ENV[@]}" \
 old=$!
 wait_for "$LOG" '^find$' || true
 KEEP=1
+# Both clicks of L16 run on the wall clock: they run at the same time, and two
+# handlers writing one test clock would move each other's windows.
+REALCLOCK=1
 click "L16 새 클릭" "$WORK/bin/tmux" "$V" "${T1ENV[@]}"
+REALCLOCK=0
 : > "$LOG.after"
 wait "$old"
 cat "$LOG" > "$LOG.after"
@@ -953,7 +980,9 @@ env -i HOME="$WORK" PATH="$WORK/bin:/usr/bin:/bin" "${CLICK_ENV[@]}" \
 old=$!
 wait_for "$LOG" '^show 9 CL-1 w$' || true
 KEEP=1
+REALCLOCK=1
 click "L16 선택 중에 새 클릭" "$WORK/bin/tmux" "$V" "${T1ENV[@]}"
+REALCLOCK=0
 wait "$old"
 check "L16 선택 중: 새 클릭만 onspace 를 물었다" "$(logn onspace)" "1"
 check "L16 선택 중: 새 클릭만 open 했다" "$(logn open)" "1"
@@ -980,14 +1009,19 @@ check "L17 8 이면 raise 한 번" "$(logn raise)" "1"
 check "L17 8 이면 onspace 한 번" "$(logn onspace)" "1"
 
 # L18. The 10-second deadline (scaled to 1 s): a slow resolution ends in
-# selection only.
+# selection only. On the wall clock: what passes the deadline is the resolver
+# stub's real 1.5 s sleep, which the test clock would not see, and load only
+# makes that sleep longer than the deadline.
+REALCLOCK=1
 click "L18 마감" "$WORK/bin/tmux" "$V" "${T1ENV[@]}" STUB_SLEEP_FIND=1.5 \
   CC_CMDS_NOTIFY_FOCUS_WAIT_SCALE=0.1
+REALCLOCK=0
 check "L18 선택은 했다" "$(showline)" "show 9 CL-1"
 check "L18 raise 없음" "$(logn raise)" "0"
 check "L18 open 없음" "$(logn open)" "0"
 
-# L19. Concurrent table writers leave a table that always reads.
+# L19. Concurrent table writers leave a table that always reads. The eight
+# clicks run at the same time on the wall clock, so no two share a test clock.
 seed L19
 put_table '9\t77\nmax 77\n'
 for i in 1 2 3 4 5 6 7 8; do
@@ -1015,7 +1049,11 @@ p1=$!
 wait_for "$LOG" '^find$' || true
 prime_run "L21 prime 2" "${T1ENV[@]}" STUB_RC_TRUSTED=3
 KEEP=1
+# On the wall clock: the click waits for the first prime, which runs beside it
+# and ends on its stub's real sleep.
+REALCLOCK=1
 click "L21 합류한 클릭" "$WORK/bin/tmux" "$V" "${T1ENV[@]}"
+REALCLOCK=0
 wait "$p1"
 check "L21 합류한 클릭은 해석하지 않았다" "$(logn find)" "0"
 check "L21 합류한 클릭은 써진 항목으로 선택했다" "$(showline)" "show 9 CL-1"
@@ -1318,6 +1356,8 @@ prime_run "Q3 확인 어긋남" "${Q_ENV[@]}" STUB_Q_WINS='9\t1\tfoo [@host (2)]
   STUB_Q_NARROW='9\t1\tCL-1\t\tclient\t48\tcc-cmds-notify'
 check "Q3 확인이 어긋나면 좁힌 순회" "$(grep -c '^q narrow 48$' "$LOG")" "1"
 rm -rf "$CACHE"; : > "$LOG"
+# On the wall clock (prime_run): the limit passes on the stub's real 1 s sleep,
+# which the test clock would not see.
 prime_run "Q4 상한" "${Q_ENV[@]}" STUB_Q_SLEEP=1 CC_CMDS_NOTIFY_FOCUS_WAIT_SCALE=0.01 \
   STUB_Q_WINS='9\t1\tfoo [@host (2)]' STUB_Q_WPANE_9='CL-1\t48'
 check "Q4 상한을 넘기면 항목을 쓰지 않는다" "$(ls "$CACHE/panes" 2>/dev/null | grep -vc '\.lock$' || true)" "0"

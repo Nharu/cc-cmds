@@ -76,6 +76,11 @@
 # suppresses the guide, CC_CMDS_NOTIFY_FOCUS_FOREGROUND=1 runs `focus` and
 # `prime` in place, CC_CMDS_NOTIFY_FOCUS_WAIT_SCALE multiplies every wait and
 # time limit, and CC_CMDS_NOTIFY_FOCUS_TRACE=<file> appends timed lines there.
+# CC_CMDS_NOTIFY_FOCUS_CLOCK=<file> makes every time decision read the whole
+# milliseconds in that file as the clock: each reading moves it 1 ms and each
+# wait by the milliseconds it slept, so a window closes on the waits the code
+# made and not on how long the processes took. The waits are still slept, and
+# the limit that kills a stuck command stays a real one.
 # CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND skips the Homebrew PATH prepend, the same
 # rule the emitter follows.
 #
@@ -176,11 +181,29 @@ nf_valid() {
 
 # --- clock, waits, trace ------------------------------------------------------
 
+# nf_clock_add <ms> — move the test clock (CC_CMDS_NOTIFY_FOCUS_CLOCK) forward
+# and print where it now stands. The value lives in the file alone, so a call
+# inside a `$(…)` still moves the clock its caller reads next. A file that is
+# missing or holds no whole number counts as 0.
+nf_clock_add() {
+  local f=$CC_CMDS_NOTIFY_FOCUS_CLOCK t=""
+  { read -r t < "$f"; } 2>/dev/null
+  nf_is_num "$t" || t=0
+  t=$((t + $1))
+  { printf '%s\n' "$t" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"; } 2>/dev/null
+  printf '%s\n' "$t"
+}
+
 # Milliseconds. bash 3.2 has no sub-second clock of its own and BSD `date` has
 # no `%N`, so the stock perl answers; without it the clock falls back to whole
-# seconds.
+# seconds. Under the test clock every read moves it 1 ms, so a reading taken
+# after another is always later.
 nf_now_ms() {
   local t
+  if [ -n "${CC_CMDS_NOTIFY_FOCUS_CLOCK:-}" ]; then
+    nf_clock_add 1
+    return 0
+  fi
   if [ -x /usr/bin/perl ]; then
     t=$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000' 2>/dev/null)
     if nf_is_num "$t"; then
@@ -193,6 +216,7 @@ nf_now_ms() {
 
 # True when nf_now_ms answers in milliseconds rather than whole seconds.
 nf_fine_clock() {
+  [ -n "${CC_CMDS_NOTIFY_FOCUS_CLOCK:-}" ] && return 0
   [ -x /usr/bin/perl ] || return 1
   nf_is_num "$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000' 2>/dev/null)"
 }
@@ -209,11 +233,15 @@ nf_scaled_ms() {
   awk -v a="$1" -v b="$(nf_scale)" 'BEGIN { printf "%d\n", a * b }'
 }
 
-# Every wait passes through here, so one seam shortens all of them.
+# Every wait passes through here, so one seam shortens all of them. Under the
+# test clock the wait is still slept, and the clock moves by what was slept.
 nf_sleep() {
   local s
   s=$(awk -v a="$1" -v b="$(nf_scale)" 'BEGIN { printf "%.3f\n", a * b }')
   sleep "$s" 2>/dev/null || sleep 1
+  if [ -n "${CC_CMDS_NOTIFY_FOCUS_CLOCK:-}" ]; then
+    nf_clock_add "$(awk -v s="$s" 'BEGIN { printf "%d\n", s * 1000 + 0.5 }')" >/dev/null
+  fi
 }
 
 nf_trace() {
