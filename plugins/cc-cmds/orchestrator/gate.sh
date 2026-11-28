@@ -1313,8 +1313,8 @@ readonly GATE_DISMISSAL_TEXT="The user doesn't want to proceed with this tool us
 #
 # FOR A STAGE CALLER THE WINDOW COUNTS KIND, and that is the deliberate change
 # of meaning the paragraph above asks for, not a larger number. A stage's
-# routine rows — its own `exec` rows graded `읽기` or `트리밖쓰기` — are walked
-# past without being counted, and eight is the count of every other row
+# routine rows — its own `exec` rows graded `읽기`, or graded `트리밖쓰기` with
+# `도달=런로컬` — are walked past without being counted, and eight is the count of every other row
 # (`gate_stage_ancestry_has`). The dangerous changes listed at the top of this
 # note all land as rows that are not routine exec rows, so for a stage they are
 # still bounded by eight. The router's window is unchanged and still counts
@@ -8142,6 +8142,10 @@ surface_of_argv0() {
     # removes the draft name. Both names are under that directory, which the run
     # directory guard and the hook already let a stage write, and nothing under
     # the worktree is touched — the same grade as the directory it writes into.
+    # That the two names are under a witness directory is checked by the helper
+    # itself, not assumed: it folds the witness directory to its physical path
+    # and ends without changing anything unless that path's parent is one of the
+    # two witness roots the initializer makes directories under.
     # One exec per witness, so the grade is what makes the honest declaration
     # the only one that passes.
     cc-team-witness-publish.sh)
@@ -12882,8 +12886,17 @@ gate_caller_snapshot_digest() {
 gate_stage_routine_awk() {
   # The awk predicate for a stage's ROUTINE row, printed for inclusion in a
   # program: a `자율 승인` row whose `결정` is `exec`, whose `행위자` is
-  # `스테이지` and whose `축2` is `읽기` or `트리밖쓰기`. Every field is located by
-  # its ` | <key>=` delimiter and compared whole, the last occurrence winning.
+  # `스테이지`, and whose `축2` is `읽기`, or is `트리밖쓰기` with `도달` exactly
+  # `런로컬`. Every field is located by its ` | <key>=` delimiter and compared
+  # whole, the last occurrence winning; ` | 도달=` does not match inside
+  # ` | 유도 도달=`, whose key is preceded by `유도 ` and not by the delimiter.
+  #
+  # WHY `트리밖쓰기` NEEDS `도달`: the grade is the same token for a temp file this
+  # run owns and for a write outside the run (a production database, a file
+  # under the user's home), and where the act lands is told apart only by the
+  # row's separate `도달=` field. So a `트리밖쓰기` row whose `도달` is anything
+  # but `런로컬` — `prod`, `기기전역`, `미상`, `-`, or no field at all — counts as
+  # one of the other rows, like any act that may change state outside the run.
   #
   # NOT ROUTINE, on purpose: the `결정=결과` row a failure appends carries no
   # `행위자`, so a stage exec failure and a router act failure cannot be told
@@ -12905,7 +12918,9 @@ function gsr_routine(line,    a) {
   if (gsr_field(line, " | 결정=") != "exec") return 0
   if (gsr_field(line, " | 행위자=") != "스테이지") return 0
   a = gsr_field(line, " | 축2=")
-  return (a == "읽기" || a == "트리밖쓰기")
+  if (a == "읽기") return 1
+  if (a == "트리밖쓰기") return (gsr_field(line, " | 도달=") == "런로컬")
+  return 0
 }
 AWK
 }
@@ -25018,7 +25033,8 @@ gate_main() {
          exit 2 ;;
     esac
   fi
-  # `--recovery` marks a review re-dispatch after a dropped connection; on any
+  # `--recovery` marks a review re-dispatch after a dropped connection or a
+  # server error (a crash row's `일시 원인=예`); on any
   # other verb or kind it would be a marker the caller believes is recorded.
   # The stage kind is checked where the dispatch argv is known.
   if [ -n "$GATE_RECOVERY" ]; then
@@ -33227,7 +33243,7 @@ gate_review_recovery_refusal() {
   # re-dispatch marked `--recovery '전송 단절'` may not go, one sentence; nothing
   # when every premise holds. The marker only repeats an authorized dispatch
   # with the same arguments, so what it needs is proof the review died of a
-  # dropped connection before saving anything, and a count:
+  # dropped connection or a server error before saving anything, and a count:
   #   (가) the segment's last gate `review` stage-result row is a `크래시` with
   #        `일시 원인=예`;
   #   (나) the segment's last review dispatch row that recorded `리포트 경로`
@@ -45658,13 +45674,13 @@ EOF
       # nothing to wait for: the same act ends the run `마감`, and the ending
       # row carries the floor the seat's re-kickoff waits for.
       if { [ "$hwhy" = "중단" ] || [ "$hwhy" = "이월" ]; } && gate_bound_deadline_only_left; then
-        gate_end_run 마감 "$(gate_bound_end_why)" 마감 || true
+        gate_end_run_synced 마감 "$(gate_bound_end_why)" 마감 || true
       fi
       # PAST THE DEADLINE THERE IS NOTHING FOR THE RELAY TO WAKE FOR, so the
       # same act ends the run: a run with a progress axis that carried an answer
       # over after its deadline would otherwise never end.
       if [ ! -s "$RUN_DIR/done" ] && [ "$hwhy" = "이월" ] && gate_defer_end_due; then
-        gate_end_run 마감 "$(gate_defer_end_why)" 마감 || true
+        gate_end_run_synced 마감 "$(gate_defer_end_why)" 마감 || true
       fi
       ;;
     limit-cleared)
@@ -48150,6 +48166,22 @@ gate_end_run() {
   return 0
 }
 
+gate_end_run_synced() {
+  # gate_end_run_synced <gate_end_run 의 인자…> — end the run, then sync the
+  # merged targets' main worktrees; the status is `gate_end_run`'s own.
+  #
+  # EVERY END INSIDE THE GATE GOES THROUGH HERE, not through `gate_end_run`
+  # itself. The sync stays out of that function's body because the driver
+  # calls it through `run_gate_call gate_end_run` in the middle of its walk (a
+  # deadline park), where a sync would run under live stages. `wtc_main_sync
+  # 경계` reads `done`, leaves a live fixed graph to its own tail and skips while
+  # a stage or relay is alive.
+  local rc=0
+  gate_end_run "$@" || rc=$?
+  if [ "$rc" -eq 0 ]; then wtc_main_sync 경계 || true; fi
+  return "$rc"
+}
+
 gate_satisfied_done_line() {
   # gate_satisfied_done_line <근거> — print the `done` line of a run that ends
   # with every termination condition met.
@@ -48322,21 +48354,21 @@ gate_verb_end_overdue() {
   # unclassified: it takes `마감`, so the successor derivation picks the
   # automatic branch and the carried answers reach the next run.
   if gate_defer_end_due; then
-    gate_end_run 마감 "$(gate_defer_end_why)" 마감
+    gate_end_run_synced 마감 "$(gate_defer_end_why)" 마감
     return 0
   fi
   fleet=$(gate_fleet_busy_state)
   why="벽시계 마감이 지났고 종료 토큰이 없다"
   case "$fleet" in
-    live) gate_end_run 마감 "$why — 고정 그래프 실행 표지가 살아 있다" 마감 ;;
-    dead) gate_end_run 마감 "$why — 고정 그래프 실행 표지의 프로세스가 없다(분류 없이 멈춘 런)" 해당없음 ;;
+    live) gate_end_run_synced 마감 "$why — 고정 그래프 실행 표지가 살아 있다" 마감 ;;
+    dead) gate_end_run_synced 마감 "$why — 고정 그래프 실행 표지의 프로세스가 없다(분류 없이 멈춘 런)" 해당없음 ;;
     *)
       if cc_shift_is_live "$RUN_DIR" || cc_relay_is_live "$RUN_DIR" \
          || [ "$(cc_live_stages "$RUN_DIR" 2>/dev/null || printf 0)" -gt 0 ] 2>/dev/null; then
         gate_progress_axes_unbounded || return 0
-        gate_end_run 마감 "$why — 살아 있는 shift 나 스테이지가 있다" 마감
+        gate_end_run_synced 마감 "$why — 살아 있는 shift 나 스테이지가 있다" 마감
       else
-        gate_end_run 마감 "$why — 살아 있는 구동기를 관측하지 못했다(분류 없이 멈춘 런)" 해당없음
+        gate_end_run_synced 마감 "$why — 살아 있는 구동기를 관측하지 못했다(분류 없이 멈춘 런)" 해당없음
       fi ;;
   esac
 }
@@ -48398,7 +48430,7 @@ gate_verb_end_abandoned() {
     이어받음) why="다른 런이 이 런을 이어받았다${succ:+ — 후계 런 $succ}" ;;
     포기)     why="사람이 이 런을 포기했다" ;;
   esac
-  gate_end_run "$cause" "$why" 해당없음 "$cause"
+  gate_end_run_synced "$cause" "$why" 해당없음 "$cause"
 }
 
 gate_verb_drain_release() {
@@ -48540,7 +48572,7 @@ gate_run_ended_ok() {
     # under `act` and `exec` alone. After it, `done` exists and the first arm
     # above answers every later call with the same refusal this arm gives.
     case "$verb" in
-      act|exec) gate_end_run 마감 "$mark" 마감 || true ;;
+      act|exec) gate_end_run_synced 마감 "$mark" 마감 || true ;;
     esac
   elif gate_defer_end_due; then
     # THE ONE CLOCK ENDING A RUN WITH A PROGRESS AXIS GETS. Such a run is ended
@@ -48551,7 +48583,7 @@ gate_run_ended_ok() {
     # under an acting verb only, for the reason the arm above gives.
     mark=$(gate_defer_end_why)
     case "$verb" in
-      act|exec) gate_end_run 마감 "$mark" 마감 || true ;;
+      act|exec) gate_end_run_synced 마감 "$mark" 마감 || true ;;
     esac
   else
     return 0
@@ -58247,8 +58279,8 @@ gate_verb_act() {
   # and the approval row. `--recovery` is a review's marker only — on any other
   # dispatch it is out of range, exit 2. Its premises are the ledger's, and one
   # that fails is exit 3 with no row: the re-dispatch repeats an authorized
-  # dispatch, and only a review that died of a dropped connection with nothing
-  # saved may repeat it.
+  # dispatch, and only a review that died of a dropped connection or a server
+  # error with nothing saved may repeat it.
   #
   # The path rides on the row as a fixed field and is never clipped: a clipped
   # path would make the recovery's comparison silently wrong. So the fixed
@@ -59534,7 +59566,7 @@ gate_verb_act() {
         local end_why end_kind=완료
         end_why="${rationale:-다음 의무 지목 불가}"
         [ -z "$(gate_pending_approval_ids 판단)" ] || end_kind=""
-        gate_end_run "종료 조건 성립" "$end_why" 해당없음 "$end_kind" "" \
+        gate_end_run_synced "종료 조건 성립" "$end_why" 해당없음 "$end_kind" "" \
           "$(gate_satisfied_done_line "$end_why")" || true
         gate_write_disposition_report || true
         wtc_run 라우터 || true
@@ -59821,7 +59853,7 @@ gate_verb_act() {
       "근거=$(gate_row_safe "$rationale" 240)"
   else
     # A review dispatch carries its report path and, on a re-dispatch after a
-    # dropped connection, the recovery marker, both as fixed fields: `근거`
+    # dropped connection or a server error, the recovery marker, both as fixed fields: `근거`
     # takes what they leave, and the path is never clipped (its fit was
     # measured before any row). The declared trigger rides beside the path; a
     # `라우터 판단` trigger's reason opens `근거`, so the one clip below takes
@@ -67035,7 +67067,7 @@ gate_record_stage_outcome() {
     fi
   fi
   # `일시 원인` ON A CRASH ROW AND ON NO OTHER. Whether the crash was a dropped
-  # connection is the premise the router's `--recovery '전송 단절'` dispatch is
+  # connection or a server error (5xx, 529) is the premise the router's `--recovery '전송 단절'` dispatch is
   # admitted on, and the router cannot call the driver's reader; the row is
   # where it reads it. Judged only on a stream handed down by the caller, the
   # same rule the limit carve-out above keeps: only that one is the pinned
@@ -70850,7 +70882,7 @@ gate_shift_trace_unrecorded() {
     why="${why}; 교대 자신의 스트림이 한도 종료 형상이다"
   fi
   # `일시 원인` — whether the lost shift's own stream ended on a dropped
-  # connection, by the driver's one reader. The launcher reads this field to
+  # connection or a server error (5xx, 529), by the driver's one reader. The launcher reads this field to
   # decide on its probe, and the seat reads it on the snapshot's `handoff[]`;
   # neither re-reads the stream.
   local transient='아니오'
@@ -71637,8 +71669,8 @@ gate_launch_shift() {
     return "$GATE_EXIT_APPROVAL"
   fi
 
-  # A SHIFT LOST TO A DROPPED CONNECTION IS RELAUNCHED ONCE THE CONNECTION
-  # ANSWERS. When the last handoff is the gate's `무기록` row with
+  # A SHIFT LOST TO A DROPPED CONNECTION OR A SERVER ERROR IS RELAUNCHED ONCE
+  # THE CONNECTION ANSWERS. When the last handoff is the gate's `무기록` row with
   # `일시 원인=예`, the launch waits and probes first, up to three times; the
   # verdict is read from that row and the stream is not matched again. The
   # probe sits here, inside the launcher, because the launcher is already
@@ -73856,7 +73888,7 @@ gate_b5_stagnation_bound() {
   printf '%s\n' "$h" > "$RUN_DIR/stagnation-digest"
   printf '%s\n' "$n" > "$RUN_DIR/stagnation-repeat"
   [ "$n" -lt "$bound" ] && return 0
-  gate_end_run B5 "진전 해시가 라우터 판정 연속 ${n}회 동안 불변입니다 (상한 ${bound})"
+  gate_end_run_synced B5 "진전 해시가 라우터 판정 연속 ${n}회 동안 불변입니다 (상한 ${bound})"
 }
 
 gate_b4_cost() {
@@ -73882,7 +73914,7 @@ gate_b4_cost() {
   # every act; ending the run is not a question, so letting suppression reach it
   # would turn a bound into a thing a single grant switches off for good.
   if [ "$pct" -ge 100 ]; then
-    gate_end_run B4 "비용이 선언 천장에 닿았습니다 (${spent}/${declared})"
+    gate_end_run_synced B4 "비용이 선언 천장에 닿았습니다 (${spent}/${declared})"
     return 0
   fi
   # B4 has no counter to restart, so a resolution records the share it was

@@ -169,7 +169,7 @@ def base:
    seat: {config_dir: "/seat"},
    config: {k: {default: {five_hour: $k5, seven_day: $k7}, shift: {five_hour: $ks, seven_day: $ks}},
             c: {five_hour: {default: $c5, by_kind: {}, by_group: {}}, seven_day: {default: $c7, by_kind: {}, by_group: {}}},
-            cap_bp: $cap, ttl_s: {"stage-log": 1800, tracker: 1800}, file_stale_factor: 3},
+            cap_bp: $cap, ttl_s: {"stage-log": 1800, tracker: 1800, "oauth-usage": 1800}, file_stale_factor: 3},
    borrow_path: $bp,
    phase: {state: "valid", phase: "burst", until_epoch: ($now + 3600), burst_length_s: 28800}};
 def ONLY($ids): .inventory.accounts = [$ids[] | A(.)];
@@ -896,6 +896,16 @@ out=$(classify 'ONLY(["a"]) | USE([UW("a"; W(0.1; $now + 3600) + {source: "myste
 expect "모르는 source 의 창은 unknown" "$out" '.groups[0].windows.five_hour.state == "unknown"'
 out=$(classify 'ONLY(["a"]) | USE([UW("a"; W(0.9; $now - 10) + {observed_at_epoch: ($now - 9000)}; W(0.1; $now + 86400))])')
 expect "now ≥ resets_at 인 창은 낡았어도 reset_elapsed" "$out" '.groups[0].windows.five_hour.state == "reset_elapsed" and .accounts[0].class == "R"'
+# 사용량 주소 출처(`oauth-usage`)는 같은 TTL 규칙으로 읽히고, 옛 발행기의 `tracker` 창도 그대로 읽힌다.
+OAU='{source: "oauth-usage"}'
+out=$(classify "ONLY([\"a\"]) | USE([UW(\"a\"; W(0.1; \$now + 3600) + $OAU + {observed_at_epoch: (\$now - 1800)}; W(0.1; \$now + 86400) + $OAU)])")
+expect "oauth-usage 창은 TTL 안이면 known" "$out" '.groups[0].windows.five_hour.state == "known" and .groups[0].windows.seven_day.state == "known"'
+out=$(classify "ONLY([\"a\"]) | USE([UW(\"a\"; W(0.1; \$now + 3600) + $OAU + {observed_at_epoch: (\$now - 1801)}; W(0.1; \$now + 86400) + $OAU)])")
+expect "oauth-usage 창은 TTL 을 넘기면 unknown" "$out" '.groups[0].windows.five_hour.state == "unknown" and .accounts[0].class == "U"'
+out=$(classify "ONLY([\"a\"]) | USE([UW(\"a\"; W(0.9; \$now - 10) + $OAU + {observed_at_epoch: (\$now - 9000)}; W(0.1; \$now + 86400) + $OAU)])")
+expect "oauth-usage 창은 now ≥ resets_at 이면 낡았어도 reset_elapsed" "$out" '.groups[0].windows.five_hour.state == "reset_elapsed" and .accounts[0].class == "R"'
+out=$(classify 'ONLY(["a"]) | USE([UA("a"; 0.1; 0.1)])')
+expect "tracker 창은 그대로 known 으로 읽힌다" "$out" '.groups[0].windows.five_hour.state == "known" and .groups[0].windows.seven_day.state == "known" and .groups[0].windows.five_hour.source == "tracker"'
 out=$(classify 'ONLY(["a"]) | USE([UA("a"; 0.1; 0.1) + {exhausted_until_epoch: ($now + 100)}])')
 expect "exhausted_until_epoch > now 는 소진" "$out" '.accounts[0].class == "X"'
 out=$(classify 'ONLY(["a"]) | USE([UA("a"; 0.1; 1.3)])')
@@ -1670,7 +1680,7 @@ tr_consts_case() {
   cfg=$(route__config_json "$((RUN_PACE_SESSION_WINDOW_PCT_MAX * 100))")
   for pair in K_FIVE_HOUR:.k.default.five_hour K_SEVEN_DAY:.k.default.seven_day K_SHIFT:.k.shift.seven_day \
               C_FIVE_HOUR:.c.five_hour.default C_SEVEN_DAY:.c.seven_day.default \
-              TTL_STAGE_LOG_S:'.ttl_s["stage-log"]' TTL_TRACKER_S:.ttl_s.tracker FILE_STALE_FACTOR:.file_stale_factor \
+              TTL_STAGE_LOG_S:'.ttl_s["stage-log"]' TTL_TRACKER_S:.ttl_s.tracker TTL_OAUTH_USAGE_S:'.ttl_s["oauth-usage"]' FILE_STALE_FACTOR:.file_stale_factor \
               COST_MAX_AGE_S:.cost.max_age_s COST_MAX_N:.cost.max_n COST_MIN_N:.cost.min_n \
               COST_FLOOR_FIVE_HOUR:.cost.floor.five_hour COST_FLOOR_SEVEN_DAY:.cost.floor.seven_day \
               COST_HYG_MIN_FRAMES:.cost.hygiene.min_frames COST_HYG_MIN_COVER:.cost.hygiene.min_cover \
@@ -3065,7 +3075,7 @@ tr_in_run "$TR_RUN_SH" tr_phase_gather_case
 # ===========================================================================
 FX="$repo_root/tests/fixtures/route-usage-contract/usage-reset-passes.json"
 FX_NOW=1800000000
-FX_SHA=cf1241826575fe3ac7d6620dcadfa72335d3f8733470b02f8ce3b91919a46457
+FX_SHA=49e00ea5cfa94659e50fd92dd560571fa6ed582712174de4af99e66f7a54d14d
 FX_JQ='
 def FXINV: .inventory.accounts = [.usage.accounts[].id | A(.) + {config_dir: ("/fixture/" + .)}];
 def FONLY($ids): .inventory.accounts = [$ids[] | A(.) + {config_dir: ("/fixture/" + .)}];

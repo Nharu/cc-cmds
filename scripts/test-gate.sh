@@ -7628,6 +7628,22 @@ WTCPROBE
     { grep -E '^- \*\*(워크트리|브랜치) 정리\*\*' "${WTC_LED:-$WLED}" 2>/dev/null || true; } \
       | awk -v s="$1" 'index($0, s) { print; exit }'
   }
+  wtc_mlines() {
+    # wtc_mlines <고정 문자열> — 원장에서 그 문자열을 담은 메인 워크트리 정리 줄의 수
+    { grep -E '^- \*\*메인 워크트리 정리\*\*' "${WTC_LED:-$WLED}" 2>/dev/null || true; } \
+      | awk -v s="$1" 'index($0, s) { n++ } END { print n + 0 }'
+  }
+  wtc_ahead() {
+    # wtc_ahead <파일> — 메인은 그대로 두고 origin 의 master 만 커밋 하나 앞서게 한다
+    local c="$WD/ahead-$1"
+    ( git clone -q -b master "$WORIGIN" "$c" && cd "$c" && git config user.email t@example.invalid \
+      && git config user.name T && printf '%s\n' "$1" > "$1" && git add -A && git commit -qm "$1" \
+      && git push -q origin master ) >/dev/null 2>&1
+  }
+  wtc_head() {
+    # wtc_head — 메인의 브랜치 이름(분리면 -)과 HEAD 커밋
+    printf '%s@%s' "$(cd "$WMAIN" && git symbolic-ref --quiet --short HEAD || printf -)" "$(cd "$WMAIN" && git rev-parse HEAD)"
+  }
   wtc_wt() {
     # wtc_wt <경로> — 메인의 porcelain 에 그 경로가 등록돼 있으면 있음, 아니면 없음
     local out
@@ -44728,7 +44744,7 @@ check "34o: 교대 스킬이 사람의 새 답을 넘기기 전에 런 범위 �
   "$(grep -cF '**Release a run-scope routing block first.**' "$RP_SHIFT" || true)" "1"
 
 # --- 34k. 전송 단절 리뷰 — 저장물 없이 죽은 리뷰를 같은 경로로 두 번까지 다시 보낸다 ---
-# --- section: 34k | group: cone | covers: act, snapshot | anchors: 34k: 연결 오류로 죽은 리뷰의 게이트 행이 일시 원인=예 를 싣는다, 34k: 리뷰 파견 행이 리포트 경로를 자르지 않고 싣는다, 34k: 셋째 전송 단절 재파견은 rc 3 이고 행이 없다 ---
+# --- section: 34k | group: cone | covers: act, snapshot | anchors: 34k: 연결 오류로 죽은 리뷰의 게이트 행이 일시 원인=예 를 싣는다, 34k: 리뷰 파견 행이 리포트 경로를 자르지 않고 싣는다, 34k: 셋째 전송 단절 재파견은 rc 3 이고 행이 없다, 34k: 서버 오류 500 으로 죽은 리뷰의 게이트 행이 일시 원인=예 를 싣는다, 34k: 일시 원인=예 크래시의 --resume 재부착이 통과해 같은 세션 id 의 새 행을 남긴다, 34k: 일시 원인=예 크래시의 리뷰 재부착이 리포트 경로와 계기를 싣고 통과해 같은 세션 id 의 새 행을 남긴다 ---
 #
 # A REVIEW THAT DIED OF A DROPPED CONNECTION BEFORE SAVING ANYTHING is sent
 # again by the shift with `--recovery '전송 단절'`, and the gate admits it only
@@ -44756,6 +44772,22 @@ case "${CC_TEST_RV_MODE:-}" in
     printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
     printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","result":"tool loop aborted"}\n' "$sid"
     exit 1 ;;
+  s500)
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+    printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":500,"session_id":"%s","result":"API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment."}\n' "$sid"
+    exit 1 ;;
+  s529)
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+    printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"session_id":"%s","result":"API Error: 529 Overloaded"}\n' "$sid"
+    exit 1 ;;
+  s400)
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+    printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":400,"session_id":"%s","result":"API Error: 400 invalid_request_error"}\n' "$sid"
+    exit 1 ;;
+  done)
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+    printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"done"}\n' "$sid"
+    exit 0 ;;
 esac
 exit 0
 STUB
@@ -44889,6 +44921,75 @@ check "34k: 다른 원인의 크래시 행은 일시 원인=아니오 다" \
 rv_n3=$(rv_skill_rows RV2)
 rv_act other RV2 review "$(rv_prompt RV2 "$RV_RP2")" --recovery '전송 단절'
 check "34k: 다른 원인의 크래시 뒤 --recovery 는 rc 3 이고 행이 없다" "$rc/$(rv_skill_rows RV2)" "3/$rv_n3"
+
+# A SERVER ERROR IS TRANSIENT BY ITS STATUS. A review whose stream ends on a
+# 500 or a 529 terminal object is a crash with `일시 원인=예`, the same field the
+# dropped connection above sets; a 400 is a deterministic crash and is not.
+rv_srv() {  # rv_srv <스텁 모드> <세그먼트> — 그 세그먼트를 세우고 첫 리뷰를 그 모드로 파견한다
+  local seg_rc
+  cap_gate "$RV_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment "$2" \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$RV_SEAT" '')" \
+           --rationale x -- 워크트리="$CONE_A" 상태=실행중 선행=없음
+  seg_rc=$rc
+  rv_act "$1" "$2" review "$(rv_prompt "$2" "$(rv_rp34 "$2")")" --trigger '첫 리뷰'
+  rc="$seg_rc/$rc"
+}
+rv_srv s500 RV3
+check "34k: 서버 오류 500 으로 죽은 리뷰의 게이트 행이 일시 원인=예 를 싣는다" \
+  "$rc/$(row_field "$(rv_crash RV3)" '종단 부류')/$(row_field "$(rv_crash RV3)" '일시 원인')" "0/0/크래시/예"
+rv_srv s529 RV4
+check "34k: 서버 오류 529 로 죽은 리뷰의 게이트 행이 일시 원인=예 를 싣는다" \
+  "$rc/$(row_field "$(rv_crash RV4)" '종단 부류')/$(row_field "$(rv_crash RV4)" '일시 원인')" "0/0/크래시/예"
+rv_srv s400 RV5
+check "34k: 400 으로 죽은 리뷰의 게이트 행은 일시 원인=아니오 다" \
+  "$rc/$(row_field "$(rv_crash RV5)" '종단 부류')/$(row_field "$(rv_crash RV5)" '일시 원인')" "0/0/크래시/아니오"
+
+# AND SUCH A CRASH IS RE-ATTACHED. The gate admits a `--resume` on the crashed
+# session whatever the last row's class, so the router's widened rule needs no
+# gate change: the continued attempt runs under the same session id and lands a
+# row of its own beside the crash row. An implement stage carries it here; the
+# review stage, held to its report path and trigger besides, follows below.
+cap_gate "$RV_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment RV6 \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$RV_SEAT" '')" \
+         --rationale x -- 워크트리="$CONE_A" 상태=실행중 선행=없음
+rv_s6=$rc
+rv_act s500 RV6 implement '/cc-cmds:implement-unattended "세그먼트 RV6"'
+rv_i6=$rc
+rv_row6=$(cap_rows 'stage-result' | grep -F '| 세그먼트=RV6 |' | grep -F '| 기록자=게이트 |' | tail -1)
+check "34k: 서버 오류 500 으로 죽은 구현의 게이트 행이 일시 원인=예 를 싣는다" \
+  "$rv_s6/$rv_i6/$(row_field "$rv_row6" '종단 부류')/$(row_field "$rv_row6" '일시 원인')" "0/0/크래시/예"
+rv_sid6=$(row_field "$rv_row6" '세션 id')
+rv_rows6() { { cap_rows 'stage-result' | grep -F '| 세그먼트=RV6 |' | grep -cF "| 세션 id=$rv_sid6 |" || true; } | tr -d ' '; }
+rv_n6=$(rv_rows6)
+rv_act done RV6 implement "계정 사용량 한도나 프로세스 종료, 연결 끊김이나 서버 오류로 앞 턴이 끊겼고, 이제 이어서 진행할 수 있습니다. 중단된 지점부터 하던 절차를 그대로 이어 가세요 — 처음부터 다시 하지 말고, 이미 끝난 라운드와 이미 쓴 절·커밋은 다시 하지 마세요." \
+  --resume "$rv_sid6"
+check "34k: 일시 원인=예 크래시의 --resume 재부착이 통과해 같은 세션 id 의 새 행을 남긴다" \
+  "$rc/$( [ -n "$rv_sid6" ] && [ "$rv_sid6" != "미상" ] && printf 'sid' )/$(rv_rows6)" \
+  "0/sid/$((rv_n6 + 1))"
+
+# A REVIEW STAGE IS RE-ATTACHED WITH ITS REPORT PATH AND TRIGGER. RV3 died of a
+# 500 above, so it qualifies for re-attachment before the crashed-review
+# recovery. The gate holds a review `--resume` to the last dispatch's report
+# path and a declared trigger: the router copy's fixed sentence alone is refused
+# with exit 2 and no row, and the same sentence ending in ` --report-path` with
+# the dispatch's `계기` as `--trigger` — the router rule's review form — passes
+# under the same session id, on the first dispatch's path rather than `-r2`.
+rv_cont=$(grep -oE -- '-p "계정 사용량 한도[^"]*"' \
+  "$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/re-attach.md" | awk 'NR==1')
+rv_cont=${rv_cont#-p \"}; rv_cont=${rv_cont%\"}
+rv_row3=$(rv_crash RV3)
+rv_sid3=$(row_field "$rv_row3" '세션 id')
+rv_rp3=$(row_field "$(rv_last_skill RV3)" '리포트 경로')
+rv_trig3=$(row_field "$(rv_last_skill RV3)" '계기')
+rv_rows3() { { cap_rows 'stage-result' | grep -F '| 세그먼트=RV3 |' | grep -cF "| 세션 id=$rv_sid3 |" || true; } | tr -d ' '; }
+rv_n3s=$(rv_skill_rows RV3); rv_n3r=$(rv_rows3)
+rv_act done RV3 review "$rv_cont" --resume "$rv_sid3" --trigger "$rv_trig3"
+check "34k: 리포트 경로 없는 고정 문장만의 리뷰 재부착은 rc 2 이고 행이 없다" \
+  "$rc/$(rv_skill_rows RV3)/$(rv_rows3)" "2/$rv_n3s/$rv_n3r"
+rv_act done RV3 review "$rv_cont --report-path $rv_rp3" --resume "$rv_sid3" --trigger "$rv_trig3"
+check "34k: 일시 원인=예 크래시의 리뷰 재부착이 리포트 경로와 계기를 싣고 통과해 같은 세션 id 의 새 행을 남긴다" \
+  "$rc/$( [ -n "$rv_sid3" ] && [ "$rv_sid3" != "미상" ] && [ -n "$rv_rp3" ] && printf 'sid' )/$rv_trig3/$(rv_rows3)/$(row_field "$(rv_last_skill RV3)" '리포트 경로')" \
+  "0/sid/첫 리뷰/$((rv_n3r + 1))/$rv_rp3"
 CAP_STUB="$RV_CAP_STUB_SAVE"
 
 # --- 34l. 전송 단절 교대 — 무기록 교대를 연결 확인 뒤에 다시 띄운다 ---------------
@@ -73712,7 +73813,7 @@ unset -f drv_new drv_skip
 
 # ---------------------------------------------------------------------------
 # 104d. 런 완주 정리 — 게이트 호출 자리와 판독 함수의 정의 수
-# --- section: 104d | covers: worktree-cleanup, gate_rows | anchors: 104d: 게이트의 정리 호출은 두 종단 갈래에 하나씩이다, 104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩이다 ---
+# --- section: 104d | covers: worktree-cleanup, gate_rows, gate_end_run_synced | anchors: 104d: 게이트의 정리 호출은 두 종단 갈래에 하나씩이다, 104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩이다, 104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다 ---
 #
 # 정적 판독. 주석 줄을 뺀 gate.sh 에서 호출 줄이 둘이고, 하나는 수락 분기의
 # 처분 보고서 줄 바로 뒤에 와서 같은 분기의 ended 발화보다 앞서며, 다른 하나는
@@ -73742,7 +73843,142 @@ check "104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩
   "gate_rows=1 gate_row_field=1 gate_pending_approval_ids=1 "
 check "104d: 정의는 정리 파일 쪽에 있다" \
   "$( { grep -cE '^(gate_rows|gate_row_field|gate_pending_approval_ids)\(\)' "$WTC_SRC" || true; } )" "3"
-unset d104 c104 p104 f104 d104n
+# 경계 종료는 감싼 함수 하나로만 간다. 주석 줄을 빼고, 감싼 함수 이름을 지운 뒤에도
+# `gate_end_run` 을 부르는 줄은 감싼 함수 본문 안의 한 줄뿐이어야 한다.
+e104=$(awk '
+  /^gate_end_run_synced\(\)/ { inw = 1 }
+  /^[[:space:]]*#/ { next }
+  { l = $0; gsub(/gate_end_run_synced/, "", l) }
+  l ~ /(^|[^_[:alnum:]])gate_end_run([^_[:alnum:](]|$)/ { print (inw ? "감싼" : NR) }
+  inw && /^}/ { inw = 0 }' "$GATE" | paste -s -d, -)
+check "104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다" "$e104" "감싼"
+check "104d: 감싼 함수 본문이 경계 모드 메인 정리를 부른다" \
+  "$(awk '/^gate_end_run_synced\(\)/ { on = 1 } on && !/^[[:space:]]*#/ && /wtc_main_sync 경계/ { n++ } on && /^}/ { on = 0 } END { print n + 0 }' "$GATE")" "1"
+unset d104 c104 p104 f104 d104n e104
+
+# ---------------------------------------------------------------------------
+# 104e. 런 종료 메인 워크트리 정리 — 베이스 유지와 최신화
+# --- section: 104e | group: wtc | covers: worktree-cleanup, wtc_main_sync, wtc_run, wtc_sweep, gate_end_run_synced | anchors: 104e: 베이스의 메인이 원격 최신으로 당겨진다, 104e: 원격에 같은 커밋으로 올라간 브랜치에서 베이스로 바꾸고 당긴다, 104e: 완주가 아닌 런도 머지가 있으면 메인을 당긴다, 104e: 메인이 앉아 있던 머지된 세그먼트 브랜치는 전환 뒤 지워진다, 104e: 살아 있는 스테이지가 있으면 생략 줄만 남기고 표지를 잡지 않는다 ---
+#
+# 정리 루틴을 게이트의 소싱 전용 판본에서 부르고, 메인 워크트리의 브랜치·HEAD·파일과
+# 원장의 `메인 워크트리 정리` 줄을 본다. origin 만 앞서게 하는 것은 따로 받은 복제본이다.
+# ---------------------------------------------------------------------------
+pre_wtc
+
+# 1 · 9 — 베이스에 있고 origin 이 한 커밋 앞선 완주 런. 다시 불러도 줄이 늘지 않는다.
+wtc_new
+wtc_seg M1 머지됨
+h1=$(cd "$WMAIN" && git rev-parse HEAD)
+wtc_ahead f1; r1=$(git --git-dir="$WORIGIN" rev-parse master)
+wtc_end
+out=$(wtc_call 라우터)
+check "104e: 베이스의 메인이 원격 최신으로 당겨진다" \
+  "$(wtc_head)/$(wtc_mlines "정리 · main · $WMAIN · 당김 $(printf '%s' "$h1" | cut -c1-12)..$(printf '%s' "$r1" | cut -c1-12)")/$(wtc_mlines '')/${out##*|}" \
+  "master@$r1/1/1/rc=0"
+wtc_call 라우터 >/dev/null
+wtc_call 드라이버 >/dev/null
+check "104e: 다시 부르면 메인 줄이 늘지 않는다" "$(wtc_mlines '')" "1"
+
+# 2 — 원격에 같은 커밋으로 올라간 다른 브랜치.
+wtc_new
+wtc_seg M2 머지됨
+( cd "$WMAIN" && git switch -q -c feat/side && printf 's\n' > s.txt && git add s.txt && git commit -qm side \
+  && git push -q origin feat/side ) >/dev/null 2>&1
+wtc_ahead f2; r2=$(git --git-dir="$WORIGIN" rev-parse master)
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: 원격에 같은 커밋으로 올라간 브랜치에서 베이스로 바꾸고 당긴다" \
+  "$(wtc_head)/$(wtc_br feat/side)/$(wtc_mlines "정리 · main · $WMAIN · 전환 feat/side→master · 당김 ")" "master@$r2/있음/1"
+
+# 3 — 원격에 없는 커밋을 가진 브랜치.
+wtc_new
+wtc_seg M3 머지됨
+( cd "$WMAIN" && git switch -q -c local/only && printf 'l\n' > l.txt && git add l.txt && git commit -qm l ) >/dev/null 2>&1
+h3=$(wtc_head)
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: 원격에 없는 커밋의 브랜치는 그대로 둔다" \
+  "$(wtc_head)/$(wtc_mlines "보존 · main · $WMAIN · 사유=전환 불안전(local/only — 베이스에 머지되지 않았고 원격과 같은 커밋도 아님)")" "$h3/1"
+
+# 4 — 추적 변경. stash 하지 않는다.
+wtc_new
+wtc_seg M4 머지됨
+wtc_ahead f4
+printf 'changed\n' > "$WMAIN/a.txt"; h4=$(wtc_head)
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: 추적 변경이 있으면 바꾸지도 당기지도 않는다" \
+  "$(wtc_head)/$(cat "$WMAIN/a.txt")/$(cd "$WMAIN" && git stash list | awk 'NF' | wc -l | tr -d ' ')/$(wtc_mlines "보존 · main · $WMAIN · 사유=커밋하지 않은 추적 변경")" \
+  "$h4/changed/0/1"
+
+# 5 — 로컬 커밋과 다른 원격 커밋.
+wtc_new
+wtc_seg M5 머지됨
+wtc_ahead f5
+( cd "$WMAIN" && printf 'loc\n' > loc.txt && git add loc.txt && git commit -qm loc ) >/dev/null 2>&1
+h5=$(wtc_head)
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: 갈라진 베이스는 당기지 않는다" "$(wtc_head)/$(wtc_mlines '사유=로컬과 원격이 갈라짐')" "$h5/1"
+
+# 6 — 마감으로 끝난 런의 머지됨. 세그먼트 워크트리는 남는다.
+wtc_new
+wtc_seg M6 머지됨; w6m="$WW"
+wtc_ahead f6; r6=$(git --git-dir="$WORIGIN" rev-parse master)
+wtc_end 마감 -
+wtc_call 라우터 >/dev/null
+check "104e: 완주가 아닌 런도 머지가 있으면 메인을 당긴다" \
+  "$(wtc_wt "$w6m")/$(wtc_lines '생략 — 종료 행 재킥 원인 마감 · 종료 부류 없음')/$(wtc_lines '')/$(wtc_head)/$(wtc_mlines '정리 · main · ')" \
+  "있음/1/1/master@$r6/1"
+
+# 7 — 머지됨이 없는 완주 런.
+wtc_new
+wtc_seg M7 완료
+wtc_ahead f7; h7=$(wtc_head)
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: 머지가 없는 런은 메인을 건드리지 않는다" \
+  "$(wtc_head)/$(wtc_mlines '생략 — 이 런의 머지 없음')/$(wtc_mlines '')" "$h7/1/1"
+
+# 8 — 닿지 않는 origin.
+wtc_new
+wtc_seg M8 머지됨
+h8=$(wtc_head)
+( cd "$WMAIN" && git remote set-url origin "$WD/no-such.git" )
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: fetch 가 실패하면 메인을 그대로 둔다" "$(wtc_head)/$(wtc_mlines "보존 · main · $WMAIN · 사유=원격 fetch 실패(git 종료 ")" "$h8/1"
+
+# 10 — 메인이 이 런의 머지된 세그먼트 브랜치에 앉아 있던 완주 런.
+wtc_new
+b10="seg/$WRID-M10"
+( cd "$WMAIN" && git switch -q -c "$b10" && printf 'm\n' > m.txt && git add m.txt && git commit -qm m \
+  && git push -q -u origin "$b10" ) >/dev/null 2>&1
+wtc_row segment id=M10 상태=머지됨 "워크트리=$WD/main-run-$WRID-M10" "브랜치=$b10"
+wtc_end
+wtc_call 라우터 >/dev/null
+check "104e: 메인이 앉아 있던 머지된 세그먼트 브랜치는 전환 뒤 지워진다" \
+  "$(wtc_head | cut -d@ -f1)/$(wtc_br "$b10")/$(wtc_mlines "전환 ${b10}→master · 이미 최신")/$(wtc_lines "삭제 · $b10 · 세그먼트 M10")" "master/없음/1/1"
+
+# 11 — 경계 모드. done 이 없으면 아무것도 없고, 살아 있는 스테이지가 있으면 생략 줄만 남는다.
+wtc_new
+wtc_seg M11 머지됨; w11m="$WW"
+wtc_ahead f11; r11=$(git --git-dir="$WORIGIN" rev-parse master); h11=$(wtc_head)
+wtc_end
+out=$(wtc_call wtc_main_sync 경계)
+check "104e: 경계 모드는 done 이 없으면 아무것도 하지 않는다" "$(wtc_mlines '')/$(wtc_head)/${out##*|}" "0/$h11/rc=0"
+printf '2026-01-01T00:00:00Z 종단 — 경계 B4 · 근거 x\n' > "$WRUN/done"
+wtc_call eval 'cc_live_stages() { printf 2; }; wtc_main_sync 경계' >/dev/null
+check "104e: 살아 있는 스테이지가 있으면 생략 줄만 남기고 표지를 잡지 않는다" \
+  "$(wtc_mlines '생략 — 살아 있는 스테이지·릴레이(2)')/$(wtc_mlines '')/$( [ -d "$WRUN/main-sync.once" ] && printf 있음 || printf 없음)/$(wtc_head)" \
+  "1/1/없음/$h11"
+wtc_call wtc_main_sync 경계 >/dev/null
+check "104e: 살아 있는 것이 없으면 경계 모드가 당긴다" \
+  "$(wtc_head)/$(wtc_mlines '정리 · main · ')/$( [ -d "$WRUN/main-sync.once" ] && printf 있음 || printf 없음)" "master@$r11/1/있음"
+wtc_call 라우터 >/dev/null
+check "104e: 경계 쪽이 먼저 했어도 뒤의 정리가 세그먼트를 치우고 메인 줄은 늘지 않는다" \
+  "$(wtc_wt "$w11m")/$(wtc_mlines '')" "없음/2"
+unset h1 r1 r2 h3 h4 h5 w6m r6 h7 h8 b10 w11m r11 h11
 
 # ---------------------------------------------------------------------------
 # 108. 리뷰어 런 — 리뷰 전용 세그먼트의 계획·리뷰 줄·쓰기 거절·게시·대조
@@ -78633,8 +78869,9 @@ unset t120_strays t120_sl t120_fake t120_fs t120_ns t120_l t120_rd t120_a t120_b
 # 초안과 이미 게시된 증인에는 아무것도 바꾸지 않는지를 게이트 경유로 잰다.
 #
 # 스테이지 호출자의 다이제스트는 벡터 반쪽이 자기 세그먼트로 좁힌 투영이고, 팁
-# 반쪽의 조상 탐색은 일상 행(스테이지의 `읽기`·`트리밖쓰기` exec 행)을 세지 않고
-# 그 밖의 행만 여덟 개까지 센다. 원장 끝 512행 밖은 보지 않는다. 종단 시험은 픽스처
+# 반쪽의 조상 탐색은 일상 행(스테이지의 `읽기` exec 행과 `도달=런로컬` 인 `트리밖쓰기`
+# exec 행)을 세지 않고 그 밖의 행만 여덟 개까지 센다 — 도달이 런로컬이 아닌
+# `트리밖쓰기` 행은 그 밖의 행이다. 원장 끝 512행 밖은 보지 않는다. 종단 시험은 픽스처
 # 세계에서 게이트를 프로세스로 부르고, 행 종류의 분류와 512행 상한은 게이트를
 # 소스 모드로 읽어 합성 원장에 건다 — 512행을 게이트로 쌓으면 이 절 하나가 몇 분이
 # 걸리고, 분류와 상한이 읽는 것은 행의 문면뿐이기 때문이다.
@@ -78690,7 +78927,9 @@ u121_rows() { grep -c '^- `' "$TG_L" 2>/dev/null || true; }
 
 # --- (가)·(나) 게시 도우미 한 번 -------------------------------------------------
 u121_pub="$repo_root/plugins/cc-cmds/orchestrator/cc-team-witness-publish.sh"
-u121_wd="$TG/cc-team-witness-u121.d"
+# 게시 도우미는 증인 디렉터리의 부모가 증인 루트인지 보므로, 픽스처 세계의
+# `XDG_STATE_HOME` 아래 `cc-cmds/design` 에 둔다.
+u121_wd="$TG_STATE/cc-cmds/design/cc-team-witness-u121.d"
 mkdir -p "$u121_wd/partial"
 u121_w="$u121_wd/rev-a.round-1.md"
 u121_d1="$u121_wd/.rev-a.round-1.0123456789abcdef"
@@ -78834,8 +79073,17 @@ u121_row() {
   U121_I=$((U121_I + 1))
   local p; p=$(printf '%064x' "$U121_I")
   case "$1" in
-    읽기|트리밖쓰기|워크트리쓰기|외부상태변경)
-      printf -- '- `자율 승인` | kind= | 결정=exec | 대상=a | 세그먼트=SA | 축2=%s | 행위자=스테이지 | 근거=x | prev=%s\n' "$1" "$p" ;;
+    읽기|워크트리쓰기|외부상태변경)
+      printf -- '- `자율 승인` | kind= | 결정=exec | 대상=a | 세그먼트=SA | 축2=%s | 행위자=스테이지 | 도달=- | 유도 도달=- | 근거=x | prev=%s\n' "$1" "$p" ;;
+    # `트리밖쓰기` 는 `도달` 로 갈린다: 런로컬만 일상이다. 종류 이름에 x 를 쓰지 않는다
+    # (채움 문법이 `<종류>x<수>` 다).
+    트리밖쓰기)
+      printf -- '- `자율 승인` | kind= | 결정=exec | 대상=a | 세그먼트=SA | 축2=트리밖쓰기 | 행위자=스테이지 | 도달=런로컬 | 유도 도달=- | 근거=x | prev=%s\n' "$p" ;;
+    런밖prod|런밖기기전역|런밖미상|런밖-)
+      printf -- '- `자율 승인` | kind= | 결정=exec | 대상=a | 세그먼트=SA | 축2=트리밖쓰기 | 행위자=스테이지 | 도달=%s | 유도 도달=- | 근거=x | prev=%s\n' "${1#런밖}" "$p" ;;
+    # 유도 도달만 런로컬인 행: 키 경계가 달라 `도달` 로 읽히지 않는다.
+    런밖유도)
+      printf -- '- `자율 승인` | kind= | 결정=exec | 대상=a | 세그먼트=SA | 축2=트리밖쓰기 | 행위자=스테이지 | 도달=prod | 유도 도달=런로컬 | 근거=x | prev=%s\n' "$p" ;;
     결과)  printf -- '- `자율 승인` | kind= | 결정=결과 | 대상=a | 세그먼트=SA | 축2=읽기 | 근거=rc=1 | prev=%s\n' "$p" ;;
     라우터) printf -- '- `자율 승인` | kind=x | 결정=act | 대상=a | 세그먼트=SA | 축2=읽기 | 행위자=라우터 | 근거=x | prev=%s\n' "$p" ;;
     승인)  printf -- '- `승인` | 승인 id=A121-%s | 상태=대기 | 막는 세그먼트=SA | prev=%s\n' "$U121_I" "$p" ;;
@@ -78876,12 +79124,30 @@ u121_case 1 '외부상태변경 스테이지 exec 행 9개'        읽기   외�
 u121_case 1 '워크트리쓰기 스테이지 exec 행 9개'        읽기   워크트리쓰기x9
 u121_case 1 '라우터 act 행 9개'                       읽기   라우터x9
 u121_case 1 '승인 행 9개'                             읽기   승인x9
+u121_case 0 '도달=런로컬 트리밖쓰기 행 40개'           읽기   트리밖쓰기x40
+u121_case 1 '도달=prod 트리밖쓰기 행 9개'              읽기   런밖prodx9
+u121_case 0 '도달=prod 트리밖쓰기 행 8개'              읽기   런밖prodx8
+u121_case 1 '도달=기기전역 트리밖쓰기 행 9개'          읽기   런밖기기전역x9
+u121_case 0 '도달=기기전역 트리밖쓰기 행 8개'          읽기   런밖기기전역x8
+u121_case 1 '도달=미상 트리밖쓰기 행 9개'              읽기   런밖미상x9
+u121_case 0 '도달=미상 트리밖쓰기 행 8개'              읽기   런밖미상x8
+u121_case 1 '도달=- 트리밖쓰기 행 9개'                 읽기   런밖-x9
+u121_case 0 '도달=- 트리밖쓰기 행 8개'                 읽기   런밖-x8
+u121_case 1 '유도 도달만 런로컬인 트리밖쓰기 행 9개'   읽기   런밖유도x9
+u121_case 0 '런밖 행 8개 사이에 런로컬 행'             읽기   런밖prodx4 트리밖쓰기x10 런밖미상x4 트리밖쓰기x10
 u121_case 0 '팁 행 뒤 일상 행 511개 (끝 512행 안)'     읽기   읽기x511
 u121_case 1 '팁 행 뒤 일상 행 512개 (끝 512행 밖)'     읽기   읽기x512
 u121_led "$L121" 읽기 읽기x3
 g121_none=$(u121_anc "$L121" 2222222222222222222222222222222222222222222222222222222222222222)
 [ "$g121_none" = 1 ] || g121="$g121 [원장에 없는 팁: rc=$g121_none]"
 check "121: 탐색 — 일상 행은 세지 않고 그 밖의 행을 여덟까지, 끝 512행 안에서 찾는다" "${g121:-없음}" "없음"
+# 위 묶음의 도달 칸만 따로 이름 붙여 둔다 — 아래 판정이 한 줄로 보이게.
+g121=""
+u121_case 1 '도달=prod 9개'   읽기 런밖prodx9
+u121_case 1 '도달=기기전역 9개' 읽기 런밖기기전역x9
+u121_case 1 '도달=미상 9개'   읽기 런밖미상x9
+u121_case 0 '도달=런로컬 40개' 읽기 트리밖쓰기x40
+check "121: 탐색 — 도달이 런로컬이 아닌 트리밖쓰기 행은 그 밖의 행으로 세고 런로컬만 일상이다" "${g121:-없음}" "없음"
 
 # 벡터 — 기준 원장은 픽스처 세계의 실제 원장 사본이다(세그먼트 SA 행과 SB 행이 있다).
 V121="$TG/u121-vec.md"

@@ -97,15 +97,23 @@ case "${ROUTE_COST_READ_MAX_BYTES:-}" in
   8388608) ;;
   *) readonly ROUTE_COST_READ_MAX_BYTES=8388608 ;;
 esac
-# 스테이지 로그 출처의 TTL. 트래커 출처와 같은 값이지만 이름을 공유하지 않는다 —
-# 한쪽을 고칠 때 다른 쪽이 따라 움직이면 안 된다.
+# 출처별 TTL. 스테이지 로그·트래커·사용량 주소 세 출처가 같은 값이지만 이름을
+# 공유하지 않는다 — 한쪽을 고칠 때 다른 쪽이 따라 움직이면 안 된다.
 case "${ROUTE_TTL_STAGE_LOG_S:-}" in
   1800) ;;
   *) readonly ROUTE_TTL_STAGE_LOG_S=1800 ;;
 esac
+# 트래커 출처는 cc-lane 의 옛 발행기가 내는 창이다. 새 발행기가 설치되기 전까지
+# 그 창을 읽어야 계정이 모름으로 떨어지지 않으므로 남겨 둔다.
 case "${ROUTE_TTL_TRACKER_S:-}" in
   1800) ;;
   *) readonly ROUTE_TTL_TRACKER_S=1800 ;;
+esac
+# 사용량 주소 출처(`oauth-usage`)는 cc-lane 발행 에이전트가 계정마다 OAuth 사용량
+# 주소를 직접 불러 얻은 창이다.
+case "${ROUTE_TTL_OAUTH_USAGE_S:-}" in
+  1800) ;;
+  *) readonly ROUTE_TTL_OAUTH_USAGE_S=1800 ;;
 esac
 case "${ROUTE_FILE_STALE_FACTOR:-}" in
   3) ;;
@@ -2545,7 +2553,7 @@ route__config_json() {
   jq -cn \
     --argjson k5 "$ROUTE_K_FIVE_HOUR" --argjson k7 "$ROUTE_K_SEVEN_DAY" --argjson ks "$ROUTE_K_SHIFT" \
     --argjson c5 "$ROUTE_C_FIVE_HOUR" --argjson c7 "$ROUTE_C_SEVEN_DAY" \
-    --argjson tl "$ROUTE_TTL_STAGE_LOG_S" --argjson tt "$ROUTE_TTL_TRACKER_S" \
+    --argjson tl "$ROUTE_TTL_STAGE_LOG_S" --argjson tt "$ROUTE_TTL_TRACKER_S" --argjson to "$ROUTE_TTL_OAUTH_USAGE_S" \
     --argjson ff "$ROUTE_FILE_STALE_FACTOR" --argjson cap "${1:-null}" \
     --argjson ca "$ROUTE_COST_MAX_AGE_S" --argjson cn "$ROUTE_COST_MAX_N" --argjson cm "$ROUTE_COST_MIN_N" \
     --argjson f5 "$ROUTE_COST_FLOOR_FIVE_HOUR" --argjson f7 "$ROUTE_COST_FLOOR_SEVEN_DAY" \
@@ -2557,7 +2565,7 @@ route__config_json() {
       c: {five_hour: {default: $c5, by_kind: {}, by_group: {}}, seven_day: {default: $c7, by_kind: {}, by_group: {}}},
       cost: {max_age_s: $ca, max_n: $cn, min_n: $cm, floor: {five_hour: $f5, seven_day: $f7},
              hygiene: {min_frames: $hf, min_cover: $hc}},
-      cap_bp: $cap, ttl_s: {"stage-log": $tl, tracker: $tt}, file_stale_factor: $ff, rest_min_mass: $rm,
+      cap_bp: $cap, ttl_s: {"stage-log": $tl, tracker: $tt, "oauth-usage": $to}, file_stale_factor: $ff, rest_min_mass: $rm,
       affinity: {ttl_s: $at, hold_pct: $ah}, ask: {resume_n: $an}}'
 }
 
