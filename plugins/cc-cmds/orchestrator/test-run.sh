@@ -14373,9 +14373,15 @@ m34_main() {  # m34_main <이름> <plan.tsv 본문> [실패할 세그먼트] [�
     M34FAIL="${3:-}"; M34DEF="${4:-}"
     : > "$LEDGER"
     [ -z "${M34APPROVED:-}" ] || visual_approval_why() { return 0; }
-    [ -z "${M34STOP:-}" ] || slice_screen_stopped() {
-      [ "$M34STOP" != FAIL ] || { printf '정지 판독 실패 — 픽스처'; return 1; }
-      printf '%b' "$M34STOP"
+    # The fixture documents sit outside a repository, where the real
+    # `visual-check.sh stopped` cannot locate a sidecar and fails; the stop list
+    # is the stub's, empty unless M34STOP names screens or FAIL.
+    slice_screen_stopped() {
+      case "${M34STOP:-}" in
+        '') return 0 ;;
+        FAIL) printf '정지 판독 실패 — 픽스처'; return 1 ;;
+        *) printf '%b' "$M34STOP" ;;
+      esac
     }
     design_arm() { return 0; }
     dispatch_stage() { printf '0' > "$RUN_DIR/$1.rc"; }
