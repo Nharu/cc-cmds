@@ -438,6 +438,49 @@ sessions with settings whose `enabledPlugins` turns every account plugin off and
 keeps only its own `--plugin-dir` copy with its own witness hook, so this hook
 does not run there.
 
+## The Recraft cap hook
+
+`recraft-pretool.sh` is not registered in `hooks.json`. The gate writes it
+into the settings of the unattended visual stage alone, as a `PreToolUse`
+entry with the matcher `mcp__recraft__.*` that runs
+`bash '<hooks>/recraft-pretool.sh' --run-dir '<run directory>' --cap <n>`, beside
+the two allow entries `mcp__recraft__get_user` and
+`mcp__recraft__generate_image`. `<n>` is the `**Recraft 상한**` of the run's
+frozen interview record, read by `visual-config.sh snapshot --part recraft`
+when the settings are rendered. The run hook judges Bash only, so the image
+count is held here.
+
+**What it decides.**
+
+- `mcp__recraft__get_user` gets no decision; the allow list lets it through.
+- `mcp__recraft__generate_image` counts `tool_input.n` (1 when absent; a value
+  that is not an integer of 1 or more is refused). Holding the lock directory
+  `<run directory>/recraft/usage.lock`, it adds n to the sum of the third
+  column of `<run directory>/recraft/usage.tsv`. Over the cap it refuses with a
+  reason that begins `Recraft 상한 도달 — 사용 <sum>장 / 상한 <n>장`; otherwise
+  it appends one row `<UTC ISO>\t<stage id>\t<n>\t<model or ->` and gives no
+  decision. The count is what the call asked for: a call that then fails is not
+  taken back.
+- Every other `mcp__recraft__` tool is refused.
+
+**Closed on every doubt.** A missing or malformed argument, an unreadable
+payload, no `jq` and a usage row whose third column is not a whole number are
+refused. A refusal is a `permissionDecision: "deny"` line with exit 0; without
+`jq` it is the reason on stderr with exit 2.
+
+**The lock.** The hook waits about five seconds for the lock directory. When it
+still cannot take it, it removes the directory only when that directory is
+older than two minutes — a hook run takes well under a second, so such a lock
+was left by a run that was cut off — and tries once more; otherwise it refuses
+with a reason that begins `Recraft 상한 훅 잠금 실패`.
+
+**A re-kickoff keeps the count.** When a run inherits another run's record
+(the manifest's `사전 인가` row `이어받은 런=<run id>`), the gate's settings
+render writes the source run's sum as the first row of the new usage record,
+with the stage id `이월` and the model `-`, before any stage runs; an
+unreadable source record carries over the whole cap.
+`scripts/test-recraft-pretool-hook.sh` checks the cases.
+
 ## The test-gate full-run hook
 
 `test-gate-full-pretool.sh` is a second `PreToolUse` entry with the matcher

@@ -581,6 +581,7 @@ ORCH_TESTS := \
 	scripts/test-waiting-decisions.sh \
 	scripts/test-halt-question.sh \
 	scripts/test-visual-config.sh \
+	scripts/test-recraft-pretool-hook.sh \
 	scripts/test-interview-check.sh \
 	scripts/test-visual-check.sh \
 	scripts/test-visual-asset.sh \
