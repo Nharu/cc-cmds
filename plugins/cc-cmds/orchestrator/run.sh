@@ -9695,6 +9695,23 @@ visual_sidecar_published() {
   grep -qxF '**상태**: 발행됨' "$sc" 2>/dev/null
 }
 
+visual_sidecar_screenless_reviewed() {
+  # visual_sidecar_screenless_reviewed <document path> — 0 when this document
+  # owns the sidecar (`owner-doc` in its head, read as `visual-check.sh` reads
+  # it), its state line reads `검토 통과` and it holds no `### 화면 ` block:
+  # every screen of the visual stage stopped on the Recraft asset stop list,
+  # so the publish stage has nothing to publish.
+  local sc key owner
+  sc=$(visual_sidecar_path "$1") || return 1
+  [ -f "$sc" ] || return 1
+  key=$(visual_doc_key "$1") || return 1
+  owner=$(sed -n '1,2p' "$sc" | { grep -E '^<!-- cc-visual v1;' || true; } | sed -n '1p' \
+    | sed -nE 's/^.*owner-doc=([^;]*);.*$/\1/p' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  [ -n "$owner" ] && [ "$owner" = "$key" ] || return 1
+  grep -qxF '**상태**: 검토 통과' "$sc" 2>/dev/null || return 1
+  ! grep -qE '^### 화면 ' "$sc" 2>/dev/null
+}
+
 visual_publish_artifact_complete() {
   # visual_publish_artifact_complete <stream file> — the publish stage produced
   # what it owes: its terminal literal is in the stream, and either the sidecar
@@ -9708,9 +9725,13 @@ visual_publish_artifact_complete() {
   # `승인` to the run's `디자인-시스템-판정` record stands behind it
   # (`visual_ds_confirm_provenance`), and this document's sidecar is absent or
   # pins another palette (`visual_system_unpinned`), so the screens are the
-  # re-dispatched visual stage's work.
+  # re-dispatched visual stage's work. A `검토 통과` sidecar this document owns
+  # with no `### 화면 ` block ends the stage too: every screen stopped on the
+  # Recraft asset stop list, so nothing was there to publish
+  # (`visual_sidecar_screenless_reviewed`).
   grep -qF "$LIT_VISUAL_PUBLISH_TERMINAL" "$1" 2>/dev/null || return 1
   visual_sidecar_published "${DOC:-}" && return 0
+  visual_sidecar_screenless_reviewed "${DOC:-}" && return 0
   visual_publish_standing_refusal >/dev/null && return 0
   visual_confirm_approved_here "${DOC:-}" \
     && visual_ds_confirm_provenance "${DOC:-}" >/dev/null \
@@ -15844,6 +15865,35 @@ slice_is_screen() {
   esac
 }
 
+slice_screen_stopped() {
+  # slice_screen_stopped <doc> <slice id> — prints, one per line, the screens
+  # of this slice that the visual sidecar's `### 자산 정지` block names: the
+  # slice's own `**화면**` ids, every stopped screen when the slice carries no
+  # `**화면**`, none for `없음`. Prints nothing and returns 0 when no screen of
+  # the slice is stopped. When `visual-check.sh stopped` fails, prints its
+  # output and returns 1, so a caller never reads an unreadable block as
+  # "nothing stopped".
+  local doc=$1 id=$2 v out rc=0 s
+  v=$(slice_field "$doc" "$id" '화면')
+  [ "$v" = "없음" ] && return 0
+  out=$(bash "$ORCH_DIR/visual-check.sh" stopped "$doc" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$out"
+    return 1
+  fi
+  [ -n "$out" ] || return 0
+  if [ -z "$v" ]; then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    case ", $v," in
+      *", $s,"*) printf '%s\n' "$s" ;;
+    esac
+  done <<<"$out"
+}
+
 # ---------------------------------------------------------------------------
 # The visual publish stage (`S2P`, kind `visual-publish`). It runs after the
 # visual stage, publishes the screens at the pinned lane and halts on the
@@ -16829,8 +16879,23 @@ main_loop_body() {
     # A SCREEN SLICE WAITS FOR ITS SCREENS' APPROVAL, and is parked before
     # `segment_cycle` cuts its branch: a branch cut tonight would make the
     # morning's run adopt it and open with a review instead of planning it.
+    # A screen slice whose screens the visual stage left on the Recraft asset
+    # stop list is parked before the approval question: its screens have no
+    # asset to implement against, approved or not.
     if [ -n "$DOC" ] && slice_is_screen "$DOC" "$seg"; then
-      local _vwhy
+      local _vwhy _vstop
+      if ! _vstop=$(slice_screen_stopped "$DOC" "$seg"); then
+        park "$seg" cone 막힘 "Recraft 자산 정지 판독 실패" \
+          "Recraft 자산 정지 판독 실패 — $_vstop" \
+          "" "$seg" "" "" "" 시각승인대기
+        parked=$((parked + 1)); continue
+      fi
+      if [ -n "$_vstop" ]; then
+        park "$seg" cone 막힘 "Recraft 자산 정지 화면 대기" \
+          "Recraft 자산 정지 화면 대기 — ${_vstop//$'\n'/, }" \
+          "" "$seg" "" "" "" 시각승인대기
+        parked=$((parked + 1)); continue
+      fi
       if ! _vwhy=$(visual_approval_why); then
         park "$seg" cone 막힘 "시각 승인 대기" \
           "화면 슬라이스의 화면이 고정 좌석에서 구현 승인되지 않았다 — $_vwhy" \

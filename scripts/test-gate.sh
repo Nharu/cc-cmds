@@ -17635,10 +17635,24 @@ printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
 mkdir -p "$WT/docs/visual"
 printf '# 픽스처 설계\n' > "$WT/docs/fixture-design-15vp.md"
 SC15VP="$WT/docs/visual/docs-fixture-design-15vp.md"
-printf '# 시각 사이드카\n\n**상태**: 검토 통과\n' > "$SC15VP"
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=docs/fixture-design-15vp.md; -->\n\n**상태**: 검토 통과\n\n### 화면 home\n' > "$SC15VP"
 check "15vp: 픽스처 문서의 사이드카 경로가 그 사이드카다 (아래가 공허하지 않다)" \
   "$(vp15 "$VP15/m.md" - 'visual_sidecar_reviewed "$DOC" && printf 검토통과')" "검토통과"
 check "15vp: 종결 문구만 있는 발행 단계는 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+# Every screen stopped on the Recraft asset stop list leaves a `검토 통과`
+# sidecar with no screen block: the terminal literal over it is the artifact,
+# but only for a sidecar this document owns.
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=docs/fixture-design-15vp.md; -->\n\n**상태**: 검토 통과\n\n### 자산 정지\n\n- home · 상한 도달 · 생성 · 2026-11-28\n' > "$SC15VP"
+check "15vp: 화면 블록 없는 검토 통과 사이드카와 종결 문구는 산출이다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=0"
+check "15vp: 화면 블록 없는 검토 통과 사이드카도 종결 문구 없이는 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/empty.txt")" "rc=1"
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=docs/other-design.md; -->\n\n**상태**: 검토 통과\n' > "$SC15VP"
+check "15vp: 다른 문서 소유의 화면 블록 없는 검토 통과 사이드카는 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n' > "$SC15VP"
+check "15vp: 소유 표지 없는 화면 블록 없는 검토 통과 사이드카는 산출이 아니다" \
   "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
 printf '# 시각 사이드카\n\n**상태**: 발행됨\n' > "$SC15VP"
 check "15vp: 발행됨 사이드카와 종결 문구는 산출이다" \
@@ -17712,6 +17726,51 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+check "15vp: stopped 는 다른 스테이지에서도 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" stopped "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+# `visual-asset.sh`: `fetch` downloads a paid generation and is the visual
+# step's (and the reflection's) alone, on the run's own document; `place` adds
+# the publish stage; `collapse` takes the same callers and an output under the
+# run directory; `render` is a read.
+va15_url='https://img.recraft.ai/x.svg'
+check "15vp: 시각 단계의 fetch 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" "$vp15_doc" "$va15_url")" "트리밖쓰기"
+check "15vp: 시각 단계의 다른 문서 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" docs/other-design.md "$va15_url")" "등급 미상"
+check "15vp: URL 없는 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" fetch "$2" home-1' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "등급 미상"
+check "15vp: 발행 단계의 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" "$vp15_doc" "$va15_url")" "등급 미상"
+check "15vp: 구현 스테이지의 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" "$vp15_doc" "$va15_url")" "등급 미상"
+check "15vp: 시각 단계의 place 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "트리밖쓰기"
+check "15vp: 발행 단계의 place 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "트리밖쓰기"
+check "15vp: 발행 단계의 다른 문서 place 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" docs/other-design.md)" "등급 미상"
+check "15vp: 구현 스테이지의 place 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "등급 미상"
+check "15vp: 발행 단계의 런 디렉터리 아래 collapse 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/x.home.html")" "트리밖쓰기"
+check "15vp: 시각 단계의 런 디렉터리 아래 collapse 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/x.home.html")" "트리밖쓰기"
+check "15vp: 런 디렉터리 밖으로 쓰는 collapse 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/x.home.html")" "등급 미상"
+check "15vp: .. 로 런 디렉터리를 벗어나는 collapse 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/../x.home.html")" "등급 미상"
+check "15vp: 구현 스테이지의 collapse 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/x.home.html")" "등급 미상"
+check "15vp: render 는 스테이지 없이도 읽기다" \
+  "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" render docs/visual/x.asset-home-1.svg' "$CC_ORCH/visual-asset.sh")" "읽기"
+check "15vp: 모르는 visual-asset.sh 하위 명령은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" share' "$CC_ORCH/visual-asset.sh")" "등급 미상"
+check "15vp: 게이트 옆이 아닌 visual-asset.sh 는 render 도 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" - 'surface_of_argv0 /x/scripts/visual-asset.sh render a.svg')" "등급 미상"
+check "15vp: 게이트 옆의 visual-asset.sh 는 시각 헬퍼다" \
+  "$(vp15 "$VP15/m.md" - 'gate_own_visual_helper "$1" && printf 헬퍼 || printf 아님' "$CC_ORCH/visual-asset.sh")" "헬퍼"
+check "15vp: 실행기를 벗기면 visual-asset.sh 가 시각 헬퍼 argv0 이다" \
+  "$(vp15 "$VP15/m.md" - 'gate_argv_visual_helper env A=1 "$1" render a.svg' "$CC_ORCH/visual-asset.sh")" "$CC_ORCH/visual-asset.sh"
 check "15vp: 실행기 뒤의 시각 단계 pin 은 시각 헬퍼 쓰기로 읽힌다" \
   "$(vp15 "$VP15/m.md" 'S2V#1' 'gate_argv_visual_helper_write bash "$1" pin "$2" && printf 쓰기 || printf 아님' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "쓰기"
 vp15_halt 5 '금지-후보 — 반복 문구' 'hero-gradient'
@@ -19178,6 +19237,31 @@ check "15w 픽스처: 구현 승인 줄 뒤 술어가 선다" \
 w15_dispatch R15WA SA
 check "15w: 구현 승인 줄 뒤 화면 슬라이스의 파견이 통과한다" "$rc" "0"
 [ "$rc" = 0 ] || bad "15w 승인 뒤 파견 문면" "$msg"
+
+# A screen the visual stage left on the Recraft asset stop list refuses the
+# screen slice before the approval question, approved or not; an unreadable
+# stop block refuses it too, and `없음` is not asked. The sidecar is put back.
+cp "$W15_SC" "$WORK/sidecar-15w-stop.bak"
+printf '\n### 자산 정지\n\n- home · 상한 도달 · 생성 · 2026-11-28\n' >> "$W15_SC"
+w15_dispatch R15WA SB
+case "$rc/$msg" in
+  3/*"화면 슬라이스인데 Recraft 자산 정지 화면 대기 — home"*) ok "15w: 자산 정지 화면을 가진 화면 슬라이스의 파견은 승인 전에 거부된다" ;;
+  *) bad "15w: 자산 정지 화면을 가진 화면 슬라이스의 파견은 승인 전에 거부된다" "rc=$rc $msg" ;;
+esac
+w15_dispatch R15WA SC
+check "15w: 화면이 없음 인 슬라이스는 자산 정지와 무관하게 파견된다" "$rc" "0"
+[ "$rc" = 0 ] || bad "15w 자산 정지 중 화면 없음 파견 문면" "$msg"
+cp "$WORK/sidecar-15w-stop.bak" "$W15_SC"
+printf '\n### 자산 정지\n\n이 줄은 목록이 아니다\n' >> "$W15_SC"
+w15_dispatch R15WA SB
+case "$rc/$msg" in
+  3/*"화면 슬라이스인데 Recraft 자산 정지 판독 실패 — 정지 판독 실패"*) ok "15w: 읽지 못하는 자산 정지 블록은 화면 슬라이스의 파견을 거부한다" ;;
+  *) bad "15w: 읽지 못하는 자산 정지 블록은 화면 슬라이스의 파견을 거부한다" "rc=$rc $msg" ;;
+esac
+cp "$WORK/sidecar-15w-stop.bak" "$W15_SC"
+w15_dispatch R15WA SB
+check "15w: 자산 정지 블록을 걷으면 화면 슬라이스의 파견이 다시 통과한다 (위가 공허하지 않다)" "$rc" "0"
+[ "$rc" = 0 ] || bad "15w 자산 정지 걷은 뒤 파견 문면" "$msg"
 
 # The same approval over the same bundle is void to the run while the design
 # system waits for a person: the helper's `approval` does not read the
