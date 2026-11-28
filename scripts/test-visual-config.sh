@@ -49,7 +49,12 @@
 #   append     a ban line and a sidecar candidate line are accepted; a
 #              duplicate id, a bad kind and a missing host file are refused
 #   snapshot   hash match, hash mismatch, no row, no section, and a row whose
-#              `인터뷰 기록=` names another file (whose hash does match)
+#              `인터뷰 기록=` names another file (whose hash does match);
+#              `--part recraft` reads the cap and the places without the two
+#              copied sub-blocks, prints `상한 0` with neither field (or no
+#              section), takes `없음` as no place, and refuses a malformed cap
+#              line, two cap lines, a kind outside the five, a heading with no
+#              fence and a malformed place line
 #
 # Usage:
 #   bash scripts/test-visual-config.sh
@@ -640,6 +645,57 @@ printf '%s\n' '# 인터뷰 기록' '' '## 다른 절' > "$REC"
 write_manifest "docs/pipeline-run/${RUN}.interview.md" "$(shasum -a 256 "$REC" | awk '{print $1}')"
 snap
 [ "$RC" = 1 ] && grep -q '## 시각 방향 절이 없다' "$T/out" && pass "snapshot: 절 없음" || fail "snapshot 절 없음 = ${RC} $(cat "$T/out")"
+snap --part recraft
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = '상한 0' ] \
+  && pass "snapshot --part recraft: 절이 없는 기록은 상한 0" || fail "snapshot recraft 절 없음 = ${RC} $(cat "$T/out")"
+
+# --- snapshot --part recraft ----------------------------------------------------
+# rec_write <body lines...> — a record whose `## 시각 방향` holds the given lines,
+# then a section whose fence carries look-alike lines no reader may take.
+rec_write() {
+  { printf '%s\n' '# 인터뷰 기록' '' '## 시각 방향' '' '방향 문면.'
+    printf '%s\n' "$@"
+    printf '%s\n' '' '## 다른 절' '' '```' '**Recraft 상한**: 99장' '### Recraft 자리' '```'
+  } > "$REC"
+  write_manifest "docs/pipeline-run/${RUN}.interview.md" "$(shasum -a 256 "$REC" | awk '{print $1}')"
+}
+rec_write '**Recraft 상한**: 3장' '' '### Recraft 자리' '' '```' \
+  '- home · 로고·브랜드 마크 · 머리의 서비스 로고' '- empty · 일러스트·삽화 · 빈 목록 삽화' '```'
+snap --part recraft
+printf '%s\n' '상한 3' '자리 home · 로고·브랜드 마크 · 머리의 서비스 로고' '자리 empty · 일러스트·삽화 · 빈 목록 삽화' > "$T/rc.want"
+[ "$RC" = 0 ] && cmp -s "$T/out" "$T/rc.want" \
+  && pass "snapshot --part recraft: 상한과 자리, 모델값·금지 목록 없이도 읽힌다" || fail "snapshot recraft 정상 = ${RC} $(cat "$T/out")"
+snap
+[ "$RC" = 1 ] && grep -q '### 모델값 하위 블록이 없다' "$T/out" \
+  && pass "snapshot: 인자 없는 출력은 지금처럼 두 하위 블록을 요구한다" || fail "snapshot 인자 없음 = ${RC} $(cat "$T/out")"
+rec_write '' '### 금지 목록' '' '```' 'a | 판단 | b | -' '```'
+snap --part recraft
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = '상한 0' ] \
+  && pass "snapshot --part recraft: 상한 줄과 자리 블록이 모두 없으면 상한 0" || fail "snapshot recraft 둘 다 없음 = ${RC} $(cat "$T/out")"
+rec_write '**Recraft 상한**: 0장' '' '### Recraft 자리' '' '```' '없음' '```'
+snap --part recraft
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = '상한 0' ] \
+  && pass "snapshot --part recraft: 본문 없음 은 자리 없음" || fail "snapshot recraft 없음 = ${RC} $(cat "$T/out")"
+rec_write '**Recraft 상한**: 세장'
+snap --part recraft
+[ "$RC" = 1 ] && grep -q '^시각 설정 사본 불일치 — \*\*Recraft 상한\*\* 줄의 꼴' "$T/out" \
+  && pass "snapshot --part recraft: 꼴이 틀린 상한 줄은 불일치" || fail "snapshot recraft 상한 꼴 = ${RC} $(cat "$T/out")"
+rec_write '**Recraft 상한**: 2장' '**Recraft 상한**: 3장'
+snap --part recraft
+[ "$RC" = 1 ] && grep -q '줄이 2개다' "$T/out" \
+  && pass "snapshot --part recraft: 상한 줄이 둘이면 불일치" || fail "snapshot recraft 상한 둘 = ${RC} $(cat "$T/out")"
+rec_write '**Recraft 상한**: 2장' '' '### Recraft 자리' '' '```' '- home · 배너 · 머리 배너' '```'
+snap --part recraft
+[ "$RC" = 1 ] && grep -q '종류가 다섯 어휘 밖이다' "$T/out" \
+  && pass "snapshot --part recraft: 다섯 어휘 밖의 종류는 불일치" || fail "snapshot recraft 종류 = ${RC} $(cat "$T/out")"
+rec_write '**Recraft 상한**: 2장' '' '### Recraft 자리' '' '- home · 아이콘 · 펜스 밖 줄'
+snap --part recraft
+[ "$RC" = 1 ] && grep -q '표제 다음에 펜스 블록이 없다' "$T/out" \
+  && pass "snapshot --part recraft: 표제는 있고 펜스가 없으면 불일치" || fail "snapshot recraft 펜스 없음 = ${RC} $(cat "$T/out")"
+rec_write '**Recraft 상한**: 2장' '' '### Recraft 자리' '' '```' 'home 아이콘' '```'
+snap --part recraft
+[ "$RC" = 1 ] && grep -q "꼴이 아니다" "$T/out" \
+  && pass "snapshot --part recraft: 꼴이 틀린 자리 줄은 불일치" || fail "snapshot recraft 자리 꼴 = ${RC} $(cat "$T/out")"
 
 echo
 echo "passed=${passed} failures=${failures}"
