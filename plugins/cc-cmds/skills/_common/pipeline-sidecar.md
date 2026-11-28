@@ -1160,6 +1160,13 @@ conforming with no migration.
 **플랫폼·뷰포트**: <답의 실질>
 **테마**: <답의 실질>
 **문구 언어**: <답의 실질>
+**Recraft 상한**: <0 이상의 정수>장
+
+### Recraft 자리
+```
+- <화면 id> · <종류> · <설명 한 줄>
+…
+```
 
 ### 모델값
 ```
@@ -1257,13 +1264,21 @@ token or a bold key, so none of them takes the shape of a backticked ledger row
 such as the approval row a provenance check anchors on.
 
 **`## 시각 방향` is always written.** When the run's plan carries a `visual`
-step it holds the direction the person gave at kickoff, then the two sub-blocks
-the unattended visual and implement stages read instead of the host settings
-directory: `### 모델값` is `visual-config.sh models`'s output and `### 금지 목록`
-is `visual-config.sh bans`'s, each line as printed, each the first fenced block
-right after its heading. The grammar of the two sub-blocks is
-`plugins/cc-cmds/skills/visual/references/sidecar.md` §6, the shape
-`visual-config.sh snapshot` reads. When the plan carries no `visual` step the
+step it holds the direction the person gave at kickoff, then the sub-blocks.
+`### Recraft 자리` holds the places the person named for generated images, one
+`- <화면 id> · <종류> · <설명 한 줄>` line each or the one line `없음`; the
+`<종류>` is one of `로고·브랜드 마크`, `아이콘`, `일러스트·삽화`, `사진풍 이미지`
+and `기타`. `**Recraft 상한**` is the most images the run may generate. Both
+are the person's answers, so neither is copied from the host. **A record without
+the line or the block reads as a cap of 0 and no named places** — a record
+frozen before them asked neither; a line or block present in another form is a
+`시각 설정 사본 불일치`, never read as 0. `### 모델값` and `### 금지 목록` are
+what the unattended visual and implement stages read instead of the host
+settings directory: `### 모델값` is `visual-config.sh models`'s output and
+`### 금지 목록` is `visual-config.sh bans`'s, each line as printed. Every
+sub-block is the first fenced block right after its heading. The grammar of the
+sub-blocks is `plugins/cc-cmds/skills/visual/references/sidecar.md` §6;
+`visual-config.sh snapshot` reads the last two. When the plan carries no `visual` step the
 section is the one line `없음 — <사유>`. The design stage reads it to decide
 whether every slice must carry `**화면**`.
 

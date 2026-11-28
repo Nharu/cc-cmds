@@ -583,6 +583,7 @@ ORCH_TESTS := \
 	scripts/test-visual-config.sh \
 	scripts/test-interview-check.sh \
 	scripts/test-visual-check.sh \
+	scripts/test-visual-asset.sh \
 	scripts/test-visual-capture.sh \
 	scripts/test-meta-invariants.sh \
 	scripts/test-local-bundle.sh \
