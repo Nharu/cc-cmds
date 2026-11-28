@@ -23506,7 +23506,7 @@ gate_recraft_cap_read() {
   rid="${RUN_ID:-${RUN_DIR##*/}}"
   if out=$(CC_PIPELINE_MANIFEST="${MANIFEST:-}" CC_PIPELINE_RUN_ID="$rid" \
            bash "$GATE_DIR/visual-config.sh" snapshot --part recraft 2>/dev/null); then
-    line=$(printf '%s\n' "$out" | sed -n '1p')
+    line=${out%%$'\n'*}
     case "$line" in
       '상한 0'|'상한 '[1-9]|'상한 '[1-9]*[0-9])
         case "${line#상한 }" in
