@@ -80,6 +80,15 @@ sha_of() {
   else sha256sum "$1" | awk '{print $1}'; fi
 }
 
+# has_entry <dir> <glob> — true when a name in the directory matches the glob.
+has_entry() {
+  local f
+  for f in "$1"/$2; do
+    [ -e "$f" ] && return 0
+  done
+  return 1
+}
+
 # --- the fake curl ------------------------------------------------------------
 mkdir -p "$T/bin"
 cat > "$T/bin/curl" <<'EOF'
@@ -143,7 +152,7 @@ if [ "$RC" = 0 ] && cmp -s "$T/ok.webp" "$VD/docs-feature.asset-photo-1.webp"; t
 else
   fail "fetch-ok webp — 종료 ${RC}, 출력 「${OUT}」"
 fi
-if ls "$VD" | grep -q '\.part\.'; then
+if has_entry "$VD" '*.part.*'; then
   fail "fetch-ok 임시 파일이 남았다"
 else
   pass "fetch-ok 임시 파일이 남지 않는다"
@@ -169,7 +178,7 @@ fetch other-1 "$T/ok.svg" 'image/svg+xml' 200 'http://img.recraft.ai/x'
 
 # --- fetch-type ---------------------------------------------------------------
 fetch type-1 "$T/ok.svg" 'text/html'
-if [ "$RC" = 1 ] && [[ "$OUT" == "자산 거절 — 내용 형식 text/html"* ]] && ! ls "$VD" | grep -q 'type-1'; then
+if [ "$RC" = 1 ] && [[ "$OUT" == "자산 거절 — 내용 형식 text/html"* ]] && ! has_entry "$VD" '*type-1*'; then
   pass "fetch-type 네 형식 밖은 거절하고 아무것도 남기지 않는다"
 else
   fail "fetch-type — 종료 ${RC}, 출력 「${OUT}」"
@@ -185,7 +194,7 @@ fetch big-1 "$T/big.png" 'image/png'
 [ "$RC" = 1 ] && [ "$OUT" = "자산 거절 — 받기 실패 (curl 종료 63)" ] && pass "fetch-size 10 MiB 초과는 curl 상한으로 거절한다" || fail "fetch-size 10 MiB — 종료 ${RC}, 출력 「${OUT}」"
 head -c 1048577 /dev/zero > "$T/mid.png"
 fetch mid-1 "$T/mid.png" 'image/png'
-if [ "$RC" = 1 ] && [[ "$OUT" == "자산 거절 — 래스터 1048577바이트"* ]] && ! ls "$VD" | grep -q 'mid-1'; then
+if [ "$RC" = 1 ] && [[ "$OUT" == "자산 거절 — 래스터 1048577바이트"* ]] && ! has_entry "$VD" '*mid-1*'; then
   pass "fetch-size 1 MiB 를 넘는 래스터는 거절한다"
 else
   fail "fetch-size 래스터 — 종료 ${RC}, 출력 「${OUT}」"
@@ -206,7 +215,7 @@ for body in \
   n=$((n + 1))
   printf '%s\n' "$body" > "$T/bad$n.svg"
   fetch "bad-$n" "$T/bad$n.svg" 'image/svg+xml'
-  if [ "$RC" = 1 ] && [[ "$OUT" == "자산 거절 — SVG "* ]] && ! ls "$VD" | grep -q "asset-bad-$n"; then
+  if [ "$RC" = 1 ] && [[ "$OUT" == "자산 거절 — SVG "* ]] && ! has_entry "$VD" "*asset-bad-$n*"; then
     pass "fetch-svg 위험한 SVG ${n} 을 거절하고 쓰지 않는다"
   else
     fail "fetch-svg ${n} — 종료 ${RC}, 출력 「${OUT}」"
@@ -269,7 +278,7 @@ rc=0; bash "$ASSET" place "$SCR" "$DOC" > "$T/place.out" 2>&1 || rc=$?
 # The machine check exempts the region and finds nothing else in it.
 rc=0; bash "$CHECK" scan "$SCR" > "$T/scan.out" 2>&1 || rc=$?
 if grep -qE '^(asset-region|token-color) ' "$T/scan.out"; then
-  fail "place 뒤 scan 이 자산 영역에서 발견을 낸다: $(grep -E '^(asset-region|token-color) ' "$T/scan.out" | head -n 2)"
+  fail "place 뒤 scan 이 자산 영역에서 발견을 낸다: $(grep -m 2 -E '^(asset-region|token-color) ' "$T/scan.out")"
 else
   pass "place 뒤 scan 은 자산 영역에 asset-region·token-color 를 내지 않는다"
 fi
