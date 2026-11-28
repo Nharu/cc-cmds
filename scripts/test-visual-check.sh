@@ -92,9 +92,23 @@
 #              a file without one hashes whole, no system.md prints (없음);
 #              --owner is 0 for this document's sidecar whatever its record
 #              and 1 for each reason, and argument errors are 2
+#   scan assets  an expanded asset region equal to its asset file's render
+#              drops the token-color inside it and keeps external-ref and the
+#              findings outside it; a region with other bytes, a start line
+#              whose sha256 no asset file of the screen's slug has, a start
+#              line with no end and a collapsed marker left in the screen are
+#              each one asset-region finding on the start line
+#   stopped   no sidecar, no stop block and another owner-doc print nothing
+#              (0); the stop block's screen ids come once each in order; a
+#              line with another reason, an empty place, no `- ` or a bad id,
+#              two blocks and an empty block are 정지 판독 실패 (1)
+#   no screen  a 검토 통과 sidecar with no screen block reads as 상태가
+#              발행됨이 아니다 for approval and 사이드카에 화면이 없다 for reuse,
+#              and stopped still prints its stopped screens
 #   grammar   the sidecar and ban-lift grammar examples of
 #              plugins/cc-cmds/skills/visual/references/ read as the helpers
-#              expect; the references must exist
+#              expect, the sidecar example carries an asset block and a stop
+#              block stopped reads; the references must exist
 #
 # The fixtures store `label|content` lines: the content becomes the screen
 # file and the label is the expectation for that same line number. A `-` label
@@ -1305,6 +1319,111 @@ rc=0; bash "$CHECK" run-state "$RDOC" --run-dir "$RS_DIR" > /dev/null 2>&1 || rc
 [ "$rc" = 2 ] && pass "run-state: 인자가 모자라면 2" || fail "run-state 인자 = ${rc}"
 write_system
 
+# --- scan: asset regions --------------------------------------------------------
+# An expanded asset region whose bytes equal its asset file's render drops the
+# token findings inside it and keeps the rest; any other asset marker is an
+# `asset-region` finding.
+AD="$T/assets"
+mkdir -p "$AD"
+cat > "$AD/docs-x.asset-home-1.svg" <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">
+<path fill="#123456" d="M0 0h4v4z"/>
+<image href="https://evil.example/x.png"/>
+</svg>
+EOF
+ASHA=$(sha_of "$AD/docs-x.asset-home-1.svg")
+# asset_screen <out> <body lines between the markers file> [start sha]
+asset_screen() {
+  {
+    echo '<!doctype html><html><head><style>.a { color: #fedcba; }</style></head><body>'
+    echo "<!-- cc-asset:home-1 시작 sha256=${3:-$ASHA} -->"
+    cat "$2"
+    echo '<!-- cc-asset:home-1 끝 -->'
+    echo '</body></html>'
+  } > "$1"
+}
+asset_screen "$AD/docs-x.home.html" "$AD/docs-x.asset-home-1.svg"
+rc=$(run_scan "$AD/ok.out" "$AD/docs-x.home.html")
+inside=$(lines_of token-color "$AD/ok.out" | awk '$1 >= 2 && $1 <= 7' | tr '\n' ' ')
+outside=$(lines_of token-color "$AD/ok.out" | awk '$1 == 1' | tr '\n' ' ')
+[ -z "$inside" ] && pass "scan 자산 영역: 같은 바이트의 영역 안 token-color 를 버린다" || fail "scan 자산 영역 안 token-color 줄 ${inside}"
+[ -n "$outside" ] && pass "scan 자산 영역: 영역 밖 token-color 는 남는다" || fail "scan 자산 영역 밖 token-color 가 사라졌다"
+grep -qE '^external-ref [^ ]*:5 ' "$AD/ok.out" && pass "scan 자산 영역: 영역 안 external-ref 는 남는다" || fail "scan 자산 영역 external-ref 가 사라졌다: $(cat "$AD/ok.out")"
+grep -qE '^asset-region ' "$AD/ok.out" && fail "scan 자산 영역: 맞는 영역에 asset-region" || pass "scan 자산 영역: 맞는 영역은 asset-region 이 없다"
+
+sed 's/#123456/#654321/' "$AD/docs-x.asset-home-1.svg" > "$AD/drift.body"
+asset_screen "$AD/docs-x.home.html" "$AD/drift.body"
+rc=$(run_scan "$AD/drift.out" "$AD/docs-x.home.html")
+if [ "$(lines_of asset-region "$AD/drift.out")" = 2 ] && [ -n "$(lines_of token-color "$AD/drift.out" | awk '$1 == 4')" ]; then
+  pass "scan 자산 영역: 바이트가 다른 영역은 asset-region 이고 면제하지 않는다"
+else
+  fail "scan 자산 영역 다른 바이트: $(grep -E '^(asset-region|token-color) ' "$AD/drift.out" | tr '\n' ' ')"
+fi
+asset_screen "$AD/docs-x.home.html" "$AD/docs-x.asset-home-1.svg" 0000000000000000000000000000000000000000000000000000000000000000
+rc=$(run_scan "$AD/sha.out" "$AD/docs-x.home.html")
+[ "$(lines_of asset-region "$AD/sha.out")" = 2 ] && pass "scan 자산 영역: sha256 이 맞는 원본이 없으면 asset-region" || fail "scan 자산 영역 sha256: $(cat "$AD/sha.out")"
+cp "$AD/docs-x.home.html" "$AD/other.home.html"
+asset_screen "$AD/other.home.html" "$AD/docs-x.asset-home-1.svg"
+rc=$(run_scan "$AD/slug.out" "$AD/other.home.html")
+[ "$(lines_of asset-region "$AD/slug.out")" = 2 ] && pass "scan 자산 영역: 다른 슬러그의 원본은 쓰지 않는다" || fail "scan 자산 영역 슬러그: $(cat "$AD/slug.out")"
+{ echo '<!doctype html><body>'; echo "<!-- cc-asset:home-1 시작 sha256=${ASHA} -->"; cat "$AD/docs-x.asset-home-1.svg"; echo '</body>'; } > "$AD/docs-x.open.html"
+rc=$(run_scan "$AD/open.out" "$AD/docs-x.open.html")
+[ "$(lines_of asset-region "$AD/open.out")" = 2 ] && pass "scan 자산 영역: 끝 없는 시작 표지는 asset-region" || fail "scan 자산 영역 끝 없음: $(cat "$AD/open.out")"
+printf '%s\n' '<!doctype html><body>' '  <!-- cc-asset:home-1 -->' '</body>' > "$AD/docs-x.folded.html"
+rc=$(run_scan "$AD/folded.out" "$AD/docs-x.folded.html")
+[ "$(lines_of asset-region "$AD/folded.out")" = 2 ] && pass "scan 자산 영역: 남은 접힌 표지는 asset-region" || fail "scan 자산 영역 접힌 표지: $(cat "$AD/folded.out")"
+
+# --- stopped ------------------------------------------------------------------
+stopped() { local rc=0 out; out=$(bash "$CHECK" stopped "$DOC" 2>&1) || rc=$?; printf '%s %s' "$rc" "$(printf '%s' "$out" | tr '\n' ',')"; }
+rm -f "$SC"
+got=$(stopped)
+[ "$got" = "0 " ] && pass "stopped: 사이드카가 없으면 빈 출력 0" || fail "stopped 사이드카 없음 = ${got}"
+write_sidecar '검토 통과' -
+got=$(stopped)
+[ "$got" = "0 " ] && pass "stopped: 정지 블록이 없으면 빈 출력 0" || fail "stopped 블록 없음 = ${got}"
+{
+  echo
+  echo "### 자산 정지"
+  echo "- pay · 크레딧 소진 · 결제 완료 일러스트 · 잔여 2 크레딧"
+  echo "- cart · 자산 거절 · 머리줄 로고 · 자산 거절 — HTTP 404"
+  echo "- pay · 상한 도달 · 영수증 아이콘 · 상한 3장"
+  echo
+  echo "### 금지 후보"
+} >> "$SC"
+got=$(stopped)
+[ "$got" = "0 pay,cart" ] && pass "stopped: 정지 화면 id 를 처음 나온 순서로 겹치지 않게 낸다" || fail "stopped 정상 = ${got}"
+cp "$SC" "$T/stopped.ok"
+for bad in "- pay · 잠깐 멈춤 · 일러스트 · 관측" "- pay · 장애 ·  · 관측" "pay · 장애 · 일러스트 · 관측" "- Pay · 장애 · 일러스트 · 관측"; do
+  { cat "$T/stopped.ok"; echo; echo "### 자산 정지"; echo "$bad"; } > "$SC"
+  awk 'BEGIN { n = 0 } /^### 자산 정지$/ { n++; if (n == 1) { skip = 1; next } } skip && /^### / { skip = 0 } !skip' "$SC" > "$SC.tmp" && mv "$SC.tmp" "$SC"
+  got=$(stopped)
+  case "$got" in "1 정지 판독 실패 — "*) pass "stopped: 꼴이 틀린 줄 「${bad}」 은 판독 실패 1" ;; *) fail "stopped 꼴 오류 「${bad}」 = ${got}" ;; esac
+done
+{ cat "$T/stopped.ok"; echo; echo "### 자산 정지"; echo "- list · 장애 · 목록 일러스트 · 503"; } > "$SC"
+got=$(stopped)
+case "$got" in "1 정지 판독 실패 — "*) pass "stopped: 정지 블록이 둘이면 판독 실패 1" ;; *) fail "stopped 두 블록 = ${got}" ;; esac
+{ cat "$T/stopped.ok" | awk '/^### 자산 정지$/ { print; skip = 1; next } skip && /^### / { skip = 0 } !skip'; } > "$SC"
+got=$(stopped)
+case "$got" in "1 정지 판독 실패 — "*) pass "stopped: 빈 정지 블록은 판독 실패 1" ;; *) fail "stopped 빈 블록 = ${got}" ;; esac
+sed 's#owner-doc=docs/feature.md#owner-doc=docs/other.md#' "$T/stopped.ok" > "$SC"
+got=$(stopped)
+[ "$got" = "0 " ] && pass "stopped: owner-doc 이 다른 사이드카는 빈 출력 0" || fail "stopped owner-doc = ${got}"
+
+# --- a review-passed sidecar with no screen block --------------------------------
+# Every target screen stopped: the sidecar keeps its head and the stop block,
+# and the approval and reuse predicates read it as they are.
+awk '/^### 화면 / { skip = 1; next } skip && /^### / { skip = 0 } !skip' "$T/stopped.ok" > "$SC"
+got=$(approval)
+case "$got" in "1 승인 없음 — 상태가 발행됨이 아니다 (검토 통과)"*) pass "approval: 화면 블록 없는 검토 통과 사이드카는 상태 갈래로 읽힌다" ;; *) fail "approval 화면 없음 = ${got}" ;; esac
+got=$(stopped)
+[ "$got" = "0 pay,cart" ] && pass "stopped: 화면 블록 없는 사이드카에서도 정지 화면을 낸다" || fail "stopped 화면 없음 = ${got}"
+cp "$RSC" "$T/rsc.keep"
+write_reuse '검토 통과'
+awk '/^### 화면 / { skip = 1; next } skip && /^### / { skip = 0 } !skip' "$RSC" > "$RSC.tmp" && mv "$RSC.tmp" "$RSC"
+{ echo; echo "### 자산 정지"; echo "- home · 도구 없음 · 머리줄 로고 · 도구 목록에 없다"; } >> "$RSC"
+reuse_case "화면 블록 없는 검토 통과 사이드카는 재사용 불가" 1 "재사용 불가 — 사이드카에 화면이 없다"
+cp "$T/rsc.keep" "$RSC"
+
 # --- grammar examples of the shared contract ----------------------------------
 # Print the first fenced block under `### <heading>` of the references file.
 example_block() {
@@ -1349,6 +1468,14 @@ else
       sed -E "s/ — 입력 묶음 [0-9a-f]{64} — / — 입력 묶음 ${GB} — /" "$T/ex.sidecar" > "$G/docs/visual/${gslug}.md"
       rc=0; got=$(bash "$CHECK" approval "$G/$key" 2>&1) || rc=$?
       [ "$rc:$got" = "0:승인 유효 ${GB:0:12}" ] && pass "사이드카 예시는 묶음을 맞추면 승인 유효로 읽힌다" || fail "맞춘 사이드카 예시의 approval = ${rc} ${got}"
+      if grep -qE '^### 자산 [a-z0-9-]+$' "$T/ex.sidecar"; then
+        pass "사이드카 예시에 자산 블록이 있다"
+      else
+        fail "사이드카 예시에 ### 자산 <자산 id> 블록이 없다"
+      fi
+      ex_stop=$(sed -nE 's/^- ([a-z0-9-]+) · .*$/\1/p' "$T/ex.sidecar" | sed -n '1p')
+      rc=0; got=$(bash "$CHECK" stopped "$G/$key" 2>&1) || rc=$?
+      [ -n "$ex_stop" ] && [ "$rc:$got" = "0:${ex_stop}" ] && pass "사이드카 예시의 자산 정지 블록을 stopped 가 읽는다 (${got})" || fail "사이드카 예시의 stopped = ${rc} ${got}"
       cand=$(grep -E '^- `' "$T/ex.sidecar" | sed -n '1p' || true)
       if [ -z "$cand" ]; then
         fail "사이드카 예시에 금지 후보 줄이 없다"

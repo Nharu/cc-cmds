@@ -50,6 +50,25 @@
 #                      there once and equal are the token-color and
 #                      token-space findings on its content lines dropped;
 #                      external-ref and ban item findings there stay.
+#         asset-region an asset region of the screen that does not stand. An
+#                      expanded region runs from the raw line whose trimmed
+#                      text is `<!-- cc-asset:<id> 시작 sha256=<64 hex> -->`
+#                      to the next one that is `<!-- cc-asset:<id> 끝 -->` with
+#                      the same id. When the screen's directory holds a file
+#                      `<prefix>.asset-<id>.<svg|webp|png|jpg>` (the screen's
+#                      file name starts with `<prefix>.`) whose sha256 is the
+#                      start line's, and the lines between the two markers
+#                      equal, byte for byte, that file's `visual-asset.sh
+#                      render` output (a missing final newline added), the
+#                      token-color and token-space findings on those lines
+#                      are dropped; external-ref, token-undefined and ban
+#                      item findings there stay. A region with no such file
+#                      or other bytes is a finding on its start line; a
+#                      start line with no end, an end line with no start or
+#                      another id, a collapsed marker line
+#                      `<!-- cc-asset:<id> -->` left in the screen, and any
+#                      other line whose trimmed text starts with
+#                      `<!-- cc-asset:` are findings on their own lines.
 #       Each `마크업` ban item runs on the markup stream and each `스크립트`
 #       item on the script stream, under its own id. A `**금지 해제**: <id> —`
 #       line of --lifts skips that id. The three header lines, prefixed `# `,
@@ -208,6 +227,19 @@
 #       `**구현 승인**` line, `승인 뒤 문서 변경 없음` when the digest holds,
 #       and otherwise the moved-document line for a transcription, another
 #       edit or no comparison base. Exits 0; writes nothing.
+#   stopped <design doc>
+#       Print the screen ids of the sidecar's `### 자산 정지` block, each once,
+#       one per line in the order they first appear, and exit 0. The block
+#       runs from that heading to the next `### ` heading or the end of the
+#       file; every non-blank line in it must be
+#       `- <screen id> · <reason> · <place description> · <observation>` with
+#       a `[a-z0-9-]+` screen id, a non-empty place description and a reason
+#       of `도구 없음`, `로그인 실패`, `크레딧 소진`, `장애`, `상한 도달` or
+#       `자산 거절`. No sidecar, a sidecar whose `owner-doc` is
+#       not this document, or no such block prints nothing and exits 0. A
+#       line of another form, a block with no line, two blocks, or a
+#       document whose sidecar cannot be located prints
+#       `정지 판독 실패 — <reason>` and exits 1.
 #
 # The sidecar is found the way every visual skill finds it: the document key is
 # the document's path below `git rev-parse --show-toplevel`, the slug is the
@@ -221,7 +253,8 @@
 #       this document's; other subcommands: success
 #   1 — scan: at least one finding; approval: none, void or held; drift: no
 #       block; bundle: no sidecar; runtime-users: the list is unknown;
-#       reuse: not reusable; system --owner: not this document's
+#       reuse: not reusable; system --owner: not this document's; stopped:
+#       the block cannot be read
 #   2 — usage error, an unreadable file, a malformed ban list or pattern, a
 #       --tokens file that is missing or contains `</style` (any case), a
 #       screen that ends inside a comment, a tag, a template string or an
@@ -236,7 +269,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서>" >&2
   exit 2
 }
 
@@ -535,6 +568,78 @@ token_block() {
   ' "$2" "$1"
 }
 
+# asset_marks <screen file> — one record per asset marker or region of the raw
+# file, tab-separated: `marker <line> <id>`, `region <start> <end> <id>
+# <sha256>` or `bad <line>`. visual-asset.sh reads the same three marker forms.
+asset_marks() {
+  LC_ALL=C awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    {
+      t = trim($0)
+      if (index(t, "<!-- cc-asset:") != 1) next
+      rest = substr(t, length("<!-- cc-asset:") + 1)
+      id = rest; sub(/[ ].*$/, "", id)
+      tail = substr(rest, length(id) + 1)
+      if (id !~ /^[a-z0-9-]+$/) { print "bad\t" FNR; next }
+      if (tail == " -->") { if (open) print "bad\t" FNR; else print "marker\t" FNR "\t" id; next }
+      if (tail == " 끝 -->") {
+        if (!open) { print "bad\t" FNR; next }
+        if (id != oid) { print "bad\t" FNR; print "bad\t" os; open = 0; next }
+        print "region\t" os "\t" FNR "\t" oid "\t" osha; open = 0; next
+      }
+      if (index(tail, " 시작 sha256=") == 1 && substr(tail, length(tail) - 3) == " -->") {
+        sha = substr(tail, length(" 시작 sha256=") + 1); sha = substr(sha, 1, length(sha) - 4)
+        if (sha ~ /^[0-9a-f]+$/ && length(sha) == 64) {
+          if (open) print "bad\t" os
+          open = 1; os = FNR; oid = id; osha = sha; next
+        }
+      }
+      print "bad\t" FNR
+    }
+    END { if (open) print "bad\t" os }
+  ' "$1"
+}
+
+# asset_regions <screen file> <range file> — print an `asset-region\t<line>`
+# finding for every marker or region that does not stand, and append
+# `<start>\t<end>` to the range file for every region whose bytes equal its
+# asset file's render.
+asset_regions() {
+  local f=$1 dir base kind a b id sha ext cand pre hit
+  dir=$(dirname "$f"); base=$(basename "$f")
+  asset_marks "$f" > "$WORK/marks"
+  while IFS="$(printf '\t')" read -r kind a b id sha; do
+    case "$kind" in
+      marker|bad) printf 'asset-region\t%s\n' "$a" ;;
+      region)
+        hit=''
+        for ext in svg webp png jpg; do
+          for cand in "$dir"/*.asset-"$id"."$ext"; do
+            [ -f "$cand" ] || continue
+            pre=$(basename "$cand"); pre=${pre%.asset-"$id"."$ext"}
+            case "$base" in "$pre".*) ;; *) continue ;; esac
+            [ "$(sha256_of "$cand")" = "$sha" ] || continue
+            hit=$cand; break 2
+          done
+        done
+        if [ -z "$hit" ]; then printf 'asset-region\t%s\n' "$a"; continue; fi
+        bash "$(dirname "${BASH_SOURCE[0]}")/visual-asset.sh" render "$hit" > "$WORK/awant" 2>/dev/null \
+          || { printf 'asset-region\t%s\n' "$a"; continue; }
+        if [ -s "$WORK/awant" ] && [ -n "$(tail -c 1 "$WORK/awant")" ]; then printf '\n' >> "$WORK/awant"; fi
+        if [ "$b" -gt $((a + 1)) ]; then
+          sed -n "$((a + 1)),$((b - 1))p" "$f" > "$WORK/ahave"
+        else
+          : > "$WORK/ahave"
+        fi
+        if cmp -s "$WORK/awant" "$WORK/ahave"; then
+          printf '%s\t%s\n' "$a" "$b" >> "$2"
+        else
+          printf 'asset-region\t%s\n' "$a"
+        fi ;;
+    esac
+  done < "$WORK/marks"
+}
+
 # Parse a ban file into "<id>\t<kind>\t<pattern>" lines on stdout; exit 2 on a
 # malformed line or a pattern grep -E cannot read.
 load_bans() {
@@ -651,6 +756,19 @@ cmd_scan() {
           "$FOUND" > "$WORK/kept"
         mv "$WORK/kept" "$FOUND"
       fi
+    fi
+
+    : > "$WORK/aranges"
+    asset_regions "$f" "$WORK/aranges" >> "$FOUND"
+    if [ -s "$WORK/aranges" ]; then
+      awk -F '\t' '
+        NR == FNR { o[++n] = $1; c[n] = $2; next }
+        $1 == "token-color" || $1 == "token-space" {
+          for (k = 1; k <= n; k++) if ($2 + 0 > o[k] + 0 && $2 + 0 < c[k] + 0) next
+        }
+        { print }
+      ' "$WORK/aranges" "$FOUND" > "$WORK/kept"
+      mv "$WORK/kept" "$FOUND"
     fi
 
     if [ -s "$FOUND" ]; then
@@ -1686,6 +1804,53 @@ EOF
   [ -z "$repin" ] || echo "다시 고정 구속 다이제스트 ${bnow} — 승인 화면 문면 옮김 ${repin}줄"
 }
 
+# cmd_stopped <design doc> — the screens the sidecar's `### 자산 정지` block
+# names, each once. Nothing is written.
+cmd_stopped() {
+  [ $# -eq 1 ] || usage
+  local doc=$1 why out rc=0
+  [ -f "$doc" ] || { echo "visual-check.sh stopped: 설계 문서가 없다: $doc" >&2; exit 2; }
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "정지 판독 실패 — ${why}"; exit 1
+  fi
+  locate_sidecar "$doc" >/dev/null
+  [ -f "$SIDECAR" ] || return 0
+  [ "$(sidecar_owner)" = "$DOC_KEY" ] || return 0
+  out=$(LC_ALL=C awk '
+    BEGIN { split("도구 없음|로그인 실패|크레딧 소진|장애|상한 도달|자산 거절", r, "|"); for (k in r) ok[r[k]] = 1 }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    /^### / {
+      if (trim($0) == "### 자산 정지") { blocks++; inb = 1; next }
+      inb = 0; next
+    }
+    !inb { next }
+    { t = trim($0) }
+    t == "" { next }
+    {
+      lines++
+      if (index(t, "- ") != 1) { bad = bad "\n" FNR "번 줄이 - 로 시작하지 않는다"; next }
+      rest = substr(t, 3); n = 0
+      while ((p = index(rest, " · ")) > 0 && n < 3) { fld[++n] = substr(rest, 1, p - 1); rest = substr(rest, p + length(" · ")) }
+      if (n < 3 || rest == "") { bad = bad "\n" FNR "번 줄이 네 칸(화면 · 사유 · 자리 · 관측)이 아니다"; next }
+      if (fld[1] !~ /^[a-z0-9-]+$/) { bad = bad "\n" FNR "번 줄의 화면 id 가 [a-z0-9-]+ 꼴이 아니다"; next }
+      if (!(fld[2] in ok)) { bad = bad "\n" FNR "번 줄의 사유 " fld[2] " 는 정한 여섯 어휘 밖이다"; next }
+      if (fld[3] == "") { bad = bad "\n" FNR "번 줄의 자리 설명이 비었다"; next }
+      if (!(fld[1] in seen)) { seen[fld[1]] = 1; ids = ids fld[1] "\n" }
+    }
+    END {
+      if (blocks == 0) exit 0
+      if (blocks > 1) { print "정지 판독 실패 — ### 자산 정지 블록이 둘 이상이다"; exit 1 }
+      if (bad != "") { print "정지 판독 실패 — " substr(bad, 2); exit 1 }
+      if (lines == 0) { print "정지 판독 실패 — ### 자산 정지 블록에 줄이 없다"; exit 1 }
+      printf "%s", ids
+    }
+  ' "$SIDECAR") || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$out" | sed -n '1p'; exit 1
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
 [ $# -ge 1 ] || usage
 sub=$1
 shift
@@ -1704,5 +1869,6 @@ case "$sub" in
   reuse) cmd_reuse "$@" ;;
   pin) cmd_pin "$@" ;;
   since-approval) cmd_since_approval "$@" ;;
+  stopped) cmd_stopped "$@" ;;
   *) usage ;;
 esac
