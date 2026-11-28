@@ -85,7 +85,7 @@ expect_pass "n 2" "$R2" "$(gen 2 recraftv4_1_raster)" --run-dir "$R2" --cap 5
   || bad "an absent model is written as - and the stage id is the stage's: $(head -n 1 "$R2/recraft/usage.tsv")"
 [ "$(awk -F '\t' 'NR == 3 { print $4 }' "$R2/recraft/usage.tsv")" = recraftv4_1_raster ] && ok \
   || bad "the model column carries the model: $(sed -n 3p "$R2/recraft/usage.tsv")"
-head -n 1 "$R2/recraft/usage.tsv" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z	' && ok \
+[[ "$(head -n 1 "$R2/recraft/usage.tsv")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'\t' ]] && ok \
   || bad "the first column is a UTC ISO time: $(head -n 1 "$R2/recraft/usage.tsv")"
 # The sum 4 plus 2 is over 5.
 expect_deny "sum over the cap" "Recraft 상한 도달 — 사용 4장 / 상한 5장" "$(gen 2)" --run-dir "$R2" --cap 5

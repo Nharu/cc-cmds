@@ -23507,10 +23507,13 @@ gate_recraft_cap_read() {
   if out=$(CC_PIPELINE_MANIFEST="${MANIFEST:-}" CC_PIPELINE_RUN_ID="$rid" \
            bash "$GATE_DIR/visual-config.sh" snapshot --part recraft 2>/dev/null); then
     line=$(printf '%s\n' "$out" | sed -n '1p')
-    if printf '%s\n' "$line" | grep -qE '^상한 (0|[1-9][0-9]*)$'; then
-      printf '%s' "$line"
-      return 0
-    fi
+    case "$line" in
+      '상한 0'|'상한 '[1-9]|'상한 '[1-9]*[0-9])
+        case "${line#상한 }" in
+          *[!0-9]*) ;;
+          *) printf '%s' "$line"; return 0 ;;
+        esac ;;
+    esac
   fi
   printf '읽기 실패'
 }
