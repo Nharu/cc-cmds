@@ -756,6 +756,7 @@ w_case no-window '.accounts[1].windows |= del(.five_hour)' unknown-absent
 w_case obs-stale '.accounts[1].windows.five_hour.observed_at_epoch = ($now - 1801)' unknown-stale
 w_case obs-future '.accounts[1].windows.five_hour.observed_at_epoch = ($now + 61)' unknown-stale
 w_case no-ttl '.accounts[1].windows.five_hour.source = "elsewhere"' unknown-stale
+w_case oauth-obs-stale '.accounts[1].windows.five_hour.source = "oauth-usage" | .accounts[1].windows.five_hour.observed_at_epoch = ($now - 1801)' unknown-stale
 w_case negative '.accounts[1].windows.five_hour.utilization = -0.01' unknown-corrupt
 w_case over '.accounts[1].windows.five_hour.utilization = 0.80' over
 w_case group-newest '.accounts[2].org_hash = "org-u1" | .accounts[2].windows.five_hour.utilization = 0.90 | .accounts[2].windows.five_hour.observed_at_epoch = ($now - 5)' over
@@ -767,6 +768,25 @@ d_fresh d-w-under wu
 usage_write '.accounts[1].windows.five_hour.utilization = 0.7999'
 fleet dispatch u1 >/dev/null 2>&1
 check "창 상한: 80% 바로 아래는 통과한다" "$(backlog_status wu)" "done"
+# 사용량 주소 출처(`oauth-usage`)의 창은 같은 TTL 규칙으로 읽힌다. 기본 행은 옛 발행기의
+# `tracker` 창이라 위의 통과 사례들이 그 출처가 그대로 읽히는 경우다.
+OAU='.accounts |= map(.windows |= map_values(.source = "oauth-usage"))'
+d_fresh d-w-oauth wo
+usage_write "$OAU | .accounts[1].windows.five_hour.observed_at_epoch = (\$now - 1800)"
+fleet dispatch u1 >/dev/null 2>&1
+check "창 상한: TTL 안의 oauth-usage 창은 통과한다" "$(backlog_status wo)" "done"
+d_fresh d-w-oauth-over woo
+usage_write "$OAU | .accounts[1].windows.five_hour.utilization = 0.80"
+fleet dispatch u1 >/dev/null 2>&1
+check "창 상한: oauth-usage 창도 80% 에서 window/over" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'window\tover')"
+d_fresh d-w-oauth-reset wor
+usage_write "$OAU | .accounts[1].windows.five_hour.utilization = 0.95 | .accounts[1].windows.five_hour.resets_at_epoch = (\$now - 1)"
+fleet dispatch u1 >/dev/null 2>&1
+check "창 상한: 리셋이 지난 oauth-usage 창은 통과한다" "$(backlog_status wor)" "done"
+d_fresh d-w-tracker wt
+usage_write '.accounts[1].windows.five_hour.observed_at_epoch = ($now - 1800)'
+fleet dispatch u1 >/dev/null 2>&1
+check "창 상한: TTL 안의 tracker 창은 그대로 통과한다" "$(backlog_status wt)" "done"
 check "창 상한은 state.json 이 없어도 usage.json 으로 판정한다" "$(count_lines "$PACE/refusals.tsv")" "0"
 
 # --- clause burn ---------------------------------------------------------------
