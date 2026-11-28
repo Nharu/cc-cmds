@@ -58999,9 +58999,19 @@ gate_verb_act() {
   # A gate that can refuse a proposal but never cause one leaves the router
   # alone deciding when the night ends — so when every condition holds and the
   # router reaches for something else, it has to name what is left.
-  local unmet disposition
-  unmet=$(gate_done_conditions)
-  disposition=$(gate_done_disposition "$unmet")
+  #
+  # Only a done proposal reads the whole list and its disposition. Every other
+  # act reads `unmet` only for emptiness (the obligation arm below), so it takes
+  # the lines of the first unmet condition, which is empty exactly when the
+  # whole list is.
+  local unmet disposition=""
+  if [ "$kind" = "propose-done" ]; then
+    unmet=$(gate_done_conditions)
+    disposition=$(gate_done_disposition "$unmet")
+  else
+    gate_done_first_unmet
+    unmet=$GATE_DONE_FIRST
+  fi
   if [ "$kind" = "propose-done" ]; then
     # THE DRY RUN ANSWERS AND WRITES NOTHING, and this arm sits ABOVE all three
     # of the arms that write, because two of them do it with an exit status of
@@ -68184,6 +68194,10 @@ gate_base_split_unmet() {
   fi
 }
 
+# The parts of `gate_done_conditions`, in the order their lines print. Each
+# part prints the lines of one numbered condition and nothing else.
+GATE_DONE_PARTS="gate_done_c1 gate_done_c2 gate_done_c3 gate_done_c4 gate_done_c5 gate_done_c6 gate_done_c7 gate_done_c8 gate_done_c10 gate_done_c9 gate_done_c11 gate_done_c12"
+
 gate_done_conditions() {
   # Prints one line per UNMET condition, numbered. Empty output means all
   # TWELVE hold. Never silently empty on an unreadable ledger — that is
@@ -68191,7 +68205,28 @@ gate_done_conditions() {
   #
   # Condition 10 splits into two arms and both print `10`, so the numbering runs
   # 1..11 while the count of printable causes is larger.
-  local sid st n
+  local f
+  for f in $GATE_DONE_PARTS; do "$f"; done
+}
+
+gate_done_first_unmet() {
+  # gate_done_first_unmet — sets `GATE_DONE_FIRST` to the lines of the FIRST
+  # condition that does not hold, or to nothing when all twelve hold, so it is
+  # empty exactly when `gate_done_conditions` prints nothing. An act that is not
+  # a done proposal reads only that emptiness, and stops at the first unmet
+  # condition instead of evaluating the rest. Each part runs in its own
+  # subshell, as the whole list does under `$(gate_done_conditions)`, so what a
+  # part leaves in the shell is gone before the next one runs.
+  local f
+  GATE_DONE_FIRST=""
+  for f in $GATE_DONE_PARTS; do
+    GATE_DONE_FIRST=$("$f")
+    [ -z "$GATE_DONE_FIRST" ] || return 0
+  done
+}
+
+gate_done_c1() {
+  local sid st
 
   # 1 — every segment in a terminal state.
   #
@@ -68479,7 +68514,10 @@ gate_done_conditions() {
 $(manifest_review_pr_rows)
 EOF
   fi
+}
 
+gate_done_c2() {
+  local n
   # 2 — no ACT approval still waiting. `절단점=판단` is excluded deliberately:
   # its answer is an input to work that has not begun, so it survives the night
   # and a successor run consumes it, while an act approval's answer is valid
@@ -68495,7 +68533,9 @@ EOF
   # line, while every other `판단` approval stays excluded as above.
   n=$(gate_pending_approval_ids 사람 | gate_count)
   [ "$n" = "0" ] || printf '2 대기 중인 사람 판단 승인(사람-결정·시각-승인)이 %s건 있습니다\n' "$n"
+}
 
+gate_done_c3() {
   # 3 — obligations empty, or disposed. THE SUBTRACTION MOVED INTO
   # `gate_open_obligations` and is no longer applied a second time here: three
   # dispositions now close an obligation — `종결`, `포기` and `면제` — and the
@@ -68511,11 +68551,16 @@ EOF
     [ -n "$o" ] || continue
     printf '3 미해결 의무가 남아 있습니다: %s\n' "${o#obligation=}"
   done
+}
 
+gate_done_c4() {
+  local n
   # 4 — ledger damage
   n=$(gate_ledger_damage)
   [ "$n" = "0" ] || printf '4 원장 손상 행이 %s건입니다\n' "$n"
+}
 
+gate_done_c5() {
   # 5 — blocks holding the run resolved or enumerated
   #
   # "Holding the run" is a run-scope row or a cone row anchored on a design
@@ -68561,17 +68606,27 @@ EOF
   # is answered, whichever target the proposal names. The fold above leaves its
   # `베이스-<별칭>` cone out, so the latch files are read here instead.
   gate_base_guard_done_unmet
+}
 
+gate_done_c6() {
   # 6 — terminal-act cap
   gate_terminal_cap_ok || printf '6 말단 행위 상한을 넘었습니다\n'
+}
 
+gate_done_c7() {
+  local n
   # 7 — no live stage process
   n=$(gate_live_stages)
   [ "$n" = "0" ] || printf '7 살아 있는 스테이지가 %s개입니다\n' "$n"
+}
 
+gate_done_c8() {
   # 8 — report file exists
   [ -f "$BASE/docs/pipeline-run/$RUN_ID.md" ] || printf '8 리포트 파일이 없습니다\n'
+}
 
+gate_done_c10() {
+  local sid
   # 10 — every authorized termination clause is settled.
   #
   # Conditions 1 to 9 measure the ledger's SHAPE — segments terminal, approvals
@@ -68612,14 +68667,20 @@ EOF
   # that never tries to end and blocks exactly the thing that was wrong.
   [ -n "$(manifest_clauses)" ] \
     || printf '10 매니페스트에 파싱되는 종료 절이 하나도 없습니다 — 종료 지점이 산문으로만 있어 이 런은 무엇에도 대조되지 않습니다\n'
+}
 
+gate_done_c9() {
+  local n
   # 9 — no unfulfilled review obligation. Condition 3 does not subsume this:
   # 3 narrows when an EXISTING obligation is excused, and 9 holds the ones
   # `선머지후리뷰` deliberately deferred. This design's own four slices all
   # declare that mode, so the first run of it against itself takes this path.
   n=$(gate_unfulfilled_review_obligations | gate_count)
   [ "$n" = "0" ] || printf '9 미이행 리뷰 의무가 %s건입니다\n' "$n"
+}
 
+gate_done_c11() {
+  local sid
   # 11 — no segment under `선리뷰후머지` whose merge was recorded against a
   # review that did not clear it. The merge rule refuses such a merge only when
   # the merge goes through the gate; this reads what the merged row recorded,
@@ -68670,7 +68731,10 @@ EOF
       esac
     done
   fi
+}
 
+gate_done_c12() {
+  local sid
   # 12 — no segment under `선머지후리뷰` whose merge has not met a passing
   # review. The pair of condition 11: there the review comes before the merge,
   # here after it. A segment with a `리뷰 의무` row closes only when its last
