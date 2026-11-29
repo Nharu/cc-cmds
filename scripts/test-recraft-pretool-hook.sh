@@ -12,7 +12,13 @@
 # another recraft tool is refused; no argument, a relative run directory, a bad
 # cap and a broken payload are refused; a fresh lock held by someone else ends
 # in a lock failure; a stale lock is cleared and the call passes; a broken usage
-# row is refused.
+# row is refused. Every number is checked as a whole value: a multi-line n
+# carrying an arithmetic array subscript with a command substitution is refused
+# at cap 0 and cap 1 and runs nothing; n of two lines, with a leading zero, of
+# seven or twenty digits, in exponent form, or of type boolean, object or array
+# is refused; a cap of two lines or ten digits is refused; a usage row whose
+# third column has ten or twenty digits is refused; a model or stage id with a
+# tab or a newline is written as - on one four-column row.
 #
 # Compatibility: bash 3.2 (macOS) — BSD and GNU userland alike.
 
@@ -44,6 +50,9 @@ gen() { # [n json value] [model]
   else
     jq -nc '{tool_name: "mcp__recraft__generate_image", tool_input: {prompt: "gray square"}}'
   fi
+}
+gen_str() { # <n as a JSON string> [model]
+  jq -nc --arg n "$1" --arg m "${2:-recraftv4_1_vector}" '{tool_name: "mcp__recraft__generate_image", tool_input: {prompt: "gray square", n: $n, model: $m}}'
 }
 decision() { printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null; }
 reason() { printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null; }
@@ -98,6 +107,53 @@ for v in 0 -1 '"two"' 1.5; do
   expect_deny "n $v" "Recraft 상한 훅 — n 이 1 이상의 정수가 아니다" "$(gen "$v")" --run-dir "$R3" --cap 5
 done
 [ "$(rows "$R3")" = 0 ] && ok || bad "refused n writes no row"
+
+# n as a whole value: an arithmetic array subscript with a command substitution
+# on the first line and an integer on the second is refused before any
+# arithmetic, at cap 0 and at cap 1, and the command never runs.
+for c in 0 1; do
+  RI="$T/runi$c"; mkdir -p "$RI"
+  inj=$(printf 'a[$(touch %s)0]+\n1' "$T/pwned$c")
+  expect_deny "injected n at cap $c" "Recraft 상한 훅 — n 이 1 이상의 정수가 아니다" "$(gen_str "$inj")" --run-dir "$RI" --cap "$c"
+  [ ! -e "$T/pwned$c" ] && ok || bad "the hook ran a command taken from n at cap $c"
+  [ "$(rows "$RI")" = 0 ] && ok || bad "an injected n writes no row at cap $c"
+done
+for v in "$(printf '1\n1')" 007 1234567 99999999999999999999 9223372036854775808 ' 1' '1 '; do
+  expect_deny "n string [$v]" "Recraft 상한 훅 — n 이 1 이상의 정수가 아니다" "$(gen_str "$v")" --run-dir "$R3" --cap 9
+done
+for v in true '{}' '[1]' 1e30; do
+  expect_deny "n $v" "Recraft 상한 훅 — n 이 1 이상의 정수가 아니다" "$(gen "$v")" --run-dir "$R3" --cap 9
+done
+[ "$(rows "$R3")" = 0 ] && ok || bad "a refused whole-value n writes no row"
+# A numeric string of six digits and the JSON null (read as absent) pass.
+RS="$T/runs"; mkdir -p "$RS"
+expect_pass "n string 3" "$RS" "$(gen_str 3)" --run-dir "$RS" --cap 999999
+expect_pass "n null" "$RS" "$(gen null)" --run-dir "$RS" --cap 999999
+expect_pass "n string of six digits" "$RS" "$(gen_str 999995)" --run-dir "$RS" --cap 999999
+[ "$(awk -F '\t' '{ printf "%s,", $3 }' "$RS/recraft/usage.tsv")" = '3,1,999995,' ] && ok \
+  || bad "whole-value n rows = $(cat "$RS/recraft/usage.tsv")"
+
+# A cap of two lines or ten digits is refused.
+expect_deny "cap of two lines" "Recraft 상한 훅 인자 오류" "$(gen 1)" --run-dir "$R3" --cap "$(printf '1\n1')"
+expect_deny "cap of ten digits" "Recraft 상한 훅 인자 오류" "$(gen 1)" --run-dir "$R3" --cap 1234567890
+expect_deny "cap with a leading zero" "Recraft 상한 훅 인자 오류" "$(gen 1)" --run-dir "$R3" --cap 05
+
+# A usage row whose third column is too long to add safely is refused.
+for v in 1234567890 99999999999999999999; do
+  RL="$T/runl$v"; mkdir -p "$RL/recraft"
+  printf '2026-11-27T00:00:00Z\t이월\t%s\t-\n' "$v" > "$RL/recraft/usage.tsv"
+  expect_deny "usage third column $v" "Recraft 상한 훅 — 사용 기록의 행을 읽지 못했다" "$(gen 1)" --run-dir "$RL" --cap 9
+done
+
+# A model or stage id carrying a tab or a newline is written as - on one row.
+RM="$T/runm"; mkdir -p "$RM"
+expect_pass "model with a tab and a newline" "$RM" "$(gen 1 "$(printf 'a\tb\nc')")" --run-dir "$RM" --cap 5
+[ "$(rows "$RM")" = 1 ] && [ "$(awk -F '\t' '{ print NF "|" $4 }' "$RM/recraft/usage.tsv")" = '4|-' ] && ok \
+  || bad "a model with a tab and a newline is written as -: $(cat "$RM/recraft/usage.tsv")"
+out=$(gen 1 | env CC_PIPELINE_STAGE_ID="$(printf 'V#1\nx')" bash "$hook" --run-dir "$RM" --cap 5 2>/dev/null) && rc=0 || rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] && [ "$(rows "$RM")" = 2 ] \
+  && [ "$(awk -F '\t' 'NR == 2 { print NF "|" $2 }' "$RM/recraft/usage.tsv")" = '4|-' ] && ok \
+  || bad "a stage id with a newline is written as -: rc=$rc $(cat "$RM/recraft/usage.tsv")"
 
 # Cap 0: refused, no row.
 R4="$T/run4"; mkdir -p "$R4"

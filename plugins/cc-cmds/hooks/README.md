@@ -454,7 +454,8 @@ count is held here.
 
 - `mcp__recraft__get_user` gets no decision; the allow list lets it through.
 - `mcp__recraft__generate_image` counts `tool_input.n` (1 when absent; a value
-  that is not an integer of 1 or more is refused). Holding the lock directory
+  that is not a whole decimal of 1 or more with at most six digits and no
+  leading zero is refused). Holding the lock directory
   `<run directory>/recraft/usage.lock`, it adds n to the sum of the third
   column of `<run directory>/recraft/usage.tsv`. Over the cap it refuses with a
   reason that begins `Recraft 상한 도달 — 사용 <sum>장 / 상한 <n>장`; otherwise
@@ -463,9 +464,14 @@ count is held here.
   taken back.
 - Every other `mcp__recraft__` tool is refused.
 
-**Closed on every doubt.** A missing or malformed argument, an unreadable
-payload, no `jq` and a usage row whose third column is not a whole number are
-refused. A refusal is a `permissionDecision: "deny"` line with exit 0; without
+**Closed on every doubt.** A missing or malformed argument (a cap that is not
+a whole decimal of at most nine digits included), an unreadable payload, no
+`jq` and a usage row whose third column is not a whole decimal of at most nine
+digits are refused. Each number is checked as a whole value before any
+arithmetic, so a value carrying a newline or an arithmetic expression is
+refused rather than evaluated, and none is long enough to wrap around 64 bits.
+The model and stage columns are checked as a whole value too and written as
+`-` when they carry any other byte. A refusal is a `permissionDecision: "deny"` line with exit 0; without
 `jq` it is the reason on stderr with exit 2.
 
 **The lock.** The hook waits about five seconds for the lock directory. When it

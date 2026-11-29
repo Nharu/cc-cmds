@@ -9,7 +9,8 @@
 #   - `mcp__recraft__get_user` prints nothing and exits 0, which leaves the call
 #     to the settings' allow list.
 #   - `mcp__recraft__generate_image` counts `tool_input.n` (1 when absent; a
-#     value that is not an integer of 1 or more is refused). Holding the lock
+#     value that is not a whole decimal of 1 or more with at most six digits and
+#     no leading zero is refused). Holding the lock
 #     directory `<run directory>/recraft/usage.lock`, it adds n to the sum of the
 #     third column of `<run directory>/recraft/usage.tsv`: over the cap it refuses
 #     with a reason that begins `Recraft 상한 도달 — 사용 <sum>장 / 상한 <n>장`,
@@ -17,9 +18,17 @@
 #     nothing, leaving the call to the allow list. A call that then fails is not
 #     taken back: the count is what was asked for.
 #   - Every other `mcp__recraft__` tool is refused.
-# A missing or malformed argument, an unreadable payload, a usage row whose
-# third column is not a positive integer, and a lock it cannot take are refused
-# too: every doubt ends on the closed side.
+# A missing or malformed argument (a cap that is not a whole decimal of at most
+# nine digits included), an unreadable payload, a usage row whose third column
+# is not a whole decimal of at most nine digits (0 allowed), and a lock it
+# cannot take are refused too: every doubt ends on the closed side.
+#
+# Every number is checked as a whole value by `is_count` before it reaches
+# `$(( ))`: bash evaluates a variable's value there as an arithmetic
+# expression, so a value such as `a[$(cmd)0]` would run `cmd`, and a value of
+# twenty digits would wrap around 64 bits. The model and stage columns are
+# checked the same way, as a whole value, so a newline or a tab never reaches
+# the usage record.
 #
 # The lock: the hook waits about five seconds for it. When it still cannot take
 # it, it removes the lock directory only when that directory is older than two
@@ -59,6 +68,18 @@ release() {
   return 0
 }
 
+# is_count <value> <most digits> — succeeds when the whole value is a decimal of
+# 1 to <most digits> digits with no leading zero (0 itself allowed). A newline,
+# a sign, a space or any other byte fails it.
+is_count() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    0) return 0 ;;
+    0*) return 1 ;;
+  esac
+  [ "${#1}" -le "$2" ]
+}
+
 # take_lock <dir> — mkdir the lock, waiting up to about five seconds.
 take_lock() {
   local i=0
@@ -86,8 +107,8 @@ rc_main() {
     *) deny "Recraft 상한 훅 인자 오류 — --run-dir 이 절대 경로가 아니다" ;;
   esac
   [ -d "$run_dir" ] || deny "Recraft 상한 훅 인자 오류 — 런 디렉터리가 없다"
-  printf '%s\n' "$cap" | grep -qE '^(0|[1-9][0-9]*)$' \
-    || deny "Recraft 상한 훅 인자 오류 — --cap 이 0 이상의 정수가 아니다"
+  is_count "$cap" 9 \
+    || deny "Recraft 상한 훅 인자 오류 — --cap 이 9자리 이하의 0 이상 정수가 아니다"
   command -v jq >/dev/null 2>&1 || deny "Recraft 상한 훅 입력 판독 실패 — jq 가 없다"
 
   input=$(cat) || deny "Recraft 상한 훅 입력 판독 실패 — 표준 입력을 읽지 못했다"
@@ -104,12 +125,16 @@ rc_main() {
       elif (.n | type) == "number" or (.n | type) == "string" then (.n | tostring)
       else "x" end' 2>/dev/null) \
     || deny "Recraft 상한 훅 입력 판독 실패 — tool_input 을 읽지 못했다"
-  printf '%s\n' "$n" | grep -qE '^[1-9][0-9]*$' \
-    || deny "Recraft 상한 훅 — n 이 1 이상의 정수가 아니다 (${n})"
+  { is_count "$n" 6 && [ "$n" != 0 ]; } \
+    || deny "Recraft 상한 훅 — n 이 1 이상의 정수가 아니다 — 6자리까지 (${n})"
   model=$(printf '%s' "$input" | jq -r '(.tool_input // {}).model // empty | tostring' 2>/dev/null) || model=''
-  printf '%s\n' "$model" | grep -qE '^[A-Za-z0-9._-]+$' || model='-'
+  case "$model" in
+    ''|*[!A-Za-z0-9._-]*) model='-' ;;
+  esac
   stage=${CC_PIPELINE_STAGE_ID:-}
-  printf '%s\n' "$stage" | grep -qE '^[A-Za-z0-9._#-]+$' || stage='-'
+  case "$stage" in
+    ''|*[!A-Za-z0-9._#-]*) stage='-' ;;
+  esac
 
   dir="$run_dir/recraft"
   [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || deny "Recraft 상한 훅 — recraft/ 를 만들지 못했다"
@@ -132,12 +157,12 @@ rc_main() {
     while IFS= read -r row || [ -n "$row" ]; do
       [ -n "$row" ] || continue
       third=$(printf '%s\n' "$row" | awk -F '\t' '{ print $3 }')
-      printf '%s\n' "$third" | grep -qE '^(0|[1-9][0-9]*)$' \
+      is_count "$third" 9 \
         || deny "Recraft 상한 훅 — 사용 기록의 행을 읽지 못했다 (${row})"
-      sum=$((sum + third))
+      sum=$((sum + 10#$third))
     done < "$usage"
   fi
-  if [ $((sum + n)) -gt "$cap" ]; then
+  if [ $((sum + 10#$n)) -gt $((10#$cap)) ]; then
     deny "Recraft 상한 도달 — 사용 ${sum}장 / 상한 ${cap}장 (이번 요청 ${n}장)"
   fi
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
