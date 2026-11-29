@@ -109,6 +109,12 @@ tr_summary() {
   [ "$failed" = "0" ]
 }
 
+# Every wait in this file ends on its event, under the shared ceiling of the
+# wait fixture: `wait_until` for a condition, `wait_holder &` for a process that
+# must stay alive until the test itself kills it. Sourced before the setup
+# snapshot, so the boundary barrier keeps the functions for part 2.
+. "$repo_root/scripts/wait-fixture.sh"
+
 if [ "$TR_PART" != 2 ]; then
 # ---------------------------------------------------------------------------
 # 1. Parse and self-check on the sanitized interpreter
@@ -1263,9 +1269,15 @@ check "정리: 걷기 중 철거와 정적 창 함수가 run.sh 에 남지 않�
 # ---------------------------------------------------------------------------
 LOCK_TOOL=$(lock_tool)
 if [ "$NATIVE_OS" = "Darwin" ] && [ -n "$LOCK_TOOL" ] && [ -x "$LOCK_TOOL" ]; then
-  "$LOCK_TOOL" -k "$RUN_DIR/designdoc.lock" sleep 3 &
+  # The holder keeps the lock until this test writes the release marker (or the
+  # suite's shell is gone), and the test waits for the lock to be taken rather
+  # than for a number of seconds.
+  lock_release="$RUN_DIR/designdoc.lock.release"; rm -f "$lock_release"
+  "$LOCK_TOOL" -k "$RUN_DIR/designdoc.lock" bash -c \
+    'while kill -0 "$2" 2>/dev/null && [ ! -e "$1" ]; do sleep 0.1; done' _ "$lock_release" "$$" &
   holder=$!
-  sleep 1
+  lock_is_held() { "$LOCK_TOOL" -k -t 0 "$RUN_DIR/designdoc.lock" true 2>/dev/null; [ "$?" = 75 ]; }
+  wait_until lock_is_held
   set +e
   with_doc_lock true
   lock_rc=$?
@@ -1277,7 +1289,9 @@ if [ "$NATIVE_OS" = "Darwin" ] && [ -n "$LOCK_TOOL" ] && [ -x "$LOCK_TOOL" ]; th
   # suite mid-file with the function's own return code and no summary line.
   set +e
   check "잠긴 문서에 대해 즉시 EX_TEMPFAIL" "$lock_rc" "75"
+  : > "$lock_release"
   wait "$holder" 2>/dev/null
+  rm -f "$lock_release"; unset -f lock_is_held
   # -k is required: without it lockf removes the lock file on exit and the next
   # acquirer sees no contention at all.
   if [ -e "$RUN_DIR/designdoc.lock" ]; then ok "-k 로 잠금 파일이 보존된다"; else bad "-k 보존" "잠금 파일이 사라짐"; fi
@@ -7230,7 +7244,7 @@ fi
 # the orphan census must keep the record exempt by name. A live process that is
 # not the poller stands in for the observer.
 rm -f "$ORPH_RD/S1.pid"
-sleep 60 & orph_obs=$!
+wait_holder & orph_obs=$!
 printf '%s' "$orph_obs" > "$ORPH_RD/checks.pid"
 orph_live=$(
   RUN_DIR=$ORPH_RD
@@ -7973,11 +7987,11 @@ if [ -f "$FEED_SH" ]; then
     > "$FEED_RD/out_term" 2> "$FEED_RD/err_term" &
   feed_pid=$!
   feed_child=""
-  for _ in $(seq 1 100); do
+  feed_child_found() {
     feed_child=$( { pgrep -P "$feed_pid" sleep || true; } | sed -n 1p)
-    [ -n "$feed_child" ] && break
-    sleep 0.1
-  done
+    [ -n "$feed_child" ]
+  }
+  wait_until feed_child_found 2>/dev/null
   if [ -n "$feed_child" ]; then
     ok "피드가 패스 사이의 sleep 에 들어갔다 (아래 TERM 이 잠든 중에 닿는다)"
   else
@@ -7995,10 +8009,8 @@ if [ -f "$FEED_SH" ]; then
   fi
   check "TERM 으로 끝난 피드는 락을 남기지 않는다" "$( [ -d "$FEED_LD" ] && printf left || printf gone )" "gone"
   feed_orphan=alive
-  for _ in $(seq 1 20); do
-    if [ -z "$feed_child" ] || ! kill -0 "$feed_child" 2>/dev/null; then feed_orphan=gone; break; fi
-    sleep 0.1
-  done
+  feed_child_gone() { [ -z "$feed_child" ] || ! kill -0 "$feed_child" 2>/dev/null; }
+  if wait_until feed_child_gone 2>/dev/null; then feed_orphan=gone; fi
   check "TERM 으로 끝난 피드의 sleep 자식이 남지 않는다" "$feed_orphan" "gone"
   feed_second_clean "TERM 종료"
   # `--once`: no sleep is ever started, and the EXIT trap still releases.
@@ -10281,7 +10293,7 @@ mkdir -p "$FR/cc-cmds/run/R-live" "$FR/cc-cmds/run/R-dead" "$FR/cc-cmds/run/R-od
 # 살아 있는 스테이지: 기록된 pid 가 살아 있고 시작시각 지문이 일치해야 한다.
 # 지문은 드라이버가 쓰는 것과 같은 형태로 만든다 — 다른 형태로 만들면 이 픽스처가
 # 검증하는 것은 오라클이 아니라 이 하네스 자신이 된다.
-sleep 45 &
+wait_holder &
 LIVE_PID=$!
 printf '%s\n' "$LIVE_PID" > "$FR/cc-cmds/run/R-live/S1.pid"
 ps -o lstart= -p "$LIVE_PID" 2>/dev/null \
@@ -10472,10 +10484,10 @@ check "T12 환경변수가 없으면 아래 단이 답한다" "$res_out" "$LD/ho
 # 인벤토리 id 를 런의 인벤토리 스냅숏으로 해소하고, 없거나 `-` 면 2번째 줄의 레인.
 PH="$WORK/probe-pair-home"; PS="$WORK/probe-pair-state"; PRR="$PS/cc-cmds/run"
 mkdir -p "$PH/.claude-u1" "$PH/.claude-u2" "$PH/.claude-other" "$PRR"
-sleep 60 & PA=$!
-sleep 60 & PB=$!
-sleep 60 & PC=$!
-sleep 60 & PD=$!
+wait_holder & PA=$!
+wait_holder & PB=$!
+wait_holder & PC=$!
+wait_holder & PD=$!
 pp_fp() { { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; } | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//'; }
 pp_run() {
   # pp_run <run-id> — 런 디렉터리, 런 수준 레인 u1, 두 계정의 인벤토리 스냅숏.
@@ -12634,7 +12646,7 @@ check "회수 뒤 pid 파일은 사라진다 (이후의 생존성 오라클이 �
 # 살아 있는 경우 — 이 스위트가 직접 띄운 자식이라 신호가 밖으로 나가지 않는다.
 REC_ORPH_LIVE="S5:orph-live:0"
 rm -f "$RUN_DIR/$REC_ORPH_LIVE.reaped"
-sleep 30 &
+wait_holder &
 REC_LIVE_PID=$!
 printf '%s\n' "$REC_LIVE_PID" > "$RUN_DIR/$REC_ORPH_LIVE.pid"
 reap_orphan "$REC_ORPH_LIVE" 2>/dev/null
@@ -13611,22 +13623,23 @@ check "크기 표 밖의 단계(리뷰)는 문서 크기로 막지 않는다" "$
 # 그 계정 그룹의 자리를 채우고(보유자는 이 시험이 살려 둔다), 감시자 임계 기록을
 # 살아 있는 필자와 함께 2 초로 심어 덩어리를 1 초로 만든다. 막던 보유자가 끝나면
 # 다음 재질의가 부여를 받는다.
-sleep 600 & RA_WRITER=$!
-sleep 600 & RA_BLOCK=$!
+wait_holder & RA_WRITER=$!
+wait_holder & RA_BLOCK=$!
 printf '2\n%s\n%s\n' "$RA_WRITER" "$( . "$script_dir/liveness.sh"; cc_proc_fingerprint "$RA_WRITER" )" > "$RA/run/watch.stall"
 RUN_PACE_ROOT="$RA/pace" bash "$RA/orch/route.sh" lease-wait-put --table "$RA/pace/leases" --now "$(date +%s)" \
   --run-id OTHER --lineage B:X#1 --account ra1 --config-dir "$RA/home/.claude-ra" --holder "$RA_BLOCK" >/dev/null 2>&1
 ra_waits() { { grep -F '`stage-wait`' "$RA/ledger.md" || true; } | { grep -cF '계보=S4:segW:1 ' || true; }; }
 ra_spawn "S4:segW:1" > "$RA/wait.out" &
 ra_wpid=$!
-n=0; while [ ! -f "$RA/run/segW.waiting" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+wait_until test -f "$RA/run/segW.waiting"
 check "드라이버의 WAIT 는 세그먼트 키의 대기 표지를 남긴다" "$( [ -f "$RA/run/segW.waiting" ] && printf yes || printf no)" "yes"
 check "그 표지의 기록자는 드라이버다" "$(sed -n 's/^기록자=//p' "$RA/run/segW.waiting" 2>/dev/null)" "드라이버"
 ra_holder=$(sed -n 's/^보유자=//p' "$RA/run/segW.waiting" 2>/dev/null)
 check "표지의 보유자는 살아 있는 기다리는 프로세스다" \
   "$( ( . "$script_dir/liveness.sh"; cc_holder_is_live "$ra_holder" "$(sed -n 's/^지문=//p' "$RA/run/segW.waiting")" ) && printf live || printf dead)" "live"
 check "기다리는 동안 창 기록이 없다" "$( [ -e "$RA/run/S4:segW:1.window" ] && printf yes || printf no)" "no"
-n=0; while [ "$(ra_waits)" -lt 2 ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+ra_waits_two() { [ "$(ra_waits)" -ge 2 ]; }
+wait_until ra_waits_two
 check "대기 중에는 덩어리마다 stage-wait 행이 쌓인다" "$( [ "$(ra_waits)" -ge 2 ] && printf yes || printf no)" "yes"
 case "$( { grep -F '`stage-wait`' "$RA/ledger.md" || true; } | { grep -F '계보=S4:segW:1 ' || true; } | tail -1)" in
   *"| 호스트=- | 기록 시각=20"*"Z | "*) ok "대기 행은 호스트 칸과 자기 기록 시각을 싣는다" ;;
