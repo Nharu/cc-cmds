@@ -166,6 +166,7 @@ per `(token, kind)` pair; a token that raises no event has one row reading
 | `session-ask` | `question-form` |
 | `session-turn` | `turn` |
 | `approval-ask` | `auq` |
+| `approval-ask` | `question-form` |
 | `answer` | `approval` |
 | `ended` | `run-end` |
 | `rekick` | `run-stop` |
@@ -180,7 +181,9 @@ per `(token, kind)` pair; a token that raises no event has one row reading
 - `session-ask` raises `question-form` only when the attachment's `kind` is
   `question-form`, and `auq` otherwise.
 - `approval-ask` is the session question hook's first ask of an approval a run
-  already announced; it raises `auq` only.
+  already announced. Like `session-ask`, it raises `question-form` when the
+  attachment's `kind` is `question-form` (the seat asked through the question
+  form), and `auq` otherwise.
 - With an attachment, its `kind` must be a kind its token can raise. An
   attachment that does not parse as a JSON object, or whose `kind` the token
   cannot raise, writes no event — and the attachment file is still removed.
