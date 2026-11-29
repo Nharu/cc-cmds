@@ -471,8 +471,8 @@ digits are refused. Each number is checked as a whole value before any
 arithmetic, so a value carrying a newline or an arithmetic expression is
 refused rather than evaluated, and none is long enough to wrap around 64 bits.
 The model and stage columns are checked as a whole value too and written as
-`-` when they carry any other byte. A refusal is a `permissionDecision: "deny"` line with exit 0; without
-`jq` it is the reason on stderr with exit 2.
+`-` when they carry any other byte. A refusal is a `permissionDecision: "deny"`
+line with exit 0; without `jq` it is the reason on stderr with exit 2.
 
 **The lock.** The hook waits about five seconds for the lock directory. When it
 still cannot take it, it removes the directory only when that directory is

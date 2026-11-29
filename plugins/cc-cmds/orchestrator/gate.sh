@@ -23529,8 +23529,10 @@ gate_recraft_usage_sum() {
   # gate_recraft_usage_sum <usage.tsv> [<stage id>] — the sum of the third
   # column, or of the rows whose second column is <stage id> when one is given.
   # Blank lines are skipped and any other row whose third column is not a plain
-  # integer fails, exactly as the cap hook reads the same file. Returns 1 when
-  # the file cannot be read or a row is malformed.
+  # integer fails. The cap hook reads the same file more strictly — it also
+  # refuses a third column of more than nine digits — so a record this sum
+  # accepts and the hook does not ends with the hook refusing every generation.
+  # Returns 1 when the file cannot be read or a row is malformed.
   local f="$1" only="${2:-}"
   [ -f "$f" ] && [ -r "$f" ] || return 1
   awk -F '\t' -v only="$only" '
