@@ -9,9 +9,10 @@
 # manifest check. Nothing is billed: a `claude` placed first on PATH fails the
 # suite if it is ever called, and no run directory or seat log may appear.
 #
-# The unattended scenarios through the stub gate other than the halt outside
-# the policy table run in scripts/test-reader-model-pair-audit-part2.sh. The
-# helpers both files use are in tests/fixtures/reader-model-pair-audit/suite-lib.sh.
+# Of the unattended scenarios through the stub gate, this file runs the
+# selection with its reserves and the halt outside the policy table; the
+# others run in scripts/test-reader-model-pair-audit-part2.sh. The helpers both
+# files use are in tests/fixtures/reader-model-pair-audit/suite-lib.sh.
 
 set -euo pipefail
 
@@ -376,6 +377,25 @@ fi
 # ---- unattended runs through a stub gate -----------------------------------------
 
 stub_env
+
+# 1. Reserves in the selection.
+stub_sc u-sel
+EU=20261022-000000a1
+xr run --exp-id "$EU" --budget-usd 1000
+s7="$(x7 "$EU")/selection.tsv"
+got=$(awk -F'\t' '$7 ~ /^(선정|예비) / { print $7 "=" $1 }' "$s7" | LC_ALL=C sort | tr '\n' ' ')
+[[ "$got" == "선정 1=docs-c1.md 선정 2=docs-c3.md 선정 3=docs-c4.md 선정 4=docs-c6.md 선정 5=docs-c7.md 예비 1-1=docs-c2.md 예비 3-1=docs-c5.md " ]] \
+  && pass "unattended: seven candidates give five picks and the reserves 예비 1-1 and 예비 3-1" || fail "unattended: selection is '$got'"
+if [[ "$rc" == "0" ]] && all_valid "$EU" && [[ "$(gacts)" == "30" ]] && case "$(verdict7 "$EU")" in "# verdict: "*) true ;; *) false ;; esac; then
+  pass "unattended: with nothing to stop on, fifteen runs are collected and a verdict is written"
+else
+  fail "unattended: plain run gave exit $rc with $(gacts) acts / $(verdict7 "$EU")"; cat "$sc/out" >&2
+fi
+if [[ -s "$STUB_ENV_LOG" ]] && grep -qx 'STUB_GATE_LOG' "$STUB_ENV_LOG" && ! grep -q '^READER_EXP_' "$STUB_ENV_LOG"; then
+  pass "surface: no READER_EXP_* variable reaches the gate a stage is launched through"
+else
+  fail "surface: the gate saw $(grep -c '^READER_EXP_' "$STUB_ENV_LOG" || true) READER_EXP_* name(s)"
+fi
 
 # 3. A halt outside the table: the slot's remaining branches do not run, and
 # the reserve runs all three.
