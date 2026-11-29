@@ -12014,6 +12014,10 @@ rm -f "$WT/CLAUDE.md"
 # `/var/…` symlink spelling.
 # ---------------------------------------------------------------------------
 WORKP=$(cd "$WORK" && pwd -P)
+# Section 61 reads the rows this section's dormant launches write: the ledger
+# and the line it starts at, the line it ends at is taken at the section's end.
+SI14H_LG="$FX_LEDGER"
+SI14H_FROM=$(( $( { wc -l < "$SI14H_LG" 2>/dev/null || echo 0; } | tr -d ' ') + 1 ))
 printf '# fixture root instructions\n\nSI-ROOT-CANARY-7Q\n' > "$WT/CLAUDE.md"
 printf '# fixture ancestor instructions\n\nSI-ANCESTOR-CANARY-3K\n' > "$WORK/CLAUDE.md"
 
@@ -12688,6 +12692,7 @@ else
   bad "합성 순서" "합성 $ord_synth · 핀 $ord_pin"
 fi
 rm -f "$WT/CLAUDE.md" "$WORK/CLAUDE.md"
+SI14H_TO=$( { wc -l < "$SI14H_LG" 2>/dev/null || echo 0; } | tr -d ' ')
 
 # ---------------------------------------------------------------------------
 # 14i. The render answers "is this still going?"
@@ -55114,25 +55119,24 @@ cb60_foot
 # 두 새 계열과 `계정` 필드를 쓰는 자리는 라우팅 가드가 켜졌을 때만 닿는다. 가드 0
 # 에서 런이 남기는 원장은 이 변경 전과 바이트가 같아야 한다 — 새 계열 행 0,
 # `계정=` 0. 두 0 은 행이 하나도 없는 원장에서도 나오므로, 14h 의 스텁 기동이
-# `stage-result` 행을 적어도 하나 남겼다는 것을 먼저 단언한다. 원장은 이 절 앞의
-# 모든 절이 만든 픽스처 원장 전부를 본다. 픽스처 원장 경로는 절마다 옮겨 다니므로
-# 한 변수를 믿지 않는다.
+# `stage-result` 행을 적어도 하나 남겼다는 것을 먼저 단언한다. 세는 것은 14h 가
+# 기동하는 동안 그 원장에 붙은 줄(`SI14H_LG` 의 `SI14H_FROM`~`SI14H_TO`)뿐이다.
+# 같은 레인의 다른 절은 라우팅된 런의 픽스처 원장을 같은 `docs/pipeline-run/`
+# 에 남기고, 그 원장의 `계정=` 은 정상 동작이다. 그래서 디렉터리 전체를 세면
+# 레인에 어떤 절이 함께 묶였는지에 따라 이 단언이 갈린다.
 #
 # 래퍼를 부르는 자리의 수는 정적으로 센다 — `stage-lease` 는 두 발사 자리(드라이버
 # 스폰과 게이트 파견)가 하나씩, `stage-wait` 는 게이트 파견의 WAIT 정지 하나다. 주석을
 # 떼고 세며, 정의 줄은 이름 뒤의 `(` 로 빠진다.
 # ---------------------------------------------------------------------------
 pre_ledger_series
-lsr61_files=$(find "$WORK" -path '*/pipeline-run/*.md' -type f 2>/dev/null | LC_ALL=C sort)
-lsr61_new=0; lsr61_acct=0; lsr61_res=0
-while IFS= read -r lsr61_f; do
-  [ -n "$lsr61_f" ] || continue
-  lsr61_new=$(( lsr61_new + $( { grep -cE '^- `stage-(lease|wait)`' "$lsr61_f" || true; } ) ))
-  lsr61_acct=$(( lsr61_acct + $( { grep -cF '| 계정=' "$lsr61_f" || true; } ) ))
-  lsr61_res=$(( lsr61_res + $( { grep -c '^- `stage-result`' "$lsr61_f" || true; } ) ))
-done <<LSR61EOF
-$lsr61_files
-LSR61EOF
+lsr61_rows=""
+if [ -n "${SI14H_LG:-}" ] && [ -f "$SI14H_LG" ]; then
+  lsr61_rows=$(sed -n "${SI14H_FROM},${SI14H_TO}p" "$SI14H_LG")
+fi
+lsr61_new=$(printf '%s\n' "$lsr61_rows" | { grep -cE '^- `stage-(lease|wait)`' || true; })
+lsr61_acct=$(printf '%s\n' "$lsr61_rows" | { grep -cF '| 계정=' || true; })
+lsr61_res=$(printf '%s\n' "$lsr61_rows" | { grep -c '^- `stage-result`' || true; })
 if [ "$lsr61_res" -ge 1 ]; then
   ok "61: 스텁 기동이 남긴 stage-result 행이 있다 (아래 두 0 이 공허하지 않다: ${lsr61_res}행)" # gate-isolation: 변동
 else
