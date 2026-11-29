@@ -460,9 +460,11 @@ done
 #
 # The form's mod raises its banner by running this same seat as a child process,
 # with a PreToolUse-shaped stdin whose `tool_name` is the form's tool. The seat
-# never reads `tool_name`, so the payload below is the mod's own shape rather
-# than AskUserQuestion's with one field renamed — what is asserted is that the
-# shape the mod sends fires, and that the gate still refuses it where it must.
+# reads `tool_name` only to link a one-question call to a run's approval slot
+# (the `approval-ask` cases below), so the payload below is the mod's own shape
+# rather than AskUserQuestion's with one field renamed — what is asserted is
+# that the shape the mod sends fires, and that the gate still refuses it where
+# it must.
 # ---------------------------------------------------------------------------
 QF_PAYLOAD='{"hook_event_name":"PreToolUse","session_id":"S-QF","tool_name":"mcp__cc-cmds__question_form","tool_input":{"questions":[{"header":"범위","question":"어디까지?"},{"header":"순서","question":"무엇부터?"}]}}'
 P=$(pay "$QF_PAYLOAD")
@@ -646,7 +648,7 @@ AP_RID="R-LINK"
 AP_RD="$STATE/cc-cmds/run/$AP_RID"
 mkdir -p "$AP_RD" "$STATE/cc-cmds/session"
 printf '%s\n' act-1a2b3c4d act-2a2b3c4d vis-0a1b2c3d act-4a2b3c4d act-5a2b3c4d act-6a2b3c4d \
-  > "$AP_RD/watch.announced-approvals"
+  vis-7a2b3c4d vis-8a2b3c4d > "$AP_RD/watch.announced-approvals"
 printf '%s\n' "$AP_RID" > "$STATE/cc-cmds/session/S-AP"
 
 ap_pay() {  # ap_pay <sid> <questions json>
@@ -706,6 +708,23 @@ check "승인 연결 — header 연결도 이미 울린 슬롯에는 소리를 �
   "$(grep -cF -- '-sound' "$NOTIFY_LOG" || true)" "0"
 assert_quiet "승인 연결 header"
 
+# The question form asks an S2P record a person answers: the mod's PreToolUse
+# shape with one question whose header is the approval id links like the dialog.
+qf_ap_pay() {  # qf_ap_pay <sid> <questions json>
+  pay "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"$1\",\"tool_name\":\"mcp__cc-cmds__question_form\",\"tool_input\":{\"questions\":$2}}"
+}
+mkdir -p "$AP_RD/notify.rang/vis-7a2b3c4d"
+P=$(qf_ap_pay S-AP '[{"header":"vis-7a2b3c4d","question":"[S2P#5] 캔버스의 화면을 구현 기준으로 승인할지 판정합니다"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "승인 연결 — 질문 하나짜리 질문지도 승인 슬롯" \
+  "$(grep -cF -- '-group cc-cmds-autopilot-R-LINK-vis-7a2b3c4d ' "$NOTIFY_LOG" || true)" "1"
+check "승인 연결 — 질문지도 이미 울린 슬롯에는 소리를 달지 않는다" \
+  "$(grep -cF -- '-sound' "$NOTIFY_LOG" || true)" "0"
+check "승인 연결 — 질문지도 표지 파일에 id 를 남긴다" \
+  "$(grep -cxF vis-7a2b3c4d "$AP_RD/notify.asked-approvals" 2>/dev/null || true)" "1"
+assert_quiet "승인 연결 질문지"
+
 # Each negative case below must raise session-ask and leave no marker.
 ap_session_case() {  # ap_session_case <label> <sid> <id> <payload> [env…]
   local label="$1" sid="$2" id="$3" p="$4"; shift 4
@@ -726,6 +745,8 @@ ap_session_case "승인 연결 — 알림 표지에 없는 id" S-AP act-9a2b3c4d
   "$(ap_pay S-AP '[{"header":"승인","question":"승인 act-9a2b3c4d — 진행?"}]')"
 ap_session_case "승인 연결 — 질문이 둘" S-AP act-5a2b3c4d \
   "$(ap_pay S-AP '[{"header":"승인","question":"승인 act-5a2b3c4d — 진행?"},{"header":"다른","question":"또?"}]')"
+ap_session_case "승인 연결 — 질문이 둘인 질문지" S-AP vis-8a2b3c4d \
+  "$(qf_ap_pay S-AP '[{"header":"vis-8a2b3c4d","question":"화면을 승인할까요?"},{"header":"다른","question":"또?"}]')"
 ap_session_case "승인 연결 — autopilot 스위치 꺼짐" S-AP act-6a2b3c4d \
   "$(ap_pay S-AP '[{"header":"승인","question":"승인 act-6a2b3c4d — 진행?"}]')" \
   CC_CMDS_AUTOPILOT_NOTIFY=0
