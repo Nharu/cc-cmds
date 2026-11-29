@@ -5,6 +5,21 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.73.2] - 2026-11-29
+
+autopilot 런에서 계정 사용 한도에 묶인 세션의 재개가 런 마감 뒤에야 가능해지면, 남은 일이 모두 그 재개에 묶였을 때 런이 마감까지 기다리지 않고 바로 끝난다. 끝 행에는 후속 런이 그 리셋을 만날 수 있는 가장 이른 시각(재킥 하한)이 남고, 좌석은 그 하한을 보고 후속 런을 마감 안에 끝낼 수 있을 때까지 미뤘다가 연다.
+
+### Added
+- 게이트가 마감 PARK 과 답 운반 이월의 cone 행에 `묶인 재개=예`·`새 세션 ready_at`·`예상 소요` 를 남긴다. 행이 넘치면 근거를 줄이고, 그래도 넘치면 세 필드를 뺀다.
+- 중단·이월 교대에서 남은 일이 모두 묶인 재개 마감 초과 cone 과 그 의존 세그먼트에 막혔으면, 게이트가 `재킥 원인=마감` 으로 런을 끝내고 끝 행에 `재킥 하한` 을 적는다.
+- `rekick.sh judge` 에 `미룸` 판정이 생겼다. 재킥 하한이 지금 열 후속 런의 마감 뒤이면 미루고, 판정 시각에서 7일 밖이면 금지선 L17 로 막는다.
+- `rekick.sh hold` 동사가 생겼다. 시작 하한까지 최대 3300초(`RK_HOLD_CAP` 로 줄일 수 있음)를 자고 `이어짐`·`도래` 를 알린다.
+- 좌석 재킥오프 절차에 `미룸` 갈래와 `rekick hold` 완료 처리를 더했다.
+
+### Changed
+- 대기 감독자의 마감 콜백이 넷째 인자로 예상 소요를 넘긴다.
+- `lint-kickoff-defaults.sh` 규칙 1 이 `rekick.sh` 의 읽기 전용 `--carry --auto` 호출을 예외로 둔다.
+
 ## [3.73.1] - 2026-11-29
 
 무인 런의 Bash 호출마다 도는 실행 전 훅과 gate 의 실행 경로가 띄우는 프로세스 수를 줄였습니다. 훅은 다이제스트 파일 경로를 알려고 gate 를 따로 띄우지 않고 스스로 계산하며, gate 는 완료 제안이 아닌 행위에서 종료 조건 목록 전체를 다 보지 않고 첫 번째로 충족되지 않은 조건에서 멈춥니다. 허용·거부 판정과 거부 문면은 그대로입니다.
