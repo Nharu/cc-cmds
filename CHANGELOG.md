@@ -5,6 +5,19 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.73.3] - 2026-11-29
+
+드라이버 회귀 시험 `orchestrator/test-run.sh` 의 대기가 정해진 초나 횟수가 아니라 기다리는 사건으로 끝나도록 바꿨다. 스킬과 파이프라인 동작은 바뀌지 않고, 단언은 하나도 빠지거나 합쳐지지 않았다.
+
+### Changed
+
+- **`test-run.sh` 의 대기** — 백그라운드로 띄워 살려 두던 `sleep 30`·`sleep 45`·`sleep 60`·`sleep 600` 보유 프로세스를 공유 대기 픽스처(`scripts/wait-fixture.sh`)의 `wait_holder` 로 바꿔, 시험이 스스로 끝내거나 스위트가 끝나면 함께 사라진다. 횟수로 센 폴링 네 곳은 `wait_until` 로 바꿨고, 문서 잠금 시험은 3초 동안 잠금을 쥐는 프로세스와 1초 고정 대기 대신 해제 표지가 생길 때까지 잠금을 쥐는 프로세스와 잠금이 잡힌 것을 기다리는 대기를 쓴다.
+- **`scripts/lint-test-clock.baseline`** — 위에서 고친 줄에 걸려 있던 test-run.sh 항목 14개를 지웠다. 남은 항목은 피드 종료 시간 단언 하나다.
+
+### Why
+
+- 정해진 수명의 보유 프로세스와 횟수 폴링은 느린 호스트에서 단언보다 먼저 끝나거나 너무 일찍 포기하고, 빠른 호스트에서는 쓸데없이 기다린다. 사건 대기는 조건이 서는 즉시 끝나고 공유 상한에서만 실패한다.
+
 ## [3.73.2] - 2026-11-29
 
 autopilot 런에서 계정 사용 한도에 묶인 세션의 재개가 런 마감 뒤에야 가능해지면, 남은 일이 모두 그 재개에 묶였을 때 런이 마감까지 기다리지 않고 바로 끝난다. 끝 행에는 후속 런이 그 리셋을 만날 수 있는 가장 이른 시각(재킥 하한)이 남고, 좌석은 그 하한을 보고 후속 런을 마감 안에 끝낼 수 있을 때까지 미뤘다가 연다.
