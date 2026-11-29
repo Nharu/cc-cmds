@@ -185,22 +185,38 @@ seg() {
     --surface 읽기 --snapshot-digest "$(HH)" --rationale "픽스처 세그먼트" \
     -- 워크트리="$WT" 상태=실행중 선행=없음 >/dev/null
 }
-# gate_fn <function> <arg>... — one function of the gate, run in a child bash
-# against this fixture's run. A review dispatch is refused unless it carries the
-# segment's canonical report path and a trigger the ledger stands behind, and
-# both are the gate's to say, so the fixture asks it rather than copying them.
-gate_fn() {
-  ( cd "$WT" && GFX_M="$MANIFEST" GFX_L="$LEDGER" GFX_R="$RUN" GFX_D="$RD" bash -c '
+# rv_args <segment> — sets RV_TRIG and RV_P, the trigger and the prompt a review
+# dispatch of the segment carries. A review dispatch is refused unless it
+# carries the segment's canonical report path and a trigger the ledger stands
+# behind, and both are the gate's to say, so the fixture asks it rather than
+# copying them. One child bash sources the gate once against this fixture's run
+# and runs the two gate functions, each in its own command substitution, so
+# neither sees what the other left in the shell. Callers take the snapshot
+# digest first, because the snapshot's prelude may write the ledger both read.
+rv_args() {
+  local out
+  out=$( cd "$WT" && GFX_M="$MANIFEST" GFX_L="$LEDGER" GFX_R="$RUN" GFX_D="$RD" bash -c '
       CC_GATE_SOURCE_ONLY=1 . "$0" </dev/null; set +e
       MANIFEST=$GFX_M; LEDGER=$GFX_L; RUN_ID=$GFX_R; RUN_DIR=$GFX_D
-      "$@"' "$GATE" "$@" 2>/dev/null )
+      f=$("$1" "$2"); p=$(gate_review_report_path "$2")
+      printf "t=%s\np=%s\n" "${f%%
+*}" "$p"' "$GATE" gate_cycle_trigger_facts "$1" 2>/dev/null )
+  RV_TRIG=${out%%$'\n'p=*}; RV_TRIG=${RV_TRIG#t=}
+  RV_P="/cc-cmds:review-unattended x --report-path ${out##*$'\n'p=}"
 }
-rv_p()    { printf '/cc-cmds:review-unattended x --report-path %s' "$(gate_fn gate_review_report_path "$1")"; }
-rv_trig() { local f; f=$(gate_fn gate_cycle_trigger_facts "$1"); printf '%s' "${f%%$'\n'*}"; }
 dispatch() {
+  local h
+  h=$(HH); rv_args "$1"
   g act --manifest "$MANIFEST" --kind skill --target repo --segment "$1" --cutpoint 커밋 \
-    --surface 워크트리쓰기 --snapshot-digest "$(HH)" --rationale "픽스처 파견" \
-    --trigger "$(rv_trig "$1")" -- review -p "$(rv_p "$1")"
+    --surface 워크트리쓰기 --snapshot-digest "$h" --rationale "픽스처 파견" \
+    --trigger "$RV_TRIG" -- review -p "$RV_P"
+}
+# stage_over <segment> — until the segment's supervisor record is gone. The
+# supervisor removes it only after the attempt's row is written, so a `wait`
+# called after this reads the row on its first look instead of on its next
+# poll, which comes five seconds apart when no observer wakes the run.
+stage_over() {
+  wait_until test ! -e "$RD/$1.sup" || true
 }
 rows_of() { { grep -F '`stage-result`' "$LEDGER" || true; } | { grep -cF "세그먼트=$1 " || true; }; }
 wait_file() {  # wait_file <path> — until the file exists, or the shared ceiling
@@ -246,7 +262,8 @@ LEOF
 # while the hold stands cannot have waited for the stage to end, however long
 # the dispatch act itself took on the runner.
 A_HOLD="$WORK/hold-A"
-CC_STUB_HOLD="$A_HOLD" bash "$LAUNCH" "$WT" "$GATE" "$MANIFEST" A "$(HH)" "$WORK/launch-A.out" "$(rv_trig A)" "$(rv_p A)" &
+A_H=$(HH); rv_args A
+CC_STUB_HOLD="$A_HOLD" bash "$LAUNCH" "$WT" "$GATE" "$MANIFEST" A "$A_H" "$WORK/launch-A.out" "$RV_TRIG" "$RV_P" &
 LA=$!; KILL_LIST="$KILL_LIST $LA"
 if ! wait_file "$WORK/launch-A.out.done"; then
   bad "(1) 파견 반환" "기다림 상한 안에 파견 act 가 돌아오지 않았다: $(cat "$WORK/launch-A.out" 2>/dev/null)"
@@ -335,6 +352,7 @@ check "(8) 기록-후-삭제 — pid 기록이 행보다 먼저 사라지지 않
 check "(8) 그 관측이 실제로 pid 기록을 본 뒤의 것이다" "$seen_pid" "1"
 
 # (5) + (3) — the re-attachment verb, after the dispatcher is gone.
+stage_over A
 g wait --manifest "$MANIFEST" --segment A --interval 1 --timeout 60 >/dev/null; wait_rc=$?
 check "(3) 적 뒤에도 wait 이 스테이지 rc 0 으로 끝난다" "$wait_rc" "0"
 check "(3) stage-result 행이 정확히 하나" "$(rows_of A)" "1"
@@ -366,8 +384,10 @@ check "(3) 종단 뒤 세그먼트별 파일이 남지 않는다" "$left" ""
 # ---------------------------------------------------------------------------
 seg B
 printf 'stale-nonce\n\n' > "$RD/B.launch.taken"
-CC_STUB_SLEEP=1 dispatch B >/dev/null; rc_b=$?
+CC_STUB_HOLD="$WORK/hold-B" dispatch B >/dev/null; rc_b=$?
 check "(6) 옛 .launch.taken 이 있어도 재파견이 통과한다 (가드 0)" "$rc_b" "0"
+: > "$WORK/hold-B"
+stage_over B
 g wait --manifest "$MANIFEST" --segment B --interval 1 --timeout 60 >/dev/null; rc_bw=$?
 check "(6) 그 파견의 스테이지가 실제로 끝까지 돈다" "$rc_bw" "0"
 check "(6) 그 파견이 행을 남긴다" "$(rows_of B)" "1"
@@ -410,6 +430,7 @@ esac
 check "(5) 살아 있는 스테이지에서 timeout 은 13" "$hb_rc" "13"
 check "(5) timeout 은 기다림만 끝내고 스테이지는 끝내지 않는다" "$(alive "$PID_D")" "alive"
 kill -TERM "${SUP_D:-0}" 2>/dev/null || true
+stage_over D
 g wait --manifest "$MANIFEST" --segment D --interval 1 --timeout 60 >/dev/null; rc_d=$?
 check "(7) 감독자에 보낸 TERM 이 CLI 에 전달된다 (CLI 가 사라졌다)" "$(alive "$PID_D")" "dead"
 check "(7) 중단된 스테이지도 stage-result 행을 남긴다" "$(rows_of D)" "1"
@@ -471,6 +492,7 @@ assert_immediate() {  # assert_immediate <segment> <expected-rc> <label>
   local sampler=$!
   KILL_LIST="$KILL_LIST $sampler"
   dispatch "$s" >/dev/null
+  stage_over "$s"
   g wait --manifest "$MANIFEST" --segment "$s" --interval 1 --timeout 60 >/dev/null; rc=$?
   : > "$WORK/sample-$s.stop"
   wait "$sampler" 2>/dev/null || true
@@ -535,6 +557,7 @@ limit_suplog() { cat "$RD"/log/"$1"#*.sup.log 2>/dev/null || true; }
 export CC_CLAUDE_BIN="$STUB_LIMIT"
 seg G
 dispatch G >/dev/null
+stage_over G
 g wait --manifest "$MANIFEST" --segment G --interval 1 --timeout 60 >/dev/null; rc_g=$?
 check "(9d) 한도로 스스로 끝난 스테이지는 한도 종료 · 기록자=게이트 행이 정확히 하나" "$(limit_rows G '한도 종료')" "1"
 check "(9d) 그 세그먼트의 stage-result 행은 하나뿐이다" "$(rows_of G)" "1"
@@ -543,10 +566,12 @@ check "(9d) 감독자 로그가 한도 종료 rc=1 을 찍는다" \
 check "(9d) wait 은 스테이지의 종료 코드 1 을 돌려준다" "$rc_g" "1"
 seg H
 CC_STUB_PROSE='Usage cap reached. Try again tomorrow.' dispatch H >/dev/null
+stage_over H
 g wait --manifest "$MANIFEST" --segment H --interval 1 --timeout 60 >/dev/null
 check "(9d) 봉투 산문을 바꿔도 같은 부류다" "$(limit_rows H '한도 종료')" "1"
 seg I
 CC_STUB_LAST_STATUS=allowed dispatch I >/dev/null
+stage_over I
 g wait --manifest "$MANIFEST" --segment I --interval 1 --timeout 60 >/dev/null
 check "(9d) 마지막 프레임이 allowed 면 크래시다" "$(limit_rows I '크래시')" "1"
 check "(9d) 그 시도의 감독자 로그에 형상 경고가 정확히 한 줄" \
@@ -577,6 +602,7 @@ assert_doc_run() {  # assert_doc_run <run-id> <document key> <want 문서 해시
   mk_run "$run" "$key"
   seg G
   CC_STUB_SLEEP=0 dispatch G >/dev/null
+  stage_over G
   g wait --manifest "$MANIFEST" --segment G --interval 1 --timeout 60 >/dev/null; rc=$?
   check "(10) $label — wait 이 스테이지 rc 0 으로 끝난다" "$rc" "0"
   check "(10) $label — stage-result 행이 정확히 하나" "$(rows_of G)" "1"
@@ -831,6 +857,7 @@ check "(12) 감독자가 발사 전에 네 줄 창 기록을 쓰고 넷째 줄�
   "$(wc -l < "$RD/E.window" 2>/dev/null | tr -d '[:space:]')/$(sed -n '4p' "$RD/E.window" 2>/dev/null)" "4/r12a"
 check "(12) 스테이지가 도는 동안 계보의 임대가 살아 있다" "$(r12_lease 'B:E#1')" "r12a"
 : > "$WORK/hold-E"
+stage_over E
 g wait --manifest "$MANIFEST" --segment E --interval 1 --timeout 60 >/dev/null; rc_ew=$?
 check "(12) 그 스테이지가 끝까지 돈다" "$rc_ew" "0"
 check "(12) 래퍼가 부여된 디렉터리 아래에서 CLI 를 띄웠다" "$(cat "$WORK/r12-cfg-E" 2>/dev/null)" "$R12_CFG"
@@ -855,7 +882,9 @@ check "(12) 타임스탬프 없는 스트림의 시도는 비용 표본을 남�
 # THE COST SAMPLE. A routed attempt on an account leaves one line in the shared
 # store once its records are gone, keyed by the lineage the token carried.
 seg K
-CC_CLAUDE_BIN="$STUB_COST" dispatch K >/dev/null
+CC_CLAUDE_BIN="$STUB_COST" CC_STUB_HOLD="$WORK/hold-K" dispatch K >/dev/null
+: > "$WORK/hold-K"
+stage_over K
 g wait --manifest "$MANIFEST" --segment K --interval 1 --timeout 60 >/dev/null
 sup_done K
 check "(12) 라우팅된 시도는 비용 표본 한 줄을 남긴다" "$(costs_n)/$(costs_of 'B:K#1')" "1/1"
@@ -880,7 +909,9 @@ check "(12) 사본의 기록기는 1 을 돌려준다" \
   "$(awk '/^gate_record_stage_outcome\(\) \{/ { f = 1 } f && /^}$/ { print prev; exit } { prev = $0 }' "$WORK/recfail-gate.sh")" "  return 1"
 seg L
 mv "$WORK/recfail-gate.sh" "$PINNED_GATE"
-CC_CLAUDE_BIN="$STUB_COST" dispatch L >/dev/null
+CC_CLAUDE_BIN="$STUB_COST" CC_STUB_HOLD="$WORK/hold-L" dispatch L >/dev/null
+: > "$WORK/hold-L"
+stage_over L
 g wait --manifest "$MANIFEST" --segment L --interval 1 --timeout 60 >/dev/null
 sup_done L
 cp -p "$WORK/pinned-gate.sh" "$WORK/pinned-gate.back"
@@ -900,7 +931,10 @@ cost_seat() {  # cost_seat <segment> <account> — a hand-written routed token, 
   seg "$1"
   printf '1\n' > "$RD/$1.attempt"
   printf 'n%s\n\n\nB:%s#1\n-\n%s\n%s\n' "$1" "$1" "$2" "$R12_CFG" > "$RD/$1.launch"
-  CC_CLAUDE_BIN="$STUB_COST" g supervise-stage --manifest "$MANIFEST" --target repo --segment "$1" --nonce "n$1" \
+  # The supervisor runs in this shell's foreground, so the stub is released
+  # before it is launched.
+  : > "$WORK/hold-$1"
+  CC_CLAUDE_BIN="$STUB_COST" CC_STUB_HOLD="$WORK/hold-$1" g supervise-stage --manifest "$MANIFEST" --target repo --segment "$1" --nonce "n$1" \
     -- review -p x >/dev/null
 }
 cost_seat M -
@@ -1085,6 +1119,7 @@ check "(12) 인벤토리 없이 연 런의 파견이 성공으로 반환한다" 
 wait_file "$RD/I.pid" || true
 check "(12) 그 토큰은 라우팅 줄 없는 세 줄이다" "$(wc -l < "$RD/I.launch.taken" 2>/dev/null | tr -d '[:space:]')" "3"
 : > "$WORK/hold-I"
+stage_over I
 g wait --manifest "$MANIFEST" --segment I --interval 1 --timeout 60 >/dev/null; rc_iw=$?
 check "(12) 라우팅 없이 뜬 스테이지가 끝까지 돈다" "$rc_iw" "0"
 check "(12) 라우팅되지 않은 파견은 임대 표에 아무것도 남기지 않는다" \
@@ -1117,6 +1152,10 @@ waits_of() { { grep -F '`stage-wait`' "$LEDGER" || true; } | { grep -cF "계보=
 wait_holder >/dev/null 2>&1 & W13_WRITER=$!; KILL_LIST="$KILL_LIST $W13_WRITER"
 wait_holder >/dev/null 2>&1 & W13_BLOCK=$!; KILL_LIST="$KILL_LIST $W13_BLOCK"
 w13_waits_two() { [ "$(waits_of "$1")" -ge 2 ]; }  # w13_waits_two <lineage>
+# The two expected durations the deadlines below are built on are read-only
+# constants of the driver, so one sourcing serves every deadline of the section.
+W13_EXP=$(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s %s' "$EXPECTED_DURATION_REVIEW_S" "$EXPECTED_DURATION_DESIGN_S")
+W13_EXP_REVIEW=${W13_EXP%% *}; W13_EXP_DESIGN=${W13_EXP##* }
 
 mk_run SUPW '(없음)'
 w13_stall
@@ -1140,6 +1179,7 @@ check "(13) 막던 대기자가 사라지면 감독자가 부여를 받아 스�
 wait_until test ! -e "$RD/W.waiting" || true
 check "(13) 부여 뒤 대기 표지가 지워진다" "$( [ -e "$RD/W.waiting" ] && printf yes || printf no)" "no"
 : > "$WORK/hold-W"
+stage_over W
 g wait --manifest "$MANIFEST" --segment W --interval 1 --timeout 60 >/dev/null; rc_ww=$?
 check "(13) 대기 뒤 뜬 스테이지가 끝까지 돈다" "$rc_ww" "0"
 check "(13) 심장박동 행은 둘뿐이다 (부여 뒤에는 쓰지 않는다)" "$(waits_of 'B:W#1')" "2"
@@ -1157,7 +1197,7 @@ check "(13) 대기 항목이 표에 남지 않는다" \
 # time, which the router never parks; the supervisor's own turn parks it once a
 # release now could no longer finish in time.
 wait_holder >/dev/null 2>&1 & W13_BLOCK=$!; KILL_LIST="$KILL_LIST $W13_BLOCK"
-W13_DL=$(( $(date +%s) + $(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s' "$EXPECTED_DURATION_REVIEW_S") + 4 ))
+W13_DL=$(( $(date +%s) + W13_EXP_REVIEW + 4 ))
 mk_run SUPD '(없음)' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
 w13_stall
 w13_block "$W13_BLOCK"
@@ -1186,7 +1226,7 @@ kill -TERM "$W13_BLOCK" 2>/dev/null || true
 # card is planted under the attempt's name before the dispatch claims it; the
 # run's pinned gate is this checkout's, swapped by `mv` as above.
 wait_holder >/dev/null 2>&1 & W13_BLOCK=$!; KILL_LIST="$KILL_LIST $W13_BLOCK"
-W13_DL=$(( $(date +%s) + $(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s' "$EXPECTED_DURATION_REVIEW_S") + 4 ))
+W13_DL=$(( $(date +%s) + W13_EXP_REVIEW + 4 ))
 mk_run SUPDH '(없음)' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
 cp -p "$GATE" "$WORK/dh-gate.sh" && mv "$WORK/dh-gate.sh" "$RD/plugin/cc-cmds/orchestrator/gate.sh"
 w13_stall
@@ -1232,7 +1272,7 @@ jq -cn --argjson now "$W13_NOW" --arg d "$R12_CFG" \
 # the router itself parks the dispatch, and this case is about the waiting loop.
 # A slow CI runner has taken more than 20 seconds from here to the dispatch, so
 # the margin is 60 and the wait for the supervisor's own park below is longer too.
-W13_DL=$(( W13_NOW + $(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s' "$EXPECTED_DURATION_REVIEW_S") + 60 ))
+W13_DL=$(( W13_NOW + W13_EXP_REVIEW + 60 ))
 mk_run SUPRV '(없음)' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
 w13_stall
 seg RV
@@ -1286,7 +1326,7 @@ w13r_open() {  # w13r_open <run-id> <key> — usage with the pass held, a run wi
   W13R_OBS=$(date +%s)
   W13R_PASS=$(jq -cn --argjson x "$(( W13R_OBS + 864000 ))" '[{id: "rp-13", kind: "seven_day", expires_at_epoch: $x}]')
   w13r_usage "$W13R_PASS" 0.99 "$W13R_OBS"
-  W13_DL=$(( W13R_OBS + $(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s' "$EXPECTED_DURATION_REVIEW_S") + 90 ))
+  W13_DL=$(( W13R_OBS + W13_EXP_REVIEW + 90 ))
   mk_run "$1" '(없음)' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
   w13_stall
   seg "$2"
@@ -1301,6 +1341,7 @@ w13r_release() {  # w13r_release <key> — publish the reset, then the stage run
   wait_file "$RD/$1.pid" || true
   check "(13) 리셋이 반영되면 감독자가 부여를 받아 스폰한다 — $1" "$( [ -e "$RD/$1.pid" ] && printf yes || printf no)" "yes"
   : > "$WORK/hold-$1"
+  stage_over "$1"
   g wait --manifest "$MANIFEST" --segment "$1" --interval 1 --timeout 60 >/dev/null; rc_rw=$?
   check "(13) 그 스테이지가 끝까지 돈다 — $1" "$rc_rw" "0"
   case "$( { grep -F '`stage-lease`' "$LEDGER" || true; } | tail -1)" in
@@ -1375,7 +1416,7 @@ w13r_release RE
 # `reserve_seen`. The waiter is then ended and its marker and FIFO entry dropped.
 W13R_OBS=$(date +%s)
 w13r_usage "$(jq -cn --argjson x "$(( W13R_OBS + 864000 ))" '[{id: "rp-13", kind: "seven_day", expires_at_epoch: $x}]')" 0.99 "$W13R_OBS"
-W13_DL=$(( W13R_OBS + $(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s' "$EXPECTED_DURATION_REVIEW_S") + 90 ))
+W13_DL=$(( W13R_OBS + W13_EXP_REVIEW + 90 ))
 mk_run SUPRG '(없음)' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
 w13_stall
 seg G
@@ -1417,7 +1458,7 @@ wait_holder >/dev/null 2>&1 & W13_BLOCK=$!; KILL_LIST="$KILL_LIST $W13_BLOCK"
 W13_PLAN_SAVE=$PLAN; W13_PD0_SAVE=$PD0
 PLAN='{ "design_required": true, "steps": [ { "id": "DS1", "skill": "design", "summary": "설계", "depends_on": [] } ] }'
 PD0=$(printf '%s\n' "$PLAN" | shasum -a 256 | cut -d' ' -f1)
-W13_DL=$(( $(date +%s) + $(CC_ORCH_SOURCE_ONLY=1; . "$ORCH/run.sh"; printf '%s' "$EXPECTED_DURATION_DESIGN_S") + 4 ))
+W13_DL=$(( $(date +%s) + W13_EXP_DESIGN + 4 ))
 mk_run SUPDS 'docs/design-ds.md' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
 PLAN=$W13_PLAN_SAVE; PD0=$W13_PD0_SAVE
 w13_stall
@@ -1535,9 +1576,10 @@ check "(14) 자율 승인 행은 첫째 파견의 하나뿐이다" "$(auto_rows 
 # K's supervisor keeps writing heartbeat rows meanwhile, so those are left out.
 no_wait_rows() { { grep -vF '`stage-wait`' "$LEDGER" || true; } | shasum -a 256; }
 k_sha=$(no_wait_rows)
+k_h=$(HH); rv_args K
 g plan --manifest "$MANIFEST" --kind skill --target repo --segment K --cutpoint 커밋 \
-  --surface 워크트리쓰기 --snapshot-digest "$(HH)" --rationale "픽스처 예상" \
-  --trigger "$(rv_trig K)" -- review -p "$(rv_p K)" >/dev/null; rc_kp=$?
+  --surface 워크트리쓰기 --snapshot-digest "$k_h" --rationale "픽스처 예상" \
+  --trigger "$RV_TRIG" -- review -p "$RV_P" >/dev/null; rc_kp=$?
 check "(14) plan 도 그 키의 파견을 17 로 예상한다" "$rc_kp" "17"
 check "(14) 그 plan 은 원장에 쓰지 않는다" "$(no_wait_rows)" "$k_sha"
 check "(14) 스냅숏의 waiting_stages 에 그 키 하나가 있다" \
@@ -1573,7 +1615,14 @@ esac
 check "(14) 그 키의 자율 승인 행은 하나다" "$(auto_rows N)" "1"
 check "(14) 감독자는 하나다" "$(sups_live N)" "1"
 
+# Freeing the place grants none of the three waiters here, so each `wait` below
+# would run to its timeout. Ending the run is the event a waiting supervisor
+# ends on by itself (the run-end case of (13)), written before the blocker goes.
+w14_sups=""
+for k in K M N; do w14_sups="$w14_sups $( { cat "$RD/$k.sup" 2>/dev/null || true; } | tr -d '[:space:]')"; done
+printf '%s 종단 — 경계 B4 · 근거 픽스처\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$RD/done"
 kill -TERM "$W14_BLOCK" 2>/dev/null; wait "$W14_BLOCK" 2>/dev/null || true
+for p in $w14_sups; do wait_until sup_gone "$p" || true; done
 for k in K M N; do
   g wait --manifest "$MANIFEST" --segment "$k" --interval 1 --timeout 60 >/dev/null
 done
