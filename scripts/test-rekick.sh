@@ -309,8 +309,8 @@ detect_case() {
 # ---------------------------------------------------------------------------
 for var in CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID CC_PIPELINE_REENTRY; do
   for mode in 'detect --arg x' 'await --arg x --timeout 1' 'judge --prev X --base /x' 'verify --prev X --base /x' 'graph --prev X --base /x' \
-              'render-manifest --prev X --base /x''render-manifest --auto --prev X --base /x' \
-              'render-interview --prev X --base /x' \
+              'render-manifest --prev X --base /x' 'render-manifest --auto --prev X --base /x' \
+              'render-interview --prev X --base /x' 'hold --prev X --base /x' \
               'verify-subset a b' 'verify-subset --auto a b' \
               "adopt --prev X --base /x --expect-sha256 $(printf '%064d' 0)" \
               "adopt --auto --prev X --base /x --expect-sha256 $(printf '%064d' 0)"; do
@@ -2150,6 +2150,104 @@ mkdir -p "$FX_RUN_DIR/halt"; printf '# 중단\n\n**분류**: gate-unanswerable\n
 agree "답 없는 중단" RKJ-HALT
 out=$(jdg RKJ-HALT)
 check "12: 답 없는 중단 기록은 미답 중단 사실로 센다" "$(fact "$out" '미답 중단')" "1"
+
+# ---------------------------------------------------------------------------
+# 12d. 미룸과 hold — 끝 행의 재킥 하한이 후속 런을 미루는가
+# ---------------------------------------------------------------------------
+# A source whose previous deadline sits two hours after its kickoff: the kickoff
+# helper's `--carry --auto` gives a run opened now the same two hours, so W is
+# 7200 and the start floor is the floor less 7200.
+ep()  { jq -rn --arg s "$1" '$s | fromdateiso8601' 2>/dev/null; }
+iso() { jq -rn --argjson e "$1" '$e | todate'; }
+FL_KAT='2026-10-01T00:00:00Z'
+FL_DL='2026-10-01T02:00:00Z'
+# seat_floor <id> <재킥 하한> — a seat source ended on `마감` whose end row
+# carries that floor. P_KAT and P_DL default to the two-hour pair above.
+seat_floor() {
+  P_KAT="${P_KAT:-$FL_KAT}" P_DL="${P_DL:-$FL_DL}" P_EXTRA="${P_EXTRA-$SEAT_ROW}" mk_prev "$1"
+  fx_row 'cycle' "id=1" "상태=완료"
+  fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=픽스처" "재킥 원인=마감" "재킥 하한=$2" "근거=픽스처"
+  fx_done
+}
+# kd_window <id> — W as the kickoff helper itself gives it for that source now.
+kd_window() {
+  local m="$WORK/kdw-$1.plan.md" s
+  cp "$BASE/docs/pipeline-run/$1.plan.md" "$m"
+  s=$(sha "$m")
+  ( cd "$WORK" && "$BASH" "$KD" --carry "$m" --kickoff-at "$(iso "$(date -u +%s)")" --expect-sha256 "$s" --auto 2>/dev/null ) \
+    | awk -F'\t' '$1 == "마감" && $2 == "ok" { print $4; exit }'
+}
+
+NOW_D=$(date -u +%s)
+FL1=$(iso $((NOW_D + 10800)))
+seat_floor RKJ-D1 "$FL1"
+before=$(src_sum RKJ-D1)
+out=$(jdg RKJ-D1); rc=$?
+check "12d: 하한이 지금+W 보다 뒤면 미룸이다" "$rc/$(col "$out" 판정)/$(fired "$out")" "0/미룸/"
+check "12d: 미룸의 사실 줄 — 재킥 하한은 끝 행의 값 그대로다" "$(fact "$out" '재킥 하한')" "$FL1"
+check "12d: 미룸의 사실 줄 — 시작 하한은 하한에서 W 를 뺀 시각이다" \
+  "$(ep "$(fact "$out" '시작 하한')")" "$(( $(ep "$FL1") - 7200 ))"
+check "12d: W 는 킥오프 보조의 --carry --auto 간격과 같다" "$(kd_window RKJ-D1)" "7200"
+check "12d: judge 는 미룸에서도 원천을 바꾸지 않는다" "$(src_sum RKJ-D1)" "$before"
+
+seat_floor RKJ-D2 "$(iso $((NOW_D + 3600)))"
+out=$(jdg RKJ-D2)
+check "12d: 하한이 지금+W 안이면 허용이다" "$(col "$out" 판정)/$(fact "$out" '재킥 하한')/$(fact "$out" '시작 하한')" "허용//"
+
+out=$(jdg RKJ-E1)
+check "12d: 하한이 없는 마감 끝은 허용이고 하한 줄이 없다" "$(col "$out" 판정)/$(fact "$out" '재킥 하한')" "허용/"
+
+seat_floor RKJ-D4 "$FL1"
+fx_approval AP-D4 대기
+out=$(jdg RKJ-D4)
+check "12d: 원천이 기다리는 기록이 있으면 하한이 있어도 대기다" "$(col "$out" 판정)/$(fact "$out" '시작 하한')" "대기/"
+
+P_KAT="$FL_KAT" P_DL="$FL_DL" P_EXTRA="$SEAT_ROW" mk_prev RKJ-D4B
+fx_row 'cycle' "id=1" "상태=완료"
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=픽스처" "재킥 원인=마감" "종료 부류=포기" "재킥 하한=$FL1" "근거=픽스처"
+fx_done
+out=$(jdg RKJ-D4B)
+check "12d: 금지선이 있으면 하한이 있어도 금지다" "$(col "$out" 판정)/$(fact "$out" '시작 하한')" "금지/"
+has "12d: 그 금지선은 종료 부류의 L3 이다" "$(fired "$out")" "L3 "
+
+# The interval cannot be carried (deadline not after kickoff), so the helper
+# falls back to the consent row's 길이 of 48 hours; the judge takes that W too.
+FL5=$(iso $((NOW_D + 259200)))
+P_DL="$FL_KAT" seat_floor RKJ-D5 "$FL5"
+out=$(jdg RKJ-D5)
+W5=$(kd_window RKJ-D5)
+check "12d: 길이 대체 W 는 172800 이다" "$W5" "172800"
+check "12d: 길이 대체 W 로도 시작 하한은 하한에서 W 를 뺀 시각이다" \
+  "$(col "$out" 판정)/$(ep "$(fact "$out" '시작 하한')")" "미룸/$(( $(ep "$FL5") - W5 ))"
+
+# No W: the kickoff helper is absent from the orchestrator the judge runs from.
+NOKD="$WORK/orch-nokd"
+cp -R "$ORCH" "$NOKD"; rm -f "$NOKD/kickoff-defaults.sh"
+out=$( cd "$WORK" && CLAUDE_CODE_SESSION_ID=s-RKJ-D1 "$BASH" "$NOKD/rekick.sh" judge --prev RKJ-D1 --base "$BASE" 2>"$WORK/rk.err" )
+check "12d: W 를 얻지 못하면 하한은 판정을 바꾸지 않는다" "$(col "$out" 판정)/$(fact "$out" '재킥 하한')" "허용/"
+
+# A run-scope `blocked` end row never carries a floor the judge reads.
+P_KAT="$FL_KAT" P_DL="$FL_DL" P_EXTRA="$SEAT_ROW" mk_prev RKJ-D7
+fx_row 'cycle' "id=1" "상태=완료"
+fx_row 'blocked' "대상=-" "스코프=run" "원인=막힘" "사유=픽스처" "재킥 원인=마감" "재킥 하한=$FL1"
+fx_done
+out=$(jdg RKJ-D7)
+hasnt "12d: 스코프=run blocked 끝 행의 하한은 읽지 않는다" "$(col "$out" 판정)/$(fact "$out" '재킥 하한')" "미룸"
+
+seat_floor RKJ-D8 "$(iso $((NOW_D + 604800 + 86400)))"
+out=$(jdg RKJ-D8)
+check "12d: L17 — 하한이 판정에서 604800초 밖이면 L17 하나로 금지" "$(col "$out" 판정)/$(fired "$out")" "금지/L17 "
+
+# hold — sleeps up to RK_HOLD_CAP and says whether S has come.
+before=$(src_sum RKJ-D1)
+out=$(RK_HOLD_CAP=1 rk_as s-RKJ-D1 hold --prev RKJ-D1 --base "$BASE"); rc=$?
+check "12d: S 전의 hold 는 상한만큼 자고 이어짐을 낸다" "$rc/${out%%$'\n'*}/$(col "$out" 보류)" "0/cc-rekick v1/이어짐"
+check "12d: 이어짐 줄은 시작 하한을 싣는다" "$(ep "$(col "$out" 보류 3)")" "$(( $(ep "$FL1") - 7200 ))"
+check "12d: hold 는 원천을 바꾸지 않는다" "$(src_sum RKJ-D1)" "$before"
+out=$(RK_HOLD_CAP=1 rk_as s-RKJ-D2 hold --prev RKJ-D2 --base "$BASE"); rc=$?
+check "12d: S 뒤의 hold 는 곧바로 도래를 낸다" "$rc/$(col "$out" 보류)" "0/도래"
+out=$(rk_as s-RKJ-E1 hold --prev RKJ-E1 --base "$BASE"); rc=$?
+check "12d: 하한이 없는 원천의 hold 는 도래 - 를 낸다" "$rc/$(col "$out" 보류)/$(col "$out" 보류 3)" "0/도래/-"
 
 # ---------------------------------------------------------------------------
 # 12. render-manifest --auto · verify-subset --auto — 좌석 경로 끝까지

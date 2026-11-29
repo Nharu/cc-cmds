@@ -13,9 +13,14 @@
 # Rules:
 #   1  nothing under the orchestrator or the hooks — `rules/` included, because
 #      the code the gate actually calls lives there — except the kickoff helper
-#      itself names `autopilot-defaults`, `kickoff-defaults.sh` or
-#      `CC_CMDS_AUTOPILOT_DEFAULT`. Comments count: a comment naming the helper
-#      is how a caller starts.                                           [fail]
+#      itself and the re-kickoff helper names `autopilot-defaults`,
+#      `kickoff-defaults.sh` or `CC_CMDS_AUTOPILOT_DEFAULT`. Comments count: a
+#      comment naming the helper is how a caller starts. The re-kickoff helper
+#      is exempt because its one call is `--carry … --auto`, a read-only reading
+#      of a private copy of the previous run's frozen manifest that the seat
+#      makes before any new kickoff: it writes nothing, freezes nothing and runs
+#      inside no run, so the kickoff's confirmation stays the only path from the
+#      defaults into a run.                                              [fail]
 #   2  the helper's key table and the key table in the autopilot boundaries
 #      reference's 5o are the same
 #      SET — a key the helper reads and the kickoff never mentions is a value
@@ -91,6 +96,7 @@ for dir in "$orch_root" "$hooks_root"; do
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     [[ "$f" == "$HELPER" ]] && continue
+    [[ "$f" == "$REKICK" ]] && continue
     readers="${readers}${f}
 "
   done <<EOF

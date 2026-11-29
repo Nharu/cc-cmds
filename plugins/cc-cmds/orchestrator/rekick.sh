@@ -108,6 +108,7 @@
 #   rekick.sh detect --arg <인자>            (<인자> may end in a run id: `[다시|재개|…] <런 id>`)
 #   rekick.sh await --arg <런 id> --timeout <초>   (<초> 1 to 570)
 #   rekick.sh judge --prev <id> --base <base> [--asked <파일>]
+#   rekick.sh hold --prev <id> --base <base>
 #   rekick.sh verify --prev <id> --base <base>
 #   rekick.sh graph --prev <id> --base <base> [--expect-sha256 <hex>] [--accepted <별칭,…>]
 #   rekick.sh render-manifest --prev <id> --base <base> --run-id <new> --kickoff-at <ISO8601>
@@ -123,8 +124,8 @@
 #
 # `judge` is the seat's verdict on a run that just ended, read-only like every
 # other mode and reading neither the terminal nor stdin. It evaluates every
-# prohibition line (L14 L1 L2 L3 L6 L7 L9 L15 L16 L10 L11 L12 L13) and prints
-# each that fires; its waits are the two questions `verify` asks and one
+# prohibition line (L14 L1 L2 L3 L6 L7 L9 L15 L16 L10 L11 L12 L13 L17) and
+# prints each that fires; its waits are the two questions `verify` asks and one
 # question per record the source still waits on — each open approval
 # (`원천승인 <승인 id>`) and each unanswered halt record (`원천중단 <기록 이름>`),
 # carrying that record's own question text — and a wait whose key the
@@ -133,6 +134,24 @@
 # a deadline: that is the kickoff helper's `--carry --auto`. L13 reads only
 # the manifests under this `<base>`; a source carried on from another base is
 # not seen.
+#
+# `미룸` PUTS THE FOLLOW-UP RUN OFF. When the source's ending row carries a
+# `재킥 하한` (the gate writes it on a `마감` ending held by bound-resume
+# cones) and no prohibition or wait fires, the floor past now plus W gives
+# `판정 미룸` with the floor and the start floor S = floor − W, and `hold`
+# sleeps toward S. W is the `<간격 초>` of the `마감 ok` line the kickoff
+# helper prints for `--carry <private copy> --kickoff-at <now, host offset>
+# --expect-sha256 <the copy's hash> --auto`: the interval the follow-up run
+# would be given. That call is read-only and on the copy this program made, so
+# the deadline is still the helper's alone; a call that fails, refuses (inside
+# a pipeline run) or answers anything but `ok` gives no W, and the judgment
+# stays what it was. A floor more than seven days past the judgment is L17. The
+# order is 금지 > 대기 > 미룸 > 허용.
+#
+# `hold` reads S again by the same rule, sleeps until S or `RK_HOLD_CAP`
+# seconds (at most and by default 3300), and prints whether S has come. It
+# writes nothing; the seat runs it as a tracked background task and judges
+# again when it ends.
 #
 # `--auto` is the seat's link. `render-manifest --auto` fixes the approval text
 # to `좌석 재킥오프` and the confirmation text to `좌석 재킥오프 <원천 id>` and
@@ -252,10 +271,12 @@
 #                  킥오프  <이전 킥오프 일시>
 #                  종료 표시  <게이트가 남긴 종료 표시>
 #                  고지  <한 줄>          굵게  <굵게 보일 한 줄>
-#   judge          판정  허용|대기|금지
+#   judge          판정  허용|대기|금지|미룸
 #                  금지선  <L>  <사유>
 #                  대기  베이스설계|어휘|원천승인|원천중단  <--asked 키>  <질문 문면>
 #                  사실  종료 토큰|연쇄|진전|열린 승인|미답 중단|종료 절|남은 단계  <값>
+#                  사실  재킥 하한|시작 하한  <ISO 8601>   (only on `미룸`)
+#   hold           보류  이어짐|도래  <시작 하한 ISO 8601|->   (`-` when it could not be read)
 #   verify        검사  다이제스트|인터뷰|인가|머리  통과|실패  <사유>
 #                  해시  매니페스트|인가 기록|인터뷰  <hex|->
 #                  계보  인터뷰  <조상 id>  <대수>   (only when the record was found up the lineage)
@@ -336,7 +357,7 @@
 # match) · 2 usage · 3 refused (inside a run, or a `render-manifest --auto`
 # link the chain or the graph does not allow) or the driver's vocabulary could not be read. On 2 and 3, and on 1 from `render-manifest`, `render-interview`,
 # `graph` and `adopt`, stdout is empty and stderr carries one line. `adopt` exits
-# 0 when it lists no candidate.
+# 0 when it lists no candidate, and `hold` exits 0 whatever it read.
 #
 # Compatibility: bash 3.2 — no associative arrays, no `mapfile`. Time is
 # computed with jq only.
@@ -347,6 +368,10 @@ RK_PROG='rekick.sh'
 # How many links back `rk_iv_resolve` walks for an interview record; the
 # source itself is link 0.
 RK_IV_DEPTH_MAX=8
+# How far past the judgment a `재킥 하한` may lie and still put the follow-up
+# run off (`미룸`), in seconds: seven days, the longest a weekly limit resets
+# in. A floor beyond it is prohibition L17.
+RK_DEFER_MAX=604800
 RK_IVANC=""
 RK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 
@@ -441,7 +466,7 @@ case "$RK_MODE" in
     esac
     { [ "${#RK_TIMEOUT}" -le 3 ] && [ "$RK_TIMEOUT" -ge 1 ] && [ "$RK_TIMEOUT" -le 570 ]; } \
       || rk_usage "--timeout 은 1 이상 570 이하의 정수입니다: '$RK_TIMEOUT'" ;;
-  verify|render-interview|judge)
+  verify|render-interview|judge|hold)
     rk_need_prev ;;
   graph)
     rk_need_prev
@@ -465,7 +490,7 @@ case "$RK_MODE" in
     rk_hex64 "$RK_XSHA" || rk_usage "--expect-sha256 은 64자리 소문자 16진수입니다" ;;
   mark-urgent)
     [ "$RK_MARK_GIVEN" = "1" ] || rk_usage "mark-urgent 에는 --run <런 id> 가 필요합니다" ;;
-  '') rk_usage "모드가 없습니다 — detect | await | judge | verify | graph | render-manifest | render-interview | verify-subset | adopt | mark-urgent" ;;
+  '') rk_usage "모드가 없습니다 — detect | await | judge | hold | verify | graph | render-manifest | render-interview | verify-subset | adopt | mark-urgent" ;;
   *)  rk_usage "알 수 없는 모드입니다: $RK_MODE" ;;
 esac
 [ "$RK_TIMEOUT_GIVEN" = "0" ] || [ "$RK_MODE" = "await" ] || rk_usage "--timeout 은 await 에만 씁니다"
@@ -504,7 +529,8 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             cc_stage_is_live cc_supervisor_is_live cc_relay_wait_stages \
             cc_unresolved_blocked cc_open_approval_rows cc_segment_states \
             dr_duration_seconds manifest_rekick_rows manifest_adoption_rows manifest_surface_approval_rows \
-            manifest_plugin_allow_rows manifest_failover_allow_rows manifest_urgent_rows run_urgent_source slice_ids; do  command -v "$rk_f" >/dev/null 2>&1 || rk_refuse "run.sh 에 $rk_f 가 없습니다"
+            manifest_plugin_allow_rows manifest_failover_allow_rows manifest_urgent_rows run_urgent_source slice_ids \
+            wait_epoch_iso; do  command -v "$rk_f" >/dev/null 2>&1 || rk_refuse "run.sh 에 $rk_f 가 없습니다"
 done
 
 # The plugin judgment — the functions the kickoff judges its plugin defaults
@@ -2449,43 +2475,137 @@ rk_last_handoff_waited() {
     END { exit !w }' "$1" 2>/dev/null
 }
 
-# rk_end_token <ledger> — the end token the gate reads: `재킥 원인` of the first
-# ending row (`자율 승인` with `결정=종료`) or run-scope `blocked` row, skipping
-# the two causes that park a slice and do not end the run. The selection is
-# `gate_end_token_row`'s; the earliest row wins, as there.
-rk_end_token() {
+# rk_end_select <ledger> — the row the gate reads the end token from: the first
+# ending row (`자율 승인` with `결정=종료`) or run-scope `blocked` row carrying
+# `재킥 원인`, skipping the two causes that park a slice and do not end the
+# run. The selection is `gate_end_token_row`'s; the earliest row wins, as
+# there. rk_end_token, rk_end_row and rk_rekick_floor read this one row.
+rk_end_select() {
   awk '
     (index($0, "- `자율 승인` | ") == 1 && index($0, " | 결정=종료 | ") > 0) ||
     (index($0, "- `blocked` | ") == 1 && index($0, " | 스코프=run | ") > 0) {
       blk = (index($0, "- `blocked` | ") == 1)
-      n = split($0, f, / \| /)
-      for (i = 2; i <= n; i++) {
-        if (index(f[i], "재킥 원인=") == 1) {
-          v = f[i]; sub(/^재킥 원인=/, "", v); sub(/[[:space:]]+$/, "", v)
-          if (blk && (v == "대상미선언" || v == "슬라이싱")) break
-          print v; exit
-        }
-      }
-    }' "$1" 2>/dev/null || true
-}
-
-# rk_end_row <ledger> — `<재킥 원인><TAB><종료 부류>` of the row rk_end_token
-# reads, each empty when absent. The selection is rk_end_token's, line for line.
-rk_end_row() {
-  awk '
-    (index($0, "- `자율 승인` | ") == 1 && index($0, " | 결정=종료 | ") > 0) ||
-    (index($0, "- `blocked` | ") == 1 && index($0, " | 스코프=run | ") > 0) {
-      blk = (index($0, "- `blocked` | ") == 1)
-      n = split($0, f, / \| /); v = ""; k = ""; hit = 0
+      n = split($0, f, / \| /); v = ""; hit = 0
       for (i = 2; i <= n; i++) {
         s = f[i]; sub(/[[:space:]]+$/, "", s)
-        if (index(s, "재킥 원인=") == 1) { v = substr(s, length("재킥 원인=") + 1); hit = 1 }
-        else if (index(s, "종료 부류=") == 1) k = substr(s, length("종료 부류=") + 1)
+        if (index(s, "재킥 원인=") == 1) { v = substr(s, length("재킥 원인=") + 1); hit = 1; break }
       }
       if (!hit) next
       if (blk && (v == "대상미선언" || v == "슬라이싱")) next
-      printf "%s\t%s\n", v, k; exit
+      print; exit
     }' "$1" 2>/dev/null || true
+}
+
+# rk_end_field <row> <key> — the value of the row's first `<key>=` field, its
+# trailing space trimmed; nothing when absent.
+rk_end_field() {
+  printf '%s\n' "$1" | awk -v k="$2=" '
+    { n = split($0, f, / \| /)
+      for (i = 2; i <= n; i++) {
+        s = f[i]; sub(/[[:space:]]+$/, "", s)
+        if (index(s, k) == 1) { print substr(s, length(k) + 1); exit }
+      } }'
+}
+
+# rk_end_token <ledger> — the end token the gate reads: `재킥 원인` of the row
+# rk_end_select picks.
+rk_end_token() {
+  local row
+  row=$(rk_end_select "$1")
+  [ -n "$row" ] || return 0
+  rk_end_field "$row" '재킥 원인'
+}
+
+# rk_end_row <ledger> — `<재킥 원인><TAB><종료 부류>` of the row rk_end_select
+# picks, each empty when absent.
+rk_end_row() {
+  local row
+  row=$(rk_end_select "$1")
+  [ -n "$row" ] || return 0
+  printf '%s\t%s\n' "$(rk_end_field "$row" '재킥 원인')" "$(rk_end_field "$row" '종료 부류')"
+}
+
+# rk_rekick_floor <ledger> — the `재킥 하한` of the row rk_end_select picks: the
+# earliest instant the gate judged a follow-up run could finish the keys held
+# by a bound-resume reset past the deadline. Nothing when the row has none, and
+# nothing for a run-scope `blocked` row, which never carries one.
+rk_rekick_floor() {
+  local row
+  row=$(rk_end_select "$1")
+  case "$row" in '- `자율 승인` | '*) ;; *) return 0 ;; esac
+  rk_end_field "$row" '재킥 하한'
+}
+
+# rk_carry_window — W, the interval the kickoff helper's `--carry --auto` would
+# give a follow-up run kicked off now: the `<간격 초>` of its `마감 ok` line.
+# The helper is called read-only on the private copy in MANIFEST, hashed here,
+# so the bytes it reads are the bytes measured. Nothing when it cannot be
+# called, exits other than 0 (inside a pipeline run it refuses), or answers
+# anything but `ok` — a judgment without W stays the one it was.
+rk_carry_window() {
+  local now kat sha out w
+  [ -r "$RK_DIR/kickoff-defaults.sh" ] && [ -n "${MANIFEST:-}" ] && [ -f "$MANIFEST" ] || return 0
+  now=$(date -u +%s)
+  kat=$(jq -nr --argjson e "$now" --argjson now "$now" "$DR_JQ_TIME"' render($e)' 2>/dev/null) || kat=''
+  sha=$(rk_sha "$MANIFEST")
+  [ -n "$kat" ] && rk_hex64 "$sha" || return 0
+  out=$(bash "$RK_DIR/kickoff-defaults.sh" --carry "$MANIFEST" --kickoff-at "$kat" \
+          --expect-sha256 "$sha" --auto < /dev/null 2>/dev/null) || return 0
+  w=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "마감" && $2 == "ok" { print $4; exit }')
+  case "$w" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s' "$w"
+}
+
+# rk_hold_start — `<floor epoch><TAB><start epoch>` for the source run: the
+# floor its ending row carries, and S = floor − W. Nothing when either cannot
+# be read. MANIFEST must hold the private copy.
+rk_hold_start() {
+  local fl fe w
+  fl=$(rk_rekick_floor "$RK_PL")
+  [ -n "$fl" ] || return 0
+  fe=$(rk_wide_instant "$fl")
+  case "$fe" in ''|*[!0-9]*) return 0 ;; esac
+  w=$(rk_carry_window)
+  [ -n "$w" ] || return 0
+  printf '%s\t%s\n' "$fe" "$((fe - w))"
+}
+
+# The longest one `hold` sleeps, in seconds. RK_HOLD_CAP may lower it; a value
+# that is not a positive integer reads as the default, and one above it is
+# held to it, so the seat's task timeout (the default plus 300 seconds) always
+# outlasts a sleep.
+RK_HOLD_CAP_MAX=3300
+rk_hold_cap() {
+  local c="${RK_HOLD_CAP:-}"
+  case "$c" in ''|*[!0-9]*|0) printf '%s' "$RK_HOLD_CAP_MAX"; return 0 ;; esac
+  c=$((10#$c))
+  [ "$c" -gt 0 ] && [ "$c" -le "$RK_HOLD_CAP_MAX" ] || c=$RK_HOLD_CAP_MAX
+  printf '%s' "$c"
+}
+
+# ---------------------------------------------------------------------------
+# hold — the seat's wait for a `미룸` source run. Read-only; sleeps until S or
+# the cap, whichever comes first, and says which.
+# ---------------------------------------------------------------------------
+rk_hold() {
+  local se s now left cap
+  rk_prev_paths
+  printf 'cc-rekick v1\n'
+  MANIFEST=$(rk_copy "$RK_PM" prev.plan.md) || { printf '보류\t도래\t-\n'; exit 0; }
+  se=$(rk_hold_start)
+  if [ -z "$se" ]; then printf '보류\t도래\t-\n'; exit 0; fi
+  s=${se#*"$TAB"}
+  now=$(date -u +%s)
+  left=$((s - now)); cap=$(rk_hold_cap)
+  [ "$left" -le "$cap" ] || left=$cap
+  [ "$left" -le 0 ] || sleep "$left"
+  now=$(date -u +%s)
+  if [ "$now" -lt "$s" ]; then
+    printf '보류\t이어짐\t%s\n' "$(wait_epoch_iso "$s")"
+  else
+    printf '보류\t도래\t%s\n' "$(wait_epoch_iso "$s")"
+  fi
+  exit 0
 }
 
 # rk_progress_rows <ledger> — the rows that show a run moved: a `종료 절` met or
@@ -2887,12 +3007,35 @@ EOF
     fi
   done
 
+  # L17 · 미룸 — the floor the source's ending row carries. Past the judgment
+  # plus seven days it is a prohibition, left to a person's re-kickoff; past
+  # now plus W (the interval the kickoff helper would give a run opened now) it
+  # puts the follow-up run off until S = floor − W. A floor that cannot be read,
+  # or no W, leaves the judgment as it was.
+  local floor fle jnow w defer=""
+  floor=$(rk_rekick_floor "$RK_PL")
+  fle=""; [ -z "$floor" ] || fle=$(rk_wide_instant "$floor")
+  case "$fle" in
+    ''|*[!0-9]*) ;;
+    *)
+      jnow=$(date -u +%s)
+      if [ "$fle" -gt $((jnow + RK_DEFER_MAX)) ]; then
+        rk_fire L17 "재킥 하한 $floor 이 판정 시각에서 ${RK_DEFER_MAX}초 밖입니다 — 후속 런은 사람의 재킥오프로 엽니다"
+      elif [ -z "$lines" ] && [ -z "$waits" ]; then
+        w=$(rk_carry_window)
+        if [ -n "$w" ] && [ "$fle" -gt $((jnow + w)) ]; then
+          defer="$(wait_epoch_iso $((fle - w)))"
+        fi
+      fi ;;
+  esac
+
   rk_graph_compute
   remain=$(printf '%s' "$G_PLAN" | jq -r '[.steps[]? | select(type == "object") | .id] | join(",")' 2>/dev/null)
 
   printf 'cc-rekick v1\n'
   if [ -n "$lines" ]; then printf '판정\t금지\n'
   elif [ -n "$waits" ]; then printf '판정\t대기\n'
+  elif [ -n "$defer" ]; then printf '판정\t미룸\n'
   else printf '판정\t허용\n'; fi
   printf '%s' "$lines"
   printf '%s' "$waits"
@@ -2903,6 +3046,10 @@ EOF
   printf '사실\t미답 중단\t%s\n' "$RK_HALT_N"
   printf '사실\t종료 절\t%s/%s\n' "$nmet" "$nclause"
   printf '사실\t남은 단계\t%s\n' "${remain:--}"
+  if [ -z "$lines" ] && [ -z "$waits" ] && [ -n "$defer" ]; then
+    printf '사실\t재킥 하한\t%s\n' "$floor"
+    printf '사실\t시작 하한\t%s\n' "$defer"
+  fi
   exit 0
 }
 
@@ -4846,6 +4993,7 @@ case "$RK_MODE" in
   detect)           rk_detect ;;
   await)            rk_await ;;
   judge)            rk_judge ;;
+  hold)             rk_hold ;;
   verify)           rk_verify ;;
   graph)            rk_graph ;;
   render-manifest)  rk_render_manifest ;;

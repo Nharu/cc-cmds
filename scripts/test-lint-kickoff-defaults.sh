@@ -124,10 +124,15 @@ d=$(fresh skill-names-both)
 printf '\nrekick.sh 와 kickoff-defaults.sh 를 킥오프가 부른다.\n' >> "$d/skills/autopilot/SKILL.md"
 case_run "skills/ 문서가 두 보조를 함께 적는다" "$d" 0
 
-# 13. the re-kickoff helper reading the defaults falls under rule 1
+# 13. the re-kickoff helper's read-only carry call is exempt from rule 1
 d=$(fresh rekick-reads-defaults)
-printf 'bash "$RK_DIR/kickoff-defaults.sh" --carry "$m"\n' >> "$d/orchestrator/rekick.sh"
-case_run "rekick.sh 가 kickoff-defaults.sh 를 부른다" "$d" 1 "$R1"
+printf 'bash "$RK_DIR/kickoff-defaults.sh" --carry "$m" --auto\n' >> "$d/orchestrator/rekick.sh"
+case_run "rekick.sh 가 kickoff-defaults.sh 를 부른다" "$d" 0
+
+# 13b. the exemption is the re-kickoff helper alone — another orchestrator file is caught
+d=$(fresh route-reads-defaults)
+printf 'bash "$ORCH_DIR/kickoff-defaults.sh" --carry "$m" --auto\n' >> "$d/orchestrator/route.sh"
+case_run "route.sh 가 kickoff-defaults.sh 를 부른다" "$d" 1 "$R1"
 
 # 14. the gate names the re-kickoff helper to refuse its mid-run mark
 d=$(fresh gate-names-rekick)

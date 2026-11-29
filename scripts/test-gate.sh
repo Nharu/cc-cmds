@@ -57810,6 +57810,197 @@ check "95: TD3 L1 이 세션 전에 죽은 뒤 사람이 다시 답한 L2 가 �
   "$( [ "$lsr93_ln" != "$lsr93_x" ] && lsr93_in "$lsr93_l" gate_key_deferred_answer S3 2>/dev/null)|$(lsr93_tdd "$lsr93_l")" "$lsr93_ln|1|y"
 
 # ---------------------------------------------------------------------------
+# 95bd. 묶인 재개 마감 초과 — cone 표지, 이른 마감 종료, 재킥 하한
+# --- section: 95bd | group: ledger_series | covers: gate_bound_mark_fields, gate_bound_fresh_at, gate_cone_bound_fit, gate_record_cone, gate_wait_deadline_park, gate_carry_defer_row, gate_bound_cones, gate_bound_reaches, gate_bound_deadline_only_left, gate_bound_end_why, gate_rekick_floor, gate_end_row, handoff | needs: 75,95 | anchors: 95bd: 표지를 단 마감 cone 행은 세 필드를 싣고 그 밖의 바이트는 표지 없는 행과 같다, 95bd: 넘치는 표지 행은 근거를 줄이고 그래도 넘치면 세 필드를 뺀다, 95bd: 남은 일이 모두 묶인 cone 에 막힌 중단 인계는 런을 마감으로 끝내고 재킥 하한을 적는다, 95bd: 풀린 cone·해소 행·정상 완료 아닌 감사·표지 없는 cone 은 술어를 세우지 않는다 ---
+#
+# 계정 리셋이 마감 뒤인 묶인 재개는 마감 cone 행에 `묶인 재개=예`·`새 세션 ready_at`·
+# `예상 소요` 를 남기고, 남은 일이 모두 그런 cone 과 그 의존 세그먼트에 막혔으면 중단·
+# 이월 인계가 그 자리에서 런을 `마감` 으로 끝내며 끝 행에 `재킥 하한` 을 적는다. 절 95 의
+# 사본 소싱 자식에서 기록 함수와 인계 기록(`gate_record_row handoff`)을 직접 부른다.
+# 감사 스텝의 런 스코프 id 는 A1 이고, 그 행이 정상 완료여야 조건 8 이 선다.
+# ---------------------------------------------------------------------------
+lsr95bd_mf="$lsr75/mf95bd.md"
+{ cat "$FX_MANIFEST"; printf -- '- `재킥오프` | 연쇄 상한=3 | 길이=PT48H0M0S | 사유=픽스처\n'; } > "$lsr95bd_mf"
+lsr95bd_mark() { printf '%s\n' "묶인 재개=예" "새 세션 ready_at=$1" "예상 소요=$2"; }
+lsr95bd_base() {
+  # lsr95bd_base <이름> [<새 세션 ready_at> [<예상 소요>]] — S3 가 park 이고, 감사 A1 이
+  # 정상 완료로 끝났으며, S3 의 마감 cone 이 ready_at 2099-01-01T00:00:00Z 의 묶인
+  # 재개로 남은 원장.
+  local l
+  l=$(lsr75_new "$1")
+  lsr93_in "$l" gate_append segment 'id=S3' '상태=park' >/dev/null 2>&1
+  lsr93_in "$l" gate_append stage-result '세그먼트=-' '스테이지=A1' '종류=audit' '종료 코드=0' '실행 버전=1' \
+    "세션 id=$lsr93_sid" '계정=u1' '부모=-' '기록자=게이트' '종단 부류=정상 완료' >/dev/null 2>&1
+  lsr93_in "$l" gate_wait_deadline_park infra S3 S3 'B:S3#1' 2099-01-01T00:00:00Z 픽스처 '' '다시 파견' \
+    "묶인 재개=예" "새 세션 ready_at=${2:-2099-01-01T01:00:00Z}" "예상 소요=${3:-2000}" >/dev/null 2>&1
+  printf '%s' "$l"
+}
+lsr95bd_p() {  # lsr95bd_p <원장> [<매니페스트>] — 이른 마감 종료 술어 y/n
+  FX_MANIFEST=${2:-$lsr95bd_mf} lsr93_in "$1" eval 'gate_bound_deadline_only_left && printf y || printf n' 2>/dev/null
+}
+lsr95bd_floor() { FX_MANIFEST=$lsr95bd_mf lsr93_in "$1" gate_rekick_floor 2>/dev/null; }
+lsr95bd_cone() {  # lsr95bd_cone <원장> — S3 의 마지막 마감 cone 행
+  { grep -F -- '- `blocked` ' "$1" || true; } | { grep -F '| 앵커 세그먼트=S3 |' || true; } | tail -1
+}
+lsr95bd_has() {  # lsr95bd_has <행> <고정 문자열> — 그 문자열이 행에 있으면 1, 없으면 0
+  case "$1" in *"$2"*) printf 1 ;; *) printf 0 ;; esac
+}
+lsr95bd_norm() {  # 표지 세 필드와 시각을 지운 행
+  sed -E -e 's/\| 묶인 재개=[^|]*//; s/\| 새 세션 ready_at=[^|]*//; s/\| 예상 소요=[^|]*//' \
+    -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/T/g; s/ \| prev=[^|]*$//'
+}
+
+# 표지 — 같은 호출에 세 필드를 더하면 행은 그 셋만 더 싣는다.
+lsr95bd_l=$(lsr95bd_base bd1)
+lsr95bd_u=$(lsr75_new bd1u)
+lsr93_in "$lsr95bd_u" gate_append segment 'id=S3' '상태=park' >/dev/null 2>&1
+lsr93_in "$lsr95bd_u" gate_append stage-result '세그먼트=-' '스테이지=A1' '종류=audit' '종료 코드=0' '실행 버전=1' \
+  "세션 id=$lsr93_sid" '계정=u1' '부모=-' '기록자=게이트' '종단 부류=정상 완료' >/dev/null 2>&1
+lsr93_in "$lsr95bd_u" gate_wait_deadline_park infra S3 S3 'B:S3#1' 2099-01-01T00:00:00Z 픽스처 '' '다시 파견' >/dev/null 2>&1
+lsr95bd_rm=$(lsr95bd_cone "$lsr95bd_l"); lsr95bd_ru=$(lsr95bd_cone "$lsr95bd_u")
+lsr95bd_nm=$(printf '%s' "$lsr95bd_rm" | lsr95bd_norm); lsr95bd_nu=$(printf '%s' "$lsr95bd_ru" | lsr95bd_norm)
+lsr95bd_t1="$(lsr95bd_has "$lsr95bd_rm" '| 묶인 재개=예 | 새 세션 ready_at=2099-01-01T01:00:00Z | 예상 소요=2000 |')|$(lsr95bd_has "$lsr95bd_ru" '묶인 재개')"
+if [ "$lsr95bd_t1" = "1|0" ] && [ -n "$lsr95bd_nu" ] && [ "$lsr95bd_nm" = "$lsr95bd_nu" ]; then
+  ok "95bd: 표지를 단 마감 cone 행은 세 필드를 싣고 그 밖의 바이트는 표지 없는 행과 같다"
+else bad "95bd 표지 행" "$lsr95bd_t1 / 표지: $lsr95bd_nm / 대조: $lsr95bd_nu"; fi
+
+# 표지 필드 — 세그먼트 행이 없는 키(런 스코프)와 숫자가 아닌 소요는 표지가 없고,
+# 시각도 지금도 아닌 새 세션 시각은 미상이다.
+check "95bd: 표지 필드는 세그먼트 키에만, 숫자 소요에만 서고 읽을 수 없는 새 세션 시각은 미상이다" \
+  "$(lsr93_in "$lsr95bd_l" eval '
+      gate_bound_mark_fields S3 지금 900; printf "%s;" "${GATE_BOUND_MARK[*]:-}"
+      gate_bound_mark_fields S3 어제 900; printf "%s;" "${GATE_BOUND_MARK[*]:-}"
+      gate_bound_mark_fields A1 지금 900; printf "%s;" "${#GATE_BOUND_MARK[@]}"
+      gate_bound_mark_fields S3 지금 많이; printf "%s" "${#GATE_BOUND_MARK[@]}"' 2>/dev/null)" \
+  "묶인 재개=예 새 세션 ready_at=지금 예상 소요=900;묶인 재개=예 새 세션 ready_at=미상 예상 소요=900;0;0"
+
+# 넘침 — 근거가 길면 근거를 줄여 표지를 살리고, 근거를 비워도 넘치면 세 필드를 빼고
+# 근거는 받은 그대로 둔다.
+lsr95bd_fit='gate_cone_bound_fit "대상=infra" "스코프=cone" "원인=막힘" "사유=마감 초과 — S3" "앵커 세그먼트=S3" \
+    "세그먼트=S3" "스테이지=S3" "근거=$LSR95BD_G" "관측=$LSR95BD_O" "재개 명령=다시 파견" \
+    "묶인 재개=예" "새 세션 ready_at=지금" "예상 소요=900" "의존 세그먼트 수=0" 2>/dev/null
+  b=$(gate_row_projected_bytes blocked "${GATE_CONE_FIT[@]}")
+  printf "%s|%s|%s" "$( [ "$b" -le "$GATE_ROW_MAX" ] && printf y || printf n)" \
+    "$(printf "%s\n" "${GATE_CONE_FIT[@]}" | grep -c "^묶인 재개=예$")" \
+    "$(printf "%s\n" "${GATE_CONE_FIT[@]}" | sed -n "s/^근거=//p" | tr -d "\n" | wc -c | tr -d " ")"'
+lsr95bd_g=$(printf 'g%.0s' $(seq 1 1000)); lsr95bd_o=$(printf 'o%.0s' $(seq 1 1100))
+lsr95bd_narrow=$(LSR95BD_G=$lsr95bd_g LSR95BD_O=x lsr93_in "$lsr95bd_l" eval "$lsr95bd_fit" 2>/dev/null)
+lsr95bd_drop=$(LSR95BD_G=$lsr95bd_g LSR95BD_O=$lsr95bd_o lsr93_in "$lsr95bd_l" eval "$lsr95bd_fit" 2>/dev/null)
+case "$lsr95bd_narrow|$lsr95bd_drop" in
+  "y|1|"[0-9]*"|n|0|1000")
+    if [ "$(printf '%s' "$lsr95bd_narrow" | cut -d'|' -f3)" -lt 1000 ]; then
+      ok "95bd: 넘치는 표지 행은 근거를 줄이고 그래도 넘치면 세 필드를 뺀다"
+    else bad "95bd 넘침 — 근거가 줄지 않았다" "$lsr95bd_narrow"; fi ;;
+  *) bad "95bd 넘침" "$lsr95bd_narrow / $lsr95bd_drop" ;;
+esac
+
+# 이월 행 — 세그먼트 키의 이월 cone 은 받은 표지를 싣는다. 런 스코프 키에는 표지 필드가
+# 서지 않는다(위의 표지 필드 단언).
+lsr95bd_c=$(lsr75_new bd1c)
+lsr93_in "$lsr95bd_c" gate_append segment 'id=S3' '상태=park' >/dev/null 2>&1
+lsr93_in "$lsr95bd_c" gate_carry_defer_row infra S3 S3 'B:S3#2' 7 '마감 경과' "묶인 재개=예" "새 세션 ready_at=지금" "예상 소요=900" >/dev/null 2>&1
+check "95bd: 이월 cone 은 표지를 싣는다" \
+  "$( { grep -F '| 중단 답 줄=7 |' "$lsr95bd_c" || true; } | { grep -cF '| 스코프=cone |' || true; } | tr -d ' ')|$(lsr93_n "$lsr95bd_c" '| 묶인 재개=예 | 새 세션 ready_at=지금 | 예상 소요=900 |')" \
+  "1|1"
+
+# 새 세션 시각 — 라우터에 새 질문 하나. 부여면 지금(그 질문이 만든 선점은 곧바로
+# 반납), 대기면 until, 마감 PARK 면 ready_at, 그 밖과 실패는 미상. 호출한 쪽의
+# GATE_ROUTE_* 는 돌아온 뒤에도 같다.
+lsr95bd_fresh='gate_launch_route_ask() { [ -n "$LSR95BD_ENV" ] || return 1; printf "%s" "$LSR95BD_ENV"; }
+  gate_launch_route_take() { GATE_ROUTE_MINTED=1; GATE_ROUTE_NONCE=n-new; printf "take" >> "$RUN_DIR/fa"; }
+  gate_launch_route_drop() { printf ":drop=%s" "$GATE_ROUTE_LINEAGE" >> "$RUN_DIR/fa"; GATE_ROUTE_MINTED=0; }
+  rm -f "$RUN_DIR/fa"
+  GATE_ROUTE_LINEAGE=B:S9#4; GATE_ROUTE_NONCE=n-old; GATE_ROUTE_MINTED=0
+  gate_bound_fresh_at S3 implement "B:S3#2" > "$RUN_DIR/fo" 2>/dev/null
+  printf "%s|%s|%s|%s|%s" "$(cat "$RUN_DIR/fo")" "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" "$GATE_ROUTE_MINTED" "$(cat "$RUN_DIR/fa" 2>/dev/null)"'
+lsr95bd_fr() { LSR95BD_ENV=$1 lsr93_in "$lsr95bd_l" eval "$lsr95bd_fresh" 2>/dev/null; }
+check "95bd: 새 세션 시각은 부여면 지금이고 그 선점을 반납하며 호출한 쪽의 라우팅 전역을 지킨다" \
+  "$(lsr95bd_fr '{"verdict":"GRANT"}')" "지금|B:S9#4|n-old|0|take:drop=B:S3#2"
+check "95bd: 새 세션 시각은 대기면 until, 마감 PARK 면 ready_at, 다른 PARK·실패면 미상이다" \
+  "$(lsr95bd_fr '{"verdict":"WAIT","until_epoch":4102444800}' | cut -d'|' -f1)/$(lsr95bd_fr '{"verdict":"PARK","reason":"deadline","ready_at":4102444800}' | cut -d'|' -f1)/$(lsr95bd_fr '{"verdict":"PARK","reason":"rate"}' | cut -d'|' -f1)/$(lsr95bd_fr '' | cut -d'|' -f1)" \
+  "2100-01-01T00:00:00Z/2100-01-01T00:00:00Z/미상/미상"
+
+# 재킥 하한 — T 는 ready_at 과 새 세션 시각 중 이른 쪽, F 는 T 에 cone 소요와 종류별
+# 상수 최댓값 중 큰 쪽을 더한다.
+lsr95bd_dmax=$(lsr93_in "$lsr95bd_l" eval 'm=0; for c in "$EXPECTED_DURATION_DESIGN_S" "$EXPECTED_DURATION_AUDIT_S" "$EXPECTED_DURATION_IMPLEMENT_S" "$EXPECTED_DURATION_REVIEW_S" "$EXPECTED_DURATION_RECONVERGE_S" "$EXPECTED_DURATION_GENERIC_S"; do [ "$c" -le "$m" ] || m=$c; done; printf %s "$m"' 2>/dev/null)
+check "95bd: 재킥 하한은 이른 T 에 cone 소요와 상수 최댓값 중 큰 쪽을 더한다" \
+  "$(lsr95bd_floor "$lsr95bd_l")/$(lsr95bd_floor "$(lsr95bd_base bd2 2098-12-31T23:00:00Z 2000)")/$(lsr95bd_floor "$(lsr95bd_base bd3 미상 1)")" \
+  "2099-01-01T00:33:20Z/2098-12-31T23:33:20Z/$(lsr93_in "$lsr95bd_l" wait_epoch_iso "$((4070908800 + lsr95bd_dmax))" 2>/dev/null)"
+
+# 이른 마감 종료 — 술어가 서고, 중단 인계가 그 자리에서 런을 끝내며 끝 행이 하한을 싣는다.
+check "95bd: 묶인 cone 하나에 막힌 런은 술어가 서고 동의 없는 매니페스트는 서지 않는다" \
+  "$(lsr95bd_p "$lsr95bd_l")|$(lsr95bd_p "$lsr95bd_l" "$FX_MANIFEST")" "y|n"
+lsr95bd_h=$(lsr93_hand "$lsr95bd_l" "$lsr95bd_mf" 중단 '묶인 재개 리셋 대기')
+lsr95bd_h=${lsr95bd_h%%$'\n'*}; lsr95bd_h=${lsr95bd_h%%|*}
+check "95bd: 남은 일이 모두 묶인 cone 에 막힌 중단 인계는 런을 마감으로 끝내고 재킥 하한을 적는다" \
+  "$lsr95bd_h|$( [ -s "${lsr95bd_l%/*}/done" ] && printf done)|$(lsr93_end_rows "$lsr95bd_l")|$( { grep -F '| 결정=종료 |' "$lsr95bd_l" || true; } | { grep -cF '| 재킥 하한=2099-01-01T00:33:20Z' || true; } | tr -d ' ')|$(lsr93_n "$lsr95bd_l" '묶인 재개 마감 초과 — 남은 일이 모두 마감 뒤 리셋에 묶인 키(S3)')" \
+  "0|done|1|1|1"
+check "95bd: 끝난 런의 술어는 다시 서지 않는다" "$(lsr95bd_p "$lsr95bd_l")" "n"
+
+# 의존 세그먼트 — 묶인 키에 선행으로 닿는 세그먼트는 막힌 것이고, 닿지 않는 미착지
+# 세그먼트는 술어를 막는다.
+lsr95bd_l=$(lsr95bd_base bd4)
+lsr93_in "$lsr95bd_l" gate_append segment 'id=S4' '상태=대기' '선행=S3' >/dev/null 2>&1
+lsr95bd_a=$(lsr95bd_p "$lsr95bd_l")
+lsr93_in "$lsr95bd_l" gate_append segment 'id=S5' '상태=실행중' >/dev/null 2>&1
+check "95bd: 묶인 키에 닿는 의존 세그먼트는 막힌 것이고 닿지 않는 미착지 세그먼트는 술어를 막는다" \
+  "$lsr95bd_a|$(lsr95bd_p "$lsr95bd_l")" "y|n"
+
+# 풀린 cone — 뒤의 park 아닌 segment 행, 해소 행, 감사의 정상 완료 아닌 끝, 표지 없는
+# cone 은 모두 술어를 세우지 않고, 풀린 cone 은 하한도 남기지 않는다.
+lsr95bd_l=$(lsr95bd_base bd5)
+lsr93_in "$lsr95bd_l" gate_append segment 'id=S3' '상태=실행중' >/dev/null 2>&1
+lsr95bd_r1="$(lsr95bd_p "$lsr95bd_l")$(lsr95bd_floor "$lsr95bd_l")"
+lsr95bd_l=$(lsr95bd_base bd6)
+lsr93_in "$lsr95bd_l" gate_append blocked '대상=infra' '스코프=cone' '원인=해소' '사유=픽스처 해소' '앵커 세그먼트=S3' '세그먼트=S3' '스테이지=S3' >/dev/null 2>&1
+lsr95bd_r2="$(lsr95bd_p "$lsr95bd_l")$(lsr95bd_floor "$lsr95bd_l")"
+lsr95bd_l=$(lsr95bd_base bd7)
+lsr93_in "$lsr95bd_l" gate_append stage-result '세그먼트=-' '스테이지=A1' '종류=audit' '종료 코드=0' '실행 버전=2' \
+  "세션 id=$lsr93_sid" '계정=u1' '부모=-' '기록자=게이트' '종단 부류=의도된 park' >/dev/null 2>&1
+lsr95bd_r3=$(lsr95bd_p "$lsr95bd_l")
+lsr95bd_l=$(lsr75_new bd8)
+lsr93_in "$lsr95bd_l" gate_append segment 'id=S3' '상태=park' >/dev/null 2>&1
+lsr93_in "$lsr95bd_l" gate_append stage-result '세그먼트=-' '스테이지=A1' '종류=audit' '종료 코드=0' '실행 버전=1' \
+  "세션 id=$lsr93_sid" '계정=u1' '부모=-' '기록자=게이트' '종단 부류=정상 완료' >/dev/null 2>&1
+lsr93_in "$lsr95bd_l" gate_wait_deadline_park infra S3 S3 'B:S3#1' 2099-01-01T00:00:00Z 픽스처 '' '다시 파견' >/dev/null 2>&1
+lsr95bd_r4="$(lsr95bd_p "$lsr95bd_l")$(lsr95bd_floor "$lsr95bd_l")"
+check "95bd: 풀린 cone·해소 행·정상 완료 아닌 감사·표지 없는 cone 은 술어를 세우지 않는다" \
+  "$lsr95bd_r1|$lsr95bd_r2|$lsr95bd_r3|$lsr95bd_r4" "n|n|n|n"
+lsr93_hand "$lsr95bd_l" "$lsr95bd_mf" 중단 '표지 없는 마감 대기' >/dev/null
+check "95bd: 표지 없는 cone 의 중단 인계는 런을 끝내지 않는다" \
+  "$( [ -s "${lsr95bd_l%/*}/done" ] && printf done)|$(lsr93_end_rows "$lsr95bd_l")" "|0"
+
+# 살아 있는 스테이지가 있으면 끝내지 않는다.
+lsr95bd_l=$(lsr95bd_base bd9)
+LSR93_LIVE=S7 lsr93_hand "$lsr95bd_l" "$lsr95bd_mf" 중단 '묶인 재개 리셋 대기' >/dev/null
+check "95bd: 살아 있는 스테이지가 있으면 중단 인계는 런을 끝내지 않는다" \
+  "$(lsr93_end_rows "$lsr95bd_l")" "0"
+
+# 이월만 남은 런 — 이월 cone 의 관측은 시각이 아니므로 T 는 새 세션 시각이고, 그
+# 시각을 읽을 수 없으면 하한 없이 끝난다.
+lsr95bd_cy() {  # lsr95bd_cy <이름> <새 세션 ready_at> — 답을 실은 S3 의 이월 cone 만 남은 원장
+  local l ln
+  l=$(lsr75_new "$1")
+  lsr93_in "$l" gate_append segment 'id=S3' '상태=park' >/dev/null 2>&1
+  lsr93_in "$l" gate_append stage-result '세그먼트=-' '스테이지=A1' '종류=audit' '종료 코드=0' '실행 버전=1' \
+    "세션 id=$lsr93_sid" '계정=u1' '부모=-' '기록자=게이트' '종단 부류=정상 완료' >/dev/null 2>&1
+  lsr93_park "$l" S3 1 "$lsr93_sid" 'Step 3 재수렴 — 질문' reconverge
+  ln=$(lsr93_ans "$l" S3 "${l%/*}/halt/S3#1.md" design-reconverge 적용)
+  lsr93_in "$l" gate_carry_defer_row infra S3 S3 'B:S3#2' "$ln" '마감 경과' \
+    "묶인 재개=예" "새 세션 ready_at=$2" "예상 소요=900" >/dev/null 2>&1
+  printf '%s' "$l"
+}
+lsr95bd_l=$(lsr95bd_cy bd10 2099-01-01T02:00:00Z)
+lsr95bd_m=$(lsr95bd_cy bd11 미상)
+check "95bd: 이월만 남은 런은 술어가 서고 하한은 새 세션 시각에서 재며 읽을 수 없으면 없다" \
+  "$(lsr95bd_p "$lsr95bd_l")|$(lsr95bd_floor "$lsr95bd_l")|$(lsr95bd_p "$lsr95bd_m")|$(lsr95bd_floor "$lsr95bd_m")" \
+  "y|2099-01-01T02:15:00Z|y|"
+lsr95bd_h=$(lsr93_hand "$lsr95bd_m" "$lsr95bd_mf" 이월 '다음 런의 답')
+lsr95bd_h=${lsr95bd_h%%$'\n'*}; lsr95bd_h=${lsr95bd_h%%|*}
+check "95bd: 하한을 읽을 수 없는 이른 종료의 끝 행은 재킥 하한을 싣지 않는다" \
+  "$lsr95bd_h|$(lsr93_end_rows "$lsr95bd_m")|$(lsr93_n "$lsr95bd_m" '재킥 하한=')" "0|1|0"
+
+# ---------------------------------------------------------------------------
 # 95b. 중단 답 정산 — 결과가 정해진 재수렴 정지의 답은 세션 없이 행 하나로 닫힌다
 # --- section: 95b | group: ledger_series | covers: act, gate_halt_settle, gate_halt_settle_line_parse, gate_halt_detail_scope, gate_carry_scope_ok, gate_kind_is_bookkeeping, replan, void_segment_plan, gate_record_row, gate_stage_row_segment | needs: 75,95 | anchors: 95b: TS1 정산은 행 하나를 쓰고 라우터도 시동도 부르지 않는다, 95b: TS2 불필요 정산도 계획 파일을 치운다, 95b: TS3 마감 뒤의 정산도 받는다, 95b: TS4 닫힌 실패는 exit 3·행 없음·답 열림이다, 95b: TS5 정산 행 뒤의 둘째 정산은 exit 3 이다, 95b: TS6 사이드카의 예시 줄을 게이트 파서가 읽는다, 95b: TS7 형제 재계획이 정산 행을 인용한다, 95b: TS8 런 범위 키의 답을 --segment - 로 정산하면 exit 2·행 없음·답 열림이다, 95b: TS8 런 범위 감사 키의 답은 그 스텝 id 로 정산되고 라우터도 시동도 부르지 않는다, 95b: TS8 런 범위 정산 행은 세그먼트=- 와 스테이지=A1 을 싣는다 ---
 #
