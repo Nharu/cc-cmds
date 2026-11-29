@@ -7984,6 +7984,25 @@ gate_visual_doc_is_run_doc() {
   [ -n "$ad" ] && [ "$ad" = "$rd" ]
 }
 
+gate_visual_asset_out_in_run_dir() {
+  # gate_visual_asset_out_in_run_dir <output arg> — 0 when the output a
+  # `visual-asset.sh collapse` writes lies under this run's directory: a
+  # relative <output arg> is taken from this process's directory, where the
+  # graded act runs; its directory must resolve with `pwd -P`, the name must not
+  # be `.` or `..`, and the resolved directory must be the run directory's
+  # physical path or under it. rc 1 otherwise, and when `RUN_DIR` is empty.
+  local arg="$1" d b rd
+  [ -n "${RUN_DIR:-}" ] && [ -n "$arg" ] || return 1
+  case "$arg" in */*) d=${arg%/*}; [ -n "$d" ] || d=/; b=${arg##*/} ;; *) d=.; b=$arg ;; esac
+  case "$b" in ''|.|..) return 1 ;; esac
+  d=$(cd "$d" 2>/dev/null && pwd -P) || return 1
+  rd=$(cd "$RUN_DIR" 2>/dev/null && pwd -P) || return 1
+  case "$d" in
+    "$rd"|"$rd"/*) return 0 ;;
+  esac
+  return 1
+}
+
 gate_ban_line_id() {
   # gate_ban_line_id <line> — the id a `visual-config.sh append` line adds:
   # the line in either form the helper takes (a sidecar candidate line
@@ -8038,7 +8057,7 @@ surface_of_argv0() {
   case "$cmd" in
     clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
-    visual-config.sh|visual-check.sh|visual-capture.sh)
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-asset.sh)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     # The stage rules helper is reached by its path only. A bare name is
     # whatever the act's PATH puts first, and nothing tells the person who runs
@@ -8259,7 +8278,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|size|approval|drift|bundle|binding|system|confirm|system-users|runtime-users|run-state|reuse|since-approval) printf '읽기' ;;
+        scan|size|approval|drift|bundle|binding|system|confirm|system-users|runtime-users|run-state|reuse|since-approval|stopped) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -8272,6 +8291,41 @@ surface_of_argv0() {
       case "${1:-}" in
         ref|app) printf '트리밖쓰기' ;;
         *)       printf '등급 미상' ;;
+      esac ;;
+    # The asset helper. `fetch <doc> <id> <URL>` downloads a generated Recraft
+    # asset beside the document's sidecar, outside the tree; like `pin`, only
+    # the callers `gate_caller_may_pin` names may do it, and only on the run's
+    # own design document, so a paid generation reaches the tree through the
+    # visual stage alone. `place <screen> <doc>` expands the asset regions of a
+    # screen file: those callers, or the publish stage regenerating a screen,
+    # again only on the run's own document. `collapse <screen> <output>` writes
+    # a collapsed copy for an author or a reviewer to read, for the same
+    # callers, and only to an output under the run directory. `render` prints
+    # and writes nothing. Every other spelling takes the unknown grade.
+    visual-asset.sh)
+      case "${1:-}" in
+        render) printf '읽기' ;;
+        fetch)
+          if [ "$#" -eq 4 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
+        place)
+          if [ "$#" -eq 3 ] && { gate_caller_may_pin || gate_caller_is_visual_publish_stage; } \
+             && gate_visual_doc_is_run_doc "$3"; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
+        collapse)
+          if [ "$#" -eq 3 ] && { gate_caller_may_pin || gate_caller_is_visual_publish_stage; } \
+             && gate_visual_asset_out_in_run_dir "$3"; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
+        *) printf '등급 미상' ;;
       esac ;;
     # A HEADLESS CHROME SCREENSHOT, AND NOTHING ELSE CHROME DOES. Rendering a
     # local page to an image file is how an unattended review compares a screen,
@@ -23441,6 +23495,118 @@ gate_wc_allow() {
     "$(gate_json_escape "Edit(/$t/cc-proto-$rid-*/**)")"
 }
 
+# --- the Recraft connection of the visual variant
+#
+# The visual stage is the one stage given a Recraft MCP server, and only up to
+# the image cap the person agreed to at kickoff. The cap is read here, at render
+# time, from the interview record through `visual-config.sh snapshot --part
+# recraft` — the same reader the stage's own first step uses, so the two cannot
+# disagree about the number. A read that fails renders as cap 0 (no server, and
+# a hook that refuses every generation) and enters the settings key as its own
+# value, so a render after the record is repaired moves the key and re-derives.
+
+gate_recraft_cap_read() {
+  # Prints `상한 <n>` or `읽기 실패`. Never fails.
+  local out line rid
+  rid="${RUN_ID:-${RUN_DIR##*/}}"
+  if out=$(CC_PIPELINE_MANIFEST="${MANIFEST:-}" CC_PIPELINE_RUN_ID="$rid" \
+           bash "$GATE_DIR/visual-config.sh" snapshot --part recraft 2>/dev/null); then
+    line=${out%%$'\n'*}
+    case "$line" in
+      '상한 0'|'상한 '[1-9]|'상한 '[1-9]*[0-9])
+        case "${line#상한 }" in
+          *[!0-9]*) ;;
+          *) printf '%s' "$line"; return 0 ;;
+        esac ;;
+    esac
+  fi
+  printf '읽기 실패'
+}
+
+gate_recraft_source_run() {
+  # The run a re-kickoff carried this one over from: the manifest's `사전 인가`
+  # row `이어받은 런=<id>`, read by the same reader the halt-answer carry uses.
+  # Prints nothing when the manifest has no such row.
+  manifest_provenance_field '이어받은 런' 2>/dev/null || true
+}
+
+gate_recraft_usage_sum() {
+  # gate_recraft_usage_sum <usage.tsv> [<stage id>] — the sum of the third
+  # column, or of the rows whose second column is <stage id> when one is given.
+  # Blank lines are skipped and any other row whose third column is not a plain
+  # integer fails. The cap hook reads the same file more strictly — it also
+  # refuses a third column of more than nine digits — so a record this sum
+  # accepts and the hook does not ends with the hook refusing every generation.
+  # Returns 1 when the file cannot be read or a row is malformed.
+  local f="$1" only="${2:-}"
+  [ -f "$f" ] && [ -r "$f" ] || return 1
+  awk -F '\t' -v only="$only" '
+    $0 == "" { next }
+    $3 !~ /^(0|[1-9][0-9]*)$/ { bad = 1; exit }
+    only == "" || $2 == only { s += $3 }
+    END { if (bad) exit 1; printf "%d", s }' "$f"
+}
+
+gate_recraft_source_sum() {
+  # gate_recraft_source_sum <source run id> <cap> — the images the source run
+  # used. A usage record that cannot be read — the source run directory gone,
+  # the record missing from it, or a malformed row — counts as the whole cap:
+  # the carry fails closed. Every run this gate opens has the record from its
+  # first render (`gate_recraft_carry_write`), so a missing one is a record
+  # that was lost or a run opened before the record existed.
+  local src="$1" cap="$2" s
+  case "$src" in
+    ''|.|..|*/*) printf '%s' "$cap"; return 0 ;;
+  esac
+  s=$(gate_recraft_usage_sum "$(dirname "$RUN_DIR")/$src/recraft/usage.tsv") \
+    || { printf '%s' "$cap"; return 0; }
+  printf '%s' "$s"
+}
+
+gate_recraft_carry_sum() {
+  # gate_recraft_carry_sum <cap> — the images carried over from the source run.
+  # Once this run's usage record exists the carry is its `이월` rows; before
+  # that it is what the source run used. An unreadable record of this run
+  # counts as the whole cap.
+  local cap="$1" u="$RUN_DIR/recraft/usage.tsv" src s
+  if [ -e "$u" ]; then
+    s=$(gate_recraft_usage_sum "$u" '이월') || { printf '%s' "$cap"; return 0; }
+    printf '%s' "$s"
+    return 0
+  fi
+  src=$(gate_recraft_source_run)
+  [ -n "$src" ] || { printf '0'; return 0; }
+  gate_recraft_source_sum "$src" "$cap"
+}
+
+gate_recraft_carry_write() {
+  # gate_recraft_carry_write <cap> — the run's usage record, created once when
+  # it does not exist yet. A re-kicked run's record starts with one row, stage
+  # id `이월` and model `-`, holding the source run's sum; any other run's, and
+  # a carry of zero, starts empty. Creating it for every run is what lets a
+  # later re-kickoff tell "used none" from "record lost". Never under the probe
+  # override — the probe renders somewhere harmless and must not touch the run
+  # directory. The record is placed with `mv -n`, so one the hook created first
+  # is kept.
+  local cap="$1" u="$RUN_DIR/recraft/usage.tsv" src s='0' tmp
+  [ -n "${RUN_DIR:-}" ] || return 0
+  [ -z "${CC_GATE_SETTINGS_OVERRIDE:-}" ] || return 0
+  [ ! -e "$u" ] || return 0
+  src=$(gate_recraft_source_run)
+  [ -z "$src" ] || s=$(gate_recraft_source_sum "$src" "$cap")
+  mkdir -p "$RUN_DIR/recraft" || return 1
+  tmp="$u.$$"
+  if [ "$s" = "0" ]; then
+    : > "$tmp" || { rm -f "$tmp"; return 1; }
+  else
+    printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '이월' "$s" '-' > "$tmp" \
+      || { rm -f "$tmp"; return 1; }
+  fi
+  mv -n "$tmp" "$u" 2>/dev/null || true
+  rm -f "$tmp"
+  return 0
+}
+
 gate_settings_key() {
   # A digest of everything `gate_write_settings` renders FROM. When it has not
   # moved, that function cannot produce different bytes, so the probe render and
@@ -23500,6 +23666,11 @@ gate_settings_key() {
     gate_plugin_allow_keys | sed 's/^/plugin-allow\t/'
     printf 'plugin-seed\t%s\n' "$(pi_seed_hash "$GATE_DIR/plugin-allow.seed")"
     printf 'plugin-isolation\t%s\n' "$(shasum -a 256 "$GATE_DIR/plugin-isolation.sh" 2>/dev/null | cut -d' ' -f1)"
+    # The visual variant's Recraft cap and the source run its carry reads. A
+    # failed read is its own value, so the render after the record is repaired
+    # moves the key rather than matching the cap-0 render it replaced.
+    printf 'recraft-cap\t%s\n' "$(gate_recraft_cap_read)"
+    printf 'recraft-source\t%s\n' "$(gate_recraft_source_run)"
   } | shasum -a 256 | cut -d' ' -f1
 }
 
@@ -23753,6 +23924,29 @@ $(gate_segment_worktrees_for_settings)"
   local wc_allow
   wc_allow=$(gate_wc_allow)
 
+  # THE RECRAFT CONNECTION, read once and given to the visual variant alone.
+  # The variant always carries the two tool allows and the cap hook, cap 0
+  # included, so a stage that somehow reaches a Recraft tool meets the hook.
+  # The server file is written only when there is something left to spend —
+  # cap 1 or more and a carry below it — and removed otherwise, by this same
+  # function, so the probe's `diff -r` and the surface baseline (which hashes
+  # every file under the settings directory) see one rule.
+  local rc_read rc_cap rc_carry rc_hook kind_hook
+  rc_read=$(gate_recraft_cap_read)
+  case "$rc_read" in
+    "상한 "*) rc_cap=${rc_read#상한 } ;;
+    *) rc_cap=0 ;;
+  esac
+  gate_recraft_carry_write "$rc_cap" || warn "Recraft 이월 행을 쓰지 못했습니다: $RUN_DIR/recraft/usage.tsv"
+  rc_carry=$(gate_recraft_carry_sum "$rc_cap")
+  if [ "$rc_cap" -ge 1 ] && [ "$rc_carry" -lt "$rc_cap" ]; then
+    printf '%s\n' '{"mcpServers":{"recraft":{"type":"http","url":"https://mcp.recraft.ai/mcp"}}}' \
+      > "$dir/visual.mcp.json" || return 1
+  else
+    rm -f "$dir/visual.mcp.json" || return 1
+  fi
+  rc_hook="$(dirname "$GATE_DIR")/hooks/recraft-pretool.sh"
+
   for k in $STAGE_KINDS; do
     f=$(gate_settings_file "$k")
     # Every stage variant ALLOWS `WebFetch` / `WebSearch` explicitly (the else
@@ -23820,6 +24014,20 @@ $(gate_segment_worktrees_for_settings)"
     if [ "$k" = "reconverge" ] || [ "$k" = "audit" ]; then
       [ -z "$wc_allow" ] || kind_allow="${kind_allow}, ${wc_allow}"
     fi
+    kind_hook=""
+    if [ "$k" = "visual" ]; then
+      kind_allow="${kind_allow}, \"mcp__recraft__get_user\", \"mcp__recraft__generate_image\""
+      kind_hook=",
+      {
+        \"matcher\": \"mcp__recraft__.*\",
+        \"hooks\": [
+          {
+            \"type\": \"command\",
+            \"command\": \"bash '$rc_hook' --run-dir '$RUN_DIR' --cap $rc_cap\"
+          }
+        ]
+      }"
+    fi
     pl_shift=0
     [ "$k" != "shift" ] || pl_shift=1
     pl_obj=$(pi_render_enabled "$pl_shift" "$pl_user" "$pl_allow")
@@ -23844,7 +24052,7 @@ $(gate_segment_worktrees_for_settings)"
             "command": "bash '$hook' --run-dir '$RUN_DIR' --gate '$GATE_DIR/gate.sh' --ledger '$LEDGER' --grant '$GRANT' --manifest '$MANIFEST'"
           }
         ]
-      }
+      }${kind_hook}
     ]
   },
   "enabledPlugins": ${pl_obj}
@@ -39339,10 +39547,10 @@ gate_physical_path() {
 }
 
 gate_own_visual_helper() {
-  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the three visual
+  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the four visual
   # helpers beside this gate (`gate_own_helper`).
   case "${1##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh) gate_own_helper "$1" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-asset.sh) gate_own_helper "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -39360,7 +39568,7 @@ gate_argv_visual_helper() {
   [ -n "$w" ] || return 0
   shift
   case "${w##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh) printf '%s' "$w" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-asset.sh) printf '%s' "$w" ;;
     env) gate_unwrap_env gate_argv_visual_helper '' '' "$@" ;;
     timeout|nice|nohup|stdbuf) gate_unwrap_wrapper "${w##*/}" gate_argv_visual_helper '' '' "$@" ;;
     time) gate_unwrap_time gate_argv_visual_helper '' '' "$@" ;;
@@ -57785,6 +57993,20 @@ gate_verb_act() {
       warn "그 세그먼트는 park 로 두고, 그 화면이 필요한 조항은 그 답을 근거로 불가능으로 정산하세요"
       exit "$GATE_EXIT_RULE"
     fi
+    # A screen the visual stage left on the Recraft asset stop list has no
+    # asset to implement against, so it is refused before the approval
+    # question with the sentence the driver parks on (`slice_screen_stopped`).
+    local ss_stop
+    if ! ss_stop=$(slice_screen_stopped "$DOC" "$segment"); then
+      warn "세그먼트 ${segment} 는 화면 슬라이스인데 Recraft 자산 정지 판독 실패 — ${ss_stop}"
+      warn "시각 사이드카의 ### 자산 정지 블록을 고친 뒤 디스패치하세요"
+      exit "$GATE_EXIT_RULE"
+    fi
+    if [ -n "$ss_stop" ]; then
+      warn "세그먼트 ${segment} 는 화면 슬라이스인데 Recraft 자산 정지 화면 대기 — ${ss_stop//$'\n'/, }"
+      warn "그 화면의 자산이 생기기 전에는 구현을 보내지 않습니다 — 그 세그먼트는 park 로 두세요"
+      exit "$GATE_EXIT_RULE"
+    fi
     if ! ss_why=$(gate_visual_approval_holds); then
       warn "세그먼트 ${segment} 는 화면 슬라이스인데 설계 문서의 구현 승인이 서지 않습니다 (${ss_why}) — 화면이 승인되기 전에는 구현을 보내지 않습니다"
       warn "$(visual_approval_route_hint) — 그 뒤 디스패치하세요"
@@ -61993,7 +62215,7 @@ gate_continuation_argv() {
     design) unmet="동결된 설계 문서도 정지 기록도 없다" ;;
     audit)  unmet="판독자 리포트 파일(docs/design-audit/<slug>.reader-*.md)도 감사 종결 문구($LIT_AUDIT_TERMINAL)도 없다" ;;
     visual) unmet="검토 통과로 확정된 시각 사이드카와 시각 종결 문구($LIT_VISUAL_TERMINAL)도, 사람 확인을 기다리는 디자인 시스템과 그 종결 문구($LIT_VISUAL_DS_TERMINAL)도, 정지 기록도 없다" ;;
-    visual-publish) unmet="발행 종결 문구($LIT_VISUAL_PUBLISH_TERMINAL)와 함께 발행됨 상태의 시각 사이드카나 사람의 거부(시각-판정·디자인-시스템-판정)·발행하지 않음 답, 또는 이 런에서 사람이 승인해 화면을 다시 만들어야 하는 이 문서의 디자인 시스템이 없고, 정지 기록도 없다" ;;
+    visual-publish) unmet="발행 종결 문구($LIT_VISUAL_PUBLISH_TERMINAL)와 함께 발행됨 상태의 시각 사이드카, 화면 블록이 하나도 남지 않은(모든 화면이 Recraft 자산 정지에 오른) 이 문서의 검토 통과 사이드카, 사람의 거부(시각-판정·디자인-시스템-판정)·발행하지 않음 답, 또는 이 런에서 사람이 승인해 화면을 다시 만들어야 하는 이 문서의 디자인 시스템이 없고, 정지 기록도 없다" ;;
     # An implement attempt filed `공허한 성공` for its residual share names the
     # missing headings verbatim, so the continued session can find each item.
     # A process A whose segment open decisions reach is told those first: no
@@ -64447,6 +64669,12 @@ gate_verb_supervise_stage() {
   else
     unset CC_PIPELINE_REENTRY_CARD
   fi
+  # THE RECRAFT SERVER FILE goes to a visual stage when the render left one —
+  # it does so only while the cap has images to spend — and to no other kind.
+  local mcp_cfg=""
+  if [ "$kind" = "visual" ] && [ -f "$(gate_settings_dir)/visual.mcp.json" ]; then
+    mcp_cfg="$(gate_settings_dir)/visual.mcp.json"
+  fi
   CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CC_ORCH_BG_WAIT_CEILING_MS:-14400000}" \
   CC_CLAUDE_BIN="$CLI_BIN" \
   CC_PIPELINE_RUN_ID="$RUN_ID" \
@@ -64463,6 +64691,7 @@ gate_verb_supervise_stage() {
   bash "$wrapper" \
     --settings "$(gate_settings_file "$kind")" \
     --plugin-dir "$plugin_dir" \
+    ${mcp_cfg:+--mcp-config "$mcp_cfg"} \
     ${instr:+--instructions "$instr"} \
     ${member_instr:+--member-instructions "$member_instr"} \
     $id_flag \
@@ -67034,7 +67263,9 @@ gate_record_stage_outcome() {
   elif [ "$kind" = "visual" ] && ! visual_generate_artifact_complete "$out"; then
     klass='공허한 성공'
   # The visual publish stage: its terminal literal, and either the sidecar at
-  # `발행됨` or a person's `거부`/`발행하지 않음` at one of its halts.
+  # `발행됨`, a `검토 통과` sidecar of this document with no screen block left
+  # (every screen stopped on the Recraft asset stop list), or a person's
+  # `거부`/`발행하지 않음` at one of its halts.
   elif [ "$kind" = "visual-publish" ] && ! visual_publish_artifact_complete "$out"; then
     klass='공허한 성공'
   # An audit stage is asked for its artifact by the driver's predicate: the

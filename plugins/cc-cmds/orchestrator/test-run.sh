@@ -14373,6 +14373,16 @@ m34_main() {  # m34_main <이름> <plan.tsv 본문> [실패할 세그먼트] [�
     M34FAIL="${3:-}"; M34DEF="${4:-}"
     : > "$LEDGER"
     [ -z "${M34APPROVED:-}" ] || visual_approval_why() { return 0; }
+    # The fixture documents sit outside a repository, where the real
+    # `visual-check.sh stopped` cannot locate a sidecar and fails; the stop list
+    # is the stub's, empty unless M34STOP names screens or FAIL.
+    slice_screen_stopped() {
+      case "${M34STOP:-}" in
+        '') return 0 ;;
+        FAIL) printf '정지 판독 실패 — 픽스처'; return 1 ;;
+        *) printf '%b' "$M34STOP" ;;
+      esac
+    }
     design_arm() { return 0; }
     dispatch_stage() { printf '0' > "$RUN_DIR/$1.rc"; }
     slicing_branch() { printf '선언통치'; }
@@ -14432,6 +14442,64 @@ check "34m: 승인 없는 화면 슬라이스는 브랜치 전에 시각승인�
 M34APPROVED=1 M34DOC="$M34VDOC" m34_main m34vok "$M34PLAN"
 check "34m: 승인 술어가 서면 화면 슬라이스도 평소대로 돈다" \
   "$(m34_seq m34vok cycled)|$( { cat "$R34MO/m34vok/parked" 2>/dev/null || true; } | grep -c . || true)" "VA VB VC|0"
+
+# Recraft 자산 정지 — 시각 단계가 `### 자산 정지` 에 남긴 화면을 가진 화면 슬라이스는
+# 승인 확인보다 먼저 `막힘` 으로 park 되고, 정지 판독이 실패해도 같은 원인으로
+# park 된다. 승인 술어가 서 있어도(M34APPROVED) 정지가 먼저다.
+M34APPROVED=1 M34STOP='order-list\n' M34DOC="$M34VDOC" m34_main m34vstop "$M34PLAN"
+check "34m: 자산 정지 화면을 가진 화면 슬라이스는 승인이 서도 정지 화면 대기로 park 된다" \
+  "$(m34_seq m34vstop cycled)|$( { grep -F 'VA cone 막힘 Recraft 자산 정지 화면 대기 Recraft 자산 정지 화면 대기 — order-list ' "$R34MO/m34vstop/parked" 2>/dev/null || true; } | grep -c ' 시각승인대기$' || true)" \
+  "VB|1"
+M34STOP='order-list\n' M34DOC="$M34VDOC" m34_main m34vstop2 "$M34PLAN"
+check "34m: 승인도 정지도 걸린 화면 슬라이스의 사유는 정지 화면 대기다" \
+  "$( { grep -F 'VA cone' "$R34MO/m34vstop2/parked" 2>/dev/null || true; } | grep -cF 'Recraft 자산 정지 화면 대기 — order-list' || true)|$( { grep -F 'VA cone' "$R34MO/m34vstop2/parked" 2>/dev/null || true; } | grep -cF '시각 승인 대기' || true)" \
+  "1|0"
+M34APPROVED=1 M34STOP=FAIL M34DOC="$M34VDOC" m34_main m34vstopf "$M34PLAN"
+check "34m: 정지 판독 실패도 화면 슬라이스를 막힘 으로 park 한다" \
+  "$(m34_seq m34vstopf cycled)|$( { grep -F 'VA cone 막힘 Recraft 자산 정지 판독 실패 Recraft 자산 정지 판독 실패 — 정지 판독 실패 — 픽스처 ' "$R34MO/m34vstopf/parked" 2>/dev/null || true; } | grep -c ' 시각승인대기$' || true)" \
+  "VB|1"
+
+# slice_screen_stopped 자체 — visual-check.sh stopped 를 흉내 내는 스텁을 ORCH_DIR
+# 에 두고, 슬라이스의 화면 목록과의 교집합·화면 줄 없는 슬라이스·없음·판독 실패를 본다.
+M34SDOC="$R34MO/doc/stopped.md"
+{
+  printf '# 픽스처 설계\n\n**상태**: 동결됨\n\n## 구현 슬라이싱\n\n**슬라이스 수**: 3\n'
+  printf '\n### 슬라이스 SA — 픽스처\n\n**스킬**: implement\n**레포**: Nharu/cc-cmds\n**선언 파일**: `SA.txt`\n**선행**: 없음\n**화면**: order-list, order-detail\n**절단점**: 머지\n**리뷰 정책**: 선리뷰후머지\n'
+  printf '\n### 슬라이스 SB — 픽스처\n\n**스킬**: implement\n**레포**: Nharu/cc-cmds\n**선언 파일**: `SB.txt`\n**선행**: 없음\n**화면**: 없음\n**절단점**: 머지\n**리뷰 정책**: 선리뷰후머지\n'
+  printf '\n### 슬라이스 SC — 픽스처\n\n**스킬**: implement\n**레포**: Nharu/cc-cmds\n**선언 파일**: `SC.txt`\n**선행**: 없음\n**절단점**: 머지\n**리뷰 정책**: 선리뷰후머지\n'
+} > "$M34SDOC"
+M34SSTUB="$R34MO/stopstub"
+mkdir -p "$M34SSTUB"
+cat > "$M34SSTUB/visual-check.sh" <<'EOF'
+[ "$1" = stopped ] || exit 9
+[ "${M34S_OUT:-}" != FAIL ] || { echo "정지 판독 실패 — ### 자산 정지 블록이 둘 이상이다"; exit 1; }
+[ -z "${M34S_OUT:-}" ] || printf '%b' "$M34S_OUT"
+EOF
+m34s() {  # m34s <stopped 출력|FAIL> <슬라이스> — "<종료>|<쉼표로 이은 출력>"
+  (
+    ORCH_DIR="$M34SSTUB"; M34S_OUT="$1"; export M34S_OUT
+    out=$(slice_screen_stopped "$M34SDOC" "$2"); rc=$?
+    printf '%s|%s' "$rc" "${out//$'\n'/,}"
+  )
+}
+check "34m: slice_screen_stopped 는 슬라이스 화면과의 교집합만 낸다" \
+  "$(m34s 'order-detail\nother\n' SA)" "0|order-detail"
+check "34m: slice_screen_stopped 는 슬라이스의 정지 화면을 모두 낸다" \
+  "$(m34s 'order-list\norder-detail\n' SA)" "0|order-list,order-detail"
+check "34m: slice_screen_stopped 는 화면 id 의 앞부분만 같은 정지 화면을 내지 않는다" \
+  "$(m34s 'order\n' SA)" "0|"
+check "34m: slice_screen_stopped 는 정지 화면이 없으면 아무것도 내지 않는다" \
+  "$(m34s '' SA)" "0|"
+check "34m: slice_screen_stopped 는 화면 없음 슬라이스에 아무것도 내지 않는다" \
+  "$(m34s 'order-detail\nother\n' SB)" "0|"
+check "34m: slice_screen_stopped 는 화면 줄 없는 슬라이스에 정지 화면을 모두 낸다" \
+  "$(m34s 'order-detail\nother\n' SC)" "0|order-detail,other"
+check "34m: slice_screen_stopped 는 판독 실패를 출력과 함께 0 아닌 종료로 넘긴다" \
+  "$(m34s FAIL SA)" "1|정지 판독 실패 — ### 자산 정지 블록이 둘 이상이다"
+check "34m: slice_screen_stopped 는 화면 없음 슬라이스에서는 정지 판독을 묻지 않는다" \
+  "$(m34s FAIL SB)" "0|"
+check "34m: 주 루프가 승인 확인보다 먼저 slice_screen_stopped 를 묻는다" \
+  "$(sed -n '/^main_loop_body()/,/^}/p' "$DRIVER" | grep -nE 'slice_screen_stopped|visual_approval_why' | sed -n '1p' | grep -c 'slice_screen_stopped' || true)" "1"
 
 # cross_repo_deps 는 머지 순서 간선으로만 걸린 후행도 레포 간 의존으로 적는다.
 m34_xr=$(sed -n '/^cross_repo_deps()/,/^}/p' "$DRIVER")

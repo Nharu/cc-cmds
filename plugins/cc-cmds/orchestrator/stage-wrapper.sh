@@ -50,7 +50,17 @@
 #                    [--mode A|B] [--fifo <path>] [--resume <session-id>]
 #                    [--instructions <file> [--member-instructions <file>]]
 #                    [--autocompact <n>] [--effort <level>] [--model <model>]
+#                    [--mcp-config <file>]
 #                    -- <cli args...>
+#
+# `--mcp-config <file>` is the one MCP server file the gate rendered for a
+# visual stage (`settings/visual.mcp.json`); the wrapper puts it right after
+# `--strict-mcp-config` on every branch and nothing else, so the stage gets that
+# server and none of the account's others. A file that does not exist is refused
+# (exit 2). Without the option the argv is byte-identical to what it was before
+# the option existed. `--mcp-config` after `--` is refused on every branch, with
+# or without `--instructions`: a caller's copy there would add servers the gate
+# never rendered.
 #
 # `--member-instructions <file>` is the file the Agent-tool members get through
 # `--append-subagent-system-prompt-file`; without it they get the
@@ -69,8 +79,9 @@
 # `--append-subagent-system-prompt`, `--append-subagent-system-prompt-file`,
 # `--system-prompt`, `--system-prompt-file`, `--setting-sources`, `--bare`,
 # `--exclude-dynamic-system-prompt-sections`, `--autocompact`, `--effort`,
-# `--model`), bare or in `<flag>=` form. Without `--instructions` the argv is
-# byte-identical to what it was before the option existed.
+# `--model`), bare or in `<flag>=` form, nor — on every branch, with or without
+# `--instructions` — the thirteenth, `--mcp-config`. Without `--instructions`
+# the argv is byte-identical to what it was before the option existed.
 #
 # `--autocompact <n>` is the compaction window the gate read and recorded for
 # this launch; the wrapper puts it on the CLI argv and nothing else. It is on
@@ -92,7 +103,7 @@
 set -uo pipefail
 
 SETTINGS=""; PLUGIN_DIR=""; SESSION_ID=""; MODE="A"; FIFO=""; RESUME=""; INSTRUCTIONS=""; AUTOCOMPACT=""
-EFFORT=""; MODEL=""; MEMBER_INSTRUCTIONS=""; MEMBER_GIVEN=0
+EFFORT=""; MODEL=""; MEMBER_INSTRUCTIONS=""; MEMBER_GIVEN=0; MCP_CONFIG=""; MCP_GIVEN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --settings)   SETTINGS="$2"; shift 2 ;;
@@ -106,6 +117,7 @@ while [ $# -gt 0 ]; do
     --autocompact) AUTOCOMPACT="$2"; shift 2 ;;
     --effort)     EFFORT="$2"; shift 2 ;;
     --model)      MODEL="$2"; shift 2 ;;
+    --mcp-config) MCP_CONFIG="$2"; MCP_GIVEN=1; shift 2 ;;
     --)           shift; break ;;
     *) printf 'stage-wrapper: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -129,6 +141,21 @@ done
 # runs with no rules and ends as a success. The reserved flags are refused
 # because the CLI lets a repeated `--append-system-prompt-file` win silently
 # (rc 0), so one after `--` would replace the gate's policy without a trace.
+# The MCP server file is the gate's to give. A named file that is not there is a
+# stop rather than a launch without it, and a `--mcp-config` after `--` is
+# refused on every branch: the CLI would load that file's servers beside the
+# rendered one.
+if [ "$MCP_GIVEN" = 1 ]; then
+  [ -n "$MCP_CONFIG" ] && [ -f "$MCP_CONFIG" ] \
+    || { printf 'stage-wrapper: --mcp-config file not found: %s\n' "$MCP_CONFIG" >&2; exit 2; }
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --mcp-config|--mcp-config=*)
+      printf 'stage-wrapper: reserved flag after --: %s (the gate owns the MCP server file)\n' "$arg" >&2
+      exit 2 ;;
+  esac
+done
 if [ "$MEMBER_GIVEN" = 1 ]; then
   [ -n "$INSTRUCTIONS" ] \
     || { printf 'stage-wrapper: --member-instructions needs --instructions — without it nothing is injected and the members file would have no lead beside it\n' >&2; exit 2; }
@@ -236,6 +263,7 @@ if [ -n "$RESUME" ]; then
     export CLAUDE_CODE_ENABLE_APPEND_SUBAGENT_PROMPT=1
     set -- --settings "$SETTINGS" --plugin-dir "$PLUGIN_DIR" \
            -r "$RESUME" --strict-mcp-config \
+           ${MCP_CONFIG:+--mcp-config "$MCP_CONFIG"} \
            ${AUTOCOMPACT:+--autocompact "$AUTOCOMPACT"} \
            ${EFFORT:+--effort "$EFFORT"} ${MODEL:+--model "$MODEL"} \
            --append-system-prompt-file "$INSTRUCTIONS" \
@@ -246,6 +274,7 @@ if [ -n "$RESUME" ]; then
     unset CLAUDE_CODE_ENABLE_APPEND_SUBAGENT_PROMPT
     set -- --settings "$SETTINGS" --plugin-dir "$PLUGIN_DIR" \
            -r "$RESUME" --strict-mcp-config \
+           ${MCP_CONFIG:+--mcp-config "$MCP_CONFIG"} \
            ${AUTOCOMPACT:+--autocompact "$AUTOCOMPACT"} \
            ${EFFORT:+--effort "$EFFORT"} ${MODEL:+--model "$MODEL"} "$@"
   fi
@@ -255,6 +284,7 @@ else
     export CLAUDE_CODE_ENABLE_APPEND_SUBAGENT_PROMPT=1
     set -- --settings "$SETTINGS" --plugin-dir "$PLUGIN_DIR" \
            --session-id "$SESSION_ID" --strict-mcp-config \
+           ${MCP_CONFIG:+--mcp-config "$MCP_CONFIG"} \
            ${AUTOCOMPACT:+--autocompact "$AUTOCOMPACT"} \
            ${EFFORT:+--effort "$EFFORT"} ${MODEL:+--model "$MODEL"} \
            --append-system-prompt-file "$INSTRUCTIONS" \
@@ -265,6 +295,7 @@ else
     unset CLAUDE_CODE_ENABLE_APPEND_SUBAGENT_PROMPT
     set -- --settings "$SETTINGS" --plugin-dir "$PLUGIN_DIR" \
            --session-id "$SESSION_ID" --strict-mcp-config \
+           ${MCP_CONFIG:+--mcp-config "$MCP_CONFIG"} \
            ${AUTOCOMPACT:+--autocompact "$AUTOCOMPACT"} \
            ${EFFORT:+--effort "$EFFORT"} ${MODEL:+--model "$MODEL"} "$@"
   fi

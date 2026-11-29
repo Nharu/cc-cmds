@@ -111,12 +111,19 @@
 #                      Takes the ban line itself or a sidecar candidate line
 #                      (`- \`<id>\` | ... — <n>회 <screen id>`). Refused inside
 #                      a run, except in the visual publish stage (below).
-#   snapshot [--part models|bans]
+#   snapshot [--part models|bans|recraft]
 #                      the unattended copy: find the run's interview record by
 #                      path convention, check it against the manifest's
 #                      `사전 인가` row (same file AND same sha256), then print
 #                      the model and ban sub-blocks of its `## 시각 방향`. Any
-#                      mismatch exits 1 with the reason.
+#                      mismatch exits 1 with the reason. `--part recraft` reads
+#                      neither of those blocks: it prints `상한 <n>` from the
+#                      bold-key line `**Recraft 상한**: <n>장` outside every
+#                      fence of that section, then one `자리 <화면 id> · <종류> ·
+#                      <설명>` line per line of the first fenced block under
+#                      `### Recraft 자리`. A record with neither (or with no
+#                      `## 시각 방향` at all) prints `상한 0`; a line or block that
+#                      is there but malformed exits 1.
 #
 # Inside a run, `account`, `append` and `record` run only when the gate
 # launched this process as a visual publish stage, which it marks with
@@ -155,7 +162,7 @@ MODEL_KEYS='ds-generate screen-generate polish implement-large implement-large-t
 MODEL_VOCAB='opus sonnet haiku fable'
 
 usage() {
-  echo "사용법: visual-config.sh account <문서> | expect <문서> | record <문서> | assign <문서> <주소> [--replace] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
+  echo "사용법: visual-config.sh account <문서> | expect <문서> | record <문서> | assign <문서> <주소> [--replace] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans|recraft]" >&2
   exit 2
 }
 
@@ -848,6 +855,77 @@ sub_block() {
   ' "$1"
 }
 
+# Does `### <name>` stand as a heading (outside every fence) inside
+# `## 시각 방향`? Exit 0 when it does, 1 when it does not.
+sub_heading_present() {
+  awk -v want="### $2" '
+    /^```/ { infence = !infence; next }
+    infence { next }
+    /^## / { insec = ($0 == "## 시각 방향"); next }
+    insec && $0 == want { found = 1; exit }
+    END { exit (found ? 0 : 1) }
+  ' "$1"
+}
+
+# Print every line of `## 시각 방향` outside a fence that begins with the bold
+# key `**Recraft 상한**`, the rest of the line kept as it stands.
+recraft_cap_lines() {
+  awk '
+    /^```/ { infence = !infence; next }
+    infence { next }
+    /^## / { insec = ($0 == "## 시각 방향"); next }
+    insec && index($0, "**Recraft 상한**") == 1 { print }
+  ' "$1"
+}
+
+RECRAFT_KINDS='로고·브랜드 마크|아이콘|일러스트·삽화|사진풍 이미지|기타'
+
+# Print `상한 <n>` and one `자리 …` line per named place; a malformed line or
+# block calls `mismatch` (exit 1).
+recraft_part() {
+  local record=$1 caps n cap='' places line id kind desc rest
+  caps=$(recraft_cap_lines "$record")
+  n=$(printf '%s' "$caps" | grep -c . || true)
+  case "$n" in
+    0) cap=0 ;;
+    1)
+      cap=$(printf '%s\n' "$caps" | sed -nE 's/^\*\*Recraft 상한\*\*: (0|[1-9][0-9]*)장$/\1/p')
+      [ -n "$cap" ] || mismatch "**Recraft 상한** 줄의 꼴이 <0 이상의 정수>장 이 아니다 (${caps})"
+      ;;
+    *) mismatch "## 시각 방향 에 **Recraft 상한** 줄이 ${n}개다" ;;
+  esac
+  printf '상한 %s\n' "$cap"
+  sub_heading_present "$record" 'Recraft 자리' || return 0
+  places=$(sub_block "$record" 'Recraft 자리') \
+    || mismatch "### Recraft 자리 표제 다음에 펜스 블록이 없다"
+  if [ "$places" = '없음' ]; then
+    return 0
+  fi
+  [ -n "$places" ] || mismatch "### Recraft 자리 블록이 비어 있다"
+  while IFS= read -r line; do
+    case "$line" in
+      '- '*) rest=${line#- } ;;
+      *) mismatch "### Recraft 자리 의 줄이 '- <화면 id> · <종류> · <설명>' 꼴이 아니다 (${line})" ;;
+    esac
+    case "$rest" in
+      *' · '*' · '*) ;;
+      *) mismatch "### Recraft 자리 의 줄이 '- <화면 id> · <종류> · <설명>' 꼴이 아니다 (${line})" ;;
+    esac
+    id=${rest%%' · '*}
+    rest=${rest#*' · '}
+    kind=${rest%%' · '*}
+    desc=${rest#*' · '}
+    printf '%s\n' "$id" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_-]*$' \
+      || mismatch "### Recraft 자리 의 화면 id 가 한 낱말이 아니다 (${line})"
+    printf '%s\n' "$kind" | grep -qxE "$RECRAFT_KINDS" \
+      || mismatch "### Recraft 자리 의 종류가 다섯 어휘 밖이다 (${kind})"
+    [ -n "$(trim "$desc")" ] || mismatch "### Recraft 자리 의 설명이 비어 있다 (${line})"
+    printf '자리 %s · %s · %s\n' "$id" "$kind" "$desc"
+  done <<EOF
+$places
+EOF
+}
+
 cmd_snapshot() {
   local part=''
   while [ $# -gt 0 ]; do
@@ -856,7 +934,7 @@ cmd_snapshot() {
       *) usage ;;
     esac
   done
-  case "$part" in ''|models|bans) ;; *) usage ;; esac
+  case "$part" in ''|models|bans|recraft) ;; *) usage ;; esac
   [ -n "${CC_PIPELINE_MANIFEST:-}" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ] || {
     echo "visual-config.sh snapshot: CC_PIPELINE_MANIFEST 와 CC_PIPELINE_RUN_ID 가 있어야 한다" >&2
     exit 2
@@ -891,6 +969,13 @@ cmd_snapshot() {
   [ "$row_phys" = "$rec_phys" ] \
     || mismatch "행의 인터뷰 기록= 이 경로 관례의 기록과 다른 파일을 가리킨다 (${rel})"
   [ "$(sha256_of "$record")" = "$want" ] || mismatch "기록의 sha256 이 사전 인가 행과 다르다"
+
+  # The Recraft fields stand apart from the two copied sub-blocks: a record
+  # without them, or without the section at all, reads as cap 0 and no place.
+  if [ "$part" = recraft ]; then
+    recraft_part "$record"
+    return 0
+  fi
 
   grep -qxF '## 시각 방향' "$record" || mismatch "기록에 ## 시각 방향 절이 없다"
   local models bans

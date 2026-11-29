@@ -8739,6 +8739,8 @@ for f in "$SETTINGS_DIR"/*.json; do
   case "$(basename "$f")" in
     visual-publish.json)
       want1b='["Artifact","ArtifactComments","ArtifactData","WebFetch","WebSearch"]' ;;
+    visual.json)
+      want1b='["WebFetch","WebSearch","mcp__recraft__generate_image","mcp__recraft__get_user"]' ;;
     reconverge.json | audit.json)
       want1b=$(jq -cn --arg r "$wc1b_read" --arg e "$wc1b_edit" '["WebFetch","WebSearch",$r,$e] | sort') ;;
     *)
@@ -8750,7 +8752,7 @@ for f in "$SETTINGS_DIR"/*.json; do
     printf '      %s: %s\n' "$(basename "$f")" "$(jq -c '.permissions.allow' "$f")" >&2
   fi
 done
-check "allow 목록에 CLAUDE.md 읽기와 웹 조사 도구(시각 발행 변종은 Artifact 세 도구까지, 재수렴·감사 변종은 작업 사본 규칙 둘까지) 말고는 없다" "$allow_wide" "0"
+check "allow 목록에 CLAUDE.md 읽기와 웹 조사 도구(시각 발행 변종은 Artifact 세 도구까지, 시각 변종은 Recraft 두 도구까지, 재수렴·감사 변종은 작업 사본 규칙 둘까지) 말고는 없다" "$allow_wide" "0"
 check "allow 를 세는 설정에 시각 발행 변종이 있다 (위가 공허하지 않다)" \
   "$( [ -f "$SETTINGS_DIR/visual-publish.json" ] && printf 있음 || printf 없음)" "있음"
 # The two working-copy rules, each exactly once, in the two variants that edit
@@ -8971,6 +8973,164 @@ for k in reconverge audit; do
     || { pi_wc_bad=$((pi_wc_bad + 1)); printf '      %s: %s\n' "$k" "$(jq -c '.permissions.allow' "$PI_DIR/out-glob/$k.json" 2>&1)" >&2; }
 done
 check "그 렌더의 재수렴·감사 변종 allow 에 작업 사본 항목이 없다 (닫힌 쪽 실패)" "$pi_wc_bad" "0"
+
+# ---------------------------------------------------------------------------
+# 1d. The visual variant's Recraft connection
+# --- section: 1d | group: base | covers: - | anchors: 시각 변종에만 Recraft 허용 두 개와 상한 훅 항목이 있다 ---
+#
+# The visual stage alone gets the two Recraft tools, a cap hook, and — while
+# the cap has images left after a re-kickoff's carry — the server file its
+# launch hands to the wrapper. The cap comes from `visual-config.sh snapshot
+# --part recraft`; here a stub stands in for that helper so the render's own
+# parsing, key and file rules are what is measured. The real helper's reading
+# of a record is measured in `scripts/test-visual-config.sh`.
+# ---------------------------------------------------------------------------
+RC_DIR="$WORK/recraft-settings"
+RC_RD="$RC_DIR/run"
+RC_STUB="$RC_DIR/stub"
+mkdir -p "$RC_RD" "$RC_STUB"
+cat > "$RC_STUB/visual-config.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${CC_PIPELINE_RUN_ID:-}" "${CC_PIPELINE_MANIFEST:-}" > "$RC_SEEN"
+[ "${1:-}:${2:-}:${3:-}" = "snapshot:--part:recraft" ] || exit 9
+printf '%s\n' "$RC_STUB_OUT"
+exit "${RC_STUB_RC:-0}"
+STUB
+RC_MAN="$RC_DIR/manifest.md"
+cp "$FX_MANIFEST" "$RC_MAN"
+# rc_gate <stub output> <stub rc> <function> [<settings override>] [args...] —
+# one gate function in-process against the fixture run directory, with the
+# cap reader pointed at the stub helper.
+rc_gate() {
+  RC_STUB_OUT="$1" RC_STUB_RC="$2" RC_SEEN="$RC_DIR/seen" CC_GATE_SETTINGS_OVERRIDE="${4:-}" bash -c '
+    CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null
+    RUN_DIR="$2"; MANIFEST="$3"; LEDGER="$4"; GRANT="$4"; BASE="$5"; RUN_ID="R-rc"
+    DOC=""; DOC_DIR=""; DOC_BASE=""
+    [ -n "$CC_GATE_SETTINGS_OVERRIDE" ] || unset CC_GATE_SETTINGS_OVERRIDE
+    eval "rc_orig_$(declare -f gate_recraft_cap_read)"
+    gate_recraft_cap_read() { local GATE_DIR="$rc_stub_dir"; rc_orig_gate_recraft_cap_read; }
+    rc_stub_dir="$7"; rc_fn="$6"; shift 7
+    "$rc_fn" "$@"' _ "$GATE" "$RC_RD" "$RC_MAN" "$FX_LEDGER" "$WT" "$3" "$RC_STUB" "${@:5}"
+}
+RC_SERVER='{"mcpServers":{"recraft":{"type":"http","url":"https://mcp.recraft.ai/mcp"}}}'
+RC_HOOK="$(cd "$repo_root/plugins/cc-cmds" && pwd)/hooks/recraft-pretool.sh"
+
+rc_rc=0
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/o3" >/dev/null 2>&1 || rc_rc=$?
+check "상한 3 으로 설정 변종을 렌더한다" "$rc_rc" "0"
+check "렌더가 상한 판독기에 런 id 와 매니페스트를 내보낸다" "$(cat "$RC_DIR/seen" 2>/dev/null)" "R-rc|$RC_MAN"
+rc_vis_allow=$(jq -c '[.permissions.allow[] | select(startswith("mcp__"))]' "$RC_DIR/o3/visual.json" 2>/dev/null)
+rc_vis_hook=$(jq -r '[.hooks.PreToolUse | length, .[1].matcher, .[1].hooks[0].command] | map(tostring) | join("|")' "$RC_DIR/o3/visual.json" 2>/dev/null)
+if [ "$rc_vis_allow" = '["mcp__recraft__get_user","mcp__recraft__generate_image"]' ] \
+   && [ "$rc_vis_hook" = "2|mcp__recraft__.*|bash '$RC_HOOK' --run-dir '$RC_RD' --cap 3" ]; then
+  ok "시각 변종에만 Recraft 허용 두 개와 상한 훅 항목이 있다"
+else
+  bad "시각 변종 Recraft" "$rc_vis_allow / $rc_vis_hook"
+fi
+rc_other=0
+for f in "$RC_DIR/o3"/*.json; do
+  case "$(basename "$f")" in visual.json | visual.mcp.json) continue ;; esac
+  if grep -q -e 'mcp__recraft' -e 'recraft-pretool' "$f"; then
+    rc_other=$((rc_other + 1)); printf '      %s\n' "$(basename "$f")" >&2
+  fi
+done
+check "시각을 뺀 변종에는 Recraft 도구도 상한 훅도 없다" "$rc_other" "0"
+check "상한이 1장 이상이면 서버 파일이 그 한 서버로 생긴다" "$(cat "$RC_DIR/o3/visual.mcp.json" 2>/dev/null)" "$RC_SERVER"
+rc_gate '상한 0' 0 gate_write_settings "$RC_DIR/o0" >/dev/null 2>&1
+check "상한 0 이면 서버 파일이 없다" "$( [ -e "$RC_DIR/o0/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+check "상한 0 의 시각 변종도 허용 두 개와 --cap 0 훅을 싣는다" \
+  "$(jq -r '[(.permissions.allow | map(select(startswith("mcp__"))) | length), .hooks.PreToolUse[1].hooks[0].command] | map(tostring) | join("|")' "$RC_DIR/o0/visual.json" 2>/dev/null)" \
+  "2|bash '$RC_HOOK' --run-dir '$RC_RD' --cap 0"
+rc_same=0
+for f in "$RC_DIR/o3"/*.json; do
+  case "$(basename "$f")" in visual.json | visual.mcp.json) continue ;; esac
+  cmp -s "$f" "$RC_DIR/o0/$(basename "$f")" || { rc_same=$((rc_same + 1)); printf '      %s\n' "$(basename "$f")" >&2; }
+done
+check "상한은 시각을 뺀 변종의 바이트를 움직이지 않는다" "$rc_same" "0"
+rc_gate '' 1 gate_write_settings "$RC_DIR/oF" >/dev/null 2>&1
+check "판독 실패면 서버 파일이 없고 훅은 --cap 0 이다" \
+  "$( [ -e "$RC_DIR/oF/visual.mcp.json" ] && printf 있음 || printf 없음)|$(jq -r '.hooks.PreToolUse[1].hooks[0].command' "$RC_DIR/oF/visual.json" 2>/dev/null)" \
+  "없음|bash '$RC_HOOK' --run-dir '$RC_RD' --cap 0"
+check "꼴이 틀린 판독 출력도 판독 실패로 읽는다" "$(rc_gate '상한 3장' 0 gate_recraft_cap_read)" "읽기 실패"
+# The key: a failed read is a value of its own, distinct from cap 0.
+rc_k3=$(rc_gate '상한 3' 0 gate_settings_key 2>/dev/null)
+rc_k0=$(rc_gate '상한 0' 0 gate_settings_key 2>/dev/null)
+rc_kF=$(rc_gate '' 1 gate_settings_key 2>/dev/null)
+check "같은 상한의 재유도 키는 같다" "$(rc_gate '상한 3' 0 gate_settings_key 2>/dev/null)" "$rc_k3"
+if [ -n "$rc_k3" ] && [ "$rc_k3" != "$rc_k0" ] && [ "$rc_k0" != "$rc_kF" ] && [ "$rc_k3" != "$rc_kF" ]; then
+  ok "재유도 키가 상한과 판독 실패로 움직인다"
+else
+  bad "상한과 재유도 키" "$rc_k3 / $rc_k0 / $rc_kF"
+fi
+
+# The carry of a re-kickoff. The source run sits beside this one under the run
+# root, as every run directory does.
+mkdir -p "$RC_DIR/src2/recraft" "$RC_DIR/src-empty"
+printf '2026-11-01T00:00:00Z\tA#1\t1\tmodel-x\n\n2026-11-01T00:01:00Z\tA#1\t1\t-\n' > "$RC_DIR/src2/recraft/usage.tsv"
+rc_prov() { cp "$FX_MANIFEST" "$RC_MAN"; [ -z "${1:-}" ] || printf -- '- `사전 인가` | 이어받은 런=%s | 매니페스트 sha256=%s | 인가 기록 sha256=%s\n' "$1" "$(printf '0%.0s' $(seq 64))" "$(printf '0%.0s' $(seq 64))" >> "$RC_MAN"; }
+rc_prov src2
+rc_k_src2=$(rc_gate '상한 3' 0 gate_settings_key 2>/dev/null)
+if [ -n "$rc_k_src2" ] && [ "$rc_k_src2" != "$rc_k3" ]; then
+  ok "이어받은 런 행이 생기면 재유도 키가 바뀐다"
+else
+  bad "원천 런과 재유도 키" "$rc_k3 → $rc_k_src2"
+fi
+rm -rf "$RC_RD/recraft"
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c1" >/dev/null 2>&1
+check "탐침 렌더는 런 디렉터리에 이월 행을 쓰지 않는다" "$( [ -e "$RC_RD/recraft" ] && printf 있음 || printf 없음)" "없음"
+check "원천 런 합 2 가 상한 3 보다 작으면 서버 파일이 생긴다" "$( [ -f "$RC_DIR/c1/visual.mcp.json" ] && printf 있음 || printf 없음)" "있음"
+rc_gate '상한 2' 0 gate_write_settings "$RC_DIR/c2" >/dev/null 2>&1
+check "원천 런 합이 상한 이상이면 서버 파일이 없다" "$( [ -e "$RC_DIR/c2/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "이월 행은 스테이지 id 이월·모델 - 로 원천 런의 합을 싣는다" \
+  "$(awk -F '\t' '{ print NF "|" $2 "|" $3 "|" $4 }' "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "4|이월|2|-"
+printf '2026-11-02T00:00:00Z\tV#1\t1\tm\n' >> "$RC_RD/recraft/usage.tsv"
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "사용 기록이 있으면 이월 행을 다시 쓰지 않는다" "$(grep -c . "$RC_RD/recraft/usage.tsv")" "2"
+check "사용 기록이 생긴 뒤의 이월 합은 그 이월 행이다 (런 안의 사용은 세지 않는다)" \
+  "$(rc_gate '상한 3' 0 gate_recraft_carry_sum '' 3)" "2"
+rm -rf "$RC_RD/recraft"
+rc_prov gone
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c3" >/dev/null 2>&1
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "원천 런 디렉터리가 없으면 상한 전부를 이월하고 서버 파일이 없다" \
+  "$( [ -e "$RC_DIR/c3/visual.mcp.json" ] && printf 있음 || printf 없음)|$(awk -F '\t' '{ print $2 "|" $3 }' "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "없음|이월|3"
+rm -rf "$RC_RD/recraft"
+mkdir -p "$RC_DIR/src-bad/recraft"
+printf 'ts\tA#1\tx\t-\n' > "$RC_DIR/src-bad/recraft/usage.tsv"
+rc_prov src-bad
+check "원천 런의 사용 기록이 깨졌으면 상한 전부를 이월한다" "$(rc_gate '상한 3' 0 gate_recraft_carry_sum '' 3)" "3"
+rc_prov src-empty
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c4" >/dev/null 2>&1
+check "사용 기록이 없는 원천 런도 읽지 못한 것으로 보고 상한 전부를 이월한다" \
+  "$( [ -e "$RC_DIR/c4/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+mkdir -p "$RC_DIR/src-empty/recraft"; : > "$RC_DIR/src-empty/recraft/usage.tsv"
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c6" >/dev/null 2>&1
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "빈 사용 기록의 원천 런은 0 을 이월하고 이 런의 기록은 빈 채로 생긴다" \
+  "$( [ -f "$RC_DIR/c6/visual.mcp.json" ] && printf 있음 || printf 없음)|$( [ -f "$RC_RD/recraft/usage.tsv" ] && printf 있음 || printf 없음)|$(grep -c . "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "있음|있음|0"
+rm -rf "$RC_RD/recraft"
+rc_prov ''
+rc_gate '상한 3' 0 gate_recraft_carry_write '' 3 >/dev/null 2>&1
+check "이어받은 런 행이 없으면 이월 행 없이 빈 사용 기록만 생긴다" \
+  "$( [ -f "$RC_RD/recraft/usage.tsv" ] && printf 있음 || printf 없음)|$(grep -c . "$RC_RD/recraft/usage.tsv" 2>/dev/null)" "있음|0"
+# A render whose condition no longer holds removes the file an earlier render
+# left in the same directory.
+rc_gate '상한 3' 0 gate_write_settings "$RC_DIR/c5" >/dev/null 2>&1
+rc_gate '상한 0' 0 gate_write_settings "$RC_DIR/c5" >/dev/null 2>&1
+check "조건이 서지 않는 렌더는 있던 서버 파일을 지운다" "$( [ -e "$RC_DIR/c5/visual.mcp.json" ] && printf 있음 || printf 없음)" "없음"
+# The launches: the supervisor and the driver hand the file to a visual stage
+# only, and the shift launch names no server file.
+rc_shift_body=$(awk '/^gate_launch_shift\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$GATE")
+case "$rc_shift_body" in
+  *mcp-config*|*visual.mcp.json*) bad "교대 기동" "gate_launch_shift 가 서버 파일을 넘긴다" ;;
+  '') bad "교대 기동" "gate_launch_shift 본문을 찾지 못했다" ;;
+  *) ok "교대 기동은 서버 파일을 넘기지 않는다" ;;
+esac
+check "게이트의 스테이지 기동은 시각 종류에 있을 때만 서버 파일을 넘긴다" \
+  "$(grep -c -F -e 'if [ "$kind" = "visual" ] && [ -f "$(gate_settings_dir)/visual.mcp.json" ]; then' -e '${mcp_cfg:+--mcp-config "$mcp_cfg"} \' "$GATE")" "2"
+check "드라이버의 스테이지 기동도 시각 종류에 있을 때만 서버 파일을 넘긴다" \
+  "$(grep -c -F -e 'if [ "$kind" = "visual" ] && [ -f "$RUN_DIR/settings/visual.mcp.json" ]; then' -e '${mcp_cfg:+--mcp-config "$mcp_cfg"} \' "$repo_root/plugins/cc-cmds/orchestrator/run.sh")" "2"
 
 # ---------------------------------------------------------------------------
 # 2. Vocabulary — closed sets refuse by status, never by `die`
@@ -17480,10 +17640,24 @@ printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
 mkdir -p "$WT/docs/visual"
 printf '# 픽스처 설계\n' > "$WT/docs/fixture-design-15vp.md"
 SC15VP="$WT/docs/visual/docs-fixture-design-15vp.md"
-printf '# 시각 사이드카\n\n**상태**: 검토 통과\n' > "$SC15VP"
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=docs/fixture-design-15vp.md; -->\n\n**상태**: 검토 통과\n\n### 화면 home\n' > "$SC15VP"
 check "15vp: 픽스처 문서의 사이드카 경로가 그 사이드카다 (아래가 공허하지 않다)" \
   "$(vp15 "$VP15/m.md" - 'visual_sidecar_reviewed "$DOC" && printf 검토통과')" "검토통과"
 check "15vp: 종결 문구만 있는 발행 단계는 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+# Every screen stopped on the Recraft asset stop list leaves a `검토 통과`
+# sidecar with no screen block: the terminal literal over it is the artifact,
+# but only for a sidecar this document owns.
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=docs/fixture-design-15vp.md; -->\n\n**상태**: 검토 통과\n\n### 자산 정지\n\n- home · 상한 도달 · 생성 · 2026-11-28\n' > "$SC15VP"
+check "15vp: 화면 블록 없는 검토 통과 사이드카와 종결 문구는 산출이다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=0"
+check "15vp: 화면 블록 없는 검토 통과 사이드카도 종결 문구 없이는 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/empty.txt")" "rc=1"
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=docs/other-design.md; -->\n\n**상태**: 검토 통과\n' > "$SC15VP"
+check "15vp: 다른 문서 소유의 화면 블록 없는 검토 통과 사이드카는 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n' > "$SC15VP"
+check "15vp: 소유 표지 없는 화면 블록 없는 검토 통과 사이드카는 산출이 아니다" \
   "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
 printf '# 시각 사이드카\n\n**상태**: 발행됨\n' > "$SC15VP"
 check "15vp: 발행됨 사이드카와 종결 문구는 산출이다" \
@@ -17557,6 +17731,51 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+check "15vp: stopped 는 다른 스테이지에서도 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" stopped "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+# `visual-asset.sh`: `fetch` downloads a paid generation and is the visual
+# step's (and the reflection's) alone, on the run's own document; `place` adds
+# the publish stage; `collapse` takes the same callers and an output under the
+# run directory; `render` is a read.
+va15_url='https://img.recraft.ai/x.svg'
+check "15vp: 시각 단계의 fetch 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" "$vp15_doc" "$va15_url")" "트리밖쓰기"
+check "15vp: 시각 단계의 다른 문서 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" docs/other-design.md "$va15_url")" "등급 미상"
+check "15vp: URL 없는 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" fetch "$2" home-1' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "등급 미상"
+check "15vp: 발행 단계의 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" "$vp15_doc" "$va15_url")" "등급 미상"
+check "15vp: 구현 스테이지의 fetch 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" fetch "$2" home-1 "$3"' "$CC_ORCH/visual-asset.sh" "$vp15_doc" "$va15_url")" "등급 미상"
+check "15vp: 시각 단계의 place 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "트리밖쓰기"
+check "15vp: 발행 단계의 place 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "트리밖쓰기"
+check "15vp: 발행 단계의 다른 문서 place 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" docs/other-design.md)" "등급 미상"
+check "15vp: 구현 스테이지의 place 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" place docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$vp15_doc")" "등급 미상"
+check "15vp: 발행 단계의 런 디렉터리 아래 collapse 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/x.home.html")" "트리밖쓰기"
+check "15vp: 시각 단계의 런 디렉터리 아래 collapse 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/x.home.html")" "트리밖쓰기"
+check "15vp: 런 디렉터리 밖으로 쓰는 collapse 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/x.home.html")" "등급 미상"
+check "15vp: .. 로 런 디렉터리를 벗어나는 collapse 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/../x.home.html")" "등급 미상"
+check "15vp: 구현 스테이지의 collapse 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" collapse docs/visual/x.home.html "$2"' "$CC_ORCH/visual-asset.sh" "$VP15/R15VP/x.home.html")" "등급 미상"
+check "15vp: render 는 스테이지 없이도 읽기다" \
+  "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" render docs/visual/x.asset-home-1.svg' "$CC_ORCH/visual-asset.sh")" "읽기"
+check "15vp: 모르는 visual-asset.sh 하위 명령은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" share' "$CC_ORCH/visual-asset.sh")" "등급 미상"
+check "15vp: 게이트 옆이 아닌 visual-asset.sh 는 render 도 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" - 'surface_of_argv0 /x/scripts/visual-asset.sh render a.svg')" "등급 미상"
+check "15vp: 게이트 옆의 visual-asset.sh 는 시각 헬퍼다" \
+  "$(vp15 "$VP15/m.md" - 'gate_own_visual_helper "$1" && printf 헬퍼 || printf 아님' "$CC_ORCH/visual-asset.sh")" "헬퍼"
+check "15vp: 실행기를 벗기면 visual-asset.sh 가 시각 헬퍼 argv0 이다" \
+  "$(vp15 "$VP15/m.md" - 'gate_argv_visual_helper env A=1 "$1" render a.svg' "$CC_ORCH/visual-asset.sh")" "$CC_ORCH/visual-asset.sh"
 check "15vp: 실행기 뒤의 시각 단계 pin 은 시각 헬퍼 쓰기로 읽힌다" \
   "$(vp15 "$VP15/m.md" 'S2V#1' 'gate_argv_visual_helper_write bash "$1" pin "$2" && printf 쓰기 || printf 아님' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "쓰기"
 vp15_halt 5 '금지-후보 — 반복 문구' 'hero-gradient'
@@ -19023,6 +19242,31 @@ check "15w 픽스처: 구현 승인 줄 뒤 술어가 선다" \
 w15_dispatch R15WA SA
 check "15w: 구현 승인 줄 뒤 화면 슬라이스의 파견이 통과한다" "$rc" "0"
 [ "$rc" = 0 ] || bad "15w 승인 뒤 파견 문면" "$msg"
+
+# A screen the visual stage left on the Recraft asset stop list refuses the
+# screen slice before the approval question, approved or not; an unreadable
+# stop block refuses it too, and `없음` is not asked. The sidecar is put back.
+cp "$W15_SC" "$WORK/sidecar-15w-stop.bak"
+printf '\n### 자산 정지\n\n- home · 상한 도달 · 생성 · 2026-11-28\n' >> "$W15_SC"
+w15_dispatch R15WA SB
+case "$rc/$msg" in
+  3/*"화면 슬라이스인데 Recraft 자산 정지 화면 대기 — home"*) ok "15w: 자산 정지 화면을 가진 화면 슬라이스의 파견은 승인 전에 거부된다" ;;
+  *) bad "15w: 자산 정지 화면을 가진 화면 슬라이스의 파견은 승인 전에 거부된다" "rc=$rc $msg" ;;
+esac
+w15_dispatch R15WA SC
+check "15w: 화면이 없음 인 슬라이스는 자산 정지와 무관하게 파견된다" "$rc" "0"
+[ "$rc" = 0 ] || bad "15w 자산 정지 중 화면 없음 파견 문면" "$msg"
+cp "$WORK/sidecar-15w-stop.bak" "$W15_SC"
+printf '\n### 자산 정지\n\n이 줄은 목록이 아니다\n' >> "$W15_SC"
+w15_dispatch R15WA SB
+case "$rc/$msg" in
+  3/*"화면 슬라이스인데 Recraft 자산 정지 판독 실패 — 정지 판독 실패"*) ok "15w: 읽지 못하는 자산 정지 블록은 화면 슬라이스의 파견을 거부한다" ;;
+  *) bad "15w: 읽지 못하는 자산 정지 블록은 화면 슬라이스의 파견을 거부한다" "rc=$rc $msg" ;;
+esac
+cp "$WORK/sidecar-15w-stop.bak" "$W15_SC"
+w15_dispatch R15WA SB
+check "15w: 자산 정지 블록을 걷으면 화면 슬라이스의 파견이 다시 통과한다 (위가 공허하지 않다)" "$rc" "0"
+[ "$rc" = 0 ] || bad "15w 자산 정지 걷은 뒤 파견 문면" "$msg"
 
 # The same approval over the same bundle is void to the run while the design
 # system waits for a person: the helper's `approval` does not read the

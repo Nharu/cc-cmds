@@ -693,6 +693,69 @@ check "(11) --member-instructions 도 다른 옵션과 함께 exit 0" "$wrap_rc5
 check "(11) 두 append 가 리드 파일과 팀원 파일로 갈린다" \
   "$(tr '\n' ' ' < "$WORK/wrap-argv.out" | { grep -o -- "--effort high --model opus --append-system-prompt-file $WORK/wrap-instructions.md --append-subagent-system-prompt-file $WORK/wrap-members.md " || true; } | { grep -c . || true; })" "1"
 
+# THE MCP SERVER FILE. The gate hands a visual stage's one server file to the
+# wrapper as `--mcp-config` before `--`; it lands right after
+# `--strict-mcp-config` on all four branches (new session or resume, with or
+# without `--instructions`). Without the option the argv is the one it was
+# before the option existed, a missing file is refused, and `--mcp-config`
+# after `--` is refused with or without `--instructions`.
+printf '{"mcpServers":{}}\n' > "$WORK/wrap-mcp.json"
+wrap_mcp() {  # wrap_mcp <label> <wrapper options...> — one launch, argv in wrap-argv.out
+  local label=$1
+  shift
+  : > "$WORK/wrap-argv.out"
+  CC_CLAUDE_BIN="$STUB_ARGV" CC_STUB_ARGV_OUT="$WORK/wrap-argv.out" \
+    bash "$WRAP" --settings "$WORK/wrap-settings.json" --plugin-dir "$WORK/wrap-plugin" "$@" -- -p x >/dev/null 2>&1
+  check "(11) $label 은 exit 0" "$?" "0"
+}
+mcp_after_strict() {
+  tr '\n' ' ' < "$WORK/wrap-argv.out" | { grep -o -- "--strict-mcp-config --mcp-config $WORK/wrap-mcp.json " || true; } | { grep -c . || true; }
+}
+wrap_mcp "새 세션·지시 없음 --mcp-config" --session-id x --mcp-config "$WORK/wrap-mcp.json"
+check "(11) 새 세션·지시 없음: --mcp-config 가 --strict-mcp-config 바로 뒤에 한 번" "$(mcp_after_strict)" "1"
+wrap_mcp "새 세션·지시 있음 --mcp-config" --session-id x --instructions "$WORK/wrap-instructions.md" --mcp-config "$WORK/wrap-mcp.json"
+check "(11) 새 세션·지시 있음: --mcp-config 가 --strict-mcp-config 바로 뒤에 한 번" "$(mcp_after_strict)" "1"
+wrap_mcp "이어받기·지시 없음 --mcp-config" --resume x --mcp-config "$WORK/wrap-mcp.json"
+check "(11) 이어받기·지시 없음: --mcp-config 가 --strict-mcp-config 바로 뒤에 한 번" "$(mcp_after_strict)" "1"
+wrap_mcp "이어받기·지시 있음 --mcp-config" --resume x --instructions "$WORK/wrap-instructions.md" --mcp-config "$WORK/wrap-mcp.json"
+check "(11) 이어받기·지시 있음: --mcp-config 가 --strict-mcp-config 바로 뒤에 한 번" "$(mcp_after_strict)" "1"
+wrap_mcp "옵션 없는 새 세션" --session-id x
+check "(11) --mcp-config 없는 기동의 argv 는 그 옵션 전과 바이트가 같다" \
+  "$(tr '\n' ' ' < "$WORK/wrap-argv.out")" \
+  "--output-format stream-json --verbose --settings $WORK/wrap-settings.json --plugin-dir $WORK/wrap-plugin --session-id x --strict-mcp-config -p x "
+wrap_mcp "옵션 없는 이어받기" --resume x --autocompact 300000
+check "(11) --mcp-config 없는 이어받기의 argv 도 그 옵션 전과 바이트가 같다" \
+  "$(tr '\n' ' ' < "$WORK/wrap-argv.out")" \
+  "--output-format stream-json --verbose --settings $WORK/wrap-settings.json --plugin-dir $WORK/wrap-plugin -r x --strict-mcp-config --autocompact 300000 -p x "
+: > "$WORK/wrap-argv.out"
+CC_CLAUDE_BIN="$STUB_ARGV" CC_STUB_ARGV_OUT="$WORK/wrap-argv.out" \
+  bash "$WRAP" --settings "$WORK/wrap-settings.json" --plugin-dir "$WORK/wrap-plugin" \
+    --session-id x --mcp-config "$WORK/no-such.mcp.json" -- -p x >/dev/null 2>&1
+check "(11) 없는 --mcp-config 파일은 exit 2" "$?" "2"
+for mcp_instr in yes no; do
+  for mcp_form in "--mcp-config $WORK/wrap-mcp.json" "--mcp-config=$WORK/wrap-mcp.json"; do
+    : > "$WORK/wrap-argv.out"
+    if [ "$mcp_instr" = yes ]; then
+      # shellcheck disable=SC2086
+      wrap_err=$(CC_CLAUDE_BIN="$STUB_ARGV" CC_STUB_ARGV_OUT="$WORK/wrap-argv.out" \
+        bash "$WRAP" --settings "$WORK/wrap-settings.json" --plugin-dir "$WORK/wrap-plugin" \
+          --session-id x --instructions "$WORK/wrap-instructions.md" -- $mcp_form -p x 2>&1 >/dev/null); wrap_rc=$?
+    else
+      # shellcheck disable=SC2086
+      wrap_err=$(CC_CLAUDE_BIN="$STUB_ARGV" CC_STUB_ARGV_OUT="$WORK/wrap-argv.out" \
+        bash "$WRAP" --settings "$WORK/wrap-settings.json" --plugin-dir "$WORK/wrap-plugin" \
+          --session-id x -- $mcp_form -p x 2>&1 >/dev/null); wrap_rc=$?
+    fi
+    check "(11) 지시 ${mcp_instr}: -- 뒤의 ${mcp_form%% *} 는 exit 2" "$wrap_rc" "2"
+    case "$wrap_err" in
+      *"reserved flag after --: --mcp-config"*) ok "(11) 지시 ${mcp_instr}: 그 거부는 예약 플래그 문면을 낸다" ;;
+      *) bad "(11) 지시 ${mcp_instr}: 그 거부는 예약 플래그 문면을 낸다" "$wrap_err" ;;
+    esac
+    check "(11) 지시 ${mcp_instr}: 거부된 기동은 CLI 에 닿지 않는다" \
+      "$(wc -c < "$WORK/wrap-argv.out" | tr -d '[:space:]')" "0"
+  done
+done
+
 # ---------------------------------------------------------------------------
 # (12) ROUTING ON — the same dispatch, in a run opened where an inventory exists.
 #
