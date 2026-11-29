@@ -53,8 +53,8 @@ Seat 1 has a second caller that is not a hook entry. The question form's mod
 when it opens a new form, with a stdin it builds in the `PreToolUse` shape —
 `session_id`, `tool_name` set to `mcp__cc-cmds__question_form`, and
 `tool_input.questions[]` holding each question's `header` and `question`. The
-script never reads `tool_name`, so the body, the group and the gate are the ones
-written below. The mod sends no `agent_id`, because it registers its tool only in
+script reads `tool_name` only for the approval link below, which takes both tool
+names; the body, the group and the gate are the ones written below. The mod sends no `agent_id`, because it registers its tool only in
 the main session, and it does not register at all where a pipeline marker is set.
 
 The form passes one argument besides that stdin: a JSON object with the form's
@@ -84,10 +84,13 @@ approval when all of these hold: the call has exactly one question; that
 question begins with the canonical prefix `승인 <id> — `, or else its `header`
 is an approval id (`<name>-<8 hex>`, at most 12 code points — the seat puts the
 id there for a visual approval's halt question with `halt-question.sh render
---approval <id>`); and exactly one run in the session index
+--approval <id>`, and in the input `halt-question.sh form --approval <id>` builds
+for the question form); and exactly one run in the session index
 (`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`) has a
-directory whose `watch.announced-approvals` holds that id as a line. The link
-is `cc_notify_approval_link` in `orchestrator/notify-run.sh`, shared with the
+directory whose `watch.announced-approvals` holds that id as a line. The call
+is an `AskUserQuestion` or the question form's (`tool_name`
+`mcp__cc-cmds__question_form`, from the mod's stdin above); the conditions are
+the same for both. The link is `cc_notify_approval_link` in `orchestrator/notify-run.sh`, shared with the
 return hook below. When it holds, the autopilot switch is on as well, and the id
 is not yet in that run's `notify.asked-approvals`, seat 1 appends the id there
 and raises `approval-ask` instead of `session-ask`, with `RUN_DIR` and `RUN_ID`
@@ -497,9 +500,23 @@ approval's slot, and `terminal-notifier -remove` of its group. The gate still
 clears the slot when the approval closes; the two markers are idempotent. A
 `UserPromptSubmit` return has no question and closes no approval slot.
 
+**A delivered question form answer closes the approval's slot too.** The
+question form's answer arrives as a submitted message, not as a tool result, so
+no `PostToolUse` hook fires for it. Instead the mod's `deliver`, once the engine
+took the answer bundle (`제출` or `취소` alike, never a dropped one), runs this
+script through `$.process.run` with a `PostToolUse`-shaped stdin that `returnCall`
+in `question-form/banner.ts` builds: `session_id`, `tool_name` set to
+`mcp__cc-cmds__question_form` and `tool_input.questions[]` with each question's
+`header` and `question`. With that tool name the script closes the approval's
+slot only, by the same link and the same detached job; it leaves the session
+slot and active-notify alone, because the answer message's own
+`UserPromptSubmit` return closes those. The mod skips the call for a form of two
+or more questions, which the link never takes.
+
 **What counts as a return.** Two events close: answering an `AskUserQuestion`
 (`PostToolUse`, always a return) and submitting a message (`UserPromptSubmit`,
-after the classifier below). `Stop` closes nothing; it only keeps the record the
+after the classifier below). A delivered question form answer closes the
+approval's slot alone, as the paragraph above says. `Stop` closes nothing; it only keeps the record the
 classifier reads. A permission prompt answer is not a return — no hook event can
 tell it apart from an ordinary tool call.
 
