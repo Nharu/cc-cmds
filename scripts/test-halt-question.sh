@@ -354,5 +354,40 @@ rm -f "$RD18/ledger-path"
 render "$F18"
 check "18: ledger-path 가 없으면 본문은 행이 없던 때와 같다" "$(jqv .body)" "$B18"
 
+# --- 19. form: 질문지 입력 -----------------------------------------------------------
+# 좌석이 S2P 사람 전용 기록을 질문지로 물을 때 넘기는 입력이다. 질문 문면·머리·선택지의
+# 라벨과 설명은 render 와 바이트로 같고, preview 와 recommended 는 없다.
+form() { OUT=$(bash "$HQ" form --record "$@" 2>"$WORK/err"); rc=$?; }
+render "$F16"
+R19=$OUT
+form "$F16" --approval vis-0a1b2c3d
+check "19: form 종료 코드" "$rc" "0"
+check "19: 질문은 하나" "$(jqv '.questions | length')" "1"
+check "19: title 은 [기록 이름] 승인 질문" "$(jqv .title)" "[S2P#7] 승인 질문"
+check "19: id·kind·allowOther·allowNote" "$(jqv '.questions[0] | [.id, .kind, (.allowOther | tostring), (.allowNote | tostring)] | join(" ")')" "answer single false true"
+check "19: --approval 이 있으면 header 가 승인 id" "$(jqv '.questions[0].header')" "vis-0a1b2c3d"
+check "19: question 이 render 와 바이트 동일" "$(jqv '.questions[0].question')" "$(printf '%s' "$R19" | jq -r .question)"
+check "19: 선택지 라벨·설명이 render 와 바이트 동일" "$(printf '%s' "$OUT" | jq -c '.questions[0].options')" "$(printf '%s' "$R19" | jq -c '[.options[] | {label, description}]')"
+check "19: preview 가 없다" "$(jqv '[.questions[0].options[] | select(has("preview"))] | length')" "0"
+check "19: recommended 가 없다" "$(jqv '.questions[0] | has("recommended")')" "false"
+check "19: 질문 밖 키는 title·questions 뿐" "$(jqv '[keys[]] | join(" ")')" "questions title"
+form "$F1"
+check "19: preview 가 있는 기록에서도 preview 를 뺀다" "$(jqv '[.questions[0].options[] | select(has("preview"))] | length')" "0"
+check "19: --approval 이 없으면 header 는 기록 이름" "$(jqv '.questions[0].header')" "S2P#5"
+form "$F16" --approval visual-0a1b2c3d
+check "19: 12 코드포인트를 넘는 id 는 header 를 바꾸지 않는다" "$(jqv '.questions[0].header')" "S2P#7"
+F19=$(mk 'S2P-아주-긴-기록-이름-가나다라마바사아자차카타파하-0123456789.md' visual-publish-unattended '시각-판정' - "$SHORTQ" '- `승인` — 씁니다
+- `거부` — 멈춥니다' -)
+form "$F19"
+T19=$(jqv .title)
+check "19: title 은 40 코드포인트에서 자른다" "$(cpn "$T19")" "40"
+check "19: 자른 title 은 [기록 이름 의 머리" "$(has '[S2P-아주-긴-기록-이름-' "$T19")" "1"
+form "$F8"
+check "19: 닫는 울타리가 없으면 form 도 종료 코드 3" "$rc" "3"
+OUT=$(bash "$HQ" form --record 2>/dev/null); rc=$?
+check "19: form 인자 오류는 종료 코드 2" "$rc" "2"
+OUT=$(bash "$HQ" form --record "$F16" --bogus x 2>/dev/null); rc=$?
+check "19: form 넷째 인자가 --approval 이 아니면 종료 코드 2" "$rc" "2"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]

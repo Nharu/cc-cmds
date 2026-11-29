@@ -8,6 +8,29 @@ import type { Drafts } from './bundle'
 import { STORE_TTL_MS, openRecord } from './transitions'
 import { normalizeForm } from './validate'
 
+// 실행 기록 가운데 돌아옴 훅(session-return-dismiss.sh)을 부른 것.
+const returns = (runs: { argv: string[]; stdin?: string; env?: Record<string, string>; timeoutMs?: number }[]) =>
+  runs.filter(r => (r.argv[1] ?? '').endsWith('/hooks/session-return-dismiss.sh'))
+
+// 승인 칸에 이어지는 꼴의 질문지: 질문 하나에 승인 id 머리.
+const approvalForm = () => ({
+  title: '[A#2] 승인 질문',
+  questions: [
+    {
+      id: 'answer',
+      header: 'vis-7a2b3c4d',
+      question: '승인 vis-7a2b3c4d — 화면을 받아들일까요?',
+      kind: 'single',
+      options: [
+        { label: '승인', description: '승인 설명' },
+        { label: '거부', description: '거부 설명' },
+      ],
+      allowOther: false,
+      allowNote: true,
+    },
+  ],
+})
+
 const STAMP = '직접 입력된 문면입니다. 질문지 제출이 아닙니다.'
 
 // 시각 0 에 sid-test 가 연 질문지의 보관 기록. 고치기 전 판이 보관한 기록을 흉내 내려고
@@ -563,6 +586,61 @@ describe('되돌리기와 배너', () => {
       ['scope', 'single', true],
       ['why', 'text', true],
     ])
+  })
+
+  test('돌아옴: 질문 하나인 질문지의 제출이 받아들여지면 session-return-dismiss.sh 를 PostToolUse 꼴로 한 번 부른다', async ($, on) => {
+    const { w } = world(on)
+    await start($)
+    await call($, approvalForm())
+    const ui = await mount($)
+    await ui.press({ key: 'submit' })
+    expect(w.submits).toHaveLength(1)
+    const back = returns(w.runs)
+    expect(back).toHaveLength(1)
+    expect(back[0].argv[0]).toBe('/bin/bash')
+    expect(back[0].argv).toHaveLength(2)
+    expect(Object.keys(back[0].env ?? {})).toEqual(['CLAUDE_PLUGIN_ROOT'])
+    expect(back[0].timeoutMs).toBe(5000)
+    expect(JSON.parse(back[0].stdin ?? '{}')).toEqual({
+      hook_event_name: 'PostToolUse',
+      session_id: 'sid-test',
+      tool_name: 'mcp__cc-cmds__question_form',
+      tool_input: {
+        questions: [{ header: 'vis-7a2b3c4d', question: '승인 vis-7a2b3c4d — 화면을 받아들일까요?' }],
+      },
+    })
+  })
+
+  test('돌아옴: 취소도 받아들여지면 한 번 부른다', async ($, on) => {
+    const { w } = world(on)
+    await start($)
+    await call($, approvalForm())
+    const ui = await mount($)
+    await ui.press({ key: 'cancel' })
+    expect(w.submits).toHaveLength(1)
+    expect(returns(w.runs)).toHaveLength(1)
+  })
+
+  test('돌아옴: 질문이 둘인 질문지는 승인 칸에 이어지지 않으므로 부르지 않는다', async ($, on) => {
+    const { w } = world(on)
+    await start($)
+    await call($, twoQuestions())
+    const ui = await mount($)
+    await ui.press({ key: 'submit' })
+    expect(w.submits).toHaveLength(1)
+    expect(returns(w.runs)).toHaveLength(0)
+  })
+
+  test('돌아옴: 실패해도 배달 결과는 그대로다', async ($, on) => {
+    const { w } = world(on)
+    await start($)
+    await call($, approvalForm())
+    w.runFails = true
+    const ui = await mount($)
+    await ui.press({ key: 'submit' })
+    expect(w.submits).toHaveLength(1)
+    expect(w.closes).toContain('cc-cmds-question-form')
+    expect(returns(w.runs)).toHaveLength(1)
   })
 
   test('배너 인자: allowOther 가 false 인 질문은 allow_other 거짓', async ($, on) => {

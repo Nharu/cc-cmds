@@ -377,7 +377,10 @@ cc_notify_approval_link() {
   # keeps the two from linking a question to different runs.
   #
   # A LINK NEEDS THREE THINGS, and any one missing is no link. The call is
-  # `AskUserQuestion` with exactly one question. That question names an
+  # `AskUserQuestion`, or the question form (`mcp__cc-cmds__question_form`,
+  # whose mod calls the question hook with that tool name when it opens a new
+  # form and the return hook with it when the form's answer is delivered),
+  # with exactly one question. That question names an
   # approval id — its text begins with the gate's canonical prefix
   # `승인 <id> — `, else its `header` has the id's shape (`<name>-<8 hex>`) in
   # at most 12 code points, the width the dialog keeps. And exactly one run in
@@ -397,7 +400,8 @@ cc_notify_approval_link() {
     def hdr: (.header // "" | tostring) as $h
       | if ($h | test("^[A-Za-z0-9_-]+-[0-9a-f]{8}$")) and ($h | length) <= 12
         then $h else "" end;
-    if .tool_name == "AskUserQuestion" and ((.tool_input.questions // []) | length) == 1
+    if (.tool_name == "AskUserQuestion" or .tool_name == "mcp__cc-cmds__question_form")
+      and ((.tool_input.questions // []) | length) == 1
     then .tool_input.questions[0] as $q
       | (($q | pre) as $p | if $p != "" then $p else ($q | hdr) end) as $i
       | if $i != "" then "\(.session_id // "")\t\($i)" else empty end

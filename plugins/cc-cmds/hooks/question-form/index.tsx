@@ -6,7 +6,7 @@ import { atom, read, update } from 'claude-code'
 import type { Hook, Register } from 'claude-code'
 
 import { anyMarked } from '../pipeline-marks'
-import { bannerCall } from './banner'
+import { bannerCall, returnCall } from './banner'
 import { bundleText, counts, draftOf, mimicsHeader, mintFormId } from './bundle'
 import type { FormStatus } from './bundle'
 import { SUBMIT_KEY, arrowTarget, landingKey, layoutRows, openEditorKey, paneSize, revealKeys } from './layout'
@@ -164,6 +164,20 @@ async function banner($: Dollar, form: FormInput, formId: string) {
   }
 }
 
+// 답이 배달된 질문지의 돌아옴: 이 질문지가 바꿔 쓴 런의 승인 배너를 닫는다. 승인 칸에
+// 이어지는 질문지는 질문이 하나인 것뿐이라(훅의 승인 연결 조건) 질문이 둘 이상이면 훅을
+// 부르지 않는다 — 불러도 닫을 칸이 없다. 실패는 삼킨다 — 돌아옴이 실패해도 배달 결과는
+// 그대로다.
+async function returned($: Dollar, form: FormInput, formId: string, sessionId: string) {
+  if (form.questions.length !== 1) return
+  try {
+    const call = returnCall($.plugin.root, sessionId, form, formId)
+    await $.process.run(call.argv, { stdin: call.stdin, env: call.env, timeoutMs: call.timeoutMs })
+  } catch {
+    // 승인 배너는 게이트가 승인을 닫을 때 닫힌다.
+  }
+}
+
 // 다시 불러온 뒤나 프로세스를 넘어 되살린 질문지를 요청 없이 다시 연다. 배치 문턱에
 // 못 미치면 그려지지 않으므로 상태 줄을 띄운다.
 async function reshow($: Dollar, rec: FormRecord) {
@@ -219,7 +233,9 @@ async function rejoin($: Dollar) {
 export type Delivery = { consumed: true; text: string; dropped?: string } | { consumed: false }
 
 // 묶음을 내는 공통 경로: CAS 로 기록을 소비한 쪽만 제출한다. 엔진이 묶음을 받았으면 패널을
-// 닫고 기록을 버린다 — 답은 묶음이 들고 가고, 다음 질문지는 새로 열린다. 엔진이 드롭했으면
+// 닫고 기록을 버린 뒤(답은 묶음이 들고 가고, 다음 질문지는 새로 열린다) 질문이 하나인
+// 질문지면 돌아옴 훅을 한 번 불러 이 질문지가 바꿔 쓴 승인 배너를 닫는다 — 제출과 취소
+// 모두다. 엔진이 드롭했으면
 // 패널과 상태 줄을 그대로 두고 보냈다는 토스트도 띄우지 않으며, 그 사이 새 기록이 들어서지
 // 않았을 때만 소비 전의 열린 기록과 그 보관을 되살린다 — 사람이 같은 질문지에 손으로 답할 수
 // 있고, 원격 답은 다음 틱에 같은 질문지를 다시 겨눌 수 있다. 소비 전에 거울을 지우는 것은
@@ -257,6 +273,7 @@ async function deliver(
     const { answered, total } = counts(done.form, done.drafts)
     await $.ui.toast(sentToast(answered, total))
   }
+  await returned($, done.form, done.id, done.sessionId)
 
   return { consumed: true, text }
 }

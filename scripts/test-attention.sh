@@ -506,6 +506,17 @@ f=$(one_file "$ROOT/events")
 check "9 승인 슬롯의 auq: kind" "$(field "$f" '.kind')" "auq"
 check "9 승인 슬롯의 auq: slot 은 승인 그룹" "$(field "$f" '.slot')" "$ASLOT"
 check "9 승인 슬롯의 auq: token" "$(field "$f" '.token')" "approval-ask"
+# The seat asks an S2P human-only record through the question form: the same
+# token with a question-form attachment raises `question-form` in the approval
+# slot.
+norm_case "승인 슬롯의 질문지" approval-ask "$ASLOT" "$(jq -cn --arg s "$SID" \
+  '{kind: "question-form", actionable: false,
+    reply: {surface: "question-form", session_id: $s, form_id: "f1",
+            questions: [{id: "answer", question: "승인?", options: [{label: "승인"}, {label: "거부"}]}]}}')" false '[]' RUN_ID="$RID"
+f=$(one_file "$ROOT/events")
+check "9 승인 슬롯의 질문지: kind" "$(field "$f" '.kind')" "question-form"
+check "9 승인 슬롯의 질문지: slot 은 승인 그룹" "$(field "$f" '.slot')" "$ASLOT"
+check "9 승인 슬롯의 질문지: token" "$(field "$f" '.token')" "approval-ask"
 norm_case "선택지가 빈 승인" answer "$ASLOT" "$(jq -cn --arg b "$AQ" --arg r "$RID" --arg a "$AID" \
   '{kind: "approval", actionable: true, body: $b,
     reply: {surface: "approval", run_id: $r, approval_id: $a, question: $b, options: []}}')" false '[]' RUN_ID="$RID"

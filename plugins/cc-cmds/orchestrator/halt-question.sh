@@ -37,6 +37,17 @@
 #              whole risk line splits into parts that each head with an
 #              option label.
 #
+#   bash halt-question.sh form --record <record path> [--approval <id>]
+#
+# reads the record as `render` does, with the same checks and exit codes, and
+# prints the input of one `mcp__cc-cmds__question_form` call instead: `title`
+# `[<record name>] 승인 질문` cut at HQ_TITLE_MAX code points, and one
+# question — `id` `answer`, `render`'s `header` and `question`, `kind`
+# `single`, `render`'s options with `label` and `description` only, no
+# `recommended`, `allowOther` false and `allowNote` true. The seat asks the
+# `S2P` records only a person answers through it; the body stays the message
+# shown right before the form, and the recommendation stays in that body.
+#
 # THE REFUSAL PART. When the gate refuses a seat's or a stage's automatic
 # answer on the record's content it writes an `auto-refused` row. The run
 # directory is the record's directory's parent (`halt/`) or grandparent
@@ -79,6 +90,8 @@ HQ_MORE='…(본문에 이어짐)'
 # A question paragraph breaks after a sentence once it holds this many.
 HQ_SPLIT_AT=160
 HQ_FENCE='<!-- /cc-pipeline-halt v1 -->'
+# The question form's title holds this many code points.
+HQ_TITLE_MAX=40
 
 hq_die() { printf 'halt-question: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -408,11 +421,33 @@ EOF
     '{question: $question, header: $header, body: $body, source: $source, options: $options}'
 }
 
+hq_form() {
+  # hq_form <record> [<approval id>] — the question form input for the record:
+  # render's question, header and options' label and description taken from
+  # render's own output, so the two never differ by a byte.
+  local rec="$1" appr="${2:-}" out name title
+  out=$(hq_render "$rec" "$appr") || exit $?
+  name=$(basename "$rec"); name=${name%.md}
+  title=$(hq_cpcut "[$name] 승인 질문" "$HQ_TITLE_MAX")
+  printf '%s' "$out" | jq --arg title "$title" '{
+    title: $title,
+    questions: [{
+      id: "answer",
+      header: .header,
+      question: .question,
+      kind: "single",
+      options: [.options[] | {label: .label, description: .description}],
+      allowOther: false,
+      allowNote: true
+    }]
+  }' || hq_die '질문지 입력을 JSON 으로 만들지 못했습니다'
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  if { [ "$#" -ne 3 ] && [ "$#" -ne 5 ]; } || [ "$1" != "render" ] || [ "$2" != "--record" ] \
-     || { [ "$#" -eq 5 ] && [ "$4" != "--approval" ]; }; then
-    printf 'usage: halt-question.sh render --record <record path> [--approval <id>]\n' >&2
+  if { [ "$#" -ne 3 ] && [ "$#" -ne 5 ]; } || { [ "$1" != "render" ] && [ "$1" != "form" ]; } \
+     || [ "$2" != "--record" ] || { [ "$#" -eq 5 ] && [ "$4" != "--approval" ]; }; then
+    printf 'usage: halt-question.sh render|form --record <record path> [--approval <id>]\n' >&2
     exit 2
   fi
-  hq_render "$3" "${5:-}"
+  if [ "$1" = "form" ]; then hq_form "$3" "${5:-}"; else hq_render "$3" "${5:-}"; fi
 fi

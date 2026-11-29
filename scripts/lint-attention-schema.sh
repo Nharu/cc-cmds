@@ -34,6 +34,7 @@ TOKEN_PAIRS=(
   "session-ask question-form"
   "session-turn turn"
   "approval-ask auq"
+  "approval-ask question-form"
   "answer approval"
   "ended run-end"
   "rekick run-stop"
