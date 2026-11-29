@@ -707,6 +707,27 @@ wait_row_gone "cc-cmds-session-abc"
 check "$CASE — 묻지 않은 승인의 배너는 남는다" "$(row_count cc-cmds-autopilot-R-DM-act-2a2b3c4d)" "1"
 check "$CASE — 그 슬롯에 표지가 없다" "$(approval_markers cc-cmds-autopilot-R-DM-act-2a2b3c4d)" ""
 
+# The question form mod hands the hook a PostToolUse-shaped input when a form's
+# answer is delivered. With that tool name the hook closes the approval slot
+# only: the session's own banner and the active-notify banners stay, because the
+# answer message's own prompt return closes those.
+dm_qf() {  # dm_qf <approval id>
+  jq -cn --arg q "승인 $1 — 진행할까요?" --arg h "$1" \
+    '{session_id:"abc",hook_event_name:"PostToolUse",tool_name:"mcp__cc-cmds__question_form",
+      tool_input:{questions:[{header:$h,question:$q}]}}'
+}
+CASE=approval-question-form; reset_state; seed; reset_spool
+nc_raw -title "cc-cmds · 답할 것이 생겼습니다" -message appr -group "$DM_GROUP"
+hook_run "$(dm_qf act-1a2b3c4d)" XDG_STATE_HOME="$DM_XDG" CC_CMDS_ATTENTION_ROOT="$SPOOL"
+wait_row_gone "$DM_GROUP"
+check "$CASE — 승인 그룹의 배너를 걷는다" "$(row_count "$DM_GROUP")" "0"
+check "$CASE — 승인 슬롯에 return 처리 표지" "$(approval_markers "$DM_GROUP")" "return"
+quiet_window
+check "$CASE — 세션 칸 배너는 남는다" "$(row_count cc-cmds-session-abc)" "1"
+check "$CASE — A 의 행은 씨와 같다(세션 칸·active-notify)" "$(awk -F'\t' '$1 != "'"$DM_GROUP"'"' "$NC_STATE")" "$SEED_TABLE"
+check "$CASE — active-notify 닫힘 표지가 없다" "$(an_markers)" ""
+assert_u2; assert_u3
+
 check "U1 — 모든 훅 실행이 측정됐다 (0 건이면 공허하다)" "$([ "$u1_checked" -gt 0 ] && echo yes || echo no)" "yes"
 
 printf 'test-active-notify-dismiss: %s passed, %s failed\n' "$passed" "$failed"

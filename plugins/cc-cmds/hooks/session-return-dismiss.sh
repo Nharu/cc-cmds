@@ -12,11 +12,15 @@
 # groups). Another session's banners, the autopilot run banners and the
 # permission-test bypass banner are never touched.
 #
-# ONE SCRIPT, THREE hooks.json ENTRIES:
+# ONE SCRIPT, THREE hooks.json ENTRIES AND ONE OTHER CALLER:
 #   Stop                          — records the session's scheduled-task texts;
 #                                   never dismisses
 #   UserPromptSubmit              — classifies the prompt, dismisses on a return
 #   PostToolUse(AskUserQuestion)  — an answer is always a return
+#   the question form's mod       — a `PostToolUse`-shaped stdin with
+#                                   `tool_name` `mcp__cc-cmds__question_form`,
+#                                   sent once an answer was delivered (submit or
+#                                   cancel); closes the linked approval slot only
 # The writer and the reader of the state file live in this one file so that the
 # path, the sanitizer and the format move together.
 #
@@ -181,7 +185,8 @@ is_return_prompt() {
 # is cleared with `approval-ask`, which records a return and removes that
 # group's banner. The gate still clears the slot when the approval closes; the
 # two handled marks are idempotent. A prompt return has no question to link,
-# so `approval_clear` is empty there.
+# so `approval_clear` is empty there. The question form's delivered answer
+# computes the same link and clears that slot alone (`dismiss_approval`).
 approval_clear=
 dismiss() {
   if [ "${CC_CMDS_NOTIFY_DISMISS_SYNC:-}" = "1" ]; then
@@ -194,6 +199,21 @@ dismiss() {
       clear_approval
       bash "$plugin_root/skills/active-notify/scripts/notify.sh" dismiss "$sid"
     } </dev/null >/dev/null 2>&1 &
+  fi
+  return 0
+}
+
+# The question form's delivered answer closes the approval slot only. The
+# form's own call returned the moment the form opened, so its answer arrives as
+# a message whose `UserPromptSubmit` return already closes the session slot and
+# the active-notify banners; this call adds the one thing that return cannot
+# know, the approval the form was linked to. Detached as `dismiss` is.
+dismiss_approval() {
+  [ -n "$approval_clear" ] || return 0
+  if [ "${CC_CMDS_NOTIFY_DISMISS_SYNC:-}" = "1" ]; then
+    { clear_approval; } </dev/null >/dev/null 2>&1
+  else
+    { clear_approval; } </dev/null >/dev/null 2>&1 &
   fi
   return 0
 }
@@ -228,6 +248,9 @@ case "$event" in
     if [ "$tool" = "AskUserQuestion" ]; then
       approval_clear=$(cc_notify_approval_link "$input")
       dismiss
+    elif [ "$tool" = "mcp__cc-cmds__question_form" ]; then
+      approval_clear=$(cc_notify_approval_link "$input")
+      dismiss_approval
     fi
     ;;
 esac
