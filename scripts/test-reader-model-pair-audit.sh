@@ -8,6 +8,10 @@
 # plugins/cc-cmds/skills/, so the branch clones' own run.sh performs the real
 # manifest check. Nothing is billed: a `claude` placed first on PATH fails the
 # suite if it is ever called, and no run directory or seat log may appear.
+#
+# The unattended scenarios through the stub gate other than the halt outside
+# the policy table run in scripts/test-reader-model-pair-audit-part2.sh. The
+# helpers both files use are in tests/fixtures/reader-model-pair-audit/suite-lib.sh.
 
 set -euo pipefail
 
@@ -17,9 +21,6 @@ runner="$script_dir/reader-model-pair-audit.sh"
 
 failures=0
 passed=0
-
-pass() { passed=$((passed + 1)); echo "PASS: $1"; }
-fail() { failures=$((failures + 1)); echo "FAIL: $1" >&2; }
 
 for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
 
@@ -42,150 +43,14 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/rmpa.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
-TIER="plugins/cc-cmds/skills/_common/team-model-tier.md"
+# shellcheck source=../tests/fixtures/reader-model-pair-audit/suite-lib.sh
+. "$repo_root/tests/fixtures/reader-model-pair-audit/suite-lib.sh"
 
-# ---- a CLI stand-in that must never be called ---------------------------------
+# ---- a CLI stand-in that must never be called, and the synthetic main repository
 
-mkdir -p "$tmp/bin"
-cat > "$tmp/bin/claude" <<EOF
-#!/usr/bin/env bash
-echo "claude \$*" >> "$tmp/claude.called"
-exit 1
-EOF
-chmod +x "$tmp/bin/claude"
-export PATH="$tmp/bin:$PATH"
-# The gate resolves the CLI from this variable before PATH, and a pipeline
-# stage exports it as the real CLI.
-export CC_CLAUDE_BIN="$tmp/bin/claude"
+claude_standin
+build_main
 
-# ---- the synthetic main repository -------------------------------------------
-
-main="$tmp/main"
-mkdir -p "$main"
-(
-  cd "$main"
-  git init -q -b master
-  git config user.email t@example.invalid; git config user.name t
-  echo base > README; git add README; git commit -q -m base
-)
-base=$(cd "$main" && git rev-parse HEAD)
-mkdir -p "$main/plugins/cc-cmds"
-cp -R "$repo_root/plugins/cc-cmds/orchestrator" "$repo_root/plugins/cc-cmds/skills" "$repo_root/plugins/cc-cmds/hooks" "$main/plugins/cc-cmds/"
-( cd "$main" && git add plugins && git commit -q -m "plugin at C" )
-C=$(cd "$main" && git rev-parse HEAD)
-# A later commit whose row is opus: a --ref there is refused.
-awk 'index($0, "| `audit-reader` |") == 1 { n = split($0, c, "|"); c[n-1] = " opus "; s = ""; for (i = 1; i < n; i++) s = s c[i] "|"; print s; next } { print }' \
-  "$main/$TIER" > "$main/$TIER.new" && mv "$main/$TIER.new" "$main/$TIER"
-( cd "$main" && git commit -q -am "row opus" )
-C_OPUS=$(cd "$main" && git rev-parse HEAD)
-( cd "$main" && git checkout -q "$C" -- "$TIER" && git commit -q -am "row sonnet again" )
-other="ffffffffffffffffffffffffffffffffffffffff"
-mkdir -p "$main/docs/design-audit" "$main/docs/pipeline-run"
-
-FB='<!-- cc-design-audit-disclosure v1 begin -->'
-FE='<!-- /cc-design-audit-disclosure v1 end -->'
-SB='<!-- cc-design-audit-skeletal v1 begin -->'
-SE='<!-- /cc-design-audit-skeletal v1 end -->'
-
-# mk_report <file> <owner-doc> <frozen at> <unique> [<model>] [double|nofence]
-mk_report() {
-  local f="$1" owner="$2" at="$3" u="$4" model="${5:-opus}" shape="${6:-}" block
-  block="${FB}
-**동결 문서 sha256**: 0000000000000000000000000000000000000000000000000000000000000000
-**동결 문서 바이트**: 2048
-**동결 시각**: ${at}
-**리뷰어 수**: 3
-**고유 결함 수**: ${u}
-**미보강 잔여 수**: 0
-**라우팅 — 기각**: 0
-${FE}"
-  {
-    echo "# 설계 감사 — ${owner}"
-    echo "<!-- cc-design-audit v1; writer=design-audit; reader=design-audit; owner-doc=${owner}; origin-worktree=${main}; NOT a design doc; mechanism-local, never staged by a skill -->"
-    echo
-    echo "## 감사 개시"
-    echo "- 대상: ${main}/${owner}"
-    echo "- frozen-at: ${at}"
-    echo "- reader-model: ${model}"
-    echo
-    if [[ "$shape" != "nofence" ]]; then
-      echo "$block"
-      [[ "$shape" != "double" ]] || echo "$block"
-      printf '%s\n**골격급 수**: 0\n**합성 요구 골격급 수**: 0\n%s\n' "$SB" "$SE"
-    fi
-  } > "$f"
-}
-
-# mk_run <run id> <owner-doc> <kickoff> <base>
-mk_run() {
-  local rid="$1" owner="$2" ko="$3" b="$4" pr="$main/docs/pipeline-run"
-  cat > "$pr/$rid.plan.md" <<EOF
-# 파이프라인 런 매니페스트 — ${rid}
-<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=${rid};
-     anchor-kind=intent; anchor-key=x;
-     owner-doc=${owner}; origin-worktree=${main};
-     NOT a design doc; mechanism-local, never staged by a skill -->
-
-## 런 정체
-**킥오프 일시**: ${ko}
-**런 id**: ${rid}
-EOF
-  cat > "$pr/$rid.md" <<EOF
-# 파이프라인 런 보고서 — ${rid}
-- \`run\` | 교대=0 | run-id=${rid} | 판본=${b} | prev=0
-- \`stage-result\` | 교대=1 | 세그먼트=- | 스테이지=D1 | 종류=design | 종료 코드=0 | 종단 부류=정상 완료 | prev=1
-EOF
-}
-
-# mk_doc <owner-doc> <tree commit> [<frozen lines>]
-mk_doc() {
-  mkdir -p "$(dirname "$main/$1")"
-  {
-    printf '# 설계 — %s\n' "$1"
-    local i
-    for i in $(seq 1 "${3:-1}"); do printf '**상태**: 동결됨\n'; done
-    printf '**기준 트리**: %s master %s (v2.80.0)\n' "$main" "${2:0:8}"
-  } > "$main/$1"
-}
-
-dar="$main/docs/design-audit"
-# Candidates: unique 2 4 6 8 10 12 → ranks 0 1 3 4 5 pick c1 c2 c4 c5 c6.
-for s in 1 2 3 4 5 6; do
-  mk_doc "docs/c$s.md" "$base"; mk_run "20261011-00000c${s}1" "docs/c$s.md" 2026-10-11T00:00:00Z "$base"
-  mk_report "$dar/docs-c$s.md" "docs/c$s.md" 2026-10-13T00:00:00Z $((s * 2))
-done
-mk_report "$dar/docs-c1.A1-3.md" docs/c1.md 2026-10-14T00:00:00Z 7
-mk_report "$dar/docs-c1.reader-1.md" docs/c1.md 2026-10-13T00:00:00Z 40
-mk_report "$dar/docs-c1.reader-2.fanout.md" docs/c1.md 2026-10-13T00:00:00Z 40
-# Excluded, each for one reason.
-mk_doc docs/s1.md "$base"; mk_run 20261011-00000a11 docs/s1.md 2026-10-11T00:00:00Z "$base"
-mk_report "$dar/docs-s1.md" docs/s1.md 2026-10-13T00:00:00Z 3 sonnet
-mk_doc docs/nf.md "$base"; mk_run 20261011-00000a21 docs/nf.md 2026-10-11T00:00:00Z "$base"
-mk_report "$dar/docs-nf.md" docs/nf.md 2026-10-13T00:00:00Z 3 opus nofence
-mk_doc docs/db.md "$base"; mk_run 20261011-00000a31 docs/db.md 2026-10-11T00:00:00Z "$base"
-mk_report "$dar/docs-db.md" docs/db.md 2026-10-13T00:00:00Z 3 opus double
-mk_run 20261011-00000a41 docs/md.md 2026-10-11T00:00:00Z "$base"
-mk_report "$dar/docs-md.md" docs/md.md 2026-10-13T00:00:00Z 3
-mk_doc docs/fz.md "$base" 2; mk_run 20261011-00000a51 docs/fz.md 2026-10-11T00:00:00Z "$base"
-mk_report "$dar/docs-fz.md" docs/fz.md 2026-10-13T00:00:00Z 3
-mk_doc docs/nr.md "$base"
-mk_report "$dar/docs-nr.md" docs/nr.md 2026-10-13T00:00:00Z 3
-mk_doc docs/g1.md "$C"; mk_run 20261011-00000a61 docs/g1.md 2026-10-11T00:00:00Z "$base"
-mk_report "$dar/docs-g1.md" docs/g1.md 2026-10-13T00:00:00Z 3
-mk_doc docs/nb.md "$other"; mk_run 20261011-00000a71 docs/nb.md 2026-10-11T00:00:00Z "$other"
-mk_report "$dar/docs-nb.md" docs/nb.md 2026-10-13T00:00:00Z 3
-# A lead report whose slug carries `reader-`: in the population, not a copy.
-mk_doc docs/reader-x.md "$base"
-mk_report "$dar/docs-reader-x.md" docs/reader-x.md 2026-10-13T00:00:00Z 3
-
-# scenario <name> — fresh state for one experiment.
-scenario() {
-  sc="$tmp/sc-$1"
-  mkdir -p "$sc"
-  export XDG_STATE_HOME="$sc/xdg" READER_EXP_STATE_ROOT="$sc/state" CLAUDE_CONFIG_DIR="$sc/cfg" STUB_STATE_ROOT="$sc/state"
-}
-xp() { bash "$runner" --repo "$main" "$@"; }
-bstate() { awk -F'\t' -v k="$4" '$1 == k { print substr($0, length(k) + 2); exit }' "$READER_EXP_STATE_ROOT/$1/doc-$2/$3.state"; }
 # gclone <exp id> <model> — the branch clone branches.state records for it.
 gclone() { awk -F'\t' -v k="${2}_clone" '$1 == k { print $2; exit }' "$READER_EXP_STATE_ROOT/$1/branches.state"; }
 
@@ -509,94 +374,8 @@ else
 fi
 
 # ---- unattended runs through a stub gate -----------------------------------------
-#
-# READER_EXP_GATE puts tests/fixtures/reader-model-pair-audit/gate-stub.sh in
-# place of every branch gate, so `run --budget-usd` seats real manifests with
-# no stage launched. A seventh candidate (unique 14) makes seven: the picks are
-# ranks 0 2 3 5 6 (c1 c3 c4 c6 c7), c2 is `예비 1-1` and c5 `예비 3-1`, and
-# slots 2, 4 and 5 have no reserve.
 
-main7="$tmp/main7"
-cp -R "$main" "$main7"
-rm -rf "$main7/docs/reader-model-pair-audit"
-main_keep="$main"; main="$main7"
-mk_doc docs/c7.md "$base"; mk_run 20261011-00000c71 docs/c7.md 2026-10-11T00:00:00Z "$base"
-mk_report "$main7/docs/design-audit/docs-c7.md" docs/c7.md 2026-10-13T00:00:00Z 14
-main="$main_keep"
-
-export READER_EXP_GATE="$repo_root/tests/fixtures/reader-model-pair-audit/gate-stub.sh"
-saw3=0
-: > "$tmp/all.out"
-# stub_sc <name> — scenario plus a fresh stub gate log and no stub mode.
-stub_sc() {
-  scenario "$1"
-  export STUB_GATE_LOG="$sc/gate.log" STUB_ENV_LOG="$sc/env.log"
-  : > "$STUB_GATE_LOG"; : > "$STUB_ENV_LOG"
-  unset STUB_GATE_MODE STUB_HANDOFF STUB_HALT STUB_HALT_ANSWER_RC STUB_ONLY_DOC STUB_UNIQUE STUB_RUN_COST CC_CMDS_AUTOPILOT_AUTO_RESOLVE
-}
-# xr <args> — one call on main7: rc, $sc/out, exit 3 remembered.
-xr() {
-  rc=0; bash "$runner" --repo "$main7" "$@" > "$sc/out" 2>&1 || rc=$?
-  cat "$sc/out" >> "$tmp/all.out"
-  [[ "$rc" != "3" ]] || saw3=1
-}
-x7() { printf '%s' "$main7/docs/reader-model-pair-audit/$1"; }
-# dcol <exp id> <n> <column> — one column of document n's docs.tsv row.
-dcol() { awk -F'\t' -v n="$2" -v c="$3" 'NR > 1 && $1 == n { print $c; exit }' "$(x7 "$1")/docs.tsv" 2>/dev/null || true; }
-# att <exp id> <n> <column> — one column of slot n's first attempts.tsv line
-# (1 n, 2 attempt, 3 sample, 4 owner-doc, 5 reason, 6 kept path).
-att() { awk -F'\t' -v n="$2" -v c="$3" '$1 == n { print $c; exit }' "$(x7 "$1")/attempts.tsv" 2>/dev/null || true; }
-verdict7() { tail -n 1 "$(x7 "$1")/report.md" 2>/dev/null || true; }
-gacts() { grep -c '^act ' "$STUB_GATE_LOG" || true; }
-all_valid() {
-  local n
-  for n in 1 2 3 4 5; do [[ "$(dcol "$1" "$n" 4)$(dcol "$1" "$n" 5)$(dcol "$1" "$n" 6)" == "유효유효유효" ]] || return 1; done
-}
-
-# 1. Reserves in the selection.
-stub_sc u-sel
-EU=20261022-000000a1
-xr run --exp-id "$EU" --budget-usd 1000
-s7="$(x7 "$EU")/selection.tsv"
-got=$(awk -F'\t' '$7 ~ /^(선정|예비) / { print $7 "=" $1 }' "$s7" | LC_ALL=C sort | tr '\n' ' ')
-[[ "$got" == "선정 1=docs-c1.md 선정 2=docs-c3.md 선정 3=docs-c4.md 선정 4=docs-c6.md 선정 5=docs-c7.md 예비 1-1=docs-c2.md 예비 3-1=docs-c5.md " ]] \
-  && pass "unattended: seven candidates give five picks and the reserves 예비 1-1 and 예비 3-1" || fail "unattended: selection is '$got'"
-if [[ "$rc" == "0" ]] && all_valid "$EU" && [[ "$(gacts)" == "30" ]] && case "$(verdict7 "$EU")" in "# verdict: "*) true ;; *) false ;; esac; then
-  pass "unattended: with nothing to stop on, fifteen runs are collected and a verdict is written"
-else
-  fail "unattended: plain run gave exit $rc with $(gacts) acts / $(verdict7 "$EU")"; cat "$sc/out" >&2
-fi
-if [[ -s "$STUB_ENV_LOG" ]] && grep -qx 'STUB_GATE_LOG' "$STUB_ENV_LOG" && ! grep -q '^READER_EXP_' "$STUB_ENV_LOG"; then
-  pass "surface: no READER_EXP_* variable reaches the gate a stage is launched through"
-else
-  fail "surface: the gate saw $(grep -c '^READER_EXP_' "$STUB_ENV_LOG" || true) READER_EXP_* name(s)"
-fi
-
-# A work root whose path carries a forbidden word is refused before any act.
-stub_sc u-surface
-export READER_EXP_WORK_ROOT="$sc/experiment-work"
-xr run --exp-id 20261022-000000a8 --budget-usd 1000
-unset READER_EXP_WORK_ROOT
-if [[ "$rc" == "1" && "$(gacts)" == "0" ]] && grep -qF "surface check: 'experiment' in a branch clone path" "$sc/out"; then
-  pass "surface: a work root that carries 'experiment' → exit 1 naming the word and where, no gate act"
-else
-  fail "surface: the forbidden work root gave exit $rc with $(gacts) acts"; cat "$sc/out" >&2
-fi
-
-# 2. The fixed policy answers a CFI-3b halt as 사람.
-stub_sc u-policy
-EP=20261022-000000a2
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=policy
-xr run --exp-id "$EP" --budget-usd 1000
-pha=$(grep -c -- '--kind halt-answer' "$STUB_GATE_LOG" || true)
-if [[ "$rc" == "0" && "$pha" == "15" ]] && all_valid "$EP" \
-   && awk -v w='선택지=record in the unresolved-issues section 답한 주체=사람 근거=고정 정책 — ' \
-        'index($0, "--kind halt-answer") { hit = index($0, w) > 0; exit } END { exit !hit }' "$STUB_GATE_LOG" \
-   && case "$(verdict7 "$EP")" in "# verdict: "*) true ;; *) false ;; esac; then
-  pass "unattended: every run's CFI-3b halt is answered by the policy as 사람, all three branches collected, verdict written"
-else
-  fail "unattended: policy gave exit $rc with $pha answers"; cat "$sc/out" >&2
-fi
+stub_env
 
 # 3. A halt outside the table: the slot's remaining branches do not run, and
 # the reserve runs all three.
@@ -621,67 +400,10 @@ else
   fail "unattended: replacement gave exit $rc (skipped ${skipped}, attempt '$(att "$EN" 1 5)', doc 1 '$(dcol "$EN" 1 2)')"; cat "$sc/out" >&2
 fi
 
-# 4. An approval is replaced the same way.
-stub_sc u-wait
-EW=20261022-000000a4
-export STUB_GATE_MODE=wait STUB_ONLY_DOC=docs/c4.md
-xr run --exp-id "$EW" --budget-usd 1000
-case "$(att "$EW" 3 5)" in "opus-1: 승인 대기; "*) wreason=1 ;; *) wreason=0 ;; esac
-if [[ "$rc" == "0" && "$wreason" == "1" && "$(dcol "$EW" 3 2)" == "docs/c5.md" ]] && all_valid "$EW"; then
-  pass "unattended: an approval makes the branch invalid (승인 대기) and 예비 3-1 replaces the document"
-else
-  fail "unattended: approval gave exit $rc, attempt '$(att "$EW" 3 5)'"; cat "$sc/out" >&2
-fi
-
-# 4b. A run that ended while the gate held the wait refuses the seat's call
-# with 3; the run's done is read, and the reserve replaces the document.
-stub_sc u-ended
-EE=20261022-000000a7
-export STUB_GATE_MODE=ended STUB_ONLY_DOC=docs/c4.md
-xr run --exp-id "$EE" --budget-usd 1000
-case "$(att "$EE" 3 5)" in "opus-1: 감사 보고서 없음"*) ereason=1 ;; *) ereason=0 ;; esac
-if [[ "$rc" == "0" && "$ereason" == "1" && "$(dcol "$EE" 3 2)" == "docs/c5.md" ]] && all_valid "$EE"; then
-  pass "unattended: a refused call on a run that already ended reads its done, and 예비 3-1 replaces the document"
-else
-  fail "unattended: ended run gave exit $rc, attempt '$(att "$EE" 3 5)'"; cat "$sc/out" >&2
-fi
-
-# 5. A slot with no reserve stays invalid and the verdict is 판정 불가.
-stub_sc u-exhaust
-EX=20261022-000000a5
-export STUB_GATE_MODE=wait STUB_ONLY_DOC=docs/c3.md
-xr run --exp-id "$EX" --budget-usd 1000
-case "$(dcol "$EX" 2 7)" in "opus-1: 승인 대기; "*" — 예비 소진") xreason=1 ;; *) xreason=0 ;; esac
-if [[ "$rc" == "0" && "$xreason" == "1" && "$(dcol "$EX" 2 4)" == "무효" && "$(verdict7 "$EX")" == "# verdict: 판정 불가" ]]; then
-  pass "unattended: a slot with no reserve keeps its invalid row (예비 소진), 판정 불가, exit 0"
-else
-  fail "unattended: exhausted slot gave exit $rc, row '$(dcol "$EX" 2 7)', $(verdict7 "$EX")"; cat "$sc/out" >&2
-fi
-
-# 6. The budget closes with a verdict, and a larger budget carries on.
-stub_sc u-budget
-EB=20261022-000000a6
-xr run --exp-id "$EB" --budget-usd 159
-case "$(dcol "$EB" 2 7)$(dcol "$EB" 5 7)" in "예산 상한 — budget guard — "*"예산 상한 — budget guard — "*) breason=1 ;; *) breason=0 ;; esac
-if [[ "$rc" == "4" && -f "$(x7 "$EB")/report.md" && "$breason" == "1" && "$(dcol "$EB" 1 4)" == "유효" && "$(dcol "$EB" 2 6)" == "무효" ]]; then
-  pass "unattended: spent 10 + 150 > 159 closes with exit 4, a report, and 예산 상한 rows for the unfinished documents"
-else
-  fail "unattended: budget gave exit $rc, rows '$(dcol "$EB" 2 7)' / '$(dcol "$EB" 5 7)'"; cat "$sc/out" >&2
-fi
-xr run --exp-id "$EB" --budget-usd 1000
-if [[ "$rc" == "0" && "$(gacts)" == "30" ]] && all_valid "$EB"; then
-  pass "unattended: a larger budget restores the closed documents and finishes them without rerunning a collected branch"
-else
-  fail "unattended: resume after the budget gave exit $rc with $(gacts) acts"; cat "$sc/out" >&2
-fi
-
-# 7. Nothing billed and nothing waits on a person.
-if [[ ! -e "$tmp/claude.called" ]] && (( saw3 == 0 )) && ! grep -qF '사람 대기' "$tmp/all.out" \
-   && ! grep -qF "'답한 주체=사람' '근거=<why>'" "$tmp/all.out"; then
-  pass "unattended: the claude stand-in was never called, no call exited 3, nothing was left for a person"
-else
-  fail "unattended: claude called or a call waited on a person (exit 3 seen: ${saw3})"
-fi
+# 7. Nothing billed and nothing waits on a person. The passing line of this
+# check is printed by the second file over its own calls; here it only fails,
+# over the calls of this file.
+nothing_billed_or_waiting || fail "unattended: claude called or a call waited on a person (exit 3 seen: ${saw3})"
 unset READER_EXP_GATE
 
 echo "test-reader-model-pair-audit: ${passed} passed, ${failures} failed"

@@ -504,8 +504,10 @@ LINT_TESTS := \
 	scripts/test-measure-test-slots.sh \
 	scripts/test-measure-discussion-passes.sh \
 	scripts/test-solo-audit-experiment.sh \
+	scripts/test-solo-audit-experiment-part2.sh \
 	scripts/test-reader-model-compare.sh \
 	scripts/test-reader-model-pair-audit.sh \
+	scripts/test-reader-model-pair-audit-part2.sh \
 	scripts/test-review-seat-promotion-compare.sh \
 	scripts/test-review-seat-promotion-pair.sh \
 	scripts/test-measure-audit-findings.sh \
