@@ -135,6 +135,27 @@ DOC13='docs/rk-adopt.md'
 printf '# 입양 픽스처 설계\n\n**상태**: 동결됨\n\n## 합의된 아키텍처\n\n입양 본문\n' > "$BASE/$DOC13"
 DOC13SHA=$(sha "$BASE/$DOC13")
 ( cd "$REPO" && git config "url.$WORK/remote.git.insteadOf" https://github.com/t/rk.git )
+# The gate's adoption check walks every manifest under `$BASE/docs/pipeline-run/`,
+# so each source a group of sub-cases leaves there slows every later call. A
+# group whose assertions read no other group's source runs on a BASE of its own:
+# a copy of the fixture repository as it stands here, one copy per group. The
+# groups that read the sources an earlier group made share the repository above.
+# base13 <name> moves REPO, WT, CG and BASE to a fresh copy; hub13 moves them
+# back to the shared one.
+cp -R "$REPO" "$WORK/repo-seed13"
+HUB13="$REPO $WT $CG $BASE"
+base13() {
+  REPO="$WORK/repo-$1"
+  cp -R "$WORK/repo-seed13" "$REPO"
+  WT=$(cd "$REPO" && git rev-parse --show-toplevel)
+  CG=$(cd "$REPO" && git rev-parse --path-format=absolute --git-common-dir)
+  BASE="$WT"
+}
+hub13() {
+  read -r REPO WT CG BASE <<EOF
+$HUB13
+EOF
+}
 GH13="$WORK/gh13"; mkdir -p "$GH13"
 cat > "$WORK/bin/gh" <<GHSTUB
 #!/usr/bin/env bash
@@ -440,6 +461,9 @@ use13 "$SW" "$SB" "$SH"
 # carrying `PR` and `커밋` on a `절단점: PR` slice — and the person's second
 # answer to it is to leave it. I1 (cutpoint 머지) and I3 (no `PR`) carry no
 # cell. The stub answers I2's branch and pull request from files of their own.
+# The planning act reads every ledger of this group's document, so the group's
+# sources share one BASE, and no other group reads them.
+base13 pr13
 DOC13P='docs/rk-adopt-pr.md'
 { printf '# 입양 PR 절단점 픽스처 설계\n\n**상태**: 동결됨\n\n## 합의된 아키텍처\n\n입양 본문\n\n## 구현 슬라이싱\n'
   for x in 'I1 머지' 'I2 PR' 'I3 PR'; do
@@ -634,6 +658,7 @@ a13 "$PL13"
 check "13 PR 절단점: 같은 완료 행에 세그먼트 브랜치가 있으면 그 머지된 PR 을 이름한 칸을 지닌다" \
   "$(printf '%s\n' "$A13" | awk -F'\t' '$2 == "I2"')" "입양후보${TAB}I2${TAB}$PLB2${TAB}$PLW2${TAB}45${TAB}$PLH2${TAB}미입양=PR들여오기${TAB}들여올PR=44"
 rm -f "$GH13/view.42" "$GH13/view.43" "$GH13/view.44" "$GH13/view.45"
+hub13
 use13 "$SW" "$SB" "$SH"
 
 # 4·5 — the person's path. The default source, answered `이어받기`.
@@ -769,7 +794,9 @@ check "13 계획: 그 스냅샷의 슬라이싱 항목이 입양과 PR 을 싣�
 # at that row's HEAD, and the stub `gh` lists no pull request for the branch.
 # K13N_NOPUSH leaves the branch off the remote (the anchor's tip is then
 # `없음`), K13N_SEGPR gives the segment a `PR` on an earlier `segment` row the
-# anchor no longer carries. Leaves S13_W, S13_B, S13_H and S13_RD.
+# anchor no longer carries. Leaves S13_W, S13_B, S13_H and S13_RD. The group
+# reads only the sources it makes, on a BASE of its own.
+base13 n13
 mk13n() {
   local s="$1" w="$WORK/repo-run-$1-I1" b="seg/$1-I1" h tip
   P_DOC="${P_DOC:-$DOC13}" P_EXTRA="${P_EXTRA-$SEAT_ROW}" mk_prev "$s"
@@ -874,6 +901,7 @@ fx_row '중단 답' "세그먼트=I1" "중단 기록=$S13_RD/halt/I1#1.md" "스�
 a13 "$ND13"
 check "13 재현: 마감 cone 행이 없는 좌석 실행 답은 이월=불가 꼬리다" \
   "$(printf '%s\n' "$A13" | sed 1d | cut -f7-)" "이월=불가"
+hub13
 use13 "$SW" "$SB" "$SH"
 
 # 9 — the gate child's modes, called through the helper's own definitions: the
@@ -947,7 +975,9 @@ check "13 자식: 모르는 모드는 판정불가 다" "$(rkg no-such-mode "$SP
 # 13 머지 입양 — a source with no design document whose manifest carries a
 # `머지 입양` row per segment, and whose ledger carries the obligation the
 # planning act issued and the `사후리뷰` row after it. The stub's `pr view <n>`
-# answer decides whether the request is still merged at the row's commits.
+# answer decides whether the request is still merged at the row's commits. The
+# group reads only the sources it makes, on a BASE of its own.
+base13 m13
 PLAN13M='{ "steps": [ { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "I2", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "R1", "skill": "review", "summary": "리뷰", "depends_on": ["I1", "I2"] } ] }'
 M13M=$(printf 'c%.0s' $(seq 40)); H13M=$(printf 'd%.0s' $(seq 40)); F13M=$(printf 'e%.0s' $(seq 40))
 # pr13m <seg> — the pull request number the fixture gives that segment.
@@ -1188,7 +1218,9 @@ unset CC_REMOTE_GH
 # approval of it rides the previous manifest (copied byte for byte) or the
 # previous ledger (rewritten as a manifest row with `근거=이월 <run> 원장
 # <line>`), and a person's `승인 <sha256>` answer adds a `근거=킥오프 확인`
-# row. Section 13's fixture helpers build each source.
+# row. Section 13's fixture helpers build each source, on a BASE of the
+# section's own; the paths of section 13's first source stay where they were.
+base13 sa16
 export CC_REMOTE_GH="$WORK/bin/gh"
 # mksa <src> — a worktree on seg/<src>-I1 whose commit adds seg.txt and
 # CLAUDE.md, pushed; leaves "<worktree> <branch> <head>" in MKSA.
@@ -1389,6 +1421,7 @@ SL_DOC="$DOC13" SL_DOCSHA="$DOC13SHA" SL_AUTO= SL_ASKED="$WORK/a14-mnew" seat_li
 check "16 연쇄: 새로 답한 행이 같은 경로의 매니페스트 행보다 앞선다 (한 줄만 남는다)" \
   "$SL_RC/$SL_VS/$(under14 "$SL_OUT" | grep -c . || true)/$(grep -c '^강제 표면 승인 알림' "$WORK/sl.rerr" || true)" "0/통과/1/0"
 unset CC_REMOTE_GH
+hub13
 
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
