@@ -6637,6 +6637,13 @@ pre_ledger_series() {
   pre_base # gate-isolation: 변동
   lsr_root="$WORK/ledger-series" # gate-isolation: 변동
   mkdir -p "$lsr_root" # gate-isolation: 변동
+  # base-check 는 이동·일치 판정에서 세그먼트의 PR 을 GitHub 에서 읽는다. 픽스처 슬러그를
+  # 호스트의 진짜 gh 가 읽으러 나가지 않게, 늘 실패하는 대역을 그 읽기의 gh 로 둔다 —
+  # 읽기는 미상 이 되고 판정은 그대로다. 제 대역을 쓰는 절은 그 값을 덮고 되돌린다.
+  printf '#!/bin/sh\nexit 1\n' > "$lsr_root/gh-fail" # gate-isolation: 변동
+  chmod +x "$lsr_root/gh-fail" # gate-isolation: 변동
+  : "${CC_REMOTE_GH:=$lsr_root/gh-fail}" # gate-isolation: 변동
+  export CC_REMOTE_GH # gate-isolation: 변동
 
   lsr_ledger() {
     # lsr_ledger <이름> — 빈 런 디렉터리 하나와 `## 실행 LS` 제목만 든 원장을 새로
@@ -67455,6 +67462,181 @@ sag plan --manifest "$SA_MANIFEST" --kind skill --target main --segment H --cutp
     -- implement -p "/cc-cmds:implement-unattended \"세그먼트 H · 베이스 해소: $MJ_X · 부류=master 재합류\""
 check "88h: 머지 전 선머지 세그먼트의 재합류 파견은 implement_next 의 master 재합류 로 받아진다" \
   "$mjh_n1|$mjh_bc|$(mj_last '베이스 판정' 판정)|$rc" "master 재합류|0|master 재합류|$MJ_X|0|이동|0"
+
+# ---------------------------------------------------------------------------
+# 88h-3. GitHub 충돌 재합류 — base-check 의 GitHub 읽기, 한 번의 재합류, 병합 거절 정지의 추천
+# --- section: 88h-3 | group: mf | covers: act, plan, snapshot, shift-halt, gate_base_check_row, gate_base_next, gate_base_subject, gate_base_github_read, gate_base_github_rejoin_due, gate_base_github_rejoin_row_due, gate_base_github_rejoin_spent, gate_remote_pr_of, gate_snapshot_master_keys_json, gate_shift_halt_write | anchors: 88h-3: 충돌 판정은 GitHub 을 읽지 않고 두 칸이 - 다, 88h-3: 한도를 넘긴 GitHub 읽기는 미상 이고 다음은 머지 다, 88h-3: 열린 PR 이 둘이거나 pr view 가 실패하면 같은 질문의 행이 늘지 않는다, 88h-3: 같은 질문에 GitHub 상태가 바뀌면 사본 행 하나를 쓰고 CLEAN 은 머지 다, 88h-3: 옛 PR HEAD 의 DIRTY 는 재합류를 열지 않는다, 88h-3: 워크트리 HEAD 의 DIRTY 는 master 재합류 이고 근거는 GitHub 충돌 이다, 88h-3: 같은 DIRTY 를 다시 물으면 행이 늘지 않는다, 88h-3: plan 과 거절된 act 는 재합류 행을 쓰지 않고 받아진 act 가 하나를 쓴다, 88h-3: 재합류를 쓴 뒤 DIRTY 가 남아도 다음은 머지 다, 88h-3: HEAD 를 옮기지 못한 재합류 뒤의 병합 거절 정지는 게이트가 세그먼트 park 를 추천한다, 88h-3: 병합한 HEAD 의 일치 판정은 DIRTY 여도 머지 이고 정지는 베이스를 합쳤는데도 를 적는다 ---
+#
+# 세그먼트의 변경은 work.txt, 베이스의 고침은 겹치지 않는 fix.txt 라 게이트의 병합은
+# 이동 이다. GitHub 의 PR 읽기는 CC_REMOTE_GH 의 대역이 답하고, 대역은 부른 인자를
+# 줄마다 적는다 — pr view 가 불렸는지는 그 기록으로 잰다. 답은 사례마다 파일로 바꾼다.
+# ---------------------------------------------------------------------------
+pre_sa
+sa_new "GitHub 충돌 재합류" 리뷰없음
+( cd "$SA_REPO" && git config "url.$SA_REMOTE.insteadOf" "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+GJ_B0=$(cd "$SA_REPO" && git rev-parse main)
+GJ_SHA=$(sa_commit '작업')
+sa_seg_row CK 선리뷰후머지
+sa_cycle CK 1 0 0 "$GJ_SHA"
+gj_checks() {  # gj_checks <head> — 그 head 의 통과 checks 행
+  printf -- '- `checks` | 교대=1 | PR=t/%s#1 | head sha=%s | 상태=통과 | 필수 집합=- | 실패 체크=- | 관측=%s | 세그먼트=CK | 재실행 회차=0 | 진행 중=0\n' \
+    "$SA_ID" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$SA_LEDGER"
+}
+{
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=S4 | 종류=implement | 종료 코드=0 | 실행 버전=1 | 세션 id=sess-impl | 부모=router-1 | 종단 부류=정상 완료\n'
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=S5 | 종류=review | 종료 코드=0 | 실행 버전=1 | 세션 id=sess-rev | 부모=router-1 | 종단 부류=정상 완료\n'
+} >> "$SA_LEDGER"
+gj_checks "$GJ_SHA"
+printf '1\n' > "$SA_RUN/routing-guard"
+GJ_D="$SA_ROOT/gj"; rm -rf "$GJ_D"; mkdir -p "$GJ_D/bin"; : > "$GJ_D/calls"
+cat > "$GJ_D/bin/gh" <<GJGH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$GJ_D/calls"
+[ ! -f "$GJ_D/slow" ] || sleep 5
+case "\$1 \$2" in
+  'pr list') cat "$GJ_D/list" ;;
+  'pr view') [ ! -f "$GJ_D/view-fail" ] || exit 1; cat "$GJ_D/view" ;;
+  *) exit 1 ;;
+esac
+GJGH
+chmod +x "$GJ_D/bin/gh"
+GJ_PREV_GH="${CC_REMOTE_GH-}"; export CC_REMOTE_GH="$GJ_D/bin/gh"
+gj_list() {  # gj_list <열린 PR 의 headRefOid…> — 열린 PR 마다 한 원소
+  local h n=0 out=''
+  for h in "$@"; do n=$((n + 1)); out="$out${out:+,}{\"number\":$n,\"state\":\"OPEN\",\"headRefOid\":\"$h\"}"; done
+  printf '[%s]\n' "$out" > "$GJ_D/list"
+}
+gj_view() { printf '{"mergeStateStatus":"%s","headRefOid":"%s"}\n' "$1" "$2" > "$GJ_D/view"; }
+gj_views() { { grep -c '^pr view' "$GJ_D/calls" || true; }; }
+gj_calls() { { grep -c '' "$GJ_D/calls" || true; }; }
+gj_base() {  # gj_base <sha> — 원격 베이스를 그 커밋으로 옮기고 base-check 를 부른다
+  git --git-dir="$SA_REMOTE" update-ref refs/heads/main "$1"
+  sag act --manifest "$SA_MANIFEST" --kind base-check --target main --segment CK \
+      --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(SAH)" --rationale "베이스 판정 — CK"
+}
+gj_rows() { { grep -c '^- `베이스 판정` ' "$SA_LEDGER" || true; }; }
+gj_rejoins() { { grep '^- `CI 처분` ' "$SA_LEDGER" || true; } | { grep -c '처분=재합류' || true; }; }
+gj_last() {  # gj_last <계열> <필드…> — 그 계열 마지막 행의 필드 값들을 | 로 잇는다
+  local r f out=''
+  r=$( { grep "^- \`$1\` " "$SA_LEDGER" || true; } | tail -1); shift
+  for f in "$@"; do out="$out${out:+|}$(sa_field "$r" "$f")"; done
+  printf '%s' "$out"
+}
+gj_el() {  # gj_el <키…> — 스냅숏 review_next[] 의 CK 원소의 그 키 값들
+  ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
+    | jq -r --args '[.review_next[] | select(.["세그먼트"] == "CK")][0] as $e
+        | [$ARGS.positional[] | ($e[.] // "없음")] | join("|")' "$@"
+}
+gj_rejoin() {  # gj_rejoin <plan|act> <베이스 sha> — 재합류 구현 파견
+  sag "$1" --manifest "$SA_MANIFEST" --kind skill --target main --segment CK --cutpoint 커밋 \
+      --surface 워크트리쓰기 --snapshot-digest "$(SAH)" --rationale x \
+      -- implement -p "/cc-cmds:implement-unattended \"세그먼트 CK · 베이스 해소: $2 · 부류=master 재합류\""
+}
+gj_pass() { case "$raw" in *'게이트 통과 — act'*) printf '통과' ;; *) printf 'rc=%s' "$rc" ;; esac; }
+gj_shalt() {  # gj_shalt — 세그먼트 CK 의 병합 거절 교대 정지, 기록 경로를 GJ_REC 에 둔다
+  mkdir -p "$SA_RUN/halt/shift"
+  CC_PIPELINE_SHIFT_ID="$SA_ID#1" CC_PIPELINE_STAGE_ID='' CC_PIPELINE_SEGMENT='' \
+    sag act --manifest "$SA_MANIFEST" --kind shift-halt --target main --segment CK --cutpoint 커밋 \
+      --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 교대 정지" \
+      -- '자리=병합 거절' '질문=병합이 거절됐다 — 다시 시도하는가?' '관측=GitHub 이 병합을 거절했다'
+  GJ_REC=$(gj_last blocked '중단 기록')
+}
+gj_rec() {  # gj_rec — 마지막 정지 기록의 추천·추천 근거 머리·관측 상세의 게이트 관측 꼴
+  local f="$GJ_REC" o='관측없음'
+  [ -f "$f" ] || { printf '기록없음'; return 0; }
+  case "$(grep '^\*\*관측 상세\*\*' "$f")" in
+    *'재합류 파견이 HEAD 를 옮기지 못했다'*) o='옮기지못함' ;;
+    *'베이스를 합쳤는데도 GitHub 이 충돌로 본다'*) o='합쳤는데도' ;;
+  esac
+  printf '%s|%s|%s' "$(sed -n 's/^\*\*추천\*\*: `\([^`]*\)`.*/\1/p' "$f")" \
+    "$(sed -n 's/^\*\*추천 근거\*\*: \(기기 사실\):.*/\1/p' "$f")" "$o"
+}
+
+GJ_X=$( ( cd "$SA_REPO" && git checkout -q main && printf 'fix\n' > fix.txt && git add -A && git commit -qm fix \
+          && git push -q origin main && git rev-parse HEAD ) 2>/dev/null)
+GJ_Y=$( ( cd "$SA_REPO" && git checkout -q -b gj-y "$GJ_X" && printf 'other\n' > work.txt && git add -A && git commit -qm y \
+          && git push -q origin gj-y && git rev-parse HEAD && git checkout -q main ) 2>/dev/null)
+gj_list "$GJ_SHA"; gj_view DIRTY "$GJ_SHA"
+
+gj_base "$GJ_Y"
+check "88h-3: 충돌 판정은 GitHub 을 읽지 않고 두 칸이 - 다" \
+  "$rc|$(gj_last '베이스 판정' 판정 'GitHub 상태' 'GitHub HEAD')|$(gj_calls)|$(gj_el 다음)" "0|충돌|-|-|0|베이스 해소"
+
+touch "$GJ_D/slow"
+CC_METRICS_GH_TIMEOUT_S=1 gj_base "$GJ_X"
+gj_bc=$rc
+rm -f "$GJ_D/slow"
+check "88h-3: 한도를 넘긴 GitHub 읽기는 미상 이고 다음은 머지 다" \
+  "$gj_bc|$(gj_last '베이스 판정' 판정 'GitHub 상태' 'GitHub HEAD')|$(gj_el 다음)" "0|이동|미상|미상|머지"
+
+gj_n0=$(gj_rows); gj_v0=$(gj_views)
+gj_list "$GJ_SHA" "$GJ_SHA"
+gj_base "$GJ_X"; gj_r1=$rc
+gj_n1=$(gj_rows); gj_v1=$(gj_views)
+gj_list "$GJ_SHA"; touch "$GJ_D/view-fail"
+gj_base "$GJ_X"; gj_r2=$rc
+rm -f "$GJ_D/view-fail"
+check "88h-3: 열린 PR 이 둘이거나 pr view 가 실패하면 같은 질문의 행이 늘지 않는다" \
+  "$gj_r1|$gj_r2|$((gj_n1 - gj_n0))|$((gj_v1 - gj_v0))|$(( $(gj_rows) - gj_n0 ))|$(( $(gj_views) - gj_v1 ))" "0|0|0|0|0|1"
+
+gj_n0=$(gj_rows)
+gj_view CLEAN "$GJ_SHA"
+gj_base "$GJ_X"
+check "88h-3: 같은 질문에 GitHub 상태가 바뀌면 사본 행 하나를 쓰고 CLEAN 은 머지 다" \
+  "$rc|$(( $(gj_rows) - gj_n0 ))|$(gj_last '베이스 판정' 판정 'GitHub 상태' 'GitHub HEAD' '판정 근거')|$(gj_el 다음)" \
+  "0|1|이동|CLEAN|$GJ_SHA|R|머지"
+
+gj_view DIRTY 1111111111111111111111111111111111111111
+gj_base "$GJ_X"
+check "88h-3: 옛 PR HEAD 의 DIRTY 는 재합류를 열지 않는다" \
+  "$rc|$(gj_last '베이스 판정' 'GitHub 상태' 'GitHub HEAD')|$(gj_el 다음)" \
+  "0|DIRTY|1111111111111111111111111111111111111111|머지"
+
+gj_view DIRTY "$GJ_SHA"
+gj_base "$GJ_X"
+check "88h-3: 워크트리 HEAD 의 DIRTY 는 master 재합류 이고 근거는 GitHub 충돌 이다" \
+  "$rc|$(gj_last '베이스 판정' 판정 'GitHub 상태' 'GitHub HEAD')|$(gj_el 다음 '재합류 근거' 베이스 판정)" \
+  "0|이동|DIRTY|$GJ_SHA|master 재합류|GitHub 충돌|$GJ_X|이동"
+
+gj_n0=$(gj_rows)
+gj_base "$GJ_X"
+check "88h-3: 같은 DIRTY 를 다시 물으면 행이 늘지 않는다" "$rc|$(( $(gj_rows) - gj_n0 ))|$(gj_el 다음)" "0|0|master 재합류"
+
+gj_rejoin plan "$GJ_X"; gj_p=$rc; gj_pn=$(gj_rejoins)
+gj_rejoin act "$GJ_B0"; gj_w=$(gj_pass); gj_wn=$(gj_rejoins)
+gj_rejoin act "$GJ_X"; gj_a=$(gj_pass)
+check "88h-3: plan 과 거절된 act 는 재합류 행을 쓰지 않고 받아진 act 가 하나를 쓴다" \
+  "$gj_p|$gj_pn|$gj_w|$gj_wn|$gj_a|$(gj_rejoins)|$(gj_last 'CI 처분' 처분 'head sha' 베이스 PR)" \
+  "0|0|rc=3|0|통과|1|재합류|$GJ_SHA|$GJ_X|-"
+
+gj_n0=$(gj_rows)
+gj_base "$GJ_X"
+check "88h-3: 재합류를 쓴 뒤 DIRTY 가 남아도 다음은 머지 다" \
+  "$rc|$(( $(gj_rows) - gj_n0 ))|$(gj_last '베이스 판정' 'GitHub 상태')|$(gj_el 다음 '재합류 근거')|$(gj_rejoins)" \
+  "0|0|DIRTY|머지|없음|1"
+
+gj_shalt
+gj_sr=$rc
+case "$(gj_last blocked 근거)" in
+  *'게이트 관측'*) gj_cone=근거에있음 ;;
+  *) gj_cone=근거에없음 ;;
+esac
+check "88h-3: HEAD 를 옮기지 못한 재합류 뒤의 병합 거절 정지는 게이트가 세그먼트 park 를 추천한다" \
+  "$gj_sr|$(gj_rec)|$gj_cone" "0|세그먼트 park|기기 사실|옮기지못함|근거에없음"
+
+# 재합류 스테이지의 병합 — 브랜치 변경을 그대로 싣는 병합이라 패치동일로 증명된다.
+GJ_M=$( ( cd "$SA_SEGWT" && git merge -q --no-ff -m "merge: master 재합류" "$GJ_X" && git rev-parse HEAD ) 2>/dev/null)
+gj_checks "$GJ_M"
+gj_list "$GJ_M"; gj_view DIRTY "$GJ_M"
+gj_base "$GJ_X"
+gj_mb=$rc
+gj_mrow=$(gj_last '베이스 판정' 판정 '판정 HEAD' 'GitHub 상태' 'GitHub HEAD')
+gj_mnext=$(gj_el 다음)
+gj_shalt
+check "88h-3: 병합한 HEAD 의 일치 판정은 DIRTY 여도 머지 이고 정지는 베이스를 합쳤는데도 를 적는다" \
+  "$gj_mb|$gj_mrow|$gj_mnext|$rc|$(gj_rec)" \
+  "0|일치|$GJ_M|DIRTY|$GJ_M|머지|0|세그먼트 park|기기 사실|합쳤는데도"
+if [ -n "$GJ_PREV_GH" ]; then CC_REMOTE_GH="$GJ_PREV_GH"; export CC_REMOTE_GH; else unset CC_REMOTE_GH; fi
 
 # ---------------------------------------------------------------------------
 # 88c. 릴리스 메타만의 충돌 — 기대 트리, 고정 도우미, 머지 대조의 메타 해소
