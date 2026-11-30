@@ -42268,6 +42268,44 @@ qt_wt_state() {  # qt_wt_state <워크트리> — its branch, HEAD and status in
 qt_out() { cat "$CAP_OUT" 2>/dev/null; }
 
 # ---- 머지 뒤의 트리 · 머지 전 세그먼트 · 거절 · 출처 검사 ----
+# The rows that name a script by the main worktree's absolute path need that
+# path, which only the cap manifest holds: the hook reads it the way cx_fx does.
+# QT_SIB is a sibling of the main worktree whose name starts with it. The
+# manifest moves into a directory of its own first: in this fixture the main
+# worktree sits in the manifest's directory, so every argv naming a script by
+# the main worktree's absolute path would carry that directory, and the gate's
+# manifest write guard refuses an interpreter argv that does. A run's manifest
+# lives under the main worktree's `docs/pipeline-run/`, which no script path
+# under `scripts/` contains.
+cx_fx_hook() {
+  local twt
+  mkdir -p "$WORK/qt-nm"
+  mv "$CAP_NM" "$WORK/qt-nm/" && CAP_NM="$WORK/qt-nm/${CAP_NM##*/}"
+  twt=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+  twt=${twt%/}
+  QT_SIB="$twt-x"
+  [ -e "$QT_SIB" ] && QT_SIB="$twt-x$$"
+  local r
+  for r in \
+    "- \`종료 절\` | id=C15 | 문면=절대 경로로 얼린 시험이 통과한다 | 근거 실행=bash $twt/scripts/qt-where.sh --sections" \
+    "- \`종료 절\` | id=C16 | 문면=상대 경로로 쓴 시험이 통과한다 | 근거 실행=bash scripts/qt-where.sh --sections" \
+    '- `종료 절` | id=C17 | 문면=고정 커밋에 없는 스크립트' \
+    '- `종료 절` | id=C18 | 문면=형제 경로의 스크립트' \
+    '- `종료 절` | id=C19 | 문면=접어야 하는 절대 경로' \
+    '- `종료 절` | id=C20 | 문면=읽기로 선언한 실행' \
+    '- `종료 절` | id=C21 | 문면=세그먼트 트리의 절대 경로' \
+    '- `종료 절` | id=C22 | 문면=옵션 값 뒤에 남은 낱말' \
+    '- `종료 절` | id=C23 | 문면=링크인 스크립트' \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/qt-where.sh | 사유=절대 경로로 얼린 시험" \
+    '- `사전 인가` | 형태=bash scripts/qt-where.sh | 사유=상대 경로로 쓴 시험' \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/qt-wip.sh | 사유=고정 커밋에 없는 스크립트" \
+    "- \`사전 인가\` | 형태=bash $QT_SIB/scripts/qt-sib.sh | 사유=형제 경로의 스크립트" \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/../scripts/qt-where.sh | 사유=접어야 하는 절대 경로" \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/qt-sel.sh | 사유=세그먼트 트리의 절대 경로" \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/qt-link.sh | 사유=링크인 스크립트"; do
+    cx_auth_row "$r"
+  done
+}
 cx_fx RQTA '- `종료 절` | id=C1 | 문면=마지막 머지 위에서 확인이 돈다' \
            '- `종료 절` | id=C2 | 문면=세그먼트의 새 시험이 통과한다' \
            '- `종료 절` | id=C3 | 문면=거절 갈래' \
@@ -42298,6 +42336,13 @@ echo started
 sleep 1200"
 cx_script qt-143.sh 'exit 143'
 cx_script qt-abs.sh ": > '$QT_STORE/abs-ran'"
+cx_script qt-where.sh 'printf "where=%s\n" "$(cd "$(dirname "$0")" && pwd -P)"
+echo "qt-where 끝 — 실행 트리 위치 확인"'
+cx_script qt-hook.mjs 'export {}'
+cx_script qt-t.js "require('fs').writeFileSync('$QT_STORE/node-ran', '')"
+ln -s qt-where.sh "$CX_TWT/scripts/qt-link.sh"
+CX_MADE="${CX_MADE:-} $CX_TWT/scripts/qt-link.sh"
+unset -f cx_fx_hook
 QT_BASE=$(cd "$CX_TWT" && git rev-parse HEAD)
 QT_M0=$(cd "$CX_TWT" && git commit-tree 'HEAD^{tree}' -p HEAD -m qt-old-merge)
 QT_M1=$(cx_commit)
@@ -42450,6 +42495,73 @@ qt_refused_c7
 cx_exec C7 워크트리쓰기 -- bash scripts/qt-abs.sh
 check "34qt: 같은 스크립트를 트리 안 상대 경로로 부르면 돈다" \
   "$rc|$( [ -e "$QT_STORE/abs-ran" ] && printf 돌았다 || printf 안돌았다)" "0|돌았다"
+
+# A script operand under the main worktree runs as the same file of the
+# execution tree when the fixed commit holds it as a regular file; the row's
+# `명령` stays the declared argv and `경로 이전` names the relative path.
+qt_where() { qt_out | sed -n 's/^where=//p' | tail -1; }
+qt_tree_scripts() { printf '%s/scripts' "$(qt_phys "${CX_TWT%/}-run-RQTA-cx-$1-1")"; }
+qt_ran() { [ -e "$QT_STORE/$1" ] && printf 돌았다 || printf 안돌았다; }
+cx_exec C15 워크트리쓰기 -- bash "$CX_TWT/scripts/qt-where.sh" --sections
+qt_r=$(qt_row C15)
+check "34qt: 메인 워크트리 절대 경로로 얼린 근거 실행은 실행 트리의 같은 파일로 돈다" \
+  "$rc|$(qt_where)|$(qt_nrows C15)|$(row_field "$qt_r" '경로 이전')|$(row_field "$qt_r" '명령')" \
+  "0|$(qt_tree_scripts C15)|1|scripts/qt-where.sh|bash $CX_TWT/scripts/qt-where.sh --sections"
+[ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
+check "34qt: 경로 이전 필드가 든 행의 요지는 출력 마지막 줄 전체다" \
+  "$(row_field "$qt_r" '요지')" "qt-where 끝 — 실행 트리 위치 확인"
+cx_exec C16 워크트리쓰기 -- bash scripts/qt-where.sh --sections
+check "34qt: 저장소 상대 경로로 쓴 근거 실행은 실행 트리에서 돌고 경로 이전은 - 다" \
+  "$rc|$(qt_where)|$(row_field "$(qt_row C16)" '경로 이전')" "0|$(qt_tree_scripts C16)|-"
+cx_script qt-wip.sh ": > '$QT_STORE/wip-ran'"
+cx_exec C17 워크트리쓰기 -- bash "$CX_TWT/scripts/qt-wip.sh"
+check "34qt: 고정 커밋에 없는 메인 워크트리 스크립트는 띄우지 않고 행 없이 거절된다" \
+  "$rc|$(qt_nrows C17)|$(qt_ran wip-ran)|$(cx_trees)" "3|0|안돌았다|0"
+case "$msg" in
+  *'qt-wip.sh is not a regular file of the fixed commit'*) ok "34qt: 고정 커밋에 없는 스크립트 거절 문면이 상대 경로와 고정 커밋을 말한다" ;;
+  *) bad "34qt: 고정 커밋에 없는 스크립트 거절 문면이 상대 경로와 고정 커밋을 말한다" "$msg" ;;
+esac
+rm -f "$CX_TWT/scripts/qt-wip.sh"
+mkdir -p "$QT_SIB/scripts" && printf '%s\n' ": > '$QT_STORE/sib-ran'" > "$QT_SIB/scripts/qt-sib.sh"
+cx_exec C18 워크트리쓰기 -- bash "$QT_SIB/scripts/qt-sib.sh"
+case "$rc|$(qt_nrows C18)|$(qt_ran sib-ran)|$msg" in
+  "3|0|안돌았다|"*"$QT_SIB/scripts/qt-sib.sh"*'outside the execution tree'*)
+    ok "34qt: 메인 워크트리 이름으로 시작하는 형제 경로의 스크립트는 옮기지 않고 트리 밖으로 거절된다" ;;
+  *) bad "34qt: 메인 워크트리 이름으로 시작하는 형제 경로의 스크립트는 옮기지 않고 트리 밖으로 거절된다" "rc=$rc $msg" ;;
+esac
+rm -rf "$QT_SIB"
+cx_exec C19 워크트리쓰기 -- bash "$CX_TWT/scripts/../scripts/qt-where.sh"
+check "34qt: .. 이 든 메인 워크트리 절대 경로는 접은 뒤 옮겨진다" \
+  "$rc|$(qt_where)|$(row_field "$(qt_row C19)" '경로 이전')" "0|$(qt_tree_scripts C19)|scripts/qt-where.sh"
+cx_exec C20 읽기 -- bash "$CX_TWT/scripts/qt-where.sh"
+check "34qt: 읽기로 선언한 실행에서도 메인 워크트리 절대 경로가 옮겨진다" \
+  "$rc|$(qt_where)|$(row_field "$(qt_row C20)" '경로 이전')" "0|$(qt_tree_scripts C20)|scripts/qt-where.sh"
+[ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
+cx_exec C21 워크트리쓰기 -- 트리=QS bash "$CX_TWT/scripts/qt-sel.sh" unit-x
+qt_r=$(qt_row C21)
+check "34qt: 트리=세그먼트 실행에서도 메인 워크트리 절대 경로가 그 세그먼트 HEAD 의 파일로 옮겨진다" \
+  "$rc|$(qt_out)|$(row_field "$qt_r" '커밋')|$(row_field "$qt_r" '경로 이전')" \
+  "0|unit-x 만 실행|$QT_SEG_HEAD|scripts/qt-sel.sh"
+# An option value as the first non-dash word: the probe takes no node option
+# as a whole shape, so this argv stops at the 사전 인가 check, and the moved
+# word never opens it.
+cx_exec C22 워크트리쓰기 -- node --import "$CX_TWT/scripts/qt-hook.mjs" "$CX_TWT/scripts/qt-t.js"
+check "34qt: 옵션 값이 첫 비대시 낱말인 node argv 는 띄우지 않고 거절된다" \
+  "$rc|$(qt_nrows C22)|$(qt_ran node-ran)|$(cx_trees)" "3|0|안돌았다|0"
+# The relocation's own check, reached through a row that names the act whole:
+# a main worktree word left after the move refuses the argv.
+cx_exec C22 워크트리쓰기 -- bash "$CX_TWT/scripts/qt-where.sh" "$CX_TWT/scripts/qt-t.js"
+case "$rc|$(qt_nrows C22)|$(cx_trees)|$msg" in
+  "3|0|0|"*"$CX_TWT/scripts/qt-t.js still names a path under the main worktree"*)
+    ok "34qt: 옮긴 뒤에도 메인 워크트리 낱말이 남는 argv 는 띄우지 않고 거절된다" ;;
+  *) bad "34qt: 옮긴 뒤에도 메인 워크트리 낱말이 남는 argv 는 띄우지 않고 거절된다" "rc=$rc $msg" ;;
+esac
+cx_exec C23 워크트리쓰기 -- bash "$CX_TWT/scripts/qt-link.sh"
+case "$rc|$(qt_nrows C23)|$msg" in
+  "3|0|"*'qt-link.sh is not a regular file of the fixed commit'*)
+    ok "34qt: 고정 커밋에서 링크인 스크립트는 옮기지 않고 거절된다" ;;
+  *) bad "34qt: 고정 커밋에서 링크인 스크립트는 옮기지 않고 거절된다" "rc=$rc $msg" ;;
+esac
 
 # The clause-and-round path: something not a worktree is refused and left
 # alone; a dirty worktree left there is removed and checked out again.
@@ -42666,6 +42778,12 @@ case "$qt_p2" in
   *'`추천 없음`'*) ok "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" ;;
   *) bad "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" "$qt_p2" ;;
 esac
+qt_bd_has() {  # qt_bd_has <이름> <문장> — boundaries.md holds that sentence
+  if grep -qF -- "$2" "$qt_bd"; then ok "34qt: $1"; else bad "34qt: $1" "$2"; fi
+}
+qt_bd_has '시험 절의 행과 근거 실행은 저장소 상대 경로로 쓰고 그 이유를 적는다' \
+  "never the main checkout's absolute path: \`clause-exec\` runs each clause in its own execution tree"
+qt_bd_has '5p 꼬리는 종단 뒤 절을 뺀 모든 절에 처분을 하나씩 남긴다' 'leave one disposition for each clause'
 qt_lint=$( (cd "$repo_root" && bash scripts/lint-kickoff-recommendations.sh) 2>&1 ); qt_lrc=$?
 check "34qt: 킥오프 추천 린트가 통과한다" "$qt_lrc" "0"
 [ "$qt_lrc" = "0" ] || printf '  34qt: %s\n' "$qt_lint"
