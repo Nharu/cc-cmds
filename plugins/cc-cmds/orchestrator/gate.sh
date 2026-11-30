@@ -8285,7 +8285,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|size|approval|drift|bundle|binding|system|confirm|system-users|runtime-users|run-state|reuse|since-approval) printf '읽기' ;;
+        scan|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|run-state|reuse|since-approval) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -28373,6 +28373,63 @@ EOF
   fi
 }
 
+gate_visual_exception_attach_check() {
+  # gate_visual_exception_attach_check <시각-판정 record> <attachment> —
+  # prints why the attachment of a `승인` answer is not a list of the record's
+  # exception candidates, and nothing when it is. The record carries
+  #   **어긋남 예외 후보**:
+  #   - 줄 <k> — <line>
+  # (or `**어긋남 예외 후보**: 없음`), each `<line>` a drift line without its
+  # leading `- ` and trailing blanks. The attachment is the `## 첨부 결정` form:
+  # a `- <line>` line, and under it `문서대로 둠`; blank lines and `#` heading
+  # lines are skipped. Every line it names must be a candidate and every
+  # decision `문서대로 둠`. What this cannot show is that the person really
+  # chose those lines — that rests on `답한 주체=사람` and on the seat copying
+  # the form's answer as it is, as for every attachment.
+  LC_ALL=C awk '
+    FNR == 1 { f++ }
+    f == 1 {
+      if (index($0, "**어긋남 예외 후보**:") == 1) {
+        v = substr($0, length("**어긋남 예외 후보**:") + 1)
+        sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
+        if (v == "없음") field = "없음"
+        else if (v != "") field = "형식"
+        else { field = "목록"; inf = 1 }
+        next
+      }
+      if (inf) {
+        if ($0 ~ /^\*\*/ || index($0, "<!--") == 1) { inf = 0; next }
+        x = $0; sub(/[ \t\r]+$/, "", x)
+        if (x == "") next
+        if (x ~ /^- 줄 [0-9]+ — /) { sub(/^- 줄 [0-9]+ — /, "", x); C[x] = 1; nc++; next }
+        field = "형식"; inf = 0
+      }
+      next
+    }
+    f == 2 && bad == "" {
+      x = $0; sub(/[ \t\r]+$/, "", x)
+      if (x == "" || x ~ /^#/) next
+      if (want) {
+        if (x != "문서대로 둠") bad = "결정이 문서대로 둠 이 아닌 줄: " item
+        want = 0; next
+      }
+      if (substr(x, 1, 2) == "- ") {
+        item = substr(x, 3)
+        if (!(item in C)) bad = "어긋남 예외 후보에 없는 줄: " item
+        want = 1; n++; next
+      }
+      bad = "줄 축자도 결정도 아닌 줄: " x
+    }
+    END {
+      if (field == "") { print "기록에 **어긋남 예외 후보** 필드가 없어 예외 첨부를 받지 않는다"; exit }
+      if (field == "없음") { print "기록의 **어긋남 예외 후보** 가 없음 이라 예외 첨부를 받지 않는다"; exit }
+      if (field == "형식" || nc == 0) { print "기록의 **어긋남 예외 후보** 필드 형식 오류"; exit }
+      if (bad != "") { print bad; exit }
+      if (want) { print "마지막 줄 축자 아래 결정이 없다: " item; exit }
+      if (n == 0) print "첨부에 줄 축자가 하나도 없다"
+    }' "$1" "$2"
+}
+
 readonly GATE_STAGE_FREEZE_OPT='잔여로 두고 동결'
 readonly GATE_STAGE_FREEZE_NOTE='이 동결은 설계 스테이지가 게이트의 좌석 검사를 거쳐 스스로 했습니다. 다르게 하려면 같은 기록에 골격 재검토를 답하십시오.'
 
@@ -46361,6 +46418,21 @@ EOF
           return "$GATE_EXIT_VOCAB"
         fi
         hattdig=$(shasum -a 256 "$hatt" | cut -d' ' -f1)
+      fi
+      # A `승인` TO A `시각-판정` RECORD CARRIES ONLY THE LINES LEFT AS THE
+      # DOCUMENT SAYS. The person decides every drift line at the approval: the
+      # lines the attachment names stay `문서대로 둠`, every other line is
+      # reflected as the screen reads. So the attachment may name only lines the
+      # record offered as `**어긋남 예외 후보**`, each with `문서대로 둠`, and a
+      # record with no candidates takes no attachment. The general checks above
+      # ran first.
+      if [ -n "$hatt" ] && [ -z "$hdraft" ] && [ "$hopt" = "승인" ] \
+         && halt_step_is_visual_publish_site "$hrec" '시각-판정'; then
+        hexc=$(gate_visual_exception_attach_check "$hrec" "$hatt")
+        if [ -n "$hexc" ]; then
+          warn "시각-판정 기록의 승인 답 첨부는 기록의 어긋남 예외 후보 줄과 그 아래 문서대로 둠 만 담는다 — ${hexc}: $hatt"
+          return "$GATE_EXIT_VOCAB"
+        fi
       fi
       # HOW MUCH OF THE DRAFT A PERSON TOOK is stamped as `초안 채택=<m>/<n>`
       # on every answer to a record that carries one, so the share of drafts
