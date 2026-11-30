@@ -3478,10 +3478,16 @@ pre_static() {
   # red build waiting for the next unrelated change. The union keeps the first
   # appearance of each path, so a fixed entry that is also a `test-*.sh` is read
   # once.
+  #
+  # The rekick fixture's shell helpers are taken by glob as well. The two rekick
+  # suites source their shared helpers from `tests/fixtures/rekick/`, so a pipe
+  # written there runs inside both suites while the `scripts/test-*.sh` glob
+  # never reads it. Only that fixture directory is added: the other fixture
+  # directories hold no helper either suite sources.
   scanned_files_0a() {
     {
       scanned_files
-      for f in "$repo_root"/scripts/test-*.sh; do
+      for f in "$repo_root"/scripts/test-*.sh "$repo_root"/tests/fixtures/rekick/*.sh; do
         [ -f "$f" ] || continue
         printf '%s\n' "$f"
       done
@@ -7733,6 +7739,16 @@ if [ "$ntest" -ge 1 ]; then
   ok "스캔 목록이 시험 계열을 글로브로 흡수한다 (${ntest}개)"
 else
   bad "스캔 목록" "scripts/test-*.sh 가 하나도 잡히지 않았다 — 목록이 비면 아래 루프는 조용히 짧아진다"
+fi
+nrekick=0
+for f in "$repo_root"/tests/fixtures/rekick/*.sh; do
+  [ -f "$f" ] || continue
+  nrekick=$((nrekick + 1))
+done
+if [ "$nrekick" -ge 1 ]; then
+  ok "스캔 목록이 rekick 공통 헬퍼를 글로브로 흡수한다 (${nrekick}개)"
+else
+  bad "스캔 목록" "tests/fixtures/rekick/*.sh 가 하나도 잡히지 않았다 — 목록이 비면 아래 루프는 조용히 짧아진다"
 fi
 while IFS= read -r f; do
   [ -n "$f" ] || continue
