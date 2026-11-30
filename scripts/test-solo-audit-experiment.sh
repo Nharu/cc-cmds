@@ -12,6 +12,13 @@
 # The verdict rule is pinned by golden files: a threshold changed after the
 # experiment breaks a golden instead of passing in silence. Regenerate the
 # goldens only for an intended rule change: SOLO_EXP_UPDATE_GOLDEN=1.
+#
+# The experiment scenarios are shared with
+# scripts/test-solo-audit-experiment-part2.sh, which runs the halt outside the
+# policy table, the slot replacements, contamination, the classification
+# cross-check, the solo side's parked first audit, the arm-word leak and the
+# pair reruns. The helpers both files use are in
+# tests/fixtures/solo-audit-experiment/suite-lib.sh.
 
 set -euo pipefail
 
@@ -23,9 +30,6 @@ compare="$script_dir/solo-audit-compare.sh"
 
 failures=0
 passed=0
-
-pass() { passed=$((passed + 1)); echo "PASS: $1"; }
-fail() { failures=$((failures + 1)); echo "FAIL: $1" >&2; }
 
 for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
 
@@ -39,6 +43,9 @@ export CC_CMDS_DASHBOARD
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tsae.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
+
+# shellcheck source=../tests/fixtures/solo-audit-experiment/suite-lib.sh
+. "$fixtures/suite-lib.sh"
 
 # ---- compare: build an experiment directory from a spec ----------------------
 
@@ -155,215 +162,10 @@ else
   fail "compare: an out-of-vocabulary judgment was accepted"
 fi
 
-# ---- the synthetic main repository -----------------------------------------
+# ---- the synthetic main repository and the experiment environment ----------
 
-main="$tmp/main"
-mkdir -p "$main"
-(
-  cd "$main"
-  git init -q -b master
-  git config user.email t@example.invalid; git config user.name t
-  echo base > README; git add README; git commit -q -m base
-  echo next >> README; git commit -q -am next
-)
-base=$(cd "$main" && git rev-list --max-parents=0 HEAD)
-head_=$(cd "$main" && git rev-parse HEAD)
-other="ffffffffffffffffffffffffffffffffffffffff"
-mkdir -p "$main/docs/design-audit" "$main/docs/pipeline-run"
-solo_src="$tmp/solo-reports"
-mkdir -p "$solo_src"
-
-FB='<!-- cc-design-audit-disclosure v1 begin -->'
-FE='<!-- /cc-design-audit-disclosure v1 end -->'
-
-# mk_report <file> <owner-doc> <frozen at> <bytes> <unremedied> <total> <skeletal> [<ambiguous>]
-# Rows D1..: skeletal ones, ambiguous ones, local ones, and the last one 기각.
-mk_report() {
-  local f="$1" owner="$2" at="$3" bytes="$4" unrem="$5" total="$6" sk="$7" amb="${8:-0}"
-  local i rows="" adj=0 rej=0 rt cl
-  for i in $(seq 1 "$total"); do
-    if (( i == total && total >= 2 )); then rt="기각"; cl="제외"; rej=$((rej + 1))
-    elif (( i <= sk )); then rt="조정 패스 적용"; cl="골격급"; adj=$((adj + 1))
-    elif (( i <= sk + amb )); then rt="조정 패스 적용"; cl="애매"; adj=$((adj + 1))
-    else rt="조정 패스 적용"; cl="비골격"; adj=$((adj + 1)); fi
-    rows="${rows}| D${i} | ${rt} | ${cl} |
-"
-  done
-  cat > "$f" <<EOF
-# 설계 감사 — ${owner} (${total}건)
-<!-- cc-design-audit v1; writer=design-audit; reader=design-audit; owner-doc=${owner}; origin-worktree=${main}; NOT a design doc; mechanism-local, never staged by a skill -->
-
-## 감사 개시
-- 대상: ${main}/${owner}
-- frozen-at: ${at}
-**고유 결함 수**: 99
-
-## 결정론적 검사
-- 앵커 검사 통과
-
-## 고유 결함
-| id | 라우팅 | 분류 단서 |
-| --- | --- | --- |
-${rows}
-${FB}
-**동결 문서 sha256**: 0000000000000000000000000000000000000000000000000000000000000000
-**동결 문서 바이트**: ${bytes}
-**동결 시각**: ${at}
-**리뷰어 수**: 4
-**원시 발견 수**: $((total * 2))
-**고유 결함 수**: ${total}
-**미보강 잔여 수**: ${unrem}
-**라우팅 — 조정 패스 적용**: ${adj}
-**라우팅 — 미해결 이슈**: 0
-**라우팅 — implement 사전 게이트**: 0
-**라우팅 — design-conformance**: 0
-**라우팅 — 기각**: ${rej}
-**하류 흡수 가정**: 없음
-**조정 패스 시작**: ${at}
-**조정 패스 종료**: ${at}
-${FE}
-EOF
-}
-
-# mk_run <run id> <owner-doc> <kickoff> <tier> <scope> <base> [hash-mismatch]
-mk_run() {
-  local rid="$1" owner="$2" ko="$3" tier="$4" scope="$5" b="$6" bad="${7:-}"
-  local pr="$main/docs/pipeline-run" ip="docs/pipeline-run/$1.interview.md" sha
-  {
-    echo "# 인터뷰 기록 — $rid"
-    echo "<!-- cc-run-interview v2; writer=autopilot; reader=orchestrator; run-id=$rid; NOT a design doc -->"
-    echo
-    echo "문 1. ${owner} 를 설계한다."
-  } > "$main/$ip"
-  sha=$(shasum -a 256 "$main/$ip" | cut -d' ' -f1)
-  [[ -z "$bad" ]] || sha="1111111111111111111111111111111111111111111111111111111111111111"
-  cat > "$pr/$rid.plan.md" <<EOF
-# 파이프라인 런 매니페스트 — ${rid}
-<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=${rid};
-     anchor-kind=intent; anchor-key=x;
-     owner-doc=${owner}; origin-worktree=${main};
-     NOT a design doc; mechanism-local, never staged by a skill -->
-
-## 런 정체
-**킥오프 일시**: ${ko}
-**런 id**: ${rid}
-
-## 의도
-\`\`\`text
-${owner} 를 설계한다
-\`\`\`
-
-## 실행 계획
-**승인 문면**: 예
-\`\`\`json
-{"design_tier": "${tier}", "design_scope": "${scope}"}
-\`\`\`
-
-## 인가
-- \`사전 인가\` | 인터뷰 기록=${ip} | sha256=${sha}
-EOF
-  cat > "$pr/$rid.md" <<EOF
-# 파이프라인 런 보고서 — ${rid}
-- \`run\` | 교대=0 | run-id=${rid} | 판본=${b} | prev=0
-- \`stage-result\` | 교대=1 | 세그먼트=- | 스테이지=D1 | 종류=design | 종료 코드=0 | 종단 부류=정상 완료 | prev=1
-EOF
-}
-
-# mk_teamdoc <owner-doc> <tree commit>
-mk_teamdoc() {
-  printf '# 팀 설계 — %s\n**상태**: 동결됨\n**기준 트리**: %s master %s (v2.80.0)\n' "$1" "$main" "${2:0:8}" > "$main/$1"
-}
-
-dar="$main/docs/design-audit"
-# Candidates: unique 2 4 6 8 10 12 → ranks 0 1 3 4 5 pick c1 c2 c4 c5 c6.
-mk_teamdoc docs/c1.md "$base"; mk_run 20261011-00000c11 docs/c1.md 2026-10-11T00:00:00Z team-4 single "$base"
-mk_report "$dar/docs-c1.md" docs/c1.md 2026-10-12T10:00:00+09:00 2000 0 2 1
-# A re-audit of c1, frozen later: the first audit is the one kept.
-mk_report "$dar/docs-c1.A1-3.md" docs/c1.md 2026-10-14T00:00:00Z 1000 0 1 0
-# n1's first audit parked without the block; its re-audit is still not the
-# first audit and must not become a candidate.
-mk_teamdoc docs/n1.md "$base"; mk_run 20261011-00000f11 docs/n1.md 2026-10-11T00:00:00Z team-4 single "$base"
-mk_report "$dar/docs-n1.md" docs/n1.md 2026-10-12T00:00:00Z 1000 0 3 1
-awk -v b="$FB" -v e="$FE" 'index($0, b) == 1 { s = 1; next } index($0, e) == 1 { s = 0; next } !s' "$dar/docs-n1.md" > "$dar/docs-n1.md.t"
-mv "$dar/docs-n1.md.t" "$dar/docs-n1.md"
-mk_report "$dar/docs-n1.A1-3.md" docs/n1.md 2026-10-14T00:00:00Z 3000 0 3 1
-# n2's first report has neither the block nor a frozen-at line: with no time
-# to compare, its plain name still marks it as the first audit.
-mk_report "$dar/docs-n2.md" docs/n2.md 2026-10-12T00:00:00Z 1000 0 3 1
-awk -v b="$FB" -v e="$FE" 'index($0, b) == 1 { s = 1; next } index($0, e) == 1 { s = 0; next } !s && index($0, "- frozen-at: ") != 1' "$dar/docs-n2.md" > "$dar/docs-n2.md.t"
-mv "$dar/docs-n2.md.t" "$dar/docs-n2.md"
-mk_report "$dar/docs-n2.A1-3.md" docs/n2.md 2026-10-14T00:00:00Z 3000 0 3 1
-
-mk_teamdoc docs/c2.md "$base"
-# Three runs on c2: the latest kickoff before the freeze is the team-4 one.
-mk_run 20261011-00000c21 docs/c2.md 2026-10-11T00:00:00Z solo single "$other"
-mk_run 20261012-00000c22 docs/c2.md 2026-10-12T00:00:00Z team-4 single "$base"
-mk_run 20261014-00000c23 docs/c2.md 2026-10-14T00:00:00Z solo single "$other"
-mk_report "$dar/docs-c2.md" docs/c2.md 2026-10-13T00:00:00Z 4000 0 4 1
-
-for s in 3 4 5; do
-  mk_teamdoc "docs/c$s.md" "$base"; mk_run "20261011-00000c${s}1" "docs/c$s.md" 2026-10-11T00:00:00Z team-2 single "$base"
-done
-# c3's first audit was moved aside to .prior-<hash> and its re-audit took the
-# plain name: the earlier freeze, not the name, makes the first audit.
-mk_report "$dar/docs-c3.prior-0000c3c3.md" docs/c3.md 2026-10-13T00:00:00Z 6000 0 6 1
-mk_report "$dar/docs-c3.md" docs/c3.md 2026-10-15T00:00:00Z 6000 0 7 1
-mk_report "$dar/docs-c4.md" docs/c4.md 2026-10-13T00:00:00Z 8000 0 8 1
-mk_report "$dar/docs-c5.md" docs/c5.md 2026-10-13T00:00:00Z 10000 0 10 1
-# Frozen 2026-10-17 08:00 +09:00 is 2026-10-16 23:00 UTC: inside the window.
-mk_teamdoc docs/c6.md "$base"; mk_run 20261011-00000c61 docs/c6.md 2026-10-11T00:00:00Z team-4 single "$base"
-mk_report "$dar/docs-c6.md" docs/c6.md 2026-10-17T08:00:00+09:00 12000 0 12 1
-
-# Excluded.
-mk_report "$dar/docs-w1.md" docs/w1.md 2026-10-10T08:30:00+09:00 1000 0 3 1    # 10-09 23:30 UTC
-mk_report "$dar/docs-w2.md" docs/w2.md 2026-10-17T00:30:00+00:00 1000 0 3 1    # 10-17 UTC
-mk_teamdoc docs/t1.md "$base"; mk_run 20261011-00000a11 docs/t1.md 2026-10-11T00:00:00Z solo single "$base"
-mk_report "$dar/docs-t1.md" docs/t1.md 2026-10-13T00:00:00Z 1000 0 3 1
-mk_teamdoc docs/b1.md "$base"; mk_run 20261011-00000b11 docs/b1.md 2026-10-11T00:00:00Z team-4 base "$base"
-mk_report "$dar/docs-b1.md" docs/b1.md 2026-10-13T00:00:00Z 1000 0 3 1
-mk_teamdoc docs/g1.md "$head_"; mk_run 20261011-00000d11 docs/g1.md 2026-10-11T00:00:00Z team-4 single "$base"
-mk_report "$dar/docs-g1.md" docs/g1.md 2026-10-13T00:00:00Z 1000 0 3 1
-mk_teamdoc docs/h1.md "$base"; mk_run 20261011-00000e11 docs/h1.md 2026-10-11T00:00:00Z team-4 single "$base" bad
-mk_report "$dar/docs-h1.md" docs/h1.md 2026-10-13T00:00:00Z 1000 0 3 1
-mk_report "$dar/docs-reader-c1.md" docs/c1.md 2026-10-12T00:00:00Z 1000 0 3 1
-
-# Solo reports the stub gate's audit run drops in. Solo densities against a
-# team density of 1.0: c1 1.0, c2 1.0, c4 1.5, c5 2.0, c6 2.0 → median 1.5 → ≈.
-# c2's solo report carries one ambiguous defect. c3, slot 2's reserve, gives
-# 1.0 too, so a slot 2 replaced by it keeps the median and has no blank.
-mk_report "$solo_src/docs-c1.md" docs/c1.md 2026-10-17T01:00:00Z 2000 0 2 1
-mk_report "$solo_src/docs-c2.md" docs/c2.md 2026-10-17T01:00:00Z 4000 0 4 1 1
-mk_report "$solo_src/docs-c3.md" docs/c3.md 2026-10-17T01:00:00Z 6000 0 6 1
-mk_report "$solo_src/docs-c4.md" docs/c4.md 2026-10-17T01:00:00Z 4000 0 6 1
-mk_report "$solo_src/docs-c5.md" docs/c5.md 2026-10-17T01:00:00Z 2000 0 4 1
-mk_report "$solo_src/docs-c6.md" docs/c6.md 2026-10-17T01:00:00Z 2000 0 4 1
-
-# ---- environment for experiment calls --------------------------------------
-
-export SOLO_EXP_GATE="$fixtures/gate-stub.sh"
-export SOLO_EXP_CLAUDE_BIN="$fixtures/claude-stub.sh"
-export STUB_SOLO_REPORTS="$solo_src"
-export CC_GATE_PIN_DISABLE=1
-
-# scenario <name> — fresh state for one experiment.
-scenario() {
-  sc="$tmp/sc-$1"
-  mkdir -p "$sc"
-  export XDG_STATE_HOME="$sc/xdg" SOLO_EXP_STATE_ROOT="$sc/state" CLAUDE_CONFIG_DIR="$sc/cfg"
-  export STUB_GATE_LOG="$sc/gate.log" STUB_CLI_LOG="$sc/cli.log" STUB_ENV_LOG="$sc/env.log"
-  : > "$STUB_GATE_LOG"; : > "$STUB_CLI_LOG"; : > "$STUB_ENV_LOG"
-  unset STUB_GATE_MODE STUB_NO_FREEZE STUB_CONTAM STUB_CLI_DROP STUB_HANDOFF STUB_HALT STUB_HALT_ANSWER_RC \
-    STUB_ONLY_DOC STUB_DEADLINE_PARK STUB_RUN_COST CC_CMDS_AUTOPILOT_AUTO_RESOLVE
-}
-# use_sc <name> — the state of an earlier scenario again, its logs kept.
-use_sc() {
-  sc="$tmp/sc-$1"
-  export XDG_STATE_HOME="$sc/xdg" SOLO_EXP_STATE_ROOT="$sc/state" CLAUDE_CONFIG_DIR="$sc/cfg"
-  export STUB_GATE_LOG="$sc/gate.log" STUB_CLI_LOG="$sc/cli.log" STUB_ENV_LOG="$sc/env.log"
-  unset STUB_GATE_MODE STUB_NO_FREEZE STUB_CONTAM STUB_CLI_DROP STUB_HANDOFF STUB_HALT STUB_HALT_ANSWER_RC \
-    STUB_ONLY_DOC STUB_DEADLINE_PARK STUB_RUN_COST CC_CMDS_AUTOPILOT_AUTO_RESOLVE
-}
-xp() { bash "$exp_sh" --repo "$main" "$@"; }
+build_main
+exp_env
 
 # ---- the candidate surface ------------------------------------------------------
 
@@ -405,25 +207,8 @@ grep -qxF '# Protocol: scripts/prompt-change-protocol.md' "$exp_sh" \
   && pass "surface: the runner's header carries the protocol block" || fail "surface: no protocol block in the runner's header"
 got=$(hits "$(cat "$script_dir/solo-audit-classify.md")" "$ARMS")
 [[ -z "$got" ]] && pass "surface: the classification prompt names neither arm" || fail "surface: the classification prompt carries${got}"
-# xr <args> — one experiment call: its exit status in rc, its output in
-# $sc/out and appended to $tmp/all.out; an exit 3 anywhere is remembered.
 saw3=0
 : > "$tmp/all.out"
-xr() {
-  rc=0; xp "$@" > "$sc/out" 2>&1 || rc=$?
-  cat "$sc/out" >> "$tmp/all.out"
-  [[ "$rc" != "3" ]] || saw3=1
-}
-acts() { grep -c '^act ' "$STUB_GATE_LOG" || true; }
-calls() { grep -c '^call' "$STUB_CLI_LOG" || true; }
-answers() { grep -c -- '--kind halt-answer' "$STUB_GATE_LOG" || true; }
-pstate() { awk -F'\t' -v k="$3" '$1 == k { print substr($0, length(k) + 2); exit }' "$SOLO_EXP_STATE_ROOT/$1/pair-$2/pair.state"; }
-# ptsv <exp id> <n> <key> — one value of pairs/<n>/pair.tsv.
-ptsv() { awk -F'\t' -v k="$3" '$1 == k { print substr($0, length(k) + 2); exit }' "$main/docs/solo-audit-experiment/$1/pairs/$2/pair.tsv" 2>/dev/null || true; }
-# attempt <exp id> <n> <field> — one field of the slot's first attempt line
-# (1 attempt, 2 sample, 3 owner-doc, 4 reason, 5 kept path).
-attempt() { awk -F'\t' -v f="$3" 'NR == 1 { print $f }' "$main/docs/solo-audit-experiment/$1/pairs/$2/attempts.tsv" 2>/dev/null || true; }
-verdict() { tail -n 1 "$main/docs/solo-audit-experiment/$1/report.md" 2>/dev/null || true; }
 
 # ---- usage and the cost guard ----------------------------------------------
 
@@ -719,15 +504,6 @@ ans=$(ls "$sc"/xdg/cc-cmds/run/*/halt/D1#1.answer.md 2>/dev/null | sed -n '1p')
 [[ -n "$ans" ]] && grep -q '^- 인터뷰 기록:첫째로 한다$' "$ans" && grep -q '^되돌리는 법: ' "$ans" \
   && pass "seat: the attachment carries each ground and how to take the answer back" || fail "seat: the attachment is missing or incomplete"
 
-# A record with no recommendation that the fixed policy does not cover is not
-# answered: the pair is invalid, and nothing is offered to a person.
-scenario halt-norec
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=norec
-xr run --exp-id 20261017-000000a6 --budget-usd 1000
-[[ "$rc" == "0" && "$(acts)" == "6" && "$(answers)" == "0" && "$(ptsv 20261017-000000a6 1 invalid_reason)" == "추천 없는 중단 — 고정 정책 밖 (- / -) — 예비 소진" ]] \
-  && ! grep -q 'Halt record: ' "$sc/out" \
-  && pass "seat: a halt outside the policy table → invalid (고정 정책 밖), no answer, exit 0" || { fail "seat: a halt outside the table gave exit $rc with $(acts) acts, '$(ptsv 20261017-000000a6 1 invalid_reason)'"; cat "$sc/out" >&2; }
-
 # The fixed policy answers a record with no recommendation as `사람`, saying
 # in its grounds and attachment that it is the experiment's policy.
 scenario policy
@@ -776,120 +552,8 @@ xr run --exp-id 20261017-000000a3 --budget-usd 1000
   && pass "seat: no 동결됨 line → pair invalid, verdict 판정 불가" || fail "seat: no-freeze gave exit $rc"
 [[ "$(acts)" == "12" ]] && pass "seat: an invalid pair does not start its audit run" || fail "seat: $(acts) acts with every design invalid"
 
-# ---- replacing one slot -----------------------------------------------------
-#
-# STUB_ONLY_DOC confines the stub's mode to slot 2's main sample, docs/c2.md;
-# its reserve c3 runs clean, so the slot ends valid and the verdict is ≈.
-
-# repl <name> <exp id> — one call with the stub mode on docs/c2.md only.
-repl() {
-  export STUB_ONLY_DOC=docs/c2.md
-  xr run --exp-id "$2" --budget-usd 1000
-}
-# replaced_ok <exp id> <reason> <label> — slot 2's first attempt carries the
-# reason and its kept state, and the reserve made the slot valid.
-replaced_ok() {
-  local e="$1" why="$2" what="$3"
-  if [[ "$rc" == "0" && "$(attempt "$e" 2 1)" == "1" && "$(attempt "$e" 2 2)" == "선정 2" && "$(attempt "$e" 2 3)" == "docs/c2.md" \
-        && "$(attempt "$e" 2 4)" == "$why" && -d "$(awk -F'\t' '$1 == "clone" { print $2 }' "$SOLO_EXP_STATE_ROOT/$e/pair-2.try1/pair.state")" \
-        && "$(pstate "$e" 2 sample)" == "예비 2-1" && "$(ptsv "$e" 2 status)" == "유효" \
-        && "$(basename "$(ptsv "$e" 2 team_report)")" == "docs-c3.prior-0000c3c3.md" && "$(verdict "$e")" == "# verdict: ≈" ]]; then
-    pass "replace: ${what} → slot 2 invalid (${why}), kept as pair-2.try1, replaced by 예비 2-1, verdict ≈ with exit 0"
-  else
-    fail "replace: ${what} gave exit $rc, attempt '$(attempt "$e" 2 4)', slot 2 '$(ptsv "$e" 2 status)', $(verdict "$e")"; cat "$sc/out" >&2
-  fi
-}
-scenario repl-norec
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=norec
-repl repl-norec 20261017-000001a1
-replaced_ok 20261017-000001a1 "추천 없는 중단 — 고정 정책 밖 (- / -)" "a halt outside the policy table"
-[[ "$(acts)" == "21" ]] && pass "replace: only the invalid design run is extra (21 acts)" || fail "replace: $(acts) acts"
-scenario repl-wait
-export STUB_GATE_MODE=wait
-repl repl-wait 20261017-000001a2
-replaced_ok 20261017-000001a2 "승인 대기" "an approval"
-scenario repl-nohalt
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단
-repl repl-nohalt 20261017-000001a3
-replaced_ok 20261017-000001a3 "중단 — 답할 중단 기록이 없다" "a 중단 with no record"
-scenario repl-park
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_DEADLINE_PARK=1
-repl repl-park 20261017-000001a4
-replaced_ok 20261017-000001a4 "마감 초과 — ready_at 2026-10-19T09:00:00Z" "a deadline park"
-scenario repl-refused
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=rec STUB_HALT_ANSWER_RC=3
-repl repl-refused 20261017-000001a5
-replaced_ok 20261017-000001a5 "중단 — 게이트가 좌석 답을 거절했다 (- / -)" "a seat answer the gate refused"
-! grep -q -- '답한 주체=사람' "$STUB_GATE_LOG" && ! ls "$sc"/xdg/cc-cmds/run/*/halt/*.answer.md >/dev/null 2>&1 \
-  && pass "replace: a refused seat answer is not sent again as 사람 and leaves no attachment" || fail "replace: the refused record was answered again or left its attachment"
-scenario repl-switch
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=policy CC_CMDS_AUTOPILOT_AUTO_RESOLVE=Off
-repl repl-switch 20261017-000001a6
-replaced_ok 20261017-000001a6 "추천 없는 중단 — 자동 답 스위치가 꺼져 있다" "the auto-resolve switch off"
-[[ "$(answers)" == "0" ]] && pass "replace: with the switch off the policy answers nothing" || fail "replace: $(answers) answers with the switch off"
-# Slot 4 has no reserve: its stop stays, and the verdict says why.
-scenario exhaust
-export STUB_GATE_MODE=wait STUB_ONLY_DOC=docs/c5.md
-xr run --exp-id 20261017-000001a7 --budget-usd 1000
-[[ "$rc" == "0" && "$(ptsv 20261017-000001a7 4 invalid_reason)" == "승인 대기 — 예비 소진" && "$(verdict 20261017-000001a7)" == "# verdict: 판정 불가" ]] \
-  && grep -qF '짝 4: 무효 — 승인 대기 — 예비 소진' "$main/docs/solo-audit-experiment/20261017-000001a7/report.md" \
-  && pass "replace: a slot with no reserve stays invalid (예비 소진) and the 판정 불가 report says so, exit 0" || { fail "replace: exhausted slot gave exit $rc"; cat "$sc/out" >&2; }
-
-# ---- contamination ----------------------------------------------------------
-
-scenario contam
-export STUB_CONTAM="Read ${main}/docs/c1.md"
-xr run --exp-id 20261017-000000c1 --budget-usd 1000
-rc1="$main/docs/solo-audit-experiment/20261017-000000c1"
-[[ "$(ptsv 20261017-000000c1 1 invalid_reason)" == "오염 의심 — 예비 소진" ]] && grep -qF "docs/c1.md" "$rc1/pairs/1/contamination.txt" \
-  && pass "contamination: the team document's path → 오염 의심, the hit recorded" || fail "contamination: path not detected"
-[[ "$(awk -F'\t' '$1 == "status" { print $2 }' "$rc1/pairs/2/pair.tsv")" == "유효" ]] \
-  && pass "contamination: another pair's document path is not a hit" || fail "contamination: pair 2 was not valid"
-scenario contam2
-export STUB_CONTAM="원 런 20261011-00000c11 의 인터뷰 기록"
-xp run --exp-id 20261017-000000c2 --budget-usd 1000 >/dev/null 2>&1 || true
-[[ "$(awk -F'\t' '$1 == "status" { print $2 }' "$main/docs/solo-audit-experiment/20261017-000000c2/pairs/1/pair.tsv")" == "유효" ]] \
-  && pass "contamination: the original run id alone is not a hit" || fail "contamination: run id alone made the pair invalid"
-
-# ---- classification cross-check --------------------------------------------
-
-scenario dropid
-export STUB_CLI_DROP=1
-xr run --exp-id 20261017-000000e2 --budget-usd 1000
-case "$(ptsv 20261017-000000e2 1 invalid_reason)" in
-  "분류 교차 검사 실패 (team "*"id 수 1 ≠ 고유 결함 수 2) — 예비 소진") pass "classify: id count ≠ fence → pair invalid" ;;
-  *) fail "classify: id-count mismatch not caught (exit $rc)" ;;
-esac
-# c2's solo report discloses one routing count the defects do not carry: the
-# cross-check fails on slot 2, and its reserve takes the slot.
-scenario route
-alt="$tmp/solo-alt"; rm -rf "$alt"; cp -R "$solo_src" "$alt"
-awk '{ if ($0 == "**라우팅 — 조정 패스 적용**: 3") print "**라우팅 — 조정 패스 적용**: 2"; else if ($0 == "**라우팅 — 미해결 이슈**: 0") print "**라우팅 — 미해결 이슈**: 1"; else print }' \
-  "$solo_src/docs-c2.md" > "$alt/docs-c2.md"
-export STUB_SOLO_REPORTS="$alt"
-xr run --exp-id 20261017-000000e3 --budget-usd 1000
-export STUB_SOLO_REPORTS="$solo_src"
-case "$(attempt 20261017-000000e3 2 4)" in
-  "분류 교차 검사 실패 (solo "*"라우팅 조정 패스 적용: 3 ≠ 공시 2)") pass "classify: routing count ≠ fence → slot 2 invalid and kept as an attempt" ;;
-  *) fail "classify: routing mismatch not caught ('$(attempt 20261017-000000e3 2 4)')" ;;
-esac
-[[ "$rc" == "0" && "$(ptsv 20261017-000000e3 2 status)" == "유효" && "$(verdict 20261017-000000e3)" == "# verdict: ≈" ]] \
-  && [[ "$(awk -F'\t' 'NR > 1 && $5 == "" { n++ } END { print n + 0 }' "$main/docs/solo-audit-experiment/20261017-000000e3/classify/review.tsv" 2>/dev/null || echo 0)" == "0" ]] \
-  && pass "classify: the reserve replaces the slot that failed the cross-check, verdict ≈" || { fail "classify: replacement after the cross-check gave exit $rc / $(verdict 20261017-000000e3)"; cat "$sc/out" >&2; }
-
 # ---- the solo side's first audit -------------------------------------------
 
-# The audit run's first report parked without the block and a re-audit was
-# written under another name: the pair is invalid for that reason.
-scenario soloparked
-alt="$tmp/solo-parked"; rm -rf "$alt"; cp -R "$solo_src" "$alt"
-awk -v b="$FB" -v e="$FE" 'index($0, b) == 1 { s = 1; next } index($0, e) == 1 { s = 0; next } !s' "$solo_src/docs-c1.md" > "$alt/docs-c1.md"
-mk_report "$alt/docs-c1.R2.md" docs/c1.md 2026-10-17T02:00:00Z 2000 0 2 1
-export STUB_SOLO_REPORTS="$alt"
-xr run --exp-id 20261017-000000e4 --budget-usd 1000
-export STUB_SOLO_REPORTS="$solo_src"
-[[ "$(ptsv 20261017-000000e4 1 invalid_reason)" == "첫 감사가 공시 블록 없이 멈춤 (docs-c1.md) — 예비 소진" ]] \
-  && pass "solo audit: a first report without the block → pair invalid for that reason" || fail "solo audit: parked first report not reported"
 # The audit run moved its first report to .prior and a re-audit took the plain
 # name: the earlier report is the one compared.
 scenario soloprior
@@ -902,53 +566,12 @@ export STUB_SOLO_REPORTS="$solo_src"
 [[ "$(basename "$(pstate 20261017-000000e5 1 solo_report)")" == "docs-c1.prior-0000c1c1.md" ]] \
   && pass "solo audit: the earlier-frozen .prior report is the solo first audit" || fail "solo audit: solo report is '$(pstate 20261017-000000e5 1 solo_report)'"
 
-# ---- an arm word in the report's own text ----------------------------------
-#
-# The classification input is the report as the audit wrote it: an arm word in
-# it is not removed, only counted into classify/leak.tsv, and the pair stays valid.
-scenario leak
-alt="$tmp/solo-leak"; rm -rf "$alt"; cp -R "$solo_src" "$alt"
-awk '{ print } $0 == "- 앵커 검사 통과" { print "- Solo 쪽 검토 메모: solo 기준으로 다시 읽었다" }' "$solo_src/docs-c1.md" > "$alt/docs-c1.md"
-export STUB_SOLO_REPORTS="$alt"
-xr run --exp-id 20261017-000000e6 --budget-usd 1000
-export STUB_SOLO_REPORTS="$solo_src"
-lt="$main/docs/solo-audit-experiment/20261017-000000e6/classify/leak.tsv"
-sl=$(ptsv 20261017-000000e6 1 solo_label)
-if [[ -n "$sl" && "$(cat "$lt" 2>/dev/null)" == "$(printf '표지\t단어\t횟수\n%s\tsolo\t2' "$sl")" ]] \
-   && grep -qF "classification input ${sl} carries arm words (solo 2); recorded in $lt" "$sc/out" \
-   && [[ "$(ptsv 20261017-000000e6 1 status)" == "유효" && "$(calls)" == "10" ]]; then
-  pass "leak: an arm word in a report's text is counted into leak.tsv and printed, the pair stays valid"
-else
-  fail "leak: exit $rc, leak.tsv '$(cat "$lt" 2>/dev/null)', pair 1 '$(ptsv 20261017-000000e6 1 status)'"; cat "$sc/out" >&2
-fi
-
-# ---- rerun one pair ---------------------------------------------------------
-
-use_sc contam
-before=$(acts)
-xr --rerun-pair 1 --exp-id 20261017-000000c1 --budget-usd 1000
-[[ "$(ptsv 20261017-000000c1 1 status)" == "유효" && "$(( $(acts) - before ))" == "4" ]] \
-  && pass "rerun: --rerun-pair 1 runs only pair 1 again and it is now valid" || fail "rerun: exit $rc, $(( $(acts) - before )) new acts"
-# A slot that was replaced drops its attempts and starts again from 선정 2.
-use_sc repl-norec
-before=$(acts)
-xr --rerun-pair 2 --exp-id 20261017-000001a1 --budget-usd 1000
-if [[ "$rc" == "0" && "$(pstate 20261017-000001a1 2 sample)" == "선정 2" && "$(ptsv 20261017-000001a1 2 status)" == "유효" && "$(( $(acts) - before ))" == "4" ]] \
-   && ! ls -d "$SOLO_EXP_STATE_ROOT/20261017-000001a1/pair-2.try"* >/dev/null 2>&1 \
-   && [[ ! -e "$main/docs/solo-audit-experiment/20261017-000001a1/pairs/2/attempts.tsv" ]]; then
-  pass "rerun: --rerun-pair 2 removes the slot's attempts and runs it again from 선정 2"
-else
-  fail "rerun: --rerun-pair 2 gave exit $rc, sample '$(pstate 20261017-000001a1 2 sample)', $(( $(acts) - before )) new acts"; cat "$sc/out" >&2
-fi
-
 # ---- nothing waits on a person ---------------------------------------------
+#
+# The passing line of this check is printed by the second file over its own
+# calls; here it only fails, over the calls of this file.
 
-if (( saw3 == 0 )) && ! grep -qF '사람 대기' "$tmp/all.out" && ! grep -qF "'답한 주체=사람' '근거=<why>'" "$tmp/all.out" \
-   && [[ -z "$(grep -rlF '사람 대기' "$tmp"/sc-*/state 2>/dev/null || true)" ]]; then
-  pass "no call exited 3, no pair was left 사람 대기, and no halt-answer command was printed for a person"
-else
-  fail "a call waited on a person (exit 3 seen: ${saw3})"
-fi
+no_person_wait || fail "a call waited on a person (exit 3 seen: ${saw3})"
 
 echo
 echo "test-solo-audit-experiment: ${passed} passed, ${failures} failed"
