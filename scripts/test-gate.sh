@@ -39275,11 +39275,13 @@ check "34c A25: 그 답은 구속-재수렴 으로 라우팅된다" "$(capc_kd_r
 capc_kd_person CC6 '문서대로 구현'
 check "34c A25: 사람의 문서대로 구현 답은 통과한다" "$rc" "0"
 check "34c A25: 그 답은 재부착 으로 라우팅된다" "$(capc_kd_route CC6)" "재부착"
-# The fixture's three fixed lines are the stage's own: each equals, byte for
-# byte, a line of the implement-unattended skill with its leading blanks cut.
+# The fixture's three fixed lines are the ones an earlier implement-unattended
+# wrote on this stop. The skill no longer writes the stop, so the records read
+# here are only ones an earlier attempt left: no line of the skill, with its
+# leading blanks cut, equals any of the three.
 for capc_kd_l in "$capc_kd_rcm" "$capc_kd_why" "$capc_kd_risk"; do
-  check "34c A25: 픽스처의 고정 줄이 스킬 줄과 같다 — ${capc_kd_l%%: *}" \
-    "$(sed 's/^[[:space:]]*//' "$repo_root/plugins/cc-cmds/skills/implement-unattended/SKILL.md" | grep -cxF -- "$capc_kd_l" | awk '{ print ($1 > 0) ? "present" : "absent" }')" "present"
+  check "34c A25: 구현 스킬은 픽스처의 고정 줄을 더는 쓰지 않는다 — ${capc_kd_l%%: *}" \
+    "$(sed 's/^[[:space:]]*//' "$repo_root/plugins/cc-cmds/skills/implement-unattended/SKILL.md" | grep -cxF -- "$capc_kd_l" | awk '{ print ($1 > 0) ? "present" : "absent" }')" "absent"
 done
 # A kept-drift record spelled slightly off — a tail, an en dash, doubled spaces
 # — is read as one too: the shift's `재수렴` is refused with 3 by the
