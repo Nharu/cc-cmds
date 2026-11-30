@@ -53780,9 +53780,12 @@ gate_clause_exec_relocate() {
   ls=$( (cd "$t" 2>/dev/null && git ls-tree "$GATE_CLAUSE_EXEC_FIXED" -- "$rel" 2>/dev/null) || true)
   want=0
   tab=$'\t'
+  # One entry only: a second line would leave a newline after the first tab,
+  # and the relative path, refused above when it holds a control character,
+  # never equals that.
   case "$ls" in
     "100644 blob "*|"100755 blob "*)
-      [ "${ls#*"$tab"}" = "$rel" ] && [ "$(printf '%s\n' "$ls" | wc -l | tr -d ' ')" = "1" ] && want=1 ;;
+      [ "${ls#*"$tab"}" = "$rel" ] && want=1 ;;
   esac
   if [ "$want" != "1" ] || [ ! -f "$t/$rel" ] || [ -L "$t/$rel" ]; then
     warn "clause $id: the script $op is under the main worktree $root, but $rel is not a regular file of the fixed commit $GATE_CLAUSE_EXEC_FIXED in the execution tree $t — commit it, or name a script the commit holds; nothing was run"
