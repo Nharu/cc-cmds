@@ -5637,12 +5637,12 @@ export -n GATE_CLAUSE_EXEC_ACTIVE GATE_CLAUSE_EXEC_ALIAS GATE_CLAUSE_EXEC_WT GAT
   GATE_CLAUSE_EXEC_RUNNING GATE_CLAUSE_EXEC_TREE_SEG GATE_CLAUSE_EXEC_T0 GATE_CLAUSE_EXEC_TREE \
   GATE_CLAUSE_EXEC_TREE_SRC GATE_CLAUSE_EXEC_RAW GATE_CLAUSE_EXEC_LASTMERGE GATE_CLAUSE_EXEC_LANDED \
   GATE_CLAUSE_EXEC_NEEDS_FETCH GATE_CLAUSE_EXEC_FIXED GATE_CLAUSE_EXEC_PATH GATE_CLAUSE_EXEC_SIG \
-  GATE_CLAUSE_EXEC_UNRESOLVED 2>/dev/null || true
+  GATE_CLAUSE_EXEC_SIGS GATE_CLAUSE_EXEC_UNRESOLVED 2>/dev/null || true
 GATE_CLAUSE_EXEC_ACTIVE=''; GATE_CLAUSE_EXEC_ALIAS=''; GATE_CLAUSE_EXEC_WT=''; GATE_CLAUSE_EXEC_ROOT=''
 GATE_CLAUSE_EXEC_RUNNING=''; GATE_CLAUSE_EXEC_TREE_SEG=''; GATE_CLAUSE_EXEC_T0=''; GATE_CLAUSE_EXEC_TREE=''
 GATE_CLAUSE_EXEC_TREE_SRC=''; GATE_CLAUSE_EXEC_RAW=''; GATE_CLAUSE_EXEC_LASTMERGE=''; GATE_CLAUSE_EXEC_LANDED=''
 GATE_CLAUSE_EXEC_NEEDS_FETCH=''; GATE_CLAUSE_EXEC_FIXED=''; GATE_CLAUSE_EXEC_PATH=''; GATE_CLAUSE_EXEC_SIG=''
-GATE_CLAUSE_EXEC_UNRESOLVED=''
+GATE_CLAUSE_EXEC_UNRESOLVED=''; GATE_CLAUSE_EXEC_SIGS=0
 
 surface_of_mv() {
   # surface_of_mv [options] <source>... <dest>   (argv0 already dropped)
@@ -54332,7 +54332,7 @@ gate_clause_exec_detach_start() {
     warn "clause $id: the 종료 절 분리 시작 row was refused — nothing was run"
     return "$arc"
   fi
-  a="A-$(printf '%s' "$prev" | cut -c1-8)"
+  a="A-${prev:0:8}"
   # THE TREE IS HANDED OVER BEFORE THE RUNNER STARTS: from here this process's
   # exit cleanup leaves it, and a launch that fails removes it below.
   GATE_CLAUSE_EXEC_WT=''
@@ -54403,7 +54403,10 @@ gate_clause_exec_detached_sig() {
   # own process group: the timed perl parent is in it and passes it on to the
   # command's group, and the two subshells around it outlive it. The runner is
   # the leader of its group (the launch helper's new session) — anywhere else
-  # the group is someone else's, and nothing is sent.
+  # the group is someone else's, and nothing is sent. Every signal is counted,
+  # the later ones too: the runner's wait reads the count to tell a wait a
+  # signal cut short from the command's own end.
+  GATE_CLAUSE_EXEC_SIGS=$(( ${GATE_CLAUSE_EXEC_SIGS:-0} + 1 ))
   [ -z "${GATE_CLAUSE_EXEC_SIG:-}" ] || return 0
   GATE_CLAUSE_EXEC_SIG="$1"
   [ "${GATE_CLAUSE_EXEC_RUNNING:-}" = "1" ] || return 0
@@ -54458,7 +54461,7 @@ gate_verb_clause_run() {
 gate_clause_exec_detached_run() {
   # gate_clause_exec_detached_run <alias> <clause id> <round> <token> — the
   # command and the rows, after the token was consumed.
-  local al="$1" id="$2" k="$3" tok="$4" b start a lim out rc=0 t1 t2 over='아니오' after gist mark cpid w
+  local al="$1" id="$2" k="$3" tok="$4" b start a lim out rc=0 t1 t2 over='아니오' after gist mark cpid w n
   local -a argv=()
   b="$RUN_DIR/clause-exec/$id#$k"
   start=$(gate_clause_exec_start_rows "$id" | gate_rows_field_eq '회차' "$k" | sed '/^$/d' | tail -1)
@@ -54511,10 +54514,15 @@ gate_clause_exec_detached_run() {
   ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
     gate_run_readonly gate_metrics_timed "$lim" "${argv[@]}" >"$out" 2>&1 ) &
   cpid=$!
+  # A trapped signal makes `wait` return above 128 at once while the command
+  # goes on, so such a wait is taken again; a wait no signal interrupted is the
+  # command's end. Whether the child is alive is not asked here — that
+  # judgement lives in liveness.sh alone — and each repeat needs a new signal,
+  # so the loop ends.
   while :; do
-    rc=0
+    rc=0; n=$GATE_CLAUSE_EXEC_SIGS
     wait "$cpid" || rc=$?
-    kill -0 "$cpid" 2>/dev/null || break
+    [ "$GATE_CLAUSE_EXEC_SIGS" != "$n" ] && [ "$rc" -gt 128 ] || break
   done
   t2=$(date +%s)
   GATE_CLAUSE_EXEC_RUNNING=''

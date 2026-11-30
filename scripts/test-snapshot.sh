@@ -787,6 +787,10 @@ cx_para_rs=$(grep -oE 'Call `clause-exec` in the foreground with .*one runs at a
 check "라우터 두 사본이 전경 시한과 분리 실행 문단을 한 번씩 싣는다" \
   "$(printf '%s\n' "$cx_para_ap" | grep -c '분리=예')|$(printf '%s\n' "$cx_para_rs" | grep -c '분리=예')" "1|1"
 check "라우터 두 사본의 전경 시한과 분리 실행 문단이 바이트 동일하다" "$cx_para_rs" "$cx_para_ap"
+# A detached execution outlives the relay's hold, so the shift that starts
+# while it runs must wait again rather than ask a person for its evidence.
+check "그 문단이 진행 중인 분리 실행과 그 거절을 사유=대기 로 기다리게 한다" \
+  "$(printf '%s\n' "$cx_para_ap" | grep -c '`분리.상태` reads `진행`.*end the shift with `사유=대기`.*already has a live detached execution.*end the shift with `사유=대기`')" "1"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=9 | P0=0 | P1=1 | 리뷰 HEAD=aaa0009 | 리포트 경로=/abs/s8-9.md\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=10 | P0=0 | P1=1 | 리뷰 HEAD=aaa0010 | 리포트 경로=/abs/s8-10.md | 모드=전체\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=11 | P0=0 | P1=0 | 리뷰 HEAD=aaa0011 | 리포트 경로=/abs/s8-11.md | 모드=델타 | 기준 사이클=10\n' >> "$LEDGER"
