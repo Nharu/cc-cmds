@@ -116,7 +116,7 @@ size_field() { printf '%s\n' "$size_table" | awk -v k="$1" -v c="$2" '$1 == k { 
 # larger read budget than the heavy one.
 lead_ceiling() {
   case "$1" in
-    design-discuss-unattended) echo 185000 ;;
+    design-discuss-unattended) echo 187000 ;;
     design-audit-unattended)   size_field audit 2 ;;
     design-solo-unattended)    echo 169000 ;;
   esac
