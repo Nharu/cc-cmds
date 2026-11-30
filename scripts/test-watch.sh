@@ -4046,6 +4046,12 @@ ow_wl 'cc_notify_wait_add act-4a2b3c4d "승인 act-4a2b3c4d — 넷"'
 printf -- '- `segment` | id=S1 | 상태=머지됨\n' > "$LG"
 ow_pass
 check "대조: 패스 머리에 있던 닫힌 승인은 감시 패스가 지운다" "$(ow_keys)" "없음"
+# 순서 고정: 패스는 대기 목록 키를 원장 사본을 뜨기 전에 읽는다. 사본 뒤에 읽으면 사본과
+# 목록 사이에 오른 키가 패스 머리 목록에 들어가 위의 경쟁이 되살아난다.
+ow_order=$(awk '/^pass\(\) \{/ { p = 1 } p && /wl_before=\$\(cc_notify_wait_keys\)/ && !w { w = NR }
+  p && /^  ledger_view_make$/ && !v { v = NR } p && /^}/ { p = 0 }
+  END { print ((w && v && w < v) ? "앞" : "뒤") }' "$repo_root/plugins/cc-cmds/orchestrator/watch.sh")
+check "대조: 패스가 대기 목록 키를 원장 사본보다 먼저 읽는다" "$ow_order" "앞"
 unset -f ow_wl ow_keys
 unset -f ow_fresh ow_env ow_pass ow_stdin ow_detail ow_open_form ow_answer_form ow_slot ow_fires \
   ow_removes ow_others ow_local ow_open_events ow_remote ow_reached ow_wait ow_counts
