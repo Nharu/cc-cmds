@@ -1058,10 +1058,20 @@ done
 # 7. verify-subset — 넓히지 않음 검사의 통과와 실패
 # ---------------------------------------------------------------------------
 # vs <label> <want 통과|실패> <draft> <asked> [want check name] [--grant file]
+# The call's standard output is kept in $WORK/vs.out, so an assertion that
+# needs the same call again — same draft, same arguments, nothing changed in
+# between — reads it with vs_again instead of calling verify-subset twice.
 vs() {
-  local label="$1" want="$2" d="$3" a="$4" name="${5:-}" o r
+  local label="$1" want="$2" d="$3" a="$4" name="${5:-}"
   shift 5 2>/dev/null || shift $#
-  o=$(rk verify-subset "$d" "$VS_PREV" --expect-sha256 "$VS_PMSHA" --expect-grant-sha256 "$VS_PGSHA" --asked "$a" "$@"); r=$?
+  rk verify-subset "$d" "$VS_PREV" --expect-sha256 "$VS_PMSHA" --expect-grant-sha256 "$VS_PGSHA" --asked "$a" "$@" > "$WORK/vs.out"
+  vs_again "$label" "$want" "$name"
+}
+# vs_again <label> <want 통과|실패> [want check name] — vs's assertions over the
+# output the last vs call kept.
+vs_again() {
+  local label="$1" want="$2" name="${3:-}" o
+  o=$(cat "$WORK/vs.out")
   check "7: $label" "$(col "$o" 판정)" "$want"
   [ "$(col "$o" 판정)" = "$want" ] || printf '%s\n' "$o" | grep -E '^(판정|불일치)' >&2
   if [ -n "$name" ]; then has "7: $label — 실패한 검사는 $name 이다" "$(col "$o" 판정 3)" "$name"; fi
@@ -1077,7 +1087,7 @@ vs "design_required=true 를 남긴 초안은 실패한다" 실패 "$WORK/v-dr.m
 vs "원천에 없는 사전 인가 행을 5p 답 없이 더한 초안은 실패한다" 실패 "$WORK/v-pa.md" "$E" 행
 printf '5p\t형태=gh pr | 사유=더한 행\n' > "$WORK/asked-5p"
 vs "대상 추가 확인 없이 5p 가 있으면 실패한다" 실패 "$WORK/v-pa.md" "$WORK/asked-5p" 대상추가
-vs "사용자 확인 문면에 없는 5p 답은 실패한다" 실패 "$WORK/v-pa.md" "$WORK/asked-5p" 확인문면
+vs_again "사용자 확인 문면에 없는 5p 답은 실패한다" 실패 확인문면
 mod "$WORK/v-cut.md" 's/| 절단점=머지 |/| 절단점=배포 |/'
 vs "덮는 답 없이 권한 필드가 바뀐 대상 행은 실패한다" 실패 "$WORK/v-cut.md" "$E" 대상
 mod "$WORK/v-cl.md" 's/| 문면=픽스처 절$/| 문면=바뀐 절/'
@@ -1515,7 +1525,7 @@ rk render-manifest --prev RKRB --base "$BASE" --run-id RKRBN --kickoff-at "$KAT1
    --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" > "$WORK/v-rb.md"; rc=$?
 check "7: --set 없는 render-manifest 는 0 이고 대응 행을 싣지 않는다" "$rc/$(grep -c '^- `적용 프로브 코드`' "$WORK/v-rb.md")" "0/0"
 vs "5c 를 다시 묻지 않은 초안은 실패한다" 실패 "$WORK/v-rb.md" "$E" 고정값 --blank-rows "$WORK/carry-rb"
-o=$(rk verify-subset "$WORK/v-rb.md" "$VS_PREV" --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$E" --blank-rows "$WORK/carry-rb")
+o=$(cat "$WORK/vs.out")
 has "7: 그 실패 문면은 프로브가 담은 런 id 를 든다" "$o" "런 id 20261121-4e3d8e05 를 담고 있어"
 out=$(rk render-manifest --prev RKRB --base "$BASE" --run-id RKRBN --kickoff-at "$KAT1" --deadline "$DL1" \
         --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --set '런:apply-probe-codes=0/21' 2>/dev/null); rc=$?
