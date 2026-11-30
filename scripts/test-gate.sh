@@ -18636,15 +18636,17 @@ rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, visual_publish_redispatch_holds, gate_visual_redispatch_why | anchors: 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check | anchors: 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
 # screens back until the approved screens are written into the design document.
 # That writing is a re-convergence on the publish step's key, scoped
-# `승인 화면 반영 <record>` and let in once per answer. A reflection that stops on
-# a collision writes a `Step 3 승인 화면 반영` record only a person answers, and
-# `결정 첨부 후 다시 반영` lets one more in. The publish row and the rows after
+# `승인 화면 반영 <record>` and let in once per answer. The `승인` may carry an
+# attachment naming the drift lines the person keeps as the document has them,
+# only from the record's `**어긋남 예외 후보**`. A record an earlier reflection
+# left on a collision, `Step 3 승인 화면 반영`, is still read: only a person
+# answers it, and `결정 첨부 후 다시 반영` lets one more in. The publish row and the rows after
 # the first reflection are the fixture's, appended as the gate writes them; the
 # first reflection runs for real.
 # ---------------------------------------------------------------------------
@@ -18675,10 +18677,21 @@ vq15_plan() {  # vq15_plan <prompt> [plan flags...] — a `- reconverge` as plan
   gateL plan --manifest "$WORK/plan-R15VQ.md" --kind skill --target infra --segment - --cutpoint 커밋 \
        --surface 워크트리쓰기 "$@" -- reconverge -p "$p"
 }
-vq15_answer() {  # vq15_answer <record> <answered by> <option> — a halt-answer act on S2P; sets rc, msg
+vq15_answer() {  # vq15_answer <record> <answered by> <option> [첨부=<file>] — a halt-answer act on S2P; sets rc, msg
+  local r="$1" by="$2" op="$3"
+  shift 3
   gateL act --manifest "$WORK/plan-R15VQ.md" --kind halt-answer --target infra --segment S2P --cutpoint 커밋 --surface 읽기 \
         --snapshot-digest "$(au15_H R15VQ)" --rationale x \
-        -- "중단 기록=$1" "선택지=$3" "답한 주체=$2" "근거=픽스처의 $2 가 $3 을 고름"
+        -- "중단 기록=$r" "선택지=$op" "답한 주체=$by" "근거=픽스처의 $by 가 $op 을 고름" "$@"
+}
+vq15_xrec() {  # vq15_xrec <후보 블록|-> — S2P#1.md as a `시각-판정` record whose candidate field is the block (none with -)
+  { printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#1; run=R15VQ -->" \
+      '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정 — 화면 하나' \
+      '**분류**: gate-unanswerable' '**질문 문면**: 픽스처'
+    [ "$1" = - ] || printf '%s\n' "$1"
+    printf '%s\n' '**선택지**:' \
+      '- `승인` — 이 화면으로 구현한다' '- `수정 요청` — 고친 뒤 다시 묻는다' '- `거부` — 화면을 만들지 않는다' \
+      '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->'; } > "$RD15VQ/halt/S2P#1.md"
 }
 vq15_vrec() {  # vq15_vrec <n> — a `시각-판정` record S2P#<n>.md of the publish stage
   printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#$1; run=R15VQ -->" \
@@ -18740,9 +18753,81 @@ case "$rc/$msg" in
   3/*"승인 화면 반영 재수렴으로도 받지 않습니다"*"중단 답 행이 없습니다"*) ok "15vq: 사람의 답이 없으면 반영 재수렴은 거부된다" ;;
   *) bad "15vq: 사람의 답이 없으면 반영 재수렴은 거부된다" "rc=$rc $msg" ;;
 esac
-vq15_answer "$REC15VQ" 사람 승인
-if [ "$rc" = 0 ]; then ok "15vq 픽스처: 시각-판정 의 사람 승인 답이 기록된다 (아래가 공허하지 않다)"
-else bad "15vq 픽스처: 시각-판정 의 사람 승인 답이 기록된다 (아래가 공허하지 않다)" "rc=$rc $msg"; fi
+# The person keeps some drift lines as the document has them in the same
+# `승인`: the attachment names only the record's exception candidates, each
+# with `문서대로 둠`. Refused attachments write no row, so the record is
+# answered once below.
+VQ15_X1='화면 home 의 머리 문구가 「최근 주문」 이다 — 문서 「## 팀이 정한 요구 결정」 은 「주문 목록」'
+VQ15_X2='화면 home 의 저장 단추가 오른쪽 위에 있다 — 문서 「## 합의된 아키텍처」 는 아래쪽'
+VQ15_XC="**어긋남 예외 후보**:
+- 줄 1 — $VQ15_X1
+- 줄 3 — $VQ15_X2"
+VQ15_ATT="$RD15VQ/halt/S2P#1.answer.md"
+vq15_xans() {  # vq15_xans <첨부 본문> — the person's 승인 with that attachment; sets rc, msg
+  printf '%s' "$1" > "$VQ15_ATT"
+  vq15_answer "$REC15VQ" 사람 승인 "첨부=$VQ15_ATT"
+}
+vq15_xrec "$VQ15_XC"
+vq15_xans "## 첨부 결정
+- 화면 home 의 다른 줄
+문서대로 둠
+"
+case "$rc/$msg" in
+  0/*) bad "15vq: 후보 밖 줄의 예외 첨부는 거부된다" "rc=$rc" ;;
+  */*"어긋남 예외 후보에 없는 줄: 화면 home 의 다른 줄"*) ok "15vq: 후보 밖 줄의 예외 첨부는 거부된다" ;;
+  *) bad "15vq: 후보 밖 줄의 예외 첨부는 거부된다" "rc=$rc $msg" ;;
+esac
+vq15_xans "## 첨부 결정
+- $VQ15_X1
+화면대로 고침
+"
+case "$rc/$msg" in
+  0/*) bad "15vq: 화면대로 고침 결정의 예외 첨부는 거부된다" "rc=$rc" ;;
+  */*"결정이 문서대로 둠 이 아닌 줄"*) ok "15vq: 화면대로 고침 결정의 예외 첨부는 거부된다" ;;
+  *) bad "15vq: 화면대로 고침 결정의 예외 첨부는 거부된다" "rc=$rc $msg" ;;
+esac
+vq15_xrec -
+vq15_xans "## 첨부 결정
+- $VQ15_X1
+문서대로 둠
+"
+case "$rc/$msg" in
+  0/*) bad "15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다" "rc=$rc" ;;
+  */*"필드가 없어 예외 첨부를 받지 않는다"*) ok "15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다" ;;
+  *) bad "15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다" "rc=$rc $msg" ;;
+esac
+vq15_xrec '**어긋남 예외 후보**: 없음'
+vq15_xans "## 첨부 결정
+- $VQ15_X1
+문서대로 둠
+"
+case "$rc/$msg" in
+  0/*) bad "15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다" "rc=$rc" ;;
+  */*"없음 이라 예외 첨부를 받지 않는다"*) ok "15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다" ;;
+  *) bad "15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다" "rc=$rc $msg" ;;
+esac
+check "15vq: 거부된 예외 첨부는 중단 답 행을 쓰지 않는다" "$(grep -c '^- `중단 답` ' "$LED15VQ" || true)" "0"
+# The seat's rule, applied to a sample answer bundle: each chosen `줄 <k>` is
+# turned into the candidate's line, written `- <line>` with `문서대로 둠` under
+# it, in the record's order.
+vq15_xrec "$VQ15_XC"
+VQ15_FORM_ANS='{"answers":[{"id":"answer","state":"답","selected":["승인"]},{"id":"exceptions","state":"답","selected":["줄 1"]}]}'
+{ printf '## 첨부 결정\n'
+  printf '%s' "$VQ15_FORM_ANS" | jq -r '.answers[] | select(.id == "exceptions") | .selected[]' \
+    | while IFS= read -r lab; do
+        LC_ALL=C awk -v p="- $lab — " 'index($0, p) == 1 { print "- " substr($0, length(p) + 1); print "문서대로 둠" }' "$REC15VQ"
+      done; } > "$VQ15_ATT"
+check "15vq 픽스처: 좌석 규칙으로 쓴 첨부가 고른 후보 줄 하나와 결정이다 (아래가 공허하지 않다)" \
+  "$(cat "$VQ15_ATT")" "## 첨부 결정
+- $VQ15_X1
+문서대로 둠"
+vq15_answer "$REC15VQ" 사람 승인 "첨부=$VQ15_ATT"
+if [ "$rc" = 0 ]; then ok "15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다"
+else bad "15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다" "rc=$rc $msg"; fi
+case "$(grep '^- `중단 답` ' "$LED15VQ" | tail -1)" in
+  *"선택지=승인"*"첨부=$VQ15_ATT |"*"첨부 다이제스트=$(shasum -a 256 "$VQ15_ATT" | cut -d' ' -f1)"*) ok "15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다" ;;
+  *) bad "15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다" "$(grep '^- `중단 답` ' "$LED15VQ" | tail -1)" ;;
+esac
 check "15vq: 반영 대기 동안 승인 판정은 보류다" \
   "$(vq15 'visual_approval_verdict "$ORCH_DIR"; printf " rc=%s" "$?"')" "승인 보류 — 설계 문서 반영 대기 rc=1"
 case "$(vq15 'visual_approval_route_hint')" in
@@ -39190,11 +39275,13 @@ check "34c A25: 그 답은 구속-재수렴 으로 라우팅된다" "$(capc_kd_r
 capc_kd_person CC6 '문서대로 구현'
 check "34c A25: 사람의 문서대로 구현 답은 통과한다" "$rc" "0"
 check "34c A25: 그 답은 재부착 으로 라우팅된다" "$(capc_kd_route CC6)" "재부착"
-# The fixture's three fixed lines are the stage's own: each equals, byte for
-# byte, a line of the implement-unattended skill with its leading blanks cut.
+# The fixture's three fixed lines are the ones an earlier implement-unattended
+# wrote on this stop. The skill no longer writes the stop, so the records read
+# here are only ones an earlier attempt left: no line of the skill, with its
+# leading blanks cut, equals any of the three.
 for capc_kd_l in "$capc_kd_rcm" "$capc_kd_why" "$capc_kd_risk"; do
-  check "34c A25: 픽스처의 고정 줄이 스킬 줄과 같다 — ${capc_kd_l%%: *}" \
-    "$(sed 's/^[[:space:]]*//' "$repo_root/plugins/cc-cmds/skills/implement-unattended/SKILL.md" | grep -cxF -- "$capc_kd_l" | awk '{ print ($1 > 0) ? "present" : "absent" }')" "present"
+  check "34c A25: 구현 스킬은 픽스처의 고정 줄을 더는 쓰지 않는다 — ${capc_kd_l%%: *}" \
+    "$(sed 's/^[[:space:]]*//' "$repo_root/plugins/cc-cmds/skills/implement-unattended/SKILL.md" | grep -cxF -- "$capc_kd_l" | awk '{ print ($1 > 0) ? "present" : "absent" }')" "absent"
 done
 # A kept-drift record spelled slightly off — a tail, an en dash, doubled spaces
 # — is read as one too: the shift's `재수렴` is refused with 3 by the

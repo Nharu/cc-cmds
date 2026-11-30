@@ -1341,6 +1341,72 @@ rc=0; bash "$CHECK" run-state "$RDOC" --run-dir "$RS_DIR" > /dev/null 2>&1 || rc
 [ "$rc" = 2 ] && pass "run-state: 인자가 모자라면 2" || fail "run-state 인자 = ${rc}"
 write_system
 
+# --- drift-disposition ----------------------------------------------------------
+# One line per drift line: a forbidden section, wording a screen-less slice
+# planned or merged (only with the three run inputs and a ledger row), the
+# requirement-decision section by heading or by verbatim wording, and the rest.
+DD="$T/ddrepo"
+mkdir -p "$DD/docs/visual"
+(cd "$DD" && git init -q && git config user.email t@example.com && git config user.name t)
+DDDOC="$DD/docs/dd.md"
+DDSC="$DD/docs/visual/docs-dd.md"
+{
+  printf '# 설계\n\n## 팀이 정한 요구 결정\n\n### 요구 결정 1. 목록\n**정한 것**: 요구 문장 하나.\n\n'
+  printf '## 합의된 아키텍처\n\n### 흐름\n\n첫 화면은 목록을 보인다.\n요구 문장 하나.\n슬라이스 문장.\n\n'
+  printf '## 검증 기록\n\n### V1. 확인\n검증 문장.\n\n'
+  printf '## 구현 슬라이싱\n\n### 슬라이스 B — 서버\n**화면**: 없음\n슬라이스 문장.\n\n### 슬라이스 C — 화면\n**화면**: home\n'
+} > "$DDDOC"
+DDL1='home · 흐름 · 「첫 화면은 목록을 보인다.」 → 「카드를 보인다.」'
+DDL2='home · V1. 확인 · 「검증 문장.」 → 「x」'
+DDL3='home · 흐름 · 「슬라이스 문장.」 → 「y」'
+DDL4='home · 요구 결정 1. 목록 · 「(없음)」 → 「z」'
+DDL5='home · 흐름 · 「요구 문장 하나.」 → 「w」'
+DDL6='home · 구현 슬라이싱 · 「(없음)」 → 「q」'
+dd_sidecar() { # <block body>
+  {
+    echo "# 시각 디자인 연결 — docs/dd.md"
+    echo "<!-- cc-visual v1; writer=visual|visual-unattended; reader=implement,implement-unattended; owner-doc=docs/dd.md; origin-worktree=$DD; NOT a design doc; mechanism-local, never staged by a skill -->"
+    echo "**상태**: 발행됨"
+    echo
+    echo "### 화면 home"
+    echo "**대상 경로**: src/home.html"
+    echo
+    echo "### 설계 문서 어긋남"
+    printf '%s\n' "$1"
+    echo "### 금지 후보"
+  } > "$DDSC"
+}
+dd_sidecar "$(printf -- '- %s   \n- %s\n- %s\n- %s\n- %s\n- %s' "$DDL1" "$DDL2" "$DDL3" "$DDL4" "$DDL5" "$DDL6")"
+DD_RID=20261130-dddddddd
+DD_DIR="$T/ddrun/$DD_RID"; mkdir -p "$DD_DIR/halt"
+DD_LED="$T/ddled/$DD_RID.md"; mkdir -p "$T/ddled"
+dd_disp() { local rc=0 out; out=$(bash "$CHECK" drift-disposition "$DDDOC" "$@" 2>&1) || rc=$?; printf '%s %s' "$rc" "$out"; }
+TAB=$(printf '\t')
+dd_want() { # <disposition of line 3>
+  printf '0 1%s수정가능%s%s\n2%s금지 절 — 검증 기록%s%s\n3%s%s%s%s\n4%s요구 결정 절%s%s\n5%s요구 결정 절%s%s\n6%s금지 절 — 구현 슬라이싱%s%s' \
+    "$TAB" "$TAB" "$DDL1" "$TAB" "$TAB" "$DDL2" "$TAB" "$1" "$TAB" "$DDL3" "$TAB" "$TAB" "$DDL4" \
+    "$TAB" "$TAB" "$DDL5" "$TAB" "$TAB" "$DDL6"
+}
+got=$(dd_disp)
+[ "$got" = "$(dd_want 수정가능)" ] && pass "drift-disposition: 런 인자 없이 금지 절·요구 결정 절(제목·축자)·수정가능을 가르고 줄 끝 공백을 뗀다" || fail "drift-disposition 대화형 = ${got}"
+: > "$DD_LED"
+got=$(dd_disp --run-dir "$DD_DIR" --ledger "$DD_LED" --manifest "$RS_MAN")
+[ "$got" = "$(dd_want 수정가능)" ] && pass "drift-disposition: 원장에 계획·머지 행이 없으면 화면 없는 슬라이스 문면도 수정가능" || fail "drift-disposition 행 없음 = ${got}"
+echo "- \`stage-result\` | 교대=1 | 세그먼트=C | 종류=implement | plan_sha256=$(printf 'c%.0s' $(seq 64))" >> "$DD_LED"
+got=$(dd_disp --run-dir "$DD_DIR" --ledger "$DD_LED" --manifest "$RS_MAN")
+[ "$got" = "$(dd_want 수정가능)" ] && pass "drift-disposition: 화면 슬라이스의 계획 행은 실패 4 를 만들지 않는다" || fail "drift-disposition 화면 슬라이스 = ${got}"
+echo "- \`stage-result\` | 교대=2 | 세그먼트=B | 종류=implement | plan_sha256=$(printf 'b%.0s' $(seq 64)) | 종단 부류=정상 완료" >> "$DD_LED"
+got=$(dd_disp --run-dir "$DD_DIR" --ledger "$DD_LED" --manifest "$RS_MAN")
+[ "$got" = "$(dd_want '화면 없는 슬라이스 문면 — 슬라이스 B')" ] && pass "drift-disposition: 화면 없는 슬라이스의 계획 행이 있으면 그 슬라이스 본문의 문면을 가른다" || fail "drift-disposition 계획 행 = ${got}"
+echo "- \`segment\` | 교대=3 | id=B | id=B | 상태=머지됨" > "$DD_LED"
+got=$(dd_disp --run-dir "$DD_DIR" --ledger "$DD_LED" --manifest "$RS_MAN")
+[ "$got" = "$(dd_want '화면 없는 슬라이스 문면 — 슬라이스 B')" ] && pass "drift-disposition: 머지 행만 있어도 화면 없는 슬라이스 문면" || fail "drift-disposition 머지 행 = ${got}"
+dd_sidecar 없음
+got=$(dd_disp)
+[ "$got" = "0 " ] && pass "drift-disposition: 블록이 없음 이면 출력 없이 0" || fail "drift-disposition 없음 = ${got}"
+rc=0; bash "$CHECK" drift-disposition "$DDDOC" --run-dir "$DD_DIR" > /dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && pass "drift-disposition: 런 인자가 일부만 있으면 2" || fail "drift-disposition 인자 = ${rc}"
+
 # --- scan: asset regions --------------------------------------------------------
 # An expanded asset region whose bytes equal its asset file's render drops the
 # token findings inside it and keeps the rest; any other asset marker is an

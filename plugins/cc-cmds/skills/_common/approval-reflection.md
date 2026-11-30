@@ -40,9 +40,30 @@ with the approved screens as a second truth.
   block's lines are, in number and verbatim, the lines the record quotes, and
   every printed line is one of them, it is not that halt — the block is the
   approved one, and the lines `drift` prints are lines that cannot be applied
-  (`## 실패로 보는 경우`), which stop on the reflection's own record. The
+  (`## 실패로 보는 경우`), which stay as the document has them. The
   interactive path computes the block, shows it and asks in the same call, so
   the list shown is the list written.
+- **The exception list.** The person decides every line in the approval
+  itself: the lines they keep as the document has them are the exception list,
+  every other line is written as the screen has it. Unattended, the list is the
+  attachment of the `승인` answer that opened the reflection: in the run ledger,
+  the last `중단 답` row whose `중단 기록` is the record the scope names — a
+  copied record's row included, the gate's copy of an earlier run's record —
+  read for `첨부=` and `첨부 다이제스트=`; the file's `shasum -a 256` must equal
+  the digest, and a difference is a halt with `분류: precondition-failed` naming
+  both values. Each `- <line>` of the file with `문서대로 둠` under it is one
+  exception. A row with no `첨부=` means no exception. Interactive, the list is
+  the sidecar's `**어긋남 예외**` line (`sidecar.md` §2): `줄 <k>` numbers into
+  the block, or `없음`; no line means no exception.
+- **The machine judgment.** Which lines a section rule or a screen-less
+  slice's planned wording holds as the document has them is
+  `visual-check.sh drift-disposition <설계 문서>` 's to say, never this
+  writer's: one line per drift line, `<k>\t<처분>\t<줄 축자>`, `<처분>` one of
+  `금지 절 — <절 제목>`, `화면 없는 슬라이스 문면 — 슬라이스 <id>`,
+  `요구 결정 절` and `수정가능`. Unattended, call it with
+  `--run-dir <RUN_DIR> --ledger <the run ledger> --manifest <the manifest>` so
+  it can read failure 4; interactive, without them. Called through the gate,
+  `--surface 읽기`.
 - **The scope is the block's lines and nothing wider.** A difference the block
   does not list is not reflected; the unattended implementation's binding-tier
   stop catches what is left. That the list is complete rests on the publishing
@@ -65,11 +86,11 @@ citation aimed at the old wording still lands. A `→ (삭제)` line removes the
 wording from its sentence; a `「(없음)」` line adds the screen wording to the
 section the line names.
 
-**`## 팀이 정한 요구 결정` opens to an explicit `화면대로 고침` only.** A line
-of the two classes the attachment may lift — a line that touches the
+**`## 팀이 정한 요구 결정` opens to a line read `화면대로 고침` only.** A line
+of the two classes the person may keep — a line that touches the
 requirement-decision section (failure 5) and a collision with another binding
-decision (failure 2) — that the attachment names with `화면대로 고침` may change
-that section too, in these forms and no other:
+decision (failure 2) — that the exception list does not keep may change that
+section too, in these forms and no other:
 
 - **A sentence that changes.** Rewrite the colliding binding sentence — in that
   section or in one of the three above — to read with the screen wording, and
@@ -81,30 +102,40 @@ that section too, in these forms and no other:
   right before the `### 확인된 요구와의 대응` block, or at the end of the section
   when there is no such block. `**정한 것**` holds the screen wording verbatim;
   `**기록과의 관계**` reads `승인 화면 — <화면 id>`; `**근거**` names the approved
-  screen id and where the person's `화면대로 고침` for that line came from (the
-  attachment's or the stop record's name); `**버린 대안**` reads
+  screen id and the approval that decided the line (the answered `시각-판정`
+  record's name, the interactive approval line's time, or, for a record an
+  earlier attempt left, the attachment's or the stop record's name); `**버린 대안**` reads
   `반영 전 문서 문면 — 사람이 화면 문면을 골랐다`. Lines of one screen may share
   one item.
 
 A colliding sentence that stands in a forbidden section (`## 구현 슬라이싱`,
 `## 구현 시 검증 항목`, `## 베이스 제약`, `## 시각 정합 기준`, `## 검증 기록`)
-makes the line one of failure 3, which takes `문서대로 둠` only. Never touch
+makes the line one of failure 3, kept `문서대로 둠 — 금지 절`. Never touch
 `## 팀이 정한 요구 결정` but by the exception above, and never touch
 `## 시각 정합 기준`, `## 검증 기록` or any other section outside the three.
 
 ## 실패로 보는 경우
 
 Every one of these is judged on the working copy, before anything is published.
-A failed reflection changes no byte of the document. The next attempt still does
-not start from the stop record's `사전 sha256`: before a person answers, a
-screen-less slice's implementation stage may write the same document, so a
-carried answer measures its baselines again (`## 운반 답 재진입`, step 2).
+**None of them stops the reflection: each one says how a line is disposed.**
+Failures 3 and 4 and a line that cannot be applied keep the line as the
+document has it, with that reason. Failures 2 and 5 write the line as the
+screen has it, by the exception of `## 고칠 수 있는 절`, unless the person kept
+it. Failure 1 (S1–S4) is no reason to stop a line that is written as the screen
+has it: the person decided that line in the approval. The checks on the whole
+document — the binding of `## 입력`, the document hash, the lock, a card's
+digest — still stop the attempt before the publish, as `precondition-failed`.
+The next attempt still does not start from an earlier stop record's
+`사전 sha256`: a screen-less slice's implementation stage may write the same
+document meanwhile, so a carried answer measures its baselines again
+(`## 운반 답 재진입`, step 2).
 
 1. **S1–S4 unmet** — the adoption criteria of `design-reconverge` Step 3.
 2. **A collision with another binding decision** — the screen wording would make
    another binding sentence of the same document read otherwise.
 3. **A forbidden section** — the line can be reflected only by changing
-   `## 구현 슬라이싱`, `## 구현 시 검증 항목` or `## 베이스 제약`.
+   `## 구현 슬라이싱`, `## 구현 시 검증 항목`, `## 베이스 제약`,
+   `## 시각 정합 기준` or `## 검증 기록`.
 4. **Wording a screen-less slice planned or merged** — the line's document
    wording is quoted verbatim in the slice body (that slice's section of
    `## 구현 슬라이싱`) of a segment with no screens that holds a `plan_sha256`
@@ -116,55 +147,60 @@ carried answer measures its baselines again (`## 운반 답 재진입`, step 2).
    section; (나) the line's document wording stands verbatim inside the
    `## 팀이 정한 요구 결정` section; (다) reflecting the line would make a
    sentence of that section read otherwise, so the document contradicts itself
-   unless that sentence changes. A line the attachment names with
-   `화면대로 고침` is not this failure: it is reflected by the exception of
-   `## 고칠 수 있는 절`.
+   unless that sentence changes. A line the person did not keep is reflected
+   by the exception of `## 고칠 수 있는 절`, the replaced sentence kept beside
+   it.
 
-Failure 2 is lifted the same way: a collision line the attachment names with
-`화면대로 고침` is reflected together with the sentence it collides with
-(`## 고칠 수 있는 절`), unless that sentence stands in a forbidden section.
+Failure 2 goes the same way: a collision line the person did not keep is
+reflected together with the sentence it collides with (`## 고칠 수 있는 절`),
+unless that sentence stands in a forbidden section.
 
-**A line that cannot be applied** fails too: before editing a line, check that
-its document wording stands verbatim inside one of the sections it may change.
-It does not when the wording sits in a section that cannot be changed (such as
+**A line that cannot be applied**: before editing a line, check that its
+document wording stands verbatim inside one of the sections it may change. It
+does not when the wording sits in a section that cannot be changed (such as
 `## 시각 정합 기준`), or when another write removed it from the document after
-the approval. Write that line into the failure's reason.
+the approval.
 
-Never drop a line of the approved list silently, and never edit a section the
-list may not change to make a line fit.
+**The order of a line's disposition.** Each drift line takes the first of
+these that holds:
+
+1. The exception list names it → `문서대로 둠 — 사람 예외`.
+2. `drift-disposition` prints `금지 절 — …` or `화면 없는 슬라이스 문면 — …` for
+   it, it cannot be applied, or writing it reveals a colliding sentence in a
+   forbidden section → `문서대로 둠 — 금지 절`, `문서대로 둠 — 화면 없는 슬라이스 문면`
+   or `문서대로 둠 — 적용할 수 없는 줄`.
+3. Otherwise → `화면대로 고침`, inside the sections `## 고칠 수 있는 절` lists
+   and, for a line of failure 2 or 5, by its exception.
+
+Lines whose verbatim text is the same take one disposition, the first line's.
+Never drop a line of the approved list silently — a line kept as the document
+has it is named with its reason in the reflection record (`## 반영 기록`) —
+and never edit a section the list may not change to make a line fit.
 
 ## 첨부 결정
 
-A failed reflection stops on a record only a person answers, with the one option
-`결정 첨부 후 다시 반영` — except an attempt the carried-answer branch let in,
-whose record reads `**선택지**: (없음)` and is not answered. The answer's attachment chooses, per drift line, quoting
-the line verbatim:
+The decision rides the `승인` answer. Its attachment names the lines the
+person keeps as the document has them; every line it does not name reads
+`화면대로 고침` and takes the order of `## 실패로 보는 경우` — failures 2 and 5
+included, which are written by the exception of `## 고칠 수 있는 절`.
 
-- `문서대로 둠` — the line leaves the reflection; the remaining difference is
-  what the unattended implementation's binding-tier stop handles.
+- `문서대로 둠` — the line leaves the reflection; the implementation builds it
+  as the document has it and stops for nothing.
 - `화면대로 고침` — the line is reflected, inside the sections it may change.
 
-A line of failure 2 or 5 takes both, but `화면대로 고침` applies to it only when
-the attachment names it so: a line of those two the attachment does not name,
-and every such line of an attempt with no attachment, fails again in the same
-form — the requirement-decision section and a colliding binding sentence change
-only on a person's answer for that very line. A line of failure 3 or 4, and a
-line that cannot be applied, takes `문서대로 둠` only: the forbidden sections and
-the planned or merged wording are not lifted by an answer, so the only answer
-that ends the stop is to take the line out. Any other line the attachment does
-not name is reflected as before; a line it names with `화면대로 고침` that still
-fails stops again in the same form.
+**The attachment's form.** `첨부=<기록>.answer.md` — the answered `시각-판정`
+record's path with `.md` replaced by `.answer.md` — holding `## 첨부 결정` and
+then, for each kept line, the line `- <줄 축자>` and under it `문서대로 둠`. The
+gate takes it only when every line is one of the record's
+`**어긋남 예외 후보**` and every decision `문서대로 둠`, and takes none for a
+record with no candidate. A `승인` with no attachment keeps no line.
 
-**The attachment's form.** The answer carries the decisions the way a
-`구속 티어 이탈` stop's answer does, as `첨부=<기록>.answer.md` — the answered
-record's path with `.md` replaced by `.answer.md`. The file holds the block's
-lines, each copied verbatim on a line of its own, and under each one
-`문서대로 둠` or `화면대로 고침`. The gate does not require the attachment: an
-answer with none, or one that leaves a line out, is let in all the same. A line
-the attachment does not name reads `화면대로 고침` — except a line of failure 2
-or 5, which stays that failure — and when that line fails again the reflection
-stops in the same form — a line of the approved list is never dropped silently.
-The attachment is read at step 4 of `## 운반 답 재진입`.
+**A record an earlier attempt left.** Earlier reflections stopped on a record
+only a person answers, `결정 첨부 후 다시 반영`, whose attachment named the
+block's lines each with `문서대로 둠` or `화면대로 고침`. When such an answer is
+carried, its `문서대로 둠` lines are the exception list and every other line
+takes the order above; the attachment is read at step 4 of
+`## 운반 답 재진입`.
 
 ## 쓰기 순서
 
@@ -175,9 +211,7 @@ The attachment is read at step 4 of `## 운반 답 재진입`.
      checks included.
    - Interactive: compare the document's `shasum -a 256` before taking the copy
      and again right before publishing; a difference stops the reflection
-     without writing `실패` — only a failure of `## 실패로 보는 경우` or a line
-     that cannot be applied writes it (step 4) — and leaves the sidecar as it
-     is. While an unattended run on the same document is alive, do not reflect
+     without writing `실패` and leaves the sidecar as it is. While an unattended run on the same document is alive, do not reflect
      interactively at all — the run's re-convergence is that document's
      reflection: show the run id and stop before taking the working copy, the
      document unedited and the sidecar as the approval write left it. Alive
@@ -203,10 +237,12 @@ The attachment is read at step 4 of `## 운반 답 재진입`.
    failure.」 below). Write the sidecar in its atomic form: a temporary file in
    the same directory, then one whole-file replace. No other byte of the sidecar
    changes.
-4. **Failure.** Before writing the stop record, rewrite `**문서 반영**` to
-   `실패 — <사유 한 줄>` with the same tail rule. The reason never contains
-   ` — 사람 답 `, because readers read the tail from the line's last
-   ` — 사람 답 `.
+4. **No failure line.** A reflection writes no `실패` line: a line it cannot
+   write is kept as the document has it and named in the reflection record.
+   When every line is kept, publish nothing and write step 3 with the
+   document's hash as it stands. `실패 — <사유 한 줄>` is a value an earlier
+   attempt wrote, still read; its reason never contains ` — 사람 답 `,
+   because readers read the tail from the line's last ` — 사람 답 `.
 
 **A cut after the publish is not a failure.** When the session ends after the
 document was published and before the sidecar was written, or the sidecar write
@@ -220,14 +256,18 @@ when the document moved after the attempt began.
 
 ## 반영 기록
 
-One record per reflection, one line per drift line:
+One record per reflection, one line per drift line, `<k>` its number in the
+block:
 
 ```text
-- <고친 절 제목 축자> · 「<이전 문면>」 → 「<새 문면>」
+- 줄 <k> — 화면대로 고침 — <고친 절 제목 축자> · 「<이전 문면>」 → 「<새 문면>」
+- 줄 <k> — 문서대로 둠 — <사람 예외|금지 절|화면 없는 슬라이스 문면|적용할 수 없는 줄>
 ```
 
-with a line `문서대로 둠` in place of the arrow for a line the attachment took out,
 and two lines at the end, `사전 sha256: <64 hex>` and `사후 sha256: <64 hex>`.
+A record an earlier attempt wrote has the form
+`- <고친 절 제목 축자> · 「<이전 문면>」 → 「<새 문면>」`, with a bare `문서대로 둠`
+in place of the arrow; its readers read both forms.
 
 The record is written once the working copy's checks have passed, right before
 the publish, and its `사후 sha256` is the working copy's: the publish copies the
@@ -250,12 +290,14 @@ Writes of the record and of the sidecar are declared like the document publish,
 ## 운반 답 재진입
 
 A reflection that comes back to the re-convergence on a carried
-`결정 첨부 후 다시 반영` follows this one procedure, in order. It takes the place
+`결정 첨부 후 다시 반영` — the answer to a stop record an earlier reflection
+attempt left — follows this one procedure, in order. It takes the place
 of the re-convergence's 「Re-entered with a carried answer」 items, of the
 expected hash of its working copy's `checkout --expect` and of the before side of its
 Step 4 digest comparison, on this scope only. A carried answer the gate lets
 in again under its entry predicate's condition 4 follows it too; a `승인`
-answer let in again carries no card and no attachment and does not.
+answer carries no card and does not — its attachment is read from the
+`중단 답` row as `## 입력` gives it.
 
 1. **Card check.** Compare the card's `**기록 다이제스트**` with the sha256 of its
    `**중단 기록**`; a difference is a halt with `분류: precondition-failed`
@@ -285,14 +327,14 @@ answer let in again carries no card and no attachment and does not.
    no sha256, so compare the block as `## 입력` reads an exit 2:
    an exit 2 is the same question when the block's lines are, in number and verbatim, the drift lines that `시각-판정` record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them.
    A line another write removed from the document after the approval exits 2 this
-   way, and its only answer, `문서대로 둠`, must still apply. When the question is
+   way, and the reflection keeps it as `문서대로 둠 — 적용할 수 없는 줄`. When the question is
    the same, apply the answer, even when a recomputed reason or line list reads otherwise than the
-   stop record's `**질문 문면**`. Otherwise do not apply it: write a new
-   reflection stop with the card's path in its `관측 상세`.
-4. **Attachment.** Read `첨부=<기록>.answer.md` and take each line's
-   `문서대로 둠` or `화면대로 고침` (`## 첨부 결정`). With no attachment, every
-   line is `화면대로 고침` except a line of failure 2 or 5, which no attachment
-   named and which fails again.
+   stop record's `**질문 문면**`. Otherwise do not apply it: halt with
+   `분류: precondition-failed`, the card's path in its `관측 상세`.
+4. **Attachment.** Read `첨부=<기록>.answer.md`: its `문서대로 둠` lines are the
+   exception list, and every other line — a `화면대로 고침` line, a line it does
+   not name — takes the order of `## 실패로 보는 경우` (`## 첨부 결정`). With no
+   attachment there is no exception.
 5. **Reflection.** At the step the record names (`Step 3 승인 화면 반영`), run
    working copy → publish → sidecar in the order of `## 쓰기 순서`. Never rewrite
    the carried record.
@@ -308,12 +350,14 @@ copy's `checkout --expect` takes, the before side of its Step 4 digest compariso
 place its Step 5 verdict returns to. The same skill's sub-case for a
 kept-drift stop reads `## 사람 둔 어긋남 재수렴` below instead.
 
-- **Evidence.** The record's `**관측 상세**` carries `설계 문서 어긋남=<n>건 · sha256 <hex>`. Run `visual-check.sh drift <document>` through the gate (`--surface 읽기`); when its count or sha256 differs from the record's piece, or it exits 1, halt with `분류: precondition-failed` naming both values. An exit 2 prints only the lines it could not find and no count line, so read the block instead: when the block's `- ` lines are, in number and verbatim, the drift lines the record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them, that exit 2 is not that halt — the block is the one the person approved, and the lines it prints are lines that cannot be applied — the wording left the document, or its heading did not hold — so carry them to the Edit step below, which stops on them in the reflection stop's form. An exit 2 repeats on every attempt over the same document, so a `precondition-failed` here would never reach the person who can take the line out. **The scope is the block's lines and nothing wider**.
-- **Edit.** In the re-convergence's Step 3 working copy, before editing each line, check that its document wording stands verbatim inside a section `## 고칠 수 있는 절` lists; then rewrite it to the screen wording there, keeping the superseded decision sentence in place as Step 3 does. The five failures of `## 실패로 보는 경우` and a line that cannot be applied are judged on the working copy, before the publish; on any of them publish nothing.
+- **Evidence.** The record's `**관측 상세**` carries `설계 문서 어긋남=<n>건 · sha256 <hex>`. Run `visual-check.sh drift <document>` through the gate (`--surface 읽기`); when its count or sha256 differs from the record's piece, or it exits 1, halt with `분류: precondition-failed` naming both values. An exit 2 prints only the lines it could not find and no count line, so read the block instead: when the block's `- ` lines are, in number and verbatim, the drift lines the record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them, that exit 2 is not that halt — the block is the one the person approved, and the lines it prints are lines that cannot be applied — the wording left the document, or its heading did not hold — so carry them to the Edit step below, which keeps them as `문서대로 둠 — 적용할 수 없는 줄`. An exit 2 repeats on every attempt over the same document, so a `precondition-failed` here would stop every attempt on a line the reflection can keep. **The scope is the block's lines and nothing wider**.
+- **Exceptions and the machine judgment.** Before the working copy, read the exception list from the ledger's `중단 답` row and its attachment, and run `drift-disposition` with the run's three arguments, as `## 입력` gives them. When `drift-disposition` exits non-zero, read no line as held by it; every line takes the rest of the order.
+- **Edit.** In the re-convergence's Step 3 working copy, take each line's disposition by the order of `## 실패로 보는 경우`. Before editing a line read `화면대로 고침`, check that its document wording stands verbatim inside a section `## 고칠 수 있는 절` lists; then rewrite it to the screen wording there, keeping the superseded decision sentence in place as Step 3 does. The re-convergence's Step 3 S1–S4 is not a reason to stop such a line: the person decided it in the approval. The cases of `## 실패로 보는 경우` and a line that cannot be applied are judged on the working copy, before the publish, and each one only disposes its line; when no line is read `화면대로 고침`, publish nothing.
 - **Recovery comparison first.** Every entry on this scope — a re-attached session, one started on a re-entry card, a new session the gate let in again under its entry predicate's condition 4, and a carried answer — compares the reflection record's `사후 sha256` with the document now before it reflects anything, as `## 쓰기 순서` (「A cut after the publish is not a failure.」) gives it; equal means the reflection was published and only the sidecar's two lines are left. On a re-entry card this comes before its item 3: when the reflection record (`${CC_PIPELINE_RUN_DIR}/design/{slug}/approval-reflection-<기록 파일 이름>.md`) exists and its `사후 sha256` equals the document's `shasum -a 256` now, write only the sidecar's two lines as `## 쓰기 순서` step 3 gives them, then go to Step 5 with `판정: 재설계 필요`. Only when they differ, or the record is absent, does item 3 halt.
 - **The reflection record goes right before the publish, the sidecar after it.** Once the working copy's checks pass, write the reflection record with the working copy's sha256 as its `사후 sha256`, then publish, then write the sidecar's two lines, as `## 쓰기 순서` and `## 반영 기록` give them, the tail ` — 사람 답 <the record's file name>`. The sidecar is the visual sidecar `<base>/docs/visual/{slug}.md`, written in its atomic form.
 - **Writes outside the document.** This scope writes three more things, and only these: the visual sidecar's `**문서 반영**` and `**설계 문서 구속 다이제스트**` lines, the binding copy `<base>/docs/visual/binding/{slug}.txt` that `visual-check.sh pin` writes with that digest, and the reflection record — declared `--surface 트리밖쓰기 --reach 런로컬` like the document publish, `pin` called by its absolute path as the first word of the `gate.sh exec`.
-- **The reflection stop.** Whichever case stops this scope — S1–S4 unmet, a collision with another binding decision, a forbidden section, wording a screen-less slice planned or merged, a line that touches the requirement-decision section, or a line that cannot be applied — its `**스텝**` is not the re-convergence's fixed `Step 3 S<n>` but the one below, and the case goes into the reason. On a failure, first rewrite the sidecar's `**문서 반영**` to `실패 — <사유 한 줄> — 사람 답 <the record's file name>` (the reason names the case and, for a line that cannot be applied, the line; it never contains ` — 사람 답 `), then write the halt record: `**스텝**: Step 3 승인 화면 반영 — 충돌`, `**분류**: gate-unanswerable`, `**질문 문면**` quoting every failed drift line verbatim with its case — and, when a line of failure 2 or 5 is among them, saying that each such line may be answered `화면대로 고침` in the attachment and that only the lines so answered are reflected, into `## 팀이 정한 요구 결정` as well — and one option only:
+- **A reflection now writes no reflection stop and no `실패` line.** Its only stops on this scope are the `precondition-failed` ones before the publish (`## 종단`). The bullets below describe the stop record an earlier reflection attempt left — the record the gate, the routers and the morning report still read, and the answer `## 운반 답 재진입` takes.
+- **The reflection stop, a record an earlier attempt left.** Whichever case stopped such an attempt — S1–S4 unmet, a collision with another binding decision, a forbidden section, wording a screen-less slice planned or merged, a line that touches the requirement-decision section, or a line that cannot be applied — its `**스텝**` is not the re-convergence's fixed `Step 3 S<n>` but the one below, and the case goes into the reason. On a failure, the attempt first rewrote the sidecar's `**문서 반영**` to `실패 — <사유 한 줄> — 사람 답 <the record's file name>` (the reason names the case and, for a line that cannot be applied, the line; it never contains ` — 사람 답 `), then wrote the halt record: `**스텝**: Step 3 승인 화면 반영 — 충돌`, `**분류**: gate-unanswerable`, `**질문 문면**` quoting every failed drift line verbatim with its case — and, when a line of failure 2 or 5 is among them, saying that each such line may be answered `화면대로 고침` in the attachment and that only the lines so answered are reflected, into `## 팀이 정한 요구 결정` as well — and one option only:
 
     ```text
     - `결정 첨부 후 다시 반영` — 사람이 충돌을 푸는 결정을 첨부에 붙이면 같은 런의 라우터 교대가 같은 범위로 반영을 한 번 더 파견한다. 첨부는 어긋남 줄마다 그 줄을 축자로 옮기고 `문서대로 둠` 또는 `화면대로 고침` 을 고른다
@@ -328,15 +372,17 @@ kept-drift stop reads `## 사람 둔 어긋남 재수렴` below instead.
     ```
 
     `**관측 상세**` carries `범위=승인 화면 반영 <the record's absolute path>`, `사전 sha256=` and `사전 구속 표면 다이제스트=` (the re-convergence's 「A halt carries the scope and the Step 1 baselines」), so the carry rules move the scope as it is. There is no hold option: a record left unanswered is the hold. No `**결정 초안**`: only a person answers it, and the decision that resolves its collision is one only a person knows.
-- **A failed attempt the carried-answer branch let in.** The exception to the one option above. When the scope's record is not a `<S2P 스텝>#<숫자>.md` directly under the attempting run's `halt/` — the copy `<스텝>#chained-<런>.md` the gate made in this run's `halt/` for a carried `승인`, or the earlier run's `시각-판정` record for a carried `결정 첨부 후 다시 반영` — and the attempt stops on one of the five failures or a line that cannot be applied, the stop carries the same `**스텝**`, `**분류**` and `**관측 상세**`, but writes `**선택지**: (없음)` and no `**추천**`, `**추천 근거**` or `**선택지 리스크**` line. A person's answer to that record passes the entry predicate in no run: answered in this run, the `결정 첨부 후 다시 반영` branch refuses it because the record's name is not `<스텝>#<숫자>.md` (the copy) or the record is not under the answering run's `halt/` (the earlier run's record), and past those two checks the `run-state` latest-record check and the `**구현 승인**` tail check of its condition 1 refuse it; carried to the next run, it is refused at the same places. `**질문 문면**` gives the failure's reason and says that this record cannot take an answer: once the run has ended, running `/cc-cmds:visual <문서> 구현 승인` again continues the interactive reflection from the document edit. The sidecar's `실패` line is written before the stop, as above.
-- **Re-entered with the answer.** A carried `결정 첨부 후 다시 반영` card follows `## 운반 답 재진입`: the card check, the baselines measured now after the recovery comparison, the question comparison, the attachment and the reflection, in that order. The attachment is read there and nowhere else, and a choice is never taken from the answer's `근거`. When every line is out, publish nothing, write `완료 — 문서 sha256 <the document's hash as it stands>` with the tail, and end with the verdict Step 4 computes.
+- **A failed attempt the carried-answer branch let in, a record an earlier attempt left.** The exception to the one option above. When the scope's record is not a `<S2P 스텝>#<숫자>.md` directly under the attempting run's `halt/` — the copy `<스텝>#chained-<런>.md` the gate made in this run's `halt/` for a carried `승인`, or the earlier run's `시각-판정` record for a carried `결정 첨부 후 다시 반영` — and the attempt stops on one of the five failures or a line that cannot be applied, the stop carries the same `**스텝**`, `**분류**` and `**관측 상세**`, but writes `**선택지**: (없음)` and no `**추천**`, `**추천 근거**` or `**선택지 리스크**` line. A person's answer to that record passes the entry predicate in no run: answered in this run, the `결정 첨부 후 다시 반영` branch refuses it because the record's name is not `<스텝>#<숫자>.md` (the copy) or the record is not under the answering run's `halt/` (the earlier run's record), and past those two checks the `run-state` latest-record check and the `**구현 승인**` tail check of its condition 1 refuse it; carried to the next run, it is refused at the same places. `**질문 문면**` gives the failure's reason and says that this record cannot take an answer: once the run has ended, running `/cc-cmds:visual <문서> 구현 승인` again continues the interactive reflection from the document edit. The sidecar's `실패` line was written before the stop, as above.
+- **Re-entered with the answer.** A carried `결정 첨부 후 다시 반영` card follows `## 운반 답 재진입`: the card check, the baselines measured now after the recovery comparison, the question comparison, the attachment and the reflection, in that order. The attachment is read there and nowhere else, and a choice is never taken from the answer's `근거`. When no line is read `화면대로 고침`, publish nothing, write `완료 — 문서 sha256 <the document's hash as it stands>` with the tail, and end with the verdict Step 4 computes.
 - **Ends outside a normal end and the reflection stop.** A `precondition-failed` before the publish (a moved document hash, `lockf` 75) and an end with no halt record are let in once more on the same answer by the gate. The same end the second time changes nothing this session writes: it does not touch the sidecar, which stays `대기`, it writes no `실패` line and no reflection stop, and a `precondition-failed` before the publish writes only its own record with no option, as the first time did. The gate refuses a third attempt, and the morning report shows `대기 — 반영 재시도 소진` (`## 종단`). This session cannot tell the first such end from the second, so it never writes as if it were the second.
-- **The verdict.** A normal reflection ends with `판정: 재설계 필요` and the terminal literal: it is dispatched only on `대기` (one difference or more) and rewrites decision sentences or resolved entries, so Step 4's binding-surface digest always moves. Step 4's rule is unchanged for this scope; what differs is where the verdict returns. The row sits under the visual publishing step's key, not a segment's, so the verdict returns the run to the visual wait, not to segment planning: `판정: 재설계 필요` there voids no segment's plan, the plans of segments without screens stay alive, and the next routing shift reads the approval predicate again and plans the screen slices once it reads `승인 유효`. **The carrier is not written on this path**, and the terminal predicate is the second shape's.
+- **The verdict.** A normal reflection ends with `판정: 재설계 필요` and the terminal literal: it is dispatched only on `대기` (one difference or more) and, unless every line is kept as the document has it, rewrites decision sentences or resolved entries, so Step 4's binding-surface digest moves. When every line is kept, nothing is published, the sidecar reads `완료` with the document's hash as it stands, and the run ends with the verdict Step 4 computes. Step 4's rule is unchanged for this scope; what differs is where the verdict returns. The row sits under the visual publishing step's key, not a segment's, so the verdict returns the run to the visual wait, not to segment planning: `판정: 재설계 필요` there voids no segment's plan, the plans of segments without screens stay alive, and the next routing shift reads the approval predicate again and plans the screen slices once it reads `승인 유효`. **The carrier is not written on this path**, and the terminal predicate is the second shape's.
 
 ## 사람 둔 어긋남 재수렴
 
 `design-reconverge` reads this section from the sub-case of its `구속 티어 이탈`
-scope whose record is a kept-drift stop.
+scope whose record is a kept-drift stop. The implementation stage no longer
+writes such a stop — it builds a kept line as the document has it — so this
+section reads a record an earlier implementation attempt left.
 Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 A person chose `재수렴` on drift lines they had left `문서대로 둠`. **The scope
 is the lines the record's `**질문 문면**` quotes, nothing wider.** Write each by
@@ -358,6 +404,12 @@ not made. A value that is not empty or 「없음」 always names its writer.
 recovery comparison first, then the document's sha256 and the gate's
 `binding-digest` measured now. 「대화형 기준」 is the document sha256 the
 interactive reflection measures before it takes its working copy.
+
+The rows 「실패 다섯, 적용할 수 없는 줄」 and 「운반 답 갈래로 들인 시도의
+실패」 are ends of an earlier reflection attempt. A reflection now has neither
+end — it keeps such a line as the document has it and names it in the
+reflection record — and the two rows stay for the records those attempts left,
+which a carried answer may still bring.
 
 The row 「실패 다섯, 적용할 수 없는 줄」 is the end of an attempt the entry
 predicate let in outside the carried-answer branch (the scope's record a

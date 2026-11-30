@@ -195,6 +195,15 @@
 #       count, and the `confirm` line (see `cmd_run_state`). The generation and
 #       publish stages and the gate read the phase state here and nowhere
 #       else. Exits 0.
+#   drift-disposition <design doc> [--run-dir <dir> --ledger <file> --manifest <file>]
+#       Print one line `<k><TAB><disposition><TAB><line>` per line of the
+#       sidecar's `### 설계 문서 어긋남` block: `수정가능`,
+#       `금지 절 — <section>`, `화면 없는 슬라이스 문면 — 슬라이스 <id>` (only
+#       with the three run inputs) or `요구 결정 절` (see
+#       `cmd_drift_disposition`). The publishing stage's approval question and
+#       the reflection read the machine-judged dispositions here. An empty
+#       block prints nothing. Exits 0; 1 with no sidecar or block; 2 on a
+#       usage error or a missing document.
 #   reuse <design doc> --record <interview record>
 #       Decide whether a run may take the document's sidecar as its visual
 #       stage's finished work. Conditions in order: the sidecar exists, its
@@ -270,7 +279,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서>" >&2
   exit 2
 }
 
@@ -1707,6 +1716,190 @@ cmd_run_state() {
   echo "확인 $(confirm_state "$BASE/docs/visual-system/system.md")"
 }
 
+# run_scope_rows <ledger> <run id> — every line of this run's part of the
+# ledger, scoped as `run_answer_rows` scopes it.
+run_scope_rows() {
+  local scope
+  [ -f "$1" ] || return 0
+  if grep -qE '^## 실행 ' "$1" 2>/dev/null; then
+    scope=블록
+  elif [ "$(basename "$1")" = "$2.md" ]; then
+    scope=파일
+  else
+    return 0
+  fi
+  awk -v h="## 실행 $2" -v scope="$scope" '
+    BEGIN { whole = (scope == "파일"); inblk = whole }
+    !whole && $0 == h { inblk = 1; next }
+    !whole && substr($0, 1, 3) == "## " { inblk = 0 }
+    inblk { print }
+  ' "$1"
+}
+
+# heading_top_section <doc> — for the heading whose title is $DRIFT_TITLE (the
+# first one, headings read as `doc_heading_count` reads them), the title of
+# the level-2 section it stands in: its own title when it is a `## ` heading.
+# Prints nothing when there is no such heading.
+heading_top_section() {
+  LC_ALL=C awk '
+    BEGIN { t = ENVIRON["DRIFT_TITLE"] }
+    /^ *(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    match($0, /^#+ /) {
+      lv = RLENGTH - 1
+      h = substr($0, RLENGTH + 1); sub(/[ \t]+$/, "", h)
+      if (lv == 2) top = h
+      if (h == t) { print (lv <= 2 ? h : top); exit }
+    }
+  ' "$1"
+}
+
+# screenless_slices <doc> — one line `<id>` for every `### 슬라이스 <id> — …`
+# section of `## 구현 슬라이싱` whose `**화면**: ` field reads `없음`.
+screenless_slices() {
+  LC_ALL=C awk '
+    /^ *(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    /^## / { insl = ($0 ~ /^## 구현 슬라이싱[ \t]*$/); if (id != "" && none) print id; id = ""; next }
+    insl && /^### 슬라이스 / {
+      if (id != "" && none) print id
+      id = $0; sub(/^### 슬라이스 /, "", id); sub(/ .*/, "", id); none = 0; next
+    }
+    insl && id != "" && /^\*\*화면\*\*: 없음[ \t]*$/ { none = 1 }
+    END { if (id != "" && none) print id }
+  ' "$1"
+}
+
+# slice_body <doc> <id> — the body of `### 슬라이스 <id>` inside
+# `## 구현 슬라이싱`, up to the next heading of level 3 or higher.
+slice_body() {
+  LC_ALL=C awk -v want="$2" '
+    /^ *(```|~~~)/ { fence = !fence; if (on) print; next }
+    fence { if (on) print; next }
+    /^## / { insl = ($0 ~ /^## 구현 슬라이싱[ \t]*$/); on = 0; next }
+    /^### / {
+      on = 0
+      if (insl && index($0, "### 슬라이스 ") == 1) {
+        id = $0; sub(/^### 슬라이스 /, "", id); sub(/ .*/, "", id)
+        if (id == want) on = 1
+      }
+      next
+    }
+    on { print }
+  ' "$1"
+}
+
+# cmd_drift_disposition <design doc> [--run-dir <dir> --ledger <file>
+# --manifest <file>] — one line `<k><TAB><disposition><TAB><line>` for every
+# line of the sidecar's `### 설계 문서 어긋남` block. `<k>` counts the block's
+# `- ` lines from 1; `<line>` is the line without its leading `- ` and its
+# trailing blanks (the line's verbatim text, the one every consumer compares).
+# The disposition is the first that holds:
+#   금지 절 — <section>       the line's heading is, or stands under, one of
+#                             `## 구현 슬라이싱`, `## 구현 시 검증 항목`,
+#                             `## 베이스 제약`, `## 시각 정합 기준`,
+#                             `## 검증 기록`
+#   화면 없는 슬라이스 문면 — 슬라이스 <id>
+#                             with all three run inputs: the line's document
+#                             wording stands verbatim in the section of a
+#                             `**화면**: 없음` slice of `## 구현 슬라이싱`, and
+#                             this run's ledger holds that segment's
+#                             `plan_sha256` row or its `상태=머지됨` row
+#   요구 결정 절              the heading is, or stands under,
+#                             `## 팀이 정한 요구 결정`, or the document wording
+#                             stands verbatim inside that section
+#   수정가능                  anything else — a collision with another binding
+#                             sentence is not judged here
+# With no run inputs the screen-less slice check is skipped. An empty block
+# (`없음`) prints nothing and exits 0; no sidecar or no block prints
+# `어긋남 블록 없음 — <reason>` and exits 1; a usage error or a missing
+# document exits 2. Reads only.
+cmd_drift_disposition() {
+  local doc='' rdir='' ledger='' manifest='' why body l k=0 v rest after title text top disp
+  local rid rows sl id
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --run-dir) [ $# -ge 2 ] || usage; rdir=$2; shift 2 ;;
+      --ledger) [ $# -ge 2 ] || usage; ledger=$2; shift 2 ;;
+      --manifest) [ $# -ge 2 ] || usage; manifest=$2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] || usage
+  if [ -n "$rdir$ledger$manifest" ]; then
+    [ -n "$rdir" ] && [ -n "$ledger" ] && [ -n "$manifest" ] || usage
+  fi
+  [ -f "$doc" ] || { echo "visual-check.sh drift-disposition: 설계 문서가 없다: $doc" >&2; exit 2; }
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "어긋남 블록 없음 — ${why}"; exit 1
+  fi
+  locate_sidecar "$doc" >/dev/null
+  [ -f "$SIDECAR" ] || { echo "어긋남 블록 없음 — 사이드카 없음 (${SIDECAR})"; exit 1; }
+  body=$(drift_block) || { echo "어긋남 블록 없음 — 사이드카에 ### 설계 문서 어긋남 이 없다"; exit 1; }
+  body=$(printf '%s\n' "$body" | norm_lines)
+  [ -n "$body" ] && [ "$body" != 없음 ] || exit 0
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT
+  rows="$WORK/rows"
+  : > "$rows"
+  : > "$WORK/planned"
+  if [ -n "$rdir" ]; then
+    rid=$(basename "$rdir")
+    run_scope_rows "$ledger" "$rid" > "$rows"
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      if grep -E '^- `stage-result` ' "$rows" | grep -F "| 세그먼트=$id |" | grep -qE '\| plan_sha256=[0-9a-f]{64}( |$)' \
+        || grep -E '^- `segment` ' "$rows" | grep -F "| id=$id |" | grep -qE '\| 상태=머지됨( |$)'; then
+        printf '%s\n' "$id" >> "$WORK/planned"
+      fi
+    done <<EOF
+$(screenless_slices "$doc")
+EOF
+  fi
+  while IFS= read -r l; do
+    case "$l" in '- '*) ;; *) continue ;; esac
+    k=$((k + 1))
+    v=$(printf '%s' "${l#- }" | sed 's/[[:space:]]*$//')
+    disp=수정가능
+    title=''; text=''
+    rest=$v
+    case "$rest" in
+      *' · '*' · 「'*'」 → '*)
+        after=${rest#*' · '}
+        title=${after%%' · 「'*}
+        text=${after#*' · 「'}
+        text=${text%%'」 → '*}
+        ;;
+    esac
+    top=''
+    [ -z "$title" ] || top=$(DRIFT_TITLE=$title heading_top_section "$doc")
+    case "$top" in
+      '구현 슬라이싱'|'구현 시 검증 항목'|'베이스 제약'|'시각 정합 기준'|'검증 기록')
+        disp="금지 절 — $top" ;;
+    esac
+    if [ "$disp" = 수정가능 ] && [ -s "$WORK/planned" ] && [ -n "$text" ] && [ "$text" != '(없음)' ]; then
+      while IFS= read -r sl; do
+        [ -n "$sl" ] || continue
+        if slice_body "$doc" "$sl" | LC_ALL=C grep -qF -e "$text"; then
+          disp="화면 없는 슬라이스 문면 — 슬라이스 $sl"; break
+        fi
+      done < "$WORK/planned"
+    fi
+    if [ "$disp" = 수정가능 ]; then
+      if [ "$top" = '팀이 정한 요구 결정' ]; then
+        disp='요구 결정 절'
+      elif [ -n "$text" ] && [ "$text" != '(없음)' ] \
+        && DRIFT_TITLE='팀이 정한 요구 결정' doc_section "$doc" | LC_ALL=C grep -qF -e "$text"; then
+        disp='요구 결정 절'
+      fi
+    fi
+    printf '%s\t%s\t%s\n' "$k" "$disp" "$v"
+  done <<EOF
+$body
+EOF
+}
+
 cmd_reuse() {
   local doc='' rec='' why owner state recf recsha want now full sys blocks id path bsha fp bnow verdict head repin=''
   while [ $# -gt 0 ]; do
@@ -1871,6 +2064,7 @@ case "$sub" in
   system-users) cmd_system_users "$@" ;;
   runtime-users) cmd_runtime_users "$@" ;;
   run-state) cmd_run_state "$@" ;;
+  drift-disposition) cmd_drift_disposition "$@" ;;
   reuse) cmd_reuse "$@" ;;
   pin) cmd_pin "$@" ;;
   since-approval) cmd_since_approval "$@" ;;
