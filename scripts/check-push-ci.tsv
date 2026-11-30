@@ -18,6 +18,7 @@
 # plugins/cc-cmds/skills/_common/stage-policy.md are never added: every heavy
 # goal reads them, and gate.sh changes run test-gate sections locally anyway.
 run/scripts/test-rekick.sh	plugins/cc-cmds/orchestrator/rekick.sh plugins/cc-cmds/orchestrator/kickoff-defaults.sh scripts/run-fixture.sh tests/fixtures/rekick/
+run/scripts/test-rekick-part2.sh	plugins/cc-cmds/orchestrator/rekick.sh plugins/cc-cmds/orchestrator/kickoff-defaults.sh scripts/run-fixture.sh tests/fixtures/rekick/
 run/scripts/test-rekick-adopt.sh	plugins/cc-cmds/orchestrator/rekick.sh plugins/cc-cmds/orchestrator/kickoff-defaults.sh scripts/run-fixture.sh tests/fixtures/rekick/
 run/scripts/test-solo-audit-experiment.sh	scripts/solo-audit-experiment.sh scripts/solo-audit-compare.sh tests/fixtures/solo-audit-experiment/
 run/scripts/test-solo-audit-experiment-part2.sh	scripts/solo-audit-experiment.sh scripts/solo-audit-compare.sh tests/fixtures/solo-audit-experiment/
