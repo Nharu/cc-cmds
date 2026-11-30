@@ -791,6 +791,8 @@ check "라우터 두 사본의 전경 시한과 분리 실행 문단이 바이�
 # while it runs must wait again rather than ask a person for its evidence.
 check "그 문단이 진행 중인 분리 실행과 그 거절을 사유=대기 로 기다리게 한다" \
   "$(printf '%s\n' "$cx_para_ap" | grep -c '`분리.상태` reads `진행`.*end the shift with `사유=대기`.*already has a live detached execution.*end the shift with `사유=대기`')" "1"
+check "교대 사본의 경로 3 이 살아 있는 분리 실행 때문의 거절을 사람 질문에서 뺀다" \
+  "$(grep -c '^3\. \*\*Outside the authorization\*\*.*refuses a detached start because the run already has a live detached execution is not such a refusal.*the shift ends `사유=대기`' "$RS_REFS/termination.md" || true)" "1"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=9 | P0=0 | P1=1 | 리뷰 HEAD=aaa0009 | 리포트 경로=/abs/s8-9.md\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=10 | P0=0 | P1=1 | 리뷰 HEAD=aaa0010 | 리포트 경로=/abs/s8-10.md | 모드=전체\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=11 | P0=0 | P1=0 | 리뷰 HEAD=aaa0011 | 리포트 경로=/abs/s8-11.md | 모드=델타 | 기준 사이클=10\n' >> "$LEDGER"
