@@ -3384,6 +3384,12 @@ apply/*.sup apply/*.sup
 apply/*.sup.start apply/*.sup.start
 apply/*.sup.self apply/*.sup.self
 apply/*.sup.self.start apply/*.sup.self.start
+clause-exec clause-exec/*.launch
+clause-exec/*.launch clause-exec/*.launch
+clause-exec/*.sup clause-exec/*.sup
+clause-exec/*.sup.start clause-exec/*.sup.start
+clause-exec/*.sup.self clause-exec/*.sup.self
+clause-exec/*.sup.self.start clause-exec/*.sup.self.start
 *.waiting *.waiting
 shift.live shift.live
 relay.live relay.live

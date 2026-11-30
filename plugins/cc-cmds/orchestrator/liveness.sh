@@ -282,15 +282,72 @@ cc_apply_supervisor_is_live() {
   # token is written before the detach, so for a moment it is the only record.
   # The consumed token's mtime is not read — `mv` keeps the mtime of the write,
   # so it says when the launch was written, not when the supervisor took it.
-  local d="$1/apply" seg="$2" mt now
-  [ -n "$1" ] && [ -n "$seg" ] || return 1
-  cc__apply_pair_live "$d/$seg.sup" "$d/$seg.sup.start" && return 0
-  cc__apply_pair_live "$d/$seg.sup.self" "$d/$seg.sup.self.start" && return 0
-  [ -f "$d/$seg.launch" ] || return 1
-  mt=$(cc_mtime "$d/$seg.launch")
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  cc__detached_records_live "$1/apply" "$2"
+}
+
+cc__detached_records_live() {
+  # cc__detached_records_live <records dir> <name> — the judgement of a
+  # detached supervisor whose records are `<dir>/<name>.sup`, `.sup.start`,
+  # `.sup.self`, `.sup.self.start` and `.launch`: either pid pair alive, or an
+  # unconsumed launch token at most 60 seconds old. The apply supervisor and the
+  # detached clause execution share it, so the two cannot be judged two ways.
+  local d="$1" n="$2" mt now
+  [ -n "$d" ] && [ -n "$n" ] || return 1
+  cc__apply_pair_live "$d/$n.sup" "$d/$n.sup.start" && return 0
+  cc__apply_pair_live "$d/$n.sup.self" "$d/$n.sup.self.start" && return 0
+  [ -f "$d/$n.launch" ] || return 1
+  mt=$(cc_mtime "$d/$n.launch")
   [ -n "$mt" ] || return 1
   now=$(date -u +%s)
   [ $((now - mt)) -le 60 ]
+}
+
+cc_supervisor_key_is_live() {
+  # cc_supervisor_key_is_live <run-dir> <key> — succeeds while the detached
+  # supervised run the key names is up, or about to be. `apply:<seg>` is a
+  # detached apply (records under `apply/`), `cx:<clause id>#<round>` a
+  # detached clause execution (records under `clause-exec/`, named
+  # `<clause id>#<round>`). Any other key fails. THE ONE JUDGEMENT of a live
+  # supervised run: the relay's wait and wake sets, the run's settlement, the
+  # watcher, the attention record, the rekick report and the dashboard's port
+  # all read it, so a new key kind is added here once.
+  local run_dir="$1" k="$2"
+  [ -n "$run_dir" ] || return 1
+  case "$k" in
+    apply:?*) cc__detached_records_live "$run_dir/apply" "${k#apply:}" ;;
+    cx:?*) cc__detached_records_live "$run_dir/clause-exec" "${k#cx:}" ;;
+    *) return 1 ;;
+  esac
+}
+
+cc_supervised_keys() {
+  # cc_supervised_keys <run-dir> — the keys of the live detached supervised
+  # runs, comma-joined in a fixed order (applies, then clause executions), or
+  # empty. Each record file names one key; a key is printed once and only when
+  # `cc_supervisor_key_is_live` holds for it.
+  local run_dir="$1" f k keys="" seen=" "
+  [ -n "$run_dir" ] || return 0
+  for f in "$run_dir"/apply/*.sup "$run_dir"/apply/*.sup.self "$run_dir"/apply/*.launch \
+           "$run_dir"/clause-exec/*.sup "$run_dir"/clause-exec/*.sup.self "$run_dir"/clause-exec/*.launch; do
+    [ -f "$f" ] || continue
+    k=${f##*/}
+    case "$k" in *.sup.self) k=${k%.sup.self} ;; *.sup) k=${k%.sup} ;; *.launch) k=${k%.launch} ;; esac
+    [ -n "$k" ] || continue
+    case "$f" in */clause-exec/*) k="cx:$k" ;; *) k="apply:$k" ;; esac
+    case "$seen" in *" $k "*) continue ;; esac
+    seen="$seen$k "
+    if cc_supervisor_key_is_live "$run_dir" "$k"; then
+      keys="${keys:+$keys,}$k"
+    fi
+  done
+  printf '%s' "$keys"
+}
+
+cc_supervised_run_is_live() {
+  # cc_supervised_run_is_live <run-dir> — succeeds while any detached
+  # supervised run (`apply:` or `cx:`) of the run is live.
+  [ -n "$(cc_supervised_keys "$1")" ]
 }
 
 cc_segment_apply_phase() {
@@ -473,8 +530,10 @@ cc_relay_wait_stages() {
   # A DETACHED APPLY IS WAITED ON TOO, under the key `apply:<seg>`: its records
   # sit under `apply/`, where neither stage predicate looks, and it is judged
   # by `cc_apply_supervisor_is_live`. It is not a stage — the stage count and
-  # the orphan sweep read only the run directory itself.
-  local run_dir="$1" f k keys="" seen=" "
+  # the orphan sweep read only the run directory itself. A DETACHED CLAUSE
+  # EXECUTION is waited on the same way, under `cx:<clause id>#<round>`, its
+  # records under `clause-exec/`. Both come from `cc_supervised_keys`.
+  local run_dir="$1" f k keys="" seen=" " sk
   [ -n "$run_dir" ] || return 0
   for f in "$run_dir"/*.pid "$run_dir"/*.sup; do
     [ -f "$f" ] || continue
@@ -487,18 +546,8 @@ cc_relay_wait_stages() {
       keys="${keys:+$keys,}$k"
     fi
   done
-  for f in "$run_dir"/apply/*.sup "$run_dir"/apply/*.sup.self "$run_dir"/apply/*.launch; do
-    [ -f "$f" ] || continue
-    k=${f##*/}
-    case "$k" in *.sup.self) k=${k%.sup.self} ;; *.sup) k=${k%.sup} ;; *.launch) k=${k%.launch} ;; esac
-    [ -n "$k" ] || continue
-    k="apply:$k"
-    case "$seen" in *" $k "*) continue ;; esac
-    seen="$seen$k "
-    if cc_apply_supervisor_is_live "$run_dir" "${k#apply:}"; then
-      keys="${keys:+$keys,}$k"
-    fi
-  done
+  sk=$(cc_supervised_keys "$run_dir")
+  [ -z "$sk" ] || keys="${keys:+$keys,}$sk"
   printf '%s' "$keys"
 }
 
@@ -1249,11 +1298,12 @@ cc_relay_wake_keys() {
   esac
   for k in $(cc_relay_field "$run_dir" stages | tr ',' ' '); do
     [ "$k" != "-" ] || continue
-    # An `apply:<seg>` key is a detached apply, judged where its records are;
-    # read as a stage it would wake the relay on every poll while it runs.
+    # An `apply:<seg>` or `cx:<clause id>#<round>` key is a detached supervised
+    # run, judged where its records are; read as a stage it would wake the
+    # relay on every poll while it runs.
     case "$k" in
-      apply:*)
-        cc_apply_supervisor_is_live "$run_dir" "${k#apply:}" || printf 'st:%s\t\n' "$k"
+      apply:*|cx:*)
+        cc_supervisor_key_is_live "$run_dir" "$k" || printf 'st:%s\t\n' "$k"
         continue ;;
     esac
     if ! cc_stage_is_live "$run_dir" "$k" && ! cc_supervisor_is_live "$run_dir" "$k"; then
@@ -2740,8 +2790,9 @@ cc_run_settled_for_report() {
   # `cc_relay_wait_stages`, the one enumeration of `apply/` records; it is read
   # here and not in `cc_run_state`, so the status line's tokens stay as they are.
   # A supervisor that died leaves no live key, and its run settles as before.
+  # A live detached clause execution (`cx:`) holds the run open the same way.
   local run_dir="$1" ledger="$2" abandon="${3:-}" s idle
-  case ",$(cc_relay_wait_stages "$run_dir")," in *,apply:*) return 1 ;; esac
+  cc_supervised_run_is_live "$run_dir" && return 1
   if [ -n "$abandon" ]; then
     s=$(cc_run_state "$run_dir" "$ledger" "" "$abandon")
   else

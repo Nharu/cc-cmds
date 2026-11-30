@@ -26,6 +26,9 @@
 # origin-worktree, so nothing here touches the checkout the tests run from.
 #
 # Usage: bash scripts/test-gate.sh [--list | --sections <id>[,<id>...] | --run-one <id>]
+#        bash scripts/test-gate.sh --sections 전량 [--estimate]
+#                                   every section `--list` names, in
+#                                   CC_TEST_GATE_LANES lanes (4 when unset)
 #        bash scripts/test-gate.sh --digests [--from <file>]
 #        bash scripts/test-gate.sh --sections <id>[,<id>...] --cut-digest
 #
@@ -144,6 +147,30 @@ export CC_CMDS_ATTENTION
 GATE_ACT_CWD_INHERITED="${GATE_ACT_CWD:-}"
 tg_unattended=0
 [ -z "${CC_PIPELINE_RUN_ID:-}" ] || tg_unattended=1
+# THE WHOLE-SUITE MARKER IS CHECKED HERE, BEFORE THE RUN DIRECTORY IS FORGOTTEN.
+# `--sections 전량` runs every section in an unattended run only inside the
+# gate's own clause-exec, and the gate proves that by exporting
+# `CC_GATE_CLAUSE_EXEC` with a value it made for that one execution and kept as
+# the first line of a `clause-exec/<절>#<회차>.mark` file of the run. A value no
+# such file holds is no proof, so it is treated as absent. The variable is
+# dropped either way: every fixture call below, and every lane, runs without it.
+tg_cx_ok=0
+tg_cx_v="${CC_GATE_CLAUSE_EXEC:-}"
+if [ "$tg_unattended" = "1" ] && [ "${#tg_cx_v}" = "64" ] \
+   && [ -n "${CC_PIPELINE_RUN_DIR:-}" ] && [ -d "$CC_PIPELINE_RUN_DIR/clause-exec" ]; then
+  case "$tg_cx_v" in
+    *[!0-9a-f]*) ;;
+    *)
+      for tg_cx_f in "$CC_PIPELINE_RUN_DIR"/clause-exec/*.mark; do
+        [ -f "$tg_cx_f" ] || continue
+        if [ "$(sed -n '1p' "$tg_cx_f" 2>/dev/null | tr -d '[:space:]')" = "$tg_cx_v" ]; then
+          tg_cx_ok=1
+          break
+        fi
+      done ;;
+  esac
+fi
+unset CC_GATE_CLAUSE_EXEC tg_cx_f tg_cx_v
 for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
 unset GATE_ACT_CWD
 # The tmux location goes as well. Every `plan`/`act`/`exec` by the router passes
@@ -431,6 +458,29 @@ if [ "$sections_strict" = "1" ]; then
       exit 2 ;;
   esac
 fi
+# `--sections 전량` IS EVERY SECTION `--list` NAMES, RUN IN LANES. It is told
+# apart before any other check of the value, it names no other id beside it,
+# and it takes no query but `--estimate`: the outer call runs no section of its
+# own and hands each lane a `--sections` of the ids that lane drew, so the cut
+# digest, the timing table and the rest have no single cut to answer for. The
+# other modes keep the mutual exclusion they have with `--sections`.
+tg_all=0
+if [ "$sections_given" = "1" ] && [ "$sections_strict" != "1" ]; then
+  case ",$sections_want," in
+    ,전량,) tg_all=1 ;;
+    *,전량,*)
+      printf 'test-gate: --sections 전량 은 다른 절 id 와 함께 쓰지 않습니다 (받은 것: 「%s」)\n' "$sections_want" >&2
+      exit 2 ;;
+  esac
+fi
+if [ "$tg_all" = "1" ]; then
+  if [ "$sections_list" = "1" ] || [ "$est_goals_given" = "1" ] || [ "$est_table_given" = "1" ] \
+     || [ -n "$rec_add_file" ] || [ "$digests_mode" = "1" ] || [ "$digests_from_given" = "1" ] \
+     || [ "$cutdig_mode" = "1" ] || [ -n "$oracle_mode" ]; then
+    printf 'test-gate: --sections 전량 은 --estimate 밖의 조회 인자와 함께 쓰지 않습니다\n' >&2
+    exit 2
+  fi
+fi
 # AN EMPTY SELECTION STOPS. An unknown id stops below and `--run-one ''` stops
 # just above. An empty `--sections` once printed nothing and ran all of it, so
 # a dispatcher whose id list came back empty billed the whole suite while
@@ -488,6 +538,14 @@ fi
 # stops here, before the slot re-exec, and runs no section.
 if [ "$full_mode" = "1" ] && [ "$tg_unattended" = "1" ]; then
   printf 'test-gate: 무인 런에서는 전량을 돌리지 않습니다 — 중단 기록을 쓰고 사람의 결정을 기다립니다(사람이 직접 --full 을 돌리거나 CI 브랜치 전량을 띄웁니다)\n' >&2
+  exit 2
+fi
+# `--sections 전량` in an unattended run is the gate's clause-exec or nothing.
+# The marker was checked against the run's own records at the top; without it
+# the call stops in the same shape as `--full` above. An estimate runs nothing
+# and is not stopped.
+if [ "$tg_all" = "1" ] && [ "$tg_unattended" = "1" ] && [ "$tg_cx_ok" != "1" ] && [ "$est_mode" != "1" ]; then
+  printf 'test-gate: 무인 런에서는 전량을 돌리지 않습니다 — --sections 전량 은 게이트의 종료 절 실행(act --kind clause-exec) 안에서만 돕니다 · 중단 기록을 쓰고 사람의 결정을 기다립니다(사람이 직접 --full 을 돌리거나 CI 브랜치 전량을 띄웁니다)\n' >&2
   exit 2
 fi
 # A CALL THAT NAMES NOTHING IS `--changed`. Only the outer call: the oracle
@@ -1853,6 +1911,96 @@ if [ "$est_mode" = "1" ] && [ -z "$sections_want" ]; then
   exit 0
 fi
 
+# `--sections 전량` — EVERY SECTION, IN `CC_TEST_GATE_LANES` LANES (4 when unset).
+#
+# THE LANES ARE THE MAKEFILE'S `gate-shard` LANES, called and not copied. That
+# target already runs rows of one table at once on one host, each lane with a
+# TMPDIR of its own, judges a lane failed on a non-zero exit and on a missing
+# total line alike, and fails when any lane did — so the whole-suite run here
+# and CI's shards judge the same way. The table is `scripts/gate-shard.sh
+# --table`, weighed with `scripts/gate-timing.tsv` when it exists and by each
+# section's span when it does not; one row is one lane. Each lane calls this
+# suite with `--sections <the ids it drew>`, never `전량`, so a lane does not
+# come back here and does not reach the last fence below.
+#
+# This process holds the host slot, when slots are on, for all the lanes; the
+# lanes carry `CC_TEST_SLOT_HELD=1` and ask for none, and the timing record is
+# `off` for them as it is for every child. The last line is one total over the
+# lanes; the failed sections of every lane are gathered on stderr.
+tg_all_ids() {
+  printf '%s\n' "$sec_idx" | sed -n 's/^SEC [0-9]* [0-9]* \([^ ]*\) .*$/\1/p' \
+    | sed '/^-$/d' | paste -sd, -
+}
+tg_all_lanes() {
+  local l="${CC_TEST_GATE_LANES:-4}"
+  case "$l" in
+    ''|*[!0-9]*|0) printf 'test-gate: CC_TEST_GATE_LANES 는 1 이상의 정수입니다: 「%s」\n' "$l" >&2; return 2 ;;
+  esac
+  printf '%s' "$l"
+}
+if [ "$tg_all" = "1" ]; then
+  tg_all_l=$(tg_all_lanes) || exit 2
+  sections_want=$(tg_all_ids)
+  if [ -z "$sections_want" ]; then
+    printf 'test-gate: --sections 전량 이 펼칠 절이 없습니다 — 절을 돌리지 않고 멈춥니다\n' >&2
+    exit 2
+  fi
+  if [ "$est_mode" != "1" ]; then
+    tg_all_root=$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd) || tg_all_root=""
+    if [ -z "$tg_all_root" ] || [ "$SELF" != "$tg_all_root/scripts/${SELF##*/}" ] \
+       || [ "${SELF##*/}" != "test-gate.sh" ] || [ ! -f "$tg_all_root/Makefile" ] \
+       || [ ! -f "$tg_all_root/scripts/gate-shard.sh" ]; then
+      printf 'test-gate: --sections 전량 은 Makefile 과 scripts/gate-shard.sh 옆의 scripts/test-gate.sh 로만 돕니다 (이 파일: %s) — 절을 돌리지 않고 멈춥니다\n' "$SELF" >&2
+      exit 2
+    fi
+    tg_all_dir=$(mktemp -d "${TMPDIR:-/tmp}/cc-gate-all.XXXXXX") || exit 2
+    tg_all_tflag=()
+    [ ! -f "$tg_all_root/scripts/gate-timing.tsv" ] \
+      || tg_all_tflag=(--timing "$tg_all_root/scripts/gate-timing.tsv")
+    if ! (cd "$tg_all_root" && bash scripts/gate-shard.sh --shards "$tg_all_l" \
+            ${tg_all_tflag[@]+"${tg_all_tflag[@]}"} --table) > "$tg_all_dir/table.tsv" < /dev/null; then
+      printf 'test-gate: --sections 전량 의 레인 표를 만들지 못했습니다 (scripts/gate-shard.sh --table) — 절을 돌리지 않고 멈춥니다\n' >&2
+      rm -rf "$tg_all_dir"
+      exit 2
+    fi
+    tg_all_rows=$(grep -c . "$tg_all_dir/table.tsv" || true)
+    printf 'test-gate: 전량 — 절 %s개를 레인 %s개로 돕니다\n' \
+      "$(printf '%s\n' "$sections_want" | tr ',' '\n' | grep -c .)" "$tg_all_rows" >&2
+    tg_all_rc=0
+    ( cd "$tg_all_root" && env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL CC_TEST_SLOT_HELD=1 \
+        make --no-print-directory gate-shard SHARD=1 GATE_SHARDS=1 GATE_LANES="$tg_all_rows" \
+          GATE_EXTRA=0 GATE_TABLE="$tg_all_dir/table.tsv" GATE_OUT_DIR="$tg_all_dir/lanes" ) < /dev/null \
+      || tg_all_rc=$?
+    tg_all_p=0; tg_all_f=0; tg_all_failed=""
+    for tg_all_res in "$tg_all_dir"/lanes/result-*.tsv; do
+      [ -f "$tg_all_res" ] || continue
+      tg_all_sum=$(cut -f3 "$tg_all_res")
+      case "$tg_all_sum" in
+        'test-gate: '*' passed, '*' failed')
+          tg_all_n=${tg_all_sum#test-gate: }
+          tg_all_p=$((tg_all_p + ${tg_all_n%% passed*}))
+          tg_all_n=${tg_all_n#* passed, }
+          tg_all_f=$((tg_all_f + ${tg_all_n%% failed}))
+          ;;
+      esac
+      tg_all_k=$(cut -f1 "$tg_all_res")
+      tg_all_ids_f=$(sed -n 's/^test-gate: 실패한 절만 다시 — bash scripts\/test-gate.sh --sections //p' \
+        "$tg_all_dir/lanes/lane-$tg_all_k.out" 2>/dev/null | tail -n 1)
+      [ -z "$tg_all_ids_f" ] || tg_all_failed="$tg_all_failed${tg_all_failed:+,}$tg_all_ids_f"
+    done
+    if [ "$tg_all_rc" != "0" ] && [ -n "$tg_all_failed" ]; then
+      printf 'test-gate: 전량 — 실패한 절 — %s\n' "$tg_all_failed" >&2
+      printf 'test-gate: 실패한 절만 다시 — bash scripts/test-gate.sh --sections %s\n' "$tg_all_failed" >&2
+    elif [ "$tg_all_rc" != "0" ]; then
+      printf 'test-gate: 전량 — 레인이 실패했습니다 (종료 코드 %s, 실패한 절을 가리지 못함 — 위의 gate-shard 줄)\n' "$tg_all_rc" >&2
+    fi
+    rm -rf "$tg_all_dir"
+    printf 'test-gate: %d passed, %d failed\n' "$tg_all_p" "$tg_all_f"
+    [ "$tg_all_rc" = "0" ] && [ "$tg_all_f" = "0" ] || exit 1
+    exit 0
+  fi
+fi
+
 if [ -n "$sections_want" ] && [ -n "$sec_idx" ]; then
   sec_ranges=""
   sec_miss=""
@@ -1967,6 +2115,20 @@ FRONTEOF
   fi
   if [ "$est_mode" = "1" ]; then
     tg_rec_path=$(tg_record_path) || tg_rec_path=""
+    if [ "$tg_all" = "1" ]; then
+      # The whole suite's estimate, and the wall clock of the lanes beside it:
+      # the total divided by the lane count, which is what the lanes would take
+      # if the table balanced them exactly.
+      tg_all_est=$(tg_estimate_print "$tg_rec_path")
+      printf '%s\n' "$tg_all_est"
+      tg_all_tot=$(printf '%s\n' "$tg_all_est" | sed -n 's/^test-gate: 예상 합계 — \([0-9]*\)초$/\1/p' | tail -n 1)
+      if [ -n "$tg_all_tot" ]; then
+        printf 'test-gate: 레인 %s개 벽시계 예상 — %d초\n' "$tg_all_l" "$(( (tg_all_tot + tg_all_l - 1) / tg_all_l ))"
+      else
+        printf 'test-gate: 레인 %s개 벽시계 예상 — 없음 (실측이 없다)\n' "$tg_all_l"
+      fi
+      exit 0
+    fi
     tg_estimate_print "$tg_rec_path"
     exit 0
   fi
@@ -4882,6 +5044,27 @@ pre_cone() {
   cx_xrow() { cap_rows '종료 절 실행' | tail -1; }
   cx_cl() {  # cx_cl <id> <jq 식> — one expression over that clause's `clauses[]` element
     cap_snap "$CX_SEAT" '' | jq -r --arg i "$1" "[.clauses[] | select(.id == \$i)] | first | $2"
+  }
+  # The detached clause execution (34qx) reads these besides.
+  cx_xa() {  # cx_xa — the anchor the last call printed on its `분리 시작` line, or nothing
+    { grep -oE '\[clause-exec\] 분리 시작 A-[0-9a-f]{8}' "$CAP_ERR" || true; } | tail -1 | sed 's/^.*시작 //'
+  }
+  cx_of() {  # cx_of <계열> <절> — that series' rows of one clause
+    cap_rows "$1" | { grep -F "| 절=$2 |" || true; }
+  }
+  cx_nof() { cx_of "$1" "$2" | grep -c . || true; }
+  cx_keys() { ( . "$LIVENESS"; cc_supervised_keys "$CAP_DIR" ); }
+  cx_wait_set() { ( . "$LIVENESS"; cc_relay_wait_stages "$CAP_DIR" ); }
+  cx_key_sh() {  # cx_key_sh <키> — `live` or `dead` by the shell predicate
+    if ( . "$LIVENESS"; cc_supervisor_key_is_live "$CAP_DIR" "$1" ); then echo live; else echo dead; fi
+  }
+  cx_key_py() {  # cx_key_py <키> — `live` or `dead` by the dashboard's port of it
+    python3 - "$repo_root/plugins/cc-cmds/orchestrator" "$CAP_DIR" "$1" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import dashboard_read as d
+print("live" if d.supervisor_key_is_live(sys.argv[2], sys.argv[3], d.ProcTable(), time.time()) else "dead")
+PY
   }
 
   # THE SEAT-APPLY FIXTURES (34s 첫 답 · 34t 승계) SHARE THESE, so that each of
@@ -8565,6 +8748,80 @@ else
   bad "0j 선택 픽스처" "임시 저장소를 만들지 못했습니다"
 fi
 rm -rf "$chg_dir"
+
+# ---------------------------------------------------------------------------
+# 0jw. `--sections 전량` runs every section in lanes, and in an unattended run only under the gate's marker
+# --- section: 0jw | group: static | covers: - | anchors: 0jw: 전량은 다른 절 id 와 섞이지 않는다, 0jw: 표지 없는 무인 런의 전량은 절 없이 종료 2 로 멈춘다, 0jw: 런 기록에 없는 표지 값은 표지가 아니다, 0jw: 표지가 맞는 무인 런의 전량은 레인으로 돌고 판정 한 줄로 끝난다, 0jw: 레인은 절을 지명받아 돌고 빈 선택 울타리에 걸리지 않는다, 0jw: 레인의 실패는 실패한 절과 종료 1 로 모인다, 0jw: 전량의 예상은 레인 벽시계 줄을 낸다 ---
+# ---------------------------------------------------------------------------
+# The fixture suite is this file's head and tail around three tiny sections,
+# beside a copy of the Makefile and the partitioner, so the lanes run the real
+# `gate-shard` target and the real selector on sections that take a second.
+# The second section fails when `CC_TGA_FAIL` is set. A marker is a 64-hex
+# value a `clause-exec/<절>#<회차>.mark` file of the run holds as its first line.
+tga_dir=$(mktemp -d "${TMPDIR:-/tmp}/cc-gate-all-fx.XXXXXX")
+mkdir -p "$tga_dir/fx/scripts" "$tga_dir/rd/clause-exec"
+cp "$repo_root/Makefile" "$tga_dir/fx/"
+cp "$repo_root/scripts/gate-shard.sh" "$repo_root/scripts/wait-fixture.sh" "$tga_dir/fx/scripts/"
+{
+  sed -n '1,/^# --- preamble-end ---$/p' "$repo_root/scripts/test-gate.sh"
+  printf '%s\n' \
+    '# --- 9901. 첫 절 ---' \
+    '# --- section: 9901 | group: static | covers: - | anchors: 9901: 첫 절이 돈다 ---' \
+    'check "9901: 첫 절이 돈다" "a" "a"' \
+    '# --- 9902. 둘째 절 ---' \
+    '# --- section: 9902 | group: static | covers: - | anchors: 9902: 둘째 절이 돈다 ---' \
+    'check "9902: 둘째 절이 돈다" "${CC_TGA_FAIL:-a}" "a"' \
+    '# --- 9903. 셋째 절 ---' \
+    '# --- section: 9903 | group: static | covers: - | anchors: 9903: 셋째 절이 돈다 ---' \
+    'check "9903: 셋째 절이 돈다" "a" "a"'
+  sed -n '/^# --- epilogue-begin ---$/,$p' "$repo_root/scripts/test-gate.sh"
+} > "$tga_dir/fx/scripts/test-gate.sh"
+tga_mark=$(printf '%064d' 5)
+printf '%s\n' "$tga_mark" > "$tga_dir/rd/clause-exec/X#1.mark"
+tga_call() {  # tga_call <꼬리표> <env 할당…> bash <스위트> <인자…> — leaves the output in <꼬리표>.out, prints the exit status
+  local tag="$1" p
+  shift
+  ( env -u CC_TEST_GATE_ORACLE_INNER -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_RUN_DIR -u CC_GATE_CLAUSE_EXEC \
+      TMPDIR="$tga_dir" CC_GATE_TIMING_OUT="$tga_dir/$tag.tsv" CC_TEST_GATE_REPO_ROOT="$repo_root" \
+      CC_TEST_GATE_LANES=2 "$@" > "$tga_dir/$tag.out" 2>&1
+    printf '%s' "$?" > "$tga_dir/$tag.rc" ) < /dev/null &
+  p=$!
+  if ! wait_pid_gone "$p"; then
+    pkill -f "$tga_dir/" 2>/dev/null || true
+    kill "$p" 2>/dev/null || true
+    printf '안끝남' > "$tga_dir/$tag.rc"
+  fi
+  cat "$tga_dir/$tag.rc" 2>/dev/null
+}
+tga_has() { grep -c -- "$2" "$tga_dir/$1.out" 2>/dev/null || true; }
+tga_runs() { grep -c -E '^(PASS|FAIL): ' "$tga_dir/$1.out" 2>/dev/null || true; }
+tga_fx="$tga_dir/fx/scripts/test-gate.sh"
+
+check "0jw: 전량은 다른 절 id 와 섞이지 않는다" \
+  "$(tga_call mix bash "$tga_fx" --sections 전량,9901)|$(tga_runs mix)|$(tga_has mix '^test-gate: --sections 전량 은 다른 절 id 와 함께 쓰지 않습니다')" "2|0|1"
+check "0jw: 표지 없는 무인 런의 전량은 절 없이 종료 2 로 멈춘다" \
+  "$(tga_call nomark CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" bash "$tga_fx" --sections 전량)|$(tga_runs nomark)|$(tga_has nomark '^test-gate: 무인 런에서는 전량을 돌리지 않습니다 — --sections 전량 은 게이트의 종료 절 실행')" \
+  "2|0|1"
+check "0jw: 런 기록에 없는 표지 값은 표지가 아니다" \
+  "$(tga_call badmark CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$(printf '%064d' 6)" bash "$tga_fx" --sections 전량)|$(tga_runs badmark)" \
+  "2|0"
+# Every lane runs the preamble's own checks as well, so the total is the
+# number of PASS lines the lanes printed, not the three fixture sections.
+tga_rc=$(tga_call ok CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
+check "0jw: 표지가 맞는 무인 런의 전량은 레인으로 돌고 판정 한 줄로 끝난다" \
+  "$tga_rc|$(tga_has ok '^test-gate: 전량 — 절 3개를 레인 2개로 돕니다')|$(tga_has ok '^PASS: 990[123]: ')|$(tail -n 1 "$tga_dir/ok.out")" \
+  "0|1|3|test-gate: $(tga_has ok '^PASS: ') passed, 0 failed"
+[ "$tga_rc" = "0" ] || sed 's/^/  0jw: /' "$tga_dir/ok.out" | tail -n 20
+check "0jw: 레인은 절을 지명받아 돌고 빈 선택 울타리에 걸리지 않는다" \
+  "$(tga_has ok '전량은 --full 로만')|$(tga_has ok '^=== gate row ')" "0|2"
+tga_rc=$(tga_call bad CC_TGA_FAIL=b CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
+check "0jw: 레인의 실패는 실패한 절과 종료 1 로 모인다" \
+  "$tga_rc|$(tga_has bad '^test-gate: 전량 — 실패한 절 — 9902$')|$(tail -n 1 "$tga_dir/bad.out")" \
+  "1|1|test-gate: $(tga_has bad '^PASS: ') passed, 1 failed"
+check "0jw: 전량의 예상은 레인 벽시계 줄을 낸다" \
+  "$(tga_call est bash "$tga_fx" --sections 전량 --estimate)|$(tga_has est '^test-gate: 레인 2개 벽시계 예상 — ')|$(tga_has est '^=== gate row ')" \
+  "0|1|0"
+rm -rf "$tga_dir"
 
 # ---------------------------------------------------------------------------
 # 1. The snapshot is a JSON object, not a table
@@ -42886,6 +43143,233 @@ rmdir "$CX_TWT/scripts" 2>/dev/null || true
 unset CX_MADE
 if [ -n "$QT_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QT_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QT_PREV_AR"
+
+# --- 34qx. 종료 절의 분리 실행 — 끊긴 실행기 아래에서 돌고 결과 행을 나중에 쓴다 ---
+# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay | anchors: 34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다, 34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다 ---
+#
+# A DETACHED CLAUSE EXECUTION (`분리=예`) RUNS UNDER A RUNNER THE GATE STARTS
+# CUT FROM ITS CALLER, so neither the shift's tool-call limit nor the shift's
+# end reaches the command. The act returns 0 with a `종료 절 분리 시작` row and
+# the `분리 시작` line; the runner writes the `종료 절 실행` row with `분리=예`
+# and the start's anchor once the command ends. While it runs, its `cx:` key is
+# live in the relay's wait set and the snapshot's `분리` shows it; a runner
+# that died without its row is settled `중단` by the reaper before the next act.
+#
+# The command waits on a release file this section writes, so every assertion
+# about a running execution reads it while it runs, not after a sleep raced it.
+# The foreground limit is shortened to 2 seconds and the detached one to 120,
+# so a detached limit above the foreground one stands without the run's real
+# values.
+CX_SEC=34qx
+QX_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QX_PREV_RO="${CC_GATE_TOKEN_RO-}"; QX_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=qx-ro-fixture
+QX_STORE="$WORK/qx-store"; mkdir -p "$QX_STORE"
+qx_deadline() {  # qx_deadline <시각> — the cap manifest's `벽시계 마감` set to it
+  local line
+  : > "$CAP_NM.t"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '**벽시계 마감**: '*) line="**벽시계 마감**: $1" ;; esac
+    printf '%s\n' "$line" >> "$CAP_NM.t"
+  done < "$CAP_NM"
+  mv "$CAP_NM.t" "$CAP_NM"
+}
+qx_settled() {  # qx_settled <절> <행 수> — that many result rows, and no live key
+  [ "$(cx_nof '종료 절 실행' "$1")" = "$2" ] && [ -z "$(cx_keys)" ]
+}
+qx_dead() { [ "$(cx_key_sh "$1")" = "dead" ]; }
+cx_fx RQXA '- `종료 절` | id=D1 | 문면=분리 실행이 끝까지 돈다' \
+           '- `종료 절` | id=D2 | 문면=실행기가 죽는다' \
+           '- `종료 절` | id=D3 | 문면=쓰기 표면' \
+           '- `종료 절` | id=D4 | 문면=둘째 동시 시작' \
+           '- `종료 절` | id=D5 | 문면=마감에 깎인 시한' \
+           '- `종료 절` | id=D6 | 문면=전경 시한 뒤의 분리 한 번' \
+           '- `종료 절` | id=D7 | 문면=argv 불일치' \
+           '- `종료 절` | id=D8 | 문면=실행기가 신호를 받는다' \
+           '- `종료 절` | id=D9 | 문면=거두기를 부르는 읽기' \
+           '- `사전 인가` | 형태=sh scripts/qx-run.sh | 사유=분리 실행 확인' \
+           '- `사전 인가` | 형태=sh scripts/qx-w.sh | 사유=쓰기 표면의 분리 거절'
+cx_script qx-run.sh ": > '$QX_STORE/started-'\"\${1:-x}\"
+i=0
+while [ ! -e '$QX_STORE/release-'\"\${1:-x}\" ] && [ \"\$i\" -lt 600 ]; do sleep 0.2; i=\$((i + 1)); done
+echo \"done-\${1:-x}\"
+if [ -s '$QX_STORE/rc-'\"\${1:-x}\" ]; then exit \"\$(cat '$QX_STORE/rc-'\"\${1:-x}\")\"; fi
+exit 0"
+cx_script qx-w.sh ": > '$QX_STORE/w-ran'"
+QX_M=$(cx_commit)
+cx_merged QX "$QX_M"
+QX_DL0=$(sed -n 's/^\*\*벽시계 마감\*\*: //p' "$CAP_NM" | sed -n 1p)
+export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
+export CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS=120
+
+# ---- 끝까지 도는 분리 실행 ----
+cx_exec D1 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D1
+qx_a1=$(cx_xa)
+qx_s1=$(cx_of '종료 절 분리 시작' D1 | tail -1)
+check "34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다" \
+  "$rc|$( [ -n "$qx_a1" ] && printf 앵커 || printf 없음)|$(cx_nof '종료 절 분리 시작' D1)|$(row_field "$qx_s1" '시한')" "0|앵커|1|120"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+wait_until test -e "$QX_STORE/started-D1" || bad "34qx: 분리 실행의 명령" "공용 상한 안에 시작하지 않았다"
+# Past the 2-second foreground limit, so what still runs is the detached runner.
+sleep 3
+qx_ws=없음
+case ",$(cx_wait_set)," in *",cx:D1#1,"*) qx_ws=있음 ;; esac
+check "34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다" "$(cx_keys)|$qx_ws" "cx:D1#1|있음"
+check "34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다" "$(cx_key_sh 'cx:D1#1')|$(cx_key_py 'cx:D1#1')" "live|live"
+check "34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다" \
+  "$(cx_cl D1 '.["분리"]["상태"] + "|" + .["분리"]["앵커"] + "|" + .["분리"]["시한"]')" "진행|$qx_a1|120"
+cx_exec D1 워크트리쓰기 -- sh scripts/qx-run.sh D1
+check "34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다" \
+  "$rc|$(cx_nof '종료 절 실행' D1)|$(cx_nof '종료 절 분리 시작' D1)" "3|0|1"
+cx_exec D4 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D4
+case "$rc|$(cx_nof '종료 절 분리 시작' D4)|$(cx_nof '종료 절 실행' D4)|$msg" in
+  "3|0|0|"*"already has a live detached execution"*) ok "34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다" ;;
+  *) bad "34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다" "rc=$rc $msg" ;;
+esac
+: > "$QX_STORE/release-D1"
+wait_until qx_settled D1 1 || bad "34qx: 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qx_r1=$(cx_of '종료 절 실행' D1 | tail -1)
+check "34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다" \
+  "$(cx_nof '종료 절 실행' D1)|$(row_field "$qx_r1" '종료 코드')|$(row_field "$qx_r1" '분리')|$(row_field "$qx_r1" '시작')|$(cx_trees)|$(cx_keys)" \
+  "1|0|예|$qx_a1|0|"
+case "$(cat "$(row_field "$qx_r1" '출력')" 2>/dev/null)" in
+  *done-D1*) ok "34qx: 분리 실행의 출력 파일이 명령의 출력을 싣는다" ;;
+  *) bad "34qx: 분리 실행의 출력 파일이 명령의 출력을 싣는다" "$(row_field "$qx_r1" '출력')" ;;
+esac
+check "34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다" \
+  "$(cx_cl D1 '(.["분리"] | tostring) + "|" + .["실행"]["종료 코드"]')" "null|0"
+qx_x1=$(cx_cl D1 '.["실행"]["앵커"]')
+cx_clause D1 충족 "실행 $qx_x1"
+check "34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+
+# ---- 실행기가 죽은 분리 실행 ----
+cx_exec D2 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D2
+qx_a2=$(cx_xa)
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+wait_until test -e "$QX_STORE/started-D2" || bad "34qx: 죽일 분리 실행의 명령" "공용 상한 안에 시작하지 않았다"
+qx_sup=$(sed -n 1p "$CAP_DIR/clause-exec/D2#1.sup.self" 2>/dev/null)
+# The runner leads its own group; its command runs in a group of its own and
+# outlives it, which is what a runner killed from outside leaves.
+if [ -n "$qx_sup" ]; then kill -KILL -- "-$qx_sup" 2>/dev/null || kill -KILL "$qx_sup" 2>/dev/null || true; fi
+wait_until qx_dead 'cx:D2#1' || bad "34qx: 실행기 죽임" "공용 상한 안에 키가 죽지 않았다"
+check "34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다" "$(cx_cl D2 '.["분리"]["상태"]')" "끊김"
+check "34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다" "$(cx_key_sh 'cx:D2#1')|$(cx_key_py 'cx:D2#1')" "dead|dead"
+cx_exec D2 워크트리쓰기 -- sh scripts/qx-run.sh D2
+qx_r2=$(cx_of '종료 절 실행' D2 | tail -1)
+check "34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다" \
+  "$rc|$(cx_nof '종료 절 실행' D2)|$(row_field "$qx_r2" '종료 코드')|$(row_field "$qx_r2" '분리')|$(row_field "$qx_r2" '시작')|$(cx_trees)" \
+  "3|1|중단|예|$qx_a2|0"
+check "34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다" \
+  "$(cd "$CAP_DIR/clause-exec" && ls -A | grep -F 'D2#1.' | tr '\n' ' ')" "D2#1.out "
+: > "$QX_STORE/release-D2"
+
+# ---- 신호를 받은 실행기 ----
+# TERM to the runner alone: its trap passes the signal to its own group and the
+# wait it cut short is taken again, so the row is written once, after the
+# command's group is gone, and the command never reaches its release file.
+cx_exec D8 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D8
+qx_a8=$(cx_xa)
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+wait_until test -e "$QX_STORE/started-D8" || bad "34qx: 신호를 보낼 분리 실행의 명령" "공용 상한 안에 시작하지 않았다"
+qx_sup8=$(sed -n 1p "$CAP_DIR/clause-exec/D8#1.sup.self" 2>/dev/null)
+if [ -n "$qx_sup8" ]; then kill -TERM "$qx_sup8" 2>/dev/null || true; fi
+wait_until qx_settled D8 1 || bad "34qx: 신호를 받은 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qx_r8=$(cx_of '종료 절 실행' D8 | tail -1)
+check "34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다" \
+  "$(cx_nof '종료 절 실행' D8)|$(row_field "$qx_r8" '종료 코드')|$(row_field "$qx_r8" '분리')|$(row_field "$qx_r8" '시작')|$(cx_trees)|$(cx_keys)" \
+  "1|143|예|$qx_a8|0|"
+case "$(cat "$(row_field "$qx_r8" '출력')" 2>/dev/null)" in
+  *done-D8*) bad "34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다" "$(row_field "$qx_r8" '출력')" ;;
+  *) ok "34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다" ;;
+esac
+: > "$QX_STORE/release-D8"
+
+# ---- 받지 않는 분리 실행 ----
+cx_exec D3 트리밖쓰기 -- 분리=예 sh scripts/qx-w.sh
+case "$rc|$(cx_nof '종료 절 분리 시작' D3)|$(cx_nof '종료 절 실행' D3)|$msg" in
+  "3|0|0|"*"a detached execution takes a 읽기 or 워크트리쓰기 command"*) ok "34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다" ;;
+  *) bad "34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다" "rc=$rc $msg" ;;
+esac
+# The real limits, and a deadline 700 seconds away: 400 seconds are left, which
+# is not above the foreground 540.
+unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS
+qx_deadline "$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time + 700))')"
+cx_exec D5 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D5
+case "$rc|$(cx_nof '종료 절 분리 시작' D5)|$(cx_nof '종료 절 실행' D5)|$msg" in
+  "3|0|0|"*"a detached execution buys nothing"*) ok "34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다" ;;
+  *) bad "34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다" "rc=$rc $msg" ;;
+esac
+qx_deadline "$QX_DL0"
+: > "$QX_STORE/release-D5"
+cx_exec D5 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D5
+check "34qx: 마감이 멀면 분리 시한은 21600 이다" \
+  "$rc|$(row_field "$(cx_of '종료 절 분리 시작' D5 | tail -1)" '시한')" "0|21600"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+wait_until qx_settled D5 1 || bad "34qx: 마감이 먼 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+
+# ---- 전경 시한 뒤의 분리 한 번 ----
+export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
+export CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS=120
+cx_exec D6 워크트리쓰기 -- sh scripts/qx-run.sh D6
+qx_r6=$(cx_of '종료 절 실행' D6 | tail -1)
+printf '7\n' > "$QX_STORE/rc-D6"
+: > "$QX_STORE/release-D6"
+cx_exec D6 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D6
+qx_rc6=$rc
+wait_until qx_settled D6 2 || bad "34qx: 전경 시한 뒤 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qx_r6b=$(cx_of '종료 절 실행' D6 | tail -1)
+check "34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다" \
+  "$(row_field "$qx_r6" '한도 초과')|$qx_rc6|$(row_field "$qx_r6b" '분리')|$(row_field "$qx_r6b" '종료 코드')" "예|0|예|7"
+cx_exec D6 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D6
+check "34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다" \
+  "$rc|$(cx_nof '종료 절 분리 시작' D6)|$(cx_nof '종료 절 실행' D6)" "3|1|2"
+
+# ---- 실행기 쪽의 기동 실패 · 남은 기록 ----
+# A start row and a launch token the runner takes, with an argv record whose
+# digest is not the row's: the runner writes `기동 실패` and runs nothing.
+qx_tok=$(printf '%064d' 7)
+mkdir -p "$CAP_DIR/clause-exec"
+printf '%s\n' "$qx_tok" > "$CAP_DIR/clause-exec/D7#1.launch"
+printf 'sh\0scripts/qx-run.sh\0D7\0' > "$CAP_DIR/clause-exec/D7#1.argv"
+hw_row '종료 절 분리 시작' 절=D7 회차=1 '명령=sh scripts/qx-run.sh D7' "명령 sha256=$(printf '%064d' 0)" \
+  축2=워크트리쓰기 '실효 표면=워크트리쓰기' 결속=- '사전 인가 행=-' "커밋=$QX_M" 트리=머지 '트리 출처=QX' \
+  대상=infra 절단점=커밋 '유도 절단점=커밋' 시한=60 '시한 끝=2030-01-01T00:00:00Z' "감독 토큰=$qx_tok"
+cap_gate "$CX_SHIFT" "$CX_RID#1" clause-run --manifest "$CAP_NM" --target infra --clause D7 --round 1 --nonce "$qx_tok"
+qx_r7=$(cx_of '종료 절 실행' D7 | tail -1)
+check "34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다" \
+  "$rc|$(cx_nof '종료 절 실행' D7)|$(row_field "$qx_r7" '종료 코드')|$(row_field "$qx_r7" '분리')|$( [ -e "$QX_STORE/started-D7" ] && printf 돌았다 || printf 안돌았다)" \
+  "3|1|기동 실패|예|안돌았다"
+[ "$rc" = "3" ] || printf '  34qx: %s\n' "$msg"
+# The runner's leftovers of an execution whose row is written: the reaper the
+# next act runs removes them and writes nothing.
+printf 'x\0' > "$CAP_DIR/clause-exec/D7#1.argv"
+printf 'x\n' > "$CAP_DIR/clause-exec/D7#1.mark"
+# The foreground limit counts the checkout too, so the read runs under the real one.
+unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS
+cx_exec D9 읽기 -- git rev-parse HEAD
+check "34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다" \
+  "$rc|$(cx_nof '종료 절 실행' D7)|$( [ -e "$CAP_DIR/clause-exec/D7#1.argv" ] || [ -e "$CAP_DIR/clause-exec/D7#1.mark" ] && printf 남음 || printf 없음)" \
+  "0|1|없음"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+# The shift calling the runner's verb itself: no launch token is its own, so
+# nothing runs, no row is written and the shift's stop file stays as it was.
+qx_sf="$CAP_DIR/stop/shift-1"
+qx_sf0=$(cat "$qx_sf" 2>/dev/null | shasum -a 256 | cut -c1-16)
+cap_gate "$CX_SHIFT" "$CX_RID#1" clause-run --manifest "$CAP_NM" --target infra --clause D1 --round 1 --nonce "$(printf '%064d' 9)"
+check "34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다" \
+  "$rc|$(cx_nof '종료 절 실행' D1)|$(cat "$qx_sf" 2>/dev/null | shasum -a 256 | cut -c1-16)" "3|1|$qx_sf0"
+
+for qx_c in D1 D2 D4 D5 D6 D7; do : > "$QX_STORE/release-$qx_c"; done
+unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS
+( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" 2>/dev/null || true
+unset CX_MADE
+if [ -n "$QX_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QX_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QX_PREV_AR"
 
 # --- 34m. 빈 대상 리뷰 정지 — 좌석은 구현 재파견으로 답하고, park 답은 park 행이 소비한다 ---
 # --- section: 34m | group: cone | covers: snapshot, act | anchors: 34m: 빈 대상 리뷰 정지의 좌석 답이 구현 재파견 행이 된다, 34m: 뒤의 park 행이 세그먼트 park 답을 소비한다, 34m: 리뷰 스킬이 빈 대상 정지의 고정 모양을 싣는다 ---
