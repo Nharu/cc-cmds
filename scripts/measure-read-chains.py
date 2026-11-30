@@ -45,8 +45,13 @@ Requests, calls and chains. Only the lead's records count — a record without a
                    command, split with `shlex.split`, has a first word ending
                    in `/orchestrator/gate.sh` and either the second word `exec`
                    with `--surface 읽기` (or `--surface=읽기`) before the first
-                   `--`, or the second word `snapshot`. A command that cannot
-                   be split is not read-only.
+                   `--`, or the second word `snapshot`; or a gate `exec`
+                   whose first word after the first `--` ends in
+                   `/orchestrator/lead-read-set.sh` and whose next word is
+                   `bundle`, whatever its surface — the lead read set helper
+                   only writes the lead's phase files under the run directory,
+                   so its call counts as a read. A command that cannot be
+                   split is not read-only.
   read-only request  a request with at least one call, every one read-only. A
                    request with no call, or with any other call, breaks a
                    chain.
@@ -139,6 +144,20 @@ classified kinds only):
                             message id the value of its last record
   reducible_cache_read_est  reducible_requests * (chain_cache_read_tokens /
                             chain_requests)
+  chain_requests_median     the median over the kind's attempt logs of each
+                            log's chain_requests, logs with 0 included
+  skill_read_requests       lead requests carrying at least one skill or
+                            shared document Read: a `Read` whose `file_path`
+                            is under the attempt's own `<run directory>/plugin/`
+                            with `skills/` in its path and ending in `.md`, or
+                            holds `/lead-read/`. A target repository's own
+                            `plugins/cc-cmds/skills/*.md` is not one.
+  skill_read_requests_per_stage  skill_read_requests / stages
+  skill_read_requests_median     the median over the kind's attempt logs of
+                            each log's skill_read_requests, logs with 0
+                            included
+
+The two medians take the same attempt logs as the averages' denominator.
 
 A value that cannot be computed is null in JSON and `-` in the table.
 
@@ -215,14 +234,19 @@ FIELDS = ["stages", "lead_requests", "single_tool_pct", "read_only_pct", "chains
           "chain_requests", "chain_requests_pct", "judged_calls", "batchable_calls",
           "batchable_call_pct", "reducible_requests", "reducible_pct", "exec_reads",
           "dedicated_reads", "snapshot_calls", "exec_read_wait_h", "chain_wall_h",
-          "untimed_calls", "chain_cache_read_tokens", "reducible_cache_read_est"]
+          "untimed_calls", "chain_cache_read_tokens", "reducible_cache_read_est",
+          "chain_requests_median", "skill_read_requests", "skill_read_requests_per_stage",
+          "skill_read_requests_median"]
 PCT_FIELDS = {"single_tool_pct", "read_only_pct", "chain_requests_pct",
               "batchable_call_pct", "reducible_pct"}
 HOUR_FIELDS = {"exec_read_wait_h", "chain_wall_h"}
 COUNTS = ["stages", "lead_requests", "single", "read_only", "chains", "chain_requests",
           "judged_calls", "batchable_calls", "reducible_requests", "exec_reads",
           "dedicated_reads", "snapshot_calls", "exec_wait_s", "chain_wall_s",
-          "untimed_calls", "chain_cache_read_tokens"]
+          "untimed_calls", "chain_cache_read_tokens", "skill_read_requests"]
+# Per-attempt values kept for the medians: (list key, count key).
+PER_LOG = [("chain_list", "chain_requests"), ("skill_list", "skill_read_requests")]
+BUNDLE_HELPER = "/orchestrator/lead-read-set.sh"
 
 
 class UsageError(Exception):
@@ -368,6 +392,10 @@ def classify(name, inp):
         return "snapshot"
     if argv[1] != "exec":
         return "other"
+    if "--" in argv:
+        rest = argv[argv.index("--") + 1:]
+        if len(rest) >= 2 and rest[0].endswith(BUNDLE_HELPER) and rest[1] == "bundle":
+            return "exec_read"
     pre = argv[:argv.index("--")] if "--" in argv else argv
     for i, w in enumerate(pre):
         if w == "--surface=읽기" or (w == "--surface" and i + 1 < len(pre) and pre[i + 1] == "읽기"):
@@ -637,16 +665,50 @@ def token_ref(tok, **more):
 
 
 def empty():
-    return dict((k, 0) for k in COUNTS)
+    d = dict((k, 0) for k in COUNTS)
+    for key, _ in PER_LOG:
+        d[key] = []
+    return d
 
 
-def measure(log):
-    """The per-log counts and the judged calls' (request, call) indices."""
+def skill_read(call, run):
+    """Whether a call Reads a skill or shared document of the run's plugin copy,
+    or a lead read set phase file."""
+    path = call["input"].get("file_path") if call["name"] == "Read" else None
+    if not isinstance(path, str):
+        return False
+    if "/lead-read/" in path:
+        return True
+    if run is None or not path.endswith(".md"):
+        return False
+    path = os.path.normpath(path)
+    for base in (os.path.abspath(run), os.path.realpath(run)):
+        prefix = base.rstrip("/") + "/plugin/"
+        if path.startswith(prefix) and "skills/" in path[len(prefix):]:
+            return True
+    return False
+
+
+def median(values):
+    if not values:
+        return None
+    s = sorted(values)
+    n = len(s)
+    if n % 2:
+        return s[n // 2]
+    return (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def measure(log, run=None):
+    """The per-log counts and the judged calls' (request, call) indices. `run`
+    is the attempt's run directory, whose plugin copy holds its skill files."""
     c = empty()
     reqs, results = log["reqs"], log["results"]
     untimed = set()
     c["lead_requests"] = len(reqs)
     for r in reqs:
+        if any(skill_read(call, run) for call in r["calls"]):
+            c["skill_read_requests"] += 1
         if len(r["calls"]) == 1:
             c["single"] += 1
         if read_only(r):
@@ -694,6 +756,8 @@ def add(acc, c):
     acc["stages"] += 1
     for key in COUNTS[1:]:
         acc[key] += c[key]
+    for key, count in PER_LOG:
+        acc[key].append(c[count])
 
 
 def pct(x, n):
@@ -723,6 +787,11 @@ def finish(a):
     k["chain_cache_read_tokens"] = a["chain_cache_read_tokens"]
     k["reducible_cache_read_est"] = (float(a["reducible_requests"]) * a["chain_cache_read_tokens"]
                                      / a["chain_requests"] if a["chain_requests"] else None)
+    k["chain_requests_median"] = median(a["chain_list"])
+    k["skill_read_requests"] = a["skill_read_requests"]
+    k["skill_read_requests_per_stage"] = (float(a["skill_read_requests"]) / a["stages"]
+                                          if a["stages"] else None)
+    k["skill_read_requests_median"] = median(a["skill_list"])
     return k
 
 
@@ -945,7 +1014,7 @@ def measure_runs(args):
             scope["attempt_logs"] += 1
             path = os.path.join(logdir, logname)
             log = parse_log(path)
-            c, judged = measure(log)
+            c, judged = measure(log, run)
             kind = kind_of(rows, log["sid"], m.group(1), m.group(2)) if log["sid"] else None
             if kind is None:
                 scope["unclassified_logs"] += 1
