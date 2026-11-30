@@ -376,5 +376,11 @@ else
   fail "status: spent went from '$s0' to '$s1', not up by 152.5"
 fi
 
+# The dry run and ceiling scenarios check the claude stand-in's trace when they
+# run; the dry2, opusref, short and status scenarios after them do not. This
+# line checks it once more at the end, so a call from any scenario of this file
+# fails the suite. It adds no PASS line.
+[[ ! -e "$tmp/claude.called" ]] || fail "end of file: claude was called: $(cat "$tmp/claude.called")"
+
 echo "test-reader-model-pair-audit: ${passed} passed, ${failures} failed"
 (( failures == 0 ))
