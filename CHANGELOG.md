@@ -5,6 +5,28 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.74.1] - 2026-11-30
+
+무인 설계 스테이지의 리드가 팀을 구성하기 전에 스킬·공용 문서를 여러 요청으로 나눠 읽던 것을, 단계별로 묶인 파일 하나씩 읽도록 바꿉니다. 읽는 내용(바이트 범위)은 그대로이고 요청 수만 줄어듭니다. 배포 뒤 효과를 판정할 측정 필드도 함께 더합니다.
+
+### Added
+
+- **리드 읽기 묶음 도우미** — `plugins/cc-cmds/orchestrator/lead-read-set.sh bundle` 이 리드의 `## Lead read set` 표를 단계별 파일(`파견전.md`, `정합.md`, 트리거별 파일)로 묶어 런 디렉터리의 `lead-read/<스테이지 키>/` 에 쓰고, 인터뷰 기록의 탐색 근거를 현재 트리에서 펼친 `근거.md` 도 만든다. 출력 디렉터리와 인터뷰 기록 경로는 파이프라인 변수에서 스스로 계산한다.
+- **단독 설계 갈래의 읽기 표** — `design-solo-unattended` 가 자기 `## Lead read set` 표와 파견전 상한(169000 바이트)을 갖고 `scripts/lint-lead-read-set.sh` 의 검사 대상이 된다.
+- **측정 필드** — `scripts/measure-read-chains.py` 가 종류마다 `chain_requests_median`, `skill_read_requests`, `skill_read_requests_per_stage`, `skill_read_requests_median` 을 낸다. 스킬·공용 문서 Read 는 그 시도의 런 플러그인 사본 아래 `skills/` 의 `.md` 와 `lead-read/` 아래 파일만 세고, 두 중앙값은 값이 0 인 시도도 넣는다.
+
+### Changed
+
+- **두 설계 갈래가 단계별 묶음을 읽는다** — 단독 갈래와 토론 갈래(드라이버 디스패치)의 리드가 첫 exec 응답에서 도우미를 한 번 부르고 단계마다 그 단계 파일 하나를 Read 한다. 도우미가 실패하면 지금처럼 표의 행을 하나씩 읽는다. 토론 갈래의 시트 디스패치는 바꾸지 않는다.
+- **린트 해석기 이전** — 표 판독·구간 해석 awk 프로그램을 도우미로 옮기고 린트가 그것을 소싱해, 린트가 재는 바이트와 묶음이 옮기는 바이트가 같은 해석기에서 나온다.
+- **게이트 등급 행** — 게이트 옆의 `lead-read-set.sh` 를 `bundle` 하위 명령으로 부른 호출을 `트리밖쓰기` 로 등급한다. 다른 위치의 같은 이름이나 다른 하위 명령은 `등급 미상` 이다.
+- **토론 갈래 파견전 상한 185000 → 187000 바이트** — 묶음 문단이 SKILL.md 바이트로 시트 디스패치의 파견전 합에 더해지므로 그 문단만큼만 올린다.
+- **측정의 읽기 판정** — `gate.sh exec` 로 부른 도우미 `bundle` 호출은 선언한 등급과 관계없이 읽기 전용 호출로 센다.
+
+### Why
+
+설계 리드는 계약 발췌를 한 파일씩 나눠 읽어 스테이지마다 읽기 연쇄가 길었다. 받을 것을 단계마다 한 번에 받게 해 요청 수를 줄이고, 그 효과를 배포 뒤 같은 정의로 판정할 수 있게 측정 필드를 더한다.
+
 ## [3.74.0] - 2026-11-29
 
 autopilot 좌석이 S2P 의 사람 전용 기록 네 종류(시각-판정, 금지-후보, 발행-실패, 디자인-시스템-판정)를 선택지 수와 상관없이 질문지로 묻습니다. 질문지가 런의 승인 배너를 이어받아 한 결정에 배너가 둘 뜨지 않고, 답이 배달되면 제출이든 취소든 그 승인 배너가 닫힙니다. 원격 채널에서는 같은 질문이 질문지 사건으로 뜹니다.
