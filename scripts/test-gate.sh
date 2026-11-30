@@ -70072,7 +70072,7 @@ check "89q: 새 추천 꼬리가 스킬 기본값 꼴을 쓴다" \
 
 # ---------------------------------------------------------------------------
 # 89s. 킥오프의 디자인 시스템 값과 저장소 대조
-# --- section: 89s | group: tier | covers: 킥오프 문면, interview-check | anchors: 89s: 킥오프가 세 갈래 문면을 싣는다, 89s: 파일 없음 갈래가 레퍼런스 안내 줄을 싣는다, 89s: 5m 이 --base 와 함께 검사를 부른다, 89s: 기록 계약이 기존 값의 조건을 싣는다, 89s: 기존 값에 파일이 없으면 동결 검사가 거절한다, 89s: 기존 값에 파일이 있으면 동결 검사가 통과한다 ---
+# --- section: 89s | group: tier | covers: 킥오프 문면, interview-check | anchors: 89s: 킥오프가 세 갈래 문면을 싣는다, 89s: 파일 없음 갈래가 레퍼런스 안내 줄을 싣는다, 89s: 5m 이 --base 와 함께 검사를 부른다, 89s: 킥오프 두 파일이 <base> 를 공통 git 디렉터리의 부모로 정의한다, 89s: 기록 계약이 기존 값의 조건을 싣는다, 89s: 기존 값에 파일이 없으면 동결 검사가 거절한다, 89s: 기존 값에 파일이 있으면 동결 검사가 통과한다 ---
 #
 # 킥오프가 시각 방향을 물을 때 대상 저장소의 docs/visual-system/system.md 를 읽고
 # 세 갈래로 묻는 문면과, 동결 검사가 파일 없는 기존 값을 거절하는 것을 함께 잰다.
@@ -70089,6 +70089,12 @@ check "89s: 파일 없음 갈래가 레퍼런스 안내 줄을 싣는다" \
   "$(tkx_has "$tks_ap" '「앱의 지금 모양을 따르게 하려면 그 스타일 파일(CSS·테마·토큰 파일 등)의 레포 경로를 적어 주세요.」')/$(tkx_has "$tks_ap" '**The design system question carries no recommendation marker `추천 없음`**')" "있음/있음"
 check "89s: 5m 이 --base 와 함께 검사를 부른다" \
   "$(tkx_has "$tks_bd" 'interview-check.sh <기록 경로> --base <base>')/$(tkx_has "$tks_bd" 'run `bash <plugin root>/orchestrator/interview-check.sh <기록 경로>` on it')/$(tkx_has "$tks_bd" 'change the value to `신규`, show the person 5j'"'"'s no-file line, and run it again — do not ask again.')" "있음/없음/있음"
+# <base> 는 공통 git 디렉터리의 부모(메인 워크트리 루트)다. 공통 git 디렉터리 자체로 읽히는
+# 옛 정의가 남으면 킥오프가 .git 아래에서 system.md 를 찾아 늘 파일 없음 갈래로 간다.
+tks_bdef='the parent of its common git directory, `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"` run in that repository'"'"'s worktree, never the common git directory itself'
+tks_bold='the directory of `git rev-parse --path-format=absolute --git-common-dir`'
+check "89s: 킥오프 두 파일이 <base> 를 공통 git 디렉터리의 부모로 정의한다" \
+  "$(tkx_has "$tks_ap" "$tks_bdef")/$(tkx_has "$tks_bd" "$tks_bdef")/$(tkx_has "$tks_ap" "$tks_bold")/$(tkx_has "$tks_bd" "$tks_bold")" "있음/있음/없음/없음"
 tks_dir="$WORK/kickoff-design-system"
 mkdir -p "$tks_dir/with/docs/visual-system" "$tks_dir/without/docs/pipeline-run"
 # 계약 문단은 줄을 바꿔 쓰였으므로 한 줄로 이은 사본에서 찾는다.

@@ -22,9 +22,10 @@
 # `**디자인 시스템**: 레포 기존` or `**디자인 시스템**: claude.ai 기존`, the
 # unattended visual stage only reads `<base>/docs/visual-system/system.md`, so
 #   - `--base <dir>` must be given — the kickoff passes the same `<base>` the
-#     visual stage resolves, the directory of
-#     `git rev-parse --path-format=absolute --git-common-dir` in the design
-#     document's worktree;
+#     visual stage resolves: the main worktree root of the repository the
+#     design document lives in, the parent of its common git directory
+#     (`dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`),
+#     never the common git directory itself;
 #   - `<dir>/docs/visual-system/system.md` must be a regular file.
 # A violation names the value and the path looked for, and says to change the
 # value to `신규`. `신규`, a section reading `없음 — …` and a record without the
