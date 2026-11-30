@@ -42938,7 +42938,7 @@ if [ -n "$QT_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QT_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QT_PREV_AR"
 
 # --- 34qx. 종료 절의 분리 실행 — 끊긴 실행기 아래에서 돌고 결과 행을 나중에 쓴다 ---
-# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay | anchors: 34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다 ---
+# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay | anchors: 34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다, 34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다 ---
 #
 # A DETACHED CLAUSE EXECUTION (`분리=예`) RUNS UNDER A RUNNER THE GATE STARTS
 # CUT FROM ITS CALLER, so neither the shift's tool-call limit nor the shift's
@@ -42979,6 +42979,7 @@ cx_fx RQXA '- `종료 절` | id=D1 | 문면=분리 실행이 끝까지 돈다' \
            '- `종료 절` | id=D5 | 문면=마감에 깎인 시한' \
            '- `종료 절` | id=D6 | 문면=전경 시한 뒤의 분리 한 번' \
            '- `종료 절` | id=D7 | 문면=argv 불일치' \
+           '- `종료 절` | id=D8 | 문면=실행기가 신호를 받는다' \
            '- `종료 절` | id=D9 | 문면=거두기를 부르는 읽기' \
            '- `사전 인가` | 형태=sh scripts/qx-run.sh | 사유=분리 실행 확인' \
            '- `사전 인가` | 형태=sh scripts/qx-w.sh | 사유=쓰기 표면의 분리 거절'
@@ -43057,6 +43058,27 @@ check "34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 �
 check "34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다" \
   "$(cd "$CAP_DIR/clause-exec" && ls -A | grep -F 'D2#1.' | tr '\n' ' ')" "D2#1.out "
 : > "$QX_STORE/release-D2"
+
+# ---- 신호를 받은 실행기 ----
+# TERM to the runner alone: its trap passes the signal to its own group and the
+# wait it cut short is taken again, so the row is written once, after the
+# command's group is gone, and the command never reaches its release file.
+cx_exec D8 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D8
+qx_a8=$(cx_xa)
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+wait_until test -e "$QX_STORE/started-D8" || bad "34qx: 신호를 보낼 분리 실행의 명령" "공용 상한 안에 시작하지 않았다"
+qx_sup8=$(sed -n 1p "$CAP_DIR/clause-exec/D8#1.sup.self" 2>/dev/null)
+if [ -n "$qx_sup8" ]; then kill -TERM "$qx_sup8" 2>/dev/null || true; fi
+wait_until qx_settled D8 1 || bad "34qx: 신호를 받은 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qx_r8=$(cx_of '종료 절 실행' D8 | tail -1)
+check "34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다" \
+  "$(cx_nof '종료 절 실행' D8)|$(row_field "$qx_r8" '종료 코드')|$(row_field "$qx_r8" '분리')|$(row_field "$qx_r8" '시작')|$(cx_trees)|$(cx_keys)" \
+  "1|143|예|$qx_a8|0|"
+case "$(cat "$(row_field "$qx_r8" '출력')" 2>/dev/null)" in
+  *done-D8*) bad "34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다" "$(row_field "$qx_r8" '출력')" ;;
+  *) ok "34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다" ;;
+esac
+: > "$QX_STORE/release-D8"
 
 # ---- 받지 않는 분리 실행 ----
 cx_exec D3 트리밖쓰기 -- 분리=예 sh scripts/qx-w.sh
