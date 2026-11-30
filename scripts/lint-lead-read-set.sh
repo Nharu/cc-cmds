@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pin what the unattended discuss and audit leads Read before they dispatch.
+# Pin what the unattended discuss, audit and solo design leads Read before
+# they dispatch.
 #
 # Both leads used to Read whole shared contracts (`design/SKILL.md`'s Step 3
 # and Step 4 span, `_common/agent-team-protocol.md`, `_common/verification.md`,
@@ -12,7 +13,8 @@
 #
 #   Rule 1 (presence and place) — exactly one `## Lead read set` outside code
 #     fences, its preceding `##` heading `## Control-Flow Invariants` and its
-#     following one `## Workflow`; at least one `파견전` lead row; one
+#     following one `## Workflow` (`## Dispatcher` for the solo lead); at
+#     least one `파견전` lead row; one
 #     `**파견전 상한**` line; the compaction pointer sentence once inside the
 #     CFI section.
 #   Rule 2 (row grammar) — five cells, each from its closed set.
@@ -39,7 +41,8 @@
 #     inputs (`입력:`) are outside the sum and only printed.
 #   Rule 8 (no whole reads) — no `전체` row for a forbidden file; a Read
 #     directive below the CFI heading naming one carries a part, `§` or the
-#     fixed tail on its line; every `입력:` row is `전체`.
+#     fixed tail on its line; every `입력:` row is `전체`. The solo lead may
+#     Read `_common/verification.md` whole: it follows that file as written.
 #   Rule 9 (audit whole read) — exactly one line of the audit lead's
 #     `### Step 1: Resolve, validate, FREEZE` starts with
 #     `2. **Read the whole document.**`: the deterministic checks take the
@@ -84,7 +87,7 @@ done
 
 export LC_ALL=C
 
-LEADS=(design-discuss-unattended design-audit-unattended)
+LEADS=(design-discuss-unattended design-audit-unattended design-solo-unattended)
 
 # --- constants ---------------------------------------------------------------
 
@@ -108,11 +111,14 @@ fi
 size_field() { printf '%s\n' "$size_table" | awk -v k="$1" -v c="$2" '$1 == k { print $c; exit }'; }
 
 # Measured sum + at most 5%, rounded up to the next 1,000. The audit lead's
-# is the size table's audit ceiling.
+# is the size table's audit ceiling. The solo lead's is the smaller of its own
+# measured sum + 5% and the discuss lead's, so a lighter arm never gets a
+# larger read budget than the heavy one.
 lead_ceiling() {
   case "$1" in
     design-discuss-unattended) echo 185000 ;;
     design-audit-unattended)   size_field audit 2 ;;
+    design-solo-unattended)    echo 169000 ;;
   esac
 }
 
@@ -126,6 +132,7 @@ lead_boundary() {
   case "$1" in
     design-discuss-unattended) echo '### Step 5: `presentation.md` (seat dispatch only)' ;;
     design-audit-unattended)   echo '### Step 4: Witness collection (no resume)' ;;
+    design-solo-unattended)    echo '### Step 7U: Re-read, slicing self-check, requirement list, residual ladder, freeze' ;;
   esac
 }
 
@@ -133,6 +140,7 @@ lead_dispatchers() {
   case "$1" in
     design-discuss-unattended) echo '드라이버 시트' ;;
     design-audit-unattended)   echo '공통' ;;
+    design-solo-unattended)    echo '드라이버' ;;
   esac
 }
 
@@ -140,7 +148,27 @@ lead_dispatch_set() {
   case "$1" in
     design-discuss-unattended) echo '공통 드라이버 시트' ;;
     design-audit-unattended)   echo '공통' ;;
+    design-solo-unattended)    echo '드라이버' ;;
   esac
+}
+
+# The `##` headings directly before and after `## Lead read set`. The solo
+# lead's `## Dispatcher` follows its CFI section, and the table sits between
+# them so the post-compaction reattachment still reaches it.
+lead_neighbours() {
+  case "$1" in
+    design-solo-unattended) printf '%s\t%s\n' '## Control-Flow Invariants' '## Dispatcher' ;;
+    *)                      printf '%s\t%s\n' '## Control-Flow Invariants' '## Workflow' ;;
+  esac
+}
+
+# A forbidden file a lead may still Read whole: the solo lead follows
+# `_common/verification.md` as written, with no team seat to split it across.
+lead_whole_exempt() {
+  case "$1|$2" in
+    "design-solo-unattended|_common/verification.md") return 0 ;;
+  esac
+  return 1
 }
 
 FORBIDDEN_WHOLE=(
@@ -171,6 +199,9 @@ EOF
 literal OVERRIDES <<'EOF'
 design-discuss-unattended|design/SKILL.md|_common/agent-team-protocol.md|`design/SKILL.md`'s instruction to Read `_common/agent-team-protocol.md` is served by the parts of `_common/agent-team-protocol.md` in `## Lead read set`; do not Read `_common/agent-team-protocol.md` whole.
 design-discuss-unattended|design/SKILL.md|_common/verification.md|`design/SKILL.md`'s instruction to Read `_common/verification.md` is served by the parts of `_common/verification.md` in `## Lead read set`; do not Read `_common/verification.md` whole.
+design-solo-unattended|design-discuss-unattended/SKILL.md|_common/base-linkage.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/base-linkage.md` is served by the parts of `_common/base-linkage.md` in `## Lead read set`; do not Read `_common/base-linkage.md` whole.
+design-solo-unattended|design-discuss-unattended/SKILL.md|_common/sidecar.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/sidecar.md` is served by the parts of `_common/sidecar.md` in `## Lead read set`; do not Read `_common/sidecar.md` whole.
+design-solo-unattended|design-discuss-unattended/SKILL.md|_common/ticket-delivery.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/ticket-delivery.md` is served by the parts of `_common/ticket-delivery.md` in `## Lead read set`; do not Read `_common/ticket-delivery.md` whole.
 design-audit-unattended|design-audit/references/02-deterministic-checks.md|_common/verification.md|`02-deterministic-checks.md`'s instruction to Read `_common/verification.md` is served by the rows of `## Lead read set`; that file is not Read whole.
 EOF
 
@@ -272,8 +303,11 @@ for lead in "${LEADS[@]}"; do
   fi
   prev=$(field PREV 2)
   next_h=$(field NEXT 2)
-  if [[ "$prev" != "## Control-Flow Invariants" || "$next_h" != "## Workflow" ]]; then
-    echo "FAIL: $lead — '## Lead read set' 은 '## Control-Flow Invariants' 와 '## Workflow' 사이에 있어야 한다(앞: '$prev', 뒤: '$next_h')" >&2
+  nb=$(lead_neighbours "$lead")
+  want_prev="${nb%%$'\t'*}"
+  want_next="${nb#*$'\t'}"
+  if [[ "$prev" != "$want_prev" || "$next_h" != "$want_next" ]]; then
+    echo "FAIL: $lead — '## Lead read set' 은 '$want_prev' 와 '$want_next' 사이에 있어야 한다(앞: '$prev', 뒤: '$next_h')" >&2
     lead_fail=1
   fi
   ceil_count=$(field CEIL 2)
@@ -343,7 +377,7 @@ for lead in "${LEADS[@]}"; do
       echo "FAIL: $lead — :$ln 행의 파일이 스킬 루트 아래에 없다: $file" >&2
       lead_fail=1; continue
     fi
-    if [[ "$kind" == "전체" ]] && is_forbidden "$file"; then
+    if [[ "$kind" == "전체" ]] && is_forbidden "$file" && ! lead_whole_exempt "$lead" "$file"; then
       echo "FAIL: $lead — :$ln 금지 파일을 전체로 읽는 행: $file" >&2
       lead_fail=1; continue
     fi
@@ -387,7 +421,7 @@ for lead in "${LEADS[@]}"; do
       echo "FAIL: $lead — :$ln Read 지시가 행이 없는 파일을 이름한다: $path" >&2
       lead_fail=1
     fi
-    if [[ "$cfi_start" != "0" && "$ln" -gt "$cfi_start" ]] && is_forbidden "$path"; then
+    if [[ "$cfi_start" != "0" && "$ln" -gt "$cfi_start" ]] && is_forbidden "$path" && ! lead_whole_exempt "$lead" "$path"; then
       text=$(sed -n "${ln}p" "$lb")
       if [[ "$text" != *'`#'* && "$text" != *'§'* && "$text" != *"$TAIL"* ]]; then
         echo "FAIL: $lead — :$ln 금지 파일 Read 지시에 부분·§·고정 꼬리가 없다: $path" >&2
