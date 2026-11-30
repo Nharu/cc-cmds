@@ -151,8 +151,6 @@ FORBIDDEN_WHOLE=(
   "_common/pipeline-sidecar.md"
 )
 
-STAGES='파견전 경계 라운드2+ 재진입 합성 워크스루 정합 감사:Step4 감사:Step5 감사:Step6 감사:Step7 팀원:verification 팀원:verification-실험 팀원:도메인'
-
 # Literal text is read from a quoted heredoc with `read`, never `$(cat <<…)`:
 # bash 3.2 parses a heredoc inside `$( )` for parentheses and quotes, and the
 # fixed sentences carry quotes.
@@ -192,178 +190,16 @@ TRANSITIVE_RE="Read[^\`]{0,40}\`${T_PATH}|\`${T_PATH}\`[^\`]{0,30}\\(Read|Read \
 
 # --- awk programs ------------------------------------------------------------
 
-# Shared fence tracker: F[i] is 1 for a fence line or a line inside a fence.
-# A fence closes on a line of the same character at least as long, so a
-# four-backtick block may hold three-backtick lines.
-FENCE_AWK='
-function lstrip(s) { sub(/^[ \t]+/, "", s); return s }
-function track(raw,   s, c, k) {
-  s = lstrip(raw)
-  if (fch == "") {
-    if (s ~ /^```/ || s ~ /^~~~/) {
-      c = substr(s, 1, 1); k = 0
-      while (substr(s, k + 1, 1) == c) k++
-      fch = c; flen = k
-      return 1
-    }
-    return 0
-  }
-  k = 0
-  while (substr(s, k + 1, 1) == fch) k++
-  if (k >= flen && substr(s, k + 1) ~ /^[ \t]*$/) { fch = ""; flen = 0 }
-  return 1
-}
-function hlevel(s,   t) { if (s !~ /^#+ /) return 0; t = s; sub(/ .*/, "", t); return length(t) }
-'
+# The fence tracker, the span resolver, the table reader and the phase list
+# (`FENCE_AWK`, `RESOLVE_AWK`, `TABLE_AWK`, `STAGES`) live in the bundle
+# helper, which the leads call to receive the same spans in one file per
+# phase. One parser means the bytes measured here are the bytes a bundle
+# carries.
+LEAD_READ_SET_SOURCE_ONLY=1 . "$repo_root/plugins/cc-cmds/orchestrator/lead-read-set.sh"
 
 # Print the file with every fenced line blanked, keeping line numbers.
 BLANK_AWK="$FENCE_AWK"'
 { if (track($0)) print ""; else print }
-'
-
-# Resolve one part: prints "OK <bytes> <start> <end>" or "ERR <message>".
-RESOLVE_AWK="$FENCE_AWK"'
-function indent(s,   t) { t = s; sub(/[^ \t].*$/, "", t); return length(t) }
-BEGIN { part = ENVIRON["LRS_PART"]; kind = ENVIRON["LRS_KIND"]; endp = ENVIRON["LRS_ENDP"] }
-{ n++; L[n] = $0; B[n] = length($0) + 1; F[n] = track($0) }
-END {
-  if (kind == "전체") { t = 0; for (i = 1; i <= n; i++) t += B[i]; print "OK", t, 1, n; exit }
-  heading = (part ~ /^#/)
-  m = 0
-  for (i = 1; i <= n; i++) {
-    if (F[i]) continue
-    if (heading) { if (L[i] == part) { m++; at = i } }
-    else if (index(lstrip(L[i]), part) == 1) { m++; at = i }
-  }
-  if (m != 1) { print "ERR 부분이 울타리 밖에서 " m "줄에 맞는다(정확히 1줄이어야 한다)"; exit }
-  st = at; en = n
-  if (kind == "절" || kind == "본문만") {
-    if (!heading) { print "ERR 범위 " kind " 는 표제 부분에만 쓴다"; exit }
-    lv = hlevel(L[at])
-    for (j = at + 1; j <= n; j++) {
-      if (F[j]) continue
-      h = hlevel(L[j])
-      if (h > 0 && (kind == "본문만" || h <= lv)) { en = j - 1; break }
-    }
-  } else if (kind == "항목") {
-    s = lstrip(L[at])
-    en = at
-    if (s ~ /^([-*+]|[0-9]+[.)])[ \t]/) {
-      ind = indent(L[at])
-      for (j = at + 1; j <= n; j++) {
-        if (L[j] ~ /^[ \t]*$/) continue
-        if (indent(L[j]) > ind) en = j; else break
-      }
-    } else {
-      for (j = at + 1; j <= n; j++) { if (L[j] ~ /^[ \t]*$/) break; en = j }
-    }
-  } else if (kind == "끝") {
-    m2 = 0
-    for (j = at + 1; j <= n; j++) {
-      if (F[j]) continue
-      if (index(lstrip(L[j]), endp) == 1) { m2++; if (m2 == 1) e1 = j }
-    }
-    if (m2 != 1) { print "ERR 끝 표지가 부분 줄 뒤에서 " m2 "줄에 맞는다(정확히 1줄이어야 한다)"; exit }
-    en = e1 - 1
-  }
-  t = 0
-  for (i = st; i <= en; i++) t += B[i]
-  print "OK", t, st, en
-}
-'
-
-# Read the lead file's structure and its table. Tab-separated records:
-#   NSEC <count>, PREV <heading>, NEXT <heading>, CEIL <count> <value>,
-#   CFI <start> <end>, WF <start> <end>, BND <line>, PTR <count>,
-#   ROW <line> <stage> <dispatch> <file> <part> <kind> <endp>, BAD <line> <msg>
-TABLE_AWK="$FENCE_AWK"'
-function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-function unwrap(c) {
-  if (c ~ /^`` .+ ``$/) return substr(c, 4, length(c) - 6)
-  if (c ~ /^`[^`]+`$/) return substr(c, 2, length(c) - 2)
-  return "\002"
-}
-function instage(s,   k) {
-  if (s ~ /^트리거:/) { k = s; sub(/^트리거:/, "", k); return (k != "" && k !~ /·/ && k !~ /\|/) }
-  return (index(" " stages " ", " " s " ") > 0)
-}
-BEGIN { ptr = ENVIRON["LRS_PTR"]; bnd = ENVIRON["LRS_BND"] }
-{ n++; L[n] = $0; F[n] = track($0) }
-END {
-  OFS = "\t"
-  nsec = 0
-  for (i = 1; i <= n; i++) {
-    if (F[i]) continue
-    if (L[i] ~ /^## /) { H2[++nh] = i }
-    if (L[i] == "## Lead read set") { nsec++; if (nsec == 1) sec = i }
-    if (L[i] == "## Control-Flow Invariants" && !cfi) cfi = i
-    if (L[i] == "## Workflow" && !wf) wf = i
-    if (L[i] == bnd && !bl) bl = i
-  }
-  print "NSEC", nsec
-  # section ends: next ## heading after a start
-  for (k = 1; k <= nh; k++) NX[H2[k]] = (k < nh ? H2[k + 1] - 1 : n)
-  if (cfi) {
-    print "CFI", cfi, NX[cfi]
-    p = 0
-    for (i = cfi; i <= NX[cfi]; i++) if (index(L[i], ptr) > 0) p++
-    print "PTR", p
-  } else print "CFI", 0, 0
-  if (wf) print "WF", wf, NX[wf]; else print "WF", 0, 0
-  print "BND", (bl ? bl : 0)
-  if (!sec) exit
-  prev = ""; nxt = ""
-  for (k = 1; k <= nh; k++) if (H2[k] == sec) { if (k > 1) prev = L[H2[k - 1]]; if (k < nh) nxt = L[H2[k + 1]] }
-  print "PREV", prev
-  print "NEXT", nxt
-  ce = 0; cv = ""
-  for (i = sec; i <= NX[sec]; i++) {
-    if (L[i] ~ /^\*\*파견전 상한\*\*: [0-9]+ 바이트$/) { ce++; cv = L[i]; sub(/^\*\*파견전 상한\*\*: /, "", cv); sub(/ 바이트$/, "", cv) }
-  }
-  print "CEIL", ce, cv
-  state = 0
-  for (i = sec + 1; i <= NX[sec]; i++) {
-    if (F[i]) continue
-    line = L[i]
-    if (state == 0) {
-      if (line ~ /^\|/) {
-        if (line != "| 단계 | 디스패치 | 파일 | 부분 | 범위 |") { print "BAD", i, "표의 머리줄이 「| 단계 | 디스패치 | 파일 | 부분 | 범위 |」가 아니다"; exit }
-        state = 1
-      }
-      continue
-    }
-    if (state == 1) {
-      if (line !~ /^\|( *:?-+:? *\|){5}$/) { print "BAD", i, "표의 구분줄이 다섯 칸이 아니다"; exit }
-      state = 2; continue
-    }
-    if (line !~ /^\|/) break
-    work = line
-    gsub(/\\\|/, "\001", work)
-    nf = split(work, C, "|")
-    if (nf != 7 || trim(C[1]) != "" || trim(C[7]) != "") { print "BAD", i, "행의 칸이 다섯이 아니다"; continue }
-    for (k = 2; k <= 6; k++) { C[k] = trim(C[k]); gsub(/\001/, "|", C[k]) }
-    stage = C[2]; disp = C[3]; file = C[4]; part = C[5]; rng = C[6]
-    if (!instage(stage)) { print "BAD", i, "모르는 단계: " stage; continue }
-    if (index(" " dispset " ", " " disp " ") == 0) { print "BAD", i, "이 리드가 쓰지 않는 디스패치: " disp; continue }
-    f = unwrap(file)
-    if (f == "\002") { print "BAD", i, "파일 칸이 백틱으로 싸여 있지 않다: " file; continue }
-    if (part == "—") pp = "—"
-    else { pp = unwrap(part); if (pp == "\002") { print "BAD", i, "부분 칸이 백틱으로 싸여 있지 않다: " part; continue } }
-    endp = ""
-    if (rng == "절" || rng == "본문만" || rng == "항목" || rng == "전체") kd = rng
-    else {
-      r = rng
-      if (r ~ /^`` .+ ``$/) r = substr(r, 4, length(r) - 6)
-      if (r ~ /^끝:`.+`$/) { kd = "끝"; endp = r; sub(/^끝:`/, "", endp); sub(/`$/, "", endp) }
-      else { print "BAD", i, "모르는 범위: " rng; continue }
-    }
-    isin = (f ~ /^입력:/)
-    if (isin && kd != "전체") { print "BAD", i, "입력: 행의 범위는 전체다: " rng; continue }
-    if ((kd == "전체") != (pp == "—")) { print "BAD", i, "부분 — 는 범위 전체에만, 전체는 부분 — 에만 쓴다"; continue }
-    if (isin && f == "입력:") { print "BAD", i, "입력: 뒤에 이름이 없다"; continue }
-    print "ROW", i, stage, disp, f, pp, kd, endp
-  }
-}
 '
 
 # The lines of one section (heading through the next heading of the same or a
