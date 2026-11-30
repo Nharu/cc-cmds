@@ -761,9 +761,9 @@ canvas_lines() {
     la=$(lower "$addr")
     case "$seen_a" in *" $la "*) echo "한 계정의 계정 캔버스 줄이 둘이다 (${n}행)"; return 1 ;; esac
     case "$seen_u" in *" $url "*) echo "한 URL 의 계정 캔버스 줄이 둘이다 (${n}행)"; return 1 ;; esac
-    seen_a="$seen_a$la "
-    seen_u="$seen_u$url "
-    out="$out$n	$addr	$url	$sha
+    seen_a="${seen_a}${la} "
+    seen_u="${seen_u}${url} "
+    out="${out}${n}	${addr}	${url}	${sha}
 "
   done <<EOF
 $rows
