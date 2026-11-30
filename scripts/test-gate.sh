@@ -31712,7 +31712,7 @@ site_releases() {
   local ln
   ln=$(grep -nF "$1" "$GATE" | sed -n '1p' | cut -d: -f1)
   if [ -z "$ln" ]; then printf 'anchor-missing'; return 0; fi
-  sed -n "${ln},$((ln + $2))p" "$GATE" | grep -cF 'cc_notify_stack_release' || true
+  sed -n "${ln},$((ln + $2))p" "$GATE" | grep -cF 'cc_notify_wait_drop "$1"' || true
 }
 site_settles() {
   # site_settles <anchor-fixed-string> <lines-after> — the terminal calls the helper
@@ -31721,7 +31721,7 @@ site_settles() {
   if [ -z "$ln" ]; then printf 'anchor-missing'; return 0; fi
   sed -n "${ln},$((ln + $2))p" "$GATE" | grep -cF 'gate_close_settle "$id"' || true
 }
-check "승인 닫기 — 종단 도우미가 슬롯을 회수한다" \
+check "승인 닫기 — 종단 도우미가 승인을 런의 대기 목록에서 내린다" \
   "$( [ "$(site_releases "gate_close_settle() {" 20)" != "0" ] && printf 'releases' || printf 'holds')" "releases"
 check "승인 닫기 — 무효 종단이 도우미를 부른다" \
   "$( [ "$(site_settles "\"상태=무효\" \"질문 문면=\$q\"" 20)" != "0" ] && printf 'settles' || printf 'holds')" "settles"
@@ -31739,15 +31739,21 @@ check "승인 닫기 — 판단 라벨 종단이 도우미를 부른다" \
 # being waited on, so a clear on only one of the three leaves the other two
 # showing a summons nobody owes an answer to — which is the exact state the group
 # key was added to end.
+#
+# An approval has no banner of its own: it is a line of the run's waiting list,
+# and taking it off the list (`cc_notify_wait_drop`, pinned above) draws the
+# run's slot again — the count drops, or the slot clears when nothing else
+# waits. So the helper's drop is the one act that takes it off the screen, and
+# no id-addressed clear remains for a terminal to forget.
 site_clears() {
   # site_clears <anchor-fixed-string> <lines-after>
   local ln
   ln=$(grep -nF "$1" "$GATE" | sed -n '1p' | cut -d: -f1)
   if [ -z "$ln" ]; then printf 'anchor-missing'; return 0; fi
-  sed -n "${ln},$((ln + $2))p" "$GATE" | grep -cF 'cc_notify_clear' || true
+  sed -n "${ln},$((ln + $2))p" "$GATE" | grep -cF 'cc_notify_clear answer' || true
 }
-check "승인 닫기 — 종단 도우미가 배너를 지운다 (네 종단이 그것을 부른다는 것은 위에서 핀)" \
-  "$( [ "$(site_clears "gate_close_settle() {" 20)" != "0" ] && printf 'clears' || printf 'keeps')" "clears"
+check "승인 닫기 — 종단 도우미에 승인 id 칸을 지우는 줄이 없다" \
+  "$(site_clears "gate_close_settle() {" 20)" "0"
 
 # --- THE SEAT GUARD ON CLEARING, DRIVEN IN BOTH DIRECTIONS ------------------
 #
@@ -31957,8 +31963,8 @@ check "그 멈춤의 마커가 만료된 뒤에는 대기 배너를 지운다" \
 # waited on as the ones the other seven terminals end.
 check "넘침 정리가 닫기 종단 도우미에 한 번 배선돼 있다" \
   "$(grep -cE '^ *gate_notify_overflow_settled \|\| true$' "$GATE" || true)" "1"
-check "그것이 개별 배너 지우기 바로 뒤에 붙어 있다" \
-  "$( { grep -A1 -F 'cc_notify_clear answer "$1" || true' "$GATE" || true; } \
+check "그것이 대기 목록에서 승인을 내리는 줄 바로 뒤에 붙어 있다" \
+  "$( { grep -A1 -F 'cc_notify_wait_drop "$1" || true' "$GATE" || true; } \
       | grep -cE '^ *gate_notify_overflow_settled \|\| true$' || true)" "1"
 check "닫기 함수의 다섯 종단과 자동 해소 닫기와 철회 종단과 시각 발행 연동 닫기가 전부 그 도우미를 부른다" \
   "$(grep -cE '^ *gate_close_settle "\$id"$' "$GATE" || true)" "8"
@@ -32056,13 +32062,13 @@ case "$tok_refusal_clear" in
   *) bad "폐쇄 집합(지우기)" "$(printf '%s' "$tok_refusal_clear" | tr '\n' ' ')" ;;
 esac
 
-# --- `approval-ask`, THE APPROVAL SLOT'S SECOND BANNER ------------------------
+# --- `approval-ask`, THE SEAT'S BANNER IN THE RUN'S WAITING SLOT -------------
 #
 # It is outside the token table above on purpose: the table's rows sound
 # `default` unconditionally, and this token's sound depends on whether the
-# approval's slot already rang. So it is asserted here, on its own: both closed
-# sets take it, its group is the approval's own slot (`answer`'s, per item key),
-# its title carries the run name when one is set, and with no run directory —
+# run's waiting slot already rang. So it is asserted here, on its own: both
+# closed sets take it, its group is the run's waiting slot (`answer-run`'s, with
+# no item key in it), its title carries the run name when one is set, and with no run directory —
 # nothing to tell whether a banner is being replaced — it rings as the slot's
 # first banner. Both subshells unset `RUN_DIR`, so a value an earlier part of the
 # file exported cannot decide the sound.
@@ -32074,15 +32080,19 @@ ask_row=$(env -u RUN_DIR bash -c '
     "$(cc_notify_sound approval-ask KEY)" "$(cc_notify_title approval-ask)" \
     "$(CC_NOTIFY_RUN_LABEL=런이름 cc_notify_title approval-ask)"
 ')
-check "approval-ask — 승인 슬롯·런 디렉터리 없으면 소리 default·제목" "$ask_row" \
-  "cc-cmds-autopilot-RT-KEY|cc-cmds-autopilot-RT-KEY|default|cc-cmds · 답하세요|cc-cmds · 런이름 · 답하세요"
+check "approval-ask — 런의 대기 칸·런 디렉터리 없으면 소리 default·제목" "$ask_row" \
+  "cc-cmds-autopilot-RT-답|cc-cmds-autopilot-RT-KEY|default|cc-cmds · 답하세요|cc-cmds · 런이름 · 답하세요"
 
-# --- AN APPROVAL'S SLOT RINGS ONCE WHILE IT IS HELD ---------------------------
+# --- A SLOT RINGS ONCE WHILE IT IS HELD ---------------------------------------
 #
-# `answer` and `approval-ask` share the slot's ring mark `notify.rang/<key>`:
-# the first banner into the slot rings, every later one replaces it silently,
-# and releasing the slot (`cc_notify_stack_release`) lets the next one ring
-# again. Driven through `cc_notify_fire` against a recording notifier of this
+# An `answer` slot's ring mark is `notify.rang/<key>`: the first banner into the
+# slot rings, every later one replaces it silently, and releasing the slot
+# (`cc_notify_stack_release`) lets the next one ring again. The run's waiting
+# slot has one mark, `notify.rang/답`, shared by `answer-run` and
+# `approval-ask`: the caller says per raise whether it rings
+# (`CC_NOTIFY_WAIT_SOUND` `ring`), stays silent (`quiet`) or rings only when the
+# slot has not rung (`once`, and `approval-ask`'s value when it is unset).
+# Driven through `cc_notify_fire` against a recording notifier of this
 # block's own, in a run directory of its own, so no other part of the file
 # decides what is counted. Each case reads its own log; an empty log fails the
 # case rather than passing it with zero sounds. Both switches are pinned on,
@@ -32121,12 +32131,16 @@ check "승인 자리 — 같은 키의 answer 두 번은 배너 둘·소리 하�
   "$(rang_fire "$rang_dir/a.log" 'cc_notify_fire answer 질문 RK1; wait; cc_notify_fire answer 질문 RK1')" "2|1|1"
 check "승인 자리 — 반납한 뒤 같은 키의 answer 는 다시 울린다" \
   "$(rang_fire "$rang_dir/b.log" 'cc_notify_stack_release RK1; cc_notify_fire answer 질문 RK1')" "1|1|1"
-check "승인 자리 — answer 다음 approval-ask 는 첫 줄만 울린다" \
-  "$(rang_fire "$rang_dir/c.log" 'cc_notify_fire answer 질문 RK2; wait; cc_notify_fire approval-ask 물음 RK2')" "2|1|1"
-check "승인 자리 — 울린 적 없는 자리의 approval-ask 는 울린다" \
+check "런 대기 칸 — 울린 적 없는 칸의 approval-ask 는 울린다" \
   "$(rang_fire "$rang_dir/d.log" 'cc_notify_fire approval-ask 물음 RK3')" "1|1|1"
-check "승인 자리 — 울린 자리는 표지 디렉터리를 남긴다" \
-  "$([ -d "$rang_dir/run/notify.rang/RK3" ] && echo 있음 || echo 없음)" "있음"
+check "런 대기 칸 — 울린 칸은 표지 디렉터리를 남긴다" \
+  "$([ -d "$rang_dir/run/notify.rang/답" ] && echo 있음 || echo 없음)" "있음"
+check "런 대기 칸 — 울리는 answer-run 다음 approval-ask 는 첫 줄만 울린다" \
+  "$(rang_fire "$rang_dir/c.log" 'rmdir "$RUN_DIR/notify.rang/답"; CC_NOTIFY_WAIT_SOUND=ring cc_notify_fire answer-run 질문; wait; cc_notify_fire approval-ask 물음 RK2')" "2|1|1"
+check "런 대기 칸 — 조용한 answer-run 은 울리지 않는다" \
+  "$(rang_fire "$rang_dir/e.log" 'CC_NOTIFY_WAIT_SOUND=quiet cc_notify_fire answer-run 질문')" "1|0|0"
+check "런 대기 칸 — 이미 울린 칸에서도 울리는 answer-run 은 다시 울린다" \
+  "$(rang_fire "$rang_dir/f.log" 'CC_NOTIFY_WAIT_SOUND=ring cc_notify_fire answer-run 질문')" "1|1|1"
 ask_roundtrip=$(bash -c '
   . "'"$repo_root"'/plugins/cc-cmds/orchestrator/notify-run.sh"
   RUN_ID=RT
@@ -41732,7 +41746,7 @@ check "34q: 모든 절이 정산된 뒤 propose-done 이 받아들여진다" "$r
 [ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
 
 # --- 34qw. 교대 정지 기록의 사람 대기 배너 — 감시자가 띄우고 걷는다 ---
-# --- section: 34qw | group: cone | covers: shift-halt, halt-answer, watch, notify, cc_waiting_shift_halts, cc_shift_halt_held, settle_stall_arm | anchors: 34qw: 종료 절 근거 기록의 배너가 그 기록의 그룹으로 한 번 뜬다, 34qw: 런 전체 대기 집계가 교대 정지 기록 1건을 싣는다, 34qw: 대기 기록이 있는 동안 정산 정체 안내는 없다, 34qw: 종료 절 행으로 닫힌 기록의 배너를 한 번 걷는다, 34qw: 닫힌 뒤에는 정산 정체 안내가 뜬다, 34qw: 잡힌 세그먼트만 비종단이면 집계가 뜨고 일반 정체는 없다, 34qw: 잡히지 않은 비종단이 있으면 집계는 없고 일반 정체가 뜬다, 34qw: 중단 답 뒤 다음 주기에 배너를 걷는다, 34qw: 되돌린 답은 같은 그룹으로 다시 뜬다, 34qw: 보증 행 없는 기록 모양 파일은 배너를 만들지 않는다 ---
+# --- section: 34qw | group: cone | covers: shift-halt, halt-answer, watch, notify, cc_waiting_shift_halts, cc_shift_halt_held, settle_stall_arm | anchors: 34qw: 종료 절 근거 기록이 런의 대기 목록에 오르고 런 칸 배너가 한 번 뜬다, 34qw: 런 전체 대기 안내가 교대 정지 기록 1건을 싣는다, 34qw: 대기 기록이 있는 동안 정산 정체 안내는 없다, 34qw: 종료 절 행으로 닫힌 기록이 목록에서 빠져 런 칸을 한 번 걷는다, 34qw: 닫힌 뒤에는 정산 정체 안내가 뜬다, 34qw: 잡힌 세그먼트만 비종단이면 대기 안내가 뜨고 일반 정체는 없다, 34qw: 잡히지 않은 비종단이 있으면 대기 안내는 없고 일반 정체가 뜬다, 34qw: 중단 답 뒤 다음 주기에 런 칸을 걷는다, 34qw: 되돌린 답은 런 칸에 다시 뜬다, 34qw: 보증 행 없는 기록 모양 파일은 목록에 오르지 않는다 ---
 #
 # A SHIFT HALT RECORD IS A QUESTION TO A PERSON, AND THE WATCHER IS THE ONE
 # THAT CAN SAY SO. A routing shift is not a seat that may raise a banner, so the
@@ -41764,7 +41778,7 @@ qw_watch() {  # qw_watch <run-dir> <ledger> — one watcher pass, idle aged to 5
   ( unset TMUX TMUX_PANE
     export XDG_STATE_HOME="$STATE_CONE" PATH="$QW_BIN:$PATH" CC_TEST_NOTIFY_LOG="$QW_LOG" \
       CC_CMDS_AUTOPILOT_NOTIFY=1 CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1 CC_CMDS_NOTIFY_HOST_OS=Darwin \
-      CC_PIPELINE_SEGMENT='' CC_PIPELINE_STAGE_ID='' CC_PIPELINE_SHIFT_ID=''
+      CC_PIPELINE_SEGMENT='' CC_PIPELINE_STAGE_ID='' CC_PIPELINE_SHIFT_ID='' CC_PIPELINE_REENTRY=''
     bash "$QW_WATCH" --run-dir "$rd" --ledger "$lg" --once \
       --stall 60 --silence 60 --after-stage 60 --run-open 60 ) > "$QW_OUT" 2>&1
 }
@@ -41789,6 +41803,9 @@ qw_ge() {  # qw_ge <기대 수> <고정 문자열…> — 그만큼의 줄이 �
 qw_quiet() {  # qw_quiet <고정 문자열…> — qw_n after a short wait, for a line that must not come
   sleep 0.3
   qw_n "$@"
+}
+qw_list() {  # qw_list <run-dir> — the run's waiting list keys, space-joined
+  awk -F '\t' 'NF > 0 { printf "%s%s", s, $1; s = " " }' "$1/notify.run-wait" 2>/dev/null || true
 }
 qw_blk() { { grep -cE '^- `blocked`' "$1" 2>/dev/null || true; } | tr -d ' '; }
 qw_stall() { local n; n=$( { grep -c . "$1/stall" 2>/dev/null || true; } | tr -d ' '); printf '%s' "${n:-0}"; }
@@ -41830,42 +41847,45 @@ check "34qw: 종료 절 근거의 shift-halt 가 통과한다" "$rc" "0"
 check "34qw: 그 기록이 halt/shift/clause-C2#1.md 에 선다" \
   "$( [ -f "$CAP_DIR/halt/shift/clause-C2#1.md" ] && printf yes || printf no)" "yes"
 printf '**스킬**: autopilot-router-shift\n**질문 문면**: 손으로 둔 기록\n' > "$CAP_DIR/halt/shift/clause-C9#1.md"
-QW1_G="-group cc-cmds-autopilot-$QW1_RID-shift-halt-clause-C2#1 "
 QW1_AG="-group cc-cmds-autopilot-$QW1_RID-답"
 qw_b0=$(qw_blk "$CAP_LEDGER")
 qw_s0=$(qw_stall "$CAP_DIR")
 : > "$QW_LOG"
 qw_watch "$CAP_DIR" "$CAP_LEDGER"
-check "34qw: 종료 절 근거 기록의 배너가 그 기록의 그룹으로 한 번 뜬다" "$(qw_wait 1 "$QW1_G")" "1"
-check "34qw: 그 배너는 기록의 질문 문면을 싣는다" "$(qw_n "$QW1_G" "「${QW1_Q}」")" "1"
-check "34qw: 배너를 띄운 기록 이름이 표지에 한 줄 남는다" \
+check "34qw: 종료 절 근거 기록이 런의 대기 목록에 오르고 런 칸 배너가 한 번 뜬다" \
+  "$(qw_wait 1 "$QW1_AG" '교대 정지 clause-C2#1 · ')/$(qw_list "$CAP_DIR")" "1/shift-halt-clause-C2#1"
+check "34qw: 그 배너는 기록의 질문 문면을 싣는다" "$(qw_n "$QW1_AG" "${QW1_Q}")" "1"
+check "34qw: 기록별 칸에는 배너가 없다" "$(qw_n '-shift-halt-')" "0"
+check "34qw: 목록에 올린 기록 이름이 표지에 한 줄 남는다" \
   "$(cat "$CAP_DIR/watch.announced-shift-halts" 2>/dev/null)" "clause-C2#1"
-check "34qw: 런 전체 대기 집계가 교대 정지 기록 1건을 싣는다" \
-  "$(qw_wait 1 "$QW1_AG" '교대 정지 기록 1건')" "1"
-check "34qw: 보증 행 없는 기록 모양 파일은 배너를 만들지 않는다" "$(qw_n 'shift-halt-clause-C9')" "0"
+check "34qw: 런 전체 대기 안내가 교대 정지 기록 1건을 싣는다" \
+  "$( { grep -cF '교대 정지 기록 1건' "$QW_OUT" 2>/dev/null || true; } | tr -d ' ')" "1"
+check "34qw: 보증 행 없는 기록 모양 파일은 목록에 오르지 않는다" \
+  "$(qw_n 'clause-C9')/$( { grep -cF 'clause-C9' "$CAP_DIR/notify.run-wait" 2>/dev/null || true; } | tr -d ' ')" "0/0"
 check "34qw: 대기 기록이 있는 동안 정산 정체 안내는 없다" \
   "$(qw_quiet '끝맺지 못하고 멈췄습니다')/$( { ls "$CAP_DIR"/watch.announced-settle-stall-* 2>/dev/null || true; } | grep -c . || true)" "0/0"
 check "34qw: 그 주기는 정체 관측도 blocked 행도 더하지 않는다" \
   "$(qw_stall "$CAP_DIR")/$(qw_blk "$CAP_LEDGER")" "$qw_s0/$qw_b0"
 qw_watch "$CAP_DIR" "$CAP_LEDGER"
-check "34qw: 같은 상태의 두 번째 주기는 기록 배너도 집계도 다시 띄우지 않는다" \
-  "$(qw_quiet "$QW1_G")/$(qw_n "$QW1_AG")" "1/1"
+check "34qw: 같은 상태의 두 번째 주기는 런 칸 배너를 다시 띄우지 않는다" \
+  "$(qw_quiet "$QW1_AG")" "1"
 
 # THE CONTRAST: the same run with the request closed. A copy under a
 # directory of the same name, so the record's path tail and the banner group
 # are the run's own, takes the `종료 절` row that settles C2. The watcher then
-# takes the record's banner down, drops its name from the marker, and the
-# settle-stall notice the record held off comes back — which is what makes the
-# silence above the record's doing. The hand-placed file is still there and
-# still counts for nothing: no aggregate rises for it.
+# takes the record off the run's waiting list, which empties it and takes the
+# run slot down, drops its name from the marker, and the settle-stall notice the
+# record held off comes back — which is what makes the silence above the
+# record's doing. The hand-placed file is still there and still counts for
+# nothing: no banner rises for it.
 QW_C3="$WORK/34qw-c3"; rm -rf "$QW_C3"; mkdir -p "$QW_C3"
 cp -R "$CAP_DIR" "$QW_C3/$QW1_RID"
 cp "$CAP_LEDGER" "$QW_C3/ledger.md"
 printf -- '- `종료 절` | id=C2 | 상태=충족 | 근거=34qw 대조의 정산 | prev=x\n' >> "$QW_C3/ledger.md"
 : > "$QW_LOG"
 qw_watch "$QW_C3/$QW1_RID" "$QW_C3/ledger.md"
-check "34qw: 종료 절 행으로 닫힌 기록의 배너를 한 번 걷는다" \
-  "$(qw_wait 1 "-remove cc-cmds-autopilot-$QW1_RID-shift-halt-clause-C2#1")" "1"
+check "34qw: 종료 절 행으로 닫힌 기록이 목록에서 빠져 런 칸을 한 번 걷는다" \
+  "$(qw_wait 1 "-remove cc-cmds-autopilot-$QW1_RID-답")/$(qw_list "$QW_C3/$QW1_RID")" "1/"
 check "34qw: 닫힌 기록의 이름은 표지에서 빠진다" \
   "$( { grep -cxF 'clause-C2#1' "$QW_C3/$QW1_RID/watch.announced-shift-halts" 2>/dev/null || true; } | tr -d ' ')" "0"
 check "34qw: 닫힌 뒤에는 정산 정체 안내가 뜬다" "$(qw_wait 1 '끝맺지 못하고 멈췄습니다')" "1"
@@ -41910,34 +41930,39 @@ case "$qw2_cone" in
                               *) bad "34qw: 그 기록의 원뿔이 Q3 과 Q4 를 잡는다" "$qw2_cone" ;; esac ;;
   *) bad "34qw: 그 기록의 원뿔이 Q3 과 Q4 를 잡는다" "$qw2_cone" ;;
 esac
-QW2_G="-group cc-cmds-autopilot-$QW2_RID-shift-halt-Q3#1 "
 QW2_AG="-group cc-cmds-autopilot-$QW2_RID-답"
 QW_STALL_TXT='동안 멈춰 있습니다'
 qw_s0=$(qw_stall "$CAP_DIR")
 : > "$QW_LOG"
 qw_watch "$CAP_DIR" "$CAP_LEDGER"
-check "34qw: 세그먼트 앵커 기록의 배너가 그 기록의 그룹으로 뜬다" "$(qw_wait 1 "$QW2_G")" "1"
-check "34qw: 잡힌 세그먼트만 비종단이면 집계가 뜨고 일반 정체는 없다" \
-  "$(qw_wait 1 "$QW2_AG" '교대 정지 기록 1건')/$(qw_quiet "$QW_STALL_TXT")" "1/0"
+check "34qw: 세그먼트 앵커 기록이 런 칸 배너로 뜬다" \
+  "$(qw_wait 1 "$QW2_AG" '교대 정지 Q3#1 · ')/$(qw_list "$CAP_DIR")" "1/shift-halt-Q3#1"
+check "34qw: 잡힌 세그먼트만 비종단이면 대기 안내가 뜨고 일반 정체는 없다" \
+  "$( { grep -cF '교대 정지 기록 1건' "$QW_OUT" 2>/dev/null || true; } | tr -d ' ')/$(qw_quiet "$QW_STALL_TXT")" "1/0"
 check "34qw: 그 주기는 정체 관측을 남기지 않는다" "$(qw_stall "$CAP_DIR")" "$qw_s0"
+# The contrast copy starts with no watcher state and no waiting list, so the
+# record is listed again in it: the record still waits for a person whatever
+# else runs, and only the whole-run notice depends on nothing else running.
 QW_C5="$WORK/34qw-c5"; rm -rf "$QW_C5"; mkdir -p "$QW_C5"
 cp -R "$CAP_DIR" "$QW_C5/$QW2_RID"
-rm -f "$QW_C5/$QW2_RID"/watch.* "$QW_C5/$QW2_RID"/.watch.* "$QW_C5/$QW2_RID/stall"
+rm -rf "$QW_C5/$QW2_RID"/watch.* "$QW_C5/$QW2_RID"/.watch.* "$QW_C5/$QW2_RID/stall" "$QW_C5/$QW2_RID"/notify.*
 cp "$CAP_LEDGER" "$QW_C5/ledger.md"
 printf -- '- `segment` | 교대=0 | id=Q5 | 워크트리=%s | 상태=실행중 | 선행=없음 | prev=x\n' "$CONE_E" >> "$QW_C5/ledger.md"
 : > "$QW_LOG"
 qw_watch "$QW_C5/$QW2_RID" "$QW_C5/ledger.md"
-check "34qw: 잡히지 않은 비종단이 있으면 집계는 없고 일반 정체가 뜬다" \
-  "$(qw_wait 1 "$QW_STALL_TXT")/$(qw_n "$QW2_AG")" "1/0"
+check "34qw: 잡히지 않은 비종단이 있으면 대기 안내는 없고 일반 정체가 뜬다" \
+  "$(qw_wait 1 "$QW_STALL_TXT")/$( { grep -cF '교대 정지 기록 1건' "$QW_OUT" 2>/dev/null || true; } | tr -d ' ')" "1/0"
+check "34qw: 그때도 답을 기다리는 기록은 런 칸에 뜬다" "$(qw_wait 1 "$QW2_AG" '교대 정지 Q3#1 · ')" "1"
 check "34qw: 그 대조의 정체는 라이브니스 침묵 관측을 남긴다" \
   "$( { grep -cF '라이브니스 침묵' "$QW_C5/$QW2_RID/stall" 2>/dev/null || true; } | tr -d ' ')" "1"
 rm -rf "$QW_C5"
 
 # THE ANSWER TAKES THE BANNER DOWN, AND A RETURNED ANSWER PUTS IT BACK. The
-# person's `중단 답` makes the record answered, so the next pass removes its
-# group and drops the name. A routing block stamped with that answer's line —
-# the shift could not carry the answer out — makes the record wait again, and
-# the pass after it raises the same group once more.
+# person's `중단 답` makes the record answered, so the next pass takes it off the
+# run's waiting list — the list empties and the run slot comes down — and drops
+# the name. A routing block stamped with that answer's line — the shift could
+# not carry the answer out — makes the record wait again, and the pass after it
+# lists it and raises the run slot once more.
 cap_gate "$QW2_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment Q3 \
          --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$QW2_SEAT" '')" \
          --rationale "픽스처 — 사람의 답" \
@@ -41947,14 +41972,15 @@ check "34qw: 세그먼트 앵커 기록의 사람 답이 선다" "$rc" "0"
 qw_ans_line=$(grep -n '^- `중단 답` ' "$CAP_LEDGER" | tail -1 | cut -d: -f1)
 : > "$QW_LOG"
 qw_watch "$CAP_DIR" "$CAP_LEDGER"
-check "34qw: 중단 답 뒤 다음 주기에 배너를 걷는다" \
-  "$(qw_wait 1 "-remove cc-cmds-autopilot-$QW2_RID-shift-halt-Q3#1")" "1"
+check "34qw: 중단 답 뒤 다음 주기에 런 칸을 걷는다" \
+  "$(qw_wait 1 "-remove cc-cmds-autopilot-$QW2_RID-답")/$(qw_list "$CAP_DIR")" "1/"
 check "34qw: 답한 기록의 이름은 표지에서 빠진다" \
   "$( { grep -cxF 'Q3#1' "$CAP_DIR/watch.announced-shift-halts" 2>/dev/null || true; } | tr -d ' ')" "0"
 hw_row blocked 대상=infra 스코프=cone 원인=막힘 앵커 세그먼트=Q3 '사유=답을 수행하지 못했다' "막힌 답 줄=$qw_ans_line"
 : > "$QW_LOG"
 qw_watch "$CAP_DIR" "$CAP_LEDGER"
-check "34qw: 되돌린 답은 같은 그룹으로 다시 뜬다" "$(qw_wait 1 "$QW2_G")" "1"
+check "34qw: 되돌린 답은 런 칸에 다시 뜬다" \
+  "$(qw_wait 1 "$QW2_AG" '교대 정지 Q3#1 · ')/$(qw_list "$CAP_DIR")" "1/shift-halt-Q3#1"
 check "34qw: 다시 뜬 기록의 이름이 표지에 돌아온다" \
   "$( { grep -cxF 'Q3#1' "$CAP_DIR/watch.announced-shift-halts" 2>/dev/null || true; } | tr -d ' ')" "1"
 

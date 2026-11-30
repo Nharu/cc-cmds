@@ -194,7 +194,15 @@ run() { bash "$WATCH" --run-dir "$RD" --ledger "$LG" --once "$@" 2>&1; }
 # arguments. `--notify` is gone: the run-level kill switch is the only toggle,
 # and a second parsing site is what let a user believe they had switched the
 # banners off while every one of them kept arriving.
-runb() { CC_CMDS_NOTIFY_HOST_OS=Darwin bash "$WATCH" --run-dir "$RD" --ledger "$LG" --once "$@" 2>&1; }
+#
+# The router markers are cleared on the real command, as `runr` below does: the
+# watcher is the router's process, and the run's waiting list is changed only by
+# a router caller, so a pass that inherited a stage's markers would leave the run
+# slot empty and every banner case below would fail for that reason alone.
+runb() {
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+    CC_CMDS_NOTIFY_HOST_OS=Darwin bash "$WATCH" --run-dir "$RD" --ledger "$LG" --once "$@" 2>&1
+}
 
 # The watcher's own time conversion, taken as source text and run on its own.
 # It is lifted out HERE, above its first user, because two things need it: the
@@ -1605,8 +1613,10 @@ shw_seed() {
 # so every case after it would inherit the value with nothing on screen to say so.
 runk() {
   # runk <killswitch-value> [args...]
+  # The router markers are cleared for the reason `runb` gives.
   local v="$1"; shift
-  CC_CMDS_AUTOPILOT_NOTIFY="$v" CC_CMDS_NOTIFY_HOST_OS=Darwin \
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+    CC_CMDS_AUTOPILOT_NOTIFY="$v" CC_CMDS_NOTIFY_HOST_OS=Darwin \
     bash "$WATCH" --run-dir "$RD" --ledger "$LG" --once "$@" 2>&1
 }
 
@@ -1721,7 +1731,7 @@ for arm in ended answer answer-run rekick hands after-stage run-open silence shi
   fi
 
   # The off pass logs to a file of its own. The on pass above may fire several
-  # banners (answer-run also raises the approval's own banner), `notify_settle 1`
+  # banners (an arm that also leaves a waiting item redraws the run slot), `notify_settle 1`
   # returns at the first, and the detached notifiers of the rest can land after
   # this pass truncates the shared log — a late write from the ON pass that this
   # assertion would read as the switch leaking.
@@ -1735,14 +1745,19 @@ for arm in ended answer answer-run rekick hands after-stage run-open silence shi
 done
 
 # 교대 정지 배너의 켬 대조가 그 갈래에서 왔다는 것 — 위 반복의 대조는 배너 수만
-# 세므로, 기록의 칸 키가 실린 줄이 있어야 그 갈래가 실제로 울린 것이다.
+# 세므로, 기록이 런의 대기 목록에 그 키로 오르고 런 배너가 그 기록의 문면을 실어야
+# 그 갈래가 실제로 울린 것이다.
 fresh
 : > "$NOTIFY_LOG"
 ks_seed shift-halt
 ks_run 1 shift-halt >/dev/null
 notify_settle 1
-check "교대 정지 기록의 배너는 그 기록의 칸 키로 뜬다" \
-  "$(grep -cF -- 'shift-halt-S1#1 ' "$NOTIFY_LOG" 2>/dev/null || true)" "1"
+check "교대 정지 기록은 런의 대기 목록에 그 기록의 키로 오른다" \
+  "$(cut -f1 "$RD/notify.run-wait" 2>/dev/null)" "shift-halt-S1#1"
+check "런 배너가 교대 정지 기록의 문면을 싣는다" \
+  "$(grep -cF -- '교대 정지 S1#1 · ' "$NOTIFY_LOG" 2>/dev/null || true)" "1"
+check "교대 정지 기록의 배너는 런의 대기 칸에 뜬다" \
+  "$(has_group "cc-cmds-autopilot-$(basename "$RD")-답")" "1"
 check "배너를 띄운 기록 이름이 표지에 한 줄 남는다" \
   "$(cat "$RD/watch.announced-shift-halts" 2>/dev/null)" "S1#1"
 
@@ -1756,16 +1771,19 @@ check "배너를 띄운 기록 이름이 표지에 한 줄 남는다" \
 # arguments and silently erases another summons. Driving each token and reading
 # both from one line is what makes that combination unreachable.
 # ---------------------------------------------------------------------------
-# `answer` — an open approval. One banner PER ID, into its own group, with sound.
+# An open approval goes on the run's waiting list, and the run banner
+# (`answer-run`) draws the run's one waiting slot with sound. There is no
+# per-approval slot any more.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 approval_row A1
 runb >/dev/null
 notify_settle 1
-check "answer — 제목" "$(has_title 'cc-cmds · 답할 것이 생겼습니다')" "1"
-check "answer — 그룹이 승인 id 별이다" "$(has_group "cc-cmds-autopilot-$(basename "$RD")-A1")" "1"
-check "answer — 소리가 있다" "$(n_sound)" "1"
+check "승인 — 제목" "$(has_title 'cc-cmds · 답할 것이 생겼습니다')" "1"
+check "승인 — 런의 대기 칸에 뜬다" "$(has_group "cc-cmds-autopilot-$(basename "$RD")-답")" "1"
+check "승인 — 승인 id 별 칸은 없다" "$(has_group "cc-cmds-autopilot-$(basename "$RD")-A1")" "0"
+check "승인 — 소리가 있다" "$(n_sound)" "1"
 
 # `hands` — a resolvable run-scope anchor, keyed by its reason.
 fresh
@@ -1803,23 +1821,25 @@ fresh
 printf -- '- `segment` | id=S1 | 상태=머지됨\n' > "$LG"
 approval_row A1
 runb >/dev/null
-notify_settle 2
-check "answer-run — 제목은 답할 것이 생겼습니다" "$(has_title 'cc-cmds · 답할 것이 생겼습니다')" "2"
+notify_settle 1
+check "answer-run — 제목은 답할 것이 생겼습니다" "$(has_title 'cc-cmds · 답할 것이 생겼습니다')" "1"
 check "answer-run — 자기 슬롯을 갖는다" \
   "$(has_group "cc-cmds-autopilot-$(basename "$RD")-답")" "1"
 check "answer-run — 생애주기 슬롯을 쓰지 않는다" \
   "$(has_group "cc-cmds-autopilot-$(basename "$RD")")" "0"
 
-# The address must be UNIQUE per waiting item, or the morning cannot tell what is
-# still waiting from what was answered hours ago. N distinct approvals, N
-# distinct groups.
+# Several waiting approvals are ONE slot that counts them: each item is a line of
+# the run's waiting list, so what is still waiting is read from the list, and the
+# banner says how many there are.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 approval_row A1; approval_row A2; approval_row A3
 runb >/dev/null
 notify_settle 3
-check "서로 다른 승인 셋이 서로를 지우지 않는다" "$(groups_uniq)" "3"
+check "서로 다른 승인 셋이 런의 대기 칸 하나에 모인다" "$(groups_uniq)" "1"
+check "그 셋이 대기 목록의 세 줄이다" "$(grep -c . "$RD/notify.run-wait" 2>/dev/null || true)" "3"
+check "마지막 런 배너가 대기 3건을 센다" "$(grep -cF -- '대기 3건' "$NOTIFY_LOG" 2>/dev/null || true)" "1"
 
 # THE RUN ID COMES FIRST IN EVERY GROUP KEY. Two runs parking the same segment id
 # is the case that revives the measured regression — an id that is not run-unique
@@ -1843,17 +1863,20 @@ check "같은 세그먼트를 세운 두 런이 서로의 손 필요 배너를 �
 # that slot must not be the status slot: sharing it would make the overflow
 # notice and the router-silence notice erase each other.
 # ---------------------------------------------------------------------------
+#
+# The stacked items are `hands` notices, one per unresolved reason: approvals no
+# longer take a slot of their own, so they are not stacked.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
-for i in 1 2 3 4 5 6 7 8; do approval_row "A$i"; done
+for i in 1 2 3 4 5 6 7 8; do blocked_row 사람대기 "보류 $i"; done
 runb >/dev/null
 notify_settle 8
 check "정확히 8건까지는 개별로 남는다" "$(groups_uniq)" "8"
 check "8건에서는 넘침 자리가 열리지 않는다" \
   "$(has_group "cc-cmds-autopilot-$(basename "$RD")-대기")" "0"
 
-approval_row A9
+blocked_row 사람대기 "보류 9"
 runb >/dev/null
 notify_settle 9
 check "아홉째는 넘침 자리로 모인다" \
@@ -1862,13 +1885,13 @@ check "그 자리는 상태 슬롯과 다른 자리다" \
   "$(has_group "cc-cmds-autopilot-$(basename "$RD")")" "0"
 # The overflow notice has a title OF ITS OWN, and that is new. While every
 # answer-shaped token shared one string, "the ninth arrived" and "answer this
-# one" were indistinguishable on screen; now the eight individual notices say
-# 답할 것이 생겼습니다 and the collapsed one says there is more waiting.
-check "개별 여덟은 답할 것이 생겼습니다 제목을 쓴다" "$(has_title 'cc-cmds · 답할 것이 생겼습니다')" "8"
+# one" were indistinguishable on screen; now the eight individual notices keep
+# their own title and the collapsed one says there is more waiting.
+check "개별 여덟은 직접 손대세요 제목을 쓴다" "$(has_title 'cc-cmds · 직접 손대세요')" "8"
 check "넘침 자리는 자기 제목을 쓴다" "$(has_title 'cc-cmds · 답할 것이 더 있습니다')" "1"
 
-approval_row A10
-approval_row A11
+blocked_row 사람대기 "보류 10"
+blocked_row 사람대기 "보류 11"
 runb >/dev/null
 notify_settle 11
 check "그 위로는 자리를 늘리지 않고 같은 자리에 모인다" "$(groups_uniq)" "9"
@@ -3657,30 +3680,40 @@ check "일하는 런: watch.mode 는 work 와 epoch 한 줄이다" "$qp_m:$(qp_i
 unset -f qp_int
 
 # ---------------------------------------------------------------------------
-# 총괄 대기 배너(`answer-run`) — 대기 구간마다 한 번 울리고, 구간이 끝나면 내리며,
-# 교대나 유효한 릴레이가 살아 있는 동안은 교대 정지 기록별 배너와 함께 미룬다.
+# 런의 대기 칸(`cc-cmds-autopilot-<런>-답`) — 런의 승인과 교대 정지 기록은 대기
+# 목록(`notify.run-wait`)의 줄이고, 그 칸 하나를 런 배너가 그린다. 새 건이 목록에
+# 오르면 런 배너가 칸을 소리와 함께 다시 쓰고, 목록이 비면 칸을 내린다. 교대나 유효한
+# 릴레이가 살아 있는 동안은 교대 정지 기록을 목록에 올리지 않고 미룬다.
 #
-# 대기 구간은 `swait=1`, 대기 승인이나 답을 기다리는 교대 정지 기록이 하나 이상,
-# 미룸 없음의 셋이 모두 참인 동안이다. 발사는 스텁 로그의 `-group <총괄 그룹> ` 줄,
-# 해제는 `-remove <총괄 그룹>` 줄로 남는다. 해제 줄은 끝에 빈칸이 없어 발사로 세이지
-# 않는다. 알림은 떼어 낸 프로세스가 쓰므로 양의 단언은 그 줄 수가 닿을 때까지
-# 기다리고, 0 의 단언은 다른 사례처럼 잠깐 쉰 뒤 읽는다.
+# 대기 구간(`watch.announced-waiting`)은 `swait=1`, 대기 승인이나 답을 기다리는 교대
+# 정지 기록이 하나 이상, 미룸 없음의 셋이 모두 참인 동안이며, 이제는 단말 안내 한
+# 줄만 정한다. 발사는 스텁 로그의 `-group <칸> ` 줄, 해제는 `-remove <칸>` 줄로
+# 남는다. 해제 줄은 끝에 빈칸이 없어 발사로 세이지 않는다. 알림은 떼어 낸 프로세스가
+# 쓰므로 양의 단언은 그 줄 수가 닿을 때까지 기다리고, 0 의 단언은 다른 사례처럼
+# 잠깐 쉰 뒤 읽는다. 감시자는 라우터가 띄우므로 이 절의 패스는 라우터 표지를 지운
+# 채로 돈다(`ar_pass`) — 스테이지 안에서 돌려도 목록을 바꾸는 쪽으로 판정된다.
 # ---------------------------------------------------------------------------
 ar_group()   { printf 'cc-cmds-autopilot-%s-답' "$(basename "$RD")"; }
 ar_fires()   { has_group "$(ar_group)"; }
 ar_removes() { grep -cxF -- "-remove $(ar_group)" "$NOTIFY_LOG" 2>/dev/null || true; }
 ar_halts()   { grep -cE -- '-group [^ ]*-shift-halt-[^ ]* ' "$NOTIFY_LOG" 2>/dev/null || true; }
+ar_items()   { if [ -f "$RD/notify.run-wait" ]; then grep -c . "$RD/notify.run-wait" || true; else printf 0; fi; }
 ar_marker()  { [ -f "$RD/watch.announced-waiting" ] && printf 있음 || printf 없음; }
 ar_reached() {
-  [ "$(ar_fires)" -ge "$AR_FIRES" ] && [ "$(ar_removes)" -ge "$AR_REMOVES" ] \
-    && [ "$(ar_halts)" -ge "$AR_HALTS" ]
+  [ "$(ar_fires)" -ge "$AR_FIRES" ] && [ "$(ar_removes)" -ge "$AR_REMOVES" ]
 }
 ar_wait() {
-  # ar_wait <총괄 발사> <총괄 해제> <기록별 발사> — 세 수가 모두 닿을 때까지 기다린다.
-  AR_FIRES="$1" AR_REMOVES="$2" AR_HALTS="$3"
+  # ar_wait <칸 발사> <칸 해제> — 두 수가 모두 닿을 때까지 기다린다.
+  AR_FIRES="$1" AR_REMOVES="$2"
   wait_until ar_reached || true
   sleep 0.2
   return 0
+}
+ar_pass() {
+  # ar_pass — 라우터로 도는 감시자 한 패스.
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+    CC_CMDS_AUTOPILOT_NOTIFY=1 CC_CMDS_NOTIFY_HOST_OS=Darwin \
+    bash "$WATCH" --run-dir "$RD" --ledger "$LG" --once >/dev/null 2>&1
 }
 ar_answer() {  # ar_answer <기록 이름> — 그 기록에 답한 `중단 답` 행
   printf -- '- `중단 답` | 중단 기록=%s | 선택지=재시도 | prev=x\n' "$RD/halt/shift/$1.md" >> "$LG"
@@ -3691,64 +3724,71 @@ ar_relay() {  # ar_relay — 갱신 시각이 지금인 살아 있는 릴레이�
   printf 'refreshed=%s\nstarted=%s\nstages=-\nci=-\n' "$(date -u +%s)" "$(date -u +%s)" >> "$RD/relay.live"
 }
 
-# 1. 재발사 없음 — 진행 중인 S1 을 붙잡는 기록이 하나씩 늘어도 총괄은 한 번이다.
+# 1. 기록이 하나씩 늘면 — 새 건마다 같은 칸의 런 배너를 다시 쓴다. 기록별 칸은 없다.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 for ar_c in C1 C2 C3; do
   shw_seed "clause-$ar_c" '종료 절 근거' S1
-  runk 1 >/dev/null
+  ar_pass
 done
-ar_wait 1 0 3
-check "총괄 배너: 기록 셋이 차례로 쓰여도 총괄은 한 번 울린다" "$(ar_fires)" "1"
-check "총괄 배너: 기록별 배너는 기록마다 하나씩 셋이다" "$(ar_halts)" "3"
+ar_wait 3 0
+check "런 칸: 기록 셋이 차례로 쓰이면 런 칸을 새 건마다 한 번씩 다시 쓴다" "$(ar_fires)" "3"
+check "런 칸: 기록별 칸에는 배너를 띄우지 않는다" "$(ar_halts)" "0"
+check "런 칸: 한 런의 배너는 모두 한 칸에 오른다" "$(groups_uniq)" "1"
+check "런 칸: 대기 목록에 기록 셋이 있다" "$(ar_items)" "3"
+check "런 칸: 마지막 런 배너가 대기 3건을 센다" \
+  "$(grep -cF -- '대기 3건' "$NOTIFY_LOG" 2>/dev/null || true)" "1"
+check "런 칸: 대기 구간 표지가 선다" "$(ar_marker)" "있음"
 
-# 2. 대기 해제 — 이어서 기록 셋에 답하면 구간이 끝나 총괄을 내리고 표지를 지운다.
+# 2. 대기 해제 — 이어서 기록 셋에 답하면 목록이 비어 칸을 내리고 구간 표지를 지운다.
 for ar_c in C1 C2 C3; do ar_answer "clause-$ar_c#1"; done
-runk 1 >/dev/null
-ar_wait 1 1 3
-check "총괄 배너: 대기가 풀린 패스에 총괄 그룹을 한 번 내린다" "$(ar_removes)" "1"
-check "총괄 배너: 대기가 풀리면 표지가 없어진다" "$(ar_marker)" "없음"
+ar_pass
+ar_wait 3 1
+check "런 칸: 목록이 빈 패스에 칸을 한 번 내린다" "$(ar_removes)" "1"
+check "런 칸: 목록이 비면 목록 파일이 없어진다" "$(ar_items)" "0"
+check "런 칸: 대기가 풀리면 표지가 없어진다" "$(ar_marker)" "없음"
+ar_f0=$(ar_fires)
 shw_seed clause-C4 '종료 절 근거' S1
-runk 1 >/dev/null
-ar_wait 2 1 4
-check "총괄 배너: 다시 대기에 들어가면 총괄이 다시 울린다" "$(ar_fires)" "2"
+ar_pass
+ar_wait $((ar_f0 + 1)) 1
+check "런 칸: 다시 대기에 들어가면 런 배너가 다시 오른다" "$(ar_fires)" "$((ar_f0 + 1))"
 
-# 3. 승인만 있는 대기 — 런당 한 번이 아니라 대기 구간마다 울린다.
+# 3. 승인만 있는 대기 — 승인이 닫히면 칸을 내리고, 새 승인은 다시 울린다.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=머지됨\n' > "$LG"
 approval_row A1
-runk 1 >/dev/null
-ar_wait 1 0 0
-check "총괄 배너: 승인만 있는 대기에서 한 번 울린다" "$(ar_fires)" "1"
+ar_pass
+ar_wait 1 0
+check "런 칸: 승인만 있는 대기에서 한 번 울린다" "$(ar_fires)" "1"
 printf -- '- `승인` | 승인 id=A1 | 상태=승인\n' >> "$LG"
-runk 1 >/dev/null
-ar_wait 1 1 0
-check "총괄 배너: 승인이 닫히면 총괄을 내린다" "$(ar_removes)" "1"
-check "총괄 배너: 승인이 닫히면 표지가 없어진다" "$(ar_marker)" "없음"
+ar_pass
+ar_wait 1 1
+check "런 칸: 승인이 닫히면 칸을 내린다" "$(ar_removes)" "1"
+check "런 칸: 승인이 닫히면 표지가 없어진다" "$(ar_marker)" "없음"
 approval_row A2
-runk 1 >/dev/null
-ar_wait 2 1 0
-check "총괄 배너: 새 승인으로 다시 대기에 들어가면 다시 울린다" "$(ar_fires)" "2"
+ar_pass
+ar_wait 2 1
+check "런 칸: 새 승인이 목록에 오르면 다시 울린다" "$(ar_fires)" "2"
 
-# 4. 교대 생존 미룸 — 살아 있는 교대 옆에서는 기록별 배너도 총괄도 띄우지 않는다.
+# 4. 교대 생존 미룸 — 살아 있는 교대 옆에서는 기록을 목록에 올리지 않는다.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 sil_live "$RD/shift.live"
 shw_seed S1 '적용 정산' S1
-runk 1 >/dev/null
+ar_pass
 sleep 0.2
-check "미룸: 교대가 살아 있으면 기록별 배너를 띄우지 않는다" "$(ar_halts)" "0"
-check "미룸: 교대가 살아 있으면 총괄을 띄우지 않는다" "$(ar_fires)" "0"
+check "미룸: 교대가 살아 있으면 기록을 목록에 올리지 않는다" "$(ar_items)" "0"
+check "미룸: 교대가 살아 있으면 런 배너를 띄우지 않는다" "$(ar_fires)" "0"
 check "미룸: 미루는 동안 기록 이름을 표지에 남기지 않는다" \
   "$( [ -s "$RD/watch.announced-shift-halts" ] && printf 있음 || printf 없음)" "없음"
 rm -f "$RD/shift.live"
-runk 1 >/dev/null
-ar_wait 1 0 1
-check "미룸: 교대가 끝난 첫 패스에 기록별 배너가 한 번 뜬다" "$(ar_halts)" "1"
-check "미룸: 교대가 끝난 첫 패스에 총괄이 한 번 뜬다" "$(ar_fires)" "1"
+ar_pass
+ar_wait 1 0
+check "미룸: 교대가 끝난 첫 패스에 기록이 목록에 오른다" "$(ar_items)" "1"
+check "미룸: 교대가 끝난 첫 패스에 런 배너가 한 번 뜬다" "$(ar_fires)" "1"
 
 # 5. 유효한 릴레이 미룸 — 4 와 같은 단언.
 fresh
@@ -3756,15 +3796,15 @@ fresh
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 ar_relay
 shw_seed S1 '적용 정산' S1
-runk 1 >/dev/null
+ar_pass
 sleep 0.2
-check "미룸: 유효한 릴레이가 있으면 기록별 배너를 띄우지 않는다" "$(ar_halts)" "0"
-check "미룸: 유효한 릴레이가 있으면 총괄을 띄우지 않는다" "$(ar_fires)" "0"
+check "미룸: 유효한 릴레이가 있으면 기록을 목록에 올리지 않는다" "$(ar_items)" "0"
+check "미룸: 유효한 릴레이가 있으면 런 배너를 띄우지 않는다" "$(ar_fires)" "0"
 rm -f "$RD/relay.live"
-runk 1 >/dev/null
-ar_wait 1 0 1
-check "미룸: 릴레이가 끝난 첫 패스에 기록별 배너가 한 번 뜬다" "$(ar_halts)" "1"
-check "미룸: 릴레이가 끝난 첫 패스에 총괄이 한 번 뜬다" "$(ar_fires)" "1"
+ar_pass
+ar_wait 1 0
+check "미룸: 릴레이가 끝난 첫 패스에 기록이 목록에 오른다" "$(ar_items)" "1"
+check "미룸: 릴레이가 끝난 첫 패스에 런 배너가 한 번 뜬다" "$(ar_fires)" "1"
 
 # 6. 상한 — 기록 파일이 STALL(기본 1200초)보다 오래됐으면 살아 있는 교대 옆에서도
 # 미루지 않는다.
@@ -3774,40 +3814,210 @@ printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 sil_live "$RD/shift.live"
 shw_seed S1 '적용 정산' S1
 fx_age_file "$RD/halt/shift/S1#1.md" 1300
-runk 1 >/dev/null
-ar_wait 1 0 1
-check "상한: STALL 을 넘긴 기록은 살아 있는 교대 옆에서도 기록별 배너를 띄운다" "$(ar_halts)" "1"
-check "상한: STALL 을 넘긴 기록은 살아 있는 교대 옆에서도 총괄을 띄운다" "$(ar_fires)" "1"
+ar_pass
+ar_wait 1 0
+check "상한: STALL 을 넘긴 기록은 살아 있는 교대 옆에서도 목록에 오른다" "$(ar_items)" "1"
+check "상한: STALL 을 넘긴 기록은 살아 있는 교대 옆에서도 런 배너를 띄운다" "$(ar_fires)" "1"
 
-# 7. 구간 안에서 교대 재기동 — 총괄이 떠 있는 동안 교대가 다시 살면 구간이 끝난다.
+# 7. 구간 안에서 교대 재기동 — 런 배너가 떠 있는 동안 교대가 다시 살면 대기 구간
+# 표지만 지운다. 기록은 여전히 답을 기다리므로 목록과 칸은 그대로다.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 shw_seed S1 '적용 정산' S1
-runk 1 >/dev/null
-ar_wait 1 0 1
-check "재기동: 앞 패스에서 총괄이 떠 있다" "$(ar_marker)" "있음"
+ar_pass
+ar_wait 1 0
+check "재기동: 앞 패스에서 대기 구간 표지가 서 있다" "$(ar_marker)" "있음"
 sil_live "$RD/shift.live"
-runk 1 >/dev/null
-ar_wait 1 1 1
-check "재기동: 교대가 다시 살면 총괄 그룹을 내린다" "$(ar_removes)" "1"
+ar_pass
+sleep 0.2
 check "재기동: 교대가 다시 살면 표지가 없어진다" "$(ar_marker)" "없음"
+check "재기동: 답을 기다리는 기록은 목록에 남는다" "$(ar_items)" "1"
+check "재기동: 칸을 내리지 않는다" "$(ar_removes)" "0"
+rm -f "$RD/shift.live"
 
-# 8. 런 종단 — 총괄이 떠 있는 런에 `done` 이 서면 루프의 종료 꼬리가 총괄을 내린다.
+# 8. 런 종단 — 런 배너가 떠 있는 런에 `done` 이 서면 루프의 종료 꼬리가 목록을
+# 지우고 칸을 내린다.
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=머지됨\n' > "$LG"
 approval_row A1
-runk 1 >/dev/null
-ar_wait 1 0 0
-check "종단: 앞 패스에서 총괄이 떠 있다" "$(ar_marker)" "있음"
+ar_pass
+ar_wait 1 0
+check "종단: 앞 패스에서 대기 구간 표지가 서 있다" "$(ar_marker)" "있음"
 printf '시험 종단\n' > "$RD/done"
-eod_loop 99999
+# `eod_loop` 와 같은 루프를 라우터로 띄운다.
+env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+  CC_CMDS_NOTIFY_HOST_OS=Darwin bash "$WATCH" --run-dir "$RD" --ledger "$LG" \
+  --interval 1 --stall 99999 --silence 99999 --after-stage 99999 --run-open 99999 >/dev/null 2>&1 &
+EOD_LOOP_PID=$!
+FX_PIDS="${FX_PIDS:-}$EOD_LOOP_PID "
 check "종단: done 을 읽은 루프가 감시를 멈춘다" "$(eod_loop_exited)" "exited"
-ar_wait 1 1 0
-check "종단: 종료 꼬리가 총괄 그룹을 내린다" "$(ar_removes)" "1"
+ar_wait 1 1
+check "종단: 종료 꼬리가 칸을 내린다" "$(ar_removes)" "1"
 check "종단: 종료 꼬리가 표지를 지운다" "$(ar_marker)" "없음"
-unset -f ar_group ar_fires ar_removes ar_halts ar_marker ar_reached ar_wait ar_answer ar_relay
+check "종단: 종료 꼬리가 대기 목록을 지운다" "$(ar_items)" "0"
+unset -f ar_group ar_fires ar_removes ar_halts ar_items ar_marker ar_reached ar_wait ar_pass ar_answer ar_relay
+
+# ---------------------------------------------------------------------------
+# 완료 기준 — 한 런에 승인과 교대 정지 기록을 합쳐 2건 이상 두고, 좌석이 질문지를
+# 열고 답하는 동안 로컬 배너와 열린 원격 사본이 각 단계에서 몇 개인지 센다.
+#
+# 로컬 배너는 런 칸의 스텁 로그로 센다. 칸은 하나라 떠 있는 배너는 많아야 하나이고,
+# 칸의 마지막 줄이 발사면 1, 지우기이거나 줄이 없으면 0 이다. 단계마다 앞 단계의
+# 줄이 다 닿은 뒤 다음 명령을 부르므로 마지막 줄의 순서는 단계 사이에서 뒤집히지
+# 않는다. 원격 사본은 시험 스풀의 events/ 사건 가운데 이 런의 칸에 있으면서 그
+# 칸의 handled 표지 중 시각이 사건보다 늦은 것이 하나도 없는 것을 센다.
+#
+# 세션 훅이 런을 찾도록 런 디렉터리는 격리된 상태 루트의 `cc-cmds/run/<런>` 에 두고,
+# 세션 색인 `cc-cmds/session/<세션>` 이 그 런을 가리킨다. 감시자와 두 훅은 모두
+# 라우터 표지를 지운 채로 돈다.
+# ---------------------------------------------------------------------------
+OW_STATE="$WORK/ow-state"
+OW_SID=sid-ow
+OW_APPR=vis-7a2b3c4d
+ow_n=0
+ow_fresh() {
+  ow_n=$((ow_n + 1))
+  OW_RID="20261201-ow$ow_n"
+  RD="$OW_STATE/cc-cmds/run/$OW_RID"; LG="$WORK/ow-ledger$ow_n.md"
+  OW_ATT="$WORK/ow-att$ow_n"
+  mkdir -p "$RD" "$OW_ATT" "$OW_STATE/cc-cmds/session"
+  : > "$LG"
+  printf '%s\n' 1577836800 > "$RD/started-at"
+  printf '%s\n' "$OW_RID" > "$OW_STATE/cc-cmds/session/$OW_SID"
+  : > "$NOTIFY_LOG"
+}
+ow_env() {
+  # ow_env <명령…> — 라우터로, 이 사례의 상태 루트와 원격 사본 스풀을 물려 돈다.
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+    -u CC_CMDS_SESSION_NOTIFY \
+    XDG_STATE_HOME="$OW_STATE" CC_CMDS_ATTENTION_ROOT="$OW_ATT" \
+    CC_CMDS_AUTOPILOT_NOTIFY=1 CC_CMDS_NOTIFY_HOST_OS=Darwin CC_CMDS_NOTIFY_DISMISS_SYNC=1 \
+    CLAUDE_PLUGIN_ROOT="$repo_root/plugins/cc-cmds" "$@"
+}
+ow_pass() { ow_env bash "$WATCH" --run-dir "$RD" --ledger "$LG" --once >/dev/null 2>&1; }
+ow_stdin() {
+  # ow_stdin <훅 사건> <머리> <질문> [<머리> <질문>…] — 질문지 도구 이름의 훅 stdin
+  local ev="$1"; shift
+  jq -cn --arg ev "$ev" --arg sid "$OW_SID" '
+    {hook_event_name: $ev, session_id: $sid, tool_name: "mcp__cc-cmds__question_form",
+     tool_input: {questions: [range(0; $ARGS.positional | length; 2) as $i
+       | {header: $ARGS.positional[$i], question: $ARGS.positional[$i + 1]}]}}' --args "$@"
+}
+ow_detail() {
+  # ow_detail <머리> <질문> … — 질문지가 새 질문지의 배너 훅에 넘기는 자기 사실
+  jq -cn '{form_id: "form-ow", questions: [range(0; $ARGS.positional | length; 2) as $i
+    | {id: "q\($i / 2)", header: $ARGS.positional[$i], question: $ARGS.positional[$i + 1],
+       kind: "single", conditional: false, allow_other: true, options: [{label: "예"}]}]}' --args "$@"
+}
+ow_open_form() {
+  ow_stdin PreToolUse "$@" | ow_env bash "$repo_root/plugins/cc-cmds/hooks/session-ask-notify.sh" "$(ow_detail "$@")" >/dev/null 2>&1
+}
+ow_answer_form() {
+  ow_stdin PostToolUse "$@" | ow_env bash "$repo_root/plugins/cc-cmds/hooks/session-return-dismiss.sh" >/dev/null 2>&1
+}
+ow_slot()    { printf 'cc-cmds-autopilot-%s-답' "$OW_RID"; }
+ow_fires()   { grep -cF -- "-group $(ow_slot) " "$NOTIFY_LOG" 2>/dev/null || true; }
+ow_removes() { grep -cxF -- "-remove $(ow_slot)" "$NOTIFY_LOG" 2>/dev/null || true; }
+ow_others()  { grep -F -- '-group ' "$NOTIFY_LOG" 2>/dev/null | grep -cvF -- "-group $(ow_slot) " || true; }
+ow_local() {
+  awk -v f="-group $(ow_slot) " -v r="-remove $(ow_slot)" \
+    'index($0, f) { s = 1 } $0 == r { s = 0 } END { print s + 0 }' "$NOTIFY_LOG"
+}
+ow_open_events() {
+  # 이 런의 칸에서 아직 닫히지 않은 원격 사건을 한 줄에 하나씩 `<종류>` 로 낸다.
+  local ev hd
+  ev=$(cat "$OW_ATT"/events/*.json 2>/dev/null | jq -sc . 2>/dev/null) || ev=''
+  [ -n "$ev" ] || ev='[]'
+  hd=$(cat "$OW_ATT"/handled/*.json 2>/dev/null | jq -sc . 2>/dev/null) || hd=''
+  [ -n "$hd" ] || hd='[]'
+  jq -nr --argjson e "$ev" --argjson h "$hd" --arg p "cc-cmds-autopilot-$OW_RID-" '
+    $e[] | select(.slot | startswith($p)) | . as $x
+    | select(any($h[]; (if .prefix then ($x.slot | startswith(.slot)) else .slot == $x.slot end)
+                       and .at_ms > $x.created_at_ms) | not)
+    | .kind'
+}
+ow_remote() { ow_open_events | grep -c . || true; }
+ow_reached() { [ "$(ow_fires)" -ge "$OW_F" ] && [ "$(ow_removes)" -ge "$OW_R" ]; }
+ow_wait() {
+  # ow_wait <칸 발사> <칸 해제>
+  OW_F="$1" OW_R="$2"
+  wait_until ow_reached || true
+  sleep 0.2
+  return 0
+}
+ow_counts() { printf '%s/%s' "$(ow_local)" "$(ow_remote)"; }
+OW_Q_APPR="승인 $OW_APPR — 화면을 받아들일까요?"
+OW_Q_HALT="교대 정지 기록에 답할까요?"
+
+# 가. 승인 하나와 교대 정지 기록 하나, 질문지가 승인만 묻는다 — 답한 뒤 기록이 남는다.
+ow_fresh
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+printf -- '- `승인` | 승인 id=%s | 상태=대기 | 막는 세그먼트=S1\n' "$OW_APPR" >> "$LG"
+shw_seed clause-C1 '종료 절 근거' S1
+ow_pass
+ow_wait 2 0
+check "완료 기준(남음): 질문지를 열기 전 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+check "완료 기준(남음): 대기 목록에 두 건이 있다" "$(grep -c . "$RD/notify.run-wait" 2>/dev/null || true)" "2"
+check "완료 기준(남음): 런 배너가 대기 2건을 센다" \
+  "$(grep -cF -- '대기 2건' "$NOTIFY_LOG" 2>/dev/null || true)" "1"
+check "완료 기준(남음): 열린 원격 사건은 런 대기다" "$(ow_open_events)" "run-blocked"
+ow_s0=$(n_sound)
+ow_open_form "$OW_APPR" "$OW_Q_APPR"
+ow_wait 3 0
+check "완료 기준(남음): 질문지를 연 뒤 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+check "완료 기준(남음): 질문지 배너가 런 칸을 바꿔 쓴다" "$(ow_fires)" "3"
+check "완료 기준(남음): 열린 원격 사건은 질문지다" "$(ow_open_events)" "question-form"
+check "완료 기준(남음): 이미 울린 칸에서 질문지 배너는 소리를 내지 않는다" "$(n_sound)" "$ow_s0"
+ow_answer_form "$OW_APPR" "$OW_Q_APPR"
+ow_wait 4 0
+check "완료 기준(남음): 답한 뒤 남은 건이 있으면 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+check "완료 기준(남음): 남은 건으로 런 배너가 다시 오른다" "$(ow_open_events)" "run-blocked"
+check "완료 기준(남음): 남은 건은 교대 정지 기록이다" \
+  "$(cut -f1 "$RD/notify.run-wait" 2>/dev/null)" "shift-halt-clause-C1#1"
+ow_pass
+sleep 0.2
+check "완료 기준(남음): 다음 감시 패스도 칸을 그대로 둔다 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+check "완료 기준(남음): 다음 감시 패스는 런 배너를 다시 쓰지 않는다" "$(ow_fires)" "4"
+check "완료 기준(남음): 런 칸 밖에는 배너가 없다" "$(ow_others)" "0"
+
+# 나. 같은 두 건을 질문지 하나가 함께 묻는다 — 답한 뒤 남은 건이 없다.
+ow_fresh
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+printf -- '- `승인` | 승인 id=%s | 상태=대기 | 막는 세그먼트=S1\n' "$OW_APPR" >> "$LG"
+shw_seed clause-C1 '종료 절 근거' S1
+ow_pass
+ow_wait 2 0
+check "완료 기준(없음): 질문지를 열기 전 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+ow_open_form "$OW_APPR" "$OW_Q_APPR" "clause-C1#1" "$OW_Q_HALT"
+ow_wait 3 0
+check "완료 기준(없음): 질문 둘인 질문지를 연 뒤 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+check "완료 기준(없음): 두 건이 모두 물음이 된다" \
+  "$(awk -F '\t' '$2 == "물음"' "$RD/notify.run-wait" 2>/dev/null | grep -c . || true)" "2"
+ow_answer_form "$OW_APPR" "$OW_Q_APPR" "clause-C1#1" "$OW_Q_HALT"
+ow_wait 3 1
+check "완료 기준(없음): 답한 뒤 남은 건이 없으면 — 로컬/원격 0/0" "$(ow_counts)" "0/0"
+check "완료 기준(없음): 대기 목록이 없어진다" "$( [ -f "$RD/notify.run-wait" ] && printf 있음 || printf 없음)" "없음"
+check "완료 기준(없음): 런 칸 밖에는 배너가 없다" "$(ow_others)" "0"
+
+# 다. 승인 질문 하나 — 질문지를 열기 전에도 연 뒤에도 하나다.
+ow_fresh
+printf -- '- `segment` | id=S1 | 상태=머지됨\n' > "$LG"
+printf -- '- `승인` | 승인 id=%s | 상태=대기 | 막는 세그먼트=S1\n' "$OW_APPR" >> "$LG"
+ow_pass
+ow_wait 1 0
+check "완료 기준(승인 하나): 질문지를 열기 전 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+ow_open_form "$OW_APPR" "$OW_Q_APPR"
+ow_wait 2 0
+check "완료 기준(승인 하나): 질문지를 연 뒤 — 로컬/원격 1/1" "$(ow_counts)" "1/1"
+ow_answer_form "$OW_APPR" "$OW_Q_APPR"
+ow_wait 2 1
+check "완료 기준(승인 하나): 답한 뒤 — 로컬/원격 0/0" "$(ow_counts)" "0/0"
+check "완료 기준(승인 하나): 승인 id 칸에는 배너가 없다" \
+  "$(has_group "cc-cmds-autopilot-$OW_RID-$OW_APPR")" "0"
+unset -f ow_fresh ow_env ow_pass ow_stdin ow_detail ow_open_form ow_answer_form ow_slot ow_fires \
+  ow_removes ow_others ow_local ow_open_events ow_remote ow_reached ow_wait ow_counts
 
 printf '\ntest-watch: %d passed, %d failed, %d skipped\n' "$passed" "$failed" "$skipped"
 [ "$failed" = "0" ]

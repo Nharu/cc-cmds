@@ -664,21 +664,29 @@ for var in CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID CC_PIPE
 done
 
 # ---------------------------------------------------------------------------
-# An answer to a run's approval the seat asked closes the approval's slot
+# An answer to a run's approval the seat asked takes it off the run's list
 #
 # The session index names run R-DM, which announced the approval and whose
-# `notify.asked-approvals` lists it — the question hook rewrote that approval's
-# banner. The answer then takes the approval's group down and leaves a handled
-# marker with cause `return` on that slot, besides the session's own dismissal.
-# An approval the hook never asked keeps its banner.
+# waiting list `notify.run-wait` holds it as `물음` — the question hook raised
+# the dialog's banner in the run's one waiting slot. The answer takes the line
+# off the list; with nothing left the slot comes down with a handled marker of
+# cause `return`, besides the session's own dismissal. With another item still
+# waiting the run banner goes up again in the same slot. An approval that is not
+# on the list changes nothing in the slot.
 # ---------------------------------------------------------------------------
 DM_XDG="$WORK/xdg"
 DM_RD="$DM_XDG/cc-cmds/run/R-DM"
-DM_GROUP="cc-cmds-autopilot-R-DM-act-1a2b3c4d"
+DM_GROUP="cc-cmds-autopilot-R-DM-답"
 mkdir -p "$DM_RD" "$DM_XDG/cc-cmds/session"
 printf '%s\n' act-1a2b3c4d act-2a2b3c4d > "$DM_RD/watch.announced-approvals"
-printf '%s\n' act-1a2b3c4d > "$DM_RD/notify.asked-approvals"
 printf '%s\n' R-DM > "$DM_XDG/cc-cmds/session/abc"
+dm_list() {  # dm_list <line>… — lay the run's waiting list down, one line each
+  rm -rf "$DM_RD/notify.run-wait" "$DM_RD/notify.run-wait.lock" "$DM_RD/notify.rang"
+  printf '%s\n' "$@" > "$DM_RD/notify.run-wait"
+}
+dm_keys() {  # the waiting list's keys and states, space-joined
+  awk -F '\t' 'NF > 0 { printf "%s%s:%s", s, $1, $2; s = " " }' "$DM_RD/notify.run-wait" 2>/dev/null || true
+}
 dm_aq() {  # dm_aq <approval id>
   jq -cn --arg q "승인 $1 — 진행할까요?" \
     '{session_id:"abc",hook_event_name:"PostToolUse",tool_name:"AskUserQuestion",tool_use_id:"tu1",
@@ -693,19 +701,36 @@ approval_markers() {  # approval_markers <slot> — the handled causes on that s
 }
 
 CASE=approval-return; reset_state; seed; reset_spool
-nc_raw -title "cc-cmds · 답할 것이 생겼습니다" -message appr -group "$DM_GROUP"
+dm_list "act-1a2b3c4d	물음	승인 act-1a2b3c4d — 진행할까요?"
+nc_raw -title "cc-cmds · 답하세요" -message appr -group "$DM_GROUP"
 hook_run "$(dm_aq act-1a2b3c4d)" XDG_STATE_HOME="$DM_XDG" CC_CMDS_ATTENTION_ROOT="$SPOOL"
 wait_row_gone "$DM_GROUP"
-check "$CASE — 승인 그룹의 배너를 걷는다" "$(row_count "$DM_GROUP")" "0"
-check "$CASE — 승인 슬롯에 return 처리 표지" "$(approval_markers "$DM_GROUP")" "return"
+check "$CASE — 런의 대기 칸 배너를 걷는다" "$(row_count "$DM_GROUP")" "0"
+check "$CASE — 런 칸에 return 처리 표지" "$(approval_markers "$DM_GROUP")" "return"
+check "$CASE — 대기 목록이 비어 파일이 없다" "$([ -e "$DM_RD/notify.run-wait" ] && echo 있음 || echo 없음)" "없음"
 expect_dismiss_a
 
-CASE=approval-not-asked; reset_state; seed; reset_spool
-nc_raw -title "cc-cmds · 답할 것이 생겼습니다" -message appr -group "cc-cmds-autopilot-R-DM-act-2a2b3c4d"
+CASE=approval-return-others-wait; reset_state; seed; reset_spool
+dm_list "act-1a2b3c4d	물음	승인 act-1a2b3c4d — 진행할까요?" "act-2a2b3c4d	대기	둘째 승인"
+nc_raw -title "cc-cmds · 답하세요" -message appr -group "$DM_GROUP"
+hook_run "$(dm_aq act-1a2b3c4d)" XDG_STATE_HOME="$DM_XDG" CC_CMDS_ATTENTION_ROOT="$SPOOL"
+wait_row_gone "cc-cmds-session-abc"
+wait_until nc_logged '런이 사람을 기다립니다'
+check "$CASE — 답한 승인만 목록에서 빠진다" "$(dm_keys)" "act-2a2b3c4d:대기"
+check "$CASE — 런 칸에 런 배너가 다시 하나 뜬다" \
+  "$(row_count "$DM_GROUP")/$(awk -F'\t' -v g="$DM_GROUP" '$1 == g { print $4 }' "$NC_STATE")" \
+  "1/런이 사람을 기다립니다 — 대기 1건 · 「둘째 승인」"
+check "$CASE — 대화 배너의 원격 사건은 return 으로, 그 앞 사건은 clear 로 닫힌다" \
+  "$(approval_markers "$DM_GROUP" | tr '\n' ' ')" "clear return "
+
+CASE=approval-not-listed; reset_state; seed; reset_spool
+dm_list "act-1a2b3c4d	대기	첫 승인"
+nc_raw -title "cc-cmds · 답할 것이 생겼습니다" -message appr -group "$DM_GROUP"
 hook_run "$(dm_aq act-2a2b3c4d)" XDG_STATE_HOME="$DM_XDG" CC_CMDS_ATTENTION_ROOT="$SPOOL"
 wait_row_gone "cc-cmds-session-abc"
-check "$CASE — 묻지 않은 승인의 배너는 남는다" "$(row_count cc-cmds-autopilot-R-DM-act-2a2b3c4d)" "1"
-check "$CASE — 그 슬롯에 표지가 없다" "$(approval_markers cc-cmds-autopilot-R-DM-act-2a2b3c4d)" ""
+check "$CASE — 목록에 없는 승인의 답은 런 칸 배너를 남긴다" "$(row_count "$DM_GROUP")" "1"
+check "$CASE — 그 칸에 표지가 없다" "$(approval_markers "$DM_GROUP")" ""
+check "$CASE — 목록은 그대로다" "$(dm_keys)" "act-1a2b3c4d:대기"
 
 # The question form mod hands the hook a PostToolUse-shaped input when a form's
 # answer is delivered. With that tool name the hook closes the approval slot
@@ -717,11 +742,12 @@ dm_qf() {  # dm_qf <approval id>
       tool_input:{questions:[{header:$h,question:$q}]}}'
 }
 CASE=approval-question-form; reset_state; seed; reset_spool
-nc_raw -title "cc-cmds · 답할 것이 생겼습니다" -message appr -group "$DM_GROUP"
+dm_list "act-1a2b3c4d	물음	승인 act-1a2b3c4d — 진행할까요?"
+nc_raw -title "cc-cmds · 답하세요" -message appr -group "$DM_GROUP"
 hook_run "$(dm_qf act-1a2b3c4d)" XDG_STATE_HOME="$DM_XDG" CC_CMDS_ATTENTION_ROOT="$SPOOL"
 wait_row_gone "$DM_GROUP"
-check "$CASE — 승인 그룹의 배너를 걷는다" "$(row_count "$DM_GROUP")" "0"
-check "$CASE — 승인 슬롯에 return 처리 표지" "$(approval_markers "$DM_GROUP")" "return"
+check "$CASE — 런의 대기 칸 배너를 걷는다" "$(row_count "$DM_GROUP")" "0"
+check "$CASE — 런 칸에 return 처리 표지" "$(approval_markers "$DM_GROUP")" "return"
 quiet_window
 check "$CASE — 세션 칸 배너는 남는다" "$(row_count cc-cmds-session-abc)" "1"
 check "$CASE — A 의 행은 씨와 같다(세션 칸·active-notify)" "$(awk -F'\t' '$1 != "'"$DM_GROUP"'"' "$NC_STATE")" "$SEED_TABLE"

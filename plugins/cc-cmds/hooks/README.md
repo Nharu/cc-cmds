@@ -76,44 +76,52 @@ approval question (`승인 <id> — …`), and for a form also when a question i
 single choice or is conditional. The banner itself is unchanged by the
 attachment: the terminal-notifier argv is the same with or without a spool.
 
-**Seat 1 rewrites a run approval's banner the first time the seat asks it.** An
-autopilot seat asks a pending gate approval in its own `AskUserQuestion`, and
-the run already raised an `answer` banner for that approval. Without a link the
-person would see two entries for one decision. So seat 1 links a call to an
-approval when all of these hold: the call has exactly one question; that
-question begins with the canonical prefix `승인 <id> — `, or else its `header`
-is an approval id (`<name>-<8 hex>`, at most 12 code points — the seat puts the
-id there for a visual approval's halt question with `halt-question.sh render
---approval <id>`, and in the input `halt-question.sh form --approval <id>` builds
-for the question form); and exactly one run in the session index
-(`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`) has a
-directory whose `watch.announced-approvals` holds that id as a line. The call
-is an `AskUserQuestion` or the question form's (`tool_name`
-`mcp__cc-cmds__question_form`, from the mod's stdin above); the conditions are
-the same for both. The link is `cc_notify_approval_link` in `orchestrator/notify-run.sh`, shared with the
-return hook below. When it holds, the autopilot switch is on as well, and the id
-is not yet in that run's `notify.asked-approvals`, seat 1 appends the id there
-and raises `approval-ask` instead of `session-ask`, with `RUN_DIR` and `RUN_ID`
-naming the linked run for that one call:
+**Seat 1 raises the seat's ask of a run's waiting items in the run's one
+slot.** A run keeps every item it waits on a person for — an open approval,
+keyed by its id, and a shift halt record, keyed `shift-halt-<record name>` — on
+its waiting list `notify.run-wait`, and shows them in one banner, `answer-run`,
+in the slot `cc-cmds-autopilot-<run id>-답`. An autopilot seat asks those items
+in its own `AskUserQuestion` or question form; without a link the person would
+see the run's banner and the seat's banner for the same decisions. So seat 1
+links each question of the call on its own, any number of questions:
+- an approval, when the question begins with the canonical prefix
+  `승인 <id> — `, or else its `header` is an approval id (`<name>-<8 hex>`, at
+  most 12 code points — the seat puts the id there for a visual approval's halt
+  question with `halt-question.sh render --approval <id>`, and in the input
+  `halt-question.sh form --approval <id>` builds for the question form), and the
+  run's `watch.announced-approvals` or its waiting list holds that id;
+- a shift halt record, when the question's `header` equals the first 12 code
+  points of the name of exactly one record `halt/shift/<name>.md` of the run.
+
+A question nothing links is skipped. The runs are those of the session index
+(`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`), and the
+links must all fall in one run. The call is an `AskUserQuestion` or the question
+form's (`tool_name` `mcp__cc-cmds__question_form`, from the mod's stdin above);
+the conditions are the same for both. The link is `cc_notify_wait_link` in
+`orchestrator/notify-run.sh`, shared with the return hook below. When it holds
+and the autopilot switch is on as well, seat 1 marks the linked items `물음` on
+that run's waiting list (an item the watcher has not listed yet goes on it as
+`물음`) and raises `approval-ask` instead of `session-ask`, with `RUN_DIR` and
+`RUN_ID` naming the linked run for that one call (`cc_notify_wait_ask`):
 
 | Field | `approval-ask` |
 |---|---|
-| Group | the approval's own `cc-cmds-autopilot-<run id>-<id>`, so it replaces the approval's banner |
-| Sound | none when the approval's slot already rang (the line carries no `-sound`), `default` otherwise — the slot's ring mark `notify.rang/<id>` in the run directory decides |
+| Group | the run's waiting slot `cc-cmds-autopilot-<run id>-답`, so it replaces the run's banner |
+| Sound | none when the run's slot already rang (the line carries no `-sound`), `default` otherwise — the slot's one ring mark `notify.rang/답` in the run directory decides |
 | Click | this session's pane, like `session-ask` |
 | Title | `cc-cmds · <run name> · 답하세요`, or `cc-cmds · 답하세요` with no run name |
 | Body | the `session-ask` body above |
 | Switch | the session switch, and seat 1 checks the autopilot switch before choosing it |
-| Attention | `auq`, in the approval's slot, with the attachment above |
+| Attention | `auq`, or `question-form` for a form, in the run's slot, with the attachment above |
 
-An approval's slot rings once while it is held: `answer` and `approval-ask`
-share the mark, so the ask replaces a banner that already rang without a sound,
-and rings when the approval's `answer` never rang there (it was demoted to the
-overflow slot by the cap). Releasing the slot when the approval closes removes
-the mark. A second ask of the same approval, and every call with no link, raises
-`session-ask` as before. The run name is the run's `notify.label`, which the gate
-writes; the run's own `answer` banner carries it too, as `cc-cmds · <run name> ·
-답할 것이 생겼습니다`.
+The run's slot rings once until it is cleared: `answer-run` and `approval-ask`
+share the mark, so the ask replaces a banner that already rang without a sound.
+While an item is `물음` and none is waiting unasked, the run banner stays down
+and the seat's banner holds the slot; an item that starts waiting meanwhile
+raises the run banner again over it. Asking the same items again replaces the
+seat's banner in the same slot. A call with no link raises `session-ask` as
+before. The run name is the run's `notify.label`, which the gate writes; the
+run's own banner carries it too, as `cc-cmds · <run name> · 답할 것이 생겼습니다`.
 
 Seat 1 is structurally irreplaceable for `AskUserQuestion`: the hook fires at the
 moment the dialog opens and it is the only event that carries the question text.
@@ -490,33 +498,36 @@ puts in the group. The session slot is cleared first so that a question raised
 right after an answer has the shortest possible window to be erased by a late
 clear.
 
-**An answer to a linked approval also closes the approval's slot.** On a
-`PostToolUse` answer the hook computes seat 1's approval link
-(`cc_notify_approval_link`) from the same payload. When it holds and the id is
-in that run's `notify.asked-approvals` — seat 1 rewrote that approval's banner —
-the same detached job runs `cc_notify_clear approval-ask <id>` with `RUN_DIR`
-and `RUN_ID` naming that run: a handled marker with cause `return` on the
-approval's slot, and `terminal-notifier -remove` of its group. The gate still
-clears the slot when the approval closes; the two markers are idempotent. A
-`UserPromptSubmit` return has no question and closes no approval slot.
+**An answer to linked waiting items also takes them off the run's list.** On a
+`PostToolUse` answer the hook computes seat 1's link (`cc_notify_wait_link`)
+from the same payload. When it holds, the same detached job runs
+`cc_notify_wait_return <key>…` with `RUN_DIR` and `RUN_ID` naming that run: the
+linked items leave the waiting list. When one of them was `물음` and nothing is
+left, the run's slot is cleared — a handled marker with cause `return` on it,
+and `terminal-notifier -remove` of its group; when an item is still waiting, the
+seat's banner is closed as a return and the run banner goes up again in the
+same slot with a sound. The gate still takes an approval off the list when it
+closes, and the watcher's pass drops a shift halt record once it is answered;
+taking a key already gone changes nothing. A `UserPromptSubmit` return has no
+question and changes no run's list.
 
-**A delivered question form answer closes the approval's slot too.** The
+**A delivered question form answer takes its items off the list too.** The
 question form's answer arrives as a submitted message, not as a tool result, so
 no `PostToolUse` hook fires for it. Instead the mod's `deliver`, once the engine
 took the answer bundle (`제출` or `취소` alike, never a dropped one), runs this
 script through `$.process.run` with a `PostToolUse`-shaped stdin that `returnCall`
 in `question-form/banner.ts` builds: `session_id`, `tool_name` set to
 `mcp__cc-cmds__question_form` and `tool_input.questions[]` with each question's
-`header` and `question`. With that tool name the script closes the approval's
-slot only, by the same link and the same detached job; it leaves the session
-slot and active-notify alone, because the answer message's own
-`UserPromptSubmit` return closes those. The mod skips the call for a form of two
-or more questions, which the link never takes.
+`header` and `question`. With that tool name the script takes the linked items
+off the run's list only, by the same link and the same detached job; it leaves
+the session slot and active-notify alone, because the answer message's own
+`UserPromptSubmit` return closes those. The mod makes the call whatever the
+number of questions, and the link decides.
 
 **What counts as a return.** Two events close: answering an `AskUserQuestion`
 (`PostToolUse`, always a return) and submitting a message (`UserPromptSubmit`,
-after the classifier below). A delivered question form answer closes the
-approval's slot alone, as the paragraph above says. `Stop` closes nothing; it only keeps the record the
+after the classifier below). A delivered question form answer changes the run's
+waiting list alone, as the paragraph above says. `Stop` closes nothing; it only keeps the record the
 classifier reads. A permission prompt answer is not a return — no hook event can
 tell it apart from an ordinary tool call.
 

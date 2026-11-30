@@ -367,87 +367,407 @@ cc_notify_run_label_read() {
   return 0
 }
 
-cc_notify_approval_link() {
-  # cc_notify_approval_link <hook-input-json> — print `<run id>\t<run dir>\t<id>`
-  # for the run approval one session question stands in for, or nothing.
+cc_notify_wait_link() {
+  # cc_notify_wait_link <hook-input-json> — print
+  # `<run id>\t<run dir>\t<key> [<key>…]` for the one run whose waiting items a
+  # session question or form stands in for, or nothing.
   #
-  # THE SEAT ASKS AN APPROVAL IN ITS OWN DIALOG, and both session hooks read this
-  # one answer: the question hook to raise the ask into the approval's own slot,
-  # the return hook to close that slot when the answer comes back. One copy here
-  # keeps the two from linking a question to different runs.
+  # THE SEAT ASKS A RUN'S WAITING ITEMS IN ITS OWN DIALOG, and both session hooks
+  # read this one answer: the question hook to raise the ask into the run's
+  # slot, the return hook to take the asked items off the run's waiting list
+  # when the answer comes back. One copy here keeps the two from linking a
+  # question to different runs.
   #
-  # A LINK NEEDS THREE THINGS, and any one missing is no link. The call is
-  # `AskUserQuestion`, or the question form (`mcp__cc-cmds__question_form`,
-  # whose mod calls the question hook with that tool name when it opens a new
-  # form and the return hook with it when the form's answer is delivered),
-  # with exactly one question. That question names an
-  # approval id — its text begins with the gate's canonical prefix
-  # `승인 <id> — `, else its `header` has the id's shape (`<name>-<8 hex>`) in
-  # at most 12 code points, the width the dialog keeps. And exactly one run in
-  # this session's index already announced that id: its directory exists and
-  # its `watch.announced-approvals` holds the id as a whole line. Requiring the
-  # announcement means only an approval that already rang is ever rewritten.
+  # THE CALL is `AskUserQuestion`, or the question form
+  # (`mcp__cc-cmds__question_form`, whose mod calls the question hook with that
+  # tool name when it opens a new form and the return hook with it when the
+  # form's answer is delivered), with any number of questions. Each question is
+  # linked on its own, against every run in this session's index:
+  #   - AN APPROVAL. Its text begins with the gate's canonical prefix
+  #     `승인 <id> — `, else its `header` has the id's shape (`<name>-<8 hex>`)
+  #     in at most 12 code points, the width the dialog keeps. The run links it
+  #     when its `watch.announced-approvals` or its waiting list
+  #     (`notify.run-wait`) holds the id as a key. The key is the id.
+  #   - A SHIFT HALT RECORD. Its `header` equals the first 12 code points of the
+  #     name of one record `halt/shift/<name>.md` of that run, and no other
+  #     record of the run matches: the seat builds a shift halt question's header
+  #     that way. The record need not be on the waiting list yet — the seat can
+  #     ask before the watcher lists it. The key is `shift-halt-<name>`. An
+  #     id-shaped header the run does not hold as an approval is tried this way.
+  # A question nothing links is skipped. When the linked items all belong to one
+  # run, that run is printed with every key it linked; when none links, or the
+  # links span two or more runs, nothing is printed, and the hooks keep the
+  # session's own banner.
   #
   # The session index is `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/
   # <session id>`, one run id per line, written by the gate. Every failure —
   # no jq, a payload that does not parse, no index, a run id of another shape —
   # is an empty value. Status always 0, nothing on stderr.
-  local input="${1:-}" got sid id root rid d hit='' n=0
+  local input="${1:-}" got sid qs root rid d f names held keys hit='' hits=0 seen=' '
   command -v jq >/dev/null 2>&1 || return 0
   got=$(printf '%s' "$input" | jq -r '
     def pre: (.question // "" | tostring)
       | (capture("^승인 (?<i>[A-Za-z0-9_-]{1,55}-[0-9a-f]{8}) — ") | .i) // "";
-    def hdr: (.header // "" | tostring) as $h
+    def idhdr: (.header // "" | tostring) as $h
       | if ($h | test("^[A-Za-z0-9_-]+-[0-9a-f]{8}$")) and ($h | length) <= 12
         then $h else "" end;
     if (.tool_name == "AskUserQuestion" or .tool_name == "mcp__cc-cmds__question_form")
-      and ((.tool_input.questions // []) | length) == 1
-    then .tool_input.questions[0] as $q
-      | (($q | pre) as $p | if $p != "" then $p else ($q | hdr) end) as $i
-      | if $i != "" then "\(.session_id // "")\t\($i)" else empty end
+      and ((.tool_input.questions // []) | length) >= 1
+    then (.session_id // "" | tostring),
+      (.tool_input.questions[]
+        | (pre) as $p
+        | (if $p != "" then $p else idhdr end) as $i
+        | (.header // "" | tostring | gsub("[\t\n\r]"; " ")) as $h
+        | if $i != "" or $h != "" then "q\t\($i)\t\($h)" else empty end)
     else empty end' 2>/dev/null) || return 0
   [ -n "$got" ] || return 0
-  sid=${got%%$'\t'*}
-  id=${got#*$'\t'}
+  sid=${got%%$'\n'*}
+  qs=${got#*$'\n'}
+  [ "$qs" != "$got" ] || return 0
   [[ $sid =~ ^[A-Za-z0-9-]+$ ]] || return 0
-  [ -n "$id" ] || return 0
   root="${XDG_STATE_HOME:-${HOME:-}/.local/state}"
   case "$root" in ''|/.local/state) return 0 ;; esac
   [ -f "$root/cc-cmds/session/$sid" ] || return 0
   while IFS= read -r rid || [ -n "$rid" ]; do
     [[ $rid =~ ^[A-Za-z0-9_-]+$ ]] || continue
+    case "$seen" in *" $rid "*) continue ;; esac
+    seen="$seen$rid "
     d="$root/cc-cmds/run/$rid"
     [ -d "$d" ] || continue
-    if grep -qxF -- "$id" "$d/watch.announced-approvals" 2>/dev/null; then
-      case "$hit" in
-        "$rid"$'\t'*) continue ;;
-      esac
-      hit="$rid"$'\t'"$d"
-      n=$((n + 1))
-    fi
+    names=''
+    for f in "$d"/halt/shift/*.md; do
+      [ -f "$f" ] || continue
+      f=${f##*/}
+      names="$names${f%.md}"$'\n'
+    done
+    held=$({ cat "$d/watch.announced-approvals"; awk -F '\t' '{ print $1 }' "$d/notify.run-wait"; } 2>/dev/null)
+    keys=$(jq -nr --arg qs "$qs" --arg ns "$names" --arg held "$held" '
+      ($ns | split("\n") | map(select(length > 0))) as $n
+      | ($held | split("\n") | map(select(length > 0))) as $a
+      | [ $qs | split("\n")[] | select(length > 0) | split("\t") | (.[1] // "") as $i | (.[2] // "") as $h
+          | if $i != "" and any($a[]; . == $i) then $i
+            elif $h == "" then empty
+            else [$n[] | select(.[0:12] == $h)] as $m
+              | if ($m | length) == 1 then "shift-halt-" + $m[0] else empty end
+            end ]
+      | unique | join(" ")' 2>/dev/null) || continue
+    [ -n "$keys" ] || continue
+    hit="$rid"$'\t'"$d"$'\t'"$keys"
+    hits=$((hits + 1))
   done <"$root/cc-cmds/session/$sid" 2>/dev/null
-  [ "$n" -eq 1 ] || return 0
-  printf '%s\t%s' "$hit" "$id"
+  [ "$hits" -eq 1 ] || return 0
+  printf '%s' "$hit"
   return 0
 }
 
-cc_notify_approval_asked() {
-  # cc_notify_approval_asked <run-dir> <id> — 0 when the session has already
-  # asked this approval, 1 otherwise. A predicate: callers put it in an `if`.
-  #
-  # `notify.asked-approvals` holds one approval id per line, appended by the
-  # question hook the first time the seat asks that approval. The first ask
-  # rewrites the approval's banner; every later ask is an ordinary session
-  # question, and the return hook closes the approval's slot only for an id
-  # found here.
-  grep -qxF -- "${2:-}" "${1:-}/notify.asked-approvals" 2>/dev/null
+# THE RUN'S WAITING LIST AND ITS ONE SLOT.
+#
+# Every item a run waits on a person for — an open approval, keyed by its id, and
+# a shift halt record, keyed `shift-halt-<record name>` — is one line of
+# `${RUN_DIR}/notify.run-wait`: three tab-separated fields `<key>`, `<state>`,
+# `<question>`. The state is `대기` (not asked yet) or `물음` (the seat asked it in
+# a dialog); an answered item's line is removed. The lines keep the order the
+# items arrived in, and the last `대기` line's question is the one the banner
+# shows. A file left empty is removed.
+#
+# ALL OF A RUN'S WAITING NOTICES SHARE ONE SLOT, `cc-cmds-autopilot-<run>-답`:
+# the run banner (`answer-run`) and the seat's dialog banner (`approval-ask`).
+# Banners in one slot replace each other, so a run shows at most one, whoever
+# raised it. The watcher, the gate and the session hooks all draw that slot from
+# this one file with the one rule in `cc_notify_wait__draw`, so the same state
+# gives the same banner whoever draws it.
+#
+# EVERY CHANGE TAKES `notify.run-wait.lock` (a `mkdir` claim, the pattern of
+# `cc_notify_claim_ended`), writes a new file beside the list and renames it
+# over, and draws the slot before letting go, so two processes changing the list
+# together cannot leave two remote events open in the slot. A lock held longer
+# than a minute was left by a process that died, and is broken.
+#
+# ONLY THE ROUTER CHANGES THE LIST. A stage or a shift calling the gate returns at
+# once, as it would for a banner (`cc_caller_is_router`); the watcher's
+# reconciliation at the end of every pass brings the list back to what is open.
+#
+# THE REMOTE COPY KEEPS ONE OPEN EVENT IN THE SLOT. Remote events never replace
+# each other, so every raise first writes a `clear` handled marker into the slot
+# to close the event before it. A marker closes only events created before its
+# time, and not one with the same time, so the marker and the new event take one
+# time `t` from `notify.run-wait.ms`, strictly later than the time the slot used
+# before; `t` reaches the attention tap as `CC_ATTENTION_MS`.
+#
+# Every function returns 0 and writes nothing to stdout or stderr.
+
+cc_notify_wait__ready() {
+  # 0 when this caller may change the run's waiting list. A predicate.
+  [ -n "${RUN_DIR:-}" ] && [ -d "${RUN_DIR:-}" ] || return 1
+  cc_caller_is_router
 }
 
-cc_notify_approval_mark_asked() {
-  # cc_notify_approval_mark_asked <run-dir> <id> — append the id as one line of
-  # `notify.asked-approvals`. Status always 0, nothing on stderr.
-  [ -n "${1:-}" ] && [ -d "${1:-}" ] && [ -n "${2:-}" ] || return 0
-  printf '%s\n' "$2" >> "$1/notify.asked-approvals" 2>/dev/null || true
+cc_notify_wait__lock() {
+  # Claim `notify.run-wait.lock`; 1 when it could not be claimed in about five
+  # seconds. A predicate. A claim older than a minute is broken first.
+  local l="$RUN_DIR/notify.run-wait.lock" i=0
+  while ! mkdir "$l" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || return 1
+    if [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rmdir "$l" 2>/dev/null || true
+      continue
+    fi
+    sleep 0.05
+  done
+  return 0
+}
+
+cc_notify_wait__unlock() {
+  rmdir "$RUN_DIR/notify.run-wait.lock" 2>/dev/null || true
+  return 0
+}
+
+cc_notify_wait__tick() {
+  # Print the slot's next time in epoch milliseconds: now, or one past the time
+  # the slot last used when now is not later. Records it. Under the lock.
+  local f="$RUN_DIR/notify.run-wait.ms" now last=''
+  now=$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000' 2>/dev/null) || now=''
+  case "$now" in ''|*[!0-9]*) now="$(date +%s 2>/dev/null)000" ;; esac
+  if [ -f "$f" ]; then
+    IFS= read -r last < "$f" 2>/dev/null || true
+  fi
+  case "$last" in
+    ''|*[!0-9]*) : ;;
+    *) if [ "$now" -le "$last" ]; then now=$((last + 1)); fi ;;
+  esac
+  printf '%s\n' "$now" > "$f" 2>/dev/null || true
+  printf '%s' "$now"
+}
+
+cc_notify_wait__mark() {
+  # cc_notify_wait__mark <token> <cause> — the handled marker alone, in the run's
+  # slot, at `CC_ATTENTION_MS`, when a banner of that token could be raised: its
+  # switch is on and the host is the one banners go up on.
+  cc_notify_scope_enabled "${1:-}" || return 0
+  [ "$(cc_notify_host_os)" = "Darwin" ] || return 0
+  cc_notify_attention_tap cc_attention_handled "$(cc_notify_group answer-run)" "${2:-clear}" || true
+  return 0
+}
+
+cc_notify_wait__write() {
+  # cc_notify_wait__write <content> — replace the list with the content, or
+  # remove it when the content is empty. Under the lock.
+  local f="$RUN_DIR/notify.run-wait"
+  if [ -z "${1:-}" ]; then
+    rm -f "$f" 2>/dev/null || true
+    return 0
+  fi
+  if printf '%s\n' "$1" > "$f.$$" 2>/dev/null; then
+    mv -f "$f.$$" "$f" 2>/dev/null || rm -f "$f.$$" 2>/dev/null || true
+  else
+    rm -f "$f.$$" 2>/dev/null || true
+  fi
+  return 0
+}
+
+cc_notify_wait__draw() {
+  # cc_notify_wait__draw <ring|quiet> — draw the run's slot from the list. Under
+  # the lock. The one rule:
+  #   1. a `대기` line exists: raise `answer-run`, body
+  #      `런이 사람을 기다립니다 — 대기 <N>건 · 「<question>」`, N counting `대기`
+  #      and `물음` lines, the question the last `대기` line's;
+  #   2. no `대기` line and a `물음` line: leave the slot — the seat's dialog
+  #      banner holds it;
+  #   3. neither: clear the slot, and release its ring mark so the next banner
+  #      rings.
+  local f="$RUN_DIR/notify.run-wait" w=0 a=0 rep='' k s q t
+  local CC_ATTENTION_MS CC_NOTIFY_WAIT_SOUND="${1:-quiet}"
+  if [ -f "$f" ]; then
+    while IFS=$'\t' read -r k s q; do
+      [ -n "$k" ] || continue
+      case "$s" in
+        대기) w=$((w + 1)); rep="$q" ;;
+        물음) a=$((a + 1)) ;;
+      esac
+    done < "$f"
+  fi
+  if [ "$w" -gt 0 ]; then
+    t=$(cc_notify_wait__tick)
+    CC_ATTENTION_MS="$t"
+    cc_notify_wait__mark answer-run clear
+    CC_NOTIFY_ATTENTION_DETAIL= cc_notify_fire answer-run "런이 사람을 기다립니다 — 대기 $((w + a))건 · 「${rep}」" || true
+  elif [ "$a" -eq 0 ]; then
+    t=$(cc_notify_wait__tick)
+    CC_ATTENTION_MS="$t"
+    cc_notify_clear answer-run || true
+    rmdir "$RUN_DIR/notify.rang/답" 2>/dev/null || true
+  fi
+  return 0
+}
+
+cc_notify_wait_add() {
+  # cc_notify_wait_add <key> <question> — put the item on the list as `대기` and
+  # draw the slot with a sound. A key already on the list, in either state,
+  # changes nothing.
+  local key="${1:-}" q="${2:-}" f cur
+  [ -n "$key" ] || return 0
+  case "$key" in *$'\t'*|*$'\n'*) return 0 ;; esac
+  cc_notify_wait__ready || return 0
+  q=$(printf '%s' "$q" | tr '\t\n' '  ')
+  cc_notify_wait__lock || return 0
+  f="$RUN_DIR/notify.run-wait"
+  if ! K="$key" awk -F '\t' '$1 == ENVIRON["K"] { f = 1 } END { exit !f }' "$f" 2>/dev/null; then
+    cur=$(cat "$f" 2>/dev/null || true)
+    if [ -n "$cur" ]; then
+      cc_notify_wait__write "$cur"$'\n'"$key"$'\t'"대기"$'\t'"$q"
+    else
+      cc_notify_wait__write "$key"$'\t'"대기"$'\t'"$q"
+    fi
+    cc_notify_wait__draw ring
+  fi
+  cc_notify_wait__unlock
+  return 0
+}
+
+cc_notify_wait_drop() {
+  # cc_notify_wait_drop <key> — take the item off the list and draw the slot
+  # without a sound. A key not on the list changes nothing.
+  local key="${1:-}" f cur new
+  [ -n "$key" ] || return 0
+  cc_notify_wait__ready || return 0
+  cc_notify_wait__lock || return 0
+  f="$RUN_DIR/notify.run-wait"
+  if [ -f "$f" ]; then
+    cur=$(cat "$f" 2>/dev/null || true)
+    new=$(printf '%s\n' "$cur" | K="$key" awk -F '\t' '$1 != ENVIRON["K"] && NF > 0' 2>/dev/null || true)
+    if [ "$new" != "$cur" ]; then
+      cc_notify_wait__write "$new"
+      cc_notify_wait__draw quiet
+    fi
+  fi
+  cc_notify_wait__unlock
+  return 0
+}
+
+cc_notify_wait_reconcile() {
+  # cc_notify_wait_reconcile [<key>…] — keep on the list only the items whose
+  # key is given (the items waiting now), and draw the slot without a sound when
+  # a line was removed. The watcher calls it at the end of every pass.
+  local f cur new keep=''
+  cc_notify_wait__ready || return 0
+  f="$RUN_DIR/notify.run-wait"
+  [ -f "$f" ] || return 0
+  if [ "$#" -gt 0 ]; then keep=$(printf '%s\n' "$@"); fi
+  cc_notify_wait__lock || return 0
+  if [ -f "$f" ]; then
+    cur=$(cat "$f" 2>/dev/null || true)
+    new=$(printf '%s\n' "$cur" | KEEP="$keep" awk -F '\t' '
+      BEGIN { n = split(ENVIRON["KEEP"], ks, "\n"); for (i = 1; i <= n; i++) if (ks[i] != "") k[ks[i]] = 1 }
+      NF > 0 && ($1 in k)' 2>/dev/null || true)
+    if [ "$new" != "$cur" ]; then
+      cc_notify_wait__write "$new"
+      cc_notify_wait__draw quiet
+    fi
+  fi
+  cc_notify_wait__unlock
+  return 0
+}
+
+cc_notify_wait_ask() {
+  # cc_notify_wait_ask <body> <key>… — the seat asked these items: mark them
+  # `물음` (an item not on the list yet goes on it as `물음`, with the body as its
+  # question — the seat can ask before the watcher lists it) and raise
+  # `approval-ask` with the body into the run's slot. It sounds only when the
+  # slot has not rung since it was last cleared. A funnel attachment in
+  # `CC_NOTIFY_ATTENTION_DETAIL` goes with the banner, or is dropped.
+  local body="${1:-}" detail="${CC_NOTIFY_ATTENTION_DETAIL:-}" f cur new keys q t
+  local CC_ATTENTION_MS CC_NOTIFY_WAIT_SOUND=once
+  shift || true
+  if [ "$#" -eq 0 ] || ! cc_notify_wait__ready; then
+    cc_attention_detail_drop "$detail"
+    return 0
+  fi
+  keys=$(printf '%s\n' "$@")
+  q=$(printf '%s' "$body" | tr '\t\n' '  ')
+  if ! cc_notify_wait__lock; then
+    cc_attention_detail_drop "$detail"
+    return 0
+  fi
+  f="$RUN_DIR/notify.run-wait"
+  cur=$(cat "$f" 2>/dev/null || true)
+  new=$(printf '%s\n' "$cur" | KEYS="$keys" Q="$q" awk -F '\t' -v OFS='\t' '
+    BEGIN { n = split(ENVIRON["KEYS"], ks, "\n"); for (i = 1; i <= n; i++) if (ks[i] != "") { k[ks[i]] = 1; o[++m] = ks[i] } }
+    NF > 0 { if ($1 in k) { $2 = "물음"; seen[$1] = 1 } print }
+    END { for (i = 1; i <= m; i++) if (!(o[i] in seen)) { print o[i], "물음", ENVIRON["Q"]; seen[o[i]] = 1 } }' 2>/dev/null || true)
+  cc_notify_wait__write "$new"
+  t=$(cc_notify_wait__tick)
+  CC_ATTENTION_MS="$t"
+  cc_notify_wait__mark approval-ask clear
+  CC_NOTIFY_ATTENTION_DETAIL="$detail" cc_notify_fire approval-ask "$body" || true
+  cc_notify_wait__unlock
+  return 0
+}
+
+cc_notify_wait_return() {
+  # cc_notify_wait_return <key>… — the seat's answer to these items came back:
+  # take their lines off the list. When one of them was `물음`, the dialog banner
+  # in the slot is done, so a `return` handled marker closes its remote event;
+  # then a remaining `대기` item raises the run banner again with a sound, and
+  # with nothing left the slot is cleared. Keys not on the list change nothing.
+  local f cur new keys asked t w a
+  local CC_ATTENTION_MS
+  [ "$#" -gt 0 ] || return 0
+  cc_notify_wait__ready || return 0
+  keys=$(printf '%s\n' "$@")
+  cc_notify_wait__lock || return 0
+  f="$RUN_DIR/notify.run-wait"
+  if [ -f "$f" ]; then
+    cur=$(cat "$f" 2>/dev/null || true)
+    new=$(printf '%s\n' "$cur" | KEYS="$keys" awk -F '\t' '
+      BEGIN { n = split(ENVIRON["KEYS"], ks, "\n"); for (i = 1; i <= n; i++) if (ks[i] != "") k[ks[i]] = 1 }
+      NF > 0 && !($1 in k)' 2>/dev/null || true)
+    if [ "$new" != "$cur" ]; then
+      asked=$(printf '%s\n' "$cur" | KEYS="$keys" awk -F '\t' '
+        BEGIN { n = split(ENVIRON["KEYS"], ks, "\n"); for (i = 1; i <= n; i++) if (ks[i] != "") k[ks[i]] = 1 }
+        ($1 in k) && $2 == "물음" { f = 1 } END { print f + 0 }' 2>/dev/null || true)
+      cc_notify_wait__write "$new"
+      w=$(printf '%s\n' "$new" | awk -F '\t' '$2 == "대기" { n++ } END { print n + 0 }' 2>/dev/null || true)
+      a=$(printf '%s\n' "$new" | awk -F '\t' '$2 == "물음" { n++ } END { print n + 0 }' 2>/dev/null || true)
+      case "$w" in ''|*[!0-9]*) w=0 ;; esac
+      case "$a" in ''|*[!0-9]*) a=0 ;; esac
+      if [ "$asked" = "1" ] && [ "$w" -eq 0 ] && [ "$a" -eq 0 ]; then
+        t=$(cc_notify_wait__tick)
+        CC_ATTENTION_MS="$t"
+        cc_notify_clear approval-ask || true
+        rmdir "$RUN_DIR/notify.rang/답" 2>/dev/null || true
+      elif [ "$asked" = "1" ] && [ "$w" -gt 0 ]; then
+        # The dialog's event is closed as a return; the local banner is not
+        # removed, because the run banner raised next replaces it in the slot
+        # and a detached removal could land after that raise.
+        t=$(cc_notify_wait__tick)
+        CC_ATTENTION_MS="$t"
+        cc_notify_wait__mark approval-ask return
+        cc_notify_wait__draw ring
+      elif [ "$asked" != "1" ]; then
+        cc_notify_wait__draw quiet
+      fi
+    fi
+  fi
+  cc_notify_wait__unlock
+  return 0
+}
+
+cc_notify_wait_purge() {
+  # cc_notify_wait_purge — the run ended: remove the list and clear the slot.
+  local t
+  local CC_ATTENTION_MS
+  cc_notify_wait__ready || return 0
+  [ -f "$RUN_DIR/notify.run-wait" ] || return 0
+  cc_notify_wait__lock || return 0
+  if [ -f "$RUN_DIR/notify.run-wait" ]; then
+    rm -f "$RUN_DIR/notify.run-wait" 2>/dev/null || true
+    t=$(cc_notify_wait__tick)
+    CC_ATTENTION_MS="$t"
+    cc_notify_clear answer-run || true
+    rmdir "$RUN_DIR/notify.rang/답" 2>/dev/null || true
+  fi
+  cc_notify_wait__unlock
   return 0
 }
 
@@ -482,7 +802,7 @@ cc_notify_title() {
   # is already open, so it is imperative. `answer` and `answer-run` are
   # statements, because the process that raises them is not the one that asks:
   # the gate opens an approval and fires, and the router puts the question up on
-  # its next turn — later still for `answer-run`, which only the watcher fires.
+  # its next turn.
   # Someone who returns inside that gap finds nothing to answer, and an
   # imperative title then contradicts the screen. Moving the seat does not close
   # it — the gate knows it opened an approval, not when the router will ask — so
@@ -597,15 +917,17 @@ cc_notify_group() {
   # negative assertion above — so the hook refuses to fire before it reaches
   # this function, which is the only place that failure can be caught.
   #
-  # `approval-ask` TAKES THE APPROVAL'S OWN SLOT, the one `answer` raised it in,
-  # and that is its whole purpose: raised into the same group, the seat's first
-  # ask of an approval replaces the approval's banner instead of adding a second
-  # one. The seat sets `RUN_ID` to the run it linked the question to.
+  # `approval-ask` TAKES THE RUN'S WAITING SLOT, the one `answer-run` is raised
+  # in, and that is its whole purpose: every waiting notice of a run — the run
+  # banner and the seat's dialog banner for the run's waiting items — shares one
+  # group, so a run shows at most one of them (see `cc_notify_wait_link` and the
+  # waiting-list functions). The seat sets `RUN_ID` to the run it linked the
+  # question to; the item key is not part of the group.
   local rid="${RUN_ID:-미상}"
   local sid="${CC_NOTIFY_SESSION_ID:-}"
   case "$1" in
-    answer|hands|approval-ask) printf 'cc-cmds-autopilot-%s-%s' "$rid" "$2" ;;
-    answer-run)   printf 'cc-cmds-autopilot-%s-답' "$rid" ;;
+    answer|hands) printf 'cc-cmds-autopilot-%s-%s' "$rid" "$2" ;;
+    answer-run|approval-ask) printf 'cc-cmds-autopilot-%s-답' "$rid" ;;
     overflow)     printf 'cc-cmds-autopilot-%s-대기' "$rid" ;;
     session-ask|session-turn) printf 'cc-cmds-session-%s' "$sid" ;;
     focus-guide)  printf 'cc-cmds-notify-focus-guide' ;;
@@ -622,19 +944,23 @@ cc_notify_sound() {
   # reading a literal out of this file would be the drift the shared emitter
   # exists to prevent.
   #
-  # AN APPROVAL'S SLOT RINGS ONCE WHILE IT IS HELD. `answer` and `approval-ask`
-  # raise into the same slot under the same key (`cc_notify_group`), so they
-  # share one mark: the directory `notify.rang/<key>` under the run directory.
-  # The process whose `mkdir` of it succeeds rings; every later banner into the
-  # slot replaces the one that rang and prints nothing here. That covers the
-  # seat's first ask after `answer` sounded, and the gate raising `answer` for
-  # an approval the watcher already announced. When `answer` never rang in the
-  # slot — it was demoted to the overflow slot by the cap — `approval-ask` takes
-  # the mark and rings, because it is the slot's first banner. `mkdir` is the
-  # claim for the reason `cc_notify_claim_ended` gives: asking "did it ring" and
-  # writing "it rang" must be one atomic act, or two racing raisers both ring.
-  # The parent is made first and its failure ignored; the leaf is made without
-  # `-p`, so an existing mark fails the claim.
+  # AN `answer` SLOT RINGS ONCE WHILE IT IS HELD: the directory
+  # `notify.rang/<key>` under the run directory is its mark. The process whose
+  # `mkdir` of it succeeds rings; every later banner into the slot replaces the
+  # one that rang and prints nothing here. `mkdir` is the claim for the reason
+  # `cc_notify_claim_ended` gives: asking "did it ring" and writing "it rang"
+  # must be one atomic act, or two racing raisers both ring. The parent is made
+  # first and its failure ignored; the leaf is made without `-p`, so an existing
+  # mark fails the claim.
+  #
+  # THE RUN'S WAITING SLOT (`answer-run` and `approval-ask`) HAS ONE MARK,
+  # `notify.rang/답`, and the waiting-list functions say per raise what the
+  # sound is, in `CC_NOTIFY_WAIT_SOUND`: `ring` sounds and takes the mark (a new
+  # waiting item, or items left after an answer), `quiet` is silent (the list
+  # only shrank), and `once` sounds only when it takes the mark — the seat's
+  # dialog banner, which is silent when the slot already rang. Clearing the slot
+  # releases the mark. Unset, `approval-ask` reads as `once` and `answer-run`
+  # as a plain sound.
   #
   # `hands` STAYS OUTSIDE THE MARK. Its `park-<segment>` key is raised again as a
   # new event by a second park of the same segment and is never released, so a
@@ -656,15 +982,29 @@ cc_notify_sound() {
   # rather than a concurrency, and the overflow body would count items answered
   # hours ago — a sound announcing a wait that is not happening. Reclamation
   # landed first.
-  local key="${2:-}"
+  local key="${2:-}" mode="${CC_NOTIFY_WAIT_SOUND:-}"
   case "${1:-}" in
-    answer|approval-ask)
+    answer)
       if [ -n "${RUN_DIR:-}" ] && [ -d "${RUN_DIR:-}" ] && cc_notify_rang_key_ok "$key"; then
         mkdir "$RUN_DIR/notify.rang" 2>/dev/null || true
         if ! mkdir "$RUN_DIR/notify.rang/$key" 2>/dev/null; then
           return 0
         fi
       fi
+      ;;
+    answer-run|approval-ask)
+      if [ -z "$mode" ] && [ "$1" = approval-ask ]; then mode=once; fi
+      case "$mode" in
+        quiet) return 0 ;;
+        ring|once)
+          if [ -n "${RUN_DIR:-}" ] && [ -d "${RUN_DIR:-}" ]; then
+            mkdir "$RUN_DIR/notify.rang" 2>/dev/null || true
+            if ! mkdir "$RUN_DIR/notify.rang/답" 2>/dev/null && [ "$mode" = once ]; then
+              return 0
+            fi
+          fi
+          ;;
+      esac
       ;;
   esac
   printf 'default'
@@ -1192,8 +1532,9 @@ cc_notify_fire() {
   # Responsibility 3: launched detached, status never asked.
   #
   # ONE LINE, NOT TWO. `cc_notify_sound` prints nothing only for a banner that
-  # replaces one which already rang in an approval's slot (`answer` or
-  # `approval-ask` whose ring mark was taken), so `-sound` is an argument pair
+  # replaces one which already rang in its slot (an `answer` whose ring mark was
+  # taken) or one the run's waiting list raises without a sound (`answer-run`
+  # and `approval-ask`, see `cc_notify_sound`), so `-sound` is an argument pair
   # that is present or absent rather than a second firing line — a second line
   # is a second place `-execute` could be dropped from. The `+` expansion keeps
   # an empty pair from tripping `set -u` on bash 3.2.
@@ -1326,7 +1667,7 @@ cc_notify_clear() {
   # approval closes, and anything else is a plain clear. The session group is
   # one per session whatever the key, so one clearing closes that session's
   # question and turn events together. `approval-ask` is cleared when the seat's
-  # answer returns, so it is a return too, in the approval's own slot. The tap
+  # answer returns, so it is a return too, in the run's waiting slot. The tap
   # runs through `cc_notify_attention_tap`, and a failure of the helper changes
   # nothing below.
   case "$token" in

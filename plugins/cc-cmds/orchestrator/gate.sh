@@ -43044,7 +43044,7 @@ gate_notify_approval() {
   # is one duplicate banner; the fix would put a lock on the critical path of
   # every act. Recorded here because otherwise a later reader deletes one of the
   # two firing points and restores the delay this whole seat removed.
-  local id="$1" q="$2" canon detail
+  local id="$1" q="$2"
   # A SHIFT DOES NOT DECIDE WHETHER A BANNER REACHES THE USER. It was launched
   # by the lead, and a launched process choosing what the user sees is the one
   # thing the notification rules forbid outright. That test used to sit here as a
@@ -43062,24 +43062,13 @@ gate_notify_approval() {
       printf '%s\n' "$id" >> "$RUN_DIR/watch.announced-approvals" 2>/dev/null || true
     fi
   fi
-  # THE REMOTE COPY CARRIES THE CANONICAL QUESTION, the local banner keeps `$q`.
-  # The act approval's banner text adds the alias, cut and grade after the
-  # question, which is right for a glance at a banner and wrong for the event a
-  # remote reader answers from, so the canonical question goes in the funnel
-  # attachment instead, with the approval's reply target beside it. Both
-  # callers write the sidecar block and the ledger row before calling here, so
-  # the approval is found. An approval whose question cannot be read (no row,
-  # an unreadable ledger) sends no attachment, and the banner goes up as before
-  # without an event.
-  #
-  # The attachment is made here, after the seat check and the announcement
-  # list, so no path that returns early leaves one behind.
-  detail=
-  canon=$(gate_approval_attach_json "$id" 2>/dev/null || true)
-  if [ -n "$canon" ]; then
-    detail=$(cc_attention_detail_make "$canon") || detail=
-  fi
-  CC_NOTIFY_ATTENTION_DETAIL="$detail" cc_notify_fire answer "$q" "$id" || true
+  # THE APPROVAL GOES ON THE RUN'S WAITING LIST (`cc_notify_wait_add` in
+  # notify-run.sh), which draws the run's one waiting slot. The watcher lists
+  # the same approval under the same key, so whichever comes first adds the line
+  # and the other changes nothing — one line, one slot. No approval event leaves
+  # here: the slot keeps one unanswerable remote event, and an approval is
+  # answered remotely through the seat's dialog once it is asked.
+  cc_notify_wait_add "$id" "$q" || true
   return 0
 }
 
@@ -67888,23 +67877,16 @@ gate_menu_label_of() {
 }
 
 gate_close_settle() {
-  # gate_close_settle <승인 id> — the three notification releases every
-  # terminal disposition performs, in one place.
+  # gate_close_settle <승인 id> — the notification releases every terminal
+  # disposition performs, in one place.
   #
-  # THE SLOT GOES BACK ON EVERY TERMINAL, and the key is the approval id because
-  # that is what the firing site (`cc_notify_fire answer "$q" "$id"`) wrote into
-  # the stack. Deriving it differently here would leave the seat occupied by a
-  # key nothing releases.
-  #
-  # AND THE BANNER COMES OFF THE SCREEN. An approval that was voided, refused or
-  # granted is equally done being waited on, so leaving its notice up is the
-  # state the address was added to end: in the morning the answered and the
-  # unanswered look the same. The two calls are deliberately NOT one —
-  # reclaiming a slot erases a line in a file and delivers nothing, while
-  # clearing changes what is on a person's screen right now, so only the second
-  # carries a seat guard, and that guard lives inside the verb.
-  cc_notify_stack_release "$1" || true
-  cc_notify_clear answer "$1" || true
+  # THE APPROVAL LEAVES THE RUN'S WAITING LIST on every terminal, under the key
+  # its listing used, the approval id (`gate_notify_approval`). An approval that
+  # was voided, refused or granted is equally done being waited on, so the run's
+  # slot is drawn again without it: the count drops, or the slot clears when
+  # nothing else waits. The list's own seat guard decides whether this caller
+  # may change it; a stage's call leaves it to the watcher's reconciliation.
+  cc_notify_wait_drop "$1" || true
   gate_notify_overflow_settled || true
   # A CLOSED BOUNDARY APPROVAL RESTARTS ITS BOUNDARY'S COUNT, whatever the
   # disposition. Boundary ids are `<경계 이름>-<8 hex>`, and `SHIFT-FLOOR` has

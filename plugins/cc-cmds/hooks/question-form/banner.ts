@@ -42,9 +42,10 @@ export function bannerCall(root: string, sessionId: string, form: FormInput, for
 
 // 답이 배달된 질문지의 돌아옴: 셸 훅 session-return-dismiss.sh 를 AskUserQuestion 의
 // 돌아옴과 같은 PostToolUse stdin 모양으로 부르기 위한 인자를 만든다. 훅은 이 도구 이름에서
-// 승인 칸만 닫는다 — 질문지가 런의 승인 배너를 바꿔 썼으면(질문 하나에 승인 id 머리) 그
-// 칸을 닫고, 세션 칸 배너는 답 메시지의 프롬프트 돌아옴이 닫는다. formId 는 받기만 하고
-// 싣지 않는다(훅이 읽는 것은 질문들의 머리와 문면뿐이다).
+// 런의 대기 목록만 다룬다 — 질문지의 질문들이 한 런의 대기 건(승인·교대 정지 기록)에
+// 이어지면 질문 수와 상관없이 그 건들을 목록에서 내리고, 남은 대기 건이 있으면 런 칸에 런
+// 배너가 다시 오른다. 세션 칸 배너는 답 메시지의 프롬프트 돌아옴이 닫는다. formId 는 받기만
+// 하고 싣지 않는다(훅이 읽는 것은 질문들의 머리와 문면뿐이다).
 export function returnCall(root: string, sessionId: string, form: FormInput, _formId: string) {
   const stdin = JSON.stringify({
     hook_event_name: 'PostToolUse',
