@@ -211,12 +211,24 @@ dispatch() {
     --surface 워크트리쓰기 --snapshot-digest "$h" --rationale "픽스처 파견" \
     --trigger "$RV_TRIG" -- review -p "$RV_P"
 }
-# stage_over <segment> — until the segment's supervisor record is gone. The
-# supervisor removes it only after the attempt's row is written, so a `wait`
-# called after this reads the row on its first look instead of on its next
-# poll, which comes five seconds apart when no observer wakes the run.
+# sup_settled <segment> — true when the segment's supervisor record is gone, or
+# names a pid that no longer exists. An empty record is the gate's write still
+# in progress, so it is read again on the next poll rather than taken as over.
+sup_settled() {
+  local p
+  [ -e "$RD/$1.sup" ] || return 0
+  p=$( { cat "$RD/$1.sup" 2>/dev/null || true; } | tr -d '[:space:]')
+  [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null
+}
+# stage_over <segment> — until the segment's supervisor record is gone, or the
+# supervisor it names has died. The supervisor removes the record only after the
+# attempt's row is written, so a `wait` called after this reads the row on its
+# first look instead of on its next poll, which comes five seconds apart when no
+# observer wakes the run. A supervisor that dies without writing its row leaves
+# the record behind; this then ends at once and the assertions after it fail
+# without paying the shared ceiling.
 stage_over() {
-  wait_until test ! -e "$RD/$1.sup" || true
+  wait_until sup_settled "$1" || true
 }
 rows_of() { { grep -F '`stage-result`' "$LEDGER" || true; } | { grep -cF "세그먼트=$1 " || true; }; }
 wait_file() {  # wait_file <path> — until the file exists, or the shared ceiling
