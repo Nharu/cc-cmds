@@ -35650,7 +35650,7 @@ gate_base_github_read() {
   fi
   secs=$(gate_metrics_gh_timeout)
   prl=$(gate_remote_pr_of "$slug" "$br" "$wt" "$head" "$secs")
-  prn=$(printf '%s' "$prl" | cut -f1); prs=$(printf '%s' "$prl" | cut -f2)
+  prn=${prl%%$'\t'*}; prs=${prl#*$'\t'}; prs=${prs%%$'\t'*}
   case "$prn" in ''|*[!0-9]*) printf '미상\t미상'; return 0 ;; esac
   [ "$prs" = 'OPEN' ] || { printf '미상\t미상'; return 0; }
   gh=$(gate_remote_gh)
@@ -35658,8 +35658,8 @@ gate_base_github_read() {
                 -R "$slug" --json mergeStateStatus,headRefOid 2>/dev/null); then
     printf '미상\t미상'; return 0
   fi
-  st=$(printf '%s' "$json" | jq -r 'if type == "object" then (.mergeStateStatus // "") else "" end' 2>/dev/null || true)
-  hh=$(printf '%s' "$json" | jq -r 'if type == "object" then (.headRefOid // "") else "" end' 2>/dev/null || true)
+  st=$(jq -r 'if type == "object" then (.mergeStateStatus // "") else "" end' <<<"$json" 2>/dev/null || true)
+  hh=$(jq -r 'if type == "object" then (.headRefOid // "") else "" end' <<<"$json" 2>/dev/null || true)
   case "$st" in ''|*[!A-Z_]*) st='미상' ;; esac
   case "$hh" in *[!0-9a-f]*) hh='미상' ;; esac
   [ "${#hh}" -eq 40 ] || hh='미상'
