@@ -1282,7 +1282,7 @@ pass() {
   # firing in one pass is harmless.
   local age live live_w pend nonterm run_age gate_idle size grew silent id newly stale
   local cause reason slug mk thr quiet relay_eff halts="" fo_wait="" ub line expiry="" now
-  local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop
+  local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep wl_before
   # THE PASS'S OWN CLOCK, read before any arm reads one. The expiry offers at
   # the end of the pass compare against this rather than against the clock at
   # the time they are made: on a loaded host a pass takes seconds, and a
@@ -1302,6 +1302,12 @@ pass() {
   # number with one written down elsewhere (`막힌 답 줄`, the relay's reference
   # row), or when it is the gate's own reader — the run state, the halt
   # records, the relay, the quiet predicate and the approval question.
+  #
+  # THE WAITING LIST'S KEYS ARE READ BEFORE THE EXCERPT IS TAKEN. The
+  # reconciliation at the end of the pass removes only keys read here: a key the
+  # gate or the seat puts on the list after this line is missing from the
+  # excerpt because it is newer, not because it closed (`cc_notify_wait_reconcile`).
+  wl_before=$(cc_notify_wait_keys)
   ledger_view_make
   beat
   failover_clock_note
@@ -1674,63 +1680,54 @@ EOF
   # while one closes leaves the count where it was, and the newly opened one
   # then reaches nobody. The ids are appended to one file, so an id already
   # announced stays quiet even after it is resolved and reopened.
-  # ONE BANNER PER APPROVAL ID, and this used to be one aggregate notice for the
-  # whole set, raised into the run-level replace slot. Open approvals are the
-  # class with the longest delay by construction — a boundary approval is
-  # evaluated on every act, so one opened by a long stage waits out that whole
-  # stage, and one of the boundaries carries a dollar figure. Sharing a slot,
-  # they went on erasing each other, which is the measured regression this
-  # channel exists to end. This site is also the ONLY route a stage-opened
-  # approval has: the gate raises those as rows only.
+  # EVERY NEW APPROVAL GOES ON THE RUN'S WAITING LIST, and the list draws the
+  # run's one waiting slot (`cc_notify_wait_add` in notify-run.sh): the run
+  # banner counts the waiting items and shows the newest one's question, and a
+  # new item rewrites it in place with a sound. Open approvals are the class
+  # with the longest delay by construction — a boundary approval is evaluated on
+  # every act, so one opened by a long stage waits out that whole stage — so the
+  # item goes on the list the pass the approval opens. This site is also the
+  # ONLY route a stage-opened approval has: the gate raises those as rows only.
   #
   # The loud terminal line stays aggregate. It is one screen a person reads top
-  # to bottom, not a set of slots that overwrite one another.
+  # to bottom, not a slot that is rewritten.
   #
-  # THE REMOTE COPY CARRIES THE GATE'S CANONICAL QUESTION, not this banner's
-  # text, which names the id only. Whichever of this site and the gate's own
-  # site leaves the approval's event first, the event's body is then the
-  # question the router asks. The attachment is made after the id is listed, so
-  # an id this pass skips never leaves one behind; a question that could not be
-  # read sends none, and the banner goes up as before without an event.
+  # THE ITEM'S QUESTION IS THE GATE'S CANONICAL QUESTION when it can be read
+  # (`승인 <id> — …`), else a line naming the id. No approval event leaves here:
+  # the run's slot keeps one unanswerable remote event, and an approval is
+  # answered remotely through the seat's dialog once it is asked.
   newly=0
   for id in $(open_approval_ids); do
     grep -qxF "$id" "$RUN_DIR/watch.announced-approvals" 2>/dev/null && continue
     printf '%s\n' "$id" >> "$RUN_DIR/watch.announced-approvals"
     newly=$((newly + 1))
-    w_detail=
     w_attach=$(watch_approval_attach_json "$id")
     w_canon=$(printf '%s' "$w_attach" | jq -r '.body // empty' 2>/dev/null || true)
     case "$w_canon" in
-      "승인 $id — "*)
-        w_detail=$(cc_attention_detail_make "$w_attach") || w_detail=
-        ;;
+      "승인 $id — "*) : ;;
+      *) w_canon="승인 $id 이 답을 기다립니다" ;;
     esac
-    CC_NOTIFY_ATTENTION_DETAIL="$w_detail" cc_notify_fire answer "승인 $id 이 답을 기다립니다" "$id" || true
+    cc_notify_wait_add "$id" "$w_canon" || true
   done
   if [ "$newly" -gt 0 ]; then
     announce "승인 대기 ${pend}건 — 런이 답을 기다립니다" \
              "세션으로 돌아가 답하면 그 자리에서 이어집니다"
   fi
 
-  # ONE BANNER PER SHIFT HALT RECORD THAT WAITS FOR A PERSON. The gate writes
+  # EVERY SHIFT HALT RECORD THAT WAITS FOR A PERSON GOES ON THE RUN'S WAITING
+  # LIST, keyed `shift-halt-<record name>`, beside the approvals. The gate writes
   # these records for a routing shift, and a shift is not a seat that may raise
   # a banner (`cc_caller_is_router` is false there), so before this arm a
   # termination clause's evidence request reached nobody. The watcher wakes on
-  # `halt/shift/` and on the ledger, so the record's banner goes up within one
-  # pass of its vouching row.
+  # `halt/shift/` and on the ledger, so the record reaches the run's slot within
+  # one pass of its vouching row.
   #
-  # The slot is `answer`'s, keyed `shift-halt-<record name>`, so each record
-  # owns one slot and none overwrites another. No attention detail rides: no
-  # remote route answers a shift halt record, so an event would ask a question
-  # nobody can answer from there.
-  #
-  # TAKEN DOWN WHEN THE RECORD STOPS WAITING. A name listed in
+  # TAKEN OFF WHEN THE RECORD STOPS WAITING. A name listed in
   # `watch.announced-shift-halts` that this pass did not read as waiting was
-  # answered or closed: its slot is released and its banner cleared, and the
-  # name leaves the marker, so a returned answer — waiting again — raises the
-  # banner once more. The approval marker keeps its ids instead because a
-  # reopened approval is meant to stay quiet; a returned answer is a question
-  # the person has to see again.
+  # answered or closed: its item leaves the list, and the name leaves the
+  # marker, so a returned answer — waiting again — puts the item back. The
+  # approval marker keeps its ids instead because a reopened approval is meant
+  # to stay quiet; a returned answer is a question the person has to see again.
   #
   # RAISED ONLY ONCE NOTHING HOLDS THE SEAT. While a shift is alive
   # (`cc_shift_is_live`) or a relay is effective (`relay_eff`), the seat has no
@@ -1738,9 +1735,9 @@ EOF
   # returns, and a relay keeps its `router-shift` call waiting in the shell. A
   # banner raised then sends the person to a session with nothing to answer. So
   # `sh_defer` is 1 while either holds, and the raising loop below is skipped
-  # whole: no name is added to the marker and no line is announced, so the first
-  # pass after the hold lifts raises one banner for each record still waiting,
-  # and a record answered meanwhile never rings. The take-down loop runs every
+  # whole: no name is added to the marker or the list and no line is announced,
+  # so the first pass after the hold lifts lists each record still waiting, and
+  # a record answered meanwhile never rings. The take-down loop runs every
   # pass as before.
   #
   # THE HOLD HAS A CEILING, `STALL`. A shift that stays alive without moving
@@ -1783,7 +1780,7 @@ EOF
       printf '%s\n' "$sh_name" >> "$RUN_DIR/watch.announced-shift-halts"
       sh_q=$(cc_shift_halt_question "$sh_path")
       [ -n "$sh_q" ] || sh_q='(질문 문면 없음)'
-      CC_NOTIFY_ATTENTION_DETAIL= cc_notify_fire answer "교대 정지 ${sh_name} · ${sh_site} — 「${sh_q}」" "shift-halt-${sh_name}" || true
+      cc_notify_wait_add "shift-halt-${sh_name}" "교대 정지 ${sh_name} · ${sh_site} — ${sh_q}" || true
       announce "교대 정지 기록 ${sh_name}(${sh_site})이 사람의 답을 기다립니다 — 「${sh_q}」" \
                "세션으로 돌아가 이 기록에 답하면 런이 이어집니다"
     done <<EOF
@@ -1799,8 +1796,7 @@ EOF
         continue
       fi
       sh_drop=1
-      cc_notify_stack_release "shift-halt-$sh_name" || true
-      cc_notify_clear answer "shift-halt-$sh_name" || true
+      cc_notify_wait_drop "shift-halt-$sh_name" || true
     done < "$RUN_DIR/watch.announced-shift-halts"
     if [ "$sh_drop" = "1" ]; then
       if printf '%s' "$sh_new" > "$RUN_DIR/.watch.announced-shift-halts.$$" 2>/dev/null \
@@ -1812,21 +1808,39 @@ EOF
     fi
   fi
 
+  # THE LIST KEEPS ONLY WHAT WAITS NOW. Every open approval and every waiting
+  # shift halt record of this pass — listed or still held back by the hold
+  # above — is a key to keep; anything else that was on the list at the head of
+  # the pass (`wl_before`) was answered, closed or voided by a route that did
+  # not take it off (a stage's call to the gate, an answer the seat gave outside
+  # a linked dialog), and leaves it here. A key that reached the list during the
+  # pass stays: this pass's excerpt is older than it.
+  wl_keep=$(open_approval_ids)
+  while IFS=$'\t' read -r sh_name sh_site sh_anchor sh_path; do
+    [ -n "$sh_name" ] || continue
+    wl_keep="$wl_keep"$'\n'"shift-halt-$sh_name"
+  done <<EOF
+$shw_rows
+EOF
+  cc_notify_wait_reconcile "$wl_before" "$wl_keep" || true
+
   # THE AGGREGATE RINGS ONCE PER WAITING SPELL. The spell is the run as a whole
   # waiting on a person: `swait` is 1 (nothing runs and every segment in flight
   # is held by a waiting record), some approval or shift halt record waits, and
   # the hold above is off — while a shift or an effective relay is alive the
   # router is moving, so "the run waits on a person" is not true yet.
   #
-  # `watch.announced-waiting` marks "inside a spell whose aggregate has gone
-  # up"; its content is never read, so a marker an older copy of this file left
+  # `watch.announced-waiting` marks "inside a spell whose terminal line has gone
+  # out"; its content is never read, so a marker an older copy of this file left
   # holding record names reads as the same presence mark. Entering a spell
-  # raises the banner once with the count at that moment; a record or an
-  # approval added inside the spell rings through its own banner, not this one.
-  # Leaving the spell — an answer that starts a shift again, a stage that comes
-  # alive, the last wait answered — takes the banner down and removes the
-  # marker, so the next spell rings again. `swait` itself is unchanged: the
-  # stall arms read it as before.
+  # announces it once on the terminal with the count at that moment. Leaving the
+  # spell — an answer that starts a shift again, a stage that comes alive, the
+  # last wait answered — removes the marker, so the next spell announces again.
+  # `swait` itself is unchanged: the stall arms read it as before.
+  #
+  # NO BANNER IS RAISED HERE. The run's one waiting slot is drawn by the waiting
+  # list alone (`cc_notify_wait_add` above), so a second painter of the same
+  # slot would overwrite its count and question.
   if [ "$swait" = "1" ] && [ $((pend + shw)) -gt 0 ] && [ "$sh_defer" = "0" ]; then
     sh_spell=1
   else
@@ -1842,19 +1856,6 @@ EOF
     else
       announce "모든 세그먼트가 사람의 답을 기다리거나 종단입니다 (대기 승인 ${pend}건 · 교대 정지 기록 ${shw}건)" \
                "런은 막힌 것이 아니라 사람이 손대기 전까지 끝난 것입니다"
-    fi
-    # `answer-run` and not `status`: this is the one banner that asserts the WHOLE
-    # run is stopped waiting for a person, and what that person does is answer. It
-    # needs a per-run slot rather than a per-approval one, and it needs a slot of
-    # its own rather than the lifecycle three's — a run can hold open approvals
-    # while it is also stalled or finished, so sharing would let one of those
-    # erase this one and leave an instruction that no longer matches the state.
-    if [ "$shw" = "0" ]; then
-      cc_notify_fire answer-run "런이 사람을 기다립니다 — 대기 중 승인 ${pend}건" || true
-    elif [ "$pend" -gt 0 ]; then
-      cc_notify_fire answer-run "런이 사람을 기다립니다 — 대기 중 승인 ${pend}건 · 교대 정지 기록 ${shw}건" || true
-    else
-      cc_notify_fire answer-run "런이 사람을 기다립니다 — 교대 정지 기록 ${shw}건" || true
     fi
   fi
 
@@ -2097,15 +2098,11 @@ EOF
 }
 
 watch_answer_run_clear() {
-  # Takes the whole-run "waiting on a person" banner down when its marker says
-  # one went up: clears the run's `answer-run` group from the notification
-  # centre and removes `watch.announced-waiting`. The clear is best effort and
-  # the marker goes either way, so the next waiting spell rings again. The
-  # banner holds no stacking slot, so there is nothing to release. Called by the
-  # full pass when a waiting spell ends and by both `done` tails before the
-  # ended banner, after which no pass is left to read the spell's end.
+  # Ends a waiting spell: removes `watch.announced-waiting`, so the next spell
+  # announces again. The run's waiting slot is not touched here — the waiting
+  # list draws it. Called by the full pass when a waiting spell ends and by both
+  # `done` tails, which then purge the waiting list themselves.
   [ -f "$RUN_DIR/watch.announced-waiting" ] || return 0
-  cc_notify_clear answer-run || true
   rm -f "$RUN_DIR/watch.announced-waiting"
   return 0
 }
@@ -2266,6 +2263,7 @@ if [ "$WATCH_DELEGATED" = "1" ]; then
        || { [ -n "$done_mt" ] && [ $(( watch_now - done_mt )) -ge "$STALL" ]; }; then
       announce "런이 종단했습니다 — 감시를 멈춥니다" "$(cat "$RUN_DIR/done" 2>/dev/null || printf '종단 표시 있음')"
       watch_answer_run_clear
+      cc_notify_wait_purge || true
       cc_notify_ended_once "$(cc_notify_ended_text "$RUN_DIR")" || true
       if [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" != "0" ] \
          && [ ! -f "$RUN_DIR/watch.announced-loop-exit" ]; then
@@ -2345,9 +2343,11 @@ while :; do
       # A BACKSTOP, NOT THE OWNER. The gate's sites take the claim first in the
       # ordinary case and this raises nothing then; it speaks when no gate site
       # reached the run — a stage's boundary, or a shift still alive at `STALL`.
-      # The sentence comes from `done` as the gate's does. The whole-run waiting
-      # banner comes down first: a run that ended no longer waits on a person.
+      # The sentence comes from `done` as the gate's does. The run's waiting list
+      # is purged and its slot cleared first: a run that ended no longer waits on
+      # a person.
       watch_answer_run_clear
+      cc_notify_wait_purge || true
       cc_notify_ended_once "$(cc_notify_ended_text "$RUN_DIR")" || true
       # NARROWED TO THE CASE THE PASS-SIDE ARM CANNOT REACH, which is what earns
       # this arm its place rather than duplicating one that already exists.

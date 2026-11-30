@@ -20,7 +20,8 @@
 #   the question form's mod       — a `PostToolUse`-shaped stdin with
 #                                   `tool_name` `mcp__cc-cmds__question_form`,
 #                                   sent once an answer was delivered (submit or
-#                                   cancel); closes the linked approval slot only
+#                                   cancel); takes the linked run's waiting items
+#                                   off its list only
 # The writer and the reader of the state file live in this one file so that the
 # path, the sanitizer and the format move together.
 #
@@ -178,15 +179,16 @@ is_return_prompt() {
 # not held; `CC_CMDS_NOTIFY_DISMISS_SYNC=1` runs it in the foreground for tests.
 # This hook never calls terminal-notifier itself.
 #
-# AN ANSWER TO A RUN'S APPROVAL ALSO CLOSES THAT APPROVAL'S SLOT. When the
-# question answered was linked to a run's approval (`cc_notify_approval_link`,
-# the same reading the question hook made) and the question hook raised it
-# there — its id is in the run's `notify.asked-approvals` — the approval's slot
-# is cleared with `approval-ask`, which records a return and removes that
-# group's banner. The gate still clears the slot when the approval closes; the
-# two handled marks are idempotent. A prompt return has no question to link,
-# so `approval_clear` is empty there. The question form's delivered answer
-# computes the same link and clears that slot alone (`dismiss_approval`).
+# AN ANSWER TO A RUN'S WAITING ITEMS ALSO TAKES THEM OFF THE RUN'S LIST. When
+# the questions answered were linked to one run's waiting items
+# (`cc_notify_wait_link`, the same reading the question hook made), those items
+# leave the run's waiting list (`cc_notify_wait_return`): the dialog's banner in
+# the run's slot is closed as a return, and an item still waiting raises the run
+# banner again in the same slot. The gate still takes an approval off the list
+# when it closes; taking a key already gone changes nothing. A prompt return
+# has no question to link, so `approval_clear` is empty there. The question
+# form's delivered answer computes the same link and does this alone
+# (`dismiss_approval`).
 approval_clear=
 dismiss() {
   if [ "${CC_CMDS_NOTIFY_DISMISS_SYNC:-}" = "1" ]; then
@@ -219,15 +221,14 @@ dismiss_approval() {
 }
 
 clear_approval() {
-  local rid rest d id
+  local rid rest d keys
   [ -n "$approval_clear" ] || return 0
   rid=${approval_clear%%$'\t'*}
   rest=${approval_clear#*$'\t'}
   d=${rest%%$'\t'*}
-  id=${rest#*$'\t'}
-  if cc_notify_approval_asked "$d" "$id"; then
-    RUN_DIR="$d" RUN_ID="$rid" cc_notify_clear approval-ask "$id"
-  fi
+  keys=${rest#*$'\t'}
+  # shellcheck disable=SC2086
+  RUN_DIR="$d" RUN_ID="$rid" cc_notify_wait_return $keys
   return 0
 }
 
@@ -246,10 +247,10 @@ case "$event" in
     # dismissal.
     tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
     if [ "$tool" = "AskUserQuestion" ]; then
-      approval_clear=$(cc_notify_approval_link "$input")
+      approval_clear=$(cc_notify_wait_link "$input")
       dismiss
     elif [ "$tool" = "mcp__cc-cmds__question_form" ]; then
-      approval_clear=$(cc_notify_approval_link "$input")
+      approval_clear=$(cc_notify_wait_link "$input")
       dismiss_approval
     fi
     ;;

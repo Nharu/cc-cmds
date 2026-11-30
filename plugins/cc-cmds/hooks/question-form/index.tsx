@@ -164,17 +164,15 @@ async function banner($: Dollar, form: FormInput, formId: string) {
   }
 }
 
-// 답이 배달된 질문지의 돌아옴: 이 질문지가 바꿔 쓴 런의 승인 배너를 닫는다. 승인 칸에
-// 이어지는 질문지는 질문이 하나인 것뿐이라(훅의 승인 연결 조건) 질문이 둘 이상이면 훅을
-// 부르지 않는다 — 불러도 닫을 칸이 없다. 실패는 삼킨다 — 돌아옴이 실패해도 배달 결과는
-// 그대로다.
+// 답이 배달된 질문지의 돌아옴: 이 질문지가 이어진 런의 대기 건을 목록에서 내린다. 질문이
+// 여럿인 질문지도 한 런의 대기 건에 이어지므로 질문 수와 상관없이 훅을 부르고, 이어지는지는
+// 훅이 판단한다. 실패는 삼킨다 — 돌아옴이 실패해도 배달 결과는 그대로다.
 async function returned($: Dollar, form: FormInput, formId: string, sessionId: string) {
-  if (form.questions.length !== 1) return
   try {
     const call = returnCall($.plugin.root, sessionId, form, formId)
     await $.process.run(call.argv, { stdin: call.stdin, env: call.env, timeoutMs: call.timeoutMs })
   } catch {
-    // 승인 배너는 게이트가 승인을 닫을 때 닫힌다.
+    // 대기 건은 게이트가 승인을 닫을 때나 감시자의 대조가 목록에서 내린다.
   }
 }
 
