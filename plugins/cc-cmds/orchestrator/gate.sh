@@ -509,7 +509,12 @@
 # resolution HEAD whose branch change has the reviewed one's patch-id after the
 # release metadata is normalized; the row's `판정 근거` says which. Refused (3)
 # unless the segment's review lets a merge through, and when the base tip is
-# not fetched yet.
+# not fetched yet. For `이동` and `일치` the gate also reads, inside the act,
+# the segment's open pull request on GitHub (`gh pr list`, then `gh pr view`,
+# each bounded by the metrics read timeout) and writes its `mergeStateStatus`
+# and `headRefOid` as `GitHub 상태` and `GitHub HEAD`; a read that fails is
+# `미상`, never a refusal, and the call form, `--reach`, grade and
+# pre-authorization of base-check stay what they were.
 #   gate.sh act --kind remote-check --target <alias> [--segment <id>] \\
 #               --cutpoint 커밋 --surface 읽기 --reach 협업 ...
 # `remote-check` takes nothing after `--`. It reads the remote tip of the
@@ -32119,6 +32124,29 @@ gate_shift_halt_write() {
   sexpect=$(gate_field_of '기대 결과' "$@")
   stg=$(gate_field_of '승인 대상' "$@")
   sord=$(gate_field_of '교대' "$@")
+  # A MERGE REFUSAL AFTER THE ONE GITHUB-GROUNDED REJOIN IS A FACT, NOT A
+  # QUESTION. When the segment's rejoin is spent and GitHub still reads the
+  # pull request at the worktree HEAD as `DIRTY`, the record says so at the end
+  # of `관측 상세` and recommends `세그먼트 park` on that ledger fact, whatever
+  # the shift recommended: a second rejoin is not offered and a retry merges
+  # the same refusal. The cone row's `근거` keeps the shift's observation.
+  local sghobs='' sgb sgh sgsp sgrh sgrb
+  if [ "$ssite" = "병합 거절" ]; then
+    sgb=$(gate_base_last_row "$seg")
+    sgh=$(gate_worktree_tip "$(gate_segment_worktree "$seg")" 2>/dev/null || true)
+    if [ -n "$sgb" ] && [ -n "$sgh" ] && [ "$(gate_row_field "$sgb" 'GitHub 상태')" = 'DIRTY' ] \
+       && [ "$(gate_row_field "$sgb" 'GitHub HEAD')" = "$sgh" ] \
+       && sgsp=$(gate_base_github_rejoin_spent "$seg"); then
+      sgrh=$(gate_row_field "$sgsp" 'head sha'); sgrb=$(gate_row_field "$sgsp" '베이스')
+      if [ "$sgrh" != "$sgh" ]; then
+        sghobs="게이트 관측: 베이스를 합쳤는데도 GitHub 이 충돌로 본다 — HEAD $sgrh 에서 베이스 $sgrb 로 재합류 파견을 허가했고, HEAD $sgh · 베이스 $(gate_row_field "$sgb" '베이스') · 로컬 판정 $(gate_row_field "$sgb" '판정') 에서도 GitHub 상태=DIRTY 다"
+      else
+        sghobs="게이트 관측: 재합류 파견이 HEAD 를 옮기지 못했다 — HEAD $sgrh 에서 베이스 $sgrb 로 재합류 파견을 허가했고, 같은 HEAD · 베이스 $(gate_row_field "$sgb" '베이스') · 로컬 판정 $(gate_row_field "$sgb" '판정') 에서 GitHub 상태=DIRTY 다"
+      fi
+      srec='세그먼트 park'
+      sgr="기기 사실:$LEDGER 의 CI 처분·베이스 판정 행 — 세그먼트 $seg 는 HEAD $sgrh 에서 재합류 파견을 한 번 허가받았고 HEAD $sgh 에서 GitHub 상태=DIRTY 다"
+    fi
+  fi
   sinfo=${srow#*|}; sinfo=${sinfo#*|}; sinfo=${sinfo%%|*}
   sdir=$(gate_shift_halt_dir) || {
     warn "this run's halt/shift is not a real directory at $RUN_DIR/halt/shift — the record is not written"
@@ -32160,7 +32188,7 @@ EOF
     fi
     printf '**선택지 리스크**: %s\n' "$(gate_shift_halt_risks "$ssite" "$seg")"
     printf '**하네스 오류**: (없음)\n'
-    printf '**관측 상세**: %s%s\n' "$(printf '%s' "$sobs" | tr '\n\r' '  ')" "${sverd:+ $sverd}"
+    printf '**관측 상세**: %s%s%s\n' "$(printf '%s' "$sobs" | tr '\n\r' '  ')" "${sverd:+ $sverd}" "${sghobs:+ $sghobs}"
     printf '**재호출 명령**: (없음)\n'
     printf '**후속**: 보류 큐\n'
     printf '<!-- /cc-pipeline-halt v1 -->\n'
@@ -35516,29 +35544,126 @@ gate_base_next() {
   # class there would turn a merge the rule lets through into a review.
   # A worktree or a sha that does not resolve leaves the table's value: the
   # merge rule reads the same HEAD and refuses on its own.
-  local seg=$1 nx=$2 wt r head brow t subj
+  # After the conflict arm, a check of that subject that moved (`이동`) while
+  # GitHub reads the pull request at the worktree HEAD as `DIRTY` is
+  # `master 재합류` (`gate_base_github_rejoin_row_due`), once per segment.
+  local seg=$1 nx=$2 wt brow subj rc=0
+  subj=$(gate_base_subject "$seg" "$nx") || rc=$?
+  case "$rc" in
+    0) : ;;
+    2) printf '해소 리뷰'; return 0 ;;
+    *) printf '%s' "$nx"; return 0 ;;
+  esac
   wt=$(gate_segment_worktree "$seg")
-  r=$(gate_base_review_head "$seg" "$nx") || { printf '%s' "$nx"; return 0; }
-  head=$(gate_worktree_tip "$wt") || { printf '%s' "$nx"; return 0; }
   brow=$(gate_base_last_row "$seg")
-  subj=$r
-  if [ "$head" != "$r" ] \
-     && [ "$(gate_iso_git "$wt" rev-parse "$head^{tree}" 2>/dev/null || true)" != "$(gate_iso_git "$wt" rev-parse "$r^{tree}" 2>/dev/null || true)" ]; then
-    t=$(gate_row_field "$brow" '베이스')
-    if [ -n "$t" ] && gate_meta_resolved "$wt" "$r" "$head" "$t"; then
-      subj=$head
-    elif [ -n "$t" ] && gate_patch_same "$wt" "$r" "$head" "$t"; then
-      subj=$head
-    else
-      printf '해소 리뷰'; return 0
-    fi
-  fi
   if [ "$(gate_row_field "$brow" '판정')" = '충돌' ] \
      && [ "$(gate_commit_in "$wt" "$(gate_row_field "$brow" '판정 HEAD')" || true)" = "$subj" ]; then
     if [ "$(gate_base_conflict_count "$seg")" -gt 3 ]; then printf '베이스 해소 한도'; else printf '베이스 해소'; fi
     return 0
   fi
+  if gate_base_github_rejoin_row_due "$seg" "$subj"; then
+    printf 'master 재합류'; return 0
+  fi
   printf '%s' "$nx"
+}
+
+gate_base_subject() {
+  # gate_base_subject <segment> [<다음 of the table>] — the subject the base
+  # checks judge, picked the way `gate_base_next` and base-check pick it: R, R
+  # when HEAD has R's tree, else HEAD when it heads a renumbering chain of R or
+  # carries R's patch onto the latest row's base. 1 when R or HEAD does not
+  # resolve; 2 when HEAD moved past R otherwise (`해소 리뷰`). With no table
+  # value, R is resolved the way `gate_base_review_head` resolves it alone.
+  local seg=$1 nx=${2:-} wt r head t
+  wt=$(gate_segment_worktree "$seg")
+  r=$(gate_base_review_head "$seg" "$nx") || return 1
+  head=$(gate_worktree_tip "$wt") || return 1
+  if [ "$head" != "$r" ] \
+     && [ "$(gate_iso_git "$wt" rev-parse "$head^{tree}" 2>/dev/null || true)" != "$(gate_iso_git "$wt" rev-parse "$r^{tree}" 2>/dev/null || true)" ]; then
+    t=$(gate_row_field "$(gate_base_last_row "$seg")" '베이스')
+    if [ -n "$t" ] && gate_meta_resolved "$wt" "$r" "$head" "$t"; then
+      printf '%s' "$head"; return 0
+    elif [ -n "$t" ] && gate_patch_same "$wt" "$r" "$head" "$t"; then
+      printf '%s' "$head"; return 0
+    fi
+    return 2
+  fi
+  printf '%s' "$r"
+}
+
+gate_base_github_rejoin_spent() {
+  # gate_base_github_rejoin_spent <segment> — 0, printing the row, when the
+  # segment has a `CI 처분` row with `처분=재합류`: the gate wrote it when it let
+  # a GitHub-grounded `master 재합류` dispatch through, and one is all a segment
+  # gets. The last such row is printed. A `베이스 판정` row's `GitHub HEAD` is
+  # not read here: a `DIRTY` row written against an old pull request head is
+  # not a rejoin that happened.
+  local row
+  row=$(gate_rows 'CI 처분' | gate_rows_field_eq '세그먼트' "$1" | gate_rows_field_eq '처분' '재합류' \
+        | awk 'NF { r = $0 } END { if (r != "") print r }')
+  [ -n "$row" ] || return 1
+  printf '%s\n' "$row"
+}
+
+gate_base_github_rejoin_row_due() {
+  # gate_base_github_rejoin_row_due <segment> <subject> — 0 when the latest
+  # `베이스 판정` row judged that subject `이동`, GitHub read the pull request
+  # as `DIRTY` with the worktree HEAD as its head, and the segment's one
+  # GitHub-grounded rejoin is not spent. A row without the two GitHub fields is
+  # not `DIRTY`.
+  local seg=$1 subj=$2 wt brow head
+  wt=$(gate_segment_worktree "$seg")
+  brow=$(gate_base_last_row "$seg")
+  [ -n "$brow" ] && [ -n "$subj" ] || return 1
+  [ "$(gate_row_field "$brow" '판정')" = '이동' ] || return 1
+  [ "$(gate_commit_in "$wt" "$(gate_row_field "$brow" '판정 HEAD')" || true)" = "$subj" ] || return 1
+  [ "$(gate_row_field "$brow" 'GitHub 상태')" = 'DIRTY' ] || return 1
+  head=$(gate_worktree_tip "$wt") || return 1
+  [ "$(gate_row_field "$brow" 'GitHub HEAD')" = "$head" ] || return 1
+  ! gate_base_github_rejoin_spent "$seg" >/dev/null
+}
+
+gate_base_github_rejoin_due() {
+  # gate_base_github_rejoin_due <segment> [<다음 of the table>] — the base
+  # overlay's `master 재합류` arm, asked from outside the overlay: the rejoin
+  # dispatch admission and the snapshot's `재합류 근거` read it.
+  local subj
+  subj=$(gate_base_subject "$1" "${2:-}") || return 1
+  gate_base_github_rejoin_row_due "$1" "$subj"
+}
+
+gate_base_github_read() {
+  # gate_base_github_read <alias> <segment> <worktree> <worktree HEAD> —
+  # `<GitHub 상태>\t<GitHub HEAD>`: the `mergeStateStatus` and `headRefOid` of
+  # the segment's open pull request, read by the gate itself inside base-check.
+  # The pull request is found the way the remote state read finds it
+  # (`gate_remote_pr_of`), and only an open one is viewed. Each of the two `gh`
+  # reads is bounded by `gate_metrics_gh_timeout`. A target with no remote slug
+  # calls nothing. Any failure, a read past the bound, a merged or missing pull
+  # request, two open ones and a value of another shape read `미상` — never a
+  # refusal.
+  local al=$1 seg=$2 wt=$3 head=$4 slug br secs prl prn prs json st hh gh
+  slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
+  br=$(gate_segment_branch "$seg" 2>/dev/null || true)
+  if [ -z "$slug" ] || [ -z "$br" ] || [ -z "$wt" ] || [ ! -d "$wt" ]; then
+    printf '미상\t미상'; return 0
+  fi
+  secs=$(gate_metrics_gh_timeout)
+  prl=$(gate_remote_pr_of "$slug" "$br" "$wt" "$head" "$secs")
+  prn=$(printf '%s' "$prl" | cut -f1); prs=$(printf '%s' "$prl" | cut -f2)
+  case "$prn" in ''|*[!0-9]*) printf '미상\t미상'; return 0 ;; esac
+  [ "$prs" = 'OPEN' ] || { printf '미상\t미상'; return 0; }
+  gh=$(gate_remote_gh)
+  if ! json=$(cd "$wt" 2>/dev/null && GH_PROMPT_DISABLED=1 gate_metrics_timed "$secs" "$gh" pr view "$prn" \
+                -R "$slug" --json mergeStateStatus,headRefOid 2>/dev/null); then
+    printf '미상\t미상'; return 0
+  fi
+  st=$(printf '%s' "$json" | jq -r 'if type == "object" then (.mergeStateStatus // "") else "" end' 2>/dev/null || true)
+  hh=$(printf '%s' "$json" | jq -r 'if type == "object" then (.headRefOid // "") else "" end' 2>/dev/null || true)
+  case "$st" in ''|*[!A-Z_]*) st='미상' ;; esac
+  case "$hh" in *[!0-9a-f]*) hh='미상' ;; esac
+  [ "${#hh}" -eq 40 ] || hh='미상'
+  printf '%s\t%s' "$st" "$hh"
 }
 
 gate_base_check_row() {
@@ -35558,7 +35683,10 @@ gate_base_check_row() {
   # the subject's merge with T conflicts in at least one path and in the release
   # files alone, and E*(R, T) exists; every other conflict is `일반`. The middle
   # clause keeps a `릴리스 메타` row one the conflict cap never counts.
-  local seg=$1 al=$2 wt r head subj from t last v cf cls rc=0 mt n
+  # The row also carries what GitHub reads for the segment's open pull request
+  # at the worktree HEAD (`GitHub 상태`, `GitHub HEAD`, `gate_base_github_read`);
+  # a read that fails is `미상`, never a refusal.
+  local seg=$1 al=$2 wt r head subj from t last v cf cls rc=0 mt n ghr gs ghh
   shift 2
   if [ $# -gt 0 ]; then
     warn "\`base-check\` takes nothing after -- — R, the base and the verdict are the gate's: $*"
@@ -35590,11 +35718,29 @@ gate_base_check_row() {
     fi
   fi
   # THE SAME QUESTION ASKED TWICE IS ONE ROW. The conflict cap counts rows, so a
-  # second check of the same R, HEAD and base would spend it on nothing.
+  # second check of the same R, HEAD and base would spend it on nothing. Its
+  # verdict is taken from the row, and only GitHub is read again for a verdict
+  # that is not `충돌`: a copy of the row is written when GitHub now answers
+  # with a state that is not `미상` and differs from the row's, so the base
+  # overlay reads the latest answer. A conflict copy is never written, so the
+  # cap's count does not move.
   last=$(gate_base_last_row "$seg")
   if [ -n "$last" ] && [ "$(gate_row_field "$last" '리뷰 HEAD')" = "$r" ] \
      && [ "$(gate_row_field "$last" '판정 HEAD')" = "$subj" ] && [ "$(gate_row_field "$last" '베이스')" = "$t" ]; then
-    log "베이스 판정 — $seg 는 이미 같은 판정이 있습니다: $(gate_row_field "$last" '판정') (다음=$(gate_segment_ci_next "$seg"))"
+    v=$(gate_row_field "$last" '판정')
+    if [ "$v" = '이동' ] || [ "$v" = '일치' ]; then
+      ghr=$(gate_base_github_read "$al" "$seg" "$wt" "$head")
+      gs=${ghr%%$'\t'*}; ghh=${ghr#*$'\t'}
+      if [ "$gs" != '미상' ] \
+         && { [ "$gs" != "$(gate_row_field "$last" 'GitHub 상태')" ] || [ "$ghh" != "$(gate_row_field "$last" 'GitHub HEAD')" ]; }; then
+        gate_append '베이스 판정' "세그먼트=$seg" "리뷰 HEAD=$r" "판정 HEAD=$subj" "베이스=$t" \
+          "판정=$v" "충돌 파일=$(gate_row_field "$last" '충돌 파일')" "부류=$(gate_row_field "$last" '부류')" \
+          "판정 근거=$(gate_row_field "$last" '판정 근거')" "GitHub 상태=$gs" "GitHub HEAD=$ghh" "기록 시각=$(now_iso)"
+        log "베이스 판정 — $seg: $v, GitHub $gs (다음=$(gate_segment_ci_next "$seg"))"
+        return 0
+      fi
+    fi
+    log "베이스 판정 — $seg 는 이미 같은 판정이 있습니다: $v (다음=$(gate_segment_ci_next "$seg"))"
     return 0
   fi
   cf='-'; cls='-'
@@ -35623,9 +35769,17 @@ gate_base_check_row() {
   # A long conflict list is clipped, not the row: the cap is the row's.
   n=$(printf '%s' "$cf" | tr ',' '\n' | gate_count)
   if [ "${#cf}" -gt 400 ]; then cf="$(printf '%s' "$cf" | cut -c1-400)…(${n}개)"; fi
+  # GitHub is read for a verdict the merge may follow (`이동`, `일치`): a
+  # conflict goes to resolution whatever GitHub says, so it reads nothing.
+  gs='-'; ghh='-'
+  if [ "$v" != '충돌' ]; then
+    ghr=$(gate_base_github_read "$al" "$seg" "$wt" "$head")
+    gs=${ghr%%$'\t'*}; ghh=${ghr#*$'\t'}
+  fi
   gate_append '베이스 판정' "세그먼트=$seg" "리뷰 HEAD=$r" "판정 HEAD=$subj" "베이스=$t" \
-    "판정=$v" "충돌 파일=$cf" "부류=$cls" "판정 근거=$from" "기록 시각=$(now_iso)"
-  log "베이스 판정 — $seg: $v$( [ "$cls" = '-' ] || printf ' (%s)' "$cls") (다음=$(gate_segment_ci_next "$seg"))"
+    "판정=$v" "충돌 파일=$cf" "부류=$cls" "판정 근거=$from" "GitHub 상태=$gs" "GitHub HEAD=$ghh" \
+    "기록 시각=$(now_iso)"
+  log "베이스 판정 — $seg: $v$( [ "$cls" = '-' ] || printf ' (%s)' "$cls")$( [ "$gs" = '-' ] || printf ', GitHub %s' "$gs") (다음=$(gate_segment_ci_next "$seg"))"
 }
 
 gate_meta_merge() {
@@ -55491,10 +55645,18 @@ gate_remote_pr_of() {
   # for the segment's pull request: the open one; when there is none, the
   # merged one whose head is <head>; `없음` fields when neither exists;
   # `불일치` when two are open; `미상` when the read fails. A closed,
-  # unmerged pull request is never the segment's.
-  local slug="$1" br="$2" dir="$3" head="$4" json gh
+  # unmerged pull request is never the segment's. A fifth argument bounds the
+  # read to that many seconds (`gate_metrics_timed`), and a read past it is
+  # `미상` like any failed read; without it the read is unbounded, as the
+  # remote state read has always called it.
+  local slug="$1" br="$2" dir="$3" head="$4" secs="${5:-}" json gh
   gh=$(gate_remote_gh)
-  if ! json=$(cd "$dir" 2>/dev/null && GH_PROMPT_DISABLED=1 "$gh" pr list -R "$slug" --head "$br" --state all \
+  if [ -n "$secs" ]; then
+    if ! json=$(cd "$dir" 2>/dev/null && GH_PROMPT_DISABLED=1 gate_metrics_timed "$secs" "$gh" pr list -R "$slug" \
+                  --head "$br" --state all --json number,state,headRefOid 2>/dev/null); then
+      printf '미상\t미상\t미상'; return 0
+    fi
+  elif ! json=$(cd "$dir" 2>/dev/null && GH_PROMPT_DISABLED=1 "$gh" pr list -R "$slug" --head "$br" --state all \
                 --json number,state,headRefOid 2>/dev/null); then
     printf '미상\t미상\t미상'; return 0
   fi
@@ -57881,7 +58043,7 @@ gate_verb_act() {
     # cycle budget. It is dispatched only while `다음` is `베이스 해소`, and only
     # onto the base the segment's latest `베이스 판정` row named: a base the
     # router picked would merge a tree no check judged.
-    local br_dir
+    local br_dir br_gh_rejoin="" br_gh_head="" br_gh_base=""
     br_dir=""
     if [ "${1:-}" = "implement" ]; then
       br_dir=$(printf '%s\n' "$(gate_skill_prompt_of "$@")" | awk '
@@ -57927,6 +58089,15 @@ gate_verb_act() {
         warn "베이스 해소 파견의 베이스 (${br_t:-없음}) 가 세그먼트 ${segment} 의 마지막 베이스 판정의 베이스 (${br_want:-없음}) 와 다릅니다"
         warn "스냅숏의 review_next[] 의 「베이스」 값을 그대로 「베이스 해소:」 뒤에 실어 다시 파견하세요"
         exit "$GATE_EXIT_RULE"
+      fi
+      # A rejoin GitHub's conflict reading grounds is spent by its dispatch:
+      # the `CI 처분` row `처분=재합류` is written once the act passes every
+      # check (below the pass log), so a forecast and a refused act spend
+      # nothing.
+      if [ -n "$br_rejoin" ] && gate_base_github_rejoin_due "$segment"; then
+        br_gh_rejoin=1
+        br_gh_head=$(gate_worktree_tip "$br_wt" || true)
+        br_gh_base=$br_c2
       fi
     elif [ "${1:-}" = "implement" ]; then
       local ci_dir ci_ok=""
@@ -59935,6 +60106,11 @@ gate_verb_act() {
       "근거=$(gate_row_safe "$actwhy" "$_act_free")"
   fi
   log "게이트 통과 — $verb $GATE_ACT_EFFECTIVE ($alias)"
+  if [ "$verb" = "act" ] && [ -n "${br_gh_rejoin:-}" ]; then
+    gate_append 'CI 처분' "세그먼트=$segment" "PR=-" "head sha=$br_gh_head" "처분=재합류" "상태=-" \
+      "회차=-" "실행=-" "워크플로=-" "실패 체크=-" "기본 브랜치=-" "베이스=$br_gh_base" "응답=-" \
+      "관측=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fi
 
   # THE PACE ROW RIDES ON THE APPROVAL ROW AND ON NOTHING ELSE. `snapshot` is a
   # read and must stay one, so the only place the ledger learns that the sensor's
@@ -70074,13 +70250,17 @@ gate_snapshot_master_keys_json() {
     "$(gate_json_escape "$(gate_row_field "$mrow" '관측')")"
   # `master 재합류` carries the segment's latest `베이스 판정` row's `베이스`
   # and `판정`: the commit a rejoin dispatch names on its `베이스 해소:` line,
-  # once base-check has written that row, and `-` before it has.
+  # once base-check has written that row, and `-` before it has. `재합류 근거`
+  # says why: `GitHub 충돌` when GitHub read the pull request as conflicting
+  # where the local check found none (`gate_base_github_rejoin_due`), else
+  # `CI 대조` (the base fixed a failure the segment's CI waits on).
   if [ "$nx" = 'master 재합류' ]; then
-    local brow bb bv
+    local brow bb bv bg='CI 대조'
     brow=$(gate_base_last_row "$s")
     bb=$(gate_row_field "$brow" '베이스'); bv=$(gate_row_field "$brow" '판정')
-    printf ', "베이스": "%s", "판정": "%s"' \
-      "$(gate_json_escape "${bb:--}")" "$(gate_json_escape "${bv:--}")"
+    if gate_base_github_rejoin_due "$s"; then bg='GitHub 충돌'; fi
+    printf ', "베이스": "%s", "판정": "%s", "재합류 근거": "%s"' \
+      "$(gate_json_escape "${bb:--}")" "$(gate_json_escape "${bv:--}")" "$(gate_json_escape "$bg")"
     return 0
   fi
   [ "$nx" = 'master 수리 불가' ] || return 0

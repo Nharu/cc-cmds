@@ -36,7 +36,8 @@
 #                    중단·재시도 · 미상 — 와 수정 경로, 그리고 둘의 기록·추론 건수와
 #                    `해소 리뷰` 를 `앞 HEAD` 로 나눈 줄. 게이트가 patch-id 동일로
 #                    해소 리뷰를 건너뛴 판정(`베이스 판정` 행의 `판정 근거=패치동일`,
-#                    런·세그먼트·판정 HEAD 의 서로 다른 짝)이 있으면 그 수를
+#                    런·세그먼트·판정 HEAD·베이스의 서로 다른 짝 — 같은 질문에
+#                    GitHub 상태만 바뀌어 다시 쓴 행은 한 건)이 있으면 그 수를
 #                    `<머지된 세그먼트> / <전체>` 로 적은 줄.
 #   2c 라우터 판단   `라우터 판단` 으로 연 사이클마다 파견 행 `근거` 머리의 사유.
 #   3 발견 성격      리포트의 상속 표지와 두 리뷰 HEAD 사이 git diff 덩어리로 가른 버킷,
@@ -224,7 +225,9 @@ mc_parse_ledger() {
       }
       if (kind == "베이스 판정") {
         # 리뷰 없이 넘어간 해소는 cycle 행을 만들지 않는다 — 판정이 일어난 행으로 센다.
-        if (fld("판정 근거") == "패치동일") printf "B\t%s\t%s\t%s\t%s\n", label, run, cl(fld("세그먼트")), cl(fld("판정 HEAD"))
+        # 같은 질문에 GitHub 상태만 바뀌어 다시 쓴 행은 판정·판정 근거를 복사하므로,
+        # 베이스까지 실어 집계에서 같은 런·세그먼트·판정 HEAD·베이스를 한 건으로 묶는다.
+        if (fld("판정 근거") == "패치동일") printf "B\t%s\t%s\t%s\t%s\t%s\n", label, run, cl(fld("세그먼트")), cl(fld("판정 HEAD")), cl(fld("베이스"))
         next
       }
       if (kind != "cycle") next
@@ -573,7 +576,7 @@ jq -R -s --arg schema "$SCHEMA" --arg selector "$SELECTOR" --arg since "$SINCE" 
   | [ $rows[] | select(.[0] == "S") | {label: .[1], run: .[2], id: .[3], cat: .[4], state: .[5],
         mrows: (.[6] | num), repo: (.[7] | nul), worktree: (.[8] | nul)}
       | . + {cyc: ($CY[.label + "\t" + .run + "\t" + .id] // [])} ] as $SG
-  | [ $rows[] | select(.[0] == "B") | {label: .[1], run: .[2], seg: .[3], head: .[4]} ] as $B
+  | [ $rows[] | select(.[0] == "B") | {label: .[1], run: .[2], seg: .[3], head: .[4], base: .[5]} ] as $B
   | {
       schema: $schema,
       population: {selector: $selector, since: ($since | nul), until: ($until | nul)},
@@ -589,7 +592,7 @@ jq -R -s --arg schema "$SCHEMA" --arg selector "$SELECTOR" --arg since "$SINCE" 
         | ($all | map(select((.dup | not) and .n <= 1))) as $first
         | ($all | map(select(.dup | not))) as $nd
         | ($mall | map(select(.dup | not))) as $mnd
-        | ([ $B[] | select(.label == $r.label) ] | unique_by([.run, .seg, .head])) as $bp
+        | ([ $B[] | select(.label == $r.label) ] | unique_by([.run, .seg, .head, .base])) as $bp
         | [ $mg[] | .run + "\t" + .id ] as $mkeys
         | def trig: reduce .[] as $c (zero($TRIG); .[$c.trigger] += 1);
           def tfp: reduce (.[] | select(.trigger as $t | $FIRSTS | index([$t]) | not)) as $c
