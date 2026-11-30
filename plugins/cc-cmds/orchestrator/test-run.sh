@@ -1269,12 +1269,17 @@ check "정리: 걷기 중 철거와 정적 창 함수가 run.sh 에 남지 않�
 # ---------------------------------------------------------------------------
 LOCK_TOOL=$(lock_tool)
 if [ "$NATIVE_OS" = "Darwin" ] && [ -n "$LOCK_TOOL" ] && [ -x "$LOCK_TOOL" ]; then
-  # The holder keeps the lock until this test writes the release marker (or the
-  # suite's shell is gone), and the test waits for the lock to be taken rather
-  # than for a number of seconds.
+  # The holder keeps the lock until this test writes the release marker, the
+  # suite's shell is gone, or the shared wait ceiling passes, and the test waits
+  # for the lock to be taken rather than for a number of seconds. The ceiling is
+  # what turns a regression into a named failure: the marker is written only
+  # after the call under test returns, so a `with_doc_lock` that blocks instead
+  # of answering EX_TEMPFAIL would otherwise wait on this holder forever.
   lock_release="$RUN_DIR/designdoc.lock.release"; rm -f "$lock_release"
   "$LOCK_TOOL" -k "$RUN_DIR/designdoc.lock" bash -c \
-    'while kill -0 "$2" 2>/dev/null && [ ! -e "$1" ]; do sleep 0.1; done' _ "$lock_release" "$$" &
+    '. "$3"; lock_holder_done() { [ -e "$1" ] || ! kill -0 "$2" 2>/dev/null; }
+     wait_until lock_holder_done 2>/dev/null || true' \
+    _ "$lock_release" "$$" "$repo_root/scripts/wait-fixture.sh" &
   holder=$!
   lock_is_held() { "$LOCK_TOOL" -k -t 0 "$RUN_DIR/designdoc.lock" true 2>/dev/null; [ "$?" = 75 ]; }
   wait_until lock_is_held
@@ -7982,7 +7987,15 @@ if [ -f "$FEED_SH" ]; then
     fi
   }
   rm -rf "$FEED_LD" "$FEED_RD/done"
-  FEED_IV=3
+  # The TERM case sleeps longer than the orphan check below waits. A feed whose
+  # EXIT trap no longer kills its `sleep` child then leaves a child that cannot
+  # end by itself inside the shared ceiling, and the check reads `alive`; with
+  # an interval shorter than the ceiling the orphan always finished first and
+  # the check could not fail. On the normal path TERM cuts the sleep, so the
+  # long interval costs nothing. The one-interval bound stays at the 3 seconds
+  # this case slept before.
+  FEED_TERM_BOUND=3
+  FEED_IV=$(( ${CC_TEST_WAIT_CEILING:-120} + 60 ))
   bash "$FEED_SH" --run-dir "$FEED_RD" --ledger "$FEED_LG" --interval "$FEED_IV" \
     > "$FEED_RD/out_term" 2> "$FEED_RD/err_term" &
   feed_pid=$!
@@ -8002,16 +8015,18 @@ if [ -f "$FEED_SH" ]; then
   feed_rc=0; wait "$feed_pid" 2>/dev/null || feed_rc=$?
   feed_t1=$(date +%s)
   check "TERM 을 받은 피드는 상태 143 으로 끝난다" "$feed_rc" "143"
-  if [ $((feed_t1 - feed_t0)) -le "$FEED_IV" ]; then
+  if [ $((feed_t1 - feed_t0)) -le "$FEED_TERM_BOUND" ]; then
     ok "TERM 뒤 한 간격 안에 끝난다"
   else
-    bad "피드 종료" "TERM 뒤 $((feed_t1 - feed_t0))초가 걸렸다 (간격 ${FEED_IV}초)"
+    bad "피드 종료" "TERM 뒤 $((feed_t1 - feed_t0))초가 걸렸다 (상한 ${FEED_TERM_BOUND}초)"
   fi
   check "TERM 으로 끝난 피드는 락을 남기지 않는다" "$( [ -d "$FEED_LD" ] && printf left || printf gone )" "gone"
   feed_orphan=alive
   feed_child_gone() { [ -z "$feed_child" ] || ! kill -0 "$feed_child" 2>/dev/null; }
   if wait_until feed_child_gone 2>/dev/null; then feed_orphan=gone; fi
   check "TERM 으로 끝난 피드의 sleep 자식이 남지 않는다" "$feed_orphan" "gone"
+  # A regression leaves that child sleeping past the suite; end it here.
+  [ "$feed_orphan" = gone ] || kill "$feed_child" 2>/dev/null || true
   feed_second_clean "TERM 종료"
   # `--once`: no sleep is ever started, and the EXIT trap still releases.
   rm -rf "$FEED_LD"
