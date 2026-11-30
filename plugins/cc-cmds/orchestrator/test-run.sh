@@ -1278,7 +1278,7 @@ if [ "$NATIVE_OS" = "Darwin" ] && [ -n "$LOCK_TOOL" ] && [ -x "$LOCK_TOOL" ]; th
   lock_release="$RUN_DIR/designdoc.lock.release"; rm -f "$lock_release"
   "$LOCK_TOOL" -k "$RUN_DIR/designdoc.lock" bash -c \
     '. "$3"; lock_holder_done() { [ -e "$1" ] || ! kill -0 "$2" 2>/dev/null; }
-     wait_until lock_holder_done 2>/dev/null || true' \
+     wait_until lock_holder_done "$1" "$2" 2>/dev/null || true' \
     _ "$lock_release" "$$" "$repo_root/scripts/wait-fixture.sh" &
   holder=$!
   lock_is_held() { "$LOCK_TOOL" -k -t 0 "$RUN_DIR/designdoc.lock" true 2>/dev/null; [ "$?" = 75 ]; }
