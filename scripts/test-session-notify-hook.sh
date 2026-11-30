@@ -777,6 +777,87 @@ ap_session_case "승인 연결 — 두 런이 같은 id 를 알렸다" S-AP2 act
   "$(ap_pay S-AP2 '[{"header":"승인","question":"승인 act-7a2b3c4d — 진행?"}]')"
 
 # ---------------------------------------------------------------------------
+# Seat 1 asking a run's shift halt record — the header link
+#
+# The header is the record name's first 12 code points. The session index keeps
+# a run until it is reaped, record names repeat from run to run (`A#1`), and an
+# answered attempt and an answer attachment stay on disk beside the record that
+# waits now, so the link matches the records the watcher listed as waiting
+# first, skips an ended run (`done`) and never counts an attachment.
+# ---------------------------------------------------------------------------
+sh_state() {  # sh_state <run dir> <key> — the key's state on that run's list
+  K="$2" awk -F '\t' '$1 == ENVIRON["K"] { print $2 }' "$1/notify.run-wait" 2>/dev/null || true
+}
+SH_OLD="$STATE/cc-cmds/run/R-SHOLD"
+SH_NOW="$STATE/cc-cmds/run/R-SHNOW"
+mkdir -p "$SH_OLD/halt/shift" "$SH_NOW/halt/shift"
+: > "$SH_OLD/halt/shift/A#1.md"
+: > "$SH_NOW/halt/shift/A#1.md"
+printf '%s\n' 'A#1' > "$SH_NOW/watch.announced-shift-halts"
+printf '%s\n' R-SHOLD R-SHNOW > "$STATE/cc-cmds/session/S-SH"
+SH_SLOT='-group cc-cmds-autopilot-R-SHNOW-답 '
+
+P=$(ap_pay S-SH '[{"header":"A#1","question":"교대 정지 기록에 답할까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 두 런에 같은 이름 기록이 있으면 감시자가 올린 런으로 잇는다" \
+  "$(grep -cF -- "$SH_SLOT" "$NOTIFY_LOG" || true)/$(sh_state "$SH_NOW" 'shift-halt-A#1')/$(sh_state "$SH_OLD" 'shift-halt-A#1')" \
+  "1/물음/"
+check "교대 정지 연결 — 세션 배너를 따로 올리지 않는다" \
+  "$(grep -cF -- '-group cc-cmds-session-' "$NOTIFY_LOG" || true)" "0"
+assert_quiet "교대 정지 연결 두 런"
+
+# The record waiting now and an answered attempt of the same clause share their
+# first 12 code points; the listed one links.
+: > "$SH_NOW/halt/shift/clause-C123#1.md"
+: > "$SH_NOW/halt/shift/clause-C123#2.md"
+printf '%s\n' 'clause-C123#2' >> "$SH_NOW/watch.announced-shift-halts"
+P=$(ap_pay S-SH '[{"header":"clause-C123#","question":"종료 절 근거를 낼까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 답한 앞 시도가 남아 있어도 대기 중인 시도로 잇는다" \
+  "$(grep -cF -- "$SH_SLOT" "$NOTIFY_LOG" || true)/$(sh_state "$SH_NOW" 'shift-halt-clause-C123#2')/$(sh_state "$SH_NOW" 'shift-halt-clause-C123#1')" \
+  "1/물음/"
+assert_quiet "교대 정지 연결 앞 시도"
+
+# A record the watcher has not listed yet links when it is the only match; its
+# answer attachment, whose name shares the record's first 12 code points, is
+# not a second match.
+: > "$SH_NOW/halt/shift/clause-C9999#1.md"
+: > "$SH_NOW/halt/shift/clause-C9999#1.answer.md"
+P=$(ap_pay S-SH '[{"header":"clause-C9999","question":"다시 돌아온 답을 볼까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 아직 올라가지 않은 기록은 답 첨부와 섞이지 않고 잇는다" \
+  "$(grep -cF -- "$SH_SLOT" "$NOTIFY_LOG" || true)/$(sh_state "$SH_NOW" 'shift-halt-clause-C9999#1')" "1/물음"
+assert_quiet "교대 정지 연결 답 첨부"
+
+# An ended run's record is no match: the record of the live run links even
+# though neither run's watcher listed it.
+SH_END="$STATE/cc-cmds/run/R-SHEND"
+SH_LIVE="$STATE/cc-cmds/run/R-SHLIVE"
+mkdir -p "$SH_END/halt/shift" "$SH_LIVE/halt/shift"
+: > "$SH_END/halt/shift/B#1.md"
+: > "$SH_LIVE/halt/shift/B#1.md"
+printf '%s\n' '종단 — 시험' > "$SH_END/done"
+printf '%s\n' R-SHEND R-SHLIVE > "$STATE/cc-cmds/session/S-SH2"
+P=$(ap_pay S-SH2 '[{"header":"B#1","question":"교대 정지 기록에 답할까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 끝난 런의 같은 이름 기록은 맞춰 보지 않는다" \
+  "$(grep -cF -- '-group cc-cmds-autopilot-R-SHLIVE-답 ' "$NOTIFY_LOG" || true)/$(sh_state "$SH_LIVE" 'shift-halt-B#1')/$(sh_state "$SH_END" 'shift-halt-B#1')" \
+  "1/물음/"
+assert_quiet "교대 정지 연결 끝난 런"
+
+# Two unlisted records of one run share the header: no single record, no link.
+: > "$SH_NOW/halt/shift/clause-C5555#1.md"
+: > "$SH_NOW/halt/shift/clause-C5555#2.md"
+ap_session_case "교대 정지 연결 — 올라가지 않은 두 기록이 같은 머리면 잇지 않는다" S-SH shift-halt-clause-C5555 \
+  "$(ap_pay S-SH '[{"header":"clause-C5555","question":"어느 기록?"}]')"
+check "교대 정지 연결 — 잇지 않은 기록은 대기 목록에 오르지 않는다" \
+  "$(sh_state "$SH_NOW" 'shift-halt-clause-C5555#1')$(sh_state "$SH_NOW" 'shift-halt-clause-C5555#2')" ""
+
+# ---------------------------------------------------------------------------
 # T15 — the running tally
 # ---------------------------------------------------------------------------
 if [ "$quiet_violations" = "0" ]; then

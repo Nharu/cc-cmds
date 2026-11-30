@@ -382,7 +382,10 @@ cc_notify_wait_link() {
   # (`mcp__cc-cmds__question_form`, whose mod calls the question hook with that
   # tool name when it opens a new form and the return hook with it when the
   # form's answer is delivered), with any number of questions. Each question is
-  # linked on its own, against every run in this session's index:
+  # linked on its own, against every run in this session's index that has not
+  # ended (no `done`): an ended run waits on nobody, and the index keeps a run
+  # until it is reaped, so its old records would otherwise match the questions
+  # of the run asking now.
   #   - AN APPROVAL. Its text begins with the gate's canonical prefix
   #     `승인 <id> — `, else its `header` has the id's shape (`<name>-<8 hex>`)
   #     in at most 12 code points, the width the dialog keeps. The run links it
@@ -391,9 +394,16 @@ cc_notify_wait_link() {
   #   - A SHIFT HALT RECORD. Its `header` equals the first 12 code points of the
   #     name of one record `halt/shift/<name>.md` of that run, and no other
   #     record of the run matches: the seat builds a shift halt question's header
-  #     that way. The record need not be on the waiting list yet — the seat can
-  #     ask before the watcher lists it. The key is `shift-halt-<name>`. An
-  #     id-shaped header the run does not hold as an approval is tried this way.
+  #     that way. An answer attachment `<name>.answer.md` is not a record. The
+  #     records the watcher listed as waiting — named in
+  #     `watch.announced-shift-halts` or keyed on the waiting list — are matched
+  #     first, across the runs: a record names repeat from run to run (`A#1`)
+  #     and an answered attempt stays on disk beside the one waiting now, so a
+  #     header that matches a listed record links to it alone. Only when no
+  #     run's listed record matches are all records matched, because the seat
+  #     can ask before the watcher lists the record. The key is
+  #     `shift-halt-<name>`. An id-shaped header no run holds as an approval is
+  #     tried this way.
   # A question nothing links is skipped. When the linked items all belong to one
   # run, that run is printed with every key it linked; when none links, or the
   # links span two or more runs, nothing is printed, and the hooks keep the
@@ -403,7 +413,7 @@ cc_notify_wait_link() {
   # <session id>`, one run id per line, written by the gate. Every failure —
   # no jq, a payload that does not parse, no index, a run id of another shape —
   # is an empty value. Status always 0, nothing on stderr.
-  local input="${1:-}" got sid qs root rid d f names held keys hit='' hits=0 seen=' '
+  local input="${1:-}" got sid qs root rid d f names listed held one runs='' seen=' '
   command -v jq >/dev/null 2>&1 || return 0
   got=$(printf '%s' "$input" | jq -r '
     def pre: (.question // "" | tostring)
@@ -434,29 +444,39 @@ cc_notify_wait_link() {
     seen="$seen$rid "
     d="$root/cc-cmds/run/$rid"
     [ -d "$d" ] || continue
+    [ ! -e "$d/done" ] || continue
     names=''
     for f in "$d"/halt/shift/*.md; do
       [ -f "$f" ] || continue
+      case "$f" in *.answer.md) continue ;; esac
       f=${f##*/}
       names="$names${f%.md}"$'\n'
     done
+    listed=$({ cat "$d/watch.announced-shift-halts"
+               awk -F '\t' 'index($1, "shift-halt-") == 1 { print substr($1, 12) }' "$d/notify.run-wait"; } 2>/dev/null)
     held=$({ cat "$d/watch.announced-approvals"; awk -F '\t' '{ print $1 }' "$d/notify.run-wait"; } 2>/dev/null)
-    keys=$(jq -nr --arg qs "$qs" --arg ns "$names" --arg held "$held" '
-      ($ns | split("\n") | map(select(length > 0))) as $n
-      | ($held | split("\n") | map(select(length > 0))) as $a
-      | [ $qs | split("\n")[] | select(length > 0) | split("\t") | (.[1] // "") as $i | (.[2] // "") as $h
-          | if $i != "" and any($a[]; . == $i) then $i
-            elif $h == "" then empty
-            else [$n[] | select(.[0:12] == $h)] as $m
-              | if ($m | length) == 1 then "shift-halt-" + $m[0] else empty end
-            end ]
-      | unique | join(" ")' 2>/dev/null) || continue
-    [ -n "$keys" ] || continue
-    hit="$rid"$'\t'"$d"$'\t'"$keys"
-    hits=$((hits + 1))
+    one=$(jq -cn --arg rid "$rid" --arg d "$d" --arg ns "$names" --arg ls "$listed" --arg held "$held" '
+      def lines: split("\n") | map(select(length > 0));
+      ($ns | lines) as $n
+      | {rid: $rid, d: $d, n: $n, a: ($held | lines),
+         l: [($ls | lines)[] | . as $x | select(any($n[]; . == $x))] | unique}' 2>/dev/null) || continue
+    runs="$runs$one"$'\n'
   done <"$root/cc-cmds/session/$sid" 2>/dev/null
-  [ "$hits" -eq 1 ] || return 0
-  printf '%s' "$hit"
+  [ -n "$runs" ] || return 0
+  printf '%s' "$runs" | jq -rs --arg qs "$qs" '. as $R
+    | [ $qs | split("\n")[] | select(length > 0) | split("\t") | {i: (.[1] // ""), h: (.[2] // "")} as $q
+        | if $q.i != "" and any($R[]; any(.a[]; . == $q.i)) then
+            $R[] | select(any(.a[]; . == $q.i)) | {rid, d, k: $q.i}
+          elif $q.h == "" then empty
+          else
+            [ $R[] | {rid, d, m: [.l[] | select(.[0:12] == $q.h)]} | select((.m | length) > 0) ] as $L
+            | (if ($L | length) > 0 then $L[]
+               else $R[] | {rid, d, m: [.n[] | select(.[0:12] == $q.h)]} end)
+            | select((.m | length) == 1) | {rid, d, k: ("shift-halt-" + .m[0])}
+          end ]
+    | group_by(.rid)
+    | if length == 1 then .[0] | "\(.[0].rid)\t\(.[0].d)\t\([.[].k] | unique | join(" "))" else empty end' \
+    2>/dev/null || true
   return 0
 }
 
@@ -485,7 +505,10 @@ cc_notify_wait_link() {
 #
 # ONLY THE ROUTER CHANGES THE LIST. A stage or a shift calling the gate returns at
 # once, as it would for a banner (`cc_caller_is_router`); the watcher's
-# reconciliation at the end of every pass brings the list back to what is open.
+# reconciliation at the end of every pass takes off what was answered or closed
+# by such a route. It only removes: an open item reaches the list through the
+# watcher's own arms, which list every approval and record they have not
+# announced yet.
 #
 # THE REMOTE COPY KEEPS ONE OPEN EVENT IN THE SLOT. Remote events never replace
 # each other, so every raise first writes a `clear` handled marker into the slot
@@ -645,21 +668,45 @@ cc_notify_wait_drop() {
   return 0
 }
 
+cc_notify_wait_keys() {
+  # cc_notify_wait_keys — print the keys on the run's waiting list, one per line.
+  # A read: the list is replaced whole by a rename, so no lock is taken.
+  [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/notify.run-wait" ] || return 0
+  awk -F '\t' 'NF > 0 { print $1 }' "$RUN_DIR/notify.run-wait" 2>/dev/null || true
+  return 0
+}
+
 cc_notify_wait_reconcile() {
-  # cc_notify_wait_reconcile [<key>…] — keep on the list only the items whose
-  # key is given (the items waiting now), and draw the slot without a sound when
-  # a line was removed. The watcher calls it at the end of every pass.
-  local f cur new keep=''
+  # cc_notify_wait_reconcile <before> <keep> — take off the list every item
+  # whose key is in <before> and not in <keep>, both newline-separated key
+  # lists, and draw the slot without a sound when a line was removed. The
+  # watcher calls it at the end of every pass: <before> is what
+  # `cc_notify_wait_keys` printed at the head of the pass, before the pass read
+  # the ledger, and <keep> is what waits by that read.
+  #
+  # ONLY A KEY LISTED BEFORE THE READ IS TAKEN OFF. The pass reads a copy of the
+  # ledger taken at its head, and the gate and the seat keep changing the list
+  # while the pass runs: an approval the gate opens writes its ledger row and
+  # then goes on the list, and the seat marks what it asks `물음`. A key that
+  # reached the list after <before> was taken is absent from the copy for that
+  # reason alone, not because it closed, so it stays; the next pass reads it.
+  # A key already on the list before the read was put there after its ledger
+  # row was written, so the read sees that row and <keep> holds the key while
+  # it is still open.
+  local before="${1:-}" keep="${2:-}" f cur new
   cc_notify_wait__ready || return 0
   f="$RUN_DIR/notify.run-wait"
   [ -f "$f" ] || return 0
-  if [ "$#" -gt 0 ]; then keep=$(printf '%s\n' "$@"); fi
+  [ -n "$before" ] || return 0
   cc_notify_wait__lock || return 0
   if [ -f "$f" ]; then
     cur=$(cat "$f" 2>/dev/null || true)
-    new=$(printf '%s\n' "$cur" | KEEP="$keep" awk -F '\t' '
-      BEGIN { n = split(ENVIRON["KEEP"], ks, "\n"); for (i = 1; i <= n; i++) if (ks[i] != "") k[ks[i]] = 1 }
-      NF > 0 && ($1 in k)' 2>/dev/null || true)
+    new=$(printf '%s\n' "$cur" | BEFORE="$before" KEEP="$keep" awk -F '\t' '
+      BEGIN {
+        n = split(ENVIRON["KEEP"], ks, "\n"); for (i = 1; i <= n; i++) if (ks[i] != "") k[ks[i]] = 1
+        n = split(ENVIRON["BEFORE"], bs, "\n"); for (i = 1; i <= n; i++) if (bs[i] != "") b[bs[i]] = 1
+      }
+      NF > 0 && (($1 in k) || !($1 in b))' 2>/dev/null || true)
     if [ "$new" != "$cur" ]; then
       cc_notify_wait__write "$new"
       cc_notify_wait__draw quiet

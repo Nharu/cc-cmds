@@ -1282,7 +1282,7 @@ pass() {
   # firing in one pass is harmless.
   local age live live_w pend nonterm run_age gate_idle size grew silent id newly stale
   local cause reason slug mk thr quiet relay_eff halts="" fo_wait="" ub line expiry="" now
-  local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep
+  local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep wl_before
   # THE PASS'S OWN CLOCK, read before any arm reads one. The expiry offers at
   # the end of the pass compare against this rather than against the clock at
   # the time they are made: on a loaded host a pass takes seconds, and a
@@ -1302,6 +1302,12 @@ pass() {
   # number with one written down elsewhere (`막힌 답 줄`, the relay's reference
   # row), or when it is the gate's own reader — the run state, the halt
   # records, the relay, the quiet predicate and the approval question.
+  #
+  # THE WAITING LIST'S KEYS ARE READ BEFORE THE EXCERPT IS TAKEN. The
+  # reconciliation at the end of the pass removes only keys read here: a key the
+  # gate or the seat puts on the list after this line is missing from the
+  # excerpt because it is newer, not because it closed (`cc_notify_wait_reconcile`).
+  wl_before=$(cc_notify_wait_keys)
   ledger_view_make
   beat
   failover_clock_note
@@ -1804,9 +1810,11 @@ EOF
 
   # THE LIST KEEPS ONLY WHAT WAITS NOW. Every open approval and every waiting
   # shift halt record of this pass — listed or still held back by the hold
-  # above — is a key to keep; anything else on the list was answered, closed or
-  # voided by a route that did not take it off (a stage's call to the gate, an
-  # answer the seat gave outside a linked dialog), and leaves it here.
+  # above — is a key to keep; anything else that was on the list at the head of
+  # the pass (`wl_before`) was answered, closed or voided by a route that did
+  # not take it off (a stage's call to the gate, an answer the seat gave outside
+  # a linked dialog), and leaves it here. A key that reached the list during the
+  # pass stays: this pass's excerpt is older than it.
   wl_keep=$(open_approval_ids)
   while IFS=$'\t' read -r sh_name sh_site sh_anchor sh_path; do
     [ -n "$sh_name" ] || continue
@@ -1814,8 +1822,7 @@ EOF
   done <<EOF
 $shw_rows
 EOF
-  # shellcheck disable=SC2086
-  cc_notify_wait_reconcile $wl_keep || true
+  cc_notify_wait_reconcile "$wl_before" "$wl_keep" || true
 
   # THE AGGREGATE RINGS ONCE PER WAITING SPELL. The spell is the run as a whole
   # waiting on a person: `swait` is 1 (nothing runs and every segment in flight

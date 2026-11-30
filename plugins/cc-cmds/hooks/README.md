@@ -92,10 +92,18 @@ links each question of the call on its own, any number of questions:
   run's `watch.announced-approvals` or its waiting list holds that id;
 - a shift halt record, when the question's `header` equals the first 12 code
   points of the name of exactly one record `halt/shift/<name>.md` of the run.
+  An answer attachment `<name>.answer.md` is not a record. The records the
+  watcher listed as waiting (`watch.announced-shift-halts`, or a
+  `shift-halt-<name>` key on the waiting list) are matched first, across the
+  runs; only when none of them matches are all of a run's records matched,
+  because the seat can ask a record before the watcher lists it. Record names
+  repeat from run to run and an answered attempt stays on disk, so matching
+  every record first would find the one waiting now twice.
 
 A question nothing links is skipped. The runs are those of the session index
-(`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`), and the
-links must all fall in one run. The call is an `AskUserQuestion` or the question
+(`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`) that have
+not ended (no `done` in the run directory), and the links must all fall in one
+run. The call is an `AskUserQuestion` or the question
 form's (`tool_name` `mcp__cc-cmds__question_form`, from the mod's stdin above);
 the conditions are the same for both. The link is `cc_notify_wait_link` in
 `orchestrator/notify-run.sh`, shared with the return hook below. When it holds

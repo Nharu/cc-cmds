@@ -4016,6 +4016,37 @@ ow_wait 2 1
 check "완료 기준(승인 하나): 답한 뒤 — 로컬/원격 0/0" "$(ow_counts)" "0/0"
 check "완료 기준(승인 하나): 승인 id 칸에는 배너가 없다" \
   "$(has_group "cc-cmds-autopilot-$OW_RID-$OW_APPR")" "0"
+
+# 라. 감시 패스 도중 목록에 오른 줄 — 대조는 패스 머리에 떠 둔 키만 지운다. 게이트가
+# 승인을 열면 원장 행을 쓴 뒤 목록에 넣고, 감시자의 대조는 패스 머리에 뜬 원장 사본으로
+# 남길 키를 정하므로, 사본보다 새 줄은 남길 키에 없어도 지우지 않는다.
+ow_fresh
+ow_wl() {  # ow_wl <스크립트> — 대기 목록 함수를 라우터로 이 런에서 부른다
+  ow_env bash -c '. "$1"; RUN_DIR="$2"; RUN_ID="$3"; eval "$4"; wait' \
+    _ "$repo_root/plugins/cc-cmds/orchestrator/notify-run.sh" "$RD" "$OW_RID" "$1" >/dev/null 2>&1
+}
+ow_keys() { if [ -f "$RD/notify.run-wait" ]; then cut -f1 "$RD/notify.run-wait" | tr '\n' ' '; else printf 없음; fi; }
+ow_wl 'cc_notify_wait_add act-1a2b3c4d "승인 act-1a2b3c4d — 하나"'
+ow_wl 'cc_notify_wait_add act-2a2b3c4d "승인 act-2a2b3c4d — 둘"'
+ow_wl 'cc_notify_wait_reconcile "act-1a2b3c4d" ""'
+check "대조: 패스 머리 뒤에 오른 키는 남길 키에 없어도 남는다" "$(ow_keys)" "act-2a2b3c4d "
+ow_wl 'cc_notify_wait_ask "승인 act-3a2b3c4d — 셋" act-3a2b3c4d'
+ow_wl 'cc_notify_wait_reconcile "act-2a2b3c4d" "act-2a2b3c4d"'
+check "대조: 패스 도중 좌석이 물은 줄도 남는다" "$(ow_keys)" "act-2a2b3c4d act-3a2b3c4d "
+ow_wl 'cc_notify_wait_reconcile act-2a2b3c4d act-3a2b3c4d'
+check "대조: 패스 머리에 있던 키는 남길 키에 없으면 지운다" "$(ow_keys)" "act-3a2b3c4d "
+ow_wl 'cc_notify_wait_add act-2a2b3c4d "승인 act-2a2b3c4d — 둘"'
+ow_wl 'cc_notify_wait_reconcile "$(printf "%s\n" act-2a2b3c4d act-3a2b3c4d)" ""'
+check "대조: 패스 머리의 키가 모두 닫히면 목록이 없어진다" "$(ow_keys)" "없음"
+
+# 같은 경쟁을 감시 패스로: 패스가 읽을 원장에는 없는 승인이 목록에 오른 채 패스가 돌면,
+# 그 키는 패스 머리에도 있었으므로 닫힌 것으로 읽혀 지워진다 — 대조가 여전히 닫힌 줄을
+# 걷어 낸다는 양성 대조군이다.
+ow_wl 'cc_notify_wait_add act-4a2b3c4d "승인 act-4a2b3c4d — 넷"'
+printf -- '- `segment` | id=S1 | 상태=머지됨\n' > "$LG"
+ow_pass
+check "대조: 패스 머리에 있던 닫힌 승인은 감시 패스가 지운다" "$(ow_keys)" "없음"
+unset -f ow_wl ow_keys
 unset -f ow_fresh ow_env ow_pass ow_stdin ow_detail ow_open_form ow_answer_form ow_slot ow_fires \
   ow_removes ow_others ow_local ow_open_events ow_remote ow_reached ow_wait ow_counts
 
