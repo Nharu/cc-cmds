@@ -70089,10 +70089,12 @@ check "89s: 파일 없음 갈래가 레퍼런스 안내 줄을 싣는다" \
   "$(tkx_has "$tks_ap" '「앱의 지금 모양을 따르게 하려면 그 스타일 파일(CSS·테마·토큰 파일 등)의 레포 경로를 적어 주세요.」')/$(tkx_has "$tks_ap" '**The design system question carries no recommendation marker `추천 없음`**')" "있음/있음"
 check "89s: 5m 이 --base 와 함께 검사를 부른다" \
   "$(tkx_has "$tks_bd" 'interview-check.sh <기록 경로> --base <base>')/$(tkx_has "$tks_bd" 'run `bash <plugin root>/orchestrator/interview-check.sh <기록 경로>` on it')/$(tkx_has "$tks_bd" 'change the value to `신규`, show the person 5j'"'"'s no-file line, and run it again — do not ask again.')" "있음/없음/있음"
-check "89s: 기록 계약이 기존 값의 조건을 싣는다" \
-  "$(tr '\n' ' ' < "$tks_ps" | grep -qF '`interview-check.sh --base` checks it, and a record a re-kickoff copies does not go through that check.' && printf 있음 || printf 없음)" "있음"
 tks_dir="$WORK/kickoff-design-system"
 mkdir -p "$tks_dir/with/docs/visual-system" "$tks_dir/without/docs/pipeline-run"
+# 계약 문단은 줄을 바꿔 쓰였으므로 한 줄로 이은 사본에서 찾는다.
+tr '\n' ' ' < "$tks_ps" > "$tks_dir/sidecar-joined.txt"
+check "89s: 기록 계약이 기존 값의 조건을 싣는다" \
+  "$(tkx_has "$tks_dir/sidecar-joined.txt" '`interview-check.sh --base` checks it, and a record a re-kickoff copies does not go through that check.')" "있음"
 printf '%s\n' '# 디자인 시스템' > "$tks_dir/with/docs/visual-system/system.md"
 printf '%s\n' '# 파이프라인 런 인터뷰 기록 — 20990101-test' '' '## 시각 방향' '**브랜드**: 없음' \
   '**디자인 시스템**: 레포 기존' > "$tks_dir/without/docs/pipeline-run/rec.md"
