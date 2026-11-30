@@ -3,16 +3,20 @@
 #
 #   1. two GATE_SH shims, one heavy to load and one heavy in its children, give
 #      the two directions, and the external-command count is the exact number
-#      the shim runs;
-#   2. one round on the repository's own gate.sh: the exec passes, the keys are
-#      there, and neither the fixture's pristine ledger nor the real state is
-#      touched;
+#      the shim's execution path runs — its load-phase and EXIT-trap commands
+#      left out;
+#   2. one round on the repository's own gate.sh: the exec passes on the
+#      stage's digest path, the keys are there, and neither the fixture's
+#      pristine ledger nor the real state is touched;
 #   3. the load path reaps its load processes, at the end and on SIGTERM;
 #   4. --max-load-secs above 300 is refused;
 #   5. the idle judgement — accepted, unavailable, disturbed — through the
 #      load1 injection seam;
 #   6. the --pr-section table carries both condition rows, load1, the bigger-side
-#      sentence and the limitation sentence, and no absolute path.
+#      sentence and the limitation sentence, and no absolute path;
+#   7. a round whose external CPU passes the child CPU, or whose interval union
+#      passes the whole exec, drops the time comparison from the bigger-side
+#      judgement and marks the time ratio cells.
 
 set -uo pipefail
 
@@ -32,15 +36,20 @@ trap 'rm -rf "$WORK"' EXIT
 # A shim gate: `snapshot` prints a digest, the source-only seam leaves after the
 # "load" part, and `exec` runs the "children" part and writes the pass row the
 # measurer looks for. LOAD_LOOP sets how much the load part costs; the
-# children part runs CHILD_AWK awk loops of that size plus two `cat`s, so it
-# always runs exactly three external commands.
+# children part runs CHILD_AWK awk loops of that size plus two `cat`s, so its
+# execution path runs exactly three external commands. Like the real gate, the
+# shim also runs an external command at its top level (the load phase) and one
+# in an EXIT trap the exec path sets: neither belongs to the execution path's
+# count, which stays three only when both are left out.
 make_shim() {
   # make_shim <path> <load loop iterations> <awk loop iterations>
   cat > "$1" <<SHIM
 #!/usr/bin/env bash
 i=0
 while [ "\$i" -lt $2 ]; do i=\$((i + 1)); done
+cat /dev/null
 if [ "\${CC_GATE_SOURCE_ONLY:-0}" = "1" ]; then return 0 2>/dev/null || exit 0; fi
+trap 'cat /dev/null' EXIT
 verb="\$1"; shift
 case "\$verb" in
   snapshot) printf '%s\n' 0000000000000000000000000000000000000000000000000000000000000000; exit 0 ;;
@@ -88,8 +97,11 @@ check "저장소 gate.sh — 실제 상태 미접촉" "$(field "$WORK/2.out" rea
 check "저장소 gate.sh — 픽스처 원장 원본 불변" "$(field "$WORK/2.out" fixture_ledger_pristine_intact)" 1
 check "저장소 gate.sh — 적재 훅 기록 한 번" "$(field "$WORK/2.out" hook_records_load)" 1
 check "저장소 gate.sh — exec 훅 기록 한 번" "$(field "$WORK/2.out" hook_records_exec)" 1
+check "저장소 gate.sh — 감싸기 실행의 exit 표지 한 번씩" "$(field "$WORK/2.out" wrap_marks_once)" 1
+check "저장소 gate.sh — 호출자는 스테이지 다이제스트 경로" "$(field "$WORK/2.out" caller)" stage
 missing=""
-for k in ext_count ext_cpu_ms child_cpu_ms abs_path_calls idle_state loaded_load1_ramp_end \
+for k in ext_count ext_cpu_ms child_cpu_ms ext_within_child_rounds ext_wall_over_exec_rounds \
+         any_wall_valid caller abs_path_calls idle_state loaded_load1_ramp_end \
          loaded_load1_min loaded_load1_max burners_left bash_path bash_version target_lines \
          target_commit rows rounds any_ratio_load_wall any_ratio_child_cpu; do
   grep -q "^$k=" "$WORK/2.out" || missing="$missing $k"
@@ -167,6 +179,29 @@ MEASURE_GATE_LOAD_POLL_SECS=1 MEASURE_GATE_LOAD_LOAD1_SEQ=999 GATE_SH="$WORK/shi
   bash "$MEASURE" --condition idle --rounds 1 --rows 5 --idle-wait 0 --pr-section > "$WORK/6b.out" 2> "$WORK/6b.err"
 check "--pr-section — 한가 불가 행" "$(grep -c '한가 조건을 얻지 못함' "$WORK/6b.out")" 1
 check "--pr-section — 사람이 돌릴 명령" "$(grep -c 'measure-gate-load.sh --condition idle --idle-wait 1800 --pr-section' "$WORK/6b.out")" 1
+
+# 7. the time comparison is dropped when an external figure leaves what it is a
+#    part of: here one round's external CPU is above its child CPU and another's
+#    interval union is above the whole exec.
+PYH="$script_dir/measure-gate-load.py"
+r7() {
+  # r7 <cond> <E_child> <X> <U> — one round line; load 100 ms, exec 1000 ms.
+  printf 'round cond=%s load1=1.0 B_w=10 B_c=10 L_w=100 L_c=100 L_self=90 L_child=10 E_w=1000 E_c=1000 E_self=200 E_child=%s X=%s U=%s N=5 XL=0 UL=0 NL=0\n' "$@"
+}
+{ r7 any 810 50 300; r7 any 810 50 300; } > "$WORK/7ok.rounds"
+{ r7 any 810 900 300; r7 any 810 50 1200; } > "$WORK/7bad.rounds"
+printf 'conditions=any\ncaller=stage\nstage_segment=S1\n' > "$WORK/7.meta"
+/usr/bin/python3 -I "$PYH" report "$WORK/7ok.rounds" any > "$WORK/7ok.out"
+/usr/bin/python3 -I "$PYH" report "$WORK/7bad.rounds" any > "$WORK/7bad.out"
+check "시간 비교 — 범위 안이면 시간 판정이 선다" "$(field "$WORK/7ok.out" any_bigger_wall)" child
+check "시간 비교 — 범위 안이면 wall_valid=1" "$(field "$WORK/7ok.out" any_wall_valid)" 1
+check "시간 비교 — 벗어난 라운드가 있으면 시간 판정을 버린다" "$(field "$WORK/7bad.out" any_bigger_wall)" invalid
+check "시간 비교 — 벗어난 라운드가 있으면 wall_valid=0" "$(field "$WORK/7bad.out" any_wall_valid)" 0
+/usr/bin/python3 -I "$PYH" prtable "$WORK/7bad.rounds" "$WORK/7.meta" > "$WORK/7bad.table"
+check "시간 비교 — 표의 시간 비율 칸이 무효로 적힌다" "$(grep -c '^| 그대로 .*시간 무효' "$WORK/7bad.table")" 1
+check "시간 비교 — 큰 쪽 문장이 CPU 로만 판정한다" "$(grep -c 'CPU 로만 판정 — .* 2/2 라 시간 비교는 버렸다' "$WORK/7bad.table")" 2
+check "시간 비교 — CPU·시간 모두 문장이 없다" "$(grep -c 'CPU·시간 모두' "$WORK/7bad.table")" 0
+check "--pr-section — 호출자 정체가 표 머리에 있다" "$(grep -c '호출자 스테이지' "$WORK/7bad.table")" 1
 
 printf 'test-measure-gate-load: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = 0 ] || exit 1

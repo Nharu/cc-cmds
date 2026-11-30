@@ -17,9 +17,26 @@
 #                 Time: the union of the intervals external commands ran,
 #                 measured by wrapping every executable name on PATH in a shell
 #                 function (mode EW, a separate run, because the wrapping costs
-#                 time of its own).
+#                 time of its own), minus the same for a wrapped load-only run
+#                 (mode LW).
 #   the rest    — whatever is left: bash interpreting and running the execution
 #                 path itself, and the exit tail.
+#
+# ONE SPAN FOR EVERY CHILD FIGURE. The child CPU, the external-command CPU, the
+# interval union and the count all cover the execution path: from the end of
+# the load phase to the top process's call of `exit`. `times` is read in the
+# `exit` override, before bash runs the gate's EXIT trap, so the children that
+# trap starts are not in the child CPU; the wrapped runs therefore write a
+# monotonic mark in the same override and drop every external command started
+# after it, and the load phase's external commands are taken off with LW just
+# as LH takes the load phase's reaped CPU off. The EXIT trap's children land in
+# the rest.
+#
+# THE CALLER IS A STAGE. The measured runs carry the two markers a stage launch
+# exports (`CC_PIPELINE_SEGMENT`, `CC_PIPELINE_STAGE_ID`), and the snapshot
+# digest they present is taken with the same markers, so the exec takes the
+# stage's digest path and not the router's. `caller` reports which path the
+# exec's own digest line shows.
 #
 # THE GATE IS NOT CHANGED. The load share uses the seam that already exists;
 # the CPU split uses a `BASH_ENV` hook that overrides `exit` in the top gate
@@ -220,6 +237,11 @@ MEAS_ENV=(
   "CC_PIPELINE_RUN_ID=$RID" "CC_PIPELINE_RUN_DIR=$RUN_DIR" "CC_PIPELINE_MANIFEST=$MANIFEST"
   "CC_PIPELINE_LEDGER=$LEDGER" "CC_PIPELINE_TARGET=measure"
 )
+# The markers a stage launch exports. Every measured run carries them; the
+# fixture is opened without them, the way a router opens a run.
+STAGE_SEG=S1
+STAGE_ID="S1#1"
+STAGE_ENV=("CC_PIPELINE_SEGMENT=$STAGE_SEG" "CC_PIPELINE_STAGE_ID=$STAGE_ID" "CC_PIPELINE_GRANT=$GRANT")
 
 # Binding digest, computed by the orchestrator's own code over the finished
 # manifest and inserted into `## 인가` (the shape test-gate.sh builds).
@@ -274,6 +296,10 @@ gate_fx() {
   # gate_fx <verb args...> — the real gate (or the GATE_SH shim) on the fixture.
   ( cd "$WT" && env -i "${MEAS_ENV[@]}" /usr/bin/env bash "$GATE" "$@" )
 }
+gate_fx_stage() {
+  # gate_fx_stage <verb args...> — the same, called the way a stage calls it.
+  ( cd "$WT" && env -i "${MEAS_ENV[@]}" "${STAGE_ENV[@]}" /usr/bin/env bash "$GATE" "$@" )
+}
 
 # Open the run. The first verb records the run's opening rows; only after that
 # do the filler rows go on, chained from the last row the gate wrote.
@@ -287,19 +313,20 @@ if [ -n "$last" ]; then
 else
   prev=$(printf '%s' "## 실행 $RID" | shasum -a 256 | cut -d' ' -f1)
 fi
-# The filler rows have the shape of the stage reads real ledgers are made of,
-# each with its own argv and digest, so the execution path reads what it reads
-# on a real run.
+# The filler rows have the shape of the stage reads real ledgers are made of —
+# the measured stage's own segment and actor — each with its own argv and
+# digest, so the execution path reads what it reads on a real run.
 i=$((have + 1))
 while [ "$i" -le "$ROWS" ]; do
   dg=$(printf 'filler-%s' "$i" | shasum -a 256 | cut -d' ' -f1)
-  row="- \`자율 승인\` | 교대=0 | kind= | 결정=exec | 대상=measure | 세그먼트=- | 절단점=커밋 | 유도 절단점=- | 축2=읽기 | 자격=주변 | 행위자=리드 | 등급 출처=표 | 선언=읽기 | 표지=- | 파괴 출처=- | 도달=- | 유도 도달=- | 식별자 대조=미선언 | 행위 다이제스트=$dg | argv=grep -n filler$i a.txt | 근거=픽스처 채움 행 $i | prev=$prev"
+  row="- \`자율 승인\` | 교대=0 | kind= | 결정=exec | 대상=measure | 세그먼트=$STAGE_SEG | 절단점=커밋 | 유도 절단점=- | 축2=읽기 | 자격=주변 | 행위자=스테이지 | 등급 출처=표 | 선언=읽기 | 표지=- | 파괴 출처=- | 도달=- | 유도 도달=- | 식별자 대조=미선언 | 행위 다이제스트=$dg | argv=grep -n filler$i a.txt | 근거=픽스처 채움 행 $i | prev=$prev"
   printf '%s\n' "$row"
   prev=$(printf '%s' "$row" | shasum -a 256 | cut -d' ' -f1)
   i=$((i + 1))
 done >> "$LEDGER"
 
-gate_fx snapshot --manifest "$MANIFEST" --fields H > "$WORK/h.out" 2> "$WORK/h.err" \
+# The digest the measured exec presents is the stage's, taken as the stage.
+gate_fx_stage snapshot --manifest "$MANIFEST" --fields H > "$WORK/h.out" 2> "$WORK/h.err" \
   || { sed -n '1,20p' "$WORK/h.err" >&2; die2 "the gate refused the fixture run after the filler rows"; }
 H=$(grep -E '^[0-9a-f]{64}' "$WORK/h.out" | tail -1)
 [ -n "$H" ] || die2 "no snapshot digest from the fixture run"
@@ -315,7 +342,7 @@ fx_restore() {
   cp -p "$WORK/pristine/ledger" "$LEDGER"
 }
 
-EXEC_ARGS=(exec --manifest "$MANIFEST" --target measure --segment S1 --cutpoint 커밋
+EXEC_ARGS=(exec --manifest "$MANIFEST" --target measure --segment "$STAGE_SEG" --cutpoint 커밋
   --surface 읽기 --snapshot-digest "$H" --emit-digest --rationale "$RATIONALE" -- "$ACTION")
 
 # ---------- the BASH_ENV hooks -------------------------------------------------
@@ -340,10 +367,22 @@ HOOK
 # PATH and in the system directories (not a builtin, not a keyword) becomes a
 # function that runs the real command through `measure-gate-load.py wrap`. A
 # bash the gate starts inherits CC_MEASURE_TOP and defines nothing, so what
-# runs inside it is counted once, inside its own interval.
+# runs inside it is counted once, inside its own interval. The same `exit`
+# override as the exit hook writes a monotonic mark where the exit hook reads
+# `times`; `wrapsum` drops every command started after it, which is what keeps
+# the gate's EXIT trap out of the external figures as it is out of the child
+# CPU. The mark is written by absolute path, so it is not itself a record.
 cat > "$WORK/hook-wrap.sh" <<'HOOK'
 if [ -z "${CC_MEASURE_TOP:-}" ]; then CC_MEASURE_TOP=$$; export CC_MEASURE_TOP; fi
 if [ "$CC_MEASURE_TOP" = "$$" ] && [ "${BASH_SUBSHELL:-0}" = 0 ]; then
+  exit() {
+    local cc_measure_rc=$?
+    if [ "$$" = "$CC_MEASURE_TOP" ] && [ "$BASH_SUBSHELL" = 0 ] && [ -z "${CC_MEASURE_DONE:-}" ]; then
+      CC_MEASURE_DONE=1
+      "$CC_MEASURE_PY" -I "$CC_MEASURE_PYH" mark "$CC_MEASURE_WRAP_REC"
+    fi
+    builtin exit "${1:-$cc_measure_rc}"
+  }
   cc_measure_skip=" $(compgen -b | tr '\n' ' ') $(compgen -k | tr '\n' ' ') "
   cc_measure_ifs=$IFS
   IFS=:
@@ -376,7 +415,7 @@ meas_run() {
   while [ "$1" != "--" ]; do extra+=("$1"); shift; done
   shift
   : > "$rec"
-  ( cd "$WT" && env -i "${MEAS_ENV[@]}" ${extra[@]+"${extra[@]}"} "$PY" -I "$PYH" run "$rec" -- "$@" ) \
+  ( cd "$WT" && env -i "${MEAS_ENV[@]}" "${STAGE_ENV[@]}" ${extra[@]+"${extra[@]}"} "$PY" -I "$PYH" run "$rec" -- "$@" ) \
     > "$WORK/last.out" 2> "$WORK/last.err"
   LAST_RC=$?
   LAST_W=$(sed -n 's/^run wall_ms=\([0-9.]*\) .*/\1/p' "$rec" | tail -1)
@@ -394,16 +433,37 @@ pass_row() {
 }
 hook_field() { "$PY" -I "$PYH" hooksum "$1" | sed -n "s/^$2=//p"; }
 
+wrap_field() { sed -n "s/^$2=//p" "$1"; }
+digest_caller() {
+  # digest_caller <stderr file> — which actor the gate's own `[gate-digest]`
+  # line names: `stage` when it is the stage id the run handed the gate,
+  # `router` when the gate took the caller for the router, `unverified` when
+  # there is no line or it names anyone else.
+  local a
+  a=$(sed -n 's/^\[gate-digest\] H=[^ ]* actor=\(.*\)$/\1/p' "$1" | tail -1)
+  if [ -z "$a" ]; then
+    printf unverified
+  elif [ "$a" = "$STAGE_ID" ]; then
+    printf stage
+  elif [ "$a" = router ]; then
+    printf router
+  else
+    printf unverified
+  fi
+}
+
 EXEC_RC_ALL=0
 PASS_ALL=1
 HOOK_LOAD_ALL=""
 HOOK_EXEC_ALL=""
+MARK_ALL=""
+CALLER_ALL=""
 ROUNDS_FILE="$WORK/rounds"
 : > "$ROUNDS_FILE"
 
 measure_round() {
-  # measure_round <condition> <round number> — B, LH, EH, then EW.
-  local cond="$1" r="$2" bw bc lw lc ls lch ew ec es ech hl he n x u
+  # measure_round <condition> <round number> — B, LH, EH, then LW and EW.
+  local cond="$1" r="$2" bw bc lw lc ls lch ew ec es ech hl he n x u nl xl ul ml mw caller
   host_read || HOST_LOAD1=0
   local l1="$HOST_LOAD1"
 
@@ -426,9 +486,23 @@ measure_round() {
   ew=$LAST_W; ec=$LAST_C
   [ "$LAST_RC" = 0 ] || { EXEC_RC_ALL=$LAST_RC; sed -n '1,15p' "$WORK/last.err" >&2; }
   [ "$(pass_row)" = 1 ] || PASS_ALL=0
+  caller=$(digest_caller "$WORK/last.err")
   he=$(hook_field "$WORK/hook.e" hook_records)
   es=$(hook_field "$WORK/hook.e" self_cpu_ms)
   ech=$(hook_field "$WORK/hook.e" child_cpu_ms)
+
+  # LW: the load phase's external commands, taken off EW's as LH's reaped CPU
+  # is taken off EH's.
+  fx_restore
+  : > "$WORK/wrap.l"
+  meas_run "$WORK/rec.lw" CC_GATE_SOURCE_ONLY=1 BASH_ENV="$WORK/hook-wrap.sh" \
+    CC_MEASURE_WRAP_REC="$WORK/wrap.l" CC_MEASURE_PY="$PY" CC_MEASURE_PYH="$PYH" \
+    -- /usr/bin/env bash "$GATE" "${EXEC_ARGS[@]}"
+  "$PY" -I "$PYH" wrapsum "$WORK/wrap.l" > "$WORK/wrapsum.l"
+  nl=$(wrap_field "$WORK/wrapsum.l" ext_count)
+  xl=$(wrap_field "$WORK/wrapsum.l" ext_cpu_ms)
+  ul=$(wrap_field "$WORK/wrapsum.l" ext_union_ms)
+  ml=$(wrap_field "$WORK/wrapsum.l" marks)
 
   fx_restore
   : > "$WORK/wrap.rec"
@@ -437,26 +511,38 @@ measure_round() {
   [ "$LAST_RC" = 0 ] || { EXEC_RC_ALL=$LAST_RC; sed -n '1,15p' "$WORK/last.err" >&2; }
   [ "$(pass_row)" = 1 ] || PASS_ALL=0
   "$PY" -I "$PYH" wrapsum "$WORK/wrap.rec" > "$WORK/wrapsum"
-  n=$(sed -n 's/^ext_count=//p' "$WORK/wrapsum")
-  x=$(sed -n 's/^ext_cpu_ms=//p' "$WORK/wrapsum")
-  u=$(sed -n 's/^ext_union_ms=//p' "$WORK/wrapsum")
+  n=$(wrap_field "$WORK/wrapsum" ext_count)
+  x=$(wrap_field "$WORK/wrapsum" ext_cpu_ms)
+  u=$(wrap_field "$WORK/wrapsum" ext_union_ms)
+  mw=$(wrap_field "$WORK/wrapsum" marks)
 
   HOOK_LOAD_ALL="$HOOK_LOAD_ALL${hl:-0} "
   HOOK_EXEC_ALL="$HOOK_EXEC_ALL${he:-0} "
-  [ "$DEBUG_HOOK" != 1 ] || key "${cond}_r${r}_hook_records" "load:${hl:-0},exec:${he:-0}"
+  MARK_ALL="$MARK_ALL${ml:-0} ${mw:-0} "
+  case " $CALLER_ALL " in *" $caller "*) ;; *) CALLER_ALL="$CALLER_ALL $caller" ;; esac
+  [ "$DEBUG_HOOK" != 1 ] || key "${cond}_r${r}_hook_records" "load:${hl:-0},exec:${he:-0},wrap_load:${ml:-0},wrap_exec:${mw:-0}"
   if [ "${hl:-0}" != 1 ] || [ "${he:-0}" != 1 ]; then
     key hook_records_load "${hl:-0}"
     key hook_records_exec "${he:-0}"
     key exec_rc "$EXEC_RC_ALL"
     fail2 "the exit hook did not record exactly once in the top gate process (load ${hl:-0}, exec ${he:-0})"
   fi
+  if [ "${ml:-0}" != 1 ] || [ "${mw:-0}" != 1 ]; then
+    key wrap_marks_load "${ml:-0}"
+    key wrap_marks_exec "${mw:-0}"
+    fail2 "the wrapped runs did not mark the top process's exit exactly once (load ${ml:-0}, exec ${mw:-0}) — the external figures would cover another span than the child CPU"
+  fi
   if [ "$EXEC_RC_ALL" != 0 ] || [ "$PASS_ALL" != 1 ]; then
     key exec_rc "$EXEC_RC_ALL"
     key exec_pass_row "$PASS_ALL"
     fail2 "the fixture exec did not pass (rc $EXEC_RC_ALL, pass row $PASS_ALL) — the round is discarded"
   fi
-  printf 'round cond=%s load1=%s B_w=%s B_c=%s L_w=%s L_c=%s L_self=%s L_child=%s E_w=%s E_c=%s E_self=%s E_child=%s X=%s U=%s N=%s\n' \
-    "$cond" "$l1" "$bw" "$bc" "$lw" "$lc" "$ls" "$lch" "$ew" "$ec" "$es" "$ech" "$x" "$u" "$n" >> "$ROUNDS_FILE"
+  if [ "$caller" = router ]; then
+    key caller router
+    fail2 "the measured exec took the router's digest path, not the stage's"
+  fi
+  printf 'round cond=%s load1=%s B_w=%s B_c=%s L_w=%s L_c=%s L_self=%s L_child=%s E_w=%s E_c=%s E_self=%s E_child=%s X=%s U=%s N=%s XL=%s UL=%s NL=%s\n' \
+    "$cond" "$l1" "$bw" "$bc" "$lw" "$lc" "$ls" "$lch" "$ew" "$ec" "$es" "$ech" "$x" "$u" "$n" "$xl" "$ul" "$nl" >> "$ROUNDS_FILE"
 }
 
 run_rounds() {
@@ -612,6 +698,12 @@ key real_state_untouched "$untouched"
 key fixture_ledger_pristine_intact "$fixture_ledger_intact"
 key hook_records_load "$(all_one "${HOOK_LOAD_ALL:-0}")"
 key hook_records_exec "$(all_one "${HOOK_EXEC_ALL:-0}")"
+key wrap_marks_once "$(all_one "${MARK_ALL:-0}")"
+CALLER="${CALLER_ALL# }"
+case "$CALLER" in ''|*' '*) CALLER="mixed:${CALLER:-none}" ;; esac
+CALLER=$(printf '%s' "$CALLER" | tr ' ' ',')
+key caller "$CALLER"
+key caller_markers "CC_PIPELINE_SEGMENT=$STAGE_SEG,CC_PIPELINE_STAGE_ID=$STAGE_ID"
 "$PY" -I "$PYH" overall "$ROUNDS_FILE" >> "$KEYS"
 key abs_path_calls "$abs_calls"
 key ncpu "$NCPU"
@@ -646,6 +738,7 @@ if [ "$PR_SECTION" = 1 ]; then
       "$IDLE_STATE" "${IDLE_LOAD1_MIN:--}" "$LOADED_STATE" "$RAMP_END"
     printf 'ncpu=%s\nabs_path_calls=%s\nbash_version=%s\nrows=%s\ntarget_lines=%s\ntarget_commit=%s\naction=%s\n' \
       "$NCPU" "$abs_calls" "$bash_version" "$rows_seen" "$target_lines" "$target_commit" "$ACTION"
+    printf 'caller=%s\nstage_segment=%s\n' "$CALLER" "$STAGE_SEG"
   } > "$WORK/meta"
   "$PY" -I "$PYH" prtable "$ROUNDS_FILE" "$WORK/meta"
 fi

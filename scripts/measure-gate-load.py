@@ -17,7 +17,13 @@ Modes:
   wrap <record> <name> -- <argv...>
       The same for one external command called from inside the gate: append
       `wrap name=<n> start=<f> end=<f> cpu_ms=<f> rc=<n>` (start and end on the
-      monotonic clock, in milliseconds) and exit with the command's status.
+      system-wide monotonic clock, in milliseconds) and exit with the
+      command's status.
+
+  mark <record>
+      Append `mark t=<f>` (the same clock, in milliseconds). The wrapping
+      hook writes it where the top gate process calls `exit`, the point at
+      which the exit hook reads `times`.
 
   burn <seconds>
       A CPU loop that ends itself after <seconds> through `signal.alarm`, so a
@@ -34,7 +40,9 @@ Modes:
   wrapsum <record>
       Print `ext_count=<n>`, `ext_cpu_ms=<f>` and `ext_union_ms=<f>`: how many
       external commands ran, their summed CPU, and the length of the union of
-      their wall-clock intervals.
+      their wall-clock intervals — counting only commands started before the
+      record's first `mark`, so the gate's EXIT trap is left out as it is left
+      out of the child CPU — and `marks=<n>`, how many marks the record holds.
 
   report <rounds> <condition>
       Print the per-condition keys from the round lines `measure-gate-load.sh`
@@ -100,13 +108,20 @@ def _split_argv(args):
     return head, argv
 
 
+def _now():
+    # The system-wide monotonic clock: `time.monotonic()` on this host counts
+    # from each process's own start, and a mark and a wrap record come from
+    # different processes, so only a shared origin makes them comparable.
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
 def mode_run(args):
     head, argv = _split_argv(args)
     record = head[0]
-    t0 = time.monotonic()
+    t0 = _now()
     pid = _spawn(argv)
     status, usage = _wait(pid)
-    t1 = time.monotonic()
+    t1 = _now()
     rc = _exit_status(status)
     _append(record, "run wall_ms=%.3f cpu_ms=%.3f rc=%d"
             % (_ms(t1 - t0), _ms(usage.ru_utime + usage.ru_stime), rc))
@@ -116,14 +131,19 @@ def mode_run(args):
 def mode_wrap(args):
     head, argv = _split_argv(args)
     record, name = head[0], head[1]
-    t0 = time.monotonic()
+    t0 = _now()
     pid = _spawn(argv)
     status, usage = _wait(pid)
-    t1 = time.monotonic()
+    t1 = _now()
     rc = _exit_status(status)
     _append(record, "wrap name=%s start=%.3f end=%.3f cpu_ms=%.3f rc=%d"
             % (name, _ms(t0), _ms(t1), _ms(usage.ru_utime + usage.ru_stime), rc))
     return rc
+
+
+def mode_mark(args):
+    _append(args[0], "mark t=%.3f" % _ms(_now()))
+    return 0
 
 
 def mode_burn(args):
@@ -181,21 +201,28 @@ def mode_hooksum(args):
 
 
 def mode_wrapsum(args):
-    spans, cpu, count = [], 0.0, 0
+    recs, marks = [], []
     try:
         with open(args[0]) as fh:
             for ln in fh:
-                if not ln.startswith("wrap "):
-                    continue
                 f = dict(kv.split("=", 1) for kv in ln.split()[1:] if "=" in kv)
                 try:
-                    spans.append((float(f["start"]), float(f["end"])))
-                    cpu += float(f["cpu_ms"])
-                    count += 1
+                    if ln.startswith("mark "):
+                        marks.append(float(f["t"]))
+                    elif ln.startswith("wrap "):
+                        recs.append((float(f["start"]), float(f["end"]), float(f["cpu_ms"])))
                 except (KeyError, ValueError):
                     continue
     except OSError:
         pass
+    cut = marks[0] if marks else None
+    spans, cpu, count = [], 0.0, 0
+    for s, e, c in recs:
+        if cut is not None and s >= cut:
+            continue
+        spans.append((s, e))
+        cpu += c
+        count += 1
     union, end = 0.0, None
     for s, e in sorted(spans):
         if end is None or s > end:
@@ -207,6 +234,7 @@ def mode_wrapsum(args):
     print("ext_count=%d" % count)
     print("ext_cpu_ms=%.3f" % cpu)
     print("ext_union_ms=%.3f" % union)
+    print("marks=%d" % len(marks))
     return 0
 
 
@@ -249,7 +277,11 @@ def _derive(f):
         "load_wall": g["L_w"], "load_cpu": g["L_c"],
         "exec_wall": g["E_w"], "exec_cpu": g["E_c"],
         "child_cpu": g["E_child"] - g["L_child"],
-        "ext_cpu": g["X"], "ext_wall": g["U"], "ext_count": g["N"],
+        # The execution path's external commands: the wrapped exec run less
+        # the wrapped load-only run, as the child CPU is EH less LH.
+        "ext_cpu": g["X"] - g.get("XL", 0.0),
+        "ext_wall": g["U"] - g.get("UL", 0.0),
+        "ext_count": g["N"] - g.get("NL", 0.0),
     }
     d["sub_cpu"] = d["child_cpu"] - d["ext_cpu"]
     d["rest_wall"] = d["exec_wall"] - d["load_wall"] - d["ext_wall"]
@@ -276,10 +308,21 @@ def _summary(rows):
     s["rounds"] = len(ds)
     s["ext_count_min"] = min(d["ext_count"] for d in ds) if ds else 0
     s["ext_within"] = sum(1 for d in ds if d["ext_cpu"] <= d["child_cpu"])
+    # The time comparison stands only while every round's external figures
+    # stay inside what they are a part of: their CPU inside the child CPU and
+    # their interval union inside the whole exec. One round outside either and
+    # the bigger side is judged on CPU alone.
+    s["wall_over"] = sum(1 for d in ds if d["ext_wall"] > d["exec_wall"])
+    s["outside"] = sum(1 for d in ds
+                       if d["ext_cpu"] > d["child_cpu"] or d["ext_wall"] > d["exec_wall"])
+    s["wall_valid"] = bool(ds) and s["outside"] == 0
     s["load1_min"] = min(d["load1"] for d in ds) if ds else 0.0
     s["load1_max"] = max(d["load1"] for d in ds) if ds else 0.0
     s["bigger_cpu"] = "load" if s["r_load_cpu"] >= s["r_child_cpu"] else "child"
-    s["bigger_wall"] = "load" if s["r_load_wall"] >= s["r_child_wall"] else "child"
+    if s["wall_valid"]:
+        s["bigger_wall"] = "load" if s["r_load_wall"] >= s["r_child_wall"] else "child"
+    else:
+        s["bigger_wall"] = "invalid"
     s["per_round"] = ds
     return s
 
@@ -299,6 +342,8 @@ def mode_report(args):
             print("%s_%s_ms=%.1f" % (cond, k, s[k]))
     print("%s_ext_count_min=%d" % (cond, s["ext_count_min"]))
     print("%s_ext_within_child_rounds=%d/%d" % (cond, s["ext_within"], s["rounds"]))
+    print("%s_ext_wall_over_exec_rounds=%d/%d" % (cond, s["wall_over"], s["rounds"]))
+    print("%s_wall_valid=%d" % (cond, 1 if s["wall_valid"] else 0))
     print("%s_load1_min=%.2f" % (cond, s["load1_min"]))
     print("%s_load1_max=%.2f" % (cond, s["load1_max"]))
     print("%s_bigger_cpu=%s" % (cond, s["bigger_cpu"]))
@@ -321,6 +366,7 @@ def mode_overall(args):
     print("ext_cpu_ms=%.1f" % s["ext_cpu"])
     print("child_cpu_ms=%.1f" % s["child_cpu"])
     print("ext_within_child_rounds=%d/%d" % (s["ext_within"], s["rounds"]))
+    print("ext_wall_over_exec_rounds=%d/%d" % (s["wall_over"], s["rounds"]))
     return 0
 
 
@@ -348,6 +394,10 @@ def _read_meta(path):
 
 def _bigger_sentence(s):
     c, w = s["bigger_cpu"], s["bigger_wall"]
+    if w == "invalid":
+        return ("%s이 더 크다 (CPU 로만 판정 — 외부 명령 CPU 가 자식 CPU 를 넘거나 외부 명령 구간이 "
+                "exec 전체를 넘은 라운드가 %d/%d 라 시간 비교는 버렸다)"
+                % (_SIDE[c], s["outside"], s["rounds"]))
     if c == w:
         return "%s이 더 크다 (CPU·시간 모두)" % _SIDE[c]
     return "CPU 로는 %s, 시간으로는 %s이 더 크다" % (_SIDE[c], _SIDE[w])
@@ -359,11 +409,14 @@ def mode_prtable(args):
     out = []
     out.append("### gate exec 한 번의 적재 몫과 자식 프로세스 몫")
     out.append("")
+    caller = meta.get("caller", "?")
+    caller_text = {"stage": "스테이지 (다이제스트 경로 확인됨)",
+                   "unverified": "스테이지 표지로 호출 (다이제스트 경로 미확인)"}.get(caller, caller)
     out.append("측정 대상: `plugins/cc-cmds/orchestrator/gate.sh` (%s줄, 커밋 %s) · bash %s · "
-               "합성 원장 %s행 · 행위 `%s`"
+               "합성 원장 %s행 · 행위 `%s` · 호출자 %s, 세그먼트 %s"
                % (meta.get("target_lines", "?"), meta.get("target_commit", "?"),
                   meta.get("bash_version", "?"), meta.get("rows", "?"),
-                  meta.get("action", "?")))
+                  meta.get("action", "?"), caller_text, meta.get("stage_segment", "?")))
     out.append("")
     out.append("| 조건 | load1 | 라운드 | exec 전체 (시간 / CPU) | 적재 몫 (시간 / CPU) | "
                "자식 몫 (외부 명령 구간 / 자식 CPU 전체) | 그중 외부 명령 CPU · 개수 | "
@@ -390,6 +443,8 @@ def mode_prtable(args):
         name = label.get(c, c)
         if c == "idle" and state == "disturbed":
             name = "한가 (측정 중 부하 상승: disturbed)"
+        child_wall_pct = _pct(s["r_child_wall"]) if s["wall_valid"] else "시간 무효"
+        rest_wall_pct = _pct(s["r_rest_wall"]) if s["wall_valid"] else "시간 무효"
         out.append(
             "| %s | %s | %d | %s / %s | %s / %s (%s / %s) | %s / %s (%s / %s) | "
             "%s · %d개 | %s / %s (%s / %s) | %s / %s | %s |"
@@ -398,10 +453,10 @@ def mode_prtable(args):
                _sec(s["load_wall"]), _sec(s["load_cpu"]),
                _pct(s["r_load_wall"]), _pct(s["r_load_cpu"]),
                _sec(s["ext_wall"]), _sec(s["child_cpu"]),
-               _pct(s["r_child_wall"]), _pct(s["r_child_cpu"]),
+               child_wall_pct, _pct(s["r_child_cpu"]),
                _sec(s["ext_cpu"]), int(s["ext_count_min"]),
                _sec(s["rest_wall"]), _sec(s["rest_cpu"]),
-               _pct(s["r_rest_wall"]), _pct(s["r_rest_cpu"]),
+               rest_wall_pct, _pct(s["r_rest_cpu"]),
                _sec(s["boot_wall"]), _sec(s["boot_cpu"]),
                _bigger_sentence(s)))
     out.append("")
@@ -421,13 +476,20 @@ def mode_prtable(args):
         s = _summary(rows)
         out.append("- %s: 적재 비율 시간 %s · CPU %s, 자식 프로세스 비율 시간 %s · CPU %s — %s."
                    % (label.get(c, c), _pct(s["r_load_wall"]), _pct(s["r_load_cpu"]),
-                      _pct(s["r_child_wall"]), _pct(s["r_child_cpu"]),
-                      _bigger_sentence(s)))
+                      _pct(s["r_child_wall"]) if s["wall_valid"] else "무효",
+                      _pct(s["r_child_cpu"]), _bigger_sentence(s)))
     out.append("")
     out.append("읽는 법")
     out.append("")
     out.append("- 비율은 라운드마다 낸 값의 중앙값이다. 두 비율의 합은 1 이 아니며, 나머지(bash 가 "
                "실행 경로를 해석·실행하는 몫과 종료 꼬리)가 따로 있다.")
+    out.append("- 열이 덮는 구간: exec 전체와 나머지는 프로세스 시작부터 끝까지, 적재 몫은 시작부터 "
+               "`gate_main` 직전의 소스 전용 이음매까지다. 자식 CPU·외부 명령 CPU·구간·개수는 넷 모두 "
+               "그 뒤부터 최상위 gate 프로세스가 `exit` 를 부르는 시점까지의 실행 경로만 덮는다 — "
+               "적재 단계의 몫은 적재만 돈 실행의 값을 빼서 덜고, exec 의 EXIT 트랩(다이제스트 발행 등)이 "
+               "띄운 자식은 넷 모두에서 빠져 나머지에 든다.")
+    out.append("- 외부 명령 CPU 가 자식 CPU 를 넘거나 외부 명령 구간이 exec 전체를 넘은 라운드가 하나라도 "
+               "있으면 시간 비율 칸을 「시간 무효」로 적고 큰 쪽은 CPU 로만 가린다.")
     out.append("- 자식 CPU 는 서브셸을 포함한 자식 전체다. 외부 명령 CPU 와 개수는 셸 함수 감싸기로 "
                "센 하한이다 — 절대 경로 호출과 `command <이름>` 은 세지 않는다 "
                "(gate.sh 와 소싱 파일의 절대 경로 호출 줄 %s개)." % meta.get("abs_path_calls", "?"))
@@ -444,7 +506,7 @@ def mode_prtable(args):
 
 
 MODES = {
-    "run": mode_run, "wrap": mode_wrap, "burn": mode_burn, "host": mode_host,
+    "run": mode_run, "wrap": mode_wrap, "mark": mode_mark, "burn": mode_burn, "host": mode_host,
     "hooksum": mode_hooksum, "wrapsum": mode_wrapsum, "report": mode_report,
     "overall": mode_overall, "prtable": mode_prtable,
 }
