@@ -53952,7 +53952,7 @@ gate_clause_exec_preconditions() {
   # deadline cut to the foreground limit or below buys nothing over the
   # foreground.
   GATE_CLAUSE_EXEC_DETACH_LIMIT=''
-  if [ "${GATE_CLAUSE_EXEC_DETACH:-}" = "1" ]; then
+  if [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ]; then
     case "${GATE_SURFACE:-}" in
       읽기|워크트리쓰기) ;;
       *) warn "clause $id: a detached execution takes a 읽기 or 워크트리쓰기 command — this one is ${GATE_SURFACE:-미상}; run it in the foreground"
@@ -53973,7 +53973,7 @@ gate_clause_exec_preconditions() {
     # ONE EXCEPTION: a foreground execution the limit cut is not a failure of
     # the command, so the same command runs once more, detached. The detached
     # row that follows carries `분리=예`, so the exception does not open again.
-    if [ "$lrc" != "0" ] && [ "${GATE_CLAUSE_EXEC_DETACH:-}" = "1" ] \
+    if [ "$lrc" != "0" ] && [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ] \
        && [ "$(gate_row_field "$last" '한도 초과')" = "예" ] \
        && [ "$(gate_row_field "$last" '분리')" != "예" ] \
        && [ "$(gate_row_field "$last" '명령 sha256')" = "$sha" ]; then
@@ -54133,7 +54133,7 @@ gate_perform_clause_exec() {
   gate_pair_open || die "could not write the 짝 정리 open row — an act whose cleanup is not recorded is not performed"
   # A DETACHED EXECUTION SPLITS HERE, right before the command: what is above
   # is the foreground half, and the runner does the rest in the same order.
-  if [ "${GATE_CLAUSE_EXEC_DETACH:-}" = "1" ]; then
+  if [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ]; then
     gate_clause_exec_detach_start "$al" "$graded" "$@"
     return $?
   fi
@@ -57149,7 +57149,7 @@ gate_verb_act() {
   # read it, so its refusals, approval waits and parks are `exec`'s own.
   GATE_CLAUSE_EXEC_ID=""
   GATE_CLAUSE_EXEC_TREE_SEG=""
-  GATE_CLAUSE_EXEC_DETACH=""
+  GATE_CLAUSE_EXEC_DETACHED=""
   if [ "$kind" = "clause-exec" ]; then
     # THE DEADLINE STARTS HERE, ahead of the tree resolution, the base fetch and
     # the checkout, so every wait of this act is inside the one limit.
@@ -57170,9 +57170,9 @@ gate_verb_act() {
     # `분리=예` asks for a detached execution and leaves the argv the same way,
     # so the preauthorization rule and the bound shape read the command alone.
     # Any other value, or the word anywhere else, is a vocabulary error.
-    GATE_CLAUSE_EXEC_DETACH=""
+    GATE_CLAUSE_EXEC_DETACHED=""
     case "${1:-}" in
-      분리=예) GATE_CLAUSE_EXEC_DETACH=1; shift ;;
+      분리=예) GATE_CLAUSE_EXEC_DETACHED=1; shift ;;
       분리=*) warn "act --kind clause-exec 의 「분리=」 는 「분리=예」 하나만 받습니다 (받은 낱말: $1)"; exit "$GATE_EXIT_VOCAB" ;;
     esac
     local __cxw
