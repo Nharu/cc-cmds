@@ -125,8 +125,14 @@
 #                      `캔버스 <URL> 일치` (this account's line whose sha256
 #                      equals the `tokens.css` beside it), `캔버스 <URL> 뒤처짐`
 #                      (it differs, or `tokens.css` is gone), `캔버스 없음 —
-#                      첫 캔버스 <URL>` (no line for this account, and the
-#                      `**아티팩트**` value is a URL no account line names) or
+#                      첫 캔버스 <URL>` (no line for this account, the
+#                      `**아티팩트**` value is a URL no account line names, and
+#                      no other account has a line), `캔버스 없음 — 첫 캔버스
+#                      <URL> 뒤처짐` (the same, but another account has a
+#                      line: the palette may have changed on that canvas since,
+#                      so the first canvas may be behind the local files and
+#                      is synced from them before it is adopted; the other
+#                      account's address and URL are not printed) or
 #                      `캔버스 없음`. No `system.md`, a head whose `owner-repo=`
 #                      is not this repository, an unreadable login or a
 #                      malformed account canvas line (two for one account, two
@@ -812,7 +818,11 @@ EOF
     art=$(system_artifact "$sys")
     if [ -n "$art" ] && [ "$art" != '(미발행)' ] \
       && ! printf '%s\n' "$lines" | awk -F '\t' -v u="$art" '$3 == u { f = 1 } END { exit !f }'; then
-      echo "캔버스 없음 — 첫 캔버스 ${art}"
+      if printf '%s\n' "$lines" | grep -q .; then
+        echo "캔버스 없음 — 첫 캔버스 ${art} 뒤처짐"
+      else
+        echo "캔버스 없음 — 첫 캔버스 ${art}"
+      fi
     else
       echo "캔버스 없음"
     fi

@@ -561,6 +561,11 @@ write_sys "$URL_B" "**계정 캔버스**: b.user@example.com · $URL_B · tokens
 cv a.user@example.com; note_out
 [ "$RC" = 0 ] && [ "$(cat "$T/out")" = '캔버스 없음' ] \
   && pass "canvas: 다른 계정 줄이 아티팩트 URL 을 적었으면 캔버스 없음" || fail "canvas 다른 계정 아티팩트 = ${RC} $(cat "$T/out")"
+write_sys "$URL_B" "**계정 캔버스**: c.user@example.com · $URL_A · tokens.css sha256 $TOK"
+cv a.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 없음 — 첫 캔버스 $URL_B 뒤처짐" ] && ! grep -qF "$URL_A" "$T/out" \
+  && pass "canvas: 다른 계정 줄이 다른 URL 을 적었으면 첫 캔버스는 뒤처짐이고 그 URL 은 찍지 않는다" || fail "canvas 첫 캔버스 뒤처짐 = ${RC} $(cat "$T/out")"
+write_sys "$URL_B" "**계정 캔버스**: b.user@example.com · $URL_B · tokens.css sha256 $TOK"
 cv B.User@Example.COM; note_out
 [ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_B 일치" ] \
   && pass "canvas: 이 계정 줄의 sha256 이 같으면 일치(주소 대소문자 무시)" || fail "canvas 일치 = ${RC} $(cat "$T/out")"
