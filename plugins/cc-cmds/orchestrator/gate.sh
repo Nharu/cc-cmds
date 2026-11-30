@@ -51,6 +51,14 @@
 #              post-probe, writes the terminal segment row, removes its
 #              `apply/<seg>.sup*` records. Without the token it refuses (exit 3)
 #              and runs nothing.
+#   clause-run
+#              INTERNAL. The detached half of `act --kind clause-exec` with
+#              `분리=예`: consumes the one-shot token the act wrote under
+#              `clause-exec/`, checks the clause's `종료 절 분리 시작` row carries
+#              the same `감독 토큰` and the argv record the same `명령 sha256`,
+#              runs the command in the execution tree, writes the `종료 절 실행`
+#              row with `분리=예`, removes the tree and its records. Without the
+#              token it refuses (exit 3) and runs nothing.
 #   metrics-round
 #              INTERNAL. The detached half of the metrics round: the prelude
 #              stamps, locks and writes a nonce into the lock, then starts this
@@ -161,6 +169,9 @@
 #   gate.sh supervise-apply
 #                    --manifest <path> --target <alias> --segment <id> --nonce <hex>
 #                                                           (internal; see above)
+#   gate.sh clause-run
+#                    --manifest <path> --target <alias> --clause <id> --round <n>
+#                    --nonce <hex>                          (internal; see above)
 #   gate.sh act --kind apply ... [--rerun-answer <중단 답 줄>] -- 적용
 #                    `--rerun-answer` runs the frozen command again on a person's
 #                    `재실행` answer at the `적용 정산` site; refused elsewhere
@@ -1173,6 +1184,15 @@ readonly GATE_CONFIRM_OUT_MAX=4096
 # compared, through gate_confirm_test_value, so it can shorten and never
 # lengthen it.
 readonly GATE_CLAUSE_EXEC_TIMEOUT_SECONDS=540
+
+# One detached clause execution's limit (`분리=예`): the command runs under a
+# runner `cc_detach_exec` started, not under the shift's tool call, so the 600
+# seconds do not bound it. The limit is cut to what is left before the run's
+# `벽시계 마감` less 300 seconds, so no execution outlives the run. The test
+# hook `CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS` is read only where the limit is
+# taken, through gate_confirm_test_value, so it can shorten and never lengthen
+# it.
+readonly GATE_CLAUSE_EXEC_DETACH_SECONDS=21600
 
 # THE FURTHEST RESET CLOCK A WAIT IS TAKEN ON — one five_hour window (18000)
 # plus the grace `CC_RESET_GRACE_SECONDS` (60) the relay adds before it wakes.
@@ -21435,6 +21455,8 @@ gate_stop_shift_file() {
   # ends hours later, so it is not that shift's call and has no stop file.
   local sid="${CC_PIPELINE_SHIFT_ID:-}" n
   [ "${GATE_TRAP_VERB:-}" != "supervise-apply" ] || return 0
+  # The detached clause runner, the same way: it ends hours after the shift.
+  [ "${GATE_TRAP_VERB:-}" != "clause-run" ] || return 0
   [ -n "${RUN_DIR:-}" ] && [ -n "$sid" ] && [ -z "${CC_PIPELINE_STAGE_ID:-}" ] && [ -n "${RUN_ID:-}" ] || return 0
   case "$sid" in "$RUN_ID#"*) ;; *) return 0 ;; esac
   n=${sid#"$RUN_ID#"}
@@ -24821,7 +24843,7 @@ gate_main() {
   local approval="" render=0 worktree="" void=0 reject=0
   local emit_digest_seen=0 emit_digest_dir=""
   local reach="" destructive=0
-  local wait_interval="" wait_timeout="" nonce="" launch_dir=""
+  local wait_interval="" wait_timeout="" nonce="" launch_dir="" cx_round=""
   local fields="" fields_seen=0
   local end_cause="" end_successor=""
   local -a ss_flags=()
@@ -24956,6 +24978,7 @@ gate_main() {
       --interval)        wait_interval="$2"; shift 2 ;;
       --timeout)         wait_timeout="$2"; shift 2 ;;
       --nonce)           nonce="$2"; shift 2 ;;
+      --round)           cx_round="$2"; shift 2 ;;
       --launch-dir)      launch_dir="$2"; shift 2 ;;
       --request)         request="$2"; shift 2 ;;
       --cause)           end_cause="$2"; shift 2 ;;
@@ -25025,8 +25048,15 @@ gate_main() {
   fi
   # `--clause` names the termination clause a settlement post answers; on any
   # other kind or verb it would be a flag the caller believes is working.
-  if [ -n "$GATE_REVIEW_CLAUSE" ] && [ "$verb:$kind" != "act:review-post" ] && [ "$verb:$kind" != "plan:review-post" ]; then
+  # The internal `clause-run` takes it too, with `--round`: the detached
+  # runner's clause and round.
+  if [ -n "$GATE_REVIEW_CLAUSE" ] && [ "$verb:$kind" != "act:review-post" ] && [ "$verb:$kind" != "plan:review-post" ] \
+     && [ "$verb" != "clause-run" ]; then
     printf 'gate: --clause is used only with act --kind review-post (received: %s --kind %s)\n' "$verb" "${kind:-(none)}" >&2
+    exit 2
+  fi
+  if [ -n "$cx_round" ] && [ "$verb" != "clause-run" ]; then
+    printf 'gate: --round is used only with clause-run (verb received: %s)\n' "$verb" >&2
     exit 2
   fi
   # `review-post` names an act the gate performs and a forecast of it, the way
@@ -25169,8 +25199,8 @@ gate_main() {
   fi
   if [ -n "$nonce" ]; then
     case "$verb" in
-      supervise-stage|supervise-apply|metrics-round|halt-report-round|attention-round) ;;
-      *) printf 'gate: --nonce is used only with supervise-stage, supervise-apply, metrics-round, halt-report-round and attention-round (verb received: %s)\n' "$verb" >&2
+      supervise-stage|supervise-apply|clause-run|metrics-round|halt-report-round|attention-round) ;;
+      *) printf 'gate: --nonce is used only with supervise-stage, supervise-apply, clause-run, metrics-round, halt-report-round and attention-round (verb received: %s)\n' "$verb" >&2
          exit 2 ;;
     esac
   fi
@@ -25505,7 +25535,7 @@ gate_main() {
   # takes the trap for that second duty alone: it writes its terminal segment
   # row through the same arm, hours after the act that started it returned.
   case "$verb" in
-    act|exec|admit|supervise-apply) GATE_TRAP_VERB="$verb"; trap 'gate_on_exit' EXIT ;;
+    act|exec|admit|supervise-apply|clause-run) GATE_TRAP_VERB="$verb"; trap 'gate_on_exit' EXIT ;;
   esac
 
   # THE HANDLES A LATER READER NEEDS, written on EVERY entry rather than at run
@@ -25899,6 +25929,14 @@ gate_main() {
       [ -n "$nonce" ] || { printf 'gate: supervise-apply requires --nonce\n' >&2; exit 2; }
       [ $# -eq 0 ] || { printf 'gate: supervise-apply takes no argv after -- (the command is the frozen one)\n' >&2; exit 2; }
       gate_verb_supervise_apply "$alias" "$segment" "$nonce"
+      ;;
+    clause-run)
+      [ -n "$alias" ] || { printf 'gate: clause-run requires --target\n' >&2; exit 2; }
+      [ -n "$GATE_REVIEW_CLAUSE" ] || { printf 'gate: clause-run requires --clause\n' >&2; exit 2; }
+      [ -n "$cx_round" ] || { printf 'gate: clause-run requires --round\n' >&2; exit 2; }
+      [ -n "$nonce" ] || { printf 'gate: clause-run requires --nonce\n' >&2; exit 2; }
+      [ $# -eq 0 ] || { printf 'gate: clause-run takes no argv after -- (the command is the recorded one)\n' >&2; exit 2; }
+      gate_verb_clause_run "$alias" "$GATE_REVIEW_CLAUSE" "$cx_round" "$nonce"
       ;;
     # `metrics-round`, `halt-report-round` and `attention-round` never arrive
     # here: they leave right after `rundir_init`.
@@ -31966,7 +32004,13 @@ gate_clauses_json() {
   # `근거 시점` is `"종단 뒤"` when `gate_clause_postrun` holds for the clause
   # and JSON null otherwise. A shift reads this key and never judges the
   # wording itself: such a clause is settled `이관`, not asked about.
-  local first=1 id row st why req bx bxj xr xh xl xe ptj
+  #
+  # `분리` is the clause's detached execution that has no result row yet, as
+  # its start row's anchor, round, start time, limit and `상태` — `진행` while
+  # its `cx:` key is alive, `끊김` when the runner is gone and the reaper has
+  # not written its row yet — and JSON null otherwise. Once the result row is
+  # written it is null again, and the result is read from `실행`.
+  local first=1 id row st why req bx bxj xr xh xl xe ptj dk dr dj dst dsec dend dbeg
   for id in $(gate_clause_ids); do
     row=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
     if gate_clause_settled "$id"; then
@@ -31990,12 +32034,29 @@ gate_clauses_json() {
     done <<EOF
 $(gate_clause_exec_rows "$id")
 EOF
+    dj=null
+    if dk=$(gate_clause_exec_pending "$id"); then
+      dr=$(gate_clause_exec_start_rows "$id" | gate_rows_field_eq '회차' "$dk" | sed '/^$/d' | tail -1)
+      dst='끊김'
+      cc_supervisor_key_is_live "${RUN_DIR:-}" "cx:$id#$dk" && dst='진행'
+      dsec=$(gate_row_field "$dr" '시한')
+      dend=$(gate_row_field "$dr" '시한 끝')
+      dbeg=''
+      case "$dsec" in
+        ''|*[!0-9]*) ;;
+        *) dbeg=$(cc_iso_to_epoch "$dend")
+           case "$dbeg" in ''|*[!0-9]*) dbeg='' ;; *) dbeg=$(cc_epoch_to_iso $((dbeg - dsec))) ;; esac ;;
+      esac
+      dj=$(printf '{"앵커": "%s", "회차": "%s", "시작": "%s", "시한": "%s", "상태": "%s"}' \
+        "$(gate_clause_exec_anchor_of "$dr")" "$(gate_json_escape "$dk")" "$(gate_json_escape "${dbeg:--}")" \
+        "$(gate_json_escape "$dsec")" "$dst")
+    fi
     [ "$first" = "1" ] || printf ',\n'
     first=0
-    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s]}' \
+    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s}' \
       "$(gate_json_escape "$id")" "$(gate_json_escape "$(gate_row_field "$row" '문면')")" \
       "$(gate_json_escape "$st")" "$(gate_json_escape "$why")" "$(gate_json_escape "$req")" \
-      "$bxj" "$ptj" "$xl" "$xh"
+      "$bxj" "$ptj" "$xl" "$xh" "$dj"
   done
   [ "$first" = "1" ] || printf '\n'
 }
@@ -53340,6 +53401,72 @@ gate_clause_exec_limit() {
   gate_confirm_test_value "$GATE_CLAUSE_EXEC_TIMEOUT_SECONDS" "${CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS:-}"
 }
 
+gate_clause_exec_detach_limit() {
+  # The limit a detached execution starting now takes, in seconds: the
+  # declared limit (the test hook can only shorten it), cut to the seconds left
+  # before the run's `벽시계 마감` less 300 when the manifest names a deadline
+  # that reads. A deadline already passed prints zero or less. No deadline, or
+  # one that does not read, leaves the declared limit.
+  local lim dl left
+  lim=$(gate_confirm_test_value "$GATE_CLAUSE_EXEC_DETACH_SECONDS" "${CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS:-}")
+  dl=$(gate_deadline_epoch)
+  if [ -n "$dl" ]; then
+    left=$(( dl - 300 - $(date +%s) ))
+    [ "$left" -ge "$lim" ] || lim=$left
+  fi
+  printf '%s' "$lim"
+}
+
+gate_clause_exec_nonce() {
+  # A fresh 64-hex value from /dev/urandom, or nothing when it could not be read.
+  local t
+  t=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)
+  [ "${#t}" = "64" ] || t=''
+  printf '%s' "$t"
+}
+
+gate_clause_exec_start_rows() {
+  # gate_clause_exec_start_rows [<clause id>] — the `종료 절 분리 시작` rows, of
+  # one clause when an id is given, in ledger order.
+  if [ -n "${1:-}" ]; then
+    { gate_rows '종료 절 분리 시작' || true; } | gate_rows_field_eq '절' "$1"
+  else
+    gate_rows '종료 절 분리 시작' || true
+  fi
+}
+
+gate_clause_exec_has_result() {
+  # gate_clause_exec_has_result <clause id> <round> — 0 when that clause has a
+  # `종료 절 실행` row of that round.
+  [ -n "$(gate_clause_exec_rows "$1" | gate_rows_field_eq '회차' "$2" | sed '/^$/d')" ]
+}
+
+gate_clause_exec_pending() {
+  # gate_clause_exec_pending <clause id> — prints the round of the clause's
+  # first `종료 절 분리 시작` row that has no `종료 절 실행` row of the same
+  # round, and returns 0; returns 1 when every start has its result.
+  local r k
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    k=$(gate_row_field "$r" '회차')
+    gate_clause_exec_has_result "$1" "$k" && continue
+    printf '%s' "$k"
+    return 0
+  done <<EOF
+$(gate_clause_exec_start_rows "$1")
+EOF
+  return 1
+}
+
+gate_clause_exec_live_detached() {
+  # 0 when this run has a live detached execution (a live `cx:` key), by the
+  # one liveness predicate the relay and the settlement read.
+  case ",$(cc_supervised_keys "$RUN_DIR")," in
+    *,cx:*) return 0 ;;
+  esac
+  return 1
+}
+
 gate_clause_exec_remaining() {
   # The seconds left of the limit, counted from GATE_CLAUSE_EXEC_T0; zero or
   # less once it is spent.
@@ -53818,9 +53945,40 @@ gate_clause_exec_preconditions() {
   sha=$(gate_clause_exec_argv_sha "$@")
   rows=$(gate_clause_exec_rows "$id")
   last=$(printf '%s\n' "$rows" | sed '/^$/d' | tail -1)
+  # THE DETACHED EXECUTION'S OWN THREE REFUSALS, before the run-again rule its
+  # one exception belongs to. It takes a read or a worktree write only: a
+  # write's evidence needs a re-read after it, and that order would then cross
+  # shifts. One detached execution lives in a run at a time. A limit the run's
+  # deadline cut to the foreground limit or below buys nothing over the
+  # foreground.
+  GATE_CLAUSE_EXEC_DETACH_LIMIT=''
+  if [ "${GATE_CLAUSE_EXEC_DETACH:-}" = "1" ]; then
+    case "${GATE_SURFACE:-}" in
+      읽기|워크트리쓰기) ;;
+      *) warn "clause $id: a detached execution takes a 읽기 or 워크트리쓰기 command — this one is ${GATE_SURFACE:-미상}; run it in the foreground"
+         return "$GATE_EXIT_RULE" ;;
+    esac
+    if gate_clause_exec_live_detached; then
+      warn "clause $id: this run already has a live detached execution ($(cc_supervised_keys "$RUN_DIR")) — start the next one after it ends"
+      return "$GATE_EXIT_RULE"
+    fi
+    GATE_CLAUSE_EXEC_DETACH_LIMIT=$(gate_clause_exec_detach_limit)
+    if [ "$GATE_CLAUSE_EXEC_DETACH_LIMIT" -le "$(gate_clause_exec_limit)" ]; then
+      warn "clause $id: the detached limit cut to the run's deadline less 300 seconds is ${GATE_CLAUSE_EXEC_DETACH_LIMIT} seconds, not above the foreground limit of $(gate_clause_exec_limit) — a detached execution buys nothing; the clause goes to a person"
+      return "$GATE_EXIT_RULE"
+    fi
+  fi
   if [ -n "$last" ]; then
     lrc=$(gate_row_field "$last" '종료 코드')
-    if [ "$lrc" != "0" ]; then
+    # ONE EXCEPTION: a foreground execution the limit cut is not a failure of
+    # the command, so the same command runs once more, detached. The detached
+    # row that follows carries `분리=예`, so the exception does not open again.
+    if [ "$lrc" != "0" ] && [ "${GATE_CLAUSE_EXEC_DETACH:-}" = "1" ] \
+       && [ "$(gate_row_field "$last" '한도 초과')" = "예" ] \
+       && [ "$(gate_row_field "$last" '분리')" != "예" ] \
+       && [ "$(gate_row_field "$last" '명령 sha256')" = "$sha" ]; then
+      log "clause-exec: 절 $id 의 마지막 실행은 전경 시한에 끊겼고($(gate_clause_exec_anchor_of "$last")) 같은 명령이라 분리 실행 한 번을 받습니다"
+    elif [ "$lrc" != "0" ]; then
       warn "clause $id: its last execution ended with $lrc — a failed execution is not run again; the clause goes to a person"
       return "$GATE_EXIT_RULE"
     fi
@@ -53967,12 +54125,24 @@ gate_perform_clause_exec() {
   # the tree is removed, and only then does the gate end on the signal.
   local al="$1" graded="$2"; shift 2
   local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" dir out rc=0
-  local osha head free gist cmd pfile prev rem t1 t2 over='아니오' after ah sig
+  local head gist rem t1 t2 over='아니오' after ah sig mark
   dir=$(gate_clause_exec_dir) || {
     warn "the run's clause-exec directory is not a real directory at $RUN_DIR/clause-exec — nothing was run"
     return "$GATE_EXIT_RULE"; }
   out="$dir/$id#$k.out"
   gate_pair_open || die "could not write the 짝 정리 open row — an act whose cleanup is not recorded is not performed"
+  # A DETACHED EXECUTION SPLITS HERE, right before the command: what is above
+  # is the foreground half, and the runner does the rest in the same order.
+  if [ "${GATE_CLAUSE_EXEC_DETACH:-}" = "1" ]; then
+    gate_clause_exec_detach_start "$al" "$graded" "$@"
+    return $?
+  fi
+  # THE ONE-TIME MARKER. The command's environment carries
+  # `CC_GATE_CLAUSE_EXEC` with a value made for this execution alone and kept
+  # under `clause-exec/` while it runs, so a reader can check it against the
+  # run's records and a value set by hand matches none of them.
+  mark=$(gate_clause_exec_nonce)
+  [ -z "$mark" ] || ( umask 077; printf '%s\n' "$mark" > "$dir/$id#$k.mark" ) 2>/dev/null || mark=''
   rem=$(gate_clause_exec_remaining)
   printf '[clause-exec] 시한 %s초 — 시작 %s, 명령에 남은 %s초\n' "$(gate_clause_exec_limit)" "${GATE_CLAUSE_EXEC_T0:--}" "$rem" >&2
   GATE_CLAUSE_EXEC_SIG=''
@@ -53986,36 +54156,71 @@ gate_perform_clause_exec() {
   else
     t1=$(date +%s)
     # No pipe between the command and its file: the status is the command's.
-    ( trap ':' TERM INT HUP; umask 077; gate_run_readonly gate_metrics_timed "$rem" "$@" >"$out" 2>&1 ) || rc=$?
+    ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
+      gate_run_readonly gate_metrics_timed "$rem" "$@" >"$out" 2>&1 ) || rc=$?
     t2=$(date +%s)
     if [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((rem - 1)) ]; then
       over='예'
     fi
   fi
   GATE_CLAUSE_EXEC_RUNNING=''
+  rm -f "$dir/$id#$k.mark"
   chmod 600 "$out" 2>/dev/null || true
   cat "$out" 2>/dev/null || true
   if [ "$rc" != "0" ]; then
     warn "the act failed (rc=$rc) — the row is already in the ledger"
-    gate_append '자율 승인' "kind=clause-exec" "결정=결과" "대상=$al" "세그먼트=-" \
-      "절단점=$GATE_ACT_EFFECTIVE" "유도 절단점=${GATE_ACT_DERIVED:--}" \
-      "축2=$graded" "근거=rc=$rc"
+    gate_clause_exec_failure_row "$al" "$graded" "$rc"
   fi
-  osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1)
-  # `커밋` is the fixed commit the command was started on. Where the tree's
-  # HEAD stands now goes beside it: `-` when it did not move, the moved HEAD's
-  # full sha otherwise, `미상` when it cannot be read.
   head="${GATE_CLAUSE_EXEC_FIXED:-}"
-  ah=$( (cd "${GATE_ACT_CWD:-.}" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || true)
-  if [ -z "$ah" ]; then after='미상'
-  elif [ "$ah" = "$head" ]; then after='-'
-  else after="$ah"
-  fi
+  after=$(gate_clause_exec_head_after)
   gist=$(gate_clause_exec_gist "$out")
+  gate_clause_exec_row "$out" "$rc" "$over" "$after" "$gist" "$*"
+  gate_clause_exec_cleanup
+  sig="$GATE_CLAUSE_EXEC_SIG"
+  trap - TERM INT HUP
+  if [ -n "$sig" ]; then
+    warn "clause-exec: 명령이 도는 동안 신호 $sig 를 받았습니다 — 행을 쓰고 실행 트리를 지운 뒤 끝납니다"
+    exit $((128 + sig))
+  fi
+  return "$rc"
+}
+
+gate_clause_exec_failure_row() {
+  # gate_clause_exec_failure_row <alias> <axis-2 grade> <rc> — the `자율 승인`
+  # result row of an execution that did not end 0.
+  gate_append '자율 승인' "kind=clause-exec" "결정=결과" "대상=$1" "세그먼트=-" \
+    "절단점=${GATE_ACT_EFFECTIVE:--}" "유도 절단점=${GATE_ACT_DERIVED:--}" \
+    "축2=$2" "근거=rc=$3"
+}
+
+gate_clause_exec_head_after() {
+  # Where the execution tree's HEAD stands now, beside the fixed commit the
+  # command was started on: `-` when it did not move, the moved HEAD's full sha
+  # otherwise, `미상` when it cannot be read.
+  local ah
+  ah=$( (cd "${GATE_ACT_CWD:-.}" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || true)
+  if [ -z "$ah" ]; then printf '미상'
+  elif [ "$ah" = "${GATE_CLAUSE_EXEC_FIXED:-}" ]; then printf -- '-'
+  else printf '%s' "$ah"
+  fi
+}
+
+gate_clause_exec_row() {
+  # gate_clause_exec_row <output file or -> <rc> <한도 초과> <명령 뒤 HEAD>
+  #   <요지> <command text> [<field=value>…] — the `종료 절 실행` row of
+  # GATE_CLAUSE_EXEC_ID and GATE_CLAUSE_EXEC_ROUND from the GATE_CLAUSE_EXEC_*
+  # values, the extra fields (a detached execution's `분리` and `시작`) before
+  # `요지`. Prints `[clause-exec] 행 A-…` on stderr. `커밋` is the fixed commit
+  # the command was started on. The foreground performer, the detached runner
+  # and the reaper all write the row here, so the three carry one shape.
+  local out="$1" rc="$2" over="$3" after="$4" gist="$5" ctext="$6"; shift 6
+  local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" osha='-' head free cmd pfile prev arc=0
+  [ "$out" = "-" ] || osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1)
+  head="${GATE_CLAUSE_EXEC_FIXED:-}"
   local -a fx=("절=$id" "회차=$k" "명령=" "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}"
     "축2=${GATE_SURFACE:--}" "결속=${GATE_CLAUSE_EXEC_BIND:--}" "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}"
     "커밋=${head:--}" "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}"
-    "한도 초과=$over" "명령 뒤 HEAD=$after" "종료 코드=$rc" "출력=$out" "출력 sha256=${osha:--}")
+    "한도 초과=$over" "명령 뒤 HEAD=$after" "종료 코드=$rc" "출력=$out" "출력 sha256=${osha:--}" "$@")
   # The series name is four bytes longer than the one the budget measures.
   free=$(( $(gate_free_budget "${fx[@]}") - 4 ))
   [ "$free" -lt 0 ] && free=0
@@ -54024,11 +54229,11 @@ gate_perform_clause_exec() {
   # budget holds the gist to that half. The row's fixed fields grow with the
   # tree and the output path, so a fixed half cut a 160-character gist short.
   local cneed gbud
-  cneed=$(LC_ALL=C; c="$*"; printf '%s' "${#c}")
+  cneed=$(LC_ALL=C; c="$ctext"; printf '%s' "${#c}")
   [ "$cneed" -gt $(( free / 2 )) ] && cneed=$(( free / 2 ))
   gbud=$(( free - cneed ))
   gist=$(gate_row_safe "$gist" "$gbud")
-  cmd=$(gate_row_safe "$*" $(( free - $(printf '%s' "$gist" | wc -c | tr -d ' ') )))
+  cmd=$(gate_row_safe "$ctext" $(( free - $(printf '%s' "$gist" | wc -c | tr -d ' ') )))
   pfile=$(mktemp "${TMPDIR:-/tmp}/gate-cx-prev.XXXXXX") || pfile=''
   GATE_APPEND_PREV_OUT="$pfile"
   gate_append '종료 절 실행' "절=$id" "회차=$k" "명령=$cmd" \
@@ -54036,7 +54241,7 @@ gate_perform_clause_exec() {
     "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}" "커밋=${head:--}" \
     "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}" \
     "한도 초과=$over" "명령 뒤 HEAD=$after" "종료 코드=$rc" "출력=$out" \
-    "출력 sha256=${osha:--}" "요지=$gist"
+    "출력 sha256=${osha:--}" "$@" "요지=$gist" || arc=$?
   GATE_APPEND_PREV_OUT=''
   prev=''
   [ -n "$pfile" ] && prev=$(cat "$pfile" 2>/dev/null || true)
@@ -54046,14 +54251,348 @@ gate_perform_clause_exec() {
   else
     warn "the 종료 절 실행 row was written but its anchor could not be read back"
   fi
+  return "$arc"
+}
+
+gate_clause_exec_records_drop() {
+  # gate_clause_exec_records_drop <clause id> <round> — remove that execution's
+  # launch, argv, marker and supervisor records under `clause-exec/`. The
+  # output file stays: it is where the result is read.
+  local b="$RUN_DIR/clause-exec/$1#$2"
+  rm -f "$b.launch" "$b.void" "$b.consumed" "$b.argv" "$b.mark" \
+        "$b.sup" "$b.sup.start" "$b.sup.self" "$b.sup.self.start"
+}
+
+gate_clause_exec_detach_start() {
+  # gate_clause_exec_detach_start <alias> <axis-2 grade> <argv…> — the rest of
+  # the foreground half of a detached execution, after the tree is checked out
+  # and the `자율 승인` and pair rows are written: the argv file, the one-time
+  # marker, the launch token, the `종료 절 분리 시작` row, and the runner
+  # `gate.sh clause-run` started cut from this process's lineage. Prints
+  # `[clause-exec] 분리 시작 A-…` on stderr and returns 0 once the runner is
+  # started; the execution tree is the runner's from then on, so this
+  # process's exit does not remove it.
+  #
+  # THE ORDER IS THE APPLY SUPERVISOR'S: the token is on disk before the row,
+  # and the row before the runner, which consumes the token and checks the row
+  # carries the same value. A runner the helper did not start leaves a token
+  # this side can withdraw; then nothing runs, the tree goes, and the round's
+  # row says `기동 실패`. A token this side cannot withdraw was taken by a
+  # runner that is running, which is the apply act's reading too.
+  local al="$1" graded="$2"; shift 2
+  local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" dir b lim end tok mark tmp w
+  local sup drc=0 free cmd pfile prev a arc=0
+  dir=$(gate_clause_exec_dir) || {
+    warn "the run's clause-exec directory is not a real directory at $RUN_DIR/clause-exec — nothing was run"
+    return "$GATE_EXIT_RULE"; }
+  b="$dir/$id#$k"
+  lim="${GATE_CLAUSE_EXEC_DETACH_LIMIT:-}"
+  [ -n "$lim" ] || lim=$(gate_clause_exec_detach_limit)
+  tok=$(gate_clause_exec_nonce)
+  mark=$(gate_clause_exec_nonce)
+  if [ -z "$tok" ] || [ -z "$mark" ]; then
+    warn "clause $id: the detached runner's token could not be made — nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
+  # Every word ends in a NUL, so the runner reads back exactly these words and
+  # takes the command digest the same way the preconditions did.
+  if ! ( umask 077; for w in "$@"; do printf '%s\0' "$w"; done > "$b.argv" && printf '%s\n' "$mark" > "$b.mark" ); then
+    rm -f "$b.argv" "$b.mark"
+    warn "clause $id: the argv record of the detached execution could not be written — nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
+  tmp=$(mktemp "$dir/.launch.XXXXXX") || { gate_clause_exec_records_drop "$id" "$k"; return "$GATE_EXIT_RULE"; }
+  printf '%s\n' "$tok" > "$tmp"
+  mv -f "$tmp" "$b.launch"
+  end=$(cc_epoch_to_iso $(( $(date +%s) + lim )))
+  local -a fx=("절=$id" "회차=$k" "명령=" "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}"
+    "축2=$graded" "실효 표면=${GATE_SURFACE:--}" "결속=${GATE_CLAUSE_EXEC_BIND:--}"
+    "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}" "커밋=${GATE_CLAUSE_EXEC_FIXED:--}"
+    "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}"
+    "대상=$al" "절단점=${GATE_ACT_EFFECTIVE:--}" "유도 절단점=${GATE_ACT_DERIVED:--}"
+    "시한=$lim" "시한 끝=${end:--}" "감독 토큰=$tok")
+  # The series name is eight bytes longer than the one the budget measures.
+  free=$(( $(gate_free_budget "${fx[@]}") - 8 ))
+  [ "$free" -lt 0 ] && free=0
+  cmd=$(gate_row_safe "$*" "$free")
+  pfile=$(mktemp "${TMPDIR:-/tmp}/gate-cx-prev.XXXXXX") || pfile=''
+  GATE_APPEND_PREV_OUT="$pfile"
+  gate_append '종료 절 분리 시작' "절=$id" "회차=$k" "명령=$cmd" \
+    "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}" "축2=$graded" "실효 표면=${GATE_SURFACE:--}" \
+    "결속=${GATE_CLAUSE_EXEC_BIND:--}" "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}" \
+    "커밋=${GATE_CLAUSE_EXEC_FIXED:--}" "트리=${GATE_CLAUSE_EXEC_TREE:--}" \
+    "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}" "대상=$al" "절단점=${GATE_ACT_EFFECTIVE:--}" \
+    "유도 절단점=${GATE_ACT_DERIVED:--}" "시한=$lim" "시한 끝=${end:--}" "감독 토큰=$tok" || arc=$?
+  GATE_APPEND_PREV_OUT=''
+  prev=''
+  [ -n "$pfile" ] && prev=$(cat "$pfile" 2>/dev/null || true)
+  [ -n "$pfile" ] && rm -f "$pfile"
+  if [ "$arc" != "0" ]; then
+    gate_clause_exec_records_drop "$id" "$k"
+    warn "clause $id: the 종료 절 분리 시작 row was refused — nothing was run"
+    return "$arc"
+  fi
+  a="A-$(printf '%s' "$prev" | cut -c1-8)"
+  # THE TREE IS HANDED OVER BEFORE THE RUNNER STARTS: from here this process's
+  # exit cleanup leaves it, and a launch that fails removes it below.
+  GATE_CLAUSE_EXEC_WT=''
+  GATE_CLAUSE_EXEC_ACTIVE=''
+  mkdir -p "$RUN_DIR/log" 2>/dev/null || true
+  # A FAILED START IS AN EMPTY PID, NOT A NON-ZERO STATUS — the helper's
+  # contract, read the way the apply act reads it.
+  sup=$( cc_detach_exec "$RUN_DIR/log/cx-$id#$k.sup.out" "$RUN_DIR/log/cx-$id#$k.sup.err" \
+           bash "$GATE_DIR/gate.sh" clause-run --manifest "$MANIFEST" --target "$al" \
+             --clause "$id" --round "$k" --nonce "$tok" ) || drc=$?
+  if [ -z "$sup" ]; then
+    rm -f "$b.void"
+    mv -n "$b.launch" "$b.void" 2>/dev/null || true
+    if [ -f "$b.void" ] && [ ! -e "$b.launch" ]; then
+      gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+      gate_clause_exec_records_drop "$id" "$k"
+      gate_clause_exec_row '-' '기동 실패' '아니오' '-' "분리 실행기를 띄우지 못했다(기동 도우미 rc=$drc) — 명령을 돌리지 않았다" "$*" \
+        "분리=예" "시작=$a"
+      warn "clause $id: the detached runner could not be started (helper rc=$drc) — nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
+    log "clause-exec 분리 실행 중 — 실행기의 pid 를 받지 못했지만 기동 토큰은 이미 소비됐습니다 (절 $id 회차 $k, 기동 도우미 rc=$drc)"
+    printf '[clause-exec] 분리 시작 %s\n' "$a" >&2
+    return 0
+  fi
+  printf '%s\n' "$sup" > "$b.sup"
+  cc_proc_fingerprint "$sup" > "$b.sup.start"
+  cc_pid_exists "$sup" || rm -f "$b.sup" "$b.sup.start"
+  log "clause-exec 분리 실행 — 실행기 pid $sup, 시한 ${lim}초 (끝 ${end:--})"
+  printf '[clause-exec] 분리 시작 %s\n' "$a" >&2
+  return 0
+}
+
+gate_clause_exec_from_start() {
+  # gate_clause_exec_from_start <start row> — the GATE_CLAUSE_EXEC_* values,
+  # the effective surface and the cutpoints a detached execution's start row
+  # recorded, set in this process the way the foreground act set them before
+  # its command. The execution tree's path is derived again from the target's
+  # main worktree, the run, the clause and the round, never read from the row.
+  # Exit 3 when the row does not name a target with a main worktree.
+  local r="$1" main
+  GATE_CLAUSE_EXEC_ID=$(gate_row_field "$r" '절')
+  GATE_CLAUSE_EXEC_ROUND=$(gate_row_field "$r" '회차')
+  GATE_CLAUSE_EXEC_SHA=$(gate_row_field "$r" '명령 sha256')
+  GATE_CLAUSE_EXEC_GRADED=$(gate_row_field "$r" '축2')
+  GATE_SURFACE=$(gate_row_field "$r" '실효 표면')
+  GATE_CLAUSE_EXEC_BIND=$(gate_row_field "$r" '결속')
+  GATE_CLAUSE_EXEC_ROWN=$(gate_row_field "$r" '사전 인가 행')
+  GATE_CLAUSE_EXEC_FIXED=$(gate_row_field "$r" '커밋')
+  GATE_CLAUSE_EXEC_TREE=$(gate_row_field "$r" '트리')
+  GATE_CLAUSE_EXEC_TREE_SRC=$(gate_row_field "$r" '트리 출처')
+  GATE_CLAUSE_EXEC_ALIAS=$(gate_row_field "$r" '대상')
+  GATE_ACT_EFFECTIVE=$(gate_row_field "$r" '절단점')
+  GATE_ACT_DERIVED=$(gate_row_field "$r" '유도 절단점')
+  main=$(target_field "$GATE_CLAUSE_EXEC_ALIAS" '메인 워크트리' 2>/dev/null || true)
+  case "$main" in ''|'(없음)') return "$GATE_EXIT_RULE" ;; esac
+  main=${main%/}
+  case "$GATE_CLAUSE_EXEC_ID" in ''|.*|*/*|*[[:space:]]*|*[[:cntrl:]]*) return "$GATE_EXIT_RULE" ;; esac
+  case "$GATE_CLAUSE_EXEC_ROUND" in ''|*[!0-9]*) return "$GATE_EXIT_RULE" ;; esac
+  GATE_CLAUSE_EXEC_ROOT="$main"
+  GATE_CLAUSE_EXEC_PATH="${main}${WORKTREE_INFIX}${RUN_ID}-cx-${GATE_CLAUSE_EXEC_ID}-${GATE_CLAUSE_EXEC_ROUND}"
+  return 0
+}
+
+gate_clause_exec_detached_sig() {
+  # gate_clause_exec_detached_sig <signal number> — the runner's trap. The
+  # first signal is kept and, while the command runs, passed to the runner's
+  # own process group: the timed perl parent is in it and passes it on to the
+  # command's group, and the two subshells around it outlive it. The runner is
+  # the leader of its group (the launch helper's new session) — anywhere else
+  # the group is someone else's, and nothing is sent.
+  [ -z "${GATE_CLAUSE_EXEC_SIG:-}" ] || return 0
+  GATE_CLAUSE_EXEC_SIG="$1"
+  [ "${GATE_CLAUSE_EXEC_RUNNING:-}" = "1" ] || return 0
+  if [ "$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" = "$$" ]; then
+    kill -TERM 0 2>/dev/null || true
+  fi
+  return 0
+}
+
+gate_verb_clause_run() {
+  # gate_verb_clause_run <alias> <clause id> <round> <token>
+  #
+  # THE DETACHED HALF OF A `분리=예` CLAUSE EXECUTION. Runs under init, not
+  # under the routing shift's tool call, so neither the 600 seconds nor the
+  # shift's end reaches the command. The act already passed every precondition
+  # and wrote the `자율 승인`, pair and `종료 절 분리 시작` rows; this does what
+  # the foreground performer does after that point, in the same order: the
+  # command, the `자율 승인` result row when it did not end 0, the `종료 절
+  # 실행` row with `분리=예` and `시작=A-…`, and the tree's removal.
+  local al="$1" id="$2" k="$3" tok="$4" dir b mine got rc=0
+  case "$id" in ''|.*|*/*|*[[:space:]]*|*[[:cntrl:]]*)
+    warn "clause-run: 절 id '$id' 는 기록 경로에 쓸 수 없습니다 — nothing is run"; return "$GATE_EXIT_RULE" ;;
+  esac
+  case "$k" in ''|*[!0-9]*)
+    warn "clause-run: 회차 '$k' 가 수가 아닙니다 — nothing is run"; return "$GATE_EXIT_RULE" ;;
+  esac
+  dir="$RUN_DIR/clause-exec"
+  b="$dir/$id#$k"
+  [ -d "$dir" ] && [ ! -L "$dir" ] || { warn "clause-run: $dir 가 실제 디렉터리가 아닙니다 — nothing is run"; return "$GATE_EXIT_RULE"; }
+  # CONSUME THE TOKEN FIRST, AND ONLY THIS CALL'S OWN MOVE COUNTS — the apply
+  # supervisor's rule. A call with no token, or another launch's, runs nothing.
+  mine="$b.consumed.$$"
+  if ! mv -n "$b.launch" "$mine" 2>/dev/null || [ ! -f "$mine" ]; then
+    warn "the clause-run launch token is missing or already consumed ($id#$k) — nothing is run"
+    return "$GATE_EXIT_RULE"
+  fi
+  got=$(sed -n '1p' "$mine" 2>/dev/null | tr -d '[:space:]')
+  mv -f "$mine" "$b.consumed"
+  if [ -z "$got" ] || [ "$got" != "$tok" ]; then
+    warn "the clause-run launch token differs from --nonce ($id#$k) — nothing is run"
+    return "$GATE_EXIT_RULE"
+  fi
+  # THE RUNNER'S OWN RECORD, written the moment the token is taken, the way the
+  # apply supervisor writes it: the dispatch half may die before `.sup`.
+  printf '%s\n' "$$" > "$b.sup.self"
+  cc_proc_fingerprint "$$" > "$b.sup.self.start"
+  gate_clause_exec_detached_run "$al" "$id" "$k" "$tok" || rc=$?
+  gate_clause_exec_records_drop "$id" "$k"
+  return "$rc"
+}
+
+gate_clause_exec_detached_run() {
+  # gate_clause_exec_detached_run <alias> <clause id> <round> <token> — the
+  # command and the rows, after the token was consumed.
+  local al="$1" id="$2" k="$3" tok="$4" b start a lim out rc=0 t1 t2 over='아니오' after gist mark cpid w
+  local -a argv=()
+  b="$RUN_DIR/clause-exec/$id#$k"
+  start=$(gate_clause_exec_start_rows "$id" | gate_rows_field_eq '회차' "$k" | sed '/^$/d' | tail -1)
+  if [ -z "$start" ] || [ "$(gate_row_field "$start" '감독 토큰')" != "$tok" ]; then
+    warn "clause-run: 절 $id 회차 $k 의 종료 절 분리 시작 행이 없거나 이 감독 토큰의 행이 아닙니다 — nothing is run"
+    return "$GATE_EXIT_RULE"
+  fi
+  if ! gate_clause_exec_from_start "$start"; then
+    warn "clause-run: 절 $id 회차 $k 의 시작 행이 실행 트리를 정할 대상을 지니지 않습니다 — nothing is run"
+    return "$GATE_EXIT_RULE"
+  fi
+  # The tree is this process's from here: every exit removes it.
+  GATE_CLAUSE_EXEC_WT="$GATE_CLAUSE_EXEC_PATH"
+  GATE_ACT_CWD="$GATE_CLAUSE_EXEC_PATH"; export GATE_ACT_CWD
+  a=$(gate_clause_exec_anchor_of "$start")
+  if gate_clause_exec_has_result "$id" "$k"; then
+    log "clause-run: 절 $id 회차 $k 에는 이미 종료 절 실행 행이 있습니다 — 명령을 돌리지 않고 남은 것만 지웁니다"
+    gate_clause_exec_cleanup
+    return 0
+  fi
+  if [ -f "$b.argv" ]; then
+    while IFS= read -r -d '' w; do argv+=("$w"); done < "$b.argv"
+  fi
+  if [ "${#argv[@]}" -eq 0 ] || [ "$(gate_clause_exec_argv_sha "${argv[@]}")" != "$GATE_CLAUSE_EXEC_SHA" ]; then
+    if [ -s "$RUN_DIR/done" ]; then
+      log "clause-run: 런이 이미 끝나 절 $id 회차 $k 의 기동 실패 행을 쓰지 않습니다"
+    else
+      gate_clause_exec_row '-' '기동 실패' '아니오' '-' "argv 기록이 없거나 시작 행의 명령 sha256 과 맞지 않는다 — 명령을 돌리지 않았다" \
+        "$(gate_row_field "$start" '명령')" "분리=예" "시작=$a"
+    fi
+    gate_clause_exec_cleanup
+    return "$GATE_EXIT_RULE"
+  fi
+  mark=$(sed -n '1p' "$b.mark" 2>/dev/null | tr -d '[:space:]')
+  lim=$(gate_row_field "$start" '시한')
+  case "$lim" in ''|*[!0-9]*) lim=$GATE_CLAUSE_EXEC_DETACH_SECONDS ;; esac
+  out="$b.out"
+  ( umask 077; : >"$out" )
+  printf '[clause-exec] 분리 실행 시한 %s초 — 시작 %s\n' "$lim" "$a" >&2
+  # THE ROW IS WRITTEN ONCE, AFTER THE COMMAND'S GROUP IS GONE. The command
+  # runs in the background of this shell and the shell waits for it, so a
+  # signal runs the trap at once instead of after the command; the trap passes
+  # it on, and the wait goes on until the timed parent has reaped the group.
+  GATE_CLAUSE_EXEC_SIG=''
+  trap 'gate_clause_exec_detached_sig 15' TERM
+  trap 'gate_clause_exec_detached_sig 2' INT
+  trap 'gate_clause_exec_detached_sig 1' HUP
+  GATE_CLAUSE_EXEC_RUNNING=1
+  t1=$(date +%s)
+  ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
+    gate_run_readonly gate_metrics_timed "$lim" "${argv[@]}" >"$out" 2>&1 ) &
+  cpid=$!
+  while :; do
+    rc=0
+    wait "$cpid" || rc=$?
+    kill -0 "$cpid" 2>/dev/null || break
+  done
+  t2=$(date +%s)
+  GATE_CLAUSE_EXEC_RUNNING=''
+  rm -f "$b.mark"
+  if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
+    rc=143
+  elif [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((lim - 1)) ]; then
+    over='예'
+  fi
+  chmod 600 "$out" 2>/dev/null || true
+  # A RUN THAT ALREADY ENDED TAKES NO ROW: its ledger is closed. The limit is
+  # cut before the deadline, so only a person ending the run leads here.
+  if [ -s "$RUN_DIR/done" ]; then
+    log "clause-run: 런이 이미 끝나 절 $id 회차 $k 의 행을 쓰지 않습니다 (종료 코드 $rc, 출력 $out)"
+  else
+    [ "$rc" = "0" ] || gate_clause_exec_failure_row "$al" "${GATE_CLAUSE_EXEC_GRADED:--}" "$rc"
+    after=$(gate_clause_exec_head_after)
+    gist=$(gate_clause_exec_gist "$out")
+    gate_clause_exec_row "$out" "$rc" "$over" "$after" "$gist" "${argv[*]}" "분리=예" "시작=$a"
+  fi
   gate_clause_exec_cleanup
-  sig="$GATE_CLAUSE_EXEC_SIG"
   trap - TERM INT HUP
-  if [ -n "$sig" ]; then
-    warn "clause-exec: 명령이 도는 동안 신호 $sig 를 받았습니다 — 행을 쓰고 실행 트리를 지운 뒤 끝납니다"
-    exit $((128 + sig))
+  if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
+    log "clause-run: 명령이 도는 동안 신호 $GATE_CLAUSE_EXEC_SIG 를 받았습니다 — 행을 쓰고 실행 트리를 지웠습니다"
   fi
   return "$rc"
+}
+
+gate_clause_exec_reap() {
+  # gate_clause_exec_reap — settle every detached execution whose runner is
+  # gone. Each `종료 절 분리 시작` row is read in one of four states, by its
+  # clause and round's `종료 절 실행` row and the `cx:` key's liveness:
+  #   (1) no result row, key alive — nothing: the runner is running, or is
+  #       writing its row;
+  #   (2) no result row, key dead — the row `종료 코드=중단`, `분리=예`,
+  #       `시작=A-…`, `요지=분리 실행이 결과 없이 끝났다`, and the tree and the
+  #       records removed (a launch token left unconsumed past its grace reads
+  #       as a dead key, and lands here);
+  #   (3) a result row and a tree or records left — the runner died after its
+  #       row and before its cleanup: the leftovers alone are removed;
+  #   (4) a result row and nothing left — nothing.
+  # The output file is never removed. A run that already ended takes no row.
+  # The values each row needs are set in a subshell, so the caller's own
+  # GATE_CLAUSE_EXEC_* values are left as they were.
+  local r id k b live res
+  [ -n "${RUN_DIR:-}" ] && [ -n "${LEDGER:-}" ] || return 0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    id=$(gate_row_field "$r" '절'); k=$(gate_row_field "$r" '회차')
+    case "$id" in ''|.*|*/*|*[[:space:]]*|*[[:cntrl:]]*) continue ;; esac
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    b="$RUN_DIR/clause-exec/$id#$k"
+    live=0; cc_supervisor_key_is_live "$RUN_DIR" "cx:$id#$k" && live=1
+    # A live key is left alone whether or not its row is written yet: a runner
+    # past its row is removing its own leftovers.
+    [ "$live" = "1" ] && continue
+    res=0; gate_clause_exec_has_result "$id" "$k" && res=1
+    (
+      gate_clause_exec_from_start "$r" || exit 0
+      if [ "$res" = "0" ]; then
+        if [ -s "$RUN_DIR/done" ]; then
+          log "clause-exec 거두기: 런이 이미 끝나 절 $id 회차 $k 의 중단 행을 쓰지 않습니다"
+        else
+          gate_clause_exec_row '-' '중단' '아니오' '-' '분리 실행이 결과 없이 끝났다' \
+            "$(gate_row_field "$r" '명령')" "분리=예" "시작=$(gate_clause_exec_anchor_of "$r")" 2>/dev/null
+          log "clause-exec 거두기 — 절 $id 회차 $k 의 실행기가 결과 행 없이 사라져 중단 행을 썼습니다"
+        fi
+      fi
+      if [ -e "$GATE_CLAUSE_EXEC_PATH" ] || [ -L "$GATE_CLAUSE_EXEC_PATH" ]; then
+        gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH" \
+          && gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+      fi
+      gate_clause_exec_records_drop "$id" "$k"
+    ) || true
+  done <<EOF
+$(gate_clause_exec_start_rows)
+EOF
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -56610,6 +57149,7 @@ gate_verb_act() {
   # read it, so its refusals, approval waits and parks are `exec`'s own.
   GATE_CLAUSE_EXEC_ID=""
   GATE_CLAUSE_EXEC_TREE_SEG=""
+  GATE_CLAUSE_EXEC_DETACH=""
   if [ "$kind" = "clause-exec" ]; then
     # THE DEADLINE STARTS HERE, ahead of the tree resolution, the base fetch and
     # the checkout, so every wait of this act is inside the one limit.
@@ -56627,7 +57167,22 @@ gate_verb_act() {
       트리=?*) GATE_CLAUSE_EXEC_TREE_SEG="${1#트리=}"; shift ;;
       트리=) warn "act --kind clause-exec 의 「트리=」 에는 세그먼트 id 가 있어야 합니다"; exit "$GATE_EXIT_VOCAB" ;;
     esac
-    [ $# -ge 1 ] || { warn "act --kind clause-exec 는 「절=<id>」(와 「트리=<세그먼트 id>」) 뒤에 실행할 명령이 있어야 합니다"; exit "$GATE_EXIT_VOCAB"; }
+    # `분리=예` asks for a detached execution and leaves the argv the same way,
+    # so the preauthorization rule and the bound shape read the command alone.
+    # Any other value, or the word anywhere else, is a vocabulary error.
+    GATE_CLAUSE_EXEC_DETACH=""
+    case "${1:-}" in
+      분리=예) GATE_CLAUSE_EXEC_DETACH=1; shift ;;
+      분리=*) warn "act --kind clause-exec 의 「분리=」 는 「분리=예」 하나만 받습니다 (받은 낱말: $1)"; exit "$GATE_EXIT_VOCAB" ;;
+    esac
+    local __cxw
+    for __cxw in "$@"; do
+      case "$__cxw" in
+        분리=*) warn "act --kind clause-exec 의 「분리=예」 는 「절=」·「트리=」 뒤, 명령 앞에만 옵니다 (받은 자리의 낱말: $__cxw)"
+                exit "$GATE_EXIT_VOCAB" ;;
+      esac
+    done
+    [ $# -ge 1 ] || { warn "act --kind clause-exec 는 「절=<id>」(와 「트리=<세그먼트 id>」·「분리=예」) 뒤에 실행할 명령이 있어야 합니다"; exit "$GATE_EXIT_VOCAB"; }
   fi
   local argv="$*" impl_budget_out='' impl_cj_out='' decl_phrase_due=''
 
@@ -57136,8 +57691,19 @@ gate_verb_act() {
   # act's one limit, so the grading base and the act's cwd below both read the
   # checked-out tree. `plan` resolves and fixes without fetching and checks
   # nothing out, and names what it did not check.
+  #
+  # A DETACHED EXECUTION OF THE CLAUSE THAT HAS NO RESULT ROW YET HOLDS THE ROUND.
+  # The reaper writes the row of one whose runner is gone first; one still
+  # running refuses the act here, before the resolution names the same round,
+  # the same `-cx-` path and the same output file the runner is using.
   if [ "$kind" = "clause-exec" ]; then
     GATE_CLAUSE_EXEC_ALIAS="$alias"
+    [ "$verb" = "plan" ] || gate_clause_exec_reap
+    local __cxk
+    if __cxk=$(gate_clause_exec_pending "$GATE_CLAUSE_EXEC_ID"); then
+      warn "clause $GATE_CLAUSE_EXEC_ID: its detached execution of round $__cxk is still running (종료 절 분리 시작 with no 종료 절 실행 of that round) — no other execution of the clause starts until it ends"
+      exit "$GATE_EXIT_RULE"
+    fi
     gate_clause_exec_resolve "$alias" || exit $?
     if [ "$verb" = "plan" ]; then
       if ! gate_clause_exec_fix "$alias" 0; then
@@ -65607,7 +66173,8 @@ gate_attention_due() {
   if [ -n "$rd" ] && [ -d "$rd" ]; then
     [ "$(cc_live_stages "$rd")" = "0" ] || return 1
     [ "$(cc_waiting_fresh_count "$rd" "$led")" = "0" ] || return 1
-    case ",$(cc_relay_wait_stages "$rd")," in *,apply:*) return 1 ;; esac
+    # A live detached apply or clause execution is still running.
+    cc_supervised_run_is_live "$rd" && return 1
     # A run the router drives ends while its shift still runs the tail, so the
     # shift has to be gone. `done` is not asked for: the surface-move row ends a
     # run without it.
@@ -72881,6 +73448,10 @@ gate_relay_wait() {
   # refresh of `relay.live` on every round do not change, and every return
   # closes the FIFO first.
   local stages ci reset defer resume hold now mw cw ws
+  # A detached clause execution whose runner is gone is settled before the
+  # wait set is read, so its dead `cx:` key does not hold the relay, and again
+  # on every poll while the set holds one.
+  gate_clause_exec_reap
   stages=$(cc_relay_wait_stages "$RUN_DIR")
   ci=$(gate_relay_ci_segments)
   reset=$(gate_relay_reset_set)
@@ -72941,6 +73512,7 @@ gate_relay_wait() {
       gate_relay_write "$stages" "$ci" "$reset"
       continue
     fi
+    case ",$stages," in *,cx:*) gate_clause_exec_reap ;; esac
     if [ -n "$(cc_relay_wake_keys "$RUN_DIR" "$LEDGER")" ]; then
       gate_wake_close
       log "교대 대기 끝 — 깨움 조건이 섰다"

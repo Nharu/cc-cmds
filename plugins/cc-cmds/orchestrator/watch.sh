@@ -1257,6 +1257,11 @@ settle_stall_arm() {
   [ ! -f "$RUN_DIR/done" ] || return 0
   [ "$live" = "0" ] && [ "$pend" = "0" ] && [ "$nonterm" = "0" ] || return 0
   [ "${shw:-0}" = "0" ] || return 0
+  # A LIVE DETACHED CLAUSE EXECUTION IS A SETTLEMENT THAT IS STILL RUNNING. It
+  # writes its row only when its command ends, hours later, so the ledger stays
+  # quiet meanwhile; its `cx:` key in the relay's wait set (judged by
+  # `cc_supervisor_key_is_live`) says it is alive.
+  case ",$(cc_relay_wait_stages "$RUN_DIR")," in *,cx:*) return 0 ;; esac
   [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" -ge 1 ] 2>/dev/null || return 0
   [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" = "0" ] || return 0
   [ -n "${quiet:-}" ] && [ "$quiet" -ge "$thr" ] || return 0
@@ -2139,7 +2144,7 @@ watch_next_write() {
 # `checks.sh` rewrite them every cycle. `routing-guard` and `checks.observed`
 # are not members: only a relay path reads them, and a live relay already makes
 # the run a working one.
-WATCH_PROBES='LEDGER halt/ halt/shift/ started-at done ends-on-done shift.live relay.live *.pid *.sup *.waiting *.sup.start *.pid.settling* apply/*.launch apply/*.sup apply/*.sup.start apply/*.sup.self apply/*.sup.self.start'
+WATCH_PROBES='LEDGER halt/ halt/shift/ started-at done ends-on-done shift.live relay.live *.pid *.sup *.waiting *.sup.start *.pid.settling* apply/*.launch apply/*.sup apply/*.sup.start apply/*.sup.self apply/*.sup.self.start clause-exec/*.launch clause-exec/*.sup clause-exec/*.sup.start clause-exec/*.sup.self clause-exec/*.sup.self.start'
 read -r -a WATCH_PROBE_LIST <<< "$WATCH_PROBES"
 
 watch_probe_changed() {
