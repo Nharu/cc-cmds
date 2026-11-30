@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pin what the unattended discuss and audit leads Read before they dispatch.
+# Pin what the unattended discuss, audit and solo design leads Read before
+# they dispatch.
 #
 # Both leads used to Read whole shared contracts (`design/SKILL.md`'s Step 3
 # and Step 4 span, `_common/agent-team-protocol.md`, `_common/verification.md`,
@@ -12,7 +13,8 @@
 #
 #   Rule 1 (presence and place) — exactly one `## Lead read set` outside code
 #     fences, its preceding `##` heading `## Control-Flow Invariants` and its
-#     following one `## Workflow`; at least one `파견전` lead row; one
+#     following one `## Workflow` (`## Dispatcher` for the solo lead); at
+#     least one `파견전` lead row; one
 #     `**파견전 상한**` line; the compaction pointer sentence once inside the
 #     CFI section.
 #   Rule 2 (row grammar) — five cells, each from its closed set.
@@ -39,7 +41,8 @@
 #     inputs (`입력:`) are outside the sum and only printed.
 #   Rule 8 (no whole reads) — no `전체` row for a forbidden file; a Read
 #     directive below the CFI heading naming one carries a part, `§` or the
-#     fixed tail on its line; every `입력:` row is `전체`.
+#     fixed tail on its line; every `입력:` row is `전체`. The solo lead may
+#     Read `_common/verification.md` whole: it follows that file as written.
 #   Rule 9 (audit whole read) — exactly one line of the audit lead's
 #     `### Step 1: Resolve, validate, FREEZE` starts with
 #     `2. **Read the whole document.**`: the deterministic checks take the
@@ -84,7 +87,7 @@ done
 
 export LC_ALL=C
 
-LEADS=(design-discuss-unattended design-audit-unattended)
+LEADS=(design-discuss-unattended design-audit-unattended design-solo-unattended)
 
 # --- constants ---------------------------------------------------------------
 
@@ -108,11 +111,14 @@ fi
 size_field() { printf '%s\n' "$size_table" | awk -v k="$1" -v c="$2" '$1 == k { print $c; exit }'; }
 
 # Measured sum + at most 5%, rounded up to the next 1,000. The audit lead's
-# is the size table's audit ceiling.
+# is the size table's audit ceiling. The solo lead's is the smaller of its own
+# measured sum + 5% and the discuss lead's, so a lighter arm never gets a
+# larger read budget than the heavy one.
 lead_ceiling() {
   case "$1" in
-    design-discuss-unattended) echo 185000 ;;
+    design-discuss-unattended) echo 187000 ;;
     design-audit-unattended)   size_field audit 2 ;;
+    design-solo-unattended)    echo 169000 ;;
   esac
 }
 
@@ -126,6 +132,7 @@ lead_boundary() {
   case "$1" in
     design-discuss-unattended) echo '### Step 5: `presentation.md` (seat dispatch only)' ;;
     design-audit-unattended)   echo '### Step 4: Witness collection (no resume)' ;;
+    design-solo-unattended)    echo '### Step 7U: Re-read, slicing self-check, requirement list, residual ladder, freeze' ;;
   esac
 }
 
@@ -133,6 +140,7 @@ lead_dispatchers() {
   case "$1" in
     design-discuss-unattended) echo '드라이버 시트' ;;
     design-audit-unattended)   echo '공통' ;;
+    design-solo-unattended)    echo '드라이버' ;;
   esac
 }
 
@@ -140,7 +148,27 @@ lead_dispatch_set() {
   case "$1" in
     design-discuss-unattended) echo '공통 드라이버 시트' ;;
     design-audit-unattended)   echo '공통' ;;
+    design-solo-unattended)    echo '드라이버' ;;
   esac
+}
+
+# The `##` headings directly before and after `## Lead read set`. The solo
+# lead's `## Dispatcher` follows its CFI section, and the table sits between
+# them so the post-compaction reattachment still reaches it.
+lead_neighbours() {
+  case "$1" in
+    design-solo-unattended) printf '%s\t%s\n' '## Control-Flow Invariants' '## Dispatcher' ;;
+    *)                      printf '%s\t%s\n' '## Control-Flow Invariants' '## Workflow' ;;
+  esac
+}
+
+# A forbidden file a lead may still Read whole: the solo lead follows
+# `_common/verification.md` as written, with no team seat to split it across.
+lead_whole_exempt() {
+  case "$1|$2" in
+    "design-solo-unattended|_common/verification.md") return 0 ;;
+  esac
+  return 1
 }
 
 FORBIDDEN_WHOLE=(
@@ -150,8 +178,6 @@ FORBIDDEN_WHOLE=(
   "_common/sidecar.md"
   "_common/pipeline-sidecar.md"
 )
-
-STAGES='파견전 경계 라운드2+ 재진입 합성 워크스루 정합 감사:Step4 감사:Step5 감사:Step6 감사:Step7 팀원:verification 팀원:verification-실험 팀원:도메인'
 
 # Literal text is read from a quoted heredoc with `read`, never `$(cat <<…)`:
 # bash 3.2 parses a heredoc inside `$( )` for parentheses and quotes, and the
@@ -173,6 +199,9 @@ EOF
 literal OVERRIDES <<'EOF'
 design-discuss-unattended|design/SKILL.md|_common/agent-team-protocol.md|`design/SKILL.md`'s instruction to Read `_common/agent-team-protocol.md` is served by the parts of `_common/agent-team-protocol.md` in `## Lead read set`; do not Read `_common/agent-team-protocol.md` whole.
 design-discuss-unattended|design/SKILL.md|_common/verification.md|`design/SKILL.md`'s instruction to Read `_common/verification.md` is served by the parts of `_common/verification.md` in `## Lead read set`; do not Read `_common/verification.md` whole.
+design-solo-unattended|design-discuss-unattended/SKILL.md|_common/base-linkage.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/base-linkage.md` is served by the parts of `_common/base-linkage.md` in `## Lead read set`; do not Read `_common/base-linkage.md` whole.
+design-solo-unattended|design-discuss-unattended/SKILL.md|_common/sidecar.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/sidecar.md` is served by the parts of `_common/sidecar.md` in `## Lead read set`; do not Read `_common/sidecar.md` whole.
+design-solo-unattended|design-discuss-unattended/SKILL.md|_common/ticket-delivery.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/ticket-delivery.md` is served by the parts of `_common/ticket-delivery.md` in `## Lead read set`; do not Read `_common/ticket-delivery.md` whole.
 design-audit-unattended|design-audit/references/02-deterministic-checks.md|_common/verification.md|`02-deterministic-checks.md`'s instruction to Read `_common/verification.md` is served by the rows of `## Lead read set`; that file is not Read whole.
 EOF
 
@@ -192,178 +221,16 @@ TRANSITIVE_RE="Read[^\`]{0,40}\`${T_PATH}|\`${T_PATH}\`[^\`]{0,30}\\(Read|Read \
 
 # --- awk programs ------------------------------------------------------------
 
-# Shared fence tracker: F[i] is 1 for a fence line or a line inside a fence.
-# A fence closes on a line of the same character at least as long, so a
-# four-backtick block may hold three-backtick lines.
-FENCE_AWK='
-function lstrip(s) { sub(/^[ \t]+/, "", s); return s }
-function track(raw,   s, c, k) {
-  s = lstrip(raw)
-  if (fch == "") {
-    if (s ~ /^```/ || s ~ /^~~~/) {
-      c = substr(s, 1, 1); k = 0
-      while (substr(s, k + 1, 1) == c) k++
-      fch = c; flen = k
-      return 1
-    }
-    return 0
-  }
-  k = 0
-  while (substr(s, k + 1, 1) == fch) k++
-  if (k >= flen && substr(s, k + 1) ~ /^[ \t]*$/) { fch = ""; flen = 0 }
-  return 1
-}
-function hlevel(s,   t) { if (s !~ /^#+ /) return 0; t = s; sub(/ .*/, "", t); return length(t) }
-'
+# The fence tracker, the span resolver, the table reader and the phase list
+# (`FENCE_AWK`, `RESOLVE_AWK`, `TABLE_AWK`, `STAGES`) live in the bundle
+# helper, which the leads call to receive the same spans in one file per
+# phase. One parser means the bytes measured here are the bytes a bundle
+# carries.
+LEAD_READ_SET_SOURCE_ONLY=1 . "$repo_root/plugins/cc-cmds/orchestrator/lead-read-set.sh"
 
 # Print the file with every fenced line blanked, keeping line numbers.
 BLANK_AWK="$FENCE_AWK"'
 { if (track($0)) print ""; else print }
-'
-
-# Resolve one part: prints "OK <bytes> <start> <end>" or "ERR <message>".
-RESOLVE_AWK="$FENCE_AWK"'
-function indent(s,   t) { t = s; sub(/[^ \t].*$/, "", t); return length(t) }
-BEGIN { part = ENVIRON["LRS_PART"]; kind = ENVIRON["LRS_KIND"]; endp = ENVIRON["LRS_ENDP"] }
-{ n++; L[n] = $0; B[n] = length($0) + 1; F[n] = track($0) }
-END {
-  if (kind == "전체") { t = 0; for (i = 1; i <= n; i++) t += B[i]; print "OK", t, 1, n; exit }
-  heading = (part ~ /^#/)
-  m = 0
-  for (i = 1; i <= n; i++) {
-    if (F[i]) continue
-    if (heading) { if (L[i] == part) { m++; at = i } }
-    else if (index(lstrip(L[i]), part) == 1) { m++; at = i }
-  }
-  if (m != 1) { print "ERR 부분이 울타리 밖에서 " m "줄에 맞는다(정확히 1줄이어야 한다)"; exit }
-  st = at; en = n
-  if (kind == "절" || kind == "본문만") {
-    if (!heading) { print "ERR 범위 " kind " 는 표제 부분에만 쓴다"; exit }
-    lv = hlevel(L[at])
-    for (j = at + 1; j <= n; j++) {
-      if (F[j]) continue
-      h = hlevel(L[j])
-      if (h > 0 && (kind == "본문만" || h <= lv)) { en = j - 1; break }
-    }
-  } else if (kind == "항목") {
-    s = lstrip(L[at])
-    en = at
-    if (s ~ /^([-*+]|[0-9]+[.)])[ \t]/) {
-      ind = indent(L[at])
-      for (j = at + 1; j <= n; j++) {
-        if (L[j] ~ /^[ \t]*$/) continue
-        if (indent(L[j]) > ind) en = j; else break
-      }
-    } else {
-      for (j = at + 1; j <= n; j++) { if (L[j] ~ /^[ \t]*$/) break; en = j }
-    }
-  } else if (kind == "끝") {
-    m2 = 0
-    for (j = at + 1; j <= n; j++) {
-      if (F[j]) continue
-      if (index(lstrip(L[j]), endp) == 1) { m2++; if (m2 == 1) e1 = j }
-    }
-    if (m2 != 1) { print "ERR 끝 표지가 부분 줄 뒤에서 " m2 "줄에 맞는다(정확히 1줄이어야 한다)"; exit }
-    en = e1 - 1
-  }
-  t = 0
-  for (i = st; i <= en; i++) t += B[i]
-  print "OK", t, st, en
-}
-'
-
-# Read the lead file's structure and its table. Tab-separated records:
-#   NSEC <count>, PREV <heading>, NEXT <heading>, CEIL <count> <value>,
-#   CFI <start> <end>, WF <start> <end>, BND <line>, PTR <count>,
-#   ROW <line> <stage> <dispatch> <file> <part> <kind> <endp>, BAD <line> <msg>
-TABLE_AWK="$FENCE_AWK"'
-function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-function unwrap(c) {
-  if (c ~ /^`` .+ ``$/) return substr(c, 4, length(c) - 6)
-  if (c ~ /^`[^`]+`$/) return substr(c, 2, length(c) - 2)
-  return "\002"
-}
-function instage(s,   k) {
-  if (s ~ /^트리거:/) { k = s; sub(/^트리거:/, "", k); return (k != "" && k !~ /·/ && k !~ /\|/) }
-  return (index(" " stages " ", " " s " ") > 0)
-}
-BEGIN { ptr = ENVIRON["LRS_PTR"]; bnd = ENVIRON["LRS_BND"] }
-{ n++; L[n] = $0; F[n] = track($0) }
-END {
-  OFS = "\t"
-  nsec = 0
-  for (i = 1; i <= n; i++) {
-    if (F[i]) continue
-    if (L[i] ~ /^## /) { H2[++nh] = i }
-    if (L[i] == "## Lead read set") { nsec++; if (nsec == 1) sec = i }
-    if (L[i] == "## Control-Flow Invariants" && !cfi) cfi = i
-    if (L[i] == "## Workflow" && !wf) wf = i
-    if (L[i] == bnd && !bl) bl = i
-  }
-  print "NSEC", nsec
-  # section ends: next ## heading after a start
-  for (k = 1; k <= nh; k++) NX[H2[k]] = (k < nh ? H2[k + 1] - 1 : n)
-  if (cfi) {
-    print "CFI", cfi, NX[cfi]
-    p = 0
-    for (i = cfi; i <= NX[cfi]; i++) if (index(L[i], ptr) > 0) p++
-    print "PTR", p
-  } else print "CFI", 0, 0
-  if (wf) print "WF", wf, NX[wf]; else print "WF", 0, 0
-  print "BND", (bl ? bl : 0)
-  if (!sec) exit
-  prev = ""; nxt = ""
-  for (k = 1; k <= nh; k++) if (H2[k] == sec) { if (k > 1) prev = L[H2[k - 1]]; if (k < nh) nxt = L[H2[k + 1]] }
-  print "PREV", prev
-  print "NEXT", nxt
-  ce = 0; cv = ""
-  for (i = sec; i <= NX[sec]; i++) {
-    if (L[i] ~ /^\*\*파견전 상한\*\*: [0-9]+ 바이트$/) { ce++; cv = L[i]; sub(/^\*\*파견전 상한\*\*: /, "", cv); sub(/ 바이트$/, "", cv) }
-  }
-  print "CEIL", ce, cv
-  state = 0
-  for (i = sec + 1; i <= NX[sec]; i++) {
-    if (F[i]) continue
-    line = L[i]
-    if (state == 0) {
-      if (line ~ /^\|/) {
-        if (line != "| 단계 | 디스패치 | 파일 | 부분 | 범위 |") { print "BAD", i, "표의 머리줄이 「| 단계 | 디스패치 | 파일 | 부분 | 범위 |」가 아니다"; exit }
-        state = 1
-      }
-      continue
-    }
-    if (state == 1) {
-      if (line !~ /^\|( *:?-+:? *\|){5}$/) { print "BAD", i, "표의 구분줄이 다섯 칸이 아니다"; exit }
-      state = 2; continue
-    }
-    if (line !~ /^\|/) break
-    work = line
-    gsub(/\\\|/, "\001", work)
-    nf = split(work, C, "|")
-    if (nf != 7 || trim(C[1]) != "" || trim(C[7]) != "") { print "BAD", i, "행의 칸이 다섯이 아니다"; continue }
-    for (k = 2; k <= 6; k++) { C[k] = trim(C[k]); gsub(/\001/, "|", C[k]) }
-    stage = C[2]; disp = C[3]; file = C[4]; part = C[5]; rng = C[6]
-    if (!instage(stage)) { print "BAD", i, "모르는 단계: " stage; continue }
-    if (index(" " dispset " ", " " disp " ") == 0) { print "BAD", i, "이 리드가 쓰지 않는 디스패치: " disp; continue }
-    f = unwrap(file)
-    if (f == "\002") { print "BAD", i, "파일 칸이 백틱으로 싸여 있지 않다: " file; continue }
-    if (part == "—") pp = "—"
-    else { pp = unwrap(part); if (pp == "\002") { print "BAD", i, "부분 칸이 백틱으로 싸여 있지 않다: " part; continue } }
-    endp = ""
-    if (rng == "절" || rng == "본문만" || rng == "항목" || rng == "전체") kd = rng
-    else {
-      r = rng
-      if (r ~ /^`` .+ ``$/) r = substr(r, 4, length(r) - 6)
-      if (r ~ /^끝:`.+`$/) { kd = "끝"; endp = r; sub(/^끝:`/, "", endp); sub(/`$/, "", endp) }
-      else { print "BAD", i, "모르는 범위: " rng; continue }
-    }
-    isin = (f ~ /^입력:/)
-    if (isin && kd != "전체") { print "BAD", i, "입력: 행의 범위는 전체다: " rng; continue }
-    if ((kd == "전체") != (pp == "—")) { print "BAD", i, "부분 — 는 범위 전체에만, 전체는 부분 — 에만 쓴다"; continue }
-    if (isin && f == "입력:") { print "BAD", i, "입력: 뒤에 이름이 없다"; continue }
-    print "ROW", i, stage, disp, f, pp, kd, endp
-  }
-}
 '
 
 # The lines of one section (heading through the next heading of the same or a
@@ -436,8 +303,11 @@ for lead in "${LEADS[@]}"; do
   fi
   prev=$(field PREV 2)
   next_h=$(field NEXT 2)
-  if [[ "$prev" != "## Control-Flow Invariants" || "$next_h" != "## Workflow" ]]; then
-    echo "FAIL: $lead — '## Lead read set' 은 '## Control-Flow Invariants' 와 '## Workflow' 사이에 있어야 한다(앞: '$prev', 뒤: '$next_h')" >&2
+  nb=$(lead_neighbours "$lead")
+  want_prev="${nb%%$'\t'*}"
+  want_next="${nb#*$'\t'}"
+  if [[ "$prev" != "$want_prev" || "$next_h" != "$want_next" ]]; then
+    echo "FAIL: $lead — '## Lead read set' 은 '$want_prev' 와 '$want_next' 사이에 있어야 한다(앞: '$prev', 뒤: '$next_h')" >&2
     lead_fail=1
   fi
   ceil_count=$(field CEIL 2)
@@ -507,7 +377,7 @@ for lead in "${LEADS[@]}"; do
       echo "FAIL: $lead — :$ln 행의 파일이 스킬 루트 아래에 없다: $file" >&2
       lead_fail=1; continue
     fi
-    if [[ "$kind" == "전체" ]] && is_forbidden "$file"; then
+    if [[ "$kind" == "전체" ]] && is_forbidden "$file" && ! lead_whole_exempt "$lead" "$file"; then
       echo "FAIL: $lead — :$ln 금지 파일을 전체로 읽는 행: $file" >&2
       lead_fail=1; continue
     fi
@@ -551,7 +421,7 @@ for lead in "${LEADS[@]}"; do
       echo "FAIL: $lead — :$ln Read 지시가 행이 없는 파일을 이름한다: $path" >&2
       lead_fail=1
     fi
-    if [[ "$cfi_start" != "0" && "$ln" -gt "$cfi_start" ]] && is_forbidden "$path"; then
+    if [[ "$cfi_start" != "0" && "$ln" -gt "$cfi_start" ]] && is_forbidden "$path" && ! lead_whole_exempt "$lead" "$path"; then
       text=$(sed -n "${ln}p" "$lb")
       if [[ "$text" != *'`#'* && "$text" != *'§'* && "$text" != *"$TAIL"* ]]; then
         echo "FAIL: $lead — :$ln 금지 파일 Read 지시에 부분·§·고정 꼬리가 없다: $path" >&2
