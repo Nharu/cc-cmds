@@ -42539,8 +42539,11 @@ check "34qt: 읽기로 선언한 실행에서도 메인 워크트리 절대 경�
 [ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
 cx_exec C21 워크트리쓰기 -- 트리=QS bash "$CX_TWT/scripts/qt-sel.sh" unit-x
 qt_r=$(qt_row C21)
+# The script's own line is the last line of the output: under the section trace
+# the exported `BASH_XTRACEFD` names a descriptor the launched bash does not
+# inherit, and bash prints a warning for it ahead of the script's output.
 check "34qt: 트리=세그먼트 실행에서도 메인 워크트리 절대 경로가 그 세그먼트 HEAD 의 파일로 옮겨진다" \
-  "$rc|$(qt_out)|$(row_field "$qt_r" '커밋')|$(row_field "$qt_r" '경로 이전')" \
+  "$rc|$(qt_out | tail -1)|$(row_field "$qt_r" '커밋')|$(row_field "$qt_r" '경로 이전')" \
   "0|unit-x 만 실행|$QT_SEG_HEAD|scripts/qt-sel.sh"
 # An option value as the first non-dash word: the probe takes no node option
 # as a whole shape, so this argv stops at the 사전 인가 check, and the moved
