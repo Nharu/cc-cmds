@@ -744,7 +744,7 @@ rm -f "$VSC"
 # ---------------------------------------------------------------------------
 # 4. 완료와 종료 절
 # ---------------------------------------------------------------------------
-P_EXTRA='- `종료 절` | id=C2 | 문면=둘째 절' mk_prev RKC2; fx_done
+P_EXTRA='- `종료 절` | id=C2 | 문면=둘째 절 | 근거 처분=런 안 사실' mk_prev RKC2; fx_done
 fx_row '종료 절' "id=C1" "상태=충족" "근거=a"
 fx_row '종료 절' "id=C2" "상태=충족" "근거=b"
 detect_case "4 전부 충족 + done" RKC2
@@ -1080,7 +1080,7 @@ vs "대상 추가 확인 없이 5p 가 있으면 실패한다" 실패 "$WORK/v-p
 vs "사용자 확인 문면에 없는 5p 답은 실패한다" 실패 "$WORK/v-pa.md" "$WORK/asked-5p" 확인문면
 mod "$WORK/v-cut.md" 's/| 절단점=머지 |/| 절단점=배포 |/'
 vs "덮는 답 없이 권한 필드가 바뀐 대상 행은 실패한다" 실패 "$WORK/v-cut.md" "$E" 대상
-mod "$WORK/v-cl.md" 's/| 문면=픽스처 절$/| 문면=바뀐 절/'
+mod "$WORK/v-cl.md" 's/| 문면=픽스처 절 |/| 문면=바뀐 절 |/'
 vs "종료 절 행이 바뀐 초안은 실패한다" 실패 "$WORK/v-cl.md" "$E" 고정값
 mod "$WORK/v-ap.md" 's/^\*\*적용 주체\*\*: (해당 없음)$/**적용 주체**: 사람/'
 vs "적용 주체가 바뀐 초안은 실패한다" 실패 "$WORK/v-ap.md" "$E" 고정값
@@ -2294,6 +2294,62 @@ check "12: 사람 링크 뒤 --auto 링크의 출처 행은 좌석 연쇄=1 · �
 adopt_run RKH3; seat_end 마감
 out=$(jdg RKH3)
 check "12: 그 링크를 원천으로 한 judge 는 L6 없이 허용 · 연쇄 2/3" "$(col "$out" 판정)/$(fact "$out" 연쇄)" "허용/2/3"
+
+# 5x — a carried `종료 절` row with no disposition. A person's re-kickoff
+# answers it, and the answer reaches the row as its disposition fields.
+P_CLSFX= mk_seat RKX0 마감
+check "12: 5x 원천의 종료 절 행에는 처분이 없다" "$(grep -c '^- `종료 절` | id=C1 | 문면=픽스처 절$' "$BASE/docs/pipeline-run/RKX0.plan.md")" "1"
+x5_link() {  # x5_link <new id> [rows file] — 5x answers from $WORK/asked-<new id>
+  local new="$1" rows="${2:-}"
+  if [ -n "$rows" ]; then
+    SL_ASKED="$WORK/asked-$new" SL_AUTO= seat_link RKX0 "$new" --rows "$rows"
+  else
+    SL_ASKED="$WORK/asked-$new" SL_AUTO= seat_link RKX0 "$new"
+  fi
+}
+x5_row() { grep -E '^- `종료 절` \| id=C1 ' "$SL_OUT"; }
+for x5 in '런 안 사실|근거 처분=런 안 사실|RKX1' '사람이 확인|근거 처분=사람 확인|RKX2' '종단 뒤|근거 시점=종단 뒤|RKX3'; do
+  x5a=${x5%%|*}; x5r=${x5#*|}; x5id=${x5r#*|}; x5r=${x5r%|*}
+  printf '5x C1\t%s\n' "$x5a" > "$WORK/asked-$x5id"
+  x5_link "$x5id"
+  check "12: 5x 답 「${x5a}」 은 렌더와 verify-subset 을 통과한다" "$SL_RC/$SL_VS" "0/통과"
+  [ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+  check "12: 5x 답 「${x5a}」 이 종료 절 행에 ${x5r} 을 붙인다" "$(x5_row)" "- \`종료 절\` | id=C1 | 문면=픽스처 절 | $x5r"
+  mf_check "$SL_OUT"; rc=$?
+  check "12: 5x 답 「${x5a}」 의 초안이 check_manifest 를 통과한다" "$rc" "0"
+done
+printf '5x C1\t사전 인가 행 추가 — make check\n' > "$WORK/asked-RKX4"
+printf -- '- `사전 인가` | 형태=make check | 사유=5x 로 정한 근거 실행\n' > "$WORK/rows-RKX4"
+x5_link RKX4 "$WORK/rows-RKX4"
+check "12: 5x 의 사전 인가 행 추가 답은 그 행과 함께 통과한다" "$SL_RC/$SL_VS" "0/통과"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+check "12: 그 답이 종료 절 행에 근거 실행을 붙인다" "$(x5_row)" "- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check"
+printf '5x C1\t사전 인가 행 추가 — make check\n5x C1\t사전 인가 행 추가 — make lint\n' > "$WORK/asked-RKX5"
+printf -- '- `사전 인가` | 형태=make check | 사유=5x\n- `사전 인가` | 형태=make lint | 사유=5x\n' > "$WORK/rows-RKX5"
+x5_link RKX5 "$WORK/rows-RKX5"
+check "12: 5x 에 두 형태를 고르면 종료 절 행에 근거 실행이 둘 붙는다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check | 근거 실행=make lint"
+printf -- '- `사전 인가` | 형태=make test | 사유=5x\n' > "$WORK/rows-RKX6"
+cp "$WORK/asked-RKX4" "$WORK/asked-RKX6"
+x5_link RKX6 "$WORK/rows-RKX6"
+check "12: 5x 가 고른 형태와 다른 사전 인가 행은 덮이지 않는다" "$SL_VS/$SL_VSN" "실패/행"
+printf '5x C1\t나중에 정함\n' > "$WORK/asked-RKX7"
+x5_link RKX7
+check "12: 처분 선택지 밖의 5x 답은 렌더가 거부한다" "$( [ "$SL_RC" != 0 ] && echo 거부)" "거부"
+has "12: 그 거부는 절 id 를 든다" "$(cat "$WORK/sl.rerr")" "5x 답이 처분 선택지"
+: > "$WORK/asked-RKX8"
+x5_link RKX8
+check "12: 5x 답 없이 처분 없는 종료 절을 이어받은 사람 초안은 실패한다" "$SL_RC/$SL_VS" "0/실패"
+has "12: 그 실패는 처분 검사의 거절을 싣는다" "$(cat "$WORK/sl.verr")$(rk verify-subset "$SL_OUT" "$BASE/docs/pipeline-run/RKX0.plan.md" --expect-sha256 "$SL_PMS" --expect-grant-sha256 "$SL_PGS" --asked "$WORK/asked-RKX8" --grant "$WORK/sl.block")" "처분이 없습니다"
+# The seat asks no 5x: a bare source is refused, and so is a 5x key.
+SL_ASKED=""; seat_link RKX0 RKX9
+check "12: 좌석은 처분 없는 종료 절을 이어받지 않는다" "$SL_RC/$SL_VS" "0/실패"
+has "12: 그 거부는 사람의 5x 를 가리킨다" "$(rk verify-subset "$SL_OUT" "$BASE/docs/pipeline-run/RKX0.plan.md" --expect-sha256 "$SL_PMS" --expect-grant-sha256 "$SL_PGS" --asked "$SL_ASKED" --grant "$WORK/sl.block" --auto)" "좌석은 처분 없는 종료 절을 이어받지 않습니다"
+mk_seat RKXS 마감
+SL_ASKED="$WORK/asked-RKX1"; seat_link RKXS RKXT
+has "12: 좌석의 --asked 에 5x 키가 있으면 거부한다" "$(rk verify-subset "$SL_OUT" "$BASE/docs/pipeline-run/RKXS.plan.md" --expect-sha256 "$SL_PMS" --expect-grant-sha256 "$SL_PGS" --asked "$SL_ASKED" --grant "$WORK/sl.block" --auto)" "좌석은 5x 를 묻지 않습니다"
+SL_ASKED=""
+unset -f x5_link x5_row
 
 # verify-subset --auto check 3 — five drafts against the seat source RKS0.
 VS_PREV="$BASE/docs/pipeline-run/RKS0.plan.md"; VS_PMSHA="$L1PMS"; VS_PGSHA="$L1PGS"

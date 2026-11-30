@@ -85,9 +85,11 @@ repair_sanitize() {
 
 repair_check() {
   # repair_check <manifest> <worktree> — the driver's own manifest check, from
-  # this plugin's run.sh, run from the target's worktree as the driver is.
+  # this plugin's run.sh, run from the target's worktree as the driver is, and
+  # the termination-clause disposition check a manifest needs before it is
+  # frozen.
   ( cd "$2" && CC_ORCH_SOURCE_ONLY=1 && . "$REPAIR_DIR/run.sh" && MANIFEST="$1" \
-      && MANIFEST_MEMO_PATH="" && MANIFEST_MEMO="" && check_manifest )
+      && MANIFEST_MEMO_PATH="" && MANIFEST_MEMO="" && check_manifest && clause_disposition_check )
 }
 
 repair_digests() {
@@ -196,7 +198,7 @@ repair_render() {
     printf '## 실행 계획\n**승인 문면**: 고정 계획\n```json\n%s\n```\n\n' "$plan"
     printf '## 인가\n**구속 다이제스트**: @BD@\n**런 최대 절단점**: 머지\n**종료 지점**: %s\n**벽시계 마감**: %s\n' "$goal" "$dl"
     printf '**무진전 상한**: 없음\n**시각 정합 마커**: 없음\n**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
-    printf -- '- `종료 절` | id=C1 | 문면=%s\n' "$clause"
+    printf -- '- `종료 절` | id=C1 | 문면=%s | 근거 처분=런 안 사실\n' "$clause"
     printf -- '- `사전 인가` | 형태=git push | 사유=수리 런이 고친 브랜치를 올린다\n'
     printf -- '- `사전 인가` | 형태=gh pr | 사유=수리 런이 고친 변경의 PR 을 낸다\n'
     printf -- '- `사전 인가` | 형태=gh api -X PUT | 사유=수리 런이 리뷰를 거친 PR 을 머지한다\n'

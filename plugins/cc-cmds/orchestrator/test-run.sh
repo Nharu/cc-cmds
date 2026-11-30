@@ -343,7 +343,7 @@ write_manifest() {   # write_manifest <출력> [대상맵다이제스트override
     printf '**벽시계 마감**: 2026-08-26T09:00:00Z\n**시각 정합 마커**: 없음\n'
     printf '**사다리 가용 단 수**: 2\n**미선언 상황 처분**: park\n'
     [ -n "$pdig" ] && printf '**구속 다이제스트**: %s\n' "$pdig"
-    printf -- '- `종료 절` | id=C1 | 문면=네 슬라이스가 전부 머지됐다\n'
+    printf -- '- `종료 절` | id=C1 | 문면=네 슬라이스가 전부 머지됐다 | 근거 처분=런 안 사실\n'
   } > "$out"
 }
 
@@ -1945,6 +1945,67 @@ pt_case "근거 실행과 함께 쓴 근거 시점은 거부된다" "「근거 �
 pt_case "근거 실행만 단 같은 행은 통과한다 (위 거부가 근거 실행 쪽 결함이 아님)" 통과 \
   '- `종료 절` | id=C1 | 문면=아침에 사람이 남김 목록을 본다 | 근거 실행=sh scripts/probe.sh' \
   '- `사전 인가` | 형태=sh scripts/probe.sh | 사유=절 근거 실행'
+pt_case "근거 실행을 둘 단 행은 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=두 검사가 통과한다 | 근거 실행=sh scripts/probe.sh | 근거 실행=sh scripts/other.sh' \
+  '- `사전 인가` | 형태=sh scripts/probe.sh | 사유=절 근거 실행\n- `사전 인가` | 형태=sh scripts/other.sh | 사유=절 근거 실행'
+pt_case "같은 근거 실행을 두 번 쓴 행은 거부된다" "「근거 실행」이 중복됩니다: sh scripts/probe.sh" \
+  '- `종료 절` | id=C1 | 문면=검사가 통과한다 | 근거 실행=sh scripts/probe.sh | 근거 실행=sh scripts/probe.sh' \
+  '- `사전 인가` | 형태=sh scripts/probe.sh | 사유=절 근거 실행'
+pt_case "둘째 근거 실행이 사전 인가 행에 없으면 거부된다" "sh scripts/other.sh" \
+  '- `종료 절` | id=C1 | 문면=두 검사가 통과한다 | 근거 실행=sh scripts/probe.sh | 근거 실행=sh scripts/other.sh' \
+  '- `사전 인가` | 형태=sh scripts/probe.sh | 사유=절 근거 실행'
+
+# --- 종료 절 처분 — 킥오프가 요구하는 한 종류의 처분 ----------------------------
+#
+# The disposition check runs at a run's start (and in --preflight), outside
+# check_manifest, so a resumed run of an earlier manifest is not refused.
+pd_case() {   # pd_case <이름> <기대: 통과|거부 문면 조각> <종료 절 행> [<사전 인가 행>]
+  local out rc
+  pt_with "$3" "${4:-}"
+  out=$( ( check_manifest && clause_disposition_check ) 2>&1 ); rc=$?
+  if [ "$2" = "통과" ]; then
+    if [ "$rc" = "0" ]; then ok "$1"; else bad "$1" "거부됐다: $(printf '%s' "$out" | tail -1)"; fi
+  else
+    case "$rc|$out" in
+      0\|*) bad "$1" "통과했다" ;;
+      *"$2"*) ok "$1" ;;
+      *) bad "$1" "다른 사유로 거부됐다: $(printf '%s' "$out" | tail -1)" ;;
+    esac
+  fi
+}
+pd_case "처분 — 근거 처분=런 안 사실 은 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=런 안 사실'
+pd_case "처분 — 근거 처분=사람 확인 은 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=화면이 바뀌었다 | 근거 처분=사람 확인'
+pd_case "처분 — 근거 실행만 단 행은 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=검사가 통과한다 | 근거 실행=sh scripts/probe.sh' \
+  '- `사전 인가` | 형태=sh scripts/probe.sh | 사유=절 근거 실행'
+pd_case "처분 — 근거 시점=종단 뒤 만 단 행은 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=아침에 남김 목록을 본다 | 근거 시점=종단 뒤'
+pd_case "처분 — 필드 없이 문면이 런 보고서에서 읽는 행은 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=남김 목록을 런 보고서에서 읽는다'
+pd_case "처분 — 처분 없는 행은 거부된다" "행에 처분이 없습니다" \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
+pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」 또는 「런 안 사실」입니다" \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=나중에'
+pd_case "처분 — 근거 처분을 두 번 쓴 행은 거부된다" "「근거 처분」이 둘 이상입니다" \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=런 안 사실 | 근거 처분=런 안 사실'
+pd_case "처분 — 근거 처분과 근거 시점을 섞은 행은 거부된다" "처분 두 종류" \
+  '- `종료 절` | id=C1 | 문면=아침에 본다 | 근거 처분=사람 확인 | 근거 시점=종단 뒤'
+pd_case "처분 — 근거 처분과 근거 실행을 섞은 행은 거부된다" "처분 두 종류" \
+  '- `종료 절` | id=C1 | 문면=검사가 통과한다 | 근거 실행=sh scripts/probe.sh | 근거 처분=런 안 사실' \
+  '- `사전 인가` | 형태=sh scripts/probe.sh | 사유=절 근거 실행'
+pt_case "처분 없는 행도 check_manifest 는 통과한다 (이어받는 런이 거부되지 않는다)" 통과 \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
+# When the start check runs: --preflight always, a resume (--run-id) never,
+# and a fresh --manifest kickoff only while its ledger does not exist yet.
+check "처분 검사 시점 — --preflight 는 검사한다" "$(clause_disposition_due 1 "" && echo 검사 || echo 건너뜀)" "검사"
+check "처분 검사 시점 — --run-id 로 이어받으면 검사하지 않는다" "$(clause_disposition_due 0 20260825-deadbeef && echo 검사 || echo 건너뜀)" "건너뜀"
+check "처분 검사 시점 — 원장이 없는 새 킥오프는 검사한다" \
+  "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-absent.md"; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "검사"
+: > "$WORK/cd-present.md"
+check "처분 검사 시점 — 원장이 이미 있는 매니페스트는 검사하지 않는다" \
+  "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-present.md"; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
 write_manifest "$MF" "" ""
 write_manifest "$MF" "" "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)"
 
@@ -6127,6 +6188,17 @@ check "사전 점검 — 원격 있는 대상은 절단점 PR 에서도 통과�
 [ "$pf_rc" = 0 ] || printf 'NOTE: preflight stderr: %s\n' "$(tail -1 "$PF_ERR" 2>/dev/null)"
 check "사전 점검 — 원격 있는 대상의 통과도 실행 디렉터리와 원장을 만들지 않는다" "$(pf_nothing_made)" "없음"
 check "사전 점검 — --manifest 없는 --preflight 는 사용법 오류 2 다" "$(pf_run --preflight)" "2"
+write_manifest "$PF_MF" "" "" "main" "" "" "PR"
+awk '/^- `종료 절` /{ sub(/ \| 근거 처분=런 안 사실$/, "") } { print }' "$PF_MF" > "$PF_MF.t" && mv "$PF_MF.t" "$PF_MF"
+check "사전 점검 픽스처 — 처분 없는 종료 절 행을 만들었다" "$(grep -c '^- `종료 절` | id=C1 | 문면=네 슬라이스가 전부 머지됐다$' "$PF_MF")" "1"
+pf_rc=$(pf_run --manifest "$PF_MF" --preflight)
+pf_last=$(tail -1 "$PF_ERR" 2>/dev/null)
+case "$pf_rc:$pf_last" in
+  0:*) bad "사전 점검 (처분)" "처분 없는 종료 절이 통과했다" ;;
+  *"행에 처분이 없습니다"*) ok "사전 점검 — 처분 없는 종료 절이 기동 전에 거부된다" ;;
+  *) bad "사전 점검 (처분)" "거부는 됐으나 다른 이유였다 (rc=$pf_rc): $pf_last" ;;
+esac
+check "사전 점검 — 처분 거부가 실행 디렉터리와 원장을 만들지 않는다" "$(pf_nothing_made)" "없음"
 # 소비 집합은 fetch **이후**의 원격 추적 ref 집합이다 — 소비 지점이 `base_fetch` 를
 # 먼저 부르고 그다음 `base_sha` 를 부른다. 킥오프가 fetch 이전의 것을 보면 수용 집합이
 # 진부분집합이 되어, 서버에는 있는데 이 클론이 아직 가져오지 않은 베이스 브랜치가

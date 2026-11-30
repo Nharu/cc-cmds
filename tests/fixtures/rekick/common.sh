@@ -69,7 +69,8 @@ write_manifest() {
     printf '**벽시계 마감**: %s\n**시각 정합 마커**: 없음\n' "${P_DL:-$DL0}"
     [ -z "${P_AXES:-}" ] || printf '%s\n' "$P_AXES"
     printf '**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
-    printf -- '- `종료 절` | id=C1 | 문면=픽스처 절\n'
+    # P_CLSFX set to empty leaves the clause row without a disposition.
+    printf -- '- `종료 절` | id=C1 | 문면=픽스처 절%s\n' "${P_CLSFX- | 근거 처분=런 안 사실}"
     printf -- '- `사전 인가` | 형태=git worktree | 사유=픽스처\n'
     printf -- '- `자동 채택` | 판단 부류=%s | 상한=없음 | 심각도 상한=minor | 사유=픽스처\n' "${P_AUTOADOPT:-스테이지-재시도}"
     if [ -z "${P_NOIV:-}" ]; then
