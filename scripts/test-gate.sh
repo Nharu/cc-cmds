@@ -17371,7 +17371,7 @@ rm -f "$WORK/plan15v-shape.md"
 
 # ---------------------------------------------------------------------------
 # 15vp. The run-scope visual publish step: its readers, its halts and its grades
-# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition | anchors: 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다 ---
+# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting | anchors: 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
 #
 # The publish step is the fifth row of the run-scope table. It runs after the
 # visual step, publishes the screens at the one lane the host file pins, and
@@ -17549,6 +17549,20 @@ check "15vp: 다른 문서를 든 record 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" record "$2"' "$CC_ORCH/visual-config.sh" docs/other-design.md)" "등급 미상"
 check "15vp: assign 은 발행 단계에서도 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" assign "$2" "$3"' "$CC_ORCH/visual-config.sh" "$vp15_doc" a@example.com)" "등급 미상"
+# `canvas <doc>` reads the repository's system.md anywhere; `canvas <doc> --pin
+# <URL>` writes it outside the tree from the publish stage, on the run's own
+# document, as `record` does.
+vp15_url=https://claude.ai/design/p/15vp-ds-a
+check "15vp: canvas 는 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" canvas "$2"' "$CC_ORCH/visual-config.sh" "$vp15_doc")" "읽기"
+check "15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" canvas "$2" --pin "$3"' "$CC_ORCH/visual-config.sh" "$vp15_doc" "$vp15_url")" "트리밖쓰기"
+check "15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" canvas "$2" --pin "$3"' "$CC_ORCH/visual-config.sh" "$vp15_doc" "$vp15_url")" "등급 미상"
+check "15vp: 다른 문서를 든 canvas --pin 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" canvas "$2" --pin "$3"' "$CC_ORCH/visual-config.sh" docs/other-design.md "$vp15_url")" "등급 미상"
+check "15vp: URL 없는 canvas --pin 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" canvas "$2" --pin' "$CC_ORCH/visual-config.sh" "$vp15_doc")" "등급 미상"
 # `visual-check.sh pin` writes the binding copy outside the tree, from the
 # visual step and from the publish key's approved-screen reflection only, and
 # only on the run's own design document. `since-approval` is a read everywhere.
@@ -17677,6 +17691,10 @@ check "15vp: 발행 단계의 account 는 기기전역 선언으로 열린다" \
   "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" account "$vp15_doc")" "트리밖쓰기|열림"
 check "15vp: 발행 단계의 record 는 기기전역 선언으로 열린다" \
   "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" record "$vp15_doc")" "트리밖쓰기|열림"
+check "15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다" \
+  "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" canvas "$vp15_doc" --pin "$vp15_url")" "트리밖쓰기|열림"
+check "15vp: 발행 단계 밖의 canvas --pin 은 기기전역 선언으로 열리지 않는다" \
+  "$(vp15_reach 'S2#1' - 0 "$CC_ORCH/visual-config.sh" canvas "$vp15_doc" --pin "$vp15_url")" "등급 미상|기기전역/argv0-path"
 check "15vp: assign 은 같은 등급으로도 기기전역 선언으로 열리지 않는다" \
   "$(vp15_reach 'S2P#3' 트리밖쓰기 0 "$CC_ORCH/visual-config.sh" assign "$vp15_doc" a@example.com)" "트리밖쓰기|기기전역/argv0-path"
 check "15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다" \
@@ -17895,6 +17913,52 @@ check "15vp: 수정 횟수를 올린 기록은 같은 질문으로 읽히지 않
   "$(vp15 "$VP15/m.md" - '[ "$(gate_halt_record_step "$1")" = "$(gate_halt_record_step "$2")" ] || printf 다름' \
      "$VP15/R15VP/halt/S2P#6.md" "$VP15/R15VP/halt/S2P#7.md")" "다름"
 rm -f "$VP15/R15VP/halt/S2P#6.md" "$VP15/R15VP/halt/S2P#7.md"
+# The account canvas: a repository whose system.md names account B's artifact,
+# no canvas line, and a person's approval bound to the current tokens.css. The
+# publish stage, logged in as account A, calls the copy beside the gate: the
+# read form offers B's artifact as the first canvas, `--pin` writes A's own
+# line and leaves the artifact, the approval, and the sidecar's pin on the
+# normalized digest as they were. A tokens.css change then makes the canvas
+# stale and the approval wait again.
+mkdir -p "$VP15/bin"
+printf '#!/bin/sh\nprintf '"'"'{"loggedIn": true, "email": "%%s"}\\n'"'"' "$FAKE15VP_EMAIL"\n' > "$VP15/bin/claude"
+chmod +x "$VP15/bin/claude"
+url15vp_b='https://claude.ai/design/p/15vp-ds-b'
+url15vp_a='https://claude.ai/design/p/15vp-ds-a'
+{ printf '# 디자인 시스템 연결 — %s\n' "$WT"
+  printf '<!-- cc-visual-system v1; writer=visual; reader=visual; owner-doc=(없음); owner-repo=%s; NOT a design doc -->\n' "$WT"
+  printf '**아티팩트**: %s\n**출처**: 신규\n**tokens.css sha256**: %s\n' "$url15vp_b" "$tok15vp"
+  printf '**확인**: 사람 승인 — 문서 docs/fixture-design-15vp.md — tokens.css sha256 %s — 사람 답 S2P#1.md — 런 R15VP — 2026-11-04T09:00:00Z\n' "$tok15vp"
+} > "$SYS15VP"
+vp15_canvas() {  # vp15_canvas [--pin <URL>] — the helper beside the gate, as the publish stage calls it
+  ( cd "$WT" && PATH="$VP15/bin:$PATH" FAKE15VP_EMAIL=a.user@example.com XDG_CONFIG_HOME="$VP15/cfg" \
+      CC_PIPELINE_RUN_ID=R15VP CC_PIPELINE_VISUAL_PUBLISH=1 CC_PIPELINE_GATE="$CC_ORCH/gate.sh" \
+      bash "$CC_ORCH/visual-config.sh" canvas "$WT/docs/fixture-design-15vp.md" "$@" 2>&1 )
+}
+norm15vp=$(cd "$WT" && bash "$CC_ORCH/visual-check.sh" system "$WT/docs/fixture-design-15vp.md" 2>/dev/null)
+printf '# 시각 사이드카\n\n**상태**: 발행됨\n**디자인 시스템 sha256**: %s\n' "$norm15vp" > "$SC15VP"
+check "15vp: 계정 캔버스 줄 없이 다른 계정의 아티팩트만 있으면 첫 캔버스로 든다" \
+  "$(vp15_canvas)" "캔버스 없음 — 첫 캔버스 $url15vp_b"
+check "15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다" \
+  "$(vp15_canvas --pin "$url15vp_a")" "캔버스 $url15vp_a 일치"
+check "15vp: 고정한 캔버스를 읽으면 일치다" "$(vp15_canvas)" "캔버스 $url15vp_a 일치"
+check "15vp: 캔버스 고정은 아티팩트 줄을 그대로 둔다" \
+  "$(grep -c "^\*\*아티팩트\*\*: $url15vp_b\$" "$SYS15VP")" "1"
+check "15vp: 캔버스 고정은 계정 캔버스 줄 하나를 쓴다" \
+  "$(grep -c "^\*\*계정 캔버스\*\*: a.user@example.com · $url15vp_a · tokens.css sha256 $tok15vp\$" "$SYS15VP")" "1"
+check "15vp: 캔버스 고정 뒤에도 확인 줄은 사람 승인이다" \
+  "$(vp15 "$VP15/m.md" - 'visual_confirm_state "$DOC"')" "사람 승인 — 문서 docs/fixture-design-15vp.md"
+check "15vp: 캔버스 고정은 정규화 다이제스트를 바꾸지 않는다" \
+  "$(cd "$WT" && bash "$CC_ORCH/visual-check.sh" system "$WT/docs/fixture-design-15vp.md" 2>/dev/null)" "$norm15vp"
+check "15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다" \
+  "$(vp15 "$VP15/m.md" - 'visual_system_unpinned "$DOC"; printf "rc=%s" "$?"')" "rc=1"
+cp "$TOK15VP" "$VP15/tok.bak"
+printf ':root { --fixture-15vp: #111; }\n' > "$TOK15VP"
+check "15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다" "$(vp15_canvas)" "캔버스 $url15vp_a 뒤처짐"
+check "15vp: tokens.css 가 바뀌면 확인 줄은 사람을 기다린다" \
+  "$(vp15 "$VP15/m.md" - 'visual_confirm_waiting "$DOC"; printf "rc=%s" "$?"')" "rc=0"
+mv "$VP15/tok.bak" "$TOK15VP"
+rm -f "$SC15VP"
 if [ -n "$tokbak15vp" ]; then mv "$tokbak15vp" "$TOK15VP"; else rm -f "$TOK15VP"; fi
 if [ -n "$sysbak15vp" ]; then mv "$sysbak15vp" "$SYS15VP"; else rm -f "$SYS15VP"; rmdir "$(dirname "$SYS15VP")" 2>/dev/null || true; fi
 rm -f "$WT/docs/fixture-design-15vp.md"
@@ -17973,7 +18037,7 @@ for vpc15 in bash "sh -c"; do
       --surface 트리밖쓰기 --reach 런로컬 -- sh -c "$VPC15/visual-config.sh append zz-probe"
   fi
   case "$msg" in
-    *"a runner in front of \`visual-config.sh account|append|seed|record|assign\` or \`visual-check.sh pin\` is not graded"*)
+    *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
       ok "15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다 (${vpc15%% *})" ;;
     *) bad "15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다 (${vpc15%% *})" "rc=$rc $msg" ;;
   esac
@@ -18010,11 +18074,18 @@ case "$msg" in
   *"with \`CC_PIPELINE_RUN_DIR\` reassigned is refused"*) ok "15vp: record 행위의 CC_PIPELINE_RUN_DIR 재대입은 거부된다" ;;
   *) bad "15vp: record 행위의 CC_PIPELINE_RUN_DIR 재대입은 거부된다" "rc=$rc $msg" ;;
 esac
+gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
+  --surface 트리밖쓰기 --reach 기기전역 -- bash "$CC_ORCH/visual-config.sh" canvas docs/d.md --pin https://claude.ai/design/p/x
+case "$msg" in
+  *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
+    ok "15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다" ;;
+  *) bad "15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다" "rc=$rc $msg" ;;
+esac
 for vpc15 in record assign; do
   gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
     --surface 트리밖쓰기 --reach 런로컬 -- bash "$VPC15/visual-config.sh" "$vpc15" docs/d.md
   case "$msg" in
-    *"a runner in front of \`visual-config.sh account|append|seed|record|assign\` or \`visual-check.sh pin\` is not graded"*)
+    *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
       ok "15vp: 실행기 뒤의 시각 헬퍼 $vpc15 은 선언으로 열리지 않는다" ;;
     *) bad "15vp: 실행기 뒤의 시각 헬퍼 $vpc15 은 선언으로 열리지 않는다" "rc=$rc $msg" ;;
   esac
@@ -18022,7 +18093,7 @@ done
 gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
   --surface 트리밖쓰기 --reach 런로컬 -- bash "$CC_ORCH/visual-check.sh" pin docs/d.md
 case "$msg" in
-  *"a runner in front of \`visual-config.sh account|append|seed|record|assign\` or \`visual-check.sh pin\` is not graded"*)
+  *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
     ok "15vp: 실행기 뒤의 visual-check.sh pin 은 선언으로 열리지 않는다" ;;
   *) bad "15vp: 실행기 뒤의 visual-check.sh pin 은 선언으로 열리지 않는다" "rc=$rc $msg" ;;
 esac

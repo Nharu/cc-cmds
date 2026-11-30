@@ -3900,7 +3900,7 @@ gate_reach_disposition() {
     fi
     if [ "$cls" = "표" ] && [ "$graded" = "트리밖쓰기" ] && [ "$Geff" = "트리밖쓰기" ] \
        && [ "$X" = "0" ] && [ "${1##*/}" = "visual-config.sh" ] && gate_own_helper "$1"; then
-      case "${2:-}" in account|append|record) return 0 ;; esac
+      case "${2:-}" in account|append|record|canvas) return 0 ;; esac
     fi
     case "$1" in */*) printf '기기전역\targv0-path\t-'; return 0 ;; esac
     # A MOBILE DEVICE ACT carries checks of its own, and none of them is a
@@ -8239,11 +8239,15 @@ surface_of_argv0() {
     # document's account record with the login value, which only the visual
     # publish stage does, and only on the run's own design document
     # (`gate_visual_doc_is_run_doc`): another document's record would let the
-    # stage choose the account it is checked against. `append` adds one
+    # stage choose the account it is checked against. `canvas <doc>` reads this
+    # login's design system canvas line from the repository's `system.md`;
+    # `canvas <doc> --pin <URL>` writes that line with the login value under
+    # the same two conditions as `record`, so a stage pins only its own
+    # account's canvas and only for the run's own document. `append` adds one
     # forbidden-list line, and only on the person's `승인` to the candidate the
-    # line names (`gate_ban_append_answer`). All three land outside the tree on
-    # this machine, so the stage declares them `기기전역`, and the
-    # machine-global cell of `gate_reach_disposition` opens exactly the three
+    # line names (`gate_ban_append_answer`). All four writes land outside the
+    # tree on this machine, so the stage declares them `기기전역`, and the
+    # machine-global cell of `gate_reach_disposition` opens exactly the four
     # this row grades `트리밖쓰기`. Anywhere else, and every other subcommand — `assign`, a
     # person's assignment, among them — writes the settings home, an account
     # record or the sidecar, which is the seat's work, so they take the unknown
@@ -8269,6 +8273,14 @@ surface_of_argv0() {
           fi ;;
         append)
           if [ "$#" -eq 2 ] && gate_ban_append_answer "$2" >/dev/null; then printf '트리밖쓰기'; else printf '등급 미상'; fi ;;
+        canvas)
+          if [ "$#" -eq 2 ]; then
+            printf '읽기'
+          elif [ "$#" -eq 4 ] && [ "$3" = "--pin" ] && gate_caller_is_visual_publish_stage && gate_visual_doc_is_run_doc "$2"; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
         *)        printf '등급 미상' ;;
       esac ;;
     visual-check.sh)
@@ -39387,9 +39399,11 @@ gate_argv_visual_helper_write() {
   # gate_argv_visual_helper_write <argv...> — 0 when some word of argv, read
   # with quotes and shell punctuation turned into blanks, names
   # `visual-config.sh` and the word after it is `account`, `append`, `seed`,
-  # `record` or `assign`, the subcommands that write the host files or a
-  # document's account record, or names `visual-check.sh` and the word after
-  # it is `pin`, which writes the binding copy. The peel above stops at the
+  # `record`, `assign` or `canvas`, the subcommands that write the host files,
+  # a document's account record or the repository's `system.md` (`canvas`
+  # matches by name, so its read form behind a runner is refused too), or
+  # names `visual-check.sh` and the word after it is `pin`, which writes the
+  # binding copy. The peel above stops at the
   # launchers whose operands the table reads; `find -exec`, `xargs`, `sudo`
   # and an interpreter (`bash <copy> append …`, `sh -c '<copy> append …'`)
   # run a helper the same way and name it only as a word further in, so this
@@ -39402,7 +39416,7 @@ gate_argv_visual_helper_write() {
       w=$(printf '%s' "$w" | tr "\"'\`;&|()<>" '            ')
       for t in $w; do
         case "${prev##*/}:$t" in
-          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-check.sh:pin) exit 0 ;;
+          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:canvas|visual-check.sh:pin) exit 0 ;;
         esac
         prev=$t
       done
@@ -55941,7 +55955,7 @@ gate_act_cell_front() {
     # marker check would be all that stands before the host forbidden list —
     # and the caller sets that environment. The gate's own copy is graded only
     # when it is called directly, so no interpreter spelling is needed for it.
-    warn "axis 2 \`등급 미상\` — a runner in front of \`visual-config.sh account|append|seed|record|assign\` or \`visual-check.sh pin\` is not graded, and no declaration opens it; the gate's own copy is graded only when called directly"
+    warn "axis 2 \`등급 미상\` — a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded, and no declaration opens it; the gate's own copy is graded only when called directly"
     [ "$verb" = "plan" ] || exit "$GATE_EXIT_VOCAB"
   fi
   if gate_argv_visual_account_rundir "$@"; then

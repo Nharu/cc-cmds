@@ -91,7 +91,9 @@
 #              a fixed constant, the artifact line is put back to unpublished,
 #              a file without one hashes whole, no system.md prints (없음);
 #              --owner is 0 for this document's sidecar whatever its record
-#              and 1 for each reason, and argument errors are 2
+#              and 1 for each reason, and argument errors are 2; adding or
+#              updating an account canvas line moves neither the normalized
+#              digest nor the confirm reading
 #   scan assets  an expanded asset region equal to its asset file's render
 #              drops the token-color inside it and keeps external-ref and the
 #              findings outside it; a region with other bytes, a start line
@@ -1164,6 +1166,26 @@ confirm_case() { # <label> <want>
   out=$(bash "$CHECK" confirm "$RDOC" 2>&1) || rc=$?
   [ "$rc $out" = "0 $2" ] && pass "confirm: $1" || fail "confirm $1 = ${rc} ${out}"
 }
+# Account canvas lines sit after `**tokens.css sha256**`; the normalized
+# digest drops them and the confirmation reading never looks at them, so
+# adding or updating one moves neither.
+add_canvas() { # <line> — insert after the tokens line of system.md
+  LC_ALL=C awk -v l="$1" '{ print } index($0, "**tokens.css sha256**: ") == 1 { print l }' "$RSYS" > "$RSYS.new"
+  mv "$RSYS.new" "$RSYS"
+}
+CANVA="**계정 캔버스**: a.user@example.com · https://claude.ai/design/p/0000-ds-a · tokens.css sha256 ${TOKSHA}"
+write_system "conf=${OKL}"; base_norm=$(bash "$CHECK" system "$RDOC"); base_conf=$(bash "$CHECK" confirm "$RDOC")
+add_canvas "$CANVA"
+grep -qxF "$CANVA" "$RSYS" || fail "system: 계정 캔버스 줄 픽스처가 써지지 않았다"
+add_norm=$(bash "$CHECK" system "$RDOC"); add_conf=$(bash "$CHECK" confirm "$RDOC")
+add_canvas "**계정 캔버스**: b.user@example.com · https://claude.ai/design/p/0000-ds-b · tokens.css sha256 $(printf '%064d' 0)"
+two_norm=$(bash "$CHECK" system "$RDOC"); two_conf=$(bash "$CHECK" confirm "$RDOC")
+[ "$base_norm" = "$add_norm" ] && [ "$base_norm" = "$two_norm" ] \
+  && pass "system: 계정 캔버스 줄을 더하거나 고쳐도 정규화 다이제스트가 그대로다" \
+  || fail "system: 계정 캔버스 줄이 정규화 다이제스트를 바꿨다 (${base_norm:0:12} / ${add_norm:0:12} / ${two_norm:0:12})"
+[ "$base_conf" = '사람 승인 — 문서 docs/reuse.md' ] && [ "$add_conf" = "$base_conf" ] && [ "$two_conf" = "$base_conf" ] \
+  && pass "confirm: 계정 캔버스 줄을 더하거나 고쳐도 확인 판독이 그대로다" \
+  || fail "confirm: 계정 캔버스 줄이 확인 판독을 바꿨다 (${base_conf} / ${add_conf} / ${two_conf})"
 write_system
 confirm_case "확인 줄이 없으면 확인 없음" "확인 없음"
 write_system "conf=${WAITL}"

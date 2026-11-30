@@ -7,7 +7,7 @@
 - **토큰 값은 정규화하지 않는다.** `oklch(...)`, `#rrggbb`, `rgb(...)`, `hsl(...)` 을 쓰인 바이트 그대로 둔다. 색 공간 변환이 필요한 스택이면 그 변환은 토큰을 소비하는 구현의 몫이다.
 - **테마 래퍼를 축자로 보존한다.** `@media (prefers-color-scheme: dark)` 나 `:root[data-theme="dark"]` 봉투를 벗기지 않는다 — 벗기면 어두운 테마 토큰이 조건 없이 걸려 테마 전환이 깨진다.
 - `tokens.css` 는 사용자 정의 속성 블록만 담고, `</style` 를 (대소문자 무관하게) 담지 않는다 — 화면 머리의 토큰 블록(§2)에 바이트 그대로 들어가기 때문이다. `tokens.md` 는 토큰마다 한 줄 `--이름` → 값 → 쓰임을 분류 표제(`### 색`, `### 간격`, `### 그림자`, `### 글꼴`, `### 모서리` … 실제로 있는 것만) 아래 적는다.
-- Design System 아티팩트에 올리는 목록은 `project/tokens.json` 의 `{"tokens":[{"name","value","usage"}]}` 꼴이다. `tokens.css` 의 사용자 정의 속성마다 `name` 은 속성 이름, `value` 는 값을 바이트 그대로, `usage` 는 `tokens.md` 의 쓰임이다. 테마 래퍼는 목록에 담지 않고 `tokens.css` 에 남는다. 이 목록은 레포에 두지 않는다. 화면 캔버스가 디자인 시스템을 쓸 때는 같은 목록을 `project/ds/<폴더>/tokens.json` 사본으로 싣고 색인의 `designSystems` 에 기록한다.
+- Design System 아티팩트에 올리는 목록은 `project/tokens.json` 의 `{"tokens":[{"name","value","usage"}]}` 꼴이다. `tokens.css` 의 사용자 정의 속성마다 `name` 은 속성 이름, `value` 는 값을 바이트 그대로, `usage` 는 `tokens.md` 의 쓰임이다. 테마 래퍼는 목록에 담지 않고 `tokens.css` 에 남는다. 이 목록은 레포에 두지 않는다. 화면 캔버스가 디자인 시스템을 쓸 때는 같은 꼴의 목록을 `project/ds/<폴더>/tokens.json` 에 싣되, 그 목록은 발행하는 그 자리에서 로컬 `tokens.css`·`tokens.md` 로 만든다. 다른 아티팩트에서 파일을 복사하지 않고, 화면 발행은 디자인 시스템 URL 을 읽지도(K3 포함) 원본으로 가리키지도 않는다 — 디자인 시스템 캔버스는 계정마다 따로 있어(`sidecar.md` §3 의 `**계정 캔버스**`) 다른 계정의 런이 열 수 없다. 색인의 `designSystems` 항목은 그 폴더를 가리킨다.
 
 ## 2. 화면 생성 규칙
 
