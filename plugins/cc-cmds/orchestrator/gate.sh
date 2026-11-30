@@ -8036,7 +8036,7 @@ surface_of_argv0() {
   # the worktree is an arbitrary program, so it takes `등급 미상` like any other
   # command the table has no row for, and the refusal that grade carries.
   case "$cmd" in
-    clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py)
+    clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     visual-config.sh|visual-check.sh|visual-capture.sh)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
@@ -8156,6 +8156,20 @@ surface_of_argv0() {
     # writing, takes no output operand and reaches no network, so it is a read.
     cc-team-nonce.sh)
       printf '읽기' ;;
+    # The lead read-set bundler: an unattended design lead calls it once to
+    # receive the spans its `## Lead read set` table names, one file per phase.
+    # `bundle` reads skill files under the plugin copy beside this gate and,
+    # when the run's interview record exists, files under the repository top;
+    # it writes only under `${CC_PIPELINE_RUN_DIR}/lead-read/`, a path it
+    # computes from the environment rather than takes as an operand, and
+    # reaches no network. That is an out-of-tree write, the same grade as the
+    # witness directory rows above. Any other subcommand, or none, is a usage
+    # error the helper refuses, and the table has no grade to give it.
+    lead-read-set.sh)
+      case "${1:-}" in
+        bundle) printf '트리밖쓰기' ;;
+        *)      printf '등급 미상' ;;
+      esac ;;
     # The similar-item lookup. Called with no offline flag it sends issue titles
     # and bodies to a classification model off this machine — whether a key is
     # present is only known at run time, so argv cannot prove the send does not

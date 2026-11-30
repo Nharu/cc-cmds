@@ -12882,6 +12882,22 @@ graded_as '읽기' '경로로 부른 nonce 스크립트도 같다' \
   -- /opt/cc/plugins/cc-cmds/orchestrator/cc-team-nonce.sh rev-a@round-1
 graded_as '워크트리쓰기' '인터프리터를 앞에 둔 nonce 스크립트는 등급이 되돌아간다' \
   -- bash /opt/cc/plugins/cc-cmds/orchestrator/cc-team-nonce.sh rev-a@round-1
+# The lead read-set bundler is one of the gate's own helpers, so it is graded
+# by where it is: the file beside this gate, called with `bundle`, writes only
+# under the run directory. Any other subcommand, or none, has no grade; the
+# same name in another directory is a program the table knows nothing about;
+# and an interpreter in front takes the row away as it does for the witness
+# helpers above.
+graded_as '트리밖쓰기' '게이트 옆 묶음 도우미의 bundle 은 트리 밖을 쓴다' \
+  -- "$CC_ORCH/lead-read-set.sh" bundle --lead design-solo-unattended --dispatch 드라이버
+graded_as '워크트리쓰기' '인터프리터를 앞에 둔 묶음 도우미는 등급이 되돌아간다' \
+  -- bash "$CC_ORCH/lead-read-set.sh" bundle --lead design-solo-unattended --dispatch 드라이버
+graded_as '등급 미상' '묶음 도우미의 다른 하위 명령은 등급 미상이다' \
+  -- "$CC_ORCH/lead-read-set.sh" list --lead design-solo-unattended
+graded_as '등급 미상' '하위 명령 없는 묶음 도우미는 등급 미상이다' \
+  -- "$CC_ORCH/lead-read-set.sh"
+graded_as '등급 미상' '이름만 같은 다른 경로의 묶음 도우미는 등급 미상이다' \
+  -- /opt/cc/plugins/cc-cmds/orchestrator/lead-read-set.sh bundle --lead design-solo-unattended --dispatch 드라이버
 
 # The similar-item lookup. Its default path calls a remote judge, so an
 # adapter read is an external act unless the two local-only switches say
@@ -78976,6 +78992,22 @@ if [ "$rc" != 0 ] && cmp -s "$u121_w" "$TG/u121-d1.copy" && [ -f "$u121_d3" ]; t
 else
   bad "121: 이미 게시된 증인은 덮지 않는다" "rc=$rc $msg"
 fi
+
+# --- 리드 읽기 묶음 도우미 한 번 -------------------------------------------------
+# 설계 리드는 게이트 옆 도우미를 절대 경로로 부르고, 출력 디렉터리는 인자가 아니라
+# 도우미가 `CC_PIPELINE_RUN_DIR`·`CC_PIPELINE_STAGE_ID` 에서 계산한다. 그 호출이
+# `트리밖쓰기`·`런로컬` 선언으로 게이트를 지나 `파견전.md` 를 쓰는지 잰다.
+u121_lrs="$CC_ORCH/lead-read-set.sh"
+msg=$( cd "$TG_WT" && env "${U121_ENV_S[@]}" CC_PIPELINE_RUN_DIR="$TG_RD" PATH="$TG/bin:$PATH" bash "$GATE" exec \
+         --manifest "$TG_M" --target a --segment SA --cutpoint 커밋 --surface 트리밖쓰기 --reach 런로컬 \
+         --snapshot-digest "$(u121_H s)" --rationale x --emit-digest \
+         -- "$u121_lrs" bundle --lead design-solo-unattended --dispatch 드라이버 2>&1 ); rc=$?
+if [ "$rc" = 0 ] && [ -s "$TG_RD/lead-read/SA-1/파견전.md" ]; then
+  ok "121: 리드 읽기 묶음 도우미 한 번의 exec 가 파견전 묶음을 쓴다"
+else
+  bad "121: 리드 읽기 묶음 도우미 한 번의 exec 가 파견전 묶음을 쓴다" "rc=$rc 묶음=$( [ -s "$TG_RD/lead-read/SA-1/파견전.md" ] && echo 있음 || echo 없음) $msg"
+fi
+rm -rf "$TG_RD/lead-read"
 
 # --- (다) 스테이지 다이제스트, 종단 ----------------------------------------------
 # 일상 exec 행 16개 — 라우터의 여덟 행 창이라면 두 번 밀려났을 거리다.
