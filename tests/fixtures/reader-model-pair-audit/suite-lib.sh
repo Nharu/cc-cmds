@@ -1,5 +1,6 @@
-# Helpers shared by scripts/test-reader-model-pair-audit.sh and
-# scripts/test-reader-model-pair-audit-part2.sh. Sourced, never run: each suite
+# Helpers shared by scripts/test-reader-model-pair-audit.sh,
+# scripts/test-reader-model-pair-audit-part2.sh and
+# scripts/test-reader-model-pair-audit-part3.sh. Sourced, never run: each suite
 # sets up its own environment (work directory, variables, cleanup trap) before
 # sourcing this file, and defines `repo_root`, `runner` and `tmp`. The
 # functions read and set the suite's globals (`passed`, `failures`, `main`,

@@ -508,6 +508,7 @@ LINT_TESTS := \
 	scripts/test-reader-model-compare.sh \
 	scripts/test-reader-model-pair-audit.sh \
 	scripts/test-reader-model-pair-audit-part2.sh \
+	scripts/test-reader-model-pair-audit-part3.sh \
 	scripts/test-review-seat-promotion-compare.sh \
 	scripts/test-review-seat-promotion-pair.sh \
 	scripts/test-measure-audit-findings.sh \

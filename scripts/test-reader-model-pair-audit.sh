@@ -9,10 +9,12 @@
 # manifest check. Nothing is billed: a `claude` placed first on PATH fails the
 # suite if it is ever called, and no run directory or seat log may appear.
 #
-# Of the unattended scenarios through the stub gate, this file runs the
-# selection with its reserves and the halt outside the policy table; the
-# others run in scripts/test-reader-model-pair-audit-part2.sh. The helpers both
-# files use are in tests/fixtures/reader-model-pair-audit/suite-lib.sh.
+# This file runs the scenarios that share the dry run's state (the surface
+# checks, usage, the dry run with its cost ceiling, dry2, opusref, short and
+# status). The unattended scenarios through the stub gate read none of that
+# state and run in scripts/test-reader-model-pair-audit-part2.sh and
+# scripts/test-reader-model-pair-audit-part3.sh. The helpers the three files
+# use are in tests/fixtures/reader-model-pair-audit/suite-lib.sh.
 
 set -euo pipefail
 
@@ -373,58 +375,6 @@ if awk -v a="$s0" -v b="$s1" 'BEGIN { exit !(b - a == 152.5) }'; then
 else
   fail "status: spent went from '$s0' to '$s1', not up by 152.5"
 fi
-
-# ---- unattended runs through a stub gate -----------------------------------------
-
-stub_env
-
-# 1. Reserves in the selection.
-stub_sc u-sel
-EU=20261022-000000a1
-xr run --exp-id "$EU" --budget-usd 1000
-s7="$(x7 "$EU")/selection.tsv"
-got=$(awk -F'\t' '$7 ~ /^(선정|예비) / { print $7 "=" $1 }' "$s7" | LC_ALL=C sort | tr '\n' ' ')
-[[ "$got" == "선정 1=docs-c1.md 선정 2=docs-c3.md 선정 3=docs-c4.md 선정 4=docs-c6.md 선정 5=docs-c7.md 예비 1-1=docs-c2.md 예비 3-1=docs-c5.md " ]] \
-  && pass "unattended: seven candidates give five picks and the reserves 예비 1-1 and 예비 3-1" || fail "unattended: selection is '$got'"
-if [[ "$rc" == "0" ]] && all_valid "$EU" && [[ "$(gacts)" == "30" ]] && case "$(verdict7 "$EU")" in "# verdict: "*) true ;; *) false ;; esac; then
-  pass "unattended: with nothing to stop on, fifteen runs are collected and a verdict is written"
-else
-  fail "unattended: plain run gave exit $rc with $(gacts) acts / $(verdict7 "$EU")"; cat "$sc/out" >&2
-fi
-if [[ -s "$STUB_ENV_LOG" ]] && grep -qx 'STUB_GATE_LOG' "$STUB_ENV_LOG" && ! grep -q '^READER_EXP_' "$STUB_ENV_LOG"; then
-  pass "surface: no READER_EXP_* variable reaches the gate a stage is launched through"
-else
-  fail "surface: the gate saw $(grep -c '^READER_EXP_' "$STUB_ENV_LOG" || true) READER_EXP_* name(s)"
-fi
-
-# 3. A halt outside the table: the slot's remaining branches do not run, and
-# the reserve runs all three.
-stub_sc u-norec
-EN=20261022-000000a3
-export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=norec STUB_ONLY_DOC=docs/c1.md
-xr run --exp-id "$EN" --budget-usd 1000
-t1="$READER_EXP_STATE_ROOT/$EN/doc-1.try1"
-skipped=0
-for br in sonnet opus-2; do
-  r=$(awk -F'\t' '$1 == "run" { print $2 }' "$t1/$br.state" 2>/dev/null || true)
-  [[ -n "$r" ]] && ! grep -qF "$r" "$STUB_GATE_LOG" || skipped=1
-done
-case "$(att "$EN" 1 5)" in
-  "opus-1: 추천 없는 중단 — 고정 정책 밖 (- / -); sonnet: 돌리지 않음; opus-2: 돌리지 않음") areason=1 ;;
-  *) areason=0 ;;
-esac
-if [[ "$rc" == "0" && "$skipped" == "0" && "$areason" == "1" && "$(att "$EN" 1 3)" == "선정 1" && "$(att "$EN" 1 6)" == "$t1" && -d "$t1" ]] \
-   && all_valid "$EN" && [[ "$(dcol "$EN" 1 2)" == "docs/c2.md" ]]; then
-  pass "unattended: a halt outside the table stops the slot's other branches, is kept as an attempt, and 예비 1-1 runs all three"
-else
-  fail "unattended: replacement gave exit $rc (skipped ${skipped}, attempt '$(att "$EN" 1 5)', doc 1 '$(dcol "$EN" 1 2)')"; cat "$sc/out" >&2
-fi
-
-# 7. Nothing billed and nothing waits on a person. The passing line of this
-# check is printed by the second file over its own calls; here it only fails,
-# over the calls of this file.
-nothing_billed_or_waiting || fail "unattended: claude called or a call waited on a person (exit 3 seen: ${saw3})"
-unset READER_EXP_GATE
 
 echo "test-reader-model-pair-audit: ${passed} passed, ${failures} failed"
 (( failures == 0 ))

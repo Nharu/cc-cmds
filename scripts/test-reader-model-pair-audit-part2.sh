@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Test scripts/reader-model-pair-audit.sh through the stub gate: the second
-# half of scripts/test-reader-model-pair-audit.sh, split off so that neither
-# file takes the whole run. This file runs the unattended scenarios other than
-# the selection with its reserves and the halt outside the policy table (the
-# work root surface check, the policy answer, the approval and ended-run
-# replacements, the exhausted slot and the budget), and prints the "nothing
-# billed and nothing waits on a person" line over its own calls; the first file
-# checks the same over its calls and prints only a failure.
+# Test scripts/reader-model-pair-audit.sh through the stub gate: the second of
+# the three files of scripts/test-reader-model-pair-audit.sh, split so that no
+# file takes the whole run. This file runs the work root surface check, the
+# policy answer, the halt outside the policy table and the ended-run
+# replacement, and checks "nothing billed and nothing waits on a person" over
+# its own calls, printing only a failure; scripts/test-reader-model-pair-audit-part3.sh
+# prints the passing line over its calls.
 #
 # Every input is synthetic, built the same way as in the first file by
 # tests/fixtures/reader-model-pair-audit/suite-lib.sh: a git repository under
@@ -80,16 +79,27 @@ else
   fail "unattended: policy gave exit $rc with $pha answers"; cat "$sc/out" >&2
 fi
 
-# 4. An approval is replaced the same way.
-stub_sc u-wait
-EW=20261022-000000a4
-export STUB_GATE_MODE=wait STUB_ONLY_DOC=docs/c4.md
-xr run --exp-id "$EW" --budget-usd 1000
-case "$(att "$EW" 3 5)" in "opus-1: 승인 대기; "*) wreason=1 ;; *) wreason=0 ;; esac
-if [[ "$rc" == "0" && "$wreason" == "1" && "$(dcol "$EW" 3 2)" == "docs/c5.md" ]] && all_valid "$EW"; then
-  pass "unattended: an approval makes the branch invalid (승인 대기) and 예비 3-1 replaces the document"
+# 3. A halt outside the table: the slot's remaining branches do not run, and
+# the reserve runs all three.
+stub_sc u-norec
+EN=20261022-000000a3
+export STUB_GATE_MODE=handoff STUB_HANDOFF=중단 STUB_HALT=norec STUB_ONLY_DOC=docs/c1.md
+xr run --exp-id "$EN" --budget-usd 1000
+t1="$READER_EXP_STATE_ROOT/$EN/doc-1.try1"
+skipped=0
+for br in sonnet opus-2; do
+  r=$(awk -F'\t' '$1 == "run" { print $2 }' "$t1/$br.state" 2>/dev/null || true)
+  [[ -n "$r" ]] && ! grep -qF "$r" "$STUB_GATE_LOG" || skipped=1
+done
+case "$(att "$EN" 1 5)" in
+  "opus-1: 추천 없는 중단 — 고정 정책 밖 (- / -); sonnet: 돌리지 않음; opus-2: 돌리지 않음") areason=1 ;;
+  *) areason=0 ;;
+esac
+if [[ "$rc" == "0" && "$skipped" == "0" && "$areason" == "1" && "$(att "$EN" 1 3)" == "선정 1" && "$(att "$EN" 1 6)" == "$t1" && -d "$t1" ]] \
+   && all_valid "$EN" && [[ "$(dcol "$EN" 1 2)" == "docs/c2.md" ]]; then
+  pass "unattended: a halt outside the table stops the slot's other branches, is kept as an attempt, and 예비 1-1 runs all three"
 else
-  fail "unattended: approval gave exit $rc, attempt '$(att "$EW" 3 5)'"; cat "$sc/out" >&2
+  fail "unattended: replacement gave exit $rc (skipped ${skipped}, attempt '$(att "$EN" 1 5)', doc 1 '$(dcol "$EN" 1 2)')"; cat "$sc/out" >&2
 fi
 
 # 4b. A run that ended while the gate held the wait refuses the seat's call
@@ -105,41 +115,10 @@ else
   fail "unattended: ended run gave exit $rc, attempt '$(att "$EE" 3 5)'"; cat "$sc/out" >&2
 fi
 
-# 5. A slot with no reserve stays invalid and the verdict is 판정 불가.
-stub_sc u-exhaust
-EX=20261022-000000a5
-export STUB_GATE_MODE=wait STUB_ONLY_DOC=docs/c3.md
-xr run --exp-id "$EX" --budget-usd 1000
-case "$(dcol "$EX" 2 7)" in "opus-1: 승인 대기; "*" — 예비 소진") xreason=1 ;; *) xreason=0 ;; esac
-if [[ "$rc" == "0" && "$xreason" == "1" && "$(dcol "$EX" 2 4)" == "무효" && "$(verdict7 "$EX")" == "# verdict: 판정 불가" ]]; then
-  pass "unattended: a slot with no reserve keeps its invalid row (예비 소진), 판정 불가, exit 0"
-else
-  fail "unattended: exhausted slot gave exit $rc, row '$(dcol "$EX" 2 7)', $(verdict7 "$EX")"; cat "$sc/out" >&2
-fi
-
-# 6. The budget closes with a verdict, and a larger budget carries on.
-stub_sc u-budget
-EB=20261022-000000a6
-xr run --exp-id "$EB" --budget-usd 159
-case "$(dcol "$EB" 2 7)$(dcol "$EB" 5 7)" in "예산 상한 — budget guard — "*"예산 상한 — budget guard — "*) breason=1 ;; *) breason=0 ;; esac
-if [[ "$rc" == "4" && -f "$(x7 "$EB")/report.md" && "$breason" == "1" && "$(dcol "$EB" 1 4)" == "유효" && "$(dcol "$EB" 2 6)" == "무효" ]]; then
-  pass "unattended: spent 10 + 150 > 159 closes with exit 4, a report, and 예산 상한 rows for the unfinished documents"
-else
-  fail "unattended: budget gave exit $rc, rows '$(dcol "$EB" 2 7)' / '$(dcol "$EB" 5 7)'"; cat "$sc/out" >&2
-fi
-xr run --exp-id "$EB" --budget-usd 1000
-if [[ "$rc" == "0" && "$(gacts)" == "30" ]] && all_valid "$EB"; then
-  pass "unattended: a larger budget restores the closed documents and finishes them without rerunning a collected branch"
-else
-  fail "unattended: resume after the budget gave exit $rc with $(gacts) acts"; cat "$sc/out" >&2
-fi
-
-# 7. Nothing billed and nothing waits on a person.
-if nothing_billed_or_waiting; then
-  pass "unattended: the claude stand-in was never called, no call exited 3, nothing was left for a person"
-else
-  fail "unattended: claude called or a call waited on a person (exit 3 seen: ${saw3})"
-fi
+# 7. Nothing billed and nothing waits on a person. The passing line of this
+# check is printed by the third file over its own calls; here it only fails,
+# over the calls of this file.
+nothing_billed_or_waiting || fail "unattended: claude called or a call waited on a person (exit 3 seen: ${saw3})"
 unset READER_EXP_GATE
 
 echo "test-reader-model-pair-audit-part2: ${passed} passed, ${failures} failed"
