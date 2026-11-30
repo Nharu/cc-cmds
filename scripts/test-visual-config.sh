@@ -40,6 +40,16 @@
 #              with no value; allowed inside a run with no marker
 #   share      not a subcommand: a usage error (exit 2) even with a `share =`
 #              line in claude-design
+#   canvas     the account canvas lines of system.md: the first canvas, an
+#              unpublished file, another account's line naming the artifact
+#              URL, 일치 and 뒤처짐 (tokens.css changed or gone); --pin adds a
+#              line in place, updates the sha256 of the same URL, refuses
+#              another URL (캔버스 이미 있음) and another account's URL;
+#              addresses compare case-insensitively; two lines for one account
+#              or one URL, a line outside the form, an unreadable login, a
+#              foreign owner-repo and a missing system.md exit 1; no output
+#              carries `@`; inside a run the read form runs with no marker and
+#              --pin only with the marker and the copy beside the gate
 #   models     defaults, overrides, an out-of-vocabulary value and an unknown
 #              key reported
 #   seed       copies only when the host file is absent; writes nothing when
@@ -504,6 +514,137 @@ mkdir -p "$HS/config/cc-cmds"
 printf '%s\n' 'account = design.owner@example.com' 'share = human.cc@example.com' > "$HS/config/cc-cmds/claude-design"
 vc "$HS" CC_PIPELINE_RUN_ID=20261012-deadbeef -- share
 [ "$RC" = 2 ] && [ ! -s "$T/out" ] && pass "share: 알 수 없는 부속 명령이라 사용법 오류 (종료 2)" || fail "share = ${RC} $(cat "$T/out")"
+
+# --- canvas -------------------------------------------------------------------
+# The account canvas lines of the repository's system.md: this login's line
+# is read and pinned; another account's line and the first canvas
+# (`**아티팩트**`) are told apart; no output carries an address.
+HC="$T/h-canvas"
+mkdir -p "$HC/config/cc-cmds"
+SYSD="$DRP/docs/visual-system"
+SYS="$SYSD/system.md"
+URL_B='https://claude.ai/design/p/0000-ds-b'
+URL_A='https://claude.ai/design/p/0000-ds-a'
+write_sys() { # <artifact value> [extra line...]
+  mkdir -p "$SYSD"
+  local art=$1
+  shift
+  {
+    printf '# 디자인 시스템 연결 — %s\n' "$DRP"
+    printf '<!-- cc-visual-system v1; writer=visual; reader=visual; owner-doc=(없음); owner-repo=%s; NOT a design doc -->\n' "$DRP"
+    printf '**아티팩트**: %s\n' "$art"
+    printf '**출처**: 신규\n'
+    printf '**tokens.css sha256**: %s\n' "$(shasum -a 256 "$SYSD/tokens.css" | awk '{print $1}')"
+    [ $# = 0 ] || printf '%s\n' "$@"
+    printf '**금지 해제**: gradient-text — 로고\n'
+  } > "$SYS"
+}
+mkdir -p "$SYSD"
+printf '%s\n' ':root { --ink: #111; }' > "$SYSD/tokens.css"
+TOK=$(shasum -a 256 "$SYSD/tokens.css" | awk '{print $1}')
+cv() { # <email> [args...]
+  local em=$1
+  shift
+  vc "$HC" FAKE_CLAUDE_EMAIL="$em" -- canvas "$DOC" "$@"
+}
+canvas_outputs=''
+note_out() { canvas_outputs="$canvas_outputs$(cat "$T/out" "$T/err")"; }
+
+write_sys "$URL_B"
+cv a.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 없음 — 첫 캔버스 $URL_B" ] \
+  && pass "canvas: 계정 줄 없이 아티팩트만 있으면 첫 캔버스" || fail "canvas 첫 캔버스 = ${RC} $(cat "$T/out")"
+write_sys '(미발행)'
+cv a.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = '캔버스 없음' ] && pass "canvas: 미발행이면 캔버스 없음" || fail "canvas 미발행 = ${RC} $(cat "$T/out")"
+write_sys "$URL_B" "**계정 캔버스**: b.user@example.com · $URL_B · tokens.css sha256 $TOK"
+cv a.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = '캔버스 없음' ] \
+  && pass "canvas: 다른 계정 줄이 아티팩트 URL 을 적었으면 캔버스 없음" || fail "canvas 다른 계정 아티팩트 = ${RC} $(cat "$T/out")"
+cv B.User@Example.COM; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_B 일치" ] \
+  && pass "canvas: 이 계정 줄의 sha256 이 같으면 일치(주소 대소문자 무시)" || fail "canvas 일치 = ${RC} $(cat "$T/out")"
+printf '%s\n' ':root { --ink: #222; }' > "$SYSD/tokens.css"
+cv b.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_B 뒤처짐" ] && pass "canvas: tokens.css 가 바뀌면 뒤처짐" || fail "canvas 뒤처짐 = ${RC} $(cat "$T/out")"
+mv "$SYSD/tokens.css" "$SYSD/tokens.css.off"
+cv b.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_B 뒤처짐" ] && pass "canvas: tokens.css 가 없어도 뒤처짐" || fail "canvas tokens 없음 = ${RC} $(cat "$T/out")"
+mv "$SYSD/tokens.css.off" "$SYSD/tokens.css"
+TOK2=$(shasum -a 256 "$SYSD/tokens.css" | awk '{print $1}')
+cv b.user@example.com --pin "$URL_B"; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_B 일치" ] \
+  && grep -qxF "**계정 캔버스**: b.user@example.com · $URL_B · tokens.css sha256 $TOK2" "$SYS" \
+  && [ "$(grep -c '^\*\*계정 캔버스\*\*' "$SYS")" = 1 ] \
+  && pass "canvas --pin: 같은 URL 이면 sha256 만 고친다" || fail "canvas --pin 갱신 = ${RC} $(cat "$T/out") $(cat "$SYS")"
+cv a.user@example.com --pin "$URL_A"; note_out
+want_order=$(printf '%s\n' '**tokens.css sha256**' '**계정 캔버스**: b.user' '**계정 캔버스**: a.user' '**금지 해제**')
+got_order=$(grep -oE '^(\*\*tokens\.css sha256\*\*|\*\*계정 캔버스\*\*: [a-z.]+|\*\*금지 해제\*\*)' "$SYS" | sed -E 's/@.*//')
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_A 일치" ] && [ "$got_order" = "$want_order" ] \
+  && grep -qxF "**계정 캔버스**: a.user@example.com · $URL_A · tokens.css sha256 $TOK2" "$SYS" \
+  && grep -qxF "**아티팩트**: $URL_B" "$SYS" \
+  && pass "canvas --pin: 이 계정 줄을 마지막 계정 캔버스 줄 뒤에 더하고 아티팩트는 그대로" || fail "canvas --pin 추가 = ${RC} $(cat "$T/out") / ${got_order}"
+cv a.user@example.com; note_out
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 $URL_A 일치" ] && pass "canvas: 고정한 뒤 읽으면 일치" || fail "canvas 고정 뒤 = ${RC} $(cat "$T/out")"
+before=$(cat "$SYS")
+cv A.User@example.com --pin 'https://claude.ai/design/p/0000-ds-c'; note_out
+[ "$RC" = 1 ] && [ "$(cat "$T/out")" = "캔버스 이미 있음 $URL_A" ] && [ "$(cat "$SYS")" = "$before" ] \
+  && pass "canvas --pin: 이 계정 줄이 다른 URL 이면 캔버스 이미 있음, 종료 1" || fail "canvas --pin 다른 URL = ${RC} $(cat "$T/out")"
+cv c.user@example.com --pin "$URL_A"; note_out
+[ "$RC" = 1 ] && [ "$(cat "$SYS")" = "$before" ] \
+  && pass "canvas --pin: 다른 계정 줄의 URL 은 쓰지 않고 종료 1" || fail "canvas --pin 다른 계정 URL = ${RC} $(cat "$T/out")"
+write_sys "$URL_B"
+cv a.user@example.com --pin "$URL_A"; note_out
+got_order=$(grep -oE '^(\*\*tokens\.css sha256\*\*|\*\*계정 캔버스\*\*|\*\*금지 해제\*\*)' "$SYS" | tr '\n' ' ')
+[ "$RC" = 0 ] && [ "$got_order" = '**tokens.css sha256** **계정 캔버스** **금지 해제** ' ] \
+  && pass "canvas --pin: 첫 줄은 tokens.css sha256 줄 다음, 금지 해제 앞" || fail "canvas --pin 첫 줄 위치 = ${RC} ${got_order}"
+listing=$(ls -A "$SYSD")
+case "$listing" in *.system.*) fail "canvas --pin 이 임시 파일을 남겼다" ;; *) pass "canvas --pin: 임시 파일을 남기지 않는다" ;; esac
+write_sys "$URL_B" "**계정 캔버스**: a.user@example.com · $URL_A · tokens.css sha256 $TOK2" "**계정 캔버스**: A.USER@example.com · https://claude.ai/design/p/0000-ds-c · tokens.css sha256 $TOK2"
+cv a.user@example.com; note_out
+[ "$RC" = 1 ] && grep -q '^캔버스 판독 실패 — 한 계정의 계정 캔버스 줄이 둘이다' "$T/out" \
+  && pass "canvas: 같은 계정 두 줄은 형식 오류, 종료 1" || fail "canvas 같은 계정 두 줄 = ${RC} $(cat "$T/out")"
+write_sys "$URL_B" "**계정 캔버스**: a.user@example.com · $URL_A · tokens.css sha256 $TOK2" "**계정 캔버스**: b.user@example.com · $URL_A · tokens.css sha256 $TOK2"
+cv a.user@example.com; note_out
+[ "$RC" = 1 ] && grep -q '^캔버스 판독 실패 — 한 URL 의 계정 캔버스 줄이 둘이다' "$T/out" \
+  && pass "canvas: 같은 URL 두 줄은 형식 오류, 종료 1" || fail "canvas 같은 URL 두 줄 = ${RC} $(cat "$T/out")"
+write_sys "$URL_B" "- **계정 캔버스**: a.user@example.com · $URL_A"
+cv a.user@example.com; note_out
+[ "$RC" = 1 ] && grep -q '^캔버스 판독 실패 — 계정 캔버스 줄이 꼴 밖이다' "$T/out" \
+  && pass "canvas: 꼴 밖의 계정 캔버스 줄은 형식 오류, 종료 1" || fail "canvas 꼴 밖 = ${RC} $(cat "$T/out")"
+write_sys "$URL_B"
+vc "$HC" FAKE_CLAUDE_MODE=fail -- canvas "$DOC"; note_out
+[ "$RC" = 1 ] && grep -q '^캔버스 판독 실패 — ' "$T/out" && pass "canvas: 로그인 판독 실패는 종료 1" || fail "canvas 로그인 실패 = ${RC} $(cat "$T/out")"
+vc "$HC" FAKE_CLAUDE_MODE=fail -- canvas "$DOC" --pin "$URL_A"; note_out
+[ "$RC" = 1 ] && ! grep -q '계정 캔버스' "$SYS" && pass "canvas --pin: 로그인 판독 실패는 쓰지 않고 종료 1" || fail "canvas --pin 로그인 실패 = ${RC}"
+sed -e "s|owner-repo=$DRP;|owner-repo=$T/elsewhere;|" "$SYS" > "$SYS.new" && mv "$SYS.new" "$SYS"
+cv a.user@example.com; note_out
+[ "$RC" = 1 ] && grep -q 'owner-repo= 가 이 레포가 아니다' "$T/out" && pass "canvas: owner-repo 가 이 레포가 아니면 종료 1" || fail "canvas owner-repo = ${RC} $(cat "$T/out")"
+rm -f "$SYS"
+cv a.user@example.com; note_out
+[ "$RC" = 1 ] && grep -q 'system.md 가 없다' "$T/out" && pass "canvas: system.md 가 없으면 종료 1" || fail "canvas system.md 없음 = ${RC} $(cat "$T/out")"
+vc "$HC" FAKE_CLAUDE_EMAIL=a.user@example.com -- canvas "$T/outside.md"
+[ "$RC" = 2 ] && pass "canvas: git 밖 문서는 사용법 오류" || fail "canvas git 밖 = ${RC}"
+vc "$HC" FAKE_CLAUDE_EMAIL=a.user@example.com -- canvas "$DOC" --pinned "$URL_A"
+[ "$RC" = 2 ] && pass "canvas: 둘째 인자가 --pin 이 아니면 사용법 오류" || fail "canvas 둘째 인자 = ${RC}"
+case "$canvas_outputs" in *@*) fail "canvas 출력에 주소가 있다" ;; *) pass "canvas: 어느 출력에도 @ 가 없다" ;; esac
+[ ! -e "$HC/state/cc-cmds/claude-design-account.log" ] && pass "canvas: 호스트 로그에 적지 않는다" || fail "canvas 가 호스트 로그에 적었다"
+# Inside a run: the read form runs with no marker; the pin form only with the
+# publish marker and the copy beside the stage's gate.
+write_sys "$URL_B"
+vc "$HC" CC_PIPELINE_RUN_ID=20261012-deadbeef FAKE_CLAUDE_EMAIL=a.user@example.com -- canvas "$DOC"
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = "캔버스 없음 — 첫 캔버스 $URL_B" ] \
+  && pass "런 안에서도 canvas 읽기 꼴은 표지 없이 돈다" || fail "런 안 canvas 읽기 = ${RC} $(cat "$T/err")"
+vc "$HC" CC_PIPELINE_RUN_ID=20261012-deadbeef FAKE_CLAUDE_EMAIL=a.user@example.com -- canvas "$DOC" --pin "$URL_A"
+[ "$RC" = 2 ] && grep -q '런 안에서는 거절한다' "$T/err" && ! grep -q '계정 캔버스' "$SYS" \
+  && pass "런 안에서 canvas --pin 은 표지 없이 거절 (종료 2)" || fail "런 안 canvas --pin = ${RC}"
+VC_HELPER="$T/other-copy/visual-config.sh" vc "$HC" CC_PIPELINE_RUN_ID=20261012-deadbeef CC_PIPELINE_VISUAL_PUBLISH=1 CC_PIPELINE_GATE="$GATE_BESIDE" FAKE_CLAUDE_EMAIL=a.user@example.com -- canvas "$DOC" --pin "$URL_A"
+[ "$RC" = 2 ] && grep -q '런 안에서는 거절한다' "$T/err" && ! grep -q '계정 캔버스' "$SYS" \
+  && pass "게이트 옆이 아닌 사본은 발행 표지가 있어도 canvas --pin 을 거절 (종료 2)" || fail "다른 사본 canvas --pin = ${RC}"
+vc "$HC" CC_PIPELINE_RUN_ID=20261012-deadbeef CC_PIPELINE_VISUAL_PUBLISH=1 CC_PIPELINE_GATE="$GATE_BESIDE" FAKE_CLAUDE_EMAIL=a.user@example.com -- canvas "$DOC" --pin "$URL_A"
+[ "$RC" = 0 ] && grep -qxF "**계정 캔버스**: a.user@example.com · $URL_A · tokens.css sha256 $TOK2" "$SYS" \
+  && pass "발행 표지와 게이트 옆 사본이면 런 안에서도 canvas --pin 이 쓴다" || fail "발행 표지 canvas --pin = ${RC} $(cat "$T/err")"
+rm -rf "$SYSD"
 
 # --- models -------------------------------------------------------------------
 H="$T/h-models"

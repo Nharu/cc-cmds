@@ -117,14 +117,49 @@
 #                      `사전 인가` row (same file AND same sha256), then print
 #                      the model and ban sub-blocks of its `## 시각 방향`. Any
 #                      mismatch exits 1 with the reason.
+#   canvas <doc>       this login's Design System canvas, read from the
+#                      `**계정 캔버스**: <address> · <URL> · tokens.css sha256
+#                      <hex>` lines of `<base>/docs/visual-system/system.md`
+#                      (one line per account compared case-insensitively, one
+#                      line per URL). Prints one line and exits 0:
+#                      `캔버스 <URL> 일치` (this account's line whose sha256
+#                      equals the `tokens.css` beside it), `캔버스 <URL> 뒤처짐`
+#                      (it differs, or `tokens.css` is gone), `캔버스 없음 —
+#                      첫 캔버스 <URL>` (no line for this account, and the
+#                      `**아티팩트**` value is a URL no account line names) or
+#                      `캔버스 없음`. No `system.md`, a head whose `owner-repo=`
+#                      is not this repository, an unreadable login or a
+#                      malformed account canvas line (two for one account, two
+#                      for one URL, a line outside the form) prints
+#                      `캔버스 판독 실패 — <reason>` and exits 1. Writes
+#                      nothing and logs nothing, so it runs inside a run too.
+#   canvas <doc> --pin <URL>
+#                      write this login's line with the current `tokens.css`
+#                      sha256: add it when the account has none, update the
+#                      sha256 when it names the same URL. A line of this
+#                      account naming another URL prints `캔버스 이미 있음
+#                      <URL>` and exits 1; another account's line naming the
+#                      same URL exits 1. The account is this process's login,
+#                      never an argument. A new line goes after the last
+#                      account canvas line, else after `**tokens.css sha256**`,
+#                      else before `**금지 해제**`, else at the end. The write
+#                      goes through a temporary file in the same directory and
+#                      a rename, and the file is read again right before the
+#                      rename: when another writer changed it meanwhile, the
+#                      decision is taken again on the new bytes so that
+#                      writer's line survives. Prints `캔버스 <URL> 일치` on
+#                      success. Refused inside a run, except in the visual
+#                      publish stage (below). No output of either form carries
+#                      an address.
 #
-# Inside a run, `account`, `append` and `record` run only when the gate
-# launched this process as a visual publish stage, which it marks with
+# Inside a run, `account`, `append`, `record` and `canvas --pin` run only when
+# the gate launched this process as a visual publish stage, which it marks with
 # `CC_PIPELINE_VISUAL_PUBLISH=1` and sets for that kind alone, and only from
 # the copy of this script beside that gate (`CC_PIPELINE_GATE`). The gate grades
-# all three per act besides (`account` and `record` only on the run's own design
-# document, `append` only against a person's approval of that very candidate).
-# `seed` and `assign` are refused inside every run, that stage included.
+# all four per act besides (`account`, `record` and `canvas --pin` only on the
+# run's own design document, `append` only against a person's approval of that
+# very candidate). `seed` and `assign` are refused inside every run, that stage
+# included.
 #
 # The log `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/claude-design-account.log`
 # gets one line per account read: time, verdict, the local part read and the
@@ -133,7 +168,8 @@
 # Exit codes:
 #   0 — success (account: 일치)
 #   1 — a verdict other than 일치, a refused record, assign or append, an empty
-#       allow list, a snapshot mismatch
+#       allow list, a snapshot mismatch, a canvas read failure or a refused
+#       canvas pin
 #   2 — usage error (a document argument that does not resolve included), or a
 #       subcommand refused because it runs inside a run
 #
@@ -155,7 +191,7 @@ MODEL_KEYS='ds-generate screen-generate polish implement-large implement-large-t
 MODEL_VOCAB='opus sonnet haiku fable'
 
 usage() {
-  echo "사용법: visual-config.sh account <문서> | expect <문서> | record <문서> | assign <문서> <주소> [--replace] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
+  echo "사용법: visual-config.sh account <문서> | expect <문서> | record <문서> | assign <문서> <주소> [--replace] | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
   exit 2
 }
 
@@ -168,7 +204,7 @@ refuse_in_run() {
 
 refuse_in_run_unless_publish() {
   # The visual publish stage's marker lifts the refusal for `account`,
-  # `append` and `record` alone, and only for the copy beside the gate the stage was
+  # `append`, `record` and `canvas --pin` alone, and only for the copy beside the gate the stage was
   # launched with (`CC_PIPELINE_GATE`): that is the copy the gate grades
   # against a person's answer. Any other copy — the run's source checkout, a
   # worktree — would otherwise write the host files on the marker alone, with
@@ -274,6 +310,7 @@ run_record_read() {
 # SIDECAR ACCT_RECORD DOC_LANE_RECORD, or prints the reason on stderr and
 # returns 1.
 DOC_KEY=''
+DOC_BASE=''
 SIDECAR=''
 ACCT_RECORD=''
 DOC_LANE_RECORD=''
@@ -289,6 +326,7 @@ doc_locate() {
   slug=$(printf '%s' "${DOC_KEY%.md}" | tr '/' '-')
   gcd=$(cd "$dir" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "visual-config.sh: 베이스를 풀 수 없다: ${doc}" >&2; return 1; }
   base=$(dirname "$gcd")
+  DOC_BASE=$base
   SIDECAR="$base/docs/visual/${slug}.md"
   ACCT_RECORD="$base/docs/visual-account/${slug}.md"
   DOC_LANE_RECORD="$base/docs/visual-lane/${slug}.md"
@@ -675,6 +713,181 @@ cmd_assign() {
   echo "지정했다 — ${ACCT_RECORD} ($(local_part "$addr"))"
 }
 
+# --- canvas -------------------------------------------------------------------
+# The repository's design system file and the account canvas lines in it
+# (head comment, `canvas`). Every output names a URL, never an address.
+CANVAS_RE='^\*\*계정 캔버스\*\*: ([^[:space:]]+) · ([^[:space:]]+) · tokens\.css sha256 ([0-9a-f]{64})$'
+CANVAS_ANY_RE='^[[:space:]]*(-[[:space:]]+)?\*\*계정 캔버스\*\*:'
+
+canvas_fail() {
+  echo "캔버스 판독 실패 — $1"
+  exit 1
+}
+
+# system_owner_ok <system.md> — 0 when line 2 is a `cc-visual-system v1` head
+# whose `owner-repo=` resolves to the same physical path as the document's
+# base (the absence rule of the shared sidecar contract: a missing, empty or
+# unresolvable value is another repository's file).
+system_owner_ok() {
+  local head val phys basep
+  head=$(sed -n 2p "$1")
+  case "$head" in '<!-- cc-visual-system v1;'*) ;; *) return 1 ;; esac
+  case "$head" in *owner-repo=*) ;; *) return 1 ;; esac
+  val=${head#*owner-repo=}
+  val=${val%%;*}
+  val=${val%-->}
+  val=$(trim "$val")
+  [ -n "$val" ] || return 1
+  phys=$(cd "$val" 2>/dev/null && pwd -P) || return 1
+  basep=$(cd "$DOC_BASE" 2>/dev/null && pwd -P) || return 1
+  [ "$phys" = "$basep" ]
+}
+
+# canvas_lines <system.md> — print `<lineno>\t<address>\t<URL>\t<sha256>` for
+# every account canvas line, or print the reason and return 1 when one is
+# outside the form or two share an account (case-insensitively) or a URL.
+canvas_lines() {
+  local f=$1 rows n line body addr url sha la seen_a=' ' seen_u=' ' out=''
+  rows=$(LC_ALL=C grep -nE "$CANVAS_ANY_RE" "$f" || true)
+  [ -n "$rows" ] || return 0
+  while IFS= read -r line; do
+    n=${line%%:*}
+    body=${line#*:}
+    printf '%s\n' "$body" | LC_ALL=C grep -qE "$CANVAS_RE" \
+      || { echo "계정 캔버스 줄이 꼴 밖이다 (${n}행)"; return 1; }
+    addr=$(printf '%s\n' "$body" | LC_ALL=C sed -E "s/${CANVAS_RE}/\\1/")
+    url=$(printf '%s\n' "$body" | LC_ALL=C sed -E "s/${CANVAS_RE}/\\2/")
+    sha=$(printf '%s\n' "$body" | LC_ALL=C sed -E "s/${CANVAS_RE}/\\3/")
+    la=$(lower "$addr")
+    case "$seen_a" in *" $la "*) echo "한 계정의 계정 캔버스 줄이 둘이다 (${n}행)"; return 1 ;; esac
+    case "$seen_u" in *" $url "*) echo "한 URL 의 계정 캔버스 줄이 둘이다 (${n}행)"; return 1 ;; esac
+    seen_a="$seen_a$la "
+    seen_u="$seen_u$url "
+    out="$out$n	$addr	$url	$sha
+"
+  done <<EOF
+$rows
+EOF
+  printf '%s' "$out"
+}
+
+# system_artifact <system.md> — the trimmed value of the first `**아티팩트**:`
+# line, or nothing.
+system_artifact() {
+  local line
+  line=$(grep -E '^\*\*아티팩트\*\*:' "$1" | head -n 1 || true)
+  trim "${line#\*\*아티팩트\*\*:}"
+}
+
+cmd_canvas() {
+  local doc=$1 pin=${2-} sys tf login lines mine_n='' mine_url='' mine_sha='' now='' art
+  local n a u s other_n='' snap='' tmp='' tries=0 nl at where newline
+  [ -z "$pin" ] || refuse_in_run_unless_publish canvas
+  case "$pin" in *[[:space:]]*|*'·'*) usage ;; esac
+  doc_locate "$doc" || exit 2
+  sys="$DOC_BASE/docs/visual-system/system.md"
+  tf="$DOC_BASE/docs/visual-system/tokens.css"
+  [ -f "$sys" ] || canvas_fail "system.md 가 없다"
+  login=$(read_login)
+  [ -n "$login" ] || canvas_fail "'command claude auth status --json' 에서 email 을 읽지 못했다"
+
+  if [ -z "$pin" ]; then
+    system_owner_ok "$sys" || canvas_fail "system.md 의 owner-repo= 가 이 레포가 아니다"
+    lines=$(canvas_lines "$sys") || canvas_fail "$lines"
+    while IFS='	' read -r n a u s; do
+      [ -n "$n" ] || continue
+      if [ "$(lower "$a")" = "$(lower "$login")" ]; then mine_url=$u; mine_sha=$s; fi
+    done <<EOF
+$lines
+EOF
+    if [ -n "$mine_url" ]; then
+      [ ! -f "$tf" ] || now=$(sha256_of "$tf")
+      if [ -n "$now" ] && [ "$now" = "$mine_sha" ]; then
+        echo "캔버스 ${mine_url} 일치"
+      else
+        echo "캔버스 ${mine_url} 뒤처짐"
+      fi
+      return 0
+    fi
+    art=$(system_artifact "$sys")
+    if [ -n "$art" ] && [ "$art" != '(미발행)' ] \
+      && ! printf '%s\n' "$lines" | awk -F '\t' -v u="$art" '$3 == u { f = 1 } END { exit !f }'; then
+      echo "캔버스 없음 — 첫 캔버스 ${art}"
+    else
+      echo "캔버스 없음"
+    fi
+    return 0
+  fi
+
+  [ -f "$tf" ] || canvas_fail "tokens.css 가 없다"
+  now=$(sha256_of "$tf")
+  newline="**계정 캔버스**: ${login} · ${pin} · tokens.css sha256 ${now}"
+  trap 'rm -f "${snap:-}" "${tmp:-}"' EXIT
+  while :; do
+    tries=$((tries + 1))
+    [ "$tries" -le 5 ] || canvas_fail "system.md 가 쓰는 사이 계속 바뀌었다"
+    snap=$(mktemp "$(dirname "$sys")/.system.XXXXXX")
+    cp -p "$sys" "$snap"
+    system_owner_ok "$snap" || canvas_fail "system.md 의 owner-repo= 가 이 레포가 아니다"
+    lines=$(canvas_lines "$snap") || canvas_fail "$lines"
+    mine_n='' mine_url='' mine_sha='' other_n=''
+    while IFS='	' read -r n a u s; do
+      [ -n "$n" ] || continue
+      if [ "$(lower "$a")" = "$(lower "$login")" ]; then
+        mine_n=$n; mine_url=$u; mine_sha=$s
+      elif [ "$u" = "$pin" ]; then
+        other_n=$n
+      fi
+    done <<EOF
+$lines
+EOF
+    if [ -n "$mine_url" ] && [ "$mine_url" != "$pin" ]; then
+      echo "캔버스 이미 있음 ${mine_url}"
+      exit 1
+    fi
+    [ -z "$other_n" ] || canvas_fail "다른 계정의 계정 캔버스 줄이 ${pin} 을 적었다 (${other_n}행)"
+    if [ -n "$mine_n" ] && [ "$mine_sha" = "$now" ]; then
+      rm -f "$snap"
+      echo "캔버스 ${pin} 일치"
+      return 0
+    fi
+    nl=1
+    [ -z "$(tail -c 1 "$snap")" ] || nl=0
+    if [ -n "$mine_n" ]; then
+      where=replace; at=$mine_n
+    else
+      at=$(printf '%s\n' "$lines" | awk -F '\t' 'NF { n = $1 } END { print n + 0 }')
+      where=after
+      if [ "$at" = 0 ]; then
+        at=$(grep -nE '^\*\*tokens\.css sha256\*\*:' "$snap" | head -n 1 | cut -d: -f1 || true)
+        if [ -z "$at" ]; then
+          at=$(grep -nE '^\*\*금지 해제\*\*:' "$snap" | head -n 1 | cut -d: -f1 || true)
+          where=before
+          [ -n "$at" ] || { at=0; where=end; }
+        fi
+      fi
+    fi
+    tmp=$(mktemp "$(dirname "$sys")/.system.XXXXXX")
+    cp -p "$snap" "$tmp"
+    LC_ALL=C awk -v where="$where" -v at="$at" -v line="$newline" -v nl="$nl" '
+      function out(s) { if (w > 0) printf "\n"; printf "%s", s; w++ }
+      {
+        if (where == "before" && NR == at) out(line)
+        if (where == "replace" && NR == at) out(line); else out($0)
+        if (where == "after" && NR == at) out(line)
+      }
+      END { if (where == "end") out(line); if (w > 0 && nl) printf "\n" }
+    ' "$snap" > "$tmp"
+    if cmp -s "$sys" "$snap"; then
+      mv "$tmp" "$sys"
+      rm -f "$snap"
+      echo "캔버스 ${pin} 일치"
+      return 0
+    fi
+    rm -f "$snap" "$tmp"
+  done
+}
+
 # --- lane ---------------------------------------------------------------------
 cmd_lane() {
   local line val=''
@@ -920,6 +1133,13 @@ case "$sub" in
     case $# in
       2) cmd_assign "$1" "$2" '' ;;
       3) [ "$3" = --replace ] || usage; cmd_assign "$1" "$2" "$3" ;;
+      *) usage ;;
+    esac
+    ;;
+  canvas)
+    case $# in
+      1) cmd_canvas "$1" ;;
+      3) [ "$2" = --pin ] && [ -n "$3" ] || usage; cmd_canvas "$1" "$3" ;;
       *) usage ;;
     esac
     ;;

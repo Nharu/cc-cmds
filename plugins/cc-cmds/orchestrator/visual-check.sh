@@ -131,12 +131,13 @@
 #       Without --owner, print the normalized digest of the repository's
 #       `system.md` — the sha256 of the file with every line that starts with
 #       `**아티팩트**: ` replaced by `**아티팩트**: (미발행)`, every line that
-#       starts with `**확인**: ` removed, and every other byte kept, the final
-#       newline or its absence included — or `(없음)` when there is no
-#       `system.md`. A file without an artifact or confirmation line has the
-#       same normalized digest as its whole-file hash, and removing a
-#       confirmation line leaves the bytes of the same file without it. This
-#       is the value a sidecar's `**디자인 시스템 sha256**` carries.
+#       starts with `**확인**: ` or `**계정 캔버스**: ` removed, and every
+#       other byte kept, the final newline or its absence included — or
+#       `(없음)` when there is no `system.md`. A file without an artifact,
+#       confirmation or account canvas line has the same normalized digest as
+#       its whole-file hash, and removing a confirmation or account canvas
+#       line leaves the bytes of the same file without it. This is the value a
+#       sidecar's `**디자인 시스템 sha256**` carries.
 #       With --owner, decide whether `system.md` is this document's. When
 #       `confirm` reads `사람 승인 — 문서 <this document>`, print
 #       `이 문서의 디자인 시스템 — 사람 확인` and exit 0 whatever the sidecar
@@ -1297,7 +1298,10 @@ sidecar_field() {
 
 # system_norm_sha <system.md> — the sha256 of the file with every line that
 # starts with `**아티팩트**: ` replaced by `**아티팩트**: (미발행)`, every line
-# that starts with `**확인**: ` removed, and every other byte kept. Lines are
+# that starts with `**확인**: ` or `**계정 캔버스**: ` removed, and every other
+# byte kept. An account canvas line records which account's canvas was last
+# brought to the current tokens, so writing or updating one never moves the
+# digest a sidecar pins. Lines are
 # joined by the count of lines written, not the input line number, so a
 # removed line leaves the same bytes as a file that never had it. The final
 # newline is reproduced only when the file has one, so BSD and GNU hosts hash
@@ -1308,6 +1312,7 @@ system_norm_sha() {
   [ -z "$(tail -c 1 "$1")" ] || nl=0
   LC_ALL=C awk -v nl="$nl" '
     index($0, "**확인**: ") == 1 { next }
+    index($0, "**계정 캔버스**: ") == 1 { next }
     index($0, "**아티팩트**: ") == 1 { $0 = "**아티팩트**: (미발행)" }
     { if (w > 0) printf "\n"; printf "%s", $0; w++ }
     END { if (w > 0 && nl) printf "\n" }
