@@ -5642,12 +5642,12 @@ export -n GATE_CLAUSE_EXEC_ACTIVE GATE_CLAUSE_EXEC_ALIAS GATE_CLAUSE_EXEC_WT GAT
   GATE_CLAUSE_EXEC_RUNNING GATE_CLAUSE_EXEC_TREE_SEG GATE_CLAUSE_EXEC_T0 GATE_CLAUSE_EXEC_TREE \
   GATE_CLAUSE_EXEC_TREE_SRC GATE_CLAUSE_EXEC_RAW GATE_CLAUSE_EXEC_LASTMERGE GATE_CLAUSE_EXEC_LANDED \
   GATE_CLAUSE_EXEC_NEEDS_FETCH GATE_CLAUSE_EXEC_FIXED GATE_CLAUSE_EXEC_PATH GATE_CLAUSE_EXEC_SIG \
-  GATE_CLAUSE_EXEC_SIGS GATE_CLAUSE_EXEC_UNRESOLVED 2>/dev/null || true
+  GATE_CLAUSE_EXEC_SIGS GATE_CLAUSE_EXEC_UNRESOLVED GATE_CLAUSE_EXEC_ARGV GATE_CLAUSE_EXEC_MOVED 2>/dev/null || true
 GATE_CLAUSE_EXEC_ACTIVE=''; GATE_CLAUSE_EXEC_ALIAS=''; GATE_CLAUSE_EXEC_WT=''; GATE_CLAUSE_EXEC_ROOT=''
 GATE_CLAUSE_EXEC_RUNNING=''; GATE_CLAUSE_EXEC_TREE_SEG=''; GATE_CLAUSE_EXEC_T0=''; GATE_CLAUSE_EXEC_TREE=''
 GATE_CLAUSE_EXEC_TREE_SRC=''; GATE_CLAUSE_EXEC_RAW=''; GATE_CLAUSE_EXEC_LASTMERGE=''; GATE_CLAUSE_EXEC_LANDED=''
 GATE_CLAUSE_EXEC_NEEDS_FETCH=''; GATE_CLAUSE_EXEC_FIXED=''; GATE_CLAUSE_EXEC_PATH=''; GATE_CLAUSE_EXEC_SIG=''
-GATE_CLAUSE_EXEC_UNRESOLVED=''; GATE_CLAUSE_EXEC_SIGS=0
+GATE_CLAUSE_EXEC_UNRESOLVED=''; GATE_CLAUSE_EXEC_SIGS=0; GATE_CLAUSE_EXEC_ARGV=(); GATE_CLAUSE_EXEC_MOVED=''
 
 surface_of_mv() {
   # surface_of_mv [options] <source>... <dest>   (argv0 already dropped)
@@ -54074,6 +54074,112 @@ gate_clause_exec_script_outside() {
   return 0
 }
 
+gate_clause_exec_under() {
+  # gate_clause_exec_under <folded absolute path> <directory> — 0 when the path
+  # is strictly below the directory, by its text or by its physical path, with
+  # `/` closing the prefix so a sibling sharing the name's start is not below.
+  local p="$1" d="${2%/}" dp
+  [ -n "$d" ] || return 1
+  dp=$(cd -P -- "$d" 2>/dev/null && pwd -P) || dp="$d"
+  case "$p" in
+    "$d/"?*|"${dp%/}/"?*) return 0 ;;
+  esac
+  return 1
+}
+
+gate_clause_exec_relocate() {
+  # gate_clause_exec_relocate <clause id> — moves the script operand of
+  # GATE_CLAUSE_EXEC_ARGV from the target's main worktree to the same relative
+  # path in the execution tree, and sets GATE_CLAUSE_EXEC_MOVED to that path.
+  #
+  # The operand is the one gate_clause_exec_script_outside reads: the first
+  # word not starting with `-` after an interpreter argv0 (bash, sh, zsh,
+  # python3, node, by basename). It moves only when it is an absolute path
+  # that, `..` folded, is under the main worktree and not under the execution
+  # tree, and only to a regular file: the fixed commit holds a blob of mode
+  # 100644 or 100755 at that path and the tree holds a regular file there that
+  # is not a link. A link is not moved, because the moved path is inside the
+  # tree and the outside check would not follow where the link points.
+  #
+  # Exit 3 with nothing run when a main worktree operand cannot move, when its
+  # relative path cannot sit in a row field, or when, after the move, another
+  # absolute word of the argv still names a path under the main worktree and
+  # not under the tree — an interpreter option taking a value (`node --import
+  # <main>/h.mjs <main>/s.js`) makes the moved word something other than the
+  # script, and the word left would run the main checkout's working file. An
+  # argv nothing moved in is left to the outside check as it stands.
+  local id="$1" t="${GATE_ACT_CWD:-.}" root="${GATE_CLAUSE_EXEC_ROOT:-}"
+  local i=1 idx='' op n rel ls want j w wn tab
+  [ -n "$root" ] && [ "${root%/}" != "" ] || return 0
+  [ "${#GATE_CLAUSE_EXEC_ARGV[@]}" -ge 2 ] || return 0
+  case " bash sh zsh python3 node " in
+    *" ${GATE_CLAUSE_EXEC_ARGV[0]##*/} "*) ;;
+    *) return 0 ;;
+  esac
+  while [ "$i" -lt "${#GATE_CLAUSE_EXEC_ARGV[@]}" ]; do
+    case "${GATE_CLAUSE_EXEC_ARGV[$i]}" in
+      -*) i=$((i + 1)); continue ;;
+    esac
+    idx=$i; break
+  done
+  [ -n "$idx" ] || return 0
+  op=${GATE_CLAUSE_EXEC_ARGV[$idx]}
+  case "$op" in /*) ;; *) return 0 ;; esac
+  n=$(gate_clause_exec_path_norm "$op")
+  gate_clause_exec_under "$n" "$t" && return 0
+  root=${root%/}
+  if case "$n" in "$root/"?*) true ;; *) false ;; esac; then
+    rel=${n#"$root/"}
+  else
+    local rp
+    rp=$(cd -P -- "$root" 2>/dev/null && pwd -P) || rp="$root"
+    case "$n" in
+      "${rp%/}/"?*) rel=${n#"${rp%/}/"} ;;
+      *) return 0 ;;
+    esac
+  fi
+  case "$rel" in
+    *[[:cntrl:]]*|*' | '*)
+      warn "clause $id: the script $op is under the main worktree $root, but its relative path holds a control character or ' | ' and cannot be recorded — fixed commit $GATE_CLAUSE_EXEC_FIXED; nothing was run"
+      return "$GATE_EXIT_RULE" ;;
+  esac
+  if [ "$(LC_ALL=C; printf '%s' "${#rel}")" -gt 240 ]; then
+    warn "clause $id: the script $op is under the main worktree $root, but its relative path is longer than 240 bytes — fixed commit $GATE_CLAUSE_EXEC_FIXED; nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
+  ls=$( (cd "$t" 2>/dev/null && git ls-tree "$GATE_CLAUSE_EXEC_FIXED" -- "$rel" 2>/dev/null) || true)
+  want=0
+  tab=$'\t'
+  # One entry only: a second line would leave a newline after the first tab,
+  # and the relative path, refused above when it holds a control character,
+  # never equals that.
+  case "$ls" in
+    "100644 blob "*|"100755 blob "*)
+      [ "${ls#*"$tab"}" = "$rel" ] && want=1 ;;
+  esac
+  if [ "$want" != "1" ] || [ ! -f "$t/$rel" ] || [ -L "$t/$rel" ]; then
+    warn "clause $id: the script $op is under the main worktree $root, but $rel is not a regular file of the fixed commit $GATE_CLAUSE_EXEC_FIXED in the execution tree $t — commit it, or name a script the commit holds; nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
+  GATE_CLAUSE_EXEC_ARGV[$idx]="${t%/}/$rel"
+  GATE_CLAUSE_EXEC_MOVED="$rel"
+  j=0
+  for w in "${GATE_CLAUSE_EXEC_ARGV[@]}"; do
+    if [ "$j" != "$idx" ]; then
+      case "$w" in
+        /*)
+          wn=$(gate_clause_exec_path_norm "$w")
+          if gate_clause_exec_under "$wn" "$root" && ! gate_clause_exec_under "$wn" "$t"; then
+            warn "clause $id: after moving $rel into the execution tree $t, the word $w still names a path under the main worktree $root — fixed commit $GATE_CLAUSE_EXEC_FIXED; nothing was run"
+            return "$GATE_EXIT_RULE"
+          fi ;;
+      esac
+    fi
+    j=$((j + 1))
+  done
+  return 0
+}
+
 gate_clause_exec_evidence_check() {
   # gate_clause_exec_evidence_check <clause id> <근거> — the check a `충족` row
   # meets when its grounds cite the run's own execution. Prints `예` when the
@@ -54146,6 +54252,10 @@ gate_clause_exec_preconditions() {
   local al="$1"; shift
   local id="$GATE_CLAUSE_EXEC_ID" st req shape probe pf pk='없음' pp=0 n='-' sha
   local rows last lrc w wsha bind='-' mc head
+  # The argv the performer runs starts as the declared one on every call, so
+  # no earlier call's value is left; only the relocation below changes it.
+  GATE_CLAUSE_EXEC_ARGV=("$@")
+  GATE_CLAUSE_EXEC_MOVED='-'
   case " $(gate_clause_ids | tr '\n' ' ') " in
     *" $id "*) ;;
     *) warn "the manifest declares no termination clause '$id' — clause-exec runs only for a declared clause"
@@ -54274,7 +54384,11 @@ gate_clause_exec_preconditions() {
       warn "clause $id: the execution tree ${GATE_ACT_CWD:-.} is not the fixed commit $GATE_CLAUSE_EXEC_FIXED, clean — observed HEAD ${head:-미상}, tree source ${GATE_CLAUSE_EXEC_TREE_SRC:--} (트리=${GATE_CLAUSE_EXEC_TREE:--}); nothing was run"
       return "$GATE_EXIT_RULE"
     fi
-    if mc=$(gate_clause_exec_script_outside "$GATE_ACT_CWD" "$@"); then
+    # A script operand under the main worktree runs as the same file of the
+    # execution tree. The binding, the probe, the command digest and the row's
+    # `명령=` keep the declared argv; only the argv run changes.
+    gate_clause_exec_relocate "$id" || return $?
+    if mc=$(gate_clause_exec_script_outside "$GATE_ACT_CWD" "${GATE_CLAUSE_EXEC_ARGV[@]}"); then
       warn "clause $id: the script $mc is outside the execution tree $GATE_ACT_CWD — run it by its path inside the tree; nothing was run"
       return "$GATE_EXIT_RULE"
     fi
@@ -54369,6 +54483,15 @@ gate_perform_clause_exec() {
   local al="$1" graded="$2"; shift 2
   local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" dir out rc=0
   local head gist rem t1 t2 over='아니오' after ah sig mark
+  # The argv run is the one the preconditions left in GATE_CLAUSE_EXEC_ARGV;
+  # the declared argv in "$@" is what the row records. An empty one would run
+  # nothing and still leave a `종료 코드=0` row, so it starts nothing. A
+  # detached execution records the declared argv and its runner moves the
+  # script operand again in the same tree before it runs.
+  if [ "${#GATE_CLAUSE_EXEC_ARGV[@]}" -eq 0 ]; then
+    warn "clause $id: no argv to run was prepared by the preconditions — nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
   dir=$(gate_clause_exec_dir) || {
     warn "the run's clause-exec directory is not a real directory at $RUN_DIR/clause-exec — nothing was run"
     return "$GATE_EXIT_RULE"; }
@@ -54400,7 +54523,7 @@ gate_perform_clause_exec() {
     t1=$(date +%s)
     # No pipe between the command and its file: the status is the command's.
     ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
-      gate_run_readonly gate_metrics_timed "$rem" "$@" >"$out" 2>&1 ) || rc=$?
+      gate_run_readonly gate_metrics_timed "$rem" "${GATE_CLAUSE_EXEC_ARGV[@]}" >"$out" 2>&1 ) || rc=$?
     t2=$(date +%s)
     if [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((rem - 1)) ]; then
       over='예'
@@ -54463,7 +54586,8 @@ gate_clause_exec_row() {
   local -a fx=("절=$id" "회차=$k" "명령=" "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}"
     "축2=${GATE_SURFACE:--}" "결속=${GATE_CLAUSE_EXEC_BIND:--}" "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}"
     "커밋=${head:--}" "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}"
-    "한도 초과=$over" "명령 뒤 HEAD=$after" "종료 코드=$rc" "출력=$out" "출력 sha256=${osha:--}" "$@")
+    "한도 초과=$over" "명령 뒤 HEAD=$after" "경로 이전=${GATE_CLAUSE_EXEC_MOVED:--}" "종료 코드=$rc"
+    "출력=$out" "출력 sha256=${osha:--}" "$@")
   # The series name is four bytes longer than the one the budget measures.
   free=$(( $(gate_free_budget "${fx[@]}") - 4 ))
   [ "$free" -lt 0 ] && free=0
@@ -54483,8 +54607,8 @@ gate_clause_exec_row() {
     "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}" "축2=${GATE_SURFACE:--}" "결속=${GATE_CLAUSE_EXEC_BIND:--}" \
     "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}" "커밋=${head:--}" \
     "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}" \
-    "한도 초과=$over" "명령 뒤 HEAD=$after" "종료 코드=$rc" "출력=$out" \
-    "출력 sha256=${osha:--}" "$@" "요지=$gist" || arc=$?
+    "한도 초과=$over" "명령 뒤 HEAD=$after" "경로 이전=${GATE_CLAUSE_EXEC_MOVED:--}" \
+    "종료 코드=$rc" "출력=$out" "출력 sha256=${osha:--}" "$@" "요지=$gist" || arc=$?
   GATE_APPEND_PREV_OUT=''
   prev=''
   [ -n "$pfile" ] && prev=$(cat "$pfile" 2>/dev/null || true)
@@ -54738,6 +54862,21 @@ gate_clause_exec_detached_run() {
     gate_clause_exec_cleanup
     return "$GATE_EXIT_RULE"
   fi
+  # The argv file holds the declared argv, which the digest above checks. A
+  # script operand under the main worktree is moved into the tree here the way
+  # the foreground preconditions move it, on the same tree at the same commit.
+  GATE_CLAUSE_EXEC_ARGV=("${argv[@]}")
+  GATE_CLAUSE_EXEC_MOVED='-'
+  if ! gate_clause_exec_relocate "$id"; then
+    if [ -s "$RUN_DIR/done" ]; then
+      log "clause-run: 런이 이미 끝나 절 $id 회차 $k 의 기동 실패 행을 쓰지 않습니다"
+    else
+      gate_clause_exec_row '-' '기동 실패' '아니오' '-' "스크립트 피연산자를 실행 트리로 옮기지 못했다 — 명령을 돌리지 않았다" \
+        "${argv[*]}" "분리=예" "시작=$a"
+    fi
+    gate_clause_exec_cleanup
+    return "$GATE_EXIT_RULE"
+  fi
   mark=$(sed -n '1p' "$b.mark" 2>/dev/null | tr -d '[:space:]')
   lim=$(gate_row_field "$start" '시한')
   case "$lim" in ''|*[!0-9]*) lim=$GATE_CLAUSE_EXEC_DETACH_SECONDS ;; esac
@@ -54755,7 +54894,7 @@ gate_clause_exec_detached_run() {
   GATE_CLAUSE_EXEC_RUNNING=1
   t1=$(date +%s)
   ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
-    gate_run_readonly gate_metrics_timed "$lim" "${argv[@]}" >"$out" 2>&1 ) &
+    gate_run_readonly gate_metrics_timed "$lim" "${GATE_CLAUSE_EXEC_ARGV[@]}" >"$out" 2>&1 ) &
   cpid=$!
   # A trapped signal makes `wait` return above 128 at once while the command
   # goes on, so such a wait is taken again; a wait no signal interrupted is the
