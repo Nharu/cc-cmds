@@ -2329,6 +2329,28 @@ printf -- '- `사전 인가` | 형태=make check | 사유=5x\n- `사전 인가` 
 x5_link RKX5 "$WORK/rows-RKX5"
 check "12: 5x 에 두 형태를 고르면 종료 절 행에 근거 실행이 둘 붙는다" "$SL_RC/$SL_VS/$(x5_row)" \
   "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check | 근거 실행=make lint"
+# The answer is recorded as the kickoff showed the label: the default option
+# carries ` ← 기본값`, the person option its 「 — 밤에 …」 tail. Both read as the
+# short label, in render and in check 7's covering read alike.
+printf '5x C1\t사전 인가 행 추가 — make check ← 기본값\n' > "$WORK/asked-RKXA"
+cp "$WORK/rows-RKX4" "$WORK/rows-RKXA"
+x5_link RKXA "$WORK/rows-RKXA"
+check "12: ← 기본값 표지가 붙은 5x 답은 그 형태로 읽혀 통과한다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+printf '5x C1\t사람이 확인 — 밤에 그 절에서 명령 초안과 함께 멈춥니다\n' > "$WORK/asked-RKXB"
+x5_link RKXB
+check "12: 설명 꼬리가 붙은 「사람이 확인」 답은 근거 처분=사람 확인 으로 읽혀 통과한다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 처분=사람 확인"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+printf '5x C1\t사전 인가 행 추가 — make check ← 기본값\n5x C1\t사전 인가 행 추가 — make check' > "$WORK/asked-RKXC"
+cp "$WORK/rows-RKX4" "$WORK/rows-RKXC"
+x5_link RKXC "$WORK/rows-RKXC"
+check "12: 같은 형태를 두 번 고르면 근거 실행은 하나 붙고, 줄바꿈 없는 마지막 줄도 읽힌다" "$SL_RC/$(x5_row)" \
+  "0/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check"
+printf '5x C1\t사전 인가 행 추가 — make check ← 추천 ← 기본값\n' > "$WORK/asked-RKXD"
+x5_link RKXD "$WORK/rows-RKX4"
+check "12: 표지를 뗀 뒤에도 ← 가 남은 형태는 렌더가 거부한다" "$( [ "$SL_RC" != 0 ] && echo 거부)" "거부"
 printf -- '- `사전 인가` | 형태=make test | 사유=5x\n' > "$WORK/rows-RKX6"
 cp "$WORK/asked-RKX4" "$WORK/asked-RKX6"
 x5_link RKX6 "$WORK/rows-RKX6"

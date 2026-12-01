@@ -1044,14 +1044,25 @@ EOF
 }
 
 # Whether the driver's start path checks dispositions. `--preflight` always does,
-# and so does a `--manifest` start that names no `--run-id` and whose ledger does
-# not exist yet. A run that already started — resumed with `--run-id`, or one
-# whose ledger is on disk — is not stopped: it may already have acted, and its
-# manifest was frozen under the rule of its own day.
+# and so does a `--manifest` start that names no `--run-id` and whose ledger
+# holds no `run` row of this run id yet. A run that already started — resumed
+# with `--run-id`, or one whose ledger carries that row — is not stopped: it may
+# already have acted, and its manifest was frozen under the rule of its own day.
+#
+# The `run` row, not the file, is what says the run started. The fleet writes a
+# stub ledger at this same path before it calls `run.sh --manifest` on a
+# deferred start, so the file exists for every such run before it has done
+# anything; the `run` row is written only by the start itself (the driver's
+# main loop, or the gate on its own path). A manifest whose ledger path cannot
+# be derived is not checked here, as before.
 clause_disposition_due() {   # clause_disposition_due <preflight 0|1> <cli run id>
   [ "$1" = 1 ] && return 0
   [ -n "$2" ] && return 1
-  ( derive_paths_from_manifest >/dev/null 2>&1 && [ -n "$LEDGER" ] && [ ! -e "$LEDGER" ] )
+  (
+    derive_paths_from_manifest >/dev/null 2>&1 && [ -n "$LEDGER" ] || exit 1
+    [ -f "$LEDGER" ] || exit 0
+    ! grep -qE "^- \`run\` \|.*\| run-id=${RUN_ID}( \||\$)" "$LEDGER" 2>/dev/null
+  )
 }
 
 clause_postrun_check() {

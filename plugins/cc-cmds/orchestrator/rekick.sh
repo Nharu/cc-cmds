@@ -348,7 +348,9 @@
 # pass only when their answer is 「원천에 두고 새 런 열기」). `5x <절 id>` is the
 # disposition of a carried `종료 절` row that has none, one line per option the
 # person chose — a multiple choice repeats the key — and its answers map to the
-# fields appended to that row (`rk_clause_disposition_suffix`). Any other key covers
+# fields appended to that row (`rk_clause_disposition_suffix`). Every line of
+# that key counts, so a 5x asked again for the same clause replaces its earlier
+# lines in the file rather than adding to them. Any other key covers
 # nothing, and every answer, whatever its key, must stand verbatim in the
 # draft's `사용자 확인 문면`. `5e` is the person's answer as given — a relative
 # form such as `+8h` included — and `5e 값` the absolute instant the kickoff
@@ -3839,6 +3841,14 @@ rk_clause_bare() {
   return 0
 }
 
+# rk_clause_answer_label <답> — a `5x` answer with the kickoff's trailing
+# ` ← 기본값` mark taken off, so the shape the default option names reads as the
+# shape the person picked. Check 7's `a5x` read takes the mark off the same way.
+rk_clause_answer_label() {
+  local m=' ← 기본값'
+  printf '%s' "${1%"$m"}"
+}
+
 # rk_clause_disposition_suffix <절 id> — the fields the `5x <절 id>` answers
 # append to a carried `종료 절` row, in the order the answers were recorded:
 # 「사전 인가 행 추가 — <형태>」 → ` | 근거 실행=<형태>`, 「사람이 확인」 →
@@ -3846,14 +3856,24 @@ rk_clause_bare() {
 # → ` | 근거 시점=종단 뒤`. Nothing when there is no such answer. Exit 1 on an
 # answer outside those four, so a draft built on it is refused, not guessed at.
 # Render and verify-subset both build the row through this one function.
+#
+# The answer is the option label as the kickoff showed it, so its display tails
+# are read off: a trailing ` ← 기본값` mark (`rk_clause_answer_label`), and the
+# 「사람이 확인」 option's ` — <설명>` tail. A shape still holding ` ← ` after the
+# mark is gone is refused. The same shape chosen twice adds one `근거 실행`.
 rk_clause_disposition_suffix() {
   [ -n "$RK_ASKED" ] || return 0
-  local k a s=""
-  while IFS="$TAB" read -r k a; do
+  local k a v s=""
+  while IFS="$TAB" read -r k a || [ -n "$k" ]; do
     [ "$k" = "5x $1" ] || continue
+    a=$(rk_clause_answer_label "$a")
     case "$a" in
-      '사전 인가 행 추가 — '?*) s="$s | 근거 실행=${a#'사전 인가 행 추가 — '}" ;;
-      '사람이 확인') s="$s | 근거 처분=사람 확인" ;;
+      '사전 인가 행 추가 — '?*)
+        v=${a#'사전 인가 행 추가 — '}
+        case "$v" in *' ← '*) return 1 ;; esac
+        case "$s |" in *" | 근거 실행=$v |"*) continue ;; esac
+        s="$s | 근거 실행=$v" ;;
+      '사람이 확인'|'사람이 확인 — '?*) s="$s | 근거 처분=사람 확인" ;;
       '런 안 사실')  s="$s | 근거 처분=런 안 사실" ;;
       '종단 뒤')     s="$s | 근거 시점=종단 뒤" ;;
       *) return 1 ;;
@@ -4501,12 +4521,13 @@ EOF
   # option label, so a `라벨 인정` row is covered by the last answer recorded
   # under its own pair key, `5u <별칭> <체크>`, reading 「인정함」.
   # A 5x answer covers the `사전 인가` row whose `형태` is, byte for byte, the
-  # shape it chose.
+  # shape it chose, read with the trailing ` ← 기본값` mark taken off as
+  # `rk_clause_answer_label` takes it off.
   local prows a5p a5q a77 tail la_key a5x pshape
   prows=$( { MANIFEST="$prev" rk_shape_rows; MANIFEST="$prev" manifest_autoadopt_rows_anywhere; MANIFEST="$prev" manifest_label_ack_rows; } )
   a5p=$(awk -F '\t' '$1 == "5p" { print substr($0, 4) }' "$RK_ASKED")
   a5q=$(awk -F '\t' '$1 == "5q" { print substr($0, 4) }' "$RK_ASKED")
-  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) print substr(a, length(p) + 1) }' "$RK_ASKED")
+  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) print substr(a, length(p) + 1) }' "$RK_ASKED")
   a77=$(awk -F '\t' '$1 == "7.7 자동채택" { print substr($0, length($1) + 2) }' "$RK_ASKED")
   why=""
   while IFS= read -r row; do
