@@ -143,7 +143,10 @@ mk_run() {
 **보고서**: $WT/docs/pipeline-run/$RUN.md
 GRANTEOF
   : > "$LEDGER"
-  g snapshot --manifest "$MANIFEST" >/dev/null
+  # The snapshot that opens the run is kept whole: nothing writes the ledger
+  # between it and the first `seg` of the run, so that act takes its digest from
+  # here (`SEG_H`) rather than from a second snapshot of the same state.
+  SEG_H=$(HH)
   if [ ! -d "$RD" ]; then
     printf 'fixture: 런 디렉터리가 만들어지지 않았습니다 — %s\n' "$RD" >&2
     exit 1
@@ -180,35 +183,45 @@ export CC_CLAUDE_BIN="$STUB"
 
 HH() { ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" 2>/dev/null | jq -r .H ); }
 g()  { ( cd "$WT" && bash "$GATE" "$@" 2>&1 ); }
+# seg <segment> — the segment row. The first one after `mk_run` takes the digest
+# the run's opening snapshot left in `SEG_H` and clears it; every other one
+# takes a fresh snapshot.
 seg() {
+  local h=${SEG_H:-}
+  SEG_H=""
+  [ -n "$h" ] || h=$(HH)
   g act --manifest "$MANIFEST" --kind segment --target repo --segment "$1" --cutpoint 커밋 \
-    --surface 읽기 --snapshot-digest "$(HH)" --rationale "픽스처 세그먼트" \
+    --surface 읽기 --snapshot-digest "$h" --rationale "픽스처 세그먼트" \
     -- 워크트리="$WT" 상태=실행중 선행=없음 >/dev/null
 }
-# rv_args <segment> — sets RV_TRIG and RV_P, the trigger and the prompt a review
-# dispatch of the segment carries. A review dispatch is refused unless it
-# carries the segment's canonical report path and a trigger the ledger stands
-# behind, and both are the gate's to say, so the fixture asks it rather than
-# copying them. One child bash sources the gate once against this fixture's run
-# and runs the two gate functions, each in its own command substitution, so
-# neither sees what the other left in the shell. Callers take the snapshot
-# digest first, because the snapshot's prelude may write the ledger both read.
-rv_args() {
-  local out
+# hh_rv <segment> — sets RV_H, RV_TRIG and RV_P: the snapshot digest, the
+# trigger and the prompt a review dispatch of the segment carries. A review
+# dispatch is refused unless it carries the segment's canonical report path and
+# a trigger the ledger stands behind, and both are the gate's to say, so the
+# fixture asks it rather than copying them. One child bash sources the gate once
+# against this fixture's run. The snapshot verb runs first, through `gate_main`
+# in a subshell of that child — it hops into the run's pinned copy exactly as
+# `HH` does — because the snapshot's prelude may write the ledger the two gate
+# functions then read. Each function runs in its own command substitution, so
+# neither sees what the other left in the shell.
+hh_rv() {
+  local out rest
   out=$( cd "$WT" && GFX_M="$MANIFEST" GFX_L="$LEDGER" GFX_R="$RUN" GFX_D="$RD" bash -c '
       CC_GATE_SOURCE_ONLY=1 . "$0" </dev/null; set +e
+      h=$( ( gate_main snapshot --manifest "$GFX_M" ) </dev/null 2>/dev/null | jq -r .H )
       MANIFEST=$GFX_M; LEDGER=$GFX_L; RUN_ID=$GFX_R; RUN_DIR=$GFX_D
       f=$("$1" "$2"); p=$(gate_review_report_path "$2")
-      printf "t=%s\np=%s\n" "${f%%
+      printf "h=%s\nt=%s\np=%s\n" "$h" "${f%%
 *}" "$p"' "$GATE" gate_cycle_trigger_facts "$1" 2>/dev/null )
-  RV_TRIG=${out%%$'\n'p=*}; RV_TRIG=${RV_TRIG#t=}
+  RV_H=${out%%$'\n'*}; RV_H=${RV_H#h=}
+  rest=${out#*$'\n'}
+  RV_TRIG=${rest%%$'\n'p=*}; RV_TRIG=${RV_TRIG#t=}
   RV_P="/cc-cmds:review-unattended x --report-path ${out##*$'\n'p=}"
 }
 dispatch() {
-  local h
-  h=$(HH); rv_args "$1"
+  hh_rv "$1"
   g act --manifest "$MANIFEST" --kind skill --target repo --segment "$1" --cutpoint 커밋 \
-    --surface 워크트리쓰기 --snapshot-digest "$h" --rationale "픽스처 파견" \
+    --surface 워크트리쓰기 --snapshot-digest "$RV_H" --rationale "픽스처 파견" \
     --trigger "$RV_TRIG" -- review -p "$RV_P"
 }
 # sup_settled <segment> — true when the segment's supervisor record is gone, or
@@ -274,8 +287,8 @@ LEOF
 # while the hold stands cannot have waited for the stage to end, however long
 # the dispatch act itself took on the runner.
 A_HOLD="$WORK/hold-A"
-A_H=$(HH); rv_args A
-CC_STUB_HOLD="$A_HOLD" bash "$LAUNCH" "$WT" "$GATE" "$MANIFEST" A "$A_H" "$WORK/launch-A.out" "$RV_TRIG" "$RV_P" &
+hh_rv A
+CC_STUB_HOLD="$A_HOLD" bash "$LAUNCH" "$WT" "$GATE" "$MANIFEST" A "$RV_H" "$WORK/launch-A.out" "$RV_TRIG" "$RV_P" &
 LA=$!; KILL_LIST="$KILL_LIST $LA"
 if ! wait_file "$WORK/launch-A.out.done"; then
   bad "(1) 파견 반환" "기다림 상한 안에 파견 act 가 돌아오지 않았다: $(cat "$WORK/launch-A.out" 2>/dev/null)"
@@ -1475,9 +1488,12 @@ mk_run SUPDS 'docs/design-ds.md' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
 PLAN=$W13_PLAN_SAVE; PD0=$W13_PD0_SAVE
 w13_stall
 w13_block "$W13_BLOCK"
-ds_prompt="/cc-cmds:design-discuss-unattended $( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" 2>/dev/null ) | jq -r .design_doc ) \"테스트\""
+# One snapshot gives both the design document the prompt names and the digest
+# the dispatch carries.
+ds_snap=$( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" 2>/dev/null )
+ds_prompt="/cc-cmds:design-discuss-unattended $(printf '%s' "$ds_snap" | jq -r .design_doc) \"테스트\""
 g act --manifest "$MANIFEST" --kind skill --target repo --segment - --cutpoint 커밋 \
-  --surface 워크트리쓰기 --snapshot-digest "$(HH)" --rationale "픽스처 설계 파견" \
+  --surface 워크트리쓰기 --snapshot-digest "$(printf '%s' "$ds_snap" | jq -r .H)" --rationale "픽스처 설계 파견" \
   -- design -p "$ds_prompt" >/dev/null; rc_ds=$?
 check "(13) 설계 스텝의 WAIT 파견도 0 으로 반환한다" "$rc_ds" "0"
 SUP_DS=$( { cat "$RD/DS1.sup" 2>/dev/null || true; } | tr -d '[:space:]')
@@ -1504,8 +1520,10 @@ case "$ds_redo" in
   *) bad "(13) 설계 스텝의 재개 명령" "${ds_redo:-$row_ds}" ;;
 esac
 # The recorded line itself, its placeholders filled the way a router fills them.
+# `plan` writes no row, so the control below carries the same digest.
+ds_h=$(HH)
 ds_redo=${ds_redo//<절단점>/커밋}
-ds_redo=${ds_redo//<새 H>/$(HH)}
+ds_redo=${ds_redo//<새 H>/$ds_h}
 ds_argv=()
 read -r -a ds_argv <<< "$ds_redo"
 ds_msg=$(g plan --manifest "$MANIFEST" ${ds_argv[@]+"${ds_argv[@]}"} --surface 워크트리쓰기 -- design -p "$ds_prompt"); rc_dp=$?
@@ -1515,7 +1533,7 @@ else
   bad "(13) 기록된 재개 명령은 게이트에서 exit 3 으로 거부되지 않는다" "rc=$rc_dp — $ds_msg"
 fi
 ds_ctl=$(g plan --manifest "$MANIFEST" --kind skill --target repo --segment DS1 --cutpoint 커밋 \
-  --snapshot-digest "$(HH)" --surface 워크트리쓰기 -- design -p "$ds_prompt"); rc_dc=$?
+  --snapshot-digest "$ds_h" --surface 워크트리쓰기 -- design -p "$ds_prompt"); rc_dc=$?
 check "(13) 대조: 스텝 id 를 --segment 에 넣은 같은 명령은 exit 3 이다" "$rc_dc" "3"
 case "$ds_ctl" in
   *"segment 행이 없습니다"*) ok "(13) 대조의 거부는 segment 행 없음 갈래다" ;;
@@ -1588,9 +1606,9 @@ check "(14) 자율 승인 행은 첫째 파견의 하나뿐이다" "$(auto_rows 
 # K's supervisor keeps writing heartbeat rows meanwhile, so those are left out.
 no_wait_rows() { { grep -vF '`stage-wait`' "$LEDGER" || true; } | shasum -a 256; }
 k_sha=$(no_wait_rows)
-k_h=$(HH); rv_args K
+hh_rv K
 g plan --manifest "$MANIFEST" --kind skill --target repo --segment K --cutpoint 커밋 \
-  --surface 워크트리쓰기 --snapshot-digest "$k_h" --rationale "픽스처 예상" \
+  --surface 워크트리쓰기 --snapshot-digest "$RV_H" --rationale "픽스처 예상" \
   --trigger "$RV_TRIG" -- review -p "$RV_P" >/dev/null; rc_kp=$?
 check "(14) plan 도 그 키의 파견을 17 로 예상한다" "$rc_kp" "17"
 check "(14) 그 plan 은 원장에 쓰지 않는다" "$(no_wait_rows)" "$k_sha"
