@@ -389,5 +389,38 @@ check "19: form 인자 오류는 종료 코드 2" "$rc" "2"
 OUT=$(bash "$HQ" form --record "$F16" --bogus x 2>/dev/null); rc=$?
 check "19: form 넷째 인자가 --approval 이 아니면 종료 코드 2" "$rc" "2"
 
+# --- 20. form: 어긋남 예외 후보의 둘째 질문 -----------------------------------------
+# 시각-판정 기록이 어긋남 예외 후보를 하나 이상 싣고 첫 질문이 승인을 내면, 승인을 골랐을
+# 때만 보이는 다중 선택 질문이 붙는다. 후보 줄은 질문 문면에 섞이지 않는다.
+XC1='화면은 저장 단추를 오른쪽 위에 둔다'
+XC2='목록 머리는 「주문 — 최근 30일」 로 쓴다'
+XCAND="**어긋남 예외 후보**:
+- 줄 3 — $XC1
+- 줄 7 — $XC2"
+mkdir -p "$WORK/c20"
+F20=$(mk 'c20/S2P#9.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" "$VOPTS" "$VRISK" "$XCAND")
+form "$F20"
+check "20: form 종료 코드" "$rc" "0"
+check "20: 질문은 둘" "$(jqv '.questions | length')" "2"
+check "20: 둘째 질문의 id·kind·header·allowOther·allowNote" "$(jqv '.questions[1] | [.id, .kind, .header, (.allowOther | tostring), (.allowNote | tostring)] | join(" ")')" "exceptions multi 예외 줄 false false"
+check "20: 둘째 질문 문면" "$(jqv '.questions[1].question')" "문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다."
+check "20: 둘째 질문은 승인을 골랐을 때만 보인다" "$(printf '%s' "$OUT" | jq -c '.questions[1].when')" '{"id":"answer","selected":["승인"]}'
+check "20: 선택지 라벨은 줄 차례대로이고 마지막이 고를 줄 없음" "$(jqv '[.questions[1].options[].label] | join("|")')" "줄 3|줄 7|고를 줄 없음"
+check "20: 후보 설명은 줄 축자" "$(jqv '.questions[1].options[0:2][].description')" "$XC1"$'\n'"$XC2"
+check "20: recommended 가 없다" "$(jqv '.questions[1] | has("recommended")')" "false"
+check "20: 후보 줄은 첫 질문 문면에 섞이지 않는다" "$(has '저장 단추' "$(jqv '.questions[0].question')")" "0"
+render "$F20"
+check "20: render 의 질문 문면에도 후보 줄이 없다" "$(has '저장 단추' "$(jqv .question)")" "0"
+check "20: 첫 질문 선택지는 기록과 같다" "$(jqv '.options | length')" "4"
+F20n=$(mk 'c20/S2P#10.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" "$VOPTS" "$VRISK" '**어긋남 예외 후보**: 없음')
+form "$F20n"
+check "20: 후보가 없음이면 질문은 하나" "$(jqv '.questions | length')" "1"
+form "$F16"
+check "20: 후보 필드가 없으면 질문은 하나" "$(jqv '.questions | length')" "1"
+F20r=$(mk 'c20/S2P#11.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" '- `수정 요청` — 다시 만듭니다
+- `거부` — 멈춥니다' - "$XCAND")
+form "$F20r"
+check "20: 첫 질문에 승인이 없으면 질문은 하나" "$(jqv '.questions | length')" "1"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]

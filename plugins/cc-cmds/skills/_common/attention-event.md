@@ -172,23 +172,31 @@ per `(token, kind)` pair; a token that raises no event has one row reading
 | `rekick` | `run-stop` |
 | `resume` | `run-stop` |
 | `hands` | `run-blocked` |
+| `answer-run` | `run-blocked` |
 | `active-notify` | `active-notify` |
 | `permission` | `permission` |
-| `answer-run` | 없음 |
 | `overflow` | 없음 |
 | `focus-guide` | 없음 |
 
 - `session-ask` raises `question-form` only when the attachment's `kind` is
   `question-form`, and `auq` otherwise.
-- `approval-ask` is the session question hook's first ask of an approval a run
-  already announced. Like `session-ask`, it raises `question-form` when the
+- `approval-ask` is the session question hook's ask of a run's waiting items —
+  approvals and shift halt records the run already listed, any number of them
+  in one dialog. Like `session-ask`, it raises `question-form` when the
   attachment's `kind` is `question-form` (the seat asked through the question
-  form), and `auq` otherwise.
+  form), and `auq` otherwise. The dialog's event is the one remote route by
+  which an approval is answered.
+- `answer-run` is the run's one waiting banner, raised for the run's whole
+  waiting list (approvals and shift halt records). It raises `run-blocked`,
+  which carries no reply target, so the run's waiting items stand as one
+  unanswerable remote entry until a dialog asks them.
+- The `answer` row stays in the table for a caller that still fires the token,
+  but neither the gate nor the watcher fires `answer` for an approval any more:
+  an approval is listed on the run's waiting list and shown through `answer-run`.
 - With an attachment, its `kind` must be a kind its token can raise. An
   attachment that does not parse as a JSON object, or whose `kind` the token
   cannot raise, writes no event — and the attachment file is still removed.
-- `answer-run` (the run-level approval summary, which carries no approval id)
-  and `focus-guide` (the click guide) never raise an event. `overflow` only
+- `focus-guide` (the click guide) never raises an event. `overflow` only
   exists after the stack demotion, below the tap site, so the tap sees the
   original token.
 
@@ -255,12 +263,18 @@ target for display only: it is never answerable and its `accepts` is `[]`.
   marker matches.
 - Session tokens use one slot per session whatever the item key, so one marker
   on that slot closes every open event of the session.
-- An `auq` event has one of two slots. Raised by `session-ask` it is the
-  session's slot above. Raised by `approval-ask` it is the approval slot, the
-  approval's own group `cc-cmds-autopilot-<run_id>-<approval id>` that the
-  run's `answer` event uses, so the seat's first ask of an announced approval
-  and the approval itself are one entry; its handled marker is `return`, written
-  when the seat's answer comes back.
+- An `auq` or `question-form` event has one of two slots. Raised by
+  `session-ask` it is the session's slot above. Raised by `approval-ask` it is
+  the run's waiting slot `cc-cmds-autopilot-<run_id>-답`, the slot the run's
+  `answer-run` event uses, so the dialog's banner replaces the run banner and
+  the run is one entry at a time.
+- Each raise into the run's waiting slot first writes a `clear` marker on that
+  slot, so the entry it replaces is handled. The marker and the new event share
+  one time, the later of now and one past the last time the run used, kept in
+  `<run dir>/notify.run-wait.ms`; the event takes it from `CC_ATTENTION_MS`, so
+  the marker is never later than the event it precedes. When the dialog's answer
+  comes back the slot is closed with `return`, and if waiting items remain the
+  run banner is raised again in the same slot.
 
 ## Answerable events
 

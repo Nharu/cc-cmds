@@ -16,7 +16,7 @@ gate.sh act --manifest <매니페스트> --kind shift-halt --target <alias> --se
 | `자리` | where it arises | recommendation |
 |---|---|---|
 | `적용 전제 거부` | 「Merging and applying a segment」: an apply precondition refusal other than the stale remote ref | allowed |
-| `병합 거절` | 「Merging and applying a segment」: any other cause of a refused merge; `다음` reads `CI 기존 실패` or `CI 수정 한도` | allowed |
+| `병합 거절` | 「Merging and applying a segment」: any other cause of a refused merge; `다음` reads `CI 기존 실패` or `CI 수정 한도`. When the segment already had its one GitHub-grounded rejoin (a `CI 처분` row `처분=재합류`) and the latest `베이스 판정` row still reads `GitHub 상태=DIRTY` at the worktree HEAD, the gate writes the recommendation itself — `세그먼트 park`, on that ledger fact — and adds what it observed to the end of `**관측 상세**`, whatever recommendation the shift passed | allowed |
 | `push원격불일치` | exit 11 on a push of the segment's branch whose remote disagrees with the worktree | never |
 | `도달 거부` | exit 11 on any other act of the segment the segment cannot do without; exit 11 on `act --kind ci-rerun` or `act --kind label-ack` — never a dispatch whose `11` left a `차단=파견 전` row | never |
 | `베이스 해소 한도` | the segment's base cannot be resolved within its bound | never |

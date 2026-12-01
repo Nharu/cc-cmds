@@ -94,8 +94,15 @@ cc_attention__host() {
 }
 
 cc_attention__ms() {
-  # Print the current time in epoch milliseconds.
+  # Print the current time in epoch milliseconds, or `CC_ATTENTION_MS` when the
+  # caller set it to digits. The run's waiting slot sets it so that the handled
+  # marker closing the slot's previous event and the event raised after it take
+  # one time, later than that previous event; the banner side keeps that time.
   local ms
+  case "${CC_ATTENTION_MS:-}" in
+    ''|*[!0123456789]*) : ;;
+    *) printf '%s' "$CC_ATTENTION_MS"; return 0 ;;
+  esac
   ms=$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000') || return 1
   case "$ms" in
     ''|*[!0123456789]*) return 1 ;;
@@ -184,7 +191,7 @@ cc_attention_emit() {
       answer) kinds="approval" ;;
       ended) kinds="run-end" ;;
       rekick|resume) kinds="run-stop" ;;
-      hands) kinds="run-blocked" ;;
+      hands|answer-run) kinds="run-blocked" ;;
       active-notify) kinds="active-notify" ;;
       permission) kinds="permission" ;;
       *) exit 0 ;;
