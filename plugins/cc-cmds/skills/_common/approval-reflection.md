@@ -52,9 +52,22 @@ with the approved screens as a second truth.
   read for `첨부=` and `첨부 다이제스트=`; the file's `shasum -a 256` must equal
   the digest, and a difference is a halt with `분류: precondition-failed` naming
   both values. Each `- <line>` of the file with `문서대로 둠` under it is one
-  exception. A row with no `첨부=` means no exception. Interactive, the list is
+  exception. A row with no `첨부=` means no exception, and so does a `승인`
+  row whose record carries no `**어긋남 예외 후보**` field or reads `없음` —
+  a record written before the field — even when a carried or copied row holds
+  an attachment. Interactive, the list is
   the sidecar's `**어긋남 예외**` line (`sidecar.md` §2): `줄 <k>` numbers into
   the block, or `없음`; no line means no exception.
+- **Kept-line answers.** Every surface that asks which lines stay as the
+  document has them — the question form's second question, the seat's plain
+  input on its fallback, and the interactive approval's step 6 — reads the
+  answer by one rule. An empty answer is no answer: ask again. `고를 줄 없음`
+  chosen together with a line, a number that is not a candidate's `<k>`, or
+  free text that is neither numbers nor `없음` is asked again too, saying why.
+  Only `고를 줄 없음` alone, or `없음`, means no exception: every drift line is
+  written into the design document as the screen has it. A number input is
+  asked with the candidates' `줄 <k> — <줄 축자>` lines shown right before it.
+  The same answer gives the same exception list on every surface.
 - **The machine judgment.** Which lines a section rule or a screen-less
   slice's planned wording holds as the document has them is
   `visual-check.sh drift-disposition <설계 문서>` 's to say, never this
@@ -164,11 +177,12 @@ the approval.
 **The order of a line's disposition.** Each drift line takes the first of
 these that holds:
 
-1. The exception list names it → `문서대로 둠 — 사람 예외`.
-2. `drift-disposition` prints `금지 절 — …` or `화면 없는 슬라이스 문면 — …` for
+1. `drift-disposition` prints `금지 절 — …` or `화면 없는 슬라이스 문면 — …` for
    it, it cannot be applied, or writing it reveals a colliding sentence in a
    forbidden section → `문서대로 둠 — 금지 절`, `문서대로 둠 — 화면 없는 슬라이스 문면`
-   or `문서대로 둠 — 적용할 수 없는 줄`.
+   or `문서대로 둠 — 적용할 수 없는 줄`. This comes first so a line the
+   machine holds keeps its own reason even when the person also kept it.
+2. The exception list names it → `문서대로 둠 — 사람 예외`.
 3. Otherwise → `화면대로 고침`, inside the sections `## 고칠 수 있는 절` lists
    and, for a line of failure 2 or 5, by its exception.
 
@@ -388,7 +402,7 @@ A person chose `재수렴` on drift lines they had left `문서대로 둠`. **Th
 is the lines the record's `**질문 문면**` quotes, nothing wider.** Write each by
 the `화면대로 고침` rules of `## 고칠 수 있는 절` — the write may reach
 `## 팀이 정한 요구 결정` — without the re-convergence's Step 3 S1–S4.
-A line a forbidden section holds (`## 구현 슬라이싱`, `## 구현 시 검증 항목`, `## 베이스 제약`, `## 시각 정합 기준`, `## 검증 기록`), or whose colliding binding sentence stands in one of those sections, is not written: name it and the section that holds it or its colliding sentence in the result; the next implement attempt stops on it again.
+A line a forbidden section holds (`## 구현 슬라이싱`, `## 구현 시 검증 항목`, `## 베이스 제약`, `## 시각 정합 기준`, `## 검증 기록`), or whose colliding binding sentence stands in one of those sections, is not written: name it and the section that holds it or its colliding sentence in the result; the next implement attempt does not stop on it, but builds it as the document has it and reports it as `문서대로 구현`.
 Write nothing to the visual sidecar.
 
 ## 종단

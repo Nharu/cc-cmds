@@ -2215,6 +2215,16 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
 좌석 첨부|autopilot/references/act2-seat.md|**A kept-line answer is read the same way on every surface.**
 좌석 첨부|autopilot/references/act2-seat.md|for each chosen line in the record's order, the line `- <line>` and under it the line `문서대로 둠`
+좌석 첨부|autopilot/references/act2-seat.md|a number in the note of that `승인` is not an exception
+좌석 첨부|autopilot/references/act2-seat.md|On the seat, `미답` and a `status=취소` bundle that leaves the question unanswered are no answer too
+좌석 첨부|autopilot/references/act2-seat.md|The `승인` itself is recorded only once its kept-line answer reads cleanly
+예외 답 규칙|_common/approval-reflection.md|- **Kept-line answers.** Every surface that asks which lines stay as the
+예외 답 규칙|_common/approval-reflection.md|answer by one rule. An empty answer is no answer: ask again. `고를 줄 없음`
+예외 답 규칙|_common/approval-reflection.md|Only `고를 줄 없음` alone, or `없음`, means no exception: every drift line is
+예외 답 규칙|visual/SKILL.md|'s rule for kept-line answers, the one rule every surface that takes kept lines shares
+처분 순서|_common/approval-reflection.md|This comes first so a line the
+무인 발행|visual-publish-unattended/SKILL.md|with every line of the block as a candidate
+무인 발행|visual-publish-unattended/SKILL.md|the person answers `수정 요청` and asks for the screen to change
 반영 정지 없음|_common/approval-reflection.md|**A reflection now writes no reflection stop and no `실패` line.**
 반영 정지 없음|_common/approval-reflection.md|**None of them stops the reflection: each one says how a line is disposed.**
 무인 발행|visual-publish-unattended/SKILL.md|`**문서 반영**: 대기 — 어긋남 <n>건 — 사람 답 <the same name>`
