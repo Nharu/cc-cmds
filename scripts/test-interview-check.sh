@@ -13,7 +13,16 @@
 #   - `동의: 문 9` naming a question the record does not have fails;
 #   - a `판정:` value outside the three fails;
 #   - a record holding the visual direction alone passes;
-#   - no argument exits 2.
+#   - no argument exits 2;
+#   - the design system check, with records under `<tmp>/docs/pipeline-run/`
+#     and `--base` naming a base with or without
+#     `docs/visual-system/system.md`: `레포 기존` with no file fails and names
+#     the value and the path, `레포 기존` with the file passes, `claude.ai 기존`
+#     with no file fails, `신규` with no file passes, `레포 기존` without
+#     `--base` fails, and a record holding the visual direction alone with
+#     `레포 기존` and no file fails;
+#   - an argument other than `--base <dir>` after the record exits 2.
+# The earlier cases carry no `**디자인 시스템**` line, so they pass unchanged.
 
 set -uo pipefail
 
@@ -68,13 +77,15 @@ record() {
   } > "$1"
 }
 
-# expect <name> <file|""> <want-exit> <needle in stderr|"">
+# expect <name> <file|""> <want-exit> <needle in stderr|""> [more arguments…]
+# The arguments after the needle are passed to the checker after the record.
 expect() {
   local name="$1" file="$2" want="$3" needle="$4" out err ec
+  shift 4
   if [[ -z "$file" ]]; then
     out=$(bash "$CHECK" 2>"$tmp/err"); ec=$?
   else
-    out=$(bash "$CHECK" "$file" 2>"$tmp/err"); ec=$?
+    out=$(bash "$CHECK" "$file" "$@" 2>"$tmp/err"); ec=$?
   fi
   err=$(cat "$tmp/err")
   if [[ "$ec" != "$want" ]]; then
@@ -149,6 +160,61 @@ printf '%s\n' '# 파이프라인 런 인터뷰 기록 — 20990101-test' \
 expect "시각 방향만 담은 기록은 통과한다" "$tmp/visual.md" 0 ""
 
 expect "인자가 없으면 2 로 끝난다" "" 2 "usage"
+
+# The design system check. Records sit under `<base>/docs/pipeline-run/` as the
+# kickoff writes them; one base holds `docs/visual-system/system.md`, the other
+# does not.
+base_with="$tmp/base-with"
+base_without="$tmp/base-without"
+mkdir -p "$base_with/docs/pipeline-run" "$base_with/docs/visual-system" "$base_without/docs/pipeline-run"
+printf '%s\n' '<!-- cc-visual-system v1; owner-repo=/srv/repo -->' '# 디자인 시스템' > "$base_with/docs/visual-system/system.md"
+
+# ds_record <file> <design system value> — a record with an interview whose
+# `## 시각 방향` carries that value.
+ds_record() {
+  record "$1" "$KEYLINE
+$GOOD_ITEMS"
+  awk -v v="$2" '
+    $0 == "## 시각 방향" { print; print "**브랜드**: 없음"; print "**디자인 시스템**: " v; skip = 1; next }
+    skip && /^## / { skip = 0; print ""; print; next }
+    skip { next }
+    { print }
+  ' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
+ds_record "$base_without/docs/pipeline-run/repo.md" "레포 기존"
+expect "레포 기존 인데 system.md 가 없으면 실패하고 값과 경로를 댄다" \
+  "$base_without/docs/pipeline-run/repo.md" 1 "레포 기존 인데 $base_without/docs/visual-system/system.md 가 없다" \
+  --base "$base_without"
+if grep -qF "신규" "$tmp/err"; then
+  pass "파일 없음 위반이 값을 신규 로 바꾸라고 적는다"
+else
+  fail "파일 없음 위반에 신규 안내가 없다" "$(cat "$tmp/err")"
+fi
+
+ds_record "$base_with/docs/pipeline-run/repo.md" "레포 기존"
+expect "레포 기존 이고 system.md 가 있으면 통과한다" \
+  "$base_with/docs/pipeline-run/repo.md" 0 "" --base "$base_with"
+
+ds_record "$base_without/docs/pipeline-run/claude.md" "claude.ai 기존"
+expect "claude.ai 기존 인데 system.md 가 없으면 실패한다" \
+  "$base_without/docs/pipeline-run/claude.md" 1 "claude.ai 기존 인데" --base "$base_without"
+
+ds_record "$base_without/docs/pipeline-run/new.md" "신규"
+expect "신규 는 system.md 가 없어도 통과한다" \
+  "$base_without/docs/pipeline-run/new.md" 0 "" --base "$base_without"
+
+expect "기존 값인데 --base 가 없으면 실패한다" \
+  "$base_without/docs/pipeline-run/repo.md" 1 "--base 가 없다"
+
+printf '%s\n' '# 파이프라인 런 인터뷰 기록 — 20990101-test' \
+  '<!-- cc-run-interview v3; writer=autopilot; reader=design-discuss-unattended (driver dispatch); run-id=20990101-test;' \
+  '     NOT a design doc; mechanism-local, never staged by a skill -->' \
+  '' '## 시각 방향' '**브랜드**: 없음' '**디자인 시스템**: 레포 기존' > "$base_without/docs/pipeline-run/visual.md"
+expect "시각 방향만 담은 기록도 레포 기존 인데 system.md 가 없으면 실패한다" \
+  "$base_without/docs/pipeline-run/visual.md" 1 "가 없다" --base "$base_without"
+
+expect "--base 가 아닌 인자는 2 로 끝난다" "$tmp/ok.md" 2 "usage" --root "$base_with"
 
 echo "test-interview-check: $passed passed, $failures failed"
 if (( failures > 0 )); then

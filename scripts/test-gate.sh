@@ -71058,6 +71058,48 @@ check "89q: 새 추천 꼬리가 스킬 기본값 꼴을 쓴다" \
   "$(tkx_has "$tkq_ap" 'that the document'"'"'s `**화면**` field names a screen id on a slice `추천 출처: 기본값`.')/$(tkx_has "$tkq_ap" 'that the list was picked from the upper ticket block'"'"'s wording `추천 출처: 기본값`')/$(tkx_has "$tkq_ap" '추천 출처: 문서 화면 필드')/$(tkx_has "$tkq_ap" '추천 출처: 상위 티켓 블록')" "있음/있음/없음/없음"
 
 # ---------------------------------------------------------------------------
+# 89s. 킥오프의 디자인 시스템 값과 저장소 대조
+# --- section: 89s | group: tier | covers: 킥오프 문면, interview-check | anchors: 89s: 킥오프가 세 갈래 문면을 싣는다, 89s: 파일 없음 갈래가 레퍼런스 안내 줄을 싣는다, 89s: 5m 이 --base 와 함께 검사를 부른다, 89s: 킥오프 두 파일이 <base> 를 공통 git 디렉터리의 부모로 정의한다, 89s: 기록 계약이 기존 값의 조건을 싣는다, 89s: 기존 값에 파일이 없으면 동결 검사가 거절한다, 89s: 기존 값에 파일이 있으면 동결 검사가 통과한다 ---
+#
+# 킥오프가 시각 방향을 물을 때 대상 저장소의 docs/visual-system/system.md 를 읽고
+# 세 갈래로 묻는 문면과, 동결 검사가 파일 없는 기존 값을 거절하는 것을 함께 잰다.
+# ---------------------------------------------------------------------------
+pre_tier
+tks_sk="$repo_root/plugins/cc-cmds/skills"
+tks_ap="$tks_sk/autopilot/SKILL.md"
+tks_bd="$tks_sk/autopilot/references/boundaries.md"
+tks_ps="$tks_sk/_common/pipeline-sidecar.md"
+tks_ic="$repo_root/plugins/cc-cmds/orchestrator/interview-check.sh"
+check "89s: 킥오프가 세 갈래 문면을 싣는다" \
+  "$(tkx_has "$tks_ap" '「디자인 시스템: 대상 저장소에 `docs/visual-system/system.md` 가 없어 `신규` 로 정합니다 — 무인 시각 스테이지가 새로 만듭니다.」')/$(tkx_has "$tks_ap" '「`docs/visual-system/system.md` 가 이미 있습니다(출처 <`**출처**` 값>, 확인 <`**확인**` 줄의 값 | 없음>). 기존 값을 고르면 그 파일을 읽어 쓰고, `신규` 를 고르면 새로 만들어 덮습니다 — 그 파일이 이 설계 문서의 것이 아니면 밤의 시각 스테이지가 덮기 전에 한 번 더 묻습니다.」')/$(tkx_has "$tks_ap" '「`docs/visual-system/system.md` 가 있지만 이 저장소의 것으로 읽히지 않습니다(owner-repo <값 | 없음>). 어느 값을 골라도 밤의 시각 스테이지가 `owner-repo 불일치` 로 멈춰 덮을지 묻습니다.」')" "있음/있음/있음"
+check "89s: 파일 없음 갈래가 레퍼런스 안내 줄을 싣는다" \
+  "$(tkx_has "$tks_ap" '「앱의 지금 모양을 따르게 하려면 그 스타일 파일(CSS·테마·토큰 파일 등)의 레포 경로를 적어 주세요.」')/$(tkx_has "$tks_ap" '**The design system question carries no recommendation marker `추천 없음`**')" "있음/있음"
+check "89s: 5m 이 --base 와 함께 검사를 부른다" \
+  "$(tkx_has "$tks_bd" 'interview-check.sh <기록 경로> --base <base>')/$(tkx_has "$tks_bd" 'run `bash <plugin root>/orchestrator/interview-check.sh <기록 경로>` on it')/$(tkx_has "$tks_bd" 'change the value to `신규`, show the person 5j'"'"'s no-file line, and run it again — do not ask again.')" "있음/없음/있음"
+# <base> 는 공통 git 디렉터리의 부모(메인 워크트리 루트)다. 공통 git 디렉터리 자체로 읽히는
+# 옛 정의가 남으면 킥오프가 .git 아래에서 system.md 를 찾아 늘 파일 없음 갈래로 간다.
+tks_bdef='the parent of its common git directory, `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"` run in that repository'"'"'s worktree, never the common git directory itself'
+tks_bold='the directory of `git rev-parse --path-format=absolute --git-common-dir`'
+check "89s: 킥오프 두 파일이 <base> 를 공통 git 디렉터리의 부모로 정의한다" \
+  "$(tkx_has "$tks_ap" "$tks_bdef")/$(tkx_has "$tks_bd" "$tks_bdef")/$(tkx_has "$tks_ap" "$tks_bold")/$(tkx_has "$tks_bd" "$tks_bold")" "있음/있음/없음/없음"
+tks_dir="$WORK/kickoff-design-system"
+mkdir -p "$tks_dir/with/docs/visual-system" "$tks_dir/without/docs/pipeline-run"
+# 계약 문단은 줄을 바꿔 쓰였으므로 한 줄로 이은 사본에서 찾는다.
+tr '\n' ' ' < "$tks_ps" > "$tks_dir/sidecar-joined.txt"
+check "89s: 기록 계약이 기존 값의 조건을 싣는다" \
+  "$(tkx_has "$tks_dir/sidecar-joined.txt" '`interview-check.sh --base` checks it, and a record a re-kickoff copies does not go through that check.')" "있음"
+printf '%s\n' '# 디자인 시스템' > "$tks_dir/with/docs/visual-system/system.md"
+printf '%s\n' '# 파이프라인 런 인터뷰 기록 — 20990101-test' '' '## 시각 방향' '**브랜드**: 없음' \
+  '**디자인 시스템**: 레포 기존' > "$tks_dir/without/docs/pipeline-run/rec.md"
+tks_rc=0
+bash "$tks_ic" "$tks_dir/without/docs/pipeline-run/rec.md" --base "$tks_dir/without" >/dev/null 2>"$tks_dir/err" || tks_rc=$?
+check "89s: 기존 값에 파일이 없으면 동결 검사가 거절한다" \
+  "$tks_rc/$(grep -qF "$tks_dir/without/docs/visual-system/system.md 가 없다" "$tks_dir/err" && printf 있음 || printf 없음)" "1/있음"
+tks_rc=0
+bash "$tks_ic" "$tks_dir/without/docs/pipeline-run/rec.md" --base "$tks_dir/with" >/dev/null 2>&1 || tks_rc=$?
+check "89s: 기존 값에 파일이 있으면 동결 검사가 통과한다" "$tks_rc" "0"
+
+# ---------------------------------------------------------------------------
 # 89r. 아침 보고의 상위 착지 판정
 # --- section: 89r | group: tier | covers: act3 착지 판정, design_delivery, ticket-delivery | anchors: 89r: 세그먼트 행이 없는 원장은 없음이다, 89r: PR 뒤에 PR 없는 park 행이 와도 PR 을 읽는다, 89r: 머지 뒤 적용 행으로 끝나도 머지다, 89r: PR 이 없는 park 세그먼트는 브랜치로 찾는다, 89r: 머지 커밋만 든 가져오기 행은 머지다, 89r: 세그먼트 행의 레포를 그 행 밖의 행에도 잇는다, 89r: 행이 아직 없는 선언 슬라이스는 없음으로 찍힌다, 89r: 슬라이싱 절이 없는 문서는 찍힌 행만 본다, 89r: 재킥오프의 앞뒤 런이 슬라이스를 남기면 미착지다, 89r: 문면이 상태 입력의 규칙을 싣는다, 89r: 모든 티켓이 착수하고 머지되면 착지다, 89r: 열린 PR 이 남으면 미착지다, 89r: 상태 줄 없는 티켓은 미착지다, 89r: 착수 행 없는 티켓은 미착지다, 89r: 티켓 행 없는 등록부는 착지가 아니다 ---
 #

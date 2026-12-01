@@ -17,16 +17,32 @@
 #   - `시험:`, `동의:` and `관측:` are on an item all together or not at all;
 #   - the `문 <n>` of each `동의:` names a `### 문 <n>` of `## 요구사항 문답`.
 #
-# A record without `## 요구사항 문답` holds the visual direction alone and no
-# interview, so there is nothing to check and only the hash is printed.
+# It also checks the record's `## 시각 방향` against the repository the design
+# document lives in: when that section carries the line
+# `**디자인 시스템**: 레포 기존` or `**디자인 시스템**: claude.ai 기존`, the
+# unattended visual stage only reads `<base>/docs/visual-system/system.md`, so
+#   - `--base <dir>` must be given — the kickoff passes the same `<base>` the
+#     visual stage resolves: the main worktree root of the repository the
+#     design document lives in, the parent of its common git directory
+#     (`dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`),
+#     never the common git directory itself;
+#   - `<dir>/docs/visual-system/system.md` must be a regular file.
+# A violation names the value and the path looked for, and says to change the
+# value to `신규`. `신규`, a section reading `없음 — …` and a record without the
+# line are not checked, and the file's `owner-repo=` is not read.
 #
-# Usage: interview-check.sh <record path>
+# A record without `## 요구사항 문답` holds the visual direction alone and no
+# interview, so only the design system check above runs on it before its hash
+# is printed.
+#
+# Usage: interview-check.sh <record path> [--base <dir>]
 #
 # Exit codes:
 #   0  passed; stdout is one line `sha256=<hex>`, the record's whole-file hash
 #   1  at least one violation; one reason per line on stderr, nothing on stdout
-#   2  no argument, the record cannot be read, or the convention beside this
-#      script cannot be read
+#   2  no argument, an argument other than `--base <dir>` after the record, the
+#      record cannot be read, or the convention beside this script cannot be
+#      read
 #
 # Compatibility: bash 3.2 (macOS) — no associative arrays, no mapfile.
 
@@ -45,9 +61,20 @@ sha256_of() {
   fi
 }
 
-if [[ $# -ne 1 || -z "$1" ]]; then
-  echo "interview-check: usage: interview-check.sh <record path>" >&2
+usage() {
+  echo "interview-check: usage: interview-check.sh <record path> [--base <dir>]" >&2
   exit 2
+}
+
+base=""
+has_base=0
+if [[ $# -eq 1 && -n "$1" ]]; then
+  :
+elif [[ $# -eq 3 && -n "$1" && "$2" == "--base" && -n "$3" ]]; then
+  base="$3"
+  has_base=1
+else
+  usage
 fi
 rec="$1"
 if [[ ! -f "$rec" || ! -r "$rec" ]]; then
@@ -61,7 +88,34 @@ fi
 
 rec_hash=$(sha256_of "$rec")
 
+# The design system value of `## 시각 방향`, when it is one of the two values
+# that make the visual stage read an existing file; empty otherwise.
+ds_value=$(awk -v S='## 시각 방향' -v K='**디자인 시스템**: ' '
+  /^## / { in_s = ($0 == S); next }
+  in_s && index($0, K) == 1 {
+    v = substr($0, length(K) + 1)
+    sub(/[ \t]+$/, "", v)
+    if (v == "레포 기존" || v == "claude.ai 기존") { print v; exit }
+  }
+' "$rec")
+
+ds_reasons=""
+if [[ -n "$ds_value" ]]; then
+  if [[ "$has_base" -eq 0 ]]; then
+    ds_reasons="## 시각 방향 의 **디자인 시스템** 이 ${ds_value} 인 기존 값 기록인데 --base 가 없다 — 설계 문서가 있는 저장소의 <base> 를 --base 로 넘긴다"
+  else
+    ds_path="${base%/}/docs/visual-system/system.md"
+    if [[ ! -f "$ds_path" ]]; then
+      ds_reasons="## 시각 방향 의 **디자인 시스템** 이 ${ds_value} 인데 ${ds_path} 가 없다 — 파일이 없으면 값을 신규 로 바꾼다"
+    fi
+  fi
+fi
+
 if ! grep -qxF '## 요구사항 문답' "$rec"; then
+  if [[ -n "$ds_reasons" ]]; then
+    printf '%s\n' "$ds_reasons" | sed 's/^/interview-check: /' >&2
+    exit 1
+  fi
   echo "sha256=$rec_hash"
   exit 0
 fi
@@ -143,6 +197,15 @@ reasons=$(awk -v Q='## 요구사항 문답' -v V='## 검증 선결' \
         err("전제 「" cprem[i] "」 의 동의: 문 " cref[i] " 에 해당하는 ### 문 " cref[i] " 이 ## 요구사항 문답 에 없다")
   }
 ' "$rec")
+
+if [[ -n "$ds_reasons" ]]; then
+  if [[ -n "$reasons" ]]; then
+    reasons="$reasons
+$ds_reasons"
+  else
+    reasons="$ds_reasons"
+  fi
+fi
 
 if [[ -n "$reasons" ]]; then
   printf '%s\n' "$reasons" | sed 's/^/interview-check: /' >&2

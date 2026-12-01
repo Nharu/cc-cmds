@@ -1280,7 +1280,11 @@ sub-block is the first fenced block right after its heading. The grammar of the
 sub-blocks is `plugins/cc-cmds/skills/visual/references/sidecar.md` §6;
 `visual-config.sh snapshot` reads the last two. When the plan carries no `visual` step the
 section is the one line `없음 — <사유>`. The design stage reads it to decide
-whether every slice must carry `**화면**`.
+whether every slice must carry `**화면**`. `**디자인 시스템**` is written
+`레포 기존` or `claude.ai 기존` only when, at freeze time,
+`docs/visual-system/system.md` exists under the `<base>` of the repository the
+design document lives in; `interview-check.sh --base` checks it, and a record
+a re-kickoff copies does not go through that check.
 
 **A record with no interview.** When the plan carries a `visual` step and the
 interview was not held, the kickoff still writes a record — the title line, the
