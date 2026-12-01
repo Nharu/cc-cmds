@@ -1061,7 +1061,7 @@ clause_disposition_due() {   # clause_disposition_due <preflight 0|1> <cli run i
   (
     derive_paths_from_manifest >/dev/null 2>&1 && [ -n "$LEDGER" ] || exit 1
     [ -f "$LEDGER" ] || exit 0
-    ! grep -qE "^- \`run\` \|.*\| run-id=${RUN_ID}( \||\$)" "$LEDGER" 2>/dev/null
+    ! grep -qE "^- \`run\` \|(.*\|)? run-id=${RUN_ID}( \||\$)" "$LEDGER" 2>/dev/null
   )
 }
 

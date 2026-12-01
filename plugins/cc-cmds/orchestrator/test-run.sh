@@ -2012,8 +2012,13 @@ check "처분 검사 시점 — fleet 가 먼저 써 둔 스텁 원장뿐인 미
 check "처분 검사 시점 — 다른 런 id 의 run 행만 있는 원장은 검사한다" \
   "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-other.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "검사"
 { cat "$WORK/cd-stub.md"; printf -- '- `run` | 교대=0 | run-id=20260825-deadbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-present.md"
-check "처분 검사 시점 — 이 런의 run 행이 있는 원장은 검사하지 않는다" \
+check "처분 검사 시점 — 게이트가 쓴 이 런의 run 행이 있는 원장은 검사하지 않는다" \
   "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-present.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
+# The driver's own `run` row (`ledger_row` in `main_loop_body`) has no field
+# before `run-id=`.
+{ cat "$WORK/cd-stub.md"; printf -- '- `run` | run-id=20260825-deadbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-driver.md"
+check "처분 검사 시점 — 드라이버가 쓴 이 런의 run 행이 있는 원장은 검사하지 않는다" \
+  "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-driver.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
 check "처분 검사 시점 — 원장 경로를 도출하지 못하면 검사하지 않는다" \
   "$( derive_paths_from_manifest() { return 1; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
 write_manifest "$MF" "" ""
