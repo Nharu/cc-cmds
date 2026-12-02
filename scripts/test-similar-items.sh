@@ -282,7 +282,7 @@ cu_sec3=$(sed -n '/^## 3\. /,/^## 4\. /p' "$repo_root/$CLICKUP_OPS")
 cu_sec4=$(sed -n '/^## 4\. /,$p' "$repo_root/$CLICKUP_OPS")
 has "clickup-ops ## 3. — <plugin root> 정의 문장이 있다" "$cu_sec3" "$DEF"
 has "clickup-ops ## 4. — <plugin root> 정의 문장이 있다" "$cu_sec4" "$DEF"
-STAGE_SENTENCE='When you are running as an unattended pipeline stage (`CC_PIPELINE_RUN_ID` is set), add `--lexical-only`, do not propose the candidates or ask about them, and copy the output lines — the `similar-items:` line, any `notice:` line and the candidate lines — verbatim into the report the stage writes when it finishes. Proceed with the original ticket'"'"'s scope.'
+STAGE_SENTENCE='When you are running as an unattended pipeline stage (`CC_PIPELINE_RUN_ID` is set), add `--lexical-only`, do not propose the candidates or ask about them, and copy the output lines — the `similar-items:` line, any `notice:` line, any `excluded:` line and the candidate lines — verbatim into the report the stage writes when it finishes. Proceed with the original ticket'"'"'s scope.'
 if grep -qxF "$STAGE_SENTENCE" <<EOF
 $cu_sec4
 EOF
@@ -568,12 +568,32 @@ w = sys.argv[1]
 def t(i, name, lst, text="", desc=""):
     return {"id": i, "name": name, "text_content": text, "description": desc,
             "url": "https://app.clickup.com/t/" + i, "list": {"id": lst}, "space": {"id": "S1"}, "team_id": "200"}
-T1 = t("T1", "게이트 잠금 lockf 실패", "L1", text="lockf 75 잠금")
-T2 = t("T2", "lockf 잠금 충돌", "L1", desc="lockf 75 재현")
-T3 = t("T3", "잠금 파일 경로", "L2", text="lockf 경로")
+def st(x, name, kind):
+    return dict(x, status={"status": name, "type": kind})
+# T2 and T3 are in progress, T1 and T5 are not started, T4 has no status object.
+T1 = st(t("T1", "게이트 잠금 lockf 실패", "L1", text="lockf 75 잠금"), "to do", "open")
+T2 = st(t("T2", "lockf 잠금 충돌", "L1", desc="lockf 75 재현"), "in progress", "custom")
+T3 = st(t("T3", "잠금 파일 경로", "L2", text="lockf 경로"), "blocked", "custom")
 T4 = t("T4", "README 생성기", "L2", text="yq 없음")
-T5 = t("T5", "lockf 잠금 재시도", "L1", text="lockf 75")
+T5 = st(t("T5", "lockf 잠금 재시도", "L1", text="lockf 75"), "to do", "open")
 page = "/team/200/task?space_ids[]=S1&page=%d&include_closed=false&subtasks=true"
+# Space S2: five in-progress tickets overlapping the query X1 and one (X7)
+# sharing nothing with it; the last three have a done type, a closed type and a
+# type that is not a string, none of which is in progress.
+def s2(i, name):
+    return t(i, name, "L5", text="")
+X = [st(s2("X1", "화면 필터 오류"), "to do", "open")]
+X += [st(s2("X%d" % i, "필터 항목 %d" % i), "in\tprogress" if i == 2 else "review", "custom") for i in range(2, 7)]
+X += [st(s2("X7", "무관한 티켓"), "review", "custom"), st(s2("X8", "필터 완료"), "done", "done"),
+      st(s2("X9", "필터 닫힘"), "complete", "closed"), st(s2("X10", "필터 종류"), "review", 3)]
+# Space S3: one in-progress ticket ahead of twenty open ones, one behind them,
+# and a twenty-first open one. All overlap the query alike.
+Y = [st(t("Y0", "공통 질의", "L6"), "to do", "open"), st(t("Y1", "공통 앞", "L6"), "review", "custom")]
+Y += [st(t("O%d" % i, "공통 열린 %d" % i, "L6"), "to do", "open") for i in range(20)]
+Y += [st(t("Y2", "공통 뒤", "L6"), "review", "custom"), st(t("O20", "공통 열린 20", "L6"), "to do", "open")]
+for space, items in (("S2", X), ("S3", Y)):
+    for x in items:
+        x["space"] = {"id": space}
 routes = {
     "/task/T1": T1,
     "/list/L1": {"id": "L1", "space": {"id": "S1"}},
@@ -583,6 +603,10 @@ routes = {
     "/team/200/space": {"spaces": [{"id": "S1"}]},
     page % 0: {"tasks": [T1, T2, T3], "last_page": False},
     page % 1: {"tasks": [T4, T5], "last_page": True},
+    "/task/X1": X[0],
+    page.replace("S1", "S2") % 0: {"tasks": X, "last_page": True},
+    "/task/Y0": Y[0],
+    page.replace("S1", "S3") % 0: {"tasks": Y, "last_page": True},
 }
 json.dump(routes, open(os.path.join(w, "cu.json"), "w"), ensure_ascii=False)
 PYEOF
@@ -603,19 +627,37 @@ check "ClickUp --task — 종료 코드 0" "$rc" "0"
 check "ClickUp --task — lexical" "$(jf 'd["status"]')" "lexical"
 check "ClickUp --task — source 는 스페이스" "$(jf 'd["source"]')" "clickup:space/S1"
 check "ClickUp --task — 두 쪽을 last_page 까지 받는다" "$(jf 'd["corpus"]')" "5"
-check "ClickUp --task — 질의 티켓은 후보에서 빠진다" "$(jf 'sorted(c["id"] for c in d["candidates"])')" "['T2', 'T3', 'T4', 'T5']"
+check "ClickUp --task — 질의 티켓과 진행 중 티켓은 후보에서 빠진다" "$(jf '[c["id"] for c in d["candidates"]]')" "['T5', 'T4']"
 check "ClickUp --task — 같은 리스트 표지" \
   "$(jf 'sorted((c["id"], c["same_list"]) for c in d["candidates"])')" \
-  "[('T2', True), ('T3', False), ('T4', False), ('T5', True)]"
+  "[('T4', False), ('T5', True)]"
+check "ClickUp --task — 뺀 티켓이 어휘 순서로 상태와 함께 있다" "$(jf 'd["excluded"]')" \
+  "[{'id': 'T2', 'title': 'lockf 잠금 충돌', 'url': 'https://app.clickup.com/t/T2', 'ticket_status': 'in progress', 'lexical': 1}, {'id': 'T3', 'title': '잠금 파일 경로', 'url': 'https://app.clickup.com/t/T3', 'ticket_status': 'blocked', 'lexical': 3}]"
+check "ClickUp --task — 상태 객체가 없는 티켓은 표시 없이 후보에 남는다" \
+  "$(jf '[(c["id"], c["ticket_status"], c["in_progress"]) for c in d["candidates"]]')" \
+  "[('T5', 'to do', False), ('T4', None, False)]"
 check "ClickUp --task — 요청 경로" "$(cu_log '[x["path"] for x in r]')" \
   "['/task/T1', '/team/200/task?space_ids[]=S1&page=0&include_closed=false&subtasks=true', '/team/200/task?space_ids[]=S1&page=1&include_closed=false&subtasks=true']"
 check "ClickUp — 인증 헤더는 Bearer 없는 토큰 그대로다" "$(cu_log 'sorted({x["auth"] for x in r})')" "['$CU_SENTINEL']"
 hasnt "ClickUp — 토큰 값이 출력에 없다" "$(cat "$WORK/out" "$WORK/err")" "$CU_SENTINEL"
 
 CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --task T1 --lexical-only
-has "ClickUp text — 같은 리스트 후보 줄 끝에 표지" "$(grep "$(printf '\tT2\t')" "$WORK/out")" "$(printf '\thttps://app.clickup.com/t/T2\t같은 리스트')"
-hasnt "ClickUp text — 다른 리스트 후보에는 표지가 없다" "$(grep "$(printf '\tT3\t')" "$WORK/out" || true)" "같은 리스트"
+has "ClickUp text — 같은 리스트 후보 줄 끝에 표지" "$(grep "$(printf '\tT5\t')" "$WORK/out")" "$(printf '\thttps://app.clickup.com/t/T5\t같은 리스트')"
+hasnt "ClickUp text — 다른 리스트 후보에는 표지가 없다" "$(grep "$(printf '\tT4\t')" "$WORK/out" || true)" "같은 리스트"
 hasnt "ClickUp text — 티켓 id 앞에 # 가 없다" "$(sed -n '2,$p' "$WORK/out")" "#T"
+check "ClickUp text — 알림 다음 줄에 뺀 티켓을 적는다" "$(sed -n 3p "$WORK/out")" "excluded: 진행 중이라 뺌: T2(in progress), T3(blocked)"
+check "ClickUp text — 뺀 줄은 하나뿐이고 후보 줄에는 진행 중 표시가 없다" "$(grep -c '진행 중' "$WORK/out")" "1"
+
+CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --task X1 --lexical-only --format json
+check "ClickUp --task — 겹치는 진행 중 티켓만 전부 뺀 목록에 있다" "$(jf '[e["id"] for e in d["excluded"]]')" "['X2', 'X3', 'X4', 'X5', 'X6']"
+check "ClickUp --task — done·closed·문자열 아닌 종류는 후보에 남는다" "$(jf '[c["id"] for c in d["candidates"]]')" "['X8', 'X9', 'X10']"
+CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --task X1 --lexical-only
+check "ClickUp text — 뺀 티켓이 3건을 넘으면 나머지는 건수로 적는다" "$(grep '^excluded: ' "$WORK/out")" \
+  "excluded: 진행 중이라 뺌: X2(in progress), X3(review), X4(review) 외 2건"
+CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --task Y0 --lexical-only --format json
+check "ClickUp --task — 진행 중 티켓을 빼고도 후보를 상한까지 채운다" "$(jf 'd["shortlist"]')" "20"
+check "ClickUp --task — 후보가 찬 뒤의 진행 중 티켓은 뺀 목록에 없다" "$(jf '[e["id"] for e in d["excluded"]]')" "['Y1']"
+check "ClickUp --task — 상한을 넘은 열린 티켓은 후보가 아니다" "$(jf '"O20" in [c["id"] for c in d["candidates"]]')" "False"
 
 cu_reset
 CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --task https://app.clickup.com/t/T1 --lexical-only --format json
@@ -630,6 +672,23 @@ has "ClickUp --list — 스페이스를 가진 둘째 팀으로 코퍼스를 받
 hasnt "ClickUp --list — 첫 팀으로 코퍼스를 받지 않는다" "$(cu_log '[x["path"] for x in r]')" "/team/100/task"
 check "ClickUp --list — 인자 리스트로 같은 리스트 표지" \
   "$(jf 'sorted(c["id"] for c in d["candidates"] if c["same_list"])')" "['T1', 'T2', 'T5']"
+check "ClickUp --list — 진행 중 티켓이 표시와 함께 후보에 남는다" \
+  "$(jf 'sorted((c["id"], c["ticket_status"], c["in_progress"]) for c in d["candidates"] if c["id"] != "T4")')" \
+  "[('T1', 'to do', False), ('T2', 'in progress', True), ('T3', 'blocked', True), ('T5', 'to do', False)]"
+check "ClickUp --list — 상태 객체가 없는 티켓은 표시가 없다" \
+  "$(jf '[(c["ticket_status"], c["in_progress"]) for c in d["candidates"] if c["id"] == "T4"]')" "[(None, False)]"
+check "ClickUp --list — 뺀 목록은 비어 있다" "$(jf 'd["excluded"]')" "[]"
+CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --list L1 --title "잠금 충돌 초안" --body-file "$WORK/cu-draft.md" --lexical-only
+check "ClickUp --list text — 진행 중 표시는 같은 리스트 표지 뒤 마지막 칸이다" \
+  "$(grep "$(printf '\tT2\t')" "$WORK/out" | cut -f5-)" "$(printf 'https://app.clickup.com/t/T2\t같은 리스트\t진행 중(in progress)')"
+hasnt "ClickUp --list text — 시작 전 티켓에는 표시가 없다" "$(grep "$(printf '\tT5\t')" "$WORK/out")" "진행 중"
+hasnt "ClickUp --list text — 뺀 줄이 없다" "$(cat "$WORK/out")" "excluded:"
+CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --list L1 --title "잠금 파일 경로" --body-file /dev/null --lexical-only
+check "ClickUp --list text — 다른 리스트의 진행 중 티켓" \
+  "$(grep "$(printf '\tT3\t')" "$WORK/out" | cut -f5-)" "$(printf 'https://app.clickup.com/t/T3\t진행 중(blocked)')"
+CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --list L1 --title "잠금 파일 경로" --body-file /dev/null --lexical-only --format json
+check "ClickUp --list — same_title 은 진행 중 티켓도 네 키로 센다" "$(jf 'd["same_title"]')" \
+  "[{'id': 'T3', 'title': '잠금 파일 경로', 'url': 'https://app.clickup.com/t/T3', 'same_list': False}]"
 
 CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --list L9 --title x --body-file "$WORK/cu-draft.md" --lexical-only --format json
 rc=$?
@@ -643,6 +702,7 @@ rc=$?
 check "ClickUp 토큰 없음 — 종료 코드 0" "$rc" "0"
 check "ClickUp 토큰 없음 — unavailable" "$(jf 'd["status"]')" "unavailable"
 check "ClickUp 토큰 없음 — reason" "$(jf 'd["reason"]')" "tracker-key"
+check "ClickUp 토큰 없음 — 뺀 목록은 비어 있다" "$(jf 'd["excluded"]')" "[]"
 has "ClickUp 토큰 없음 — 알림이 규칙 위치를 적는다" "$(jf 'd["notice"]')" "~/.config/cc-cmds/clickup.env"
 check "ClickUp 토큰 없음 — ClickUp 요청 0건" "$(cu_reqs)" "0"
 
@@ -659,7 +719,7 @@ check "ClickUp = 없는 한 줄 토큰 파일을 받는다" "$(cu_log 'sorted({x
 reset_reqs
 set_mode '{"kind": "fixed"}'
 CC_CMDS_CRED_STORE="$WORK/store-cu" run_si clickup --task T1 --format json
-check "ClickUp 판정 — 후보마다 요청 1건" "$(reqs)" "4"
+check "ClickUp 판정 — 남은 후보마다 요청 1건, 진행 중 티켓은 보내지 않는다" "$(reqs)" "2"
 check "ClickUp 판정 — semantic" "$(jf 'd["status"]')" "semantic"
 check "ClickUp 판정 — 상태 키는 item_a/item_b 이고 일반화 문면이다" \
   "$(python3 -c 'import json,sys; b=json.loads(json.loads(open(sys.argv[1]).readline())["body"]); print(sorted(b["state"]), b["questions"]["same_place"]["instructions"].startswith("`item_a` and `item_b` are two open work items"))' "$WORK/reqlog.jsonl")" \
