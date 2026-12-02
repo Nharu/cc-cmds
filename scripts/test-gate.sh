@@ -35711,6 +35711,78 @@ case "$msg" in
   *) bad "26b 워크트리 밖 커밋 뒤 빨리감기 거절 문면" "$msg" ;;
 esac
 
+# 10 — 워크트리가 머지를 지나 나아간 squash 머지. P1 을 연 채 사람이 squash 로 머지하고
+# 베이스에 커밋이 하나 더 쌓인 뒤 세그먼트 워크트리를 그 커밋으로 옮기면, 머지 커밋이 팁의
+# 조상이라 빨리감기로 읽힌다. 워크트리를 머지 앞 가지 끝으로 되돌리면 다시 유도한다.
+sa_new '머지를 지나 나아간 워크트리'
+sa26b_row S26P
+F26P=$(cd "$SA_REPO" && git rev-parse HEAD)
+T26P=$(sa_commit '리뷰된 작업')
+sa_cycle S26P 1 0 1 "$T26P"
+U26P=$(sa_commit '리뷰 뒤의 작업')
+M26P=$( cd "$SA_REPO" && git merge -q --squash "$SA_SEGBR" >/dev/null && git commit -qm "squash $SA_SEGBR" \
+  && git rev-parse HEAD ) 2>/dev/null
+N26P=$( cd "$SA_REPO" && git commit -q --allow-empty -m '머지 뒤 베이스의 커밋' \
+  && git push -q origin "$SA_BASE" && git rev-parse HEAD ) 2>/dev/null
+( cd "${SA_SEGWT:?}" && git reset -q --hard "$N26P" ) >/dev/null 2>&1
+sa_seg_state S26P 머지됨 "머지 커밋=$M26P"
+check "26b: 나아간 워크트리의 머지됨 행이 카운트·미포함으로 기록된다" \
+  "$rc|$(sa_field "$(sa_seg_last S26P)" '머지 대조')" "0|위반(카운트·미포함)"
+sag review-line --manifest "$SA_MANIFEST" --segment S26P
+check "26b: 나아간 워크트리의 리뷰 줄은 rc 3 이다" "$rc" "3"
+case "$msg" in
+  *"is a fast-forward merge"*"moved past the merge commit"*"branch tip before the merge"*)
+    ok "26b: 그 거절이 워크트리를 머지 앞 가지 끝으로 되돌리라고 안내한다" ;;
+  *) bad "26b 나아간 워크트리 거절 문면" "$msg" ;;
+esac
+C26P='11 세그먼트 S26P 의 머지 대조가 위반(카운트·미포함) 입니다'
+check "26b: 나아간 워크트리의 세그먼트를 조건 11 이 붙든다" "$(sa_unmet11)" "$C26P"
+
+# 사람이 이 머지를 받아들인 park 만 조건 11 을 푼다. 배제는 저마다 성립하는 짝과 한 가지만
+# 다르다. 사본 원장에서 시작해 사례마다 되돌린다.
+sa26b_cone() {  # sa26b_cone <기록 번호> [자리] — 교대 정지 기록을 보증하는 원뿔 행
+  printf -- '- `blocked` | 교대=1 | 대상=main | 스코프=cone | 원인=막힘 | 앵커 세그먼트=S26P | 사유=x | 근거=x | 중단 기록=%s | 기록 다이제스트=%064d | 자리=%s | prev=x\n' \
+    "$SA_RUN/halt/shift/S26P#$1.md" 0 "${2:-종료 조건 11 판독 불가}" >> "$SA_LEDGER"
+}
+sa26b_ans() {  # sa26b_ans <기록 번호> <선택지> [답한 주체 필드] — 그 기록의 답 행
+  printf -- '- `중단 답` | 교대=1 | 세그먼트=S26P | 중단 기록=%s | 선택지=%s |%s 근거=x | prev=x\n' \
+    "$SA_RUN/halt/shift/S26P#$1.md" "$2" "${3- 답한 주체=사람 |}" >> "$SA_LEDGER"
+}
+sa26b_state() {  # sa26b_state <상태> [필드] — segment 행
+  printf -- '- `segment` | 교대=1 | id=S26P | 워크트리=%s | 상태=%s | 선행=없음 |%s prev=x\n' \
+    "$SA_SEGWT" "$1" "${2:-}" >> "$SA_LEDGER"
+}
+cp "$SA_LEDGER" "$SA_ROOT/c11-base.md"
+sa26b_reset() { cp "$SA_ROOT/c11-base.md" "$SA_LEDGER"; }
+
+sa26b_cone 1; sa26b_ans 1 '세그먼트 park'; sa26b_state park
+check "26b: 사람이 답한 park 와 그 뒤의 park 행은 조건 11 을 푼다" "$(sa_unmet11)" ""
+sa26b_reset; sa26b_cone 1; sa26b_state park
+check "26b: 답 없는 park 행은 조건 11 을 풀지 않는다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_state park; sa26b_ans 1 '세그먼트 park'
+check "26b: 답보다 앞선 park 행은 조건 11 을 풀지 않는다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_ans 1 '세그먼트 park'
+check "26b: park 행이 없는 답은 조건 11 을 풀지 않는다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1 '병합 거절'; sa26b_ans 1 '세그먼트 park'; sa26b_state park
+check "26b: 다른 자리 기록의 park 답은 조건 11 을 풀지 않는다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_ans 1 '세그먼트 park' ' 답한 주체=좌석 |'; sa26b_state park
+check "26b: 좌석이 답한 park 는 조건 11 을 풀지 않는다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_ans 1 '세그먼트 park' ''; sa26b_state park
+check "26b: 답한 주체가 없는 park 답은 조건 11 을 풀지 않는다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_ans 1 '세그먼트 park'
+sa26b_state 머지됨 ' 머지 대조=위반(카운트·미포함) |'; sa26b_state park
+check "26b: 답 뒤의 새 위반 머지됨 행은 조건 11 이 다시 붙든다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_ans 1 '세그먼트 park'; sa26b_cone 2; sa26b_ans 2 '재시도'; sa26b_state park
+check "26b: 나중의 재시도 답은 앞선 park 답을 거둔다" "$(sa_unmet11)" "$C26P"
+sa26b_reset; sa26b_cone 1; sa26b_ans 1 '재시도'; sa26b_cone 2; sa26b_ans 2 '세그먼트 park'; sa26b_state park
+check "26b: 나중의 park 답은 앞선 재시도 답 뒤에서도 조건 11 을 푼다" "$(sa_unmet11)" ""
+
+sa26b_reset
+( cd "${SA_SEGWT:?}" && git reset -q --hard "$U26P" ) >/dev/null 2>&1
+sag review-line --manifest "$SA_MANIFEST" --segment S26P; l26p=$msg
+check "26b: 워크트리를 머지 앞 가지 끝으로 되돌리면 리뷰 줄이 분기점 베이스를 싣는다" \
+  "$rc|$(sa26b_flag "$l26p" --merged)|$(sa26b_flag "$l26p" --base-sha)" "0|$M26P|$F26P"
+
 # --- 35-27. 게이트가 적는 필드는 호출자가 넘길 수 없고, 넘치는 행은 이름을 대며 거절된다 ---
 # --- section: 35-27 | group: sa | covers: act, snapshot | anchors: 27: 호출자가 넘긴 머지 대조 는 머지됨 행에서 거절된다 ---
 sa_new '유도 필드'
@@ -45528,6 +45600,94 @@ check "34n: 되돌려진 기록에 쓴 사람의 새 답이 선다" "$rc/$(rrt_r
 check "34n: 새 답이 서면 returned_halts 에서 빠진다" \
   "$(cap_snap "$RRT_SEAT" '' | jq -r --arg r "$RRT_R6" '[.returned_halts[] | select(.record == $r)] | length')" "0"
 check "34n: 새 답이 서면 답 없는 기록 수가 돌아온다" "$(cc_unanswered_halts "$CAP_DIR" "$CAP_LEDGER")" "$rrt_un0"
+
+# 종료 조건 11 판독 불가 — a merge no review covers any more ends the run only on
+# a person's `세그먼트 park`, and a retry in an unchanged state is refused once
+# it has been carried out. The segment has a worktree of its own whose tip is
+# what moves the state.
+CX_SEC=34n
+cx_fx RC11 '- `종료 절` | id=C1 | 문면=픽스처의 절'
+RRT_SEAT="$CX_SEAT"
+K11_WT="$WORK/rc11-wt"
+( cd "$REPO" && git worktree add -q -b rc11-b "$K11_WT" main ) >/dev/null 2>&1
+K11_H0=$(cd "$K11_WT" && git rev-parse HEAD)
+hw_row '자율 승인' kind=segment 결정=채택 대상=infra 세그먼트=K11
+hw_row segment 교대=0 id=K11 "워크트리=$K11_WT" 브랜치=rc11-b 상태=실행중 선행=없음
+hw_row cycle 교대=0 세그먼트=K11 사이클=1 P0=0 P1=1 "리뷰 HEAD=$K11_H0"
+hw_row segment 교대=0 id=K11 "워크트리=$K11_WT" 브랜치=rc11-b 상태=머지됨 선행=없음 "머지 커밋=$K11_H0" '머지 대조=위반(카운트·미포함)'
+k11_un() { cap_snap "$CX_SEAT" '' | jq -r '.unmet_conditions[] | select(startswith("11 "))'; }
+k11_halt() { cx_halt K11 '종료 조건 11 판독 불가' '질문=이 머지를 받아들이는가?' '관측=리뷰 줄이 거절됐다' "$@"; }
+k11_fp() { sed -n 's/^\*\*관측 상세\*\*: .*게이트 관측: 조건 11 상태 지문=\([0-9a-f]*\)$/\1/p' "$1" 2>/dev/null; }
+k11_again() { grep -cF '앞선 재시도가 같은 상태에서 이미 실행됐습니다' "$1" 2>/dev/null || true; }
+k11_route() {  # k11_route <기록> <선택지> <답한 주체> — the route test's exit code for that answer
+  ( cd "$WT" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; LEDGER=$2; RUN_DIR=$3
+      gate_halt_answer_route K11 "$4" "$5" "$6"' _ "$GATE" "$CAP_LEDGER" "$CAP_DIR" "$1" "$2" "$3" ) >/dev/null 2>&1
+  printf '%s' "$?"
+}
+K11_R1="$CAP_DIR/halt/shift/K11#1.md"; K11_R2="$CAP_DIR/halt/shift/K11#2.md"; K11_R3="$CAP_DIR/halt/shift/K11#3.md"
+K11_C='11 세그먼트 K11 의 머지 대조가 위반(카운트·미포함) 입니다'
+check "34n: 조건 11 이 픽스처의 세그먼트를 붙든다" "$(k11_un)" "$K11_C"
+k11_halt '추천=세그먼트 park' '추천 근거=매니페스트 인가:x'
+check "34n: 종료 조건 11 판독 불가 기록은 넘어온 추천을 버린다" \
+  "$rc/$(grep -cF '**추천**: (없음) — 리뷰가 덮지 않은 이 머지를 그대로 받아들일지는 사람만 정한다' "$K11_R1" 2>/dev/null || true)" "0/1"
+check "34n: 그 기록의 관측 끝에 상태 지문이 있고 앞선 재시도 안내는 없다" \
+  "$(k11_fp "$K11_R1" | awk '{ print length($0) }')/$(k11_again "$K11_R1")" "64/0"
+case "$(row_field "$( { grep -F '앵커 세그먼트=K11 ' "$CAP_LEDGER" || true; } | tail -1)" '근거')" in
+  *지문*) bad "34n: 원뿔 행 근거에 지문이 없다" "$( { grep -F '앵커 세그먼트=K11 ' "$CAP_LEDGER" || true; } | tail -1)" ;;
+  *) ok "34n: 원뿔 행 근거는 교대의 관측 그대로다" ;;
+esac
+check "34n: 그 자리의 세그먼트 park 는 좌석의 답으로 라우팅되지 않고 사람의 답으로 라우팅된다" \
+  "$(k11_route "$K11_R1" '세그먼트 park' 좌석)/$(k11_route "$K11_R1" '세그먼트 park' 사람)" "3/0"
+check "34n: 그 자리의 첫 재시도는 좌석의 답으로도 라우팅된다" "$(k11_route "$K11_R1" 재시도 좌석)" "0"
+rrt_h0=$(rrt_ha)
+rrt_seat K11 "$K11_R1"
+check "34n: 그 기록의 좌석 자동 답은 거절되고 행이 서지 않는다" "$rc/$(rrt_ha)" "3/$rrt_h0"
+rrt_person K11 "$K11_R1" '재시도'
+check "34n: 그 자리의 첫 재시도는 받아들여진다" "$rc" "0"
+k11_again_merged() {  # the shift carries the retry out — the second 머지됨 row, compared to the same value
+  hw_row segment 교대=1 id=K11 "워크트리=$K11_WT" 브랜치=rc11-b 상태=머지됨 선행=없음 "머지 커밋=$K11_H0" '머지 대조=위반(카운트·미포함)'
+}
+k11_again_merged
+k11_halt
+check "34n: 재시도를 집행한 뒤 같은 상태의 새 기록이 앞선 재시도를 알린다" \
+  "$rc/$(k11_again "$K11_R2")/$(k11_fp "$K11_R2")" "0/1/$(k11_fp "$K11_R1")"
+rrt_h0=$(rrt_ha)
+rrt_person K11 "$K11_R2" '재시도'
+check "34n: 같은 상태의 두 번째 재시도는 사람의 답이어도 거절되고 행이 서지 않는다" "$rc/$(rrt_ha)" "3/$rrt_h0"
+rrt_has "그 거절은 같은 상태의 재시도를 이유로 든다" "라우팅 불가 — 세그먼트 K11 의 앞선 \`재시도\` 가 같은 상태에서 이미 실행됐습니다"
+rrt_has "그 거절은 세그먼트 park 를 실행할 수 있는 선택지로 남긴다" "실행할 수 있는 선택지: 세그먼트 park"
+rrt_person K11 "$K11_R2" '세그먼트 park'
+check "34n: 같은 기록의 세그먼트 park 답은 받아들여진다" "$rc" "0"
+check "34n: park 행이 서기 전에는 조건 11 이 그대로 붙든다" "$(k11_un)" "$K11_C"
+( cd "$K11_WT" && git commit -q --allow-empty -m '상태를 옮기는 커밋' ) >/dev/null 2>&1
+rrt_person K11 "$K11_R2" '재시도'
+check "34n: 상태가 바뀌면 재시도를 다시 받는다" "$rc" "0"
+k11_again_merged
+k11_halt
+check "34n: 바뀐 상태의 새 기록은 지문이 다르고 앞선 재시도 안내가 없다" \
+  "$rc/$(k11_again "$K11_R3")/$( [ "$(k11_fp "$K11_R3")" != "$(k11_fp "$K11_R1")" ] && printf 다름 || printf 같음)" "0/0/다름"
+k11_park() {
+  cap_gate "$CX_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment K11 \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CX_SEAT" '')" \
+           --rationale x -- "워크트리=$K11_WT" 상태=park 선행=없음
+}
+rrt_person K11 "$K11_R3" '세그먼트 park'
+k11_ln=$(grep -n '^- `중단 답` ' "$CAP_LEDGER" | tail -1 | cut -d: -f1)
+k11_park
+check "34n: 사람의 park 답 뒤의 park 행이 조건 11 을 푼다" "$rc/$(k11_un)" "0/"
+k11_n0=$(cx_n blocked)
+k11_halt
+check "34n: 받아들인 머지의 새 교대 정지는 거절되고 기록도 행도 남지 않는다" \
+  "$rc/$(( $(cx_n blocked) - k11_n0 ))/$( [ -e "$CAP_DIR/halt/shift/K11#4.md" ] && printf 있음 || printf 없음)" "3/0/없음"
+rrt_has "그 거절은 답 줄을 이름 대고 종료 절차를 가리킨다" "중단 답 줄 ${k11_ln}"
+cx_clause C1 충족 "$CAP_LEDGER 의 Q1·Q2 머지됨 행"
+cap_gate "$CX_SHIFT" "$CX_RID#1" act --manifest "$CAP_NM" --kind propose-done --target infra --segment - \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" \
+         --rationale "픽스처 — 종료 제안" -- 절=C1 "근거=$CAP_LEDGER"
+check "34n: 사람이 받아들인 머지를 둔 런의 propose-done 이 받아들여진다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34n: %s\n' "$msg"
+( cd "$REPO" && git worktree remove --force "$K11_WT" && git branch -q -D rc11-b ) >/dev/null 2>&1 || true
+unset CX_SEC
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$RRT_PREV_AR"
 
 # --- 34o-2. 고칠 곳 판정의 원장 토큰 — 쓰는 자리와 읽는 자리가 같은 어휘를 쓴다 ---

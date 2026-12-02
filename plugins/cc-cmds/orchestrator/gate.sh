@@ -31103,11 +31103,13 @@ gate_halt_answer_route() {
   # and the snapshot asks it of each `answered_halts[]` element as `route` and
   # `route_refusal`, so the shift reads the same verdict the seat was given.
   #
-  # `<answered_by>` is read for one condition: at the two apply settlement
-  # sites, `재실행` runs an irreversible command again and `사람 확인 정산` ends
-  # a segment with nothing measured, so an answer the seat or a shift gives
-  # there has no branch to carry it. The snapshot and `halt-answer` pass the
-  # same four facts.
+  # `<answered_by>` is read for the options only a person decides: at the two
+  # apply settlement sites, `재실행` runs an irreversible command again and
+  # `사람 확인 정산` ends a segment with nothing measured; `승인` lets an
+  # enforcement-surface change through; and at `종료 조건 11 판독 불가`,
+  # `세그먼트 park` accepts a merge no review covered. An answer the seat or a
+  # shift gives there has no branch to carry it. The snapshot and
+  # `halt-answer` pass the same four facts.
   #
   # `<fix site>` and `<measured grades>` are the answer's `고칠 곳` and
   # `측정 등급`. A seat's `좌석 실행` answer that judged the failure the external
@@ -31182,9 +31184,15 @@ gate_halt_answer_route() {
       [ -n "$st" ] || why="$key 에 segment 행이 없어 교대가 교대 정지 기록의 답을 실행할 세그먼트가 없습니다"
       hsite=$(gate_row_field "$(gate_shift_halt_row_of "$rec" | cut -d: -f2-)" '자리')
       case "$hsite:$opt" in
-        '적용 정산:재실행'|'적용 정산:사람 확인 정산'|'들여온 적용 정산:사람 확인 정산'|'강제 표면 승인:승인')
+        '적용 정산:재실행'|'적용 정산:사람 확인 정산'|'들여온 적용 정산:사람 확인 정산'|'강제 표면 승인:승인'|'종료 조건 11 판독 불가:세그먼트 park')
           [ "$by" = "사람" ] \
             || why="「${opt}」 는 사람의 답으로만 집행됩니다 — 답한 주체=${by:-(없음)} 인 답은 교대가 실행할 갈래가 없습니다" ;;
+        '종료 조건 11 판독 불가:재시도')
+          # The same retry in the same state meets the same refusal, whoever
+          # asks for it.
+          if [ -z "$why" ] && gate_c11_retry_repeated "$key" "$rec"; then
+            why="세그먼트 $key 의 앞선 \`재시도\` 가 같은 상태에서 이미 실행됐습니다 — 워크트리를 머지 앞 가지 끝으로 되돌리거나 되살려 상태를 바꾼 뒤 다시 고르거나, \`세그먼트 park\` 를 고르세요"
+          fi ;;
       esac
     fi
   elif [ "$skill" = "design-audit-unattended" ] && [ "${step#*CFI-3b}" != "$step" ] \
@@ -31737,7 +31745,9 @@ gate_shift_halt_site_table() {
   # post sites — a posted review that does not match its render, a post GitHub
   # or the account refused, a pending review of the account in the way — each
   # hang on the state of something outside this run, which no record of the
-  # run settles. Whatever the shift passes as a recommendation there is dropped
+  # run settles. A merge no review covered and no review can reach any more
+  # (`종료 조건 11 판독 불가`) is one more: accepting it clears condition 11, and
+  # no record of the run says a person accepts it. Whatever the shift passes as a recommendation there is dropped
   # and the record reads `(없음)`.
   #
   # Run-scope stops are not here: the enforcement surface moving (exit 7), a
@@ -31760,7 +31770,7 @@ push원격불일치|없음|원격 가지가 왜 어긋났고 어느 쪽을 남�
 도달 거부|없음|그 행위가 닿는 곳에 이 런이 닿아도 되는지는 사람만 정한다|막힌 행위가 CI 재실행이면, 사람이 GitHub 에서 실패한 실행을 다시 돌려 그 결과가 나온 뒤(또는 지금 실패를 그대로 이 head 의 재실행 결과로 받기로 하고) 고른다 — 다음 교대의 재실행 행위가 이 답을 이 head 의 재실행 회차로 기록하고 게이트는 재실행을 내지 않는다. 다른 행위는 다음 교대가 한 번 더 내고, 게이트가 같은 판정을 내리면 다시 park 되어 이 자리에 다시 선다
 베이스 해소 한도|없음|어느 베이스 위에 다시 쌓을지는 사람만 정한다|사람이 베이스를 정해 이 세그먼트의 가지에 해소를 올린 뒤, 다음 교대가 그 해소를 리뷰에 보낸다 — 코드 충돌 수는 세그먼트마다 쌓이므로 교대의 해소 파견은 다시 열리지 않는다
 워크트리 기록 없음|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|다음 교대가 세그먼트 행의 워크트리를 다시 읽고 이 세그먼트를 다시 시도한다
-종료 조건 11 판독 불가|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|다음 교대가 이 세그먼트의 가지 끝을 다시 읽고 종료 조건 11 판정을 다시 시도한다
+종료 조건 11 판독 불가|없음|리뷰가 덮지 않은 이 머지를 그대로 받아들일지는 사람만 정한다|사람이 워크트리를 머지 앞 가지 끝으로 되돌리거나 지워진 워크트리를 되살린 뒤, 다음 교대가 가지 끝을 다시 읽고 종료 조건 11 판정을 다시 시도한다
 대상 훅 거절|없음|대상 저장소의 훅 규칙이 그 행위를 왜 막는지, 규칙과 행위 중 어느 쪽을 바꿀지는 그 저장소를 맡은 사람만 정한다|사람이 대상 저장소의 훅이나 그 행위를 고친 뒤, 이 답이 거절 조건을 옮기므로 다음 교대가 이 세그먼트의 막힌 행위를 다시 시도한다
 적용 정산|없음|대상 환경이 지금 어떤 상태인지, 다시 실행해도 되는지는 그 환경을 본 사람만 안다|사람이 대상 상태를 확인하거나 조치한 뒤, 다음 교대가 정산 프로브를 다시 잰다|재실행:사람이 승인하면 다음 교대가 동결된 적용 명령을 고정 커밋에 새로 고정한 워크트리에서 한 번 실행하고 사전·사후 프로브로 판정한다;사람 확인 정산:사람이 대상에서 적용 결과를 확인했으므로 다음 교대가 이 세그먼트를 완료로 정산한다
 들여온 적용 정산|없음|이전 런이 머지한 이 세그먼트의 적용을 게이트가 이전 런 원장을 증거로 재었으나 적용됨이 아니었거나, 그 증거가 서지 않았다. 대상 환경에 들어갔는지는 그 환경을 본 사람만 안다|사람이 대상 상태를 확인하거나 조치한 뒤, 다음 교대가 정산 프로브를 다시 잰다|사람 확인 정산:사람이 대상에서 이전 런의 적용 결과를 확인했으므로 다음 교대가 이 세그먼트를 완료로 정산한다
@@ -31841,8 +31851,8 @@ push원격불일치|세그먼트 park|이 세그먼트의 변경이 원격에 �
 베이스 해소 한도|세그먼트 park|이 세그먼트가 베이스와 충돌한 채 이번 런에서 빠지고, 다음 런에서 해소부터 다시 해야 합니다
 워크트리 기록 없음|재시도|세그먼트 행의 워크트리가 여전히 읽히지 않으면 같은 자리에 다시 섭니다
 워크트리 기록 없음|세그먼트 park|이 세그먼트와 기대는 세그먼트가 이번 런에서 빠지고, 다시 넣으려면 사람이 park 를 풀어야 합니다
-종료 조건 11 판독 불가|재시도|가지 끝이 여전히 읽히지 않으면 같은 자리에 다시 서고, 그동안 런이 종료 조건 11 을 판정하지 못합니다
-종료 조건 11 판독 불가|세그먼트 park|이 세그먼트가 이번 런에서 빠져 종료 조건 11 의 판정 대상에서 사라집니다
+종료 조건 11 판독 불가|재시도|상태를 바꾸지 않고 고르면 같은 거절에 다시 닿고, 같은 상태의 두 번째 재시도는 거절됩니다. 그동안 런이 끝나지 않습니다
+종료 조건 11 판독 불가|세그먼트 park|리뷰가 덮지 않은 머지가 사후 리뷰 없이 받아들여진 채 이 세그먼트가 종료 조건 11 의 판정 대상에서 사라지고, 이 세그먼트에 기대는 세그먼트가 이번 런에서 빠집니다
 대상 훅 거절|재시도|사람이 훅이나 행위를 고치기 전에 고르면 같은 거절에 다시 닿아 이 자리에 다시 섭니다
 대상 훅 거절|세그먼트 park|막힌 행위가 실행되지 않은 채 이 세그먼트와 기대는 세그먼트가 이번 런에서 빠집니다
 적용 정산|재시도|대상 상태를 확인하거나 조치하지 않고 고르면 프로브가 같은 결과를 내어 이 자리에 다시 섭니다
@@ -32264,6 +32274,18 @@ gate_shift_halt_write() {
       srec='세그먼트 park'
       sgr="기기 사실:$LEDGER 의 CI 처분·베이스 판정 행 — 세그먼트 $seg 는 HEAD $sgrh 에서 재합류 파견을 한 번 허가받았고 HEAD $sgh 에서 GitHub 상태=DIRTY 다"
     fi
+  fi
+  # THE STATE THE QUESTION WAS ASKED IN rides the end of the observation at
+  # `종료 조건 11 판독 불가`, so a later `재시도` in the same state can be told
+  # from one after a person moved it (`gate_c11_retry_repeated`). When that
+  # already happened once, the record says so before the person chooses.
+  local sc11
+  if [ "$ssite" = "$GATE_C11_SITE" ]; then
+    sc11=$(gate_c11_state_fingerprint "$seg")
+    if gate_c11_retry_repeated "$seg" '' "$sc11"; then
+      sghobs='앞선 재시도가 같은 상태에서 이미 실행됐습니다 — 상태가 바뀌지 않으면 재시도 답은 거절됩니다 '
+    fi
+    sghobs="${sghobs}게이트 관측: 조건 11 상태 지문=$sc11"
   fi
   sinfo=${srow#*|}; sinfo=${sinfo#*|}; sinfo=${sinfo%%|*}
   sdir=$(gate_shift_halt_dir) || {
@@ -36410,7 +36432,7 @@ gate_review_line() {
       ( cd "$mwt" && git merge-base --is-ancestor "$mg" "$mtip" ) 2>/dev/null || rc=$?
       case "$rc" in
         0)
-          warn "머지 커밋 $mg of segment $seg is a fast-forward merge — it is the worktree tip $mtip or one of its ancestors, so its first parent is not the base before the merge and the base of the covering review is not derived"
+          warn "머지 커밋 $mg of segment $seg is a fast-forward merge — it is the worktree tip $mtip or one of its ancestors, so its first parent is not the base before the merge and the base of the covering review is not derived; a worktree that moved past the merge commit reads this way too, and once a person puts it back on the branch tip before the merge the base is derived again"
           return "$GATE_EXIT_RULE"
           ;;
         1) : ;;
@@ -47122,6 +47144,13 @@ EOF
         warn "$seg 의 중단 답(원장 ${sline} 번째 줄)은 다음 런으로 넘겼습니다 — 이 세그먼트에 교대 정지 기록을 쓰지 않습니다"
         return "$GATE_EXIT_RULE"
       fi
+      # A MERGE A PERSON ALREADY ACCEPTED IS NOT ASKED ABOUT AGAIN. Condition 11
+      # no longer holds the segment, so a new record would put a settled
+      # question before the person and reopen nothing.
+      if [ "$ssite" = "$GATE_C11_SITE" ] && gate_c11_accepted_park "$seg"; then
+        warn "$seg 의 머지는 사람이 세그먼트 park 로 받아들였습니다(중단 답 줄 ${GATE_C11_ANSWER_LINE}) — 종료 조건 11 이 이 세그먼트를 붙들지 않으므로 교대 정지 기록을 쓰지 않습니다. 나머지 종료 절차로 가세요"
+        return "$GATE_EXIT_RULE"
+      fi
       srec=$(gate_field_of '추천' "$@")
       sgr=$(gate_field_of '추천 근거' "$@")
       if [ "$ssite" = "종료 절 근거" ] && [ -n "$srec" ]; then
@@ -50931,6 +50960,115 @@ gate_apply_park_answer_line() {
 $( { grep -nE '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '세그먼트' "$1")
 EOF
   [ -z "$hit" ] || printf '%s\n' "$hit"
+}
+
+GATE_C11_SITE='종료 조건 11 판독 불가'
+GATE_C11_ANSWER_LINE=""
+gate_c11_accepted_park() {
+  # gate_c11_accepted_park <segment> — true when a PERSON accepted the merge
+  # condition 11 holds and the run parked the segment on it; the ledger line of
+  # that answer is left in GATE_C11_ANSWER_LINE, so call it in this shell.
+  #
+  # FOUR THINGS STAND TOGETHER: the segment's last `segment` row is a park; its
+  # LAST answer to a record of the site `종료 조건 11 판독 불가` is
+  # `세그먼트 park`; that answer is a person's; and the ledger order is the last
+  # row carrying `머지 대조`, then the answer, then the park. A later `재시도`
+  # becomes the last answer and takes the acceptance back; a later `머지됨` row
+  # is a merge the answer never saw; a park written before the answer was not
+  # made on it. Anything unreadable is false, which keeps the run held.
+  local seg="$1" last mln aln='' r cone
+  GATE_C11_ANSWER_LINE=""
+  last=$(gate_apply_seg_rows_n "$seg" | tail -1) || return 1
+  [ -n "$last" ] || return 1
+  [ "$(gate_row_field "${last#*:}" '상태')" = "park" ] || return 1
+  mln=$(gate_apply_seg_rows_n "$seg" | gate_rows_having_field '머지 대조' | tail -1) || return 1
+  mln=${mln%%:*}
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    cone=$(gate_shift_halt_row_of "$(gate_row_field "${r#*:}" '중단 기록')")
+    [ -n "$cone" ] && [ "$(gate_row_field "${cone#*:}" '자리')" = "$GATE_C11_SITE" ] || continue
+    aln=${r%%:*}
+  done <<EOF
+$( { grep -nE '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '세그먼트' "$seg")
+EOF
+  [ -n "$aln" ] && [ -n "$mln" ] || return 1
+  [ "$mln" -lt "$aln" ] && [ "$aln" -lt "${last%%:*}" ] || return 1
+  ( gate_apply_answer_check "$seg" "$aln" "$GATE_C11_SITE" '세그먼트 park' ) >/dev/null 2>&1 || return 1
+  GATE_C11_ANSWER_LINE=$aln
+  return 0
+}
+
+gate_c11_state_fingerprint() {
+  # gate_c11_state_fingerprint <segment> — the sha256 of everything a retry of
+  # condition 11 reads: the last `머지 대조` and `머지 커밋`, the last cycle and
+  # its review head, the count verdict, the recorded worktree, its tip and
+  # whether that tip has landed. A value that cannot be read is `없음`. Two equal
+  # fingerprints mean the same retry meets the same refusal.
+  #
+  # THE LANDING READ MAY FETCH, so callers ask for this only after every cheaper
+  # condition stands.
+  local seg="$1" al wt tip='' land='' mrow crow cnt
+  mrow=$( { gate_rows 'segment' || true; } | gate_rows_field_eq 'id' "$seg" \
+          | gate_rows_having_field '머지 대조' | tail -1) || mrow=''
+  crow=$(gate_segment_last_cycle_row "$seg") || crow=''
+  cnt=$(gate_segment_review_count_verdict "$seg") || cnt=''
+  al=$(gate_segment_target_alias "$seg" 2>/dev/null) || al=''
+  wt=$(gate_segment_anchor_worktree "$seg" "$al" 2>/dev/null) || wt=''
+  [ -z "$wt" ] || tip=$(gate_worktree_tip "$wt" 2>/dev/null) || tip=''
+  if [ -n "$al" ] && [ -n "$tip" ]; then
+    land=$(gate_obligation_landing "$al" "$tip" >/dev/null 2>&1 || true; printf '%s' "${GATE_LANDING_VERDICT:-}") || land=''
+  fi
+  awk '{ if ($0 ~ /=$/) $0 = $0 "없음"; print }' <<EOF | shasum -a 256 | cut -d' ' -f1
+머지 대조=$(gate_row_field "$mrow" '머지 대조')
+머지 커밋=$(gate_row_field "$mrow" '머지 커밋')
+사이클=$(gate_row_field "$crow" '사이클')
+리뷰 HEAD=$(gate_row_field "$crow" '리뷰 HEAD')
+카운트=$cnt
+워크트리=$wt
+팁=$tip
+착지=$land
+EOF
+}
+
+gate_c11_retry_repeated() {
+  # gate_c11_retry_repeated <segment> <record or empty> [<fingerprint>] — true
+  # when an EARLIER record of the site `종료 조건 11 판독 불가` anchored on the
+  # segment was answered `재시도`, a shift took that answer up, and the state it
+  # was written in is the state now: one more `재시도` would meet the same
+  # refusal. <record> is the one being answered, and empty while a new record is
+  # being written.
+  #
+  # ONLY A RECORD THE LEDGER STILL VOUCHES FOR COUNTS — its bytes hash to its
+  # row's digest — and only one carrying the fingerprint the gate wrote: a
+  # record written before the gate wrote it refuses nothing.
+  local seg="$1" now="${2:-}" fp="${3:-}" nowln='' r ln row rec ans fpr
+  if [ -n "$now" ]; then
+    nowln=$(gate_shift_halt_row_of "$now")
+    nowln=${nowln%%:*}
+  fi
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    ln=${r%%:*}; row=${r#*:}
+    [ "$(gate_row_field "$row" '스코프')" = "cone" ] || continue
+    [ "$(gate_row_field "$row" '자리')" = "$GATE_C11_SITE" ] || continue
+    rec=$(gate_row_field "$row" '중단 기록')
+    [ -n "$rec" ] && [ "$rec" != "$now" ] || continue
+    [ -z "$nowln" ] || [ "$ln" -lt "$nowln" ] || continue
+    ans=$( { grep -n '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } \
+           | { grep -F "| 중단 기록=$rec |" || true; } | tail -1)
+    [ -n "$ans" ] || continue
+    [ "$(gate_row_field "${ans#*:}" '선택지')" = "재시도" ] || continue
+    gate_halt_answer_spent "$LEDGER" "$seg" "${ans%%:*}" || continue
+    [ -f "$rec" ] && [ ! -L "$rec" ] || continue
+    [ "$(shasum -a 256 "$rec" 2>/dev/null | cut -d' ' -f1)" = "$(gate_row_field "$row" '기록 다이제스트')" ] || continue
+    fpr=$(sed -n 's/^\*\*관측 상세\*\*: .*게이트 관측: 조건 11 상태 지문=\([0-9a-f]*\)$/\1/p' "$rec" 2>/dev/null | tail -1)
+    [ -n "$fpr" ] || continue
+    [ -n "$fp" ] || fp=$(gate_c11_state_fingerprint "$seg")
+    [ "$fpr" = "$fp" ] && return 0
+  done <<EOF
+$( { grep -n '^- `blocked` ' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '앵커 세그먼트' "$seg")
+EOF
+  return 1
 }
 
 gate_apply_subject_proof() {
@@ -70150,6 +70288,12 @@ gate_done_c11() {
   # reviewed HEAD, whose tree that HEAD and the merged base fix to the object
   # id, or a merge that carries the reviewed HEAD's branch change unchanged onto
   # that base.
+  #
+  # ONE VIOLATION IS NOT HELD: the one a person accepted. A merge nobody can
+  # review any more stops at `종료 조건 11 판독 불가`, and a person's
+  # `세그먼트 park` answer there, with the park row written on it, says the merge
+  # stays as it is (`gate_c11_accepted_park`). A park with no such answer clears
+  # nothing.
   if gate_rule_enabled '리뷰-후-머지'; then
     local pol mcv mrow
     for sid in $(gate_segment_ids); do
@@ -70164,7 +70308,8 @@ gate_done_c11() {
       mcv=$(gate_row_field "$mrow" '머지 대조')
       case "$mcv" in
         '충족'|'정책 면제'|'이월'|'기각'|'메타 해소'|'패치 동일') ;;
-        *) printf '11 세그먼트 %s 의 머지 대조가 %s 입니다\n' "$sid" "${mcv:-(빈 값)}" ;;
+        *) gate_c11_accepted_park "$sid" \
+             || printf '11 세그먼트 %s 의 머지 대조가 %s 입니다\n' "$sid" "${mcv:-(빈 값)}" ;;
       esac
     done
   fi
