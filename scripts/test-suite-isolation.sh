@@ -27,8 +27,10 @@
 #     copy of the scratch manifest exported. Its output must be a denial and its
 #     ledger must appear. Without that, "no ledger appeared" below could mean the
 #     channel is closed or merely that this environment never opens it.
-#   - The measured runs: `test-run.sh` cut just before its `# --- T17` marker, so
-#     every hook-decision section (T13 to T16) and everything before them runs;
+#   - The measured runs: `test-run.sh` whole, then `test-run-tail.sh` cut just
+#     before its `# --- T17` marker, so every hook-decision section (T13 to T16
+#     in the first, the ones after it in the second) and everything before them
+#     runs;
 #     and `test-gate.sh --sections` over the sections that open a run and launch
 #     a stage. `test-gate.sh` never calls the real hook, so what its run guards
 #     is the gate's own reading of the pipeline environment on the run-open and
@@ -215,22 +217,26 @@ export CC_PIPELINE_HALT_ANSWER="$ROOT/rundir/halt-answer.md"
 export CC_PIPELINE_REENTRY=1
 export CC_PIPELINE_REENTRY_CARD="$ROOT/rundir/reentry-card.md"
 
-# --- test-run.sh through T16 -------------------------------------------------
+# --- test-run.sh whole, and test-run-tail.sh up to T17 -----------------------
 TR="$MIRROR/plugins/cc-cmds/orchestrator/test-run.sh"
-CUT="$MIRROR/plugins/cc-cmds/orchestrator/test-run-cut.sh"
-n=$(grep -n '^# --- T17' "$TR" | head -1 | cut -d: -f1)
+TAIL="$MIRROR/plugins/cc-cmds/orchestrator/test-run-tail.sh"
+CUT="$MIRROR/plugins/cc-cmds/orchestrator/test-run-tail-cut.sh"
+n=$(grep -n '^# --- T17' "$TAIL" | head -1 | cut -d: -f1)
 if [ -z "$n" ]; then
-  bad "test-run.sh 에 T17 표지가 있다" "절단점을 찾지 못했다"
+  bad "test-run-tail.sh 에 T17 표지가 있다" "절단점을 찾지 못했다"
 else
-  head -n "$((n - 1))" "$TR" > "$CUT"
-  ( cd "$MIRROR" && bash "$CUT" ) > "$ROOT/run.out" 2>&1
+  ( cd "$MIRROR" && bash "$TR" ) > "$ROOT/run.out" 2>&1
   rc=$?
-  echo "INFO: test-run.sh (T16 까지) rc=$rc FAIL=$(grep -c '^FAIL' "$ROOT/run.out")"
+  echo "INFO: test-run.sh rc=$rc FAIL=$(grep -c '^FAIL' "$ROOT/run.out")"
+  head -n "$((n - 1))" "$TAIL" > "$CUT"
+  ( cd "$MIRROR" && bash "$CUT" ) > "$ROOT/tail.out" 2>&1
+  rc=$?
+  echo "INFO: test-run-tail.sh (T17 앞까지) rc=$rc FAIL=$(grep -c '^FAIL' "$ROOT/tail.out")"
   if [ -f "$LEDGER" ]; then
-    bad "test-run.sh (T16 까지) 가 물려받은 런의 원장을 만들지 않는다" \
+    bad "test-run.sh 와 test-run-tail.sh (T17 앞까지) 가 물려받은 런의 원장을 만들지 않는다" \
         "$(grep -c '^- `' "$LEDGER") 행이 붙었다"
   else
-    ok "test-run.sh (T16 까지) 가 물려받은 런의 원장을 만들지 않는다"
+    ok "test-run.sh 와 test-run-tail.sh (T17 앞까지) 가 물려받은 런의 원장을 만들지 않는다"
   fi
 fi
 
