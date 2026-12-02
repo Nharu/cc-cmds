@@ -5,6 +5,19 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.75.6] - 2026-12-03
+
+함께 처리할 ClickUp 티켓을 찾는 조회가 이미 진행 중인 티켓을 후보로 내놓지 않는다. 뺀 티켓은 한 줄로 알리고, 티켓을 등록하기 전의 중복 조회에서는 진행 중 표시를 붙여 후보에 남긴다.
+
+### Fixed
+
+- **함께 처리할 후보에서 진행 중 티켓을 뺀다** — `similar-items.py clickup --task` 가 상태 종류가 `open`·`closed`·`done` 이 아닌 티켓을 후보와 의미 판정에서 빼고, `excluded: 진행 중이라 뺌: <id>(<상태>)` 한 줄과 JSON 의 `excluded` 로 알린다. 상태 종류를 모르는 티켓은 빼지 않는다.
+- **등록 전 조회에서 진행 중 티켓을 표시한다** — `similar-items.py clickup --list` 의 후보 줄 끝에 `진행 중(<상태>)` 을 붙이고 JSON 후보에 `ticket_status`·`in_progress` 를 싣는다.
+
+### Changed
+
+- **요구 인터뷰와 `clickup-ops` 가 `excluded:` 줄을 전한다** — 함께 처리할 후보를 제안할 때 그 줄을 그대로 보여 주고, 무인 스테이지는 보고서에 옮긴다.
+
 ## [3.75.5] - 2026-12-02
 
 오케스트레이터 스위트 test-run 의 두 단언이 회귀를 실제로 잡게 하고, 가장 긴 스위트 파일이던 test-run 을 두 파일로 나눠 시험 레인이 기다리는 벽시계를 줄인다. 운영 코드의 동작은 바뀌지 않는다.
