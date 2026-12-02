@@ -254,6 +254,9 @@ collect_default_files() {
       && find "$repo_root/scripts" -maxdepth 1 -name "*.sh"
     [[ -d "$repo_root/plugins/cc-cmds/orchestrator" ]] \
       && find "$repo_root/plugins/cc-cmds/orchestrator" -maxdepth 1 -name "*.sh"
+    # The shared helpers both rekick suites source run on the macOS leg too.
+    [[ -d "$repo_root/tests/fixtures/rekick" ]] \
+      && find "$repo_root/tests/fixtures/rekick" -maxdepth 1 -name "*.sh"
   } | sort
 }
 

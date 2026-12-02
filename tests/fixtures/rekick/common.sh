@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Helpers shared by scripts/test-rekick.sh and scripts/test-rekick-adopt.sh:
+# Helpers shared by scripts/test-rekick.sh, scripts/test-rekick-part2.sh and
+# scripts/test-rekick-adopt.sh:
 # the pass and fail counters and the assertions, the writers of a previous
 # run's files (manifest, authorization record, ledger, run directory), the
 # helper's callers, and the seat's render-and-verify path. A suite sources this
@@ -127,6 +128,28 @@ rk() { ( cd "$WORK" && "$BASH" "$RK" "$@" 2>"$WORK/rk.err" ); }
 # col <output> <key> [n] — column n (default 2) of the first line keyed <key>.
 col() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" -v c="${3:-2}" '$1 == k { print $c; exit }'; }
 cnt() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { n++ } END { print n + 0 }'; }
+
+# vs <label> <want 통과|실패> <draft> <asked> [want check name] [--grant file]
+# — verify-subset of the draft against VS_PREV (sealed by VS_PMSHA and
+# VS_PGSHA), asserted under the `7:` label prefix. The call's standard output is
+# kept in $WORK/vs.out, so an assertion that needs the same call again — same
+# draft, same arguments, nothing changed in between — reads it with vs_again
+# instead of calling verify-subset twice.
+vs() {
+  local label="$1" want="$2" d="$3" a="$4" name="${5:-}"
+  shift 5 2>/dev/null || shift $#
+  rk verify-subset "$d" "$VS_PREV" --expect-sha256 "$VS_PMSHA" --expect-grant-sha256 "$VS_PGSHA" --asked "$a" "$@" > "$WORK/vs.out"
+  vs_again "$label" "$want" "$name"
+}
+# vs_again <label> <want 통과|실패> [want check name] — vs's assertions over the
+# output the last vs call kept.
+vs_again() {
+  local label="$1" want="$2" name="${3:-}" o
+  o=$(cat "$WORK/vs.out")
+  check "7: $label" "$(col "$o" 판정)" "$want"
+  [ "$(col "$o" 판정)" = "$want" ] || printf '%s\n' "$o" | grep -E '^(판정|불일치)' >&2
+  if [ -n "$name" ]; then has "7: $label — 실패한 검사는 $name 이다" "$(col "$o" 판정 3)" "$name"; fi
+}
 
 # src_sum <id> — one hash over everything a detection must leave alone.
 src_sum() {
