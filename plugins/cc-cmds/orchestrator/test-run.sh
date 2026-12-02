@@ -1998,9 +1998,10 @@ pd_case "처분 — 근거 처분과 근거 실행을 섞은 행은 거부된다
 pt_case "처분 없는 행도 check_manifest 는 통과한다 (이어받는 런이 거부되지 않는다)" 통과 \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
 # When the start check runs: --preflight always, a resume (--run-id) never,
-# and a fresh --manifest kickoff only while its ledger holds no `run` row of
-# this run id. The fleet writes a stub ledger at the same path before a deferred
-# start, so a file with no row is a run that has not started.
+# and a --manifest start only while its ledger holds no row a walk writes. The
+# fleet writes a stub ledger at the same path and takes one gate snapshot before
+# a deferred start, so a file holding only the rows that snapshot appends is a
+# run that has not started.
 check "처분 검사 시점 — --preflight 는 검사한다" "$(clause_disposition_due 1 "" && echo 검사 || echo 건너뜀)" "검사"
 check "처분 검사 시점 — --run-id 로 이어받으면 검사하지 않는다" "$(clause_disposition_due 0 20260825-deadbeef && echo 검사 || echo 건너뜀)" "건너뜀"
 check "처분 검사 시점 — 원장이 없는 새 킥오프는 검사한다" \
@@ -2008,15 +2009,26 @@ check "처분 검사 시점 — 원장이 없는 새 킥오프는 검사한다" 
 printf '# 파이프라인 런 %s\n\n런 id: %s · 파견 레인: %s · 파견 시각: %s\n' 20260825-deadbeef 20260825-deadbeef lane-a 2026-08-25T00:00:00Z > "$WORK/cd-stub.md"
 check "처분 검사 시점 — fleet 가 먼저 써 둔 스텁 원장뿐인 미룬 시작은 검사한다" \
   "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-stub.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "검사"
-{ cat "$WORK/cd-stub.md"; printf -- '- `run` | 교대=0 | run-id=20260825-feedbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-other.md"
+{ cat "$WORK/cd-stub.md"; printf -- '- `run` | run-id=20260825-feedbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-other.md"
 check "처분 검사 시점 — 다른 런 id 의 run 행만 있는 원장은 검사한다" \
   "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-other.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "검사"
-{ cat "$WORK/cd-stub.md"; printf -- '- `run` | 교대=0 | run-id=20260825-deadbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-present.md"
-check "처분 검사 시점 — 게이트가 쓴 이 런의 run 행이 있는 원장은 검사하지 않는다" \
-  "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-present.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
+# What the fleet's preparation leaves: the stub, then the rows the gate's
+# snapshot appends when it opens the run.
+{ cat "$WORK/cd-stub.md"
+  printf -- '- `인벤토리 기준선` | 교대=0 | 형태=사본 | 지문=0\n'
+  printf -- '- `run` | 교대=0 | run-id=20260825-deadbeef | 시작=2026-08-25T00:00:01Z | 설계 문서=(없음)\n'
+  printf -- '- `설계 티어` | 교대=0 | 판정=solo | 확정=solo\n'
+} > "$WORK/cd-opened.md"
+check "처분 검사 시점 — 스텁에 snapshot 이 연 게이트의 run 행만 더한 미룬 시작은 검사한다" \
+  "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-opened.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "검사"
+for cd_row in '`segment` | 교대=0 | id=A | 상태=계획됨' '`교대 기동` | 교대=0 | 서수=1' '`stage-lease` | 교대=0 | 파견 id=d1'; do
+  { cat "$WORK/cd-opened.md"; printf -- '- %s\n' "$cd_row"; } > "$WORK/cd-routed.md"
+  check "처분 검사 시점 — 게이트로 몬 런의 ${cd_row%% |*} 행이 있는 원장은 검사하지 않는다" \
+    "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-routed.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
+done
 # The driver's own `run` row (`ledger_row` in `main_loop_body`) has no field
 # before `run-id=`.
-{ cat "$WORK/cd-stub.md"; printf -- '- `run` | run-id=20260825-deadbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-driver.md"
+{ cat "$WORK/cd-opened.md"; printf -- '- `run` | run-id=20260825-deadbeef | 시작=2026-08-25T00:00:01Z\n'; } > "$WORK/cd-driver.md"
 check "처분 검사 시점 — 드라이버가 쓴 이 런의 run 행이 있는 원장은 검사하지 않는다" \
   "$( derive_paths_from_manifest() { LEDGER="$WORK/cd-driver.md"; RUN_ID=20260825-deadbeef; }; clause_disposition_due 0 "" && echo 검사 || echo 건너뜀)" "건너뜀"
 check "처분 검사 시점 — 원장 경로를 도출하지 못하면 검사하지 않는다" \
