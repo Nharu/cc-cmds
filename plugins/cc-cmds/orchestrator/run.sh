@@ -1054,16 +1054,17 @@ EOF
 # `gate.sh snapshot`, which opens the run and appends its own `run` row
 # (`교대=` before `run-id=`), both before it calls `run.sh --manifest`. What
 # says it is a row only a walk writes: the driver's own `run` row, whose first
-# field is `run-id=` (`main_loop_body`), or a `segment`, `교대 기동` or
-# `stage-lease` row, which a run routed through the gate leaves. A manifest
-# whose ledger path cannot be derived is not checked here, as before.
+# field is `run-id=` (`main_loop_body`), or a `segment`, `교대 기동`,
+# `stage-lease` or `stage-result` row, which a run routed through the gate
+# leaves. A manifest whose ledger path cannot be derived is not checked here,
+# as before.
 clause_disposition_due() {   # clause_disposition_due <preflight 0|1> <cli run id>
   [ "$1" = 1 ] && return 0
   [ -n "$2" ] && return 1
   (
     derive_paths_from_manifest >/dev/null 2>&1 && [ -n "$LEDGER" ] || exit 1
     [ -f "$LEDGER" ] || exit 0
-    ! grep -qE "^- \`(run\` \| run-id=${RUN_ID}( \||\$)|(segment|교대 기동|stage-lease)\` \|)" "$LEDGER" 2>/dev/null
+    ! grep -qE "^- \`(run\` \| run-id=${RUN_ID}( \||\$)|(segment|교대 기동|stage-lease|stage-result)\` \|)" "$LEDGER" 2>/dev/null
   )
 }
 

@@ -726,7 +726,7 @@ the three fields counts as disposed only when its `문면` contains
 a field written twice, or two kinds on one row — and runs at kickoff only: under
 `--preflight`, on a `--manifest` start with no `--run-id` whose ledger holds no
 row a walk writes — the driver's own `run` row (`run-id=` as its first field), a
-`segment`, a `교대 기동` or a `stage-lease` row; a deferred start's fleet stub and
+`segment`, `교대 기동`, `stage-lease` or `stage-result` row; a deferred start's fleet stub and
 the `run` row the gate's first `snapshot` appends count as not started — on the
 re-kickoff draft `verify-subset` checks, and in the manifests the repair and
 audit scripts write. It is not part of `check_manifest`, so a run resumed with
