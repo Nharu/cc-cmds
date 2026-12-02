@@ -576,6 +576,7 @@ ORCH_TESTS := \
 	scripts/test-run-stops.sh \
 	scripts/test-lost-dispatch.sh \
 	scripts/test-stage-supervisor.sh \
+	scripts/test-stage-supervisor-part2.sh \
 	scripts/test-design-brief.sh \
 	scripts/test-route.sh \
 	scripts/test-wait-fixture.sh \
