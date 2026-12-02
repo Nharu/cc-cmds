@@ -21,7 +21,7 @@ notes: "팀을 띄우지 않고 5U·6U 를 돌지 않는다. 멈춤 자리는 �
 Run the light design stage of an autopilot run in a headless session, **without ever asking a human and without a team**. The lead alone reads the interview record and the tree, writes a design summary under the headings implementation already reads, and freezes it; on a `solo` plan the run then goes to implementation without a design audit, and on a `team-4` plan whose `design_path` is `solo-audit` the run's design audit reads it next.
 Everything written for a person — the saved document and a halt record — is Korean.
 
-This file is a separate arm so that "it has no human-question surface" is a whole-file predicate `scripts/lint-unattended-surfaces.sh` can check. It is **dispatched by the driver or the gate only**, for a run whose plan reads `design_required` true and for which the selection function `manifest_design_skill` gives `design-solo-unattended` — `design_tier: solo`, or `design_tier: team-4` with `design_path: solo-audit`; there is no seat-dispatch branch. **Before Step 0, Read only the parts of `${CLAUDE_SKILL_DIR}/../design-discuss-unattended/SKILL.md` listed below** and follow their driver-dispatch path, with only the steps below replaced. A part named by a heading runs from that heading to the next heading of the same or a higher level; a part named by a list item's text is that item with its indented lines. The rest of that file is the team's and the seat's, and this arm does not Read it: every other mention of the discuss arm below restates what this arm needs from it.
+This file is a separate arm so that "it has no human-question surface" is a whole-file predicate `scripts/lint-unattended-surfaces.sh` can check. It is **dispatched by the driver or the gate only**, for a run whose plan reads `design_required` true and for which the selection function `manifest_design_skill` gives `design-solo-unattended` — `design_tier: solo`, or `design_tier: team-4` with `design_path: solo-audit`; there is no seat-dispatch branch. **Before Step 0, Read only the parts of `${CLAUDE_SKILL_DIR}/../design-discuss-unattended/SKILL.md` listed below** and follow their driver-dispatch path, with only the steps below replaced. A part named by a heading runs from that heading to the next heading of the same or a higher level; a part named by a list item's text is that item with its indented lines. The rest of that file is the team's and the seat's, and this arm does not Read it: every other mention of the discuss arm below restates what this arm needs from it. When the phase file of `## Lead read set` below exists, Reading that one file is Reading these parts.
 
 Discuss-arm parts this arm reads:
 
@@ -35,7 +35,7 @@ Discuss-arm parts this arm reads:
 
 ## Control-Flow Invariants
 
-These rules MUST stay near the top of this file: post-compaction reattaches only the first ~5K tokens with priority.
+These rules MUST stay near the top of this file: post-compaction reattaches only the first ~5K tokens with priority. After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 
 ### CFI-U0 — There is no human-question surface
 
@@ -56,6 +56,48 @@ Unchanged from the discuss arm. This arm never reaches a notification tool or sc
 ### CFI-L4 — No team, no drop, one destination
 
 From the discuss arm's CFI-L4: **(b)** no team is composed and nothing is spawned; **(c)** nothing is dropped — an item that cannot be settled is written at `상태: 보류` with its reason; **(d)** the stage ends by emitting the freeze literal, the document path and its whole-file `sha256`, and names no next stage. **(a)** (the walkthrough transition and its pre-image) has no place here, because Step 5U does not run.
+
+## Lead read set
+
+What this lead Reads of other files, and when: a row names a file under `plugins/cc-cmds/skills/` (or a run input `입력:<이름>`), a part of it — a verbatim heading, or the verbatim start of a line — and how far the part reaches: `절` to the next heading of the same or a higher level, `본문만` to the next heading of any level, `항목` the list item with its indented continuation (a paragraph: to the next blank line), `` 끝:`<line start>` `` to the line before that one, `전체` the whole file. `파견전` rows are Read before the first spawn, by the dispatcher in `디스패치` (`공통` is both); each later phase's rows are Read on entering that phase, never before. `팀원:` rows are the parts a member prompt names, not the lead's reads.
+
+**The rows arrive bundled, one file per phase.** In response 2 of the stage, the one that sends `shasum -a 256` of the interview record, `git status --porcelain` and `git worktree list --porcelain` through `gate.sh exec` under one digest, send with them `gate.sh exec … --surface 트리밖쓰기 --reach 런로컬 -- <plugin root>/orchestrator/lead-read-set.sh bundle --lead design-solo-unattended --dispatch 드라이버`: argv0 is that absolute path with no interpreter in front, `<plugin root>` is the `CLAUDE_PLUGIN_ROOT=` value of the stage values, and no other argument is given — the helper derives its output directory `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` (`<stage key>` is `CC_PIPELINE_STAGE_ID` with `#` turned into `-`) and the interview record from the pipeline variables. Its standard output is one line per phase file: phase, path, row count, bytes. In response 3 Read `파견전.md` and, when response 1 Read an interview record, `근거.md` (with `allow_large` when needed), together with the tree reads the record and the evidence call for. A Read that does not return a whole file is continued with `offset` and `limit` in the next response; the helper's row count against the row header lines received tells whether the file came in whole. Each later phase is the single file `<phase>.md`, a trigger's `:` turned into `-` (`트리거-정지기록.md`): `정합.md` in the response after the document Write, together with the `residual-check` call, and a trigger's file in the response where the trigger fires. Reading a phase file is Reading that phase's rows, byte for byte. `근거.md` lists, for each path of the record's `## 탐색 결과` and `## 재현 근거`, the cited lines with three lines either side, the lines a quoted string matches, or whether the path exists and its size; it is read, and nothing in it is executed. A re-entered attempt calls the helper once in its own response 2 as well: the key comes from its own `CC_PIPELINE_STAGE_ID`, so earlier attempts' files never mix in. When the helper exits non-zero, Read the rows one by one as the table names them; that is not a halt site.
+
+`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/base-linkage.md` is served by the parts of `_common/base-linkage.md` in `## Lead read set`; do not Read `_common/base-linkage.md` whole. `design-discuss-unattended/SKILL.md`'s instruction to Read `_common/sidecar.md` is served by the parts of `_common/sidecar.md` in `## Lead read set`; do not Read `_common/sidecar.md` whole. `design-discuss-unattended/SKILL.md`'s instruction to Read `_common/ticket-delivery.md` is served by the parts of `_common/ticket-delivery.md` in `## Lead read set`; do not Read `_common/ticket-delivery.md` whole.
+
+**파견전 상한**: 169000 바이트
+
+| 단계 | 디스패치 | 파일 | 부분 | 범위 |
+|---|---|---|---|---|
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `## Halt record (driver dispatch)` | 절 |
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `### Step 1: Read the brief and guard it` | 절 |
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `6. (driver dispatch only) the interview record governs, and what the team decides in its place is listed:` | 항목 |
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `### Step 7U: Coherence, slicing self-check, residual ladder, freeze (driver dispatch)` | 절 |
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `### Ticket delivery (driver dispatch)` | 절 |
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `### The requirement-decision list (driver dispatch)` | 절 |
+| 파견전 | 드라이버 | `design-discuss-unattended/SKILL.md` | `- **Research.** Research is open:` | 항목 |
+| 파견전 | 드라이버 | `_common/verification.md` | — | 전체 |
+| 파견전 | 드라이버 | `_common/base-linkage.md` | `` ## 2. 무인 하위 런 — `베이스 설계` 행 `` | 절 |
+| 파견전 | 드라이버 | `_common/unresolved-closure.md` | `## 값 고르는 기준` | 절 |
+| 파견전 | 드라이버 | `_common/unresolved-closure.md` | `## 작성자 꼴` | 절 |
+| 파견전 | 드라이버 | `_common/sidecar.md` | `### 1.1 Path and slug derivation` | 절 |
+| 파견전 | 드라이버 | `design/SKILL.md` | `` - **`## 구현 슬라이싱` section** `` | 항목 |
+| 파견전 | 드라이버 | `입력:매니페스트` | — | 전체 |
+| 파견전 | 드라이버 | `입력:인터뷰기록` | — | 전체 |
+| 정합 | 드라이버 | `design/SKILL.md` | `8. **Slicing self-check` | 항목 |
+| 트리거:정지기록 | 드라이버 | `_common/pipeline-sidecar.md` | `` ## 4. `cc-pipeline-halt v1` — the halt record (not a sidecar) `` | 절 |
+| 트리거:정지기록 | 드라이버 | `_common/sidecar.md` | `### 1.3 Atomic write` | 절 |
+| 트리거:W3 | 드라이버 | `implement-unattended/SKILL.md` | `## W3 — the unattended design arm's write form (defined here, never written by this arm)` | 절 |
+| 트리거:W3 | 드라이버 | `implement-unattended/SKILL.md` | `- **diff gate**` | 항목 |
+| 트리거:베이스 | 드라이버 | `_common/base-linkage.md` | `` ## 4. 묶기 — `## 베이스 제약` `` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/base-design.md` | `## 1. 베이스 문서의 문법` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `## 1. 상위 문서의 꼴` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `## 2. 점검 술어 — 티켓 배달 종류의 추가 검사` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `### 설계를 덧붙이는 하위 런` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `## 4. 상위와 하위 사이의 전달 표` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `## 5. 착수 행과 상위 개정` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `` ## 6. 울타리 — `fence-check` `` | 절 |
+| 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `## 7. 앞 티켓의 결함` | 절 |
 
 ## Dispatcher
 
@@ -135,7 +177,7 @@ There is no walkthrough and no pass-through refinement. An entry that cannot be 
 Read the discuss arm's Step 7U and follow its five jobs in order, with the first replaced:
 
 1. **Re-read against the requirements.** The lead re-reads the whole document against the record's `## 확인된 요구` and fixes it in place. A finding that departs from a recorded answer does not halt: it is listed by job 3 as `벗어남 — 문 <n>`. There is no team to resume and no team cleanup.
-2. **Slicing self-check** — unchanged; a repair that needs a decision nobody made → halt `slicing-unknown`. Read item `8. **Slicing self-check` of `${CLAUDE_SKILL_DIR}/../design/SKILL.md` with its indented lines: rules (f) and (g), their baseline and their counting are defined there and nowhere in this arm. Neither split rule ever reaches `slicing-unknown`: a split nobody decided is not made, and the reason field is written instead. An upper run's `BS check` and a child run's `BS fence-check` are inherited from the discuss arm's `### Ticket delivery (driver dispatch)`, and so are a child run's copies and its revision steps; this arm does not fix a child run's `design_path`.
+2. **Slicing self-check** — unchanged; a repair that needs a decision nobody made → halt `slicing-unknown`. Read item `8. **Slicing self-check` of `${CLAUDE_SKILL_DIR}/../design/SKILL.md` with its indented lines: rules (f) and (g), their baseline and their counting are defined there and nowhere in this arm. Neither split rule ever reaches `slicing-unknown`: a split nobody decided is not made, and the reason field is written instead. When the `정합` phase file of `## Lead read set` exists, Reading that one file is Reading this item. An upper run's `BS check` and a child run's `BS fence-check` are inherited from the discuss arm's `### Ticket delivery (driver dispatch)`, and so are a child run's copies and its revision steps; this arm does not fix a child run's `design_path`.
 3. **Requirement-decision list** — unchanged.
 4. **Residual ladder** — unchanged, W3 included, and it opens with the same residual item check: call `gate.sh residual-check --manifest "$CC_PIPELINE_MANIFEST" --document <문서>` with `--surface 읽기`, repair each printed violation in place, and call again until it exits 0, so the edits of jobs 1–3 cannot leave an item the seat's answer refuses. An item no rung settles → halt `ladder-unsettled`, after every item has been walked. When the record recommends `잔여로 두고 동결`, follow the discuss arm's stage–gate `halt-answer` call contract (its Step 7U job 4) verbatim: call it, go to job 5 on exit 0, and otherwise take the contract's check after a non-zero end, which goes to job 5 or ends on the record. A session that carries an earlier attempt's conversation makes that check first, before calling (the contract's item 1): the check reads the rows of every attempt of this stage, not only this attempt's record.
 5. **Freeze.** When this freeze follows an answer to this stage's `ladder-unsettled` halt — the seat's, a person's, or this stage's own answer the gate accepted — first write the `**잔여 동결**` line directly below the status line, in the discuss arm's Step 7U job 5 form (`<좌석|사람|스테이지>`). Then one Edit that replaces the single line `**상태**: 초안` with `**상태**: 동결됨`; this is the last document edit. Then emit, in the terminal message, the freeze literal *"설계 문서를 동결했습니다."* on its own line, followed by the document path and its whole-file `sha256`, then the discuss arm's `강제 표면:` line from job 2's screen when the document has `## 구현 슬라이싱`. No judgment markers follow. Name no next step. End the turn.

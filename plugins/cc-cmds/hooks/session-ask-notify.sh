@@ -139,35 +139,32 @@ export CC_NOTIFY_SESSION_ID
 # as a boolean, so the attention tap can derive which answer kinds the event
 # takes.
 #
-# AN APPROVAL QUESTION IS NEVER ANSWERABLE FROM HERE. When any question of the
-# call begins with the gate's canonical approval prefix, the event is marked not
-# answerable: an approval's remote answer has its own route through the
-# approval's event, and asking it together with other questions must not open a
-# second one. A form question that is multiple choice or conditional makes the
-# form not answerable either; single-choice and free-text questions do not.
+# AN APPROVAL QUESTION IS ANSWERED REMOTELY HERE. No approval event of its own
+# is left any more — a run's waiting items keep one unanswerable event in the
+# run's slot — so the dialog's event is an approval's one remote route, and an
+# approval question does not make it unanswerable. A form question that is
+# multiple choice or conditional makes the form not answerable; single-choice
+# and free-text questions do not.
 #
 # A jq failure, or an attachment that could not be written, calls the banner
 # function as before: the local banner is unchanged and only the event is lost.
 detail_json=$(printf '%s' "$input" | jq -c --arg sid "$sid" --arg form "${1:-}" '
-  def appr: (. // "" | tostring) | test("^승인 [A-Za-z0-9_-]{1,55}-[0-9a-f]{8} — ");
   def labels: [(.options // [])[] | {label}];
   (.tool_input.questions // []) as $q
-  | ([$q[] | .question | appr] | any) as $ap
   | (if ($q | length) == 0 then {}
      else {body: ([$q[] | "\(.header // "질문") — \(.question // "")"] | join("\n"))} end) as $b
   | if .tool_name == "mcp__cc-cmds__question_form" then
       (try ($form | fromjson) catch null) as $f
       | if ($f | type) == "object" and ($f.questions | type) == "array" then
           {kind: "question-form",
-           actionable: (([$f.questions[] | .question | appr] | any | not) and ($ap | not)
-                        and all($f.questions[]; (.kind == "single" or .kind == "text")
-                                                and .conditional != true)),
+           actionable: all($f.questions[]; (.kind == "single" or .kind == "text")
+                                           and .conditional != true),
            reply: {surface: "question-form", session_id: $sid, form_id: $f.form_id,
                    questions: [$f.questions[] | {id, question, options: labels, kind,
                                                  allow_other: (.allow_other == true)}]}}
         else {kind: "question-form", actionable: false, reply: null} end
     else
-      {kind: "auq", actionable: ($ap | not),
+      {kind: "auq", actionable: true,
        reply: {surface: "auq", session_id: $sid, tool_use_id: .tool_use_id,
                questions: [$q[] | {question, header, multi_select: (.multiSelect == true),
                                    options: labels}]}}
@@ -178,31 +175,27 @@ if [ -n "$detail_json" ]; then
   detail=$(cc_attention_detail_make "$detail_json" 2>/dev/null) || detail=
 fi
 
-# THE SEAT ASKING A RUN'S APPROVAL REWRITES THAT APPROVAL'S BANNER, ONCE. When
-# this one question stands in for an approval a run already announced (see
-# `cc_notify_approval_link`), the first ask is raised as `approval-ask` into the
-# approval's own slot, so the person sees one entry for one decision instead of
-# the approval's banner and a second one for the same question. It replaces that
-# banner without a sound when the slot already rang, and rings when it did not
-# (the approval's `answer` was demoted by the cap, for one): the slot's ring
-# mark in `cc_notify_sound` decides, so one banner makes one sound. The
-# id goes into the run's `notify.asked-approvals` first, so a later ask of the
-# same approval — the person is already looking at it — is an ordinary
-# `session-ask`. The autopilot switch is read as well: with it off, the approval
-# never rang, and there is no banner to rewrite. `RUN_DIR` and `RUN_ID` name the
-# linked run for that one call only. Every case with no link is unchanged.
-link=$(cc_notify_approval_link "$input")
-if [ -n "$link" ]; then
+# THE SEAT ASKING A RUN'S WAITING ITEMS TAKES THE RUN'S ONE SLOT. When the call's
+# questions stand in for waiting items of one run — approvals and shift halt
+# records, any number of them (see `cc_notify_wait_link`) — the items are marked
+# `물음` on that run's waiting list and the ask is raised as `approval-ask` into
+# the run's waiting slot (`cc_notify_wait_ask`), so the dialog's banner replaces
+# the run banner and the person sees one entry for the run. It is silent when
+# the slot already rang and rings when it did not: the slot's ring mark decides,
+# so one banner makes one sound. The autopilot switch is read as well: with it
+# off, the run banner never went up, and the ask is an ordinary `session-ask`.
+# `RUN_DIR` and `RUN_ID` name the linked run for that one call only. A call
+# with no link, or one whose links span two runs, is unchanged.
+link=$(cc_notify_wait_link "$input")
+if [ -n "$link" ] && cc_notify_enabled; then
   link_rid=${link%%$'\t'*}
   link_rest=${link#*$'\t'}
   link_dir=${link_rest%%$'\t'*}
-  link_id=${link_rest#*$'\t'}
-  if cc_notify_enabled && ! cc_notify_approval_asked "$link_dir" "$link_id"; then
-    cc_notify_approval_mark_asked "$link_dir" "$link_id"
-    RUN_DIR="$link_dir" RUN_ID="$link_rid" CC_NOTIFY_ATTENTION_DETAIL="$detail" \
-      cc_notify_fire approval-ask "$body" "$link_id" >/dev/null 2>&1
-    exit 0
-  fi
+  link_keys=${link_rest#*$'\t'}
+  # shellcheck disable=SC2086
+  RUN_DIR="$link_dir" RUN_ID="$link_rid" CC_NOTIFY_ATTENTION_DETAIL="$detail" \
+    cc_notify_wait_ask "$body" $link_keys >/dev/null 2>&1
+  exit 0
 fi
 CC_NOTIFY_ATTENTION_DETAIL="$detail" cc_notify_fire session-ask "$body" >/dev/null 2>&1
 exit 0

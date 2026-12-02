@@ -346,7 +346,7 @@ esac
 # Spelling the set out means a suite added to this tree that calls the gate
 # family has to be added here as well. That edit is the point rather than a cost:
 # it is the one moment somebody looks at whether the new suite kills the channel.
-_selected_want="test-attention-funnel.sh test-fleet.sh test-gate-chain-equiv.sh test-gate-oracle.sh test-gate.sh test-kickoff-defaults.sh test-kickoff-hook-probe.sh test-liveness-agreement.sh test-local-bundle.sh test-lost-dispatch.sh test-measure-test-share.sh test-meta-invariants.sh test-observer-watch.sh test-orchestrator-pretool-hook.sh test-reader-model-pair-audit.sh test-rekick-adopt.sh test-rekick-part2.sh test-rekick.sh test-repair.sh test-run-issue-filing.sh test-run.sh test-slots.sh test-snapshot.sh test-solo-audit-experiment.sh test-stage-supervisor.sh test-suite-isolation.sh test-tree.sh test-visual-check.sh test-waiting-decisions.sh"
+_selected_want="test-attention-funnel.sh test-fleet.sh test-gate-chain-equiv.sh test-gate-oracle.sh test-gate.sh test-kickoff-defaults.sh test-kickoff-hook-probe.sh test-liveness-agreement.sh test-local-bundle.sh test-lost-dispatch.sh test-measure-test-share.sh test-meta-invariants.sh test-observer-watch.sh test-orchestrator-pretool-hook.sh test-reader-model-pair-audit.sh test-rekick-adopt.sh test-rekick-part2.sh test-rekick.sh test-repair.sh test-run-issue-filing.sh test-run.sh test-slots.sh test-snapshot.sh test-solo-audit-experiment.sh test-stage-supervisor-part2.sh test-stage-supervisor.sh test-suite-isolation.sh test-tree.sh test-visual-check.sh test-waiting-decisions.sh"
 _selected_got=$(printf '%s\n' $_selected_names | sort | tr '\n' ' ' \
                   | sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
 check "누출 술어가 고르는 스위트 집합이 그대로다" "$_selected_got" "$_selected_want"
@@ -2207,12 +2207,26 @@ done <<'EOF'
 대화형 구현|implement/SKILL.md|AskUserQuestion with options `승인 화면대로 구현 ← 추천` / `중단`
 무인 구현|implement-unattended/SKILL.md|is a **CFI-U3 BT-STOP**: halt before the plan is written
 무인 구현|implement-unattended/SKILL.md|**Never put in the plan a list that moves the screens' wording or structure back to the binding tier**
-무인 구현|implement-unattended/SKILL.md|**A difference a line of the block points at is a person-only stop.**
-무인 구현|implement-unattended/SKILL.md|such a line is one the person left `문서대로 둠` at the reflection stop.
-무인 구현|implement-unattended/SKILL.md|**One BT-STOP takes a person's answer only:**
-무인 구현|implement-unattended/SKILL.md|stops with `**스텝**: Step 2 CFI-U3 BT-STOP — 사람 둔 어긋남`, the two options `재수렴` and `문서대로 구현`
-무인 구현|implement-unattended/SKILL.md|- **Released lines first.**
+무인 구현|implement-unattended/SKILL.md|**A difference a line of the block points at is built as the document has it.**
+무인 구현|implement-unattended/SKILL.md|Do not stop and do not ask again: the plan builds the document wording
+무인 구현|implement-unattended/SKILL.md|`문서대로 구현 — 줄 <k> — <줄 축자>`
 무인 발행|visual-publish-unattended/SKILL.md|**Every `시각-판정` record is preceded by the drift block.**
+무인 발행|visual-publish-unattended/SKILL.md|that the approval also decides every listed line in one answer
+무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
+좌석 첨부|autopilot/references/act2-seat.md|**A kept-line answer is read the same way on every surface.**
+좌석 첨부|autopilot/references/act2-seat.md|for each chosen line in the record's order, the line `- <line>` and under it the line `문서대로 둠`
+좌석 첨부|autopilot/references/act2-seat.md|a number in the note of that `승인` is not an exception
+좌석 첨부|autopilot/references/act2-seat.md|On the seat, `미답` and a `status=취소` bundle that leaves the question unanswered are no answer too
+좌석 첨부|autopilot/references/act2-seat.md|The `승인` itself is recorded only once its kept-line answer reads cleanly
+예외 답 규칙|_common/approval-reflection.md|- **Kept-line answers.** Every surface that asks which lines stay as the
+예외 답 규칙|_common/approval-reflection.md|answer by one rule. An empty answer is no answer: ask again. `고를 줄 없음`
+예외 답 규칙|_common/approval-reflection.md|Only `고를 줄 없음` alone, or `없음`, means no exception: every drift line is
+예외 답 규칙|visual/SKILL.md|'s rule for kept-line answers, the one rule every surface that takes kept lines shares
+처분 순서|_common/approval-reflection.md|This comes first so a line the
+무인 발행|visual-publish-unattended/SKILL.md|with every line of the block as a candidate
+무인 발행|visual-publish-unattended/SKILL.md|the person answers `수정 요청` and asks for the screen to change
+반영 정지 없음|_common/approval-reflection.md|**A reflection now writes no reflection stop and no `실패` line.**
+반영 정지 없음|_common/approval-reflection.md|**None of them stops the reflection: each one says how a line is disposed.**
 무인 발행|visual-publish-unattended/SKILL.md|`**문서 반영**: 대기 — 어긋남 <n>건 — 사람 답 <the same name>`
 반영 실패|_common/approval-reflection.md|`**스텝**: Step 3 승인 화면 반영 — 충돌`
 반영 실패|_common/approval-reflection.md|- `결정 첨부 후 다시 반영` — 사람이 충돌을 푸는 결정을 첨부에 붙이면
@@ -2232,7 +2246,7 @@ done <<'EOF'
 운반 답|_common/approval-reflection.md|measure the document's `shasum -a 256` and the gate's
 운반 답|_common/approval-reflection.md|Never take the stop record's baselines
 운반 답|_common/approval-reflection.md|an exit 2 is the same question when the block's lines are, in number and verbatim, the drift lines that `시각-판정` record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them.
-운반 답|_common/approval-reflection.md|and its only answer, `문서대로 둠`, must still apply
+운반 답|_common/approval-reflection.md|and the reflection keeps it as `문서대로 둠 — 적용할 수 없는 줄`
 운반 답|design-reconverge/SKILL.md|**A carried answer on the `승인 화면 반영` scope follows the carried-answer re-entry procedure of `${CLAUDE_SKILL_DIR}/../_common/approval-reflection.md` (`## 운반 답 재진입`) instead of items 1–5 below.**
 반영 성공|_common/approval-reflection.md|`visual-check.sh pin <설계 문서>` prints over the published document
 반영 성공|visual/SKILL.md|visual-check.sh pin
@@ -2244,14 +2258,19 @@ done <<'EOF'
 반영 실패|autopilot-router-shift/references/visual-dispatch.md|the seat does not ask the person to answer it, but to run `/cc-cmds:visual <설계 문서> 구현 승인` again once the run has ended
 아침 보고|autopilot/references/act3-report.md|adds its stop record but not the option `결정 첨부 후 다시 반영`
 아침 보고|autopilot/references/act3-report.md|이 기록에는 답을 받을 수 없으니 답하지 말고, 런이 끝난 뒤 `/cc-cmds:visual <설계 문서 절대 경로> 구현 승인` 을 다시 실행하면
-사람 둔 어긋남 판독|implement-unattended/SKILL.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|_common/approval-reflection.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|design-reconverge/SKILL.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|_common/pipeline-sidecar.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|autopilot-router-shift/references/halt-answer-1.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
-금지 절 표시|implement-unattended/SKILL.md|, or whose colliding binding sentence stands in one of those sections,
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
 EOF
+# The implementation builds a line the approval kept as the document has it
+# and stops for nothing: no instruction to write the kept-drift stop may come
+# back into the implement stage, whose answer only a person could give.
+for lit in 'Step 2 CFI-U3 BT-STOP — 사람 둔 어긋남' '사람이 앞서 문서대로 둠을 고른 줄이라 뒤집는 결정은 사람만 한다'; do
+  n=$(grep -cF -- "$lit" "$SK/implement-unattended/SKILL.md" || true)
+  check "무인 구현 implement-unattended/SKILL.md 에 「${lit}」 이 없다" "${n:-0}" "0"
+done
 # The kept-drift stop is read wide (whitespace removed, dashes folded), so no
 # copy may still describe it as an exact `**스텝**` value: a reader holding to
 # the exact wording leaves a slightly misspelled record to the shift.
@@ -2314,7 +2333,8 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     'A `대기` with no tail is an interactive reflection that stopped between its approval write and its sidecar write: never dispatch it' \
     'for an answer of this run the tail equals the latest `시각-판정 기록` that `visual-check.sh run-state` prints' \
     'it equals the file name of that row'"'"'s `출처 기록` (`<run id>/halt/<file>.md`)' \
-    'a second `precondition-failed` stop record carries no option either'
+    'a second `precondition-failed` stop record carries no option either' \
+    'A reflection now writes no stop of its own: the person decided every line in the approval'
   do
     check "$who 사본의 반영 파견 문단이 「${lit}」 을 싣는다" "$(mo_count "$para" "$lit")" "1"
   done
@@ -2355,7 +2375,14 @@ done <<'EOF'
 런타임 이력|visual-publish-unattended/SKILL.md|The history write fails → overwrite nothing and halt at `시각-판정` again
 다시 묻는 이유|visual-publish-unattended/SKILL.md|**A record asked again over a void approval says why first.**
 다시 묻는 이유|visual-publish-unattended/SKILL.md|the order is the migration notice, this reason, then the rest of the question
-승인 줄 쓰기|visual-publish-unattended/SKILL.md|That write removes only a `**구현 승인**` and a `**문서 반영**` line already standing
+승인 줄 쓰기|visual-publish-unattended/SKILL.md|That write removes only a `**구현 승인**`, a `**문서 반영**` and an `**어긋남 예외**` line already standing
+대화형 예외|visual/SKILL.md|「문서대로 둘 줄 번호(쉼표로, 없으면 없음)」
+대화형 예외|visual/SKILL.md|`**어긋남 예외**: 줄 <k>, 줄 <k>`
+대화형 예외|visual/SKILL.md|so this step asks nothing more and writes no `실패`
+대화형 예외|visual/references/sidecar.md|- **`**어긋남 예외**`** 는 0줄 또는 1줄이고, 있으면 `**문서 반영**` 바로 아래 줄이다.
+대화형 예외|_common/approval-reflection.md|Interactive, the list is
+아침 보고|autopilot/references/act3-report.md|— 사유 기록 없음」
+아침 보고|autopilot/references/act3-report.md|— 이 런 밖의 반영 기록」
 런타임 이력|visual/references/sidecar.md|부르지 않는 문서는 고정 문자열 `runtime (부르지 않음)` 이라
 런타임 이력|visual/references/sidecar.md|**런타임 이력 `support.history`.**
 런타임 이력|visual/references/sidecar.md|**이 정의 전에 이미 덮인 base.**
