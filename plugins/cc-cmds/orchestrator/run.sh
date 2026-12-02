@@ -938,38 +938,134 @@ EOF
 }
 
 clause_binding_check() {
-  # Every `종료 절` row's optional `근거 실행`: one value, two words or more, no
-  # tab or run of spaces, and equal to a `사전 인가` row's `형태` or starting
-  # with that shape's words. A manifest without the field checks as before. The
-  # binding digest already freezes the whole row.
-  local row v n pr shape ok
+  # Every `종료 절` row's optional `근거 실행`, which may repeat — one field per
+  # command shape the clause needs. Each value: two words or more, no tab or run
+  # of spaces, equal to a `사전 인가` row's `형태` or starting with that shape's
+  # words, and not a repeat of an earlier value on the same row. A manifest
+  # without the field checks as before. The binding digest already freezes the
+  # whole row.
+  local row v vals seen n pr shape ok
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     case "$row" in *"| 근거 실행="*) ;; *) continue ;; esac
-    v=$(manifest_row_fields "$row" '근거 실행' 1)
-    [ "$(printf '%s\n' "$v" | wc -l | tr -d ' ')" = 1 ] \
-      || die "「종료 절」 행의 「근거 실행」이 둘 이상입니다: $row"
-    v="${v%"${v##*[! ]}"}"
-    case "$v" in
-      *'	'*|*'  '*|' '*|'') die "「종료 절」 행의 「근거 실행」이 비었거나 탭·연속 공백이 있습니다: $row" ;;
-    esac
-    n=$(printf '%s' "$v" | awk '{ print NF }')
-    [ "$n" -ge 2 ] || die "「종료 절」 행의 「근거 실행」은 두 낱말 이상의 형태입니다: $v"
-    ok=0
-    while IFS= read -r pr; do
-      [ -n "$pr" ] || continue
-      shape=$(manifest_row_fields "$pr" '형태' 1 | sed -n 1p)
-      shape=$(printf '%s' "$shape" | sed 's/[[:space:]]\{1,\}/ /g;s/ $//')
-      [ -n "$shape" ] || continue
-      case "$v" in "$shape"|"$shape "*) ok=1; break ;; esac
-    done <<EOF
+    vals=$(manifest_row_fields "$row" '근거 실행' 1)
+    seen="
+"
+    while IFS= read -r v; do
+      v="${v%"${v##*[! ]}"}"
+      case "$v" in
+        *'	'*|*'  '*|' '*|'') die "「종료 절」 행의 「근거 실행」이 비었거나 탭·연속 공백이 있습니다: $row" ;;
+      esac
+      case "$seen" in
+        *"
+$v
+"*) die "「종료 절」 행의 「근거 실행」이 중복됩니다: $v" ;;
+      esac
+      seen="$seen$v
+"
+      n=$(printf '%s' "$v" | awk '{ print NF }')
+      [ "$n" -ge 2 ] || die "「종료 절」 행의 「근거 실행」은 두 낱말 이상의 형태입니다: $v"
+      ok=0
+      while IFS= read -r pr; do
+        [ -n "$pr" ] || continue
+        shape=$(manifest_row_fields "$pr" '형태' 1 | sed -n 1p)
+        shape=$(printf '%s' "$shape" | sed 's/[[:space:]]\{1,\}/ /g;s/ $//')
+        [ -n "$shape" ] || continue
+        case "$v" in "$shape"|"$shape "*) ok=1; break ;; esac
+      done <<EOF
 $(manifest_preauth_rows)
 EOF
-    [ "$ok" = 1 ] || die "「종료 절」 행의 「근거 실행」을 덮는 「사전 인가」 행의 형태가 없습니다: $v"
+      [ "$ok" = 1 ] || die "「종료 절」 행의 「근거 실행」을 덮는 「사전 인가」 행의 형태가 없습니다: $v"
+    done <<EOF
+$vals
+EOF
   done <<EOF
 $(manifest_clause_rows_raw)
 EOF
   return 0
+}
+
+# The text arm of the post-run reading, shared with the gate's
+# `gate_clause_postrun_basis`: a `종료 절` row whose `문면` says the evidence is
+# read from the run report or the morning report has its evidence only after the
+# run ends. Prints the basis token, or nothing. It reads `문면` alone — the
+# callers own the `근거 시점`, `근거 실행` and `근거 처분` arms, so a row that
+# carries one of those fields is decided before this predicate is asked.
+clause_postrun_text_basis() {
+  local text
+  text=$(manifest_row_fields "$1" '문면' 1 | sed -n 1p)
+  case "$text" in
+    *'런 보고서에서 읽'*)   printf '%s' '문면 런 보고서에서 읽' ;;
+    *'아침 보고서에서 읽'*) printf '%s' '문면 아침 보고서에서 읽' ;;
+  esac
+  return 0
+}
+
+# Every `종료 절` row carries exactly one disposition: `근거 실행` (one or more),
+# `근거 시점=종단 뒤`, or `근거 처분=` with `사람 확인` or `런 안 사실`. A row
+# with no field counts as `종단 뒤` only when `clause_postrun_text_basis` reads
+# its `문면` that way, because the gate already settles such a row after the
+# run. Which disposition a clause should have is kickoff's judgment; this check
+# only refuses a row that has none or mixes two kinds.
+#
+# THIS IS NOT PART OF `check_manifest`. The gate re-enters `check_manifest` on
+# every act, and a run frozen before dispositions were required would then stop
+# at every act after a plugin update. The refusal belongs before the freeze: the
+# kickoff's pre-write check, the re-kickoff draft check, the scripts that render
+# a manifest, and the driver's start path for a run that has not started yet.
+clause_disposition_check() {
+  local row disp kinds k
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    kinds=0
+    case "$row" in *"| 근거 실행="*) kinds=$((kinds + 1)) ;; esac
+    case "$row" in *"| 근거 시점="*) kinds=$((kinds + 1)) ;; esac
+    case "$row" in
+      *"| 근거 처분="*)
+        kinds=$((kinds + 1))
+        disp=$(manifest_row_fields "$row" '근거 처분' 1)
+        [ "$(printf '%s\n' "$disp" | wc -l | tr -d ' ')" = 1 ] \
+          || die "「종료 절」 행의 「근거 처분」이 둘 이상입니다: $row"
+        k="${disp%"${disp##*[! ]}"}"
+        case "$k" in
+          '사람 확인'|'런 안 사실') ;;
+          *) die "「종료 절」 행의 「근거 처분」 값은 「사람 확인」 또는 「런 안 사실」입니다: ${k:-(빈 값)}" ;;
+        esac ;;
+    esac
+    [ "$kinds" -le 1 ] \
+      || die "「종료 절」 행이 처분 두 종류(근거 실행·근거 시점·근거 처분)를 섞었습니다 — 한 종류만 둡니다: $row"
+    if [ "$kinds" = 0 ] && [ -z "$(clause_postrun_text_basis "$row")" ]; then
+      die "「종료 절」 행에 처분이 없습니다 — 근거 실행·근거 시점=종단 뒤·근거 처분=사람 확인|런 안 사실 가운데 하나를 둡니다: $row"
+    fi
+  done <<EOF
+$(manifest_clause_rows_raw)
+EOF
+  return 0
+}
+
+# Whether the driver's start path checks dispositions. `--preflight` always does,
+# and so does a `--manifest` start that names no `--run-id` and whose ledger
+# holds no row of a started run yet. A run that already started — resumed with
+# `--run-id`, or one whose ledger carries such a row — is not stopped: it may
+# already have acted, and its manifest was frozen under the rule of its own day.
+#
+# Neither the file nor the gate's `run` row says the run started. On a deferred
+# start the fleet writes a stub ledger at this same path and then takes one
+# `gate.sh snapshot`, which opens the run and appends its own `run` row
+# (`교대=` before `run-id=`), both before it calls `run.sh --manifest`. What
+# says it is a row only a walk writes: the driver's own `run` row, whose first
+# field is `run-id=` (`main_loop_body`), or a `segment`, `교대 기동`,
+# `stage-lease` or `stage-result` row, which a run routed through the gate
+# leaves. A manifest whose ledger path cannot be derived is not checked here,
+# as before.
+clause_disposition_due() {   # clause_disposition_due <preflight 0|1> <cli run id>
+  [ "$1" = 1 ] && return 0
+  [ -n "$2" ] && return 1
+  (
+    derive_paths_from_manifest >/dev/null 2>&1 && [ -n "$LEDGER" ] || exit 1
+    [ -f "$LEDGER" ] || exit 0
+    ! grep -qE "^- \`(run\` \| run-id=${RUN_ID}( \||\$)|(segment|교대 기동|stage-lease|stage-result)\` \|)" "$LEDGER" 2>/dev/null
+  )
 }
 
 clause_postrun_check() {
@@ -17608,9 +17704,16 @@ if [ -n "$MANIFEST" ]; then
   # checks below are the copy's to run.
   run_hop_rid=$(manifest_hdr_field 'run-id' 2>/dev/null) || run_hop_rid=""
   [ -z "$run_hop_rid" ] || run_hop_or_die "$run_hop_rid"
+  # `check_manifest` sets `RUN_ID` from the header, so the one the caller passed
+  # is read first.
+  run_cli_rid="$RUN_ID"
   check_manifest
   # KICKOFF ONLY. The gate re-enters `check_manifest` on every act; this one runs
-  # once, where a refusal can still be acted on.
+  # once, where a refusal can still be acted on. The disposition check is not
+  # made on a resume: a run that already started may already have acted.
+  if clause_disposition_due "$PREFLIGHT" "$run_cli_rid"; then
+    clause_disposition_check
+  fi
   check_base_branches
   check_local_only_cutpoints
   [ "$PREFLIGHT" = 1 ] && exit 0

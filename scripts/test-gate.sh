@@ -42424,7 +42424,7 @@ check "34qw: 다시 뜬 기록의 이름이 표지에 돌아온다" \
   "$( { grep -cxF 'Q3#1' "$CAP_DIR/watch.announced-shift-halts" 2>/dev/null || true; } | tr -d ' ')" "1"
 
 # --- 34qe. 종료 절 근거 실행 — 사전 인가 행이 연 실행으로 절을 정산한다 ---
-# --- section: 34qe | group: cone | covers: act, snapshot, shift-halt, halt-answer, clause-exec, check_manifest, feed, gate_done_conditions, gate_reach_disposition | anchors: 34qe: 관측된 꼴의 쓰기 실행이 승인 대기·도달 park 없이 0 이다, 34qe: 쓰기 실행이 읽기 자격 아래에서 돌았다, 34qe: 재조회를 인용한 충족 행에 자체 근거=예 가 붙는다, 34qe: 결속 형태로 시작하지 않는 실행은 거절된다, 34qe: 요지는 가리고 160자에서 자른다, 34qe: 종료 절 근거 기록에 좌석 답은 거절된다, 34qe: 같은 argv 의 exec 는 도달모순으로 park 된다, 34qe: 파괴를 명시하지 않은 행 아래의 파괴 실행은 협업 칸에서 park 된다, 34qe: 근거 실행이 없는 매니페스트의 구속 다이제스트는 그대로다 ---
+# --- section: 34qe | group: cone | covers: act, snapshot, shift-halt, halt-answer, clause-exec, check_manifest, feed, gate_done_conditions, gate_reach_disposition, clause_disposition_check, clause_binding_check | anchors: 34qe: 처분 없는 종료 절은 킥오프의 처분 검사가 거절한다, 34qe: 근거 처분을 단 절의 스냅숏은 그 값을 싣는다, 34qe: 같은 근거 실행을 두 번 단 행은 거절된다, 34qe: 관측된 꼴의 쓰기 실행이 승인 대기·도달 park 없이 0 이다, 34qe: 쓰기 실행이 읽기 자격 아래에서 돌았다, 34qe: 재조회를 인용한 충족 행에 자체 근거=예 가 붙는다, 34qe: 결속 형태로 시작하지 않는 실행은 거절된다, 34qe: 요지는 가리고 160자에서 자른다, 34qe: 종료 절 근거 기록에 좌석 답은 거절된다, 34qe: 같은 argv 의 exec 는 도달모순으로 park 된다, 34qe: 파괴를 명시하지 않은 행 아래의 파괴 실행은 협업 칸에서 park 된다, 34qe: 근거 실행이 없는 매니페스트의 구속 다이제스트는 그대로다 ---
 #
 # A CLAUSE WHOSE WORDING ASKS FOR AN EXECUTION IS SETTLED BY THE RUN WHEN A
 # `사전 인가` ROW NAMES THAT EXECUTION WHOLE. The shift hands the command to the
@@ -42551,6 +42551,8 @@ cx_fx RCXB '- `종료 절` | id=C2 | 문면=단위 시험이 통과한다 | 근�
            '- `종료 절` | id=C6 | 문면=실기기에서 화면이 뜬다' \
            '- `종료 절` | id=C7 | 문면=유료 호출이 성공한다' \
            '- `종료 절` | id=C8 | 문면=만료된 인계 티켓이 지워졌다' \
+           '- `종료 절` | id=C10 | 문면=두 시험이 통과한다 | 근거 실행=sh scripts/cx-unit.sh | 근거 실행=sh scripts/cx-other.sh' \
+           '- `종료 절` | id=C11 | 문면=화면 문구가 바뀌었다 | 근거 처분=사람 확인' \
            '- `사전 인가` | 형태=sh scripts/cx-purge.sh | 사유=인계 티켓 정리' \
            '- `사전 인가` | 형태=sh scripts/cx-wipe.sh expired | 사유=만료 인계 티켓 삭제' \
            '- `사전 인가` | 형태=sh scripts/cx-unit.sh | 사유=단위 시험' \
@@ -42618,6 +42620,22 @@ cx_clause C2 충족 "$CAP_LEDGER 의 머지됨 행"
 check "34qe: 실행이 있는 절의 충족은 실행이나 중단 답을 인용해야 한다" "$rc" "3"
 cx_clause C2 충족 "실행 $cx_ua"
 check "34qe: 워크트리쓰기 실행은 재조회 없이 충족된다" "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+
+# A clause bound to two executions takes a command that starts with either.
+check "34qe: 두 근거 실행을 단 절의 스냅숏은 목록에 둘을 싣고 근거 실행은 첫째다" \
+  "$(cx_cl C10 '(.["근거 실행 목록"] | join(",")) + "|" + .["근거 실행"]')" \
+  "sh scripts/cx-unit.sh,sh scripts/cx-other.sh|sh scripts/cx-unit.sh"
+check "34qe: 처분 필드가 없는 절의 근거 처분은 null 이다" "$(cx_cl C2 '.["근거 처분"] | tostring')|$(cx_cl C3 '.["근거 실행 목록"] | length')" "null|0"
+check "34qe: 근거 처분을 단 절의 스냅숏은 그 값을 싣는다" "$(cx_cl C11 '.["근거 처분"]')" "사람 확인"
+cx_n0=$(cx_n '종료 절 실행')
+cx_exec C10 워크트리쓰기 -- sh scripts/cx-gist.sh
+check "34qe: 두 형태 어느 것으로도 시작하지 않는 실행은 거절된다" "$rc|$(cx_n '종료 절 실행')" "3|$cx_n0"
+case "$msg" in
+  *"'sh scripts/cx-unit.sh' or 'sh scripts/cx-other.sh'"*) ok "34qe: 그 거절 문면이 두 형태를 모두 싣는다" ;;
+  *) bad "34qe: 그 거절 문면이 두 형태를 모두 싣는다" "$msg" ;;
+esac
+cx_exec C10 워크트리쓰기 -- sh scripts/cx-other.sh
+check "34qe: 둘째 형태로 시작하는 실행도 결속=명시 로 선다" "$rc|$(row_field "$(cx_xrow)" '결속')" "0|명시"
 
 # The gist: masked, then cut at 160 characters; the output file is the owner's.
 cx_exec C3 워크트리쓰기 -- sh scripts/cx-gist.sh
@@ -42773,6 +42791,63 @@ case "$rc|$msg" in
   *'두 낱말 이상의 형태입니다'*) ok "34qe: 한 낱말 근거 실행은 거절된다" ;;
   *) bad "34qe: 한 낱말 근거 실행은 거절된다" "rc=$rc $msg" ;;
 esac
+cx_bind 'gh api | 근거 실행=gh api -X POST'
+check "34qe: 근거 실행을 둘 단 행은 매니페스트 검사를 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+cx_bind 'gh api | 근거 실행=gh api'
+case "$rc|$msg" in
+  *'「근거 실행」이 중복됩니다: gh api'*) ok "34qe: 같은 근거 실행을 두 번 단 행은 거절된다" ;;
+  *) bad "34qe: 같은 근거 실행을 두 번 단 행은 거절된다" "rc=$rc $msg" ;;
+esac
+
+# The disposition check is the kickoff's, outside check_manifest: the gate
+# re-runs check_manifest on every act, so an earlier run's bare row still opens.
+cx_dcheck() {  # cx_dcheck <매니페스트> — check_manifest then the kickoff's disposition check
+  msg=$(cd "$WT" && bash -c '
+    CC_ORCH_SOURCE_ONLY=1 . "'"$repo_root"'/plugins/cc-cmds/orchestrator/run.sh"
+    MANIFEST="'"$1"'"
+    check_manifest && clause_disposition_check' 2>&1); rc=$?
+}
+cx_disp() {  # cx_disp <행 꼬리> — a copy whose clause row ends with that tail, then cx_dcheck
+  sed "s#^- \`종료 절\` | id=C1 | 문면=PR 에 인계 코멘트가 있다\$#&$1#" "$cx_m" > "$cx_m.d"
+  refresh_bd "$cx_m.d"
+  cx_dcheck "$cx_m.d"
+}
+cx_disp ''
+case "$rc|$msg" in
+  0\|*) bad "34qe: 처분 없는 종료 절은 킥오프의 처분 검사가 거절한다" "통과했다" ;;
+  *'행에 처분이 없습니다'*) ok "34qe: 처분 없는 종료 절은 킥오프의 처분 검사가 거절한다" ;;
+  *) bad "34qe: 처분 없는 종료 절은 킥오프의 처분 검사가 거절한다" "$msg" ;;
+esac
+for cx_dv in '런 안 사실' '사람 확인'; do
+  cx_disp " | 근거 처분=$cx_dv"
+  check "34qe: 근거 처분=$cx_dv 은 처분 검사를 통과한다" "$rc" "0"
+  [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+done
+cx_disp ' | 근거 실행=gh api | 근거 실행=gh api -X POST'
+check "34qe: 근거 실행 둘은 한 종류의 처분이다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+cx_disp ' | 근거 처분=곧'
+case "$rc|$msg" in
+  *'「근거 처분」 값은 「사람 확인」 또는 「런 안 사실」입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
+  *) bad "34qe: 어휘 밖의 근거 처분은 거절된다" "rc=$rc $msg" ;;
+esac
+cx_disp ' | 근거 처분=사람 확인 | 근거 처분=런 안 사실'
+case "$rc|$msg" in
+  *'「근거 처분」이 둘 이상입니다'*) ok "34qe: 근거 처분을 둘 단 행은 거절된다" ;;
+  *) bad "34qe: 근거 처분을 둘 단 행은 거절된다" "rc=$rc $msg" ;;
+esac
+cx_disp ' | 근거 실행=gh api | 근거 처분=사람 확인'
+case "$rc|$msg" in
+  *'처분 두 종류'*) ok "34qe: 근거 실행과 근거 처분을 섞은 행은 거절된다" ;;
+  *) bad "34qe: 근거 실행과 근거 처분을 섞은 행은 거절된다" "rc=$rc $msg" ;;
+esac
+cx_disp ' | 근거 시점=종단 뒤 | 근거 처분=런 안 사실'
+case "$rc|$msg" in
+  *'처분 두 종류'*) ok "34qe: 근거 시점과 근거 처분을 섞은 행은 거절된다" ;;
+  *) bad "34qe: 근거 시점과 근거 처분을 섞은 행은 거절된다" "rc=$rc $msg" ;;
+esac
+unset -f cx_dcheck cx_disp
 
 for cx_f in $CX_MADE; do rm -f "$cx_f"; done
 rmdir "$CX_TWT/scripts" 2>/dev/null || true
@@ -43338,7 +43413,12 @@ qt_bd_has() {  # qt_bd_has <이름> <문장> — boundaries.md holds that senten
 }
 qt_bd_has '시험 절의 행과 근거 실행은 저장소 상대 경로로 쓰고 그 이유를 적는다' \
   "never the main checkout's absolute path: \`clause-exec\` runs each clause in its own execution tree"
-qt_bd_has '5p 꼬리는 종단 뒤 절을 뺀 모든 절에 처분을 하나씩 남긴다' 'leave one disposition for each clause'
+qt_bd_has '5x 는 5a 가 받은 모든 절의 처분을 하나씩 정한다' \
+  'Every `종료 절` row carries exactly one disposition, and this step decides it for every clause 5a took'
+qt_bd_has '시험을 요구하는 문면이 섞인 절은 머지 사실만으로 런 안 사실 이 되지 않는다' \
+  'so it never takes `근거 처분=런 안 사실` on its merge facts alone'
+qt_bd_has '실행기 형태 행은 절을 덮지 못하고 완전 형태 행만 덮는다' \
+  'A row covers a clause only when the preauthorization probe reads the clause'"'"'s execution as `P=1` with `형태=완전`'
 qt_lint=$( (cd "$repo_root" && bash scripts/lint-kickoff-recommendations.sh) 2>&1 ); qt_lrc=$?
 check "34qt: 킥오프 추천 린트가 통과한다" "$qt_lrc" "0"
 [ "$qt_lrc" = "0" ] || printf '  34qt: %s\n' "$qt_lint"
@@ -44139,7 +44219,7 @@ check "34t: park 뒤에는 승계되지 않는다" "$rc" "3"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SAQ_PREV_AR"
 
 # --- 34qh. 종단 뒤 절의 이관 정산 — 게이트가 남김 목록 사본을 근거로 쓴다 ---
-# --- section: 34qh | group: cone | covers: act, snapshot, shift-halt, clause-exec, check_manifest, gate_done_conditions, leftovers, handoff, gate_relay_route | anchors: 34qh: 표지 절과 문면 절의 근거 시점은 종단 뒤이고 보통 절은 null 이다, 34qh: 종단 뒤 절의 종료 절 근거 요청은 거절된다, 34qh: 종단 뒤 절의 clause-exec 는 거절된다, 34qh: 종단 뒤 절의 충족은 중단 답 줄을 인용해도 거절된다, 34qh: 근거를 넘긴 이관은 어휘 오류다, 34qh: 첫 이관이 clause-handover 를 모드 700 으로 만든다, 34qh: 이관 행의 sha256 이 사본의 sha256 과 같다, 34qh: 이관 절이 done 줄에 실린다, 34qh: 음성 고정물의 두 절은 근거 시점이 null 이고 이관이 거절된다, 34qh: 열린 근거 요청이 있는 절의 이관은 거절되고 사본을 쓰지 않는다, 34qh: 판독기 run-leftovers.sh 가 실패하면 이관은 종료 절 행도 사본도 남기지 않는다, 34qh: 판독기 실패의 거절 줄은 정해진 머리로 시작하고 종료 코드와 표준 오류 첫 줄을 싣는다, 34qh: 판독기 실패는 이관 실패 행 하나를 교대 서수와 거절 줄로 남긴다, 34qh: 이관 실패 행 하나 뒤의 불가능은 거절되고 이관을 가리킨다, 34qh: 판독기 연속 실패 뒤 불가능 정산의 done 줄은 무효화다, 34qh: 심볼릭 링크인 clause-handover 에서 이관은 거절된다, 34qh: 불가능은 절마다 마지막 두 이관 실패 행이 이어진 두 교대일 때만 받아들여진다, 34qh: 승인을 든 보류 절의 이관은 머리 없이 거절되고 사본도 이관 실패 행도 없다, 34qh: 실제 판독기의 실패 이유와 sha256·사본 쓰기 실패가 정해진 머리로 거절된다, 34qh: 한 교대에서 실패한 여러 절이 절마다 이관 실패 행 하나를 남긴다, 34qh: 앞선 두 교대에 이미 행이 있는 절뿐이면 재기동하지 않는다, 34qh: 판독기 실패 뒤 중단 인계 행에 게이트가 이관 재기동=예 를 싣고 상한 안에 쓴다, 34qh: relay 는 표시된 중단 인계 뒤 다음 교대를 사유=중단 으로 한 번 띄우고 표시 없는 인계에서 멈춘다, 34qh: 무효화 done 줄은 불가능 절 뒤에 이관 절을 싣는다, 34qh: P0 잔존 무효화 done 줄도 이관 절을 싣는다, 34qh: 교대 지침과 리드 사본이 이관 판독기 실패 규칙을 싣는다 ---
+# --- section: 34qh | group: cone | covers: act, snapshot, shift-halt, clause-exec, check_manifest, gate_done_conditions, leftovers, handoff, gate_relay_route | anchors: 34qh: 근거 처분을 단 절은 문면이 런 보고서를 말해도 종단 뒤가 아니고 이관이 거절된다, 34qh: 표지 절과 문면 절의 근거 시점은 종단 뒤이고 보통 절은 null 이다, 34qh: 종단 뒤 절의 종료 절 근거 요청은 거절된다, 34qh: 종단 뒤 절의 clause-exec 는 거절된다, 34qh: 종단 뒤 절의 충족은 중단 답 줄을 인용해도 거절된다, 34qh: 근거를 넘긴 이관은 어휘 오류다, 34qh: 첫 이관이 clause-handover 를 모드 700 으로 만든다, 34qh: 이관 행의 sha256 이 사본의 sha256 과 같다, 34qh: 이관 절이 done 줄에 실린다, 34qh: 음성 고정물의 두 절은 근거 시점이 null 이고 이관이 거절된다, 34qh: 열린 근거 요청이 있는 절의 이관은 거절되고 사본을 쓰지 않는다, 34qh: 판독기 run-leftovers.sh 가 실패하면 이관은 종료 절 행도 사본도 남기지 않는다, 34qh: 판독기 실패의 거절 줄은 정해진 머리로 시작하고 종료 코드와 표준 오류 첫 줄을 싣는다, 34qh: 판독기 실패는 이관 실패 행 하나를 교대 서수와 거절 줄로 남긴다, 34qh: 이관 실패 행 하나 뒤의 불가능은 거절되고 이관을 가리킨다, 34qh: 판독기 연속 실패 뒤 불가능 정산의 done 줄은 무효화다, 34qh: 심볼릭 링크인 clause-handover 에서 이관은 거절된다, 34qh: 불가능은 절마다 마지막 두 이관 실패 행이 이어진 두 교대일 때만 받아들여진다, 34qh: 승인을 든 보류 절의 이관은 머리 없이 거절되고 사본도 이관 실패 행도 없다, 34qh: 실제 판독기의 실패 이유와 sha256·사본 쓰기 실패가 정해진 머리로 거절된다, 34qh: 한 교대에서 실패한 여러 절이 절마다 이관 실패 행 하나를 남긴다, 34qh: 앞선 두 교대에 이미 행이 있는 절뿐이면 재기동하지 않는다, 34qh: 판독기 실패 뒤 중단 인계 행에 게이트가 이관 재기동=예 를 싣고 상한 안에 쓴다, 34qh: relay 는 표시된 중단 인계 뒤 다음 교대를 사유=중단 으로 한 번 띄우고 표시 없는 인계에서 멈춘다, 34qh: 무효화 done 줄은 불가능 절 뒤에 이관 절을 싣는다, 34qh: P0 잔존 무효화 done 줄도 이관 절을 싣는다, 34qh: 교대 지침과 리드 사본이 이관 판독기 실패 규칙을 싣는다 ---
 #
 # A CLAUSE WHOSE EVIDENCE EXISTS ONLY AFTER THE RUN ENDS IS HANDED OVER, NOT
 # ASKED ABOUT. The gate judges such a clause from its `근거 시점=종단 뒤` marker
@@ -44280,11 +44360,15 @@ qh_fx RQH2 "6f6f6f6f-1111-2222-3333-000000000002" \
   '- `종료 절` | id=C1 | 문면=시험이 런이 끝난 뒤에만 생기는 산출물(아침 보고서 등)을 근거로 삼는 종료 절이 든 런이 정산된다는 것을 단언하고 통과한다' \
   '- `종료 절` | id=C2 | 문면=확인하지 못한 항목이 런 보고서에서 읽힌다 | 근거 실행=sh scripts/qh-probe.sh' \
   '- `종료 절` | id=C3 | 문면=아침에 사람이 본다 | 근거 시점=종단 뒤' \
+  '- `종료 절` | id=C4 | 문면=확인하지 못한 항목이 런 보고서에서 읽힌다 | 근거 처분=런 안 사실' \
   '- `사전 인가` | 형태=sh scripts/qh-probe.sh | 사유=절 근거 실행'
 qh_clause C1 이관; qh_r1=$rc
 qh_clause C2 이관
 check "34qh: 음성 고정물의 두 절은 근거 시점이 null 이고 이관이 거절된다" \
   "$(qh_cl C1 '근거 시점')|$(qh_cl C2 '근거 시점')|$qh_r1|$rc" "null|null|3|3"
+qh_clause C4 이관
+check "34qh: 근거 처분을 단 절은 문면이 런 보고서를 말해도 종단 뒤가 아니고 이관이 거절된다" \
+  "$(qh_cl C4 '근거 시점')|$(qh_cl C4 '근거 처분')|$rc|$(qh_n '종료 절')" "null|런 안 사실|3|0"
 # The request is planted, because the gate refuses to open one on such a
 # clause: a run whose manifest marked the clause after the request was made.
 mkdir -p "$CAP_DIR/halt/shift"

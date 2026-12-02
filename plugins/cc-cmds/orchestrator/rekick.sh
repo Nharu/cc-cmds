@@ -342,10 +342,15 @@
 #
 # The `--asked` file lists the questions this re-kickoff actually asked, one
 # `<키><TAB><답 축자>` per line. The keys the checks read: `대상확인 <별칭>`,
-# `대상추가 <별칭>`, `5p`, `5q`, `5u <별칭> <체크>`, `5e`, `5e 값`, `5l`, `5o <범위>:<키>`,
-# `7.7 절단점 <별칭>`, `7.7 룰 <키>`, `7.7 자동채택`, `7.8`, `입양 <세그먼트>`,
-# `원천승인 <승인 id>`, `원천중단 <기록 이름>` (the last two pass only when their
-# answer is 「원천에 두고 새 런 열기」). Any other key covers
+# `대상추가 <별칭>`, `5p`, `5q`, `5u <별칭> <체크>`, `5x <절 id>`, `5e`, `5e 값`, `5l`,
+# `5o <범위>:<키>`, `7.7 절단점 <별칭>`, `7.7 룰 <키>`, `7.7 자동채택`, `7.8`,
+# `입양 <세그먼트>`, `원천승인 <승인 id>`, `원천중단 <기록 이름>` (the last two
+# pass only when their answer is 「원천에 두고 새 런 열기」). `5x <절 id>` is the
+# disposition of a carried `종료 절` row that has none, one line per option the
+# person chose — a multiple choice repeats the key — and its answers map to the
+# fields appended to that row (`rk_clause_disposition_suffix`). Every line of
+# that key counts, so a 5x asked again for the same clause replaces its earlier
+# lines in the file rather than adding to them. Any other key covers
 # nothing, and every answer, whatever its key, must stand verbatim in the
 # draft's `사용자 확인 문면`. `5e` is the person's answer as given — a relative
 # form such as `+8h` included — and `5e 값` the absolute instant the kickoff
@@ -523,7 +528,8 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             manifest_design_scope manifest_split_run manifest_design_delivery manifest_source_ticket_rows \
             manifest_apply_code_rows target_field target_aliases canonical_targets binding_set_bytes \
             doc_size_verdict doc_size_threshold \
-            check_manifest rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
+            check_manifest clause_disposition_check clause_postrun_text_basis \
+            rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
             judgment_class_ok judgment_class_forbidden \
             cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered \
             cc_stage_is_live cc_supervisor_is_live cc_relay_wait_stages \
@@ -3568,6 +3574,23 @@ rk_render() {
   RK_RENDER_WHY=$(rk_failover_rows "$RK_TMP/failover.rows") || return 1
   printf '%s' "$RK_RULES" > "$RK_TMP/rules.kv"
   [ -f "$RK_TMP/sets.tsv" ] || : > "$RK_TMP/sets.tsv"
+  # The disposition a person gave in 5x to a carried `종료 절` row that has
+  # none: `<id><TAB><appended fields>`, one line per such row. The seat asks no
+  # 5x, so its link appends nothing and verify-subset refuses the bare row.
+  local crow csfx
+  : > "$RK_TMP/clause.sfx"
+  if [ "$RK_AUTO" != "1" ]; then
+    while IFS= read -r crow; do
+      [ -n "$crow" ] || continue
+      rk_clause_bare "$crow" || continue
+      csfx=$(rk_clause_disposition_suffix "$(rk_clause_id "$crow")") \
+        || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>·사람이 확인·런 안 사실·종단 뒤) 밖입니다: 절 $(rk_clause_id "$crow")"; return 1; }
+      [ -n "$csfx" ] || continue
+      printf '%s\t%s\n' "$(rk_clause_id "$crow")" "$csfx" >> "$RK_TMP/clause.sfx"
+    done <<EOF
+$(manifest_clause_rows_raw)
+EOF
+  fi
   # Urgency. A previous `급한 런` row carries in place, byte for byte. A previous
   # run a person marked urgent mid-run (its run directory's marker says
   # `출처=사람`) and whose manifest holds no row gives the successor one row
@@ -3602,6 +3625,7 @@ rk_render() {
   R_PADROP="$RK_TMP/plugin.drop" R_PFILE="$( [ -s "$RK_TMP/plugin.rows" ] && printf '%s' "$RK_TMP/plugin.rows")" \
   R_FFILE="$( [ -s "$RK_TMP/failover.rows" ] && printf '%s' "$RK_TMP/failover.rows")" R_URGROW="$urgrow" \
   R_BIND="$bindsha" R_IVPATH="docs/pipeline-run/$newid.interview.md" R_ADOPT="${RK_ADOPT_ROWS:-}" R_IVANC="$RK_IVANC" \
+  R_CLSFX="$RK_TMP/clause.sfx" \
   awk '
     function field(line,   p) { p = index(line, "**: "); return substr(line, 3, p - 3) }
     # What a section must still carry is written when it closes, before the
@@ -3657,6 +3681,8 @@ rk_render() {
         if (s[2] == "대상") tset[s[1], s[3]] = s[4]; else rset[s[2], s[3]] = s[4]
       }
       close(ENVIRON["R_SETS"])
+      while ((getline l < ENVIRON["R_CLSFX"]) > 0) { p = index(l, "\t"); if (p) clsfx[substr(l, 1, p - 1)] = substr(l, p + 1) }
+      close(ENVIRON["R_CLSFX"])
     }
     NR == 1 { print "# 파이프라인 런 매니페스트 — " newid; next }
     hdr {
@@ -3711,6 +3737,12 @@ rk_render() {
       line = $0; sub(/인터뷰 기록=[^|]*\|/, "인터뷰 기록=" ENVIRON["R_IVPATH"] " |", line); print line; next
     }
     /^- `설계 로스터`/ { if (ENVIRON["R_DOUT"] == "1") next; print; next }
+    # A `종료 절` row is carried byte for byte, with the fields of its 5x
+    # answers appended when it had no disposition.
+    /^- `종료 절`/ {
+      if (match($0, /id=[^ |]*/) && (substr($0, RSTART + 3, RLENGTH - 3) in clsfx)) { print $0 clsfx[substr($0, RSTART + 3, RLENGTH - 3)]; next }
+      print; next
+    }
     /^- `(사전 인가` \| 형태=|자동 채택`|라벨 인정`)/ {
       if (rfile == "") { print; next }
       if (!rows_done) { while ((getline l < rfile) > 0) print l; close(rfile); rows_done = 1 }
@@ -3802,6 +3834,77 @@ rk_asked_answer() {
   # rk_asked_answer <key> — the answer recorded for that key, the last one.
   [ -n "$RK_ASKED" ] || return 0
   awk -F '\t' -v k="$1" '$1 == k { a = substr($0, length($1) + 2) } END { if (a != "") print a }' "$RK_ASKED"
+}
+
+# rk_clause_bare <종료 절 row> — exit 0 when the row carries no disposition
+# field (`근거 실행`, `근거 시점`, `근거 처분`). Fields only: the wording a
+# post-run text reading would count is not looked at here, because a 5x answer
+# is what the person gave for the row as it stands.
+rk_clause_bare() {
+  case "$1" in *"| 근거 실행="*|*"| 근거 시점="*|*"| 근거 처분="*) return 1 ;; esac
+  return 0
+}
+
+# rk_clause_answer_label <답> — a `5x` answer with the kickoff's trailing
+# ` ← 기본값` mark taken off, so the shape the default option names reads as the
+# shape the person picked. Check 7's `a5x` read takes the mark off the same way.
+rk_clause_answer_label() {
+  local m=' ← 기본값'
+  printf '%s' "${1%"$m"}"
+}
+
+# rk_clause_disposition_suffix <절 id> — the fields the `5x <절 id>` answers
+# append to a carried `종료 절` row, in the order the answers were recorded:
+# 「사전 인가 행 추가 — <형태>」 → ` | 근거 실행=<형태>`, 「사람이 확인」 →
+# ` | 근거 처분=사람 확인`, 「런 안 사실」 → ` | 근거 처분=런 안 사실`, 「종단 뒤」
+# → ` | 근거 시점=종단 뒤`. Nothing when there is no such answer. Exit 1 on an
+# answer outside those four, so a draft built on it is refused, not guessed at.
+# Render and verify-subset both build the row through this one function.
+#
+# The answer is the option label as the kickoff showed it, so its display tails
+# are read off: a trailing ` ← 기본값` mark (`rk_clause_answer_label`), and the
+# 「사람이 확인」 option's ` — <설명>` tail. A shape still holding ` ← ` after the
+# mark is gone is refused. The same shape chosen twice adds one `근거 실행`.
+rk_clause_disposition_suffix() {
+  [ -n "$RK_ASKED" ] || return 0
+  local k a v s=""
+  while IFS="$TAB" read -r k a || [ -n "$k" ]; do
+    [ "$k" = "5x $1" ] || continue
+    a=$(rk_clause_answer_label "$a")
+    case "$a" in
+      '사전 인가 행 추가 — '?*)
+        v=${a#'사전 인가 행 추가 — '}
+        case "$v" in *' ← '*) return 1 ;; esac
+        case "$s |" in *" | 근거 실행=$v |"*) continue ;; esac
+        s="$s | 근거 실행=$v" ;;
+      '사람이 확인'|'사람이 확인 — '?*) s="$s | 근거 처분=사람 확인" ;;
+      '런 안 사실')  s="$s | 근거 처분=런 안 사실" ;;
+      '종단 뒤')     s="$s | 근거 시점=종단 뒤" ;;
+      *) return 1 ;;
+    esac
+  done < "$RK_ASKED"
+  printf '%s' "$s"
+}
+
+# rk_clause_id <종료 절 row> — the row's `id`.
+rk_clause_id() { manifest_row_fields "$1" 'id' | head -n 1; }
+
+# rk_clause_expected <prev manifest> — the `종료 절` rows a person's draft must
+# carry: each source row, with the fields its `5x` answers map to appended when
+# the source row has no disposition. Exit 1 when an answer is outside the
+# mapping.
+rk_clause_expected() {
+  local row sfx
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    sfx=""
+    if rk_clause_bare "$row"; then
+      sfx=$(rk_clause_disposition_suffix "$(rk_clause_id "$row")") || return 1
+    fi
+    printf '%s%s\n' "$row" "$sfx"
+  done <<EOF
+$(MANIFEST="$1" manifest_clause_rows_raw)
+EOF
 }
 
 # rk_set_field <key> — where a `--set` key lands: `<section><TAB><field>`.
@@ -4186,8 +4289,38 @@ EOF
   [ "$(MANIFEST="$prev" rk_intent)" = "$(MANIFEST="$draft" rk_intent)" ] || why="${why:+$why; }## 의도 가 다릅니다"
   [ "$(MANIFEST="$prev" manifest_field '인가' '종료 지점')" = "$(MANIFEST="$draft" manifest_field '인가' '종료 지점')" ] \
     || why="${why:+$why; }종료 지점이 다릅니다"
-  [ "$(MANIFEST="$prev" manifest_clause_rows_raw)" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
-    || why="${why:+$why; }종료 절 행이 다릅니다"
+  # A source row with no disposition may differ only by the fields its 5x
+  # answers map to; every other row is byte for byte. The seat asks no 5x, so a
+  # bare source row stops its link here: the successor would carry a clause no
+  # one gave a disposition.
+  local cexp crow
+  if [ "$RK_AUTO" = "1" ]; then
+    [ -n "$RK_ASKED" ] && awk -F '\t' '$1 ~ /^5x / { f = 1 } END { exit !f }' "$RK_ASKED" \
+      && why="${why:+$why; }좌석은 5x 를 묻지 않습니다 — --asked 에 5x 키가 있습니다"
+    while IFS= read -r crow; do
+      [ -n "$crow" ] || continue
+      if rk_clause_bare "$crow" && [ -z "$(clause_postrun_text_basis "$crow")" ]; then
+        why="${why:+$why; }좌석은 처분 없는 종료 절을 이어받지 않습니다 — 사람의 재킥오프가 5x 로 처분을 정합니다: 절 $(rk_clause_id "$crow")"
+      fi
+    done <<EOF
+$(MANIFEST="$prev" manifest_clause_rows_raw)
+EOF
+    [ "$(MANIFEST="$prev" manifest_clause_rows_raw)" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
+      || why="${why:+$why; }종료 절 행이 다릅니다"
+  elif cexp=$(rk_clause_expected "$prev"); then
+    [ "$cexp" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
+      || why="${why:+$why; }종료 절 행이 다릅니다"
+  else
+    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>·사람이 확인·런 안 사실·종단 뒤) 밖입니다"
+  fi
+  # The final draft carries a disposition on every `종료 절` row, on both paths
+  # and whatever else was asked: the three `rk_check_manifest` calls each sit
+  # under a condition, so none of them reaches every draft.
+  local dow
+  dow=$(MANIFEST="$draft" manifest_hdr_field 'origin-worktree')
+  if ! ( [ -n "$dow" ] && cd "$dow" 2>/dev/null; MANIFEST="$draft"; clause_disposition_check ) >/dev/null 2>"$RK_TMP/disp.err"; then
+    why="${why:+$why; }초안의 종료 절 처분 검사가 거절했습니다: $(tail -n 1 "$RK_TMP/disp.err" | sed 's/^.*\[run\]\[stop\] //')"
+  fi
   # A field the previous run left empty may differ only by the value 5o
   # confirmed for it (`--set`); the draft is compared with that value. A
   # source probe bound to a run may differ only by the probe 5c was asked
@@ -4391,10 +4524,14 @@ EOF
   # covered. 5u is one question per (target, check) pair and its answer is the
   # option label, so a `라벨 인정` row is covered by the last answer recorded
   # under its own pair key, `5u <별칭> <체크>`, reading 「인정함」.
-  local prows a5p a5q a77 tail la_key
+  # A 5x answer covers the `사전 인가` row whose `형태` is, byte for byte, the
+  # shape it chose, read with the trailing ` ← 기본값` mark taken off as
+  # `rk_clause_answer_label` takes it off.
+  local prows a5p a5q a77 tail la_key a5x pshape
   prows=$( { MANIFEST="$prev" rk_shape_rows; MANIFEST="$prev" manifest_autoadopt_rows_anywhere; MANIFEST="$prev" manifest_label_ack_rows; } )
   a5p=$(awk -F '\t' '$1 == "5p" { print substr($0, 4) }' "$RK_ASKED")
   a5q=$(awk -F '\t' '$1 == "5q" { print substr($0, 4) }' "$RK_ASKED")
+  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) print substr(a, length(p) + 1) }' "$RK_ASKED")
   a77=$(awk -F '\t' '$1 == "7.7 자동채택" { print substr($0, length($1) + 2) }' "$RK_ASKED")
   why=""
   while IFS= read -r row; do
@@ -4402,7 +4539,10 @@ EOF
     vs_in "$row" "$prows" && continue
     tail=${row#*\` | }
     case "$row" in
-      '- `사전 인가`'*) [ -n "$a5p" ] && case "$a5p" in *"$tail"*) true ;; *) false ;; esac && continue ;;
+      '- `사전 인가`'*)
+        [ -n "$a5p" ] && case "$a5p" in *"$tail"*) true ;; *) false ;; esac && continue
+        pshape=$(manifest_row_fields "$row" '형태' | head -n 1)
+        [ -n "$pshape" ] && [ -n "$a5x" ] && vs_in "$pshape" "$a5x" && continue ;;
       '- `자동 채택`'*)
         { [ -n "$a5q" ] && case "$a5q" in *"$tail"*) true ;; *) false ;; esac; } && continue
         { [ -n "$a77" ] && case "$a77" in *"$tail"*) true ;; *) false ;; esac; } && continue ;;

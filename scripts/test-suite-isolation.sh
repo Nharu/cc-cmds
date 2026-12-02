@@ -134,7 +134,7 @@ write_manifest() {
     printf '## 인가\n**런 최대 절단점**: 머지\n**종료 지점**: 전부 머지\n'
     printf '**벽시계 마감**: 2099-01-01T00:00:00Z\n**시각 정합 마커**: 없음\n'
     printf '**사다리 가용 단 수**: 2\n**미선언 상황 처분**: park\n'
-    printf -- '- `종료 절` | id=C1 | 문면=네 슬라이스가 전부 머지됐다\n'
+    printf -- '- `종료 절` | id=C1 | 문면=네 슬라이스가 전부 머지됐다 | 근거 처분=런 안 사실\n'
   } > "$m"
   {
     printf '# 인가 기록\n<!-- cc-pipeline-grant v1; owner-doc=(없음); writer=autopilot -->\n\n'

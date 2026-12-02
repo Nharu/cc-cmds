@@ -31948,8 +31948,11 @@ gate_clause_postrun_basis() {
   # whose evidence exists only after the run ends, or nothing when it is not
   # one. `표지` when the clause row carries `근거 시점`, and then only when its
   # value is exactly `종단 뒤`; with no such field, `문면 <phrase>` when the row
-  # binds no `근거 실행` and its `문면` holds `런 보고서에서 읽` (checked first)
-  # or `아침 보고서에서 읽`.
+  # binds no `근거 실행`, carries no `근거 처분`, and its `문면` holds
+  # `런 보고서에서 읽` (checked first) or `아침 보고서에서 읽` — the text arm is
+  # `clause_postrun_text_basis` in run.sh, the one predicate the manifest's
+  # disposition check counts by too. A `근거 처분` row already names its
+  # disposition, so its wording is not read as one.
   #
   # THE PHRASE AND NOT THE REPORT'S NAME. A clause whose wording names the
   # morning report but whose grounds are a test run during the night reads
@@ -31960,7 +31963,7 @@ gate_clause_postrun_basis() {
   #
   # The manifest alone decides: no ledger row changes the answer, so the
   # shift, the snapshot and the settlement read the same thing.
-  local row pt bx wd
+  local row pt bx
   row=$( { manifest_clause_rows_raw | grep -F "id=$1 " || true; } | sed -n '1p')
   [ -n "$row" ] || return 0
   case "$row" in
@@ -31969,13 +31972,10 @@ gate_clause_postrun_basis() {
       [ "$pt" = "종단 뒤" ] && printf '표지'
       return 0 ;;
   esac
+  case "$row" in *'| 근거 처분='*) return 0 ;; esac
   bx=$(gate_row_field "$row" '근거 실행')
   [ -z "$bx" ] || [ "$bx" = "-" ] || return 0
-  wd=$(gate_row_field "$row" '문면')
-  case "$wd" in
-    *'런 보고서에서 읽'*) printf '문면 런 보고서에서 읽' ;;
-    *'아침 보고서에서 읽'*) printf '문면 아침 보고서에서 읽' ;;
-  esac
+  clause_postrun_text_basis "$row"
   return 0
 }
 
@@ -32094,8 +32094,11 @@ gate_clauses_json() {
   # here because a shift reads the manifest through nothing else, and without
   # it cannot tell what evidence a clause asks for.
   #
-  # `근거 실행` is the clause's bound execution shape (JSON null when none);
-  # `실행` is its last `종료 절 실행` row as anchor, exit code and axis 2 (null
+  # `근거 실행` is the clause's first bound execution shape (JSON null when
+  # none) and `근거 실행 목록` every bound shape in document order (`[]` when
+  # none) — a clause that needs several commands repeats the field; `근거 처분`
+  # is the row's `근거 처분` value (`사람 확인` or `런 안 사실`, JSON null when
+  # the row has none); `실행` is its last `종료 절 실행` row as anchor, exit code and axis 2 (null
   # when none) and `실행 이력` every such row in order — a shift whose context
   # was compacted gets a write's anchor back from there.
   #
@@ -32108,7 +32111,7 @@ gate_clauses_json() {
   # its `cx:` key is alive, `끊김` when the runner is gone and the reaper has
   # not written its row yet — and JSON null otherwise. Once the result row is
   # written it is null again, and the result is read from `실행`.
-  local first=1 id row st why req bx bxj xr xh xl xe ptj dk dr dj dst dsec dend dbeg
+  local first=1 id row st why req bx bxj bxl dp dpj xr xh xl xe ptj dk dr dj dst dsec dend dbeg
   for id in $(gate_clause_ids); do
     row=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
     if gate_clause_settled "$id"; then
@@ -32119,8 +32122,16 @@ gate_clauses_json() {
     why=$( { gate_rows '종료 절' | grep -F "id=$id " || true; } | tail -1)
     why=$(gate_row_field "$why" '근거')
     req=$(gate_clause_open_request "$id")
-    bx=$(gate_row_field "$row" '근거 실행')
-    if [ -n "$bx" ] && [ "$bx" != "-" ]; then bxj="\"$(gate_json_escape "$bx")\""; else bxj=null; fi
+    bxj=null; bxl=''
+    while IFS= read -r bx; do
+      [ -n "$bx" ] && [ "$bx" != "-" ] || continue
+      [ "$bxj" != null ] || bxj="\"$(gate_json_escape "$bx")\""
+      bxl="${bxl:+$bxl, }\"$(gate_json_escape "$bx")\""
+    done <<EOF
+$(manifest_row_fields "$row" '근거 실행' 1)
+EOF
+    dp=$(manifest_row_fields "$row" '근거 처분' 1 | sed -n '1p')
+    if [ -n "$dp" ]; then dpj="\"$(gate_json_escape "$dp")\""; else dpj=null; fi
     if gate_clause_postrun "$id"; then ptj='"종단 뒤"'; else ptj=null; fi
     xh=''; xl=null
     while IFS= read -r xr; do
@@ -32151,10 +32162,10 @@ EOF
     fi
     [ "$first" = "1" ] || printf ',\n'
     first=0
-    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s}' \
+    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 실행 목록": [%s], "근거 처분": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s}' \
       "$(gate_json_escape "$id")" "$(gate_json_escape "$(gate_row_field "$row" '문면')")" \
       "$(gate_json_escape "$st")" "$(gate_json_escape "$why")" "$(gate_json_escape "$req")" \
-      "$bxj" "$ptj" "$xl" "$xh" "$dj"
+      "$bxj" "$bxl" "$dpj" "$ptj" "$xl" "$xh" "$dj"
   done
   [ "$first" = "1" ] || printf '\n'
 }
@@ -54507,21 +54518,41 @@ gate_clause_exec_preconditions() {
     fi
     [ "${GATE_SURFACE}" = "읽기" ] || bind='대조'
   else
-    shape=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
-    shape=$(gate_row_field "$shape" '근거 실행')
-    if [ -n "$shape" ] && [ "$shape" != "-" ]; then
-      # Word for word from the first word: the bound shape is the start of the
-      # command, never a substring of it.
+    # Every bound shape, in document order: a clause that needs several commands
+    # repeats the field, and `gate_row_field` would hand back only the last one.
+    local crow shapes='' told=''
+    crow=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
+    while IFS= read -r shape; do
+      [ -n "$shape" ] && [ "$shape" != "-" ] || continue
+      [ -z "$told" ] || told="$told' or '"
+      told="$told$shape"
+      shapes="${shapes}${shape}
+"
+    done <<EOF
+$(manifest_row_fields "$crow" '근거 실행' 1)
+EOF
+    if [ -n "$shapes" ]; then
+      # Word for word from the first word: a bound shape is the start of the
+      # command, never a substring of it. Any one of the shapes opens the
+      # command; which one is not recorded, and no order among them is bound.
       local -a sw
-      read -r -a sw <<<"$shape"
-      local i=0 argv=("$@")
-      while [ "$i" -lt "${#sw[@]}" ]; do
-        if [ "${argv[$i]:-}" != "${sw[$i]}" ]; then
-          warn "clause $id is bound to the execution '$shape' — this command does not start with it"
-          return "$GATE_EXIT_RULE"
-        fi
-        i=$((i + 1))
-      done
+      local i argv=("$@") hit=0
+      while IFS= read -r shape; do
+        [ -n "$shape" ] || continue
+        read -r -a sw <<<"$shape"
+        i=0
+        while [ "$i" -lt "${#sw[@]}" ]; do
+          [ "${argv[$i]:-}" = "${sw[$i]}" ] || break
+          i=$((i + 1))
+        done
+        if [ "$i" -eq "${#sw[@]}" ]; then hit=1; break; fi
+      done <<EOF
+$shapes
+EOF
+      if [ "$hit" != 1 ]; then
+        warn "clause $id is bound to the execution '$told' — this command does not start with it"
+        return "$GATE_EXIT_RULE"
+      fi
       bind='명시'
     else
       bind='대조'

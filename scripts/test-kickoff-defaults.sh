@@ -951,7 +951,7 @@ mf_write() {
     printf '**무진전 상한**: %s\n' "$A_SB"
     printf '**사다리 가용 단 수**: %s\n**미선언 상황 처분**: park\n' "$A_LAD"
     [ -n "$5" ] && printf '**구속 다이제스트**: %s\n' "$5"
-    printf -- '- `종료 절` | id=C1 | 문면=슬라이스가 전부 머지됐다\n'
+    printf -- '- `종료 절` | id=C1 | 문면=슬라이스가 전부 머지됐다 | 근거 처분=런 안 사실\n'
     [ -n "$MF_ROWS" ] && printf '%s\n' "$MF_ROWS"
   } > "$1"
 }

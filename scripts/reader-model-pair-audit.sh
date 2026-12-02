@@ -794,9 +794,13 @@ branch_commit() { kv "$ST/branches.state" "$1_commit"; }
 # ---------- stage 3: prepare -------------------------------------------------
 
 # manifest_check <manifest> <clone> <run.sh> — the driver's own check, sourced
-# from the branch clone's run.sh; never a stub.
+# from the branch clone's run.sh; never a stub. The termination-clause
+# disposition check runs only when that run.sh defines it: a branch cut before
+# the check existed has none, and the clause line this script renders always
+# carries `근거 처분=런 안 사실`, so skipping it lets no bare clause through.
 manifest_check() {
-  ( cd "$2" && CC_ORCH_SOURCE_ONLY=1 && . "$3" && MANIFEST="$1" && check_manifest )
+  ( cd "$2" && CC_ORCH_SOURCE_ONLY=1 && . "$3" && MANIFEST="$1" && check_manifest \
+      && { ! declare -F clause_disposition_check >/dev/null || clause_disposition_check; } )
 }
 
 manifest_digests() {
@@ -859,7 +863,7 @@ write_run_files() {
     printf '## 실행 계획\n**승인 문면**: 고정 계획\n```json\n%s\n```\n\n' "$plan"
     printf '## 인가\n**구속 다이제스트**: @BD@\n**런 최대 절단점**: 커밋\n**종료 지점**: %s\n**벽시계 마감**: %s\n' "$goal" "$dl"
     printf '**비용 천장**: %s\n**무진전 상한**: 없음\n**시각 정합 마커**: 없음\n**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n' "$RUN_CEILING_USD"
-    printf -- '- `종료 절` | id=C1 | 문면=%s\n' "$clause"
+    printf -- '- `종료 절` | id=C1 | 문면=%s | 근거 처분=런 안 사실\n' "$clause"
   } > "$m.tmp"
   local dg tmd bd
   dg=$(manifest_digests "$m.tmp" "$clone" "$runsh") || die "document ${n} ${br}: digest computation failed for $m"
