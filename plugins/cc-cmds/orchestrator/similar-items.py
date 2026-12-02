@@ -17,6 +17,15 @@ whole fetched corpus rather than the shortlist. It only PRESENTS
 candidates: nothing here writes to a tracker, and nothing blocks or delays the
 registration or the start of work that called it.
 
+A ClickUp ticket is in progress when its status type is known and is neither
+`open`, `closed` nor `done`. The two ClickUp forms treat such a ticket
+differently. `--task` looks for tickets to handle together, so it leaves them
+out of the candidates and of the judgment, and lists those that overlap the
+query in `excluded` (an `excluded:` line in the text output). `--list` looks
+for a duplicate before registration, so it keeps them, marked `in_progress`
+and, in the text output, with a last `진행 중(<status>)` field. `excluded` is
+in every JSON output and is empty outside `--task`.
+
 Exit codes: 0 for every lookup outcome (semantic, partial, lexical,
 unavailable), 2 for a usage error, 1 for an internal error. A lookup that could
 not run is `status=unavailable` with exit 0, so the caller carries on.
@@ -62,6 +71,10 @@ GH_FIELDS = "number,title,body,url"
 DEFAULT_QUESTION = {"github": "measured", "file": "measured", "clickup": "generic"}
 
 SAME_LIST = "같은 리스트"
+IN_PROGRESS = "진행 중"
+
+# ClickUp status types that are not in progress; every other known type is.
+IDLE_STATUS_TYPES = ("open", "closed", "done")
 
 LEXICAL = "의미 판정 없이 어휘 겹침만으로 고른 후보다"
 NOTICE = {
@@ -277,10 +290,24 @@ def ref_of(obj, key):
     return None if ident is None else str(ident)
 
 
+def status_of(x):
+    """The (name, type) of a ticket's status, or (None, None) unless both are strings."""
+    ref = x.get("status")
+    name, kind = (ref.get("status"), ref.get("type")) if isinstance(ref, dict) else (None, None)
+    return (name, kind) if isinstance(name, str) and isinstance(kind, str) else (None, None)
+
+
 def as_ticket(x):
     body = x.get("text_content") or x.get("description") or ""
+    name, kind = status_of(x)
     return {"id": str(x.get("id")), "title": x.get("name") or "", "body": body, "url": x.get("url") or "",
-            "list_id": ref_of(x, "list")}
+            "list_id": ref_of(x, "list"), "status_name": name, "status_type": kind}
+
+
+def in_progress(item):
+    """Whether a ticket is in progress; an unknown status type is not."""
+    kind = item["status_type"]
+    return kind is not None and kind not in IDLE_STATUS_TYPES
 
 
 class ClickUp:
@@ -551,6 +578,28 @@ def failure_reason(results):
     return "net", NOTICE["no-response"]
 
 
+def split_in_progress(query, corpus):
+    """(ranked, shared, excluded) with the in-progress tickets left out.
+
+    The whole lexical order is read from the front until the shortlist is
+    full. In-progress tickets met on the way that overlap the query go to
+    `excluded` with their rank in that order; the ones that share nothing are
+    dropped.
+    """
+    ordered, _overlaps, overlap = cc_tracker.shortlist(query, corpus, limit=len(corpus))
+    ranked, shared, excluded = [], [], []
+    for pos, (item, common) in enumerate(zip(ordered, overlap), 1):
+        if len(ranked) >= cc_tracker.SHORTLIST:
+            break
+        if not in_progress(item):
+            ranked.append(item)
+            shared.append(common)
+        elif common:
+            excluded.append({"id": item["id"], "title": item["title"], "url": item["url"],
+                             "ticket_status": item["status_name"], "lexical": pos})
+    return ranked, shared, excluded
+
+
 def lookup(args):
     question = args.question or DEFAULT_QUESTION[args.adapter]
     query_list = None
@@ -563,7 +612,11 @@ def lookup(args):
     if query is None:
         query = {"id": None, "title": args.title, "body": read_text(args.body_file), "url": ""}
 
-    ranked, _overlaps, shared = cc_tracker.shortlist(query, corpus)
+    excluded = []
+    if args.adapter == "clickup" and args.task is not None:
+        ranked, shared, excluded = split_in_progress(query, corpus)
+    else:
+        ranked, _overlaps, shared = cc_tracker.shortlist(query, corpus)
     same = []
     for item in cc_tracker.same_title(query, corpus):
         s = {"id": item["id"], "title": item["title"], "url": item["url"]}
@@ -637,19 +690,21 @@ def lookup(args):
                 "lexical": i + 1, "p": p}
         if args.adapter == "clickup":
             cand["same_list"] = query_list is not None and item.get("list_id") == str(query_list)
+            cand["ticket_status"] = item["status_name"]
+            cand["in_progress"] = in_progress(item)
         candidates.append(cand)
     return {
         "status": status, "source": source, "corpus": len(corpus), "shortlist": k, "judged": judged,
         "model": cc_tracker.MODEL if status != "lexical" else "-",
         "reason": ",".join(reasons), "notice": " · ".join(notices), "candidates": candidates,
-        "same_title": same,
+        "same_title": same, "excluded": excluded,
     }
 
 
 def unavailable(exc):
     return {"status": "unavailable", "source": exc.source, "corpus": 0, "shortlist": 0, "judged": 0,
             "model": "-", "reason": exc.reason, "notice": NOTICE[exc.reason], "candidates": [],
-            "same_title": []}
+            "same_title": [], "excluded": []}
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +720,11 @@ def render_text(res, adapter):
         res["status"], res["source"], res["corpus"], res["shortlist"], res["judged"], res["model"])]
     if res["notice"]:
         lines.append("notice: " + res["notice"])
+    if res["excluded"]:
+        shown = res["excluded"][:cc_tracker.SHOWN]
+        text = ", ".join("%s(%s)" % (one_line(e["id"]), one_line(e["ticket_status"])) for e in shown)
+        rest = len(res["excluded"]) - len(shown)
+        lines.append("excluded: 진행 중이라 뺌: " + text + (" 외 %d건" % rest if rest else ""))
     for c in res["candidates"][:cc_tracker.SHOWN]:
         # A ClickUp ticket id is printed as it is, even when it is all digits.
         numeric = isinstance(c["id"], int) or str(c["id"]).isdigit()
@@ -673,6 +733,8 @@ def render_text(res, adapter):
         fields = [str(c["rank"]), ident, p, one_line(c["title"]), one_line(c["url"])]
         if c.get("same_list"):
             fields.append(SAME_LIST)
+        if c.get("in_progress"):
+            fields.append("%s(%s)" % (IN_PROGRESS, one_line(c["ticket_status"])))
         lines.append("\t".join(fields))
     return "\n".join(lines) + "\n"
 

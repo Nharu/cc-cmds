@@ -54261,7 +54261,7 @@ gate_clause_exec_preconditions() {
   # failure is exit 3 with nothing written and nothing run. What the performer
   # needs travels in GATE_CLAUSE_EXEC_* globals.
   local al="$1"; shift
-  local id="$GATE_CLAUSE_EXEC_ID" st req shape probe pf pk='없음' pp=0 n='-' sha
+  local id="$GATE_CLAUSE_EXEC_ID" st req shape probe pf pk='없음' pp=0 n='-' rs='-' sha
   local rows last lrc w wsha bind='-' mc head
   # The argv the performer runs starts as the declared one on every call, so
   # no earlier call's value is left; only the relocation below changes it.
@@ -54301,6 +54301,10 @@ gate_clause_exec_preconditions() {
     case "$pf" in *" 형태=완전 "*) pk=완전 ;; *" 형태=러너 "*) pk=러너 ;; esac
     case "$pf" in *" 행="*) n=${pf#* 행=}; n=${n%% *} ;; esac
     case "$n" in ''|*[!0-9]*) n='-' ;; esac
+    # The surface the deciding row carries — only a new-form row (one with
+    # `표면=`/`도달=`) has one; anything outside the closed vocabulary is `-`.
+    case "$pf" in *" Rs="*) rs=${pf#* Rs=}; rs=${rs%% *} ;; esac
+    case "$rs" in 읽기|워크트리쓰기|트리밖쓰기|외부상태변경) ;; *) rs='-' ;; esac
     if [ "$pp" != "1" ] || [ "$pk" != "완전" ]; then
       warn "clause $id: a ${GATE_SURFACE} execution needs a 사전 인가 row that names it whole (probe P=$pp 형태=$pk) — a runner-shape row or no row does not open it"
       return "$GATE_EXIT_RULE"
@@ -54310,16 +54314,27 @@ gate_clause_exec_preconditions() {
   rows=$(gate_clause_exec_rows "$id")
   last=$(printf '%s\n' "$rows" | sed '/^$/d' | tail -1)
   # THE DETACHED EXECUTION'S OWN THREE REFUSALS, before the run-again rule its
-  # one exception belongs to. It takes a read or a worktree write only: a
-  # write's evidence needs a re-read after it, and that order would then cross
-  # shifts. One detached execution lives in a run at a time. A limit the run's
-  # deadline cut to the foreground limit or below buys nothing over the
-  # foreground.
+  # one exception belongs to. It takes a read, a worktree write, and an
+  # off-tree write only when the row that decided it is a new-form `사전 인가`
+  # row reading `표면=트리밖쓰기`: that row is a person's approval of the act's
+  # surface and reach together, where an old-form row approves only the shape
+  # and leaves the surface to the caller's declaration. An external state
+  # change is never detached. A write's evidence needs a re-read after it; for
+  # a detached execution the shift that finds the result row issues that
+  # re-read, and the after-a-write rule below and the evidence check judge the
+  # order from the ledger rows, so it holds across shifts. One detached
+  # execution lives in a run at a time. A limit the run's deadline cut to the
+  # foreground limit or below buys nothing over the foreground.
   GATE_CLAUSE_EXEC_DETACH_LIMIT=''
   if [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ]; then
     case "${GATE_SURFACE:-}" in
       읽기|워크트리쓰기) ;;
-      *) warn "clause $id: a detached execution takes a 읽기 or 워크트리쓰기 command — this one is ${GATE_SURFACE:-미상}; run it in the foreground"
+      트리밖쓰기)
+        if [ "$n" = "-" ] || [ "$rs" != "트리밖쓰기" ]; then
+          warn "clause $id: a detached execution takes a 읽기 or 워크트리쓰기 command, and a 트리밖쓰기 one only when the new-form 사전 인가 row that decides it reads 표면=트리밖쓰기 — this one is ${GATE_SURFACE} (row ${n}, row surface ${rs}); run it in the foreground"
+          return "$GATE_EXIT_RULE"
+        fi ;;
+      *) warn "clause $id: a detached execution takes a 읽기 or 워크트리쓰기 command, and a 트리밖쓰기 one only when the new-form 사전 인가 row that decides it reads 표면=트리밖쓰기 — this one is ${GATE_SURFACE:-미상}; run it in the foreground"
          return "$GATE_EXIT_RULE" ;;
     esac
     if gate_clause_exec_live_detached; then
