@@ -43282,7 +43282,7 @@ if [ -n "$QT_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QT_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QT_PREV_AR"
 
 # --- 34qx. 종료 절의 분리 실행 — 끊긴 실행기 아래에서 돌고 결과 행을 나중에 쓴다 ---
-# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay | anchors: 34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다, 34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다 ---
+# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay | anchors: 34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다, 34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다, 34qx: 새 형식 트리밖쓰기 행의 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 새 형식 트리밖쓰기 분리 실행의 결과 행은 종료 코드 0 · 분리=예 · 축2=트리밖쓰기 · 숫자 사전 인가 행이다, 34qx: 트리밖쓰기 분리 실행의 결과만 인용한 충족은 3 이다, 34qx: 새 형식 트리밖쓰기 분리 실행과 재조회를 인용한 충족은 0 이고 자체 근거=예 가 붙는다, 34qx: 새 형식 외부상태변경 행의 분리 실행은 3 이고 분리 시작 행이 없다 ---
 #
 # A DETACHED CLAUSE EXECUTION (`분리=예`) RUNS UNDER A RUNNER THE GATE STARTS
 # CUT FROM ITS CALLER, so neither the shift's tool-call limit nor the shift's
@@ -43316,6 +43316,25 @@ qx_settled() {  # qx_settled <절> <행 수> — that many result rows, and no l
   [ "$(cx_nof '종료 절 실행' "$1")" = "$2" ] && [ -z "$(cx_keys)" ]
 }
 qx_dead() { [ "$(cx_key_sh "$1")" = "dead" ]; }
+# The new-form rows name their script by the main worktree's absolute path, the
+# shape a kickoff freezes for an off-tree write, so they are placed the way 34qt
+# places its absolute-path rows: the manifest moves into a directory of its own
+# first, or the manifest write guard refuses an argv carrying its directory.
+cx_fx_hook() {
+  local twt r
+  mkdir -p "$WORK/qx-nm"
+  mv "$CAP_NM" "$WORK/qx-nm/" && CAP_NM="$WORK/qx-nm/${CAP_NM##*/}"
+  twt=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+  twt=${twt%/}
+  for r in \
+    '- `종료 절` | id=D10 | 문면=트리 밖 표지 파일이 남아 있다' \
+    '- `종료 절` | id=D11 | 문면=외부 상태를 바꾸는 실행' \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/qx-tw.sh | 표면=트리밖쓰기 | 도달=dev | 사유=트리 밖 표지 쓰기" \
+    "- \`사전 인가\` | 형태=bash $twt/scripts/qx-xs.sh | 표면=외부상태변경 | 도달=dev | 사유=외부 상태 변경의 분리 거절" \
+    '- `사전 인가` | 형태=sh scripts/qx-tr.sh | 사유=트리 밖 표지 재조회'; do
+    cx_auth_row "$r"
+  done
+}
 cx_fx RQXA '- `종료 절` | id=D1 | 문면=분리 실행이 끝까지 돈다' \
            '- `종료 절` | id=D2 | 문면=실행기가 죽는다' \
            '- `종료 절` | id=D3 | 문면=쓰기 표면' \
@@ -43334,6 +43353,11 @@ echo \"done-\${1:-x}\"
 if [ -s '$QX_STORE/rc-'\"\${1:-x}\" ]; then exit \"\$(cat '$QX_STORE/rc-'\"\${1:-x}\")\"; fi
 exit 0"
 cx_script qx-w.sh ": > '$QX_STORE/w-ran'"
+unset -f cx_fx_hook
+cx_script qx-tw.sh "printf '%s\\n' tw-written > '$QX_STORE/tw-mark'
+echo tw-done"
+cx_script qx-xs.sh ": > '$QX_STORE/xs-ran'"
+cx_script qx-tr.sh "cat '$QX_STORE/tw-mark'"
 QX_M=$(cx_commit)
 cx_merged QX "$QX_M"
 QX_DL0=$(sed -n 's/^\*\*벽시계 마감\*\*: //p' "$CAP_NM" | sed -n 1p)
@@ -43446,6 +43470,44 @@ check "34qx: 마감이 멀면 분리 시한은 21600 이다" \
   "$rc|$(row_field "$(cx_of '종료 절 분리 시작' D5 | tail -1)" '시한')" "0|21600"
 [ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
 wait_until qx_settled D5 1 || bad "34qx: 마감이 먼 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+
+# ---- 새 형식 표면=트리밖쓰기 행에 묶인 절의 분리 실행 · 재조회 · 충족 ----
+# The shift issues the clause as its guidance says: the row's surface and reach,
+# and `분리=예`. The runner's result row carries the off-tree write, so the
+# after-a-write rule and the evidence check hold it to a re-read the next shift
+# issues in the foreground. The real limits stand here: the re-read's checkout
+# counts against the foreground limit.
+qx_twt=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+qx_twt=${qx_twt%/}
+cx_exec D10 트리밖쓰기 --reach dev -- 분리=예 bash "$qx_twt/scripts/qx-tw.sh"
+qx_a10=$(cx_xa)
+check "34qx: 새 형식 트리밖쓰기 행의 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다" \
+  "$rc|$( [ -n "$qx_a10" ] && printf 앵커 || printf 없음)|$(cx_nof '종료 절 분리 시작' D10)" "0|앵커|1"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+wait_until qx_settled D10 1 || bad "34qx: 새 형식 트리밖쓰기 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qx_r10=$(cx_of '종료 절 실행' D10 | tail -1)
+qx_n10=$(row_field "$qx_r10" '사전 인가 행')
+case "$qx_n10" in ''|*[!0-9]*) qx_n10k=비숫자 ;; *) qx_n10k=숫자 ;; esac
+check "34qx: 새 형식 트리밖쓰기 분리 실행의 결과 행은 종료 코드 0 · 분리=예 · 축2=트리밖쓰기 · 숫자 사전 인가 행이다" \
+  "$(row_field "$qx_r10" '종료 코드')|$(row_field "$qx_r10" '분리')|$(row_field "$qx_r10" '축2')|$qx_n10k|$(cat "$QX_STORE/tw-mark" 2>/dev/null)" \
+  "0|예|트리밖쓰기|숫자|tw-written"
+qx_x10=$(cx_cl D10 '.["실행"]["앵커"]')
+cx_clause D10 충족 "실행 $qx_x10"
+check "34qx: 트리밖쓰기 분리 실행의 결과만 인용한 충족은 3 이다" "$rc" "3"
+cx_exec D10 워크트리쓰기 -- sh scripts/qx-tr.sh
+qx_ra10=$cx_a
+check "34qx: 분리 실행 뒤 다른 명령의 재조회가 0 으로 돈다" \
+  "$rc|$(row_field "$(cx_of '종료 절 실행' D10 | tail -1)" '축2')|$(cat "$CAP_OUT" 2>/dev/null)" "0|워크트리쓰기|tw-written"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+cx_clause D10 충족 "실행 $qx_x10 · 재조회 $qx_ra10"
+check "34qx: 새 형식 트리밖쓰기 분리 실행과 재조회를 인용한 충족은 0 이고 자체 근거=예 가 붙는다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+cx_exec D11 외부상태변경 --reach dev -- 분리=예 bash "$qx_twt/scripts/qx-xs.sh"
+case "$rc|$(cx_nof '종료 절 분리 시작' D11)|$(cx_nof '종료 절 실행' D11)|$( [ -e "$QX_STORE/xs-ran" ] && printf 돌았다 || printf 안돌았다)|$msg" in
+  "3|0|0|안돌았다|"*"a detached execution takes a 읽기 or 워크트리쓰기 command"*) ok "34qx: 새 형식 외부상태변경 행의 분리 실행은 3 이고 분리 시작 행이 없다" ;;
+  *) bad "34qx: 새 형식 외부상태변경 행의 분리 실행은 3 이고 분리 시작 행이 없다" "rc=$rc $msg" ;;
+esac
 
 # ---- 전경 시한 뒤의 분리 한 번 ----
 export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
