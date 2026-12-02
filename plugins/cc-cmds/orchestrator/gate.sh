@@ -51018,14 +51018,16 @@ gate_c11_state_fingerprint() {
   if [ -n "$al" ] && [ -n "$tip" ]; then
     land=$(gate_obligation_landing "$al" "$tip" >/dev/null 2>&1 || true; printf '%s' "${GATE_LANDING_VERDICT:-}") || land=''
   fi
-  printf '%s\n' \
-    "머지 대조=$(gate_row_field "$mrow" '머지 대조')" \
-    "머지 커밋=$(gate_row_field "$mrow" '머지 커밋')" \
-    "사이클=$(gate_row_field "$crow" '사이클')" \
-    "리뷰 HEAD=$(gate_row_field "$crow" '리뷰 HEAD')" \
-    "카운트=$cnt" "워크트리=$wt" "팁=$tip" "착지=$land" \
-    | awk '{ if ($0 ~ /=$/) $0 = $0 "없음"; print }' \
-    | shasum -a 256 | cut -d' ' -f1
+  awk '{ if ($0 ~ /=$/) $0 = $0 "없음"; print }' <<EOF | shasum -a 256 | cut -d' ' -f1
+머지 대조=$(gate_row_field "$mrow" '머지 대조')
+머지 커밋=$(gate_row_field "$mrow" '머지 커밋')
+사이클=$(gate_row_field "$crow" '사이클')
+리뷰 HEAD=$(gate_row_field "$crow" '리뷰 HEAD')
+카운트=$cnt
+워크트리=$wt
+팁=$tip
+착지=$land
+EOF
 }
 
 gate_c11_retry_repeated() {
