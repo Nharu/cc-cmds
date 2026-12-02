@@ -53870,10 +53870,12 @@ gate_clause_exec_preconditions() {
   else
     # Every bound shape, in document order: a clause that needs several commands
     # repeats the field, and `gate_row_field` would hand back only the last one.
-    local crow shapes=''
+    local crow shapes='' told=''
     crow=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
     while IFS= read -r shape; do
       [ -n "$shape" ] && [ "$shape" != "-" ] || continue
+      [ -z "$told" ] || told="$told' or '"
+      told="$told$shape"
       shapes="${shapes}${shape}
 "
     done <<EOF
@@ -53898,7 +53900,7 @@ EOF
 $shapes
 EOF
       if [ "$hit" != 1 ]; then
-        warn "clause $id is bound to the execution '$(printf '%s' "$shapes" | sed '$!s/$/'"'"' or '"'"'/' | tr -d '\n')' — this command does not start with it"
+        warn "clause $id is bound to the execution '$told' — this command does not start with it"
         return "$GATE_EXIT_RULE"
       fi
       bind='명시'
