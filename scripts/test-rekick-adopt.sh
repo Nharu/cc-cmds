@@ -321,7 +321,9 @@ rm -f "$SRD/I1.pid" "$SRD/I1.start"
 a13 "$S13"
 check "13: 변형을 다 되돌리면 다시 후보다" "$(printf '%s\n' "$A13" | sed 1d)" "$CAND13"
 
-# Variants of the ledger, on a source of their own.
+# Variants of the ledger and of the document, each on a source of its own that
+# no other group reads, on a BASE of their own.
+base13 x13
 X13=20261001-a0000006
 mk13 "$X13"; gh13
 fx_row '원격 판독' "세그먼트=I1" "브랜치=$S13_B" "워크트리 HEAD=$S13_H" "원격 팁=$S13_H" "PR=41" "PR 상태=CLOSED" "PR HEAD=$S13_H"
@@ -369,8 +371,10 @@ P_DOC="$DOC13O" mk13 "$OD13"; gh13
 tok13 "base 밖 설계 문서를 앞 구분자 없는 절대 경로로 적은 원천은" 후보 "$OD13"
 check "13: base 밖 설계 문서도 graph 가 지금 해시로 읽어 감사를 뺀다" \
   "$(rk graph --prev "$OD13" --base "$BASE" --expect-sha256 "$(sha "$BASE/docs/pipeline-run/$OD13.plan.md")" | grep '^감사' | cut -f2)" "뺌"
+hub13
 
 # A last row of `park`: the seat leaves it, a person is asked with its cause.
+# The person's and the seat's paths below render from it, on the shared BASE.
 P13=20261001-a0000002
 mk13 "$P13"; gh13
 fx_row 'blocked' "대상=rk" "스코프=cone" "원인=판정 불가" "사유=픽스처" "앵커 세그먼트=I1"
@@ -381,6 +385,8 @@ tok13 "좌석에서 마지막 행이 park 인 세그먼트(원인 행 있음)는
 a13 "$P13"
 check "13: 사람 갈래에서 마지막 행이 park 인 세그먼트는 후보이고 꼬리 칸에 park 와 원인 행을 싣는다" \
   "$(printf '%s\n' "$A13" | sed 1d)" "입양후보${TAB}I1${TAB}$PB${TAB}$PW${TAB}41${TAB}$PH${TAB}마지막행=park${TAB}원인=blocked:$P13NR"
+# A park with no cause row, and a park after a merge: nothing reads these again.
+base13 q13
 Q13=20261001-a0000003
 mk13 "$Q13"; gh13
 fx_row 'segment' "id=I1" "상태=park" "워크트리=$S13_W"
@@ -394,6 +400,7 @@ fx_row 'segment' "id=I1" "상태=머지됨" "워크트리=$S13_W"
 fx_row 'segment' "id=I1" "상태=park" "워크트리=$S13_W"
 a13 "$M13"
 check "13: 머지됨 뒤 park 인 세그먼트는 adopt 출력에 줄이 없다" "$(printf '%s\n' "$A13" | sed 1d | grep -c . || true)" "0"
+hub13
 
 # An unanswered halt record on the segment, and an answer the planning act
 # would carry: the binding-tier stop answered `재수렴`.
@@ -415,7 +422,9 @@ check "13: 그 세그먼트에 걸린 답 없는 중단 기록은 중단기록 �
 # A source that met every termination clause and left I1 `완료` with no merge
 # commit — a cutpoint below merge. With the open pull request its last `원격
 # 판독` row recorded, detect re-kicks it to adopt I1, reading no network;
-# without that row it stays done and says why I1 is not taken over.
+# without that row it stays done and says why I1 is not taken over. The group
+# reads only the two sources it makes, on a BASE of its own.
+base13 f13
 F13=20261001-a000000c
 mk13 "$F13"
 fx_row 'segment' "id=I1" "상태=완료" "워크트리=$S13_W" "브랜치=$S13_B" "커밋=$S13_H" "PR=41"
@@ -453,6 +462,7 @@ has "13 완료 런: 그 실패의 사유는 이어받는 세그먼트가 없는 
 printf '입양 I1\t이어받기 — I1 · PR #41 · %s · %s\n' "$FB" "$(printf '%s' "$FH" | cut -c1-12)" > "$WORK/a13-ftake"
 SL_DOC="$DOC13" SL_DOCSHA="$DOC13SHA" SL_AUTO= SL_ASKED="$WORK/a13-ftake" seat_link "$F13" 20261002-b0000008
 check "13 완료 런: 이어받기로 답한 초안은 verify-subset 을 통과한다" "$SL_RC/$SL_VS" "0/통과"
+hub13
 use13 "$SW" "$SB" "$SH"
 
 # A sliced document whose slices end at different cutpoints: I1 at merge, I2
@@ -750,7 +760,8 @@ gh13
 # carried, and the private copy the gate reads carries the candidate row only —
 # the run above left an open answer the gate would not carry, so a copy that
 # kept the old row (the gate reads a segment's first row) would mark the line
-# `이월=불가`.
+# `이월=불가`. The two runs of the chain share a BASE no other group reads.
+base13 c13
 C1=20261001-a000000a
 mk13 "$C1"; gh13
 fx_row '중단 답' "세그먼트=I1" "중단 기록=$S13_RD/halt/I1#1.md" "스킬=review-unattended" "선택지=다시 하기" "기록 다이제스트=-" "근거=픽스처"
@@ -769,6 +780,7 @@ SL_DOC="$DOC13" SL_DOCSHA="$DOC13SHA" SL_AUTO= SL_ASKED="$WORK/a13-ctake" seat_l
 check "13 연쇄: 새 행의 출처 런은 바로 앞 원천이다" "$SL_RC/$SL_VS/$(grep '^- `세그먼트 입양`' "$SL_OUT")" \
   "0/통과/- \`세그먼트 입양\` | 세그먼트=I1 | 브랜치=$C1B | 워크트리=$C1W | 출처 런=$C2 | PR=41"
 check "13 연쇄: 그 위 원천의 입양 행은 옮겨지지 않는다" "$(grep -c "| 출처 런=$C1 |" "$SL_OUT" || true)" "0"
+hub13
 
 # 8 — the gate plans the adopted segment from each rendered manifest, and the
 # snapshot names the run it came from and its pull request.
