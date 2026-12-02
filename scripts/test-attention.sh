@@ -148,6 +148,7 @@ att() {
 RID="20261026-f33cba74"
 AID="J-0000abcd"
 ASLOT="cc-cmds-autopilot-$RID-$AID"
+WSLOT="cc-cmds-autopilot-$RID-답"
 AQ="승인 $AID — 리뷰 발견을 고치지 않고 넘겨도 될까요?"
 AWATCH="승인 $AID 이 답을 기다립니다"
 SID="5f0c9a2e-4b1d-4e7a-9c3f-2a8d6e1b0c47"
@@ -499,24 +500,24 @@ norm_case() {
 }
 norm_case "답할 수 있는 auq (대조군)" session-ask "$SSLOT" "$(auq_detail true '[{"label":"왼쪽"},{"label":"오른쪽"}]')" true '["option","text"]'
 norm_case "선택지 없는 질문의 auq" session-ask "$SSLOT" "$(auq_detail true '[]')" false '[]'
-# The seat's first ask of an announced approval: `approval-ask` raises `auq` in
-# the approval's own slot, and a canonical-prefix question is never answerable.
-norm_case "승인 슬롯의 auq" approval-ask "$ASLOT" "$(auq_detail false '[{"label":"승인"},{"label":"거부"}]')" false '[]' RUN_ID="$RID"
+# The seat asks a run's waiting items: `approval-ask` raises `auq` in the run's
+# one waiting slot, and a canonical-prefix question is never answerable.
+norm_case "런 대기 칸의 auq" approval-ask "$WSLOT" "$(auq_detail false '[{"label":"승인"},{"label":"거부"}]')" false '[]' RUN_ID="$RID"
 f=$(one_file "$ROOT/events")
-check "9 승인 슬롯의 auq: kind" "$(field "$f" '.kind')" "auq"
-check "9 승인 슬롯의 auq: slot 은 승인 그룹" "$(field "$f" '.slot')" "$ASLOT"
-check "9 승인 슬롯의 auq: token" "$(field "$f" '.token')" "approval-ask"
+check "9 런 대기 칸의 auq: kind" "$(field "$f" '.kind')" "auq"
+check "9 런 대기 칸의 auq: slot 은 런의 대기 칸" "$(field "$f" '.slot')" "$WSLOT"
+check "9 런 대기 칸의 auq: token" "$(field "$f" '.token')" "approval-ask"
 # The seat asks an S2P human-only record through the question form: the same
-# token with a question-form attachment raises `question-form` in the approval
-# slot.
-norm_case "승인 슬롯의 질문지" approval-ask "$ASLOT" "$(jq -cn --arg s "$SID" \
+# token with a question-form attachment raises `question-form` in the run's
+# waiting slot.
+norm_case "런 대기 칸의 질문지" approval-ask "$WSLOT" "$(jq -cn --arg s "$SID" \
   '{kind: "question-form", actionable: false,
     reply: {surface: "question-form", session_id: $s, form_id: "f1",
             questions: [{id: "answer", question: "승인?", options: [{label: "승인"}, {label: "거부"}]}]}}')" false '[]' RUN_ID="$RID"
 f=$(one_file "$ROOT/events")
-check "9 승인 슬롯의 질문지: kind" "$(field "$f" '.kind')" "question-form"
-check "9 승인 슬롯의 질문지: slot 은 승인 그룹" "$(field "$f" '.slot')" "$ASLOT"
-check "9 승인 슬롯의 질문지: token" "$(field "$f" '.token')" "approval-ask"
+check "9 런 대기 칸의 질문지: kind" "$(field "$f" '.kind')" "question-form"
+check "9 런 대기 칸의 질문지: slot 은 런의 대기 칸" "$(field "$f" '.slot')" "$WSLOT"
+check "9 런 대기 칸의 질문지: token" "$(field "$f" '.token')" "approval-ask"
 norm_case "선택지가 빈 승인" answer "$ASLOT" "$(jq -cn --arg b "$AQ" --arg r "$RID" --arg a "$AID" \
   '{kind: "approval", actionable: true, body: $b,
     reply: {surface: "approval", run_id: $r, approval_id: $a, question: $b, options: []}}')" false '[]' RUN_ID="$RID"

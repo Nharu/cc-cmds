@@ -133,7 +133,7 @@ hook_run() {
   local hook="$1" payload="$2" path="$3"; shift 3
   : > "$NOTIFY_LOG"; : > "$ERR"; : > "$OUTF"
   env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID \
-      -u RUN_ID -u RUN_DIR \
+      -u CC_PIPELINE_REENTRY -u RUN_ID -u RUN_DIR \
       -u CC_CMDS_SESSION_NOTIFY -u CC_CMDS_AUTOPILOT_NOTIFY -u TMUX -u TMUX_PANE \
       PATH="$path" \
       CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" \
@@ -635,14 +635,15 @@ done
 # Seat 1 asking a run's approval — the `approval-ask` link
 #
 # A run under the confined state root announced an approval (its id is a line of
-# `watch.announced-approvals`) and the session index names that run. The first
-# ask of that approval is raised into the approval's own group with the
-# session's click; the id lands in the run's `notify.asked-approvals`. It is
-# silent when the slot already rang — the approval's `answer` took the ring mark
-# `notify.rang/<id>`, which the cases that assert silence lay down first — and
-# rings, taking the mark itself, when it did not. Every
-# case where one link condition is missing raises `session-ask` as before. Each
-# case uses its own approval id, so one case's marker cannot decide another's.
+# `watch.announced-approvals`) and the session index names that run. An ask of
+# that approval is raised into the run's one waiting slot (`…-답`) with the
+# session's click, and the id is marked `물음` on the run's waiting list
+# `notify.run-wait`. It is silent when the slot already rang — the run banner
+# took the slot's one ring mark `notify.rang/답`, which the cases that assert
+# silence lay down first — and rings, taking the mark itself, when it did not.
+# Every case where one link condition is missing raises `session-ask` as before
+# and leaves the waiting list alone. Each case uses its own approval id, so one
+# case's list line cannot decide another's.
 # ---------------------------------------------------------------------------
 AP_RID="R-LINK"
 AP_RD="$STATE/cc-cmds/run/$AP_RID"
@@ -654,57 +655,64 @@ printf '%s\n' "$AP_RID" > "$STATE/cc-cmds/session/S-AP"
 ap_pay() {  # ap_pay <sid> <questions json>
   pay "{\"session_id\":\"$1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":$2}}"
 }
+ap_state() {  # ap_state <id> — the id's state on the run's waiting list, or nothing
+  K="$1" awk -F '\t' '$1 == ENVIRON["K"] { print $2 }' "$AP_RD/notify.run-wait" 2>/dev/null || true
+}
+AP_SLOT='-group cc-cmds-autopilot-R-LINK-답 '
 
-# The approval's `answer` already rang in its slot.
-mkdir -p "$AP_RD/notify.rang/act-1a2b3c4d"
+# The run banner already rang in the run's slot.
+mkdir -p "$AP_RD/notify.rang/답"
 P=$(ap_pay S-AP '[{"header":"승인","question":"승인 act-1a2b3c4d — 이 행위를 진행할까요?"}]')
 hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
 notify_settle 1
 check "승인 연결 — 정규 접두 첫 물음은 배너 하나" "$(notify_lines)" "1"
-check "승인 연결 — 그룹이 승인 슬롯이다" \
-  "$(grep -cF -- '-group cc-cmds-autopilot-R-LINK-act-1a2b3c4d ' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — 이미 울린 승인 슬롯은 소리를 달지 않는다" \
+check "승인 연결 — 그룹이 런의 대기 칸이다" \
+  "$(grep -cF -- "$AP_SLOT" "$NOTIFY_LOG" || true)" "1"
+check "승인 연결 — 승인 id 별 칸을 쓰지 않는다" \
+  "$(grep -cF -- '-group cc-cmds-autopilot-R-LINK-act-' "$NOTIFY_LOG" || true)" "0"
+check "승인 연결 — 이미 울린 런 칸은 소리를 달지 않는다" \
   "$(grep -cF -- '-sound' "$NOTIFY_LOG" || true)" "0"
 check "승인 연결 — 클릭은 이 세션 창(tmux 밖이면 :)" \
   "$(grep -cE -- '-execute :$' "$NOTIFY_LOG" || true)" "1"
 check "승인 연결 — 런 이름이 없으면 제목은 cc-cmds · 답하세요" \
   "$(grep -cF -- '-title cc-cmds · 답하세요 ' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — 표지 파일에 id 를 남긴다" \
-  "$(grep -cxF act-1a2b3c4d "$AP_RD/notify.asked-approvals" 2>/dev/null || true)" "1"
+check "승인 연결 — 대기 목록에 그 승인을 물음으로 올린다" "$(ap_state act-1a2b3c4d)" "물음"
 assert_quiet "승인 연결 첫 물음"
 
+# Asking it again is still the run's item: the dialog banner replaces itself in
+# the same slot and the list keeps one line for the id.
 hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
 notify_settle 1
-check "승인 연결 — 두 번째 물음은 세션 슬롯" \
-  "$(grep -cF -- '-group cc-cmds-session-S-AP ' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — 두 번째 물음은 소리를 단다" \
-  "$(grep -cF -- '-sound default' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — 두 번째 물음은 표지를 다시 쓰지 않는다" \
-  "$(grep -cxF act-1a2b3c4d "$AP_RD/notify.asked-approvals" 2>/dev/null || true)" "1"
+check "승인 연결 — 두 번째 물음도 런의 대기 칸이다" \
+  "$(grep -cF -- "$AP_SLOT" "$NOTIFY_LOG" || true)" "1"
+check "승인 연결 — 두 번째 물음도 울린 칸에는 소리를 달지 않는다" \
+  "$(grep -cF -- '-sound' "$NOTIFY_LOG" || true)" "0"
+check "승인 연결 — 두 번째 물음은 목록 줄을 늘리지 않는다" \
+  "$(ap_state act-1a2b3c4d)" "물음"
 assert_quiet "승인 연결 두 번째 물음"
 
+# The slot's ring mark is released, as clearing the slot does: the ask is the
+# slot's first banner since, so it rings and takes the mark.
+rmdir "$AP_RD/notify.rang/답"
 printf '%s\n' 'intent:demo-run' > "$AP_RD/notify.label"
 P=$(ap_pay S-AP '[{"header":"승인","question":"승인 act-2a2b3c4d — 진행?"}]')
 hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
 notify_settle 1
 check "승인 연결 — 런 이름이 있으면 제목에 싣는다" \
   "$(grep -cF -- '-title cc-cmds · intent:demo-run · 답하세요 ' "$NOTIFY_LOG" || true)" "1"
-# No ring mark was laid down for this approval: its `answer` never rang in the
-# slot (a cap demotion, for one), so the ask is the slot's first banner.
-check "승인 연결 — 울린 적 없는 승인 슬롯의 첫 물음은 소리를 단다" \
+check "승인 연결 — 울린 적 없는 런 칸의 첫 물음은 소리를 단다" \
   "$(grep -cF -- '-sound default' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — 울린 첫 물음이 승인 슬롯 표지를 남긴다" \
-  "$([ -d "$AP_RD/notify.rang/act-2a2b3c4d" ] && echo 있음 || echo 없음)" "있음"
+check "승인 연결 — 울린 첫 물음이 런 칸의 울림 표지를 남긴다" \
+  "$([ -d "$AP_RD/notify.rang/답" ] && echo 있음 || echo 없음)" "있음"
 rm -f "$AP_RD/notify.label"
 assert_quiet "승인 연결 런 이름"
 
-mkdir -p "$AP_RD/notify.rang/vis-0a1b2c3d"
 P=$(ap_pay S-AP '[{"header":"vis-0a1b2c3d","question":"화면 판정 결과를 받아들일까요?"}]')
 hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
 notify_settle 1
-check "승인 연결 — header 의 승인 id 로도 승인 슬롯" \
-  "$(grep -cF -- '-group cc-cmds-autopilot-R-LINK-vis-0a1b2c3d ' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — header 연결도 이미 울린 슬롯에는 소리를 달지 않는다" \
+check "승인 연결 — header 의 승인 id 로도 런의 대기 칸" \
+  "$(grep -cF -- "$AP_SLOT" "$NOTIFY_LOG" || true)/$(ap_state vis-0a1b2c3d)" "1/물음"
+check "승인 연결 — header 연결도 이미 울린 칸에는 소리를 달지 않는다" \
   "$(grep -cF -- '-sound' "$NOTIFY_LOG" || true)" "0"
 assert_quiet "승인 연결 header"
 
@@ -713,40 +721,48 @@ assert_quiet "승인 연결 header"
 qf_ap_pay() {  # qf_ap_pay <sid> <questions json>
   pay "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"$1\",\"tool_name\":\"mcp__cc-cmds__question_form\",\"tool_input\":{\"questions\":$2}}"
 }
-mkdir -p "$AP_RD/notify.rang/vis-7a2b3c4d"
 P=$(qf_ap_pay S-AP '[{"header":"vis-7a2b3c4d","question":"[S2P#5] 캔버스의 화면을 구현 기준으로 승인할지 판정합니다"}]')
 hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
 notify_settle 1
-check "승인 연결 — 질문 하나짜리 질문지도 승인 슬롯" \
-  "$(grep -cF -- '-group cc-cmds-autopilot-R-LINK-vis-7a2b3c4d ' "$NOTIFY_LOG" || true)" "1"
-check "승인 연결 — 질문지도 이미 울린 슬롯에는 소리를 달지 않는다" \
+check "승인 연결 — 질문 하나짜리 질문지도 런의 대기 칸" \
+  "$(grep -cF -- "$AP_SLOT" "$NOTIFY_LOG" || true)" "1"
+check "승인 연결 — 질문지도 이미 울린 칸에는 소리를 달지 않는다" \
   "$(grep -cF -- '-sound' "$NOTIFY_LOG" || true)" "0"
-check "승인 연결 — 질문지도 표지 파일에 id 를 남긴다" \
-  "$(grep -cxF vis-7a2b3c4d "$AP_RD/notify.asked-approvals" 2>/dev/null || true)" "1"
+check "승인 연결 — 질문지도 대기 목록에 물음으로 올린다" "$(ap_state vis-7a2b3c4d)" "물음"
 assert_quiet "승인 연결 질문지"
 
-# Each negative case below must raise session-ask and leave no marker.
+# A call with more than one question links each question on its own: a question
+# nothing links is skipped, and the linked ones are all marked on the one run.
+P=$(ap_pay S-AP '[{"header":"승인","question":"승인 act-5a2b3c4d — 진행?"},{"header":"다른","question":"또?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "승인 연결 — 질문이 둘이어도 이어지는 승인이 있으면 런의 대기 칸" \
+  "$(grep -cF -- "$AP_SLOT" "$NOTIFY_LOG" || true)/$(ap_state act-5a2b3c4d)" "1/물음"
+assert_quiet "승인 연결 질문이 둘"
+P=$(qf_ap_pay S-AP '[{"header":"vis-8a2b3c4d","question":"화면을 승인할까요?"},{"header":"승인","question":"승인 act-4a2b3c4d — 진행?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "승인 연결 — 두 승인을 함께 묻는 질문지는 둘 다 물음으로 올린다" \
+  "$(grep -cF -- "$AP_SLOT" "$NOTIFY_LOG" || true)/$(ap_state vis-8a2b3c4d)/$(ap_state act-4a2b3c4d)" "1/물음/물음"
+assert_quiet "승인 연결 질문이 둘인 질문지"
+
+# Each negative case below must raise session-ask and leave the list alone.
 ap_session_case() {  # ap_session_case <label> <sid> <id> <payload> [env…]
   local label="$1" sid="$2" id="$3" p="$4"; shift 4
   hook_run "$ASK_HOOK" "$p" "$PATH_FULL" "$@"
   notify_settle 1
   check "$label — 세션 슬롯으로 낸다" \
     "$(grep -cF -- "-group cc-cmds-session-$sid " "$NOTIFY_LOG" || true)" "1"
-  check "$label — 승인 슬롯을 쓰지 않는다" \
+  check "$label — 런의 칸을 쓰지 않는다" \
     "$(grep -cF -- '-group cc-cmds-autopilot-' "$NOTIFY_LOG" || true)" "0"
-  check "$label — 표지를 남기지 않는다" \
-    "$(grep -cxF "$id" "$AP_RD/notify.asked-approvals" 2>/dev/null || true)" "0"
+  check "$label — 대기 목록에 올리지 않는다" "$(ap_state "$id")" ""
   assert_quiet "$label"
 }
 
-ap_session_case "승인 연결 — 세션 색인에 없는 세션" S-NOIDX act-4a2b3c4d \
-  "$(ap_pay S-NOIDX '[{"header":"승인","question":"승인 act-4a2b3c4d — 진행?"}]')"
+ap_session_case "승인 연결 — 세션 색인에 없는 세션" S-NOIDX act-3a2b3c4d \
+  "$(ap_pay S-NOIDX '[{"header":"승인","question":"승인 act-3a2b3c4d — 진행?"}]')"
 ap_session_case "승인 연결 — 알림 표지에 없는 id" S-AP act-9a2b3c4d \
   "$(ap_pay S-AP '[{"header":"승인","question":"승인 act-9a2b3c4d — 진행?"}]')"
-ap_session_case "승인 연결 — 질문이 둘" S-AP act-5a2b3c4d \
-  "$(ap_pay S-AP '[{"header":"승인","question":"승인 act-5a2b3c4d — 진행?"},{"header":"다른","question":"또?"}]')"
-ap_session_case "승인 연결 — 질문이 둘인 질문지" S-AP vis-8a2b3c4d \
-  "$(qf_ap_pay S-AP '[{"header":"vis-8a2b3c4d","question":"화면을 승인할까요?"},{"header":"다른","question":"또?"}]')"
 ap_session_case "승인 연결 — autopilot 스위치 꺼짐" S-AP act-6a2b3c4d \
   "$(ap_pay S-AP '[{"header":"승인","question":"승인 act-6a2b3c4d — 진행?"}]')" \
   CC_CMDS_AUTOPILOT_NOTIFY=0
@@ -754,10 +770,92 @@ ap_session_case "승인 연결 — autopilot 스위치 꺼짐" S-AP act-6a2b3c4d
 # Two runs of the session both announced the id: no single run, no link.
 AP_RD2="$STATE/cc-cmds/run/R-LINK2"
 mkdir -p "$AP_RD2"
-printf '%s\n' act-4a2b3c4d > "$AP_RD2/watch.announced-approvals"
+printf '%s\n' act-7a2b3c4d >> "$AP_RD/watch.announced-approvals"
+printf '%s\n' act-7a2b3c4d > "$AP_RD2/watch.announced-approvals"
 printf '%s\n' "$AP_RID" R-LINK2 > "$STATE/cc-cmds/session/S-AP2"
-ap_session_case "승인 연결 — 두 런이 같은 id 를 알렸다" S-AP2 act-4a2b3c4d \
-  "$(ap_pay S-AP2 '[{"header":"승인","question":"승인 act-4a2b3c4d — 진행?"}]')"
+ap_session_case "승인 연결 — 두 런이 같은 id 를 알렸다" S-AP2 act-7a2b3c4d \
+  "$(ap_pay S-AP2 '[{"header":"승인","question":"승인 act-7a2b3c4d — 진행?"}]')"
+
+# ---------------------------------------------------------------------------
+# Seat 1 asking a run's shift halt record — the header link
+#
+# The header is the record name's first 12 code points. The session index keeps
+# a run until it is reaped, record names repeat from run to run (`A#1`), and an
+# answered attempt and an answer attachment stay on disk beside the record that
+# waits now, so the link matches the records the watcher listed as waiting
+# first, skips an ended run (`done`) and never counts an attachment.
+# ---------------------------------------------------------------------------
+sh_state() {  # sh_state <run dir> <key> — the key's state on that run's list
+  K="$2" awk -F '\t' '$1 == ENVIRON["K"] { print $2 }' "$1/notify.run-wait" 2>/dev/null || true
+}
+SH_OLD="$STATE/cc-cmds/run/R-SHOLD"
+SH_NOW="$STATE/cc-cmds/run/R-SHNOW"
+mkdir -p "$SH_OLD/halt/shift" "$SH_NOW/halt/shift"
+: > "$SH_OLD/halt/shift/A#1.md"
+: > "$SH_NOW/halt/shift/A#1.md"
+printf '%s\n' 'A#1' > "$SH_NOW/watch.announced-shift-halts"
+printf '%s\n' R-SHOLD R-SHNOW > "$STATE/cc-cmds/session/S-SH"
+SH_SLOT='-group cc-cmds-autopilot-R-SHNOW-답 '
+
+P=$(ap_pay S-SH '[{"header":"A#1","question":"교대 정지 기록에 답할까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 두 런에 같은 이름 기록이 있으면 감시자가 올린 런으로 잇는다" \
+  "$(grep -cF -- "$SH_SLOT" "$NOTIFY_LOG" || true)/$(sh_state "$SH_NOW" 'shift-halt-A#1')/$(sh_state "$SH_OLD" 'shift-halt-A#1')" \
+  "1/물음/"
+check "교대 정지 연결 — 세션 배너를 따로 올리지 않는다" \
+  "$(grep -cF -- '-group cc-cmds-session-' "$NOTIFY_LOG" || true)" "0"
+assert_quiet "교대 정지 연결 두 런"
+
+# The record waiting now and an answered attempt of the same clause share their
+# first 12 code points; the listed one links.
+: > "$SH_NOW/halt/shift/clause-C123#1.md"
+: > "$SH_NOW/halt/shift/clause-C123#2.md"
+printf '%s\n' 'clause-C123#2' >> "$SH_NOW/watch.announced-shift-halts"
+P=$(ap_pay S-SH '[{"header":"clause-C123#","question":"종료 절 근거를 낼까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 답한 앞 시도가 남아 있어도 대기 중인 시도로 잇는다" \
+  "$(grep -cF -- "$SH_SLOT" "$NOTIFY_LOG" || true)/$(sh_state "$SH_NOW" 'shift-halt-clause-C123#2')/$(sh_state "$SH_NOW" 'shift-halt-clause-C123#1')" \
+  "1/물음/"
+assert_quiet "교대 정지 연결 앞 시도"
+
+# A record the watcher has not listed yet links when it is the only match; its
+# answer attachment, whose name shares the record's first 12 code points, is
+# not a second match.
+: > "$SH_NOW/halt/shift/clause-C9999#1.md"
+: > "$SH_NOW/halt/shift/clause-C9999#1.answer.md"
+P=$(ap_pay S-SH '[{"header":"clause-C9999","question":"다시 돌아온 답을 볼까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 아직 올라가지 않은 기록은 답 첨부와 섞이지 않고 잇는다" \
+  "$(grep -cF -- "$SH_SLOT" "$NOTIFY_LOG" || true)/$(sh_state "$SH_NOW" 'shift-halt-clause-C9999#1')" "1/물음"
+assert_quiet "교대 정지 연결 답 첨부"
+
+# An ended run's record is no match: the record of the live run links even
+# though neither run's watcher listed it.
+SH_END="$STATE/cc-cmds/run/R-SHEND"
+SH_LIVE="$STATE/cc-cmds/run/R-SHLIVE"
+mkdir -p "$SH_END/halt/shift" "$SH_LIVE/halt/shift"
+: > "$SH_END/halt/shift/B#1.md"
+: > "$SH_LIVE/halt/shift/B#1.md"
+printf '%s\n' '종단 — 시험' > "$SH_END/done"
+printf '%s\n' R-SHEND R-SHLIVE > "$STATE/cc-cmds/session/S-SH2"
+P=$(ap_pay S-SH2 '[{"header":"B#1","question":"교대 정지 기록에 답할까요?"}]')
+hook_run "$ASK_HOOK" "$P" "$PATH_FULL"
+notify_settle 1
+check "교대 정지 연결 — 끝난 런의 같은 이름 기록은 맞춰 보지 않는다" \
+  "$(grep -cF -- '-group cc-cmds-autopilot-R-SHLIVE-답 ' "$NOTIFY_LOG" || true)/$(sh_state "$SH_LIVE" 'shift-halt-B#1')/$(sh_state "$SH_END" 'shift-halt-B#1')" \
+  "1/물음/"
+assert_quiet "교대 정지 연결 끝난 런"
+
+# Two unlisted records of one run share the header: no single record, no link.
+: > "$SH_NOW/halt/shift/clause-C5555#1.md"
+: > "$SH_NOW/halt/shift/clause-C5555#2.md"
+ap_session_case "교대 정지 연결 — 올라가지 않은 두 기록이 같은 머리면 잇지 않는다" S-SH shift-halt-clause-C5555 \
+  "$(ap_pay S-SH '[{"header":"clause-C5555","question":"어느 기록?"}]')"
+check "교대 정지 연결 — 잇지 않은 기록은 대기 목록에 오르지 않는다" \
+  "$(sh_state "$SH_NOW" 'shift-halt-clause-C5555#1')$(sh_state "$SH_NOW" 'shift-halt-clause-C5555#2')" ""
 
 # ---------------------------------------------------------------------------
 # T15 — the running tally

@@ -780,6 +780,19 @@ sel_ap=$(grep -oE '\[\.cycles\[\] \| select\(.*// -1\)' "$AP_ROUTER" || true)
 sel_rs=$(grep -oE '\[\.cycles\[\] \| select\(.*// -1\)' "$RS_CORPUS" || true)
 check "기반 라우터 문서에 기준 선택 식이 한 번 실린다" "$(printf '%s\n' "$sel_ap" | grep -c '^\[')" "1"
 check "라우터 두 사본의 기준 선택 식이 바이트 동일하다" "$sel_rs" "$sel_ap"
+# The foreground limit and the detached form are told to the shift in one
+# passage, carried identically in both copies.
+cx_para_ap=$(grep -oE 'Call `clause-exec` in the foreground with .*one runs at a time in a run\.' "$AP_ROUTER" || true)
+cx_para_rs=$(grep -oE 'Call `clause-exec` in the foreground with .*one runs at a time in a run\.' "$RS_CORPUS" || true)
+check "라우터 두 사본이 전경 시한과 분리 실행 문단을 한 번씩 싣는다" \
+  "$(printf '%s\n' "$cx_para_ap" | grep -c '분리=예')|$(printf '%s\n' "$cx_para_rs" | grep -c '분리=예')" "1|1"
+check "라우터 두 사본의 전경 시한과 분리 실행 문단이 바이트 동일하다" "$cx_para_rs" "$cx_para_ap"
+# A detached execution outlives the relay's hold, so the shift that starts
+# while it runs must wait again rather than ask a person for its evidence.
+check "그 문단이 진행 중인 분리 실행과 그 거절을 사유=대기 로 기다리게 한다" \
+  "$(printf '%s\n' "$cx_para_ap" | grep -c '`분리.상태` reads `진행`.*end the shift with `사유=대기`.*already has a live detached execution.*end the shift with `사유=대기`')" "1"
+check "교대 사본의 경로 3 이 살아 있는 분리 실행 때문의 거절을 사람 질문에서 뺀다" \
+  "$(grep -c '^3\. \*\*Outside the authorization\*\*.*refuses a detached start because the run already has a live detached execution is not such a refusal.*the shift ends `사유=대기`' "$RS_REFS/termination.md" || true)" "1"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=9 | P0=0 | P1=1 | 리뷰 HEAD=aaa0009 | 리포트 경로=/abs/s8-9.md\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=10 | P0=0 | P1=1 | 리뷰 HEAD=aaa0010 | 리포트 경로=/abs/s8-10.md | 모드=전체\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=11 | P0=0 | P1=0 | 리뷰 HEAD=aaa0011 | 리포트 경로=/abs/s8-11.md | 모드=델타 | 기준 사이클=10\n' >> "$LEDGER"
@@ -940,9 +953,9 @@ check "라우터 두 사본의 act 필드 표 블록이 바이트 동일하다" 
 for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
   who=${pair%%:*}; f=${pair#*:}
   for lit in \
-    '**Settle the termination clauses before you propose done.** Enter this order when no unmerged, unparked segment is left to dispatch, no stage is alive, no `shift_halts[]` element holds a segment, and no segment parked by a `스코프=cone` row reading `사유=시각 승인 대기` still has its `시각-승인` approval open in `pending_approvals[]`.' \
+    '**Settle the termination clauses before you propose done.** Enter this order when no unmerged, unparked segment is left to dispatch, no stage is alive, no `clauses[]` element'"'"'s `분리.상태` reads `진행`, no `shift_halts[]` element holds a segment, and no segment parked by a `스코프=cone` row reading `사유=시각 승인 대기` still has its `시각-승인` approval open in `pending_approvals[]`.' \
     'While one is open, end with `사유=승인` as item 2 of 「Dispatching the visual stage」 says, and do not propose done.' \
-    '1. Read the snapshot'"'"'s `clauses[]` — one element per termination clause, with its `id`, `문면`, `상태` (`미정산`, `충족`, `불가능`, `보류` or `이관`), `근거`, `요청` (the evidence request still open on it), `근거 실행` (the first execution shape the kickoff bound the clause to, or `null`), `근거 실행 목록` (every shape bound, in the row'"'"'s order, or `[]`), `근거 처분` (`"사람 확인"` or `"런 안 사실"` when the row carries that disposition, else `null`), `근거 시점` (`"종단 뒤"` when the gate judges the clause'"'"'s evidence to exist only after the run ends, else `null` — read this key and never judge the wording yourself), `실행` (the last `종료 절 실행` row'"'"'s `앵커`, `종료 코드` and `축2`, or `null`) and `실행 이력` (every such row in order — take a write'"'"'s anchor back from here after your context was compacted).' \
+    '1. Read the snapshot'"'"'s `clauses[]` — one element per termination clause, with its `id`, `문면`, `상태` (`미정산`, `충족`, `불가능`, `보류` or `이관`), `근거`, `요청` (the evidence request still open on it), `근거 실행` (the first execution shape the kickoff bound the clause to, or `null`), `근거 실행 목록` (every shape bound, in the row'"'"'s order, or `[]`), `근거 처분` (`"사람 확인"` or `"런 안 사실"` when the row carries that disposition, else `null`), `근거 시점` (`"종단 뒤"` when the gate judges the clause'"'"'s evidence to exist only after the run ends, else `null` — read this key and never judge the wording yourself), `실행` (the last `종료 절 실행` row'"'"'s `앵커`, `종료 코드` and `축2`, or `null`), `실행 이력` (every such row in order — take a write'"'"'s anchor back from here after your context was compacted) and `분리` (the clause'"'"'s detached execution that has no result row yet, as `앵커`, `회차`, `시작`, `시한` and `상태` — `진행` while it runs, `끊김` once it ended without one — or `null`).' \
     '2. For each element whose `상태` is `미정산` and whose `근거 시점` is `"종단 뒤"`, neither look for its evidence nor ask for it: settle it with `act --kind clause -- id=<id> 상태=이관`, and the gate writes the grounds. Issue that `이관` for every such element, in `clauses[]` order, before the shift ends — a refusal of an earlier clause does not keep you from issuing the later ones in this shift.' \
     'begins with `이관 판독기 실패 — `, the leftover reader failed (or the `clause-handover` place check, the write of the copy or its sha256 did): do not issue it again for that clause in this shift and write no evidence request for it (the gate refuses one).' \
     'put, for each clause refused that way and in `clauses[]` order, `이관 판독기 실패 <id> — <거부 줄>` joined with ` ; ` into the one `막힌 지점`' \

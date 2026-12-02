@@ -621,14 +621,16 @@ describe('되돌리기와 배너', () => {
     expect(returns(w.runs)).toHaveLength(1)
   })
 
-  test('돌아옴: 질문이 둘인 질문지는 승인 칸에 이어지지 않으므로 부르지 않는다', async ($, on) => {
+  test('돌아옴: 질문이 둘인 질문지도 런의 대기 건에 이어질 수 있으므로 한 번 부른다', async ($, on) => {
     const { w } = world(on)
     await start($)
     await call($, twoQuestions())
     const ui = await mount($)
     await ui.press({ key: 'submit' })
     expect(w.submits).toHaveLength(1)
-    expect(returns(w.runs)).toHaveLength(0)
+    const back = returns(w.runs)
+    expect(back).toHaveLength(1)
+    expect(JSON.parse(back[0].stdin ?? '{}').tool_input.questions).toHaveLength(2)
   })
 
   test('돌아옴: 실패해도 배달 결과는 그대로다', async ($, on) => {

@@ -970,7 +970,8 @@ rk_await_live() {
 # rk_remaining_lines — one `남은 프로세스<TAB><종류><TAB><이름>` line per live
 # process of the run RK_PRD names: a stage (`*.pid` whose stage is live), a
 # supervisor (`*.sup` whose stage is not live but whose supervisor is), a
-# detached apply (`apply:<seg>` of `cc_relay_wait_stages`), the shift, the
+# detached apply (`apply:<seg>` of `cc_relay_wait_stages`), a detached clause
+# execution (`cx:<clause id>#<round>`, the same enumeration), the shift, the
 # relay, and the fresh waiting stages by count.
 rk_remaining_lines() {
   local f k seen=" " keys nwait
@@ -989,7 +990,10 @@ rk_remaining_lines() {
   done
   keys=$(cc_relay_wait_stages "$RK_PRD" 2>/dev/null)
   printf '%s\n' "$keys" | tr ',' '\n' | while IFS= read -r k; do
-    case "$k" in apply:?*) printf '남은 프로세스\t적용\t%s\n' "${k#apply:}" ;; esac
+    case "$k" in
+      apply:?*) printf '남은 프로세스\t적용\t%s\n' "${k#apply:}" ;;
+      cx:?*) printf '남은 프로세스\t종료 절 분리 실행\t%s\n' "${k#cx:}" ;;
+    esac
   done
   if cc_shift_is_live "$RK_PRD" 2>/dev/null; then printf '남은 프로세스\t교대\t-\n'; fi
   if cc_relay_is_live "$RK_PRD" 2>/dev/null; then printf '남은 프로세스\t중계\t-\n'; fi
