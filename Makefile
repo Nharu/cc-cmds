@@ -542,6 +542,7 @@ ORCH_TESTS := \
 	scripts/test-base-split.sh \
 	scripts/test-gate-chain-equiv.sh \
 	scripts/test-measure-gate-cost.sh \
+	scripts/test-measure-gate-load.sh \
 	scripts/test-measure-spawn-count.sh \
 	scripts/test-snapshot.sh \
 	scripts/test-orchestrator-pretool-hook.sh \
@@ -576,6 +577,7 @@ ORCH_TESTS := \
 	scripts/test-run-stops.sh \
 	scripts/test-lost-dispatch.sh \
 	scripts/test-stage-supervisor.sh \
+	scripts/test-stage-supervisor-part2.sh \
 	scripts/test-design-brief.sh \
 	scripts/test-route.sh \
 	scripts/test-wait-fixture.sh \

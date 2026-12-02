@@ -40,9 +40,9 @@ TOKEN_PAIRS=(
   "rekick run-stop"
   "resume run-stop"
   "hands run-blocked"
+  "answer-run run-blocked"
   "active-notify active-notify"
   "permission permission"
-  "answer-run 없음"
   "overflow 없음"
   "focus-guide 없음"
 )

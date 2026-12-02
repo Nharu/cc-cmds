@@ -275,6 +275,46 @@ t = tk.req("w3", [exec_("gh pr view 1829")])                       # 1829 first 
 tk.result(t[0], "x")
 run("20991105-eeeeeeee", (2099, 11, 5), [("implement", "TK", "1", sid(7))], [("TK#1.json", tk)],
     plugin="3.50.1", under=tok_root)
+
+# Third runs root `runs-skill`: one run, three design logs for the bundle helper
+# call and the skill read fields. Per log, counted by hand:
+# DS#1 chain 4 (d1..d4), skill requests 2 (d1, d3); DS#2 chain 0, skill 0;
+# DS#3 chain 3, skill 1. Medians over [4, 0, 3] and [2, 0, 1] are 3 and 1;
+# without the zero log they would be 3.5 and 1.5.
+skill_root = os.path.join(base, "runs-skill")
+os.makedirs(skill_root)
+SR = os.path.join(skill_root, "20991106-ffffffff")
+HELPER = "/x/plugin/cc-cmds/orchestrator/lead-read-set.sh"
+ds1 = S(sid(10))
+ds1.user("설계 시작")
+t = ds1.req("d1", [read(SR + "/plugin/cc-cmds/skills/design-solo-unattended/SKILL.md")])   # skill read
+ds1.result(t[0], "x")
+t = ds1.req("d2", [exec_(HELPER + " bundle --lead design-solo-unattended --dispatch 드라이버",
+                         surface="트리밖쓰기")])                               # bundle: a read, keeps the chain
+ds1.result(t[0], "파견전\t/r/lead-read/DS-1/파견전.md\t3\t100\n")
+t = ds1.req("d3", [read(SR + "/lead-read/DS-1/파견전.md"),                   # skill read (phase file)
+                   read("/w/plugins/cc-cmds/skills/x/SKILL.md")])          # the target repo's skill file: not one
+ds1.result(t[0], "x")
+ds1.result(t[1], "x")
+t = ds1.req("d4", [read("/w/plugins/cc-cmds/skills/y/SKILL.md")])          # not a skill read
+ds1.result(t[0], "x")
+t = ds1.req("d5", [exec_(HELPER + " status", surface="트리밖쓰기")])         # not `bundle`: breaks the chain
+ds1.result(t[0], "x")
+t = ds1.req("d6", [read(SR + "/plugin/cc-cmds/skills/_common/notes.txt")])   # not `.md`: not a skill read
+ds1.result(t[0], "x")
+ds2 = S(sid(11))
+t = ds2.req("d1", [read("/w/a.txt")])
+ds2.result(t[0], "x")
+ds3 = S(sid(12))
+t = ds3.req("e1", [read(SR + "/plugin/cc-cmds/skills/_common/c1.md")])       # skill read
+ds3.result(t[0], "x")
+for k in (2, 3):
+    t = ds3.req("e%d" % k, [read("/w/c%d.md" % k)])                         # outside the run: not one
+    ds3.result(t[0], "x")
+run("20991106-ffffffff", (2099, 11, 6),
+    [("design", "DS", "1", sid(10)), ("design", "DS", "2", sid(11)), ("design", "DS", "3", sid(12))],
+    [("DS#1.json", ds1), ("DS#2.json", ds2), ("DS#3.json", ds3)],
+    plugin="3.50.1", under=skill_root)
 PY
 python3 -B "$tmp/gen.py" "$tmp"
 R="$tmp/runs"
@@ -368,6 +408,20 @@ case "$tlist" in
   *독립*|*의존*) fail "토큰 규칙 표본 목록에 기계 판정 문자열이 없다 — $tlist" ;;
   *) pass "토큰 규칙 표본 목록에 기계 판정 문자열이 없다" ;;
 esac
+
+# ---- bundle helper and skill reads (runs-skill) -------------------------------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-skill" --json); rc=$?
+check "스킬 읽기 픽스처: rc 0" "$rc" "0"
+check "설계 스테이지 셋" "$(j .kinds.design.stages)" "3"
+check "도우미 bundle exec 는 읽기로 세어 연쇄가 이어진다 (DS#1 넷, DS#3 셋)" \
+  "$(j '[.kinds.design.chains, .kinds.design.chain_requests] | join(",")')" "2,7"
+check "bundle exec 는 exec 읽기 하나로 센다 (bundle 이 아닌 하위 명령은 아님)" "$(j .kinds.design.exec_reads)" "1"
+check "연쇄 요청 중앙값은 0 인 시도를 넣는다" "$(j .kinds.design.chain_requests_median)" "3"
+check "스킬 읽기 요청: 런 사본 아래 skills/*.md 와 lead-read/ 만 센다" "$(j .kinds.design.skill_read_requests)" "3"
+check "스킬 읽기 요청 스테이지당 평균" "$(j '.kinds.design.skill_read_requests_per_stage == 1')" "true"
+check "스킬 읽기 요청 중앙값은 0 인 시도를 넣는다" "$(j .kinds.design.skill_read_requests_median)" "1"
+check "요청 없는 종류의 중앙값은 null" "$(j .kinds.review.chain_requests_median)" "null"
+check "합계도 시도별 값으로 중앙값을 낸다" "$(j .total.skill_read_requests_median)" "1"
 
 # ---- samples -----------------------------------------------------------------
 s1=$(python3 -B "$measure" --runs-root "$R" --since 2099-11-01 --until 2099-11-30 --json --sample 3 --seed 7 | jq -c '[.samples[].id]')

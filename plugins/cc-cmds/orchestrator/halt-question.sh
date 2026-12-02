@@ -46,7 +46,10 @@
 # `single`, `render`'s options with `label` and `description` only, no
 # `recommended`, `allowOther` false and `allowNote` true. The seat asks the
 # `S2P` records only a person answers through it; the body stays the message
-# shown right before the form, and the recommendation stays in that body.
+# shown right before the form, and the recommendation stays in that body. A
+# record with `**어긋남 예외 후보**` lines adds a second question, `exceptions`
+# (see `hq_form`); those lines are read on their own, never as part of the
+# question block, which ends at their field line.
 #
 # THE REFUSAL PART. When the gate refuses a seat's or a stage's automatic
 # answer on the record's content it writes an `auto-refused` row. The run
@@ -76,7 +79,8 @@
 #
 # Exit codes: 0 printed; 2 usage error, the record unreadable or `jq` missing;
 # 3 not a complete halt record — its last non-empty line is not the closing
-# fence `<!-- /cc-pipeline-halt v1 -->`, or it has no `**질문 문면**` line.
+# fence `<!-- /cc-pipeline-halt v1 -->`, or it has no `**질문 문면**` line;
+# 4 (form only) the form would pass the question form's total length limit.
 #
 # Compatibility: bash 3.2.
 
@@ -92,6 +96,13 @@ HQ_SPLIT_AT=160
 HQ_FENCE='<!-- /cc-pipeline-halt v1 -->'
 # The question form's title holds this many code points.
 HQ_TITLE_MAX=40
+# The question form's whole input holds this many characters (`TOTAL_MAX` of
+# the form's spec); the JSON text is counted, which is never less.
+HQ_FORM_TOTAL_MAX=90000
+# The second question of a `시각-판정` record with exception candidates.
+HQ_EXCEPTION_QUESTION='문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다.'
+HQ_EXCEPTION_NONE='고를 줄 없음'
+HQ_EXCEPTION_NONE_DESC='예외 없이 모든 어긋남 줄을 화면 문면으로 설계 문서에 반영합니다'
 
 hq_die() { printf 'halt-question: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -138,7 +149,8 @@ hq_parse() {
   #   out) · G the first 판정 요지 line, whole · O an option line · R the 추천
   #   line · B the 추천 근거 line · K the 선택지 리스크 value · S 스킬 · T 스텝 ·
   #   F 금지 후보 · D the count of 「」 pairs in 미결 결정 항목 · C a `**확인**: `
-  #   line after the question block and before the option block.
+  #   line after the question block and before the option block · X one
+  #   `- 줄 <k> — <line>` item of `**어긋남 예외 후보**`, as `<k>\t<line>`.
   LC_ALL=C awk '
     function fold(x) { gsub(/[ \t\r]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x); return x }
     function val(x, h) { x = substr(x, length(h) + 1); sub(/[ \t\r]+$/, "", x); return x }
@@ -152,6 +164,16 @@ hq_parse() {
     q && (/^\*\*[^*][^*]*\*\*:/ || index($0, "<!-- /cc-pipeline-halt") == 1) { q = 0; done = 1; after = 1 }
     q && !done { s = s " " $0; chunk($0); next }
     stop { next }
+    !xc && index($0, "**어긋남 예외 후보**:") == 1 { xc = 1; inx = 1; next }
+    inx && (/^\*\*/ || index($0, "<!--") == 1) { inx = 0 }
+    inx {
+      x = $0; sub(/[ \t\r]+$/, "", x)
+      if (match(x, /^- 줄 [0-9]+ — /)) {
+        xk = x; sub(/^- 줄 /, "", xk); sub(/ .*/, "", xk)
+        X[++nx] = xk "\t" substr(x, RLENGTH + 1)
+      }
+      next
+    }
     after && !opt && index($0, "**확인**: ") == 1 { C[++nc] = $0 }
     inb && /^\*\*/ { inb = 0 }
     /^\*\*선택지\*\*:[ \t]*$/ { inb = 1; opt = 1; next }
@@ -184,6 +206,7 @@ hq_parse() {
       if (fb) printf "F\t%s\n", F
       printf "D\t%d\n", D
       for (i = 1; i <= nc; i++) printf "C\t%s\n", C[i]
+      for (i = 1; i <= nx; i++) printf "X\t%s\n", X[i]
     }' "$1"
 }
 
@@ -425,22 +448,49 @@ hq_form() {
   # hq_form <record> [<approval id>] — the question form input for the record:
   # render's question, header and options' label and description taken from
   # render's own output, so the two never differ by a byte.
-  local rec="$1" appr="${2:-}" out name title
+  #
+  # A record whose `**어긋남 예외 후보**` lists one line or more, asked with a
+  # first question that offers `승인`, gets a second question shown only when
+  # `승인` is chosen: id `exceptions`, kind `multi`, one option `줄 <k>` per
+  # candidate in the record's order with the line, uncut, as its description,
+  # and last `고를 줄 없음`; no recommendation, no other answer and no note. A
+  # form over the question form's total length limit is not printed: exit 4,
+  # and the seat asks by its fallback.
+  local rec="$1" appr="${2:-}" out name title exj json
   out=$(hq_render "$rec" "$appr") || exit $?
   name=$(basename "$rec"); name=${name%.md}
   title=$(hq_cpcut "[$name] 승인 질문" "$HQ_TITLE_MAX")
-  printf '%s' "$out" | jq --arg title "$title" '{
+  exj=$(hq_parse "$rec" | LC_ALL=C awk 'index($0, "X\t") == 1 { print substr($0, 3) }' \
+    | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")
+        | {label: ("줄 " + .[0]), description: (.[1:] | join("\t"))})') \
+    || hq_die '예외 후보를 JSON 으로 만들지 못했습니다'
+  json=$(printf '%s' "$out" | jq --arg title "$title" --argjson ex "$exj" \
+    --arg exq "$HQ_EXCEPTION_QUESTION" --arg none "$HQ_EXCEPTION_NONE" --arg nonedesc "$HQ_EXCEPTION_NONE_DESC" '
+    [.options[] | {label: .label, description: .description}] as $o
+    | {
     title: $title,
-    questions: [{
+    questions: ([{
       id: "answer",
       header: .header,
       question: .question,
       kind: "single",
-      options: [.options[] | {label: .label, description: .description}],
+      options: $o,
       allowOther: false,
       allowNote: true
-    }]
-  }' || hq_die '질문지 입력을 JSON 으로 만들지 못했습니다'
+    }] + (if ($ex | length) > 0 and any($o[]; .label == "승인") then [{
+      id: "exceptions",
+      header: "예외 줄",
+      question: $exq,
+      kind: "multi",
+      options: ($ex + [{label: $none, description: $nonedesc}]),
+      allowOther: false,
+      allowNote: false,
+      when: {id: "answer", selected: ["승인"]}
+    }] else [] end))
+  }') || hq_die '질문지 입력을 JSON 으로 만들지 못했습니다'
+  [ "$(hq_cplen "$json")" -le "$HQ_FORM_TOTAL_MAX" ] \
+    || hq_die "질문지가 명세의 글자 총량 상한(${HQ_FORM_TOTAL_MAX})을 넘습니다: $rec" 4
+  printf '%s\n' "$json"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

@@ -1178,18 +1178,38 @@ def supervisor_is_live(run_dir, seg, procs):
     return _pair_live(os.path.join(run_dir, seg + ".sup"), os.path.join(run_dir, seg + ".sup.start"), procs)
 
 
+def _detached_records_live(d, name, procs, now):
+    """cc__detached_records_live — either pair under <d>, or a launch token at
+    most 60 seconds old."""
+    if not d or not name:
+        return False
+    if _pair_live(os.path.join(d, name + ".sup"), os.path.join(d, name + ".sup.start"), procs):
+        return True
+    if _pair_live(os.path.join(d, name + ".sup.self"), os.path.join(d, name + ".sup.self.start"), procs):
+        return True
+    mt = mtime_s(os.path.join(d, name + ".launch"))
+    return mt is not None and now - mt <= 60
+
+
 def apply_supervisor_is_live(run_dir, seg, procs, now):
     """cc_apply_supervisor_is_live — either pair, or a launch token at most 60
     seconds old."""
     if not run_dir or not seg:
         return False
-    d = os.path.join(run_dir, "apply")
-    if _pair_live(os.path.join(d, seg + ".sup"), os.path.join(d, seg + ".sup.start"), procs):
-        return True
-    if _pair_live(os.path.join(d, seg + ".sup.self"), os.path.join(d, seg + ".sup.self.start"), procs):
-        return True
-    mt = mtime_s(os.path.join(d, seg + ".launch"))
-    return mt is not None and now - mt <= 60
+    return _detached_records_live(os.path.join(run_dir, "apply"), seg, procs, now)
+
+
+def supervisor_key_is_live(run_dir, key, procs, now):
+    """cc_supervisor_key_is_live — `apply:<seg>` judged under `apply/`,
+    `cx:<clause id>#<round>` under `clause-exec/`; any other key is not a
+    supervised run."""
+    if not run_dir:
+        return False
+    if key.startswith("apply:") and len(key) > len("apply:"):
+        return _detached_records_live(os.path.join(run_dir, "apply"), key[len("apply:"):], procs, now)
+    if key.startswith("cx:") and len(key) > len("cx:"):
+        return _detached_records_live(os.path.join(run_dir, "clause-exec"), key[len("cx:"):], procs, now)
+    return False
 
 
 def shell_iso_epoch(s):
@@ -1298,8 +1318,8 @@ def relay_wake_keys(run_dir, ledger_path, procs, now):
     for k in relay_field(run_dir, "stages").replace(",", " ").split():
         if k == "-":
             continue
-        if k.startswith("apply:"):
-            if not apply_supervisor_is_live(run_dir, k[len("apply:"):], procs, now):
+        if k.startswith("apply:") or k.startswith("cx:"):
+            if not supervisor_key_is_live(run_dir, k, procs, now):
                 out.append(("st:" + k, None))
             continue
         if not stage_is_live(run_dir, k, procs) and not supervisor_is_live(run_dir, k, procs):
