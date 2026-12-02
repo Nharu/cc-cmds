@@ -25,7 +25,8 @@ run/scripts/test-solo-audit-experiment-part2.sh	scripts/solo-audit-experiment.sh
 run/scripts/test-reader-model-pair-audit.sh	scripts/reader-model-pair-audit.sh tests/fixtures/reader-model-pair-audit/
 run/scripts/test-reader-model-pair-audit-part2.sh	scripts/reader-model-pair-audit.sh tests/fixtures/reader-model-pair-audit/
 run/scripts/test-reader-model-pair-audit-part3.sh	scripts/reader-model-pair-audit.sh tests/fixtures/reader-model-pair-audit/
-run/scripts/test-suite-isolation.sh	plugins/cc-cmds/orchestrator/test-run.sh plugins/cc-cmds/hooks/gate-pretool.sh
+run/scripts/test-suite-isolation.sh	plugins/cc-cmds/orchestrator/test-run.sh plugins/cc-cmds/orchestrator/test-run-tail.sh plugins/cc-cmds/hooks/gate-pretool.sh
 run/plugins/cc-cmds/orchestrator/test-run.sh	plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh
+run/plugins/cc-cmds/orchestrator/test-run-tail.sh	plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh
 run/scripts/test-stage-supervisor.sh	plugins/cc-cmds/orchestrator/stage-wrapper.sh plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh
 run/scripts/test-stage-supervisor-part2.sh	plugins/cc-cmds/orchestrator/stage-wrapper.sh plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh

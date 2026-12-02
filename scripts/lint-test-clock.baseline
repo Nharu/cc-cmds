@@ -2,4 +2,4 @@
 # One hit per line as <path>|<rule>|<trimmed line text>. It only shrinks:
 # delete an entry when its line is fixed. Regenerate with
 # bash scripts/lint-test-clock.sh --write-baseline
-plugins/cc-cmds/orchestrator/test-run.sh|elapsed-bound|if [ $((feed_t1 - feed_t0)) -le "$FEED_IV" ]; then
+plugins/cc-cmds/orchestrator/test-run.sh|elapsed-bound|if [ $((feed_t1 - feed_t0)) -le "$FEED_TERM_BOUND" ]; then

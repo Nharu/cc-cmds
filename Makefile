@@ -527,6 +527,7 @@ LINT_TESTS := \
 
 ORCH_TESTS := \
 	plugins/cc-cmds/orchestrator/test-run.sh \
+	plugins/cc-cmds/orchestrator/test-run-tail.sh \
 	scripts/test-gate.sh \
 	scripts/test-suite-isolation.sh \
 	scripts/test-kickoff-defaults.sh \
@@ -977,12 +978,15 @@ test-darwin: test-active-notify test-orchestrator \
 #   test-run.sh                   the bash 3.2 floor actually exercised, the
 #                                 boot clock, and the data-volume spelling of
 #                                 a path, which ubuntu skips with a note. It
-#                                 runs here as its two parts (`--part 1`,
-#                                 `--part 2`) side by side: whole, it was one
-#                                 suite running alone on the runner's three
-#                                 cores for most of the job's wall clock. The
-#                                 two parts together run every assertion of the
-#                                 whole suite exactly once, so nothing is left
+#                                 runs here as three entries side by side: its
+#                                 two parts (`--part 1`, and `--part 2` for the
+#                                 T13~T16 section) and test-run-tail.sh, which
+#                                 holds the sections after T13~T16, T17 among
+#                                 them. Whole, it was one suite
+#                                 running alone on the runner's three cores for
+#                                 most of the job's wall clock. The three
+#                                 together run every assertion of the former
+#                                 single suite exactly once, so nothing is left
 #                                 out of the bash 3.2 run.
 #   test-gate-chain-equiv.sh      the enumerated divergences of the frozen
 #                                 reference, which classify differently here.
@@ -1042,6 +1046,7 @@ run-test-run-part2:
 # The macOS runner sets neither CC_PIPELINE_RUN_ID nor CC_TEST_SLOTS, so the
 # wrapper would only exec the same command there; this recipe is that command.
 DARWIN_NARROW_SUITES := $(sort $(NOTIFY_TESTS) \
+	plugins/cc-cmds/orchestrator/test-run-tail.sh \
 	scripts/test-notify-focus-ax.sh \
 	scripts/test-liveness-agreement.sh \
 	scripts/test-gate-chain-equiv.sh \
@@ -1055,10 +1060,11 @@ $(DARWIN_NARROW_SUITES:%=darwin-run/%): darwin-run/%:
 	bash scripts/suite-guard.sh $*
 
 # The heaviest go first, so `make -j` starts them before the short ones; the two
-# test-run.sh parts are by far the longest. `$(DARWIN_TESTS)` stays at the end so
-# a suite added to it is still run here — make runs a prerequisite named twice
-# once.
+# test-run.sh parts and test-run-tail.sh are by far the longest. `$(DARWIN_TESTS)`
+# stays at the end so a suite added to it is still run here — make runs a
+# prerequisite named twice once.
 test-darwin-narrow: run-test-run-part1 run-test-run-part2 \
+	darwin-run/plugins/cc-cmds/orchestrator/test-run-tail.sh \
 	$(NOTIFY_TESTS:%=darwin-run/%) \
 	run-gate-darwin-sections \
 	darwin-run/scripts/test-notify-focus-ax.sh \
