@@ -976,9 +976,10 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 boot clock, and the data-volume spelling of
 #                                 a path, which ubuntu skips with a note. It
 #                                 runs here as three entries side by side: its
-#                                 two parts (`--part 1`, `--part 2`) and
-#                                 test-run-tail.sh, which holds the sections
-#                                 after its T17 marker. Whole, it was one suite
+#                                 two parts (`--part 1`, and `--part 2` for the
+#                                 T13~T16 section) and test-run-tail.sh, which
+#                                 holds the sections after T13~T16, T17 among
+#                                 them. Whole, it was one suite
 #                                 running alone on the runner's three cores for
 #                                 most of the job's wall clock. The three
 #                                 together run every assertion of the former

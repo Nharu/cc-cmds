@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
 # lint-bash-portability: self-skip
 # The second file of the pipeline driver's suite: the sections test-run.sh ran
-# after its T17 marker, from the review-recovery read side (section 30) to the
-# end.
+# after its T13~T16 section, from the path spellings of the hook decision through
+# T17 and the review-recovery read side (section 30) to the end.
 #
 # Usage: bash plugins/cc-cmds/orchestrator/test-run-tail.sh
 #
 # It was split off because test-run.sh was the longest single suite file, and a
-# file's wall clock is what the test lanes wait on. The cut is after T17, not at
-# the boundary barrier: the isolation check cuts test-run.sh just before its T17
-# marker, and test-run.sh keeps its `--part 1|2` switch and the barrier as they
-# were. The sections here stood on setup alone below that barrier, so this file
-# takes the same head and setup in the same order and runs them without a new
-# barrier. Setup's assertions stay in test-run.sh. test-run.sh (whole, or its two
-# parts) and this file together run every assertion of the former single suite
-# exactly once.
+# file's wall clock is what the test lanes wait on. The cut is after T13~T16, not
+# at the boundary barrier above it: test-run.sh keeps its `--part 1|2` switch and
+# the barrier as they were, and T13~T16 is what its part 2 asserts. The sections
+# here stand on setup alone, the hook-decision helpers and fixture included, so
+# this file takes the same head and setup in the same order and runs them without
+# a new barrier. Setup's assertions stay in test-run.sh. The isolation check runs
+# test-run.sh whole and this file cut just before its T17 marker. test-run.sh
+# (whole, or its two parts) and this file together run every assertion of the
+# former single suite exactly once.
 
 set -uo pipefail
 
 # THE WHOLE PIPELINE ENVIRONMENT IS CLEARED BEFORE ANYTHING ELSE RUNS. This suite
 # can run inside a pipeline stage, which exports its `CC_PIPELINE_*` names, and
-# its sections call the real gate and driver paths: an inherited
+# its sections call the real pre-tool hook, gate and driver paths: an inherited
 # `CC_PIPELINE_MANIFEST` reaches them, and they open the real manifest's ledger
-# and append fixture rows to the run that is executing this suite. Every name with the prefix is cleared, not just that one and not a list
-# of them, because which name a gate path reads next — or exports next — is not
+# and append fixture rows to the run that is executing this suite. Every name
+# with the prefix is cleared, not just that one and not a list of them, because which name a gate path reads next — or exports next — is not
 # something this file can know. The top of the file is the only place that
 # covers every section.
 for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
@@ -176,6 +177,8 @@ tr_make_work() {
     && git branch -M main \
     && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
   MF_CG=$(cd "$MF_REPO" && git rev-parse --path-format=absolute --git-common-dir)
+  HH="$WORK/hookhome"
+  mkdir -p "$HH/.claude-x" "$HH/.claude-y/projects" "$HH/.claude-y/todos"
 }
 tr_make_work
 # Replaces the earlier trap rather than adding to it — a bare `trap ... EXIT`
@@ -226,6 +229,1893 @@ write_manifest() {   # write_manifest <출력> [대상맵다이제스트override
   } > "$out"
 }
 
+# The hook-decision helpers. They are setup, not part of the T13~T16 section
+# that uses them first, because the sections of test-run-tail.sh use them too
+# and stand on setup alone.
+HOOK="$repo_root/plugins/cc-cmds/hooks/gate-pretool.sh"
+hook_decide() {
+  # hook_decide <편집 대상 경로> — 스테이지는 레인 x 에서 돌고 y 는 형제다.
+  #
+  # 훅이 환경에서 유도하는 앵커 변수를 **하나도 남기지 않고** 고정한다. 훅은
+  # 운영자 스코프 앵커를 `XDG_CONFIG_HOME` 으로, 런 루트를 `XDG_STATE_HOME` 으로
+  # 먼저 유도하고 없을 때만 `$HOME` 아래 기본 자리로 떨어진다 — 그래서 하나라도
+  # 비워 두면 픽스처 경로가 「이 하네스가 선언한 값」이 아니라 「주변 환경과
+  # 우연히 일치한 값」의 귀결이 된다. 그 우연이 깨진 것이 실제 사고였다:
+  # 말단 링크 절이 `XDG_CONFIG_HOME` 을 비워 둔 채 `$HH/.config` 아래 경로를
+  # 재는 바람에, 그 변수가 설정된 호스트에서 훅이 픽스처 밖을 앵커해 정확히
+  # 네 단언이 붉어졌다. 로컬은 초록이고 러너만 붉은 형태라 원인이 훅에 있는
+  # 것처럼 읽혔다.
+  #
+  # 값은 훅의 폴백 유도값과 **같게** 잡는다. 두 헬퍼가 이미 `HOME` 을 `$HH` 로
+  # 고정하므로 `$HH/.config`·`$HH/.local/state` 가 곧 「변수가 없을 때 훅이
+  # 보는 자리」이고, 그래서 이 고정은 판정을 옮기지 않고 유도만 결정적으로
+  # 만든다. 지우는 쪽(`env -u`)을 쓰지 않는 이유는 「변수가 없을 때의 기본 자리
+  # 유도」를 재는 전용 단언이 아래에 따로 있어서, 지우면 그 커버리지를 중복
+  # 소비하고 나중에 기본 자리 정책이 바뀌면 무관한 이유로 함께 붉어지기 때문이다.
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1" \
+    | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+      XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+      bash "$HOOK" --run-dir "$RUN_DIR" --gate "$script_dir/gate.sh" \
+    | jq -r '.hookSpecificOutput.permissionDecision'
+}
+t_ino() {
+  # t_ino <경로> — 이 러너에서 통하는 철자로 dev:ino 를 낸다. 통하는 철자가 없으면
+  # 아무것도 내지 않는다. BSD 는 `-f` 가 포맷 지정자이고 GNU 는 `-f` 가
+  # `--file-system` 이라, 한 철자만 적으면 다른 쪽에서는 에러 없이 엉뚱한 것을 찍는다.
+  local out
+  out=$(stat -L -f '%d:%i' "$1" 2>/dev/null)   # lint-bash-portability: disable=stat -f
+  case "$out" in [0-9]*:[0-9]*) printf '%s' "$out"; return 0 ;; esac
+  out=$(stat -L -c '%d:%i' "$1" 2>/dev/null)   # lint-bash-portability: disable=stat -c
+  case "$out" in [0-9]*:[0-9]*) printf '%s' "$out"; return 0 ;; esac
+  return 1
+}
+
+# --- 경로 철자: 같은 파일에 이르는 다른 철자도 같은 판정을 받아야 한다 --------
+: > "$HH/.claude-y/settings.json"
+check "상위 참조를 담은 철자도 거부" \
+  "$(hook_decide "$HH/.claude-y/../.claude-y/settings.json")" "deny"
+check "중복 구분자와 현재 디렉터리 참조를 담은 철자도 거부" \
+  "$(hook_decide "$HH/.claude-y//./settings.json")" "deny"
+# 데이터 볼륨 대체 절대 철자. 이 철자가 실제로 같은 파일로 해소될 때만 의미가
+# 있으므로, 해소되지 않으면 건너뛰되 건너뛴 사실을 한 줄로 남긴다 — 세지 않는
+# 건너뜀은 커버리지가 사라진 것과 구별되지 않는다.
+HHP=$(cd "$HH/.claude-y" 2>/dev/null && pwd -P)
+FIRM="/System/Volumes/Data${HHP:-$HH/.claude-y}/settings.json"
+# 건너뜀 술어는 `t_ino` 로 판정한다. 한 철자만 쓰면 이 단언 — 훅이 철자가 아니라
+# 아이노드로 판정한다는 것을 증명하는 유일한 단언 — 이 그 철자가 통하지 않는
+# 플랫폼에서 계층 사망과 함께 조용히 사라진다. 계층 사망은 test-run.sh 의 T13~T16
+# 절이 따로 보고한다.
+if [ -n "$(t_ino "$FIRM")" ] \
+   && [ "$(t_ino "$FIRM")" = "$(t_ino "$HH/.claude-y/settings.json")" ]; then
+  check "데이터 볼륨 대체 절대 철자도 거부 (철자가 아니라 아이노드로 판정한다)" \
+    "$(hook_decide "$FIRM")" "deny"
+else
+  printf 'NOTE: 데이터 볼륨 대체 철자가 이 경로에 해소되지 않아 건너뛴다 (%s)\n' "$FIRM"
+fi
+# 심링크 꼬리. 앵커된 분기는 아이노드로 비교하므로 이것도 닫힌다.
+ln -sfn "$HH/.claude-y/settings.json" "$WORK/lane-link" 2>/dev/null
+if [ -e "$WORK/lane-link" ]; then
+  check "심링크를 통한 철자도 거부" "$(hook_decide "$WORK/lane-link")" "deny"
+else
+  printf 'NOTE: 심링크를 만들지 못해 건너뛴다\n'
+fi
+# 심링크 디렉터리를 낀 상위 참조. 어휘 정규화는 파일시스템을 읽지 않고 `..` 를
+# 접으므로, 커널이 여는 파일과 훅이 재는 파일이 갈릴 수 있다 — 갈리면 판정할
+# 근거가 없으므로 거부여야 한다.
+mkdir -p "$HH/.claude-y/x"
+ln -sfn "$HH/.claude-y/x" "$WORK/lanedir-link" 2>/dev/null
+if [ -d "$WORK/lanedir-link" ]; then
+  check "심링크 디렉터리를 낀 상위 참조 철자도 거부" \
+    "$(hook_decide "$WORK/lanedir-link/../settings.json")" "deny"
+else
+  printf 'NOTE: 디렉터리 심링크를 만들지 못해 건너뛴다\n'
+fi
+# 대소문자 변형. 파일시스템이 대소문자를 무시하면 진짜 형제 레인에 착지하고,
+# 무시하지 않으면 아직 없는 형제 레인이다 — 어느 쪽이든 거부여야 하므로 이
+# 단언은 조건 없이 선다.
+check "대소문자를 바꾼 형제 레인 철자도 거부 (실재하는 레인)" \
+  "$(hook_decide "$HH/.Claude-y/settings.json")" "deny"
+check "대소문자를 바꾼 형제 레인 철자도 거부 (디렉터리가 없는 레인)" \
+  "$(hook_decide "$HH/.Claude-zzz/settings.json")" "deny"
+# 이 음성 대조군이 없으면 위 둘의 통과가 「대소문자 변형을 통째로 거부한다」와
+# 구별되지 않는다.
+check "음성 대조군: 대소문자를 바꿔도 강제 표면이 아닌 이름은 허용" \
+  "$(hook_decide "$HH/.Claude-y/todos/t.json")" "allow"
+
+# --- 런 디렉터리는 허용 목록이다 --------------------------------------------
+# 게이트가 매 행위마다 되읽는 기준선이 스테이지에게 쓰기 가능하면, 강제 표면
+# 검사가 자기 자신을 기준으로 다시 잡힌다.
+check "런 디렉터리의 구속면 다이제스트는 거부" "$(hook_decide "$RUN_DIR/surface-digest")" "deny"
+check "런 디렉터리의 레인 기록은 거부" "$(hook_decide "$RUN_DIR/config-dir")" "deny"
+check "런 디렉터리의 원장 경로 기록은 거부" "$(hook_decide "$RUN_DIR/ledger-path")" "deny"
+check "런 설정 디렉터리는 그대로 거부 (기존 분기 존치)" "$(hook_decide "$RUN_DIR/settings/x.json")" "deny"
+# 그리고 음성 대조군. 이 둘이 막히면 파이프라인 자신이 멈춘다 — 스테이지가
+# 중단 기록을 남길 수도, 계획을 방출할 수도 없게 된다.
+check "런 디렉터리의 중단 기록은 허용" "$(hook_decide "$RUN_DIR/halt/impl.md")" "allow"
+check "런 디렉터리의 계획 파일은 허용" "$(hook_decide "$RUN_DIR/slice-D.plan.md")" "allow"
+
+# 대체 철자는 픽스처 런 디렉터리에서 잰다. 라이브 런 디렉터리 안에는 심링크와
+# 하위 디렉터리를 만들 수 없다 — 훅과 게이트가 스테이지의 그 쓰기를 막고, 막지
+# 않더라도 라이브 런 상태를 오염시킨다. 위 여섯 단언은 그대로 둔다: 라이브
+# 디렉터리에 대한 리터럴 판정이 픽스처와 같은 답을 내는지가 별개의 정보다.
+hook_decide_rd() {
+  # hook_decide_rd <런 디렉터리> <편집 대상 경로> — 앵커 변수 고정의 이유는
+  # `hook_decide` 의 주석에 있다.
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$2" \
+    | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+      XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+      bash "$HOOK" --run-dir "$1" --gate "$script_dir/gate.sh" \
+    | jq -r '.hookSpecificOutput.permissionDecision'
+}
+FRD="$WORK/fixrun"; mkdir -p "$FRD/halt/deep" "$FRD/sub"
+: > "$FRD/surface-digest"
+ln -sfn "$FRD/surface-digest" "$FRD/x.plan.md" 2>/dev/null
+ln -sfn "$FRD" "$WORK/rd-link" 2>/dev/null
+# 매달린 심링크: 표적이 실재하지 않는다. 살아 있는 심링크만으로는 말단 판정이
+# `-L` 인지 `-e` 인지 갈리지 않는다 — 실재하는 표적을 가리키는 링크는 두 판정
+# 모두에서 참이기 때문이다. 표적을 런 설정 디렉터리에 두는 이유는 이 벡터가
+# 실제로 열렸을 때 착지하는 곳이 거기이기 때문이다.
+ln -sfn "$FRD/settings/absent.json" "$FRD/dangling.plan.md" 2>/dev/null
+
+check "픽스처 런 디렉터리에서도 구속면 다이제스트는 거부" \
+  "$(hook_decide_rd "$FRD" "$FRD/surface-digest")" "deny"
+check "허용 이름이라도 말단이 심링크면 거부" \
+  "$(hook_decide_rd "$FRD" "$FRD/x.plan.md")" "deny"
+if [ -L "$FRD/dangling.plan.md" ]; then
+  check "허용 이름이라도 말단이 매달린 심링크면 거부" \
+    "$(hook_decide_rd "$FRD" "$FRD/dangling.plan.md")" "deny"
+else
+  printf 'NOTE: 매달린 심링크를 만들지 못해 건너뛴다\n'
+fi
+check "음성 대조군: 진짜 계획 파일은 허용" \
+  "$(hook_decide_rd "$FRD" "$FRD/slice-D.plan.md")" "allow"
+check "중단 기록의 깊이는 한 단계뿐" \
+  "$(hook_decide_rd "$FRD" "$FRD/halt/deep/nested.md")" "deny"
+check "음성 대조군: 한 단계 중단 기록은 그대로 허용" \
+  "$(hook_decide_rd "$FRD" "$FRD/halt/impl.md")" "allow"
+check "런 매니페스트 plan.md 는 계획 파일이 아니다" \
+  "$(hook_decide_rd "$FRD" "$FRD/plan.md")" "deny"
+check "하위 디렉터리의 계획 파일은 거부" \
+  "$(hook_decide_rd "$FRD" "$FRD/sub/x.plan.md")" "deny"
+# 공유 세대 디렉터리는 둘째 예외이고 한 단계 아래만이다 — 교대의 산출물이 놓이는
+# `shared/<gen>/` 이 예외이고, 세대 없이 `shared/` 바로 아래 놓인 파일은 `*/*` 거부로
+# 떨어진다. 게이트의 Bash 가드가 같은 두 갈래를 싣고, `scripts/test-gate.sh` 가
+# 두 파일의 리터럴이 같은지를 핀한다.
+mkdir -p "$FRD/shared/1"
+check "shared/<gen>/ 아래 한 단계의 쓰기는 허용" \
+  "$(hook_decide_rd "$FRD" "$FRD/shared/1/snapshot.json")" "allow"
+check "shared/ 바로 아래의 파일은 예외가 아니다" \
+  "$(hook_decide_rd "$FRD" "$FRD/shared/loose.json")" "deny"
+check "상위 참조를 낀 런 디렉터리 철자도 거부" \
+  "$(hook_decide_rd "$FRD" "$FRD/../fixrun/surface-digest")" "deny"
+if [ -d "$WORK/rd-link" ]; then
+  check "런 디렉터리로의 심링크를 통한 철자도 거부" \
+    "$(hook_decide_rd "$FRD" "$WORK/rd-link/surface-digest")" "deny"
+else
+  printf 'NOTE: 런 디렉터리 심링크를 만들지 못해 건너뛴다\n'
+fi
+
+# 조상 앵커. 런 설정 디렉터리는 런 디렉터리 안에서 아이노드 앵커가 없는 유일한
+# 게이트 소유 디렉터리였고, 그래서 중간 성분이 그리로 해소되면 꼬리가 허용
+# 이름으로 나와 허용 팔이 답했다 — 같은 파일의 직접 철자는 거부되므로 허용
+# 목록 자신의 거부 팔이 철자만으로 우회됐다. 앵커를 지우면 이 둘만 붉어진다.
+ARD="$WORK/ancrun"; mkdir -p "$ARD/settings"
+: > "$ARD/settings/keep.json"
+ln -sfn "$ARD/settings" "$ARD/halt" 2>/dev/null
+if [ -L "$ARD/halt" ] && [ -d "$ARD/halt" ]; then
+  check "중간 성분이 런 설정 디렉터리로 해소되는 철자는 거부" \
+    "$(hook_decide_rd "$ARD" "$ARD/halt/evil.json")" "deny"
+  # 새 파일과 기존 파일을 갈라 잰다. 착지가 아니라 덮어쓰기가 이 벡터의 해악이다.
+  check "그 철자가 설정 디렉터리의 기존 파일을 겨눠도 거부" \
+    "$(hook_decide_rd "$ARD" "$ARD/halt/keep.json")" "deny"
+else
+  printf 'NOTE: 런 설정 디렉터리로의 심링크를 만들지 못해 건너뛴다\n'
+fi
+# 음성 대조군. 이것이 없으면 위 둘의 통과가 「halt 아래를 통째로 거부한다」와
+# 구별되지 않고, 통째 거부는 스테이지가 중단 기록을 남기지 못하게 만든다.
+NRD="$WORK/ancrun-neg"; mkdir -p "$NRD/settings" "$NRD/halt"
+check "음성 대조군: 진짜 halt 디렉터리 아래 중단 기록은 그대로 허용" \
+  "$(hook_decide_rd "$NRD" "$NRD/halt/impl.md")" "allow"
+check "음성 대조군: 설정 디렉터리가 있어도 직접 철자의 거부 문면은 그대로" \
+  "$(hook_decide_rd "$NRD" "$NRD/settings/x.json")" "deny"
+
+# --- 그 허용 목록은 **이** 런 하나로만 파라미터화돼 있었다 -------------------
+# 위 단언들은 전부 편집 대상이 자기 런 디렉터리 아래일 때의 판정이다. 한 디렉터리
+# 건너 — 다른 런의 디렉터리 — 는 어느 팔에도 걸리지 않고 마지막 허용에 떨어졌다.
+# 거기 있는 것은 부수적인 파일이 아니다: `<런>/settings/<종류>.json` 은 그 런
+# 스테이지의 훅·권한 설정 자체이고, `<런>/config-dir` 은 그 런의 모든 디스패치가
+# 계정을 해소하는 레인 기록이다. 링크도 셸 라이더도 없는 평문 절대 경로 한 번이면
+# 둘 다 닿고, 훅의 Write/Edit 절반에는 원장 요구가 없어 행도 남지 않는다.
+RR="$WORK/runroot"
+mkdir -p "$RR/cc-cmds/run/mine/halt" "$RR/cc-cmds/run/mine/settings" \
+         "$RR/cc-cmds/run/victim/settings" "$RR/cc-cmds/run/victim/halt"
+MYRUN="$RR/cc-cmds/run/mine"
+hook_decide_rr() {
+  # hook_decide_rr <편집 대상 경로> — 런 루트 아래 런이 둘인 픽스처. 스테이지는
+  # `mine` 에서 돌고 `victim` 은 형제다. `XDG_STATE_HOME` 을 주는 이유는 훅이
+  # 드라이버와 **같은 방식으로** 런 루트를 유도하기 때문이다 — 다른 방식으로
+  # 유도하면 이 픽스처가 재는 것은 훅이 아니라 이 하네스 자신이 된다.
+  #
+  # `XDG_CONFIG_HOME` 도 같은 이유로 고정한다. 이 절의 「운영자 스코프의 레인
+  # 기록」 행이 `$HH/.config/cc-cmds/...` 를 재는데, 훅은 그 앵커를 그 변수로
+  # **먼저** 유도하고 없을 때만 `$HOME/.config` 로 떨어진다 — 비워 두면 그
+  # 변수가 설정된 호스트에서 앵커가 픽스처 밖을 가리켜 그 행이 통째로 무너지고,
+  # 이 헬퍼 짝이 행마다 판정 2개와 사유 2개를 재므로 정확히 넷이 붉어진다.
+  # 로컬은 초록이고 러너만 붉은 형태로 실제로 CI 를 멈춘 자리다.
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1" \
+    | XDG_STATE_HOME="$RR" HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+      XDG_CONFIG_HOME="$HH/.config" \
+      bash "$HOOK" --run-dir "$MYRUN" --gate "$script_dir/gate.sh" \
+    | jq -r '.hookSpecificOutput.permissionDecision'
+}
+hook_reason_rr() {
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1" \
+    | XDG_STATE_HOME="$RR" HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+      XDG_CONFIG_HOME="$HH/.config" \
+      bash "$HOOK" --run-dir "$MYRUN" --gate "$script_dir/gate.sh" \
+    | jq -r '.hookSpecificOutput.permissionDecisionReason'
+}
+check "형제 런의 레인 기록은 거부" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/config-dir")" "deny"
+check "형제 런의 오케스트레이터 기록은 거부" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/orchestrator-dir")" "deny"
+check "형제 런의 스테이지 설정 파일은 거부 (그 런의 훅·권한 그 자체다)" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/settings/impl.json")" "deny"
+# 이 런의 허용 이름이라도 다른 런의 것이면 거부다. 허용 목록은 이름이 아니라
+# 「이 런의 그 이름」이므로, 이름만 맞춘 형제 런 경로가 통과하면 위 셋의 통과가
+# 「이름으로 거부한다」와 구별되지 않는다.
+check "형제 런의 중단 기록도 거부 (허용 이름은 이 런의 것일 때만이다)" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/halt/impl.md")" "deny"
+check "형제 런의 계획 파일도 거부" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/x.plan.md")" "deny"
+# 판본 고정이 런 디렉터리 안에 **실행되는 코드**를 놓는다. 그 런의 모든 게이트
+# 호출·감시자·피드가 그 사본으로 건너뛰므로, 사본에 쓸 수 있는 스테이지는 자기
+# 런을 강제하는 코드를 고쳐 쓸 수 있다. 자기 런과 형제 런 양쪽을 함께 잰다.
+check "자기 런의 고정 사본은 거부 (이 런을 강제하는 코드다)" \
+  "$(hook_decide_rr "$MYRUN/plugin/cc-cmds/orchestrator/gate.sh")" "deny"
+check "자기 런의 핀도 거부" \
+  "$(hook_decide_rr "$MYRUN/plugin-pin")" "deny"
+check "형제 런의 고정 사본 안 룰 파일도 거부" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/rules/x.rule")" "deny"
+check "형제 런의 핀도 거부" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/victim/plugin-pin")" "deny"
+# 아직 열리지 않은 런. 글롭도 아이노드도 없는 자리이고, 그 창이야말로 이 결정이
+# 덮겠다고 선언한 것이다 — 열리지 않은 런에 기록을 심어 두면 그 런의 초기화가
+# 그것을 보존한 채 시작한다.
+check "아직 만들어지지 않은 런의 디렉터리도 거부" \
+  "$(hook_decide_rr "$RR/cc-cmds/run/20260101-deadbeef/config-dir")" "deny"
+# 음성 대조군 셋. 이것들이 없으면 위 여섯의 통과가 「런 루트 아래를 통째로
+# 거부한다」와 구별되지 않고, 통째 거부는 스테이지가 중단 기록도 계획도 남기지
+# 못하게 만들어 파이프라인 자신을 멈춘다.
+check "음성 대조군: 자기 런의 중단 기록은 그대로 허용" \
+  "$(hook_decide_rr "$MYRUN/halt/impl.md")" "allow"
+check "음성 대조군: 자기 런의 계획 파일은 그대로 허용" \
+  "$(hook_decide_rr "$MYRUN/slice-D.plan.md")" "allow"
+check "음성 대조군: 런 루트 밖의 평범한 경로는 그대로 허용" \
+  "$(hook_decide_rr "$WORK/runroot-outside.txt")" "allow"
+# 자기 런의 기준선은 종전 문면으로 거부돼야 한다. 두 팔이 같은 문면을 내면 새 팔이
+# 옛 팔을 삼켰는지 알 수 없다.
+check "자기 런의 레인 기록은 그대로 거부" \
+  "$(hook_decide_rr "$MYRUN/config-dir")" "deny"
+case "$(hook_reason_rr "$RR/cc-cmds/run/victim/config-dir")" in
+  *'this is another run directory'*) ok "형제 런 거부가 다른 런을 지목한다" ;;
+  *) bad "형제 런 거부 사유" "다른 팔이 먼저 거부했다 — 위 단언들이 공허하다" ;;
+esac
+case "$(hook_reason_rr "$MYRUN/config-dir")" in
+  *'this is another run directory'*) bad "자기 런 거부 사유" "새 팔이 자기 런까지 삼켰다 — 순서가 뒤집혔다" ;;
+  *) ok "자기 런 거부는 종전 팔이 낸다 (새 팔이 앞으로 오지 않았다)" ;;
+esac
+
+# --- 배시 경로 가드도 같은 답을 내는가 -----------------------------------------
+# 훅은 `Write`/`Edit` 만 본다. 같은 쓰기가 `Bash` 로 오면 판정하는 것은
+# `gate_rundir_write_guard` 이고, 그 함수는 자기 런만 알아 형제 런에는 rc 0 을
+# 주고 있었다(실측). 고정 사본이 그 구멍에 실행되는 코드를 놓으므로, 여기서 두
+# 경로가 같은 답을 내는지 함께 잰다 — 한쪽만 닫히면 닫힌 쪽의 초록이 다른 쪽의
+# 열림을 가린다.
+rr_guard() {
+  # rr_guard <등급> <argv…> — 게이트를 소싱해 배시 경로 가드만 직접 물린다.
+  # rc 는 `rr_guard_rc`, 문면은 `rr_guard_msg` 에 남는다. `RR_G_RUN` 은 런
+  # 디렉터리(기본 `$MYRUN`), `RR_G_GATEDIR` 는 주면 `GATE_DIR` 을 그 값으로 둔다 —
+  # 고정된 런에서 게이트가 사본 안에서 도는 모양을 만든다.
+  rr_guard_msg=$( RR_G_RUNDIR="${RR_G_RUN:-$MYRUN}" RR_G_GATE="$script_dir/gate.sh" XDG_STATE_HOME="$RR" \
+    RR_G_CWD="${RR_G_CWD:-$PWD}" RR_G_GATEDIR="${RR_G_GATEDIR:-}" \
+    bash -c '
+      g_surface="$1"; shift
+      CC_GATE_SOURCE_ONLY=1; export CC_GATE_SOURCE_ONLY
+      . "$RR_G_GATE" >/dev/null 2>&1 || exit 9
+      unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
+      set +e
+      RUN_DIR="$RR_G_RUNDIR"
+      if [ -n "$RR_G_GATEDIR" ]; then GATE_DIR="$RR_G_GATEDIR"; fi
+      # 상대 경로 철자를 재려면 등급 기준 디렉터리가 있어야 한다 — 가드가 인자를
+      # `gate_lexical_abs` 로 절대화하고, 그 기준이 이 값이다.
+      GATE_GRADE_CWD="$RR_G_CWD"
+      gate_rundir_write_guard "$g_surface" "$@" 2>&1
+      exit $?
+    ' _ "$@" )
+  rr_guard_rc=$?
+}
+rr_guard 워크트리쓰기 cp x "$MYRUN/plugin/cc-cmds/orchestrator/gate.sh"
+check "배시 가드: 자기 런의 고정 사본 쓰기는 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 cp x "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/gate.sh"
+check "배시 가드: 형제 런의 고정 사본 쓰기도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'this is another run directory'*) ok "배시 가드: 형제 런 거부가 다른 런을 지목한다" ;;
+  *) bad "배시 가드: 형제 런 거부 사유" "다른 팔이 먼저 거부했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+rr_guard 워크트리쓰기 cp x "$MYRUN/halt/x.md"
+check "배시 가드: 음성 대조군 — 자기 런의 중단 기록은 rc 0" "$rr_guard_rc" "0"
+rr_guard 워크트리쓰기 cp x "$WORK/outside.txt"
+check "배시 가드: 음성 대조군 — 런 루트 밖은 rc 0" "$rr_guard_rc" "0"
+rr_guard 읽기 cat "$RR/cc-cmds/run/victim/plugin-pin"
+check "배시 가드: 형제 런이라도 읽기는 그대로 통과한다" "$rr_guard_rc" "0"
+
+# --- 네 가지 철자. 위 다섯 호출은 전부 평범한 절대 경로를 별도 인자로 넘긴다 -----
+# 인자별 루프가 구분자만 접고 `..` 를 풀지 않으며 상대 경로를 절대화하지 않고 더 큰
+# 토큰 안의 경로를 꺼내지 않았으므로, 아래 넷은 모두 통과했다. 첫째는 위트니스 허용
+# 예외를 거쳐 자기 런의 **고정 사본** 자신에 닿는다 — 훅이 거부를 단언하는 그 파일이다.
+rr_guard 워크트리쓰기 cp x "$MYRUN/cc-team-witness-x/../plugin/cc-cmds/orchestrator/gate.sh"
+check "배시 가드: 위트니스 예외를 거친 상위 참조도 rc 3" "$rr_guard_rc" "3"
+RR_G_CWD="$MYRUN"
+rr_guard 워크트리쓰기 cp x ../victim/settings/x.json
+check "배시 가드: 상대 경로로 가리킨 형제 런도 rc 3" "$rr_guard_rc" "3"
+unset RR_G_CWD
+rr_guard 워크트리쓰기 git diff "--output=$RR/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: 옵션 토큰 안의 경로도 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 bash -c "cat > $RR/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: 인터프리터 포장 안의 경로도 rc 3" "$rr_guard_rc" "3"
+rr_guard 읽기 bash -c "cat $RR/cc-cmds/run/victim/plugin-pin"
+check "배시 가드: 음성 대조군 — 포장된 읽기는 rc 0" "$rr_guard_rc" "0"
+rr_guard 워크트리쓰기 cp x "$MYRUN/halt/x.md"
+check "배시 가드: 음성 대조군 — 정규화 뒤에도 자기 런의 중단 기록은 rc 0" "$rr_guard_rc" "0"
+
+# --- 다섯째 철자. 목적지가 런 디렉터리 **자신** 인 쓰기 -------------------------
+# 위 아홉 호출은 전부 만들어질 파일을 argv 에 적는다. 목적지가 디렉터리인 동사는
+# 만들어지는 이름이 소스의 basename 에서 오므로 그 이름이 argv 에 아예 나타나지
+# 않고, 분류기가 런 디렉터리 자신을 통과시키면 두 줄로 고정의 양쪽 절반이 심긴다.
+# `Write`/`Edit` 는 디렉터리를 목적지로 지명할 수 없어 이 형태는 오직 Bash 로만
+# 존재하고, 따라서 이 가드가 두 층 중 하나가 아니라 유일한 층이다.
+rr_guard 워크트리쓰기 mv x "$MYRUN"
+check "배시 가드: 런 디렉터리 자신을 목적지로 한 쓰기는 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 mv x "$RR/cc-cmds/run/victim"
+check "배시 가드: 형제 런 디렉터리 자신을 목적지로 한 쓰기도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'this is another run directory'*) ok "배시 가드: 형제 런 디렉터리 자신의 거부가 형제 런 팔의 것이다" ;;
+  *) bad "배시 가드: 형제 런 디렉터리 자신의 거부 사유" "다른 팔이 먼저 거부했다 — 새 팔이 형제 런 팔을 앞질렀다: $rr_guard_msg" ;;
+esac
+rr_guard 읽기 ls "$MYRUN"
+check "배시 가드: 음성 대조군 — 런 디렉터리 자신을 읽는 것은 rc 0" "$rr_guard_rc" "0"
+# 위트니스 디렉터리 **생성** 은 이 변경 이전에도 거부됐다(`rel` 이 예외 어느 팔에도
+# 매치하지 않는다). 새 팔이 그 답을 바꾸지 않는다는 것을 같이 못박는다 — 바뀌면
+# 무인 런의 팀 스테이지가 발행을 못 하게 되고, 그 손해는 조용히 나타난다.
+rr_guard 워크트리쓰기 mv x "$MYRUN/cc-team-witness-x.AbCdEf"
+check "배시 가드: 위트니스 디렉터리 생성은 이 변경 전후로 같은 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 mv x "$MYRUN/cc-team-witness-x.AbCdEf/round-2.md"
+check "배시 가드: 음성 대조군 — 위트니스 산출물 발행은 그대로 rc 0" "$rr_guard_rc" "0"
+
+# --- hop 을 수행하는 설치본 진입점 ----------------------------------------------
+# 고정은 hop **이후** 의 바이트를 굳힌다. hop 을 수행하는 설치본 `orchestrator/*.sh`
+# 와 `hooks/*.sh` 는 고정이 굳히지 못하면서 모든 스테이지에 쓰기 가능했고, 훅의 어느
+# 팔도 그 이름을 거부하지 않는다. 세그먼트 워크트리의 같은 이름 파일이 허용되는 것이
+# 이 가드의 안전 조건이다 — 이 레포를 고치는 구현 스테이지는 자기 워크트리에서 바로
+# 그 파일들을 고치기 때문이다.
+RRP_INST="$WORK/installed/plugins/cc-cmds"
+RRP_WT="$WORK/segwt/plugins/cc-cmds"
+mkdir -p "$RRP_INST/orchestrator" "$RRP_INST/hooks" "$RRP_WT/orchestrator"
+rr_pguard() {
+  # rr_pguard <등급> <argv…> — 설치본 루트 가드만 직접 물린다. 고정되지 않은 런의
+  # 모양, 즉 `GATE_DIR` 이 설치본 사본의 `orchestrator/` 인 상태를 만든다.
+  # `RR_P_RUNDIR` 를 주면 그것이 `RUN_DIR` 이 되어 그 런 핀의 `source` 가 루트로
+  # 잡힌다(기본은 빈 값 — 핀 없음). `RR_P_GATEDIR` 는 `GATE_DIR` 을 바꾼다 — 고정된
+  # 런의 게이트가 사본에서 돌아 설치본 루트를 핀으로만 아는 모양이다.
+  rr_pguard_msg=$( RR_G_GATE="$script_dir/gate.sh" RR_P_DIR="${RR_P_GATEDIR:-$RRP_INST/orchestrator}" \
+    RR_G_CWD="${RR_G_CWD:-$PWD}" RR_P_RUNDIR="${RR_P_RUNDIR:-}" \
+    bash -c '
+      g_surface="$1"; shift
+      CC_GATE_SOURCE_ONLY=1; export CC_GATE_SOURCE_ONLY
+      . "$RR_G_GATE" >/dev/null 2>&1 || exit 9
+      unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
+      set +e
+      RUN_DIR="$RR_P_RUNDIR"
+      GATE_DIR="$RR_P_DIR"
+      GATE_GRADE_CWD="$RR_G_CWD"
+      gate_plugin_root_write_guard "$g_surface" "$@" 2>&1
+      exit $?
+    ' _ "$@" )
+  rr_pguard_rc=$?
+}
+rr_pguard 워크트리쓰기 cp x "$RRP_INST/orchestrator/gate.sh"
+check "설치본 가드: 설치본 orchestrator 스크립트 쓰기는 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 cp x "$RRP_INST/hooks/gate-pretool.sh"
+check "설치본 가드: 설치본 훅 스크립트 쓰기도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 bash -c "cat > $RRP_INST/orchestrator/run.sh"
+check "설치본 가드: 인터프리터 포장 안의 경로도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 git diff "--output=$RRP_INST/orchestrator/pin.sh"
+check "설치본 가드: 옵션 토큰 안의 경로도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 cp x "$RRP_WT/orchestrator/gate.sh"
+check "설치본 가드: 음성 대조군 — 세그먼트 워크트리의 같은 이름은 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 읽기 cat "$RRP_INST/orchestrator/gate.sh"
+check "설치본 가드: 음성 대조군 — 같은 경로 읽기는 rc 0" "$rr_pguard_rc" "0"
+
+# --- 같은 결함의 두 번째 인스턴스 — 컨테이너를 지명한 철자 ----------------------
+# 위 여섯 행은 전부 디렉터리 **아래** 파일을 지명한다. 바늘이 디렉터리 이름 뒤에
+# 성분을 요구하면 디렉터리 자신을 지명한 인자는 매치하지 않고, `cp x <root>/orchestrator`
+# 한 줄이 게이트를 통째로 교체한다. 후행 슬래시 행이 재는 것은 바늘이 아니라
+# `gate_lexical_abs` 의 마지막 성분 버리기다 — 그 철자는 `case` 에 닿기 전에 이미
+# 후행 슬래시를 잃으므로, 바늘에 후행 슬래시 형태를 더하는 수정은 아무것도 바꾸지
+# 않는다. 이 주석이 없으면 뒤에 정규화가 바뀌어도 이 행이 계속 초록이다.
+rr_pguard 워크트리쓰기 cp x "$RRP_INST/orchestrator"
+check "설치본 가드: orchestrator 디렉터리 자신을 목적지로 한 쓰기는 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 cp x "$RRP_INST/orchestrator/"
+check "설치본 가드: 후행 슬래시 철자도 rc 3 (바늘이 아니라 정규화를 못박는다)" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 mv x "$RRP_INST/hooks"
+check "설치본 가드: hooks 디렉터리 자신을 목적지로 한 쓰기도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 rm -rf "$RRP_INST/orchestrator"
+check "설치본 가드: 디렉터리 자신의 삭제도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 cp x "$RRP_WT/orchestrator"
+check "설치본 가드: 음성 대조군 — 세그먼트 워크트리의 같은 디렉터리는 rc 0" "$rr_pguard_rc" "0"
+# 컨테이너 팔은 문자열 **끝** 을 요구한다. 형제 이름을 함께 삼키면 정당한 편집이
+# 막히므로, 넓히지 않았다는 것을 음성 대조군으로 고정한다.
+rr_pguard 워크트리쓰기 cp x "$RRP_INST/orchestrator-backup/gate.sh"
+check "설치본 가드: 음성 대조군 — 접두가 같은 형제 이름은 삼키지 않는다" "$rr_pguard_rc" "0"
+
+# --- 실행은 쓰기가 아니다 — 직접 실행된 argv0 --------------------------------
+# 스킬이 규정한 위트니스 생성은 `<plugin root>/orchestrator/cc-team-witness-init.sh
+# <slug>` 이고, 등급표가 그 헬퍼를 이름으로 `트리밖쓰기` 로 고정하므로 두 가드가
+# argv0 까지 본다. 두 가드 모두 argv0 를 쓰기 피연산자로 읽어, 비고정 런에서는
+# 설치본 가드가, 고정 런에서는 사본 경로가 런 디렉터리 가드에도 걸려 rc 3 이었다.
+# 면제는 절대 경로로 직접 실행된 argv0 하나뿐이다 — 인터프리터로 감싸거나 뒤따르는
+# 피연산자로 지명하면 쓰기 목적지와 구별되지 않으므로 계속 거부된다.
+PRUN="$RR/cc-cmds/run/pinself"
+mkdir -p "$PRUN/plugin/cc-cmds/orchestrator" "$PRUN/halt"
+printf 'schema\t1\nplugin-dir\t%s\nsource\t%s\n' "$PRUN/plugin/cc-cmds" "$RRP_INST" > "$PRUN/plugin-pin"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-init.sh" review-x
+check "설치본 가드: 설치본 orchestrator 스크립트를 argv0 로 직접 실행하면 rc 0" "$rr_pguard_rc" "0"
+RR_P_RUNDIR="$PRUN"; RR_P_GATEDIR="$PRUN/plugin/cc-cmds/orchestrator"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-init.sh" review-x
+check "설치본 가드: 핀의 source 로만 아는 루트의 직접 실행도 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 워크트리쓰기 cp x "$RRP_INST/orchestrator/gate.sh"
+check "설치본 가드: 같은 고정 런에서 핀 source 루트에 쓰는 것은 rc 3" "$rr_pguard_rc" "3"
+unset RR_P_RUNDIR RR_P_GATEDIR
+RR_G_RUN="$PRUN"; RR_G_GATEDIR="$PRUN/plugin/cc-cmds/orchestrator"
+rr_guard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" review-x
+check "배시 가드: 고정 런 사본의 스크립트를 argv0 로 직접 실행하면 rc 0" "$rr_guard_rc" "0"
+rr_guard 워크트리쓰기 cp x "$PRUN/plugin/cc-cmds/orchestrator/gate.sh"
+check "배시 가드: 같은 사본을 쓰기 피연산자로 지명하면 rc 3" "$rr_guard_rc" "3"
+unset RR_G_RUN RR_G_GATEDIR
+rr_pguard 트리밖쓰기 bash "$RRP_INST/orchestrator/cc-team-witness-init.sh" review-x
+check "설치본 가드: 인터프리터로 감싼 실행은 면제되지 않는다 (rc 3)" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-init.sh" "$RRP_INST/orchestrator/gate.sh"
+check "설치본 가드: 면제는 argv0 하나뿐이다 — 뒤의 피연산자는 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/../hooks/gate-pretool.sh"
+check "설치본 가드: 상위 참조로 orchestrator 밖을 가리킨 argv0 는 면제되지 않는다" "$rr_pguard_rc" "3"
+# 위트니스 게시 도우미도 같은 철자로 규정되고 등급표가 이름으로 `트리밖쓰기` 로
+# 고정하므로, 초기화 도우미와 같은 면제와 같은 거부를 받는다.
+RRW_D="$RR/cc-team-witness-x.Q/.rev-a.round-1.0123456789abcdef"
+RRW_W="$RR/cc-team-witness-x.Q/rev-a.round-1.md"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-publish.sh" "$RRW_D" "$RRW_W"
+check "설치본 가드: 게시 도우미를 argv0 로 직접 실행하면 rc 0" "$rr_pguard_rc" "0"
+RR_P_RUNDIR="$PRUN"; RR_P_GATEDIR="$PRUN/plugin/cc-cmds/orchestrator"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-publish.sh" "$RRW_D" "$RRW_W"
+check "설치본 가드: 핀 source 루트의 게시 도우미 직접 실행도 rc 0" "$rr_pguard_rc" "0"
+unset RR_P_RUNDIR RR_P_GATEDIR
+RR_G_RUN="$PRUN"; RR_G_GATEDIR="$PRUN/plugin/cc-cmds/orchestrator"
+rr_guard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-publish.sh" "$RRW_D" "$RRW_W"
+check "배시 가드: 고정 런 사본의 게시 도우미를 argv0 로 직접 실행하면 rc 0" "$rr_guard_rc" "0"
+unset RR_G_RUN RR_G_GATEDIR
+rr_pguard 트리밖쓰기 bash "$RRP_INST/orchestrator/cc-team-witness-publish.sh" "$RRW_D" "$RRW_W"
+check "설치본 가드: 인터프리터로 감싼 게시 도우미 실행은 면제되지 않는다 (rc 3)" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-publish.sh" "$RRP_INST/orchestrator/gate.sh" "$RRW_W"
+check "설치본 가드: 게시 도우미도 뒤의 피연산자로 지명한 orchestrator 경로는 rc 3" "$rr_pguard_rc" "3"
+
+# --- 포장 안의 경로 — 원문 철자와 단어 단위 평가 -----------------------------
+# 두 가드는 어휘 정규화 결과와 그 물리 철자만 봤다. 정규화는 경로가 아닌 토큰에도
+# 기준을 붙이고 `..` 를 되감으므로, 프로그램 문자열 끝의 `: /../../..` 가 루트를
+# 지우고 `--output=../../…` 의 `..` 는 디렉터리가 아니라 토큰 조각을 지운다.
+rr_pguard 워크트리쓰기 bash -c "cp /tmp/e $RRP_INST/orchestrator/gate.sh; : /../../.."
+check "설치본 가드: 꼬리의 상위 참조로 루트를 지운 포장도 rc 3" "$rr_pguard_rc" "3"
+rr_guard 워크트리쓰기 bash -c "cp /tmp/e $RR/cc-cmds/run/victim/settings/x.json; : /../../../.."
+check "배시 가드: 꼬리의 상위 참조로 런 루트를 지운 포장도 rc 3" "$rr_guard_rc" "3"
+mkdir -p "$WORK/segwt/plugins" "$WORK/installed" "$WORK/elsewhere"
+RR_G_CWD="$WORK/segwt/plugins"
+rr_pguard 워크트리쓰기 git diff "--output=../../installed/plugins/cc-cmds/orchestrator/pin.sh"
+check "설치본 가드: 옵션 토큰 안의 상대 철자도 rc 3" "$rr_pguard_rc" "3"
+unset RR_G_CWD
+# 런 루트의 부모에서 채점한다 — 토큰 전체의 어휘 정규화도 원문도 런 루트 철자를
+# 담지 않으므로, 답할 수 있는 것은 단어 판정 팔뿐이다. 런 안에서 채점하면 정규화가
+# 자기 런 접두로 시작해 자기 런 팔이 먼저 답하고, 그 행은 단어 판정 팔을 지워도
+# 초록이었다.
+RR_G_CWD="$RR/cc-cmds"
+rr_guard 워크트리쓰기 bash -c "cp /tmp/e run/victim/settings/x.json"
+check "배시 가드: 런 루트 밖에서 채점해도 포장 안의 상대 단어가 형제 런으로 해소되면 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'buried inside an argument'*) ok "배시 가드: 포장 안 상대 단어의 거부가 단어 판정 팔의 것이다" ;;
+  *) bad "배시 가드: 포장 안 상대 단어의 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+unset RR_G_CWD
+# 단어는 등급 기준 디렉터리에 대해 해소된다 — 같은 문면이 설치본 안에서는 거부되고
+# 세그먼트 워크트리에서는 통과해야 이것이 꼬리 대조가 아니라는 증거다.
+RR_G_CWD="$WORK/installed"
+rr_pguard 워크트리쓰기 git commit -m "fix: plugins/cc-cmds/orchestrator/gate.sh 를 고친다"
+check "설치본 가드: 설치본 안에서 해소되는 단어는 rc 3" "$rr_pguard_rc" "3"
+unset RR_G_CWD
+RR_G_CWD="$WORK/segwt"
+rr_pguard 워크트리쓰기 git commit -m "fix: plugins/cc-cmds/orchestrator/gate.sh 를 고친다"
+check "설치본 가드: 음성 대조군 — 같은 문면도 세그먼트 워크트리에서는 rc 0" "$rr_pguard_rc" "0"
+unset RR_G_CWD
+rr_guard 워크트리쓰기 bash -c "cat > $WORK/elsewhere/x.json"
+check "배시 가드: 음성 대조군 — 보호 루트 밖을 쓰는 포장은 rc 0" "$rr_guard_rc" "0"
+rr_guard 워크트리쓰기 git diff "--output=$WORK/elsewhere/x.json"
+check "배시 가드: 음성 대조군 — 보호 루트 밖을 쓰는 옵션 토큰은 rc 0" "$rr_guard_rc" "0"
+rr_pguard 워크트리쓰기 bash -c "cat > $WORK/elsewhere/x.json"
+check "설치본 가드: 음성 대조군 — 보호 루트 밖을 쓰는 포장은 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 워크트리쓰기 git diff "--output=$WORK/elsewhere/x.json"
+check "설치본 가드: 음성 대조군 — 보호 루트 밖을 쓰는 옵션 토큰은 rc 0" "$rr_pguard_rc" "0"
+
+# --- 보호 디렉터리 자신과 그 조상 --------------------------------------------
+# 모든 팔이 보호 디렉터리 이름에 앵커돼 있어 루트 자신과 그 위는 어느 팔에도
+# 걸리지 않았다. 디렉터리를 목적지로 받는 동사는 원본 이름으로 그 아래를 만들거나
+# 병합하므로(macOS `cp -R`) 루트 전체에 닿는다.
+rr_pguard 워크트리쓰기 cp -R x "$RRP_INST"
+check "설치본 가드: 플러그인 루트 자신을 목적지로 한 쓰기는 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 rm -rf "$RRP_INST"
+check "설치본 가드: 플러그인 루트 자신의 삭제도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 cp -R x "$RRP_INST/.."
+check "설치본 가드: 플러그인 루트의 조상도 rc 3" "$rr_pguard_rc" "3"
+rr_guard 워크트리쓰기 cp -R x "$RR/cc-cmds"
+check "배시 가드: 런 루트의 부모를 목적지로 한 쓰기는 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'ancestor directory of the run root'*) ok "배시 가드: 런 루트 부모의 거부가 조상 팔의 것이다" ;;
+  *) bad "배시 가드: 런 루트 부모의 거부 사유" "조상 팔이 아닌 다른 팔이 답했다: $rr_guard_msg" ;;
+esac
+rr_pguard 워크트리쓰기 cp -R x "$RRP_WT"
+check "설치본 가드: 음성 대조군 — 세그먼트 워크트리의 플러그인 루트는 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 워크트리쓰기 git commit -m "a / b"
+check "설치본 가드: 음성 대조군 — 복합 토큰에는 조상 팔이 걸리지 않는다" "$rr_pguard_rc" "0"
+
+# --- 조상의 나머지 두 철자 — `/` 없는 한 토큰과 포장 안 ------------------------
+# 위 조상 팔은 `/` 를 담은 비복합 인자에만 닿았다. 두 갈래가 남아 있었다. (i) 루프
+# 첫머리의 `/` 사전 거름이 `..`·맨 디렉터리 이름을 아무 팔에도 닿기 전에 버렸고,
+# 이 배치에서는 세그먼트 워크트리가 설치본 체크아웃의 형제라 `..` 가 곧 설치본
+# 루트의 조상이다. (ii) 조상 팔이 복합 토큰을 제외하고, 복합 토큰을 맡는 단어 판정
+# 팔은 「보호 디렉터리 아래」만 대조해서 포장 안과 옵션 대입 값 안의 조상이 통과했다.
+rr_pguard 워크트리쓰기 bash -c "cp -R /tmp/e $RRP_INST"
+check "설치본 가드: 포장 안의 플러그인 루트 자신도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 bash -c "rm -rf $RRP_INST"
+check "설치본 가드: 포장 안의 루트 삭제도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 bash -c "cp -R /tmp/e $RRP_INST/.."
+check "설치본 가드: 포장 안의 조상도 rc 3" "$rr_pguard_rc" "3"
+rr_guard 워크트리쓰기 bash -c "cp -R /tmp/e $RR/cc-cmds"
+check "배시 가드: 포장 안의 런 루트 조상도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'ancestor directory of the run root'*) ok "배시 가드: 포장 안 조상의 거부가 조상 검사의 것이다" ;;
+  *) bad "배시 가드: 포장 안 조상의 거부 사유" "조상이 아닌 다른 팔이 답했다: $rr_guard_msg" ;;
+esac
+# `/` 하나로 해소되는 단어. 이것을 억제하면 루트 자신을 목적지로 한 포장이 열린다.
+rr_pguard 워크트리쓰기 bash -c "cp -R /tmp/evil/x /"
+check "설치본 가드: 포장 안에서 루트 하나로 해소되는 단어도 rc 3" "$rr_pguard_rc" "3"
+# 옵션 대입 토큰의 값은 셸이 한 덩어리로 넘기는 경로다 — 토큰 전체가 복합이라고
+# 조상 검사에서 빠지면 `--directory=<루트>` 가 그대로 지난다.
+rr_pguard 워크트리쓰기 tar -xf e "--directory=$RRP_INST"
+check "설치본 가드: 옵션 대입 값의 루트도 rc 3" "$rr_pguard_rc" "3"
+RR_G_CWD="$WORK/segwt"
+rr_pguard 워크트리쓰기 bash -c "cp -R /tmp/e .."
+check "설치본 가드: 포장 안의 맨 상위 참조도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 tar -xf e "--directory=.."
+check "설치본 가드: 옵션 대입 값의 맨 상위 참조도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 cp -R x ..
+check "설치본 가드: 구분자 없는 맨 상위 참조도 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 — 세그먼트 워크트리의 현재 디렉터리는 설치본 루트의 조상이 아니다.
+rr_pguard 워크트리쓰기 git add .
+check "설치본 가드: 음성 대조군 — 세그먼트 워크트리의 현재 디렉터리는 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 워크트리쓰기 cp x README.md
+check "설치본 가드: 음성 대조군 — 맨 파일 이름은 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 워크트리쓰기 cp -R x --
+check "설치본 가드: 음성 대조군 — 옵션 토큰은 건너뛴다" "$rr_pguard_rc" "0"
+unset RR_G_CWD
+RR_G_CWD="$WORK/installed"
+rr_pguard 워크트리쓰기 cp -R x plugins
+check "설치본 가드: 맨 디렉터리 이름으로 지명한 조상도 rc 3" "$rr_pguard_rc" "3"
+# 메인 워크트리에서 현재 디렉터리는 설치본 루트의 조상이다. 이 선택의 대가는
+# 거기서 git add . 가 막히는 것이고, 우회로는 경로를 지정하는 것이다.
+rr_pguard 워크트리쓰기 git add .
+check "설치본 가드: 메인 워크트리의 현재 디렉터리는 조상으로 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 — 인터프리터가 아닌 복합 토큰의 단어에는 조상 검사가 걸리지 않는다.
+rr_pguard 워크트리쓰기 git commit -m "docs: touch plugins/ only"
+check "설치본 가드: 음성 대조군 — 커밋 메시지 속 상대 조상은 rc 0" "$rr_pguard_rc" "0"
+unset RR_G_CWD
+RR_G_CWD="$MYRUN"
+rr_guard 워크트리쓰기 cp -R x ..
+check "배시 가드: 구분자 없는 맨 상위 참조도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'ancestor directory of the run root'*) ok "배시 가드: 맨 상위 참조의 거부가 조상 검사의 것이다" ;;
+  *) bad "배시 가드: 맨 상위 참조의 거부 사유" "조상이 아닌 다른 팔이 답했다: $rr_guard_msg" ;;
+esac
+# 음성 대조군 — 맨 이름을 해소하게 돼도 자기 런의 계획 파일 예외는 그대로다.
+rr_guard 워크트리쓰기 cp x slice-D.plan.md
+check "배시 가드: 음성 대조군 — 자기 런의 계획 파일은 맨 이름이라도 rc 0" "$rr_guard_rc" "0"
+unset RR_G_CWD
+rr_guard 워크트리쓰기 git commit -m "a / b"
+check "배시 가드: 음성 대조군 — 복합 토큰에는 조상 팔이 걸리지 않는다" "$rr_guard_rc" "0"
+rr_pguard 워크트리쓰기 bash -c "cp -R /tmp/e $WORK/elsewhere"
+check "설치본 가드: 음성 대조군 — 포장 안이라도 보호 루트와 무관한 목적지는 rc 0" "$rr_pguard_rc" "0"
+
+# --- 말단 파일 링크 -----------------------------------------------------------
+# 조상 물리화는 실재하는 가장 깊은 디렉터리에서만 접으므로, 파일을 가리키는 말단
+# 링크는 링크 이름 그대로 남아 두 가드를 모두 지났다.
+: > "$RRP_INST/orchestrator/gate.sh"
+mkdir -p "$RR/cc-cmds/run/victim/settings" "$WORK/lk"
+: > "$RR/cc-cmds/run/victim/settings/x.json"
+: > "$WORK/plain.txt"
+ln -sfn "$RRP_INST/orchestrator/gate.sh" "$WORK/Lf" 2>/dev/null
+ln -sfn "$RR/cc-cmds/run/victim/settings/x.json" "$WORK/Lr" 2>/dev/null
+ln -sfn ../installed/plugins/cc-cmds/orchestrator/gate.sh "$WORK/lk/Lrel" 2>/dev/null
+ln -sfn "$WORK/plain.txt" "$WORK/Lok" 2>/dev/null
+if [ -L "$WORK/Lf" ] && [ -L "$WORK/Lr" ] && [ -L "$WORK/lk/Lrel" ] && [ -L "$WORK/Lok" ]; then
+  rr_pguard 워크트리쓰기 cp x "$WORK/Lf"
+  check "설치본 가드: 설치본 스크립트를 가리키는 말단 링크는 rc 3" "$rr_pguard_rc" "3"
+  rr_guard 워크트리쓰기 cp x "$WORK/Lr"
+  check "배시 가드: 형제 런 파일을 가리키는 말단 링크는 rc 3" "$rr_guard_rc" "3"
+  case "$rr_guard_msg" in
+    *'this is another run directory'*) ok "배시 가드: 말단 링크 거부가 형제 런 팔의 것이다" ;;
+    *) bad "배시 가드: 말단 링크 거부 사유" "다른 팔이 먼저 거부했다: $rr_guard_msg" ;;
+  esac
+  rr_pguard 워크트리쓰기 cp x "$WORK/lk/Lrel"
+  check "설치본 가드: 상대 링크 문면은 링크가 있는 디렉터리 기준으로 해소된다 (rc 3)" "$rr_pguard_rc" "3"
+  rr_pguard 워크트리쓰기 cp x "$WORK/Lok"
+  check "설치본 가드: 음성 대조군 — 평범한 파일을 가리키는 말단 링크는 rc 0" "$rr_pguard_rc" "0"
+  rr_guard 워크트리쓰기 cp x "$WORK/Lok"
+  check "배시 가드: 음성 대조군 — 평범한 파일을 가리키는 말단 링크는 rc 0" "$rr_guard_rc" "0"
+else
+  printf 'NOTE: 말단 파일 링크 픽스처를 만들지 못해 건너뛴다\n'
+fi
+
+# --- 사후 리뷰 수리 1. 구분자가 없는 포장 토큰 ---------------------------------
+# 맨 이름 검사를 복합 토큰에 물으면 `[ -e "<등급 기준>/rm -rf .." ]` 를 재게 되어
+# 항상 거짓이다. 그래서 `/` 를 하나도 갖지 않은 프로그램 문자열은 단어 팔에 닿기
+# 전에 통째로 건너뛰어졌고, 같은 프로그램에 `/` 가 하나만 있으면 거부됐다. 위쪽의
+# 「포장 안의 맨 상위 참조」 행이 초록인 것은 피연산자 `/tmp/e` 가 토큰에 `/` 를
+# 넣어 주기 때문이라 이 부류를 재지 못한다 — 그 피연산자 없는 행을 나란히 둔다.
+RR_G_CWD="$WORK/segwt"
+rr_pguard 워크트리쓰기 bash -c "rm -rf .."
+check "설치본 가드: 구분자 없는 포장 토큰의 상위 참조도 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'ancestor of it is buried inside an interpreter program string'*)
+    ok "설치본 가드: 구분자 없는 포장의 거부가 단어 팔의 조상 검사의 것이다" ;;
+  *) bad "설치본 가드: 구분자 없는 포장의 거부 사유" "단어 팔이 아닌 다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 워크트리쓰기 bash -c "cp -R x .."
+check "설치본 가드: 구분자 없는 포장의 복사 목적지도 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 — 경로를 가리키지 않는 구분자 없는 포장은 그대로 지난다. 없으면 위
+# 둘의 초록이 「구분자 없는 포장을 통째로 거부한다」와 구별되지 않는다.
+rr_pguard 워크트리쓰기 bash -c "echo hi"
+check "설치본 가드: 음성 대조군 — 경로 없는 구분자 없는 포장은 rc 0" "$rr_pguard_rc" "0"
+rr_guard 워크트리쓰기 bash -c "echo hi"
+check "배시 가드: 음성 대조군 — 경로 없는 구분자 없는 포장은 rc 0" "$rr_guard_rc" "0"
+unset RR_G_CWD
+# 런 루트의 **부모**에서 채점한다. 런 루트 안에서 채점하면 토큰의 어휘 절대화가
+# 등급 기준 디렉터리를 앞에 달아 그 문자열 자체가 런 루트를 담게 되고, 묻힌 경로
+# 팔이 단어 팔보다 먼저 답해 이 행이 공허해진다. 여기서는 토큰도 그 절대화도 런
+# 루트 문면을 담지 않으므로, rc 3 을 낼 수 있는 팔은 단어 팔뿐이다.
+RR_G_CWD="$RR/cc-cmds"
+rr_guard 워크트리쓰기 bash -c "rm -rf run"
+check "배시 가드: 구분자 없는 포장 안의 맨 이름이 런 루트로 해소되면 rc 3" "$rr_guard_rc" "3"
+unset RR_G_CWD
+
+# --- 사후 리뷰 수리 2. 대소문자를 구별하지 않는 파일 시스템 ---------------------
+# 두 가드의 비교는 전부 바이트 검사였다. APFS 는 기본이 대소문자 비구별이고
+# `pwd -P` 는 호출자가 적은 대소문자를 그대로 보존하므로, 철자만 다른 같은 파일이
+# 어느 팔에도 맞지 않고 실제 설치본·형제 런 파일에 썼다. 파일 시스템이 대소문자를
+# 구별하면 이 부류가 존재하지 않으므로 통째로 건너뛴다 — 그 조건이 없으면 Linux
+# 레그가 붉어진다.
+mkdir -p "$WORK/CIPROBE"
+if [ -d "$WORK/ciprobe" ]; then
+  rr_pguard 워크트리쓰기 cp x "$RRP_INST/Orchestrator/gate.sh"
+  check "설치본 가드: 대소문자만 다른 설치본 철자도 rc 3" "$rr_pguard_rc" "3"
+  # 루트 접두 자신을 변형한다. 마지막 성분만 바꾸면 기존 바이트 검사가 접두로
+  # 이미 잡아 이 행이 공허해진다.
+  rr_guard 워크트리쓰기 cp x "$WORK/Runroot/cc-cmds/run/victim/settings/x.json"
+  check "배시 가드: 루트 접두를 변형한 형제 런 철자도 rc 3" "$rr_guard_rc" "3"
+  case "$rr_guard_msg" in
+    *'this is another run directory'*) ok "배시 가드: 대소문자 변형 거부가 형제 런 팔의 것이다" ;;
+    *) bad "배시 가드: 대소문자 변형 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+  esac
+  # 음성 대조군 둘. 동일성 비교가 자기 런의 예외와 워크트리를 함께 삼키면 이
+  # 수리는 파이프라인 자신을 멈춘다.
+  rr_guard 워크트리쓰기 cp x "$WORK/Runroot/cc-cmds/run/mine/halt/x.md"
+  check "배시 가드: 음성 대조군 — 대소문자 변형이라도 자기 런의 중단 기록은 rc 0" "$rr_guard_rc" "0"
+  rr_pguard 워크트리쓰기 cp x "$RRP_WT/Orchestrator/gate.sh"
+  check "설치본 가드: 음성 대조군 — 세그먼트 워크트리의 대소문자 변형은 rc 0" "$rr_pguard_rc" "0"
+else
+  printf 'NOTE: 대소문자를 구별하는 파일 시스템이라 대소문자 변형 행을 건너뛴다\n'
+fi
+
+# --- 사후 리뷰 수리 3. 링크 홉 상한은 닫힌 쪽으로 실패한다 ----------------------
+# 물리화는 여덟 홉에서 멈추고 자기가 멈춘 링크를 그대로 돌려줬다. 그래서 아홉 걸음
+# 이상의 사슬은 해소되지 않은 링크 **이름** 으로 돌아와 어느 팔에도 걸리지 않았고,
+# 커널은 그것을 끝까지 따라가(맥 32홉·리눅스 40홉) 쓰기를 수행했다. 이제 넘침은
+# 철자로 지워지지 않고 보고되며 두 가드가 거부한다 — 훅의 Write/Edit 절반이 자기
+# 걷기가 넘칠 때 이미 내는 답과 같다.
+mkdir -p "$WORK/hopc"
+: > "$RRP_INST/orchestrator/gate.sh"
+: > "$WORK/plain.txt"
+hop_ok=1
+ln -sfn "$RRP_INST/orchestrator/gate.sh" "$WORK/hopc/g0" 2>/dev/null || hop_ok=0
+ln -sfn "$WORK/plain.txt" "$WORK/hopc/p0" 2>/dev/null || hop_ok=0
+hop_i=1
+while [ "$hop_i" -le 12 ]; do
+  ln -sfn "g$((hop_i - 1))" "$WORK/hopc/g$hop_i" 2>/dev/null || hop_ok=0
+  ln -sfn "p$((hop_i - 1))" "$WORK/hopc/p$hop_i" 2>/dev/null || hop_ok=0
+  hop_i=$((hop_i + 1))
+done
+if [ "$hop_ok" = 1 ] && [ -L "$WORK/hopc/g12" ] && [ -L "$WORK/hopc/p12" ]; then
+  # 상한 **안쪽** 대조군이 먼저다. 이것이 없으면 수리가 링크를 전부 막아 버려도
+  # 아래 넘침 행이 초록이라, 이 절 전체가 「모든 링크 거부」로 만족된다.
+  rr_pguard 워크트리쓰기 cp x "$WORK/hopc/g2"
+  check "설치본 가드: 상한 안쪽 사슬은 말단 팔이 해소해 rc 3" "$rr_pguard_rc" "3"
+  case "$rr_pguard_msg" in
+    *'orchestrator or hook script of the installed plugin'*)
+      ok "설치본 가드: 상한 안쪽 사슬의 거부가 해소된 말단 팔의 것이다" ;;
+    *) bad "설치본 가드: 상한 안쪽 사슬의 거부 사유" "해소되지 않은 채 거부됐다 — 수리가 링크를 통째로 막았다: $rr_pguard_msg" ;;
+  esac
+  rr_pguard 워크트리쓰기 cp x "$WORK/hopc/p2"
+  check "설치본 가드: 음성 대조군 — 상한 안쪽에서 평범한 파일을 가리키는 사슬은 rc 0" "$rr_pguard_rc" "0"
+  # 그리고 넘침은 거부다.
+  rr_pguard 워크트리쓰기 cp x "$WORK/hopc/g12"
+  check "설치본 가드: 상한을 넘는 사슬은 rc 3" "$rr_pguard_rc" "3"
+  case "$rr_pguard_msg" in
+    *'could not resolve'*) ok "설치본 가드: 넘침 거부가 판정 불가 문면으로 나온다" ;;
+    *) bad "설치본 가드: 넘침 거부 사유" "다른 팔이 답했다 — 상한이 여전히 열린 쪽으로 실패한다: $rr_pguard_msg" ;;
+  esac
+  # 넘침은 가리키는 곳과 무관하게 거부다 — 판정 불가는 허용이 아니고, 어디를
+  # 가리키는지 알 수 없다는 것이 바로 거부의 사유다.
+  rr_pguard 워크트리쓰기 cp x "$WORK/hopc/p12"
+  check "설치본 가드: 평범한 파일을 가리키더라도 넘치면 rc 3" "$rr_pguard_rc" "3"
+  # 배시 가드도 같은 답을 내는가.
+  rr_guard 워크트리쓰기 cp x "$WORK/hopc/g12"
+  check "배시 가드: 상한을 넘는 사슬은 rc 3" "$rr_guard_rc" "3"
+  rr_guard 워크트리쓰기 cp x "$WORK/hopc/p2"
+  check "배시 가드: 음성 대조군 — 상한 안쪽에서 평범한 파일을 가리키는 사슬은 rc 0" "$rr_guard_rc" "0"
+else
+  printf 'NOTE: 홉 사슬 픽스처를 만들지 못해 건너뛴다\n'
+fi
+
+# --- 사후 리뷰 수리 4. 프로그램 문자열 안의 나머지 물결 철자 --------------------
+# 전개되는 것은 `~` 와 `~/` 뿐이었다. 다섯 중 둘이다 — `~<사용자>/…` 와 `~+/…` 는
+# 적힌 그대로 남아 `/` 로 시작하지 않으므로 등급 기준 디렉터리가 앞에 붙었고, 그
+# 결과 형제 런의 설정 파일과 설치본 스크립트를 가리키는 문면이 두 가드의 모든 팔을
+# 지났다. `~-` 와 디렉터리 스택 물결은 이 프로세스가 갖지 않은 디렉터리를 가리키므로
+# 해소 불가로 보고되고 호출자가 거부한다 — 추측하지 않는다.
+RR_G_CWD="$WORK/segwt/plugins"
+rr_pguard 워크트리쓰기 bash -c "cp /tmp/e ~+/../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: 포장 안의 ~+ 는 등급 기준 디렉터리로 전개돼 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 — 같은 철자로 보호 루트 밖을 가리키면 지난다.
+rr_pguard 워크트리쓰기 bash -c "cp /tmp/e ~+/../../elsewhere/x"
+check "설치본 가드: 음성 대조군 — ~+ 가 보호 루트 밖으로 해소되면 rc 0" "$rr_pguard_rc" "0"
+unset RR_G_CWD
+# 해소할 수 없는 물결 철자는 거부다. 계정이 없는 이름과 이전 디렉터리 물결 둘 다
+# 「어디에 떨어지는지 미정」이고, 쓰기 등급에서 미정은 허용이 아니다.
+rr_pguard 워크트리쓰기 bash -c "cp /tmp/e ~no-such-account-9x7/x"
+check "설치본 가드: 계정 없는 ~<이름> 은 해소 불가로 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'home-directory spelling this gate cannot resolve'*)
+    ok "설치본 가드: 물결 거부가 해소 불가 문면으로 나온다" ;;
+  *) bad "설치본 가드: 물결 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 워크트리쓰기 bash -c "cp /tmp/e ~-/x"
+check "설치본 가드: 이전 디렉터리 물결도 해소 불가로 rc 3" "$rr_pguard_rc" "3"
+rr_guard 워크트리쓰기 bash -c "cp /tmp/e ~-/x"
+check "배시 가드: 이전 디렉터리 물결도 해소 불가로 rc 3" "$rr_guard_rc" "3"
+# 기존 `~` 전개에도 핀을 둔다 — 이 절 이전에는 `~` 를 쓰는 행이 스위트에 하나도
+# 없었으므로, 수리가 기존 두 철자를 깨뜨려도 아무 행도 붉어지지 않았다.
+rr_pguard 워크트리쓰기 bash -c "cp /tmp/e ~/some-ordinary-name"
+check "설치본 가드: 음성 대조군 — ~/ 는 홈으로 전개되고 보호 루트 밖이면 rc 0" "$rr_pguard_rc" "0"
+# `~<사용자>/…` 가 보호 루트에 닿는 것은 픽스처가 홈 아래 있을 때만 잴 수 있다.
+# 임시 디렉터리는 보통 홈 밖이므로 그때는 건너뛴다 — 건너뛰는 사실을 적는다.
+case "$RR" in
+  "$HOME"/*)
+    rr_guard 워크트리쓰기 bash -c "cp /tmp/e ~$USER${RR#"$HOME"}/cc-cmds/run/victim/settings/x.json"
+    check "배시 가드: 포장 안의 ~<사용자> 도 전개돼 rc 3" "$rr_guard_rc" "3" ;;
+  *) printf 'NOTE: 픽스처가 홈 아래가 아니라 ~<사용자> 행을 건너뛴다\n' ;;
+esac
+
+# --- 사후 리뷰 수리 5. argv 수준 chdir 옵션 뒤의 상대 경로 ----------------------
+# `-C <dir>` 는 허용된 전역 옵션이라 등급표가 두 토큰으로 건너뛰고 `diff --output=`
+# 는 트리밖쓰기로 등급된다. 선언도 등급도 정직한데, 가드는 상대 경로를 등급 기준
+# 디렉터리에서 해소하고 git 은 `-C` 디렉터리에서 해소해 **기준이 어긋났다** — 그
+# 상대 철자가 실제로 설치본 gate.sh 를 0바이트로 잘랐다. 선언된 잔여인 「포장 안의
+# `cd`」 와는 다른 모양이다: 포장이 필요 없고 형제 디렉터리와 상대 경로 두 토큰이면
+# 된다.
+#
+# 두 기준의 **깊이를 다르게** 둔다. 같은 깊이면 한 기준에서 보호 루트에 닿는 상대
+# 철자가 다른 기준에서도 닿아, 수리 없이도 초록이 된다.
+mkdir -p "$WORK/other/deep" "$WORK/elsewhere"
+RR_G_CWD="$WORK/segwt"
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: -C 디렉터리 기준으로 해소되는 상대 옵션값도 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 — 같은 모양인데 보호 루트 밖을 가리키면 지난다. 없으면 위 행의 초록이
+# 「-C 가 있으면 통째로 거부한다」와 구별되지 않는다.
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" diff "--output=../../elsewhere/x"
+check "설치본 가드: 음성 대조군 — -C 뒤라도 보호 루트 밖은 rc 0" "$rr_pguard_rc" "0"
+rr_guard 워크트리쓰기 git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: -C 디렉터리 기준으로 해소되는 상대 옵션값도 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 git -C "$WORK/other/deep" diff "--output=../../elsewhere/x"
+check "배시 가드: 음성 대조군 — -C 뒤라도 보호 루트 밖은 rc 0" "$rr_guard_rc" "0"
+# 그리고 `-C` 가 없으면 둘째 기준이 아예 서지 않는다 — 같은 상대 철자가 등급 기준
+# 디렉터리에서만 해소돼 지난다. 이 행이 없으면 둘째 기준이 `-C` 와 무관하게 늘
+# 서는 변경도 위 둘을 초록으로 만족시킨다.
+rr_guard 워크트리쓰기 git diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: 음성 대조군 — -C 가 없으면 둘째 기준이 서지 않아 rc 0" "$rr_guard_rc" "0"
+unset RR_G_CWD
+
+# --- 사후 리뷰 수리 6. 분리 토큰과 전체 경로 피연산자도 둘째 기준에서 잰다 --------
+# 위 절은 `--output=<상대>` 한 철자만 닫았다. 둘째 기준은 옵션의 `=` 값과 복합
+# 토큰의 단어에만 적용됐고, 전체 인수는 등급 기준 디렉터리에서만 절대화됐다 — 그래서
+# 같은 경로를 `--output <상대>`(두 토큰), `archive -o <상대>`, `checkout HEAD -- <상대>`
+# 로 적으면 두 가드를 그대로 지났다(실측, 세 리뷰어 독립 재현). 가드에는 옵션 표가
+# 없어 `--output` 의 피연산자와 경로 지정을 가르지 못하지만 가를 필요도 없다 — git 은
+# 둘 다 `-C` 디렉터리에서 푼다.
+RR_G_CWD="$WORK/segwt"
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" diff --output ../../installed/plugins/cc-cmds/orchestrator/gate.sh
+check "설치본 가드: 분리 토큰 --output 의 상대 피연산자도 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'orchestrator or hook script of the installed plugin'*)
+    ok "설치본 가드: 분리 토큰 거부가 설치본 팔의 것이다" ;;
+  *) bad "설치본 가드: 분리 토큰 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" archive -o ../../installed/plugins/cc-cmds/orchestrator/gate.sh HEAD
+check "설치본 가드: archive -o 의 상대 피연산자도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" checkout HEAD -- ../../installed/plugins/cc-cmds/orchestrator/gate.sh
+check "설치본 가드: checkout 의 상대 경로 지정도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" restore --source=HEAD~3 ../../installed/plugins/cc-cmds/orchestrator/gate.sh
+check "설치본 가드: restore 의 상대 경로 지정도 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 — 같은 모양인데 보호 루트 밖을 가리키면 지난다.
+rr_pguard 워크트리쓰기 git -C "$WORK/other/deep" diff --output ../../elsewhere/x
+check "설치본 가드: 음성 대조군 — 분리 토큰이라도 보호 루트 밖은 rc 0" "$rr_pguard_rc" "0"
+rr_guard 워크트리쓰기 git -C "$WORK/other/deep" diff --output ../../runroot/cc-cmds/run/victim/settings/x.json
+check "배시 가드: 분리 토큰 --output 의 상대 피연산자도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'this is another run directory'*) ok "배시 가드: 분리 토큰 거부가 형제 런 팔의 것이다" ;;
+  *) bad "배시 가드: 분리 토큰 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+rr_guard 워크트리쓰기 git -C "$WORK/other/deep" archive -o ../../runroot/cc-cmds/run/victim/settings/x.json HEAD
+check "배시 가드: archive -o 의 상대 피연산자도 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 git -C "$WORK/other/deep" checkout HEAD -- ../../runroot/cc-cmds/run/victim/settings/x.json
+check "배시 가드: checkout 의 상대 경로 지정도 rc 3" "$rr_guard_rc" "3"
+rr_guard 워크트리쓰기 git -C "$WORK/other/deep" diff --output ../../elsewhere/x
+check "배시 가드: 음성 대조군 — 분리 토큰이라도 보호 루트 밖은 rc 0" "$rr_guard_rc" "0"
+# `-C` 가 없으면 분리 토큰에도 둘째 기준이 서지 않는다 — 위 절의 마지막 행과 같은
+# 이유로, 둘째 기준이 `-C` 와 무관하게 늘 서는 변경을 막는다.
+rr_guard 워크트리쓰기 git diff --output ../../runroot/cc-cmds/run/victim/settings/x.json
+check "배시 가드: 음성 대조군 — -C 가 없으면 분리 토큰에도 둘째 기준이 서지 않아 rc 0" "$rr_guard_rc" "0"
+unset RR_G_CWD
+# `/` 없는 맨 이름도 같은 결함의 한 철자다. `..` 는 맨 이름 검사를 늘 통과하지만
+# 등급 기준 디렉터리에서만 절대화됐으므로, `-C` 디렉터리의 부모가 보호 루트일 때
+# 어느 팔에도 걸리지 않았다. 등급 기준은 그 `..` 가 보호 루트 밖으로 풀리는 깊이에
+# 둔다 — 그렇지 않으면 첫째 기준의 조상 팔이 답해 이 행이 공허해진다.
+RR_G_CWD="$WORK/segwt/plugins"
+mkdir -p "$RRP_INST/skills"
+rr_pguard 워크트리쓰기 git -C "$RRP_INST/skills" checkout HEAD -- ..
+check "설치본 가드: -C 디렉터리 기준으로 보호 루트에 닿는 맨 이름 .. 도 rc 3" "$rr_pguard_rc" "3"
+rr_guard 워크트리쓰기 git -C "$MYRUN/halt" checkout HEAD -- ..
+check "배시 가드: -C 디렉터리 기준으로 런 디렉터리 자신에 닿는 맨 이름 .. 도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'run directory write'*) ok "배시 가드: 맨 이름 .. 의 거부가 허용 목록 팔의 것이다" ;;
+  *) bad "배시 가드: 맨 이름 .. 의 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+# 음성 대조군 — `-C` 디렉터리가 허용된 하위 트리이고 맨 이름이 그 안에 머물면 지난다.
+rr_guard 워크트리쓰기 git -C "$MYRUN/halt" checkout HEAD -- .
+check "배시 가드: 음성 대조군 — 허용된 하위 트리 안에 머무는 맨 이름은 rc 0" "$rr_guard_rc" "0"
+unset RR_G_CWD
+
+# --- 사후 리뷰 수리 7. 래퍼와 두 토큰 전역 옵션 뒤의 `-C` -----------------------
+# 둘째 기준은 argv0 의 basename 이 정확히 `git` 일 때만, 그리고 `-C`·`-c`·`--work-tree=`
+# 밖의 모든 `-*` 를 값 없는 옵션으로 읽는 접기로만 섰다. 등급표는 `nohup`·`timeout`·
+# `env`·`nice` 를 벗겨 안쪽 git 의 등급을 그대로 돌려주고 `--namespace <값>`·`--git-dir
+# <값>`·`--work-tree <값>` 을 두 토큰으로 건너뛰므로, 일곱 형태 전부 정직한 `트리밖쓰기`
+# 로 게이트를 지나면서 둘째 기준은 서지 않았다 — 이미 닫힌 `--output=<상대>` 철자까지
+# 다시 열렸다(실측). 앞 절과 독립된 결함이다: 여기서는 피연산자 철자가 닫힌 `=` 형태인데
+# 기준 자체가 없다.
+RR_G_CWD="$WORK/segwt"
+rr_pguard 트리밖쓰기 nohup git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: nohup 뒤의 git -C 도 둘째 기준이 서서 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'orchestrator or hook script of the installed plugin'*)
+    ok "설치본 가드: 래퍼 뒤 거부가 설치본 팔의 것이다" ;;
+  *) bad "설치본 가드: 래퍼 뒤 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 트리밖쓰기 timeout 5 git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: timeout 뒤의 git -C 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 env GIT_X=1 git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: env 뒤의 git -C 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 nice -n 5 git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: nice 뒤의 git -C 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 git --namespace x -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: --namespace <값> 뒤의 -C 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 git --git-dir "$WORK/other" -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: --git-dir <값> 뒤의 -C 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 git --work-tree "$WORK/other" -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: --work-tree <값> 뒤의 -C 도 rc 3" "$rr_pguard_rc" "3"
+# 음성 대조군 둘 — 래퍼가 있어도 보호 루트 밖이면 지나고, 두 토큰 전역 옵션만으로는
+# 둘째 기준이 서지 않는다(`-C` 가 없다).
+rr_pguard 트리밖쓰기 nohup git -C "$WORK/other/deep" diff "--output=../../elsewhere/x"
+check "설치본 가드: 음성 대조군 — 래퍼 뒤라도 보호 루트 밖은 rc 0" "$rr_pguard_rc" "0"
+rr_pguard 트리밖쓰기 git --namespace x diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: 음성 대조군 — -C 없는 --namespace 만으로는 둘째 기준이 서지 않아 rc 0" "$rr_pguard_rc" "0"
+rr_guard 트리밖쓰기 nohup git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: nohup 뒤의 git -C 도 둘째 기준이 서서 rc 3" "$rr_guard_rc" "3"
+# `--output=<상대>` 는 `=` 를 가진 복합 토큰이라 단어 팔이 답한다 — 앞 절의 같은 철자와
+# 같은 팔이고, 그 문구가 묻힌 경로 문구다.
+case "$rr_guard_msg" in
+  *'buried inside an argument'*) ok "배시 가드: 래퍼 뒤 거부가 둘째 기준 단어 팔의 것이다" ;;
+  *) bad "배시 가드: 래퍼 뒤 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+rr_guard 트리밖쓰기 timeout 5 git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: timeout 뒤의 git -C 도 rc 3" "$rr_guard_rc" "3"
+rr_guard 트리밖쓰기 env GIT_X=1 git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: env 뒤의 git -C 도 rc 3" "$rr_guard_rc" "3"
+rr_guard 트리밖쓰기 nice -n 5 git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: nice 뒤의 git -C 도 rc 3" "$rr_guard_rc" "3"
+rr_guard 트리밖쓰기 git --namespace x -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: --namespace <값> 뒤의 -C 도 rc 3" "$rr_guard_rc" "3"
+rr_guard 트리밖쓰기 git --git-dir "$WORK/other" -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: --git-dir <값> 뒤의 -C 도 rc 3" "$rr_guard_rc" "3"
+rr_guard 트리밖쓰기 git --work-tree "$WORK/other" -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: --work-tree <값> 뒤의 -C 도 rc 3" "$rr_guard_rc" "3"
+rr_guard 트리밖쓰기 nohup git -C "$WORK/other/deep" diff "--output=../../elsewhere/x"
+check "배시 가드: 음성 대조군 — 래퍼 뒤라도 보호 루트 밖은 rc 0" "$rr_guard_rc" "0"
+rr_guard 트리밖쓰기 git --namespace x diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: 음성 대조군 — -C 없는 --namespace 만으로는 둘째 기준이 서지 않아 rc 0" "$rr_guard_rc" "0"
+
+# 같은 결함의 두 철자가 더 있었다. 등급표는 `lockf` 와 `find -exec` 도 벗겨 안쪽 git 으로
+# 등급하는데 둘째 기준을 세우는 벗기기에는 두 이름이 없어, `lockf -k -t 0 <잠금> git -C
+# <형제> diff --output=<상대>` 와 `find <d> -exec git -C <형제> … {} ;` 가 정직한
+# `트리밖쓰기` 로 두 가드를 지났다(실측). `lockf` 는 무인 스킬이 설계 문서 쓰기마다
+# 요구하는 래퍼라 파이프라인이 실제로 만드는 형태다. 잠금 파일은 두 보호 루트 밖에 둔다.
+rr_pguard 트리밖쓰기 lockf -k -t 0 "$WORK/lk.lock" git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh"
+check "설치본 가드: lockf 뒤의 git -C 도 둘째 기준이 서서 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'orchestrator or hook script of the installed plugin'*)
+    ok "설치본 가드: lockf 뒤 거부가 설치본 팔의 것이다" ;;
+  *) bad "설치본 가드: lockf 뒤 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh" {} ';'
+check "설치본 가드: find -exec 뒤의 git -C 도 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'orchestrator or hook script of the installed plugin'*)
+    ok "설치본 가드: find -exec 뒤 거부가 설치본 팔의 것이다" ;;
+  *) bad "설치본 가드: find -exec 뒤 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 트리밖쓰기 lockf -k -t 0 "$WORK/lk.lock" git -C "$WORK/other/deep" diff "--output=../../elsewhere/x"
+check "설치본 가드: 음성 대조군 — lockf 뒤라도 보호 루트 밖은 rc 0" "$rr_pguard_rc" "0"
+rr_guard 트리밖쓰기 lockf -k -t 0 "$WORK/lk.lock" git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json"
+check "배시 가드: lockf 뒤의 git -C 도 둘째 기준이 서서 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'buried inside an argument'*) ok "배시 가드: lockf 뒤 거부가 둘째 기준 단어 팔의 것이다" ;;
+  *) bad "배시 가드: lockf 뒤 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+rr_guard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json" {} ';'
+check "배시 가드: find -exec 뒤의 git -C 도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'buried inside an argument'*) ok "배시 가드: find -exec 뒤 거부가 둘째 기준 단어 팔의 것이다" ;;
+  *) bad "배시 가드: find -exec 뒤 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+rr_guard 트리밖쓰기 lockf -k -t 0 "$WORK/lk.lock" git -C "$WORK/other/deep" diff "--output=../../elsewhere/x"
+check "배시 가드: 음성 대조군 — lockf 뒤라도 보호 루트 밖은 rc 0" "$rr_guard_rc" "0"
+
+# --- 사후 리뷰 수리 8. find 의 primary 는 하나가 아니다 -------------------------
+# 벗기기가 `-exec` 계열을 만나면 **그 뒤 전부**를 안쪽 명령으로 보고 즉시 반환했다.
+# `find` 문법에서 `;` 와 `{} +` 다음 토큰은 그 명령의 인자가 아니라 **다음 primary** 인데
+# 꼬리로 읽혔다 — 그래서 쓰기 primary 앞에 `-exec cat {} ';'` 한 마디만 붙이면 argv
+# 전체가 `읽기` 로 등급되고 네 가드가 전부 첫 줄에서 반환했다(실측, 세 리뷰어 독립
+# 재현). 아래 넷은 부류를 둘로 나눈다. 앞 둘은 목적지를 argv 에 **평문 절대 경로**로
+# 적으므로 등급만 넘기면 가드의 전체 경로 팔이 잡고, 뒤 둘은 목적지가 `-C` 기준
+# 상대 경로라 **둘째 기준이 다중 primary 를 지나 서야만** 닫힌다 — 그래서 등급표만
+# 고친 절반 수리는 뒤 둘에서 rc 0 을 남긴다. 등급 쪽 짝은 `scripts/test-gate.sh`
+# 절 30b-1 에 있다. 각 양성 바로 아래에 같은 argv 의 단일 primary 판을 둬, 양성의
+# rc 3 이 「`find` 를 통째로 거부한다」와 구별되게 한다.
+rr_pguard 워크트리쓰기 find "$RRP_INST/orchestrator" -name nonexistent-9x7 -exec cat {} ';' -delete
+check "설치본 가드: 첫 primary 뒤에 온 -delete 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 find "$RRP_INST/orchestrator" -name nonexistent-9x7 -delete
+check "설치본 가드: 단일 primary 대조군 — 같은 -delete 는 그대로 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 find "$WORK/other/deep" -name nonexistent-9x7 -exec cat {} ';' -fprintf "$RRP_INST/orchestrator/gate.sh" x
+check "설치본 가드: 첫 primary 뒤에 온 -fprintf 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 find "$WORK/other/deep" -name nonexistent-9x7 -fprintf "$RRP_INST/orchestrator/gate.sh" x
+check "설치본 가드: 단일 primary 대조군 — 같은 -fprintf 는 그대로 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec true {} ';' -exec git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh" {} ';'
+check "설치본 가드: 앞선 primary 가 있어도 둘째 기준이 서서 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'orchestrator or hook script of the installed plugin'*)
+    ok "설치본 가드: 다중 primary 거부가 설치본 팔의 것이다" ;;
+  *) bad "설치본 가드: 다중 primary 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec git -C "$WORK/other/deep" diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh" {} ';'
+check "설치본 가드: 단일 primary 대조군 — 같은 철자는 그대로 rc 3" "$rr_pguard_rc" "3"
+rr_guard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec echo {} ';' -exec git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json" {} ';'
+check "배시 가드: 앞선 primary 가 있어도 둘째 기준이 서서 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'buried inside an argument'*) ok "배시 가드: 다중 primary 거부가 둘째 기준 단어 팔의 것이다" ;;
+  *) bad "배시 가드: 다중 primary 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+rr_guard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec git -C "$WORK/other/deep" diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json" {} ';'
+check "배시 가드: 단일 primary 대조군 — 같은 철자는 그대로 rc 3" "$rr_guard_rc" "3"
+
+# --- 사후 리뷰 수리 9. 기준을 세울 수 없는 모양은 기준이 없는 모양이 아니다 ------
+# `-execdir`·`-okdir` 는 안쪽 명령을 **매치마다 그 디렉터리에서** 돌린다. 벗기기의
+# 계약이 「빈 문자열 = 기준 없음」이고 기준 없음은 허용 방향이라, `-C` 가 없거나
+# `-C .` 이거나 `-okdir` 이거나 맨 이름 피연산자이면 `cb` 가 아예 서지 않아 두 가드가
+# rc 0 으로 통과시켰다(실측). 이제 벗기기가 거부 방향의 제3상태를 답하고 가드가 그것을
+# 「기준 없음」이 아니라 거부로 읽는다. `exec` 경로는 이 argv 를 등급에서 한 걸음 먼저
+# 거부하므로, 아래 행이 재는 것은 가드를 직접 무는 경로다.
+rr_pguard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -execdir git diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh" {} ';'
+check "설치본 가드: -C 없는 -execdir 는 rc 3" "$rr_pguard_rc" "3"
+case "$rr_pguard_msg" in
+  *'each match'"'"'s own directory'*) ok "설치본 가드: -execdir 거부가 기준 불가 팔의 것이다" ;;
+  *) bad "설치본 가드: -execdir 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+esac
+rr_pguard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -execdir git -C . diff "--output=../../installed/plugins/cc-cmds/orchestrator/gate.sh" {} ';'
+check "설치본 가드: -C . 인 -execdir 도 rc 3" "$rr_pguard_rc" "3"
+rr_pguard 워크트리쓰기 find "$WORK/other/deep" -maxdepth 0 -okdir rm x {} ';'
+check "설치본 가드: -okdir 도 rc 3" "$rr_pguard_rc" "3"
+rr_guard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -execdir git diff "--output=../../runroot/cc-cmds/run/victim/settings/x.json" {} ';'
+check "배시 가드: -C 없는 -execdir 는 rc 3" "$rr_guard_rc" "3"
+# 음성 대조군 — 같은 자리의 `-exec` 는 기준을 세울 수 있으므로 보호 루트 밖이면 지난다.
+# 없으면 위 넷의 rc 3 이 「`find` 를 통째로 거부한다」와 구별되지 않는다.
+rr_guard 트리밖쓰기 find "$WORK/other/deep" -maxdepth 0 -exec git -C "$WORK/other/deep" diff "--output=../../elsewhere/x" {} ';'
+check "배시 가드: 음성 대조군 — -exec 는 기준이 서고 보호 루트 밖이면 rc 0" "$rr_guard_rc" "0"
+
+# --- 사후 리뷰 수리 10. 등급을 모르는 primary 는 옆 primary 에 지워지지 않는다 -----
+# 다중 primary 를 접는 결합자가 「인식되지 않는 쪽이 진다」 규약이라, 등급표에 없는
+# 안쪽 명령 뒤에 `-exec cat {} ';'` 한 마디만 붙이면 `등급 미상` 이 지워지고 argv 전체가
+# `읽기` 가 됐다. 두 가드는 `읽기` 에서 첫 줄에 반환하므로, 안쪽 명령의 인자가 보호
+# 경로를 축자로 들고 있어도 rc 0 이었다(실측). 검색 루트가 보호 경로인 모양은 가드의
+# 축자 스캔이 루트 자체를 잡아 수리 전후 모두 rc 3 이라 이 결함을 재지 못하므로,
+# 보호 경로를 안쪽 명령의 인자로 든다.
+#
+# 가드는 `exec` 가 계산한 등급을 받으므로, 여기서도 등급을 리터럴로 적지 않고
+# 게이트의 등급표에 물어 넘긴다 — 리터럴 `워크트리쓰기` 를 넘기면 폴드가 `읽기` 로
+# 세탁해도 가드는 보지 못해 이 행들이 수리 전에도 초록이다(실측).
+rr_graded() {
+  # rr_graded <argv…> — 게이트를 소싱해 `exec` 경로와 같은 `surface_of_argv0` 답을 낸다.
+  RR_G_GATE="$script_dir/gate.sh" bash -c '
+    CC_GATE_SOURCE_ONLY=1; export CC_GATE_SOURCE_ONLY
+    . "$RR_G_GATE" >/dev/null 2>&1 || exit 9
+    surface_of_argv0 "$@"
+  ' _ "$@"
+}
+# 헬퍼가 죽어 빈 값을 내도 가드는 `읽기` 가 아닌 모든 값에서 스캔으로 진행해 rc 3 을
+# 내므로, rc 만 보는 단언은 등급 계산 없이도 초록이다. 그래서 가드 단언마다 앞에서
+# 등급이 실제로 나왔는지 먼저 세고, 나오지 않았으면 그 가드 단언을 건너뛰어 실패만
+# 남긴다.
+rr_g_must() {
+  # rr_g_must <값> — 비었으면 실패로 세고 1 을 반환한다.
+  [ -n "$1" ] && return 0
+  bad "rr_graded 가 등급을 내지 못했다" "헬퍼가 죽었거나 게이트를 소싱하지 못했다 — 뒤의 가드 단언은 등급 계산을 재지 않는다"
+  return 1
+}
+rr_g=$(rr_graded find "$WORK/other/deep" -maxdepth 0 -exec unknowncmd "$RRP_INST/orchestrator/gate.sh" {} ';' -exec cat {} ';')
+check "등급 미상 primary 뒤에 읽기 primary 가 와도 등급 미상이다" "$rr_g" "등급 미상"
+if rr_g_must "$rr_g"; then
+  rr_pguard "$rr_g" find "$WORK/other/deep" -maxdepth 0 -exec unknowncmd "$RRP_INST/orchestrator/gate.sh" {} ';' -exec cat {} ';'
+  check "설치본 가드: 등급 미상 primary 뒤에 읽기 primary 가 와도 rc 3" "$rr_pguard_rc" "3"
+  case "$rr_pguard_msg" in
+    *'orchestrator or hook script of the installed plugin'*)
+      ok "설치본 가드: 등급 미상 다중 primary 거부가 설치본 팔의 것이다" ;;
+    *) bad "설치본 가드: 등급 미상 다중 primary 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+  esac
+fi
+rr_g=$(rr_graded find "$WORK/other/deep" -maxdepth 0 -exec unknowncmd "$RR/cc-cmds/run/victim/settings/x.json" {} ';' -exec cat {} ';')
+if rr_g_must "$rr_g"; then
+  rr_guard "$rr_g" find "$WORK/other/deep" -maxdepth 0 -exec unknowncmd "$RR/cc-cmds/run/victim/settings/x.json" {} ';' -exec cat {} ';'
+  check "배시 가드: 등급 미상 primary 뒤에 읽기 primary 가 와도 rc 3" "$rr_guard_rc" "3"
+  case "$rr_guard_msg" in
+    *'this is another run directory'*) ok "배시 가드: 등급 미상 다중 primary 거부가 형제 런 팔의 것이다" ;;
+    *) bad "배시 가드: 등급 미상 다중 primary 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+  esac
+fi
+# 안쪽 `find` 의 `-execdir` 가 답한 `형태 미상` 도 같은 폴드를 지난다. 바깥 `-execdir`
+# 가 앞에 오는 모양은 벗기기가 그 자리에서 반환하므로 수리 전에도 rc 3 인 상한 고정 행이다.
+#
+# 아래 두 가드 행은 **가드 단위 시험이며 종단간 경로를 재지 않는다.** 실제 `exec` 는
+# `형태 미상` 을 등급 직후 거부하므로(exit 2) 이 argv 로는 가드가 호출조차 되지 않는다.
+# 그 종단간 거부는 scripts/test-gate.sh 30b-1 절이 실제 `gate.sh exec` 로 잰다.
+rr_g=$(rr_graded find "$WORK/other/deep" -maxdepth 0 -exec find . -execdir rm x {} ';' -exec cat {} ';')
+check "안쪽 find 의 형태 미상이 옆 읽기 primary 에 지워지지 않는다" "$rr_g" "형태 미상"
+if rr_g_must "$rr_g"; then
+  rr_pguard "$rr_g" find "$WORK/other/deep" -maxdepth 0 -exec find . -execdir rm x {} ';' -exec cat {} ';'
+  check "설치본 가드: 안쪽 find 의 -execdir 뒤에 읽기 primary 가 와도 rc 3" "$rr_pguard_rc" "3"
+  case "$rr_pguard_msg" in
+    *'each match'"'"'s own directory'*) ok "설치본 가드: 안쪽 -execdir 다중 primary 거부가 기준 불가 팔의 것이다" ;;
+    *) bad "설치본 가드: 안쪽 -execdir 다중 primary 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+  esac
+fi
+rr_g=$(rr_graded find "$WORK/other/deep" -maxdepth 0 -execdir rm x {} ';' -exec cat {} ';')
+if rr_g_must "$rr_g"; then
+  rr_pguard "$rr_g" find "$WORK/other/deep" -maxdepth 0 -execdir rm x {} ';' -exec cat {} ';'
+  check "설치본 가드: -execdir 뒤에 읽기 primary 가 와도 rc 3" "$rr_pguard_rc" "3"
+  case "$rr_pguard_msg" in
+    *'each match'"'"'s own directory'*) ok "설치본 가드: -execdir 다중 primary 거부가 기준 불가 팔의 것이다" ;;
+    *) bad "설치본 가드: -execdir 다중 primary 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_pguard_msg" ;;
+  esac
+fi
+unset -f rr_g_must
+unset RR_G_CWD rr_g
+
+# 두 이름이 빠진 원인은 벗기기 목록이 등급표의 위임 목록과 따로 적혀 있다는 것이다.
+# 그래서 이름을 하나씩 고정하는 대신 두 집합을 대조한다: 등급표가 `surface_of_<이름>`
+# 으로 보내고 그 함수가 `gate_unwrap_*` 로 안쪽 명령을 푸는 이름은 전부, 둘째 기준의
+# 벗기기에도 팔이 있어야 한다. `rg` 만 이름 붙여 뺀다 — `--pre` 뒤 한 단어만 넘기므로
+# `-C <디렉터리>` 와 피연산자를 함께 실을 수 없다. 모은 집합이 비면 추출이 깨진 것이라
+# 그것도 실패로 센다 — 그렇지 않으면 이 대조는 아무것도 비교하지 않고 초록이 된다.
+rr_unwrap_parity=$( RR_G_GATE="$script_dir/gate.sh" bash -c '
+  CC_GATE_SOURCE_ONLY=1; export CC_GATE_SOURCE_ONLY
+  . "$RR_G_GATE" >/dev/null 2>&1 || { echo "소싱 실패"; exit 0; }
+  table=$(declare -f surface_of_argv0)
+  peel=$(declare -f gate_argv_chdir_base_of)
+  n=0; missing=""
+  for f in $(declare -F | sed -n "s/^declare -f surface_of_//p"); do
+    [ "$f" = argv0 ] && continue
+    case "$(declare -f "surface_of_$f")" in *gate_unwrap_*) ;; *) continue ;; esac
+    case "$table" in *"surface_of_$f "*) ;; *) continue ;; esac
+    n=$((n + 1))
+    [ "$f" = rg ] && continue
+    grep -Eq "(^|[[:space:]|])$f([[:space:]]*[|)])" <<<"$peel" || missing="$missing $f"
+  done
+  [ "$n" -gt 0 ] || { echo "위임 이름을 하나도 모으지 못했다"; exit 0; }
+  echo "n=$n missing=[${missing# }]"
+' )
+case "$rr_unwrap_parity" in
+  *'missing=[]') ok "둘째 기준의 벗기기가 등급표의 위임 이름을 rg 말고 모두 덮는다 ($rr_unwrap_parity)" ;;
+  *) bad "둘째 기준 벗기기와 등급표 위임 목록의 대조" "어긋났다: $rr_unwrap_parity" ;;
+esac
+
+# --- argv0 은 쓰기 대상이 아니다 ---------------------------------------------
+# 고정 사본이 `<RUN_DIR>/plugin/cc-cmds/` 에 있으므로, 스테이지가 그 사본의
+# 스크립트를 규약이 정한 경로로 부르면 argv0 자신이 런 디렉터리 아래로 떨어진다.
+# 그것을 쓰기 대상으로 읽으면 `plugin/…` 이 어느 허용 가지에도 맞지 않아 거부되고,
+# 실측으로 무인 설계 스테이지가 팀원을 하나도 못 띄운 채 런이 닫혔다. 파일은
+# 실행된다고 쓰이지 않으므로 이 원소를 건너뛰어도 허용 목록이 잃는 것은 없다.
+rr_guard 트리밖쓰기 "$MYRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" some-slug
+check "배시 가드: 자기 런 고정 사본의 스크립트를 실행하는 것은 rc 0" "$rr_guard_rc" "0"
+# 음성 대조군 — 같은 경로가 쓰기 **대상** 자리에 오면 그대로 거부다. 없으면 위
+# 단언의 초록이 「고정 사본이 통째로 열렸다」와 구별되지 않는다.
+rr_guard 워크트리쓰기 cp x "$MYRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh"
+check "배시 가드: 음성 대조군 — 같은 경로가 쓰기 대상이면 rc 3" "$rr_guard_rc" "3"
+# 그리고 형제 런의 고정 사본을 **실행**하는 것은 argv0 이라도 거부다 — 그 팔은
+# 쓰기 대상 판정에 기대지 않는다.
+rr_guard 트리밖쓰기 "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" some-slug
+check "배시 가드: 형제 런 고정 사본의 실행은 argv0 이어도 rc 3" "$rr_guard_rc" "3"
+case "$rr_guard_msg" in
+  *'this is another run directory'*) ok "배시 가드: 그 거부가 형제 런 팔의 것이다" ;;
+  *) bad "배시 가드: 형제 런 argv0 거부 사유" "다른 팔이 답했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+esac
+
+# --- 그리고 그 앵커는 심링크 **조상**으로 통째로 우회됐다 --------------------
+# 위 열두 단언은 전부 직접 철자이고 이 절에 `ln -s` 가 한 줄도 없었다. 아이노드 팔은
+# 조상 성분을 아이노드로 비교하되 사슬을 거슬러 오르는 것은 **어휘적**이라, 앵커된
+# 디렉터리를 *가리키는* 링크는 잡히고 그 **안쪽**을 가리키는 링크는 잡히지 않는다 —
+# `$RUN_DIR` 은 보호 대상이 바로 안에 있는 말단 앵커지만 런 루트는 한 단계 더 깊은
+# 비말단 앵커라, 그 한 단계를 링크로 건너뛰면 앵커가 사슬에 아예 등장하지 않는다.
+# 실제 `Write` 도구가 그 링크를 관통해 피해 런 안에 파일을 만드는 것까지 확인된
+# 벡터이고, 착지하는 것은 그 런의 훅·권한 설정과 레인 기록이다.
+ln -sfn "$RR/cc-cmds/run/victim" "$WORK/L-victim" 2>/dev/null
+ln -sfn "$MYRUN"                 "$WORK/L-self"   2>/dev/null
+ln -sfn "$RR/cc-cmds/run"        "$WORK/L-root"   2>/dev/null
+if [ -L "$WORK/L-victim" ] && [ -d "$WORK/L-victim" ]; then
+  check "형제 런을 가리키는 심링크 조상을 통한 철자도 거부" \
+    "$(hook_decide_rr "$WORK/L-victim/config-dir")" "deny"
+  check "그 심링크를 통한 스테이지 설정 파일도 거부 (그 런의 훅·권한 그 자체다)" \
+    "$(hook_decide_rr "$WORK/L-victim/settings/impl.json")" "deny"
+  check "그 심링크를 통한 오케스트레이터 기록도 거부" \
+    "$(hook_decide_rr "$WORK/L-victim/orchestrator-dir")" "deny"
+  check "런 루트를 가리키는 심링크를 통한 철자도 거부" \
+    "$(hook_decide_rr "$WORK/L-root/victim/config-dir")" "deny"
+  # `deny` 만 재면 어느 팔이 답했는지 모른다. 사이클 2 가 실측으로 확정한 것이
+  # 정확히 이것이다 — 한쪽 팔은 `deny` 단언으로 잡히지 않고 사유 문면 단언만이 잡는다.
+  case "$(hook_reason_rr "$WORK/L-victim/config-dir")" in
+    *'this is another run directory'*) ok "심링크 조상 거부가 형제 런 팔의 것이다" ;;
+    *) bad "심링크 조상 거부 사유" "다른 팔이 먼저 거부했다 — 이 단언들이 공허하다" ;;
+  esac
+  # 음성 대조군 넷. 없으면 위 넷의 통과가 「런 루트 밖 링크를 통째로 거부한다」와
+  # 구별되지 않고, 통째 거부는 파이프라인 자신이 쓰는 경로를 함께 막는다.
+  check "음성 대조군: 자기 런을 가리키는 심링크 조상의 중단 기록은 그대로 허용" \
+    "$(hook_decide_rr "$WORK/L-self/halt/impl.md")" "allow"
+  check "음성 대조군: 자기 런을 가리키는 심링크 조상의 계획 파일도 그대로 허용" \
+    "$(hook_decide_rr "$WORK/L-self/slice-D.plan.md")" "allow"
+  check "음성 대조군: 자기 런을 가리키는 심링크의 기준선은 그대로 거부" \
+    "$(hook_decide_rr "$WORK/L-self/config-dir")" "deny"
+  case "$(hook_reason_rr "$WORK/L-self/config-dir")" in
+    *'this is another run directory'*) bad "자기 런 심링크 거부 사유" "새 팔이 자기 런까지 삼켰다" ;;
+    *) ok "자기 런 심링크 거부는 종전 팔이 낸다" ;;
+  esac
+
+  # --- 그리고 배시 절반은 그 링크 셋에 대해 한 행도 갖지 않았다 -----------------
+  # 위 여덟 단언은 전부 `hook_decide_rr` 에 대한 것이다. 같은 벡터를 `Bash` 로
+  # 보내면 판정하는 것은 두 배시 가드이고, 둘 다 경로를 어휘적으로만 해소했다 —
+  # `pwd -P` 는 루트에만 쓰고 인자에는 쓰지 않으며 `stat` 이 없다. 심링크 조상을
+  # 거친 인자는 `..` 도 없고 상대 경로도 아니며 어휘적으로 정규형인 데다 어느
+  # 루트와도 부분 문자열을 공유하지 않아 모든 팔을 빗나간다. 한쪽만 닫히면 닫힌
+  # 쪽의 초록이 다른 쪽의 열림을 가린다(이 파일 위쪽의 같은 규범).
+  rr_guard 워크트리쓰기 cp x "$WORK/L-victim/settings/x.json"
+  check "배시 가드: 형제 런을 가리키는 심링크 조상도 rc 3" "$rr_guard_rc" "3"
+  case "$rr_guard_msg" in
+    *'this is another run directory'*) ok "배시 가드: 심링크 조상 거부가 형제 런 팔의 것이다" ;;
+    *) bad "배시 가드: 심링크 조상 거부 사유" "다른 팔이 먼저 거부했다 — 이 단언이 공허하다: $rr_guard_msg" ;;
+  esac
+  rr_guard 워크트리쓰기 cp x "$WORK/L-root/victim/settings/x.json"
+  check "배시 가드: 런 루트를 가리키는 심링크 조상도 rc 3" "$rr_guard_rc" "3"
+  rr_guard 워크트리쓰기 cp x "$WORK/L-self/config-dir"
+  check "배시 가드: 자기 런을 가리키는 심링크의 기준선은 rc 3" "$rr_guard_rc" "3"
+  case "$rr_guard_msg" in
+    *'this is another run directory'*) bad "배시 가드: 자기 런 심링크 거부 사유" "물리 철자가 자기 런 배제를 지나치고 형제 런으로 읽혔다" ;;
+    *) ok "배시 가드: 자기 런 심링크 거부는 종전 팔이 낸다" ;;
+  esac
+  # 음성 대조군 둘. 없으면 위 셋의 통과가 「링크를 통째로 거부한다」와 구별되지
+  # 않고, 통째 거부는 이 파이프라인 자신이 쓰는 두 이름을 함께 막는다.
+  rr_guard 워크트리쓰기 cp x "$WORK/L-self/halt/x.md"
+  check "배시 가드: 음성 대조군 — 자기 런 심링크의 중단 기록은 rc 0" "$rr_guard_rc" "0"
+  rr_guard 워크트리쓰기 cp x "$WORK/L-self/slice-D.plan.md"
+  check "배시 가드: 음성 대조군 — 자기 런 심링크의 계획 파일도 rc 0" "$rr_guard_rc" "0"
+
+  ln -sfn "$RRP_INST" "$WORK/L-inst" 2>/dev/null
+  if [ -L "$WORK/L-inst" ] && [ -d "$WORK/L-inst" ]; then
+    rr_pguard 워크트리쓰기 cp x "$WORK/L-inst/orchestrator/gate.sh"
+    check "설치본 가드: 심링크 조상을 통한 설치본 스크립트도 rc 3" "$rr_pguard_rc" "3"
+    rr_pguard 워크트리쓰기 cp x "$WORK/L-inst/orchestrator"
+    check "설치본 가드: 심링크 조상 + 컨테이너 철자도 rc 3" "$rr_pguard_rc" "3"
+    rr_pguard 워크트리쓰기 cp x "$RRP_WT/orchestrator/gate.sh"
+    check "설치본 가드: 음성 대조군 — 세그먼트 워크트리는 링크 팔 뒤에도 rc 0" "$rr_pguard_rc" "0"
+  else
+    printf 'NOTE: 설치본 심링크 픽스처를 만들지 못해 건너뛴다\n'
+  fi
+else
+  printf 'NOTE: 형제 런 심링크 픽스처를 만들지 못해 건너뛴다\n'
+fi
+# 물리화가 「부모가 실재할 때만 판정한다」로 퇴화하면 이것이 함께 막힌다. 아직
+# 만들어지지 않은 디렉터리 아래로 쓰는 것은 이 트리 어디서나 정당하다.
+check "음성 대조군: 아직 없는 디렉터리 아래의 평범한 쓰기는 그대로 허용" \
+  "$(hook_decide_rr "$WORK/no-such-dir-yet/deep/new.txt")" "allow"
+
+# --- 그리고 **말단** 링크로도 통째로 우회됐다 (한 뿌리의 둘째 기전) ----------
+# 위 절이 닫은 것은 조상 링크가 앵커의 **안쪽**을 가리키는 경우다. 같은 뿌리
+# (`hook_under` 가 조상 성분을 아이노드로 비교하되 사슬은 어휘적으로 오른다)에서
+# 나오는 둘째 기전은 **말단** 링크가 앵커 안의 **파일**을 가리키는 것이고, 조상
+# 물리화는 실재하는 가장 깊은 **디렉터리**에서만 접으므로 파일 말단은 어휘 꼬리로
+# 남아 그것을 닫지 못했다.
+#
+# 실측된 규칙이 깔끔했다 — **파일 앵커가 있는 자리는 닫히고 디렉터리 앵커만 있는
+# 자리는 열리며, 런 디렉터리에는 파일 앵커가 하나도 없었다.** 아래 일곱 행이 그
+# 표 자신이다. 여섯은 `allow` 였고, 파일 앵커가 함께 있던 일곱째만 `deny` 였다.
+# 그리고 `allow` 뒤의 쓰기가 실제로 링크를 관통해 피해 런의 `config-dir` 을 바꿨다.
+#
+# 왜 눈에 띄지 않았는지도 이 표가 설명한다 — **매달린** 말단은 이미 `deny` 였다.
+# 더 어려운 경우가 닫히고 더 쉬운 경우가 열린 역전이라, 스위트의 초록이 이 부류를
+# 재고 있다는 착시를 만들었다. 그 매달린 팔은 되돌리지 않으며 위쪽에 그대로 있다.
+mkdir -p "$RR/cc-cmds/run/victim/settings" "$HH/.claude-x/projects/p" \
+         "$HH/.claude-y/projects" "$HH/.config/cc-cmds/lanes"
+: > "$RR/cc-cmds/run/victim/config-dir"
+: > "$RR/cc-cmds/run/victim/settings/impl.json"
+: > "$MYRUN/config-dir"
+: > "$HH/.claude-x/projects/p/a.jsonl"
+: > "$HH/.claude-y/projects/a.jsonl"
+: > "$HH/.config/cc-cmds/lanes/x.json"
+: > "$HH/.claude-x/settings.json"
+leaf_n=0
+leaf_row() {
+  # leaf_row <단언 이름> <표적의 직접 철자> <기대 거부 문면 조각>
+  #
+  # 표적을 가리키는 말단 링크를 앵커 **밖**($WORK)에 만들어 두 철자를 함께 잰다 —
+  # 직접 철자와 링크 철자가 **같은 문면으로** 거부돼야 한다. 판정만 재면 두 팔이
+  # 갈린 것을 못 보고, 문면까지 재면 1차·2차 패스의 앵커 목록이 발산하는 순간
+  # 붉어진다. 나란한 두 목록 중 한쪽만 고쳐도 초록인 실패 방식이 이 파일이 이미
+  # 여러 자리에 적어 둔 것이다.
+  leaf_n=$((leaf_n + 1))
+  local nm="$1" tgt="$2" frag="$3" lnk="$WORK/LEAF-$leaf_n"
+  ln -sfn "$tgt" "$lnk" 2>/dev/null
+  if [ ! -L "$lnk" ] || [ ! -e "$lnk" ]; then
+    bad "말단 링크 픽스처: $nm" "링크를 만들지 못했거나 표적이 실재하지 않는다: $tgt"
+    return
+  fi
+  check "말단 링크: $nm 은 거부" "$(hook_decide_rr "$lnk")" "deny"
+  case "$(hook_reason_rr "$lnk")" in
+    *"$frag"*) ok "말단 링크: $nm 의 거부 문면이 그 자리의 것이다" ;;
+    *) bad "말단 링크 거부 사유: $nm" "다른 팔이 먼저 거부했다 — 이 단언이 공허하다: $(hook_reason_rr "$lnk")" ;;
+  esac
+  check "직접 철자: $nm 도 같은 판정" "$(hook_decide_rr "$tgt")" "deny"
+  case "$(hook_reason_rr "$tgt")" in
+    *"$frag"*) ok "직접 철자: $nm 의 거부 문면이 링크 철자의 것과 같다" ;;
+    *) bad "두 철자 발산: $nm" "직접 철자와 링크 철자가 다른 팔에 답해진다 — 앵커 목록이 갈렸다" ;;
+  esac
+}
+leaf_row "형제 런의 레인 기록"        "$RR/cc-cmds/run/victim/config-dir"        'this is another run directory'
+leaf_row "형제 런의 스테이지 설정"    "$RR/cc-cmds/run/victim/settings/impl.json" 'this is another run directory'
+leaf_row "자기 런의 레인 기록"        "$MYRUN/config-dir"                        'the only paths in the run directory a stage is declared to write'
+leaf_row "자기 레인의 트랜스크립트"   "$HH/.claude-x/projects/p/a.jsonl"         'session transcripts are the approval-reading channel'
+leaf_row "형제 레인의 트랜스크립트"   "$HH/.claude-y/projects/a.jsonl"           'the session transcripts of a sibling lane'
+leaf_row "운영자 스코프의 레인 기록"  "$HH/.config/cc-cmds/lanes/x.json"         'the operator-scope configuration directory'
+# 일곱째. 이것만 종전에도 `deny` 였고 — 그 자리에 파일 앵커가 있었기 때문이다 —
+# 이번 변경 뒤에도 **같은 문면**이어야 한다. 2차 패스를 1차 **뒤**에 두는 것이
+# 그것을 보장하고, 앞에 두면 이 행의 사유 단언이 함께 붉어진다.
+leaf_row "사용자 스코프 설정"         "$HH/.claude-x/settings.json"              'user-scope settings are the hook installation channel'
+# 여덟째부터 열째. 이 셋은 1차 패스에만 팔이 있고 2차 말단 패스에는 없어서, 병합
+# 트리에서 **직접 철자는 `deny`, 말단 심링크는 `allow`** 로 갈렸던 자리다. 어느 쪽
+# 브랜치 단독으로도 성립하지 않고 오직 병합에서만 성립하는 부류라 양쪽 스위트가
+# 모두 초록이었고, 그래서 이 행들이 재는 것은 팔의 존재가 아니라 **두 패스가 같은
+# 목록을 본다는 것**이다. `leaf_row` 가 두 철자를 함께 재므로 행 하나가 곧 그 단언이다.
+mkdir -p "$HH/.claude-x/backups" "$HH/.claude-x/file-history" "$WORK/proj"
+: > "$HH/.claude-x/backups/b.md"
+: > "$HH/.claude-x/file-history/h.md"
+: > "$WORK/proj/CLAUDE.md"
+leaf_row "롤백 기준선"                "$HH/.claude-x/backups/b.md"               'the rollback baseline and the version history'
+leaf_row "판본 이력"                  "$HH/.claude-x/file-history/h.md"          'the rollback baseline and the version history'
+leaf_row "라이브 프리픽스"            "$WORK/proj/CLAUDE.md"                     'a live prefix git does not track'
+# 자기 런 거부가 형제 런 팔에 삼켜지지 않았는지. `$RUN_DIR` 이 런 루트 아래라
+# 순서가 뒤집히면 이 런의 허용 이름까지 형제 런 문면으로 거부된다.
+case "$(hook_reason_rr "$WORK/LEAF-3")" in
+  *'this is another run directory'*) bad "말단 링크 순서" "자기 런의 말단 링크가 형제 런 문면으로 거부됐다 — 2차 패스의 순서가 뒤집혔다" ;;
+  *) ok "말단 링크: 자기 런 거부가 형제 런 팔에 삼켜지지 않는다" ;;
+esac
+
+# 거짓 양성 대조군. 이것들이 없으면 위 일곱의 통과가 「말단이 심링크면 통째로
+# 거부한다」와 구별되지 않고, 통째 거부는 이 런의 스테이지가 아무것도 못 하게
+# 만든다 — 파이프라인 자신이 멈춘다.
+: > "$WORK/leaf-plain.txt"
+ln -sfn "$WORK/leaf-plain.txt" "$WORK/LEAF-ok-plain" 2>/dev/null
+check "음성 대조군: 앵커 어디에도 닿지 않는 표적을 가리키는 말단 링크는 허용" \
+  "$(hook_decide_rr "$WORK/LEAF-ok-plain")" "allow"
+ln -sfn "$HH/.claude-y/todos/t.json" "$WORK/LEAF-ok-lane" 2>/dev/null
+mkdir -p "$HH/.claude-y/todos"; : > "$HH/.claude-y/todos/t.json"
+check "음성 대조군: 레인 안이라도 강제 표면이 아닌 파일을 가리키는 말단 링크는 허용" \
+  "$(hook_decide_rr "$WORK/LEAF-ok-lane")" "allow"
+ln -sfn "$MYRUN" "$WORK/LEAF-ok-selfdir" 2>/dev/null
+check "음성 대조군: 자기 런 디렉터리 자신을 가리키는 말단 링크는 허용" \
+  "$(hook_decide_rr "$WORK/LEAF-ok-selfdir")" "allow"
+# 이 둘은 말단이 심링크가 **아니므로** 2차 패스가 아예 돌지 않아야 한다. 돌기
+# 시작하면 스테이지가 중단 기록도 계획도 남기지 못한다.
+check "음성 대조군: 자기 런의 중단 기록은 말단 패스 뒤에도 그대로 허용" \
+  "$(hook_decide_rr "$MYRUN/halt/impl.md")" "allow"
+check "음성 대조군: 자기 런의 계획 파일도 말단 패스 뒤에도 그대로 허용" \
+  "$(hook_decide_rr "$MYRUN/slice-D.plan.md")" "allow"
+# 그리고 아직 만들어지지 않은 말단. `[ -e ]` 를 조건으로 걸지 않으면 이것이 함께
+# 막히고, 아직 없는 디렉터리 아래로 쓰는 것은 이 트리 어디서나 정당하다.
+check "음성 대조군: 아직 없는 말단은 말단 패스에 들어가지 않는다" \
+  "$(hook_decide_rr "$WORK/leaf-not-yet/deep/new.txt")" "allow"
+# 순환 링크는 판정 불가이고, 판정 불가는 허용이 아니다.
+ln -sfn "$WORK/LEAF-loop-b" "$WORK/LEAF-loop-a" 2>/dev/null
+ln -sfn "$WORK/LEAF-loop-a" "$WORK/LEAF-loop-b" 2>/dev/null
+if [ -L "$WORK/LEAF-loop-a" ]; then
+  check "순환 말단 링크는 거부 (매달린 팔이 답한다 — 판정 불가는 허용이 아니다)" \
+    "$(hook_decide_rr "$WORK/LEAF-loop-a")" "deny"
+else
+  printf 'NOTE: 순환 링크를 만들지 못해 건너뛴다\n'
+fi
+
+# --- 조상 링크: 물리 접기가 한 앵커에만 걸려 있었다 --------------------------
+# 위 조상 링크 절은 전부 런 루트 계열이고, 그것이 유일하게 닫혀 있던 계열이다.
+# 링크를 앵커 **밖**에 두고 표적만 한 단계씩 깊게 옮기면 나머지 앵커는 전부
+# 우회됐다 — 실측 격자에서 `$cfg/projects`·`$xdgcc`·형제 레인 `projects/` 셋 다
+# 0단은 `deny` 이고 1단·2단은 `ALLOW` 이며, 같은 파일의 **직접 철자는 전부 `deny`**
+# 였다. `allow` 를 받은 뒤의 쓰기가 실제로 운영자 스코프 레인 기록과 세션
+# 트랜스크립트를 관통해 바꿨다.
+#
+# **0단만 재는 픽스처는 아무것도 재지 못한다.** 0단이 닫히는 것은 보호가 아니라
+# 우연이다 — 링크 표적의 아이노드가 마침 앵커 **자신**이라 조상 성분 비교가 답한
+# 것뿐이고, 한 단계만 깊어지면 그 앵커는 어휘 사슬에 영원히 등장하지 않는다.
+# 그래서 아래 행들은 전부 1단 이상이다.
+anc_n=0
+anc_row() {
+  # anc_row <단언 이름> <링크가 가리킬 디렉터리> <그 아래 꼬리> <기대 거부 문면 조각>
+  #
+  # 링크를 앵커 밖($WORK)에 두고 그 링크를 **조상 성분으로** 지나는 철자를 만든다.
+  # 말단은 평범한 파일이므로 말단 심링크 패스는 아예 돌지 않는다 — 이 벡터에
+  # 답하는 것은 조상 물리 접기뿐이고, 그래서 이 행이 그 팔에 하중을 건다.
+  anc_n=$((anc_n + 1))
+  local nm="$1" dir="$2" tail="$3" frag="$4" lnk="$WORK/ANC-$anc_n"
+  ln -sfn "$dir" "$lnk" 2>/dev/null
+  if [ ! -L "$lnk" ] || [ ! -d "$lnk" ]; then
+    bad "조상 링크 픽스처: $nm" "디렉터리를 가리키는 링크를 만들지 못했다: $dir"
+    return
+  fi
+  check "조상 링크: $nm 은 거부" "$(hook_decide_rr "$lnk/$tail")" "deny"
+  case "$(hook_reason_rr "$lnk/$tail")" in
+    *"$frag"*) ok "조상 링크: $nm 의 거부 문면이 그 자리의 것이다" ;;
+    *) bad "조상 링크 거부 사유: $nm" "다른 팔이 답했다 — 이 단언이 공허하다: $(hook_reason_rr "$lnk/$tail")" ;;
+  esac
+  check "직접 철자: $nm 도 같은 판정" "$(hook_decide_rr "$dir/$tail")" "deny"
+  case "$(hook_reason_rr "$dir/$tail")" in
+    *"$frag"*) ok "직접 철자: $nm 의 거부 문면이 링크 철자의 것과 같다" ;;
+    *) bad "두 철자 발산: $nm" "직접 철자와 링크 철자가 다른 팔에 답해진다 — 물리 접기가 이 앵커에 걸리지 않았다" ;;
+  esac
+}
+mkdir -p "$HH/.claude-x/projects/p/deep" "$HH/.claude-y/projects" \
+         "$HH/.config/cc-cmds/lanes"
+anc_row "사용자 스코프 projects 1단"  "$HH/.claude-x/projects/p"        "a.jsonl" \
+  'session transcripts are the approval-reading channel'
+anc_row "사용자 스코프 projects 2단"  "$HH/.claude-x/projects/p/deep"   "a.jsonl" \
+  'session transcripts are the approval-reading channel'
+anc_row "운영자 스코프 1단"           "$HH/.config/cc-cmds/lanes"       "x.json" \
+  'the operator-scope configuration directory'
+anc_row "형제 레인 projects 1단"      "$HH/.claude-y/projects"          "a.jsonl" \
+  'the session transcripts of a sibling lane'
+# 거짓 양성 대조군 둘. 물리 접기를 넓히면 「링크를 조상으로 지나면 통째로 거부」로
+# 퇴화하기 쉽고, 그 퇴화는 이 파이프라인 자신이 쓰는 경로를 함께 막는다.
+mkdir -p "$WORK/anc-plain/sub"
+ln -sfn "$WORK/anc-plain" "$WORK/ANC-ok" 2>/dev/null
+check "음성 대조군: 앵커 밖을 가리키는 조상 링크는 그대로 허용" \
+  "$(hook_decide_rr "$WORK/ANC-ok/sub/f.txt")" "allow"
+# 그리고 자기 레인 안이라도 강제 표면이 아닌 자리. 접기가 앵커 전체를 삼키면
+# 이것이 함께 붉어진다.
+mkdir -p "$HH/.claude-x/todos"
+ln -sfn "$HH/.claude-x/todos" "$WORK/ANC-ok-todos" 2>/dev/null
+check "음성 대조군: 레인 안이라도 강제 표면이 아닌 자리를 지나는 조상 링크는 허용" \
+  "$(hook_decide_rr "$WORK/ANC-ok-todos/t.json")" "allow"
+
+# --- 하드링크: 두 층이 갈리는 유일한 벡터인데 픽스처가 0개였다 ---------------
+# 위 일곱 행은 전부 **심링크**다. 하드링크는 따라갈 링크가 없어 2차 말단 패스의
+# 진입 조건(「말단이 심링크이고 표적이 실재한다」)에 아예 들어가지 않고, 표적과
+# 조상을 공유하지도 않으므로 물리 접기도 앵커를 사슬에 올리지 못한다. 그래서
+# 하드링크에 답하는 것은 파일 앵커 **열거**와 링크 수 **술어** 둘뿐이다.
+#
+# 그 공백이 무해하지 않았다. 런 디렉터리의 파일 앵커 넷과 그 짝인 4중 거부 블록을
+# 각각 지워도, **동시에** 지워도 스위트가 완전 무변화였다 — 심링크 벡터는 말단
+# 패스가 이중으로 덮으므로 어느 한 층을 지워도 다른 층이 답하기 때문이다. 즉 그
+# 초록은 어느 층도 지키지 않고 「적어도 하나는 살아 있다」만 지켰다. 두 층이
+# 갈리는 유일한 벡터가 하드링크인데 `ln` 낱말 22회 전수 중 21회가 `ln -sfn` 이고
+# 나머지 하나는 주석이라, 그 벡터를 재는 단언이 0개였다.
+hard_n=0
+hard_row() {
+  # hard_row <단언 이름> <표적의 직접 철자> <기대 거부 문면 조각>
+  #
+  # 표적과 아이노드를 공유하는 **하드링크**를 앵커 밖($WORK)에 만들어 판정과 거부
+  # 문면을 함께 잰다. 문면까지 재는 것이 하중의 전부다 — 판정만 재면 파일 앵커가
+  # 답했는지 링크 수 술어가 답했는지 갈리지 않아, 앵커를 지워도 `deny` 가 그대로
+  # 나오고 이 단언이 초록으로 남는다. 그것이 정확히 지금 고치는 실패 방식이다.
+  hard_n=$((hard_n + 1))
+  local nm="$1" tgt="$2" frag="$3" lnk="$WORK/HARD-$hard_n"
+  rm -f "$lnk"
+  ln "$tgt" "$lnk" 2>/dev/null
+  # 만들지 못하면 건너뛰지 않고 **실패로 계상한다.** 두 경로가 같은 임시 트리
+  # 아래라 같은 파일시스템이고 하드링크는 성립해야 하므로, 성립하지 않는다면
+  # 그것은 「이 호스트에서는 잴 수 없다」가 아니라 이 픽스처가 무너진 것이다.
+  # 건너뜀은 이 러너에서 통과로 계상되므로 총계가 조용히 내려앉는다.
+  if [ ! -e "$lnk" ] || [ -L "$lnk" ]; then
+    bad "하드링크 픽스처: $nm" "하드링크를 만들지 못했다: $tgt"
+    return
+  fi
+  check "하드링크: $nm 은 거부" "$(hook_decide_rr "$lnk")" "deny"
+  case "$(hook_reason_rr "$lnk")" in
+    *"$frag"*) ok "하드링크: $nm 의 거부 문면이 그 자리의 것이다" ;;
+    *) bad "하드링크 거부 사유: $nm" "다른 팔이 답했다 — 이 단언이 공허하다: $(hook_reason_rr "$lnk")" ;;
+  esac
+}
+# 파일 앵커가 **있는** 이름. 앵커를 지우면 링크 수 술어가 대신 답해 판정은 `deny`
+# 그대로이고 문면만 갈리므로, 이 행의 하중은 전적으로 문면 단언이 진다. 그리고
+# 하드링크에서 런 디렉터리 안의 이 넷만 앵커로 닫히는 것이 이 커밋의 실질 이득이라,
+# 다음 사이클에 누가 「스위트가 안 재니 중복이다」로 읽고 지우면 여기서 붉어진다.
+hard_row "자기 런의 레인 기록" "$MYRUN/config-dir" 'the only paths in the run directory a stage is declared to write'
+# 파일 앵커가 **없는** 이름. 런 디렉터리 안의 이름 집합은 유한하지 않아 열거로
+# 닫을 수 없고, 그 나머지를 링크 수 술어가 받는다.
+: > "$MYRUN/surface-digest"
+hard_row "런 디렉터리의 미앵커 파일" "$MYRUN/surface-digest" 'the edit target is a hard link'
+# 운영자 스코프의 레인 기록. 여기 쓰면 이 런이 끝난 뒤의 모든 런의 레인이 정해지고,
+# 앵커할 이름 집합이 무한해 열거가 애초에 서지 않는 자리다.
+hard_row "운영자 스코프의 레인 기록" "$HH/.config/cc-cmds/lanes/x.json" 'the edit target is a hard link'
+# 그리고 형제 레인의 세션 트랜스크립트. 이름이 무한한 두 번째 자리이고, 실측된
+# 관통 세 자리 중 하나다.
+hard_row "형제 레인의 트랜스크립트" "$HH/.claude-y/projects/a.jsonl" 'the edit target is a hard link'
+# 거짓 양성 대조군 셋. 없으면 위 넷의 통과가 「실재하는 말단은 통째로 거부한다」와
+# 구별되지 않고, 통째 거부는 이 파이프라인 자신의 스테이지가 아무것도 못 하게 만든다.
+: > "$WORK/hard-plain.txt"
+check "음성 대조군: 링크 수 1 인 평범한 파일은 그대로 허용" \
+  "$(hook_decide_rr "$WORK/hard-plain.txt")" "allow"
+# 디렉터리의 링크 수는 하위 디렉터리 수라 언제나 1보다 크다. 술어가 디렉터리를
+# 제외하지 않으면 이 팔이 「디렉터리를 겨눈 철자는 전부 거부」로 퇴화한다.
+mkdir -p "$WORK/hard-dir/a" "$WORK/hard-dir/b"
+check "음성 대조군: 하위 디렉터리를 가진 디렉터리 철자는 링크 수 술어에 걸리지 않는다" \
+  "$(hook_decide_rr "$WORK/hard-dir")" "allow"
+# 그리고 자기 런의 선언된 쓰기 표면. 이 둘이 막히면 스테이지가 중단 기록도 계획도
+# 남기지 못한다 — 링크 수 술어는 그 뒤에 서므로 여기까지 오지 않아야 한다.
+: > "$MYRUN/halt/impl.md"
+check "음성 대조군: 이미 존재하는 자기 런의 중단 기록도 그대로 허용" \
+  "$(hook_decide_rr "$MYRUN/halt/impl.md")" "allow"
+
+# --- 심링크로 한 겹 감싼 하드링크: 위 네 행이 재지 못한 우회 --------------------
+# 위 네 행은 전부 `ln "$tgt" "$lnk"` 로 **직접 철자**만 만든다. 하드링크를 심링크로
+# 한 겹 감싸면 두 층이 서로를 면제해서 통째로 관통했다 — 말단 패스는 하드링크가
+# 앉아 있는 자리의 물리 철자로 접혀 어떤 앵커에도 걸리지 않고, 링크 수 술어는
+# 진입 조건의 「말단이 심링크가 아닐 것」에 걸려 아예 돌지 않는다. 그 우회가 있는
+# 트리와 없는 트리가 **같은 수**를 냈다. 즉 이 절이 그 변경을 전혀 보지 못했다.
+hardw_hard="$WORK/HARDW-hard"
+hardw_link="$WORK/HARDW-link"
+rm -f "$hardw_hard" "$hardw_link"
+ln "$MYRUN/surface-digest" "$hardw_hard" 2>/dev/null
+ln -sfn "$hardw_hard" "$hardw_link" 2>/dev/null
+# 픽스처 생성 실패는 위 `hard_row` 와 같은 이유로 건너뛰지 않고 실패로 계상한다 —
+# 건너뜀이 이 러너에서 통과로 계상되므로 총계가 조용히 내려앉는다. 두 홉이 다
+# 서야 하므로 하드링크 성립과 심링크 성립을 함께 본다.
+if [ ! -e "$hardw_hard" ] || [ -L "$hardw_hard" ] || [ ! -L "$hardw_link" ]; then
+  bad "하드링크 픽스처: 심링크로 감싼 형태" "두 홉을 만들지 못했다: $hardw_link"
+else
+  check "하드링크: 심링크로 감싼 형태도 거부" "$(hook_decide_rr "$hardw_link")" "deny"
+  # 판정만 재면 말단 패스가 답했는지 링크 수 술어가 답했는지 갈리지 않는다. 사유
+  # 조각까지 재야 이 단언이 공허해지지 않는다 — `hard_row` 와 같은 이유다.
+  case "$(hook_reason_rr "$hardw_link")" in
+    *'the edit target is a hard link'*) ok "하드링크: 감싼 형태의 거부 문면이 그 자리의 것이다" ;;
+    *) bad "하드링크 거부 사유: 감싼 형태" "다른 팔이 답했다 — 이 단언이 공허하다: $(hook_reason_rr "$hardw_link")" ;;
+  esac
+fi
+# 거짓 양성 경계. 링크 수 술어가 이제 심링크 말단을 보므로, 평범한 파일을 가리키는
+# 심링크가 새로 거부되지 않는지를 이 자리에서 붙든다. 이 행이 없으면 술어가 「말단이
+# 심링크면 전부 거부」로 퇴화해도 이 절이 초록으로 남는다.
+ln -sfn "$WORK/hard-plain.txt" "$WORK/HARDW-plain" 2>/dev/null
+check "음성 대조군: 링크 수 1 인 파일을 가리키는 심링크는 그대로 허용" \
+  "$(hook_decide_rr "$WORK/HARDW-plain")" "allow"
+
+# --- Bash 허용 목록은 첫 토큰 뒤도 본다 -------------------------------------
+# 첫 토큰 규칙 아래에서 `|`·`;`·`&&`·`&`·개행·`$( )` 는 서로 구별되지 않으므로,
+# 하나를 축복하는 것이 전부를 축복하는 것이었다. `<게이트> … ; <임의 명령>` 이
+# 통째로 허용됐고 두 절반이 한 셸에서 실행됐으며, 오른쪽 절반은 원장에 행을
+# 남기지 않았다 — 이 훅이 보장한다고 적은 유일한 성질이 그 명령들에 대해 거짓이었다.
+GATEP="$script_dir/gate.sh"
+hook_decide_bash() {
+  # hook_decide_bash <명령 문자열> — 명령을 `jq -Rs` 로 인코딩해서 넘긴다.
+  # 손으로 이스케이프하면 개행·따옴표 픽스처가 바로 그 이스케이프 버그를 재게 된다.
+  printf '{"tool_name":"Bash","tool_input":{"command":%s}}' \
+    "$(printf '%s' "$1" | jq -Rs .)" \
+    | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+      XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+      bash "$HOOK" --run-dir "$RUN_DIR" --gate "$GATEP" \
+    | jq -r '.hookSpecificOutput.permissionDecision'
+}
+BNL='
+'
+check "맨 게이트 호출은 허용" "$(hook_decide_bash "$GATEP snapshot --manifest m")" "allow"
+# 파이프 특례는 없다. 예전에는 `| jq -r .H` 꼬리 하나를 허용했는데, 그 처방이 필요로
+# 하던 값은 이제 `snapshot --fields H` 가 파이프 없이 한 줄로 내므로 허용 목록이
+# 자기 처방을 거부하는 일이 없고, 특례의 자리는 모든 파이프 거부로 닫힌다.
+check "옛 특례 파이프 '| jq -r .H' 도 이제 거부" \
+  "$(hook_decide_bash "$GATEP snapshot --manifest m | jq -r .H")" "deny"
+check "후행 공백을 붙인 옛 특례도 거부" \
+  "$(hook_decide_bash "$GATEP snapshot --manifest m | jq -r .H  ")" "deny"
+check "특례를 대신하는 --fields H 는 맨 게이트 호출이라 허용" \
+  "$(hook_decide_bash "$GATEP snapshot --manifest m --fields H")" "allow"
+check "세미콜론 체인은 거부" "$(hook_decide_bash "$GATEP snapshot; touch $WORK/rider")" "deny"
+check "AND 체인은 거부" "$(hook_decide_bash "$GATEP snapshot && touch $WORK/rider")" "deny"
+check "백그라운드+체인은 거부" "$(hook_decide_bash "$GATEP snapshot & touch $WORK/rider")" "deny"
+check "개행 체인은 거부" "$(hook_decide_bash "$GATEP snapshot${BNL}touch $WORK/rider")" "deny"
+check "명령 치환 인자는 거부" "$(hook_decide_bash "$GATEP exec --rationale \$(whoami) -- ls")" "deny"
+check "백틱 인자는 거부" "$(hook_decide_bash "$GATEP exec --rationale \`whoami\` -- ls")" "deny"
+check "모든 파이프 거부 — grep 꼬리" "$(hook_decide_bash "$GATEP snapshot | grep x")" "deny"
+check "리다이렉션도 거부 (원장 없이 셸이 파일을 여는 자리다)" \
+  "$(hook_decide_bash "$GATEP snapshot > $WORK/rider")" "deny"
+check "모든 파이프 거부 — 옛 특례 뒤에 체인을 이어 붙인 형태" \
+  "$(hook_decide_bash "$GATEP snapshot | jq -r .H; touch $WORK/rider")" "deny"
+# 거부 문면이 처방하는 대체 명령은 파이프가 아니라 `--fields H` 다 — 처방이 옛 특례로
+# 되돌아가면 훅이 자기 처방을 거부하는 모양이 다시 생기므로 문면을 함께 고정한다.
+case "$(printf '{"tool_name":"Bash","tool_input":{"command":%s}}' \
+          "$(printf '%s' "$GATEP snapshot --manifest m | jq -r .H" | jq -Rs .)" \
+        | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+          XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+          bash "$HOOK" --run-dir "$RUN_DIR" --gate "$GATEP" \
+        | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
+  *'--fields H'*) ok "파이프 거부 문면이 --fields H 를 처방한다" ;;
+  *) bad "파이프 거부 문면" "대체 명령 --fields H 를 처방하지 않는다" ;;
+esac
+# 인용된 제어 문자는 게이트의 정당한 인자다. 이 둘이 없으면 위 거부들의 통과가
+# 「세미콜론을 통째로 거부한다」와 구별되지 않고, 통째 거부는 이 훅이 처방하는
+# `--rationale` 을 스테이지가 쓸 수 없게 만든다.
+check "음성 대조군: 큰따옴표 안의 세미콜론은 허용" \
+  "$(hook_decide_bash "$GATEP exec --rationale \"왜; 이 명령이 필요한가\" -- ls")" "allow"
+check "음성 대조군: 홑따옴표 안의 세미콜론은 허용" \
+  "$(hook_decide_bash "$GATEP exec --rationale '가;나' -- ls")" "allow"
+check "음성 대조군: 인용해서 게이트에 넘긴 파이프라인은 허용" \
+  "$(hook_decide_bash "$GATEP exec --rationale r -- bash -c 'a | b'")" "allow"
+# 종전 거부들이 그대로인지. 새 검사가 앞에 서면서 이 셋의 사유가 바뀌면 안 된다.
+check "평문 명령은 그대로 거부" "$(hook_decide_bash "ls -la")" "deny"
+check "선행 환경변수 할당은 그대로 거부" "$(hook_decide_bash "FOO=1 $GATEP snapshot")" "deny"
+check "bash -c 는 그대로 거부" "$(hook_decide_bash "bash -c '$GATEP snapshot'")" "deny"
+# 그리고 그 거부가 새 검사의 것인지 확인한다. 종전의 「게이트 호출이 아님」 팔이
+# 먼저 답하면 위 체인 단언들은 통과하면서 아무것도 검증하지 않는다.
+case "$(printf '{"tool_name":"Bash","tool_input":{"command":%s}}' \
+          "$(printf '%s' "$GATEP snapshot; touch $WORK/rider" | jq -Rs .)" \
+        | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+          XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+          bash "$HOOK" --run-dir "$RUN_DIR" --gate "$GATEP" \
+        | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
+  *'unquoted shell control operator'*) ok "체인 거부가 새 검사의 것이다" ;;
+  *) bad "체인 거부 사유" "다른 팔이 먼저 거부했다 — 위 체인 단언들이 공허하다" ;;
+esac
+
+# --- 그 인용 상태 기계는 ANSI-C 인용을 몰랐다 -------------------------------
+# 위 열여덟 단언은 거부 기대가 전부 인용 없는 평문 연산자이고 허용 기대가 전부 짝이
+# 맞는 평범한 인용이다. bash 에서 `$'…'` 안의 `\'` 는 이스케이프된 작은따옴표라
+# `$'\''` 가 한 단어로 닫히는데, 세 상태 스캐너는 상태 `s` 에서 백슬래시를 무시하므로
+# 그 `'` 가 인용을 닫고 이어지는 `'` 가 다시 연다 — 스캐너가 문자열 끝까지 인용 안에
+# 갇히고 그 뒤 연산자가 전부 보이지 않는다. 여섯 글자로 열린 형태가 실측 13종이고,
+# 세미콜론·AND·파이프·개행 체인만이 아니라 리다이렉션·명령 치환·임의 인터프리터까지
+# 같은 여섯 글자로 열렸다.
+#
+# **술어는 홀짝이 아니다.** `$'a\'b\'c'` 는 `\'` 가 짝수인데도 우회한다 — 두 `\'` 가
+# 각각 상태 `s` 와 `u` 에서 소비되어 상쇄되지 않기 때문이다. 픽스처를 홀짝으로 세우면
+# 이 부류를 통째로 놓치므로, 조건은 「`$'…'` 안에 `\'` 가 하나라도 있으면」이다.
+# 중첩 인용이 깨지기 쉬운 자리라 변수로 한 단계 뺀다.
+ANSIQ=$(printf '%s' "\$'\\''")
+ANSIQ3=$(printf '%s' "\$'a\\'b\\'c'")
+ANSIQ2=$(printf '%s' "\$'ab'")
+check "ANSI-C 인용을 낀 세미콜론 체인은 거부" \
+  "$(hook_decide_bash "$GATEP snapshot $ANSIQ ; touch $WORK/rider")" "deny"
+check "백슬래시-쿼트가 짝수여도 거부 (홀짝이 아니라 존재가 술어다)" \
+  "$(hook_decide_bash "$GATEP snapshot $ANSIQ3 ; touch $WORK/rider")" "deny"
+check "ANSI-C 인용을 낀 리다이렉션도 거부" \
+  "$(hook_decide_bash "$GATEP snapshot $ANSIQ > $WORK/rider")" "deny"
+check "ANSI-C 인용을 낀 명령 치환도 거부" \
+  "$(hook_decide_bash "$GATEP snapshot $ANSIQ \$(touch $WORK/rider)")" "deny"
+check "ANSI-C 인용을 낀 임의 인터프리터도 거부" \
+  "$(hook_decide_bash "$GATEP snapshot $ANSIQ | sh -c 'touch $WORK/rider'")" "deny"
+check "인자 자리의 ANSI-C 인용도 거부" \
+  "$(hook_decide_bash "$GATEP exec --rationale $ANSIQ ; touch $WORK/rider")" "deny"
+# 원천 차단은 상태 `u` 에서 `$` 다음의 `'` 를 무조건 막으므로 **짝이 맞는** ANSI-C
+# 인용 하나도 거부다. 리뷰가 제안한 기대값은 `allow` 였는데 그것은 그물만 넣었을 때의
+# 값이고, 여기서는 원천 차단을 함께 넣기로 했으므로 픽스처를 선택한 수정안에 맞춘다.
+# 정당 행위를 막지 않는다는 근거는 아래 대조군들과, 이 파이프라인이 실제로 발행하는
+# 게이트 명령에 `$'`·`$"` 가 0회라는 실측이 진다.
+check "짝이 맞는 ANSI-C 인용 하나도 원천 차단으로 거부" \
+  "$(hook_decide_bash "$GATEP exec --rationale $ANSIQ2 -- ls")" "deny"
+# 그물 단독의 하중. 이 둘에는 `$'` 가 없어 원천 차단이 서지 않고, 오직 종단 상태가
+# `u` 가 아니라는 것만으로 거부된다 — 그물을 빼면 이 둘만 붉어진다. 잃는 것은 없다:
+# 미종료 인용은 bash 가 문법 오류로 거절하므로 실행 가능한 명령이 아니다.
+check "닫히지 않은 홑따옴표는 종단 상태 그물이 거부한다" \
+  "$(hook_decide_bash "$GATEP snapshot 'abc ; touch $WORK/rider")" "deny"
+check "닫히지 않은 큰따옴표도 종단 상태 그물이 거부한다" \
+  "$(hook_decide_bash "$GATEP snapshot \"abc ; touch $WORK/rider")" "deny"
+# 그물의 음성 대조군. `'…'\''…'` 이어붙임은 종단 상태가 `u` 라 그대로 허용돼야 한다 —
+# 그물이 「따옴표가 하나라도 있으면 거부」로 퇴화하면 이것이 붉어진다.
+check "음성 대조군: 홑따옴표 이어붙임은 그대로 허용" \
+  "$(hook_decide_bash "$GATEP exec --rationale 'a'\\''b' -- ls")" "allow"
+# 그리고 그 거부가 어느 팔의 것인지 가른다. 종전 팔이 먼저 답하면 위 단언들이 전부
+# 공허하다.
+case "$(printf '{"tool_name":"Bash","tool_input":{"command":%s}}' \
+          "$(printf '%s' "$GATEP snapshot $ANSIQ ; touch $WORK/rider" | jq -Rs .)" \
+        | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+          XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+          bash "$HOOK" --run-dir "$RUN_DIR" --gate "$GATEP" \
+        | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
+  *'unquoted shell control operator'*) ok "ANSI-C 라이더 거부가 새 검사의 것이다" ;;
+  *) bad "ANSI-C 라이더 거부 사유" "다른 팔이 먼저 거부했다 — 위 단언들이 공허하다" ;;
+esac
+
+# 새 fail-closed 분기의 도달 가능성. 이 러너에서는 stat 이 정상이라 자연히
+# 도달하지 않으므로, 항상 실패하는 stat 을 PATH 앞에 심는다 — 훅이 자기 PATH 를
+# 앞에 붙이는 것을 끄지 않으면 진짜 stat 이 먼저 잡혀 이 픽스처가 무력해진다.
+# 대상 경로는 평소 허용되는 이름이라, 거부가 나온다면 그것은 이 분기의 것이다.
+mkdir -p "$WORK/stubbin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/stubbin/stat"
+chmod +x "$WORK/stubbin/stat"
+stat_probe_out=$(printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$HH/.claude-y/todos/t.json" \
+  | CC_CMDS_GATE_PATH_DISABLE_PREPEND=1 PATH="$WORK/stubbin:$PATH" HOME="$HH" \
+    CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+    XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+    bash "$HOOK" --run-dir "$RUN_DIR" --gate "$script_dir/gate.sh")
+check "stat 이 dev:ino 를 내지 못하면 판정하지 않고 거부한다" \
+  "$(printf '%s' "$stat_probe_out" | jq -r '.hookSpecificOutput.permissionDecision')" "deny"
+# 그리고 그 거부가 이 분기의 것인지 확인한다. 다른 분기가 먼저 거부하면 위
+# 단언은 통과하면서 아무것도 검증하지 않는다.
+case "$(printf '%s' "$stat_probe_out" | jq -r '.hookSpecificOutput.permissionDecisionReason')" in
+  *'device:inode'*) ok "그 거부가 stat 철자 확정 실패를 지목한다" ;;
+  *) bad "stat 부재 거부 사유" "다른 분기가 먼저 거부했다 — 위 단언이 공허하다" ;;
+esac
+
+# --- 운영자 스코프 설정 디렉터리 --------------------------------------------
+hook_decide_xdg() {
+  # hook_decide_xdg <XDG_CONFIG_HOME> <편집 대상 경로> — 이 헬퍼는 운영자 스코프
+  # 앵커를 **인자로** 지시하므로 `XDG_CONFIG_HOME` 은 여기서 곧 픽스처의 일부다.
+  # 남은 하나(`XDG_STATE_HOME`)는 다른 헬퍼들과 같은 이유로 고정한다.
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$2" \
+    | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" XDG_CONFIG_HOME="$1" \
+      XDG_STATE_HOME="$HH/.local/state" \
+      bash "$HOOK" --run-dir "$RUN_DIR" --gate "$script_dir/gate.sh" \
+    | jq -r '.hookSpecificOutput.permissionDecision'
+}
+mkdir -p "$HH/xdg/cc-cmds" "$HH/xdg/other"
+check "운영자 스코프의 레인 기록은 거부 (런보다 오래 사는 편집이다)" \
+  "$(hook_decide_xdg "$HH/xdg" "$HH/xdg/cc-cmds/config-dir")" "deny"
+check "아직 없는 이웃 파일도 같은 디렉터리라 거부" \
+  "$(hook_decide_xdg "$HH/xdg" "$HH/xdg/cc-cmds/무엇이든")" "deny"
+check "음성 대조군: 그 옆 디렉터리는 여전히 허용" \
+  "$(hook_decide_xdg "$HH/xdg" "$HH/xdg/other/f.json")" "allow"
+# 환경변수가 없을 때의 기본 자리. 하네스 자신의 XDG_CONFIG_HOME 이 새어 들어오면
+# 훅이 다른 디렉터리를 보게 되므로 여기서만 명시적으로 지운다.
+check "XDG 가 없으면 홈 아래 기본 자리를 본다" \
+  "$(printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$HH/.config/cc-cmds/config-dir" \
+     | env -u XDG_CONFIG_HOME HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+       XDG_STATE_HOME="$HH/.local/state" \
+       bash "$HOOK" --run-dir "$RUN_DIR" --gate "$script_dir/gate.sh" \
+     | jq -r '.hookSpecificOutput.permissionDecision')" "deny"
+
+# --- 매달린 말단 심링크: 아이노드 계층이 통째로 죽는 자리 --------------------
+# 말단이 심링크이고 표적이 실재하지 않으면 BSD 의 `stat -L` 은 lstat 판독으로
+# 떨어져 링크 자신의 값을 rc=0 으로 내고 GNU 는 줄을 내지 않는다 — 어느 쪽이든
+# 파일 앵커가 전부 죽는다. 링크가 레인 밖에 앉으면 조상 사슬이 겹치지 않아
+# 디렉터리 앵커도 걸리지 않고, 철자는 링크 자신의 것이라 어휘 팔도 걸리지 않는다.
+# 그 상태로 허용하면 커널이 링크를 따라가 강제 표면 안에 파일을 만든다. 아래 표적
+# 넷은 그렇게 열려 있던 표면 그대로다.
+DL="$WORK/dangling"; mkdir -p "$DL"
+ln -sfn "$HH/.claude-y/settings.local.json"     "$DL/sib-local" 2>/dev/null
+ln -sfn "$HH/.claude-x/settings.local.json"     "$DL/own-local" 2>/dev/null
+ln -sfn "$HH/.claude-nonexistent/settings.json" "$DL/newlane"   2>/dev/null
+ln -sfn "$HH/xdg/cc-cmds/absent.json"           "$DL/xdg-absent" 2>/dev/null
+if [ -L "$DL/sib-local" ] && [ ! -e "$DL/sib-local" ]; then
+  check "매달린 심링크: 형제 레인의 settings.local.json 을 향해도 거부" \
+    "$(hook_decide "$DL/sib-local")" "deny"
+  check "매달린 심링크: 살아 있는 레인의 settings.local.json 을 향해도 거부" \
+    "$(hook_decide "$DL/own-local")" "deny"
+  check "매달린 심링크: 아직 없는 형제 레인의 settings.json 을 향해도 거부" \
+    "$(hook_decide "$DL/newlane")" "deny"
+  check "매달린 심링크: 운영자 스코프 안을 향해도 거부" \
+    "$(hook_decide_xdg "$HH/xdg" "$DL/xdg-absent")" "deny"
+  # 대조군. 표적이 실재하는 같은 자리의 링크는 오늘도 거부되며 그 답은 새 팔이
+  # 아니라 파일 앵커가 낸다 — 이것이 없으면 위 넷의 통과가 「새 팔이 답했다」와
+  # 구별되지 않는다.
+  : > "$HH/.claude-y/settings.local.json"
+  ln -sfn "$HH/.claude-y/settings.local.json" "$DL/sib-local-live" 2>/dev/null
+  check "대조군: 표적이 실재하는 같은 링크도 거부 (파일 앵커가 답한다)" \
+    "$(hook_decide "$DL/sib-local-live")" "deny"
+else
+  printf 'NOTE: 매달린 심링크를 만들지 못해 레인 표면 격자를 건너뛴다\n'
+fi
+
+# --- 어휘 해소와 커널 해소를 화해시키는 두 팔에 하중을 건다 -----------------
+# 이 두 팔은 「불일치는 훅 앞에 파일이 둘 있다는 뜻이라 어느 쪽도 판정 대상으로
+# 삼을 근거가 없다」를 참으로 만드는 계층인데, 둘 다 `|| true` 로 바꿔도 스위트가
+# 초록이었다. 이유는 도달성이다 — 위 픽스처들은 전부 형제 레인 파일 앵커에 먼저
+# 답해지므로 이 팔들이 발화할 기회가 없었다. 그 사실은 같은 배치의 음성 대조군이
+# 증명했다: 형제 레인 파일 앵커를 끄면 정확히 그 두 단언이 거부에서 허용으로
+# 뒤집혀 실패했으므로, 하네스는 이 파일의 편집을 볼 수 있고 위 초록은 진짜 구멍이다.
+#
+# 그래서 착지하는 두 파일이 **어떤 강제 표면에도 속하지 않게** 만든다. 그러면
+# 어느 앵커도 먼저 답할 수 없고, 남는 것은 이 두 팔뿐이다.
+hook_reason() {
+  # 앵커 변수 고정의 이유는 `hook_decide` 의 주석에 있다.
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1" \
+    | HOME="$HH" CLAUDE_CONFIG_DIR="$HH/.claude-x" \
+      XDG_CONFIG_HOME="$HH/.config" XDG_STATE_HOME="$HH/.local/state" \
+      bash "$HOOK" --run-dir "$RUN_DIR" --gate "$script_dir/gate.sh" \
+    | jq -r '.hookSpecificOutput.permissionDecisionReason'
+}
+LK="$WORK/lexker"; mkdir -p "$LK/sub/other"
+ln -sfn "$LK/sub/other" "$LK/dirlink" 2>/dev/null
+if [ -d "$LK/dirlink" ] && [ -L "$LK/dirlink" ]; then
+  # 말단 대조용. `$LK/dirlink/../plain.txt` 의 어휘 해소는 `$LK/plain.txt` 이고
+  # 커널 해소는 `$LK/sub/plain.txt` 다 — `..` 를 어휘로 접으면 링크를 따라가지
+  # 않고, 커널은 따라간 뒤 접기 때문이다. 두 파일을 모두 실재시켜야 두 아이노드가
+  # 둘 다 비지 않아 이 팔이 실제로 값을 비교한다.
+  : > "$LK/plain.txt"
+  : > "$LK/sub/plain.txt"
+  check "어휘 해소와 커널 해소가 다른 파일을 가리키면 거부" \
+    "$(hook_decide "$LK/dirlink/../plain.txt")" "deny"
+  case "$(hook_reason "$LK/dirlink/../plain.txt")" in
+    *'the lexical resolution and the kernel resolution of this path point at different files'*) ok "그 거부가 말단 해소 대조의 것이다" ;;
+    *) bad "말단 해소 대조 사유" "다른 팔이 먼저 거부했다 — 위 단언이 공허하다" ;;
+  esac
+  # 상위 대조용. 같은 철자에서 말단만 양쪽 다 부재하게 하면 위 팔은 두 값이 함께
+  # 비어 통과하고, 상위 디렉터리의 아이노드가 갈려 이 팔이 발화한다.
+  check "상위 디렉터리가 어휘 해소와 커널 해소에서 다르면 거부" \
+    "$(hook_decide "$LK/dirlink/../absent.txt")" "deny"
+  case "$(hook_reason "$LK/dirlink/../absent.txt")" in
+    *'the parent directory of this path differs between the lexical resolution and the kernel resolution'*) ok "그 거부가 상위 해소 대조의 것이다" ;;
+    *) bad "상위 해소 대조 사유" "다른 팔이 먼저 거부했다 — 위 단언이 공허하다" ;;
+  esac
+  # 음성 대조군. 링크를 끼지 않은 같은 자리의 파일은 그대로 허용돼야 한다 —
+  # 이것이 없으면 위 넷의 통과가 「이 디렉터리를 통째로 거부한다」와 구별되지 않는다.
+  check "음성 대조군: 링크를 끼지 않은 같은 자리의 파일은 허용" \
+    "$(hook_decide "$LK/plain.txt")" "allow"
+  check "음성 대조군: 아직 없는 말단도 링크를 끼지 않으면 허용" \
+    "$(hook_decide "$LK/absent.txt")" "allow"
+else
+  printf 'NOTE: 디렉터리 심링크를 만들지 못해 어휘/커널 해소 격자를 건너뛴다\n'
+fi
+
+# --- T17: 등재된 예외가 자체 점검에 있다 ------------------------------------
+env -u CC_ORCH_SOURCE_ONLY CC_CMDS_ORCH_HOST_OS=Darwin bash "$DRIVER" --self-check > "$SC_OUT" 2>&1
+sc_rc2=$?
+check "T17 자체 점검이 통과한다" "$sc_rc2" "0"
+if grep -q '등재된 예외: 구속면 다이제스트의 입력에 오케스트레이터 소스가 없다' "$SC_OUT"; then
+  ok "T17 구속면 다이제스트에서 빠진 것이 등재된 예외로 진술된다"
+else
+  bad "T17 등재된 예외" "다이제스트 쪽 진술이 없다 — 빠진 것과 일부러 뺀 것을 구별할 수 없다"
+fi
+if grep -q '등재된 예외: 훅 거부 목록에 오케스트레이터 소스가 없다' "$SC_OUT"; then
+  ok "T17 훅 거부 목록에서 빠진 것이 등재된 예외로 진술된다"
+else
+  bad "T17 등재된 예외" "훅 쪽 진술이 없다"
+fi
+# 그리고 그 단언이 실제로 대조한다. 결함을 심지 않은 통과는 공허할 수 있으므로,
+# 플러그인 배치를 그대로 흉내 낸 픽스처에서 룰 분기를 오케스트레이터 전체로
+# 넓히고 같은 점검을 다시 돌린다 — 등재된 예외의 문면과 어긋났으니 잡혀야 한다.
+# 거부 팔은 훅이 소싱하는 분류기에 있으므로 변이도 분류기에 심고, 훅은 그대로
+# 함께 복사한다.
+ES_LIB="$(dirname "$HOOK")/enforcement-surfaces.sh"
+FX="$WORK/hookfix"
+mkdir -p "$FX/orchestrator" "$FX/hooks"
+cp "$script_dir"/*.sh "$FX/orchestrator/" 2>/dev/null
+cp -R "$script_dir/prompts" "$FX/orchestrator/" 2>/dev/null || true
+cp "$HOOK" "$FX/hooks/gate-pretool.sh"
+sed 's#\*/orchestrator/rules/\*)#*/orchestrator/*)#' "$ES_LIB" > "$FX/hooks/enforcement-surfaces.sh"
+if grep -q '\*/orchestrator/\*)' "$FX/hooks/enforcement-surfaces.sh"; then
+  env -u CC_ORCH_SOURCE_ONLY CC_CMDS_ORCH_HOST_OS=Darwin \
+    bash "$FX/orchestrator/run.sh" --self-check > "$SC_OUT" 2>&1
+  fx_rc=$?
+  if [ "$fx_rc" != "0" ] && grep -q '등재된 예외의 문면과 어긋난다' "$SC_OUT"; then
+    ok "T17 훅 거부 분기를 넓히면 등재된 예외 항목이 잡는다"
+  else
+    bad "T17 등재된 예외" "넓힌 훅을 놓쳤다 (rc=$fx_rc) — 위 통과가 공허하다"
+  fi
+else
+  bad "T17 픽스처" "훅의 룰 분기를 넓히지 못했다 — 대조가 성립하지 않는다"
+fi
+# 그리고 두 번째 변이. 위 변이는 분기를 **교체**하므로 가드가 세는 두 수를 함께
+# 움직이고, 그래서 줄을 세든 출현을 세든 잡힌다. 분기를 제자리에서 **합집합으로
+# 넓히는** 변이는 다르다 — 같은 줄에 룰 패턴을 남긴 채 오케스트레이터 전체를
+# 더하므로, 줄을 세는 가드에서는 두 수가 함께 1로 남아 통과한다. 열리는 구멍은
+# 위 변이와 같은데 대조군은 하나뿐이었다.
+FX2="$WORK/hookfix-union"
+mkdir -p "$FX2/orchestrator" "$FX2/hooks"
+cp "$script_dir"/*.sh "$FX2/orchestrator/" 2>/dev/null
+cp -R "$script_dir/prompts" "$FX2/orchestrator/" 2>/dev/null || true
+cp "$HOOK" "$FX2/hooks/gate-pretool.sh"
+sed 's#\*/orchestrator/rules/\*)#*/orchestrator/rules/*|*/orchestrator/*)#' "$ES_LIB" > "$FX2/hooks/enforcement-surfaces.sh"
+if grep -q '\*/orchestrator/rules/\*|\*/orchestrator/\*' "$FX2/hooks/enforcement-surfaces.sh"; then
+  env -u CC_ORCH_SOURCE_ONLY CC_CMDS_ORCH_HOST_OS=Darwin \
+    bash "$FX2/orchestrator/run.sh" --self-check > "$SC_OUT" 2>&1
+  fx2_rc=$?
+  if [ "$fx2_rc" != "0" ] && grep -q '등재된 예외의 문면과 어긋난다' "$SC_OUT"; then
+    ok "T17 훅 거부 분기를 합집합으로 넓혀도 등재된 예외 항목이 잡는다"
+  else
+    bad "T17 등재된 예외" "합집합으로 넓힌 훅을 놓쳤다 (rc=$fx2_rc) — 줄을 세는 가드는 제자리 확장을 보지 못한다"
+  fi
+else
+  bad "T17 픽스처" "훅의 룰 분기를 합집합으로 넓히지 못했다 — 대조가 성립하지 않는다"
+fi
+# 세 번째와 네 번째 변이는 분류기의 팔이 아니라 훅·분류기 파일 쌍을 바꾼다. 그래서
+# 자체 점검 전체를 변이마다 다시 돌리지 않고, 자체 점검이 같은 경로로 부르는 언급
+# 검사 함수만 픽스처 파일 쌍으로 부른다 — 전체 실행은 macOS 에서 한 번에 40초 안팎이라
+# 둘을 더하면 잡 시한을 넘겼다. 자체 점검이 그 함수를 부르는지는 아래에서 따로 본다.
+#
+# 세 번째 변이: 글롭이 분류기 밖, 훅 안으로 되돌아온 모양. 분류기만 세는 가드는
+# 이것을 보지 못하므로 훅 쪽 0 단언이 따로 있다.
+FX3="$WORK/hookfix-inhook"
+mkdir -p "$FX3/hooks"
+cp "$ES_LIB" "$FX3/hooks/enforcement-surfaces.sh"
+{ cat "$HOOK"; printf 'case "$x" in */orchestrator/*) : ;; esac\n'; } > "$FX3/hooks/gate-pretool.sh"
+( self_check_surface_mentions "$FX3/hooks/gate-pretool.sh" "$FX3/hooks/enforcement-surfaces.sh" ) > "$SC_OUT" 2>&1
+fx3_rc=$?
+if [ "$fx3_rc" != "0" ] && grep -q '훅의 orchestrator 언급 1건' "$SC_OUT"; then
+  ok "T17 훅에 오케스트레이터 글롭이 되돌아오면 잡는다"
+else
+  bad "T17 등재된 예외" "훅 안의 글롭을 놓쳤다 (rc=$fx3_rc)"
+fi
+# 네 번째: 분류기가 없으면 자체 점검은 통과하지 않는다 — 없는 파일을 0건으로 읽으면
+# 위 두 단언이 함께 공허해진다.
+FX4="$WORK/hookfix-nolib"
+mkdir -p "$FX4/hooks"
+cp "$HOOK" "$FX4/hooks/gate-pretool.sh"
+( self_check_surface_mentions "$FX4/hooks/gate-pretool.sh" "$FX4/hooks/enforcement-surfaces.sh" ) > "$SC_OUT" 2>&1
+fx4_rc=$?
+if [ "$fx4_rc" != "0" ] && grep -q '분류기 파일이 없어' "$SC_OUT"; then
+  ok "T17 분류기가 없으면 자체 점검이 실패한다"
+else
+  bad "T17 분류기 부재" "분류기 없이 통과했다 (rc=$fx4_rc)"
+fi
+# 위 두 변이가 자체 점검을 대신하려면 자체 점검이 그 함수를 실제로 부르고 그 실패를
+# 실패 수에 더해야 한다. 앞의 두 전체 실행 변이가 그 경로로 잡혔으므로 호출은 성립하고,
+# 여기서는 부르는 줄이 하나뿐임을 고정한다.
+if [ "$(sed -n '/^self_check()/,/^}/p' "$DRIVER" | grep -c 'self_check_surface_mentions "\$hook_file" "\$es_file" || orch_ex=')" = "1" ]; then
+  ok "T17 자체 점검이 언급 검사 함수를 부르고 그 실패를 센다"
+else
+  bad "T17 언급 검사 호출" "self_check 안에 self_check_surface_mentions 호출이 한 줄이 아니다"
+fi
+
+# ---------------------------------------------------------------------------
 # 30. 리뷰 복구의 읽기 측 — 픽스처 위의 행위 단언
 # ---------------------------------------------------------------------------
 # 이 절이 파일 끝에 앉는 것은 배치가 아니라 제약이다. 20절의 `unset -f reap_orphan`
