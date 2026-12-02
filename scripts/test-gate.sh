@@ -43341,7 +43341,12 @@ qt_bd_has() {  # qt_bd_has <이름> <문장> — boundaries.md holds that senten
 }
 qt_bd_has '시험 절의 행과 근거 실행은 저장소 상대 경로로 쓰고 그 이유를 적는다' \
   "never the main checkout's absolute path: \`clause-exec\` runs each clause in its own execution tree"
-qt_bd_has '5p 꼬리는 종단 뒤 절을 뺀 모든 절에 처분을 하나씩 남긴다' 'leave one disposition for each clause'
+qt_bd_has '5x 는 5a 가 받은 모든 절의 처분을 하나씩 정한다' \
+  'Every `종료 절` row carries exactly one disposition, and this step decides it for every clause 5a took'
+qt_bd_has '시험을 요구하는 문면이 섞인 절은 머지 사실만으로 런 안 사실 이 되지 않는다' \
+  'so it never takes `근거 처분=런 안 사실` on its merge facts alone'
+qt_bd_has '실행기 형태 행은 절을 덮지 못하고 완전 형태 행만 덮는다' \
+  'A row covers a clause only when the preauthorization probe reads the clause'"'"'s execution as `P=1` with `형태=완전`'
 qt_lint=$( (cd "$repo_root" && bash scripts/lint-kickoff-recommendations.sh) 2>&1 ); qt_lrc=$?
 check "34qt: 킥오프 추천 린트가 통과한다" "$qt_lrc" "0"
 [ "$qt_lrc" = "0" ] || printf '  34qt: %s\n' "$qt_lint"
