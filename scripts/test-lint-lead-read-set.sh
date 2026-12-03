@@ -651,7 +651,7 @@ bcase() {
     printf '%s\n' "$bout" | sed 's/^/    /' >&2
   fi
 }
-listed_path() { (cd "$g" && git worktree list --porcelain) | awk -v t="$1" '/^worktree / { p = substr($0, 10); if (index(p, t) > 0) { print p; exit } }'; }
+listed_path() { (cd "$g" && git worktree list --porcelain) | awk -v t="$1" '/^worktree / && !d { p = substr($0, 10); if (index(p, t) > 0) { print p; d = 1 } }'; }
 
 bnd_base B1; bnd B1
 bcase 'B1 nothing changed' 0 '경계|일치' '1|통과|0' '2a|통과|0' '2c|해당없음|-'
@@ -782,13 +782,13 @@ mk_manifest() {
     printf '\n## 끝\n'
   } > "$sm/m.plan.md"
 }
-# Run a bundle in $g with the status manifest; sets sout.
+# Run a bundle in $g (or $ST_DIR) with the status manifest; sets sout.
 st_run() {
   local rdx
   rdx=$(mktemp -d "$scratch/status-run.XXXXXX")
   [[ -n "${1:-}" ]] && { mkdir -p "$rdx/design/x"; printf '개정 전 %s\n개정 후 %s\n' "$zero" "$1" > "$rdx/design/x/upper-revision.md"; }
   set +e
-  sout=$(cd "$g" && LRS_T_MANIFEST="$sm/m.plan.md" LRS_T_RUN_ID="${ST_RUN_ID:-rid}" run_helper "$rdx" "${ST_STAGE:-S#1}" "$fsr" bundle --lead design-discuss-unattended --dispatch 드라이버 2>&1)
+  sout=$(cd "${ST_DIR:-$g}" && LRS_T_MANIFEST="$sm/m.plan.md" LRS_T_RUN_ID="${ST_RUN_ID:-rid}" run_helper "$rdx" "${ST_STAGE:-S#1}" "$fsr" bundle --lead design-discuss-unattended --dispatch 드라이버 2>&1)
   set -e
 }
 st_field() { printf '%s\n' "$sout" | awk -F '\t' -v k="$1" -v c="$2" '$1 == "상태" && $2 == k { print $c; exit }'; }
@@ -843,6 +843,41 @@ scase 'S4 answer card digest different' 답카드 6 불일치
 printf '**스테이지**: S#1\n' > "$sm/reentry.md"
 LRS_T_REENTRY="$sm/reentry.md" st_run
 scase 'S5 re-entry card stage equal' 재진입카드 5 일치
+
+# S7 — a bundle called in a linked worktree takes the document and the base
+# document from the main worktree even when `git worktree list --porcelain`
+# is larger than a pipe holds: a `git` on PATH pads that listing past 300 KB,
+# so a reader that stops after the first line would make git fail with
+# SIGPIPE under pipefail. Both documents exist only in the main worktree.
+printf '# Doc\n\n## 첫 절\n\nbody\n' > "$g/docs/design-x.md"
+lwt="$scratch/git-a-linked"
+(cd "$g" && git worktree add -q -b status-linked "$lwt")
+main_listed=$( (cd "$g" && git worktree list --porcelain) | awk '/^worktree / && !d { print substr($0, 10); d = 1 }')
+lwt_top=$(cd "$lwt" && git rev-parse --show-toplevel)
+shim="$scratch/git-shim"
+mkdir -p "$shim"
+{
+  printf '#!/bin/bash\n'
+  printf 'real=%q\n' "$(command -v git)"
+  printf '%s\n' 'if [[ "$#" -eq 3 && "$1" == worktree && "$2" == list && "$3" == --porcelain ]]; then'
+  printf '%s\n' '  "$real" "$@" || exit'
+  printf '%s\n' '  i=0; while (( i < 4000 )); do printf "worktree /nonexistent/pad-%05d\nHEAD 0000000000000000000000000000000000000000\nbranch refs/heads/pad\n\n" "$i"; i=$((i + 1)); done'
+  printf '%s\n' '  exit 0'
+  printf '%s\n' 'fi'
+  printf '%s\n' 'exec "$real" "$@"'
+} > "$shim/git"
+chmod +x "$shim/git"
+mk_manifest "$rec_sha" "$base_sha"
+ST_DIR="$lwt" PATH="$shim:$PATH" st_run
+if [[ -n "$main_listed" && "$main_listed" != "$lwt_top" ]]; then
+  scase 'S7 linked worktree, large listing: document path' 문서 3 "$main_listed/docs/design-x.md"
+  scase 'S7 linked worktree, large listing: document present' 문서 4 있음
+  scase 'S7 linked worktree, large listing: base path' 베이스설계 3 "$main_listed/docs/base.md"
+  scase 'S7 linked worktree, large listing: base hash equal' 베이스설계 7 일치
+else
+  fail_case "상태 S7 setup (main worktree '$main_listed', linked worktree top '$lwt_top')"
+fi
+(cd "$g" && git worktree remove --force "$lwt" && git branch -q -D status-linked)
 
 # (바) A subcommand other than `bundle` or `boundary`, or none: exit 2.
 set +e

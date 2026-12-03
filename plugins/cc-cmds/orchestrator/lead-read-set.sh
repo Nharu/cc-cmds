@@ -910,7 +910,10 @@ lrs_status_lines() {
   local record="$1" b_state="$2" b_top="$3" b_head="$4"
   local T=$'\t' manifest="${CC_PIPELINE_MANIFEST:-}" main_wt="" rows n
 
-  main_wt=$(git worktree list --porcelain 2>/dev/null | LC_ALL=C awk '/^worktree / { print substr($0, 10); exit }') || main_wt=""
+  # The listing's first `worktree ` line is the main worktree. awk reads the
+  # whole listing: under pipefail a reader that stops early makes git fail with
+  # SIGPIPE once the listing outgrows the pipe, and the path would be dropped.
+  main_wt=$(git worktree list --porcelain 2>/dev/null | LC_ALL=C awk '/^worktree / && !d { print substr($0, 10); d = 1 }') || main_wt=""
   [[ -n "$main_wt" ]] || main_wt=$(git rev-parse --show-toplevel 2>/dev/null) || main_wt=""
 
   # 인터뷰기록
