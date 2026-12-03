@@ -8182,18 +8182,23 @@ surface_of_argv0() {
     cc-team-nonce.sh)
       printf '읽기' ;;
     # The lead read-set bundler: an unattended design lead calls it once to
-    # receive the spans its `## Lead read set` table names, one file per phase.
-    # `bundle` reads skill files under the plugin copy beside this gate and,
-    # when the run's interview record exists, files under the repository top;
-    # it writes only under `${CC_PIPELINE_RUN_DIR}/lead-read/`, a path it
-    # computes from the environment rather than takes as an operand, and
-    # reaches no network. That is an out-of-tree write, the same grade as the
-    # witness directory rows above. Any other subcommand, or none, is a usage
-    # error the helper refuses, and the table has no grade to give it.
+    # receive the spans its `## Lead read set` table names, in pieces per
+    # phase. `bundle` reads skill files under the plugin copy beside this gate,
+    # the run's manifest, interview record and cards, and, when the record
+    # exists, files under the repository top; it reads the repository top's
+    # git state (`git status`, `git worktree list`, `HEAD`); it writes only
+    # under `${CC_PIPELINE_RUN_DIR}/lead-read/`, a path it computes from the
+    # environment rather than takes as an operand, and reaches no network.
+    # That is an out-of-tree write, the same grade as the witness directory
+    # rows above. `boundary` reads the baseline `bundle` left there and the
+    # same git state again, and writes nothing: a read. Any other subcommand,
+    # or none, is a usage error the helper refuses, and the table has no grade
+    # to give it.
     lead-read-set.sh)
       case "${1:-}" in
-        bundle) printf '트리밖쓰기' ;;
-        *)      printf '등급 미상' ;;
+        bundle)   printf '트리밖쓰기' ;;
+        boundary) printf '읽기' ;;
+        *)        printf '등급 미상' ;;
       esac ;;
     # The similar-item lookup. Called with no offline flag it sends issue titles
     # and bodies to a classification model off this machine — whether a key is

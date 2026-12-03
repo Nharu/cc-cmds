@@ -13164,12 +13164,14 @@ graded_as '워크트리쓰기' '인터프리터를 앞에 둔 nonce 스크립트
   -- bash /opt/cc/plugins/cc-cmds/orchestrator/cc-team-nonce.sh rev-a@round-1
 # The lead read-set bundler is one of the gate's own helpers, so it is graded
 # by where it is: the file beside this gate, called with `bundle`, writes only
-# under the run directory. Any other subcommand, or none, has no grade; the
-# same name in another directory is a program the table knows nothing about;
-# and an interpreter in front takes the row away as it does for the witness
-# helpers above.
+# under the run directory, and called with `boundary` writes nothing. Any
+# other subcommand, or none, has no grade; the same name in another directory
+# is a program the table knows nothing about; and an interpreter in front
+# takes the row away as it does for the witness helpers above.
 graded_as '트리밖쓰기' '게이트 옆 묶음 도우미의 bundle 은 트리 밖을 쓴다' \
   -- "$CC_ORCH/lead-read-set.sh" bundle --lead design-solo-unattended --dispatch 드라이버
+graded_as '읽기' '게이트 옆 묶음 도우미의 boundary 는 읽기다' \
+  -- "$CC_ORCH/lead-read-set.sh" boundary --exempt docs/design-x.md
 graded_as '워크트리쓰기' '인터프리터를 앞에 둔 묶음 도우미는 등급이 되돌아간다' \
   -- bash "$CC_ORCH/lead-read-set.sh" bundle --lead design-solo-unattended --dispatch 드라이버
 graded_as '등급 미상' '묶음 도우미의 다른 하위 명령은 등급 미상이다' \
