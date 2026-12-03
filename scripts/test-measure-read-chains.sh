@@ -69,6 +69,10 @@ def edit():
     return ("Edit", {"file_path": "/w/x.py", "old_string": "a", "new_string": "b"})
 
 
+def agent(kind):
+    return ("Agent", {"description": "탐색", "prompt": "질문", "subagent_type": kind})
+
+
 class S(object):
     def __init__(self, session):
         self.sid = session
@@ -81,10 +85,11 @@ class S(object):
             o["timestamp"] = ts(at)
         self.lines.append(o)
 
-    def req(self, mid, tools=(), parent=None, text=None, at=None, cache=None):
+    def req(self, mid, tools=(), parent=None, text=None, at=None, cache=None, creation=None,
+            model=None):
         # One stream record per content block, all under the same message id,
         # as the real stream writes them. Only the last record carries the
-        # final cache read value; earlier records carry 1.
+        # final cache read and cache creation values; earlier records carry 1.
         blocks = []
         if text is not None:
             blocks.append({"type": "text", "text": text})
@@ -95,8 +100,13 @@ class S(object):
         blocks = blocks or [{"type": "text", "text": ""}]
         for n, b in enumerate(blocks):
             msg = {"id": mid, "role": "assistant", "content": [b]}
+            last = n == len(blocks) - 1
             if cache is not None:
-                msg["usage"] = {"cache_read_input_tokens": cache if n == len(blocks) - 1 else 1}
+                msg["usage"] = {"cache_read_input_tokens": cache if last else 1}
+            if creation is not None:
+                msg.setdefault("usage", {})["cache_creation_input_tokens"] = creation if last else 1
+            if model is not None:
+                msg["model"] = model
             o = {"type": "assistant", "parent_tool_use_id": parent, "session_id": self.sid,
                  "message": msg}
             if at is not None:
@@ -118,9 +128,13 @@ class S(object):
                 f.write(json.dumps(o, ensure_ascii=False) + "\n")
 
 
-def run(name, started, ledger_rows, logs, plugin=None, ledger=True, under=None):
+def run(name, started, ledger_rows, logs, plugin=None, ledger=True, under=None, prompts=None):
     d = os.path.join(under or root, name)
     os.makedirs(os.path.join(d, "log"))
+    if prompts is not None:
+        os.makedirs(os.path.join(d, "dispatch-prompt"))
+        for fname, text in prompts:
+            open(os.path.join(d, "dispatch-prompt", fname), "w").write(text)
     if started:
         epoch = int(datetime.datetime(*started, tzinfo=datetime.timezone.utc).timestamp())
         open(os.path.join(d, "started-at"), "w").write("%d\n" % epoch)
@@ -315,6 +329,69 @@ run("20991106-ffffffff", (2099, 11, 6),
     [("design", "DS", "1", sid(10)), ("design", "DS", "2", sid(11)), ("design", "DS", "3", sid(12))],
     [("DS#1.json", ds1), ("DS#2.json", ds2), ("DS#3.json", ds3)],
     plugin="3.50.1", under=skill_root)
+
+# Fourth runs root `runs-arms`: four runs with one design stage each, split by
+# the dispatch prompts into the arms, and the delegate figures. Counted by hand:
+#
+# Solo run A1, log SO#1 — lead requests a1..a6 (6), one chain a4..a6 (3).
+#   a1 calls two Agents: P1 (tu_a1_1, Explore) and P2 (tu_a1_2,
+#   general-purpose), at 10s; its last record carries cache 100, creation 10.
+#   P1: requests p1m1 (two tool uses), p1m2 (one), p1m3 (none) → 3 requests,
+#       3 tool calls, cache 1000+3000+4000 = 8000, creation 500+200+100 = 800;
+#       result at 70s → wall 60; the first lead request after it is a3 →
+#       next creation 9000; rho 3 / (3 / 2.741) = 2.741.
+#   P2: requests p2m1 (one tool use), p2m2 (none) → 2, 1 tool call, cache
+#       2000+5000 = 7000, creation 300+50 = 350; result at 50s → wall 40; the
+#       first lead request after it is a2 → next creation 7000; rho 5.482.
+#   Lead cache 100+200+300 = 600, creation 10+7000+9000 = 16010.
+#   Summed read 600+15000 = 15600, creation 16010+1150 = 17160,
+#   weighted 0.1*15600 + 1.25*17160 = 23010.
+# Discuss run A2, log DI#1 — three reads b1..b3 (one chain of 3), each cache
+#   1000 and creation 100: summed read 3000, creation 300, weighted 675.
+# Run A3 names no arm, run A4 names both: one read each, `design/미상`.
+# Fixed mix (52/55, 3/55): chain pct (52*3 + 3*3) / (52*6 + 3*3) = 165/321 =
+# 51.4019%; summed read (52*15600 + 3*3000)/55 = 14912.727; weighted
+# (52*23010 + 3*675)/55 = 21791.727; unknown stages 2.
+arms_root = os.path.join(base, "runs-arms")
+os.makedirs(arms_root)
+so = S(sid(20))
+so.user("설계 시작", at=0)
+p1, p2 = so.req("a1", [agent("Explore"), agent("general-purpose")], at=10, cache=100, creation=10)
+so.req("p1m1", [read("/w/d1.txt"), grep("needle")], parent=p1, at=20, cache=1000, creation=500,
+       model="claude-haiku-x")
+so.result("tu_p1m1_1", "d1", parent=p1, at=21)                         # a delegate's result: not a lead source
+so.req("p2m1", [read("/w/d2.txt")], parent=p2, at=25, cache=2000, creation=300, model="claude-sonnet-x")
+so.req("p1m2", [read("/w/d3.txt")], parent=p1, at=30, cache=3000, creation=200, model="claude-haiku-x")
+so.req("p1m3", text="보고", parent=p1, at=40, cache=4000, creation=100, model="claude-haiku-x")
+so.req("p2m2", text="보고", parent=p2, at=45, cache=5000, creation=50, model="claude-sonnet-x")
+so.result(p2, "## Q1", at=50)
+t = so.req("a2", [read("/w/e.txt")], at=55, cache=200, creation=7000)
+so.result(t[0], "e", at=56)
+so.result(p1, "## Q1", at=70)
+so.req("a3", text="정리", at=75, cache=300, creation=9000)
+for k in (4, 5, 6):
+    t = so.req("a%d" % k, [read("/w/f%d.txt" % k)], at=80)
+    so.result(t[0], "f", at=81)
+run("20991110-aaaa0001", (2099, 11, 10), [("design", "SO", "1", sid(20))], [("SO#1.json", so)],
+    plugin="3.50.1", under=arms_root,
+    prompts=[("SO#1.md", "/cc-cmds:design-solo-unattended /w/docs/d.md\n")])
+di = S(sid(21))
+di.user("설계 시작")
+for k in (1, 2, 3):
+    t = di.req("b%d" % k, [read("/w/g%d.txt" % k)], cache=1000, creation=100)
+    di.result(t[0], "g")
+run("20991110-aaaa0002", (2099, 11, 10), [("design", "DI", "1", sid(21))], [("DI#1.json", di)],
+    plugin="3.50.1", under=arms_root,
+    prompts=[("DI#1.md", "/cc-cmds:design-discuss-unattended /w/docs/d.md\n"),
+             ("AU#1.md", "/cc-cmds:design-audit-unattended /w/docs/d.md\n")])
+for n, (name, prompts) in enumerate([("20991110-aaaa0003", [("X#1.md", "/cc-cmds:implement-unattended x\n")]),
+                                     ("20991110-aaaa0004", [("D1#1.md", "/cc-cmds:design-solo-unattended x\n"),
+                                                            ("D1#2.md", "/cc-cmds:design-discuss-unattended x\n")])]):
+    s = S(sid(30 + n))
+    t = s.req("c1", [read("/w/h.txt")])
+    s.result(t[0], "h")
+    run(name, (2099, 11, 10), [("design", "DU", "1", sid(30 + n))], [("DU#1.json", s)],
+        plugin="3.50.1", under=arms_root, prompts=prompts)
 PY
 python3 -B "$tmp/gen.py" "$tmp"
 R="$tmp/runs"
@@ -355,6 +432,17 @@ check "요청 없는 종류의 비율은 null" "$(j .kinds.design.batchable_call
 check "미분류 행이 그 로그의 요청을 싣는다" "$(j .unclassified.lead_requests)" "1"
 check "합계는 분류된 종류만 더한다" "$(j .total.lead_requests)" "16"
 check "합계 연쇄 셋" "$(j .total.chains)" "3"
+check "구성원 레코드는 위임 요청 하나로 센다" \
+  "$(j '[.kinds.implement.delegate_requests, .kinds.implement.delegate_cache_read_tokens] | join(",")')" "1,5"
+check "리드 요청 전체 캐시 읽기 (연쇄 밖 포함)" "$(j .kinds.implement.lead_all_cache_read_tokens)" "7000"
+check "합산 캐시 읽기 = 리드 + 위임" "$(j .kinds.implement.summed_cache_read_tokens)" "7005"
+check "리드 Agent 호출이 없는 위임 항목: 종류·벽시계·반환 직후 값은 null" \
+  "$(j '.kinds.implement.delegate_calls | map("\(.id) \(.subagent_type) \(.wall_seconds) \(.next_lead_cache_creation) \(.rho_est * 1000 | round)") | join(";")')" \
+  "20991102-aaaaaaaa/IM#1/toolu_member null null null 2741"
+check "위임 없는 리뷰 행의 새 필드는 0" \
+  "$(j '[.kinds.review.delegate_requests, .kinds.review.agent_calls, .kinds.review.summed_cache_read_tokens, .kinds.review.lead_cache_creation_tokens, (.kinds.review.delegate_calls | length)] | join(",")')" "0,0,0,0,0"
+check "설계 스테이지가 없으면 갈래 행은 비고 구성 고정 값은 null" \
+  "$(j '[.arms["design/solo"].stages, .arms["design/미상"].stages, .design_fixed_mix.chain_requests_pct, .design_fixed_mix.unknown_stages] | join(",")')" "0,0,,0"
 
 # ---- mechanical verdicts -----------------------------------------------------
 check "표본 N 초과 → 판정 대상 전부 (여덟)" "$(j '.samples | length')" "8"
@@ -423,6 +511,57 @@ check "스킬 읽기 요청 중앙값은 0 인 시도를 넣는다" "$(j .kinds.
 check "요청 없는 종류의 중앙값은 null" "$(j .kinds.review.chain_requests_median)" "null"
 check "합계도 시도별 값으로 중앙값을 낸다" "$(j .total.skill_read_requests_median)" "1"
 
+# ---- delegates, arms and the fixed mix (runs-arms) ----------------------------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-arms" --json); rc=$?
+check "갈래 픽스처: rc 0" "$rc" "0"
+sol() { jq -r ".arms[\"design/solo\"]$1" <<< "$out"; }
+check "설계 행은 네 스테이지 모두" "$(j .kinds.design.stages)" "4"
+check "합계는 갈래 행을 더하지 않는다" "$(j .total.stages)" "4"
+check "디스패치 명령으로 가른 갈래: 단독 1, 토론 1, 미상 2 (Agent 호출이 있어도 단독)" \
+  "$(j '[.arms["design/solo"].stages, .arms["design/discuss"].stages, .arms["design/미상"].stages] | join(",")')" "1,1,2"
+check "같은 message.id 의 위임 레코드는 마지막 usage 만 더한다" \
+  "$(sol '| [.delegate_requests, .delegate_cache_read_tokens, .delegate_cache_creation_tokens] | join(",")')" "5,15000,1150"
+check "리드 캐시 읽기·생성" "$(sol '| [.lead_all_cache_read_tokens, .lead_cache_creation_tokens] | join(",")')" "600,16010"
+check "합산 캐시 읽기·생성" "$(sol '| [.summed_cache_read_tokens, .summed_cache_creation_tokens] | join(",")')" "15600,17160"
+check "가격 가중 합 = 0.1 × 읽기 + 1.25 × 생성" "$(sol '| .summed_weighted_cache_units * 1000 | round')" "23010000"
+check "스테이지당 합산 평균 (한 스테이지)" \
+  "$(sol '| [.summed_cache_read_tokens_per_stage, .summed_cache_creation_tokens_per_stage, .summed_weighted_cache_units_per_stage] | map(round) | join(",")')" "15600,17160,23010"
+check "리드 Agent 호출 둘" "$(sol .agent_calls)" "2"
+check "위임 모델 목록" "$(sol '.delegate_models | join(",")')" "claude-haiku-x,claude-sonnet-x"
+check "섞여 온 두 호출의 레코드를 부모별로 모은다" \
+  "$(sol '.delegate_calls | map("\(.subagent_type):\(.requests)/\(.tool_calls)/\(.cache_read)/\(.cache_creation)") | join(";")')" \
+  "Explore:3/3/8000/800;general-purpose:2/1/7000/350"
+check "위임 항목 id" "$(sol '.delegate_calls[0].id')" "20991110-aaaa0001/SO#1/tu_a1_1"
+check "벽시계는 호출 기록에서 그 결과까지" "$(sol '.delegate_calls | map(.wall_seconds | round) | join(",")')" "60,40"
+check "반환 직후 리드 요청의 캐시 생성" "$(sol '.delegate_calls | map(.next_lead_cache_creation) | join(",")')" "9000,7000"
+check "rho_est = 요청 ÷ (호출 ÷ 2.741)" "$(sol '.delegate_calls | map(.rho_est * 1000 | round) | join(",")')" "2741,5482"
+check "토론 행의 합산과 가격 가중 합" \
+  "$(j '.arms["design/discuss"] | [.summed_cache_read_tokens, .summed_cache_creation_tokens, (.summed_weighted_cache_units | round), .chain_requests] | join(",")')" "3000,300,675,3"
+check "구성 고정 값의 연쇄 비율 (52/55·3/55 가중)" "$(j '.design_fixed_mix.chain_requests_pct * 10000 | round')" "514019"
+check "구성 고정 값의 합산 캐시 읽기·가격 가중 합" \
+  "$(j '.design_fixed_mix | [(.summed_cache_read_tokens_per_stage * 1000 | round), (.summed_weighted_cache_units_per_stage * 1000 | round), (.skill_read_requests_per_stage | round)] | join(",")')" \
+  "14912727,21791727,0"
+check "미상 스테이지는 구성 고정 값에 들지 않고 수만 센다" "$(j .design_fixed_mix.unknown_stages)" "2"
+check "구성 고정 값의 가중치" \
+  "$(j '.design_fixed_mix.weights | [(.["design/solo"] * 55 | round), (.["design/discuss"] * 55 | round)] | join(",")')" "52,3"
+table=$(python3 -B "$measure" --runs-root "$tmp/runs-arms"); rc=$?
+check "갈래 표: rc 0" "$rc" "0"
+check "표의 갈래 행은 종류 행 뒤, 미분류 앞" \
+  "$(awk -F' [|] ' 'NR > 4 { print $1 }' <<< "$table" | tr '\n' ',')" \
+  "design,audit,reconverge,implement,review,lead-fix,design/solo,design/discuss,design/미상,미분류,합계,"
+
+# ---- --out --------------------------------------------------------------------
+want=$(python3 -B "$measure" --runs-root "$tmp/runs-arms" --json)
+got=$(python3 -B "$measure" --runs-root "$tmp/runs-arms" --json --out "$tmp/out.json"); rc=$?
+check "--out: rc 0" "$rc" "0"
+check "--out: 표준 출력은 비어 있다" "$got" ""
+check "--out: 파일에 같은 JSON" "$(cat "$tmp/out.json")" "$want"
+python3 -B "$measure" --runs-root "$tmp/runs-arms" --out "$tmp/out2.json" >/dev/null 2>&1; rc=$?
+check "--json 없는 --out 은 rc 2" "$rc" "2"
+check "--json 없는 --out 은 파일을 만들지 않는다" "$([ -e "$tmp/out2.json" ] && echo 있음 || echo 없음)" "없음"
+python3 -B "$measure" --render "$tmp/out.json" --out "$tmp/out3.json" >/dev/null 2>&1; rc=$?
+check "--render 와 --out 은 함께 쓸 수 없다" "$rc" "2"
+
 # ---- samples -----------------------------------------------------------------
 s1=$(python3 -B "$measure" --runs-root "$R" --since 2099-11-01 --until 2099-11-30 --json --sample 3 --seed 7 | jq -c '[.samples[].id]')
 s2=$(python3 -B "$measure" --runs-root "$R" --since 2099-11-01 --until 2099-11-30 --json --sample 3 --seed 7 | jq -c '[.samples[].id]')
@@ -475,6 +614,23 @@ check "--min-plugin-version: 낮은 판과 사본 없는 런을 건너뛴다" "$
 out=$(python3 -B "$measure" --runs-root "$R" --min-plugin-version 9.0.0 --json); rc=$?
 check "읽은 런이 없으면 rc 1" "$rc" "1"
 check "읽은 런이 없어도 객체를 낸다" "$(j .scope.skipped_version)" "3"
+printf '  20991102-aaaaaaaa  \n\n' > "$tmp/names.txt"
+out=$(python3 -B "$measure" --runs-root "$R" --min-plugin-version 3.49.0 --names-file "$tmp/names.txt" --json); rc=$?
+check "--names-file: rc 0" "$rc" "0"
+check "--names-file: 파일의 런만 읽고 나머지는 건너뛴 수에 든다 (판 조건을 만족해도)" \
+  "$(j '[.scope.runs, .scope.skipped_names, .scope.skipped_version] | join(",")')" "1,3,0"
+check "--names-file: 범위에 파일 경로를 적는다" "$(j .scope.names_file)" "$tmp/names.txt"
+check "--names-file: 다른 거르기와 교집합" \
+  "$(python3 -B "$measure" --runs-root "$R" --min-plugin-version 3.51.0 --names-file "$tmp/names.txt" --json | jq -r '[.scope.runs, .scope.skipped_version] | join(",")')" "0,1"
+printf '20991102-aaaaaaaa\n20991231-nothere\n' > "$tmp/missing-names.txt"
+err=$(python3 -B "$measure" --runs-root "$R" --names-file "$tmp/missing-names.txt" --json 2>&1 >/dev/null); rc=$?
+check "런 루트에 없는 이름은 rc 2" "$rc" "2"
+case "$err" in
+  *20991231-nothere*) pass "없는 이름을 표준 오류에 적는다" ;;
+  *) fail "없는 이름을 표준 오류에 적는다 — $err" ;;
+esac
+python3 -B "$measure" --runs-root "$R" --names-file "$tmp/없는파일.txt" --json >/dev/null 2>&1; rc=$?
+check "읽을 수 없는 이름 파일은 rc 2" "$rc" "2"
 
 # ---- table -------------------------------------------------------------------
 direct=$(python3 -B "$measure" --runs-root "$R" --since 2099-11-01 --until 2099-11-30); rc=$?

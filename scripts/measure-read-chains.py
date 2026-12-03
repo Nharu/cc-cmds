@@ -3,8 +3,8 @@
 have been batched into fewer requests.
 
     measure-read-chains.py --runs-root DIR [--since YYYY-MM-DD] [--until YYYY-MM-DD]
-                           [--min-plugin-version X.Y.Z]
-                           [--json [--sample N --seed S]]
+                           [--min-plugin-version X.Y.Z] [--names-file FILE]
+                           [--json [--sample N --seed S] [--out FILE]]
     measure-read-chains.py --render FILE [--samples]
     measure-read-chains.py --agreement VERDICTS FILE [FILE ...]
 
@@ -24,7 +24,16 @@ happens to hold run history):
                    inclusive); a run without a readable one is skipped by
                    either. `plugin/cc-cmds/.claude-plugin/plugin.json` gives the
                    plugin version for `--min-plugin-version`; a run without one
-                   is skipped by it.
+                   is skipped by it. `--names-file` names the runs to read,
+                   one directory name per line (surrounding whitespace and
+                   blank lines ignored); every other run is skipped and
+                   counted, and it narrows the other filters, never widens
+                   them. A name with no directory under the root is a usage
+                   error. `dispatch-prompt/` gives a design stage its arm:
+                   the run's files there naming `design-solo-unattended` only
+                   make it `design/solo`, naming `design-discuss-unattended`
+                   only make it `design/discuss`, and naming both or neither
+                   make it `design/미상`.
   attempt log      `log/<stage>#<attempt>.json`, the stage session's stream
                    (one JSON object per line). Routing-shift logs
                    (`shift-<n>.json`) are not stage attempts and are not read.
@@ -36,7 +45,8 @@ happens to hold run history):
                    counted under `unclassified`.
 
 Requests, calls and chains. Only the lead's records count — a record without a
-`parent_tool_use_id`; a member's records enter no figure and no source text.
+`parent_tool_use_id`; a member's records enter no chain figure and no source
+text. They enter the delegate figures below and nothing else.
 
   request          a distinct assistant `message.id` of the lead, ordered by
                    the line its id first appears on. Its calls are the
@@ -157,18 +167,68 @@ classified kinds only):
                             each log's skill_read_requests, logs with 0
                             included
 
+Lead and delegate cache. A delegate is the agent of one `parent_tool_use_id`:
+its records are the assistant records carrying that id, its requests their
+distinct `message.id`s, and each request's cache values those of its last
+record, as for the lead.
+
+  lead_all_cache_read_tokens       the sum over every lead request, inside
+                                   chains or not, of its cache read
+  lead_cache_creation_tokens       the same for `cache_creation_input_tokens`
+  delegate_requests                delegate requests
+  delegate_cache_read_tokens       the sum over delegate requests of their
+                                   cache read
+  delegate_cache_creation_tokens   the same for cache creation
+  summed_cache_read_tokens         lead_all_cache_read_tokens +
+                                   delegate_cache_read_tokens
+  summed_cache_creation_tokens     lead_cache_creation_tokens +
+                                   delegate_cache_creation_tokens
+  summed_weighted_cache_units      0.1 * summed_cache_read_tokens + 1.25 *
+                                   summed_cache_creation_tokens
+  summed_*_per_stage               each of the three above / stages
+  agent_calls                      the lead's `Agent` calls
+  delegate_models                  the sorted `message.model` values of the
+                                   delegate records (JSON only)
+  delegate_calls                   one entry per delegate, in the order of its
+                                   first record (JSON only): `id`
+                                   (`<run name>/<stage>#<attempt>/<parent
+                                   id>`), `subagent_type` of the lead call
+                                   that id names, `requests`, `tool_calls`
+                                   (its `tool_use` blocks), `cache_read`,
+                                   `cache_creation`, `wall_seconds` (that
+                                   call's record to its result record),
+                                   `next_lead_cache_creation` (the cache
+                                   creation of the first lead request after
+                                   the result) and `rho_est` (requests /
+                                   (tool_calls / 2.741), 2.741 being the
+                                   calls per chain request of the frozen
+                                   design window)
+
 The two medians take the same attempt logs as the averages' denominator.
 
 A value that cannot be computed is null in JSON and `-` in the table.
 
+Arms. `arms` holds the rows `design/solo`, `design/discuss` and `design/미상`:
+the `design` stages split by their run's arm. `total` does not add them, since
+`design` already holds them. `design_fixed_mix` weights the per-stage values
+of the solo and discuss rows by the frozen window's stage shares, 52/55 and
+3/55: `chain_requests_pct` is the weighted chain requests per stage over the
+weighted lead requests per stage, and `skill_read_requests_per_stage`,
+`summed_cache_read_tokens_per_stage` and `summed_weighted_cache_units_per_stage`
+are weighted means. `design/미상` stages enter none of them and are counted as
+`unknown_stages`. With no solo or no discuss stage the weighted values are
+null. Medians are not weighted.
+
 Output. By default a table: a first line naming the runs root and the
 filters, a second line with the scope counts, then a markdown table (header
-line, `--- | ...` separator line, rows). `--json` prints one object holding
-`scope`, `kinds`, `unclassified` and `total`; with `--sample N --seed S` it
+line, `--- | ...` separator line, rows: the kinds, the three arms, the
+unclassified row and the total). `--json` prints one object holding `scope`,
+`kinds`, `arms`, `design_fixed_mix`, `unclassified` and `total`; `--out FILE`
+writes that object to FILE instead of stdout. With `--sample N --seed S` it
 also holds `samples`: N judged calls of the window drawn with
 `random.Random(S).sample` from all of them ordered by (run name, log name,
 request order, call order), or all of them when there are fewer than N.
-`--sample` without `--json` is a usage error.
+`--sample` or `--out` without `--json` is a usage error.
 
   sample           `id` (`<run name>/<stage>#<attempt>/<tool_use id>`), the kind, the
                    position in the chain, the call's tool and input, the
@@ -194,7 +254,7 @@ run history.
 
 Exit codes: 0 when at least one run was read or `--render` / `--agreement`
 finished, 1 when no run was read (the table or object is still printed), 2 for
-a usage error. It writes to stdout only and creates no file.
+a usage error. It creates no file except the one `--out` names.
 """
 import sys
 
@@ -236,17 +296,38 @@ FIELDS = ["stages", "lead_requests", "single_tool_pct", "read_only_pct", "chains
           "dedicated_reads", "snapshot_calls", "exec_read_wait_h", "chain_wall_h",
           "untimed_calls", "chain_cache_read_tokens", "reducible_cache_read_est",
           "chain_requests_median", "skill_read_requests", "skill_read_requests_per_stage",
-          "skill_read_requests_median"]
+          "skill_read_requests_median", "lead_all_cache_read_tokens",
+          "lead_cache_creation_tokens", "delegate_requests", "delegate_cache_read_tokens",
+          "delegate_cache_creation_tokens", "summed_cache_read_tokens",
+          "summed_cache_creation_tokens", "summed_weighted_cache_units",
+          "summed_cache_read_tokens_per_stage", "summed_cache_creation_tokens_per_stage",
+          "summed_weighted_cache_units_per_stage", "agent_calls"]
 PCT_FIELDS = {"single_tool_pct", "read_only_pct", "chain_requests_pct",
               "batchable_call_pct", "reducible_pct"}
 HOUR_FIELDS = {"exec_read_wait_h", "chain_wall_h"}
 COUNTS = ["stages", "lead_requests", "single", "read_only", "chains", "chain_requests",
           "judged_calls", "batchable_calls", "reducible_requests", "exec_reads",
           "dedicated_reads", "snapshot_calls", "exec_wait_s", "chain_wall_s",
-          "untimed_calls", "chain_cache_read_tokens", "skill_read_requests"]
+          "untimed_calls", "chain_cache_read_tokens", "skill_read_requests",
+          "lead_all_cache_read_tokens", "lead_cache_creation_tokens", "delegate_requests",
+          "delegate_cache_read_tokens", "delegate_cache_creation_tokens", "agent_calls"]
 # Per-attempt values kept for the medians: (list key, count key).
 PER_LOG = [("chain_list", "chain_requests"), ("skill_list", "skill_read_requests")]
+# Lists every attempt extends: the delegate entries and the delegate models.
+LISTS = ["delegate_call_list", "delegate_model_list"]
 BUNDLE_HELPER = "/orchestrator/lead-read-set.sh"
+AGENT_TOOL = "Agent"
+# Calls per chain request of the frozen design window (3,300 / 1,204): the
+# divisor that turns a delegate's tool calls into the lead requests it replaced.
+CALLS_PER_CHAIN_REQUEST = 2.741
+# Input price ratios of cache read and cache creation.
+READ_WEIGHT = 0.1
+CREATION_WEIGHT = 1.25
+SOLO, DISCUSS, UNKNOWN_ARM = "design/solo", "design/discuss", "design/미상"
+ARMS = [SOLO, DISCUSS, UNKNOWN_ARM]
+ARM_SKILLS = [(SOLO, "design-solo-unattended"), (DISCUSS, "design-discuss-unattended")]
+# Stage counts of the frozen design window by arm, the fixed mix's weights.
+FIXED_MIX = [(SOLO, 52), (DISCUSS, 3)]
 
 
 class UsageError(Exception):
@@ -535,11 +616,23 @@ def around(tok, hit):
     return text[max(0, p - AROUND):p + len(tok[1]) + AROUND]
 
 
+def fold_usage(r, msg):
+    """Keep the cache values of a request's latest record that carries them."""
+    usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+    if isinstance(usage.get("cache_read_input_tokens"), int):
+        r["cache"] = usage["cache_read_input_tokens"]
+    if isinstance(usage.get("cache_creation_input_tokens"), int):
+        r["creation"] = usage["cache_creation_input_tokens"]
+
+
 def parse_log(path):
-    """The lead's requests, results and source text of one attempt log."""
+    """The lead's requests, results and source text of one attempt log, and
+    its delegates' requests."""
     sid = None
     reqs = OrderedDict()   # message id -> request
     results = {}           # tool_use id -> (text, timestamp)
+    result_ords = {}       # tool_use id -> line of its first result
+    delegates = OrderedDict()  # parent tool_use id -> delegate
     parts, pieces, src_ords, src_ends, size = [], [], [], [], 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f):
@@ -551,17 +644,28 @@ def parse_log(path):
                 continue
             if sid is None and isinstance(o.get("session_id"), str):
                 sid = o["session_id"]
-            if o.get("parent_tool_use_id"):
-                continue
             msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+            parent = o.get("parent_tool_use_id")
+            if parent:
+                if o.get("type") == "assistant" and msg.get("id"):
+                    d = delegates.get(parent)
+                    if d is None:
+                        d = delegates[parent] = {"msgs": OrderedDict(), "tool_calls": 0, "models": []}
+                    r = d["msgs"].get(msg["id"])
+                    if r is None:
+                        r = d["msgs"][msg["id"]] = {"cache": None, "creation": None}
+                    fold_usage(r, msg)
+                    d["tool_calls"] += sum(1 for b in msg.get("content") or []
+                                           if isinstance(b, dict) and b.get("type") == "tool_use")
+                    if isinstance(msg.get("model"), str) and msg["model"] not in d["models"]:
+                        d["models"].append(msg["model"])
+                continue
             ts = timestamp(o)
             if o.get("type") == "assistant" and msg.get("id"):
                 r = reqs.get(msg["id"])
                 if r is None:
-                    r = reqs[msg["id"]] = {"ord": n, "calls": [], "cache": None}
-                usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
-                if isinstance(usage.get("cache_read_input_tokens"), int):
-                    r["cache"] = usage["cache_read_input_tokens"]
+                    r = reqs[msg["id"]] = {"ord": n, "calls": [], "cache": None, "creation": None}
+                fold_usage(r, msg)
                 for b in msg.get("content") or []:
                     if not isinstance(b, dict) or b.get("type") != "tool_use":
                         continue
@@ -583,6 +687,7 @@ def parse_log(path):
                         texts.append((t, b.get("tool_use_id") or ""))
                         if b.get("tool_use_id") not in results:
                             results[b.get("tool_use_id")] = (t, ts)
+                            result_ords[b.get("tool_use_id")] = n
                 for t, tuid in texts:
                     parts.append(t)
                     pieces.append((t, tuid))
@@ -593,7 +698,8 @@ def parse_log(path):
     calls = dict((c["id"], c) for r in reqs for c in r["calls"] if c["id"])
     return {"sid": sid, "reqs": reqs, "results": results, "calls": calls,
             "src": "\n".join(parts) + ("\n" if parts else ""), "src_pieces": pieces,
-            "src_ords": src_ords, "src_ends": src_ends}
+            "src_ords": src_ords, "src_ends": src_ends, "result_ords": result_ords,
+            "delegates": delegates}
 
 
 def source_hit(tok, log, k, end):
@@ -668,6 +774,8 @@ def empty():
     d = dict((k, 0) for k in COUNTS)
     for key, _ in PER_LOG:
         d[key] = []
+    for key in LISTS:
+        d[key] = []
     return d
 
 
@@ -699,14 +807,56 @@ def median(values):
     return (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
-def measure(log, run=None):
+def delegate_calls(log, c, label):
+    """Add the log's delegates to the counts and their entries to the list."""
+    reqs, results = log["reqs"], log["results"]
+    ords = [r["ord"] for r in reqs]
+    for parent, d in log["delegates"].items():
+        msgs = list(d["msgs"].values())
+        read = sum(m["cache"] for m in msgs if m["cache"] is not None)
+        creation = sum(m["creation"] for m in msgs if m["creation"] is not None)
+        c["delegate_requests"] += len(msgs)
+        c["delegate_cache_read_tokens"] += read
+        c["delegate_cache_creation_tokens"] += creation
+        for model in d["models"]:
+            if model not in c["delegate_model_list"]:
+                c["delegate_model_list"].append(model)
+        call = log["calls"].get(parent)
+        sub = call["input"].get("subagent_type") if call is not None else None
+        rt = results.get(parent, (None, None))[1]
+        wall = (rt - call["ts"] if call is not None and call["ts"] is not None and rt is not None
+                else None)
+        nxt = None
+        if parent in log["result_ords"]:
+            i = bisect.bisect_right(ords, log["result_ords"][parent])
+            if i < len(reqs):
+                nxt = reqs[i]["creation"]
+        tool_calls = d["tool_calls"]
+        c["delegate_call_list"].append(OrderedDict([
+            ("id", "%s/%s" % (label, parent) if label else parent),
+            ("subagent_type", sub if isinstance(sub, str) else None),
+            ("requests", len(msgs)), ("tool_calls", tool_calls),
+            ("cache_read", read), ("cache_creation", creation),
+            ("wall_seconds", wall), ("next_lead_cache_creation", nxt),
+            ("rho_est", float(len(msgs)) / (tool_calls / CALLS_PER_CHAIN_REQUEST)
+             if tool_calls else None)]))
+
+
+def measure(log, run=None, label=None):
     """The per-log counts and the judged calls' (request, call) indices. `run`
-    is the attempt's run directory, whose plugin copy holds its skill files."""
+    is the attempt's run directory, whose plugin copy holds its skill files;
+    `label` (`<run name>/<stage>#<attempt>`) prefixes the delegate entry ids."""
     c = empty()
     reqs, results = log["reqs"], log["results"]
     untimed = set()
     c["lead_requests"] = len(reqs)
+    delegate_calls(log, c, label)
     for r in reqs:
+        if r["cache"] is not None:
+            c["lead_all_cache_read_tokens"] += r["cache"]
+        if r["creation"] is not None:
+            c["lead_cache_creation_tokens"] += r["creation"]
+        c["agent_calls"] += sum(1 for call in r["calls"] if call["name"] == AGENT_TOOL)
         if any(skill_read(call, run) for call in r["calls"]):
             c["skill_read_requests"] += 1
         if len(r["calls"]) == 1:
@@ -758,10 +908,28 @@ def add(acc, c):
         acc[key] += c[key]
     for key, count in PER_LOG:
         acc[key].append(c[count])
+    for key in LISTS:
+        acc[key] += c[key]
 
 
 def pct(x, n):
     return 100.0 * x / n if n else None
+
+
+def per_stage(x, a):
+    return float(x) / a["stages"] if a["stages"] else None
+
+
+def summed_read(a):
+    return a["lead_all_cache_read_tokens"] + a["delegate_cache_read_tokens"]
+
+
+def summed_creation(a):
+    return a["lead_cache_creation_tokens"] + a["delegate_cache_creation_tokens"]
+
+
+def weighted_units(a):
+    return READ_WEIGHT * summed_read(a) + CREATION_WEIGHT * summed_creation(a)
 
 
 def finish(a):
@@ -792,7 +960,39 @@ def finish(a):
     k["skill_read_requests_per_stage"] = (float(a["skill_read_requests"]) / a["stages"]
                                           if a["stages"] else None)
     k["skill_read_requests_median"] = median(a["skill_list"])
+    for key in ("lead_all_cache_read_tokens", "lead_cache_creation_tokens", "delegate_requests",
+                "delegate_cache_read_tokens", "delegate_cache_creation_tokens"):
+        k[key] = a[key]
+    k["summed_cache_read_tokens"] = summed_read(a)
+    k["summed_cache_creation_tokens"] = summed_creation(a)
+    k["summed_weighted_cache_units"] = weighted_units(a)
+    k["summed_cache_read_tokens_per_stage"] = per_stage(summed_read(a), a)
+    k["summed_cache_creation_tokens_per_stage"] = per_stage(summed_creation(a), a)
+    k["summed_weighted_cache_units_per_stage"] = per_stage(weighted_units(a), a)
+    k["agent_calls"] = a["agent_calls"]
+    k["delegate_models"] = sorted(set(a["delegate_model_list"]))
+    k["delegate_calls"] = list(a["delegate_call_list"])
     return k
+
+
+def fixed_mix(arms):
+    """The solo and discuss rows' per-stage values weighted by the frozen
+    window's stage shares."""
+    total = float(sum(n for _, n in FIXED_MIX))
+    weights = [(arms[arm], n / total) for arm, n in FIXED_MIX]
+    mix = OrderedDict([("weights", OrderedDict((arm, n / total) for arm, n in FIXED_MIX))])
+    ready = all(a["stages"] for a, _ in weights)
+
+    def mean(value):
+        return sum(w * per_stage(value(a), a) for a, w in weights) if ready else None
+
+    chain, lead = mean(lambda a: a["chain_requests"]), mean(lambda a: a["lead_requests"])
+    mix["chain_requests_pct"] = pct(chain, lead) if ready else None
+    mix["skill_read_requests_per_stage"] = mean(lambda a: a["skill_read_requests"])
+    mix["summed_cache_read_tokens_per_stage"] = mean(summed_read)
+    mix["summed_weighted_cache_units_per_stage"] = mean(weighted_units)
+    mix["unknown_stages"] = arms[UNKNOWN_ARM]["stages"]
+    return mix
 
 
 def fmt(v, digits=1, pct_=False):
@@ -821,13 +1021,19 @@ def render_table(doc):
         head += " · 시작일 %s 까지" % sc["until"]
     if sc.get("min_plugin_version"):
         head += " · 플러그인 %s 이상" % sc["min_plugin_version"]
-    lines = [head, "적용 범위: 읽은 런 %d · ledger-path 나 log/ 가 없어 건너뜀 %d · 시작일로 건너뜀 %d · "
-             "플러그인 판으로 건너뜀 %d · 시도 로그 %d · 미분류 %d" % (
-                 sc["runs"], sc["skipped_incomplete"], sc["skipped_since"],
-                 sc["skipped_version"], sc["attempt_logs"], sc["unclassified_logs"])]
+    if sc.get("names_file"):
+        head += " · 이름 파일 %s" % sc["names_file"]
+    scope_line = ("적용 범위: 읽은 런 %d · ledger-path 나 log/ 가 없어 건너뜀 %d · 시작일로 건너뜀 %d · "
+                  "플러그인 판으로 건너뜀 %d · 시도 로그 %d · 미분류 %d" % (
+                      sc["runs"], sc["skipped_incomplete"], sc["skipped_since"],
+                      sc["skipped_version"], sc["attempt_logs"], sc["unclassified_logs"]))
+    if sc.get("names_file"):
+        scope_line += " · 이름 파일로 건너뜀 %d" % sc.get("skipped_names", 0)
+    lines = [head, scope_line]
     lines.append(" | ".join(["종류"] + FIELDS))
     lines.append(" | ".join(["---"] * (len(FIELDS) + 1)))
-    body = list(doc["kinds"].items()) + [("미분류", doc["unclassified"]), ("합계", doc["total"])]
+    body = (list(doc["kinds"].items()) + list((doc.get("arms") or {}).items())
+            + [("미분류", doc["unclassified"]), ("합계", doc["total"])])
     for name, k in body:
         lines.append(" | ".join([name] + [cell(f, k.get(f)) for f in FIELDS]))
     return "\n".join(lines)
@@ -975,22 +1181,54 @@ def agreement(vpath, paths):
     return "\n".join(lines)
 
 
-def measure_runs(args):
+def arm_of(run):
+    """The design arm the run's dispatch prompts name, or `design/미상`."""
+    d = os.path.join(run, "dispatch-prompt")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        names = []
+    found = set()
+    for n in names:
+        p = os.path.join(d, n)
+        text = read_file(p) if os.path.isfile(p) else None
+        for arm, skill in ARM_SKILLS:
+            if text and skill in text:
+                found.add(arm)
+    return found.pop() if len(found) == 1 else UNKNOWN_ARM
+
+
+def read_names(path):
+    """The run names of a names file, or None when it cannot be read."""
+    text = read_file(path)
+    if text is None:
+        return None
+    return [s.strip() for s in text.splitlines() if s.strip()]
+
+
+def measure_runs(args, names=None):
     scope = OrderedDict([
         ("runs_root", args.runs_root),
         ("since", args.since.isoformat() if args.since else None),
         ("until", args.until.isoformat() if args.until else None),
         ("min_plugin_version", ".".join(map(str, args.min_plugin_version))
          if args.min_plugin_version else None),
+        ("names_file", args.names_file),
         ("runs", 0), ("skipped_incomplete", 0), ("skipped_since", 0),
-        ("skipped_version", 0), ("attempt_logs", 0), ("unclassified_logs", 0)])
+        ("skipped_version", 0), ("skipped_names", 0), ("attempt_logs", 0),
+        ("unclassified_logs", 0)])
     accs = OrderedDict((k, empty()) for k in KINDS)
+    arms = OrderedDict((a, empty()) for a in ARMS)
     unclassified = empty()
     population = []
     for name in sorted(os.listdir(args.runs_root)):
         run = os.path.join(args.runs_root, name)
         if not os.path.isdir(run):
             continue
+        if names is not None and name not in names:
+            scope["skipped_names"] += 1
+            continue
+        arm = None
         logdir = os.path.join(run, "log")
         if not os.path.isfile(os.path.join(run, "ledger-path")) or not os.path.isdir(logdir):
             scope["skipped_incomplete"] += 1
@@ -1014,13 +1252,17 @@ def measure_runs(args):
             scope["attempt_logs"] += 1
             path = os.path.join(logdir, logname)
             log = parse_log(path)
-            c, judged = measure(log, run)
+            c, judged = measure(log, run, "%s/%s" % (name, logname[:-len(".json")]))
             kind = kind_of(rows, log["sid"], m.group(1), m.group(2)) if log["sid"] else None
             if kind is None:
                 scope["unclassified_logs"] += 1
                 add(unclassified, c)
             else:
                 add(accs.setdefault(kind, empty()), c)
+            if kind == "design":
+                if arm is None:
+                    arm = arm_of(run)
+                add(arms[arm], c)
             if args.sample is not None:
                 population += [(name, logname, path, kind, ri, ci) for ri, ci in judged]
 
@@ -1030,6 +1272,8 @@ def measure_runs(args):
             total[key] += acc[key]
     doc = OrderedDict([("scope", scope),
                        ("kinds", OrderedDict((k, finish(a)) for k, a in accs.items())),
+                       ("arms", OrderedDict((k, finish(a)) for k, a in arms.items())),
+                       ("design_fixed_mix", fixed_mix(arms)),
                        ("unclassified", finish(unclassified)), ("total", finish(total))])
     if args.sample is not None:
         doc["samples"] = build_samples(population, args.sample, args.seed)
@@ -1043,7 +1287,9 @@ def main(argv=None):
     ap.add_argument("--since", type=date_arg)
     ap.add_argument("--until", type=date_arg)
     ap.add_argument("--min-plugin-version", type=version_arg)
+    ap.add_argument("--names-file", metavar="FILE")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--out", metavar="FILE")
     ap.add_argument("--sample", type=count_arg)
     ap.add_argument("--seed", type=int)
     ap.add_argument("--render", metavar="FILE")
@@ -1053,7 +1299,8 @@ def main(argv=None):
 
     measuring = (args.runs_root is not None or args.since is not None or args.until is not None
                  or args.min_plugin_version is not None or args.json or args.sample is not None
-                 or args.seed is not None)
+                 or args.seed is not None or args.names_file is not None
+                 or args.out is not None)
     modes = [m for m in (args.runs_root is not None, args.render is not None,
                          args.agreement is not None) if m]
     if len(modes) != 1:
@@ -1065,6 +1312,8 @@ def main(argv=None):
             ap.error("--render and --agreement take no measuring option")
     if args.sample is not None and not args.json:
         ap.error("--sample needs --json")
+    if args.out is not None and not args.json:
+        ap.error("--out needs --json")
     if args.sample is not None and args.seed is None:
         ap.error("--sample needs --seed")
     if args.seed is not None and args.sample is None:
@@ -1086,8 +1335,28 @@ def main(argv=None):
 
     if not os.path.isdir(args.runs_root):
         ap.error("not a directory: %s" % args.runs_root)
-    doc = measure_runs(args)
-    print(json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_table(doc))
+    names = None
+    if args.names_file is not None:
+        names = read_names(args.names_file)
+        if names is None:
+            ap.error("cannot read the names file: %s" % args.names_file)
+        missing = [n for n in names if not os.path.isdir(os.path.join(args.runs_root, n))]
+        if missing:
+            sys.stderr.write("measure-read-chains.py: error: %d name(s) of the names file have no "
+                             "run under the runs root: %s\n" % (len(missing), " ".join(missing)))
+            return 2
+        names = set(names)
+    doc = measure_runs(args, names)
+    text = json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_table(doc)
+    if args.out is not None:
+        try:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+        except OSError as e:
+            sys.stderr.write("measure-read-chains.py: error: cannot write %s: %s\n" % (args.out, e))
+            return 2
+    else:
+        print(text)
     return 0 if doc["scope"]["runs"] else 1
 
 
