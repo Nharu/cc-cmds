@@ -524,13 +524,16 @@ for lead in "${LEADS[@]}"; do
     vrows=$(awk -F '\t' '$4 == "_common/verification.md" && $2 !~ /^팀원:/' "$tmp/resolved")
     if [[ -n "$vrows" ]]; then
       vtotal=$(awk 'END { print NR }' "$skills_root/_common/verification.md")
+      # At most five findings; awk counts them itself, since a reader that
+      # stops early on the right of a pipe fails the pipeline under pipefail.
       vmsg=$(printf '%s\n' "$vrows" | awk -F '\t' -v n="$vtotal" '
+        function say(m) { if (k < 5) print m; k++ }
         { r++; if ($6 == "전체") w++; split($8, S, " "); st[r] = S[1]; en[r] = S[2]; at[r] = $1 }
         END {
-          if (w > 0) { if (r != 1) print "전체 행이 다른 행과 함께 있다"; exit }
-          for (i = 1; i <= r; i++) for (l = st[i]; l <= en[i]; l++) { c[l]++; if (c[l] == 2) print "줄 " l " 을 두 행이 덮는다(:" at[i] ")" }
-          for (l = 1; l <= n; l++) if (!(l in c)) { print "줄 " l " 을 덮는 행이 없다"; break }
-        }' | head -n 5)
+          if (w > 0) { if (r != 1) say("전체 행이 다른 행과 함께 있다"); exit }
+          for (i = 1; i <= r; i++) for (l = st[i]; l <= en[i]; l++) { c[l]++; if (c[l] == 2) say("줄 " l " 을 두 행이 덮는다(:" at[i] ")") }
+          for (l = 1; l <= n; l++) if (!(l in c)) { say("줄 " l " 을 덮는 행이 없다"); break }
+        }')
       if [[ -n "$vmsg" ]]; then
         while IFS= read -r m; do
           echo "FAIL: $lead — _common/verification.md 행이 1..$vtotal 줄을 정확히 한 번씩 덮지 않는다: $m" >&2
