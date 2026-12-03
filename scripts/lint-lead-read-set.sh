@@ -36,9 +36,9 @@
 #     lead verbatim. Only directive lines count: a path mentioned in prose
 #     inside a span is not one.
 #   Rule 7 (ceiling) — for each dispatcher, the lead's SKILL.md bytes plus the
-#     `파견전` spans of `공통` and that dispatcher are at most the lead's
-#     constant, and the declared `**파견전 상한**` equals the constant. Run
-#     inputs (`입력:`) are outside the sum and only printed.
+#     `파견전` and `호출출력` spans of `공통` and that dispatcher are at most the
+#     lead's constant, and the declared `**파견전 상한**` equals the constant.
+#     Run inputs (`입력:`) are outside the sum and only printed.
 #   Rule 8 (no whole reads) — no `전체` row for a forbidden file; a Read
 #     directive below the CFI heading naming one carries a part, `§` or the
 #     fixed tail on its line; every `입력:` row is `전체`. The solo lead may
@@ -53,6 +53,18 @@
 #     run.sh's ceiling for that kind, and the kind's threshold and warning
 #     threshold equal this script's literals. A kind whose SKILL.md is absent
 #     has its first check SKIPped; the other two still run.
+#   Rule 12 (call output) — `호출출력` rows appear in the solo lead's table
+#     only, and together carry at most 16,000 bytes: the bundle call prints
+#     them on its standard output instead of writing a piece.
+#   Rule 13 (solo verification cover) — the solo lead's `_common/verification.md`
+#     rows are one `전체` row, or part rows that cover lines 1..n of the file
+#     exactly once, with no overlap and no gap.
+#   Rule 14 (piece room) — every line of every bundled span, its newline
+#     included, is at most `LEAD_READ_PIECE_BYTES` less the longest piece
+#     header the lead can get (its name, its longest dispatcher and phase, and
+#     `part=` digits bounded by the lead's total span bytes), less the row's
+#     continuation header, less two newlines; so the helper's split never meets
+#     a line it cannot place.
 #
 # Text that carries backslashes (parts, fixed sentences) reaches awk through
 # ENVIRON, never `-v`: `-v` expands escape sequences and would compare a
@@ -116,9 +128,9 @@ size_field() { printf '%s\n' "$size_table" | awk -v k="$1" -v c="$2" '$1 == k { 
 # larger read budget than the heavy one.
 lead_ceiling() {
   case "$1" in
-    design-discuss-unattended) echo 187000 ;;
+    design-discuss-unattended) echo 199000 ;;
     design-audit-unattended)   size_field audit 2 ;;
-    design-solo-unattended)    echo 169000 ;;
+    design-solo-unattended)    echo 110000 ;;
   esac
 }
 
@@ -171,6 +183,10 @@ lead_whole_exempt() {
   return 1
 }
 
+# The most bytes the solo lead's `호출출력` rows may carry together: they reach
+# the lead on the bundle call's standard output, not in a piece.
+CALL_OUTPUT_MAX=16000
+
 FORBIDDEN_WHOLE=(
   "design/SKILL.md"
   "_common/agent-team-protocol.md"
@@ -221,11 +237,12 @@ TRANSITIVE_RE="Read[^\`]{0,40}\`${T_PATH}|\`${T_PATH}\`[^\`]{0,30}\\(Read|Read \
 
 # --- awk programs ------------------------------------------------------------
 
-# The fence tracker, the span resolver, the table reader and the phase list
-# (`FENCE_AWK`, `RESOLVE_AWK`, `TABLE_AWK`, `STAGES`) live in the bundle
-# helper, which the leads call to receive the same spans in one file per
-# phase. One parser means the bytes measured here are the bytes a bundle
-# carries.
+# The fence tracker, the span resolver, the table reader, the phase list, the
+# piece size and the piece header spellings (`FENCE_AWK`, `RESOLVE_AWK`,
+# `TABLE_AWK`, `STAGES`, `LEAD_READ_PIECE_BYTES`, `PIECE_HEAD_*`,
+# `CONT_HEAD_*`) live in the bundle helper, which the leads call to receive
+# the same spans in pieces per phase. One parser means the bytes measured here
+# are the bytes a bundle carries.
 LEAD_READ_SET_SOURCE_ONLY=1 . "$repo_root/plugins/cc-cmds/orchestrator/lead-read-set.sh"
 
 # Print the file with every fenced line blanked, keeping line numbers.
@@ -385,7 +402,7 @@ for lead in "${LEADS[@]}"; do
     case "$res" in
       OK\ *)
         set -- $res
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ln" "$stage" "$disp" "$file" "$part" "$kind" "$2" "$3 $4" >> "$tmp/resolved" ;;
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ln" "$stage" "$disp" "$file" "$part" "$kind" "$2" "$3 $4" "$endp" >> "$tmp/resolved" ;;
       *)
         echo "FAIL: $lead — :$ln $file 「${part}」: ${res#ERR }" >&2
         lead_fail=1 ;;
@@ -432,7 +449,7 @@ for lead in "${LEADS[@]}"; do
 
   # Rule 6 — directives inside declared spans.
   : > "$tmp/seen"
-  while IFS=$'\t' read -r ln stage disp file part kind bytes span; do
+  while IFS=$'\t' read -r ln stage disp file part kind bytes span _endp; do
     case "$stage" in 팀원:*) continue ;; esac
     st="${span% *}"; en="${span#* }"
     sb=$(blanked "$file")
@@ -483,11 +500,80 @@ for lead in "${LEADS[@]}"; do
     fi
   fi
 
+  # Rule 12 — the `호출출력` phase: solo lead only, its rows at most
+  # CALL_OUTPUT_MAX bytes together.
+  call_rows=$(awk -F '\t' '$2 == "호출출력" { c++ } END { print c + 0 }' "$tmp/resolved")
+  if [[ "$call_rows" != "0" ]]; then
+    if [[ "$lead" != "design-solo-unattended" ]]; then
+      awk -F '\t' '$2 == "호출출력" { print $1 }' "$tmp/resolved" | while IFS= read -r ln; do
+        echo "FAIL: $lead — :$ln 호출출력 행은 단독 갈래 표에만 둔다" >&2
+      done
+      lead_fail=1
+    else
+      call_bytes=$(awk -F '\t' '$2 == "호출출력" { k = $4 "\t" $5 "\t" $6; if (!(k in seen)) { seen[k] = 1; t += $7 } } END { print t + 0 }' "$tmp/resolved")
+      if (( call_bytes > CALL_OUTPUT_MAX )); then
+        echo "FAIL: $lead — 호출출력 행 합 $call_bytes 바이트가 상한 $CALL_OUTPUT_MAX 을 넘는다" >&2
+        lead_fail=1
+      fi
+    fi
+  fi
+
+  # Rule 13 — the solo lead's `_common/verification.md` rows: one `전체` row,
+  # or part rows that cover lines 1..n exactly once.
+  if [[ "$lead" == "design-solo-unattended" ]]; then
+    vrows=$(awk -F '\t' '$4 == "_common/verification.md" && $2 !~ /^팀원:/' "$tmp/resolved")
+    if [[ -n "$vrows" ]]; then
+      vtotal=$(awk 'END { print NR }' "$skills_root/_common/verification.md")
+      vmsg=$(printf '%s\n' "$vrows" | awk -F '\t' -v n="$vtotal" '
+        { r++; if ($6 == "전체") w++; split($8, S, " "); st[r] = S[1]; en[r] = S[2]; at[r] = $1 }
+        END {
+          if (w > 0) { if (r != 1) print "전체 행이 다른 행과 함께 있다"; exit }
+          for (i = 1; i <= r; i++) for (l = st[i]; l <= en[i]; l++) { c[l]++; if (c[l] == 2) print "줄 " l " 을 두 행이 덮는다(:" at[i] ")" }
+          for (l = 1; l <= n; l++) if (!(l in c)) { print "줄 " l " 을 덮는 행이 없다"; break }
+        }' | head -n 5)
+      if [[ -n "$vmsg" ]]; then
+        while IFS= read -r m; do
+          echo "FAIL: $lead — _common/verification.md 행이 1..$vtotal 줄을 정확히 한 번씩 덮지 않는다: $m" >&2
+        done <<< "$vmsg"
+        lead_fail=1
+      fi
+    fi
+  fi
+
+  # Rule 14 — every line of a bundled span fits in a piece that also carries
+  # the longest piece header and the row's continuation header, so the
+  # helper's split cannot fail.
+  span_total=$(awk -F '\t' '{ t += $7 } END { print t + 0 }' "$tmp/resolved")
+  pdig=${#span_total}
+  maxd=0
+  for d in $(lead_dispatchers "$lead"); do
+    [[ "$d" == 공통 ]] && d=드라이버
+    (( ${#d} > maxd )) && maxd=${#d}
+  done
+  maxs=$(awk -F '\t' '$2 !~ /^팀원:/ && $2 != "호출출력" { if (length($2) > m) m = length($2) } END { print m + 0 }' "$tmp/resolved")
+  hlen=$(( ${#PIECE_HEAD_PRE} + ${#lead} + ${#PIECE_HEAD_DISP} + maxd + ${#PIECE_HEAD_STAGE} + maxs + ${#PIECE_HEAD_PART} + 2 * pdig + 1 + ${#PIECE_HEAD_END} ))
+  while IFS=$'\t' read -r ln stage disp file part kind bytes span endp; do
+    case "$stage" in 팀원:*|호출출력) continue ;; esac
+    st="${span% *}"; en="${span#* }"
+    rng="$kind"; [[ "$kind" == 끝 ]] && rng="끝:\`x\`"
+    # The header fields as the helper writes them; the end marker and the
+    # sha256 are counted at their full length below.
+    fields="$file | $part | $rng | 줄 $st-$en | $bytes 바이트 | sha256="
+    clen=$(( ${#CONT_HEAD_PRE} + ${#fields} + 64 + ${#CONT_HEAD_PART} + pdig + ${#PIECE_HEAD_END} ))
+    [[ "$kind" == 끝 ]] && clen=$(( clen + $(LRS_E="$endp" awk 'BEGIN { print length(ENVIRON["LRS_E"]) }') - 1 ))
+    room=$(( LEAD_READ_PIECE_BYTES - hlen - clen - 2 ))
+    longest=$(awk -v s="$st" -v e="$en" 'NR >= s && NR <= e { l = length($0) + 1; if (l > m) { m = l; at = NR } } NR > e { exit } END { print m + 0, at + 0 }' "$skills_root/$file")
+    if (( ${longest% *} > room )); then
+      echo "FAIL: $lead — :$ln $file 의 $((${longest#* }))번 줄(${longest% *} 바이트)이 조각 여유 $room 바이트를 넘는다" >&2
+      lead_fail=1
+    fi
+  done < "$tmp/resolved"
+
   # Rule 7 — ceiling per dispatcher.
   skill_bytes=$(wc -c < "$lf" | tr -d ' ')
   sums=""
   for d in $(lead_dispatchers "$lead"); do
-    spans=$(awk -F '\t' -v d="$d" '$2 == "파견전" && ($3 == "공통" || $3 == d) { k = $4 "\t" $5 "\t" $6; if (!(k in seen)) { seen[k] = 1; t += $7 } } END { print t + 0 }' "$tmp/resolved")
+    spans=$(awk -F '\t' -v d="$d" '($2 == "파견전" || $2 == "호출출력") && ($3 == "공통" || $3 == d) { k = $2 "\t" $4 "\t" $5 "\t" $6; if (!(k in seen)) { seen[k] = 1; t += $7 } } END { print t + 0 }' "$tmp/resolved")
     total=$((skill_bytes + spans))
     sums="$sums $d=$total"
     if [[ "$lead" == "design-audit-unattended" ]] && (( total > audit_read_sum )); then
