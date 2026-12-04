@@ -52615,7 +52615,8 @@ EOF
         fi
         if [ -z "$isofail" ]; then
           mrc=0; mout=$(gate_merge_tree "$wt" "$basebr" "$h") || mrc=$?
-          mtree=$(printf '%s\n' "$mout" | sed -n '1p'); mconf=$(printf '%s\n' "$mout" | sed '1d')
+          mtree=${mout%%$'\n'*}
+          case "$mout" in *$'\n'*) mconf=${mout#*$'\n'} ;; *) mconf="" ;; esac
         fi
       fi
       if [ -n "$isofail" ] || { [ "$mrc" != "0" ] && [ "$mrc" != "1" ]; } || [ -z "$mtree" ]; then
