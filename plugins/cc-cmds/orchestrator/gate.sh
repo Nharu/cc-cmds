@@ -55275,7 +55275,11 @@ gate_clause_exec_detach_start() {
     rm -f "$b.void"
     mv -n "$b.launch" "$b.void" 2>/dev/null || true
     if [ -f "$b.void" ] && [ ! -e "$b.launch" ]; then
-      gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+      if gate_clause_exec_own_path "$GATE_CLAUSE_EXEC_PATH"; then
+        gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+      else
+        warn "clause-exec: 실행 트리 자리 $GATE_CLAUSE_EXEC_PATH 가 링크로 바뀌어 있어 지우지 않습니다"
+      fi
       gate_clause_exec_records_drop "$id" "$k"
       GATE_CLAUSE_EXEC_PREP=''; GATE_CLAUSE_EXEC_COPIED=''
       gate_clause_exec_row '-' '기동 실패' '아니오' '-' "분리 실행기를 띄우지 못했다(기동 도우미 rc=$drc) — 명령을 돌리지 않았다" "$*" \
@@ -55584,9 +55588,11 @@ gate_clause_exec_reap() {
         fi
       fi
       if [ -e "$GATE_CLAUSE_EXEC_PATH" ] || [ -L "$GATE_CLAUSE_EXEC_PATH" ]; then
-        gate_clause_exec_own_path "$GATE_CLAUSE_EXEC_PATH" \
-          && gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH" \
-          && gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+        if ! gate_clause_exec_own_path "$GATE_CLAUSE_EXEC_PATH"; then
+          warn "clause-exec 거두기: 실행 트리 자리 $GATE_CLAUSE_EXEC_PATH 가 링크로 바뀌어 있어 지우지 않습니다"
+        elif gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"; then
+          gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+        fi
       fi
       gate_clause_exec_records_drop "$id" "$k"
     ) || true
