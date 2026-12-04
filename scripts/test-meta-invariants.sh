@@ -2371,6 +2371,9 @@ done <<'EOF'
 목록 비교|visual-publish-unattended/SKILL.md|**and the list of documents the overwrite voids is the one that record showed**
 목록 비교|visual-publish-unattended/SKILL.md|「무효가 될 문서 목록을 읽지 못해 런타임을 덮지 않았습니다 — <the first line `runtime-users` printed>」
 목록 비교|visual-publish-unattended/SKILL.md|「목록이 읽힐 때까지 `승인` 은 런타임을 덮지 않습니다」
+런타임만 다른 답|visual-publish-unattended/SKILL.md|Every `시각-판정` record's `**관측 상세**` also carries, verbatim, the two lines `visual-check.sh runtime-repin <document> --scan <the file holding the scan output the record shows>`
+런타임만 다른 답|visual-publish-unattended/SKILL.md|run `visual-check.sh runtime-repin <document> --scan <that file> --record <the answered record>` (`--surface 읽기`)
+런타임만 다른 답|visual-publish-unattended/SKILL.md|The one exception is the 승인 branch's runtime-only answer: when `visual-check.sh runtime-repin` prints `재고정 가능`
 런타임 이력|visual-publish-unattended/SKILL.md|the runtime history `<base>/docs/visual/support.history` (appended to)
 런타임 이력|visual-publish-unattended/SKILL.md|The history write fails → overwrite nothing and halt at `시각-판정` again
 다시 묻는 이유|visual-publish-unattended/SKILL.md|**A record asked again over a void approval says why first.**

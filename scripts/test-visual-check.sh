@@ -702,6 +702,85 @@ rm -rf "$R/docs/pipeline-grant" "$R/docs/none.md" "$R/docs/c.md"
 rm -f "$R/docs/visual/docs-b.md" "$R/docs/visual/docs-b.home.html" "$R/docs/visual/docs-c.md" "$R/docs/visual/docs-c.home.html" "$R/docs/visual/docs-d.md" "$R/docs/visual/docs-d.home.html"
 printf '%s\n' '<!doctype html><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
 
+# --- runtime-repin ------------------------------------------------------------
+# The two pieces a `시각-판정` record carries, and the judgment that an approval
+# answer differing only in the runtime may go on: the record's screen bundle,
+# scan and drift pieces equal what is measured now, and no other document's
+# approval is voided by replacing the runtime. Only `**관측 상세**` is read.
+rp() { local rc=0 out; out=$(XDG_STATE_HOME="$T/xdg" bash "$CHECK" runtime-repin "$@" 2>&1) || rc=$?; printf '%s %s' "$rc" "$out"; }
+rp_piece() { XDG_STATE_HOME="$T/xdg" bash "$CHECK" runtime-repin "$DOC" --scan "$T/rp.scan" | sed -nE "s/^$1=//p"; }
+rp_record() { # <screen bundle piece> <scan piece> <drift piece>
+  {
+    echo "# 시각-판정"
+    echo "**스텝**: 시각-판정"
+    echo "**질문 문면**: 화면 묶음 sha256=${SHA64} · 기계 검사 sha256=${SHA64}"
+    echo "**관측 상세**: 설계 문서 어긋남=$3"
+    echo "화면 묶음 sha256=$1 / 기계 검사 sha256=$2"
+    echo "**선택지**:"
+    echo '- `승인` — 승인한다'
+  } > "$T/rp.rec"
+}
+{ write_sidecar 발행됨 "$APL"; { echo; echo "### 설계 문서 어긋남"; echo "없음"; } >> "$SC"; }
+printf '%s\n' '<!doctype html><script src="./support.js"></script><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
+printf '%s\n' 'token-space docs/visual/docs-feature.home.html:1 margin: 3px' > "$T/rp.scan"
+got=$(rp "$DOC" --scan "$T/rp.scan")
+want_screens=$(bash "$CHECK" bundle "$DOC" --lines | grep -v '^runtime ' | shasum -a 256 | awk '{print $1}')
+want_scan=$(shasum -a 256 "$T/rp.scan" | awk '{print $1}')
+[ "$got" = "0 화면 묶음 sha256=${want_screens}
+기계 검사 sha256=${want_scan}" ] && pass "runtime-repin: 조각 모드는 runtime 줄을 뺀 묶음과 scan 파일의 sha256 두 줄" || fail "runtime-repin 조각 = ${got}"
+printf '%s\n' '/* runtime repin */' > "$RTJS"
+[ "$(rp "$DOC" --scan "$T/rp.scan")" = "$got" ] && pass "runtime-repin: support.js 만 바꾸면 두 조각은 그대로" || fail "runtime-repin 조각이 런타임을 따라 움직였다"
+printf '%s\n' '/* runtime */' > "$RTJS"
+RPS=$(rp_piece '화면 묶음 sha256'); RPC=$(rp_piece '기계 검사 sha256')
+RPD=$(bash "$CHECK" drift "$DOC" | sed 's/^어긋남 //')
+rp_record "$RPS" "$RPC" "$RPD"
+printf '%s\n' '# c' > "$R/docs/c.md"
+ru_sidecar docs-c docs/c.md '<!doctype html><script src="./support.js"></script>'
+printf '%s\n' '/* runtime repin */' > "$RTJS"
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")
+[ "$got" = "0 재고정 가능 — 런타임만 다르다" ] && pass "runtime-repin: 화면·검사·어긋남이 같고 부르는 다른 문서가 승인 없이만 있으면 support.js 가 바뀌어도 재고정 가능" || fail "runtime-repin 재고정 = ${got}"
+printf '%s\n' '/* runtime */' > "$RTJS"
+BCC=$(bash "$CHECK" bundle "$R/docs/c.md")
+ru_sidecar docs-c docs/c.md '<!doctype html><script src="./support.js"></script>'
+{ sed -n '1,3p' "$R/docs/visual/docs-c.md"; echo "**구현 승인**: 2026-10-12T09:00:00Z — 입력 묶음 ${BCC} — 금지 목록 ${BANSHA} — 기계 검사 수용 없음"; sed '1,3d' "$R/docs/visual/docs-c.md"; } > "$T/rp.c" && mv "$T/rp.c" "$R/docs/visual/docs-c.md"
+case "$(bash "$CHECK" approval "$R/docs/c.md" | sed -n 1p)" in '승인 유효'*) pass "runtime-repin: 픽스처의 다른 문서 승인이 유효로 읽힌다 (아래가 공허하지 않다)" ;; *) fail "runtime-repin 다른 문서 승인 = $(bash "$CHECK" approval "$R/docs/c.md")" ;; esac
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")
+[ "$got" = "1 다시 묻기 — 런타임 무효 대상 docs/c.md" ] && pass "runtime-repin: 부르는 다른 문서가 승인 유효면 무효 대상을 들어 다시 묻기" || fail "runtime-repin 무효 대상 = ${got}"
+ru_sidecar docs-c docs/c.md '<!doctype html><script src="./support.js"></script>'
+ru_sidecar 'docs-x,y' 'docs/x,y.md' '<!doctype html><script src="./support.js"></script>'
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")
+case "$got" in "1 다시 묻기 — 런타임 무효 대상 판독 불가 — 런타임 사용 문서 판독 불가 — "*) pass "runtime-repin: runtime-users 가 종료 1 이면 판독 불가로 다시 묻기" ;; *) fail "runtime-repin 판독 불가 = ${got}" ;; esac
+rm -f "$R/docs/visual/docs-x,y.md" "$R/docs/visual/docs-x,y.home.html"
+printf '%s\n' '<!doctype html><script src="./support.js"></script><p>home!</p>' > "$R/docs/visual/docs-feature.home.html"
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")
+[ "$got" = "1 다시 묻기 — 화면이 다르다" ] && pass "runtime-repin: 화면 파일 한 바이트가 바뀌면 화면이 다르다" || fail "runtime-repin 화면 = ${got}"
+printf '%s\n' '<!doctype html><script src="./support.js"></script><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
+printf '%s\n' ':root { --c: #111; }' > "$R/docs/visual-system/tokens.css"
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")
+[ "$got" = "1 다시 묻기 — 화면이 다르다" ] && pass "runtime-repin: tokens.css 가 바뀌어도 화면이 다르다" || fail "runtime-repin tokens = ${got}"
+printf '%s\n' ':root { --c: #000; }' > "$R/docs/visual-system/tokens.css"
+printf '%s\n' 'token-space docs/visual/docs-feature.home.html:1 margin: 4px' > "$T/rp.scan2"
+got=$(rp "$DOC" --scan "$T/rp.scan2" --record "$T/rp.rec")
+[ "$got" = "1 다시 묻기 — 기계 검사 결과가 다르다" ] && pass "runtime-repin: scan 파일이 다르면 기계 검사 결과가 다르다" || fail "runtime-repin 검사 = ${got}"
+RPDOC=$(cat "$DOC")
+printf '# 설계\n\n## 합의된 아키텍처\n\n### 흐름\n\n첫 화면.\n' > "$DOC"
+{ write_sidecar 발행됨 "$APL"; { echo; echo "### 설계 문서 어긋남"; echo '- home · 흐름 · 「(없음)」 → 「새 문장」'; } >> "$SC"; }
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")
+[ "$got" = "1 다시 묻기 — 어긋남 목록이 다르다" ] && pass "runtime-repin: 어긋남 블록이 달라지면 어긋남 목록이 다르다" || fail "runtime-repin 어긋남 = ${got}"
+printf '%s\n' "$RPDOC" > "$DOC"
+{ write_sidecar 발행됨 "$APL"; { echo; echo "### 설계 문서 어긋남"; echo "없음"; } >> "$SC"; }
+[ "$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")" = "0 재고정 가능 — 런타임만 다르다" ] && pass "runtime-repin: 픽스처를 되돌리면 다시 재고정 가능 (위 실패들이 공허하지 않다)" || fail "runtime-repin 복원 = $(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.rec")"
+printf '# 시각-판정\n**관측 상세**: 설계 문서 어긋남=%s\n**선택지**:\n' "$RPD" > "$T/rp.old"
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.old")
+[ "$got" = "1 다시 묻기 — 기록에 화면 묶음 조각 없음" ] && pass "runtime-repin: 두 조각이 없는 옛 기록은 다시 묻기" || fail "runtime-repin 옛 기록 = ${got}"
+got=$(rp "$DOC" --scan "$T/rp.scan" --record "$T/rp.none")
+case "$got" in "2 "*) pass "runtime-repin: 기록 파일이 없으면 종료 2" ;; *) fail "runtime-repin 기록 없음 = ${got}" ;; esac
+got=$(rp "$DOC" --record "$T/rp.rec")
+case "$got" in "2 "*) pass "runtime-repin: --scan 이 빠지면 종료 2" ;; *) fail "runtime-repin --scan 없음 = ${got}" ;; esac
+rm -f "$R/docs/c.md" "$R/docs/visual/docs-c.md" "$R/docs/visual/docs-c.home.html" "$T/rp.scan" "$T/rp.scan2" "$T/rp.rec" "$T/rp.old"
+printf '%s\n' '<!doctype html><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
+write_sidecar 발행됨 "$APL"
+
 # --- drift --------------------------------------------------------------------
 # The block's count and digest (the body up to the next `### ` heading or the
 # end of the file, normalized as the binding digest is), its absence (exit 1),

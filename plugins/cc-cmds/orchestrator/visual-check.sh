@@ -188,6 +188,21 @@
 #       prints `런타임 사용 문서 판독 불가 — <reason>` and exits 1; no sidecar
 #       for this document prints `런타임 사용 문서 없음 — <reason>` and exits 1.
 #       Exit 1 means the list is unknown, not empty.
+#   runtime-repin <design doc> --scan <file> [--record <halt record>]
+#       Without --record, print the two pieces a `시각-판정` record carries:
+#       `화면 묶음 sha256=<hex>` (the `bundle --lines` text without its
+#       `runtime ` line, so it moves with a screen file or `tokens.css` and not
+#       with the runtime) and `기계 검사 sha256=<hex>` (the --scan file, the
+#       `scan` output, byte for byte), and exit 0. With --record, decide
+#       whether an approval answer whose only difference is the runtime may go
+#       on without asking again: the record's `**관측 상세**` must carry the
+#       two pieces with the values measured now, and the piece
+#       `설계 문서 어긋남=<n>건 · sha256 <hex>` equal to what `drift` prints now,
+#       and the `런타임 무효 대상=` list built from a `runtime-users` run now
+#       (the `runtime-users` reader rule above) must be `없음`. Print
+#       `재고정 가능 — 런타임만 다르다` and exit 0, or `다시 묻기 — <reason>` for
+#       the first that fails and exit 1. A piece is found by the shape of the
+#       value after its key, not by a separator. Writes nothing.
 #   run-state <design doc> --run-dir <dir> --ledger <file> --manifest <file>
 #       Print the run's design system phase state on seven fixed lines —
 #       whether the plan has `S2P`, the latest `디자인-시스템-판정` and
@@ -263,6 +278,7 @@
 #       this document's; other subcommands: success
 #   1 — scan: at least one finding; approval: none, void or held; drift: no
 #       block; bundle: no sidecar; runtime-users: the list is unknown;
+#       runtime-repin --record: ask again;
 #       reuse: not reusable; system --owner: not this document's; stopped:
 #       the block cannot be read
 #   2 — usage error, an unreadable file, a malformed ban list or pattern, a
@@ -271,7 +287,8 @@
 #       unclosed <style>/<script>, or whose CSS or script block comment is
 #       still open at its </style>/</script> or closing attribute quote
 #       (scan and size); drift: a block line whose document side was not
-#       found; pin: the copy could not be written
+#       found; pin: the copy could not be written; runtime-repin: a missing
+#       document, --scan file or record, or a sidecar that cannot be located
 #
 # Compatibility: bash 3.2 (macOS) — no associative arrays, no `mapfile`; BSD
 # and GNU userland alike; `grep -E` only.
@@ -279,7 +296,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서>" >&2
   exit 2
 }
 
@@ -1556,6 +1573,102 @@ EOF
   printf '%s' "$body"
 }
 
+# record_detail <halt record> — the record's `**관측 상세**` field: the value on
+# its own line and every line after it up to the next `**<name>**:` line.
+record_detail() {
+  awk '
+    index($0, "**관측 상세**:") == 1 { inb = 1; print substr($0, length("**관측 상세**:") + 1); next }
+    inb && /^\*\*[^*]+\*\*:/ { inb = 0 }
+    inb { print }
+  ' "$1"
+}
+
+# detail_hex <detail text> <key> — the 64 lowercase hex digits right after the
+# first `<key>=` in the text, or nothing. The value's shape finds it, so the
+# separator between pieces does not matter.
+detail_hex() {
+  printf '%s\n' "$1" | { LC_ALL=C grep -oE "$2=[0-9a-f]{64}" || true; } | sed -n '1p' | sed "s/^$2=//"
+}
+
+# cmd_runtime_repin <design doc> --scan <file> [--record <halt record>] — the
+# two pieces a `시각-판정` record carries, or, with --record, whether an approval
+# answer whose only difference is the runtime may go on without asking again.
+# The screen bundle piece is the sha256 of the `bundle --lines` text without
+# its `runtime ` line, so replacing the runtime leaves it as it was; the scan
+# piece is the sha256 of the --scan file's bytes. With --record, the record's
+# screen bundle piece, scan piece and `설계 문서 어긋남=<n>건 · sha256 <hex>`
+# piece must equal the values measured now, and the `runtime-users` list built
+# the way `런타임 무효 대상=` is built must be `없음`; the first that fails is
+# printed as `다시 묻기 — <reason>`. Writes nothing.
+cmd_runtime_repin() {
+  local doc='' scan='' rec='' why screens scansha detail want out rc line key verdict keys=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --scan) [ $# -ge 2 ] || usage; scan=$2; shift 2 ;;
+      --record) [ $# -ge 2 ] || usage; rec=$2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] && [ -n "$scan" ] || usage
+  [ -f "$doc" ] || { echo "visual-check.sh runtime-repin: 설계 문서가 없다: $doc" >&2; exit 2; }
+  [ -f "$scan" ] || { echo "visual-check.sh runtime-repin: scan 파일이 없다: $scan" >&2; exit 2; }
+  if [ -n "$rec" ] && [ ! -f "$rec" ]; then
+    echo "visual-check.sh runtime-repin: 기록 파일이 없다: $rec" >&2; exit 2
+  fi
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "visual-check.sh runtime-repin: ${why}" >&2; exit 2
+  fi
+  locate_sidecar "$doc" >/dev/null
+  [ -f "$SIDECAR" ] || { echo "visual-check.sh runtime-repin: 사이드카 없음 (${SIDECAR})" >&2; exit 2; }
+  screens=$(bundle_text | { grep -v '^runtime ' || true; } | sha256_stdin)
+  scansha=$(sha256_of "$scan")
+  if [ -z "$rec" ]; then
+    echo "화면 묶음 sha256=${screens}"
+    echo "기계 검사 sha256=${scansha}"
+    return 0
+  fi
+  detail=$(record_detail "$rec")
+  # 1 — the screens and tokens the person saw.
+  want=$(detail_hex "$detail" '화면 묶음 sha256')
+  [ -n "$want" ] || { echo "다시 묻기 — 기록에 화면 묶음 조각 없음"; exit 1; }
+  [ "$want" = "$screens" ] || { echo "다시 묻기 — 화면이 다르다"; exit 1; }
+  # 2 — the machine check result the person saw.
+  want=$(detail_hex "$detail" '기계 검사 sha256')
+  [ -n "$want" ] || { echo "다시 묻기 — 기록에 기계 검사 조각 없음"; exit 1; }
+  [ "$want" = "$scansha" ] || { echo "다시 묻기 — 기계 검사 결과가 다르다"; exit 1; }
+  # 3 — the design document drift list the person saw.
+  rc=0
+  out=$(bash "${BASH_SOURCE[0]}" drift "$doc" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "다시 묻기 — 어긋남 목록이 다르다 — $(printf '%s\n' "$out" | sed -n '1p')"; exit 1
+  fi
+  want=$(printf '%s\n' "$detail" | { LC_ALL=C grep -oE '설계 문서 어긋남=[0-9]+건 · sha256 [0-9a-f]{64}' || true; } | sed -n '1p' | sed 's/^설계 문서 어긋남=//')
+  [ -n "$want" ] && [ "어긋남 ${want}" = "$out" ] || { echo "다시 묻기 — 어긋남 목록이 다르다"; exit 1; }
+  # 4 — no document's approval is voided by replacing the runtime now.
+  rc=0
+  out=$(bash "${BASH_SOURCE[0]}" runtime-users "$doc" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "다시 묻기 — 런타임 무효 대상 판독 불가 — $(printf '%s\n' "$out" | sed -n '1p')"; exit 1
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key=${line%%' — '*}
+    verdict=${line#*' — '}
+    verdict=${verdict%' — 기대는 런 '*}
+    case "$verdict" in
+      '승인 유효'*|'승인 보류'*) keys="${keys}${key}
+" ;;
+    esac
+  done <<EOF
+$(printf '%s\n' "$out" | sed '1d')
+EOF
+  if [ -n "$keys" ]; then
+    echo "다시 묻기 — 런타임 무효 대상 $(printf '%s' "$keys" | LC_ALL=C sort | paste -sd ',' - | sed 's/,/, /g')"; exit 1
+  fi
+  echo "재고정 가능 — 런타임만 다르다"
+}
+
 # halt_step_has_prefix <halt record> <prefix> — the record's first `**스텝**`
 # value is the prefix, or starts with `<prefix> — `. The driver's function of
 # the same name reads the same field the same way.
@@ -2063,6 +2176,7 @@ case "$sub" in
   confirm) cmd_confirm "$@" ;;
   system-users) cmd_system_users "$@" ;;
   runtime-users) cmd_runtime_users "$@" ;;
+  runtime-repin) cmd_runtime_repin "$@" ;;
   run-state) cmd_run_state "$@" ;;
   drift-disposition) cmd_drift_disposition "$@" ;;
   reuse) cmd_reuse "$@" ;;
