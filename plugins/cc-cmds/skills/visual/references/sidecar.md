@@ -19,7 +19,7 @@
 <base>/docs/visual-account/<slug>.md         # 문서 계정 기록, visual-config.sh record·assign·move·moved 와 게이트만 쓴다(§2 의 문서 계정)
 <base>/docs/visual-move/<slug>.md            # 대화형 이동 진행 파일, 대화형 visual 의 이동 국면이 쓰고 visual-config.sh moved 가 지운다(§2 의 문서 계정)
 <base>/docs/visual-move/<slug>.코멘트.<화면 id>.txt  # 옛 캔버스에서 옮겨 적은 열린 코멘트, 그 화면의 다음 다시 생성이 한 번 쓰고 지운다
-<base>/docs/visual-move/<slug>.못읽음.<화면 id>.txt  # 옛 코멘트를 읽지 못한 화면의 표지, 그 화면의 다음 다시 생성이 다시 읽거나 사람이 고른 뒤 지운다
+<base>/docs/visual-move/<slug>.못읽음.<화면 id>.txt  # 옛 코멘트를 읽지 못한 화면의 표지, 대화형 이동 국면의 재진입이나 그 화면의 다음 다시 생성이 다시 읽어 지우거나 사람이 고른 뒤 지운다
 ```
 
 - `<base>` 는 설계 문서가 있는 레포의 메인 워크트리 루트다 — 문서 자리에서 `git rev-parse --path-format=absolute --git-common-dir` 의 디렉터리. 세그먼트 워크트리에는 추적되지 않는 `docs/` 파일이 없으므로, 읽는 쪽은 언제나 `<base>` 로 풀어 절대 경로로 읽는다.
