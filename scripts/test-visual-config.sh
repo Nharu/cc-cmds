@@ -542,11 +542,11 @@ vc "$HM" FAKE_CLAUDE_MODE=fail -- move "$DOC" --login
 
 # account: the move lines sit between the verdict and the basis line.
 vc "$HM" FAKE_CLAUDE_EMAIL=new@example.com -- account "$DOC"
-[ "$RC" = 0 ] && [ "$(sed -n 2p "$T/out")" = '이동 대기: 이전 old' ] && sed -n 3p "$T/out" | grep -q '^기준: 문서 계정 기록' \
+[ "$RC" = 0 ] && [ "$(sed -n 2p "$T/out")" = '이동 대기: 이전 old' ] && case "$(sed -n 3p "$T/out")" in '기준: 문서 계정 기록'*) true ;; *) false ;; esac \
   && ! grep -q '^이동 가능' "$T/out" && pass "account: 일치여도 판정 줄 다음·기준 줄 앞에 이동 대기 줄" || fail "account 이동 대기 = $(cat "$T/out")"
 vc "$HM" FAKE_CLAUDE_EMAIL=old@example.com -- account "$DOC"
 [ "$RC" = 1 ] && [ "$(sed -n 2p "$T/out")" = '이동 대기: 이전 old' ] && [ "$(sed -n 3p "$T/out")" = '이동 가능: 예' ] \
-  && sed -n 4p "$T/out" | grep -q '^기준: ' && pass "account: 불일치에 이동 가능 줄이 기준 줄 앞에 온다" || fail "account 이동 가능 = $(cat "$T/out")"
+  && case "$(sed -n 4p "$T/out")" in '기준: '*) true ;; *) false ;; esac && pass "account: 불일치에 이동 가능 줄이 기준 줄 앞에 온다" || fail "account 이동 가능 = $(cat "$T/out")"
 vc "$HM" FAKE_CLAUDE_EMAIL=outsider@example.com -- account "$DOC"
 grep -qxF '이동 가능: 아니오' "$T/out" && pass "account 이동 가능: 로그인 주소가 허용 목록 밖이면 아니오" || fail "이동 가능 목록 밖 = $(cat "$T/out")"
 printf '%s\n' 'allow = third@other.org' >> "$HM/config/cc-cmds/claude-design"
