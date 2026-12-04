@@ -815,6 +815,25 @@ gate_auto_resolve_enabled() {
   return 0
 }
 
+gate_record_auto_resolve_pin() {
+  # gate_record_auto_resolve_pin — writes `$RUN_DIR/auto-resolve.pin`, one line
+  # `1` or `0`: the switch as this run-opening gate resolved it, the same value
+  # the gate pins onto every stage and shift it launches. The watcher's child
+  # shell sets `CC_CMDS_AUTOPILOT_AUTO_RESOLVE` from it rather than from the
+  # environment it inherited, so the watcher and the gate read one value. A
+  # failed write leaves no file, which the watcher reads as off — the direction
+  # that keeps a boundary approval going to the banner. Never fatal.
+  local v tmp
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 0
+  if gate_auto_resolve_enabled; then v=1; else v=0; fi
+  tmp="$RUN_DIR/.auto-resolve.pin.$$"
+  if printf '%s\n' "$v" > "$tmp" 2>/dev/null && mv -f "$tmp" "$RUN_DIR/auto-resolve.pin" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 0
+}
+
 # The seat's adoption of a halt record's `**결정 초안**` has a switch of its own,
 # `CC_CMDS_AUTOPILOT_AUTO_DRAFT`, with the same value grammar. Unset means ON,
 # and the adoption opens only while CC_CMDS_AUTOPILOT_AUTO_RESOLVE is on too:
@@ -25794,6 +25813,7 @@ gate_main() {
       "판본 트리=$rr_pin_tree" \
       "판본 다이제스트=$rr_pin_digest" \
       "RUN_DIR=$RUN_DIR" "보고서=$LEDGER"
+    gate_record_auto_resolve_pin
     gate_record_design_tier
     # THE PERSONAL RULES SNAPSHOT, ONCE PER RUN. Every stage of this run gets
     # the same `# Personal rules` block, copied here from the seat's CLAUDE.md;
@@ -39580,6 +39600,118 @@ gate_visual_approval_resolve() {
   return "$GATE_APPROVAL_ANSWERED"
 }
 
+gate_approval_waits_on_person() {
+  # gate_approval_waits_on_person <승인 id> — one line on stdout, rc 0, nothing
+  # written: `사람` when only a person's answer closes the open approval now,
+  # or a line beginning `술어 — ` naming the other path that closes it. The
+  # watcher reads it, sourced in a child shell (`watch_gate_approval_read`), to
+  # decide whether the approval goes on the run's waiting list as `대기`.
+  #
+  # A `시각-승인` IS CLOSED BY ITS PREDICATE OR BY THE PUBLISH STAGE'S HALT
+  # ANSWER (`gate_visual_approval_resolve`). While the predicate holds and no
+  # person answered in words, the next act closes it. Otherwise, in a run whose
+  # plan holds the visual publish step, it is not a person's wait while that
+  # stage still has a path to it: the stage is running, its last row ended
+  # `정상 완료` and the re-dispatch rule (`gate_visual_redispatch_why`) sends it
+  # again, or its last row ended `의도된 park` and the halt record it left has
+  # no `중단 답` row yet — the person answers that record, not this approval.
+  #
+  # WHEN THAT PATH HAS ENDED, the line carries ` · 상한 기점=<ISO>`, the moment it
+  # ended: the time of the last `중단 답` row naming the stage's halt record, or
+  # the time of the stage's last `stage-result` row. A `stage-result` row
+  # carries no time of its own, so its time is the nearest time stamp at or
+  # above it in the ledger — the settlement writes the `문서 해시` row with its
+  # `관측` stamp just before it — which errs early, toward the banner. The
+  # watcher caps every `술어` line but the two publish-wait ones at `STALL`
+  # counted from that moment, or from the approval's `발행 시각` when the line
+  # has none. A moment that cannot be read is `사람`: an approval this cannot
+  # judge goes the banner's way, as before.
+  #
+  # A `경계` APPROVAL THE NEXT ACT AUTO-RESOLVES is not a person's wait either:
+  # auto-resolution on, the boundary resolvable, and no person's answer on it.
+  local id="$1" cls row cut step last klass rec at
+  cls=$(gate_approval_field "$id" '판단 부류')
+  if [ "$cls" = "시각-승인" ]; then
+    if gate_visual_approval_holds >/dev/null 2>&1; then
+      if gate_approval_person_answered "$id"; then printf '사람\n'; else printf '술어 — 시각 승인 술어 성립\n'; fi
+      return 0
+    fi
+    if step=$(gate_run_scope_step visual-publish 2>/dev/null) && [ -n "$step" ]; then
+      last=$(gate_run_scope_last_row "$step" visual-publish)
+      if gate_stage_live_attempt S2P || gate_stage_live_attempt "$step"; then
+        printf '술어 — 시각 발행 단계의 판정이 닫는다\n'
+        return 0
+      fi
+      if [ -z "$last" ]; then
+        printf '술어 — 시각 발행 단계가 파견되지 않았다\n'
+        return 0
+      fi
+      klass=$(gate_row_field "$last" '종단 부류')
+      if [ "$klass" = '정상 완료' ] && gate_visual_redispatch_why "$step" visual-publish >/dev/null 2>&1; then
+        printf '술어 — 시각 발행 단계의 판정이 닫는다\n'
+        return 0
+      fi
+      if [ "$klass" = '의도된 park' ]; then
+        rec=$(gate_row_field "$last" '답 대기 기록')
+        if [ -n "$rec" ] && [ "$rec" != "-" ]; then
+          rec="$RUN_DIR/$rec"
+        else
+          rec="$RUN_DIR/halt/$(gate_row_field "$last" '스테이지')#$(gate_row_field "$last" '실행 버전').md"
+        fi
+        if ! gate_halt_answered_row "$rec"; then
+          printf '술어 — 시각 발행 단계의 정지 기록이 사람에게 간다\n'
+          return 0
+        fi
+        at=$( { LC_ALL=C grep -F -- "| 중단 기록=$rec |" "$LEDGER" 2>/dev/null || true; } \
+              | { grep '^- `중단 답` ' || true; } | tail -1 \
+              | tr '|' '\n' | sed -n 's/^ *기록 시각=//p' | sed 's/[[:space:]]*$//' | tail -1)
+      else
+        at=$(gate_row_stamp_at_or_above "$last")
+      fi
+      case "$at" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z)
+          printf '술어 — 시각 발행 단계의 길이 끝났다 · 상한 기점=%s\n' "$at" ;;
+        *) printf '사람\n' ;;
+      esac
+      return 0
+    fi
+    printf '사람\n'
+    return 0
+  fi
+  row=$(gate_approval_last_row "$id")
+  cut=$(gate_row_field "$row" '절단점')
+  if [ "$cut" = "경계" ] && gate_auto_resolve_enabled \
+     && gate_boundary_auto_resolvable "${id%-*}" \
+     && ! gate_approval_person_answered "$id"; then
+    printf '술어 — 다음 행위가 자동 해소\n'
+    return 0
+  fi
+  printf '사람\n'
+  return 0
+}
+
+gate_row_stamp_at_or_above() {
+  # gate_row_stamp_at_or_above <row> — the ISO time of the row, read from its
+  # own `기록 시각`, `관측 시각` or `관측` field, else from the nearest ledger line
+  # above it that carries one of those; nothing when neither has one.
+  local ln
+  ln=$(gate_row_ledger_line "$1")
+  [ -n "$ln" ] || return 0
+  LC_ALL=C awk -v n="$ln" '
+    NR > n { exit }
+    {
+      k = split($0, f, "|"); got = ""
+      for (i = 1; i <= k; i++) {
+        s = f[i]; sub(/^ */, "", s); sub(/[[:space:]]+$/, "", s)
+        if (s ~ /^(기록 시각|관측 시각|관측)=[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]+Z$/) {
+          got = s; sub(/^[^=]*=/, "", got)
+        }
+      }
+      if (got != "") last = got
+    }
+    END { if (last != "") print last }' "$LEDGER" 2>/dev/null || true
+}
+
 gate_visual_halt_refusal() {
   # gate_visual_halt_refusal — the run's standing refusal from the visual
   # publish stage, as `<상태>\t<중단 기록>\t<선택지>`: the last `중단 답` row a
@@ -43330,55 +43462,43 @@ gate_notify_segment_park() {
 gate_notify_approval() {
   # gate_notify_approval <approval-id> <question>
   #
-  # THE CALLER BOUNDARY EARNS ITS KEEP HERE AND ESSENTIALLY NOWHERE ELSE. The
-  # stage-result and segment sites are router calls by construction, but an act
-  # approval is issued exactly when a STAGE reaches past its pre-authorization,
-  # and the boundary approvals are evaluated on every act — so both open under
-  # stage calls routinely. A stage-opened approval leaves its row and the watcher
-  # carries it one pass later; only a router-opened one appears at once.
+  # THIS SITE PUTS NOTHING ON THE RUN'S WAITING LIST. The watcher's pass is the
+  # one place an approval goes on it as `대기`, because only the watcher holds
+  # what decides whether the run waits on a person now — a live shift, an
+  # effective relay — and the gate's `gate_approval_waits_on_person` says
+  # whether the approval is one only a person closes. The seat's question hook
+  # marks what the seat actually asks `물음`.
   #
-  # THE DEDUPLICATION FILE IS THE WATCHER'S, BY NAME, and renaming it is the one
-  # move that must not be made here: a plugin update landing mid-run leaves the
+  # WHAT IS LEFT IS THE MARKER, `watch.announced-approvals`, written on a seat
+  # call. The seat's question is tied to an approval (`cc_notify_wait_link` in
+  # notify-run.sh) only when that marker or the waiting list holds its id, so
+  # writing it in the same call that opened the approval is what lets a question
+  # the seat asks before the next watcher pass be linked, and the hook mark it
+  # `물음`. The watcher reads the marker for its terminal line only; it does not
+  # keep the approval off the list.
+  #
+  # THE MARKER'S NAME IS THE WATCHER'S, and renaming it is the one move that
+  # must not be made here: a plugin update landing mid-run leaves the
   # already-running watcher reading the old name while a fresh gate process
-  # writes the new one, and every approval notice then arrives twice. The price
-  # of keeping it is that the prefix now lies slightly about who writes the file,
-  # which is cheaper than the rename.
+  # writes the new one.
   #
-  # The id is written to that file ONLY when this seat actually raised the
-  # notice. Writing it on a stage call would silence the watcher for an approval
-  # nobody had been told about — which is the one route a stage-opened approval
-  # has.
+  # The id is written ONLY on a seat call. A stage-opened approval's question is
+  # printed to the stage that opened it, and the watcher's terminal line is the
+  # one route that approval has to the seat's terminal.
   #
-  # ONE RACE IS ACCEPTED AND WRITTEN DOWN: a watcher pass overlapping a gate call
-  # can leave both blind to the marker and both raising the same notice. The cost
-  # is one duplicate banner; the fix would put a lock on the critical path of
-  # every act. Recorded here because otherwise a later reader deletes one of the
-  # two firing points and restores the delay this whole seat removed.
-  local id="$1" q="$2"
-  # A SHIFT DOES NOT DECIDE WHETHER A BANNER REACHES THE USER. It was launched
-  # by the lead, and a launched process choosing what the user sees is the one
-  # thing the notification rules forbid outright. That test used to sit here as a
-  # second early return of its own, which is what left the other six firing sites
-  # answering the seat question with a predicate that cannot see a shift; it now
-  # lives in `gate_may_raise_banner` and this site reads it like every other one.
-  #
-  # NO BANNER IS LOST BY THIS. The watcher's approval arm fires from its own
-  # seat the moment an approval is issued, and the watcher is orphaned to init
-  # rather than launched by anyone — so this suppression tidies the seating
-  # rather than removing the notice.
+  # The question argument is the callers' and is not read here: the item's
+  # question is the one the watcher reads from the gate when it lists it.
+  local id="$1"
+  # A SHIFT DOES NOT DECIDE WHAT REACHES THE USER. It was launched by the lead,
+  # and a launched process choosing what the user sees is the one thing the
+  # notification rules forbid outright; `gate_may_raise_banner` says whether
+  # this caller is the seat, as at every other firing site.
   if ! gate_may_raise_banner; then return 0; fi
   if [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ]; then
     if ! grep -qxF "$id" "$RUN_DIR/watch.announced-approvals" 2>/dev/null; then
       printf '%s\n' "$id" >> "$RUN_DIR/watch.announced-approvals" 2>/dev/null || true
     fi
   fi
-  # THE APPROVAL GOES ON THE RUN'S WAITING LIST (`cc_notify_wait_add` in
-  # notify-run.sh), which draws the run's one waiting slot. The watcher lists
-  # the same approval under the same key, so whichever comes first adds the line
-  # and the other changes nothing — one line, one slot. No approval event leaves
-  # here: the slot keeps one unanswerable remote event, and an approval is
-  # answered remotely through the seat's dialog once it is asked.
-  cc_notify_wait_add "$id" "$q" || true
   return 0
 }
 
@@ -69032,7 +69152,8 @@ gate_close_settle() {
   # disposition performs, in one place.
   #
   # THE APPROVAL LEAVES THE RUN'S WAITING LIST on every terminal, under the key
-  # its listing used, the approval id (`gate_notify_approval`). An approval that
+  # its listing used, the approval id (the watcher's pass lists it, and the
+  # seat's question hook marks it when the seat asks). An approval that
   # was voided, refused or granted is equally done being waited on, so the run's
   # slot is drawn again without it: the count drops, or the slot clears when
   # nothing else waits. The list's own seat guard decides whether this caller
