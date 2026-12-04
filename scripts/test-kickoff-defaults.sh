@@ -1629,8 +1629,35 @@ pac_repo() {  # pac_repo <이름> <경로=내용>... — 그 파일들을 커밋
 }
 pac() { kd --preauth-candidates "$1" | awk -F'\t' '$1=="후보" { print $2 }'; }
 PAC_W=$(pac_repo wrap 'gradlew=#!/bin/sh' 'mvnw=#!/bin/sh')
-check "--preauth-candidates: 빌드 래퍼마다 러너 행 하나" \
-  "$(pac "$PAC_W" | sed 's/ | 사유=.*//' | paste -sd'|' -)" "형태=bash gradlew|형태=bash mvnw"
+check "--preauth-candidates: 루트 빌드 래퍼마다 ./ 를 붙인 러너 행 하나" \
+  "$(pac "$PAC_W" | sed 's/ | 사유=.*//' | paste -sd'|' -)" "형태=bash ./gradlew|형태=bash ./mvnw"
+PAC_WS=$(pac_repo wrapsub 'android/gradlew=#!/bin/sh')
+check "--preauth-candidates: 하위 디렉터리의 래퍼는 경로 그대로다" \
+  "$(pac "$PAC_WS" | sed 's/ | 사유=.*//')" "형태=bash android/gradlew"
+PAC_L=$(pac_repo locks 'package-lock.json={}' 'yarn.lock=x' 'pnpm-lock.yaml=x' 'sub/package-lock.json={}')
+check "--preauth-candidates: 루트 잠금 파일마다 준비후보 줄 하나이고 사전 인가 후보는 아니다" \
+  "$(kd --preauth-candidates "$PAC_L" | awk -F'\t' '{ print $1 ":" $2 ":" $3 }' | paste -sd'|' -)" \
+  "준비후보:npm ci --no-audit:package-lock.json|준비후보:yarn install --frozen-lockfile:yarn.lock|준비후보:pnpm install --frozen-lockfile:pnpm-lock.yaml"
+
+# --probe-check — 초안의 실행 준비·래퍼 행·근거 실행을 대조기에 물어 맞음·어긋남을 낸다
+PK_D="$WORK/pk-draft.md"
+printf '%s\n' \
+  '- `target` | 별칭=app | 메인 워크트리=/x/app | 실행 준비=npm ci --no-audit' \
+  '- `target` | 별칭=web | 메인 워크트리=/x/web | 실행 준비=yarn install --frozen-lockfile' \
+  '- `사전 인가` | 형태=npm ci --no-audit | 사유=실행 준비' \
+  '- `사전 인가` | 형태=bash ./gradlew test | 사유=시험' \
+  '- `종료 절` | id=C1 | 문면=시험이 통과한다 | 근거 실행=bash ./gradlew test' \
+  '- `종료 절` | id=C2 | 문면=다른 시험 | 근거 실행=bash ./mvnw verify' > "$PK_D"
+out=$(kd --probe-check "$PK_D"); rc=$?
+check "--probe-check 는 0 으로 끝난다" "$rc" "0"
+check "--probe-check: 통째로 적은 행이 있는 준비·래퍼·근거 실행은 맞음 이다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "맞음" { print $2 ":" $3 }' | paste -sd'|' -)" \
+  "준비 app:npm ci --no-audit|래퍼:bash ./gradlew test|근거 실행 C1:bash ./gradlew test"
+check "--probe-check: 행이 없는 준비와 근거 실행은 어긋남 과 대조기 판정을 싣는다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "어긋남" { print $2 ":" $3 ":" $4 }' | paste -sd'|' -)" \
+  "준비 web:yarn install --frozen-lockfile:P=0 형태=없음|근거 실행 C2:bash ./mvnw verify:P=0 형태=없음"
+check "--probe-check 는 다른 인자와 함께 쓰지 않는다" "$(kd --probe-check "$PK_D" $T >/dev/null 2>&1; echo $?)" "2"
+check "--probe-check 의 초안을 읽을 수 없으면 3" "$(kd --probe-check "$WORK/pk-missing.md" >/dev/null 2>&1; echo $?)" "3"
 PAC_X=$(pac_repo xcode 'App.xcodeproj/project.pbxproj=x')
 check "--preauth-candidates: Xcode 흔적은 기기 정리 짝을 단 simctl·xcodebuild 두 행" \
   "$(pac "$PAC_X" | sed 's/ | 사유=.*//' | paste -sd'|' -)" \

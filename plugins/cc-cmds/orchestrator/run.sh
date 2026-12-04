@@ -1261,6 +1261,114 @@ EOF
   return 0
 }
 
+# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
+# line after the name to the closing brace, is byte-identical to the rule's, and
+# a test cuts both and compares them. It assigns `i` and `w` without `local`,
+# because the rule file is plain sh; its caller here declares them local.
+run_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
+  i=0; set -f
+  for w in $2; do
+    i=$((i + 1))
+    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
+    case "$1:$w" in
+      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
+      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
+      *) set +f; return 1 ;;
+    esac
+  done
+  set +f; return 0
+}
+
+manifest_prep_runner_form() {
+  # manifest_prep_runner_form <shape> — 0 when the pre-authorization matcher
+  # would read the shape as a runner form, which no row opens whole. The
+  # runner list is read from the matcher itself. The script position is the
+  # first non-option word (2 when none); an interpreter form is complete only
+  # when that word is a script word and every word before it is a closed flag;
+  # any other runner is complete once it has more words than that position.
+  # Exit 2 when the runner list cannot be read.
+  local first nwords pos w2 runners i w
+  runners=$(awk -F'"' '/^runners="/ { print $2; exit }' "$ORCH_DIR/rules/사전-인가-대조.sh" 2>/dev/null)
+  [ -n "$(printf '%s' "$runners" | tr -d ' ')" ] || return 2
+  first=${1%% *}
+  case " $runners " in *" $first "*) ;; *) return 1 ;; esac
+  nwords=$(printf '%s' "$1" | awk '{ print NF }')
+  pos=$(printf '%s' "$1" | awk '{ for (i = 2; i <= NF; i++) { if ($i ~ /^-/) continue; print i; exit } }')
+  [ -n "$pos" ] || pos=2
+  case " $PREAUTH_INTERPRETERS " in *" $first "*)
+    w2=$(printf '%s' "$1" | awk -v p="$pos" '{ print $p }')
+    case "$w2" in ''|-*|+*|/dev/stdin|/dev/fd/*|/proc/*/fd/*|'<('*) return 0 ;; esac
+    run_closed_flags_only "$first" "$1" "$pos" && return 1
+    return 0 ;;
+  esac
+  [ "$nwords" -gt "$pos" ] && return 1
+  return 0
+}
+
+manifest_prep_reason() {
+  # manifest_prep_reason <value> — print why a target's `실행 준비` value is
+  # refused and return 1; return 0 for one the gate can run and open. The
+  # value is taken from the raw row, from after `실행 준비=` to the next ` | `.
+  local v="$1" first rest w row shape hit=0 rf
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  [ -n "$v" ] || { printf '값이 비었습니다'; return 1; }
+  case "$v" in
+    *'|'*) printf "'|' 가 있습니다: %s" "$v"; return 1 ;;
+    *'`'*) printf '백틱이 있습니다: %s' "$v"; return 1 ;;
+    *'	'*|*'  '*) printf '탭이나 연속 공백이 있습니다 — 게이트는 공백으로 낱말을 나눕니다: %s' "$v"; return 1 ;;
+  esac
+  if printf '%s' "$v" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    printf '제어 문자가 있습니다'; return 1
+  fi
+  first=${v%% *}
+  case "$first" in
+    */*) printf '첫 낱말 %s 에 빗금이 있습니다 — 프로그램은 PATH 의 이름으로 부릅니다' "$first"; return 1 ;;
+  esac
+  case "$v" in *' '*) rest=${v#* } ;; *) rest='' ;; esac
+  for w in $rest; do
+    case "$w" in
+      -*=*) printf "낱말 %s 가 '=' 로 값을 붙인 선택지입니다 — 값을 공백으로 떼어 씁니다" "$w"; return 1 ;;
+    esac
+  done
+  rf=0; manifest_prep_runner_form "$v" || rf=$?
+  case "$rf" in
+    0) printf '사전 인가 대조기가 러너 형태로 읽어 어떤 행도 이 명령을 완전 일치로 열지 못합니다: %s' "$v"; return 1 ;;
+    2) printf '사전 인가 대조기에서 러너 목록을 읽지 못해 형태를 판정할 수 없습니다'; return 1 ;;
+  esac
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    shape=$(manifest_row_fields "$row" '형태' 1 | sed -n '1p')
+    [ "$shape" = "$v" ] && { hit=1; break; }
+  done <<EOF
+$(manifest_preauth_rows)
+EOF
+  [ "$hit" = "1" ] || { printf "형태=%s 인 「사전 인가」 행이 없습니다 — 그 행이 있어야 게이트가 준비 명령을 엽니다" "$v"; return 1; }
+  return 0
+}
+
+manifest_copy_element_reason() {
+  # manifest_copy_element_reason <element> — print why one `실행 복사` element
+  # is refused and return 1; return 0 for a relative path the gate can copy.
+  local e="$1" seg
+  [ -n "$e" ] || { printf '빈 원소가 있습니다'; return 1; }
+  case "$e" in
+    /*) printf '절대 경로입니다: %s — 메인 워크트리 기준 상대 경로로 씁니다' "$e"; return 1 ;;
+    *'|'*|*'`'*|*,*) printf "'|'·백틱·쉼표가 있습니다: %s" "$e"; return 1 ;;
+  esac
+  if printf '%s' "$e" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    printf '제어 문자가 있습니다: %s' "$e"; return 1
+  fi
+  [ "$(printf '%s' "$e" | wc -c | tr -d ' ')" -le 240 ] || { printf '240 바이트를 넘습니다: %s' "$e"; return 1; }
+  local IFS_SAVE="$IFS"; IFS='/'
+  for seg in $e; do
+    if [ "$seg" = ".." ]; then
+      IFS="$IFS_SAVE"; printf "'..' 낱말이 있습니다: %s" "$e"; return 1
+    fi
+  done
+  IFS="$IFS_SAVE"
+  return 0
+}
+
 manifest_plugin_allow_rows() {
   if manifest_memo_on; then manifest_memo_all "PA	"; return 0; fi
   grep -E '^- `플러그인 허용`' "$MANIFEST" </dev/null 2>/dev/null || true
@@ -1325,6 +1433,19 @@ EOF
     printf '%s' "$row" | tr '|' '\n' | sed -n "s/^ *$2=//p" | sed 's/[[:space:]]*$//'
     break
   done
+}
+
+manifest_target_row_raw() {
+  # manifest_target_row_raw <alias> — the target row of that alias as it
+  # stands, for a check that must see a `|` inside a value.
+  local row
+  while IFS= read -r row; do
+    case "$row" in *"별칭=$1 "*|*"별칭=$1|"*|*"별칭=$1") ;; *) continue ;; esac
+    printf '%s' "$row"
+    return 0
+  done <<EOF
+$(manifest_targets)
+EOF
 }
 
 target_aliases() {
@@ -2123,6 +2244,49 @@ EOF
           "대상 '$al' 의 절단점이 'push' 미만인데 branch 배포 트리거를 선언했습니다 — 그 값은 이 런에서 불활성입니다"
       fi
     fi
+  done
+
+  # 15b — `실행 준비` and `실행 복사` on the target rows. The gate runs the
+  # preparation as words, with no shell, before every clause execution of the
+  # target, and opens it only through a `사전 인가` row that names it whole; a
+  # declaration no row can open, or one the matcher reads as a runner form,
+  # would only stop every execution of the night, so it stops the kickoff here.
+  local prep_raw prep why_p rel_seen
+  for al in $(target_aliases); do
+    prep_raw=$(manifest_target_row_raw "$al")
+    case "$prep_raw" in
+      *'| 실행 준비='*)
+        prep=${prep_raw#*'| 실행 준비='}
+        prep=${prep%%' | '*}
+        why_p=$(manifest_prep_reason "$prep") || die "대상 '$al' 의 실행 준비 — $why_p"
+        ;;
+    esac
+    case "$prep_raw" in *'| 실행 복사='*) ;; *) continue ;; esac
+    # From the raw row: a `|` inside the value would otherwise end the field
+    # where the reader splits it, and the rest would be read as nothing.
+    dv=${prep_raw#*'| 실행 복사='}
+    dv=${dv%%' | '*}
+    dv="${dv%"${dv##*[![:space:]]}"}"
+    case "$dv" in
+      *'|'*) die "대상 '$al' 의 실행 복사 — '|' 가 있습니다" ;;
+    esac
+    rel_seen=''
+    local IFS_SAVE3="$IFS"; IFS=','
+    for e in $dv; do
+      IFS="$IFS_SAVE3"
+      e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+      reason=$(manifest_copy_element_reason "$e") || die "대상 '$al' 의 실행 복사 — $reason"
+      case "$rel_seen" in
+        *"
+$e
+"*) die "대상 '$al' 의 실행 복사 — 경로가 두 번 나옵니다: $e" ;;
+      esac
+      rel_seen="$rel_seen
+$e
+"
+      IFS=','
+    done
+    IFS="$IFS_SAVE3"
   done
 
   # 16 — the design scope and the rows only a run ending at the split may carry.
