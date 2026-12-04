@@ -5,6 +5,19 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.76.2] - 2026-12-05
+
+라우터가 5시간 한도 없는 그룹의 리셋 손실을 이번 주 평균 속도가 아니라 cc-lane 사용 이력의 최근 주간 사용률 기울기로 셉니다. 한동안 쉬던 계정은 주 평균으로는 손실이 0 으로 보여 붙든 계정에 밀렸는데, 이제 리셋 때 사라질 몫이 그대로 드러나 그 계정이 먼저 골라집니다.
+
+### Fixed
+
+- 리셋 손실이 지금 사용률과 6시간 이상 앞선 마지막 이력 줄(같은 그룹, 같은 주) 사이의 기울기를 속도로 씁니다. 음수 기울기는 0 입니다. 몰아 쓰기와 쉼 두 단계 모두에 같은 값이 쓰입니다.
+- 이력 디렉터리·파일이 없거나 읽기에 실패하거나 기준점이 없으면 지금까지와 같은 주 평균 식으로 셉니다. 이력 판독은 라우팅을 막지 않습니다.
+
+### Added
+
+- 배정 기록 `order` 와 `route-picks.jsonl` 줄에 `reset_loss_rate` 칸을 더합니다. 손실을 센 후보마다 속도의 출처(`recent`·`week`)와 시간당 bp 를 남기고, 재부착 부여에서는 null 입니다.
+
 ## [3.76.1] - 2026-12-05
 
 무인 시각 발행 스테이지가 사람의 `시각-판정` `승인` 답을 실행할 때, 받은 Design 런타임의 sha256 만 달라졌고 화면·기계 검사 결과·설계 문서 어긋남 목록이 승인한 기록과 같으며 런타임 교체로 무효가 될 다른 문서가 없으면, 같은 질문을 다시 내지 않고 런타임을 다시 고정한 뒤 구현 승인으로 이어 갑니다.
