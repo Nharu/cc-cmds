@@ -44223,7 +44223,7 @@ check "34t: park 뒤에는 승계되지 않는다" "$rc" "3"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SAQ_PREV_AR"
 
 # --- 34qy. 종료 절 실행의 준비 — 복사 · 준비 명령 · 두 번째 깨끗함 확인 · 맨 이름 래퍼 ---
-# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only | anchors: 34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다 ---
+# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only, gate_clause_exec_checkout, gate_clause_exec_own_path | anchors: 34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다, 34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다 ---
 #
 # A TARGET MAY DECLARE WHAT ITS EXECUTION TREE NEEDS BEYOND THE FIXED COMMIT:
 # `실행 복사` names untracked files of the main worktree copied to the same
@@ -44304,6 +44304,7 @@ cx_fx RQYA '- `종료 절` | id=E1 | 문면=준비와 복사 뒤의 명령' \
            '- `종료 절` | id=E12 | 문면=시한을 다 쓴 준비' \
            '- `종료 절` | id=E13 | 문면=행 없는 준비' \
            '- `종료 절` | id=E14 | 문면=닫힌 플래그 뒤의 래퍼' \
+           '- `종료 절` | id=E15 | 문면=링크인 실행 트리 자리' \
            '- `사전 인가` | 형태=sh scripts/qy-prep.sh | 사유=실행 준비' \
            '- `사전 인가` | 형태=sh scripts/qy-cmd.sh | 사유=준비 뒤 명령' \
            '- `사전 인가` | 형태=bash qy-wrap | 사유=맨 이름 래퍼' \
@@ -44439,6 +44440,24 @@ case "$rc|$(qy_out)|$(cx_trees)" in
   "0|"*'ignored=없음'*"|0") ok "34qy: 재사용한 실행 트리의 무시 파일은 지워진다" ;;
   *) bad "34qy: 재사용한 실행 트리의 무시 파일은 지워진다" "rc=$rc $(qy_out) trees=$(cx_trees) $msg" ;;
 esac
+
+# A link at the clause-and-round path is never followed: the worktree it names
+# sits at the fixed commit with nothing tracked changed, so without the link
+# check the reuse clean would remove that worktree's ignored file.
+QY_LW="$WORK/qy-linked"
+( cd "$CX_TWT" && git worktree add -q --detach "$QY_LW" "$QY_M" ) >/dev/null 2>&1
+: > "$QY_LW/scripts/qy-ignored"
+QY_P15="$qy_twt-run-RQYA-cx-E15-1"
+ln -s "$QY_LW" "$QY_P15"
+cx_exec E15 워크트리쓰기 -- sh scripts/qy-cmd.sh
+case "$rc|$(qy_nrows E15)|$( [ -e "$QY_LW/scripts/qy-ignored" ] && printf 남음 || printf 사라짐)|$( [ -L "$QY_P15" ] && printf 링크남음 || printf 링크사라짐)|$( [ -d "$QY_LW" ] && printf 트리남음 || printf 트리사라짐)|$msg" in
+  "3|0|남음|링크남음|트리남음|"*'가 링크이거나 링크를 거쳐 다른 곳을 가리킵니다'*)
+    ok "34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다" ;;
+  *) bad "34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다" \
+       "rc=$rc rows=$(qy_nrows E15) $(ls -a "$QY_LW/scripts" 2>&1 | tr '\n' ' ') $msg" ;;
+esac
+rm -f "$QY_P15"
+( cd "$CX_TWT" && git worktree remove --force "$QY_LW" ) >/dev/null 2>&1 || rm -rf "$QY_LW"
 
 # An off-tree write whose preparation failed wrote nothing, so its run again is
 # not held to a re-read.

@@ -54118,6 +54118,21 @@ EOF
   return 1
 }
 
+gate_clause_exec_own_path() {
+  # gate_clause_exec_own_path <path> — 0 when nothing is at the path, or when
+  # the path is no link and its physical spelling is its parent's physical
+  # spelling with its own name added. A link put at an execution tree path
+  # would carry the reuse clean and the worktree removal into the tree it
+  # names — the main checkout or another segment's worktree — so such a path is
+  # never followed.
+  local p="$1" pp par
+  [ -L "$p" ] && return 1
+  [ -e "$p" ] || return 0
+  pp=$(cd -P -- "$p" 2>/dev/null && pwd -P) || return 1
+  par=$(cd -P -- "${p%/*}/" 2>/dev/null && pwd -P) || return 1
+  [ "$pp" = "${par%/}/${p##*/}" ]
+}
+
 gate_clause_exec_tree_clean() {
   # gate_clause_exec_tree_clean <dir> — 0 when `git status --porcelain` there
   # answers and prints nothing.
@@ -54131,12 +54146,16 @@ gate_clause_exec_checkout() {
   # this clause and round's `-cx-` path in the target's main repository, under
   # the seconds left of the limit. A tree already there that is a worktree of
   # this target is reused when its HEAD is the fixed commit and it is clean,
-  # and removed and checked out again otherwise; anything else at the path is
-  # refused. The path is recorded in GATE_CLAUSE_EXEC_WT before `git worktree
+  # and removed and checked out again otherwise; a link at the path, and
+  # anything else there, is refused untouched. The path is recorded in GATE_CLAUSE_EXEC_WT before `git worktree
   # add` runs, so a checkout the limit cuts in half is removed by
   # gate_on_exit's cleanup too. Exit 3 with a warning on a refusal.
-  local p="$GATE_CLAUSE_EXEC_PATH" root="$GATE_CLAUSE_EXEC_ROOT" f="$GATE_CLAUSE_EXEC_FIXED" h rem
+  local p="$GATE_CLAUSE_EXEC_PATH" root="$GATE_CLAUSE_EXEC_ROOT" f="$GATE_CLAUSE_EXEC_FIXED" h rem pp tl rtl
   if [ -e "$p" ] || [ -L "$p" ]; then
+    if ! gate_clause_exec_own_path "$p"; then
+      warn "clause-exec: 실행 트리 자리 $p 가 링크이거나 링크를 거쳐 다른 곳을 가리킵니다 — 따라가지 않고 건드리지 않으며 실행하지 않습니다"
+      return "$GATE_EXIT_RULE"
+    fi
     if ! gate_clause_exec_listed "$root" "$p"; then
       warn "clause-exec: 실행 트리 자리 $p 를 대상의 워크트리가 아닌 것이 차지하고 있습니다 — 건드리지 않고 실행하지 않습니다"
       return "$GATE_EXIT_RULE"
@@ -54147,8 +54166,16 @@ gate_clause_exec_checkout() {
     # preparation copies into it: an attempt that died without cleanup may
     # have left copies, installs or build output the clean check does not see,
     # and the evidence is to come from the fixed commit, the declared files and
-    # the declared preparation alone. A clean that fails drops the tree.
-    if [ "$h" = "$f" ] && gate_clause_exec_tree_clean "$p" \
+    # the declared preparation alone. A clean that fails drops the tree. The
+    # clean runs only where the tree's own top level is this path and is not
+    # the target's main checkout.
+    pp=$(cd -P -- "$p" 2>/dev/null && pwd -P) || pp=''
+    tl=$( (cd "$p" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || true)
+    [ -n "$tl" ] && tl=$(cd -P -- "$tl" 2>/dev/null && pwd -P) || tl=''
+    rtl=$( (cd "$root" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || true)
+    [ -n "$rtl" ] && rtl=$(cd -P -- "$rtl" 2>/dev/null && pwd -P) || rtl=''
+    if [ "$h" = "$f" ] && [ -n "$pp" ] && [ "$tl" = "$pp" ] && [ -n "$rtl" ] && [ "$tl" != "$rtl" ] \
+       && gate_clause_exec_tree_clean "$p" \
        && (cd "$p" 2>/dev/null && git clean -ffdxq >/dev/null 2>&1); then
       log "clause-exec 실행 트리 재사용 — $p (${f:0:12}, 추적 밖·무시 파일을 지움)"
       return 0
@@ -54186,6 +54213,10 @@ gate_clause_exec_cleanup() {
   GATE_CLAUSE_EXEC_ACTIVE=''
   GATE_CLAUSE_EXEC_WT=''
   [ -n "$p" ] && [ -n "$root" ] || return 0
+  if ! gate_clause_exec_own_path "$p"; then
+    warn "clause-exec: 실행 트리 자리 $p 가 링크로 바뀌어 있어 지우지 않습니다"
+    return 0
+  fi
   gate_apply_worktree_drop "$root" "$p"
   return 0
 }
@@ -55553,7 +55584,8 @@ gate_clause_exec_reap() {
         fi
       fi
       if [ -e "$GATE_CLAUSE_EXEC_PATH" ] || [ -L "$GATE_CLAUSE_EXEC_PATH" ]; then
-        gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH" \
+        gate_clause_exec_own_path "$GATE_CLAUSE_EXEC_PATH" \
+          && gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH" \
           && gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
       fi
       gate_clause_exec_records_drop "$id" "$k"
