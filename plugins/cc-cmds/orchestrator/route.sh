@@ -265,6 +265,21 @@ route__jq_lib() {
   sed -E '/^[[:space:]]*#/d' <<'JQ'
 def rt_wins: ["five_hour", "seven_day"];
 def rt_bp: (. * 10000 | round);
+# 최근 주간 속도를 재는 창(초). 사용 이력 판독기와 `rt_rate7` 이 함께 읽는다.
+def rt_hist_win: 21600;
+# 사용 이력 원문 줄(입력)에서 계정마다 창 밖에서 가장 늦게 관측된 주간 줄 하나. 깨진 줄과
+# 스키마·형이 틀린 줄은 건너뛴다.
+def rt_history_of_lines($now):
+  ($now - rt_hist_win) as $t
+  | reduce (inputs | fromjson?
+            | select((type == "object") and .schema == "cc-lane-usage-history v1"
+                     and ((.account | type) == "string") and ((.seven_day | type) == "object")
+                     and ((.seven_day.u | type) == "number") and ((.seven_day.resets_at | type) == "number")
+                     and ((.seven_day.observed_at | type) == "number") and (.seven_day.observed_at <= $t))) as $l
+      ({}; if (.[$l.account].observed_at // -1) < $l.seven_day.observed_at
+           then .[$l.account] = {org_hash: $l.org_hash, u: $l.seven_day.u,
+                                 resets_at: $l.seven_day.resets_at, observed_at: $l.seven_day.observed_at}
+           else . end);
 def rt_isint: type == "number" and (. == floor);
 def rt_hex2: [(. / 16 | floor), (. % 16)] | map(. as $d | "0123456789ABCDEF" | .[$d:($d + 1)]) | add;
 def rt_enc: explode | map(if . >= 65 and . <= 90 then "%" + rt_hex2 else ([.] | implode | @uri) end) | join("");
@@ -1060,18 +1075,49 @@ def rt_p7($c; $G; $top):
   | if ($x.state != "known") or (($x.resets_at | type) != "number") or ($x.resets_at <= $c.now) then 0
     else (([0, $top - $x.u_bp - $G.sigma.seven_day] | max) * 3600 / ($x.resets_at - $c.now)) | round end;
 
-# 리셋 손실 L(주간 bp 정수). 이번 주에 지난 시간 e 동안의 평균 속도로 리셋까지 계속 쓰면
-# 리셋 때 주간 창 끝 `$top` 아래에 남아 사라지는 몫이다 — `$top` 에서 그 그룹 live 임대의
-# 주간 예약 σ7 과 관측한 주간 사용을 7일로 늘린 값을 빼고 0 아래는 0 이다. 리셋에 다가갈수록
-# 지금 남은 몫에 가까워진다. 주간 창이 known 이 아니거나 리셋 시각이 수가 아니거나 지금보다
-# 뒤가 아니거나 e 가 0 이하이면 0 이다. 5시간 한도가 없는 그룹에만 부른다 — 한도 있는
-# 그룹의 리셋 손실은 W7 이다.
+# 리셋 손실에 쓰는 주간 속도(bp/초). 주간 창이 known 이 아니거나 리셋 시각이 수가 아니거나
+# 지금보다 뒤가 아니거나 이번 주에 지난 시간 e 가 0 이하이면 null 이다. 기준점은 문맥
+# `history` 의 항목 가운데 그룹이 같고(`rt_group_of` 와 같은 규칙), 세 필드가 수이며, 창
+# `rt_hist_win` 보다 앞서 관측되었고, 리셋 시각이 지금 창과 3600초 안으로 같은(같은 주) 것
+# 중 관측 시각이 가장 늦은 것이다. 기준점이 있으면 그때부터 지금까지의 기울기(음수는 0)이고
+# 출처는 `recent`, 없으면 주 평균 u_bp / e 이고 출처는 `week` 다. 창 조건을 여기서도 다시
+# 거는 것은 문맥을 직접 만드는 호출자 때문이다.
+def rt_rate7($c; $G):
+  $G.windows.seven_day as $x
+  | if ($x.state != "known") or (($x.resets_at | type) != "number") or ($x.resets_at <= $c.now) then null
+    else (604800 - ($x.resets_at - $c.now)) as $e
+      | if $e <= 0 then null
+        else ([($c.history // {}) | if type == "object" then to_entries[] else empty end
+               | select((.value | type) == "object")
+               | select((if ((.value.org_hash | type) == "string") and .value.org_hash != ""
+                         then "org:" + .value.org_hash else "acct:" + .key end) == $G.group)
+               | .value
+               | select(((.u | type) == "number") and ((.resets_at | type) == "number") and ((.observed_at | type) == "number"))
+               | select(.observed_at <= $c.now - rt_hist_win)
+               | select((.resets_at - $x.resets_at) as $d | (if $d < 0 then 0 - $d else $d end) <= 3600)]
+              | max_by(.observed_at)) as $a
+          | if $a == null then {source: "week", bp_s: ($x.u_bp / $e)}
+            else {source: "recent", bp_s: ([0, ($x.u_bp - ($a.u | rt_bp)) / ($c.now - $a.observed_at)] | max)} end
+        end
+    end;
+
+# 리셋 손실 L(주간 bp 정수). `rt_rate7` 의 속도로 리셋까지 계속 쓰면 리셋 때 주간 창 끝
+# `$top` 아래에 남아 사라지는 몫이다 — `$top` 에서 그 그룹 live 임대의 주간 예약 σ7 과
+# 리셋 때까지 쓸 주간 사용을 빼고 0 아래는 0 이다. 출처가 `week` 이면 관측한 주간 사용을
+# 7일로 늘린 값을 빼고(이력이 없을 때 반올림까지 같은 답을 내려고 이 식을 따로 둔다),
+# `recent` 이면 지금 사용에 최근 속도 × 리셋까지 남은 시간을 더한 값을 뺀다. 주간 창이
+# known 이 아니거나 리셋 시각이 수가 아니거나 지금보다 뒤가 아니거나 e 가 0 이하이면 0 이다.
+# 5시간 한도가 없는 그룹에만 부른다 — 한도 있는 그룹의 리셋 손실은 W7 이다.
 def rt_loss7($c; $G; $top):
   $G.windows.seven_day as $x
   | if ($x.state != "known") or (($x.resets_at | type) != "number") or ($x.resets_at <= $c.now) then 0
     else (604800 - ($x.resets_at - $c.now)) as $e
       | if $e <= 0 then 0
-        else ([0, $top - $G.sigma.seven_day - $x.u_bp * 604800 / $e] | max) | round end
+        else rt_rate7($c; $G) as $r
+          | if $r.source == "recent"
+            then ([0, $top - $G.sigma.seven_day - ($x.u_bp + $r.bp_s * ($x.resets_at - $c.now))] | max) | round
+            else ([0, $top - $G.sigma.seven_day - $x.u_bp * 604800 / $e] | max) | round end
+        end
     end;
 
 # 관측 줄에 싣는 ρ7(하루당 bp 정수). 5시간 창을 쉬지 않고 채울 때의 하루당 주간 소진
@@ -1459,7 +1505,7 @@ def rt_grant_new($p; $a; $adm; $basis):
               picked_by: null, load5_bp: null, affinity_account: null, affinity_hold_bp: null,
               ask_need_bp: null, ask_r7_bp: null, ask_fits: null, ask_avoided: null,
               pressure_bp_h: null, five_hour_state: null, five_hour_basis: null, five_hour_mismatch: null,
-              reset_loss_bp: null, reset_loss_cands: null})};
+              reset_loss_bp: null, reset_loss_cands: null, reset_loss_rate: null})};
 # 질문으로 멈출 수 있는 스테이지의 종류. 이 종류는 멈춘 뒤 같은 계정의 재부착으로만
 # 답을 받는다. 문맥에 `config.ask` 가 있고 요청 종류가 이 목록에 있을 때만 새 기준이 켜진다.
 def rt_ask_kinds: ["design", "audit", "split", "visual", "implement", "review", "lead-fix", "reconverge"];
@@ -1548,10 +1594,15 @@ def rt_new_kr($p):
 def rt_new_names_b: ["lend", "class", "ask-headroom", "ask-headroom", "w7", "reset-loss", "pressure", "affinity", "pressure", "spread", "weekly", "sticky", "id"];
 def rt_new_names_r: ["lend", "class", "ask-headroom", "ask-headroom", "w7", "reset-loss", "pressure", "affinity", "spread", "weekly", "weekly", "pressure", "sticky", "id"];
 # 봉투 `order` 의 리셋 손실 칸. 고른 후보의 L(한도 있는 그룹이면 null)과, 입회한 후보 가운데
-# L 이 0 보다 큰 것의 계정 id 별 L(키는 계정 id 순, 없으면 빈 객체)이다.
+# L 이 0 보다 큰 것의 계정 id 별 L(키는 계정 id 순, 없으면 빈 객체)이다. `reset_loss_rate` 는
+# 손실을 센 후보(한도 없는 그룹이고 속도를 셀 수 있는 것)마다 그 계산에 쓴 속도의 출처와
+# 시간당 bp 반올림이다(키는 계정 id 순, 없으면 빈 객체).
 def rt_loss_order($s):
   {reset_loss_bp: $s[0].loss,
-   reset_loss_cands: ([$s[] | select((.loss // 0) > 0) | {key: .a.id, value: .loss}] | sort_by(.key) | from_entries)};
+   reset_loss_cands: ([$s[] | select((.loss // 0) > 0) | {key: .a.id, value: .loss}] | sort_by(.key) | from_entries),
+   reset_loss_rate: ([$s[] | select(.loss_rate != null)
+                      | {key: .a.id, value: {source: .loss_rate.source, bp_h: ((.loss_rate.bp_s * 3600) | round)}}]
+                     | sort_by(.key) | from_entries)};
 # 고른 그룹의 5시간 창 상태, 판정 근거와 어긋남. 근거는 창의 `basis` 칸이다 — 발행 판정이
 # 정한 창은 한도 있음이어도 `published` 이고, 발행 판정이 없는 창은 형태 추정이 한도
 # 없음을 냈을 때만 근거가 있다. 어긋남은 발행 판정에 진 추정 판정이고 없으면 null 이다.
@@ -1933,10 +1984,11 @@ def rt_new_pick($p; $cands; $basis):
        | (if $unl then rt_p7($p.c; $G; $top) else 0 end) as $p7
        # 리셋 손실. 한도 있는 그룹의 리셋 손실은 W7 이라 L 을 세지 않는다(null).
        | (if $unl then rt_loss7($p.c; $G; $top) else null end) as $loss
+       | (if $unl then rt_rate7($p.c; $G) else null end) as $lr
        | (if ($loss // 0) > 0 then 0 else 1 end) as $lf
        | (if $askon then rt_ask_fit($p.c; $G; .a; .adm) else null end) as $ask
        | ($ask != null and ($ask.fits | not)) as $short
-       | . + {load5: $l5, aff0: $aff0, p7: $p7, loss: $loss, lf: $lf, lp: (if $lf == 0 then $p7 else 0 end), ask: $ask,
+       | . + {load5: $l5, aff0: $aff0, p7: $p7, loss: $loss, loss_rate: $lr, lf: $lf, lp: (if $lf == 0 then $p7 else 0 end), ask: $ask,
               askk: (if $short then [1, (if $ask.r7 == null then 0 else 0 - $ask.r7 end)] else [0, 0] end),
               aff: (if $short then 1 else $aff0 end)}] as $cands
   | (if $ph.phase == "burst" then
@@ -2630,6 +2682,31 @@ route__pin_source_of() {
     then .pin_source else "" end' 2>/dev/null || true
 }
 
+route_history_read() {
+  # route_history_read <now> — cc-lane 사용 이력에서 계정마다 창 `rt_hist_win` 보다 앞서
+  # 가장 늦게 관측된 주간 줄 하나: `{<account>: {org_hash, u, resets_at, observed_at}}`.
+  # 읽는 파일은 t = now - 창 의 UTC 날짜 파일과 그 전날 파일 가운데 있는 것뿐이다. 날짜는
+  # jq 로 만든다 — `date -r`·`date -d` 는 BSD 와 GNU 에서 갈린다. 디렉터리나 파일이 없거나
+  # 읽기가 실패하면 `{}` 이고 rc 는 언제나 0 이다 — 이력을 못 읽은 판정은 주 평균 속도로
+  # 계속된다. cc-lane 이 쓰는 파일이라 읽기만 한다.
+  local now="${1:-}" dir days d out
+  local files=()
+  dir="${XDG_STATE_HOME:-$HOME/.local/state}/cc-lane/usage-history"
+  if [ -d "$dir" ] \
+     && days=$(jq -rn --argjson now "$now" "$(route__jq_lib)"'
+                 ($now - rt_hist_win) as $t | ($t - 86400 | strftime("%Y-%m-%d")), ($t | strftime("%Y-%m-%d"))' 2>/dev/null); then
+    for d in $days; do
+      [ -f "$dir/$d.jsonl" ] && files+=("$dir/$d.jsonl")
+    done
+  fi
+  out='{}'
+  if [ "${#files[@]}" -gt 0 ]; then
+    out=$(jq -n -R -c --argjson now "$now" "$(route__jq_lib)"' rt_history_of_lines($now)' "${files[@]}" 2>/dev/null) || out='{}'
+    [ -n "$out" ] || out='{}'
+  fi
+  printf '%s\n' "$out"
+}
+
 route_gather_context() {
   # route_gather_context <request-json> <seat-config-dir> — 활성 경로의 문맥.
   # 좌석 디렉터리는 호출자가 이미 얻은 `resolve_account` 의 답이다 — 해석기를
@@ -2637,7 +2714,7 @@ route_gather_context() {
   # 에서 bp 로 옮긴다. 그 변수가 없는 셸에서는 null 이 되고 결정은 rc 2 로 닫힌다.
   # 비용 표본은 원문 그대로 `cost_samples` 에 싣고, 저장소 때문에 rc 2 로 닫지 않는다.
   local req="${1:-}" seat="${2:-}" now inv irc=0 inventory usage table leases frames run_id cap cfg bpath borrow bpj
-  local costs prog out phase lane aff psrc host
+  local costs prog out phase lane aff psrc host history
   now=$(date -u +%s) || return 2
   printf '%s' "$req" | jq -e 'type == "object"' >/dev/null 2>&1 || return 2
   # 급함. 런 디렉터리의 급함 표지가 유효하면(`run_urgent_source` 가 출처를 내면) 교대가
@@ -2716,15 +2793,18 @@ route_gather_context() {
        then .[0] | {schema, run_id, account, at_epoch} else null end' "$RUN_DIR/route-affinity" 2>/dev/null) || aff=null
     [ -n "$aff" ] || aff=null
   fi
+  # 사용 이력의 기준점. 판독기는 언제나 rc 0 이라 `|| return 2` 로 부르지 않는다.
+  history=$(route_history_read "$now")
   prog='{now: $now, request: $req, inventory: $inv, usage: $usage, frames: $frames, leases: $leases,
       sticky: ([$leases.items[] | select(.run_id == $req.run_id and .kind == "grant" and .live == true) | .account] | unique),
       seat: ({config_dir: $seat} + (if $lane == "" then {} else {lane: $lane} end)
              + (if $lane == "" or $psrc == "" then {} else {pin_source: $psrc} end)), config: $cfg, deadline: ($req.deadline // null),
-      borrow: $borrow, borrow_path: $bp, phase: $phase, cost_samples: $cost_samples, affinity: $aff, host: $host}'
+      borrow: $borrow, borrow_path: $bp, phase: $phase, cost_samples: $cost_samples, affinity: $aff, host: $host,
+      history: $history}'
   set -- --argjson now "$now" --argjson req "$req" --argjson inv "$inventory" --argjson usage "$usage" \
     --argjson leases "$leases" --argjson frames "$frames" --argjson cfg "$cfg" --arg seat "$seat" \
     --argjson borrow "$borrow" --argjson bp "$bpj" --argjson phase "$phase" --arg lane "$lane" --arg psrc "$psrc" --argjson aff "$aff" \
-    --argjson host "$host"
+    --argjson host "$host" --argjson history "$history"
   # 판독 사이에 파일이 사라지거나 바뀌어 읽기가 실패하면 표본 없이 한 번 더 조립한다.
   if ! out=$(jq -cn "$@" --rawfile cost_samples "$costs" "$prog" 2>/dev/null); then
     [ "$costs" = /dev/null ] && return 2
@@ -3987,7 +4067,8 @@ route__affinity_grant() {
            ask_fits: $env.order.ask_fits, ask_avoided: $env.order.ask_avoided,
            pressure_bp_h: $env.order.pressure_bp_h, five_hour_state: $env.order.five_hour_state,
            five_hour_basis: $env.order.five_hour_basis, five_hour_mismatch: $env.order.five_hour_mismatch,
-           reset_loss_bp: $env.order.reset_loss_bp, reset_loss_cands: $env.order.reset_loss_cands}' 2>/dev/null) || line=""
+           reset_loss_bp: $env.order.reset_loss_bp, reset_loss_cands: $env.order.reset_loss_cands,
+           reset_loss_rate: $env.order.reset_loss_rate}' 2>/dev/null) || line=""
   if [ -z "$line" ] || ! printf '%s\n' "$line" >> "$RUN_DIR/route-picks.jsonl" 2>/dev/null; then
     route__warn "부여 기록을 덧붙이지 못했다 ($RUN_DIR/route-picks.jsonl)"
   fi
