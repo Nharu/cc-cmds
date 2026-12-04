@@ -63532,7 +63532,7 @@ gate_visual_move_commit() {
   rec="$RUN_DIR/visual-lane"
   last=$(grep -E '^\*\*이관\*\*: [0-9]+ ' "$rec" 2>/dev/null | tail -n 1) || last=''
   lcause=''
-  [ -z "$last" ] || lcause=$(printf '%s\n' "$last" | awk -F ' · ' '{ print $3 }')
+  [ -z "$last" ] || lcause=$(awk -F ' · ' '{ print $3 }' <<<"$last")
   lacct=$(sed -n 's/^\*\*계정\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
   case "$ln" in
     ''|*[!0-9]*) ;;
@@ -63560,7 +63560,7 @@ gate_visual_move_commit() {
     if [ "$lcause" = 이동 ] && gate_visual_ci_eq "$lacct" "$target"; then return 0; fi
   fi
   if [ -n "$env" ]; then
-    lane=$(printf '%s' "$env" | jq -r '.account // "" | tostring' 2>/dev/null) || lane=''
+    lane=$(jq -r '.account // "" | tostring' <<<"$env" 2>/dev/null) || lane=''
     case "$lane" in
       ''|null|-|*[[:space:]]*)
         printf '이동 기록 미작성 — 그랜트 봉투에 레인이 없다 (레인 %s)' "${lane:-(빈 값)}"
@@ -63646,7 +63646,7 @@ gate_visual_lane_doc_commit() {
   s=${last#\*\*이관\*\*: }
   s=${s%% *}
   grep -qxF '**완료**: 예' "$RUN_DIR/visual-migration/$s.md" 2>/dev/null || return 0
-  cause=$(printf '%s\n' "$last" | awk -F ' · ' '{ print $3 }')
+  cause=$(awk -F ' · ' '{ print $3 }' <<<"$last")
   rlane=$(sed -n 's/^\*\*레인\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
   srcw=이관
   [ "$cause" != 이동 ] || srcw=이동
@@ -65210,7 +65210,7 @@ gate_launch_stage() {
     fi
     # A MOVE AFTER IT, so a router migration line this grant wrote stays the
     # earlier one and the move's line is the last.
-    if ! vwhy=$(gate_visual_move_commit "$kind" "$(printf '%s' "$GATE_ROUTE_ENV" | jq -r '.config_dir // empty' 2>/dev/null)" \
+    if ! vwhy=$(gate_visual_move_commit "$kind" "$(jq -r '.config_dir // empty' <<<"$GATE_ROUTE_ENV" 2>/dev/null)" \
                   "$GATE_HA_CARD_LINE" "$GATE_ROUTE_ENV"); then
       gate_launch_route_drop
       gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vwhy"
@@ -65576,7 +65576,7 @@ gate_verb_supervise_stage() {
     # calls, after the lease row and before the spawn.
     local vwhy
     if ! vwhy=$(gate_visual_lane_commit "$kind" "$wenv") \
-       || ! vwhy=$(gate_visual_move_commit "$kind" "$(printf '%s' "$wenv" | jq -r '.config_dir // empty' 2>/dev/null)" \
+       || ! vwhy=$(gate_visual_move_commit "$kind" "$(jq -r '.config_dir // empty' <<<"$wenv" 2>/dev/null)" \
                      "$(gate_halt_card_line "$seg#$attempt")" "$wenv"); then
       gate_sup_wait_stop "$vwhy"
       [ -z "$r_nonce" ] || route_lease_release "$(run_pace_root)/leases" "$RUN_ID" "$r_lineage" "$r_nonce" >/dev/null 2>&1 || true
