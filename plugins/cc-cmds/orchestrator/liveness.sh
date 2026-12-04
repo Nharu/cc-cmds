@@ -565,6 +565,15 @@ cc_ci_round() {
   #   ra=<state> the state of the pair's highest `처분=재실행` round, 없음 when none
   #   lab=<0|1>  whether the pair carries any `처분=라벨` row
   #   max=<n>    the highest `회차` of the pair whatever its `처분`, 0 when none
+  #   hold=<0|1> whether the highest `처분=재실행` round is 열림 and carries a
+  #              `상태=확인보류` row
+  #   hobs=<v>   `관측` of that `확인보류` row, empty when hold=0
+  #   hline=<n>  the ledger line number of that row, empty when hold=0
+  #
+  # A HOLD IS A MARK ON AN OPEN ROUND, NOT A ROUND STATE. A `확인보류` row
+  # changes neither the round's state nor g, so the merge check, the poller's
+  # key and the relay's verdict reader treat a held round exactly as any open
+  # round; only `다음` and the relay read `hold`.
   #
   # ONE READER FOR FOUR CONSUMERS — the gate's CI layer, the merge check, the
   # poller's key and the relay's verdict reader — so none of them counts rounds
@@ -585,7 +594,7 @@ cc_ci_round() {
   # rerun is never counted twice and a death after the row still spends it.
   local ledger="$1" seg="$2" sha="$3"
   if [ -z "$ledger" ] || [ ! -f "$ledger" ] || [ -z "$seg" ]; then
-    printf 'u=0\na=없음\ng=0\nf=0\nfix=0\nbase=\nad=\nra=없음\nlab=0\nmax=0\n'
+    printf 'u=0\na=없음\ng=0\nf=0\nfix=0\nbase=\nad=\nra=없음\nlab=0\nmax=0\nhold=0\nhobs=\nhline=\n'
     return 0
   fi
   LC_ALL=C awk -F'|' -v seg="$seg" -v sha="$sha" '
@@ -621,6 +630,8 @@ cc_ci_round() {
         st[k] = "실패"; disp[k] = d
         if (k > top) top = k
         if (d == "재실행" && k > rtop) rtop = k
+      } else if (s == "확인보류" && d == "재실행") {
+        hobs[k] = val("관측"); hln[k] = NR
       }
     }
     END {
@@ -630,9 +641,11 @@ cc_ci_round() {
       if (a == "") a = "없음"
       ra = (u + 0 > 0 && rtop + 0 > 0) ? st[rtop] : ""
       if (ra == "") ra = "없음"
-      printf "u=%d\na=%s\ng=%d\nf=%d\nfix=%d\nbase=%s\nad=%s\nra=%s\nlab=%d\nmax=%d\n", u, a, g, f, fix, req_base[g], ad, ra, lab, top
+      hold = 0; ho = ""; hl = ""
+      if (ra == "열림" && (rtop in hln)) { hold = 1; ho = hobs[rtop]; hl = hln[rtop] }
+      printf "u=%d\na=%s\ng=%d\nf=%d\nfix=%d\nbase=%s\nad=%s\nra=%s\nlab=%d\nmax=%d\nhold=%d\nhobs=%s\nhline=%s\n", u, a, g, f, fix, req_base[g], ad, ra, lab, top, hold, ho, hl
     }
-  ' "$ledger" 2>/dev/null || printf 'u=0\na=없음\ng=0\nf=0\nfix=0\nbase=\nad=\nra=없음\nlab=0\nmax=0\n'
+  ' "$ledger" 2>/dev/null || printf 'u=0\na=없음\ng=0\nf=0\nfix=0\nbase=\nad=\nra=없음\nlab=0\nmax=0\nhold=0\nhobs=\nhline=\n'
 }
 
 cc_ci_round_get() {
@@ -864,6 +877,14 @@ cc_relay_cut_cleared_at() {
 # cap is three times a 25-40 minute CI, so a healthy one never reaches it.
 CC_CI_UNREGISTERED_GRACE_SECONDS=300
 CC_CI_WAIT_CAP_SECONDS=7200
+# A rerun round held for confirmation (`CI 처분 … 처분=재실행 상태=확인보류`:
+# every POST answered 2xx but the attempt or the checks screen did not move
+# inside the act's own confirmation loops) is confirmed again once, by a later
+# shift, `CC_CI_RERUN_RECHECK_SECONDS` after the hold row's `관측`. Until then
+# `다음` reads `CI 대기`; from then on `CI 재실행`, and the relay wakes on it.
+# A constant, never read from the environment: the wait is what keeps the same
+# shift from confirming again seconds later.
+CC_CI_RERUN_RECHECK_SECONDS=120
 
 cc_ci_segment_row_field() {
   # cc_ci_segment_row_field <ledger> <segment> <key> — <key> of the segment's
@@ -1042,6 +1063,9 @@ cc_ci_relay_condition() {
   # `<wake epoch>\t<evidence line>` line each in the order they stand, or
   # nothing when there is none:
   #   `통과`, or a failure with nothing running   wake at the verdict's `관측`
+  #   a held rerun round past its recheck time    wake at the hold row's
+  #                                               `관측 + recheck`, evidence
+  #                                               that row (`hline`)
   #   round 0's `미등록` past the grace            wake at `관측 + grace`
   #   the wait cap reached                        wake at `wait clock + cap`
   # No verdict, `대기`, a failure still running, `판정 불가` and `미등록`
@@ -1055,7 +1079,7 @@ cc_ci_relay_condition() {
   # THE HEAD IS THE SEGMENT WORKTREE'S TIP, read from the `워크트리` of the
   # segment's last `segment` row, so a verdict of another head never wakes. A
   # worktree that does not resolve falls back to the newest verdict's own sha.
-  local run_dir="$1" ledger="$2" seg="$3" now="${4:-}" tab recs last wt h g v st pend ob ln ep clk
+  local run_dir="$1" ledger="$2" seg="$3" now="${4:-}" tab recs last wt h g v st pend ob ln ep clk rd hl hep
   [ -n "$seg" ] || return 0
   tab=$(printf '\t')
   [ -n "$now" ] || now=$(date -u +%s)
@@ -1067,8 +1091,24 @@ cc_ci_relay_condition() {
     [ -n "$last" ] || return 0
     h=${last%%"$tab"*}
   fi
-  g=$(cc_ci_round_get "$(cc_ci_round "$ledger" "$seg" "$h")" g)
+  rd=$(cc_ci_round "$ledger" "$seg" "$h")
+  g=$(cc_ci_round_get "$rd" g)
   g=${g:-0}
+  # THE HELD ROUND'S RECHECK, ahead of every early return and of the other
+  # condition lines but right after a verdict line: a held round leaves g where
+  # it was, so its verdict line is normally a `통과` or a settled `실패` that
+  # returns at once, and the consumer stops at the first line not consumed.
+  # Printed only once the recheck time has come — the consumer wakes on any
+  # line — or when `관측` does not parse, which reads as past.
+  hl=""
+  if [ "$(cc_ci_round_get "$rd" hold)" = "1" ]; then
+    hep=$(cc_iso_to_epoch "$(cc_ci_round_get "$rd" hobs)")
+    if [ -z "$hep" ]; then
+      hl=$(printf '\t%s' "$(cc_ci_round_get "$rd" hline)")
+    elif [ "$now" -ge $((hep + CC_CI_RERUN_RECHECK_SECONDS)) ]; then
+      hl=$(printf '%s\t%s' "$((hep + CC_CI_RERUN_RECHECK_SECONDS))" "$(cc_ci_round_get "$rd" hline)")
+    fi
+  fi
   v=$(printf '%s\n' "$recs" | LC_ALL=C awk -F'\t' -v sha="$h" -v g="$g" \
     'NF > 0 && $1 == sha && $2 == g { p = $0 } END { printf "%s", p }')
   if [ -n "$v" ]; then
@@ -1076,8 +1116,12 @@ cc_ci_relay_condition() {
     ob=$(printf '%s' "$v" | cut -f5); ln=$(printf '%s' "$v" | cut -f6)
     if [ "$st" = "통과" ] || { [ "$st" = "실패" ] && [ "${pend:-0}" -eq 0 ] 2>/dev/null; }; then
       printf '%s\t%s\n' "$(cc_iso_to_epoch "$ob")" "$ln"
+      [ -z "$hl" ] || printf '%s\n' "$hl"
       return 0
     fi
+  fi
+  [ -z "$hl" ] || printf '%s\n' "$hl"
+  if [ -n "$v" ]; then
     if cc_ci_unregistered_expired "$st" "$g" "$ob" "$now"; then
       printf '%s\t%s\n' "$(( $(cc_iso_to_epoch "$ob") + CC_CI_UNREGISTERED_GRACE_SECONDS ))" "$ln"
     fi
@@ -1244,9 +1288,11 @@ cc_relay_wake_keys() {
   #   sr\t            a `stage-result` row after the reference row
   #   st:<key>\t      a stage or supervisor of the wait set is no longer live
   #   ci:<seg>\t<ep>  the CI wait of the segment's worktree tip ended: `통과` or
-  #                   a settled failure (clock: `관측`), round 0's `미등록` past
-  #                   the grace (clock: `관측 + grace`), or the wait cap
-  #                   (clock: `wait clock + cap`) — `cc_ci_relay_condition`
+  #                   a settled failure (clock: `관측`), a held rerun round past
+  #                   its recheck time (clock: the hold row's `관측 + recheck`),
+  #                   round 0's `미등록` past the grace (clock: `관측 + grace`),
+  #                   or the wait cap (clock: `wait clock + cap`) —
+  #                   `cc_ci_relay_condition`
   #   ce:<seg>\t<ep>  a live review stage's segment whose failure has settled
   #                   with no round of either kind — the early rerun predicate
   #                   (clock: that verdict's `관측`) — `cc_ci_early_condition`

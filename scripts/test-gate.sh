@@ -55061,7 +55061,7 @@ cb60_park 재실행배포트리거 "deploy.yml:778" "섞인 집합"
 # 이 PR 의 실행이라고 증명되지 않는 실행.
 cb60_i=0
 cb60_new "CI 재실행 — 남의 실행"
-for cb60_fix in '.event = "push"' '.event = "pull_request_target"' '.head_repository.full_name = "fork/x"' \
+for cb60_fix in '.event = "push" | .head_branch = "other"' '.event = "pull_request_target"' '.head_repository.full_name = "fork/x"' \
                 '.head_sha = "1111111111111111111111111111111111111111"' '.head_branch = "other"'; do
   cb60_i=$((cb60_i + 1))
   cb60_again
@@ -55097,14 +55097,13 @@ cb60_foot
 cb60_head
 cb60_fail_inel=""; cb60_fail_dup=""; cb60_fail_post=""; cb60_seen=""
 # POST 가 받아들여지지 않은 사례 — 수행자가 요청 행 뒤에 닫는 실패 행을 쓰고 park 한다.
+# 2xx 뒤 확인이 오지 않은 사례는 park 가 아니라 확인 보류이고 60b-7 이 잰다.
 cb60_i=0
-for cb60_case in post500 post403 attempt screen; do
+for cb60_case in post500 post403; do
   cb60_new "CI 재실행 — 받지 않은 요청 $cb60_case"
   case "$cb60_case" in
     post500) printf '500\n' > "$CB60_S/post"; cb60_want=500 ;;
     post403) printf '403\n' > "$CB60_S/post"; cb60_want=403 ;;
-    attempt) rm -f "$CB60_S/run.777.post"; cb60_want=attempt ;;
-    screen)  cb60_checks post fail 777 1; cb60_want=화면 ;;
   esac
   cb60_na=$(cb60_n '자율 승인'); cb60_l0=$(grep -c . "$SA_LEDGER" || true)
   cb60_park 재실행요청실패 "gate:777" "받지 않은 요청 $cb60_case" performer
@@ -55132,7 +55131,7 @@ check "60b: POST 실패는 재실행요청실패 로 park 한다" "$cb60_fail_po
 check "60b: 같은 재실행 act 의 둘째 park 는 행을 더 쓰지 않는다" "$cb60_fail_dup" ""
 # 부적격 사례(디스패치 park)에는 자율 승인 행이 없다.
 cb60_new "CI 재실행 — 디스패치 park 의 자율 승인"
-cb60_run 777 '' '.event = "push"'
+cb60_run 777 '' '.event = "push" | .head_branch = "other"'
 cb60_na=$(cb60_n '자율 승인')
 cb60_act
 check "60b: 디스패치 park 는 자율 승인 행을 쓰지 않는다" "$rc|$(( $(cb60_n '자율 승인') - cb60_na ))" "11|0"
@@ -55450,6 +55449,205 @@ check "60b-6: 고정 그래프 표지가 있으면 다음은 머지 이고 머�
 cb60_np=$(cb60_posts)
 cb60_act
 check "60b-6: 고정 그래프 런의 재실행은 rc 3 이고 POST 가 없다" "$rc|$(cb60_posts)" "3|$cb60_np"
+cb60_foot
+
+# ---------------------------------------------------------------------------
+# 60b-7. 재실행 도달 판정 — push 실행, 기본 브랜치·합친 결과의 워크플로, 2xx 뒤 확인 보류, 같은 head 의 재선언
+# --- section: 60b-7 | group: sa | covers: act, plan, snapshot, gate_check_ci_rerun, gate_perform_ci_rerun, gate_ci_next, gate_relay_ci_time_arms, cc_ci_round, cc_ci_relay_condition | anchors: 60b-7: 세그먼트 브랜치의 push 실행은 POST 하나로 수락된다, 60b-7: 다른 브랜치의 push 실행은 POST 없이 재실행대상미상 으로 park 한다, 60b-7: 기본 브랜치에만 있는 깨끗한 워크플로의 실행은 수락된다, 60b-7: 다른 파일만 충돌하는 합친 결과는 워크플로를 읽고 수락된다, 60b-7: 워크플로 판정의 park 는 POST 없이 칸 하나를 쓴다, 60b-7: 2xx 뒤 오르지 않은 시도는 확인 보류로 끝나고 park 하지 않는다, 60b-7: 재확인 시각이 지난 보류의 재실행은 POST 없이 같은 회차를 수락으로 닫는다, 60b-7: 재확인에도 오르지 않은 시도는 같은 회차를 실패로 닫고 재실행요청실패 로 park 한다, 60b-7: 보류 파일을 놓지 못하면 지금처럼 실패와 재실행요청실패 다, 60b-7: 같은 칸의 재선언은 행 없이 지금 판정을 문면에 싣는다, 60b-7: 칸이 바뀐 재선언은 새 blocked 행을 쓴다, 60b-7: 원인을 없앤 셋째 행위는 POST 하나로 수락된다 ---
+#
+# 60b 의 픽스처(`cb60_head`·`cb60_new`) 위에서 잰다. 확인 보류 행의 `관측` 은 행위의 지금이라
+# 재확인 시각은 그 2분 뒤다 — 사례는 그 행의 `관측` 을 고정한 과거 시각으로 고쳐 시각이 지난
+# 자리를 만든다. 회차 판독·릴레이 조건·시각 목록은 게이트를 소싱한 새 프로세스(`sb_in`)로 읽는다.
+# ---------------------------------------------------------------------------
+cb60_head
+cb60_fail_inel=""; cb60_fail_dup=""; cb60_fail_post=""; cb60_seen=""
+cb67_past() {
+  # cb67_past [관측] — 원장의 확인 보류 행의 관측을 고친다. 기본은 고정한 과거 시각이다.
+  local t="$SA_LEDGER.past"
+  LC_ALL=C awk -v v="${1:-2026-01-01T00:00:00Z}" '/^- `CI 처분` / && /상태=확인보류/ { sub(/관측=[^ |]*/, "관측=" v) } { print }' \
+    "$SA_LEDGER" > "$t" && mv "$t" "$SA_LEDGER"
+}
+cb67_hl() { { grep -n '^- `CI 처분` .*상태=확인보류' "$SA_LEDGER" || true; } | tail -1 | cut -d: -f1; }
+cb67_hold() { printf '%s' "$SA_RUN/ci-rerun-hold/CK.$CK60_SHA.1"; }
+cb67_relay() {
+  # cb67_relay <깨우는 시각> — 세그먼트 CK 의 릴레이 조건에서 확인 보류 행을 근거로 든 그 시각의 줄 수.
+  local p; p="^$1"$'\t'"$(cb67_hl)\$"
+  sb_in eval 'cc_ci_relay_condition "$RUN_DIR" "$LEDGER" CK' | { grep -c "$p" || true; }
+}
+cb67_hlines() {
+  # cb67_hlines — 릴레이 조건에서 확인 보류 행을 근거로 든 줄 수(시각은 보지 않는다).
+  local p; p=$'\t'"$(cb67_hl)\$"
+  sb_in eval 'cc_ci_relay_condition "$RUN_DIR" "$LEDGER" CK' | { grep -c "$p" || true; }
+}
+cb67_verdict() {
+  # cb67_verdict <hline> — 그 줄을 보류 행으로 건넨 재확인 판정의 답: 판정|실행|회차|park 관측.
+  sb_in eval "gate_ci_rerun_recheck_verdict CK '$CK60_SHA' '$1' 1 '$CB60_SLUG'"'; printf "%s|%s|%s|%s" "${GATE_CI_RERUN_VERDICT:-}" "${GATE_CI_RERUN_RUNS:-}" "${GATE_CI_RERUN_HOLD_ROUND:-}" "${GATE_PARK_OBS:-}"'
+}
+
+# X2 — push 실행은 세그먼트 브랜치의 것만 이 PR 의 실행이다 ---------------------------------
+cb60_new "재실행 판정 — 세그먼트 브랜치의 push 실행"
+cb60_run 777 '' '.event = "push"'
+cb60_act
+check "60b-7: 세그먼트 브랜치의 push 실행은 POST 하나로 수락된다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last 'CI 처분')" 상태)" "0|1|수락"
+cb60_new "재실행 판정 — 다른 브랜치의 push 실행"
+cb60_run 777 '' '.event = "push" | .head_branch = "other"'
+cb60_act
+check "60b-7: 다른 브랜치의 push 실행은 POST 없이 재실행대상미상 으로 park 한다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(sa_field "$(cb60_last blocked)" 관측)" \
+  "11|0|재실행대상미상|실행:777 event=push"
+
+# X5 — pull_request 실행의 워크플로는 머리·기본 브랜치 tip·둘을 합친 결과에서 읽는다 ---------
+cb60_new "재실행 판정 — 기본 브랜치에만 있는 깨끗한 워크플로"
+cb60_wf_base only.yml "${CB60_WF/name: gate/name: only}"
+cb60_run 777 '' '.path = ".github/workflows/only.yml" | .name = "only"'
+cb60_act
+check "60b-7: 기본 브랜치에만 있는 깨끗한 워크플로의 실행은 수락된다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last 'CI 처분')" 상태)" "0|1|수락"
+cb60_new "재실행 판정 — 다른 파일만 충돌하는 합친 결과"
+( cd "$SA_REPO" && printf 'base\n' > work.txt && git add -A && git commit -qm base-work && git push -q origin main ) >/dev/null 2>&1
+cb60_act
+check "60b-7: 다른 파일만 충돌하는 합친 결과는 워크플로를 읽고 수락된다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last 'CI 처분')" 상태)" "0|1|수락"
+cb60_new "재실행 판정 — 워크플로 판정의 park"
+cb60_wf_base only.yml "${CB60_WF/name: gate/name: only}"$'\n    environment: prod'
+cb60_again
+cb60_run 777 '' '.path = ".github/workflows/only.yml" | .name = "only"'
+cb60_park 재실행배포트리거 "only.yml:777" "기본 브랜치에만 있는 워크플로의 환경 키"
+cb60_again
+cb60_run 777 '' '.path = ".github/workflows/nowhere.yml" | .name = "nowhere"'
+cb60_park 재실행배포트리거 "nowhere.yml:777" "어디에도 없는 워크플로"
+cb60_wf_base gate.yml $'name: gate\non:\n  pull_request:\n    branches: [y]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true'
+cb60_again $'name: gate\non:\n  pull_request:\n    branches: [x]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true'
+cb60_park 재실행배포트리거 "gate.yml:777" "합친 결과에서 워크플로가 충돌"
+# 두 쪽 모두 깨끗하지만 합친 결과에서만 기본 브랜치의 `run: |` 가 머리의 주석 줄을 블록 스칼라
+# 본문으로 바꾼다.
+cb60_new "재실행 판정 — 합친 결과의 블록 스칼라 문맥"
+cb67_wf=$'name: gate\non:\n  pull_request:\n    branches: [main]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - name: a\n        run: true\n'
+cb60_wf_base gate.yml "$cb67_wf"$'          # keep\n          # note\n      - run: make'
+( cd "$SA_SEGWT" && git merge -q --no-edit main ) >/dev/null 2>&1
+cb60_again "$cb67_wf"$'          # keep\n          # .github/workflows/x.yml\n      - run: make'
+cb60_wf_base gate.yml "${cb67_wf/run: true/run: |}"$'          # keep\n          # note\n      - run: make'
+cb60_park 재실행배포트리거 "gate.yml:777" "합친 결과에서만 블록 스칼라 본문이 되는 줄"
+check "60b-7: 워크플로 판정의 park 는 POST 없이 칸 하나를 쓴다" "$cb60_fail_inel|$cb60_fail_dup" "|"
+
+# 2xx 뒤 늦게 오르는 시도 — 확인 보류, 재확인 시각 뒤 POST 없는 재확인 -----------------------
+for cb67_scr in pending pass; do
+  cb60_new "확인 보류 — 늦게 오르는 시도 ($cb67_scr)"
+  rm -f "$CB60_S/run.777.post"
+  cb67_nb=$(cb60_n blocked)
+  cb60_act
+  cb67_h=$(cb60_last 'CI 처분')
+  check "60b-7: 2xx 뒤 오르지 않은 시도는 확인 보류로 끝나고 park 하지 않는다 ($cb67_scr)" \
+    "$rc|$(sa_field "$cb67_h" 상태)|$(sa_field "$cb67_h" 회차)|$(sa_field "$cb67_h" 응답)|$(( $(cb60_n blocked) - cb67_nb ))|$(cb60_posts)|$(cb60_next)" \
+    "0|확인보류|1|201,attempt|0|1|CI 대기"
+  if [ "$cb67_scr" = pending ]; then
+    case "$msg" in *'재실행 확인 보류 — 회차 1'*'요청은 다시 보내지 않는다'*) ok "60b-7: 확인 보류의 문면이 회차와 재요청 없음을 든다" ;;
+      *) bad "60b-7: 확인 보류의 문면이 회차와 재요청 없음을 든다" "$msg" ;; esac
+    check "60b-7: 보류 파일이 첫 줄에 실행·시도, 다음 줄에 실패 체크를 싣는다" \
+      "$(sed -n 1p "$(cb67_hold)")|$(LC_ALL=C awk -F'\t' 'NR == 2 { print $1 "/" $2 }' "$(cb67_hold)")" "777:1|fail/gate"
+    check "60b-7: 보류 회차의 판독은 hold=1 이고 hline 이 그 행이다" \
+      "$(sb_in cc_ci_round "$SA_LEDGER" CK "$CK60_SHA" | grep -E '^(a|ra|hold|hline)=' | tr '\n' ' ')" \
+      "a=열림 ra=열림 hold=1 hline=$(cb67_hl) "
+    cb67_np=$(cb60_posts); cb67_nr=$(cb60_n 'CI 처분')
+    cb60_act
+    check "60b-7: 재확인 시각 전의 재실행은 rc 3 이고 행·POST 가 없다" \
+      "$rc|$(cb60_posts)|$(cb60_n 'CI 처분')|$(cb67_hlines)" "3|$cb67_np|$cb67_nr|0"
+    cb67_past x
+    check "60b-7: 시각으로 읽지 못하는 보류 관측은 지난 것으로 읽는다" "$(cb60_next)|$(cb67_relay '')" "CI 재실행|1"
+  fi
+  cb67_past
+  cb67_ep=$(( $(sb_in cc_iso_to_epoch 2026-01-01T00:00:00Z) + 120 ))
+  if [ "$cb67_scr" = pending ]; then
+    check "60b-7: 재확인 시각이 지나면 다음은 CI 재실행 이고 릴레이 조건과 시각 목록이 그 시각을 낸다" \
+      "$(cb60_next)|$(cb67_relay "$cb67_ep")|$(sb_in gate_relay_ci_time_arms CK | { grep -cx "$cb67_ep" || true; })" "CI 재실행|1|1"
+  fi
+  cb60_checks post "$cb67_scr" 777 2
+  cb60_run 777 post
+  cb60_act
+  cb67_a=$(cb60_last 'CI 처분')
+  check "60b-7: 재확인 시각이 지난 보류의 재실행은 POST 없이 같은 회차를 수락으로 닫는다 ($cb67_scr)" \
+    "$rc|$(cb60_posts)|$(sa_field "$cb67_a" 상태)|$(sa_field "$cb67_a" 회차)|$(sa_field "$cb67_a" 응답)|$(sa_field "$cb67_a" 실행)|$( { grep -c '^- `CI 처분` .*상태=요청' "$SA_LEDGER" || true; } )|$(cb60_next)" \
+    "0|1|수락|1|201,attempt,재확인|777|1|CI 대기"
+done
+
+cb60_new "확인 보류 — 늦게 바뀌는 화면"
+cb60_checks post fail 777 1
+cb60_act
+check "60b-7: 화면이 바뀌지 않은 2xx 도 확인 보류다" "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(sa_field "$(cb60_last 'CI 처분')" 응답)" "0|확인보류|화면"
+cb67_past
+cb60_act
+check "60b-7: 같은 링크가 다시 fail 이어도 시도가 올랐으면 재확인은 수락이다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(sa_field "$(cb60_last 'CI 처분')" 응답)" "0|1|수락|화면,재확인"
+
+cb60_new "확인 보류 — 재확인에도 오르지 않는 시도"
+rm -f "$CB60_S/run.777.post"
+cb60_act
+cb67_past
+cb67_nb=$(cb60_n blocked)
+cb60_act
+check "60b-7: 재확인에도 오르지 않은 시도는 같은 회차를 실패로 닫고 재실행요청실패 로 park 한다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(sa_field "$(cb60_last 'CI 처분')" 회차)|$(( $(cb60_n blocked) - cb67_nb ))|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(sa_field "$(cb60_last blocked)" 관측)" \
+  "11|1|실패|1|1|재실행요청실패|gate:777"
+cb60_act
+cb67_m=; case "$raw" in *'already parked'*) cb67_m=있음 ;; esac
+check "60b-7: 그 뒤 같은 재실행은 행 없이 이미 park 됐다고 답한다" \
+  "$rc|$(( $(cb60_n blocked) - cb67_nb ))|$cb67_m" "11|1|있음"
+
+cb60_new "확인 보류 — 보류 파일을 놓지 못함"
+rm -f "$CB60_S/run.777.post"
+mkdir -p "$SA_RUN"; : > "$SA_RUN/ci-rerun-hold"
+cb60_act
+check "60b-7: 보류 파일을 놓지 못하면 지금처럼 실패와 재실행요청실패 다" \
+  "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(sa_field "$(cb60_last blocked)" '도달 판정')|$( { grep -c '상태=확인보류' "$SA_LEDGER" || true; } )" "11|실패|재실행요청실패|0"
+
+# 재확인의 park 와 경계 — 판정 함수에 보류 행과 파일을 바꿔 건넨다 -------------------------------
+cb60_new "확인 보류 — 재확인의 park"
+rm -f "$CB60_S/run.777.post"
+cb60_act
+cb67_past
+cb67_l=$(cb67_hl)
+cb67_v="[$(cb67_verdict "$cb67_l")][$(cb67_verdict $((cb67_l - 1)))]"
+cp "$(cb67_hold)" "$CB60_ROOT/hold.keep"
+printf 'x\nfail\tgate\tl\n' > "$(cb67_hold)"; cb67_v="$cb67_v[$(cb67_verdict "$cb67_l")]"
+printf '777:1\n' > "$(cb67_hold)"; cb67_v="$cb67_v[$(cb67_verdict "$cb67_l")]"
+printf '777:1\nfail\tgate\n' > "$(cb67_hold)"; cb67_v="$cb67_v[$(cb67_verdict "$cb67_l")]"
+cp "$CB60_ROOT/hold.keep" "$(cb67_hold)"
+check "60b-7: 재확인 판정은 보류 행과 형식이 맞는 보류 파일에서만 선다" "$cb67_v" \
+  "[재확인|777|1|][|||보류 기록 없음][|||보류 기록 없음][|||보류 기록 없음][|||보류 기록 없음]"
+check "60b-7: 재확인 시각과 같은 지금은 지난 것이고 1초 앞은 아니다" \
+  "$(sb_in eval 'e=$(cc_iso_to_epoch 2026-01-01T00:00:00Z); gate_ci_rerun_recheck_due 2026-01-01T00:00:00Z $((e + 120)) && printf a; gate_ci_rerun_recheck_due 2026-01-01T00:00:00Z $((e + 119)) || printf b')" "ab"
+cb67_nb=$(cb60_n blocked)
+mv "$CB60_S/prlist" "$CB60_ROOT/prlist.keep"
+cb60_act
+check "60b-7: 재확인의 PR 조회 실패는 재실행대상미상 park 다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(( $(cb60_n blocked) - cb67_nb ))" "11|1|재실행대상미상|1"
+mv "$CB60_ROOT/prlist.keep" "$CB60_S/prlist"
+rm -f "$(cb67_hold)"
+cb67_nr=$(cb60_n 'CI 처분')
+cb60_act
+check "60b-7: 보류 파일이 없는 재확인은 칸이 바뀐 재선언이라 재실행요청실패 행을 새로 쓴다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(sa_field "$(cb60_last blocked)" 관측)|$(( $(cb60_n blocked) - cb67_nb ))|$(( $(cb60_n 'CI 처분') - cb67_nr ))" \
+  "11|1|재실행요청실패|보류 기록 없음|2|0"
+
+# 같은 head 의 재선언 — 같은 칸은 행 없이, 바뀐 칸은 새 행, 원인을 없애면 POST ---------------
+cb60_new "재선언 — 같은 head"
+cb60_run 777 '' '.head_branch = "other"'
+cb67_nb=$(cb60_n blocked)
+cb60_act; cb67_r1=$rc
+cb60_act
+cb67_m=; case "$raw" in *"already parked"*"judged again now: '재실행대상미상'"*) cb67_m=있음 ;; esac
+check "60b-7: 같은 칸의 재선언은 행 없이 지금 판정을 문면에 싣는다" \
+  "$cb67_r1|$rc|$(( $(cb60_n blocked) - cb67_nb ))|$cb67_m" "11|11|1|있음"
+cb60_tgt "배포트리거 식별자=workflow:gate"
+cb60_run 777
+cb60_act
+check "60b-7: 칸이 바뀐 재선언은 새 blocked 행을 쓴다" \
+  "$rc|$(( $(cb60_n blocked) - cb67_nb ))|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(cb60_posts)" "11|2|재실행배포트리거|0"
+cb60_tgt ""
+cb60_act
+check "60b-7: 원인을 없앤 셋째 행위는 POST 하나로 수락된다" \
+  "$rc|$(cb60_posts)|$(sa_field "$(cb60_last 'CI 처분')" 상태)" "0|1|수락"
 cb60_foot
 
 # ---------------------------------------------------------------------------
@@ -55970,13 +56168,13 @@ check "60d: 선언된 체크의 정착한 실패에서 다음은 CI 라벨 인�
 la60_row 요청 1
 check "60d: 열린 라벨 회차에서 다음은 CI 라벨 인정 이다" "$(cb60_next)" "CI 라벨 인정"
 check "60d: 열린 라벨 회차는 u 를 올리지 않고 열림·라벨로 읽힌다" "$(la60_round)" \
-  "u=0 a=열림 g=0 f=0 fix=0 base= ad=라벨 ra=없음 lab=1 max=1"
+  "u=0 a=열림 g=0 f=0 fix=0 base= ad=라벨 ra=없음 lab=1 max=1 hold=0 hobs= hline="
 la60_nb=$(cb60_n blocked); la60_np=$(cb60_posts)
 cb60_act
 check "60d: 재실행 act 는 라벨 회차를 자기 열린 요청으로 읽지 않는다" "$rc|$(cb60_n blocked)|$(cb60_posts)" "3|$la60_nb|$la60_np"
 la60_row 수락 1
 check "60d: 라벨 회차는 u 를 올리지 않고 g 를 올린다" "$(la60_round)" \
-  "u=0 a=수락 g=1 f=0 fix=0 base=통과 ad=라벨 ra=없음 lab=1 max=1"
+  "u=0 a=수락 g=1 f=0 fix=0 base=통과 ad=라벨 ra=없음 lab=1 max=1 hold=0 hobs= hline="
 check "60d: 라벨 수락 뒤 회차 1 의 판정 전 다음은 CI 대기 다" "$(cb60_next)" "CI 대기"
 cb60_line 통과 1 0 -
 check "60d: 라벨 회차 통과 뒤 다음은 머지 다" "$(cb60_next)" "머지"
@@ -56006,7 +56204,7 @@ la60_acc=$(cb60_last 'CI 처분')
 check "60d: 라벨 수락 뒤의 재실행이 새 회차를 연다" \
   "$rc|$(sa_field "$la60_acc" 처분)|$(sa_field "$la60_acc" 상태)|$(sa_field "$la60_acc" 회차)" "0|재실행|수락|2"
 check "60d: 그 뒤 회차는 u=1·g=2·max=2 다" "$(la60_round)" \
-  "u=1 a=수락 g=2 f=0 fix=0 base=통과 ad=재실행 ra=수락 lab=1 max=2"
+  "u=1 a=수락 g=2 f=0 fix=0 base=통과 ad=재실행 ra=수락 lab=1 max=2 hold=0 hobs= hline="
 
 # 선언 밖 체크 — 행이 이름 짓지 않은 체크의 실패는 재실행으로 간다 ---------------------------
 la60_new "라벨 인정 — 선언 밖 체크" "other api-change"
@@ -56130,7 +56328,7 @@ check "60e: 라벨 POST 는 쓰기 자격으로 나가고 GH_REPO·GH_HOST 가 �
   "$la61_epost" "GH_TOKEN=write|GITHUB_TOKEN=|GH_REPO=unset|GH_HOST=unset"
 check "60e: 라벨 수락 뒤 다음은 CI 대기 다" "$(cb60_next)" "CI 대기"
 check "60e: 라벨 수락은 회차를 수락·라벨로 연다" "$(la60_round)" \
-  "u=0 a=수락 g=1 f=0 fix=0 base=통과 ad=라벨 ra=없음 lab=1 max=1"
+  "u=0 a=수락 g=1 f=0 fix=0 base=통과 ad=라벨 ra=없음 lab=1 max=1 hold=0 hobs= hline="
 
 # 부적격 — 각 칸 ---------------------------------------------------------------------
 la61_new "라벨 인정 — park"
