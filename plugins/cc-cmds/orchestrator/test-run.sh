@@ -7912,6 +7912,30 @@ GHSTUB
     bad "폴러 회차" "T-L1: 진행 중인 실패가 릴레이를 깨운다"
   fi
 
+  # (T-L2) A rerun round held for confirmation wakes the relay once its
+  # recheck time has passed and not before: the hold row's `관측` plus the
+  # recheck seconds is the wake time. The newest verdict above is a failure
+  # still running, so no other condition stands on this head.
+  printf -- '- `CI 처분` | 교대=0 | 세그먼트=S1 | PR=Nharu/cc-cmds#7 | head sha=%s | 처분=재실행 | 상태=요청 | 회차=1 | 응답=- | 관측=%s | prev=dddd\n' \
+    "$cr_h1" "$cr_now" >> "$CR_LG"
+  printf -- '- `CI 처분` | 교대=0 | 세그먼트=S1 | PR=Nharu/cc-cmds#7 | head sha=%s | 처분=재실행 | 상태=확인보류 | 회차=1 | 응답=201,attempt | 관측=%s | prev=dddd\n' \
+    "$cr_h1" "$cr_now" >> "$CR_LG"
+  cr_keys=$( { cc_relay_wake_keys "$CR_RD" "$CR_LG" | grep -c '^ci:S1' || true; } | tr -d ' ')
+  if [ "$cr_keys" = "0" ]; then
+    ok "T-L2: 재확인 시각 전의 확인 보류 회차는 깨우기 키가 아니다"
+  else
+    bad "폴러 회차" "T-L2: 재확인 시각 전의 확인 보류 회차가 릴레이를 깨운다"
+  fi
+  LC_ALL=C awk '/^- `CI 처분` / && /상태=확인보류/ { sub(/관측=[^ |]*/, "관측=2026-01-01T00:00:00Z") } { print }' \
+    "$CR_LG" > "$CR_LG.t" && mv "$CR_LG.t" "$CR_LG"
+  cr_ep=$(( $(cc_iso_to_epoch 2026-01-01T00:00:00Z) + CC_CI_RERUN_RECHECK_SECONDS ))
+  cr_kl=$(cc_relay_wake_keys "$CR_RD" "$CR_LG" | { grep '^ci:S1' || true; } | tr '\t' ' ')
+  if [ "$cr_kl" = "ci:S1 $cr_ep" ]; then
+    ok "T-L2: 재확인 시각이 지난 확인 보류 회차는 그 시각의 ci 깨우기 키다"
+  else
+    bad "폴러 회차" "T-L2: 재확인 시각이 지난 확인 보류 회차의 깨우기 키가 '${cr_kl}' 다 (기대 ci:S1 $cr_ep)"
+  fi
+
   rm -rf "$CR_RD"
 fi
 

@@ -24956,7 +24956,11 @@ gate_main() {
   # precondition and eligibility checks and by nothing a caller exports: a
   # verdict inherited from the environment would send a POST no check chose,
   # and an inherited answer line would record a round no person gave.
+  # The recheck's hold-row values travel the same way: inherited, they would
+  # close a round with fields no hold row carried.
   unset GATE_CI_RERUN_PRE GATE_CI_RERUN_VERDICT GATE_CI_RERUN_RUNS GATE_CI_RERUN_ANSWER GATE_PARK_OBS
+  unset GATE_CI_RERUN_HOLD_ROUND GATE_CI_RERUN_HOLD_RUNS GATE_CI_RERUN_HOLD_WFS GATE_CI_RERUN_HOLD_FC \
+    GATE_CI_RERUN_HOLD_BASE GATE_CI_RERUN_HOLD_BM GATE_CI_RERUN_HOLD_RESP
   # The match act's admission and the target it read are this process's own
   # in the same way: an inherited admission would write a match row no check
   # admitted.
@@ -34748,6 +34752,7 @@ gate_ci_next() {
   #   L0  a fix row after the last cycle, H ≠ R, H's tree ≠ R's    CI 리뷰
   #   B   the base overlay changes the value                     that value
   #   L1  a = 열림, top round's 처분 재실행                          CI 재실행
+  #       — a held round (hold = 1) before its recheck time      CI 대기
   #   L1l a = 열림, top round's 처분 라벨                            CI 라벨 인정
   #   L2  g = 0, and no V or V ∈ {통과, 미등록, 판정 불가}           the table's
   #       — on a CI join target: g = 0, and V = 통과 or 미등록
@@ -34826,7 +34831,10 @@ gate_ci_next() {
   f=$(cc_ci_round_get "$rd" f); fix=$(cc_ci_round_get "$rd" fix); base=$(cc_ci_round_get "$rd" base)
   ad=$(cc_ci_round_get "$rd" ad); lab=$(cc_ci_round_get "$rd" lab)
   if [ "$a" = "열림" ]; then
-    if [ "$ad" = "라벨" ]; then printf 'CI 라벨 인정'; else printf 'CI 재실행'; fi
+    if [ "$ad" = "라벨" ]; then printf 'CI 라벨 인정'
+    elif [ "$ad" = "재실행" ] && [ "$(cc_ci_round_get "$rd" hold)" = "1" ] \
+         && ! gate_ci_rerun_recheck_due "$(cc_ci_round_get "$rd" hobs)"; then printf 'CI 대기'
+    else printf 'CI 재실행'; fi
     return 0
   fi
   v=$(gate_ci_verdict_row "$seg" "$h" "${g:-0}")
@@ -52548,7 +52556,20 @@ gate_check_ci_rerun() {
   # label act's to park, never this act's.
   rd=$(cc_ci_round "$LEDGER" "$seg" "$h")
   a=$(cc_ci_round_get "$rd" ra)
-  if [ -z "$pa" ] && { [ "$a" = "열림" ] || [ "$a" = "실패" ]; }; then
+  # A ROUND HELD FOR CONFIRMATION IS CONFIRMED AGAIN, NOT PARKED. Every POST of
+  # that round answered 2xx, so the open round is not a request that never
+  # closed: past its recheck time the act reads the run attempts once more and
+  # closes the round, sending nothing. Before that time it is refused with no
+  # row. A person's answer goes first, as above.
+  local hold="" hobs="" hline=""
+  if [ -z "$pa" ] && [ "$a" = "열림" ] && [ "$(cc_ci_round_get "$rd" hold)" = "1" ]; then
+    hold=1; hobs=$(cc_ci_round_get "$rd" hobs); hline=$(cc_ci_round_get "$rd" hline)
+    if ! gate_ci_rerun_recheck_due "$hobs"; then
+      warn "segment $seg's rerun round is held for confirmation until $(cc_epoch_to_iso "$(( $(cc_iso_to_epoch "$hobs") + CC_CI_RERUN_RECHECK_SECONDS ))") — read 다음 again"
+      exit "$GATE_EXIT_RULE"
+    fi
+  fi
+  if [ -z "$pa" ] && [ -z "$hold" ] && { [ "$a" = "열림" ] || [ "$a" = "실패" ]; }; then
     GATE_PARK_CELL='재실행요청실패'
     if [ "$a" = "열림" ]; then GATE_PARK_CAUSE='open'; else GATE_PARK_CAUSE='closed'; fi
     GATE_PARK_OBS="회차:$a"
@@ -52572,6 +52593,14 @@ EOF
   if [ "$n" != "1" ] || [ "$phead" != "$h" ]; then
     warn "the branch $br has $n open pull request(s), head ${phead:-(none)} against tip $h — the head moved; read 다음 again"
     exit "$GATE_EXIT_RULE"
+  fi
+  # THE RECHECK JUDGES HERE, right after the head: it compares the attempts the
+  # hold recorded with the run's attempt now, so it needs neither the failing
+  # set nor the base tip, and a rerun that really started is exactly a screen
+  # with checks pending or no failure left.
+  if [ -n "$hold" ]; then
+    gate_ci_rerun_recheck_verdict "$seg" "$h" "$hline" "$pnum" "$slug"
+    return 0
   fi
   # THE FAILING SET, FROM THE CHECKS SCREEN AS IT IS NOW.
   # `gh pr checks` exits 8 while any check is pending, and its output is still
@@ -52645,6 +52674,11 @@ EOF
   fi
   ids=$(target_field "$al" '배포트리거 식별자' 2>/dev/null || true)
   tmpd=$(mktemp -d "${TMPDIR:-/tmp}/gate-ci-rerun.XXXXXX") || exit "$GATE_EXIT_RULE"
+  # THE MERGED TREE OF A pull_request RUN is computed once per act, in an
+  # isolated object directory this judgment opens — unless one is open already,
+  # which it then neither opens nor closes — so neither the merge tree nor the
+  # blobs it reads land in the repository, and a forecast writes nothing there.
+  local isoop="" isofail="" mdone="" mrc="" mtree="" mconf="" mout cands c ci found xr
   for line in "${rl[@]}"; do
     # `cut`, never `read`: a tab is whitespace to `read`, so an empty field
     # would shift every field after it.
@@ -52653,10 +52687,12 @@ EOF
     rfull=$(printf '%s' "$line" | cut -f6);   hfull=$(printf '%s' "$line" | cut -f7)
     wf_name=$(printf '%s' "$line" | cut -f8); wf_path=$(printf '%s' "$line" | cut -f9)
     wf_id=$(printf '%s' "$line" | cut -f10);  x=$(printf '%s' "$line" | cut -f11)
-    # X2 — this pull request's own run, at this head, from this repository.
-    if [ "$ev" != "pull_request" ] || [ "$hsha" != "$h" ] || [ "$rfull" != "$slug" ] \
-       || [ "$hfull" != "$slug" ] || [ "$hbr" != "$pref" ]; then
-      rm -rf "$tmpd"; gate_ci_rerun_park '재실행대상미상' "실행:$r event=${ev:-?}"; return 0
+    # X2 — this pull request's own run, at this head, from this repository: a
+    # `pull_request` run, or a `push` run of the segment branch — its
+    # `head_branch` both the pull request's head branch and the worktree's.
+    if { [ "$ev" != "pull_request" ] && [ "$ev" != "push" ]; } || [ "$hsha" != "$h" ] \
+       || [ "$rfull" != "$slug" ] || [ "$hfull" != "$slug" ] || [ "$hbr" != "$pref" ] || [ "$hbr" != "$br" ]; then
+      gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_ci_rerun_park '재실행대상미상' "실행:$r event=${ev:-?}"; return 0
     fi
     wf_path=${wf_path%%@*}; bn=${wf_path##*/}
     # X3 — every kind of identifier on its own field. A `workflow:` value
@@ -52678,16 +52714,57 @@ EOF
     done <<EOF
 $(printf '%s' "$ids" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 EOF
-    if [ -n "$bad" ]; then rm -rf "$tmpd"; gate_ci_rerun_park '재실행배포트리거' "$bad:$r"; return 0; fi
-    # X5 — the run's own file at this head. Only a clean "no match" clears it.
+    if [ -n "$bad" ]; then gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_ci_rerun_park '재실행배포트리거' "$bad:$r"; return 0; fi
+    # X5 — the run's own file, wherever the run could have read it. A `push`
+    # run reads this head. A `pull_request` run reads the merge of the head and
+    # the base, so the file is read at the head, at the base tip and in the two
+    # merged locally (`gate_merge_tree`): the detector judges a line by the YAML
+    # context around it, and two clean sides can merge into a context where a
+    # line of one stands outside the exemption the other gave it. A merge with
+    # no answer, or one that conflicts on this very file, leaves the run's file
+    # undecided and parks; a conflict elsewhere does not change this file's
+    # merged copy. Then every candidate holding the file is read, and only a
+    # clean "no match" (exit 1) on each, with at least one holding it, clears.
     rc=1
-    if [ -n "$wf_path" ] && ( cd "$wt" && git show "$h:$wf_path" ) > "$tmpd/wf.$r" 2>/dev/null; then
-      gate_ci_rerun_x5_hit "$tmpd/wf.$r" && rc=0 || rc=$?
-      [ "$rc" = "1" ] || rc=0
-    else
-      rc=0
+    cands="$h"
+    if [ "$ev" = "pull_request" ]; then
+      if [ -z "$mdone" ]; then
+        mdone=1
+        if [ -z "$GATE_ISO_DIR" ]; then
+          if gate_iso_open "$wt"; then isoop=1; else isofail=1; fi
+        fi
+        if [ -z "$isofail" ]; then
+          mrc=0; mout=$(gate_merge_tree "$wt" "$basebr" "$h") || mrc=$?
+          mtree=${mout%%$'\n'*}
+          case "$mout" in *$'\n'*) mconf=${mout#*$'\n'} ;; *) mconf="" ;; esac
+        fi
+      fi
+      if [ -n "$isofail" ] || { [ "$mrc" != "0" ] && [ "$mrc" != "1" ]; } || [ -z "$mtree" ]; then
+        rc=0
+      elif [ "$mrc" = "1" ] && [ -n "$wf_path" ] \
+           && LC_ALL=C awk -v p="$wf_path" '$0 == p { f = 1 } END { exit(f ? 0 : 1) }' <<<"$mconf"; then
+        rc=0
+      fi
+      cands="$h $basebr $mtree"
     fi
-    if [ "$rc" = "0" ]; then rm -rf "$tmpd"; gate_ci_rerun_park '재실행배포트리거' "${bn:-워크플로}:$r"; return 0; fi
+    if [ "$rc" = "1" ]; then
+      found=""; ci=0
+      if [ -n "$wf_path" ]; then
+        for c in $cands; do
+          ci=$((ci + 1))
+          gate_iso_git "$wt" cat-file -e "$c:$wf_path" 2>/dev/null || continue
+          found=1
+          if gate_iso_git "$wt" show "$c:$wf_path" > "$tmpd/wf.$r.$ci" 2>/dev/null; then
+            xr=0; gate_ci_rerun_x5_hit "$tmpd/wf.$r.$ci" || xr=$?
+            [ "$xr" = "1" ] || rc=0
+          else
+            rc=0
+          fi
+        done
+      fi
+      [ -n "$found" ] || rc=0
+    fi
+    if [ "$rc" = "0" ]; then gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_ci_rerun_park '재실행배포트리거' "${bn:-워크플로}:$r"; return 0; fi
     atts="${atts:+$atts }$r:$x"
     wfs="${wfs:+$wfs,}${wf_name:--}"
   done
@@ -52701,11 +52778,11 @@ EOF
     if ( cd "$wt" && git show "$basebr:$f" ) > "$tmpd/base.wf" 2>/dev/null; then
       gate_ci_rerun_on_hit "$tmpd/base.wf" && rc=0 || rc=$?
     fi
-    if [ "$rc" != "1" ]; then rm -rf "$tmpd"; gate_ci_rerun_park '재실행배포트리거' "기본 브랜치 ${f##*/}"; return 0; fi
+    if [ "$rc" != "1" ]; then gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_ci_rerun_park '재실행배포트리거' "기본 브랜치 ${f##*/}"; return 0; fi
   done <<EOF
 $wfl
 EOF
-  rm -rf "$tmpd"
+  gate_ci_rerun_x_done "$tmpd" "$isoop"
   GATE_CI_RERUN_VERDICT=eligible
   GATE_CI_RERUN_RUNS="$runs"
   GATE_CI_RERUN_PR="$pnum"; GATE_CI_RERUN_SLUG="$slug"; GATE_CI_RERUN_HEAD="$h"
@@ -52717,6 +52794,104 @@ EOF
 gate_ci_rerun_park() {
   # gate_ci_rerun_park <칸> <관측> — set the park cell for the dispatch.
   GATE_PARK_CELL="$1"; GATE_PARK_CAUSE='-'; GATE_PARK_OBS="$2"
+  GATE_CI_RERUN_VERDICT=""; GATE_CI_RERUN_ANSWER=""
+  export GATE_PARK_CELL GATE_PARK_CAUSE GATE_PARK_OBS
+}
+
+gate_ci_rerun_x_done() {
+  # gate_ci_rerun_x_done <tmp dir> <opened> — the end of the X checks on every
+  # path: the scratch directory goes, and so does the isolated object
+  # directory when this judgment was the one that opened it.
+  rm -rf "$1"
+  [ -z "$2" ] || gate_iso_close
+}
+
+gate_ci_rerun_recheck_due() {
+  # gate_ci_rerun_recheck_due <hold 관측> [<now epoch>] — succeeds once the
+  # held round's recheck time, `관측` + `CC_CI_RERUN_RECHECK_SECONDS`, has come.
+  # A `관측` that does not parse reads as past: a mark nobody can time must not
+  # hold the round for good.
+  local ep now="${2:-}"
+  ep=$(cc_iso_to_epoch "$1")
+  [ -n "$ep" ] || return 0
+  [ -n "$now" ] || now=$(date -u +%s)
+  [ "$now" -ge $((ep + CC_CI_RERUN_RECHECK_SECONDS)) ]
+}
+
+gate_ci_rerun_hold_file() {
+  # gate_ci_rerun_hold_file <segment> <head sha> <회차> — the hold file's path.
+  printf '%s/ci-rerun-hold/%s.%s.%s' "$RUN_DIR" "$1" "$2" "$3"
+}
+
+gate_ci_rerun_hold_write() {
+  # gate_ci_rerun_hold_write <segment> <head sha> <회차> — the two values the
+  # recheck needs, placed in one rename ahead of the `확인보류` row: the first
+  # line is `GATE_CI_RERUN_ATTS` as it is (`<run id>:<attempt>` words), the
+  # lines after it `GATE_CI_RERUN_FAILS` as it is (`<bucket>\t<name>\t<link>`).
+  # 1 when the directory or the file could not be placed; the round then closes
+  # `실패` as before. The file lives as long as the run directory and the
+  # recheck does not remove it.
+  local f d tmp
+  f=$(gate_ci_rerun_hold_file "$1" "$2" "$3"); d=${f%/*}
+  mkdir -p "$d" 2>/dev/null || return 1
+  tmp=$(mktemp "$d/.hold.XXXXXX" 2>/dev/null) || return 1
+  if ! { printf '%s\n' "${GATE_CI_RERUN_ATTS:-}"; printf '%s\n' "${GATE_CI_RERUN_FAILS:-}"; } > "$tmp" 2>/dev/null \
+     || ! mv -f "$tmp" "$f" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+}
+
+gate_ci_rerun_recheck_verdict() {
+  # gate_ci_rerun_recheck_verdict <segment> <head sha> <hline> <PR> <slug> —
+  # the recheck's verdict, past the PR and head reads. The ledger line `hline`
+  # must be the segment's `CI 처분 … 처분=재실행 상태=확인보류` row at this
+  # head, and the hold file its `회차` names must hold a well-formed pair;
+  # either missing parks `재실행요청실패` (closed, `보류 기록 없음`) with no
+  # row of its own. Otherwise `GATE_CI_RERUN_VERDICT=재확인`, the file's two
+  # parts and the hold row's fields go to the performer, which sends nothing.
+  local seg="$1" h="$2" hl="$3" row="" k f atts fails runs="" w rf rfc
+  case "$hl" in ''|*[!0-9]*) ;; *) row=$(sed -n "${hl}p" "$LEDGER" 2>/dev/null || true) ;; esac
+  case "$row" in '- `CI 처분` '*) ;; *) row="" ;; esac
+  if [ -z "$row" ] || [ "$(gate_row_field "$row" '세그먼트')" != "$seg" ] \
+     || [ "$(gate_row_field "$row" 'head sha')" != "$h" ] || [ "$(gate_row_field "$row" '처분')" != "재실행" ] \
+     || [ "$(gate_row_field "$row" '상태')" != "확인보류" ]; then
+    gate_ci_rerun_recheck_park; return 0
+  fi
+  k=$(gate_row_field "$row" '회차')
+  case "$k" in ''|*[!0-9]*) gate_ci_rerun_recheck_park; return 0 ;; esac
+  f=$(gate_ci_rerun_hold_file "$seg" "$h" "$k")
+  [ -f "$f" ] || { gate_ci_rerun_recheck_park; return 0; }
+  atts=$(sed -n '1p' "$f" 2>/dev/null || true)
+  fails=$(sed '1d' "$f" 2>/dev/null || true)
+  for w in $atts; do
+    case "$w" in
+      [0-9]*:[0-9]*)
+        case "${w%%:*}${w#*:}" in *[!0-9]*) gate_ci_rerun_recheck_park; return 0 ;; esac
+        case "${w#*:}" in *:*) gate_ci_rerun_recheck_park; return 0 ;; esac
+        runs="${runs:+$runs }${w%%:*}" ;;
+      *) gate_ci_rerun_recheck_park; return 0 ;;
+    esac
+  done
+  if [ -z "$runs" ] || [ -z "$fails" ] \
+     || ! LC_ALL=C awk -F'\t' 'NF != 3 { bad = 1 } END { exit(bad ? 1 : 0) }' <<<"$fails"; then
+    gate_ci_rerun_recheck_park; return 0
+  fi
+  rf=$(gate_row_field "$row" '실행'); rfc=$(gate_row_field "$row" '실패 체크')
+  GATE_CI_RERUN_VERDICT=재확인; GATE_CI_RERUN_ANSWER=""
+  GATE_CI_RERUN_ATTS="$atts"; GATE_CI_RERUN_FAILS="$fails"; GATE_CI_RERUN_RUNS="$runs"
+  GATE_CI_RERUN_PR="$4"; GATE_CI_RERUN_SLUG="$5"; GATE_CI_RERUN_HEAD="$h"
+  GATE_CI_RERUN_HOLD_ROUND="$k"; GATE_CI_RERUN_HOLD_RUNS="$rf"
+  GATE_CI_RERUN_HOLD_WFS=$(gate_row_field "$row" '워크플로'); GATE_CI_RERUN_HOLD_FC="$rfc"
+  GATE_CI_RERUN_HOLD_BASE=$(gate_row_field "$row" '기본 브랜치')
+  GATE_CI_RERUN_HOLD_BM=$(gate_row_field "$row" '베이스 일치')
+  GATE_CI_RERUN_HOLD_RESP=$(gate_row_field "$row" '응답')
+  GATE_CI_RERUN_OBS="${rfc%%,*}:${rf%%,*}"
+}
+
+gate_ci_rerun_recheck_park() {
+  # The recheck's own park: the hold it was sent to confirm has no row or file.
+  GATE_PARK_CELL='재실행요청실패'; GATE_PARK_CAUSE='closed'; GATE_PARK_OBS='보류 기록 없음'
   GATE_CI_RERUN_VERDICT=""; GATE_CI_RERUN_ANSWER=""
   export GATE_PARK_CELL GATE_PARK_CAUSE GATE_PARK_OBS
 }
@@ -52855,18 +53030,29 @@ gate_perform_ci_rerun() {
   # writes the request and acceptance rows of a round with `실행 주체=사람` and
   # `근거=중단 답 줄 <n>`, and no POST, attempt or screen confirmation: every
   # reader of rounds counts it as it counts the gate's own.
+  #
+  # A 2xx WHOSE CONFIRMATION DID NOT COME IS HELD, NOT FAILED: the round gets a
+  # `확인보류` row and the act ends 0 with no park; on `재확인` a later act
+  # closes it (`gate_perform_ci_rerun_recheck`).
   local al="$1" seg="$2"; shift 2
   if [ "${GATE_CI_RERUN_VERDICT:-}" = "사람" ]; then
     case "${GATE_CI_RERUN_ANSWER:-}" in ''|*[!0-9]*)
       warn "the rerun act reached its performer as a person's round with no answer line — nothing was recorded"
       return "$GATE_EXIT_RULE" ;;
     esac
+  elif [ "${GATE_CI_RERUN_VERDICT:-}" = "재확인" ]; then
+    if [ -z "${GATE_CI_RERUN_RUNS:-}" ]; then
+      warn "the rerun act reached its performer as a recheck with no runs — nothing was recorded"
+      return "$GATE_EXIT_RULE"
+    fi
+    gate_perform_ci_rerun_recheck "$seg" "$@"
+    return $?
   elif [ "${GATE_CI_RERUN_VERDICT:-}" != "eligible" ] || [ -z "${GATE_CI_RERUN_RUNS:-}" ]; then
     warn "the rerun act reached its performer without an eligibility verdict — nothing was requested"
     return "$GATE_EXIT_RULE"
   fi
   local slug="$GATE_CI_RERUN_SLUG" h="$GATE_CI_RERUN_HEAD" pr="$GATE_CI_RERUN_PR"
-  local k base bm r code codes="" failed="" tries new wfs="${GATE_CI_RERUN_WFS:--}" fc screen=""
+  local k base bm r code codes="" failed="" held="" tries new wfs="${GATE_CI_RERUN_WFS:--}" fc screen=""
   # One numbering for rerun and label rounds: the pair's highest round + 1.
   k=$(( ${GATE_CI_RERUN_MAX:-0} + 1 ))
   base=$(gate_ci_rerun_base_evidence 일치)
@@ -52912,7 +53098,7 @@ gate_perform_ci_rerun() {
         [ "$new" = "$want" ] && { ok=1; break; }
         tries=$(( tries + 1 )); sleep "$GATE_CI_RERUN_CONFIRM_SLEEP"
       done
-      [ -n "$ok" ] || { failed=1; codes="$codes,attempt"; break; }
+      [ -n "$ok" ] || { failed=1; held=1; codes="$codes,attempt"; break; }
     done
     if [ -z "$failed" ]; then
       tries=0; ok=""
@@ -52927,8 +53113,20 @@ gate_perform_ci_rerun() {
         fi
         tries=$(( tries + 1 )); sleep "$GATE_CI_RERUN_CONFIRM_SLEEP"
       done
-      [ -n "$ok" ] || { failed=1; codes="화면"; }
+      [ -n "$ok" ] || { failed=1; held=1; codes="화면"; }
     fi
+  fi
+  # EVERY POST TOOK BUT THE CONFIRMATION DID NOT COME IN TIME: the round is
+  # held, not failed. The hold file goes first and the `확인보류` row after it,
+  # so a row always has its file; a later shift confirms once past the recheck
+  # time and sends nothing. A file that cannot be placed closes `실패` as before.
+  if [ -n "$held" ] && gate_ci_rerun_hold_write "$seg" "$h" "$k"; then
+    local hnow; hnow=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    gate_append 'CI 처분' "${common[@]}" "상태=확인보류" "회차=$k" "실행=$runs_f" \
+      "워크플로=$(gate_row_safe "${wfs:--}" 200)" "실패 체크=$(gate_row_safe "${fc:--}" "$GATE_CHECKS_FAIL_MAX")" \
+      "기본 브랜치=$base" ${bm:+"베이스 일치=$bm"} "응답=$(gate_row_safe "$codes" 120)" "관측=$hnow" || return $?
+    warn "재실행 확인 보류 — 회차 $k, 재확인은 $(cc_epoch_to_iso "$(( $(cc_iso_to_epoch "$hnow") + CC_CI_RERUN_RECHECK_SECONDS ))") 이후, 요청은 다시 보내지 않는다"
+    return 0
   fi
   if [ -z "$failed" ]; then
     gate_append 'CI 처분' "${common[@]}" "상태=수락" "회차=$k" "실행=$runs_f" \
@@ -52942,6 +53140,45 @@ gate_perform_ci_rerun() {
     "기본 브랜치=$base" ${bm:+"베이스 일치=$bm"} "응답=$(gate_row_safe "$codes" 120)" "관측=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return $?
   warn "reach park — judgment '재실행요청실패'. GitHub did not take the rerun (응답=$codes) and the gate does not try again"
   gate_park_record '재실행요청실패' 'closed' "${GATE_CI_RERUN_OBS:-$codes}" "$@"
+  return "$GATE_EXIT_PARK"
+}
+
+gate_perform_ci_rerun_recheck() {
+  # gate_perform_ci_rerun_recheck <segment> <argv...> — the held round's one
+  # recheck. No POST and no `요청` row, so the rerun budget is not spent again.
+  # The round is the hold row's `회차`, never max + 1: max counts every round
+  # of either kind and need not be the held one. Only the attempt loop runs,
+  # and an attempt at or past the target counts as risen — a person may have
+  # rerun the run once more meanwhile. The checks screen is not read: after
+  # the wait a rerun that already ran and failed the same job again shows the
+  # same (name, link) as `fail`, and that is the poller's to read as the new
+  # round's failure. Both closing rows carry the hold row's fields but for
+  # `상태`, `응답` and `관측`, and the base is not read again.
+  local seg="$1"; shift
+  local slug="$GATE_CI_RERUN_SLUG" h="$GATE_CI_RERUN_HEAD" pr="$GATE_CI_RERUN_PR"
+  local k="$GATE_CI_RERUN_HOLD_ROUND" e rid want new ok tries failed="" st
+  local resp="${GATE_CI_RERUN_HOLD_RESP:--},재확인" bm="${GATE_CI_RERUN_HOLD_BM:-}"
+  for e in $GATE_CI_RERUN_ATTS; do
+    rid=${e%%:*}; want=$(( ${e#*:} + 1 )); ok=""
+    tries=0
+    while [ "$tries" -lt "$GATE_CI_RERUN_CONFIRM_TRIES" ]; do
+      new=$(gate_ci_rerun_run_tsv "$slug" "$rid" | cut -f10 || true)
+      case "$new" in ''|*[!0-9]*) ;; *) [ "$new" -ge "$want" ] && { ok=1; break; } ;; esac
+      tries=$(( tries + 1 )); sleep "$GATE_CI_RERUN_CONFIRM_SLEEP"
+    done
+    [ -n "$ok" ] || { failed=1; break; }
+  done
+  if [ -z "$failed" ]; then st=수락; else st=실패; fi
+  gate_append 'CI 처분' "세그먼트=$seg" "PR=$pr" "head sha=$h" "처분=재실행" "상태=$st" "회차=$k" \
+    "실행=${GATE_CI_RERUN_HOLD_RUNS:--}" "워크플로=${GATE_CI_RERUN_HOLD_WFS:--}" \
+    "실패 체크=${GATE_CI_RERUN_HOLD_FC:--}" "기본 브랜치=${GATE_CI_RERUN_HOLD_BASE:--}" ${bm:+"베이스 일치=$bm"} \
+    "응답=$(gate_row_safe "$resp" 120)" "관측=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return $?
+  if [ -z "$failed" ]; then
+    log "$seg: 재실행 재확인 수락 — 회차 $k, 실행 ${GATE_CI_RERUN_HOLD_RUNS:--}"
+    return 0
+  fi
+  warn "reach park — judgment '재실행요청실패'. The held rerun round $k did not rise on its recheck either (응답=$resp) and the gate does not request it again"
+  gate_park_record '재실행요청실패' 'closed' "${GATE_CI_RERUN_OBS:-$resp}" "$@"
   return "$GATE_EXIT_PARK"
 }
 
@@ -60927,6 +61164,25 @@ gate_verb_act() {
     # answers a park by changing its `--reach` and trying again would otherwise
     # walk the table until some cell let it through.
     if gate_has_row 'blocked' "행위 다이제스트=$_ad"; then
+      # A RERUN ACT IS JUDGED AGAIN EVERY TIME, ahead of this seat, so its park
+      # names what stands now: the same rerun cell as the act's last park
+      # writes no row and says the cause and observation of now; another rerun
+      # cell writes that cell's row. Exit 11 either way — only the row and the
+      # words change, never the disposition.
+      if [ "$kind" = "ci-rerun" ]; then
+        case "$GATE_PARK_CELL" in
+          재실행대상미상|재실행배포트리거|재실행요청실패)
+            local _pc
+            _pc=$(gate_row_field "$(gate_rows 'blocked' | gate_rows_field_eq '행위 다이제스트' "$_ad" | tail -n 1)" '도달 판정')
+            if [ "$_pc" = "$GATE_PARK_CELL" ]; then
+              warn "this act is already parked (act digest=$_ad) — judged again now: '$GATE_PARK_CELL' (${GATE_PARK_CAUSE:--}; ${GATE_PARK_OBS:--})"
+              exit "$GATE_EXIT_PARK"
+            fi
+            warn "reach park — judgment '$GATE_PARK_CELL' (${GATE_PARK_CAUSE:--}; ${GATE_PARK_OBS:--}), where this act's earlier park read '${_pc:--}'. This act was not performed"
+            gate_park_record "$GATE_PARK_CELL" "${GATE_PARK_CAUSE:--}" "${GATE_PARK_OBS:-$1}" "$@"
+            exit "$GATE_EXIT_PARK" ;;
+        esac
+      fi
       warn "this act is already parked (act digest=$_ad) — re-declaring does not change the disposition"
       exit "$GATE_EXIT_PARK"
     fi
@@ -74029,13 +74285,14 @@ gate_relay_before_launch() {
 
 gate_relay_ci_time_arms() {
   # gate_relay_ci_time_arms <segment> — the epochs at which a CI wait on the
-  # segment wakes by time alone, one per line: round 0's `미등록` verdict at its
+  # segment wakes by time alone, one per line: a held rerun round's `관측` plus
+  # `CC_CI_RERUN_RECHECK_SECONDS`, round 0's `미등록` verdict at its
   # `관측` plus the grace, and the wait clock plus the cap. Read from the same
   # inputs `cc_ci_relay_condition` reads (the segment worktree's tip, its round,
   # the round's newest verdict, `cc_ci_wait_clock`), past ones included; the
   # caller drops what has passed. A verdict that wakes the relay at once is a
   # row the observer sees, not a time, so it is not listed.
-  local seg="$1" tab recs last wt h g v ep clk
+  local seg="$1" tab recs last wt h g v ep clk rd
   [ -n "$seg" ] || return 0
   tab=$(printf '\t')
   recs=$(cc_ci_records "$RUN_DIR" "$LEDGER" "$seg")
@@ -74046,8 +74303,16 @@ gate_relay_ci_time_arms() {
     [ -n "$last" ] || return 0
     h=${last%%"$tab"*}
   fi
-  g=$(cc_ci_round_get "$(cc_ci_round "$LEDGER" "$seg" "$h")" g)
+  rd=$(cc_ci_round "$LEDGER" "$seg" "$h")
+  g=$(cc_ci_round_get "$rd" g)
   g=${g:-0}
+  # A held rerun round's recheck time, the time `cc_ci_relay_condition` starts
+  # printing its line at; a `관측` that does not parse adds nothing, because the
+  # condition then already stands.
+  if [ "$(cc_ci_round_get "$rd" hold)" = "1" ]; then
+    ep=$(cc_iso_to_epoch "$(cc_ci_round_get "$rd" hobs)")
+    [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_RERUN_RECHECK_SECONDS))"
+  fi
   v=$(LC_ALL=C awk -F'\t' -v sha="$h" -v g="$g" \
     'NF > 0 && $1 == sha && $2 == g { p = $0 } END { printf "%s", p }' <<<"$recs")
   if [ -n "$v" ] && [ "$g" = "0" ] && [ "$(cut -f4 <<<"$v")" = "미등록" ]; then
