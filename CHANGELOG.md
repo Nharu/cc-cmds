@@ -5,6 +5,14 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.76.3] - 2026-12-05
+
+무인 시각 발행 스테이지가 런타임만 다른 `시각-판정` 승인 답을 다시 묻지 않고 재고정할 때, 이 문서의 `**스냅숏 형태**` 를 `초안` 에서 당겨 온 형태로 같은 쓰기에서 옮깁니다. 이전에는 형태가 `초안` 에 남은 채 `**구현 승인**` 이 쓰여, 뒤이은 대화형 `visual` 이 그 사이드카를 거부했습니다.
+
+### Fixed
+
+- **런타임만 다른 승인 답의 형태 전환** — `visual-publish-unattended` 의 `재고정 가능` 갈래가 `덮고 재고정` 과 같은 쓰기에서 `**스냅숏 형태**` 를 당겨 온 형태로 옮기고, 그 문구를 메타 불변식 행으로 고정합니다.
+
 ## [3.76.2] - 2026-12-05
 
 라우터가 5시간 한도 없는 그룹의 리셋 손실을 이번 주 평균 속도가 아니라 cc-lane 사용 이력의 최근 주간 사용률 기울기로 셉니다. 한동안 쉬던 계정은 주 평균으로는 손실이 0 으로 보여 붙든 계정에 밀렸는데, 이제 리셋 때 사라질 몫이 그대로 드러나 그 계정이 먼저 골라집니다.
