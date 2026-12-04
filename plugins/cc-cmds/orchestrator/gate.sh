@@ -54512,10 +54512,8 @@ gate_clause_exec_preconditions() {
   # words are read here because the plain preauthorization question answers
   # yes for a runner-shape row too.
   if [ "${GATE_SURFACE:-읽기}" != "읽기" ]; then
-    probe=$(GATE_PREAUTH_PROBE=1 GATE_MARK="${GATE_MARK:-}" GATE_MARK_TRIGGER="${GATE_MARK_TRIGGER:-}" \
-            GATE_DESTRUCTIVE="${GATE_DESTRUCTIVE:-0}" GATE_REACH_EFF="${GATE_REACH:--}" \
-            GATE_ARGV="$(gate_preauth_argv "$al" "$@")" GATE_MANIFEST="$MANIFEST" \
-            /bin/sh "$(gate_rules_dir)/사전-인가-대조.sh" 2>/dev/null) || probe=''
+    probe=$(gate_clause_exec_probe "${GATE_SURFACE:-}" "${GATE_MARK:-}" "${GATE_MARK_TRIGGER:-}" \
+            "${GATE_DESTRUCTIVE:-0}" "${GATE_REACH:--}" "$al" "$@")
     pf=" ${probe%% 제안=*} "
     case "$pf" in *" P=1 "*) pp=1 ;; esac
     case "$pf" in *" 형태=완전 "*) pk=완전 ;; *" 형태=러너 "*) pk=러너 ;; esac
@@ -54541,10 +54539,7 @@ gate_clause_exec_preconditions() {
   case "$prepc" in ''|'-'|'(없음)') prepc='' ;; esac
   if [ -n "$prepc" ]; then
     read -r -a pw <<<"$prepc"
-    pprobe=$(GATE_PREAUTH_PROBE=1 GATE_SURFACE='워크트리쓰기' GATE_MARK='' GATE_MARK_TRIGGER='' \
-             GATE_DESTRUCTIVE=0 GATE_REACH_EFF='-' \
-             GATE_ARGV="$(gate_preauth_argv "$al" "${pw[@]}")" GATE_MANIFEST="$MANIFEST" \
-             /bin/sh "$(gate_rules_dir)/사전-인가-대조.sh" 2>/dev/null) || pprobe=''
+    pprobe=$(gate_clause_exec_probe '워크트리쓰기' '' '' 0 '-' "$al" "${pw[@]}")
     ppf=" ${pprobe%% 제안=*} "
     case "$ppf" in *" P=1 "*) ppp=1 ;; esac
     case "$ppf" in *" 형태=완전 "*) ppk=완전 ;; *" 형태=러너 "*) ppk=러너 ;; esac
@@ -54593,7 +54588,7 @@ gate_clause_exec_preconditions() {
   if [ -n "$last" ]; then
     lrc=$(gate_row_field "$last" '종료 코드')
     local pfn
-    pfn=$(printf '%s\n' "$rows" | sed '/^$/d' | gate_rows_field_eq '종료 코드' '준비 실패' | sed '/^$/d' | wc -l | tr -d ' ')
+    pfn=$(gate_rows_field_eq '종료 코드' '준비 실패' <<<"$rows" | gate_count)
     # ONE EXCEPTION: a foreground execution the limit cut is not a failure of
     # the command, so the same command runs once more, detached. The detached
     # row that follows carries `분리=예`, so the exception does not open again.
@@ -54769,6 +54764,20 @@ gate_clause_exec_gist() {
     }' "$1"
 }
 
+gate_clause_exec_probe() {
+  # gate_clause_exec_probe <surface> <mark> <mark trigger> <destructive>
+  #   <reach> <alias> <word>... — the pre-authorization rule's probe line for
+  # the act those words make, from the rule's one copy; empty when the probe
+  # fails.
+  local s="$1" m="$2" mt="$3" d="$4" r="$5" al="$6" o
+  shift 6
+  o=$(GATE_PREAUTH_PROBE=1 GATE_SURFACE="$s" GATE_MARK="$m" GATE_MARK_TRIGGER="$mt" \
+      GATE_DESTRUCTIVE="$d" GATE_REACH_EFF="$r" \
+      GATE_ARGV="$(gate_preauth_argv "$al" "$@")" GATE_MANIFEST="$MANIFEST" \
+      /bin/sh "$(gate_rules_dir)/사전-인가-대조.sh" 2>/dev/null) || o=''
+  printf '%s' "$o"
+}
+
 gate_clause_exec_copy_list() {
   # gate_clause_exec_copy_list <alias> — the target's `실행 복사` elements, one
   # per line, each with its surrounding blanks taken off; nothing when the
@@ -54777,7 +54786,9 @@ gate_clause_exec_copy_list() {
   local v e
   v=$(target_field "$1" '실행 복사' 2>/dev/null || true)
   [ -n "$v" ] && [ "$v" != '(없음)' ] || return 0
-  printf '%s\n' "$v" | tr ',' '\n' | while IFS= read -r e; do
+  v="$v,"
+  while [ -n "$v" ]; do
+    e=${v%%,*}; v=${v#*,}
     e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
     [ -z "$e" ] || printf '%s\n' "$e"
   done
@@ -54793,6 +54804,7 @@ gate_clause_exec_copy_one() {
   # tree is a directory that is not a link, or does not exist yet, so the copy
   # lands inside the tree; and nothing is at the destination yet.
   local root="${1%/}" t="${2%/}" f="$3" rel="$4" src dst rp sp d ls part acc=''
+  local -a parts=()
   src="$root/$rel"; dst="$t/$rel"
   if [ ! -f "$src" ] || [ -L "$src" ]; then
     warn "clause-exec 복사: $rel — 메인 워크트리의 원본이 링크가 아닌 일반 파일이 아닙니다"; return 1
@@ -54809,15 +54821,14 @@ gate_clause_exec_copy_one() {
   fi
   d=$(dirname -- "$rel")
   if [ "$d" != "." ]; then
-    while IFS= read -r part; do
+    IFS='/' read -r -a parts <<<"$d"
+    for part in "${parts[@]}"; do
       [ -n "$part" ] || continue
       acc="${acc:+$acc/}$part"
       if [ -L "$t/$acc" ] || { [ -e "$t/$acc" ] && [ ! -d "$t/$acc" ]; }; then
         warn "clause-exec 복사: $rel — 도착 경로의 상위 $acc 가 링크이거나 디렉터리가 아닙니다"; return 1
       fi
-    done <<EOF
-$(printf '%s\n' "$d" | tr '/' '\n')
-EOF
+    done
   fi
   if [ -e "$dst" ] || [ -L "$dst" ]; then
     warn "clause-exec 복사: $rel — 실행 트리에 그 경로가 이미 있습니다"; return 1
