@@ -1830,10 +1830,16 @@ EOF
   ap_cand=""
   for id in $ap_ids; do
     grep -qxF "$id" "$RUN_DIR/watch.listed-approvals" 2>/dev/null && continue
-    if printf '%s\n' "$wl_before" | grep -qxF -- "$id"; then
-      printf '%s\n' "$id" >> "$RUN_DIR/watch.listed-approvals"
-      continue
-    fi
+    case "
+$wl_before
+" in
+      *"
+$id
+"*)
+        printf '%s\n' "$id" >> "$RUN_DIR/watch.listed-approvals"
+        continue
+        ;;
+    esac
     ap_cand="$ap_cand $id"
   done
   ap_defer=0
