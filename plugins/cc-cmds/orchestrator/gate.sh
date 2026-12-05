@@ -53939,7 +53939,7 @@ EOF
     gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' '합친 결과 없음'; return 0
   fi
   if [ "$mrc" = "1" ]; then
-    mf=$(printf '%s\n' "$mconf" | LC_ALL=C awk '/^\.github\/workflows\/.*\.(yml|yaml)$/ { print; exit }')
+    mf=$(LC_ALL=C awk '/^\.github\/workflows\/.*\.(yml|yaml)$/ { print; exit }' <<<"$mconf")
     if [ -n "$mf" ]; then
       gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' "합친 결과 충돌 ${mf##*/}"; return 0
     fi
