@@ -12059,9 +12059,18 @@ esac
 n_plan=$(grep -c '^- `blocked` ' "$FX_LEDGER" 2>/dev/null || true)
 check "그 예고는 사유=강제 표면 이동 행을 남기지 않는다" "$n_plan" "$n_before"
 
+# The exec below runs as a STAGE (`CC_PIPELINE_SEGMENT=SP`), and a stage's
+# digest is compared against the stage projection of the progress vector, not
+# the router's full vector. So the digest it presents is read under the same
+# stage markers, the way a real stage gets it. Read without them, the value only
+# matches while no other segment row is in the shared fixture ledger — once an
+# earlier section in the same process has left one (section 6 leaves SD1), the
+# two vectors differ and the exec is refused as stale (exit 4) before the
+# surface check this section asserts is ever reached.
+HH7S() { CC_PIPELINE_SEGMENT=SP CC_PIPELINE_TARGET=infra HH7; }
 out=$(cd "$WT" && XDG_STATE_HOME="$STATE7" CC_PIPELINE_SEGMENT=SP CC_PIPELINE_TARGET=infra \
       gate_inproc exec --manifest "$FX_MANIFEST" --target infra --segment SP --cutpoint 커밋 \
-      --surface 읽기 --snapshot-digest "$(HH7)" --rationale x -- ls 2>&1); rc=$?
+      --surface 읽기 --snapshot-digest "$(HH7S)" --rationale x -- ls 2>&1); rc=$?
 if [ "$rc" = "7" ]; then
   ok "표면이 움직이면 종료 코드 7 이다"
   case "$out" in
@@ -12076,7 +12085,7 @@ if [ "$rc" = "7" ]; then
   fi
   out=$(cd "$WT" && XDG_STATE_HOME="$STATE7" CC_PIPELINE_SEGMENT=SP CC_PIPELINE_TARGET=infra \
         gate_inproc exec --manifest "$FX_MANIFEST" --target infra --segment SP --cutpoint 커밋 \
-        --surface 읽기 --snapshot-digest "$(HH7)" --rationale x -- ls 2>&1) || true
+        --surface 읽기 --snapshot-digest "$(HH7S)" --rationale x -- ls 2>&1) || true
   n_twice=$(grep -c '^- `blocked` ' "$FX_LEDGER" 2>/dev/null || true)
   check "같은 조건을 반복 기록하지 않는다" "$n_twice" "$n_after"
   # 표면 이동은 런을 끝내는 행이라 종료 토큰을 싣는다.
