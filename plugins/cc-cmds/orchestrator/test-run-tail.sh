@@ -5163,6 +5163,27 @@ check "시각 고정: 이동 대기 중에는 요청 칸이 migratable 을 싣�
   "$(vp_run kind_pin_request_json visual-publish)" '{"pin_lane":"doc-lane","pin_source":"run-record"}'
 check "시각 고정: 이동 대기 판독은 대상 계정과 옛 주소를 낸다" \
   "$(vp_run visual_move_wait)" "b@example.com a@example.com"
+# 이동 대기 중 읽는 순서 — 런 지역 기록의 계정이 이동 대상과 다르고 문서 단위
+# 기록의 계정이 대상과 같으면(대소문자 무시) 문서 단위 기록의 레인이 먼저다.
+vp_runacct() {  # vp_runacct <레인> <계정> — 계정을 고른 런 지역 이관 기록
+  printf '%s\n' '<!-- cc-visual-lane v1; writer=gate; reader=run.sh,visual-config.sh,visual-publish-unattended -->' \
+    "**레인**: $1" "**계정**: $2" > "$VP/run/visual-lane"
+}
+printf '%s\n**레인**: doc-lane\n**계정**: B@Example.com\n**출처**: 이동 · 2026-11-07T00:00:00Z\n' \
+  '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' > "$VP_DOCREC"
+vp_runacct run-lane a@example.com
+check "시각 고정: 이동 대기 중 런 지역 기록이 다른 계정이면 이동이 고정한 문서 단위 레인이 먼저다" \
+  "$(vp_run kind_pin_resolve visual-publish)" "doc-lane run-record"
+vp_runacct run-lane b@example.com
+check "시각 고정: 이동 대기 중이어도 런 지역 기록이 이동 대상 계정이면 런 지역 레인" \
+  "$(vp_run kind_pin_resolve visual-publish)" "run-lane run-record"
+printf '%s\n**레인**: doc-lane\n**계정**: c@example.com\n' \
+  '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' > "$VP_DOCREC"
+vp_runacct run-lane a@example.com
+check "시각 고정: 문서 단위 기록이 이동 대상 계정이 아니면 런 지역 레인" \
+  "$(vp_run kind_pin_resolve visual-publish)" "run-lane run-record"
+printf '%s\n**레인**: doc-lane\n**계정**: b@example.com\n**출처**: r0 · 이관 1 · 2026-11-01T00:00:00Z\n' \
+  '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' > "$VP_DOCREC"
 rm -rf "$(dirname "$VP_ACCT_PATH")"
 check "시각 고정: 계정 기록이 없으면 이동 대기가 아니다" \
   "$(vp_run visual_move_wait; printf 'rc=%s' "$?")" "rc=1"

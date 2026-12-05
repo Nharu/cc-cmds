@@ -63369,7 +63369,7 @@ gate_visual_seat_account_check() {
         문서기록) src='문서 계정 기록' ;;
         문서이관) src='문서 이관 기록' ;;
       esac
-      printf '좌석 계정 불일치 — 로그인 계정 %s 가 이 문서의 기록 계정 %s 가 아니다 (%s). 그 계정으로 로그인하거나, 문서를 지금 계정으로 옮기려면 런 밖에서 visual-config.sh move <문서> <주소> 를 실행한 뒤 다시 파견하세요 — move 에는 그 주소로 로그인된 레인이 있어야 한다 (좌석 설정 디렉터리 %s)' \
+      printf '좌석 계정 불일치 — 로그인 계정 %s 가 이 문서의 기록 계정 %s 가 아니다 (%s). 그 계정으로 로그인하거나, 문서를 지금 계정으로 옮기려면 런 밖에서 visual-config.sh move <문서> <주소> 를 실행한 뒤 다시 파견하세요 — 레인 목록이 있는 호스트에서는 move 에 그 주소로 로그인된 레인이 있어야 한다 (좌석 설정 디렉터리 %s)' \
         "$lr" "$le" "$src" "$shown"
     else
       printf "좌석 계정 불일치 — 로그인 계정 %s 가 허용 목록에 없다. 허용 계정으로 로그인하거나 호스트 파일 claude-design 에 'allow' 줄을 더한 뒤 다시 파견하세요 (좌석 설정 디렉터리 %s)" \
@@ -65060,7 +65060,9 @@ gate_launch_stage() {
   if [ "$kind" = "visual-publish" ]; then
     if run_routed; then
       # The lookup is the migration's (`kind_pin_resolve`): the run-local record,
-      # the document-level record, then the host file. Any one of them pins.
+      # the document-level record, then the host file — except that a waiting
+      # move's document-level pin comes before a run-local record naming
+      # another account. Any one of them pins.
       if ! kind_pin_lane_of "$kind" >/dev/null; then
         gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" \
           "고정 레인 없음 — 호스트 파일 ${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/claude-design 에 'lane = <레인 id>' 줄이 없고, 런 지역 이관 기록 $RUN_DIR/visual-lane 도 문서 단위 이관 기록 $(visual_lane_doc_path "${DOC:-}" 2>/dev/null || printf '(문서 없음)') 도 레인을 주지 않는다. 호스트 파일에 그 줄을 쓴 뒤 다시 파견하세요"

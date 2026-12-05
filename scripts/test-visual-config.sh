@@ -33,8 +33,10 @@
 #              no account record (미지정, or an account from the
 #              document-level migration record, which names the assign to run
 #              first), a broken record, an address outside the allow list or
-#              equal to the expected account; no lane logged in as the address
-#              writes nothing; a record that changes between the first read and
+#              equal to the expected account; with an inventory, no lane logged
+#              in as the address writes nothing, and an unreadable inventory is
+#              refused; with no inventory the account record is written with
+#              no lane pin and a rerun writes nothing; a record that changes between the first read and
 #              the write is refused; the three account record lines, the
 #              document-level record re-pinned to the address's lane, a rerun
 #              that only writes the pin, a second move keeping `이전`, --login
@@ -43,7 +45,7 @@
 #              comment copies kept; nothing to close exits 0; a changed record
 #              is refused
 #   account    the `이동 대기` line before the basis line on 일치 too, and the
-#              `이동 가능` line on 불일치 with each of its four conditions;
+#              `이동 가능` line on 불일치 with each of its five conditions;
 #              `expect --move` and a broken move line read as 손상; assign
 #              points at move; lane `-` exits 1 without the host `lane`
 #   lane      the pinned lane from claude-design, read inside a run too; no
@@ -493,7 +495,7 @@ vc "$HM" -- move "$DOC" OLD@example.com
 vc "$HM" -- move "$DOC" third@example.com
 [ "$RC" = 1 ] && grep -q 'third 로 로그인된 레인이 없다' "$T/err" && grep -q '고칠 길: 레인 하나를 그 계정으로 로그인한 뒤' "$T/err" \
   && [ "$(cat "$ACCT")" = "$before" ] && grep -qxF '**계정**: old@example.com' "$DLANE" \
-  && pass "move: 그 주소로 로그인된 레인이 없으면 아무것도 쓰지 않고 레인 로그인을 안내" || fail "move 레인 없음 = ${RC} $(cat "$T/err")"
+  && pass "move: 레인 목록이 있는데 그 주소로 로그인된 레인이 없으면 아무것도 쓰지 않고 레인 로그인을 안내" || fail "move 레인 없음 = ${RC} $(cat "$T/err")"
 
 # The race: the record changes between the first read and the write.
 mkdir -p "$T/racebin"
@@ -553,7 +555,7 @@ printf '%s\n' 'allow = third@other.org' >> "$HM/config/cc-cmds/claude-design"
 vc "$HM" FAKE_CLAUDE_EMAIL=third@example.com -- account "$DOC"
 grep -qxF '이동 가능: 아니오' "$T/out" && pass "account 이동 가능: 로컬 부분이 같은 다른 허용 주소가 있으면 아니오" || fail "이동 가능 로컬 부분 = $(cat "$T/out")"
 vc "$HM" FAKE_CLAUDE_EMAIL=old@example.com -- account "$DOC"
-grep -qxF '이동 가능: 예' "$T/out" && pass "account 이동 가능: 네 조건이 서면 예" || fail "이동 가능 예 = $(cat "$T/out")"
+grep -qxF '이동 가능: 예' "$T/out" && pass "account 이동 가능: 다섯 조건이 서면 예 (레인 목록에 그 로그인의 레인이 있다)" || fail "이동 가능 예 = $(cat "$T/out")"
 rm -rf "$DRP/docs/visual"
 vc "$HM" FAKE_CLAUDE_EMAIL=old@example.com -- account "$DOC"
 grep -qxF '이동 가능: 아니오' "$T/out" && pass "account 이동 가능: 발행 전 문서면 아니오" || fail "이동 가능 발행 전 = $(cat "$T/out")"
@@ -607,6 +609,41 @@ vc "$HM" CC_PIPELINE_RUN_ID=20261012-deadbeef CC_PIPELINE_RUN_DIR="$HM/run" -- e
 [ "$(cat "$T/out")" = '기록 new@example.com 런이관' ] && pass "expect: 레인 - 인 런 지역 기록도 정상 기록" || fail "expect 레인 - = $(cat "$T/out")"
 clear_doc_state
 rm -rf "$MOVEDIR"
+
+# The lane rule follows the inventory file: none → move writes no pin and
+# `이동 가능` does not ask for a lane; one that does not read → refused and 아니오;
+# one with no lane logged in as the login → 아니오.
+HN="$T/h-move-nolist"
+mkdir -p "$HN/config/cc-cmds" "$HN/lane-x"
+printf '%s\n' 'allow = old@example.com' 'allow = new@example.com' > "$HN/config/cc-cmds/claude-design"
+printf '%s\n' old@example.com > "$HN/lane-x/fake-email"
+write_side https://claude.ai/design/p/one
+write_acct old@example.com
+write_dlane old@example.com
+vc "$HN" FAKE_CLAUDE_EMAIL=new@example.com -- account "$DOC"
+grep -qxF '이동 가능: 예' "$T/out" && pass "account 이동 가능: 레인 목록 파일이 없으면 레인 조건 없이 예" || fail "이동 가능 목록 없음 = $(cat "$T/out")"
+mkdir -p "$HN/config/cc-lane"
+printf '{"schema":"cc-lane-accounts v1","accounts":[{"id":"lx","config_dir":"%s"}]}\n' "$HN/lane-x" > "$HN/config/cc-lane/accounts.json"
+vc "$HN" FAKE_CLAUDE_EMAIL=new@example.com -- account "$DOC"
+grep -qxF '이동 가능: 아니오' "$T/out" && pass "account 이동 가능: 레인 목록에 그 로그인의 레인이 없으면 아니오" || fail "이동 가능 레인 없음 = $(cat "$T/out")"
+printf '%s\n' 'not json' > "$HN/config/cc-lane/accounts.json"
+vc "$HN" FAKE_CLAUDE_EMAIL=new@example.com -- account "$DOC"
+grep -qxF '이동 가능: 아니오' "$T/out" && pass "account 이동 가능: 레인 목록을 읽지 못하면 아니오" || fail "이동 가능 목록 판독 불가 = $(cat "$T/out")"
+before=$(cat "$ACCT")
+dbefore=$(cat "$DLANE")
+vc "$HN" -- move "$DOC" new@example.com
+[ "$RC" = 1 ] && grep -q '레인 목록 .* 을 읽지 못했다' "$T/err" && [ "$(cat "$ACCT")" = "$before" ] && [ "$(cat "$DLANE")" = "$dbefore" ] \
+  && pass "move: 레인 목록을 읽지 못하면 아무것도 쓰지 않고 거절" || fail "move 목록 판독 불가 = ${RC} $(cat "$T/err")"
+rm -rf "$HN/config/cc-lane"
+vc "$HN" -- move "$DOC" new@example.com
+[ "$RC" = 0 ] && grep -qxF '**계정**: new@example.com' "$ACCT" && grep -qxF '**이동**: 대기 · 이전 old@example.com' "$ACCT" \
+  && [ ! -e "$DLANE" ] && grep -q '레인 고정 없음' "$T/out" \
+  && pass "move: 레인 목록 파일이 없으면 계정 기록만 쓰고 다른 계정의 문서 이관 기록은 지우며 레인을 고정하지 않는다" || fail "move 목록 없음 = ${RC} $(cat "$T/err") $(cat "$T/out")"
+before=$(cat "$ACCT")
+vc "$HN" -- move "$DOC" new@example.com
+[ "$RC" = 0 ] && [ "$(cat "$ACCT")" = "$before" ] && [ ! -e "$DLANE" ] && grep -q '옮길 것이 없다' "$T/out" \
+  && pass "move: 레인 목록이 없는 호스트에서 이동 대기 중 같은 주소의 재실행은 아무것도 쓰지 않고 종료 0" || fail "move 목록 없음 재실행 = ${RC} $(cat "$T/out")"
+clear_doc_state
 
 # --- lane ---------------------------------------------------------------------
 HL="$T/h-lane"

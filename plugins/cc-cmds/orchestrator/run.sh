@@ -11834,14 +11834,46 @@ kind_pin_resolve() {
   # the host file. A run-local record that exists but does not parse is a
   # failure, never a fall back to the next source.
   #
+  # WHILE A MOVE WAITS, THE MOVE'S PIN COMES FIRST. A person's `move` outside
+  # the run pins the document-level record to a lane logged in as the move's
+  # account, but the run-local record may already exist — the first grant's
+  # `**승계**` line or a router migration inside the run wrote it — and the pin
+  # is not migrated while the move waits, so reading it first would keep the
+  # earlier account's lane and park every launch on the move commit's login
+  # check. So when the account record waits for a move, the run-local record's
+  # `**계정**` differs from the move's account and the document-level record's
+  # `**계정**` equals it (case-folded), the document-level `**레인**` is the
+  # pin. A move read that fails (rc 2), or a run-local record whose
+  # `**계정**` does not read, is a failure like an unreadable record.
+  #
   # `CC_PIPELINE_RUN_DIR` IS ALWAYS ASSIGNED ON THE CALL, inherited or not: this
   # runs in the driver and the gate, whose environment may lack this run's value
   # or hold one a routing shift handed down, and `visual-config.sh` finds the
   # record by that variable alone.
   [ "${1:-}" = "visual-publish" ] || return 0
-  local lane dl
+  local lane dl w wrc target racct dlane dacct
   if [ -n "${RUN_DIR:-}" ] && [ -e "$RUN_DIR/visual-lane" ]; then
     lane=$(CC_PIPELINE_RUN_DIR="$RUN_DIR" bash "$ORCH_DIR/visual-config.sh" lane 2>/dev/null) || return 1
+    wrc=0
+    w=$(visual_move_wait) || wrc=$?
+    case "$wrc" in
+      0)
+        target=$(printf '%s' "${w%% *}" | tr '[:upper:]' '[:lower:]')
+        racct=$(sed -n 's/^\*\*계정\*\*: //p' "$RUN_DIR/visual-lane" 2>/dev/null | tail -n 1 \
+                  | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+        [ -n "$racct" ] || return 1
+        if [ "$racct" != "$target" ] \
+           && dl=$(visual_lane_doc_path "${DOC:-}" 2>/dev/null) \
+           && dlane=$(visual_lane_doc_field "$dl" 레인) \
+           && dacct=$(visual_lane_doc_field "$dl" 계정) \
+           && [ "$(printf '%s' "$dacct" | tr '[:upper:]' '[:lower:]')" = "$target" ]; then
+          printf '%s run-record\n' "$dlane"
+          return 0
+        fi
+        ;;
+      1) ;;
+      *) return 1 ;;
+    esac
     printf '%s run-record\n' "$lane"
     return 0
   fi
@@ -11914,7 +11946,9 @@ kind_pin_request_json() {
   # printed.
   #
   # WHILE A MOVE WAITS THE PIN IS NOT MIGRATABLE. A person's move outside the
-  # run pinned this document to a lane logged in as the move's account, and the
+  # run pinned this document to a lane logged in as the move's account (on a
+  # host with a cc-lane inventory; with none it pins no lane, and the pin is
+  # whatever `kind_pin_resolve` reads), and the
   # router picks a migration lane by usage, never by account, so a migration
   # would publish the canvases as another account. Without `migratable` the
   # router keeps the pinned lane and waits or parks on it instead; the move's

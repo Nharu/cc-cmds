@@ -65,8 +65,10 @@
 #                      record waits for a move (whatever the verdict), and on
 #                      불일치 `이동 가능: 예|아니오` — 예 when the document is
 #                      published, its expected account comes from its account
-#                      record, the full login address is in the allow list and
-#                      no other allowed address shares its local part. 일치 exits 0,
+#                      record, the full login address is in the allow list, no
+#                      other allowed address shares its local part, and the
+#                      cc-lane inventory is absent or names a lane logged in as
+#                      that login (the lane rule of `move`). 일치 exits 0,
 #                      every other verdict 1. Refused inside a run, except in
 #                      the visual publish stage (below).
 #   expect <doc>       print the document's expected account kind and value on
@@ -117,15 +119,20 @@
 #                      expected account — except that a record already waiting
 #                      for a move to that address only gets its lane pin
 #                      written again. Writes, in order: finds the lane of the
-#                      cc-lane inventory logged in as that address (none →
-#                      nothing written, exit 1); removes a document-level
-#                      migration record naming another account; reads the
-#                      account record again and, when its bytes are what the
-#                      first read saw, rewrites it as `**계정**: <address>`,
-#                      `**출처**: 이동 · <UTC ISO>`, `**이동**: 대기 · 이전
-#                      <earlier address>` (a record already waiting keeps its
-#                      `이전`); then writes the document-level migration record
-#                      with that lane and address. Refused inside every run.
+#                      cc-lane inventory logged in as that address — with no
+#                      inventory file it goes on with no lane (a host with no
+#                      routed run to read a pin); an inventory that does not
+#                      read, or no lane logged in so → nothing written, exit 1;
+#                      removes a document-level migration record naming another
+#                      account; reads the account record again and, when its
+#                      bytes are what the first read saw, rewrites it as
+#                      `**계정**: <address>`, `**출처**: 이동 · <UTC ISO>`,
+#                      `**이동**: 대기 · 이전 <earlier address>` (a record
+#                      already waiting keeps its `이전`); then, when it found a
+#                      lane, writes the document-level migration record with
+#                      that lane and address. A record already waiting for the
+#                      address on a host with no inventory has nothing to write:
+#                      it says so and exits 0. Refused inside every run.
 #   moved <doc>        a person's close of an interactive move: copies the
 #                      `코멘트 못 읽음` lines of the move progress file
 #                      `<base>/docs/visual-move/<slug>.md` to marker files
@@ -613,9 +620,11 @@ move_wait_line() {
 
 # move_possible <login> — 0 when a 불일치 can be answered by moving the
 # document to <login>: the document is published, its expected account comes
-# from its account record, the full login is in the allow list, and no other
+# from its account record, the full login is in the allow list, no other
 # allowed address shares the login's local part (the unattended answer carries
-# the local part alone, so it must name one address).
+# the local part alone, so it must name one address), and the cc-lane inventory
+# is absent or names a lane logged in as the login. The fifth is `move`'s own
+# lane rule, read the same way, so a move offered here is not refused there.
 move_possible() {
   local login=$1 lp a
   [ "$EXP_KIND" = 기록 ] && [ "$EXP_SRC" = 문서기록 ] || return 1
@@ -629,7 +638,12 @@ move_possible() {
   done <<EOF
 $(allowed_list)
 EOF
-  return 0
+  lane_inventory_read
+  case "$LANE_INV_STATE" in
+    없음) return 0 ;;
+    읽음) [ -n "$(lane_for_login "$login")" ] ;;
+    *) return 1 ;;
+  esac
 }
 
 cmd_account() {
@@ -851,6 +865,31 @@ cmd_assign() {
 # The lane inventory every routed run reads, `cc-lane-accounts v1`.
 LANE_INVENTORY="${XDG_CONFIG_HOME:-$HOME/.config}/cc-lane/accounts.json"
 
+# lane_inventory_read — sets LANE_INV_STATE to `없음` (no inventory file),
+# `판독불가` (a file jq cannot read as `cc-lane-accounts v1`, or no jq) or
+# `읽음`, and LANE_INV_WHY to the reason of `판독불가`. `move` and
+# `move_possible` read the inventory through it, so the two take one rule.
+LANE_INV_STATE=''
+LANE_INV_WHY=''
+lane_inventory_read() {
+  LANE_INV_WHY=''
+  if [ ! -e "$LANE_INVENTORY" ]; then
+    LANE_INV_STATE=없음
+    return 0
+  fi
+  LANE_INV_STATE=판독불가
+  if ! command -v jq >/dev/null 2>&1; then
+    LANE_INV_WHY='jq 가 없다'
+    return 0
+  fi
+  if ! jq -e '(type == "object") and (.schema == "cc-lane-accounts v1") and ((.accounts | type) == "array")' \
+       "$LANE_INVENTORY" >/dev/null 2>&1; then
+    LANE_INV_WHY='cc-lane-accounts v1 로 읽히지 않는다'
+    return 0
+  fi
+  LANE_INV_STATE=읽음
+}
+
 # lane_for_login <address> — the id of the first inventory lane (in id order)
 # whose config directory `claude auth status --json` reports as <address>,
 # compared case-insensitively. Nothing when there is no inventory, it does not
@@ -935,12 +974,28 @@ cmd_move() {
     only_pin=1
   fi
 
-  # (1) a lane logged in as the address, before anything is written.
-  lane_id=$(lane_for_login "$addr")
-  if [ -z "$lane_id" ]; then
-    echo "옮기지 않았다 — $(local_part "$addr") 로 로그인된 레인이 없다 (레인 목록 ${LANE_INVENTORY})" >&2
-    echo "고칠 길: 레인 하나를 그 계정으로 로그인한 뒤 같은 'visual-config.sh move ${doc} ${arg}' 를 다시 실행한다" >&2
-    exit 1
+  # (1) a lane logged in as the address, before anything is written. A host
+  # with no inventory file has no routed run to read a pin, so it goes on with
+  # no lane; an inventory that does not read is refused, never taken as none.
+  lane_id=''
+  lane_inventory_read
+  case "$LANE_INV_STATE" in
+    없음) ;;
+    판독불가)
+      echo "옮기지 않았다 — 레인 목록 ${LANE_INVENTORY} 을 읽지 못했다 (${LANE_INV_WHY})" >&2
+      echo "고칠 길: 레인 목록을 고치고 레인 하나를 그 계정으로 로그인한 뒤 같은 'visual-config.sh move ${doc} ${arg}' 를 다시 실행한다" >&2
+      exit 1 ;;
+    *)
+      lane_id=$(lane_for_login "$addr")
+      if [ -z "$lane_id" ]; then
+        echo "옮기지 않았다 — $(local_part "$addr") 로 로그인된 레인이 없다 (레인 목록 ${LANE_INVENTORY})" >&2
+        echo "고칠 길: 레인 하나를 그 계정으로 로그인한 뒤 같은 'visual-config.sh move ${doc} ${arg}' 를 다시 실행한다" >&2
+        exit 1
+      fi ;;
+  esac
+  if [ "$only_pin" = 1 ] && [ -z "$lane_id" ]; then
+    echo "옮길 것이 없다 — 이미 기록된 이동 ($(local_part "$from") → $(local_part "$addr")) 이 있고, 레인 목록 ${LANE_INVENTORY} 이 없는 호스트라 고정할 레인이 없다"
+    exit 0
   fi
 
   # (2) a document-level migration record naming another account goes.
@@ -961,13 +1016,15 @@ cmd_move() {
     mv "$t" "$ACCT_RECORD"
   fi
 
-  # (4) the lane pin.
-  doc_lane_write "$lane_id" "$addr"
+  # (4) the lane pin, when a lane was found.
+  [ -z "$lane_id" ] || doc_lane_write "$lane_id" "$addr"
 
   if [ "$only_pin" = 1 ]; then
     echo "옮겼다 — 이미 기록된 이동 ($(local_part "$from") → $(local_part "$addr")) 의 레인 고정만 썼다 (레인 ${lane_id})"
-  else
+  elif [ -n "$lane_id" ]; then
     echo "옮겼다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$addr"), 레인 ${lane_id})"
+  else
+    echo "옮겼다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$addr"), 레인 고정 없음 — 레인 목록 ${LANE_INVENTORY} 이 없는 호스트)"
   fi
   echo "다음 할 일:"
   echo "- $(local_part "$addr") 계정으로 로그인한 좌석에서 /cc-cmds:visual 을 다시 열면 캔버스를 새 계정으로 다시 발행한다"
