@@ -56565,7 +56565,7 @@ check "60d: 다른 argv 철자의 라벨 행위는 규칙이 열지 않는다" "
 
 # ---------------------------------------------------------------------------
 # 60e. 라벨 인정 — 행위 본문: 수락, park 칸, 받지 않은 요청, 쓰기 자격, 철자
-# --- section: 60e | group: sa | covers: act, snapshot | anchors: 60e: 적격한 라벨 행위가 요청·수락 행을 쓰고 POST 를 한 번 낸다, 60e: 부적격 라벨 행위는 POST 없이 그 칸으로 park 한다, 60e: paths 필터·run 본문·별칭의 워크플로 글자는 라벨 행위를 park 하지 않는다, 60e: 받지 않은 라벨 요청은 라벨요청실패 로 park 한다, 60e: 쓰기 자격 없는 라벨 행위는 행도 POST 도 없이 rc 3 이다, 60e: 사전 인가 행 없는 라벨 행위가 규칙을 지나 수락된다 ---
+# --- section: 60e | group: sa | covers: act, snapshot | anchors: 60e: 적격한 라벨 행위가 요청·수락 행을 쓰고 POST 를 한 번 낸다, 60e: 부적격 라벨 행위는 POST 없이 그 칸으로 park 한다, 60e: paths 필터·run 본문·별칭의 워크플로 글자는 라벨 행위를 park 하지 않는다, 60e: 기본 브랜치에만 있는 라벨 반응 워크플로의 실패는 라벨새실행없음 없이 수락된다, 60e: 합친 결과 사례의 머리·기본 버전은 각각 배포 트리거 판독에 걸리지 않는다, 60e: 받지 않은 라벨 요청은 라벨요청실패 로 park 한다, 60e: 쓰기 자격 없는 라벨 행위는 행도 POST 도 없이 rc 3 이다, 60e: 사전 인가 행 없는 라벨 행위가 규칙을 지나 수락된다 ---
 #
 # 60b 의 픽스처(`cb60_head`·`cb60_new`) 위에 매니페스트의 `라벨 인정` 행, 그 체크를 이름
 # 짓는 슬라이스 문서, `labeled` 를 받는 워크플로를 얹고 `act --kind label-ack` 를 실제로
@@ -56706,6 +56706,31 @@ la61_new "라벨 인정 — 기본 브랜치 워크플로"
 cb60_wf_base x-run.yml $'on:\n  workflow_run:\n    workflows: [gate]\n    types: [completed]\njobs: {}'
 la61_again
 la61_park 라벨배포트리거 "기본 브랜치 x-run.yml" "기본 브랜치의 workflow_run"
+# 두 쪽 모두 깨끗하지만 합친 결과에서만 기본 브랜치의 `run: |` 가 머리의 주석 줄을 블록 스칼라
+# 본문으로 바꾼다. 라벨이 깨우는 실행은 합친 파일로 돈다.
+la61_new "라벨 인정 — 합친 결과의 블록 스칼라 문맥"
+la61_mw=$'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - name: a\n        run: true\n'
+la61_mtip="$la61_mw"$'          # keep\n          # .github/workflows/x.yml\n      - run: make'
+la61_mbase="${la61_mw/run: true/run: |}"$'          # keep\n          # note\n      - run: make'
+cb60_wf_base gate.yml "$la61_mw"$'          # keep\n          # note\n      - run: make'
+( cd "$SA_SEGWT" && git merge -q --no-edit main ) >/dev/null 2>&1
+la61_again "$la61_mtip"
+cb60_wf_base gate.yml "$la61_mbase"
+la61_park 라벨배포트리거 "합친 결과 gate.yml" "합친 결과에서만 블록 스칼라 본문이 되는 줄"
+# 판독기가 바뀌어 한쪽 버전만으로 걸리게 되면 위 사례는 합친 결과를 재지 않으면서 초록으로 남는다.
+printf '%s\n' "$la61_mtip" > "$SA_ROOT/la61-merge-tip.wf"
+printf '%s\n' "$la61_mbase" > "$SA_ROOT/la61-merge-base.wf"
+la61_x5=""
+for la61_f in tip base; do
+  la61_xr=0; sb_in gate_ci_rerun_x5_hit "$SA_ROOT/la61-merge-$la61_f.wf" >/dev/null 2>&1 || la61_xr=$?
+  la61_x5="$la61_x5$la61_f=$la61_xr "
+done
+check "60e: 합친 결과 사례의 머리·기본 버전은 각각 배포 트리거 판독에 걸리지 않는다" "$la61_x5" "tip=1 base=1 "
+# 같은 조상에서 두 쪽이 서로 다른 `branches` 줄을 더해 합친 결과의 워크플로가 충돌한다.
+la61_new "라벨 인정 — 합친 결과의 워크플로 충돌"
+cb60_wf_base gate.yml "${LA61_WF/labeled]/labeled]$'\n'    branches: [y]}"
+la61_again "${LA61_WF/labeled]/labeled]$'\n'    branches: [x]}"
+la61_park 라벨배포트리거 "합친 결과 충돌 gate.yml" "합친 결과에서 워크플로가 충돌"
 check "60e: 부적격 라벨 행위는 POST 없이 그 칸으로 park 한다" "$la61_fail" ""
 # 배포 자리가 아닌 글자 — 트리거 필터의 블록 시퀀스 paths 항목이 이름 짓는 자기 워크플로 파일,
 # step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 잡 사이의 앵커·별칭은
@@ -56717,6 +56742,15 @@ la61_np=$(cb60_posts); la61_nb=$(cb60_n blocked)
 la61_act
 check "60e: paths 필터·run 본문·별칭의 워크플로 글자는 라벨 행위를 park 하지 않는다" \
   "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(la61_post_n) ))|$(( $(cb60_n blocked) - la61_nb ))" "0|수락|1|0"
+# 기본 브랜치에만 있는 라벨 반응 워크플로 — 머리 커밋에는 없지만 라벨이 깨우는 실행은 합친
+# 파일로 돌므로, 실패한 체크의 워크플로를 합친 결과에서 읽어 수락한다.
+la61_new "라벨 인정 — 기본 브랜치에만 있는 라벨 반응 워크플로"
+cb60_wf_base only.yml "${LA61_WF/name: gate/name: only}"
+cb60_run 777 '' '.path = ".github/workflows/only.yml" | .name = "only"'
+la61_np=$(la61_post_n); la61_nb=$(cb60_n blocked)
+la61_act
+check "60e: 기본 브랜치에만 있는 라벨 반응 워크플로의 실패는 라벨새실행없음 없이 수락된다" \
+  "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(la61_post_n) - la61_np ))|$(( $(cb60_n blocked) - la61_nb ))" "0|수락|1|0"
 
 # 받지 않은 요청 — 요청 행 뒤의 실패 행, blocked 하나, 다시 내지 않는다 -----------------------
 la61_fail=''
