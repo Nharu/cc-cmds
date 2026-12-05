@@ -24,8 +24,12 @@
 # `<base>/docs/visual-account/<slug>.md` — `<base>` and `<slug>` derived as the
 # sidecar's are. Its head is `<!-- cc-visual-account v1; writer=…; reader=…;
 # owner-doc=<document key> -->` and its lines are `**계정**` and `**출처**`
-# (`발행 · <UTC ISO>`, `지정 · <UTC ISO>` or `이관 · <run id> · 이관 <s> · <UTC
-# ISO>`). Only `record`, `assign` and the gate write it.
+# (`발행 · <UTC ISO>`, `지정 · <UTC ISO>`, `이관 · <run id> · 이관 <s> · <UTC
+# ISO>`, `이동 · <UTC ISO>` or `이동 · <run id> · 이관 <s> · <UTC ISO>`), and
+# while a move waits to be carried out, `**이동**: 대기 · 이전 <address>` — the
+# account whose canvases the document still has. A record with more than one
+# `**이동**` line, or one outside that form, does not parse. Only `record`,
+# `assign`, `move`, `moved` and the gate write it.
 #
 # The expected account of a document comes from one rule, `doc_expected`, and
 # the first row that applies answers:
@@ -56,13 +60,26 @@
 #                      The first line is `계정 판정: <verdict> (판독 <local
 #                      part>, 기대 <local part|허용 목록|->)`, the second
 #                      `기준: <런 이관 기록|문서 계정 기록|문서 이관 기록|허용
-#                      목록> <path>` when one of those decided. 일치 exits 0,
+#                      목록> <path>` when one of those decided. Between the
+#                      two, `이동 대기: 이전 <local part>` when the account
+#                      record waits for a move (whatever the verdict), and on
+#                      불일치 `이동 가능: 예|아니오` — 예 when the document is
+#                      published, its expected account comes from its account
+#                      record, the full login address is in the allow list, no
+#                      other allowed address shares its local part, and the
+#                      cc-lane inventory is absent or names a lane logged in as
+#                      that login (the lane rule of `move`). 일치 exits 0,
 #                      every other verdict 1. Refused inside a run, except in
 #                      the visual publish stage (below).
 #   expect <doc>       print the document's expected account kind and value on
 #                      one line and exit 0: `기록 <address> <런이관|문서기록|
 #                      문서이관>`, `허용 <address> <address>…`, `미지정
-#                      <sidecar path>`, `미설정` or `손상 <path>`. Read-only,
+#                      <sidecar path>`, `미설정` or `손상 <path>`. With
+#                      `--move` it prints the account record's move line
+#                      instead, ignoring the run-local record: `대기 <account>
+#                      <earlier address>`, `없음` (no record, or no `**이동**`
+#                      line) or `손상 <path>` (a record that does not parse) —
+#                      the reading the gate's move commit takes. Read-only,
 #                      and allowed inside a run: the gate calls its own copy
 #                      before it launches a visual publish stage in a run with
 #                      routing off and compares the login itself. The gate's
@@ -87,14 +104,54 @@
 #                      and succeeds; a different (or 손상) record is replaced
 #                      only with `--replace`; an address other than the
 #                      document-level migration record's is refused even with
-#                      `--replace`. Refused inside every run.
-#   allowed            print the allow list, one address per line; an empty
+#                      `--replace`. Refused inside every run. When the
+#                      document is published and its account record names
+#                      another account, the answer also points at `move`.
+#   move <doc> <address|--login>
+#                      a person's move of a published document to another
+#                      account: the canvases are published again by that
+#                      account on the next visual session or publish stage.
+#                      `--login` takes the full address this process's own
+#                      config directory is logged in as. Only a published
+#                      document whose expected account comes from its account
+#                      record (`expect` prints `기록 … 문서기록`), only an
+#                      address in the allow list, and only one other than the
+#                      expected account — except that a record already waiting
+#                      for a move to that address only gets its lane pin
+#                      written again. Writes, in order: finds the lane of the
+#                      cc-lane inventory logged in as that address — with no
+#                      inventory file it goes on with no lane (a host with no
+#                      routed run to read a pin); an inventory that does not
+#                      read, or no lane logged in so → nothing written, exit 1;
+#                      removes a document-level migration record naming another
+#                      account; reads the account record again and, when its
+#                      bytes are what the first read saw, rewrites it as
+#                      `**계정**: <address>`, `**출처**: 이동 · <UTC ISO>`,
+#                      `**이동**: 대기 · 이전 <earlier address>` (a record
+#                      already waiting keeps its `이전`); then, when it found a
+#                      lane, writes the document-level migration record with
+#                      that lane and address. A record already waiting for the
+#                      address on a host with no inventory has nothing to write:
+#                      it says so and exits 0. Refused inside every run.
+#   moved <doc>        a person's close of an interactive move: copies the
+#                      `코멘트 못 읽음` lines of the move progress file
+#                      `<base>/docs/visual-move/<slug>.md` to marker files
+#                      `<base>/docs/visual-move/<slug>.못읽음.<screen id>.txt`,
+#                      removes the progress file, and rewrites the account
+#                      record as `**출처**: 이동 · <UTC ISO>` with no `**이동**`
+#                      line — after reading it again, refusing when its bytes
+#                      changed. Comment copies and markers stay. A record with
+#                      no `**이동**` line writes nothing and exits 0. Refused
+#                      inside every run.
+#   allowed           print the allow list, one address per line; an empty
 #                      list exits 1. Read-only, and allowed inside a run.
 #   lane             print the lane id the gate pins a visual publish stage
 #                      to: the record's `**레인**` when the record exists, else
 #                      the `lane` value of claude-design. No value (no file, no
 #                      line, an empty value) or a record that does not parse
-#                      prints nothing and exits 1. Read-only, and allowed
+#                      prints nothing and exits 1, and so does a record whose
+#                      `**레인**` is `-` (a move with no lane: the record
+#                      decides, and the host `lane` is not read). Read-only, and allowed
 #                      inside a run.
 #   models            print the resolved model table, `<key> = <value> |
 #                      <기본값|호스트 설정>`, one line per key in a fixed order.
@@ -164,8 +221,8 @@
 # the copy of this script beside that gate (`CC_PIPELINE_GATE`). The gate grades
 # all four per act besides (`account`, `record` and `canvas --pin` only on the
 # run's own design document, `append` only against a person's approval of that
-# very candidate). `seed` and `assign` are refused inside every run, that stage
-# included.
+# very candidate). `seed`, `assign`, `move` and `moved` are refused inside every
+# run, that stage included.
 #
 # The log `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/claude-design-account.log`
 # gets one line per account read: time, verdict, the local part read and the
@@ -197,7 +254,7 @@ MODEL_KEYS='ds-generate screen-generate polish implement-large implement-large-t
 MODEL_VOCAB='opus sonnet haiku fable'
 
 usage() {
-  echo "사용법: visual-config.sh account <문서> | expect <문서> | record <문서> | assign <문서> <주소> [--replace] | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
+  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
   exit 2
 }
 
@@ -317,6 +374,7 @@ run_record_read() {
 # returns 1.
 DOC_KEY=''
 DOC_BASE=''
+DOC_SLUG=''
 SIDECAR=''
 ACCT_RECORD=''
 DOC_LANE_RECORD=''
@@ -333,6 +391,7 @@ doc_locate() {
   gcd=$(cd "$dir" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "visual-config.sh: 베이스를 풀 수 없다: ${doc}" >&2; return 1; }
   base=$(dirname "$gcd")
   DOC_BASE=$base
+  DOC_SLUG=$slug
   SIDECAR="$base/docs/visual/${slug}.md"
   ACCT_RECORD="$base/docs/visual-account/${slug}.md"
   DOC_LANE_RECORD="$base/docs/visual-lane/${slug}.md"
@@ -354,18 +413,35 @@ doc_lane_account() {
 }
 
 # The `**계정**` of the account record when its head is `cc-visual-account v1`
-# with this document's `owner-doc`; nothing otherwise (absent, wrong head,
-# another document's, empty account line).
+# with this document's `owner-doc` and its `**이동**` lines parse (none, or
+# exactly one `**이동**: 대기 · 이전 <address>`); nothing otherwise (absent,
+# wrong head, another document's, empty account line, a broken move line).
 acct_record_account() {
-  local head owner line
+  local head owner line n
   [ -f "$ACCT_RECORD" ] || return 0
   head=$(head -n 1 "$ACCT_RECORD" 2>/dev/null || true)
   case "$head" in '<!-- cc-visual-account v1;'*) ;; *) return 0 ;; esac
   owner=$(printf '%s' "$head" | sed -nE 's/^.*owner-doc=([^;]*)-->.*$/\1/p')
   owner=$(trim "$owner")
   [ -n "$owner" ] && [ "$owner" = "$DOC_KEY" ] || return 0
+  n=$(grep -cE '^\*\*이동\*\*:' "$ACCT_RECORD" 2>/dev/null || true)
+  case "$n" in ''|0) ;; 1)
+    grep -qE '^\*\*이동\*\*: 대기 · 이전 [^[:space:]]+[[:space:]]*$' "$ACCT_RECORD" 2>/dev/null || return 0 ;;
+    *) return 0 ;;
+  esac
   line=$(grep -E '^\*\*계정\*\*: ' "$ACCT_RECORD" 2>/dev/null | tail -n 1 || true)
   trim "${line#\*\*계정\*\*: }"
+}
+
+# The earlier address of the account record's `**이동**: 대기 · 이전 <address>`
+# line, or nothing when the record does not parse (acct_record_account) or has
+# no move line. The gate reads the same through `expect --move`.
+acct_record_move_from() {
+  local line
+  [ -n "$(acct_record_account)" ] || return 0
+  line=$(grep -E '^\*\*이동\*\*: 대기 · 이전 ' "$ACCT_RECORD" 2>/dev/null | tail -n 1 || true)
+  [ -n "$line" ] || return 0
+  trim "${line#\*\*이동\*\*: 대기 · 이전 }"
 }
 
 # 0 when this document's sidecar (same `owner-doc`) pins an `**아티팩트**`
@@ -477,10 +553,15 @@ src_label() {
 }
 
 # The `email` of `command claude auth status --json` in this process's own
-# config directory, or nothing when the CLI fails or prints no email.
+# config directory — or in <config dir> when one is given — or nothing when
+# the CLI fails or prints no email.
 read_login() {
   local out rc=0 body
-  out=$(command claude auth status --json 2>/dev/null) || rc=$?
+  if [ -n "${1:-}" ]; then
+    out=$(CLAUDE_CONFIG_DIR="$1" command claude auth status --json 2>/dev/null) || rc=$?
+  else
+    out=$(command claude auth status --json 2>/dev/null) || rc=$?
+  fi
   [ "$rc" = 0 ] || return 0
   body=$(printf '%s' "$out" | tr -d '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   case "$body" in
@@ -500,6 +581,15 @@ log_line() {
 # --- expect -------------------------------------------------------------------
 cmd_expect() {
   doc_locate "$1" || exit 2
+  if [ "${2:-}" = --move ]; then
+    local acct from
+    if [ ! -e "$ACCT_RECORD" ]; then printf '없음\n'; return 0; fi
+    acct=$(acct_record_account)
+    if [ -z "$acct" ]; then printf '손상 %s\n' "$ACCT_RECORD"; return 0; fi
+    from=$(acct_record_move_from)
+    if [ -n "$from" ]; then printf '대기 %s %s\n' "$acct" "$from"; else printf '없음\n'; fi
+    return 0
+  fi
   doc_expected
   case "$EXP_KIND" in
     기록) printf '기록 %s %s\n' "$EXP_ACCOUNT" "$EXP_SRC" ;;
@@ -519,6 +609,43 @@ cmd_allowed() {
 }
 
 # --- account ------------------------------------------------------------------
+# `이동 대기: 이전 <local part>` while the account record waits for a move. It
+# stays until the move is closed, even after the gate has carried it into the
+# run-local record.
+move_wait_line() {
+  local from
+  from=$(acct_record_move_from)
+  [ -z "$from" ] || echo "이동 대기: 이전 $(local_part "$from")"
+}
+
+# move_possible <login> — 0 when a 불일치 can be answered by moving the
+# document to <login>: the document is published, its expected account comes
+# from its account record, the full login is in the allow list, no other
+# allowed address shares the login's local part (the unattended answer carries
+# the local part alone, so it must name one address), and the cc-lane inventory
+# is absent or names a lane logged in as the login. The fifth is `move`'s own
+# lane rule, read the same way, so a move offered here is not refused there.
+move_possible() {
+  local login=$1 lp a
+  [ "$EXP_KIND" = 기록 ] && [ "$EXP_SRC" = 문서기록 ] || return 1
+  doc_published || return 1
+  [ -n "$login" ] && in_allowed "$login" || return 1
+  lp=$(lower "$(local_part "$login")")
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    [ "$(lower "$a")" != "$(lower "$login")" ] || continue
+    [ "$(lower "$(local_part "$a")")" != "$lp" ] || return 1
+  done <<EOF
+$(allowed_list)
+EOF
+  lane_inventory_read
+  case "$LANE_INV_STATE" in
+    없음) return 0 ;;
+    읽음) [ -n "$(lane_for_login "$login")" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 cmd_account() {
   refuse_in_run_unless_publish account
   local doc=$1 read_email verdict lr le shown
@@ -528,6 +655,7 @@ cmd_account() {
   if [ "$EXP_KIND" = 손상 ]; then
     log_line 판독실패 - -
     echo "계정 판정: 판독실패 (판독 -, 기대 -)"
+    move_wait_line
     echo "기준: $(src_label "$EXP_SRC") ${EXP_PATH}"
     if [ "$EXP_SRC" = 런이관 ]; then
       echo "멈춤 — 이관 기록 ${EXP_PATH} 을 읽지 못했다 (머리가 cc-visual-lane v1 이 아니거나 **레인**·**계정** 줄이 없거나 비었다)"
@@ -566,6 +694,10 @@ cmd_account() {
 
   log_line "$verdict" "$lr" "$le"
   echo "계정 판정: ${verdict} (판독 ${lr}, 기대 ${shown})"
+  move_wait_line
+  if [ "$verdict" = 불일치 ]; then
+    if move_possible "$read_email"; then echo "이동 가능: 예"; else echo "이동 가능: 아니오"; fi
+  fi
   case "$EXP_KIND" in
     기록) echo "기준: $(src_label "$EXP_SRC") ${EXP_PATH}" ;;
     허용|미설정) echo "기준: 허용 목록 ${EXP_PATH}" ;;
@@ -684,7 +816,7 @@ cmd_record() {
 # --- assign -------------------------------------------------------------------
 cmd_assign() {
   refuse_in_run assign
-  local doc=$1 addr replace=$3 cur lane_acct t
+  local doc=$1 addr replace=$3 cur='' lane_acct t move_hint=''
   addr=$(trim "$2")
   doc_locate "$doc" || exit 2
   case "$addr" in ''|*[[:space:],]*)
@@ -694,18 +826,27 @@ cmd_assign() {
     echo "지정하지 않았다 — '${addr}' 는 허용 목록에 없다 (호스트 파일 ${ACCOUNT_FILE} 에 'allow = <주소>' 줄을 먼저 더한다)" >&2
     exit 1
   fi
+  # Changing the account of a published document that has an account record
+  # is what `move` is for; every answer below then says so.
+  if [ -e "$ACCT_RECORD" ]; then
+    cur=$(acct_record_account)
+    if [ -n "$cur" ] && [ "$(lower "$cur")" != "$(lower "$addr")" ] && doc_published; then
+      move_hint="발행된 문서의 계정을 옮겨 캔버스를 새 계정으로 다시 발행하려면 'visual-config.sh move ${doc} ${addr}' 를 쓴다"
+    fi
+  fi
   lane_acct=$(doc_lane_account)
   if [ -n "$lane_acct" ] && [ "$(lower "$lane_acct")" != "$(lower "$addr")" ]; then
     echo "지정하지 않았다 — 문서 이관 기록 ${DOC_LANE_RECORD} 의 계정 $(local_part "$lane_acct") 와 다르다 (--replace 로도 덮지 않는다 — 그 이관 기록을 사람이 지운 뒤 지정한다)" >&2
+    [ -z "$move_hint" ] || echo "$move_hint" >&2
     exit 1
   fi
   if [ -e "$ACCT_RECORD" ]; then
-    cur=$(acct_record_account)
     if [ -n "$cur" ] && [ "$(lower "$cur")" = "$(lower "$addr")" ]; then
       echo "지정할 것 없음 — ${ACCT_RECORD} 이 이미 $(local_part "$cur") 이다"
       return 0
     fi
     if [ "$replace" != --replace ]; then
+      [ -z "$move_hint" ] || echo "$move_hint" >&2
       if [ -n "$cur" ]; then
         echo "지정하지 않았다 — ${ACCT_RECORD} 이 이미 $(local_part "$cur") 이다 (바꾸려면 --replace)" >&2
       else
@@ -717,6 +858,259 @@ cmd_assign() {
   t=$(acct_record_tmp "$addr" "지정 · $(date -u +%Y-%m-%dT%H:%M:%SZ)")
   mv "$t" "$ACCT_RECORD"
   echo "지정했다 — ${ACCT_RECORD} ($(local_part "$addr"))"
+  [ -z "$move_hint" ] || echo "$move_hint"
+}
+
+# --- move / moved -------------------------------------------------------------
+# The lane inventory every routed run reads, `cc-lane-accounts v1`.
+LANE_INVENTORY="${XDG_CONFIG_HOME:-$HOME/.config}/cc-lane/accounts.json"
+
+# lane_inventory_read — sets LANE_INV_STATE to `없음` (no inventory file),
+# `판독불가` (a file jq cannot read as `cc-lane-accounts v1`, no jq, or an
+# absence that cannot be told) or `읽음`, and LANE_INV_WHY to the reason of
+# `판독불가`. `move` and `move_possible` read the inventory through it, so the
+# two take one rule.
+#
+# `없음` is a POSITIVE absence only, the rule the driver applies to the same
+# file: a config root that is not absolute, a dangling link at the file or an
+# ancestor, and an ancestor directory that cannot be searched all make `[ -e ]`
+# false while an inventory may well be there, so each is `판독불가`, never
+# `없음` — a broken inventory read as none would let `move` pin no lane.
+LANE_INV_STATE=''
+LANE_INV_WHY=''
+lane_inventory_read() {
+  local root d
+  LANE_INV_WHY=''
+  LANE_INV_STATE=판독불가
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then root=$XDG_CONFIG_HOME; else root=${HOME:-}; fi
+  case "$root" in
+    /*) ;;
+    *) LANE_INV_WHY="설정 루트가 절대 경로가 아니다 (「${root}」)"; return 0 ;;
+  esac
+  if [ ! -e "$LANE_INVENTORY" ]; then
+    if [ -L "$LANE_INVENTORY" ]; then
+      LANE_INV_WHY='끊어진 링크다'
+      return 0
+    fi
+    d=$LANE_INVENTORY
+    while :; do
+      d=${d%/*}
+      [ -n "$d" ] || d=/
+      if [ -L "$d" ] && [ ! -e "$d" ]; then
+        LANE_INV_WHY="상위 경로 ${d} 가 끊어진 링크다"
+        return 0
+      fi
+      if [ -e "$d" ]; then
+        if [ -d "$d" ] && [ ! -x "$d" ]; then
+          LANE_INV_WHY="상위 디렉터리 ${d} 에 들어갈 수 없다"
+          return 0
+        fi
+        break
+      fi
+      [ "$d" != / ] || break
+    done
+    LANE_INV_STATE=없음
+    return 0
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    LANE_INV_WHY='jq 가 없다'
+    return 0
+  fi
+  if ! jq -e '(type == "object") and (.schema == "cc-lane-accounts v1") and ((.accounts | type) == "array")' \
+       "$LANE_INVENTORY" >/dev/null 2>&1; then
+    LANE_INV_WHY='cc-lane-accounts v1 로 읽히지 않는다'
+    return 0
+  fi
+  LANE_INV_STATE=읽음
+}
+
+# lane_for_login <address> — the id of the first inventory lane (in id order)
+# whose config directory `claude auth status --json` reports as <address>,
+# compared case-insensitively. Nothing when there is no inventory, it does not
+# parse as `cc-lane-accounts v1`, jq is missing, or no lane is logged in so.
+lane_for_login() {
+  local want rows id cfg email
+  want=$(lower "$1")
+  [ -f "$LANE_INVENTORY" ] && command -v jq >/dev/null 2>&1 || return 0
+  rows=$(jq -r 'if (type == "object") and (.schema == "cc-lane-accounts v1") and ((.accounts | type) == "array")
+                then [.accounts[] | select((.id | type) == "string" and (.config_dir | type) == "string")
+                      | select((.id | test("^[A-Za-z0-9._-]+$")) and (.config_dir | startswith("/"))
+                               and (.config_dir | test("[[:cntrl:]]") | not))]
+                     | sort_by(.id) | .[] | "\(.id)\t\(.config_dir)"
+                else empty end' "$LANE_INVENTORY" 2>/dev/null) || return 0
+  while IFS="$(printf '\t')" read -r id cfg; do
+    [ -n "$id" ] && [ -n "$cfg" ] || continue
+    email=$(read_login "$cfg")
+    if [ -n "$email" ] && [ "$(lower "$email")" = "$want" ]; then
+      printf '%s' "$id"
+      return 0
+    fi
+  done <<EOF
+$rows
+EOF
+}
+
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# The document-level migration record with <lane> and <address>, through a
+# temporary file beside it and a rename.
+doc_lane_write() {
+  local dir t
+  dir=$(dirname "$DOC_LANE_RECORD")
+  mkdir -p "$dir"
+  t=$(mktemp "$dir/.visual-lane.XXXXXX")
+  {
+    printf '%s\n' '<!-- cc-visual-lane-doc v1; writer=gate|visual-config.sh; reader=run.sh,gate.sh,visual,visual-publish-unattended -->'
+    printf '**레인**: %s\n**계정**: %s\n**출처**: 이동 · %s\n' "$1" "$2" "$(now_iso)"
+  } > "$t"
+  chmod 644 "$t"
+  mv -f "$t" "$DOC_LANE_RECORD"
+}
+
+move_refuse() {
+  echo "옮기지 않았다 — $1" >&2
+  exit 1
+}
+
+cmd_move() {
+  refuse_in_run move
+  local doc=$1 arg=$2 addr from lane_id lane_acct sum0 t only_pin=0
+  doc_locate "$doc" || exit 2
+  if [ "$arg" = --login ]; then
+    addr=$(read_login)
+    [ -n "$addr" ] || move_refuse "'command claude auth status --json' 에서 이 좌석의 email 을 읽지 못했다 — 로그인한 뒤 다시 실행한다"
+  else
+    addr=$(trim "$arg")
+  fi
+  case "$addr" in ''|*[[:space:],]*) move_refuse "주소 '${addr}' 가 한 낱말이 아니다" ;; esac
+  doc_expected
+  case "$EXP_KIND" in
+    손상)
+      move_refuse "계정 기록 ${EXP_PATH} 을 읽지 못했다 (머리가 cc-visual-account v1 이 아니거나 owner-doc 이 이 문서가 아니거나 **계정** 줄이 비었거나 **이동** 줄이 꼴에 맞지 않거나, 문서 이관 기록 ${DOC_LANE_RECORD} 의 계정과 다르다) — 'visual-config.sh assign ${doc} <주소> --replace' 로 맞춘 뒤 다시 실행한다" ;;
+    미지정|허용|미설정)
+      move_refuse "이 문서는 계정 기록이 없다 (판정 ${EXP_KIND}) — 계정은 'visual-config.sh assign ${doc} <주소>' 로 정한다" ;;
+  esac
+  if ! doc_published; then
+    move_refuse "발행되지 않은 문서다 (사이드카 ${SIDECAR}) — 발행 전 문서의 계정은 'visual-config.sh assign ${doc} <주소>' 로 정한다"
+  fi
+  case "$EXP_SRC" in
+    문서기록) ;;
+    문서이관)
+      move_refuse "이 문서의 계정은 문서 이관 기록 ${DOC_LANE_RECORD} 에서 왔고 계정 기록이 없다 — 먼저 'visual-config.sh assign ${doc} ${EXP_ACCOUNT}' 로 계정 기록을 만든 뒤 move 를 다시 실행한다" ;;
+    *)
+      move_refuse "기대 계정이 문서 계정 기록에서 오지 않았다 ($(src_label "$EXP_SRC") ${EXP_PATH})" ;;
+  esac
+  in_allowed "$addr" || move_refuse "'$(local_part "$addr")' 는 허용 목록에 없다 (호스트 파일 ${ACCOUNT_FILE} 에 'allow = <주소>' 줄을 먼저 더한다)"
+  sum0=$(sha256_of "$ACCT_RECORD")
+  from=$(acct_record_move_from)
+  if [ "$(lower "$addr")" = "$(lower "$EXP_ACCOUNT")" ]; then
+    [ -n "$from" ] || move_refuse "이 문서의 계정이 이미 $(local_part "$EXP_ACCOUNT") 이다 (기록 ${ACCT_RECORD})"
+    only_pin=1
+  fi
+
+  # (1) a lane logged in as the address, before anything is written. A host
+  # with no inventory file has no routed run to read a pin, so it goes on with
+  # no lane; an inventory that does not read is refused, never taken as none.
+  lane_id=''
+  lane_inventory_read
+  case "$LANE_INV_STATE" in
+    없음) ;;
+    판독불가)
+      echo "옮기지 않았다 — 레인 목록 ${LANE_INVENTORY} 을 읽지 못했다 (${LANE_INV_WHY})" >&2
+      echo "고칠 길: 레인 목록을 고치고 레인 하나를 그 계정으로 로그인한 뒤 같은 'visual-config.sh move ${doc} ${arg}' 를 다시 실행한다" >&2
+      exit 1 ;;
+    *)
+      lane_id=$(lane_for_login "$addr")
+      if [ -z "$lane_id" ]; then
+        echo "옮기지 않았다 — $(local_part "$addr") 로 로그인된 레인이 없다 (레인 목록 ${LANE_INVENTORY})" >&2
+        echo "고칠 길: 레인 하나를 그 계정으로 로그인한 뒤 같은 'visual-config.sh move ${doc} ${arg}' 를 다시 실행한다" >&2
+        exit 1
+      fi ;;
+  esac
+  if [ "$only_pin" = 1 ] && [ -z "$lane_id" ]; then
+    echo "옮길 것이 없다 — 이미 기록된 이동 ($(local_part "$from") → $(local_part "$addr")) 이 있고, 레인 목록 ${LANE_INVENTORY} 이 없는 호스트라 고정할 레인이 없다"
+    exit 0
+  fi
+
+  # (2) a document-level migration record naming another account goes.
+  lane_acct=$(doc_lane_account)
+  if [ -n "$lane_acct" ] && [ "$(lower "$lane_acct")" != "$(lower "$addr")" ]; then
+    rm -f "$DOC_LANE_RECORD"
+  fi
+
+  # (3) the account record, read again right before the write.
+  if [ "$only_pin" = 0 ]; then
+    [ -n "$from" ] || from=$EXP_ACCOUNT
+    t=$(acct_record_tmp "$addr" "이동 · $(now_iso)")
+    printf '**이동**: 대기 · 이전 %s\n' "$from" >> "$t"
+    if [ "$(sha256_of "$ACCT_RECORD")" != "$sum0" ]; then
+      rm -f "$t"
+      move_refuse "계정 기록 ${ACCT_RECORD} 이 읽은 뒤 바뀌었다 (다른 작성자가 썼다) — 같은 명령을 다시 실행한다"
+    fi
+    mv "$t" "$ACCT_RECORD"
+  fi
+
+  # (4) the lane pin, when a lane was found.
+  [ -z "$lane_id" ] || doc_lane_write "$lane_id" "$addr"
+
+  if [ "$only_pin" = 1 ]; then
+    echo "옮겼다 — 이미 기록된 이동 ($(local_part "$from") → $(local_part "$addr")) 의 레인 고정만 썼다 (레인 ${lane_id})"
+  elif [ -n "$lane_id" ]; then
+    echo "옮겼다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$addr"), 레인 ${lane_id})"
+  else
+    echo "옮겼다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$addr"), 레인 고정 없음 — 레인 목록 ${LANE_INVENTORY} 이 없는 호스트)"
+  fi
+  echo "다음 할 일:"
+  echo "- $(local_part "$addr") 계정으로 로그인한 좌석에서 /cc-cmds:visual 을 다시 열면 캔버스를 새 계정으로 다시 발행한다"
+  echo "- 무인 런이 발행-실패 로 멈춰 있으면 '다시 발행' 으로 답한다"
+  echo "- 무인 런이 좌석 계정 불일치로 park 돼 있으면 그 스테이지를 다시 파견한다"
+}
+
+cmd_moved() {
+  refuse_in_run moved
+  local doc=$1 acct from sum0 t prog dir line id m mt
+  doc_locate "$doc" || exit 2
+  if [ ! -e "$ACCT_RECORD" ]; then
+    echo "마감할 이동 없음 — 계정 기록 ${ACCT_RECORD} 이 없다"
+    return 0
+  fi
+  acct=$(acct_record_account)
+  if [ -z "$acct" ]; then
+    echo "마감하지 않았다 — 계정 기록 ${ACCT_RECORD} 을 읽지 못했다" >&2
+    exit 1
+  fi
+  sum0=$(sha256_of "$ACCT_RECORD")
+  from=$(acct_record_move_from)
+  if [ -z "$from" ]; then
+    echo "마감할 이동 없음 — 계정 기록 ${ACCT_RECORD} 에 **이동** 줄이 없다"
+    return 0
+  fi
+  dir="$DOC_BASE/docs/visual-move"
+  prog="$dir/${DOC_SLUG}.md"
+  # The `코멘트 못 읽음` tails outlive the progress file: one marker per screen
+  # beside the comment copies, holding the progress line.
+  if [ -f "$prog" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in '- '*'· 코멘트 못 읽음'*) ;; *) continue ;; esac
+      id=${line#- }
+      id=${id%% · *}
+      case "$id" in ''|system|*/*|*[[:space:]]*) continue ;; esac
+      m="$dir/${DOC_SLUG}.못읽음.${id}.txt"
+      mt=$(mktemp "$dir/.visual-move.XXXXXX")
+      printf '%s\n' "$line" > "$mt"
+      chmod 644 "$mt"
+      mv -f "$mt" "$m"
+    done < "$prog"
+  fi
+  t=$(acct_record_tmp "$acct" "이동 · $(now_iso)")
+  if [ "$(sha256_of "$ACCT_RECORD")" != "$sum0" ]; then
+    rm -f "$t"
+    echo "마감하지 않았다 — 계정 기록 ${ACCT_RECORD} 이 읽은 뒤 바뀌었다 (다른 작성자가 썼다) — 같은 명령을 다시 실행한다" >&2
+    exit 1
+  fi
+  rm -f "$prog"
+  mv "$t" "$ACCT_RECORD"
+  echo "마감했다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$acct")), 진행 파일을 지웠다 (코멘트 사본과 못 읽음 표지는 남는다)"
 }
 
 # --- canvas -------------------------------------------------------------------
@@ -903,7 +1297,11 @@ cmd_lane() {
   local line val=''
   run_record_read
   case "$rec_state" in
-    정상) printf '%s\n' "$rec_lane"; return 0 ;;
+    정상)
+      # `-` is a move the gate wrote with no lane: the record decides, and
+      # there is no lane to pin.
+      [ "$rec_lane" != - ] || exit 1
+      printf '%s\n' "$rec_lane"; return 0 ;;
     손상) exit 1 ;;
   esac
   if [ -f "$ACCOUNT_FILE" ]; then
@@ -1137,7 +1535,15 @@ sub=$1
 shift
 case "$sub" in
   account) [ $# -eq 1 ] || usage; cmd_account "$1" ;;
-  expect) [ $# -eq 1 ] || usage; cmd_expect "$1" ;;
+  expect)
+    case $# in
+      1) cmd_expect "$1" ;;
+      2) [ "$2" = --move ] || usage; cmd_expect "$1" "$2" ;;
+      *) usage ;;
+    esac
+    ;;
+  move) [ $# -eq 2 ] || usage; cmd_move "$1" "$2" ;;
+  moved) [ $# -eq 1 ] || usage; cmd_moved "$1" ;;
   record) [ $# -eq 1 ] || usage; cmd_record "$1" ;;
   assign)
     case $# in
