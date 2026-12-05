@@ -53808,6 +53808,7 @@ gate_check_label_ack() {
   local seg="$segment" al="$alias" wt h nx rd a ad slug br prs n pnum phead pref raw checks
   local acks sacks fails pend cands="" _b name link check="" clink="" label r line
   local wf_name="" wf_path="" wf_id="" bn basebr tmpd f src rc t1 t2 x5set="" bad="" ids id kind val labels
+  local isoop="" isofail="" mrc=0 mout="" mtree="" mconf="" mf="" pre="" wfl=""
   wt=$(gate_segment_worktree "$seg")
   h=$(gate_worktree_tip "$wt") || { warn "the segment worktree's tip does not resolve"; exit "$GATE_EXIT_RULE"; }
   if ! gate_ci_rerun_lock "$seg"; then
@@ -53909,29 +53910,65 @@ EOF
     wf_name=$(printf '%s' "$line" | cut -f7); wf_path=$(printf '%s' "$line" | cut -f8)
     wf_id=$(printf '%s' "$line" | cut -f9); wf_path=${wf_path%%@*}
   fi
-  # 5 — every workflow a label event can wake, from H's files and the base
-  # branch tip's. The gate does not fetch: a base it does not hold is refused.
+  # 5 — every workflow a label event can wake, from H's files, the base branch
+  # tip's and the two merged: the pull_request run a label starts runs the
+  # merged files, so a workflow only the base holds can be the failing check's,
+  # and two clean sides can merge into a file the deploy-trigger reader catches.
+  # The gate does not fetch: a base it does not hold is refused.
   basebr=$(gate_base_remote_tip "$al" "$wt" 2>/dev/null) || basebr=""
   if [ -z "$basebr" ] || ! ( cd "$wt" && git cat-file -e "$basebr^{commit}" ) 2>/dev/null; then
     warn "the base branch's tip ${basebr:-(unknown)} is not a local object — fetch the base first"
     exit "$GATE_EXIT_RULE"
   fi
   tmpd=$(mktemp -d "${TMPDIR:-/tmp}/gate-label-ack.XXXXXX") || exit "$GATE_EXIT_RULE"
-  # (a) the failing check's own workflow at H has to start on `labeled`.
+  # The merged tree, once, in the isolated object directory (opened here unless
+  # one is already open, and then closed by its opener). A merge with no answer
+  # leaves the version the label would run unknown, and a conflict on any
+  # workflow file leaves conflict markers in the blob (b) would read: both park
+  # before (a), so an unknown version never reads as "the label wakes nothing".
+  # A conflict outside the workflows does not change their merged copies.
+  if [ -z "$GATE_ISO_DIR" ]; then
+    if gate_iso_open "$wt"; then isoop=1; else isofail=1; fi
+  fi
+  if [ -z "$isofail" ]; then
+    mrc=0; mout=$(gate_merge_tree "$wt" "$basebr" "$h") || mrc=$?
+    mtree=${mout%%$'\n'*}
+    case "$mout" in *$'\n'*) mconf=${mout#*$'\n'} ;; *) mconf="" ;; esac
+  fi
+  if [ -n "$isofail" ] || { [ "$mrc" != "0" ] && [ "$mrc" != "1" ]; } || [ -z "$mtree" ]; then
+    gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' '합친 결과 없음'; return 0
+  fi
+  if [ "$mrc" = "1" ]; then
+    mf=$(LC_ALL=C awk '/^\.github\/workflows\/.*\.(yml|yaml)$/ { print; exit }' <<<"$mconf")
+    if [ -n "$mf" ]; then
+      gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' "합친 결과 충돌 ${mf##*/}"; return 0
+    fi
+  fi
+  # (a) the failing check's own workflow, as merged, has to start on `labeled`.
   t1="읽지못함"
-  if [ -n "$wf_path" ] && ( cd "$wt" && git show "$h:$wf_path" ) > "$tmpd/own.wf" 2>/dev/null; then
+  if [ -n "$wf_path" ] && gate_iso_git "$wt" show "$mtree:$wf_path" > "$tmpd/own.wf" 2>/dev/null; then
     t1=$(gate_label_ack_types "$tmpd/own.wf" pull_request)
   fi
   if [ "$t1" != "받음" ]; then
-    rm -rf "$tmpd"; gate_label_ack_park '라벨새실행없음' "$check:${wf_path:-워크플로 미상}:$t1"; return 0
+    gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨새실행없음' "$check:${wf_path:-워크플로 미상}:$t1"; return 0
   fi
-  # (b) every file either source holds that a label wakes, or that cannot be
-  # read, meets the rerun's file test (X5).
-  for src in "$h" "$basebr"; do
+  # (b) every file any of the three versions holds that a label wakes, or that
+  # cannot be read, meets the rerun's file test (X5). The merged version comes
+  # last, so a park it names with the `합친 결과 ` prefix found the other two
+  # clean on that file. Its list was read from a tree made above, so a list it
+  # cannot read parks instead of reading as empty.
+  for src in "$h" "$basebr" "$mtree"; do
+    pre=""; [ "$src" = "$mtree" ] && pre="합친 결과 "
+    if ! wfl=$(gate_iso_git "$wt" ls-tree -r --name-only "$src" -- .github/workflows 2>/dev/null); then
+      if [ -n "$pre" ]; then
+        gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' '합친 결과 없음'; return 0
+      fi
+      wfl=""
+    fi
     while IFS= read -r f; do
       case "$f" in *.yml|*.yaml) ;; *) continue ;; esac
-      if ! ( cd "$wt" && git show "$src:$f" ) > "$tmpd/wf" 2>/dev/null; then
-        rm -rf "$tmpd"; gate_label_ack_park '라벨배포트리거' "읽기 실패 ${f##*/}"; return 0
+      if ! gate_iso_git "$wt" show "$src:$f" > "$tmpd/wf" 2>/dev/null; then
+        gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' "${pre}읽기 실패 ${f##*/}"; return 0
       fi
       t1=$(gate_label_ack_types "$tmpd/wf" pull_request)
       t2=$(gate_label_ack_types "$tmpd/wf" pull_request_target)
@@ -53940,9 +53977,9 @@ EOF
 "
       rc=1
       gate_ci_rerun_x5_hit "$tmpd/wf" && rc=0 || rc=$?
-      if [ "$rc" != "1" ]; then rm -rf "$tmpd"; gate_label_ack_park '라벨배포트리거' "${f##*/}"; return 0; fi
+      if [ "$rc" != "1" ]; then gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' "${pre}${f##*/}"; return 0; fi
     done <<EOF
-$( { cd "$wt" && git ls-tree -r --name-only "$src" -- .github/workflows; } 2>/dev/null || true)
+$wfl
 EOF
   done
   # (c) the base branch's files that fire on the end of the new run.
@@ -53952,11 +53989,11 @@ EOF
     if ( cd "$wt" && git show "$basebr:$f" ) > "$tmpd/base.wf" 2>/dev/null; then
       gate_ci_rerun_on_hit "$tmpd/base.wf" && rc=0 || rc=$?
     fi
-    if [ "$rc" != "1" ]; then rm -rf "$tmpd"; gate_label_ack_park '라벨배포트리거' "기본 브랜치 ${f##*/}"; return 0; fi
+    if [ "$rc" != "1" ]; then gate_ci_rerun_x_done "$tmpd" "$isoop"; gate_label_ack_park '라벨배포트리거' "기본 브랜치 ${f##*/}"; return 0; fi
   done <<EOF
 $( { cd "$wt" && git ls-tree -r --name-only "$basebr" -- .github/workflows; } 2>/dev/null || true)
 EOF
-  rm -rf "$tmpd"
+  gate_ci_rerun_x_done "$tmpd" "$isoop"
   # (d) the target's deploy-trigger identifiers: `workflow:` on the files (b)
   # tested, `branch:` on the pull request's head branch, `argv:` on the POST.
   ids=$(target_field "$al" '배포트리거 식별자' 2>/dev/null || true)
