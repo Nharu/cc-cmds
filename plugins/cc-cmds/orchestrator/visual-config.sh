@@ -866,18 +866,52 @@ cmd_assign() {
 LANE_INVENTORY="${XDG_CONFIG_HOME:-$HOME/.config}/cc-lane/accounts.json"
 
 # lane_inventory_read — sets LANE_INV_STATE to `없음` (no inventory file),
-# `판독불가` (a file jq cannot read as `cc-lane-accounts v1`, or no jq) or
-# `읽음`, and LANE_INV_WHY to the reason of `판독불가`. `move` and
-# `move_possible` read the inventory through it, so the two take one rule.
+# `판독불가` (a file jq cannot read as `cc-lane-accounts v1`, no jq, or an
+# absence that cannot be told) or `읽음`, and LANE_INV_WHY to the reason of
+# `판독불가`. `move` and `move_possible` read the inventory through it, so the
+# two take one rule.
+#
+# `없음` is a POSITIVE absence only, the rule the driver applies to the same
+# file: a config root that is not absolute, a dangling link at the file or an
+# ancestor, and an ancestor directory that cannot be searched all make `[ -e ]`
+# false while an inventory may well be there, so each is `판독불가`, never
+# `없음` — a broken inventory read as none would let `move` pin no lane.
 LANE_INV_STATE=''
 LANE_INV_WHY=''
 lane_inventory_read() {
+  local root d
   LANE_INV_WHY=''
+  LANE_INV_STATE=판독불가
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then root=$XDG_CONFIG_HOME; else root=${HOME:-}; fi
+  case "$root" in
+    /*) ;;
+    *) LANE_INV_WHY="설정 루트가 절대 경로가 아니다 (「${root}」)"; return 0 ;;
+  esac
   if [ ! -e "$LANE_INVENTORY" ]; then
+    if [ -L "$LANE_INVENTORY" ]; then
+      LANE_INV_WHY='끊어진 링크다'
+      return 0
+    fi
+    d=$LANE_INVENTORY
+    while :; do
+      d=${d%/*}
+      [ -n "$d" ] || d=/
+      if [ -L "$d" ] && [ ! -e "$d" ]; then
+        LANE_INV_WHY="상위 경로 ${d} 가 끊어진 링크다"
+        return 0
+      fi
+      if [ -e "$d" ]; then
+        if [ -d "$d" ] && [ ! -x "$d" ]; then
+          LANE_INV_WHY="상위 디렉터리 ${d} 에 들어갈 수 없다"
+          return 0
+        fi
+        break
+      fi
+      [ "$d" != / ] || break
+    done
     LANE_INV_STATE=없음
     return 0
   fi
-  LANE_INV_STATE=판독불가
   if ! command -v jq >/dev/null 2>&1; then
     LANE_INV_WHY='jq 가 없다'
     return 0

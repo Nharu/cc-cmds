@@ -634,6 +634,13 @@ dbefore=$(cat "$DLANE")
 vc "$HN" -- move "$DOC" new@example.com
 [ "$RC" = 1 ] && grep -q '레인 목록 .* 을 읽지 못했다' "$T/err" && [ "$(cat "$ACCT")" = "$before" ] && [ "$(cat "$DLANE")" = "$dbefore" ] \
   && pass "move: 레인 목록을 읽지 못하면 아무것도 쓰지 않고 거절" || fail "move 목록 판독 불가 = ${RC} $(cat "$T/err")"
+rm -f "$HN/config/cc-lane/accounts.json"
+ln -s "$HN/no-such-inventory.json" "$HN/config/cc-lane/accounts.json"
+vc "$HN" FAKE_CLAUDE_EMAIL=new@example.com -- account "$DOC"
+grep -qxF '이동 가능: 아니오' "$T/out" && pass "account 이동 가능: 레인 목록이 끊어진 링크면 없음으로 읽지 않고 아니오" || fail "이동 가능 끊어진 링크 = $(cat "$T/out")"
+vc "$HN" -- move "$DOC" new@example.com
+[ "$RC" = 1 ] && grep -q '끊어진 링크다' "$T/err" && [ "$(cat "$ACCT")" = "$before" ] && [ "$(cat "$DLANE")" = "$dbefore" ] \
+  && pass "move: 레인 목록이 끊어진 링크면 아무것도 쓰지 않고 거절" || fail "move 끊어진 링크 = ${RC} $(cat "$T/err")"
 rm -rf "$HN/config/cc-lane"
 vc "$HN" -- move "$DOC" new@example.com
 [ "$RC" = 0 ] && grep -qxF '**계정**: new@example.com' "$ACCT" && grep -qxF '**이동**: 대기 · 이전 old@example.com' "$ACCT" \

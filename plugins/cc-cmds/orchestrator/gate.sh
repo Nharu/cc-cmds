@@ -65064,8 +65064,15 @@ gate_launch_stage() {
       # move's document-level pin comes before a run-local record naming
       # another account. Any one of them pins.
       if ! kind_pin_lane_of "$kind" >/dev/null; then
-        gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" \
-          "고정 레인 없음 — 호스트 파일 ${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/claude-design 에 'lane = <레인 id>' 줄이 없고, 런 지역 이관 기록 $RUN_DIR/visual-lane 도 문서 단위 이관 기록 $(visual_lane_doc_path "${DOC:-}" 2>/dev/null || printf '(문서 없음)') 도 레인을 주지 않는다. 호스트 파일에 그 줄을 쓴 뒤 다시 파견하세요"
+        # An account record that does not parse fails the lookup before the host
+        # file is read, so that cause is named with its own remedy.
+        local vp_mw_rc=0 vp_park
+        vp_park="고정 레인 없음 — 호스트 파일 ${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/claude-design 에 'lane = <레인 id>' 줄이 없고, 런 지역 이관 기록 $RUN_DIR/visual-lane 도 문서 단위 이관 기록 $(visual_lane_doc_path "${DOC:-}" 2>/dev/null || printf '(문서 없음)') 도 레인을 주지 않는다. 호스트 파일에 그 줄을 쓴 뒤 다시 파견하세요"
+        visual_move_wait >/dev/null || vp_mw_rc=$?
+        if [ "$vp_mw_rc" = 2 ]; then
+          vp_park="고정 레인 없음 — 문서 ${DOC:-} 의 계정 기록을 읽지 못해 이동 대기 여부를 알 수 없다. 런 밖에서 'visual-config.sh account ${DOC:-}' 로 확인하고 'visual-config.sh assign ${DOC:-} <주소> --replace' 로 기록을 맞춘 뒤 다시 파견하세요"
+        fi
+        gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vp_park"
         return "$GATE_EXIT_ROUTE"
       fi
     else
