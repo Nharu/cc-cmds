@@ -67,7 +67,25 @@
 #   kickoff-defaults.sh --digests <manifest draft>
 #   kickoff-defaults.sh --plugin-candidates [--confirmed <키>]… [--released <키>]…
 #   kickoff-defaults.sh --preauth-candidates <worktree>
+#   kickoff-defaults.sh --probe-check <manifest draft>
 #   kickoff-defaults.sh --failover-candidates
+#
+# `--probe-check <manifest draft>` takes no other argument and asks the
+# pre-authorization rule, in its probe mode and unchanged, whether the draft's
+# rows open what the night will run, one TAB-separated line per declaration
+# and no header:
+#
+#   맞음    <종류>  <형태>
+#   어긋남  <종류>  <형태>  P=<0|1> 형태=<완전|러너|없음>
+#
+# <종류> is `준비 <별칭>` for a target's `실행 준비`, asked with the
+# preparation's own fixed declaration (no mark, not destroying, no reach);
+# `래퍼` for the form of a `사전 인가` row whose first word is bash, sh or zsh;
+# `근거 실행 <절 id>` for each `근거 실행` form of a `종료 절` row. The last two
+# are asked with no mark, the input the gate's manifest preauthorization
+# question uses, and the form itself as the argv. A declaration is `맞음` only
+# when the probe gives `P=1` and `형태=완전`. A missing or unreadable draft is
+# refused (3).
 #
 # Output (main mode) is TAB-separated, the first line `cc-kickoff-defaults v1`:
 #
@@ -127,10 +145,15 @@
 # header, the `사전 인가` rows the kickoff's 5p proposes from the traces among
 # the worktree's tracked files (`git ls-files`):
 #
-#   후보  <row: 형태=… | … | 사유=…>  <the trace path>
+#   후보      <row: 형태=… | … | 사유=…>  <the trace path>
+#   준비후보  <preparation command>       <the lockfile path>
 #
 # A build wrapper (`gradlew`, `mvnw`) gives the runner row the opaque repair
-# line prints; an `.xcodeproj`/`.xcworkspace` gives `xcrun simctl` and
+# line prints, spelled `./<name>` when it sits at the root; a root lockfile
+# (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) gives a `준비후보` line
+# (`npm ci --no-audit`, `yarn install --frozen-lockfile`, `pnpm install
+# --frozen-lockfile`), which is no row: the kickoff asks it for a target's
+# `실행 준비` after 5x; an `.xcodeproj`/`.xcworkspace` gives `xcrun simctl` and
 # `xcodebuild`; a Gradle build file applying `com.android.application` gives
 # `emulator -avd`, `avdmanager` and `adb`; a `.maestro/` flow gives `maestro`.
 # Every device row reaches `기기전역`, and the rows that make or boot a device
@@ -257,6 +280,7 @@ KD_APS_GIVEN=0; KD_APS=''
 KD_DIG_GIVEN=0; KD_DIG=''
 KD_PC_GIVEN=0; KD_PC_CONFIRMED=''; KD_PC_RELEASED=''
 KD_PA_GIVEN=0; KD_PA=''
+KD_PK_GIVEN=0; KD_PK=''
 KD_FC_GIVEN=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -309,6 +333,9 @@ while [ $# -gt 0 ]; do
     --preauth-candidates)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--preauth-candidates 에 작업 트리 경로가 없습니다"
       KD_PA_GIVEN=1; KD_PA="$2"; shift 2 ;;
+    --probe-check)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--probe-check 에 매니페스트 초안 경로가 없습니다"
+      KD_PK_GIVEN=1; KD_PK="$2"; shift 2 ;;
     --failover-candidates)
       KD_FC_GIVEN=1; shift ;;
     --confirmed|--released)
@@ -326,6 +353,69 @@ while [ $# -gt 0 ]; do
     *) kd_usage "모르는 인자: '$1'" ;;
   esac
 done
+
+if [ "$KD_PK_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] \
+    && [ -z "$KD_KAT$KD_XSHA$KD_NOW$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--probe-check 는 다른 인자와 함께 쓰지 않습니다"
+  { [ -f "$KD_PK" ] && [ -r "$KD_PK" ]; } || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_PK"
+  KD_PK_RULE="$KD_DIR/rules/사전-인가-대조.sh"
+  [ -r "$KD_PK_RULE" ] || kd_refuse "사전 인가 대조기를 읽을 수 없습니다: $KD_PK_RULE"
+  # One `<종류>\t<형태>` line per declaration, in the draft's order: the targets'
+  # preparations, then the wrapper rows, then every bound form of every clause.
+  KD_PK_DECL=$(awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^- `target`/ {
+      n = split($0, f, "|"); al = ""; pr = ""
+      for (i = 2; i <= n; i++) { s = trim(f[i])
+        if (s ~ /^별칭=/) al = substr(s, length("별칭=") + 1)
+        if (s ~ /^실행 준비=/) pr = trim(substr(s, length("실행 준비=") + 1)) }
+      if (pr != "") T = T "준비 " al "\t" pr "\n"
+    }
+    /^- `사전 인가`/ {
+      n = split($0, f, "|")
+      for (i = 2; i <= n; i++) { s = trim(f[i])
+        if (s ~ /^형태=(bash|sh|zsh) /) W = W "래퍼\t" substr(s, length("형태=") + 1) "\n" }
+    }
+    /^- `종료 절`/ {
+      n = split($0, f, "|"); id = ""
+      for (i = 2; i <= n; i++) { s = trim(f[i]); if (s ~ /^id=/) id = substr(s, 4) }
+      for (i = 2; i <= n; i++) { s = trim(f[i])
+        if (s ~ /^근거 실행=/) { v = trim(substr(s, length("근거 실행=") + 1))
+          if (v != "" && v != "-") C = C "근거 실행 " id "\t" v "\n" } }
+    }
+    END { printf "%s%s%s", T, W, C }' "$KD_PK")
+  printf '%s\n' "$KD_PK_DECL" | while IFS='	' read -r kd_pk_kind kd_pk_shape; do
+    [ -n "$kd_pk_kind" ] || continue
+    case "$kd_pk_kind" in
+      준비\ *) kd_pk_d=0 ;;
+      *) kd_pk_d='' ;;
+    esac
+    # The preparation is asked with its own fixed declaration; a wrapper or a
+    # bound form with no mark, as the gate's manifest question asks it.
+    if [ -n "$kd_pk_d" ]; then
+      kd_pk_out=$(GATE_PREAUTH_PROBE=1 GATE_SURFACE='워크트리쓰기' GATE_MARK='' GATE_MARK_TRIGGER='' \
+                  GATE_DESTRUCTIVE=0 GATE_REACH_EFF='-' GATE_ARGV="$kd_pk_shape" GATE_MANIFEST="$KD_PK" \
+                  /bin/sh "$KD_PK_RULE" 2>/dev/null) || kd_pk_out=''
+    else
+      kd_pk_out=$(GATE_PREAUTH_PROBE=1 GATE_MARK='' GATE_MARK_TRIGGER='' \
+                  GATE_ARGV="$kd_pk_shape" GATE_MANIFEST="$KD_PK" \
+                  /bin/sh "$KD_PK_RULE" 2>/dev/null) || kd_pk_out=''
+    fi
+    kd_pk_f=" ${kd_pk_out%% 제안=*} "
+    kd_pk_p=0; kd_pk_k='없음'
+    case "$kd_pk_f" in *" P=1 "*) kd_pk_p=1 ;; esac
+    case "$kd_pk_f" in *" 형태=완전 "*) kd_pk_k=완전 ;; *" 형태=러너 "*) kd_pk_k=러너 ;; esac
+    if [ "$kd_pk_p" = "1" ] && [ "$kd_pk_k" = "완전" ]; then
+      printf '맞음\t%s\t%s\n' "$kd_pk_kind" "$kd_pk_shape"
+    else
+      printf '어긋남\t%s\t%s\tP=%s 형태=%s\n' "$kd_pk_kind" "$kd_pk_shape" "$kd_pk_p" "$kd_pk_k"
+    fi
+  done
+  exit 0
+fi
 
 if [ "$KD_FC_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
@@ -420,10 +510,28 @@ if [ "$KD_PA_GIVEN" = "1" ]; then
   PREAUTH_DEVICE_PAIR='기기 정리'
   # Build wrappers: the runner row the opaque repair line prints for a script
   # the manifest does not name — the runner with its script operand.
+  # A wrapper at the root is spelled `./<name>`: bash looks a script word with
+  # no slash up on PATH before the working directory, and the matcher compares
+  # the operand word as written, so the row, the clause's `근거 실행` and the
+  # argv a shift runs all take this one spelling.
   for kd_pa_w in gradlew mvnw; do
     kd_pa_p=$(kd_pa_first "(^|/)$kd_pa_w\$")
     [ -n "$kd_pa_p" ] || continue
-    kd_pa_emit "형태=bash $kd_pa_p | 사유=레포에 $kd_pa_p 가 있어 빌드가 이 러너를 부른다" "$kd_pa_p"
+    case "$kd_pa_p" in */*) kd_pa_s="$kd_pa_p" ;; *) kd_pa_s="./$kd_pa_p" ;; esac
+    kd_pa_emit "형태=bash $kd_pa_s | 사유=레포에 $kd_pa_p 가 있어 빌드가 이 러너를 부른다" "$kd_pa_p"
+  done
+  # Lockfiles at the root: the preparation command each one implies. These are
+  # not `사전 인가` rows to propose at 5p; the kickoff asks them after 5x, for
+  # the targets' `실행 준비`. Each form reaches past its first non-option
+  # operand, so the matcher reads a row of it as complete.
+  for kd_pa_l in package-lock.json yarn.lock pnpm-lock.yaml; do
+    printf '%s\n' "$KD_PA_FILES" | grep -qxF -- "$kd_pa_l" || continue
+    case "$kd_pa_l" in
+      package-lock.json) kd_pa_f='npm ci --no-audit' ;;
+      yarn.lock) kd_pa_f='yarn install --frozen-lockfile' ;;
+      pnpm-lock.yaml) kd_pa_f='pnpm install --frozen-lockfile' ;;
+    esac
+    printf '준비후보\t%s\t%s\n' "$kd_pa_f" "$kd_pa_l"
   done
   # Xcode: the simulator lifecycle and the build and test of a simulator
   # destination, both under the device cleanup.

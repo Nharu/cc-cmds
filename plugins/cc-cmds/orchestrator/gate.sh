@@ -54253,6 +54253,11 @@ gate_clause_exec_resolve() {
   # A named segment that landed from an earlier run and has no `머지됨` row in
   # this run takes rules 3 and 4, with its own merge commit required to be an
   # ancestor of the fixed commit and itself as the tree source.
+  # A named segment whose landing is a `완료` of this run (no `출처`) with an
+  # empty `머지 커밋` and a hex `커밋` — what a cutpoint below merge leaves —
+  # takes rule 1 on that `커밋` (`트리=세그먼트`), never its worktree's HEAD. A
+  # `완료` with no `커밋` (a review-only segment, an adoption closing) or a
+  # `머지 커밋` that is not hex is refused.
   local al="$1" id="$GATE_CLAUSE_EXEC_ID" seg="$GATE_CLAUSE_EXEC_TREE_SEG"
   local main lm rows mrow lrow r v wt xw base n
   GATE_CLAUSE_EXEC_TREE=''; GATE_CLAUSE_EXEC_TREE_SRC=''; GATE_CLAUSE_EXEC_RAW=''
@@ -54304,11 +54309,18 @@ EOF
       GATE_CLAUSE_EXEC_TREE='머지'; GATE_CLAUSE_EXEC_TREE_SRC="$seg"; GATE_CLAUSE_EXEC_RAW="$v"
     elif [ -n "$lrow" ]; then
       v=$(gate_row_field "$lrow" '머지 커밋')
-      if ! gate_clause_exec_hex_commit "$v"; then
+      if [ -z "$(gate_row_field "$lrow" '출처')" ] && [ -z "$v" ] \
+         && gate_clause_exec_hex_commit "$(gate_row_field "$lrow" '커밋')"; then
+        # A `완료` of this run with no merge commit is what a cutpoint below
+        # merge leaves: its `커밋` is the segment's end commit.
+        GATE_CLAUSE_EXEC_TREE='세그먼트'; GATE_CLAUSE_EXEC_TREE_SRC="$seg"
+        GATE_CLAUSE_EXEC_RAW=$(gate_row_field "$lrow" '커밋')
+      elif ! gate_clause_exec_hex_commit "$v"; then
         warn "clause-exec: 트리=$seg — 그 세그먼트의 착지 행의 머지 커밋 '$v' 가 7~64 자리 16진 커밋이 아닙니다"
         return "$GATE_EXIT_RULE"
+      else
+        GATE_CLAUSE_EXEC_LANDED="$v"; GATE_CLAUSE_EXEC_TREE_SRC="$seg"
       fi
-      GATE_CLAUSE_EXEC_LANDED="$v"; GATE_CLAUSE_EXEC_TREE_SRC="$seg"
     else
       if gate_segment_review_only "$seg"; then
         warn "clause-exec: 트리=$seg — 리뷰 전용 세그먼트의 워크트리는 남의 PR 헤드라 실행 트리가 되지 않습니다"
@@ -54463,6 +54475,21 @@ EOF
   return 1
 }
 
+gate_clause_exec_own_path() {
+  # gate_clause_exec_own_path <path> — 0 when nothing is at the path, or when
+  # the path is no link and its physical spelling is its parent's physical
+  # spelling with its own name added. A link put at an execution tree path
+  # would carry the reuse clean and the worktree removal into the tree it
+  # names — the main checkout or another segment's worktree — so such a path is
+  # never followed.
+  local p="$1" pp par
+  [ -L "$p" ] && return 1
+  [ -e "$p" ] || return 0
+  pp=$(cd -P -- "$p" 2>/dev/null && pwd -P) || return 1
+  par=$(cd -P -- "${p%/*}/" 2>/dev/null && pwd -P) || return 1
+  [ "$pp" = "${par%/}/${p##*/}" ]
+}
+
 gate_clause_exec_tree_clean() {
   # gate_clause_exec_tree_clean <dir> — 0 when `git status --porcelain` there
   # answers and prints nothing.
@@ -54476,20 +54503,38 @@ gate_clause_exec_checkout() {
   # this clause and round's `-cx-` path in the target's main repository, under
   # the seconds left of the limit. A tree already there that is a worktree of
   # this target is reused when its HEAD is the fixed commit and it is clean,
-  # and removed and checked out again otherwise; anything else at the path is
-  # refused. The path is recorded in GATE_CLAUSE_EXEC_WT before `git worktree
+  # and removed and checked out again otherwise; a link at the path, and
+  # anything else there, is refused untouched. The path is recorded in GATE_CLAUSE_EXEC_WT before `git worktree
   # add` runs, so a checkout the limit cuts in half is removed by
   # gate_on_exit's cleanup too. Exit 3 with a warning on a refusal.
-  local p="$GATE_CLAUSE_EXEC_PATH" root="$GATE_CLAUSE_EXEC_ROOT" f="$GATE_CLAUSE_EXEC_FIXED" h rem
+  local p="$GATE_CLAUSE_EXEC_PATH" root="$GATE_CLAUSE_EXEC_ROOT" f="$GATE_CLAUSE_EXEC_FIXED" h rem pp tl rtl
   if [ -e "$p" ] || [ -L "$p" ]; then
+    if ! gate_clause_exec_own_path "$p"; then
+      warn "clause-exec: 실행 트리 자리 $p 가 링크이거나 링크를 거쳐 다른 곳을 가리킵니다 — 따라가지 않고 건드리지 않으며 실행하지 않습니다"
+      return "$GATE_EXIT_RULE"
+    fi
     if ! gate_clause_exec_listed "$root" "$p"; then
       warn "clause-exec: 실행 트리 자리 $p 를 대상의 워크트리가 아닌 것이 차지하고 있습니다 — 건드리지 않고 실행하지 않습니다"
       return "$GATE_EXIT_RULE"
     fi
     h=$( (cd "$p" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || true)
     GATE_CLAUSE_EXEC_WT="$p"
-    if [ "$h" = "$f" ] && gate_clause_exec_tree_clean "$p"; then
-      log "clause-exec 실행 트리 재사용 — $p (${f:0:12})"
+    # A REUSED TREE IS CLEANED OF EVERY UNTRACKED AND IGNORED FILE before the
+    # preparation copies into it: an attempt that died without cleanup may
+    # have left copies, installs or build output the clean check does not see,
+    # and the evidence is to come from the fixed commit, the declared files and
+    # the declared preparation alone. A clean that fails drops the tree. The
+    # clean runs only where the tree's own top level is this path and is not
+    # the target's main checkout.
+    pp=$(cd -P -- "$p" 2>/dev/null && pwd -P) || pp=''
+    tl=$( (cd "$p" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || true)
+    [ -n "$tl" ] && tl=$(cd -P -- "$tl" 2>/dev/null && pwd -P) || tl=''
+    rtl=$( (cd "$root" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || true)
+    [ -n "$rtl" ] && rtl=$(cd -P -- "$rtl" 2>/dev/null && pwd -P) || rtl=''
+    if [ "$h" = "$f" ] && [ -n "$pp" ] && [ "$tl" = "$pp" ] && [ -n "$rtl" ] && [ "$tl" != "$rtl" ] \
+       && gate_clause_exec_tree_clean "$p" \
+       && (cd "$p" 2>/dev/null && git clean -ffdxq >/dev/null 2>&1); then
+      log "clause-exec 실행 트리 재사용 — $p (${f:0:12}, 추적 밖·무시 파일을 지움)"
       return 0
     fi
     gate_apply_worktree_drop "$root" "$p"
@@ -54525,6 +54570,10 @@ gate_clause_exec_cleanup() {
   GATE_CLAUSE_EXEC_ACTIVE=''
   GATE_CLAUSE_EXEC_WT=''
   [ -n "$p" ] && [ -n "$root" ] || return 0
+  if ! gate_clause_exec_own_path "$p"; then
+    warn "clause-exec: 실행 트리 자리 $p 가 링크로 바뀌어 있어 지우지 않습니다"
+    return 0
+  fi
   gate_apply_worktree_drop "$root" "$p"
   return 0
 }
@@ -54598,6 +54647,58 @@ gate_clause_exec_under() {
   return 1
 }
 
+# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
+# line after the name to the closing brace, is byte-identical to the rule's, and
+# a test cuts both and compares them. It assigns `i` and `w` without `local`,
+# because the rule file is plain sh; its caller here declares them local.
+gate_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
+  i=0; set -f
+  for w in $2; do
+    i=$((i + 1))
+    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
+    case "$1:$w" in
+      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
+      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
+      *) set +f; return 1 ;;
+    esac
+  done
+  set +f; return 0
+}
+
+gate_clause_exec_relocate_bare() {
+  # gate_clause_exec_relocate_bare <index> — the script word at that index of
+  # GATE_CLAUSE_EXEC_ARGV has no slash. A shell (bash, sh, zsh) looks a word
+  # with no slash up on PATH before the working directory, so a root wrapper
+  # named that way can run a file of the same name somewhere else. The word
+  # becomes `./<word>`, and GATE_CLAUSE_EXEC_MOVED says so, when every word
+  # before it is a closed flag (no code string, no option taking a value), the
+  # fixed commit holds a blob of mode 100644 or 100755 at that path, and the
+  # tree holds a regular file there that is not a link. Anything else is left
+  # as it stands. python3 and node do not search PATH for their script.
+  local idx="$1" t="${GATE_ACT_CWD:-.}" op a0 shape='' j=0 i w ls tab
+  op=${GATE_CLAUSE_EXEC_ARGV[$idx]}
+  a0=${GATE_CLAUSE_EXEC_ARGV[0]##*/}
+  case " bash sh zsh " in *" $a0 "*) ;; *) return 0 ;; esac
+  case "$op" in ''|-*|*/*|*[[:space:]]*|*[[:cntrl:]]*) return 0 ;; esac
+  while [ "$j" -lt "$idx" ]; do
+    case "${GATE_CLAUSE_EXEC_ARGV[$j]}" in *[[:space:]]*|'') return 0 ;; esac
+    shape="$shape${shape:+ }${GATE_CLAUSE_EXEC_ARGV[$j]}"
+    j=$((j + 1))
+  done
+  shape="$shape $op"
+  gate_closed_flags_only "$a0" "$shape" "$((idx + 1))" || return 0
+  ls=$( (cd "$t" 2>/dev/null && git ls-tree "$GATE_CLAUSE_EXEC_FIXED" -- "$op" 2>/dev/null) || true)
+  tab=$'\t'
+  case "$ls" in
+    "100644 blob "*|"100755 blob "*) [ "${ls#*"$tab"}" = "$op" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  [ -f "$t/$op" ] && [ ! -L "$t/$op" ] || return 0
+  GATE_CLAUSE_EXEC_ARGV[$idx]="./$op"
+  GATE_CLAUSE_EXEC_MOVED="./$op"
+  return 0
+}
+
 gate_clause_exec_relocate() {
   # gate_clause_exec_relocate <clause id> — moves the script operand of
   # GATE_CLAUSE_EXEC_ARGV from the target's main worktree to the same relative
@@ -54619,6 +54720,9 @@ gate_clause_exec_relocate() {
   # <main>/h.mjs <main>/s.js`) makes the moved word something other than the
   # script, and the word left would run the main checkout's working file. An
   # argv nothing moved in is left to the outside check as it stands.
+  #
+  # A script word with no slash at all is not a main worktree path; it goes to
+  # gate_clause_exec_relocate_bare, which may spell it `./<word>`.
   local id="$1" t="${GATE_ACT_CWD:-.}" root="${GATE_CLAUSE_EXEC_ROOT:-}"
   local i=1 idx='' op n rel ls want j w wn tab
   [ -n "$root" ] && [ "${root%/}" != "" ] || return 0
@@ -54635,7 +54739,11 @@ gate_clause_exec_relocate() {
   done
   [ -n "$idx" ] || return 0
   op=${GATE_CLAUSE_EXEC_ARGV[$idx]}
-  case "$op" in /*) ;; *) return 0 ;; esac
+  case "$op" in
+    /*) ;;
+    */*) return 0 ;;
+    *) gate_clause_exec_relocate_bare "$idx"; return 0 ;;
+  esac
   n=$(gate_clause_exec_path_norm "$op")
   gate_clause_exec_under "$n" "$t" && return 0
   root=${root%/}
@@ -54792,10 +54900,8 @@ gate_clause_exec_preconditions() {
   # words are read here because the plain preauthorization question answers
   # yes for a runner-shape row too.
   if [ "${GATE_SURFACE:-읽기}" != "읽기" ]; then
-    probe=$(GATE_PREAUTH_PROBE=1 GATE_MARK="${GATE_MARK:-}" GATE_MARK_TRIGGER="${GATE_MARK_TRIGGER:-}" \
-            GATE_DESTRUCTIVE="${GATE_DESTRUCTIVE:-0}" GATE_REACH_EFF="${GATE_REACH:--}" \
-            GATE_ARGV="$(gate_preauth_argv "$al" "$@")" GATE_MANIFEST="$MANIFEST" \
-            /bin/sh "$(gate_rules_dir)/사전-인가-대조.sh" 2>/dev/null) || probe=''
+    probe=$(gate_clause_exec_probe "${GATE_SURFACE:-}" "${GATE_MARK:-}" "${GATE_MARK_TRIGGER:-}" \
+            "${GATE_DESTRUCTIVE:-0}" "${GATE_REACH:--}" "$al" "$@")
     pf=" ${probe%% 제안=*} "
     case "$pf" in *" P=1 "*) pp=1 ;; esac
     case "$pf" in *" 형태=완전 "*) pk=완전 ;; *" 형태=러너 "*) pk=러너 ;; esac
@@ -54807,6 +54913,26 @@ gate_clause_exec_preconditions() {
     case "$rs" in 읽기|워크트리쓰기|트리밖쓰기|외부상태변경) ;; *) rs='-' ;; esac
     if [ "$pp" != "1" ] || [ "$pk" != "완전" ]; then
       warn "clause $id: a ${GATE_SURFACE} execution needs a 사전 인가 row that names it whole (probe P=$pp 형태=$pk) — a runner-shape row or no row does not open it"
+      return "$GATE_EXIT_RULE"
+    fi
+  fi
+  # THE PREPARATION IS AN ACT OF ITS OWN, opened by its own row whatever the
+  # command is declared as: a worktree write with no mark, nothing destroyed
+  # and no reach, so a command declared a read does not skip it and one
+  # declared an off-tree write lends it nothing. Only the row's presence and
+  # shape are read; which row it was is not recorded.
+  local prepc ppp=0 ppk='없음' pprobe ppf
+  local -a pw=()
+  prepc=$(target_field "$al" '실행 준비' 2>/dev/null || true)
+  case "$prepc" in ''|'-'|'(없음)') prepc='' ;; esac
+  if [ -n "$prepc" ]; then
+    read -r -a pw <<<"$prepc"
+    pprobe=$(gate_clause_exec_probe '워크트리쓰기' '' '' 0 '-' "$al" "${pw[@]}")
+    ppf=" ${pprobe%% 제안=*} "
+    case "$ppf" in *" P=1 "*) ppp=1 ;; esac
+    case "$ppf" in *" 형태=완전 "*) ppk=완전 ;; *" 형태=러너 "*) ppk=러너 ;; esac
+    if [ "$ppp" != "1" ] || [ "$ppk" != "완전" ]; then
+      warn "clause $id: the preparation '$prepc' of target $al needs a 사전 인가 row that names it whole (probe P=$ppp 형태=$ppk) — nothing was run"
       return "$GATE_EXIT_RULE"
     fi
   fi
@@ -54849,10 +54975,21 @@ gate_clause_exec_preconditions() {
   fi
   if [ -n "$last" ]; then
     lrc=$(gate_row_field "$last" '종료 코드')
+    local pfn
+    pfn=$(gate_rows_field_eq '종료 코드' '준비 실패' <<<"$rows" | gate_count)
     # ONE EXCEPTION: a foreground execution the limit cut is not a failure of
     # the command, so the same command runs once more, detached. The detached
     # row that follows carries `분리=예`, so the exception does not open again.
-    if [ "$lrc" != "0" ] && [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ] \
+    # A SECOND ONE: a preparation the gate saw fail before the command started
+    # says nothing about the command, so the same command runs once more after
+    # the clause's first such row; after a second one it does not.
+    if [ "$lrc" = '준비 실패' ] && [ "$pfn" = "1" ] \
+       && [ "$(gate_row_field "$last" '명령 sha256')" = "$sha" ]; then
+      log "clause-exec: 절 $id 의 마지막 실행은 명령 전에 준비가 실패했고($(gate_clause_exec_anchor_of "$last")) 같은 명령이라 한 번 더 받습니다"
+    elif [ "$lrc" = '준비 실패' ] && [ "${pfn:-0}" -ge 2 ]; then
+      warn "clause $id: its last execution ended with $lrc — a failed execution is not run again, and the preparation failed twice; the clause goes to a person"
+      return "$GATE_EXIT_RULE"
+    elif [ "$lrc" != "0" ] && [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ] \
        && [ "$(gate_row_field "$last" '한도 초과')" = "예" ] \
        && [ "$(gate_row_field "$last" '분리')" != "예" ] \
        && [ "$(gate_row_field "$last" '명령 sha256')" = "$sha" ]; then
@@ -54863,10 +55000,15 @@ gate_clause_exec_preconditions() {
     fi
   fi
   # AFTER A WRITE, ONLY ITS RE-READ. The re-read is not the bound execution, so
-  # the binding below is checked on the execution and not on it.
+  # the binding below is checked on the execution and not on it. A row whose
+  # command never started — the preparation failed, or used up the limit — is
+  # no write.
   w=$(printf '%s\n' "$rows" | sed '/^$/d' \
-      | awk -F'|' '{ for (i = 2; i <= NF; i++) { s = $i; sub(/^ +/, "", s); sub(/ +$/, "", s)
-                     if (s == "축2=트리밖쓰기" || s == "축2=외부상태변경") print $0 } }' | tail -1)
+      | awk -F'|' '{ wr = 0; skip = 0
+                     for (i = 2; i <= NF; i++) { s = $i; sub(/^ +/, "", s); sub(/ +$/, "", s)
+                       if (s == "축2=트리밖쓰기" || s == "축2=외부상태변경") wr = 1
+                       if (s == "종료 코드=준비 실패" || s == "준비=한도 초과") skip = 1 }
+                     if (wr && !skip) print $0 }' | tail -1)
   if [ -n "$w" ]; then
     wsha=$(gate_row_field "$w" '명령 sha256')
     case "${GATE_SURFACE:-}" in
@@ -55010,6 +55152,189 @@ gate_clause_exec_gist() {
     }' "$1"
 }
 
+gate_clause_exec_probe() {
+  # gate_clause_exec_probe <surface> <mark> <mark trigger> <destructive>
+  #   <reach> <alias> <word>... — the pre-authorization rule's probe line for
+  # the act those words make, from the rule's one copy; empty when the probe
+  # fails.
+  local s="$1" m="$2" mt="$3" d="$4" r="$5" al="$6" o
+  shift 6
+  o=$(GATE_PREAUTH_PROBE=1 GATE_SURFACE="$s" GATE_MARK="$m" GATE_MARK_TRIGGER="$mt" \
+      GATE_DESTRUCTIVE="$d" GATE_REACH_EFF="$r" \
+      GATE_ARGV="$(gate_preauth_argv "$al" "$@")" GATE_MANIFEST="$MANIFEST" \
+      /bin/sh "$(gate_rules_dir)/사전-인가-대조.sh" 2>/dev/null) || o=''
+  printf '%s' "$o"
+}
+
+gate_clause_exec_copy_list() {
+  # gate_clause_exec_copy_list <alias> — the target's `실행 복사` elements, one
+  # per line, each with its surrounding blanks taken off; nothing when the
+  # field is absent. The manifest check refused every malformed element at
+  # kickoff.
+  local v e
+  v=$(target_field "$1" '실행 복사' 2>/dev/null || true)
+  [ -n "$v" ] && [ "$v" != '(없음)' ] || return 0
+  v="$v,"
+  while [ -n "$v" ]; do
+    e=${v%%,*}; v=${v#*,}
+    e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+    [ -z "$e" ] || printf '%s\n' "$e"
+  done
+}
+
+gate_clause_exec_copy_one() {
+  # gate_clause_exec_copy_one <main worktree> <tree> <fixed commit> <relative
+  # path> — copy one declared file from the main worktree to the same relative
+  # path of the execution tree. 0 when copied; 1 with a warning naming the path
+  # (never the content) otherwise. The source is a regular file, not a link,
+  # under the main worktree by its text and by its physical path; the fixed
+  # commit does not track the path; every parent of the destination inside the
+  # tree is a directory that is not a link, or does not exist yet, so the copy
+  # lands inside the tree; and nothing is at the destination yet.
+  local root="${1%/}" t="${2%/}" f="$3" rel="$4" src dst rp sp d ls part acc=''
+  local -a parts=()
+  src="$root/$rel"; dst="$t/$rel"
+  if [ ! -f "$src" ] || [ -L "$src" ]; then
+    warn "clause-exec 복사: $rel — 메인 워크트리의 원본이 링크가 아닌 일반 파일이 아닙니다"; return 1
+  fi
+  rp=$(cd -P -- "$root" 2>/dev/null && pwd -P) || rp=''
+  sp=$(cd -P -- "$(dirname -- "$src")" 2>/dev/null && pwd -P) || sp=''
+  case "$sp/" in
+    "${rp%/}/"*) ;;
+    *) warn "clause-exec 복사: $rel — 원본의 물리 경로가 메인 워크트리 밖입니다"; return 1 ;;
+  esac
+  ls=$( (cd "$t" 2>/dev/null && git ls-tree "$f" -- "$rel" 2>/dev/null) || printf 'x')
+  if [ -n "$ls" ]; then
+    warn "clause-exec 복사: $rel — 고정 커밋이 추적하는 경로라 복사하지 않습니다"; return 1
+  fi
+  d=$(dirname -- "$rel")
+  if [ "$d" != "." ]; then
+    IFS='/' read -r -a parts <<<"$d"
+    for part in "${parts[@]}"; do
+      [ -n "$part" ] || continue
+      acc="${acc:+$acc/}$part"
+      if [ -L "$t/$acc" ] || { [ -e "$t/$acc" ] && [ ! -d "$t/$acc" ]; }; then
+        warn "clause-exec 복사: $rel — 도착 경로의 상위 $acc 가 링크이거나 디렉터리가 아닙니다"; return 1
+      fi
+    done
+  fi
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    warn "clause-exec 복사: $rel — 실행 트리에 그 경로가 이미 있습니다"; return 1
+  fi
+  if ! { mkdir -p -- "$(dirname -- "$dst")" 2>/dev/null && cp -p -- "$src" "$dst" 2>/dev/null; }; then
+    warn "clause-exec 복사: $rel — 복사하지 못했습니다"; return 1
+  fi
+  log "clause-exec 복사 — $rel"
+  return 0
+}
+
+gate_clause_exec_prepare_body() {
+  # gate_clause_exec_prepare_body <alias> <output file> <seconds> <marker>
+  #   <result file> — the copy and the preparation command, in the execution
+  # tree GATE_ACT_CWD. Writes `<준비 값><TAB><복사한 수>` to the result file:
+  # `복사 실패` when a declared copy could not be made, `없음` when the target
+  # declares no `실행 준비`, `성공` when it ran and ended 0, `한도 초과` when
+  # the seconds were spent before or while it ran, `실패:<rc>` otherwise. The
+  # command's output and a `[clause-exec] 준비 끝 rc=<n>` line are appended to
+  # the output file. Both executors run this in a subshell, so its values come
+  # back through the result file only.
+  local al="$1" out="$2" secs="$3" mark="$4" res="$5" t="${GATE_ACT_CWD:-.}" rel n=0 v prc=0 t1 t2
+  local -a pw=()
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if ! gate_clause_exec_copy_one "$GATE_CLAUSE_EXEC_ROOT" "$t" "$GATE_CLAUSE_EXEC_FIXED" "$rel"; then
+      printf '%s\t%s\n' '복사 실패' "$n" > "$res"; return 0
+    fi
+    n=$((n + 1))
+  done <<EOF
+$(gate_clause_exec_copy_list "$al")
+EOF
+  v=$(target_field "$al" '실행 준비' 2>/dev/null || true)
+  [ "$v" != '(없음)' ] || v=''
+  read -r -a pw <<<"$v"
+  if [ "${#pw[@]}" -eq 0 ]; then
+    printf '%s\t%s\n' '없음' "$n" > "$res"; return 0
+  fi
+  if [ "$secs" -le 0 ]; then
+    printf '%s\t%s\n' '한도 초과' "$n" > "$res"; return 0
+  fi
+  t1=$(date +%s)
+  ( umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
+    gate_run_readonly gate_metrics_timed "$secs" "${pw[@]}" >>"$out" 2>&1 ) || prc=$?
+  t2=$(date +%s)
+  printf '[clause-exec] 준비 끝 rc=%s\n' "$prc" >>"$out" 2>/dev/null || true
+  if [ "$prc" = "0" ]; then
+    printf '%s\t%s\n' '성공' "$n" > "$res"
+  elif [ "$prc" = "143" ] && [ $((t2 - t1)) -ge $((secs - 1)) ]; then
+    printf '%s\t%s\n' '한도 초과' "$n" > "$res"
+  else
+    printf '%s\t%s\n' "실패:$prc" "$n" > "$res"
+  fi
+  return 0
+}
+
+gate_clause_exec_prepare_read() {
+  # gate_clause_exec_prepare_read <result file> — set GATE_CLAUSE_EXEC_PREP and
+  # GATE_CLAUSE_EXEC_COPIED from the body's result file. A file the body did
+  # not write (it was cut by a signal before its end) reads as `-` and 0.
+  local l
+  l=$(sed -n '1p' "$1" 2>/dev/null || true)
+  GATE_CLAUSE_EXEC_PREP=${l%%$'\t'*}
+  GATE_CLAUSE_EXEC_COPIED=${l#*$'\t'}
+  [ -n "$l" ] && [ "$GATE_CLAUSE_EXEC_PREP" != "$l" ] || { GATE_CLAUSE_EXEC_PREP='-'; GATE_CLAUSE_EXEC_COPIED=0; }
+  case "$GATE_CLAUSE_EXEC_COPIED" in ''|*[!0-9]*) GATE_CLAUSE_EXEC_COPIED=0 ;; esac
+}
+
+gate_clause_exec_prepare_check() {
+  # gate_clause_exec_prepare_check <alias> — the two checks after the copy and
+  # the preparation command, run when GATE_CLAUSE_EXEC_PREP is `없음` or
+  # `성공`: the tree's HEAD is still the fixed commit and every entry of `git
+  # status --porcelain -z --untracked-files=all` is a `??` entry of a declared
+  # copy path (else `트리 변경`), and the first word of the argv to run is found
+  # by `command -v` in the tree, in the environment the command gets (else
+  # `명령 없음`). Sets GATE_CLAUSE_EXEC_PREP on a failure.
+  local al="$1" t="${GATE_ACT_CWD:-.}" h e p c ok list
+  h=$( (cd "$t" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || true)
+  if [ -z "$h" ] || [ "$h" != "${GATE_CLAUSE_EXEC_FIXED:-}" ]; then
+    GATE_CLAUSE_EXEC_PREP='트리 변경'; return 0
+  fi
+  list=$(gate_clause_exec_copy_list "$al")
+  while IFS= read -r -d '' e; do
+    ok=0
+    case "$e" in
+      '?? '*)
+        p=${e:3}
+        while IFS= read -r c; do
+          [ -n "$c" ] && [ "$c" = "$p" ] && { ok=1; break; }
+        done <<EOF
+$list
+EOF
+        ;;
+    esac
+    [ "$ok" = "1" ] && continue
+    GATE_CLAUSE_EXEC_PREP='트리 변경'; return 0
+  done < <( (cd "$t" 2>/dev/null && git status --porcelain -z --untracked-files=all 2>/dev/null) || printf 'x\0')
+  if ! gate_run_readonly command -v "${GATE_CLAUSE_EXEC_ARGV[0]}" >/dev/null 2>&1; then
+    GATE_CLAUSE_EXEC_PREP='명령 없음'
+  fi
+  return 0
+}
+
+gate_clause_exec_prepare_failed() {
+  # 0 when GATE_CLAUSE_EXEC_PREP is one of the four failures the gate observed
+  # before the command started — the `종료 코드=준비 실패` row.
+  case "${GATE_CLAUSE_EXEC_PREP:-}" in
+    '복사 실패'|실패:*|'트리 변경'|'명령 없음') return 0 ;;
+  esac
+  return 1
+}
+
+gate_clause_exec_unrun_tail() {
+  # gate_clause_exec_unrun_tail <output file> — the last line of an execution
+  # whose command did not run, so the row's gist carries the preparation value.
+  printf '[clause-exec] 준비=%s\n' "${GATE_CLAUSE_EXEC_PREP:--}" >>"$1" 2>/dev/null || true
+}
+
 gate_perform_clause_exec() {
   # gate_perform_clause_exec <alias> <axis-2 grade> <argv…> — run a clause's
   # evidence command into its own output file, hand the output to the caller,
@@ -55018,8 +55343,11 @@ gate_perform_clause_exec() {
   #
   # THE COMMAND RUNS UNDER WHAT IS LEFT OF THE ACT'S LIMIT, in the execution
   # tree, as an external program with stdin on /dev/null. A command the limit
-  # cuts, or one never started because nothing was left, is a 143 row with
-  # `한도 초과=예`; any other 143 is the command's own and reads `아니오`.
+  # cuts is a 143 row with `한도 초과=예`; one never started because nothing was
+  # left reads `준비=한도 초과` besides; any other 143 is the command's own and
+  # reads `아니오`. A preparation that failed before the command (a copy, the
+  # `실행 준비` command, the second clean check, the command lookup) starts
+  # nothing and writes `종료 코드=준비 실패`.
   #
   # THE ROW IS WRITTEN ONCE, AFTER THE COMMAND'S GROUP IS GONE. While the
   # command runs, a TERM, INT or HUP to this shell or to the two subshells
@@ -55028,7 +55356,7 @@ gate_perform_clause_exec() {
   # the tree is removed, and only then does the gate end on the signal.
   local al="$1" graded="$2"; shift 2
   local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" dir out rc=0
-  local head gist rem t1 t2 over='아니오' after ah sig mark
+  local head gist rem t1 t2 over='아니오' after ah sig mark ran=0
   # The argv run is the one the preconditions left in GATE_CLAUSE_EXEC_ARGV;
   # the declared argv in "$@" is what the row records. An empty one would run
   # nothing and still leave a `종료 코드=0` row, so it starts nothing. A
@@ -55062,47 +55390,85 @@ gate_perform_clause_exec() {
   trap 'GATE_CLAUSE_EXEC_SIG=2' INT
   trap 'GATE_CLAUSE_EXEC_SIG=1' HUP
   GATE_CLAUSE_EXEC_RUNNING=1
-  if [ "$rem" -le 0 ]; then
-    ( umask 077; : >"$out" )
-    rc=143; over='예'
+  # THE PREPARATION RUNS RIGHT BEFORE THE COMMAND, inside the same signal
+  # window and under the same limit: the copy and the `실행 준비` command in a
+  # subshell that ignores the signals, then the second clean check and the
+  # command lookup here. The output file is emptied once, before it; the
+  # preparation's output and the command's are appended to it in that order.
+  ( umask 077; : >"$out" )
+  ( trap ':' TERM INT HUP; umask 077
+    gate_clause_exec_prepare_body "$al" "$out" "$rem" "$mark" "$dir/$id#$k.prep" ) || true
+  gate_clause_exec_prepare_read "$dir/$id#$k.prep"
+  rm -f "$dir/$id#$k.prep"
+  ran=0
+  if [ -z "$GATE_CLAUSE_EXEC_SIG" ]; then
+    case "$GATE_CLAUSE_EXEC_PREP" in 없음|성공) gate_clause_exec_prepare_check "$al" ;; esac
+  fi
+  if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
+    rc=143
   else
-    t1=$(date +%s)
-    # No pipe between the command and its file: the status is the command's.
-    ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
-      gate_run_readonly gate_metrics_timed "$rem" "${GATE_CLAUSE_EXEC_ARGV[@]}" >"$out" 2>&1 ) || rc=$?
-    t2=$(date +%s)
-    if [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((rem - 1)) ]; then
-      over='예'
-    fi
+    case "$GATE_CLAUSE_EXEC_PREP" in
+      없음|성공)
+        # The seconds left are taken again after the preparation; none left
+        # means the command never starts, which the row says as `준비=한도 초과`.
+        rem=$(gate_clause_exec_remaining)
+        if [ "$rem" -le 0 ]; then
+          GATE_CLAUSE_EXEC_PREP='한도 초과'; rc=143; over='예'
+        else
+          ran=1
+          t1=$(date +%s)
+          # No pipe between the command and its file: the status is the command's.
+          ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
+            gate_run_readonly gate_metrics_timed "$rem" "${GATE_CLAUSE_EXEC_ARGV[@]}" >>"$out" 2>&1 ) || rc=$?
+          t2=$(date +%s)
+          if [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((rem - 1)) ]; then
+            over='예'
+          fi
+        fi ;;
+      '한도 초과') rc=143; over='예' ;;
+      *) rc='준비 실패' ;;
+    esac
   fi
   GATE_CLAUSE_EXEC_RUNNING=''
   rm -f "$dir/$id#$k.mark"
+  [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ] || gate_clause_exec_unrun_tail "$out"
   chmod 600 "$out" 2>/dev/null || true
   cat "$out" 2>/dev/null || true
-  if [ "$rc" != "0" ]; then
+  if [ "$rc" = '준비 실패' ]; then
+    warn "the act failed (준비=$GATE_CLAUSE_EXEC_PREP) — the command was not started; the row is already in the ledger"
+    gate_clause_exec_failure_row "$al" "$graded" "$rc" "준비=$GATE_CLAUSE_EXEC_PREP"
+  elif [ "$rc" != "0" ]; then
     warn "the act failed (rc=$rc) — the row is already in the ledger"
     gate_clause_exec_failure_row "$al" "$graded" "$rc"
   fi
   head="${GATE_CLAUSE_EXEC_FIXED:-}"
-  after=$(gate_clause_exec_head_after)
+  if [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
+    after=$(gate_clause_exec_head_after)
+  else
+    after='-'
+  fi
   gist=$(gate_clause_exec_gist "$out")
   gate_clause_exec_row "$out" "$rc" "$over" "$after" "$gist" "$*"
   gate_clause_exec_cleanup
   sig="$GATE_CLAUSE_EXEC_SIG"
   trap - TERM INT HUP
   if [ -n "$sig" ]; then
-    warn "clause-exec: 명령이 도는 동안 신호 $sig 를 받았습니다 — 행을 쓰고 실행 트리를 지운 뒤 끝납니다"
+    warn "clause-exec: 준비나 명령이 도는 동안 신호 $sig 를 받았습니다 — 행을 쓰고 실행 트리를 지운 뒤 끝납니다"
     exit $((128 + sig))
   fi
+  # A preparation failure returns 1, never 3: 3 reads as a refusal with no row.
+  [ "$rc" = '준비 실패' ] && return 1
   return "$rc"
 }
 
 gate_clause_exec_failure_row() {
   # gate_clause_exec_failure_row <alias> <axis-2 grade> <rc> — the `자율 승인`
   # result row of an execution that did not end 0.
+  # A fourth argument replaces the grounds — `준비=<값>` for an execution whose
+  # command the preparation stopped.
   gate_append '자율 승인' "kind=clause-exec" "결정=결과" "대상=$1" "세그먼트=-" \
     "절단점=${GATE_ACT_EFFECTIVE:--}" "유도 절단점=${GATE_ACT_DERIVED:--}" \
-    "축2=$2" "근거=rc=$3"
+    "축2=$2" "근거=${4:-rc=$3}"
 }
 
 gate_clause_exec_head_after() {
@@ -55125,14 +55491,19 @@ gate_clause_exec_row() {
   # `요지`. Prints `[clause-exec] 행 A-…` on stderr. `커밋` is the fixed commit
   # the command was started on. The foreground performer, the detached runner
   # and the reaper all write the row here, so the three carry one shape.
+  # `준비` and `복사` are GATE_CLAUSE_EXEC_PREP and GATE_CLAUSE_EXEC_COPIED,
+  # which only an execution that reached the preparation step sets; a row
+  # written before it (an `중단` of the reaper, a `기동 실패`) carries `-`.
   local out="$1" rc="$2" over="$3" after="$4" gist="$5" ctext="$6"; shift 6
   local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" osha='-' head free cmd pfile prev arc=0
+  local prep="${GATE_CLAUSE_EXEC_PREP:--}" copied="${GATE_CLAUSE_EXEC_COPIED:--}"
   [ "$out" = "-" ] || osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1)
   head="${GATE_CLAUSE_EXEC_FIXED:-}"
   local -a fx=("절=$id" "회차=$k" "명령=" "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}"
     "축2=${GATE_SURFACE:--}" "결속=${GATE_CLAUSE_EXEC_BIND:--}" "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}"
     "커밋=${head:--}" "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}"
-    "한도 초과=$over" "명령 뒤 HEAD=$after" "경로 이전=${GATE_CLAUSE_EXEC_MOVED:--}" "종료 코드=$rc"
+    "한도 초과=$over" "명령 뒤 HEAD=$after" "경로 이전=${GATE_CLAUSE_EXEC_MOVED:--}"
+    "준비=$prep" "복사=$copied" "종료 코드=$rc"
     "출력=$out" "출력 sha256=${osha:--}" "$@")
   # The series name is four bytes longer than the one the budget measures.
   free=$(( $(gate_free_budget "${fx[@]}") - 4 ))
@@ -55154,6 +55525,7 @@ gate_clause_exec_row() {
     "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}" "커밋=${head:--}" \
     "트리=${GATE_CLAUSE_EXEC_TREE:--}" "트리 출처=${GATE_CLAUSE_EXEC_TREE_SRC:--}" \
     "한도 초과=$over" "명령 뒤 HEAD=$after" "경로 이전=${GATE_CLAUSE_EXEC_MOVED:--}" \
+    "준비=$prep" "복사=$copied" \
     "종료 코드=$rc" "출력=$out" "출력 sha256=${osha:--}" "$@" "요지=$gist" || arc=$?
   GATE_APPEND_PREV_OUT=''
   prev=''
@@ -55172,7 +55544,7 @@ gate_clause_exec_records_drop() {
   # launch, argv, marker and supervisor records under `clause-exec/`. The
   # output file stays: it is where the result is read.
   local b="$RUN_DIR/clause-exec/$1#$2"
-  rm -f "$b.launch" "$b.void" "$b.consumed" "$b.argv" "$b.mark" \
+  rm -f "$b.launch" "$b.void" "$b.consumed" "$b.argv" "$b.mark" "$b.prep" \
         "$b.sup" "$b.sup.start" "$b.sup.self" "$b.sup.self.start"
 }
 
@@ -55260,8 +55632,13 @@ gate_clause_exec_detach_start() {
     rm -f "$b.void"
     mv -n "$b.launch" "$b.void" 2>/dev/null || true
     if [ -f "$b.void" ] && [ ! -e "$b.launch" ]; then
-      gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+      if gate_clause_exec_own_path "$GATE_CLAUSE_EXEC_PATH"; then
+        gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+      else
+        warn "clause-exec: 실행 트리 자리 $GATE_CLAUSE_EXEC_PATH 가 링크로 바뀌어 있어 지우지 않습니다"
+      fi
       gate_clause_exec_records_drop "$id" "$k"
+      GATE_CLAUSE_EXEC_PREP=''; GATE_CLAUSE_EXEC_COPIED=''
       gate_clause_exec_row '-' '기동 실패' '아니오' '-' "분리 실행기를 띄우지 못했다(기동 도우미 rc=$drc) — 명령을 돌리지 않았다" "$*" \
         "분리=예" "시작=$a"
       warn "clause $id: the detached runner could not be started (helper rc=$drc) — nothing was run"
@@ -55287,6 +55664,10 @@ gate_clause_exec_from_start() {
   # main worktree, the run, the clause and the round, never read from the row.
   # Exit 3 when the row does not name a target with a main worktree.
   local r="$1" main
+  # No preparation has run in this process yet: a row written before it
+  # carries `-` in both of its fields.
+  GATE_CLAUSE_EXEC_PREP=''
+  GATE_CLAUSE_EXEC_COPIED=''
   GATE_CLAUSE_EXEC_ID=$(gate_row_field "$r" '절')
   GATE_CLAUSE_EXEC_ROUND=$(gate_row_field "$r" '회차')
   GATE_CLAUSE_EXEC_SHA=$(gate_row_field "$r" '명령 sha256')
@@ -55375,6 +55756,7 @@ gate_clause_exec_detached_run() {
   # gate_clause_exec_detached_run <alias> <clause id> <round> <token> — the
   # command and the rows, after the token was consumed.
   local al="$1" id="$2" k="$3" tok="$4" b start a lim out rc=0 t1 t2 over='아니오' after gist mark cpid w n
+  local ran=0 pt1
   local -a argv=()
   b="$RUN_DIR/clause-exec/$id#$k"
   start=$(gate_clause_exec_start_rows "$id" | gate_rows_field_eq '회차' "$k" | sed '/^$/d' | tail -1)
@@ -55438,44 +55820,87 @@ gate_clause_exec_detached_run() {
   trap 'gate_clause_exec_detached_sig 2' INT
   trap 'gate_clause_exec_detached_sig 1' HUP
   GATE_CLAUSE_EXEC_RUNNING=1
-  t1=$(date +%s)
-  ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
-    gate_run_readonly gate_metrics_timed "$lim" "${GATE_CLAUSE_EXEC_ARGV[@]}" >"$out" 2>&1 ) &
+  # THE PREPARATION GOES FIRST, in the background like the command and waited
+  # for by the same loop, under the start row's limit; the command gets what
+  # the preparation left of it.
+  pt1=$(date +%s)
+  ( trap ':' TERM INT HUP; umask 077
+    gate_clause_exec_prepare_body "$al" "$out" "$lim" "$mark" "$b.prep" ) &
   cpid=$!
-  # A trapped signal makes `wait` return above 128 at once while the command
-  # goes on, so such a wait is taken again; a wait no signal interrupted is the
-  # command's end. Whether the child is alive is not asked here — that
-  # judgement lives in liveness.sh alone — and each repeat needs a new signal,
-  # so the loop ends.
   while :; do
     rc=0; n=$GATE_CLAUSE_EXEC_SIGS
     wait "$cpid" || rc=$?
     [ "$GATE_CLAUSE_EXEC_SIGS" != "$n" ] && [ "$rc" -gt 128 ] || break
   done
-  t2=$(date +%s)
+  rc=0
+  gate_clause_exec_prepare_read "$b.prep"
+  rm -f "$b.prep"
+  [ -n "$GATE_CLAUSE_EXEC_SIG" ] || case "$GATE_CLAUSE_EXEC_PREP" in
+    없음|성공) gate_clause_exec_prepare_check "$al" ;;
+  esac
+  lim=$(( lim - ($(date +%s) - pt1) ))
+  if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
+    :
+  else
+    case "$GATE_CLAUSE_EXEC_PREP" in
+      없음|성공)
+        if [ "$lim" -le 0 ]; then
+          GATE_CLAUSE_EXEC_PREP='한도 초과'; rc=143; over='예'
+        else
+          ran=1
+          t1=$(date +%s)
+          ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
+            gate_run_readonly gate_metrics_timed "$lim" "${GATE_CLAUSE_EXEC_ARGV[@]}" >>"$out" 2>&1 ) &
+          cpid=$!
+          # A trapped signal makes `wait` return above 128 at once while the
+          # command goes on, so such a wait is taken again; a wait no signal
+          # interrupted is the command's end. Whether the child is alive is not
+          # asked here — that judgement lives in liveness.sh alone — and each
+          # repeat needs a new signal, so the loop ends.
+          while :; do
+            rc=0; n=$GATE_CLAUSE_EXEC_SIGS
+            wait "$cpid" || rc=$?
+            [ "$GATE_CLAUSE_EXEC_SIGS" != "$n" ] && [ "$rc" -gt 128 ] || break
+          done
+          t2=$(date +%s)
+        fi ;;
+      '한도 초과') rc=143; over='예' ;;
+      *) rc='준비 실패' ;;
+    esac
+  fi
   GATE_CLAUSE_EXEC_RUNNING=''
   rm -f "$b.mark"
   if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
-    rc=143
-  elif [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((lim - 1)) ]; then
+    rc=143; over='아니오'
+  elif [ "$ran" = "1" ] && [ "$rc" = "143" ] && [ $((t2 - t1)) -ge $((lim - 1)) ]; then
     over='예'
   fi
+  [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ] || gate_clause_exec_unrun_tail "$out"
   chmod 600 "$out" 2>/dev/null || true
   # A RUN THAT ALREADY ENDED TAKES NO ROW: its ledger is closed. The limit is
   # cut before the deadline, so only a person ending the run leads here.
   if [ -s "$RUN_DIR/done" ]; then
     log "clause-run: 런이 이미 끝나 절 $id 회차 $k 의 행을 쓰지 않습니다 (종료 코드 $rc, 출력 $out)"
   else
-    [ "$rc" = "0" ] || gate_clause_exec_failure_row "$al" "${GATE_CLAUSE_EXEC_GRADED:--}" "$rc"
-    after=$(gate_clause_exec_head_after)
+    if [ "$rc" = '준비 실패' ]; then
+      gate_clause_exec_failure_row "$al" "${GATE_CLAUSE_EXEC_GRADED:--}" "$rc" "준비=$GATE_CLAUSE_EXEC_PREP"
+    elif [ "$rc" != "0" ]; then
+      gate_clause_exec_failure_row "$al" "${GATE_CLAUSE_EXEC_GRADED:--}" "$rc"
+    fi
+    if [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
+      after=$(gate_clause_exec_head_after)
+    else
+      after='-'
+    fi
     gist=$(gate_clause_exec_gist "$out")
     gate_clause_exec_row "$out" "$rc" "$over" "$after" "$gist" "${argv[*]}" "분리=예" "시작=$a"
   fi
   gate_clause_exec_cleanup
   trap - TERM INT HUP
   if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
-    log "clause-run: 명령이 도는 동안 신호 $GATE_CLAUSE_EXEC_SIG 를 받았습니다 — 행을 쓰고 실행 트리를 지웠습니다"
+    log "clause-run: 준비나 명령이 도는 동안 신호 $GATE_CLAUSE_EXEC_SIG 를 받았습니다 — 행을 쓰고 실행 트리를 지웠습니다"
   fi
+  [ "$rc" = '준비 실패' ] && return 1
   return "$rc"
 }
 
@@ -55520,8 +55945,11 @@ gate_clause_exec_reap() {
         fi
       fi
       if [ -e "$GATE_CLAUSE_EXEC_PATH" ] || [ -L "$GATE_CLAUSE_EXEC_PATH" ]; then
-        gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH" \
-          && gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+        if ! gate_clause_exec_own_path "$GATE_CLAUSE_EXEC_PATH"; then
+          warn "clause-exec 거두기: 실행 트리 자리 $GATE_CLAUSE_EXEC_PATH 가 링크로 바뀌어 있어 지우지 않습니다"
+        elif gate_clause_exec_listed "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"; then
+          gate_apply_worktree_drop "$GATE_CLAUSE_EXEC_ROOT" "$GATE_CLAUSE_EXEC_PATH"
+        fi
       fi
       gate_clause_exec_records_drop "$id" "$k"
     ) || true

@@ -12059,9 +12059,18 @@ esac
 n_plan=$(grep -c '^- `blocked` ' "$FX_LEDGER" 2>/dev/null || true)
 check "그 예고는 사유=강제 표면 이동 행을 남기지 않는다" "$n_plan" "$n_before"
 
+# The exec below runs as a STAGE (`CC_PIPELINE_SEGMENT=SP`), and a stage's
+# digest is compared against the stage projection of the progress vector, not
+# the router's full vector. So the digest it presents is read under the same
+# stage markers, the way a real stage gets it. Read without them, the value only
+# matches while no other segment row is in the shared fixture ledger — once an
+# earlier section in the same process has left one (section 6 leaves SD1), the
+# two vectors differ and the exec is refused as stale (exit 4) before the
+# surface check this section asserts is ever reached.
+HH7S() { CC_PIPELINE_SEGMENT=SP CC_PIPELINE_TARGET=infra HH7; }
 out=$(cd "$WT" && XDG_STATE_HOME="$STATE7" CC_PIPELINE_SEGMENT=SP CC_PIPELINE_TARGET=infra \
       gate_inproc exec --manifest "$FX_MANIFEST" --target infra --segment SP --cutpoint 커밋 \
-      --surface 읽기 --snapshot-digest "$(HH7)" --rationale x -- ls 2>&1); rc=$?
+      --surface 읽기 --snapshot-digest "$(HH7S)" --rationale x -- ls 2>&1); rc=$?
 if [ "$rc" = "7" ]; then
   ok "표면이 움직이면 종료 코드 7 이다"
   case "$out" in
@@ -12076,7 +12085,7 @@ if [ "$rc" = "7" ]; then
   fi
   out=$(cd "$WT" && XDG_STATE_HOME="$STATE7" CC_PIPELINE_SEGMENT=SP CC_PIPELINE_TARGET=infra \
         gate_inproc exec --manifest "$FX_MANIFEST" --target infra --segment SP --cutpoint 커밋 \
-        --surface 읽기 --snapshot-digest "$(HH7)" --rationale x -- ls 2>&1) || true
+        --surface 읽기 --snapshot-digest "$(HH7S)" --rationale x -- ls 2>&1) || true
   n_twice=$(grep -c '^- `blocked` ' "$FX_LEDGER" 2>/dev/null || true)
   check "같은 조건을 반복 기록하지 않는다" "$n_twice" "$n_after"
   # 표면 이동은 런을 끝내는 행이라 종료 토큰을 싣는다.
@@ -44221,6 +44230,326 @@ sap_ans "$CAP_DIR/halt/SAQ#5.md" 좌석
 saq_refused "park 뒤의 승계" 'was parked'
 check "34t: park 뒤에는 승계되지 않는다" "$rc" "3"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SAQ_PREV_AR"
+
+# --- 34qy. 종료 절 실행의 준비 — 복사 · 준비 명령 · 두 번째 깨끗함 확인 · 맨 이름 래퍼 ---
+# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only, gate_clause_exec_checkout, gate_clause_exec_own_path | anchors: 34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다, 34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다 ---
+#
+# A TARGET MAY DECLARE WHAT ITS EXECUTION TREE NEEDS BEYOND THE FIXED COMMIT:
+# `실행 복사` names untracked files of the main worktree copied to the same
+# relative path, and `실행 준비` names one command run in the tree before every
+# clause command, opened by its own `사전 인가` row. The gate checks again that
+# the tree is the fixed commit plus the declared copies and that the command
+# word is found; any of those failing before the command starts writes a
+# `종료 코드=준비 실패` row, which the run-again rule takes once more. A shell
+# wrapper named by a bare word runs as `./<word>`, so a wrapper reading its own
+# directory from `$0` finds it.
+CX_SEC=34qy
+QY_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QY_PREV_RO="${CC_GATE_TOKEN_RO-}"; QY_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=qy-ro-fixture
+QY_STORE="$WORK/qy-store"; mkdir -p "$QY_STORE"
+qy_row() { cap_rows '종료 절 실행' | grep -F "| 절=$1 |" | tail -1; }
+qy_nrows() { { cap_rows '종료 절 실행' | grep -cF "| 절=$1 |" || true; }; }
+qy_out() { cat "$CAP_OUT" 2>/dev/null; }
+qy_ran() { [ -e "$QY_STORE/$1" ] && printf 돌았다 || printf 안돌았다; }
+qy_target_fields() {  # qy_target_fields <필드…> — the infra row carries them; the target map digest follows
+  local line nd f add=''
+  for f in "$@"; do add="$add | $f"; done
+  : > "$CAP_NM.t"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '- `target`'*별칭=infra*) line="$line$add" ;; esac
+    printf '%s\n' "$line" >> "$CAP_NM.t"
+  done < "$CAP_NM"
+  mv "$CAP_NM.t" "$CAP_NM"
+  nd=$(cd "$WT" && bash -c '
+    CC_ORCH_SOURCE_ONLY=1 . "'"$repo_root"'/plugins/cc-cmds/orchestrator/run.sh"
+    MANIFEST="'"$CAP_NM"'"
+    canonical_targets | shasum -a 256 | cut -d" " -f1')
+  : > "$CAP_NM.t"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '**대상 맵 다이제스트**: '*) line="**대상 맵 다이제스트**: $nd" ;; esac
+    printf '%s\n' "$line" >> "$CAP_NM.t"
+  done < "$CAP_NM"
+  mv "$CAP_NM.t" "$CAP_NM"
+}
+qy_commit() {
+  # qy_commit <부모> <경로…> — a commit of the parent with those paths of the
+  # target worktree added, through an index of its own, as cx_commit does.
+  local p="$1"; shift
+  (cd "$CX_TWT" && export GIT_INDEX_FILE="$WORK/qy-index" && rm -f "$GIT_INDEX_FILE" \
+     && git read-tree "$p" && git add -- "$@" \
+     && t=$(git write-tree) && rm -f "$GIT_INDEX_FILE" \
+     && git commit-tree "$t" -p "$p" -m qy-scripts)
+}
+qy_order() {  # qy_order <파일> — 순서맞음 when the preparation's output, its end line and the command's output come in that order
+  awk '/^prep-out$/ && !a { a = NR } /^\[clause-exec\] 준비 끝 rc=0$/ && !b { b = NR } /^cmd-done$/ && !c { c = NR }
+       END { print (a && b && c && a < b && b < c) ? "순서맞음" : "순서틀림 " a "/" b "/" c }' "$1" 2>/dev/null
+}
+
+# ---- 준비와 복사가 있는 대상 ----
+# The rows that name a script by the main worktree's absolute path need the
+# manifest in a directory of its own, as 34qt places them.
+cx_fx_hook() {
+  local twt
+  mkdir -p "$WORK/qy-nm"
+  mv "$CAP_NM" "$WORK/qy-nm/" && CAP_NM="$WORK/qy-nm/${CAP_NM##*/}"
+  twt=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+  twt=${twt%/}
+  cx_auth_row '- `종료 절` | id=E8 | 문면=준비 실패 뒤의 트리 밖 쓰기'
+  cx_auth_row "- \`사전 인가\` | 형태=bash $twt/scripts/qy-tw.sh | 표면=트리밖쓰기 | 도달=dev | 사유=트리 밖 표지 쓰기"
+  qy_target_fields '실행 준비=sh scripts/qy-prep.sh' '실행 복사=qy-local.env'
+}
+cx_fx RQYA '- `종료 절` | id=E1 | 문면=준비와 복사 뒤의 명령' \
+           '- `종료 절` | id=E2 | 문면=준비 실패 두 번' \
+           '- `종료 절` | id=E3 | 문면=준비 실패 뒤의 다른 명령' \
+           '- `종료 절` | id=E4 | 문면=추적 파일을 바꾸는 준비' \
+           '- `종료 절` | id=E5 | 문면=맨 이름 래퍼' \
+           '- `종료 절` | id=E6 | 문면=링크인 복사 원본' \
+           '- `종료 절` | id=E7 | 문면=읽기로 선언한 실행' \
+           '- `종료 절` | id=E9 | 문면=남은 트리의 무시 파일' \
+           '- `종료 절` | id=E10 | 문면=분리 실행의 준비' \
+           '- `종료 절` | id=E11 | 문면=머지 아래 절단점의 세그먼트' \
+           '- `종료 절` | id=E12 | 문면=시한을 다 쓴 준비' \
+           '- `종료 절` | id=E13 | 문면=행 없는 준비' \
+           '- `종료 절` | id=E14 | 문면=닫힌 플래그 뒤의 래퍼' \
+           '- `종료 절` | id=E15 | 문면=링크인 실행 트리 자리' \
+           '- `사전 인가` | 형태=sh scripts/qy-prep.sh | 사유=실행 준비' \
+           '- `사전 인가` | 형태=sh scripts/qy-cmd.sh | 사유=준비 뒤 명령' \
+           '- `사전 인가` | 형태=bash qy-wrap | 사유=맨 이름 래퍼' \
+           '- `사전 인가` | 형태=bash -x qy-wrap | 사유=닫힌 플래그 뒤의 래퍼'
+unset -f cx_fx_hook
+check "34qy: 픽스처의 대상 행이 실행 준비와 실행 복사를 싣는다" \
+  "$(grep -c '^- `target` | 별칭=infra .*| 실행 준비=sh scripts/qy-prep.sh | 실행 복사=qy-local.env$' "$CAP_NM")" "1"
+cx_script qy-prep.sh "echo prep-out
+if [ -e '$QY_STORE/prep-fail' ]; then exit 5; fi
+if [ -e '$QY_STORE/prep-touch' ]; then echo changed >> scripts/qy-cmd.sh; fi
+if [ -e '$QY_STORE/prep-sleep' ]; then sleep 1200; fi
+: > '$QY_STORE/prep-ran'"
+cx_script qy-cmd.sh 'if [ -e qy-local.env ]; then echo "env=$(cat qy-local.env)"; else echo env=없음; fi
+if [ -e scripts/qy-ignored ]; then echo ignored=있음; else echo ignored=없음; fi
+echo cmd-done'
+cx_script qy-tw.sh ": > '$QY_STORE/tw-ran'
+echo tw-done"
+cx_script .gitignore 'qy-ignored'
+printf '%s\n' 'cd "${0%/*}" || exit 9' 'echo "wrap-dir=$(pwd -P)"' > "$CX_TWT/qy-wrap"
+printf '%s\n' 'local-value' > "$CX_TWT/qy-local.env"
+CX_MADE="${CX_MADE:-} $CX_TWT/qy-wrap $CX_TWT/qy-local.env"
+QY_M=$(qy_commit HEAD scripts qy-wrap)
+cx_merged QYM "$QY_M"
+qy_twt=${CX_TWT%/}
+
+# A `완료` row of this run with no merge commit and a hex `커밋` — what a
+# cutpoint below merge leaves — is the segment's end commit, `트리=세그먼트`.
+QY_SC=$(qy_commit "$QY_M" scripts)
+hw_row '자율 승인' kind=segment 결정=채택 대상=infra 세그먼트=YC
+hw_row segment 교대=0 id=YC 워크트리=- 상태=완료 선행=없음 "커밋=$QY_SC"
+cx_exec E11 워크트리쓰기 -- 트리=YC sh scripts/qy-cmd.sh
+qy_r=$(qy_row E11)
+check "34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다" \
+  "$rc|$(row_field "$qy_r" '트리')|$(row_field "$qy_r" '트리 출처')|$(row_field "$qy_r" '커밋')" "0|세그먼트|YC|$QY_SC"
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+hw_row '자율 승인' kind=segment 결정=채택 대상=infra 세그먼트=YD
+hw_row segment 교대=0 id=YD 워크트리=- 상태=완료 선행=없음
+qy_n0=$(cx_n '종료 절 실행')
+cx_exec E11 워크트리쓰기 -- 트리=YD sh scripts/qy-cmd.sh
+check "34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다" \
+  "$rc|$(cx_n '종료 절 실행')|$(cx_trees)" "3|$qy_n0|0"
+
+# The copy, the preparation and the command, in that order in one output.
+rm -f "$QY_STORE/prep-ran"
+cx_exec E1 워크트리쓰기 -- sh scripts/qy-cmd.sh
+qy_r=$(qy_row E1)
+check "34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다" \
+  "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '준비')|$(row_field "$qy_r" '복사')|$(row_field "$qy_r" '요지')|$(qy_ran prep-ran)|$(cx_trees)" \
+  "0|0|성공|1|cmd-done|돌았다|0"
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+case "$(qy_out)" in
+  *'env=local-value'*) ok "34qy: 복사한 파일을 명령이 실행 트리에서 읽는다" ;;
+  *) bad "34qy: 복사한 파일을 명령이 실행 트리에서 읽는다" "$(qy_out)" ;;
+esac
+check "34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다" \
+  "$(qy_order "$(row_field "$qy_r" '출력')")" "순서맞음"
+
+# A preparation that fails before the command: no command, a row of its own,
+# one more run of the same command, then a person.
+: > "$QY_STORE/prep-fail"
+cx_exec E2 워크트리쓰기 -- sh scripts/qy-cmd.sh
+qy_r=$(qy_row E2)
+check "34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다" \
+  "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '준비')|$(row_field "$qy_r" '명령 뒤 HEAD')|$(row_field "$qy_r" '한도 초과')|$(cx_trees)" \
+  "1|준비 실패|실패:5|-|아니오|0"
+case "$(qy_out)" in
+  *cmd-done*) bad "34qy: 준비가 실패하면 명령 출력이 없다" "$(qy_out)" ;;
+  *) ok "34qy: 준비가 실패하면 명령 출력이 없다" ;;
+esac
+check "34qy: 준비 실패 행의 요지는 준비 값이다" "$(row_field "$qy_r" '요지')" "[clause-exec] 준비=실패:5"
+cx_exec E2 워크트리쓰기 -- sh scripts/qy-cmd.sh
+check "34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다" \
+  "$rc|$(qy_nrows E2)|$(row_field "$(qy_row E2)" '종료 코드')" "1|2|준비 실패"
+cx_exec E2 워크트리쓰기 -- sh scripts/qy-cmd.sh
+case "$rc|$(qy_nrows E2)|$msg" in
+  "3|2|"*'the preparation failed twice'*) ok "34qy: 준비가 두 번 실패한 절은 거절된다" ;;
+  *) bad "34qy: 준비가 두 번 실패한 절은 거절된다" "rc=$rc rows=$(qy_nrows E2) $msg" ;;
+esac
+cx_exec E3 워크트리쓰기 -- sh scripts/qy-cmd.sh
+rm -f "$QY_STORE/prep-fail"
+cx_exec E3 워크트리쓰기 -- sh scripts/qy-cmd.sh other
+case "$rc|$(qy_nrows E3)|$msg" in
+  "3|1|"*'a failed execution is not run again'*) ok "34qy: 준비 실패 뒤 다른 명령은 거절된다" ;;
+  *) bad "34qy: 준비 실패 뒤 다른 명령은 거절된다" "rc=$rc rows=$(qy_nrows E3) $msg" ;;
+esac
+
+# The second clean check: a tracked file the preparation changed.
+: > "$QY_STORE/prep-touch"
+cx_exec E4 워크트리쓰기 -- sh scripts/qy-cmd.sh
+rm -f "$QY_STORE/prep-touch"
+qy_r=$(qy_row E4)
+check "34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다" \
+  "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '준비')|$(cx_trees)" "1|준비 실패|트리 변경|0"
+
+# A copy source that is a link is not copied.
+mv "$CX_TWT/qy-local.env" "$QY_STORE/qy-local.env"
+ln -s "$QY_STORE/qy-local.env" "$CX_TWT/qy-local.env"
+cx_exec E6 워크트리쓰기 -- sh scripts/qy-cmd.sh
+rm -f "$CX_TWT/qy-local.env" && mv "$QY_STORE/qy-local.env" "$CX_TWT/qy-local.env"
+qy_r=$(qy_row E6)
+case "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '준비')|$(row_field "$qy_r" '복사')|$(cat "$CAP_ERR")" in
+  "1|준비 실패|복사 실패|0|"*'qy-local.env — 메인 워크트리의 원본이 링크가 아닌 일반 파일이 아닙니다'*)
+    ok "34qy: 링크인 복사 원본은 복사 실패 로 남는다" ;;
+  *) bad "34qy: 링크인 복사 원본은 복사 실패 로 남는다" "rc=$rc $qy_r $msg" ;;
+esac
+
+# A root wrapper named by a bare word runs as `./<word>`.
+cx_exec E5 워크트리쓰기 -- bash qy-wrap
+qy_r=$(qy_row E5)
+check "34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다" \
+  "$rc|$(row_field "$qy_r" '경로 이전')|$(row_field "$qy_r" '명령')" "0|./qy-wrap|bash qy-wrap"
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+cx_exec E14 워크트리쓰기 -- bash -x qy-wrap
+check "34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다" \
+  "$rc|$(row_field "$(qy_row E14)" '경로 이전')" "0|./qy-wrap"
+cx_exec E14 워크트리쓰기 -- bash -c qy-wrap
+check "34qy: bash -c 낱말은 옮기지 않고 행 없이 거절된다" "$rc|$(qy_nrows E14)|$(cx_trees)" "3|1|0"
+
+# The preparation's authorization is its own row, whatever the command declares.
+rm -f "$QY_STORE/prep-ran"
+cx_exec E7 읽기 -- sh scripts/qy-cmd.sh
+check "34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다" \
+  "$rc|$(row_field "$(qy_row E7)" '준비')|$(qy_ran prep-ran)" "0|성공|돌았다"
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+
+# A tree left at the clause-and-round path at the fixed commit is reused, and
+# what is ignored in it is removed before the copy.
+QY_P9="$qy_twt-run-RQYA-cx-E9-1"
+( cd "$CX_TWT" && git worktree add -q --detach "$QY_P9" "$QY_M" ) >/dev/null 2>&1
+: > "$QY_P9/scripts/qy-ignored"
+cx_exec E9 워크트리쓰기 -- sh scripts/qy-cmd.sh
+case "$rc|$(qy_out)|$(cx_trees)" in
+  "0|"*'ignored=없음'*"|0") ok "34qy: 재사용한 실행 트리의 무시 파일은 지워진다" ;;
+  *) bad "34qy: 재사용한 실행 트리의 무시 파일은 지워진다" "rc=$rc $(qy_out) trees=$(cx_trees) $msg" ;;
+esac
+
+# A link at the clause-and-round path is never followed: the worktree it names
+# sits at the fixed commit with nothing tracked changed, so without the link
+# check the reuse clean would remove that worktree's ignored file.
+QY_LW="$WORK/qy-linked"
+( cd "$CX_TWT" && git worktree add -q --detach "$QY_LW" "$QY_M" ) >/dev/null 2>&1
+: > "$QY_LW/scripts/qy-ignored"
+QY_P15="$qy_twt-run-RQYA-cx-E15-1"
+ln -s "$QY_LW" "$QY_P15"
+cx_exec E15 워크트리쓰기 -- sh scripts/qy-cmd.sh
+case "$rc|$(qy_nrows E15)|$( [ -e "$QY_LW/scripts/qy-ignored" ] && printf 남음 || printf 사라짐)|$( [ -L "$QY_P15" ] && printf 링크남음 || printf 링크사라짐)|$( [ -d "$QY_LW" ] && printf 트리남음 || printf 트리사라짐)|$msg" in
+  "3|0|남음|링크남음|트리남음|"*'가 링크이거나 링크를 거쳐 다른 곳을 가리킵니다'*)
+    ok "34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다" ;;
+  *) bad "34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다" \
+       "rc=$rc rows=$(qy_nrows E15) $(ls -a "$QY_LW/scripts" 2>&1 | tr '\n' ' ') $msg" ;;
+esac
+rm -f "$QY_P15"
+( cd "$CX_TWT" && git worktree remove --force "$QY_LW" ) >/dev/null 2>&1 || rm -rf "$QY_LW"
+
+# An off-tree write whose preparation failed wrote nothing, so its run again is
+# not held to a re-read.
+: > "$QY_STORE/prep-fail"
+cx_exec E8 트리밖쓰기 --reach dev -- bash "$qy_twt/scripts/qy-tw.sh"
+rm -f "$QY_STORE/prep-fail"
+qy_r=$(qy_row E8)
+check "34qy: 준비가 실패한 트리밖쓰기 실행은 축2=트리밖쓰기 의 준비 실패 행이다" \
+  "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '축2')|$(qy_ran tw-ran)" "1|준비 실패|트리밖쓰기|안돌았다"
+[ "$rc" = "1" ] || printf '  34qy: %s\n' "$msg"
+cx_exec E8 트리밖쓰기 --reach dev -- bash "$qy_twt/scripts/qy-tw.sh"
+check "34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다" \
+  "$rc|$(qy_nrows E8)|$(row_field "$(qy_row E8)" '종료 코드')|$(qy_ran tw-ran)" "0|2|0|돌았다"
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+
+# A preparation that spends the limit: the command never starts.
+: > "$QY_STORE/prep-sleep"
+export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=3
+cx_exec E12 워크트리쓰기 -- sh scripts/qy-cmd.sh
+unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS
+rm -f "$QY_STORE/prep-sleep"
+qy_r=$(qy_row E12)
+check "34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다" \
+  "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '한도 초과')|$(row_field "$qy_r" '준비')|$(row_field "$qy_r" '명령 뒤 HEAD')|$(cx_trees)" \
+  "143|143|예|한도 초과|-|0"
+
+# The detached runner prepares in the same order.
+export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
+export CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS=120
+cx_exec E10 워크트리쓰기 -- 분리=예 sh scripts/qy-cmd.sh
+unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+qy_settled() { [ "$(cx_nof '종료 절 실행' E10)" = "1" ] && [ -z "$(cx_keys)" ]; }
+wait_until qy_settled || bad "34qy: 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qy_r=$(qy_row E10)
+check "34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다" \
+  "$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '분리')|$(row_field "$qy_r" '준비')|$(qy_order "$(row_field "$qy_r" '출력')")" \
+  "0|예|성공|순서맞음"
+
+# A preparation no row names whole runs nothing and leaves no row.
+awk '!/^- `사전 인가` \| 형태=sh scripts\/qy-prep\.sh \|/' "$CAP_NM" > "$CAP_NM.t" && mv "$CAP_NM.t" "$CAP_NM"
+rm -f "$QY_STORE/prep-ran"
+cx_exec E13 워크트리쓰기 -- sh scripts/qy-cmd.sh
+case "$rc|$(qy_nrows E13)|$(qy_ran prep-ran)|$(cx_trees)|$msg" in
+  "3|0|안돌았다|0|"*'needs a 사전 인가 row that names it whole'*|[12]"|0|안돌았다|0|"*'실행 준비'*)
+    ok "34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다" ;;
+  *) bad "34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다" "rc=$rc rows=$(qy_nrows E13) $msg" ;;
+esac
+
+# ---- 추적되는 링크 아래의 복사 ----
+cx_fx_hook() { qy_target_fields '실행 복사=scripts/qy-ld/x.env'; }
+cx_fx RQYB '- `종료 절` | id=F1 | 문면=링크 상위 아래의 복사' \
+           '- `사전 인가` | 형태=sh scripts/qy-cmd.sh | 사유=복사 뒤 명령'
+unset -f cx_fx_hook
+mkdir -p "$CX_TWT/scripts/qy-real" && printf '%s\n' x > "$CX_TWT/scripts/qy-real/x.env"
+ln -s qy-real "$CX_TWT/scripts/qy-ld"
+QY_MB=$(qy_commit HEAD scripts qy-wrap)
+cx_merged QYB "$QY_MB"
+cx_exec F1 워크트리쓰기 -- sh scripts/qy-cmd.sh
+qy_r=$(qy_row F1)
+case "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '준비')|$(cat "$CAP_ERR")" in
+  "1|준비 실패|복사 실패|"*'도착 경로의 상위 scripts/qy-ld 가 링크이거나 디렉터리가 아닙니다'*)
+    ok "34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다" ;;
+  *) bad "34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다" "rc=$rc $qy_r $msg" ;;
+esac
+
+# ---- 사본 ----
+qy_body() { awk -v n="$2" 'index($0, n "() {") == 1 { f = 1; next } f && /^}/ { exit } f' "$1"; }
+qy_rule_b=$(qy_body "$repo_root/plugins/cc-cmds/orchestrator/rules/사전-인가-대조.sh" closed_flags_only)
+qy_gate_b=$(qy_body "$repo_root/plugins/cc-cmds/orchestrator/gate.sh" gate_closed_flags_only)
+if [ -n "$qy_rule_b" ] && [ "$qy_rule_b" = "$qy_gate_b" ]; then
+  ok "34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다"
+else
+  bad "34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다" "규칙=$(printf '%s' "$qy_rule_b" | wc -l) 게이트=$(printf '%s' "$qy_gate_b" | wc -l)"
+fi
+
+rm -f "$CX_TWT/scripts/qy-ld"; rm -rf "$CX_TWT/scripts/qy-real"
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" 2>/dev/null || true
+unset CX_MADE
+( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+if [ -n "$QY_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QY_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QY_PREV_AR"
 
 # --- 34qh. 종단 뒤 절의 이관 정산 — 게이트가 남김 목록 사본을 근거로 쓴다 ---
 # --- section: 34qh | group: cone | covers: act, snapshot, shift-halt, clause-exec, check_manifest, gate_done_conditions, leftovers, handoff, gate_relay_route | anchors: 34qh: 근거 처분을 단 절은 문면이 런 보고서를 말해도 종단 뒤가 아니고 이관이 거절된다, 34qh: 표지 절과 문면 절의 근거 시점은 종단 뒤이고 보통 절은 null 이다, 34qh: 종단 뒤 절의 종료 절 근거 요청은 거절된다, 34qh: 종단 뒤 절의 clause-exec 는 거절된다, 34qh: 종단 뒤 절의 충족은 중단 답 줄을 인용해도 거절된다, 34qh: 근거를 넘긴 이관은 어휘 오류다, 34qh: 첫 이관이 clause-handover 를 모드 700 으로 만든다, 34qh: 이관 행의 sha256 이 사본의 sha256 과 같다, 34qh: 이관 절이 done 줄에 실린다, 34qh: 음성 고정물의 두 절은 근거 시점이 null 이고 이관이 거절된다, 34qh: 열린 근거 요청이 있는 절의 이관은 거절되고 사본을 쓰지 않는다, 34qh: 판독기 run-leftovers.sh 가 실패하면 이관은 종료 절 행도 사본도 남기지 않는다, 34qh: 판독기 실패의 거절 줄은 정해진 머리로 시작하고 종료 코드와 표준 오류 첫 줄을 싣는다, 34qh: 판독기 실패는 이관 실패 행 하나를 교대 서수와 거절 줄로 남긴다, 34qh: 이관 실패 행 하나 뒤의 불가능은 거절되고 이관을 가리킨다, 34qh: 판독기 연속 실패 뒤 불가능 정산의 done 줄은 무효화다, 34qh: 심볼릭 링크인 clause-handover 에서 이관은 거절된다, 34qh: 불가능은 절마다 마지막 두 이관 실패 행이 이어진 두 교대일 때만 받아들여진다, 34qh: 승인을 든 보류 절의 이관은 머리 없이 거절되고 사본도 이관 실패 행도 없다, 34qh: 실제 판독기의 실패 이유와 sha256·사본 쓰기 실패가 정해진 머리로 거절된다, 34qh: 한 교대에서 실패한 여러 절이 절마다 이관 실패 행 하나를 남긴다, 34qh: 앞선 두 교대에 이미 행이 있는 절뿐이면 재기동하지 않는다, 34qh: 판독기 실패 뒤 중단 인계 행에 게이트가 이관 재기동=예 를 싣고 상한 안에 쓴다, 34qh: relay 는 표시된 중단 인계 뒤 다음 교대를 사유=중단 으로 한 번 띄우고 표시 없는 인계에서 멈춘다, 34qh: 무효화 done 줄은 불가능 절 뒤에 이관 절을 싣는다, 34qh: P0 잔존 무효화 done 줄도 이관 절을 싣는다, 34qh: 교대 지침과 리드 사본이 이관 판독기 실패 규칙을 싣는다 ---
