@@ -685,9 +685,10 @@ cc_notify_wait_reconcile() {
   # the ledger, and <keep> is what waits by that read.
   #
   # ONLY A KEY LISTED BEFORE THE READ IS TAKEN OFF. The pass reads a copy of the
-  # ledger taken at its head, and the gate and the seat keep changing the list
-  # while the pass runs: an approval the gate opens writes its ledger row and
-  # then goes on the list, and the seat marks what it asks `물음`. A key that
+  # ledger taken at its head, and the seat keeps changing the list while the
+  # pass runs: its question hook puts what it asks on the list as `물음`, after
+  # the approval's ledger row was written (the watcher's own pass is the one
+  # that lists an approval as `대기`). A key that
   # reached the list after <before> was taken is absent from the copy for that
   # reason alone, not because it closed, so it stays; the next pass reads it.
   # A key already on the list before the read was put there after its ledger
@@ -723,7 +724,15 @@ cc_notify_wait_ask() {
   # `approval-ask` with the body into the run's slot. It sounds only when the
   # slot has not rung since it was last cleared. A funnel attachment in
   # `CC_NOTIFY_ATTENTION_DETAIL` goes with the banner, or is dropped.
-  local body="${1:-}" detail="${CC_NOTIFY_ATTENTION_DETAIL:-}" f cur new keys q t
+  #
+  # AN APPROVAL KEY MARKED HERE IS ALSO WRITTEN TO `watch.listed-approvals`, the
+  # watcher's record of approvals that were on the list. The watcher never
+  # lists such an approval as `대기` again, so an approval the seat asked and
+  # got an answer to stays quiet while it is still open — even when the ask and
+  # the answer both fall between two watcher passes, and the watcher never saw
+  # the `물음` line. A shift halt record key (`shift-halt-*`) is the watcher's
+  # other marker's and is not written.
+  local body="${1:-}" detail="${CC_NOTIFY_ATTENTION_DETAIL:-}" f cur new keys q t k
   local CC_ATTENTION_MS CC_NOTIFY_WAIT_SOUND=once
   shift || true
   if [ "$#" -eq 0 ] || ! cc_notify_wait__ready; then
@@ -743,6 +752,11 @@ cc_notify_wait_ask() {
     NF > 0 { if ($1 in k) { $2 = "물음"; seen[$1] = 1 } print }
     END { for (i = 1; i <= m; i++) if (!(o[i] in seen)) { print o[i], "물음", ENVIRON["Q"]; seen[o[i]] = 1 } }' 2>/dev/null || true)
   cc_notify_wait__write "$new"
+  for k in "$@"; do
+    case "$k" in ''|shift-halt-*) continue ;; esac
+    grep -qxF -- "$k" "$RUN_DIR/watch.listed-approvals" 2>/dev/null \
+      || printf '%s\n' "$k" >> "$RUN_DIR/watch.listed-approvals" 2>/dev/null || true
+  done
   t=$(cc_notify_wait__tick)
   CC_ATTENTION_MS="$t"
   cc_notify_wait__mark approval-ask clear

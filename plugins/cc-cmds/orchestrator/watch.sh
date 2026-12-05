@@ -516,7 +516,21 @@ watch_gate_approval_read() {
   # asked. A judgment approval's row carries only an excerpt and its full text
   # is in the sidecar, so the gate's own reader, with its proof pair, is what
   # gives the bytes the router asks with. Stdin is closed and stderr dropped.
+  #
+  # THE PERSON-WAIT VERDICT (`gate_approval_waits_on_person`) READS MORE OF THE
+  # RUN. The plan's visual publish step is read from `MANIFEST`, and the visual
+  # approval predicate does not hold while `DOC` is empty, so the child shell
+  # sets both. `MANIFEST` is the last `manifest=` line of the run's `seat-call`,
+  # as `gate_failover_inputs` reads it; with none, the verdict is not asked and
+  # prints nothing, which the caller reads as `사람`. `DOC` comes from
+  # `derive_paths_from_manifest`, called as the gate calls it: that function
+  # also rewrites `BASE`, `GRANT` and `LEDGER`, so the three are put back after
+  # it, and on its failure `DOC` stays empty. The auto-resolution switch is the
+  # run's pinned value (`auto-resolve.pin`, written when the gate opened the
+  # run), never the environment this watcher inherited; a missing or unreadable
+  # pin reads as off, so a boundary approval goes the banner's way.
   local g="$WATCH_DIR/gate.sh" base
+  local mf="" pin=0
   case "$LEDGER" in
     */docs/pipeline-run/*) base=${LEDGER%/docs/pipeline-run/*} ;;
     *) return 0 ;;
@@ -527,19 +541,87 @@ watch_gate_approval_read() {
   [ -n "$base" ] && [ -r "$g" ] || return 0
   case "$1" in
     gate_approval_canon_question|gate_approval_attach_json) ;;
+    gate_approval_waits_on_person)
+      mf=$( { sed -n 's/^manifest=//p' "$RUN_DIR/seat-call" 2>/dev/null || true; } | tail -1)
+      [ -n "$mf" ] && [ -f "$mf" ] || return 0
+      case "$(sed -n '1p' "$RUN_DIR/auto-resolve.pin" 2>/dev/null || true)" in
+        1) pin=1 ;;
+      esac ;;
     *) return 0 ;;
   esac
   CC_GATE_SOURCE_ONLY=1 bash -c '
-    g=$1; base=$2; rid=$3; rd=$4; led=$5; fn=$6; id=$7
+    g=$1; base=$2; rid=$3; rd=$4; led=$5; fn=$6; id=$7; mf=$8; pin=$9
     set --
     . "$g" >/dev/null 2>&1 || exit 0
     set +e
     unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
     BASE=$base; RUN_ID=$rid; RUN_DIR=$rd; LEDGER=$led
     GRANT="$base/docs/pipeline-grant/$rid.md"
+    if [ -n "$mf" ]; then
+      MANIFEST=$mf
+      CC_CMDS_AUTOPILOT_AUTO_RESOLVE=$pin
+      DOC=""
+      kb=$BASE; kg=$GRANT; kl=$LEDGER
+      derive_paths_from_manifest >/dev/null 2>&1 || DOC=""
+      BASE=$kb; GRANT=$kg; LEDGER=$kl
+    fi
     "$fn" "$id"
-  ' watch-canon "$g" "$base" "$RUN_ID" "$RUN_DIR" "$LEDGER" "$1" "$2" </dev/null 2>/dev/null || true
+  ' watch-canon "$g" "$base" "$RUN_ID" "$RUN_DIR" "$LEDGER" "$1" "$2" "$mf" "$pin" </dev/null 2>/dev/null || true
   return 0
+}
+
+watch_approval_waits_on_person() {
+  # watch_approval_waits_on_person <승인 id> — the gate's person-wait verdict
+  # line for one approval, or nothing when it could not be read.
+  watch_gate_approval_read gate_approval_waits_on_person "$1"
+}
+
+watch_approval_issued_epoch() {
+  # watch_approval_issued_epoch <승인 id> — the approval's age base in epoch
+  # seconds: the last `발행 시각` any of its rows carried (the value
+  # `gate_approval_field <id> '발행 시각'` gives), or nothing. Not the last
+  # `상태=대기` row's: a `대기 철회` row puts the approval back to `대기` with a
+  # `관측 시각` and no `발행 시각`.
+  local at
+  at=$( { grep -E '^- `승인`' "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true; } \
+        | { grep -F "| 승인 id=$1 |" || true; } \
+        | tr '|' '\n' | sed -n 's/^ *발행 시각=//p' | sed 's/[[:space:]]*$//' | tail -1)
+  [ -n "$at" ] || return 0
+  cc_iso_to_epoch "$at"
+}
+
+watch_approval_judge() {
+  # watch_approval_judge <승인 id> <발행 epoch, or empty> <now epoch> — one line,
+  # `사람<TAB>` or `술어<TAB><cap base epoch>` (the base empty when no cap
+  # applies): the gate's person-wait verdict with the `STALL` cap on `술어`
+  # lines applied. Output that is empty or not a `술어` line is `사람`. The two
+  # publish-wait lines take no cap. Any other `술어` line is `사람` once its base
+  # is `STALL` old or older — the ` · 상한 기점=<ISO>` it carries, `사람` when
+  # that does not parse, else the approval's `발행 시각`, and no cap when that
+  # cannot be read either.
+  local raw base ep
+  raw=$(watch_approval_waits_on_person "$1" | sed -n '1p')
+  case "$raw" in
+    '술어'*) : ;;
+    *) printf '사람\t\n'; return 0 ;;
+  esac
+  case "$raw" in
+    '술어 — 시각 발행 단계의 판정이 닫는다'|'술어 — 시각 발행 단계의 정지 기록이 사람에게 간다')
+      printf '술어\t\n'; return 0 ;;
+  esac
+  case "$raw" in
+    *' · 상한 기점='*)
+      ep=$(cc_iso_to_epoch "${raw##* · 상한 기점=}")
+      case "$ep" in ''|*[!0-9]*) printf '사람\t\n'; return 0 ;; esac
+      base=$ep ;;
+    *) base=${2:-} ;;
+  esac
+  case "$base" in ''|*[!0-9]*) printf '술어\t\n'; return 0 ;; esac
+  if [ "$base" -le $(( $3 - STALL )) ]; then
+    printf '사람\t%s\n' "$base"
+  else
+    printf '술어\t%s\n' "$base"
+  fi
 }
 
 nonterminal_segments() { cc_nonterminal_segments "${LEDGER_VIEW:-$LEDGER}"; }
@@ -1288,6 +1370,7 @@ pass() {
   local age live live_w pend nonterm run_age gate_idle size grew silent id newly stale
   local cause reason slug mk thr quiet relay_eff halts="" fo_wait="" ub line expiry="" now
   local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep wl_before
+  local ap_ids ap_cand ap_defer ap_judged ap_now ap_person ap_young ap_iss ap_v ap_t ap_d ap_b
   # THE PASS'S OWN CLOCK, read before any arm reads one. The expiry offers at
   # the end of the pass compare against this rather than against the clock at
   # the time they are made: on a loaded host a pass takes seconds, and a
@@ -1673,51 +1756,140 @@ EOF
 
   settle_stall_arm
 
-  # AN APPROVAL REACHES THE USER THE MOMENT IT IS ISSUED, whatever else is
-  # running. The condition below wants every segment settled first, which is
-  # structurally false at the instant an approval is written — the segment that
-  # triggered it is by definition still live. So the one event that exists to
-  # summon a person produced no signal on any channel, and the run waited all
-  # night for someone who had not been told.
+  # AN APPROVAL REACHES THE SEAT'S TERMINAL THE PASS IT IS FIRST SEEN, whatever
+  # else is running. The condition below wants every segment settled first,
+  # which is structurally false at the instant an approval is written — the
+  # segment that triggered it is by definition still live.
   #
   # KEYED BY THE ID SET, NOT BY THE COUNT. A count marker asks "have I announced
   # *this many* approvals", which is not the question: two approvals opening
   # while one closes leaves the count where it was, and the newly opened one
   # then reaches nobody. The ids are appended to one file, so an id already
-  # announced stays quiet even after it is resolved and reopened.
-  # EVERY NEW APPROVAL GOES ON THE RUN'S WAITING LIST, and the list draws the
-  # run's one waiting slot (`cc_notify_wait_add` in notify-run.sh): the run
-  # banner counts the waiting items and shows the newest one's question, and a
-  # new item rewrites it in place with a sound. Open approvals are the class
-  # with the longest delay by construction — a boundary approval is evaluated on
-  # every act, so one opened by a long stage waits out that whole stage — so the
-  # item goes on the list the pass the approval opens. This site is also the
-  # ONLY route a stage-opened approval has: the gate raises those as rows only.
+  # announced stays quiet even after it is resolved and reopened. The gate
+  # writes the id there itself when the seat opened the approval — its question
+  # was printed to the seat's own terminal by that call — so this line skips it.
   #
-  # The loud terminal line stays aggregate. It is one screen a person reads top
-  # to bottom, not a slot that is rewritten.
-  #
-  # THE ITEM'S QUESTION IS THE GATE'S CANONICAL QUESTION when it can be read
-  # (`승인 <id> — …`), else a line naming the id. No approval event leaves here:
-  # the run's slot keeps one unanswerable remote event, and an approval is
-  # answered remotely through the seat's dialog once it is asked.
+  # The loud terminal line stays aggregate, and it is not held back by anything
+  # below: it is the progress line a person sees while the banner waits.
   newly=0
-  for id in $(open_approval_ids); do
+  ap_ids=$(open_approval_ids)
+  for id in $ap_ids; do
     grep -qxF "$id" "$RUN_DIR/watch.announced-approvals" 2>/dev/null && continue
     printf '%s\n' "$id" >> "$RUN_DIR/watch.announced-approvals"
     newly=$((newly + 1))
-    w_attach=$(watch_approval_attach_json "$id")
-    w_canon=$(printf '%s' "$w_attach" | jq -r '.body // empty' 2>/dev/null || true)
-    case "$w_canon" in
-      "승인 $id — "*) : ;;
-      *) w_canon="승인 $id 이 답을 기다립니다" ;;
-    esac
-    cc_notify_wait_add "$id" "$w_canon" || true
   done
   if [ "$newly" -gt 0 ]; then
     announce "승인 대기 ${pend}건 — 런이 답을 기다립니다" \
              "세션으로 돌아가 답하면 그 자리에서 이어집니다"
   fi
+
+  # AN APPROVAL GOES ON THE RUN'S WAITING LIST HERE AND NOWHERE ELSE, as `대기`,
+  # and only when the run waits on a person for it now. The list draws the run's
+  # one waiting slot (`cc_notify_wait_add` in notify-run.sh); the gate's
+  # approval sites put nothing on it, and the seat's question hook marks what
+  # the seat actually asks `물음`.
+  #
+  # ONCE ON THE LIST, NEVER AGAIN. `watch.listed-approvals` holds every id that
+  # was on the list, as `대기` or `물음`: an id found on the list at the head of
+  # the pass (`wl_before`) is written there, and so is an id the seat asked
+  # (`cc_notify_wait_ask` writes it where it marks `물음`, so an ask and its
+  # answer that both fall between two passes count too). An approval the seat
+  # asked and got an answer to is not raised again while it stays open.
+  #
+  # ONLY AN APPROVAL ONLY A PERSON CLOSES GOES ON IT. The gate's
+  # `gate_approval_waits_on_person` reads `사람`, or a `술어 — …` line naming the
+  # other path that closes it — a `시각-승인` its predicate or the visual publish
+  # stage closes, a boundary approval the next act auto-resolves. A `술어` line
+  # holds at most `STALL`: counted from the line's ` · 상한 기점=<ISO>` when it
+  # carries one, else from the approval's `발행 시각`, it reads as `사람` once
+  # that old (`watch_approval_judge`). The two publish-wait lines are exempt:
+  # they stand only while that stage still has a path to the approval, and the
+  # person answers the stage's halt record then. An approval this cannot judge
+  # goes on the list, as before.
+  #
+  # HELD WHILE THE SEAT IS HELD, AS THE SHIFT HALT RECORDS BELOW ARE, BY ITS OWN
+  # COUNT. While a shift is alive or a relay is effective the seat has no turn
+  # to ask in, so `ap_defer` is 1 and nothing is listed — unless a candidate
+  # `STALL` old or older by its `발행 시각` judges `사람`, which ends the hold
+  # for every candidate of the pass. A candidate whose `발행 시각` cannot be read
+  # leaves that judgment. While the hold stands, each younger candidate offers
+  # its `발행 시각 + STALL` as this pass's expiry. Kept apart from `sh_defer`:
+  # one hold for both would let an old approval end the shift halt records'
+  # hold, whose rule is not this one's to change.
+  #
+  # A `술어` CANDIDATE IS JUDGED AGAIN WITHIN `STALL`. What turns it into `사람` —
+  # a visual verdict record, the document's sidecar — is not a ledger row and
+  # need not wake this watcher, so each such candidate offers `pass_t0 + STALL`,
+  # and a capped one also the moment its cap is reached. At most one judgment
+  # per approval per pass: a verdict read under the hold is reused below.
+  #
+  # THE ITEM'S QUESTION IS THE GATE'S CANONICAL QUESTION when it can be read
+  # (`승인 <id> — …`), else a line naming the id. No approval event leaves here:
+  # the run's slot keeps one unanswerable remote event, and an approval is
+  # answered remotely through the seat's dialog once it is asked.
+  ap_cand=""
+  for id in $ap_ids; do
+    grep -qxF "$id" "$RUN_DIR/watch.listed-approvals" 2>/dev/null && continue
+    case "
+$wl_before
+" in
+      *"
+$id
+"*)
+        printf '%s\n' "$id" >> "$RUN_DIR/watch.listed-approvals"
+        continue
+        ;;
+    esac
+    ap_cand="$ap_cand $id"
+  done
+  ap_defer=0
+  ap_judged=""
+  ap_now=${pass_t0:-}
+  case "$ap_now" in ''|*[!0-9]*) watch_now_into ap_now ;; esac
+  if [ -n "$ap_cand" ] && { cc_shift_is_live "$RUN_DIR" || [ "$relay_eff" = "1" ]; }; then
+    ap_person=0
+    ap_young=""
+    for id in $ap_cand; do
+      ap_iss=$(watch_approval_issued_epoch "$id")
+      case "$ap_iss" in ''|*[!0-9]*) continue ;; esac
+      if [ "$ap_iss" -le $((ap_now - STALL)) ]; then
+        ap_v=$(watch_approval_judge "$id" "$ap_iss" "$ap_now")
+        ap_judged="$ap_judged$id"$'\t'"$ap_v"$'\n'
+        [ "${ap_v%%$'\t'*}" != "사람" ] || ap_person=1
+      else
+        ap_young="$ap_young $((ap_iss + STALL))"
+      fi
+    done
+    if [ "$ap_person" = "0" ]; then
+      ap_defer=1
+      for ap_t in $ap_young; do watch_expiry_offer "$ap_t"; done
+    fi
+  fi
+  if [ "$ap_defer" = "0" ]; then
+    for id in $ap_cand; do
+      ap_v=$(printf '%s' "$ap_judged" | awk -F '\t' -v k="$id" '$1 == k { print $2 "\t" $3; exit }')
+      if [ -z "$ap_v" ]; then
+        ap_v=$(watch_approval_judge "$id" "$(watch_approval_issued_epoch "$id")" "$ap_now")
+        ap_judged="$ap_judged$id"$'\t'"$ap_v"$'\n'
+      fi
+      [ "${ap_v%%$'\t'*}" = "사람" ] || continue
+      w_attach=$(watch_approval_attach_json "$id")
+      w_canon=$(printf '%s' "$w_attach" | jq -r '.body // empty' 2>/dev/null || true)
+      case "$w_canon" in
+        "승인 $id — "*) : ;;
+        *) w_canon="승인 $id 이 답을 기다립니다" ;;
+      esac
+      cc_notify_wait_add "$id" "$w_canon" || true
+      printf '%s\n' "$id" >> "$RUN_DIR/watch.listed-approvals"
+    done
+  fi
+  while IFS=$'\t' read -r id ap_d ap_b; do
+    [ -n "$id" ] && [ "$ap_d" = "술어" ] || continue
+    watch_expiry_offer $((ap_now + STALL))
+    case "$ap_b" in ''|*[!0-9]*) : ;; *) watch_expiry_offer $((ap_b + STALL)) ;; esac
+  done <<EOF
+$ap_judged
+EOF
 
   # EVERY SHIFT HALT RECORD THAT WAITS FOR A PERSON GOES ON THE RUN'S WAITING
   # LIST, keyed `shift-halt-<record name>`, beside the approvals. The gate writes

@@ -4265,7 +4265,7 @@ EOF
     drow=$(MANIFEST="$draft" manifest_targets | grep -F "별칭=$al " | head -n 1)
     [ "$prow" = "$drow" ] && continue
     cutans=$(rk_asked_answer "7.7 절단점 $al")
-    for f in 별칭 홈 절단점 '리뷰 정책 상한' '말단 행위 상한' 'dev 식별자' '배포트리거 식별자'; do
+    for f in 별칭 홈 절단점 '리뷰 정책 상한' '말단 행위 상한' 'dev 식별자' '배포트리거 식별자' '실행 준비' '실행 복사'; do
       pv=$(manifest_row_fields "$prow" "$f" | head -n 1); dv=$(manifest_row_fields "$drow" "$f" | head -n 1)
       [ "$pv" = "$dv" ] && continue
       if [ "$f" = "절단점" ] && [ -n "$cutans" ] && [ "$dv" = "$cutans" ]; then continue; fi

@@ -1955,6 +1955,59 @@ check "쉼표 앞 공백 원소가 매니페스트 검사에서 거부된다" \
 write_manifest "$MF" "" ""
 write_manifest "$MF" "" "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)"
 
+# --- 대상 행의 선택 필드 「실행 준비」·「실행 복사」 ----------------------------
+# 게이트는 준비 명령을 셸 없이 낱말로 돌리고 그 명령을 통째로 적은 사전 인가
+# 행으로만 연다. 열 수 없는 선언은 그 밤의 실행을 모두 멈출 뿐이라 킥오프에서
+# 거절한다. 복사 원소는 메인 워크트리 기준 상대 경로다.
+mf_prep() {   # mf_prep <대상 행 뒤 필드들> [사전 인가 행] — 행은 인가 섹션 끝에 붙는다
+  write_manifest "$MF" "" "" main "(없음)" "$1"
+  [ -z "${2:-}" ] || printf '%s\n' "$2" >> "$MF"
+  local bd; bd=$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)
+  write_manifest "$MF" "" "$bd" main "(없음)" "$1"
+  [ -z "${2:-}" ] || printf '%s\n' "$2" >> "$MF"
+}
+mf_prep_tail() { ( check_manifest ) 2>&1 | grep -o "대상 'home' 의 실행 .*" | tail -1; }
+mf_prep " | 실행 준비=npm ci --no-audit | 실행 복사=.env, config/local.json" '- `사전 인가` | 형태=npm ci --no-audit | 사유=실행 준비'
+if ( check_manifest ) >/dev/null 2>&1; then
+  ok "통째로 적은 사전 인가 행이 있는 실행 준비와 상대 경로 실행 복사가 통과한다"
+else
+  bad "실행 준비·실행 복사" "올바른 값이 거부됐다: $( ( check_manifest ) 2>&1 | tail -1 )"
+fi
+mf_prep " | 실행 준비=npm ci --no-audit"
+check "그 형태의 사전 인가 행이 없는 실행 준비는 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 준비 — 형태=npm ci --no-audit 인 「사전 인가」 행이 없습니다 — 그 행이 있어야 게이트가 준비 명령을 엽니다"
+mf_prep " | 실행 준비=bash -c x" '- `사전 인가` | 형태=bash -c x | 사유=실행 준비'
+check "대조기가 러너 형태로 읽는 실행 준비는 행이 있어도 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 준비 — 사전 인가 대조기가 러너 형태로 읽어 어떤 행도 이 명령을 완전 일치로 열지 못합니다: bash -c x"
+mf_prep " | 실행 준비=./setup.sh --all" '- `사전 인가` | 형태=./setup.sh --all | 사유=실행 준비'
+check "첫 낱말에 빗금이 있는 실행 준비는 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 준비 — 첫 낱말 ./setup.sh 에 빗금이 있습니다 — 프로그램은 PATH 의 이름으로 부릅니다"
+mf_prep " | 실행 준비=npm ci --cache=/tmp/c" '- `사전 인가` | 형태=npm ci --cache=/tmp/c | 사유=실행 준비'
+check "= 로 값을 붙인 선택지가 있는 실행 준비는 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 준비 — 낱말 --cache=/tmp/c 가 '=' 로 값을 붙인 선택지입니다 — 값을 공백으로 떼어 씁니다"
+mf_prep " | 실행 복사=/abs/.env"
+check "절대 경로 실행 복사 원소는 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 복사 — 절대 경로입니다: /abs/.env — 메인 워크트리 기준 상대 경로로 씁니다"
+mf_prep " | 실행 복사=config/../.env"
+check ".. 낱말이 있는 실행 복사 원소는 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 복사 — '..' 낱말이 있습니다: config/../.env"
+mf_prep " | 실행 복사=.env, .env"
+check "두 번 나온 실행 복사 경로는 거부된다" "$(mf_prep_tail)" \
+  "대상 'home' 의 실행 복사 — 경로가 두 번 나옵니다: .env"
+mf_prep " | 실행 복사=.env,,b"
+check "빈 실행 복사 원소는 거부된다" "$(mf_prep_tail)" "대상 'home' 의 실행 복사 — 빈 원소가 있습니다"
+write_manifest "$MF" "" ""
+write_manifest "$MF" "" "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)"
+# run.sh 의 닫힌 플래그 사본은 사전 인가 대조기의 것과 본문이 바이트 그대로 같다.
+cf_body() { awk -v n="$2" 'index($0, n "() {") == 1 { f = 1; next } f && /^}/ { exit } f' "$1"; }
+cf_rule=$(cf_body "$script_dir/rules/사전-인가-대조.sh" closed_flags_only)
+cf_run=$(cf_body "$script_dir/run.sh" run_closed_flags_only)
+if [ -n "$cf_rule" ] && [ "$cf_rule" = "$cf_run" ]; then
+  ok "run.sh 의 닫힌 플래그 사본이 대조기의 본문과 바이트 그대로 같다"
+else
+  bad "닫힌 플래그 사본" "run.sh 의 run_closed_flags_only 본문이 대조기의 closed_flags_only 와 다르다"
+fi
+
 # --- 종료 절 행의 선택 필드 「근거 시점」 -------------------------------------
 #
 # A clause whose evidence exists only after the run ends carries the marker
@@ -7910,6 +7963,30 @@ GHSTUB
     ok "T-L1: 체크가 아직 도는 실패(진행 중=2)는 대기로 읽혀 깨우지 않는다"
   else
     bad "폴러 회차" "T-L1: 진행 중인 실패가 릴레이를 깨운다"
+  fi
+
+  # (T-L2) A rerun round held for confirmation wakes the relay once its
+  # recheck time has passed and not before: the hold row's `관측` plus the
+  # recheck seconds is the wake time. The newest verdict above is a failure
+  # still running, so no other condition stands on this head.
+  printf -- '- `CI 처분` | 교대=0 | 세그먼트=S1 | PR=Nharu/cc-cmds#7 | head sha=%s | 처분=재실행 | 상태=요청 | 회차=1 | 응답=- | 관측=%s | prev=dddd\n' \
+    "$cr_h1" "$cr_now" >> "$CR_LG"
+  printf -- '- `CI 처분` | 교대=0 | 세그먼트=S1 | PR=Nharu/cc-cmds#7 | head sha=%s | 처분=재실행 | 상태=확인보류 | 회차=1 | 응답=201,attempt | 관측=%s | prev=dddd\n' \
+    "$cr_h1" "$cr_now" >> "$CR_LG"
+  cr_keys=$( { cc_relay_wake_keys "$CR_RD" "$CR_LG" | grep -c '^ci:S1' || true; } | tr -d ' ')
+  if [ "$cr_keys" = "0" ]; then
+    ok "T-L2: 재확인 시각 전의 확인 보류 회차는 깨우기 키가 아니다"
+  else
+    bad "폴러 회차" "T-L2: 재확인 시각 전의 확인 보류 회차가 릴레이를 깨운다"
+  fi
+  LC_ALL=C awk '/^- `CI 처분` / && /상태=확인보류/ { sub(/관측=[^ |]*/, "관측=2026-01-01T00:00:00Z") } { print }' \
+    "$CR_LG" > "$CR_LG.t" && mv "$CR_LG.t" "$CR_LG"
+  cr_ep=$(( $(cc_iso_to_epoch 2026-01-01T00:00:00Z) + CC_CI_RERUN_RECHECK_SECONDS ))
+  cr_kl=$(cc_relay_wake_keys "$CR_RD" "$CR_LG" | { grep '^ci:S1' || true; } | tr '\t' ' ')
+  if [ "$cr_kl" = "ci:S1 $cr_ep" ]; then
+    ok "T-L2: 재확인 시각이 지난 확인 보류 회차는 그 시각의 ci 깨우기 키다"
+  else
+    bad "폴러 회차" "T-L2: 재확인 시각이 지난 확인 보류 회차의 깨우기 키가 '${cr_kl}' 다 (기대 ci:S1 $cr_ep)"
   fi
 
   rm -rf "$CR_RD"

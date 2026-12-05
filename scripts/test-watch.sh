@@ -2086,17 +2086,25 @@ check "킬스위치를 꺼도 notify.seat 은 쓴다" \
 
 # ---------------------------------------------------------------------------
 # The marker handshake works ACROSS processes, which is a different property
-# from "an arm does not touch its neighbour's marker inside one pass". The
-# double-firing failure this design describes rests on this direction.
+# from "an arm does not touch its neighbour's marker inside one pass". The gate
+# writes an approval's id to `watch.announced-approvals` when the seat opened
+# it, and its question reached the seat's own terminal, so the watcher prints
+# no terminal line for it. That marker no longer decides the waiting list: the
+# watcher lists the approval by its own record, `watch.listed-approvals`.
 # ---------------------------------------------------------------------------
 fresh
 : > "$NOTIFY_LOG"
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
 approval_row A1
 printf 'A1\n' > "$RD/watch.announced-approvals"
-runb >/dev/null
-sleep 0.2
-check "게이트가 이미 알린 승인 id 를 감시자가 존중한다" "$(notify_lines)" "0"
+out=$(runb)
+notify_settle 1
+check "게이트가 이미 알린 승인 id 는 터미널 줄로 다시 알리지 않는다" \
+  "$(printf '%s\n' "$out" | grep -c '승인 대기' || true)/$(grep -c . "$RD/watch.announced-approvals")" "0/1"
+check "게이트가 알린 표지와 무관하게 감시자가 승인을 대기 목록에 올린다" \
+  "$(cut -f1,2 "$RD/notify.run-wait" 2>/dev/null | tr '\t' ' ')" "A1 대기"
+check "목록에 올린 승인은 감시자의 기록에 남는다" \
+  "$(cat "$RD/watch.listed-approvals" 2>/dev/null)" "A1"
 
 # ---------------------------------------------------------------------------
 # A STAGE WEDGED WHILE THE ROUTER KEEPS WORKING — the seventh arm.
@@ -3863,6 +3871,258 @@ ar_wait 1 1
 check "종단: 종료 꼬리가 칸을 내린다" "$(ar_removes)" "1"
 check "종단: 종료 꼬리가 표지를 지운다" "$(ar_marker)" "없음"
 check "종단: 종료 꼬리가 대기 목록을 지운다" "$(ar_items)" "0"
+
+# ---------------------------------------------------------------------------
+# 승인이 대기 목록에 오르는 때. 감시자는 사람만 닫는 승인만 `대기` 로 올린다 — 게이트의
+# `gate_approval_waits_on_person` 이 `사람` 이라 하거나, 다른 길(시각 승인 술어, 시각 발행
+# 단계, 경계 자동 해소)을 대는 `술어` 줄이 그 상한 기점에서 STALL(기본 1200초) 이상 지났을
+# 때다. 발행 단계가 아직 승인에 닿을 길이 있다는 두 줄에는 상한이 없다. 교대나 유효한
+# 릴레이가 살아 있는 동안은 미루되, 발행 시각에서 STALL 이상 지난 `사람` 승인이 있으면
+# 미루지 않는다. 한 번 목록에 오른 승인(`watch.listed-approvals`)은 다시 오르지 않는다.
+#
+# 판정은 감시자의 실제 읽기 길로 잰다. 원장을 `<베이스>/docs/pipeline-run/<런>.md` 에,
+# 매니페스트를 그 옆에 두고 `seat-call` 이 매니페스트를 가리키면, 감시자의 자식 셸이 게이트를
+# 소싱해 판정을 읽는다(`wp_fresh`). 원장이 그 꼴이 아니면 판정을 읽지 못해 `사람` 으로 읽으므로,
+# 미룸만 보는 경우는 `fresh` 의 원장으로 `사람` 승인을 만든다. 나이는 지금에서 뺀 초다 —
+# 1300 은 STALL 을 넘긴 나이, 100 은 그 안의 나이다.
+# ---------------------------------------------------------------------------
+wp_iso_ago() {  # wp_iso_ago <초> — 지금에서 그만큼 전의 ISO 시각
+  bash -c '. "$1"; cc_epoch_to_iso $(( $(date -u +%s) - $2 ))' _ "$LIVENESS_SH" "$1"
+}
+WP_PLAN_PUB='{"design_required": false, "steps": [{"id": "S2V", "skill": "visual"}, {"id": "S2P", "skill": "visual-publish", "depends_on": ["S2V"]}]}'
+WP_PLAN_NONE='{"design_required": false, "steps": [{"id": "S1", "skill": "implement"}]}'
+wp_fresh() {
+  # wp_fresh <계획 json> — 감시자가 게이트 판정을 읽는 런: 베이스 아래 원장, 그 옆의
+  # 매니페스트, 매니페스트를 가리키는 `seat-call`.
+  fresh
+  : > "$NOTIFY_LOG"
+  WP_BASE="$WORK/wp-base$case_n"
+  mkdir -p "$WP_BASE/docs/pipeline-run"
+  LG="$WP_BASE/docs/pipeline-run/$(basename "$RD").md"
+  WP_MF="$WP_BASE/docs/pipeline-run/$(basename "$RD").plan.md"
+  {
+    printf '# 파이프라인 런 매니페스트 — %s\n' "$(basename "$RD")"
+    printf '<!-- run-id=%s; origin-worktree=%s; -->\n\n' "$(basename "$RD")" "$repo_root"
+    printf '## 실행 계획\n\n```json\n%s\n```\n' "$1"
+  } > "$WP_MF"
+  printf 'manifest=%s\n' "$WP_MF" > "$RD/seat-call"
+  printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+}
+wp_plain() {  # wp_plain <id> <발행 나이> — 행위 승인
+  printf -- '- `승인` | 승인 id=%s | 상태=대기 | 절단점=커밋 | 막는 세그먼트=S1 | 발행 시각=%s\n' \
+    "$1" "$(wp_iso_ago "$2")" >> "$LG"
+}
+wp_visual() {  # wp_visual <id> <발행 나이> — 시각 승인
+  printf -- '- `승인` | 승인 id=%s | 상태=대기 | 절단점=판단 | 판단 부류=시각-승인 | 막는 세그먼트=S1 | 발행 시각=%s\n' \
+    "$1" "$(wp_iso_ago "$2")" >> "$LG"
+}
+wp_boundary() {  # wp_boundary <id> <발행 나이> — 경계 승인
+  printf -- '- `승인` | 승인 id=%s | 상태=대기 | 절단점=경계 | 막는 세그먼트=- | 발행 시각=%s\n' \
+    "$1" "$(wp_iso_ago "$2")" >> "$LG"
+}
+wp_publish() {
+  # wp_publish <종단 부류> <나이> [<필드>] — 발행 단계의 마지막 행. 정산이 그 바로 앞에
+  # 쓰는 `문서 해시` 행의 `관측` 이 그 행의 시각이다.
+  printf -- '- `문서 해시` | 관측=%s\n' "$(wp_iso_ago "$2")" >> "$LG"
+  printf -- '- `stage-result` | 세그먼트=- | 스테이지=S2P | 종류=visual-publish | 종단 부류=%s | 실행 버전=1%s\n' \
+    "$1" "${3:+ | $3}" >> "$LG"
+}
+wp_generate() {  # wp_generate — 생성 단계가 새 화면을 만들고 정상 완료한 행
+  printf -- '- `stage-result` | 세그먼트=- | 스테이지=S2V | 종류=visual | 종단 부류=정상 완료 | 실행 버전=1\n' >> "$LG"
+}
+wp_halt_answer() {  # wp_halt_answer <나이> — 발행 단계의 정지 기록에 답한 행
+  printf -- '- `중단 답` | 중단 기록=%s | 선택지=재시도 | 기록 시각=%s\n' \
+    "$RD/halt/S2P#1.md" "$(wp_iso_ago "$1")" >> "$LG"
+}
+wp_state() {  # wp_state <id> — 대기 목록에서 그 키의 상태, 없으면 빈 값
+  K="$1" awk -F '\t' '$1 == ENVIRON["K"] { print $2 }' "$RD/notify.run-wait" 2>/dev/null || true
+}
+wp_announced() { grep -cxF -- "$1" "$RD/watch.announced-approvals" 2>/dev/null || true; }
+wp_seat() {  # wp_seat <스크립트> — 대기 목록 함수를 라우터 좌석으로 이 런에서 부른다
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+    CC_CMDS_AUTOPILOT_NOTIFY=1 CC_CMDS_NOTIFY_HOST_OS=Darwin \
+    bash -c '. "$1"; RUN_DIR="$2"; RUN_ID="$3"; eval "$4"; wait' \
+    _ "$repo_root/plugins/cc-cmds/orchestrator/notify-run.sh" "$RD" "$(basename "$RD")" "$1" >/dev/null 2>&1
+}
+wp_quiet() {  # wp_quiet <이름> — 목록 줄도 런 배너도 없다
+  sleep 0.2
+  check "승인 목록: $1 — 목록에 오르지 않는다" "$(ar_items)" "0"
+  check "승인 목록: $1 — 런 배너를 띄우지 않는다" "$(ar_fires)" "0"
+}
+wp_listed() {  # wp_listed <이름> <id> — 그 승인이 대기로 올라 런 배너가 한 번 뜬다
+  ar_wait 1 0
+  check "승인 목록: $1 — 대기로 오른다" "$(wp_state "$2")" "대기"
+  check "승인 목록: $1 — 런 배너가 한 번 뜬다" "$(ar_fires)" "1"
+}
+
+# 사람 승인이 살아 있는 교대 옆에서 열린다 — 터미널 줄은 그 패스에, 목록과 런 배너는
+# 교대가 끝난 다음 패스에.
+fresh; : > "$NOTIFY_LOG"
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+wp_plain A1 100
+sil_live "$RD/shift.live"
+ar_pass
+check "승인 목록: 교대 옆에서 연 승인 — 터미널 줄 표지에 오른다" "$(wp_announced A1)" "1"
+wp_quiet "교대 옆에서 연 승인"
+rm -f "$RD/shift.live"
+ar_pass
+wp_listed "교대가 끝난 다음 패스" A1
+
+# 같은 승인이 유효한 릴레이 옆에서 열려도 같다.
+fresh; : > "$NOTIFY_LOG"
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+wp_plain A1 100
+ar_relay
+ar_pass
+check "승인 목록: 릴레이 옆에서 연 승인 — 터미널 줄 표지에 오른다" "$(wp_announced A1)" "1"
+wp_quiet "릴레이 옆에서 연 승인"
+rm -f "$RD/relay.live"
+ar_pass
+wp_listed "릴레이가 끝난 다음 패스" A1
+
+# 발행 시각에서 STALL 을 넘긴 사람 승인은 살아 있는 교대 옆에서도 그 패스에 오른다.
+fresh; : > "$NOTIFY_LOG"
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+wp_plain A1 1300
+sil_live "$RD/shift.live"
+ar_pass
+wp_listed "교대 옆에서 STALL 을 넘긴 승인" A1
+rm -f "$RD/shift.live"
+
+# 발행 단계가 돌고 있고 그 행이 아직 없는 런의 시각 승인 — 발행 시각이 STALL 을 넘겨도
+# 터미널 줄만 찍히고 목록에 오르지 않는다.
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+FX_RUN_DIR="$RD"
+fx_stage_live S2P
+ar_pass
+check "승인 목록: 발행 단계가 도는 동안의 시각 승인 — 터미널 줄 표지에 오른다" "$(wp_announced J-1a2b3c4d)" "1"
+wp_quiet "발행 단계가 도는 동안의 시각 승인"
+kill "$FX_LAST_PID" 2>/dev/null || true
+unset FX_RUN_DIR
+
+# 발행 단계가 의도된 park 로 끝나고 그 정지 기록에 답이 없는 동안도 같다.
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+wp_publish '의도된 park' 1300 '답 대기 기록=halt/S2P#1.md'
+ar_pass
+wp_quiet "발행 정지 기록에 답이 없는 시각 승인"
+
+# 발행 스텝이 없고 술어가 서지 않는 런의 시각 승인은 사람이 닫는다.
+wp_fresh "$WP_PLAN_NONE"
+wp_visual J-1a2b3c4d 100
+ar_pass
+wp_listed "발행 스텝 없는 런의 시각 승인" J-1a2b3c4d
+
+# 자동 해소가 켜진 기록(`auto-resolve.pin` 이 1)의 경계 승인은 다음 행위가 닫는다 —
+# 발행 시각에서 STALL 안이면 오르지 않고, 넘기면 오른다.
+wp_fresh "$WP_PLAN_NONE"
+printf '1\n' > "$RD/auto-resolve.pin"
+wp_boundary B1-1a2b3c4d 100
+ar_pass
+wp_quiet "자동 해소되는 경계 승인"
+wp_fresh "$WP_PLAN_NONE"
+printf '1\n' > "$RD/auto-resolve.pin"
+wp_boundary B1-1a2b3c4d 1300
+ar_pass
+wp_listed "STALL 을 넘긴 자동 해소 경계 승인" B1-1a2b3c4d
+
+# 스위치는 런의 기록으로 읽는다 — 기록이 없거나 0 이면 감시자의 환경에 켜짐이 있어도
+# 경계 승인은 오른다.
+wp_fresh "$WP_PLAN_NONE"
+wp_boundary B1-1a2b3c4d 100
+export CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+ar_pass
+unset CC_CMDS_AUTOPILOT_AUTO_RESOLVE
+wp_listed "자동 해소 기록이 없는 런의 경계 승인" B1-1a2b3c4d
+wp_fresh "$WP_PLAN_NONE"
+printf '0\n' > "$RD/auto-resolve.pin"
+wp_boundary B1-1a2b3c4d 100
+export CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+ar_pass
+unset CC_CMDS_AUTOPILOT_AUTO_RESOLVE
+wp_listed "자동 해소 기록이 0 인 런의 경계 승인" B1-1a2b3c4d
+
+# 좌석이 먼저 물어 `물음` 으로 오른 승인 — 답이 돌아와 목록에서 빠진 뒤에도 열려 있으면
+# 감시자는 다시 올리지 않는다. 감시자가 `물음` 줄을 본 경우와 묻고 답하는 일이 두 패스
+# 사이에 끝나 본 적이 없는 경우 모두.
+fresh; : > "$NOTIFY_LOG"
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+wp_plain A1 100
+sil_live "$RD/shift.live"
+wp_seat 'cc_notify_wait_ask "승인 A1 — 진행할까요?" A1'
+ar_pass
+check "승인 목록: 감시자가 본 물음 — 물음 그대로다" "$(wp_state A1)" "물음"
+wp_seat 'cc_notify_wait_return A1'
+rm -f "$RD/shift.live"
+sleep 0.2
+wp_f0=$(ar_fires)
+ar_pass
+sleep 0.2
+check "승인 목록: 감시자가 본 물음에 답한 뒤 — 다시 오르지 않는다" "$(ar_items)" "0"
+check "승인 목록: 감시자가 본 물음에 답한 뒤 — 런 배너를 다시 띄우지 않는다" "$(ar_fires)" "$wp_f0"
+
+fresh; : > "$NOTIFY_LOG"
+printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
+wp_plain A1 100
+wp_seat 'cc_notify_wait_ask "승인 A1 — 진행할까요?" A1'
+check "승인 목록: 좌석이 물은 승인 — 목록에 오른 기록에 남는다" \
+  "$(grep -cxF A1 "$RD/watch.listed-approvals" 2>/dev/null || true)" "1"
+wp_seat 'cc_notify_wait_return A1'
+sleep 0.2
+wp_f0=$(ar_fires)
+ar_pass
+sleep 0.2
+check "승인 목록: 패스 사이에 묻고 답한 승인 — 다시 오르지 않는다" "$(ar_items)" "0"
+check "승인 목록: 패스 사이에 묻고 답한 승인 — 런 배너를 띄우지 않는다" "$(ar_fires)" "$wp_f0"
+
+# 발행 단계가 정상 완료로 끝나고 다시 파견될 조건이 없으면, 시각 승인은 그 행의 시각에서
+# STALL 을 넘긴 패스에 오른다. 승인의 발행 시각이 STALL 을 넘겨도 그 행의 시각에서 STALL
+# 안이면 오르지 않는다.
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+wp_publish '정상 완료' 100
+ar_pass
+wp_quiet "발행 단계가 방금 끝난 시각 승인"
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+wp_publish '정상 완료' 1300
+ar_pass
+wp_listed "발행 단계가 끝나고 STALL 이 지난 시각 승인" J-1a2b3c4d
+
+# 같은 런에서 생성 단계가 그 뒤 새 화면을 만들어 발행 단계가 다시 파견되면 오르지 않는다.
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+wp_publish '정상 완료' 1300
+wp_generate
+ar_pass
+wp_quiet "발행 단계가 다시 파견될 시각 승인"
+
+# 발행 정지 기록에 답이 선 뒤 발행 단계가 돌지 않으면, 답한 시각에서 STALL 을 센다.
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+wp_publish '의도된 park' 1300 '답 대기 기록=halt/S2P#1.md'
+wp_halt_answer 100
+ar_pass
+wp_quiet "발행 정지 기록에 방금 답한 시각 승인"
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+wp_publish '의도된 park' 1300 '답 대기 기록=halt/S2P#1.md'
+wp_halt_answer 1300
+ar_pass
+wp_listed "발행 정지 기록에 답하고 STALL 이 지난 시각 승인" J-1a2b3c4d
+
+# 발행 스텝이 있으나 한 번도 파견되지 않았고 돌지도 않으면, 발행 시각에서 STALL 을 센다.
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 100
+ar_pass
+wp_quiet "발행 단계가 파견되지 않은 런의 새 시각 승인"
+wp_fresh "$WP_PLAN_PUB"
+wp_visual J-1a2b3c4d 1300
+ar_pass
+wp_listed "발행 단계가 파견되지 않은 런의 STALL 을 넘긴 시각 승인" J-1a2b3c4d
+unset -f wp_iso_ago wp_fresh wp_plain wp_visual wp_boundary wp_publish wp_generate wp_halt_answer \
+  wp_state wp_announced wp_seat wp_quiet wp_listed
 unset -f ar_group ar_fires ar_removes ar_halts ar_items ar_marker ar_reached ar_wait ar_pass ar_answer ar_relay
 
 # ---------------------------------------------------------------------------
