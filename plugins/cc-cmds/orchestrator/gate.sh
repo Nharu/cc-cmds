@@ -630,6 +630,12 @@ die() { GATE_DIE_TEXT="$*"; printf '%s [run][stop] %s\n' "$(now_iso)" "$*" >&2; 
 # went on passing.
 # shellcheck source=/dev/null
 . "$GATE_DIR/notify-run.sh"
+# The forward index's lock and the derived-session join. The session hooks take
+# the same per-file lock when they join a derived session to a run, so the lock
+# lives in that shared file and `gate_index_lock` calls it. Sourced after the
+# emitter because the join requires the emitter's seat guard.
+# shellcheck source=/dev/null
+. "$GATE_DIR/session-adopt.sh"
 # The lineage cutter. A dispatched stage's supervisor must outlive the routing
 # session that dispatched it, and the harness reaps a session's background work
 # by walking `ppid` — so the supervisor is started by a double fork that leaves
@@ -22835,132 +22841,17 @@ gate_reap_sweep() {
 }
 
 gate_index_lock() {
-  # gate_index_lock <index-file> — a mutex over ONE forward session index file,
-  # held by the appender and by the prune's swap. Returns 0 when held, 1 when
-  # the caller must go without it.
-  #
-  # WHY A LOCK AT ALL, when the append side spent a paragraph explaining that it
-  # does not take one. The two sides had written down contracts that cannot both
-  # be true: the appender said a lost id SELF-HEALS on the session's next gate
-  # entry and left the hazard to the prune, while the prune said a lost append
-  # is the one failure it is not allowed to have. Its compare-and-swap cannot
-  # deliver that — the (size, mtime) pair is re-read BEFORE the `mv`, so an
-  # append landing between the comparison and the rename is overwritten by a
-  # swap that already decided nothing had moved. Check-then-act with another
-  # writer in the gap is not a guarantee, it is a narrow window, and that window
-  # has been observed closing TWICE. Once locally while eight other suites were
-  # running, which is the reading the issue was filed on and which reads as "make
-  # enough load and it reproduces". Then on a CI runner, where by the time this
-  # suite reached the assertion the job's other fifteen had been finished for
-  # twenty minutes and it was the only thing running. So load OUTSIDE this suite
-  # is not what opens it. Load inside is — the case runs a writer against the
-  # reaper on purpose, and without a concurrent writer there is no window at all,
-  # because check-then-act with nobody in the gap does nothing.
-  #
-  # `mkdir` because it is atomic on every filesystem this runs on and needs no
-  # external tool, the same reason the settings mutex uses it. The lock is PER
-  # INDEX FILE, not over the directory: two sessions appending to their own
-  # indexes have no reason to wait on each other, and the prune walks files one
-  # at a time anyway.
-  #
-  # THE BUDGET IS DELIBERATELY SHORT. The appender runs on every gate entry —
-  # over 875 times in the busiest run measured — so the thing that must not
-  # happen is a gate entry stalling behind a reaper. Twenty sleeps of 50ms
-  # across twenty-one `mkdir` attempts hold the wait to about a second — about,
-  # because `sleep` is a floor rather than a ceiling and the attempts fork. A
-  # caller that times out is expected to skip its
-  # write rather than force it: that is exactly the self-healing the append side
-  # already documented, and it is now the ONLY path that skips, instead of being
-  # a property invoked to excuse a race.
-  #
-  # THAT BUDGET IS PER INDEX FILE, not per cycle, and the prune walks every file
-  # in the directory. A cycle that meets N locked indexes waits about N seconds,
-  # and nothing caps the total. At this tree's scale the prune runs on a sparse
-  # cadence and meets contention almost never, so the sum has not been worth
-  # bounding; a tree with many actively-appended session indexes would have to
-  # revisit it.
-  #
-  # A LOCK THAT OUTLIVES ITS HOLDER EXPIRES, and leaving that out would have been
-  # worse here than anywhere else in this file. The settings mutex can refuse
-  # forever and stay safe, because a caller that cannot take it returns its
-  # previous answer; a caller that cannot take THIS one skips its write. A
-  # lockdir left behind by a process killed between the `mkdir` and the release
-  # would therefore switch off this session's index updates permanently and the
-  # prune's pass over that file with them, with no symptom anywhere. The reap
-  # lock already had to learn this and the shape is copied from it: an owner line
-  # written straight after the `mkdir`, the directory's own mtime as the fallback
-  # when that line cannot be read, and a threshold that decides both.
-  #
-  # SIXTY SECONDS, against a critical section measured in milliseconds — one
-  # file's scan and rename, or one `grep` and one `printf`. Four orders of
-  # magnitude of headroom is what keeps the expiry from ever reaching a live
-  # holder, and the reap lock's fifteen minutes would be the wrong number for
-  # the same reason in the other direction: this path runs on every gate entry.
-  local lockdir="$1.lock" waited=0 owner ots now dead
-  while ! mkdir "$lockdir" 2>/dev/null; do
-    waited=$(( waited + 1 ))
-    if [ "$waited" -gt 20 ]; then
-      owner=$(cat "$lockdir/owner" 2>/dev/null || true)
-      ots=$(printf '%s' "$owner" | sed -n 's/^[0-9][0-9]*[[:space:]][[:space:]]*\([0-9][0-9]*\)$/\1/p')
-      [ -n "$ots" ] || ots=$(gate_mtime "$lockdir")
-      # "THE LOCK IS GONE" AND "THE LOCK CANNOT BE DATED" ARE DIFFERENT EVENTS
-      # and used to fall down the same branch. If the holder releases between
-      # the last failed `mkdir` and the `cat` above, the owner line is
-      # unreadable AND the directory has no mtime, so both reads come back
-      # empty — and giving up there skips a write against a lock that is not
-      # there any more. One attempt separates them: it succeeds exactly when the
-      # lock is gone, and fails exactly when the lock is present but undateable,
-      # which is the case that must still give up.
-      if [ -z "$ots" ]; then
-        mkdir "$lockdir" 2>/dev/null || return 1
-        break
-      fi
-      now=$(date -u +%s)
-      [ $((now - ots)) -ge 60 ] || return 1
-      # THE STEAL IS A RENAME, so exactly one waiter wins it. `rm -rf` and then
-      # `mkdir` lets two waiters that timed out together both believe they hold
-      # the lock: the second `rm -rf` removes the directory the first has just
-      # created. A rename names one winner and the losers get ENOENT. Whoever
-      # loses the `mkdir` that follows returns 1 and skips this write, which is
-      # the same safe direction as any other failure to take the lock.
-      dead="$lockdir.dead.$$.$now"
-      mv "$lockdir" "$dead" 2>/dev/null || return 1
-      rm -rf "$dead" 2>/dev/null || true
-      mkdir "$lockdir" 2>/dev/null || return 1
-      break
-    fi
-    sleep 0.05
-  done
-  printf '%s %s\n' "$$" "$(date -u +%s)" > "$lockdir/owner" 2>/dev/null || true
-  return 0
+  # gate_index_lock <index-file> — the per-file index mutex, held by the
+  # appender and by the prune's swap; 0 when held, 1 when the caller must go
+  # without it. The body is `cc_index_lock` in `session-adopt.sh`, where the
+  # session hooks take the same lock when they join a derived session.
+  cc_index_lock "$@"
 }
 
 gate_index_unlock() {
-  # THE RELEASE IS ONE RENAME, the form the reap lock already arrived at. An
-  # earlier version of this function used a single `rm -rf`, on the reasoning
-  # that not producing an owner-less lock is cheaper than covering one — but
-  # `rm -rf` on a directory unlinks the owner line and THEN removes the
-  # directory, so that version passed through the very state it claimed not to
-  # produce, on every ordinary release, and leaned entirely on the mtime
-  # fallback it was arguing against.
-  #
-  # THE DESTINATION CARRIES THE PID AND A TIMESTAMP because `mv` into a
-  # directory that already exists moves the source INSIDE it rather than
-  # failing. A fixed name would nest retired locks inside one another the first
-  # time a pid was reused and a cleanup had failed, and the nested one would
-  # never be walked again.
-  #
-  # THE RETIRED LOCK LANDS IN THE SESSION DIRECTORY, which is not where the reap
-  # lock puts its own — that one retires into a place nothing enumerates, so its
-  # comment can say no scan walks it. This one does not get to say that: the
-  # prune globs this directory every cycle. It is still harmless, because that
-  # walk takes `[ -f "$f" ]` and a retired lock is a directory. What it is not
-  # is free — an `rm -rf` that keeps failing leaves them to accumulate and the
-  # glob grows.
-  local dead="$1.lock.dead.$$.$(date -u +%s)"
-  if mv "$1.lock" "$dead" 2>/dev/null; then
-    rm -rf "$dead" 2>/dev/null || true
-  fi
+  # gate_index_unlock <index-file> — releases the mutex above through
+  # `cc_index_unlock` in `session-adopt.sh`.
+  cc_index_unlock "$@"
 }
 
 gate_reap_prune_index() {
@@ -23177,6 +23068,10 @@ gate_reap_locked() {
   done <<< "$cand_list"
 
   gate_reap_prune_index "$root" "$pairs"
+  # The derived-session join markers go in the same cycle: an `adopted` one when
+  # every run it names is gone, any other one after a day, so the session is
+  # judged again at its next hook.
+  cc_session_adopt_prune "$root" || true
 
   # One line per deletion, then one summary line. The per-deletion line carries
   # the run id (the surviving ledger is findable by it), the age AND WHAT THE AGE
@@ -69839,8 +69734,12 @@ gate_absorb_emitted_judgment() {
 }
 
 gate_session_lineage_record() {
-  # THE ONLY WRITER, and it is called from the one place the stage/shift guard
-  # stands. Enrolment used to live inside the reader below, so every path that
+  # ONE OF TWO WRITERS, AND BOTH STAND BEHIND A MARKER GUARD. This one is called
+  # from the one place the stage/shift guard stands. The other is
+  # `cc_session_adopt` (`session-adopt.sh`), run from the session hooks, which
+  # joins a derived session to the runs its parent's lineage holds; its guard is
+  # wider — the segment and re-entry markers stop it as well as the stage and
+  # shift ones. Enrolment used to live inside the reader below, so every path that
   # merely READ the lineage enrolled its caller as a side effect — and the
   # guard at the entry point could not see those paths at all. `gate_shift_state`
   # put one of them on the `snapshot` path: a caller whose own transcript is
@@ -69871,11 +69770,31 @@ gate_transcript_files() {
   #
   # The directory is `gate_transcript_dir`'s, which reads a lead's own session
   # where the CLI wrote it and sends only a stage through the resolver.
-  local dir sid
-  dir=$(gate_transcript_dir) || return 1
+  #
+  # A LINEAGE ID THAT DIRECTORY DOES NOT HOLD falls back to the path the session
+  # join recorded under `session-transcript/<id>`: a session copied into another
+  # account's configuration home writes its transcript there, and its answers
+  # must still be found from this seat. The fallback runs also when this seat
+  # has no transcript directory at all. A recorded path is printed only when
+  # `cc_session_transcript_ok` accepts it, because the callers split this output
+  # into words.
+  local dir="" sid found p
+  dir=$(gate_transcript_dir) || dir=""
   for sid in $(gate_session_lineage); do
     [ -n "$sid" ] || continue
-    find "$dir" -maxdepth 2 -name "$sid.jsonl" 2>/dev/null
+    found=""
+    if [ -n "$dir" ]; then
+      found=$(find "$dir" -maxdepth 2 -name "$sid.jsonl" 2>/dev/null || true)
+    fi
+    if [ -n "$found" ]; then
+      printf '%s\n' "$found"
+      continue
+    fi
+    [[ $sid =~ ^[A-Za-z0-9-]+$ ]] || continue
+    p=$(head -n 1 "$RUN_DIR/session-transcript/$sid" 2>/dev/null || true)
+    if [ -n "$p" ] && cc_session_transcript_ok "$sid" "$p"; then
+      printf '%s\n' "$p"
+    fi
   done
 }
 
@@ -69937,8 +69856,18 @@ gate_frame_candidate() {
   # took its banner down. The last file holding an `AskUserQuestion` for this
   # id wins, and `other` is only what remains when no file holds one — "no
   # question bearing this id was ever put", which is the one meaning it has.
-  local id="$1" f line tid qfile="" qtid="" ofile="" oline=""
-  GATE_FRAME_FILE=""; GATE_FRAME_LINE=""; GATE_FRAME_KIND="none"
+  #
+  # COPIED LINES ARE SKIPPED BY BOTH DIAGNOSTIC READS, and only by them. A line
+  # carrying a top-level `forkedFrom` (the structural string `"forkedFrom":{`)
+  # was copied from the parent's transcript when the session was forked or
+  # copied, so a question still up in the parent would read as up in the copy.
+  # The answer search above reads copied lines: an answer given in the parent
+  # must be found in the copy by a seat that cannot find the parent's file.
+  # When the only `AskUserQuestion` for this id is on copied lines and no file
+  # holds that call's result, GATE_FRAME_COPIED_ASK is 1, which the withdrawal
+  # path refuses like `asked`; it is 0 otherwise.
+  local id="$1" f line tid ctid qfile="" qtid="" ofile="" oline="" cfile="" cline=""
+  GATE_FRAME_FILE=""; GATE_FRAME_LINE=""; GATE_FRAME_KIND="none"; GATE_FRAME_COPIED_ASK=0
   for f in $(gate_transcript_files || true); do
     [ -f "$f" ] || continue
     line=$( { grep -F "$id" "$f" 2>/dev/null || true; } | { grep -F '"answers":{' || true; } | tail -1)
@@ -69948,14 +69877,30 @@ gate_frame_candidate() {
   done
   for f in $(gate_transcript_files || true); do
     [ -f "$f" ] || continue
-    tid=$( { grep -F "$id" "$f" 2>/dev/null || true; } | { grep -F '"name":"AskUserQuestion"' || true; } | tail -1 \
+    tid=$( { grep -F "$id" "$f" 2>/dev/null || true; } | { grep -vF '"forkedFrom":{' || true; } \
+      | { grep -F '"name":"AskUserQuestion"' || true; } | tail -1 \
       | jq -r --arg id "$id" '
           [ .message.content[]? | select(type == "object" and .type == "tool_use" and .name == "AskUserQuestion")
             | select([ .input.questions[]? | .question | tostring | contains($id) ] | any) | .id ] | last // ""' 2>/dev/null || true)
     if [ -n "$tid" ]; then qfile="$f"; qtid="$tid"; fi
-    line=$( { grep -F "$id" "$f" 2>/dev/null || true; } | tail -1)
+    line=$( { grep -F "$id" "$f" 2>/dev/null || true; } | { grep -vF '"forkedFrom":{' || true; } | tail -1)
     if [ -n "$line" ]; then ofile="$f"; oline="$line"; fi
+    line=$( { grep -F "$id" "$f" 2>/dev/null || true; } | { grep -F '"forkedFrom":{' || true; } \
+      | { grep -F '"name":"AskUserQuestion"' || true; } | tail -1)
+    if [ -n "$line" ]; then cfile="$f"; cline="$line"; fi
   done
+  if [ -z "$qtid" ] && [ -n "$cline" ]; then
+    ctid=$(printf '%s\n' "$cline" | jq -r --arg id "$id" '
+          [ .message.content[]? | select(type == "object" and .type == "tool_use" and .name == "AskUserQuestion")
+            | select([ .input.questions[]? | .question | tostring | contains($id) ] | any) | .id ] | last // ""' 2>/dev/null || true)
+    if [ -n "$ctid" ]; then
+      GATE_FRAME_COPIED_ASK=1
+      for f in $(gate_transcript_files || true); do
+        [ -f "$f" ] || continue
+        if grep -qF "\"tool_use_id\":\"$ctid\"" "$f" 2>/dev/null; then GATE_FRAME_COPIED_ASK=0; break; fi
+      done
+    fi
+  fi
   if [ -n "$qtid" ]; then
     line=$( { grep -F "\"tool_use_id\":\"$qtid\"" "$qfile" 2>/dev/null || true; } | tail -1)
     GATE_FRAME_FILE="$qfile"
@@ -76377,6 +76322,14 @@ gate_withdraw_boundary_approval() {
       warn "the withdrawal of approval $id is refused — the question was asked and there is no response frame yet (it is an unanswered dialog sitting on the screen)"
       return 0 ;;
   esac
+  # A QUESTION SEEN ONLY ON COPIED LINES is refused like `asked`. The frame
+  # reader skips lines copied from a parent session, so a question still up in
+  # the parent reads here as `other` or `none` — yet when no transcript holds
+  # that call's result, the dialog may be on a screen in the parent session.
+  if [ "${GATE_FRAME_COPIED_ASK:-0}" = 1 ]; then
+    warn "the withdrawal of approval $id is refused — the question appears only on lines copied from a parent session and no transcript holds its response (the dialog may still be on the parent's screen)"
+    return 0
+  fi
   dm=0
   gate_dismissal_observed || dm=$?
   case "$dm" in

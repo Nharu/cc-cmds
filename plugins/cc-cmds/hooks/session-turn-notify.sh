@@ -45,6 +45,12 @@ emitter="$plugin_root/orchestrator/notify-run.sh"
 [ -f "$emitter" ] || exit 0
 # shellcheck source=/dev/null
 . "$emitter" >/dev/null 2>&1 || exit 0
+# The session join, read after the emitter because it requires the emitter's
+# seat guard. A copy of the plugin without it reads the index as before.
+if [ -f "$plugin_root/orchestrator/session-adopt.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$plugin_root/orchestrator/session-adopt.sh" >/dev/null 2>&1 || true
+fi
 
 if ! cc_notify_session_enabled; then exit 0; fi
 if ! cc_caller_is_router; then exit 0; fi
@@ -109,6 +115,12 @@ if [[ $sid =~ ^[A-Za-z0-9-]+$ ]]; then
     ''|/.local/state) ;;
     *)
       attach=1
+      # A derived session is joined to its parent's runs before its index is
+      # read, so its first marked turn already reads as the run's seat.
+      tpath=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null) || tpath=
+      if [ -n "$tpath" ] && [ "$(type -t cc_session_adopt 2>/dev/null || true)" = function ]; then
+        cc_session_adopt "$sid" "$tpath" >/dev/null 2>&1 || true
+      fi
       index="$state_root/cc-cmds/session/$sid"
       if [ -f "$index" ]; then
         while IFS= read -r rid || [ -n "$rid" ]; do
