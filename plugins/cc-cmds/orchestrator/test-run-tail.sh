@@ -5154,6 +5154,52 @@ check "아침 보고: 새 레인이 기록의 레인과 다른 이관 줄에는 
 vp_runrec doc-lane "**승계**: $VP_DOCREC · r0 · 2026-11-07T00:00:00Z"
 check "아침 보고: 승계 줄만 있는 기록은 이관 절을 두지 않는다" \
   "$(vp_run report_visual_migration)" ""
+# 이동 대기 — 문서 계정 기록에 `**이동**: 대기` 가 있는 동안 요청 칸은 migratable 을
+# 싣지 않아, 라우터가 이동이 고정한 레인을 다른 계정의 레인으로 옮기지 않는다.
+mkdir -p "$(dirname "$VP_ACCT_PATH")"
+printf '%s\n' '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=docs/d.md -->' \
+  '**계정**: b@example.com' '**출처**: 이동 · 2026-11-07T00:00:00Z' '**이동**: 대기 · 이전 a@example.com' > "$VP_ACCT_PATH"
+check "시각 고정: 이동 대기 중에는 요청 칸이 migratable 을 싣지 않는다" \
+  "$(vp_run kind_pin_request_json visual-publish)" '{"pin_lane":"doc-lane","pin_source":"run-record"}'
+check "시각 고정: 이동 대기 판독은 대상 계정과 옛 주소를 낸다" \
+  "$(vp_run visual_move_wait)" "b@example.com a@example.com"
+# 이동 대기 중 읽는 순서 — 런 지역 기록의 계정이 이동 대상과 다르고 문서 단위
+# 기록의 계정이 대상과 같으면(대소문자 무시) 문서 단위 기록의 레인이 먼저다.
+vp_runacct() {  # vp_runacct <레인> <계정> — 계정을 고른 런 지역 이관 기록
+  printf '%s\n' '<!-- cc-visual-lane v1; writer=gate; reader=run.sh,visual-config.sh,visual-publish-unattended -->' \
+    "**레인**: $1" "**계정**: $2" > "$VP/run/visual-lane"
+}
+printf '%s\n**레인**: doc-lane\n**계정**: B@Example.com\n**출처**: 이동 · 2026-11-07T00:00:00Z\n' \
+  '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' > "$VP_DOCREC"
+vp_runacct run-lane a@example.com
+check "시각 고정: 이동 대기 중 런 지역 기록이 다른 계정이면 이동이 고정한 문서 단위 레인이 먼저다" \
+  "$(vp_run kind_pin_resolve visual-publish)" "doc-lane run-record"
+vp_runacct run-lane b@example.com
+check "시각 고정: 이동 대기 중이어도 런 지역 기록이 이동 대상 계정이면 런 지역 레인" \
+  "$(vp_run kind_pin_resolve visual-publish)" "run-lane run-record"
+printf '%s\n**레인**: doc-lane\n**계정**: c@example.com\n' \
+  '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' > "$VP_DOCREC"
+vp_runacct run-lane a@example.com
+check "시각 고정: 문서 단위 기록이 이동 대상 계정이 아니면 런 지역 레인" \
+  "$(vp_run kind_pin_resolve visual-publish)" "run-lane run-record"
+printf '%s\n**레인**: doc-lane\n**계정**: b@example.com\n**출처**: r0 · 이관 1 · 2026-11-01T00:00:00Z\n' \
+  '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' > "$VP_DOCREC"
+rm -rf "$(dirname "$VP_ACCT_PATH")"
+check "시각 고정: 계정 기록이 없으면 이동 대기가 아니다" \
+  "$(vp_run visual_move_wait; printf 'rc=%s' "$?")" "rc=1"
+# 원인 `이동` — 레인 `-` 이면 레인 문구 없이 계정 로컬 부분만 적고, 이관 줄은
+# `- → -` 대신 `이동 → <로컬 부분>` 이다. 이동 줄에 덮인 앞 라우터 이관 줄은
+# 끝나지 않은 이관이 아니라 「이동으로 대체됨」 이다.
+vp_runrec - '**이관**: 1 · - → - · 이동 · 2026-11-07T00:00:00Z'
+check "아침 보고: 레인 - 의 이동은 계정 로컬 부분만 소유자로 적는다" \
+  "$(vp_run report_visual_migration)" \
+  "시각 발행 이관 | 계정을 이관했고 캔버스 URL 이 바뀌었습니다 — 이동 → b(이동), 새 URL 은 $VP/run/halt/S2P#2.md — 새 캔버스는 계정 b 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+vp_runrec new-lane '**이관**: 3 · old-lane → new-lane · reserve · 2026-11-07T00:00:00Z' \
+  '**이관**: 4 · new-lane → new-lane · 이동 · 2026-11-07T00:00:01Z'
+check "아침 보고: 이동 줄에 덮인 앞 라우터 이관 줄은 이동으로 대체됨 이다" \
+  "$(vp_run report_visual_migration)" \
+  "시각 발행 이관 | 이동으로 대체됨 — old-lane → new-lane(reserve) 의 캔버스 이관은 뒤이은 계정 이동이 대신했습니다
+시각 발행 이관 | 계정 이관이 정해졌으나 캔버스 이관이 끝나지 않았습니다 — new-lane → new-lane(이동), 진행 파일 $VP/run/visual-migration/4.md$VP_OWNER"
 check "아침 보고: 런 끝 꼬리가 이관 절을 종료 줄 앞에서 부른다" \
   "$(grep -A1 -x '  report_visual_migration || true' "$DRIVER" | sed -n 2p | grep -c '^  report_append "종료" ' || true)" "1"
 

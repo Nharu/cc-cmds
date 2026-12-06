@@ -18330,7 +18330,7 @@ for vpc15 in bash "sh -c"; do
       --surface 트리밖쓰기 --reach 런로컬 -- sh -c "$VPC15/visual-config.sh append zz-probe"
   fi
   case "$msg" in
-    *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
+    *"a runner in front of \`visual-config.sh account|append|seed|record|assign|move|moved|canvas\` or \`visual-check.sh pin\` is not graded"*)
       ok "15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다 (${vpc15%% *})" ;;
     *) bad "15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다 (${vpc15%% *})" "rc=$rc $msg" ;;
   esac
@@ -18370,15 +18370,15 @@ esac
 gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
   --surface 트리밖쓰기 --reach 기기전역 -- bash "$CC_ORCH/visual-config.sh" canvas docs/d.md --pin https://claude.ai/design/p/x
 case "$msg" in
-  *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
+  *"a runner in front of \`visual-config.sh account|append|seed|record|assign|move|moved|canvas\` or \`visual-check.sh pin\` is not graded"*)
     ok "15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다" ;;
   *) bad "15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다" "rc=$rc $msg" ;;
 esac
-for vpc15 in record assign; do
+for vpc15 in record assign move moved; do
   gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
     --surface 트리밖쓰기 --reach 런로컬 -- bash "$VPC15/visual-config.sh" "$vpc15" docs/d.md
   case "$msg" in
-    *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
+    *"a runner in front of \`visual-config.sh account|append|seed|record|assign|move|moved|canvas\` or \`visual-check.sh pin\` is not graded"*)
       ok "15vp: 실행기 뒤의 시각 헬퍼 $vpc15 은 선언으로 열리지 않는다" ;;
     *) bad "15vp: 실행기 뒤의 시각 헬퍼 $vpc15 은 선언으로 열리지 않는다" "rc=$rc $msg" ;;
   esac
@@ -18386,7 +18386,7 @@ done
 gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
   --surface 트리밖쓰기 --reach 런로컬 -- bash "$CC_ORCH/visual-check.sh" pin docs/d.md
 case "$msg" in
-  *"a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded"*)
+  *"a runner in front of \`visual-config.sh account|append|seed|record|assign|move|moved|canvas\` or \`visual-check.sh pin\` is not graded"*)
     ok "15vp: 실행기 뒤의 visual-check.sh pin 은 선언으로 열리지 않는다" ;;
   *) bad "15vp: 실행기 뒤의 visual-check.sh pin 은 선언으로 열리지 않는다" "rc=$rc $msg" ;;
 esac
@@ -18527,7 +18527,7 @@ rm -f "$SC15VR" "$WT/$DOC15VR"
 
 # ---------------------------------------------------------------------------
 # 15vm. A visual publish pin the router migrates is recorded by the gate
-# --- section: 15vm | group: base | covers: grade, gate_resume_grant_ok, gate_visual_lane_auth_email, gate_visual_lane_write, gate_visual_lane_commit, gate_visual_lane_doc_commit, gate_route_env_fresh, kind_pin_resolve, kind_pin_request_json, kind_pin_note, gate_launch_stage, gate_launch_route, gate_launch_route_ask, gate_launch_route_carry, gate_verb_supervise_stage, gate_record_stage_outcome | anchors: 15vm: 시각 발행 요청 칸은 migratable 과 호스트 고정을 싣는다, 15vm: 시각 발행 요청 칸은 그 레인의 시각 고정 기록을 남긴다, 15vm: 라우터가 PARK 를 내도 시각 발행 질문의 고정 기록은 남는다, 15vm: 이관 grant 는 시각 고정 기록을 새 레인으로 덮어쓴다, 15vm: 이관 grant 의 시각 고정 기록 쓰기 실패는 park 사유 없이 grant 를 잇는다,15vm: 이관 fresh GRANT 는 재부착 구속을 지난다, 15vm: 이관 GRANT 가 런 지역 이관 기록을 쓴다, 15vm: 새 레인의 계정을 읽지 못하면 기록을 쓰지 않고 레인과 원인을 낸다, 15vm: 문서 단위 기록의 레인을 받은 첫 GRANT 는 승계 줄을 쓴다, 15vm: 마지막 이관이 끝났으면 문서 단위 기록이 쓰인다, 15vm: 문서 단위 기록을 쓰면 같은 계정의 문서 계정 기록도 쓰인다, 15vm: 문서 단위 기록을 쓰지 못하면 문서 계정 기록도 쓰이지 않는다, 15vm: 문서 계정 기록을 쓰지 못하면 assign --replace 로 고치라고 경고한다, 15vm: 파견 경로 다섯이 같은 기록 함수와 요청 칸을 지난다 ---
+# --- section: 15vm | group: base | covers: grade, gate_resume_grant_ok, gate_visual_lane_auth_email, gate_visual_lane_write, gate_visual_lane_commit, gate_visual_lane_doc_commit, gate_visual_move_commit, gate_visual_ci_eq, visual_move_wait, gate_route_env_fresh, kind_pin_resolve, kind_pin_request_json, kind_pin_note, gate_launch_stage, gate_launch_route, gate_launch_route_ask, gate_launch_route_carry, gate_verb_supervise_stage, gate_record_stage_outcome | anchors: 15vm: 이동 대기 중의 시각 발행 요청 칸은 migratable 을 싣지 않는다, 15vm: 이동 대기 중 다른 계정 레인으로의 이관 grant 는 기록 없이 미룬다, 15vm: 같은 발사의 이동 줄은 라우터 이관 줄 뒤에 s+1 로 온다, 15vm: 원인 이동 의 이관 닫기는 레인이 있으면 문서 단위 기록과 출처 이동 의 계정 기록을 쓴다, 15vm: 레인 - 의 이동 닫기는 다른 계정의 문서 단위 기록을 지우고 계정 기록을 쓴다, 15vm: 조건 (a) 의 답은 로그인 로컬 부분이 대상이면 레인 - 로 이동을 쓴다, 15vm: 같은 답 카드로 다시 파견해도 이동은 한 번만 쓰인다,15vm: 시각 발행 요청 칸은 migratable 과 호스트 고정을 싣는다, 15vm: 시각 발행 요청 칸은 그 레인의 시각 고정 기록을 남긴다, 15vm: 라우터가 PARK 를 내도 시각 발행 질문의 고정 기록은 남는다, 15vm: 이관 grant 는 시각 고정 기록을 새 레인으로 덮어쓴다, 15vm: 이관 grant 의 시각 고정 기록 쓰기 실패는 park 사유 없이 grant 를 잇는다,15vm: 이관 fresh GRANT 는 재부착 구속을 지난다, 15vm: 이관 GRANT 가 런 지역 이관 기록을 쓴다, 15vm: 새 레인의 계정을 읽지 못하면 기록을 쓰지 않고 레인과 원인을 낸다, 15vm: 문서 단위 기록의 레인을 받은 첫 GRANT 는 승계 줄을 쓴다, 15vm: 마지막 이관이 끝났으면 문서 단위 기록이 쓰인다, 15vm: 문서 단위 기록을 쓰면 같은 계정의 문서 계정 기록도 쓰인다, 15vm: 문서 단위 기록을 쓰지 못하면 문서 계정 기록도 쓰이지 않는다, 15vm: 문서 계정 기록을 쓰지 못하면 assign --replace 로 고치라고 경고한다, 15vm: 파견 경로 다섯이 같은 기록 함수와 요청 칸을 지난다 ---
 #
 # The router (slice A) answers a visual publish request whose pin is blocked
 # with a GRANT on another lane: `migrated: {from, to, why}` and `fresh: true`.
@@ -18546,6 +18546,9 @@ cat > "$VM15/bin/claude" <<'VMSTUB'
 #!/bin/sh
 case "${VM_AUTH:-ok}" in
   ok) printf '{"loggedIn":true,"email":"new@example.com"}\n' ;;
+  upper) printf '{"loggedIn":true,"email":"NEW@Example.com"}\n' ;;
+  other) printf '{"loggedIn":true,"email":"other@example.com"}\n' ;;
+  stray) printf '{"loggedIn":true,"email":"stray@example.com"}\n' ;;
   fail) exit 1 ;;
   out) printf '{"loggedIn":false}\n' ;;
   noemail) printf '{"loggedIn":true}\n' ;;
@@ -18699,13 +18702,135 @@ esac
 # back, and a resume on a fresh grant is dropped on each path.
 RUN_SH="$CC_ORCH/run.sh"
 check "15vm: 파견 경로 다섯이 같은 기록 함수와 요청 칸을 지난다" \
-  "$(grep -c -- '--argjson pinf "$(kind_pin_request_json "$kind")"' "$GATE")/$(grep -c -E -- '--argjson pinf "\$\(kind_pin_request_json "\$(kind|3)"\)"' "$RUN_SH")/$(grep -c 'gate_visual_lane_commit "$kind"' "$GATE")/$(grep -c 'gate_visual_lane_commit "$kind"' "$RUN_SH")/$(grep -c -- '--arg pin "$(kind_pin_lane_of' "$GATE" "$RUN_SH" | awk -F: '{s+=$2} END{print s}')" \
-  "2/2/2/1/0"
+  "$(grep -c -- '--argjson pinf "$(kind_pin_request_json "$kind")"' "$GATE")/$(grep -c -E -- '--argjson pinf "\$\(kind_pin_request_json "\$(kind|3)"\)"' "$RUN_SH")/$(grep -c 'gate_visual_lane_commit "$kind"' "$GATE")/$(grep -c 'gate_visual_lane_commit "$kind"' "$RUN_SH")/$(grep -c -- '--arg pin "$(kind_pin_lane_of' "$GATE" "$RUN_SH" | awk -F: '{s+=$2} END{print s}')/$(grep -c 'gate_visual_move_commit "$kind"' "$GATE")/$(grep -c 'gate_visual_move_commit "$kind"' "$RUN_SH")" \
+  "2/2/2/1/0/3/1"
 check "15vm: 운반·일반 기동·대기 재질의가 fresh GRANT 에서 재부착을 비운다" \
   "$(sed -n '/^gate_launch_route_carry()/,/^}/p' "$GATE" | grep -c 'gate_route_env_fresh "$benv"')/$(sed -n '/^gate_launch_route()/,/^}/p' "$GATE" | grep -c 'gate_route_env_fresh "$GATE_ROUTE_ENV"')/$(sed -n '/^gate_verb_supervise_stage()/,/^}/p' "$GATE" | grep -c 'gate_route_env_fresh "$wenv"')/$(grep -c 'if \.fresh == true then' "$RUN_SH")" \
   "1/1/1/1"
 check "15vm: 고정 레인 없음 문면이 세 출처를 모두 이름 댄다" \
   "$(grep -c "고정 레인 없음 — 호스트 파일 .* 런 지역 이관 기록 \$RUN_DIR/visual-lane 도 문서 단위 이관 기록 " "$GATE")" "1"
+
+# A move of the document's account (`gate_visual_move_commit`) is carried into
+# the run-local record before launch, from the answer card's ledger line (a)
+# or from the account record's `**이동**: 대기` line (b). While a move waits
+# the router is asked without `migratable`, and a migration grant to a lane
+# logged in as another account is not taken.
+rm -f "$VM15/run/visual-lane" "$VM15/run/visual-migration/"*.md "$VM15_DL" "$VM15_AR"
+printf '%s\n' 'allow = old@example.com' 'allow = new@example.com' 'allow = other@example.com' 'lane = a' \
+  > "$VM15/cfg/cc-cmds/claude-design"
+vm15_ar_wait() {  # the account record, waiting for a move to new@example.com
+  mkdir -p "$(dirname "$VM15_AR")"
+  printf '%s\n' '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=docs/d.md -->' \
+    '**계정**: new@example.com' '**출처**: 이동 · 2026-12-01T00:00:00Z' '**이동**: 대기 · 이전 old@example.com' > "$VM15_AR"
+}
+vm15_cenv() {  # vm15_cenv <lane> — a plain GRANT on <lane>
+  printf '{"verdict":"GRANT","account":"%s","config_dir":"%s","basis":"first"}' "$1" "$VM15/cfg-$1"
+}
+vm15_mv='gate_visual_move_commit visual-publish "$1" "$2" "${3:-}"; printf "|rc=%s" "$?"'
+check "15vm: 이동 기록 함수는 다른 종류와 이동이 없는 문서에서 아무것도 쓰지 않는다" \
+  "$(VM_AUTH=ok vm15 'gate_visual_move_commit implement "" ""; printf "%s" "$?"; gate_visual_move_commit visual-publish "" ""; printf "%s" "$?"')/$(vm15_sum)" "00/없음"
+vm15_ar_wait
+check "15vm: 이동 대기 중의 시각 발행 요청 칸은 migratable 을 싣지 않는다" \
+  "$(vm15 'kind_pin_request_json visual-publish')" '{"pin_lane":"a","pin_source":"host"}'
+vm15_out=$(VM_AUTH=other vm15 'gate_visual_lane_commit visual-publish "$1"; printf "|rc=%s" "$?"' "$(vm15_env a b)")
+case "$vm15_out" in
+  *@*) bad "15vm: 이동 대기 중 다른 계정 레인으로의 이관 grant 는 기록 없이 미룬다" "$vm15_out" ;;
+  "이관 미룸 — 이 문서의 계정 이동(new)이 대기 중인데 새 레인 b 의 계정 other 가 그 계정이 아니다."*"|rc=1")
+    ok "15vm: 이동 대기 중 다른 계정 레인으로의 이관 grant 는 기록 없이 미룬다" ;;
+  *) bad "15vm: 이동 대기 중 다른 계정 레인으로의 이관 grant 는 기록 없이 미룬다" "$vm15_out" ;;
+esac
+check "15vm: 미룬 이관은 런 지역 기록을 만들지 않는다" "$(vm15_sum)" "없음"
+VM_AUTH=ok vm15 'gate_visual_lane_commit visual-publish "$1"' "$(vm15_env a b)" >/dev/null
+VM_AUTH=ok vm15 "$vm15_mv" "$VM15/cfg-b" "" "$(vm15_env a b)" > "$VM15/out3"
+check "15vm: 같은 발사의 이동 줄은 라우터 이관 줄 뒤에 s+1 로 온다" \
+  "$(cat "$VM15/out3")|$(grep -c '^\*\*이관\*\*: 1 · a → b · reserve · ' "$VM15/run/visual-lane")|$(grep -c '^\*\*이관\*\*: 2 · b → b · 이동 · ' "$VM15/run/visual-lane")|$(sed -n '2,3p' "$VM15/run/visual-lane" | tr '\n' ' ')" \
+  "|rc=0|1|1|**레인**: b **계정**: new@example.com "
+vm15_before=$(vm15_sum)
+VM_AUTH=ok vm15 "$vm15_mv" "$VM15/cfg-b" "" "$(vm15_cenv b)" >/dev/null
+check "15vm: 이미 옮겨진 이동은 다시 쓰지 않는다" "$(vm15_sum)" "$vm15_before"
+printf '**완료**: 예\n' > "$VM15/run/visual-migration/2.md"
+vm15 'gate_visual_lane_doc_commit' >/dev/null
+check "15vm: 원인 이동 의 이관 닫기는 레인이 있으면 문서 단위 기록과 출처 이동 의 계정 기록을 쓴다" \
+  "$(sed -n '2,3p' "$VM15_DL" 2>/dev/null | tr '\n' ' ')|$(sed -n 2p "$VM15_AR")|$(grep -c '^\*\*출처\*\*: 이동 · R15VM · 이관 2 · ' "$VM15_AR")|$(grep -c '^\*\*이동\*\*' "$VM15_AR" || true)" \
+  "**레인**: b **계정**: new@example.com |**계정**: new@example.com|1|0"
+check "15vm: 이동이 닫히면 요청 칸은 다시 migratable 을 싣는다" \
+  "$(vm15 'kind_pin_request_json visual-publish')" '{"migratable":true,"pin_lane":"b","pin_source":"run-record"}'
+
+# The checks before the write: the envelope's lane and config directory, the
+# allow list and the target, with local parts only in the reason.
+rm -f "$VM15/run/visual-lane" "$VM15/run/visual-migration/"*.md "$VM15_DL"
+vm15_ar_wait
+for vm15_e in '{"verdict":"GRANT","account":"","config_dir":"/x"}' '{"verdict":"GRANT","account":null,"config_dir":"/x"}' '{"verdict":"GRANT","account":"-","config_dir":"/x"}'; do
+  vm15_out=$(VM_AUTH=ok vm15 "$vm15_mv" /x "" "$vm15_e")
+  case "$vm15_out" in
+    "이동 기록 미작성 — 그랜트 봉투에 레인이 없다 ("*"|rc=1") ok "15vm: 레인이 없는 봉투의 이동은 쓰지 않고 멈춘다 ($(printf '%s' "$vm15_e" | jq -c .account))" ;;
+    *) bad "15vm: 레인이 없는 봉투의 이동은 쓰지 않고 멈춘다 ($(printf '%s' "$vm15_e" | jq -c .account))" "$vm15_out" ;;
+  esac
+done
+check "15vm: 설정 디렉터리가 없는 봉투의 이동은 쓰지 않고 멈춘다" \
+  "$(VM_AUTH=ok vm15 "$vm15_mv" "" "" "$(vm15_cenv b)")" "이동 기록 미작성 — 그랜트 봉투에 설정 디렉터리가 없다 (레인 b)|rc=1"
+vm15_out=$(VM_AUTH=other vm15 "$vm15_mv" "$VM15/seat" "")
+case "$vm15_out" in
+  *@*) bad "15vm: 이동 대상이 아닌 로그인은 로그인과 대상의 로컬 부분을 대고 멈춘다" "$vm15_out" ;;
+  "이동 계정 불일치 — 로그인 계정 other 가 이동 대상 new 가 아니다. 그 좌석이나 레인을 그 계정으로 로그인한 뒤 다시 파견하세요 ("*"|rc=1")
+    ok "15vm: 이동 대상이 아닌 로그인은 로그인과 대상의 로컬 부분을 대고 멈춘다" ;;
+  *) bad "15vm: 이동 대상이 아닌 로그인은 로그인과 대상의 로컬 부분을 대고 멈춘다" "$vm15_out" ;;
+esac
+vm15_out=$(VM_AUTH=stray vm15 "$vm15_mv" "$VM15/seat" "")
+case "$vm15_out" in
+  "이동 계정 불일치 — 로그인 계정 stray 가 허용 목록에 없다."*"|rc=1") ok "15vm: 허용 목록 밖의 로그인은 이동을 쓰지 않고 멈춘다" ;;
+  *) bad "15vm: 허용 목록 밖의 로그인은 이동을 쓰지 않고 멈춘다" "$vm15_out" ;;
+esac
+check "15vm: 멈춘 이동은 런 지역 기록을 만들지 않는다" "$(vm15_sum)" "없음"
+
+# Routing off: the lane is `-`. Closing that move writes no document-level
+# record, removes one naming another account, and writes the account record.
+mkdir -p "$(dirname "$VM15_DL")"
+printf '%s\n' '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' \
+  '**레인**: a' '**계정**: old@example.com' '**출처**: R0 · 이관 1 · 2026-11-01T00:00:00Z' > "$VM15_DL"
+check "15vm: 비라우팅 이동은 레인 - 와 로그인 주소로 이관 1 을 쓴다" \
+  "$(VM_AUTH=upper vm15 "$vm15_mv" "$VM15/seat" "")|$(sed -n '2,3p' "$VM15/run/visual-lane" | tr '\n' ' ')|$(grep -c '^\*\*이관\*\*: 1 · - → - · 이동 · ' "$VM15/run/visual-lane")" \
+  "|rc=0|**레인**: - **계정**: NEW@Example.com |1"
+vm15_before=$(vm15_sum)
+VM_AUTH=upper vm15 "$vm15_mv" "$VM15/seat" "" >/dev/null
+check "15vm: 대소문자만 다른 계정으로 이미 옮겨진 이동은 다시 쓰지 않는다" "$(vm15_sum)" "$vm15_before"
+printf '**완료**: 예\n' > "$VM15/run/visual-migration/1.md"
+vm15 'gate_visual_lane_doc_commit' >/dev/null
+check "15vm: 레인 - 의 이동 닫기는 다른 계정의 문서 단위 기록을 지우고 계정 기록을 쓴다" \
+  "$([ -e "$VM15_DL" ] && printf 있음 || printf 없음)|$(sed -n 2p "$VM15_AR")|$(grep -c '^\*\*출처\*\*: 이동 · R15VM · 이관 1 · ' "$VM15_AR")|$(grep -c '^\*\*이동\*\*' "$VM15_AR" || true)" \
+  "없음|**계정**: NEW@Example.com|1|0"
+
+# (a): the answer card's ledger line. Only a `중단 답` row whose option is
+# `다른 계정으로 이동` counts, and its target is the halt record's fragment.
+rm -f "$VM15/run/visual-lane" "$VM15/run/visual-migration/"*.md "$VM15_AR"
+mkdir -p "$VM15/run/halt"
+VM15_HREC="$VM15/run/halt/S2P#1.md"
+VM15_HBAD="$VM15/run/halt/S2P#2.md"
+printf '%s\n' '**스텝**: 발행-실패 — K0 불일치' '**관측 상세**: 판정=불일치 · 이동 대상=new / 고칠 곳=판정 불가' > "$VM15_HREC"
+printf '%s\n' '**스텝**: 발행-실패 — K0 불일치' '**관측 상세**: 판정=불일치' > "$VM15_HBAD"
+printf '%s\n' '# ledger' \
+  "- \`중단 답\` | 중단 기록=$VM15_HREC | 선택지=다른 계정으로 이동 | 답한 주체=사람" \
+  "- \`중단 답\` | 중단 기록=$VM15_HREC | 선택지=다시 발행 | 답한 주체=사람" \
+  "- \`stage-result\` | 세그먼트=S2P | 선택지=다른 계정으로 이동" \
+  "- \`중단 답\` | 중단 기록=$VM15_HBAD | 선택지=다른 계정으로 이동 | 답한 주체=사람" > "$VM15/ledger.md"
+vm15_mva='LEDGER="$VM_D/ledger.md"; gate_visual_move_commit visual-publish "$1" "$2"; printf "|rc=%s" "$?"'
+check "15vm: 빈 답 줄·다른 선택지·중단 답 아닌 줄은 조건 (a) 를 세우지 않는다" \
+  "$(VM_AUTH=upper vm15 "$vm15_mva" "$VM15/seat" "")$(VM_AUTH=upper vm15 "$vm15_mva" "$VM15/seat" 3)$(VM_AUTH=upper vm15 "$vm15_mva" "$VM15/seat" 4)/$(vm15_sum)" \
+  "|rc=0|rc=0|rc=0/없음"
+check "15vm: 이동 대상 조각이 없는 중단 기록의 답은 쓰지 않고 멈춘다" \
+  "$(VM_AUTH=upper vm15 "$vm15_mva" "$VM15/seat" 5 | cut -d' ' -f1-15)|$(vm15_sum)" \
+  "이동 기록 미작성 — 답 다른 계정으로 이동 의 중단 기록에 이동 대상 조각이 없다.|없음"
+vm15_out=$(VM_AUTH=other vm15 "$vm15_mva" "$VM15/seat" 2)
+case "$vm15_out" in
+  "이동 계정 불일치 — 로그인 계정 other 가 이동 대상 new 가 아니다."*"|rc=1") ok "15vm: 조건 (a) 도 로그인이 대상이 아니면 멈춘다" ;;
+  *) bad "15vm: 조건 (a) 도 로그인이 대상이 아니면 멈춘다" "$vm15_out" ;;
+esac
+check "15vm: 조건 (a) 의 답은 로그인 로컬 부분이 대상이면 레인 - 로 이동을 쓴다" \
+  "$(VM_AUTH=upper vm15 "$vm15_mva" "$VM15/seat" 2)|$(sed -n '2,3p' "$VM15/run/visual-lane" | tr '\n' ' ')|$(grep -c '^\*\*이관\*\*: 1 · - → - · 이동 · ' "$VM15/run/visual-lane")" \
+  "|rc=0|**레인**: - **계정**: NEW@Example.com |1"
+vm15_before=$(vm15_sum)
+VM_AUTH=upper vm15 "$vm15_mva" "$VM15/seat" 2 >/dev/null
+check "15vm: 같은 답 카드로 다시 파견해도 이동은 한 번만 쓰인다" "$(vm15_sum)" "$vm15_before"
 rm -rf "$VM15"
 
 # ---------------------------------------------------------------------------
@@ -18887,7 +19012,7 @@ vn15_r=$(vn15_go rec-other CLAUDE_CONFIG_DIR="$VN15/seat")
 vn15_b=$(vn15_basis rec-other)
 case "$vn15_r|$vn15_b" in
   *@*|*corp.example*|*example.com*) bad "15vn: 문서 계정 기록과 다른 로그인이면 기록 계정과 출처를 대고 멈춘다" "$vn15_r|$vn15_b" ;;
-  "경로정지|좌석 계정 불일치 — 로그인 계정 PUB 가 이 문서의 기록 계정 mover 가 아니다 (문서 계정 기록). 좌석을 그 계정으로 로그인한 뒤 다시 파견하세요 ("*)
+  "경로정지|좌석 계정 불일치 — 로그인 계정 PUB 가 이 문서의 기록 계정 mover 가 아니다 (문서 계정 기록). 그 계정으로 로그인하거나, 문서를 지금 계정으로 옮기려면 런 밖에서 visual-config.sh move <문서> <주소> 를 실행한 뒤"*)
     ok "15vn: 문서 계정 기록과 다른 로그인이면 기록 계정과 출처를 대고 멈춘다" ;;
   *) bad "15vn: 문서 계정 기록과 다른 로그인이면 기록 계정과 출처를 대고 멈춘다" "$vn15_r|$vn15_b" ;;
 esac

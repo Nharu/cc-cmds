@@ -39849,7 +39849,8 @@ gate_argv_visual_helper_write() {
   # gate_argv_visual_helper_write <argv...> — 0 when some word of argv, read
   # with quotes and shell punctuation turned into blanks, names
   # `visual-config.sh` and the word after it is `account`, `append`, `seed`,
-  # `record`, `assign` or `canvas`, the subcommands that write the host files,
+  # `record`, `assign`, `move`, `moved` or `canvas`, the subcommands that write
+  # the host files,
   # a document's account record or the repository's `system.md` (`canvas`
   # matches by name, so its read form behind a runner is refused too), or
   # names `visual-check.sh` and the word after it is `pin`, which writes the
@@ -39866,7 +39867,7 @@ gate_argv_visual_helper_write() {
       w=$(printf '%s' "$w" | tr "\"'\`;&|()<>" '            ')
       for t in $w; do
         case "${prev##*/}:$t" in
-          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:canvas|visual-check.sh:pin) exit 0 ;;
+          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:move|visual-config.sh:moved|visual-config.sh:canvas|visual-check.sh:pin) exit 0 ;;
         esac
         prev=$t
       done
@@ -42260,14 +42261,15 @@ gate_sibling_record_refuse() {
 gate_visual_lane_doc_spelling() {
   # gate_visual_lane_doc_spelling <path> — 0 when the path is the
   # document-level migration record directory `docs/visual-lane` or lies under
-  # it. Only the gate writes there, when it closes a visual publish stage whose
-  # canvas migration finished; a stage that wrote it would choose the lane the
-  # next run of the same document pins.
+  # it. The gate writes there when it closes a visual publish stage whose
+  # canvas migration finished, and a person through `visual-config.sh move`
+  # outside a run; a stage that wrote it would choose the lane the next run of
+  # the same document pins.
   gate_nocase_glob "/$1" '*/docs/visual-lane/*' || gate_nocase_glob "/$1" '*/docs/visual-lane'
 }
 
 gate_visual_lane_doc_refuse() {
-  warn "rule refused: the document-level migration record is the gate's to write, when it closes a visual publish stage whose canvas migration finished — a stage does not write under docs/visual-lane/: $1"
+  warn "rule refused: the document-level migration record is the gate's to write, when it closes a visual publish stage whose canvas migration finished, or a person's with \`visual-config.sh move\` — a stage does not write under docs/visual-lane/: $1"
 }
 
 gate_visual_account_doc_spelling() {
@@ -42293,7 +42295,7 @@ gate_visual_account_doc_joined_hit() {
 }
 
 gate_visual_account_doc_refuse() {
-  warn "rule refused: a document's account record is written only by \`visual-config.sh record <doc>\` from the visual publish stage on the run's own design document, by the gate when it closes a finished canvas migration, or by a person with \`visual-config.sh assign\` — a stage does not write under docs/visual-account/: $1"
+  warn "rule refused: a document's account record is written only by \`visual-config.sh record <doc>\` from the visual publish stage on the run's own design document, by the gate when it closes a finished canvas migration, or by a person with \`visual-config.sh assign\`, \`move\` or \`moved\` — a stage does not write under docs/visual-account/: $1"
 }
 
 gate_sibling_record_write_guard() {
@@ -57875,7 +57877,7 @@ gate_act_cell_front() {
     # marker check would be all that stands before the host forbidden list —
     # and the caller sets that environment. The gate's own copy is graded only
     # when it is called directly, so no interpreter spelling is needed for it.
-    warn "axis 2 \`등급 미상\` — a runner in front of \`visual-config.sh account|append|seed|record|assign|canvas\` or \`visual-check.sh pin\` is not graded, and no declaration opens it; the gate's own copy is graded only when called directly"
+    warn "axis 2 \`등급 미상\` — a runner in front of \`visual-config.sh account|append|seed|record|assign|move|moved|canvas\` or \`visual-check.sh pin\` is not graded, and no declaration opens it; the gate's own copy is graded only when called directly"
     [ "$verb" = "plan" ] || exit "$GATE_EXIT_VOCAB"
   fi
   if gate_argv_visual_account_rundir "$@"; then
@@ -64208,7 +64210,7 @@ gate_visual_seat_account_check() {
         문서기록) src='문서 계정 기록' ;;
         문서이관) src='문서 이관 기록' ;;
       esac
-      printf '좌석 계정 불일치 — 로그인 계정 %s 가 이 문서의 기록 계정 %s 가 아니다 (%s). 좌석을 그 계정으로 로그인한 뒤 다시 파견하세요 (좌석 설정 디렉터리 %s)' \
+      printf '좌석 계정 불일치 — 로그인 계정 %s 가 이 문서의 기록 계정 %s 가 아니다 (%s). 그 계정으로 로그인하거나, 문서를 지금 계정으로 옮기려면 런 밖에서 visual-config.sh move <문서> <주소> 를 실행한 뒤 다시 파견하세요 — 레인 목록이 있는 호스트에서는 move 에 그 주소로 로그인된 레인이 있어야 한다 (좌석 설정 디렉터리 %s)' \
         "$lr" "$le" "$src" "$shown"
     else
       printf "좌석 계정 불일치 — 로그인 계정 %s 가 허용 목록에 없다. 허용 계정으로 로그인하거나 호스트 파일 claude-design 에 'allow' 줄을 더한 뒤 다시 파견하세요 (좌석 설정 디렉터리 %s)" \
@@ -64277,6 +64279,20 @@ EOF
       printf '이관 기록 미작성 — 새 레인 %s 의 계정 읽기 실패: %s (claude auth status --json, %s)' "$to" "$email" "$cfg"
       return 1
     fi
+    # WHILE A MOVE WAITS, A MIGRATION GOES ONLY TO A LANE LOGGED IN AS THE
+    # MOVE'S ACCOUNT. The request asks without `migratable` then
+    # (`kind_pin_request_json`), so this grant is one the router made anyway;
+    # a lane logged in as another account is not taken, and the migration
+    # waits for the next dispatch.
+    local mvw mvt
+    if mvw=$(visual_move_wait); then
+      mvt=${mvw%% *}
+      if ! gate_visual_ci_eq "$email" "$mvt"; then
+        printf '이관 미룸 — 이 문서의 계정 이동(%s)이 대기 중인데 새 레인 %s 의 계정 %s 가 그 계정이 아니다. 이동 대기 중에는 이동 대상 계정으로 로그인된 레인으로만 옮기므로, 그 레인이 비면 다시 파견하세요' \
+          "${mvt%%@*}" "$to" "${email%%@*}"
+        return 1
+      fi
+    fi
     s=$(grep -cE '^\*\*이관\*\*: ' "$rec" 2>/dev/null) || true
     case "$s" in ''|*[!0-9]*) s=0 ;; esac
     s=$(( s + 1 ))
@@ -64307,6 +64323,136 @@ EOF
   return 0
 }
 
+gate_visual_ci_eq() {
+  # gate_visual_ci_eq <a> <b> — true when the two strings are equal with case
+  # folded. `nocasematch` is restored to what the caller had.
+  local had=0 r=1
+  if shopt -q nocasematch; then had=1; fi
+  shopt -s nocasematch
+  [[ "$1" == "$2" ]] && r=0
+  if [ "$had" = 0 ]; then shopt -u nocasematch; fi
+  return "$r"
+}
+
+gate_visual_move_commit() {
+  # gate_visual_move_commit <stage kind> <config dir> <answer line> [<grant
+  # envelope>] — carry a move of the document's account into the run-local
+  # migration record before a visual publish stage is launched, so the stage
+  # migrates its canvases with the cause `이동`. rc 0 when it wrote the line or
+  # none was due; rc 1 with nothing written and the reason on stdout, which the
+  # caller turns into the same stop as a failed migration record. Every other
+  # kind returns 0 at once.
+  #
+  # TWO CONDITIONS CALL FOR THE LINE, checked in this order:
+  #   (a) <answer line> is the ledger line of a `중단 답` row whose option is
+  #       `다른 계정으로 이동`; the target is the `이동 대상=<local part>`
+  #       fragment of that row's halt record. Only the line the caller hands in
+  #       is read, never the key's last answer, so an answer an earlier attempt
+  #       already carried out is not carried out again.
+  #   (b) the document's account record waits for a move (`**이동**: 대기`,
+  #       read by `visual_move_wait`); the target is the record's account. A
+  #       record that does not parse writes nothing here — the seat check or
+  #       the stage's K0 stops on it.
+  # Each is skipped when the run-local record's last `**이관**` already has the
+  # cause `이동` and its `**계정**` is the target — local part for (a), whole
+  # address for (b), case aside: the same move dispatched again after a crash,
+  # or already carried.
+  #
+  # The login of the config directory must be on the host allow list (whole
+  # address) and be the target, compared the same way. With <grant envelope>
+  # (a routed launch) the new lane is the envelope's `.account`, and an empty,
+  # null or `-` lane, or an empty config directory, is refused; with none
+  # (routing off) the new lane is `-`. The line is
+  # `**이관**: <s> · <earlier lane|-> → <new lane> · 이동 · <UTC ISO>`, s one
+  # past the earlier `**이관**` lines, so a router migration line this launch
+  # wrote first stays before it. The reasons write local parts only.
+  local kind="${1:-}" cfg="${2:-}" ln="${3:-}" env="${4:-}" rec last lcause lacct target='' mode=''
+  local row hrec email lane='-' old s allowed a ok=0 w shown
+  [ "$kind" = "visual-publish" ] || return 0
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 0
+  rec="$RUN_DIR/visual-lane"
+  last=$(grep -E '^\*\*이관\*\*: [0-9]+ ' "$rec" 2>/dev/null | tail -n 1) || last=''
+  lcause=''
+  [ -z "$last" ] || lcause=$(awk -F ' · ' '{ print $3 }' <<<"$last")
+  lacct=$(sed -n 's/^\*\*계정\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
+  case "$ln" in
+    ''|*[!0-9]*) ;;
+    *)
+      row=$(sed -n "${ln}p" "${LEDGER:-/dev/null}" 2>/dev/null)
+      case "$row" in
+        '- `중단 답` '*)
+          if [ "$(gate_row_field "$row" '선택지')" = '다른 계정으로 이동' ]; then
+            hrec=$(gate_row_field "$row" '중단 기록')
+            target=$(sed -n 's/.*이동 대상=\([^[:space:]/,]*\).*/\1/p' "$hrec" 2>/dev/null | tail -n 1)
+            if [ -z "$target" ]; then
+              printf '이동 기록 미작성 — 답 다른 계정으로 이동 의 중단 기록에 이동 대상 조각이 없다. 그 중단을 다시 답하세요 (중단 기록 %s)' "${hrec:-?}"
+              return 1
+            fi
+            mode=a
+            if [ "$lcause" = 이동 ] && gate_visual_ci_eq "${lacct%%@*}" "$target"; then return 0; fi
+          fi ;;
+      esac ;;
+  esac
+  if [ -z "$mode" ]; then
+    w=$(visual_move_wait) || return 0
+    target=${w%% *}
+    [ -n "$target" ] || return 0
+    mode=b
+    if [ "$lcause" = 이동 ] && gate_visual_ci_eq "$lacct" "$target"; then return 0; fi
+  fi
+  if [ -n "$env" ]; then
+    lane=$(jq -r '.account // "" | tostring' <<<"$env" 2>/dev/null) || lane=''
+    case "$lane" in
+      ''|null|-|*[[:space:]]*)
+        printf '이동 기록 미작성 — 그랜트 봉투에 레인이 없다 (레인 %s)' "${lane:-(빈 값)}"
+        return 1 ;;
+    esac
+    if [ -z "$cfg" ]; then
+      printf '이동 기록 미작성 — 그랜트 봉투에 설정 디렉터리가 없다 (레인 %s)' "$lane"
+      return 1
+    fi
+  fi
+  shown=${cfg:-물려받은 기본값}
+  if ! email=$(gate_visual_lane_auth_email "$cfg"); then
+    printf '이동 계정 판독 실패 — %s. 그 좌석이나 레인을 이동 대상 %s 계정으로 로그인한 뒤 다시 파견하세요 (claude auth status --json, 설정 디렉터리 %s)' \
+      "$email" "${target%%@*}" "$shown"
+    return 1
+  fi
+  allowed=$(bash "$GATE_DIR/visual-config.sh" allowed 2>/dev/null) || allowed=''
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    if gate_visual_ci_eq "$email" "$a"; then ok=1; break; fi
+  done <<EOF
+$allowed
+EOF
+  if [ "$ok" = 0 ]; then
+    printf "이동 계정 불일치 — 로그인 계정 %s 가 허용 목록에 없다. 그 좌석이나 레인을 이동 대상 %s 계정으로 로그인한 뒤 다시 파견하세요 (설정 디렉터리 %s)" \
+      "${email%%@*}" "${target%%@*}" "$shown"
+    return 1
+  fi
+  if [ "$mode" = a ]; then
+    gate_visual_ci_eq "${email%%@*}" "$target" || ok=0
+  else
+    gate_visual_ci_eq "$email" "$target" || ok=0
+  fi
+  if [ "$ok" = 0 ]; then
+    printf '이동 계정 불일치 — 로그인 계정 %s 가 이동 대상 %s 가 아니다. 그 좌석이나 레인을 그 계정으로 로그인한 뒤 다시 파견하세요 (설정 디렉터리 %s)' \
+      "${email%%@*}" "${target%%@*}" "$shown"
+    return 1
+  fi
+  old=$(sed -n 's/^\*\*레인\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
+  old=${old:--}
+  s=$(grep -cE '^\*\*이관\*\*: ' "$rec" 2>/dev/null) || true
+  case "$s" in ''|*[!0-9]*) s=0 ;; esac
+  s=$(( s + 1 ))
+  if ! gate_visual_lane_write "$lane" "$email" "**이관**: $s · $old → $lane · 이동 · $(now_iso)"; then
+    printf '이동 기록 미작성 — %s 를 쓰지 못했다 (레인 %s)' "$rec" "$lane"
+    return 1
+  fi
+  log "시각 발행 이동 기록 — $rec: $old → $lane (이동 $mode, 이관 $s)"
+  return 0
+}
+
 gate_visual_lane_doc_commit() {
   # gate_visual_lane_doc_commit — when the last `**이관**` of the run-local
   # record has its progress file `$RUN_DIR/visual-migration/<s>.md` at
@@ -64326,32 +64472,58 @@ gate_visual_lane_doc_commit() {
   # failed write warns with the `visual-config.sh assign … --replace` that
   # writes the same account by hand, since until then the next run expects the
   # account the record still names.
-  local rec="${RUN_DIR:-}/visual-lane" last s lane acct dl tmp="" ap atmp="" ddir dtop dkey
+  #
+  # A MOVE CLOSES THE SAME WAY, WITH TWO DIFFERENCES. When the last
+  # `**이관**` has the cause `이동` the account record's source is
+  # `**출처**: 이동 · <run id> · 이관 <s> · <UTC ISO>`, and its `**이동**: 대기`
+  # line, if any, goes with the rewrite. A move with the lane `-` (routing off)
+  # pins no lane: no document-level record is written, one naming another
+  # account is removed, and the account record is written all the same. The
+  # lane `-` is read from the record's `**레인**` line before
+  # `visual-config.sh lane` is asked, since that answers `-` with rc 1.
+  local rec="${RUN_DIR:-}/visual-lane" last s lane acct dl tmp="" ap atmp="" ddir dtop dkey cause rlane dacct srcw
   [ -n "${RUN_DIR:-}" ] && [ -f "$rec" ] || return 0
   last=$(grep -E '^\*\*이관\*\*: [0-9]+ ' "$rec" 2>/dev/null | tail -n 1) || return 0
   s=${last#\*\*이관\*\*: }
   s=${s%% *}
   grep -qxF '**완료**: 예' "$RUN_DIR/visual-migration/$s.md" 2>/dev/null || return 0
-  lane=$(CC_PIPELINE_RUN_DIR="$RUN_DIR" bash "$GATE_DIR/visual-config.sh" lane 2>/dev/null) || {
-    warn "the run-local migration record does not parse — the document-level record is not written"
-    return 0
-  }
+  cause=$(awk -F ' · ' '{ print $3 }' <<<"$last")
+  rlane=$(sed -n 's/^\*\*레인\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
+  srcw=이관
+  [ "$cause" != 이동 ] || srcw=이동
   acct=$(grep -E '^\*\*계정\*\*: ' "$rec" | tail -n 1)
   acct=${acct#\*\*계정\*\*: }
-  dl=$(visual_lane_doc_path "${DOC:-}" 2>/dev/null) || {
-    warn "the document-level migration record has no path (no design document) — it is not written"
-    return 0
-  }
-  if mkdir -p "$(dirname "$dl")" 2>/dev/null && tmp=$(mktemp "$(dirname "$dl")/.visual-lane.XXXXXX" 2>/dev/null) \
-     && printf '%s\n**레인**: %s\n**계정**: %s\n**출처**: %s · 이관 %s · %s\n' \
-          '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' \
-          "$lane" "$acct" "$RUN_ID" "$s" "$(now_iso)" > "$tmp" \
-     && mv -f "$tmp" "$dl"; then
-    log "문서 단위 이관 기록 — $dl (레인 $lane, 이관 $s)"
+  if [ "$cause" = 이동 ] && [ "$rlane" = "-" ]; then
+    if dl=$(visual_lane_doc_path "${DOC:-}" 2>/dev/null) && [ -f "$dl" ]; then
+      dacct=$(visual_lane_doc_field "$dl" 계정 2>/dev/null) || dacct=''
+      if [ -n "$acct" ] && ! gate_visual_ci_eq "$dacct" "$acct"; then
+        if rm -f "$dl" 2>/dev/null; then
+          log "문서 단위 이관 기록 삭제 — $dl (이동한 계정과 다른 계정)"
+        else
+          warn "the document-level migration record naming another account could not be removed: $dl"
+        fi
+      fi
+    fi
   else
-    [ -z "${tmp:-}" ] || rm -f "$tmp" 2>/dev/null
-    warn "the document-level migration record could not be written: $dl"
-    return 0
+    lane=$(CC_PIPELINE_RUN_DIR="$RUN_DIR" bash "$GATE_DIR/visual-config.sh" lane 2>/dev/null) || {
+      warn "the run-local migration record does not parse — the document-level record is not written"
+      return 0
+    }
+    dl=$(visual_lane_doc_path "${DOC:-}" 2>/dev/null) || {
+      warn "the document-level migration record has no path (no design document) — it is not written"
+      return 0
+    }
+    if mkdir -p "$(dirname "$dl")" 2>/dev/null && tmp=$(mktemp "$(dirname "$dl")/.visual-lane.XXXXXX" 2>/dev/null) \
+       && printf '%s\n**레인**: %s\n**계정**: %s\n**출처**: %s · 이관 %s · %s\n' \
+            '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,gate.sh,visual,visual-publish-unattended -->' \
+            "$lane" "$acct" "$RUN_ID" "$s" "$(now_iso)" > "$tmp" \
+       && mv -f "$tmp" "$dl"; then
+      log "문서 단위 이관 기록 — $dl (레인 $lane, 이관 $s)"
+    else
+      [ -z "${tmp:-}" ] || rm -f "$tmp" 2>/dev/null
+      warn "the document-level migration record could not be written: $dl"
+      return 0
+    fi
   fi
   ap=$(visual_account_path "$DOC" 2>/dev/null) || ap=''
   dkey=''
@@ -64363,10 +64535,10 @@ gate_visual_lane_doc_commit() {
   fi
   if [ -n "$ap" ] && [ -n "$dkey" ] && [ -n "$acct" ] \
      && mkdir -p "$(dirname "$ap")" 2>/dev/null && atmp=$(mktemp "$(dirname "$ap")/.visual-account.XXXXXX" 2>/dev/null) \
-     && printf '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=%s -->\n**계정**: %s\n**출처**: 이관 · %s · 이관 %s · %s\n' \
-          "$dkey" "$acct" "$RUN_ID" "$s" "$(now_iso)" > "$atmp" \
+     && printf '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=%s -->\n**계정**: %s\n**출처**: %s · %s · 이관 %s · %s\n' \
+          "$dkey" "$acct" "$srcw" "$RUN_ID" "$s" "$(now_iso)" > "$atmp" \
      && chmod 644 "$atmp" 2>/dev/null && mv -f "$atmp" "$ap"; then
-    log "문서 계정 기록 — $ap (이관 $s)"
+    log "문서 계정 기록 — $ap ($srcw, 이관 $s)"
   else
     [ -z "${atmp:-}" ] || rm -f "$atmp" 2>/dev/null
     warn "the document's account record could not be written: ${ap:-(no path)} — record the migrated account by hand with \`visual-config.sh assign $DOC ${acct:-<the migrated account>} --replace\`"
@@ -65729,15 +65901,30 @@ gate_launch_stage() {
   if [ "$kind" = "visual-publish" ]; then
     if run_routed; then
       # The lookup is the migration's (`kind_pin_resolve`): the run-local record,
-      # the document-level record, then the host file. Any one of them pins.
+      # the document-level record, then the host file — except that a waiting
+      # move's document-level pin comes before a run-local record naming
+      # another account. Any one of them pins.
       if ! kind_pin_lane_of "$kind" >/dev/null; then
-        gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" \
-          "고정 레인 없음 — 호스트 파일 ${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/claude-design 에 'lane = <레인 id>' 줄이 없고, 런 지역 이관 기록 $RUN_DIR/visual-lane 도 문서 단위 이관 기록 $(visual_lane_doc_path "${DOC:-}" 2>/dev/null || printf '(문서 없음)') 도 레인을 주지 않는다. 호스트 파일에 그 줄을 쓴 뒤 다시 파견하세요"
+        # An account record that does not parse fails the lookup before the host
+        # file is read, so that cause is named with its own remedy.
+        local vp_mw_rc=0 vp_park
+        vp_park="고정 레인 없음 — 호스트 파일 ${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/claude-design 에 'lane = <레인 id>' 줄이 없고, 런 지역 이관 기록 $RUN_DIR/visual-lane 도 문서 단위 이관 기록 $(visual_lane_doc_path "${DOC:-}" 2>/dev/null || printf '(문서 없음)') 도 레인을 주지 않는다. 호스트 파일에 그 줄을 쓴 뒤 다시 파견하세요"
+        visual_move_wait >/dev/null || vp_mw_rc=$?
+        if [ "$vp_mw_rc" = 2 ]; then
+          vp_park="고정 레인 없음 — 문서 ${DOC:-} 의 계정 기록을 읽지 못해 이동 대기 여부를 알 수 없다. 런 밖에서 'visual-config.sh account ${DOC:-}' 로 확인하고 'visual-config.sh assign ${DOC:-} <주소> --replace' 로 기록을 맞춘 뒤 다시 파견하세요"
+        fi
+        gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vp_park"
         return "$GATE_EXIT_ROUTE"
       fi
     else
       local vp_cfg vp_why
       if [ -n "$seat_cfg" ]; then vp_cfg=$seat_cfg; else vp_cfg=${CLAUDE_CONFIG_DIR:-}; fi
+      # A MOVE IS CARRIED INTO THE RUN-LOCAL RECORD FIRST, so the seat check
+      # below compares the login with the account the move names.
+      if ! vp_why=$(gate_visual_move_commit "$kind" "$vp_cfg" "$GATE_HA_CARD_LINE"); then
+        gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vp_why"
+        return "$GATE_EXIT_ROUTE"
+      fi
       if ! vp_why=$(gate_visual_seat_account_check "$seg" "$vp_cfg"); then
         gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vp_why"
         return "$GATE_EXIT_ROUTE"
@@ -65867,6 +66054,14 @@ gate_launch_stage() {
     # can read it. A migration whose new account cannot be read parks here.
     local vwhy
     if ! vwhy=$(gate_visual_lane_commit "$kind" "$GATE_ROUTE_ENV"); then
+      gate_launch_route_drop
+      gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vwhy"
+      return "$GATE_EXIT_ROUTE"
+    fi
+    # A MOVE AFTER IT, so a router migration line this grant wrote stays the
+    # earlier one and the move's line is the last.
+    if ! vwhy=$(gate_visual_move_commit "$kind" "$(jq -r '.config_dir // empty' <<<"$GATE_ROUTE_ENV" 2>/dev/null)" \
+                  "$GATE_HA_CARD_LINE" "$GATE_ROUTE_ENV"); then
       gate_launch_route_drop
       gate_launch_route_park "$alias" "$(gate_stage_row_segment "$seg" "$kind")" "$seg" "$vwhy"
       return "$GATE_EXIT_ROUTE"
@@ -66230,7 +66425,9 @@ gate_verb_supervise_stage() {
     # THE MIGRATION RECORD, written by the same function every dispatch path
     # calls, after the lease row and before the spawn.
     local vwhy
-    if ! vwhy=$(gate_visual_lane_commit "$kind" "$wenv"); then
+    if ! vwhy=$(gate_visual_lane_commit "$kind" "$wenv") \
+       || ! vwhy=$(gate_visual_move_commit "$kind" "$(jq -r '.config_dir // empty' <<<"$wenv" 2>/dev/null)" \
+                     "$(gate_halt_card_line "$seg#$attempt")" "$wenv"); then
       gate_sup_wait_stop "$vwhy"
       [ -z "$r_nonce" ] || route_lease_release "$(run_pace_root)/leases" "$RUN_ID" "$r_lineage" "$r_nonce" >/dev/null 2>&1 || true
       wait_drop "$wm"

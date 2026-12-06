@@ -7435,6 +7435,11 @@ spawn_route_grant() {
   # the lease goes back and the stage parks with the lane and the cause.
   local vwhy vrc=0
   vwhy=$(run_gate_call gate_visual_lane_commit "$kind" "$env") || vrc=$?
+  # A MOVE THE DOCUMENT'S ACCOUNT RECORD WAITS FOR goes in after it. This path
+  # carries no answer card, so the answer line is empty.
+  [ "$vrc" != "0" ] \
+    || vwhy=$(run_gate_call gate_visual_move_commit "$kind" "$(printf '%s' "$env" | jq -r '.config_dir // empty' 2>/dev/null)" '' "$env") \
+    || vrc=$?
   if [ "$vrc" != "0" ]; then
     STAGE_SPAWN_PARK_REASON=${vwhy:-"이관 기록 미작성 — 게이트 호출이 rc=$vrc 로 끝났다"}
     warn "$did: $STAGE_SPAWN_PARK_REASON — 띄우지 않습니다"
@@ -7721,34 +7726,60 @@ report_visual_migration() {
   # record holds the latest lane's account only, so an earlier migration's line
   # — its new lane differs from `**레인**` — and a record with no `**계정**`
   # carry no owner rather than a wrong one.
+  #
+  # A MOVE (the cause `이동`) with the lane `-` was made with routing off and
+  # pins no lane: its line reads `이동 → <local part>` instead of `- → -`, and
+  # its owner names the account's local part with no lane. A router migration
+  # line followed by a move line, whose own migration did not finish, was
+  # replaced by the move — the move's line migrates the canvases instead — so
+  # it is reported as `이동으로 대체됨`, never as an unfinished migration.
   local rec="$RUN_DIR/visual-lane" lines line rest s pair why from to prog where
-  local cur_lane acct owner
+  local cur_lane acct owner shown i n
+  local -a all=() whys=()
   [ -f "$rec" ] || return 0
   lines=$(grep -E '^\*\*이관\*\*: [0-9]+ · ' "$rec" 2>/dev/null) || return 0
   cur_lane=$(sed -n 's/^\*\*레인\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
   acct=$(sed -n 's/^\*\*계정\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
   while IFS= read -r line; do
     [ -n "$line" ] || continue
+    all+=("$line")
+    rest=${line#\*\*이관\*\*: }
+    rest=${rest#* · }; rest=${rest#* · }
+    whys+=("${rest%% · *}")
+  done <<EOF
+$lines
+EOF
+  n=${#all[@]}
+  for (( i = 0; i < n; i++ )); do
+    line=${all[$i]}
     rest=${line#\*\*이관\*\*: }
     s=${rest%% · *}; rest=${rest#* · }
     pair=${rest%% · *}; rest=${rest#* · }
     why=${rest%% · *}
     from=${pair%% → *}; to=${pair##* → }
     prog="$RUN_DIR/visual-migration/$s.md"
+    shown="$from → $to"
+    if [ "$why" = 이동 ] && [ "$from" = "-" ] && [ "$to" = "-" ]; then
+      shown="이동 → ${acct%%@*}"
+    fi
     owner=""
     if [ -n "$acct" ] && [ "$to" = "$cur_lane" ]; then
-      owner=" — 새 캔버스는 레인 $to 의 계정 $acct 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+      if [ "$to" = "-" ]; then
+        owner=" — 새 캔버스는 계정 ${acct%%@*} 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+      else
+        owner=" — 새 캔버스는 레인 $to 의 계정 $acct 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+      fi
     fi
     if grep -qxF '**완료**: 예' "$prog" 2>/dev/null; then
       where=$(report_visual_latest_verdict)
       [ -n "$where" ] || where=$(visual_sidecar_path "${DOC:-}" 2>/dev/null || printf '(사이드카 경로 없음)')
-      report_append "시각 발행 이관" "계정을 이관했고 캔버스 URL 이 바뀌었습니다 — $from → $to($why), 새 URL 은 $where$owner"
+      report_append "시각 발행 이관" "계정을 이관했고 캔버스 URL 이 바뀌었습니다 — $shown($why), 새 URL 은 $where$owner"
+    elif [ "$why" != 이동 ] && [ $(( i + 1 )) -lt "$n" ] && [ "${whys[$(( i + 1 ))]}" = 이동 ]; then
+      report_append "시각 발행 이관" "이동으로 대체됨 — $shown($why) 의 캔버스 이관은 뒤이은 계정 이동이 대신했습니다"
     else
-      report_append "시각 발행 이관" "계정 이관이 정해졌으나 캔버스 이관이 끝나지 않았습니다 — $from → $to($why), 진행 파일 $prog$owner"
+      report_append "시각 발행 이관" "계정 이관이 정해졌으나 캔버스 이관이 끝나지 않았습니다 — $shown($why), 진행 파일 $prog$owner"
     fi
-  done <<EOF
-$lines
-EOF
+  done
 }
 
 report_visual_latest_verdict() {
@@ -9784,6 +9815,23 @@ visual_lane_doc_field() {
   val=$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   [ -n "$val" ] || return 1
   printf '%s\n' "$val"
+}
+
+visual_move_wait() {
+  # visual_move_wait — `<account> <earlier address>` when the document's account
+  # record waits for a move (`**이동**: 대기 · 이전 <address>`, written by
+  # `visual-config.sh move` outside a run), read with `visual-config.sh expect
+  # <doc> --move`, the helper's own rule for that record. rc 1 and nothing
+  # printed when no move waits or there is no design document; rc 2 when the
+  # record does not parse or the helper failed.
+  local out
+  [ -n "${DOC:-}" ] || return 1
+  out=$(CC_PIPELINE_RUN_DIR="${RUN_DIR:-}" bash "$ORCH_DIR/visual-config.sh" expect "$DOC" --move 2>/dev/null) || return 2
+  case "$out" in
+    없음) return 1 ;;
+    '대기 '?*' '?*) printf '%s\n' "${out#대기 }"; return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
 visual_sidecar_reviewed() {
@@ -11950,14 +11998,46 @@ kind_pin_resolve() {
   # the host file. A run-local record that exists but does not parse is a
   # failure, never a fall back to the next source.
   #
+  # WHILE A MOVE WAITS, THE MOVE'S PIN COMES FIRST. A person's `move` outside
+  # the run pins the document-level record to a lane logged in as the move's
+  # account, but the run-local record may already exist — the first grant's
+  # `**승계**` line or a router migration inside the run wrote it — and the pin
+  # is not migrated while the move waits, so reading it first would keep the
+  # earlier account's lane and park every launch on the move commit's login
+  # check. So when the account record waits for a move, the run-local record's
+  # `**계정**` differs from the move's account and the document-level record's
+  # `**계정**` equals it (case-folded), the document-level `**레인**` is the
+  # pin. A move read that fails (rc 2), or a run-local record whose
+  # `**계정**` does not read, is a failure like an unreadable record.
+  #
   # `CC_PIPELINE_RUN_DIR` IS ALWAYS ASSIGNED ON THE CALL, inherited or not: this
   # runs in the driver and the gate, whose environment may lack this run's value
   # or hold one a routing shift handed down, and `visual-config.sh` finds the
   # record by that variable alone.
   [ "${1:-}" = "visual-publish" ] || return 0
-  local lane dl
+  local lane dl w wrc target racct dlane dacct
   if [ -n "${RUN_DIR:-}" ] && [ -e "$RUN_DIR/visual-lane" ]; then
     lane=$(CC_PIPELINE_RUN_DIR="$RUN_DIR" bash "$ORCH_DIR/visual-config.sh" lane 2>/dev/null) || return 1
+    wrc=0
+    w=$(visual_move_wait) || wrc=$?
+    case "$wrc" in
+      0)
+        target=$(printf '%s' "${w%% *}" | tr '[:upper:]' '[:lower:]')
+        racct=$(sed -n 's/^\*\*계정\*\*: //p' "$RUN_DIR/visual-lane" 2>/dev/null | tail -n 1 \
+                  | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+        [ -n "$racct" ] || return 1
+        if [ "$racct" != "$target" ] \
+           && dl=$(visual_lane_doc_path "${DOC:-}" 2>/dev/null) \
+           && dlane=$(visual_lane_doc_field "$dl" 레인) \
+           && dacct=$(visual_lane_doc_field "$dl" 계정) \
+           && [ "$(printf '%s' "$dacct" | tr '[:upper:]' '[:lower:]')" = "$target" ]; then
+          printf '%s run-record\n' "$dlane"
+          return 0
+        fi
+        ;;
+      1) ;;
+      *) return 1 ;;
+    esac
     printf '%s run-record\n' "$lane"
     return 0
   fi
@@ -12028,16 +12108,27 @@ kind_pin_request_json() {
   # fail on it. A visual publish request with a pin also leaves the run's
   # visual pin record for that lane (`kind_pin_note`) before the JSON is
   # printed.
-  local lane src
+  #
+  # WHILE A MOVE WAITS THE PIN IS NOT MIGRATABLE. A person's move outside the
+  # run pinned this document to a lane logged in as the move's account (on a
+  # host with a cc-lane inventory; with none it pins no lane, and the pin is
+  # whatever `kind_pin_resolve` reads), and the
+  # router picks a migration lane by usage, never by account, so a migration
+  # would publish the canvases as another account. Without `migratable` the
+  # router keeps the pinned lane and waits or parks on it instead; the move's
+  # lane check at launch and the migration grant check below it stay the
+  # backstop.
+  local lane src mig=true
   [ "${1:-}" = "visual-publish" ] || { printf '{}'; return 0; }
   lane=$(kind_pin_lane_of "$1" 2>/dev/null || true)
   src=$(kind_pin_source_of "$1" 2>/dev/null || true)
   [ -z "$lane" ] || kind_pin_note "$lane"
-  jq -cn --arg pin "$lane" --arg src "$src" \
-    '{migratable: true}
+  if visual_move_wait >/dev/null; then mig=false; fi
+  jq -cn --arg pin "$lane" --arg src "$src" --argjson mig "$mig" \
+    '(if $mig then {migratable: true} else {} end)
      + (if $pin == "" then {} else {pin_lane: $pin} end)
      + (if $pin == "" or $src == "" then {} else {pin_source: $src} end)' 2>/dev/null \
-    || printf '{"migratable":true}'
+    || if [ "$mig" = true ]; then printf '{"migratable":true}'; else printf '{}'; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -16269,7 +16360,10 @@ visual_publish_standing_refusal() {
   # row a person wrote to a `시각-판정`, `디자인-시스템-판정` or `발행-실패`
   # record of `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음`
   # (state `무효`). 1 when the last such answer was anything else, or there is
-  # none: a later `승인` supersedes an earlier refusal.
+  # none: a later `승인` supersedes an earlier refusal. The other answers to a
+  # `발행-실패`, `다시 발행` and `다른 계정으로 이동`, are such an answer: they
+  # are carried back to the stage like any other answer, and only the gate's
+  # launch reads the second one by name (`gate_visual_move_commit`).
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
