@@ -831,7 +831,8 @@
     var left = (r.waiting || []).length;
     if (left) res.appendChild(tag("neutral", "남은 기록 " + left, null, "num"));
     var seg = r.seg || {};
-    res.appendChild(span("dim num", "머지 " + (seg.merged || 0) + " · park " + (seg.park || 0)));
+    res.appendChild(span("dim num", "머지 " + (seg.merged || 0) +
+      (seg.done > 0 ? " · 머지 없이 완료 " + seg.done : "") + " · park " + (seg.park || 0)));
     var cell = el("div", { cls: "cell" }, res);
     if (r.result && r.result["class"] === "미상" && r.result.line) {
       cell.appendChild(span("t2 ell", r.result.line, r.result.line));
@@ -1627,7 +1628,41 @@
     return sec;
   }
 
+  // A run directory with no ledger-path: no ledger to read, so the page shows
+  // only what is left in the directory.
+  function renderShellDetail(d) {
+    setTz(d.tz_offset_s, d.tz_label);
+    var tzName = tz ? " " + tz.label : "";
+    function when(e) { return e != null ? fmtYMDHM(e) + tzName : "기록 없음"; }
+    var sec = el("section", { cls: "card", "aria-labelledby": "h-shell" },
+      sectionHead("i-info", "h-shell", "원장 없이 남은 런 디렉터리", d.id));
+    sec.appendChild(el("p", { cls: "sub", text: "이 런은 원장 경로 기록(ledger-path)이 없어 원장을 읽을 수 없습니다. 런 디렉터리에 남은 파일만 보여 줍니다." }));
+    var kv = el("dl", { cls: "kv" });
+    kv.appendChild(el("dt", { text: "런 디렉터리" }));
+    kv.appendChild(el("dd", null, copyText(d.run_dir || "-")));
+    kv.appendChild(el("dt", { text: "시작 시각" }));
+    kv.appendChild(el("dd", { cls: "num", text: when(d.started_at) }));
+    kv.appendChild(el("dt", { text: "마지막 파일 시각" }));
+    kv.appendChild(el("dd", { cls: "num", text: when(d.last_file_at) }));
+    sec.appendChild(kv);
+    var halts = d.halts || [];
+    sec.appendChild(el("h3", { text: "중단 기록 " + halts.length + "건" + (d.halts_more ? " 외 " + d.halts_more + "건" : "") }));
+    halts.forEach(function (h) {
+      sec.appendChild(el("div", { cls: "wait" },
+        el("div", { cls: "body" }, copyText(h.name), el("pre", { cls: "wtext", text: h.text || "" }))));
+    });
+    var logs = d.logs || [];
+    sec.appendChild(el("h3", { text: "로그 파일 " + logs.length + "개" }));
+    var ll = el("ul", { cls: "col" });
+    logs.forEach(function (n) { ll.appendChild(el("li", null, copyText(n))); });
+    if (d.logs_more) ll.appendChild(el("li", { cls: "sub small", text: "외 " + d.logs_more + "개" }));
+    if (logs.length) sec.appendChild(ll);
+    sec.appendChild(el("a", { cls: "lnk", href: lastListHref(), text: "런 목록으로" }));
+    app.replaceChildren(sec);
+  }
+
   function renderDetail(d) {
+    if (d.shell) { renderShellDetail(d); return; }
     setTz(d.tz_offset_s, null);
     var s = d.summary;
     var now = s.state !== "종단" && s.started_at != null && s.elapsed_s != null

@@ -2286,7 +2286,7 @@ class Model:
         live = live_stages(src.run_dir, procs) if src.run_dir else []
         growth = self._growth(src)
         if src.run_dir is None:
-            state = run_state_reclaimed(lines, growth, now, self.stall, self.abandon)
+            state = run_state_reclaimed(lines)
         else:
             state = run_state(src.run_dir, lines, src.ledger_path, procs, self.stall, self.abandon,
                               now=now, growth=growth, live=live)
@@ -2298,14 +2298,20 @@ class Model:
                     and not os.path.isfile(os.path.join(src.run_dir, "done"))):
                 state = "버려짐"
         seg_state = {}
+        seg_merged = set()
         for ln in src.ledger.series("segment") if src.ledger else []:
             f = split_fields(ln)
             sid = f.get("id")
             if sid:
                 seg_state[sid] = f.get("상태", "")
+                if seg_state[sid] == "머지됨":
+                    seg_merged.add(sid)
+        # A segment that went through 머지됨 and ended 완료 counts as merged;
+        # `done` is a 완료 with no merge in its history. One that ended in any
+        # other state after a merge counts by that last state.
         seg = {"total": len(seg_state), "merged": 0, "done": 0, "park": 0, "open": 0}
-        for st in seg_state.values():
-            if st == "머지됨":
+        for sid, st in seg_state.items():
+            if st == "머지됨" or (st == "완료" and sid in seg_merged):
                 seg["merged"] += 1
             elif st == "완료":
                 seg["done"] += 1
@@ -2435,13 +2441,32 @@ class Model:
 
     # -- the list ----------------------------------------------------------
 
+    def shell_row(self, name, now):
+        """The list row of a run directory with no `ledger-path`: abandoned and
+        hidden, its time the latest file time `shell_time` reads."""
+        t = shell_time(os.path.join(self.root, name))
+        return {
+            "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
+            "band": "older", "goal": None, "last_growth": t, "cost_usd": None,
+            "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
+            "live_stages": [], "watch_age_s": None,
+            "run_dir": os.path.join(self.root, name), "ended_at": t,
+            "notes": ["ledger-path 없음"], "hidden": True,
+            "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
+            "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
+            "deadline_left_s": None, "ended_day": day_key(t, display_tz()[0]) if t is not None else None,
+        }
+
     def runs(self, days="3", base=None, dead=False, now=None, exp=False):
-        """The list. The base filter comes first, so a run outside the chosen
-        base is in no hidden count; then the two hiding reasons, each run
-        counted once (an experiment first); then the period, which a `need`
-        run does not get. `bases` is gathered after experiment hiding alone.
-        `hidden_no_seat` is the part of `hidden` hidden for a dead seat alone:
-        a waiting run that is not abandoned."""
+        """The list. Every row, the run directories without a `ledger-path`
+        after the evaluated sources, goes through one order: the base filter,
+        then the period (which a `need` or live run does not get), then
+        experiment hiding, then abandoned hiding. So a hidden count holds only
+        rows the chosen base and period keep, and turning a view switch on
+        adds exactly as many rows as its hidden count said. `bases` is gathered
+        before any filter, after experiment hiding alone. `hidden_no_seat` is
+        the part of `hidden` hidden for a dead seat alone: a waiting run that
+        is not abandoned."""
         if now is None:
             now = int(time.time())
         self.discover()
@@ -2451,20 +2476,28 @@ class Model:
         off, label = display_tz()
         midnight = day_start(now, off)
         rows = []
-        hidden = len(self.shells)
+        hidden = 0
         hidden_no_seat = 0
         hidden_exp = 0
         bases = set()
         period_usd = today_usd = 0.0
         by_base = {}
+        pairs = []
         for key in sorted(self.sources):
             src = self.sources[key]
-            r = self.evaluate(src, procs, now, seats)
+            pairs.append((self.evaluate(src, procs, now, seats), src))
+        for name in self.shells:
+            pairs.append((self.shell_row(name, now), None))
+        for r, src in pairs:
             if exp or not r["experiment"]:
                 if r["base"]:
                     bases.add(r["base"])
             if base and r["base"] != base:
                 continue
+            if r["attention"] != "need" and r["band"] != "live" and span is not None:
+                t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
+                if t is None or now - t > span:
+                    continue
             if r["experiment"] and not exp:
                 hidden_exp += 1
                 continue
@@ -2473,30 +2506,13 @@ class Model:
                 if r["seat_active"] is False and r["state"] != "버려짐":
                     hidden_no_seat += 1
                 continue
-            if r["attention"] != "need" and r["band"] != "live" and span is not None:
-                t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
-                if t is None or now - t > span:
-                    continue
             r["waiting"] = [dict(w, text=clip_bytes(w["text"])) for w in r["waiting"]]
             rows.append(r)
             k = r["base"] or "-"
             by_base[k] = by_base.get(k, 0.0) + (r["cost_usd"] or 0.0)
             period_usd += r["cost_usd"] or 0.0
-            today_usd += today_share(src.cost_points, midnight)
-        if dead:
-            for name in self.shells:
-                rows.append({
-                    "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
-                    "band": "older", "goal": None, "last_growth": None, "cost_usd": None,
-                    "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
-                    "live_stages": [], "watch_age_s": None,
-                    "run_dir": os.path.join(self.root, name), "ended_at": None,
-                    "notes": ["ledger-path 없음"], "hidden": True,
-                    "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
-                    "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
-                    "deadline_left_s": None, "ended_day": None,
-                })
-                by_base["-"] = by_base.get("-", 0.0)
+            if src is not None:
+                today_usd += today_share(src.cost_points, midnight)
         rows.sort(key=lambda r: (0 if r["band"] == "live" else 1,
                                  r["grade"] if r["band"] == "live" else 0,
                                  -(r["ended_at"] or r["last_growth"] or 0)))
@@ -2542,12 +2558,94 @@ class Model:
 
     # -- the detail --------------------------------------------------------
 
+    def shell_detail(self, run_id):
+        """The detail of a run directory with no `ledger-path`, or None.
+
+        It answers only an id that `lookup` accepts the form of and that names
+        a real directory (not a link) under the run root without a
+        `ledger-path` file. It shows what is left on disk: `started-at`, the
+        latest file time, the halt records under `halt/` and `halt/shift/`
+        chosen as `unanswered_halt_records` chooses them (each cut at
+        SHELL_HALT_BYTES, at most SHELL_HALTS of them) and the file names
+        under `log/` (at most SHELL_LOGS). A symbolic link is neither read nor
+        listed, so no file outside the run directory reaches the screen; an
+        entry that cannot be read is left out."""
+        if (not run_id or run_id.startswith(".") or "/" in run_id or "\\" in run_id
+                or "\0" in run_id):
+            return None
+        rd = os.path.join(self.root, run_id)
+        if os.path.islink(rd) or not os.path.isdir(rd):
+            return None
+        if os.path.lexists(os.path.join(rd, "ledger-path")):
+            return None
+        started = None
+        sa = os.path.join(rd, "started-at")
+        if not os.path.islink(sa):
+            try:
+                with open(sa, encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+                if first.isascii() and first.isdigit():
+                    started = int(first)
+            except OSError:
+                pass
+        halts = []
+        for sub in ("halt", "halt/shift"):
+            d = os.path.join(rd, sub)
+            if os.path.islink(d) or not os.path.isdir(d):
+                continue
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for name in names:
+                if name.startswith(".") or not name.endswith(".md") or name.endswith(".answer.md"):
+                    continue
+                f = os.path.join(d, name)
+                if os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                halts.append((sub + "/" + name, f))
+        shown = []
+        for name, f in halts[:SHELL_HALTS]:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            shown.append({"name": name, "text": clip_bytes(text, SHELL_HALT_BYTES)})
+        logs = []
+        ld = os.path.join(rd, "log")
+        if not os.path.islink(ld) and os.path.isdir(ld):
+            try:
+                names = sorted(os.listdir(ld))
+            except OSError:
+                names = []
+            for name in names:
+                f = os.path.join(ld, name)
+                if os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                logs.append(name)
+        off, label = display_tz()
+        return {
+            "shell": True,
+            "id": run_id,
+            "run_dir": os.path.abspath(rd),
+            "reason": "ledger-path 없음",
+            "started_at": started,
+            "last_file_at": shell_time(rd),
+            "halts": shown,
+            "halts_more": max(0, len(halts) - SHELL_HALTS),
+            "logs": logs[:SHELL_LOGS],
+            "logs_more": max(0, len(logs) - SHELL_LOGS),
+            "tz_offset_s": off,
+            "tz_label": label,
+        }
+
     def detail(self, run_id, now=None):
         if now is None:
             now = int(time.time())
         src = self.lookup(run_id)
         if src is None:
-            return None
+            return self.shell_detail(run_id)
         procs = ProcTable()
         summary = self.evaluate(src, procs, now, SeatTable())
         manifest = self.manifest(src)
@@ -2776,28 +2874,60 @@ class Model:
         return out
 
 
-def run_state_reclaimed(lines, growth, now, stall=STALL_S, abandon=ABANDON_S):
-    """A reclaimed run's state: `cc_run_state` with no run directory.
+SHELL_HALT_BYTES = 8192
+SHELL_HALTS = 20
+SHELL_LOGS = 200
 
-    With no directory there is no pid, heartbeat or `done` to read, so no stage
-    is live, `done` is absent and the growth clock is the ledger's mtime; the
-    same rules run, in the same order, on what is left.
+
+def shell_time(run_dir):
+    """The latest mtime, in whole seconds, among the run directory, the entries
+    right under it and the entries right inside its subdirectories; None when
+    the run directory itself cannot be read. Every entry is read with `lstat`
+    and a linked directory is not entered, so nothing outside the run
+    directory is looked at; an entry that cannot be read is skipped."""
+    try:
+        best = os.lstat(run_dir).st_mtime
+    except OSError:
+        return None
+    try:
+        names = os.listdir(run_dir)
+    except OSError:
+        names = []
+    for name in names:
+        p = os.path.join(run_dir, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        best = max(best, st.st_mtime)
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        try:
+            inner = os.listdir(p)
+        except OSError:
+            continue
+        for sub in inner:
+            try:
+                best = max(best, os.lstat(os.path.join(p, sub)).st_mtime)
+            except OSError:
+                continue
+    return int(best)
+
+
+def run_state_reclaimed(lines):
+    """A reclaimed run's state: `종단` or `버려짐`.
+
+    The terminal test is `cc_run_state`'s: no unresolved block, no open
+    approval, no non-terminal segment and at least one segment. Any other
+    reclaimed run is `버려짐`, whatever its approvals or its ledger's mtime
+    say: with the run directory gone, nothing is left to carry it on.
     """
     blocked_n = len(unresolved_blocked(lines))
     pend = open_approvals(lines)
     nonterm = len(nonterminal_segments(lines))
     if blocked_n == 0 and pend == 0 and nonterm == 0 and segment_count(lines) >= 1:
         return "종단"
-    if pend > 0:
-        return "승인대기"
-    if growth is None:
-        return "버려짐"
-    idle = max(0, now - growth)
-    if idle >= abandon:
-        return "버려짐"
-    if idle >= stall:
-        return "정지경고"
-    return "진행중"
+    return "버려짐"
 
 
 # ---------------------------------------------------------------------------
