@@ -365,6 +365,15 @@ wait_until t7_moved
 check "T7 파일이 그대로여도 스테이지가 죽으면 앞 ETag 에 200" "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" "200"
 check "T7 그 런의 상태가 바뀌어 있다" "$(jq_body 'd["summary"]["state"]')" "진행중"
 
+# T15 — the served screen draws the halt record's options and keeps the
+# question's line breaks.
+get "$P1" '/app.css' >/dev/null
+check "T15 받은 app.css 의 .wrest 규칙이 줄 구분을 지킨다" \
+  "$(grep -c '^\.wrest {.*white-space: pre-wrap' "$WORK/body")" "1"
+get "$P1" '/app.js' >/dev/null
+check "T15 받은 app.js 가 대기 항목의 선택지를 그린다" \
+  "$(grep -q 'w\.options' "$WORK/body" && printf 있음 || printf 없음)" "있음"
+
 # T13
 get "$P1" '/' >/dev/null; get "$P1" '/run/golden-run' >/dev/null; get "$P1" '/app.js' >/dev/null
 get "$P1" '/app.css' >/dev/null; get "$P1" '/api/runs?days=7&dead=1' >/dev/null
@@ -699,9 +708,62 @@ NEW_KEYS="['attention', 'deadline', 'deadline_left_s', 'elapsed_s', 'ended_day',
 check "T15 답 없는 기록이 있는 두 시간 무성장 런은 버려짐·dead·숨김이다" \
   "$(row_of need-dead '(r["state"], r["attention"], r["hidden"], r["seat_active"])' 3)" "[('버려짐', 'dead', True, False)]"
 check "T15 그 런이 기본 목록에 없다" "$(nq "'need-dead' in [r['id'] for r in M.runs(now=now)['runs']]")" "False"
-check "T15 waiting 에 기록의 질문 문면이 공백을 접어 담긴다" \
+check "T15 waiting 에 기록의 질문 문면이 줄 구분과 들여쓰기를 지키고 줄 안의 공백만 접어 담긴다" \
   "$(row_of need-dead '[(w["kind"], w["text"], w["returned"], w["recommend"]) for w in r["waiting"]]' 3)" \
-  "[[('중단 기록', '어느 쪽으로 갈까요 둘째 줄입니다', False, '\`재시도\`')]]"
+  "[[('중단 기록', '어느 쪽으로 갈까요\\n  둘째 줄입니다', False, '\`재시도\`')]]"
+check "T15 상세의 중단 기록 항목에 선택지가 라벨과 설명으로 실린다" \
+  "$(nq "[w['options'] for w in M.detail('need-dead', now=now)['waiting']]")" \
+  "[[{'label': '재시도', 'text': '다시 돈다'}]]"
+check "T15 목록 행의 대기 항목에는 상세에서만 쓰는 필드가 없다" \
+  "$(row_of need-dead '[sorted(set(w) & {"options", "gist", "risk", "recommend_reason"}) for w in r["waiting"]]' 3)" \
+  "[[[]]]"
+
+# T15 — a halt record whose question carries a bulleted line, an indented line
+# and a line shaped like an option, with the three fields the run detail shows.
+# The run sits in a run root of its own, so the counts T19 asserts do not move.
+XDG_STATE_HOME="$WORK/hx"
+HXR="$XDG_STATE_HOME/cc-cmds/run"
+mkdir -p "$HXR"
+fx_mkrun halt-multi; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 7200
+mkdir -p "$FX_RUN_DIR/halt"
+cat > "$FX_RUN_DIR/halt/S1#1.md" <<'EOF'
+<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator -->
+**스킬**: implement-unattended
+**스텝**: Step 3 — 픽스처
+**분류**: gate-unanswerable
+**질문 문면**:   첫 줄   질문입니다
+- 점 목록 줄
+  들여쓴	  줄
+- `X` — 질문 안에 인용한 줄
+
+
+**판정 요지**: 요지 첫 줄
+요지 둘째 줄
+**선택지**:
+- `가` — 가 설명
+- `나` — 나 설명
+- `다`
+**추천**: `가`
+**추천 근거**: 근거입니다
+**선택지 리스크**: 가 — 위험 하나 / 나 — 위험 둘
+<!-- /cc-pipeline-halt v1 -->
+EOF
+XDG_STATE_HOME="$NX"
+hx_wait() {
+  # hx_wait <expression over w> — the expression per waiting item of halt-multi's detail, as JSON.
+  nq "json.dumps([($1) for w in m.Model(root='$HXR').detail('halt-multi', now=now)['waiting']], ensure_ascii=False)"
+}
+check "T15 여러 줄 질문이 줄 구분·들여쓰기를 지키고 블록 끝의 빈 줄은 빠진다" \
+  "$(hx_wait 'w["text"]')" '["첫 줄 질문입니다\n- 점 목록 줄\n  들여쓴 줄\n- `X` — 질문 안에 인용한 줄"]'
+check "T15 선택지는 선택지 블록의 줄만 셋이고 질문 안의 인용 줄은 들지 않는다" \
+  "$(hx_wait 'w["options"]')" \
+  '[[{"label": "가", "text": "가 설명"}, {"label": "나", "text": "나 설명"}, {"label": "다", "text": null}]]'
+check "T15 판정 요지·선택지 리스크·추천 근거가 실린다" \
+  "$(hx_wait '[w["gist"], w["risk"], w["recommend_reason"]]')" \
+  '[["요지 첫 줄\n요지 둘째 줄", "가 — 위험 하나 / 나 — 위험 둘", "근거입니다"]]'
+check "T15 목록 행의 그 항목에는 상세에서만 쓰는 필드가 없다" \
+  "$(nq "[sorted(w) for r in m.Model(root='$HXR').runs(days='all', dead=True, exp=True, now=now)['runs'] if r['id'] == 'halt-multi' for w in r['waiting']]")" \
+  "[['class', 'kind', 'recommend', 'ref', 'returned', 'since', 'skill', 'step', 'text']]"
 check "T15 활성 좌석의 기간 밖 need 런이 기본 목록에 보이고 band 는 그대로다" \
   "$(nq "[(r['attention'], r['band']) for r in M.runs(now=now)['runs'] if r['id'] == 'need-old']")" \
   "[('need', 'older')]"
