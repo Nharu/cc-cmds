@@ -5,6 +5,28 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.79.0] - 2026-12-08
+
+개인 규칙 불릿에 `[무인:구현,리뷰]` 꼴의 범위 태그를 달 수 있게 하고, `stage-rules.sh` 가 범위마다 실리는 블록을 따로 만들고 그 크기를 보여 줍니다. 범위를 고르는 제안 기능 `scope-propose` 도 더합니다. 게이트는 아직 전량 블록을 싣습니다.
+
+### Added
+
+- `stage-rules.sh` 가 범위 태그 `[무인:<토큰>,…] ` 를 읽습니다. 토큰은 `설계`·`감사`·`분할`·`구현`·`리뷰`·`시각`·`시각발행`·`교대` 이고, `구현`·`리뷰` 는 리드 수정(`lead-fix`)에도 닿습니다. 범위가 비었거나 알 수 없는 토큰이 있으면 그 불릿은 범위 없는 `[무인]` 처럼 모든 종류에 실리고 범위 미상으로 셉니다.
+- `extract --out-dir` 가 범위 태그 불릿이 있을 때 게이트 종류마다 `<sha>.<게이트 종류>.md` 를 쓰고, 상태 줄 앞에 실리는 크기 줄 `stage rules: carried max=<바이트> kind=<게이트 종류|all> alert=24576 scope-unknown=<수>` 를 냅니다.
+- `status` 가 범위 태그 불릿이 있으면 토큰마다, 리드 수정 몫, 그 밖의 종류가 싣는 바이트를 보여 주고, 경고를 종류별 블록 가운데 가장 큰 것으로 판정합니다. 범위 미상 불릿은 출력 맨 끝에 나열합니다.
+- `scope-propose --source <file> --out <file> [--hints <tsv>]` 가 힌트 파일(`plugins/cc-cmds/orchestrator/stage-rules-scope-hints.tsv`)로 범위 없는 `[무인]` 불릿마다 범위 태그를 제안한 파일을 쓰고, 제안대로 달았을 때 종류마다 실리는 바이트를 보여 줍니다. 원천은 고치지 않고, 런 안에서는 거부합니다.
+
+### Changed
+
+- `extract` 를 `--out-dir` 없이 부르면 범위 태그를 정규 형태로 남긴 정규 블록을 냅니다. 범위 태그가 없는 원천은 출력·스냅샷 바이트가 그대로입니다.
+- 태그가 있는 원천의 `extract --out-dir` 표준 출력은 실리는 크기 줄과 상태 줄 두 줄입니다. 상태 줄은 여전히 마지막 줄입니다.
+
+### Post-install notes
+
+- 범위 태그는 이 버전이 설치된 뒤에 답니다. 이전 버전은 `[무인:구현]` 을 형식 오류로 읽어 그 불릿을 어느 스테이지에도 보내지 않습니다.
+- 제안을 보려면 런 밖에서 `bash <플러그인 루트>/orchestrator/stage-rules.sh scope-propose --source <전역 지침 파일> --out <제안 파일>` 을 돌리고, 제안 파일을 검토한 뒤 원하는 태그만 지침 파일에 옮깁니다.
+- 종류별 블록을 실제로 싣는 게이트 변경은 다음 릴리스에 들어갑니다.
+
 ## [3.78.2] - 2026-12-08
 
 런의 라우터 세션을 포크하거나 다른 계정 설정 디렉터리로 복사해 이어 쓰면, 그 세션이 게이트를 한 번도 부르지 않았어도 첫 차례의 세션 훅에서 부모가 든 런에 이어집니다. 이어진 세션에서 런의 승인 질문에 답할 수 있고, 차례 알림과 승인 질문 배너가 그 런과 연결됩니다. 스테이지·교대 세션과 via subprocess 파생 행을 가진 세션은 잇지 않습니다.
