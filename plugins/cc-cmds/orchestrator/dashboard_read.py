@@ -53,6 +53,8 @@ KEEP_SERIES = frozenset(
 )
 HALT_READ_LIMIT = 16384
 WAITING_TEXT_BYTES = 400
+# Halt record fields only the run detail draws, left out of the run list.
+LIST_DROPPED_WAIT_KEYS = frozenset(["options", "gist", "risk", "recommend_reason"])
 
 _ROW_HEAD = re.compile(r"^- `([^`]*)`")
 _ISO = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))")
@@ -589,34 +591,79 @@ def unanswered_halt_records(run_dir, numbered):
 
 _HALT_FIELD = re.compile(r"^\*\*[^*][^*]*\*\*:")
 _HALT_QUESTION = "**질문 문면**:"
+_HALT_BLOCKS = {"**질문 문면**:": "question", "**판정 요지**:": "gist",
+                "**선택지 리스크**:": "risk", "**추천 근거**:": "recommend_reason"}
+_HALT_INDENT = re.compile(r"^[ \t]*")
+
+
+def _halt_block_text(lines):
+    """A field block's lines as one string that keeps the record's line breaks.
+
+    Each line loses its trailing `\\r`, spaces and tabs, keeps its leading
+    indentation, and has every run of spaces and tabs after that indentation
+    folded to one space. Blank lines before and after the block are dropped
+    and a run of inner blank lines becomes one."""
+    out = []
+    for ln in lines:
+        ln = ln.rstrip(" \t\r")
+        ind = _HALT_INDENT.match(ln).group(0)
+        body = re.sub(r"[ \t]+", " ", ln[len(ind):])
+        ln = ind + body if body else ""
+        if not ln and (not out or not out[-1]):
+            continue
+        out.append(ln)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out)
 
 
 def halt_record_fields(text):
-    """The record's `**스킬**`·`**스텝**`·`**분류**`·`**추천**` lines and its
-    `**질문 문면**`, read as the gate's `gate_halt_record_question` reads it."""
+    """The record's `**스킬**`·`**스텝**`·`**분류**`·`**추천**` lines, its
+    `**질문 문면**` and its `**판정 요지**`·`**선택지 리스크**`·`**추천 근거**`
+    blocks. A block's bounds are read as the gate's `gate_halt_record_question`
+    reads the question's — it starts on its field line and ends on the next
+    field line or the closing fence — and its line breaks are kept."""
     out = {"skill": None, "step": None, "class": None, "recommend": None}
     heads = {"**스킬**:": "skill", "**스텝**:": "step", "**분류**:": "class", "**추천**:": "recommend"}
-    q = done = False
-    s = ""
+    blocks = {}
+    cur = None
     for ln in (text or "").split("\n"):
         for head, key in heads.items():
             if out[key] is None and ln.startswith(head):
                 out[key] = ln[len(head):].strip()
-        if not q and ln.startswith(_HALT_QUESTION):
-            q = True
-            s = ln[len(_HALT_QUESTION):]
+        ended = None
+        if cur is not None and (_HALT_FIELD.match(ln) or ln.startswith("<!-- /cc-pipeline-halt")):
+            ended, cur = cur, None
+        if cur is None:
+            for head, key in _HALT_BLOCKS.items():
+                if ln.startswith(head) and (key not in blocks or (key == "question" and ended != key)):
+                    # The gate restarts the question on a later question line
+                    # but takes only that line once one block has ended.
+                    first = ln[len(head):].lstrip(" \t")
+                    if key in blocks:
+                        blocks[key] = [first]
+                    else:
+                        cur = key
+                        blocks[key] = [first]
+                    break
             continue
-        if q and (_HALT_FIELD.match(ln) or ln.startswith("<!-- /cc-pipeline-halt")):
-            q = False
-            done = True
-        if q and not done:
-            s = s + " " + ln
-    s = re.sub(r"[ \t\r]+", " ", s)
-    if s.startswith(" "):
-        s = s[1:]
-    if s.endswith(" "):
-        s = s[:-1]
-    out["question"] = s
+        blocks[cur].append(ln)
+    out["question"] = _halt_block_text(blocks.get("question", []))
+    for key in ("gist", "risk", "recommend_reason"):
+        out[key] = _halt_block_text(blocks[key]) or None if key in blocks else None
+    return out
+
+
+def halt_options(text):
+    """The record's options as `{"label", "text"}`, from `halt_option_lines`
+    alone: a `` - `<label>` `` line has no text, and on a
+    `` - `<label>` — <text> `` line the text is what follows the first ` — `."""
+    out = []
+    for ln in halt_option_lines(text or ""):
+        ln = ln.rstrip("\r")
+        end = ln.index("`", 3)
+        rest = ln[end + 1:]
+        out.append({"label": ln[3:end], "text": rest[len(" — "):] if rest.startswith(" — ") else None})
     return out
 
 
@@ -1993,10 +2040,13 @@ def waiting_items(approvals, halts, waiters, run_dir=None, last_wait=None):
         out.append({"kind": "승인", "text": approval_text(row), "ref": aid,
                     "since": iso_epoch(split_fields(row).get("발행 시각")), "returned": False})
     for path, state in halts:
-        rec = halt_record_fields(read_text(path, HALT_READ_LIMIT))
+        body = read_text(path, HALT_READ_LIMIT)
+        rec = halt_record_fields(body)
         out.append({"kind": "중단 기록", "text": rec["question"], "ref": path, "since": mtime_s(path),
                     "returned": state == "되돌림", "skill": rec["skill"], "step": rec["step"],
-                    "class": rec["class"], "recommend": rec["recommend"]})
+                    "class": rec["class"], "recommend": rec["recommend"],
+                    "options": halt_options(body), "gist": rec["gist"], "risk": rec["risk"],
+                    "recommend_reason": rec["recommend_reason"]})
     for name, base in waiters:
         lin = waiting_field(os.path.join(run_dir, name), "계보") if run_dir else ""
         out.append(wait_item(name, base, last_wait.get(lin) if lin else None))
@@ -2477,7 +2527,8 @@ class Model:
                 t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
                 if t is None or now - t > span:
                     continue
-            r["waiting"] = [dict(w, text=clip_bytes(w["text"])) for w in r["waiting"]]
+            r["waiting"] = [{k: (clip_bytes(v) if k == "text" else v) for k, v in w.items()
+                             if k not in LIST_DROPPED_WAIT_KEYS} for w in r["waiting"]]
             rows.append(r)
             k = r["base"] or "-"
             by_base[k] = by_base.get(k, 0.0) + (r["cost_usd"] or 0.0)
