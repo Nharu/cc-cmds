@@ -27,3 +27,8 @@ decision-list	비발동	이 설계에서 내가 결정해야 할 것들 정리�
 slack-config	비발동	슬랙 알림 채널 설정 방법 알려줘	이웃 — 알림 명사와 「알려줘」 가 함께 있는 정보 요청
 gh-notify	cc-cmds:github-ops	PR 머지되면 리뷰어들한테 알림 가게 PR 발행해줘	이웃 — 3인칭 알림 어휘가 PR 발행 요청 안에 있어 github-ops 로 간다
 clickup-notify	cc-cmds:clickup-ops	ClickUp 에 배포 알림 티켓 하나 만들어줘	이웃 — 알림 어휘가 티켓 생성 요청 안에 있어 clickup-ops 로 간다
+arm-involve-only-ko	cc-cmds:active-notify	리팩터링하다가 내 판단이 필요해지면 알림 줘	등록 갈래 — 사람의 관여 조건만 말하고 끝은 말하지 않은 1인칭 알림 요청 (요구 결정 2)
+arm-hand-only-ko	cc-cmds:active-notify	중간에 내가 직접 로그인해야 하는 순간이 오면 알려줘	등록 갈래 — 사람만 할 수 있는 일을 조건으로 한 1인칭 알림 요청, 끝은 말하지 않음
+arm-done-en	cc-cmds:active-notify	let me know once the deploy has finished	등록 갈래 — 영문 1인칭 완료 알림 요청
+arm-involve-only-en	cc-cmds:active-notify	notify me if you need me to approve something	등록 갈래 — 영문, 사람의 관여 조건만 말한 1인칭 알림 요청
+en-tell-me-fact	비발동	let me know what the difference between rebase and merge is	이웃 — 「let me know」 가 정보 요청
