@@ -81431,6 +81431,249 @@ unset H122_ORCH H122_WD H122_MARK H122_NOTHP H122_CLAUDE_MD H122_SESS H122_IDX H
       h122_c_bad h122_b_bad h122_want h122_got h122_o1 h122_o2 h122_d1 h122_d2 h122_e1 h122_e2 h122_out h122_dec h122_reason
 unset -f h122_hook h122_path h122_dp
 
+# ---------------------------------------------------------------------------
+# 123. 파생 세션은 첫 차례의 훅에서 부모가 든 런에 이어진다
+# --- section: 123 | group: adopt | covers: session-adopt, cc_session_adopt, cc_session_adopt_prune, cc_session_transcript_ok, cc_index_lock, cc_index_unlock, gate_index_lock, gate_index_unlock, gate_transcript_files, gate_frame_candidate, gate_withdraw_boundary_approval, gate_reap_locked, gate_session_lineage_record, cc_notify_wait_link, cc_notify_session_adopt, session-turn-notify | anchors: 123: 파생 세션은 계보·색인·transcript 기록에 한 번씩 들어간다, 123: subprocess 파생 행을 가진 세션은 잇지 않는다, 123: 색인에만 있는 부모로는 잇지 않는다, 123: 다른 설정 디렉터리의 복사본 transcript 를 기록 경로로 찾는다, 123: 복사된 줄에만 있는 질문은 철회를 거절한다, 123: 동시에 돈 잇기도 한 줄씩 남긴다, 123: 아홉 단계 사슬은 잇지 않는다, 123: 정리 뒤 표지 ---
+#
+# 파생 세션 잇기 — 훅 입력의 transcript 앞머리에 최상위 `forkedFrom` 이 있는 세션을,
+# 부모가 `session-lineage` 에 든 런의 계보·정방향 색인에 덧붙이고 transcript 경로를
+# `<런 디렉터리>/session-transcript/<sid>` 에 적는다. gate 는 그 기록으로 다른 설정
+# 디렉터리의 복사본에서 답을 찾고, 부모에서 복사된 줄의 질문은 떠 있는 질문으로 읽지
+# 않되 결과 줄이 없으면 경계 승인 철회를 거절한다. 이 절은 다른 절의 헬퍼·변수에
+# 기대지 않는다.
+# ---------------------------------------------------------------------------
+H123="$WORK/s123"
+rm -rf "$H123"
+H123_ST="$H123/state"; H123_CC="$H123/state/cc-cmds"
+H123_HA="$H123/ha/projects/p"; H123_HB="$H123/hb/projects/p"
+H123_PR="$repo_root/plugins/cc-cmds"
+H123_HOOK="$H123_PR/hooks/session-adopt.sh"
+H123_TURN="$H123_PR/hooks/session-turn-notify.sh"
+H123_RD="$H123_CC/run/R123"
+mkdir -p "$H123_HA" "$H123_HB" "$H123_CC/session" "$H123_RD"
+printf 'L123\n' > "$H123_RD/session-lineage"
+printf 'R123\n' > "$H123_CC/session/L123"
+# h123_tr <디렉터리> <sid> <부모|-> [<덧붙일 줄>…] — transcript 하나. 부모가 있으면 첫
+# 줄이 그 부모에서 복사된 줄(최상위 `forkedFrom`)이다.
+h123_tr() {
+  local d="$1" s="$2" p="$3" l f; shift 3
+  f="$d/$s.jsonl"
+  : > "$f"
+  if [ "$p" != - ]; then
+    printf '{"type":"user","forkedFrom":{"sessionId":"%s","messageUuid":"m-0"},"message":{"role":"user","content":"copied"}}\n' "$p" >> "$f"
+  fi
+  printf '{"type":"user","message":{"role":"user","content":"hello"}}\n' >> "$f"
+  for l in "$@"; do printf '%s\n' "$l" >> "$f"; done
+}
+# h123_hook <sid> <transcript> [<환경 대입>…] — 새 훅 한 번, 표지 환경을 지운 라우터 좌석.
+h123_hook() {
+  local s="$1" t="$2"; shift 2
+  jq -nc --arg s "$s" --arg t "$t" '{session_id:$s, transcript_path:$t, hook_event_name:"Stop"}' \
+    | env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+        -u CC_CMDS_SESSION_ADOPT XDG_STATE_HOME="$H123_ST" CLAUDE_PLUGIN_ROOT="$H123_PR" "$@" bash "$H123_HOOK"
+}
+h123_mark() { sed -n '2p' "$H123_CC/session-adopt/$1" 2>/dev/null || true; }
+h123_has_mark() { [ -e "$H123_CC/session-adopt/$1" ] && echo 있음 || echo 없음; }
+h123_lin() { { grep -cxF -- "$1" "${2:-$H123_RD}/session-lineage" 2>/dev/null || true; }; }
+h123_idx() { [ ! -f "$H123_CC/session/$1" ] || tr '\n' ' ' < "$H123_CC/session/$1"; }
+# h123_gate <셸 조각> — gate 를 소싱한 셸에서 R123 을 런으로, HA 를 자기 설정 디렉터리로.
+h123_gate() {
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+    CC_GATE_SOURCE_ONLY=1 CC_CMDS_AUTOPILOT_NOTIFY=0 XDG_STATE_HOME="$H123_ST" CLAUDE_CONFIG_DIR="$H123/ha" \
+    H123_RD="$H123_RD" H123_BODY="$1" \
+    bash -c '. "$1" </dev/null >/dev/null 2>&1; unset CC_GATE_SOURCE_ONLY; RUN_DIR="$H123_RD"; set +e; eval "$H123_BODY"' _ "$GATE"
+}
+
+# --- (가) 잇기의 기본 갈래 -----------------------------------------------------------
+h123_tr "$H123_HA" C1 L123
+h123_hook C1 "$H123_HA/C1.jsonl"; h123_hook C1 "$H123_HA/C1.jsonl"
+check "123: 파생 세션은 계보·색인·transcript 기록에 한 번씩 들어간다" \
+  "$(h123_lin C1)|$(h123_idx C1)|$(cat "$H123_RD/session-transcript/C1" 2>/dev/null)|$(h123_mark C1)" \
+  "1|R123 |$H123_HA/C1.jsonl|adopted R123"
+h123_tr "$H123_HA" C1b X0 '{"type":"derived-from","parentSessionId":"L123","via":"fork"}'
+h123_hook C1b "$H123_HA/C1b.jsonl"
+h123_tr "$H123_HA" C1c X0 '{"kind":"derived-from","from":{"session":"L123"}}'
+h123_hook C1c "$H123_HA/C1c.jsonl"
+check "123: 두 꼴의 derived-from 행이 가리키는 부모로도 잇는다" "$(h123_lin C1b)/$(h123_lin C1c)" "1/1"
+h123_tr "$H123_HA" C2s L123
+h123_hook C2s "$H123_HA/C2s.jsonl" CC_PIPELINE_STAGE_ID='A#1'
+h123_tr "$H123_HA" C2h L123
+h123_hook C2h "$H123_HA/C2h.jsonl" CC_PIPELINE_SHIFT_ID='r#1'
+check "123: 스테이지·교대 표지를 가진 세션은 잇지 않고 표지도 남기지 않는다" \
+  "$(h123_lin C2s)$(h123_has_mark C2s)/$(h123_lin C2h)$(h123_has_mark C2h)" "0없음/0없음"
+h123_tr "$H123_HA" C3 L123 '{"type":"derived-from","parentSessionId":"L123","via":"subprocess"}'
+h123_hook C3 "$H123_HA/C3.jsonl"
+check "123: subprocess 파생 행을 가진 세션은 잇지 않는다" "$(h123_lin C3)|$(h123_mark C3)" "0|rejected subprocess"
+printf 'R123\n' > "$H123_CC/session/S123"
+h123_tr "$H123_HA" C4 S123
+h123_hook C4 "$H123_HA/C4.jsonl"
+check "123: 색인에만 있는 부모로는 잇지 않는다" "$(h123_lin C4)|$(h123_mark C4)" "0|none"
+h123_tr "$H123_HA" C5a L123
+h123_tr "$H123_HA" C5b C5a
+h123_hook C5b "$H123_HA/C5b.jsonl"
+check "123: 색인 없는 부모의 transcript 를 따라 사슬로 잇는다" "$(h123_lin C5b)|$(h123_mark C5b)" "1|adopted R123"
+h123_tr "$H123_HA" C10 -
+h123_hook C10 "$H123_HA/C10.jsonl"
+check "123: 파생이 아닌 세션은 아무것도 쓰지 않는다" \
+  "$(h123_lin C10)$(h123_has_mark C10)$( [ -e "$H123_CC/session/C10" ] && echo 색인 || echo -)" "0없음-"
+H123_RDD="$H123_CC/run/R123D"
+mkdir -p "$H123_RDD"; printf 'L123D\n' > "$H123_RDD/session-lineage"; printf 'ok\n' > "$H123_RDD/done"
+printf 'R123D\n' > "$H123_CC/session/L123D"
+h123_tr "$H123_HA" C13 L123D
+h123_hook C13 "$H123_HA/C13.jsonl"
+check "123: 끝난 런도 고른다" "$(h123_lin C13 "$H123_RDD")|$(h123_mark C13)" "1|adopted R123D"
+h123_tr "$H123_HA" C14g L123
+h123_hook C14g "$H123_HA/C14g.jsonl" CC_PIPELINE_SEGMENT=A
+h123_tr "$H123_HA" C14r L123
+h123_hook C14r "$H123_HA/C14r.jsonl" CC_PIPELINE_REENTRY=1
+check "123: 세그먼트·재진입 표지를 가진 세션은 계보에도 색인에도 없다" \
+  "$(h123_lin C14g)$(h123_idx C14g)/$(h123_lin C14r)$(h123_idx C14r)" "0/0"
+printf '{"type":"derived-from","parentSessionId":"L123","via":"subprocess","forkedFrom":{"sessionId":"L123"}}\n' > "$H123_HA/C15.jsonl"
+printf '{"type":"user","message":{"role":"user","content":"hello"}}\n' >> "$H123_HA/C15.jsonl"
+h123_hook C15 "$H123_HA/C15.jsonl"
+check "123: 복사된 줄에만 있는 subprocess 행도 거절한다" "$(h123_lin C15)|$(h123_mark C15)" "0|rejected subprocess"
+h123_tr "$H123_HA" C16a L123 '{"type":"derived-from","parentSessionId":"L123","via":"subprocess"}'
+h123_tr "$H123_HA" C16b C16a
+h123_hook C16b "$H123_HA/C16b.jsonl"
+check "123: 조상의 subprocess 행도 거절한다" "$(h123_lin C16b)|$(h123_mark C16b)" "0|rejected subprocess"
+
+# --- (나) 사슬의 깊이와 순환 -----------------------------------------------------------
+# 직접 부모가 1단계이고 8단계까지 읽는다.
+h123_tr "$H123_HA" Y1 L123
+for h123_i in 2 3 4 5 6 7 8; do h123_tr "$H123_HA" "Y$h123_i" "Y$((h123_i - 1))"; done
+h123_tr "$H123_HA" C17 Y8
+h123_hook C17 "$H123_HA/C17.jsonl"
+check "123: 아홉 단계 사슬은 잇지 않는다" "$(h123_lin C17)|$(h123_mark C17)" "0|none"
+h123_tr "$H123_HA" Z1 L123
+for h123_i in 2 3 4 5 6 7; do h123_tr "$H123_HA" "Z$h123_i" "Z$((h123_i - 1))"; done
+h123_tr "$H123_HA" C17p Z7
+h123_hook C17p "$H123_HA/C17p.jsonl"
+check "123: 여덟 단계 사슬은 잇는다 (위 단언의 대조)" "$(h123_lin C17p)|$(h123_mark C17p)" "1|adopted R123"
+h123_tr "$H123_HA" Q1 Q2
+h123_tr "$H123_HA" Q2 Q1
+h123_tr "$H123_HA" C17c Q1
+h123_hook C17c "$H123_HA/C17c.jsonl"
+check "123: 순환 사슬은 끝나고 none 표지를 남긴다" "$(h123_mark C17c)" "none"
+
+# --- (다) 잠금과 동시 실행 -------------------------------------------------------------
+check "123: gate_index_lock·gate_index_unlock 이 같은 잠금 디렉터리를 잡고 푼다" \
+  "$(h123_gate 'f="$RUN_DIR/lk"; gate_index_lock "$f" && [ -d "$f.lock" ] && gate_index_unlock "$f" && [ ! -e "$f.lock" ] && echo ok')" "ok"
+h123_tr "$H123_HA" C12 L123
+h123_pids=""
+for h123_i in 1 2 3 4; do h123_hook C12 "$H123_HA/C12.jsonl" & h123_pids="$h123_pids $!"; done
+for h123_i in $h123_pids; do wait "$h123_i" || true; done
+check "123: 동시에 돈 잇기도 한 줄씩 남긴다" "$(h123_lin C12)|$(h123_idx C12)|$(h123_mark C12)" "1|R123 |adopted R123"
+h123_tr "$H123_HA" C18 L123
+mkdir "$H123_RD/session-lineage.lock"
+printf '%s %s\n' "$$" "$(date -u +%s)" > "$H123_RD/session-lineage.lock/owner"
+h123_hook C18 "$H123_HA/C18.jsonl"
+h123_g1="$(h123_lin C18)$(h123_has_mark C18)"
+rm -rf "$H123_RD/session-lineage.lock"
+h123_hook C18 "$H123_HA/C18.jsonl"
+check "123: 잠금을 못 잡으면 표지를 쓰지 않고 다음 호출이 잇는다" "$h123_g1|$(h123_lin C18)|$(h123_mark C18)" "0없음|1|adopted R123"
+
+# --- (라) 입력 검사와 출력 ----------------------------------------------------------
+cp "$H123_HA/C1.jsonl" "$H123_HA/other.jsonl"
+h123_tr "$H123_HA" C19n L123
+h123_hook C19n "$H123_HA/other.jsonl"
+mkdir -p "$H123/ha/sp ace"
+h123_tr "$H123/ha/sp ace" C19w L123
+h123_hook C19w "$H123/ha/sp ace/C19w.jsonl"
+h123_tr "$H123_HB" C19real L123
+ln -s "$H123_HB/C19real.jsonl" "$H123_HA/C19l.jsonl"
+h123_hook C19l "$H123_HA/C19l.jsonl"
+check "123: 이름이 다르거나 공백을 담거나 심볼릭 링크인 경로로는 쓰지 않는다" \
+  "$(h123_lin C19n)$(h123_has_mark C19n)/$(h123_lin C19w)$(h123_has_mark C19w)/$(h123_lin C19l)$(h123_has_mark C19l)" "0없음/0없음/0없음"
+h123_tr "$H123_HA" C20 L123
+h123_out=$(h123_hook C20 "$H123_HA/C20.jsonl" 2>&1)
+h123_rc=$(env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+  XDG_STATE_HOME="$H123_ST" bash -c 'set -uo pipefail; . "$1/notify-run.sh" >/dev/null 2>&1; . "$1/session-adopt.sh"
+    cc_session_adopt C20 "$2"; echo "rc=$?"' _ "$H123_PR/orchestrator" "$H123_HA/C20.jsonl" 2>&1)
+check "123: 훅과 잇기 함수는 set -uo pipefail 아래에서 출력 없이 0 으로 돈다" "${h123_out:-빈}|$h123_rc|$(h123_mark C20)" "빈|rc=0|adopted R123"
+h123_tr "$H123_HA" C22 L123
+h123_hook C22 "$H123_HA/C22.jsonl" CC_CMDS_SESSION_ADOPT=0
+h123_hook C22 "$H123_HA/C22.jsonl" CC_CMDS_SESSION_ADOPT=OFF
+h123_g1="$(h123_lin C22)$(h123_has_mark C22)"
+h123_hook C22 "$H123_HA/C22.jsonl"
+check "123: 끄는 스위치가 0·OFF 이면 잇지 않고 뺀 다음 호출이 잇는다" "$h123_g1|$(h123_lin C22)" "0없음|1"
+
+# --- (마) 차례 알림 훅과 승인 질문 연결 -----------------------------------------------
+h123_tr "$H123_HA" C9 L123
+jq -nc --arg s C9 --arg t "$H123_HA/C9.jsonl" \
+  '{session_id:$s, transcript_path:$t, hook_event_name:"Stop", last_assistant_message:"끝\n**cc-cmds 차례 넘김**: 확인"}' \
+  | env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY \
+      -u CC_CMDS_SESSION_ADOPT -u CC_CMDS_SESSION_NOTIFY XDG_STATE_HOME="$H123_ST" CLAUDE_PLUGIN_ROOT="$H123_PR" \
+      CC_CMDS_NOTIFY_HOST_OS=Linux CC_CMDS_ATTENTION_ROOT="$H123/attention-absent" bash "$H123_TURN" >/dev/null 2>&1
+check "123: 차례 알림 훅이 색인을 읽기 전에 잇는다" "$(h123_lin C9)|$(h123_idx C9)" "1|R123 "
+printf 'B1-feed0001\n' > "$H123_RD/watch.announced-approvals"
+h123_tr "$H123_HA" C9w L123
+h123_in=$(jq -nc --arg s C9w --arg t "$H123_HA/C9w.jsonl" \
+  '{tool_name:"AskUserQuestion", session_id:$s, transcript_path:$t,
+    tool_input:{questions:[{question:"승인 B1-feed0001 — 확인", header:"승인"}]}}')
+h123_link() {
+  env -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_REENTRY -u CC_CMDS_SESSION_ADOPT \
+    XDG_STATE_HOME="$H123_ST" bash -c '. "$1" >/dev/null 2>&1; cc_notify_wait_link "$2"' _ "$1" "$2" 2>/dev/null | cut -f1,3
+}
+check "123: 승인 질문 연결이 색인 없이 시작해 잇고 그 런에 잇는다" \
+  "$(h123_link "$H123_PR/orchestrator/notify-run.sh" "$h123_in")|$(h123_lin C9w)" $'R123\tB1-feed0001|1'
+mkdir -p "$H123/nolib"
+cp "$H123_PR/orchestrator/notify-run.sh" "$H123/nolib/notify-run.sh"
+check "123: 잇기 라이브러리가 없는 notify-run 도 이은 세션의 질문을 그대로 잇는다" \
+  "$(h123_link "$H123/nolib/notify-run.sh" "$h123_in")" $'R123\tB1-feed0001'
+
+# --- (바) gate 의 transcript 찾기와 복사된 줄 ------------------------------------------
+H123_Q='승인 B1-cafe0123 — 경계 B1 가 발동했습니다'
+h123_tr "$H123_HB" C6 L123 \
+  "$(jq -nc --arg q "$H123_Q" '{type:"user", forkedFrom:{sessionId:"L123"}, message:{content:[{type:"tool_use", id:"tu_9", name:"AskUserQuestion", input:{questions:[{question:$q}]}}]}}')" \
+  "$(jq -nc '{type:"user", toolUseResult:{answers:{"x":"승인"}}, message:{content:[{type:"tool_result", tool_use_id:"tu_8", content:"B1-ans00001 answered"}]}}')"
+h123_hook C6 "$H123_HB/C6.jsonl"
+# 자기 설정 디렉터리에 없는 계보 id 둘 — 기록 경로가 심볼릭 링크인 것과, 마지막 이름이
+# 그 id 가 아닌 것.
+ln -s "$H123_HB/C19real.jsonl" "$H123_HB/C19s.jsonl"
+printf 'C19s\nC19r\n' >> "$H123_RD/session-lineage"
+mkdir -p "$H123_RD/session-transcript"
+printf '%s\n' "$H123_HB/C19s.jsonl" > "$H123_RD/session-transcript/C19s"
+printf '%s\n' "$H123_HB/C19real.jsonl" > "$H123_RD/session-transcript/C19r"
+h123_files=$(h123_gate 'gate_transcript_files')
+check "123: 다른 설정 디렉터리의 복사본 transcript 를 기록 경로로 찾는다" \
+  "$(printf '%s\n' "$h123_files" | grep -cxF "$H123_HB/C6.jsonl")" "1"
+check "123: 받아들일 수 없는 기록 경로는 내지 않는다" \
+  "$(printf '%s\n' "$h123_files" | grep -c 'C19' || true)" "0"
+check "123: 복사본에서 답 프레임을 찾는다" "$(h123_gate 'gate_frame_candidate B1-ans00001; echo "$GATE_FRAME_KIND"')" "answers"
+check "123: 복사된 줄에만 있는 질문은 asked·other 가 아니고 표시가 선다" \
+  "$(h123_gate 'gate_frame_candidate B1-cafe0123; echo "$GATE_FRAME_KIND/$GATE_FRAME_COPIED_ASK"')" "none/1"
+h123_wd='gate_approval_state() { echo 대기; }; gate_append() { echo APPENDED; }; gate_withdraw_boundary_approval B1-cafe0123 r 2>&1'
+h123_w1=$(h123_gate "$h123_wd")
+case "$h123_w1" in
+  *APPENDED*) bad "123: 복사된 줄에만 있는 질문은 철회를 거절한다" "$h123_w1" ;;
+  *"copied from a parent session"*) ok "123: 복사된 줄에만 있는 질문은 철회를 거절한다" ;;
+  *) bad "123: 복사된 줄에만 있는 질문은 철회를 거절한다" "$h123_w1" ;;
+esac
+jq -nc '{type:"user", forkedFrom:{sessionId:"L123"}, message:{content:[{type:"tool_result", tool_use_id:"tu_9", content:"done"}]}}' >> "$H123_HB/C6.jsonl"
+check "123: 결과 줄이 있으면 표시가 내려가고 철회가 진행된다 (위 단언의 대조)" \
+  "$(h123_gate 'gate_frame_candidate B1-cafe0123; echo "$GATE_FRAME_COPIED_ASK"')|$(h123_gate "$h123_wd" | grep -c APPENDED || true)" "0|1"
+
+# --- (사) 표지의 수명 -----------------------------------------------------------------
+h123_mk() { printf 'cc-session-adopt v1\n%s\n' "$2" > "$H123_CC/session-adopt/$1"; }
+h123_mk P1 'adopted RGONE'
+h123_mk P2 'adopted RGONE R123'
+h123_mk P3 'none'; touch -t 202001010000 "$H123_CC/session-adopt/P3"
+h123_mk P4 'none'
+h123_mk P5 'rejected subprocess'; touch -t 202001010000 "$H123_CC/session-adopt/P5"
+h123_tr "$H123_HA" C23 L123
+h123_mk C23 'none'; touch -t 202001010000 "$H123_CC/session-adopt/C23"
+env XDG_STATE_HOME="$H123_ST" bash -c '. "$1/session-adopt.sh"; cc_session_adopt_prune "$2"' _ "$H123_PR/orchestrator" "$H123_CC"
+check "123: 정리 뒤 표지 — 런이 다 없어진 adopted·하루 넘은 none·rejected 는 없고 나머지는 남는다" \
+  "$(h123_has_mark P1)$(h123_has_mark P2)$(h123_has_mark P3)$(h123_has_mark P4)$(h123_has_mark P5)" "없음있음없음있음없음"
+h123_hook C23 "$H123_HA/C23.jsonl"
+check "123: 표지가 지워진 none 세션은 다음 훅에서 다시 판정된다" "$(h123_lin C23)|$(h123_mark C23)" "1|adopted R123"
+check "123: 런 디렉터리 정리 주기가 색인 정리 뒤에 표지 정리를 부른다" \
+  "$(h123_gate 'declare -f gate_reap_locked' | grep -c 'cc_session_adopt_prune' || true)" "1"
+
+unset H123 H123_ST H123_CC H123_HA H123_HB H123_PR H123_HOOK H123_TURN H123_RD H123_RDD H123_Q \
+      h123_i h123_g1 h123_out h123_rc h123_in h123_files h123_wd h123_w1 h123_pids
+unset -f h123_tr h123_hook h123_mark h123_has_mark h123_lin h123_idx h123_gate h123_link h123_mk
+
 # --- epilogue-begin ---
 #
 # THE UNCONDITIONAL TAIL. A selected run has to report its own totals, carry its

@@ -300,13 +300,14 @@ nothing unless Apple events to iTerm2 are already allowed, so it cannot bring
 up a permission prompt. A hook whose session switch is off starts none, because
 the emitter checks the switch before it builds the value.
 
-**Twenty-six `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
+**Thirty `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
 return hook's three** (`UserPromptSubmit`, `PostToolUse` with the matcher
 `AskUserQuestion`, and `Stop`), **the session title hook's
 `UserPromptSubmit` entry, the permission prompt seat's nine, the session
-status snapshot hook's seven, and one each for the stage read batch hook, the
-remote reply `PreToolUse` hook, the stage values hook and the test-gate
-full-run hook**. Of the two `Bash` entries under `PreToolUse`, the active-notify
+status snapshot hook's seven, the session adopt hook's two (`UserPromptSubmit`
+and `Stop`), and one each for the stage read batch hook, the witness-write
+`PreToolUse` hook, the remote reply `PreToolUse` and `PostToolUse` hooks, the
+stage values hook and the test-gate full-run hook**. Of the two `Bash` entries under `PreToolUse`, the active-notify
 one has no timeout and the test-gate full-run one has 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
 so "every entry" would be wrong. All of these events block, and the default is long, so an emitter that
@@ -358,6 +359,38 @@ The cost is real and reaches the user: `CC_CMDS_SESSION_NOTIFY=flase` leaves the
 banners on while the person believes they are off. The opposite polarity was
 rejected because a typo would then remove the banners silently, which is the
 worse of the two silences.
+
+## Joining a derived session to its run
+
+`session-adopt.sh`, under `UserPromptSubmit` and `Stop`, and the turn hook and
+the approval question link before they read the session index, call
+`cc_session_adopt` (`orchestrator/session-adopt.sh`). A session whose
+transcript carries a top-level `forkedFrom` in its first 200 lines — a fork, or
+a copy into another account's configuration home — is joined to every run whose
+`session-lineage` holds one of its parents: its id is appended to that lineage,
+the run id to `session/<sid>`, and its transcript path is recorded as
+`<run dir>/session-transcript/<sid>`, which the gate reads when the session's
+transcript is not in its own configuration home. A session with a
+`subprocess` derived row, a stage, a shift, a segment session and a boot-time
+re-entry are never joined. The verdict is kept as `session-adopt/<sid>` under
+the state root's `cc-cmds` directory, and a session with a marker is not
+judged again; the reaper removes an `adopted` marker once every run it names is
+gone and any other marker after a day.
+
+The switch has the same grammar as the banner switches:
+
+- 「이 머신에서 파생 세션을 런에 잇는 동작을 끄시려면 세션을 띄우기 전에 `CC_CMDS_SESSION_ADOPT=0` 을 걸어 주세요 — `off`·`false`·`no` 도 대소문자 구분 없이 같게 읽습니다.」
+
+To undo a wrong join, start the session with the switch off, then remove the
+session id from four places under `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds`:
+
+1. its line in `run/<rid>/session-lineage`;
+2. the line `<rid>` in `session/<sid>`;
+3. `run/<rid>/session-transcript/<sid>`;
+4. the marker `session-adopt/<sid>`.
+
+A session whose marker is gone is judged again at its next hook, so keep the
+switch off until the cause of the wrong join is fixed.
 
 ## Reach
 

@@ -104,6 +104,14 @@ case "${BASH_SOURCE[0]:-}" in
   *)   cc_notify_attention_lib=attention.sh ;;
 esac
 
+# The session join library, a sibling of this file, kept by path for the same
+# reason: `cc_notify_session_adopt` reads it inside a child shell for each call,
+# so its names never land in the shells that source this file.
+case "${BASH_SOURCE[0]:-}" in
+  */*) cc_notify_session_adopt_lib="${BASH_SOURCE[0]%/*}/session-adopt.sh" ;;
+  *)   cc_notify_session_adopt_lib=session-adopt.sh ;;
+esac
+
 cc_notify_host_os() {
   # Seamed so the non-Darwin leg can still drive the Darwin branch. Without the
   # seam every banner assertion is unreachable there, and an unreachable path
@@ -413,7 +421,12 @@ cc_notify_wait_link() {
   # <session id>`, one run id per line, written by the gate. Every failure —
   # no jq, a payload that does not parse, no index, a run id of another shape —
   # is an empty value. Status always 0, nothing on stderr.
-  local input="${1:-}" got sid qs root rid d f names listed held one runs='' seen=' '
+  #
+  # A DERIVED SESSION IS JOINED FIRST. Right before the index is read, the same
+  # input's `.transcript_path` goes to `cc_session_adopt`, so a session forked
+  # or copied from a run's seat finds its parent's runs in its own index on its
+  # first question.
+  local input="${1:-}" got rest sid tp qs root rid d f names listed held one runs='' seen=' '
   command -v jq >/dev/null 2>&1 || return 0
   got=$(printf '%s' "$input" | jq -r '
     def pre: (.question // "" | tostring)
@@ -424,6 +437,7 @@ cc_notify_wait_link() {
     if (.tool_name == "AskUserQuestion" or .tool_name == "mcp__cc-cmds__question_form")
       and ((.tool_input.questions // []) | length) >= 1
     then (.session_id // "" | tostring),
+      (.transcript_path // "" | tostring | gsub("[\t\n\r]"; " ")),
       (.tool_input.questions[]
         | (pre) as $p
         | (if $p != "" then $p else idhdr end) as $i
@@ -432,11 +446,15 @@ cc_notify_wait_link() {
     else empty end' 2>/dev/null) || return 0
   [ -n "$got" ] || return 0
   sid=${got%%$'\n'*}
-  qs=${got#*$'\n'}
-  [ "$qs" != "$got" ] || return 0
+  rest=${got#*$'\n'}
+  [ "$rest" != "$got" ] || return 0
+  tp=${rest%%$'\n'*}
+  qs=${rest#*$'\n'}
+  [ "$qs" != "$rest" ] || return 0
   [[ $sid =~ ^[A-Za-z0-9-]+$ ]] || return 0
   root="${XDG_STATE_HOME:-${HOME:-}/.local/state}"
   case "$root" in ''|/.local/state) return 0 ;; esac
+  [ -z "$tp" ] || cc_notify_session_adopt "$sid" "$tp"
   [ -f "$root/cc-cmds/session/$sid" ] || return 0
   while IFS= read -r rid || [ -n "$rid" ]; do
     [[ $rid =~ ^[A-Za-z0-9_-]+$ ]] || continue
@@ -1445,6 +1463,25 @@ cc_notify_attention_tap() {
     fi
     "$@"
   ) >/dev/null 2>&1
+}
+
+cc_notify_session_adopt() {
+  # cc_notify_session_adopt <sid> <transcript> — join a derived session to its
+  # parent's runs before its index is read. The join library is read here,
+  # inside a child shell, for the reason the attention tap reads its own: this
+  # file is sourced by the gate, the watcher and the session hooks, and none of
+  # the library's names may land in their shells. The join writes only files,
+  # so running it in a child changes nothing about its result. Without the
+  # library nothing is joined and the caller reads the index as before. Status
+  # is always 0 and the child's output is discarded.
+  (
+    [ -f "$cc_notify_session_adopt_lib" ] && [ -r "$cc_notify_session_adopt_lib" ] || exit 0
+    # shellcheck source=/dev/null
+    . "$cc_notify_session_adopt_lib" || exit 0  # lint-harness-global-collisions: child-shell
+    [ "$(type -t cc_session_adopt 2>/dev/null)" = function ] || exit 0
+    cc_session_adopt "$@"
+  ) >/dev/null 2>&1
+  return 0
 }
 
 cc_notify_fire() {
