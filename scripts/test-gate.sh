@@ -12802,9 +12802,10 @@ check "범위 원천: 같은 종류를 다시 합성하면 같은 리드 파일�
 # The launch path passes each stage's kind to the synthesis: every call of the
 # launch synthesis that names a stage alias also names "$kind" — the supervisor's
 # post-grant synthesis and the test synthesis included — so a stage never falls
-# back to the whole block because its call site dropped the argument.
+# back to the whole block because its call site dropped the argument. The
+# shift launch names its kind literally, `shift`.
 check "범위 원천: 별칭을 넘기는 런치 합성 호출은 모두 종류도 넘긴다" \
-  "$(grep -F 'gate_stage_instructions_for_launch "$alias"' "$GATE" | grep -cvF '"$kind")' || true)/$(grep -cF 'gate_stage_instructions_for_launch "$alias"' "$GATE" || true)" "0/4"
+  "$(grep -F 'gate_stage_instructions_for_launch "$alias"' "$GATE" | grep -vF '"$kind")' | grep -cvF '"" shift)' || true)/$(grep -cF 'gate_stage_instructions_for_launch "$alias"' "$GATE" || true)" "0/5"
 rm -rf "$PR"
 unset -f si_pr pr_sha pr_msha pr_starts pr_has
 
