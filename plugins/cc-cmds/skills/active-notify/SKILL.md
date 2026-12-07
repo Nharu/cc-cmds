@@ -301,6 +301,10 @@ such condition. When the same request also attaches `매`/`마다` to an
 event that is not the person's involvement, Gate 0 still wins and that
 event gets no banner of its own: in the ARM turn,
 tell the person in one sentence that the repeat alert for that event
+was not armed. The same holds for any other named event in that
+request that is neither the person's involvement nor the end (a
+`시작할 때` beside them, say): the cycle does not ring for it, so in the
+ARM turn tell the person in one sentence that the alert for that event
 was not armed.
 
 **Gate 1 — explicit enumeration.** Does the utterance explicitly
@@ -572,7 +576,12 @@ instance.
 
 ### 4.3b Until-done mode (the person's own conversation)
 
-The observation points are the ends of turns, not every turn:
+The observation points are the ends of turns, not every turn. A turn
+that stops on a failure — a failed build, a missing credential, an
+error — can read as both a help event and the end, and one criterion
+decides it: when the person's answer or action can let the task go on,
+it is a help event; when nothing more follows whatever the person does
+(the task is done, failed for good or given up), it is the end.
 
 - **A help event — fire once, without `--final`.** When you end the
   turn waiting on the person's answer or hand — a question that needs
@@ -677,7 +686,10 @@ not.
 **The marker of a defensive fire.** A defensive fire in a turn that
 shows the task's end carries `--final`: an until-done flag closes, and a
 single or repeat flag ignores the marker. A turn that shows a help
-event (§4.3b) makes it without the marker. A turn that shows neither
+event (§4.3b) makes it without the marker; a turn that stopped on a
+failure is told apart by §4.3b's criterion — the end when nothing more
+follows whatever the person does, a help event when their answer or
+action can let the task go on. A turn that shows neither
 makes no defensive fire — the price is the progress-turn fire a repeat
 cycle you cannot remember would have owed.
 
@@ -733,7 +745,8 @@ A host skill may define the observation points of the turns a session
 wakes into without the person typing — and the `autopilot` seat does:
 its shift-return turn (the return of a `router-shift` call the seat
 issued) and its channel-event turn (a line of the run's progress
-channel). The ARM itself is still only the person's, placed in a turn
+channel), and under an until-done arm also the completion turn of a
+`rekick hold` task the seat started. The ARM itself is still only the person's, placed in a turn
 they typed; the host's text says only when an ARM already placed is
 fired in those turns.
 
