@@ -12690,7 +12690,7 @@ si_pr() {
   PR_F=$(cd "$PR/wt" && env CC_GATE_STAGE_POLICY_SOURCES="$PR/no-map" "$@" bash -c '
       CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null
       MANIFEST="$2"; RUN_DIR="$3"
-      gate_stage_instructions infra' _ "$GATE" "$PR/plan.md" "$PR/rd-$c" 2>"$PR/err-$c.txt"); PR_RC=$?
+      gate_stage_instructions infra "$4"' _ "$GATE" "$PR/plan.md" "$PR/rd-$c" "${PR_KIND:-}" 2>"$PR/err-$c.txt"); PR_RC=$?
   PR_M=$(head -n 1 "${PR_F%.md}.member" 2>/dev/null)
 }
 pr_sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
@@ -12766,8 +12766,48 @@ si_pr junk CC_GATE_PERSONAL_RULES_SOURCE="$PR/tagged.md"
 check "읽을 수 없는 포인터: 합성은 v6 로 간다" "$(pr_sha "$PR_F")" \
   "5548632d00c28c8ef1a44b1c09f96662077ca227d56bd533fcedbe144a3191d1"
 check "읽을 수 없는 포인터: log 한 줄이 남는다" "$(grep -c -F "personal rules pointer unreadable ('garbage')" "$PR/err-junk.txt" || true)" "1"
+
+# A scoped source: each stage kind carries the bullets its tokens name plus every
+# unscoped bullet; lead-fix carries both 구현 and 리뷰; a kind the token table
+# does not name, and no kind at all, carry the whole block. All six syntheses
+# share one run directory, so they read the same snapshot.
+printf -- '- [무인] R7-ALL-CANARY rule\n- [무인:구현] R7-IMPL-CANARY rule\n- [무인:리뷰] R7-REVIEW-CANARY rule\n' > "$PR/scoped.md"
+# pr_has <file> — which of the three canaries the file carries, as a/i/r letters.
+pr_has() {
+  printf '%s%s%s' \
+    "$(grep -q 'R7-ALL-CANARY' "$1" 2>/dev/null && printf a)" \
+    "$(grep -q 'R7-IMPL-CANARY' "$1" 2>/dev/null && printf i)" \
+    "$(grep -q 'R7-REVIEW-CANARY' "$1" 2>/dev/null && printf r)"
+}
+PR_KIND=implement si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: implement 합성이 성공한다" "$PR_RC" "0"
+check "범위 원천: implement 리드는 범위 없음과 구현 불릿만 싣는다" "$(pr_has "$PR_F")" "ai"
+check "범위 원천: implement 팀원도 범위 없음과 구현 불릿만 싣는다" "$(pr_has "$PR_M")" "ai"
+pr_impl="$PR_F"
+PR_KIND=review si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: review 리드는 범위 없음과 리뷰 불릿만 싣는다" "$(pr_has "$PR_F")" "ar"
+check "범위 원천: review 팀원도 범위 없음과 리뷰 불릿만 싣는다" "$(pr_has "$PR_M")" "ar"
+check "범위 원천: implement 와 review 의 리드 파일 sha 가 다르다" \
+  "$( [ "$(pr_sha "$PR_F")" != "$(pr_sha "$pr_impl")" ] && printf differ || printf same )" "differ"
+PR_KIND=lead-fix si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: lead-fix 는 구현과 리뷰 불릿을 모두 싣는다" "$(pr_has "$PR_F")" "air"
+PR_KIND=generic si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: 토큰 표에 없는 종류는 블록 전체를 싣는다" "$(pr_has "$PR_F")" "air"
+pr_generic="$PR_F"
+si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: 종류 없는 합성도 블록 전체를 싣는다" "$(pr_has "$PR_F")" "air"
+check "범위 원천: 표에 없는 종류와 종류 없는 합성은 같은 리드 파일이다" "$PR_F" "$pr_generic"
+PR_KIND=implement si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: 같은 종류를 다시 합성하면 같은 리드 파일이다" "$PR_F" "$pr_impl"
+# The launch path passes each stage's kind to the synthesis: every call of the
+# launch synthesis that names a stage alias also names "$kind" — the supervisor's
+# post-grant synthesis and the test synthesis included — so a stage never falls
+# back to the whole block because its call site dropped the argument. The
+# shift launch names its kind literally, `shift`.
+check "범위 원천: 별칭을 넘기는 런치 합성 호출은 모두 종류도 넘긴다" \
+  "$(grep -F 'gate_stage_instructions_for_launch "$alias"' "$GATE" | grep -vF '"$kind")' | grep -cvF '"" shift)' || true)/$(grep -cF 'gate_stage_instructions_for_launch "$alias"' "$GATE" || true)" "0/5"
 rm -rf "$PR"
-unset -f si_pr pr_sha pr_msha pr_starts
+unset -f si_pr pr_sha pr_msha pr_starts pr_has
 
 # Refusals, each restoring the fixture afterwards.
 mkdir -p "$WORK/.claude/rules"
@@ -61293,6 +61333,7 @@ graded_as '읽기'         '79:stage-rules.sh status 는 읽기다'             
 graded_as '읽기'         '79:원천을 준 stage-rules.sh status 도 읽기다'    -- "$CC_ORCH/stage-rules.sh" status --source d.md
 graded_as '등급 미상'    '79:stage-rules.sh extract 는 등급 미상이다'      -- "$CC_ORCH/stage-rules.sh" extract --source d.md --out-dir /tmp/x
 graded_as '등급 미상'    '79:stage-rules.sh migrate 는 등급 미상이다'      -- "$CC_ORCH/stage-rules.sh" migrate --source d.md
+graded_as '등급 미상'    '79:stage-rules.sh scope-propose 는 등급 미상이다' -- "$CC_ORCH/stage-rules.sh" scope-propose --source x --out y
 graded_as '등급 미상'    '79:하위 명령 없는 stage-rules.sh 는 등급 미상이다' -- "$CC_ORCH/stage-rules.sh"
 graded_as '등급 미상'    '79:이름만 같은 다른 경로의 stage-rules.sh 는 등급 미상이다' -- /x/scripts/stage-rules.sh status
 graded_as '등급 미상'    '79:맨 이름의 stage-rules.sh 는 등급 미상이다'    -- stage-rules.sh status
@@ -71557,7 +71598,7 @@ check "91: 라우팅 아닌 런에는 임대 해시 알림이 없다" "$(n91 1)"
 
 # ---------------------------------------------------------------------------
 # 93. 런 개시 추출이 죽으면 판정 대신 검사 실패와 stderr·종료 코드가 남는다
-# --- section: 93 | group: sa | covers: gate_personal_rules_extract | anchors: 93: 신호로 죽은 추출은 검사 실패 줄과 종료 코드를 남긴다, 93: 정상 추출은 상태 줄만 남긴다, 93: 문법에 맞지 않는 줄은 종료 코드 0 이어도 검사 실패다 ---
+# --- section: 93 | group: sa | covers: gate_personal_rules_extract, gate_personal_rules_row | anchors: 93: 신호로 죽은 추출은 검사 실패 줄과 종료 코드를 남긴다, 93: 정상 추출은 상태 줄만 남긴다, 93: 문법에 맞지 않는 줄은 종료 코드 0 이어도 검사 실패다, 93: 원장 stage-rules 행은 포인터 상태와 실리는 크기를 적는다 ---
 #
 # 추출 자리에 스텁을 끼워(`CC_GATE_STAGE_RULES_BIN`) 진짜 런 개시를 돌린다. 상태
 # 줄은 종료 코드 0 이고 stdout 마지막 줄이 두 문법 중 하나일 때만 log 에 오르고,
@@ -71622,7 +71663,88 @@ case "$raw" in
   *) ok "93: 문법 위반 줄 자체는 log 에 오르지 않는다" ;;
 esac
 check "93: 문법 위반의 포인터도 failed rc=0 이다" "$(p93)" "failed rc=0"
-unset -f o93 p93
+
+# The carried-size line moves the alert from the whole block to the largest
+# block a stage kind carries, and the run-open `stage-rules` ledger row records
+# the pointer's state and those sizes. Stubs that take a snapshot write one
+# snapshot file and a `<sha> <source>` pointer, as the helper does.
+cat > "$d93/snap.inc" <<'EOF'
+sha=$(printf 'stub93' | shasum -a 256 | cut -d' ' -f1)
+printf -- '- stub93 rule\n' > "$5/$sha.md"
+printf '%s %s\n' "$sha" "$3" > "$5/current"
+EOF
+# mk93 <스텁> <포인터: snap|legacy|junk> <stdout 줄>... — 그 줄들을 차례로 내는 스텁을 만든다.
+mk93() {
+  local n="$1" ptr="$2" l; shift 2
+  {
+    printf '#!/usr/bin/env bash\n'
+    case "$ptr" in
+      snap) printf '. "%s"\n' "$d93/snap.inc" ;;
+      legacy) printf 'printf %q > "$5/current"\n' 'legacy untagged\n' ;;
+      junk) printf 'printf %q > "$5/current"\n' 'garbage\n' ;;
+    esac
+    for l in "$@"; do printf 'printf %q\n' "$l\n"; done
+  } > "$d93/$n.sh"
+}
+mk93 carried snap 'stage rules: carried max=30000 kind=implement alert=24576 scope-unknown=1' \
+  'stage rules: ok unattended=3 bytes=40000 tokens~18400 interactive=0 untagged=0 malformed=0'
+mk93 equal snap 'stage rules: carried max=24576 kind=review alert=24576 scope-unknown=0' \
+  'stage rules: ok unattended=3 bytes=30000 tokens~13800 interactive=0 untagged=0 malformed=0'
+mk93 above snap 'stage rules: carried max=24577 kind=review alert=24576 scope-unknown=0' \
+  'stage rules: ok unattended=3 bytes=30000 tokens~13800 interactive=0 untagged=0 malformed=0'
+mk93 fallback snap 'stage rules: ok unattended=2 bytes=30 tokens~14 interactive=1 untagged=0 malformed=0'
+mk93 legacy legacy 'stage rules: untagged — legacy v6 policy'
+mk93 junk junk 'stage rules: ok unattended=2 bytes=30 tokens~14 interactive=1 untagged=0 malformed=0'
+# r93 — 이 런의 마지막 stage-rules 행에서 상태부터 기록 시각 앞까지의 필드.
+r93() {
+  { grep -F -- '- `stage-rules` ' "$SA_LEDGER" 2>/dev/null || true; } | tail -n 1 \
+    | sed -n 's/.*| \(상태=.*\) | 기록 시각=20.*/\1/p'
+}
+dash93='무인 불릿=- | 전체 바이트=- | 최대 바이트=- | 최대 종류=- | 경고선=- | 넘음=- | 범위 미상=-'
+
+o93 carried
+case "$raw" in
+  *"[run] stage rules: the personal rules block is 30000 bytes, over the 24576-byte alert line — the largest block a stage kind carries (implement)"*) ok "93: 알림은 종류별 최대 블록과 그 종류로 판정한다" ;;
+  *) bad "93: 알림은 종류별 최대 블록과 그 종류로 판정한다" "$raw" ;;
+esac
+check "93: 원장 stage-rules 행은 포인터 상태와 실리는 크기를 적는다" "$(r93)" \
+  "상태=정상 | 무인 불릿=3 | 전체 바이트=40000 | 최대 바이트=30000 | 최대 종류=implement | 경고선=24576 | 넘음=예 | 범위 미상=1"
+
+o93 equal
+case "$raw" in
+  *"alert line"*) bad "93: 경고선과 같은 최대 블록은 알림을 남기지 않는다" "$raw" ;;
+  *) ok "93: 경고선과 같은 최대 블록은 알림을 남기지 않는다" ;;
+esac
+check "93: 경고선과 같은 최대 블록의 행은 넘음=아니오 다" "$(r93)" \
+  "상태=정상 | 무인 불릿=3 | 전체 바이트=30000 | 최대 바이트=24576 | 최대 종류=review | 경고선=24576 | 넘음=아니오 | 범위 미상=0"
+
+o93 above
+case "$raw" in
+  *"[run] stage rules: the personal rules block is 24577 bytes, over the 24576-byte alert line — the largest block a stage kind carries (review)"*) ok "93: 경고선보다 한 바이트 큰 최대 블록은 알림을 남긴다" ;;
+  *) bad "93: 경고선보다 한 바이트 큰 최대 블록은 알림을 남긴다" "$raw" ;;
+esac
+check "93: 경고선보다 한 바이트 큰 최대 블록의 행은 넘음=예 다" "$(r93)" \
+  "상태=정상 | 무인 불릿=3 | 전체 바이트=30000 | 최대 바이트=24577 | 최대 종류=review | 경고선=24576 | 넘음=예 | 범위 미상=0"
+
+o93 fallback
+check "93: 실리는 크기 줄이 없으면 행은 블록 전체·all·24576·0 으로 대신한다" "$(r93)" \
+  "상태=정상 | 무인 불릿=2 | 전체 바이트=30 | 최대 바이트=30 | 최대 종류=all | 경고선=24576 | 넘음=아니오 | 범위 미상=0"
+
+o93 big
+case "$raw" in
+  *"over the 24576-byte alert line — every stage carries it; run stage-rules.sh status after the run"*) ok "93: 실리는 크기 줄이 없는 큰 블록은 예전 알림 문면을 쓴다" ;;
+  *) bad "93: 실리는 크기 줄이 없는 큰 블록은 예전 알림 문면을 쓴다" "$raw" ;;
+esac
+
+o93 legacy
+check "93: legacy untagged 포인터의 행은 태그없음이고 수치는 - 다" "$(r93)" "상태=태그없음 | $dash93"
+
+o93 bus
+check "93: 검사 실패 포인터의 행은 검사 실패 rc=<n> 이고 수치는 - 다" "$(r93)" "상태=검사 실패 rc=$bus93 | $dash93"
+
+o93 junk
+check "93: 어느 형식도 아닌 포인터의 행은 포인터 읽기 실패다" "$(r93)" "상태=포인터 읽기 실패 | $dash93"
+unset -f o93 p93 mk93 r93
 
 # ---------------------------------------------------------------------------
 # 100. 분류기와 실제 훅의 판정이 경로마다 같다
