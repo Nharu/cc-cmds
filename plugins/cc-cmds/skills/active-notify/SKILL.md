@@ -43,11 +43,12 @@ ops and complete instantly.
 # Arm a new notification cycle. mode argument is optional (default "single").
 # --count=N is optional parse-anywhere flag for single-mode multi-sub-event
 # ("시작할 때랑 끝날 때" → --count=2). default 1, normalize to 1 if not in [1..16].
-bash active-notify/scripts/notify.sh arm "<request_text>" "<context_hint>" [single|repeat] [--count=N]
+bash active-notify/scripts/notify.sh arm "<request_text>" "<context_hint>" [single|repeat|until-done] [--count=N]
 
 # Sub-turn fire — model-driven, the ONLY dispatch surface. Called at each
 # sub-event observation point (e.g. step completion, milestone boundary).
-bash active-notify/scripts/notify.sh fire-now <workflow> <summary>
+# --final (any position) closes an until-done cycle; other modes ignore it.
+bash active-notify/scripts/notify.sh fire-now <workflow> <summary> [--final]
 
 # Cancel — mode-agnostic flag delete.
 bash active-notify/scripts/notify.sh cancel
@@ -57,27 +58,29 @@ Argument order for `arm`: `request_text` first (verbatim user phrase that
 triggered ARM), `context_hint` second (short summary of the user-asked
 task — e.g. "build", "design audit"), optional `mode` third,
 optional `--count=N` parse-anywhere flag. Invalid mode values (anything
-other than `single`/`repeat`) silent-normalize to `single`. `--count=N`
+other than `single`/`repeat`/`until-done`) silent-normalize to `single`.
+`until-done` stores `--count=N` like repeat and never uses it. `--count=N`
 out-of-bounds inputs (non-integer, ≤0, >16) silent-normalize to 1 — same
 categorical pattern as mode normalization.
 
 Banner title is always `cc-cmds ${workflow}` and body is `${summary}`.
 
-### 1.1 Single vs repeat × armCount contract
+### 1.1 Mode × armCount contract
 
 | Mode + count | Fire-now behavior | Banner -group | Banner pile-up |
 | --- | --- | --- | --- |
 | `single --count=1` (default) | 1 fire-now → flag consumed | `-group "cc-cmds-active-notify-<sid>"` | banner replaces this session's previous one |
 | `single --count=N (N>1)` | N fire-now (intermediate N-1 + final 1); final consumes | `-group "cc-cmds-active-notify-<sid>@<armed_at>.<n>"` | each sub-event banner persists |
 | `repeat (--count ignored)` | unbounded fire-now per observed event-class instance, until self-cancel or CANCEL | `-group "cc-cmds-active-notify-<sid>@<armed_at>.<n>"` | intentional pile-up |
+| `until-done (--count ignored)` | one fire-now without `--final` per help event (the person's answer or hand is needed); one `fire-now … --final` when the task ends → flag consumed; or CANCEL | `-group "cc-cmds-active-notify-<sid>@<armed_at>.<n>"` (the `--final` fire is `<n>` = `fire_count + 1`) | each banner persists |
 
 `-group` decision is dispatcher-internal — the model never specifies it.
 `<sid>` is the session id with every character outside `A-Za-z0-9_.-`
 replaced by `_`, `<armed_at>` is the ARM's epoch second, and `<n>` is the
 fire count. A single one-shot banner takes this session's own slot, so it
 replaces only the previous one-shot banner of the same session and never
-another session's. For `single --count=N>1` and repeat, every fire gets a
-group of its own, so each sub-event banner persists in Notification
+another session's. For `single --count=N>1`, repeat and until-done, every
+fire gets a group of its own, so each sub-event banner persists in Notification
 Center; this preserves the user's explicit "N distinct events" intent,
 and in repeat mode each observed event instance gets its own persistent
 banner (per-commit, per-test-pass, etc.). Pile-up is bounded by the
@@ -184,6 +187,27 @@ Apparent recurrence that is actually an enumeration of named sub-events
 mode — see §2.5 for the enumeration-first parse order that resolves it
 to `single --count=N`.
 
+### 2.2b ARM (until-done mode)
+
+An alert request that names BOTH (a) a condition under which the
+person's involvement becomes necessary — their help, a decision, a
+confirmation or an input is needed, or the work is blocked and stops;
+a task only the person can do (a manual kickoff of a new run, a login,
+a real-device step) counts as (a) — AND (b) the end of the task it
+was given (완료되면·끝나면·다 되면, `완료될 때까지` included) arms
+`until-done`, whatever word joins the two (`/`, `거나`, `or`, `,`,
+`랑`, `그리고`). §2.5 Gate 0 decides it before every other gate. The
+person's own sentence it serves:
+
+- `"내 도움(새 런 수동 킥오프 등)/결정 필요하거나 완료되면 알림"`
+
+The cycle rings once per help event and closes itself with one
+`fire-now … --final` when the task ends (§4.3b). A request with (a)
+and no (b) is not this mode; neither is one with (b) whose recurring
+condition is not the person's involvement (a recurring work event, or
+an enumeration of named sub-events) — both go through the gates below
+unchanged.
+
 ### 2.3 CANCEL (mode-agnostic)
 
 Two triggers, both calling `notify.sh cancel` — the dispatcher does not
@@ -264,6 +288,18 @@ class at ARM time anchors the intent before any drift can occur.
 
 Apply these gates in order — the first match wins. Concrete signals
 beat bare keywords.
+
+**Gate 0 — the person's involvement and the end, together.** Does the
+request name both a condition that needs the person's involvement and
+the end of the task (§2.2b)? If yes → `until-done`, whichever
+connective joins them. Only the kind of condition decides — not the
+connective, not a count. A condition of the person's involvement
+without the end falls through to Gates 1–3; so does a request with no
+such condition. When the same request also attaches `매`/`마다` to an
+event that is not the person's involvement, Gate 0 still wins and that
+event gets no banner of its own: in the ARM turn,
+tell the person in one sentence that the repeat alert for that event
+was not armed.
 
 **Gate 1 — explicit enumeration.** Does the utterance explicitly
 enumerate **≥2 named sub-events** (timing markers connected by `,`/
@@ -402,16 +438,16 @@ one-round exchange is cheap.
 invocation performs a `schema:3` fresh JSON write that replaces any
 prior flag. Consequences:
 
-- **Mode switch** (single ↔ repeat) — new ARM discards prior cycle's
-  `fire_count` and `last_fire_at`.
+- **Mode switch** (between single, repeat and until-done) — new ARM
+  discards prior cycle's `fire_count` and `last_fire_at`.
 - **armCount reset** — new ARM's `--count=N` (default 1) overwrites any
-  prior `arm_count`. Storage shape is mode-uniform (both single and
-  repeat store the field verbatim); runtime semantics are mode-asymmetric
-  (single applies the cap, repeat ignores it).
+  prior `arm_count`. Storage shape is mode-uniform (every mode stores
+  the field verbatim); runtime semantics are mode-asymmetric (single
+  applies the cap, repeat and until-done ignore it).
 - **Re-ARM after CANCEL** — opens a new cycle from `fire_count: 0`.
 - **Same-mode re-ARM** — JSON regenerated; `fire_count` reset to 0.
-- **Invalid mode argument** (e.g. `continuous`, `REPEAT`) silently
-  normalizes to `single`. Symmetric: invalid `--count=N` silently
+- **Invalid mode argument** (e.g. `continuous`, `REPEAT`, `UNTIL-DONE`)
+  silently normalizes to `single`. Symmetric: invalid `--count=N` silently
   normalizes to 1.
 - **Stale schema self-heal** — first `fire-now` against a v1.x
   (schema:1/schema:2) flag emits a stderr hint, removes the flag, and
@@ -428,12 +464,27 @@ fires once per named milestone (count=1) or once per named sub-event
 (count=N). Event-scoped repeat fires once per observed instance of the
 armed event class — the model invokes `notify.sh fire-now <workflow>
 <summary>` whenever it observes a class instance has occurred.
+Until-done fires once per help event without the marker and closes with
+one `notify.sh fire-now <workflow> <summary> --final` when the task ends.
+
+**The `--final` contract.** `--final` is read in any argument position
+and removed before `<workflow>` and `<summary>` are taken from the two
+positional arguments left. On an until-done flag it makes that fire the
+last: inside the lock the flag is consumed with `mv -n` the way the
+single final fire consumes it, and one banner and one remote attention
+event go out under `<slot>@<armed_at>.<fire_count + 1>`. The flag is
+consumed on a non-macOS host and without terminal-notifier all the
+same, so no cycle outlives the end. A flag lacking `fire_count` or
+`last_fire_at` is removed with no banner and no event, checked before
+the host and the tool. Later fires find no flag and do nothing. On a
+single or repeat flag the marker is ignored and the fire behaves as it
+would without it.
 
 Dispatcher behavior:
 
 - **Schema strict check**: schema≠3 → stderr hint + flag rm + exit 0.
-- **Mode validity check**: mode ∉ {single, repeat} → stderr hint + flag
-  rm + exit 0.
+- **Mode validity check**: mode ∉ {single, repeat, until-done} → stderr
+  hint + flag rm + exit 0.
 - **Single mode mutation**: read `fire_count` + `arm_count`. `fire_count
   + 1` reaches `arm_count` → final fire (`mv -n` atomic consume). Else
   intermediate fire (`sed -E` increment + `last_fire_at` update,
@@ -442,6 +493,8 @@ Dispatcher behavior:
   `last_fire_at` via `sed -E` rewrite, preserve flag. `arm_count`
   ignored entirely. The dispatcher is class-agnostic — it does not see
   the event class label, only that one more instance fired.
+- **Until-done mutation**: without `--final`, the same as event-scoped
+  repeat. With `--final`, the `mv -n` consume above.
 - **Banner**: `terminal-notifier -title "cc-cmds ${workflow}"
   -message "${summary}" -execute "$click" -group … -sound default`. Every
   mode carries `-sound default`: each fire tells a new event, so each
@@ -449,7 +502,9 @@ Dispatcher behavior:
   session slot included. Single + `arm_count == 1`
   uses the session slot `cc-cmds-active-notify-<sid>` (banner replace
   semantics within the session); every other fire uses
-  `cc-cmds-active-notify-<sid>@<armed_at>.<fire_count>` (pile-up).
+  `cc-cmds-active-notify-<sid>@<armed_at>.<fire_count>` (pile-up), and
+  the until-done `--final` fire uses
+  `cc-cmds-active-notify-<sid>@<armed_at>.<fire_count + 1>`.
   `$click` is what `orchestrator/notify-focus.sh exec-arg` built from the
   dispatcher's own `TMUX`/`TMUX_PANE`: a focus command, so clicking the
   banner selects the iTerm2 tab and session and the tmux window and pane
@@ -471,13 +526,19 @@ Dispatcher behavior:
   `_common/notify.md` §4 invariant 2 has the detail.
 
 **CANCEL is mode-agnostic (model-driven).** `rm -f flag`. No mode check.
-Three triggers (the dispatcher treats them identically):
+Four ways a cycle ends (the dispatcher treats them identically):
 
-1. Explicit user revocation (§2.3 lexicon — `"알림 취소"` etc.).
+1. Explicit user revocation (§2.3 lexicon — `"알림 취소"` etc.) — it
+   removes an until-done flag before the end too.
 2. Model self-cancel at event-scoped repeat series end (§2.3 / §4.6 —
    model observes the recurring work is done).
 3. Single mode armCount-consume (final fire's `mv -n` removes the
    flag — no separate `cancel` call needed).
+4. Until-done `--final` consume (the closing fire's `mv -n` removes the
+   flag — no separate `cancel` call needed).
+
+After a cycle closes, a new one starts only when the person asks again;
+the model never re-arms it.
 
 ## 4. When to invoke fire-now (model decision criteria)
 
@@ -506,6 +567,40 @@ in progress, generic work-units are loosest. The dispatcher fires
 unbounded times, preserving the flag, until self-cancel (§4.6) or
 explicit user CANCEL. §4.4 fire-first ordering applies to each
 instance.
+
+### 4.3b Until-done mode (the person's own conversation)
+
+The observation points are the ends of turns, not every turn:
+
+- **A help event — fire once, without `--final`.** When you end the
+  turn waiting on the person's answer or hand — a question that needs
+  their answer and opens no question form, a step only they can do (a
+  manual kickoff of a new run, a login, a real-device step), or an
+  error or a missing permission you cannot get past — call
+  `notify.sh fire-now <workflow> "<reason>"` once. Call it as the next
+  tool call after deciding to wait and call nothing after it, so it is
+  also the last tool call of the turn. A turn that stopped on a
+  permission dialog is not one: you cannot call a tool there.
+- **Not when the turn's own banner stands in.** A turn that opened
+  `AskUserQuestion` or a question form, or whose last line is the
+  `**cc-cmds 차례 넘김**: ` marker, makes no fire without `--final` —
+  that banner is the alert. The same holds when the session banner
+  switch (`CC_CMDS_SESSION_NOTIFY`) is off; do not read it to decide.
+- **The end — fire once, with `--final`.** When the task you were
+  given ends — success, failure or a stop alike — call
+  `notify.sh fire-now <workflow> "<result and why>" --final`, the
+  summary being the result and its reason on one line. Make this call
+  even when the turn's last line is the hand-over marker: the end has
+  no banner of its own to stand in, and without it the cycle never
+  closes.
+- **A turn that only made progress makes no fire.** The repeat per-turn
+  self-check and the §4.6 self-cancel do not apply to this mode: the
+  `--final` fire is the only way the model closes it.
+- **A cycle a host seat left open continues here.** The flag belongs to
+  the session, so a cycle still open after an `autopilot` seat's help
+  event carries on in the session's later turns under these rules, and
+  closes with the `--final` fire of the next task the person gives, or
+  when the person cancels it.
 
 ### 4.4 Fire-now ordering within the turn (fire-first mandate)
 
@@ -540,7 +635,10 @@ failure in the copy; investigate after.
 Mode- and count-agnostic. The trigger is a completed, unfired
 milestone or event-class instance — not the mode, the fire count, or
 turn position. It governs single final fires, single intermediate
-fires (§4.2 count=N), and event-scoped repeat instance fires alike. If
+fires (§4.2 count=N), event-scoped repeat instance fires and the
+until-done `--final` fire at the task's end alike; the until-done fire
+without the marker comes when you decide to wait, as §4.3b says, and a
+turn that only made progress owes none. If
 the completion maps to one of several named sub-events and you are
 unsure which, that ambiguity is not grounds to defer — fire on the
 best-fit sub-event (§6.3's principle — ambiguity is not an avoidance
@@ -574,6 +672,13 @@ Read is itself a permission-gated call that can suspend the turn;
 fire-now IS the probe, dispatching if a flag is live and no-opping if
 not.
 
+**The marker of a defensive fire.** A defensive fire in a turn that
+shows the task's end carries `--final`: an until-done flag closes, and a
+single or repeat flag ignores the marker. A turn that shows a help
+event (§4.3b) makes it without the marker. A turn that shows neither
+makes no defensive fire — the price is the progress-turn fire a repeat
+cycle you cannot remember would have owed.
+
 This does not loosen §6.1. Defensive fire-now is *firing*, not
 *arming* — it never creates a notification cycle. A banner appears only
 if a flag exists, and a flag exists only because a real ARM call ran
@@ -587,7 +692,9 @@ When the work that produced the recurring events has finished and no
 further instances of the armed event class are expected, end the cycle
 yourself via `notify.sh cancel`. Self-cancel applies ONLY to event-
 scoped repeat — single mode terminates structurally (armCount consume),
-and a single ARM never has a "series" to end.
+and a single ARM never has a "series" to end. It does not apply to
+until-done either: that cycle closes only with its `--final` fire
+(§4.3b) or the person's CANCEL.
 
 **Positive criteria (when to self-cancel):**
 
@@ -636,10 +743,14 @@ and a turn that only re-arms a monitor owes none although it made a
 tool call. §4.4's fire-first order and §4.5's defensive fire-now apply
 there only as the host's rule carries them over.
 
+For an until-done cycle the host's rule may also say when such a turn
+closes it: the host then makes the closing `fire-now … --final`, and a
+turn the host's rule gives no end makes none.
+
 **No self-cancel in such a turn.** §4.6 does not apply there: the
 session neither cancels nor arms on its own judgment in a turn the
-person did not type, including when the host's run ends. Ending the
-cycle stays with the person.
+person did not type, including when the host's run ends. The seat never
+cancels; it closes a cycle only with a `--final` fire.
 
 ## 5. Worked examples
 
@@ -880,7 +991,9 @@ Do NOT call `notify.sh arm` / `fire-now` in any of these situations.
   and never blocks — it MUST be the first tool call after you observe
   the completion (§4.4). A failed task is the strongest form of this
   trap: the urge to diagnose before notifying must yield — fire first,
-  investigate after.
+  investigate after. Under until-done the same holds for the `--final`
+  fire at the task's end, and the help-event fire is the next call
+  after you decide to wait (§4.3b), never put off behind another call.
 
 ### 6.3 Ambiguity-avoidance (inverse boundary — call forbidden)
 
