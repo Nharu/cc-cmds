@@ -81839,7 +81839,7 @@ unset -f h123_tr h123_hook h123_mark h123_has_mark h123_lin h123_idx h123_gate h
 
 # ---------------------------------------------------------------------------
 # 124. 폴러는 베이스 브랜치의 필수 체크가 모두 보고되기 전에는 통과를 쓰지 않는다
-# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다 ---
+# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다 ---
 #
 # `checks.sh --once` 를 gh 대역 앞에서 한 패스씩 돌린다. 대역은 경우마다 자료
 # 디렉터리에서 PR 목록·체크 출력·베이스 브랜치 규칙·PR 베이스를 답하고 호출을 한 줄씩
@@ -81910,11 +81910,13 @@ s124_rules() {
     printf '[]\n'
   fi > "$S124_FX/rules-$b.json"
 }
-# s124_once [인자…] — 폴러 한 패스. 표준 오류는 err 에 남는다.
+# s124_once [인자…] — 폴러 한 패스. 표준 오류는 err 에, 종료 코드는 rc 에 남는다.
 s124_once() {
+  local rc=0
   CC_OBSERVER_PID='' PATH="$S124/bin:$PATH" bash "$repo_root/plugins/cc-cmds/orchestrator/checks.sh" --once \
     --run-dir "$S124_FX/run" --ledger "$S124_FX/ledger.md" --manifest "$S124_FX/plan.md" "$@" \
-    > "$S124_FX/out" 2> "$S124_FX/err" < /dev/null || true
+    > "$S124_FX/out" 2> "$S124_FX/err" < /dev/null || rc=$?
+  printf '%s' "$rc" > "$S124_FX/rc"
 }
 # s124_state <세그먼트> — 관측 파일에서 그 세그먼트의 마지막 상태 칸.
 s124_state() {
@@ -82015,7 +82017,59 @@ check "124: 스냅숏 패스에서 베이스를 못 읽으면 대기다" \
   "$(s124_state S1)|$(grep -c -F 'checks: Nharu/fx#21 의 베이스 브랜치를 읽지 못해 대기로 씁니다' "$S124_FX/err" || true)|$(s124_calls 'api repos/Nharu/fx/rules/branches/master')" \
   "대기|1|0"
 
-unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9
+# `_` 가 든 베이스: 이름이 닫는 따옴표까지 읽혀 그 베이스의 규칙을 읽는다.
+s124_case c10
+s124_seg S1 seg/a 21 dev_main "$s124_pass" 0
+s124_rules dev_main lint
+s124_once
+check "124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다" \
+  "$(s124_calls 'api repos/Nharu/fx/rules/branches/dev_main')|$(grep -c -F '베이스 브랜치를 읽지 못해' "$S124_FX/err" || true)|$(s124_state S1)" \
+  "1|0|통과"
+
+# 경로에 날것으로 넣을 수 없는 바이트는 인코딩된다. `&` 는 HTML 이스케이프 꼴
+# `&` 으로 와도 같은 이름으로 읽힌다.
+s124_case c11
+s124_seg S1 seg/a 21 'feat#1&x' "$s124_pass" 0
+s124_rules 'feat%231%26x' lint
+s124_once
+check "124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다" \
+  "$(s124_calls 'api repos/Nharu/fx/rules/branches/feat%231%26x')|$(grep -c -E 'rules/branches/feat#' "$S124_FX/gh.log" || true)|$(s124_state S1)" \
+  "1|0|통과"
+
+# 따옴표 이스케이프가 든 이름은 읽지 못한 베이스다 — 규칙을 읽지 않고 대기다.
+s124_case c12
+s124_seg S1 seg/a 21 'a\"b' "$s124_pass" 0
+s124_once
+check "124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다" \
+  "$(grep -c -E '^api ' "$S124_FX/gh.log" || true)|$(grep -c -F 'checks: Nharu/fx#21 의 베이스 브랜치를 읽지 못해 대기로 씁니다' "$S124_FX/err" || true)|$(s124_state S1)" \
+  "0|1|대기"
+
+# 스냅숏 패스의 읽기 실패는 종료 코드 5 로 알려 관측기가 다시 판정하게 한다.
+# 같은 스냅숏으로 다시 돌린 패스는 규칙 읽기가 살아나면 통과를 쓰고 0 으로 끝난다.
+# 실시간 패스는 다음 패스가 어차피 다시 물으므로 0 으로 끝난다.
+s124_case c13
+s124_snap
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_rules master lint
+printf '1\n' > "$S124_FX/rules-master.rc"
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c13="$(s124_state S1)|$(cat "$S124_FX/rc")"
+rm -f "$S124_FX/rules-master.rc"
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c13="$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")"
+s124_case c13b
+s124_snap
+s124_rules master lint
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c13="$s124_c13/$(cat "$S124_FX/rc")"
+s124_case c13c
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+printf '1\n' > "$S124_FX/rules-master.rc"
+s124_once
+check "124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다" \
+  "$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")" "대기|5/통과|0/5/대기|0"
+
+unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c13
 unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
 
 # --- epilogue-begin ---

@@ -92,6 +92,8 @@ if [ "$1" = api ] && [ "$#" = 2 ]; then
   case "$2" in
     repos/*/rules/branches/*)
       printf 'api-rules %s\n' "$2" >> "$GH_LOG"
+      # `rules.fail` makes the next rule read fail once.
+      if [ -f "$FX/rules.fail" ]; then rm -f "$FX/rules.fail"; printf 'HTTP 502\n' >&2; exit 1; fi
       printf '[]\n'
       exit 0 ;;
   esac
@@ -364,7 +366,12 @@ class Ctx:
         sys.stdout.write("drop %s\n" % run)
     def log(self, msg):
         sys.stdout.write("log %s\n" % msg)
-oc.batch(Ctx(), [rd], time.time())
+# An optional fifth argument runs that many cycles in one module, an interval
+# and a second apart, so the module's memory of the last snapshot carries over.
+cycles = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+t0 = time.time()
+for i in range(cycles):
+    oc.batch(Ctx(), [rd], t0 + 61 * i)
 PY
 
 r1_lines() { if [ -f "$1/checks.observed" ]; then cut -f2- "$1/checks.observed"; fi; }
@@ -408,6 +415,23 @@ else
 fi
 check "R1 p4: 질의가 깨진 바퀴에는 판정 호출이 없다" \
   "$( { grep -c '^call --once' "$WORK/r1b.p4.out" || true; } | tr -d ' ')" 0
+
+# ===========================================================================
+# R2. A snapshot pass whose base branch rule read failed is judged again on the
+# next cycle though the snapshot did not move: the pass ends with exit 5, which
+# the module reads as a pass that did not finish, and the second pass writes the
+# `통과` the first one held as `대기`.
+# ===========================================================================
+R2=$(make_run 20261101-000000a3)
+printf 'p2\n' > "$FX/phase"
+: > "$FX/rules.fail"
+CC_QUIET_PASS_EVERY=1 python3 "$WORK/drive.py" "$R2/plugin/cc-cmds/orchestrator" "$R2" "$(ledger_of "$R2")" \
+  "$(manifest_of "$R2")" 2 > "$WORK/r2.out" 2> "$WORK/r2.err"
+check "R2 규칙 읽기가 실패한 스냅숏 패스는 같은 스냅숏으로 한 번 더 판정된다" \
+  "$(grep '^call --once' "$WORK/r2.out" | tr '\n' '|')" "call --once rc=5|call --once rc=0|"
+check "R2 둘째 판정이 첫 판정의 대기를 통과로 바꾼다" \
+  "$(awk -F'\t' '$2 == "S1" { printf "%s|", $5 }' "$R2/checks.observed" 2>/dev/null)" "대기|통과|"
+rm -f "$FX/rules.fail"
 
 # ===========================================================================
 # F. The fence: the module's only child is `gh api graphql` with a query that
