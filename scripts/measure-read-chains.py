@@ -372,7 +372,8 @@ The judgment exits 0.
 Baseline file. `--baseline-write solo=FILE` writes the `design/solo` row of the
 run's range, `--baseline-write discuss=FILE` the row of the eligible
 `design/discuss` attempts, in the `--json` row form, at that name of a JSON
-object in FILE, keeping the other name; the normal output is printed as well.
+object in FILE, keeping the other name (an empty FILE, such as one `mktemp`
+made, holds no name yet); the normal output is printed as well.
 `--baseline FILE` reads that object.
 
 Judgment inputs, made in this order (the fixture case of the test follows it):
@@ -1935,10 +1936,14 @@ def baseline_rows(attempts):
 
 
 def write_baseline(name, path, row):
-    """Put the row at the name of the baseline file, keeping every other name."""
+    """Put the row at the name of the baseline file, keeping every other name.
+    An empty file, such as one `mktemp` made, reads as an object with no
+    names."""
     doc = OrderedDict()
     if os.path.exists(path):
-        doc = load_object(path)
+        text = read_file(path)
+        if text is None or text.strip():
+            doc = load_object(path)
     doc[name] = row
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         f.write(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")

@@ -1081,6 +1081,16 @@ check "기준선의 식 문턱: G1 max, G2 ×1.2, G3 +0.02, DC3·DC5 max, DC4 �
   "G1=0.05,G2=6.0,G3=0.02,DC3=0.2,DC4=30,DC5=0.2"
 check "기준선이 있으면 가드와 DC 는 판정된다" \
   "$(jq -r '[.items[] | select(.id | test("^(G|DC)")) | .verdict] | unique | join(",")' <<< "$out")" "통과"
+: > "$tmp/base3.json"
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/solo-only.txt" --audit-findings "$tmp/audit-judge.tsv" \
+  --baseline-write solo="$tmp/base3.json" --json >/dev/null; rc=$?
+check "빈 기준선 파일(mktemp 꼴)은 이름 없는 객체로 읽어 쓴다" \
+  "$rc,$(jq -r 'keys_unsorted | join(",")' "$tmp/base3.json"),$(jq -c .solo "$tmp/base3.json")" \
+  "0,solo,$(jq -c .solo "$tmp/base1.json")"
+printf '[]\n' > "$tmp/base4.json"
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/solo-only.txt" \
+  --baseline-write solo="$tmp/base4.json" >/dev/null 2>&1; rc=$?
+check "객체가 아닌 기준선 파일은 rc 2 로 거부하고 건드리지 않는다" "$rc,$(cat "$tmp/base4.json")" "2,[]"
 python3 -B "$measure" --runs-root "$J" --judge --baseline-write solo="$tmp/x.json" >/dev/null 2>&1; rc=$?
 check "--judge 와 --baseline-write 는 함께 쓸 수 없다" "$rc" "2"
 python3 -B "$measure" --runs-root "$J" --window delegation-v2="$tmp/solo.txt" >/dev/null 2>&1; rc=$?
