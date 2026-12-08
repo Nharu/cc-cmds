@@ -53,5 +53,6 @@ run/scripts/test-successor.sh	101	0
 run/scripts/test-suite-isolation.sh	417	0
 run/scripts/test-visual-capture.sh	3	0
 run/scripts/test-visual-check.sh	3	0
+run/scripts/test-visual-tokens.sh	1	0
 run/scripts/test-watch.sh	139	0
 run/tests/fixtures/lint-gate-banner-fields/run.sh	1	0
