@@ -18030,7 +18030,12 @@ gate_decl_cause_path_ok() {
   # match an element as a string prefix (`gate_fileset_escape`) and as a glob
   # (`gate_path_in_declared`), so a short prefix such as `s` would cover every
   # path that begins with it: with [worktree], the path must also name a
-  # regular file there, not a directory and not a symbolic link.
+  # regular file there, not a directory and not a symbolic link. A file
+  # element still covers a longer name that begins with it (`a.txt` covers
+  # `a.txt.bak`), as every element of a document's declaration does. The
+  # character tests run in the C locale so that macOS and Linux reject the
+  # same bytes.
+  local LC_ALL=C
   case "$1" in ''|/*|*/|*,*|*'|'*|*'`'*|*'*'*|*'?'*|*'['*) return 1 ;; esac
   case "$1" in *[[:space:]]*) return 1 ;; esac
   case "/$1/" in */../*|*/./*|*//*) return 1 ;; esac
@@ -53365,7 +53370,10 @@ gate_halt_answer_superseded() {
   # `중단 답` rows a later `중단 답` row of the same segment replaced by
   # answering the same record again, space-padded. The record is told by its
   # file name, as the router tells the key's open answer
-  # (`gate_open_answer_line_of`). The last answer to a record decides it: an
+  # (`gate_open_answer_line_of`), with a shift record's `shift/` directory
+  # kept: a stage record `halt/<seg>#<n>.md` and a shift record
+  # `halt/shift/<seg>#<n>.md` can share a file name and are different
+  # records. The last answer to a record decides it: an
   # earlier `실패 수용 후 머지` does not merge over a later `실행 전체 다시
   # 돌리기`, and two answers that each open a round open one.
   local out
@@ -53378,8 +53386,9 @@ gate_halt_answer_superseded() {
     }
     /^- `중단 답` / {
       if (val("세그먼트") != seg) next
-      r = val("중단 기록"); sub(/.*\//, "", r)
+      n = split(val("중단 기록"), a, "/"); r = a[n]
       if (r == "") next
+      if (n > 1 && a[n - 1] == "shift") r = "shift/" r
       if (r in last) print last[r]
       last[r] = NR
     }' "$LEDGER" 2>/dev/null || true)

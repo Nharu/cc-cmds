@@ -56002,10 +56002,14 @@ cb68_nx=$(cb60_next)
 sa_merge CK
 check "60b-8: 같은 기록에 실패 수용 뒤 준 실행 전체 다시 돌리기 답이 머지 대신 회차를 열고 머지는 거절된다" \
   "$cb68_r1|$cb68_r2|$cb68_nx|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")|$rc" "0|0|CI 재실행|$cb68_al|3"
-cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'; cb68_a2=$(cb68_ln)
+cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'; cb68_a2=$(cb68_ln); cb68_r2=$rc
+cb68_o2=$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")
+# 마지막 답이 연 회차가 끝난 꼴 — 그 답을 근거로 실은 요청 행. 앞선 재실행 답이 둘째 회차를 열면 안 된다.
+printf -- '- `CI 처분` | 세그먼트=CK | head sha=%s | 처분=재실행 | 상태=요청 | 회차=2 | 근거=중단 답 줄 %s\n' \
+  "$CK60_SHA" "$cb68_a2" >> "$SA_LEDGER"
 check "60b-8: 같은 기록에 두 번 준 재실행 답은 마지막 하나만 회차를 연다" \
-  "$rc|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")|$(cb68_in gate_halt_answer_superseded CK)" \
-  "0|$cb68_a2| $cb68_acl $cb68_al "
+  "$cb68_r2|$cb68_o2|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")|$(cb68_in gate_halt_answer_superseded CK)" \
+  "0|$cb68_a2|| $cb68_acl $cb68_al "
 
 # 원인 경로 — 파일 하나보다 넓은 값은 선언을 넓히지 않는다 ----------------------------------------
 cb68_vp=''
@@ -56013,11 +56017,13 @@ for cb68_p in '.github/workflows/' 'a/*' 'a?b' 'a[1]' 'x (전체: /abs/file)' 'a
   if cb68_in gate_decl_cause_path_ok "$cb68_p"; then cb68_vp="$cb68_vp[$cb68_p]"; fi
 done
 cb68_wv=''
-for cb68_p in work.txt .github w nope.txt; do
+ln -s work.txt "$SA_SEGWT/cb68-lnk"
+for cb68_p in work.txt .github w nope.txt cb68-lnk; do
   if cb68_in gate_decl_cause_path_ok "$cb68_p" "$SA_SEGWT"; then cb68_wv="${cb68_wv}1"; else cb68_wv="${cb68_wv}0"; fi
 done
+rm -f "$SA_SEGWT/cb68-lnk"
 check "60b-8: 원인 경로 검증기는 디렉터리·글롭·공백·표지 값을 거절하고 워크트리에서는 일반 파일 하나만 받는다" \
-  "${cb68_vp:-없음}|$cb68_wv" "없음|1000"
+  "${cb68_vp:-없음}|$cb68_wv" "없음|10000"
 cb68_new "CI 수정 원인 밖 — 디렉터리 원인" '.github'
 cb68_sn0=$( { grep -c '^- `segment` .*| id=CK ' "$SA_LEDGER" || true; } )
 cb68_ans "$CB68_REC" '선언 밖 수정 허용'
