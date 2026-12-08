@@ -15351,9 +15351,19 @@ gate_approval_reflection_entry() {
   # 1. The record is the answering run's latest `시각-판정` record of the step
   #    (`visual-check.sh run-state`), named `<step>#<n>.md`, and the sidecar's
   #    `**구현 승인**` line names it in its `사람 답` tail.
-  # 2. The key's last `중단 답` is a person's: `승인` to that record, or
+  # 2. The key's last `중단 답` to a `시각-판정` record or a reflection stop
+  #    record is a person's: `승인` to that record, or
   #    `결정 첨부 후 다시 반영` to a reflection stop record
   #    (`**스텝**: Step 3 승인 화면 반영 …`) whose scope names that record.
+  #
+  # AN ANSWER TO ANY OTHER RECORD OF THE STEP IS WALKED PAST. The publish step
+  # can ask a person something else after the screens were approved — a
+  # `금지-후보` question, a `발행-실패` one — and the answer to it neither
+  # approves the screens nor withdraws them, while conditions 1, 3, 4 and 5
+  # still bind the answer the walk picks to the state now, so a stale or
+  # withdrawn approval cannot open a reflection through the skip. A row whose
+  # record cannot be read is not walked past: what it answered is unknown, and
+  # it may have been a newer `시각-판정` record, so the entry refuses there.
   # 3. The approval predicate's first line is `승인 보류 — 설계 문서 반영 대기`,
   #    or, for the second kind of answer, also `승인 보류 — 설계 문서 반영 실패 …`.
   # 4. No re-convergence of the key lands after that answer. One that ended
@@ -15377,7 +15387,7 @@ gate_approval_reflection_entry() {
   # approval predicate's verdict is the sidecar's own, so a tail naming an
   # earlier run's record holds the screens back in this run exactly as one
   # naming this run's record does.
-  local pstep="$1" lines last ln row rec opt by src sdir sledger sman orec vrec scope name latest
+  local pstep="$1" lines last cand ln row rec opt by src sdir sledger sman orec vrec scope name latest
   local sc tail pred k s lrow rows n
   GATE_ARE_RECORD=''; GATE_ARE_WHY=''
   for s in "$(gate_run_scope_step design 2>/dev/null || true)" \
@@ -15399,26 +15409,35 @@ gate_approval_reflection_entry() {
   fi
   lines=$( { grep -n -F "| 세그먼트=$pstep |" "$LEDGER" 2>/dev/null || true; } \
            | { grep "^[0-9]*:- \`중단 답\` " || true; })
-  last=${lines##*$'\n'}
+  last=''
+  while [ -n "$lines" ]; do
+    cand=${lines##*$'\n'}
+    if [ "$cand" = "$lines" ]; then lines=''; else lines=${lines%$'\n'*}; fi
+    ln=${cand%%:*}; row=${cand#*:}
+    rec=$(gate_row_field "$row" '중단 기록')
+    case "$rec" in
+      "$RUN_DIR"/halt/*/*|*/../*|*/./*) rec='' ;;
+      "$RUN_DIR"/halt/*.md) ;;
+      *) rec='' ;;
+    esac
+    if [ -z "$rec" ] || [ ! -f "$rec" ]; then
+      GATE_ARE_WHY="마지막 중단 답(원장 ${ln}번째 줄)의 중단 기록이 이 런의 halt 바로 아래에 없습니다"
+      return 1
+    fi
+    if halt_step_has_prefix "$rec" '시각-판정' \
+       || halt_step_has_prefix "$rec" 'Step 3 승인 화면 반영'; then
+      last=$cand
+      break
+    fi
+  done
   if [ -z "$last" ]; then
-    GATE_ARE_WHY="시각 발행 단계(${pstep})에 중단 답 행이 없습니다"
+    GATE_ARE_WHY="시각 발행 단계(${pstep})에 시각-판정 기록이나 승인 화면 반영 정지 기록에 답한 중단 답 행이 없습니다"
     return 1
   fi
-  ln=${last%%:*}; row=${last#*:}
-  rec=$(gate_row_field "$row" '중단 기록')
   opt=$(gate_row_field "$row" '선택지')
   by=$(gate_halt_answered_by "$row")
   if [ "$by" != '사람' ]; then
     GATE_ARE_WHY="시각 발행 단계(${pstep})의 마지막 중단 답(원장 ${ln}번째 줄)을 사람이 하지 않았습니다(답한 주체=${by})"
-    return 1
-  fi
-  case "$rec" in
-    "$RUN_DIR"/halt/*/*|*/../*|*/./*) rec='' ;;
-    "$RUN_DIR"/halt/*.md) ;;
-    *) rec='' ;;
-  esac
-  if [ -z "$rec" ] || [ ! -f "$rec" ]; then
-    GATE_ARE_WHY="마지막 중단 답(원장 ${ln}번째 줄)의 중단 기록이 이 런의 halt 바로 아래에 없습니다"
     return 1
   fi
   src=$(gate_row_field "$row" '출처 런')
