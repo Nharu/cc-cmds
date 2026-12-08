@@ -53362,7 +53362,8 @@ gate_ci_answer_rerun_used() {
       if (val("사유") == "도달 park") { b = val("근거"); if (index(b, pfx) == 1) { b = substr(b, length(pfx) + 1); sub(/[^0-9].*/, "", b); print b } }
       b = val("막힌 답 줄"); if (b != "") print b
     }' "$LEDGER" 2>/dev/null || true)
-  printf ' %s ' "$(tr '\n' ' ' <<<"$out")"
+  local nl=$'\n'
+  printf ' %s ' "${out//$nl/ }"
 }
 
 gate_halt_answer_superseded() {
@@ -53392,7 +53393,8 @@ gate_halt_answer_superseded() {
       if (r in last) print last[r]
       last[r] = NR
     }' "$LEDGER" 2>/dev/null || true)
-  printf ' %s ' "$(tr '\n' ' ' <<<"$out")"
+  local nl=$'\n'
+  printf ' %s ' "${out//$nl/ }"
 }
 
 gate_ci_answer_rerun() {
