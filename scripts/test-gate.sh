@@ -61381,8 +61381,8 @@ graded_as '등급 미상'    '79:맨 이름의 stage-rules.sh 는 등급 미상�
 graded_as '등급 미상'    '79:심볼릭 링크 뒤 .. 로 접은 stage-rules.sh 는 등급 미상이다' -- "$(dotdot_spelling 79sr stage-rules.sh)" status
 
 # ---------------------------------------------------------------------------
-# 79v. The three visual helpers and the headless Chrome screenshot
-# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
+# 79v. The four visual helpers and the headless Chrome screenshot
+# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-tokens.py takeback 은 트리 밖 쓰기다, 79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
 #
 # The helpers are graded by their subcommand and trusted by where they are:
 # what a stage may run reads or writes one output directory outside the tree,
@@ -61406,6 +61406,13 @@ graded_as '등급 미상'    '79v:하위 명령 없는 visual-capture.sh 는 등
 graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-capture.sh 는 등급 미상이다' -- /x/scripts/visual-capture.sh ref a.html --out /tmp/x
 graded_as '등급 미상'    '79v:맨 이름의 visual-check.sh 는 등급 미상이다'       -- visual-check.sh scan d.md
 graded_as '등급 미상'    '79v:심볼릭 링크 뒤 .. 로 접은 visual-capture.sh 는 등급 미상이다' -- "$(dotdot_spelling 79v visual-capture.sh)" ref a.html --out /tmp/x
+for w79v in build report; do
+  graded_as '읽기'       "79v:visual-tokens.py $w79v 는 읽기다"                -- "$CC_ORCH/visual-tokens.py" "$w79v" docs/visual-system/tokens.css docs/visual-system/tokens.md
+done
+graded_as '읽기'         '79v:visual-tokens.py verify 는 읽기다'                -- "$CC_ORCH/visual-tokens.py" verify docs/visual-system/tokens.css docs/visual-system/tokens.md --json /tmp/x/readback.json
+graded_as '트리밖쓰기'   '79v:visual-tokens.py takeback 은 트리 밖 쓰기다'      -- "$CC_ORCH/visual-tokens.py" takeback docs/visual-system/tokens.css docs/visual-system/tokens.md --json /tmp/x/canvas.json --out /tmp/x/tb
+graded_as '등급 미상'    '79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-tokens.py" frob docs/visual-system/tokens.css docs/visual-system/tokens.md
+graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-tokens.py 는 등급 미상이다' -- /x/scripts/visual-tokens.py build a.css a.md
 graded_as '트리밖쓰기'   '79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다' -- chromium --headless --screenshot=/tmp/x/a.png --window-size=1280,800 file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:--headless=new 의 google-chrome 스크린숏도 트리 밖 쓰기다' -- google-chrome --headless=new --screenshot=/tmp/x/a.png file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:macOS 번들 실행 파일의 스크린숏도 트리 밖 쓰기다' -- '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless --screenshot=/tmp/x/a.png file:///tmp/a.html
