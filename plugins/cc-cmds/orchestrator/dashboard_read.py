@@ -41,6 +41,7 @@ import re
 import stat
 import subprocess
 import time
+import zlib
 
 STALL_S = 180
 ABANDON_S = 3600
@@ -1846,11 +1847,15 @@ class Reuse:
     """One evaluation kept on its source: the row before banding, the `now` it
     was taken at, its reuse key, the process questions it asked with their
     answers, whether any answer was alive, whether that `ps` reading succeeded,
-    and the heartbeat mtime the per-request `watch_age_s` is computed from."""
+    and the heartbeat mtime the per-request `watch_age_s` is computed from.
 
-    __slots__ = ("out", "now", "key", "asked", "alive", "ps_ok", "hbm")
+    A model with `full_every` set also keeps the cheap key (`quick_key`) taken
+    with the evaluation and the wall-clock second (`full_due`) before which a
+    matching cheap key stands in for the full one; both stay None otherwise."""
 
-    def __init__(self, out, now, key, asked, alive, ps_ok, hbm):
+    __slots__ = ("out", "now", "key", "asked", "alive", "ps_ok", "hbm", "quick", "full_due")
+
+    def __init__(self, out, now, key, asked, alive, ps_ok, hbm, quick=None, full_due=None):
         self.out = out
         self.now = now
         self.key = key
@@ -1858,6 +1863,8 @@ class Reuse:
         self.alive = alive
         self.ps_ok = ps_ok
         self.hbm = hbm
+        self.quick = quick
+        self.full_due = full_due
 
 
 def _stat_key(path):
@@ -1924,6 +1931,44 @@ def reuse_key(src):
         rd_mt = None
     log = _stat_key(os.path.join(rd, "log"))
     return key + (rd_mt, dir_entries_stamp(rd), halt_stamp(rd), log[2] if log else None)
+
+
+def _mtime_ns(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def quick_key(src):
+    """The cheap part of `reuse_key`, or None for a source without a run
+    directory (whose full key already lists no directory).
+
+    The ledger's size and mtime, the manifest's stat, and the mtimes of the run
+    directory, `halt/`, `halt/shift/` and `log/`: at most five stats. An entry
+    created, removed or renamed right under the run directory, or a new file in
+    `halt/` or `halt/shift/`, changes one of those mtimes; a file rewritten in
+    place does not, and only the full key sees it."""
+    rd = src.run_dir
+    if not rd:
+        return None
+    led = src.ledger
+    mp = manifest_path(src)
+    return (
+        led.size if led else None,
+        led.mtime_ns if led else None,
+        _stat_key(mp) if mp else None,
+        _mtime_ns(rd),
+        _mtime_ns(os.path.join(rd, "halt")),
+        _mtime_ns(os.path.join(rd, "halt", "shift")),
+        _mtime_ns(os.path.join(rd, "log")),
+    )
+
+
+def due_offset(name, every):
+    """A fixed second in [0, every) for a run id, the same in every process,
+    so the first full comparisons of many runs kept at once spread out."""
+    return zlib.crc32(os.fsencode(name)) % every
 
 
 def watch_age(hbm, now):
@@ -2139,20 +2184,51 @@ def today_share(points, midnight):
     return points[-1][1] - before
 
 
+class ListSnapshot:
+    """Every run evaluated once at one `now`, which every filter's view reads.
+
+    `pairs` holds (row, cost points) per source in key order and then
+    (row, None) per run directory without a `ledger-path`. The cost points are
+    the list the evaluation left on its source; an evaluation replaces that
+    list rather than changing it, so a later evaluation does not touch it. A
+    view never changes a row or anything inside one."""
+
+    __slots__ = ("now", "pairs", "tz_off", "tz_label")
+
+    def __init__(self, now, pairs, tz_off, tz_label):
+        self.now = now
+        self.pairs = pairs
+        self.tz_off = tz_off
+        self.tz_label = tz_label
+
+
 class Model:
     """Every run under the run root and every reclaimed ledger beside them."""
 
-    def __init__(self, root=None, stall=STALL_S, abandon=ABANDON_S, window=WINDOW_S, reuse=True):
+    def __init__(self, root=None, stall=STALL_S, abandon=ABANDON_S, window=WINDOW_S, reuse=True,
+                 full_every=0):
         """`reuse=False` evaluates every run afresh at every request and keeps
         nothing; it exists for the tests that hold reuse against a fresh
-        evaluation, and no setting outside the code turns it on."""
+        evaluation, and no setting outside the code turns it on.
+
+        `full_every=0` compares the whole `reuse_key` of a kept evaluation at
+        every request. A positive `full_every` (seconds) compares only
+        `quick_key` until the kept evaluation's `full_due`, and the whole key
+        from then on, so a file rewritten in place under a kept run is seen at
+        the latest `2 × full_every` after the first keep and `full_every` after
+        each full comparison. Run directories without a `ledger-path` keep
+        their `shell_time` the same way. Only the dashboard server's list
+        model sets it."""
         self.root = root or run_root()
         self.stall = stall
         self.abandon = abandon
         self.window = window
         self.reuse = reuse
+        self.full_every = full_every
         self.sources = {}
         self.shells = []
+        # name -> (run directory mtime_ns, shell_time, full_due), with full_every.
+        self.shell_times = {}
         self.manifests = {}
         self.dur_cache = {}
 
@@ -2213,6 +2289,9 @@ class Model:
             if key not in seen:
                 del self.sources[key]
         self.shells = shells
+        kept_shells = set(shells)
+        for name in [n for n in self.shell_times if n not in kept_shells]:
+            del self.shell_times[name]
 
     def find(self, run_id):
         src = self.sources.get(run_id)
@@ -2298,30 +2377,54 @@ class Model:
             out, _hbm = self._evaluate(src, procs, now)
             self._band(out, now, seats)
             return out
-        key = reuse_key(src)
+        every = self.full_every
+        quick = quick_key(src) if every > 0 else None
         kept = src.kept
+        if (quick is not None and kept is not None and kept.quick is not None
+                and kept.full_due is not None and now < kept.full_due and quick == kept.quick
+                and self._holds(src, kept, procs, now)):
+            return self._reused(kept, now, seats)
+        key = reuse_key(src)
         if kept is not None and self._reusable(src, kept, key, procs, now):
-            out = dict(kept.out)
-            out["watch_age_s"] = watch_age(kept.hbm, now)
-            self._band(out, now, seats)
-            return out
+            if every > 0:
+                kept.quick = quick
+                kept.full_due = now + every
+            return self._reused(kept, now, seats)
         rec = ProcRecorder(procs)
         out, hbm = self._evaluate(src, rec, now)
         if out["state"] in REUSABLE_STATES:
             src.kept = Reuse(dict(out), now, key, rec.asked, rec.alive, rec.rows is not None, hbm)
+            if every > 0:
+                src.kept.quick = quick
+                src.kept.full_due = now + every + due_offset(src.id, every)
         else:
             src.kept = None
         self._band(out, now, seats)
         return out
 
+    def _reused(self, kept, now, seats):
+        out = dict(kept.out)
+        out["watch_age_s"] = watch_age(kept.hbm, now)
+        self._band(out, now, seats)
+        return out
+
     @staticmethod
     def _reusable(src, kept, key, procs, now):
-        """Whether the kept evaluation stands at this request: its state is one
-        of the three, it read no live process fact out of a successful `ps`,
-        this request's `ps` succeeded and answers every recorded question the
-        same way, the key is the same, and the clock has not gone back. A
-        reclaimed run reads no process fact, so `ps` does not decide it."""
-        if kept.out["state"] not in REUSABLE_STATES or kept.key != key or now < kept.now:
+        """Whether the kept evaluation stands at this request: the key is the
+        same and `_holds` holds."""
+        if kept.key != key:
+            return False
+        return Model._holds(src, kept, procs, now)
+
+    @staticmethod
+    def _holds(src, kept, procs, now):
+        """Every reuse condition but the key: the kept state is one of the
+        three, it read no live process fact out of a successful `ps`, this
+        request's `ps` succeeded and answers every recorded question the same
+        way, and the clock has not gone back. A reclaimed run reads no process
+        fact, so `ps` does not decide it. The process facts are checked at
+        every request whatever `full_every` says."""
+        if kept.out["state"] not in REUSABLE_STATES or now < kept.now:
             return False
         if src.run_dir is None:
             return True
@@ -2494,7 +2597,7 @@ class Model:
     def shell_row(self, name, now):
         """The list row of a run directory with no `ledger-path`: abandoned and
         hidden, its time the latest file time `shell_time` reads."""
-        t = shell_time(os.path.join(self.root, name))
+        t = self._shell_time(name, now)
         return {
             "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
             "band": "older", "goal": None, "last_growth": t, "cost_usd": None,
@@ -2507,23 +2610,65 @@ class Model:
             "deadline_left_s": None, "ended_day": day_key(t, display_tz()[0]) if t is not None else None,
         }
 
-    def runs(self, days="3", base=None, dead=False, now=None, exp=False):
-        """The list. Every row, the run directories without a `ledger-path`
-        after the evaluated sources, goes through one order: the base filter,
-        then the period (which a `need` or live run does not get), then
-        experiment hiding, then abandoned hiding. So a hidden count holds only
-        rows the chosen base and period keep, and turning a view switch on
-        adds exactly as many rows as its hidden count said. `bases` is gathered
-        before any filter, after experiment hiding alone. `hidden_no_seat` is
-        the part of `hidden` hidden for a dead seat alone: a waiting run that
-        is not abandoned."""
+    def _shell_time(self, name, now):
+        """`shell_time` of a run directory without a `ledger-path`. With
+        `full_every` set, a value is kept per name and read again only when the
+        directory's own mtime moved or its `full_due` has come."""
+        rd = os.path.join(self.root, name)
+        every = self.full_every
+        if every <= 0:
+            return shell_time(rd)
+        try:
+            mt = os.lstat(rd).st_mtime_ns
+        except OSError:
+            self.shell_times.pop(name, None)
+            return shell_time(rd)
+        hit = self.shell_times.get(name)
+        if hit is not None and hit[0] == mt and now < hit[2]:
+            return hit[1]
+        t = shell_time(rd)
+        due = now + every + (0 if hit is not None else due_offset(name, every))
+        self.shell_times[name] = (mt, t, due)
+        return t
+
+    def snapshot(self, now=None):
+        """Every run evaluated once at `now`, before any filter: the part of
+        the list that does not depend on the request's filters."""
         if now is None:
             now = int(time.time())
         self.discover()
         procs = ProcTable()
         seats = SeatTable()
-        span = None if days == "all" else int(days) * 86400
         off, label = display_tz()
+        pairs = []
+        for key in sorted(self.sources):
+            src = self.sources[key]
+            row = self.evaluate(src, procs, now, seats)
+            pairs.append((row, src.cost_points))
+        for name in self.shells:
+            pairs.append((self.shell_row(name, now), None))
+        return ListSnapshot(now, pairs, off, label)
+
+    def runs(self, days="3", base=None, dead=False, now=None, exp=False):
+        """The list: `view` of a fresh `snapshot`."""
+        return self.view(self.snapshot(now), days=days, base=base, dead=dead, exp=exp)
+
+    def view(self, snap, days="3", base=None, dead=False, exp=False):
+        """The list of one snapshot under one set of filters. Every row, the
+        run directories without a `ledger-path` after the evaluated sources,
+        goes through one order: the base filter, then the period (which a
+        `need` or live run does not get), then experiment hiding, then
+        abandoned hiding. So a hidden count holds only rows the chosen base and
+        period keep, and turning a view switch on adds exactly as many rows as
+        its hidden count said. `bases` is gathered before any filter, after
+        experiment hiding alone. `hidden_no_seat` is the part of `hidden`
+        hidden for a dead seat alone: a waiting run that is not abandoned.
+
+        The snapshot is shared by every view, so nothing in it is changed: a
+        kept row is a shallow copy carrying its own clipped `waiting` list."""
+        now = snap.now
+        span = None if days == "all" else int(days) * 86400
+        off, label = snap.tz_off, snap.tz_label
         midnight = day_start(now, off)
         rows = []
         hidden = 0
@@ -2532,13 +2677,7 @@ class Model:
         bases = set()
         period_usd = today_usd = 0.0
         by_base = {}
-        pairs = []
-        for key in sorted(self.sources):
-            src = self.sources[key]
-            pairs.append((self.evaluate(src, procs, now, seats), src))
-        for name in self.shells:
-            pairs.append((self.shell_row(name, now), None))
-        for r, src in pairs:
+        for r, points in snap.pairs:
             if exp or not r["experiment"]:
                 if r["base"]:
                     bases.add(r["base"])
@@ -2556,14 +2695,15 @@ class Model:
                 if r["seat_active"] is False and r["state"] != "버려짐":
                     hidden_no_seat += 1
                 continue
+            r = dict(r)
             r["waiting"] = [{k: (clip_bytes(v) if k == "text" else v) for k, v in w.items()
                              if k not in LIST_DROPPED_WAIT_KEYS} for w in r["waiting"]]
             rows.append(r)
             k = r["base"] or "-"
             by_base[k] = by_base.get(k, 0.0) + (r["cost_usd"] or 0.0)
             period_usd += r["cost_usd"] or 0.0
-            if src is not None:
-                today_usd += today_share(src.cost_points, midnight)
+            if points is not None:
+                today_usd += today_share(points, midnight)
         rows.sort(key=lambda r: (0 if r["band"] == "live" else 1,
                                  r["grade"] if r["band"] == "live" else 0,
                                  -(r["ended_at"] or r["last_growth"] or 0)))

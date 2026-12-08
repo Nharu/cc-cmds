@@ -64,6 +64,10 @@ SCHEMA = 1
 DEFAULT_PORT = 41827
 DEFAULT_IDLE = 1800
 TICK_S = 3.0
+# The list model compares a kept run's full reuse key once per this many seconds.
+FULL_RECHECK_S = 30
+# A list snapshot stays fresh for this many times its own computation time.
+FRESH_RATIO = 2
 HEALTH_TIMEOUT = 1.0
 STOP_WAIT_S = 2.0
 LOCK_ORPHAN_S = 10
@@ -508,60 +512,151 @@ def stop():
 # serve
 # ---------------------------------------------------------------------------
 
+def encode(obj):
+    """(body, ETag) of a JSON answer."""
+    body = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return body, '"%s"' % hashlib.sha256(body).hexdigest()[:32]
+
+
 class State:
     """Everything the handler threads share.
 
-    The list (`runs`, and the idle check's `live_count`) and the detail each
-    have their own read model behind their own lock: a read model holds ledger
-    offsets and kept evaluations and is not thread-safe, and with one lock a
-    detail request waited behind a whole list computation. The tick cache is
-    guarded by a small lock of its own, held only to look up and to store."""
+    The list (`runs_entry`, and the idle check's `live_count`) and the detail
+    each have their own read model behind their own lock: a read model holds
+    ledger offsets and kept evaluations and is not thread-safe, and with one
+    lock a detail request waited behind a whole list computation.
 
-    def __init__(self, port, token, version, root, assets):
+    The list is one snapshot of every run (`Model.snapshot`) that every filter
+    reads through `Model.view`. A background thread computes it under
+    `list_lock`, one at a time; a request never takes `list_lock`. Once a
+    snapshot exists every list request answers from it at once. A snapshot is
+    fresh for `max(tick_s, FRESH_RATIO × its computation time)` from the moment
+    its computation ended; the first request after that starts the next
+    computation and still answers from the snapshot it has. Only while no
+    snapshot exists yet does a request wait, and every request then waits on
+    the same computation. Each filter's body and ETag are kept per snapshot.
+
+    The detail keeps the tick cache: an answer is shared for `tick_s` from the
+    moment its computation ended. `cache_lock` guards both caches and the
+    snapshot record, and is held only to look up and to store."""
+
+    def __init__(self, port, token, version, root, assets, tick_s=TICK_S):
         self.port = port
         self.token = token
         self.version = version
         self.root = root
         self.assets = assets
-        self.list_model = model.Model(root=root)
+        self.tick_s = tick_s
+        self.list_model = model.Model(root=root, full_every=FULL_RECHECK_S)
         self.list_lock = threading.Lock()
         self.detail_model = model.Model(root=root)
         self.detail_lock = threading.Lock()
         self.cache_lock = threading.Lock()
+        self.list_ready = threading.Condition(self.cache_lock)
         self.cache = {}
+        # (generation, snapshot, monotonic end of its computation, its duration), or None.
+        self.snap = None
+        self.generation = 0
+        # The number of list computations started, and whether one is running.
+        self.attempt = 0
+        self.computing = False
+        # (attempt, exception) of the last list computation that failed, or None.
+        self.failure = None
+        # (days, base, dead, exp) -> (generation, (body, ETag)).
+        self.views = {}
         self.activity = time.monotonic()
         self.hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
 
     def touch(self):
         self.activity = time.monotonic()
 
+    # -- the list ----------------------------------------------------------
+
+    def _start_list_locked(self):
+        """Start the background list computation unless one is running; the
+        attempt number of the one running afterwards. `cache_lock` is held."""
+        if not self.computing:
+            self.computing = True
+            self.attempt += 1
+            threading.Thread(target=self._compute_list, args=(self.attempt,), daemon=True).start()
+        return self.attempt
+
+    def start_list_compute(self):
+        with self.cache_lock:
+            self._start_list_locked()
+
+    def _compute_list(self, attempt):
+        snap = err = None
+        try:
+            with self.list_lock:
+                t0 = time.monotonic()
+                snap = self.list_model.snapshot()
+                t1 = time.monotonic()
+        except Exception as e:  # noqa: BLE001 — a failed computation keeps the snapshot it had
+            err = e
+            sys.stderr.write("list snapshot failed: %r\n" % (e,))
+        with self.cache_lock:
+            if err is None:
+                self.generation += 1
+                self.snap = (self.generation, snap, t1, t1 - t0)
+                self.views = {}
+            else:
+                self.failure = (attempt, err)
+            self.computing = False
+            self.list_ready.notify_all()
+
+    def runs_entry(self, days, base, dead, exp):
+        """(body, ETag) of the list under one set of filters."""
+        key = (days, base, dead, exp)
+        with self.cache_lock:
+            if self.snap is None:
+                mine = self._start_list_locked()
+                while self.snap is None:
+                    if self.failure is not None and self.failure[0] == mine:
+                        raise self.failure[1]
+                    self.list_ready.wait()
+            else:
+                _gen, _snap, done, took = self.snap
+                if time.monotonic() - done >= max(self.tick_s, FRESH_RATIO * took):
+                    self._start_list_locked()
+            gen, snap = self.snap[0], self.snap[1]
+            hit = self.views.get(key)
+            if hit is not None and hit[0] == gen:
+                return hit[1]
+        entry = encode(self.list_model.view(snap, days=days, base=base, dead=dead, exp=exp))
+        with self.cache_lock:
+            if self.snap[0] == gen:
+                self.views[key] = (gen, entry)
+                if len(self.views) > 64:
+                    for k in list(self.views)[:32]:
+                        del self.views[k]
+        return entry
+
+    # -- the detail --------------------------------------------------------
+
     def _cached(self, key):
         with self.cache_lock:
             hit = self.cache.get(key)
-        if hit is not None and time.monotonic() - hit[0] < TICK_S:
+        if hit is not None and time.monotonic() - hit[0] < self.tick_s:
             return hit[1]
         return None
 
     def tick(self, key, compute):
-        """The pulled aggregate: shared by every client inside one tick.
+        """The pulled detail aggregate: shared by every client inside one tick,
+        counted from the end of its computation.
 
-        A miss takes the lock of the model the key belongs to and looks at the
-        cache once more before computing, so concurrent requests for one key
-        still compute it once."""
+        A miss takes the detail lock and looks at the cache once more before
+        computing, so concurrent requests for one key still compute it once."""
         entry = self._cached(key)
         if entry is not None:
             return entry
-        with (self.detail_lock if key[0] == "detail" else self.list_lock):
+        with self.detail_lock:
             entry = self._cached(key)
             if entry is not None:
                 return entry
-            now = time.monotonic()
-            obj = compute()
-            body = json.dumps(obj, ensure_ascii=False, sort_keys=True,
-                              separators=(",", ":")).encode("utf-8")
-            entry = (body, '"%s"' % hashlib.sha256(body).hexdigest()[:32])
+            entry = encode(compute())
             with self.cache_lock:
-                self.cache[key] = (now, entry)
+                self.cache[key] = (time.monotonic(), entry)
                 if len(self.cache) > 64:
                     for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:32]:
                         del self.cache[k]
@@ -646,9 +741,7 @@ def make_handler(st):
                 base = (q.get("base") or [""])[0] or None
                 dead = (q.get("dead") or ["0"])[0] == "1"
                 exp = (q.get("exp") or ["0"])[0] == "1"
-                entry = st.tick(("runs", days, base, dead, exp),
-                                lambda: st.list_model.runs(days=days, base=base, dead=dead, exp=exp))
-                self._json(entry, head)
+                self._json(st.runs_entry(days, base, dead, exp), head)
                 return
             if path.startswith("/api/runs/"):
                 run_id = unquote(path[len("/api/runs/"):])
@@ -722,8 +815,9 @@ def preview(port):
 
 
 def run_server(sock, token, banner, stop_signals):
-    """`serve` and `preview` from a listening socket on: the routes, the tick
-    cache, the idle watcher and the stop signals."""
+    """`serve` and `preview` from a listening socket on: the routes, the list
+    snapshot (its first computation started before the first request), the
+    detail's tick cache, the idle watcher and the stop signals."""
     port = sock.getsockname()[1]
     st = State(port, token, plugin_version(), model.run_root(), load_assets())
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(st), bind_and_activate=False)
@@ -754,6 +848,7 @@ def run_server(sock, token, banner, stop_signals):
                         st.version))
     sys.stderr.flush()
     threading.Thread(target=idle_watch, daemon=True).start()
+    st.start_list_compute()
     httpd.serve_forever(poll_interval=0.5)
     httpd.server_close()
     return 0
