@@ -12941,7 +12941,7 @@ apply_check_entry() {
 # exactly the check-mode marker.
 apply_check_marked() {
   [ -f "$1" ] && [ -r "$1" ] || return 1
-  head -n 20 "$1" 2>/dev/null | grep -qxF -- "$APPLY_CHECK_MARK"
+  awk -v m="$APPLY_CHECK_MARK" 'NR > 20 { exit } $0 == m { f = 1; exit } END { exit !f }' "$1" 2>/dev/null
 }
 
 # apply_check <worktree> <command> <kickoff|pre-apply> <out prefix> [<entry sha256>]
