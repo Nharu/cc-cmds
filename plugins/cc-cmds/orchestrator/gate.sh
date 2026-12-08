@@ -18015,7 +18015,7 @@ gate_decl_cause_path_ok() {
   # of the characters a set or a row separates on.
   case "$1" in ''|/*|*,*|*'|'*|*'`'*) return 1 ;; esac
   case "/$1/" in */../*|*/./*) return 1 ;; esac
-  [ "$1" = "$(printf '%s' "$1" | LC_ALL=C tr -d '[:cntrl:]')" ]
+  [ "$1" = "$(LC_ALL=C tr -d '[:cntrl:]' <<<"$1")" ]
 }
 
 gate_segment_allow_cause() {
@@ -18042,7 +18042,7 @@ gate_segment_allow_cause() {
   fi
   new=$(gate_decl_set_add "$cur" "$p")
   [ "$new" != "$cur" ] || return 0
-  if [ "$(printf '%s' "$new" | wc -c | tr -d ' ')" -gt "$RUN_FIELD_MAX" ]; then
+  if [ "$(( $(LC_ALL=C wc -c <<<"$new") - 1 ))" -gt "$RUN_FIELD_MAX" ]; then
     warn "세그먼트 ${seg} 의 넓힌 선언 파일 집합이 필드 상한을 넘어 원인 경로 ${p} 를 더하지 않습니다"
     return 0
   fi
@@ -18055,11 +18055,11 @@ gate_segment_allow_cause() {
       id|교대|상태|'선언 파일 집합'|재선언|'머지 순서'|'리뷰 정책'|출처|적용|인가면|'머지 대조'|'최종 사이클'|종류|'고정 헤드'|'베이스 sha'|'고칠 곳'|'판정 주체'|'판정 신호'|'판정 근거'|prev) continue ;;
     esac
     row+=("$pf")
-  done <<<"$(printf '%s\n' "$prow" | awk '
+  done <<<"$(awk '
     { n = split($0, f, "|")
       for (i = 2; i <= n; i++) {
         s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
-        if (index(s, "=") > 1) print s } }')"
+        if (index(s, "=") > 1) print s } }' <<<"$prow")"
   row+=("선언 파일 집합=$new" "재선언=중단 답 줄 $ln")
   if [ -z "$(gate_field_of '워크트리' "${row[@]}")" ]; then
     warn "세그먼트 ${seg} 의 앞 행에 워크트리가 없어 원인 경로 ${p} 를 더한 행을 쓰지 않습니다"
@@ -53330,7 +53330,7 @@ gate_ci_answer_rerun_used() {
       if (val("사유") == "도달 park") { b = val("근거"); if (index(b, pfx) == 1) { b = substr(b, length(pfx) + 1); sub(/[^0-9].*/, "", b); print b } }
       b = val("막힌 답 줄"); if (b != "") print b
     }' "$LEDGER" 2>/dev/null || true)
-  printf ' %s ' "$(printf '%s\n' "$out" | tr '\n' ' ')"
+  printf ' %s ' "$(tr '\n' ' ' <<<"$out")"
 }
 
 gate_ci_answer_rerun() {
@@ -53401,11 +53401,11 @@ gate_ci_failure_accepted() {
     acc=",$(gate_row_field "$r" '수용 체크' | sed 's/[[:space:]]*,[[:space:]]*/,/g; s/^[[:space:]]*//; s/[[:space:]]*$//'),"
     miss=''
     while IFS= read -r c; do
-      c=$(printf '%s' "$c" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+      c=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$c")
       [ -n "$c" ] || continue
       case "$acc" in *",$c,"*) ;; *) miss=1; break ;; esac
     done <<EOF
-$(printf '%s\n' "$fc" | tr ',' '\n')
+$(tr ',' '\n' <<<"$fc")
 EOF
     [ -z "$miss" ] && return 0
   done <<EOF
