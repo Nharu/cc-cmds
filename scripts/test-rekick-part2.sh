@@ -1310,6 +1310,27 @@ awk '/^- `출처 티켓` \| 트래커=github/ { held = $0; next }
      /^- `출처 티켓` \| 트래커=clickup/ { print held }' "$TKS_DRAFT" > "$WORK/tk-order.md"
 vs_tk "출처 티켓 행의 순서만 다른 초안은 통과한다" 통과 "$WORK/tk-order.md"
 
+# The `확인 스크립트` rows are carried as a set, and the kickoff helper's
+# `--probe-check` reads the draft again; a run with no such row on either side
+# prints neither check.
+vs_lines() {  # vs_lines <draft> — the two verify-script checks' name and verdict, `|`-joined
+  rk verify-subset "$1" "$TKS_PM" --expect-sha256 "$TKS_MS" --expect-grant-sha256 "$TKS_GS" \
+     --asked "$WORK/asked-tk" --grant "$WORK/sl.block" --auto \
+    | awk -F'\t' '$1 == "검사" && ($2 == "확인스크립트" || $2 == "확인스크립트대조") { print $2 ":" $3 }' | paste -sd'|' -
+}
+check "15: 확인 스크립트 행이 어느 쪽에도 없으면 두 검사 줄을 내지 않는다" "$(vs_lines "$TKS_DRAFT")" ""
+TKS_VS="- \`확인 스크립트\` | 대상=$(awk -F' \\| ' '/^- `target` \|/ { sub(/^별칭=/, "", $2); print $2; exit }' "$TKS_DRAFT") | 경로=docs/pipeline-run/RKTS.verify/c1.sh | sha256=$(printf 'a%.0s' $(seq 64))"
+{ cat "$TKS_DRAFT"; printf '%s\n' "$TKS_VS"; } > "$WORK/vs-more.md"
+vs_tk "원천에 없는 확인 스크립트 행을 더한 초안은 실패한다" 실패 "$WORK/vs-more.md" 확인스크립트
+check "15: 그 초안의 다시 대조는 묶인 근거 실행이 없어 통과한다" "$(vs_lines "$WORK/vs-more.md")" "확인스크립트:실패|확인스크립트대조:통과"
+{ cat "$WORK/vs-more.md"; printf '%s\n' '- `종료 절` | id=ZV | 문면=확인 | 근거 실행=bash docs/pipeline-run/RKTS.verify/c1.sh'; } > "$WORK/vs-bound.md"
+check "15: 복사 목록에 없는 확인 스크립트에 묶인 근거 실행은 다시 대조에서 실패한다" \
+  "$(vs_lines "$WORK/vs-bound.md")" "확인스크립트:실패|확인스크립트대조:실패"
+has "15: 다시 대조의 실패 사유는 그 절과 사유를 적는다" \
+  "$(rk verify-subset "$WORK/vs-bound.md" "$TKS_PM" --expect-sha256 "$TKS_MS" --expect-grant-sha256 "$TKS_GS" \
+       --asked "$WORK/asked-tk" --grant "$WORK/sl.block" --auto | awk -F'\t' '$2 == "확인스크립트대조" { print $4 }')" \
+  "스크립트 ZV bash docs/pipeline-run/RKTS.verify/c1.sh — 추적도 복사도 아님"
+
 # The upper document a child run revises, bound by a `베이스 설계` row at the hash
 # it had when the run froze. up_doc writes it with an empty revision history;
 # up_entry appends one entry; up_src opens a seat source bound to it.

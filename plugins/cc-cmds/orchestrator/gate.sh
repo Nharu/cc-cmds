@@ -32068,7 +32068,7 @@ gate_clauses_json() {
   # its `cx:` key is alive, `끊김` when the runner is gone and the reaper has
   # not written its row yet — and JSON null otherwise. Once the result row is
   # written it is null again, and the result is read from `실행`.
-  local first=1 id row st why req bx bxj bxl dp dpj xr xh xl xe ptj dk dr dj dst dsec dend dbeg
+  local first=1 id row st why req bx bxj bxl dp dpj xr xh xl xe ptj dk dr dj dst dsec dend dbeg apj apa
   for id in $(gate_clause_ids); do
     row=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
     if gate_clause_settled "$id"; then
@@ -32117,12 +32117,19 @@ EOF
         "$(gate_clause_exec_anchor_of "$dr")" "$(gate_json_escape "$dk")" "$(gate_json_escape "${dbeg:--}")" \
         "$(gate_json_escape "$dsec")" "$dst")
     fi
+    # The apply the gate would take as this clause's evidence, by the one
+    # predicate the `충족` check calls, so a shift sees the candidate the gate
+    # accepts.
+    apj=null
+    if apa=$(gate_clause_apply_evidence "$id" 2>/dev/null) && [ -n "$apa" ]; then
+      apj="\"$(gate_json_escape "$apa")\""
+    fi
     [ "$first" = "1" ] || printf ',\n'
     first=0
-    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 실행 목록": [%s], "근거 처분": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s}' \
+    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 실행 목록": [%s], "근거 처분": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s, "적용 근거": %s}' \
       "$(gate_json_escape "$id")" "$(gate_json_escape "$(gate_row_field "$row" '문면')")" \
       "$(gate_json_escape "$st")" "$(gate_json_escape "$why")" "$(gate_json_escape "$req")" \
-      "$bxj" "$bxl" "$dpj" "$ptj" "$xl" "$xh" "$dj"
+      "$bxj" "$bxl" "$dpj" "$ptj" "$xl" "$xh" "$dj" "$apj"
   done
   [ "$first" = "1" ] || printf '\n'
 }
@@ -44306,8 +44313,10 @@ gate_record_row() {
           # The apply arm's own fields. A caller's `감독 토큰` would let a hand
           # row pass for the supervisor's, a `정산 *` field would record a
           # settlement nothing measured or no person answered, and `이전 런`
-          # names the run the import read — the import writes it itself.
-          '정산 주체'|'정산 근거'|'정산 판정'|'재실행 근거'|'감독 토큰'|'이전 런')
+          # names the run the import read — the import writes it itself. The
+          # three `적용 출력*`/`적용 명령 sha256` fields make a converged apply
+          # a termination clause's evidence, so only the supervisor writes them.
+          '정산 주체'|'정산 근거'|'정산 판정'|'재실행 근거'|'감독 토큰'|'이전 런'|'적용 출력'|'적용 출력 sha256'|'적용 명령 sha256')
             if [ -z "${GATE_APPLY_ARM:-}" ]; then
               warn "segment 행의 「${k}」는 게이트의 적용 갈래가 쓰는 필드입니다 — 호출자가 넘길 수 없습니다"
               return "$GATE_EXIT_VOCAB"
@@ -50934,6 +50943,27 @@ gate_apply_supervise() {
       return "$GATE_EXIT_PARK" ;;
   esac
 
+  # THE VERIFICATION SCRIPTS GO INTO THE APPLY WORKTREE WITH THEIR KICKOFF
+  # BYTES. The worktree holds only the fixed commit, so a command calling such
+  # a script by its relative path finds it only as this copy; a copy that
+  # cannot be made, or whose bytes differ from its `확인 스크립트` row, refuses
+  # the command before it runs.
+  local vsw
+  if ! vsw=$(apply_verify_scripts_stage "$alias" "$wt" "$m"); then
+    wrc=0
+    gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=park" "워크트리=$wt" "고정 커밋=$m" "적용=사전 실패" || wrc=$?
+    if [ "$wrc" != "0" ]; then
+      log "적용 사전 실패를 기록하지 않았습니다 — $(gate_apply_row_unwritten_why "$seg" "$wrc") (rc=$wrc, $vsw)"
+      return 0
+    fi
+    gate_append 'blocked' "대상=$seg" "스코프=act" "원인=막힘" "사유=적용 사전 실패(확인 스크립트 해시 불일치)" \
+      "관측=$(gate_row_safe "$vsw" 300) — 명령을 실행하지 않았다" \
+      "재개 명령=$(gate_row_safe "$cmd" 240)"
+    gate_apply_worktree_drop "$root" "$wt"
+    warn "적용 사전 실패 — ${vsw}, 명령을 실행하지 않았습니다"
+    return "$GATE_EXIT_PARK"
+  fi
+
   log "$seg: 적용 실행 (재시도 없음)"
   ( cd "$wt" && sh -c "$cmd" ) >"$out" 2>"$err" || rc=$?
   # A command that moved HEAD off `m` gets no post-probe: 적용 불명 with
@@ -50943,9 +50973,25 @@ gate_apply_supervise() {
   apply_probe_head_ok "$wt" "$m" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
   disp=$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")
   if [ "$disp" = "수렴" ]; then
+    # The three evidence fields ride on the row only when the target has
+    # `확인 스크립트` rows, the copies still hold their kickoff bytes, and the
+    # row stays under the cap; otherwise the row is written without them and
+    # the clause goes to clause-exec as before.
+    local -a evf=()
+    local evl
+    while IFS= read -r evl; do
+      [ -n "$evl" ] && evf+=("$evl")
+    done <<EOF
+$(apply_verify_scripts_fields "$alias" "$wt" "$out" "$cmd")
+EOF
+    if [ "${#evf[@]}" -gt 0 ] && ! gate_fix_fits 'segment' "id=$seg" "상태=완료" "워크트리=$wt" "고정 커밋=$m" \
+         "머지 커밋=$m" "적용=수렴" "선행=$(gate_segment_field "$seg" '선행')" "${evf[@]}"; then
+      warn "적용 근거 필드를 쓰지 않습니다 — 세 필드를 더한 $seg 의 수렴 행이 행 상한 ${GATE_ROW_MAX} 바이트를 넘습니다"
+      evf=()
+    fi
     wrc=0
     gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=완료" "워크트리=$wt" "고정 커밋=$m" \
-      "머지 커밋=$m" "적용=수렴" || wrc=$?
+      "머지 커밋=$m" "적용=수렴" ${evf[@]+"${evf[@]}"} || wrc=$?
     if [ "$wrc" != "0" ]; then
       log "적용 수렴을 기록하지 않았습니다 — $(gate_apply_row_unwritten_why "$seg" "$wrc") (rc=$wrc, 사전 $pre → 명령 $rc → 사후 $post, $map)"
       return 0
@@ -54872,9 +54918,21 @@ gate_clause_exec_evidence_check() {
   # clause, graded read or worktree write, that succeeded, came after it and is
   # a different command. Whether the output shows what the clause's wording
   # asks for is not decidable here, which is why the row carries `자체 근거=예`.
-  local id="$1" ev="$2" xa ra x r xn rn xs rs
+  local id="$1" ev="$2" xa ra x r xn rn xs rs aa a
   xa=$( { printf '%s' "$ev" | grep -oE '실행 A-[0-9a-f]{8}' || true; } | tail -1 | sed 's/^.*A-/A-/')
   ra=$( { printf '%s' "$ev" | grep -oE '재조회 A-[0-9a-f]{8}' || true; } | tail -1 | sed 's/^.*A-/A-/')
+  # AN APPLY CITED AS EVIDENCE IS JUDGED BY ITS OWN RULE, every anchor cited,
+  # and every one has to pass: an execution cited beside it still meets the
+  # execution rules below. An apply needs no re-read.
+  aa=$( { printf '%s' "$ev" | grep -oE '적용 A-[0-9a-f]{8}' || true; } | sed 's/^.*A-/A-/' | LC_ALL=C sort -u)
+  for a in $aa; do
+    gate_clause_apply_evidence "$id" "$a" >/dev/null || return "$GATE_EXIT_RULE"
+  done
+  if [ -z "$xa" ] && [ -n "$aa" ]; then
+    [ -z "$ra" ] || { warn "clause $id: a \`재조회\` is cited without the \`실행\` it re-reads"; return "$GATE_EXIT_RULE"; }
+    printf '예'
+    return 0
+  fi
   if [ -z "$xa" ]; then
     if [ -n "$(gate_clause_exec_rows "$id" | sed '/^$/d')" ]; then
       case "$ev" in
@@ -54924,6 +54982,174 @@ gate_clause_exec_evidence_check() {
   printf '예'
 }
 
+gate_clause_shape_script_word() {
+  # gate_clause_shape_script_word <shape> — the script word of a `근거 실행`
+  # shape whose first word is bash, sh, zsh, python3 or node: the first word
+  # after it that does not start with `-`, every word between being a closed
+  # flag (gate_closed_flags_only), with a leading `./` taken off. Exit 1 with
+  # nothing printed for any other shape.
+  local s="$1" a0 j=1 pos='' i w
+  local -a ws=()
+  read -r -a ws <<<"$s"
+  [ "${#ws[@]}" -ge 2 ] || return 1
+  a0=${ws[0]}
+  case " bash sh zsh python3 node " in *" $a0 "*) ;; *) return 1 ;; esac
+  while [ "$j" -lt "${#ws[@]}" ]; do
+    case "${ws[$j]}" in -*) j=$((j + 1)) ;; *) pos=$j; break ;; esac
+  done
+  [ -n "$pos" ] || return 1
+  gate_closed_flags_only "$a0" "$s" "$((pos + 1))" || return 1
+  w=${ws[$pos]}
+  printf '%s' "${w#./}"
+}
+
+gate_clause_apply_evidence() {
+  # gate_clause_apply_evidence <clause id> [<A-anchor>] — whether a converged
+  # apply is the clause's evidence. Prints the apply row's anchor and returns 0
+  # when it is; warns why and returns 1 when it is not. Without an anchor the
+  # last converged apply of the target is judged.
+  #
+  # The target is the one whose `확인 스크립트` row has the path a bound shape's
+  # script word names; none, or more than one, is no evidence. The apply row,
+  # one of that target's segments' `적용=수렴` rows, is evidence when all of:
+  #   (1) it is `상태=완료` with `적용 출력`, `적용 출력 sha256` and
+  #       `적용 명령 sha256`, the output file still has that hash, and the
+  #       apply command read again now (gate_apply_value) is not empty and has
+  #       that hash, measured with no trailing newline;
+  #   (2) the command is non-empty steps joined by exactly ` && `, each step
+  #       only of A-Z a-z 0-9, the space and `_ . / = : @ % + , -`, and no
+  #       step's first word holds `=` or is a word that ends the shell, reads
+  #       the rest again, changes the exit status, the directory or what a
+  #       later step finds;
+  #   (3) one step is a bound shape word for word, and (4) that shape's script
+  #       word has a `확인 스크립트` row of the same target;
+  #   (5) the row's `고정 커밋` is the commit clause-exec would fix now with no
+  #       `트리=` and no fetch, both resolved to a full sha.
+  # A `종료 절 실행` row of the clause on that same commit whose `종료 코드` is
+  # not 0 makes the apply no evidence: the two observations disagree.
+  local id="$1" want="${2:-}" crow shapes shape sw row p a als='' al r cand='' seg st
+  local out osha csha cmd rest step more=1 fw hit=0 rk fx fa fb xk sp
+  local -a ss=() hw=()
+  crow=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
+  shapes=$(manifest_row_fields "$crow" '근거 실행' 1)
+  while IFS= read -r shape; do
+    [ -n "$shape" ] && [ "$shape" != "-" ] || continue
+    sw=$(gate_clause_shape_script_word "$shape") || continue
+    [ -n "$sw" ] || continue
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      p=$(manifest_row_fields "$row" '경로' 1 | sed -n '1p'); p=${p#./}
+      [ "$p" = "$sw" ] || continue
+      a=$(manifest_row_fields "$row" '대상' 1 | sed -n '1p')
+      case " $als " in *" $a "*) ;; *) als="${als:+$als }$a" ;; esac
+    done <<EOF
+$(manifest_verify_script_rows)
+EOF
+  done <<EOF
+$shapes
+EOF
+  case "$als" in
+    '') warn "clause $id: no bound shape's script has a 확인 스크립트 row — an apply is not its evidence"; return 1 ;;
+    *' '*) warn "clause $id: the bound shapes' scripts have 확인 스크립트 rows in more than one target ($als) — an apply is not its evidence"; return 1 ;;
+  esac
+  al=$als
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    seg=$(gate_row_field "$r" 'id')
+    [ -n "$seg" ] && [ "$(gate_segment_target_alias "$seg")" = "$al" ] || continue
+    if [ -z "$want" ] || [ "$(gate_clause_exec_anchor_of "$r")" = "$want" ]; then cand=$r; fi
+  done <<EOF
+$(gate_rows 'segment' | gate_rows_field_eq '적용' '수렴')
+EOF
+  if [ -z "$cand" ]; then
+    warn "clause $id: no converged apply of target $al${want:+ has the anchor $want}"; return 1
+  fi
+  want=$(gate_clause_exec_anchor_of "$cand")
+  seg=$(gate_row_field "$cand" 'id')
+  st=$(gate_row_field "$cand" '상태')
+  out=$(gate_row_field "$cand" '적용 출력')
+  osha=$(gate_row_field "$cand" '적용 출력 sha256')
+  csha=$(gate_row_field "$cand" '적용 명령 sha256')
+  if [ "$st" != "완료" ] || [ -z "$out" ] || [ -z "$osha" ] || [ -z "$csha" ]; then
+    warn "clause $id: the apply $want of $seg is not a 상태=완료 row carrying 적용 출력, 적용 출력 sha256 and 적용 명령 sha256"; return 1
+  fi
+  if [ "$(verify_script_observed "$out")" != "$osha" ]; then
+    warn "clause $id: the apply $want's output $out no longer has the hash its row recorded"; return 1
+  fi
+  cmd=$(gate_apply_value "$seg" '적용 명령')
+  if [ -z "$cmd" ] || [ "$(printf '%s' "$cmd" | shasum -a 256 | cut -d' ' -f1)" != "$csha" ]; then
+    warn "clause $id: the apply command of $seg read now is empty or not the one the apply $want ran"; return 1
+  fi
+  rest=$cmd
+  while [ "$more" = "1" ]; do
+    case "$rest" in
+      *' && '*) step=${rest%%' && '*}; rest=${rest#*' && '} ;;
+      *) step=$rest; more=0 ;;
+    esac
+    case "$step" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\ _./=:@%+,-]*)
+        warn "clause $id: a step of the apply command of $seg holds a character outside the closed set — an apply is its evidence only as plain commands joined by ' && '"; return 1 ;;
+    esac
+    ss=()
+    read -r -a ss <<<"$step"
+    if [ "${#ss[@]}" -eq 0 ]; then
+      warn "clause $id: the apply command of $seg has an empty step"; return 1
+    fi
+    fw=${ss[0]}
+    case "$fw" in
+      *=*) warn "clause $id: a step of the apply command of $seg starts with an assignment ($fw)"; return 1 ;;
+    esac
+    case " cd pushd popd exit exec . source eval command builtin return trap set : export unset alias hash enable readonly declare typeset local time coproc " in
+      *" $fw "*) warn "clause $id: a step of the apply command of $seg starts with $fw — such a step changes what the rest runs or how it ends"; return 1 ;;
+    esac
+    # (3) and (4): this step is a bound shape whose script has a row of this target.
+    [ "$hit" = "1" ] && continue
+    while IFS= read -r shape; do
+      [ -n "$shape" ] && [ "$shape" != "-" ] || continue
+      hw=()
+      read -r -a hw <<<"$shape"
+      [ "${#hw[@]}" -eq "${#ss[@]}" ] || continue
+      [ "${hw[*]}" = "${ss[*]}" ] || continue
+      sw=$(gate_clause_shape_script_word "$shape") || continue
+      while IFS=$'\t' read -r sp p; do
+        [ -n "$sp" ] && [ "$sp" = "$sw" ] && { hit=1; break; }
+      done <<EOF
+$(verify_script_pairs "$al")
+EOF
+      [ "$hit" = "1" ] && break
+    done <<EOF
+$shapes
+EOF
+  done
+  if [ "$hit" != "1" ]; then
+    warn "clause $id: no step of the apply command of $seg is a bound shape whose script has a 확인 스크립트 row of target $al"; return 1
+  fi
+  rk=$(gate_row_field "$cand" '고정 커밋')
+  fx=$( {
+    GATE_CLAUSE_EXEC_ID="$id"; GATE_CLAUSE_EXEC_TREE_SEG=''
+    gate_clause_exec_resolve "$al" || exit 1
+    gate_clause_exec_fix "$al" 0 || exit 1
+    [ -z "${GATE_CLAUSE_EXEC_UNRESOLVED:-}" ] || exit 1
+    printf '%s %s' "$(gate_clause_exec_full "$GATE_CLAUSE_EXEC_FIXED")" "$(gate_clause_exec_full "$rk")"
+  } 2>/dev/null ) || fx=''
+  fa=${fx%% *}; fb=${fx#* }
+  if [ -z "$fx" ] || [ -z "$fa" ] || [ "$fa" != "$fb" ]; then
+    warn "clause $id: the apply $want ran on ${rk:-미상}, not on the commit clause-exec would fix now"; return 1
+  fi
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    [ "$(gate_row_field "$r" '종료 코드')" = "0" ] && continue
+    xk=$(gate_row_field "$r" '커밋')
+    case "$xk" in ''|-) continue ;; esac
+    case "$fa" in
+      "$xk"*) warn "clause $id: an execution $(gate_clause_exec_anchor_of "$r") on the same commit ended with $(gate_row_field "$r" '종료 코드') — the apply $want is not its evidence"; return 1 ;;
+    esac
+  done <<EOF
+$(gate_clause_exec_rows "$id")
+EOF
+  printf '%s' "$want"
+}
+
 gate_clause_exec_preconditions() {
   # gate_clause_exec_preconditions <alias> <argv…> — the checks a clause
   # execution passes before any row is written; the clause id is in
@@ -54932,7 +55158,7 @@ gate_clause_exec_preconditions() {
   # needs travels in GATE_CLAUSE_EXEC_* globals.
   local al="$1"; shift
   local id="$GATE_CLAUSE_EXEC_ID" st req shape probe pf pk='없음' pp=0 n='-' rs='-' sha
-  local rows last lrc w wsha bind='-' mc head
+  local rows last lrc w wsha bind='-' mc head vs vsp vsh vso
   # The argv the performer runs starts as the declared one on every call, so
   # no earlier call's value is left; only the relocation below changes it.
   GATE_CLAUSE_EXEC_ARGV=("$@")
@@ -55134,6 +55360,15 @@ EOF
       warn "clause $id: the execution tree ${GATE_ACT_CWD:-.} is not the fixed commit $GATE_CLAUSE_EXEC_FIXED, clean — observed HEAD ${head:-미상}, tree source ${GATE_CLAUSE_EXEC_TREE_SRC:--} (트리=${GATE_CLAUSE_EXEC_TREE:--}); nothing was run"
       return "$GATE_EXIT_RULE"
     fi
+    # A VERIFICATION SCRIPT RUNS ONLY WITH THE BYTES A PERSON SAW AT KICKOFF.
+    # Every `확인 스크립트` row of the target is checked in the main worktree
+    # before anything is copied or run; one file that is missing, a link or of
+    # other bytes refuses the whole command, and no row is written.
+    if vs=$(verify_script_tree_mismatch "$al" "$GATE_CLAUSE_EXEC_ROOT"); then :; else
+      IFS=$'\t' read -r vsp vsh vso <<<"$vs"
+      warn "clause $id: the verification script $vsp differs from the hash frozen at kickoff (기대 $vsh, 관측 $vso) — nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
     # A script operand under the main worktree runs as the same file of the
     # execution tree. The binding, the probe, the command digest and the row's
     # `명령=` keep the declared argv; only the argv run changes.
@@ -55244,52 +55479,6 @@ gate_clause_exec_copy_list() {
   done
 }
 
-gate_clause_exec_copy_one() {
-  # gate_clause_exec_copy_one <main worktree> <tree> <fixed commit> <relative
-  # path> — copy one declared file from the main worktree to the same relative
-  # path of the execution tree. 0 when copied; 1 with a warning naming the path
-  # (never the content) otherwise. The source is a regular file, not a link,
-  # under the main worktree by its text and by its physical path; the fixed
-  # commit does not track the path; every parent of the destination inside the
-  # tree is a directory that is not a link, or does not exist yet, so the copy
-  # lands inside the tree; and nothing is at the destination yet.
-  local root="${1%/}" t="${2%/}" f="$3" rel="$4" src dst rp sp d ls part acc=''
-  local -a parts=()
-  src="$root/$rel"; dst="$t/$rel"
-  if [ ! -f "$src" ] || [ -L "$src" ]; then
-    warn "clause-exec 복사: $rel — 메인 워크트리의 원본이 링크가 아닌 일반 파일이 아닙니다"; return 1
-  fi
-  rp=$(cd -P -- "$root" 2>/dev/null && pwd -P) || rp=''
-  sp=$(cd -P -- "$(dirname -- "$src")" 2>/dev/null && pwd -P) || sp=''
-  case "$sp/" in
-    "${rp%/}/"*) ;;
-    *) warn "clause-exec 복사: $rel — 원본의 물리 경로가 메인 워크트리 밖입니다"; return 1 ;;
-  esac
-  ls=$( (cd "$t" 2>/dev/null && git ls-tree "$f" -- "$rel" 2>/dev/null) || printf 'x')
-  if [ -n "$ls" ]; then
-    warn "clause-exec 복사: $rel — 고정 커밋이 추적하는 경로라 복사하지 않습니다"; return 1
-  fi
-  d=$(dirname -- "$rel")
-  if [ "$d" != "." ]; then
-    IFS='/' read -r -a parts <<<"$d"
-    for part in "${parts[@]}"; do
-      [ -n "$part" ] || continue
-      acc="${acc:+$acc/}$part"
-      if [ -L "$t/$acc" ] || { [ -e "$t/$acc" ] && [ ! -d "$t/$acc" ]; }; then
-        warn "clause-exec 복사: $rel — 도착 경로의 상위 $acc 가 링크이거나 디렉터리가 아닙니다"; return 1
-      fi
-    done
-  fi
-  if [ -e "$dst" ] || [ -L "$dst" ]; then
-    warn "clause-exec 복사: $rel — 실행 트리에 그 경로가 이미 있습니다"; return 1
-  fi
-  if ! { mkdir -p -- "$(dirname -- "$dst")" 2>/dev/null && cp -p -- "$src" "$dst" 2>/dev/null; }; then
-    warn "clause-exec 복사: $rel — 복사하지 못했습니다"; return 1
-  fi
-  log "clause-exec 복사 — $rel"
-  return 0
-}
-
 gate_clause_exec_prepare_body() {
   # gate_clause_exec_prepare_body <alias> <output file> <seconds> <marker>
   #   <result file> — the copy and the preparation command, in the execution
@@ -55301,12 +55490,26 @@ gate_clause_exec_prepare_body() {
   # the output file. Both executors run this in a subshell, so its values come
   # back through the result file only.
   local al="$1" out="$2" secs="$3" mark="$4" res="$5" t="${GATE_ACT_CWD:-.}" rel n=0 v prc=0 t1 t2
+  local vsp vsh vso pairs
   local -a pw=()
+  pairs=$(verify_script_pairs "$al")
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     if ! gate_clause_exec_copy_one "$GATE_CLAUSE_EXEC_ROOT" "$t" "$GATE_CLAUSE_EXEC_FIXED" "$rel"; then
       printf '%s\t%s\n' '복사 실패' "$n" > "$res"; return 0
     fi
+    # The file may have changed between the precondition's check and this copy:
+    # a verification script's copy is compared with its row again.
+    while IFS=$'\t' read -r vsp vsh; do
+      [ -n "$vsp" ] && [ "$vsp" = "${rel#./}" ] || continue
+      vso=$(verify_script_observed "${t%/}/${rel#./}")
+      if [ "$vso" != "$vsh" ]; then
+        warn "clause-exec 복사: ${rel#./} — 사본 해시가 킥오프 때와 다릅니다 (기대 $vsh, 관측 ${vso:-없음})"
+        printf '%s\t%s\n' '복사 실패' "$n" > "$res"; return 0
+      fi
+    done <<EOF2
+$pairs
+EOF2
     n=$((n + 1))
   done <<EOF
 $(gate_clause_exec_copy_list "$al")

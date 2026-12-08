@@ -168,6 +168,7 @@ whole, creation-only, no append form**), `ledger.md` (driver, append-only),
 - `베이스 설계` | 문서=docs/<slug>.md | sha256=<hex> | 티켓=T<n>     ← 베이스 티켓을 설계하는 하위 런일 때만, 많아야 한 행
 - `출처 티켓` | 트래커=github | 참조=<owner>/<name>#<N>     ← 이 런의 PR 이 이어야 할 이슈마다 한 행, 여러 행 가능
 - `출처 티켓` | 트래커=clickup | 참조=<URL>     ← 이 런의 PR 이 이어야 할 ClickUp 티켓마다 한 행, 여러 행 가능
+- `확인 스크립트` | 대상=<별칭> | 경로=docs/pipeline-run/<런 id>.verify/<이름>.sh | sha256=<64자 소문자 hex>     ← 킥오프가 만든 확인 스크립트 파일마다 한 행. 경로는 같은 대상의 `실행 복사` 원소 하나와 같고, 밤의 clause-exec 와 적용은 그 파일이 이 해시가 아니면 명령을 돌리지 않는다
 - `세그먼트 입양` | 세그먼트=<id> | 브랜치=<브랜치> | 워크트리=<절대 경로> | 출처 런=<런 id 또는 -> | PR=<번호|->     ← 이전 런이 머지 전에 남긴 세그먼트나 런 밖에서 사람이 만든 브랜치·PR 을 이어받을 때만(런 밖이면 `출처 런=-`), 세그먼트당 많아야 한 행. 재킥오프가 쓰는 행은 사람이 읽어 준 값이 아니라 rekick.sh 가 다시 유도한 값
 - `머지 입양` | 세그먼트=<id> | 대상=<별칭> | PR=<번호> | 머지 커밋=<40자 hex> | PR 헤드=<40자 hex> | 출처 런=<런 id 또는 ->     ← 런 밖에서(또는 이전 런이) 머지한 PR 을 사후 리뷰하려고 이어받을 때만, 설계 문서 없는 계획에서 세그먼트당 많아야 한 행. 같은 세그먼트의 `세그먼트 입양` 행과는 짝으로 설 수 있다(이전 런이 남긴 수정 브랜치). 재킥오프가 쓰는 행은 rekick.sh 가 다시 유도한 값
 - `강제 표면 승인` | 세그먼트=<id> | 브랜치=<브랜치> | 경로=<경로> | 분류=<분류> | 베이스 항목=<mode oid|없음> | 승인 항목=<mode oid|없음> | 근거=<한 줄>     ← 입양한 세그먼트의 브랜치가 좌석 적용 밖에서 바꾼 강제 표면 경로를 사람이 킥오프에서 승인할 때만, 같은 세그먼트·브랜치의 `세그먼트 입양` 행이 있어야 하고 (세그먼트, 경로)마다 많아야 한 행. 값은 `enforcement-surface-screen.sh --between` 의 출력에서 그대로 옮긴다
@@ -207,7 +208,7 @@ What IS frozen, and what `구속 다이제스트` covers: the goal, the terminat
 point together with its decomposition into checkable clauses, the targets and
 their per-target cutpoints, the rule-catalog settings, the list of predicted
 irreversible acts, **the `자동 채택` rows**, **the `설계 로스터` rows**, **the
-`베이스 발행` and `베이스 설계` rows**, **the `출처 티켓` rows**, **the `세그먼트 입양` rows**, **the `머지 입양` rows**, **the `강제 표면 승인` rows**, **the `선행
+`베이스 발행` and `베이스 설계` rows**, **the `출처 티켓` rows**, **the `확인 스크립트` rows**, **the `세그먼트 입양` rows**, **the `머지 입양` rows**, **the `강제 표면 승인` rows**, **the `선행
 착지` rows**, **the `플러그인 허용` rows**, **the `계정 이전 허용` rows**, **the `급한 런` row when written**, **the `적용 프로브 코드` row when written**, **the `라벨 인정` rows**, **the
 `리뷰 PR`, `리뷰 게시`, `리뷰 깊이` and `리뷰 문면` rows** (a manifest without them
 serializes none, so its digest does not move), the cost ceiling and
@@ -775,7 +776,7 @@ match act reads it to decide `수리 통과` (§3.2).
 **`리뷰 정책 상한` is optional on the target row, and its absence reads as
 `선리뷰후머지`.** It sits on the target row rather than in `## 인가` because that
 is one of the few surfaces where a NEW key actually enters the frozen set: the
-freeze covers the `target`, `종료 절`, `사전 인가`, `자동 채택`, `설계 로스터`, `베이스 발행`, `베이스 설계`, `출처 티켓`, `세그먼트 입양`, `머지 입양`, `강제 표면 승인`, `선행 착지`, `플러그인 허용`, `계정 이전 허용`, `급한 런`, `적용 프로브 코드`, `라벨 인정`, `수리 사건`, `리뷰 PR`, `리뷰 게시`, `리뷰 깊이`, `리뷰 문면` and `재킥오프` rows and lines
+freeze covers the `target`, `종료 절`, `사전 인가`, `자동 채택`, `설계 로스터`, `베이스 발행`, `베이스 설계`, `출처 티켓`, `확인 스크립트`, `세그먼트 입양`, `머지 입양`, `강제 표면 승인`, `선행 착지`, `플러그인 허용`, `계정 이전 허용`, `급한 런`, `적용 프로브 코드`, `라벨 인정`, `수리 사건`, `리뷰 PR`, `리뷰 게시`, `리뷰 깊이`, `리뷰 문면` and `재킥오프` rows and lines
 whose value is literally `켬` or `끔`, and **an ordinary `**키**: 값` line inside
 `## 인가` moves neither digest.** The next optional field takes the same care.
 
