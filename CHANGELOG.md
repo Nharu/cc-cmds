@@ -5,6 +5,17 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.83.3] - 2026-12-09
+
+무인 토론 리드가 압축 뒤 복구하는 경로를 줄입니다. 스테이지 값 훅이 토론 리드 번들의 조각 경로와 SKILL.md 단계 섹션의 줄 범위를 함께 실어, 리드는 압축 뒤 한 응답에서 지금 단계의 조각과 지금 단계 섹션만 다시 읽습니다.
+
+### Changed
+
+- **스테이지 값 훅의 `[cc-lead-read]` 블록** — `stage-values-sessionstart.sh` 가 그 스테이지의 `lead-read/<stage key>/` 에 토론 리드(`design-discuss-unattended`) 조각이 있으면 스테이지 값 블록 뒤에 단계별 조각 경로, 토론 SKILL.md 의 `### Step` 섹션 줄 범위, 복구 규칙 한 줄을 덧붙입니다. 조각 머리가 깨졌거나 다른 리드의 번들이면 출력은 이전과 같고, 둘을 합쳐 9,000 바이트(`LC_ALL=C`)를 넘으면 블록 대신 `[cc-lead-read] 생략 — 출력 상한` 한 줄을 둡니다.
+- **토론 리드의 압축 문장** — 압축 뒤 `## Lead read set` 을 다시 읽는 대신, 마지막 `[cc-lead-read]` 블록이 나열한 지금 단계의 조각과 그 블록이 준 줄 범위의 지금 단계 섹션을 한 응답에서 읽습니다. 블록이 없거나 생략 한 줄이면 이전 경로를 그대로 따릅니다. 단계는 스테이지마다 한 번 들어가고, 같은 단계의 뒤 라운드는 압축 뒤에만 조각을 다시 읽습니다.
+- **토론 리드의 읽기 행** — 합성·워크스루 단계에 `_common/unresolved-closure.md` 의 `## 값 고르는 기준`·`## 작성자 꼴`, 정지 기록 트리거에 `_common/pipeline-sidecar.md` 의 사다리 기록 `**잔여 판정**` 문단을 행으로 더했습니다.
+- **`scripts/lint-lead-read-set.sh`** — 압축 문장을 리드마다 따로 요구합니다. 토론 리드는 새 문장, 단독·감사 리드는 이전 문장입니다.
+
 ## [3.83.2] - 2026-12-09
 
 무인 런의 CI 수정이 세그먼트 밖 원인으로 멈췄을 때, 사람이 고를 수 있는 길이 세그먼트를 다시 붙이는 것 하나에서 네 가지로 늘어납니다. 실패한 잡만이 아니라 실행 전체를 다시 돌리는 재실행이 쓰이고, 사람이 받아들인 실패는 같은 head 에서 머지를 막지 않습니다.
