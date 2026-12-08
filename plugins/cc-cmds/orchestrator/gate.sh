@@ -31900,7 +31900,7 @@ gate_shift_halt_risks() {
     esac
     risk=$(gate_shift_halt_risk_table | awk -F'|' -v s="$site" -v l="$label" '$1 == s && $2 == l { print $3; exit }')
     if [ -n "$pcl" ] && [ -n "$risk" ] && [ "$label" = "$GATE_HALT_FIXED_PARK" ]; then
-      risk="$risk. 이 답으로 종료 절 $(printf '%s' "$pcl" | sed 's/,/·/g') 도 불가능으로 정산되어 런이 무효화로 끝납니다"
+      risk="$risk. 이 답으로 종료 절 ${pcl//,/·} 도 불가능으로 정산되어 런이 무효화로 끝납니다"
     fi
     [ -n "$out" ] && out="$out / "
     out="$out\`$label\` — ${risk:-미기재}"
@@ -32113,7 +32113,7 @@ gate_park_consequence_sentence() {
   # carries when its answer agrees to the consequence; the ids are joined with
   # `·`. `halt-question.sh render` writes the same sentence.
   printf '이 답은 종료 절 %s 을 이 답을 근거로 불가능으로 정산하는 데까지 동의한다 — 런은 무효화로 끝난다' \
-    "$(printf '%s' "$1" | sed 's/,/·/g')"
+    "${1//,/·}"
 }
 
 gate_park_consequence_desc() {
@@ -32144,7 +32144,7 @@ gate_park_consequence_form() {
       warn "\`귀결 절\` is one or more termination clause ids joined with \`,\` and nothing else: ${1:-(empty)}"
       return "$GATE_EXIT_VOCAB" ;;
   esac
-  for id in $(printf '%s' "$1" | tr ',' ' '); do
+  for id in ${1//,/ }; do
     case "$seen" in
       *" $id "*)
         warn "\`귀결 절\` names termination clause $id twice: $1"
@@ -32164,7 +32164,7 @@ gate_park_consequence_clauses_check() {
   # open on it. The first that fails is warned and the rule exit code returned.
   local id st ids
   ids=" $(gate_clause_ids | tr '\n' ' ') "
-  for id in $(printf '%s' "$1" | tr ',' ' '); do
+  for id in ${1//,/ }; do
     case "$ids" in
       *" $id "*) ;;
       *) warn "the manifest declares no termination clause $id — a park's consequence names declared clauses only"
@@ -32571,7 +32571,7 @@ EOF
       printf '**추천 근거**: (없음)\n'
     fi
     printf '**선택지 리스크**: %s\n' "$(gate_shift_halt_risks "$ssite" "$seg" "$spc")"
-    [ -z "$spc" ] || printf '**park 귀결 절**: %s\n' "$(printf '%s' "$spc" | sed 's/,/, /g')"
+    [ -z "$spc" ] || printf '**park 귀결 절**: %s\n' "${spc//,/, }"
     printf '**하네스 오류**: (없음)\n'
     printf '**관측 상세**: %s%s%s\n' "$(printf '%s' "$sobs" | tr '\n\r' '  ')" "${sverd:+ $sverd}" "${sghobs:+ $sghobs}"
     printf '**재호출 명령**: (없음)\n'
