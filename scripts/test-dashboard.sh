@@ -233,6 +233,50 @@ printf '# 파이프라인 런 보고서 — nogit-orphan\n\n- `segment` | id=N2 
 mkdir -p "$XDG_STATE_HOME/cc-cmds/run/nogit-run"
 printf '%s\n' "$NOGIT/nogit-run.md" > "$XDG_STATE_HOME/cc-cmds/run/nogit-run/ledger-path"
 
+# T37 — two reclaimed ledgers that are not terminal: one with an open approval,
+# one with no approval whose ledger was written just now. Their last cost row
+# is old, so their period time is outside three days and the `days=3` counts
+# above do not move.
+{
+  printf '# 파이프라인 런 보고서 — recl-pend\n\n'
+  printf -- '- `segment` | id=S1 | 상태=실행중 | prev=x\n'
+  printf -- '- `승인` | 승인 id=Q1 | 상태=대기 | 대상=- | 절단점=경계 | 질문 문면=픽스처 | 답변 문면=- | 해소 시각=- | prev=x\n'
+  printf -- '- `cost` | 누적 usd=1.0 | 관측 시각=2026-09-20T00:00:00Z | prev=x\n'
+} > "$PR/recl-pend.md"
+fx_age_file "$PR/recl-pend.md" 864000
+{
+  printf '# 파이프라인 런 보고서 — recl-open\n\n'
+  printf -- '- `segment` | id=S1 | 상태=실행중 | prev=x\n'
+  printf -- '- `cost` | 누적 usd=1.0 | 관측 시각=2026-09-20T00:00:00Z | prev=x\n'
+} > "$PR/recl-open.md"
+
+# T38 — a run directory without `ledger-path` whose every entry is ten days
+# old: `started-at`, halt records (one past the cut size, an answer file and a
+# link among them), logs and a link out of the run directory.
+OLD_SHELL="$XDG_STATE_HOME/cc-cmds/run/old-shell"
+mkdir -p "$OLD_SHELL/halt/shift" "$OLD_SHELL/log"
+printf '1790812800\n' > "$OLD_SHELL/started-at"
+printf '첫 기록 본문\n' > "$OLD_SHELL/halt/A#1.md"
+pyq -c 'import sys; open(sys.argv[1], "w").write("a" * 9000)' "$OLD_SHELL/halt/B#1.md"
+printf '답\n' > "$OLD_SHELL/halt/A#1.answer.md"
+printf '교대 기록\n' > "$OLD_SHELL/halt/shift/C#1.md"
+printf '런 디렉터리 밖 비밀\n' > "$WORK/outside.md"
+ln -s "$WORK/outside.md" "$OLD_SHELL/halt/link.md"
+ln -s "$WORK/outside.md" "$OLD_SHELL/log/link.err"
+: > "$OLD_SHELL/log/A#1.err"
+printf 'x\n' > "$OLD_SHELL/log/A#1.sup.log"
+OLD_T=$(( $(date +%s) - 864000 ))
+pyq -c 'import os, sys
+t = int(sys.argv[2])
+for d, dirs, files in os.walk(sys.argv[1], topdown=False):
+    for n in files + dirs:
+        os.utime(os.path.join(d, n), (t, t), follow_symlinks=False)
+os.utime(sys.argv[1], (t, t))' "$OLD_SHELL" "$OLD_T"
+
+# T39 — a finished run with one segment merged and then marked 완료, and one
+# marked 완료 with no merge.
+fx_mkrun seg-merge; fx_ledger_path; fx_segment S1 머지됨; fx_segment S1 완료; fx_segment S2 완료; fx_done
+
 snapshot_tree() {
   pyq -c '
 import hashlib, os, sys
@@ -312,6 +356,63 @@ check "T5 .git 없는 바탕의 원장은 회수되지 않는다" \
   "$(jq_body '[r["id"] for r in d["runs"] if r["id"]=="nogit-orphan"]')" "[]"
 check "T5 .git 없는 바탕의 런도 런 디렉터리로는 보인다" \
   "$(jq_body '[r["id"] for r in d["runs"] if r["id"]=="nogit-run"]')" "['nogit-run']"
+
+# T37 — a reclaimed run that is not terminal is 버려짐 and hidden, whether it
+# holds an open approval or its ledger grew a moment ago.
+check "T37 종단이 아닌 회수 런 둘은 기본 목록에 없다" \
+  "$(jq_body '[r["id"] for r in d["runs"] if r["id"] in ("recl-pend","recl-open")]')" "[]"
+get "$P1" '/api/runs?days=all&dead=1' >/dev/null
+check "T37 dead=1 에서 그 둘은 버려짐·dead·숨김이다" \
+  "$(jq_body 'sorted((r["id"], r["state"], r["attention"], r["hidden"]) for r in d["runs"] if r["id"] in ("recl-pend","recl-open"))')" \
+  "[('recl-open', '버려짐', 'dead', True), ('recl-pend', '버려짐', 'dead', True)]"
+check "T37 열린 승인은 회수 런에서도 waiting 에 남는다" \
+  "$(jq_body '[[w["ref"] for w in r["waiting"]] for r in d["runs"] if r["id"]=="recl-pend"]')" "[['Q1']]"
+check "T37 회수된 종단 런은 그대로 종단이다" \
+  "$(jq_body '[(r["state"], r["hidden"]) for r in d["runs"] if r["id"]=="reclaimed-run"]')" "[('종단', False)]"
+
+# T38 — the hidden count and the "N of M" total are counted inside the chosen
+# period and base, with a ledger-less directory timed by its latest file.
+ids_at() {
+  # ids_at <query> — sorted ids of one list request, its `hidden` after a tab.
+  get "$P1" "/api/runs?$1" >/dev/null
+  jq_body '"%s\t%s" % (sorted(r["id"] for r in d["runs"]), d["hidden"])'
+}
+for q in "days=3" "days=30" "days=all" "days=all&base=$BASE"; do
+  shown=$(ids_at "$q"); all=$(ids_at "$q&dead=1")
+  check "T38 $q 에서 버려진 런 보기로 늘어나는 행 수가 숨긴 수와 같다" \
+    "$(pyq -c 'import ast,sys
+a, h = sys.argv[1].split("\t"); b, h1 = sys.argv[2].split("\t")
+print(len(ast.literal_eval(b)) - len(ast.literal_eval(a)) == int(h) and int(h1) == 0)' "$shown" "$all")" "True"
+done
+check "T38 열흘 전 껍데기는 days=3 에서 보기를 켜도 없다" \
+  "$(ids_at 'days=3&dead=1' | pyq -c 'import sys; print("old-shell" in sys.stdin.read())')" "False"
+check "T38 열흘 전 껍데기는 days=all 에서 보기를 켜면 있다" \
+  "$(ids_at 'days=all&dead=1' | pyq -c 'import sys; print("old-shell" in sys.stdin.read())')" "True"
+get "$P1" '/api/runs?days=all&dead=1' >/dev/null
+check "T38 껍데기 행의 시각은 가장 늦은 파일 시각이다" \
+  "$(jq_body '[(r["ended_at"], r["last_growth"]) for r in d["runs"] if r["id"]=="old-shell"]')" "[($OLD_T, $OLD_T)]"
+get "$P1" "/api/runs?days=all&dead=1&base=$BASE" >/dev/null
+check "T38 레포를 고르면 원장 없는 디렉터리는 행에도 숨긴 수에도 없다" \
+  "$(jq_body '[r["id"] for r in d["runs"] if r["base"] is None]')" "[]"
+
+# T39 — a segment that went through 머지됨 counts as merged when it ends 완료.
+get "$P1" '/api/runs?days=all' >/dev/null
+check "T39 머지 뒤 완료는 머지, 머지 없는 완료는 done 이다" \
+  "$(jq_body '[(r["seg"]["total"], r["seg"]["merged"], r["seg"]["done"]) for r in d["runs"] if r["id"]=="seg-merge"]')" "[(2, 1, 1)]"
+
+# T40 — the detail of a ledger-less directory shows what is left in it.
+check "T40 원장 없는 디렉터리의 상세는 200 이다" "$(get "$P1" '/api/runs/old-shell')" "200"
+check "T40 껍데기 상세의 표지·경로·이유·시각" \
+  "$(jq_body '(d["shell"], d["id"], d["run_dir"] == __import__("os").path.abspath("'"$OLD_SHELL"'"), d["reason"], d["started_at"], d["last_file_at"])')" \
+  "(True, 'old-shell', True, 'ledger-path 없음', 1790812800, $OLD_T)"
+check "T40 중단 기록은 답 파일과 링크를 빼고 halt/shift 까지 이름순이다" \
+  "$(jq_body '([h["name"] for h in d["halts"]], d["halts_more"])')" "(['halt/A#1.md', 'halt/B#1.md', 'halt/shift/C#1.md'], 0)"
+check "T40 중단 기록 본문은 8192 바이트에서 자른다" \
+  "$(jq_body '[len(h["text"].encode()) for h in d["halts"]]')" "[18, 8192, 14]"
+check "T40 로그는 링크를 빼고 이름순이다" "$(jq_body '(d["logs"], d["logs_more"])')" "(['A#1.err', 'A#1.sup.log'], 0)"
+check "T40 런 디렉터리 밖 파일 내용은 응답에 없다" \
+  "$(pyq -c 'import sys; print("비밀" in open(sys.argv[1], encoding="utf-8").read())' "$WORK/body")" "False"
+check "T40 원장도 디렉터리도 없는 id 는 404 다" "$(get "$P1" '/api/runs/no-such-dir')" "404"
 
 # T2
 get "$P1" '/api/runs/golden-run' >/dev/null
@@ -787,17 +888,20 @@ check "T17 끝난 런의 남은 기록은 ended 에 두 항목이다" \
   "[('종단', 'ended', ['승인', '중단 기록'])]"
 check "T17 기간 밖의 끝난 런은 기본 목록에 없다" "$(nq "'ended-old' in [r['id'] for r in M.runs(now=now)['runs']]")" "False"
 
-# T18 — reclaimed runs follow the state rule and never need a person.
-check "T18 회수 런의 열린 승인은 승인대기·watch 이고 waiting 에 담긴다" \
+# T18 — reclaimed runs are 종단 or 버려짐 and never need a person.
+check "T18 열린 승인이 있는 회수 런은 버려짐·dead 이고 waiting 에 담긴다" \
   "$(row_of rec-pend '(r["state"], r["attention"], [w["ref"] for w in r["waiting"]], r["now"], r["result"])' all)" \
-  "[('승인대기', 'watch', ['Q1'], None, None)]"
+  "[('버려짐', 'dead', ['Q1'], None, None)]"
 check "T18 오래 자라지 않은 회수 런은 기본 목록에 없다" "$(nq "'rec-pend' in [r['id'] for r in M.runs(now=now)['runs']]")" "False"
 check "T18 모두 끝난 회수 런은 종단·ended·미상이다" \
   "$(row_of rec-done '(r["state"], r["attention"], r["result"])' all)" \
   "[('종단', 'ended', {'class': '미상', 'label': None, 'line': None})]"
 
-# T19 — the two hiding reasons and the experiment toggle.
-for t in "False False|3|2" "True False|4|0" "False True|1|2" "True True|1|0"; do
+# T19 — the two hiding reasons and the experiment toggle. Hidden with both
+# toggles off: need-dead, cache-dead, the reclaimed rec-pend and the shell
+# nx-shell; exp-dead joins them when experiments are shown. With dead=True no
+# row is hidden, the shell included.
+for t in "False False|4|2" "True False|5|0" "False True|0|2" "True True|0|0"; do
   q=${t%%|*}; e=${q% *}; d=${q#* }; rest=${t#*|}
   check "T19 exp=$e dead=$d 의 숨긴 수와 실험 숨긴 수" \
     "$(nq "(lambda R: (R['hidden'], R['hidden_experiment']))(M.runs(days='all', exp=$e, dead=$d, now=now))")" \
@@ -813,6 +917,8 @@ check "T19 실험 런의 비용은 exp=1 일 때만 합계에 든다" \
   "[0.0, 7.0]"
 check "T19 base 없는 런이 섞여도 by_base 에 열쇠 - 가 있다" \
   "$(nq "'-' in M.runs(days='all', dead=True, now=now)['totals']['by_base']")" "True"
+# The one hidden run of that base is its reclaimed rec-pend; nx-shell, outside
+# every base, is not counted.
 check "T19 고른 레포 밖의 런은 어느 숨긴 수에도 들지 않는다" \
   "$(nq "(lambda R: (R['hidden'], R['hidden_experiment']))(M.runs(days='all', base='$NB', now=now))")" "(1, 0)"
 
@@ -1382,7 +1488,10 @@ say("T33 회수된 런은 ps 읽기가 실패해도 재사용된다", seen.count
 R = m.Model(root=root)
 M2 = m.Model(root=root)
 M2.lookup = lambda rid: (M2.discover(), M2.find(rid))[1]
-say("T34 껍데기 런의 상세는 둘 다 없음이다", R.detail("rx-shell", now=NOW) is None and M2.detail("rx-shell", now=NOW) is None)
+sh1, sh2 = R.detail("rx-shell", now=NOW), M2.detail("rx-shell", now=NOW)
+say("T34 껍데기 런의 상세는 둘 다 같은 껍데기 상세다",
+    sh1 is not None and sh1.get("shell") is True and js(sh1) == js(sh2), js(sh1))
+say("T34 껍데기 상세는 원천을 남기지 않는다", "rx-shell" not in R.sources, js(sorted(R.sources)))
 for rid in ("rx-empty", "rx-rec", "rx-recw", "rx-end", "no-such-run"):
     say("T34 %s 상세가 전체 탐색과 같다" % rid, js(R.detail(rid, now=NOW)) == js(M2.detail(rid, now=NOW)))
 R.detail("rx-gone", now=NOW)

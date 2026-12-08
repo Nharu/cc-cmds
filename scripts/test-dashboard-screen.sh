@@ -549,6 +549,48 @@ async function detailCases() {
   report("끝난 런을 그린 뒤 띠가 갱신 멈춤을 말한다", c.nodes.conn.textContent.includes("갱신 멈춤"), true);
 }
 
+// An ended row's segment summary names 완료 with no merge only when there is one.
+async function segSummaryCases() {
+  const run = (id, seg) => ({
+    id, goal: "목표 " + id, attention: "ended", state: "종단", ended_day: "2026-11-04", elapsed_s: 60,
+    ended_at: 1793700000, base: "/a", seg, cost_usd: 1, result: { "class": "종료 조건 성립" }, waiting: [], prs: [],
+  });
+  const c = await boot("/", () => ({
+    tz_offset_s: 32400, tz_label: "KST", generated_at: 1793700000, today: "2026-11-04",
+    runs: [run("with-done", { total: 2, merged: 1, done: 1, park: 0, open: 0 }),
+      run("no-done", { total: 1, merged: 1, done: 0, park: 0, open: 0 })],
+    totals: {}, bases: ["/a"], hidden: 0, hidden_experiment: 0,
+  }));
+  const rowText = (id) => {
+    let hit = null;
+    c.app.walk((n) => { if (!hit && n.getAttribute && n.getAttribute("id") === "run-" + id) hit = n; });
+    return hit ? hit.textContent : "";
+  };
+  report("머지 없는 완료가 있는 끝난 런은 세 칸 요약이다",
+    rowText("with-done").includes("머지 1 · 머지 없이 완료 1 · park 0"), true);
+  report("머지 없는 완료가 없는 끝난 런은 두 칸 요약이다",
+    rowText("no-done").includes("머지 1 · park 0") && !rowText("no-done").includes("머지 없이 완료"), true);
+}
+
+// The detail of a run directory with no ledger-path shows what is left in it.
+async function shellDetailCases() {
+  const c = await boot("/run/sh1", () => ({
+    shell: true, id: "sh1", run_dir: "/state/cc-cmds/run/sh1", reason: "ledger-path 없음",
+    started_at: null, last_file_at: 1793700000,
+    halts: [{ name: "halt/A#1.md", text: "남은 중단 기록 본문" }], halts_more: 0,
+    logs: ["A#1.err"], logs_more: 3, tz_offset_s: 32400, tz_label: "KST",
+  }));
+  const text = c.app.textContent;
+  report("껍데기 상세가 제목을 보인다", text.includes("원장 없이 남은 런 디렉터리"), true);
+  report("껍데기 상세가 런 디렉터리 경로를 보인다", text.includes("/state/cc-cmds/run/sh1"), true);
+  report("껍데기 상세의 시작 시각이 없으면 기록 없음이다", text.includes("기록 없음"), true);
+  report("껍데기 상세가 중단 기록 이름과 본문을 보인다",
+    text.includes("halt/A#1.md") && text.includes("남은 중단 기록 본문"), true);
+  report("껍데기 상세가 로그 이름과 남은 수를 보인다", text.includes("A#1.err") && text.includes("외 3개"), true);
+  report("껍데기 상세에 찾을 수 없다는 문구가 없다", text.includes("찾을 수 없습니다"), false);
+  report("껍데기 상세에 런 목록 링크가 있다", !!c.link("/"), true);
+}
+
 // The stub follows the read layer: `bases` is gathered after experiment hiding and
 // before the base filter, so with experiment runs off an experiment-only repo is
 // not listed while a request naming it is still filtered to it.
@@ -1092,7 +1134,7 @@ async function liveCases() {
 const fail = (e) => { console.error(e && e.stack || e); process.exit(1); };
 if (process.argv[3] === "timeband") timebandCases().catch(fail);
 else if (process.argv[3] === "live") liveCases().catch(fail);
-else listCases().then(detailCases).then(endedHoldCases).then(baseFilterCases).then(seatCases).then(waitCases)
+else listCases().then(detailCases).then(endedHoldCases).then(segSummaryCases).then(shellDetailCases).then(baseFilterCases).then(seatCases).then(waitCases)
   .then(addressCases).then(pendingCases).then(revertCases).then(lateAnswerCases).then(bodyAbortCases).then(storeCases).then(backLinkCases).catch(fail);
 JS
 
