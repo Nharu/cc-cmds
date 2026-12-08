@@ -51,6 +51,18 @@ KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
      "handoff", "중단 답"]
 )
+# The rows that record an event of the run itself, each with the field holding
+# its stamp. A run with no `run` row takes its start from the earliest of these;
+# a row family outside this map (`master 판독`, `pace` and any later one) records
+# something observed outside the run and is never a start.
+RUN_OWN_STAMPS = {
+    "교대 기동": "기록 시각", "handoff": "기록 시각", "승인": "발행 시각", "cost": "관측 시각",
+    "blocked": "관측", "문서 해시": "관측",
+}
+# A run id dated YYYYMMDD in any local time zone cannot start before that day's
+# 00:00 at UTC+14, so a start older than this is read as no start.
+RUN_DATE_SLACK_S = 14 * 3600
+_RUN_ID_DATE = re.compile(r"^(\d{8})-")
 HALT_READ_LIMIT = 16384
 WAITING_TEXT_BYTES = 400
 # Halt record fields only the run detail draws, left out of the run list.
@@ -1517,6 +1529,10 @@ class Ledger:
     it is read. A `자율 승인` row is a judgment only when its head says so and
     its `kind` field is exactly `judgment`; those go to `judged` as (line
     number, row), and a `자율 승인` line kept for its lineage is not one.
+
+    `own_times` holds, in file order, the stamp of every row of a family in
+    `RUN_OWN_STAMPS`, read from that family's field; `run_started_at` reads it
+    when the ledger has no `run` row.
     """
 
     def __init__(self, path):
@@ -1537,7 +1553,7 @@ class Ledger:
         self.last_wait = {}
         self.nlines = 0
         self.first_line = None
-        self.first_time = None
+        self.own_times = []
 
     def refresh(self):
         try:
@@ -1576,10 +1592,10 @@ class Ledger:
         if self.first_line is None:
             self.first_line = line
         m = _ROW_HEAD.match(line)
-        if m and self.first_time is None:
-            t = iso_epoch(line)
+        if m and m.group(1) in RUN_OWN_STAMPS:
+            t = iso_epoch(split_fields(line).get(RUN_OWN_STAMPS[m.group(1)]))
             if t is not None:
-                self.first_time = t
+                self.own_times.append(t)
         if (m and m.group(1) == "자율 승인" and "| kind=judgment |" in line
                 and _field_whole_is(line, "kind", "judgment")):
             self.judged.append((no, line))
@@ -1605,6 +1621,33 @@ class Ledger:
 
     def series(self, name):
         return [ln for s, ln in self.rows if s == name]
+
+
+def run_started_at(led, run_id):
+    """A run's start as epoch seconds, or None when no record supports one.
+
+    The first `run` row's `시작`, else the first of the ledger's `own_times`.
+    When the run id begins with a date, a candidate before that date's 00:00Z
+    less `RUN_DATE_SLACK_S` is not taken.
+    """
+    if led is None:
+        return None
+    floor = None
+    m = _RUN_ID_DATE.match(run_id or "")
+    if m:
+        try:
+            floor = calendar.timegm(time.strptime(m.group(1), "%Y%m%d")) - RUN_DATE_SLACK_S
+        except ValueError:
+            floor = None
+    for ln in led.series("run"):
+        t = iso_epoch(split_fields(ln).get("시작"))
+        if t is not None and (floor is None or t >= floor):
+            return t
+        break
+    for t in led.own_times:
+        if floor is None or t >= floor:
+            return t
+    return None
 
 
 def ledger_h1(path):
@@ -2428,13 +2471,7 @@ class Model:
         out["now"] = run_now(src.run_dir, lines, numbered, live, state == "종단")
         out["result"] = run_result(src.run_dir, state)
         out["prs"] = run_prs(led.series("segment") if led else [], manifest)
-        started = None
-        for ln in led.series("run") if led else []:
-            started = iso_epoch(split_fields(ln).get("시작"))
-            break
-        if started is None and led:
-            started = led.first_time
-        out["started_at"] = started
+        out["started_at"] = run_started_at(led, src.id)
         dl = (manifest or {}).get("deadline")
         dl_epoch = iso_epoch(dl)
         out["deadline"] = dl_epoch if dl_epoch is not None else dl
@@ -2749,12 +2786,7 @@ class Model:
             f = split_fields(ln)
             shifts.append({"ordinal": f.get("서수"), "reason": f.get("사유"), "at": iso_epoch(f.get("기록 시각"))})
 
-        run_start = None
-        for ln in led.series("run") if led else []:
-            run_start = iso_epoch(split_fields(ln).get("시작"))
-            break
-        if run_start is None and led:
-            run_start = led.first_time
+        run_start = run_started_at(led, src.id)
 
         ceiling = ceiling_usd((manifest or {}).get("ceiling"))
         cost = {

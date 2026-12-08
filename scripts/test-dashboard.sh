@@ -1628,6 +1628,52 @@ stop_in "$NX"
 XDG_STATE_HOME="$MAIN_XDG"
 
 # ---------------------------------------------------------------------------
+# T41 — A ledger with no `run` row takes its start only from rows that record
+# an event of the run itself. A `master 판독` or `pace` row records something
+# observed outside the run, so it is never a start; with nothing else the start
+# and the elapsed time stay empty; and a run-own stamp older than the run id's
+# date less fourteen hours is passed over. The runs sit in a root of their own.
+# ---------------------------------------------------------------------------
+XDG_STATE_HOME="$WORK/stx"
+STR="$XDG_STATE_HOME/cc-cmds/run"
+mkdir -p "$STR"
+fx_mkrun 20261208-5a000001; fx_ledger_path
+fx_row 'master 판독' '대상=cc-cmds' 'sha=abc' '관측=2026-11-02T12:35:21Z'
+fx_row 'pace' '관측=2026-11-02T12:40:00Z' '상태=정상'
+fx_row '교대 기동' '서수=1' '사유=킥오프' '기록 시각=2026-12-08T05:54:34Z'
+fx_row 'segment' 'id=A' '상태=실행중'
+fx_mkrun 20261208-5a000002; fx_ledger_path
+fx_row 'master 판독' '대상=cc-cmds' 'sha=abc' '관측=2026-11-02T12:35:21Z'
+fx_row 'pace' '관측=2026-11-02T12:40:00Z' '상태=정상'
+fx_row 'segment' 'id=A' '상태=실행중'
+fx_mkrun 20261208-5a000003; fx_ledger_path
+fx_row 'cost' '누적 usd=1.0' '스테이지 수=1' '관측 시각=2026-12-06T00:00:00Z'
+fx_row '승인' '승인 id=F1' '상태=승인' '대상=-' '절단점=경계' '질문 문면=q' '답변 문면=a' \
+  '발행 시각=2026-12-08T01:00:00Z' '해소 시각=2026-12-08T01:05:00Z'
+fx_row 'segment' 'id=A' '상태=실행중'
+stq() {
+  # stq <run-id> <expression over r (list row) and d (detail)> — over this root.
+  (cd "$ORCH" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, time
+import dashboard_read as m
+now = int(time.time())
+M = m.Model(root=sys.argv[1])
+r = [x for x in M.runs(days="all", dead=True, exp=True, now=now)["runs"] if x["id"] == sys.argv[2]][0]
+d = M.detail(sys.argv[2], now=now)
+print(eval(sys.argv[3]))' "$STR" "$1" "$2")
+}
+check "T41 run 행이 없으면 목록·상세의 시작은 교대 기동 시각이다" \
+  "$(stq 20261208-5a000001 '(r["started_at"], d["summary"]["started_at"], d["run_start"]) == (m.iso_epoch("2026-12-08T05:54:34Z"),) * 3')" "True"
+check "T41 경과는 master 판독 시각부터 재지 않는다" \
+  "$(stq 20261208-5a000001 'r["elapsed_s"] is not None and r["elapsed_s"] < now - m.iso_epoch("2026-11-02T12:35:21Z")')" "True"
+check "T41 런 자신의 행이 없으면 시작·경과를 비운다" \
+  "$(stq 20261208-5a000002 '(r["started_at"], r["elapsed_s"], d["summary"]["started_at"], d["run_start"])')" \
+  "(None, None, None, None)"
+check "T41 런 id 날짜의 하한보다 이른 시각은 시작이 아니다" \
+  "$(stq 20261208-5a000003 '(r["started_at"], d["run_start"]) == (m.iso_epoch("2026-12-08T01:00:00Z"),) * 2')" "True"
+XDG_STATE_HOME="$MAIN_XDG"
+
+# ---------------------------------------------------------------------------
 # T14 — Python 3.9 syntax, pinned by the parser rather than by the host.
 # ---------------------------------------------------------------------------
 for f in "$ORCH"/dashboard*.py; do
