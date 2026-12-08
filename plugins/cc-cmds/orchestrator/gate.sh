@@ -17983,7 +17983,7 @@ gate_decl_set_add() {
   # element, normalized by `gate_decl_norm`; <set> itself when <path> is
   # already one of its elements.
   local s="$1" p="$2"
-  if gate_decl_set_items "$s" | grep -qxF -- "$p"; then
+  if grep -qxF -- "$p" <<<"$(gate_decl_set_items "$s")"; then
     printf '%s' "$s"; return 0
   fi
   case "$s" in ''|'없음'|'(없음)') gate_decl_norm "$p" ;; *) gate_decl_norm "$s, $p" ;; esac
@@ -28396,7 +28396,7 @@ gate_halt_auto_answer_admit() {
   if [ "$opt" = "재시도" ]; then
     acone=$(gate_shift_halt_row_of "$rec")
     if [ -n "$acone" ] && [ "$(gate_row_field "${acone#*:}" '자리')" = "병합 거절" ] \
-       && gate_halt_option_labels "$rec" | grep -qxF '실패 수용 후 머지'; then
+       && grep -qxF '실패 수용 후 머지' <<<"$(gate_halt_option_labels "$rec")"; then
       ach=$(gate_halt_record_ci_head "$rec")
       if [ -n "$ach" ] && [ "$(gate_ci_unattended_rounds "$key" "$ach")" -ge "$CI_RERUN_CAP" ]; then
         warn "head $ach 에서 사람 없이 연 재실행 회차가 이미 상한(${CI_RERUN_CAP})에 이르렀습니다 — 이 병합 거절 기록의 \`재시도\` 는 실행 전체 재실행 회차를 다시 여므로 사람이 답합니다: $rec"
@@ -53369,7 +53369,7 @@ gate_ci_answer_rerun() {
         [ -n "$cone" ] || continue
         [ "$(gate_row_field "${cone#*:}" '자리')" = "병합 거절" ] || continue
         [ "${cone%%:*}" -gt "$fc" ] || continue
-        gate_halt_option_labels "$rec" | grep -qxF '실패 수용 후 머지' || continue
+        grep -qxF '실패 수용 후 머지' <<<"$(gate_halt_option_labels "$rec")" || continue
         if [ "$(gate_halt_answered_by "$row")" != "사람" ]; then
           [ "$(gate_ci_unattended_rounds "$seg" "$sha")" -lt "$CI_RERUN_CAP" ] || continue
         fi
