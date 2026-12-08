@@ -422,7 +422,8 @@ async function listCases() {
   report("선택 중의 일시적 서버 오류는 화면을 덮지 않는다", c.app.querySelectorAll("button").length > 1 && c.details(OLD) !== undefined, true);
   c.selection = null;
   await c.poll();
-  report("선택이 풀리면 서버 오류를 보인다", c.details(OLD) === undefined, true);
+  report("선택이 풀려도 받은 뒤의 서버 오류는 목록을 남기고 안내 줄에 보인다",
+    c.details(OLD) !== undefined && c.nodes.offline.hidden === false && c.nodes.offline.textContent.includes("500"), true);
   c.failWith = 0;
   gen++; await c.poll();
   report("오류가 지나가면 펼친 묶음이 그대로 열려 있다", c.details(OLD).open, true);
