@@ -930,7 +930,10 @@ the matcher `Edit|Write|MultiEdit` and `"timeout": 10`. It does not raise a
 banner. It exists because the bullets of the user-scope `CLAUDE.md` tagged
 `[무인]` become, at each run's open, the `# Personal rules` block every
 unattended stage reads, and the session that just edited that file is the one
-that can show the person what the edit did to the block.
+that can show the person what the edit did to the block. A bullet with a scope
+tag (`[무인:구현,리뷰]`) goes only into the block of the stage kinds its tokens
+name. `stage-rules.sh scope-propose` writes a proposal file of such tags and
+never edits the source; inside a run it refuses.
 
 **When it acts.** Only when `.tool_input.file_path` is the user-scope
 `CLAUDE.md` (`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md`). Both sides are
@@ -945,8 +948,9 @@ call: the stages read those through the instruction chain, not through tags.
 The context, cut at 6000 bytes, says the file is the source of the personal
 rules block and that the next run picks the edit up, tells the session to show
 the person the status and leave tagging to them, and carries the status
-itself: counts and bytes per tag, the untagged and malformed bullets, the
-24576-byte alert, the host map, and the next steps. Past the cap the status is
+itself: counts and bytes per tag, the bytes each stage kind carries, the
+untagged and malformed bullets, the 24576-byte alert on the largest of those
+blocks, the host map, and the next steps. Past the cap the status is
 cut at a line boundary and ends in
 `[truncated: run bash "<helper>" status for the full status]`.
 

@@ -1048,7 +1048,17 @@
   function waitItem(w, now) {
     var isHalt = w.kind === "중단 기록", isWait = !isAsk(w);
     var chip = isWait ? tag("neutral", w.kind, "i-hourglass") : tag("need", w.kind, isHalt ? "i-flag" : "i-stamp");
-    var body = el("div", { cls: "body" }, el("p", { cls: "wtext", text: w.text || "(문면 없음)" }));
+    // The first line of the text is the heading; the rest keeps its line breaks.
+    var lines = (w.text || "").split("\n");
+    var body = el("div", { cls: "body" }, el("p", { cls: "wtext", text: lines[0] || "(문면 없음)" }));
+    if (lines.length > 1) body.appendChild(el("p", { cls: "wrest", text: lines.slice(1).join("\n") }));
+    var opts = isHalt ? w.options || [] : [];
+    if (isHalt) {
+      var row = el("div", { cls: "opts" }, span("ol", "선택지"));
+      if (opts.length) opts.forEach(function (o) { row.appendChild(copyText(o.label)); });
+      else row.appendChild(span("none", "기록에 선택지 줄이 없습니다"));
+      body.appendChild(row);
+    }
     var kv = el("dl", { cls: "kv" });
     kv.appendChild(el("dt", { text: isHalt ? "기록 경로" : isWait ? "대기 파일" : "승인 id" }));
     kv.appendChild(el("dd", null, copyText(w.ref || "-", !isHalt)));
@@ -1079,6 +1089,28 @@
     if (w.returned) { kv.appendChild(el("dt", { text: "상태" })); kv.appendChild(el("dd", null, tag("neutral", "되돌림"))); }
     body.appendChild(kv);
     if (isHalt && w.recommend) body.appendChild(el("div", { cls: "rec" }, el("b", { text: "추천" }), el("span", { text: w.recommend })));
+    if (isHalt) {
+      var described = opts.some(function (o) { return o.text; });
+      if (described || w.gist || w.risk || w.recommend_reason) {
+        var det = el("dl", { cls: "wdet-b" });
+        var field = function (k, v) {
+          det.appendChild(el("dt", { text: k }));
+          det.appendChild(el("dd", null, typeof v === "string" ? el("p", { cls: "pre", text: v }) : v));
+        };
+        if (w.gist) field("판정 요지", w.gist);
+        if (opts.length) {
+          var ul = el("ul", { cls: "odesc" });
+          opts.forEach(function (o) {
+            ul.appendChild(el("li", null, copyText(o.label), o.text ? el("p", { cls: "pre", text: o.text }) : null));
+          });
+          field("선택지", ul);
+        }
+        if (w.risk) field("선택지 리스크", w.risk);
+        if (w.recommend_reason) field("추천 근거", w.recommend_reason);
+        body.appendChild(el("details", { cls: "wdet", "data-key": "wait:" + w.ref },
+          el("summary", null, ico("i-chev", "ico-sm chev"), "선택지 설명·리스크·근거"), det));
+      }
+    }
     var waited = el("div", { cls: "waited" }, span("sub small", "기다린 시간"),
       span("v num", w.since != null ? dur(now - w.since) : "미상"),
       w.since != null ? span("sub small num", fmtMDHM(w.since) + " 부터") : null);
@@ -1109,7 +1141,7 @@
       }
       sec.appendChild(line);
     }
-    sec.appendChild(el("div", { cls: "ro-note" }, ico("i-eye", "ico-sm"), "대시보드는 읽기 전용입니다 — 답하기 단추가 없습니다."));
+    sec.appendChild(el("div", { cls: "ro-note" }, ico("i-eye", "ico-sm"), "대시보드는 읽기 전용입니다 — 답하기 버튼이 없습니다."));
     return sec;
   }
 
