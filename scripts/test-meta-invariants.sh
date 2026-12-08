@@ -659,7 +659,7 @@ if [ -f "$CHECKS_SH" ]; then
   # matches proves nothing: this tells "the extractor took the real call as the
   # accepted form" apart from "the real file no longer makes the call", which
   # the empty difference above cannot.
-  if printf '%s\n' "$gh_seen" | grep -qxF 'api rules/branches'; then
+  if grep -qxF 'api rules/branches' <<< "$gh_seen"; then
     ok "추출기가 진짜 파일에서 규칙 읽기 한 꼴을 실제로 읽었다 (api rules/branches)"
   else
     bad "폴러 울타리" "진짜 checks.sh 에서 규칙 읽기 꼴을 추출하지 못했다 — 허용 집합의 그 원소가 아무것도 받지 않는다"
