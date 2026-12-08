@@ -2023,8 +2023,8 @@ check "64자리 소문자 16진이 아닌 해시는 거부된다" "$(mf_vs_tail)
 mf_prep " | 실행 복사=docs/x/-c1.sh" "- \`확인 스크립트\` | 대상=home | 경로=docs/x/-c1.sh | sha256=$VS_H"
 check "이름 규칙 밖의 마지막 구성 요소는 거부된다" "$(mf_vs_tail)" \
   "「확인 스크립트」 행의 경로의 마지막 구성 요소는 영문자나 숫자로 시작하고 A-Za-z0-9_.- 만 쓴 <이름>.sh 입니다: docs/x/-c1.sh"
-mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H"
-printf -- '- `확인 스크립트` | 대상=home | 경로=./%s | sha256=%s\n' "$VS_P" "$VS_H" >> "$MF"
+mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H
+- \`확인 스크립트\` | 대상=home | 경로=./$VS_P | sha256=$VS_H"
 check "같은 대상·경로를 두 번 적은 확인 스크립트 행은 거부된다" "$(mf_vs_tail)" \
   "「확인 스크립트」 행이 같은 대상 'home' 의 경로 $VS_P 를 두 번 적었습니다"
 mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H"
