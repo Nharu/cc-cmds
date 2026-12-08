@@ -1671,6 +1671,46 @@ try:
 except Boom as e:
     got = e
 say("T42 스냅샷이 없을 때 계산이 실패하면 기다리던 요청이 그 예외를 받는다", isinstance(got, Boom), repr(got))
+# A later attempt that fails before the waiter wakes still ends the wait: the
+# waiter holds attempt 1 while a failure of attempt 2 is recorded.
+st = d.State(1, "t", "v", root, {}, tick_s=0.2)
+held, let_go = threading.Event(), threading.Event()
+
+
+def held_snapshot(now=None):
+    held.set()
+    let_go.wait(20)
+    return m.ListSnapshot(NOW, [], 0, "UTC")
+
+
+st.list_model.snapshot = held_snapshot
+waiter_got = []
+
+
+def waiter():
+    try:
+        st.runs_entry("3", None, False, False)
+        waiter_got.append("본문")
+    except Boom as e:
+        waiter_got.append(e)
+
+
+wt = threading.Thread(target=waiter, daemon=True)
+wt.start()
+held.wait(10)
+with st.cache_lock:
+    waiter_attempt = st.attempt
+    st.attempt = 2
+    st.failure = (2, Boom("뒤 시도 실패"))
+    st.list_ready.notify_all()
+wt.join(2)
+waiter_alive = wt.is_alive()
+let_go.set()
+wt.join(20)
+settle(st)
+say("T42 기다리는 요청 뒤의 시도가 실패해도 기다리던 요청이 그 예외를 받는다",
+    waiter_attempt == 1 and not waiter_alive and len(waiter_got) == 1 and isinstance(waiter_got[0], Boom),
+    "시도=%d 살아있음=%s 결과=%r" % (waiter_attempt, waiter_alive, waiter_got))
 
 
 # T43 — the list model with `full_every` compares the cheap key until a kept

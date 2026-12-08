@@ -612,7 +612,10 @@ class State:
             if self.snap is None:
                 mine = self._start_list_locked()
                 while self.snap is None:
-                    if self.failure is not None and self.failure[0] == mine:
+                    # Attempt numbers only rise under `cache_lock`, so a failure
+                    # of `mine` or of any later attempt means the computation
+                    # this request waits on ended without a snapshot.
+                    if self.failure is not None and self.failure[0] >= mine:
                         raise self.failure[1]
                     self.list_ready.wait()
             else:
