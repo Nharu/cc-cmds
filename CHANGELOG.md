@@ -5,6 +5,15 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.81.5] - 2026-12-09
+
+0 이 아닌 종료 코드로 끝난 시도가 닫는 표지까지 갖춘 중단 기록을 남겼으면, 게이트의 결과 행도 드라이버와 같이 의도된 park 로 분류합니다. 그래서 그 기록에 사람이 답하면 운반 검사가 거절하지 않습니다. 무인 디자인 발행 단계는 처음 발행된 디자인 시스템 캔버스를 더 이상 탐침하거나 입양하지 않습니다.
+
+### Fixed
+
+- 게이트가 스테이지 결과 행을 분류할 때 종료 코드와 `is_error` 를 읽지 않고, 스테이지가 스스로 답하지 않은 완결 중단 기록이 있으면 `의도된 park` 로 적습니다. 지금까지는 종료 코드 0 일 때만 그렇게 적었습니다. 그래서 `is_error` 결과 줄이나 결과 줄 없이 종료 코드 1 로 끝난 시도는 `크래시` 로 적혔고, 마지막 park 를 찾는 읽기가 그 시도를 건너뛰었습니다. 그 결과 기록에 단 사람 답이 운반 단계에서 거절되고 같은 시도가 다시 디스패치되었습니다. 드라이버의 `classify_termination` 과 같은 규칙입니다.
+- `visual-publish-unattended` 는 이 계정의 `**계정 캔버스**` 줄이 없을 때 `**아티팩트**` 의 첫 캔버스를 읽지 않고 이 계정의 캔버스를 새로 발행합니다. 첫 캔버스 URL 은 다음 중단 기록의 질문 머리나 끝 메시지에 「첫 캔버스 탐침 안 함 — <URL>」 로 남깁니다. sidecar 참조 문서와 `visual-config.sh` 주석도 같은 내용으로 고쳤습니다.
+
 ## [3.81.4] - 2026-12-08
 
 디자인 시스템을 Claude Design 의 Design System 캔버스에 발행하면 색·타이포그래피·간격·모서리·그림자 섹션이 비어 보이던 문제를 고칩니다. 캔버스에 올리는 토큰 목록을 손으로 만들지 않고 새 도우미 `visual-tokens.py` 가 `tokens.css`·`tokens.md` 에서 캔버스가 읽는 종류별 키 꼴로 만들며, 싣지 못한 토큰은 이름과 이유를 사람에게 알립니다.
