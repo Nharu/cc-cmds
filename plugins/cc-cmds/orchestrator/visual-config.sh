@@ -186,10 +186,8 @@
 #                      `**아티팩트**` value is a URL no account line names, and
 #                      no other account has a line), `캔버스 없음 — 첫 캔버스
 #                      <URL> 뒤처짐` (the same, but another account has a
-#                      line: the palette may have changed on that canvas since,
-#                      so the first canvas may be behind the local files and
-#                      is synced from them before it is adopted; the other
-#                      account's address and URL are not printed) or
+#                      line; the other account's address and URL are not
+#                      printed) or
 #                      `캔버스 없음`. No `system.md`, a head whose `owner-repo=`
 #                      is not this repository, an unreadable login or a
 #                      malformed account canvas line (two for one account, two
