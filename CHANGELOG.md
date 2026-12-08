@@ -5,6 +5,25 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.81.4] - 2026-12-08
+
+디자인 시스템을 Claude Design 의 Design System 캔버스에 발행하면 색·타이포그래피·간격·모서리·그림자 섹션이 비어 보이던 문제를 고칩니다. 캔버스에 올리는 토큰 목록을 손으로 만들지 않고 새 도우미 `visual-tokens.py` 가 `tokens.css`·`tokens.md` 에서 캔버스가 읽는 종류별 키 꼴로 만들며, 싣지 못한 토큰은 이름과 이유를 사람에게 알립니다.
+
+### Added
+
+- **`visual-tokens.py`** — `build`(종류별 키 꼴의 토큰 목록), `report`(종류별 수와 빠진 토큰), `verify`(발행 뒤 되읽은 목록이 꼴과 수에 맞는지 판정), `takeback`(캔버스에서 직접 고친 값을 테마 래퍼 안까지 후보 `tokens.css`·`tokens.md` 로 돌려받기) 네 하위 명령을 가집니다. 색의 테마별 값은 `color.themes` 에, 다른 색을 가리키는 색은 `{이름}` 별칭으로 싣고, 색이 아닌 값의 `var()` 는 실제 값으로 풉니다.
+- **`tokens.md` 의 `### 글자 스타일` 절** — 글자 크기·줄간격·굵기·글꼴 집합을 스타일로 묶는 줄을 적을 수 있고, 없으면 크기 토큰의 접미사로 묶습니다.
+
+### Changed
+
+- **토큰 목록 계약** — Design System 아티팩트와 화면 캔버스의 `tokens.json` 이 옛 `{"tokens":[…]}` 꼴 대신 `build` 출력을 싣습니다. 이미 발행된 캔버스는 옮기지 않습니다.
+- **무인 발행** — 디자인 시스템 발행의 되읽기 뒤 `verify` 가 불일치면 발행 실패로 멈추고, 빠진 토큰은 디자인 시스템 판정 질문에 적힙니다. 직접 편집 회수는 `takeback` 을 거치며, 받지 못한 편집도 질문에 적힙니다.
+- **게이트** — `visual-tokens.py` 를 게이트 옆 사본만 신뢰하는 도우미로 받고, `build`·`report`·`verify` 는 읽기, `takeback` 은 트리 밖 쓰기로 등급을 매깁니다.
+
+### Why
+
+캔버스는 색·글자·간격 등을 종류별 키로 읽는데, 지금까지 올리던 평평한 목록은 그 꼴이 아니어서 캔버스 섹션이 비었고 발행 뒤 그것을 잡는 검사도 없었습니다.
+
 ## [3.81.3] - 2026-12-08
 
 대시보드 런 목록의 숫자와 상태가 실제 런과 맞도록 고쳤습니다. 숨긴 런 수가 목록에서 빠진 런 수와 같아지고, 원장 없이 남은 런 디렉터리도 상세 화면을 열 수 있습니다.
