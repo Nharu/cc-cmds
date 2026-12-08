@@ -13,31 +13,61 @@
 #
 # The gate calls `extract` once at run open and freezes the `[무인]` block of
 # the run's seat into the run directory; every stage instruction file of the
-# run is synthesized from that one snapshot, after the plugin policy. A source
-# with no tag at all is the legacy state: the stages get the frozen v6 policy
-# and no personal block.
+# run is synthesized from that one snapshot, after the plugin policy. A bullet
+# with a scope tag (`[무인:구현,리뷰] `) reaches only the stage kinds its tokens
+# name. A source with no tag at all is the legacy state: the stages get the
+# frozen v6 policy and no personal block.
 #
 # Usage:
 #   bash stage-rules.sh extract --source <file> [--out-dir <dir>]
 #   bash stage-rules.sh status [--source <file>]
 #   bash stage-rules.sh migrate --source <file> --legacy-table <tsv>
 #                               --ack-store <dir> --out <file>
+#   bash stage-rules.sh scope-propose --source <file> --out <file>
+#                                     [--hints <tsv>]
 #   bash stage-rules.sh enforcement [--source <file>]
 #   bash stage-rules.sh enforcement --source <file> --notice-for -
 #                                   [--notice-line <n>]...
 #
-#   extract   With `--out-dir`, writes the block to `<dir>/<sha256>.md`, then
-#             publishes the pointer `<dir>/current` with `mv -n` (an existing
-#             pointer is never replaced), and prints one status line. Without
-#             it, prints the block bytes; an untagged source prints the legacy
-#             status line instead, so an untagged source and a tagged one whose
-#             `[무인]` block is empty differ in bytes.
+#   extract   Without `--out-dir`, prints the canonical block: every `[무인]`
+#             bullet with its tag removed, except that a scoped bullet keeps
+#             its scope tag in canonical form (table order, no blank) and a
+#             scope-unknown bullet keeps its tag as written. With no scope tag
+#             in the source it is the plain block, byte for byte. An untagged
+#             source prints the legacy status line instead, so an untagged
+#             source and a tagged one whose `[무인]` block is empty differ in
+#             bytes. With `--out-dir`, `<sha256>` is the digest of the
+#             canonical block: writes the whole block (every `[무인]` bullet,
+#             tags removed) to `<dir>/<sha256>.md` and, only when a bullet is
+#             scoped, the block of each gate kind of the token table to
+#             `<dir>/<sha256>.<gate kind>.md`; then publishes the pointer
+#             `<dir>/current` with `mv -n` (an existing pointer is never
+#             replaced), and prints the carried size line and the status line.
+#             An untagged source prints the status line alone.
 #   status    Counts, bytes and a token estimate per tag, the untagged and
 #             malformed bullets by their first 40 characters, an alert past
 #             24576 bytes, a warning for a credential-shaped string inside the
 #             `[무인]` block (never the match itself), the host map, the legacy
-#             state and what to do next. The source defaults to the global
-#             instruction file.
+#             state and what to do next. With a scoped bullet it adds the
+#             bullets and bytes each token carries, the lead-fix share (the
+#             union of 구현 and 리뷰) and the whole block every other kind
+#             carries, and the alert reads the largest block of a table kind.
+#             An alert adds a `scope-propose` line to `next:`. The
+#             scope-unknown bullets are listed last, after `next:`, so a cut
+#             of this output never drops the alert. The source defaults to the
+#             global instruction file.
+#   scope-propose
+#             Writes to `--out` the source with a scope tag proposed for each
+#             `[무인]` bullet without one whose body holds a pattern of the
+#             hints table (`--hints`, by default `stage-rules-scope-hints.tsv`
+#             beside this script): the union of the matched rows' tokens, in
+#             table order. A bullet no row matches, and every other bullet,
+#             stays as written. Prints one line per `[무인]` bullet, the bytes
+#             each token and the lead-fix share would carry, the largest, and
+#             the proposal path. A hints row with an empty pattern or a token
+#             outside the table is refused with its line number before
+#             anything is written. Refused while `CC_PIPELINE_RUN_ID` is set,
+#             and for an `--out` that is the source itself.
 #   migrate   Writes a tagged proposal of the source to `--out` from the frozen
 #             v6 sources table and the host acknowledgement store, reports
 #             every bullet, and recommends `[대화형]` for the notification
@@ -110,18 +140,34 @@
 # with every following line up to the next such line, the end of the file, or
 # a line that is neither blank nor indented (that line is outside every
 # bullet and never extracted). The tag is the first token after `- `: exactly
-# `[무인]` or `[대화형]` followed by one space. Extraction removes the tag and
-# that space and keeps every other byte of the bullet, continuation lines and
-# sub-bullets included.
+# `[무인]` or `[대화형]` followed by one space, or a scope tag — `[무인:`, a
+# token list up to the first `]`, then one space. Extraction removes the tag
+# and that space and keeps every other byte of the bullet, continuation lines
+# and sub-bullets included.
+#
+# Scope tag. The list is split at `,` and each token trimmed; a repeated token
+# counts once. An empty list, an empty token or a token outside the table
+# below makes the bullet scope-unknown: it is read as `[무인]` and reaches
+# every kind. A scope tag with no space after its `]` (or ending the line) is
+# malformed; one with no `]` is no scope tag and the other branches read it.
+#   설계 design reconverge   감사 audit   분할 split   구현 implement lead-fix
+#   리뷰 review lead-fix   시각 visual   시각발행 visual-publish   교대 shift
+# A gate kind outside the table carries every `[무인]` bullet.
 #
 # Status line grammar (the gate logs it only when it matches one of the two):
 #   stage rules: ok unattended=<n> bytes=<b> tokens~<t> interactive=<n> untagged=<n> malformed=<n>
 #   stage rules: untagged — legacy v6 policy
+# `bytes=` is the whole block. With `--out-dir` a tagged source prints, right
+# before it, the carried size line:
+#   stage rules: carried max=<b> kind=<gate kind|all> alert=<ALERT_BYTES> scope-unknown=<n>
+# `max` is the largest block a gate kind of the table carries (lead-fix is the
+# union of 구현 and 리뷰), a tie going to the kind the table names first; with
+# no scoped bullet, the whole block and `all`.
 # The pointer `current` holds `<sha256> <source path>` or `legacy untagged`;
 # the gate itself writes `failed rc=<n>` when this script does not succeed.
 #
-# Exit codes: 0 — done; 2 — usage error, an unreadable input, or `migrate`
-# refused under a run. An absent source reads as empty and exits 0.
+# Exit codes: 0 — done; 2 — usage error, an unreadable input, a bad hints
+# row, or `migrate` or `scope-propose` refused under a run. An absent source reads as empty and exits 0.
 #
 # Compatibility: bash 3.2, no python, no perl. `LC_ALL=C` so that every byte
 # count is a byte count.
@@ -131,7 +177,14 @@ export LC_ALL=C
 
 TAG_U='[무인]'
 TAG_I='[대화형]'
+TAG_SCOPE_OPEN='[무인:'
+TAB=$'\t'
 ALERT_BYTES=24576
+# The scope token table: the token order is the canonical order, and the gate
+# kinds are listed in the order the table first names them. A gate kind outside
+# this table carries the whole block.
+SCOPE_TOKENS='설계 감사 분할 구현 리뷰 시각 시각발행 교대'
+SCOPE_KINDS='design reconverge audit split implement lead-fix review visual visual-publish shift'
 # Measured Korean density of the personal rules, tokens per byte.
 TOKEN_RATE=0.460
 BANNER_ANCHOR='이 파일이 사용자에게 알림 배너를'
@@ -160,16 +213,72 @@ prefix40() {
   printf '%s' "$out"
 }
 
+# token_kinds <token> — prints the gate kinds of one scope token; fails for a
+# token outside the table.
+token_kinds() {
+  case "$1" in
+    설계) printf 'design reconverge' ;;
+    감사) printf 'audit' ;;
+    분할) printf 'split' ;;
+    구현) printf 'implement lead-fix' ;;
+    리뷰) printf 'review lead-fix' ;;
+    시각) printf 'visual' ;;
+    시각발행) printf 'visual-publish' ;;
+    교대) printf 'shift' ;;
+    *) return 1 ;;
+  esac
+}
+
+# scope_parse <list> — reads the comma-separated token list of a scope tag.
+#   SP_OK      1 when every token is in the table and the list is not empty
+#   SP_TOKENS  the tokens once each, in table order, joined by `,`
+#   SP_KINDS   the gate kinds they reach, in table order, joined by a space
+SP_OK=0; SP_TOKENS=""; SP_KINDS=""
+scope_parse() {
+  local list="$1" item more seen=" " tok k union=" "
+  SP_OK=0; SP_TOKENS=""; SP_KINDS=""
+  while :; do
+    case "$list" in
+      *,*) item="${list%%,*}"; list="${list#*,}"; more=1 ;;
+      *) item="$list"; more=0 ;;
+    esac
+    trim "$item"
+    [ -n "$T" ] || return 0
+    case "$T" in *[$SPTAB]*) return 0 ;; esac
+    case " $SCOPE_TOKENS " in *" $T "*) ;; *) return 0 ;; esac
+    seen="$seen$T "
+    [ "$more" = 1 ] || break
+  done
+  for tok in $SCOPE_TOKENS; do
+    case "$seen" in *" $tok "*) ;; *) continue ;; esac
+    SP_TOKENS="${SP_TOKENS:+$SP_TOKENS,}$tok"
+    for k in $(token_kinds "$tok"); do union="$union$k "; done
+  done
+  for k in $SCOPE_KINDS; do
+    case "$union" in *" $k "*) SP_KINDS="${SP_KINDS:+$SP_KINDS }$k" ;; esac
+  done
+  SP_OK=1
+}
+
 # parse <file> — fills the bullet arrays. An absent file reads as empty.
-#   B_LINE[i]  the 1-based line of the bullet's first line
-#   B_TAG[i]   u (unattended), i (interactive), n (none) or m (malformed)
-#   B_TEXT[i]  the first line without `- ` and without its tag
-#   B_BODY[i]  every byte of the bullet with the tag and its space removed
-#   B_RAW[i]   every byte of the bullet as written
-B_LINE=(); B_TAG=(); B_TEXT=(); B_BODY=(); B_RAW=()
+#   B_LINE[i]     the 1-based line of the bullet's first line
+#   B_TAG[i]      u (unattended, scoped or not), i (interactive), n (none) or
+#                 m (malformed)
+#   B_TEXT[i]     the first line without `- ` and without its tag
+#   B_BODY[i]     every byte of the bullet with the tag and its space removed
+#   B_RAW[i]      every byte of the bullet as written
+#   B_CANON[i]    the bullet as the canonical block holds it: the body, with a
+#                 scope tag in canonical form, or a scope-unknown tag as written
+#   B_SCOPED[i]   1 for a scope tag whose every token is in the table
+#   B_SCOPEBAD[i] 1 for a scope tag with an empty list or an unknown token
+#   B_SCOPE[i]    ` <kind> <kind> ` for a scoped bullet, empty otherwise
+#   B_SCOPETAG[i] the canonical scope tag, or a scope-unknown tag as written
+B_LINE=(); B_TAG=(); B_TEXT=(); B_BODY=(); B_RAW=(); B_CANON=()
+B_SCOPED=(); B_SCOPEBAD=(); B_SCOPE=(); B_SCOPETAG=()
 parse() {
-  local file="$1" line n=0 open=0 k=-1 rest
-  B_LINE=(); B_TAG=(); B_TEXT=(); B_BODY=(); B_RAW=()
+  local file="$1" line n=0 open=0 k=-1 rest tagtxt after list scoped
+  B_LINE=(); B_TAG=(); B_TEXT=(); B_BODY=(); B_RAW=(); B_CANON=()
+  B_SCOPED=(); B_SCOPEBAD=(); B_SCOPE=(); B_SCOPETAG=()
   [ -f "$file" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
@@ -179,31 +288,67 @@ parse() {
         rest="${line#- }"
         B_LINE[$k]=$n
         B_RAW[$k]="$line"$'\n'
+        B_SCOPED[$k]=0; B_SCOPEBAD[$k]=0; B_SCOPE[$k]=""; B_SCOPETAG[$k]=""
+        # A scope tag runs to the first `]`, and one space follows it.
+        scoped=0
         case "$rest" in
-          "$TAG_U "*) B_TAG[$k]=u; rest="${rest#"$TAG_U "}" ;;
-          "$TAG_I "*) B_TAG[$k]=i; rest="${rest#"$TAG_I "}" ;;
-          "["*"]"*) B_TAG[$k]=m ;;
-          *) B_TAG[$k]=n ;;
+          "$TAG_SCOPE_OPEN"*"]"*)
+            tagtxt="${rest%%]*}]"
+            after="${rest#"$tagtxt"}"
+            case "$after" in " "*) scoped=1 ;; esac ;;
         esac
+        if [ "$scoped" = 1 ]; then
+          B_TAG[$k]=u
+          list="${tagtxt#"$TAG_SCOPE_OPEN"}"
+          scope_parse "${list%]}"
+          if [ "$SP_OK" = 1 ]; then
+            B_SCOPED[$k]=1; B_SCOPE[$k]=" $SP_KINDS "; B_SCOPETAG[$k]="$TAG_SCOPE_OPEN$SP_TOKENS]"
+          else
+            B_SCOPEBAD[$k]=1; B_SCOPETAG[$k]="$tagtxt"
+          fi
+          rest="${after# }"
+        else
+          case "$rest" in
+            "$TAG_U "*) B_TAG[$k]=u; rest="${rest#"$TAG_U "}" ;;
+            "$TAG_I "*) B_TAG[$k]=i; rest="${rest#"$TAG_I "}" ;;
+            "["*"]"*) B_TAG[$k]=m ;;
+            *) B_TAG[$k]=n ;;
+          esac
+        fi
         B_TEXT[$k]="$rest"
-        B_BODY[$k]="- $rest"$'\n' ;;
+        B_BODY[$k]="- $rest"$'\n'
+        if [ "${B_SCOPED[$k]}" = 1 ]; then
+          B_CANON[$k]="- ${B_SCOPETAG[$k]} $rest"$'\n'
+        elif [ "${B_SCOPEBAD[$k]}" = 1 ]; then
+          B_CANON[$k]="$line"$'\n'
+        else
+          B_CANON[$k]="${B_BODY[$k]}"
+        fi ;;
       ''|[[:space:]]*)
         [ "$open" = 1 ] || continue
         B_RAW[$k]="${B_RAW[$k]}$line"$'\n'
-        B_BODY[$k]="${B_BODY[$k]}$line"$'\n' ;;
+        B_BODY[$k]="${B_BODY[$k]}$line"$'\n'
+        B_CANON[$k]="${B_CANON[$k]}$line"$'\n' ;;
       *) open=0 ;;
     esac
   done < "$file"
 }
 
-# Totals over the parsed bullets.
-N_U=0; N_I=0; N_N=0; N_M=0; BYTES_U=0; BYTES_I=0; BLOCK=""
+# Totals over the parsed bullets. BLOCK is every `[무인]` bullet, tags removed
+# (what a stage kind outside the token table carries); CANON is the canonical
+# block, byte for byte BLOCK when no bullet carries a scope tag.
+N_U=0; N_I=0; N_N=0; N_M=0; BYTES_U=0; BYTES_I=0; BLOCK=""; CANON=""
+N_SCOPED=0; N_SCOPEBAD=0
 tally() {
   local k=0
-  N_U=0; N_I=0; N_N=0; N_M=0; BYTES_U=0; BYTES_I=0; BLOCK=""
+  N_U=0; N_I=0; N_N=0; N_M=0; BYTES_U=0; BYTES_I=0; BLOCK=""; CANON=""
+  N_SCOPED=0; N_SCOPEBAD=0
   while [ "$k" -lt "${#B_LINE[@]}" ]; do
     case "${B_TAG[$k]}" in
-      u) N_U=$((N_U + 1)); BLOCK="$BLOCK${B_BODY[$k]}" ;;
+      u)
+        N_U=$((N_U + 1)); BLOCK="$BLOCK${B_BODY[$k]}"; CANON="$CANON${B_CANON[$k]}"
+        [ "${B_SCOPED[$k]}" = 0 ] || N_SCOPED=$((N_SCOPED + 1))
+        [ "${B_SCOPEBAD[$k]}" = 0 ] || N_SCOPEBAD=$((N_SCOPEBAD + 1)) ;;
       i) N_I=$((N_I + 1)); BYTES_I=$((BYTES_I + ${#B_BODY[$k]})) ;;
       n) N_N=$((N_N + 1)) ;;
       m) N_M=$((N_M + 1)) ;;
@@ -211,6 +356,51 @@ tally() {
     k=$((k + 1))
   done
   BYTES_U=${#BLOCK}
+}
+
+# kind_block <gate kind> — sets KB to the block that kind carries (every
+# `[무인]` bullet without a scope, and every scoped bullet that reaches the
+# kind, tags removed, in source order) and KN to its bullet count.
+KB=""; KN=0
+kind_block() {
+  local k=0
+  KB=""; KN=0
+  while [ "$k" -lt "${#B_LINE[@]}" ]; do
+    if [ "${B_TAG[$k]}" = u ]; then
+      case "${B_SCOPED[$k]}:${B_SCOPE[$k]}" in
+        0:*|*" $1 "*) KB="$KB${B_BODY[$k]}"; KN=$((KN + 1)) ;;
+      esac
+    fi
+    k=$((k + 1))
+  done
+}
+
+# token_kind <token> — the first gate kind of a token, which only that token
+# reaches, so its block is the token's block.
+token_kind() { local ks; ks=$(token_kinds "$1"); printf '%s' "${ks%% *}"; }
+
+# carried_max — sets MAXB and MAXK: the largest block a gate kind of the token
+# table carries, a tie going to the kind the table names first; with no scoped
+# bullet, the whole block and `all`.
+MAXB=0; MAXK=all
+carried_max() {
+  local k=0 any=0 kind
+  while [ "$k" -lt "${#B_LINE[@]}" ]; do
+    if [ "${B_TAG[$k]}" = u ] && [ "${B_SCOPED[$k]}" = 1 ]; then any=1; break; fi
+    k=$((k + 1))
+  done
+  if [ "$any" = 0 ]; then MAXB=${#BLOCK}; MAXK=all; return 0; fi
+  MAXB=-1; MAXK=""
+  for kind in $SCOPE_KINDS; do
+    kind_block "$kind"
+    if [ "${#KB}" -gt "$MAXB" ]; then MAXB=${#KB}; MAXK="$kind"; fi
+  done
+}
+
+carried_line() {
+  carried_max
+  printf 'stage rules: carried max=%s kind=%s alert=%s scope-unknown=%s\n' \
+    "$MAXB" "$MAXK" "$ALERT_BYTES" "$N_SCOPEBAD"
 }
 
 tagged() { [ $((N_U + N_I)) -gt 0 ]; }
@@ -227,7 +417,7 @@ status_line() {
 default_source() { printf '%s/CLAUDE.md' "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"; }
 
 cmd_extract() {
-  local source="" outdir="" sha tmp ptmp
+  local source="" outdir="" sha tmp ptmp kind
   while [ $# -gt 0 ]; do
     case "$1" in
       --source) [ $# -ge 2 ] || die_usage "--source needs a file"; source="$2"; shift 2 ;;
@@ -242,18 +432,26 @@ cmd_extract() {
   parse "$source"
   tally
   if [ -z "$outdir" ]; then
-    if tagged; then printf '%s' "$BLOCK"; else printf '%s\n' "$LEGACY_LINE"; fi
+    if tagged; then printf '%s' "$CANON"; else printf '%s\n' "$LEGACY_LINE"; fi
     return 0
   fi
   umask 077
   mkdir -p "$outdir" || die_usage "extract: cannot create $outdir"
   ptmp=$(mktemp "$outdir/.current.XXXXXX") || die_usage "extract: cannot write in $outdir"
   if tagged; then
-    sha=$(printf '%s' "$BLOCK" | sha_stdin)
-    # The snapshot before the pointer: a pointer never names a missing file.
+    sha=$(printf '%s' "$CANON" | sha_stdin)
+    # The snapshots before the pointer: a pointer never names a missing file.
     tmp=$(mktemp "$outdir/.block.XXXXXX") || { rm -f "$ptmp"; die_usage "extract: cannot write in $outdir"; }
     printf '%s' "$BLOCK" > "$tmp"
     mv -f "$tmp" "$outdir/$sha.md"
+    if [ "$N_SCOPED" -gt 0 ]; then
+      for kind in $SCOPE_KINDS; do
+        kind_block "$kind"
+        tmp=$(mktemp "$outdir/.block.XXXXXX") || { rm -f "$ptmp"; die_usage "extract: cannot write in $outdir"; }
+        printf '%s' "$KB" > "$tmp"
+        mv -f "$tmp" "$outdir/$sha.$kind.md"
+      done
+    fi
     printf '%s %s\n' "$sha" "$source" > "$ptmp"
   else
     printf 'legacy untagged\n' > "$ptmp"
@@ -262,6 +460,7 @@ cmd_extract() {
   # lost the race leaves it as it is.
   mv -n "$ptmp" "$outdir/current" 2>/dev/null || true
   [ ! -e "$ptmp" ] || rm -f "$ptmp"
+  if tagged; then carried_line; fi
   status_line
 }
 
@@ -282,7 +481,7 @@ credential_hits() {
 }
 
 cmd_status() {
-  local source="" map line k hits ws=0
+  local source="" map line k hits ws=0 tok alert=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --source) [ $# -ge 2 ] || die_usage "--source needs a file"; source="$2"; shift 2 ;;
@@ -308,8 +507,25 @@ cmd_status() {
   fi
   printf 'unattended: %s bullet(s), %s bytes, about %s tokens\n' "$N_U" "$BYTES_U" "$(tokens_of "$BYTES_U")"
   printf 'interactive: %s bullet(s), %s bytes\n' "$N_I" "$BYTES_I"
-  if [ "$BYTES_U" -gt "$ALERT_BYTES" ]; then
-    printf 'alert: the [무인] block is %s bytes, past %s — every stage carries it\n' "$BYTES_U" "$ALERT_BYTES"
+  if [ "$N_SCOPED" -gt 0 ]; then
+    printf 'scoped: %s bullet(s)\n' "$N_SCOPED"
+    for tok in $SCOPE_TOKENS; do
+      kind_block "$(token_kind "$tok")"
+      printf 'carried %s: %s bullet(s), %s bytes\n' "$tok" "$KN" "${#KB}"
+    done
+    kind_block lead-fix
+    printf 'carried lead-fix: %s bullet(s), %s bytes\n' "$KN" "${#KB}"
+    printf 'carried other kinds: %s bytes\n' "$BYTES_U"
+  fi
+  carried_max
+  if [ "$N_SCOPED" -eq 0 ]; then
+    if [ "$BYTES_U" -gt "$ALERT_BYTES" ]; then
+      alert=1
+      printf 'alert: the [무인] block is %s bytes, past %s — every stage carries it\n' "$BYTES_U" "$ALERT_BYTES"
+    fi
+  elif [ "$MAXB" -gt "$ALERT_BYTES" ]; then
+    alert=1
+    printf 'alert: the largest block a stage kind carries is %s bytes (%s), past %s\n' "$MAXB" "$MAXK" "$ALERT_BYTES"
   fi
   k=0
   while [ "$k" -lt "${#B_LINE[@]}" ]; do
@@ -348,6 +564,21 @@ cmd_status() {
   if [ "$ws" = 0 ]; then
     printf '  - add a line `workspace<TAB><absolute path>` to the host map to keep a workspace instruction file out of the stages\n'
   fi
+  if [ "$alert" = 1 ]; then
+    printf '  - bash <plugin root>/orchestrator/stage-rules.sh scope-propose --source %s --out ~/.config/cc-cmds/stage-rules.scope-proposed.md\n' "$source"
+  fi
+  if [ "$N_SCOPEBAD" -gt 0 ]; then
+    printf '  - fix the scope of each scope-unknown bullet; until then it reaches every stage kind\n'
+  fi
+  # Last, because the edit hook cuts this output at a line boundary: a list
+  # that grows with the bullets must not push the alert or `next:` out.
+  k=0
+  while [ "$k" -lt "${#B_LINE[@]}" ]; do
+    if [ "${B_SCOPEBAD[$k]}" = 1 ]; then
+      printf 'scope-unknown line %s: %s\n' "${B_LINE[$k]}" "$(prefix40 "${B_SCOPETAG[$k]} ${B_TEXT[$k]}")"
+    fi
+    k=$((k + 1))
+  done
   return 0
 }
 
@@ -452,6 +683,108 @@ cmd_migrate() {
     printf 'recommend line %s: %s — the plugin policy already bans every notification, and the stages do not need this bullet\n' "$banner" "$TAG_I"
   fi
   printf 'total: unattended=%s bytes=%s interactive=%s bytes=%s untagged=%s\n' "$n_u" "$b_u" "$n_i" "$b_i" "$n_n"
+  mv -f "$tmp" "$out"
+  printf 'proposal: %s (the source is unchanged)\n' "$out"
+}
+
+cmd_scope_propose() {
+  local source="" out="" hints="" line n=0 pat cols toks i k bad=0 tmp eol open
+  local tag matched tokset note tok
+  local -a hp ht
+  hp=(); ht=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --source) [ $# -ge 2 ] || die_usage "--source needs a file"; source="$2"; shift 2 ;;
+      --out) [ $# -ge 2 ] || die_usage "--out needs a file"; out="$2"; shift 2 ;;
+      --hints) [ $# -ge 2 ] || die_usage "--hints needs a file"; hints="$2"; shift 2 ;;
+      *) die_usage "scope-propose: unknown argument: $1" ;;
+    esac
+  done
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    die_usage "scope-propose: refusing under CC_PIPELINE_RUN_ID — scoping the global instruction file is the person's disposition, not a run's"
+  fi
+  [ -n "$source" ] && [ -n "$out" ] || die_usage "scope-propose: --source and --out are both required"
+  [ -n "$hints" ] || hints="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/stage-rules-scope-hints.tsv"
+  [ -f "$source" ] || die_usage "scope-propose: source not found: $source"
+  [ -f "$hints" ] && [ -r "$hints" ] || die_usage "scope-propose: hints not readable: $hints"
+  if [ -e "$out" ] && [ "$source" -ef "$out" ]; then
+    die_usage "scope-propose: --out is the source itself: $out — the source is never written"
+  fi
+  # The hints first, every bad row reported: a proposal from a broken table is
+  # never written.
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    [ "$n" -gt 1 ] || continue
+    pat="${line%%"$TAB"*}"
+    case "$line" in *"$TAB"*) cols="${line#*"$TAB"}"; toks="${cols%%"$TAB"*}" ;; *) toks="" ;; esac
+    if [ -z "$pat" ]; then
+      printf 'stage-rules: scope-propose: hints line %s: empty pattern\n' "$n" >&2; bad=1; continue
+    fi
+    scope_parse "$toks"
+    if [ "$SP_OK" != 1 ]; then
+      printf 'stage-rules: scope-propose: hints line %s: a token outside the table, or none\n' "$n" >&2; bad=1; continue
+    fi
+    hp[${#hp[@]}]="$pat"; ht[${#ht[@]}]="$SP_TOKENS"
+  done < "$hints"
+  [ "$bad" = 0 ] || exit 2
+  parse "$source"
+  tally
+  tmp=$(mktemp "$(dirname "$out")/.stage-rules-scope.XXXXXX") \
+    || die_usage "scope-propose: cannot write beside $out"
+  NEW_TAG=()
+  k=0
+  while [ "$k" -lt "${#B_LINE[@]}" ]; do
+    NEW_TAG[$k]=""
+    if [ "${B_TAG[$k]}" != u ]; then k=$((k + 1)); continue; fi
+    if [ "${B_SCOPED[$k]}" = 1 ]; then
+      tag="${B_SCOPETAG[$k]}"; note="already scoped"
+    elif [ "${B_SCOPEBAD[$k]}" = 1 ]; then
+      tag="${B_SCOPETAG[$k]}"; note="scope unknown"
+    else
+      matched=""; tokset=""; i=0
+      while [ "$i" -lt "${#hp[@]}" ]; do
+        case "${B_BODY[$k]}" in
+          *"${hp[$i]}"*) matched="${matched:+$matched; }${hp[$i]}"; tokset="${tokset:+$tokset,}${ht[$i]}" ;;
+        esac
+        i=$((i + 1))
+      done
+      if [ -n "$tokset" ]; then
+        scope_parse "$tokset"
+        tag="$TAG_SCOPE_OPEN$SP_TOKENS]"; note="$matched"
+        NEW_TAG[$k]="$tag"
+        # The bullet is read from here on as the proposal scopes it.
+        B_SCOPED[$k]=1; B_SCOPE[$k]=" $SP_KINDS "
+      else
+        tag="$TAG_U"; note="no hint"
+      fi
+    fi
+    printf 'line %s\t%s\t%s\t%s bytes\n' "${B_LINE[$k]}" "$tag" "$note" "${#B_BODY[$k]}"
+    k=$((k + 1))
+  done
+  for tok in $SCOPE_TOKENS; do
+    kind_block "$(token_kind "$tok")"
+    printf 'kind %s: %s bytes\n' "$tok" "${#KB}"
+  done
+  kind_block lead-fix
+  printf 'kind lead-fix: %s bytes\n' "${#KB}"
+  carried_max
+  printf 'largest: %s bytes (%s)\n' "$MAXB" "$MAXK"
+  # The proposal is the source byte for byte except the first line of each
+  # bullet scoped above.
+  k=-1; open=0
+  while :; do
+    if IFS= read -r line; then eol=$'\n'
+    elif [ -n "$line" ]; then eol=''
+    else break
+    fi
+    case "$line" in
+      "- "*)
+        k=$((k + 1)); open=1
+        if [ -n "${NEW_TAG[$k]}" ]; then line="- ${NEW_TAG[$k]} ${line#"- $TAG_U "}"; fi ;;
+    esac
+    printf '%s%s' "$line" "$eol" >> "$tmp"
+  done < "$source"
+  [ -e "$tmp" ] || : > "$tmp"
   mv -f "$tmp" "$out"
   printf 'proposal: %s (the source is unchanged)\n' "$out"
 }
@@ -739,12 +1072,13 @@ cmd_enforcement() {
   printf 'dead means:\n%s' "${deads:-  (none)$NL}"
 }
 
-[ $# -ge 1 ] || die_usage "usage: stage-rules.sh extract|status|migrate|enforcement ..."
+[ $# -ge 1 ] || die_usage "usage: stage-rules.sh extract|status|migrate|scope-propose|enforcement ..."
 mode="$1"; shift
 case "$mode" in
   extract) cmd_extract "$@" ;;
   status) cmd_status "$@" ;;
   migrate) cmd_migrate "$@" ;;
+  scope-propose) cmd_scope_propose "$@" ;;
   enforcement) cmd_enforcement "$@" ;;
-  *) die_usage "unknown mode: $mode (extract|status|migrate|enforcement)" ;;
+  *) die_usage "unknown mode: $mode (extract|status|migrate|scope-propose|enforcement)" ;;
 esac

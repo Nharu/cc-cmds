@@ -1,3 +1,4 @@
--R fx/repo pr list --head seg/S1 --json number,headRefOid	0	list-S1.json
+-R fx/repo pr list --head seg/S1 --json number,headRefOid,baseRefName	0	list-S1.json
 -R fx/repo pr checks 11	0	checks-11.txt
+api repos/fx/repo/rules/branches/main	0	rules-main.json
 -R fx/repo pr checks 11 --required	0	checks-11.txt

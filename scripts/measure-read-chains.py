@@ -3,8 +3,14 @@
 have been batched into fewer requests.
 
     measure-read-chains.py --runs-root DIR [--since YYYY-MM-DD] [--until YYYY-MM-DD]
-                           [--min-plugin-version X.Y.Z] [--names-file FILE]
+                           [--min-plugin-version X.Y.Z] [--max-plugin-version X.Y.Z]
+                           [--names-file FILE] [--audit-findings FILE ...]
+                           [--baseline-write solo|discuss=FILE]
                            [--json [--sample N --seed S] [--out FILE]]
+    measure-read-chains.py --runs-root DIR --judge [--window CHANGE=FILE ...]
+                           [--baseline FILE] [--audit-findings FILE ...]
+                           [--released discuss-lead=X.Y.Z@YYYY-MM-DD]
+                           [--as-of YYYY-MM-DD] [--json [--out FILE]]
     measure-read-chains.py --render FILE [--samples]
     measure-read-chains.py --agreement VERDICTS FILE [FILE ...]
 
@@ -23,8 +29,10 @@ happens to hold run history):
                    the run's UTC date for `--since` and `--until` (both
                    inclusive); a run without a readable one is skipped by
                    either. `plugin/cc-cmds/.claude-plugin/plugin.json` gives the
-                   plugin version for `--min-plugin-version`; a run without one
-                   is skipped by it. `--names-file` names the runs to read,
+                   plugin version for `--min-plugin-version` (that version and
+                   above) and `--max-plugin-version` (below that version, the
+                   version itself excluded); a run without one is skipped by
+                   either. `--names-file` names the runs to read,
                    one directory name per line (surrounding whitespace and
                    blank lines ignored); every other run is skipped and
                    counted, and it narrows the other filters, never widens
@@ -42,7 +50,12 @@ happens to hold run history):
                    the `session_id` its stream carries; when one session id has
                    rows of several kinds, the row whose `스테이지` and `실행
                    버전` match the log's name decides. A log with no row is
-                   counted under `unclassified`.
+                   counted under `unclassified`. The same rows give each
+                   attempt its `종단 부류` (below, distributions).
+  manifest         `<run directory name>.plan.md` beside the ledger; its
+                   `**설계 문서**:` line names the design document the audit
+                   findings are mapped by.
+  halt records     every file under the run's `halt/` and its subdirectories.
 
 Requests, calls and chains. Only the lead's records count — a record without a
 `parent_tool_use_id`; a member's records enter no chain figure and no source
@@ -202,9 +215,186 @@ record, as for the lead.
                                    the result) and `rho_est` (requests /
                                    (tool_calls / 2.741), 2.741 being the
                                    calls per chain request of the frozen
-                                   design window)
+                                   design window), with the fields below
 
 The two medians take the same attempt logs as the averages' denominator.
+
+Delegate return. A delegate's return point is the first lead record (no
+`parent_tool_use_id`) of type `system`, subtype `task_notification`, whose
+`tool_use_id` is the delegate's `Agent` call id; its time is the record's
+`timestamp`, else its `written_at`. Without one, a background delegate returns
+at its own last record (`parent_tool_use_id` the call id) and a foreground one
+at the call's result. A background Bash notification, and the second
+notification of a `SendMessage` resume (another `tool_use_id`), name no `Agent`
+call and are no return point. A delegate is background when its call's input
+has `run_in_background: true` or its result starts `Async agent launched`. Each
+delegate entry also carries:
+
+  background                       as above
+  return_source                    `notification`, `delegate-end`, `tool_result`,
+                                   or null with no return point
+  wall_seconds                     the notification's `usage.duration_ms` /
+                                   1000, else the return point's time minus the
+                                   call record's time
+  idle_seconds                     the first record time of the first lead
+                                   request after the return point minus that of
+                                   the lead request before it
+  gate_calls                       the delegate's `Bash` calls whose first word
+                                   ends in `/orchestrator/gate.sh` and that have
+                                   a second word, whatever the subcommand
+                                   (`bash <path>/gate.sh ...` is not one)
+  gate_seconds                     the sum over those calls of their result
+                                   record's time minus the call record's time
+  next_lead_cache_creation         the cache creation of the first lead request
+                                   whose first record comes after the return
+                                   point's line
+  next_lead_cache_creation_at_result  the same after the call's result line
+  undecided_count                  the lines starting with `미정` in the report
+                                   body: the first lead user text after the
+                                   call's result (foreground) or after the
+                                   delegate's notification (background); null
+                                   when there is none
+  post_return_lead_read_requests   the read-only lead requests from the return
+                                   point up to the next lead request that is
+                                   not read-only
+
+Return figures per row, over the `Explore` and `web-fetch` delegates:
+
+  cold_return_n                    those with a return point
+  cold_returns, cold_return_pct    those whose next_lead_cache_creation is above
+                                   60,000, as a count and over cold_return_n
+  cold_returns_at_result, cold_return_pct_at_result
+                                   the same with
+                                   next_lead_cache_creation_at_result
+  cold_return_pct_background, cold_return_pct_foreground
+                                   cold_return_pct split by mode
+  rho_est_median                   the median of their rho_est
+  delegate_wall_seconds_p90        the nearest-rank 90th percentile of their
+                                   wall_seconds
+  delegate_wall_over_240_pct       those with wall_seconds above 240 over those
+                                   with one
+
+Absorption, start chains, compactions and skill reads per row:
+
+  absorbed_chain_share             A / (chain_requests + A), A the tool calls
+                                   of the `Explore` and `web-fetch` delegates /
+                                   2.741, background or foreground alike
+  absorbed_call_share              those delegate tool calls / (those calls +
+                                   the lead calls of chain requests)
+  no_start_chain_stage_pct         stages whose first chain starts after the
+                                   third lead request (index above 2), a stage
+                                   without a chain included, over stages
+  lead_weighted_cache_units_per_stage  0.1 * lead cache read + 1.25 * lead
+                                   cache creation, per stage
+  compactions_per_stage            lead `system` / `compact_boundary` records
+                                   per stage
+  skill_read_requests_entry        skill read requests carrying a skill read of
+                                   a file the attempt had not read before, per
+                                   stage (a request with a first read and a
+                                   re-read is entry)
+  skill_read_requests_recovery     the other skill read requests, per stage;
+                                   entry + recovery is
+                                   skill_read_requests_per_stage
+  skill_read_chars_entry, skill_read_chars_recovery
+                                   the result characters of those requests'
+                                   skill reads, per stage
+  skill_read_requests_max          the largest skill_read_requests of a stage
+  recovery_requests_per_compaction recovery requests / compactions (null with
+                                   none)
+  eligible_stages                  attempt logs with 60 or more lead requests
+
+Distributions per row:
+
+  abnormal_terminal_share          attempts whose ledger row is neither `정상
+                                   완료` nor an `의도된 park` followed by a row
+                                   of the same kind and `스테이지` with a larger
+                                   `실행 버전` ending `정상 완료`, over the
+                                   attempts with a row (`_n`; `_count` the
+                                   numerator). The row is paired by
+                                   (`스테이지`, `실행 버전`), never by session
+                                   id; a later attempt only settles a park.
+  ladder_unsettled_per_stage, ladder_unsettled_open_share
+                                   the same count, over the same attempts:
+                                   those that wrote a halt record whose
+                                   `**스텝**` holds `ladder-unsettled` and whose
+                                   `종단 부류` is not `정상 완료` (`_n`, `_count`).
+                                   A halt record is a file under `halt/` ending
+                                   `.md` whose first line is the
+                                   `cc-pipeline-halt v1` header with a writer
+                                   other than `gate`; its `stage=<stage>#<n>`
+                                   pairs it with the ledger row of `스테이지`
+                                   <stage> and `실행 버전` <n>. Unpaired records
+                                   and records renamed `*.malformed` are not
+                                   counted; their counts are in the scope. The
+                                   record path is one per attempt, so a later
+                                   halt of the same attempt hides an earlier one.
+  audit_findings_mean, audit_findings_max
+                                   over the distinct runs of the row's attempts
+                                   that map to an audit finding count (`_n`):
+                                   the manifest's `설계 문서` value becomes the
+                                   document key — the value itself when it does
+                                   not start with `/`, else the path relative to
+                                   the nearest directory above it holding
+                                   `.git`, or the path without its leading `/`
+                                   — and its slug (`.md` stripped, `/` replaced
+                                   by `-`) is matched with the report names of
+                                   every `--audit-findings` file (the output of
+                                   `scripts/measure-audit-findings.sh`) less
+                                   `.md` and a trailing `.<run id>`. The report
+                                   carrying the run's own id wins, then the one
+                                   without an id, then the latest other id. A
+                                   missing-fence report or no report maps to no
+                                   value; with no `--audit-findings` both are
+                                   null.
+
+Judgment. `--judge` reads the runs the `--window` lists name (narrowed by the
+other filters) and prints every id of the threshold table with `id`, `change`,
+`row`, `field`, `comparator`, `threshold`, `value`, `n` and `verdict` (`통과`,
+`넘음`, `샘플부족`, `판정불가`, `산출불가`), the per-row diagnostics (M1, M2, K
+and the delegate diagnostics, no verdict), the counts of unpaired and renamed
+halt records, and the note that the price-weighted units are comparison units,
+not dollars. `--window delegation-v2=FILE` judges the `design/solo` attempts of
+the listed runs, `--window discuss-lead=FILE` the `design/discuss` attempts of
+them with 60 or more lead requests; a list is a run name file as for
+`--names-file`, and an attempt's arm is its run's. The targets' `design` row is
+the union of the attempts the given windows keep. A change is `샘플부족` with
+no window, or below 50 solo stages and 60 delegates with a return point
+(`delegation-v2`) or 5 eligible discuss stages (`discuss-lead`); the targets
+follow their row's change, the `design` row every given window. With
+`--released discuss-lead=V@D` and `--as-of D2`, a short discuss window is
+`판정불가` from the 61st day after D; without `--as-of` it stays `샘플부족`.
+A value or a threshold that cannot be computed is `산출불가`. Thresholds are
+the table in the code: fixed values for the targets, 기준 1-4, DC1 and DC2, and
+for G1-G3 and DC3-DC5 a formula over the `--baseline` object's `solo` or
+`discuss` row (DC4 falls back to 34 when that row has no audit_findings_max).
+The judgment exits 0.
+
+Baseline file. `--baseline-write solo=FILE` writes the `design/solo` row of the
+run's range, `--baseline-write discuss=FILE` the row of the eligible
+`design/discuss` attempts, in the `--json` row form, at that name of a JSON
+object in FILE, keeping the other name (an empty FILE, such as one `mktemp`
+made, holds no name yet); the normal output is printed as well.
+`--baseline FILE` reads that object.
+
+Judgment inputs, made in this order (the fixture case of the test follows it):
+(1) 런 루트는 런 디렉터리들의 부모 `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run`
+    이고, 원장은 각 런 디렉터리의 `ledger-path` 가 적는 파일, 매니페스트는 그
+    원장과 같은 디렉터리의 `<런 id>.plan.md`, 정지 기록은 런 디렉터리의 `halt/`
+    와 그 하위 디렉터리다.
+(2) 판정 창 목록은 그 슬라이스가 실린 플러그인 버전 이상의 런 이름을 날짜 순으로
+    적어, 거름 뒤 값이 샘플 하한에 닿을 때까지 변경마다 한 파일로 만든다.
+(3) 감사 지적 파일은 판정 창과 기준 런의 매니페스트가 가리키는 설계 문서마다 그
+    문서의 `<base>` 아래 `docs/design-audit` 을 `scripts/measure-audit-findings.sh`
+    에 주어 낸다. `<base>` 는 문서가 레포 안에 있으면 그 레포의 메인 워크트리
+    루트, 아니면 문서의 디렉터리다.
+(4) 기준선 파일은 `--baseline-write` 로 `solo`(`--min-plugin-version 3.76.0
+    --max-plugin-version 3.80.1`)와 `discuss`(세 기준 런의 이름 목록
+    `--names-file`)를 두 번 써 만들고, PR 본문 값과 같은지 본다.
+(5) `python3 scripts/measure-read-chains.py --runs-root <런 루트> --window
+    <변경>=<목록 파일> --judge --baseline <기준선 파일> --audit-findings <감사
+    지적 파일>...` 을 돌리고, 토론 판정에는 `--released discuss-lead=<버전>@<날짜>
+    --as-of <날짜>` 를 더한다. park 와 재진입의 짝은 입력 파일이 아니라 원장에서
+    스크립트가 짓는다.
 
 A value that cannot be computed is null in JSON and `-` in the table.
 
@@ -252,9 +442,10 @@ the counts of `기계 독립·리드 의존` and `기계 의존·리드 독립`.
 duplicate or unknown id, or any other value, is a usage error. Neither reads
 run history.
 
-Exit codes: 0 when at least one run was read or `--render` / `--agreement`
-finished, 1 when no run was read (the table or object is still printed), 2 for
-a usage error. It creates no file except the one `--out` names.
+Exit codes: 0 when at least one run was read, or `--judge`, `--render` or
+`--agreement` finished, 1 when no run was read (the table or object is still
+printed), 2 for a usage error. It creates no file except the ones `--out` and
+`--baseline-write` name.
 """
 import sys
 
@@ -271,6 +462,35 @@ import shlex  # noqa: E402
 from collections import OrderedDict  # noqa: E402
 
 KINDS = ["design", "audit", "reconverge", "implement", "review", "lead-fix"]
+# Delegate kinds whose return the cold-return and absorbed-share figures read.
+EXPLORE_TYPES = ("Explore", "web-fetch")
+# A lead request is cold when its cache creation is above this many tokens.
+COLD_CREATION = 60000
+# A discuss attempt log is eligible from this many lead requests.
+ELIGIBLE_LEAD_REQUESTS = 60
+WALL_LIMIT = 240
+ASYNC_PREFIX = "Async agent launched"
+UNDECIDED = "미정"
+LADDER = "ladder-unsettled"
+NORMAL_END = "정상 완료"
+PARK_END = "의도된 park"
+HALT_RE = re.compile(r"^<!-- cc-pipeline-halt v1;(.*?)-->\s*$")
+MALFORMED_RE = re.compile(r"\.malformed(-\d+)?$")
+RUN_ID_RE = re.compile(r"^\d{8}-[0-9a-f]{8}$")
+DESIGN_DOC_PREFIX = "**설계 문서**:"
+WINDOW_CHANGES = ("delegation-v2", "discuss-lead")
+BASELINE_NAMES = ("solo", "discuss")
+# Sample floors: solo stages and returned delegates of the delegation window,
+# eligible discuss stages of the discuss window, and the days after the discuss
+# release up to which a short window is still `샘플부족`.
+SOLO_STAGE_FLOOR = 50
+DELEGATE_FLOOR = 60
+DISCUSS_STAGE_FLOOR = 5
+DISCUSS_DAYS = 60
+UNIT_NOTE = ("가격 가중 단위(읽기 0.1, 5분 쓰기 1.25)는 비교 단위이며 달러가 아니다")
+LADDER_LIMIT = ("정지 기록 경로가 시도마다 하나라, 같은 시도의 뒤 정지가 앞 기록을 덮으면 "
+                "앞 정지는 세지 못한다")
+PASS, OVER, SHORT, UNDECIDABLE, UNCOMPUTABLE = "통과", "넘음", "샘플부족", "판정불가", "산출불가"
 DEDICATED = {"Read", "Grep", "Glob"}
 ROW_PREFIX = "- `stage-result`"
 LOG_RE = re.compile(r"^(.+)#(\d+)\.json$")
@@ -310,11 +530,15 @@ COUNTS = ["stages", "lead_requests", "single", "read_only", "chains", "chain_req
           "dedicated_reads", "snapshot_calls", "exec_wait_s", "chain_wall_s",
           "untimed_calls", "chain_cache_read_tokens", "skill_read_requests",
           "lead_all_cache_read_tokens", "lead_cache_creation_tokens", "delegate_requests",
-          "delegate_cache_read_tokens", "delegate_cache_creation_tokens", "agent_calls"]
+          "delegate_cache_read_tokens", "delegate_cache_creation_tokens", "agent_calls",
+          "chain_calls", "no_start", "compactions", "skill_entry", "skill_recovery",
+          "skill_entry_chars", "skill_recovery_chars", "eligible", "absorbed_tool_calls",
+          "term_n", "abnormal", "ladder_open"]
 # Per-attempt values kept for the medians: (list key, count key).
 PER_LOG = [("chain_list", "chain_requests"), ("skill_list", "skill_read_requests")]
-# Lists every attempt extends: the delegate entries and the delegate models.
-LISTS = ["delegate_call_list", "delegate_model_list"]
+# Lists every attempt extends: the delegate entries, the delegate models and
+# the (run name, audit finding count) pairs of the attempt's run.
+LISTS = ["delegate_call_list", "delegate_model_list", "audit_list"]
 BUNDLE_HELPER = "/orchestrator/lead-read-set.sh"
 AGENT_TOOL = "Agent"
 # Calls per chain request of the frozen design window (3,300 / 1,204): the
@@ -328,6 +552,52 @@ ARMS = [SOLO, DISCUSS, UNKNOWN_ARM]
 ARM_SKILLS = [(SOLO, "design-solo-unattended"), (DISCUSS, "design-discuss-unattended")]
 # Stage counts of the frozen design window by arm, the fixed mix's weights.
 FIXED_MIX = [(SOLO, 52), (DISCUSS, 3)]
+DESIGN_ROW = "design"
+# The judgment thresholds, one per id: (id, change, row, field, comparator,
+# threshold). A number is fixed; a tuple (op, baseline row, baseline field,
+# constant) is a formula over the baseline object — `max` takes the larger of
+# the baseline value and the constant, `times` multiplies, `plus` adds, and
+# `or` takes the baseline value, or the constant when that value is null.
+THRESHOLDS = [
+    ("목표1", "targets", DESIGN_ROW, "chain_requests_pct", ">", 40.0),
+    ("목표2", "targets", DESIGN_ROW, "chain_requests_median", ">", 18),
+    ("목표3-단독", "targets", SOLO, "skill_read_requests_per_stage", ">", 3),
+    ("목표3-토론", "targets", DISCUSS, "skill_read_requests_per_stage", ">", 3),
+    ("목표3-토론-최대", "targets", DISCUSS, "skill_read_requests_max", ">", 6),
+    ("기준1", "delegation-v2", SOLO, "rho_est_median", ">", 1.3),
+    ("기준2", "delegation-v2", SOLO, "cold_return_pct", ">", 10.0),
+    ("기준3", "delegation-v2", SOLO, "summed_weighted_cache_units_per_stage", ">", 1164000),
+    ("기준4", "delegation-v2", SOLO, "summed_cache_read_tokens_per_stage", ">=", 5716000),
+    ("G1", "delegation-v2", SOLO, "abnormal_terminal_share", ">",
+     ("max", "solo", "abnormal_terminal_share", 0.05)),
+    ("G2", "delegation-v2", SOLO, "audit_findings_mean", ">",
+     ("times", "solo", "audit_findings_mean", 1.2)),
+    ("G3", "delegation-v2", SOLO, "ladder_unsettled_per_stage", ">",
+     ("plus", "solo", "ladder_unsettled_per_stage", 0.02)),
+    ("DC1", "discuss-lead", DISCUSS, "summed_weighted_cache_units_per_stage", ">", 21600000),
+    ("DC2", "discuss-lead", DISCUSS, "compactions_per_stage", ">", 10.6),
+    ("DC3", "discuss-lead", DISCUSS, "abnormal_terminal_share", ">",
+     ("max", "discuss", "abnormal_terminal_share", 0.2)),
+    ("DC4", "discuss-lead", DISCUSS, "audit_findings_mean", ">",
+     ("or", "discuss", "audit_findings_max", 34)),
+    ("DC5", "discuss-lead", DISCUSS, "ladder_unsettled_open_share", ">",
+     ("max", "discuss", "ladder_unsettled_open_share", 0.2)),
+]
+# The denominator a judged field reports as `n`; any other field reports stages.
+ITEM_N = {"cold_return_pct": "cold_return_n",
+          "abnormal_terminal_share": "abnormal_terminal_share_n",
+          "audit_findings_mean": "audit_findings_mean_n",
+          "ladder_unsettled_per_stage": "ladder_unsettled_per_stage_n",
+          "ladder_unsettled_open_share": "ladder_unsettled_open_share_n"}
+# Diagnostics the judgment prints per judged row, without a verdict.
+DIAGNOSTICS = ["absorbed_chain_share", "absorbed_call_share", "no_start_chain_stage_pct",
+               "cold_return_pct_at_result", "cold_return_pct_background",
+               "cold_return_pct_foreground", "delegate_wall_seconds_p90",
+               "delegate_wall_over_240_pct", "lead_weighted_cache_units_per_stage",
+               "skill_read_requests_entry", "skill_read_requests_recovery",
+               "skill_read_chars_entry", "skill_read_chars_recovery",
+               "recovery_requests_per_compaction", "eligible_stages",
+               "ladder_unsettled_per_stage_count", "ladder_unsettled_open_share_count"]
 
 
 class UsageError(Exception):
@@ -387,9 +657,10 @@ def plugin_version(run):
         return None
 
 
-def read_ledger(path):
-    """Session id -> [(kind, stage, attempt)] from the `stage-result` rows."""
-    rows = {}
+def ledger_rows(path):
+    """The fields of every `stage-result` row carrying a `종류`, in ledger order.
+    A row without one (the driver's own rows, a park before dispatch) is not read."""
+    out = []
     text = read_file(path) if path else None
     for line in (text or "").splitlines():
         if not line.startswith(ROW_PREFIX):
@@ -399,10 +670,158 @@ def read_ledger(path):
             if "=" in p:
                 k, v = p.split("=", 1)
                 fl[k.strip()] = v.strip()
+        if fl.get("종류"):
+            out.append(fl)
+    return out
+
+
+def read_ledger(path, rows=None):
+    """Session id -> [(kind, stage, attempt)] from the `stage-result` rows."""
+    by_sid = {}
+    for fl in ledger_rows(path) if rows is None else rows:
         sid = fl.get("세션 id")
-        if sid and fl.get("종류"):
-            rows.setdefault(sid, []).append((fl["종류"], fl.get("스테이지"), fl.get("실행 버전")))
-    return rows
+        if sid:
+            by_sid.setdefault(sid, []).append((fl["종류"], fl.get("스테이지"), fl.get("실행 버전")))
+    return by_sid
+
+
+def attempt_number(s):
+    return int(s) if isinstance(s, str) and s.isdigit() else None
+
+
+def terminal_of(rows, kind, stage, attempt):
+    """(terminal class, settled) of an attempt from its ledger row — the row of
+    the same kind whose `스테이지` and `실행 버전` are the attempt's. Settled is
+    true for `정상 완료`, and for `의도된 park` when a row of the same kind and
+    stage with a larger `실행 버전` is `정상 완료`. (None, None) with no row."""
+    mine = [r for r in rows if r.get("종류") == kind and r.get("스테이지") == stage
+            and r.get("실행 버전") == attempt]
+    if not mine:
+        return None, None
+    term = mine[-1].get("종단 부류")
+    settled = term == NORMAL_END
+    if term == PARK_END:
+        n = attempt_number(attempt)
+        settled = n is not None and any(
+            r.get("종류") == kind and r.get("스테이지") == stage
+            and (attempt_number(r.get("실행 버전")) or 0) > n and r.get("종단 부류") == NORMAL_END
+            for r in rows)
+    return term, settled
+
+
+def read_halts(run):
+    """The halt records under the run's `halt/` and its subdirectories whose
+    first line is the `cc-pipeline-halt v1` header and whose writer is not the
+    gate: [(stage, attempt, ladder)], ladder true when a `**스텝**` line holds
+    `ladder-unsettled`. Also the count of records renamed as malformed."""
+    recs, malformed = [], 0
+    for dirpath, dirnames, files in os.walk(os.path.join(run, "halt")):
+        dirnames.sort()
+        for f in sorted(files):
+            if MALFORMED_RE.search(f):
+                malformed += 1
+                continue
+            if not f.endswith(".md"):
+                continue
+            text = read_file(os.path.join(dirpath, f)) or ""
+            m = HALT_RE.match(text.split("\n", 1)[0])
+            if not m:
+                continue
+            fields = {}
+            for p in m.group(1).split(";"):
+                if "=" in p:
+                    k, v = p.split("=", 1)
+                    fields[k.strip()] = v.strip()
+            if fields.get("writer") == "gate":
+                continue
+            sm = re.match(r"^(.+)#(\d+)$", fields.get("stage") or "")
+            ladder = any(line.startswith("**스텝**") and LADDER in line for line in text.splitlines())
+            recs.append((sm.group(1) if sm else None, sm.group(2) if sm else None, ladder))
+    return recs, malformed
+
+
+def doc_slug(value, manifest_dir):
+    """The slug of a manifest's `설계 문서` value: the document key with `.md`
+    stripped and every `/` replaced by `-`. The value is already the key when it
+    does not start with `/`; an absolute path becomes the path relative to the
+    nearest enclosing directory holding `.git`, or the path without its leading
+    `/` when there is none."""
+    key = value
+    if value.startswith("/"):
+        key = value[1:]
+        d = os.path.dirname(value)
+        while d and d != "/":
+            if os.path.exists(os.path.join(d, ".git")):
+                key = os.path.relpath(value, d)
+                break
+            d = os.path.dirname(d)
+    if key.endswith(".md"):
+        key = key[:-3]
+    return key.replace("/", "-")
+
+
+def run_slug(ledger_path, run_id):
+    """The design document slug the run's manifest names, or None. The manifest
+    is `<run id>.plan.md` beside the ledger."""
+    if not ledger_path:
+        return None
+    mdir = os.path.dirname(ledger_path)
+    for line in (read_file(os.path.join(mdir, run_id + ".plan.md")) or "").splitlines():
+        if line.startswith(DESIGN_DOC_PREFIX):
+            value = line[len(DESIGN_DOC_PREFIX):].strip().strip("`").strip()
+            return doc_slug(value, mdir) if value else None
+    return None
+
+
+def read_audit_findings(paths):
+    """Slug -> {run id or None: unique defect count or None} from the outputs of
+    `scripts/measure-audit-findings.sh`. A report name loses `.md` and a trailing
+    `.<run id>`; None as the key is a report without that suffix, and None as
+    the value is a report on the missing-fence list. A later file wins."""
+    index = {}
+
+    def put(name, value):
+        base = name[:-3] if name.endswith(".md") else name
+        rid = None
+        head, dot, tail = base.rpartition(".")
+        if dot and RUN_ID_RE.match(tail):
+            base, rid = head, tail
+        index.setdefault(base, {})[rid] = value
+
+    for path in paths:
+        text = read_file(path)
+        if text is None:
+            raise UsageError("cannot read the audit findings file: %s" % path)
+        part = None
+        for line in text.splitlines():
+            if line.startswith("doc\t"):
+                part = "rows"
+                continue
+            if line.startswith("# missing-fence"):
+                part = "missing"
+                continue
+            if line.startswith("#") or not line.strip():
+                continue
+            if part == "rows":
+                cells = line.split("\t")
+                put(cells[0], int(cells[1]) if len(cells) > 1 and cells[1].isdigit() else None)
+            elif part == "missing":
+                put(line.strip(), None)
+    return index
+
+
+def audit_value(index, slug, run_id):
+    """The unique defect count of the run's report: the report carrying the
+    run's own id first, then the one without a run id, then the latest one
+    carrying another run id. None when no report maps or it lacks the fence."""
+    reports = index.get(slug) if slug else None
+    if not reports:
+        return None
+    if run_id in reports:
+        return reports[run_id]
+    if None in reports:
+        return reports[None]
+    return reports[sorted(reports)[-1]]
 
 
 def kind_of(rows, sid, stage, attempt):
@@ -429,9 +848,19 @@ def result_text(content):
     return "\n".join(out)
 
 
-def timestamp(o):
-    """Epoch seconds of a record's `timestamp`, or None."""
-    s = o.get("timestamp")
+def record_time(o):
+    """Epoch seconds of a record's `timestamp`, else of its `written_at`, or None."""
+    t = timestamp(o)
+    return t if t is not None else timestamp(o, "written_at")
+
+
+def number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def timestamp(o, key="timestamp"):
+    """Epoch seconds of a record's `timestamp` (or the field `key`), or None."""
+    s = o.get(key)
     m = TS_RE.match(s) if isinstance(s, str) else None
     if not m:
         return None
@@ -633,6 +1062,11 @@ def parse_log(path):
     results = {}           # tool_use id -> (text, timestamp)
     result_ords = {}       # tool_use id -> line of its first result
     delegates = OrderedDict()  # parent tool_use id -> delegate
+    notifs = {}            # tool_use id -> its first lead `task_notification`
+    compacts = []          # lines of the lead's `compact_boundary` records
+    user_texts = []        # (line, text) of the lead's user records holding text
+    parent_last = {}       # parent tool_use id -> (line, time) of its last record
+    dgates = {}            # parent tool_use id -> {"calls": {id: time}, "results": {id: time}}
     parts, pieces, src_ords, src_ends, size = [], [], [], [], 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f):
@@ -647,6 +1081,17 @@ def parse_log(path):
             msg = o.get("message") if isinstance(o.get("message"), dict) else {}
             parent = o.get("parent_tool_use_id")
             if parent:
+                parent_last[parent] = (n, record_time(o))
+                g = dgates.setdefault(parent, {"calls": {}, "results": {}})
+                for b in msg.get("content") if isinstance(msg.get("content"), list) else []:
+                    if not isinstance(b, dict):
+                        continue
+                    if (o.get("type") == "assistant" and b.get("type") == "tool_use"
+                            and b.get("name") == "Bash" and isinstance(b.get("input"), dict)
+                            and gate_argv(b["input"].get("command")) is not None):
+                        g["calls"][b.get("id")] = timestamp(o)
+                    elif o.get("type") == "user" and b.get("type") == "tool_result":
+                        g["results"].setdefault(b.get("tool_use_id"), timestamp(o))
                 if o.get("type") == "assistant" and msg.get("id"):
                     d = delegates.get(parent)
                     if d is None:
@@ -660,11 +1105,24 @@ def parse_log(path):
                     if isinstance(msg.get("model"), str) and msg["model"] not in d["models"]:
                         d["models"].append(msg["model"])
                 continue
+            if o.get("type") == "system":
+                if o.get("subtype") == "task_notification":
+                    tuid = o.get("tool_use_id")
+                    if isinstance(tuid, str) and tuid and tuid not in notifs:
+                        usage = o.get("usage") if isinstance(o.get("usage"), dict) else {}
+                        notifs[tuid] = {"ord": n, "status": o.get("status"),
+                                        "duration_ms": number(usage.get("duration_ms")),
+                                        "tool_uses": int_arg(usage.get("tool_uses")),
+                                        "ts": record_time(o)}
+                elif o.get("subtype") == "compact_boundary":
+                    compacts.append(n)
+                continue
             ts = timestamp(o)
             if o.get("type") == "assistant" and msg.get("id"):
                 r = reqs.get(msg["id"])
                 if r is None:
-                    r = reqs[msg["id"]] = {"ord": n, "calls": [], "cache": None, "creation": None}
+                    r = reqs[msg["id"]] = {"ord": n, "ts": ts, "calls": [], "cache": None,
+                                           "creation": None}
                 fold_usage(r, msg)
                 for b in msg.get("content") or []:
                     if not isinstance(b, dict) or b.get("type") != "tool_use":
@@ -694,12 +1152,16 @@ def parse_log(path):
                     size += len(t) + 1
                     src_ords.append(n)
                     src_ends.append(size)
+                plain = [t for t, tuid in texts if tuid is None]
+                if plain:
+                    user_texts.append((n, "\n".join(plain)))
     reqs = list(reqs.values())
     calls = dict((c["id"], c) for r in reqs for c in r["calls"] if c["id"])
     return {"sid": sid, "reqs": reqs, "results": results, "calls": calls,
             "src": "\n".join(parts) + ("\n" if parts else ""), "src_pieces": pieces,
             "src_ords": src_ords, "src_ends": src_ends, "result_ords": result_ords,
-            "delegates": delegates}
+            "delegates": delegates, "notifs": notifs, "compacts": compacts,
+            "user_texts": user_texts, "parent_last": parent_last, "dgates": dgates}
 
 
 def source_hit(tok, log, k, end):
@@ -807,10 +1269,44 @@ def median(values):
     return (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
+def return_point(log, parent, call, background):
+    """(line, time, source) of a delegate's return, or (None, None, None): the
+    first lead `task_notification` naming the call, else for a background
+    delegate its last record, for a foreground one the call's result."""
+    notif = log["notifs"].get(parent)
+    if notif is not None:
+        return notif["ord"], notif["ts"], "notification"
+    if background and parent in log["parent_last"]:
+        line, t = log["parent_last"][parent]
+        return line, t, "delegate-end"
+    if not background and parent in log["result_ords"]:
+        return log["result_ords"][parent], log["results"][parent][1], "tool_result"
+    return None, None, None
+
+
+def undecided_count(log, anchor):
+    """The lines starting with `미정` in the first lead user text after the line
+    `anchor`, or None when there is no anchor or no such text."""
+    if anchor is None:
+        return None
+    for line, text in log["user_texts"]:
+        if line > anchor:
+            return sum(1 for ln in text.splitlines() if ln.lstrip().startswith(UNDECIDED))
+    return None
+
+
 def delegate_calls(log, c, label):
     """Add the log's delegates to the counts and their entries to the list."""
     reqs, results = log["reqs"], log["results"]
     ords = [r["ord"] for r in reqs]
+
+    def next_request(line):
+        """Index of the first lead request whose first record is after `line`."""
+        if line is None:
+            return None
+        i = bisect.bisect_right(ords, line)
+        return i if i < len(reqs) else None
+
     for parent, d in log["delegates"].items():
         msgs = list(d["msgs"].values())
         read = sum(m["cache"] for m in msgs if m["cache"] is not None)
@@ -823,21 +1319,50 @@ def delegate_calls(log, c, label):
                 c["delegate_model_list"].append(model)
         call = log["calls"].get(parent)
         sub = call["input"].get("subagent_type") if call is not None else None
-        rt = results.get(parent, (None, None))[1]
-        wall = (rt - call["ts"] if call is not None and call["ts"] is not None and rt is not None
-                else None)
-        nxt = None
-        if parent in log["result_ords"]:
-            i = bisect.bisect_right(ords, log["result_ords"][parent])
-            if i < len(reqs):
-                nxt = reqs[i]["creation"]
+        sub = sub if isinstance(sub, str) else None
+        res_text, res_ts = results.get(parent, (None, None))
+        background = call is not None and (
+            call["input"].get("run_in_background") is True
+            or (isinstance(res_text, str) and res_text.startswith(ASYNC_PREFIX)))
+        ret_line, ret_ts, source = return_point(log, parent, call, background)
+        notif = log["notifs"].get(parent)
+        if notif is not None and notif["duration_ms"] is not None:
+            wall = notif["duration_ms"] / 1000.0
+        elif ret_ts is not None and call is not None and call["ts"] is not None:
+            wall = ret_ts - call["ts"]
+        else:
+            wall = None
+        i = next_request(ret_line)
+        nxt = reqs[i]["creation"] if i is not None else None
+        idle = (reqs[i]["ts"] - reqs[i - 1]["ts"]
+                if i and reqs[i]["ts"] is not None and reqs[i - 1]["ts"] is not None else None)
+        post = None
+        if ret_line is not None:
+            post = 0
+            k = i if i is not None else len(reqs)
+            while k < len(reqs) and read_only(reqs[k]):
+                post += 1
+                k += 1
+        j = next_request(log["result_ords"].get(parent))
+        nxt_at = reqs[j]["creation"] if j is not None else None
+        g = log["dgates"].get(parent, {"calls": {}, "results": {}})
+        gate_seconds = sum(g["results"][t] - s for t, s in g["calls"].items()
+                           if s is not None and g["results"].get(t) is not None)
+        anchor = notif["ord"] if background and notif is not None else (
+            None if background else log["result_ords"].get(parent))
         tool_calls = d["tool_calls"]
+        if sub in EXPLORE_TYPES:
+            c["absorbed_tool_calls"] += tool_calls
         c["delegate_call_list"].append(OrderedDict([
             ("id", "%s/%s" % (label, parent) if label else parent),
-            ("subagent_type", sub if isinstance(sub, str) else None),
+            ("subagent_type", sub), ("background", background), ("return_source", source),
             ("requests", len(msgs)), ("tool_calls", tool_calls),
             ("cache_read", read), ("cache_creation", creation),
-            ("wall_seconds", wall), ("next_lead_cache_creation", nxt),
+            ("wall_seconds", wall), ("idle_seconds", idle),
+            ("gate_calls", len(g["calls"])), ("gate_seconds", gate_seconds),
+            ("next_lead_cache_creation", nxt), ("next_lead_cache_creation_at_result", nxt_at),
+            ("undecided_count", undecided_count(log, anchor)),
+            ("post_return_lead_read_requests", post),
             ("rho_est", float(len(msgs)) / (tool_calls / CALLS_PER_CHAIN_REQUEST)
              if tool_calls else None)]))
 
@@ -850,7 +1375,20 @@ def measure(log, run=None, label=None):
     reqs, results = log["reqs"], log["results"]
     untimed = set()
     c["lead_requests"] = len(reqs)
+    c["eligible"] = 1 if len(reqs) >= ELIGIBLE_LEAD_REQUESTS else 0
+    c["compactions"] = len(log["compacts"])
     delegate_calls(log, c, label)
+    seen = set()
+    for r in reqs:
+        skill = [call for call in r["calls"] if skill_read(call, run)]
+        if not skill:
+            continue
+        paths = [os.path.normpath(call["input"]["file_path"]) for call in skill]
+        chars = sum(len(results.get(call["id"], ("", None))[0] or "") for call in skill)
+        part = "skill_entry" if any(p not in seen for p in paths) else "skill_recovery"
+        seen.update(paths)
+        c[part] += 1
+        c[part + "_chars"] += chars
     for r in reqs:
         if r["cache"] is not None:
             c["lead_all_cache_read_tokens"] += r["cache"]
@@ -876,12 +1414,14 @@ def measure(log, run=None, label=None):
                 else:
                     c["exec_wait_s"] += rt - call["ts"]
     chains = chains_of(log)
+    c["no_start"] = 1 if not chains or chains[0]["start"] > 2 else 0
     judged = []
     for ch in chains:
         c["chains"] += 1
         c["chain_requests"] += ch["length"]
         c["reducible_requests"] += ch["length"] - ch["max_depth"]
         for r in reqs[ch["start"]:ch["start"] + ch["length"]]:
+            c["chain_calls"] += len(r["calls"])
             if r["cache"] is not None:
                 c["chain_cache_read_tokens"] += r["cache"]
             timed = []
@@ -970,6 +1510,60 @@ def finish(a):
     k["summed_cache_creation_tokens_per_stage"] = per_stage(summed_creation(a), a)
     k["summed_weighted_cache_units_per_stage"] = per_stage(weighted_units(a), a)
     k["agent_calls"] = a["agent_calls"]
+    stages = a["stages"]
+    explore = [d for d in a["delegate_call_list"] if d["subagent_type"] in EXPLORE_TYPES]
+    returned = [d for d in explore if d["return_source"] is not None]
+
+    def cold(ds, field="next_lead_cache_creation"):
+        return sum(1 for d in ds if (d[field] or 0) > COLD_CREATION)
+
+    k["cold_return_n"] = len(returned)
+    k["cold_returns"] = cold(returned)
+    k["cold_return_pct"] = pct(cold(returned), len(returned))
+    k["cold_returns_at_result"] = cold(returned, "next_lead_cache_creation_at_result")
+    k["cold_return_pct_at_result"] = pct(k["cold_returns_at_result"], len(returned))
+    for mode, flag in (("background", True), ("foreground", False)):
+        ds = [d for d in returned if d["background"] is flag]
+        k["cold_return_pct_" + mode] = pct(cold(ds), len(ds))
+    k["rho_est_median"] = median([d["rho_est"] for d in explore if d["rho_est"] is not None])
+    walls = sorted(d["wall_seconds"] for d in explore if d["wall_seconds"] is not None)
+    k["delegate_wall_seconds_p90"] = (walls[max(0, -(-len(walls) * 9 // 10) - 1)]
+                                      if walls else None)
+    k["delegate_wall_over_240_pct"] = pct(sum(1 for w in walls if w > WALL_LIMIT), len(walls))
+    absorbed = a["absorbed_tool_calls"] / CALLS_PER_CHAIN_REQUEST
+    k["absorbed_chain_share"] = (absorbed / (a["chain_requests"] + absorbed)
+                                 if a["chain_requests"] + absorbed else None)
+    k["absorbed_call_share"] = (float(a["absorbed_tool_calls"])
+                                / (a["absorbed_tool_calls"] + a["chain_calls"])
+                                if a["absorbed_tool_calls"] + a["chain_calls"] else None)
+    k["no_start_chain_stage_pct"] = pct(a["no_start"], stages)
+    k["lead_weighted_cache_units_per_stage"] = per_stage(
+        READ_WEIGHT * a["lead_all_cache_read_tokens"]
+        + CREATION_WEIGHT * a["lead_cache_creation_tokens"], a)
+    k["compactions_per_stage"] = per_stage(a["compactions"], a)
+    k["skill_read_requests_entry"] = per_stage(a["skill_entry"], a)
+    k["skill_read_requests_recovery"] = per_stage(a["skill_recovery"], a)
+    k["skill_read_chars_entry"] = per_stage(a["skill_entry_chars"], a)
+    k["skill_read_chars_recovery"] = per_stage(a["skill_recovery_chars"], a)
+    k["skill_read_requests_max"] = max(a["skill_list"]) if a["skill_list"] else None
+    k["recovery_requests_per_compaction"] = (float(a["skill_recovery"]) / a["compactions"]
+                                             if a["compactions"] else None)
+    k["eligible_stages"] = a["eligible"]
+    n = a["term_n"]
+    k["abnormal_terminal_share"] = float(a["abnormal"]) / n if n else None
+    k["abnormal_terminal_share_n"] = n
+    k["abnormal_terminal_count"] = a["abnormal"]
+    audits = OrderedDict()
+    for run_name, value in a["audit_list"]:
+        audits[run_name] = value
+    values = [v for v in audits.values() if v is not None]
+    k["audit_findings_mean"] = float(sum(values)) / len(values) if values else None
+    k["audit_findings_max"] = max(values) if values else None
+    k["audit_findings_mean_n"] = k["audit_findings_max_n"] = len(values)
+    for field in ("ladder_unsettled_per_stage", "ladder_unsettled_open_share"):
+        k[field] = float(a["ladder_open"]) / n if n else None
+        k[field + "_n"] = n
+        k[field + "_count"] = a["ladder_open"]
     k["delegate_models"] = sorted(set(a["delegate_model_list"]))
     k["delegate_calls"] = list(a["delegate_call_list"])
     return k
@@ -1021,6 +1615,8 @@ def render_table(doc):
         head += " · 시작일 %s 까지" % sc["until"]
     if sc.get("min_plugin_version"):
         head += " · 플러그인 %s 이상" % sc["min_plugin_version"]
+    if sc.get("max_plugin_version"):
+        head += " · 플러그인 %s 미만" % sc["max_plugin_version"]
     if sc.get("names_file"):
         head += " · 이름 파일 %s" % sc["names_file"]
     scope_line = ("적용 범위: 읽은 런 %d · ledger-path 나 log/ 가 없어 건너뜀 %d · 시작일로 건너뜀 %d · "
@@ -1206,21 +1802,25 @@ def read_names(path):
     return [s.strip() for s in text.splitlines() if s.strip()]
 
 
-def measure_runs(args, names=None):
+def collect(args, names=None, audit=None):
+    """Read the runs: the scope counts, one entry per attempt log (`name`,
+    `log`, `kind`, `arm`, `c` — the arm only for a design log), and the judged
+    calls for the sample."""
     scope = OrderedDict([
         ("runs_root", args.runs_root),
         ("since", args.since.isoformat() if args.since else None),
         ("until", args.until.isoformat() if args.until else None),
         ("min_plugin_version", ".".join(map(str, args.min_plugin_version))
          if args.min_plugin_version else None),
+        ("max_plugin_version", ".".join(map(str, args.max_plugin_version))
+         if args.max_plugin_version else None),
         ("names_file", args.names_file),
+        ("audit_findings", list(args.audit_findings or [])),
         ("runs", 0), ("skipped_incomplete", 0), ("skipped_since", 0),
         ("skipped_version", 0), ("skipped_names", 0), ("attempt_logs", 0),
-        ("unclassified_logs", 0)])
-    accs = OrderedDict((k, empty()) for k in KINDS)
-    arms = OrderedDict((a, empty()) for a in ARMS)
-    unclassified = empty()
-    population = []
+        ("unclassified_logs", 0), ("halts_read", 0), ("halts_unpaired", 0),
+        ("halts_malformed", 0), ("runs_audit_mapped", 0)])
+    attempts, population = [], []
     for name in sorted(os.listdir(args.runs_root)):
         run = os.path.join(args.runs_root, name)
         if not os.path.isdir(run):
@@ -1238,13 +1838,29 @@ def measure_runs(args, names=None):
             if d is None or (args.since and d < args.since) or (args.until and d > args.until):
                 scope["skipped_since"] += 1
                 continue
-        if args.min_plugin_version is not None:
+        if args.min_plugin_version is not None or args.max_plugin_version is not None:
             v = plugin_version(run)
-            if v is None or v < args.min_plugin_version:
+            if (v is None or (args.min_plugin_version and v < args.min_plugin_version)
+                    or (args.max_plugin_version and v >= args.max_plugin_version)):
                 scope["skipped_version"] += 1
                 continue
         scope["runs"] += 1
-        rows = read_ledger((read_file(os.path.join(run, "ledger-path")) or "").strip())
+        ledger = (read_file(os.path.join(run, "ledger-path")) or "").strip()
+        lrows = ledger_rows(ledger)
+        rows = read_ledger(ledger, lrows)
+        keys = set((r.get("스테이지"), r.get("실행 버전")) for r in lrows)
+        halts, malformed = read_halts(run)
+        scope["halts_read"] += len(halts)
+        scope["halts_malformed"] += malformed
+        ladder = set()
+        for stage, n, flag in halts:
+            if (stage, n) not in keys:
+                scope["halts_unpaired"] += 1
+            elif flag:
+                ladder.add((stage, n))
+        found = audit_value(audit, run_slug(ledger, name), name) if audit is not None else None
+        if found is not None:
+            scope["runs_audit_mapped"] += 1
         for logname in sorted(os.listdir(logdir)):
             m = LOG_RE.match(logname)
             if not m:
@@ -1256,15 +1872,47 @@ def measure_runs(args, names=None):
             kind = kind_of(rows, log["sid"], m.group(1), m.group(2)) if log["sid"] else None
             if kind is None:
                 scope["unclassified_logs"] += 1
-                add(unclassified, c)
             else:
-                add(accs.setdefault(kind, empty()), c)
-            if kind == "design":
-                if arm is None:
-                    arm = arm_of(run)
-                add(arms[arm], c)
+                term, settled = terminal_of(lrows, kind, m.group(1), m.group(2))
+                if term is not None:
+                    c["term_n"] = 1
+                    c["abnormal"] = 0 if settled else 1
+                    c["ladder_open"] = (1 if (m.group(1), m.group(2)) in ladder
+                                        and term != NORMAL_END else 0)
+            c["audit_list"] = [(name, found)]
+            if kind == "design" and arm is None:
+                arm = arm_of(run)
+            attempts.append({"name": name, "log": logname, "kind": kind,
+                             "arm": arm if kind == "design" else None, "c": c})
             if args.sample is not None:
                 population += [(name, logname, path, kind, ri, ci) for ri, ci in judged]
+    return scope, attempts, population
+
+
+def eligible_discuss(e):
+    return e["arm"] == DISCUSS and e["c"]["lead_requests"] >= ELIGIBLE_LEAD_REQUESTS
+
+
+def acc_of(attempts, keep):
+    a = empty()
+    for e in attempts:
+        if keep(e):
+            add(a, e["c"])
+    return a
+
+
+def measure_runs(args, names=None, audit=None, collected=None):
+    scope, attempts, population = collected or collect(args, names, audit)
+    accs = OrderedDict((k, empty()) for k in KINDS)
+    arms = OrderedDict((a, empty()) for a in ARMS)
+    unclassified = empty()
+    for e in attempts:
+        if e["kind"] is None:
+            add(unclassified, e["c"])
+        else:
+            add(accs.setdefault(e["kind"], empty()), e["c"])
+        if e["kind"] == "design":
+            add(arms[e["arm"]], e["c"])
 
     total = empty()
     for acc in accs.values():
@@ -1280,6 +1928,168 @@ def measure_runs(args, names=None):
     return doc
 
 
+def baseline_rows(attempts):
+    """The two rows a baseline object names: `solo` the `design/solo` attempts,
+    `discuss` the eligible `design/discuss` attempts."""
+    return OrderedDict([("solo", finish(acc_of(attempts, lambda e: e["arm"] == SOLO))),
+                        ("discuss", finish(acc_of(attempts, eligible_discuss)))])
+
+
+def write_baseline(name, path, row):
+    """Put the row at the name of the baseline file, keeping every other name.
+    An empty file, such as one `mktemp` made, reads as an object with no
+    names."""
+    doc = OrderedDict()
+    if os.path.exists(path):
+        text = read_file(path)
+        if text is None or text.strip():
+            doc = load_object(path)
+    doc[name] = row
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    os.replace(path + ".tmp", path)
+
+
+def threshold_of(spec, baseline):
+    """The threshold a table entry gives, or None when its baseline value is
+    missing."""
+    if not isinstance(spec, tuple):
+        return spec
+    op, row, field, const = spec
+    base = (baseline or {}).get(row) or {}
+    v = base.get(field) if isinstance(base, dict) else None
+    v = number(v)
+    if op == "or":
+        return const if v is None else v
+    if v is None:
+        return None
+    if op == "max":
+        return max(v, const)
+    if op == "times":
+        return v * const
+    return v + const
+
+
+def judge(args, scope, attempts, windows, baseline):
+    """The judgment object: every id of the threshold table with its verdict."""
+    rows, state = OrderedDict(), OrderedDict()
+    keep = {"delegation-v2": lambda e: e["name"] in windows["delegation-v2"] and e["arm"] == SOLO,
+            "discuss-lead": lambda e: e["name"] in windows["discuss-lead"] and eligible_discuss(e)}
+    late = False
+    if args.released and args.as_of:
+        late = (args.as_of - args.released[1]).days > DISCUSS_DAYS
+    for change in WINDOW_CHANGES:
+        if change not in windows:
+            rows[change] = None
+            state[change] = UNDECIDABLE if change == "discuss-lead" and late else SHORT
+            continue
+        row = finish(acc_of(attempts, keep[change]))
+        rows[change] = row
+        if change == "delegation-v2":
+            ok = row["stages"] >= SOLO_STAGE_FLOOR and row["cold_return_n"] >= DELEGATE_FLOOR
+        else:
+            ok = row["stages"] >= DISCUSS_STAGE_FLOOR
+        state[change] = None if ok else (UNDECIDABLE if change == "discuss-lead" and late else SHORT)
+    given = [ch for ch in WINDOW_CHANGES if ch in windows]
+    union = None
+    if given:
+        union = finish(acc_of(attempts, lambda e: any(keep[ch](e) for ch in given)))
+    if not given:
+        target_state = SHORT
+    else:
+        bad = [state[ch] for ch in given if state[ch] is not None]
+        target_state = (UNDECIDABLE if UNDECIDABLE in bad else SHORT) if bad else None
+    row_of = {DESIGN_ROW: (union, target_state),
+              SOLO: (rows["delegation-v2"], state["delegation-v2"]),
+              DISCUSS: (rows["discuss-lead"], state["discuss-lead"])}
+    items = []
+    for iid, change, row_name, field, comp, spec in THRESHOLDS:
+        row, st = row_of[row_name]
+        value = row.get(field) if row else None
+        threshold = threshold_of(spec, baseline)
+        n = row.get(ITEM_N.get(field, "stages")) if row else 0
+        if st is not None:
+            verdict = st
+        elif value is None or threshold is None:
+            verdict = UNCOMPUTABLE
+        elif value > threshold or (comp == ">=" and value == threshold):
+            verdict = OVER
+        else:
+            verdict = PASS
+        items.append(OrderedDict([("id", iid), ("change", change),
+                                  ("row", row_name if row_name != DISCUSS else DISCUSS + " (적격)"),
+                                  ("field", field), ("comparator", comp),
+                                  ("threshold", threshold), ("value", value), ("n", n),
+                                  ("verdict", verdict)]))
+    diag = OrderedDict()
+    for name, (row, _) in row_of.items():
+        diag[name] = (OrderedDict((f, row.get(f)) for f in DIAGNOSTICS) if row else None)
+    win = OrderedDict()
+    for change in WINDOW_CHANGES:
+        row = rows[change]
+        win[change] = OrderedDict([
+            ("list", args.window_files.get(change)),
+            ("runs", len(windows[change]) if change in windows else 0),
+            ("stages", row["stages"] if row else 0),
+            ("returned_delegates", row["cold_return_n"] if row else 0),
+            ("sample", state[change] or "충족")])
+    return OrderedDict([
+        ("note", UNIT_NOTE), ("scope", scope),
+        ("released", "discuss-lead=%s@%s" % (".".join(map(str, args.released[0])),
+                                              args.released[1].isoformat())
+         if args.released else None),
+        ("as_of", args.as_of.isoformat() if args.as_of else None),
+        ("baseline", args.baseline), ("windows", win), ("items", items),
+        ("diagnostics", diag),
+        ("report", OrderedDict([("halts_unpaired", scope["halts_unpaired"]),
+                                ("halts_malformed", scope["halts_malformed"]),
+                                ("ladder_limit", LADDER_LIMIT)]))])
+
+
+def render_judge(doc):
+    lines = ["measure-read-chains: 판정 — %s" % doc["note"]]
+    for change, w in doc["windows"].items():
+        lines.append("판정 창 %s: 목록 %s · 런 %d · 스테이지 %d · 반환 있는 위임 %d · 샘플 %s" % (
+            change, w["list"] or "없음", w["runs"], w["stages"], w["returned_delegates"],
+            w["sample"]))
+    head = ["id", "change", "row", "field", "comparator", "threshold", "value", "n", "verdict"]
+    lines.append(" | ".join(head))
+    lines.append(" | ".join(["---"] * len(head)))
+    for it in doc["items"]:
+        lines.append(" | ".join(fmt(it[k], digits=4) if isinstance(it[k], float)
+                                else ("-" if it[k] is None else str(it[k])) for k in head))
+    r = doc["report"]
+    lines.append("원장 행과 짝이 없는 정지 기록 %d · 형식 불량으로 이름이 바뀐 정지 기록 %d · %s" % (
+        r["halts_unpaired"], r["halts_malformed"], r["ladder_limit"]))
+    return "\n".join(lines)
+
+
+def pair_arg(s):
+    if "=" not in s:
+        raise argparse.ArgumentTypeError("expected NAME=VALUE, got %r" % s)
+    return tuple(s.split("=", 1))
+
+
+def released_arg(s):
+    change, _, rest = s.partition("=")
+    ver, _, day = rest.partition("@")
+    if change != "discuss-lead" or version_tuple(ver) is None:
+        raise argparse.ArgumentTypeError("expected discuss-lead=X.Y.Z@YYYY-MM-DD, got %r" % s)
+    return (version_tuple(ver), date_arg(day))
+
+
+def read_window_names(ap, args, path, label):
+    names = read_names(path)
+    if names is None:
+        ap.error("cannot read the %s file: %s" % (label, path))
+    missing = [n for n in names if not os.path.isdir(os.path.join(args.runs_root, n))]
+    if missing:
+        sys.stderr.write("measure-read-chains.py: error: %d name(s) of the %s file have no "
+                         "run under the runs root: %s\n" % (len(missing), label, " ".join(missing)))
+        return None
+    return set(names)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="measure-read-chains.py", allow_abbrev=False,
                                  description="Measure batchable read-only chains of unattended stage leads.")
@@ -1287,20 +2097,45 @@ def main(argv=None):
     ap.add_argument("--since", type=date_arg)
     ap.add_argument("--until", type=date_arg)
     ap.add_argument("--min-plugin-version", type=version_arg)
+    ap.add_argument("--max-plugin-version", type=version_arg)
     ap.add_argument("--names-file", metavar="FILE")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--out", metavar="FILE")
     ap.add_argument("--sample", type=count_arg)
     ap.add_argument("--seed", type=int)
+    ap.add_argument("--audit-findings", action="append", metavar="FILE")
+    ap.add_argument("--judge", action="store_true")
+    ap.add_argument("--window", action="append", type=pair_arg, metavar="CHANGE=FILE")
+    ap.add_argument("--released", type=released_arg, metavar="discuss-lead=VERSION@DATE")
+    ap.add_argument("--as-of", type=date_arg)
+    ap.add_argument("--baseline", metavar="FILE")
+    ap.add_argument("--baseline-write", type=pair_arg, metavar="NAME=FILE")
     ap.add_argument("--render", metavar="FILE")
     ap.add_argument("--samples", action="store_true")
     ap.add_argument("--agreement", nargs="+", metavar="FILE")
     args = ap.parse_args(argv)
 
+    judging = (args.window is not None or args.released is not None or args.as_of is not None
+               or args.baseline is not None)
     measuring = (args.runs_root is not None or args.since is not None or args.until is not None
-                 or args.min_plugin_version is not None or args.json or args.sample is not None
+                 or args.min_plugin_version is not None or args.max_plugin_version is not None
+                 or args.json or args.sample is not None
                  or args.seed is not None or args.names_file is not None
-                 or args.out is not None)
+                 or args.out is not None or args.audit_findings is not None or args.judge
+                 or judging or args.baseline_write is not None)
+    if judging and not args.judge:
+        ap.error("--window, --released, --as-of and --baseline need --judge")
+    if args.judge and (args.sample is not None or args.baseline_write is not None):
+        ap.error("--judge takes neither --sample nor --baseline-write")
+    if args.baseline_write is not None and args.baseline_write[0] not in BASELINE_NAMES:
+        ap.error("--baseline-write expects solo=FILE or discuss=FILE")
+    args.window_files = OrderedDict()
+    for change, path in args.window or []:
+        if change not in WINDOW_CHANGES:
+            ap.error("--window expects delegation-v2=FILE or discuss-lead=FILE, got %r" % change)
+        if change in args.window_files:
+            ap.error("--window %s given twice" % change)
+        args.window_files[change] = path
     modes = [m for m in (args.runs_root is not None, args.render is not None,
                          args.agreement is not None) if m]
     if len(modes) != 1:
@@ -1346,8 +2181,30 @@ def main(argv=None):
                              "run under the runs root: %s\n" % (len(missing), " ".join(missing)))
             return 2
         names = set(names)
-    doc = measure_runs(args, names)
-    text = json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_table(doc)
+    windows = OrderedDict()
+    for change, path in args.window_files.items():
+        listed = read_window_names(ap, args, path, "--window " + change)
+        if listed is None:
+            return 2
+        windows[change] = listed
+    try:
+        audit = read_audit_findings(args.audit_findings) if args.audit_findings else None
+        baseline = load_object(args.baseline) if args.baseline is not None else None
+        if args.judge:
+            wanted = set().union(*windows.values()) if windows else set()
+            collected = collect(args, wanted if names is None else wanted & names, audit)
+            doc = judge(args, collected[0], collected[1], windows, baseline)
+            text = json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_judge(doc)
+        else:
+            collected = collect(args, names, audit)
+            doc = measure_runs(args, names, audit, collected)
+            if args.baseline_write is not None:
+                name, path = args.baseline_write
+                write_baseline(name, path, baseline_rows(collected[1])[name])
+            text = json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_table(doc)
+    except (UsageError, OSError) as e:
+        sys.stderr.write("measure-read-chains.py: error: %s\n" % e)
+        return 2
     if args.out is not None:
         try:
             with open(args.out, "w", encoding="utf-8") as f:
@@ -1357,7 +2214,7 @@ def main(argv=None):
             return 2
     else:
         print(text)
-    return 0 if doc["scope"]["runs"] else 1
+    return 0 if args.judge or doc["scope"]["runs"] else 1
 
 
 if __name__ == "__main__":

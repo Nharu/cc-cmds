@@ -41,9 +41,9 @@ These rules MUST stay near the top of this file: post-compaction reattaches only
 
 The question tool is absent from the Step 0 roster and from every step below. Reaching a point that would have asked is a **halt**, never an improvised answer and never a silent default. This substitution is total and covers every shared file this arm Reads: wherever `design-discuss-unattended/SKILL.md`, `design/SKILL.md` or `_common/agent-team-protocol.md` terminate in a question to the user, **this arm resolves that terminus to `park`**. None of those files is forked or edited; this sentence is the substitution rule. Here `park` is always the halt record of `## Halt record` below, at one of its four sites.
 
-### CFI-L1 — There is no round to wait for
+### CFI-L1 — The one wait is the delegation's completion notice
 
-The discuss arm's CFI-L1 times a halt to the end of a team round. This arm spawns no team and runs no round, so that rule has no place to apply: a halt is written as soon as its site is reached, and the stage stops there.
+The discuss arm's CFI-L1 times a halt to the end of a team round. This arm spawns no team and runs no round; what it waits for is the completion notice of the one exploration delegation of Step 3. While that notice is outstanding, a halt site reached is written after the notice arrives. Any other halt is written as soon as its site is reached, and the stage stops there.
 
 ### CFI-L2 — The exit is the freeze literal
 
@@ -55,7 +55,7 @@ Unchanged from the discuss arm. This arm never reaches a notification tool or sc
 
 ### CFI-L4 — No team, no drop, one destination
 
-From the discuss arm's CFI-L4: **(b)** no team is composed; the only agents are the foreground read-only exploration agents of Step 3, spawned by this lead, one at a time; **(c)** nothing is dropped — an item that cannot be settled is written at `상태: 보류` with its reason; **(d)** the stage ends by emitting the freeze literal, the document path and its whole-file `sha256`, and names no next stage. **(a)** (the walkthrough transition and its pre-image) has no place here, because Step 5U does not run.
+From the discuss arm's CFI-L4: **(b)** no team is composed; the only agent is the one background read-only exploration delegation of Step 3, spawned by this lead, and `SendMessage` is not used — a read-only delegation leaves no witness; **(c)** nothing is dropped — an item that cannot be settled is written at `상태: 보류` with its reason; **(d)** the stage ends by emitting the freeze literal, the document path and its whole-file `sha256`, and names no next stage. **(a)** (the walkthrough transition and its pre-image) has no place here, because Step 5U does not run.
 
 ## Lead read set
 
@@ -65,7 +65,7 @@ What this lead Reads of other files, and when: a row names a file under `plugins
 
 `design-discuss-unattended/SKILL.md`'s instruction to Read `_common/base-linkage.md` is served by the parts of `_common/base-linkage.md` in `## Lead read set`; do not Read `_common/base-linkage.md` whole. `design-discuss-unattended/SKILL.md`'s instruction to Read `_common/sidecar.md` is served by the parts of `_common/sidecar.md` in `## Lead read set`; do not Read `_common/sidecar.md` whole. `design-discuss-unattended/SKILL.md`'s instruction to Read `_common/ticket-delivery.md` is served by the parts of `_common/ticket-delivery.md` in `## Lead read set`; do not Read `_common/ticket-delivery.md` whole.
 
-**파견전 상한**: 117000 바이트
+**파견전 상한**: 118000 바이트
 
 | 단계 | 디스패치 | 파일 | 부분 | 범위 |
 |---|---|---|---|---|
@@ -140,7 +140,7 @@ The attended skill marks its ask points with a judgment grade (`${CLAUDE_SKILL_D
 
 ### Step 0: Tools and the document-present guard
 
-Load no deferred tool: `Agent` is built-in; this arm spawns the foreground read-only exploration agents of Step 3 and never uses `SendMessage`; the question tool is absent as in every headless process. There is no roster check and no ledger stub.
+Load no deferred tool: `Agent` is built-in and this arm uses it only for the one exploration delegation of Step 3; it never uses `SendMessage`, and the question tool is absent as in every headless process. There is no roster check and no ledger stub.
 
 **Document-present guard → `document-present`.** If a file exists at the document path and its body carries at least one line beginning with `## `, it is a saved document: halt with `분류: precondition-failed`, putting the path, its byte count, its mtime and the first such line in `관측 상세`. Whether the file carries a design-ledger comment block is not part of the test — a light document has none, and asking for one would read a saved light document as neither saved nor a stub. A file with no `## ` line holds nothing saved, and Step 3's Write replaces it. **A re-entry is exempt**: when `CC_PIPELINE_HALT_ANSWER` names a card and the `문서 사전 sha256` in the `관측 상세` of the record the card names equals the `shasum -a 256` of the document now, the saved document is the halted attempt's own — do not halt; enter the halted step as **Re-entered with a carried answer** below says. A card whose record carries no `문서 사전 sha256`, or one that differs, gets the guard as written. **A re-entry card is exempt too**: when `CC_PIPELINE_REENTRY_CARD` names a card whose `**스테이지**` equals this stage's `CC_PIPELINE_STAGE_ID`, do not halt; go on as **Re-entered on a re-entry card** below says.
 
@@ -170,7 +170,7 @@ Follow the discuss arm's Step 1 under driver dispatch as written: the interview 
 
 The lead alone reads the interview record (or, without one, the task sentence and the manifest's `## 의도`) and the tree, and writes the summary. Every claim of the record's `## 탐색 결과` and `## 재현 근거` that the design rests on is checked again against the current tree; the rest of the tree is read as the design needs it.
 
-**Exploration delegation.** The lead writes its tree questions down before it sees any tree output and hands them to one foreground `Agent` call (`subagent_type: "Explore"`, no `run_in_background`): delegation 1 in response 3, beside the `파견전` Reads, and at most one more call carrying only the questions a report returned as `미정`, sent only when the lead would otherwise answer them with seven or more tree-reading requests of its own. Each call is a new agent; a finished one is never resumed. The lead Reads the tree itself only for a span it will quote in the document that a report did not quote, all such spans in one response, and runs the procedures of its `### V<n>` entries itself. What is checked does not change; who reads it does.
+**Exploration delegation.** The lead writes its tree questions down before it sees any tree output and hands them to one background `Agent` call (`subagent_type: "Explore"`, `run_in_background: true`, both written out): delegation 1 in response 3, beside the `파견전` Reads. It is the stage's only delegation — no supplement call follows it, a finished agent is never resumed, and a question a report returns as `미정` the lead answers by reading the tree itself. The lead Reads the tree itself only for a span it will quote in the document that a report did not quote, all such spans in one response, and runs the procedures of its `### V<n>` entries itself. What is checked does not change; who reads it does.
 
 **The brief.** The lead writes it, at most 4096 bytes without its `## Research` block, as five sections in this order, each heading at the start of its line:
 
@@ -187,18 +187,21 @@ The fixed rules paragraph:
 - 읽기 전용입니다. 스킬 문서, `lead-read/` 번들, 설계 문서는 읽지 않습니다(`근거.md` 는 브리프가 경로를 줄 때만 읽습니다). 가설의 결론을 내리지 않고 관측만 돌려줍니다. `## Research` 블록 가운데 이 에이전트가 쓰는 것은 WebFetch·WebSearch 와 `--surface 읽기` 게이트 호출뿐이고, 스크립트·과금 실험·프로토타입은 돌리지 않습니다.
 - `AskUserQuestion` is absent from the Step 0 roster and from every step below. Reaching a point that would have asked is a **halt**, never an improvised answer and never a silent default. This substitution is total and covers the shared team protocol: wherever `_common/agent-team-protocol.md`'s reconcile ladder or its escalation cases terminate in `AskUserQuestion`, **this arm resolves that terminus to `park`**. The protocol file is neither forked nor edited; this sentence is the substitution rule. Here a halt is the park record above, and its `자리 id` is one of the closed nine. Under driver dispatch `park` is realized as the halt record of `## Halt record (driver dispatch)`, and the site is one of the nine or one of the seven.
 - A member never emits a banner by any route — not a notification tool, not a script, not by asking someone else to emit one on its behalf — and reports completion and blockage to its spawner by witness file and return value only.
-- 첫 응답에 독립 호출을 모두 싣습니다. 게이트 호출은 4개까지 브리프가 준 `--snapshot-digest <H>` 하나를 함께 쓰고(exit 4 면 거절이 준 H 로 다시), Read 는 개수 제한이 없습니다. `grep`·`git grep` 한 호출에 여러 `-e` 와 경로를 싣습니다.
-- 큰 파일은 `grep -n` 으로 줄을 찾은 뒤 Read 의 `offset`·`limit` 으로 범위만 읽습니다. 게이트는 파이프·리다이렉션을 받지 않으므로 명령 출력은 명령 자체의 제한 인자(`grep -m`, `git grep --max-count`, `git log -n`)로 줄입니다.
-- 응답 예산은 8 이고, 닿으면 남은 질문을 `미정` 으로 돌려줍니다.
+- 게이트 호출은 하위 명령을 가리지 않고 모두 합쳐 8회 이하입니다. 첫 게이트 호출이 찍은 `[run]` 시각에서 100초가 지나면 새 게이트 호출을 하지 않습니다 — 게이트가 호출마다 시각을 찍으므로 시계 도구는 쓰지 않습니다.
+- 응답은 5개 이하입니다. 서로 기대지 않는 호출은 한 응답에 모두 싣습니다. 게이트 호출은 4개까지 브리프가 준 `--snapshot-digest <H>` 하나를 함께 쓰고(exit 4 면 거절이 준 H 로 다시), Read 는 개수 제한이 없습니다.
+- 게이트를 거치지 않는 `Read`(`offset`·`limit`)를 게이트 검색보다 먼저 고릅니다. 검색이 필요하면 `grep`·`git grep` 한 호출에 여러 `-e` 와 경로를 싣고, 게이트는 파이프·리다이렉션을 받지 않으므로 명령 출력은 명령 자체의 제한 인자(`grep -m`, `git grep --max-count`, `git log -n`)로 줄입니다.
+- 게이트 호출이나 응답의 예산에 닿으면 남은 질문을 `미정` 과 다음에 읽었을 경로로 돌려줍니다.
 - 게이트 호출 꼴(축자): `<plugin root>/orchestrator/gate.sh exec --manifest "$CC_PIPELINE_MANIFEST" --target "$CC_PIPELINE_TARGET" --segment "$CC_PIPELINE_SEGMENT" --cutpoint <절단점> --surface 읽기 --snapshot-digest <H> --emit-digest --rationale '<이유>' -- <명령>`. `<H>`·`<plugin root>`·`<절단점>` 은 브리프 `## 값` 의 값으로 바꿔 씁니다.
 
 The fixed return paragraph:
 
-- 보고 전체는 8,192 바이트 이하이고, 질문마다 `## Q<n>` 하나를 둡니다. 그 아래 줄은 `답: <한 줄>`, `근거: <저장소 상대 경로>:<line> 「<축자 3줄 이하>」 @<HEAD 짧은 sha>`(여러 줄 가능), `판정: 확인|반증|미정` 이고, 마지막 질문 뒤에 `## 읽은 경로` 와 `## 게이트 거절` 을 둡니다. 표제는 줄 처음에서 시작합니다.
+- 보고 전체는 8,192 바이트 이하이고, 질문마다 `## Q<n>` 하나를 둡니다. 그 아래 줄은 `답: <한 줄>`, `근거: <저장소 상대 경로>:<line> 「<축자 3줄 이하>」 @<HEAD 짧은 sha>`(여러 줄 가능), `판정: 확인|반증|미정` 이고, `판정: 미정` 인 질문에는 `다음 경로: <저장소 상대 경로>` 줄을 더합니다. 마지막 질문 뒤에 `## 읽은 경로` 와 `## 게이트 거절` 을 둡니다. 표제는 줄 처음에서 시작합니다.
 - 근거의 경로는 저장소 상대 경로로, 줄 번호와 축자 3줄 이하를 함께 적고, 예산에 닿아 보지 못한 질문은 `판정: 미정` 으로 둡니다.
 - `판정` 은 그 질문의 `기대 결과(관측 전)` 와 근거 축자의 대조입니다. 같으면 `확인`, 다르면 `반증`, 근거를 찾지 못했거나 예산에 닿았으면 `미정` 이고, 설계 결론이 아닙니다.
 
-The lead's rules for the reports: the lead grades `검증 등급` itself; a read a report already carries is not repeated; delegation goes only through the lead's own direct `Agent` call, and `Explore` has no `Agent` tool, so nothing nests; a stage makes at most two calls — delegation 1 in response 3 and at most one supplement.
+**While the delegation runs.** After sending it, the lead does only work unrelated to the delegation's questions — the `파견전` pieces, sorting the evidence, Reading paths `## 탐색 결과` already names — and does it with `Read` alone, never through the gate: gate calls queue run-wide, so a lead gate call would stand ahead of the delegation's and shrink what its 100 seconds can ask. A decision that rests on a delegated question, and the document's writing, wait for the completion notice. When no such work is left, the lead ends its response with no tool call; the completion notice opens the next request. A notice that arrives without a report is answered by the lead reading those questions itself, and the delegation is not started again. There is no lead-side rule for a notice that never comes: a lead that ended its response cannot wake without one, so such a stage is left to the existing stage watch's stall handling.
+
+The lead's rules for the reports: the lead grades `검증 등급` itself; a read a report already carries is not repeated; delegation goes only through the lead's own direct `Agent` call, and `Explore` has no `Agent` tool, so nothing nests.
 
 - **Verification.** `${CLAUDE_SKILL_DIR}/../_common/verification.md` applies as written: a claim settled against the tree goes to `## 검증 기록`, a claim that cannot be settled now goes to `## 구현 시 검증 항목` as an `### R<n>` with its required fields, and the pre-save sweep's four conditions hold before the Write. Right after the Write, call `gate.sh residual-check --manifest "$CC_PIPELINE_MANIFEST" --document <문서>` through `gate.sh exec` with `--surface 읽기`, repair each printed violation in place, and call again until it exits 0 (exit 2 is read by `_common/verification.md` 「기계 검사」).
 - **Substitution 6** of the discuss arm's `### Step 3 · Step 4: Interim body` (the listed item, not the rest of that section) applies as written: the record governs, a requirement-level choice the record left open is decided and listed in `## 팀이 정한 요구 결정` in the form of `### The requirement-decision list (driver dispatch)`, and a verified base-design row brings `## 베이스 제약` with its fixed first sentence in `## 합의된 아키텍처`.

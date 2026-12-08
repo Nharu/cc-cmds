@@ -22,12 +22,12 @@ pipeline	plugins/cc-cmds/orchestrator/checks.sh	14
 pipeline	plugins/cc-cmds/orchestrator/feed.sh	3
 pipeline	plugins/cc-cmds/orchestrator/statusline.sh	2
 pipeline	plugins/cc-cmds/orchestrator/run-pane.sh	12
-pipeline	plugins/cc-cmds/orchestrator/gate.sh	670
+pipeline	plugins/cc-cmds/orchestrator/gate.sh	672
 pipeline	plugins/cc-cmds/hooks/gate-pretool.sh	19
 pipeline	plugins/cc-cmds/orchestrator/liveness.sh	34
 cond	os	Darwin
 cond	bash	3.2.57(1)-release
 cond	stubs	05f902612590d2fafa8fefb42c808e9f657e50a3f54f952783f53e2ea151186d
 cond	spec	2d24a03e307d9c4618838424f0595cb814ac6b426739cf8ab661fb30f93c856a
-cond	fixture	455c105d381e8ea29d49b81b6cf90ad4f7bbe9d9278f18c51e84d43cc3e980e1
+cond	fixture	d6adf9a8f15823f24658b83e94fd8d58e1fc4f79ad6e89035bd7ef59fd87bf6f
 cond	u8-caller	stage

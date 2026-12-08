@@ -1996,6 +1996,47 @@ check "두 번 나온 실행 복사 경로는 거부된다" "$(mf_prep_tail)" \
   "대상 'home' 의 실행 복사 — 경로가 두 번 나옵니다: .env"
 mf_prep " | 실행 복사=.env,,b"
 check "빈 실행 복사 원소는 거부된다" "$(mf_prep_tail)" "대상 'home' 의 실행 복사 — 빈 원소가 있습니다"
+
+# --- 「확인 스크립트」 행 ---------------------------------------------------------
+# 킥오프가 만든 확인 스크립트 파일마다 한 행이 그 대상·상대 경로·해시를 얼린다. 검사는
+# 꼴만 본다 — 파일이 있는지는 밤의 실행이 본다.
+VS_P=docs/pipeline-run/R1.verify/c1.sh
+VS_H=$(printf 'a%.0s' $(seq 64))
+mf_vs_tail() { ( check_manifest ) 2>&1 | grep -o "「확인 스크립트」 .*" | tail -1; }
+mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H"
+if ( check_manifest ) >/dev/null 2>&1; then
+  ok "실행 복사 원소를 가리키는 확인 스크립트 행이 통과한다"
+else
+  bad "확인 스크립트 행" "올바른 행이 거부됐다: $( ( check_manifest ) 2>&1 | tail -1 )"
+fi
+check "구속 집합이 확인 스크립트 행을 자기 접두로 싣는다" \
+  "$( { binding_set_bytes | grep -c '^verifyscript' || true; } )" "1"
+mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=nope | 경로=$VS_P | sha256=$VS_H"
+check "선언되지 않은 대상의 확인 스크립트 행은 거부된다" "$(mf_vs_tail)" \
+  "「확인 스크립트」 행의 대상 'nope' 은 선언된 대상이 아닙니다: - \`확인 스크립트\` | 대상=nope | 경로=$VS_P | sha256=$VS_H"
+mf_prep " | 실행 복사=.env" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H"
+check "실행 복사 원소가 아닌 확인 스크립트 경로는 거부된다" "$(mf_vs_tail)" \
+  "「확인 스크립트」 행의 경로 $VS_P 가 대상 'home' 의 실행 복사 원소가 아닙니다"
+mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=ABC"
+check "64자리 소문자 16진이 아닌 해시는 거부된다" "$(mf_vs_tail)" \
+  "「확인 스크립트」 행의 sha256 은 64자리 소문자 16진입니다: - \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=ABC"
+mf_prep " | 실행 복사=docs/x/-c1.sh" "- \`확인 스크립트\` | 대상=home | 경로=docs/x/-c1.sh | sha256=$VS_H"
+check "이름 규칙 밖의 마지막 구성 요소는 거부된다" "$(mf_vs_tail)" \
+  "「확인 스크립트」 행의 경로의 마지막 구성 요소는 영문자나 숫자로 시작하고 A-Za-z0-9_.- 만 쓴 <이름>.sh 입니다: docs/x/-c1.sh"
+mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H
+- \`확인 스크립트\` | 대상=home | 경로=./$VS_P | sha256=$VS_H"
+check "같은 대상·경로를 두 번 적은 확인 스크립트 행은 거부된다" "$(mf_vs_tail)" \
+  "「확인 스크립트」 행이 같은 대상 'home' 의 경로 $VS_P 를 두 번 적었습니다"
+mf_prep " | 실행 복사=$VS_P" "- \`확인 스크립트\` | 대상=home | 경로=$VS_P | sha256=$VS_H"
+vs_bd=$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)
+awk -v h="$VS_H" -v n="$(printf 'b%.0s' $(seq 64))" '{ i = index($0, h); if (i && index($0, "`확인 스크립트`")) $0 = substr($0, 1, i - 1) n substr($0, i + length(h)); print }' "$MF" > "$MF.t" && mv "$MF.t" "$MF"
+case "$( ( check_manifest ) 2>&1 )" in
+  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"출처 티켓·확인 스크립트·세그먼트 입양"*)
+    ok "얼린 뒤 해시를 바꾼 확인 스크립트 행은 구속 다이제스트에서 거부된다" ;;
+  *) bad "확인 스크립트 행의 다이제스트" "$( ( check_manifest ) 2>&1 | tail -1 )" ;;
+esac
+check "해시를 바꾼 행의 구속 집합 다이제스트는 얼린 값과 다르다" \
+  "$( [ "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" = "$vs_bd" ] && echo 같음 || echo 다름)" "다름"
 write_manifest "$MF" "" ""
 write_manifest "$MF" "" "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)"
 # run.sh 의 닫힌 플래그 사본은 사전 인가 대조기의 것과 본문이 바이트 그대로 같다.
@@ -4311,7 +4352,7 @@ printf -- '- `출처 티켓` | 트래커=github | 참조=Nharu/cc-cmds#8\n' >> "
 st_dig_out=$( ( MANIFEST="$MFST_DIG"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""; check_manifest ) 2>&1 ); st_dig_rc=$?
 case "$st_dig_rc/$st_dig_out" in
   0/*) bad "구속 다이제스트 불일치" "얼린 뒤 바뀐 출처 티켓 행이 통과했다" ;;
-  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"베이스 설계·출처 티켓·세그먼트 입양"*)
+  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"베이스 설계·출처 티켓·확인 스크립트·세그먼트 입양"*)
     ok "얼린 뒤 바뀐 출처 티켓 행은 구속 다이제스트에서 거부되고 문면이 그 행을 부른다" ;;
   *) bad "구속 다이제스트 불일치" "$st_dig_out" ;;
 esac
@@ -7525,8 +7566,16 @@ if [ -f "$CHECKS_SH" ] && command -v git >/dev/null 2>&1; then
   cat > "$CK_BIN/gh" <<'GHSTUB'
 #!/bin/sh
 # A stand-in for `gh`, driven by the `mode` file the section writes. It accepts
-# only the one call shape the poller is allowed to make.
+# only the call shapes the poller is allowed to make: the base branch's rule
+# read, answered from `rules.json` when the section wrote one and as no rules
+# otherwise, and `-R <slug> pr <verb>`.
 mode=$(cat "$GH_STUB_DIR/mode" 2>/dev/null || printf 'empty')
+if [ "$1" = "api" ]; then
+  [ "$#" = 2 ] || exit 2
+  case "$2" in repos/*/rules/branches/*) ;; *) exit 2 ;; esac
+  cat "$GH_STUB_DIR/rules.json" 2>/dev/null || printf '[]\n'
+  exit 0
+fi
 [ "$1" = "-R" ] || exit 2
 shift 2
 [ "$1" = "pr" ] || exit 2
@@ -7534,7 +7583,10 @@ verb="$2"; shift 2
 case "$verb" in
   list)
     [ "$mode" = "empty" ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567"}]\n'
+    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"master"}]\n'
+    exit 0 ;;
+  view)
+    printf '{"baseRefName":"master"}\n'
     exit 0 ;;
   checks)
     req=0
@@ -7788,13 +7840,24 @@ if [ -f "$CHECKS_SH" ] && command -v git >/dev/null 2>&1; then
   cat > "$CR_BIN/gh" <<'GHSTUB'
 #!/bin/sh
 mode=$(cat "$GH_STUB_DIR/mode" 2>/dev/null || printf 'pending')
+# The base branch's rule read answers no rules, so the round keying below is
+# measured with the required-context comparison changing nothing.
+if [ "$1" = "api" ]; then
+  [ "$#" = 2 ] || exit 2
+  case "$2" in repos/*/rules/branches/*) ;; *) exit 2 ;; esac
+  printf '[]\n'
+  exit 0
+fi
 [ "$1" = "-R" ] || exit 2
 shift 2
 [ "$1" = "pr" ] || exit 2
 verb="$2"; shift 2
 case "$verb" in
   list)
-    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567"}]\n'
+    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"master"}]\n'
+    exit 0 ;;
+  view)
+    printf '{"baseRefName":"master"}\n'
     exit 0 ;;
   checks)
     for a in "$@"; do

@@ -51,8 +51,22 @@ KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
      "handoff", "중단 답"]
 )
+# The rows that record an event of the run itself, each with the field holding
+# its stamp. A run with no `run` row takes its start from the earliest of these;
+# a row family outside this map (`master 판독`, `pace` and any later one) records
+# something observed outside the run and is never a start.
+RUN_OWN_STAMPS = {
+    "교대 기동": "기록 시각", "handoff": "기록 시각", "승인": "발행 시각", "cost": "관측 시각",
+    "blocked": "관측", "문서 해시": "관측",
+}
+# A run id dated YYYYMMDD in any local time zone cannot start before that day's
+# 00:00 at UTC+14, so a start older than this is read as no start.
+RUN_DATE_SLACK_S = 14 * 3600
+_RUN_ID_DATE = re.compile(r"^(\d{8})-")
 HALT_READ_LIMIT = 16384
 WAITING_TEXT_BYTES = 400
+# Halt record fields only the run detail draws, left out of the run list.
+LIST_DROPPED_WAIT_KEYS = frozenset(["options", "gist", "risk", "recommend_reason"])
 
 _ROW_HEAD = re.compile(r"^- `([^`]*)`")
 _ISO = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))")
@@ -589,34 +603,79 @@ def unanswered_halt_records(run_dir, numbered):
 
 _HALT_FIELD = re.compile(r"^\*\*[^*][^*]*\*\*:")
 _HALT_QUESTION = "**질문 문면**:"
+_HALT_BLOCKS = {"**질문 문면**:": "question", "**판정 요지**:": "gist",
+                "**선택지 리스크**:": "risk", "**추천 근거**:": "recommend_reason"}
+_HALT_INDENT = re.compile(r"^[ \t]*")
+
+
+def _halt_block_text(lines):
+    """A field block's lines as one string that keeps the record's line breaks.
+
+    Each line loses its trailing `\\r`, spaces and tabs, keeps its leading
+    indentation, and has every run of spaces and tabs after that indentation
+    folded to one space. Blank lines before and after the block are dropped
+    and a run of inner blank lines becomes one."""
+    out = []
+    for ln in lines:
+        ln = ln.rstrip(" \t\r")
+        ind = _HALT_INDENT.match(ln).group(0)
+        body = re.sub(r"[ \t]+", " ", ln[len(ind):])
+        ln = ind + body if body else ""
+        if not ln and (not out or not out[-1]):
+            continue
+        out.append(ln)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out)
 
 
 def halt_record_fields(text):
-    """The record's `**스킬**`·`**스텝**`·`**분류**`·`**추천**` lines and its
-    `**질문 문면**`, read as the gate's `gate_halt_record_question` reads it."""
+    """The record's `**스킬**`·`**스텝**`·`**분류**`·`**추천**` lines, its
+    `**질문 문면**` and its `**판정 요지**`·`**선택지 리스크**`·`**추천 근거**`
+    blocks. A block's bounds are read as the gate's `gate_halt_record_question`
+    reads the question's — it starts on its field line and ends on the next
+    field line or the closing fence — and its line breaks are kept."""
     out = {"skill": None, "step": None, "class": None, "recommend": None}
     heads = {"**스킬**:": "skill", "**스텝**:": "step", "**분류**:": "class", "**추천**:": "recommend"}
-    q = done = False
-    s = ""
+    blocks = {}
+    cur = None
     for ln in (text or "").split("\n"):
         for head, key in heads.items():
             if out[key] is None and ln.startswith(head):
                 out[key] = ln[len(head):].strip()
-        if not q and ln.startswith(_HALT_QUESTION):
-            q = True
-            s = ln[len(_HALT_QUESTION):]
+        ended = None
+        if cur is not None and (_HALT_FIELD.match(ln) or ln.startswith("<!-- /cc-pipeline-halt")):
+            ended, cur = cur, None
+        if cur is None:
+            for head, key in _HALT_BLOCKS.items():
+                if ln.startswith(head) and (key not in blocks or (key == "question" and ended != key)):
+                    # The gate restarts the question on a later question line
+                    # but takes only that line once one block has ended.
+                    first = ln[len(head):].lstrip(" \t")
+                    if key in blocks:
+                        blocks[key] = [first]
+                    else:
+                        cur = key
+                        blocks[key] = [first]
+                    break
             continue
-        if q and (_HALT_FIELD.match(ln) or ln.startswith("<!-- /cc-pipeline-halt")):
-            q = False
-            done = True
-        if q and not done:
-            s = s + " " + ln
-    s = re.sub(r"[ \t\r]+", " ", s)
-    if s.startswith(" "):
-        s = s[1:]
-    if s.endswith(" "):
-        s = s[:-1]
-    out["question"] = s
+        blocks[cur].append(ln)
+    out["question"] = _halt_block_text(blocks.get("question", []))
+    for key in ("gist", "risk", "recommend_reason"):
+        out[key] = _halt_block_text(blocks[key]) or None if key in blocks else None
+    return out
+
+
+def halt_options(text):
+    """The record's options as `{"label", "text"}`, from `halt_option_lines`
+    alone: a `` - `<label>` `` line has no text, and on a
+    `` - `<label>` — <text> `` line the text is what follows the first ` — `."""
+    out = []
+    for ln in halt_option_lines(text or ""):
+        ln = ln.rstrip("\r")
+        end = ln.index("`", 3)
+        rest = ln[end + 1:]
+        out.append({"label": ln[3:end], "text": rest[len(" — "):] if rest.startswith(" — ") else None})
     return out
 
 
@@ -1470,6 +1529,10 @@ class Ledger:
     it is read. A `자율 승인` row is a judgment only when its head says so and
     its `kind` field is exactly `judgment`; those go to `judged` as (line
     number, row), and a `자율 승인` line kept for its lineage is not one.
+
+    `own_times` holds, in file order, the stamp of every row of a family in
+    `RUN_OWN_STAMPS`, read from that family's field; `run_started_at` reads it
+    when the ledger has no `run` row.
     """
 
     def __init__(self, path):
@@ -1490,7 +1553,7 @@ class Ledger:
         self.last_wait = {}
         self.nlines = 0
         self.first_line = None
-        self.first_time = None
+        self.own_times = []
 
     def refresh(self):
         try:
@@ -1529,10 +1592,10 @@ class Ledger:
         if self.first_line is None:
             self.first_line = line
         m = _ROW_HEAD.match(line)
-        if m and self.first_time is None:
-            t = iso_epoch(line)
+        if m and m.group(1) in RUN_OWN_STAMPS:
+            t = iso_epoch(split_fields(line).get(RUN_OWN_STAMPS[m.group(1)]))
             if t is not None:
-                self.first_time = t
+                self.own_times.append(t)
         if (m and m.group(1) == "자율 승인" and "| kind=judgment |" in line
                 and _field_whole_is(line, "kind", "judgment")):
             self.judged.append((no, line))
@@ -1558,6 +1621,33 @@ class Ledger:
 
     def series(self, name):
         return [ln for s, ln in self.rows if s == name]
+
+
+def run_started_at(led, run_id):
+    """A run's start as epoch seconds, or None when no record supports one.
+
+    The first `run` row's `시작`, else the first of the ledger's `own_times`.
+    When the run id begins with a date, a candidate before that date's 00:00Z
+    less `RUN_DATE_SLACK_S` is not taken.
+    """
+    if led is None:
+        return None
+    floor = None
+    m = _RUN_ID_DATE.match(run_id or "")
+    if m:
+        try:
+            floor = calendar.timegm(time.strptime(m.group(1), "%Y%m%d")) - RUN_DATE_SLACK_S
+        except ValueError:
+            floor = None
+    for ln in led.series("run"):
+        t = iso_epoch(split_fields(ln).get("시작"))
+        if t is not None and (floor is None or t >= floor):
+            return t
+        break
+    for t in led.own_times:
+        if floor is None or t >= floor:
+            return t
+    return None
 
 
 def ledger_h1(path):
@@ -1993,10 +2083,13 @@ def waiting_items(approvals, halts, waiters, run_dir=None, last_wait=None):
         out.append({"kind": "승인", "text": approval_text(row), "ref": aid,
                     "since": iso_epoch(split_fields(row).get("발행 시각")), "returned": False})
     for path, state in halts:
-        rec = halt_record_fields(read_text(path, HALT_READ_LIMIT))
+        body = read_text(path, HALT_READ_LIMIT)
+        rec = halt_record_fields(body)
         out.append({"kind": "중단 기록", "text": rec["question"], "ref": path, "since": mtime_s(path),
                     "returned": state == "되돌림", "skill": rec["skill"], "step": rec["step"],
-                    "class": rec["class"], "recommend": rec["recommend"]})
+                    "class": rec["class"], "recommend": rec["recommend"],
+                    "options": halt_options(body), "gist": rec["gist"], "risk": rec["risk"],
+                    "recommend_reason": rec["recommend_reason"]})
     for name, base in waiters:
         lin = waiting_field(os.path.join(run_dir, name), "계보") if run_dir else ""
         out.append(wait_item(name, base, last_wait.get(lin) if lin else None))
@@ -2286,7 +2379,7 @@ class Model:
         live = live_stages(src.run_dir, procs) if src.run_dir else []
         growth = self._growth(src)
         if src.run_dir is None:
-            state = run_state_reclaimed(lines, growth, now, self.stall, self.abandon)
+            state = run_state_reclaimed(lines)
         else:
             state = run_state(src.run_dir, lines, src.ledger_path, procs, self.stall, self.abandon,
                               now=now, growth=growth, live=live)
@@ -2298,14 +2391,20 @@ class Model:
                     and not os.path.isfile(os.path.join(src.run_dir, "done"))):
                 state = "버려짐"
         seg_state = {}
+        seg_merged = set()
         for ln in src.ledger.series("segment") if src.ledger else []:
             f = split_fields(ln)
             sid = f.get("id")
             if sid:
                 seg_state[sid] = f.get("상태", "")
+                if seg_state[sid] == "머지됨":
+                    seg_merged.add(sid)
+        # A segment that went through 머지됨 and ended 완료 counts as merged;
+        # `done` is a 완료 with no merge in its history. One that ended in any
+        # other state after a merge counts by that last state.
         seg = {"total": len(seg_state), "merged": 0, "done": 0, "park": 0, "open": 0}
-        for st in seg_state.values():
-            if st == "머지됨":
+        for sid, st in seg_state.items():
+            if st == "머지됨" or (st == "완료" and sid in seg_merged):
                 seg["merged"] += 1
             elif st == "완료":
                 seg["done"] += 1
@@ -2372,13 +2471,7 @@ class Model:
         out["now"] = run_now(src.run_dir, lines, numbered, live, state == "종단")
         out["result"] = run_result(src.run_dir, state)
         out["prs"] = run_prs(led.series("segment") if led else [], manifest)
-        started = None
-        for ln in led.series("run") if led else []:
-            started = iso_epoch(split_fields(ln).get("시작"))
-            break
-        if started is None and led:
-            started = led.first_time
-        out["started_at"] = started
+        out["started_at"] = run_started_at(led, src.id)
         dl = (manifest or {}).get("deadline")
         dl_epoch = iso_epoch(dl)
         out["deadline"] = dl_epoch if dl_epoch is not None else dl
@@ -2435,13 +2528,32 @@ class Model:
 
     # -- the list ----------------------------------------------------------
 
+    def shell_row(self, name, now):
+        """The list row of a run directory with no `ledger-path`: abandoned and
+        hidden, its time the latest file time `shell_time` reads."""
+        t = shell_time(os.path.join(self.root, name))
+        return {
+            "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
+            "band": "older", "goal": None, "last_growth": t, "cost_usd": None,
+            "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
+            "live_stages": [], "watch_age_s": None,
+            "run_dir": os.path.join(self.root, name), "ended_at": t,
+            "notes": ["ledger-path 없음"], "hidden": True,
+            "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
+            "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
+            "deadline_left_s": None, "ended_day": day_key(t, display_tz()[0]) if t is not None else None,
+        }
+
     def runs(self, days="3", base=None, dead=False, now=None, exp=False):
-        """The list. The base filter comes first, so a run outside the chosen
-        base is in no hidden count; then the two hiding reasons, each run
-        counted once (an experiment first); then the period, which a `need`
-        run does not get. `bases` is gathered after experiment hiding alone.
-        `hidden_no_seat` is the part of `hidden` hidden for a dead seat alone:
-        a waiting run that is not abandoned."""
+        """The list. Every row, the run directories without a `ledger-path`
+        after the evaluated sources, goes through one order: the base filter,
+        then the period (which a `need` or live run does not get), then
+        experiment hiding, then abandoned hiding. So a hidden count holds only
+        rows the chosen base and period keep, and turning a view switch on
+        adds exactly as many rows as its hidden count said. `bases` is gathered
+        before any filter, after experiment hiding alone. `hidden_no_seat` is
+        the part of `hidden` hidden for a dead seat alone: a waiting run that
+        is not abandoned."""
         if now is None:
             now = int(time.time())
         self.discover()
@@ -2451,20 +2563,28 @@ class Model:
         off, label = display_tz()
         midnight = day_start(now, off)
         rows = []
-        hidden = len(self.shells)
+        hidden = 0
         hidden_no_seat = 0
         hidden_exp = 0
         bases = set()
         period_usd = today_usd = 0.0
         by_base = {}
+        pairs = []
         for key in sorted(self.sources):
             src = self.sources[key]
-            r = self.evaluate(src, procs, now, seats)
+            pairs.append((self.evaluate(src, procs, now, seats), src))
+        for name in self.shells:
+            pairs.append((self.shell_row(name, now), None))
+        for r, src in pairs:
             if exp or not r["experiment"]:
                 if r["base"]:
                     bases.add(r["base"])
             if base and r["base"] != base:
                 continue
+            if r["attention"] != "need" and r["band"] != "live" and span is not None:
+                t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
+                if t is None or now - t > span:
+                    continue
             if r["experiment"] and not exp:
                 hidden_exp += 1
                 continue
@@ -2473,30 +2593,14 @@ class Model:
                 if r["seat_active"] is False and r["state"] != "버려짐":
                     hidden_no_seat += 1
                 continue
-            if r["attention"] != "need" and r["band"] != "live" and span is not None:
-                t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
-                if t is None or now - t > span:
-                    continue
-            r["waiting"] = [dict(w, text=clip_bytes(w["text"])) for w in r["waiting"]]
+            r["waiting"] = [{k: (clip_bytes(v) if k == "text" else v) for k, v in w.items()
+                             if k not in LIST_DROPPED_WAIT_KEYS} for w in r["waiting"]]
             rows.append(r)
             k = r["base"] or "-"
             by_base[k] = by_base.get(k, 0.0) + (r["cost_usd"] or 0.0)
             period_usd += r["cost_usd"] or 0.0
-            today_usd += today_share(src.cost_points, midnight)
-        if dead:
-            for name in self.shells:
-                rows.append({
-                    "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
-                    "band": "older", "goal": None, "last_growth": None, "cost_usd": None,
-                    "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
-                    "live_stages": [], "watch_age_s": None,
-                    "run_dir": os.path.join(self.root, name), "ended_at": None,
-                    "notes": ["ledger-path 없음"], "hidden": True,
-                    "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
-                    "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
-                    "deadline_left_s": None, "ended_day": None,
-                })
-                by_base["-"] = by_base.get("-", 0.0)
+            if src is not None:
+                today_usd += today_share(src.cost_points, midnight)
         rows.sort(key=lambda r: (0 if r["band"] == "live" else 1,
                                  r["grade"] if r["band"] == "live" else 0,
                                  -(r["ended_at"] or r["last_growth"] or 0)))
@@ -2542,12 +2646,94 @@ class Model:
 
     # -- the detail --------------------------------------------------------
 
+    def shell_detail(self, run_id):
+        """The detail of a run directory with no `ledger-path`, or None.
+
+        It answers only an id that `lookup` accepts the form of and that names
+        a real directory (not a link) under the run root without a
+        `ledger-path` file. It shows what is left on disk: `started-at`, the
+        latest file time, the halt records under `halt/` and `halt/shift/`
+        chosen as `unanswered_halt_records` chooses them (each cut at
+        SHELL_HALT_BYTES, at most SHELL_HALTS of them) and the file names
+        under `log/` (at most SHELL_LOGS). A symbolic link is neither read nor
+        listed, so no file outside the run directory reaches the screen; an
+        entry that cannot be read is left out."""
+        if (not run_id or run_id.startswith(".") or "/" in run_id or "\\" in run_id
+                or "\0" in run_id):
+            return None
+        rd = os.path.join(self.root, run_id)
+        if os.path.islink(rd) or not os.path.isdir(rd):
+            return None
+        if os.path.lexists(os.path.join(rd, "ledger-path")):
+            return None
+        started = None
+        sa = os.path.join(rd, "started-at")
+        if not os.path.islink(sa):
+            try:
+                with open(sa, encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+                if first.isascii() and first.isdigit():
+                    started = int(first)
+            except OSError:
+                pass
+        halts = []
+        for sub in ("halt", "halt/shift"):
+            d = os.path.join(rd, sub)
+            if os.path.islink(d) or not os.path.isdir(d):
+                continue
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for name in names:
+                if name.startswith(".") or not name.endswith(".md") or name.endswith(".answer.md"):
+                    continue
+                f = os.path.join(d, name)
+                if os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                halts.append((sub + "/" + name, f))
+        shown = []
+        for name, f in halts[:SHELL_HALTS]:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            shown.append({"name": name, "text": clip_bytes(text, SHELL_HALT_BYTES)})
+        logs = []
+        ld = os.path.join(rd, "log")
+        if not os.path.islink(ld) and os.path.isdir(ld):
+            try:
+                names = sorted(os.listdir(ld))
+            except OSError:
+                names = []
+            for name in names:
+                f = os.path.join(ld, name)
+                if os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                logs.append(name)
+        off, label = display_tz()
+        return {
+            "shell": True,
+            "id": run_id,
+            "run_dir": os.path.abspath(rd),
+            "reason": "ledger-path 없음",
+            "started_at": started,
+            "last_file_at": shell_time(rd),
+            "halts": shown,
+            "halts_more": max(0, len(halts) - SHELL_HALTS),
+            "logs": logs[:SHELL_LOGS],
+            "logs_more": max(0, len(logs) - SHELL_LOGS),
+            "tz_offset_s": off,
+            "tz_label": label,
+        }
+
     def detail(self, run_id, now=None):
         if now is None:
             now = int(time.time())
         src = self.lookup(run_id)
         if src is None:
-            return None
+            return self.shell_detail(run_id)
         procs = ProcTable()
         summary = self.evaluate(src, procs, now, SeatTable())
         manifest = self.manifest(src)
@@ -2600,12 +2786,7 @@ class Model:
             f = split_fields(ln)
             shifts.append({"ordinal": f.get("서수"), "reason": f.get("사유"), "at": iso_epoch(f.get("기록 시각"))})
 
-        run_start = None
-        for ln in led.series("run") if led else []:
-            run_start = iso_epoch(split_fields(ln).get("시작"))
-            break
-        if run_start is None and led:
-            run_start = led.first_time
+        run_start = run_started_at(led, src.id)
 
         ceiling = ceiling_usd((manifest or {}).get("ceiling"))
         cost = {
@@ -2776,28 +2957,60 @@ class Model:
         return out
 
 
-def run_state_reclaimed(lines, growth, now, stall=STALL_S, abandon=ABANDON_S):
-    """A reclaimed run's state: `cc_run_state` with no run directory.
+SHELL_HALT_BYTES = 8192
+SHELL_HALTS = 20
+SHELL_LOGS = 200
 
-    With no directory there is no pid, heartbeat or `done` to read, so no stage
-    is live, `done` is absent and the growth clock is the ledger's mtime; the
-    same rules run, in the same order, on what is left.
+
+def shell_time(run_dir):
+    """The latest mtime, in whole seconds, among the run directory, the entries
+    right under it and the entries right inside its subdirectories; None when
+    the run directory itself cannot be read. Every entry is read with `lstat`
+    and a linked directory is not entered, so nothing outside the run
+    directory is looked at; an entry that cannot be read is skipped."""
+    try:
+        best = os.lstat(run_dir).st_mtime
+    except OSError:
+        return None
+    try:
+        names = os.listdir(run_dir)
+    except OSError:
+        names = []
+    for name in names:
+        p = os.path.join(run_dir, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        best = max(best, st.st_mtime)
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        try:
+            inner = os.listdir(p)
+        except OSError:
+            continue
+        for sub in inner:
+            try:
+                best = max(best, os.lstat(os.path.join(p, sub)).st_mtime)
+            except OSError:
+                continue
+    return int(best)
+
+
+def run_state_reclaimed(lines):
+    """A reclaimed run's state: `종단` or `버려짐`.
+
+    The terminal test is `cc_run_state`'s: no unresolved block, no open
+    approval, no non-terminal segment and at least one segment. Any other
+    reclaimed run is `버려짐`, whatever its approvals or its ledger's mtime
+    say: with the run directory gone, nothing is left to carry it on.
     """
     blocked_n = len(unresolved_blocked(lines))
     pend = open_approvals(lines)
     nonterm = len(nonterminal_segments(lines))
     if blocked_n == 0 and pend == 0 and nonterm == 0 and segment_count(lines) >= 1:
         return "종단"
-    if pend > 0:
-        return "승인대기"
-    if growth is None:
-        return "버려짐"
-    idle = max(0, now - growth)
-    if idle >= abandon:
-        return "버려짐"
-    if idle >= stall:
-        return "정지경고"
-    return "진행중"
+    return "버려짐"
 
 
 # ---------------------------------------------------------------------------

@@ -498,6 +498,7 @@ manifest_snapshot_take() {
   #   VF <row>     every `- \`리뷰 문면\`` row anywhere, in order
   #   ST <row>     every `- \`출처 티켓\`` row anywhere, in order
   #   SA <row>     every `- \`강제 표면 승인\`` row anywhere, in order
+  #   VS <row>     every `- \`확인 스크립트\`` row anywhere, in order
   #
   # Each take moves `MANIFEST_MEMO_GEN`, so a value derived from the memo and
   # kept in this process (`rule_setting_load`) knows it is stale.
@@ -549,6 +550,7 @@ $(LC_ALL=C awk '
     index($0, "- `리뷰 문면`") == 1 { print "VF\t" $0 }
     index($0, "- `출처 티켓`") == 1 { print "ST\t" $0 }
     index($0, "- `강제 표면 승인`") == 1 { print "SA\t" $0 }
+    index($0, "- `확인 스크립트`") == 1 { print "VS\t" $0 }
     END {
       if (kind) print "K\t1"
       print "N\t" n_auth
@@ -803,6 +805,14 @@ manifest_base_design_rows() {
 manifest_source_ticket_rows() {
   if manifest_memo_on; then manifest_memo_all "ST	"; return 0; fi
   grep -E '^- `출처 티켓`' "$MANIFEST" </dev/null 2>/dev/null || true
+}
+
+manifest_verify_script_rows() {
+  # Every `확인 스크립트` row anywhere in the manifest, in order: a script the
+  # kickoff wrote for a termination clause, the target it is copied into and
+  # the sha256 its bytes had when a person saw them.
+  if manifest_memo_on; then manifest_memo_all "VS	"; return 0; fi
+  grep -E '^- `확인 스크립트`' "$MANIFEST" </dev/null 2>/dev/null || true
 }
 
 manifest_adoption_rows() {
@@ -1376,6 +1386,150 @@ manifest_copy_element_reason() {
   return 0
 }
 
+# THE VERIFICATION SCRIPT ROWS. A termination clause whose check is not in the
+# repository is bound to a script the kickoff wrote under the target's main
+# worktree, untracked, listed in the target's `실행 복사`, with one
+# `- \`확인 스크립트\` | 대상=<별칭> | 경로=<상대 경로> | sha256=<64 hex>` row per
+# file. The hash is the bytes a person saw at kickoff; clause-exec and both
+# apply executors refuse a copy whose bytes differ. Paths are compared with a
+# leading `./` taken off on both sides.
+verify_script_pairs() {
+  # verify_script_pairs <alias> — `<path><TAB><sha256>` for every `확인 스크립트`
+  # row of that target, the path without a leading `./`, in manifest order.
+  local row a p h
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    a=$(manifest_row_fields "$row" '대상' 1 | sed -n '1p')
+    [ "$a" = "$1" ] || continue
+    p=$(manifest_row_fields "$row" '경로' 1 | sed -n '1p'); p=${p#./}
+    h=$(manifest_row_fields "$row" 'sha256' 1 | sed -n '1p')
+    printf '%s\t%s\n' "$p" "$h"
+  done <<EOF
+$(manifest_verify_script_rows)
+EOF
+}
+
+verify_script_observed() {
+  # verify_script_observed <file> — the sha256 of a regular file that is not a
+  # link, or `없음` for anything else.
+  if [ -f "$1" ] && [ ! -L "$1" ]; then
+    shasum -a 256 <"$1" 2>/dev/null | cut -d' ' -f1
+  else
+    printf '없음'
+  fi
+}
+
+verify_script_tree_mismatch() {
+  # verify_script_tree_mismatch <alias> <tree> — 0 when every `확인 스크립트`
+  # file of the target is, under <tree>, a regular file whose sha256 is the
+  # row's; otherwise 1 and `<path><TAB><expected><TAB><observed>` for the first
+  # one that is not (`없음` when there is no such file).
+  local p h o
+  while IFS=$'\t' read -r p h; do
+    [ -n "$p" ] || continue
+    o=$(verify_script_observed "${2%/}/$p")
+    [ "$o" = "$h" ] || { printf '%s\t%s\t%s\n' "$p" "$h" "${o:-없음}"; return 1; }
+  done <<EOF
+$(verify_script_pairs "$1")
+EOF
+  return 0
+}
+
+gate_clause_exec_copy_one() {
+  # gate_clause_exec_copy_one <main worktree> <tree> <fixed commit> <relative
+  # path> — copy one declared file from the main worktree to the same relative
+  # path of the execution tree. 0 when copied; 1 with a warning naming the path
+  # (never the content) otherwise. The source is a regular file, not a link,
+  # under the main worktree by its text and by its physical path; the fixed
+  # commit does not track the path; every parent of the destination inside the
+  # tree is a directory that is not a link, or does not exist yet, so the copy
+  # lands inside the tree; and nothing is at the destination yet.
+  #
+  # Defined here and not in gate.sh because the driver's S9 apply copies the
+  # verification scripts through it too, and the gate sources this file.
+  local root="${1%/}" t="${2%/}" f="$3" rel="$4" src dst rp sp d ls part acc=''
+  local -a parts=()
+  src="$root/$rel"; dst="$t/$rel"
+  if [ ! -f "$src" ] || [ -L "$src" ]; then
+    warn "clause-exec 복사: $rel — 메인 워크트리의 원본이 링크가 아닌 일반 파일이 아닙니다"; return 1
+  fi
+  rp=$(cd -P -- "$root" 2>/dev/null && pwd -P) || rp=''
+  sp=$(cd -P -- "$(dirname -- "$src")" 2>/dev/null && pwd -P) || sp=''
+  case "$sp/" in
+    "${rp%/}/"*) ;;
+    *) warn "clause-exec 복사: $rel — 원본의 물리 경로가 메인 워크트리 밖입니다"; return 1 ;;
+  esac
+  ls=$( (cd "$t" 2>/dev/null && git ls-tree "$f" -- "$rel" 2>/dev/null) || printf 'x')
+  if [ -n "$ls" ]; then
+    warn "clause-exec 복사: $rel — 고정 커밋이 추적하는 경로라 복사하지 않습니다"; return 1
+  fi
+  d=$(dirname -- "$rel")
+  if [ "$d" != "." ]; then
+    IFS='/' read -r -a parts <<<"$d"
+    for part in "${parts[@]}"; do
+      [ -n "$part" ] || continue
+      acc="${acc:+$acc/}$part"
+      if [ -L "$t/$acc" ] || { [ -e "$t/$acc" ] && [ ! -d "$t/$acc" ]; }; then
+        warn "clause-exec 복사: $rel — 도착 경로의 상위 $acc 가 링크이거나 디렉터리가 아닙니다"; return 1
+      fi
+    done
+  fi
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    warn "clause-exec 복사: $rel — 실행 트리에 그 경로가 이미 있습니다"; return 1
+  fi
+  if ! { mkdir -p -- "$(dirname -- "$dst")" 2>/dev/null && cp -p -- "$src" "$dst" 2>/dev/null; }; then
+    warn "clause-exec 복사: $rel — 복사하지 못했습니다"; return 1
+  fi
+  log "clause-exec 복사 — $rel"
+  return 0
+}
+
+apply_verify_scripts_stage() {
+  # apply_verify_scripts_stage <alias> <apply worktree> <fixed commit> — before
+  # an apply command runs, copy every `확인 스크립트` file of the target from
+  # its main worktree to the same relative path of the apply worktree and
+  # compare each copy's sha256 with its row. The apply worktree holds only the
+  # fixed commit, so a command calling the script by its relative path would
+  # not find it otherwise. 0 when every file was copied and matches, or when
+  # the target has no such row (nothing is done); 1 with the reason on stdout
+  # otherwise, and the command is not to run. Both apply executors — the
+  # gate's supervisor and the driver's S9 — call this one function.
+  local al="$1" wt="${2%/}" m="$3" root p h o
+  [ -n "$(verify_script_pairs "$al")" ] || return 0
+  root=$(alias_root "$al" 2>/dev/null) || root=''
+  [ -n "$root" ] || { printf '대상 %s 의 메인 워크트리를 정하지 못했다' "$al"; return 1; }
+  while IFS=$'\t' read -r p h; do
+    [ -n "$p" ] || continue
+    gate_clause_exec_copy_one "$root" "$wt" "$m" "$p" \
+      || { printf '%s 를 적용 워크트리로 복사하지 못했다' "$p"; return 1; }
+    o=$(verify_script_observed "$wt/$p")
+    [ "$o" = "$h" ] || { printf '%s 의 사본 해시가 킥오프 때와 다르다 (기대 %s, 관측 %s)' "$p" "$h" "${o:-없음}"; return 1; }
+  done <<EOF
+$(verify_script_pairs "$al")
+EOF
+  return 0
+}
+
+apply_verify_scripts_fields() {
+  # apply_verify_scripts_fields <alias> <apply worktree> <stdout file> <command>
+  # — after a converged apply, the three fields its `적용=수렴` row carries when
+  # the target has `확인 스크립트` rows, one `키=값` per line: `적용 출력`,
+  # `적용 출력 sha256` and `적용 명령 sha256` (the command value's bytes with no
+  # trailing newline). Nothing when the target has no such row. When a copy in
+  # the apply worktree no longer has its row's bytes after the command, nothing
+  # is printed and the reason goes to a warning: a step before the bound one may
+  # have rewritten the script, so that apply is no evidence for a clause.
+  local al="$1" wt="${2%/}" out="$3" cmd="$4" bad
+  [ -n "$(verify_script_pairs "$al")" ] || return 0
+  if bad=$(verify_script_tree_mismatch "$al" "$wt"); then :; else
+    warn "적용 근거 필드를 쓰지 않습니다 — 명령 뒤 확인 스크립트 ${bad%%$'\t'*} 의 사본이 킥오프 해시와 다릅니다"
+    return 0
+  fi
+  printf '%s\n' "적용 출력=$out" \
+    "적용 출력 sha256=$(verify_script_observed "$out")" \
+    "적용 명령 sha256=$(printf '%s' "$cmd" | shasum -a 256 | cut -d' ' -f1)"
+}
+
 manifest_plugin_allow_rows() {
   if manifest_memo_on; then manifest_memo_all "PA	"; return 0; fi
   grep -E '^- `플러그인 허용`' "$MANIFEST" </dev/null 2>/dev/null || true
@@ -1547,6 +1701,12 @@ binding_set_bytes() {
     # would let a run close an issue a person never named. Whole-file scan, zero
     # bytes when absent.
     manifest_source_ticket_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/srcticket\t/'
+    # THE `확인 스크립트` ROWS ARE IN THE FROZEN SET, on the same terms. Each
+    # freezes the bytes of a script a termination clause runs, and clause-exec
+    # and the apply refuse a copy that differs from it; a row any act could
+    # rewrite mid-run would let a stage change the evidence and its hash
+    # together. Whole-file scan, zero bytes when absent.
+    manifest_verify_script_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/verifyscript\t/'
     # THE ADOPTION ROWS ARE IN THE FROZEN SET, on the same terms. A `세그먼트
     # 입양` row lets this run plan a segment in a worktree and branch it did not
     # cut, so a row any act could append mid-run would hand the run a tree a
@@ -2013,7 +2173,7 @@ check_manifest() {
   bd=$(manifest_field '인가' '구속 다이제스트')
   if [ -n "$bd" ]; then
     [ "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" = "$bd" ] \
-      || die "구속 다이제스트가 얼린 집합과 일치하지 않습니다 — 목표·종료 절·대상·룰 설정·사전 인가·수리 사건·설계 로스터·베이스 발행·베이스 설계·출처 티켓·세그먼트 입양·머지 입양·강제 표면 승인·선행 착지·재킥오프·적용 프로브 코드·적용 점검·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"
+      || die "구속 다이제스트가 얼린 집합과 일치하지 않습니다 — 목표·종료 절·대상·룰 설정·사전 인가·수리 사건·설계 로스터·베이스 발행·베이스 설계·출처 티켓·확인 스크립트·세그먼트 입양·머지 입양·강제 표면 승인·선행 착지·재킥오프·적용 프로브 코드·적용 점검·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"
   else
     warn "매니페스트에 구속 다이제스트가 없습니다 — 얼린 집합을 대조하지 않고 진행합니다"
   fi
@@ -2306,6 +2466,54 @@ $e
     done
     IFS="$IFS_SAVE3"
   done
+
+  # 15c — `확인 스크립트` rows, FORM ONLY. A row names a target that exists, a
+  # path the target copies (one of its `실행 복사` elements, compared with a
+  # leading `./` taken off) whose last component is `<name>.sh` with a name of
+  # `A-Za-z0-9_.-` starting with a letter or digit, and a 64-hex lowercase
+  # sha256; no (target, path) pair twice. Whether the file exists or is
+  # tracked is not read here: this check runs on every gate entry, and a
+  # frozen manifest must not start failing at night on a file fact. The
+  # kickoff's `--probe-check` reads those facts.
+  local vs_rows vs_row vs_al vs_p vs_h vs_np vs_seen='' vs_cp vs_e vs_ok
+  vs_rows=$(manifest_verify_script_rows)
+  if [ -n "$vs_rows" ]; then
+    while IFS= read -r vs_row; do
+      [ -n "$vs_row" ] || continue
+      grep -qE '^- `확인 스크립트` \| 대상=[^ |]+ \| 경로=[^ |]+ \| sha256=[^ |]+$' <<<"$vs_row" \
+        || die "「확인 스크립트」 행의 형식이 어긋났습니다 — 받는 형태는 \`- \`확인 스크립트\` | 대상=<별칭> | 경로=<레포 기준 상대 경로> | sha256=<64자리 소문자 16진>\` 입니다: $vs_row"
+      vs_al=$(manifest_row_fields "$vs_row" '대상' 1 | sed -n '1p')
+      vs_p=$(manifest_row_fields "$vs_row" '경로' 1 | sed -n '1p')
+      vs_h=$(manifest_row_fields "$vs_row" 'sha256' 1 | sed -n '1p')
+      case " $(target_aliases | tr '\n' ' ') " in
+        *" $vs_al "*) ;;
+        *) die "「확인 스크립트」 행의 대상 '$vs_al' 은 선언된 대상이 아닙니다: $vs_row" ;;
+      esac
+      reason=$(manifest_copy_element_reason "$vs_p") || die "「확인 스크립트」 행의 경로 — $reason"
+      vs_np=${vs_p#./}
+      printf '%s' "${vs_np##*/}" | LC_ALL=C grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]*\.sh$' \
+        || die "「확인 스크립트」 행의 경로의 마지막 구성 요소는 영문자나 숫자로 시작하고 A-Za-z0-9_.- 만 쓴 <이름>.sh 입니다: $vs_p"
+      printf '%s' "$vs_h" | LC_ALL=C grep -qE '^[0-9a-f]{64}$' \
+        || die "「확인 스크립트」 행의 sha256 은 64자리 소문자 16진입니다: $vs_row"
+      vs_cp=$(target_field "$vs_al" '실행 복사' 2>/dev/null || true)
+      vs_ok=0
+      local IFS_SAVE4="$IFS"; IFS=','
+      for vs_e in $vs_cp; do
+        vs_e="${vs_e#"${vs_e%%[![:space:]]*}"}"; vs_e="${vs_e%"${vs_e##*[![:space:]]}"}"
+        [ "${vs_e#./}" = "$vs_np" ] && vs_ok=1
+      done
+      IFS="$IFS_SAVE4"
+      [ "$vs_ok" = "1" ] || die "「확인 스크립트」 행의 경로 $vs_p 가 대상 '$vs_al' 의 실행 복사 원소가 아닙니다"
+      case "$vs_seen" in
+        *"
+${vs_al}	${vs_np}
+"*) die "「확인 스크립트」 행이 같은 대상 '$vs_al' 의 경로 $vs_np 를 두 번 적었습니다" ;;
+      esac
+      vs_seen="${vs_seen}
+${vs_al}	${vs_np}
+"
+    done <<<"$vs_rows"
+  fi
 
   # 16 — the design scope and the rows only a run ending at the split may carry.
   #
@@ -13397,6 +13605,17 @@ apply_stage() {
        return 2 ;;
   esac
 
+  # The verification scripts are copied and compared by the same function the
+  # gate's supervisor calls, so the two apply executors refuse alike. It comes
+  # before the pre-apply check below, whose entry script may be such a copy.
+  local vsw
+  if [ -n "$al" ] && ! vsw=$(apply_verify_scripts_stage "$al" "$wt" "$MERGE_COMMIT"); then
+    ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
+    park "$seg" act 막힘 "게이트 park" "적용 사전 실패(확인 스크립트 해시 불일치) — $vsw — 명령을 실행하지 않았다" "$cmd"
+    apply_teardown "$seg" "$wt"
+    return 2
+  fi
+
   # THE PRE-APPLY CHECK, in the merge tree and this process's environment, when
   # the kickoff froze a `적용 점검` row. Anything but a pass runs no command:
   # the segment parks `적용=사전 실패 점검=<결과>` and its apply worktree goes.
@@ -13423,6 +13642,25 @@ apply_stage() {
   apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
   acct=$(stage_account_of "S9-$seg")
   if [ "$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")" = "수렴" ]; then
+    # A target with `확인 스크립트` rows gets the converged segment row the
+    # gate's supervisor writes, with the three evidence fields when the copies
+    # still hold their kickoff bytes and the row stays under the cap.
+    if [ -n "$al" ] && [ -n "$(verify_script_pairs "$al")" ]; then
+      local -a evf=() sgf=()
+      local evl
+      while IFS= read -r evl; do
+        [ -n "$evl" ] && evf+=("$evl")
+      done <<EOF
+$(apply_verify_scripts_fields "$al" "$wt" "$RUN_DIR/log/S9-$seg.out" "$cmd")
+EOF
+      sgf=("id=$seg" "상태=완료" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT" "머지 커밋=$MERGE_COMMIT" "적용=수렴")
+      if [ "${#evf[@]}" -gt 0 ] \
+         && [ "$(run_row_bytes_of_body "$(run_row_body 'segment' "${sgf[@]}" "${evf[@]}")")" -gt "$RUN_ROW_MAX" ]; then
+        warn "적용 근거 필드를 쓰지 않습니다 — 세 필드를 더한 $seg 의 수렴 행이 행 상한 ${RUN_ROW_MAX} 바이트를 넘습니다"
+        evf=()
+      fi
+      ledger_row 'segment' "${sgf[@]}" ${evf[@]+"${evf[@]}"}
+    fi
     ledger_row 'stage-result' "세그먼트=$seg" "스테이지=S9" "종료 코드=0" \
       "압축 창=$(stage_window_of "S9-$seg")" "레인=$(stage_lane_of "S9-$seg")" ${acct:+"계정=$acct"} "기록자=드라이버" \
       "아티팩트 술어 결과=0" "종단 부류=정상 완료" "관측=사전 $pre → 사후 $post ($map), 수렴" \
