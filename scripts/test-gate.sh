@@ -82026,15 +82026,18 @@ check "124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다" \
   "$(s124_calls 'api repos/Nharu/fx/rules/branches/dev_main')|$(grep -c -F '베이스 브랜치를 읽지 못해' "$S124_FX/err" || true)|$(s124_state S1)" \
   "1|0|통과"
 
-# 경로에 날것으로 넣을 수 없는 바이트는 인코딩된다. `&` 는 HTML 이스케이프 꼴
-# `&` 으로 와도 같은 이름으로 읽힌다.
-s124_case c11
-s124_seg S1 seg/a 21 'feat#1&x' "$s124_pass" 0
-s124_rules 'feat%231%26x' lint
-s124_once
-check "124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다" \
-  "$(s124_calls 'api repos/Nharu/fx/rules/branches/feat%231%26x')|$(grep -c -E 'rules/branches/feat#' "$S124_FX/gh.log" || true)|$(s124_state S1)" \
-  "1|0|통과"
+# 경로에 날것으로 넣을 수 없는 바이트는 인코딩된다. `&` 는 날것으로 와도, HTML
+# 이스케이프 꼴(역슬래시·u·0026)로 와도 같은 이름으로 읽힌다. 이스케이프 꼴은
+# 역슬래시를 printf 로 만들어 이 파일에 그 여섯 바이트를 두지 않는다.
+s124_c11=""
+for s124_amp in '&' "$(printf '\\')u0026"; do
+  s124_case "c11-${#s124_amp}"
+  s124_seg S1 seg/a 21 "feat#1${s124_amp}x" "$s124_pass" 0
+  s124_rules 'feat%231%26x' lint
+  s124_once
+  s124_c11="$s124_c11$(s124_calls 'api repos/Nharu/fx/rules/branches/feat%231%26x')|$(grep -c -E 'rules/branches/feat#' "$S124_FX/gh.log" || true)|$(grep -c -F 'u0026' "$S124_FX/list-seg_a.json" || true)|$(s124_state S1)/"
+done
+check "124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다" "$s124_c11" "1|0|0|통과/1|0|1|통과/"
 
 # 따옴표 이스케이프가 든 이름은 읽지 못한 베이스다 — 규칙을 읽지 않고 대기다.
 s124_case c12
@@ -82069,7 +82072,7 @@ s124_once
 check "124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다" \
   "$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")" "대기|5/통과|0/5/대기|0"
 
-unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c13
+unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_amp s124_c13
 unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
 
 # --- epilogue-begin ---
