@@ -17993,10 +17993,21 @@ gate_decl_allowed_causes() {
   # gate_decl_allowed_causes <segment> — the cause files a person allowed the
   # segment to change outside its declaration, one per line in ledger order:
   # the `**원인 경로**` of every CI fix outside-cause record the segment's
-  # `중단 답` rows answer `선언 밖 수정 허용` with `답한 주체=사람`.
-  local r rec p
+  # `중단 답` rows answer `선언 밖 수정 허용` with `답한 주체=사람`, when a
+  # segment row marked `재선언=중단 답 줄 <that row's line>` carries it — an
+  # answer whose widening `gate_segment_allow_cause` did not write allowed
+  # nothing the segment's rows hold.
+  local r rec p ln wrote
+  wrote=$(LC_ALL=C awk -v k="$1" '
+    index($0, "- `segment` ") == 1 && index($0, "| id=" k " |") {
+      s = $0; p = "| 재선언=중단 답 줄 "; i = index(s, p)
+      if (i) { s = substr(s, i + length(p)); sub(/[^0-9].*/, "", s); if (s != "") print s }
+    }' "$LEDGER" 2>/dev/null || true)
+  wrote=" $(tr '\n' ' ' <<<"$wrote") "
   while IFS= read -r r; do
     [ -n "$r" ] || continue
+    ln=${r%%:*}; r=${r#*:}
+    case "$wrote" in *" $ln "*) ;; *) continue ;; esac
     [ "$(gate_row_field "$r" '선택지')" = '선언 밖 수정 허용' ] || continue
     [ "$(gate_row_field "$r" '답한 주체')" = '사람' ] || continue
     rec=$(gate_row_field "$r" '중단 기록')
@@ -18005,17 +18016,26 @@ gate_decl_allowed_causes() {
     gate_decl_cause_path_ok "$p" || continue
     printf '%s\n' "$p"
   done <<EOF
-$( { gate_rows '중단 답' || true; } | gate_rows_field_eq '세그먼트' "$1")
+$( { grep -nE '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '세그먼트' "$1")
 EOF
 }
 
 gate_decl_cause_path_ok() {
-  # gate_decl_cause_path_ok <path> — true for a repository-relative path a
-  # declared set can carry: not empty, not absolute, no `..` element, and none
-  # of the characters a set or a row separates on.
-  case "$1" in ''|/*|*,*|*'|'*|*'`'*) return 1 ;; esac
-  case "/$1/" in */../*|*/./*) return 1 ;; esac
-  [ "$1" = "$(LC_ALL=C tr -d '[:cntrl:]' <<<"$1")" ]
+  # gate_decl_cause_path_ok <path> [worktree] — true for a repository-relative
+  # path a declared set can carry as one file and nothing wider: not empty, not
+  # absolute, no `.` or `..` element, no trailing `/` (a directory element
+  # covers everything under it), no glob character (`*`, `?`, `[`), no
+  # whitespace (which a `(전체: <file>)` sidecar marker needs), and none of the
+  # characters a set or a row separates on. The readers of the declared set
+  # match an element as a string prefix (`gate_fileset_escape`) and as a glob
+  # (`gate_path_in_declared`), so a short prefix such as `s` would cover every
+  # path that begins with it: with [worktree], the path must also name a
+  # regular file there, not a directory and not a symbolic link.
+  case "$1" in ''|/*|*/|*,*|*'|'*|*'`'*|*'*'*|*'?'*|*'['*) return 1 ;; esac
+  case "$1" in *[[:space:]]*) return 1 ;; esac
+  case "/$1/" in */../*|*/./*|*//*) return 1 ;; esac
+  [ "$1" = "$(LC_ALL=C tr -d '[:cntrl:]' <<<"$1")" ] || return 1
+  [ -z "${2:-}" ] || { [ -f "$2/$1" ] && [ ! -L "$2/$1" ]; }
 }
 
 gate_segment_allow_cause() {
@@ -18026,8 +18046,9 @@ gate_segment_allow_cause() {
   # allowed fix is not read as the segment leaving its declaration: every
   # reader of the declared set reads the last row that carries it. The
   # previous row's fields are carried as the re-declaration carries them. A
-  # path already in the set, or a cause path the set cannot carry, writes
-  # nothing. The return value is never a signal; a warning names what was not
+  # path already in the set, a cause path the set cannot carry, or one that is
+  # not a regular file in the segment's worktree (`gate_decl_cause_path_ok`),
+  # writes nothing. The return value is never a signal; a warning names what was not
   # written.
   local seg="$1" al="$2" rec="$3" ln="$4" p cur new prow pf pk wrc=0
   local -a row=()
@@ -18061,8 +18082,14 @@ gate_segment_allow_cause() {
         s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
         if (index(s, "=") > 1) print s } }' <<<"$prow")"
   row+=("선언 파일 집합=$new" "재선언=중단 답 줄 $ln")
-  if [ -z "$(gate_field_of '워크트리' "${row[@]}")" ]; then
+  local wt
+  wt=$(gate_field_of '워크트리' "${row[@]}")
+  if [ -z "$wt" ]; then
     warn "세그먼트 ${seg} 의 앞 행에 워크트리가 없어 원인 경로 ${p} 를 더한 행을 쓰지 않습니다"
+    return 0
+  fi
+  if ! gate_decl_cause_path_ok "$p" "$wt"; then
+    warn "기록 ${rec##*/} 의 \`**원인 경로**\` ${p} 는 세그먼트 ${seg} 의 워크트리에서 일반 파일 하나가 아니라 선언을 넓히지 않습니다"
     return 0
   fi
   GATE_REDECLARE=1
@@ -53333,6 +53360,32 @@ gate_ci_answer_rerun_used() {
   printf ' %s ' "$(tr '\n' ' ' <<<"$out")"
 }
 
+gate_halt_answer_superseded() {
+  # gate_halt_answer_superseded <segment> — the ledger lines of the segment's
+  # `중단 답` rows a later `중단 답` row of the same segment replaced by
+  # answering the same record again, space-padded. The record is told by its
+  # file name, as the router tells the key's open answer
+  # (`gate_open_answer_line_of`). The last answer to a record decides it: an
+  # earlier `실패 수용 후 머지` does not merge over a later `실행 전체 다시
+  # 돌리기`, and two answers that each open a round open one.
+  local out
+  out=$(LC_ALL=C awk -F'|' -v seg="$1" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function val(n,   i, f, v) {
+      v = ""
+      for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, n "=") == 1) v = substr(f, length(n) + 2) }
+      return v
+    }
+    /^- `중단 답` / {
+      if (val("세그먼트") != seg) next
+      r = val("중단 기록"); sub(/.*\//, "", r)
+      if (r == "") next
+      if (r in last) print last[r]
+      last[r] = NR
+    }' "$LEDGER" 2>/dev/null || true)
+  printf ' %s ' "$(tr '\n' ' ' <<<"$out")"
+}
+
 gate_ci_answer_rerun() {
   # gate_ci_answer_rerun <segment> <head sha> — the ledger line of the last
   # `중단 답` row of the segment that opens a whole-run rerun round of the head
@@ -53347,16 +53400,19 @@ gate_ci_answer_rerun() {
   #      record to its head by. An answer no person gave counts only while the
   #      head's unattended rounds (`gate_ci_unattended_rounds`) are under
   #      `CI_RERUN_CAP`.
-  # A person's answer is one round each, with no budget.
-  local seg="$1" sha="$2" r ln row rec cone fc used hit=''
+  # A person's answer is one round each, with no budget. An answer a later
+  # answer to the same record replaced (`gate_halt_answer_superseded`) opens
+  # nothing.
+  local seg="$1" sha="$2" r ln row rec cone fc used sup hit=''
   [ -n "$seg" ] && [ -n "$sha" ] && [ -f "$LEDGER" ] || return 0
   used=$(gate_ci_answer_rerun_used)
+  sup=$(gate_halt_answer_superseded "$seg")
   fc=$( { grep -n '^- `checks` ' "$LEDGER" 2>/dev/null || true; } \
     | gate_rows_field_eq '세그먼트' "$seg" | gate_rows_field_eq 'head sha' "$sha" | sed -n '1s/:.*//p')
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     ln=${r%%:*}; row=${r#*:}
-    case "$used" in *" $ln "*) continue ;; esac
+    case "$used$sup" in *" $ln "*) continue ;; esac
     rec=$(gate_row_field "$row" '중단 기록')
     case "$(gate_row_field "$row" '선택지')" in
       '실행 전체 다시 돌리기')
@@ -53386,15 +53442,19 @@ gate_ci_failure_accepted() {
   # took this failure as the segment's to merge over: the verdict row is a
   # settled `실패`, and a `중단 답` row of the segment with `답한 주체=사람`,
   # `선택지=실패 수용 후 머지` and `수용 head=<tip>` lists in `수용 체크` every
-  # check the verdict row names as failing. A moved head, or a check that fails
-  # now and was not accepted, reads false.
-  local seg="$1" tip="$2" v="$3" fc r acc c miss
+  # check the verdict row names as failing. A moved head, a check that fails
+  # now and was not accepted, or an acceptance a later answer to the same
+  # record replaced (`gate_halt_answer_superseded`), reads false.
+  local seg="$1" tip="$2" v="$3" fc r acc c miss sup
   [ -n "$tip" ] && [ -n "$v" ] || return 1
   gate_ci_verdict_settled_failure "$v" || return 1
   fc=$(gate_row_field "$v" '실패 체크')
   [ -n "$fc" ] && [ "$fc" != "-" ] || return 1
+  sup=$(gate_halt_answer_superseded "$seg")
   while IFS= read -r r; do
     [ -n "$r" ] || continue
+    case "$sup" in *" ${r%%:*} "*) continue ;; esac
+    r=${r#*:}
     [ "$(gate_row_field "$r" '선택지')" = '실패 수용 후 머지' ] || continue
     [ "$(gate_row_field "$r" '답한 주체')" = '사람' ] || continue
     [ "$(gate_row_field "$r" '수용 head')" = "$tip" ] || continue
@@ -53409,7 +53469,7 @@ $(tr ',' '\n' <<<"$fc")
 EOF
     [ -z "$miss" ] && return 0
   done <<EOF
-$( { gate_rows '중단 답' || true; } | gate_rows_field_eq '세그먼트' "$seg")
+$( { grep -nE '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '세그먼트' "$seg")
 EOF
   return 1
 }
@@ -53417,11 +53477,15 @@ EOF
 gate_ci_accept_answer_open() {
   # gate_ci_accept_answer_open <segment> — the ledger line of the segment's last
   # `중단 답` row routed `CI-실패수용` that nothing has spent yet, or nothing.
-  # A merge refusal written after it ends that answer's merge.
-  local r ln hit=''
+  # A merge refusal written after it ends that answer's merge. An acceptance a
+  # later answer to the same record replaced (`gate_halt_answer_superseded`) is
+  # not open.
+  local r ln sup hit=''
+  sup=$(gate_halt_answer_superseded "$1")
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     ln=${r%%:*}
+    case "$sup" in *" $ln "*) continue ;; esac
     [ "$(gate_row_field "${r#*:}" '라우팅')" = 'CI-실패수용' ] || continue
     [ -z "$(gate_halt_answer_consumer "$LEDGER" "$1" "$ln")" ] || continue
     hit=$ln
