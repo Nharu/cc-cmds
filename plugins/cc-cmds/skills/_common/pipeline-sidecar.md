@@ -2062,11 +2062,11 @@ New ledger tokens and their readers:
 | `라우팅=외부-보류` | `중단 답` | `gate.sh` `halt-answer` | `gate_halt_answer_consumer`, the park row's field copy, `--predicate external-hold` |
 | route id `외부-보류` | `GATE_HALT_ROUTES` | `gate.sh` | the route id list of §3.2, `halt-answer-1.md`'s `route` list and route table |
 | `라우팅=원인-보류` · `라우팅=재부착` | `중단 답` (an answer to a record with no option) | `gate.sh` `halt-answer` | `--predicate external-hold`, `answered_halts[]`, the morning report |
-| route id `원인-보류` | `GATE_HALT_ROUTES` | `gate.sh` | the route id list of §3.2, `halt-answer-1.md`'s `route` list and route table, `halt-answer-2.md`'s park procedure |
+| route id `원인-보류` | `GATE_HALT_ROUTES` | `gate.sh` | the route id list of §3.2, `halt-answer-1.md`'s `route` list and route table, `halt-answer-3.md`'s park procedure |
 | route id `CI-전체재실행` · `CI-실패수용`, `라우팅=CI-전체재실행` · `라우팅=CI-실패수용` | `GATE_HALT_ROUTES`, `중단 답` | `gate.sh` `halt-answer` | the route id list of §3.2, `halt-answer-1.md`'s route table, `halt-answer-3.md` item 12, the CI layer's answer-opened round and the merge check's accepted failure |
 | `근거 종류=해소 확인` · `해소 확인=일치` | `중단 답` (the seat's) | `gate.sh` `halt-answer` | the key's cap of three, `run-stops.sh --predicate external-hold`, the morning report |
 | `확인 대기=<record>, <record>` | `handoff` (`사유=대기`) | the shift | `gate_relay_wait`'s confirm branch |
-| `사유=외부 서비스 보류` · `근거=중단 답 줄 <line>` | `스코프=cone` `blocked` | the shift (`halt-answer-2.md`) | wherever a `좌석 적용 보류` block is read |
+| `사유=외부 서비스 보류` · `근거=중단 답 줄 <line>` | `스코프=cone` `blocked` | the shift (`halt-answer-3.md`) | wherever a `좌석 적용 보류` block is read |
 | `판정 신호=베이스 동일 실패` with its two fields | the `병합 거절` shift stop's `스코프=cone` `blocked` | `gate.sh` `shift-halt`'s CI re-derivation | `run-stops.sh --by-fix-site`, reading order 2 |
 | `대상=<별칭>` | `segment` (`상태=park 적용=불명` with `판정 신호=종료 코드·사후 프로브 불일치`) | the apply supervisor, the settlement, the fixed-graph driver | `run-stops.sh --predicate target-stop` |
 | `베이스 일치` (`전부` \| `일부`) | `CI 처분` `처분=재실행` rows whose `기본 브랜치` reads `실패` | the rerun act, from the same base reading as `기본 브랜치` | `shift-halt`'s CI re-derivation (`gate_ci_base_all_match`) |
