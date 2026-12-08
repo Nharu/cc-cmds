@@ -162,8 +162,9 @@ a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visib
   outline-offset: var(--space-1);
 }
 
-/* 상단 띠 */
-.band { background: var(--color-band-bg); color: var(--color-band-text); }
+/* 상단 띠 — 뷰포트 맨 위에 붙는다. 처음부터 흐름 안에 자리를 차지하므로 고정해도 본문은 움직이지 않고, 본문의 .pr(1)·흐린 #app 위에 그려진다 */
+html { scroll-padding-top: var(--size-band); }
+.band { position: sticky; top: var(--space-0); z-index: 3; background: var(--color-band-bg); color: var(--color-band-text); }
 .band-in { display: flex; align-items: center; gap: var(--space-7); min-height: var(--size-band); }
 .mark { display: flex; align-items: center; gap: var(--space-4); font-weight: var(--font-weight-bold); font-size: var(--font-size-heading); }
 .mark i { display: inline-block; width: var(--size-mark); height: var(--size-mark); border-radius: var(--radius-1); background: var(--color-brand-on-band); }
@@ -184,10 +185,26 @@ a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visib
 .band .conn .ico { color: var(--color-brand-on-band); }
 .band .conn.is-off { background: var(--color-bad-tint); color: var(--color-bad-text); }
 .band .conn.is-off .ico { color: var(--color-bad-text); }
+/* 받아 둔 화면이 있는데 서버가 오류로 답하는 동안은 .is-err */
+.band .conn.is-err { background: var(--color-stall-tint); color: var(--color-stall-text); }
+.band .conn.is-err .ico { color: var(--color-stall-text); }
 
-/* 서버 끊김 띠 — 띠와 본문 사이, hidden 속성으로 숨긴다 */
-.offline { max-width: var(--size-content-max); margin: var(--space-0) auto; padding: var(--space-9) var(--space-9) var(--space-0); }
-.offline .err { margin-top: var(--space-0); }
+/* 안내 줄 — 띠 기준으로 띠 바로 아래에 겹쳐 뜨므로 본문을 밀지 않는다. 끊김은 빨강, 서버 오류(.is-server)는 노랑. hidden 속성으로 숨긴다 */
+.offline { position: absolute; top: 100%; left: var(--space-0); right: var(--space-0); display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-7); background: var(--color-bad-tint); color: var(--color-bad-text); border-bottom: var(--border-1) solid var(--color-line); }
+.offline.is-server { background: var(--color-stall-tint); color: var(--color-stall-text); }
+.offline b { font-weight: var(--font-weight-semibold); }
+.offline .got { color: var(--color-text-secondary); }
+/* 보이는 상자는 컨트롤 높이(32px)로 낮추고, 누르는 영역은 투명한 ::before 가 위아래로 넓혀 44px 을 지킨다 */
+.retry { position: relative; margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--size-control); min-width: var(--size-touch); padding: var(--space-0) var(--space-5); border: var(--border-1) solid var(--color-line); border-radius: var(--radius-2); background: var(--color-surface); color: var(--color-text); font-size: var(--font-size-secondary); font-weight: var(--font-weight-semibold); cursor: pointer; }
+.retry::before { content: ""; position: absolute; top: calc((var(--size-control) - var(--size-touch)) / 2); bottom: calc((var(--size-control) - var(--size-touch)) / 2); left: var(--space-0); right: var(--space-0); }
+
+/* 끊김·서버 오류 동안 받아 둔 값 — 투명도만 낮춘다. 이미 흐린 '불러오는 중' 요소는 한 번 흐린 것보다 더 흐려지지 않는다 */
+body.is-offline #app, body.is-server-error #app { opacity: var(--opacity-stale); }
+body.is-offline #app .is-stale, body.is-server-error #app .is-stale { opacity: 1; }
+
+/* 막음 안내 — body 직속, 누른 요소 바로 아래 문서 좌표에 겹쳐 뜬다(top/left 는 app.js). 띠와 안내 줄 위에 그려진다 */
+.blocked { position: absolute; z-index: 4; margin-top: var(--space-2); display: inline-flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5); background: var(--color-surface); border: var(--border-1) solid var(--color-line); border-radius: var(--radius-2); box-shadow: var(--shadow-1); color: var(--color-text); font-size: var(--font-size-secondary); font-weight: var(--font-weight-regular); line-height: var(--line-height-body); white-space: nowrap; }
+.blocked .ico { color: var(--color-text-secondary); }
 
 /* 본문 틀 */
 main.wrap { padding-top: var(--space-9); padding-bottom: var(--space-13); }
@@ -373,10 +390,9 @@ main.wrap { padding-top: var(--space-9); padding-bottom: var(--space-13); }
 .sk-row .sk + .sk { margin-top: var(--space-0); }
 .loading-cap { display: flex; align-items: center; gap: var(--space-3); color: var(--color-text-secondary); margin-top: var(--space-4); }
 .is-stale { opacity: var(--opacity-stale); }
-/* 오류 — 목록·서버 끊김 띠는 빨간 선 카드, 상세는 카드 안의 한 줄 */
+/* 오류 — 목록은 빨간 선 카드, 상세는 카드 안의 한 줄 */
 .err { display: flex; gap: var(--space-6); }
-.p-list .err, .offline .err { align-items: flex-start; margin-top: var(--space-4); padding: var(--space-7); background: var(--color-surface); border: var(--border-1) solid var(--color-bad-text); border-radius: var(--radius-3); }
-.offline .err { margin-top: var(--space-0); }
+.p-list .err { align-items: flex-start; margin-top: var(--space-4); padding: var(--space-7); background: var(--color-surface); border: var(--border-1) solid var(--color-bad-text); border-radius: var(--radius-3); }
 .err .ico-lg { color: var(--color-bad-text); }
 .err b { display: block; font-weight: var(--font-weight-semibold); }
 .err p { color: var(--color-text-secondary); margin-top: var(--space-1); }
@@ -417,8 +433,25 @@ h3.sub-h { margin: var(--space-0) var(--space-0) var(--space-4); font-size: var(
 /* 상세 2 지금 기다리는 것 */
 .wait { display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-7); padding: var(--space-7); align-items: start; }
 .wait + .wait { border-top: var(--border-1) solid var(--color-line-soft); }
-.wait .body { display: flex; flex-direction: column; gap: var(--space-4); }
-.wtext { margin: var(--space-0); font-size: var(--font-size-heading); font-weight: var(--font-weight-semibold); line-height: var(--line-height-heading); }
+.wait .body { display: flex; flex-direction: column; gap: var(--space-4); min-width: var(--space-0); }
+.wtext { margin: var(--space-0); font-size: var(--font-size-heading); font-weight: var(--font-weight-semibold); line-height: var(--line-height-heading); overflow-wrap: anywhere; }
+.wrest { margin: var(--space-0); font-size: var(--font-size-body); font-weight: var(--font-weight-regular); line-height: var(--line-height-body); color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.opts { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3) var(--space-4); }
+.opts .ol { color: var(--color-text-secondary); font-size: var(--font-size-secondary); font-weight: var(--font-weight-semibold); margin-right: var(--space-2); }
+.opts .none { color: var(--color-text-secondary); }
+details.wdet { border: var(--border-1) solid var(--color-line-soft); border-radius: var(--radius-2); overflow: hidden; }
+details.wdet summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: var(--space-3); min-height: var(--size-touch); padding: var(--space-3) var(--space-6); color: var(--color-text-secondary); font-weight: var(--font-weight-semibold); }
+details.wdet summary::-webkit-details-marker { display: none; }
+details.wdet summary:hover { background: var(--color-brand-tint); }
+details.wdet .chev { transition: transform 0.12s; color: var(--color-text-secondary); }
+details.wdet[open] .chev { transform: rotate(90deg); }
+details.wdet[open] summary { background: var(--color-brand-tint); color: var(--color-text); border-bottom: var(--border-1) solid var(--color-line-soft); }
+.wdet-b { margin: var(--space-0); padding: var(--space-5) var(--space-7) var(--space-6); background: var(--color-page-bg); display: grid; grid-template-columns: auto 1fr; gap: var(--space-4) var(--space-7); }
+.wdet-b dt { color: var(--color-text-secondary); font-size: var(--font-size-secondary); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.wdet-b dd { margin: var(--space-0); min-width: var(--space-0); }
+.wdet-b .pre { margin: var(--space-0); white-space: pre-wrap; overflow-wrap: anywhere; }
+.odesc { margin: var(--space-0); padding: var(--space-0); list-style: none; display: flex; flex-direction: column; gap: var(--space-3); }
+.odesc li { display: grid; grid-template-columns: auto 1fr; gap: var(--space-4); align-items: baseline; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3) var(--space-6); margin: var(--space-0); align-items: baseline; }
 .kv dt { color: var(--color-text-secondary); font-size: var(--font-size-secondary); font-weight: var(--font-weight-semibold); }
 .kv dd { margin: var(--space-0); }

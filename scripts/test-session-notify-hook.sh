@@ -318,6 +318,30 @@ check "차례 첨부 — 두 갈래의 알림 도구 argv 가 같다" "$(cat "$N
 rm -f "$ATT_INDEX"
 rmdir "$ATT_RUN_DIR"
 
+# THE TURN SEAT NEVER READS THE ACTIVE-NOTIFY FLAG. A session holding an
+# until-done flag ends a turn on the hand-over marker: the seat raises its one
+# banner in the session slot, and the flag keeps every byte. The model, not the
+# hook, decides that such a turn makes no fire of its own, so a hook that began
+# to read or move the flag breaks this case.
+UD_TMP="$WORK/ud-tmp"
+UD_FLAG="$UD_TMP/cc-cmds-active-notify/pending-S-UD.flag"
+mkdir -p "${UD_FLAG%/*}"
+printf '{"schema":3,"armed_at":1000,"session_id":"S-UD","request_text":"r","context_hint":"c","mode":"until-done","arm_count":1,"fire_count":1,"last_fire_at":1001}\n' > "$UD_FLAG"
+ud_before=$(cat "$UD_FLAG")
+P=$(pay '{"session_id":"S-UD","last_assistant_message":"본문 한 줄.\n**cc-cmds 차례 넘김**: 결정이 필요합니다"}')
+hook_run "$TURN_HOOK" "$P" "$PATH_FULL" TMPDIR="$UD_TMP"
+notify_settle 1
+notify_quiet_window
+check "완료까지 플래그 — 표지 차례의 배너는 하나다" "$(notify_lines)" "1"
+check "완료까지 플래그 — 배너는 세션 슬롯이다" \
+  "$(grep -cF -- '-group cc-cmds-session-S-UD ' "$NOTIFY_LOG" || true)" "1"
+check "완료까지 플래그 — 알림 플래그 슬롯의 배너가 없다" \
+  "$(grep -cF -- 'cc-cmds-active-notify' "$NOTIFY_LOG" || true)" "0"
+check "완료까지 플래그 — 플래그 바이트가 그대로다" "$(cat "$UD_FLAG" 2>/dev/null)" "$ud_before"
+check "완료까지 플래그 — 종료 코드" "$HOOK_RC" "0"
+assert_quiet "완료까지 플래그"
+rm -rf "$UD_TMP"
+
 # ---------------------------------------------------------------------------
 # The firing gate — BOTH SEATS
 #

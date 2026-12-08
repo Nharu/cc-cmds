@@ -2049,6 +2049,8 @@ check "CFI-7 이 채널 이벤트 차례에 중계와 빚진 fire-now 하나를 
   "$(mo_count "$(cat "$AP_SKILL")" '**On a wake caused by a channel event, relay the line, make the one `fire-now` CFI-4 and CFI-7 owe, and stop.**')" "1"
 check "autopilot 본문에 채널 이벤트 차례의 fire-now 를 막던 옛 문구가 없다" \
   "$(mo_count "$(cat "$AP_SKILL")" 'not even `fire-now` under a repeat-mode arm')" "0"
+check "CFI-4 가 완료까지 알림을 좌석이 완료의 --final fire 로만 닫는다는 문장을 한 번 싣는다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm the seat makes one `--final` fire at the completion and otherwise never arms or cancels.')" "1"
 
 # ---------------------------------------------------------------------------
 # 6e-6. The shift's branch index and its reference files agree
@@ -2327,6 +2329,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     '-- reconverge -p "/cc-cmds:design-reconverge <스냅숏 design_doc> 승인 화면 반영 <시각-판정 기록 절대 경로>"' \
     '**The reflection'"'"'s end is not a re-plan signal.**' \
     'is the `중단 기록` of the visual publish step'"'"'s last `중단 답` row' \
+    'a later answer of the same step to another record (a `금지-후보` question asked after the approval, for instance) is skipped, as the gate'"'"'s entry predicate skips it' \
     'Dispatch it once more, with the same scope,' \
     '「반영 두 번째 시도도 <종단> 으로 끝남' \
     'carries no option: do not report it as a question for a person — this re-dispatch handles it' \

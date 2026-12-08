@@ -8106,7 +8106,7 @@ surface_of_argv0() {
   case "$cmd" in
     clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
-    visual-config.sh|visual-check.sh|visual-capture.sh)
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     # The stage rules helper is reached by its path only. A bare name is
     # whatever the act's PATH puts first, and nothing tells the person who runs
@@ -8305,7 +8305,7 @@ surface_of_argv0() {
         status) printf '읽기' ;;
         *)      printf '등급 미상' ;;
       esac ;;
-    # The three visual helpers, graded by their subcommand. `visual-config.sh
+    # The four visual helpers, graded by their subcommand. `visual-config.sh
     # snapshot` reads the run's copy of the visual settings, `lane` reads the
     # pinned lane from the host file and `allowed` the allow list. `account`
     # logs the publishing account in the host file and `record` writes the
@@ -8335,6 +8335,11 @@ surface_of_argv0() {
     # other stage can move the copy that lets reuse pass without a person.
     # `visual-capture.sh` writes its screenshots into an output directory outside
     # the tree, and `app` serves the build on a loopback port it takes down itself.
+    # `visual-tokens.py` `build`, `report` and `verify` read the two token files
+    # (and the read-back file) and print; `takeback` writes its candidate
+    # `tokens.css` and `tokens.md` into the `--out` directory the publish stage
+    # keeps under the run directory, so it is declared `런로컬`, whose cell
+    # opens `트리밖쓰기`. It never writes a repository file.
     visual-config.sh)
       case "${1:-}" in
         snapshot|lane|allowed) printf '읽기' ;;
@@ -8371,6 +8376,12 @@ surface_of_argv0() {
       case "${1:-}" in
         ref|app) printf '트리밖쓰기' ;;
         *)       printf '등급 미상' ;;
+      esac ;;
+    visual-tokens.py)
+      case "${1:-}" in
+        build|report|verify) printf '읽기' ;;
+        takeback)            printf '트리밖쓰기' ;;
+        *)                   printf '등급 미상' ;;
       esac ;;
     # A HEADLESS CHROME SCREENSHOT, AND NOTHING ELSE CHROME DOES. Rendering a
     # local page to an image file is how an unattended review compares a screen,
@@ -15369,9 +15380,19 @@ gate_approval_reflection_entry() {
   # 1. The record is the answering run's latest `시각-판정` record of the step
   #    (`visual-check.sh run-state`), named `<step>#<n>.md`, and the sidecar's
   #    `**구현 승인**` line names it in its `사람 답` tail.
-  # 2. The key's last `중단 답` is a person's: `승인` to that record, or
+  # 2. The key's last `중단 답` to a `시각-판정` record or a reflection stop
+  #    record is a person's: `승인` to that record, or
   #    `결정 첨부 후 다시 반영` to a reflection stop record
   #    (`**스텝**: Step 3 승인 화면 반영 …`) whose scope names that record.
+  #
+  # AN ANSWER TO ANY OTHER RECORD OF THE STEP IS WALKED PAST. The publish step
+  # can ask a person something else after the screens were approved — a
+  # `금지-후보` question, a `발행-실패` one — and the answer to it neither
+  # approves the screens nor withdraws them, while conditions 1, 3, 4 and 5
+  # still bind the answer the walk picks to the state now, so a stale or
+  # withdrawn approval cannot open a reflection through the skip. A row whose
+  # record cannot be read is not walked past: what it answered is unknown, and
+  # it may have been a newer `시각-판정` record, so the entry refuses there.
   # 3. The approval predicate's first line is `승인 보류 — 설계 문서 반영 대기`,
   #    or, for the second kind of answer, also `승인 보류 — 설계 문서 반영 실패 …`.
   # 4. No re-convergence of the key lands after that answer. One that ended
@@ -15395,7 +15416,7 @@ gate_approval_reflection_entry() {
   # approval predicate's verdict is the sidecar's own, so a tail naming an
   # earlier run's record holds the screens back in this run exactly as one
   # naming this run's record does.
-  local pstep="$1" lines last ln row rec opt by src sdir sledger sman orec vrec scope name latest
+  local pstep="$1" lines last cand ln row rec opt by src sdir sledger sman orec vrec scope name latest
   local sc tail pred k s lrow rows n
   GATE_ARE_RECORD=''; GATE_ARE_WHY=''
   for s in "$(gate_run_scope_step design 2>/dev/null || true)" \
@@ -15417,26 +15438,35 @@ gate_approval_reflection_entry() {
   fi
   lines=$( { grep -n -F "| 세그먼트=$pstep |" "$LEDGER" 2>/dev/null || true; } \
            | { grep "^[0-9]*:- \`중단 답\` " || true; })
-  last=${lines##*$'\n'}
+  last=''
+  while [ -n "$lines" ]; do
+    cand=${lines##*$'\n'}
+    if [ "$cand" = "$lines" ]; then lines=''; else lines=${lines%$'\n'*}; fi
+    ln=${cand%%:*}; row=${cand#*:}
+    rec=$(gate_row_field "$row" '중단 기록')
+    case "$rec" in
+      "$RUN_DIR"/halt/*/*|*/../*|*/./*) rec='' ;;
+      "$RUN_DIR"/halt/*.md) ;;
+      *) rec='' ;;
+    esac
+    if [ -z "$rec" ] || [ ! -f "$rec" ]; then
+      GATE_ARE_WHY="마지막 중단 답(원장 ${ln}번째 줄)의 중단 기록이 이 런의 halt 바로 아래에 없습니다"
+      return 1
+    fi
+    if halt_step_has_prefix "$rec" '시각-판정' \
+       || halt_step_has_prefix "$rec" 'Step 3 승인 화면 반영'; then
+      last=$cand
+      break
+    fi
+  done
   if [ -z "$last" ]; then
-    GATE_ARE_WHY="시각 발행 단계(${pstep})에 중단 답 행이 없습니다"
+    GATE_ARE_WHY="시각 발행 단계(${pstep})에 시각-판정 기록이나 승인 화면 반영 정지 기록에 답한 중단 답 행이 없습니다"
     return 1
   fi
-  ln=${last%%:*}; row=${last#*:}
-  rec=$(gate_row_field "$row" '중단 기록')
   opt=$(gate_row_field "$row" '선택지')
   by=$(gate_halt_answered_by "$row")
   if [ "$by" != '사람' ]; then
     GATE_ARE_WHY="시각 발행 단계(${pstep})의 마지막 중단 답(원장 ${ln}번째 줄)을 사람이 하지 않았습니다(답한 주체=${by})"
-    return 1
-  fi
-  case "$rec" in
-    "$RUN_DIR"/halt/*/*|*/../*|*/./*) rec='' ;;
-    "$RUN_DIR"/halt/*.md) ;;
-    *) rec='' ;;
-  esac
-  if [ -z "$rec" ] || [ ! -f "$rec" ]; then
-    GATE_ARE_WHY="마지막 중단 답(원장 ${ln}번째 줄)의 중단 기록이 이 런의 halt 바로 아래에 없습니다"
     return 1
   fi
   src=$(gate_row_field "$row" '출처 런')
@@ -25736,8 +25766,11 @@ gate_main() {
     # the same `# Personal rules` block, copied here from the seat's CLAUDE.md;
     # an edit of that file during the night reaches the next run, not tonight's
     # stages. A failed extract is a log line and a pointer, never a refusal:
-    # the stages then run on the frozen v6 policy.
+    # the stages then run on the frozen v6 policy. The `stage-rules` row
+    # right after it records what the snapshot carries and whether its largest
+    # kind block is past the alert line, for the morning.
     gate_personal_rules_extract || true
+    gate_personal_rules_row || true
     gate_personal_rules_lease_notice || true
     # The run's halt-report record, created only when absent. A run whose
     # record is missing is never reported, so a run opened before this existed
@@ -39995,10 +40028,10 @@ gate_physical_path() {
 }
 
 gate_own_visual_helper() {
-  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the three visual
+  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the four visual
   # helpers beside this gate (`gate_own_helper`).
   case "${1##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh) gate_own_helper "$1" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) gate_own_helper "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -40016,7 +40049,7 @@ gate_argv_visual_helper() {
   [ -n "$w" ] || return 0
   shift
   case "${w##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh) printf '%s' "$w" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) printf '%s' "$w" ;;
     env) gate_unwrap_env gate_argv_visual_helper '' '' "$@" ;;
     timeout|nice|nohup|stdbuf) gate_unwrap_wrapper "${w##*/}" gate_argv_visual_helper '' '' "$@" ;;
     time) gate_unwrap_time gate_argv_visual_helper '' '' "$@" ;;
@@ -49585,9 +49618,23 @@ gate_personal_rules_extract() {
     line=$(tail -n 1 "$pdir/extract.out" 2>/dev/null || true)
     if [ "$rc" = 0 ] && gate_stage_rules_status_ok "$line"; then
       log "$line"
-      bytes=$(sed -n 's/.* bytes=\([0-9][0-9]*\) .*/\1/p' <<< "$line")
-      if [ -n "$bytes" ] && [ "$bytes" -gt 24576 ]; then
-        log "stage rules: the personal rules block is $bytes bytes, over the 24576-byte alert line — every stage carries it; run stage-rules.sh status after the run"
+      # THE ALERT IS READ FROM THE CARRIED-SIZE LINE when the helper wrote one:
+      # its `max` is the largest block a kind of the token table carries and
+      # its `alert` the helper's own line, so the threshold has one owner. A
+      # helper from before scoped snapshots (or a test stub) writes no such
+      # line, and the status line's `bytes=` and 24576 stand in.
+      gate_personal_rules_carried "$pdir/extract.out"
+      bytes="$GATE_PR_MAX" alert="$GATE_PR_ALERT" ckind="$GATE_PR_KIND"
+      if [ -z "$bytes" ]; then
+        bytes=$(sed -n 's/.* bytes=\([0-9][0-9]*\) .*/\1/p' <<< "$line")
+        alert=24576 ckind=""
+      fi
+      if [ -n "$bytes" ] && [ "$bytes" -gt "$alert" ]; then
+        if [ -n "$ckind" ] && [ "$ckind" != all ]; then
+          log "stage rules: the personal rules block is $bytes bytes, over the $alert-byte alert line — the largest block a stage kind carries ($ckind); run stage-rules.sh status after the run"
+        else
+          log "stage rules: the personal rules block is $bytes bytes, over the $alert-byte alert line — every stage carries it; run stage-rules.sh status after the run"
+        fi
       fi
     else
       first=$(head -n 1 "$pdir/extract.err" 2>/dev/null || true)
@@ -49601,6 +49648,70 @@ gate_personal_rules_extract() {
       fi
     fi
   )
+}
+
+gate_personal_rules_carried() {
+  # gate_personal_rules_carried <extract.out> — read the carried-size line
+  # `stage rules: carried max=<b> kind=<kind|all> alert=<a> scope-unknown=<n>`
+  # into GATE_PR_MAX, GATE_PR_KIND, GATE_PR_ALERT and GATE_PR_UNKNOWN; all four
+  # empty when the file holds no well-formed line of that shape.
+  local l
+  GATE_PR_MAX="" GATE_PR_KIND="" GATE_PR_ALERT="" GATE_PR_UNKNOWN=""
+  l=$(grep -E '^stage rules: carried max=[0-9]+ kind=[a-z-]+ alert=[0-9]+ scope-unknown=[0-9]+$' "$1" 2>/dev/null | tail -n 1) || l=""
+  [ -n "$l" ] || return 0
+  GATE_PR_MAX=$(sed -n 's/.* max=\([0-9][0-9]*\) .*/\1/p' <<< "$l")
+  GATE_PR_KIND=$(sed -n 's/.* kind=\([a-z-][a-z-]*\) .*/\1/p' <<< "$l")
+  GATE_PR_ALERT=$(sed -n 's/.* alert=\([0-9][0-9]*\) .*/\1/p' <<< "$l")
+  GATE_PR_UNKNOWN=$(sed -n 's/.* scope-unknown=\([0-9][0-9]*\)$/\1/p' <<< "$l")
+}
+
+gate_personal_rules_row() {
+  # gate_personal_rules_row — the run-open `stage-rules` ledger row: whether
+  # this run carries a personal block, how large the largest block a stage
+  # kind carries is, and whether it is past the alert line. The run log's
+  # alert line is not kept in the run directory, so this row is where the
+  # morning sees it. A report row: no end condition and no progress check
+  # reads it. Written only at run open, never by a late extract.
+  #
+  # `상태` comes from the pointer `current`; the counts from the status line
+  # and the carried-size line of `extract.out`. A run with no personal block
+  # (`태그없음`, `검사 실패 rc=<n>`, `포인터 읽기 실패`) writes `-` in every
+  # field but the time. A status line from a helper that wrote no carried-size
+  # line stands in with the whole block, `all`, 24576 and 0.
+  local pdir pline psha state un tb mb mk al ov su sline
+  pdir="$RUN_DIR/instructions/personal"
+  pline=$(head -n 1 "$pdir/current" 2>/dev/null || true)
+  psha="${pline%% *}"
+  un=- tb=- mb=- mk=- al=- ov=- su=-
+  if [ "$psha" != "$pline" ] && [ "${#psha}" = 64 ] && [ -z "${psha//[0-9a-f]/}" ] \
+     && [ -f "$pdir/$psha.md" ]; then
+    state=정상
+    sline=$(tail -n 1 "$pdir/extract.out" 2>/dev/null || true)
+    if gate_stage_rules_status_ok "$sline"; then
+      un=$(sed -n 's/.* unattended=\([0-9][0-9]*\) .*/\1/p' <<< "$sline")
+      tb=$(sed -n 's/.* bytes=\([0-9][0-9]*\) .*/\1/p' <<< "$sline")
+      [ -n "$un" ] || un=-
+      [ -n "$tb" ] || tb=-
+    fi
+    gate_personal_rules_carried "$pdir/extract.out"
+    if [ -n "$GATE_PR_MAX" ]; then
+      mb="$GATE_PR_MAX" mk="$GATE_PR_KIND" al="$GATE_PR_ALERT" su="$GATE_PR_UNKNOWN"
+    else
+      mb="$tb" mk=all al=24576 su=0
+    fi
+    if [ "$mb" != - ] && [ "$al" != - ]; then
+      if [ "$mb" -gt "$al" ]; then ov=예; else ov=아니오; fi
+    fi
+  else
+    case "$pline" in
+      'legacy untagged') state=태그없음 ;;
+      'failed rc='*) state="검사 실패 rc=${pline#failed rc=}" ;;
+      *) state='포인터 읽기 실패' ;;
+    esac
+  fi
+  gate_append 'stage-rules' "상태=$state" "무인 불릿=$un" "전체 바이트=$tb" \
+    "최대 바이트=$mb" "최대 종류=$mk" "경고선=$al" "넘음=$ov" "범위 미상=$su" \
+    "기록 시각=$(now_iso)"
 }
 
 gate_personal_rules_lease_notice() {
@@ -49625,18 +49736,20 @@ GATE_LEASE_DIRS
 }
 
 gate_stage_instructions() {
-  # gate_stage_instructions <alias> — synthesize the instruction file a stage of
-  # this target is launched with; print its absolute path, or `warn` and return
-  # 127 (the same code as a missing wrapper — a launch precondition).
+  # gate_stage_instructions <alias> [<kind>] — synthesize the instruction file a
+  # stage of this target and gate kind is launched with; print its absolute
+  # path, or `warn` and return 127 (the same code as a missing wrapper — a
+  # launch precondition). No kind means the whole personal block.
   #
   # WHAT REPLACES AUTOMATIC CLAUDE.md LOADING. A stage launched with these
   # instructions runs with `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, so nothing it
   # would have loaded on its own reaches it; this file is the whole of what it
   # gets. Its team members get a second file through the subagent append (THE
   # MEMBERS FILE, below). The lead file is `stage-policy.md` (the English stage
-  # policy) and the run's `# Personal rules` block, both byte-identical for
-  # every target, kind and segment of one run — the cache-stable head — then
-  # the target's instruction chain: `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` of
+  # policy) and the run's `# Personal rules` block — the cache-stable head:
+  # byte-identical for every target, kind and segment of one run when no
+  # personal bullet carries a scope tag, and identical only among stages of
+  # the same kind when one does — then the target's instruction chain: `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` of
   # every ancestor of the target's MAIN worktree, root first, whichever exist.
   #
   # THE MAIN WORKTREE, NOT THE STAGE'S. The chain does not follow the directory
@@ -49651,8 +49764,10 @@ gate_stage_instructions() {
   #
   # CONTENT-ADDRESSED AND FREE OF VOLATILE TOKENS: no run id, time, segment,
   # attempt or worktree path goes in, the name is the sha256 of the bytes, and
-  # so every stage of one target in one run shares one lead file — and one
-  # prompt-cache head — and every team member shares one members file. `umask
+  # so every stage of one target in one run that carries the same personal
+  # block — every stage when no bullet is scoped, every stage of one kind when
+  # one is — shares one lead file and one prompt-cache head, and its team
+  # members share one members file. `umask
   # 077` because an ancestor file may carry
   # a credential line: the automatic loader sent those bytes too, but the disk
   # copy must not be readable by another user, and the hook denies a stage every
@@ -49702,7 +49817,14 @@ gate_stage_instructions() {
   # rules a stage got before the tags existed. No pointer means a run opened
   # before this release; the snapshot is taken then, under the same lock. No
   # branch of this refuses for the state of the tags: a shift launch calls this
-  # same synthesis and passes its refusal on.
+  # same synthesis and passes its refusal on. The block is chosen by kind: the
+  # snapshot `<sha>.<kind>.md` beside `<sha>.md` when it exists, which
+  # `stage-rules.sh` writes for each kind of its token table only when a bullet
+  # carries a scope tag (`[무인:구현,리뷰]`), else the whole block `<sha>.md` —
+  # so a kind outside the token table, a call with no kind, and a run opened
+  # before scoped snapshots existed all get every `[무인]` bullet. The kind
+  # names a file, so only a value of `[a-z-]` is looked up. Lead and members
+  # file carry the same block.
   #
   # THE MEMBERS FILE. Beside the lead file the same inputs make a second one,
   # for the Agent-tool members, who are read-only: the same policy, a header
@@ -49715,7 +49837,7 @@ gate_stage_instructions() {
   # lead file, so a launcher that holds only the lead path — a launch token
   # carries one — finds the members file, and a resume that follows the lead
   # file follows its members file too.
-  local alias="$1" root slug policy rootp cfgdir cfgp map excl=$'\n' keep=$'\n' n line id p pp
+  local alias="$1" kind="${2:-}" root slug policy rootp cfgdir cfgp map excl=$'\n' keep=$'\n' n line id p pp
   local d f name label fence_hit i tmp sha dst mtmp msha mdst ptmp pdir pline psha psnap
   local chain_files=() labels=() roots=()
   root=$(target_field "$alias" '메인 워크트리')
@@ -49741,6 +49863,9 @@ gate_stage_instructions() {
   if [ "$psha" != "$pline" ] && [ "${#psha}" = 64 ] && [ -z "${psha//[0-9a-f]/}" ] \
      && [ -f "$pdir/$psha.md" ]; then
     psnap="$pdir/$psha.md"
+    if [ -n "$kind" ] && [ -z "${kind//[a-z-]/}" ] && [ -f "$pdir/$psha.$kind.md" ]; then
+      psnap="$pdir/$psha.$kind.md"
+    fi
   else
     case "$pline" in
       'legacy untagged'|'failed rc='*) : ;;
@@ -49919,9 +50044,12 @@ gate_stage_instructions() {
 }
 
 gate_stage_instructions_for_launch() {
-  # gate_stage_instructions_for_launch <alias> <resume-session-id|''> — the
-  # `--instructions` file for this launch, printed; empty means "launch in
-  # legacy mode, without the option". Synthesis refusals propagate (127).
+  # gate_stage_instructions_for_launch <alias> <resume-session-id|''> [<kind>]
+  # — the `--instructions` file for this launch, printed; empty means "launch
+  # in legacy mode, without the option". Synthesis refusals propagate (127).
+  # <kind> is the gate kind the synthesis picks the personal block for; a
+  # resume still follows its recorded file, so the kind only shapes a new
+  # synthesis.
   #
   # EVERY LAUNCH LOGS THE DIGEST, resume or not, so the run log alone says
   # which synthesis each launch ran on — no ledger field carries it.
@@ -49937,8 +50065,8 @@ gate_stage_instructions_for_launch() {
   # passing the new file would put the lead and its team on different policies.
   # Only when the recorded file is gone from disk does the current synthesis
   # stand in, and the log says so.
-  local alias="$1" resume="$2" now rec recf
-  now=$(gate_stage_instructions "$alias") || return $?
+  local alias="$1" resume="$2" kind="${3:-}" now rec recf
+  now=$(gate_stage_instructions "$alias" "$kind") || return $?
   log "stage instructions: $alias sha256=$(basename "$now" .md)"
   if [ -z "$resume" ]; then
     printf '%s' "$now"
@@ -65807,7 +65935,7 @@ gate_launch_wait() {
   # known yet, and the supervisor synthesizes again under the one it is granted.
   # It runs in the launch directory `gate_launch_stage` chose, because the
   # target-hook paragraph is decided at the directory the stage starts in.
-  instr=$(cd "$GATE_LAUNCH_DIR" && gate_stage_instructions_for_launch "$alias" "${GATE_RESUME:-}") || return $?
+  instr=$(cd "$GATE_LAUNCH_DIR" && gate_stage_instructions_for_launch "$alias" "${GATE_RESUME:-}" "$kind") || return $?
   # The caller kept the dispatch prompt before its carry substitution; a caller
   # that did not leaves it to be kept here, before the continuation's.
   [ -n "${GATE_DISPATCH_PROMPT_SET:-}" ] || gate_argv_prompt_keep "$@"
@@ -66358,14 +66486,14 @@ gate_launch_stage() {
   # at; an unrouted launch decides that directory here, with the same refusal.
   local instr
   if [ "$routed" = "1" ]; then
-    instr=$(cd "$GATE_LAUNCH_DIR" && CLAUDE_CONFIG_DIR="$GATE_ROUTE_CFG" gate_stage_instructions_for_launch "$alias" "${GATE_RESUME:-}") \
+    instr=$(cd "$GATE_LAUNCH_DIR" && CLAUDE_CONFIG_DIR="$GATE_ROUTE_CFG" gate_stage_instructions_for_launch "$alias" "${GATE_RESUME:-}" "$kind") \
       || { rrc=$?; gate_launch_route_drop; return "$rrc"; }
   else
     if ! GATE_LAUNCH_DIR=$(gate_stage_launch_dir "$alias" "$seg" "$kind"); then
       warn "대상 $alias 의 체크아웃이 없어 스테이지를 띄우지 않습니다 ($seg)"
       return 127
     fi
-    instr=$(cd "$GATE_LAUNCH_DIR" && gate_stage_instructions_for_launch "$alias" "${GATE_RESUME:-}") || return $?
+    instr=$(cd "$GATE_LAUNCH_DIR" && gate_stage_instructions_for_launch "$alias" "${GATE_RESUME:-}" "$kind") || return $?
   fi
   # A RESUME OF A STAGE THAT ENDED IN PROSE carries the continue message instead
   # of the router's prompt, and is refused here — still before the pin — when it
@@ -66760,7 +66888,7 @@ gate_verb_supervise_stage() {
     if { [ -n "$launch_dir" ] && ! cd "$launch_dir" 2>/dev/null \
            && prep_why="부여 뒤 기동 준비 거부 — 기동 디렉터리 $launch_dir 가 없다"; } \
        || [ -z "$r_cfg" ] \
-       || ! instr=$(CLAUDE_CONFIG_DIR="$r_cfg" gate_stage_instructions_for_launch "$alias" "$resume") \
+       || ! instr=$(CLAUDE_CONFIG_DIR="$r_cfg" gate_stage_instructions_for_launch "$alias" "$resume" "$kind") \
        || ! gate_stage_lease_row "$r_lineage" "$wenv" "$r_bound" \
        || { ! gate_sup_wait_ended && prep_why="런이 이미 종료됐다 — $seg 는 부여를 받았지만 기동하지 않는다"; }; then
       gate_sup_wait_stop "$prep_why"
@@ -74496,13 +74624,15 @@ gate_launch_shift() {
   fi
 
   # THE SHIFT'S INSTRUCTIONS — the same policy file and the same synthesis as a
-  # stage of the home target, never a narrower variant (that would be a second
-  # drift surface and a second cache head). Synthesized BEFORE the `교대 기동`
+  # stage of the home target, with the gate kind `shift` (whose personal block
+  # is the `교대` scope's when a bullet carries a scope tag), never a narrower
+  # variant (that would be a second drift surface and a second cache head).
+  # Synthesized BEFORE the `교대 기동`
   # row and the in-progress marker, so a refusal (127) leaves no shift on record
   # that never started. A shift is always a new session, so there is no resume
   # arm here.
   local instr member_instr irc=0
-  instr=$(gate_stage_instructions_for_launch "$alias" "") || irc=$?
+  instr=$(gate_stage_instructions_for_launch "$alias" "" shift) || irc=$?
   if [ "$irc" != "0" ]; then
     gate_shift_launch_drop_claim
     return "$irc"

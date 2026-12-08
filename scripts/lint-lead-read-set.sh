@@ -130,7 +130,7 @@ lead_ceiling() {
   case "$1" in
     design-discuss-unattended) echo 199000 ;;
     design-audit-unattended)   size_field audit 2 ;;
-    design-solo-unattended)    echo 117000 ;;
+    design-solo-unattended)    echo 110000 ;;
   esac
 }
 

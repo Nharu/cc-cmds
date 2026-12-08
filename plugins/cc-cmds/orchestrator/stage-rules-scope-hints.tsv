@@ -1,0 +1,8 @@
+pattern	tokens	evidence
+playwright	설계,구현,시각,시각발행	plugins/cc-cmds/skills/implement-unattended/SKILL.md
+Maestro	구현	plugins/cc-cmds/skills/implement-unattended/SKILL.md
+에뮬레이터	구현	plugins/cc-cmds/skills/implement-unattended/SKILL.md
+git commit	구현,리뷰,시각발행,교대	plugins/cc-cmds/skills/implement-unattended/SKILL.md
+PR 발행	교대	plugins/cc-cmds/skills/autopilot-router-shift/SKILL.md
+PR 머지	교대	plugins/cc-cmds/skills/autopilot-router-shift/references/merge-apply-1.md
+ClickUp	설계,분할,구현,교대	plugins/cc-cmds/skills/design-base-unattended/SKILL.md

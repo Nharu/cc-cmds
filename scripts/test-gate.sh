@@ -8726,6 +8726,7 @@ mkdir -p "$chg_r/scripts" "$chg_r/.github/workflows"
 cp "$chg_suite" "$repo_root/scripts/gate-select.sh" "$repo_root/scripts/_yq-preflight.sh" \
   "$repo_root/scripts/wait-fixture.sh" "$chg_r/scripts/"
 cp "$repo_root/.github/workflows/gate.yml" "$chg_r/.github/workflows/"
+cp "$repo_root/scripts/ci-paths.tsv" "$repo_root/scripts/ci-paths.sh" "$chg_r/scripts/"
 chg_git() { ( cd "$chg_r" && git -c user.name=test-gate -c user.email=test-gate@localhost -c commit.gpgsign=false "$@" ); }
 if chg_git init -q > /dev/null 2>&1 && chg_git add -A && chg_git commit -q -m base > /dev/null 2>&1 \
    && chg_git branch -M master && chg_git checkout -q -b work; then
@@ -12690,7 +12691,7 @@ si_pr() {
   PR_F=$(cd "$PR/wt" && env CC_GATE_STAGE_POLICY_SOURCES="$PR/no-map" "$@" bash -c '
       CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null
       MANIFEST="$2"; RUN_DIR="$3"
-      gate_stage_instructions infra' _ "$GATE" "$PR/plan.md" "$PR/rd-$c" 2>"$PR/err-$c.txt"); PR_RC=$?
+      gate_stage_instructions infra "$4"' _ "$GATE" "$PR/plan.md" "$PR/rd-$c" "${PR_KIND:-}" 2>"$PR/err-$c.txt"); PR_RC=$?
   PR_M=$(head -n 1 "${PR_F%.md}.member" 2>/dev/null)
 }
 pr_sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }
@@ -12766,8 +12767,48 @@ si_pr junk CC_GATE_PERSONAL_RULES_SOURCE="$PR/tagged.md"
 check "읽을 수 없는 포인터: 합성은 v6 로 간다" "$(pr_sha "$PR_F")" \
   "5548632d00c28c8ef1a44b1c09f96662077ca227d56bd533fcedbe144a3191d1"
 check "읽을 수 없는 포인터: log 한 줄이 남는다" "$(grep -c -F "personal rules pointer unreadable ('garbage')" "$PR/err-junk.txt" || true)" "1"
+
+# A scoped source: each stage kind carries the bullets its tokens name plus every
+# unscoped bullet; lead-fix carries both 구현 and 리뷰; a kind the token table
+# does not name, and no kind at all, carry the whole block. All six syntheses
+# share one run directory, so they read the same snapshot.
+printf -- '- [무인] R7-ALL-CANARY rule\n- [무인:구현] R7-IMPL-CANARY rule\n- [무인:리뷰] R7-REVIEW-CANARY rule\n' > "$PR/scoped.md"
+# pr_has <file> — which of the three canaries the file carries, as a/i/r letters.
+pr_has() {
+  printf '%s%s%s' \
+    "$(grep -q 'R7-ALL-CANARY' "$1" 2>/dev/null && printf a)" \
+    "$(grep -q 'R7-IMPL-CANARY' "$1" 2>/dev/null && printf i)" \
+    "$(grep -q 'R7-REVIEW-CANARY' "$1" 2>/dev/null && printf r)"
+}
+PR_KIND=implement si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: implement 합성이 성공한다" "$PR_RC" "0"
+check "범위 원천: implement 리드는 범위 없음과 구현 불릿만 싣는다" "$(pr_has "$PR_F")" "ai"
+check "범위 원천: implement 팀원도 범위 없음과 구현 불릿만 싣는다" "$(pr_has "$PR_M")" "ai"
+pr_impl="$PR_F"
+PR_KIND=review si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: review 리드는 범위 없음과 리뷰 불릿만 싣는다" "$(pr_has "$PR_F")" "ar"
+check "범위 원천: review 팀원도 범위 없음과 리뷰 불릿만 싣는다" "$(pr_has "$PR_M")" "ar"
+check "범위 원천: implement 와 review 의 리드 파일 sha 가 다르다" \
+  "$( [ "$(pr_sha "$PR_F")" != "$(pr_sha "$pr_impl")" ] && printf differ || printf same )" "differ"
+PR_KIND=lead-fix si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: lead-fix 는 구현과 리뷰 불릿을 모두 싣는다" "$(pr_has "$PR_F")" "air"
+PR_KIND=generic si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: 토큰 표에 없는 종류는 블록 전체를 싣는다" "$(pr_has "$PR_F")" "air"
+pr_generic="$PR_F"
+si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: 종류 없는 합성도 블록 전체를 싣는다" "$(pr_has "$PR_F")" "air"
+check "범위 원천: 표에 없는 종류와 종류 없는 합성은 같은 리드 파일이다" "$PR_F" "$pr_generic"
+PR_KIND=implement si_pr scoped CC_GATE_PERSONAL_RULES_SOURCE="$PR/scoped.md"
+check "범위 원천: 같은 종류를 다시 합성하면 같은 리드 파일이다" "$PR_F" "$pr_impl"
+# The launch path passes each stage's kind to the synthesis: every call of the
+# launch synthesis that names a stage alias also names "$kind" — the supervisor's
+# post-grant synthesis and the test synthesis included — so a stage never falls
+# back to the whole block because its call site dropped the argument. The
+# shift launch names its kind literally, `shift`.
+check "범위 원천: 별칭을 넘기는 런치 합성 호출은 모두 종류도 넘긴다" \
+  "$(grep -F 'gate_stage_instructions_for_launch "$alias"' "$GATE" | grep -vF '"$kind")' | grep -cvF '"" shift)' || true)/$(grep -cF 'gate_stage_instructions_for_launch "$alias"' "$GATE" || true)" "0/5"
 rm -rf "$PR"
-unset -f si_pr pr_sha pr_msha pr_starts
+unset -f si_pr pr_sha pr_msha pr_starts pr_has
 
 # Refusals, each restoring the fixture afterwards.
 mkdir -p "$WORK/.claude/rules"
@@ -19054,7 +19095,7 @@ rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check | anchors: 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check | anchors: 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -19356,6 +19397,37 @@ esac
 kill "$FX_LAST_PID" 2>/dev/null || true
 wait "$FX_LAST_PID" 2>/dev/null || true
 rm -f "$RD15VQ/A1.pid" "$RD15VQ/A1.start"
+# After the approval the publish step asks a person a `금지-후보` question and
+# the person answers it: that answer to another record of the step is walked
+# past, so the reflection's scope stays the `시각-판정` record and the dispatch
+# below runs with that answer row at the ledger's end. Its stream pins the
+# reflection's attempt past S2P#2.md.
+vq15_brec() {  # vq15_brec <n> — a `금지-후보` record S2P#<n>.md of the publish stage
+  printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#$1; run=R15VQ -->" \
+    '**스킬**: visual-publish-unattended' '**스텝**: 금지-후보 — 화면 home 의 그림자' \
+    '**분류**: gate-unanswerable' '**질문 문면**: 픽스처' '**금지 후보**: vq15-shadow' '**선택지**:' \
+    '- `승인` — 이 줄을 금지 목록에 더한다' '- `거부` — 더하지 않는다' \
+    '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->' > "$RD15VQ/halt/S2P#$1.md"
+}
+vq15_brec 2
+printf '{}\n' > "$RD15VQ/log/S2P#2.json"
+vq15_answer "$RD15VQ/halt/S2P#2.md" 사람 승인
+if [ "$rc" = 0 ]; then ok "15vq 픽스처: 금지-후보 기록의 사람 승인 답이 기록된다 (아래가 공허하지 않다)"
+else bad "15vq 픽스처: 금지-후보 기록의 사람 승인 답이 기록된다 (아래가 공허하지 않다)" "rc=$rc $msg"; fi
+check "15vq 픽스처: 원장의 마지막 중단 답이 금지-후보 기록의 답이다 (아래가 공허하지 않다)" \
+  "$(grep '^- `중단 답` ' "$LED15VQ" | tail -1 | grep -cF "중단 기록=$RD15VQ/halt/S2P#2.md |" || true)" "1"
+check "15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다" \
+  "$(vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_RECORD$GATE_ARE_WHY"')" "0|$REC15VQ"
+mkdir -p "$WORK/vq15-miss"
+cp "$LED15VQ" "$WORK/vq15-miss/R15VQ.md"
+printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | 근거=픽스처\n' \
+  "$RD15VQ/halt/S2P#8.md" >> "$WORK/vq15-miss/R15VQ.md"
+case "$(VQ_L="$WORK/vq15-miss/R15VQ.md" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_WHY"')" in
+  1\|*"중단 기록이 이 런의 halt 바로 아래에 없습니다"*) ok "15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다" ;;
+  *) bad "15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다" \
+       "$(VQ_L="$WORK/vq15-miss/R15VQ.md" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_WHY"')" ;;
+esac
+rm -rf "$WORK/vq15-miss"
 vq15_plan "$reflect15vq"
 check "15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다" "$rc" "0"
 [ "$rc" = 0 ] || bad "15vq 반영 plan 문면" "$msg"
@@ -19366,6 +19438,16 @@ au15_wait R15VQ S2P
 check "15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다" \
   "$(au15_rows R15VQ '| 세그먼트=- | 스테이지=S2P | 종류=reconverge |' | grep -c . || true)/$(au15_class R15VQ S2P reconverge)" "1/정상 완료"
 check "15vq: 단계 id 를 세그먼트로 쓴 반영 행은 없다" "$(au15_rows R15VQ '세그먼트=S2P ' | grep -c . || true)" "0"
+# The reflection finished: with the document's line written, the screen-slice
+# predicate holds although the ledger ends on the `금지-후보` answer, since it
+# looks for a person's `승인` record by record. The sidecar goes back to the
+# waiting line the checks below read.
+vq15_sidecar "**문서 반영**: 완료 — 문서 sha256 $(shasum -a 256 "$WT/$DOC15VQ" | cut -d' ' -f1)"
+check "15vq 픽스처: 반영 완료 줄의 승인 술어가 승인 유효다 (아래가 공허하지 않다)" \
+  "$(bash "$CC_ORCH/visual-check.sh" approval "$WT/$DOC15VQ" 2>/dev/null | sed -n 1p | cut -d' ' -f1-2)" "승인 유효"
+check "15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다" \
+  "$(vq15 'gate_visual_approval_holds >/dev/null; printf "rc=%s" "$?"')" "rc=0"
+vq15_sidecar '**문서 반영**: 대기 — 어긋남 1건 — 사람 답 S2P#1.md'
 att15vq=$(au15_rows R15VQ '| 세그먼트=- | 스테이지=S2P | 종류=reconverge |' | tail -1 | tr '|' '\n' | sed -n 's/^ *실행 버전=//p' | sed 's/[[:space:]]*$//')
 vq15_plan "$reflect15vq"
 case "$rc/$msg" in
@@ -61641,14 +61723,15 @@ graded_as '읽기'         '79:stage-rules.sh status 는 읽기다'             
 graded_as '읽기'         '79:원천을 준 stage-rules.sh status 도 읽기다'    -- "$CC_ORCH/stage-rules.sh" status --source d.md
 graded_as '등급 미상'    '79:stage-rules.sh extract 는 등급 미상이다'      -- "$CC_ORCH/stage-rules.sh" extract --source d.md --out-dir /tmp/x
 graded_as '등급 미상'    '79:stage-rules.sh migrate 는 등급 미상이다'      -- "$CC_ORCH/stage-rules.sh" migrate --source d.md
+graded_as '등급 미상'    '79:stage-rules.sh scope-propose 는 등급 미상이다' -- "$CC_ORCH/stage-rules.sh" scope-propose --source x --out y
 graded_as '등급 미상'    '79:하위 명령 없는 stage-rules.sh 는 등급 미상이다' -- "$CC_ORCH/stage-rules.sh"
 graded_as '등급 미상'    '79:이름만 같은 다른 경로의 stage-rules.sh 는 등급 미상이다' -- /x/scripts/stage-rules.sh status
 graded_as '등급 미상'    '79:맨 이름의 stage-rules.sh 는 등급 미상이다'    -- stage-rules.sh status
 graded_as '등급 미상'    '79:심볼릭 링크 뒤 .. 로 접은 stage-rules.sh 는 등급 미상이다' -- "$(dotdot_spelling 79sr stage-rules.sh)" status
 
 # ---------------------------------------------------------------------------
-# 79v. The three visual helpers and the headless Chrome screenshot
-# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
+# 79v. The four visual helpers and the headless Chrome screenshot
+# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-tokens.py takeback 은 트리 밖 쓰기다, 79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
 #
 # The helpers are graded by their subcommand and trusted by where they are:
 # what a stage may run reads or writes one output directory outside the tree,
@@ -61672,6 +61755,13 @@ graded_as '등급 미상'    '79v:하위 명령 없는 visual-capture.sh 는 등
 graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-capture.sh 는 등급 미상이다' -- /x/scripts/visual-capture.sh ref a.html --out /tmp/x
 graded_as '등급 미상'    '79v:맨 이름의 visual-check.sh 는 등급 미상이다'       -- visual-check.sh scan d.md
 graded_as '등급 미상'    '79v:심볼릭 링크 뒤 .. 로 접은 visual-capture.sh 는 등급 미상이다' -- "$(dotdot_spelling 79v visual-capture.sh)" ref a.html --out /tmp/x
+for w79v in build report; do
+  graded_as '읽기'       "79v:visual-tokens.py $w79v 는 읽기다"                -- "$CC_ORCH/visual-tokens.py" "$w79v" docs/visual-system/tokens.css docs/visual-system/tokens.md
+done
+graded_as '읽기'         '79v:visual-tokens.py verify 는 읽기다'                -- "$CC_ORCH/visual-tokens.py" verify docs/visual-system/tokens.css docs/visual-system/tokens.md --json /tmp/x/readback.json
+graded_as '트리밖쓰기'   '79v:visual-tokens.py takeback 은 트리 밖 쓰기다'      -- "$CC_ORCH/visual-tokens.py" takeback docs/visual-system/tokens.css docs/visual-system/tokens.md --json /tmp/x/canvas.json --out /tmp/x/tb
+graded_as '등급 미상'    '79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-tokens.py" frob docs/visual-system/tokens.css docs/visual-system/tokens.md
+graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-tokens.py 는 등급 미상이다' -- /x/scripts/visual-tokens.py build a.css a.md
 graded_as '트리밖쓰기'   '79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다' -- chromium --headless --screenshot=/tmp/x/a.png --window-size=1280,800 file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:--headless=new 의 google-chrome 스크린숏도 트리 밖 쓰기다' -- google-chrome --headless=new --screenshot=/tmp/x/a.png file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:macOS 번들 실행 파일의 스크린숏도 트리 밖 쓰기다' -- '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless --screenshot=/tmp/x/a.png file:///tmp/a.html
@@ -71905,7 +71995,7 @@ check "91: 라우팅 아닌 런에는 임대 해시 알림이 없다" "$(n91 1)"
 
 # ---------------------------------------------------------------------------
 # 93. 런 개시 추출이 죽으면 판정 대신 검사 실패와 stderr·종료 코드가 남는다
-# --- section: 93 | group: sa | covers: gate_personal_rules_extract | anchors: 93: 신호로 죽은 추출은 검사 실패 줄과 종료 코드를 남긴다, 93: 정상 추출은 상태 줄만 남긴다, 93: 문법에 맞지 않는 줄은 종료 코드 0 이어도 검사 실패다 ---
+# --- section: 93 | group: sa | covers: gate_personal_rules_extract, gate_personal_rules_row | anchors: 93: 신호로 죽은 추출은 검사 실패 줄과 종료 코드를 남긴다, 93: 정상 추출은 상태 줄만 남긴다, 93: 문법에 맞지 않는 줄은 종료 코드 0 이어도 검사 실패다, 93: 원장 stage-rules 행은 포인터 상태와 실리는 크기를 적는다 ---
 #
 # 추출 자리에 스텁을 끼워(`CC_GATE_STAGE_RULES_BIN`) 진짜 런 개시를 돌린다. 상태
 # 줄은 종료 코드 0 이고 stdout 마지막 줄이 두 문법 중 하나일 때만 log 에 오르고,
@@ -71970,7 +72060,88 @@ case "$raw" in
   *) ok "93: 문법 위반 줄 자체는 log 에 오르지 않는다" ;;
 esac
 check "93: 문법 위반의 포인터도 failed rc=0 이다" "$(p93)" "failed rc=0"
-unset -f o93 p93
+
+# The carried-size line moves the alert from the whole block to the largest
+# block a stage kind carries, and the run-open `stage-rules` ledger row records
+# the pointer's state and those sizes. Stubs that take a snapshot write one
+# snapshot file and a `<sha> <source>` pointer, as the helper does.
+cat > "$d93/snap.inc" <<'EOF'
+sha=$(printf 'stub93' | shasum -a 256 | cut -d' ' -f1)
+printf -- '- stub93 rule\n' > "$5/$sha.md"
+printf '%s %s\n' "$sha" "$3" > "$5/current"
+EOF
+# mk93 <스텁> <포인터: snap|legacy|junk> <stdout 줄>... — 그 줄들을 차례로 내는 스텁을 만든다.
+mk93() {
+  local n="$1" ptr="$2" l; shift 2
+  {
+    printf '#!/usr/bin/env bash\n'
+    case "$ptr" in
+      snap) printf '. "%s"\n' "$d93/snap.inc" ;;
+      legacy) printf 'printf %q > "$5/current"\n' 'legacy untagged\n' ;;
+      junk) printf 'printf %q > "$5/current"\n' 'garbage\n' ;;
+    esac
+    for l in "$@"; do printf 'printf %q\n' "$l\n"; done
+  } > "$d93/$n.sh"
+}
+mk93 carried snap 'stage rules: carried max=30000 kind=implement alert=24576 scope-unknown=1' \
+  'stage rules: ok unattended=3 bytes=40000 tokens~18400 interactive=0 untagged=0 malformed=0'
+mk93 equal snap 'stage rules: carried max=24576 kind=review alert=24576 scope-unknown=0' \
+  'stage rules: ok unattended=3 bytes=30000 tokens~13800 interactive=0 untagged=0 malformed=0'
+mk93 above snap 'stage rules: carried max=24577 kind=review alert=24576 scope-unknown=0' \
+  'stage rules: ok unattended=3 bytes=30000 tokens~13800 interactive=0 untagged=0 malformed=0'
+mk93 fallback snap 'stage rules: ok unattended=2 bytes=30 tokens~14 interactive=1 untagged=0 malformed=0'
+mk93 legacy legacy 'stage rules: untagged — legacy v6 policy'
+mk93 junk junk 'stage rules: ok unattended=2 bytes=30 tokens~14 interactive=1 untagged=0 malformed=0'
+# r93 — 이 런의 마지막 stage-rules 행에서 상태부터 기록 시각 앞까지의 필드.
+r93() {
+  { grep -F -- '- `stage-rules` ' "$SA_LEDGER" 2>/dev/null || true; } | tail -n 1 \
+    | sed -n 's/.*| \(상태=.*\) | 기록 시각=20.*/\1/p'
+}
+dash93='무인 불릿=- | 전체 바이트=- | 최대 바이트=- | 최대 종류=- | 경고선=- | 넘음=- | 범위 미상=-'
+
+o93 carried
+case "$raw" in
+  *"[run] stage rules: the personal rules block is 30000 bytes, over the 24576-byte alert line — the largest block a stage kind carries (implement)"*) ok "93: 알림은 종류별 최대 블록과 그 종류로 판정한다" ;;
+  *) bad "93: 알림은 종류별 최대 블록과 그 종류로 판정한다" "$raw" ;;
+esac
+check "93: 원장 stage-rules 행은 포인터 상태와 실리는 크기를 적는다" "$(r93)" \
+  "상태=정상 | 무인 불릿=3 | 전체 바이트=40000 | 최대 바이트=30000 | 최대 종류=implement | 경고선=24576 | 넘음=예 | 범위 미상=1"
+
+o93 equal
+case "$raw" in
+  *"alert line"*) bad "93: 경고선과 같은 최대 블록은 알림을 남기지 않는다" "$raw" ;;
+  *) ok "93: 경고선과 같은 최대 블록은 알림을 남기지 않는다" ;;
+esac
+check "93: 경고선과 같은 최대 블록의 행은 넘음=아니오 다" "$(r93)" \
+  "상태=정상 | 무인 불릿=3 | 전체 바이트=30000 | 최대 바이트=24576 | 최대 종류=review | 경고선=24576 | 넘음=아니오 | 범위 미상=0"
+
+o93 above
+case "$raw" in
+  *"[run] stage rules: the personal rules block is 24577 bytes, over the 24576-byte alert line — the largest block a stage kind carries (review)"*) ok "93: 경고선보다 한 바이트 큰 최대 블록은 알림을 남긴다" ;;
+  *) bad "93: 경고선보다 한 바이트 큰 최대 블록은 알림을 남긴다" "$raw" ;;
+esac
+check "93: 경고선보다 한 바이트 큰 최대 블록의 행은 넘음=예 다" "$(r93)" \
+  "상태=정상 | 무인 불릿=3 | 전체 바이트=30000 | 최대 바이트=24577 | 최대 종류=review | 경고선=24576 | 넘음=예 | 범위 미상=0"
+
+o93 fallback
+check "93: 실리는 크기 줄이 없으면 행은 블록 전체·all·24576·0 으로 대신한다" "$(r93)" \
+  "상태=정상 | 무인 불릿=2 | 전체 바이트=30 | 최대 바이트=30 | 최대 종류=all | 경고선=24576 | 넘음=아니오 | 범위 미상=0"
+
+o93 big
+case "$raw" in
+  *"over the 24576-byte alert line — every stage carries it; run stage-rules.sh status after the run"*) ok "93: 실리는 크기 줄이 없는 큰 블록은 예전 알림 문면을 쓴다" ;;
+  *) bad "93: 실리는 크기 줄이 없는 큰 블록은 예전 알림 문면을 쓴다" "$raw" ;;
+esac
+
+o93 legacy
+check "93: legacy untagged 포인터의 행은 태그없음이고 수치는 - 다" "$(r93)" "상태=태그없음 | $dash93"
+
+o93 bus
+check "93: 검사 실패 포인터의 행은 검사 실패 rc=<n> 이고 수치는 - 다" "$(r93)" "상태=검사 실패 rc=$bus93 | $dash93"
+
+o93 junk
+check "93: 어느 형식도 아닌 포인터의 행은 포인터 읽기 실패다" "$(r93)" "상태=포인터 읽기 실패 | $dash93"
+unset -f o93 p93 mk93 r93
 
 # ---------------------------------------------------------------------------
 # 100. 분류기와 실제 훅의 판정이 경로마다 같다
