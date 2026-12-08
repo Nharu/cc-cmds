@@ -1016,6 +1016,35 @@ no stage id, so its stage key and prefix read `(없음)` too. The stage policy's
 `## Pipeline variables` section points the lead at the last block and keeps
 `printenv` for a name the block lacks.
 
+**The discuss lead's `[cc-lead-read]` block.** When the stage has a stage key
+and `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` is a directory, the hook
+reads the first line of every `*.md` directly under it except `근거.md`; the
+sibling `<stage key>.boundary/` is not read. Each such line must be a
+`<!-- cc-lead-read v2; lead=<skill>; dispatch=<d>; stage=<phase>; part=<k>/<N> -->`
+header. When every header is whole and at least one names
+`lead=design-discuss-unattended`, a second block follows the stage values
+after one newline:
+
+- the marker line `[cc-lead-read] …`;
+- one line per phase, `<phase>: <piece path>, <piece path>`, the absolute
+  paths of that phase's discuss pieces in `part` order, the phase lines in
+  `LC_ALL=C` byte order of the phase name;
+- one line `SKILL.md 섹션 줄 범위: <heading>=<start>-<end>; …`, one entry per
+  `### Step` heading of `../skills/design-discuss-unattended/SKILL.md` beside
+  this hook, from the heading line to the line before the next `## ` or `### `
+  heading, or to the end of the file;
+- one line `복구 규칙: …`, the clause of the discuss lead's compaction sentence
+  before `; when there is no`, with `this file's` read as
+  `the design-discuss-unattended SKILL.md's`.
+
+A broken or unreadable header, a SKILL.md the hook cannot read, or a bundle
+with no discuss piece (the solo or audit lead's) adds nothing, so the output
+is the stage values alone, byte for byte. When the stage values, the newline
+and the block together pass 9,000 bytes counted in `LC_ALL=C`, the block is
+replaced by the one line `[cc-lead-read] 생략 — 출력 상한`, and the stage values
+stay whole. The lead's compaction sentence falls back to re-Reading its
+`## Lead read set` when there is no block or it is that line.
+
 **What it never prints.** The names are a list in the script, never a scan of
 the environment. `CC_PIPELINE_GRANT`, the pipeline token and every other
 variable stay out whatever the environment holds.
