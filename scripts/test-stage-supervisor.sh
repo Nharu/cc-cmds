@@ -1066,17 +1066,19 @@ hold_seat HE 'Step 3 구현 결함 반증 — 픽스처' 1
 check "(12) 반증 정지로 끝난 시도의 종단 행에는 답 대기 기록이 없다" \
   "$(hold_row HE | grep -c '종단 부류=의도된 park' || true)/$(hold_row HE | grep -c '답 대기 기록=' || true)" "1/0"
 # A STOP KILLED IN ITS LAST TURN. The attempt wrote a complete record offering
-# options, then died with no result line; the session its stream's first frame
-# names goes on the row, so an answer to that record has a session to
+# options, then died with no result line and a nonzero exit code. The complete
+# record decides the class whatever the exit code, so the row reads `의도된
+# park` and names the record in `답 대기 기록`; the session its stream's first
+# frame names goes on the row, so an answer to that record has a session to
 # re-attach. A first frame whose id is not a session id's shape stays `미상`.
 hold_seat HF 'Step 2 — 픽스처의 정지' 1 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0
 case "$(hold_row HF)" in
-  *"| 세션 id=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 |"*"| 종단 부류=크래시 |"*) ok "(12) 결과 줄 없이 죽은 시도의 종단 행이 스트림 첫 프레임의 세션 id 를 싣는다" ;;
-  *) bad "(12) 결과 줄 없이 죽은 시도의 세션 id" "$(hold_row HF)" ;;
+  *"| 세션 id=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 |"*"| 종단 부류=의도된 park |"*"| 답 대기 기록=halt/HF#1.md"*) ok "(12) 결과 줄 없이 죽은 시도의 종단 행이 의도된 park 로 스트림 첫 프레임의 세션 id 와 답 대기 기록을 싣는다" ;;
+  *) bad "(12) 결과 줄 없이 죽은 시도의 세션 id·부류" "$(hold_row HF)" ;;
 esac
 hold_seat HG 'Step 2 — 픽스처의 정지' 1 'stub-session --settings /x'
 check "(12) 첫 프레임의 세션 id 가 모양에 맞지 않으면 종단 행은 세션 id=미상 이다" \
-  "$(hold_row HG | grep -c '종단 부류=크래시' || true)/$(hold_row HG | grep -c '| 세션 id=미상 |' || true)" "1/1"
+  "$(hold_row HG | grep -c '종단 부류=의도된 park' || true)/$(hold_row HG | grep -c '| 세션 id=미상 |' || true)" "1/1"
 mv "$WORK/ha-pinned-gate.sh" "$PINNED_GATE"
 mv "$WORK/ha-pinned-run.sh" "$RD/plugin/cc-cmds/orchestrator/run.sh"
 check "(12) 답 카드 시험 뒤 고정 사본이 원래 바이트로 돌아왔다" \
