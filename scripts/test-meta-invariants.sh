@@ -2327,6 +2327,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     '-- reconverge -p "/cc-cmds:design-reconverge <스냅숏 design_doc> 승인 화면 반영 <시각-판정 기록 절대 경로>"' \
     '**The reflection'"'"'s end is not a re-plan signal.**' \
     'is the `중단 기록` of the visual publish step'"'"'s last `중단 답` row' \
+    'a later answer of the same step to another record (a `금지-후보` question asked after the approval, for instance) is skipped, as the gate'"'"'s entry predicate skips it' \
     'Dispatch it once more, with the same scope,' \
     '「반영 두 번째 시도도 <종단> 으로 끝남' \
     'carries no option: do not report it as a question for a person — this re-dispatch handles it' \
