@@ -17,7 +17,9 @@
 #
 # A case may carry a `piece` file whose number is handed to the lint as
 # LEAD_READ_PIECE_BYTES. FAIL-30 (call output over its ceiling) is built in
-# this script, like FAIL-26, because it needs a source file of 16 KB.
+# this script, like FAIL-26, because it needs a source file of 16 KB, and so
+# is FAIL-34 (the solo lead's body over its ceiling), because it needs a body
+# as long as the fixture's ceiling.
 
 set -euo pipefail
 
@@ -181,6 +183,33 @@ if [[ "$ec" == 1 && $'\n'"$out" =~ $r12_re ]]; then
 else
   failures=$((failures + 1))
   echo "FAIL: FAIL-30-call-output-over-cap (exit=$ec, expected=1 with the rule 12 cap line)" >&2
+  printf '%s\n' "$out" >&2
+fi
+
+# The solo lead's own SKILL.md bytes count toward its pre-dispatch sum, so a
+# body grown past the ceiling is refused. That case is built here on the OK-11
+# tree: the solo SKILL.md with a paragraph as long as the fixture's ceiling
+# appended.
+r7s="$scratch/FAIL-34-solo-body-over-ceiling"
+mkdir -p "$r7s"
+cp -R "$base/." "$r7s/"
+cp -R "$fixtures/OK-11-solo-call-output/." "$r7s/"
+r7s_ceiling=$(tr -d ' \n' < "$r7s/ceiling")
+r7s_skill="$r7s/plugins/cc-cmds/skills/design-solo-unattended/SKILL.md"
+awk -v n="$r7s_ceiling" 'BEGIN { print ""; l = sprintf("%099d", 0); for (i = 0; i <= n / 100; i++) print l }' \
+  >> "$r7s_skill"
+set +e
+out=$(LEAD_READ_SET_CEILING="$r7s_ceiling" SKILLS_ROOT="$r7s/plugins/cc-cmds/skills" \
+  bash "$script_dir/lint-lead-read-set.sh" 2>&1)
+ec=$?
+set -e
+r7s_re=$'\n''FAIL: design-solo-unattended — 파견전 합\(드라이버\) [0-9]+ 바이트\(SKILL.md [0-9]+ \+ 구간 [0-9]+\)가 상한 [0-9]+ 을 넘는다'
+if [[ "$ec" == 1 && $'\n'"$out" =~ $r7s_re ]]; then
+  passed=$((passed + 1))
+  echo "PASS: FAIL-34-solo-body-over-ceiling (exit=$ec, expected=1)"
+else
+  failures=$((failures + 1))
+  echo "FAIL: FAIL-34-solo-body-over-ceiling (exit=$ec, expected=1 with the solo pre-dispatch sum line)" >&2
   printf '%s\n' "$out" >&2
 fi
 
