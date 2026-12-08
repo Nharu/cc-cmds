@@ -12024,6 +12024,119 @@ case "$row" in
 esac
 
 # ---------------------------------------------------------------------------
+# 14hp. A complete halt record parks whatever the exit code
+# --- section: 14hp | group: base | covers: gate_record_stage_outcome, classify_termination, gate_halt_record_of_last_park, gate_carry_check, gate_halt_card_write, gate_implement_cycle_admissible, halt-answer, carry | anchors: 14hp: is_error 와 종료 코드 1 의 완결 기록은 의도된 park 다, 14hp: 결과 줄 없는 종료 코드 1 의 완결 기록은 의도된 park 다, 14hp: 그 기록의 사람 답을 운반 검사가 받고 다음 시도의 카드를 쓴다, 14hp: 사이클 상한에서 그 시도의 세션 재개는 예산 판정을 지난다 ---
+#
+# A complete halt record is a stop the stage finished writing, whatever exit code
+# and `is_error` the harness put on the attempt: the harness blocks one call and
+# marks the result frame, or the attempt dies with no result line at all. The
+# gate's settlement and the driver's `classify_termination` file such an attempt
+# alike, `의도된 park`, and only a record the stage answered itself is no park.
+# Filed `크래시`, the attempt is passed over by the last-park reader, so a
+# person's answer to its record is refused at the carry check and the cycle
+# cap's re-attachment exemption does not hold. Every probe below builds its own
+# pin, stream, record and rows inside this section, on keys no other section
+# uses, and reads nothing another section made.
+# ---------------------------------------------------------------------------
+HP14="$WORK/hp14"; rm -rf "$HP14"; mkdir -p "$HP14"
+hp_sid1=2d3e4f50-6172-4c8d-9e0f-1a2b3c4d5e6f
+hp_sid2=3e4f5061-7283-4d9e-8f10-2b3c4d5e6f70
+# An `is_error` result frame, and a stream that ends before any result line.
+printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$hp_sid1\"}" \
+  "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"session_id\":\"$hp_sid1\",\"result\":\"blocked\"}" \
+  > "$HP14/iserr.json"
+printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$hp_sid2\"}" > "$HP14/noresult.json"
+printf '%s\n' '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=@SEG@#1; run=x -->' \
+  '**스킬**: implement-unattended' '**스텝**: Step 3 — 픽스처 정지' '**분류**: gate-unanswerable' \
+  '**질문 문면**: 픽스처의 질문' '**선택지**:' '- `수정 요청` — 고친다' '- `세그먼트 park` — 멈춘다' \
+  '<!-- /cc-pipeline-halt v1 -->' > "$HP14/halt.md"
+hp_in() {
+  # hp_in <code> [args…] — <code> in a child that sourced the gate over the
+  # fixture manifest, with the args as its positional parameters.
+  local code="$1"; shift
+  ( cd "$WT" && HP_CODE="$code" HP_GATE="$GATE" HP_MF="$FX_MANIFEST" HP_REC="$HP14/halt.md" \
+      CC_GATE_SOURCE_ONLY=1 bash -c '
+        . "$HP_GATE"
+        MANIFEST=$HP_MF
+        check_manifest >/dev/null 2>&1
+        derive_paths_from_manifest
+        rundir_init 2>/dev/null || true
+        mkdir -p "$RUN_DIR/log" "$RUN_DIR/halt"
+        eval "$HP_CODE"
+      ' _ "$@" 2>/dev/null )
+}
+# <seg> <stream> — pin attempt 1 and place its stream and its complete record.
+hp_place='printf "%s\n" 1 > "$RUN_DIR/$1.attempt"
+  cp "$2" "$RUN_DIR/log/$1#1.json"
+  [ "${3:-}" = none ] || sed "s/@SEG@/$1/" "$HP_REC" > "$RUN_DIR/halt/$1#1.md"'
+# <seg> <rc> — settle attempt 1 with the stream handed down, then print the
+# gate row's class and the driver's class for the same attempt.
+hp_settle='nb=$(gate_rows "자율 승인" | gate_count)
+  gate_record_stage_outcome infra "$1" implement 1 "$2" "$nb" "$RUN_DIR/log/$1#1.json" >/dev/null 2>&1
+  row=$(grep "^- \`stage-result\` " "$LEDGER" | grep -F "| 세그먼트=$1 " | tail -1)
+  printf "%s|%s" "$(gate_row_field "$row" "종단 부류")" "$(classify_termination "$1" "$2" 1 2>/dev/null)"'
+# <seg> <who> — a `중단 답` row over the key's attempt-1 record.
+hp_answer='rec="$RUN_DIR/halt/$1#1.md"
+  gate_append "중단 답" "세그먼트=$1" "중단 기록=$rec" "스킬=implement-unattended" "선택지=수정 요청" \
+    "답한 주체=$2" "근거=픽스처의 답" "기록 다이제스트=$(shasum -a 256 "$rec" | cut -d" " -f1)" >/dev/null 2>&1
+  { grep -n "^- \`중단 답\` " "$LEDGER" || true; } | tail -1 | cut -d: -f1'
+hp_probe() {
+  # hp_probe <seg> <stream> <rc> <halt|stage|none> — 「게이트 부류|드라이버 부류」.
+  hp_in "$hp_place" "$1" "$2" "$( [ "$4" = none ] && printf none)" >/dev/null
+  [ "$4" != stage ] || hp_in "$hp_answer" "$1" 스테이지 >/dev/null
+  hp_in "$hp_settle" "$1" "$3"
+}
+
+hp_a=$(hp_probe HPA "$HP14/iserr.json" 1 halt)
+check "14hp: is_error 와 종료 코드 1 의 완결 기록은 의도된 park 다" "${hp_a%%|*}" "의도된 park"
+hp_b=$(hp_probe HPB "$HP14/noresult.json" 1 halt)
+check "14hp: 결과 줄 없는 종료 코드 1 의 완결 기록은 의도된 park 다" "${hp_b%%|*}" "의도된 park"
+hp_c=$(hp_probe HPC "$HP14/iserr.json" 1 stage)
+check "14hp: 스테이지가 스스로 답한 기록은 is_error 와 종료 코드 1 에서 크래시다" "${hp_c%%|*}" "크래시"
+hp_d=$(hp_probe HPD "$HP14/noresult.json" 1 stage)
+check "14hp: 스테이지가 스스로 답한 기록은 결과 줄 없는 종료 코드 1 에서 크래시다" "${hp_d%%|*}" "크래시"
+hp_e=$(hp_probe HPE "$HP14/iserr.json" 1 none)
+check "14hp: 기록 없는 is_error 와 종료 코드 1 은 크래시다" "${hp_e%%|*}" "크래시"
+hp_f=$(hp_probe HPF "$HP14/noresult.json" 1 none)
+check "14hp: 기록 없는 결과 줄 없는 종료 코드 1 은 크래시다" "${hp_f%%|*}" "크래시"
+for hp_v in "HPA=$hp_a" "HPB=$hp_b" "HPC=$hp_c" "HPD=$hp_d" "HPE=$hp_e" "HPF=$hp_f"; do
+  hp_r=${hp_v#*=}
+  check "14hp: ${hp_v%%=*} 의 게이트 행 부류와 드라이버 classify_termination 이 같다" "${hp_r%%|*}" "${hp_r#*|}"
+done
+
+# The person's answer to HPA's record is carried: the carry check passes on the
+# prompt the re-entry table builds, binds the halted session, and the card it
+# leads to lands at the path the launch exports as CC_PIPELINE_HALT_ANSWER.
+hp_ln=$(hp_in "$hp_answer" HPA 사람)
+check "14hp: 사람 답 행이 원장 줄 번호를 낸다" "$(printf '%s' "$hp_ln" | grep -c '^[1-9][0-9]*$')" "1"
+hp_carry=$(hp_in 'ln=$1
+  rec="$RUN_DIR/halt/HPA#1.md"
+  gate_reentry_row_of implement-unattended implement "$(gate_halt_record_step "$rec")" || { printf untabled; exit 0; }
+  gate_carry_frame_build "$GATE_RT_FRAME" HPA "$LEDGER" "$RUN_DIR" HPA
+  p=$(gate_fill_slot "$GATE_CARRY_WANT" "<문서>" "$(gate_carry_doc_of implement)")
+  GATE_CARRY_ANSWER=$ln; r=0
+  gate_carry_check infra HPA implement "$p" >/dev/null 2>&1 || r=$?
+  c=no
+  if [ "$r" = 0 ] && gate_halt_card_write "HPA#2" "$GATE_HA_LINE" >/dev/null 2>&1 \
+     && [ -f "$(gate_halt_card_path "HPA#2")" ] && [ "$(gate_halt_card_line "HPA#2")" = "$ln" ]; then c=yes; fi
+  printf "%s|%s|%s" "$r" "$GATE_HA_BOUND" "$c"' "$hp_ln")
+check "14hp: 그 기록의 사람 답을 운반 검사가 받고 다음 시도의 카드를 쓴다" "$hp_carry" "0|$hp_sid1|yes"
+
+# At the cycle cap, a `--resume` of HPA's halted session passes the budget, and
+# a `--resume` of any other session is judged by the budget as before.
+hp_cap=$(hp_in 'printf "%s" "$REIMPL_CYCLE_CAP"')
+hp_i=0
+while [ "$hp_i" -lt "${hp_cap:-0}" ]; do
+  hp_i=$((hp_i + 1))
+  printf -- '- `cycle` | 세그먼트=HPA | 사이클=%s | P0=1 | P1=0 | 리뷰 HEAD=x | 리포트 경로=docs/reviews/hpa.md | prev=x\n' "$hp_i" >> "$FX_LEDGER"
+done
+hp_budget=$(hp_in 'a=0; b=0
+  GATE_RESUME=$1; gate_implement_cycle_admissible HPA || a=$?
+  GATE_RESUME=$2; gate_implement_cycle_admissible HPA || b=$?
+  printf "%s|%s|%s" "$GATE_IMPL_CYCLE_N" "$a" "$b"' "$hp_sid1" "$hp_sid2")
+check "14hp: 사이클 상한에서 그 시도의 세션 재개는 예산 판정을 지난다" "$hp_budget" "${hp_cap}|0|1"
+
+# ---------------------------------------------------------------------------
 # 14e. exit 7 tells a STAGE what to do, because only the router can do the
 # --- section: 14e | group: base | covers: snapshot, plan, exec | anchors: I-bis: 표면이 움직인 상태에서 plan 도 7 을 낸다, 표면 이동 행이 재킥 원인=표면이동 을 싣는다 ---
 # prescribed thing

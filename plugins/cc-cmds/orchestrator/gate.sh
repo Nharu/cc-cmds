@@ -69171,7 +69171,16 @@ gate_record_stage_outcome() {
   # A record the stage answered itself (`답한 주체=스테이지`, the stage arm of
   # `halt-answer`) is skipped here exactly as the driver's classifier skips it,
   # through the same run.sh helper, so the attempt falls to the artifact arms.
-  elif [ "$rc" = "0" ] && [ -s "$haltf" ] \
+  #
+  # NEITHER THE EXIT CODE NOR `is_error` IS READ HERE, the same rule as the
+  # driver's `classify_termination`, whose halt arm also stands ahead of its
+  # limit, refusal and crash arms. A record written through to its closing
+  # marker is a stop the stage finished writing, even when the harness blocked
+  # one call and put `is_error` and a non-zero exit on the result frame, or the
+  # attempt died with no result line at all. Filed as `크래시`, such an attempt
+  # is skipped by `gate_halt_record_of_last_park`, so a person's answer to the
+  # record is refused at the carry act and the attempt is dispatched again.
+  elif [ -s "$haltf" ] \
      && [ "$( { grep -vE '^[[:space:]]*$' "$haltf" 2>/dev/null || true; } | tail -1)" = '<!-- /cc-pipeline-halt v1 -->' ] \
      && ! halt_record_stage_answered "$haltf"; then
     klass='의도된 park'
@@ -69187,9 +69196,11 @@ gate_record_stage_outcome() {
     # A STAGE THAT DIED OF THE USAGE LIMIT BY ITSELF is `한도 종료`, carved out
     # of this arm only: every such row is one this arm used to file as `크래시`,
     # and readers dispose of the two alike. It needs a non-zero exit, a stream
-    # handed down by the caller, and no halt record — the halt arm above stands
-    # only at rc 0, so a halted attempt with a non-zero exit arrives here and
-    # stays `크래시`. A limit-shaped stream that misses one of those, or whose
+    # handed down by the caller, and no halt record. A complete record is taken
+    # by the halt arm above whatever the exit code, so a record that arrives here
+    # is one without its closing marker or one the stage answered itself, and
+    # that attempt stays `크래시` (the driver's limit arm may file the same
+    # input `한도 종료`; that difference is left as it is). A limit-shaped stream that misses one of those, or whose
     # shape is incomplete, stays `크래시` and says so on stderr, which is the
     # supervisor's log.
     if [ -n "$given" ] && [ ! -s "$haltf" ]; then
