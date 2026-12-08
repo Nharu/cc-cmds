@@ -87,6 +87,26 @@
 # when the probe gives `P=1` and `형태=완전`. A missing or unreadable draft is
 # refused (3).
 #
+# After those, one more line for each `근거 실행` form whose first word is bash,
+# sh, zsh, python3 or node, about the script the form runs:
+#
+#   맞음    스크립트 <절 id>  <형태>
+#   어긋남  스크립트 <절 id>  <형태>  <사유>
+#
+# The script word is the first word after the interpreter that does not start
+# with `-`, every word before it being a closed flag of that interpreter. The
+# form is `맞음` when every target's base tip (`refs/remotes/origin/<베이스>`,
+# else `<베이스>`, read in the target's main worktree) tracks the script as a
+# regular file and no `실행 복사` lists it, or when a `실행 복사` lists it, a
+# `확인 스크립트` row of that target names it and the main worktree file has
+# that row's hash. Otherwise the first reason that holds, in this order:
+# `스크립트 자리 판독 불가` (a word before it is not a closed flag), `절대 경로`,
+# `베이스 끝 판독 불가` (a target has no main worktree or base branch, or its
+# `git ls-tree` fails), `이름만 — 추적되지 않음` (no slash and no base tip
+# tracks it), `추적도 복사도 아님`, `추적되는데 복사 목록에 있음`, `확인 스크립트
+# 행 없음`, `해시 불일치`. The target fields and the base branch are read by
+# the driver's own functions.
+#
 # Output (main mode) is TAB-separated, the first line `cc-kickoff-defaults v1`:
 #
 #   원천  <path|off|없음|해석불가>  <sha256|->  <run-wide variables read>
@@ -218,6 +238,103 @@ KD_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 
 kd_refuse() { printf '%s: %s\n' "$KD_PROG" "$1" >&2; exit 3; }
 kd_usage()  { printf '%s: %s\n' "$KD_PROG" "$1" >&2; exit 2; }
+
+# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
+# line after the name to the closing brace, is byte-identical to the rule's, and
+# a test cuts both and compares them. It assigns `i` and `w` without `local`,
+# because the rule file is plain sh; its caller here declares them local.
+# Defined before the argument handling because `--probe-check` reads the script
+# position with it and exits before the rest of this file is read.
+kd_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
+  i=0; set -f
+  for w in $2; do
+    i=$((i + 1))
+    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
+    case "$1:$w" in
+      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
+      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
+      *) set +f; return 1 ;;
+    esac
+  done
+  set +f; return 0
+}
+
+# kd_pk_script_reason <shape> — the `스크립트` line's verdict for one bound
+# shape whose first word is bash, sh, zsh, python3 or node: nothing when the
+# script word is one the night can run with the bytes frozen at kickoff, else
+# the first reason that holds, in this order — 스크립트 자리 판독 불가, 절대
+# 경로, 베이스 끝 판독 불가, 이름만 — 추적되지 않음, 추적도 복사도 아님, 추적되는데
+# 복사 목록에 있음, 확인 스크립트 행 없음, 해시 불일치. The target fields, the
+# base branch, the `실행 복사` elements and the `확인 스크립트` rows are read by
+# the driver's own functions (`target_aliases`, `target_field`, `base_branch`,
+# `gate_clause_exec_copy_list`'s field, `verify_script_pairs`), sourced by the
+# caller with MANIFEST on the draft. Paths are compared with a leading `./`
+# taken off on both sides. Every target's base tip is read: a script tracked by
+# any of them is a tracked script.
+kd_pk_script_reason() {
+  local s="$1" a0 j=1 pos='' i w op rel al main base ref ls tracked=0 incopy='' v e p h o t
+  local -a ws=()
+  read -r -a ws <<<"$s"
+  a0=${ws[0]}
+  while [ "$j" -lt "${#ws[@]}" ]; do
+    case "${ws[$j]}" in -*) j=$((j + 1)) ;; *) pos=$j; break ;; esac
+  done
+  if [ -z "$pos" ] || ! kd_closed_flags_only "$a0" "$s" "$((pos + 1))"; then
+    printf '스크립트 자리 판독 불가'; return 0
+  fi
+  op=${ws[$pos]}
+  case "$op" in /*) printf '절대 경로'; return 0 ;; esac
+  rel=${op#./}
+  for al in $(target_aliases 2>/dev/null); do
+    main=$(target_field "$al" '메인 워크트리' 2>/dev/null || true)
+    case "$main" in ''|'(없음)') printf '베이스 끝 판독 불가'; return 0 ;; esac
+    base=$(RUN_DIR='' BASE_BRANCH='' base_branch "$al" 2>/dev/null || true)
+    [ -n "$base" ] || { printf '베이스 끝 판독 불가'; return 0; }
+    ref="$base"
+    if (cd "$main" 2>/dev/null && git rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null 2>&1); then
+      ref="refs/remotes/origin/$base"
+    fi
+    ls=$(cd "$main" 2>/dev/null && git ls-tree "$ref" -- "$rel" 2>/dev/null) || { printf '베이스 끝 판독 불가'; return 0; }
+    t=$'\t'
+    case "$ls" in
+      "100644 blob "*|"100755 blob "*) [ "${ls#*"$t"}" = "$rel" ] && tracked=1 ;;
+    esac
+    v=$(target_field "$al" '실행 복사' 2>/dev/null || true)
+    [ "$v" != '(없음)' ] || v=''
+    v="$v,"
+    while [ -n "$v" ]; do
+      e=${v%%,*}; v=${v#*,}
+      e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+      [ -n "$e" ] && [ "${e#./}" = "$rel" ] && incopy="$incopy $al"
+    done
+  done
+  case "$rel" in
+    */*) ;;
+    *) [ "$tracked" = "1" ] || { printf '이름만 — 추적되지 않음'; return 0; } ;;
+  esac
+  if [ "$tracked" != "1" ] && [ -z "$incopy" ]; then printf '추적도 복사도 아님'; return 0; fi
+  if [ "$tracked" = "1" ] && [ -n "$incopy" ]; then printf '추적되는데 복사 목록에 있음'; return 0; fi
+  [ "$tracked" = "1" ] && return 0
+  for al in $incopy; do
+    h=''
+    while IFS="$(printf '\t')" read -r p o; do
+      [ -n "$p" ] && [ "$p" = "$rel" ] && h=$o
+    done <<EOF
+$(verify_script_pairs "$al")
+EOF
+    [ -n "$h" ] || { printf '확인 스크립트 행 없음'; return 0; }
+  done
+  for al in $incopy; do
+    main=$(target_field "$al" '메인 워크트리' 2>/dev/null || true)
+    while IFS="$(printf '\t')" read -r p o; do
+      [ -n "$p" ] && [ "$p" = "$rel" ] || continue
+      [ "$(verify_script_observed "${main%/}/$rel")" = "$o" ] || { printf '해시 불일치'; return 0; }
+    done <<EOF
+$(verify_script_pairs "$al")
+EOF
+  done
+  return 0
+}
 
 for kd_v in CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID; do
   eval "kd_val=\${$kd_v:-}"
@@ -414,6 +531,34 @@ if [ "$KD_PK_GIVEN" = "1" ]; then
       printf '어긋남\t%s\t%s\tP=%s 형태=%s\n' "$kd_pk_kind" "$kd_pk_shape" "$kd_pk_p" "$kd_pk_k"
     fi
   done
+  # Then one `스크립트` line per bound form whose first word is an interpreter,
+  # read by the driver's own readers of the draft. The driver is sourced only
+  # when there is such a form.
+  printf '%s\n' "$KD_PK_DECL" | {
+    kd_pk_src=0
+    while IFS='	' read -r kd_pk_kind kd_pk_shape; do
+      case "$kd_pk_kind" in '근거 실행 '*) ;; *) continue ;; esac
+      case " bash sh zsh python3 node " in *" ${kd_pk_shape%% *} "*) ;; *) continue ;; esac
+      if [ "$kd_pk_src" = "0" ]; then
+        [ -r "$KD_DIR/run.sh" ] || kd_refuse "run.sh 를 읽을 수 없습니다: $KD_DIR/run.sh"
+        # shellcheck disable=SC1091
+        CC_ORCH_SOURCE_ONLY=1 . "$KD_DIR/run.sh" >/dev/null 2>&1 || kd_refuse "run.sh 를 들여오지 못했습니다"
+        set +e +u
+        set +o pipefail
+        for kd_f in target_aliases target_field base_branch verify_script_pairs verify_script_observed; do
+          command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
+        done
+        MANIFEST="$KD_PK"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+        kd_pk_src=1
+      fi
+      kd_pk_why=$(kd_pk_script_reason "$kd_pk_shape")
+      if [ -z "$kd_pk_why" ]; then
+        printf '맞음\t스크립트 %s\t%s\n' "${kd_pk_kind#근거 실행 }" "$kd_pk_shape"
+      else
+        printf '어긋남\t스크립트 %s\t%s\t%s\n' "${kd_pk_kind#근거 실행 }" "$kd_pk_shape" "$kd_pk_why"
+      fi
+    done
+  } || exit $?
   exit 0
 fi
 
@@ -821,24 +966,6 @@ kd_cost_ok() {
   case "$1" in *.*.*|*.) return 1 ;; esac
   case "$1" in *[1-9]*) return 0 ;; esac
   return 2
-}
-
-# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
-# line after the name to the closing brace, is byte-identical to the rule's, and
-# a test cuts both and compares them. It assigns `i` and `w` without `local`,
-# because the rule file is plain sh; its caller here declares them local.
-kd_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
-  i=0; set -f
-  for w in $2; do
-    i=$((i + 1))
-    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
-    case "$1:$w" in
-      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
-      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
-      *) set +f; return 1 ;;
-    esac
-  done
-  set +f; return 0
 }
 
 # A `형태` is a runner form when the pre-authorization matcher would treat it as

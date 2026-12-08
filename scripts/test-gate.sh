@@ -4991,6 +4991,26 @@ pre_cone() {
     printf '%s\n' "$2" > "$CX_TWT/scripts/$1"
     CX_MADE="${CX_MADE:-} $CX_TWT/scripts/$1"
   }
+  cx_target_fields() {  # cx_target_fields <필드…> — the infra row carries them; the target map digest follows
+    local line nd f add=''
+    for f in "$@"; do add="$add | $f"; done
+    : > "$CAP_NM.t"
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in '- `target`'*별칭=infra*) line="$line$add" ;; esac
+      printf '%s\n' "$line" >> "$CAP_NM.t"
+    done < "$CAP_NM"
+    mv "$CAP_NM.t" "$CAP_NM"
+    nd=$(cd "$WT" && bash -c '
+      CC_ORCH_SOURCE_ONLY=1 . "'"$repo_root"'/plugins/cc-cmds/orchestrator/run.sh"
+      MANIFEST="'"$CAP_NM"'"
+      canonical_targets | shasum -a 256 | cut -d" " -f1')
+    : > "$CAP_NM.t"
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in '**대상 맵 다이제스트**: '*) line="**대상 맵 다이제스트**: $nd" ;; esac
+      printf '%s\n' "$line" >> "$CAP_NM.t"
+    done < "$CAP_NM"
+    mv "$CAP_NM.t" "$CAP_NM"
+  }
   cx_commit() {
     # cx_commit [부모] — a commit of the parent (the target worktree's HEAD when
     # none is named) with every script cx_script wrote added, made through an
@@ -44378,26 +44398,6 @@ qy_row() { cap_rows '종료 절 실행' | grep -F "| 절=$1 |" | tail -1; }
 qy_nrows() { { cap_rows '종료 절 실행' | grep -cF "| 절=$1 |" || true; }; }
 qy_out() { cat "$CAP_OUT" 2>/dev/null; }
 qy_ran() { [ -e "$QY_STORE/$1" ] && printf 돌았다 || printf 안돌았다; }
-qy_target_fields() {  # qy_target_fields <필드…> — the infra row carries them; the target map digest follows
-  local line nd f add=''
-  for f in "$@"; do add="$add | $f"; done
-  : > "$CAP_NM.t"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in '- `target`'*별칭=infra*) line="$line$add" ;; esac
-    printf '%s\n' "$line" >> "$CAP_NM.t"
-  done < "$CAP_NM"
-  mv "$CAP_NM.t" "$CAP_NM"
-  nd=$(cd "$WT" && bash -c '
-    CC_ORCH_SOURCE_ONLY=1 . "'"$repo_root"'/plugins/cc-cmds/orchestrator/run.sh"
-    MANIFEST="'"$CAP_NM"'"
-    canonical_targets | shasum -a 256 | cut -d" " -f1')
-  : > "$CAP_NM.t"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in '**대상 맵 다이제스트**: '*) line="**대상 맵 다이제스트**: $nd" ;; esac
-    printf '%s\n' "$line" >> "$CAP_NM.t"
-  done < "$CAP_NM"
-  mv "$CAP_NM.t" "$CAP_NM"
-}
 qy_commit() {
   # qy_commit <부모> <경로…> — a commit of the parent with those paths of the
   # target worktree added, through an index of its own, as cx_commit does.
@@ -44423,7 +44423,7 @@ cx_fx_hook() {
   twt=${twt%/}
   cx_auth_row '- `종료 절` | id=E8 | 문면=준비 실패 뒤의 트리 밖 쓰기'
   cx_auth_row "- \`사전 인가\` | 형태=bash $twt/scripts/qy-tw.sh | 표면=트리밖쓰기 | 도달=dev | 사유=트리 밖 표지 쓰기"
-  qy_target_fields '실행 준비=sh scripts/qy-prep.sh' '실행 복사=qy-local.env'
+  cx_target_fields '실행 준비=sh scripts/qy-prep.sh' '실행 복사=qy-local.env'
 }
 cx_fx RQYA '- `종료 절` | id=E1 | 문면=준비와 복사 뒤의 명령' \
            '- `종료 절` | id=E2 | 문면=준비 실패 두 번' \
@@ -44642,7 +44642,7 @@ case "$rc|$(qy_nrows E13)|$(qy_ran prep-ran)|$(cx_trees)|$msg" in
 esac
 
 # ---- 추적되는 링크 아래의 복사 ----
-cx_fx_hook() { qy_target_fields '실행 복사=scripts/qy-ld/x.env'; }
+cx_fx_hook() { cx_target_fields '실행 복사=scripts/qy-ld/x.env'; }
 cx_fx RQYB '- `종료 절` | id=F1 | 문면=링크 상위 아래의 복사' \
            '- `사전 인가` | 형태=sh scripts/qy-cmd.sh | 사유=복사 뒤 명령'
 unset -f cx_fx_hook
@@ -44675,6 +44675,248 @@ unset CX_MADE
 ( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
 if [ -n "$QY_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QY_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QY_PREV_AR"
+
+# --- 34qz. 종료 절 실행의 확인 스크립트 묶음 — 해시 대조 · 복사 · 묶음 없는 실행 ---
+# --- section: 34qz | group: cone | covers: act, snapshot, clause-exec, check_manifest, binding_set_bytes, manifest_verify_script_rows, verify_script_pairs, verify_script_observed, verify_script_tree_mismatch, gate_clause_exec_preconditions, gate_clause_exec_prepare_body, gate_clause_exec_copy_one | anchors: 34qz: 확인 스크립트 행과 해시가 같은 상대 경로 스크립트는 복사되어 종료 코드=0 행을 남긴다, 34qz: 메모를 켠 판독과 끈 판독의 구속 집합이 같다, 34qz: 메인 워크트리의 확인 스크립트가 해시와 다르면 3 이고 행 없이 아무것도 돌지 않는다, 34qz: 복사한 사본이 해시와 다르면 준비 본문이 복사 실패 를 쓴다, 34qz: 확인 스크립트 행이 없는 매니페스트의 실행은 지금과 같다 ---
+#
+# A CLAUSE THE REPOSITORY HOLDS NO CHECK FOR RUNS A SCRIPT THE KICKOFF WROTE
+# under the target's main worktree, named by a repository-relative path, copied
+# into the execution tree as a `실행 복사` element and frozen by a `확인 스크립트`
+# row with its sha256. A script whose bytes moved since the kickoff runs nothing:
+# the precondition refuses it with exit 3 and no row, and a copy whose bytes
+# differ from the row is a `복사 실패` preparation.
+CX_SEC=34qz
+QZ_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QZ_PREV_RO="${CC_GATE_TOKEN_RO-}"; QZ_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=qz-ro-fixture
+QZ_STORE="$WORK/qz-store"; mkdir -p "$QZ_STORE"
+QZ_V=docs/pipeline-run/RQZA.verify
+qz_row() { cap_rows '종료 절 실행' | grep -F "| 절=$1 |" | tail -1; }
+qz_nrows() { { cap_rows '종료 절 실행' | grep -cF "| 절=$1 |" || true; }; }
+qz_ran() { [ -e "$QZ_STORE/$1" ] && printf 돌았다 || printf 안돌았다; }
+cx_fx_hook() {
+  local twt
+  twt=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+  twt=${twt%/}
+  mkdir -p "$twt/$QZ_V"
+  printf '%s\n' ": > '$QZ_STORE/z-ran'" 'echo "z-args=$*"' > "$twt/$QZ_V/z.sh"
+  cx_target_fields "실행 복사=$QZ_V/z.sh"
+  cx_auth_row "- \`확인 스크립트\` | 대상=infra | 경로=$QZ_V/z.sh | sha256=$(shasum -a 256 < "$twt/$QZ_V/z.sh" | cut -d' ' -f1)"
+}
+cx_fx RQZA '- `종료 절` | id=Z1 | 문면=확인 스크립트가 통과한다' \
+           '- `종료 절` | id=Z2 | 문면=바뀐 확인 스크립트' \
+           '- `종료 절` | id=Z3 | 문면=행 없는 확인 스크립트' \
+           "- \`사전 인가\` | 형태=bash $QZ_V/z.sh | 사유=확인 스크립트"
+unset -f cx_fx_hook
+QZ_F="$CX_TWT/$QZ_V/z.sh"
+CX_MADE="${CX_MADE:-} $QZ_F"
+check "34qz: 픽스처의 매니페스트가 확인 스크립트 행 하나를 싣는다" \
+  "$(grep -c '^- `확인 스크립트` | 대상=infra | 경로=docs/pipeline-run/RQZA.verify/z.sh | sha256=[0-9a-f]\{64\}$' "$CAP_NM")" "1"
+QZ_M=$(cd "$CX_TWT" && git rev-parse HEAD)
+cx_merged QZM "$QZ_M"
+
+cx_exec Z1 워크트리쓰기 -- bash "$QZ_V/z.sh" dev
+qz_r=$(qz_row Z1)
+check "34qz: 확인 스크립트 행과 해시가 같은 상대 경로 스크립트는 복사되어 종료 코드=0 행을 남긴다" \
+  "$rc|$(row_field "$qz_r" '종료 코드')|$(row_field "$qz_r" '복사')|$(row_field "$qz_r" '요지')|$(qz_ran z-ran)|$(cx_trees)" \
+  "0|0|1|z-args=dev|돌았다|0"
+[ "$rc" = "0" ] || printf '  34qz: %s\n' "$msg"
+check "34qz: 적용이 없는 절의 스냅숏 적용 근거는 null 이다" "$(cx_cl Z1 '.["적용 근거"]')" "null"
+check "34qz: 메모를 켠 판독과 끈 판독의 구속 집합이 같다" \
+  "$(cd "$WT" && bash -c '
+    CC_ORCH_SOURCE_ONLY=1 . "$1/plugins/cc-cmds/orchestrator/run.sh"
+    MANIFEST="$2"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+    a=$(binding_set_bytes | shasum -a 256); n=$(binding_set_bytes | grep -c "^verifyscript")
+    manifest_snapshot_take
+    b=$(binding_set_bytes | shasum -a 256)
+    [ "$a" = "$b" ] && printf "같음/%s" "$n" || printf "다름/%s" "$n"' _ "$repo_root" "$CAP_NM")" "같음/1"
+
+# The main worktree's script moved after the kickoff: nothing runs and no row.
+rm -f "$QZ_STORE/z-ran"
+printf '%s\n' 'echo changed' >> "$QZ_F"
+qz_n0=$(cx_n '종료 절 실행')
+cx_exec Z2 워크트리쓰기 -- bash "$QZ_V/z.sh" dev
+case "$rc|$(cx_n '종료 절 실행')|$(qz_ran z-ran)|$(cx_trees)|$(cat "$CAP_ERR")" in
+  "3|$qz_n0|안돌았다|0|"*"clause Z2: the verification script $QZ_V/z.sh differs from the hash frozen at kickoff (기대 "*", 관측 "*") — nothing was run"*)
+    ok "34qz: 메인 워크트리의 확인 스크립트가 해시와 다르면 3 이고 행 없이 아무것도 돌지 않는다" ;;
+  *) bad "34qz: 메인 워크트리의 확인 스크립트가 해시와 다르면 3 이고 행 없이 아무것도 돌지 않는다" "rc=$rc rows=$(cx_n '종료 절 실행')/$qz_n0 $msg" ;;
+esac
+mv "$QZ_F" "$QZ_STORE/z.moved"
+cx_exec Z2 워크트리쓰기 -- bash "$QZ_V/z.sh" dev
+case "$rc|$(cx_n '종료 절 실행')|$(cat "$CAP_ERR")" in
+  "3|$qz_n0|"*"differs from the hash frozen at kickoff"*"관측 없음) — nothing was run"*)
+    ok "34qz: 메인 워크트리에 없는 확인 스크립트는 관측 없음 으로 거절된다" ;;
+  *) bad "34qz: 메인 워크트리에 없는 확인 스크립트는 관측 없음 으로 거절된다" "rc=$rc $msg" ;;
+esac
+printf '%s\n' ": > '$QZ_STORE/z-ran'" 'echo "z-args=$*"' > "$QZ_F"
+
+# The copy compared again: a copy that no longer has the row's bytes — the file
+# changed between the precondition and the copy — is a `복사 실패` preparation.
+QZ_T="$WORK/qz-tree"
+( cd "$CX_TWT" && git worktree add -q --detach "$QZ_T" "$QZ_M" ) >/dev/null 2>&1
+check "34qz: 복사한 사본이 해시와 다르면 준비 본문이 복사 실패 를 쓴다" \
+  "$(cd "$WT" && bash -c '
+    CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null >/dev/null 2>&1
+    MANIFEST="$2"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+    GATE_CLAUSE_EXEC_ROOT="$3"; GATE_CLAUSE_EXEC_FIXED="$4"; GATE_ACT_CWD="$5"
+    eval "qz_orig_$(declare -f gate_clause_exec_copy_one)"
+    gate_clause_exec_copy_one() { qz_orig_gate_clause_exec_copy_one "$@" || return 1; printf "x\n" >> "${2%/}/$4"; }
+    gate_clause_exec_prepare_body infra "$6/qz-prep.out" 10 "" "$6/qz-prep.res" 2>"$6/qz-prep.err"
+    printf "%s|%s" "$(tr "\t" " " < "$6/qz-prep.res")" "$(grep -c "사본 해시가 킥오프 때와 다릅니다" "$6/qz-prep.err")"' \
+    _ "$GATE" "$CAP_NM" "$CX_TWT" "$QZ_M" "$QZ_T" "$WORK")" "복사 실패 0|1"
+( cd "$CX_TWT" && git worktree remove --force "$QZ_T" ) >/dev/null 2>&1 || rm -rf "$QZ_T"
+
+# Without the row the same copy runs as before.
+awk '!/^- `확인 스크립트` /' "$CAP_NM" > "$CAP_NM.t" && mv "$CAP_NM.t" "$CAP_NM"
+printf '%s\n' 'echo changed' >> "$QZ_F"
+rm -f "$QZ_STORE/z-ran"
+cx_exec Z3 워크트리쓰기 -- bash "$QZ_V/z.sh" dev
+check "34qz: 확인 스크립트 행이 없는 매니페스트의 실행은 지금과 같다" \
+  "$rc|$(row_field "$(qz_row Z3)" '종료 코드')|$(row_field "$(qz_row Z3)" '복사')|$(qz_ran z-ran)" "0|0|1|돌았다"
+[ "$rc" = "0" ] || printf '  34qz: %s\n' "$msg"
+
+rm -rf "$CX_TWT/docs/pipeline-run/RQZA.verify"
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" "$CX_TWT/docs/pipeline-run" "$CX_TWT/docs" 2>/dev/null || true
+unset CX_MADE
+( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+if [ -n "$QZ_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QZ_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QZ_PREV_AR"
+
+# --- 34qk. 적용 근거 — 적용 단계의 확인 스크립트 복사와 적용 행을 인용한 절 정산 ---
+# --- section: 34qk | group: cone | covers: act, snapshot, clause, clause-exec, gate_clause_apply_evidence, gate_clause_exec_evidence_check, gate_clause_shape_script_word, gate_clauses_json, apply_verify_scripts_stage, apply_verify_scripts_fields, gate_apply_supervise, apply_stage | anchors: 34qk: 적용 단계는 확인 스크립트를 적용 워크트리로 복사하고 해시를 맞춘다, 34qk: 수렴한 적용의 행 필드는 적용 출력과 두 해시다, 34qk: 명령 뒤 사본이 바뀐 적용은 근거 필드를 쓰지 않는다, 34qk: 메인 워크트리의 확인 스크립트가 바뀌면 적용 단계는 1 이고 사유를 낸다, 34qk: 스냅숏 적용 근거는 다섯 조건을 지킨 적용 행의 앵커다, 34qk: 다섯 조건을 지킨 적용 근거는 자체 근거=예 로 받아진다, 34qk: 적용 근거 위반 ---
+#
+# A CONVERGED APPLY THAT RAN THE CLAUSE'S VERIFICATION SCRIPT is the clause's
+# evidence: its `적용=수렴` row carries the output file and the two hashes, its
+# command is plain steps joined by ` && ` one of which is the bound shape word
+# for word, and it ran on the commit clause-exec would fix now. Any miss is exit
+# 3 with no row. The apply rows are planted as the supervisor writes them; the
+# copy and the three fields are the shared functions both apply executors call.
+CX_SEC=34qk
+QK_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QK_PREV_RO="${CC_GATE_TOKEN_RO-}"; QK_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=qk-ro-fixture
+QK_V=docs/pipeline-run/RQKA.verify
+QK_S="bash $QK_V/k.sh dev"
+cx_fx_hook() {
+  local twt
+  twt=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+  twt=${twt%/}
+  mkdir -p "$twt/$QK_V"
+  printf '%s\n' 'case " $* " in *" fail "*) exit 4 ;; esac' 'echo k-ok' > "$twt/$QK_V/k.sh"
+  printf '%s\n' 'echo other' > "$twt/$QK_V/other.sh"
+  cx_target_fields "실행 복사=$QK_V/k.sh,$QK_V/other.sh"
+  cx_auth_row "- \`확인 스크립트\` | 대상=infra | 경로=$QK_V/k.sh | sha256=$(shasum -a 256 < "$twt/$QK_V/k.sh" | cut -d' ' -f1)"
+}
+qk_clauses=()
+for qk_i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  qk_clauses+=("- \`종료 절\` | id=K$qk_i | 문면=적용이 확인 스크립트를 돌렸다 | 근거 실행=$QK_S")
+done
+cx_fx RQKA "${qk_clauses[@]}" \
+           '- `종료 절` | id=KN | 문면=행 없는 형태 | 근거 실행=bash docs/pipeline-run/RQKA.verify/other.sh' \
+           "- \`사전 인가\` | 형태=$QK_S | 사유=확인 스크립트" \
+           '- `사전 인가` | 형태=bash docs/pipeline-run/RQKA.verify/other.sh | 사유=다른 스크립트'
+unset -f cx_fx_hook
+CX_MADE="${CX_MADE:-} $CX_TWT/$QK_V/k.sh $CX_TWT/$QK_V/other.sh"
+QK_M=$(cd "$CX_TWT" && git rev-parse HEAD)
+cx_merged QKM "$QK_M"
+QK_P=$(cd "$CX_TWT" && git rev-parse "$QK_M^")
+
+# The shared copy and fields, in an apply worktree at the merge commit.
+QK_W="$WORK/qk-apply"
+( cd "$CX_TWT" && git worktree add -q --detach "$QK_W" "$QK_M" ) >/dev/null 2>&1
+qk_run() {  # qk_run <함수> <인자…> — one driver function over the fixture manifest; prints its stdout, then `|rc=<n>`
+  (cd "$WT" && bash -c '
+    CC_ORCH_SOURCE_ONLY=1 . "$1/plugins/cc-cmds/orchestrator/run.sh" >/dev/null 2>&1
+    set +e
+    MANIFEST="$2"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""; shift 2
+    o=$("$@" 2>/dev/null); r=$?
+    printf "%s|rc=%s" "$o" "$r"' _ "$repo_root" "$CAP_NM" "$@")
+}
+check "34qk: 적용 단계는 확인 스크립트를 적용 워크트리로 복사하고 해시를 맞춘다" \
+  "$(qk_run apply_verify_scripts_stage infra "$QK_W" "$QK_M")|$(shasum -a 256 < "$QK_W/$QK_V/k.sh" | cut -d' ' -f1)" \
+  "|rc=0|$(shasum -a 256 < "$CX_TWT/$QK_V/k.sh" | cut -d' ' -f1)"
+printf '%s\n' 'k-ok' > "$WORK/qk-apply.out"
+QK_OH=$(shasum -a 256 < "$WORK/qk-apply.out" | cut -d' ' -f1)
+check "34qk: 수렴한 적용의 행 필드는 적용 출력과 두 해시다" \
+  "$(qk_run apply_verify_scripts_fields infra "$QK_W" "$WORK/qk-apply.out" "$QK_S" | tr '\n' ';')" \
+  "적용 출력=$WORK/qk-apply.out;적용 출력 sha256=$QK_OH;적용 명령 sha256=$(printf '%s' "$QK_S" | shasum -a 256 | cut -d' ' -f1)|rc=0"
+printf '%s\n' 'echo rewritten' >> "$QK_W/$QK_V/k.sh"
+check "34qk: 명령 뒤 사본이 바뀐 적용은 근거 필드를 쓰지 않는다" \
+  "$(qk_run apply_verify_scripts_fields infra "$QK_W" "$WORK/qk-apply.out" "$QK_S")" "|rc=0"
+( cd "$CX_TWT" && git worktree remove --force "$QK_W" ) >/dev/null 2>&1 || rm -rf "$QK_W"
+( cd "$CX_TWT" && git worktree add -q --detach "$QK_W" "$QK_M" ) >/dev/null 2>&1
+cp "$CX_TWT/$QK_V/k.sh" "$WORK/qk-k.keep"
+printf '%s\n' 'echo moved' >> "$CX_TWT/$QK_V/k.sh"
+QK_SO=$(qk_run apply_verify_scripts_stage infra "$QK_W" "$QK_M" 2>&1)
+case "$QK_SO" in
+  *"$QK_V/k.sh 의 사본 해시가 킥오프 때와 다르다 (기대 "*"|rc=1") ok "34qk: 메인 워크트리의 확인 스크립트가 바뀌면 적용 단계는 1 이고 사유를 낸다" ;;
+  *) bad "34qk: 메인 워크트리의 확인 스크립트가 바뀌면 적용 단계는 1 이고 사유를 낸다" "got '$QK_SO' · 적용 워크트리 $( [ -d "$QK_W" ] && printf 있음 || printf 없음)" ;;
+esac
+cp "$WORK/qk-k.keep" "$CX_TWT/$QK_V/k.sh"
+( cd "$CX_TWT" && git worktree remove --force "$QK_W" ) >/dev/null 2>&1 || rm -rf "$QK_W"
+
+# The apply rows, written as the supervisor writes a converged one. Each row
+# gets an anchor of its own; the manifest's apply command is set to the value
+# the row's command hash was taken over.
+hw_row '자율 승인' kind=segment 결정=채택 대상=infra 세그먼트=KA
+qk_n=0
+qk_apply() {  # qk_apply <명령> [고정 커밋] — set the apply command, plant its converged row; leaves its anchor in qk_a
+  local c="$1" k="${2:-$QK_M}" p
+  qk_n=$((qk_n + 1))
+  p=$(printf 'qk-%s-%s' "$qk_n" "$c" | shasum -a 256 | cut -d' ' -f1)
+  awk -v c="$c" '/^\*\*적용 지점\*\*: / { next } { print } /^\*\*적용 주체\*\*: / { print "**적용 지점**: `" c "`" }' "$CAP_NM" > "$CAP_NM.t" && mv "$CAP_NM.t" "$CAP_NM"
+  printf -- '- `segment` | 교대=0 | id=KA | 워크트리=- | 상태=완료 | 선행=없음 | 워크트리 고정 커밋=%s | 머지 커밋=%s | 고정 커밋=%s | 적용=수렴 | 적용 출력=%s | 적용 출력 sha256=%s | 적용 명령 sha256=%s | prev=%s\n' \
+    "$k" "$QK_M" "$k" "$WORK/qk-apply.out" "$QK_OH" "$(printf '%s' "$c" | shasum -a 256 | cut -d' ' -f1)" "$p" >> "$CAP_LEDGER"
+  qk_a="A-$(printf '%s' "$p" | cut -c1-8)"
+}
+check "34qk: 픽스처의 매니페스트에 적용 주체 줄이 있다" "$(grep -c '^\*\*적용 주체\*\*: ' "$CAP_NM")" "1"
+qk_apply "true && $QK_S"
+check "34qk: 스냅숏 적용 근거는 다섯 조건을 지킨 적용 행의 앵커다" "$(cx_cl K1 '.["적용 근거"]')" "$qk_a"
+cx_clause K1 충족 "적용 $qk_a"
+qk_cr=$(cap_rows '종료 절' | grep -F '| id=K1 |' | tail -1)
+check "34qk: 다섯 조건을 지킨 적용 근거는 자체 근거=예 로 받아진다" "$rc|$(row_field "$qk_cr" '자체 근거')" "0|예"
+[ "$rc" = "0" ] || printf '  34qk: %s\n' "$msg"
+
+qk_refused() {  # qk_refused <절> <이름> — the clause settled on the last apply is refused with 3 and no row
+  local n0; n0=$(cap_rows '종료 절' | grep -cF "| id=$1 |" || true)
+  cx_clause "$1" 충족 "적용 $qk_a"
+  check "34qk: 적용 근거 위반 — $2 은 3 이고 행이 없다" "$rc|$(cap_rows '종료 절' | grep -cF "| id=$1 |" || true)" "3|$n0"
+}
+qk_apply "true && $QK_S" "$QK_P";      qk_refused K2 '다른 고정 커밋'
+qk_apply "false || $QK_S";              qk_refused K3 '|| 이음'
+qk_apply "cd docs && $QK_S";            qk_refused K4 'cd 단계'
+qk_apply "exit 0 && $QK_S";             qk_refused K5 'exit 0 단계'
+qk_apply "time true && $QK_S";          qk_refused K6 'time 단계'
+qk_apply "coproc true && $QK_S";        qk_refused K7 'coproc 단계'
+qk_apply "$(printf 'true\t&& %s' "$QK_S")"; qk_refused K8 '탭을 지닌 단계'
+qk_apply "$QK_S && true #x";            qk_refused K9 '# 을 지닌 단계'
+qk_apply "! false && $QK_S";            qk_refused K10 '! 를 지닌 단계'
+qk_apply "X=1 && $QK_S";                qk_refused K11 '변수 대입 단계'
+qk_apply "true && bash $QK_V/k.sh prod"; qk_refused K12 '형태 불일치'
+qk_apply "true && bash $QK_V/other.sh"; qk_refused KN '행 없는 형태'
+qk_apply "true && $QK_S"
+printf '%s\n' 'later' >> "$WORK/qk-apply.out"
+qk_refused K13 '출력 변경'
+printf '%s\n' 'k-ok' > "$WORK/qk-apply.out"
+qk_apply "true && $QK_S"
+cx_exec K14 워크트리쓰기 -- $QK_S fail
+check "34qk: 같은 커밋에서 실패한 실행이 있는 절의 픽스처 실행은 종료 코드=4 다" \
+  "$(row_field "$(cap_rows '종료 절 실행' | grep -F '| 절=K14 |' | tail -1)" '종료 코드')" "4"
+qk_refused K14 '같은 커밋의 실패한 실행'
+cx_clause K15 충족 "적용 $qk_a"
+check "34qk: 실행이 없는 다른 절은 같은 적용으로 받아진다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qk: %s\n' "$msg"
+
+rm -rf "$CX_TWT/docs/pipeline-run/RQKA.verify"
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" "$CX_TWT/docs/pipeline-run" "$CX_TWT/docs" 2>/dev/null || true
+unset CX_MADE
+( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+if [ -n "$QK_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QK_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QK_PREV_AR"
 
 # --- 34qh. 종단 뒤 절의 이관 정산 — 게이트가 남김 목록 사본을 근거로 쓴다 ---
 # --- section: 34qh | group: cone | covers: act, snapshot, shift-halt, clause-exec, check_manifest, gate_done_conditions, leftovers, handoff, gate_relay_route | anchors: 34qh: 근거 처분을 단 절은 문면이 런 보고서를 말해도 종단 뒤가 아니고 이관이 거절된다, 34qh: 표지 절과 문면 절의 근거 시점은 종단 뒤이고 보통 절은 null 이다, 34qh: 종단 뒤 절의 종료 절 근거 요청은 거절된다, 34qh: 종단 뒤 절의 clause-exec 는 거절된다, 34qh: 종단 뒤 절의 충족은 중단 답 줄을 인용해도 거절된다, 34qh: 근거를 넘긴 이관은 어휘 오류다, 34qh: 첫 이관이 clause-handover 를 모드 700 으로 만든다, 34qh: 이관 행의 sha256 이 사본의 sha256 과 같다, 34qh: 이관 절이 done 줄에 실린다, 34qh: 음성 고정물의 두 절은 근거 시점이 null 이고 이관이 거절된다, 34qh: 열린 근거 요청이 있는 절의 이관은 거절되고 사본을 쓰지 않는다, 34qh: 판독기 run-leftovers.sh 가 실패하면 이관은 종료 절 행도 사본도 남기지 않는다, 34qh: 판독기 실패의 거절 줄은 정해진 머리로 시작하고 종료 코드와 표준 오류 첫 줄을 싣는다, 34qh: 판독기 실패는 이관 실패 행 하나를 교대 서수와 거절 줄로 남긴다, 34qh: 이관 실패 행 하나 뒤의 불가능은 거절되고 이관을 가리킨다, 34qh: 판독기 연속 실패 뒤 불가능 정산의 done 줄은 무효화다, 34qh: 심볼릭 링크인 clause-handover 에서 이관은 거절된다, 34qh: 불가능은 절마다 마지막 두 이관 실패 행이 이어진 두 교대일 때만 받아들여진다, 34qh: 승인을 든 보류 절의 이관은 머리 없이 거절되고 사본도 이관 실패 행도 없다, 34qh: 실제 판독기의 실패 이유와 sha256·사본 쓰기 실패가 정해진 머리로 거절된다, 34qh: 한 교대에서 실패한 여러 절이 절마다 이관 실패 행 하나를 남긴다, 34qh: 앞선 두 교대에 이미 행이 있는 절뿐이면 재기동하지 않는다, 34qh: 판독기 실패 뒤 중단 인계 행에 게이트가 이관 재기동=예 를 싣고 상한 안에 쓴다, 34qh: relay 는 표시된 중단 인계 뒤 다음 교대를 사유=중단 으로 한 번 띄우고 표시 없는 인계에서 멈춘다, 34qh: 무효화 done 줄은 불가능 절 뒤에 이관 절을 싣는다, 34qh: P0 잔존 무효화 done 줄도 이관 절을 싣는다, 34qh: 교대 지침과 리드 사본이 이관 판독기 실패 규칙을 싣는다 ---
@@ -71856,7 +72098,7 @@ tkx_rl="$repo_root/plugins/cc-cmds/skills/autopilot/references/router-lead-copy.
 tkx_sd="$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/split-dispatch.md"
 tkx_rs="$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/SKILL.md"
 check "89d: 사이드카 문면이 출처 티켓 행을 얼린다" \
-  "$(tkx_has "$tkx_sc" '**the `출처 티켓` rows**')/$(tkx_has "$tkx_sc" '`베이스 설계`, `출처 티켓`, `세그먼트 입양`')" "있음/있음"
+  "$(tkx_has "$tkx_sc" '**the `출처 티켓` rows**')/$(tkx_has "$tkx_sc" '`베이스 설계`, `출처 티켓`, `확인 스크립트`, `세그먼트 입양`')" "있음/있음"
 check "89d: 사이드카 문법이 출처 티켓 두 꼴을 싣는다" \
   "$(tkx_has "$tkx_sc" '- `출처 티켓` | 트래커=github | 참조=<owner>/<name>#<N>')/$(tkx_has "$tkx_sc" '- `출처 티켓` | 트래커=clickup | 참조=<URL>')" "있음/있음"
 check "89d: 사이드카 베이스 발행 주석이 분할로 끝나는 런을 든다" \
@@ -72042,7 +72284,7 @@ check "89q: 킥오프가 하위 런의 설계 생략과 착수 행을 싣는다"
 check "89q: 경계 문면이 티켓 배달 런의 종료 절과 5r 을 싣는다" \
   "$(tkx_has "$tkq_bd" '문면=티켓 배달 설계 문서가 동결되고 감사가 `--base` 없이 돈 design-audit 을 마쳤다')/$(tkx_has "$tkq_bd" 'when `design_scope` is `base` or `design_delivery` is `tickets`.**')/$(tkx_has "$tkq_bd" 'publishes its tickets, when `design_scope` is `base`.**')" "있음/있음/없음"
 check "89q: 자가 점검이 티켓 배달 꼴과 출처 티켓 꼴을 싣는다" \
-  "$(tkx_has "$tkq_fz" '`design_delivery` is `tickets` and the plan is not the `tickets` run'"'"'s shape')/$(tkx_has "$tkq_fz" 'a `출처 티켓` row fits neither')/$(tkx_has "$tkq_fz" 'the `출처 티켓` rows, the `세그먼트 입양` rows')" "있음/있음/있음"
+  "$(tkx_has "$tkq_fz" '`design_delivery` is `tickets` and the plan is not the `tickets` run'"'"'s shape')/$(tkx_has "$tkq_fz" 'a `출처 티켓` row fits neither')/$(tkx_has "$tkq_fz" 'the `출처 티켓` rows, the `확인 스크립트` rows, the `세그먼트 입양` rows')" "있음/있음/있음"
 check "89q: 자가 점검의 금지 문장이 분할로 끝나지 않는 런을 든다" \
   "$(tkx_has "$tkq_fz" 'A run that does not end at a split')/$(tkx_has "$tkq_fz" 'A `single` plan that carries')" "있음/없음"
 check "89q: 재킥오프가 새 런 id 로 착수 행을 쓴다" \
