@@ -3562,6 +3562,36 @@ check "픽스처 매니페스트가 검사를 통과한다" "$rc" "0"
 
 H=$(cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H)
 
+# ack_entry <file> <body> [<check branch>] — a pipeline apply's entry script in
+# the shape the manifest check and the pre-apply check accept: the check-mode
+# marker, a branch that runs only under CC_APPLY_CHECK (by default it prints
+# the pass line and changes nothing), then <body>, the apply itself.
+ack_entry() {
+  printf '#!/bin/sh\n# cc-apply-check: v1\nif [ -n "${CC_APPLY_CHECK:-}" ]; then\n%s\nfi\n%s\n' \
+    "${3:-echo "cc-apply-check: ok"; exit 0}" "$2" > "$1"
+}
+# ack_row <command> <probe> <entry file> <alias> — the `적용 점검` row the
+# kickoff's check prints for that command, probe, entry script and target.
+ack_row() {
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+    "$(printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1)" "$(printf '%s' "$2" | shasum -a 256 | cut -d' ' -f1)" \
+    "$(shasum -a 256 < "$3" | cut -d' ' -f1)" "$4" "$(printf '%040d' 0)"
+}
+# ack_pipeline <manifest> <alias> — rewrites the manifest's `**적용 주체**:` line
+# into a pipeline apply of `true` behind an entry script beside the manifest,
+# probe `exit 0`, and puts that command's `적용 점검` row under `## 인가`. The
+# binding digest is the caller's to recompute or drop.
+ack_pipeline() {
+  local m="$1" e="$1.apply-entry.sh" cmd row
+  ack_entry "$e" true
+  cmd="sh $e"
+  row=$(ack_row "$cmd" 'exit 0' "$e" "$2")
+  awk -v c="$cmd" -v r="$row" '
+    /^\*\*적용 주체\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `" c "`"; print "**적용 프로브**: `exit 0`"; next }
+    { print }
+    $0 == "## 인가" { print r }' "$m" > "$m.tmp" && mv "$m.tmp" "$m"
+}
+
 # ---------------------------------------------------------------------------
 # The family preludes — `pre_<group>()`
 #
@@ -5596,7 +5626,17 @@ pre_sa() {
     # 다이제스트와 구속 다이제스트가 함께 움직이므로 부분 편집이 아니라 재작성이
     # 유일하게 맞는 형태다.
     local ceil="$1"; shift
-    local row td plan pd extra
+    local row td plan pd extra acmd="${SA_APPLY_CMD:-}" ackrow=""
+    # 파이프라인 적용은 킥오프 점검을 거친 명령만 받는다. 고른 명령을 점검 모드를 갖춘
+    # 진입 스크립트에 담아 `sh <진입>` 을 적용 지점으로 두고, 그 바이트의 `적용 점검`
+    # 행을 싣는다. `SA_ACK_CHECK` 는 점검 갈래의 본문이고(기본은 통과), `SA_ACK_ROW=없음`
+    # 이면 행을 싣지 않는다. 다른 적용 주체의 매니페스트는 바이트 그대로다.
+    if [ "${SA_APPLY:-}" = "파이프라인" ] && [ -n "$acmd" ]; then
+      ack_entry "$SA_ROOT/apply-entry.sh" "$SA_APPLY_CMD" "${SA_ACK_CHECK:-}"
+      acmd="sh $SA_ROOT/apply-entry.sh"
+      [ "${SA_ACK_ROW:-}" = "없음" ] \
+        || ackrow=$(ack_row "$acmd" "${SA_APPLY_PROBE:-}" "$SA_ROOT/apply-entry.sh" main)
+    fi
     # 대상 행·권한 절단점·런 최대 절단점. 실제 리뷰어 런처럼 `커밋` 으로 둘 집합만 이 값을
     # 둔다. 빈 값이면 `배포` 이고 기존 매니페스트는 바이트 그대로다.
     local cut="${SA_CUT:-배포}"
@@ -5642,7 +5682,7 @@ SAGEOF
       printf '## 요소\n**설계 문서**: %s\n**적용 주체**: %s\n' "${SA_OWNER_DOC:-(없음)}" "${SA_APPLY:-(해당 없음)}"
       # 적용 지점·프로브는 고른 집합만 싣는다. 기본이 빈 문자열이라 다른 집합의
       # 매니페스트는 바이트 그대로다.
-      [ -z "${SA_APPLY_CMD:-}" ]   || printf '**적용 지점**: `%s`\n' "$SA_APPLY_CMD"
+      [ -z "$acmd" ]   || printf '**적용 지점**: `%s`\n' "$acmd"
       [ -z "${SA_APPLY_PROBE:-}" ] || printf '**적용 프로브**: `%s`\n' "$SA_APPLY_PROBE"
       # 종료 코드 대응 행도 고른 집합만 싣는다. 값은 `<불필요> <필요>` 이고 sha 는
       # 백틱을 벗긴 프로브 바이트에 묶인다.
@@ -5655,6 +5695,7 @@ SAGEOF
       printf '**벽시계 마감**: 2030-01-01T00:00:00Z\n**시각 정합 마커**: 없음\n'
       printf '**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
       printf -- '- `사전 인가` | 형태=git push | 사유=테스트\n'
+      [ -z "$ackrow" ] || printf '%s\n' "$ackrow"
       # 라벨 인정 행도 고른 집합만 싣는다(줄마다 `<체크> <라벨>`). 빈 값이면 바이트 그대로다.
       if [ -n "${SA_LABEL_ACK:-}" ]; then
         while IFS= read -r extra; do
@@ -5718,7 +5759,7 @@ SAPEOF
     SA_SEGBR="seg-$SA_ID"
     SA_APPLY="(해당 없음)"; SA_APPLY_CMD=""; SA_APPLY_PROBE=""; SA_APPLY_CODES=""
     SA_PREAUTH_EXTRA=""; SA_TARGET_EXTRA=""; SA_TARGET_ROW2=""; SA_OWNER_DOC=""; SA_LABEL_ACK=""
-    SA_PLAN=""; SA_AUTH_RAW=""; SA_CUT=""
+    SA_PLAN=""; SA_AUTH_RAW=""; SA_CUT=""; SA_ACK_CHECK=""; SA_ACK_ROW=""
     mkdir -p "$SA_REPO"
     ( cd "$SA_REPO" \
       && git init -q . \
@@ -21326,8 +21367,7 @@ g15a_doc() {  # g15a_doc <문서> — two slices cut at 배포
 }
 g15a_run() {  # g15a_run <run id> <문서> — g15_run with the pipeline as the apply actor
   g15_run "$1" "$2" "$plan15g_rv" -
-  awk '/^\*\*적용 주체\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`"; next } { print }' \
-    "$WORK/plan-$1.md" > "$WORK/plan-$1.md.tmp" && mv "$WORK/plan-$1.md.tmp" "$WORK/plan-$1.md"
+  ack_pipeline "$WORK/plan-$1.md" infra
 }
 g15a_led() { printf '%s/docs/pipeline-run/%s.md' "$WT" "$1"; }
 g15a_prep() {  # g15a_prep <run id> — the `적용 준비` row the apply arm writes before the supervisor
@@ -21623,8 +21663,7 @@ check "15g-6: 원격 비교가 미착지이거나 답하지 못하면 자기 들
 DOC15H7='docs/fixture-design-15h7.md'
 two_slice_doc "$WT/$DOC15H7" t/infra 배포
 g15_run R15H7 "$DOC15H7" "$plan15g_rv" -
-awk '/^\*\*적용 주체\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`"; next } { print }' \
-  "$WORK/plan-R15H7.md" > "$WORK/plan-R15H7.md.tmp" && mv "$WORK/plan-R15H7.md.tmp" "$WORK/plan-R15H7.md"
+ack_pipeline "$WORK/plan-R15H7.md" infra
 g15_land R15H7 SA t/infra "$m15h"
 g15_plan act R15H7 SA 상태=계획됨 "워크트리=$(g15_wt R15H7 SA)"
 check "15g-6: 적용이 남는 대상 레포 슬라이스는 자기 착지 행으로 들이지 않고 거부한다" \
@@ -25841,7 +25880,7 @@ sed 's/| 사유=밤새 이어서 돈다$/| 사유=런이 고쳐 썼다/' "$BRK" 
 gate snapshot --manifest "$BRK"
 case "$rc/$msg" in
   0/*) bad "재킥오프 행을 고치면 구속 다이제스트가 깨진다" "$msg" ;;
-  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"선행 착지·재킥오프·적용 프로브 코드·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"*) ok "재킥오프 행을 고치면 구속 다이제스트가 깨진다" ;;
+  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"선행 착지·재킥오프·적용 프로브 코드·적용 점검·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"*) ok "재킥오프 행을 고치면 구속 다이제스트가 깨진다" ;;
   *) bad "재킥오프 행을 고치면 구속 다이제스트가 깨진다" "$msg" ;;
 esac
 # The form of each row is refused before anything reads it, fail-closed.
@@ -36155,6 +36194,12 @@ check "27: 호출자가 넘긴 수렴 은 park 행에서 거절된다" "$rc" "2"
 sa_seg_state S27 실행중 '머지 대조=충족'
 check "27: 비종단 행에서도 거절된다" "$rc" "2"
 check "27: 네 거절 모두 원장을 늘리지 않는다" "$(sa_rows)" "$nb"
+sa_seg_state S27 park '점검=실패'
+case "$rc:$msg" in
+  2:*"「점검」는 게이트의 적용 갈래가 쓰는 필드입니다"*) ok "27: 호출자가 넘긴 점검 은 거절된다" ;;
+  *) bad "27: 호출자의 점검" "rc=$rc $msg" ;;
+esac
+check "27: 점검 거절도 원장을 늘리지 않는다" "$(sa_rows)" "$nb"
 
 # 철자 — 키의 존재로 거절하므로 빈 값도 거절되고, 앞뒤에 공백·CR 이 붙은 키는
 # 어느 키든 거절된다. 읽는 쪽은 키 둘레의 공백을 걷어 내므로, 받아들이면
@@ -40137,7 +40182,12 @@ while IFS= read -r sdh_l || [ -n "$sdh_l" ]; do
                           '**적용 프로브**: `./scripts/upload-edge-apply.sh --check`' >> "$sdh_nm" ;;
     *) printf '%s\n' "$sdh_l" >> "$sdh_nm" ;;
   esac
-  [ "$sdh_l" = "## 인가" ] && printf '%s\n' '- `사전 인가` | 형태=curl -X POST | 사유=prod 업로드 경로 변이 요청' >> "$sdh_nm"
+  if [ "$sdh_l" = "## 인가" ]; then
+    printf '%s\n' '- `사전 인가` | 형태=curl -X POST | 사유=prod 업로드 경로 변이 요청' >> "$sdh_nm"
+    # A repository-relative entry script: the manifest check binds the command
+    # and probe bytes only, so any entry hash stands here.
+    ack_row './scripts/upload-edge-apply.sh' './scripts/upload-edge-apply.sh --check' /dev/null infra >> "$sdh_nm"
+  fi
 done < "$CAP_NM"
 mv "$sdh_nm" "$CAP_NM"
 check "34d: bec8dd06 픽스처 매니페스트가 적용 주체와 사전 인가를 싣는다" \
@@ -50557,6 +50607,114 @@ case "$rc:$(sb_seg_last SD)" in
 esac
 check "21: 입구 d 의 정산 프로브는 증거 런이 아니라 이 런의 id 를 받는다" \
   "$(cat "$sb21_rec" 2>/dev/null)" "20260902-000000e1:SD:$SD_M:$SD_M"
+
+# --- 38-22. 적용 직전 점검 — 킥오프가 얼린 점검 모드를 명령 직전에 다시 돌린다 ---------
+# --- section: 38-22 | group: sb | covers: act, snapshot, apply, supervise-apply, apply-settle | anchors: 22: 적용 점검 행이 없는 파이프라인 적용 매니페스트는 거부된다, 22: 프로브가 바뀐 적용 점검 행은 거부된다, 22: 진입 스크립트가 행 뒤에 바뀌면 거부된다, 22: 진입 스크립트가 지워지면 거부된다, 22: 대상이 별칭이 아닌 적용 점검 행은 거부된다, 22: 다시 얼리지 않고 적용 점검 행을 바꾸면 구속 다이제스트가 깨지고 문면이 적용 점검 을 열거한다, 22: 적용 직전 점검이 실패하면 명령 없이 점검 결과를 싣고 park 한다, 22: 적용 직전 점검 실패 park 는 apply_unsettled 에 든다, 22: 정산이 필요 를 재면 점검을 실은 채 정산 판정=필요 로 park 한다, 22: 판정 파일이 있으면 게이트가 재실행 추천 근거와 관측을 낸다, 22: 사람의 재실행은 점검을 다시 지나 명령을 돌리고 수렴한다, 22: 수렴하면 act 스코프 막힘의 해소 행이 남는다, 22: 표지 없는 진입 스크립트는 명령 없이 표지 없음 으로 park 하고 판정 파일이 없다, 22: 판정 파일이 없으면 게이트의 재실행 추천이 없다, 22: 점검을 실은 사전 실패 park 의 적용 정산 정지는 shift_halts 에 든다, 22: 그 자리에서 사람 확인 정산이 받아져 사람 주체 완료로 끝난다 ---
+#
+# 파이프라인 적용은 킥오프 점검이 통과한 명령만 받는다. 매니페스트 검사는 행이 없거나
+# 오늘의 바이트와 맞지 않는 행을 거부하고, 감독자는 명령 직전에 머지 트리에서 같은 점검
+# 모드를 돌려 통과하지 않으면 명령 없이 park 한다. 그 park 는 정산을 거쳐 적용 정산
+# 자리에 서고, 사람의 재실행은 점검을 다시 지난다.
+sb22_refused() {  # sb22_refused <라벨> <문면> — 매니페스트 검사가 그 문면으로 거부한다
+  sag snapshot --manifest "$SA_MANIFEST"
+  case "$rc:$msg" in
+    0:*) bad "$1" "매니페스트가 통과했다" ;;
+    *"$2"*) ok "$1" ;;
+    *) bad "$1 문면" "rc=$rc $msg" ;;
+  esac
+}
+sb22_row_edit() {  # sb22_row_edit <awk sub 의 정규식> <바꿀 값> — 적용 점검 행 한 필드를 고치고 구속 다이제스트를 다시 잰다
+  awk -v re="$1" -v v="$2" 'index($0, "- `적용 점검` ") == 1 { sub(re, v) } { print }' "$SA_MANIFEST" > "$SA_MANIFEST.t" \
+    && mv "$SA_MANIFEST.t" "$SA_MANIFEST"
+  sa_bd "$SA_MANIFEST" "$SA_WT"
+}
+
+sb_apply_new '22 행 없음' 'exit 0' 'true'
+SA_ACK_ROW=없음; sa_manifest 선리뷰후머지
+sb22_refused "22: 적용 점검 행이 없는 파이프라인 적용 매니페스트는 거부된다" "적용 주체가 파이프라인인데 적용 점검 행이 없습니다"
+sb_apply_new '22 프로브 변경' 'exit 0' 'true'
+awk '/^\*\*적용 프로브\*\*: / { print "**적용 프로브**: `exit 7`"; next } { print }' "$SA_MANIFEST" > "$SA_MANIFEST.t" \
+  && mv "$SA_MANIFEST.t" "$SA_MANIFEST"
+sb22_refused "22: 프로브가 바뀐 적용 점검 행은 거부된다" "적용 점검 행의 프로브 sha256 이 지금 적용 프로브의 sha256 과 맞지 않습니다"
+sb_apply_new '22 진입 변경' 'exit 0' 'true'
+printf '# 행 뒤에 더한 줄\n' >> "$SA_ROOT/apply-entry.sh"
+sb22_refused "22: 진입 스크립트가 행 뒤에 바뀌면 거부된다" "적용 점검의 진입 스크립트가 행 뒤에 바뀌었습니다"
+rm -f "$SA_ROOT/apply-entry.sh"
+sb22_refused "22: 진입 스크립트가 지워지면 거부된다" "적용 점검의 진입 스크립트가 없습니다"
+sb_apply_new '22 대상' 'exit 0' 'true'
+sb22_row_edit '대상=main' '대상=nope'
+sb22_refused "22: 대상이 별칭이 아닌 적용 점검 행은 거부된다" "적용 점검 행의 대상이 ## 대상 의 별칭이 아닙니다"
+sb_apply_new '22 다이제스트' 'exit 0' 'true'
+awk 'index($0, "- `적용 점검` ") == 1 { sub(/미룸=0/, "미룸=1") } { print }' "$SA_MANIFEST" > "$SA_MANIFEST.t" \
+  && mv "$SA_MANIFEST.t" "$SA_MANIFEST"
+sb22_refused "22: 다시 얼리지 않고 적용 점검 행을 바꾸면 구속 다이제스트가 깨지고 문면이 적용 점검 을 열거한다" "적용 프로브 코드·적용 점검·라벨 인정"
+
+# 점검 갈래가 미정의 변수로 죽는다 — 허가 파일이 생기기 전까지.
+sb22_mark="$WORK/sb22-applied"; sb22_go="$WORK/sb22-go"
+rm -f "$sb22_mark" "$sb22_go"
+SB_CODES='0 21' sb_apply_new '22 점검 실패' "test -e $sb22_mark && exit 0 || exit 21" "touch $sb22_mark"
+SA_ACK_CHECK="set -u; test -e $sb22_go || echo \"\$SB22_ACK_UNSET\"; echo 'cc-apply-check: ok'; exit 0"
+sa_manifest 선리뷰후머지
+sb_reviewed_landing SB22
+sb_apply SB22
+case "$(sb_seg_last SB22):$( [ -e "$sb22_mark" ] && echo 돌았다 || echo 안돌았다 ):$(sb_count '사유=적용 사전 실패(적용 점검 실패)')" in
+  *"상태=park"*"적용=사전 실패"*"점검=실패"*:안돌았다:1)
+    ok "22: 적용 직전 점검이 실패하면 명령 없이 점검 결과를 싣고 park 한다" ;;
+  *) bad "22: 적용 직전 점검 실패" "rc=$rc $msg $(sb_seg_last SB22)" ;;
+esac
+check "22: 점검 판정 파일이 미정의 변수 유형을 싣는다" \
+  "$( { grep -c '^적용 직전 점검 실패	미정의 변수	' "$SA_RUN/log/apply-SB22.check.judgment" 2>/dev/null || true; } )" "1"
+check "22: 적용 직전 점검 실패 park 는 apply_unsettled 에 든다" "$(sb_snap_list apply_unsettled)" "SB22"
+sb_settle act SB22
+case "$rc:$(sb_seg_last SB22)" in
+  11:*"상태=park"*"적용=사전 실패"*"점검=실패"*"정산 판정=필요"*)
+    ok "22: 정산이 필요 를 재면 점검을 실은 채 정산 판정=필요 로 park 한다" ;;
+  *) bad "22: 점검 실패 정산" "rc=$rc $msg $(sb_seg_last SB22)" ;;
+esac
+sb22_rec=$(sb_in eval 'gate_apply_settle_recommend SB22 && printf "%s|%s" "$GATE_ASR_GROUNDS" "$GATE_ASR_OBS"' 2>/dev/null)
+case "$sb22_rec" in
+  "기기 사실:$SA_RUN/log/apply-SB22.check.judgment 유형=미정의 변수"*"|게이트 관측: 스크립트 자체 결함 추정 — 미정의 변수: 「"*)
+    ok "22: 판정 파일이 있으면 게이트가 재실행 추천 근거와 관측을 낸다" ;;
+  *) bad "22: 게이트 재실행 추천" "$sb22_rec" ;;
+esac
+sb22_h=$(sb19_cone "$SA_RUN" "$SA_LEDGER" SB22 '적용 정산' SB22-1)
+touch "$sb22_go"
+sb22_l=$(sb19_ans "$SA_LEDGER" SB22 "$sb22_h" 재실행 사람)
+sb_apply SB22 "$sb22_l"
+case "$rc:$(sb_seg_last SB22):$( [ -e "$sb22_mark" ] && echo 돌았다 || echo 안돌았다 )" in
+  0:*"상태=완료"*"적용=수렴"*:돌았다) ok "22: 사람의 재실행은 점검을 다시 지나 명령을 돌리고 수렴한다" ;;
+  *) bad "22: 점검 뒤 재실행" "rc=$rc $msg $(sb_seg_last SB22)" ;;
+esac
+check "22: 수렴하면 act 스코프 막힘의 해소 행이 남는다" \
+  "$(sb_count '스코프=act | 원인=해소 | 사유=적용 사전 실패(적용 점검 실패)')" "1"
+
+# 표지 없는 진입 스크립트 — 매니페스트 검사는 바이트만 묶고, 표지는 적용 직전에 본다.
+sb22n_mark="$WORK/sb22n-applied"
+rm -f "$sb22n_mark"
+SB_CODES='0 21' sb_apply_new '22 표지 없음' 'exit 21' "touch $sb22n_mark"
+printf '#!/bin/sh\ntouch %s\n' "$sb22n_mark" > "$SA_ROOT/apply-entry.sh"
+sb22_row_edit '진입 sha256=[0-9a-f]+' "진입 sha256=$(shasum -a 256 < "$SA_ROOT/apply-entry.sh" | cut -d' ' -f1)"
+sb_reviewed_landing SB22N
+sb_apply SB22N
+case "$(sb_seg_last SB22N):$( [ -e "$sb22n_mark" ] && echo 돌았다 || echo 안돌았다 ):$( [ -e "$SA_RUN/log/apply-SB22N.check.judgment" ] && echo 있음 || echo 없음 )" in
+  *"상태=park"*"적용=사전 실패"*"점검=표지 없음"*:안돌았다:없음)
+    ok "22: 표지 없는 진입 스크립트는 명령 없이 표지 없음 으로 park 하고 판정 파일이 없다" ;;
+  *) bad "22: 표지 없음" "rc=$rc $msg $(sb_seg_last SB22N)" ;;
+esac
+sb_settle act SB22N
+case "$rc:$(sb_seg_last SB22N):$(sb_in gate_apply_settle_recommend SB22N >/dev/null 2>&1 && echo 추천 || echo 없음)" in
+  11:*"점검=표지 없음"*"정산 판정=필요"*:없음) ok "22: 판정 파일이 없으면 게이트의 재실행 추천이 없다" ;;
+  *) bad "22: 표지 없음 정산" "rc=$rc $msg $(sb_seg_last SB22N)" ;;
+esac
+sb22n_rec=$(sb19_cone "$SA_RUN" "$SA_LEDGER" SB22N '적용 정산' SB22N-1)
+check "22: 점검을 실은 사전 실패 park 의 적용 정산 정지는 shift_halts 에 든다" "$(sb_snap_list shift_halts)" "SB22N"
+sb22n_l=$(sb19_ans "$SA_LEDGER" SB22N "$sb22n_rec" '사람 확인 정산' 사람)
+sb_settle act SB22N --answer "$sb22n_l"
+case "$rc:$(sb_seg_last SB22N):$( [ -e "$sb22n_mark" ] && echo 돌았다 || echo 안돌았다 )" in
+  0:*"상태=완료"*"적용=정산"*"정산 주체=사람"*:안돌았다)
+    ok "22: 그 자리에서 사람 확인 정산이 받아져 사람 주체 완료로 끝난다" ;;
+  *) bad "22: 사전 실패 사람 확인 정산" "rc=$rc $msg $(sb_seg_last SB22N)" ;;
+esac
 
 # ---------------------------------------------------------------------------
 # 39. The in-process seam holds what it claims

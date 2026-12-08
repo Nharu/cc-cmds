@@ -486,6 +486,7 @@ manifest_snapshot_take() {
   #   PL <row>     every `- \`선행 착지\`` row anywhere, in order
   #   RK <row>     every `- \`재킥오프\`` row anywhere, in order
   #   AC <row>     every `- \`적용 프로브 코드\`` row anywhere, in order
+  #   AK <row>     every `- \`적용 점검\`` row anywhere, in order
   #   LA <row>     every `- \`라벨 인정\`` row anywhere, in order
   #   PA <row>     every `- \`플러그인 허용\`` row anywhere, in order
   #   FA <row>     every `- \`계정 이전 허용\`` row anywhere, in order
@@ -537,6 +538,7 @@ $(LC_ALL=C awk '
     index($0, "- `선행 착지`") == 1 { print "PL\t" $0 }
     index($0, "- `재킥오프`") == 1 { print "RK\t" $0 }
     index($0, "- `적용 프로브 코드`") == 1 { print "AC\t" $0 }
+    index($0, "- `적용 점검`") == 1 { print "AK\t" $0 }
     index($0, "- `라벨 인정`") == 1 { print "LA\t" $0 }
     index($0, "- `플러그인 허용`") == 1 { print "PA\t" $0 }
     index($0, "- `계정 이전 허용`") == 1 { print "FA\t" $0 }
@@ -868,6 +870,11 @@ manifest_rekick_rows() {
 manifest_apply_code_rows() {
   if manifest_memo_on; then manifest_memo_all "AC	"; return 0; fi
   grep -E '^- `적용 프로브 코드`' "$MANIFEST" </dev/null 2>/dev/null || true
+}
+
+manifest_apply_check_rows() {
+  if manifest_memo_on; then manifest_memo_all "AK	"; return 0; fi
+  grep -E '^- `적용 점검`' "$MANIFEST" </dev/null 2>/dev/null || true
 }
 
 manifest_label_ack_rows() {
@@ -1740,6 +1747,12 @@ binding_set_bytes() {
     # digest. Whole-file scan, zero bytes when absent, so a manifest written
     # before this row existed keeps its digest and reads the default 0/2.
     manifest_apply_code_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/applycodes\t/'
+    # THE `적용 점검` ROW IS IN THE FROZEN SET, on the same terms. It is the
+    # kickoff's evidence that the apply command, the probe and the entry script
+    # passed check mode on one target's base tree; a row an act could rewrite
+    # mid-run would let a stage vouch for bytes nobody checked. Whole-file scan,
+    # zero bytes when absent.
+    manifest_apply_check_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/applycheck\t/'
     # THE `라벨 인정` ROWS ARE IN THE FROZEN SET, on the same terms. Each is a
     # person's kickoff acknowledgement that a target's label-guarded check may be
     # passed by the run labelling the PR; the label act opens on nothing else. A
@@ -2160,7 +2173,7 @@ check_manifest() {
   bd=$(manifest_field '인가' '구속 다이제스트')
   if [ -n "$bd" ]; then
     [ "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" = "$bd" ] \
-      || die "구속 다이제스트가 얼린 집합과 일치하지 않습니다 — 목표·종료 절·대상·룰 설정·사전 인가·수리 사건·설계 로스터·베이스 발행·베이스 설계·출처 티켓·확인 스크립트·세그먼트 입양·머지 입양·강제 표면 승인·선행 착지·재킥오프·적용 프로브 코드·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"
+      || die "구속 다이제스트가 얼린 집합과 일치하지 않습니다 — 목표·종료 절·대상·룰 설정·사전 인가·수리 사건·설계 로스터·베이스 발행·베이스 설계·출처 티켓·확인 스크립트·세그먼트 입양·머지 입양·강제 표면 승인·선행 착지·재킥오프·적용 프로브 코드·적용 점검·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"
   else
     warn "매니페스트에 구속 다이제스트가 없습니다 — 얼린 집합을 대조하지 않고 진행합니다"
   fi
@@ -2196,6 +2209,11 @@ check_manifest() {
   # person froze a meaning, and running another reading instead would apply on
   # a code they said meant something else.
   apply_code_row_check
+  # 9 (cont.) — the kickoff's apply check. A pipeline apply runs only on bytes
+  # the kickoff ran in check mode: the `적용 점검` row binds the command, the
+  # probe, the target and a home or absolute entry script, and a row missing,
+  # failed or bound to other bytes stops the run here.
+  apply_check_row_check
   # 9 (cont.) — the `라벨 인정` rows' shape. A row the gate cannot match exactly
   # would acknowledge nothing, or the wrong check, so it is refused at kickoff.
   label_ack_row_check
@@ -12942,6 +12960,365 @@ apply_code_row_check() {
     || die "적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
 }
 
+# THE APPLY CHECK — `cc-apply-check v1`. The entry script an apply command
+# calls carries the line `# cc-apply-check: v1` in its first 20 lines; run with
+# `CC_APPLY_CHECK=kickoff` or `CC_APPLY_CHECK=pre-apply` it checks only what its
+# deploy steps rely on (variables, commands, interpreter modules, referenced
+# files, non-interactive credential lookups), touches no target, and ends 0
+# with `cc-apply-check: ok` as the last non-empty line of its standard output.
+# In `kickoff` alone it may print `cc-apply-check: deferred <path>` for a
+# repository path only the merge tree will hold. The kickoff helper, the gate's
+# apply supervisor and this driver's S9 all judge it through `apply_check`.
+readonly APPLY_CHECK_MARK='# cc-apply-check: v1'
+readonly APPLY_CHECK_OK='cc-apply-check: ok'
+readonly APPLY_CHECK_DEFER='cc-apply-check: deferred '
+readonly APPLY_CHECK_TIMEOUT_WHY='120초 시간 제한에 걸렸다 — 입력을 기다렸을 수 있다'
+readonly APPLY_CHECK_NOPERL_WHY='perl 없음 — 새 세션과 시간 제한을 만들 수 없다'
+readonly APPLY_CHECK_REL='@repo-relative@'
+
+# apply_failure_class <stderr file> [<exit code>] — `<유형>\t<근거 줄>` for one
+# standard error: the first of four types whose signal appears in it, checked
+# in the order below, with the first line carrying that type's signal; `기타`
+# and the last non-empty line when none does. Each type is a start-up premise
+# the script died on before it reached the target. The input request comes
+# first because a line such as `can't open /dev/tty` carries a missing-file
+# signal too. A signal matches as a fixed string inside a line, ASCII case
+# ignored; `not found` counts as a missing file only with exit code 127. The
+# reason line has its control characters turned into spaces, the
+# `<user>:<password>@` of a URL masked as `***@`, its outer spaces trimmed and
+# is cut to 160 bytes on a UTF-8 character boundary. The signal lists live
+# here and nowhere else.
+apply_failure_class() {
+  local f="$1" code="${2:-}"
+  [ -f "$f" ] || f=/dev/null
+  LC_ALL=C awk -v code="$code" '
+    BEGIN {
+      nt = 4
+      T[1] = "비대화형 입력 요구"
+      S[1] = "/dev/tty\nDevice not configured\nNo such device or address\nInappropriate ioctl for device\nterminal prompts disabled\nEOF when reading a line"
+      T[2] = "미정의 변수"
+      S[2] = "unbound variable\nparameter not set\nparameter null or not set"
+      T[3] = "모듈 부재"
+      S[3] = "ModuleNotFoundError\nNo module named\nCannot find module\ncannot load such file"
+      T[4] = "참조 파일 부재"
+      S[4] = "No such file or directory\ncan'"'"'t open"
+      if (code == "127") S[4] = S[4] "\nnot found"
+      for (t = 1; t <= nt; t++) {
+        ns[t] = split(S[t], sig, "\n")
+        for (j = 1; j <= ns[t]; j++) SG[t, j] = tolower(sig[j])
+      }
+    }
+    {
+      low = tolower($0)
+      for (t = 1; t <= nt; t++) {
+        if ((t in HIT)) continue
+        for (j = 1; j <= ns[t]; j++) if (index(low, SG[t, j])) { HIT[t] = $0; break }
+      }
+      if ($0 ~ /[^ \t\r]/) last = $0
+    }
+    function clean(s,   o, i, c) {
+      o = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c < " " || c == "\177") c = " "
+        o = o c
+      }
+      gsub(/:\/\/[^\/@ ]*:[^\/@ ]*@/, "://***@", o)
+      sub(/^ +/, "", o); sub(/ +$/, "", o)
+      if (length(o) > 160) {
+        i = 160
+        while (i > 0 && substr(o, i + 1, 1) >= "\200" && substr(o, i + 1, 1) <= "\277") i--
+        o = substr(o, 1, i)
+        sub(/ +$/, "", o)
+      }
+      return o
+    }
+    END {
+      for (t = 1; t <= nt; t++) if (t in HIT) { printf "%s\t%s\n", T[t], clean(HIT[t]); exit }
+      printf "%s\t%s\n", "기타", clean(last)
+    }' "$f"
+}
+
+# apply_timed_run <dir> <out> <err> <command>... — run <command> in <dir> in a
+# new session with no controlling terminal, standard input `/dev/null` and its
+# streams written to <out> and <err>, and print how it ended: the exit code
+# (128 plus the signal for a signal), `timeout` when it outran the limit, or
+# `noperl` when no session could be made and nothing ran. The limit is 120
+# seconds unless `CC_APPLY_CHECK_TIMEOUT_SECS` holds a positive integer; past
+# it the whole process group gets TERM, and KILL five seconds later if anything
+# of it is left. A credential prompt that reads the terminal or standard input
+# then fails at once instead of waiting. There is no fallback without a new
+# session: a prompt that could reach a terminal is the failure this hides.
+apply_timed_run() {
+  local dir="$1" out="$2" err="$3" secs="${CC_APPLY_CHECK_TIMEOUT_SECS:-120}"; shift 3
+  case "$secs" in ''|*[!0-9]*|0) secs=120 ;; esac
+  command -v perl >/dev/null 2>&1 || { printf 'noperl'; return 0; }
+  perl -e '
+    use strict; use warnings; use POSIX ();
+    my ($dir, $out, $err, $secs, @cmd) = @ARGV;
+    my $pid = fork();
+    if (!defined $pid) { print "noperl"; exit 0; }
+    if ($pid == 0) {
+      POSIX::setsid();   # lint-bash-portability: disable=setsid
+      open(STDIN, "<", "/dev/null");
+      open(STDOUT, ">", $out) or POSIX::_exit(126);
+      open(STDERR, ">", $err) or POSIX::_exit(126);
+      chdir($dir) or POSIX::_exit(126);
+      exec { $cmd[0] } @cmd or POSIX::_exit(127);
+    }
+    my $reap = sub {
+      kill("TERM", -$pid);
+      my $grace = time() + 5;
+      while (time() < $grace) {
+        waitpid($pid, POSIX::WNOHANG());
+        last unless kill(0, -$pid);
+        select(undef, undef, undef, 0.1);
+      }
+      kill("KILL", -$pid) if kill(0, -$pid);
+      waitpid($pid, 0);
+    };
+    # The child is in its own session, so a signal that stops this watcher
+    # would not reach it: the watcher takes the group down before it goes.
+    $SIG{$_} = sub { $reap->(); POSIX::_exit(1); } for qw(TERM INT HUP);
+    my $st; my $to = 0;
+    my $end = time() + $secs;
+    while (1) {
+      my $r = waitpid($pid, POSIX::WNOHANG());
+      if ($r == $pid) { $st = $?; last; }
+      if (time() >= $end) { $to = 1; last; }
+      select(undef, undef, undef, 0.1);
+    }
+    if ($to) { $reap->(); print "timeout"; exit 0; }
+    if ($st & 127) { print 128 + ($st & 127); } else { print $st >> 8; }
+  ' "$dir" "$out" "$err" "$secs" "$@"
+}
+
+# apply_check_entry <worktree> <command> — the entry script's path the command
+# runs, resolved against <worktree>, or status 1 when the command is not one
+# of the three shapes `sh <path> [arg…]`, `bash <path> [arg…]`,
+# `<path> [arg…]`. The path is absolute, `~/` or `$HOME/` (both read through
+# HOME), or relative to the repository; in the third shape it holds a `/`,
+# because `sh -c` looks a bare name up on PATH and the file checked here would
+# not be the file that runs. Without its prefix the path is one word of
+# `[A-Za-z0-9._/:=@%+,-]` that does not start with `-`. An argument is a word
+# of the same characters or a single-quoted word holding no `'`. Anything else
+# — a shell operator, a redirection, `$(`, a backtick, any other character —
+# is refused, so no command this check cannot read is ever run.
+apply_check_entry() {
+  local wt="$1" s="$2" w rest=() first path pfx=""
+  local cs='A-Za-z0-9._/:=@%+,-'
+  while [ -n "$s" ]; do
+    case "$s" in
+      ' '*) s="${s# }"; continue ;;
+      "'"*)
+        w="${s#\'}"
+        case "$w" in *"'"*) ;; *) return 1 ;; esac
+        w="${w%%\'*}"; s="${s#\'"$w"\'}"
+        case "$s" in ''|' '*) ;; *) return 1 ;; esac
+        rest+=("'$w'") ;;
+      *)
+        w="${s%% *}"; s="${s#"$w"}"
+        rest+=("$w") ;;
+    esac
+  done
+  [ "${#rest[@]}" -gt 0 ] || return 1
+  first="${rest[0]}"
+  case "$first" in
+    sh|bash) [ "${#rest[@]}" -ge 2 ] || return 1; path="${rest[1]}"; rest=("${rest[@]:2}") ;;
+    *) path="$first"; rest=("${rest[@]:1}")
+       case "$path" in */*) ;; *) return 1 ;; esac ;;
+  esac
+  case "$path" in
+    '~/'*) pfx=1; path="${path#\~/}" ;;
+    '$HOME/'*) pfx=1; path="${path#\$HOME/}" ;;
+  esac
+  [ -n "$path" ] || return 1
+  case "$path" in -*|*[!$cs]*) return 1 ;; esac
+  for w in ${rest[@]+"${rest[@]}"}; do
+    case "$w" in
+      "'"*"'") ;;
+      ''|*[!$cs]*) return 1 ;;
+    esac
+  done
+  if [ -n "$pfx" ]; then [ -n "${HOME:-}" ] || return 1; printf '%s/%s' "${HOME%/}" "$path"
+  else case "$path" in /*) printf '%s' "$path" ;; *) printf '%s/%s' "$wt" "$path" ;; esac
+  fi
+}
+
+# apply_check_marked <file> — the file exists and one of its first 20 lines is
+# exactly the check-mode marker.
+apply_check_marked() {
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  awk -v m="$APPLY_CHECK_MARK" 'NR > 20 { exit } $0 == m { f = 1; exit } END { exit !f }' "$1" 2>/dev/null
+}
+
+# apply_check <worktree> <command> <kickoff|pre-apply> <out prefix> [<entry sha256>]
+# — run the command's check mode and print the result as TAB lines, the shape
+# its three callers read with `apply_check_get`:
+#   결과	<통과|실패|꼴 거부|표지 없음|진입 불일치>
+#   진입	<sha256 of the entry script's bytes>      (once the entry was found)
+#   유형	<type>  and  근거	<reason line>          (on 실패)
+#   미룸	<path>                                   (kickoff, per deferred path)
+# A shape refusal and a missing marker run nothing; in `pre-apply` an entry
+# whose bytes differ from <entry sha256> — the `적용 점검` row's — runs nothing
+# and is `진입 불일치`. Otherwise `env CC_APPLY_CHECK=<phase> sh -c "<command>"`
+# runs in <worktree> through `apply_timed_run`, its streams in
+# `<prefix>.out` and `<prefix>.err`, every other variable inherited. It passes
+# on exit 0 with `cc-apply-check: ok` as the last non-empty output line; a
+# deferral in `pre-apply` is a failure. Status 0 on a pass, 1 otherwise.
+apply_check() {
+  local wt="$1" cmd="$2" phase="$3" pfx="$4" want="${5:-}" entry sha how last cls rc=0
+  entry=$(apply_check_entry "$wt" "$cmd") || { printf '결과\t꼴 거부\n'; return 1; }
+  apply_check_marked "$entry" || { printf '결과\t표지 없음\n'; return 1; }
+  sha=$(shasum -a 256 <"$entry" | cut -d' ' -f1)
+  if [ "$phase" = "pre-apply" ] && [ "$sha" != "$want" ]; then
+    printf '결과\t진입 불일치\n진입\t%s\n' "$sha"; return 1
+  fi
+  : >"$pfx.out"; : >"$pfx.err"
+  how=$(apply_timed_run "$wt" "$pfx.out" "$pfx.err" env "CC_APPLY_CHECK=$phase" sh -c "$cmd")
+  case "$how" in
+    noperl)
+      printf '결과\t실패\n진입\t%s\n유형\t기타\n근거\t%s\n' "$sha" "$APPLY_CHECK_NOPERL_WHY"; return 1 ;;
+    timeout)
+      printf '결과\t실패\n진입\t%s\n유형\t시간 초과\n근거\t%s\n' "$sha" "$APPLY_CHECK_TIMEOUT_WHY"; return 1 ;;
+  esac
+  last=$(awk 'NF { l = $0 } END { sub(/\r$/, "", l); print l }' "$pfx.out" 2>/dev/null)
+  [ "$how" = "0" ] && [ "$last" = "$APPLY_CHECK_OK" ] || rc=1
+  if [ "$rc" = "0" ] && [ "$phase" = "pre-apply" ] \
+     && grep -qF -- "$APPLY_CHECK_DEFER" "$pfx.out" 2>/dev/null; then
+    rc=1
+  fi
+  if [ "$rc" = "0" ]; then
+    printf '결과\t통과\n진입\t%s\n' "$sha"
+    [ "$phase" = "kickoff" ] && awk -v p="$APPLY_CHECK_DEFER" '
+      index($0, p) == 1 { v = substr($0, length(p) + 1); sub(/\r$/, "", v); if (v != "") print "미룸\t" v }' "$pfx.out"
+    return 0
+  fi
+  cls=$(apply_failure_class "$pfx.err" "$how")
+  printf '결과\t실패\n진입\t%s\n유형\t%s\n근거\t%s\n' "$sha" "${cls%%	*}" "${cls#*	}"
+  return 1
+}
+
+# apply_check_get <apply_check output> <key> — the value of the first line of
+# <key>, or nothing.
+apply_check_get() {
+  printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length(k) + 2); exit }'
+}
+
+# apply_check_row_field <key> — one field of the manifest's single `적용 점검`
+# row; nothing when there is no row or more than one.
+apply_check_row_field() {
+  local rows
+  [ -n "${MANIFEST:-}" ] || return 0
+  rows=$(manifest_apply_check_rows)
+  [ -n "$rows" ] || return 0
+  case "$rows" in *"
+"*) return 0 ;; esac
+  manifest_row_fields "$rows" "$1" 1 | sed -n '1p'
+}
+
+# apply_check_row_check — manifest check 9's third part, for a manifest whose
+# apply actor is the pipeline: exactly one `적용 점검` row, `결과=통과`, its
+# `명령 sha256` and `프로브 sha256` the digests of today's `적용 지점` and
+# `적용 프로브` (backticks stripped, as `apply_probe_sha` measures them), its
+# `대상` one of the manifest's aliases, and — when the entry script is a home
+# or absolute path — a file whose bytes hash to `진입 sha256`. A repository
+# path has no tree to resolve against here; the pre-apply check compares it in
+# the merge tree. Another actor's manifest is not checked: its row is ignored.
+apply_check_row_check() {
+  local rows v want al ok entry
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
+  rows=$(manifest_apply_check_rows)
+  [ -n "$rows" ] \
+    || die "적용 주체가 파이프라인인데 적용 점검 행이 없습니다 — 킥오프 5c 의 적용 점검(--apply-check)이 낸 행 줄을 ## 인가 에 넣으십시오"
+  case "$rows" in *"
+"*) die "적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+  v=$(apply_check_row_field '결과')
+  [ "$v" = "통과" ] || die "적용 점검 행의 결과가 통과가 아닙니다: ${v:-(없음)}"
+  v=$(apply_check_row_field '명령 sha256')
+  want=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 지점')")")
+  [ "$v" = "$want" ] \
+    || die "적용 점검 행의 명령 sha256 이 지금 적용 지점의 sha256 과 맞지 않습니다 (행 ${v:-(없음)}, 적용 지점 $want) — 킥오프 점검을 다시 거치십시오"
+  v=$(apply_check_row_field '프로브 sha256')
+  want=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")
+  [ "$v" = "$want" ] \
+    || die "적용 점검 행의 프로브 sha256 이 지금 적용 프로브의 sha256 과 맞지 않습니다 (행 ${v:-(없음)}, 적용 프로브 $want) — 킥오프 점검을 다시 거치십시오"
+  v=$(apply_check_row_field '대상'); ok=""
+  while IFS= read -r al; do [ -n "$al" ] && [ "$al" = "$v" ] && ok=1; done <<EOF
+$(target_aliases)
+EOF
+  [ -n "$ok" ] || die "적용 점검 행의 대상이 ## 대상 의 별칭이 아닙니다: ${v:-(없음)}"
+  want=$(apply_check_row_field '진입 sha256')
+  case "$want" in ''|*[!0-9a-f]*) die "적용 점검 행의 진입 sha256 이 64자 소문자 hex 가 아닙니다: ${want:-(없음)}" ;; esac
+  [ "${#want}" = 64 ] || die "적용 점검 행의 진입 sha256 이 64자 소문자 hex 가 아닙니다: $want"
+  # A repository path resolves under the sentinel tree below and is left to
+  # the pre-apply check; a home or absolute path resolves outside it.
+  entry=$(apply_check_entry "$APPLY_CHECK_REL" "$(apply_unquote "$(manifest_field '요소' '적용 지점')")") \
+    || die "적용 지점이 적용 점검이 받는 꼴(sh <경로>·bash <경로>·<경로> 와 인자)이 아닙니다"
+  case "$entry" in "$APPLY_CHECK_REL"/*) return 0 ;; esac
+  [ -f "$entry" ] || die "적용 점검의 진입 스크립트가 없습니다: $entry — 킥오프 점검을 다시 거치십시오"
+  v=$(shasum -a 256 <"$entry" | cut -d' ' -f1)
+  [ "$v" = "$want" ] \
+    || die "적용 점검의 진입 스크립트가 행 뒤에 바뀌었습니다: $entry (행 $want, 지금 $v) — 킥오프 점검을 다시 거치십시오"
+}
+
+# apply_check_prerefuse <segment> <command> <alias> — why the apply of
+# <segment> is refused before its pre-probe, printed, with status 1; status 0
+# and nothing printed when it may go on. Only the pipeline's own apply comes
+# here. The slice declaration wins over the manifest (`apply_field`), so a
+# slice that alone names the pipeline as the actor, or names another command
+# than the one the kickoff checked, or a segment of another target than the
+# one checked, would run what no check saw.
+apply_check_prerefuse() {
+  local seg="$1" cmd="$2" al="$3" rows v want
+  if [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" != "파이프라인" ]; then
+    printf '슬라이스만 적용 주체를 파이프라인으로 선언했다 — 킥오프의 적용 점검이 이 적용을 보지 않았다'
+    return 1
+  fi
+  rows=$(manifest_apply_check_rows)
+  [ -n "$rows" ] || return 0
+  v=$(apply_check_row_field '명령 sha256')
+  want=$(apply_probe_sha "$cmd")
+  if [ "$v" != "$want" ]; then
+    printf '적용 명령의 sha256(%s)이 적용 점검 행의 명령 sha256(%s)과 맞지 않는다 — 킥오프가 점검하지 않은 명령이다' "$want" "${v:-없음}"
+    return 1
+  fi
+  v=$(apply_check_row_field '대상')
+  if [ "$al" != "$v" ]; then
+    printf '세그먼트 %s 의 대상(%s)이 적용 점검 행의 대상(%s)이 아니다 — 킥오프가 이 대상의 트리에서 점검하지 않았다' "$seg" "${al:-없음}" "${v:-없음}"
+    return 1
+  fi
+  return 0
+}
+
+# apply_check_observation <apply_check output> <stderr path> — the sentence a
+# pre-apply check that did not pass puts on its park, the same on the driver
+# and the gate.
+apply_check_observation() {
+  local res
+  res=$(apply_check_get "$1" '결과')
+  if [ "$res" = "실패" ]; then
+    printf '적용 점검 실패 — %s: 「%s」 · 로그 %s — 명령을 실행하지 않았다' \
+      "$(apply_check_get "$1" '유형')" "$(apply_check_get "$1" '근거')" "$2"
+  else
+    printf '적용 점검 %s — 명령을 실행하지 않았다' "$res"
+  fi
+}
+
+# apply_judgment_write <err path> <cmd rc> <post rc> — after an apply whose
+# command exited non-zero ended 적용 불명 with the post-probe still at the
+# 「필요」 code, classify the command's standard error and, for any type but
+# `기타`, write `<err path minus .err>.judgment`: one TAB line of
+# `스크립트 자체 결함`, the type, the reason line, both exit codes and the
+# stderr path. Prints `<type>\t<reason>` when it wrote the file.
+apply_judgment_write() {
+  local err="$1" crc="$2" prc="$3" cls t r
+  cls=$(apply_failure_class "$err" "$crc"); t="${cls%%	*}"; r="${cls#*	}"
+  [ "$t" != "기타" ] || return 1
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' '스크립트 자체 결함' "$t" "$r" "$crc" "$prc" "$err" > "${err%.err}.judgment" 2>/dev/null || return 1
+  printf '%s\t%s' "$t" "$r"
+}
+
 # apply_probe_run_bound — status 0, printing the token, when the current
 # MANIFEST's frozen probe is bound to a run: the pipeline runs the apply, a
 # probe is frozen, and the unquoted probe string holds a run id of either
@@ -13182,6 +13559,16 @@ apply_stage() {
   esac
   nu="${codes% *}"; ne="${codes#* }"; map="대응 불필요=${nu}·필요=${ne}"
 
+  # The kickoff checked one command on one target's tree; a slice that names
+  # another command, a pipeline actor the manifest does not, or a segment of
+  # another target is refused here, before the pre-probe, like a probe the
+  # mapping was not frozen against.
+  local refuse
+  if ! refuse=$(apply_check_prerefuse "$seg" "$cmd" "$al"); then
+    park "$seg" act 막힘 "게이트 park" "${refuse} — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
+    return 2
+  fi
+
   root=$(seg_root "$seg") || return 1
   wt=$(apply_worktree "$seg") || return 1
   if [ ! -d "$wt" ]; then
@@ -13219,13 +13606,30 @@ apply_stage() {
   esac
 
   # The verification scripts are copied and compared by the same function the
-  # gate's supervisor calls, so the two apply executors refuse alike.
+  # gate's supervisor calls, so the two apply executors refuse alike. It comes
+  # before the pre-apply check below, whose entry script may be such a copy.
   local vsw
   if [ -n "$al" ] && ! vsw=$(apply_verify_scripts_stage "$al" "$wt" "$MERGE_COMMIT"); then
     ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
     park "$seg" act 막힘 "게이트 park" "적용 사전 실패(확인 스크립트 해시 불일치) — $vsw — 명령을 실행하지 않았다" "$cmd"
     apply_teardown "$seg" "$wt"
     return 2
+  fi
+
+  # THE PRE-APPLY CHECK, in the merge tree and this process's environment, when
+  # the kickoff froze a `적용 점검` row. Anything but a pass runs no command:
+  # the segment parks `적용=사전 실패 점검=<결과>` and its apply worktree goes.
+  # This driver takes no settlement answer, so the park is where S9 ends.
+  if [ -n "$(manifest_apply_check_rows)" ]; then
+    local ck ckp="$RUN_DIR/log/S9-$seg.check" ckres
+    mkdir -p "$RUN_DIR/log" 2>/dev/null || true
+    if ! ck=$(apply_check "$wt" "$cmd" pre-apply "$ckp" "$(apply_check_row_field '진입 sha256')"); then
+      ckres=$(apply_check_get "$ck" '결과')
+      ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "점검=$ckres" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
+      park "$seg" act 막힘 "게이트 park" "$(apply_check_observation "$ck" "$ckp.err")" "$cmd"
+      ( cd "$root" && git worktree remove --force "$wt" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1 ) || true
+      return 2
+    fi
   fi
 
   log "$seg: S9 apply 실행 (재시도 없음) — $cmd"
@@ -13291,9 +13695,18 @@ EOF
     report_append "사람 대조 필요" "$seg — 대상 $al 의 결함으로 apply 결과 불명. 같은 대상의 적용만 멈췄고 워크트리 $wt 를 보존했다"
     return 3
   fi
+  # A command that died non-zero on a start-up premise, with the target still
+  # reading 「필요」, leaves a judgment file beside its streams; the park and the
+  # report carry the same judgment. No recommendation is written: this driver
+  # takes no settlement answer.
+  local jx="" jv
+  if [ "$rc" != "0" ] && [ "$ne" != "-" ] && [ "$post" = "$ne" ] \
+     && jv=$(apply_judgment_write "$RUN_DIR/log/S9-$seg.err" "$rc" "$post"); then
+    jx=" · 스크립트 자체 결함 추정 — ${jv%%	*}: 「${jv#*	}」"
+  fi
   ledger_row 'segment' "id=$seg" "상태=park" "적용=불명" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
-  park "$seg" run 불명 "게이트 park" "적용 불명${headx} — 폭발 반경 '$radius' 정지, 워크트리 보존: $wt" "$cmd"
-  report_append "사람 대조 필요" "$seg — apply 결과 불명, 반경 $radius. 워크트리 $wt 를 보존했다"
+  park "$seg" run 불명 "게이트 park" "적용 불명${headx} — 폭발 반경 '$radius' 정지, 워크트리 보존: $wt${jx}" "$cmd"
+  report_append "사람 대조 필요" "$seg — apply 결과 불명, 반경 $radius. 워크트리 $wt 를 보존했다${jx}"
   APPLY_PARKED_RADIUS="$radius"
   return 1
 }

@@ -1439,6 +1439,12 @@ for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
   check "7: 대응 행 $ac_v 인 파이프라인 원천의 render-manifest 는 0 으로 끝난다" "$rc" "0"
   check "7: 대응 행 $ac_v 인 파이프라인 원천의 초안에는 적용 프로브 코드 행이 없다" \
     "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-ar.md")" "0"
+  # The source's apply check row is not carried: the draft stops at the
+  # manifest check until 5c checks again.
+  check "7: 원천에 적용 점검 행이 있다 (다음 단언이 공허하지 않다) ($ac_v)" \
+    "$(grep -c '^- `적용 점검`' "$VS_PREV")" "1"
+  check "7: 이전 매니페스트의 적용 점검 행은 이월되지 않는다 ($ac_v)" \
+    "$(grep -c '^- `적용 점검`' "$WORK/v-ar.md")" "0"
   # With no defaults file the real `--carry` offers no `빈칸` row and names the
   # key `다시 물음`; a draft frozen without 5c's answer would define only
   # 불필요=0, so it is refused, as the seat's draft — which passes no `--set` — is.
@@ -1465,6 +1471,10 @@ for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
   check "7: 대응 행 $ac_v 원천에 --set 런:apply-probe-codes 를 준 render-manifest 는 0 으로 끝난다" "$rc" "0"
   check "7: 그 --set 이 지금 적용 프로브 바이트에 묶은 새 행을 하나 쓴다 ($ac_v)" \
     "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-ars.md")/$(grep -cxF -- "$AC_ROW" "$WORK/v-ars.md")" "1/1"
+  mf_check "$WORK/v-ars.md"; rc=$?
+  check "7: 적용 점검 행 없이 이어받은 초안은 check_manifest 가 거부한다 ($ac_v)" \
+    "$rc/$(grep -c '적용 점검 행이 없습니다' "$WORK/check.err")" "1/1"
+  ack_add "$WORK/v-ars.md"
   mf_check "$WORK/v-ars.md"; rc=$?
   check "7: 새 대응 행을 실은 초안이 check_manifest 를 통과한다 ($ac_v)" "$rc" "0"
   vs "확인한 대응을 실은 초안은 같은 --set 으로 통과한다 ($ac_v)" 통과 "$WORK/v-ars.md" "$WORK/asked-ac" "" \
@@ -1534,6 +1544,7 @@ check "7: 그 초안은 새 프로브를 역따옴표로 싣는다" \
   "$(grep -c '^\*\*적용 프로브\*\*: ' "$WORK/v-rb5c.md")/$(grep -cxF -- "**적용 프로브**: \`$RB_NEW\`" "$WORK/v-rb5c.md")" "1/1"
 check "7: 그 초안의 대응 행은 새 프로브 바이트에 묶인다" \
   "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-rb5c.md")/$(grep -cxF -- "$RB_NROW" "$WORK/v-rb5c.md")" "1/1"
+ack_add "$WORK/v-rb5c.md"
 mf_check "$WORK/v-rb5c.md"; rc=$?
 check "7: 그 초안이 check_manifest 를 통과한다" "$rc" "0"
 vs "5c 로 다시 물은 프로브와 대응을 실은 초안은 같은 --set 으로 통과한다" 통과 "$WORK/v-rb5c.md" "$WORK/asked-rb" "" \
@@ -1565,6 +1576,7 @@ rk render-manifest --prev RKRB --base "$BASE" --run-id RKRBN --kickoff-at "$KAT1
    --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$WORK/asked-rbbs" "${RB_BSSETS[@]}" > "$WORK/v-rbbs.md"; rc=$?
 check "7: 역슬래시가 든 새 프로브의 render-manifest 는 0 이고 대응 행이 그 바이트에 묶인다" \
   "$rc/$(grep -cxF -- "**적용 프로브**: \`$RB_BS\`" "$WORK/v-rbbs.md")/$(grep -cxF -- "$RB_BSROW" "$WORK/v-rbbs.md")" "0/1/1"
+ack_add "$WORK/v-rbbs.md"
 mf_check "$WORK/v-rbbs.md"; rc=$?
 check "7: 그 초안이 check_manifest 를 통과한다" "$rc" "0"
 vs "역슬래시가 든 새 프로브를 실은 초안은 같은 --set 으로 통과한다" 통과 "$WORK/v-rbbs.md" "$WORK/asked-rbbs" "" \
