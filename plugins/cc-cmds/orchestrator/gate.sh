@@ -21296,8 +21296,13 @@ gate_snapshot_apply_lists() {
       continue
     fi
     st=$(gate_segment_field "$seg" '상태'); ap=$(gate_segment_field "$seg" '적용')
+    # A pre-apply check that parked the segment ran no command and is settled
+    # like an unknown apply; a pre-failure of the probe itself is not.
     case "$st:$ap" in
-      '적용 준비:'*|'park:불명')
+      'park:사전 실패') [ -n "$(gate_segment_field "$seg" '점검')" ] && ap='점검' ;;
+    esac
+    case "$st:$ap" in
+      '적용 준비:'*|'park:불명'|'park:점검')
         gate_segment_imported "$seg" && continue
         lr=$(gate_apply_seg_rows_n "$seg" | tail -1 | cut -d: -f1)
         vrow=$(gate_apply_verdict_row "$seg")
@@ -26263,6 +26268,8 @@ gate_shift_halts_json() {
       case "$site:$(gate_segment_field "$seg" '상태'):$(gate_segment_field "$seg" '적용')" in
         '적용 정산:park:불명')
           [ -n "$(gate_segment_field "$seg" '정산 판정')" ] || continue ;;
+        '적용 정산:park:사전 실패')
+          [ -n "$(gate_segment_field "$seg" '정산 판정')" ] && [ -n "$(gate_segment_field "$seg" '점검')" ] || continue ;;
         '들여온 적용 정산:머지됨:미정산') ;;
         *) continue ;;
       esac
@@ -31696,7 +31703,7 @@ push원격불일치|없음|원격 가지가 왜 어긋났고 어느 쪽을 남�
 워크트리 기록 없음|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|다음 교대가 세그먼트 행의 워크트리를 다시 읽고 이 세그먼트를 다시 시도한다
 종료 조건 11 판독 불가|없음|리뷰가 덮지 않은 이 머지를 그대로 받아들일지는 사람만 정한다|사람이 워크트리를 머지 앞 가지 끝으로 되돌리거나 지워진 워크트리를 되살린 뒤, 다음 교대가 가지 끝을 다시 읽고 종료 조건 11 판정을 다시 시도한다
 대상 훅 거절|없음|대상 저장소의 훅 규칙이 그 행위를 왜 막는지, 규칙과 행위 중 어느 쪽을 바꿀지는 그 저장소를 맡은 사람만 정한다|사람이 대상 저장소의 훅이나 그 행위를 고친 뒤, 이 답이 거절 조건을 옮기므로 다음 교대가 이 세그먼트의 막힌 행위를 다시 시도한다
-적용 정산|없음|대상 환경이 지금 어떤 상태인지, 다시 실행해도 되는지는 그 환경을 본 사람만 안다|사람이 대상 상태를 확인하거나 조치한 뒤, 다음 교대가 정산 프로브를 다시 잰다|재실행:사람이 승인하면 다음 교대가 동결된 적용 명령을 고정 커밋에 새로 고정한 워크트리에서 한 번 실행하고 사전·사후 프로브로 판정한다;사람 확인 정산:사람이 대상에서 적용 결과를 확인했으므로 다음 교대가 이 세그먼트를 완료로 정산한다
+적용 정산|없음|대상 환경이 지금 어떤 상태인지, 다시 실행해도 되는지는 그 환경을 본 사람만 안다 — 정산 판정이 필요이고 마지막 적용 실행이 스크립트 자체 결함 판정 파일을 남겼을 때만 게이트가 재실행을 추천한다|사람이 대상 상태를 확인하거나 조치한 뒤, 다음 교대가 정산 프로브를 다시 잰다|재실행:사람이 승인하면 다음 교대가 동결된 적용 명령을 고정 커밋에 새로 고정한 워크트리에서 적용 직전 점검을 다시 거쳐 한 번 실행하고 사전·사후 프로브로 판정한다;사람 확인 정산:사람이 대상에서 적용 결과를 확인했으므로 다음 교대가 이 세그먼트를 완료로 정산한다
 들여온 적용 정산|없음|이전 런이 머지한 이 세그먼트의 적용을 게이트가 이전 런 원장을 증거로 재었으나 적용됨이 아니었거나, 그 증거가 서지 않았다. 대상 환경에 들어갔는지는 그 환경을 본 사람만 안다|사람이 대상 상태를 확인하거나 조치한 뒤, 다음 교대가 정산 프로브를 다시 잰다|사람 확인 정산:사람이 대상에서 이전 런의 적용 결과를 확인했으므로 다음 교대가 이 세그먼트를 완료로 정산한다
 종료 절 근거|없음|그 절이 요구하는 실행과 그 결과는 이 런의 읽기로 만들 수 없고, 실행할지는 사람이 정한다|-
 master 수리 불가|없음|수리 런을 띄울 수 없게 한 원인(끄는 스위치·렌더·적재)을 고칠지, 사람이 직접 고칠지는 사람만 정한다|사람이 원인을 고치거나 고침을 master 에 넣은 뒤, 다음 교대가 이 세그먼트의 CI 를 다시 대조한다
@@ -32209,6 +32216,15 @@ gate_shift_halt_write() {
       srec='세그먼트 park'
       sgr="기기 사실:$LEDGER 의 CI 처분·베이스 판정 행 — 세그먼트 $seg 는 HEAD $sgrh 에서 재합류 파견을 한 번 허가받았고 HEAD $sgh 에서 GitHub 상태=DIRTY 다"
     fi
+  fi
+  # A SCRIPT'S OWN DEFECT IS A FACT THE GATE RECOMMENDS ON, at `적용 정산`.
+  # The site takes no recommendation from a shift; when the segment's last
+  # settlement verdict is 「필요」 and its last apply run left a judgment file,
+  # the record recommends `재실행` on that file and says what a rerun of the
+  # same merge commit can and cannot fix. `측정 실패` and a missing file leave
+  # `(없음)`.
+  if [ "$ssite" = "적용 정산" ] && gate_apply_settle_recommend "$seg"; then
+    srec='재실행'; sgr=$GATE_ASR_GROUNDS; sghobs=$GATE_ASR_OBS
   fi
   # THE STATE THE QUESTION WAS ASKED IN rides the end of the observation at
   # `종료 조건 11 판독 불가`, so a later `재시도` in the same state can be told
@@ -44274,7 +44290,7 @@ gate_record_row() {
           # row pass for the supervisor's, a `정산 *` field would record a
           # settlement nothing measured or no person answered, and `이전 런`
           # names the run the import read — the import writes it itself.
-          '정산 주체'|'정산 근거'|'정산 판정'|'재실행 근거'|'감독 토큰'|'이전 런')
+          '정산 주체'|'정산 근거'|'정산 판정'|'재실행 근거'|'감독 토큰'|'이전 런'|'점검')
             if [ -z "${GATE_APPLY_ARM:-}" ]; then
               warn "segment 행의 「${k}」는 게이트의 적용 갈래가 쓰는 필드입니다 — 호출자가 넘길 수 없습니다"
               return "$GATE_EXIT_VOCAB"
@@ -46560,6 +46576,17 @@ EOF
       if [ "$hby" != "사람" ] \
          && grep -qxF -- '**스텝**: 교대 정지 — 종료 절 근거' "$hrec" 2>/dev/null; then
         warn "이 중단 기록은 종료 절 근거 요청입니다 — 추천이 실려 있어도 답한 주체=사람 의 답만 기록합니다: $hrec"
+        return "$GATE_EXIT_RULE"
+      fi
+      # AN `적용 정산` RECORD CARRYING THE GATE'S `재실행` IS A PERSON'S as well:
+      # the rerun is carried out on a person's answer alone, so a seat or a
+      # shift taking the recommendation would only be refused there. The site
+      # drops every shift's recommendation, so a `**추천**` with a label on
+      # this site is the gate's.
+      if [ "$hby" != "사람" ] \
+         && grep -qxF -- '**스텝**: 교대 정지 — 적용 정산' "$hrec" 2>/dev/null \
+         && grep -q '^\*\*추천\*\*: `' "$hrec" 2>/dev/null; then
+        warn "이 중단 기록은 게이트 추천이 실린 적용 정산입니다 — 재실행은 사람의 답으로만 집행되므로 답한 주체=사람 의 답만 기록합니다: $hrec"
         return "$GATE_EXIT_RULE"
       fi
       local hladder='' hconf=''
@@ -50241,9 +50268,9 @@ gate_apply_preconditions() {
     st=$(gate_segment_field "$seg" '상태')
     vrow=$(gate_apply_verdict_row "$seg")
     vline=${vrow%%:*}
-    { [ "$st" = "park" ] && [ "$(gate_segment_field "$seg" '적용')" = "불명" ] && [ -n "$vrow" ] \
+    { [ "$st" = "park" ] && gate_apply_settle_park_kind "$seg" >/dev/null && [ -n "$vrow" ] \
         && [ "$vline" = "$(gate_apply_seg_rows_n "$seg" | tail -1 | cut -d: -f1)" ]; } \
-      || { gate_apply_refuse 1 "재실행은 마지막 segment 행이 정산 판정 을 가진 park 적용=불명 일 때만 받습니다 (상태=${st:-행 없음})"; return $?; }
+      || { gate_apply_refuse 1 "재실행은 마지막 segment 행이 정산 판정 을 가진 park 적용=불명 이나 점검= 을 가진 park 적용=사전 실패 일 때만 받습니다 (상태=${st:-행 없음})"; return $?; }
     gate_apply_answer_check "$seg" "$GATE_APPLY_RERUN_ANSWER" '적용 정산' '재실행' \
       || { gate_apply_refuse 1 "재실행 답(원장 ${GATE_APPLY_RERUN_ANSWER} 번째 줄)이 확인되지 않습니다"; return $?; }
     [ "$GATE_APPLY_RERUN_ANSWER" -gt "$vline" ] \
@@ -50673,6 +50700,7 @@ gate_apply_rerun_closed() {
   cleared=$(gate_apply_worktrees_clear "$alias" "$seg" | awk 'NF { printf "%s%s", s, $0; s = " " }')
   gate_apply_unknown_resolve "$seg" "중단 답 $line — 재실행이 $disp 로 끝났다" \
     "정리한 적용 워크트리: ${cleared:-없음}"
+  gate_apply_check_resolve "$seg" "중단 답 $line — 재실행이 $disp 로 끝났다"
   log "적용 워크트리 정리 — $seg: ${cleared:-없음}"
 }
 
@@ -50757,6 +50785,24 @@ gate_apply_supervise() {
   fi
   nu="${codes% *}"; ne="${codes#* }"; map="대응 불필요=${nu}·필요=${ne}"
 
+  # THE KICKOFF'S CHECK COVERS ONE COMMAND ON ONE TARGET, so a slice naming
+  # another command or a pipeline actor the manifest does not, or a segment of
+  # another target, is refused here, before the pre-probe — the driver's S9
+  # refuses the same three at the same point.
+  if ! why=$(apply_check_prerefuse "$seg" "$cmd" "$alias"); then
+    wrc=0
+    gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=park" "워크트리=$wt" "고정 커밋=$m" "적용=사전 실패" || wrc=$?
+    if [ "$wrc" != "0" ]; then
+      warn "적용 사전 실패를 기록하지 못했습니다 ($seg, rc=$wrc) — $why"
+      return "$wrc"
+    fi
+    gate_append 'blocked' "대상=$seg" "스코프=act" "원인=막힘" "사유=적용 사전 실패(점검 대조 거부)" \
+      "관측=$(gate_row_safe "$why" 300) — 명령을 실행하지 않았다" "재개 명령=$(gate_row_safe "$cmd" 240)"
+    [ -z "$root" ] || gate_apply_worktree_drop "$root" "$wt"
+    warn "적용 사전 실패 — ${why}, 명령을 실행하지 않았습니다"
+    return "$GATE_EXIT_PARK"
+  fi
+
   # A RERUN KEEPS ITS OWN STREAMS, numbered like its worktree. The first run's
   # output is the evidence a person settles on, and opening the same name with
   # `>` would erase it.
@@ -50805,6 +50851,39 @@ gate_apply_supervise() {
       warn "적용 사전 실패 — 사전 프로브 exit $pre ($map)${nomap}, 명령을 실행하지 않았습니다"
       return "$GATE_EXIT_PARK" ;;
   esac
+
+  # THE PRE-APPLY CHECK, when the kickoff froze a `적용 점검` row: the same
+  # check mode the kickoff ran, now in the merge tree and this supervisor's own
+  # environment, right before the command. Anything but a pass runs no command
+  # and parks `적용=사전 실패 점검=<결과>`, which the settlement measures and
+  # the shift stands at `적용 정산`; a rerun comes back through here. A failure
+  # of a judged type leaves `<check prefix>.judgment` for that record's
+  # recommendation; a shape refusal, a missing marker, a changed entry script
+  # and `기타` leave none — a rerun of the same merge commit cannot fix them,
+  # or nothing grounds the judgment.
+  if [ -n "$(manifest_apply_check_rows)" ]; then
+    local ck ckp="${out%.out}.check" ckres
+    if ! ck=$(apply_check "$wt" "$cmd" pre-apply "$ckp" "$(apply_check_row_field '진입 sha256')"); then
+      ckres=$(apply_check_get "$ck" '결과')
+      wrc=0
+      gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=park" "워크트리=$wt" "고정 커밋=$m" \
+        "적용=사전 실패" "점검=$ckres" || wrc=$?
+      if [ "$wrc" != "0" ]; then
+        log "적용 직전 점검 실패를 기록하지 않았습니다 — $(gate_apply_row_unwritten_why "$seg" "$wrc") (rc=$wrc, 점검 $ckres)"
+        return 0
+      fi
+      if [ "$ckres" = "실패" ] && [ "$(apply_check_get "$ck" '유형')" != "기타" ]; then
+        printf '%s\t%s\t%s\t%s\n' '적용 직전 점검 실패' "$(apply_check_get "$ck" '유형')" \
+          "$(apply_check_get "$ck" '근거')" "$ckp.err" > "$ckp.judgment" 2>/dev/null || true
+      fi
+      gate_append 'blocked' "대상=$seg" "스코프=act" "원인=막힘" "사유=적용 사전 실패(적용 점검 $ckres)" \
+        "관측=$(gate_row_safe "$(apply_check_observation "$ck" "$ckp.err")" 400)" \
+        "재개 명령=$(gate_row_safe "$cmd" 240)"
+      gate_apply_worktree_drop "$root" "$wt"
+      warn "적용 사전 실패 — $(apply_check_observation "$ck" "$ckp.err")"
+      return "$GATE_EXIT_PARK"
+    fi
+  fi
 
   log "$seg: 적용 실행 (재시도 없음)"
   ( cd "$wt" && sh -c "$cmd" ) >"$out" 2>"$err" || rc=$?
@@ -50867,11 +50946,19 @@ EOF
     warn "적용 불명(대상 결함) — 명령 exit 0, 사후 프로브 exit $post ($map). 대상 $alias 의 적용만 멈췄습니다 — 런의 다른 일은 계속됩니다. 워크트리를 남겼습니다: $wt"
     return "$GATE_EXIT_PARK"
   fi
+  # A command that died non-zero on a start-up premise, the target still at
+  # 「필요」: the judgment file beside its streams is what the `적용 정산`
+  # record's recommendation reads, and the block's observation says the same.
+  local jx='' jv
+  if [ "$rc" != "0" ] && [ "$ne" != "-" ] && [ "$post" = "$ne" ] \
+     && jv=$(apply_judgment_write "$err" "$rc" "$post"); then
+    jx=" · 스크립트 자체 결함 추정 — ${jv%%	*}: 「${jv#*	}」"
+  fi
   gate_apply_unknown_open "$seg" \
     || gate_append 'blocked' "대상=-" "스코프=run" "원인=막힘" "사유=적용 불명 $seg" \
-         "관측=사전 프로브 exit $pre · 명령 exit $rc · 사후 프로브 exit $post ($map)${headx} — 워크트리 보존: $wt" \
+         "관측=사전 프로브 exit $pre · 명령 exit $rc · 사후 프로브 exit $post ($map)${headx} — 워크트리 보존: $wt$(gate_row_safe "$jx" 220)" \
          "재개 명령=$(gate_row_safe "$cmd" 240)"
-  warn "적용 불명 — 명령 exit $rc, 사후 프로브 exit $post ($map)${headx}. 워크트리를 남겼습니다: $wt"
+  warn "적용 불명 — 명령 exit $rc, 사후 프로브 exit $post ($map)${headx}. 워크트리를 남겼습니다: $wt${jx}"
   return "$GATE_EXIT_PARK"
 }
 
@@ -50916,6 +51003,80 @@ gate_apply_verdict_row() {
   # settlement verdict (`정산 판정`), `<line>:` prefixed, or nothing.
   gate_apply_seg_rows_n "$1" \
     | awk -F' [|] ' '{ for (i = 2; i <= NF; i++) if (index($i, "정산 판정=") == 1 && $i != "정산 판정=") r = $0 } END { if (r != "") print r }'
+}
+
+gate_apply_settle_park_kind() {
+  # gate_apply_settle_park_kind <segment> — `불명` when the segment's last row
+  # is `park 적용=불명`, `점검` when it is `park 적용=사전 실패` carrying the
+  # `점검` field a pre-apply check writes; status 1 for anything else. These
+  # two are the parks the settlement measures: neither ran the command to a
+  # known end. A pre-failure of the probe itself has no `점검` and is not one.
+  [ "$(gate_segment_field "$1" '상태')" = "park" ] || return 1
+  case "$(gate_segment_field "$1" '적용')" in
+    불명) printf '불명' ;;
+    '사전 실패') [ -n "$(gate_segment_field "$1" '점검')" ] || return 1; printf '점검' ;;
+    *) return 1 ;;
+  esac
+}
+
+GATE_ASR_GROUNDS=""; GATE_ASR_OBS=""
+gate_apply_settle_recommend() {
+  # gate_apply_settle_recommend <segment> — status 0 with GATE_ASR_GROUNDS and
+  # GATE_ASR_OBS set when the `적용 정산` record of <segment> carries the
+  # gate's `재실행`: the last segment row is a settlement park with
+  # `정산 판정=필요`, and the last apply run — the one the park row's
+  # `워크트리` suffix names — left a judgment file. After an unknown apply that
+  # is the command's `.judgment`; after a pre-apply check that refused the
+  # command it is the check's. Status 1 otherwise.
+  local seg="$1" kind wt base jf f1 ty why a4 a5 a6 probe codes ne=""
+  GATE_ASR_GROUNDS=""; GATE_ASR_OBS=""
+  kind=$(gate_apply_settle_park_kind "$seg") || return 1
+  [ "$(gate_segment_field "$seg" '정산 판정')" = "필요" ] || return 1
+  wt=$(gate_segment_field "$seg" '워크트리')
+  base="$RUN_DIR/log/apply-$seg"
+  case "$wt" in *-apply.[0-9]*) base="$base.${wt##*-apply.}" ;; esac
+  if [ "$kind" = "점검" ]; then jf="$base.check.judgment"; else jf="$base.judgment"; fi
+  [ -f "$jf" ] || return 1
+  IFS=$'\t' read -r f1 ty why a4 a5 a6 < "$jf" || [ -n "${f1:-}" ] || return 1
+  if [ "$kind" = "점검" ]; then
+    [ "$f1" = "적용 직전 점검 실패" ] && [ -n "$ty" ] || return 1
+    probe=$(apply_probe_cmd "$seg" 2>/dev/null || true)
+    codes=$(apply_probe_codes "$probe" 2>/dev/null) && ne="${codes#* }"
+    GATE_ASR_GROUNDS="기기 사실:${jf} 유형=${ty} · 근거=「${why}」 · 적용 직전 점검 실패로 명령은 실행되지 않았다 · 정산 프로브 exit ${ne:-?}(적용 필요 그대로) · 재실행은 같은 머지 커밋에서 적용 직전 점검을 다시 지나야 명령이 도니 환경·자격·레포 밖 스크립트를 고친 뒤 고른다 — 레포 안 스크립트 결함과 머지 트리에 없는 미룸 파일은 재실행으로 고쳐지지 않는다"
+    GATE_ASR_OBS="게이트 관측: 스크립트 자체 결함 추정 — ${ty}: 「${why}」 · 표준 오류 ${a4}"
+  else
+    [ "$f1" = "스크립트 자체 결함" ] && [ -n "$ty" ] || return 1
+    GATE_ASR_GROUNDS="기기 사실:${jf} 유형=${ty} · 근거=「${why}」 · 명령 exit ${a4} · 사후 프로브 exit ${a5}(적용 필요 그대로 — 대상이 일부 바뀌었는지는 프로브가 가리지 못한다) · 같은 머지 커밋으로 다시 도니 환경·자격·레포 밖 스크립트를 고친 뒤 고른다 — 레포 안 스크립트 결함은 재실행으로 고쳐지지 않는다"
+    GATE_ASR_OBS="게이트 관측: 스크립트 자체 결함 추정 — ${ty}: 「${why}」 · 표준 오류 ${a6}"
+  fi
+  return 0
+}
+
+gate_apply_check_resolve() {
+  # gate_apply_check_resolve <segment> <근거> — resolve every open act-scope
+  # block `적용 사전 실패(적용 점검 <결과>)` of <segment> with a row of the same
+  # `대상`, `스코프=act` and `사유`, `원인=해소` and <근거>, the shape
+  # `gate_apply_unknown_resolve` writes for the run-scope block. A recovered
+  # segment then stands in neither the ledger nor the morning report as blocked.
+  local seg="$1" why="$2" r
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    gate_append 'blocked' "대상=$seg" "스코프=act" "원인=해소" "사유=$r" "근거=$(gate_row_safe "$why" 240)"
+    log "act 스코프 막힘 해소 — $seg: $r"
+  done <<EOF
+$(LC_ALL=C awk -v t="대상=$seg" '
+    function fld(k,   i, p) {
+      for (i = 2; i <= NF; i++) { p = $i; sub(/^ +/, "", p); sub(/ +$/, "", p); if (index(p, k "=") == 1) return substr(p, length(k) + 2) }
+      return ""
+    }
+    BEGIN { FS = "|" }
+    index($0, "- `blocked` ") == 1 && index($0, "| 스코프=act |") && index($0, "| " t " |") {
+      w = fld("사유"); if (index(w, "적용 사전 실패(적용 점검 ") != 1) next
+      if (!(w in last)) ord[++n] = w
+      last[w] = fld("원인")
+    }
+    END { for (i = 1; i <= n; i++) if (last[ord[i]] != "해소") print ord[i] }' "$LEDGER" 2>/dev/null)
+EOF
 }
 
 gate_apply_prep_row() {
@@ -51317,7 +51478,7 @@ gate_apply_settle_preconditions() {
   local verb="$1" alias="$2" seg="$3" repo ralias st ap prow vrow vline d mt now
   GATE_SETTLE_ENTRY=""; GATE_SETTLE_MERGE=""; GATE_SETTLE_WT=""; GATE_SETTLE_PROBE=""
   GATE_SETTLE_SUBJECT=""; GATE_SETTLE_HUMAN=""; GATE_SETTLE_FAIL=""; GATE_SETTLE_VERDICT=""
-  GATE_SETTLE_EVIDENCE_CYCLE=""; GATE_SETTLE_EVIDENCE_RUN=""
+  GATE_SETTLE_EVIDENCE_CYCLE=""; GATE_SETTLE_EVIDENCE_RUN=""; GATE_SETTLE_CHECK=""
   repo=$(gate_segment_field "$seg" '레포' | tr -d '`')
   if [ -n "$repo" ]; then
     ralias=$(alias_for_slug "$repo" 2>/dev/null || true)
@@ -51344,8 +51505,8 @@ gate_apply_settle_preconditions() {
   if [ -n "${GATE_SETTLE_ANSWER:-}" ]; then
     # A PERSON'S SETTLEMENT: the gate has measured and parked, and a person
     # looked at the target. Nothing is measured again.
-    { [ "$st" = "park" ] && [ "$ap" = "불명" ] && [ -n "$vrow" ] && [ "$vline" = "$(gate_apply_seg_rows_n "$seg" | tail -1 | cut -d: -f1)" ]; } \
-      || { gate_apply_settle_refuse "사람 확인 정산은 마지막 segment 행이 정산 판정 을 가진 park 적용=불명 일 때만 받습니다 (상태=${st:-행 없음} 적용=${ap:-없음})"; return $?; }
+    { gate_apply_settle_park_kind "$seg" >/dev/null && [ -n "$vrow" ] && [ "$vline" = "$(gate_apply_seg_rows_n "$seg" | tail -1 | cut -d: -f1)" ]; } \
+      || { gate_apply_settle_refuse "사람 확인 정산은 마지막 segment 행이 정산 판정 을 가진 park 적용=불명 이나 점검= 을 가진 park 적용=사전 실패 일 때만 받습니다 (상태=${st:-행 없음} 적용=${ap:-없음})"; return $?; }
     gate_apply_answer_check "$seg" "$GATE_SETTLE_ANSWER" '적용 정산' '사람 확인 정산' || return $?
     [ "$GATE_SETTLE_ANSWER" -gt "$vline" ] \
       || { gate_apply_settle_refuse "원장 ${GATE_SETTLE_ANSWER} 번째 줄의 답은 마지막 정산 판정(${vline} 번째 줄)보다 앞섭니다"; return $?; }
@@ -51384,8 +51545,12 @@ gate_apply_settle_preconditions() {
       fi
       GATE_SETTLE_MERGE=$(gate_row_field "${prow#*:}" '고정 커밋') ;;
     park)
-      [ "$ap" = "불명" ] \
-        || { gate_apply_settle_refuse "세그먼트 ${seg} 의 park 는 적용=불명 이 아닙니다 (적용=${ap:-없음}) — 결과가 알려진 park 는 정산하지 않습니다"; return $?; }
+      # A pre-apply check that refused the command parks `적용=사전 실패` with
+      # `점검=`; it is measured like an unknown apply, and its verdict park
+      # keeps that shape (`gate_apply_settle_park`).
+      gate_apply_settle_park_kind "$seg" >/dev/null \
+        || { gate_apply_settle_refuse "세그먼트 ${seg} 의 park 는 적용=불명 도 점검= 을 가진 적용=사전 실패 도 아닙니다 (적용=${ap:-없음}) — 결과가 알려진 park 는 정산하지 않습니다"; return $?; }
+      [ "$ap" = "불명" ] || GATE_SETTLE_CHECK=$(gate_segment_field "$seg" '점검')
       GATE_SETTLE_ENTRY=b
       # ONE MEASUREMENT PER ANSWER. A park that already carries a verdict is
       # measured again only after a `재시도` answer at the `적용 정산` site, so
@@ -51441,6 +51606,16 @@ gate_apply_settle_park() {
     warn "들여온 적용 정산 — $seg: 정산 판정 $v ($why)"
     return "$GATE_EXIT_PARK"
   fi
+  # A PRE-APPLY CHECK'S PARK KEEPS ITS SHAPE. The command never ran, so the
+  # verdict rides `적용=사전 실패 점검=<결과>` and no run-scope block is
+  # opened: nothing on the target is unknown.
+  if [ -n "${GATE_SETTLE_CHECK:-}" ]; then
+    gate_apply_segment_row "$alias" "$seg" "상태=park" "워크트리=${GATE_SETTLE_WT:--}" \
+      ${GATE_SETTLE_MERGE:+"고정 커밋=$GATE_SETTLE_MERGE"} "적용=사전 실패" "점검=$GATE_SETTLE_CHECK" \
+      "정산 판정=$v" "정산 근거=$(gate_row_safe "$why" 240)" || return $?
+    warn "적용 정산 — $seg: 정산 판정 $v ($why) — 적용 직전 점검이 명령을 막은 세그먼트라 런 스코프 막힘을 열지 않습니다"
+    return "$GATE_EXIT_PARK"
+  fi
   gate_apply_segment_row "$alias" "$seg" "상태=park" "워크트리=${GATE_SETTLE_WT:--}" \
     ${GATE_SETTLE_MERGE:+"고정 커밋=$GATE_SETTLE_MERGE"} "적용=불명" "정산 판정=$v" \
     "정산 근거=$(gate_row_safe "$why" 240)" || return $?
@@ -51473,6 +51648,7 @@ gate_apply_settle_done() {
     ${org:+"출처=$org"} ${prun:+"이전 런=$prun"} || return $?
   cleared=$(gate_apply_worktrees_clear "$alias" "$seg" | awk 'NF { printf "%s%s", s, $0; s = " " }')
   gate_apply_unknown_resolve "$seg" "적용 정산 — $why" "정리한 적용 워크트리: ${cleared:-없음}"
+  gate_apply_check_resolve "$seg" "적용 정산 — $why"
   log "적용 정산 완료 — $seg (정산 주체 $who: $why), 정리한 적용 워크트리: ${cleared:-없음}"
   return 0
 }

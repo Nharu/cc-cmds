@@ -1261,6 +1261,199 @@ check "--apply-probe-sha 는 --target 과 함께 쓰지 않는다" "$(kd --apply
 check "--apply-probe-sha 에 없는 파일 → 3" "$(kd --apply-probe-sha "$WORK/none.md" >/dev/null 2>&1; echo $?)" "3"
 
 # ---------------------------------------------------------------------------
+# --apply-check — 적용 명령의 점검 모드와 적용 프로브 한 번을, 점검 대상의 베이스
+# 브랜치 끝에 만든 분리 워크트리에서 제어 터미널 없는 새 세션으로 돌린다. 실행하지
+# 않아야 하는 명령은 실행되면 남기는 표지 파일이 없는 것으로 확인한다.
+# ---------------------------------------------------------------------------
+ACW="$WORK/ac"; mkdir -p "$ACW"
+AC_REPO="$ACW/repo"; mkdir -p "$AC_REPO/deploy"
+# ac_wrap <file> <check-mode body> [<marker line>] — a wrapper in the shape 5c
+# writes: the marker, a check-mode branch, then the deploy step.
+ac_wrap() {
+  printf '#!/bin/sh\nset -eu\n%s\nif [ -n "${CC_APPLY_CHECK:-}" ]; then\n%s\nfi\n: > "$HOME/deployed"\n' \
+    "${3-# cc-apply-check: v1}" "$2" > "$1"
+}
+ac_wrap "$AC_REPO/deploy/apply.sh" 'echo "cc-apply-check: ok"; exit 0'
+( cd "$AC_REPO" \
+  && git init -q . \
+  && git config user.email t@example.invalid \
+  && git config user.name T \
+  && git add deploy/apply.sh \
+  && git commit -q --no-gpg-sign -m init \
+  && git branch -M main \
+  && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+AC_HEAD=$(cd "$AC_REPO" && git rev-parse HEAD 2>/dev/null)
+# ac_write <file> <apply command> <probe> [<base branch>] [<## 인가 rows>]
+ac_write() {
+  {
+    printf '# 파이프라인 런 매니페스트 — 20261001-feedbeef\n'
+    printf '<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=20261001-feedbeef;\n'
+    printf '     anchor-kind=repo; anchor-key=Nharu/cc-cmds; owner-doc=(없음) -->\n\n'
+    printf '## 런 정체\n**런 id**: 20261001-feedbeef\n\n'
+    printf -- '## 대상\n- `target` | 별칭=home | 메인 워크트리=%s | 베이스 브랜치=%s\n\n' "$AC_REPO" "${4:-main}"
+    printf '## 요소\n**적용 지점**: `%s`\n**적용 프로브**: `%s`\n**적용 주체**: 파이프라인\n\n' "$2" "$3"
+    printf '## 인가\n%s' "${5:-}"
+  } > "$1"
+}
+ACD="$ACW/draft.md"
+ac() { kd --apply-check "$ACD" --worktree "${AC_WT:-$AC_REPO}"; }
+acv() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" -v c="${3:-2}" '$1 == k { print $c; exit }'; }
+ac_wts() { (cd "$AC_REPO" && git worktree list --porcelain 2>/dev/null) | grep -c '^worktree ' || true; }
+
+# 통과 — 홈 경로 래퍼. 행은 래퍼 바이트의 진입 sha256 과 대상을 갖고, 매니페스트
+# 검사의 행 검사를 그대로 통과한다.
+ac_wrap "$HOME/apply-ok.sh" 'echo "cc-apply-check: ok"; exit 0'
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'exit 0'
+out=$(ac); rc=$?
+check "--apply-check 통과는 0 으로 끝난다" "$rc" "0"
+check "--apply-check 통과 → 점검 통과" "$(acv "$out" 점검)" "통과"
+check "--apply-check 통과 → 프로브 맞음 0" "$(acv "$out" 프로브)|$(acv "$out" 프로브 3)" "맞음|0"
+check "--apply-check 기준은 원격 추적 참조" "$(acv "$out" 기준)" "refs/remotes/origin/main"
+AC_ROW=$(acv "$out" 행)
+AC_WANT="- \`적용 점검\` | 결과=통과 | 명령 sha256=$(printf '%s' 'sh ~/apply-ok.sh' | shasum -a 256 | awk '{ print $1 }') | 프로브 sha256=$(printf '%s' 'exit 0' | shasum -a 256 | awk '{ print $1 }') | 진입 sha256=$(sha_of "$HOME/apply-ok.sh") | 대상=home | 기준 커밋=$AC_HEAD | 미룸=0"
+check "--apply-check 행은 명령·프로브·진입 sha256 과 대상·기준 커밋을 갖는다" "$AC_ROW" "$AC_WANT"
+check "--apply-check 점검 모드는 배포 단계에 닿지 않는다" "$([ -e "$HOME/deployed" ] && echo 배포됨 || echo 없음)" "없음"
+check "--apply-check 뒤 임시 워크트리가 남지 않는다" "$(ac_wts)" "1"
+for k in 로그 '프로브 로그'; do
+  check "--apply-check 의 $k 파일은 끝나도 남는다" "$([ -f "$(acv "$out" "$k")" ] && echo 있음 || echo 없음)" "있음"
+done
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'exit 0' main "$AC_ROW
+"
+ac_rowcheck() {
+  CC_ORCH_SOURCE_ONLY=1 bash -c 'd="$1"; m="$2"; set --; . "$d" >/dev/null 2>&1; set +e; MANIFEST="$m"; ( apply_check_row_check ) >/dev/null 2>&1; echo $?' \
+    _ "$DRIVER" "$ACD"
+}
+check "--apply-check 의 행을 넣은 초안은 매니페스트 검사의 행 검사를 통과한다" "$(ac_rowcheck)" "0"
+
+# 레포 상대 경로 래퍼는 분리 워크트리 안의 파일로 풀이된다.
+ac_write "$ACD" 'bash deploy/apply.sh' 'exit 0'
+out=$(ac)
+check "--apply-check 레포 상대 래퍼 → 통과" "$(acv "$out" 점검)" "통과"
+check "--apply-check 레포 상대 래퍼의 진입 sha256 은 커밋된 바이트의 것" \
+  "$(printf '%s\n' "$(acv "$out" 행)" | sed -n 's/.*진입 sha256=\([0-9a-f]*\).*/\1/p')" "$(sha_of "$AC_REPO/deploy/apply.sh")"
+
+# 네 실패 유형 — 각 픽스처 래퍼가 점검 실패와 맞는 유형을 내고 행 줄은 없다.
+if command -v python3 >/dev/null 2>&1; then
+  AC_MOD='python3 -I -c "import cc_apply_check_no_such_module"'
+else
+  AC_MOD='echo "ModuleNotFoundError: No module named cc_apply_check_no_such_module" >&2; exit 1'
+fi
+for ac_case in \
+  "미정의 변수|echo \"\$CC_APPLY_CHECK_NO_SUCH_VAR\"" \
+  "모듈 부재|$AC_MOD" \
+  "참조 파일 부재|. ./cc-apply-check-missing.env" \
+  "비대화형 입력 요구|read ans < /dev/tty"; do
+  ac_t="${ac_case%%|*}"; ac_b="${ac_case#*|}"
+  ac_wrap "$HOME/apply-bad.sh" "$ac_b"
+  ac_write "$ACD" 'sh ~/apply-bad.sh' 'exit 0'
+  out=$(ac); rc=$?
+  check "--apply-check $ac_t 픽스처 → 점검 실패·유형 $ac_t" "$rc|$(acv "$out" 점검)|$(acv "$out" 유형)" "0|실패|$ac_t"
+  check "--apply-check $ac_t 픽스처 → 행 없음" "$(acv "$out" 행)" ""
+  check "--apply-check $ac_t 픽스처 → 근거 줄이 있다" "$([ -n "$(acv "$out" 근거)" ] && echo 있음 || echo 없음)" "있음"
+done
+
+# TAB 이 든 표준 오류 줄은 근거 줄에서 공백이 된다.
+ac_wrap "$HOME/apply-tab.sh" "printf 'cc\\tx: unbound variable\\n' >&2; exit 1"
+ac_write "$ACD" 'sh ~/apply-tab.sh' 'exit 0'
+out=$(ac)
+check "--apply-check TAB 이 든 근거 줄 → 공백" "$(acv "$out" 근거)" "cc x: unbound variable"
+
+# 표지 없는 스크립트와 인라인 명령은 실행하지 않는다.
+rm -f "$HOME/ran-nomark"
+ac_wrap "$HOME/apply-nomark.sh" ': > "$HOME/ran-nomark"; echo "cc-apply-check: ok"; exit 0' '# no marker'
+ac_write "$ACD" 'sh ~/apply-nomark.sh' 'exit 0'
+out=$(ac)
+check "--apply-check 표지 없는 스크립트 → 표지 없음" "$(acv "$out" 점검)|$(acv "$out" 행)" "표지 없음|"
+check "--apply-check 표지 없는 스크립트는 실행하지 않는다" "$([ -e "$HOME/ran-nomark" ] && echo 실행됨 || echo 없음)" "없음"
+for ac_cmd in 'touch ran-inline' 'sh ~/apply-ok.sh; touch ran-inline' 'sh ~/apply-ok.sh && touch ran-inline' \
+              'sh ~/apply-ok.sh $(touch ran-inline)' 'sh -x ~/apply-ok.sh' 'sh ~/apply-ok.sh "x"'; do
+  ac_write "$ACD" "$ac_cmd" 'exit 0'
+  out=$(ac)
+  check "--apply-check '$ac_cmd' → 꼴 거부" "$(acv "$out" 점검)|$(acv "$out" 행)" "꼴 거부|"
+done
+check "--apply-check 꼴 거부 명령은 실행되지 않는다" "$(find "$ACW" "$HOME" -name ran-inline 2>/dev/null | grep -c . || true)" "0"
+for ac_cmd in 'sh $HOME/apply-ok.sh' "sh $HOME/apply-ok.sh" "$HOME/apply-ok.sh" "sh ~/apply-ok.sh 'a b' x=1"; do
+  chmod +x "$HOME/apply-ok.sh"
+  ac_write "$ACD" "$ac_cmd" 'exit 0'
+  check "--apply-check '$ac_cmd' 는 풀이된다" "$(acv "$(ac)" 점검)" "통과"
+done
+
+# 미룸 줄은 미룸으로 보이고 행의 미룸 개수가 된다.
+ac_wrap "$HOME/apply-defer.sh" 'echo "cc-apply-check: deferred build/a.sh"; echo "cc-apply-check: deferred build/b.sh"; echo "cc-apply-check: ok"; exit 0'
+ac_write "$ACD" 'sh ~/apply-defer.sh' 'exit 0'
+out=$(ac)
+check "--apply-check 미룸 줄" "$(printf '%s\n' "$out" | awk -F'\t' '$1=="미룸" { print $2 }' | paste -sd' ' -)" "build/a.sh build/b.sh"
+check "--apply-check 미룸 개수가 행에 실린다" "$(printf '%s\n' "$(acv "$out" 행)" | sed -n 's/.*| 미룸=\([0-9]*\)$/\1/p')" "2"
+
+# 시간 제한 — 점검 실패·시간 초과이고 프로세스 그룹이 남지 않는다.
+ac_wrap "$HOME/apply-slow.sh" 'sleep 47; echo "cc-apply-check: ok"'
+ac_write "$ACD" 'sh ~/apply-slow.sh' 'exit 0'
+out=$(CC_APPLY_CHECK_TIMEOUT_SECS=1 ac)
+check "--apply-check 시간 제한 → 점검 실패·시간 초과" "$(acv "$out" 점검)|$(acv "$out" 유형)" "실패|시간 초과"
+check "--apply-check 시간 제한 뒤 남은 프로세스가 없다" "$(pgrep -f 'sleep 47' 2>/dev/null | grep -c . || true)" "0"
+
+# 프로브 — 매핑 밖 코드와 시간 제한은 프로브 실패이고 유형·근거 줄이 나온다.
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'echo "cc probe: No such file or directory" >&2; exit 5'
+out=$(ac)
+check "--apply-check 매핑 밖 프로브 코드 → 프로브 실패 5" "$(acv "$out" 프로브)|$(acv "$out" 프로브 3)" "실패|5"
+check "--apply-check 프로브 유형·근거" "$(acv "$out" '프로브 유형')|$(acv "$out" '프로브 근거')" "참조 파일 부재|cc probe: No such file or directory"
+check "--apply-check 프로브 실패면 행 없음" "$(acv "$out" 행)" ""
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'sleep 48'
+out=$(CC_APPLY_CHECK_TIMEOUT_SECS=1 ac)
+check "--apply-check 프로브 시간 제한 → 프로브 실패 시간 초과" "$(acv "$out" 프로브)|$(acv "$out" 프로브 3)|$(acv "$out" '프로브 유형')" "실패|시간 초과|시간 초과"
+# 적용 프로브 코드 행이 있으면 그 매핑의 불필요·필요가 맞음이다.
+AC_P21='exit 21'
+ac_write "$ACD" 'sh ~/apply-ok.sh' "$AC_P21" main "- \`적용 프로브 코드\` | 불필요=21 | 필요=0 | 프로브 sha256=$(printf '%s' "$AC_P21" | shasum -a 256 | awk '{ print $1 }')
+"
+out=$(ac)
+check "--apply-check 매핑의 불필요 코드 → 프로브 맞음" "$(acv "$out" 프로브)|$(acv "$out" 프로브 3)" "맞음|21"
+ac_write "$ACD" 'sh ~/apply-ok.sh' "$AC_P21"
+check "--apply-check 매핑 행이 없으면 0 밖은 실패" "$(acv "$(ac)" 프로브)" "실패"
+
+# 기준 참조 — 원격 추적 참조가 없으면 로컬 브랜치, 둘 다 없으면 행 없이 0 이 아니다.
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'exit 0'
+(cd "$AC_REPO" && git update-ref -d refs/remotes/origin/main) >/dev/null 2>&1
+out=$(ac)
+check "--apply-check 원격 추적 참조가 없으면 로컬 브랜치로 점검한다" "$(acv "$out" 기준)|$(acv "$out" 점검)" "refs/heads/main|통과"
+(cd "$AC_REPO" && git update-ref refs/remotes/origin/main HEAD) >/dev/null 2>&1
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'exit 0' nosuch
+out=$(ac 2>/dev/null); rc=$?
+check "--apply-check 베이스 참조가 둘 다 없으면 행 없이 0 이 아니다" "$([ "$rc" -ne 0 ] && echo 비영)|$(acv "$out" 행)" "비영|"
+
+# --worktree 가 어느 대상 행과도 맞지 않으면 점검하지 않는다.
+rm -f "$HOME/ran-nomatch"
+ac_wrap "$HOME/apply-nomatch.sh" ': > "$HOME/ran-nomatch"; echo "cc-apply-check: ok"; exit 0'
+ac_write "$ACD" 'sh ~/apply-nomatch.sh' 'exit 0'
+out=$(AC_WT="$ACW" ac 2>/dev/null); rc=$?
+check "--apply-check 맞는 대상 행이 없으면 행 없이 0 이 아니다" "$([ "$rc" -ne 0 ] && echo 비영)|$(acv "$out" 행)" "비영|"
+check "--apply-check 맞는 대상 행이 없으면 실행하지 않는다" "$([ -e "$HOME/ran-nomatch" ] && echo 실행됨 || echo 없음)" "없음"
+
+# 점검 중 TERM 을 받아도 임시 워크트리가 남지 않는다.
+ac_wrap "$HOME/apply-hang.sh" 'sleep 49; echo "cc-apply-check: ok"'
+ac_write "$ACD" 'sh ~/apply-hang.sh' 'exit 0'
+# Started as a simple command, so `$!` is the helper itself (env execs bash).
+env -u CC_PIPELINE_RUN_ID "$BASH" "$HELPER" --apply-check "$ACD" --worktree "$AC_REPO" >/dev/null 2>&1 &
+ac_pid=$!
+. "$repo_root/scripts/wait-fixture.sh"
+ac_checking() { [ "$(ac_wts)" = "2" ] && pgrep -f 'sleep 49' >/dev/null 2>&1; }
+wait_until ac_checking
+check "전제: 점검 중에는 임시 워크트리가 있다" "$(ac_wts)" "2"
+kill -TERM "$ac_pid" 2>/dev/null
+wait "$ac_pid" 2>/dev/null
+check "--apply-check TERM 뒤 임시 워크트리가 git worktree list 에 남지 않는다" "$(ac_wts)" "1"
+check "--apply-check TERM 뒤 점검 프로세스가 남지 않는다" "$(pgrep -f 'sleep 49' 2>/dev/null | grep -c . || true)" "0"
+
+# 동사 상호 배제.
+ac_write "$ACD" 'sh ~/apply-ok.sh' 'exit 0'
+check "--worktree 는 --apply-check 와만 쓴다" "$(kd --worktree "$AC_REPO" >/dev/null 2>&1; echo $?)" "2"
+check "--apply-check 에는 --worktree 가 필요하다" "$(kd --apply-check "$ACD" >/dev/null 2>&1; echo $?)" "2"
+check "--apply-check 는 --target 과 함께 쓰지 않는다" "$(kd --apply-check "$ACD" --worktree "$AC_REPO" $T >/dev/null 2>&1; echo $?)" "2"
+check "--apply-check 는 --digests 와 함께 쓰지 않는다" "$(kd --apply-check "$ACD" --worktree "$AC_REPO" --digests "$ACD" >/dev/null 2>&1; echo $?)" "2"
+check "--digests 는 --worktree 와 함께 쓰지 않는다" "$(kd --digests "$ACD" --worktree "$AC_REPO" >/dev/null 2>&1; echo $?)" "2"
+check "--apply-check 에 없는 파일 → 3" "$(kd --apply-check "$WORK/none.md" --worktree "$AC_REPO" >/dev/null 2>&1; echo $?)" "3"
+rm -f "$HOME/deployed"
+
+# ---------------------------------------------------------------------------
 # --digests — 첫 킥오프가 두 다이제스트를 얻는 정해진 진입점. 드라이버는 소싱될 때
 # MANIFEST 를 비우므로, 소싱 전에 환경 변수로 넘긴 경로는 사라지고 빈 피연산자를
 # 받은 awk 는 표준 입력을 읽는다 — 빈 표준 입력이면 빈 입력의 해시가, 열린

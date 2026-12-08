@@ -3336,6 +3336,44 @@ check "HEAD 불일치 재사용: 마지막 segment 행이 park 적용=사전 실
 check "HEAD 불일치 재사용: 관측이 HEAD 불일치를 적는다" "$( { grep -c 'HEAD 불일치' "$LEDGER" || true; } )" "1"
 ( cd "$AP_REPO" && git worktree remove --force "$AP_WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1 )
 
+# 적용 직전 점검 — 매니페스트가 `적용 점검` 행을 실으면 S9 는 사전 프로브 뒤, 명령
+# 전에 머지 트리에서 점검 모드를 돌린다. 통과하지 않으면 명령 없이 park 하고 그 행이
+# 점검 결과를 싣는다. 통과하면 명령이 돌아 수렴한다.
+AP_ENTRY="$AP_DIR/apply-entry.sh"; AP_RAN="$AP_DIR/apply-ran"
+ap_ack() {   # ap_ack <점검 갈래 본문> — 진입 스크립트, 그 명령의 매니페스트, 적용 점검 행
+  printf '#!/bin/sh\n# cc-apply-check: v1\nif [ -n "${CC_APPLY_CHECK:-}" ]; then\n%s\nfi\necho ran >> %s\necho 0 > %s\n' \
+    "$1" "$AP_RAN" "$AP_ST" > "$AP_ENTRY"
+  ap_manifest_probe "sh $AP_ENTRY" "exit \$(cat $AP_ST)" 0 21
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+    "$(apply_probe_sha "sh $AP_ENTRY")" "$(apply_probe_sha "$(apply_probe_cmd segA)")" \
+    "$(shasum -a 256 < "$AP_ENTRY" | cut -d' ' -f1)" "$(seg_alias segA 2>/dev/null)" "$(printf '%040d' 0)" >> "$MANIFEST"
+}
+ap_ack 'set -u; echo "$AP_ACK_UNSET_VAR"; echo "cc-apply-check: ok"'
+check "적용 직전 점검 픽스처가 적용 점검 행 하나를 싣는다 (아래가 공허하지 않다)" \
+  "$(manifest_apply_check_rows | grep -c .)" "1"
+: > "$LEDGER"; rm -f "$AP_RAN"; printf '21\n' > "$AP_ST"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "적용 직전 점검 실패: S9 는 park(2) 로 끝난다" "$ap_rc" "2"
+check "적용 직전 점검 실패: 명령이 돌지 않는다" "$( [ -e "$AP_RAN" ] && echo 돌았다 || echo 안돌았다 )" "안돌았다"
+check "적용 직전 점검 실패: 마지막 segment 행이 park 적용=사전 실패 점검=실패 다" \
+  "$( { grep -F '`segment`' "$LEDGER" || true; } | tail -1 | grep -c '상태=park | 적용=사전 실패 | 점검=실패' || true)" "1"
+check "적용 직전 점검 실패: park 관측이 미정의 변수 유형을 적는다" \
+  "$( { grep -c '적용 점검 실패 — 미정의 변수' "$LEDGER" || true; } )" "1"
+check "적용 직전 점검 실패: 적용 워크트리를 지운다" \
+  "$( [ -d "$(apply_worktree segA)" ] && echo 남음 || echo 없음 )" "없음"
+ap_ack 'echo "cc-apply-check: ok"; exit 0'
+: > "$LEDGER"; rm -f "$AP_RAN"; printf '21\n' > "$AP_ST"
+if apply_stage segA; then ok "적용 직전 점검 통과: 사전 21 → 사후 0 이 수렴한다"; else bad "적용 직전 점검 통과" "수렴하지 않았다"; fi
+check "적용 직전 점검 통과: 명령이 한 번 돈다" "$(grep -c . "$AP_RAN" 2>/dev/null || true)" "1"
+printf '\n' >> "$AP_ENTRY"
+: > "$LEDGER"; rm -f "$AP_RAN"; printf '21\n' > "$AP_ST"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "진입 스크립트가 행 뒤에 바뀌면 명령 없이 park 하고 점검=진입 불일치 를 싣는다" \
+  "$ap_rc/$( [ -e "$AP_RAN" ] && echo 돌았다 || echo 안돌았다 )/$( { grep -F '`segment`' "$LEDGER" || true; } | tail -1 | grep -c '점검=진입 불일치' || true)" \
+  "2/안돌았다/1"
+AP_WT="$(apply_worktree segA)"
+[ -d "$AP_WT" ] && ( cd "$AP_REPO" && git worktree remove --force "$AP_WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1 )
+
 # 명령이 HEAD 를 옮기면 사후 프로브가 돌지 않고 적용 불명이며 관측이 HEAD 불일치를 적는다.
 ap_manifest_probe "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved; echo 0 > $AP_ST" \
   "printf '%s\n' \"\$CC_APPLY_SEGMENT\" >> $AP_ENV; exit \$(cat $AP_ST)" 0 21

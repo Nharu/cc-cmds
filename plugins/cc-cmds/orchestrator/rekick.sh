@@ -208,7 +208,10 @@
 # `--set 런:apply-probe-codes=<불필요>/<필요>` writes the confirmed mapping as a
 # new row bound to the draft's probe bytes, and `verify-subset` accepts a row
 # that differs from the previous one only as that `--set` value, and refuses a
-# draft with no such value. The value is a `빈칸` row 5o confirmed, or — when
+# draft with no such value. The `적용 점검` row is never carried: it is the
+# kickoff's check against the previous base, so `render-manifest` drops it and
+# a pipeline-apply successor stops at the manifest check until 5c runs the
+# check again and the new row is added. The value is a `빈칸` row 5o confirmed, or — when
 # `--carry` had no file value and named the key `다시 물음` — 5c's answer,
 # recorded under `5c`. Nothing here writes the previous run's pinned plugin copy or its
 # pin record; the draft is the only file this mode makes.
@@ -3730,6 +3733,9 @@ EOF
     # A mapping row the pipeline cannot run on is not carried; 5c answers it
     # again and the confirmed row is written when the section closes.
     /^- `적용 프로브 코드`/ { if (ENVIRON["R_ACDROP"] == "1") next; print; next }
+    # The apply check row is never carried: its `기준 커밋` is the previous
+    # base, so the new run stops at the manifest check until 5c checks again.
+    /^- `적용 점검`/ { next }
     # The interview row stays, its path moved to the new run, while the
     # remaining plan holds a design or a visual step — the stages that read it.
     /^- `사전 인가` \| 인터뷰 기록=/ {

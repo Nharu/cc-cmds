@@ -871,11 +871,15 @@ mf_check "$SL_OUT"; rc=$?
 check "12: 플러그인 허용 행을 이어 쓴 후속 초안이 check_manifest 를 통과한다" "$rc" "0"
 
 # A seat source whose pipeline-run probe names a run id: the seat asks nothing,
-# so it cannot get the new probe 5c would ask for, and no successor passes.
+# so it cannot get the new probe 5c would ask for, and no successor passes. The
+# source's `적용 점검` row is not carried either, so the draft already fails the
+# manifest check inside render-manifest and no draft reaches verify-subset.
 P_PROBE="\`$RB_OLD\`" P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 P_EXTRA="$SEAT_ROW
 $RB_ROW" mk_seat RKRBS 마감
 seat_link RKRBS RKRBS1
-check "12: 런 id 를 담은 프로브의 좌석 원천은 verify-subset --auto 가 실패한다" "$SL_VS" "실패"
+check "12: 런 id 를 담은 프로브의 좌석 원천은 render-manifest --auto 가 3 이고 초안이 verify-subset 에 닿지 않는다" \
+  "$SL_RC/$( [ -s "$WORK/sl.draft" ] && echo 있음 || echo 없음)/$SL_VS" "3/없음/"
+has "12: 그 거절은 빼고 난 매니페스트가 매니페스트 검사를 통과하지 않는다고 짚는다" "$(cat "$WORK/sl.rerr")" "매니페스트 검사를 통과하지 않습니다"
 [ "$rc" = 0 ] || tail -1 "$WORK/check.err" >&2
 check "12: 키가 켬인 행만 이으면 렌더와 verify-subset 이 플러그인 알림을 내지 않는다" \
   "$(cat "$WORK/sl.rerr" "$WORK/sl.verr" | grep -c '^플러그인 알림' || true)" "0"

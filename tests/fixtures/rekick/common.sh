@@ -62,7 +62,7 @@ write_manifest() {
     printf '## 요소\n**설계 문서**: %s\n' "$doc"
     [ -z "${P_DOCSHA:-}" ] || printf '**설계 문서 전체 sha256**: %s\n' "$P_DOCSHA"
     [ -z "${P_PROBE:-}" ] || printf '**적용 프로브**: %s\n' "$P_PROBE"
-    [ -z "${P_AA:-}" ] || printf '**적용 지점**: 픽스처 배포\n'
+    [ -z "${P_AA:-}" ] || printf '**적용 지점**: `%s`\n' "$ACK_CMD"
     printf '**적용 주체**: %s\n\n' "${P_AA:-(해당 없음)}"
     printf '## 실행 계획\n**승인 문면**: 진행\n```json\n%s\n```\n\n' "${P_PLAN:-$PLAN4}"
     if [ -n "${P_RULES:-}" ]; then printf '## 룰 설정\n%s\n\n' "$P_RULES"; fi
@@ -79,8 +79,32 @@ write_manifest() {
     fi
     [ -n "${P_NOROSTER:-}" ] || printf -- '- `설계 로스터` | 역할=architecture | 범위=구조 | 모델=opus\n'
     [ -z "${P_EXTRA:-}" ] || printf '%s\n' "$P_EXTRA"
+    if [ "${P_AA:-}" = "파이프라인" ]; then ack_row "${P_PROBE:-}"; fi
   } > "$m"
   seal "$m"
+}
+
+# The apply command a pipeline-apply fixture names: a repository path, so the
+# manifest check leaves the entry bytes to the pre-apply check.
+ACK_CMD='bash deploy/apply.sh'
+# ack_row <probe line value> — the `적용 점검` row the kickoff's check would
+# print for ACK_CMD and that probe (backticks stripped as the driver strips
+# them), with a fixed entry hash and base commit.
+ack_row() {
+  local probe="${1#\`}"; probe="${probe%\`}"
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=rk | 기준 커밋=%s | 미룸=0\n' \
+    "$(printf '%s' "$ACK_CMD" | shasum -a 256 | cut -d' ' -f1)" "$(printf '%s' "$probe" | shasum -a 256 | cut -d' ' -f1)" \
+    "$(printf 'fixture entry\n' | shasum -a 256 | cut -d' ' -f1)" 0000000000000000000000000000000000000000
+}
+# ack_add <draft> — what 5c does on a re-kickoff whose draft dropped the
+# previous `적용 점검` row: add a fresh row under the binding digest line and
+# fill that digest again.
+ack_add() {
+  local row bd
+  row=$(ack_row "$(awk -F'\\*\\*: ' '$1 == "**적용 프로브" { print $2; exit }' "$1")")
+  awk -v r="$row" '{ print } /^\*\*구속 다이제스트\*\*: / { print r }' "$1" > "$1.t" && mv "$1.t" "$1"
+  bd=$(drv "$1" binding_set_bytes | shasum -a 256 | cut -d' ' -f1)
+  awk -v d="$bd" '/^\*\*구속 다이제스트\*\*: / { print "**구속 다이제스트**: " d; next } { print }' "$1" > "$1.t" && mv "$1.t" "$1"
 }
 
 # grant_block <id> <cut> [종료 지점] [사용자 확인 문면] [설계 문서 전체 sha256]
