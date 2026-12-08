@@ -1,0 +1,93 @@
+# 워크플로마다 pull request 가 그 워크플로를 돌릴지 정하는 경로 목록과 집약 체크 이름.
+# 각 워크플로의 `changes` 잡이 `scripts/ci-paths.sh match` 로 이 목록을 읽고, 집약 잡
+# (`문맥` 행의 이름)이 그 워크플로의 결과를 하나로 모은다. check-push 의 CI 몫 판정
+# (lint), gate-select 의 1 단계(gate), macOS 키셋 린트(notify-macos)도 같은 목록을 읽는다.
+#
+# 행은 탭으로 나눈 세 칸이고 두 종류뿐이다.
+#   문맥<TAB><워크플로><TAB><집약 체크 이름>
+#   경로<TAB><워크플로><TAB><패턴>
+# 패턴은 정확한 경로, `<접두>/**`, 한 경로 조각 안의 `*` 만 받는다. 그 밖의 꼴은
+# 판정기가 판정 불가로 읽어 그 워크플로를 돌린다.
+# `#` 로 시작하는 줄과 빈 줄은 건너뛴다.
+
+문맥	lint	lint-required
+문맥	gate	gate-required
+문맥	notify-macos	notify-macos-required
+
+경로	lint	plugins/cc-cmds/skills/**
+경로	lint	plugins/cc-cmds/orchestrator/**
+경로	lint	plugins/cc-cmds/hooks/**
+경로	lint	scripts/**
+경로	lint	tests/fixtures/**
+경로	lint	README.md
+경로	lint	Makefile
+경로	lint	.github/workflows/lint.yml
+
+# gate 는 목록 파일과 판정기도 이름 짓는다 — 둘은 gate-select 의 1 단계가 읽는 입력이다.
+경로	gate	scripts/test-gate.sh
+경로	gate	scripts/gate-select.sh
+경로	gate	scripts/gate-full.sh
+경로	gate	scripts/gate-shard.sh
+경로	gate	scripts/gate-timing.sh
+경로	gate	scripts/gate-timing.tsv
+경로	gate	scripts/gate-isolation.sh
+경로	gate	scripts/ci-duration.sh
+경로	gate	scripts/ci-duration-budget.tsv
+경로	gate	plugins/cc-cmds/orchestrator/**
+경로	gate	Makefile
+경로	gate	.github/workflows/gate.yml
+경로	gate	scripts/ci-paths.tsv
+경로	gate	scripts/ci-paths.sh
+
+# notify-macos 의 패턴은 notify-macos.yml 의 push `paths` 와 순서까지 같아야 한다
+# (`ci-paths.sh check` 가 본다).
+경로	notify-macos	plugins/cc-cmds/orchestrator/**
+경로	notify-macos	plugins/cc-cmds/skills/active-notify/**
+경로	notify-macos	plugins/cc-cmds/skills/_common/notify.md
+경로	notify-macos	plugins/cc-cmds/hooks/active-notify-*.sh
+경로	notify-macos	plugins/cc-cmds/hooks/session-return-dismiss.sh
+경로	notify-macos	plugins/cc-cmds/hooks/hooks.json
+경로	notify-macos	plugins/cc-cmds/hooks/target-hook-probe.sh
+경로	notify-macos	scripts/test-active-notify-*.sh
+경로	notify-macos	scripts/lint-bash-portability.sh
+경로	notify-macos	scripts/test-lint-bash-portability.sh
+# The notifier oracle is the only thing in the tree that measures the
+# notifier's own swallowing set rather than our assumptions about it,
+# and it needs the real binary — so it runs on this leg and nowhere
+# else. A file this list does not name is a file this job never sees,
+# which would leave the test existing and never once run.
+경로	notify-macos	scripts/test-notify-title-oracle.sh
+# The banner click handler's accessibility helper is compiled from Swift
+# on first use, and only a darwin host has the compiler and the
+# frameworks it links; its source sits under the orchestrator glob above.
+경로	notify-macos	scripts/test-notify-focus-ax.sh
+# The chain-equivalence harness runs the frozen reference against the
+# candidate under a UTF-8 locale, which is the configuration the driver
+# deliberately runs in, so its verdict is only meaningful on a leg that
+# has one. The same reasoning as the comment above applies with the
+# divergence reversed: this leg is the one that already had the locale,
+# and the list is what decides whether it ever looks.
+경로	notify-macos	scripts/test-gate-chain-equiv.sh
+경로	notify-macos	tests/fixtures/gate-chain-equiv/**
+# The gate suite's advisory-lock section and the Hangul-date fingerprint
+# assertions check something only on this host, and both suites source
+# the shared fixture library, so the library is named with them.
+경로	notify-macos	scripts/test-gate.sh
+경로	notify-macos	scripts/test-liveness-agreement.sh
+경로	notify-macos	scripts/run-fixture.sh
+경로	notify-macos	scripts/wait-fixture.sh
+경로	notify-macos	scripts/target-guard-fixtures.sh
+# Every suite on this leg runs under the per-suite wrapper, the make step
+# is armed by the sourced step guard, and the wrapper's own suite checks
+# both on the host they were written for. The step guard is sourced from
+# the `run:` block, which the keepset lint does not follow, so this entry
+# is justified by the wrapper suite naming its path rather than by the
+# workflow; dropping it would not be caught by the lint.
+경로	notify-macos	scripts/suite-guard.sh
+경로	notify-macos	scripts/ci-step-guard.sh
+경로	notify-macos	scripts/test-suite-guard.sh
+경로	notify-macos	tests/fixtures/active-notify-lifecycle/**
+경로	notify-macos	tests/fixtures/active-notify-hooks/**
+경로	notify-macos	tests/fixtures/lint-bash-portability/**
+경로	notify-macos	.github/workflows/notify-macos.yml
+경로	notify-macos	Makefile
