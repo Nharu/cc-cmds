@@ -43,6 +43,16 @@
   var tz = null;
   // Wall-clock millis of the last successful fetch, for the stale line.
   var lastOk = null;
+  // What the screen says about the server: "ok", "offline" (no answer at all) or
+  // "server" (an error answer while a list or run page drawn earlier stays up).
+  var connState = "ok";
+  // A list or run page drawn from a good answer is on screen; an error screen
+  // that replaced it clears this.
+  var haveShown = false;
+  // The note shown where a navigation was refused while the server is away.
+  var blockedBox = null;
+  var blockedTimer = null;
+  var BLOCKED_MS = 4000;
   // A <details> the reader turned away from how it is drawn by default, by its
   // data-key. The keys carry text from the response, hence a Map.
   var flipped = new Map();
@@ -306,20 +316,81 @@
     if (offline) { offline.hidden = true; offline.replaceChildren(); }
   }
 
-  function showOffline(detail) {
+  // The notice line under the band. Each retry draws it again, which is what
+  // moves the seconds since the last good answer; `status` is the HTTP code of a
+  // server error and absent when the server did not answer.
+  function showOffline(status) {
     if (!offline) return;
-    var period = detail ? 3 : 5;
+    var server = status != null;
     var since = lastOk != null ? Math.round((Date.now() - lastOk) / 1000) : null;
+    offline.className = server ? "offline is-server" : "offline";
+    offline.setAttribute("role", server ? "status" : "alert");
     offline.replaceChildren(
-      el("div", { cls: "err", role: "alert" },
-        ico("i-warn", "ico-lg"),
-        el("div", null,
-          el("b", { text: "대시보드 서버에 연결할 수 없습니다" }),
-          el("p", { cls: "num", text: location.host + " 이 응답하지 않습니다. " + period + "초마다 다시 시도하고 있습니다. 서버가 유휴 종료됐다면 /cc-cmds:dashboard 로 다시 띄울 수 있습니다." }),
-          el("button", { type: "button", cls: "btn btn-primary", onclick: function () { refresh(false); } }, ico("i-refresh"), "지금 다시 시도"))),
-      lastOk != null && tz ? el("div", { cls: "stale num" }, ico("i-clock", "ico-sm"),
-        (detail ? "화면의 값은 " : "아래 목록은 ") + fmtHMS(lastOk / 1000) + " 에 받은 것입니다 · " + since + "초 지남") : null);
+      ico("i-warn"),
+      el("b", { cls: "num", text: server ? "서버가 " + status + " 로 답했습니다 · 다시 시도 중" : "대시보드 서버에 연결할 수 없습니다" }),
+      lastOk != null && tz ? el("span", { cls: "got num", text: fmtHMS(lastOk / 1000) + " 에 받은 값 · " + since + "초 지남" }) : null,
+      el("button", { type: "button", cls: "retry", onclick: function () { refresh(false); } }, ico("i-refresh", "ico-sm"), "지금 다시 시도"));
     offline.hidden = false;
+  }
+
+  // The one place the connection state changes, so the chip, the notice line,
+  // the dimming of the page and the blocking of navigation never disagree.
+  function setState(state, detail, status) {
+    connState = state;
+    document.body.classList.toggle("is-offline", state === "offline");
+    document.body.classList.toggle("is-server-error", state === "server");
+    if (state !== "offline") hideBlocked();
+    if (state === "ok") {
+      setConn(true, detail);
+      hideOffline();
+      return;
+    }
+    var conn = document.getElementById("conn");
+    if (state === "offline") setConn(false, detail);
+    else if (conn) {
+      conn.className = "conn is-err";
+      conn.replaceChildren(ico("i-warn", "ico-sm"), "서버 오류");
+    }
+    showOffline(state === "server" ? status : null);
+  }
+
+  // A small note under what was pressed, outside the page's flow so it moves
+  // nothing; it goes after a few seconds, on scroll, or when the server is back.
+  function showBlocked(anchor, text) {
+    hideBlocked();
+    var box = el("div", { cls: "blocked", role: "status" }, ico("i-info"), text);
+    var rect = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : null;
+    box.style.top = ((rect ? rect.bottom : 0) + window.scrollY) + "px";
+    box.style.left = ((rect ? rect.left : 0) + window.scrollX) + "px";
+    document.body.appendChild(box);
+    blockedBox = box;
+    blockedTimer = setTimeout(hideBlocked, BLOCKED_MS);
+    window.addEventListener("scroll", hideBlocked, { passive: true });
+  }
+
+  function hideBlocked() {
+    if (!blockedBox) return;
+    clearTimeout(blockedTimer);
+    window.removeEventListener("scroll", hideBlocked, { passive: true });
+    blockedBox.remove();
+    blockedBox = null;
+  }
+
+  // While the server cannot be reached, a link to another page of this dashboard
+  // would open a page that cannot load. A link to another site (a PR) and a hash
+  // link within this page still work. A new tab asks the same server, so a
+  // modified or middle click is refused too.
+  function blockLink(e) {
+    if (connState !== "offline") return;
+    var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a) return;
+    var u;
+    try { u = new URL(a.getAttribute("href"), location.href); } catch (err) { return; }
+    if (u.origin !== location.origin) return;
+    if (u.pathname === location.pathname && u.search === location.search) return;
+    e.preventDefault();
+    e.stopPropagation();
+    showBlocked(a, "서버에 연결할 수 없어 열 수 없습니다");
   }
 
   // -------------------------------------------------------------- loading
@@ -496,7 +567,15 @@
 
   // Every way of changing the list's filters: the address is replaced, never
   // pushed, so Back leaves the dashboard rather than stepping through filters.
-  function setView(patch) {
+  // While the server cannot be reached the view stays as it is, so the list on
+  // screen and the filters shown never part; `from` is the control pressed.
+  function setView(patch, from) {
+    if (connState === "offline") {
+      var sel = document.getElementById("repo-sel");
+      if (sel) sel.value = view.base;
+      showBlocked(from || document.activeElement, "서버에 연결할 수 없어 필터를 바꿀 수 없습니다");
+      return;
+    }
     Object.keys(patch).forEach(function (k) { view[k] = patch[k]; });
     var href = listHref();
     replaceAddress(href);
@@ -671,7 +750,7 @@
     var seg = el("div", { cls: "seg", role: "group", "aria-label": "기간" });
     PERIODS.forEach(function (p) {
       seg.appendChild(el("button", { type: "button", "aria-pressed": view.days === p[0] ? "true" : "false", text: p[1], "data-fk": "days-" + p[0],
-        onclick: function () { setView({ days: p[0] }); } }));
+        onclick: function (e) { setView({ days: p[0] }, e.currentTarget); } }));
     });
     box.appendChild(seg);
 
@@ -681,7 +760,7 @@
       onmousedown: function () { selectHeldUntil = Date.now() + SELECT_HOLD_MS; },
       onkeydown: function (e) { selectHeldUntil = e.key === "Escape" ? 0 : Date.now() + SELECT_HOLD_MS; },
       onblur: function () { selectHeldUntil = 0; },
-      onchange: function (e) { selectHeldUntil = 0; setView({ base: e.target.value }); } });
+      onchange: function (e) { selectHeldUntil = 0; setView({ base: e.target.value }, e.target); } });
     if (bases.length <= 1) {
       sel.appendChild(el("option", { value: "", text: bases.length ? bases[0] + " (하나뿐)" : "레포 없음" }));
       sel.setAttribute("disabled", "");
@@ -699,11 +778,11 @@
     var hiddenExp = d.hidden_experiment || 0;
     box.appendChild(switchBtn("exp", view.exp, "i-flask", "실험 런 보기",
       view.exp ? shownExp + "건 표시 중" : (hiddenExp ? "숨긴 " + hiddenExp : "숨긴 실험 런 없음"),
-      !view.exp && !hiddenExp, function () { setView({ exp: !view.exp }); }));
+      !view.exp && !hiddenExp, function (e) { setView({ exp: !view.exp }, e.currentTarget); }));
     var hiddenDead = d.hidden || 0;
     box.appendChild(switchBtn("dead", view.dead, "i-archive", "버려진 런 보기",
       view.dead ? dead.length + "건 표시 중" : (hiddenDead ? "숨긴 " + hiddenDead : "숨긴 버려진 런 없음"),
-      !view.dead && !hiddenDead, function () { setView({ dead: !view.dead }); }));
+      !view.dead && !hiddenDead, function (e) { setView({ dead: !view.dead }, e.currentTarget); }));
 
     var total = runs.length + hiddenDead + hiddenExp;
     box.appendChild(el("span", { cls: "shown num" }, total + "건 중 ", el("b", { text: String(runs.length) }), "건 표시"));
@@ -730,7 +809,7 @@
       el("b", { text: view.days === "all" ? "보일 런이 없습니다" : "최근 " + periodLabel() + "에 끝나거나 도는 런이 없습니다" }),
       el("span", { cls: "num", text: parts.length ? parts.join(" · ") + "이 있습니다." : "숨긴 런도 없습니다." }),
       wider ? el("button", { type: "button", cls: "btn", text: "기간 " + wider[1] + "로 넓히기", "data-fk": "widen",
-        onclick: function () { setView({ days: wider[0] }); } }) : null);
+        onclick: function (e) { setView({ days: wider[0] }, e.currentTarget); } }) : null);
   }
 
   function groupHead(icon, id, title, sub, count) {
@@ -1805,14 +1884,20 @@
       if (seq !== refreshSeq || res.aborted) return;
       if (!r.run && url !== listURL()) return;
       if (res.offline) {
-        setConn(false, !!r.run);
-        showOffline(!!r.run);
+        setState("offline", !!r.run);
         schedule(period);
         return;
       }
-      setConn(true, !!r.run);
-      hideOffline();
       if (res.error) {
+        // A page drawn from a good answer stays up through a server error, and
+        // the time it was received stays the time of that answer. Only a first
+        // load and a run that is gone (404) put an error screen in its place.
+        if (haveShown && !(r.run && res.error === 404)) {
+          setState("server", !!r.run, res.error);
+          schedule(period);
+          return;
+        }
+        setState("ok", !!r.run);
         // A passing server error waits behind a live selection like any redraw.
         if (app.getAttribute("data-url") === url && readerBusy()) {
           redrawOwed = true;
@@ -1821,6 +1906,7 @@
           lastOk = Date.now();
           redraw(function () { app.replaceChildren(r.run ? detailError(r.run, res.error) : listError(res.error)); });
           app.removeAttribute("data-url");
+          haveShown = false;
           redrawOwed = false;
           pendingShown = false;
           setFresh(lastOk);
@@ -1828,6 +1914,7 @@
         schedule(period);
         return;
       }
+      setState("ok", !!r.run);
       var d = res.data;
       setTz(d.tz_offset_s, d.tz_label);
       var sameView = app.getAttribute("data-url") === url;
@@ -1841,6 +1928,7 @@
         } else {
           redraw(function () { if (r.run) renderDetail(d); else renderList(d); });
           app.setAttribute("data-url", url);
+          haveShown = true;
           redrawOwed = false;
           pendingShown = false;
           if (!r.run && restorePending) {
@@ -1883,6 +1971,8 @@
   }
 
   bootList();
+  document.addEventListener("click", blockLink, true);
+  document.addEventListener("auxclick", blockLink, true);
   window.addEventListener("scroll", function () {
     if (route().run || restorePending) return;
     clearTimeout(scrollTimer);
