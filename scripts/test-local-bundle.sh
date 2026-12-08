@@ -17,11 +17,12 @@
 #   - The meta suite's four classes are mutated together and run once, and each
 #     class is asserted by its own FAIL line rather than by the exit status, so
 #     one class cannot stand in for another.
-#   - Then the wiring: `make -n check-cheap` carries all three components and no
+#   - Then the wiring: `make -n check-cheap` carries all its components and no
 #     prefix that swallows a failure, and one `make check-cheap` on a mutated
-#     mirror ends non-zero. The mutation used there is the keepset one, whose
-#     component runs last, so a recipe that stopped early or ignored the last
-#     status would pass on it.
+#     mirror ends non-zero. The mutation used there is the keepset one, which
+#     the last two components (the keepset lint and the path list check) both
+#     fail on, so a recipe that stopped early or ignored the last status would
+#     pass on it.
 #   - Last, the targets that put the bundle in front of a push: `check-push`,
 #     `check-push-verify`, `check-items` (one call, not in `check`) and the
 #     self-tests that `test` and `test-rest` run.
@@ -172,20 +173,22 @@ restore plugins/cc-cmds/orchestrator/feed.sh
 restore plugins/cc-cmds/skills/autopilot/references/router-lead-copy.md
 
 # --- keepset: one glob dropped from the darwin leg's filter ------------------
-if mut_drop_line .github/workflows/notify-macos.yml "      - 'scripts/test-gate.sh'"; then
+# The filter is the notify-macos rows of the shared path list.
+if mut_drop_line scripts/ci-paths.tsv "$(printf '경로\tnotify-macos\tscripts/test-gate.sh')"; then
   rc=$(run_keepset)
-  if [ "$rc" != "0" ]; then ok "keepset: paths 에서 글로브 하나를 지운 워크플로를 keepset 린트가 잡는다"; else bad "keepset 변이" "rc=0"; fi
+  if [ "$rc" != "0" ]; then ok "keepset: 경로 목록에서 notify-macos 글로브 하나를 지운 거울을 keepset 린트가 잡는다"; else bad "keepset 변이" "rc=0"; fi
   # --- the whole bundle on that mutant: the last component's failure surfaces
   ( cd "$MIRROR" && make check-cheap ) > "$ROOT/out" 2>&1; rc=$?
   if [ "$rc" != "0" ]; then ok "변이 하나를 넣은 거울에서 make check-cheap 이 0 아닌 값으로 끝난다"; else bad "make check-cheap 변이" "rc=0"; fi
 fi
-restore .github/workflows/notify-macos.yml
+restore scripts/ci-paths.tsv
 
-# --- the recipe: three components, nothing that swallows a failure -----------
+# --- the recipe: its components, nothing that swallows a failure -------------
 dry=$(cd "$repo_root" && make -n check-cheap 2>&1)
 for comp in 'bash scripts/test-gate.sh --sections 0a,0b,0c,0d' \
             'bash scripts/test-meta-invariants.sh' \
-            'bash scripts/lint-macos-keepset-paths.sh'; do
+            'bash scripts/lint-macos-keepset-paths.sh' \
+            'bash scripts/ci-paths.sh check'; do
   if [ "$(printf '%s\n' "$dry" | grep -cxF -- "$comp" || true)" -ge 1 ]; then ok "make -n check-cheap 이 「${comp}」 를 담는다"; else bad "check-cheap 부품" "「${comp}」 가 없다: $dry"; fi
 done
 if [ "$(printf '%s\n' "$dry" | grep -cE '\|\| *(true|:)' || true)" = "0" ]; then ok "make -n check-cheap 에 실패를 삼키는 || true 가 없다"; else bad "check-cheap 삼킴" "$dry"; fi

@@ -3,8 +3,8 @@
 #
 # THE FIXTURES ARE BUILT UNDER `mktemp -d`, NOT COMMITTED. The change that adds
 # this lint declares its own two files and no fixture tree, so each case is a
-# miniature repository written at run time — a workflow, a Makefile and the
-# scripts those two point at — and `git add`ed so the lint enumerates it the way
+# miniature repository written at run time — a path list, a workflow, a
+# Makefile and the scripts those point at — and `git add`ed so the lint enumerates it the way
 # it enumerates the real tree. The unit has to be that large because what is
 # under test is the relation between the three. `KEEPSET_ROOT` and
 # `KEEPSET_WORKFLOW` are the overrides that make it possible.
@@ -55,9 +55,11 @@ Makefile"
 RUN_LINE='make -j"$(sysctl -n hw.ncpu)" narrow'
 
 mk_repo() {
-  # mk_repo <dir> <globs> <push: alias|none> <run-line> <extra-recipe> <extra-suite> [wrap]
+  # mk_repo <dir> <globs> <rows: list|none> <run-line> <extra-recipe> <extra-suite> [wrap]
   #
-  # <run-line> empty writes no `make` step. <extra-recipe> is appended to the
+  # `list` writes <globs> as the notify-macos rows of scripts/ci-paths.tsv;
+  # `none` writes them under another workflow, so the list has no notify-macos
+  # row. <run-line> empty writes no `make` step. <extra-recipe> is appended to the
   # section-selecting recipe. <extra-suite> joins the suite list. `wrap` runs
   # every recipe under `scripts/suite-guard.sh`, and arms the make step with a
   # sourced line the way the real workflow does: `scripts/step-arm.sh` is also
@@ -96,16 +98,21 @@ mk_repo() {
     if [[ -n "$extra_recipe" ]]; then printf '\t%s\n' "$extra_recipe"; fi
   } > "$dir/Makefile"
 
+  local wf=notify-macos
+  [[ "$push" == "list" ]] || wf=other
   {
-    printf 'name: w\n\non:\n  pull_request:\n    paths: &p\n'
+    printf '# 픽스처 목록\n\n'
+    printf '문맥\t%s\t%s-required\n' "$wf" "$wf"
     while IFS= read -r g; do
       [[ -n "$g" ]] || continue
-      printf "      - '%s'\n" "$g"
+      printf '경로\t%s\t%s\n' "$wf" "$g"
     done <<EOF
 $globs
 EOF
-    printf '  push:\n    branches:\n      - master\n'
-    if [[ "$push" == "alias" ]]; then printf '    paths: *p\n'; fi
+  } > "$dir/scripts/ci-paths.tsv"
+
+  {
+    printf 'name: w\n\non:\n  pull_request:\n  push:\n    branches:\n      - master\n'
     printf '\njobs:\n  j:\n    runs-on: macos-latest\n    steps:\n'
     printf '      - uses: actions/checkout@v4\n'
     printf '      - run: brew install yq\n'
@@ -170,55 +177,55 @@ without() {
 }
 
 # OK — a kept suite matched only by a directory glob, a sourced file behind a
-# `$var/` prefix, a file literal and a directory literal that justify their
-# globs, and the push trigger reusing the pull_request anchor.
-mk_repo "$WORK/ok" "$BASE_GLOBS" alias "$RUN_LINE" "" ""
+# `$var/` prefix, and a file literal and a directory literal that justify their
+# globs, all read from the list's notify-macos rows.
+mk_repo "$WORK/ok" "$BASE_GLOBS" list "$RUN_LINE" "" ""
 run_case "OK-glob-match-closure-and-anchor" 0 "$WORK/ok" ""
 
 # FAIL — the kept suite under `pkg/` is no longer matched by anything.
-mk_repo "$WORK/deficit-suite" "$(without 'pkg/**')" alias "$RUN_LINE" "" ""
+mk_repo "$WORK/deficit-suite" "$(without 'pkg/**')" list "$RUN_LINE" "" ""
 run_case "FAIL-deficit-kept-suite" 1 "$WORK/deficit-suite" "부족|pkg/sub/test-b.sh"
 
 # FAIL — the file a kept suite sources is not matched. The suite itself still is,
 # which is exactly why the closure has to be followed.
-mk_repo "$WORK/deficit-closure" "$(without 'scripts/lib.sh')" alias "$RUN_LINE" "" ""
+mk_repo "$WORK/deficit-closure" "$(without 'scripts/lib.sh')" list "$RUN_LINE" "" ""
 run_case "FAIL-deficit-sourced-file" 1 "$WORK/deficit-closure" "부족|scripts/lib.sh"
 
 # FAIL — a glob whose only match nothing on the leg runs, sources or names.
 mk_repo "$WORK/surplus" "$BASE_GLOBS
-docs-x/unused.sh" alias "$RUN_LINE" "" ""
+docs-x/unused.sh" list "$RUN_LINE" "" ""
 run_case "FAIL-surplus-unreferenced" 1 "$WORK/surplus" "잉여|docs-x/unused.sh"
 
 # FAIL — a glob that matches no tracked file at all.
 mk_repo "$WORK/dead" "$BASE_GLOBS
-nowhere/**" alias "$RUN_LINE" "" ""
+nowhere/**" list "$RUN_LINE" "" ""
 run_case "FAIL-dead-glob" 1 "$WORK/dead" "죽은 글로브|nowhere/**"
 
 # FAIL — `*` does not cross `/`, so `pkg/*` covers nothing under `pkg/sub/`.
 # A matcher that let it cross would report this tree clean.
 mk_repo "$WORK/star" "$(without 'pkg/**')
-pkg/*" alias "$RUN_LINE" "" ""
+pkg/*" list "$RUN_LINE" "" ""
 run_case "FAIL-star-stays-in-segment" 1 "$WORK/star" "부족|pkg/sub/test-b.sh
 죽은 글로브|pkg/*"
 
 # FAIL — a recipe runs a path that is not a tracked file.
-mk_repo "$WORK/untracked" "$BASE_GLOBS" alias "$RUN_LINE" "" " scripts/missing.sh"
+mk_repo "$WORK/untracked" "$BASE_GLOBS" list "$RUN_LINE" "" " scripts/missing.sh"
 run_case "FAIL-untracked-recipe-path" 1 "$WORK/untracked" "실행 집합|scripts/missing.sh"
 
 # ERR — no `run: make` line, so there is no execution side to compare.
-mk_repo "$WORK/nomake" "$BASE_GLOBS" alias "" "" ""
+mk_repo "$WORK/nomake" "$BASE_GLOBS" list "" "" ""
 run_case "ERR-no-make-line" 2 "$WORK/nomake" ""
 
 # ERR — a recipe line that is not `bash <path>`; the lint cannot say what it runs.
-mk_repo "$WORK/shape" "$BASE_GLOBS" alias "$RUN_LINE" "echo not-a-suite" ""
+mk_repo "$WORK/shape" "$BASE_GLOBS" list "$RUN_LINE" "echo not-a-suite" ""
 run_case "ERR-unreadable-recipe-line" 2 "$WORK/shape" ""
 
-# ERR — the push event carries no `paths`, so the job starts on every push.
+# ERR — the list carries no notify-macos row, so there is no filter to compare.
 mk_repo "$WORK/nopaths" "$BASE_GLOBS" none "$RUN_LINE" "" ""
-run_case "ERR-event-without-paths" 2 "$WORK/nopaths" ""
+run_case "ERR-list-without-notify-macos-rows" 2 "$WORK/nopaths" ""
 
 # ERR — the last word of the `make` line is a flag, not a target.
-mk_repo "$WORK/notarget" "$BASE_GLOBS" alias 'make -k' "" ""
+mk_repo "$WORK/notarget" "$BASE_GLOBS" list 'make -k' "" ""
 run_case "ERR-make-line-without-target" 2 "$WORK/notarget" ""
 
 # --- the per-suite wrapper form ---------------------------------------------
@@ -231,31 +238,31 @@ scripts/step-arm.sh"
 
 # OK — the suite under the wrapper is read as the suite, the wrapper counts as
 # run, and the sourced arming file is kept because the suite names its path.
-mk_repo "$WORK/wrap-ok" "$WRAP_GLOBS" alias "$RUN_LINE" "" "" wrap
+mk_repo "$WORK/wrap-ok" "$WRAP_GLOBS" list "$RUN_LINE" "" "" wrap
 run_case "OK-wrapper-reads-suite-and-wrapper" 0 "$WORK/wrap-ok" ""
 
 # FAIL — the wrapper runs on every recipe, so a filter without it is short.
 mk_repo "$WORK/wrap-deficit" "$(printf '%s\n' "$WRAP_GLOBS" | grep -vFx 'scripts/suite-guard.sh')" \
-  alias "$RUN_LINE" "" "" wrap
+  list "$RUN_LINE" "" "" wrap
 run_case "FAIL-wrapper-deficit-wrapper" 1 "$WORK/wrap-deficit" "부족|scripts/suite-guard.sh"
 
 # FAIL — the path after the wrapper is the suite, and it is still required.
 mk_repo "$WORK/wrap-suite" "$(printf '%s\n' "$WRAP_GLOBS" | grep -vFx 'pkg/**')" \
-  alias "$RUN_LINE" "" "" wrap
+  list "$RUN_LINE" "" "" wrap
 run_case "FAIL-wrapper-deficit-suite" 1 "$WORK/wrap-suite" "부족|pkg/sub/test-b.sh"
 
 # FAIL — a file only the workflow's `run:` block names justifies nothing: the
 # surplus rule is unchanged under the wrapper.
 mk_repo "$WORK/wrap-wfonly" "$WRAP_GLOBS
-scripts/wf-only.sh" alias "$RUN_LINE" "" "" wrap
+scripts/wf-only.sh" list "$RUN_LINE" "" "" wrap
 run_case "FAIL-wrapper-workflow-only-surplus" 1 "$WORK/wrap-wfonly" "잉여|scripts/wf-only.sh"
 
 # ERR — the wrapper with no suite after it says nothing about what runs.
-mk_repo "$WORK/wrap-bare" "$WRAP_GLOBS" alias "$RUN_LINE" "bash scripts/suite-guard.sh" "" wrap
+mk_repo "$WORK/wrap-bare" "$WRAP_GLOBS" list "$RUN_LINE" "bash scripts/suite-guard.sh" "" wrap
 run_case "ERR-wrapper-without-suite" 2 "$WORK/wrap-bare" ""
 
 # ERR — a recipe that is neither the wrapped form nor `bash <path>`.
-mk_repo "$WORK/wrap-shape" "$WRAP_GLOBS" alias "$RUN_LINE" "sh scripts/test-a.sh" "" wrap
+mk_repo "$WORK/wrap-shape" "$WRAP_GLOBS" list "$RUN_LINE" "sh scripts/test-a.sh" "" wrap
 run_case "ERR-wrapper-other-shape" 2 "$WORK/wrap-shape" ""
 
 # --- sweep-wide checks ------------------------------------------------------

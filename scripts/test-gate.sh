@@ -8726,6 +8726,7 @@ mkdir -p "$chg_r/scripts" "$chg_r/.github/workflows"
 cp "$chg_suite" "$repo_root/scripts/gate-select.sh" "$repo_root/scripts/_yq-preflight.sh" \
   "$repo_root/scripts/wait-fixture.sh" "$chg_r/scripts/"
 cp "$repo_root/.github/workflows/gate.yml" "$chg_r/.github/workflows/"
+cp "$repo_root/scripts/ci-paths.tsv" "$repo_root/scripts/ci-paths.sh" "$chg_r/scripts/"
 chg_git() { ( cd "$chg_r" && git -c user.name=test-gate -c user.email=test-gate@localhost -c commit.gpgsign=false "$@" ); }
 if chg_git init -q > /dev/null 2>&1 && chg_git add -A && chg_git commit -q -m base > /dev/null 2>&1 \
    && chg_git branch -M master && chg_git checkout -q -b work; then

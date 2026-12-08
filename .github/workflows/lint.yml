@@ -1,16 +1,11 @@
 name: lint
 
+# EVERY PULL REQUEST STARTS THIS WORKFLOW. Which paths make it do anything is
+# the `lint` rows of scripts/ci-paths.tsv, read by the `changes` job below: a
+# path filter here would skip the whole workflow and leave `lint-required`
+# pending, which blocks a merge once that check is required.
 on:
   pull_request:
-    paths:
-      - 'plugins/cc-cmds/skills/**'
-      - 'plugins/cc-cmds/orchestrator/**'
-      - 'plugins/cc-cmds/hooks/**'
-      - 'scripts/**'
-      - 'tests/fixtures/**'
-      - 'README.md'
-      - 'Makefile'
-      - '.github/workflows/lint.yml'
   push:
     branches:
       - master
@@ -33,7 +28,39 @@ permissions:
   actions: read
 
 jobs:
+  # WHETHER THIS RUN DOES ANYTHING. A pull request checks out its merge commit,
+  # whose first parent is the base tip, and asks scripts/ci-paths.sh whether a
+  # changed path matches the list's `lint` patterns: exit 1 is `run=false`,
+  # and a match or a list it cannot judge (exit 0 or 2) is `run=true`. Any
+  # other event runs.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.match.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - name: Match the changed paths against the list
+        id: match
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rc=0
+          bash scripts/ci-paths.sh match lint 'HEAD^1' HEAD || rc=$?
+          if [ "$rc" = "1" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   lint-and-readme:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +124,8 @@ jobs:
   # would read as green. A step that reaches its `timeout-minutes` while the job
   # is still running is marked failed by the runner, and so is its job.
   rest-tests:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -160,8 +189,8 @@ jobs:
   # whatever the shards did, and skips the increment check unless every shard
   # was green and left its time: a cut-short sum is not a measurement.
   rest-duration:
-    needs: rest-tests
-    if: always()
+    needs: [changes, rest-tests]
+    if: always() && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -204,3 +233,24 @@ jobs:
         with:
           name: ci-duration-lint-rest-tests
           path: ${{ runner.temp }}/ci-duration-lint-rest-tests/
+
+  # THE ONE CHECK THAT SPEAKS FOR THIS WORKFLOW. Its key and name are the
+  # `문맥` row of scripts/ci-paths.tsv, which `ci-paths.sh check` holds to this
+  # file. It always runs and fails when a job it needs failed or was
+  # cancelled; jobs skipped because the change does not reach them pass it.
+  lint-required:
+    name: lint-required
+    needs: [changes, lint-and-readme, rest-tests, rest-duration]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job this run needed passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key)\t\(.value.result)"'
+          bad=$(printf '%s' "$NEEDS" | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(",")')
+          if [ -n "$bad" ]; then
+            echo "::error::실패하거나 취소된 잡: $bad"
+            exit 1
+          fi

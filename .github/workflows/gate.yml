@@ -73,10 +73,13 @@ name: gate
 # without measured times to place by, a change to a section fails here rather
 # than going unchecked.
 #
-# THE FILTER NAMES THIS FILE. Without that line the workflow is absent from the
-# pull request that introduces it, so its check names never render and there is
-# no green run to harvest them from — the branch protection would then be
-# pointed at contexts that do not exist, which requires nothing at all.
+# EVERY PULL REQUEST STARTS THIS WORKFLOW; THE LIST DECIDES WHETHER IT RUNS.
+# The paths that reach the gate are the `gate` rows of scripts/ci-paths.tsv,
+# and the `changes` job asks scripts/ci-paths.sh about them. A path filter on
+# the trigger would skip the whole workflow and leave `gate-required` pending,
+# which blocks a merge once that check is required; a job skipped on a
+# condition reports instead. The list names this file, so the pull request
+# that changes it runs it.
 #
 # THE RUNNER IMAGE IS NAMED, NOT `ubuntu-latest`. When `ubuntu-latest` moved
 # to Ubuntu 26.04, whose default coreutils are the Rust rewrite, dispatch paths
@@ -86,19 +89,6 @@ name: gate
 # to a newer one is a change of its own, with the suite made to pass there.
 on:
   pull_request:
-    paths:
-      - 'scripts/test-gate.sh'
-      - 'scripts/gate-select.sh'
-      - 'scripts/gate-full.sh'
-      - 'scripts/gate-shard.sh'
-      - 'scripts/gate-timing.sh'
-      - 'scripts/gate-timing.tsv'
-      - 'scripts/gate-isolation.sh'
-      - 'scripts/ci-duration.sh'
-      - 'scripts/ci-duration-budget.tsv'
-      - 'plugins/cc-cmds/orchestrator/**'
-      - 'Makefile'
-      - '.github/workflows/gate.yml'
   # Every four hours, off the hour. A round whose master did not move since the
   # last whole run ends in `gate-plan` with nothing run.
   schedule:
@@ -120,6 +110,36 @@ permissions:
   actions: read
 
 jobs:
+  # WHETHER THIS RUN DOES ANYTHING. A pull request checks out its merge commit,
+  # whose first parent is the base tip, and asks scripts/ci-paths.sh whether a
+  # changed path matches the list's `gate` patterns: exit 1 is `run=false`,
+  # and a match or a list it cannot judge (exit 0 or 2) is `run=true`. Any
+  # other event runs, and `gate-plan` then decides whether a round is due.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.match.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - name: Match the changed paths against the list
+        id: match
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rc=0
+          bash scripts/ci-paths.sh match gate 'HEAD^1' HEAD || rc=$?
+          if [ "$rc" = "1" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # The one place the partition is made. The source is said in the summary —
   # `artifact <run id> ...` (every run the median was taken over, newest
   # first) or `lines` — with the age of the newest run and the
@@ -142,7 +162,12 @@ jobs:
   # narrowed table may hold fewer of than K — `runners` and `lanes` what the
   # shard target needs to agree with it, `extra` is E and `work` is how many
   # rows carry isolation work, which `gate-isolation` must get back.
+  #
+  # A pull request the list does not reach skips this job, and every job
+  # chained behind it is skipped with it.
   gate-plan:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -599,8 +624,8 @@ jobs:
   # timing and the duration window the next runs read, and only a whole run's
   # sum is judged.
   gate-report:
-    needs: [gate-plan, gate-shards]
-    if: always() && needs.gate-plan.outputs.run != '0'
+    needs: [changes, gate-plan, gate-shards]
+    if: always() && needs.changes.outputs.run == 'true' && needs.gate-plan.outputs.run != '0'
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -747,8 +772,8 @@ jobs:
   # nothing to receive, and the job passes on an empty result without asking
   # how a download of no artifact ends.
   gate-isolation:
-    needs: [gate-plan, gate-shards]
-    if: always() && needs.gate-plan.result == 'success' && needs.gate-plan.outputs.run != '0'
+    needs: [changes, gate-plan, gate-shards]
+    if: always() && needs.changes.outputs.run == 'true' && needs.gate-plan.result == 'success' && needs.gate-plan.outputs.run != '0'
     runs-on: ubuntu-24.04
     env:
       WORK: ${{ needs.gate-plan.outputs.work }}
@@ -809,9 +834,10 @@ jobs:
   # master: a `workflow_dispatch` from a branch never opens or closes master's
   # issue. The full history is fetched because the candidates are the
   # first-parent merges since the last whole success and their first parents,
-  # and yq is installed because the selector run on each merge needs it — a
-  # selector that cannot decide reads as the whole suite and makes every merge
-  # a candidate. Naming one permission at job level sets every unnamed one to
+  # and yq is installed as in `gate-plan`, so the selector run on each merge
+  # has the tools a pull request run had — a selector that cannot decide reads
+  # as the whole suite and makes every merge a candidate. A merge older than
+  # scripts/ci-paths.tsv has no list, so the selector cannot decide on it. Naming one permission at job level sets every unnamed one to
   # `none`, so all three are written.
   gate-full-report:
     needs: [gate-plan, gate-shards, shard-coverage, gate-report, gate-isolation]
@@ -852,3 +878,26 @@ jobs:
             --coverage "${{ needs.shard-coverage.result }}" \
             --report "${{ needs.gate-report.result }}" \
             --plan-dir "$RUNNER_TEMP/plan" --results-dir "$RUNNER_TEMP/results"
+
+  # THE ONE CHECK THAT SPEAKS FOR THIS WORKFLOW. Its key and name are the
+  # `문맥` row of scripts/ci-paths.tsv, which `ci-paths.sh check` holds to this
+  # file. It always runs and fails when a job it needs failed or was
+  # cancelled; jobs skipped because the change does not reach them, or because
+  # the plan selected no section, pass it. `gate-full-report` is not among them:
+  # it never runs on a pull request.
+  gate-required:
+    name: gate-required
+    needs: [changes, gate-plan, gate-shards, shard-coverage, gate-report, gate-isolation]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job this run needed passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key)\t\(.value.result)"'
+          bad=$(printf '%s' "$NEEDS" | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(",")')
+          if [ -n "$bad" ]; then
+            echo "::error::실패하거나 취소된 잡: $bad"
+            exit 1
+          fi

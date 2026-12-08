@@ -61,6 +61,7 @@ lint:
 	bash scripts/lint-approval-answer-provenance.sh
 	bash scripts/lint-reap-retention.sh
 	bash scripts/lint-macos-keepset-paths.sh
+	bash scripts/ci-paths.sh check
 	bash scripts/lint-recovery-interlock-pins.sh
 	bash scripts/lint-checkpoint-round-scope.sh
 	bash scripts/lint-harness-global-collisions.sh
@@ -169,7 +170,8 @@ check:
 # The repository-wide checks that read files and paths and nothing else, bundled
 # so a stage that ran only the axis it changed can still run them: the gate
 # suite's four static sections, the static invariants moved out of four large
-# suites, and the darwin leg's keepset lint. Each line is a component that must
+# suites, the darwin leg's keepset lint, and the check that the path list and
+# the workflows agree. Each line is a component that must
 # fail the target on its own defect, so no line carries a prefix or a `|| true`
 # that would swallow it — scripts/test-local-bundle.sh asserts both. Not part of
 # `check`: `check-push` runs it once on the committed tree before push.
@@ -177,6 +179,7 @@ check-cheap:
 	bash scripts/test-gate.sh --sections 0a,0b,0c,0d
 	bash scripts/test-meta-invariants.sh
 	bash scripts/lint-macos-keepset-paths.sh
+	bash scripts/ci-paths.sh check
 
 # Check the committed HEAD once in a clean clone before push, and stamp its tree
 # on a pass; `check-push-verify` answers whether HEAD's tree carries a stamp. In
@@ -493,6 +496,7 @@ LINT_TESTS := \
 	scripts/test-lint-recovery-interlock-pins.sh \
 	scripts/test-lint-ci-scope-binding.sh \
 	scripts/test-lint-macos-keepset-paths.sh \
+	scripts/test-ci-paths.sh \
 	scripts/test-lint-harness-global-collisions.sh \
 	tests/fixtures/lint-gate-banner-fields/run.sh \
 	scripts/test-gate-oracle.sh \
@@ -1023,10 +1027,11 @@ test-darwin: test-active-notify test-orchestrator \
 # checks nothing more here than there, and it is the cheapest of the three to
 # keep.
 #
-# Anything added here must also be matched by that workflow's `paths` filter,
-# together with every file it sources, and nothing may stay in the filter that
-# this list does not run, source or refer to. scripts/lint-macos-keepset-paths.sh
-# checks both directions.
+# Anything added here must also be matched by the `notify-macos` patterns of
+# scripts/ci-paths.tsv, together with every file it sources, and nothing may
+# stay in those patterns that this list does not run, source or refer to.
+# scripts/lint-macos-keepset-paths.sh checks both directions, and
+# `scripts/ci-paths.sh check` holds the workflow's push paths to the same list.
 DARWIN_GATE_SECTIONS := 18,31ai,84
 
 .PHONY: run-gate-darwin-sections run-test-run-part1 run-test-run-part2
