@@ -82200,6 +82200,244 @@ unset H123 H123_ST H123_CC H123_HA H123_HB H123_PR H123_HOOK H123_TURN H123_RD H
       h123_i h123_g1 h123_out h123_rc h123_in h123_files h123_wd h123_w1 h123_pids
 unset -f h123_tr h123_hook h123_mark h123_has_mark h123_lin h123_idx h123_gate h123_link h123_mk
 
+# ---------------------------------------------------------------------------
+# 124. 폴러는 베이스 브랜치의 필수 체크가 모두 보고되기 전에는 통과를 쓰지 않는다
+# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다 ---
+#
+# `checks.sh --once` 를 gh 대역 앞에서 한 패스씩 돌린다. 대역은 경우마다 자료
+# 디렉터리에서 PR 목록·체크 출력·베이스 브랜치 규칙·PR 베이스를 답하고 호출을 한 줄씩
+# 남긴다. 세그먼트 행은 브랜치를 싣고 워크트리를 싣지 않으므로 슬러그는 매니페스트의
+# 홈 대상에서 온다. 단언은 관측 파일의 상태 칸과 대역의 호출 기록을 읽는다.
+# ---------------------------------------------------------------------------
+S124="$WORK/s124"; rm -rf "$S124"; mkdir -p "$S124/bin"
+S124_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+cat > "$S124/bin/gh" <<'GH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$S124_FX/gh.log"
+d=$S124_FX
+if [ "$1" = api ]; then
+  [ "$#" = 2 ] || exit 2
+  key=${2##*/rules/branches/}
+  rc=$(cat "$d/rules-$key.rc" 2>/dev/null || printf 0)
+  [ "$rc" = 0 ] || { printf 'HTTP 403\n' >&2; exit "$rc"; }
+  cat "$d/rules-$key.json" 2>/dev/null || printf '[]\n'
+  exit 0
+fi
+[ "$1" = -R ] || exit 2
+shift 2
+[ "$1" = pr ] || exit 2
+verb=$2; shift 2
+case "$verb" in
+  list)
+    key=$(printf '%s' "$2" | tr '/' '_')
+    cat "$d/list-$key.json" 2>/dev/null || printf '[]\n'
+    exit 0 ;;
+  view)
+    [ -f "$d/view-$1.json" ] || { printf 'HTTP 502\n' >&2; exit 1; }
+    cat "$d/view-$1.json"
+    exit 0 ;;
+  checks)
+    f="$d/checks-$1"
+    [ -f "$f.out" ] && cat "$f.out"
+    [ -f "$f.err" ] && cat "$f.err" >&2
+    exit "$(cat "$f.rc" 2>/dev/null || printf 1)" ;;
+esac
+exit 2
+GH
+chmod +x "$S124/bin/gh"
+# s124_case <이름> — 경우 하나의 빈 자료·런 디렉터리를 만들고 대역을 그리로 돌린다.
+s124_case() {
+  S124_FX="$S124/$1"; export S124_FX
+  mkdir -p "$S124_FX/run"
+  : > "$S124_FX/gh.log"
+  : > "$S124_FX/ledger.md"
+  printf -- '- `target` | 별칭=home | 홈=예 | 원격 슬러그=Nharu/fx | 베이스 브랜치=master\n' > "$S124_FX/plan.md"
+}
+# s124_seg <세그먼트> <브랜치> <PR 번호> <베이스> <checks 출력> <checks 종료 코드> [<checks 표준 오류>]
+s124_seg() {
+  printf -- '- `segment` | 교대=0 | id=%s | 상태=실행중 | 브랜치=%s | prev=x\n' "$1" "$2" >> "$S124_FX/ledger.md"
+  printf '[{"number":%s,"headRefOid":"%s","baseRefName":"%s"}]\n' "$3" "$S124_SHA" "$4" \
+    > "$S124_FX/list-$(printf '%s' "$2" | tr '/' '_').json"
+  printf '%b' "$5" > "$S124_FX/checks-$3.out"
+  printf '%s\n' "$6" > "$S124_FX/checks-$3.rc"
+  [ -z "${7:-}" ] || printf '%s\n' "$7" > "$S124_FX/checks-$3.err"
+}
+# s124_rules <베이스> <문맥…> — 그 베이스의 규칙 답. 문맥이 없으면 빈 배열이다.
+s124_rules() {
+  local b="$1" c j=""
+  shift
+  for c in "$@"; do j="$j${j:+,}{\"context\":\"$c\"}"; done
+  if [ -n "$j" ]; then
+    printf '[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[%s]}}]\n' "$j"
+  else
+    printf '[]\n'
+  fi > "$S124_FX/rules-$b.json"
+}
+# s124_once [인자…] — 폴러 한 패스. 표준 오류는 err 에, 종료 코드는 rc 에 남는다.
+s124_once() {
+  local rc=0
+  CC_OBSERVER_PID='' PATH="$S124/bin:$PATH" bash "$repo_root/plugins/cc-cmds/orchestrator/checks.sh" --once \
+    --run-dir "$S124_FX/run" --ledger "$S124_FX/ledger.md" --manifest "$S124_FX/plan.md" "$@" \
+    > "$S124_FX/out" 2> "$S124_FX/err" < /dev/null || rc=$?
+  printf '%s' "$rc" > "$S124_FX/rc"
+}
+# s124_state <세그먼트> — 관측 파일에서 그 세그먼트의 마지막 상태 칸.
+s124_state() {
+  [ -f "$S124_FX/run/checks.observed" ] || { printf '없음'; return 0; }
+  awk -F'\t' -v s="$1" '$2 == s { v = $5 } END { printf "%s", (v == "" ? "없음" : v) }' "$S124_FX/run/checks.observed"
+}
+s124_calls() { grep -c -x -F -e "$1" "$S124_FX/gh.log" || true; }
+s124_pass='lint\tpass\t1s\thttp://x/1\n'
+s124_both='lint\tpass\t1s\thttp://x/1\ntest\tpass\t2s\thttp://x/2\n'
+
+s124_case c1
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+s124_seg S2 seg/b 22 master '' 1 "no checks reported on the 'seg/b' branch"
+s124_rules master
+s124_once
+check "124: 필수 집합이 비면 통과와 미등록이 그대로다" "$(s124_state S1)/$(s124_state S2)" "통과/미등록"
+
+s124_case c2
+s124_seg S1 seg/a 21 master "$s124_both" 0
+s124_rules master lint test
+s124_once
+check "124: 필수 체크가 모두 보고되면 통과다" "$(s124_state S1)" "통과"
+
+s124_case c3
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+s124_rules master lint test
+s124_once
+check "124: 필수 체크 하나가 빠지면 대기다" "$(s124_state S1)" "대기"
+
+s124_case c4
+s124_seg S1 seg/a 21 master '' 1 "no checks reported on the 'seg/a' branch"
+s124_rules master lint
+s124_once
+check "124: 필수 집합이 있는 미등록은 대기다" "$(s124_state S1)" "대기"
+
+# 호출이 실패한 답과, 성공했으나 배열이 아닌 답이 모두 실패한 읽기다.
+s124_case c5
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+printf '1\n' > "$S124_FX/rules-master.rc"
+s124_once
+s124_c5="$(s124_state S1)|$(grep -c -F 'checks: Nharu/fx 의 베이스 브랜치 master 규칙 읽기가 실패해 대기로 씁니다' "$S124_FX/err" || true)"
+s124_case c5b
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+printf '{"message":"Not Found"}\n' > "$S124_FX/rules-master.json"
+s124_once
+check "124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다" "$s124_c5|$(s124_state S1)" "대기|1|대기"
+
+s124_case c6
+s124_seg S1 seg/a 21 master 'lint\tfail\t1s\thttp://x/1\ntest\tpass\t2s\thttp://x/2\n' 1
+s124_rules master lint test
+s124_once
+check "124: 필수 집합이 있어도 실패는 실패다" "$(s124_state S1)" "실패"
+
+s124_case c7
+s124_seg S1 seg/a 21 release-2 "$s124_pass" 0
+s124_rules release-2 lint
+s124_rules master lint test
+s124_once
+check "124: 규칙 읽기는 목록이 준 베이스를 쓴다" \
+  "$(s124_calls 'api repos/Nharu/fx/rules/branches/release-2')|$(s124_calls 'api repos/Nharu/fx/rules/branches/master')|$(s124_state S1)" \
+  "1|0|통과"
+
+s124_case c8
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+s124_seg S2 seg/b 22 master "$s124_pass" 0
+s124_rules master
+s124_once
+check "124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다" \
+  "$(s124_calls 'api repos/Nharu/fx/rules/branches/master')|$(s124_state S1)/$(s124_state S2)" "1|통과/통과"
+
+# 스냅숏 패스: PR 과 체크 문맥은 스냅숏에서, 베이스는 gh 에서 읽는다.
+s124_snap() {
+  {
+    printf 'checks-snapshot 1\n'
+    printf 'pr\tNharu/fx\tseg/a\t21\t%s\n' "$S124_SHA"
+    printf 'ctx\tNharu/fx\tseg/a\tCheckRun\tlint\tci\tpull_request\tCOMPLETED\tSUCCESS\t2026-11-01T00:00:01Z\t1\n'
+  } > "$S124_FX/snap"
+  printf -- '- `segment` | 교대=0 | id=S1 | 상태=실행중 | 브랜치=seg/a | prev=x\n' >> "$S124_FX/ledger.md"
+}
+s124_case c9
+s124_snap
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_rules master lint test
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c9="$(s124_state S1)|$(s124_calls '-R Nharu/fx pr view 21 --json baseRefName')|$(grep -c -E '^-R [^ ]+ pr (list|checks)' "$S124_FX/gh.log" || true)"
+s124_case c9b
+s124_snap
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_rules master lint
+s124_once --from-snapshot "$S124_FX/snap"
+check "124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다" "$s124_c9/$(s124_state S1)" "대기|1|0/통과"
+
+s124_case c9c
+s124_snap
+s124_rules master lint
+s124_once --from-snapshot "$S124_FX/snap"
+check "124: 스냅숏 패스에서 베이스를 못 읽으면 대기다" \
+  "$(s124_state S1)|$(grep -c -F 'checks: Nharu/fx#21 의 베이스 브랜치를 읽지 못해 대기로 씁니다' "$S124_FX/err" || true)|$(s124_calls 'api repos/Nharu/fx/rules/branches/master')" \
+  "대기|1|0"
+
+# `_` 가 든 베이스: 이름이 닫는 따옴표까지 읽혀 그 베이스의 규칙을 읽는다.
+s124_case c10
+s124_seg S1 seg/a 21 dev_main "$s124_pass" 0
+s124_rules dev_main lint
+s124_once
+check "124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다" \
+  "$(s124_calls 'api repos/Nharu/fx/rules/branches/dev_main')|$(grep -c -F '베이스 브랜치를 읽지 못해' "$S124_FX/err" || true)|$(s124_state S1)" \
+  "1|0|통과"
+
+# 경로에 날것으로 넣을 수 없는 바이트는 인코딩된다. `&` 는 날것으로 와도, HTML
+# 이스케이프 꼴(역슬래시·u·0026)로 와도 같은 이름으로 읽힌다. 이스케이프 꼴은
+# 역슬래시를 printf 로 만들어 이 파일에 그 여섯 바이트를 두지 않는다.
+s124_c11=""
+for s124_amp in '&' "$(printf '\\')u0026"; do
+  s124_case "c11-${#s124_amp}"
+  s124_seg S1 seg/a 21 "feat#1${s124_amp}x" "$s124_pass" 0
+  s124_rules 'feat%231%26x' lint
+  s124_once
+  s124_c11="$s124_c11$(s124_calls 'api repos/Nharu/fx/rules/branches/feat%231%26x')|$(grep -c -E 'rules/branches/feat#' "$S124_FX/gh.log" || true)|$(grep -c -F 'u0026' "$S124_FX/list-seg_a.json" || true)|$(s124_state S1)/"
+done
+check "124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다" "$s124_c11" "1|0|0|통과/1|0|1|통과/"
+
+# 따옴표 이스케이프가 든 이름은 읽지 못한 베이스다 — 규칙을 읽지 않고 대기다.
+s124_case c12
+s124_seg S1 seg/a 21 'a\"b' "$s124_pass" 0
+s124_once
+check "124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다" \
+  "$(grep -c -E '^api ' "$S124_FX/gh.log" || true)|$(grep -c -F 'checks: Nharu/fx#21 의 베이스 브랜치를 읽지 못해 대기로 씁니다' "$S124_FX/err" || true)|$(s124_state S1)" \
+  "0|1|대기"
+
+# 스냅숏 패스의 읽기 실패는 종료 코드 5 로 알려 관측기가 다시 판정하게 한다.
+# 같은 스냅숏으로 다시 돌린 패스는 규칙 읽기가 살아나면 통과를 쓰고 0 으로 끝난다.
+# 실시간 패스는 다음 패스가 어차피 다시 물으므로 0 으로 끝난다.
+s124_case c13
+s124_snap
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_rules master lint
+printf '1\n' > "$S124_FX/rules-master.rc"
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c13="$(s124_state S1)|$(cat "$S124_FX/rc")"
+rm -f "$S124_FX/rules-master.rc"
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c13="$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")"
+s124_case c13b
+s124_snap
+s124_rules master lint
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c13="$s124_c13/$(cat "$S124_FX/rc")"
+s124_case c13c
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+printf '1\n' > "$S124_FX/rules-master.rc"
+s124_once
+check "124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다" \
+  "$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")" "대기|5/통과|0/5/대기|0"
+
+unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_amp s124_c13
+unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
+
 # --- epilogue-begin ---
 #
 # THE UNCONDITIONAL TAIL. A selected run has to report its own totals, carry its

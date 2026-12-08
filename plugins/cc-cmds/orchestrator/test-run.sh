@@ -7528,8 +7528,16 @@ if [ -f "$CHECKS_SH" ] && command -v git >/dev/null 2>&1; then
   cat > "$CK_BIN/gh" <<'GHSTUB'
 #!/bin/sh
 # A stand-in for `gh`, driven by the `mode` file the section writes. It accepts
-# only the one call shape the poller is allowed to make.
+# only the call shapes the poller is allowed to make: the base branch's rule
+# read, answered from `rules.json` when the section wrote one and as no rules
+# otherwise, and `-R <slug> pr <verb>`.
 mode=$(cat "$GH_STUB_DIR/mode" 2>/dev/null || printf 'empty')
+if [ "$1" = "api" ]; then
+  [ "$#" = 2 ] || exit 2
+  case "$2" in repos/*/rules/branches/*) ;; *) exit 2 ;; esac
+  cat "$GH_STUB_DIR/rules.json" 2>/dev/null || printf '[]\n'
+  exit 0
+fi
 [ "$1" = "-R" ] || exit 2
 shift 2
 [ "$1" = "pr" ] || exit 2
@@ -7537,7 +7545,10 @@ verb="$2"; shift 2
 case "$verb" in
   list)
     [ "$mode" = "empty" ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567"}]\n'
+    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"master"}]\n'
+    exit 0 ;;
+  view)
+    printf '{"baseRefName":"master"}\n'
     exit 0 ;;
   checks)
     req=0
@@ -7791,13 +7802,24 @@ if [ -f "$CHECKS_SH" ] && command -v git >/dev/null 2>&1; then
   cat > "$CR_BIN/gh" <<'GHSTUB'
 #!/bin/sh
 mode=$(cat "$GH_STUB_DIR/mode" 2>/dev/null || printf 'pending')
+# The base branch's rule read answers no rules, so the round keying below is
+# measured with the required-context comparison changing nothing.
+if [ "$1" = "api" ]; then
+  [ "$#" = 2 ] || exit 2
+  case "$2" in repos/*/rules/branches/*) ;; *) exit 2 ;; esac
+  printf '[]\n'
+  exit 0
+fi
 [ "$1" = "-R" ] || exit 2
 shift 2
 [ "$1" = "pr" ] || exit 2
 verb="$2"; shift 2
 case "$verb" in
   list)
-    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567"}]\n'
+    printf '[{"number":7,"headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"master"}]\n'
+    exit 0 ;;
+  view)
+    printf '{"baseRefName":"master"}\n'
     exit 0 ;;
   checks)
     for a in "$@"; do
