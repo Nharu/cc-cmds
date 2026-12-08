@@ -34,6 +34,8 @@ The gate admits a shift on exactly these conditions, stamps the row `답한 주�
    | `정리-재파견` | 11 |
    | `큰문맥-재파견` | 11 |
    | `크기-보류` | 11 |
+   | `CI-전체재실행` | 12 |
+   | `CI-실패수용` | 12 |
 
    **An earlier version's re-audit record takes one of two routes**, the record's `**스킬**` being `design-audit-unattended` and its `**스텝**` beginning `Step 7 / 골격급 재발`: answered `재수렴`, the gate gives `골격급-재수렴` and item 10 dispatches the re-convergence; answered `미해결 이슈로 두고 계속`, it gives `재부착` and item 3 hands the answer back to the audit session, which records the remaining items and finishes. An element with a non-empty `route_refusal` — its path closed after the answer — goes to item 8. **A design stage's `/ ladder-unsettled` record answered `골격 재검토` takes one of two routes.** The gate gives `설계-재수렴` when the key's last `stage-result` row reads `종류=design` with `종단 부류=정상 완료` — the document was already frozen on an earlier `잔여로 두고 동결` answer to the same record. Otherwise it gives `재부착`: the re-attached design writes the review marker and freezes, and item 5 of 「Dispatching the design stage」 then sends the run to item 9.
 
