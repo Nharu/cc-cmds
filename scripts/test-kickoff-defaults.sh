@@ -1333,6 +1333,9 @@ check "--apply-check 레포 상대 래퍼의 진입 sha256 은 커밋된 바이�
   "$(printf '%s\n' "$(acv "$out" 행)" | sed -n 's/.*진입 sha256=\([0-9a-f]*\).*/\1/p')" "$(sha_of "$AC_REPO/deploy/apply.sh")"
 
 # 네 실패 유형 — 각 픽스처 래퍼가 점검 실패와 맞는 유형을 내고 행 줄은 없다.
+# 참조 파일 부재 픽스처는 cat 으로 읽는다: sh 가 dash 인 호스트에서 `.` 는
+# 「cannot open … No such file」 로 말해 그 유형의 신호 밖이고, cat 은 GNU·BSD
+# 모두 「No such file or directory」 를 낸다.
 if command -v python3 >/dev/null 2>&1; then
   AC_MOD='python3 -I -c "import cc_apply_check_no_such_module"'
 else
@@ -1341,7 +1344,7 @@ fi
 for ac_case in \
   "미정의 변수|echo \"\$CC_APPLY_CHECK_NO_SUCH_VAR\"" \
   "모듈 부재|$AC_MOD" \
-  "참조 파일 부재|. ./cc-apply-check-missing.env" \
+  "참조 파일 부재|cat ./cc-apply-check-missing.env" \
   "비대화형 입력 요구|read ans < /dev/tty"; do
   ac_t="${ac_case%%|*}"; ac_b="${ac_case#*|}"
   ac_wrap "$HOME/apply-bad.sh" "$ac_b"
