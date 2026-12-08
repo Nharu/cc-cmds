@@ -228,7 +228,20 @@ A conflict whose resolution would change behaviour the design document's binding
 **A `CI 수정: <sha>` line in the prompt is a CI fix, not a scope directive, and it takes neither process.** The router dispatches it when a check of the segment's reviewed HEAD failed, the gate's rerun was accepted, and the same check failed again while the base branch did not fail it; the gate admits it only while the segment's `다음` reads `CI 수정` and `<sha>` is the worktree tip. It plans nothing, emits no plan and edits no design document. The prompt names the failing checks and the pull request beside the line; read the failing jobs' logs through the gate (`gh run view <run id> --log-failed`, a read) and find the cause.
 
 - **The cause is in this segment's change, inside its declared files** → fix only that cause in the segment worktree, run the checks the design document's verification section names for the files the fix touched, commit and push the segment branch the way this stage pushes its implementation, and end. Fix nothing else: the next review reads the whole new HEAD.
-- **The cause is outside this segment's change or its declared files** — a flaky test the change did not touch, the runner, a dependency, another segment's file — → fix nothing. Write the halt record with `분류: precondition-failed`, quoting the failing check names, the run id and the log lines that show the cause in `**질문 문면**`, and stop.
+- **The cause is outside this segment's change or its declared files** — a flaky test the change did not touch, the runner, a dependency, another segment's file — → fix nothing. Write the halt record with these fields, fixed where the gate reads them, and stop:
+    - `**분류**: precondition-failed`, and a `**스텝**` beginning with the literal `CI 수정 원인 밖` (free text may follow after ` — `): the gate tells this record from every other by that prefix;
+    - in the header, `**CI 수정 head**: <the sha of the prompt's CI 수정: line>` — every answer that acts on CI is held to it, and an answer given after the segment's tip moved is refused as a closed question;
+    - in the header, `**원인 경로**: <the repository-relative path of the file the cause lives in>` — the file the gate adds to the segment's declared files when the answer is `선언 밖 수정 허용`;
+    - `**질문 문면**` quoting the failing check names, the run id and the log lines that show the cause, and naming that same path;
+    - `**선택지**:` followed by these four lines, verbatim:
+      - `` `실행 전체 다시 돌리기` — 이 head 의 실패한 체크가 속한 워크플로 실행 전체를 다시 돌려 새로 잰 결과로 판정합니다. 통과하면 머지로 가고, 실패하면 CI 수정 스테이지가 새 로그를 다시 읽습니다. ``
+      - `` `선언 밖 수정 허용` — 질문 문면이 적은 원인 파일을 이 세그먼트에서 고치도록 허락합니다. 멈춘 세션이 그 파일을 고쳐 푸시하고, 새 HEAD 는 리뷰를 다시 거칩니다. ``
+      - `` `실패 수용 후 머지` — 이 head 에서 지금 실패한 체크를 세그먼트와 무관하다고 받아들이고, 그 체크가 실패한 채로 머지합니다. 사람만 고를 수 있습니다. ``
+      - `` `세그먼트 park` — 이 세그먼트를 런 끝까지 내려놓습니다. ``
+    - `**추천**: (없음) — 원인이 세그먼트와 무관한지와 이 세그먼트에서 고칠지는 사람만 압니다` and `**추천 근거**: (없음)` — the seat does not answer this record, and the gate routes no answer to it but a person's;
+    - a `**선택지 리스크**` line with these fixed sentences, verbatim: ``**선택지 리스크**: `실행 전체 다시 돌리기` — CI 시간이 한 번 더 들고 간헐 실패가 아니면 CI 수정 스테이지가 새 로그로 새 원인 밖 기록을 다시 쓴다 / `선언 밖 수정 허용` — 세그먼트 범위가 선언 밖 파일까지 넓어지고 그 변경이 리뷰 한 회차를 더 쓴다 / `실패 수용 후 머지` — 실패한 체크가 가리키는 결함이 master 에 들어갈 수 있다 / `세그먼트 park` — 이 세그먼트의 변경이 이 런에서 착지하지 않는다``.
+
+  **Re-attached with `선언 밖 수정 허용`**, fix only the file the record's `**원인 경로**` names, run the checks that reach that file, and commit and push the segment branch the way the inside-cause branch above does, then end. The other three answers do not re-attach this session: the gate opens the rerun round, judges the merge by the accepted checks, or parks the segment.
 
 A fix that would change behaviour the design document's binding tier fixes is CFI-U3's case, not this one's.
 
