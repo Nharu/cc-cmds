@@ -8088,7 +8088,7 @@ surface_of_argv0() {
   case "$cmd" in
     clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
-    visual-config.sh|visual-check.sh|visual-capture.sh)
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     # The stage rules helper is reached by its path only. A bare name is
     # whatever the act's PATH puts first, and nothing tells the person who runs
@@ -8287,7 +8287,7 @@ surface_of_argv0() {
         status) printf '읽기' ;;
         *)      printf '등급 미상' ;;
       esac ;;
-    # The three visual helpers, graded by their subcommand. `visual-config.sh
+    # The four visual helpers, graded by their subcommand. `visual-config.sh
     # snapshot` reads the run's copy of the visual settings, `lane` reads the
     # pinned lane from the host file and `allowed` the allow list. `account`
     # logs the publishing account in the host file and `record` writes the
@@ -8317,6 +8317,11 @@ surface_of_argv0() {
     # other stage can move the copy that lets reuse pass without a person.
     # `visual-capture.sh` writes its screenshots into an output directory outside
     # the tree, and `app` serves the build on a loopback port it takes down itself.
+    # `visual-tokens.py` `build`, `report` and `verify` read the two token files
+    # (and the read-back file) and print; `takeback` writes its candidate
+    # `tokens.css` and `tokens.md` into the `--out` directory the publish stage
+    # keeps under the run directory, so it is declared `런로컬`, whose cell
+    # opens `트리밖쓰기`. It never writes a repository file.
     visual-config.sh)
       case "${1:-}" in
         snapshot|lane|allowed) printf '읽기' ;;
@@ -8353,6 +8358,12 @@ surface_of_argv0() {
       case "${1:-}" in
         ref|app) printf '트리밖쓰기' ;;
         *)       printf '등급 미상' ;;
+      esac ;;
+    visual-tokens.py)
+      case "${1:-}" in
+        build|report|verify) printf '읽기' ;;
+        takeback)            printf '트리밖쓰기' ;;
+        *)                   printf '등급 미상' ;;
       esac ;;
     # A HEADLESS CHROME SCREENSHOT, AND NOTHING ELSE CHROME DOES. Rendering a
     # local page to an image file is how an unattended review compares a screen,
@@ -15351,9 +15362,19 @@ gate_approval_reflection_entry() {
   # 1. The record is the answering run's latest `시각-판정` record of the step
   #    (`visual-check.sh run-state`), named `<step>#<n>.md`, and the sidecar's
   #    `**구현 승인**` line names it in its `사람 답` tail.
-  # 2. The key's last `중단 답` is a person's: `승인` to that record, or
+  # 2. The key's last `중단 답` to a `시각-판정` record or a reflection stop
+  #    record is a person's: `승인` to that record, or
   #    `결정 첨부 후 다시 반영` to a reflection stop record
   #    (`**스텝**: Step 3 승인 화면 반영 …`) whose scope names that record.
+  #
+  # AN ANSWER TO ANY OTHER RECORD OF THE STEP IS WALKED PAST. The publish step
+  # can ask a person something else after the screens were approved — a
+  # `금지-후보` question, a `발행-실패` one — and the answer to it neither
+  # approves the screens nor withdraws them, while conditions 1, 3, 4 and 5
+  # still bind the answer the walk picks to the state now, so a stale or
+  # withdrawn approval cannot open a reflection through the skip. A row whose
+  # record cannot be read is not walked past: what it answered is unknown, and
+  # it may have been a newer `시각-판정` record, so the entry refuses there.
   # 3. The approval predicate's first line is `승인 보류 — 설계 문서 반영 대기`,
   #    or, for the second kind of answer, also `승인 보류 — 설계 문서 반영 실패 …`.
   # 4. No re-convergence of the key lands after that answer. One that ended
@@ -15377,7 +15398,7 @@ gate_approval_reflection_entry() {
   # approval predicate's verdict is the sidecar's own, so a tail naming an
   # earlier run's record holds the screens back in this run exactly as one
   # naming this run's record does.
-  local pstep="$1" lines last ln row rec opt by src sdir sledger sman orec vrec scope name latest
+  local pstep="$1" lines last cand ln row rec opt by src sdir sledger sman orec vrec scope name latest
   local sc tail pred k s lrow rows n
   GATE_ARE_RECORD=''; GATE_ARE_WHY=''
   for s in "$(gate_run_scope_step design 2>/dev/null || true)" \
@@ -15399,26 +15420,35 @@ gate_approval_reflection_entry() {
   fi
   lines=$( { grep -n -F "| 세그먼트=$pstep |" "$LEDGER" 2>/dev/null || true; } \
            | { grep "^[0-9]*:- \`중단 답\` " || true; })
-  last=${lines##*$'\n'}
+  last=''
+  while [ -n "$lines" ]; do
+    cand=${lines##*$'\n'}
+    if [ "$cand" = "$lines" ]; then lines=''; else lines=${lines%$'\n'*}; fi
+    ln=${cand%%:*}; row=${cand#*:}
+    rec=$(gate_row_field "$row" '중단 기록')
+    case "$rec" in
+      "$RUN_DIR"/halt/*/*|*/../*|*/./*) rec='' ;;
+      "$RUN_DIR"/halt/*.md) ;;
+      *) rec='' ;;
+    esac
+    if [ -z "$rec" ] || [ ! -f "$rec" ]; then
+      GATE_ARE_WHY="마지막 중단 답(원장 ${ln}번째 줄)의 중단 기록이 이 런의 halt 바로 아래에 없습니다"
+      return 1
+    fi
+    if halt_step_has_prefix "$rec" '시각-판정' \
+       || halt_step_has_prefix "$rec" 'Step 3 승인 화면 반영'; then
+      last=$cand
+      break
+    fi
+  done
   if [ -z "$last" ]; then
-    GATE_ARE_WHY="시각 발행 단계(${pstep})에 중단 답 행이 없습니다"
+    GATE_ARE_WHY="시각 발행 단계(${pstep})에 시각-판정 기록이나 승인 화면 반영 정지 기록에 답한 중단 답 행이 없습니다"
     return 1
   fi
-  ln=${last%%:*}; row=${last#*:}
-  rec=$(gate_row_field "$row" '중단 기록')
   opt=$(gate_row_field "$row" '선택지')
   by=$(gate_halt_answered_by "$row")
   if [ "$by" != '사람' ]; then
     GATE_ARE_WHY="시각 발행 단계(${pstep})의 마지막 중단 답(원장 ${ln}번째 줄)을 사람이 하지 않았습니다(답한 주체=${by})"
-    return 1
-  fi
-  case "$rec" in
-    "$RUN_DIR"/halt/*/*|*/../*|*/./*) rec='' ;;
-    "$RUN_DIR"/halt/*.md) ;;
-    *) rec='' ;;
-  esac
-  if [ -z "$rec" ] || [ ! -f "$rec" ]; then
-    GATE_ARE_WHY="마지막 중단 답(원장 ${ln}번째 줄)의 중단 기록이 이 런의 halt 바로 아래에 없습니다"
     return 1
   fi
   src=$(gate_row_field "$row" '출처 런')
@@ -39713,10 +39743,10 @@ gate_physical_path() {
 }
 
 gate_own_visual_helper() {
-  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the three visual
+  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the four visual
   # helpers beside this gate (`gate_own_helper`).
   case "${1##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh) gate_own_helper "$1" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) gate_own_helper "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -39734,7 +39764,7 @@ gate_argv_visual_helper() {
   [ -n "$w" ] || return 0
   shift
   case "${w##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh) printf '%s' "$w" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) printf '%s' "$w" ;;
     env) gate_unwrap_env gate_argv_visual_helper '' '' "$@" ;;
     timeout|nice|nohup|stdbuf) gate_unwrap_wrapper "${w##*/}" gate_argv_visual_helper '' '' "$@" ;;
     time) gate_unwrap_time gate_argv_visual_helper '' '' "$@" ;;

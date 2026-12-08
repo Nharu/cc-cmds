@@ -130,14 +130,15 @@
 # hours keeps that base when it is an ancestor of the base just fetched, so
 # the passes the cut run recorded are reused, and stamps `base출처=이어감`
 # with the fetched base in `fetch베이스=`. A goal the budget cut twice is left
-# to the pull request's rest-tests when the tested tree's lint.yml runs them
-# for a path this head changed (`CI몫=` in the stamp). A stamp removes the
+# to the pull request's rest-tests when the lint workflow runs them for a path
+# this head changed, judged by scripts/ci-paths.sh against the `lint` rows of
+# the tested commit's scripts/ci-paths.tsv (`CI몫=` in the stamp). A stamp removes the
 # record; a failure leaves it.
 #
 # A HEAVY DERIVED GOAL IS LEFT TO CI FROM THE FIRST ATTEMPT when the tested
 # tree's scripts/check-push-ci.tsv lists it, the run is unattended, the goal
-# came in by derivation and CHECK_PUSH_GOALS does not name it, lint.yml runs
-# the REST goals for this head, and the change holds neither the goal's entry
+# came in by derivation and CHECK_PUSH_GOALS does not name it, the lint
+# workflow runs the REST goals for this head (the same judgement), and the change holds neither the goal's entry
 # script nor one of its direct targets nor the list itself. Whatever of this
 # cannot be decided runs the goal here. Each such goal gets a `check-push: CI 몫
 # — <goal> (유도로만 들어왔고 …)` line and joins `CI몫=` in the stamp. To run
@@ -415,13 +416,13 @@ check_push_cut_bump() {
 }
 
 # 0 when the pull request's CI runs the REST goals for this head: the tested
-# tree's .github/workflows/lint.yml has jobs.rest-tests, and one of its
-# on.pull_request.paths patterns matches a path head $2 changed since its
-# merge-base with base $1. Only `<path>/**` (a prefix) and an exact path are
-# read; any other pattern, and a yq that fails, match nothing. Otherwise 1
-# with the reason in CP_CI_WHY.
+# tree's .github/workflows/lint.yml has jobs.rest-tests, and the tested tree's
+# scripts/ci-paths.sh says a path head $2 changed since its merge-base with
+# base $1 matches the `lint` patterns of scripts/ci-paths.tsv in head's own
+# tree — the same judgement the lint workflow's `changes` job makes. A list the
+# judge cannot read is not a match. Otherwise 1 with the reason in CP_CI_WHY.
 check_push_ci_covers() {
-  local base="$1" commit="$2" wf="$TT_WORK/.github/workflows/lint.yml" has pats mb changed p pre f
+  local base="$1" commit="$2" wf="$TT_WORK/.github/workflows/lint.yml" judge="$TT_WORK/scripts/ci-paths.sh" has rc=0
   CP_CI_WHY=""
   if [ ! -f "$wf" ]; then
     CP_CI_WHY="시험 트리에 .github/workflows/lint.yml 이 없다"
@@ -432,38 +433,16 @@ check_push_ci_covers() {
     CP_CI_WHY="시험 트리의 lint.yml 에 jobs.rest-tests 가 없다(또는 yq 로 읽지 못했다)"
     return 1
   fi
-  if ! pats=$(yq '.on.pull_request.paths[]' "$wf" 2>/dev/null); then
-    CP_CI_WHY="시험 트리의 lint.yml 의 on.pull_request.paths 를 yq 로 읽지 못했다"
+  if [ ! -f "$judge" ]; then
+    CP_CI_WHY="시험 트리에 scripts/ci-paths.sh 가 없다"
     return 1
   fi
-  if ! mb=$(git merge-base "$base" "$commit" 2>/dev/null) || ! changed=$(git diff --name-only "$mb" "$commit" 2>/dev/null); then
-    CP_CI_WHY="head 가 merge-base 이후 바꾼 경로를 읽지 못했다"
-    return 1
-  fi
-  while IFS= read -r p; do
-    case "$p" in
-      ?*/\*\*)
-        pre="${p%\*\*}"
-        case "$pre" in *[\*\?\[]*) continue ;; esac
-        while IFS= read -r f; do
-          case "$f" in "$pre"?*) return 0 ;; esac
-        done <<EOF
-$changed
-EOF
-        ;;
-      ''|*[\*\?\[]*) ;;
-      *)
-        while IFS= read -r f; do
-          [ "$f" != "$p" ] || return 0
-        done <<EOF
-$changed
-EOF
-        ;;
-    esac
-  done <<EOF
-$pats
-EOF
-  CP_CI_WHY="시험 트리의 lint.yml 의 pull_request 경로가 head 가 바꾼 경로에 맞지 않는다"
+  bash "$judge" match lint "$base" "$commit" > /dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) CP_CI_WHY="시험 커밋의 scripts/ci-paths.tsv 의 lint 경로가 head 가 바꾼 경로에 맞지 않는다" ;;
+    *) CP_CI_WHY="scripts/ci-paths.sh 가 lint 경로를 판정하지 못했다(종료 $rc)" ;;
+  esac
   return 1
 }
 
@@ -1978,9 +1957,13 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   check "F42 밖에서 끊긴 뒤 같은 명령: 빠른 레인은 다시 돌지 않는다" "$(grep -c '^gate:--sections s1$' "$T/order.log")" "$(ve 0 1)"
 
   # A goal the budget cut twice is left to CI when the tested tree's lint.yml
-  # runs rest-tests for a path this head changed (h.txt, an exact pattern).
-  (cd "$W" && mkdir -p .github/workflows) && rw .github/workflows/lint.yml \
-    "on:\n  pull_request:\n    paths:\n      - 'scripts/**'\n      - '**.md'\n      - 'h.txt'\njobs:\n  rest-tests:\n    runs-on: x\n"
+  # has rest-tests and the tested commit's list runs lint for a path this head
+  # changed (h.txt, an exact pattern). The judge is the real one, committed
+  # into the fixture the way the tested tree carries it.
+  cp_judge42="$(cd "$(dirname "$self")" && pwd)/ci-paths.sh"
+  (cd "$W" && mkdir -p .github/workflows scripts && cp "$cp_judge42" scripts/ci-paths.sh \
+    && printf 'jobs:\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml) \
+    && rw scripts/ci-paths.tsv "경로\tlint\tscripts/**\n경로\tlint\th.txt\n"
   hb0=$(cd "$W" && git rev-parse HEAD)
   rsf="$W/.git/cc-cmds-check-push-resume/$hb0"
   printf 'sleep 60\n' > "$T/run-g2"
@@ -2004,9 +1987,9 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   check "F42 두 번 잘린 목표: 대역=없음 이면 무인 verify 도 이어감 도장을 받는다" "$rc" "0"
   rm -f "$T/run-g2"
 
-  # The same count where lint.yml's paths miss every changed path: the goal
-  # runs here again.
-  rw .github/workflows/lint.yml "on:\n  pull_request:\n    paths:\n      - 'docs/**'\n      - 'zzz.txt'\njobs:\n  rest-tests:\n    runs-on: x\n"
+  # The same count where the list's lint paths miss every changed path: the
+  # goal runs here again.
+  rw scripts/ci-paths.tsv "경로\tlint\tdocs/**\n경로\tlint\tzzz.txt\n"
   hb0=$(cd "$W" && git rev-parse HEAD)
   rsf="$W/.git/cc-cmds-check-push-resume/$hb0"
   mkdir -p "${rsf%/*}"
@@ -2015,7 +1998,7 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   : > "$T/order.log"
   out=$(cb CHECK_PUSH_GOALS=g2); rc=$?
   check "F42 경로가 맞지 않으면: 통과하고 CI몫=없음" "$rc $(cur_field CI몫)" "0 없음"
-  has "F42 경로가 맞지 않으면: 이유 한 줄" "$out" "check-push: CI 몫 아님 — g2 (시간 예산에 2번 잘렸지만 시험 트리의 lint.yml 의 pull_request 경로가 head 가 바꾼 경로에 맞지 않는다) · 로컬에서 다시 돈다"
+  has "F42 경로가 맞지 않으면: 이유 한 줄" "$out" "check-push: CI 몫 아님 — g2 (시간 예산에 2번 잘렸지만 시험 커밋의 scripts/ci-paths.tsv 의 lint 경로가 head 가 바꾼 경로에 맞지 않는다) · 로컬에서 다시 돈다"
   check "F42 경로가 맞지 않으면: 로컬에서 돈다" "$(grep -c '^make:--no-print-directory g2$' "$T/order.log")" "1"
 
   # Base pinning refused: a record older than six hours, and a record whose
@@ -2117,7 +2100,8 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   # direct targets data/direct.txt and data/dir/, and u.sh, which it does not.
   # Both read data/in.txt. Each case commits on a new branch from v and runs
   # with v as the base.
-  local sv R45=run/tools/r.sh L45="유도로만 들어왔고 직접 대상이 바뀌지 않음, PR 의 rest-tests 가 돌린다" W45
+  local sv R45=run/tools/r.sh L45="유도로만 들어왔고 직접 대상이 바뀌지 않음, PR 의 rest-tests 가 돌린다" W45 cp_judge45
+  cp_judge45="$(cd "$(dirname "$self")" && pwd)/ci-paths.sh"
   (
     cd "$W" || exit 1
     sgit checkout -q -b v h
@@ -2130,7 +2114,9 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
     printf 'a\n' > data/dir/a.txt
     printf 'x\n' > data/dirx.txt
     printf '# c\n\nrun/tools/r.sh\tdata/direct.txt data/dir/\n' > scripts/check-push-ci.tsv
-    printf "on:\n  pull_request:\n    paths:\n      - 'data/**'\n      - 'tools/**'\njobs:\n  rest-tests:\n    runs-on: x\n" > .github/workflows/lint.yml
+    printf 'jobs:\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+    cp "$cp_judge45" scripts/ci-paths.sh
+    printf '경로\tlint\tdata/**\n경로\tlint\ttools/**\n' > scripts/ci-paths.tsv
     sgit add -A && sgit commit -q -m V
   ) > /dev/null 2>&1 || bad "F45 픽스처" "v 커밋 실패"
   sv=$(cd "$W" && git rev-parse v)
@@ -2202,7 +2188,7 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   v45_at "$V45_IN; sgit rm -q scripts/check-push-ci.tsv"
   out=$(v45); rc=$?
   v45_local "F45 head 가 목록을 지우면 로컬에서 돈다"
-  v45_at "$V45_IN; printf 'on:\n  pull_request:\n    paths:\n      - docs/x.md\njobs:\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml"
+  v45_at "$V45_IN; printf '경로\tlint\tdocs/x.md\n' > scripts/ci-paths.tsv"
   out=$(v45); rc=$?
   v45_local "F45 CI 가 돌리지 않는 커밋이면 로컬에서 돈다"
   # The base carries no list at all, and one whose row has no direct target.
@@ -2257,10 +2243,12 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
     "$(awk -F '\t' -v a="$tr45" -v b="$ss45" '($1 == a && $2 == "plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh") || ($1 == b && $2 == "plugins/cc-cmds/orchestrator/stage-wrapper.sh plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh") { n++ } END { print n + 0 }' "$root45/$CP_CI_LIST")" "2"
   # The judgement on this repository's list: a change to gate.sh alone leaves
   # both goals to CI, a change to run.sh runs them here. The rest of the input
-  # is the F45 fixture's: the unattended mark, the derived list, and lint.yml
-  # of branch v, whose paths match what branch v1 changed against v.
+  # is the F45 fixture's: the unattended mark, the derived list, lint.yml of
+  # branch v, and the list of branch v1, whose lint paths match what v1
+  # changed against v.
   mkdir -p "$T/real45/scripts" "$T/real45/.github/workflows"
   cp "$root45/$CP_CI_LIST" "$T/real45/$CP_CI_LIST"
+  cp "$root45/scripts/ci-paths.sh" "$T/real45/scripts/ci-paths.sh"
   (cd "$W" && git show v:.github/workflows/lint.yml) > "$T/real45/.github/workflows/lint.yml" 2>/dev/null
   out=$(
     cd "$W" || exit 1

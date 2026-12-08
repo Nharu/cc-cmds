@@ -30,3 +30,4 @@ run/plugins/cc-cmds/orchestrator/test-run.sh	plugins/cc-cmds/orchestrator/run.sh
 run/plugins/cc-cmds/orchestrator/test-run-tail.sh	plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh
 run/scripts/test-stage-supervisor.sh	plugins/cc-cmds/orchestrator/stage-wrapper.sh plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh
 run/scripts/test-stage-supervisor-part2.sh	plugins/cc-cmds/orchestrator/stage-wrapper.sh plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/liveness.sh
+run/scripts/test-collect-run-metrics.sh	plugins/cc-cmds/orchestrator/collect-run-metrics.sh

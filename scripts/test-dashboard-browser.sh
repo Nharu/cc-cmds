@@ -3,13 +3,19 @@
 # The run dashboard's list view in a real headless Chrome: the filters ride in
 # the address, the turned date groups and the scroll come back on Back, reload
 # and the detail page's "런 목록" link, a filter change shows at once, and an
-# answer to a filter already left is never drawn.
+# answer to a filter already left is never drawn. On a scrolled list and run
+# page, losing the server keeps the chip and the notice line in the viewport,
+# dims the received values with the time they were received, and refuses links
+# into the dashboard and filter changes; a server error after a good answer
+# keeps the page up under a yellow notice, a 404 for a run still replaces it,
+# and neither the notice appearing nor recovery moves the scroll.
 #
 # Pages, assets and /healthz come from a real `preview` server over a fixture
 # root, the way S4 of test-dashboard-screen.sh starts it. Every /api/runs request
 # is intercepted through the DevTools Fetch domain and answered by the node
 # driver with a synthetic response per query, so a request can be answered at
-# once or held and released later. The driver talks to Chrome over
+# once, held and released later, answered with an error status, or failed as a
+# refused connection. The driver talks to Chrome over
 # --remote-debugging-pipe; nothing outside node and Chrome is used.
 #
 # Chrome is looked up as google-chrome, chromium, chromium-browser, chrome on
@@ -22,7 +28,7 @@
 # proxy; the loopback preview server is not proxied.
 #
 # THE PREVIEW SERVER, CHROME AND THE THROWAWAY PROFILE THIS SUITE MAKES ARE
-# REMOVED by the exit trap. The driver stops itself after 120 seconds.
+# REMOVED by the exit trap. The driver stops itself after 180 seconds.
 #
 # Usage: bash scripts/test-dashboard-browser.sh
 #
@@ -124,7 +130,7 @@ cat >"$WORK/drive.js" <<'JS'
 const { spawn } = require("child_process");
 const { StringDecoder } = require("string_decoder");
 const [chromePath, origin, profile] = process.argv.slice(2);
-const LIMIT_MS = 120000, STEP_MS = 10000;
+const LIMIT_MS = 180000, STEP_MS = 10000;
 
 function report(name, got, want) { console.log(name + "\t" + got + "\t" + want); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -191,9 +197,15 @@ function bodyFor(path) {
   const u = new URL(path, "http://x"), m = u.pathname.match(/^\/api\/runs\/(.+)$/);
   gen++;
   if (m) {
+    // Sixty judgment rows make the run page taller than the window.
+    const items = [];
+    for (let i = 0; i < 60; i++) {
+      items.push({ at: GEN - 3600 + i * 60, source: "판단", "결정": "채택", "세그먼트": "S1", "등급": "1",
+        "되돌리는 법": "-", "근거": "근거 " + i, "판단 부류": "시험", "기준": "-", "해소 승인": "-" });
+    }
     return { tz_offset_s: 32400,
       summary: { id: decodeURIComponent(m[1]), state: "진행중", attention: "watch", started_at: GEN, elapsed_s: 60 + gen, prs: [], notes: [] },
-      judgments: { items: [], by_class: {} }, waiting: [], steps: [], timeline: [], shifts: [],
+      judgments: { items, by_class: { "시험": items.length } }, waiting: [], steps: [], timeline: [], shifts: [],
       clauses: [], reviews: [], segments: [], links: {}, cost: {} };
   }
   const q = u.searchParams;
@@ -201,10 +213,18 @@ function bodyFor(path) {
     runs: runsFor(q.get("days"), q.get("base")), totals: {}, bases: BASES, hidden: 0, hidden_experiment: 0 };
 }
 
-// Every intercepted request is logged; one the hold predicate names waits in
-// `held` until the driver fulfils it. Fulfilling a request the page already
-// aborted answers with an error, which is accepted.
-const api = { log: [], held: [], hold: null };
+// Every intercepted request is logged; one the fail predicate names is answered
+// with the status it returns, or failed as a refused connection when it returns
+// "offline"; one the hold predicate names waits in `held` until the driver
+// fulfils it. Fulfilling a request the page already aborted answers with an
+// error, which is accepted.
+const api = { log: [], held: [], hold: null, fail: null };
+function failWith(e, how) {
+  if (how === "offline") return send("Fetch.failRequest", { requestId: e.requestId, errorReason: "ConnectionRefused" }, e.sessionId);
+  return send("Fetch.fulfillRequest", { requestId: e.requestId, responseCode: how,
+    responseHeaders: [{ name: "Content-Type", value: "application/json" }, { name: "Cache-Control", value: "no-store" }],
+    body: Buffer.from(JSON.stringify({ error: "시험 오류" }), "utf8").toString("base64") }, e.sessionId);
+}
 function fulfill(e) {
   return send("Fetch.fulfillRequest", { requestId: e.requestId, responseCode: 200,
     responseHeaders: [{ name: "Content-Type", value: "application/json" }, { name: "Cache-Control", value: "no-store" }],
@@ -214,7 +234,9 @@ listeners.push((m) => {
   if (m.method !== "Fetch.requestPaused") return;
   const u = new URL(m.params.request.url), e = { requestId: m.params.requestId, sessionId: m.sessionId, path: u.pathname + u.search };
   api.log.push(e.path);
-  if (api.hold && api.hold(e.path)) api.held.push(e);
+  const how = api.fail ? api.fail(e.path) : null;
+  if (how) failWith(e, how);
+  else if (api.hold && api.hold(e.path)) api.held.push(e);
   else fulfill(e);
 });
 async function releaseAll() {
@@ -376,6 +398,114 @@ async function freshTabCase() {
     await ev(s, "(document.querySelector('#band-nav a.back') || { getAttribute: function () { return null; } }).getAttribute('href')"), "/");
 }
 
+// The reading spot: the scroll and the first row, date heading or judgment row
+// whose top is below the band and the notice line, with that top.
+const SPOT = "JSON.stringify({ y: Math.round(window.scrollY), row: (function () { " +
+  "var rows = document.querySelectorAll('#app .row, #app .day > summary, #app details.jrow'); " +
+  "for (var i = 0; i < rows.length; i++) { var t = rows[i].getBoundingClientRect().top; if (t >= 100) return i + '@' + Math.round(t); } " +
+  "return 'none'; })() })";
+const IN_VIEW = "(function () { var o = document.getElementById('offline'); if (o.hidden) return false; " +
+  "return [document.getElementById('conn'), o].every(function (n) { var r = n.getBoundingClientRect(); " +
+  "return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }); })()";
+const DIMMED = "parseFloat(getComputedStyle(document.getElementById('app')).opacity) < 1";
+const GOT = "/^\\d\\d:\\d\\d:\\d\\d 에 받은 값 · \\d+초 지남$/.test((document.querySelector('#offline .got') || {}).textContent || '')";
+const BLOCKED = (text) => "!!document.querySelector('.blocked[role=\"status\"]') && document.querySelector('.blocked').textContent === " + JSON.stringify(text);
+const RECOVERED = "document.getElementById('offline').hidden && !document.body.classList.contains('is-offline') && " +
+  "!document.body.classList.contains('is-server-error') && !document.querySelector('.blocked') && " +
+  "getComputedStyle(document.getElementById('app')).opacity === '1'";
+
+// A scrolled list loses the server, refuses navigation, recovers, then takes a
+// server error and recovers again; the reading spot never moves.
+async function listOfflineCase() {
+  const s = await openPage();
+  await go(s, () => cmd("Page.navigate", { url: origin + "/?days=all" }, s), "전체 목록");
+  await listReady(s, "전체 목록");
+  await ev(s, "window.scrollTo(0, 1000), 1");
+  await sleep(400);
+  const before = await ev(s, SPOT);
+  report("D1 목록이 약 1000px 스크롤됐다", JSON.parse(before).y >= 900, true);
+
+  api.fail = () => "offline";
+  report("D1 끊기면 칩이 연결 끊김이 된다", await waitFor(s, "document.getElementById('conn').classList.contains('is-off')"), true);
+  report("D1 스크롤된 목록에서 칩과 안내 줄이 뷰포트 안에 있다", await ev(s, IN_VIEW), true);
+  report("D6 안내가 나타나도 읽던 자리가 그대로다", await ev(s, SPOT), before);
+  report("D2 끊긴 동안 목록이 흐려진다", await ev(s, DIMMED), true);
+  report("D2 안내 줄에 받은 시각과 경과 초가 보인다", await ev(s, GOT), true);
+
+  await ev(s, "window.__alive = 1");
+  const href = await ev(s, "location.href");
+  const logMark = api.log.length;
+  await click(s, "#app a.row-link");
+  await sleep(500);
+  report("D3 끊긴 동안 런 행을 눌러도 이동하지 않는다", await ev(s, "location.href === " + JSON.stringify(href) + " && window.__alive === 1"), true);
+  report("D3 런 행을 누르면 막음 안내가 보인다", await ev(s, BLOCKED("서버에 연결할 수 없어 열 수 없습니다")), true);
+  report("D3 수식 키 클릭도 막힌다", await ev(s, "!document.querySelector('#app a.row-link').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))"), true);
+  await click(s, '[data-fk="days-7"]');
+  await sleep(300);
+  report("D3 끊긴 동안 기간 단추를 눌러도 주소·눌림 표시가 그대로다",
+    await ev(s, "location.search === '?days=all' && " + pressed + " === 'days-all' && !document.querySelector('.list-pending')"), true);
+  report("D3 기간 단추를 누르면 막음 안내가 보인다", await ev(s, BLOCKED("서버에 연결할 수 없어 필터를 바꿀 수 없습니다")), true);
+  await ev(s, "(function () { var x = document.getElementById('repo-sel'); x.value = '/w/alpha'; x.dispatchEvent(new Event('change')); return 1; })()");
+  await sleep(300);
+  report("D3 끊긴 동안 레포를 바꿔도 주소·선택 값이 그대로다",
+    await ev(s, "location.search === '?days=all' && document.getElementById('repo-sel').value === ''"), true);
+  report("D3 막는 동안 목록 요청이 나가지 않는다", api.log.slice(logMark).some((p) => p.indexOf("days=7") >= 0 || p.indexOf("alpha") >= 0), false);
+  report("D3 막는 동안에도 읽던 자리가 그대로다", await ev(s, SPOT), before);
+
+  api.fail = null;
+  await click(s, "#offline .retry");
+  report("D6 복구되면 안내 줄이 숨고 흐림과 막음 안내가 거둬진다", await waitFor(s, RECOVERED + " && !document.getElementById('conn').classList.contains('is-off')"), true);
+  report("D6 복구 뒤 읽던 자리가 그대로다", await ev(s, SPOT), before);
+
+  api.fail = () => 500;
+  report("D4 받은 뒤 500 이 오면 칩이 서버 오류가 된다", await waitFor(s, "document.getElementById('conn').classList.contains('is-err')"), true);
+  report("D4 500 동안 목록 행이 남고 노랑 안내 줄에 500 이 보인다",
+    await ev(s, "document.querySelectorAll('#app .day > summary').length > 0 && document.getElementById('offline').classList.contains('is-server') && " +
+      "document.getElementById('offline').textContent.indexOf('500') >= 0 && !document.querySelector('#app .err')"), true);
+  report("D4 500 동안 목록이 흐려지고 받은 시각이 보인다", await ev(s, DIMMED + " && " + GOT), true);
+  report("D4 500 동안에도 읽던 자리가 그대로다", await ev(s, SPOT), before);
+  api.fail = null;
+  await click(s, "#offline .retry");
+  report("D6 500 에서 복구되면 안내 줄이 숨는다", await waitFor(s, RECOVERED + " && !document.getElementById('conn').classList.contains('is-err')"), true);
+  report("D6 500 에서 복구된 뒤 읽던 자리가 그대로다", await ev(s, SPOT), before);
+}
+
+// A run page scrolled past the window loses the server, takes a 500, then a 404.
+async function detailOfflineCase() {
+  const s = await openPage();
+  await go(s, () => cmd("Page.navigate", { url: origin + "/run/alpha-" + TODAY + "-0" }, s), "상세");
+  report("D1 상세가 그려진다", await waitFor(s, "document.querySelectorAll('#app details.jrow').length === 60"), true);
+  report("D1 상세가 뷰포트보다 길다", await ev(s, "document.documentElement.scrollHeight > innerHeight + 1000"), true);
+  await ev(s, "window.scrollTo(0, 1500), 1");
+  await sleep(300);
+  const before = await ev(s, SPOT);
+
+  api.fail = () => "offline";
+  report("D1 상세에서 끊기면 칩이 연결 끊김이 된다", await waitFor(s, "document.getElementById('conn').classList.contains('is-off')"), true);
+  report("D1 스크롤된 상세에서 칩과 안내 줄이 뷰포트 안에 있다", await ev(s, IN_VIEW), true);
+  report("D6 상세에서 안내가 나타나도 읽던 자리가 그대로다", await ev(s, SPOT), before);
+  report("D2 끊긴 동안 상세가 흐려지고 받은 시각이 보인다", await ev(s, DIMMED + " && " + GOT), true);
+  await ev(s, "window.__alive = 1");
+  const href = await ev(s, "location.href");
+  await click(s, "#band-nav a.back");
+  await sleep(500);
+  report("D3 끊긴 동안 런 목록 링크를 눌러도 이동하지 않는다", await ev(s, "location.href === " + JSON.stringify(href) + " && window.__alive === 1"), true);
+  report("D3 런 목록 링크를 누르면 막음 안내가 보인다", await ev(s, BLOCKED("서버에 연결할 수 없어 열 수 없습니다")), true);
+
+  api.fail = () => 500;
+  report("D4 상세를 받은 뒤 500 이 오면 칩이 서버 오류가 된다", await waitFor(s, "document.getElementById('conn').classList.contains('is-err')"), true);
+  report("D4 500 동안 상세 본문이 남고 노랑 안내 줄에 500 이 보인다",
+    await ev(s, "document.querySelectorAll('#app details.jrow').length === 60 && document.getElementById('offline').classList.contains('is-server') && " +
+      "document.getElementById('offline').textContent.indexOf('500') >= 0 && !document.querySelector('.blocked')"), true);
+  report("D4 500 동안에도 상세의 읽던 자리가 그대로다", await ev(s, SPOT), before);
+
+  api.fail = () => 404;
+  report("D5 상세를 받은 뒤 404 가 오면 런을 찾을 수 없다는 화면으로 바뀐다",
+    await waitFor(s, "document.getElementById('app').textContent.indexOf('이 런을 찾을 수 없습니다') >= 0 && !document.querySelector('#app details.jrow')"), true);
+  report("D5 404 화면에서는 안내 줄이 숨고 흐리지 않는다", await ev(s, RECOVERED), true);
+  api.fail = null;
+}
+
 (async () => {
   const s = await openPage();
   await reproCase(s);
@@ -383,6 +513,8 @@ async function freshTabCase() {
   await lateCase(s);
   await badAddressCase(s);
   await freshTabCase();
+  await listOfflineCase();
+  await detailOfflineCase();
   await send("Browser.close");
   clearTimeout(watchdog);
   chrome.kill("SIGKILL");
