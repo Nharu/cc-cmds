@@ -1749,38 +1749,70 @@ machine_slept_since() {
 # ---------------------------------------------------------------------------
 cc_effective_stall() {
   # cc_effective_stall <run-dir> — the threshold in seconds, or rc 1.
-  local f="${1:-}/watch.stall" v pid rec now decl n
-  if [ -n "${1:-}" ] && [ -f "$f" ]; then
-    v=$( { sed -n '1p' "$f" 2>/dev/null || true; } | tr -d '[:space:]')
-    pid=$( { sed -n '2p' "$f" 2>/dev/null || true; } | tr -d '[:space:]')
-    rec=$(sed -n '3p' "$f" 2>/dev/null || true)
-    case "$v:$pid" in
+  local v
+  cc_effective_stall_into v "${1:-}" || return 1
+  printf '%s' "$v"
+}
+
+# The watcher's default declaration, kept per watcher path: the watcher beside
+# this file does not change while one process reads it, so a wait that asks on
+# every turn scans it once.
+CC_STALL_DECL_FOR="" CC_STALL_DECL_VAL="" CC_STALL_DECL_SET=0
+cc_effective_stall_into() {
+  # cc_effective_stall_into <var> <run-dir> — `$(cc_effective_stall <run-dir>)`
+  # into <var>, with the same status. The record's three lines are read with
+  # builtins.
+  local _es_f="${2:-}/watch.stall" _es_v='' _es_pid='' _es_rec='' _es_now _es_decl _es_line _es_i=0
+  local _es_nl='
+'
+  printf -v "$1" '%s' ''
+  if [ -n "${2:-}" ] && [ -f "$_es_f" ]; then
+    while IFS= read -r _es_line || [ -n "$_es_line" ]; do
+      _es_i=$(( _es_i + 1 ))
+      case "$_es_i" in
+        1) _es_v="${_es_line//[[:space:]]/}" ;;
+        2) _es_pid="${_es_line//[[:space:]]/}" ;;
+        3) _es_rec="$_es_line"; break ;;
+      esac
+    done 2>/dev/null <"$_es_f" || true
+    case "$_es_v:$_es_pid" in
       *[!0-9:]*|:*|*:) ;;
       *)
-        if [ "$((10#$v))" -gt 0 ] && [ -n "$rec" ] && kill -0 "$pid" 2>/dev/null; then
-          now=$(cc_proc_fingerprint "$pid")
-          if [ "$rec" = "$now" ]; then printf '%s' "$((10#$v))"; return 0; fi
+        if [ "$((10#$_es_v))" -gt 0 ] && [ -n "$_es_rec" ] && kill -0 "$_es_pid" 2>/dev/null; then
+          _es_now=$(cc_proc_fingerprint "$_es_pid")
+          if [ "$_es_rec" = "$_es_now" ]; then printf -v "$1" '%s' "$((10#$_es_v))"; return 0; fi
         fi
         ;;
     esac
   fi
-  decl=$(LC_ALL=C grep -oE '(^|[;[:space:]])STALL=[0-9]+' "$CC_LIVENESS_DIR/watch.sh" 2>/dev/null || true)
-  [ -n "$decl" ] || return 1
-  n=$(printf '%s\n' "$decl" | grep -c '' || true)
-  [ "$n" = "1" ] || return 1
-  v=${decl##*=}
-  [ "$((10#$v))" -gt 0 ] || return 1
-  printf '%s' "$((10#$v))"
+  if [ "$CC_STALL_DECL_SET" = 1 ] && [ "$CC_STALL_DECL_FOR" = "$CC_LIVENESS_DIR/watch.sh" ]; then
+    _es_decl="$CC_STALL_DECL_VAL"
+  else
+    _es_decl=$(LC_ALL=C grep -oE '(^|[;[:space:]])STALL=[0-9]+' "$CC_LIVENESS_DIR/watch.sh" 2>/dev/null) || _es_decl=''
+    CC_STALL_DECL_FOR="$CC_LIVENESS_DIR/watch.sh" CC_STALL_DECL_VAL="$_es_decl" CC_STALL_DECL_SET=1
+  fi
+  [ -n "$_es_decl" ] || return 1
+  case "$_es_decl" in *"$_es_nl"*) return 1 ;; esac
+  _es_v=${_es_decl##*=}
+  [ "$((10#$_es_v))" -gt 0 ] || return 1
+  printf -v "$1" '%s' "$((10#$_es_v))"
 }
 
 cc_wait_chunk() {
   # cc_wait_chunk <stall> — half the threshold, never below one second. A row
   # every half threshold leaves the other half for the router call that comes
   # between two rows; the floor keeps a test-sized threshold from a busy loop.
-  local s="$((10#${1:-0}))"
-  s=$((s / 2))
-  [ "$s" -ge 1 ] || s=1
-  printf '%s' "$s"
+  local v
+  cc_wait_chunk_into v "${1:-0}"
+  printf '%s' "$v"
+}
+
+cc_wait_chunk_into() {
+  # cc_wait_chunk_into <var> <stall> — `$(cc_wait_chunk <stall>)` into <var>.
+  local _wc_s="$((10#${2:-0}))"
+  _wc_s=$((_wc_s / 2))
+  [ "$_wc_s" -ge 1 ] || _wc_s=1
+  printf -v "$1" '%s' "$_wc_s"
 }
 
 # ---------------------------------------------------------------------------
@@ -1811,7 +1843,22 @@ cc_wait_chunk() {
 # ---------------------------------------------------------------------------
 cc_waiting_field() {
   # cc_waiting_field <marker> <key> — the value of that key, or empty.
-  { sed -n "s/^$2=//p" "$1" 2>/dev/null || true; } | tail -1
+  local v
+  cc_waiting_field_into v "$1" "$2"
+  [ -z "$v" ] || printf '%s\n' "$v"
+}
+
+cc_waiting_field_into() {
+  # cc_waiting_field_into <var> <marker> <key> — the value of the last line
+  # that begins `<key>=`, read with builtins, into <var>; empty when there is
+  # none or the marker cannot be read.
+  local _wf_line _wf_v=''
+  if [ -f "$2" ]; then
+    while IFS= read -r _wf_line || [ -n "$_wf_line" ]; do
+      case "$_wf_line" in "$3="*) _wf_v="${_wf_line#"$3="}" ;; esac
+    done 2>/dev/null <"$2" || true
+  fi
+  printf -v "$1" '%s' "$_wf_v"
 }
 
 cc_rows_naming_lineage() {

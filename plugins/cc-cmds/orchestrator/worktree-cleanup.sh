@@ -84,16 +84,95 @@ gate_rows() {
       fi
       m=$((m + 1))
     done
+    gate_rows_memo_whole "$1" && return 0
   fi
   grep -E "^- \`$1\`" "$LEDGER" 2>/dev/null || true
+}
+
+gate_rows_memo_whole() {
+  # gate_rows_memo_whole <series> — 0 when the warmed zone holds the WHOLE
+  # ledger and <series> is a plain name, so a series the memo does not list has
+  # no row at all. `gate_ledger_warm_all` marks such a zone by ending its list
+  # with an empty name. A name carrying a pattern character is left to the
+  # grep, which is the only reader that matches it as a pattern.
+  [ "${GATE_ROWS_MEMO_N:-0}" -gt 0 ] || return 1
+  [ -z "${GATE_ROWS_MEMO_KINDS[$((GATE_ROWS_MEMO_N - 1))]}" ] || return 1
+  case "$1" in
+    *'.'*|*'*'*|*'+'*|*'?'*|*'^'*|*'$'*|*'('*|*')'*|*'['*|*']'*|*'{'*|*'}'*|*'|'*|*'\'*) return 1 ;;
+  esac
+  return 0
+}
+
+gate_rows_into() {
+  # gate_rows_into <var> <series> — `$(gate_rows <series>)` into <var>. Inside
+  # a warmed zone the memo answers with no process; otherwise the one grep
+  # `gate_rows` makes.
+  if [ -n "${GATE_ROWS_MEMO_LEDGER:-}" ] && [ "$GATE_ROWS_MEMO_LEDGER" = "$LEDGER" ]; then
+    local _gr_m=0
+    while [ "$_gr_m" -lt "${GATE_ROWS_MEMO_N:-0}" ]; do
+      if [ "${GATE_ROWS_MEMO_KINDS[$_gr_m]}" = "$2" ]; then
+        printf -v "$1" '%s' "${GATE_ROWS_MEMO_ROWS[$_gr_m]}"
+        return 0
+      fi
+      _gr_m=$((_gr_m + 1))
+    done
+    if gate_rows_memo_whole "$2"; then printf -v "$1" '%s' ''; return 0; fi
+  fi
+  printf -v "$1" '%s' "$(grep -E "^- \`$2\`" "$LEDGER" 2>/dev/null || true)"
+}
+
+gate_row_field_into() {
+  # gate_row_field_into <var> <row-text> <key> — `$(gate_row_field <row> <key>)`
+  # into <var>, with no process: the last `<key>=` value over the text's `|`-
+  # and line-separated fields, leading spaces and trailing whitespace stripped.
+  local _rf_row="$2" _rf_key="$3" _rf_part _rf_v='' _rf_oldifs="$IFS"
+  IFS='|
+'
+  set -f
+  for _rf_part in $_rf_row; do
+    _rf_part="${_rf_part#"${_rf_part%%[! ]*}"}"
+    case "$_rf_part" in
+      "$_rf_key="*) _rf_v="${_rf_part#"$_rf_key="}"; _rf_v="${_rf_v%"${_rf_v##*[![:space:]]}"}" ;;
+    esac
+  done
+  set +f
+  IFS="$_rf_oldifs"
+  printf -v "$1" '%s' "$_rf_v"
 }
 
 gate_row_field() {
   # gate_row_field <row-text> <key> — the last value with that key in ONE row.
   # `gate_field_of` reads an argv field LIST; carrying a value forward needs a
   # field of a row already written, and the two are not interchangeable.
-  local row="$1" key="$2"
-  printf '%s' "$row" | tr '|' '\n' | sed -n "s/^ *$key=//p" | sed 's/[[:space:]]*$//' | tail -1
+  local v
+  gate_row_field_into v "$1" "$2"
+  [ -z "$v" ] || printf '%s\n' "$v"
+}
+
+gate_rows_key_set_into() {
+  # gate_rows_key_set_into <var> <rows> <key> — the values of every
+  # `|`-separated field of the rows that reads `<key>=` after leading spaces,
+  # trailing whitespace stripped, each value once in `sort -u` order and
+  # newline-separated: what `tr '|' '\n' | sed -n 's/^ *<key>=//p' | sed
+  # 's/[[:space:]]*$//' | sort -u` prints. The fields are split with builtins,
+  # and `sort` runs only when there are two values or more to order.
+  local _ks_part _ks_out='' _ks_oldifs="$IFS" _ks_nl='
+'
+  IFS="|$_ks_nl"
+  set -f
+  for _ks_part in $2; do
+    _ks_part="${_ks_part#"${_ks_part%%[! ]*}"}"
+    case "$_ks_part" in
+      "$3="*)
+        _ks_part="${_ks_part#"$3="}"
+        _ks_out="$_ks_out${_ks_part%"${_ks_part##*[![:space:]]}"}$_ks_nl" ;;
+    esac
+  done
+  set +f
+  IFS="$_ks_oldifs"
+  _ks_out="${_ks_out%"$_ks_nl"}"
+  case "$_ks_out" in *"$_ks_nl"*) _ks_out=$(sort -u <<<"$_ks_out") ;; esac
+  printf -v "$1" '%s' "$_ks_out"
 }
 
 gate_pending_approval_ids() {
@@ -113,19 +192,30 @@ gate_pending_approval_ids() {
   # set: the kind of question the run does not end around. Its answer is not an
   # input a successor consumes but the decision the held segment is waiting on,
   # so termination condition 2 counts these beside the act approvals.
-  local want="${1:-}" id st row cut
-  for id in $(gate_rows '승인' | tr '|' '\n' | sed -n 's/^ *승인 id=//p' | sed 's/[[:space:]]*$//' | sort -u); do
+  #
+  # The rows are read once and every id's last row is found in them with
+  # builtins, so the cost does not grow with the number of approvals.
+  local want="${1:-}" id st row cut cls rows ids line
+  gate_rows_into rows '승인'
+  gate_rows_key_set_into ids "$rows" '승인 id'
+  for id in $ids; do
     [ -n "$id" ] || continue
-    row=$( { gate_rows '승인' | grep -F "| 승인 id=$id |" || true; } | tail -1)
-    st=$(gate_row_field "$row" '상태')
+    row=''
+    while IFS= read -r line; do
+      case "$line" in *"| 승인 id=$id |"*) row="$line" ;; esac
+    done <<EOF
+$rows
+EOF
+    gate_row_field_into st "$row" '상태'
     [ "$st" = "대기" ] || continue
     if [ -n "$want" ]; then
-      cut=$(gate_row_field "$row" '절단점')
+      gate_row_field_into cut "$row" '절단점'
       case "$want" in
         act)  [ "$cut" = "판단" ] && continue ;;
         판단) [ "$cut" = "판단" ] || continue ;;
         사람) [ "$cut" = "판단" ] || continue
-              judgment_class_person "$(gate_row_field "$row" '판단 부류')" || continue ;;
+              gate_row_field_into cls "$row" '판단 부류'
+              judgment_class_person "$cls" || continue ;;
       esac
     fi
     printf '%s\n' "$id"

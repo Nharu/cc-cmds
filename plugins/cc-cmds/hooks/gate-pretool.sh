@@ -166,8 +166,34 @@ jstr() {
   # the offending command back, a heredoc command carries newlines, and a raw
   # newline inside a JSON string is a parse error — which the harness reads as a
   # malformed hook rather than as a denial.
-  printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/"/'
+  #
+  # Builtins only: newline, carriage return and tab become spaces, then a
+  # backslash is doubled and a double quote escaped, and the result is quoted —
+  # the string `tr '\n\r\t' '   '` and the `sed` quoting printed. An empty
+  # argument prints nothing, as that `sed` printed nothing for empty input.
+  [ -n "$1" ] || return 0
+  local s="$1" bs='\' q='"'
+  s=${s//$'\n'/ }
+  s=${s//$'\r'/ }
+  s=${s//$'\t'/ }
+  s=${s//"$bs"/"$bs$bs"}
+  s=${s//"$q"/"$bs$q"}
+  printf '"%s"\n' "$s"
+}
+
+hook_awk_field_into() {
+  # hook_awk_field_into <var> <n> <text> — what `printf '%s' <text> | awk
+  # '{print $<n>; exit}'` prints: the <n>-th space- or tab-separated field of
+  # the first line, empty when there is none.
+  local _hf_l _hf_f='' _hf_i=0 _hf_tab=$'\t' _hf_nl=$'\n'
+  _hf_l="${3%%"$_hf_nl"*}"
+  while [ "$_hf_i" -lt "$2" ]; do
+    _hf_l="${_hf_l#"${_hf_l%%[! $_hf_tab]*}"}"
+    _hf_f="${_hf_l%%[ $_hf_tab]*}"
+    _hf_l="${_hf_l#"$_hf_f"}"
+    _hf_i=$((_hf_i + 1))
+  done
+  printf -v "$1" '%s' "$_hf_f"
 }
 
 if [ -z "$RUN_DIR" ]; then
@@ -1798,14 +1824,16 @@ hook_unquoted_shell_op() {
 # ---------------------------------------------------------------------------
 # Tokenized rather than pattern-matched: a path is full of regex metacharacters,
 # and an escaping bug in an allow-list fails OPEN.
-first=$(printf '%s' "$cmd" | awk '{print $1; exit}')
+hook_awk_field_into first 1 "$cmd"
 case "$first" in
-  bash|sh) first=$(printf '%s' "$cmd" | awk '{print $2; exit}') ;;
+  bash|sh) hook_awk_field_into first 2 "$cmd" ;;
 esac
 # A quoted path is the same call. Denying `bash '/…/gate.sh' …` while allowing
 # the unquoted spelling would train the model out of quoting a path, which is
-# the opposite of what any other advice would tell it.
-first=$(printf '%s' "$first" | sed -e "s/^['\"]//" -e "s/['\"]$//")
+# the opposite of what any other advice would tell it. One leading and one
+# trailing quote, single or double, are dropped.
+case "$first" in \'*|\"*) first="${first#?}" ;; esac
+case "$first" in *\'|*\") first="${first%?}" ;; esac
 if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # 게이트 뒤에는 파이프가 하나도 허용되지 않는다. 앞선 판본은 `| jq -r .H` 를
   # 명령 끝의 축자 연속 한 번에 한해 특례로 잘라 냈는데, 그 특례가 있던 이유 —
@@ -1836,7 +1864,9 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # the tool after, and a probe timeout, whose verdict only the real hook knows.
   if [ "$THP_OK" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "${CLAUDE_PROJECT_DIR:-}" ]; then
     h1_inner=$(thp_after_dashdash "$cmd_exact" 2>/dev/null) || h1_inner=""
-    if [ -n "$(printf '%s' "$h1_inner" | tr -d ' \t')" ]; then
+    # Something other than spaces, tabs and newlines follows the `--`.
+    case "$h1_inner" in *[!$' \t\n']*) h1_has=1 ;; *) h1_has=0 ;; esac
+    if [ "$h1_has" = 1 ]; then
       h1_hooks=$(thp_bash_hooks "$CLAUDE_PROJECT_DIR" 2>/dev/null); h1_rc=$?
       if [ -n "$h1_hooks" ] || [ "$h1_rc" -ne 0 ]; then
         h1_out=$(thp_probe "$CLAUDE_PROJECT_DIR" "$cmd_exact" "$pcwd" "$tuid")
