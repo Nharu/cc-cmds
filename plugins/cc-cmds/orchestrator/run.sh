@@ -13488,7 +13488,7 @@ apply_check_row() {
 # that segment's apply at its pre-apply check, not the whole run. A manifest
 # whose apply is not the pipeline's ignores the row.
 apply_check_row_check() {
-  local rows row v al ok=0
+  local rows row v v_ok al ok=0
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
   rows=$(manifest_apply_check_rows)
   [ -n "$rows" ] || die "적용 주체가 파이프라인인데 적용 점검 행이 없습니다 — 킥오프 5c 의 적용 점검을 통과한 행이 있어야 동결합니다"
@@ -13509,11 +13509,13 @@ $(target_aliases)
 EOF
   [ "$ok" = 1 ] || die "적용 점검 행의 대상(${v:-빈 값})이 ## 대상 의 별칭이 아닙니다"
   v=$(manifest_row_fields "$row" '기준 커밋' 1)
-  printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$' || die "적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 40 ] || die "적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
   v=$(manifest_row_fields "$row" '미룸' 1)
   case "$v" in ''|*[!0-9]*) die "적용 점검 행의 미룸이 0 이상의 십진 정수가 아닙니다: ${v:-빈 값}" ;; esac
   v=$(manifest_row_fields "$row" '진입 sha256' 1)
-  printf '%s' "$v" | grep -Eq '^[0-9a-f]{64}$' || die "적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 64 ] || die "적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
   return 0
 }
 
