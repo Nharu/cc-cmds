@@ -702,6 +702,30 @@ run_case "두 큐 대상 조각은 그 자리에서 각각 감싼다" deny \
   "$hq_w npm test; echo ok | $hq_w go test ./..." "$(payload 'npm test; echo ok | go test ./...' true 7200000)"
 run_case "bash -c 안에서 찾은 조각은 bash -c 원문 전체를 감싼다" deny \
   "$hq_w bash -c \"make test\"" "$(payload 'bash -c "make test"' true 7200000)"
+# fix_case <name> <command> <want>: the deny reason gives exactly <want>, which
+# bash can parse and the hook lets through when it is called again.
+fix_case() {
+  local name=$1 want=$3
+  run_case "$name" deny "다시 부르십시오: $want — " "$(payload "$2" true 7200000)"
+  if bash -n -c "$want" 2> "$work/hk-err"; then ok "hook: $name — 구문이 맞다"; else bad "hook: $name — 구문이 맞다" "$(cat "$work/hk-err")"; fi
+  run_case "$name — 다시 부르면 들인다" empty "" "$(payload "$want" true 7200000)"
+}
+fix_case "앞 조각에 같은 글자가 있어도 큐 대상 조각만 감싼다" 'cmake .. && make' "cmake .. && $hq_w make"
+fix_case "주석과 here-doc 본문의 같은 글자는 바꾸지 않는다" \
+  $'# make test\ncat <<E > f\nmake test\nE\nmake test' $'# make test\ncat <<E > f\nmake test\nE\n'"$hq_w make test"
+fix_case "한글이 앞에 있어도 조각의 자리가 맞다" "echo '빌드 make' && make test" "echo '빌드 make' && $hq_w make test"
+fix_case "따옴표 값의 대입은 bash 앞에 남는다" \
+  'NODE_OPTIONS="--max-old-space-size=4096 --x" npm test' "NODE_OPTIONS=\"--max-old-space-size=4096 --x\" $hq_w npm test"
+fix_case "변수·치환·백슬래시 값의 대입은 bash 앞에 남는다" \
+  'A=$HOME B=$(echo a b) C=`echo c d` D=a\ b make test' "A=\$HOME B=\$(echo a b) C=\`echo c d\` D=a\\ b $hq_w make test"
+fix_case "반복문의 do 는 bash 앞에 남는다" \
+  'for i in 1 2 3; do make test; done' "for i in 1 2 3; do $hq_w make test; done"
+fix_case "조건문의 키워드는 bash 앞에 남는다" \
+  'if ! make test; then make build; else { npm test; }; fi' "if ! $hq_w make test; then $hq_w make build; else { $hq_w npm test; }; fi"
+fix_case "time 과 그 뒤의 대입은 bash 앞에 남는다" 'time -p FOO=1 make test' "time -p FOO=1 $hq_w make test"
+fix_case "command 와 exec 는 bash 앞에 남는다" \
+  'command make test && exec -a x make build' "command $hq_w make test && exec -a x $hq_w make build"
+fix_case "env 와 timeout 은 큐 안에서 돈다" 'FOO=1 env BAR=2 timeout 60 make test' "FOO=1 $hq_w env BAR=2 timeout 60 make test"
 run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
   '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
 if [[ "$(cat "$work/hk-out")" != *run_in_background* ]]; then ok "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다"; else bad "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"; fi

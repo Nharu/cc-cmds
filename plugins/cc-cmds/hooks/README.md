@@ -541,7 +541,8 @@ and each piece is classified by `hostq/classify.sh`, with the repository's
 - A queued piece that is not wrapped is denied. The reason carries the whole
   command with that piece replaced in place by
   `bash "<plugin root>/hostq/hostq.sh" run -- <piece>`: leading `VAR=value`
-  assignments move in front of `bash`, and connectors, a leading `cd` piece and
+  assignments, shell keywords (`do`, `if`, `!`, `time` and the like), `command`
+  and `exec` stay in front of `bash`, and connectors, a leading `cd` piece and
   redirections stay where they were. A piece found inside a `bash -c` string
   is wrapped as the whole `bash -c ...` text. The reason asks for
   `run_in_background` true and `timeout` 7200000, or, in a subagent's call

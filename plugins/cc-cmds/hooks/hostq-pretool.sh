@@ -11,9 +11,10 @@
 # 1. A queued piece that is not wrapped is denied (`permissionDecision:
 #    "deny"`). The reason carries the whole command with each such piece
 #    replaced in place by `bash "<plugin root>/hostq/hostq.sh" run -- <piece>`:
-#    leading `VAR=value` assignments move in front of `bash`, and the
-#    connectors, the redirections at the piece's end and a leading `cd` piece
-#    stay where they were. A piece found inside a `bash -c` string is the
+#    leading `VAR=value` assignments, shell keywords (`do`, `if`, `!`, `time`
+#    ...), `command` and `exec` stay in front of `bash`, and the connectors,
+#    the redirections at the piece's end and a leading `cd` piece stay where
+#    they were. A piece found inside a `bash -c` string is the
 #    whole `bash -c ...` text. The reason asks for `run_in_background` true and
 #    `timeout` 7200000, or, in a call of a subagent (`agent_id` in the input),
 #    for `timeout` 600000.
@@ -112,14 +113,81 @@ hqh_wrapped() {
   done
 }
 
-# The wrapped spelling of piece text $1.
-hqh_wrap() {
-  local r=$1 pre=""
-  while [[ "$r" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]\"\'\`\$]*)[[:space:]]+(.*)$ ]]; do
-    pre="$pre${BASH_REMATCH[1]} "
-    r=${BASH_REMATCH[2]}
+# The splitter keeps each piece's text but not its place in the command, so its
+# word end and piece end steps are wrapped to record byte offsets by the
+# splitter's own quoting, comment and here-doc rules: HQH_START[i] is where
+# piece i starts and HQH_ENDS[i] lists where each word of HQ_WORDS[i] ends.
+HQH_START=()
+HQH_ENDS=()
+hqh_cur_ends=""
+hqh_def=$(declare -f _hq_endword) || exit 0
+eval "hqh_endword ${hqh_def#_hq_endword }"
+hqh_def=$(declare -f _hq_endpiece) || exit 0
+eval "hqh_endpiece ${hqh_def#_hq_endpiece }"
+_hq_endword() {
+  if [ "$_hq_inword$_hq_hdnext$_hq_drop" = 100 ]; then hqh_cur_ends="$hqh_cur_ends $_hq_i"; fi
+  hqh_endword
+}
+_hq_endpiece() {
+  local k=$HQ_N ps=$_hq_ps
+  hqh_endpiece "$@"
+  if [ "$HQ_N" != "$k" ]; then
+    HQH_START[k]=$ps
+    HQH_ENDS[k]=$hqh_cur_ends
+  fi
+  hqh_cur_ends=""
+}
+
+# Sets HQH_AT to the byte offset in the command where the program of piece $1,
+# whose words are in HQ_W, starts: past the leading words only the shell itself
+# can read, which are assignments, shell keywords (`time` among them) and the
+# builtins `command` and `exec` with their options.
+hqh_body_at() {
+  local LC_ALL=C k=0 w ends
+  # shellcheck disable=SC2206
+  ends=(${HQH_ENDS[$1]})
+  while [ "$k" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$k]}
+    case "$w" in
+      [A-Za-z_]*=*)
+        case "${w%%=*}" in *[!A-Za-z0-9_]*) break ;; esac
+        k=$((k + 1))
+        ;;
+      '!'|if|then|else|elif|do|while|until|'{') k=$((k + 1)) ;;
+      time)
+        k=$((k + 1))
+        while :; do case "${HQ_W[$k]:-}" in -*) k=$((k + 1)) ;; *) break ;; esac; done
+        ;;
+      command)
+        k=$((k + 1))
+        [ "${HQ_W[$k]:-}" != -p ] || k=$((k + 1))
+        ;;
+      exec)
+        k=$((k + 1))
+        while :; do
+          case "${HQ_W[$k]:-}" in -a) k=$((k + 2)) ;; -*) k=$((k + 1)) ;; *) break ;; esac
+        done
+        ;;
+      *) break ;;
+    esac
   done
-  printf '%sbash "%s" run -- %s' "$pre" "$HQH_ENGINE" "$r"
+  HQH_AT=${HQH_START[$1]}
+  [ "$k" = 0 ] || HQH_AT=${ends[$((k - 1))]:-$HQH_AT}
+  while :; do
+    case "${cmd:HQH_AT:1}" in [[:space:]]) HQH_AT=$((HQH_AT + 1)) ;; *) break ;; esac
+  done
+}
+
+# Sets HQH_FIXED to the command with the queue wrapper put in at each of the
+# byte offsets given, in ascending order; every other byte stays as it was.
+hqh_wrap_at() {
+  local LC_ALL=C p=0 at
+  HQH_FIXED=""
+  for at in "$@"; do
+    HQH_FIXED="$HQH_FIXED${cmd:p:at-p}bash \"$HQH_ENGINE\" run -- "
+    p=$at
+  done
+  HQH_FIXED="$HQH_FIXED${cmd:p}"
 }
 
 deny() {
@@ -132,7 +200,6 @@ if ! hq_split "$cmd"; then
   exit 0
 fi
 n=$HQ_N
-raws=("${HQ_RAW[@]}")
 words=("${HQ_WORDS[@]}")
 unwrapped=()
 wrapped=0
@@ -162,19 +229,15 @@ else
 fi
 
 if [ "${#unwrapped[@]}" -gt 0 ]; then
-  fixed=""
-  rest=$cmd
+  ats=()
   for i in "${unwrapped[@]}"; do
-    raw=${raws[$i]}
-    case "$rest" in
-      *"$raw"*)
-        fixed="$fixed${rest%%"$raw"*}$(hqh_wrap "$raw")"
-        rest=${rest#*"$raw"}
-        ;;
-    esac
+    HQ_WORDS[i]=${words[$i]}
+    _hq_load_words "$i"
+    hqh_body_at "$i"
+    ats+=("$HQH_AT")
   done
-  fixed="$fixed$rest"
-  deny "시험·빌드 실행은 호스트 큐를 거쳐야 합니다. 다음 명령으로 다시 부르십시오: $fixed — $how"
+  hqh_wrap_at "${ats[@]}"
+  deny "시험·빌드 실행은 호스트 큐를 거쳐야 합니다. 다음 명령으로 다시 부르십시오: $HQH_FIXED — $how"
 fi
 
 [ "$wrapped" -gt 0 ] || exit 0
