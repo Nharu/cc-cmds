@@ -4238,12 +4238,17 @@ gate_device_act_start() {
   # gate_device_act_start <argv...> — the position (from 1) of the word the
   # device act starts at once its launchers are peeled, for `"${@:<n>}"`.
   # 1 when there is no launcher or its spelling cannot be read: the argv is
-  # then read as it stands, which grades no launcher as a device tool.
+  # then read as it stands, which grades no launcher as a device tool. The
+  # position is left in GATE_DEVICE_ACT_START too, for a caller on every act's
+  # path that reads it without a command substitution's process.
   local n
+  GATE_DEVICE_ACT_START=1
   n=$(gate_device_peel_argc "$@")
-  case "$n" in ''|*[!0-9]*) printf '1'; return 0 ;; esac
-  if [ "$n" -lt 1 ] || [ "$n" -gt "$#" ]; then printf '1'; return 0; fi
-  printf '%s' "$(( $# - n + 1 ))"
+  case "$n" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$n" -ge 1 ] && [ "$n" -le "$#" ]; then GATE_DEVICE_ACT_START=$(( $# - n + 1 )); fi ;;
+  esac
+  printf '%s' "$GATE_DEVICE_ACT_START"
 }
 
 gate_device_tool_act() {
@@ -4594,12 +4599,64 @@ gate_device_withdraw_serial() {
   fi
 }
 
+gate_hostq_prefix() {
+  # gate_hostq_prefix <argv...> — sets GATE_HOSTQ_PREFIX to the words that run
+  # argv through the host test queue, or to nothing when argv runs as it is.
+  #
+  # The host queue's classifier (`hostq/classify.sh` beside this gate's
+  # directory) reads argv from the act's working directory, GATE_ACT_CWD (this
+  # shell's directory when that is empty), whose git top level holds the
+  # repository's `.cc-hostq`. A `queued <key> <device>` verdict gives
+  # `bash <plugin>/hostq/hostq.sh run --kind 무인 --key <key> [--device <device>]
+  # [--weight <n>] --`; `pass` gives nothing. A plugin copy without the
+  # classifier or the engine runs every act as before.
+  #
+  # The classifier is sourced in a subshell, so none of its names reach the
+  # gate. Whether the act is nested in a run the queue already admitted is the
+  # engine's decision (a live lease owned by one of its ancestors), so the
+  # environment, CC_HOSTQ_LEASE included, is passed to the act unchanged. The
+  # classifier's function is called through a variable: it is a function of the
+  # sourced library and starts no process, and the process census of
+  # `scripts/measure-spawn-count.sh` reads only the orchestrator's and hooks'
+  # own function names, so a bare name would be counted as a command on PATH.
+  local hq cls eng cwd out v k d w='' fn=hq_classify_argv
+  GATE_HOSTQ_PREFIX=()
+  hq="${GATE_DIR%/*}/hostq"
+  cls="$hq/classify.sh"; eng="$hq/hostq.sh"
+  [ -f "$cls" ] && [ -f "$eng" ] || return 0
+  cwd=${GATE_ACT_CWD:-$PWD}
+  out=$( set +eu; . "$cls" >/dev/null 2>&1 || exit 0
+         "$fn" "$cwd" "$@" 2>/dev/null
+         printf 'w=%s\n' "${HQ_V_WEIGHT:-}" ) || return 0
+  case "$out" in queued\ *) ;; *) return 0 ;; esac
+  read -r v k d <<GATEHQEOF
+${out%%$'\n'*}
+GATEHQEOF
+  : "$v"
+  case "$out" in *$'\n'w=*) w=${out##*$'\n'w=} ;; esac
+  [ -n "$k" ] || return 0
+  GATE_HOSTQ_PREFIX=(bash "$eng" run --kind 무인 --key "$k")
+  case "$d" in ''|-) ;; *) GATE_HOSTQ_PREFIX+=(--device "$d") ;; esac
+  case "$w" in ''|*[!0-9]*) ;; *) GATE_HOSTQ_PREFIX+=(--weight "$w") ;; esac
+  GATE_HOSTQ_PREFIX+=(--)
+}
+
 gate_run_device_aware() {
   # gate_run_device_aware <argv...> — run the act as `gate_run_readonly` does,
   # and when it is a device act of kind `create`, record the device it made:
   # after it ended 0, or for an emulator while it runs (below). Only
   # `simctl create`/`clone` print the id the record needs, so only their
   # output is captured, and then passed through unchanged.
+  #
+  # A TEST OR BUILD RUN GOES THROUGH THE HOST QUEUE HERE. The four calls of
+  # `gate_run_readonly` below run the act behind the prefix `gate_hostq_prefix`
+  # computes, so `exec` and the default arm of `act` wait for the queue, while
+  # the act's kind and its device record are still read from the act as it was
+  # given. The grade, the authorization and the ledger rows were all settled on
+  # that same argv before this layer, so the ledger never names the queue. The
+  # callers of `gate_run_readonly gate_metrics_timed …` do not come through
+  # this layer and run outside the queue. The wait is inside the act, so the
+  # act's recorded duration includes it.
   #
   # AN EMULATOR IS RECORDED WHILE IT RUNS. `emulator -avd <name> -port <p>`
   # stays in the foreground for as long as the device lives, so a row written
@@ -4613,16 +4670,20 @@ gate_run_device_aware() {
   # read from the act its launchers wrap, so `env X=1 xcrun simctl create …`
   # is recorded as the bare spelling is.
   local rc=0 out='' eserial='' s a0 a1 a2
-  s=$(gate_device_act_start "$@")
+  local -a hq=()
+  gate_hostq_prefix "$@"
+  hq=(${GATE_HOSTQ_PREFIX[@]+"${GATE_HOSTQ_PREFIX[@]}"})
+  gate_device_act_start "$@" >/dev/null
+  s=$GATE_DEVICE_ACT_START
   if [ "$(gate_device_act_kind "${@:$s}")" != create ]; then
-    gate_run_readonly "$@" || rc=$?
+    gate_run_readonly ${hq[@]+"${hq[@]}"} "$@" || rc=$?
     return "$rc"
   fi
   a0="${*:$s:1}"; a1="${*:$((s + 1)):1}"; a2="${*:$((s + 2)):1}"
   if [ "${a0##*/}" = emulator ]; then
     gate_device_record /dev/null "${@:$s}"
     eserial=$GATE_DEVICE_RECORDED_ID
-    gate_run_readonly "$@" || rc=$?
+    gate_run_readonly ${hq[@]+"${hq[@]}"} "$@" || rc=$?
     [ -z "$eserial" ] || [ "$eserial" = "-" ] || gate_device_withdraw_serial "$eserial"
     return "$rc"
   fi
@@ -4631,10 +4692,10 @@ gate_run_device_aware() {
       out=$(mktemp "${TMPDIR:-/tmp}/gate-device-out.XXXXXX") || out='' ;;
   esac
   if [ -n "$out" ]; then
-    gate_run_readonly "$@" > "$out" || rc=$?
+    gate_run_readonly ${hq[@]+"${hq[@]}"} "$@" > "$out" || rc=$?
     cat "$out"
   else
-    gate_run_readonly "$@" || rc=$?
+    gate_run_readonly ${hq[@]+"${hq[@]}"} "$@" || rc=$?
   fi
   [ "$rc" = "0" ] && gate_device_record "${out:-/dev/null}" "${@:$s}"
   [ -z "$out" ] || rm -f "$out"

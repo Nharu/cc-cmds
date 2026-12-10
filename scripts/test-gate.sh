@@ -2554,6 +2554,13 @@ trap 'eval "$CANON_REAP"; rm -rf "$WORK_ROOT"' EXIT
 FXREPORT="$WORK/fixture-review.md"
 printf '# 픽스처 리뷰 리포트\n\n- **발견 요약**: P0 0건 | P1 0건\n' > "$FXREPORT"
 export XDG_STATE_HOME="$WORK/state"
+# The gate runs a test or build act through the host queue, so every fixture
+# `exec` of such an argv queues in a store of this run rather than the host's,
+# and a lease the caller ran this suite under is not passed on: a fixture's
+# run is then nested only when the queue itself finds a live lease of an
+# ancestor in this store.
+export CC_HOSTQ_DIR="$WORK/host-queue"
+unset CC_HOSTQ_LEASE
 # The attention spool root points at a path under the work directory that is
 # never created, so the attention tap writes nothing from this suite and never
 # reaches the account spool. Every gate run below inherits it.
@@ -66519,6 +66526,128 @@ x83_run "$X83PB/maestro" test g.yaml
 check "83x: 기본 행 아래 기기전역 으로 신고한 경로 maestro 도 park 한다" "$rc|$(printf '%s' "$msg" | grep -c 'program is named by a path')" "11|1"
 check "83x: 기본 행 아래 park 한 경로 기기 도구는 대역에 닿지 않는다" "$(grep -c . "$X83L")" "0"
 rm -rf "$X83D"
+
+# ---------------------------------------------------------------------------
+# 83q. 호스트 큐 — 게이트가 돌리는 시험·빌드 행위는 무인 리스 안에서 돈다
+# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
+#
+# 큐 대상은 워크트리 꼭대기의 `.cc-hostq` 선언으로 정한다. 저장소는 전주가 고정한
+# CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽으므로 이 호스트의 큐 설정이 결과를
+# 바꾸지 않는다. 대역 스크립트는 받은 리스 이름과 그 리스의 종류, 저장소의 리스·표 개수를 찍는다.
+# ---------------------------------------------------------------------------
+pre_reach
+pre_ledger_series
+Q83D="$WORK/s83q"; rm -rf "$Q83D"; mkdir -p "$Q83D/home" "$Q83D/stub"
+Q83P="$Q83D/q83-probe.sh"
+cat > "$Q83P" <<'Q83EOF'
+#!/bin/sh
+printf 'lease=%s\n' "${CC_HOSTQ_LEASE:-}"
+if [ -n "${CC_HOSTQ_LEASE:-}" ]; then grep '^kind=' "$CC_HOSTQ_DIR/leases/$CC_HOSTQ_LEASE"; fi
+n=0
+for f in "$CC_HOSTQ_DIR"/leases/[ab]-* "$CC_HOSTQ_DIR"/tickets/[ab]-*; do [ -f "$f" ] && n=$((n + 1)); done
+printf 'entries=%s\n' "$n"
+Q83EOF
+# 안쪽에서 큐를 한 번 더 부르는 스크립트 — 중첩된 게이트 exec 가 붙이는 접두와 같은 꼴이다.
+cat > "$Q83D/q83-outer.sh" <<Q83EOF
+#!/bin/sh
+bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" run --kind 무인 --key q83-inner -- bash "$Q83P"
+Q83EOF
+cat > "$Q83D/stub/xcrun" <<Q83EOF
+#!/bin/sh
+printf 'xcrun %s lease=%s\n' "\$*" "\${CC_HOSTQ_LEASE:-}" >> "$Q83D/stub.log"
+case "\$2" in create) printf '%s\n' '7A1B2C3D-0000-4000-8000-000000000083' ;; esac
+exit 0
+Q83EOF
+chmod +x "$Q83P" "$Q83D/q83-outer.sh" "$Q83D/stub/xcrun"
+printf '%s\n' "queued bash */q83-probe.sh" "queued bash */q83-outer.sh" "queued xcrun simctl create *" \
+  "queued printenv CC_HOSTQ_LEASE" "queued grep -r -h -e ^kind= *" \
+  "weight bash */q83-probe.sh 2" "device bash */q83-probe.sh device:ios:Q83" > "$WT/.cc-hostq"
+rx_manifest R83Q "bash q83-never.sh"
+Q83LED="$WT/docs/pipeline-run/R83Q.md"
+# q83_run <argv…> — 파견 S5 의 읽기 exec 를 게이트를 제자리로 올린 서브셸에서 부른다. 행위는
+# 등급표가 읽기로 아는 명령만 쓴다 — 이름 없는 스크립트는 불투명 쓰기로 판정되어 열리지 않는다.
+q83_run() {
+  local out h
+  h=$(rx_H "$RX_M")
+  out=$( (
+    export RX_M h Q83D
+    cd "$WT" || exit 1
+    IFS=$' \t\n'
+    gate_seam_scrub
+    gate_seam_enter
+    export HOME="$Q83D/home" CC_PIPELINE_STAGE_ID='S5#1'
+    gate_main exec --manifest "$RX_M" --target front3 --segment S5 --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$h" --rationale '호스트 큐 시험' -- "$@"
+  ) 2>/dev/null ); rc=$?
+  q83_out=$out
+}
+q83_field() {
+  local l
+  while IFS= read -r l; do
+    case $l in "$1="*) printf '%s\n' "${l#"$1="}"; return 0 ;; esac
+  done <<<"$q83_out"
+}
+# q83_inproc <GATE_DIR> <함수> <argv…> — 게이트 함수를 행위 쪽 환경과 같은 서브셸에서 부른다.
+q83_inproc() {
+  local gd=$1
+  shift
+  (
+    cd "$WT" || exit 1
+    gate_seam_enter
+    export HOME="$Q83D/home" CC_PIPELINE_STAGE_ID='S5#1'
+    PATH="$Q83D/stub:$PATH"; RUN_DIR="$Q83D/run"; RUN_ID=R83Q; GATE_ACT_CWD=''
+    GATE_DIR=$gd
+    "$@"
+  ) 2>&1
+}
+q83_prefix() {
+  gate_hostq_prefix "$@"
+  local IFS=' '
+  printf '%s\n' "${GATE_HOSTQ_PREFIX[*]-}"
+}
+
+q83_run printenv CC_HOSTQ_LEASE
+check "83q: 큐 대상 exec 는 무인 리스 안에서 돈다" "$rc|$(printf '%s' "$q83_out" | cut -c1-2)" "0|b-"
+q83_run grep -r -h -e '^kind=' "$CC_HOSTQ_DIR/leases"
+check "83q: 그 리스는 저장소에 무인 리스 하나로 있다" "$rc|$q83_out" "0|kind=무인"
+check "83q: 행위가 끝나면 리스가 남지 않는다" "$(find "$CC_HOSTQ_DIR/leases" -type f -name '[ab]-*' 2>/dev/null | wc -l | tr -d ' ')" "0"
+q83_run ls -A "$CC_HOSTQ_DIR/leases"
+check "83q: 큐 대상이 아닌 exec 에는 리스가 없다" "$rc|$q83_out" "0|"
+check "83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다" \
+  "$([ "$(grep -c 'printenv CC_HOSTQ_LEASE' "$Q83LED" 2>/dev/null)" -ge 1 ] && printf 'rows')|$(grep -c 'hostq' "$Q83LED" 2>/dev/null)" "rows|0"
+q83_g1=$(cd "$WT" && gate_inproc grade --manifest "$RX_M" -- printenv CC_HOSTQ_LEASE 2>/dev/null)
+mv "$WT/.cc-hostq" "$Q83D/cc-hostq.off"
+q83_g0=$(cd "$WT" && gate_inproc grade --manifest "$RX_M" -- printenv CC_HOSTQ_LEASE 2>/dev/null)
+mv "$Q83D/cc-hostq.off" "$WT/.cc-hostq"
+check "83q: 큐 선언이 있어도 등급은 같다" "$([ -n "$q83_g1" ] && [ "$q83_g1" = "$q83_g0" ] && printf same)" "same"
+q83_pf=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix bash "$Q83P")
+check "83q: 선언의 무게와 장치가 접두에 실린다" \
+  "$(printf '%s' "$q83_pf" | awk '{ sub(/.*\/plugins\/cc-cmds\//, "", $2); print $1, $2, $3, $4, $5, $6 }')|$(printf '%s' "$q83_pf" | grep -o -- '--device [^ ]* --weight [^ ]* --$')" \
+  "bash hostq/hostq.sh run --kind 무인 --key|--device device:ios:Q83 --weight 2 --"
+check "83q: 큐 대상이 아닌 argv 의 접두는 비어 있다" "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix sh "$Q83P")" ""
+# 분류기와 엔진이 곁에 없는 플러그인 사본 — 오케스트레이터 디렉터리만 옮겨 둔다.
+mkdir -p "$Q83D/bare/plugin"
+cp -R "$repo_root/plugins/cc-cmds/orchestrator" "$Q83D/bare/plugin/"
+q83_out=$(q83_inproc "$Q83D/bare/plugin/orchestrator" gate_run_device_aware bash "$Q83P")
+check "83q: 분류기가 없는 사본은 접두 없이 돌린다" \
+  "$(q83_inproc "$Q83D/bare/plugin/orchestrator" q83_prefix bash "$Q83P")|$(q83_field lease)|$(q83_field entries)" "||0"
+q83_out=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware bash "$Q83D/q83-outer.sh")
+check "83q: 중첩된 큐 실행은 새 표를 내지 않는다" \
+  "$(q83_field lease | cut -c1-2)|$(q83_field kind)|$(q83_field entries)" "b-|무인|1"
+: > "$Q83D/stub.log"
+q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware xcrun simctl create cc-R83Q-S5-a iPhone >/dev/null
+check "83q: 감싼 만들기도 원래 argv 로 기기를 남긴다" \
+  "$(awk -F '\t' '$3 == "cc-R83Q-S5-a" { print $1 "/" $2 }' "$Q83D/run/devices/created.tsv" 2>/dev/null)|$(grep -c 'simctl create cc-R83Q-S5-a iPhone lease=b-' "$Q83D/stub.log")" \
+  "S5/7A1B2C3D-0000-4000-8000-000000000083|1"
+# 정적 대조 — exec 와 act 의 기본 가지는 같은 실행 함수를 부르고, 그 함수의 네 실행 자리가
+# 모두 접두를 받으며, 지표 시간 재기 자리는 이 함수를 거치지 않는다.
+q83_gs="$repo_root/plugins/cc-cmds/orchestrator/gate.sh"
+check "83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다" \
+  "$(grep -cF 'gate_run_device_aware "$@" || rc=$?' "$q83_gs")|$(grep -cF 'gate_run_readonly ${hq[@]+"${hq[@]}"} "$@"' "$q83_gs")" "2|4"
+check "83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다" \
+  "$(grep -c 'gate_run_readonly \${hq.*gate_metrics_timed\|gate_metrics_timed.*hostq' "$q83_gs")" "0"
+rm -f "$WT/.cc-hostq"
+rm -rf "$Q83D" "$CC_HOSTQ_DIR"
 
 # ---------------------------------------------------------------------------
 # 95d. 런을 넘는 이월 — 입양과 재킥오프 연쇄가 앞선 런의 이월된 중단 답을 들이고, 운반 act 만 그 답을 낸다

@@ -174,10 +174,22 @@ hq_split() {
           _hq_endpiece "$_hq_i" 1
         fi
         ;;
-      '('|')')
+      '(')
         if [ "$_hq_inword" = 1 ]; then
           _hq_word="$_hq_word$c"
         else
+          _hq_endpiece "$_hq_i" 1
+        fi
+        ;;
+      ')')
+        # A `)` closes the word only when the word opened no `(` of its own
+        # (`$(`, `a=(`): `(cd web && npm test)` ends its last piece at `test`.
+        rest=${_hq_word//[!(]/}
+        com=${_hq_word//[!)]/}
+        if [ "$_hq_inword" = 1 ] && [ "${#rest}" -gt "${#com}" ]; then
+          _hq_word="$_hq_word$c"
+        else
+          _hq_endword
           _hq_endpiece "$_hq_i" 1
         fi
         ;;
@@ -507,7 +519,17 @@ hq_device() {
         esac
       done
       case "${HQ_W[$i]:-}" in
-        ''|devices|version|start-server|kill-server|help) return 0 ;;
+        ''|devices|version|start-server|kill-server|help|logcat) return 0 ;;
+        shell|exec-out)
+          # An observation that runs until stopped holds no device: holding it
+          # would keep a command started beside it on the same device waiting.
+          i=$((i + 1))
+          while [ "$i" -lt "${#HQ_W[@]}" ]; do
+            case "${HQ_W[$i]}" in -*) i=$((i + 1)) ;; *) break ;; esac
+          done
+          w=${HQ_W[$i]:-}
+          case "${w%% *}" in logcat|screenrecord) return 0 ;; esac
+          ;;
       esac
       [ -n "$id" ] || id=$HQ_SERIAL
       HQ_DEV="device:android:${id:-*}"
@@ -573,7 +595,8 @@ hq_device() {
       ;;
     xcrun)
       [ "${HQ_W[1]:-}" = simctl ] || return 0
-      case "${HQ_W[2]:-}" in boot|install|launch|io) ;; *) return 0 ;; esac
+      # `io` (screenshot, recordVideo) only observes, so it holds no device.
+      case "${HQ_W[2]:-}" in boot|install|launch) ;; *) return 0 ;; esac
       id=${HQ_W[3]:-}
       case "$id" in ''|booted|-*) id="" ;; esac
       HQ_DEV="device:ios:${id:-*}"
