@@ -138,9 +138,10 @@
 # the passes the cut run recorded are reused, and stamps `base출처=이어감`
 # with the fetched base in `fetch베이스=`. A goal the budget cut twice is left
 # to the pull request's rest-tests when the lint workflow runs them for a path
-# this head changed, judged by scripts/ci-paths.sh against the `lint` rows of
-# the tested commit's scripts/ci-paths.tsv (`CI몫=` in the stamp). A stamp removes the
-# record; a failure leaves it.
+# the merge of this head into the base changed, judged by scripts/ci-paths.sh
+# against the `lint` rows of the tested commit's scripts/ci-paths.tsv (`CI몫=`
+# in the stamp). A merge that conflicts leaves no goal to CI. A stamp removes
+# the record; a failure leaves it.
 #
 # A HEAVY DERIVED GOAL IS LEFT TO CI FROM THE FIRST ATTEMPT when the tested
 # tree's scripts/check-push-ci.tsv lists it, the run is unattended, the goal
@@ -481,7 +482,7 @@ check_push_ci_covers() {
   check_push_tree_script scripts/ci-paths.sh match lint "$base" "$commit" > /dev/null 2>&1 || rc=$?
   case "$rc" in
     0) return 0 ;;
-    1) CP_CI_WHY="시험 커밋의 scripts/ci-paths.tsv 의 lint 경로가 head 가 바꾼 경로에 맞지 않는다" ;;
+    1) CP_CI_WHY="시험 커밋의 scripts/ci-paths.tsv 의 lint 경로가 베이스에서 시험 커밋까지 바뀐 경로에 맞지 않는다" ;;
     *) CP_CI_WHY="scripts/ci-paths.sh 가 lint 경로를 판정하지 못했다(종료 $rc)" ;;
   esac
   return 1
@@ -667,10 +668,10 @@ check_push_sat_judge() {
 }
 
 # 0 when named section $1 is left to the pull request's gate workflow: the
-# required checks were read and hold gate-required, the head's change runs the
-# gate workflow, gate-select picks the whole suite or the section, and a
-# section the macOS workflow runs also needs notify-macos-required and a
-# change that runs that workflow. Otherwise 1 with the reason in CP_SAT_WHY.
+# required checks were read and hold gate-required, the change from the base to
+# the tested commit runs the gate workflow, gate-select picks the whole suite
+# or the section, and a section the macOS workflow runs also needs
+# notify-macos-required and a change that runs that workflow. Otherwise 1 with the reason in CP_SAT_WHY.
 check_push_sat_defers_section() {
   local s="$1"
   if [ "$CP_REQ_OK" != 1 ]; then CP_SAT_WHY="필수 체크를 읽지 못했다"; return 1; fi
@@ -1060,8 +1061,11 @@ $reus
   # this head, and so is a listed heavy goal that only the derivation brought in
   # (check_push_ci_defers). Every goal left in TT_GOALS is in the tested tree's
   # REST goal list, because tt_check_items refuses any other. items does not
-  # leave one out: recording its pass is what items is for.
-  if [ "$verb" = run ] && [ -n "$TT_GOALS" ]; then
+  # leave one out: recording its pass is what items is for. A merge that
+  # conflicts starts no CI run, so every goal stays here.
+  if [ "$verb" = run ] && [ -n "$TT_GOALS" ] && [ "$TT_OUTCOME" = "충돌" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    printf 'check-push: CI 위임 없음 — 베이스와의 합침이 충돌해 PR 의 CI 가 돌지 않는다 · 목표는 로컬에서 돈다\n' >&2
+  elif [ "$verb" = run ] && [ -n "$TT_GOALS" ]; then
     keep=""
     rest="$TT_GOALS,"
     while [ -n "$rest" ]; do
@@ -2547,6 +2551,14 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   fh_line "$(cd "$W" && git rev-parse vl)"
   out=$(v45); rc=$?
   v45_local "F45 포크 뒤 베이스가 lint 경로 행을 지웠으면 로컬에서 돈다"
+  # The base changed the same file the other way: the merge conflicts and no
+  # CI run starts.
+  (cd "$W" && sgit checkout -q -b vc v && printf 'other\n' > data/in.txt && sgit commit -q -am VC) > /dev/null 2>&1
+  v45_at "$V45_IN"
+  fh_line "$(cd "$W" && git rev-parse vc)"
+  out=$(v45); rc=$?
+  v45_local "F45 베이스와의 합침이 충돌하면 로컬에서 돈다"
+  has "F45 충돌의 위임 없음 줄" "$out" "check-push: CI 위임 없음 — 베이스와의 합침이 충돌해 PR 의 CI 가 돌지 않는다"
   # The base carries no list at all, and one whose row has no direct target.
   (cd "$W" && sgit checkout -q -b vn v && sgit rm -q scripts/check-push-ci.tsv && sgit commit -q -m VN \
     && sgit checkout -q -b vb v && printf 'run/tools/r.sh\n' > scripts/check-push-ci.tsv && sgit commit -q -am VB) > /dev/null 2>&1
@@ -2833,8 +2845,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 318 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 318 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 320 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 320 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
