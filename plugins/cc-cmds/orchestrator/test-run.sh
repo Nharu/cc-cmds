@@ -2190,7 +2190,7 @@ pd_case "변경 범위 — 빈 값은 거부된다" "「변경 범위」가 비�
 pd_case "변경 범위 — 연속 공백이 든 값은 거부된다" "연속 공백·제어 문자" "$pd_sc | 변경 범위=src  lib" "$pd_sca"
 pd_case "변경 범위 — 탭이 든 값은 거부된다" "연속 공백·제어 문자" "$pd_sc | 변경 범위=src$(printf '\t')lib" "$pd_sca"
 for pd_w in -x /src ':(glob)src'; do
-  pd_case "변경 범위 — 「$pd_w」 낱말은 거부된다" "로 시작할 수 없습니다: $pd_w" "$pd_sc | 변경 범위=lib $pd_w" "$pd_sca"
+  pd_case "변경 범위 — 「${pd_w}」 낱말은 거부된다" "로 시작할 수 없습니다: $pd_w" "$pd_sc | 변경 범위=lib $pd_w" "$pd_sca"
 done
 pd_case "변경 범위 — .. 경로 조각은 거부된다" "「..」 경로 조각" "$pd_sc | 변경 범위=src/../lib" "$pd_sca"
 pd_case "처분 — 근거 처분을 두 번 쓴 행은 거부된다" "「근거 처분」이 둘 이상입니다" \

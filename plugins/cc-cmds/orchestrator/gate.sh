@@ -32302,7 +32302,8 @@ gate_clause_answer_cited() {
   # clause's open evidence request that chose that option. The wording alone
   # proves nothing, and another clause's answer is not this one's.
   local n row req
-  n=$( { printf '%s' "$2" | grep -oE '중단 답 줄 [0-9]+' || true; } | sed 's/^.* //' | LC_ALL=C sort -u)
+  n=$(grep -oE '중단 답 줄 [0-9]+' <<<"$2") || return 1
+  n=$(sed 's/^.* //' <<<"$n" | LC_ALL=C sort -u)
   case "$n" in ''|*[!0-9]*|0*) return 1 ;; esac
   [ "${#n}" -le 9 ] || return 1
   req=$(gate_clause_open_request "$1")
@@ -32463,7 +32464,7 @@ EOF
   [ "${#ck[@]}" -gt 0 ] || gate_clause_ci_note '판정 불가' "절 $id 의 근거 체크를 읽지 못함"
   v='통과'; w=''
   for k in '머지 없음' 실패 대기 '판정 불가' 미등록 없음 건너뜀; do
-    w=$(printf '%s' "$GATE_CLAUSE_CI_NOTES" | K="$k" awk -F '\t' '$1 == ENVIRON["K"] && !d { print $2; d = 1 }')
+    w=$(K="$k" awk -F '\t' '$1 == ENVIRON["K"] && !d { print $2; d = 1 }' <<<"$GATE_CLAUSE_CI_NOTES")
     [ -z "$w" ] || { v=$k; break; }
   done
   if ! { printf '# 종료 절 %s 의 CI 판독\n\n**대상**: %s\n**원격 슬러그**: %s\n**판독 시각**: %s\n**결과**: %s\n\n%s' \
@@ -56149,7 +56150,7 @@ EOF
     warn "변경 범위 거절 — clause $id: no merged file is within '$3'; nothing was run"
     return "$GATE_EXIT_RULE"
   fi
-  n=$(printf '%s\n' "$all" | wc -c | tr -d ' ')
+  n=$(wc -c <<<"$all" | tr -d ' ')
   if [ "$n" -gt 32768 ]; then
     warn "변경 범위 거절 — clause $id: the changed files take $n bytes, over 32768; nothing was run"
     return "$GATE_EXIT_RULE"
