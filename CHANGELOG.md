@@ -5,6 +5,22 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.84.0] - 2026-12-10
+
+호스트 전체의 시험·빌드 실행을 한 줄로 세우는 호스트 큐를 더했습니다. 어느 레포·세션·CI 잡이 시작한 실행이든 같은 큐에서 용량·부하·장치를 보고 차례로 입장합니다.
+
+### Added
+
+- `plugins/cc-cmds/hostq/hostq.sh` — 큐 엔진. `run` 은 큐에서 기다린 뒤 리스를 잡고 명령을 실행하며 명령의 종료 코드로 끝납니다. `acquire`·`release` 는 지정한 pid 가 소유하는 리스를 잡고 풉니다. `status` 는 리스·표·최근 24시간의 비켜 간 실행 수를 보여 줍니다. 대화형 실행이 무인·CI 실행보다 먼저 들어가고, 오래 기다린 무인 실행은 대화형과 같은 차례로 올라갑니다. 같은 장치를 쓰는 실행은 동시에 들어가지 않습니다. 저장소가 깨졌거나 잠금을 2분 안에 잡지 못하면 경고 한 줄을 남기고 리스 없이 실행합니다.
+- `plugins/cc-cmds/hostq/classify.sh` — 명령줄이 큐에 들어갈 시험·빌드 실행인지, 어느 장치를 쓰는지 가리는 분류기. 레포 최상위의 `.cc-hostq` 로 대상(`queued`)·제외(`exclude`)·무게(`weight`)·장치(`device`)를 선언할 수 있습니다.
+- `plugins/cc-cmds/hostq/runner-job-started.sh`·`runner-job-completed.sh` — GitHub Actions 셀프 호스티드 러너의 잡 시작·종료 훅. 잡은 Runner.Worker 가 소유하는 리스 아래에서 돌고, 큐가 고장이어도 잡을 실패시키지 않습니다.
+- `plugins/cc-cmds/hostq/install-runner-hooks.sh` — 엔진과 훅을 `~/.local/share/cc-cmds/host-queue/` 로 복사하고, 각 러너의 `.env` 에 훅 줄을 넣은 뒤 잡을 돌고 있지 않은 러너를 다시 띄웁니다. `--dry-run`·`--uninstall` 을 받습니다.
+- 설정 파일 `~/.config/cc-cmds/host-queue.conf` — `HOSTQ_CAPACITY`·`HOSTQ_LOAD_FACTOR`·`HOSTQ_SETTLE_SECS`·`HOSTQ_AGE_SECS`·`HOSTQ_DEFAULT_WEIGHT`·`HOSTQ_CI_WEIGHT`·`HOSTQ_DISABLE` 와 `ci-device` 줄을 읽습니다. 큐를 끄는 방법은 이 파일의 `HOSTQ_DISABLE=1` 뿐입니다.
+
+### Post-install notes
+
+- 셀프 호스티드 러너가 있는 호스트는 플러그인 업데이트 뒤 `bash plugins/cc-cmds/hostq/install-runner-hooks.sh` 를 한 번 돌립니다. `hostq.sh status` 의 첫 줄이 러너 훅 사본이 낡았다고 알리면 같은 명령을 다시 돌립니다.
+
 ## [3.83.3] - 2026-12-09
 
 무인 토론 리드가 압축 뒤 복구하는 경로를 줄입니다. 스테이지 값 훅이 토론 리드 번들의 조각 경로와 SKILL.md 단계 섹션의 줄 범위를 함께 실어, 리드는 압축 뒤 한 응답에서 지금 단계의 조각과 지금 단계 섹션만 다시 읽습니다.
