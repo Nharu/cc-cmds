@@ -300,15 +300,16 @@ nothing unless Apple events to iTerm2 are already allowed, so it cannot bring
 up a permission prompt. A hook whose session switch is off starts none, because
 the emitter checks the switch before it builds the value.
 
-**Thirty `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
+**Thirty-one `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
 return hook's three** (`UserPromptSubmit`, `PostToolUse` with the matcher
 `AskUserQuestion`, and `Stop`), **the session title hook's
 `UserPromptSubmit` entry, the permission prompt seat's nine, the session
 status snapshot hook's seven, the session adopt hook's two (`UserPromptSubmit`
 and `Stop`), and one each for the stage read batch hook, the witness-write
 `PreToolUse` hook, the remote reply `PreToolUse` and `PostToolUse` hooks, the
-stage values hook and the test-gate full-run hook**. Of the two `Bash` entries under `PreToolUse`, the active-notify
-one has no timeout and the test-gate full-run one has 5; the
+stage values hook, the test-gate full-run hook and the host queue hook**. Of
+the three `Bash` entries under `PreToolUse`, the active-notify one has no
+timeout and the test-gate full-run and host queue ones have 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
 so "every entry" would be wrong. All of these events block, and the default is long, so an emitter that
 stalls for any reason would stall the session with it. Nothing in the design
@@ -520,6 +521,51 @@ nothing and exits 0 before reading the command. There test-gate refuses
 stop the stage. A missing `jq` or an unreadable `tool_input.command` also
 prints nothing; every path exits 0. `scripts/test-test-gate-full-pretool-hook.sh`
 checks the cases.
+
+## The host queue hook
+
+`hostq-pretool.sh` is a third `PreToolUse` entry with the matcher `Bash`. It
+keeps the test and build runs of an interactive session in the host queue
+(`plugins/cc-cmds/hostq/`), which admits every test and build run of this host
+by weight.
+
+**What it reads.** `tool_input.command`, `tool_input.run_in_background`,
+`tool_input.timeout`, `cwd` and `agent_id`. The command is split into pieces
+and each piece is classified by `hostq/classify.sh`, with the repository's
+`.cc-hostq` read from the git top level of `cwd`. A piece that starts with
+`.../hostq/hostq.sh run` is wrapped; so is a gate `exec` piece whose argv after
+`--` is queued, since the gate puts that argv in the queue itself.
+
+**What it decides.**
+
+- A queued piece that is not wrapped is denied. The reason carries the whole
+  command with that piece replaced in place by
+  `bash "<plugin root>/hostq/hostq.sh" run -- <piece>`: leading `VAR=value`
+  assignments move in front of `bash`, and connectors, a leading `cd` piece and
+  redirections stay where they were. A piece found inside a `bash -c` string
+  is wrapped as the whole `bash -c ...` text. The reason asks for
+  `run_in_background` true and `timeout` 7200000, or, in a subagent's call
+  (`agent_id` present), for `timeout` 600000.
+- When every queued piece is wrapped and the call is not a subagent's, a call
+  whose `run_in_background` is not true or whose `timeout` is not 7200000 is
+  denied with both values in the reason. The queue waits without a limit, and
+  the Bash tool stops a foreground call after 10 minutes and a background call
+  at its `timeout`. A subagent's call is not held to this: it must have its
+  result in the same turn, and a call that waits and runs past its 10-minute
+  limit may be stopped.
+- Anything else prints nothing.
+
+**`hook.log`.** A key missing from `tool_input` skips only that key's check and
+leaves a line naming the key; a command that cannot be split (an unclosed
+quote) is let through with a line. The file lives in the queue store
+(`CC_HOSTQ_DIR`, else `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/host-queue`),
+is written only when that directory already exists, and is renamed to
+`hook.log.1` once it passes 1 MiB.
+
+**In an unattended stage.** When `CC_PIPELINE_RUN_ID` is set the hook prints
+nothing and exits 0 before reading the command: there the gate wraps a queued
+`exec` or `act` argv itself. A missing `jq` or classifier also prints nothing;
+every path exits 0. `scripts/test-host-queue.sh` checks the cases.
 
 ## The return hook
 

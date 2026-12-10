@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Test driver for the host queue: plugins/cc-cmds/hostq/classify.sh,
-# hostq.sh, the two runner hooks and install-runner-hooks.sh.
+# hostq.sh, the two runner hooks, install-runner-hooks.sh, the session hook
+# plugins/cc-cmds/hooks/hostq-pretool.sh, and the gate's own test-gate section
+# for the unattended path.
 #
 # Every case runs against a store of its own under a temporary directory, with
 # HOME and the XDG directories moved there too, so no queue, setting or runner
@@ -648,6 +650,98 @@ rm -f "$work/busy"
 out=$(inst --uninstall 2>&1)
 rc=$?
 [[ "$rc" == 0 && ! -e "$d" ]] && ok "install: run again once that runner is down, the copy is removed" || bad "install: run again once that runner is down, the copy is removed" "rc=$rc $out"
+
+# --- the session hook ------------------------------------------------------------------
+# Each case feeds hooks/hostq-pretool.sh one Bash tool payload and checks its
+# exit code and output. The commands are data, never run. The payload's cwd is
+# a directory with a `.git` of its own, so no `.cc-hostq` of this repository
+# is read.
+
+hook_sh="$repo_root/plugins/cc-cmds/hooks/hostq-pretool.sh"
+hroot="$repo_root/plugins/cc-cmds"
+hrepo="$work/hrepo"
+mkdir -p "$hrepo/.git"
+hq_w="bash \"$hroot/hostq/hostq.sh\" run --"
+hkstore="$work/hkq"
+
+# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>]: one hook
+# input; `-` leaves that key out of tool_input.
+payload() {
+  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "$hrepo" '
+    {tool_name: "Bash", cwd: $d,
+     tool_input: ({command: $c}
+       + (if $bg == "-" then {} else {run_in_background: ($bg == "true")} end)
+       + (if $t == "-" then {} else {timeout: ($t | tonumber)} end))}
+    + (if $a == "" then {} else {agent_id: $a} end)'
+}
+
+# run_case <name> <want: deny|empty> <fixed string the deny reason holds, or ""> <payload> [<run id>]
+run_case() {
+  local name=$1 want=$2 pat=$3 in=$4 run_id=${5:-} rc=0 out dec reason
+  printf '%s' "$in" > "$work/hk-in.json"
+  CC_HOSTQ_DIR="$hkstore" CLAUDE_PLUGIN_ROOT="$hroot" CC_PIPELINE_RUN_ID="$run_id" \
+    bash "$hook_sh" < "$work/hk-in.json" > "$work/hk-out" 2> "$work/hk-err" || rc=$?
+  out=$(cat "$work/hk-out")
+  if [[ "$rc" != 0 ]]; then bad "hook: $name" "exit $rc"; return; fi
+  if [[ "$want" == empty ]]; then
+    if [[ -z "$out" ]]; then ok "hook: $name"; else bad "hook: $name" "want empty output, got: $out"; fi
+    return
+  fi
+  dec=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null)
+  reason=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null)
+  if [[ "$dec" == deny && "$reason" == *"$pat"* ]]; then ok "hook: $name"; else bad "hook: $name" "got: $out"; fi
+}
+hklog() { cat "$hkstore/hook.log" 2>/dev/null; }
+
+mkdir -p "$hkstore"
+run_case "감싸지 않은 make test 는 고친 명령과 함께 거부한다" deny \
+  "cd sub && FOO=1 $hq_w make test > log 2>&1" "$(payload 'cd sub && FOO=1 make test > log 2>&1' true 7200000)"
+run_case "거부 이유가 백그라운드와 timeout 7200000 을 함께 안내한다" deny \
+  '`run_in_background` 를 참으로, `timeout` 을 7200000 으로' "$(payload 'make test' true 7200000)"
+run_case "두 큐 대상 조각은 그 자리에서 각각 감싼다" deny \
+  "$hq_w npm test; echo ok | $hq_w go test ./..." "$(payload 'npm test; echo ok | go test ./...' true 7200000)"
+run_case "bash -c 안에서 찾은 조각은 bash -c 원문 전체를 감싼다" deny \
+  "$hq_w bash -c \"make test\"" "$(payload 'bash -c "make test"' true 7200000)"
+run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
+  '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
+if [[ "$(cat "$work/hk-out")" != *run_in_background* ]]; then ok "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다"; else bad "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"; fi
+run_case "감싼 백그라운드 호출은 들인다" empty "" "$(payload "$hq_w make test" true 7200000)"
+run_case "감싼 전면 호출은 두 값을 함께 안내하며 거부한다" deny \
+  '`run_in_background` 를 참으로, `timeout` 을 7200000 으로' "$(payload "$hq_w make test" false 600000)"
+run_case "감싼 백그라운드 호출도 timeout 이 7200000 이 아니면 거부한다" deny \
+  '7200000' "$(payload "$hq_w make test" true 600000)"
+run_case "하위 에이전트의 감싼 전면 호출은 들인다" empty "" "$(payload "$hq_w make test" false 600000 agent-1)"
+run_case "큐 대상 argv 의 게이트 exec 는 감싼 조각이다" deny \
+  '7200000' "$(payload 'bash /p/orchestrator/gate.sh exec --manifest m -- make test' false 120000)"
+run_case "큐 대상 argv 의 백그라운드 게이트 exec 는 들인다" empty "" \
+  "$(payload 'bash /p/orchestrator/gate.sh exec --manifest m -- make test' true 7200000)"
+run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
+run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
+: > "$hkstore/hook.log"
+run_case "키가 없으면 그 키의 검사만 건너뛴다" empty "" "$(payload "$hq_w make test")"
+[[ "$(hklog)" == *"run_in_background 키 없음"* && "$(hklog)" == *"timeout 키 없음"* ]] \
+  && ok "hook: 없는 키마다 hook.log 에 한 줄을 남긴다" || bad "hook: 없는 키마다 hook.log 에 한 줄을 남긴다" "$(hklog)"
+run_case "timeout 키만 있어도 그 값은 검사한다" deny '7200000' "$(payload "$hq_w make test" - 600000)"
+: > "$hkstore/hook.log"
+run_case "나눌 수 없는 명령은 들인다" empty "" "$(payload 'make test "x' false 120000)"
+[[ "$(hklog)" == *"나눌 수 없는 명령"* ]] && ok "hook: 나눌 수 없는 명령은 hook.log 에 남는다" || bad "hook: 나눌 수 없는 명령은 hook.log 에 남는다" "$(hklog)"
+[[ ! -e "$hkstore/bypass.log" ]] && ok "hook: 훅은 bypass.log 에 쓰지 않는다" || bad "hook: 훅은 bypass.log 에 쓰지 않는다"
+head -c 1048577 /dev/zero | tr '\0' 'x' > "$hkstore/hook.log"
+run_case "1 MiB 를 넘은 hook.log 는 돌린 뒤 덧붙인다" empty "" "$(payload "$hq_w make test")"
+[[ -f "$hkstore/hook.log.1" && "$(wc -c < "$hkstore/hook.log" | tr -d ' ')" -lt 1000 ]] \
+  && ok "hook: hook.log.1 로 이름을 바꾸고 새 파일에 쓴다" || bad "hook: hook.log.1 로 이름을 바꾸고 새 파일에 쓴다"
+rm -rf "$hkstore"
+run_case "저장소가 없으면 hook.log 를 만들지 않는다" empty "" "$(payload "$hq_w make test")"
+[[ ! -e "$hkstore" ]] && ok "hook: 저장소 디렉터리를 만들지 않는다" || bad "hook: 저장소 디렉터리를 만들지 않는다"
+
+# --- the gate path -----------------------------------------------------------------------
+# The unattended path is the gate's: its own test-gate section runs a queued
+# `exec` and `act` argv through the queue and checks the ledger keeps the argv.
+if out=$(bash "$repo_root/scripts/test-gate.sh" --run-one 83q 2>&1); then
+  ok "gate: test-gate 의 호스트 큐 절이 통과한다"
+else
+  bad "gate: test-gate 의 호스트 큐 절이 통과한다" "$(printf '%s\n' "$out" | grep -E '^FAIL|판정=' | head -n 20)"
+fi
 
 echo "test-host-queue: $passed passed, $failures failed"
 [[ "$failures" == 0 ]]

@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Host queue PreToolUse hook — keeps the test and build runs of an interactive
+# session in the host queue.
+#
+# The command is split into pieces and each piece is classified by the queue's
+# classifier (`hostq/classify.sh` beside this hook's directory). A piece that
+# starts with the queue wrapper (`.../hostq/hostq.sh run`) is a wrapped piece;
+# so is a gate `exec` piece, whose argv after `--` is classified again, since
+# the gate puts that argv in the queue itself.
+#
+# 1. A queued piece that is not wrapped is denied (`permissionDecision:
+#    "deny"`). The reason carries the whole command with each such piece
+#    replaced in place by `bash "<plugin root>/hostq/hostq.sh" run -- <piece>`:
+#    leading `VAR=value` assignments move in front of `bash`, and the
+#    connectors, the redirections at the piece's end and a leading `cd` piece
+#    stay where they were. A piece found inside a `bash -c` string is the
+#    whole `bash -c ...` text. The reason asks for `run_in_background` true and
+#    `timeout` 7200000, or, in a call of a subagent (`agent_id` in the input),
+#    for `timeout` 600000.
+# 2. When every queued piece is wrapped and the call is not a subagent's, a
+#    call whose `run_in_background` is not true or whose `timeout` is not
+#    7200000 is denied with both values in the reason: the queue waits without
+#    a limit, and the Bash tool stops a foreground call after 10 minutes and a
+#    background call at its `timeout`. A key missing from `tool_input` skips
+#    only that key's check and leaves a `hook.log` line naming the key.
+#
+# A command that cannot be split (an unclosed quote) is let through with a
+# `hook.log` line. `hook.log` lives in the queue store (CC_HOSTQ_DIR, else
+# ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/host-queue) and is written
+# only when that directory already exists; past 1 MiB it is renamed to
+# `hook.log.1` first.
+#
+# In an unattended pipeline stage (`CC_PIPELINE_RUN_ID` non-empty) the hook
+# steps aside before reading the command: there the gate puts a queued act in
+# the queue itself. jq missing, no command, or no classifier prints nothing.
+# Every path exits 0.
+set -uo pipefail
+
+[ -z "${CC_PIPELINE_RUN_ID:-}" ] || exit 0
+
+PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+command -v jq >/dev/null 2>&1 || exit 0
+
+HQH_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 0
+HQH_ROOT=${CLAUDE_PLUGIN_ROOT:-${HQH_DIR%/*}}
+case "$HQH_ROOT" in /*) ;; *) HQH_ROOT=$(cd "$HQH_ROOT" 2>/dev/null && pwd) || exit 0 ;; esac
+HQH_ENGINE="$HQH_ROOT/hostq/hostq.sh"
+HQH_CLASSIFY="$HQH_ROOT/hostq/classify.sh"
+[ -r "$HQH_CLASSIFY" ] || exit 0
+# shellcheck source=../hostq/classify.sh
+. "$HQH_CLASSIFY" 2>/dev/null || exit 0
+
+input=$(cat)
+fields=$(printf '%s' "$input" | jq -r '
+  [ (.tool_input.command // "" | @base64),
+    (if (.tool_input | type) == "object" and (.tool_input | has("run_in_background"))
+       then (.tool_input.run_in_background | tostring) else "<none>" end),
+    (if (.tool_input | type) == "object" and (.tool_input | has("timeout"))
+       then (.tool_input.timeout | tostring) else "<none>" end),
+    (.cwd // "" | @base64),
+    (.agent_id // "" | tostring) ] | @tsv' 2>/dev/null) || exit 0
+IFS=$'\t' read -r cmd_b64 bg tmo cwd_b64 agent <<EOF
+$fields
+EOF
+cmd=$(printf '%s' "${cmd_b64:-}" | base64 -d 2>/dev/null) || exit 0
+[ -n "$cmd" ] || exit 0
+cwd=$(printf '%s' "${cwd_b64:-}" | base64 -d 2>/dev/null) || cwd=""
+[ -n "$cwd" ] && [ -d "$cwd" ] || cwd=$PWD
+
+# Appends one line to hook.log when the store directory exists.
+hqh_log() {
+  local d=${CC_HOSTQ_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/host-queue} f sz
+  [ -d "$d" ] || return 0
+  f="$d/hook.log"
+  if [ -f "$f" ]; then
+    sz=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    [ "$sz" -le 1048576 ] || mv -f "$f" "$f.1" 2>/dev/null || true
+  fi
+  printf '%s\t%s\n' "$(date +%s)" "${1//[$'\t\n']/ }" >> "$f" 2>/dev/null || true
+}
+
+# 0 when word $1 is the queue engine or the gate named by path.
+hqh_is_engine() { case "$1" in */hostq/hostq.sh|hostq/hostq.sh) return 0 ;; esac; return 1; }
+hqh_is_gate() { case "$1" in */orchestrator/gate.sh|orchestrator/gate.sh) return 0 ;; esac; return 1; }
+
+# Sets HQH_KIND for the stripped words in HQ_W: `wrapped` (a queue run, or a
+# gate exec of a queued argv), `gate` (any other gate or engine call) or empty.
+hqh_wrapped() {
+  local i=0 w0 rest
+  HQH_KIND=""
+  [ "${#HQ_W[@]}" -gt 0 ] || return 0
+  w0=${HQ_W[0]}
+  case "${w0##*/}" in bash|sh|zsh|dash|ksh) i=1; w0=${HQ_W[1]:-} ;; esac
+  if hqh_is_engine "$w0"; then
+    HQH_KIND=gate
+    [ "${HQ_W[$((i + 1))]:-}" != run ] || HQH_KIND=wrapped
+    return 0
+  fi
+  hqh_is_gate "$w0" || return 0
+  HQH_KIND=gate
+  [ "${HQ_W[$((i + 1))]:-}" = exec ] || return 0
+  i=$((i + 2))
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    if [ "${HQ_W[$i]}" = -- ]; then
+      rest=("${HQ_W[@]:$((i + 1))}")
+      [ "${#rest[@]}" -gt 0 ] || return 0
+      case "$(hq_classify_argv "$cwd" "${rest[@]}")" in queued\ *) HQH_KIND=wrapped ;; esac
+      return 0
+    fi
+    i=$((i + 1))
+  done
+}
+
+# The wrapped spelling of piece text $1.
+hqh_wrap() {
+  local r=$1 pre=""
+  while [[ "$r" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]\"\'\`\$]*)[[:space:]]+(.*)$ ]]; do
+    pre="$pre${BASH_REMATCH[1]} "
+    r=${BASH_REMATCH[2]}
+  done
+  printf '%sbash "%s" run -- %s' "$pre" "$HQH_ENGINE" "$r"
+}
+
+deny() {
+  jq -cn --arg r "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+  exit 0
+}
+
+if ! hq_split "$cmd"; then
+  hqh_log "나눌 수 없는 명령 — 분류하지 않고 들임: ${cmd:0:200}"
+  exit 0
+fi
+n=$HQ_N
+raws=("${HQ_RAW[@]}")
+words=("${HQ_WORDS[@]}")
+unwrapped=()
+wrapped=0
+i=0
+while [ "$i" -lt "$n" ]; do
+  HQ_WORDS[i]=${words[$i]}
+  _hq_load_words "$i"
+  hq_strip
+  hqh_wrapped
+  case "$HQH_KIND" in
+    wrapped) wrapped=$((wrapped + 1)) ;;
+    gate) ;;
+    *)
+      HQ_WORDS[i]=${words[$i]}
+      _hq_load_words "$i"
+      _hq_verdict "$cwd" 0
+      case "$HQ_V" in queued\ *) unwrapped+=("$i") ;; esac
+      ;;
+  esac
+  i=$((i + 1))
+done
+
+if [ -n "$agent" ]; then
+  how="Bash 도구의 \`timeout\` 을 600000 으로 부르십시오."
+else
+  how="Bash 도구의 \`run_in_background\` 를 참으로, \`timeout\` 을 7200000 으로 부르십시오."
+fi
+
+if [ "${#unwrapped[@]}" -gt 0 ]; then
+  fixed=""
+  rest=$cmd
+  for i in "${unwrapped[@]}"; do
+    raw=${raws[$i]}
+    case "$rest" in
+      *"$raw"*)
+        fixed="$fixed${rest%%"$raw"*}$(hqh_wrap "$raw")"
+        rest=${rest#*"$raw"}
+        ;;
+    esac
+  done
+  fixed="$fixed$rest"
+  deny "시험·빌드 실행은 호스트 큐를 거쳐야 합니다. 다음 명령으로 다시 부르십시오: $fixed — $how"
+fi
+
+[ "$wrapped" -gt 0 ] || exit 0
+[ -z "$agent" ] || exit 0
+bad=0
+case "$bg" in
+  '<none>') hqh_log "run_in_background 키 없음 — 백그라운드 검사를 건너뜀" ;;
+  true) ;;
+  *) bad=1 ;;
+esac
+case "$tmo" in
+  '<none>') hqh_log "timeout 키 없음 — timeout 검사를 건너뜀" ;;
+  7200000) ;;
+  *) bad=1 ;;
+esac
+[ "$bad" = 0 ] || deny "큐를 거치는 실행은 자리를 받을 때까지 기다립니다. 같은 명령을 $how"
+exit 0
