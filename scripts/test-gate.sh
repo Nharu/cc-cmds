@@ -42938,18 +42938,9 @@ printf '%s\n' '{"id": 1}'
 EOF
 chmod +x "$CX_BIN/gh"
 
-# The run's last merge names a commit the target does not hold.
-cx_merged Q3 0123456789abcdef0123456789abcdef01234567
-cx_n0=$(cx_n '종료 절 실행'); cx_ap0=$(cx_n '자율 승인')
-cx_exec C3 워크트리쓰기 -- sh scripts/cx-gist.sh
-check "34qe: 마지막 머지 커밋이 대상에서 커밋으로 해소되지 않으면 거절된다" \
-  "$rc|$(cx_n '종료 절 실행')|$(cx_n '자율 승인')|$(cx_trees)" "3|$cx_n0|$cx_ap0|0"
-case "$msg" in
-  *'0123456789abcdef0123456789abcdef01234567'*'해소되지 않습니다'*) ok "34qe: 해소 거절 문면이 머지 커밋을 싣는다" ;;
-  *) bad "34qe: 해소 거절 문면이 머지 커밋을 싣는다" "$msg" ;;
-esac
 CX_Q4=$(cx_commit)
 cx_merged Q4 "$CX_Q4"
+cx_n0=$(cx_n '종료 절 실행')
 
 # The checked-out tree is not the fixed commit, clean: the hook leaves an
 # untracked file in it, and nothing runs.
@@ -43101,6 +43092,18 @@ cx_exec C8 외부상태변경 --reach 협업 --destructive -- sh scripts/cx-wipe
 check "34qe: 대조 — 파괴 실행을 축자로 담은 행 아래에서는 협업 칸이 열린다" \
   "$rc|$(( $(cx_n '종료 절 실행') - cx_n0 ))|$(cat "$CX_STORE/wiped" 2>/dev/null)" "0|1|expired"
 [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+
+# The run's last merge names a commit the target does not hold. Last in this
+# fixture: every later execution of the target would be refused on it.
+cx_merged Q3 0123456789abcdef0123456789abcdef01234567
+cx_n0=$(cx_n '종료 절 실행'); cx_ap0=$(cx_n '자율 승인')
+cx_exec C3 워크트리쓰기 -- sh scripts/cx-gist.sh
+check "34qe: 마지막 머지 커밋이 대상에서 커밋으로 해소되지 않으면 거절된다" \
+  "$rc|$(cx_n '종료 절 실행')|$(cx_n '자율 승인')|$(cx_trees)" "3|$cx_n0|$cx_ap0|0"
+case "$msg" in
+  *'0123456789abcdef0123456789abcdef01234567'*'해소되지 않습니다'*) ok "34qe: 해소 거절 문면이 머지 커밋을 싣는다" ;;
+  *) bad "34qe: 해소 거절 문면이 머지 커밋을 싣는다" "$msg" ;;
+esac
 
 # ---- 매니페스트의 근거 실행 ----
 cx_m="$WORK/cx-manifest.md"
@@ -43618,7 +43621,9 @@ CX_MADE="${CX_MADE:-} $CX_TWT/scripts/qt-link.sh"
 unset -f cx_fx_hook
 QT_BASE=$(cd "$CX_TWT" && git rev-parse HEAD)
 QT_M0=$(cd "$CX_TWT" && git commit-tree 'HEAD^{tree}' -p HEAD -m qt-old-merge)
-QT_M1=$(cx_commit)
+QT_M1=$(cx_commit "$QT_M0")
+# A commit off the line of merges, which no merge of the target holds.
+QT_MX=$(cd "$CX_TWT" && git commit-tree 'HEAD^{tree}' -p HEAD -m qt-side)
 cx_merged QE "$QT_M0"
 cx_merged Q3 "$QT_M1"
 
@@ -43717,13 +43722,10 @@ check "34qt: 빈 트리= 는 어휘 거절이고 트리를 남기지 않는다" 
 # A segment that landed in an earlier run and has no `머지됨` row here: the
 # no-word tree, which must hold its merge commit.
 qt_seg QL '-' 완료 출처=R0 "머지 커밋=$QT_BASE"
-qt_seg QL2 '-' 완료 출처=R0 "머지 커밋=$QT_M0"
 cx_exec C4 워크트리쓰기 -- 트리=QL sh scripts/qt-echo.sh
 qt_r=$(qt_row C4)
 check "34qt: 착지한 입양 세그먼트의 트리= 는 단어 없는 트리를 꺼내고 트리 출처가 그 세그먼트다" \
   "$rc|$(row_field "$qt_r" '트리')|$(row_field "$qt_r" '트리 출처')|$(row_field "$qt_r" '커밋')" "0|머지|QL|$QT_M1"
-qt_refused '머지 커밋이 고정 커밋의 조상이 아닌 입양 세그먼트의 트리= 는 거절된다' \
-  "트리=QL2 의 머지 커밋 $QT_M0 이 실행 트리의 커밋 $QT_M1" 트리=QL2 sh scripts/qt-echo.sh
 
 # A merged segment whose last state is `완료` is still merged: its merge commit.
 cx_merged QD "$QT_M1"
@@ -43930,6 +43932,13 @@ check "34qt: 신호를 받은 실행은 행을 한 번만 쓰고 트리를 남�
   "$qt_rc|$(qt_nrows C13)|$(row_field "$qt_r" '종료 코드')|$(row_field "$qt_r" '한도 초과')|$(cx_trees)" "143|1|143|아니오|0"
 check "34qt: 신호 뒤 행의 출력 sha256 이 호출이 끝난 뒤의 출력 파일과 같다" \
   "$(shasum -a 256 "$qt_o" 2>/dev/null | cut -d' ' -f1)" "$(row_field "$qt_r" '출력 sha256')"
+
+# A landed segment whose merge commit the no-word tree does not hold. Last in
+# this fixture: the merge is then this target's, so every later execution of
+# the target would be refused on it.
+qt_seg QL2 '-' 완료 출처=R0 "머지 커밋=$QT_MX"
+qt_refused '머지 커밋이 고정 커밋의 조상이 아닌 입양 세그먼트의 트리= 는 거절된다' \
+  "대상 infra 의 머지 커밋 $QT_MX 가 실행 트리의 커밋 " 트리=QL2 sh scripts/qt-echo.sh
 
 # ---- 실행 워크트리 · 베이스 ----
 qt_target_row() {  # qt_target_row <실행 워크트리> — the infra row carries it; the target map digest follows
