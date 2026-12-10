@@ -128,7 +128,8 @@
 # … `U18`, three tab-separated columns `kind key value`:
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
-#                            inherited `CC_PIPELINE_*` is unset first.
+#                            inherited variable but PATH, HOME, TMPDIR, USER,
+#                            LOGNAME and SHELL is unset first.
 #   fixture  VERB ARGS       prepares the copy root before the window opens:
 #                            `copy <dir> <dest>` copies `runs/<dir>`; `chain
 #                            <ledger> <run-id>` fills the `prev=@PREV@` chain;
@@ -1146,8 +1147,12 @@ measure_unit() {
   local spec="$SPECD/$1" kind key val i n twin=0
   [ -f "$spec" ] || die2 "명세가 없습니다: $spec"
 
+  # The unit sees only the host basics and its spec's `env` rows: a variable
+  # inherited from the caller (a pipeline stage, a test runner, a shell's
+  # setup) moved U11 by 5, so a count taken in one caller failed its bound in
+  # another.
   for n in $(compgen -e); do
-    case "$n" in CC_PIPELINE_*) unset "$n" ;; esac
+    case "$n" in PATH|HOME|TMPDIR|USER|LOGNAME|SHELL) ;; *) unset "$n" ;; esac
   done
   export CC_CMDS_AUTOPILOT_NOTIFY=off
 

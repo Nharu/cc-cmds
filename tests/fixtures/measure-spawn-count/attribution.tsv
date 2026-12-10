@@ -102,9 +102,9 @@ attr	U7	plugins/cc-cmds/hooks/target-hook-probe.sh	thp_phys	2
 attr	U7	plugins/cc-cmds/hooks/target-hook-probe.sh	thp_after_dashdash	1
 attr	U7	plugins/cc-cmds/hooks/target-hook-probe.sh	thp_bash_hooks	1
 file	U8	plugins/cc-cmds/orchestrator/run.sh	-	464
-file	U8	plugins/cc-cmds/orchestrator/gate.sh	-	430
+file	U8	plugins/cc-cmds/orchestrator/gate.sh	-	434
 file	U8	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	62
-file	U8	(unpaired)	-	49
+file	U8	(unpaired)	-	45
 file	U8	(main)	-	10
 file	U8	plugins/cc-cmds/orchestrator/session-adopt.sh	-	5
 file	U8	plugins/cc-cmds/orchestrator/liveness.sh	-	3
@@ -117,12 +117,12 @@ attr	U8	plugins/cc-cmds/orchestrator/run.sh	check_manifest	77
 attr	U8	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	43
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_rows_field_eq	42
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_surface_lines_raw	38
-attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_progress_vector	33
-attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	32
+attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	35
+attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_progress_vector	34
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_verb_act	32
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	cutpoint_token	28
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_json	26
-attr	U8	(unpaired)	sed	25
+attr	U8	(unpaired)	sed	24
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	target_field	24
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_check_grant	20
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	rule_catalog	17
@@ -158,7 +158,6 @@ attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_snapshot_digest	5
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_unfulfilled_review_obligations	5
 attr	U8	(unpaired)	grep	4
 attr	U8	(unpaired)	mv	4
-attr	U8	(unpaired)	tail	4
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_base_guard_now_into	4
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_disposition_latch	4
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_export_cutpoints	4
@@ -222,6 +221,7 @@ attr	U8	(unpaired)	awk	1
 attr	U8	(unpaired)	cut	1
 attr	U8	(unpaired)	jq	1
 attr	U8	(unpaired)	shasum	1
+attr	U8	(unpaired)	tail	1
 attr	U8	(unpaired)	tr	1
 attr	U8	plugins/cc-cmds/orchestrator/feed.sh	now_epoch	1
 attr	U8	plugins/cc-cmds/orchestrator/gate.sh	gate_act_reach_cell	1
@@ -297,16 +297,16 @@ attr	U8	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	rule_setting_load	1
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	run_chained_append	1
 attr	U8	plugins/cc-cmds/orchestrator/run.sh	run_urgent_mark	1
-file	U11	plugins/cc-cmds/orchestrator/gate.sh	-	885
-file	U11	plugins/cc-cmds/orchestrator/run.sh	-	320
+file	U11	plugins/cc-cmds/orchestrator/gate.sh	-	893
+file	U11	plugins/cc-cmds/orchestrator/run.sh	-	324
 file	U11	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	181
-file	U11	(unpaired)	-	35
+file	U11	(unpaired)	-	31
 file	U11	plugins/cc-cmds/orchestrator/liveness.sh	-	27
 file	U11	(main)	-	10
 file	U11	plugins/cc-cmds/orchestrator/checks.sh	-	2
 file	U11	plugins/cc-cmds/orchestrator/feed.sh	-	1
 file	U11	plugins/cc-cmds/orchestrator/pin.sh	-	1
-attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	134
+attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	138
 attr	U11	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	131
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_rows_field_eq	100
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	check_manifest	77
@@ -343,12 +343,12 @@ attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_snapshot_handoff_json	8
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_hdr_field	8
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	derive_paths_from_manifest	7
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_allowed_common_dirs	7
-attr	U11	(unpaired)	tail	6
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_open_obligations	6
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_declared_whole	6
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_unfulfilled_review_obligations	6
 attr	U11	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	6
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	canonical_targets	6
+attr	U11	plugins/cc-cmds/orchestrator/run.sh	lane_record_read	6
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	run_chain_tip	6
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_answered_judgments_json	5
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_implement_next_raw	5
@@ -386,6 +386,7 @@ attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_chain_deps_of	3
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_done_c1	3
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_done_c10	3
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_merge_adoption_row	3
+attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_person_halts	3
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_review_line	3
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_run_scope_kind_of_key	3
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_cutpoint	3
@@ -403,6 +404,7 @@ attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_clauses	3
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_design_delivery	3
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_design_path	3
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	rundir_init	3
+attr	U11	(unpaired)	tail	2
 attr	U11	plugins/cc-cmds/orchestrator/checks.sh	now_iso	2
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_apply_value	2
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_chain_verify	2
@@ -434,7 +436,6 @@ attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_transcript_dir	2
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_worktree_tip	2
 attr	U11	plugins/cc-cmds/orchestrator/liveness.sh	cc_unresolved_blocked	2
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	home_alias	2
-attr	U11	plugins/cc-cmds/orchestrator/run.sh	lane_record_read	2
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_design_scope	2
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_field	2
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_review_depth_rows	2
@@ -479,6 +480,7 @@ attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_surface_paths	1
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_settle_dead_waiters	1
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_snapshot_design_skill_json	1
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_step_deferred_line	1
+attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_transcript_miss_note	1
 attr	U11	plugins/cc-cmds/orchestrator/gate.sh	gate_unmet_clause_ids	1
 attr	U11	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_apply_phase	1
 attr	U11	plugins/cc-cmds/orchestrator/liveness.sh	cc_unresolved_blocked_where	1
@@ -516,10 +518,10 @@ attr	U11	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	rule_setting_load	1
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	run_urgent_mark	1
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	warn	1
-file	U12	plugins/cc-cmds/orchestrator/gate.sh	-	512
+file	U12	plugins/cc-cmds/orchestrator/gate.sh	-	513
 file	U12	plugins/cc-cmds/orchestrator/run.sh	-	466
-file	U12	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	85
-file	U12	(unpaired)	-	51
+file	U12	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	86
+file	U12	(unpaired)	-	49
 file	U12	plugins/cc-cmds/orchestrator/plugin-isolation.sh	-	29
 file	U12	(main)	-	10
 file	U12	plugins/cc-cmds/orchestrator/checks.sh	-	3
@@ -534,12 +536,12 @@ attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_surface_lines_raw	38
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_record_row	37
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_progress_vector	35
 attr	U12	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_json	34
-attr	U12	(unpaired)	sed	28
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_settings_key	28
 attr	U12	plugins/cc-cmds/orchestrator/run.sh	cutpoint_token	28
-attr	U12	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_row_field	27
+attr	U12	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_row_field	28
+attr	U12	(unpaired)	sed	27
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_rows_field_eq	26
-attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	24
+attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	25
 attr	U12	plugins/cc-cmds/orchestrator/run.sh	target_field	21
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_check_grant	20
 attr	U12	plugins/cc-cmds/orchestrator/run.sh	target_aliases	20
@@ -591,7 +593,6 @@ attr	U12	plugins/cc-cmds/orchestrator/plugin-isolation.sh	pi_json_keys	4
 attr	U12	plugins/cc-cmds/orchestrator/run.sh	lane_record_read	4
 attr	U12	plugins/cc-cmds/orchestrator/run.sh	run_ci_layer	4
 attr	U12	(unpaired)	mkdir	3
-attr	U12	(unpaired)	tail	3
 attr	U12	plugins/cc-cmds/orchestrator/checks.sh	now_iso	3
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_boundaries	3
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_checks_drain_unlock	3
@@ -616,6 +617,7 @@ attr	U12	plugins/cc-cmds/orchestrator/run.sh	rundir_init	3
 attr	U12	(unpaired)	cut	2
 attr	U12	(unpaired)	shasum	2
 attr	U12	(unpaired)	sort	2
+attr	U12	(unpaired)	tail	2
 attr	U12	(unpaired)	tr	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_act_worktree	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_drain_checks	2
@@ -789,9 +791,9 @@ attr	U15	plugins/cc-cmds/orchestrator/notify-focus.sh	nf_housekeep	1
 attr	U15	plugins/cc-cmds/orchestrator/notify-focus.sh	nf_pane_check	1
 attr	U15	plugins/cc-cmds/orchestrator/notify-focus.sh	nf_put	1
 file	U16	plugins/cc-cmds/orchestrator/run.sh	-	309
-file	U16	plugins/cc-cmds/orchestrator/gate.sh	-	59
+file	U16	plugins/cc-cmds/orchestrator/gate.sh	-	61
 file	U16	(main)	-	31
-file	U16	(unpaired)	-	30
+file	U16	(unpaired)	-	28
 file	U16	plugins/cc-cmds/orchestrator/liveness.sh	-	17
 file	U16	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	5
 file	U16	plugins/cc-cmds/orchestrator/feed.sh	-	3
@@ -799,7 +801,7 @@ file	U16	plugins/cc-cmds/orchestrator/checks.sh	-	1
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	check_manifest	77
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	stage_run_durations	34
 attr	U16	(main)	main	31
-attr	U16	(unpaired)	sed	25
+attr	U16	(unpaired)	sed	24
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_json	22
 attr	U16	plugins/cc-cmds/orchestrator/gate.sh	gate_check_grant	20
 attr	U16	plugins/cc-cmds/orchestrator/gate.sh	gate_past_deadline	14
@@ -807,9 +809,9 @@ attr	U16	plugins/cc-cmds/orchestrator/run.sh	cutpoint_token	13
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	stage_wait_loop	12
 attr	U16	plugins/cc-cmds/orchestrator/liveness.sh	cc_waiting_field	11
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	target_aliases	11
+attr	U16	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	10
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	binding_set_bytes	9
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	target_field	9
-attr	U16	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_field	8
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	derive_paths_from_manifest	7
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	manifest_allowed_common_dirs	7
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	manifest_hdr_field	7
@@ -849,7 +851,6 @@ attr	U16	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	wait_marker_write	2
 attr	U16	plugins/cc-cmds/orchestrator/run.sh	wait_seen_kv	2
 attr	U16	(unpaired)	jq	1
-attr	U16	(unpaired)	tail	1
 attr	U16	plugins/cc-cmds/orchestrator/checks.sh	now_iso	1
 attr	U16	plugins/cc-cmds/orchestrator/gate.sh	gate_check_repair_grant	1
 attr	U16	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_card_line	1
@@ -1039,12 +1040,12 @@ summary	U3	C	현재=38 상한=25 줄일몫=13 선언파일=37 밖=1(pin.sh 1)	�
 summary	U5	C	현재=91 상한=63 줄일몫=28 선언파일=91 밖=0	닿음
 summary	U6	C	현재=122 상한=85 줄일몫=37 선언파일=122 밖=0	닿음
 summary	U7	B	현재=28 상한=22 줄일몫=6 선언파일=19 밖=9(target-hook-probe.sh 9)	닿음
-summary	U8	B	현재=1029 상한=410 줄일몫=619 선언파일=969 밖=60(짝없음 49, session-adopt.sh 5, checks.sh 2, credentials.sh 2, feed.sh 1, pin.sh 1)	닿음
-summary	U11	B	현재=1462 상한=583 줄일몫=879 선언파일=1423 밖=39(짝없음 35, checks.sh 2, feed.sh 1, pin.sh 1)	닿음
-summary	U12	B	현재=1162 상한=457 줄일몫=705 선언파일=1076 밖=86(짝없음 51, plugin-isolation.sh 29, checks.sh 3, credentials.sh 1, feed.sh 1, pin.sh 1)	닿음
+summary	U8	B	현재=1029 상한=410 줄일몫=619 선언파일=973 밖=56(짝없음 45, session-adopt.sh 5, checks.sh 2, credentials.sh 2, feed.sh 1, pin.sh 1)	닿음
+summary	U11	B	현재=1470 상한=583 줄일몫=887 선언파일=1435 밖=35(짝없음 31, checks.sh 2, feed.sh 1, pin.sh 1)	닿음
+summary	U12	B	현재=1162 상한=457 줄일몫=705 선언파일=1078 밖=84(짝없음 49, plugin-isolation.sh 29, checks.sh 3, credentials.sh 1, feed.sh 1, pin.sh 1)	닿음
 summary	U13	C	현재=103 상한=72 줄일몫=31 선언파일=103 밖=0	닿음
 summary	U14	C	현재=134 상한=93 줄일몫=41 선언파일=134 밖=0	닿음
 summary	U15	C	현재=60 상한=42(0.7배) 줄일몫=18 선언파일=57 밖=3(짝없음 3)	닿음
-summary	U16	B	현재=455 상한=182(0.4배) 줄일몫=273 선언파일=390 밖=65(측정 픽스처 loop.sh 의 최상위 31, 짝없음 30, feed.sh 3, checks.sh 1)	닿음
+summary	U16	B	현재=455 상한=182(0.4배) 줄일몫=273 선언파일=392 밖=63(측정 픽스처 loop.sh 의 최상위 31, 짝없음 28, feed.sh 3, checks.sh 1)	닿음
 summary	U17	C	현재=127 상한=88(0.7배) 줄일몫=39 선언파일=115 밖=12(feed.sh 11, pin.sh 1)	닿음
-summary	U18	B	현재(U18-U16)=329 상한=164(0.5배) 줄일몫=165 선언파일=316 밖=13(짝없음 10, feed.sh 2, checks.sh 1)	닿음
+summary	U18	B	현재(U18-U16)=329 상한=164(0.5배) 줄일몫=165 선언파일=314 밖=15(짝없음 12, feed.sh 2, checks.sh 1)	닿음
