@@ -875,7 +875,16 @@ check "12: 플러그인 허용 행을 이어 쓴 후속 초안이 check_manifest
 P_PROBE="\`$RB_OLD\`" P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 P_EXTRA="$SEAT_ROW
 $RB_ROW" mk_seat RKRBS 마감
 seat_link RKRBS RKRBS1
-check "12: 런 id 를 담은 프로브의 좌석 원천은 verify-subset --auto 가 실패한다" "$SL_VS" "실패"
+check "12: 런 id 를 담은 프로브의 좌석 원천은 render-manifest --auto 가 1 이고 후속 초안이 없다" \
+  "$SL_RC/$SL_VS/$( [ -s "$WORK/sl.draft" ] && echo 있음 || echo 없음)" "1//없음"
+# The seat runs no check of its own, so a source the pipeline applies never
+# reaches a successor: its `적용 점검` row is not carried, and the render
+# refuses before verify-subset.
+has "12: 그 거절은 5c 로 다시 돌린 적용 점검을 요구한다" "$(cat "$WORK/sl.rerr")" "5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
+P_PROBE='`make probe`' P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 mk_seat RKACS 마감
+seat_link RKACS RKACS1
+check "12: 런 id 없는 프로브라도 파이프라인이 적용하는 좌석 원천은 render-manifest --auto 가 1 이다" "$SL_RC/$SL_VS" "1/"
+has "12: 그 거절도 적용 점검을 든다" "$(cat "$WORK/sl.rerr")" "원천의 적용 점검 행을 이어받을 수 없어"
 [ "$rc" = 0 ] || tail -1 "$WORK/check.err" >&2
 check "12: 키가 켬인 행만 이으면 렌더와 verify-subset 이 플러그인 알림을 내지 않는다" \
   "$(cat "$WORK/sl.rerr" "$WORK/sl.verr" | grep -c '^플러그인 알림' || true)" "0"

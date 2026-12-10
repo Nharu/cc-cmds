@@ -3310,6 +3310,47 @@ check "clauses[] 의 근거 시점: 문면 판별·표지는 종단 뒤, 보통 
 rm -rf "$PT_DIR"
 
 # ---------------------------------------------------------------------------
+# 15. A park the pre-apply check wrote is a settlement entry
+#
+# `park 적용=사전 실패` carrying `점검=` — the check refused the command before
+# it ran — is in `apply_unsettled` like `park 적용=불명`, and leaves it once a
+# settlement parked it with a verdict. A `사전 실패` without `점검=` (a pre-probe
+# refusal) is terminal and in neither list. A shift's stop at `적용 정산` on the
+# settled park stays in `shift_halts[]`; on a `사전 실패` without `점검=` it is
+# left out with the segment.
+# ---------------------------------------------------------------------------
+AU_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cc-snap-applycheck.XXXXXX")
+AU_LEDGER="$AU_DIR/ledger.md"
+mkdir -p "$AU_DIR/halt/shift"
+au_gate() {  # au_gate <function> — one gate function on the fixture ledger
+  CC_GATE_SOURCE_ONLY=1 bash -c '
+    . "$1" >/dev/null 2>&1; set +e +u
+    LEDGER="$2"; MANIFEST=/nonexistent; RUN_ID=R; RUN_DIR="$3"
+    "$4" 2>/dev/null' _ "$GATE" "$AU_LEDGER" "$AU_DIR" "$1"
+}
+au_unsettled() { au_gate gate_snapshot_apply_lists | awk -F'\t' '$1 == "apply_unsettled" { print $2 }'; }
+AU_M=$(printf '%040d' 1)
+{
+  printf -- '- `segment` | 교대=1 | id=A1 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=사전 실패 | 점검=실패 | prev=0\n' "$AU_M"
+  printf -- '- `segment` | 교대=1 | id=A2 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=사전 실패 | prev=0\n' "$AU_M"
+  printf -- '- `segment` | 교대=1 | id=A3 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=불명 | prev=0\n' "$AU_M"
+} > "$AU_LEDGER"
+check "적용 직전 점검의 park 는 적용=불명 처럼 apply_unsettled 에 오르고, 점검= 없는 사전 실패는 오르지 않는다" \
+  "$(au_unsettled)" "A1 A3"
+printf -- '- `segment` | 교대=2 | id=A1 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=사전 실패 | 점검=실패 | 정산 판정=필요 | 정산 근거=프로브 exit 21 | prev=0\n' "$AU_M" >> "$AU_LEDGER"
+check "판정을 실은 정산 park 뒤에는 apply_unsettled 에서 빠진다" "$(au_unsettled)" "A3"
+for au_s in A1 A2; do
+  printf '%s\n' "기록 $au_s" > "$AU_DIR/halt/shift/$au_s#1.md"
+  printf -- '- `blocked` | 교대=2 | 대상=t | 스코프=cone | 원인=막힘 | 앵커 세그먼트=%s | 사유=교대 정지 — 적용 정산 | 근거=x | 중단 기록=%s | 기록 다이제스트=abc | 자리=적용 정산 | prev=0\n' \
+    "$au_s" "$AU_DIR/halt/shift/$au_s#1.md" >> "$AU_LEDGER"
+done
+check "정산된 점검 park 의 적용 정산 정지는 shift_halts 에 남고, 점검= 없는 사전 실패의 정지는 빠진다" \
+  "$(printf '[%s]' "$(au_gate gate_shift_halts_json)" | jq -c '[.[] | [.["세그먼트"], .["자리"]]]')" '[["A1","적용 정산"]]'
+rm -rf "$AU_DIR"
+unset -f au_gate au_unsettled
+unset AU_DIR AU_LEDGER AU_M au_s
+
+# ---------------------------------------------------------------------------
 # 계정 이전 대기 — 릴레이의 재개 시각 원소와 깨움 키, 게이트·워처가 함께 읽는 대기 판독.
 # 판독은 원장의 행과 relay.live 의 `resume=` 줄만 보므로 게이트 없이 liveness.sh 로 잰다.
 # ---------------------------------------------------------------------------
