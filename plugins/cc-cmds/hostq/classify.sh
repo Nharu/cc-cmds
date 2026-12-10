@@ -1,0 +1,788 @@
+#!/usr/bin/env bash
+# Host queue classifier. A function file, sourced by the queue engine
+# (hostq.sh), the runner hooks and the session hook; it runs nothing when
+# sourced. It decides whether a command is a test or build run the host queue
+# must admit.
+#
+#   hq_classify <command line> [cwd]         one line for the whole command line
+#   hq_classify_pieces <command line> [cwd]  one verdict line per piece; the
+#                                            text of piece i as written is
+#                                            HQ_RAW[i]
+#   hq_classify_argv <cwd> <argv...>         one line for an argv already split
+#
+# A verdict is `queued <weight key> <device key|->` or `pass`. The weight key is
+# the repository top level and the stripped argv joined by single spaces, with
+# `%`, space, tab and newline percent-encoded so it stays one word; the engine
+# encodes `/` when it names a file after it. After a queued verdict HQ_V_WEIGHT
+# holds the weight a repository declaration gave it (empty: none).
+#
+# A whole command line or `bash -c` string with several queued pieces gets one
+# verdict: the weight key and weight of the first, and the device keys of all
+# of them, joined by commas, since the run may use any of those devices.
+#
+# A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
+# newlines. Quotes are removed from the words; separators inside quotes and
+# here-doc bodies do not split, here-doc bodies are not classified, and a line
+# that cannot be split (an unclosed quote) is `pass`. Each piece is stripped of
+# leading `NAME=value` assignments, shell keywords and the wrappers env, time,
+# nice, command, nohup, exec, stdbuf and timeout; a `bash -c`/`sh -c` string is
+# split and classified once more. A piece starting with the queue wrapper
+# (.../hostq/hostq.sh) or the gate (.../orchestrator/gate.sh) is `pass`.
+#
+# The repository declaration is `.cc-hostq` at the git top level of the cwd:
+#   queued <glob>          exclude <glob>
+#   weight <glob> <n>      device <glob> <device key>
+# A glob is matched as a shell `case` pattern against the whole stripped argv
+# joined by single spaces. `exclude` comes first, then the repository's
+# `queued`, then the built-in list; `weight` and `device` set the weight and
+# the device of a queued piece they match.
+
+HQ_US=$'\037'
+
+# --- splitting -----------------------------------------------------------------------
+
+# Ends the word being read: a here-doc delimiter, a dropped redirection target,
+# or a word of the current piece.
+_hq_endword() {
+  [ "$_hq_inword" = 1 ] || return 0
+  if [ "$_hq_hdnext" = 1 ]; then
+    _hq_hds="$_hq_hds$_hq_hdstrip$_hq_word$HQ_US"
+    _hq_hdnext=0
+  elif [ "$_hq_drop" = 1 ]; then
+    _hq_drop=0
+  else
+    _hq_cur="$_hq_cur$_hq_word$HQ_US"
+  fi
+  _hq_word=""
+  _hq_inword=0
+}
+
+# Ends the piece at offset $1 whose separator is $2 characters long.
+_hq_endpiece() {
+  local raw
+  raw=${_hq_s:_hq_ps:$1-_hq_ps}
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  if [ -n "$_hq_cur" ]; then
+    HQ_RAW[HQ_N]=$raw
+    HQ_WORDS[HQ_N]=${_hq_cur%"$HQ_US"}
+    HQ_N=$((HQ_N + 1))
+  fi
+  _hq_cur=""
+  _hq_drop=0
+  _hq_hdnext=0
+  _hq_ps=$(($1 + $2))
+}
+
+# Skips the here-doc bodies pending after the newline at offset _hq_i.
+_hq_skip_heredocs() {
+  local pos=$((_hq_i + 1)) list=$_hq_hds ent strip delim rest line
+  _hq_hds=""
+  while [ -n "$list" ]; do
+    ent=${list%%"$HQ_US"*}
+    list=${list#*"$HQ_US"}
+    strip=${ent:0:1}
+    delim=${ent:1}
+    while [ "$pos" -lt "$_hq_n" ]; do
+      rest=${_hq_s:pos}
+      line=${rest%%$'\n'*}
+      pos=$((pos + ${#line} + 1))
+      if [ "$strip" = 1 ]; then
+        line="${line#"${line%%[!	]*}"}"
+      fi
+      [ "$line" != "$delim" ] || break
+    done
+  done
+  _hq_i=$((pos - 1))
+  _hq_ps=$pos
+}
+
+# hq_split <text>: splits a command line into pieces. Sets HQ_N, HQ_RAW (each
+# piece's text as written) and HQ_WORDS (each piece's words, unquoted, joined
+# by HQ_US). 1 when the line cannot be split.
+hq_split() {
+  local LC_ALL=C
+  local _hq_s="$1" _hq_n _hq_i=0 _hq_q="" _hq_word="" _hq_inword=0 _hq_cur="" _hq_ps=0
+  local _hq_drop=0 _hq_hdnext=0 _hq_hdstrip=0 _hq_hds="" c nx j depth rest com
+  _hq_n=${#_hq_s}
+  HQ_N=0
+  HQ_RAW=()
+  HQ_WORDS=()
+  while [ "$_hq_i" -lt "$_hq_n" ]; do
+    c=${_hq_s:_hq_i:1}
+    if [ "$_hq_q" = s ]; then
+      if [ "$c" = "'" ]; then _hq_q=""; else _hq_word="$_hq_word$c"; fi
+      _hq_i=$((_hq_i + 1))
+      continue
+    fi
+    nx=${_hq_s:_hq_i+1:1}
+    if [ "$_hq_q" = d ]; then
+      case "$c" in
+        '"') _hq_q="" ;;
+        '\')
+          case "$nx" in
+            '$'|'`'|'"'|'\') _hq_word="$_hq_word$nx"; _hq_i=$((_hq_i + 1)) ;;
+            $'\n') _hq_i=$((_hq_i + 1)) ;;
+            *) _hq_word="$_hq_word$c" ;;
+          esac
+          ;;
+        *) _hq_word="$_hq_word$c" ;;
+      esac
+      _hq_i=$((_hq_i + 1))
+      continue
+    fi
+    case "$c" in
+      "'") _hq_q=s; _hq_inword=1 ;;
+      '"') _hq_q=d; _hq_inword=1 ;;
+      '\')
+        if [ "$nx" != $'\n' ]; then _hq_word="$_hq_word$nx"; _hq_inword=1; fi
+        _hq_i=$((_hq_i + 1))
+        ;;
+      ' '|$'\t') _hq_endword ;;
+      '#')
+        if [ "$_hq_inword" = 1 ]; then
+          _hq_word="$_hq_word$c"
+        else
+          rest=${_hq_s:_hq_i}
+          com=${rest%%$'\n'*}
+          _hq_i=$((_hq_i + ${#com} - 1))
+        fi
+        ;;
+      $'\n')
+        _hq_endword
+        _hq_endpiece "$_hq_i" 1
+        [ -z "$_hq_hds" ] || _hq_skip_heredocs
+        ;;
+      ';') _hq_endword; _hq_endpiece "$_hq_i" 1 ;;
+      '&')
+        if [ "$nx" = '>' ]; then
+          _hq_endword
+          _hq_i=$((_hq_i + 1))
+          while [ "${_hq_s:_hq_i+1:1}" = '>' ]; do _hq_i=$((_hq_i + 1)); done
+          _hq_drop=1
+        elif [ "$nx" = '&' ]; then
+          _hq_endword; _hq_endpiece "$_hq_i" 2; _hq_i=$((_hq_i + 1))
+        else
+          _hq_endword; _hq_endpiece "$_hq_i" 1
+        fi
+        ;;
+      '|')
+        _hq_endword
+        if [ "$nx" = '|' ] || [ "$nx" = '&' ]; then
+          _hq_endpiece "$_hq_i" 2; _hq_i=$((_hq_i + 1))
+        else
+          _hq_endpiece "$_hq_i" 1
+        fi
+        ;;
+      '('|')')
+        if [ "$_hq_inword" = 1 ]; then
+          _hq_word="$_hq_word$c"
+        else
+          _hq_endpiece "$_hq_i" 1
+        fi
+        ;;
+      '<'|'>')
+        # A word of digits right before the operator is its descriptor.
+        if [ "$_hq_inword" = 1 ]; then
+          case "$_hq_word" in
+            *[!0-9]*) _hq_endword ;;
+            *) _hq_word=""; _hq_inword=0 ;;
+          esac
+        fi
+        if [ "$c" = '<' ] && [ "$nx" = '<' ]; then
+          if [ "${_hq_s:_hq_i+2:1}" = '<' ]; then
+            _hq_i=$((_hq_i + 2))
+            _hq_drop=1
+          else
+            _hq_i=$((_hq_i + 1))
+            _hq_hdstrip=0
+            if [ "${_hq_s:_hq_i+1:1}" = '-' ]; then _hq_i=$((_hq_i + 1)); _hq_hdstrip=1; fi
+            _hq_hdnext=1
+          fi
+        else
+          while :; do
+            case "${_hq_s:_hq_i+1:1}" in
+              '<'|'>'|'|') _hq_i=$((_hq_i + 1)) ;;
+              *) break ;;
+            esac
+          done
+          if [ "${_hq_s:_hq_i+1:1}" = '&' ]; then _hq_i=$((_hq_i + 1)); fi
+          _hq_drop=1
+        fi
+        ;;
+      '$')
+        if [ "$nx" = '(' ]; then
+          depth=0
+          j=$_hq_i
+          while [ "$j" -lt "$_hq_n" ]; do
+            case "${_hq_s:j:1}" in
+              '(') depth=$((depth + 1)) ;;
+              ')') depth=$((depth - 1)); [ "$depth" -gt 0 ] || break ;;
+            esac
+            j=$((j + 1))
+          done
+          [ "$j" -lt "$_hq_n" ] || return 1
+          _hq_word="$_hq_word${_hq_s:_hq_i:j-_hq_i+1}"
+          _hq_inword=1
+          _hq_i=$j
+        else
+          _hq_word="$_hq_word$c"
+          _hq_inword=1
+        fi
+        ;;
+      '`')
+        rest=${_hq_s:_hq_i+1}
+        case "$rest" in *'`'*) ;; *) return 1 ;; esac
+        com=${rest%%'`'*}
+        _hq_word="$_hq_word\`$com\`"
+        _hq_inword=1
+        _hq_i=$((_hq_i + ${#com} + 1))
+        ;;
+      *) _hq_word="$_hq_word$c"; _hq_inword=1 ;;
+    esac
+    _hq_i=$((_hq_i + 1))
+  done
+  [ -z "$_hq_q" ] || return 1
+  _hq_endword
+  _hq_endpiece "$_hq_n" 0
+  return 0
+}
+
+# Loads the words of piece $1 into HQ_W.
+_hq_load_words() {
+  local rest="${HQ_WORDS[$1]}$HQ_US"
+  HQ_W=()
+  while [ -n "$rest" ]; do
+    HQ_W+=("${rest%%"$HQ_US"*}")
+    rest=${rest#*"$HQ_US"}
+  done
+}
+
+# --- stripping -----------------------------------------------------------------------
+
+_hq_shift() {
+  local k=$1
+  while [ "$k" -gt 0 ] && [ "${#HQ_W[@]}" -gt 0 ]; do
+    HQ_W=("${HQ_W[@]:1}")
+    k=$((k - 1))
+  done
+}
+
+# Strips what runs the command rather than being it from HQ_W. An
+# ANDROID_SERIAL assignment is kept in HQ_SERIAL.
+hq_strip() {
+  local w
+  HQ_SERIAL=""
+  while [ "${#HQ_W[@]}" -gt 0 ]; do
+    w=${HQ_W[0]}
+    case "$w" in
+      [A-Za-z_]*=*)
+        case "${w%%=*}" in *[!A-Za-z0-9_]*) return 0 ;; esac
+        [ "${w%%=*}" != ANDROID_SERIAL ] || HQ_SERIAL=${w#*=}
+        _hq_shift 1
+        continue
+        ;;
+      '!'|if|then|else|elif|do|while|until|'{') _hq_shift 1; continue ;;
+    esac
+    case "${w##*/}" in
+      env)
+        _hq_shift 1
+        while [ "${#HQ_W[@]}" -gt 0 ]; do
+          case "${HQ_W[0]}" in
+            -u|--unset|-C|--chdir) _hq_shift 2 ;;
+            -*) _hq_shift 1 ;;
+            *) break ;;
+          esac
+        done
+        ;;
+      time)
+        _hq_shift 1
+        while [ "${#HQ_W[@]}" -gt 0 ]; do
+          case "${HQ_W[0]}" in -*) _hq_shift 1 ;; *) break ;; esac
+        done
+        ;;
+      nice)
+        _hq_shift 1
+        case "${HQ_W[0]:-}" in
+          -n|--adjustment) _hq_shift 2 ;;
+          -*) _hq_shift 1 ;;
+        esac
+        ;;
+      command)
+        _hq_shift 1
+        case "${HQ_W[0]:-}" in
+          -v|-V) HQ_W=(); return 0 ;;
+          -p) _hq_shift 1 ;;
+        esac
+        ;;
+      exec)
+        _hq_shift 1
+        while [ "${#HQ_W[@]}" -gt 0 ]; do
+          case "${HQ_W[0]}" in -a) _hq_shift 2 ;; -*) _hq_shift 1 ;; *) break ;; esac
+        done
+        ;;
+      nohup) _hq_shift 1 ;;
+      stdbuf)
+        _hq_shift 1
+        while [ "${#HQ_W[@]}" -gt 0 ]; do
+          case "${HQ_W[0]}" in
+            -i|-o|-e) _hq_shift 2 ;;
+            -*) _hq_shift 1 ;;
+            *) break ;;
+          esac
+        done
+        ;;
+      timeout)
+        _hq_shift 1
+        while [ "${#HQ_W[@]}" -gt 0 ]; do
+          case "${HQ_W[0]}" in
+            -s|-k|--signal|--kill-after) _hq_shift 2 ;;
+            -*) _hq_shift 1 ;;
+            *) break ;;
+          esac
+        done
+        _hq_shift 1
+        ;;
+      *) return 0 ;;
+    esac
+  done
+  return 0
+}
+
+# --- the built-in list -----------------------------------------------------------------
+
+# The first word of HQ_W from index $1 on that is not an option, skipping the
+# value of each option named in $2 (a space-separated list); its index is
+# HQ_SUBI (the word count when there is none).
+_hq_sub() {
+  local i=$1 opts=" $2 " w
+  HQ_SUB=""
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$i]}
+    case "$w" in
+      -*)
+        case "$opts" in *" $w "*) i=$((i + 2)) ;; *) i=$((i + 1)) ;; esac
+        ;;
+      *) HQ_SUB=$w; HQ_SUBI=$i; return 0 ;;
+    esac
+  done
+  HQ_SUBI=$i
+  return 0
+}
+
+# 0 when the runner named at index $1 of HQ_W is jest, vitest or `playwright test`.
+_hq_runner_at() {
+  case "${HQ_W[$1]:-}" in
+    jest|vitest) return 0 ;;
+    playwright) [ "${HQ_W[$(($1 + 1))]:-}" = test ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# 0 when HQ_W is on the built-in list of test and build commands.
+hq_default_match() {
+  local b w i targets=0
+  b=${HQ_W[0]##*/}
+  case "$b" in
+    make|gmake)
+      i=1
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        w=${HQ_W[$i]}
+        i=$((i + 1))
+        case "$w" in
+          -C|-f|-I|-o|-W|--directory|--file|--makefile|--include-dir|--old-file|--what-if) i=$((i + 1)) ;;
+          -j|-l)
+            case "${HQ_W[$i]:-}" in ''|*[!0-9.]*) ;; *) i=$((i + 1)) ;; esac
+            ;;
+          -*) ;;
+          *=*) ;;
+          *)
+            targets=1
+            case "$w" in test*|check*|build*) return 0 ;; esac
+            ;;
+        esac
+      done
+      [ "$targets" = 0 ]
+      return
+      ;;
+    npm|pnpm|yarn)
+      if [ "$b" = pnpm ] && [ "${HQ_W[1]:-}" = exec ]; then
+        _hq_sub 2 ""
+        [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI"
+        return
+      fi
+      _hq_sub 1 "--prefix -C --dir --filter -F --workspace -w"
+      case "$HQ_SUB" in
+        test|build) return 0 ;;
+        run|run-script)
+          _hq_sub $((HQ_SUBI + 1)) ""
+          case "$HQ_SUB" in test*|build*) return 0 ;; esac
+          ;;
+      esac
+      return 1
+      ;;
+    npx)
+      _hq_sub 1 "-p --package -c --call"
+      [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI"
+      return
+      ;;
+    jest|vitest|pytest|xcodebuild) return 0 ;;
+    playwright) [ "${HQ_W[1]:-}" = test ]; return ;;
+    python|python3|python3.*|python2|python2.*)
+      [ "${HQ_W[1]:-}" = -m ] && [ "${HQ_W[2]:-}" = pytest ]
+      return
+      ;;
+    go|cargo)
+      _hq_sub 1 ""
+      case "$HQ_SUB" in test|build) return 0 ;; esac
+      return 1
+      ;;
+    swift)
+      case "${HQ_W[1]:-}" in build|test) return 0 ;; esac
+      return 1
+      ;;
+    gradle|gradlew)
+      i=1
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        w=${HQ_W[$i]}
+        i=$((i + 1))
+        case "$w" in
+          -*) ;;
+          *build*|*test*|*Test*|*assemble*|*check*|*Check*|*connected*) return 0 ;;
+        esac
+      done
+      return 1
+      ;;
+    maestro)
+      _hq_sub 1 "--device --udid -p --platform --host --port"
+      [ "$HQ_SUB" = test ]
+      return
+      ;;
+    flutter)
+      _hq_sub 1 "-d --device-id"
+      case "$HQ_SUB" in test|build|drive) return 0 ;; esac
+      return 1
+      ;;
+  esac
+  return 1
+}
+
+# --- devices -------------------------------------------------------------------------
+
+# The platform of device id $1: ios for a UDID, else android.
+_hq_platform_of() {
+  if [[ "$1" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4,} ]]; then printf ios; else printf android; fi
+}
+
+# The value of option $1 (or `$1=value`) in HQ_W, else empty.
+_hq_opt() {
+  local i=0 w
+  HQ_OPT=""
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$i]}
+    if [ "$w" = "$1" ]; then HQ_OPT=${HQ_W[$((i + 1))]:-}; return 0; fi
+    case "$w" in "$1"=*) HQ_OPT=${w#*=}; return 0 ;; esac
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# Sets HQ_DEV to the device key HQ_W holds exclusively, else empty: one device
+# when the command names its identifier, the whole platform (`*`) when not.
+hq_device() {
+  local b id plat w i
+  HQ_DEV=""
+  b=${HQ_W[0]##*/}
+  case "$b" in
+    adb)
+      id=""
+      i=1
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        w=${HQ_W[$i]}
+        case "$w" in
+          -s) id=${HQ_W[$((i + 1))]:-}; i=$((i + 2)) ;;
+          -t|-P|-H|-L) i=$((i + 2)) ;;
+          -*) i=$((i + 1)) ;;
+          *) break ;;
+        esac
+      done
+      case "${HQ_W[$i]:-}" in
+        ''|devices|version|start-server|kill-server|help) return 0 ;;
+      esac
+      [ -n "$id" ] || id=$HQ_SERIAL
+      HQ_DEV="device:android:${id:-*}"
+      ;;
+    maestro)
+      _hq_sub 1 "--device --udid -p --platform --host --port"
+      [ "$HQ_SUB" = test ] || return 0
+      _hq_opt --device
+      id=$HQ_OPT
+      if [ -z "$id" ]; then _hq_opt --udid; id=$HQ_OPT; fi
+      _hq_opt --platform
+      plat=$HQ_OPT
+      if [ -z "$plat" ]; then _hq_opt -p; plat=$HQ_OPT; fi
+      case "$plat" in
+        [Ii][Oo][Ss]) plat=ios ;;
+        [Aa]ndroid|ANDROID) plat=android ;;
+        *) if [ -n "$id" ]; then plat=$(_hq_platform_of "$id"); else plat=android; fi ;;
+      esac
+      HQ_DEV="device:$plat:${id:-*}"
+      ;;
+    flutter)
+      _hq_sub 1 "-d --device-id"
+      case "$HQ_SUB" in
+        drive) ;;
+        test)
+          i=$((HQ_SUBI + 1))
+          w=""
+          while [ "$i" -lt "${#HQ_W[@]}" ]; do
+            case "${HQ_W[$i]}" in integration_test*) w=1 ;; esac
+            i=$((i + 1))
+          done
+          [ -n "$w" ] || return 0
+          ;;
+        *) return 0 ;;
+      esac
+      _hq_opt -d
+      id=$HQ_OPT
+      if [ -z "$id" ]; then _hq_opt --device-id; id=$HQ_OPT; fi
+      if [ -n "$id" ]; then plat=$(_hq_platform_of "$id"); else plat=android; fi
+      HQ_DEV="device:$plat:${id:-*}"
+      ;;
+    gradle|gradlew)
+      i=1
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        case "${HQ_W[$i]}" in -*) ;; *connected*) HQ_DEV="device:android:${HQ_SERIAL:-*}"; return 0 ;; esac
+        i=$((i + 1))
+      done
+      ;;
+    xcodebuild)
+      i=1
+      w=""
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        case "${HQ_W[$i]}" in test|test-without-building) w=1 ;; esac
+        i=$((i + 1))
+      done
+      [ -n "$w" ] || return 0
+      _hq_opt -destination
+      id=""
+      case ",$HQ_OPT," in
+        *,id=*) id=${HQ_OPT#*id=}; id=${id%%,*} ;;
+      esac
+      HQ_DEV="device:ios:${id:-*}"
+      ;;
+    xcrun)
+      [ "${HQ_W[1]:-}" = simctl ] || return 0
+      case "${HQ_W[2]:-}" in boot|install|launch|io) ;; *) return 0 ;; esac
+      id=${HQ_W[3]:-}
+      case "$id" in ''|booted|-*) id="" ;; esac
+      HQ_DEV="device:ios:${id:-*}"
+      ;;
+  esac
+  return 0
+}
+
+# --- the repository declaration --------------------------------------------------------
+
+# Sets HQ_TOP to the git top level of directory $1 (empty: none).
+hq_toplevel() {
+  local d=${1:-$PWD}
+  case "$d" in /*) ;; *) d="$PWD/$d" ;; esac
+  d=${d%/}
+  while :; do
+    if [ -e "$d/.git" ]; then HQ_TOP=${d:-/}; return 0; fi
+    [ -n "$d" ] || break
+    d=${d%/*}
+  done
+  HQ_TOP=""
+  return 1
+}
+
+_hq_trim() {
+  local v=$1
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  HQ_TRIM=$v
+}
+
+# Loads the `.cc-hostq` of top level $1 into HQ_DK (verb), HQ_DG (glob) and
+# HQ_DV (value); a top level already loaded is kept.
+hq_decl_load() {
+  local top=$1 line verb rest val g
+  [ "${HQ_DECL_TOP-}" != "$top" ] || [ -z "${HQ_DECL_SET-}" ] || return 0
+  HQ_DECL_TOP=$top
+  HQ_DECL_SET=1
+  HQ_DK=()
+  HQ_DG=()
+  HQ_DV=()
+  [ -n "$top" ] && [ -r "$top/.cc-hostq" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    _hq_trim "$line"
+    line=$HQ_TRIM
+    case "$line" in ''|'#'*) continue ;; esac
+    verb=${line%%[[:space:]]*}
+    _hq_trim "${line#"$verb"}"
+    rest=$HQ_TRIM
+    [ -n "$rest" ] || continue
+    case "$verb" in
+      queued|exclude)
+        HQ_DK+=("$verb"); HQ_DG+=("$rest"); HQ_DV+=("")
+        ;;
+      weight|device)
+        val=${rest##*[[:space:]]}
+        _hq_trim "${rest%"$val"}"
+        g=$HQ_TRIM
+        [ -n "$g" ] || continue
+        if [ "$verb" = weight ]; then
+          case "$val" in ''|*[!0-9]*) continue ;; esac
+          [ "${#val}" -le 6 ] && [ "$((10#$val))" -ge 1 ] || continue
+          val=$((10#$val))
+        fi
+        HQ_DK+=("$verb"); HQ_DG+=("$g"); HQ_DV+=("$val")
+        ;;
+    esac
+  done < "$top/.cc-hostq"
+  return 0
+}
+
+# The index of the first declaration of verb $1 whose glob matches $2, in
+# HQ_DI; 1 when none does.
+_hq_decl_match() {
+  local i=0 g
+  while [ "$i" -lt "${#HQ_DK[@]}" ]; do
+    if [ "${HQ_DK[$i]}" = "$1" ]; then
+      g=${HQ_DG[$i]}
+      # shellcheck disable=SC2254
+      case "$2" in $g) HQ_DI=$i; return 0 ;; esac
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Sets HQ_KEY to the weight key of top level $1 and joined argv $2.
+hq_key() {
+  local k="${1:--}|$2" sum
+  k=${k//[%]/%25}
+  k=${k//[ ]/%20}
+  k=${k//$'\t'/%09}
+  k=${k//$'\n'/%0A}
+  if [ "${#k}" -gt 180 ]; then
+    sum=$(printf '%s' "$k" | cksum)
+    k="${k:0:120}~${sum%% *}"
+  fi
+  HQ_KEY=$k
+}
+
+# --- verdicts --------------------------------------------------------------------------
+
+# The verdict of the words in HQ_W run from directory $1, at `bash -c` depth
+# $2, in HQ_V; HQ_V_WEIGHT as above.
+_hq_verdict() {
+  local cwd=$1 depth=$2 w0 b i w str="" found=0 out joined queued=0
+  HQ_V=pass
+  HQ_V_WEIGHT=""
+  hq_strip
+  [ "${#HQ_W[@]}" -gt 0 ] || return 0
+  w0=${HQ_W[0]}
+  b=${w0##*/}
+  case "$w0" in */hostq/hostq.sh|hostq/hostq.sh|*/orchestrator/gate.sh|orchestrator/gate.sh) return 0 ;; esac
+  case "$b" in
+    bash|sh|zsh|dash|ksh)
+      case "${HQ_W[1]:-}" in */hostq/hostq.sh|hostq/hostq.sh|*/orchestrator/gate.sh|orchestrator/gate.sh) return 0 ;; esac
+      i=1
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        w=${HQ_W[$i]}
+        case "$w" in
+          --*) i=$((i + 1)) ;;
+          -o|+o|-O|+O) i=$((i + 2)) ;;
+          -*c*) str=${HQ_W[$((i + 1))]:-}; found=1; break ;;
+          -*) i=$((i + 1)) ;;
+          *) break ;;
+        esac
+      done
+      if [ "$found" = 1 ]; then
+        [ "$depth" -lt 1 ] || return 0
+        # The `w=` mark keeps the line break when the weight is empty; a command
+        # substitution drops trailing ones.
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s' "$HQ_V" "$HQ_V_WEIGHT")
+        HQ_V=${out%%$'\n'*}
+        HQ_V_WEIGHT=${out#*$'\n'w=}
+        return 0
+      fi
+      ;;
+  esac
+  local IFS=' '
+  joined="${HQ_W[*]}"
+  unset IFS
+  hq_toplevel "$cwd" || true
+  hq_decl_load "$HQ_TOP"
+  if _hq_decl_match exclude "$joined"; then return 0; fi
+  if _hq_decl_match queued "$joined" || hq_default_match; then queued=1; fi
+  hq_device
+  [ -z "$HQ_DEV" ] || queued=1
+  [ "$queued" = 1 ] || return 0
+  if _hq_decl_match device "$joined"; then HQ_DEV=${HQ_DV[$HQ_DI]}; fi
+  [ "$HQ_DEV" != - ] || HQ_DEV=""
+  if _hq_decl_match weight "$joined"; then HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}; fi
+  hq_key "$HQ_TOP" "$joined"
+  HQ_V="queued $HQ_KEY ${HQ_DEV:--}"
+  return 0
+}
+
+# The verdict of command line $1 run as one, in HQ_V: the weight key and weight
+# of its first queued piece, the devices of all its queued pieces.
+_hq_text_verdict() {
+  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" devs="" rest d
+  HQ_V=pass
+  HQ_V_WEIGHT=""
+  hq_split "$text" || return 0
+  while [ "$i" -lt "$HQ_N" ]; do
+    _hq_load_words "$i"
+    _hq_verdict "$cwd" "$depth"
+    case "$HQ_V" in
+      queued\ *)
+        rest=${HQ_V#queued }
+        d=${rest#* }
+        if [ -z "$key" ]; then
+          key=${rest%% *}
+          weight=$HQ_V_WEIGHT
+        fi
+        case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  HQ_V=pass
+  HQ_V_WEIGHT=$weight
+  [ -z "$key" ] || HQ_V="queued $key ${devs:--}"
+  return 0
+}
+
+hq_classify() {
+  _hq_text_verdict "$1" "${2:-$PWD}" 0
+  printf '%s\n' "$HQ_V"
+}
+
+hq_classify_pieces() {
+  local text=$1 cwd=${2:-$PWD} i=0
+  if ! hq_split "$text"; then
+    HQ_N=0
+    printf 'pass\n'
+    return 0
+  fi
+  while [ "$i" -lt "$HQ_N" ]; do
+    _hq_load_words "$i"
+    _hq_verdict "$cwd" 0
+    printf '%s\n' "$HQ_V"
+    i=$((i + 1))
+  done
+}
+
+hq_classify_argv() {
+  local cwd=$1
+  shift
+  HQ_W=("$@")
+  _hq_verdict "$cwd" 0
+  printf '%s\n' "$HQ_V"
+}
