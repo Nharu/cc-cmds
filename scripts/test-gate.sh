@@ -45479,6 +45479,11 @@ check "34qk: 실행이 없는 다른 절은 같은 적용으로 받아진다" "$
 # A scoped clause runs on the merged files; the apply's step names none of them.
 check "34qk: 변경 범위가 있는 절의 스냅숏 적용 근거는 null 이다" "$(cx_cl KR '.["적용 근거"]')" "null"
 qk_refused KR '변경 범위가 있는 절'
+case "$msg" in
+  *'(변경 범위), and an apply step carries no such list'*) qk_kr=거절사유 ;;
+  *) qk_kr="다른 사유: $msg" ;;
+esac
+check "34qk: 변경 범위가 있는 절의 적용 거절은 변경 범위를 사유로 든다" "$qk_kr" "거절사유"
 
 rm -rf "$CX_TWT/docs/pipeline-run/RQKA.verify"
 for cx_f in $CX_MADE; do rm -f "$cx_f"; done

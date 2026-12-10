@@ -55231,14 +55231,17 @@ gate_clause_exec_last_merge() {
   # gate_clause_exec_last_merge <alias> — this target's last merge, printed as
   # `<머지 커밋> <segment>`: the last `segment` row with `상태=머지됨` whose
   # `머지 커밋` is a commit and whose segment acts in this target, or nothing.
-  # A segment whose target cannot be told is no segment of this target.
+  # The segment's target is told the way the landing list tells it
+  # (gate_clause_landing_alias), so a segment imported with no authorization
+  # row counts here as it counts there; one whose target cannot be told is no
+  # segment of this target.
   local al="$1" r v s last=''
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     v=$(gate_row_field "$r" '머지 커밋')
     gate_clause_exec_hex_commit "$v" || continue
     s=$(gate_row_field "$r" 'id')
-    [ -n "$s" ] && [ "$(gate_segment_target_alias "$s")" = "$al" ] || continue
+    [ -n "$s" ] && [ "$(gate_clause_landing_alias "$s")" = "$al" ] || continue
     last="$v $s"
   done <<EOF
 $(gate_rows 'segment' | gate_rows_field_eq '상태' '머지됨')
