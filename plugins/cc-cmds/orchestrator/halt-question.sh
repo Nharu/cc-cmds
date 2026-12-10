@@ -32,10 +32,10 @@
 #              per-option risks, and `기록: <absolute path>`.
 #   source   — `원문` | `요지` | `대체`.
 #   options  — `{label, description, preview}` per option line, label and
-#              description byte for byte; `preview` is the risk sentence of
-#              that label's `**선택지 리스크**` part, present only when the
-#              whole risk line splits into parts that each head with an
-#              option label.
+#              description byte for byte but for the park consequence below;
+#              `preview` is the risk sentence of that label's
+#              `**선택지 리스크**` part, present only when the whole risk line
+#              splits into parts that each head with an option label.
 #
 #   bash halt-question.sh form --record <record path> [--approval <id>]
 #
@@ -61,6 +61,20 @@
 # `스테이지가 추천 `<label>` 을 스스로 답하지 못한 이유: <reason>` for a stage.
 # No `ledger-path`, an unreadable ledger or no such row adds nothing, and the
 # question, the header and the options never change.
+#
+# THE PARK CONSEQUENCE. A stage's record waiting for a person may have a
+# `park 귀결` row the routing shift wrote: the termination clauses (`절`) a park
+# answer settles `불가능`, and the one option label that parks (`park 라벨`).
+# The last such row naming the record, found as the refusal row is, adds the
+# gate's fixed sentence `이 답은 종료 절 <id>·<id> 을 이 답을 근거로 불가능으로
+# 정산하는 데까지 동의한다 — 런은 무효화로 끝난다` at the end of that one
+# option's description — after `. `, or after a space when the description
+# ends in a period — when the row's `기록 다이제스트` is the record's sha256 now,
+# measured with `shasum -a 256` as the gate measures it. No row, a digest that
+# differs, a row with no `park 라벨`, no option of that label, or a `shasum`
+# that is missing or fails adds nothing, and the output and the exit code are
+# what they were. This is the one case the description is not the record's
+# bytes; `form` takes render's options and carries the same sentence.
 #
 # READ ONLY, AND NOT THE GATE. This file never calls or sources the gate and
 # writes nothing; it reads the ledger the gate wrote, as a file. The question
@@ -286,10 +300,13 @@ hq_risk_parts() {
   }'
 }
 
-hq_refusal() {
-  # hq_refusal <absolute record path> — the refusal part of the body, or
-  # nothing. Rows are split on ` | ` as the gate's row readers split them.
-  local rec="$1" dir rd tail lp ledger
+hq_ledger_tail() {
+  # hq_ledger_tail <absolute record path> — `<ledger>\t<tail>`: the ledger the
+  # record's run directory names in `ledger-path`, and the record's path from
+  # the run directory's name down, which a row's `중단 기록` ends in. Nothing
+  # when the record is not under a run's `halt/` or `halt/shift/` or the ledger
+  # cannot be read.
+  local rec="$1" dir rd lp ledger=''
   dir=$(dirname "$rec")
   case "$dir" in
     */halt) rd=$(dirname "$dir") ;;
@@ -300,7 +317,65 @@ hq_refusal() {
   [ -f "$lp" ] && [ -r "$lp" ] || return 0
   IFS= read -r ledger < "$lp" || [ -n "$ledger" ] || return 0
   [ -n "$ledger" ] && [ -f "$ledger" ] && [ -r "$ledger" ] || return 0
-  tail="/${rd##*/}/${rec#"$rd"/}"
+  printf '%s\t%s' "$ledger" "/${rd##*/}/${rec#"$rd"/}"
+}
+
+hq_park_consequence() {
+  # hq_park_consequence <absolute record path> — `<park 라벨>\t<절>` of the last
+  # `park 귀결` row naming the record, found the way `hq_refusal` finds its
+  # row, when the row carries both and its `기록 다이제스트` is the record's
+  # sha256 now (`shasum -a 256`, as the gate measures it). Nothing otherwise —
+  # no row, a digest that differs, no `park 라벨`, or no working `shasum`.
+  local rec="$1" lt ledger tail row dig lab cl now tab=$'\t'
+  lt=$(hq_ledger_tail "$rec")
+  [ -n "$lt" ] || return 0
+  ledger=${lt%%"$tab"*}; tail=${lt#*"$tab"}
+  row=$(HQ_T="$tail" LC_ALL=C awk '
+    function fld(k,   i, v) {
+      for (i = 2; i <= nf; i++) if (index(f[i], k "=") == 1) {
+        v = substr(f[i], length(k) + 2); sub(/[ \t\r]+$/, "", v); return v
+      }
+      return ""
+    }
+    BEGIN { t = ENVIRON["HQ_T"] }
+    index($0, "- `park 귀결` | ") == 1 {
+      nf = split($0, f, / \| /)
+      v = fld("중단 기록")
+      if (length(v) < length(t) || substr(v, length(v) - length(t) + 1) != t) next
+      d = fld("기록 다이제스트"); l = fld("park 라벨"); c = fld("절"); hit = 1
+    }
+    END { if (hit) printf "%s\t%s\t%s", d, l, c }' "$ledger" 2>/dev/null) || return 0
+  [ -n "$row" ] || return 0
+  dig=${row%%"$tab"*}; row=${row#*"$tab"}
+  lab=${row%%"$tab"*}; cl=${row#*"$tab"}
+  [ -n "$dig" ] && [ -n "$lab" ] && [ -n "$cl" ] || return 0
+  now=$(shasum -a 256 "$rec" 2>/dev/null) || return 0
+  now=${now%% *}
+  [ "$now" = "$dig" ] || return 0
+  printf '%s\t%s' "$lab" "$cl"
+}
+
+hq_park_desc() {
+  # hq_park_desc <설명> <절 목록> — the description with the gate's fixed
+  # consequence sentence after it, joined as the gate joins it: `<설명>. <문장>`,
+  # or `<설명> <문장>` when the description already ends in a period. The ids
+  # are joined with `·`.
+  local s
+  s="이 답은 종료 절 $(printf '%s' "$2" | sed 's/,/·/g') 을 이 답을 근거로 불가능으로 정산하는 데까지 동의한다 — 런은 무효화로 끝난다"
+  case "$1" in
+    '') printf '%s' "$s" ;;
+    *.) printf '%s %s' "$1" "$s" ;;
+    *) printf '%s. %s' "$1" "$s" ;;
+  esac
+}
+
+hq_refusal() {
+  # hq_refusal <absolute record path> — the refusal part of the body, or
+  # nothing. Rows are split on ` | ` as the gate's row readers split them.
+  local rec="$1" lt ledger tail tab=$'\t'
+  lt=$(hq_ledger_tail "$rec")
+  [ -n "$lt" ] || return 0
+  ledger=${lt%%"$tab"*}; tail=${lt#*"$tab"}
   HQ_T="$tail" LC_ALL=C awk '
     function fld(k,   i, v) {
       for (i = 2; i <= nf; i++) if (index(f[i], k "=") == 1) {
@@ -423,13 +498,19 @@ EOF
   fi
   hq_add "기록: $abs"
 
-  # The options, byte for byte, with each label's risk as its preview.
+  # The options, byte for byte, with each label's risk as its preview — but
+  # for the park consequence's sentence at the end of the one label its row
+  # names.
+  local pcl pclab='' pclist=''
+  pcl=$(hq_park_consequence "$abs")
+  if [ -n "$pcl" ]; then pclab=${pcl%%"$tab"*}; pclist=${pcl#*"$tab"}; fi
   json='[]'
   while IFS= read -r ol; do
     [ -n "$ol" ] || continue
     lab=${ol#'- `'}; lab=${lab%%\`*}
     desc=''
     case "$ol" in *'` — '*) desc=${ol#*'` — '} ;; esac
+    [ -z "$pclab" ] || [ "$lab" != "$pclab" ] || desc=$(hq_park_desc "$desc" "$pclist")
     pv=''
     [ -z "$parts" ] || pv=$(printf '%s\n' "$parts" | LC_ALL=C awk -F'\t' -v l="$lab" '$1 == l { print substr($0, length(l) + 2); exit }')
     json=$(printf '%s' "$json" | jq -c --arg l "$lab" --arg d "$desc" --arg p "$pv" \

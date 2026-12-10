@@ -11,6 +11,7 @@ env	GH_HOST	invalid.invalid
 env	GH_TOKEN
 fixture	copy	checks .
 fixture	chain	ledger.md R1
+twin	inflate	ledger.md 1000000 R1
 argv	main	@ORCH@/checks.sh
 argv	main	--run-dir
 argv	main	@ROOT@/R1
