@@ -422,5 +422,46 @@ F20r=$(mk 'c20/S2P#11.md' visual-publish-unattended '시각-판정 — 판 2' - 
 form "$F20r"
 check "20: 첫 질문에 승인이 없으면 질문은 하나" "$(jqv '.questions | length')" "1"
 
+# --- 21. park 귀결: 원장의 park 귀결 행이 park 선택지 설명 끝에 고정 문장을 붙인다 ------
+# 이 기록을 이름 대는 마지막 park 귀결 행의 기록 다이제스트가 지금 기록의 sha256 이고
+# park 라벨이 있을 때만, 그 라벨의 선택지 설명 끝에만 붙는다. 그 밖에는 출력과 종료 코드가
+# 행이 없던 때와 바이트로 같다.
+RID21=20990101-hq000021
+RD21="$WORK/run/$RID21"
+mkdir -p "$RD21/halt"
+L21="$WORK/ledger-21.md"
+printf '# 파이프라인 런 보고서 — %s\n\n' "$RID21" > "$L21"
+printf '%s\n' "$L21" > "$RD21/ledger-path"
+PARK_OPTS='- `구현 재파견` — 같은 계획으로 구현 스테이지를 다시 보냅니다
+- `세그먼트 park` — 이 세그먼트를 이 런에서 내려놓습니다'
+F21=$(mk "run/$RID21/halt/P1#1.md" implement-unattended 'Step 3 검사' - "$SHORTQ" "$PARK_OPTS" -)
+render "$F21"
+BASE21=$OUT; RC21=$rc
+check "21: 행이 없으면 선택지는 기록과 바이트 동일" "$rc/$(json_option_lines)" "0/$(record_option_lines "$F21")"
+DIG21=$(shasum -a 256 "$F21" | cut -d' ' -f1)
+SENT21='이 답은 종료 절 C1·C2 을 이 답을 근거로 불가능으로 정산하는 데까지 동의한다 — 런은 무효화로 끝난다'
+pk_row() {  # pk_row <다이제스트> [park 라벨] — one park 귀결 row naming F21
+  printf -- '- `park 귀결` | 교대=1 | 대상=cc | 세그먼트=P1 | 중단 기록=%s | 기록 다이제스트=%s | 절=C1,C2%s | prev=x\n' \
+    "$F21" "$1" "${2:+ | park 라벨=$2}" >> "$L21"
+}
+pk_row 0000000000000000000000000000000000000000000000000000000000000000 '세그먼트 park'
+render "$F21"
+check "21: 다이제스트가 다른 행이면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
+pk_row "$DIG21"
+render "$F21"
+check "21: park 라벨이 없는 행이면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
+pk_row "$DIG21" '세그먼트 park'
+render "$F21"
+check "21: 같은 다이제스트와 park 라벨의 행이면 그 선택지 설명 끝에 고정 문장이 붙는다" \
+  "$rc/$(jqv '.options[1].description')" "0/이 세그먼트를 이 런에서 내려놓습니다. $SENT21"
+check "21: 다른 선택지의 설명은 그대로다" "$(jqv '.options[0].description')" "같은 계획으로 구현 스테이지를 다시 보냅니다"
+check "21: question 과 body 는 그대로다" \
+  "$(printf '%s' "$OUT" | jq -cS 'del(.options)')" "$(printf '%s' "$BASE21" | jq -cS 'del(.options)')"
+mkdir -p "$WORK/bin21"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/bin21/shasum"
+chmod +x "$WORK/bin21/shasum"
+OUT=$(PATH="$WORK/bin21:$PATH" bash "$HQ" render --record "$F21" 2>"$WORK/err"); rc=$?
+check "21: 실패하는 shasum 이 PATH 앞에 있으면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]
