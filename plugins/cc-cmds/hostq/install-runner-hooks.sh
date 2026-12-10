@@ -11,12 +11,13 @@
 # $HOME/actions-runner* directory holding a `.runner` file, sets
 # ACTIONS_RUNNER_HOOK_JOB_STARTED and ACTIONS_RUNNER_HOOK_JOB_COMPLETED in its
 # `.env` (the previous file kept as `.env.bak-<epoch>`) and restarts the runner
-# service so it reads them. A runner whose service is not loaded is left alone;
-# a runner running a job is restarted once the job ends, checked every 30
-# seconds for up to an hour, after which the runners still busy are named and
+# service so it reads them. A runner whose service is not loaded is left alone,
+# but when it is up all the same, started by hand, it is named and the script
+# exits 1; a runner running a job is restarted once the job ends, checked every
+# 30 seconds for up to an hour, after which the runners still busy are named and
 # the script exits 1. A runner whose `.env` changed keeps an empty
-# `.env.hostq-restart` file beside it until it has been restarted or seen not
-# loaded, so a run that ended early is finished by running the script again.
+# `.env.hostq-restart` file beside it until it has been restarted or seen down,
+# so a run that ended early is finished by running the script again.
 #
 # --dry-run prints what would change and changes nothing. --uninstall removes
 # the two lines, restarts the runners the same way, and removes the copy. The
@@ -81,10 +82,11 @@ runner_label() {
   printf 'actions.runner.%s.%s' "$slug" "$name"
 }
 
-# 0 when a Runner.Worker of runner directory $1 is running.
-runner_busy() {
-  ps -A -o command= 2>/dev/null | awk -v d="$1/bin" '
-    index($0, d) == 1 && index($0, "Runner.Worker") { found = 1 }
+# 0 when program $2 of runner directory $1 is running: Runner.Listener while the
+# runner is up, Runner.Worker while it runs a job.
+runner_runs() {
+  ps -A -o command= 2>/dev/null | awk -v d="$1/bin" -v p="$2" '
+    index($0, d) == 1 && index($0, p) { found = 1 }
     END { exit !found }'
 }
 
@@ -175,11 +177,16 @@ while [ "${#pending[@]}" -gt 0 ]; do
     dir=${item%%|*}
     label=${item#*|}
     if ! launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+      if runner_runs "$dir" Runner.Listener; then
+        echo "install-runner-hooks: ${label} 는 launchd 밖에서 도는 중이라 다시 띄우지 못한다 — 러너를 멈추고 같은 인자로 이 스크립트를 다시 돌린 뒤 러너를 띄운다" >&2
+        failed=1
+        continue
+      fi
       say "${label} 는 로드되어 있지 않아 다시 띄우지 않는다"
       [ "$dry" = 1 ] || rm -f "$dir/$mark"
       continue
     fi
-    if runner_busy "$dir"; then
+    if runner_runs "$dir" Runner.Worker; then
       rest+=("$item")
       continue
     fi

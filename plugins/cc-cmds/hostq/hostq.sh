@@ -20,7 +20,8 @@
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
 # queue, and the run goes ahead without a lease after one warning and one
 # `고장 때 열림` line in bypass.log. Every file but bypass.log is written under
-# a temporary name and moved into place, and removed by renaming it first.
+# a temporary name and moved into place; tickets, leases and a held lock are
+# removed by renaming them first.
 #
 # Settings come from ~/.config/cc-cmds/host-queue.conf, read line by line and
 # never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_LOAD_FACTOR (1.5),
@@ -279,6 +280,8 @@ hq_lock_settle() {
       return 1
     fi
   done
+  # A holder freeing the lock meanwhile took this token away with it.
+  [ -d "$own" ] || return 1
   HQ_LOCKED=1
   hq_put "$HQ_DIR/lock/owner" "$$ $HQ_MY_FP" || true
   return 0

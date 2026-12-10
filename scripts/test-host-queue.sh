@@ -609,5 +609,16 @@ inst > /dev/null 2>&1
 n2=$(grep -c 'kickstart.*agent1' "$work/launchctl.log")
 [[ "$rc $rc2 $n $n2" == "1 0 1 1" ]] && ok "install: run again after the limit, it restarts the runner once" || bad "install: run again after the limit, it restarts the runner once" "rc=$rc rc2=$rc2 n=$n n2=$n2"
 
+# agent2 is not loaded in launchd but was started by hand.
+echo "$ih/actions-runner-2/bin/Runner.Listener run" > "$work/busy"
+out=$(inst --uninstall 2>&1)
+rc=$?
+[[ "$rc" == 1 && "$out" == *"actions.runner.own.agent2 는 launchd 밖에서 도는 중"* && -x "$d/runner-job-started.sh" ]] \
+  && ok "install: a runner up outside launchd exits 1 and keeps the copy" || bad "install: a runner up outside launchd exits 1 and keeps the copy" "rc=$rc $out"
+rm -f "$work/busy"
+out=$(inst --uninstall 2>&1)
+rc=$?
+[[ "$rc" == 0 && ! -e "$d" ]] && ok "install: run again once that runner is down, the copy is removed" || bad "install: run again once that runner is down, the copy is removed" "rc=$rc $out"
+
 echo "test-host-queue: $passed passed, $failures failed"
 [[ "$failures" == 0 ]]
