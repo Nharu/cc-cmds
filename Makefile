@@ -252,10 +252,11 @@ check-cheap:
 # pull request's CI when the base branch requires the check that runs them
 # (gate-required; notify-macos-required too for a section of
 # print-darwin-gate-sections; lint-required for a goal) and that CI runs them
-# for this head. A reusable pass comes first, and lint, readme and check-cheap
-# always run here. Each such item gets a `check-push: CI 몫(포화) — <item>`
-# line; the stamp keeps `포화=` and `CI몫절=`, and check-push-verify names them
-# and passes.
+# for this head, judged on the merge of the head into the base as CI does; a
+# merge that conflicts has no CI run and leaves nothing. A reusable pass comes
+# first, and lint, readme and check-cheap always run here. Each such item gets a
+# `check-push: CI 몫(포화) — <item>` line; the stamp keeps `포화=` and `CI몫절=`,
+# and check-push-verify names them and passes.
 #
 # The sections and goals that failed last in this worktree start first in the
 # next check-push or check-items of it.

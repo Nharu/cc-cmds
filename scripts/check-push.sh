@@ -161,11 +161,13 @@
 # (`gh api repos/<owner>/<repo>/rules/branches/<CHECK_PUSH_BASE_BRANCH>`, the
 # slug from origin's URL), and a failed read leaves nothing to CI. A section
 # CHECK_PUSH_SECTIONS names is left to the gate workflow when gate-required is
-# required, scripts/ci-paths.sh matches the head's change to the gate rows and
+# required, scripts/ci-paths.sh matches the change to the gate rows and
 # scripts/gate-select.sh picks the whole suite or the section; a section of
 # `make print-darwin-gate-sections` also needs notify-macos-required and a
 # notify-macos match. A run/ goal CHECK_PUSH_GOALS names is left to rest-tests
 # when lint-required is required and CI runs the REST goals for this head.
+# Both scripts judge the pair CI judges, the base and the merge of the head
+# into it; a merge that conflicts starts no CI run and leaves nothing to CI.
 # An item a pass record lets skip its run is reused first; anything undecided
 # runs here, and lint, readme and check-cheap always do. Each left item gets a
 # `check-push: CI 몫(포화) — <item> (<reason>)` line and leaves no record. run
@@ -445,12 +447,21 @@ check_push_cut_bump() {
   printf '%s' "$list"
 }
 
+# Runs script $1 of the tested tree with the rest of the arguments the way CI
+# runs it: inside the clone, the only place that holds the merge commit
+# tt_build made, and without the variables of this run's callers.
+check_push_tree_script() {
+  (cd "$TT_WORK" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE && tt_scrubbed bash "$@" < /dev/null)
+}
+
 # 0 when the pull request's CI runs the REST goals for this head: the tested
 # tree's .github/workflows/lint.yml has jobs.rest-tests, and the tested tree's
-# scripts/ci-paths.sh says a path head $2 changed since its merge-base with
-# base $1 matches the `lint` patterns of scripts/ci-paths.tsv in head's own
-# tree — the same judgement the lint workflow's `changes` job makes. A list the
-# judge cannot read is not a match. Otherwise 1 with the reason in CP_CI_WHY.
+# scripts/ci-paths.sh says a path changed from base $1 to the tested commit $2
+# matches the `lint` patterns of scripts/ci-paths.tsv in that commit's tree.
+# The tested commit is the merge of the head into the base (TT_COMMIT), so the
+# pair is the `HEAD^1 HEAD` the lint workflow's `changes` job judges. A list
+# the judge cannot read is not a match. Otherwise 1 with the reason in
+# CP_CI_WHY.
 check_push_ci_covers() {
   local base="$1" commit="$2" wf="$TT_WORK/.github/workflows/lint.yml" judge="$TT_WORK/scripts/ci-paths.sh" has rc=0
   CP_CI_WHY=""
@@ -467,7 +478,7 @@ check_push_ci_covers() {
     CP_CI_WHY="시험 트리에 scripts/ci-paths.sh 가 없다"
     return 1
   fi
-  bash "$judge" match lint "$base" "$commit" > /dev/null 2>&1 || rc=$?
+  check_push_tree_script scripts/ci-paths.sh match lint "$base" "$commit" > /dev/null 2>&1 || rc=$?
   case "$rc" in
     0) return 0 ;;
     1) CP_CI_WHY="시험 커밋의 scripts/ci-paths.tsv 의 lint 경로가 head 가 바꾼 경로에 맞지 않는다" ;;
@@ -480,8 +491,8 @@ check_push_ci_covers() {
 # the goal came in by derivation and is not in the named list $2, the tested
 # tree's CP_CI_LIST lists it with at least one direct target, the change holds
 # neither the list nor the goal's entry script nor a direct target, and CI runs
-# the REST goals for head $4 against base $3. Anything else, an undecided step
-# included, is 1.
+# the REST goals for the tested commit $4 against base $3. Anything else, an
+# undecided step included, is 1.
 check_push_ci_defers() {
   local g="$1" named="$2" list="$TT_WORK/$CP_CI_LIST" k v p t targets=() row=()
   [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ -n "${CP_CHANGED_LIST:-}" ] || return 1
@@ -616,10 +627,13 @@ check_push_required() {
 }
 
 # The inputs every delegation judgement shares, each read once from the tested
-# tree: whether the head's change runs the gate and notify-macos workflows
+# tree: whether the change runs the gate and notify-macos workflows
 # (scripts/ci-paths.sh match, exit 0 runs), the sections scripts/gate-select.sh
 # picks (`전량`, the list, or 판정불가 on a nonzero exit) and the sections the
 # macOS workflow runs (make print-darwin-gate-sections; 판정불가 when it fails).
+# $2 is the tested commit, the merge of the head into base $1. gate-select
+# diffs the two commits it is given, so the unmerged head would add what the
+# base gained after the fork and pick sections CI does not.
 check_push_sat_judge() {
   local base="$1" commit="$2" judge="$TT_WORK/scripts/ci-paths.sh" sel="$TT_WORK/scripts/gate-select.sh" out first rc
   CP_SJ_GATE=2
@@ -629,13 +643,13 @@ check_push_sat_judge() {
   CP_SJ_DARWIN="판정불가"
   if [ -f "$judge" ]; then
     CP_SJ_GATE=0
-    bash "$judge" match gate "$base" "$commit" > /dev/null 2>&1 || CP_SJ_GATE=$?
+    check_push_tree_script scripts/ci-paths.sh match gate "$base" "$commit" > /dev/null 2>&1 || CP_SJ_GATE=$?
     CP_SJ_MAC=0
-    bash "$judge" match notify-macos "$base" "$commit" > /dev/null 2>&1 || CP_SJ_MAC=$?
+    check_push_tree_script scripts/ci-paths.sh match notify-macos "$base" "$commit" > /dev/null 2>&1 || CP_SJ_MAC=$?
   fi
   if [ -f "$sel" ]; then
     rc=0
-    out=$(bash "$sel" --base "$base" --head "$commit" 2>/dev/null) || rc=$?
+    out=$(check_push_tree_script scripts/gate-select.sh --base "$base" --head "$commit" 2>/dev/null) || rc=$?
     first="${out%%$'\n'*}"
     if [ "$rc" = 0 ]; then
       case "$first" in
@@ -963,7 +977,8 @@ check_push_run() {
   # names and a goal CHECK_PUSH_GOALS names that CI runs for this head as a
   # required check do not run here (check_push_sat_defers_section,
   # check_push_sat_defers_goal). An item a pass record lets skip its run is
-  # reused rather than left. A derived goal stays with the rule below.
+  # reused rather than left. A derived goal stays with the rule below. A merge
+  # that conflicts has no commit for CI to judge or run, so it leaves nothing.
   if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
     check_push_saturation "$CP_SAT_THR"
     satf="$CP_SAT_FIELD"
@@ -972,7 +987,9 @@ check_push_run() {
     else
       printf 'check-push: 포화 — %s (%s)\n' "$CP_SAT_FIELD" "$CP_SAT" >&2
     fi
-    if [ "$CP_SAT" = "포화" ]; then
+    if [ "$CP_SAT" = "포화" ] && [ "$TT_OUTCOME" = "충돌" ]; then
+      printf 'check-push: 포화 위임 없음 — 베이스와의 합침이 충돌해 PR 의 CI 가 돌지 않는다 · 지명 항목은 로컬에서 돈다\n' >&2
+    elif [ "$CP_SAT" = "포화" ]; then
       cand_s="$TT_SECTIONS"
       cand_g=""
       rest="${TT_GOALS:+$TT_GOALS,}"
@@ -990,11 +1007,11 @@ check_push_run() {
         if [ "$CP_REQ_OK" != 1 ]; then
           printf 'check-push: 포화 위임 없음 — %s · 지명 항목은 로컬에서 돈다\n' "$CP_SAT_WHY" >&2
         else
-          check_push_sat_judge "$base" "$commit"
+          check_push_sat_judge "$base" "$TT_COMMIT"
           CP_SJ_LINT=1
           CP_SJ_LINT_WHY=""
           if [ -n "$cand_g" ]; then
-            if check_push_ci_covers "$base" "$commit"; then CP_SJ_LINT=0; else CP_SJ_LINT_WHY="$CP_CI_WHY"; fi
+            if check_push_ci_covers "$base" "$TT_COMMIT"; then CP_SJ_LINT=0; else CP_SJ_LINT_WHY="$CP_CI_WHY"; fi
           fi
           keep=""
           rest="${TT_SECTIONS:+$TT_SECTIONS,}"
@@ -1055,14 +1072,14 @@ $reus
       [ -z "$cutl" ] || n=$(check_push_cut_count "$cutl" "$g")
       case "$n" in ''|*[!0-9]*) n=0 ;; esac
       if [ "$n" -ge 2 ]; then
-        if check_push_ci_covers "$base" "$commit"; then
+        if check_push_ci_covers "$base" "$TT_COMMIT"; then
           printf 'check-push: CI 몫 — %s (이 커밋의 시도에서 시간 예산에 두 번 잘림, PR 의 rest-tests 가 돌린다)\n' "$g" >&2
           ci="${ci:+$ci,}$g"
           continue
         fi
         printf 'check-push: CI 몫 아님 — %s (시간 예산에 %s번 잘렸지만 %s) · 로컬에서 다시 돈다\n' "$g" "$n" "$CP_CI_WHY" >&2
       fi
-      if check_push_ci_defers "$g" "$named" "$base" "$commit"; then
+      if check_push_ci_defers "$g" "$named" "$base" "$TT_COMMIT"; then
         printf 'check-push: CI 몫 — %s (유도로만 들어왔고 직접 대상이 바뀌지 않음, PR 의 rest-tests 가 돌린다)\n' "$g" >&2
         ci="${ci:+$ci,}$g"
         continue
@@ -2523,6 +2540,13 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   v45_at "$V45_IN; printf '경로\tlint\tdocs/x.md\n' > scripts/ci-paths.tsv"
   out=$(v45); rc=$?
   v45_local "F45 CI 가 돌리지 않는 커밋이면 로컬에서 돈다"
+  # The base dropped the lint row after the fork. The head's own list still has
+  # it, the merge CI judges does not.
+  (cd "$W" && sgit checkout -q -b vl v && printf '경로\tlint\tdocs/x.md\n' > scripts/ci-paths.tsv && sgit commit -q -am VL) > /dev/null 2>&1
+  v45_at "$V45_IN"
+  fh_line "$(cd "$W" && git rev-parse vl)"
+  out=$(v45); rc=$?
+  v45_local "F45 포크 뒤 베이스가 lint 경로 행을 지웠으면 로컬에서 돈다"
   # The base carries no list at all, and one whose row has no direct target.
   (cd "$W" && sgit checkout -q -b vn v && sgit rm -q scripts/check-push-ci.tsv && sgit commit -q -m VN \
     && sgit checkout -q -b vb v && printf 'run/tools/r.sh\n' > scripts/check-push-ci.tsv && sgit commit -q -am VB) > /dev/null 2>&1
@@ -2577,7 +2601,9 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   # both goals to CI, a change to run.sh runs them here. The rest of the input
   # is the F45 fixture's: the unattended mark, the derived list, lint.yml of
   # branch v, and the list of branch v1, whose lint paths match what v1
-  # changed against v.
+  # changed against v. The judge runs inside the tree, so the tree is a clone
+  # that holds both commits.
+  sgit clone -q --shared --no-checkout "$W" "$T/real45" > /dev/null 2>&1
   mkdir -p "$T/real45/scripts" "$T/real45/.github/workflows"
   cp "$root45/$CP_CI_LIST" "$T/real45/$CP_CI_LIST"
   cp "$root45/scripts/ci-paths.sh" "$T/real45/scripts/ci-paths.sh"
@@ -2588,7 +2614,7 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
     for g in "$tr45" "$ss45"; do
       for p in plugins/cc-cmds/orchestrator/gate.sh plugins/cc-cmds/orchestrator/run.sh; do
         CP_CHANGED_LIST="$p"
-        if check_push_ci_defers "$g" "" "$sv" v1; then printf 'CI '; else printf '로컬 '; fi
+        if check_push_ci_defers "$g" "" "$sv" "$(git rev-parse v1)"; then printf 'CI '; else printf '로컬 '; fi
       done
     done
   )
@@ -2617,15 +2643,28 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   # --- F47 포화 위임 ------------------------------------------------------------------
   # Branch s47 adds to the F45 fixture the gate and notify-macos rows of
   # scripts/ci-paths.tsv and a gate-select double that prints $T/sel47 (exit 2
-  # without it). Each case commits a change on a new branch from s47, which is
-  # the base, so data/zz.txt matches the lint and gate rows and data/mac/ the
-  # notify-macos row. The sample 9.00 over 4 cores is 2250 permille.
+  # without it), or 전량 when data/mech.txt differs between the two commits it
+  # is given, which it diffs as the real one does; it writes the parents of its
+  # --head to $T/sel47-parents. Each case commits a change on a new branch from
+  # s47, which is the base, so data/zz.txt matches the lint and gate rows and
+  # data/mac/ the notify-macos row. The sample 9.00 over 4 cores is 2250
+  # permille.
   local s47 n47=0 all47="gate-required,lint-required,notify-macos-required" sat47="9.00 4"
   (
     cd "$W" || exit 1
     sgit checkout -q -b s47 v
     printf '경로\tlint\tdata/**\n경로\tlint\ttools/**\n경로\tgate\tdata/**\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv
-    printf '#!/usr/bin/env bash\n[ -f "%s/sel47" ] || exit 2\ncat "%s/sel47"\n' "$T" "$T" > scripts/gate-select.sh
+    sed "s|@T@|$T|g" > scripts/gate-select.sh <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $3" = "--base --head" ] && [ -f "@T@/sel47" ] || exit 2
+git log -1 --format=%P "$4" > "@T@/sel47-parents" || exit 2
+d=$(git diff --name-only "$2" "$4") || exit 2
+case "
+$d
+" in *"
+data/mech.txt
+"*) printf '전량\tdata/mech.txt\n' ;; *) cat "@T@/sel47" ;; esac
+EOF
     sgit add -A && sgit commit -q -m S47
   ) > /dev/null 2>&1 || bad "F47 픽스처" "s47 커밋 실패"
   s47=$(cd "$W" && git rev-parse s47)
@@ -2717,6 +2756,37 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
   check "F47 gate·lint 경로에 걸리지 않는 변경은 로컬" "$rc $(w47)" "0 로컬/로컬"
 
+  # The base moved after the fork: the judges get the merge CI judges, not the
+  # head. b47_at commits $2 on branch $1 from s47, then the case's head is made
+  # and the fetched base is $1.
+  b47_at() {  # <base branch> <base commands> <head commands>
+    (cd "$W" && sgit checkout -q -b "$1" s47 && eval "$2" && sgit add -A && sgit commit -q -m "$1") > /dev/null 2>&1
+    s47_at "$3"
+    fh_line "$(cd "$W" && git rev-parse "$1")"
+    rm -f "$T/sel47-parents"
+  }
+  printf '절\ts9\n' > "$T/sel47"
+  b47_at b47-mech "printf 'm\n' > data/mech.txt" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스만 바꾼 선택 기계 장치 파일은 절을 CI 로 넘기지 않는다" "$rc $(cur_field 합침) $(w47)" "0 합침 로컬/CI"
+  check "F47 gate-select 는 베이스와 head 를 합친 커밋을 받는다" "$(cat "$T/sel47-parents" 2>/dev/null)" "$(cd "$W" && git rev-parse b47-mech HEAD | tr '\n' ' ' | sed 's/ $//')"
+  printf '절\ts1\n' > "$T/sel47"
+  b47_at b47-lint "printf '경로\tlint\tdocs/x.md\n경로\tgate\tdata/**\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스가 lint 경로 행을 지웠으면 목표는 로컬" "$rc $(cur_field 합침) $(w47)" "0 합침 CI/로컬"
+  b47_at b47-gate "printf '경로\tlint\tdata/**\n경로\tgate\tdocs/x.md\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스가 gate 경로 행을 지웠으면 절은 로컬" "$rc $(cur_field 합침) $(w47)" "0 합침 로컬/CI"
+  printf 's1\n' > "$T/darwin"
+  b47_at b47-mac "printf '경로\tlint\tdata/**\n경로\tgate\tdata/**\n경로\tnotify-macos\tdocs/x.md\n' > scripts/ci-paths.tsv" "mkdir -p data/mac && printf 'm\n' > data/mac/m.txt"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스가 notify-macos 경로 행을 지웠으면 macOS 절은 로컬" "$rc $(cur_field 합침) $(w47)" "0 합침 로컬/CI"
+  rm -f "$T/darwin"
+  b47_at b47-conflict "printf 'other\n' > data/zz.txt" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 합침이 충돌하면 CI 런이 없으므로 둘 다 로컬" "$rc $(cur_field 합침) $(w47) $(cur_field 포화)" "0 충돌 로컬/로컬 2250/1500"
+  has "F47 충돌의 위임 없음 줄" "$out" "check-push: 포화 위임 없음 — 베이스와의 합침이 충돌해 PR 의 CI 가 돌지 않는다"
+
   # The interactive run measures nothing and its stamp keeps its fields.
   s47_at "$Z47"
   out=$(cprun CHECK_PUSH_JOBS=1 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_GOALS=g1,run/tools/r.sh CHECK_PUSH_BASE="$s47" \
@@ -2763,8 +2833,8 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 310 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 310 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 318 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 318 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
