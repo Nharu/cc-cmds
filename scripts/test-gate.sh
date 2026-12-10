@@ -61754,6 +61754,7 @@ done
 for w79v in scan size approval bundle binding system reuse since-approval; do
   graded_as '읽기'       "79v:visual-check.sh $w79v 은 읽기다"                -- "$CC_ORCH/visual-check.sh" "$w79v" docs/x.md
 done
+graded_as '읽기'         '79v:visual-check.sh scan-new 는 읽기다'             -- "$CC_ORCH/visual-check.sh" scan-new /tmp/x/base.scan /tmp/x/cand.scan /tmp/x/base /tmp/x/cand
 graded_as '등급 미상'    '79v:스테이지 없는 visual-check.sh pin 은 등급 미상이다' -- "$CC_ORCH/visual-check.sh" pin docs/x.md
 graded_as '등급 미상'    '79v:모르는 visual-check.sh 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-check.sh" frob docs/x.md
 graded_as '트리밖쓰기'   '79v:visual-capture.sh ref 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-capture.sh" ref docs/visual/x.home.html --out /tmp/x --size 1280x800
