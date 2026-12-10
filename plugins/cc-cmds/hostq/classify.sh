@@ -4,8 +4,7 @@
 # sourced. It decides whether a command is a test or build run the host queue
 # must admit.
 #
-#   hq_classify <command line> [cwd]         one line: the verdict of the first
-#                                            queued piece, else `pass`
+#   hq_classify <command line> [cwd]         one line for the whole command line
 #   hq_classify_pieces <command line> [cwd]  one verdict line per piece; the
 #                                            text of piece i as written is
 #                                            HQ_RAW[i]
@@ -16,6 +15,10 @@
 # `%`, space, tab and newline percent-encoded so it stays one word; the engine
 # encodes `/` when it names a file after it. After a queued verdict HQ_V_WEIGHT
 # holds the weight a repository declaration gave it (empty: none).
+#
+# A whole command line or `bash -c` string with several queued pieces gets one
+# verdict: the weight key and weight of the first, and the device keys of all
+# of them, joined by commas, since the run may use any of those devices.
 #
 # A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
 # newlines. Quotes are removed from the words; separators inside quotes and
@@ -702,7 +705,7 @@ _hq_verdict() {
         [ "$depth" -lt 1 ] || return 0
         # The `w=` mark keeps the line break when the weight is empty; a command
         # substitution drops trailing ones.
-        out=$(_hq_text_first "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s' "$HQ_V" "$HQ_V_WEIGHT")
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s' "$HQ_V" "$HQ_V_WEIGHT")
         HQ_V=${out%%$'\n'*}
         HQ_V_WEIGHT=${out#*$'\n'w=}
         return 0
@@ -727,25 +730,37 @@ _hq_verdict() {
   return 0
 }
 
-# The verdict of the first queued piece of command line $1, in HQ_V.
-_hq_text_first() {
-  local text=$1 cwd=$2 depth=$3 i=0
+# The verdict of command line $1 run as one, in HQ_V: the weight key and weight
+# of its first queued piece, the devices of all its queued pieces.
+_hq_text_verdict() {
+  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" devs="" rest d
   HQ_V=pass
   HQ_V_WEIGHT=""
   hq_split "$text" || return 0
   while [ "$i" -lt "$HQ_N" ]; do
     _hq_load_words "$i"
     _hq_verdict "$cwd" "$depth"
-    case "$HQ_V" in queued*) return 0 ;; esac
+    case "$HQ_V" in
+      queued\ *)
+        rest=${HQ_V#queued }
+        d=${rest#* }
+        if [ -z "$key" ]; then
+          key=${rest%% *}
+          weight=$HQ_V_WEIGHT
+        fi
+        case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
+        ;;
+    esac
     i=$((i + 1))
   done
   HQ_V=pass
-  HQ_V_WEIGHT=""
+  HQ_V_WEIGHT=$weight
+  [ -z "$key" ] || HQ_V="queued $key ${devs:--}"
   return 0
 }
 
 hq_classify() {
-  _hq_text_first "$1" "${2:-$PWD}" 0
+  _hq_text_verdict "$1" "${2:-$PWD}" 0
   printf '%s\n' "$HQ_V"
 }
 

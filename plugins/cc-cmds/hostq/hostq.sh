@@ -431,14 +431,24 @@ EOF
   return 0
 }
 
-# 0 when device keys $1 and $2 claim the same device; `device:<p>:*` claims
-# every device of platform <p>.
+# 0 when $1 and $2, each one device key or several joined by commas, claim a
+# device in common; `device:<p>:*` claims every device of platform <p>.
 hq_dev_clash() {
-  local a=$1 b=$2
-  [ -n "$a" ] && [ "$a" != - ] && [ -n "$b" ] && [ "$b" != - ] || return 1
-  [ "$a" != "$b" ] || return 0
-  case "$a" in device:*:\*) case "$b" in "${a%\*}"*) return 0 ;; esac ;; esac
-  case "$b" in device:*:\*) case "$a" in "${b%\*}"*) return 0 ;; esac ;; esac
+  local as="$1," bs a b
+  while [ -n "$as" ]; do
+    a=${as%%,*}
+    as=${as#*,}
+    [ -n "$a" ] && [ "$a" != - ] || continue
+    bs="$2,"
+    while [ -n "$bs" ]; do
+      b=${bs%%,*}
+      bs=${bs#*,}
+      [ -n "$b" ] && [ "$b" != - ] || continue
+      [ "$a" != "$b" ] || return 0
+      case "$a" in device:*:\*) case "$b" in "${a%\*}"*) return 0 ;; esac ;; esac
+      case "$b" in device:*:\*) case "$a" in "${b%\*}"*) return 0 ;; esac ;; esac
+    done
+  done
   return 1
 }
 

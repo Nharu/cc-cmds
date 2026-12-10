@@ -115,7 +115,7 @@ bgrun() {
 # --- the classifier -------------------------------------------------------------
 
 cls() { ( . "$src/classify.sh"; hq_classify "$1" "${2:-$repo_root}" ); }
-clsw() { ( . "$src/classify.sh"; _hq_text_first "$1" "${2:-$repo_root}" 0; printf '%s|%s\n' "$HQ_V" "$HQ_V_WEIGHT" ); }
+clsw() { ( . "$src/classify.sh"; _hq_text_verdict "$1" "${2:-$repo_root}" 0; printf '%s|%s\n' "$HQ_V" "$HQ_V_WEIGHT" ); }
 
 cls_case() {
   local name=$1 want=$2 line=$3 cwd=${4:-$repo_root} got
@@ -146,6 +146,12 @@ cls_case "maestro without device" "queued * device:android:\\*" "maestro test fl
 cls_case "maestro on an iOS UDID" "queued * device:ios:0A1B2C3D-0000-1111-2222-333344445555" "maestro --device 0A1B2C3D-0000-1111-2222-333344445555 test flow.yaml"
 cls_case "xcodebuild test with id" "queued * device:ios:ABC" "xcodebuild test -scheme S -destination 'platform=iOS Simulator,id=ABC'"
 cls_case "gradle connected" "queued * device:android:\\*" "./gradlew connectedDebugAndroidTest"
+cls_case "bash -c: a build, then a device" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'flutter build apk && adb -s emu1 install a.apk'"
+cls_case "bash -c: a device, then a build" "queued *|adb%20-s%20emu1%20install%20a.apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
+cls_case "bash -c: the same device twice" "queued *|make%20test device:android:emu1" "bash -c 'make test; adb -s emu1 install a.apk; adb -s emu1 shell x'"
+cls_case "bash -c: two devices of one platform" "queued *|make%20build device:android:emu1,device:android:emu2" "bash -c 'make build; adb -s emu1 install a.apk; adb -s emu2 install a.apk'"
+cls_case "bash -c: devices of two platforms" "queued *|make%20build device:android:\\*,device:ios:U1" "bash -c 'make build; maestro test f.yaml; xcrun simctl boot U1'"
+cls_case "command line: a build, then a device" "queued *|make%20build device:android:emu1" "make build && adb -s emu1 install a.apk"
 cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
 cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
 cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
@@ -169,6 +175,8 @@ if [[ "$got" == $want ]]; then ok "classify: declared weight"; else bad "classif
 got=$(clsw "bash -c 'make build'" "$decl")
 # shellcheck disable=SC2053
 if [[ "$got" == $want ]]; then ok "classify: declared weight through bash -c"; else bad "classify: declared weight through bash -c" "got [$got]"; fi
+got=$(clsw "bash -c 'make build && ./run-e2e smoke && cargo test'" "$decl")
+[[ "$got" == "queued $decl|make%20build device:ios:*|7" ]] && ok "classify: bash -c keeps the first piece's weight and a later piece's declared device" || bad "classify: bash -c keeps the first piece's weight and a later piece's declared device" "got [$got]"
 got=$(clsw "bash -c 'cargo test'" "$decl")
 [[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
@@ -387,6 +395,27 @@ if wait_until gone "$d2"; then ok "device: a run on another device passes the on
 if kill -0 "$d1" 2>/dev/null; then ok "device: a platform-wide claim waits for that platform's lease"; else bad "device: a platform-wide claim waits for that platform's lease"; fi
 drop "$h1"
 wait_until gone "$d1" && ok "device: it goes in when the device is free" || bad "device: it goes in when the device is free"
+
+# The build and device pieces are classified but never run: `true ||` skips them.
+for dev in device:android:emu1 device:ios:U1; do
+  fresh
+  hold --weight 1 --device "$dev"
+  h1=$holder
+  set_now 1000100
+  bgrun dvc --weight 1 -- bash -c 'true || flutter build apk || adb -s emu1 install a.apk || xcrun simctl boot U1; echo in'
+  wait_until is_n tickets 1 || bad "device: the bash -c run queues ($dev)"
+  sleep 0.5
+  if kill -0 "$bg" 2>/dev/null; then ok "device: a bash -c run whose build comes first waits for $dev"; else bad "device: a bash -c run whose build comes first waits for $dev"; fi
+  drop "$h1"
+  wait_until gone "$bg" && [[ "$(cat "$work/dvc.out")" == in ]] && ok "device: it goes in when $dev is free" || bad "device: it goes in when $dev is free" "$(cat "$work/dvc.err")"
+done
+
+clash() { ( . "$engine"; hq_dev_clash "$1" "$2" ); }
+both=device:android:emu1,device:ios:U1
+clash "$both" device:ios:U1 && clash device:ios:U1 "$both" && clash "$both" 'device:ios:*' && clash 'device:android:*,device:ios:U2' "$both" \
+  && ok "device: several keys clash when any one of them does" || bad "device: several keys clash when any one of them does"
+! clash "$both" device:android:emu2 && ! clash device:ios:U2,device:android:emu2 "$both" && ! clash "$both" - && ! clash "" "$both" \
+  && ok "device: several keys leave other devices free" || bad "device: several keys leave other devices free"
 
 fresh
 hold --weight 2
