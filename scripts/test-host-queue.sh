@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Test driver for the host queue: plugins/cc-cmds/hostq/classify.sh,
-# hostq.sh, the two runner hooks, install-runner-hooks.sh, the session hook
-# plugins/cc-cmds/hooks/hostq-pretool.sh, and the gate's own test-gate section
-# for the unattended path.
+# hostq.sh, the two runner hooks, install-runner-hooks.sh and the session hook
+# plugins/cc-cmds/hooks/hostq-pretool.sh. The unattended path through the gate
+# is asserted by the gate's own suite, section 83q.
 #
 # Every case runs against a store of its own under a temporary directory, with
 # HOME and the XDG directories moved there too, so no queue, setting or runner
@@ -712,9 +712,9 @@ run_case "감싼 백그라운드 호출도 timeout 이 7200000 이 아니면 거
   '7200000' "$(payload "$hq_w make test" true 600000)"
 run_case "하위 에이전트의 감싼 전면 호출은 들인다" empty "" "$(payload "$hq_w make test" false 600000 agent-1)"
 run_case "큐 대상 argv 의 게이트 exec 는 감싼 조각이다" deny \
-  '7200000' "$(payload 'bash /p/orchestrator/gate.sh exec --manifest m -- make test' false 120000)"
+  '7200000' "$(payload "bash /p/orchestrator/gate.sh exec --manifest m -- make test" false 120000)"
 run_case "큐 대상 argv 의 백그라운드 게이트 exec 는 들인다" empty "" \
-  "$(payload 'bash /p/orchestrator/gate.sh exec --manifest m -- make test' true 7200000)"
+  "$(payload "bash /p/orchestrator/gate.sh exec --manifest m -- make test" true 7200000)"
 run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
 run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
 : > "$hkstore/hook.log"
@@ -733,15 +733,6 @@ run_case "1 MiB 를 넘은 hook.log 는 돌린 뒤 덧붙인다" empty "" "$(pay
 rm -rf "$hkstore"
 run_case "저장소가 없으면 hook.log 를 만들지 않는다" empty "" "$(payload "$hq_w make test")"
 [[ ! -e "$hkstore" ]] && ok "hook: 저장소 디렉터리를 만들지 않는다" || bad "hook: 저장소 디렉터리를 만들지 않는다"
-
-# --- the gate path -----------------------------------------------------------------------
-# The unattended path is the gate's: its own test-gate section runs a queued
-# `exec` and `act` argv through the queue and checks the ledger keeps the argv.
-if out=$(bash "$repo_root/scripts/test-gate.sh" --run-one 83q 2>&1); then
-  ok "gate: test-gate 의 호스트 큐 절이 통과한다"
-else
-  bad "gate: test-gate 의 호스트 큐 절이 통과한다" "$(printf '%s\n' "$out" | grep -E '^FAIL|판정=')"
-fi
 
 echo "test-host-queue: $passed passed, $failures failed"
 [[ "$failures" == 0 ]]
