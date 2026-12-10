@@ -46,6 +46,7 @@ HQ_CONF="$HOME/.config/cc-cmds/host-queue.conf"
 HQ_TICKET=""
 HQ_LEASE=""
 HQ_LOCKED=0
+HQ_TOKEN=""
 HQ_SEQ=0
 HQ_CHILD=""
 HQ_PENDING=""
@@ -249,34 +250,75 @@ hq_open_broken() {
   hq_bypass "고장 때 열림" "$HQ_BROKEN"
 }
 
+# The lock is the directory `lock`, held by the engine whose token, the empty
+# directory `lock/t.<pid>.<start time>`, is the only one in it; `lock/owner`
+# says the same for a reader. A dead holder's lock is taken over by renaming
+# its token to one's own. The rename fails when the token is gone, so a verdict
+# that went stale while another engine took the lock over harms nobody.
+
+# 0 when the process with pid $1 and start time $2 (spaces as `_`) is gone.
+# When ps gives no start time, the pid alone decides.
+hq_holder_gone() {
+  local cur
+  cur=$(hq_fp "$1")
+  if [ -n "$cur" ] && [ -n "$2" ]; then
+    [ "${cur// /_}" != "$2" ]
+  else
+    ! kill -0 "$1" 2>/dev/null
+  fi
+}
+
+# 0 when this engine's token is the only one in the lock, which it then holds.
+# Else the token is withdrawn. Every engine looks only after placing its token,
+# so of two that meet in one lock the later one always sees the other.
+hq_lock_settle() {
+  local f own="$HQ_DIR/lock/$HQ_TOKEN"
+  for f in "$HQ_DIR"/lock/t.*; do
+    if [ "$f" != "$own" ]; then
+      rmdir "$own" 2>/dev/null
+      return 1
+    fi
+  done
+  HQ_LOCKED=1
+  hq_put "$HQ_DIR/lock/owner" "$$ $HQ_MY_FP" || true
+  return 0
+}
+
 hq_lock() {
-  local start limit owner_pid owner_fp miss=0
+  local start limit f id seen miss=0
   limit=${HOSTQ_TEST_LOCK_SECS:-120}
   case "$limit" in ''|*[!0-9]*) limit=120 ;; esac
+  HQ_TOKEN="t.$$.${HQ_MY_FP// /_}"
   start=$(date +%s)
   while :; do
     if mkdir "$HQ_DIR/lock" 2>/dev/null; then
-      if hq_put "$HQ_DIR/lock/owner" "$$ $HQ_MY_FP"; then
-        HQ_LOCKED=1
-        return 0
+      miss=0
+      if mkdir "$HQ_DIR/lock/$HQ_TOKEN" 2>/dev/null; then
+        if hq_lock_settle; then return 0; fi
+      else
+        rmdir "$HQ_DIR/lock" 2>/dev/null
       fi
-      hq_rm "$HQ_DIR/lock"
     else
-      owner_pid=""
-      owner_fp=""
-      if [ -f "$HQ_DIR/lock/owner" ]; then
-        read -r owner_pid owner_fp < "$HQ_DIR/lock/owner" 2>/dev/null || true
-        if [ -n "$owner_pid" ] && [ "$(hq_fp "$owner_pid")" != "$owner_fp" ]; then
-          hq_rm "$HQ_DIR/lock"
-          continue
+      seen=0
+      for f in "$HQ_DIR"/lock/t.*; do
+        [ -d "$f" ] || continue
+        seen=1
+        id=${f##*/t.}
+        if hq_holder_gone "${id%%.*}" "${id#*.}" && mv "$f" "$HQ_DIR/lock/$HQ_TOKEN" 2>/dev/null; then
+          if hq_lock_settle; then return 0; fi
+          break
         fi
+      done
+      if [ "$seen" = 1 ] || [ ! -d "$HQ_DIR/lock" ]; then
         miss=0
-      elif [ -d "$HQ_DIR/lock" ]; then
+      else
+        # No token for 5 seconds: its maker died before placing one. rmdir
+        # leaves a lock that has got a token meanwhile alone.
         miss=$((miss + 1))
         if [ "$miss" -ge 25 ]; then
-          hq_rm "$HQ_DIR/lock"
+          rm -f "$HQ_DIR/lock/owner" "$HQ_DIR"/lock/.tmp.*
+          rmdir "$HQ_DIR/lock" 2>/dev/null
           miss=0
-          continue
         fi
       fi
     fi
@@ -291,6 +333,7 @@ hq_lock() {
 hq_unlock() {
   [ "$HQ_LOCKED" = 1 ] || return 0
   HQ_LOCKED=0
+  [ -d "$HQ_DIR/lock/$HQ_TOKEN" ] || return 0
   hq_rm "$HQ_DIR/lock"
 }
 
@@ -729,6 +772,9 @@ hq_summary() {
 # Enqueues and waits; 0 admitted, 2 broken (the caller runs without a lease).
 hq_enqueue_wait() {
   hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT"
+  trap 'hq_on_wait_signal 2' INT
+  trap 'hq_on_wait_signal 15' TERM
+  trap 'hq_on_wait_signal 1' HUP
   if ! hq_lock; then return 2; fi
   if ! hq_ticket_put "$O_KIND" "$HQ_WEIGHT" "$O_DEVICE" "$O_KEY" "$1"; then
     hq_unlock
@@ -736,9 +782,6 @@ hq_enqueue_wait() {
     return 2
   fi
   hq_unlock
-  trap 'hq_on_wait_signal 2' INT
-  trap 'hq_on_wait_signal 15' TERM
-  trap 'hq_on_wait_signal 1' HUP
   hq_wait
 }
 

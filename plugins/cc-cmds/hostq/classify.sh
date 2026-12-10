@@ -700,9 +700,11 @@ _hq_verdict() {
       done
       if [ "$found" = 1 ]; then
         [ "$depth" -lt 1 ] || return 0
-        out=$(_hq_text_first "$str" "$cwd" $((depth + 1)); printf '%s\n%s' "$HQ_V" "$HQ_V_WEIGHT")
+        # The `w=` mark keeps the line break when the weight is empty; a command
+        # substitution drops trailing ones.
+        out=$(_hq_text_first "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s' "$HQ_V" "$HQ_V_WEIGHT")
         HQ_V=${out%%$'\n'*}
-        HQ_V_WEIGHT=${out#*$'\n'}
+        HQ_V_WEIGHT=${out#*$'\n'w=}
         return 0
       fi
       ;;

@@ -14,10 +14,15 @@
 # service so it reads them. A runner whose service is not loaded is left alone;
 # a runner running a job is restarted once the job ends, checked every 30
 # seconds for up to an hour, after which the runners still busy are named and
-# the script exits 1.
+# the script exits 1. A runner whose `.env` changed keeps an empty
+# `.env.hostq-restart` file beside it until it has been restarted or seen not
+# loaded, so a run that ended early is finished by running the script again.
 #
 # --dry-run prints what would change and changes nothing. --uninstall removes
-# the two lines, restarts the runners the same way, and removes the copy.
+# the two lines, restarts the runners the same way, and removes the copy. The
+# copy stays, and the script exits 1, while any runner could not be edited or
+# restarted: a job of a runner still holding the old settings fails when the
+# hook file is missing.
 #
 # HOSTQ_TEST_INSTALL_POLL and HOSTQ_TEST_INSTALL_MAX stand in for the 30-second
 # check and the one-hour limit; only the test suite sets them.
@@ -28,6 +33,7 @@ src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dest="${XDG_DATA_HOME:-$HOME/.local/share}/cc-cmds/host-queue"
 # Every file the hooks run or source. hostq.sh sources classify.sh.
 files=(hostq.sh classify.sh runner-job-started.sh runner-job-completed.sh)
+mark=.env.hostq-restart
 dry=0
 uninstall=0
 poll=${HOSTQ_TEST_INSTALL_POLL:-30}
@@ -83,7 +89,8 @@ runner_busy() {
 }
 
 # Rewrites .env of runner directory $1 without the two hook lines, adding them
-# back unless uninstalling. 0 when the file changed.
+# back unless uninstalling. 0 when the file changed, 1 when it already read so,
+# 2 when it could not be changed. The restart mark is put before the change.
 runner_env() {
   local dir=$1 env="$1/.env" tmp want
   want=""
@@ -110,7 +117,10 @@ ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$dest/runner-job-completed.sh"
     return 0
   fi
   [ ! -f "$env" ] || cp -p "$env" "$env.bak-$(date +%s)"
-  mv -f "$tmp" "$env"
+  if ! touch "$dir/$mark" || ! mv -f "$tmp" "$env"; then
+    rm -f "$tmp"
+    return 2
+  fi
   say "${env} 의 훅 줄을 고쳤다"
   return 0
 }
@@ -143,16 +153,19 @@ fi
 # --- the runners --------------------------------------------------------------------------
 
 uid=$(id -u)
+failed=0
 pending=()
 for dir in "$HOME"/actions-runner*; do
   [ -d "$dir" ] && [ -f "$dir/.runner" ] || continue
-  runner_env "$dir" || continue
-  label=$(runner_label "$dir")
-  if ! launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
-    say "${label} 는 로드되어 있지 않아 다시 띄우지 않는다"
+  runner_env "$dir"
+  rc=$?
+  if [ "$rc" = 2 ]; then
+    echo "install-runner-hooks: ${dir}/.env 를 고치지 못했다" >&2
+    failed=1
     continue
   fi
-  pending+=("$dir|$label")
+  [ "$rc" = 0 ] || [ -e "$dir/$mark" ] || continue
+  pending+=("$dir|$(runner_label "$dir")")
 done
 
 waited=0
@@ -161,6 +174,11 @@ while [ "${#pending[@]}" -gt 0 ]; do
   for item in "${pending[@]}"; do
     dir=${item%%|*}
     label=${item#*|}
+    if ! launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+      say "${label} 는 로드되어 있지 않아 다시 띄우지 않는다"
+      [ "$dry" = 1 ] || rm -f "$dir/$mark"
+      continue
+    fi
     if runner_busy "$dir"; then
       rest+=("$item")
       continue
@@ -168,9 +186,11 @@ while [ "${#pending[@]}" -gt 0 ]; do
     if [ "$dry" = 1 ]; then
       say "${label} 를 다시 띄운다"
     elif launchctl kickstart -k "gui/$uid/$label" >/dev/null 2>&1; then
+      rm -f "$dir/$mark"
       say "${label} 를 다시 띄웠다"
     else
-      echo "install-runner-hooks: ${label} 를 다시 띄우지 못했다" >&2
+      echo "install-runner-hooks: ${label} 를 다시 띄우지 못했다 — 같은 인자로 이 스크립트를 다시 돌린다" >&2
+      failed=1
     fi
   done
   pending=(${rest[@]+"${rest[@]}"})
@@ -181,13 +201,15 @@ while [ "${#pending[@]}" -gt 0 ]; do
   fi
   if [ "$waited" -ge "$limit" ]; then
     for item in "${pending[@]}"; do
-      echo "install-runner-hooks: ${item#*|} 는 아직 잡을 도는 중이라 다시 띄우지 못했다 — 잡이 끝난 뒤 이 스크립트를 다시 돌린다" >&2
+      echo "install-runner-hooks: ${item#*|} 는 아직 잡을 도는 중이라 다시 띄우지 못했다 — 잡이 끝난 뒤 같은 인자로 이 스크립트를 다시 돌린다" >&2
     done
     exit 1
   fi
   sleep "$poll"
   waited=$((waited + poll))
 done
+
+[ "$failed" = 0 ] || exit 1
 
 if [ "$uninstall" = 1 ]; then
   if [ "$dry" = 1 ]; then

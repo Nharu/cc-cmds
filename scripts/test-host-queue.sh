@@ -166,6 +166,11 @@ got=$(clsw "make build" "$decl")
 want="queued *|make%20build -|7"
 # shellcheck disable=SC2053
 if [[ "$got" == $want ]]; then ok "classify: declared weight"; else bad "classify: declared weight" "got [$got]"; fi
+got=$(clsw "bash -c 'make build'" "$decl")
+# shellcheck disable=SC2053
+if [[ "$got" == $want ]]; then ok "classify: declared weight through bash -c"; else bad "classify: declared weight through bash -c" "got [$got]"; fi
+got=$(clsw "bash -c 'cargo test'" "$decl")
+[[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
 [[ "$got" == "queued $decl|make%20test -" ]] && ok "classify: key names the top level" || bad "classify: key names the top level" "got [$got]"
 
@@ -194,20 +199,75 @@ out=$(bash "$engine" run -- echo ran 2> "$work/b.err")
 [[ "$out" == ran ]] && grep -q '큐 고장' "$work/b.err" && grep -q $'\t고장 때 열림\t' "$CC_HOSTQ_DIR/bypass.log" \
   && ok "broken: a foreign format runs the command with a warning" || bad "broken: a foreign format runs the command with a warning" "$(cat "$work/b.err")"
 
+# Starts an engine that takes the queue lock and keeps it until it is killed;
+# its pid is in $lp.
+lock_hold() {
+  rm -f "$work/lock.in"
+  bash -c '. "$1"; hq_store_init; HQ_MY_FP=$(hq_fp $$); hq_lock || exit 1
+    : > "$2"; while kill -0 "$3" 2>/dev/null; do sleep 0.2; done' _ "$engine" "$work/lock.in" "$$" > /dev/null 2>&1 &
+  lp=$!
+  holders+=("$lp")
+  wait_until test -e "$work/lock.in" || bad "lock: the fixture holds the lock"
+}
+kill9() {
+  kill -KILL "$1" 2>/dev/null
+  wait "$1" 2>/dev/null
+}
+
 fresh
-mkdir -p "$CC_HOSTQ_DIR/lock"
-wait_holder > /dev/null 2>&1 &
-lp=$!
-holders+=("$lp")
-fp=$(LC_ALL=C ps -o lstart= -p "$lp")
-fp=$(echo $fp)
-echo "$lp $fp" > "$CC_HOSTQ_DIR/lock/owner"
+lock_hold
+read -r op ofp < "$CC_HOSTQ_DIR/lock/owner"
+[[ "$op" == "$lp" && -n "$ofp" ]] && ok "lock: owner names the holder and its start time" || bad "lock: owner names the holder and its start time" "[$op $ofp]"
 out=$(HOSTQ_TEST_LOCK_SECS=1 bash "$engine" run -- echo ran 2> "$work/l.err")
 [[ "$out" == ran ]] && grep -q '잠금을 1초 안에 잡지 못함' "$work/l.err" \
   && ok "broken: a lock not taken in time opens" || bad "broken: a lock not taken in time opens" "$(cat "$work/l.err")"
-drop "$lp"
-out=$(bash "$engine" run -- echo ran 2> "$work/l2.err")
+kill9 "$lp"
+out=$(HOSTQ_TEST_LOCK_SECS=4 bash "$engine" run -- echo ran 2> "$work/l2.err")
 [[ "$out" == ran ]] && ! grep -q '고장' "$work/l2.err" && ok "lock: a dead owner's lock is taken over" || bad "lock: a dead owner's lock is taken over" "$(cat "$work/l2.err")"
+
+# Two engines find the same dead holder. The slow one reads that verdict, and
+# before it acts the fast one takes the lock over and keeps it.
+fresh
+lock_hold
+dead=$lp
+kill9 "$dead"
+rm -f "$work/slow.read" "$work/lock.in"
+HOSTQ_TEST_LOCK_SECS=2 bash -c '. "$1"; HQ_MY_FP=$(hq_fp $$)
+  eval "real_$(declare -f hq_fp)"
+  hq_fp() {
+    local v
+    v=$(real_hq_fp "$1")
+    if [ "$1" = "$DEAD" ]; then
+      : > "$READ"
+      while [ ! -e "$FAST" ]; do sleep 0.1; kill -0 "$SUITE" 2>/dev/null || exit 1; done
+    fi
+    printf "%s" "$v"
+  }
+  DEAD=$2 READ=$3 FAST=$4 SUITE=$5
+  hq_lock && echo took; HQ_LOCKED=1; hq_unlock; echo end' _ "$engine" "$dead" "$work/slow.read" "$work/lock.in" "$$" > "$work/slow.out" 2>&1 &
+slow=$!
+holders+=("$slow")
+wait_until test -e "$work/slow.read" || bad "lock: the slow engine reads the dead holder"
+lock_hold
+wait "$slow"
+read -r op ofp < "$CC_HOSTQ_DIR/lock/owner"
+[[ "$(cat "$work/slow.out")" == end && "$op" == "$lp" ]] \
+  && ok "lock: a stale verdict neither takes nor frees the lock another engine took over" || bad "lock: a stale verdict neither takes nor frees the lock another engine took over" "$(cat "$work/slow.out") owner=$op fast=$lp"
+out=$(. "$engine"; HQ_MY_FP=x; HQ_TOKEN="t.$$.x"; mkdir "$HQ_DIR/lock/$HQ_TOKEN"; hq_lock_settle || echo "withdrawn $(count "$HQ_DIR/lock")")
+[[ "$out" == "withdrawn 2" ]] && ok "lock: a token placed in a held lock is withdrawn" || bad "lock: a token placed in a held lock is withdrawn" "$out"
+kill9 "$lp"
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR/lock"
+out=$(HOSTQ_TEST_LOCK_SECS=60 bash "$engine" run -- echo ran 2> "$work/l3.err")
+[[ "$out" == ran && ! -s "$work/l3.err" ]] && ok "lock: a lock whose maker died before marking it is cleared" || bad "lock: a lock whose maker died before marking it is cleared" "$(cat "$work/l3.err")"
+
+fresh
+bash -c '. "$1"; hq_conf_load; hq_store_init; HQ_MY_FP=$(hq_fp $$); O_KIND=ci
+  hq_ticket_put() { kill -TERM $$; sleep 0.1; }
+  hq_enqueue_wait x' _ "$engine" > /dev/null 2>&1
+rc=$?
+[[ "$rc" == 143 && ! -e "$CC_HOSTQ_DIR/lock" ]] && ok "signal: TERM under the first lock frees it" || bad "signal: TERM under the first lock frees it" "rc=$rc"
 
 # --- the engine: settings ------------------------------------------------------------
 
@@ -473,6 +533,7 @@ cat > "$bin/launchctl" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$work/launchctl.log"
 if [ "\$1" = print ]; then grep -qx "\${2##*/}" "$work/loaded" 2>/dev/null; exit; fi
+if [ "\$1" = kickstart ] && [ -e "$work/kickfail" ]; then exit 1; fi
 exit 0
 EOF
 cat > "$bin/ps" <<EOF
@@ -518,12 +579,35 @@ out=$(inst --uninstall 2>&1)
 rc=$?
 [[ "$rc" == 1 && "$out" == *"actions.runner.own-repo.agent1 는 아직 잡을 도는 중"* ]] \
   && ok "install: a runner busy past the limit is named and exits 1" || bad "install: a runner busy past the limit is named and exits 1" "rc=$rc $out"
+[[ "$(cat "$ih/actions-runner/.env")" == "LANG=C" && -x "$d/runner-job-started.sh" ]] \
+  && ok "install: the copy stays while a runner waits for its restart" || bad "install: the copy stays while a runner waits for its restart"
 rm -f "$work/busy"
-printf 'LANG=C\nACTIONS_RUNNER_HOOK_JOB_STARTED=x\n' > "$ih/actions-runner/.env"
+
+# The .env already reads as wanted; only the restart is left to do.
+touch "$work/kickfail"
+: > "$work/launchctl.log"
 out=$(inst --uninstall 2>&1)
 rc=$?
-[[ "$rc" == 0 && "$(cat "$ih/actions-runner/.env")" == "LANG=C" && ! -e "$d" ]] \
-  && ok "install: --uninstall removes the lines and the copy" || bad "install: --uninstall removes the lines and the copy" "rc=$rc $out"
+[[ "$rc" == 1 && -x "$d/runner-job-started.sh" ]] && grep -q 'kickstart.*agent1' "$work/launchctl.log" \
+  && ok "install: a failed restart exits 1 and keeps the copy" || bad "install: a failed restart exits 1 and keeps the copy" "rc=$rc $out"
+rm -f "$work/kickfail"
+: > "$work/launchctl.log"
+out=$(inst --uninstall 2>&1)
+rc=$?
+[[ "$rc" == 0 && "$(cat "$ih/actions-runner/.env")" == "LANG=C" && ! -e "$d" ]] && grep -q 'kickstart.*agent1' "$work/launchctl.log" \
+  && ok "install: --uninstall run again restarts the runner, then removes the copy" || bad "install: --uninstall run again restarts the runner, then removes the copy" "rc=$rc $out"
+
+echo "$ih/actions-runner/bin.2.300.0/Runner.Worker spawnclient 1 2" > "$work/busy"
+inst > /dev/null 2>&1
+rc=$?
+rm -f "$work/busy"
+: > "$work/launchctl.log"
+inst > /dev/null 2>&1
+rc2=$?
+n=$(grep -c 'kickstart.*agent1' "$work/launchctl.log")
+inst > /dev/null 2>&1
+n2=$(grep -c 'kickstart.*agent1' "$work/launchctl.log")
+[[ "$rc $rc2 $n $n2" == "1 0 1 1" ]] && ok "install: run again after the limit, it restarts the runner once" || bad "install: run again after the limit, it restarts the runner once" "rc=$rc rc2=$rc2 n=$n n2=$n2"
 
 echo "test-host-queue: $passed passed, $failures failed"
 [[ "$failures" == 0 ]]
