@@ -157,6 +157,13 @@ cls_case "command line: a build, then a device" "queued *|make%20build device:an
 cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
 cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
 cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
+cls_case "a subshell's last word ends at its )" "queued *|npm%20test -" "(cd web && npm test)"
+cls_case "a word that opened ( keeps its )" "pass" 'echo $(make test)'
+cls_case "adb logcat observes, holds no device" "pass" "adb -s emu1 logcat -v time"
+cls_case "adb shell screenrecord observes" "pass" "adb -s emu1 shell screenrecord /sdcard/a.mp4"
+cls_case "adb exec-out screenrecord observes" "pass" "adb exec-out screenrecord --output-format=h264 -"
+cls_case "adb shell am start holds the device" "queued * device:android:emu1" "adb -s emu1 shell am start x"
+cls_case "simctl io observes" "pass" "xcrun simctl io booted recordVideo a.mp4"
 
 decl="$work/repo"
 mkdir -p "$decl/.git" "$decl/sub"
@@ -728,6 +735,10 @@ fix_case "command 와 exec 는 bash 앞에 남는다" \
 fix_case "앞말에 붙은 리다이렉션은 띄어서 감싼다" \
   'FOO=1>log make test; B=a\ >log make test; if>log make build; then exec>log npm test; fi' \
   "FOO=1 $hq_w >log make test; B=a\\  $hq_w >log make test; if $hq_w >log make build; then exec $hq_w >log npm test; fi"
+fix_case "괄호로 묶은 조각도 괄호 안에서 감싼다" '(cd web && npm test)' "(cd web && $hq_w npm test)"
+fix_case "기기 로그를 켠 채 같은 기기를 조작하면 조작만 감싼다" \
+  'adb -s emu1 logcat > d.log & adb -s emu1 shell am start x; kill %1' \
+  "adb -s emu1 logcat > d.log & $hq_w adb -s emu1 shell am start x; kill %1"
 fix_case "env 와 timeout 은 큐 안에서 돈다" 'FOO=1 env BAR=2 timeout 60 make test' "FOO=1 $hq_w env BAR=2 timeout 60 make test"
 run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
   '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
