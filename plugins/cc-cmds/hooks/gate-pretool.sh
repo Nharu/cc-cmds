@@ -162,12 +162,69 @@ allow() {
   exit 0
 }
 jstr() {
+  # jstr <text>… — the arguments joined with nothing between them, as one JSON
+  # string.
+  #
   # Newlines collapse to spaces before the quoting runs. A denial reason quotes
   # the offending command back, a heredoc command carries newlines, and a raw
   # newline inside a JSON string is a parse error — which the harness reads as a
   # malformed hook rather than as a denial.
-  printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/"/'
+  #
+  # Newline, carriage return and tab become spaces, then a backslash is doubled
+  # and a double quote escaped. An argument of at most 2048 bytes is done with
+  # builtins and no process. A longer one goes through `tr` and `sed`: bash
+  # rescans the rest of the text after each match, so a builtin substitution's
+  # time grows with the matches times the length — tens of seconds for a 16 KB
+  # command — and the harness lets a call through when its hook times out.
+  #
+  # THE LENGTH IS JUDGED PER ARGUMENT, so a caller passes the command apart from
+  # the fixed text around it: the fixed text alone can pass 2048 bytes, and
+  # joined to a short command it would start the pipeline every time.
+  #
+  # No text at all prints nothing. The C locale makes `${#s}` count bytes; the
+  # bytes replaced never occur inside a UTF-8 multibyte character.
+  local s out='' bs='\' q='"'
+  local LC_ALL=C
+  for s in "$@"; do
+    if [ "${#s}" -gt 2048 ]; then
+      s=$(printf '%s' "$s" | LC_ALL=C tr '\n\r\t' '   ' \
+        | LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    else
+      s=${s//$'\n'/ }
+      s=${s//$'\r'/ }
+      s=${s//$'\t'/ }
+      s=${s//"$bs"/"$bs$bs"}
+      s=${s//"$q"/"$bs$q"}
+    fi
+    out="$out$s"
+  done
+  [ -n "$out" ] || return 0
+  printf '"%s"\n' "$out"
+}
+
+hook_awk_field_into() {
+  # hook_awk_field_into <var> <n> <text> — what `printf '%s' <text> | awk
+  # '{print $<n>; exit}'` prints: the <n>-th space- or tab-separated field of
+  # the first line, empty when there is none.
+  #
+  # Builtins only up to 2048 characters. The expansions below try the pattern at
+  # every position, so their time grows with the square of the length and a
+  # command with a first word of tens of kilobytes would hold its refusal for
+  # seconds; a longer text goes through that `awk`.
+  local _hf_l _hf_f='' _hf_i=0 _hf_tab=$'\t' _hf_nl=$'\n'
+  if [ "${#3}" -gt 2048 ]; then
+    _hf_f=$(printf '%s' "$3" | awk -v n="$2" '{print $n; exit}')
+    printf -v "$1" '%s' "$_hf_f"
+    return 0
+  fi
+  _hf_l="${3%%"$_hf_nl"*}"
+  while [ "$_hf_i" -lt "$2" ]; do
+    _hf_l="${_hf_l#"${_hf_l%%[! $_hf_tab]*}"}"
+    _hf_f="${_hf_l%%[ $_hf_tab]*}"
+    _hf_l="${_hf_l#"$_hf_f"}"
+    _hf_i=$((_hf_i + 1))
+  done
+  printf -v "$1" '%s' "$_hf_f"
 }
 
 if [ -z "$RUN_DIR" ]; then
@@ -1798,14 +1855,16 @@ hook_unquoted_shell_op() {
 # ---------------------------------------------------------------------------
 # Tokenized rather than pattern-matched: a path is full of regex metacharacters,
 # and an escaping bug in an allow-list fails OPEN.
-first=$(printf '%s' "$cmd" | awk '{print $1; exit}')
+hook_awk_field_into first 1 "$cmd"
 case "$first" in
-  bash|sh) first=$(printf '%s' "$cmd" | awk '{print $2; exit}') ;;
+  bash|sh) hook_awk_field_into first 2 "$cmd" ;;
 esac
 # A quoted path is the same call. Denying `bash '/…/gate.sh' …` while allowing
 # the unquoted spelling would train the model out of quoting a path, which is
-# the opposite of what any other advice would tell it.
-first=$(printf '%s' "$first" | sed -e "s/^['\"]//" -e "s/['\"]$//")
+# the opposite of what any other advice would tell it. One leading and one
+# trailing quote, single or double, are dropped.
+case "$first" in \'*|\"*) first="${first#?}" ;; esac
+case "$first" in *\'|*\") first="${first%?}" ;; esac
 if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # 게이트 뒤에는 파이프가 하나도 허용되지 않는다. 앞선 판본은 `| jq -r .H` 를
   # 명령 끝의 축자 연속 한 번에 한해 특례로 잘라 냈는데, 그 특례가 있던 이유 —
@@ -1821,7 +1880,7 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
     esac
   done
   if hook_unquoted_shell_op "$scan"; then
-    deny "$(jstr "gate: the first token is the gate path, but what follows it carries an unquoted shell control operator (\`;\` \`&\` \`|\` a newline, a backtick, \$( ), \`>\`, \`<\`), or a quoting this hook cannot judge such as ANSI-C quoting (\$'…'). A command riding on the right of the gate runs without leaving a row in the ledger, which voids the one property this hook guarantees. No pipe is allowed after the gate — if only H is needed, use ${GATE} snapshot --manifest \"\$CC_PIPELINE_MANIFEST\" --fields H, which prints the value alone on one line. The first choice is to split the commands and run each one through the gate. If the pipeline itself has to be passed, use the ${GATE} exec … -- bash -c '<pipeline>' form, and only when every command in that pipeline has a row in the grading table — the gate does not look inside the -c string, so an unlisted argv0 in there launders the \`등급 미상\` refusal the gate would have raised into the grade of bash, and the surface axis of the ledger keeps a value that differs from the act. A remote command never goes inside such a wrapper — the gate refuses that form. Refused command: ${cmd}")"
+    deny "$(jstr "gate: the first token is the gate path, but what follows it carries an unquoted shell control operator (\`;\` \`&\` \`|\` a newline, a backtick, \$( ), \`>\`, \`<\`), or a quoting this hook cannot judge such as ANSI-C quoting (\$'…'). A command riding on the right of the gate runs without leaving a row in the ledger, which voids the one property this hook guarantees. No pipe is allowed after the gate — if only H is needed, use ${GATE} snapshot --manifest \"\$CC_PIPELINE_MANIFEST\" --fields H, which prints the value alone on one line. The first choice is to split the commands and run each one through the gate. If the pipeline itself has to be passed, use the ${GATE} exec … -- bash -c '<pipeline>' form, and only when every command in that pipeline has a row in the grading table — the gate does not look inside the -c string, so an unlisted argv0 in there launders the \`등급 미상\` refusal the gate would have raised into the grade of bash, and the surface axis of the ledger keeps a value that differs from the act. A remote command never goes inside such a wrapper — the gate refuses that form. Refused command: " "$cmd")"
   fi
   # H1 — THE TARGET'S OWN REFUSAL, ADDED FIRST. When the session's root carries
   # its own PreToolUse Bash hook, that hook judges this same string after this
@@ -1836,7 +1895,9 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # the tool after, and a probe timeout, whose verdict only the real hook knows.
   if [ "$THP_OK" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "${CLAUDE_PROJECT_DIR:-}" ]; then
     h1_inner=$(thp_after_dashdash "$cmd_exact" 2>/dev/null) || h1_inner=""
-    if [ -n "$(printf '%s' "$h1_inner" | tr -d ' \t')" ]; then
+    # Something other than spaces, tabs and newlines follows the `--`.
+    case "$h1_inner" in *[!$' \t\n']*) h1_has=1 ;; *) h1_has=0 ;; esac
+    if [ "$h1_has" = 1 ]; then
       h1_hooks=$(thp_bash_hooks "$CLAUDE_PROJECT_DIR" 2>/dev/null); h1_rc=$?
       if [ -n "$h1_hooks" ] || [ "$h1_rc" -ne 0 ]; then
         h1_out=$(thp_probe "$CLAUDE_PROJECT_DIR" "$cmd_exact" "$pcwd" "$tuid")
@@ -1866,7 +1927,7 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
               h1_note="it could not be recorded (the refusal file could not be written)"
             fi
           fi
-          deny "$(jstr "gate: this repository's own Bash hook refuses this spelling (${h1_v}: ${h1_t:-no text}); ${h1_note}. The hook judges the command string, and a gate call carries the act's words, so issue the command bare, as the plain command itself — this hook refuses that first issue and records it as a request. Then: ${ADMIT_HOWTO}")"
+          deny "$(jstr "gate: this repository's own Bash hook refuses this spelling (${h1_v}: " "${h1_t:-no text}" "); ${h1_note}. The hook judges the command string, and a gate call carries the act's words, so issue the command bare, as the plain command itself — this hook refuses that first issue and records it as a request. Then: ${ADMIT_HOWTO}")"
         fi
       fi
     fi
@@ -2038,8 +2099,12 @@ if [ -n "$caller_key" ]; then
   fi
 fi
 hook_digest_file
-default_text="gate: bash in this run reaches the ledger only by going through the gate. Take the --snapshot-digest value in this order. First, the H of the last \`[gate-digest] H=<H> actor=<actor>\` line among the gate calls your immediately preceding response made — when that response made several, the line of the last of them — and never a line from an earlier response, which is a remembered value. Second, when no such line is visible (the output was truncated, the context was compacted, or the gate copy predates the line), open ${DIGEST_FILE} with the Read tool and copy the H field verbatim (Read is not bash and this hook does not see it); if the actor field of that file differs from \$CC_PIPELINE_STAGE_ID you have read the emission of another actor, so do not use it. Third, when that file is absent or another actor's, take the value from the snapshot command below. There is exactly one form to run: 『 ${GATE} exec --manifest \"\$CC_PIPELINE_MANIFEST\" --target \"\$CC_PIPELINE_TARGET\" --segment \"\$CC_PIPELINE_SEGMENT\" --cutpoint 커밋 --surface 'one of 읽기·워크트리쓰기·트리밖쓰기·외부상태변경' --reach 'one of 런로컬·기기전역·dev·prod·협업·배포트리거·미상' [--destructive] --snapshot-digest 'the H value taken in that order' --emit-digest --rationale 'why this command is needed' -- ${cmd} 』 --reach is required for a write and for a remote-capable tool call, and may be omitted for a local read and for a worktree write that is not opaque. Add --destructive for a deletion or destruction that cannot be undone. Declare git push with --cutpoint push (\`머지\` when the destination is the base branch of the target) and --reach 협업. If there is neither a line nor the emitted file (the first call of this run, or an emission that failed), run this command on its own first to get the value (only what is inside 『 』 is the command) — joining it onto one line or wrapping it in \$( ) makes the first token something other than the gate path, and this hook refuses again: 『 ${GATE} snapshot --manifest \"\$CC_PIPELINE_MANIFEST\" --fields H 』 And if --emit-digest comes back refused as 'unknown argument', the gate copy is older than this flag: drop just that flag, run it again, and keep taking the value from the snapshot command from then on. A remote command (a push, a pull request, checks, a merge) in a repository whose own Bash hook refuses it inside a gate call goes the other way: issue it bare, then the gate's admit line, then the same command again."
+# The text before the quoted command. The command is a `jstr` argument of its
+# own between this and `default_tail`, so its length alone picks the escaping.
+default_text="gate: bash in this run reaches the ledger only by going through the gate. Take the --snapshot-digest value in this order. First, the H of the last \`[gate-digest] H=<H> actor=<actor>\` line among the gate calls your immediately preceding response made — when that response made several, the line of the last of them — and never a line from an earlier response, which is a remembered value. Second, when no such line is visible (the output was truncated, the context was compacted, or the gate copy predates the line), open ${DIGEST_FILE} with the Read tool and copy the H field verbatim (Read is not bash and this hook does not see it); if the actor field of that file differs from \$CC_PIPELINE_STAGE_ID you have read the emission of another actor, so do not use it. Third, when that file is absent or another actor's, take the value from the snapshot command below. There is exactly one form to run: 『 ${GATE} exec --manifest \"\$CC_PIPELINE_MANIFEST\" --target \"\$CC_PIPELINE_TARGET\" --segment \"\$CC_PIPELINE_SEGMENT\" --cutpoint 커밋 --surface 'one of 읽기·워크트리쓰기·트리밖쓰기·외부상태변경' --reach 'one of 런로컬·기기전역·dev·prod·협업·배포트리거·미상' [--destructive] --snapshot-digest 'the H value taken in that order' --emit-digest --rationale 'why this command is needed' -- "
+# The text after the quoted command.
+default_tail=" 』 --reach is required for a write and for a remote-capable tool call, and may be omitted for a local read and for a worktree write that is not opaque. Add --destructive for a deletion or destruction that cannot be undone. Declare git push with --cutpoint push (\`머지\` when the destination is the base branch of the target) and --reach 협업. If there is neither a line nor the emitted file (the first call of this run, or an emission that failed), run this command on its own first to get the value (only what is inside 『 』 is the command) — joining it onto one line or wrapping it in \$( ) makes the first token something other than the gate path, and this hook refuses again: 『 ${GATE} snapshot --manifest \"\$CC_PIPELINE_MANIFEST\" --fields H 』 And if --emit-digest comes back refused as 'unknown argument', the gate copy is older than this flag: drop just that flag, run it again, and keep taking the value from the snapshot command from then on. A remote command (a push, a pull request, checks, a merge) in a repository whose own Bash hook refuses it inside a gate call goes the other way: issue it bare, then the gate's admit line, then the same command again."
 if [ -n "$req_note" ]; then
-  deny "$(jstr "${req_note} ${default_text}")"
+  deny "$(jstr "${req_note} " "$default_text" "$cmd" "$default_tail")"
 fi
-deny "$(jstr "$default_text")"
+deny "$(jstr "$default_text" "$cmd" "$default_tail")"
