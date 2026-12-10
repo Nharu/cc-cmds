@@ -13532,7 +13532,7 @@ apply_check_entry_check() {
   local cmd step sh kind rest file row want have
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
   cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
-  step=$(apply_check_step "$MANIFEST" "$cmd" </dev/null)
+  step=$(apply_check_step "${MANIFEST:-}" "$cmd" </dev/null)
   sh=$(apply_check_shape "$step") || die "적용 명령의 꼴이 적용 점검 계약에 맞지 않습니다 — 5c 에서 래퍼로 감싸고 점검을 다시 돌립니다: $cmd"
   kind=${sh%%	*}; rest=${sh#*	}
   [ "$kind" = rel ] && return 0
