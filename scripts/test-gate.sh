@@ -43295,6 +43295,7 @@ cx_fx RQCA "$(qc_c K0 ' | 근거 체크=unit (1, a)')" \
            "$(qc_c K12 ' | 근거 체크=lint')" \
            "$(qc_c K13 ' | 근거 체크=lint' nowhere)" \
            "$(qc_c K14 ' | 근거 체크=lint')" \
+           "$(qc_c K15 ' | 근거 체크=lint')" \
            '- `사전 인가` | 형태=sh scripts/qc-run.sh | 사유=실행 거절 확인'
 cx_script qc-run.sh ": > '$QC_GH/ran'"
 QC_M=$(cx_commit)
@@ -43307,6 +43308,17 @@ check "34qc: 머지가 없으면 gh 를 부르지 않는다" "$(qc_calls)" "0"
 cx_clause K0 불가능 "$CAP_LEDGER 의 설계 정지 행"
 check "34qc: 머지가 없는 대상의 불가능은 답 없이 선다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+
+# A merge brought in as an earlier run's or a `선행 착지` row's import: a
+# `segment` row and no authorization row. In this run of two targets no
+# declaration places it, so it is no `머지 없음` and is not left out.
+hw_row segment 교대=0 id=QZ 워크트리=- 상태=머지됨 선행=없음 "머지 커밋=6666666666666666666666666666666666666666" 출처=매니페스트
+qc_no '어느 대상의 것인지 모르는 유일한 착지는 머지 없음이 아니라 판정 불가다' K1 '판정 불가' '어느 대상의 머지인지 알 수 없음'
+check "34qc: 어느 대상의 것인지 모르는 착지는 gh 를 부르지 않는다" "$(qc_calls)" "0"
+cx_clause K15 불가능 "$CAP_LEDGER 의 들여온 머지됨 행"
+check "34qc: 어느 대상의 것인지 모르는 착지가 있는 대상의 답 없는 불가능은 거절된다" "$rc|$(cx_cl K15 '.["상태"]')" "3|미정산"
+hw_row '자율 승인' kind=segment 결정=채택 대상=front 세그먼트=QZ
+qc_no '다른 대상의 승인 행이 놓은 착지는 세지 않는다' K1 '머지 없음' 't/infra'
 
 # One merge, written once whole with its PR and once short without it.
 qc_land QA "$QC_M" 머지됨 PR=101
@@ -43431,6 +43443,12 @@ case "$rc|$(row_field "$qc_r" 'id')|$(row_field "$qc_r" '근거')" in
   '0|K12|CI 통과 t/infra#101@111111111111 외 1건 · 체크 1개 · 판독 '*) ok "34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다" ;;
   *) bad "34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다" "rc=$rc $qc_r $msg" ;;
 esac
+# Beside merges that pass, an imported merge no declaration places is read as
+# `판정 불가`, not skipped.
+hw_row segment 교대=0 id=QI 워크트리=- 상태=머지됨 선행=없음 "머지 커밋=5555555555555555555555555555555555555555" PR=105 출처=R0
+qc_no '통과한 착지 옆의 어느 대상의 것인지 모르는 착지는 판정 불가다' K12 '판정 불가' \
+  '5555555555555555555555555555555555555555 의 행이 어느 대상의 머지인지 알 수 없음'
+check "34qc: 어느 대상의 것인지 모르는 착지의 PR 은 읽지 않는다" "$(grep -c 'pr view 105 ' "$QC_GH/log")" "0"
 hw_row segment 교대=0 id=QB "워크트리=$CONE_C" 상태=완료 선행=없음 "머지 커밋=$QC_M2" PR=103
 qc_no '한 머지 커밋에 다른 PR 번호가 적히면 판정 불가다' K14 '판정 불가' '서로 다른 PR 번호'
 hw_row segment 교대=0 id=QB "워크트리=$CONE_C" 상태=완료 선행=없음 "머지 커밋=4444444444444444444444444444444444444444"
@@ -43451,6 +43469,24 @@ case "$rc|$qc_s" in
   '3|'*'CI 근거 판정 불가 — 대상 infra 의 원격 슬러그를 읽지 못함'*) ok "34qc: 원격 슬러그를 읽을 수 없는 대상은 판정 불가다" ;;
   *) bad "34qc: 원격 슬러그를 읽을 수 없는 대상은 판정 불가다" "rc=$rc $qc_s" ;;
 esac
+
+# Where a landed segment is placed: its authorization row, else its slice's
+# declared `레포`, else the run's one target when the slice declares none. A
+# `레포` that is no target of the run is another repository's merge, in a run
+# of one target too. The declaration is stood in for here; the fixture's
+# document declares none of these segments.
+hw_row segment 교대=0 id=QD 워크트리=- 상태=머지됨 선행=없음 "머지 커밋=7777777777777777777777777777777777777777" PR=107 출처=매니페스트
+hw_row segment 교대=0 id=QE 워크트리=- 상태=머지됨 선행=없음 "머지 커밋=8888888888888888888888888888888888888888" PR=108 출처=매니페스트
+qc_decl='slice_field() { case "$2:$3" in QD:레포) printf "%s" "\`t/infra\`" ;; QE:레포) printf "%s" t/elsewhere ;; esac; return 0; }'
+qc_s=$(hw_in eval "$qc_decl"'; a=$(gate_clause_landing_alias QD) && printf "%s/" "$a"; gate_clause_landing_alias QE >/dev/null || printf "%s/" "$?"; gate_clause_landing_alias QF >/dev/null || printf "%s/" "$?"; target_aliases() { printf "infra\n"; }; a=$(gate_clause_landing_alias QF) && printf "%s/" "$a"; gate_clause_landing_alias QE >/dev/null || printf "%s" "$?"' 2>/dev/null)
+check "34qc: 착지의 대상은 승인 행, 슬라이스 선언 레포, 단일 대상 순으로 정하고 대상 밖 레포는 대상이 아니다" "$qc_s" "infra/2/1/infra/2"
+qc_s=$(hw_in eval "$qc_decl"'; gate_clause_landings infra' 2>/dev/null)
+check "34qc: 선언이 이 대상에 놓은 들여온 착지는 세고 대상 밖 레포의 착지는 세지 않는다" \
+  "$(printf '%s\n' "$qc_s" | awk -F '\t' '$1 ~ /^7777/ { print $2 }')|$(printf '%s\n' "$qc_s" | grep -c '^8888' || true)" "107|0"
+qc_s=$(hw_in gate_clause_landings infra 2>/dev/null)
+check "34qc: 선언이 놓지 못한 들여온 착지는 대상 미상 으로 낸다" \
+  "$(printf '%s\n' "$qc_s" | awk -F '\t' '$1 ~ /^7777/ { print $2 }')" "대상 미상"
+unset qc_decl
 
 unset -f gh hw_slugless qc_calls qc_view qc_checks qc_land qc_met qc_no qc_ask qc_ansline qc_c
 unset QC_GH
@@ -44008,6 +44044,11 @@ qt_scope '범위에 드는 파일이 없으면 거절된다' S2 '변경 범위 �
 QT_S3=$(qt_merge "$QT_S2" "$(qt_files "$QT_S2" '+qs/sp ace.ts')")
 cx_merged QS3 "$QT_S3"
 qt_scope '공백이 든 경로가 범위에 들면 거절된다' S4 'qs/sp ace.ts holds a space' sh scripts/qt-args.sh qs/a.ts
+# An earlier merge brought in late is the last `머지됨` row, so the fixed commit
+# is older than merges already counted: their files are not in its tree.
+cx_merged QSO "$QT_S1"
+qt_scope '고정 커밋의 이력에 없는 착지가 있으면 거절된다' S2 \
+  "the merge commit $QT_S2 is not in the history of the fixed commit $QT_S1" sh scripts/qt-args.sh
 QT_S4=$(qt_files "$QT_S3" +qs/b.ts)
 cx_merged QS4 "$QT_S4"
 qt_scope '부모가 하나인 착지가 있으면 거절된다' S2 "$QT_S4 does not have exactly two parents" sh scripts/qt-args.sh qs/a.ts
@@ -44086,6 +44127,11 @@ case "$qt_p3" in
   *'「CI 결과 — <별칭> · <체크>」 first, marked ` ← 기본값`'*'`추천 출처: 기본값`'*'「사람이 확인'*) ok "34qt: CI 를 적은 절의 기본값은 CI 결과다" ;;
   *) bad "34qt: CI 를 적은 절의 기본값은 CI 결과다" "$qt_p3" ;;
 esac
+qt_bd_has '테스트 밖 요구가 섞인 절은 CI 결과 기본값을 받지 않는다' \
+  "A clause that asks for anything beside its tests or checks — a paid or credentialed call, a local launch, a device, an external write or a person's confirmation — is none of these, whatever it says about CI"
+qt_bd_has '핫픽스 화면도 테스트·체크만 요구하는 절에만 CI 결과를 준다' \
+  'when its `문면` names CI or asks for the whole suite, asks for nothing beyond test or check results and there is a candidate'
+qt_bd_has '변경 범위가 있는 절은 적용 로그로 정산하지 않는다' 'So is a clause with a `변경 범위`, however its step is written'
 qt_bd_has '변경 파일로 좁히는 선택지가 범위를 함께 적는다' '「사전 인가 행 추가 — <형태> · 변경 범위 <pathspec …>」'
 qt_bd_has '저장소 전량을 도는 형태는 제안하지 않는다' 'A shape that runs the whole repository suite is never proposed'
 qt_bd_has '실행 준비는 근거 실행 절이 도는 대상에만 묻는다' 'ask this only for the targets a `근거 실행` clause runs in'
@@ -45336,6 +45382,7 @@ for qk_i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 cx_fx RQKA "${qk_clauses[@]}" \
            '- `종료 절` | id=KN | 문면=행 없는 형태 | 근거 실행=bash docs/pipeline-run/RQKA.verify/other.sh' \
+           "- \`종료 절\` | id=KR | 문면=바꾼 파일을 확인 스크립트가 돌렸다 | 근거 실행=$QK_S | 변경 범위=docs/**" \
            "- \`사전 인가\` | 형태=$QK_S | 사유=확인 스크립트" \
            '- `사전 인가` | 형태=bash docs/pipeline-run/RQKA.verify/other.sh | 사유=다른 스크립트'
 unset -f cx_fx_hook
@@ -45429,6 +45476,9 @@ qk_refused K14 '같은 커밋의 실패한 실행'
 cx_clause K15 충족 "적용 $qk_a"
 check "34qk: 실행이 없는 다른 절은 같은 적용으로 받아진다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qk: %s\n' "$msg"
+# A scoped clause runs on the merged files; the apply's step names none of them.
+check "34qk: 변경 범위가 있는 절의 스냅숏 적용 근거는 null 이다" "$(cx_cl KR '.["적용 근거"]')" "null"
+qk_refused KR '변경 범위가 있는 절'
 
 rm -rf "$CX_TWT/docs/pipeline-run/RQKA.verify"
 for cx_f in $CX_MADE; do rm -f "$cx_f"; done

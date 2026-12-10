@@ -32255,15 +32255,43 @@ gate_pr_number() {
   printf '%s' "$v"
 }
 
+gate_clause_landing_alias() {
+  # gate_clause_landing_alias <segment> — the target a landed segment's merge
+  # belongs to: the `대상` of the segment's last authorization row, else the
+  # target its slice's declared `레포` names, else the run's one target when the
+  # slice declares no `레포`. A segment imported from an earlier run or from a
+  # `선행 착지` row has a `segment` row and no authorization row, so the
+  # declaration is what places it. Prints the alias and returns 0; returns 2
+  # when the declared `레포` names no target of this run (the merge is another
+  # repository's), and 1 when nothing places it.
+  local seg=$1 a slug
+  a=$(gate_rows '자율 승인' | gate_rows_field_eq '세그먼트' "$seg" | gate_rows_field_values '대상' \
+        | awk 'NF && $0 != "-" { v = $0 } END { print v }')
+  if [ -n "$a" ]; then printf '%s' "$a"; return 0; fi
+  slug=$(slice_field "${DOC:-}" "$seg" '레포' 2>/dev/null | tr -d '`' \
+           | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || slug=''
+  if [ -n "$slug" ]; then
+    a=$(alias_for_slug "$slug" 2>/dev/null) || return 2
+    [ -n "$a" ] || return 2
+    printf '%s' "$a"; return 0
+  fi
+  a=$(target_aliases 2>/dev/null | awk 'NF { n++; v = $0 } END { if (n == 1) print v }')
+  [ -n "$a" ] || return 1
+  printf '%s' "$a"
+}
+
 gate_clause_landings() {
   # gate_clause_landings <alias> — every merge this ledger records for the
   # target, one `<머지 커밋><TAB><PR>` line each in ledger order: the `segment`
-  # rows in `머지됨` or `완료` whose `머지 커밋` is a commit and whose segment acts
-  # in this target. Rows of one merge are one line: a commit written short is
-  # the same commit as the longer value it begins, and the longest is printed.
-  # `<PR>` is a number, `-` when no row of the merge names one and `충돌` when
-  # they name different ones.
-  local al="$1" r v s p i n=0
+  # rows in `머지됨` or `완료` whose `머지 커밋` is a commit and whose segment
+  # gate_clause_landing_alias places in this target. Rows of one merge are one
+  # line: a commit written short is the same commit as the longer value it
+  # begins, and the longest is printed. `<PR>` is a number, `-` when no row of
+  # the merge names one and `충돌` when they name different ones. A merge whose
+  # rows no target places is printed with `대상 미상` rather than left out: it
+  # may be this target's, and a merge left out unread would let the clause pass.
+  # A row placed in this target makes its merge this target's.
+  local al="$1" r v s p u sal sa i n=0
   local -a cs=() ps=()
   [ -n "$al" ] || return 0
   while IFS= read -r r; do
@@ -32272,8 +32300,15 @@ gate_clause_landings() {
     v=$(gate_row_field "$r" '머지 커밋')
     gate_clause_exec_hex_commit "$v" || continue
     s=$(gate_row_field "$r" 'id')
-    [ -n "$s" ] && [ "$(gate_segment_target_alias "$s")" = "$al" ] || continue
-    p=$(gate_pr_number "$(gate_row_field "$r" 'PR')")
+    [ -n "$s" ] || continue
+    sa=0; sal=$(gate_clause_landing_alias "$s") || sa=$?
+    u=''
+    case "$sa" in
+      0) [ "$sal" = "$al" ] || continue ;;
+      2) continue ;;
+      *) u=1 ;;
+    esac
+    if [ -n "$u" ]; then p='대상 미상'; else p=$(gate_pr_number "$(gate_row_field "$r" 'PR')"); fi
     i=0
     while [ "$i" -lt "$n" ]; do
       case "$v" in "${cs[$i]}"*) cs[$i]=$v; break ;; esac
@@ -32282,6 +32317,10 @@ gate_clause_landings() {
     done
     if [ "$i" = "$n" ]; then
       cs[$n]=$v; ps[$n]=${p:--}; n=$((n + 1))
+    elif [ -n "$u" ]; then
+      :
+    elif [ "${ps[$i]}" = '대상 미상' ]; then
+      ps[$i]=${p:--}
     elif [ -n "$p" ] && [ "${ps[$i]}" != "$p" ]; then
       if [ "${ps[$i]}" = '-' ]; then ps[$i]=$p; else ps[$i]='충돌'; fi
     fi
@@ -32451,6 +32490,7 @@ EOF
         case "$n" in
           -)    gate_clause_ci_note '판정 불가' "$slug · 머지 커밋 $c 의 행에 PR 번호가 없음" ;;
           충돌) gate_clause_ci_note '판정 불가' "$slug · 머지 커밋 $c 의 행이 서로 다른 PR 번호를 적음" ;;
+          '대상 미상') gate_clause_ci_note '판정 불가' "$slug · 머지 커밋 $c 의 행이 어느 대상의 머지인지 알 수 없음" ;;
           *)    gate_clause_ci_pr "$slug" "$c" "$n" "$out" ${ck[@]+"${ck[@]}"}
                 [ -n "$first" ] || first="$slug#$n@${GATE_CLAUSE_CI_HEAD:0:12}" ;;
         esac
@@ -55980,6 +56020,11 @@ gate_clause_apply_evidence() {
   local out osha csha cmd rest step more=1 fw hit=0 rk fx fa fb xk sp
   local -a ss=() hw=()
   crow=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
+  # A scoped clause runs on the files its target's merges changed, and an apply
+  # step is the bound shape with no file after it: it checked none of them.
+  if [ -n "$(manifest_row_fields "$crow" '변경 범위' 1 | sed -n '1p')" ]; then
+    warn "clause $id runs on the files its target's merges changed (변경 범위), and an apply step carries no such list — an apply is not its evidence; clause-exec settles it"; return 1
+  fi
   shapes=$(manifest_row_fields "$crow" '근거 실행' 1)
   while IFS= read -r shape; do
     [ -n "$shape" ] && [ "$shape" != "-" ] || continue
@@ -56103,14 +56148,20 @@ gate_clause_exec_scope_files() {
   # gate_clause_exec_scope_files <id> <alias> <변경 범위> — the files a scoped
   # execution runs on, one per line in byte order: what each merge of the target
   # changed against its first parent within the pathspecs, less the files the
-  # fixed commit no longer holds. Exit 3 with a warning when the list cannot be
-  # trusted or cannot be passed as words.
+  # fixed commit no longer holds. Every merge has to be in the fixed commit's
+  # history, or the files it added would drop out of the list as files that are
+  # gone. Exit 3 with a warning when the list cannot be trusted or cannot be
+  # passed as words.
   local id="$1" al="$2" c f n p d all='' tree
   local -a ws=() specs=()
   read -r -a ws <<<"$3"
   for p in "${ws[@]}"; do specs+=(":(glob)$p"); done
   while IFS=$'\t' read -r c n; do
     [ -n "$c" ] || continue
+    if [ "$n" = '대상 미상' ]; then
+      warn "변경 범위 거절 — clause $id: the ledger cannot tell which target the merge commit $c belongs to; nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
     f=$(gate_clause_exec_full "$c")
     if [ -z "$f" ]; then
       warn "변경 범위 거절 — clause $id: the merge commit $c does not resolve in target $al; nothing was run"
@@ -56121,6 +56172,10 @@ gate_clause_exec_scope_files() {
     n=$( (cd "$GATE_CLAUSE_EXEC_ROOT" && git rev-list --parents -n 1 "$f" 2>/dev/null) | wc -w | tr -d ' ') || n=0
     if [ "$n" != "3" ]; then
       warn "변경 범위 거절 — clause $id: the merge commit $f does not have exactly two parents, so its changed files cannot be told; nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
+    if ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$f" "$GATE_CLAUSE_EXEC_FIXED" 2>/dev/null); then
+      warn "변경 범위 거절 — clause $id: the merge commit $f is not in the history of the fixed commit $GATE_CLAUSE_EXEC_FIXED, so its changed files cannot be run there; nothing was run"
       return "$GATE_EXIT_RULE"
     fi
     d=$(cd "$GATE_CLAUSE_EXEC_ROOT" && git -c core.quotePath=false diff --name-only --diff-filter=d "$f^1" "$f" -- "${specs[@]}" 2>/dev/null) || {
