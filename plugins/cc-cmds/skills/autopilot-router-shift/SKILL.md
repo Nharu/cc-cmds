@@ -284,7 +284,7 @@ A review stage that ended `정상 완료` has written its report, and nothing of
 
 ### Settling the termination clauses and proposing done
 
-The run ends only on an accepted `act --kind propose-done`, and the gate refuses it while any termination clause of the manifest is unsettled. A clause is settled by a row you write. These kinds take FIELDS after `--` rather than a command, because what they perform is the ledger row itself — they are acts, not bookkeeping. `clause-exec` is the one kind in the block that takes a command after its `절=` field; the gate runs that command and writes its result row:
+The run ends only on an accepted `act --kind propose-done`, and the gate refuses it while any termination clause of the manifest is unsettled. A clause is settled by a row you write. These kinds take FIELDS after `--` rather than a command, because what they perform is the ledger row itself — they are acts, not bookkeeping. `clause-exec` alone takes a command after its `절=` field; the gate runs that command and writes its result row:
 
 ```
 act --kind segment    -- 상태=<…> 워크트리=<path> 선행=<세그먼트 id CSV>|없음 '선언 파일 집합=<CSV>' [브랜치=<세그먼트 브랜치>] ['리뷰 정책=<선리뷰후머지|선머지후리뷰|리뷰없음>']
@@ -302,9 +302,9 @@ act --kind obligation-drop -- 동일성=<problem 행의 동일성> 근거=<원�
 
 **A segment planned with `--from-declaration` takes no `선언 파일 집합` on any later row either.** The gate writes that set on the planning row and again on a re-declaration row after a re-convergence moves it; a value you pass anyway is replaced with the gate's and leaves a warning. A segment planned without a declaration still carries the set you pass on its planning row.
 
-**A `clause-exec` runs in a tree the gate checks out for it, at a commit the gate fixes from the ledger.** When the clause's `문면` points at the change a segment added, pass `트리=<that segment id>`; for the merged code or the base, pass none. A segment brought in from an earlier run that already landed may be named too: the gate runs in the tree it takes with no segment named (the last merge, the execution worktree or the base) and refuses with 3 when that tree lacks the segment's merge commit. Call it in the foreground, never in the background: the gate cuts it at 540 seconds unless it carries `분리=예` (`references/termination.md`).
+**A `clause-exec` runs in a tree the gate checks out for it, at a commit the gate fixes from the ledger.** When the clause's `문면` points at the change a segment added, pass `트리=<that segment id>`; for the merged code or the base, pass none. A landed segment from an earlier run may be named too: the gate runs in the tree it takes with no segment named (the last merge, the execution worktree or the base) and refuses with 3 when that tree lacks the segment's merge commit. Call it in the foreground, never in the background: the gate cuts it at 540 seconds unless it carries `분리=예` (`references/termination.md`).
 
-**The rest of this section — the evidence each clause state carries, the order that settles the clauses before done, posting a review a clause asks for, a clause the gate settles from CI checks (`근거 처분` `"CI 결과"`, never run locally), a clause that asks for an execution and the evidence request — is in `references/termination.md`**, read on its row's entry condition in 「Branch procedures read on entry」.
+**The rest of this section — the evidence each clause state carries, the settling order before done, posting a clause's review, a `"CI 결과"` clause, a clause that asks for an execution and the evidence request — is in `references/termination.md`**, read on its row's entry condition in 「Branch procedures read on entry」.
 
 ## Ending your shift
 
