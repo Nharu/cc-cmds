@@ -4220,12 +4220,17 @@ gate_device_act_start() {
   # gate_device_act_start <argv...> — the position (from 1) of the word the
   # device act starts at once its launchers are peeled, for `"${@:<n>}"`.
   # 1 when there is no launcher or its spelling cannot be read: the argv is
-  # then read as it stands, which grades no launcher as a device tool.
+  # then read as it stands, which grades no launcher as a device tool. The
+  # position is left in GATE_DEVICE_ACT_START too, for a caller on every act's
+  # path that reads it without a command substitution's process.
   local n
+  GATE_DEVICE_ACT_START=1
   n=$(gate_device_peel_argc "$@")
-  case "$n" in ''|*[!0-9]*) printf '1'; return 0 ;; esac
-  if [ "$n" -lt 1 ] || [ "$n" -gt "$#" ]; then printf '1'; return 0; fi
-  printf '%s' "$(( $# - n + 1 ))"
+  case "$n" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$n" -ge 1 ] && [ "$n" -le "$#" ]; then GATE_DEVICE_ACT_START=$(( $# - n + 1 )); fi ;;
+  esac
+  printf '%s' "$GATE_DEVICE_ACT_START"
 }
 
 gate_device_tool_act() {
@@ -4650,7 +4655,8 @@ gate_run_device_aware() {
   local -a hq=()
   gate_hostq_prefix "$@"
   hq=(${GATE_HOSTQ_PREFIX[@]+"${GATE_HOSTQ_PREFIX[@]}"})
-  s=$(gate_device_act_start "$@")
+  gate_device_act_start "$@" >/dev/null
+  s=$GATE_DEVICE_ACT_START
   if [ "$(gate_device_act_kind "${@:$s}")" != create ]; then
     gate_run_readonly ${hq[@]+"${hq[@]}"} "$@" || rc=$?
     return "$rc"
