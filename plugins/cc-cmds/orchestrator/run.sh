@@ -12606,16 +12606,12 @@ deadline_instant() {
 # with no bound at all. The manifest check refuses such a value before start;
 # this branch is what is left when the read still fails during the run — jq gone
 # from PATH, say — and it must not turn into a night with no bound.
+#
+# Callers read it as `$(deadline_epoch)`, so a test can replace this one
+# function to stand in a deadline; the reading itself is `deadline_epoch_into`.
 deadline_epoch() {
-  local dl u
-  [ -n "$MANIFEST" ] || { printf ''; return 0; }
-  dl=$(manifest_field '인가' '벽시계 마감')
-  [ -n "$dl" ] && [ "$dl" != "없음" ] || { printf ''; return 0; }
-  u=$(deadline_instant "$dl")
-  if [ -z "$u" ]; then
-    warn "벽시계 마감을 시각으로 읽지 못했습니다 ($dl) — 마감이 지난 것으로 다룹니다"
-    printf '0'; return 0
-  fi
+  local u
+  deadline_epoch_into u
   printf '%s' "$u"
 }
 
@@ -12798,7 +12794,7 @@ wait_past_deadline() {
   # at <ready-at> cannot finish inside the deadline. A run with no deadline never
   # parks on this; an unreadable one reads as epoch 0 and always does.
   local ready="$1" e="$2" d
-  deadline_epoch_into d
+  d=$(deadline_epoch)
   [ -n "$d" ] || return 1
   [ $(( ready + e )) -gt "$d" ]
 }
@@ -12817,7 +12813,7 @@ wait_request_deadline_into() {
   # wait_request_deadline_into <out-var> <kind> — `wait_request_deadline`,
   # assigned instead of printed.
   local __wrd_d __wrd_e
-  deadline_epoch_into __wrd_d
+  __wrd_d=$(deadline_epoch)
   if [ -z "$__wrd_d" ]; then printf -v "$1" '%s' 'null'; return 0; fi
   stage_expected_duration_into __wrd_e "${2:-}"
   printf -v "$1" '{"deadline_epoch":%s,"expected_duration_s":%s}' "$__wrd_d" "$__wrd_e"
@@ -13223,7 +13219,7 @@ stage_wait_loop() {
     wait_ready_at_into ready "$upto" "$now"
     stage_expected_duration_into e "$kind"
     if wait_past_deadline "$ready" "$e"; then
-      deadline_epoch_into d
+      d=$(deadline_epoch)
       basis="계보=$lin ready_at=$(wait_epoch_iso "$ready") 예상 소요=${e}초 마감=$(wait_epoch_iso "$d")"
       "$dl" "$(wait_epoch_iso "$ready")" "$basis" "$WAIT_LOOP_DEADLINE_RECOVERY" "$e"
       wait_drop "$m"; return 2
@@ -13237,7 +13233,7 @@ stage_wait_loop() {
       ''|*[!0-9]*) ;;
       *) t=$(( upto - now )); if [ "$t" -gt 0 ] && [ "$t" -lt "$slp" ]; then slp=$t; fi ;;
     esac
-    deadline_epoch_into d
+    d=$(deadline_epoch)
     if [ -n "$d" ]; then
       t=$(( d - e - now )); if [ "$t" -gt 0 ] && [ "$t" -lt "$slp" ]; then slp=$t; fi
     fi
