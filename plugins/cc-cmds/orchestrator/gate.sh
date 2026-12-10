@@ -32264,12 +32264,18 @@ gate_clause_landing_alias() {
   # declaration is what places it. Prints the alias and returns 0; returns 2
   # when the declared `레포` names no target of this run (the merge is another
   # repository's), and 1 when nothing places it.
-  local seg=$1 a slug
+  #
+  # Callers read ledger rows from standard input in a loop, so the declaration
+  # is read only from a readable document and never from standard input: awk
+  # given an empty path reads standard input and would swallow the rows left.
+  local seg=$1 a slug=''
   a=$(gate_rows '자율 승인' | gate_rows_field_eq '세그먼트' "$seg" | gate_rows_field_values '대상' \
         | awk 'NF && $0 != "-" { v = $0 } END { print v }')
   if [ -n "$a" ]; then printf '%s' "$a"; return 0; fi
-  slug=$(slice_field "${DOC:-}" "$seg" '레포' 2>/dev/null | tr -d '`' \
-           | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || slug=''
+  if [ -n "${DOC:-}" ] && [ -r "$DOC" ]; then
+    slug=$(slice_field "$DOC" "$seg" '레포' 2>/dev/null </dev/null | tr -d '`' \
+             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || slug=''
+  fi
   if [ -n "$slug" ]; then
     a=$(alias_for_slug "$slug" 2>/dev/null) || return 2
     [ -n "$a" ] || return 2

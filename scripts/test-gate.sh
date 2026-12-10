@@ -43486,6 +43486,10 @@ check "34qc: 선언이 이 대상에 놓은 들여온 착지는 세고 대상 �
 qc_s=$(hw_in gate_clause_landings infra 2>/dev/null)
 check "34qc: 선언이 놓지 못한 들여온 착지는 대상 미상 으로 낸다" \
   "$(printf '%s\n' "$qc_s" | awk -F '\t' '$1 ~ /^7777/ { print $2 }')" "대상 미상"
+# The declaration read for an unplaced landing does not eat the ledger rows
+# after it: with no document to read, the later imported row is listed too.
+check "34qc: 놓지 못한 착지 뒤의 원장 행도 착지 목록에 남는다" \
+  "$(printf '%s\n' "$qc_s" | awk -F '\t' '$1 ~ /^8888/ { print $2 }')" "대상 미상"
 unset qc_decl
 
 unset -f gh hw_slugless qc_calls qc_view qc_checks qc_land qc_met qc_no qc_ask qc_ansline qc_c
