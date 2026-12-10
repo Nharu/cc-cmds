@@ -46693,7 +46693,7 @@ grep -qF -- '대상 적용 정지' "$FX_SHIFT" || fx_miss="$fx_miss 정지 문�
 check "34o-2: 교대 스킬이 대상 정지 목록을 읽고 그 세그먼트를 건너뛴다" "${fx_miss:-없음}" "없음"
 
 # --- 34o. 답 라우팅의 문면 — 게이트의 경로 id 와 기록의 고정 문자열이 읽는 쪽 문서에 있다 ---
-# --- section: 34o | group: base | covers: act | anchors: 34o: 교대 스킬이 게이트의 경로 id 를 모두 이름 댄다, 34o: 기록을 쓰는 스킬이 게이트가 경로를 가르는 문자열을 싣는다, 34o: 감사 스킬이 범위 재감사의 문면 아홉을 싣는다, 34o: 교대 스킬과 리드 사본이 재감사의 키당 상한 문장을 싣는다, 34o: 교대 스킬과 리드 사본에 키당·기록당 한 번 문장이 없다, 34o: 좌석 문면이 라우팅 불가 거절의 두 줄을 싣는다, 34o: 교대 스킬에 단계의 뒤 파견이 라우팅 막힘을 푼다는 문장이 없다 ---
+# --- section: 34o | group: base | covers: act | anchors: 34o: 교대 스킬이 게이트의 경로 id 를 모두 이름 댄다, 34o: 교대 스킬의 라우팅 표가 CI 두 경로를 12번 항목으로 보낸다, 34o: 기록을 쓰는 스킬이 게이트가 경로를 가르는 문자열을 싣는다, 34o: 감사 스킬이 범위 재감사의 문면 아홉을 싣는다, 34o: 교대 스킬과 리드 사본이 재감사의 키당 상한 문장을 싣는다, 34o: 교대 스킬과 리드 사본에 키당·기록당 한 번 문장이 없다, 34o: 좌석 문면이 라우팅 불가 거절의 두 줄을 싣는다, 34o: 교대 스킬에 단계의 뒤 파견이 라우팅 막힘을 푼다는 문장이 없다 ---
 #
 # THE GATE DECIDES THE ROUTE, AND THREE DOCUMENTS HAVE TO AGREE WITH IT. The
 # shift maps each route id to its item, the stage skills write the literal the
@@ -46714,8 +46714,16 @@ for rp_id in $rp_ids; do
   rp_n=$((rp_n + 1))
   grep -qF -- "| \`$rp_id\` |" "$RP_SHIFT" || rp_miss="$rp_miss $rp_id"
 done
-check "34o: 게이트 선언에서 경로 id 열여섯을 읽는다 (아래가 공허하지 않다)" "$rp_n" "16"
+check "34o: 게이트 선언에서 경로 id 열여덟을 읽는다 (아래가 공허하지 않다)" "$rp_n" "18"
 check "34o: 교대 스킬이 게이트의 경로 id 를 모두 이름 댄다" "${rp_miss:-없음}" "없음"
+# 답이 연 CI 회차와 실패 수용의 두 경로는 스테이지를 띄우지 않으므로, 교대의 라우팅 표가 두
+# id 를 같은 항목으로 보내고 그 항목이 세그먼트의 `다음` 을 다시 읽는다고 적어야 한다.
+rp_ci=''
+for rp_id in CI-전체재실행 CI-실패수용; do
+  grep -qF -- "| \`$rp_id\` | 12 |" "$RP_SHIFT" || rp_ci="$rp_ci[$rp_id 표]"
+  grep -qF -- "**\`$rp_id\`** → \`다음\` reads" "$RP_SHIFT" || rp_ci="$rp_ci[$rp_id 항목]"
+done
+check "34o: 교대 스킬의 라우팅 표가 CI 두 경로를 12번 항목으로 보낸다" "${rp_ci:-없음}" "없음"
 rp_lits=0
 grep -qF -- '`**스텝**: Step 6 조정 패스 — CFI-3b 종합 질문`' "$RP_SKILLS/design-audit-unattended/SKILL.md" && rp_lits=$((rp_lits + 1))
 grep -qF -- 'CFI-U3 BT-STOP' "$RP_SKILLS/implement-unattended/SKILL.md" && rp_lits=$((rp_lits + 1))
@@ -55519,7 +55527,7 @@ cb60_act
 check "60b: 재실행 행위가 rc 0 이다" "$rc|$(sa_field "$(cb60_last blocked)" 관측)" "0|"
 cb60_req=$( { grep '^- `CI 처분` ' "$SA_LEDGER" || true; } | awk '/상태=요청/ { r = NR } /상태=수락/ { a = NR } END { print (r && a && r < a) ? "요청<수락" : "r=" r " a=" a }')
 check "60b: 재실행 act 는 요청 행 뒤에 POST 를 하나 내고 수락 행을 쓴다" \
-  "$(cb60_posts)|$( { grep -c "^api -X POST -i repos/$CB60_SLUG/actions/runs/777/rerun-failed-jobs\$" "$CB60_S/gh.log" || true; } )|$( { grep -c 'run rerun' "$CB60_S/gh.log" || true; } )|$cb60_req" \
+  "$(cb60_posts)|$( { grep -c "^api -X POST -i repos/$CB60_SLUG/actions/runs/777/rerun\$" "$CB60_S/gh.log" || true; } )|$( { grep -c 'run rerun' "$CB60_S/gh.log" || true; } )|$cb60_req" \
   "1|1|0|요청<수락"
 cb60_acc=$(cb60_last 'CI 처분')
 check "60b: 수락 행이 회차 1·실행 777·같은 head 를 싣는다" \
@@ -55661,7 +55669,8 @@ cb60_head
 # C3 — 부적격 실행은 POST 없이 park 한다 ----------------------------------------------
 cb60_fail_inel=""; cb60_fail_dup=""; cb60_fail_post=""; cb60_seen=""
 cb60_new "CI 재실행 — 식별자"
-for cb60_id in workflow:gate workflow:gate.yml workflow:4242 "branch:SEGBR" argv:rerun-failed-jobs; do
+# `argv:rerun-failed-jobs` 는 실행 전체 재실행으로 바뀐 POST 경로에서도 막아야 하는 옛 식별자다.
+for cb60_id in workflow:gate workflow:gate.yml workflow:4242 "branch:SEGBR" argv:rerun-failed-jobs argv:rerun; do
   cb60_v=$cb60_id; [ "$cb60_id" = "branch:SEGBR" ] && cb60_v="branch:$SA_SEGBR"
   cb60_tgt "배포트리거 식별자=$cb60_v"
   cb60_again
@@ -56114,7 +56123,7 @@ check "60b: 재실행 POST 의 자격 증명 환경이 읽기 전용이고 GH_RE
   "$cb60_r11_rc|$cb60_epost" "0|GH_TOKEN=fixture|GITHUB_TOKEN=|GH_CONFIG_DIR=$SA_RUN/gh-ro|GH_REPO=unset|GH_HOST=unset"
 check "60b: 머지 PUT 의 자격 증명 환경이 재실행 POST 와 같다" "$cb60_eput" "${cb60_epost%%|GH_REPO=*}"
 check "60b: 재실행 POST 의 argv 가 대상 슬러그를 명시한다" \
-  "$( { grep -c "^api -X POST -i repos/$CB60_SLUG/actions/runs/777/rerun-failed-jobs\$" "$CB60_S/gh.log" || true; } )" "1"
+  "$( { grep -c "^api -X POST -i repos/$CB60_SLUG/actions/runs/777/rerun\$" "$CB60_S/gh.log" || true; } )" "1"
 cb60_foot
 
 # ---------------------------------------------------------------------------
@@ -56158,7 +56167,7 @@ check "60b-4: 도달 거부 정지의 사람 재시도 답을 게이트가 회�
 cb64_nb=$(cb60_n blocked); cb64_np=$(cb60_posts); cb64_nr=$(cb60_n 'CI 처분')
 cb60_act
 check "60b-4: 사람의 재시도 답 뒤 같은 재실행 행위는 POST 없이 사람 회차의 요청·수락 행을 쓴다" \
-  "$rc|$(( $(cb60_n blocked) - cb64_nb ))|$(( $(cb60_posts) - cb64_np ))|$( { grep -c 'rerun-failed-jobs' "$CB60_S/gh.log" || true; } )|$(( $(cb60_n 'CI 처분') - cb64_nr ))|$(cb64_pair)" \
+  "$rc|$(( $(cb60_n blocked) - cb64_nb ))|$(( $(cb60_posts) - cb64_np ))|$( { grep -c 'actions/runs/777/rerun' "$CB60_S/gh.log" || true; } )|$(( $(cb60_n 'CI 처분') - cb64_nr ))|$(cb64_pair)" \
   "0|0|0|0|2|요청>수락|1|-|-|사람,사람|중단 답 줄 $cb64_l,중단 답 줄 $cb64_l"
 cb64_nr=$(cb60_n 'CI 처분')
 cb60_act
@@ -56287,6 +56296,243 @@ cb65_new "CI 수정 — 크래시"
 cb65_sr 크래시 2 "$D65"
 cb65_fix plan; cb65_r1=$rc
 check "60b-5: 크래시로 끝난 CI 수정은 같은 head 로 다시 파견된다" "$(cb60_next)|$cb65_r1" "CI 수정|0"
+cb60_foot
+
+# ---------------------------------------------------------------------------
+# 60b-8. CI 수정 원인 밖 기록의 네 답과 병합 거절의 CI 답 — 답이 연 회차, 실패 수용, 상한
+# --- section: 60b-8 | group: sa | covers: act, snapshot, halt-answer, shift-halt, gate_halt_answer_route, gate_ci_next, gate_ci_answer_rerun, gate_ci_unattended_rounds, gate_ci_failure_accepted, gate_check_merge_checks, gate_halt_auto_answer_admit, gate_person_halts, gate_shift_halt_options, gate_halt_answer_superseded, gate_ci_accept_answer_open, gate_decl_cause_path_ok, gate_decl_allowed_causes, gate_segment_allow_cause | anchors: 60b-8: 같은 기록에 실패 수용 뒤 준 실행 전체 다시 돌리기 답이 머지 대신 회차를 열고 머지는 거절된다, 60b-8: 같은 기록에 두 번 준 재실행 답은 마지막 하나만 회차를 연다, 60b-8: 원인 경로 검증기는 디렉터리·글롭·공백·표지 값을 거절하고 워크트리에서는 일반 파일 하나만 받는다, 60b-8: 원인 경로가 디렉터리인 기록의 선언 밖 수정 허용 답은 받혀도 선언을 넓히지 않는다, 60b-8: 원인 밖 기록의 네 라벨이 각자의 경로로 받힌다, 60b-8: 좌석의 네 답은 모두 받히지 않는다, 60b-8: 사람의 실행 전체 다시 돌리기 답이 상한 너머 회차를 연다, 60b-8: 답이 연 회차의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다, 60b-8: 사람의 실패 수용 뒤 같은 tip 의 머지가 통과하고 수용하지 않은 체크의 실패는 거절된다, 60b-8: head 가 움직인 원인 밖 기록은 답을 받지 않고 대기 목록에서 빠진다, 60b-8: CI 값의 병합 거절 기록만 셋째 선택지를 갖는다, 60b-8: L6 회차가 열린 head 에서 좌석의 재시도는 자동 답 단계에서 거절된다, 60b-8: 사람 회차만 받은 head 에서 좌석의 재시도가 회차를 열고 수가 1 이 된다 ---
+#
+# 60b-5 처럼 회차 1 의 실패에서 CI 수정 행위를 지난 뒤 그 스테이지가 원인 밖 기록을 쓰고 멈춘
+# 꼴을 원장과 기록 파일로 심는다. 기록의 이름은 실제 런처럼 `<세그먼트>#<실행 버전>` 이라
+# 대기 목록의 키가 세그먼트다. 답은 게이트의 `halt-answer` 로 쓰고, 병합 거절 기록은 교대의
+# `shift-halt` 행위로 쓴다. 헬퍼는 모두 이 절 안에 있다.
+# ---------------------------------------------------------------------------
+cb60_head
+CB68_ENV_ID='배포트리거 식별자=workflow:gate'
+cb68_new() {  # cb68_new <라벨> [원인 경로] — 회차 1 의 실패, 같은 head 의 CI 수정, 그 스테이지의 원인 밖 기록
+  cb60_new "$1"
+  cb60_act
+  cb60_line 실패 1 0
+  cb60_impl act "/cc-cmds:implement-unattended \"세그먼트 CK · CI 수정: $CK60_SHA\""
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=CK | 종류=implement | 종료 코드=0 | 실행 버전=3 | 세션 id=sess-ci-3 | 부모=router-1 | 종단 부류=의도된 park | 실패 서명=implement/의도된 park/CK#3/%s\n' \
+    "${CK60_SHA:0:8}" >> "$SA_LEDGER"
+  CB68_REC="$SA_RUN/halt/CK#3.md"
+  mkdir -p "$SA_RUN/halt"
+  {
+    printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=CK#3; run=%s -->\n' "$SA_ID"
+    printf '**중단 시각**: 2026-12-08T00:00:00Z\n**스킬**: implement-unattended\n'
+    printf '**스텝**: CI 수정 원인 밖 — 체크 gate 의 원인이 선언 밖 파일에 있다\n**분류**: precondition-failed\n'
+    printf '**CI 수정 head**: %s\n**원인 경로**: %s\n' "$CK60_SHA" "${2:-other.txt}"
+    printf '**관측 상세**: 실행 777 의 잡 로그\n**질문 문면**: 체크 gate 가 other.txt 의 오류로 실패했다\n**선택지**:\n'
+    printf '%s\n' '- `실행 전체 다시 돌리기` — 실행 전체를 다시 돌린다' '- `선언 밖 수정 허용` — other.txt 를 고친다' \
+      '- `실패 수용 후 머지` — 실패한 채로 머지한다' '- `세그먼트 park` — 세그먼트를 내려놓는다'
+    printf '**추천**: (없음) — 원인이 세그먼트와 무관한지와 이 세그먼트에서 고칠지는 사람만 압니다\n**추천 근거**: (없음)\n'
+    printf '**선택지 리스크**: `실행 전체 다시 돌리기` — a / `선언 밖 수정 허용` — b / `실패 수용 후 머지` — c / `세그먼트 park` — d\n'
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$CB68_REC"
+}
+cb68_ans() {  # cb68_ans <기록> <선택지> [답한 주체] — 세그먼트 CK 의 기록에 준 답 하나
+  sag act --manifest "$SA_MANIFEST" --kind halt-answer --target main --segment CK --cutpoint 커밋 \
+      --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 답" \
+      -- "중단 기록=$1" "선택지=$2" "답한 주체=${3:-사람}" '근거=픽스처가 고름'
+}
+cb68_snap() {  # cb68_snap <jq 필터> — 스냅숏에 필터를 건 값
+  ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) | jq -r "$1"
+}
+cb68_route() { cb68_snap "[.answered_halts[] | select(.record == \"$1\") | .route] | last // \"\""; }
+cb68_open() { cb68_snap "[.answered_halts[] | select(.record == \"$1\")] | length"; }
+cb68_wait() { cb68_snap '[.awaiting_halts[] | select(.["기록"] == "halt/CK#3.md") | .["키"]] | join(",")'; }
+cb68_in() {  # cb68_in <함수> <인자>… — 새로 소싱한 게이트에서 픽스처 원장·런 디렉터리로 부른다
+  ( cd "$SA_WT" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; RUN_DIR="$2"; LEDGER="$3"; MANIFEST="$4"; shift 4; "$@"' \
+      _ "$GATE" "$SA_RUN" "$SA_LEDGER" "$SA_MANIFEST" "$@" )
+}
+cb68_pair() {  # 마지막 CI 처분 두 행의 상태·회차·실행 주체·근거
+  local cl r1 r2; cl=$( { grep '^- `CI 처분` ' "$SA_LEDGER" || true; } | tail -2)
+  r1=$(printf '%s\n' "$cl" | sed -n 1p); r2=$(printf '%s\n' "$cl" | sed -n 2p)
+  printf '%s>%s|%s|%s,%s|%s,%s' "$(sa_field "$r1" 상태)" "$(sa_field "$r2" 상태)" "$(sa_field "$r2" 회차)" \
+    "$(sa_field "$r1" '실행 주체')" "$(sa_field "$r2" '실행 주체')" "$(sa_field "$r1" 근거)" "$(sa_field "$r2" 근거)"
+}
+cb68_round2() {  # 실행 777 의 시도 2 가 실패한 화면 — 답이 연 회차의 재실행이 다시 적격하다
+  rm -f "$CB60_S/posted"
+  cb60_checks pre fail 777 2; cb60_checks post pending 777 3
+  cb60_run 777 '' '.run_attempt = 2'; cb60_run 777 post '.run_attempt = 3'
+}
+cb68_shalt() {  # cb68_shalt — 세그먼트 CK 의 병합 거절 교대 정지. 기록 경로를 찍는다
+  CC_PIPELINE_SHIFT_ID="$SA_ID#1" CC_PIPELINE_STAGE_ID='' CC_PIPELINE_SEGMENT='' \
+    sag act --manifest "$SA_MANIFEST" --kind shift-halt --target main --segment CK --cutpoint 커밋 \
+      --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 교대 정지" \
+      -- '자리=병합 거절' '질문=병합 거절을 어떻게 할까?' '관측=CI 가 다시 실패했다'
+  sa_field "$(cb60_last blocked)" '중단 기록'
+}
+cb68_ln() {  # 원장의 마지막 `중단 답` 행 번호
+  { grep -n '^- `중단 답` ' "$SA_LEDGER" || true; } | tail -1 | cut -d: -f1
+}
+cb68_has() { if grep -qF -- "$2" "$1" 2>/dev/null; then printf 있음; else printf 없음; fi; }
+
+# 원인 밖 기록 — 대기, 좌석의 답, 사람의 네 답 -------------------------------------------
+cb68_new "CI 수정 원인 밖 — 네 라벨"
+check "60b-8: 원인 밖 기록에 멈춘 세그먼트는 CI 수정 중단 이고 그 기록이 세그먼트 키로 답을 기다린다" \
+  "$(cb60_next)|$(cb68_wait)" "CI 수정 중단|CK"
+cb68_n0=$(cb60_n '중단 답'); cb68_f=''
+for cb68_l in '실행 전체 다시 돌리기' '선언 밖 수정 허용' '실패 수용 후 머지' '세그먼트 park'; do
+  CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 cb68_ans "$CB68_REC" "$cb68_l" 좌석
+  [ "$rc" != 0 ] || cb68_f="$cb68_f[$cb68_l 받힘]"
+done
+check "60b-8: 좌석의 네 답은 모두 받히지 않는다" "${cb68_f:-없음}|$(( $(cb60_n '중단 답') - cb68_n0 ))" "없음|0"
+cb68_got=''
+# 원인 경로는 세그먼트 워크트리의 일반 파일이어야 선언이 넓어진다 — 그 답 동안만 둔다.
+printf 'o\n' > "$SA_SEGWT/other.txt"
+for cb68_l in '실행 전체 다시 돌리기' '세그먼트 park' '선언 밖 수정 허용' '실패 수용 후 머지'; do
+  cb68_ans "$CB68_REC" "$cb68_l"
+  cb68_got="$cb68_got$rc:$(cb68_route "$CB68_REC");"
+done
+rm -f "$SA_SEGWT/other.txt"
+check "60b-8: 원인 밖 기록의 네 라벨이 각자의 경로로 받힌다" "$cb68_got" \
+  "0:CI-전체재실행;0:원인-보류;0:재부착;0:CI-실패수용;"
+check "60b-8: 네 라벨을 차례로 받은 기록은 마지막 답인 실패 수용이 정해 다음이 머지이고 앞선 재실행 답은 회차를 열지 않는다" \
+  "$(cb60_next)|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")" "머지|"
+cb68_acc=$(cb60_last '중단 답')
+check "60b-8: 실패 수용 답이 수용 head 와 수용 체크를 싣는다" \
+  "$(sa_field "$cb68_acc" 라우팅)|$(sa_field "$cb68_acc" '수용 head')|$(sa_field "$cb68_acc" '수용 체크')" \
+  "CI-실패수용|$CK60_SHA|gate"
+cb68_seg=$( { grep '^- `segment` .*| id=CK ' "$SA_LEDGER" || true; } | tail -1)
+case "$(sa_field "$cb68_seg" '선언 파일 집합')|$(sa_field "$cb68_seg" 재선언)" in
+  *other.txt*'|중단 답 줄 '[0-9]*) ok "60b-8: 선언 밖 수정 허용 답이 원인 경로를 더한 선언 파일 집합으로 세그먼트 행을 다시 쓴다" ;;
+  *) bad "60b-8: 선언 밖 수정 허용 답이 원인 경로를 더한 선언 파일 집합으로 세그먼트 행을 다시 쓴다" "$cb68_seg" ;;
+esac
+
+# 사람의 실행 전체 다시 돌리기 — 상한(1) 을 이미 쓴 head 에서 회차 2 를 연다 -----------------
+cb68_new "CI 수정 원인 밖 — 실행 전체 다시 돌리기"
+cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'; cb68_al=$(cb68_ln)
+check "60b-8: 사람의 실행 전체 다시 돌리기 답이 상한 너머 회차를 연다" \
+  "$rc|$(cb60_next)|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")" "0|CI 재실행|$cb68_al"
+cb68_round2
+cb68_np=$(cb60_posts)
+cb60_act
+check "60b-8: 답이 연 회차의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다" \
+  "$rc|$(( $(cb60_posts) - cb68_np ))|$( { grep -c "^api -X POST -i repos/$CB60_SLUG/actions/runs/777/rerun\$" "$CB60_S/gh.log" || true; } )|$(cb68_pair)" \
+  "0|1|2|요청>수락|2|,|중단 답 줄 $cb68_al,중단 답 줄 $cb68_al"
+check "60b-8: 그 회차가 답을 쓰고 사람 답이 연 회차는 사람 없이 연 회차 수에 들지 않는다" \
+  "$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")|$(cb68_open "$CB68_REC")|$(cb68_in gate_ci_unattended_rounds CK "$CK60_SHA")" "|0|1"
+cb60_line 실패 2 0
+cb68_n1=$(cb60_next)
+cb60_line 통과 2 0 -
+check "60b-8: 답이 연 회차의 실패는 CI 수정 이고 통과는 머지 다" "$cb68_n1|$(cb60_next)" "CI 수정|머지"
+
+# 사람의 실패 수용 — 같은 tip 의 같은 실패만 머지한다 -------------------------------------
+cb68_new "CI 수정 원인 밖 — 실패 수용"
+cb68_ans "$CB68_REC" '실패 수용 후 머지'
+check "60b-8: 실패 수용 답 뒤 다음은 머지 다" "$rc|$(cb60_next)" "0|머지"
+cb60_line 실패 1 0 'gate, lint'
+cb68_nx=$(cb60_next)
+sa_merge CK; cb68_r1=$rc
+cb60_line 실패 1 0
+sa_merge CK
+check "60b-8: 사람의 실패 수용 뒤 같은 tip 의 머지가 통과하고 수용하지 않은 체크의 실패는 거절된다" \
+  "$cb68_nx|$cb68_r1|$rc|$(git --git-dir="$SA_REMOTE" rev-parse "$SA_BASE" 2>/dev/null)" "CI 수정|3|0|$CK60_SHA"
+
+# 같은 기록의 마지막 답이 정한다 — 실패 수용 뒤의 실행 전체 다시 돌리기, 두 번 준 재실행 답 ------------
+cb68_new "CI 수정 원인 밖 — 수용 뒤 재실행 답"
+cb68_ans "$CB68_REC" '실패 수용 후 머지'; cb68_r1=$rc; cb68_acl=$(cb68_ln)
+cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'; cb68_r2=$rc; cb68_al=$(cb68_ln)
+cb68_nx=$(cb60_next)
+sa_merge CK
+check "60b-8: 같은 기록에 실패 수용 뒤 준 실행 전체 다시 돌리기 답이 머지 대신 회차를 열고 머지는 거절된다" \
+  "$cb68_r1|$cb68_r2|$cb68_nx|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")|$rc" "0|0|CI 재실행|$cb68_al|3"
+cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'; cb68_a2=$(cb68_ln); cb68_r2=$rc
+cb68_o2=$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")
+# 마지막 답이 연 회차가 끝난 꼴 — 그 답을 근거로 실은 요청 행. 앞선 재실행 답이 둘째 회차를 열면 안 된다.
+printf -- '- `CI 처분` | 세그먼트=CK | head sha=%s | 처분=재실행 | 상태=요청 | 회차=2 | 근거=중단 답 줄 %s\n' \
+  "$CK60_SHA" "$cb68_a2" >> "$SA_LEDGER"
+check "60b-8: 같은 기록에 두 번 준 재실행 답은 마지막 하나만 회차를 연다" \
+  "$cb68_r2|$cb68_o2|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")|$(cb68_in gate_halt_answer_superseded CK)" \
+  "0|$cb68_a2|| $cb68_acl $cb68_al "
+
+# 원인 경로 — 파일 하나보다 넓은 값은 선언을 넓히지 않는다 ----------------------------------------
+cb68_vp=''
+for cb68_p in '.github/workflows/' 'a/*' 'a?b' 'a[1]' 'x (전체: /abs/file)' 'a b' '/abs' '../x' 'a//b' 'a,b'; do
+  if cb68_in gate_decl_cause_path_ok "$cb68_p"; then cb68_vp="$cb68_vp[$cb68_p]"; fi
+done
+cb68_wv=''
+ln -s work.txt "$SA_SEGWT/cb68-lnk"
+for cb68_p in work.txt .github w nope.txt cb68-lnk; do
+  if cb68_in gate_decl_cause_path_ok "$cb68_p" "$SA_SEGWT"; then cb68_wv="${cb68_wv}1"; else cb68_wv="${cb68_wv}0"; fi
+done
+rm -f "$SA_SEGWT/cb68-lnk"
+check "60b-8: 원인 경로 검증기는 디렉터리·글롭·공백·표지 값을 거절하고 워크트리에서는 일반 파일 하나만 받는다" \
+  "${cb68_vp:-없음}|$cb68_wv" "없음|10000"
+cb68_new "CI 수정 원인 밖 — 디렉터리 원인" '.github'
+cb68_sn0=$( { grep -c '^- `segment` .*| id=CK ' "$SA_LEDGER" || true; } )
+cb68_ans "$CB68_REC" '선언 밖 수정 허용'
+check "60b-8: 원인 경로가 디렉터리인 기록의 선언 밖 수정 허용 답은 받혀도 선언을 넓히지 않는다" \
+  "$rc|$(( $( { grep -c '^- `segment` .*| id=CK ' "$SA_LEDGER" || true; } ) - cb68_sn0 ))|$(cb68_in gate_decl_allowed_causes CK)" "0|0|"
+
+# 세그먼트 park 답 — 원인-보류 로 park 행이 소비한다 --------------------------------------
+cb68_new "CI 수정 원인 밖 — 세그먼트 park"
+cb68_ans "$CB68_REC" '세그먼트 park'
+cb68_r1=$rc; cb68_rt=$(cb68_route "$CB68_REC")
+sag act --manifest "$SA_MANIFEST" --kind segment --target main --segment CK --cutpoint 커밋 \
+    --snapshot-digest "$(SAH)" --rationale x -- 상태=park 워크트리="$SA_SEGWT" 선행=없음
+check "60b-8: 선택지 있는 원인 밖 기록의 세그먼트 park 답은 원인-보류 로 park 행이 소비한다" \
+  "$cb68_r1|$cb68_rt|$rc|$(cb68_open "$CB68_REC")" "0|원인-보류|0|0"
+
+# head 가 움직인 기록 — 답을 받지 않고 대기 목록에서 빠진다 ----------------------------------
+cb68_new "CI 수정 원인 밖 — head 이동"
+cb60_line 실패 1 0 'gate, lint…(잘림)'
+cb68_ans "$CB68_REC" '실패 수용 후 머지'; cb68_r1=$rc
+( cd "$SA_SEGWT" && printf 'more\n' >> work.txt && git commit -qam '움직임' ) >/dev/null 2>&1
+cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'
+case "$msg" in *'head 가 움직였습니다'*) cb68_m=있음 ;; *) cb68_m="없음: $msg" ;; esac
+check "60b-8: 잘린 실패 체크의 실패 수용은 거절된다" "$cb68_r1" "3"
+check "60b-8: head 가 움직인 원인 밖 기록은 답을 받지 않고 대기 목록에서 빠진다" "$rc|$cb68_m|$(cb68_wait)" "3|있음|"
+
+# 병합 거절 기록 — CI 값에서만 셋째 선택지, L6 회차의 head 에서 좌석의 재시도는 자동 답 단계에서 거절 --
+cb60_new "병합 거절 — CI 기존 실패"
+printf 'gate\tfailure\n' > "$CB60_S/base"
+cb60_act
+cb60_line 실패 1 0
+mkdir -p "$SA_RUN/halt/shift"
+cb68_sr=$(cb68_shalt)
+cb68_ci="$(cb68_has "$cb68_sr" '- `실패 수용 후 머지` — ')|$(cb68_has "$cb68_sr" "**CI 수정 head**: $CK60_SHA")"
+cb68_adm=$(cb68_in gate_halt_auto_answer_admit CK "$cb68_sr" 재시도 2>&1); cb68_ar=$?
+case "$cb68_adm" in *'상한'*) cb68_am=상한 ;; *) cb68_am="문면: $cb68_adm" ;; esac
+check "60b-8: L6 회차가 열린 head 에서 좌석의 재시도는 자동 답 단계에서 거절된다" \
+  "$(cb68_in gate_ci_unattended_rounds CK "$CK60_SHA")|$cb68_ar|$cb68_am" "1|3|상한"
+cb68_ans "$cb68_sr" 재시도; cb68_al=$(cb68_ln)
+check "60b-8: 같은 기록에 대한 사람의 재시도는 회차를 연다" \
+  "$rc|$(cb60_next)|$(cb68_in gate_ci_answer_rerun CK "$CK60_SHA")" "0|CI 재실행|$cb68_al"
+cb68_round2
+printf 'gate\tsuccess\n' > "$CB60_S/base"
+cb60_act
+cb60_line 통과 2 0 -
+sa_merge CK
+check "60b-8: 병합 거절 재시도가 연 새 회차의 통과로 머지가 통과한다" \
+  "$(sa_field "$(cb60_last 'CI 처분')" 근거)|$(cb60_next)|$rc" "중단 답 줄 $cb68_al|머지|0"
+cb60_new "병합 거절 — CI 아닌 다음"
+mkdir -p "$SA_RUN/halt/shift"
+cb68_sn=$(cb68_shalt)
+check "60b-8: CI 값의 병합 거절 기록만 셋째 선택지를 갖는다" \
+  "$cb68_ci|$(cb68_has "$cb68_sn" '- `실패 수용 후 머지` — ')|$(cb68_has "$cb68_sn" '**CI 수정 head**')" "있음|있음|없음|없음"
+
+# 사람 회차만 받은 head — 좌석의 재시도가 회차를 열고 그 수가 1 이 된다 ----------------------
+cb60_new "병합 거절 — 사람 회차만 받은 head"
+cb60_tgt "$CB68_ENV_ID"
+cb60_act
+cb68_hr=$(sb19_cone "$SA_RUN" "$SA_LEDGER" CK '도달 거부' CK-1)
+sb19_ans "$SA_LEDGER" CK "$cb68_hr" 재시도 사람 >/dev/null
+printf 'gate\tfailure\n' > "$CB60_S/base"
+cb60_act
+cb60_tgt ''
+cb60_line 실패 1 0
+cb68_u0=$(cb68_in gate_ci_unattended_rounds CK "$CK60_SHA")
+cb68_sr=$(cb68_shalt)
+cb68_al=$(sb19_ans "$SA_LEDGER" CK "$cb68_sr" 재시도 좌석)
+cb68_nx=$(cb60_next)
+cb68_np=$(cb60_posts)
+cb60_act
+check "60b-8: 사람 회차만 받은 head 에서 좌석의 재시도가 회차를 열고 수가 1 이 된다" \
+  "$cb68_u0|$cb68_nx|$rc|$(( $(cb60_posts) - cb68_np ))|$(sa_field "$(cb60_last 'CI 처분')" 근거)|$(cb68_in gate_ci_unattended_rounds CK "$CK60_SHA")" \
+  "0|CI 재실행|0|1|중단 답 줄 $cb68_al|1"
 cb60_foot
 
 # ---------------------------------------------------------------------------
@@ -78653,14 +78899,22 @@ res106() {  # res106 <앞|뒤> <부류> <등급> <기준> <근거> — 선택 �
   jq -cn --arg t "$t" '{type: "result", subtype: "success", is_error: false, result: $t}'
 }
 sh106() {  # 자리마다 리스크 줄의 라벨 집합과 선택지 라벨 집합을 대조하고 어긋난 자리를 낸다
-  local s o r v bad=''
+  # 병합 거절은 `다음` 이 CI 값일 때 셋째 선택지를 더하므로, 그 자리는 두 `다음` 으로 한 번씩 잰다.
+  local s o r v nx bad=''
   while IFS='|' read -r s _; do
     [ -n "$s" ] || continue
-    o=$(gate_shift_halt_options "$s" | sed -n 's/^- `\([^`]*\)` — .*/\1/p' | LC_ALL=C sort | tr '\n' ',')
-    v=$(gate_shift_halt_risks "$s")
-    r=$(printf '%s\n' "$v" | awk '{ gsub(/ \/ `/, "\n`"); print }' | sed -n 's/^`\([^`]*\)` — .*/\1/p' | LC_ALL=C sort | tr '\n' ',')
-    [ "$o" = "$r" ] || bad="$bad[$s:$o/$r]"
-    case "$v" in *'— 미기재'*) bad="$bad[$s:미기재]" ;; esac
+    for nx in '' 'CI 기존 실패' 'CI 수정 한도'; do
+      [ -z "$nx" ] || [ "$s" = "병합 거절" ] || continue
+      o=$(gate_shift_halt_options "$s" "" "$nx" | sed -n 's/^- `\([^`]*\)` — .*/\1/p' | LC_ALL=C sort | tr '\n' ',')
+      v=$(gate_shift_halt_risks "$s" "" "$nx")
+      r=$(printf '%s\n' "$v" | awk '{ gsub(/ \/ `/, "\n`"); print }' | sed -n 's/^`\([^`]*\)` — .*/\1/p' | LC_ALL=C sort | tr '\n' ',')
+      [ "$o" = "$r" ] || bad="$bad[$s$nx:$o/$r]"
+      case "$v" in *'— 미기재'*) bad="$bad[$s$nx:미기재]" ;; esac
+      case "$s|$nx|$o" in
+        '병합 거절|CI '*) case "$o" in *'실패 수용 후 머지,'*) ;; *) bad="$bad[$s$nx:셋째 선택지 없음]" ;; esac ;;
+        '병합 거절||'*'실패 수용 후 머지'*) bad="$bad[$s:CI 아닌 다음에 셋째 선택지]" ;;
+      esac
+    done
   done <<EOF
 $(gate_shift_halt_site_table)
 EOF

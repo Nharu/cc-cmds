@@ -8,7 +8,7 @@ Overview: this lead runs the discussion of Read `${CLAUDE_SKILL_DIR}/../design/S
 
 ## Control-Flow Invariants
 
-These rules stay near the top. After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
+These rules stay near the top. After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 
 ## Lead read set
 

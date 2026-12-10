@@ -6,7 +6,7 @@ name: design-discuss-unattended
 
 ## Control-Flow Invariants
 
-These rules stay near the top. After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
+These rules stay near the top. After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 
 ## Lead read set
 
@@ -26,7 +26,12 @@ Rows are Read on entering their phase, never before.
 | 합성 | 공통 | `_common/agent-team-protocol.md` | `Paragraph start` | 항목 |
 | 합성 | 공통 | `_common/agent-team-protocol.md` | `` ## Ticked `code` heading `` | `` 끝:`End marker` `` |
 | 합성 | 시트 | `_common/team-cleanup.md` | — | 전체 |
+| 합성 | 공통 | `_common/unresolved-closure.md` | `## 값 고르는 기준` | 절 |
+| 합성 | 공통 | `_common/unresolved-closure.md` | `## 작성자 꼴` | 절 |
+| 워크스루 | 드라이버 | `_common/unresolved-closure.md` | `## 값 고르는 기준` | 절 |
+| 워크스루 | 드라이버 | `_common/unresolved-closure.md` | `## 작성자 꼴` | 절 |
 | 트리거:중단 | 공통 | `_common/agent-team-protocol.md` | `Pipe a \| b line` | 항목 |
+| 트리거:정지기록 | 공통 | `_common/pipeline-sidecar.md` | `` **The ladder record's `**잔여 판정**` line and the scope string that undoes `` | 항목 |
 | 팀원:도메인 | 공통 | `_common/verification.md` | `## 3. Vocabulary` | 본문만 |
 
 ## Workflow

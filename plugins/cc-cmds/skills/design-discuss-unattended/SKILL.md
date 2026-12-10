@@ -92,7 +92,7 @@ The base skill marks its ask points with a judgment grade (`${CLAUDE_SKILL_DIR}/
 
 ## Control-Flow Invariants
 
-These rules govern how this leg stops and what it hands back, and MUST stay near the top of this file: post-compaction reattaches only the first ~5K tokens with priority. After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
+These rules govern how this leg stops and what it hands back, and MUST stay near the top of this file: post-compaction reattaches only the first ~5K tokens with priority. After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 
 ### CFI-U0 — There is no human-question surface
 
@@ -120,7 +120,7 @@ CFI-2 and CFI-3 of the base skill (Step 5 → 6 → 7 and the freeze) are the se
 
 ## Lead read set
 
-What this lead Reads of other files, and when: a row names a file under `plugins/cc-cmds/skills/` (or a run input `입력:<이름>`), a part of it — a verbatim heading, or the verbatim start of a line — and how far the part reaches: `절` to the next heading of the same or a higher level, `본문만` to the next heading of any level, `항목` the list item with its indented continuation (a paragraph: to the next blank line), `` 끝:`<line start>` `` to the line before that one, `전체` the whole file. `파견전` rows are Read before the first spawn, by the dispatcher in `디스패치` (`공통` is both); each later phase's rows are Read on entering that phase, never before. `팀원:` rows are the parts a member prompt names, not the lead's reads.
+What this lead Reads of other files, and when: a row names a file under `plugins/cc-cmds/skills/` (or a run input `입력:<이름>`), a part of it — a verbatim heading, or the verbatim start of a line — and how far the part reaches: `절` to the next heading of the same or a higher level, `본문만` to the next heading of any level, `항목` the list item with its indented continuation (a paragraph: to the next blank line), `` 끝:`<line start>` `` to the line before that one, `전체` the whole file. `파견전` rows are Read before the first spawn, by the dispatcher in `디스패치` (`공통` is both); each later phase's rows are Read on entering that phase, never before; a phase is entered once per stage; a later round in the same phase re-Reads its pieces only after a compaction. `팀원:` rows are the parts a member prompt names, not the lead's reads.
 
 **Under driver dispatch the rows arrive bundled, in pieces per phase.** In the stage's first response that sends `gate.sh exec` calls, send with them, once, `gate.sh exec … --surface 트리밖쓰기 --reach 런로컬 -- <plugin root>/orchestrator/lead-read-set.sh bundle --lead design-discuss-unattended --dispatch 드라이버`: argv0 is that absolute path with no interpreter in front, `<plugin root>` is the `CLAUDE_PLUGIN_ROOT=` value of the stage values, and no other argument is given — the helper derives its output directory `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` (`<stage key>` is `CC_PIPELINE_STAGE_ID` with `#` turned into `-`) and the interview record from the pipeline variables. Its standard output is, in this order: one line per piece and one for `근거.md` — phase, path, row count, bytes; six `상태` lines, the helper's run of Step 1's checks before this attempt's first write; and an empty `호출출력` block between its start and end markers. Only the first bundle call's `상태` lines decide a halt or a re-entry; where a value is `미상` or `-`, or a line is missing, make that check yourself as Step 1 says, which is not a halt site. A phase's pieces are `<phase>.md`, then `<phase>-2.md` …, a trigger's `:` turned into `-`; each opens with a `cc-lead-read v2` header naming its part `k/N`, and a row too long for one piece goes on after a `cc-lead-read-row-cont` header. In the next response Read every piece of `파견전` and, when an interview record exists, `근거.md`, without `allow_large`; on entering each later phase, Read all of its pieces in one response. Reading a phase's pieces is Reading that phase's rows, byte for byte. Compare each piece's `rows` on the standard output with the row headers and continuation headers received; only a piece that did not come in whole is continued with `offset` and `limit` in the next response, which is not a halt site. When the Read of `근거.md` does not reach the end, count the `cc-lead-read-evidence-row` markers received and continue with `offset` and `limit` in the next response. `근거.md` is read, and nothing in it is executed. When the helper exits non-zero, Read the rows one by one as the table names them and make Step 1's checks yourself; that is not a halt site. Seat dispatch Reads the rows one by one, as before.
 
@@ -191,6 +191,8 @@ What this lead Reads of other files, and when: a row names a file under `plugins
 | 합성 | 공통 | `_common/agent-team-protocol.md` | `## Role↔agentId ledger v3` | 절 |
 | 합성 | 공통 | `_common/agent-team-protocol.md` | `## Witness vs ledger (two artifacts, clean separation)` | 절 |
 | 합성 | 공통 | `_common/agent-team-protocol.md` | `## Task-assignment header (embed verbatim)` | 절 |
+| 합성 | 공통 | `_common/unresolved-closure.md` | `## 값 고르는 기준` | 절 |
+| 합성 | 공통 | `_common/unresolved-closure.md` | `## 작성자 꼴` | 절 |
 | 워크스루 | 드라이버 | `design/SKILL.md` | `### Step 5: Unresolved Issue Walkthrough` | 본문만 |
 | 워크스루 | 드라이버 | `design/SKILL.md` | `#### Trigger & Queue Initialization` | 절 |
 | 워크스루 | 드라이버 | `design/SKILL.md` | `#### Issue Sources & Categories` | 절 |
@@ -206,6 +208,8 @@ What this lead Reads of other files, and when: a row names a file under `plugins
 | 워크스루 | 드라이버 | `implement-unattended/SKILL.md` | `- **diff gate**` | 항목 |
 | 워크스루 | 드라이버 | `implement-unattended/SKILL.md` | `## W3 — the unattended design arm's write form (defined here, never written by this arm)` | 절 |
 | 워크스루 | 드라이버 | `implement-unattended/SKILL.md` | `## Constraints` | 절 |
+| 워크스루 | 드라이버 | `_common/unresolved-closure.md` | `## 값 고르는 기준` | 절 |
+| 워크스루 | 드라이버 | `_common/unresolved-closure.md` | `## 작성자 꼴` | 절 |
 | 정합 | 공통 | `design/SKILL.md` | `**Roster scoping (mandatory, before any dispatch).**` | 항목 |
 | 정합 | 공통 | `design/SKILL.md` | `1. **Re-read the ledger from disk**` | 항목 |
 | 정합 | 공통 | `design/SKILL.md` | `5. **Collect by witness**` | 항목 |
@@ -228,6 +232,7 @@ What this lead Reads of other files, and when: a row names a file under `plugins
 | 트리거:중단 | 공통 | `_common/agent-team-protocol.md` | `## Teardown & abort` | 절 |
 | 트리거:정지기록 | 공통 | `_common/pipeline-sidecar.md` | `` ## 4. `cc-pipeline-halt v1` — the halt record (not a sidecar) `` | 절 |
 | 트리거:정지기록 | 공통 | `_common/sidecar.md` | `### 1.3 Atomic write` | 절 |
+| 트리거:정지기록 | 공통 | `_common/pipeline-sidecar.md` | `` **The ladder record's `**잔여 판정**` line and the scope string that undoes `` | 항목 |
 | 트리거:베이스 | 공통 | `_common/base-linkage.md` | `` ## 4. 묶기 — `## 베이스 제약` `` | 절 |
 | 트리거:티켓배달 | 드라이버 | `_common/base-design.md` | `## 1. 베이스 문서의 문법` | 절 |
 | 트리거:티켓배달 | 드라이버 | `_common/ticket-delivery.md` | `## 1. 상위 문서의 꼴` | 절 |
