@@ -17,6 +17,7 @@
 경로	lint	plugins/cc-cmds/skills/**
 경로	lint	plugins/cc-cmds/orchestrator/**
 경로	lint	plugins/cc-cmds/hooks/**
+경로	lint	plugins/cc-cmds/hostq/**
 경로	lint	scripts/**
 경로	lint	tests/fixtures/**
 경로	lint	README.md

@@ -1,0 +1,5 @@
+# Host queue declarations for this repository: commands the default list does
+# not catch, and commands it should leave alone.
+queued bash scripts/test-*.sh*
+queued make run/*
+exclude bash scripts/test-gate.sh --list*

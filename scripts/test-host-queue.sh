@@ -1,0 +1,529 @@
+#!/usr/bin/env bash
+# Test driver for the host queue: plugins/cc-cmds/hostq/classify.sh,
+# hostq.sh, the two runner hooks and install-runner-hooks.sh.
+#
+# Every case runs against a store of its own under a temporary directory, with
+# HOME and the XDG directories moved there too, so no queue, setting or runner
+# of this host is read or touched. The clock and the load average are files
+# the cases write (HOSTQ_TEST_NOW, HOSTQ_TEST_LOAD1); the engine polls every
+# 0.1 seconds. A lease held for a case is owned by a `wait_holder` the case
+# starts and kills. The installer runs with stub `launchctl` and `ps` commands on PATH.
+
+set -uo pipefail
+
+script_dir=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(cd "$script_dir/.." && pwd)
+src="$repo_root/plugins/cc-cmds/hostq"
+engine="$src/hostq.sh"
+# shellcheck source=wait-fixture.sh
+. "$script_dir/wait-fixture.sh"
+
+for f in hostq.sh classify.sh runner-job-started.sh runner-job-completed.sh install-runner-hooks.sh; do
+  if [[ ! -x "$src/$f" ]]; then
+    echo "FAIL: not executable: $src/$f" >&2
+    exit 2
+  fi
+done
+
+passed=0
+failures=0
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-host-queue.XXXXXX")
+work=$(cd "$work" && pwd -P)
+holders=()
+
+cleanup() {
+  local p
+  for p in ${holders[@]+"${holders[@]}"}; do kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+export HOME="$work/home"
+export XDG_STATE_HOME="$work/state"
+export XDG_DATA_HOME="$work/data"
+export XDG_CONFIG_HOME="$work/config"
+mkdir -p "$HOME/.config/cc-cmds" "$XDG_DATA_HOME"
+unset CC_HOSTQ_LEASE CC_PIPELINE_RUN_ID GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_JOB
+conf="$HOME/.config/cc-cmds/host-queue.conf"
+nowf="$work/now"
+loadf="$work/load1"
+export HOSTQ_TEST_NOW="$nowf"
+export HOSTQ_TEST_LOAD1="$loadf"
+export HOSTQ_TEST_NCPU=4
+export HOSTQ_TEST_POLL=0.1
+qn=0
+
+ok() { echo "PASS: $1"; passed=$((passed + 1)); }
+bad() {
+  echo "FAIL: $1"
+  [[ -z "${2:-}" ]] || printf '  %s\n' "$2"
+  failures=$((failures + 1))
+}
+check() {
+  local name=$1
+  shift
+  if "$@"; then ok "$name"; else bad "$name"; fi
+}
+
+set_now() { echo "$1" > "$nowf"; }
+now() { cat "$nowf"; }
+set_load() { echo "$1" > "$loadf"; }
+
+# A fresh store, the default settings, the clock at 1000000 and a light load.
+fresh() {
+  qn=$((qn + 1))
+  export CC_HOSTQ_DIR="$work/q$qn"
+  printf 'HOSTQ_CAPACITY=4\n' > "$conf"
+  set_now 1000000
+  set_load 0.1
+}
+
+count() {
+  local n=0 f
+  for f in "$1"/*; do [[ -e "$f" ]] && n=$((n + 1)); done
+  echo "$n"
+}
+tickets() { count "$CC_HOSTQ_DIR/tickets"; }
+leases() { count "$CC_HOSTQ_DIR/leases"; }
+
+gone() { ! kill -0 "$1" 2>/dev/null; }
+is_n() { [[ "$($1)" == "$2" ]]; }
+
+# Starts a lease holder: a sleep that owns a lease taken with the given options.
+# Its pid is in $holder.
+hold() {
+  wait_holder > /dev/null 2>&1 &
+  holder=$!
+  holders+=("$holder")
+  bash "$engine" acquire --owner-pid "$holder" "$@" > /dev/null 2>&1
+}
+drop() {
+  kill "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+
+# Starts `hostq.sh run <args>` in the background; its pid is in $bg, its
+# output in $work/<tag>.out and $work/<tag>.err.
+bgrun() {
+  local tag=$1
+  shift
+  bash "$engine" run "$@" > "$work/$tag.out" 2> "$work/$tag.err" &
+  bg=$!
+}
+
+# --- the classifier -------------------------------------------------------------
+
+cls() { ( . "$src/classify.sh"; hq_classify "$1" "${2:-$repo_root}" ); }
+clsw() { ( . "$src/classify.sh"; _hq_text_first "$1" "${2:-$repo_root}" 0; printf '%s|%s\n' "$HQ_V" "$HQ_V_WEIGHT" ); }
+
+cls_case() {
+  local name=$1 want=$2 line=$3 cwd=${4:-$repo_root} got
+  got=$(cls "$line" "$cwd")
+  # shellcheck disable=SC2053
+  if [[ "$got" == $want ]]; then ok "classify: $name"; else bad "classify: $name" "got [$got] want [$want]"; fi
+}
+
+cls_case "make test" "queued *|make%20test -" "make test"
+cls_case "make with no target" "queued *|make -" "make"
+cls_case "make lint is not a test" "pass" "make lint"
+cls_case "npm test" "queued *|npm%20test -" "npm test"
+cls_case "npm run lint" "pass" "npm run lint"
+cls_case "npm run test:unit" "queued *" "npm run test:unit"
+cls_case "git status" "pass" "git status"
+cls_case "second piece of &&" "queued *|pytest%20-q -" "cd sub && pytest -q"
+cls_case "quoted text is not a command" "pass" "echo 'make test; cargo test'"
+cls_case "bash -c string" "queued *|cargo%20test -" "bash -c 'cargo test'"
+cls_case "assignments and wrappers" "queued *|go%20test%20./... -" "FOO=1 timeout 60 go test ./..."
+cls_case "here-doc body" "pass" $'cat <<EOF\nmake test\nEOF'
+cls_case "unclosed quote" "pass" "make test 'oops"
+cls_case "queue wrapper" "pass" "bash plugins/cc-cmds/hostq/hostq.sh run -- make test"
+cls_case "gate" "pass" "/x/plugins/cc-cmds/orchestrator/gate.sh exec -- make test"
+cls_case "adb with serial" "queued * device:android:emu-5554" "adb -s emu-5554 install a.apk"
+cls_case "adb from ANDROID_SERIAL" "queued * device:android:emu-9" "ANDROID_SERIAL=emu-9 adb install a.apk"
+cls_case "adb devices" "pass" "adb devices"
+cls_case "maestro without device" "queued * device:android:\\*" "maestro test flow.yaml"
+cls_case "maestro on an iOS UDID" "queued * device:ios:0A1B2C3D-0000-1111-2222-333344445555" "maestro --device 0A1B2C3D-0000-1111-2222-333344445555 test flow.yaml"
+cls_case "xcodebuild test with id" "queued * device:ios:ABC" "xcodebuild test -scheme S -destination 'platform=iOS Simulator,id=ABC'"
+cls_case "gradle connected" "queued * device:android:\\*" "./gradlew connectedDebugAndroidTest"
+cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
+cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
+cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
+
+decl="$work/repo"
+mkdir -p "$decl/.git" "$decl/sub"
+cat > "$decl/.cc-hostq" <<'EOF'
+# a comment
+queued ./run-e2e*
+exclude make test-lint*
+weight make build* 7
+device ./run-e2e* device:ios:*
+weight broken
+EOF
+cls_case "declared queued with device" "queued *|./run-e2e%20smoke device:ios:\\*" "./run-e2e smoke" "$decl/sub"
+cls_case "declared exclude" "pass" "make test-lint" "$decl"
+got=$(clsw "make build" "$decl")
+want="queued *|make%20build -|7"
+# shellcheck disable=SC2053
+if [[ "$got" == $want ]]; then ok "classify: declared weight"; else bad "classify: declared weight" "got [$got]"; fi
+got=$(cls "make test" "$decl")
+[[ "$got" == "queued $decl|make%20test -" ]] && ok "classify: key names the top level" || bad "classify: key names the top level" "got [$got]"
+
+# --- the engine: running ---------------------------------------------------------
+
+fresh
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/e.err")
+rc=$?
+[[ "$rc" == 3 ]] && ok "run: ends with the command's exit status" || bad "run: ends with the command's exit status" "rc=$rc"
+[[ "$out" == a-* ]] && ok "run: CC_HOSTQ_LEASE names the lease" || bad "run: CC_HOSTQ_LEASE names the lease" "out=[$out]"
+check "run: the lease is gone afterwards" is_n leases 0
+[[ "$(cat "$CC_HOSTQ_DIR/format")" == "cc-hostq v1" ]] && ok "run: the store carries its format" || bad "run: the store carries its format"
+out=$(echo piped | bash "$engine" run -- cat)
+[[ "$out" == piped ]] && ok "run: the command keeps standard input" || bad "run: the command keeps standard input" "out=[$out]"
+
+fresh
+CC_PIPELINE_RUN_ID=x bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"' > "$work/k.out" 2>&1
+[[ "$(cat "$work/k.out")" == b-* ]] && ok "run: a pipeline run waits as unattended" || bad "run: a pipeline run waits as unattended" "$(cat "$work/k.out")"
+
+# --- the engine: a broken queue opens ------------------------------------------------
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR"
+echo "cc-hostq v0" > "$CC_HOSTQ_DIR/format"
+out=$(bash "$engine" run -- echo ran 2> "$work/b.err")
+[[ "$out" == ran ]] && grep -q '큐 고장' "$work/b.err" && grep -q $'\t고장 때 열림\t' "$CC_HOSTQ_DIR/bypass.log" \
+  && ok "broken: a foreign format runs the command with a warning" || bad "broken: a foreign format runs the command with a warning" "$(cat "$work/b.err")"
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR/lock"
+wait_holder > /dev/null 2>&1 &
+lp=$!
+holders+=("$lp")
+fp=$(LC_ALL=C ps -o lstart= -p "$lp")
+fp=$(echo $fp)
+echo "$lp $fp" > "$CC_HOSTQ_DIR/lock/owner"
+out=$(HOSTQ_TEST_LOCK_SECS=1 bash "$engine" run -- echo ran 2> "$work/l.err")
+[[ "$out" == ran ]] && grep -q '잠금을 1초 안에 잡지 못함' "$work/l.err" \
+  && ok "broken: a lock not taken in time opens" || bad "broken: a lock not taken in time opens" "$(cat "$work/l.err")"
+drop "$lp"
+out=$(bash "$engine" run -- echo ran 2> "$work/l2.err")
+[[ "$out" == ran ]] && ! grep -q '고장' "$work/l2.err" && ok "lock: a dead owner's lock is taken over" || bad "lock: a dead owner's lock is taken over" "$(cat "$work/l2.err")"
+
+# --- the engine: settings ------------------------------------------------------------
+
+fresh
+printf 'HOSTQ_DISABLE=1\n' > "$conf"
+out=$(bash "$engine" run -- sh -c 'echo "[${CC_HOSTQ_LEASE:-}]"')
+[[ "$out" == "[]" && ! -e "$CC_HOSTQ_DIR" ]] && ok "settings: HOSTQ_DISABLE=1 in the file runs the command directly" || bad "settings: HOSTQ_DISABLE=1 in the file runs the command directly" "out=[$out]"
+fresh
+out=$(HOSTQ_DISABLE=1 bash "$engine" run -- sh -c 'echo "[${CC_HOSTQ_LEASE:-}]"')
+[[ "$out" == "[a-"* ]] && ok "settings: HOSTQ_DISABLE in the environment does nothing" || bad "settings: HOSTQ_DISABLE in the environment does nothing" "out=[$out]"
+fresh
+printf 'HOSTQ_CAPACITY=abc\nnot a setting\nHOSTQ_NOPE=1\nci-device a b\nHOSTQ_LOAD_FACTOR=2.5\n' > "$conf"
+out=$(bash "$engine" run -- echo ran 2> "$work/c.err")
+n=$(grep -c '경고 — 설정' "$work/c.err")
+[[ "$out" == ran && "$n" == 4 ]] && ok "settings: bad lines are warned about and ignored" || bad "settings: bad lines are warned about and ignored" "n=$n $(cat "$work/c.err")"
+
+# --- the engine: admission ------------------------------------------------------------
+
+fresh
+set_load 99
+hold --weight 99
+st=$(bash "$engine" status)
+[[ "$st" == *"무게 2 "* ]] && ok "admission: the first run goes in under any load, its weight capped at half" || bad "admission: the first run goes in under any load, its weight capped at half" "$st"
+drop "$holder"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+out=$(bash "$engine" run --weight 2 -- echo in 2>&1)
+[[ "$out" == in ]] && ok "capacity: a run that fits goes in" || bad "capacity: a run that fits goes in" "$out"
+set_now 1000150
+hold --weight 2
+h2=$holder
+set_now 1000200
+bgrun cap --weight 1 -- echo in
+wait_untilis_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "capacity: a run that does not fit waits"; else bad "capacity: a run that does not fit waits"; fi
+drop "$h2"
+if wait_untilgone "$bg"; then
+  ok "capacity: the run goes in once a holder dies"
+  grep -q $'\t거둔 표\t' "$CC_HOSTQ_DIR/bypass.log" && ok "reap: a dead holder's lease is logged" || bad "reap: a dead holder's lease is logged"
+else
+  bad "capacity: the run goes in once a holder dies"
+fi
+drop "$h1"
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun load --weight 1 -- echo in
+sleep 0.6
+if kill -0 "$bg" 2>/dev/null; then ok "load: a run waits while load1 is high"; else bad "load: a run waits while load1 is high"; fi
+set_load 0.5
+wait_untilgone "$bg" && ok "load: the run goes in when the load drops" || bad "load: the run goes in when the load drops"
+drop "$h1"
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000005
+bgrun settle --weight 1 -- echo in
+sleep 0.6
+if kill -0 "$bg" 2>/dev/null; then ok "settle: a run waits within the settle time"; else bad "settle: a run waits within the settle time"; fi
+set_now 1000020
+wait_untilgone "$bg" && ok "settle: the run goes in after it" || bad "settle: the run goes in after it"
+drop "$h1"
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun pb --kind 무인 -- sh -c "echo B >> '$work/order1'"
+b1=$bg
+wait_untilis_n tickets 1
+bgrun pa --kind 대화형 -- sh -c "echo A >> '$work/order1'"
+a1=$bg
+wait_untilis_n tickets 2
+drop "$h1"
+set_load 0.1
+wait_untilgone "$a1"
+wait_untilgone "$b1"
+[[ "$(cat "$work/order1" 2>/dev/null | tr -d '\n')" == AB ]] && ok "order: interactive goes before unattended" || bad "order: interactive goes before unattended" "$(cat "$work/order1" 2>/dev/null)"
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun ob --kind 무인 -- sh -c "echo B >> '$work/order2'"
+b1=$bg
+wait_untilis_n tickets 1
+set_now 1000800
+bgrun oa --kind 대화형 -- sh -c "echo A >> '$work/order2'"
+a1=$bg
+wait_untilis_n tickets 2
+drop "$h1"
+set_load 0.1
+wait_untilgone "$a1"
+wait_untilgone "$b1"
+[[ "$(cat "$work/order2" 2>/dev/null | tr -d '\n')" == BA ]] && ok "order: an aged unattended run goes first" || bad "order: an aged unattended run goes first" "$(cat "$work/order2" 2>/dev/null)"
+
+fresh
+hold --weight 1 --device device:android:emu1
+h1=$holder
+set_now 1000100
+bgrun dv1 --weight 1 --device 'device:android:*' -- echo one
+d1=$bg
+wait_untilis_n tickets 1
+bgrun dv2 --weight 1 --device device:ios:X -- echo two
+d2=$bg
+if wait_untilgone "$d2"; then ok "device: a run on another device passes the one that waits"; else bad "device: a run on another device passes the one that waits"; fi
+if kill -0 "$d1" 2>/dev/null; then ok "device: a platform-wide claim waits for that platform's lease"; else bad "device: a platform-wide claim waits for that platform's lease"; fi
+drop "$h1"
+wait_untilgone "$d1" && ok "device: it goes in when the device is free" || bad "device: it goes in when the device is free"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 1
+h2=$holder
+set_now 1000200
+bgrun hol1 --weight 2 -- echo big
+x1=$bg
+wait_untilis_n tickets 1
+bgrun hol2 --weight 1 -- echo small
+x2=$bg
+wait_untilis_n tickets 2
+sleep 0.6
+if kill -0 "$x2" 2>/dev/null; then ok "order: a blocked head blocks the runs behind it"; else bad "order: a blocked head blocks the runs behind it"; fi
+drop "$h1"
+drop "$h2"
+wait_untilgone "$x1"
+wait_untilgone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
+
+# --- the engine: weights -------------------------------------------------------------
+
+fresh
+bash "$engine" run --key test/key -- sh -c "echo 1000030 > '$nowf'" > /dev/null 2>&1
+[[ "$(cat "$CC_HOSTQ_DIR/weights/test%2Fkey" 2>/dev/null)" == 1 ]] && ok "weight: a run of 10 seconds or more is measured" || bad "weight: a run of 10 seconds or more is measured"
+bash "$engine" run --key short/key -- sh -c "echo 1000035 > '$nowf'" > /dev/null 2>&1
+[[ ! -e "$CC_HOSTQ_DIR/weights/short%2Fkey" ]] && ok "weight: a shorter run is not" || bad "weight: a shorter run is not"
+calc=$( . "$engine"; hq_weight_calc 40000 10; printf ' '; hq_weight_calc 1000 10; printf ' '; hq_weight_calc 99999 9 )
+[[ "$calc" == "4 1 " ]] && ok "weight: max(1, ceil(cpu / wall - 0.25))" || bad "weight: max(1, ceil(cpu / wall - 0.25))" "[$calc]"
+fresh
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/m"
+hold --weight 1
+h1=$holder
+set_load 9
+set_now 1000100
+bgrun wm --key m -- true
+wait_untilis_n tickets 1
+st=$(bash "$engine" status)
+[[ "$st" == *"표 "*"무게 2 "* ]] && ok "weight: a measured weight is capped at half the capacity" || bad "weight: a measured weight is capped at half the capacity" "$st"
+
+# --- the engine: progress, signals, nesting -------------------------------------------
+
+set_now 1000170
+sleep 0.5
+grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9$' "$work/wm.err" \
+  && ok "progress: a waiting run reports every 60 seconds" || bad "progress: a waiting run reports every 60 seconds" "$(cat "$work/wm.err")"
+kill -TERM "$bg"
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && "$(tickets)" == 0 ]] && ok "signal: TERM while waiting removes the ticket and exits 143" || bad "signal: TERM while waiting removes the ticket and exits 143" "rc=$rc tickets=$(tickets)"
+drop "$h1"
+
+fresh
+bgrun sig -- sleep 30
+wait_untilis_n leases 1
+kill -TERM "$bg"
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command and frees the lease" || bad "signal: TERM while running reaches the command and frees the lease" "rc=$rc leases=$(leases)"
+
+fresh
+out=$(bash "$engine" run -- bash "$engine" run -- echo inner 2>&1)
+[[ "$out" == inner ]] && ok "nesting: a run inside an admitted run goes straight through" || bad "nesting: a run inside an admitted run goes straight through" "$out"
+hold --weight 1
+h1=$holder
+lname=$(cd "$CC_HOSTQ_DIR/leases" && ls)
+CC_HOSTQ_LEASE=$lname bgrun fake -- echo fake
+wait_untilis_n tickets 1
+sleep 0.4
+if kill -0 "$bg" 2>/dev/null; then ok "nesting: a borrowed CC_HOSTQ_LEASE does not skip the queue"; else bad "nesting: a borrowed CC_HOSTQ_LEASE does not skip the queue"; fi
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$h1"
+
+# --- status --------------------------------------------------------------------------
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR"
+t=$(now)
+printf '%s\t거둔 표\tx\n%s\t거둔 표\ty\n%s\t고장 때 열림\tz\n' $((t - 100000)) $((t - 10)) $((t - 10)) > "$CC_HOSTQ_DIR/bypass.log"
+st=$(bash "$engine" status)
+[[ "$st" == *"고장 때 열림 1 · 낡은 사본 0 · 거둔 표 1"* ]] && ok "status: bypass counts cover the last 24 hours" || bad "status: bypass counts cover the last 24 hours" "$st"
+[[ "$(echo "$st" | head -1)" != *"낡음"* ]] && ok "status: no copy, no stale line" || bad "status: no copy, no stale line"
+inst="$XDG_DATA_HOME/cc-cmds/host-queue"
+mkdir -p "$inst"
+echo "deadbeef hostq.sh" > "$inst/installed-from"
+st=$(bash "$engine" status)
+[[ "$(echo "$st" | head -1)" == "hostq: 러너 훅 사본이 낡음 — install-runner-hooks.sh 를 다시 돌린다" && "$st" == *"낡은 사본 1"* ]] \
+  && ok "status: a stale copy is reported first and logged" || bad "status: a stale copy is reported first and logged" "$st"
+rm -rf "$inst"
+
+# --- the runner hooks ----------------------------------------------------------------
+
+fresh
+printf 'HOSTQ_CAPACITY=4\nci-device own/* * e2e device:android:emu1\n' > "$conf"
+# A link keeps the name the process table shows; a copied shell binary is
+# refused by macOS code signing.
+ln -s "$(command -v bash)" "$work/Runner.Worker"
+GITHUB_REPOSITORY=own/app GITHUB_WORKFLOW=ci GITHUB_JOB=e2e "$work/Runner.Worker" -c '
+  echo $$ > "$1/worker.pid"
+  bash "$2/runner-job-started.sh" > "$1/hook.out"
+  echo "rc=$?" >> "$1/hook.out"
+  cat "$CC_HOSTQ_DIR"/leases/* > "$1/lease.txt"
+  bash "$2/runner-job-completed.sh" > /dev/null
+  ls "$CC_HOSTQ_DIR/leases" > "$1/after.txt"
+  :' _ "$work" "$src"
+wp=$(cat "$work/worker.pid")
+grep -qx "pid=$wp" "$work/lease.txt" && grep -qx 'kind=ci' "$work/lease.txt" \
+  && ok "hook: the lease is owned by Runner.Worker as a CI job" || bad "hook: the lease is owned by Runner.Worker as a CI job" "$(cat "$work/lease.txt" "$work/hook.out")"
+grep -qx 'device=device:android:emu1' "$work/lease.txt" && ok "hook: a matching ci-device line claims the device" || bad "hook: a matching ci-device line claims the device"
+grep -qx 'rc=0' "$work/hook.out" && [[ ! -s "$work/after.txt" ]] && ok "hook: completed releases the lease" || bad "hook: completed releases the lease"
+
+stub="$work/stubhooks"
+mkdir -p "$stub"
+cp "$src/runner-job-started.sh" "$src/runner-job-completed.sh" "$stub/"
+printf '#!/usr/bin/env bash\nexit 7\n' > "$stub/hostq.sh"
+out=$(bash "$stub/runner-job-started.sh" 2>&1)
+rc=$?
+[[ "$rc" == 0 && "$out" == *"큐 엔진이 실패했다"* ]] && ok "hook: an engine failure never fails the job" || bad "hook: an engine failure never fails the job" "rc=$rc $out"
+bash "$stub/runner-job-completed.sh" > /dev/null 2>&1
+rc=$?
+[[ "$rc" == 0 ]] && ok "hook: completed exits 0 on an engine failure" || bad "hook: completed exits 0 on an engine failure" "rc=$rc"
+
+# --- the installer -------------------------------------------------------------------
+
+sourced=$(grep -oE '\. "\$HQ_SELF_DIR/[A-Za-z0-9._-]+"' "$engine" | sed -E 's/.*\/([^"]+)"/\1/')
+arr=$(grep -E '^files=\(' "$src/install-runner-hooks.sh")
+miss=""
+for f in $sourced runner-job-started.sh runner-job-completed.sh hostq.sh; do
+  [[ "$arr" == *" $f"* || "$arr" == *"($f"* ]] || miss="$miss $f"
+done
+[[ -n "$sourced" && -z "$miss" ]] && ok "install: the copy list holds every file the hooks run or source" || bad "install: the copy list holds every file the hooks run or source" "missing:$miss"
+
+ih="$work/ihome"
+bin="$work/stubbin"
+mkdir -p "$ih/actions-runner" "$ih/actions-runner-2" "$ih/actions-runner-x" "$bin"
+printf '\xef\xbb\xbf{\n  "agentName": "agent1",\n  "gitHubUrl": "https://github.com/own/repo"\n}\n' > "$ih/actions-runner/.runner"
+printf 'LANG=C\n' > "$ih/actions-runner/.env"
+printf '{\n  "agentName": "agent2",\n  "gitHubUrl": "https://github.com/own"\n}\n' > "$ih/actions-runner-2/.runner"
+printf '/Users/x/Library/LaunchAgents/actions.runner.own.agent2.plist\n' > "$ih/actions-runner-2/.service"
+cat > "$bin/launchctl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$work/launchctl.log"
+if [ "\$1" = print ]; then grep -qx "\${2##*/}" "$work/loaded" 2>/dev/null; exit; fi
+exit 0
+EOF
+cat > "$bin/ps" <<EOF
+#!/usr/bin/env bash
+cat "$work/busy" 2>/dev/null
+exit 0
+EOF
+chmod +x "$bin/launchctl" "$bin/ps"
+echo "actions.runner.own-repo.agent1" > "$work/loaded"
+idata="$work/idata"
+inst() { HOME="$ih" XDG_DATA_HOME="$idata" PATH="$bin:$PATH" HOSTQ_TEST_INSTALL_POLL=1 HOSTQ_TEST_INSTALL_MAX=2 bash "$src/install-runner-hooks.sh" "$@"; }
+
+out=$(inst --dry-run 2>&1)
+[[ $? == 0 && ! -e "$idata" && "$(cat "$ih/actions-runner/.env")" == "LANG=C" && "$out" == *"(dry-run)"* ]] \
+  && ok "install: --dry-run changes nothing" || bad "install: --dry-run changes nothing" "$out"
+: > "$work/launchctl.log"
+out=$(inst 2>&1)
+rc=$?
+d="$idata/cc-cmds/host-queue"
+good=1
+for f in hostq.sh classify.sh runner-job-started.sh runner-job-completed.sh; do
+  [[ -x "$d/$f" ]] || good=0
+  grep -qx "$(shasum -a 256 "$src/$f" | awk '{print $1}') $f" "$d/installed-from" || good=0
+done
+[[ "$rc" == 0 && "$good" == 1 ]] && ok "install: the files are copied with their sha256" || bad "install: the files are copied with their sha256" "rc=$rc $out"
+grep -qx "ACTIONS_RUNNER_HOOK_JOB_STARTED=$d/runner-job-started.sh" "$ih/actions-runner/.env" \
+  && grep -qx "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$d/runner-job-completed.sh" "$ih/actions-runner/.env" \
+  && grep -qx 'LANG=C' "$ih/actions-runner/.env" && ls "$ih/actions-runner"/.env.bak-* > /dev/null 2>&1 \
+  && ok "install: .env gets the hook lines, the old file is kept" || bad "install: .env gets the hook lines, the old file is kept" "$(cat "$ih/actions-runner/.env")"
+[[ ! -e "$ih/actions-runner-x/.env" ]] && ok "install: a directory without .runner is left alone" || bad "install: a directory without .runner is left alone"
+grep -q 'kickstart -k gui/[0-9]*/actions.runner.own-repo.agent1' "$work/launchctl.log" \
+  && ! grep -q 'kickstart.*agent2' "$work/launchctl.log" \
+  && grep -q 'print gui/[0-9]*/actions.runner.own.agent2' "$work/launchctl.log" \
+  && ok "install: only a loaded runner is restarted, its label read from .service or .runner" || bad "install: only a loaded runner is restarted, its label read from .service or .runner" "$(cat "$work/launchctl.log")"
+: > "$work/launchctl.log"
+inst > /dev/null 2>&1
+! grep -q kickstart "$work/launchctl.log" && ok "install: a second run changes and restarts nothing" || bad "install: a second run changes and restarts nothing"
+st=$(XDG_DATA_HOME="$idata" bash "$engine" status)
+[[ "$st" != *"낡음"* ]] && ok "install: a fresh copy is not reported stale" || bad "install: a fresh copy is not reported stale" "$st"
+
+echo "$ih/actions-runner/bin.2.300.0/Runner.Worker spawnclient 1 2" > "$work/busy"
+out=$(inst --uninstall 2>&1)
+rc=$?
+[[ "$rc" == 1 && "$out" == *"actions.runner.own-repo.agent1 는 아직 잡을 도는 중"* ]] \
+  && ok "install: a runner busy past the limit is named and exits 1" || bad "install: a runner busy past the limit is named and exits 1" "rc=$rc $out"
+rm -f "$work/busy"
+printf 'LANG=C\nACTIONS_RUNNER_HOOK_JOB_STARTED=x\n' > "$ih/actions-runner/.env"
+out=$(inst --uninstall 2>&1)
+rc=$?
+[[ "$rc" == 0 && "$(cat "$ih/actions-runner/.env")" == "LANG=C" && ! -e "$d" ]] \
+  && ok "install: --uninstall removes the lines and the copy" || bad "install: --uninstall removes the lines and the copy" "rc=$rc $out"
+
+echo "test-host-queue: $passed passed, $failures failed"
+[[ "$failures" == 0 ]]
