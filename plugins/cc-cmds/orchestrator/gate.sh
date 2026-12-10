@@ -55352,6 +55352,9 @@ gate_clause_exec_resolve() {
   #      row (`트리=머지`), which must be this target's last merge or descend
   #      from it;
   #   3. otherwise this target's last merge (`트리=머지`);
+  #   under rules 1 to 3 the fixed commit must also hold every merge the
+  #   ledger places in this target (checked in gate_clause_exec_fix), since
+  #   the last merge is told by ledger order and not by history;
   #   4. otherwise the HEAD of a `실행 워크트리` other than the main worktree
   #      (`트리=실행워크트리`, never fetched), else the base tip
   #      (`트리=베이스`): the remote-tracking ref after a fetch, or the local
@@ -55505,12 +55508,14 @@ gate_clause_exec_fix() {
   # gate_clause_exec_fix <alias> <fetch: 1|0> — fix the commit after
   # gate_clause_exec_resolve: fetch the base when the rule needs it and <fetch>
   # is 1, resolve every commit to its full sha, and run the ancestry checks of
-  # rules 1 and 2 and of a landed segment. With <fetch> 0 nothing is fetched,
+  # rules 1 and 2 and of a landed segment. Under rules 1 to 3 every merge the
+  # ledger places in this target must also be in the fixed commit's history.
+  # With <fetch> 0 nothing is fetched,
   # which is what `plan` and the staleness recomputation read. Sets
   # GATE_CLAUSE_EXEC_FIXED. Exit 3 with a warning on a refusal; a merge
   # commit that does not resolve without a fetch also sets
   # GATE_CLAUSE_EXEC_UNRESOLVED=1.
-  local al="$1" allow="$2" fetched=0 f lm l
+  local al="$1" allow="$2" fetched=0 f lm l c p h
   GATE_CLAUSE_EXEC_UNRESOLVED=''
   if [ "$GATE_CLAUSE_EXEC_NEEDS_FETCH" = "1" ] && [ "$allow" = "1" ]; then
     fetched=1
@@ -55553,7 +55558,35 @@ gate_clause_exec_fix() {
          && ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$lm" "$f" 2>/dev/null); then
         warn "clause-exec: 트리=$GATE_CLAUSE_EXEC_TREE_SEG 의 커밋 $f 가 대상 $al 의 마지막 머지 커밋 $lm 을 조상으로 지니지 않습니다 — 마지막 머지 뒤의 코드에서 돌지 않습니다"
         return "$GATE_EXIT_RULE"
-      fi ;;
+      fi
+      # The last merge is the last `머지됨` row in ledger order, and a merge
+      # imported after this run's merges can be older than they are, so every
+      # merge the ledger places in this target has to be in the fixed commit's
+      # history. A merge no target places is left to the scoped check, which
+      # refuses it.
+      while IFS=$'\t' read -r c p; do
+        [ -n "$c" ] && [ "$p" != '대상 미상' ] || continue
+        h=$(gate_clause_exec_full "$c")
+        if [ -z "$h" ] && [ "$fetched" = "0" ] && [ "$allow" = "1" ] && target_has_origin "$al"; then
+          fetched=1
+          gate_clause_exec_fetch "$al" \
+            || warn "clause-exec: 머지 커밋을 찾으려던 베이스 갱신이 시한 안에 끝나지 않았거나 실패했습니다"
+          h=$(gate_clause_exec_full "$c")
+        fi
+        if [ -z "$h" ]; then
+          [ "$allow" = "1" ] || GATE_CLAUSE_EXEC_UNRESOLVED=1
+          warn "clause-exec: 대상 $al 의 머지 커밋 $c 가 커밋으로 해소되지 않아 실행 트리의 커밋 $f 가 그것을 지니는지 알 수 없습니다"
+          return "$GATE_EXIT_RULE"
+        fi
+        [ "$h" != "$f" ] || continue
+        if ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$h" "$f" 2>/dev/null); then
+          warn "clause-exec: 대상 $al 의 머지 커밋 $h 가 실행 트리의 커밋 $f (트리=$GATE_CLAUSE_EXEC_TREE, 트리 출처=$GATE_CLAUSE_EXEC_TREE_SRC) 의 조상이 아닙니다 — 원장 순서로 마지막인 머지가 이력에서 가장 늦은 머지가 아닙니다. 다른 머지를 모두 지닌 머지의 세그먼트를 트리= 로 지명해야 합니다"
+          return "$GATE_EXIT_RULE"
+        fi
+      done <<EOF
+$(gate_clause_landings "$al")
+EOF
+      ;;
   esac
   if [ -n "$l" ] && [ "$l" != "$f" ] \
      && ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$l" "$f" 2>/dev/null); then

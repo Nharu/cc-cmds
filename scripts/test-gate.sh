@@ -44053,7 +44053,15 @@ qt_scope '공백이 든 경로가 범위에 들면 거절된다' S4 'qs/sp ace.t
 # is older than merges already counted: their files are not in its tree.
 cx_merged QSO "$QT_S1"
 qt_scope '고정 커밋의 이력에 없는 착지가 있으면 거절된다' S2 \
-  "the merge commit $QT_S2 is not in the history of the fixed commit $QT_S1" sh scripts/qt-args.sh
+  "대상 infra 의 머지 커밋 $QT_S2 가 실행 트리의 커밋 $QT_S1 (트리=머지, 트리 출처=QSO) 의 조상이 아닙니다" sh scripts/qt-args.sh
+# The same ledger order with no `변경 범위`: the older merge recorded last is no
+# tree to run on, and naming the segment whose merge holds every other runs.
+qt_scope '범위 없는 절도 원장 순서로 마지막인 더 오래된 머지 위에서 돌지 않는다' S3 \
+  "대상 infra 의 머지 커밋 $QT_S2 가 실행 트리의 커밋 $QT_S1 (트리=머지, 트리 출처=QSO) 의 조상이 아닙니다" sh scripts/qt-args.sh old
+cx_exec S3 워크트리쓰기 -- 트리=QS3 sh scripts/qt-args.sh named
+check "34qt: 다른 머지를 모두 지닌 머지의 세그먼트를 지명하면 그 머지 위에서 돈다" \
+  "$rc|$(qt_out | tail -1)|$(row_field "$(qt_row S3)" '커밋')" "0|arg=named|$QT_S3"
+[ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
 QT_S4=$(qt_files "$QT_S3" +qs/b.ts)
 cx_merged QS4 "$QT_S4"
 qt_scope '부모가 하나인 착지가 있으면 거절된다' S2 "$QT_S4 does not have exactly two parents" sh scripts/qt-args.sh qs/a.ts
