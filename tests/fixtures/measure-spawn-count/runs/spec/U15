@@ -1,0 +1,41 @@
+env	CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND	1
+env	CC_CMDS_ATTENTION_ROOT	@ROOT@/attention-absent
+env	CC_CMDS_DASHBOARD	off
+env	FLEET_PACE_ROOT	@ROOT@/pace
+env	XDG_STATE_HOME	@ROOT@/state
+env	XDG_CONFIG_HOME	@ROOT@/config
+env	TMUX	@ROOT@/sock,4242,0
+env	TMUX_PANE	%1
+env	CLAUDE_CODE_SESSION_ID	@UNSET@
+env	GH_HOST	invalid.invalid
+env	GH_TOKEN
+env	CC_CMDS_NOTIFY_FOCUS_PRIME	off
+env	CC_CMDS_NOTIFY_FOCUS_FOREGROUND	1
+env	CC_CMDS_NOTIFY_FOCUS_TMUX	@ROOT@/focus/tmux
+env	CC_CMDS_NOTIFY_FOCUS_ITERM	@ROOT@/focus/iterm
+env	CC_CMDS_NOTIFY_FOCUS_ITERM_PID	4243
+env	CC_CMDS_NOTIFY_FOCUS_ITERM_Q	@UNSET@
+env	CC_CMDS_NOTIFY_FOCUS_RESOLVER	narrow
+env	CC_CMDS_NOTIFY_FOCUS_AX	@ROOT@/focus/ax
+env	CC_CMDS_NOTIFY_FOCUS_OPEN	@ROOT@/focus/iterm
+env	CC_CMDS_NOTIFY_FOCUS_SWIFTC	none
+env	CC_CMDS_NOTIFY_FOCUS_OSBUILD	0A0
+env	CC_CMDS_NOTIFY_FOCUS_CACHE	@ROOT@/cache
+env	CC_CMDS_NOTIFY_FOCUS_GUIDE	off
+env	CC_CMDS_NOTIFY_FOCUS_WAIT_SCALE	@UNSET@
+env	CC_CMDS_NOTIFY_FOCUS_TRACE	@UNSET@
+env	CC_CMDS_NOTIFY_FOCUS_CLOCK	@ROOT@/clock
+fixture	copy	focus focus
+fixture	chmod	focus/tmux
+fixture	chmod	focus/ax
+fixture	chmod	focus/iterm
+argv	exec-arg	@ORCH@/notify-focus.sh
+argv	exec-arg	exec-arg
+argv	prime	@ORCH@/notify-focus.sh
+argv	prime	prime
+argv	prime	@ROOT@/sock
+argv	prime	4242
+argv	prime	%1
+stop	each
+stop	exit	-
+stop	expect	exec-arg focus

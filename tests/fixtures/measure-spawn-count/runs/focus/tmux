@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for tmux: the pane is alive on server 4242, and no client is attached
+# to its session, so a prime resolves nothing and starts no capped resolver.
+case "$3" in
+  display-message) printf '%s\n' '4242|$1|@1|%1|main' ;;
+  list-clients) : ;;
+esac
+exit 0

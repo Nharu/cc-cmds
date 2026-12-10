@@ -1019,6 +1019,10 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 the lock but passes no transition argument, so
 #                                 it skips that body too. 31ai runs a real
 #                                 `close`, which is how the guard gets reached.
+#   test-gate.sh, section 118m    the process count of every resident unit
+#                                 against its bound. The baseline is measured
+#                                 on darwin under bash 3.2, and the count's
+#                                 suite asserts nothing on another host.
 #   test-gate.sh, section 84      gate_metrics_timed in a detached child under
 #                                 Apple make 3.81, which waits for anything
 #                                 the call leaves holding its jobserver pipe.
@@ -1034,7 +1038,7 @@ test-darwin: test-active-notify test-orchestrator \
 # stay in those patterns that this list does not run, source or refer to.
 # scripts/lint-macos-keepset-paths.sh checks both directions, and
 # `scripts/ci-paths.sh check` holds the workflow's push paths to the same list.
-DARWIN_GATE_SECTIONS := 18,31ai,84
+DARWIN_GATE_SECTIONS := 18,31ai,84,118m
 
 .PHONY: run-gate-darwin-sections run-test-run-part1 run-test-run-part2
 
