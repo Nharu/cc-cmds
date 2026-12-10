@@ -43473,11 +43473,12 @@ esac
 # Where a landed segment is placed: its authorization row, else its slice's
 # declared `레포`, else the run's one target when the slice declares none. A
 # `레포` that is no target of the run is another repository's merge, in a run
-# of one target too. The declaration is stood in for here; the fixture's
-# document declares none of these segments.
+# of one target too. The declaration is stood in for here, behind a readable
+# document path because the gate reads no declaration without one; the
+# fixture's document declares none of these segments.
 hw_row segment 교대=0 id=QD 워크트리=- 상태=머지됨 선행=없음 "머지 커밋=7777777777777777777777777777777777777777" PR=107 출처=매니페스트
 hw_row segment 교대=0 id=QE 워크트리=- 상태=머지됨 선행=없음 "머지 커밋=8888888888888888888888888888888888888888" PR=108 출처=매니페스트
-qc_decl='slice_field() { case "$2:$3" in QD:레포) printf "%s" "\`t/infra\`" ;; QE:레포) printf "%s" t/elsewhere ;; esac; return 0; }'
+qc_decl='DOC=$MANIFEST; slice_field() { case "$2:$3" in QD:레포) printf "%s" "\`t/infra\`" ;; QE:레포) printf "%s" t/elsewhere ;; esac; return 0; }'
 qc_s=$(hw_in eval "$qc_decl"'; a=$(gate_clause_landing_alias QD) && printf "%s/" "$a"; gate_clause_landing_alias QE >/dev/null || printf "%s/" "$?"; gate_clause_landing_alias QF >/dev/null || printf "%s/" "$?"; target_aliases() { printf "infra\n"; }; a=$(gate_clause_landing_alias QF) && printf "%s/" "$a"; gate_clause_landing_alias QE >/dev/null || printf "%s" "$?"' 2>/dev/null)
 check "34qc: 착지의 대상은 승인 행, 슬라이스 선언 레포, 단일 대상 순으로 정하고 대상 밖 레포는 대상이 아니다" "$qc_s" "infra/2/1/infra/2"
 qc_s=$(hw_in eval "$qc_decl"'; gate_clause_landings infra' 2>/dev/null)
