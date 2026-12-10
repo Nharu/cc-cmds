@@ -12784,12 +12784,13 @@ stage_expected_duration_into() {
   esac
 }
 
-wait_ready_at() {
-  # wait_ready_at <until> <now> — the release time a waiter plans on: the
-  # router's `until` when it is a number later than now, now otherwise.
-  local u="${1:-}" now="$2"
-  case "$u" in ''|*[!0-9]*) printf '%s' "$now"; return 0 ;; esac
-  if [ "$u" -gt "$now" ]; then printf '%s' "$u"; else printf '%s' "$now"; fi
+wait_ready_at_into() {
+  # wait_ready_at_into <out-var> <until> <now> — the release time a waiter
+  # plans on, assigned to <out-var>: the router's `until` when it is a number
+  # later than now, now otherwise.
+  local __wra_u="${2:-}" __wra_now="$3"
+  case "$__wra_u" in ''|*[!0-9]*) printf -v "$1" '%s' "$__wra_now"; return 0 ;; esac
+  if [ "$__wra_u" -gt "$__wra_now" ]; then printf -v "$1" '%s' "$__wra_u"; else printf -v "$1" '%s' "$__wra_now"; fi
 }
 
 wait_past_deadline() {
@@ -13219,10 +13220,7 @@ stage_wait_loop() {
     cc_wait_chunk_into chunk "$stall"
     cc_clock_now_into now
     cc_waiting_field_into upto "$m" '까지'; upto="${upto//[[:space:]]/}"
-    case "$upto" in
-      ''|*[!0-9]*) ready=$now ;;
-      *) if [ "$upto" -gt "$now" ]; then ready=$upto; else ready=$now; fi ;;
-    esac
+    wait_ready_at_into ready "$upto" "$now"
     stage_expected_duration_into e "$kind"
     if wait_past_deadline "$ready" "$e"; then
       deadline_epoch_into d
