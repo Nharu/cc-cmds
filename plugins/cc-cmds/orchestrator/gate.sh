@@ -4591,15 +4591,19 @@ gate_hostq_prefix() {
   # The classifier is sourced in a subshell, so none of its names reach the
   # gate. Whether the act is nested in a run the queue already admitted is the
   # engine's decision (a live lease owned by one of its ancestors), so the
-  # environment, CC_HOSTQ_LEASE included, is passed to the act unchanged.
-  local hq cls eng cwd out v k d w=''
+  # environment, CC_HOSTQ_LEASE included, is passed to the act unchanged. The
+  # classifier's function is called through a variable: it is a function of the
+  # sourced library and starts no process, and the process census of
+  # `scripts/measure-spawn-count.sh` reads only the orchestrator's and hooks'
+  # own function names, so a bare name would be counted as a command on PATH.
+  local hq cls eng cwd out v k d w='' fn=hq_classify_argv
   GATE_HOSTQ_PREFIX=()
   hq="${GATE_DIR%/*}/hostq"
   cls="$hq/classify.sh"; eng="$hq/hostq.sh"
   [ -f "$cls" ] && [ -f "$eng" ] || return 0
   cwd=${GATE_ACT_CWD:-$PWD}
   out=$( set +eu; . "$cls" >/dev/null 2>&1 || exit 0
-         hq_classify_argv "$cwd" "$@" 2>/dev/null
+         "$fn" "$cwd" "$@" 2>/dev/null
          printf 'w=%s\n' "${HQ_V_WEIGHT:-}" ) || return 0
   case "$out" in queued\ *) ;; *) return 0 ;; esac
   read -r v k d <<GATEHQEOF
