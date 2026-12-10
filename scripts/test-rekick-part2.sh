@@ -766,6 +766,40 @@ has "12: 그 거부는 절 id 를 든다" "$(cat "$WORK/sl.rerr")" "5x 답이 �
 x5_link RKX8
 check "12: 5x 답 없이 처분 없는 종료 절을 이어받은 사람 초안은 실패한다" "$SL_RC/$SL_VS" "0/실패"
 has "12: 그 실패는 처분 검사의 거절을 싣는다" "$(cat "$WORK/sl.verr")$(rk verify-subset "$SL_OUT" "$BASE/docs/pipeline-run/RKX0.plan.md" --expect-sha256 "$SL_PMS" --expect-grant-sha256 "$SL_PGS" --asked "$WORK/asked-RKX8" --grant "$WORK/sl.block")" "처분이 없습니다"
+# A CI answer names one check per line. The alias ends at the first ` · `, so a
+# check's own ` · ` and ` — ` stay in its name; the same check counts once.
+printf '5x C1\tCI 결과 — rk · unit (1, 2) ← 기본값\n5x C1\tCI 결과 — rk · lint · a — b\n5x C1\tCI 결과 — rk · unit (1, 2)\n' > "$WORK/asked-RKXE"
+x5_link RKXE
+check "12: 5x 의 CI 결과 답이 처분·대상·체크들을 붙인다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 처분=CI 결과 | 근거 대상=rk | 근거 체크=unit (1, 2) | 근거 체크=lint · a — b"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+printf '5x C1\tCI 결과 — rk · unit\n5x C1\tCI 결과 — other · lint\n' > "$WORK/asked-RKXF"
+x5_link RKXF
+check "12: 별칭이 다른 CI 결과 답은 렌더가 거부한다" "$( [ "$SL_RC" != 0 ] && echo 거부)" "거부"
+printf '5x C1\tCI 결과 — rk\n' > "$WORK/asked-RKXG"
+x5_link RKXG
+check "12: 체크가 없는 CI 결과 답은 렌더가 거부한다" "$( [ "$SL_RC" != 0 ] && echo 거부)" "거부"
+printf '5x C1\tCI 결과 — rk · unit\n5x C1\t사람이 확인\n' > "$WORK/asked-RKXH"
+x5_link RKXH
+check "12: CI 결과와 사람이 확인 을 함께 고른 초안은 실패한다" "$SL_RC/$SL_VS" "0/실패"
+# A scoped answer splits into the shape and its scope, and the `사전 인가` row
+# it covers is the shape alone.
+printf '5x C1\t사전 인가 행 추가 — npx jest --findRelatedTests · 변경 범위 src/**/*.ts src/**/*.tsx ← 기본값\n' > "$WORK/asked-RKXI"
+printf -- '- `사전 인가` | 형태=npx jest --findRelatedTests | 사유=5x\n' > "$WORK/rows-RKXI"
+x5_link RKXI "$WORK/rows-RKXI"
+check "12: 변경 범위가 붙은 5x 답이 형태만의 사전 인가 행을 덮고 두 필드를 붙인다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=npx jest --findRelatedTests | 변경 범위=src/**/*.ts src/**/*.tsx"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+printf '5x C1\t사전 인가 행 추가 — npx jest --findRelatedTests · 변경 범위 src/**\n5x C1\t사전 인가 행 추가 — npx jest --findRelatedTests · 변경 범위 lib/**\n' > "$WORK/asked-RKXJ"
+x5_link RKXJ "$WORK/rows-RKXI"
+check "12: 같은 형태에 다른 변경 범위를 고른 답은 렌더가 거부한다" "$( [ "$SL_RC" != 0 ] && echo 거부)" "거부"
+# A source row that already has the fields is carried byte for byte.
+P_CLSFX=' | 근거 처분=CI 결과 | 근거 대상=rk | 근거 체크=unit (1, 2) | 근거 체크=lint · a — b' mk_seat RKXP 마감
+: > "$WORK/asked-RKXQ"
+SL_ASKED="$WORK/asked-RKXQ" SL_AUTO= seat_link RKXP RKXQ
+check "12: CI 결과 필드를 가진 원천 행은 바이트 그대로 이어받는다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/$(grep -E '^- `종료 절` \| id=C1 ' "$BASE/docs/pipeline-run/RKXP.plan.md")"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
 # The seat asks no 5x: a bare source is refused, and so is a 5x key.
 SL_ASKED=""; seat_link RKX0 RKX9
 check "12: 좌석은 처분 없는 종료 절을 이어받지 않는다" "$SL_RC/$SL_VS" "0/실패"

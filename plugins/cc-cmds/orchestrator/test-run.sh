@@ -2133,8 +2133,66 @@ pd_case "처분 — 필드 없이 문면이 런 보고서에서 읽는 행은 �
   '- `종료 절` | id=C1 | 문면=남김 목록을 런 보고서에서 읽는다'
 pd_case "처분 — 처분 없는 행은 거부된다" "행에 처분이 없습니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
-pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」 또는 「런 안 사실」입니다" \
+pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=나중에'
+# `CI 결과` — one target with a remote slug and the check names as GitHub prints
+# them, read from the row's own bytes.
+pd_ci='- `종료 절` | id=C1 | 문면=CI 시험이 통과한다 | 근거 처분=CI 결과'
+pd_case "CI 결과 — 대상 하나와 체크 여럿은 통과한다" 통과 \
+  "$pd_ci | 근거 대상=home | 근거 체크=test (1, ubuntu) | 근거 체크=lint / unit — a · b"
+pd_case "CI 결과 — 근거 대상이 없으면 거부된다" "「근거 대상」이 정확히 하나" "$pd_ci | 근거 체크=test"
+pd_case "CI 결과 — 근거 대상이 둘이면 거부된다" "「근거 대상」이 정확히 하나" \
+  "$pd_ci | 근거 대상=home | 근거 대상=home | 근거 체크=test"
+pd_case "CI 결과 — 별칭이 아닌 근거 대상은 거부된다" "「## 대상」 별칭이 아닙니다: nowhere" \
+  "$pd_ci | 근거 대상=nowhere | 근거 체크=test"
+pd_case "CI 결과 — 근거 체크가 없으면 거부된다" "「근거 체크」가 하나 이상" "$pd_ci | 근거 대상=home"
+pd_case "CI 결과 — 빈 근거 체크는 거부된다" "「근거 체크」가 비었습니다" "$pd_ci | 근거 대상=home | 근거 체크="
+pd_case "CI 결과 — 앞 공백이 있는 근거 체크는 거부된다" "「근거 체크」 값 앞뒤에 공백" \
+  "$pd_ci | 근거 대상=home | 근거 체크= test"
+pd_case "CI 결과 — 뒤 공백이 있는 근거 체크는 거부된다" "「근거 체크」 값 앞뒤에 공백" \
+  "$pd_ci | 근거 대상=home | 근거 체크=test  | 근거 체크=lint"
+pd_case "CI 결과 — 연속 공백이 든 근거 체크는 거부된다" "탭·연속 공백·제어 문자" \
+  "$pd_ci | 근거 대상=home | 근거 체크=unit  test"
+pd_case "CI 결과 — 탭이 든 근거 체크는 거부된다" "탭·연속 공백·제어 문자" \
+  "$pd_ci | 근거 대상=home | 근거 체크=unit$(printf '\t')test"
+pd_case "CI 결과 — | 로 갈라진 근거 체크는 거부된다" "「키=값」 꼴이 아닌 조각" \
+  "$pd_ci | 근거 대상=home | 근거 체크=unit | test"
+pd_case "CI 결과 — 선택지 표지가 든 근거 체크는 거부된다" "선택지 표지" \
+  "$pd_ci | 근거 대상=home | 근거 체크=test ← 기본값"
+pd_case "CI 결과 — 같은 근거 체크를 두 번 쓰면 거부된다" "「근거 체크」가 중복됩니다: test" \
+  "$pd_ci | 근거 대상=home | 근거 체크=test | 근거 체크=test"
+pd_case "CI 결과 — 다른 처분 행의 근거 체크는 거부된다" "「근거 처분=CI 결과」 행에만 둡니다" \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=사람 확인 | 근거 체크=test'
+pd_case "CI 결과 — 다른 처분 행의 근거 대상은 거부된다" "「근거 처분=CI 결과」 행에만 둡니다" \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=런 안 사실 | 근거 대상=home'
+pd_slug=$(
+  target_field() { [ "$2" = '원격 슬러그' ] || return 0; printf '(없음)'; }
+  MANIFEST="$MF" clause_ci_row_check "$pd_ci | 근거 대상=home | 근거 체크=test" 2>&1 )
+case "$pd_slug" in
+  *"「원격 슬러그」가 없습니다: home"*) ok "CI 결과 — 원격 슬러그가 없는 근거 대상은 거부된다" ;;
+  *) bad "CI 결과 — 원격 슬러그가 없는 근거 대상은 거부된다" "$pd_slug" ;;
+esac
+# `변경 범위` — git pathspecs beside exactly one bound shape.
+pd_sc='- `종료 절` | id=C1 | 문면=바꾼 파일의 시험이 통과한다 | 근거 실행=npx jest --findRelatedTests'
+pd_sca='- `사전 인가` | 형태=npx jest --findRelatedTests | 사유=절 근거 실행'
+pd_case "변경 범위 — 근거 실행 하나와 pathspec 여럿은 통과한다" 통과 \
+  "$pd_sc | 변경 범위=src/**/*.ts src/**/*.tsx" "$pd_sca"
+pd_case "변경 범위 — 둘이면 거부된다" "「변경 범위」가 둘 이상" "$pd_sc | 변경 범위=a | 변경 범위=b" "$pd_sca"
+pd_case "변경 범위 — 근거 실행이 없는 행에서는 거부된다" "「근거 실행」이 정확히 하나인" \
+  '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=런 안 사실 | 변경 범위=src'
+pd_case "변경 범위 — 근거 실행이 둘인 행에서는 거부된다" "「근거 실행」이 정확히 하나인" \
+  "$pd_sc | 근거 실행=sh scripts/probe.sh | 변경 범위=src" \
+  "$pd_sca\\n- \`사전 인가\` | 형태=sh scripts/probe.sh | 사유=절 근거 실행"
+pd_case "변경 범위 — 절 선택기 형태와 함께 두면 거부된다" "범위는 절 선택기가 정합니다" \
+  '- `종료 절` | id=C1 | 문면=바꾼 축의 절이 통과한다 | 근거 실행=bash scripts/test-gate.sh --sections | 변경 범위=scripts' \
+  '- `사전 인가` | 형태=bash scripts/test-gate.sh --sections | 사유=절 근거 실행'
+pd_case "변경 범위 — 빈 값은 거부된다" "「변경 범위」가 비었거나" "$pd_sc | 변경 범위=" "$pd_sca"
+pd_case "변경 범위 — 연속 공백이 든 값은 거부된다" "연속 공백·제어 문자" "$pd_sc | 변경 범위=src  lib" "$pd_sca"
+pd_case "변경 범위 — 탭이 든 값은 거부된다" "연속 공백·제어 문자" "$pd_sc | 변경 범위=src$(printf '\t')lib" "$pd_sca"
+for pd_w in -x /src ':(glob)src'; do
+  pd_case "변경 범위 — 「$pd_w」 낱말은 거부된다" "로 시작할 수 없습니다: $pd_w" "$pd_sc | 변경 범위=lib $pd_w" "$pd_sca"
+done
+pd_case "변경 범위 — .. 경로 조각은 거부된다" "「..」 경로 조각" "$pd_sc | 변경 범위=src/../lib" "$pd_sca"
 pd_case "처분 — 근거 처분을 두 번 쓴 행은 거부된다" "「근거 처분」이 둘 이상입니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=런 안 사실 | 근거 처분=런 안 사실'
 pd_case "처분 — 근거 처분과 근거 시점을 섞은 행은 거부된다" "처분 두 종류" \

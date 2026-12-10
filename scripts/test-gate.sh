@@ -4947,8 +4947,8 @@ pre_cone() {
     { grep -F "\`$1\`" "$CAP_LEDGER" || true; }
   }
 
-  # THE CLAUSE-EXEC FIXTURES (34qe 정산 · 34qt 실행 트리) SHARE THESE, so that
-  # each of the two cuts alone stands. `CX_SEC` is the section id the fixture's
+  # THE CLAUSE FIXTURES (34qe 정산 · 34qc CI 결과 · 34qt 실행 트리) SHARE THESE, so
+  # that each of the cuts alone stands. `CX_SEC` is the section id the fixture's
   # own assertions carry; each section sets it before its first `cx_fx`.
   cx_auth_row() {  # cx_auth_row <행> — one row placed inside `## 인가` of the cap manifest
     awk -v r="$1" '{ print } !d && $0 == "## 인가" { print r; d = 1 }' "$CAP_NM" > "$CAP_NM.ins" \
@@ -5065,6 +5065,13 @@ pre_cone() {
     cap_gate "$CX_SHIFT" "$CX_RID#1" act --manifest "$CAP_NM" --kind shift-halt --target infra --segment "$s" \
              --site "$site" --cutpoint 커밋 --surface 읽기 \
              --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" --rationale "픽스처 — 절 근거 요청" -- "$@"
+  }
+  cx_seat_ans() {  # cx_seat_ans <기록> <답한 주체> <선택지> <segment> [추가 필드…] — the seat's answer
+    local rec="$1" who="$2" opt="$3" s="$4"; shift 4
+    cap_gate "$CX_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment "$s" \
+             --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CX_SEAT" '')" \
+             --rationale "픽스처 — 절 근거 요청의 답" \
+             -- "중단 기록=$rec" "선택지=$opt" "답한 주체=$who" '근거=실행 결과를 보고 골랐다' "$@"
   }
   cx_n() { cap_rows "$1" | grep -c . || true; }
   cx_xrow() { cap_rows '종료 절 실행' | tail -1; }
@@ -43029,12 +43036,6 @@ check "34qe: 기록의 실행 결과 줄은 게이트가 행에서 쓴다" \
 check "34qe: 실행 결과 줄은 질문 문면과 선택지 사이에 있다" \
   "$(grep -E '^\*\*(질문 문면|실행 결과|선택지)\*\*' "$CX_REC4" | cut -d: -f1 | tr '\n' ' ')" \
   "**질문 문면** **실행 결과** **선택지** "
-cx_seat_ans() {  # cx_seat_ans <기록> <답한 주체> <선택지> <segment>
-  cap_gate "$CX_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment "$4" \
-           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CX_SEAT" '')" \
-           --rationale "픽스처 — 절 근거 요청의 답" \
-           -- "중단 기록=$1" "선택지=$3" "답한 주체=$2" '근거=실행 결과를 보고 골랐다'
-}
 cx_an0=$(cx_n '중단 답')
 cx_seat_ans "$CX_REC4" 좌석 '불가능으로 정산' clause-C4
 check "34qe: 종료 절 근거 기록에 좌석 답은 거절된다" "$rc|$(cx_n '중단 답')" "3|$cx_an0"
@@ -43182,7 +43183,7 @@ check "34qe: 근거 실행 둘은 한 종류의 처분이다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
 cx_disp ' | 근거 처분=곧'
 case "$rc|$msg" in
-  *'「근거 처분」 값은 「사람 확인」 또는 「런 안 사실」입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
+  *'「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
   *) bad "34qe: 어휘 밖의 근거 처분은 거절된다" "rc=$rc $msg" ;;
 esac
 cx_disp ' | 근거 처분=사람 확인 | 근거 처분=런 안 사실'
@@ -43208,8 +43209,259 @@ unset CX_MADE
 if [ -n "$CX_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$CX_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CX_PREV_AR"
 
+# --- 34qc. 종료 절의 CI 결과 정산 — 게이트가 머지된 PR 헤드의 묶은 체크를 읽어 판정한다 ---
+# --- section: 34qc | group: cone | covers: act, plan, snapshot, clause-exec, shift-halt, gate_record_row, gate_clause_ci_read, gate_clause_landings, gate_clause_answer_cited, gate_clause_handover_dir, gate_ci_match_gh | anchors: 34qc: 모든 체크가 통과하면 근거 없는 충족이 게이트가 쓴 근거로 선다, 34qc: 판독 파일의 sha256 이 근거와 같고 모드는 700/600 이다, 34qc: 체크가 없는 PR 에서는 체크를 더 읽지 않는다, 34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다, 34qc: 한도가 다한 뒤의 PR 은 읽지 않고 판정 불가로 적는다, 34qc: CI 결과 절의 clause-exec 는 아무것도 돌리지 않고 거절된다, 34qc: 이 절의 답 줄을 인용한 충족이 선다, 34qc: 다른 절의 답 줄을 인용한 충족은 거절된다, 34qc: plan 은 GitHub 를 읽지 않는다 ---
+#
+# A `근거 처분=CI 결과` CLAUSE IS MET BY THE CHECKS OF THE MERGED PRS' HEADS, and
+# the gate reads them itself: the shift sends `충족` with no grounds. Everything
+# else — a check that failed, runs, was skipped or is not there, a PR that cannot
+# be tied to the ledger's merge — is exit 3 with no row, under the head
+# `CI 근거 <값> — `, and goes to a person. `gh` is a stand-in that answers from
+# files and logs its argv, so both the reads and their absence are asserted.
+CX_SEC=34qc
+QC_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QC_PREV_RO="${CC_GATE_TOKEN_RO-}"; QC_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=qc-ro-fixture
+export QC_GH="$WORK/qc-gh"; mkdir -p "$QC_GH"
+: > "$QC_GH/log"
+cat > "$QC_GH/stub" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$QC_GH/log"
+[ ! -e "$QC_GH/hang-$3" ] || exec sleep 30
+[ -e "$QC_GH/$2-$3" ] || exit 1
+cat "$QC_GH/$2-$3"
+# As the real one: a failing or pending check ends `pr checks` non-zero.
+[ "$2" != checks ] || exit 8
+EOF
+chmod +x "$QC_GH/stub"
+eval 'gh() { "$QC_GH/stub" "$@"; }'; export -f gh
+qc_calls() { wc -l < "$QC_GH/log" | tr -d ' '; }
+qc_view() {  # qc_view <PR> <state> <머지 커밋|null> <헤드> <statusCheckRollup> — what `gh pr view` answers
+  local mc=null
+  [ "$3" = null ] || mc="{\"oid\":\"$3\"}"
+  printf '{"state":"%s","headRefOid":"%s","mergeCommit":%s,"statusCheckRollup":%s}\n' "$2" "$4" "$mc" "$5" > "$QC_GH/view-$1"
+}
+qc_checks() {  # qc_checks <PR> <이름=bucket…> — what `gh pr checks` answers
+  local n="$1" c out=''; shift
+  for c in "$@"; do
+    out="${out:+$out,}{\"name\":\"${c%=*}\",\"bucket\":\"${c##*=}\",\"state\":\"X\",\"workflow\":\"wf\",\"event\":\"pull_request\"}"
+  done
+  printf '[%s]\n' "$out" > "$QC_GH/checks-$n"
+}
+qc_land() {  # qc_land <세그먼트> <머지 커밋> <상태> [필드…] — a landing of infra
+  local s="$1" m="$2" st="$3"; shift 3
+  hw_row '자율 승인' kind=segment 결정=채택 대상=infra "세그먼트=$s"
+  hw_row segment 교대=0 "id=$s" "워크트리=$CONE_C" "상태=$st" 선행=없음 "머지 커밋=$m" "$@"
+}
+qc_met() {  # qc_met <절> [충족 아닌 모드] — `충족` with no grounds; leaves `rc`, `msg` and the refusal line in `qc_l`
+  cap_gate "$CX_SHIFT" "$CX_RID#1" "${2:-act}" --manifest "$CAP_NM" --kind clause --target infra \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" \
+           --rationale "픽스처 — CI 결과 정산" -- "id=$1" 상태=충족
+  qc_l=$(sed -n 's/^.*\(CI 근거 .* — .*\)$/\1/p' "$CAP_ERR" | tail -1)
+}
+qc_no() {  # qc_no <이름> <절> <값> <문면 조각> — that clause is refused with that value and no row
+  local n0; n0=$(cx_n '종료 절')
+  qc_met "$2"
+  case "$rc|$(cx_n '종료 절')|$qc_l" in
+    "3|$n0|CI 근거 $3 — "*"$4"*" · 판독 $CAP_DIR/clause-ci/$2.md") ok "34qc: $1" ;;
+    *) bad "34qc: $1" "rc=$rc 행=$(cx_n '종료 절')/$n0 $msg" ;;
+  esac
+}
+qc_ask() {  # qc_ask <이름> <절> <값> <문면 조각> — qc_no, then the shift's request with the command draft
+  qc_no "$1" "$2" "$3" "$4"
+  cx_halt - '종료 절 근거' "절=$2" '명령 초안=gh pr checks 101 -R t/infra --json name,bucket,state,workflow' \
+          '기대 결과=묶은 체크의 bucket 이 pass' "질문=절 $2 의 CI 결과를 확인해 주세요" "관측=$qc_l"
+  check "34qc: $1 — 요청 기록이 명령 초안을 싣는다" \
+    "$rc|$(grep '^\*\*명령 초안\*\*: ' "$CAP_DIR/halt/shift/clause-$2#1.md" 2>/dev/null)" \
+    "0|**명령 초안**: gh pr checks 101 -R t/infra --json name,bucket,state,workflow"
+  [ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+}
+qc_ansline() { grep -n '^- `중단 답`' "$CAP_LEDGER" | tail -1 | cut -d: -f1; }
+qc_c() { printf -- '- `종료 절` | id=%s | 문면=CI 시험이 통과한다 | 근거 처분=CI 결과 | 근거 대상=%s%s' "$1" "${3:-infra}" "$2"; }
+
+cx_fx RQCA "$(qc_c K0 ' | 근거 체크=unit (1, a)')" \
+           "$(qc_c K1 ' | 근거 체크=unit (1, a) | 근거 체크=lint')" \
+           "$(qc_c K2 ' | 근거 체크=absent')" \
+           "$(qc_c K3 ' | 근거 체크=skipped')" \
+           "$(qc_c K4 ' | 근거 체크=lint')" \
+           "$(qc_c K5 ' | 근거 체크=lint')" \
+           "$(qc_c K6 ' | 근거 체크=lint')" \
+           "$(qc_c K7 ' | 근거 체크=lint | 근거 체크=broken')" \
+           "$(qc_c K8 ' | 근거 체크=cancelled')" \
+           "$(qc_c K9 ' | 근거 체크=running')" \
+           "$(qc_c K10 ' | 근거 체크=twice')" \
+           "$(qc_c K11 ' | 근거 체크=odd')" \
+           "$(qc_c K12 ' | 근거 체크=lint')" \
+           "$(qc_c K13 ' | 근거 체크=lint' nowhere)" \
+           "$(qc_c K14 ' | 근거 체크=lint')" \
+           '- `사전 인가` | 형태=sh scripts/qc-run.sh | 사유=실행 거절 확인'
+cx_script qc-run.sh ": > '$QC_GH/ran'"
+QC_M=$(cx_commit)
+QC_H=1111111111111111111111111111111111111111
+QC_M2=2222222222222222222222222222222222222222; QC_H2=3333333333333333333333333333333333333333
+
+# No landing yet: nothing is read, and `불가능` keeps the rule it has.
+qc_no '머지가 없는 대상의 충족은 머지 없음 으로 거절된다' K1 '머지 없음' 't/infra'
+check "34qc: 머지가 없으면 gh 를 부르지 않는다" "$(qc_calls)" "0"
+cx_clause K0 불가능 "$CAP_LEDGER 의 설계 정지 행"
+check "34qc: 머지가 없는 대상의 불가능은 답 없이 선다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+
+# One merge, written once whole with its PR and once short without it.
+qc_land QA "$QC_M" 머지됨 PR=101
+hw_row segment 교대=0 id=QA "워크트리=$CONE_C" 상태=완료 선행=없음 "머지 커밋=$(printf '%s' "$QC_M" | cut -c1-12)"
+qc_view 101 MERGED "$QC_M" "$QC_H" '[{}]'
+qc_checks 101 'unit (1, a)=pass' lint=pass skipped=skipping broken=fail cancelled=cancel running=pending \
+          twice=pass twice=fail odd=weird
+qc_met K1 plan
+check "34qc: plan 은 GitHub 를 읽지 않는다" "$rc|$(qc_calls)" "0|0"
+check "34qc: 스냅숏이 근거 대상과 근거 체크를 싣는다" \
+  "$(cx_cl K1 '.["근거 처분"] + "|" + .["근거 대상"] + "|" + (.["근거 체크"] | join("/")) + "|" + (.["변경 범위"] | tostring)')" \
+  "CI 결과|infra|unit (1, a)/lint|null"
+qc_met K1
+qc_r=$(cap_rows '종료 절' | tail -1); qc_f="$CAP_DIR/clause-ci/K1.md"
+check "34qc: 모든 체크가 통과하면 근거 없는 충족이 게이트가 쓴 근거로 선다" \
+  "$rc|$(row_field "$qc_r" 'id')|$(row_field "$qc_r" '상태')|$(row_field "$qc_r" '근거')|$(row_field "$qc_r" '자체 근거')" \
+  "0|K1|충족|CI 통과 t/infra#101@111111111111 · 체크 2개 · 판독 $qc_f · sha256 $(shasum -a 256 "$qc_f" 2>/dev/null | cut -d' ' -f1)|"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+check "34qc: 판독 파일의 sha256 이 근거와 같고 모드는 700/600 이다" \
+  "$(row_field "$qc_r" '근거' | sed 's/^.* sha256 //')|$(ls -ld "$CAP_DIR/clause-ci" | cut -c1-10)|$(ls -l "$qc_f" | cut -c1-10)" \
+  "$(shasum -a 256 "$qc_f" | cut -d' ' -f1)|drwx------|-rw-------"
+check "34qc: 판독은 PR 과 체크를 한 번씩 읽는다" "$(cat "$QC_GH/log")" \
+  "pr view 101 -R t/infra --json state,headRefOid,mergeCommit,statusCheckRollup
+pr checks 101 -R t/infra --json name,bucket,state,workflow,event"
+check "34qc: 판독 파일이 체크마다 헤드·워크플로·bucket 을 적는다" \
+  "$(grep -cF "t/infra#101@111111111111 · 체크 " "$qc_f")|$(grep -cF '워크플로 wf · bucket pass' "$qc_f")" "2|2"
+check "34qc: 판독 자리에 임시 파일이 남지 않는다" "$(ls -A "$CAP_DIR/clause-ci" | tr '\n' ' ')" "K1.md "
+
+# What cannot be read as a pass goes to a person with the command draft.
+qc_ask '이름 없는 체크는 CI 근거 없음 으로 거절되고 명령 초안을 실은 요청으로 넘어간다' K2 없음 '체크 absent'
+qc_ask '건너뛴 체크는 건너뜀 으로 거절된다' K3 건너뜀 '체크 skipped'
+qc_view 101 MERGED "$QC_M" "$QC_H" '[]'
+qc_n0=$(qc_calls)
+qc_ask '체크가 없는 PR 은 체크 0개 로 거절된다' K4 없음 '체크 0개'
+check "34qc: 체크가 없는 PR 에서는 체크를 더 읽지 않는다" "$(( $(qc_calls) - qc_n0 ))" "1"
+qc_view 101 MERGED "$QC_M" "$QC_H" '[{}]'
+hw_row checks 세그먼트=QA PR=101 "head sha=$QC_H" 상태=미등록
+qc_ask '원장 checks 행의 미등록이 결과가 된다' K5 미등록 '원장 checks 행'
+hw_row checks 세그먼트=QA PR=https://github.com/t/infra/pull/101 "head sha=$QC_H" '상태=판정 불가'
+qc_ask '원장 checks 행의 판정 불가가 결과가 된다' K6 '판정 불가' '원장 checks 행'
+hw_row checks 세그먼트=QA PR=101 "head sha=$QC_H" 상태=통과
+
+# Failing, cancelled, running, one of two lines of a name, an unknown bucket.
+qc_no '실패한 체크가 하나라도 있으면 실패다' K7 실패 '체크 broken'
+qc_no '취소된 체크는 실패다' K8 실패 '체크 cancelled'
+qc_no '진행 중인 체크는 대기다' K9 대기 '체크 running'
+qc_no '같은 이름 가운데 하나만 통과하면 실패다' K10 실패 '체크 twice'
+qc_no '모르는 bucket 은 판정 불가다' K11 '판정 불가' '체크 odd'
+qc_no '별칭을 읽을 수 없는 근거 대상은 판정 불가다' K13 '판정 불가' '원격 슬러그를 읽지 못함'
+
+# The PR has to be the ledger's merge.
+qc_view 101 MERGED "$QC_M2" "$QC_H" '[{}]'
+qc_no '머지 커밋이 원장과 다르면 판정 불가다' K12 '판정 불가' '맞지 않음'
+qc_view 101 OPEN null "$QC_H" '[{}]'
+qc_no '머지되지 않은 PR 은 판정 불가다' K12 '판정 불가' 'state OPEN'
+qc_view 101 MERGED "$QC_M" "$QC_H" '[{}]'
+printf 'not json\n' > "$QC_GH/checks-101"
+qc_no '배열로 읽히지 않는 체크 출력은 판정 불가다' K12 '판정 불가' '체크를 읽지 못함'
+qc_checks 101 lint=pass
+
+# Nothing is run for the clause, and the shift does not close it itself.
+cx_exec K14 워크트리쓰기 -- sh scripts/qc-run.sh
+case "$rc|$(cx_n '종료 절 실행')|$(cx_trees)|$( [ -e "$QC_GH/ran" ] && printf 돌았다 || printf 안돌았다)|$msg" in
+  '3|0|0|안돌았다|'*'id=K14 상태=충족'*) ok "34qc: CI 결과 절의 clause-exec 는 아무것도 돌리지 않고 거절된다" ;;
+  *) bad "34qc: CI 결과 절의 clause-exec 는 아무것도 돌리지 않고 거절된다" "rc=$rc trees=$(cx_trees) $msg" ;;
+esac
+cx_clause K14 불가능 "$CAP_LEDGER 의 머지됨 행"
+check "34qc: 머지가 있는 대상의 답 없는 불가능은 거절된다" "$rc|$(cx_cl K14 '.["상태"]')" "3|미정산"
+cx_clause K14 충족 "gh pr checks 101 이 pass"
+check "34qc: 호출자가 쓴 근거의 충족은 거절된다" "$rc" "3"
+cx_clause K14 충족 ''
+check "34qc: 빈 근거를 넘긴 충족은 거절된다" "$rc|$(cx_cl K14 '.["상태"]')" "3|미정산"
+
+# The person's answer to this clause's own request settles it.
+QC_R2="$CAP_DIR/halt/shift/clause-K2#1.md"; QC_R3="$CAP_DIR/halt/shift/clause-K3#1.md"
+qc_n0=$(qc_calls)
+qc_met K2
+check "34qc: 열린 요청이 있으면 근거 없는 충족이 읽지 않고 거절된다" "$rc|$(( $(qc_calls) - qc_n0 ))" "3|0"
+cx_clause K2 충족 '중단 답 줄 1'
+check "34qc: 답이 아닌 줄을 인용한 충족은 거절된다" "$rc" "3"
+cx_clause K2 충족 '중단 답 줄 의 첨부'
+check "34qc: 문구만 있는 근거의 충족은 거절된다" "$rc" "3"
+printf '%s\n' 'gh pr checks 101 을 다시 돌려 pass 를 보았다' > "${QC_R2%.md}.answer.md"
+cx_seat_ans "$QC_R2" 사람 '근거 제출' clause-K2 "첨부=${QC_R2%.md}.answer.md"
+check "34qc: 픽스처 — 근거 제출 답이 선다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+qc_a2=$(qc_ansline)
+cx_clause K4 충족 "중단 답 줄 $qc_a2"
+check "34qc: 다른 절의 답 줄을 인용한 충족은 거절된다" "$rc" "3"
+cx_clause K2 불가능 "중단 답 줄 $qc_a2"
+check "34qc: 근거 제출 답을 인용한 불가능은 거절된다" "$rc" "3"
+cx_clause K2 충족 "중단 답 줄 $qc_a2"
+check "34qc: 이 절의 답 줄을 인용한 충족이 선다" "$rc|$(cx_cl K2 '.["상태"]')" "0|충족"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+cx_seat_ans "$QC_R3" 사람 '불가능으로 정산' clause-K3
+qc_a3=$(qc_ansline)
+cx_clause K3 충족 "중단 답 줄 $qc_a3"
+check "34qc: 불가능으로 정산 답을 인용한 충족은 거절된다" "$rc" "3"
+cx_clause K3 불가능 "중단 답 줄 $qc_a3"
+check "34qc: 이 절의 답 줄을 인용한 불가능이 선다" "$rc|$(cx_cl K3 '.["상태"]')" "0|불가능"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+
+# Every merge of the target counts, whichever run it came from.
+qc_land QB "$QC_M2" 완료 출처=R0 PR=102
+qc_view 102 MERGED "$QC_M2" "$QC_H2" '[{}]'
+qc_checks 102 lint=fail
+qc_no '두 PR 가운데 하나만 통과하면 실패로 거절된다' K12 실패 't/infra#102@333333333333 · 체크 lint'
+# One settlement's reads share one limit: the first PR hangs through it, and the
+# second is not read at all.
+: > "$QC_GH/hang-101"
+export CC_GATE_CLAUSE_CI_TEST_SECONDS=2
+qc_n0=$(qc_calls)
+qc_no '읽기 한도를 넘긴 PR 과 읽지 못한 PR 은 판정 불가다' K12 '판정 불가' 't/infra#101 · PR 읽기 한도 초과'
+check "34qc: 한도가 다한 뒤의 PR 은 읽지 않고 판정 불가로 적는다" \
+  "$(( $(qc_calls) - qc_n0 ))|$(grep -cF -- '- 판정 불가 — t/infra#102 · PR 읽기 한도 초과' "$CAP_DIR/clause-ci/K12.md")" "1|1"
+unset CC_GATE_CLAUSE_CI_TEST_SECONDS
+rm -f "$QC_GH/hang-101"
+qc_checks 102 lint=pass
+qc_met K12
+qc_r=$(cap_rows '종료 절' | tail -1)
+case "$rc|$(row_field "$qc_r" 'id')|$(row_field "$qc_r" '근거')" in
+  '0|K12|CI 통과 t/infra#101@111111111111 외 1건 · 체크 1개 · 판독 '*) ok "34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다" ;;
+  *) bad "34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다" "rc=$rc $qc_r $msg" ;;
+esac
+hw_row segment 교대=0 id=QB "워크트리=$CONE_C" 상태=완료 선행=없음 "머지 커밋=$QC_M2" PR=103
+qc_no '한 머지 커밋에 다른 PR 번호가 적히면 판정 불가다' K14 '판정 불가' '서로 다른 PR 번호'
+hw_row segment 교대=0 id=QB "워크트리=$CONE_C" 상태=완료 선행=없음 "머지 커밋=4444444444444444444444444444444444444444"
+qc_no 'PR 번호가 없는 착지는 판정 불가다' K14 '판정 불가' '머지 커밋'
+check "34qc: PR 번호가 없는 착지를 판독 파일이 적는다" \
+  "$(grep -cF '4444444444444444444444444444444444444444 의 행에 PR 번호가 없음' "$CAP_DIR/clause-ci/K14.md")" "1"
+# A place that is a link is not followed.
+rm -rf "$CAP_DIR/clause-ci"; mkdir -p "$WORK/qc-elsewhere"; ln -s "$WORK/qc-elsewhere" "$CAP_DIR/clause-ci"
+qc_met K14
+check "34qc: 판독 자리가 링크면 판정 불가로 거절되고 그 너머에 쓰지 않는다" \
+  "$rc|${qc_l%% — *}|$(ls -A "$WORK/qc-elsewhere")" "3|CI 근거 판정 불가|"
+rm -f "$CAP_DIR/clause-ci"
+
+# A target whose row has no remote slug to read.
+hw_slugless() { printf '(없음)'; }
+qc_s=$(hw_in eval 'target_field() { [ "$2" = "원격 슬러그" ] && hw_slugless; return 0; }; gate_clause_ci_read K14' 2>&1); rc=$?
+case "$rc|$qc_s" in
+  '3|'*'CI 근거 판정 불가 — 대상 infra 의 원격 슬러그를 읽지 못함'*) ok "34qc: 원격 슬러그를 읽을 수 없는 대상은 판정 불가다" ;;
+  *) bad "34qc: 원격 슬러그를 읽을 수 없는 대상은 판정 불가다" "rc=$rc $qc_s" ;;
+esac
+
+unset -f gh hw_slugless qc_calls qc_view qc_checks qc_land qc_met qc_no qc_ask qc_ansline qc_c
+unset QC_GH
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" 2>/dev/null || true
+unset CX_MADE
+if [ -n "$QC_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QC_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QC_PREV_AR"
+
 # --- 34qt. 종료 절 근거 실행의 실행 트리 — 게이트가 원장에서 고정한 커밋을 꺼내 그 안에서 돌린다 ---
-# --- section: 34qt | group: cone | covers: act, plan, snapshot, clause-exec, gate_act_worktree, gate_on_exit, gate_clause_exec_evidence_check, gate_act_approval_id, gate_act_approval_fresh, gate_issue_act_approval, kickoff | anchors: 34qt: 단어 없는 실행은 이 대상의 마지막 머지를 꺼내 메인 체크아웃을 건드리지 않는다, 34qt: 등급 판정 기준 줄의 경로가 같은 호출의 실행 트리 줄 경로와 같다, 34qt: 다른 게이트 프로세스의 재제출에서 같은 승인 id 가 해소되어 행위를 연다, 34qt: 답 뒤에 머지가 내려앉으면 같은 승인 id 가 낡고 그 id 에 새 대기 행이 붙는다, 34qt: 트리=머지 전 세그먼트는 그 워크트리 HEAD 에서 지명한 시험만 돈다, 34qt: 명령이 HEAD 를 옮긴 실행을 인용한 충족은 거절된다, 34qt: 꺼낸 트리 밖 절대 경로의 스크립트는 띄우지 않고 거절된다, 34qt: 시한에 닿은 실행은 143 과 한도 초과=예 로 남는다, 34qt: 신호를 받은 실행은 행을 한 번만 쓰고 트리를 남기지 않는다, 34qt: 실행 워크트리 갈래는 그 HEAD 를 꺼내고 실행 워크트리를 건드리지 않는다, 34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다 ---
+# --- section: 34qt | group: cone | covers: act, plan, snapshot, clause-exec, gate_act_worktree, gate_on_exit, gate_clause_exec_evidence_check, gate_act_approval_id, gate_act_approval_fresh, gate_issue_act_approval, kickoff | anchors: 34qt: 단어 없는 실행은 이 대상의 마지막 머지를 꺼내 메인 체크아웃을 건드리지 않는다, 34qt: 등급 판정 기준 줄의 경로가 같은 호출의 실행 트리 줄 경로와 같다, 34qt: 다른 게이트 프로세스의 재제출에서 같은 승인 id 가 해소되어 행위를 연다, 34qt: 답 뒤에 머지가 내려앉으면 같은 승인 id 가 낡고 그 id 에 새 대기 행이 붙는다, 34qt: 트리=머지 전 세그먼트는 그 워크트리 HEAD 에서 지명한 시험만 돈다, 34qt: 명령이 HEAD 를 옮긴 실행을 인용한 충족은 거절된다, 34qt: 꺼낸 트리 밖 절대 경로의 스크립트는 띄우지 않고 거절된다, 34qt: 시한에 닿은 실행은 143 과 한도 초과=예 로 남는다, 34qt: 신호를 받은 실행은 행을 한 번만 쓰고 트리를 남기지 않는다, 34qt: 실행 워크트리 갈래는 그 HEAD 를 꺼내고 실행 워크트리를 건드리지 않는다, 34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다, 34qt: CI 를 적은 절의 기본값은 CI 결과다, 34qt: 거절이 낸 기대 목록을 그대로 붙인 실행이 ASCII 밖 경로까지 돈다, 34qt: 변경 범위가 없는 절은 뒤 낱말을 대조하지 않는다 ---
 #
 # A CLAUSE-EXEC RUNS IN A TREE THE GATE CHECKS OUT FOR IT, AT A COMMIT THE GATE
 # FIXES FROM THE LEDGER. With no `트리=` word the commit is this target's last
@@ -43700,6 +43952,70 @@ check "34qt: 실행 워크트리가 메인 워크트리와 같으면 베이스 �
   "$rc|$(row_field "$qt_r" '트리')|$(row_field "$qt_r" '커밋')|$(qt_out)|$(cx_trees)" "0|베이스|$qt_want|$qt_want|0"
 [ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
 
+# ---- 변경 범위 — 묶은 형태 뒤에는 머지가 바꾼 파일만 ----
+cx_fx RQTS '- `종료 절` | id=S1 | 문면=바꾼 파일의 시험이 통과한다 | 근거 실행=sh scripts/qt-args.sh | 변경 범위=qs/**/*.ts' \
+           '- `종료 절` | id=S2 | 문면=범위에 드는 파일이 없다 | 근거 실행=sh scripts/qt-args.sh | 변경 범위=qs-none/** qs/*.css' \
+           '- `종료 절` | id=S3 | 문면=범위 없는 실행 | 근거 실행=sh scripts/qt-args.sh' \
+           '- `종료 절` | id=S4 | 문면=공백이 든 경로 | 근거 실행=sh scripts/qt-args.sh | 변경 범위=qs/**' \
+           '- `사전 인가` | 형태=sh scripts/qt-args.sh | 사유=바꾼 파일의 시험'
+cx_script qt-args.sh 'printf "arg=%s\n" "$@"'
+qt_files() {
+  # qt_files <부모> <+경로|-경로…> — a commit of the parent with those files
+  # added or taken out, through an index of its own; prints the full sha.
+  local p="$1" f b; shift
+  (cd "$CX_TWT" && export GIT_INDEX_FILE="$WORK/qt-index" && rm -f "$GIT_INDEX_FILE" && git read-tree "$p" \
+     && for f in "$@"; do
+          case "$f" in
+            +*) b=$(printf '%s\n' "$f" | git hash-object -w --stdin) && git update-index --add --cacheinfo "100644,$b,${f#+}" ;;
+            -*) git update-index --force-remove -- "${f#-}" ;;
+          esac || exit 1
+        done && t=$(git write-tree) && rm -f "$GIT_INDEX_FILE" && git commit-tree "$t" -p "$p" -m qt-files)
+}
+qt_merge() { (cd "$CX_TWT" && git commit-tree "$2^{tree}" -p "$1" -p "$2" -m qt-merge); }  # qt_merge <첫 부모> <둘째 부모>
+qt_scope() {  # qt_scope <이름> <절> <문면 조각> <낱말…> — refused with 3, no row, nothing left
+  local name="$1" c="$2" want="$3"; shift 3
+  cx_exec "$c" 워크트리쓰기 -- "$@"
+  case "$rc|$(qt_nrows "$c")|$(cx_trees)|$msg" in
+    "3|0|0|"*"$want"*) ok "34qt: $name" ;;
+    *) bad "34qt: $name" "rc=$rc rows=$(qt_nrows "$c") trees=$(cx_trees) $msg" ;;
+  esac
+}
+CX_MODE=plan qt_scope '착지가 없는 대상의 변경 범위 실행은 plan 에서도 거절된다' S1 '변경 범위 거절 — this ledger records no merge' \
+  sh scripts/qt-args.sh qs/a.ts
+QT_S0=$(cx_commit)
+QT_S1=$(qt_merge "$QT_S0" "$(qt_files "$QT_S0" +qs/a.ts +qs/한글.ts +qs/note.md +qs/gone.ts)")
+QT_S2=$(qt_merge "$QT_S1" "$(qt_files "$QT_S1" +qs/sub/z.ts -qs/gone.ts)")
+cx_merged QS1 "$QT_S1"
+cx_merged QS2 "$QT_S2"
+qt_scope '변경 범위 실행은 트리= 를 받지 않는다' S1 'takes no `트리=`' 트리=QS2 sh scripts/qt-args.sh qs/a.ts
+qt_scope '빠진 파일이 있는 목록은 기대 개수와 처음 어긋난 경로로 거절된다' S1 \
+  '(기대 3개, 받은 2개, 처음 어긋난 경로 qs/sub/z.ts)' sh scripts/qt-args.sh qs/a.ts qs/한글.ts
+qt_scope '순서가 다른 목록은 거절된다' S1 '변경 범위 불일치 — ' sh scripts/qt-args.sh qs/sub/z.ts qs/a.ts qs/한글.ts
+qt_scope '목록 없이 묶은 형태만 부르면 거절된다' S1 '(기대 3개, 받은 0개, 처음 어긋난 경로 qs/a.ts)' sh scripts/qt-args.sh
+qt_scope '뒤 착지가 지운 파일까지 넘긴 목록은 거절된다' S1 '(기대 3개, 받은 4개, 처음 어긋난 경로 qs/sub/z.ts)' \
+  sh scripts/qt-args.sh qs/a.ts qs/gone.ts qs/sub/z.ts qs/한글.ts
+qt_want=()
+while IFS= read -r qt_l; do qt_want+=("$qt_l"); done < <(grep '^qs/' "$CAP_ERR")
+cx_exec S1 워크트리쓰기 -- sh scripts/qt-args.sh ${qt_want[@]+"${qt_want[@]}"}
+check "34qt: 거절이 낸 기대 목록을 그대로 붙인 실행이 ASCII 밖 경로까지 돈다" \
+  "$rc|$(qt_out | grep '^arg=' | tr '\n' ' ')|$(row_field "$(qt_row S1)" '커밋')" \
+  "0|arg=qs/a.ts arg=qs/sub/z.ts arg=qs/한글.ts |$QT_S2"
+[ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
+check "34qt: 스냅숏이 변경 범위를 싣고 없는 절은 null 이다" \
+  "$(cx_cl S1 '.["변경 범위"]')|$(cx_cl S3 '(.["변경 범위"] | tostring) + (.["근거 대상"] | tostring) + (.["근거 체크"] | length | tostring)')" \
+  "qs/**/*.ts|nullnull0"
+qt_scope '범위에 드는 파일이 없으면 거절된다' S2 '변경 범위 거절 — clause S2: no merged file is within' sh scripts/qt-args.sh
+QT_S3=$(qt_merge "$QT_S2" "$(qt_files "$QT_S2" '+qs/sp ace.ts')")
+cx_merged QS3 "$QT_S3"
+qt_scope '공백이 든 경로가 범위에 들면 거절된다' S4 'qs/sp ace.ts holds a space' sh scripts/qt-args.sh qs/a.ts
+QT_S4=$(qt_files "$QT_S3" +qs/b.ts)
+cx_merged QS4 "$QT_S4"
+qt_scope '부모가 하나인 착지가 있으면 거절된다' S2 "$QT_S4 does not have exactly two parents" sh scripts/qt-args.sh qs/a.ts
+cx_exec S3 워크트리쓰기 -- sh scripts/qt-args.sh anything
+check "34qt: 변경 범위가 없는 절은 뒤 낱말을 대조하지 않는다" "$rc|$(qt_out | tail -1)" "0|arg=anything"
+[ "$rc" = "0" ] || printf '  34qt: %s\n' "$msg"
+unset -f qt_files qt_merge qt_scope
+
 # ---- 승인 대기 · 다른 프로세스의 재제출 · 낡음 ----
 # A clause-exec reaches an approval wait through the reach cell, not the
 # pre-authorization: with auto-resolution off, a worktree write the table
@@ -43764,6 +44080,15 @@ esac
 qt_bd_has() {  # qt_bd_has <이름> <문장> — boundaries.md holds that sentence
   if grep -qF -- "$2" "$qt_bd"; then ok "34qt: $1"; else bad "34qt: $1" "$2"; fi
 }
+qt_p3=$(grep -F 'A clause whose `문면` names CI as its evidence' "$qt_bd" || true)
+case "$qt_p3" in
+  *'사전 인가 행 추가'*) bad "34qt: CI 를 적은 절의 기본값은 CI 결과다" "$qt_p3" ;;
+  *'「CI 결과 — <별칭> · <체크>」 first, marked ` ← 기본값`'*'`추천 출처: 기본값`'*'「사람이 확인'*) ok "34qt: CI 를 적은 절의 기본값은 CI 결과다" ;;
+  *) bad "34qt: CI 를 적은 절의 기본값은 CI 결과다" "$qt_p3" ;;
+esac
+qt_bd_has '변경 파일로 좁히는 선택지가 범위를 함께 적는다' '「사전 인가 행 추가 — <형태> · 변경 범위 <pathspec …>」'
+qt_bd_has '저장소 전량을 도는 형태는 제안하지 않는다' 'A shape that runs the whole repository suite is never proposed'
+qt_bd_has '실행 준비는 근거 실행 절이 도는 대상에만 묻는다' 'ask this only for the targets a `근거 실행` clause runs in'
 qt_bd_has '시험 절의 행과 근거 실행은 저장소 상대 경로로 쓰고 그 이유를 적는다' \
   "never the main checkout's absolute path: \`clause-exec\` runs each clause in its own execution tree"
 qt_bd_has '5x 는 5a 가 받은 모든 절의 처분을 하나씩 정한다' \
