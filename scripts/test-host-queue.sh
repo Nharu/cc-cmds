@@ -411,12 +411,12 @@ t=$(now)
 printf '%s\t거둔 표\tx\n%s\t거둔 표\ty\n%s\t고장 때 열림\tz\n' $((t - 100000)) $((t - 10)) $((t - 10)) > "$CC_HOSTQ_DIR/bypass.log"
 st=$(bash "$engine" status)
 [[ "$st" == *"고장 때 열림 1 · 낡은 사본 0 · 거둔 표 1"* ]] && ok "status: bypass counts cover the last 24 hours" || bad "status: bypass counts cover the last 24 hours" "$st"
-[[ "$(echo "$st" | head -1)" != *"낡음"* ]] && ok "status: no copy, no stale line" || bad "status: no copy, no stale line"
+[[ "${st%%$'\n'*}" != *"낡음"* ]] && ok "status: no copy, no stale line" || bad "status: no copy, no stale line"
 inst="$XDG_DATA_HOME/cc-cmds/host-queue"
 mkdir -p "$inst"
 echo "deadbeef hostq.sh" > "$inst/installed-from"
 st=$(bash "$engine" status)
-[[ "$(echo "$st" | head -1)" == "hostq: 러너 훅 사본이 낡음 — install-runner-hooks.sh 를 다시 돌린다" && "$st" == *"낡은 사본 1"* ]] \
+[[ "${st%%$'\n'*}" == "hostq: 러너 훅 사본이 낡음 — install-runner-hooks.sh 를 다시 돌린다" && "$st" == *"낡은 사본 1"* ]] \
   && ok "status: a stale copy is reported first and logged" || bad "status: a stale copy is reported first and logged" "$st"
 rm -rf "$inst"
 
