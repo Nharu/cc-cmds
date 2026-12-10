@@ -38587,23 +38587,31 @@ gate_dep_tokens() {
   # decides whether the row may be written at all. Two normalizations for one
   # field is how the two sides came to disagree about whether a segment had any
   # dependencies.
-  local v
-  gate_dep_tokens_into v "${1:-}"
-  printf '%s' "$v"
-}
-
-gate_dep_tokens_into() {
-  # gate_dep_tokens_into <out-var> <선행 값> — `gate_dep_tokens`, assigned to
-  # <out-var>. Commas become spaces with parameter expansion, and the value is
-  # split and globbed unquoted, as the `$(printf | tr ',' ' ')` it replaces was.
-  local __gdt_s="${2:-}" __gdt_t __gdt_out=""
+  #
+  # `gate_dep_tokens --into <out-var> <선행 값>` assigns the result to
+  # <out-var> instead of printing it; `gate_dep_tokens_into` is that form.
+  # Commas become spaces with parameter expansion, and the value is split and
+  # globbed unquoted, as a `$(printf | tr ',' ' ')` split would be.
+  local __gdt_dst="" __gdt_s __gdt_t __gdt_out=""
+  if [ "$#" -ge 3 ] && [ "$1" = --into ]; then __gdt_dst=$2; shift 2; fi
+  __gdt_s="${1:-}"
   for __gdt_t in ${__gdt_s//,/ }; do
     case "$__gdt_t" in ''|'-'|'없음'|'(없음)') continue ;; esac
     __gdt_t=${__gdt_t#슬라이스}
     case "$__gdt_t" in ''|'-'|'없음'|'(없음)') continue ;; esac
     __gdt_out="$__gdt_out $__gdt_t"
   done
-  printf -v "$1" '%s' "${__gdt_out# }"
+  if [ -n "$__gdt_dst" ]; then
+    printf -v "$__gdt_dst" '%s' "${__gdt_out# }"
+  else
+    printf '%s' "${__gdt_out# }"
+  fi
+}
+
+gate_dep_tokens_into() {
+  # gate_dep_tokens_into <out-var> <선행 값> — `gate_dep_tokens`, assigned to
+  # <out-var>.
+  gate_dep_tokens --into "$1" "${2:-}"
 }
 
 gate_deps_of() {

@@ -5363,18 +5363,16 @@ cutpoint_token() {
 }
 
 # cutpoint_token_into <out-var> <want> — `cutpoint_token`, assigned to
-# <out-var>. The display forms are read from `cutpoint_display`'s table here,
-# in the same order, without a subshell per token.
+# <out-var>. A stored token is matched first, without a subshell; only a value
+# that is no stored token is compared with each token's `cutpoint_display`
+# form, in the order of CUTPOINTS.
 cutpoint_token_into() {
-  local __ctk_c __ctk_d
+  local __ctk_c
   for __ctk_c in $CUTPOINTS; do
     [ "$__ctk_c" = "$2" ] && { printf -v "$1" '%s' "$__ctk_c"; return 0; }
-    case "$__ctk_c" in
-      커밋|브랜치|push|PR|머지|배포) __ctk_d="$__ctk_c" ;;
-      머지후착수) __ctk_d='머지 후 후속 착수' ;;
-      *) __ctk_d='' ;;
-    esac
-    [ "$__ctk_d" = "$2" ] && { printf -v "$1" '%s' "$__ctk_c"; return 0; }
+  done
+  for __ctk_c in $CUTPOINTS; do
+    [ "$(cutpoint_display "$__ctk_c")" = "$2" ] && { printf -v "$1" '%s' "$__ctk_c"; return 0; }
   done
   return 1
 }
@@ -12683,29 +12681,7 @@ readonly EXPECTED_DURATION_REVIEW_S=283
 readonly EXPECTED_DURATION_RECONVERGE_S=308
 readonly EXPECTED_DURATION_GENERIC_S=364
 
-stage_duration_class() {
-  # stage_duration_class <kind> — one of the six classes above.
-  case "${1:-}" in
-    design|audit|implement|review|reconverge) printf '%s' "$1" ;;
-    *) printf 'generic' ;;
-  esac
-}
-
-stage_run_durations() {
-  # stage_run_durations <class> — one line per stage of this run in that class
-  # that ended `정상 완료`: its duration in whole seconds. A gate row names its
-  # kind in `종류`; a driver row names a kind code in `스테이지`, read through
-  # `stage_kind_of`. The stream is `log/<id>#<attempt>.json` with the id from
-  # `파견 id` when the row has one and from `스테이지` otherwise, and it counts
-  # only when its last result line carries the row's session id — a stream that
-  # cannot be joined to its row is not a sample.
-  local samples
-  stage_run_samples_into samples "${1:-}"
-  [ -n "$samples" ] || return 0
-  jq -nrR "$STAGE_SAMPLE_JQ_DEF"' inputs | stage_sample_seconds' 2>/dev/null <<< "$samples" || true
-}
-
-# The jq definition both readers of the samples share: one sample line in, its
+# The jq definition that reads the samples: one sample line in, its
 # duration in whole seconds out, or nothing when the line is not a sample. A
 # line is `<session id><US><last result line of the stream>`; it counts when
 # the result line is a JSON object whose `session_id` is that id and whose
@@ -12725,14 +12701,18 @@ readonly STAGE_SAMPLE_JQ_DEF='def stage_sample_seconds:
   | (. / 1000 | floor);'
 
 stage_run_samples_into() {
-  # stage_run_samples_into <out-var> <class> — the samples of
-  # `stage_run_durations`, one line per `stage-result` row of that class that
+  # stage_run_samples_into <out-var> <class> — the duration samples of this
+  # run's stages in that class (design, audit, implement, review, reconverge,
+  # or generic for every other kind), one line per `stage-result` row that
   # ended `정상 완료` and carries a session id and a stream: the row's session
-  # id, a unit separator, and the last result line of its stream. One `awk`
-  # reads the ledger and every row's stream; the class is chosen here, so a row
-  # with no `종류` reads its kind through `stage_kind_of` as before. Every field
-  # is the last `<key>=` of the row with leading blanks and trailing whitespace
-  # cut.
+  # id, a unit separator, and the last result line of its stream. A gate row
+  # names its kind in `종류`; a driver row names a kind code in `스테이지`, read
+  # through `stage_kind_of`. The stream is `log/<id>#<attempt>.json` with the id
+  # from `파견 id` when the row has one and from `스테이지` otherwise; a sample
+  # counts only when that result line carries the row's session id
+  # (`stage_sample_seconds`). One `awk` reads the ledger and every row's
+  # stream. Every field is the last `<key>=` of the row with leading blanks and
+  # trailing whitespace cut.
   local __srs_out="$1" __srs_want="$2" __srs_all __srs_acc='' __srs_kind __srs_st __srs_sid __srs_res
   if [ -z "${LEDGER:-}" ] || [ ! -f "$LEDGER" ]; then printf -v "$__srs_out" '%s' ''; return 0; fi
   __srs_all=$(LC_ALL=C awk -v dir="${RUN_DIR:-}/log/" '
