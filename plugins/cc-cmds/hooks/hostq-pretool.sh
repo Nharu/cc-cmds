@@ -141,7 +141,8 @@ _hq_endpiece() {
 # Sets HQH_AT to the byte offset in the command where the program of piece $1,
 # whose words are in HQ_W, starts: past the leading words only the shell itself
 # can read, which are assignments, shell keywords (`time` among them) and the
-# builtins `command` and `exec` with their options.
+# builtins `command` and `exec` with their options. HQH_GAP is a space when a
+# redirection follows the last of those words with none between (`FOO=1>log`).
 hqh_body_at() {
   local LC_ALL=C k=0 w ends
   # shellcheck disable=SC2206
@@ -172,20 +173,26 @@ hqh_body_at() {
     esac
   done
   HQH_AT=${HQH_START[$1]}
-  [ "$k" = 0 ] || HQH_AT=${ends[$((k - 1))]:-$HQH_AT}
+  HQH_GAP=""
+  if [ "$k" != 0 ]; then
+    HQH_AT=${ends[$((k - 1))]:-$HQH_AT}
+    case "${cmd:HQH_AT:1}" in [[:space:]]) ;; *) HQH_GAP=" " ;; esac
+  fi
   while :; do
     case "${cmd:HQH_AT:1}" in [[:space:]]) HQH_AT=$((HQH_AT + 1)) ;; *) break ;; esac
   done
 }
 
-# Sets HQH_FIXED to the command with the queue wrapper put in at each of the
-# byte offsets given, in ascending order; every other byte stays as it was.
+# Sets HQH_FIXED to the command with the queue wrapper put in at each place
+# given as a byte offset and its HQH_GAP, in ascending order; every other byte
+# stays as it was.
 hqh_wrap_at() {
-  local LC_ALL=C p=0 at
+  local LC_ALL=C p=0
   HQH_FIXED=""
-  for at in "$@"; do
-    HQH_FIXED="$HQH_FIXED${cmd:p:at-p}bash \"$HQH_ENGINE\" run -- "
-    p=$at
+  while [ "$#" -gt 0 ]; do
+    HQH_FIXED="$HQH_FIXED${cmd:p:$1-p}$2bash \"$HQH_ENGINE\" run -- "
+    p=$1
+    shift 2
   done
   HQH_FIXED="$HQH_FIXED${cmd:p}"
 }
@@ -234,7 +241,7 @@ if [ "${#unwrapped[@]}" -gt 0 ]; then
     HQ_WORDS[i]=${words[$i]}
     _hq_load_words "$i"
     hqh_body_at "$i"
-    ats+=("$HQH_AT")
+    ats+=("$HQH_AT" "$HQH_GAP")
   done
   hqh_wrap_at "${ats[@]}"
   deny "시험·빌드 실행은 호스트 큐를 거쳐야 합니다. 다음 명령으로 다시 부르십시오: $HQH_FIXED — $how"

@@ -725,6 +725,9 @@ fix_case "조건문의 키워드는 bash 앞에 남는다" \
 fix_case "time 과 그 뒤의 대입은 bash 앞에 남는다" 'time -p FOO=1 make test' "time -p FOO=1 $hq_w make test"
 fix_case "command 와 exec 는 bash 앞에 남는다" \
   'command make test && exec -a x make build' "command $hq_w make test && exec -a x $hq_w make build"
+fix_case "앞말에 붙은 리다이렉션은 띄어서 감싼다" \
+  'FOO=1>log make test; B=a\ >log make test; if>log make build; then exec>log npm test; fi' \
+  "FOO=1 $hq_w >log make test; B=a\\  $hq_w >log make test; if $hq_w >log make build; then exec $hq_w >log npm test; fi"
 fix_case "env 와 timeout 은 큐 안에서 돈다" 'FOO=1 env BAR=2 timeout 60 make test' "FOO=1 $hq_w env BAR=2 timeout 60 make test"
 run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
   '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
