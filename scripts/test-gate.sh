@@ -50604,7 +50604,7 @@ check "21: 입구 d 의 정산 프로브는 증거 런이 아니라 이 런의 i
   "$(cat "$sb21_rec" 2>/dev/null)" "20260902-000000e1:SD:$SD_M:$SD_M"
 
 # --- 38-22. 적용 직전 점검이 멈춘 세그먼트 -------------------------------------------
-# --- section: 38-22 | group: sb | covers: act, apply, supervise-apply, apply-settle, apply-settle-confirm, halt-answer, snapshot | anchors: 22: 점검 실패는 명령 없이 점검=실패 park 로 끝난다, 22: 점검은 적용 직전 단계로 한 번 돈다, 22: 점검 실패의 막힘이 유형과 근거를 싣는다, 22: 점검 park 는 apply_unsettled 에 든다, 22: 점검 park 의 정산은 점검= 를 지닌 필요 판정 park 이고 런 범위 막힘을 열지 않는다, 22: 게이트가 재실행을 추천하고 근거가 판정 파일과 유형을 싣는다, 22: 사람이 아닌 재실행 답은 거부된다, 22: 사람의 재실행 답은 점검을 다시 지나 명령을 돌리고 수렴한다, 22: 수렴하면 점검 막힘이 해소된다, 22: 진입 스크립트를 고치면 점검이 진입 불일치 로 멈춘다, 22: 진입 불일치 는 판정 파일이 없어 추천이 서지 않는다 ---
+# --- section: 38-22 | group: sb | covers: act, apply, supervise-apply, apply-settle, apply-settle-confirm, halt-answer, snapshot | anchors: 22: 점검 실패는 명령 없이 점검=실패 park 로 끝난다, 22: 점검은 적용 직전 단계로 한 번 돈다, 22: 점검 실패의 막힘이 유형과 근거를 싣는다, 22: 점검 park 는 apply_unsettled 에 든다, 22: 점검 park 의 정산은 점검= 를 지닌 필요 판정 park 이고 런 범위 막힘을 열지 않는다, 22: 게이트가 재실행을 추천하고 근거가 판정 파일과 유형을 싣는다, 22: 사람이 아닌 재실행 답은 거부된다, 22: 사람의 재실행 답은 점검을 다시 지나 명령을 돌리고 수렴한다, 22: 수렴하면 점검 막힘이 해소된다, 22: 진입 스크립트를 고치면 점검이 진입 불일치 로 멈춘다, 22: 진입 불일치 는 판정 파일이 없어 추천이 서지 않는다, 22: 홈이 아닌 대상을 점검한 런에서 그 대상의 적용은 점검 대조를 지난다, 22: 홈이 아닌 대상을 점검한 런에서 다른 대상의 적용은 거부된다, 22: 두 대상 대조는 원장에 행을 남기지 않는다 ---
 #
 # 킥오프가 점검한 래퍼를 적용 지점으로 둔 매니페스트에서, 적용 직전 점검이 실패하면
 # 명령은 돌지 않고 세그먼트는 `점검=` 을 실은 사전 실패로 park 한다. 그 park 는 정산
@@ -50688,6 +50688,44 @@ case "$(sb_seg_last SB22E)" in
     check "22: 진입 불일치 는 판정 파일이 없어 추천이 서지 않는다" "$sb22e_rec" "" ;;
   *) bad "22: 진입 불일치 정산" "rc=$rc $msg $(sb_seg_last SB22E)" ;;
 esac
+
+# 두 대상 런에서 킥오프가 홈이 아닌 대상(side)의 트리에서 점검했다. 라우터 런에는
+# plan.tsv 가 없어 세그먼트 대상을 그것으로 읽으면 늘 홈(main)이 되므로, 게이트의 적용
+# 행위는 자기 --target 으로 행의 대상과 대조해야 한다. 같은 매니페스트를 둘째 대상 행과
+# `대상=side` 인 적용 점검 행으로 고친 사본에서 적용 행위의 디스패치 절반을 두 대상으로
+# 부른다. alias_root 를 실패하게 바꿔, 대조를 지난 행위는 워크트리도 행도 만들기 전에
+# 거기서 멈춘다.
+sb22t_m="$WORK/sb22t-manifest.md"
+awk '
+  /^- `target` \| 별칭=main / { print; print "- `target` | 별칭=side | 메인 워크트리=/nonexistent/side | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=t/side"; next }
+  /^- `적용 점검` / { sub(/\| 대상=main \|/, "| 대상=side |") }
+  { print }
+' "$SA_MANIFEST" > "$sb22t_m"
+sb22t_cmd=$(grep -F '**적용 지점**: ' "$sb22t_m" | sed 's/^\*\*적용 지점\*\*: `//; s/`$//')
+sb22t_probe=$(grep -F '**적용 프로브**: ' "$sb22t_m" | sed 's/^\*\*적용 프로브\*\*: `//; s/`$//')
+sb22t_go() {
+  # sb22t_go <대상> — 그 대상으로 부른 디스패치 절반의 종료 코드와 경고 문면.
+  ( cd "$SA_WT" && bash -c '
+      CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null >/dev/null 2>&1 || exit 97
+      set +e; unset CC_GATE_SOURCE_ONLY
+      MANIFEST=$2; LEDGER=$3; RUN_DIR=$4; RUN_ID=$5
+      GATE_APPLY_COMMAND=$6; GATE_APPLY_PROBE=$7; GATE_APPLY_MERGE=x; GATE_APPLY_RERUN_LINE=""
+      alias_root() { return 1; }
+      gate_perform_apply "$8" SBT 2>&1; printf "rc=%s\n" "$?"' _ \
+      "$GATE" "$sb22t_m" "$SA_LEDGER" "$SA_RUN" "$SA_ID" "$sb22t_cmd" "$sb22t_probe" "$1" ) | tr '\n' ' '
+}
+sb22t_base=$(sa_rows)
+case "$(grep -c '| 대상=side |' "$sb22t_m"):$(sb22t_go side)" in
+  1:*"적용 점검 불일치"*) bad "22: 두 대상 — 점검한 대상의 적용" "$(sb22t_go side)" ;;
+  1:*"rc=1 "*) ok "22: 홈이 아닌 대상을 점검한 런에서 그 대상의 적용은 점검 대조를 지난다" ;;
+  *) bad "22: 두 대상 — 점검한 대상의 적용 픽스처" "$(grep -F '`적용 점검`' "$sb22t_m") $(sb22t_go side)" ;;
+esac
+case "$(sb22t_go main)" in
+  *"적용 점검 불일치 — 세그먼트 대상(main)이 적용 점검 행의 대상(side)과 다르다"*"rc=3 "*)
+    ok "22: 홈이 아닌 대상을 점검한 런에서 다른 대상의 적용은 거부된다" ;;
+  *) bad "22: 두 대상 — 다른 대상의 적용" "$(sb22t_go main)" ;;
+esac
+check "22: 두 대상 대조는 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb22t_base"
 
 # ---------------------------------------------------------------------------
 # 39. The in-process seam holds what it claims

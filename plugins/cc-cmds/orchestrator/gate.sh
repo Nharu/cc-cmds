@@ -51079,9 +51079,11 @@ gate_perform_apply() {
   esac
   # A command the kickoff never checked — a slice's own command bytes, a
   # slice-only pipeline actor, another target's segment — is refused here in
-  # the same shape, before a worktree or a row exists.
+  # the same shape, before a worktree or a row exists. The segment's target is
+  # the act's `--target`, which precondition 4 tied to the segment row's
+  # `레포`; a router run has no `plan.tsv` for `seg_alias` to read.
   local ckr
-  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$(apply_field "$seg" '적용 주체')"); then
+  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$(apply_field "$seg" '적용 주체')" "$alias"); then
     warn "적용 점검 불일치 — ${ckr} — 적용 워크트리도 원장 행도 남기지 않았습니다"
     return "$GATE_EXIT_RULE"
   fi
@@ -51288,7 +51290,7 @@ gate_apply_supervise() {
   # judgment is read again here, defensively, and refused the way an
   # unreadable probe is. No `점검=` field: this is not a settlement entry.
   local ckr
-  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$(apply_field "$seg" '적용 주체')"); then
+  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$(apply_field "$seg" '적용 주체')" "$alias"); then
     wrc=0
     gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=park" "워크트리=$wt" "고정 커밋=$m" "적용=사전 실패" || wrc=$?
     if [ "$wrc" != "0" ]; then

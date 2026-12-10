@@ -13546,14 +13546,19 @@ apply_check_entry_check() {
   return 0
 }
 
-# apply_seg_check_refusal <segment> <command> <actor> — why a segment's apply
-# is refused before its pre-probe because the kickoff never checked it, or
-# nothing (status 1). Three cases: a slice whose own apply command is not the
-# bytes the `적용 점검` row bound; a slice that makes the pipeline the apply's
-# actor when the manifest does not (no check ran); a segment whose target is
-# not the row's `대상` (the check ran in another target's tree).
+# apply_seg_check_refusal <segment> <command> <actor> [<target alias>] — why a
+# segment's apply is refused before its pre-probe because the kickoff never
+# checked it, or nothing (status 1). Three cases: a slice whose own apply
+# command is not the bytes the `적용 점검` row bound; a slice that makes the
+# pipeline the apply's actor when the manifest does not (no check ran); a
+# segment whose target is not the row's `대상` (the check ran in another
+# target's tree). The gate passes the act's own target alias, which its apply
+# precondition already ties to the segment row's `레포`: a router run has no
+# `plan.tsv`, so `seg_alias` there always reads the home alias. Without the
+# fourth argument (the driver's S9, whose plan step wrote `plan.tsv`) the
+# segment's target is `seg_alias`.
 apply_seg_check_refusal() {
-  local seg="$1" cmd="$2" actor="$3" row al want
+  local seg="$1" cmd="$2" actor="$3" tgt="${4:-}" row al want
   [ "$actor" = "파이프라인" ] || return 1
   if [ "$(manifest_field '요소' '적용 주체')" != "파이프라인" ]; then
     printf '슬라이스만 적용 주체를 파이프라인으로 선언해 킥오프 적용 점검을 받지 않았다'
@@ -13567,8 +13572,9 @@ apply_seg_check_refusal() {
     return 0
   fi
   al=$(manifest_row_fields "$row" '대상' 1)
-  if [ "$(seg_alias "$seg" 2>/dev/null || true)" != "$al" ]; then
-    printf '세그먼트 대상(%s)이 적용 점검 행의 대상(%s)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다' "$(seg_alias "$seg" 2>/dev/null || printf '미상')" "$al"
+  [ -n "$tgt" ] || tgt=$(seg_alias "$seg" 2>/dev/null || true)
+  if [ "$tgt" != "$al" ]; then
+    printf '세그먼트 대상(%s)이 적용 점검 행의 대상(%s)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다' "${tgt:-미상}" "$al"
     return 0
   fi
   return 1
