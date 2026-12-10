@@ -2264,6 +2264,7 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|`**문서 반영**: 대기 — 어긋남 <n>건 — 사람 답 <the same name>`
 수정 반영|visual/references/contract.md|**수정 반영 회차는 요청 미반영과 새 회귀만 막는다.**
 수정 반영|visual/references/contract.md|**새 버전을 발행하지 않고 끝난 수정 반영 국면은 아무것도 소비하거나 고정하지 않는다.**
+수정 반영|visual/references/contract.md|적힌 원인 편집 id 가 이번 국면에 적용된 쌍에 없으면 부모는 그 줄을 위 목록의 `새 회귀` 로 읽는다.
 수정 반영|visual-publish-unattended/SKILL.md|**The three-round cap of a revision publishes its last round**
 수정 반영|visual/SKILL.md|**수정 반영.**
 반영 실패|_common/approval-reflection.md|`**스텝**: Step 3 승인 화면 반영 — 충돌`
