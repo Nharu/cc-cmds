@@ -244,11 +244,11 @@ hold --weight 2
 h2=$holder
 set_now 1000200
 bgrun cap --weight 1 -- echo in
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 sleep 0.5
 if kill -0 "$bg" 2>/dev/null; then ok "capacity: a run that does not fit waits"; else bad "capacity: a run that does not fit waits"; fi
 drop "$h2"
-if wait_untilgone "$bg"; then
+if wait_until gone "$bg"; then
   ok "capacity: the run goes in once a holder dies"
   grep -q $'\t거둔 표\t' "$CC_HOSTQ_DIR/bypass.log" && ok "reap: a dead holder's lease is logged" || bad "reap: a dead holder's lease is logged"
 else
@@ -265,7 +265,7 @@ bgrun load --weight 1 -- echo in
 sleep 0.6
 if kill -0 "$bg" 2>/dev/null; then ok "load: a run waits while load1 is high"; else bad "load: a run waits while load1 is high"; fi
 set_load 0.5
-wait_untilgone "$bg" && ok "load: the run goes in when the load drops" || bad "load: the run goes in when the load drops"
+wait_until gone "$bg" && ok "load: the run goes in when the load drops" || bad "load: the run goes in when the load drops"
 drop "$h1"
 
 fresh
@@ -276,7 +276,7 @@ bgrun settle --weight 1 -- echo in
 sleep 0.6
 if kill -0 "$bg" 2>/dev/null; then ok "settle: a run waits within the settle time"; else bad "settle: a run waits within the settle time"; fi
 set_now 1000020
-wait_untilgone "$bg" && ok "settle: the run goes in after it" || bad "settle: the run goes in after it"
+wait_until gone "$bg" && ok "settle: the run goes in after it" || bad "settle: the run goes in after it"
 drop "$h1"
 
 fresh
@@ -286,14 +286,14 @@ set_now 1000100
 set_load 9
 bgrun pb --kind 무인 -- sh -c "echo B >> '$work/order1'"
 b1=$bg
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 bgrun pa --kind 대화형 -- sh -c "echo A >> '$work/order1'"
 a1=$bg
-wait_untilis_n tickets 2
+wait_until is_n tickets 2
 drop "$h1"
 set_load 0.1
-wait_untilgone "$a1"
-wait_untilgone "$b1"
+wait_until gone "$a1"
+wait_until gone "$b1"
 [[ "$(cat "$work/order1" 2>/dev/null | tr -d '\n')" == AB ]] && ok "order: interactive goes before unattended" || bad "order: interactive goes before unattended" "$(cat "$work/order1" 2>/dev/null)"
 
 fresh
@@ -303,15 +303,15 @@ set_now 1000100
 set_load 9
 bgrun ob --kind 무인 -- sh -c "echo B >> '$work/order2'"
 b1=$bg
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 set_now 1000800
 bgrun oa --kind 대화형 -- sh -c "echo A >> '$work/order2'"
 a1=$bg
-wait_untilis_n tickets 2
+wait_until is_n tickets 2
 drop "$h1"
 set_load 0.1
-wait_untilgone "$a1"
-wait_untilgone "$b1"
+wait_until gone "$a1"
+wait_until gone "$b1"
 [[ "$(cat "$work/order2" 2>/dev/null | tr -d '\n')" == BA ]] && ok "order: an aged unattended run goes first" || bad "order: an aged unattended run goes first" "$(cat "$work/order2" 2>/dev/null)"
 
 fresh
@@ -320,13 +320,13 @@ h1=$holder
 set_now 1000100
 bgrun dv1 --weight 1 --device 'device:android:*' -- echo one
 d1=$bg
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 bgrun dv2 --weight 1 --device device:ios:X -- echo two
 d2=$bg
-if wait_untilgone "$d2"; then ok "device: a run on another device passes the one that waits"; else bad "device: a run on another device passes the one that waits"; fi
+if wait_until gone "$d2"; then ok "device: a run on another device passes the one that waits"; else bad "device: a run on another device passes the one that waits"; fi
 if kill -0 "$d1" 2>/dev/null; then ok "device: a platform-wide claim waits for that platform's lease"; else bad "device: a platform-wide claim waits for that platform's lease"; fi
 drop "$h1"
-wait_untilgone "$d1" && ok "device: it goes in when the device is free" || bad "device: it goes in when the device is free"
+wait_until gone "$d1" && ok "device: it goes in when the device is free" || bad "device: it goes in when the device is free"
 
 fresh
 hold --weight 2
@@ -337,16 +337,16 @@ h2=$holder
 set_now 1000200
 bgrun hol1 --weight 2 -- echo big
 x1=$bg
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 bgrun hol2 --weight 1 -- echo small
 x2=$bg
-wait_untilis_n tickets 2
+wait_until is_n tickets 2
 sleep 0.6
 if kill -0 "$x2" 2>/dev/null; then ok "order: a blocked head blocks the runs behind it"; else bad "order: a blocked head blocks the runs behind it"; fi
 drop "$h1"
 drop "$h2"
-wait_untilgone "$x1"
-wait_untilgone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
+wait_until gone "$x1"
+wait_until gone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
 
 # --- the engine: weights -------------------------------------------------------------
 
@@ -365,7 +365,7 @@ h1=$holder
 set_load 9
 set_now 1000100
 bgrun wm --key m -- true
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 st=$(bash "$engine" status)
 [[ "$st" == *"표 "*"무게 2 "* ]] && ok "weight: a measured weight is capped at half the capacity" || bad "weight: a measured weight is capped at half the capacity" "$st"
 
@@ -383,7 +383,7 @@ drop "$h1"
 
 fresh
 bgrun sig -- sleep 30
-wait_untilis_n leases 1
+wait_until is_n leases 1
 kill -TERM "$bg"
 wait "$bg"
 rc=$?
@@ -396,7 +396,7 @@ hold --weight 1
 h1=$holder
 lname=$(cd "$CC_HOSTQ_DIR/leases" && ls)
 CC_HOSTQ_LEASE=$lname bgrun fake -- echo fake
-wait_untilis_n tickets 1
+wait_until is_n tickets 1
 sleep 0.4
 if kill -0 "$bg" 2>/dev/null; then ok "nesting: a borrowed CC_HOSTQ_LEASE does not skip the queue"; else bad "nesting: a borrowed CC_HOSTQ_LEASE does not skip the queue"; fi
 kill -TERM "$bg"

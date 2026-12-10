@@ -48,6 +48,7 @@ HQ_LEASE=""
 HQ_LOCKED=0
 HQ_SEQ=0
 HQ_CHILD=""
+HQ_PENDING=""
 HQ_SIGGED=0
 
 hq_msg() {
@@ -741,9 +742,15 @@ hq_enqueue_wait() {
   hq_wait
 }
 
+# Passes signal $1 to the command; one that comes before the command started
+# is kept in HQ_PENDING and passed as soon as it has.
 hq_forward() {
   HQ_SIGGED=1
-  [ -z "$HQ_CHILD" ] || kill "-$1" "$HQ_CHILD" 2>/dev/null || true
+  if [ -n "$HQ_CHILD" ]; then
+    kill "-$1" "$HQ_CHILD" 2>/dev/null || true
+  else
+    HQ_PENDING=$1
+  fi
 }
 
 hq_cmd_run() {
@@ -781,6 +788,7 @@ hq_cmd_run() {
     CC_HOSTQ_LEASE=$HQ_LEASE "$@" 0<&0 &
   fi
   HQ_CHILD=$!
+  [ -z "$HQ_PENDING" ] || kill "-$HQ_PENDING" "$HQ_CHILD" 2>/dev/null || true
   while :; do
     HQ_SIGGED=0
     wait "$HQ_CHILD"
