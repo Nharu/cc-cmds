@@ -12,6 +12,7 @@ env	GH_TOKEN
 fixture	copy	gate/hook hook
 fixture	mkdir	hook/settings
 fixture	stdin	hook/payload.json
+twin	inflate	hook/ledger.md 1000000 R1
 argv	main	@HOOKS@/gate-pretool.sh
 argv	main	--run-dir
 argv	main	@ROOT@/hook

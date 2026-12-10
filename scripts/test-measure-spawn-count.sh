@@ -1,28 +1,37 @@
 #!/usr/bin/env bash
-# Test scripts/measure-spawn-count.sh against its committed baseline.
+# Test scripts/measure-spawn-count.sh against its committed baseline and bounds.
 #
 # The tool is a claim — "this is how many processes a unit of resident work
 # costs" — and the slices that follow it land on what it reports, so a broken
 # count is worse than none: a slice that changed nothing would read as cheaper.
 #
-# TWO KINDS OF ASSERTION, because only one of them is host independent.
+# TWO KINDS OF ASSERTION, because only one of them is host independent, and
+# they run under two invocations.
 #
-#   - The STATIC count reads source, not a run, so it holds on every host: for
-#     each of the eight target scripts, the exec sites by absolute path and the
-#     pipeline elements whose first word is a builtin (neither of which the run
-#     count sees) are no more than the baseline's, and every name a target runs
-#     through PATH is on the stub list. A name off the list would be a process
-#     the run count cannot see.
-#   - The RUN count depends on the host. It is asserted only when the six
-#     measuring conditions the baseline records (`uname -s`, the bash version,
-#     the digests of the stub list, the unit specs and the fixtures, and the U8
-#     caller) all equal the present ones. Then: the calibration target counts 6,
-#     the builtin pipeline line counts 1 and the function pipeline line counts 2
+#   - With no argument, the STATIC count. It reads source, not a run, so it
+#     holds on every host: for each of the nine target scripts, the exec sites
+#     by absolute path and the pipeline elements whose first word is a builtin
+#     (neither of which the run count sees) are no more than the baseline's,
+#     and every name a target runs through PATH is on the stub list. A name off
+#     the list would be a process the run count cannot see.
+#   - With `--runs`, the RUN count. It depends on the host, so it is asserted
+#     only when the measuring conditions the baseline records equal the present
+#     ones. A different `uname -s` or bash version is another host: one line
+#     says so and the suite passes with nothing measured. A different digest of
+#     the stub list, the unit specs or the fixtures, or a different U8 caller,
+#     on the same host, is a baseline that was not regenerated with the change
+#     that moved it, and fails. Then: the calibration target counts 6, the
+#     builtin pipeline line counts 1 and the function pipeline line counts 2
 #     (the omission the tool's head comment states, measured as it states it),
-#     every unit counts the same twice, no command the trap saw run by name went
-#     around its stub, and a unit with a target file meets it. When any condition
-#     differs nothing is measured and one line per differing condition goes to
-#     stderr, so a run on another host is never read as a pass of these.
+#     every unit counts no more than its bound, no command the trap saw run by
+#     name went around its stub, and a unit with a twin counts the same on its
+#     small ledgers and on the grown ones.
+#
+# A BOUND is `tests/fixtures/measure-spawn-count/bounds/<unit>`: one line, the
+# unit's largest allowed count, followed by ` no-twin` for a unit measured on
+# its small ledgers only. U18's bound is not of U18's count but of U18 less
+# U16, the cost of one turn of the supervisor's wait loop. The slices that make
+# a unit cheaper lower its bound with the change.
 #
 # A TARGET THAT REWRITES PATH is the case the stub-bypass assertion is for: a
 # rewrite that puts the system directories first would hide every command after
@@ -35,30 +44,37 @@
 # `measure-spawn-count.sh --reproduce`, which is not part of this suite — a slice
 # that makes a unit cheaper must not fail here for having done so.
 #
-# A TARGET FILE is `tests/fixtures/measure-spawn-count/targets/<unit>` holding
-# the unit's cap as a whole percentage of its baseline (`60` for 60%). The unit
-# meets it when its count is at most floor(cap × baseline / 100) and below the
-# baseline. The slices that make a unit cheaper add the file with the change.
-#
-# Usage: bash scripts/test-measure-spawn-count.sh
+# Usage:
+#   bash scripts/test-measure-spawn-count.sh          the static count
+#   bash scripts/test-measure-spawn-count.sh --runs   the run count
 
 set -uo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 MEASURE="$script_dir/measure-spawn-count.sh"
-BASELINE="$repo_root/tests/fixtures/measure-spawn-count/baseline.tsv"
-TARGETS_DIR="$repo_root/tests/fixtures/measure-spawn-count/targets"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10"
+FIX="$repo_root/tests/fixtures/measure-spawn-count"
+BASELINE="$FIX/baseline.tsv"
+BOUNDS_DIR="$FIX/bounds"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18"
 # The unit that runs each target which rewrites PATH: `<target> <unit>` lines.
 # The status line and the pane write PATH only as a prefix of the one command
 # that starts the observer when python3 is off PATH and `/usr/bin/python3` is
 # there, so no later command is hidden; their units still show that every other
-# command goes through the stubs.
+# command goes through the stubs. The focus helper puts the system directories
+# last, after the stubs.
 REWRITE_UNITS="plugins/cc-cmds/orchestrator/gate.sh U8
 plugins/cc-cmds/hooks/gate-pretool.sh U7
 plugins/cc-cmds/orchestrator/statusline.sh U5
-plugins/cc-cmds/orchestrator/run-pane.sh U6"
+plugins/cc-cmds/orchestrator/run-pane.sh U6
+plugins/cc-cmds/orchestrator/notify-focus.sh U15"
+
+MODE=static
+case "${1:-}" in
+  '') ;;
+  --runs) MODE=runs ;;
+  *) printf 'usage: test-measure-spawn-count.sh [--runs]\n' >&2; exit 2 ;;
+esac
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -71,8 +87,6 @@ check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; 
 # field <file> <key> — the value of the first `<key>=` line. The key is compared
 # as a string, not a pattern: keys carry repo paths with `/` and `.`.
 field() { awk -v k="$2=" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$1"; }
-# base <kind> <key> — the baseline's value for that row.
-base() { awk -F '\t' -v k="$1" -v n="$2" '$1 == k && $2 == n { print $3; exit }' "$BASELINE"; }
 is_int() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 finish() {
@@ -85,14 +99,15 @@ finish() {
 # A missing baseline is a harness defect, not a pass with nothing to compare.
 [ -f "$BASELINE" ] || { printf 'FAIL: baseline not found: %s\n' "$BASELINE" >&2; exit 2; }
 
-# ---------------------------------------------------------------------------
-# 1. The static count, on every host.
-# ---------------------------------------------------------------------------
 bash "$MEASURE" --static > "$WORK/static.txt" 2>"$WORK/static.err"
 check "정적 셈이 성공한다" "$?" "0"
 
+if [ "$MODE" = static ]; then
+# ---------------------------------------------------------------------------
+# The static count, on every host.
+# ---------------------------------------------------------------------------
 rows=$(awk -F '\t' '$1 == "abspath"' "$BASELINE" | wc -l | tr -d ' ')
-check "기준선에 절대 경로 실행 행이 여덟 있다" "$rows" "8"
+check "기준선에 절대 경로 실행 행이 아홉 있다" "$rows" "9"
 # The pipeline count on a known input, so a tokenizer that records nothing
 # cannot pass the at-most-baseline assertions below. Counted: the builtin
 # element of the first line, the one in a one-line function body, and the one
@@ -109,7 +124,7 @@ EOF
 check "알려진 입력의 빌트인 파이프라인 요소 자리 수가 3 이다" \
   "$(bash "$MEASURE" --pipeline "$WORK/pipeline-known.sh" 2>&1)" "3"
 rows=$(awk -F '\t' '$1 == "pipeline"' "$BASELINE" | wc -l | tr -d ' ')
-check "기준선에 빌트인 파이프라인 요소 행이 여덟 있다" "$rows" "8"
+check "기준선에 빌트인 파이프라인 요소 행이 아홉 있다" "$rows" "9"
 while IFS="$(printf '\t')" read -r kind key want; do
   [ "$kind" = pipeline ] || continue
   got=$(field "$WORK/static.txt" "pipeline.$key")
@@ -134,28 +149,51 @@ while IFS="$(printf '\t')" read -r kind key want; do
     bad "스텁 목록 밖 이름 ($key)" "${got:-없음}개 — $(field "$WORK/static.txt" "outside-names.$key"). 목록 밖 이름의 프로세스는 셈에 잡히지 않는다"
   fi
 done < "$BASELINE"
+# Every unit has a bound, and every bound is one whole number with at most the
+# `no-twin` mark after it.
+for u in $UNITS; do
+  bf="$BOUNDS_DIR/$u"
+  if [ -f "$bf" ] && awk 'NR == 1 && ($0 ~ /^[0-9]+$/ || $0 ~ /^[0-9]+ no-twin$/) { ok = 1 } END { exit !(ok && NR == 1) }' "$bf"; then
+    ok "$u 의 상한 파일이 정수 하나다"
+  else
+    bad "$u 의 상한 파일" "$bf 가 없거나 '<정수>' 또는 '<정수> no-twin' 한 줄이 아니다"
+  fi
+done
+finish
+fi
 
 # ---------------------------------------------------------------------------
-# 2. The measuring conditions. Any difference skips every run assertion.
+# The measuring conditions. Another host skips every run assertion; a stale
+# baseline on this host fails.
 # ---------------------------------------------------------------------------
 bash "$MEASURE" --cond > "$WORK/cond.now" 2>"$WORK/cond.err"
 check "측정 조건을 읽는다" "$?" "0"
 awk -F '\t' '$1 == "cond"' "$BASELINE" > "$WORK/cond.base"
 check "기준선에 측정 조건 행이 여섯 있다" "$(wc -l < "$WORK/cond.base" | tr -d ' ')" "6"
 
-differ=""
+host=""; stale=""
 while IFS="$(printf '\t')" read -r kind key want; do
   now=$(awk -F '\t' -v n="$key" '$2 == n { print $3; exit }' "$WORK/cond.now")
-  [ "$now" = "$want" ] || differ="${differ}  ${key}: 기준선 '${want}', 지금 '${now}'
-"
+  [ "$now" = "$want" ] && continue
+  case "$key" in
+    os|bash) host="${host}  ${key}: 기준선 '${want}', 지금 '${now}'
+" ;;
+    *) stale="${stale}  ${key}: 기준선 '${want}', 지금 '${now}'
+" ;;
+  esac
 done < "$WORK/cond.base"
-if [ -n "$differ" ]; then
-  printf '측정 조건이 기준선과 다름 — 실행 셈 단언 건너뜀\n%s' "$differ" >&2
+if [ -n "$host" ]; then
+  printf '측정 조건 다름 — 셈 단언 건너뜀\n%s' "$host"
+  finish
+fi
+if [ -n "$stale" ]; then
+  bad "측정 조건이 기준선과 같다" "같은 호스트에서 다음이 다르다 — 바꾼 변경이 기준선을 다시 만들지 않았다 (bash scripts/measure-spawn-count.sh --baseline)
+$stale"
   finish
 fi
 
 # ---------------------------------------------------------------------------
-# 3. The run count, on the host the baseline was measured on.
+# The run count, on the host the baseline was measured on.
 # ---------------------------------------------------------------------------
 bash "$MEASURE" --calibrate > "$WORK/cal.txt" 2>"$WORK/cal.err"
 check "교정 대상의 셈이 6 이다" "$(field "$WORK/cal.txt" calibrate)" "6"
@@ -180,35 +218,49 @@ check "감시 shim 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이
   "$(field "$WORK/cal-shim.txt" calibrate)" "6"
 
 for u in $UNITS; do
-  bash "$MEASURE" --unit "$u" > "$WORK/$u.1" 2>"$WORK/$u.1.err"
-  rc1=$?
-  bash "$MEASURE" --unit "$u" > "$WORK/$u.2" 2>"$WORK/$u.2.err"
-  rc2=$?
-  if [ "$rc1" != 0 ] || [ "$rc2" != 0 ]; then
-    bad "$u 측정" "종료 코드 $rc1, $rc2 — $(tail -n 3 "$WORK/$u.1.err" "$WORK/$u.2.err" | tr '\n' ' ')"
+  bf="$BOUNDS_DIR/$u"
+  read -r cap mark < "$bf" 2>/dev/null || cap=""
+  if ! is_int "$cap"; then
+    bad "$u 상한" "상한 파일 $bf 를 읽지 못했다"
     continue
   fi
-  n1=$(field "$WORK/$u.1" "$u"); n2=$(field "$WORK/$u.2" "$u")
-  check "$u 의 두 측정이 같은 셈을 낸다" "$n1" "$n2"
-  check "$u 에서 스텁을 거치지 않은 명령이 없다" "$(field "$WORK/$u.1" "$u.bypass")" "0"
-  tf="$TARGETS_DIR/$u"
-  [ -f "$tf" ] || continue
-  cap=$(sed -n 1p "$tf" | tr -d ' ')
-  bl=$(base unit "$u")
-  if ! is_int "$cap" || ! is_int "$bl" || ! is_int "$n1"; then
-    bad "$u 목표" "목표 '$cap', 기준선 '$bl', 셈 '$n1' 가 정수가 아니다"
-    continue
-  fi
-  limit=$((bl * cap / 100))
-  if [ "$n1" -le "$limit" ] && [ "$n1" -lt "$bl" ]; then
-    ok "$u 가 목표를 지킨다 ($n1 ≤ $limit = ${cap}% × $bl)"
+  twin=0
+  if [ "${mark:-}" != no-twin ] && grep -q "^twin$(printf '\t')" "$FIX/runs/spec/$u"; then twin=1; fi
+  if [ "$twin" = 1 ]; then
+    bash "$MEASURE" --unit "$u" > "$WORK/$u.out" 2>"$WORK/$u.err"
   else
-    bad "$u 목표" "셈 $n1, 상한 $limit (${cap}% × 기준선 $bl)"
+    bash "$MEASURE" --unit "$u" --small-only > "$WORK/$u.out" 2>"$WORK/$u.err"
+  fi
+  rc=$?
+  if [ "$rc" != 0 ]; then
+    bad "$u 측정" "종료 코드 $rc — $(tail -n 3 "$WORK/$u.err" | tr '\n' ' ')"
+    continue
+  fi
+  n=$(field "$WORK/$u.out" "$u")
+  check "$u 에서 스텁을 거치지 않은 명령이 없다" "$(field "$WORK/$u.out" "$u.bypass")" "0"
+  if [ "$twin" = 1 ]; then
+    check "$u 의 셈이 원장을 키워도 같다" "$(field "$WORK/$u.out" "$u.large")" "$n"
+    check "$u 에서 원장을 키운 측정도 스텁을 거치지 않은 명령이 없다" "$(field "$WORK/$u.out" "$u.large.bypass")" "0"
+  fi
+  if [ "$u" = U18 ]; then
+    n16=$(field "$WORK/U16.out" U16)
+    if ! is_int "$n" || ! is_int "$n16"; then
+      bad "U18 상한" "U18 '$n', U16 '$n16' 가 정수가 아니다"
+      continue
+    fi
+    n=$((n - n16)); what="U18 - U16"
+  else
+    what=$u
+  fi
+  if is_int "$n" && [ "$n" -le "$cap" ]; then
+    ok "$u 셈이 상한 이하다 ($what: $n ≤ $cap)"
+  else
+    bad "$u 상한" "$what 셈 '$n', 상한 $cap"
   fi
 done
 
 # ---------------------------------------------------------------------------
-# 4. Every target that rewrites PATH is still counted through the stubs.
+# Every target that rewrites PATH is still counted through the stubs.
 # ---------------------------------------------------------------------------
 while IFS= read -r line; do
   t=${line#pathrewrite.}; t=${t%%=*}; v=${line#*=}
@@ -218,7 +270,7 @@ while IFS= read -r line; do
     bad "PATH 를 다시 쓰는 대상의 단위 ($t)" "줄 $v 에서 PATH 를 다시 쓰는데 그 대상을 띄우는 단위가 REWRITE_UNITS 에 없다"
     continue
   fi
-  ex=$(field "$WORK/$u.1" "$u.exec"); by=$(field "$WORK/$u.1" "$u.bypass")
+  ex=$(field "$WORK/$u.out" "$u.exec"); by=$(field "$WORK/$u.out" "$u.bypass")
   if is_int "$ex" && [ "$ex" -gt 0 ] && [ "$by" = 0 ]; then
     ok "PATH 를 다시 쓰는 $t 의 단위 $u 가 스텁을 거쳐 센다 (스텁 줄 $ex, 우회 0)"
   else
