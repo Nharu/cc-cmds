@@ -66232,7 +66232,12 @@ q83_run() {
   ) 2>/dev/null ); rc=$?
   q83_out=$out
 }
-q83_field() { printf '%s\n' "$q83_out" | sed -n "s/^$1=//p" | head -n 1; }
+q83_field() {
+  local l
+  while IFS= read -r l; do
+    case $l in "$1="*) printf '%s\n' "${l#"$1="}"; return 0 ;; esac
+  done <<<"$q83_out"
+}
 # q83_inproc <GATE_DIR> <함수> <argv…> — 게이트 함수를 행위 쪽 환경과 같은 서브셸에서 부른다.
 q83_inproc() {
   local gd=$1

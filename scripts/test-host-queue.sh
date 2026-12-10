@@ -740,7 +740,7 @@ run_case "저장소가 없으면 hook.log 를 만들지 않는다" empty "" "$(p
 if out=$(bash "$repo_root/scripts/test-gate.sh" --run-one 83q 2>&1); then
   ok "gate: test-gate 의 호스트 큐 절이 통과한다"
 else
-  bad "gate: test-gate 의 호스트 큐 절이 통과한다" "$(printf '%s\n' "$out" | grep -E '^FAIL|판정=' | head -n 20)"
+  bad "gate: test-gate 의 호스트 큐 절이 통과한다" "$(printf '%s\n' "$out" | grep -E '^FAIL|판정=')"
 fi
 
 echo "test-host-queue: $passed passed, $failures failed"
