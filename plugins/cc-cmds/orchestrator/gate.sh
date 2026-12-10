@@ -21103,7 +21103,7 @@ gate_rule_enabled() {
   # believe a rule can be switched off when it cannot.
   #
   # THE NAME IS THE CANONICAL (NFC) ONE. The list below and the manifest keys
-  # are compared in that form (`rule_setting_value` normalises the keys), so a
+  # are compared in that form (`rule_setting_value_into` normalises the keys), so a
   # rule whose file name arrived decomposed is still on this list and still
   # answers to its key.
   #
@@ -38126,22 +38126,27 @@ gate_dep_tokens() {
   # decides whether the row may be written at all. Two normalizations for one
   # field is how the two sides came to disagree about whether a segment had any
   # dependencies.
-  local v
-  gate_dep_tokens_into v "${1:-}"
-  printf '%s' "$v"
-}
-
-gate_dep_tokens_into() {
-  # gate_dep_tokens_into <var> <선행 값> — `$(gate_dep_tokens <값>)` into <var>,
-  # with no process: commas become spaces and the value splits on whitespace.
-  local _dt_t _dt_out="" _dt_v="${2:-}"
+  #
+  # A second argument names a variable to receive the tokens instead of
+  # standard output, so a caller pays no subshell; commas become spaces and the
+  # value splits on whitespace without a process.
+  local _dt_t _dt_out="" _dt_v="${1:-}"
   for _dt_t in ${_dt_v//,/ }; do
     case "$_dt_t" in ''|'-'|'없음'|'(없음)') continue ;; esac
     _dt_t=${_dt_t#슬라이스}
     case "$_dt_t" in ''|'-'|'없음'|'(없음)') continue ;; esac
     _dt_out="$_dt_out $_dt_t"
   done
-  printf -v "$1" '%s' "${_dt_out# }"
+  if [ -n "${2:-}" ]; then
+    printf -v "$2" '%s' "${_dt_out# }"
+  else
+    printf '%s' "${_dt_out# }"
+  fi
+}
+
+gate_dep_tokens_into() {
+  # gate_dep_tokens_into <var> <선행 값> — `$(gate_dep_tokens <값>)` into <var>.
+  gate_dep_tokens "${2:-}" "$1"
 }
 
 gate_deps_of() {

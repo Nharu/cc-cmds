@@ -2735,7 +2735,7 @@ EOF
   # leaves a merge gate believed to be on after it was switched off.
   #
   # NAMES ARE COMPARED NORMALISED on both sides (`rule_catalog`,
-  # `rule_setting_value`), so a key typed in either Unicode form and a catalog
+  # `rule_setting_value_into`), so a key typed in either Unicode form and a catalog
   # whose file names arrived decomposed still meet. A key that meets no rule at
   # all is said once as well: it switches nothing, and a person who typed it
   # believes it switched something.
@@ -3800,11 +3800,10 @@ rule_setting_load() {
   return 0
 }
 
-# rule_setting_value <canonical name> — the value of that rule's key in
-# `## 룰 설정`, whichever normal form the key was typed in; empty when absent.
+# rule_setting_value_into <var> <canonical name> — the value of that rule's key
+# in `## 룰 설정`, whichever normal form the key was typed in, into <var> with
+# no subshell; empty when absent.
 rule_setting_value_into() {
-  # rule_setting_value_into <var> <canonical name> — `$(rule_setting_value
-  # <name>)` into <var>, with no subshell.
   rule_setting_load
   local _sv_nl='
 ' _sv_rest
@@ -3815,19 +3814,6 @@ rule_setting_value_into() {
       printf -v "$1" '%s' "${_sv_rest%%"$_sv_nl"*}"
       ;;
     *) printf -v "$1" '%s' '' ;;
-  esac
-}
-
-rule_setting_value() {
-  rule_setting_load
-  local nl='
-' rest
-  case "$nl$RULE_SETTING_TAB" in
-    *"$nl$1	"*)
-      rest="$nl$RULE_SETTING_TAB"
-      rest="${rest#*"$nl$1	"}"
-      printf '%s' "${rest%%"$nl"*}"
-      ;;
   esac
 }
 
@@ -5441,12 +5427,15 @@ cutpoint_index() {
 
 cutpoint_token_into() {
   # cutpoint_token_into <var> <token or display form> — `cutpoint_token` into
-  # <var>, with no subshell; non-zero, and <var> empty, on anything else. The
-  # display form of each token is `cutpoint_display`'s.
-  local _ct_c _ct_d
+  # <var>; non-zero, and <var> empty, on anything else. A stored token matches
+  # with no subshell; only a value that is not one is compared against
+  # `cutpoint_display`'s form of each token.
+  local _ct_c
   for _ct_c in $CUTPOINTS; do
-    case "$_ct_c" in 머지후착수) _ct_d='머지 후 후속 착수' ;; *) _ct_d="$_ct_c" ;; esac
-    if [ "$_ct_c" = "$2" ] || [ "$_ct_d" = "$2" ]; then printf -v "$1" '%s' "$_ct_c"; return 0; fi
+    [ "$_ct_c" = "$2" ] && { printf -v "$1" '%s' "$_ct_c"; return 0; }
+  done
+  for _ct_c in $CUTPOINTS; do
+    [ "$(cutpoint_display "$_ct_c")" = "$2" ] && { printf -v "$1" '%s' "$_ct_c"; return 0; }
   done
   printf -v "$1" '%s' ''
   return 1
@@ -12833,30 +12822,15 @@ readonly EXPECTED_DURATION_REVIEW_S=283
 readonly EXPECTED_DURATION_RECONVERGE_S=308
 readonly EXPECTED_DURATION_GENERIC_S=364
 
-stage_duration_class() {
-  # stage_duration_class <kind> — one of the six classes above.
-  case "${1:-}" in
-    design|audit|implement|review|reconverge) printf '%s' "$1" ;;
-    *) printf 'generic' ;;
-  esac
-}
-
-stage_run_durations() {
-  # stage_run_durations <class> — one line per stage of this run in that class
-  # that ended `정상 완료`: its duration in whole seconds. A gate row names its
+stage_run_durations_into() {
+  # stage_run_durations_into <var> <class> — one line per stage of this run in
+  # that class that ended `정상 완료`: its duration in whole seconds,
+  # newline-joined with no trailing newline, into <var>. A gate row names its
   # kind in `종류`; a driver row names a kind code in `스테이지`, read through
   # `stage_kind_of`. The stream is `log/<id>#<attempt>.json` with the id from
   # `파견 id` when the row has one and from `스테이지` otherwise, and it counts
   # only when its last result line carries the row's session id — a stream that
   # cannot be joined to its row is not a sample.
-  local v
-  stage_run_durations_into v "$1"
-  [ -z "$v" ] || printf '%s\n' "$v"
-}
-
-stage_run_durations_into() {
-  # stage_run_durations_into <var> <class> — the lines `stage_run_durations`
-  # prints, newline-joined with no trailing newline, into <var>.
   #
   # THE PROCESS COUNT DOES NOT GROW WITH THE RUN. The rows are read with one
   # `grep` and their fields with builtins; the streams of every candidate row
