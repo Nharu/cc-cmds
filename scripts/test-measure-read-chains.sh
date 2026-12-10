@@ -392,6 +392,305 @@ for n, (name, prompts) in enumerate([("20991110-aaaa0003", [("X#1.md", "/cc-cmds
     s.result(t[0], "h")
     run(name, (2099, 11, 10), [("design", "DU", "1", sid(30 + n))], [("DU#1.json", s)],
         plugin="3.50.1", under=arms_root, prompts=prompts)
+
+
+def system(s, subtype, at=None, written=None, **more):
+    o = {"type": "system", "subtype": subtype, "session_id": s.sid}
+    o.update(more)
+    if at is not None:
+        o["timestamp"] = ts(at)
+    if written is not None:
+        o["written_at"] = ts(written)
+    s.lines.append(o)
+
+
+def notify(s, tuid, duration_ms, written, tool_uses=1):
+    # The real record carries `written_at` and no `timestamp`.
+    system(s, "task_notification", written=written, tool_use_id=tuid, status="completed",
+           usage={"duration_ms": duration_ms, "tool_uses": tool_uses})
+
+
+def halt(stage, step, writer="stage"):
+    return ("<!-- cc-pipeline-halt v1; writer=%s; reader=router; stage=%s; run=x -->\n\n"
+            "**분류**: gate-unanswerable\n**스텝**: %s\n" % (writer, stage, step))
+
+
+def run2(under, name, rows, logs, prompt=None, ledger_dir=None, doc=None, halts=()):
+    """A run like run(), whose ledger rows carry their terminal class — (kind,
+    stage, attempt, session, terminal) — with the ledger and the manifest in
+    `ledger_dir`, the manifest naming `doc`, and halt files (path under
+    `halt/`, text)."""
+    d = os.path.join(under, name)
+    os.makedirs(os.path.join(d, "log"))
+    if prompt is not None:
+        os.makedirs(os.path.join(d, "dispatch-prompt"))
+        open(os.path.join(d, "dispatch-prompt", "X#1.md"), "w").write(prompt + " /w/d.md\n")
+    open(os.path.join(d, "started-at"), "w").write("4099766400\n")
+    ld = ledger_dir or os.path.join(base, "ledgers", os.path.basename(under))
+    if not os.path.isdir(ld):
+        os.makedirs(ld)
+    lp = os.path.join(ld, name + ".md")
+    with open(lp, "w") as f:
+        f.write("# 런\n\n")
+        for kind, stage, attempt, session, term in rows:
+            f.write("- `stage-result` | 교대=1 | 세그먼트=- | 스테이지=%s | 종류=%s | 종료 코드=0 | "
+                    "실행 버전=%s | 세션 id=%s | 종단 부류=%s | prev=x\n" % (stage, kind, attempt, session, term))
+    if doc is not None:
+        open(os.path.join(ld, name + ".plan.md"), "w").write("# 매니페스트\n\n**설계 문서**: %s\n" % doc)
+    open(os.path.join(d, "ledger-path"), "w").write(lp + "\n")
+    pd = os.path.join(d, "plugin", "cc-cmds", ".claude-plugin")
+    os.makedirs(pd)
+    json.dump({"name": "cc-cmds", "version": "3.50.1"}, open(os.path.join(pd, "plugin.json"), "w"))
+    for rel, text in halts:
+        p = os.path.join(d, "halt", rel)
+        if not os.path.isdir(os.path.dirname(p)):
+            os.makedirs(os.path.dirname(p))
+        open(p, "w").write(text)
+    for logname, s in logs:
+        s.write(os.path.join(d, "log", logname))
+
+
+def one_read(n):
+    s = S(sid(n))
+    t = s.req("o1", [read("/w/o.txt")])
+    s.result(t[0], "o")
+    return s
+
+
+def explore(background=None, kind="Explore"):
+    inp = {"description": "탐색", "prompt": "질문", "subagent_type": kind}
+    if background is not None:
+        inp["run_in_background"] = background
+    return ("Agent", inp)
+
+
+SOLO_SKILL = "/cc-cmds:design-solo-unattended"
+DISCUSS_SKILL = "/cc-cmds:design-discuss-unattended"
+
+# Fifth runs root `runs-del`: one solo run, two design logs. Counted by hand:
+#
+# DL#1 — four delegates, eleven lead requests q1..q11 and no chain.
+#   B1 (q1, Explore, run_in_background): its notification (written_at 100,
+#     duration 90000 ms) is the return → wall 90; the first lead request after
+#     it is q3 (creation 80000, cold); the first after its tool_result is q2
+#     (creation 100, not cold); idle q3 - q2 = 75 s; one read-only request
+#     (q3) before the Edit q4; the user text after the notification holds two
+#     lines starting with `미정`. Its request b1m1 calls the gate twice (exec
+#     and snapshot) and once behind `bash`, which is not a gate call; the exec
+#     result comes 30 s later. 2 requests, 3 tool calls → rho 1.827.
+#   B2 (q5, Explore, no flag, async result text): no notification → its last
+#     record (150) is the return → wall 30; q6 (creation 90000) follows both
+#     the return and the result. 2 requests, 1 tool call → rho 5.482.
+#   F1 (q7, Explore, foreground): a notification after its result → source
+#     notification, wall 45; q8 (creation 5000) follows. rho 2.741.
+#   F2 (q9, general-purpose, foreground): no notification → tool_result,
+#     wall 30; q10 (creation 65000). Not an Explore delegate.
+#   Decoys: a second notification of B1 (a SendMessage resume) and the
+#     notification of a background Bash call (q11) change nothing.
+# DL#2 — skill reads and compaction: k1 (SKILL.md, 5 chars) and k2 (x.md, 3)
+#   are entry; after a compact_boundary k3 reads SKILL.md again (recovery, 5);
+#   after a second one k4 reads SKILL.md and the new y.md (entry, 5 + 2). One
+#   chain k1..k4 of four requests and five calls.
+# Row design/solo (2 stages): Explore B1, B2, F1 → cold n 3, cold 2 (66.7%),
+#   at the result 1 (33.3%), background 100%, foreground 0%; rho median 2.741;
+#   walls [30, 45, 90] → p90 90, over 240 0%. Absorbed tool calls 3+1+1 = 5:
+#   M1 = (5/2.741) / (4 + 5/2.741) = 0.3132, call share 5/(5+5) = 0.5; M2 =
+#   1 of 2 stages without a chain starting by the third request = 50%.
+#   Skill per stage: entry 3/2, recovery 1/2, chars 15/2 and 5/2; compactions
+#   2/2; recovery per compaction 1/2; skill max 4.
+del_root = os.path.join(base, "runs-del")
+os.makedirs(del_root)
+DR = os.path.join(del_root, "20991112-dddd0001")
+dl = S(sid(50))
+dl.user("설계 시작", at=0)
+b1 = dl.req("q1", [explore(True)], at=10, creation=10)[0]
+dl.result(b1, "Async agent launched successfully. agentId: a1", at=11)
+t = dl.req("q2", [read("/w/a.txt")], at=30, creation=100)
+dl.result(t[0], "a", at=31)
+g = dl.req("b1m1", [exec_("git status"), snapshot(),
+                    ("Bash", {"command": "bash " + GATE + " exec --surface 읽기 -- ls"})], parent=b1, at=40)
+dl.result(g[0], "x", parent=b1, at=70)
+dl.req("b1m2", text="보고", parent=b1, at=80)
+notify(dl, b1, 90000, written=100, tool_uses=3)
+dl.user("미정: 하나\n  미정 둘\n확정 셋", at=101)
+t = dl.req("q3", [read("/w/b.txt")], at=105, creation=80000)
+dl.result(t[0], "b", at=106)
+notify(dl, b1, 1000, written=107)
+t = dl.req("q4", [edit()], at=110)
+dl.result(t[0], "ok", at=111)
+b2 = dl.req("q5", [explore()], at=120)[0]
+dl.result(b2, "Async agent launched successfully. agentId: a2", at=121)
+dl.req("b2m1", [read("/w/c.txt")], parent=b2, at=130)
+dl.req("b2m2", text="보고", parent=b2, at=150)
+t = dl.req("q6", [read("/w/d.txt")], at=160, creation=90000)
+dl.result(t[0], "d", at=161)
+f1 = dl.req("q7", [explore()], at=200)[0]
+dl.req("f1m1", [read("/w/e.txt")], parent=f1, at=210)
+dl.result(f1, "## 보고", at=240)
+notify(dl, f1, 45000, written=241)
+t = dl.req("q8", [read("/w/f.txt")], at=250, creation=5000)
+dl.result(t[0], "f", at=251)
+f2 = dl.req("q9", [explore(kind="general-purpose")], at=300)[0]
+dl.req("f2m1", [read("/w/g.txt")], parent=f2, at=310)
+dl.result(f2, "## 보고", at=330)
+t = dl.req("q10", [read("/w/h.txt")], at=340, creation=65000)
+dl.result(t[0], "h", at=341)
+t = dl.req("q11", [("Bash", {"command": "sleep 1", "run_in_background": True})], at=400)
+dl.result(t[0], "Command running in background with ID: x", at=401)
+notify(dl, t[0], 1000, written=410)
+sk = S(sid(51))
+sk.user("설계 시작")
+SKILL = DR + "/plugin/cc-cmds/skills/design-solo-unattended/SKILL.md"
+t = sk.req("k1", [read(SKILL)])
+sk.result(t[0], "abcde")
+t = sk.req("k2", [read(DR + "/plugin/cc-cmds/skills/_common/x.md")])
+sk.result(t[0], "xyz")
+system(sk, "compact_boundary")
+t = sk.req("k3", [read(SKILL)])
+sk.result(t[0], "abcde")
+system(sk, "compact_boundary")
+t = sk.req("k4", [read(SKILL), read(DR + "/plugin/cc-cmds/skills/_common/y.md")])
+sk.result(t[0], "abcde")
+sk.result(t[1], "12")
+t = sk.req("k5", [edit()])
+sk.result(t[0], "ok")
+run("20991112-dddd0001", (2099, 11, 12), [("design", "DL", "1", sid(50)), ("design", "DL", "2", sid(51))],
+    [("DL#1.json", dl), ("DL#2.json", sk)], plugin="3.50.1", under=del_root,
+    prompts=[("DL#1.md", SOLO_SKILL + " /w/d.md\n")])
+
+# Sixth runs root `runs-dist`: three solo runs for the terminal classes, the
+# halt records and the audit findings. Counted by hand:
+# Run DA, design attempts S1#1 (park, re-entered by S1#2 which ends normally:
+#   settled), S1#2 (normal), S2#1 (park, never re-entered: abnormal), S3#1
+#   (crash: abnormal), and a review attempt. Its halt/ holds ladder records of
+#   S1#1, S1#2 and S2#1, a non-ladder record of S3#1, an answer file without
+#   the header, a gate record, shift/S9#1 (no ledger row: unpaired) and two
+#   renamed malformed records. Read 5, unpaired 1, malformed 2; open ladder
+#   stops S1#1 and S2#1 (S1#2 ended normally).
+# Runs DB and DC: one normal design attempt each; DC's ledger has no manifest.
+# Row design/solo: 6 attempts with a terminal class, abnormal 2, open ladder 2.
+# Audit: DA's document maps to the report without a run id (10), not to the
+#   one carrying another run id (3); DB's maps to the report carrying its own
+#   run id (7), not to one carrying another (4); DC maps to none. Mean of
+#   the two runs 8.5 (DA's four attempts count once), max 10.
+dist_root = os.path.join(base, "runs-dist")
+os.makedirs(dist_root)
+run2(dist_root, "20991120-dd000001",
+     [("design", "S1", "1", sid(40), "의도된 park"), ("design", "S1", "2", sid(41), "정상 완료"),
+      ("design", "S2", "1", sid(42), "의도된 park"), ("design", "S3", "1", sid(43), "크래시"),
+      ("review", "RV", "1", sid(44), "정상 완료")],
+     [("S1#1.json", one_read(40)), ("S1#2.json", one_read(41)), ("S2#1.json", one_read(42)),
+      ("S3#1.json", one_read(43)), ("RV#1.json", one_read(44))],
+     prompt=SOLO_SKILL, doc="w/docs/alpha.md",
+     halts=[("S1#1.md", halt("S1#1", "Step 7U ladder-unsettled — 잔여")),
+            ("S1#2.md", halt("S1#2", "Step 7U ladder-unsettled — 잔여")),
+            ("S2#1.md", halt("S2#1", "Step 7U ladder-unsettled — 잔여")),
+            ("S3#1.md", halt("S3#1", "Step 3 구현 중 반증")),
+            ("S1#1.answer.md", "# 답\n\n잔여로 두고 동결\n"),
+            ("gate-1.md", halt("S3#1", "Step 7U ladder-unsettled", writer="gate")),
+            ("shift/S9#1.md", halt("S9#1", "Step 7U ladder-unsettled")),
+            ("S2#1.md.malformed", "x\n"), ("S2#1.md.malformed-2", "x\n")])
+run2(dist_root, "20991120-dd000002", [("design", "S1", "1", sid(45), "정상 완료")],
+     [("S1#1.json", one_read(45))], prompt=SOLO_SKILL, doc="`w/docs/beta.md`")
+run2(dist_root, "20991120-dd000003", [("design", "S1", "1", sid(46), "정상 완료")],
+     [("S1#1.json", one_read(46))], prompt=SOLO_SKILL)
+AUDIT_HEAD = "# population: x\n# fenced  n=2\ndoc\tunique_defects\tfrozen_bytes\tdefects_per_kb\n"
+open(os.path.join(base, "audit1.tsv"), "w").write(
+    AUDIT_HEAD + "w-docs-alpha.md\t10\t-\t-\nw-docs-beta.20991119-ffffffff.md\t4\t-\t-\n"
+    "# missing-fence  n=0\n")
+open(os.path.join(base, "audit2.tsv"), "w").write(
+    AUDIT_HEAD + "w-docs-beta.20991120-dd000002.md\t7\t-\t-\nw-docs-alpha.20991101-eeeeeeee.md\t3\t-\t-\n"
+    "# missing-fence  n=1\nw-docs-gamma.md\n")
+
+# Seventh runs root `runs-judge`, for the judgment. Counted by hand:
+# JS (solo): 50 design attempts S01..S50, two lead requests each; S01..S10
+#   call two foreground Explore delegates and the rest one → 60 returned
+#   delegates, each 1 request and 1 tool call (rho 2.741). The request after
+#   the returns has creation 70000 (cold) in S01..S06 and 100 elsewhere →
+#   cold 12 of 60 = 20%. S50 crashes → abnormal 1/50. Summed weighted units
+#   1.25 × (6×70000 + 44×100) / 50 = 10610 per stage. No chain.
+# JD (discuss): D1#1..D5#1 with 60 reads each (eligible; one chain of 60
+#   each), D5#1 parked and re-entered by D5#2 with 2 reads (not eligible).
+#   One compact_boundary in D1#1 → 0.2 per eligible stage. D2#1 has a ladder
+#   halt but ended normally.
+# JU: a design run naming both arms (`design/미상`), one chain of three.
+# JD2 (discuss): D1#1 with 60 reads and D1#2 with 2 → one eligible stage.
+# Audit: JS's document 5, JD's 30.
+judge_root = os.path.join(base, "runs-judge")
+os.makedirs(judge_root)
+logs, rows = [], []
+for k in range(1, 51):
+    s = S(sid(100 + k))
+    s.user("설계 시작", at=0)
+    ids = s.req("q1", [explore()] * (2 if k <= 10 else 1), at=10)
+    for i, p in enumerate(ids):
+        s.req("p%d" % i, [read("/w/p.txt")], parent=p, at=20)
+        s.result(p, "## 보고", at=30)
+    s.req("q2", [read("/w/q.txt")], at=40, creation=70000 if k <= 6 else 100)
+    logs.append(("S%02d#1.json" % k, s))
+    rows.append(("design", "S%02d" % k, "1", sid(100 + k), "크래시" if k == 50 else "정상 완료"))
+run2(judge_root, "20991201-11111111", rows, logs, prompt=SOLO_SKILL, doc="w/docs/solo.md")
+
+
+def reads(n, count, compact=False):
+    s = S(sid(n))
+    s.user("설계 시작")
+    for k in range(count):
+        t = s.req("r%d" % k, [read("/w/r%d.txt" % k)])
+        s.result(t[0], "r")
+        if compact and k == 0:
+            system(s, "compact_boundary")
+    return s
+
+
+run2(judge_root, "20991202-22222222",
+     [("design", "D%d" % k, "1", sid(200 + k), "의도된 park" if k == 5 else "정상 완료") for k in range(1, 6)]
+     + [("design", "D5", "2", sid(206), "정상 완료")],
+     [("D%d#1.json" % k, reads(200 + k, 60, compact=k == 1)) for k in range(1, 6)]
+     + [("D5#2.json", reads(206, 2))],
+     prompt=DISCUSS_SKILL, doc="w/docs/disc.md",
+     halts=[("D2#1.md", halt("D2#1", "Step 7U ladder-unsettled"))])
+both = S(sid(210))
+for k in range(3):
+    t = both.req("u%d" % k, [read("/w/u%d.txt" % k)])
+    both.result(t[0], "u")
+run2(judge_root, "20991203-33333333", [("design", "U1", "1", sid(210), "정상 완료")],
+     [("U1#1.json", both)], prompt=SOLO_SKILL + " " + DISCUSS_SKILL)
+run2(judge_root, "20991204-44444444",
+     [("design", "D1", "1", sid(220), "정상 완료"), ("design", "D1", "2", sid(221), "정상 완료")],
+     [("D1#1.json", reads(220, 60)), ("D1#2.json", reads(221, 2))], prompt=DISCUSS_SKILL)
+open(os.path.join(base, "audit-judge.tsv"), "w").write(
+    AUDIT_HEAD + "w-docs-solo.md\t5\t-\t-\nw-docs-disc.md\t30\t-\t-\n# missing-fence  n=0\n")
+for fname, names in (("solo.txt", ["20991201-11111111", "20991203-33333333"]),
+                     ("solo-only.txt", ["20991201-11111111"]),
+                     ("disc.txt", ["20991202-22222222"]), ("disc-short.txt", ["20991204-44444444"])):
+    open(os.path.join(base, fname), "w").write("\n".join(names) + "\n")
+
+# Eighth runs root `runs-proc`, for the judgment input procedure: the ledgers
+# and manifests sit in another repository's `docs/pipeline-run/`, and the audit
+# reports under the directory of the design document. Run P1's manifest names
+# the document by its key (22 unique defects); run P2's names it by an absolute
+# path inside that repository, whose key is `docs/delta.md` (4, in a report
+# carrying P2's run id). Mean 13, max 22.
+proc_root = os.path.join(base, "runs-proc")
+os.makedirs(proc_root)
+other = os.path.join(base, "other")
+os.makedirs(os.path.join(other, ".git"))
+docdir = os.path.join(base, "docbase", "docs")
+reports = os.path.join(docdir, "docs", "design-audit")
+os.makedirs(reports)
+gamma_key = os.path.join(docdir, "gamma.md").lstrip("/")
+REPORT = ("<!-- cc-design-audit v1 -->\n# 감사\n\n<!-- cc-design-audit-disclosure v1 begin -->\n"
+          "**고유 결함 수**: %d\n<!-- /cc-design-audit-disclosure v1 end -->\n")
+open(os.path.join(reports, gamma_key[:-3].replace("/", "-") + ".md"), "w").write(REPORT % 22)
+open(os.path.join(reports, "docs-delta.20991125-aaaa0012.md"), "w").write(REPORT % 4)
+open(os.path.join(reports, "reader-1.md"), "w").write(REPORT % 99)
+pr_dir = os.path.join(other, "docs", "pipeline-run")
+run2(proc_root, "20991125-aaaa0011", [("design", "S1", "1", sid(300), "정상 완료")],
+     [("S1#1.json", one_read(300))], prompt=SOLO_SKILL, ledger_dir=pr_dir, doc=gamma_key)
+run2(proc_root, "20991125-aaaa0012", [("design", "S1", "1", sid(301), "정상 완료")],
+     [("S1#1.json", one_read(301))], prompt=SOLO_SKILL, ledger_dir=pr_dir,
+     doc=os.path.join(other, "docs", "delta.md"))
 PY
 python3 -B "$tmp/gen.py" "$tmp"
 R="$tmp/runs"
@@ -655,6 +954,154 @@ python3 -B "$measure" --runs-root "$tmp/없음" >/dev/null 2>&1; rc=$?
 check "없는 런 루트는 rc 2" "$rc" "2"
 python3 -B "$measure" --runs-root "$R" --sample 3 --seed 1 >/dev/null 2>&1; rc=$?
 check "--json 없는 --sample 은 rc 2" "$rc" "2"
+
+# ---- --max-plugin-version ------------------------------------------------------
+out=$(python3 -B "$measure" --runs-root "$R" --max-plugin-version 3.50.1 --json); rc=$?
+check "--max-plugin-version: 상한과 같은 버전과 사본 없는 런을 건너뛴다" \
+  "$(j '[.scope.runs, .scope.skipped_version, .scope.max_plugin_version] | join(",")')" "1,2,3.50.1"
+out=$(python3 -B "$measure" --runs-root "$R" --min-plugin-version 3.49.0 --max-plugin-version 3.50.2 --json); rc=$?
+check "--min 과 --max 는 [하한, 상한) 창" "$(j '[.scope.runs, .scope.skipped_version] | join(",")')" "2,1"
+
+# ---- delegate returns, compaction, M1 and M2 (runs-del) ------------------------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-del" --json); rc=$?
+check "위임 반환 픽스처: rc 0" "$rc" "0"
+check "위임 항목 넷 (Bash 백그라운드 알림은 위임이 아니다)" "$(sol '.delegate_calls | length')" "4"
+check "백그라운드·반환 원천·벽시계·두 정의의 다음 리드 생성" \
+  "$(sol '.delegate_calls | map("\(.subagent_type) \(.background) \(.return_source) \(.wall_seconds) \(.next_lead_cache_creation) \(.next_lead_cache_creation_at_result)") | join(";")')" \
+  "Explore true notification 90.0 80000 100;Explore true delegate-end 30.0 90000 90000;Explore false notification 45.0 5000 5000;general-purpose false tool_result 30.0 65000 65000"
+check "게이트 호출은 argv[0] 이 게이트인 것만 (bash 뒤는 아님)과 그 대기 초" \
+  "$(sol '.delegate_calls | map("\(.gate_calls)/\(.gate_seconds)") | join(",")')" "2/30.0,0/0,0/0,0/0"
+check "알림 뒤 첫 user 글의 미정 줄 수 (알림이 없는 백그라운드와 글이 없으면 null)" \
+  "$(sol '.delegate_calls | map(.undecided_count) | map(tostring) | join(",")')" "2,null,null,null"
+check "반환 직후 유휴 초와 읽기 요청 수 (첫 위임)" \
+  "$(sol '.delegate_calls[0] | [.idle_seconds, .post_return_lead_read_requests] | join(",")')" "75.0,1"
+check "위임별 rho_est" "$(sol '.delegate_calls | map(.rho_est * 1000 | round) | join(",")')" "1827,5482,2741,2741"
+check "차가운 반환: Explore 셋 중 새 정의 둘, 옛 정의 하나" \
+  "$(sol '| [.cold_return_n, .cold_returns, (.cold_return_pct * 100 | round), .cold_returns_at_result, (.cold_return_pct_at_result * 100 | round)] | join(",")')" \
+  "3,2,6667,1,3333"
+check "차가운 반환의 백그라운드·포그라운드 나눔" \
+  "$(sol '| [.cold_return_pct_background, .cold_return_pct_foreground] | join(",")')" "100.0,0.0"
+check "rho 중앙값과 벽시계 p90·240초 넘는 비율" \
+  "$(sol '| [(.rho_est_median * 1000 | round), .delegate_wall_seconds_p90, .delegate_wall_over_240_pct] | join(",")')" "2741,90.0,0.0"
+check "M1: 흡수 몫 (연쇄 요청 기준·호출 기준)" \
+  "$(sol '| [(.absorbed_chain_share * 10000 | round), .absorbed_call_share] | join(",")')" "3132,0.5"
+check "M2: 셋째 요청까지 연쇄가 시작하지 않은 스테이지 비율" "$(sol .no_start_chain_stage_pct)" "50.0"
+check "압축 수와 entry·recovery 가름 (처음과 다시 읽기를 함께 실은 요청은 entry)" \
+  "$(sol '| [.compactions_per_stage, .skill_read_requests_entry, .skill_read_requests_recovery, .skill_read_chars_entry, .skill_read_chars_recovery, .recovery_requests_per_compaction, .skill_read_requests_max] | join(",")')" \
+  "1.0,1.5,0.5,7.5,2.5,0.5,4"
+check "분모 0 인 행의 새 필드는 null" \
+  "$(j '.kinds.review | [.absorbed_chain_share, .absorbed_call_share, .no_start_chain_stage_pct, .cold_return_pct, .rho_est_median, .recovery_requests_per_compaction, .abnormal_terminal_share] | map(tostring) | join(",")')" \
+  "null,null,null,null,null,null,null"
+
+# ---- terminal classes, halt records, audit findings (runs-dist) ----------------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-dist" --audit-findings "$tmp/audit1.tsv" --audit-findings "$tmp/audit2.tsv" --json); rc=$?
+check "분포 픽스처: rc 0" "$rc" "0"
+check "정지 기록: 읽음 5 (답 첨부·게이트 기록 제외, shift/ 포함), 짝 없음 1, 형식 불량 2" \
+  "$(j '[.scope.halts_read, .scope.halts_unpaired, .scope.halts_malformed] | join(",")')" "5,1,2"
+check "비정상 종단: park 뒤 재진입이 정상 완료한 시도는 정상, park 로 끝남과 크래시는 비정상" \
+  "$(sol '| [.abnormal_terminal_share_n, .abnormal_terminal_count] | join(",")')" "6,2"
+check "열린 사다리 정지: 정상 완료 시도의 사다리 정지는 들지 않고 park 는 든다 (G3 와 DC5 같은 셈)" \
+  "$(sol '| [.ladder_unsettled_per_stage_count, .ladder_unsettled_open_share_count, .ladder_unsettled_per_stage_n, (.ladder_unsettled_open_share * 1000 | round)] | join(",")')" "2,2,6,333"
+check "감사 지적: 자기 런 id 보고서 > id 없는 보고서 > 다른 런 id, 런마다 한 번" \
+  "$(sol '| [.audit_findings_mean, .audit_findings_max, .audit_findings_mean_n] | join(",")')" "8.5,10,2"
+check "감사 지적이 매핑된 런 둘 (매니페스트 없는 런은 아님)" "$(j .scope.runs_audit_mapped)" "2"
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-dist" --json); rc=$?
+check "감사 지적 파일 없으면 평균은 null, n 0" "$(sol '| [(.audit_findings_mean | tostring), .audit_findings_mean_n] | join(",")')" "null,0"
+python3 -B "$measure" --runs-root "$tmp/runs-dist" --audit-findings "$tmp/없음.tsv" --json >/dev/null 2>&1; rc=$?
+check "읽을 수 없는 감사 지적 파일은 rc 2" "$rc" "2"
+
+# ---- judgment input procedure (runs-proc) ---------------------------------------
+bash "$script_dir/measure-audit-findings.sh" --reports "$tmp/docbase/docs/docs/design-audit" > "$tmp/audit-proc.tsv"; rc=$?
+check "감사 지적 추출: rc 0" "$rc" "0"
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-proc" --audit-findings "$tmp/audit-proc.tsv" --json); rc=$?
+check "판정 입력 절차: 다른 레포의 원장·매니페스트와 문서 디렉터리 아래 보고서로 두 런 매핑" \
+  "$(j '[.scope.runs_audit_mapped, .arms["design/solo"].audit_findings_mean, .arms["design/solo"].audit_findings_max] | join(",")')" "2,13.0,22"
+
+# ---- judgment (runs-judge) -------------------------------------------------------
+J="$tmp/runs-judge"
+verdicts() { jq -r '.items | map(.verdict) | join(",")' <<< "$out"; }
+item() { jq -r --arg id "$1" ".items[] | select(.id == \$id) | $2" <<< "$out"; }
+out=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt" \
+  --window discuss-lead="$tmp/disc.txt" --audit-findings "$tmp/audit-judge.tsv" --json); rc=$?
+check "판정: rc 0" "$rc" "0"
+check "판정: 한 실행이 모든 id 를 표의 차례로" "$(j '.items | map(.id) | join(",")')" \
+  "목표1,목표2,목표3-단독,목표3-토론,목표3-토론-최대,기준1,기준2,기준3,기준4,G1,G2,G3,DC1,DC2,DC3,DC4,DC5"
+check "판정: 기준선 없이 낸 판정 값" "$(verdicts)" \
+  "넘음,통과,통과,통과,통과,넘음,넘음,통과,통과,산출불가,산출불가,산출불가,통과,통과,산출불가,통과,산출불가"
+check "판정 창: 단독 창은 미상 런을 빼고 스테이지 50·반환 위임 60, 토론 창은 적격 5" \
+  "$(j '[.windows["delegation-v2"].runs, .windows["delegation-v2"].stages, .windows["delegation-v2"].returned_delegates, .windows["delegation-v2"].sample, .windows["discuss-lead"].stages, .windows["discuss-lead"].sample] | join(",")')" \
+  "2,50,60,충족,5,충족"
+check "목표 design 행은 두 창의 합집합 (미상 제외)" "$(item 목표1 '"\(.value) \(.n)"')" "75.0 55"
+check "기준2 의 n 은 반환 있는 위임 수" "$(item 기준2 '"\(.value) \(.n)"')" "20.0 60"
+check "DC4 는 기준선 없으면 문턱 34" "$(item DC4 '"\(.threshold) \(.value)"')" "34 30.0"
+check "토론 행 이름에 적격 표시" "$(item DC1 .row)" "design/discuss (적격)"
+check "진단 필드는 판정 없이 실린다" "$(j '.diagnostics["design/discuss"].eligible_stages')" "5"
+out=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt" \
+  --window discuss-lead="$tmp/disc.txt" --json); rc=$?
+check "감사 지적 파일 없으면 DC4 산출불가" "$(item DC4 .verdict)" "산출불가"
+out=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt" --json); rc=$?
+check "창 하나: 목표 design 행은 그 창만 (미상 런의 연쇄는 들지 않는다)" "$(item 목표1 '"\(.value) \(.n) \(.verdict)"')" "0.0 50 통과"
+check "--window 없는 변경은 샘플부족" "$(jq -r '[.items[] | select(.change == "discuss-lead") | .verdict] | unique | join(",")' <<< "$out")" "샘플부족"
+out=$(python3 -B "$measure" --runs-root "$J" --judge --json); rc=$?
+check "창 없음: rc 0, 모든 항목 샘플부족" "$rc,$(jq -r '[.items[].verdict] | unique | join(",")' <<< "$out")" "0,샘플부족"
+for day in 2100-01-30:샘플부족 2100-01-31:판정불가; do
+  out=$(python3 -B "$measure" --runs-root "$J" --judge --window discuss-lead="$tmp/disc-short.txt" \
+    --released discuss-lead=3.50.1@2099-12-01 --as-of "${day%%:*}" --json)
+  check "토론 하한 미달, 릴리스 뒤 ${day%%:*}: ${day##*:}" \
+    "$(item DC1 .verdict),$(item 기준1 .verdict),$(j '.windows["discuss-lead"].stages')" "${day##*:},샘플부족,1"
+done
+out=$(python3 -B "$measure" --runs-root "$J" --judge --window discuss-lead="$tmp/disc-short.txt" \
+  --released discuss-lead=3.50.1@2099-12-01 --json)
+check "--as-of 없으면 판정불가 없음" "$(jq -r '[.items[].verdict] | unique | join(",")' <<< "$out")" "샘플부족"
+
+# ---- baseline file ---------------------------------------------------------------
+out=$(python3 -B "$measure" --runs-root "$J" --names-file "$tmp/solo-only.txt" \
+  --audit-findings "$tmp/audit-judge.tsv" --baseline-write solo="$tmp/base1.json" --json); rc=$?
+check "기준선 쓰기: rc 0 이고 표준 출력은 보통 JSON" "$rc,$(j '.scope.runs')" "0,1"
+check "기준선 solo 행은 --json 의 design/solo 행과 같다" \
+  "$(jq -c .solo "$tmp/base1.json")" "$(jq -c '.arms["design/solo"]' <<< "$out")"
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/disc.txt" --audit-findings "$tmp/audit-judge.tsv" \
+  --baseline-write discuss="$tmp/base1.json" --json >/dev/null
+check "둘째 쓰기는 다른 이름 자리를 그대로 둔다" "$(jq -r 'keys_unsorted | join(",")' "$tmp/base1.json")" "solo,discuss"
+check "기준선 discuss 행은 적격 시도만" \
+  "$(jq -r '.discuss | [.stages, .audit_findings_max, .ladder_unsettled_open_share, .compactions_per_stage] | join(",")' "$tmp/base1.json")" "5,30,0.0,0.2"
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/disc.txt" --audit-findings "$tmp/audit-judge.tsv" \
+  --baseline-write discuss="$tmp/base2.json" --json >/dev/null
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/solo-only.txt" --audit-findings "$tmp/audit-judge.tsv" \
+  --baseline-write solo="$tmp/base2.json" --json >/dev/null
+judged() {
+  python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt" \
+    --window discuss-lead="$tmp/disc.txt" --audit-findings "$tmp/audit-judge.tsv" --baseline "$1" --json | jq -c .items
+}
+b1=$(judged "$tmp/base1.json"); b2=$(judged "$tmp/base2.json")
+check "쓰는 차례가 달라도 --baseline 재판정이 같다" "$b1" "$b2"
+out="{\"items\": $b1}"
+check "기준선의 식 문턱: G1 max, G2 ×1.2, G3 +0.02, DC3·DC5 max, DC4 기준 최댓값" \
+  "$(jq -r '[.items[] | select(.id | test("^(G|DC[345])")) | "\(.id)=\(.threshold)"] | join(",")' <<< "$out")" \
+  "G1=0.05,G2=6.0,G3=0.02,DC3=0.2,DC4=30,DC5=0.2"
+check "기준선이 있으면 가드와 DC 는 판정된다" \
+  "$(jq -r '[.items[] | select(.id | test("^(G|DC)")) | .verdict] | unique | join(",")' <<< "$out")" "통과"
+: > "$tmp/base3.json"
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/solo-only.txt" --audit-findings "$tmp/audit-judge.tsv" \
+  --baseline-write solo="$tmp/base3.json" --json >/dev/null; rc=$?
+check "빈 기준선 파일(mktemp 꼴)은 이름 없는 객체로 읽어 쓴다" \
+  "$rc,$(jq -r 'keys_unsorted | join(",")' "$tmp/base3.json"),$(jq -c .solo "$tmp/base3.json")" \
+  "0,solo,$(jq -c .solo "$tmp/base1.json")"
+printf '[]\n' > "$tmp/base4.json"
+python3 -B "$measure" --runs-root "$J" --names-file "$tmp/solo-only.txt" \
+  --baseline-write solo="$tmp/base4.json" >/dev/null 2>&1; rc=$?
+check "객체가 아닌 기준선 파일은 rc 2 로 거부하고 건드리지 않는다" "$rc,$(cat "$tmp/base4.json")" "2,[]"
+python3 -B "$measure" --runs-root "$J" --judge --baseline-write solo="$tmp/x.json" >/dev/null 2>&1; rc=$?
+check "--judge 와 --baseline-write 는 함께 쓸 수 없다" "$rc" "2"
+python3 -B "$measure" --runs-root "$J" --window delegation-v2="$tmp/solo.txt" >/dev/null 2>&1; rc=$?
+check "--judge 없는 --window 는 rc 2" "$rc" "2"
+python3 -B "$measure" --runs-root "$J" --baseline-write other="$tmp/x.json" >/dev/null 2>&1; rc=$?
+check "모르는 기준선 이름은 rc 2" "$rc" "2"
+table=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt"); rc=$?
+case "$table" in
+  *"기준2 | delegation-v2 | design/solo | cold_return_pct | > | 10.0000 | 20.0000 | 60 | 넘음"*) pass "판정 표에 항목 행이 있다" ;;
+  *) fail "판정 표에 항목 행이 있다 — $table" ;;
+esac
 
 printf '\n%d passed, %d failed\n' "$passed" "$failures"
 [ "$failures" -eq 0 ]

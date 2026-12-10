@@ -4483,6 +4483,34 @@ EOF
     || why="출처 티켓 행이 원천과 다릅니다"
   vs_check 출처티켓 "$why"
 
+  # 4b2 — the `확인 스크립트` rows, as a set, carried byte for byte: their paths
+  # keep the previous run's `.verify/` directory, whose files stay where they
+  # are. The kickoff helper's `--probe-check` then reads the draft again, so a
+  # script whose bytes moved since the previous kickoff, or a bound form no
+  # longer paired with its row, is asked again where a person is. Neither check
+  # is printed for a run with no such row on either side.
+  local pvs dvs kpc
+  pvs=$(MANIFEST="$prev" manifest_verify_script_rows | sort)
+  dvs=$(MANIFEST="$draft" manifest_verify_script_rows | sort)
+  if [ -n "$pvs$dvs" ]; then
+    why=""
+    [ "$pvs" = "$dvs" ] || why="확인 스크립트 행이 원천과 다릅니다"
+    vs_check 확인스크립트 "$why"
+    why=""
+    if [ ! -r "$RK_DIR/kickoff-defaults.sh" ]; then
+      why="kickoff-defaults.sh 를 읽을 수 없어 확인 스크립트를 다시 대조하지 못했습니다"
+    # The helper refuses inside a pipeline run; `--probe-check` reads only the
+    # draft and the targets' worktrees, so the run's names are left out of its
+    # environment when a seat calls this.
+    elif ! kpc=$(env -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID \
+                   bash "$RK_DIR/kickoff-defaults.sh" --probe-check "$draft" 2>/dev/null); then
+      why="kickoff-defaults.sh --probe-check 가 초안을 읽지 못했습니다"
+    else
+      why=$(printf '%s\n' "$kpc" | awk -F '\t' '$1 == "어긋남" && index($2, "스크립트 ") == 1 { printf "%s%s %s — %s", s, $2, $3, $4; s = "; " }')
+    fi
+    vs_check 확인스크립트대조 "$why"
+  fi
+
   # 4c — a source record's wait (`원천승인 <승인 id>`, `원천중단 <기록 이름>`)
   # lets the successor run open only on 「원천에 두고 새 런 열기」: judge
   # counts the key as answered whatever its answer, so a person's

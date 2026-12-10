@@ -15,8 +15,8 @@
 #     fences, its preceding `##` heading `## Control-Flow Invariants` and its
 #     following one `## Workflow` (`## Dispatcher` for the solo lead); at
 #     least one `파견전` lead row; one
-#     `**파견전 상한**` line; the compaction pointer sentence once inside the
-#     CFI section.
+#     `**파견전 상한**` line; the lead's own compaction pointer sentence
+#     (`lead_pointer`) once inside the CFI section.
 #   Rule 2 (row grammar) — five cells, each from its closed set.
 #   Rule 3 (resolution) — a file row names a file under the skills root; a
 #     heading part equals exactly one whole line outside fences, any other part
@@ -130,7 +130,7 @@ lead_ceiling() {
   case "$1" in
     design-discuss-unattended) echo 199000 ;;
     design-audit-unattended)   size_field audit 2 ;;
-    design-solo-unattended)    echo 110000 ;;
+    design-solo-unattended)    echo 118000 ;;
   esac
 }
 
@@ -203,9 +203,24 @@ literal() {
   printf -v "$1" '%s' "${!1%$'\n'}"
 }
 
-literal POINTER <<'EOF'
+literal POINTER_TABLE <<'EOF'
 After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 EOF
+
+literal POINTER_BLOCK <<'EOF'
+After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
+EOF
+
+# The compaction pointer sentence each lead carries in its CFI section. The
+# discuss lead recovers from the `[cc-lead-read]` block the stage values hook
+# appends, and falls back to the table only without it; the audit and solo
+# leads re-Read the table.
+lead_pointer() {
+  case "$1" in
+    design-discuss-unattended) printf '%s' "$POINTER_BLOCK" ;;
+    *)                         printf '%s' "$POINTER_TABLE" ;;
+  esac
+}
 
 literal TAIL <<'EOF'
  — the parts listed in `## Lead read set` —
@@ -306,7 +321,7 @@ for lead in "${LEADS[@]}"; do
   bnd=$(lead_boundary "$lead")
   dispset=$(lead_dispatch_set "$lead")
 
-  LRS_PTR="$POINTER" LRS_BND="$bnd" awk -v stages="$STAGES" -v dispset="$dispset" \
+  LRS_PTR="$(lead_pointer "$lead")" LRS_BND="$bnd" awk -v stages="$STAGES" -v dispset="$dispset" \
     "$TABLE_AWK" "$lf" > "$tmp/struct"
 
   field() { awk -F '\t' -v k="$1" -v c="$2" '$1 == k { print $c; exit }' "$tmp/struct"; }

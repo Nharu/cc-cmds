@@ -1651,11 +1651,59 @@ printf '%s\n' \
 out=$(kd --probe-check "$PK_D"); rc=$?
 check "--probe-check 는 0 으로 끝난다" "$rc" "0"
 check "--probe-check: 통째로 적은 행이 있는 준비·래퍼·근거 실행은 맞음 이다" \
-  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "맞음" { print $2 ":" $3 }' | paste -sd'|' -)" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "맞음" && $2 !~ /^스크립트 / { print $2 ":" $3 }' | paste -sd'|' -)" \
   "준비 app:npm ci --no-audit|래퍼:bash ./gradlew test|근거 실행 C1:bash ./gradlew test"
 check "--probe-check: 행이 없는 준비와 근거 실행은 어긋남 과 대조기 판정을 싣는다" \
-  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "어긋남" { print $2 ":" $3 ":" $4 }' | paste -sd'|' -)" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "어긋남" && $2 !~ /^스크립트 / { print $2 ":" $3 ":" $4 }' | paste -sd'|' -)" \
   "준비 web:yarn install --frozen-lockfile:P=0 형태=없음|근거 실행 C2:bash ./mvnw verify:P=0 형태=없음"
+check "--probe-check: 메인 워크트리가 없는 대상의 인터프리터 근거 실행은 베이스 끝 판독 불가 다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^스크립트 / { print $1 ":" $2 ":" $4 }' | paste -sd'|' -)" \
+  "어긋남:스크립트 C1:베이스 끝 판독 불가|어긋남:스크립트 C2:베이스 끝 판독 불가"
+
+# --probe-check 의 스크립트 줄 — 인터프리터로 시작하는 근거 실행마다 스크립트 자리를
+# 대상의 베이스 끝·실행 복사·확인 스크립트 행·메인 워크트리 파일과 대조해, 여덟
+# 사유 가운데 첫 일치 하나 또는 맞음 을 낸다.
+PKS="$WORK/pks-repo"
+git init -q -b main "$PKS"
+mkdir -p "$PKS/scripts" "$PKS/docs/pipeline-run/R1.verify"
+printf 'echo tracked\n' > "$PKS/scripts/tracked.sh"
+printf 'echo root\n' > "$PKS/tracked-root.sh"
+(cd "$PKS" && git add scripts tracked-root.sh && git -c user.name=t -c user.email=t@t commit -q -m base)
+printf 'echo ok\n' > "$PKS/docs/pipeline-run/R1.verify/ok.sh"
+printf 'echo bad\n' > "$PKS/docs/pipeline-run/R1.verify/bad.sh"
+printf 'echo norow\n' > "$PKS/docs/pipeline-run/R1.verify/norow.sh"
+PKS_OK=$(shasum -a 256 "$PKS/docs/pipeline-run/R1.verify/ok.sh" | cut -d' ' -f1)
+PKS_V=docs/pipeline-run/R1.verify
+PKS_D="$WORK/pks-draft.md"
+printf '%s\n' \
+  "- \`target\` | 별칭=app | 메인 워크트리=$PKS | 베이스 브랜치=main | 실행 복사=$PKS_V/ok.sh,$PKS_V/bad.sh,$PKS_V/norow.sh,scripts/tracked.sh" \
+  "- \`확인 스크립트\` | 대상=app | 경로=$PKS_V/ok.sh | sha256=$PKS_OK" \
+  "- \`확인 스크립트\` | 대상=app | 경로=$PKS_V/bad.sh | sha256=$(printf '%064d' 0)" \
+  '- `종료 절` | id=S1 | 문면=a | 근거 실행=bash -c true' \
+  '- `종료 절` | id=S2 | 문면=a | 근거 실행=bash /tmp/x.sh' \
+  '- `종료 절` | id=S3 | 문면=a | 근거 실행=bash nothere.sh' \
+  '- `종료 절` | id=S4 | 문면=a | 근거 실행=bash scripts/none.sh' \
+  '- `종료 절` | id=S5 | 문면=a | 근거 실행=bash scripts/tracked.sh' \
+  "- \`종료 절\` | id=S6 | 문면=a | 근거 실행=bash $PKS_V/norow.sh" \
+  "- \`종료 절\` | id=S7 | 문면=a | 근거 실행=bash $PKS_V/bad.sh" \
+  "- \`종료 절\` | id=S8 | 문면=a | 근거 실행=bash -x ./$PKS_V/ok.sh dev" \
+  '- `종료 절` | id=S9 | 문면=a | 근거 실행=bash tracked-root.sh' \
+  '- `종료 절` | id=S10 | 문면=a | 근거 실행=make test' > "$PKS_D"
+out=$(kd --probe-check "$PKS_D"); rc=$?
+check "--probe-check: 스크립트 줄이 있는 초안도 0 으로 끝난다" "$rc" "0"
+check "--probe-check: 스크립트 줄은 일곱 사유와 맞음 을 절마다 하나씩 낸다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^스크립트 / { print $2 "=" ($1 == "맞음" ? "맞음" : $4) }' | paste -sd'|' -)" \
+  "스크립트 S1=스크립트 자리 판독 불가|스크립트 S2=절대 경로|스크립트 S3=이름만 — 추적되지 않음|스크립트 S4=추적도 복사도 아님|스크립트 S5=추적되는데 복사 목록에 있음|스크립트 S6=확인 스크립트 행 없음|스크립트 S7=해시 불일치|스크립트 S8=맞음|스크립트 S9=맞음"
+check "--probe-check: 스크립트 줄의 셋째 칸은 근거 실행 형태 그대로다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$2 == "스크립트 S8" { print $3 }')" "bash -x ./$PKS_V/ok.sh dev"
+rm -f "$PKS/docs/pipeline-run/R1.verify/ok.sh"
+check "--probe-check: 메인 워크트리에 파일이 없는 확인 스크립트는 해시 불일치 다" \
+  "$(kd --probe-check "$PKS_D" | awk -F'\t' '$2 == "스크립트 S8" { print $1 ":" $4 }')" "어긋남:해시 불일치"
+PKS_DB="$WORK/pks-draft-base.md"
+awk '{ sub(/ 베이스 브랜치=main /, " 베이스 브랜치=nope "); print }' "$PKS_D" > "$PKS_DB"
+check "--probe-check: 베이스 끝을 읽지 못하면 베이스 끝 판독 불가 다" \
+  "$(kd --probe-check "$PKS_DB" | awk -F'\t' '$2 == "스크립트 S4" || $2 == "스크립트 S2" { print $2 "=" $4 }' | paste -sd'|' -)" \
+  "스크립트 S2=절대 경로|스크립트 S4=베이스 끝 판독 불가"
 check "--probe-check 는 다른 인자와 함께 쓰지 않는다" "$(kd --probe-check "$PK_D" $T >/dev/null 2>&1; echo $?)" "2"
 check "--probe-check 의 초안을 읽을 수 없으면 3" "$(kd --probe-check "$WORK/pk-missing.md" >/dev/null 2>&1; echo $?)" "3"
 PAC_X=$(pac_repo xcode 'App.xcodeproj/project.pbxproj=x')

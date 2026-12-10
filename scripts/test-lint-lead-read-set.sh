@@ -17,7 +17,9 @@
 #
 # A case may carry a `piece` file whose number is handed to the lint as
 # LEAD_READ_PIECE_BYTES. FAIL-30 (call output over its ceiling) is built in
-# this script, like FAIL-26, because it needs a source file of 16 KB.
+# this script, like FAIL-26, because it needs a source file of 16 KB, and so
+# is FAIL-34 (the solo lead's body over its ceiling), because it needs a body
+# as long as the fixture's ceiling.
 
 set -euo pipefail
 
@@ -183,6 +185,84 @@ else
   echo "FAIL: FAIL-30-call-output-over-cap (exit=$ec, expected=1 with the rule 12 cap line)" >&2
   printf '%s\n' "$out" >&2
 fi
+
+# The solo lead's own SKILL.md bytes count toward its pre-dispatch sum, so a
+# body grown past the ceiling is refused. That case is built here on the OK-11
+# tree: the solo SKILL.md with a paragraph as long as the fixture's ceiling
+# appended.
+r7s="$scratch/FAIL-34-solo-body-over-ceiling"
+mkdir -p "$r7s"
+cp -R "$base/." "$r7s/"
+cp -R "$fixtures/OK-11-solo-call-output/." "$r7s/"
+r7s_ceiling=$(tr -d ' \n' < "$r7s/ceiling")
+r7s_skill="$r7s/plugins/cc-cmds/skills/design-solo-unattended/SKILL.md"
+awk -v n="$r7s_ceiling" 'BEGIN { print ""; l = sprintf("%099d", 0); for (i = 0; i <= n / 100; i++) print l }' \
+  >> "$r7s_skill"
+set +e
+out=$(LEAD_READ_SET_CEILING="$r7s_ceiling" SKILLS_ROOT="$r7s/plugins/cc-cmds/skills" \
+  bash "$script_dir/lint-lead-read-set.sh" 2>&1)
+ec=$?
+set -e
+r7s_re=$'\n''FAIL: design-solo-unattended — 파견전 합\(드라이버\) [0-9]+ 바이트\(SKILL.md [0-9]+ \+ 구간 [0-9]+\)가 상한 [0-9]+ 을 넘는다'
+if [[ "$ec" == 1 && $'\n'"$out" =~ $r7s_re ]]; then
+  passed=$((passed + 1))
+  echo "PASS: FAIL-34-solo-body-over-ceiling (exit=$ec, expected=1)"
+else
+  failures=$((failures + 1))
+  echo "FAIL: FAIL-34-solo-body-over-ceiling (exit=$ec, expected=1 with the solo pre-dispatch sum line)" >&2
+  printf '%s\n' "$out" >&2
+fi
+
+# Each lead carries its own compaction pointer sentence: the discuss lead the
+# one that recovers from the `[cc-lead-read]` block, the audit and solo leads
+# the one that re-Reads the table. Both refusals are built here by swapping
+# the sentence in a passing tree: the discuss lead of the base tree given the
+# table sentence, and the solo lead of the OK-11 tree given the block one.
+IFS= read -r -d '' PTR_TABLE <<'EOF' || true
+After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
+EOF
+PTR_TABLE="${PTR_TABLE%$'\n'}"
+IFS= read -r -d '' PTR_BLOCK <<'EOF' || true
+After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
+EOF
+PTR_BLOCK="${PTR_BLOCK%$'\n'}"
+# Replace the first occurrence of $2 with $3 in file $1; fail when it is absent.
+swap_sentence() {
+  SW_FROM="$2" SW_TO="$3" LC_ALL=C awk '
+    !done && (p = index($0, ENVIRON["SW_FROM"])) > 0 {
+      $0 = substr($0, 1, p - 1) ENVIRON["SW_TO"] substr($0, p + length(ENVIRON["SW_FROM"])); done = 1
+    }
+    { print }
+    END { exit !done }' "$1" > "$1.new" && mv "$1.new" "$1"
+}
+for spec in \
+  "FAIL-35-discuss-table-pointer|design-discuss-unattended|PTR_BLOCK|PTR_TABLE|" \
+  "FAIL-36-solo-block-pointer|design-solo-unattended|PTR_TABLE|PTR_BLOCK|OK-11-solo-call-output"; do
+  IFS='|' read -r pname plead pfrom pto pover <<< "$spec"
+  pt="$scratch/$pname"
+  mkdir -p "$pt"
+  cp -R "$base/." "$pt/"
+  [[ -n "$pover" ]] && cp -R "$fixtures/$pover/." "$pt/"
+  if ! swap_sentence "$pt/plugins/cc-cmds/skills/$plead/SKILL.md" "${!pfrom}" "${!pto}"; then
+    failures=$((failures + 1))
+    echo "FAIL: $pname (the passing tree does not carry the sentence to swap)" >&2
+    continue
+  fi
+  set +e
+  out=$(LEAD_READ_SET_CEILING="$(tr -d ' \n' < "$pt/ceiling")" SKILLS_ROOT="$pt/plugins/cc-cmds/skills" \
+    bash "$script_dir/lint-lead-read-set.sh" 2>&1)
+  ec=$?
+  set -e
+  p_re=$'\n'"FAIL: $plead — CFI 절 안의 압축 포인터 문장이 0번이다"
+  if [[ "$ec" == 1 && $'\n'"$out" =~ $p_re ]]; then
+    passed=$((passed + 1))
+    echo "PASS: $pname (exit=$ec, expected=1)"
+  else
+    failures=$((failures + 1))
+    echo "FAIL: $pname (exit=$ec, expected=1 with the pointer count line for $plead)" >&2
+    printf '%s\n' "$out" >&2
+  fi
+done
 
 # --- the helper ----------------------------------------------------------------
 #

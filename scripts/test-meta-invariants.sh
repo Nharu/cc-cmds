@@ -579,6 +579,18 @@ fi
 #     indirection defeats any line-based rule and banning it is cheaper than
 #     parsing it.
 #
+# ONE `gh api` SPELLING IS ACCEPTED, AND ONLY ONE. The poller reads the base
+# branch's required contexts every pass with `gh api "repos/$slug/rules/branches/$base"`
+# — a GET, read-only — so that a pass sees a ruleset the moment it is switched on
+# or off. That exact form, ending the call (the line's end, `)`, `;`, `|`, `&` or
+# a redirection right after it), is extracted as `api rules/branches` and taken
+# out of its line like a `pr` call. `gh api` is the generic escape hatch: a
+# method, a field or an input placed before or after that path (`-X`,
+# `--method`, `-f`, `-F`, `--field`, `--raw-field`, `--input`) turns the same
+# endpoint family into a write, and any other path reaches any other endpoint.
+# None of those matches the accepted form, so each is left on its line and
+# counted as `(추출 실패)` exactly as before.
+#
 # WHAT IS STILL NOT COVERED, stated rather than implied: a command word assembled
 # from pieces, or read out of a file or the environment. That is deliberate
 # obfuscation rather than the accident this fence is for — someone adding a
@@ -588,6 +600,10 @@ fi
 # those letters — `through`, `high` — so the character before `gh` must be a
 # non-word one, which is what `$(gh`, `(gh`, `"gh` and a line-leading `gh` are.
 GH_FORM_RE='(^|[^A-Za-z0-9_-])gh -R "\$slug" pr [a-z][a-z-]*'
+# The accepted rule read, and what may follow it: nothing, a closing `)`, a
+# command separator or a redirection. The trailer is its own group so the
+# removal below can put it back.
+GH_API_RE='(^|[^A-Za-z0-9_-])gh api "repos/\$slug/rules/branches/\$base"($|[[:space:]]*[);|&<>]|[[:space:]]+[0-9]+[<>])'
 # `:-` is let in front of `gh` because `${GH:-gh}` spells the binary's name as a
 # default, and `-` alone stays out so a hyphenated name ending in `gh` does not.
 GH_WORD_RE='(^|[^A-Za-z0-9_-]|:-)(gh|-R)([^A-Za-z0-9_-]|$)'
@@ -617,7 +633,11 @@ gh_verbs_of() {
       | { grep -oE "$GH_FORM_RE" || true; } \
       | sed -E 's/.* pr ([a-z][a-z-]*)$/pr \1/'
     printf '%s\n' "$src" \
+      | { grep -oE "$GH_API_RE" || true; } \
+      | sed 's/.*/api rules\/branches/'
+    printf '%s\n' "$src" \
       | sed -E "s/$GH_FORM_RE/\\1 /g" \
+      | sed -E "s#$GH_API_RE#\\1 \\2#g" \
       | { grep -E "$GH_WORD_RE|$GH_PR_RE|$GH_CMDVAR_RE" || true; } \
       | sed 's/.*/(추출 실패)/'
     printf '%s\n' "$src" \
@@ -626,14 +646,23 @@ gh_verbs_of() {
   } | sort -u
 }
 if [ -f "$CHECKS_SH" ]; then
-  gh_allowed=$(printf '%s\n' 'pr list' 'pr view' 'pr checks' | sort -u)
+  gh_allowed=$(printf '%s\n' 'pr list' 'pr view' 'pr checks' 'api rules/branches' | sort -u)
   gh_seen=$(gh_verbs_of "$CHECKS_SH")
   gh_extra=$(printf '%s\n' "$gh_seen" | { grep -v '^$' || true; } \
              | { grep -vxF "$gh_allowed" || true; } )
   if [ -n "$gh_extra" ]; then
-    bad "폴러 울타리" "checks.sh 의 gh 호출이 허용 집합 {pr list, pr view, pr checks} 밖이다: $(printf '%s' "$gh_extra" | tr '\n' ' ')"
+    bad "폴러 울타리" "checks.sh 의 gh 호출이 허용 집합 {pr list, pr view, pr checks, 규칙 읽기 api rules/branches 한 꼴} 밖이다: $(printf '%s' "$gh_extra" | tr '\n' ' ')"
   else
     ok "checks.sh 의 gh 호출이 전부 허용 집합 안이다 (차집합이 비었다)"
+  fi
+  # THE ACCEPTED RULE READ MUST HAVE BEEN SEEN. An allowlist entry nothing ever
+  # matches proves nothing: this tells "the extractor took the real call as the
+  # accepted form" apart from "the real file no longer makes the call", which
+  # the empty difference above cannot.
+  if grep -qxF 'api rules/branches' <<< "$gh_seen"; then
+    ok "추출기가 진짜 파일에서 규칙 읽기 한 꼴을 실제로 읽었다 (api rules/branches)"
+  else
+    bad "폴러 울타리" "진짜 checks.sh 에서 규칙 읽기 꼴을 추출하지 못했다 — 허용 집합의 그 원소가 아무것도 받지 않는다"
   fi
   # THE EXTRACTOR MUST HAVE SEEN SOMETHING. An empty extraction also gives an
   # empty difference, and "the fence holds" and "the extractor saw nothing" are
@@ -667,6 +696,9 @@ if [ -f "$CHECKS_SH" ]; then
     '  "$GH" "pr" "merge" "$n"' \
     '  $GH api -X PUT "repos/$slug/pulls/$n/merge"' \
     '  out=$($GH api -X PUT "repos/$slug/pulls/$n/merge")' \
+    '  gh api -X PUT "repos/$slug/rules/branches/$base"' \
+    '  gh api "repos/$slug/rules/branches/$base" --method PUT' \
+    '  gh api "repos/$slug/pulls/$n/merge"' \
     '  out=$(gh -R "$slug" pr checks "$n"); gh -R "$slug" pr merge "$n"'
   do
     GH_FX=$(mktemp "${TMPDIR:-/tmp}/cc-checks-gh.XXXXXX") \

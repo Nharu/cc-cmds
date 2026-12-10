@@ -84,7 +84,20 @@ done
 cat > "$STUB/gh" <<'GHSTUB'
 #!/bin/sh
 # One log line per call: the first three words, and for a GraphQL call whether
-# the query starts with `query` and whether it carries `mutation`.
+# the query starts with `query` and whether it carries `mutation`. The base
+# branch's rule read — `checks.sh`'s own call, made live on a snapshot pass too —
+# is logged as `api-rules <path>` and answers no rules, so it never reaches the
+# GraphQL side.
+if [ "$1" = api ] && [ "$#" = 2 ]; then
+  case "$2" in
+    repos/*/rules/branches/*)
+      printf 'api-rules %s\n' "$2" >> "$GH_LOG"
+      # `rules.fail` makes the next rule read fail once.
+      if [ -f "$FX/rules.fail" ]; then rm -f "$FX/rules.fail"; printf 'HTTP 502\n' >&2; exit 1; fi
+      printf '[]\n'
+      exit 0 ;;
+  esac
+fi
 if [ "$1" = api ]; then
   q=""
   for a in "$@"; do case "$a" in query=*) q=${a#query=} ;; esac; done
@@ -105,6 +118,9 @@ case "$verb" in
     key=$(printf '%s' "$2" | tr '/' '_')
     [ -f "$d/$key.broken" ] && { printf 'HTTP 502\n' >&2; exit 1; }
     cat "$d/$key.list" 2>/dev/null || printf '[]\n'
+    exit 0 ;;
+  view)
+    printf '{"baseRefName":"master"}\n'
     exit 0 ;;
   checks)
     base="$d/$1"
@@ -249,22 +265,22 @@ R1A=$(make_run 20261101-000000a1)
 R1B=$(make_run 20261101-000000a2)
 
 # --- p1 ------------------------------------------------------------------
-old p1 seg_run.list  "[{\"number\":11,\"headRefOid\":\"$SHA_A\"}]\n"
+old p1 seg_run.list  "[{\"number\":11,\"headRefOid\":\"$SHA_A\",\"baseRefName\":\"master\"}]\n"
 old p1 11.out        'test\tpending\t0\thttp://x/2\nlint\tpass\t1s\thttp://x/1\n'
 old p1 11.rc         '8'
 old p1 11.req.out    'lint\tpass\t1s\thttp://x/1\n'
 old p1 11.req.rc     '0'
-old p1 seg_pass.list "[{\"number\":12,\"headRefOid\":\"$SHA_B\"}]\n"
+old p1 seg_pass.list "[{\"number\":12,\"headRefOid\":\"$SHA_B\",\"baseRefName\":\"master\"}]\n"
 old p1 12.out        'ci/legacy\tpass\t0\thttp://x/4\nlint\tpass\t1s\thttp://x/3\nmacos\tfail\t1s\thttp://x/9\n'
 old p1 12.rc         '0'
 old p1 12.req.err    "no required checks reported on the 'seg/pass' branch\n"
 old p1 12.req.rc     '1'
-old p1 seg_fail.list "[{\"number\":13,\"headRefOid\":\"$SHA_C\"}]\n"
+old p1 seg_fail.list "[{\"number\":13,\"headRefOid\":\"$SHA_C\",\"baseRefName\":\"master\"}]\n"
 old p1 13.out        'lint\tfail\t1s\thttp://x/5\nunit\tfail\t1s\thttp://x/6\nbuild\tpending\t0\thttp://x/7\ndeploy\tfail\t1s\thttp://x/10\n'
 old p1 13.rc         '1'
 old p1 13.req.out    'lint\tfail\t1s\thttp://x/5\nunit\tfail\t1s\thttp://x/6\n'
 old p1 13.req.rc     '1'
-old p1 seg_none.list "[{\"number\":14,\"headRefOid\":\"$SHA_D\"}]\n"
+old p1 seg_none.list "[{\"number\":14,\"headRefOid\":\"$SHA_D\",\"baseRefName\":\"master\"}]\n"
 old p1 14.err        "no checks reported on the 'seg/none' branch\n"
 old p1 14.rc         '1'
 old p1 14.req.err    "no checks reported on the 'seg/none' branch\n"
@@ -350,7 +366,12 @@ class Ctx:
         sys.stdout.write("drop %s\n" % run)
     def log(self, msg):
         sys.stdout.write("log %s\n" % msg)
-oc.batch(Ctx(), [rd], time.time())
+# An optional fifth argument runs that many cycles in one module, an interval
+# and a second apart, so the module's memory of the last snapshot carries over.
+cycles = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+t0 = time.time()
+for i in range(cycles):
+    oc.batch(Ctx(), [rd], t0 + 61 * i)
 PY
 
 r1_lines() { if [ -f "$1/checks.observed" ]; then cut -f2- "$1/checks.observed"; fi; }
@@ -396,6 +417,23 @@ check "R1 p4: 질의가 깨진 바퀴에는 판정 호출이 없다" \
   "$( { grep -c '^call --once' "$WORK/r1b.p4.out" || true; } | tr -d ' ')" 0
 
 # ===========================================================================
+# R2. A snapshot pass whose base branch rule read failed is judged again on the
+# next cycle though the snapshot did not move: the pass ends with exit 5, which
+# the module reads as a pass that did not finish, and the second pass writes the
+# `통과` the first one held as `대기`.
+# ===========================================================================
+R2=$(make_run 20261101-000000a3)
+printf 'p2\n' > "$FX/phase"
+: > "$FX/rules.fail"
+CC_QUIET_PASS_EVERY=1 python3 "$WORK/drive.py" "$R2/plugin/cc-cmds/orchestrator" "$R2" "$(ledger_of "$R2")" \
+  "$(manifest_of "$R2")" 2 > "$WORK/r2.out" 2> "$WORK/r2.err"
+check "R2 규칙 읽기가 실패한 스냅숏 패스는 같은 스냅숏으로 한 번 더 판정된다" \
+  "$(grep '^call --once' "$WORK/r2.out" | tr '\n' '|')" "call --once rc=5|call --once rc=0|"
+check "R2 둘째 판정이 첫 판정의 대기를 통과로 바꾼다" \
+  "$(awk -F'\t' '$2 == "S1" { printf "%s|", $5 }' "$R2/checks.observed" 2>/dev/null)" "대기|통과|"
+rm -f "$FX/rules.fail"
+
+# ===========================================================================
 # F. The fence: the module's only child is `gh api graphql` with a query that
 # starts with `query` and carries no `mutation`, even when a branch name does;
 # the module names no notifier; no notifier is ever reached.
@@ -407,8 +445,16 @@ printf 'p1\n' > "$FX/phase"
 : > "$GH_LOG"
 python3 "$WORK/drive.py" "$R_F/plugin/cc-cmds/orchestrator" "$R_F" "$(ledger_of "$R_F")" \
   "$(manifest_of "$R_F")" > "$WORK/f.out" 2>&1
+# The log also holds the calls of the `checks.sh --once --from-snapshot` pass the
+# module runs: that pass reads the base branch (`-R <slug> pr view`) and its
+# rules (`api-rules`) live, because the snapshot carries neither. Those lines are
+# `checks.sh`'s, fenced by its own allowlist, and are set apart here; the claim
+# about the module is unchanged.
+gh_module_calls() { # gh_module_calls — the log without the snapshot pass's own reads
+  { grep -vE '^api-rules |^-R [^ ]* pr view$' "$GH_LOG" || true; }
+}
 check "F 모듈의 gh 호출은 모두 읽기 전용 graphql 질의다" \
-  "$( { grep -vc '^api graphql -f query clean$' "$GH_LOG" || true; } | tr -d ' ')" 0
+  "$( { gh_module_calls | grep -vc '^api graphql -f query clean$' || true; } | tr -d ' ')" 0
 if grep -q '^api graphql ' "$GH_LOG"; then ok "F 모듈이 실제로 질의했다"; else bad "F 질의 기록" "$(cat "$GH_LOG")"; fi
 check "F 모듈 파일에 알림 경로 이름이 없다" \
   "$( { grep -cE 'notify-run\.sh|terminal-notifier|osascript' "$ORCH/observer_checks.py" || true; } | tr -d ' ')" 0
@@ -504,7 +550,7 @@ if [ "$KICK_RC" = 0 ]; then
     bad "D 관측 줄" "$(cat "$R_D/checks.log") / $(tail -n 5 "$S/cc-cmds/observer/observer.log" 2>/dev/null)"
   fi
   check "D 관측기가 연 gh 호출은 graphql 질의뿐이다" \
-    "$( { grep -vc '^api graphql -f query clean$' "$GH_LOG" || true; } | tr -d ' ')" 0
+    "$( { gh_module_calls | grep -vc '^api graphql -f query clean$' || true; } | tr -d ' ')" 0
   : > "$R_D/done"
   if wait_until test ! -e "$R_D/checks.pid"; then ok "D done 뒤 작업이 내려지고 checks.pid 가 지워진다"; else bad "D done 뒤" "$(cat "$R_D/checks.pid")"; fi
   if [ ! -e "$R_D/checks.fallback" ]; then ok "D 정상 경로는 되돌림 표지를 남기지 않는다"; else bad "D fallback" "$(cat "$R_D/checks.fallback")"; fi
