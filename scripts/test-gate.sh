@@ -12165,6 +12165,86 @@ hp_budget=$(hp_in 'a=0; b=0
 check "14hp: 사이클 상한에서 그 시도의 세션 재개는 예산 판정을 지난다" "$hp_budget" "${hp_cap}|0|1"
 
 # ---------------------------------------------------------------------------
+# 14hq. A person's answer to the halt of the re-convergence a review cycle sent
+# --- section: 14hq | group: base | covers: gate_segment_reconverge_halted_from_last_cycle, gate_reconverge_residual_guard, gate_segment_review_next, gate_carry_check, carry, halt-answer | anchors: 14hq: 멈춘 재수렴 뒤 다음은 리드 수정이다, 14hq: 그 재수렴의 중단 답 carry 는 가드를 지나 운반 검사에서 19 로 끝난다, 14hq: carry 없는 같은 파견은 가드에서 3 이다 ---
+#
+# A cycle row whose `리뷰 종결` is `재수렴` dispatches a design-level
+# re-convergence; when that re-convergence halts for a person, its own
+# `의도된 park` row turns `다음` to `리드 수정`. The carry act of the person's
+# answer must still pass the re-convergence dispatch guard and reach the carry
+# check, which sends an answer of this run to re-attachment (19); a new
+# re-convergence with the same prompt and no carry is refused as before, and
+# so is a carry on any key where the halted re-convergence is not the last
+# cycle's. Every key, row and record here is this section's own.
+# ---------------------------------------------------------------------------
+HQ14="$WORK/hq14"; rm -rf "$HQ14"; mkdir -p "$HQ14"
+hq_sid=4f506172-8394-4eaf-9021-3c4d5e6f7081
+printf '%s\n' '<!-- cc-pipeline-halt v1; writer=design-reconverge; reader=orchestrator; stage=@SEG@#2; run=x -->' \
+  '**스킬**: design-reconverge' '**스텝**: Step 3 — 픽스처 정지' '**분류**: gate-unanswerable' \
+  '**질문 문면**: 픽스처의 질문' '**선택지**:' '- `A안` — 하나를 고른다' '- `B안` — 다른 하나를 고른다' \
+  '<!-- /cc-pipeline-halt v1 -->' > "$HQ14/halt.md"
+hq_in() {
+  # hq_in <code> [args…] — <code> in a child that sourced the gate over the
+  # fixture manifest, with the args as its positional parameters.
+  local code="$1"; shift
+  ( cd "$WT" && HQ_CODE="$code" HQ_GATE="$GATE" HQ_MF="$FX_MANIFEST" HQ_REC="$HQ14/halt.md" HQ_DIR="$HQ14" \
+      CC_GATE_SOURCE_ONLY=1 bash -c '
+        . "$HQ_GATE"
+        MANIFEST=$HQ_MF
+        check_manifest >/dev/null 2>&1
+        derive_paths_from_manifest
+        rundir_init 2>/dev/null || true
+        mkdir -p "$RUN_DIR/halt"
+        eval "$HQ_CODE"
+      ' _ "$@" 2>/dev/null )
+}
+# <seg> <closure> <reconverge class> <lead fix after: 0|1> — a lead-fix row, a
+# cycle row (P0=0, P1=2) with that `리뷰 종결`, a re-convergence attempt 2 with
+# that `종단 부류`, and optionally a lead-fix row after it.
+hq_rows() {
+  printf -- '- `stage-result` | 세그먼트=%s | 스테이지=%s | 종류=lead-fix | 실행 버전=1 | 종단 부류=정상 완료 | prev=x\n' "$1" "$1" >> "$FX_LEDGER"
+  printf -- '- `cycle` | 세그먼트=%s | 사이클=1 | P0=0 | P1=2 | 리뷰 HEAD=x | 리포트 경로=docs/reviews/hq.md | 리뷰 종결=%s | prev=x\n' "$1" "$2" >> "$FX_LEDGER"
+  printf -- '- `stage-result` | 세그먼트=%s | 스테이지=%s | 종류=reconverge | 실행 버전=2 | 세션 id=%s | 종단 부류=%s | prev=x\n' "$1" "$1" "$hq_sid" "$3" >> "$FX_LEDGER"
+  [ "$4" = 0 ] || printf -- '- `stage-result` | 세그먼트=%s | 스테이지=%s | 종류=lead-fix | 실행 버전=3 | 종단 부류=정상 완료 | prev=x\n' "$1" "$1" >> "$FX_LEDGER"
+}
+hq_rows HQA 재수렴 '의도된 park' 0
+hq_rows HQB '리드 수정' '의도된 park' 0
+hq_rows HQC 재수렴 크래시 0
+hq_rows HQD 재수렴 '의도된 park' 1
+# The halted attempt's record and a person's answer to it, on HQA.
+hq_ln=$(hq_in 'rec="$RUN_DIR/halt/HQA#2.md"
+  sed "s/@SEG@/HQA/" "$HQ_REC" > "$rec"
+  gate_append "중단 답" "세그먼트=HQA" "중단 기록=$rec" "스킬=design-reconverge" "선택지=A안" \
+    "답한 주체=사람" "근거=픽스처의 답" "기록 다이제스트=$(shasum -a 256 "$rec" | cut -d" " -f1)" >/dev/null 2>&1
+  { grep -n "^- \`중단 답\` " "$LEDGER" || true; } | tail -1 | cut -d: -f1')
+check "14hq: 사람 답 행이 원장 줄 번호를 낸다" "$(printf '%s' "$hq_ln" | grep -c '^[1-9][0-9]*$')" "1"
+# <seg> <carry line or empty> <report> — 「가드 코드|운반 코드|거부 문면 수」: the
+# guard over the carry's prompt, then the carry check when the guard passed
+# (`-` otherwise), and how many refusal lines of the guard's `다음` check the
+# guard wrote.
+hq_probe='seg=$1; GATE_CARRY_ANSWER=$2
+  p="/cc-cmds:design-reconverge $(gate_carry_doc_of reconverge) 설계 수준 잔여 $(gate_report_abs "$3")"
+  g=0; gate_reconverge_residual_guard "$seg" "$p" 2>"$HQ_DIR/w.$seg" || g=$?
+  c=-
+  if [ "$g" = 0 ]; then c=0; gate_carry_check infra "$seg" reconverge "$p" >/dev/null 2>&1 || c=$?; fi
+  printf "%s|%s|%s" "$g" "$c" "$(grep -c "설계 수준 잔여 재수렴은 「다음」 이 「재수렴」 일 때만" "$HQ_DIR/w.$seg")"'
+check "14hq: 멈춘 재수렴 뒤 다음은 리드 수정이다" "$(hq_in 'gate_segment_review_next HQA')" "리드 수정"
+check "14hq: 그 재수렴은 마지막 cycle 이 보낸 멈춘 재수렴이다" \
+  "$(hq_in 'r=0; gate_segment_reconverge_halted_from_last_cycle HQA || r=$?; printf "%s" "$r"')" "0"
+check "14hq: 그 재수렴의 중단 답 carry 는 가드를 지나 운반 검사에서 19 로 끝난다" \
+  "$(hq_in "$hq_probe" HQA "$hq_ln" docs/reviews/hq.md)" "0|19|0"
+check "14hq: carry 없는 같은 파견은 가드에서 3 이다" \
+  "$(hq_in "$hq_probe" HQA '' docs/reviews/hq.md)" "3|-|1"
+check "14hq: 리뷰 종결이 재수렴이 아닌 키의 carry 는 가드에서 3 이다" \
+  "$(hq_in "$hq_probe" HQB "$hq_ln" docs/reviews/hq.md)" "3|-|1"
+check "14hq: 마지막 재수렴이 크래시인 키의 carry 는 가드에서 3 이다" \
+  "$(hq_in "$hq_probe" HQC "$hq_ln" docs/reviews/hq.md)" "3|-|1"
+check "14hq: cycle 행 뒤에 리드 수정 행이 있는 키의 carry 는 가드에서 3 이다" \
+  "$(hq_in "$hq_probe" HQD "$hq_ln" docs/reviews/hq.md)" "3|-|1"
+check "14hq: 리포트가 마지막 cycle 행의 것과 다른 carry 는 가드에서 3 이다" \
+  "$(hq_in "$hq_probe" HQA "$hq_ln" docs/reviews/other.md)" "3|-|0"
+
+# ---------------------------------------------------------------------------
 # 14e. exit 7 tells a STAGE what to do, because only the router can do the
 # --- section: 14e | group: base | covers: snapshot, plan, exec | anchors: I-bis: 표면이 움직인 상태에서 plan 도 7 을 낸다, 표면 이동 행이 재킥 원인=표면이동 을 싣는다 ---
 # prescribed thing

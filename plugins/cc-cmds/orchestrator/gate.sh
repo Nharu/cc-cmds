@@ -35168,6 +35168,90 @@ gate_segment_authored_after_last_cycle() {
   [ "$(gate_report_count "$(gate_segment_review_walk "$1")" '저작 뒤')" = "1" ]
 }
 
+gate_segment_reconverge_halted_from_last_cycle() {
+  # gate_segment_reconverge_halted_from_last_cycle <segment> — true when the
+  # segment's last cycle row dispatched a re-convergence and that
+  # re-convergence halted for a person: all three of
+  #   1 the last cycle row's `리뷰 종결` is `재수렴`,
+  #   2 the segment's last re-convergence row (`종류=reconverge`, a size block
+  #     before dispatch not counted) follows that cycle row and ended
+  #     `의도된 park`,
+  #   3 no authoring row follows that cycle row.
+  # Rows are chosen by field equality on `세그먼트`, and a lead-fix or authoring
+  # row is the one `gate_segment_review_walk` counts.
+  #
+  # WHY NOT THE WALK'S `마지막 뒤 재수렴=실패`. That fact reads every
+  # re-convergence that did not end `정상 완료` alike, a crash included, so an
+  # older halt's answer could pass for one of the re-convergence the last cycle
+  # sent. Only an `의도된 park` attempt left a record a person answered.
+  [ -n "${1:-}" ] || return 1
+  [ "$( { grep -E '^- `(cycle|stage-result)` ' "$LEDGER" 2>/dev/null || true; } \
+    | GATE_FEQ_V="$1" awk '
+      function fld(k,   i, s, p, last) {
+        last = ""
+        for (i = 2; i <= nf; i++) {
+          s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+          p = index(s, "=")
+          if (p > 0 && substr(s, 1, p - 1) == k) last = substr(s, p + 1)
+        }
+        return last
+      }
+      { nf = split($0, f, "|")
+        if (fld("세그먼트") != ENVIRON["GATE_FEQ_V"]) next
+        if (index($0, "- `cycle` ") == 1) {
+          rc = fld("리뷰 종결"); rl = ""; aa = 0
+          next
+        }
+        if (fld("차단") == "파견 전") next
+        k = fld("종류"); st = fld("스테이지"); sub(/:.*/, "", st)
+        if (k == "reconverge") { rl = fld("종단 부류"); next }
+        if (k == "lead-fix" || k == "implement" || (k == "" && (st == "S5F" || st == "S4"))) aa = 1
+      }
+      END { print ((rc == "재수렴" && rl == "의도된 park" && !aa) ? "1" : "0") }')" = "1" ]
+}
+
+gate_reconverge_residual_guard() {
+  # gate_reconverge_residual_guard <segment> <prompt> — the skill act's check on
+  # a `reconverge` dispatch whose prompt carries `설계 수준 잔여 `: 0 when it may
+  # go out, GATE_EXIT_RULE with the refusal lines otherwise. Any other prompt
+  # passes untouched. A new design-level re-convergence goes out only while
+  # `다음` reads `재수렴`, with the last cycle row's report on the prompt.
+  #
+  # A CARRY ACT IS NOT A NEW RE-CONVERGENCE. With `--carry-answer` set, the act
+  # hands on a person's answer to the halt of the re-convergence the same cycle
+  # already dispatched, and that re-convergence's own `의도된 park` row turns
+  # `다음` to `리드 수정` (row 6 of the `다음` table). So a carry act passes on
+  # `리드 수정` when `gate_segment_reconverge_halted_from_last_cycle` holds; any
+  # other value of `다음` means the state moved and is refused as before. The
+  # report comparison holds for a carry act too, and whether the answer is this
+  # dispatch's to carry is `gate_carry_check`'s, after this guard.
+  local seg="$1" prompt="$2" rp want next
+  case "$prompt" in
+    *'설계 수준 잔여 '*) ;;
+    *) return 0 ;;
+  esac
+  # Split the way `gate_prompt_report_path` splits: the word after
+  # `설계 수준 잔여`, quotes dropped.
+  rp=$(printf '%s' "$prompt" | tr -s ' \t' '\n\n' | tr -d "\"'" \
+    | awk '!got && w3 == "설계" && w2 == "수준" && w1 == "잔여" { print; got = 1 }
+           { w3 = w2; w2 = w1; w1 = $0 }')
+  next=$(gate_segment_review_next "$seg")
+  if [ "$next" != "재수렴" ] \
+     && ! { [ -n "${GATE_CARRY_ANSWER:-}" ] && [ "$next" = "리드 수정" ] \
+            && gate_segment_reconverge_halted_from_last_cycle "$seg"; }; then
+    warn "세그먼트 ${seg} 의 다음 처분은 「${next}」 입니다 — 설계 수준 잔여 재수렴은 「다음」 이 「재수렴」 일 때만 파견합니다"
+    warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  want=$(gate_report_abs "$(gate_row_field "$(gate_segment_last_cycle_row "$seg")" '리포트 경로')")
+  if [ -z "$rp" ] || [ "$rp" != "$want" ]; then
+    warn "설계 수준 잔여 재수렴의 리포트 (${rp:-없음}) 가 세그먼트 ${seg} 의 마지막 cycle 행 리포트 (${want}) 와 다릅니다"
+    warn "스냅숏의 review_next[] 의 「리포트 경로」 값을 그대로 실어 다시 파견하세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  return 0
+}
+
 gate_segment_recheck_cap() {
   # gate_segment_recheck_cap <segment> — the re-check rounds allowed after the
   # first re-check, the driver's RECHECK_ROUND_CAP sourced from run.sh. A
@@ -62369,27 +62453,12 @@ gate_verb_act() {
           exit "$GATE_EXIT_RULE"
         fi ;;
       reconverge)
-        local rn_rp rn_want
-        case "$rn_prompt" in
-          *'설계 수준 잔여 '*)
-            # Split the way `gate_prompt_report_path` splits: the word after
-            # `설계 수준 잔여`, quotes dropped.
-            rn_rp=$(printf '%s' "$rn_prompt" | tr -s ' \t' '\n\n' | tr -d "\"'" \
-              | awk '!got && w3 == "설계" && w2 == "수준" && w1 == "잔여" { print; got = 1 }
-                     { w3 = w2; w2 = w1; w1 = $0 }')
-            rn_next=$(gate_segment_review_next "$segment")
-            if [ "$rn_next" != "재수렴" ]; then
-              warn "세그먼트 ${segment} 의 다음 처분은 「${rn_next}」 입니다 — 설계 수준 잔여 재수렴은 「다음」 이 「재수렴」 일 때만 파견합니다"
-              warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
-              exit "$GATE_EXIT_RULE"
-            fi
-            rn_want=$(gate_report_abs "$(gate_row_field "$(gate_segment_last_cycle_row "$segment")" '리포트 경로')")
-            if [ -z "$rn_rp" ] || [ "$rn_rp" != "$rn_want" ]; then
-              warn "설계 수준 잔여 재수렴의 리포트 (${rn_rp:-없음}) 가 세그먼트 ${segment} 의 마지막 cycle 행 리포트 (${rn_want}) 와 다릅니다"
-              warn "스냅숏의 review_next[] 의 「리포트 경로」 값을 그대로 실어 다시 파견하세요"
-              exit "$GATE_EXIT_RULE"
-            fi ;;
-        esac ;;
+        # A carry act passes here on `리드 수정` when the halt it answers is the
+        # re-convergence the last cycle dispatched: it is that re-convergence's
+        # answer, not a new one, and its own row is what moved `다음`.
+        local rn_rc=0
+        gate_reconverge_residual_guard "$segment" "$rn_prompt" || rn_rc=$?
+        [ "$rn_rc" = "0" ] || exit "$rn_rc" ;;
       review)
         # A REVIEW THAT ENDED `정상 완료` IS RECORDED BEFORE ANOTHER GOES OUT.
         # While the segment's `cycle_due[]` element stands, every review
