@@ -131,9 +131,24 @@ nf_is_id() {
 # caller used — relative, or with `..` in it — and the click runs from another
 # working directory, so the spelling cannot be baked in as it came.
 nf_self() {
-  local d
-  d=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || return 1
-  printf '%s/%s\n' "$d" "${BASH_SOURCE[0]##*/}"
+  local v
+  nf_self_into v || return 1
+  printf '%s\n' "$v"
+}
+
+# nf_self_into <var> [<dir var>] — `nf_self`, set into <var>, and its directory
+# into <dir var> when given. The directory of the spelling is taken as `dirname`
+# takes it: what is before the last `/`, `/` for a name directly under the root,
+# `.` for a name with no `/`.
+nf_self_into() {
+  local __s="${BASH_SOURCE[0]}" __p __d
+  case "$__s" in
+    */*) __p=${__s%/*}; [ -n "$__p" ] || __p=/ ;;
+    *) __p=. ;;
+  esac
+  __d=$(cd "$__p" 2>/dev/null && pwd -P) || return 1
+  printf -v "$1" '%s/%s' "$__d" "${__s##*/}"
+  [ -z "${2:-}" ] || printf -v "$2" '%s' "$__d"
 }
 
 # Read socket, pid and pane from the environment into NF_SOCK/NF_PID/NF_PANE.
@@ -250,11 +265,13 @@ nf_trace() {
 }
 
 nf_errsink() {
-  if [ -n "${CC_CMDS_NOTIFY_FOCUS_TRACE:-}" ]; then
-    printf '%s' "$CC_CMDS_NOTIFY_FOCUS_TRACE"
-  else
-    printf '/dev/null'
-  fi
+  local v
+  nf_errsink_into v
+  printf '%s' "$v"
+}
+
+nf_errsink_into() {
+  printf -v "$1" '%s' "${CC_CMDS_NOTIFY_FOCUS_TRACE:-/dev/null}"
 }
 
 # The same prepend the emitter uses, so a click and a prime find the binaries a
@@ -375,8 +392,21 @@ nf_lock_live() {
 # Only the owner releases: a lock that was judged stale and taken over belongs
 # to its new holder, and removing it would let a third caller in beside it.
 nf_unlock() {
-  [ "$(cat "$1/pid" 2>/dev/null)" = "$$" ] || return 0
+  local p
+  nf_pid_read_into p "$1/pid"
+  [ "$p" = "$$" ] || return 0
   rm -rf "$1" 2>/dev/null || true
+}
+
+# nf_pid_read_into <var> <file> — the file's whole content with its trailing
+# newlines off, what `$(cat <file>)` gave; empty when it cannot be read.
+nf_pid_read_into() {
+  local __c=""
+  [ -r "$2" ] && { IFS= read -r -d '' __c < "$2"; } 2>/dev/null
+  while :; do
+    case "$__c" in *$'\n') __c=${__c%$'\n'} ;; *) break ;; esac
+  done
+  printf -v "$1" '%s' "$__c"
 }
 
 nf_key() {
@@ -413,7 +443,7 @@ nf_log() {
 # locks record `$$` and bash 3.2 has no other way to name a subshell's pid.
 nf_spawn() {
   local self
-  self=$(nf_self) || return 0
+  nf_self_into self || return 0
   (
     set -m
     CC_CMDS_NOTIFY_FOCUS_FOREGROUND=1 /bin/bash "$self" "$@" </dev/null >/dev/null 2>&1 &
@@ -454,7 +484,7 @@ nf_exec_arg() {
   else
     nf_from_env || { printf ':\n'; return 0; }
   fi
-  self=$(nf_self) || { printf ':\n'; return 0; }
+  nf_self_into self || { printf ':\n'; return 0; }
   case "$self" in
     /*) : ;;
     *) printf ':\n'; return 0 ;;
@@ -1197,7 +1227,9 @@ nf_build() {
 
 # nf_ax <verb> <args…> — run the helper; its output on stdout, its status back.
 nf_ax() {
-  "$NF_HX" "$@" </dev/null 2>>"$(nf_errsink)"
+  local sink
+  nf_errsink_into sink
+  "$NF_HX" "$@" </dev/null 2>>"$sink"
 }
 
 # --- the window → element table -------------------------------------------------
@@ -1219,12 +1251,25 @@ nf_table_max() {
 # The scan ceiling: two thousand past the largest element id seen, and never
 # under four thousand.
 nf_ceiling() {
-  local m
-  m=$(nf_table_max)
-  if nf_is_num "$m" && [ $((m + 2000)) -gt 4000 ]; then
-    printf '%s\n' $((m + 2000))
+  local v
+  nf_ceiling_into v
+  printf '%s\n' "$v"
+}
+
+# nf_ceiling_into <var> — `nf_ceiling`, set into <var>. The table's `max` line
+# is read as `nf_table_max` reads it: the second blank-separated field of the
+# first line whose first field is `max`.
+nf_ceiling_into() {
+  local __m="" __a __b __r
+  if [ -n "${NF_ROOT:-}" ]; then
+    while read -r __a __b __r || [ -n "$__a" ]; do
+      if [ "$__a" = max ]; then __m=$__b; break; fi
+    done 2>/dev/null < "$NF_ROOT/ax/$NF_IPID"
+  fi
+  if nf_is_num "$__m" && [ $((__m + 2000)) -gt 4000 ]; then
+    printf -v "$1" '%s' $((__m + 2000))
   else
-    printf '4000\n'
+    printf -v "$1" '4000'
   fi
 }
 
@@ -1590,7 +1635,7 @@ nf_focus_body() {
     nf_put "$NF_ROOT/click.current" "$NF_TOKEN" || NF_ROOT=""
   fi
   NF_KEY=$(nf_key)
-  NF_DIR=$(dirname "$(nf_self)")
+  nf_self_into NF_SELF NF_DIR || NF_DIR=.
 
   nf_tmux || return 0
   # A pane that is gone is the one give-up a person may want to trace later: a
@@ -1670,7 +1715,7 @@ nf_prime() {
     exit 0
   fi
   nf_path_prepend
-  NF_DIR=$(dirname "$(nf_self)")
+  nf_self_into NF_SELF NF_DIR || NF_DIR=.
   # 1. A dead pane leaves nothing behind, not even the cache root.
   nf_tmux || exit 0
   nf_pane_check || exit 0
@@ -1706,7 +1751,7 @@ nf_prime() {
   nf_ax trusted >/dev/null
   [ $? -eq 0 ] || exit 0
   NF_IPID=$(nf_iterm_pid) || exit 0
-  t=$(nf_table)
+  t="$NF_ROOT/ax/$NF_IPID"
   nf_map_fresh "$t" && exit 0
   # ONE SCAN PER iTerm2 AT A TIME, AND NONE WITHIN A MINUTE OF THE LAST TRY.
   # The table is shared by every pane, so primes of different panes would each
@@ -1719,13 +1764,13 @@ nf_prime() {
   fi
   nf_put "$t.tried" "$(date +%s)
 " || true
-  out=$(nf_ax map "$NF_IPID" --budget-ms 5000 --ceiling "$(nf_ceiling)")
+  local ceil
+  nf_ceiling_into ceil
+  out=$(nf_ax map "$NF_IPID" --budget-ms 5000 --ceiling "$ceil")
   rc=$?
   nf_trace "map $rc"
   if [ "$rc" -eq 0 ]; then
-    out=$(printf '%s\n' "$out" | awk -F "$TAB" -v OFS="$TAB" '
-      NF == 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { print; if ($2 + 0 > m) m = $2 + 0 }
-      END { print "max " m + 0 }')
+    nf_map_rows_into out "$out"
     nf_put "$t" "$out
 " || true
   fi
@@ -1734,15 +1779,32 @@ nf_prime() {
 }
 
 # The table was written, or a scan of it was tried, within the last minute.
+# nf_map_rows_into <var> <map answer> — the answer's `<window>\t<element>` lines
+# whose two fields are digits, in order, then `max <largest element>` (0 with
+# none).
+nf_map_rows_into() {
+  local __l __w __e __out="" __m=0
+  while IFS= read -r __l; do
+    case "$__l" in *"$TAB"*"$TAB"*) continue ;; *"$TAB"*) ;; *) continue ;; esac
+    __w=${__l%%"$TAB"*}; __e=${__l#*"$TAB"}
+    case "$__w" in ''|*[!0-9]*) continue ;; esac
+    case "$__e" in ''|*[!0-9]*) continue ;; esac
+    __out="$__out$__l"$'\n'
+    [ $((10#$__e)) -gt "$__m" ] && __m=$((10#$__e))
+  done <<EOF
+$2
+EOF
+  printf -v "$1" '%smax %s' "$__out" "$__m"
+}
+
 nf_map_fresh() {
-  [ -n "$(find "$1" -mmin -1 2>/dev/null)" ] && return 0
-  [ -n "$(find "$1.tried" -mmin -1 2>/dev/null)" ]
+  [ -n "$(find "$1" "$1.tried" -mmin -1 2>/dev/null)" ]
 }
 
 nf_build_verb() {
   exec </dev/null >/dev/null 2>&1
   nf_path_prepend
-  NF_DIR=$(dirname "$(nf_self)")
+  nf_self_into NF_SELF NF_DIR || NF_DIR=.
   NF_ROOT=$(nf_root) || exit 0
   nf_build || true
   exit 0

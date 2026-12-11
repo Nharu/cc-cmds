@@ -420,9 +420,20 @@ live_stages() { cc_live_stages "$RUN_DIR"; }
 # holds. A reused pid only keeps a stale copy until that process is gone too.
 LEDGER_VIEW=""
 
+# THE PASS'S PARSE MEMO. The excerpt's window is also the window of the shared
+# parse memo (`cc_ledger_memo_begin`): a table or fold read of one ledger path
+# is parsed once per pass and reused by every later reader of that path in the
+# pass, a subshell reader included. The memo holds parses, never a judgment, and
+# this process never writes the ledger, so what it adds is the excerpt's own
+# property — one pass reads one moment of each file.
+WATCH_MEMO_OPEN=0
+
 ledger_view_make() {
   local v f p rc=0
   LEDGER_VIEW=""
+  if [ "$WATCH_MEMO_OPEN" = "1" ]; then cc_ledger_memo_end; fi
+  cc_ledger_memo_begin
+  WATCH_MEMO_OPEN=1
   [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ] && [ -f "$LEDGER" ] || return 0
   for f in "$RUN_DIR"/.watch.ledger-view.*; do
     [ -f "$f" ] || continue
@@ -445,6 +456,10 @@ ledger_view_make() {
 ledger_view_drop() {
   [ -n "$LEDGER_VIEW" ] && rm -f "$LEDGER_VIEW"
   LEDGER_VIEW=""
+  if [ "$WATCH_MEMO_OPEN" = "1" ]; then
+    WATCH_MEMO_OPEN=0
+    cc_ledger_memo_end
+  fi
   return 0
 }
 
@@ -1051,7 +1066,16 @@ quiet_seconds() {
   # redirection before `shift.live` exists, so this is not a normal state, and
   # without the shift's own signal its silence would be measured on the two that
   # a working shift may well leave quiet.
+  local v
+  quiet_seconds_into v
+  printf '%s' "$v"
+}
+
+quiet_seconds_into() {
+  # quiet_seconds_into <var> — `quiet_seconds`, set into <var>; empty when the
+  # quiet cannot be judged.
   local now base b lg
+  printf -v "$1" '%s' ""
   watch_now_into now
   base=$((now - ${age:-0}))
   if [ -n "${gate_idle:-}" ]; then
@@ -1067,7 +1091,7 @@ quiet_seconds() {
     [ "$b" -le "$base" ] || base=$b
   fi
   [ "$base" -le "$now" ] || base=$now
-  printf '%s' $((now - base))
+  printf -v "$1" '%s' $((now - base))
 }
 
 relay_seen_note() {
@@ -1162,7 +1186,15 @@ $(LC_ALL=C awk -F'|' -v w="$why" '
     }' "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true)
 EOF
   [ "$hit" = 1 ] || return 0
-  [ "$( { cc_unresolved_blocked "$LEDGER" | cut -f2 | grep -cxF "$why" || true; } )" = "0" ] || return 0
+  local rs_ub rs_l rs_f rs_tab=$'\t'
+  cc_unresolved_blocked_into rs_ub "$LEDGER"
+  while IFS= read -r rs_l; do
+    [ -n "$rs_l" ] || continue
+    rs_f=${rs_l#*"$rs_tab"}
+    [ "${rs_f%%"$rs_tab"*}" = "$why" ] && return 0
+  done <<EOF
+$rs_ub
+EOF
   rm -f "$mk"
 }
 
@@ -1185,7 +1217,7 @@ beat() {
   # publishes from (`probe_beat`).
   watch_self_marks
   ledger_idle_read
-  live=$(live_stages)
+  cc_live_stages_into live "$RUN_DIR"
   # A STAGE WAITING FOR AN ACCOUNT HAS NO PROCESS YET, so `live` does not see
   # it, and a run whose only work is that wait is not silent: its supervisor or
   # driver rewrites its marker and a `stage-wait` row on half of `STALL`.
@@ -1196,9 +1228,12 @@ beat() {
   # moves the last ledger row only when nothing else ends after it, and a
   # different stage's terminal rows can land below that wait while the router
   # sits in `gate.sh wait` for the waiter.
-  live_w=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER_VIEW:-$LEDGER}" "$STALL") ))
-  pend=$(open_approvals)
-  nonterm=$(nonterminal_segments)
+  local beat_wait
+  cc_waiting_fresh_count_into beat_wait "$RUN_DIR" "${LEDGER_VIEW:-$LEDGER}" "$STALL"
+  live_w=$(( ${live:-0} + ${beat_wait:-0} ))
+  cc_open_approvals_into pend "${LEDGER_VIEW:-$LEDGER}"
+  cc__nonterminal_segment_scan "${LEDGER_VIEW:-$LEDGER}"
+  nonterm=$CC__NTS_N
 
   # Positive heartbeat. Says the watcher is alive, which is what makes its
   # silence mean something.
@@ -1344,8 +1379,11 @@ settle_stall_arm() {
   # quiet meanwhile; its `cx:` key in the relay's wait set (judged by
   # `cc_supervisor_key_is_live`) says it is alive.
   case ",$(cc_relay_wait_stages "$RUN_DIR")," in *,cx:*) return 0 ;; esac
-  [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" -ge 1 ] 2>/dev/null || return 0
-  [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" = "0" ] || return 0
+  local ss_n ss_ub ss_ubn
+  cc_segment_count_into ss_n "${LEDGER_VIEW:-$LEDGER}"
+  [ "$ss_n" -ge 1 ] 2>/dev/null || return 0
+  cc_unresolved_blocked_into ss_ub "$LEDGER" ss_ubn
+  [ "$ss_ubn" = "0" ] || return 0
   [ -n "${quiet:-}" ] && [ "$quiet" -ge "$thr" ] || return 0
   [ "${relay_eff:-0}" = "0" ] || return 0
   ! failover_waiting || return 0
@@ -1367,7 +1405,7 @@ pass() {
   # watcher looks. The heartbeat is now written by `beat`, ahead of every arm,
   # so no arm can skip it; each arm still carries its own once-marker, so two
   # firing in one pass is harmless.
-  local age live live_w pend nonterm run_age gate_idle size grew silent id newly stale
+  local age live live_w pend nonterm n_seg run_age gate_idle size grew silent id newly stale
   local cause reason slug mk thr quiet relay_eff halts="" fo_wait="" ub line expiry="" now
   local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep wl_before
   local ap_ids ap_cand ap_defer ap_judged ap_now ap_person ap_young ap_iss ap_v ap_t ap_d ap_b
@@ -1403,7 +1441,7 @@ pass() {
   # run-open arm, and the quiet base of the general and settle-stall arms.
   gate_idle_into gate_idle
   stall_threshold_into thr
-  quiet=$(quiet_seconds)
+  quiet_seconds_into quiet
   relay_eff=0
   if relay_effective; then relay_eff=1; fi
   # The emitter's own state, once per run, into this process's file. The gate
@@ -1428,6 +1466,9 @@ pass() {
   # in between reads 종단 and wins the claim. The sentence is read from `done`
   # for that reason: a fixed clean-finish sentence here would take a boundary's
   # or an invalidation's only `ended` and say something else.
+  # The unresolved set is read here, before the run state, so the state's
+  # subshell and the arms below take the pass's one parse of it.
+  cc_unresolved_blocked_into ub "$LEDGER"
   if [ "$(cc_run_state "$RUN_DIR" "$LEDGER" "$STALL")" = "종단" ] && cc_notify_claim_ended; then
     announce "런이 종단했습니다 — 더 진행할 것이 없습니다" \
              "아침 보고서를 확인하세요 — 이 스크립트는 아무것도 재개하지 않습니다"
@@ -1641,8 +1682,9 @@ pass() {
   # the expiry offer's zero-segment yield below open again.
   release_stall_marker "$RUN_DIR/watch.announced-run-open" "세그먼트 미개시"
   run_open_into run_age
+  cc_segment_count_into n_seg "${LEDGER_VIEW:-$LEDGER}"
   if [ "$live_w" = "0" ] && [ "$pend" = "0" ] \
-     && [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" = "0" ] \
+     && [ "$n_seg" = "0" ] \
      && [ -n "$run_age" ] && [ "$run_age" -ge "$RUN_OPEN" ] \
      && [ "$age" -ge "$AFTER_STAGE" ] \
      && [ -n "$gate_idle" ] && [ "$gate_idle" -ge "$AFTER_STAGE" ] \
@@ -1710,7 +1752,12 @@ pass() {
   # without these values the stall arms read the wait as a stop and told the
   # person to resume a router that had nothing to do.
   shw_rows=$(cc_waiting_shift_halts "$RUN_DIR" "$LEDGER")
-  shw=$(printf '%s' "$shw_rows" | awk 'NF { n++ } END { printf "%d", n }')
+  shw=0
+  while IFS= read -r line; do
+    case "$line" in *[!$' \t']*) shw=$((shw + 1)) ;; esac
+  done <<EOF
+$shw_rows
+EOF
   sh_unheld=$nonterm
   if [ "$shw" -gt 0 ]; then
     sh_held=$(cc_shift_halt_held "$RUN_DIR" "$LEDGER")
@@ -1721,7 +1768,7 @@ pass() {
     [ "$sh_unheld" = "0" ] && shall=1
   fi
   if [ "$live_w" = "0" ] && [ "$sh_unheld" = "0" ]; then swait=1; fi
-  ub=$(cc_unresolved_blocked "$LEDGER")
+  cc_unresolved_blocked_into ub "$LEDGER"
   silent=0
   while IFS= read -r line; do
     case "$line" in *'라이브니스 침묵'*) silent=$((silent + 1)) ;; esac
@@ -1732,7 +1779,7 @@ EOF
      && [ -n "$quiet" ] && [ "$quiet" -ge "$thr" ] \
      && [ "$relay_eff" = "0" ] && ! failover_waiting \
      && { [ "$nonterm" -ge 1 ] \
-          || { [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" = "0" ] \
+          || { [ "$n_seg" = "0" ] \
                && [ ! -f "$RUN_DIR/watch.announced-run-open" ]; }; } \
      && done_empty \
      && ! grep -q '라이브니스 침묵' "$RUN_DIR/stall" 2>/dev/null \
@@ -1992,7 +2039,13 @@ EOF
   # not take it off (a stage's call to the gate, an answer the seat gave outside
   # a linked dialog), and leaves it here. A key that reached the list during the
   # pass stays: this pass's excerpt is older than it.
-  wl_keep=$(open_approval_ids)
+  # The excerpt has not changed since `ap_ids` was read from it; without an
+  # excerpt the ledger itself may have, so it is read again.
+  if [ -n "$LEDGER_VIEW" ]; then
+    wl_keep=$ap_ids
+  else
+    wl_keep=$(open_approval_ids)
+  fi
   while IFS=$'\t' read -r sh_name sh_site sh_anchor sh_path; do
     [ -n "$sh_name" ] || continue
     wl_keep="$wl_keep"$'\n'"shift-halt-$sh_name"
@@ -2442,7 +2495,8 @@ if [ "$WATCH_DELEGATED" = "1" ]; then
       watch_answer_run_clear
       cc_notify_wait_purge || true
       cc_notify_ended_once "$(cc_notify_ended_text "$RUN_DIR")" || true
-      if [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" != "0" ] \
+      cc_unresolved_blocked_into watch_ub "$LEDGER" watch_ubn
+      if [ "$watch_ubn" != "0" ] \
          && [ ! -f "$RUN_DIR/watch.announced-loop-exit" ]; then
         if [ -d "$RUN_DIR/notify.ended" ] && [ ! -f "$RUN_DIR/notify.ended/fired" ]; then
           # The claim is a directory, which `file_mtime` does not read.
@@ -2540,7 +2594,8 @@ while :; do
       # ITS OWN MARKER, never the terminal claim. Sharing would let whichever
       # fired first silence the other, and a silenced arm cannot be told apart in
       # the log from one that fired exactly once.
-      if [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" != "0" ] \
+      cc_unresolved_blocked_into watch_ub "$LEDGER" watch_ubn
+      if [ "$watch_ubn" != "0" ] \
          && [ ! -f "$RUN_DIR/watch.announced-loop-exit" ]; then
         : > "$RUN_DIR/watch.announced-loop-exit"
         wait_ended_fired
