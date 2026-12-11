@@ -1746,15 +1746,19 @@ binding_set_bytes() {
     # apply. A `## 요소` field would not do, because those fields are in no
     # digest. Whole-file scan, zero bytes when absent, so a manifest written
     # before this row existed keeps its digest and reads the default 0/2.
-    manifest_apply_code_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/applycodes\t/'
     # THE `적용 점검` ROW IS IN THE FROZEN SET, on the same terms. It records
     # that the kickoff ran the apply command's check mode and that it passed,
     # bound to the command, probe and entry-script bytes; the pre-apply check
     # compares the entry script against it. A row any act could rewrite mid-run
     # would let a stage swap the bytes the night's check compares against.
     # Whole-file scan, zero bytes when absent, so a manifest written before
-    # this row existed keeps its digest.
-    manifest_apply_check_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/applycheck\t/'
+    # this row existed keeps its digest. Both kinds go through one `sed`, which
+    # tags each row by its own label, so this serialization costs every gate
+    # entry the processes of one pipeline, not two; the output is the
+    # `applycodes` lines followed by the `applycheck` lines, as two separate
+    # pipelines wrote them.
+    { manifest_apply_code_rows; manifest_apply_check_rows; } \
+      | sed 's/[[:space:]]\{1,\}/ /g;/^- `적용 프로브 코드`/s/^/applycodes\t/;/^- `적용 점검`/s/^/applycheck\t/'
     # THE `라벨 인정` ROWS ARE IN THE FROZEN SET, on the same terms. Each is a
     # person's kickoff acknowledgement that a target's label-guarded check may be
     # passed by the run labelling the PR; the label act opens on nothing else. A
@@ -2201,7 +2205,9 @@ check_manifest() {
     || die "벽시계 마감이 실제 시각이 아닙니다: $dl (달력에 없는 날짜·시각이거나 오프셋이 ±14:00 을 넘습니다)"
 
   # 9 — an apply with no probe is refused at kickoff.
-  if [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
+  local cm_apply_by
+  cm_apply_by=$(manifest_field '요소' '적용 주체')
+  if [ "$cm_apply_by" = "파이프라인" ]; then
     [ -n "$(manifest_field '요소' '적용 지점')" ] || die "적용 주체가 파이프라인인데 적용 지점이 없습니다"
     [ -n "$(manifest_field '요소' '적용 프로브')" ] || die "적용 주체가 파이프라인인데 적용 프로브가 없습니다"
   fi
@@ -2213,7 +2219,10 @@ check_manifest() {
   apply_code_row_check
   # 9 (cont.) — the kickoff's apply check. A pipeline apply freezes only with
   # one passing `적용 점검` row bound to the present command and probe bytes.
-  apply_check_row_check
+  # The caller tests `적용 주체` from the value read above, so a manifest whose
+  # apply is not the pipeline's starts no process for this check at any gate
+  # entry.
+  [ "$cm_apply_by" != "파이프라인" ] || apply_check_row_check
   # 9 (cont.) — the `라벨 인정` rows' shape. A row the gate cannot match exactly
   # would acknowledge nothing, or the wrong check, so it is refused at kickoff.
   label_ack_row_check
