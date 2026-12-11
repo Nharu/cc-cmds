@@ -4495,7 +4495,32 @@ MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
 grep -v '^- `머지 입양`' "$MFROS" > "$MFROS.t" && mv "$MFROS.t" "$MFROS"
 check "머지 입양 행이 없으면 그 행을 얼리기 전과 같은 바이트다" \
   "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" "$bd_noros"
-unset md_a md_b bd_md
+
+# 구속 집합의 적용 점검 행. 킥오프는 메모 없이 파일 판독으로 다이제스트를 얼리고 게이트는
+# 메모를 켠 뒤 다시 계산하므로, 메모 경로가 이 행을 빠뜨리면 적용 주체가 파이프라인인
+# 런이 게이트 진입마다 다이제스트 불일치로 멈추고, 얼린 뒤 고친 행도 잡히지 않는다.
+printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=main | 기준 커밋=%s | 미룸=없음\n' \
+  "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" "$(printf 'd%.0s' $(seq 40))" >> "$MFROS"
+check "픽스처가 실제로 적용 점검 행을 얻었다 (아래가 공허하지 않다)" \
+  "$(manifest_apply_check_rows | grep -c .)" "1"
+bd_ak=$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)
+if [ "$bd_ak" = "$bd_noros" ]; then
+  bad "구속 집합 감도" "적용 점검 행을 더했는데 다이제스트가 그대로다 — 런 도중 점검 기준 바이트를 바꿀 수 있다"
+else
+  ok "적용 점검 행이 생기면 구속 다이제스트가 움직인다"
+fi
+check "구속 집합이 적용 점검 행을 자기 접두로 싣는다" \
+  "$( { binding_set_bytes | grep -c '^applycheck' || true; } )" "1"
+manifest_snapshot_take
+check "메모 판독기가 파일 판독기와 같은 적용 점검 행을 낸다" \
+  "$(manifest_apply_check_rows)" "$(grep -E '^- `적용 점검`' "$MFROS")"
+check "메모가 켜진 상태의 적용 점검 다이제스트가 파일 판독과 같다" \
+  "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" "$bd_ak"
+MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+grep -v '^- `적용 점검`' "$MFROS" > "$MFROS.t" && mv "$MFROS.t" "$MFROS"
+check "적용 점검 행이 없으면 그 행을 얼리기 전과 같은 바이트다" \
+  "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" "$bd_noros"
+unset md_a md_b bd_md bd_ak
 MANIFEST="$MANIFEST_SAVE21r"
 
 # --- 21c 설계 팔의 발화 조건과 재개 판별 — 팔을 태운다 ------------------------

@@ -2233,8 +2233,8 @@ binding_set_bytes_memo() {
   # form sorts every line at the end, so the order the lines are gathered in
   # does not reach the output. The folding runs over all the folded sets at
   # once because `sed` reads line by line; the prefixes are put back by count.
-  local __bsb_tags='C T P AW DR BP BD ST VS AD MD SA PL RK AC LA PA FA UR RE VP VG VD VF'
-  local __bsb_names='clause target preauth autoadopt roster basepub basedesign srcticket verifyscript adopt mergeadopt surfaceapproval predland rekick applycodes labelack pluginallow failoverallow urgent repair reviewpr reviewpost reviewdepth reviewformat'
+  local __bsb_tags='C T P AW DR BP BD ST VS AD MD SA PL RK AC AK LA PA FA UR RE VP VG VD VF'
+  local __bsb_names='clause target preauth autoadopt roster basepub basedesign srcticket verifyscript adopt mergeadopt surfaceapproval predland rekick applycodes applycheck labelack pluginallow failoverallow urgent repair reviewpr reviewpost reviewdepth reviewformat'
   local __bsb_raw='' __bsb_pfx='' __bsb_t __bsb_n __bsb_rest __bsb_rec __bsb_pre __bsb_out='' __bsb_v
   local __bsb_col __bsb_line __bsb_nl=$'\n'
   set -- $__bsb_names
