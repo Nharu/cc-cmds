@@ -78554,11 +78554,12 @@ rv108_neg=""
 rv108_pv10 CLOSED "$rv108_h10"
 rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
 case "$rc|$msg" in "3|"*"상태가 CLOSED"*) ;; *) rv108_neg="$rv108_neg[closed rc=$rc $msg]" ;; esac
-if printf '%s' "$msg" | grep -qE '현재 헤드 [0-9a-f]{7}'; then rv108_neg="$rv108_neg[closed 현재 헤드]"; fi
+rv108_re='현재 헤드 [0-9a-f]{7}'
+if [[ "$msg" =~ $rv108_re ]]; then rv108_neg="$rv108_neg[closed 현재 헤드]"; fi
 rm -f "$RV106_S/prview-10"
 rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
 case "$rc|$msg" in "3|"*"gh pr view 판독도 실패"*) ;; *) rv108_neg="$rv108_neg[read rc=$rc $msg]" ;; esac
-if printf '%s' "$msg" | grep -qE '현재 헤드 [0-9a-f]{7}'; then rv108_neg="$rv108_neg[read 현재 헤드]"; fi
+if [[ "$msg" =~ $rv108_re ]]; then rv108_neg="$rv108_neg[read 현재 헤드]"; fi
 check "108: 열리지 않은 PR 과 판독 실패의 대체 판독은 현재 헤드 문면 없는 rc 3 이다" "$rv108_neg" ""
 rv108_pv10 OPEN "$rv108_h10"
 rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got plan=$rc"
@@ -78640,7 +78641,7 @@ CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$rv108_prev_ar"
 unset -f rv108_pick rv108_call rv108_ur rv108_cs
 unset rv108_prev_ar rv108_tpl rv108_fetch_t rv108_add_t rv108_rm_t rv108_plan_t rv108_post_t rv108_ur1 rv108_ur2 \
   rv108_have rv108_x rv108_w1 rv108_w2 rv108_w3 rv108_h7 rv108_h8 rv108_got rv108_fr rv108_l1 rv108_pv rv108_ok rv108_okb \
-  rv108_pv_t rv108_fb_t rv108_ls_t rv108_w4 rv108_w5 rv108_w6 rv108_slug rv108_h10 rv108_neg
+  rv108_pv_t rv108_fb_t rv108_ls_t rv108_w4 rv108_w5 rv108_w6 rv108_slug rv108_h10 rv108_neg rv108_re
 
 unset -f gh rv106_new rv106_done rv106_wt rv106_fetch rv106_plan rv106_cycle rv106_post rv106_post_amb rv106_next rv106_posts rv106_n rv106_last rv106_ev rv106_rp rv106_bsb rd106 rd106_ev rd106_v
 unset RV106_STUB RV106_S rv106_direct_s rv106_pend
