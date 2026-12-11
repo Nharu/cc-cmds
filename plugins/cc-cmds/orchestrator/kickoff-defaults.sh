@@ -69,6 +69,41 @@
 #   kickoff-defaults.sh --preauth-candidates <worktree>
 #   kickoff-defaults.sh --probe-check <manifest draft>
 #   kickoff-defaults.sh --failover-candidates
+#   kickoff-defaults.sh --deadline-notice --ledger-dir <dir> --plan-skills <skill>[,<skill>…] --deadline <5e answer> [--now <epoch>]
+#
+# `--deadline-notice` takes its three arguments and `--now` only, and each of
+# the three goes with it only. It measures, from the home target's ledgers, how
+# often runs of this plan's shape and this deadline length ran out of time, and
+# how long runs of this shape took to complete. `--ledger-dir` is the home
+# target's main worktree `docs/pipeline-run`, the only directory read;
+# `--plan-skills` is this plan's `steps[].skill` joined by commas, and only
+# whether it holds `design-audit` is read; `--deadline` is the deadline answer,
+# whose length L is resolved by `kd_deadline` (`dr_resolve`) as
+# `--resolve-deadline` does — an answer that does not resolve is a usage error
+# (2). TAB-separated, no header, exit 0 even when the ledgers do not read:
+#
+#   형태       <감사 단계가 든 계획|감사 단계가 없는 계획>
+#   고지       <fixed text with the measured figures>
+#   긴 마감    +<N>h  같은 형태로 완료한 런의 소요 상위 10%
+#
+# or `표본 부족<TAB><fixed text>` in place of `고지` and with no `긴 마감` row —
+# the text 「원장을 읽지 못해 재지 못했습니다 — <사유>」 when the directory is
+# missing, unreadable or holds no manifest. The rules: every `*.plan.md` is read
+# for `**킥오프 일시**`, `**벽시계 마감**`, a `"skill": "design-audit"` step
+# under `## 실행 계획` and the `이어받은 런` of a `사전 인가` row; only the
+# ledgers of runs kicked off within 30 days of now are opened. A run's end is
+# the row the re-kickoff's `rk_end_select` picks — `종료 부류=완료` is a completion,
+# `재킥 원인=마감` a deadline end, anything else neither — and its time is the
+# first `기록 시각` after that row. The rate counts the window's runs of the
+# same shape (by their own manifest) whose deadline length is within 0.875·L
+# to 1.125·L and that completed or ran out of time; under 20 it is `표본 부족`.
+# The time to completion of each completed window run runs from the kickoff of
+# its chain root, followed through `이어받은 런` at most 10 steps while a
+# manifest exists, and the shape is the root's; under 20 such runs the second
+# sentence says so and no `긴 마감` row is printed. The median and the top 10%
+# are nearest-rank (`ceil(0.5·n)`th and `ceil(0.9·n)`th ascending); `긴 마감`
+# is the top 10% rounded up to whole hours, printed only when longer than L.
+# No row carries a recommendation suffix.
 #
 # `--probe-check <manifest draft>` takes no other argument and asks the
 # pre-authorization rule, in its probe mode and unchanged, whether the draft's
@@ -223,13 +258,15 @@
 # private file whose whole sha256 must equal `--expect-sha256` — the hash the
 # kickoff verified — and every read after that is of the copy.
 #
-# Exit codes: 0 read (zero rows included) · 2 usage, or a `--check-deadline`
-# value that is not the absolute form · 3 refused (inside a run), the
+# Exit codes: 0 read (zero rows included) · 2 usage, a `--check-deadline`
+# value that is not the absolute form, or a `--deadline-notice` deadline that
+# does not resolve to a length · 3 refused (inside a run), the
 # vocabulary could not be read, or the `--carry` copy does not hash to
 # `--expect-sha256`. On 2 and 3 stdout is empty and stderr carries one line.
 #
 # Compatibility: bash 3.2 — no associative arrays, no `declare -A`. Time is
-# computed with jq only; `date` is not used, `%z` is not used.
+# computed with jq, and the ledger times `--deadline-notice` reads with awk
+# arithmetic; `date` is not used, `%z` is not used.
 
 set -uo pipefail
 
@@ -399,6 +436,7 @@ KD_PC_GIVEN=0; KD_PC_CONFIRMED=''; KD_PC_RELEASED=''
 KD_PA_GIVEN=0; KD_PA=''
 KD_PK_GIVEN=0; KD_PK=''
 KD_FC_GIVEN=0
+KD_DN_GIVEN=0; KD_DN_LEDGER=''; KD_DN_SKILLS=''; KD_DN_DEADLINE=''; KD_DN_ARGS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
@@ -467,9 +505,37 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --auto)
       KD_AUTO=1; shift ;;
+    --deadline-notice)
+      KD_DN_GIVEN=1; shift ;;
+    --ledger-dir)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--ledger-dir 에 값이 없습니다"
+      KD_DN_ARGS=1; KD_DN_LEDGER="$2"; shift 2 ;;
+    --plan-skills)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--plan-skills 에 값이 없습니다"
+      KD_DN_ARGS=1; KD_DN_SKILLS="$2"; shift 2 ;;
+    --deadline)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--deadline 에 값이 없습니다"
+      KD_DN_ARGS=1; KD_DN_DEADLINE="$2"; shift 2 ;;
     *) kd_usage "모르는 인자: '$1'" ;;
   esac
 done
+
+# `--deadline-notice` takes its own three arguments and `--now`, and nothing
+# else; its three arguments go with it only. Checked before every other mode, so
+# no other mode's check has to name them.
+if [ "$KD_DN_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] \
+    && [ "$KD_PK_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] \
+    && [ -z "$KD_KAT$KD_XSHA$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--deadline-notice 는 --ledger-dir·--plan-skills·--deadline·--now 밖의 인자와 함께 쓰지 않습니다"
+  [ -n "$KD_DN_LEDGER" ] || kd_usage "--deadline-notice 에는 --ledger-dir 이 필요합니다"
+  [ -n "$KD_DN_SKILLS" ] || kd_usage "--deadline-notice 에는 --plan-skills 가 필요합니다"
+  [ -n "$KD_DN_DEADLINE" ] || kd_usage "--deadline-notice 에는 --deadline 이 필요합니다"
+elif [ "$KD_DN_ARGS" = "1" ]; then
+  kd_usage "--ledger-dir·--plan-skills·--deadline 은 --deadline-notice 와 함께만 씁니다"
+fi
 
 if [ "$KD_PK_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
@@ -735,7 +801,7 @@ if [ "$KD_CARRY_GIVEN" = "1" ]; then
     || kd_usage "--carry 는 --target·--apply-actor·--check-deadline 과 함께 쓰지 않습니다 — 대상과 적용 주체는 이전 매니페스트에서 읽습니다"
   [ -n "$KD_KAT" ] || kd_usage "--carry 에는 --kickoff-at 이 필요합니다"
   [ -n "$KD_XSHA" ] || kd_usage "--carry 에는 --expect-sha256 이 필요합니다"
-elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ]; then
+elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ] || [ "$KD_DN_GIVEN" = "1" ]; then
   :
 elif [ -n "$KD_KAT$KD_XSHA" ]; then
   kd_usage "--kickoff-at·--expect-sha256 은 --carry 와 함께만 씁니다"
@@ -768,6 +834,157 @@ fi
 # kd_deadline <value> — prints `ok<TAB><absolute><TAB><상대|절대><TAB><length>`
 # or `<사유 토큰><TAB><사유 문면>`; <length> is the resolved deadline minus now.
 kd_deadline() { dr_resolve "$1" "$KD_NOW"; }
+
+# ---------------------------------------------------------------------------
+# --deadline-notice — what the home target's own ledgers measured for a plan of
+# this shape and a deadline of this length. It observes and never claims a
+# cause: whether an audit stage is why a run ran out of time cannot be told from
+# the ledgers.
+# ---------------------------------------------------------------------------
+# ISO 8601 (`Z` or `±HH:MM`) to epoch seconds by days-from-civil arithmetic
+# inside awk, so no `date` process is started per file or value; -1 when the
+# text does not read. `fld` is `rk_end_field`'s reading of a ` | ` row.
+KD_DN_AWK_LIB='
+function ep(s,   y, mo, d, h, mi, se, r, off, sg, yy, era, yoe, mp, doy, doe, days) {
+  if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return -1
+  y = substr(s, 1, 4) + 0; mo = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+  h = substr(s, 12, 2) + 0; mi = substr(s, 15, 2) + 0; se = substr(s, 18, 2) + 0
+  r = substr(s, 20); off = 0
+  if (r ~ /^[+-][0-9][0-9]:[0-9][0-9]/) { sg = (substr(r, 1, 1) == "-") ? -1 : 1; off = sg * (substr(r, 2, 2) * 3600 + substr(r, 5, 2) * 60) }
+  else if (substr(r, 1, 1) != "Z") return -1
+  yy = y - (mo <= 2 ? 1 : 0); era = int(yy / 400); yoe = yy - era * 400
+  mp = (mo + 9) % 12; doy = int((153 * mp + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  days = era * 146097 + doe - 719468
+  return days * 86400 + h * 3600 + mi * 60 + se - off
+}
+function fld(line, k,   n, f, i, s) {
+  n = split(line, f, / \| /)
+  for (i = 2; i <= n; i++) { s = f[i]; sub(/[[:space:]]+$/, "", s); if (index(s, k "=") == 1) return substr(s, length(k) + 2) }
+  return ""
+}
+'
+if [ "$KD_DN_GIVEN" = "1" ]; then
+  kd_dn_r=$(kd_deadline "$KD_DN_DEADLINE")
+  kd_dn_len=''
+  if [ "$(printf '%s\n' "$kd_dn_r" | cut -f1)" = "ok" ]; then
+    kd_dn_len=$(dr_duration_seconds "$(printf '%s\n' "$kd_dn_r" | cut -f4)") || kd_dn_len=''
+  fi
+  case "$kd_dn_len" in
+    ''|*[!0-9]*|0) kd_usage "--deadline 을 마감 길이로 풀지 못했습니다: '$KD_DN_DEADLINE'" ;;
+  esac
+  # The shape is the one axis: whether the plan holds a design-audit step.
+  kd_dn_audit=$(printf '%s\n' "$KD_DN_SKILLS" | awk -F',' '
+    { for (i = 1; i <= NF; i++) { s = $i; gsub(/^[ \t]+|[ \t]+$/, "", s); if (s == "design-audit") { print 1; exit } } }')
+  if [ "$kd_dn_audit" = "1" ]; then kd_dn_shape='감사 단계가 든 계획'; else kd_dn_shape='감사 단계가 없는 계획'; kd_dn_audit=0; fi
+  printf '형태\t%s\n' "$kd_dn_shape"
+  kd_dn_why=''
+  if [ ! -d "$KD_DN_LEDGER" ]; then
+    kd_dn_why="원장 디렉터리가 없습니다: $KD_DN_LEDGER"
+  elif [ ! -r "$KD_DN_LEDGER" ] || [ ! -x "$KD_DN_LEDGER" ]; then
+    kd_dn_why="원장 디렉터리를 읽을 수 없습니다: $KD_DN_LEDGER"
+  fi
+  set --
+  if [ -z "$kd_dn_why" ]; then
+    for kd_dn_f in "${KD_DN_LEDGER%/}"/*.plan.md; do
+      [ -f "$kd_dn_f" ] && [ -r "$kd_dn_f" ] && set -- "$@" "$kd_dn_f"
+    done
+    [ $# -gt 0 ] || kd_dn_why="원장 디렉터리에 매니페스트가 없습니다: $KD_DN_LEDGER"
+  fi
+  if [ -n "$kd_dn_why" ]; then
+    printf '표본 부족\t원장을 읽지 못해 재지 못했습니다 — %s\n' "$kd_dn_why"
+    exit 0
+  fi
+  # Every manifest, one line each: <id> <kickoff epoch> <deadline epoch>
+  # <audit 0|1> <the run it carries on from>. A manifest whose kickoff or
+  # deadline does not read as a time is left out.
+  kd_dn_tab=$(LC_ALL=C awk "$KD_DN_AWK_LIB"'
+    function emit() { if (id != "" && k >= 0 && d >= 0) printf "%s\t%d\t%d\t%d\t%s\n", id, k, d, a, pv }
+    FNR == 1 { emit(); id = FILENAME; sub(/.*\//, "", id); sub(/\.plan\.md$/, "", id); k = -1; d = -1; a = 0; pv = ""; sec = "" }
+    /^## / { sec = $0; sub(/[[:space:]]+$/, "", sec); next }
+    index($0, "**킥오프 일시**: ") == 1 { if (k < 0) k = ep(substr($0, length("**킥오프 일시**: ") + 1)); next }
+    index($0, "**벽시계 마감**: ") == 1 { if (d < 0) d = ep(substr($0, length("**벽시계 마감**: ") + 1)); next }
+    index($0, "- `사전 인가` | 이어받은 런=") == 1 { if (pv == "") pv = fld($0, "이어받은 런"); next }
+    sec == "## 실행 계획" && $0 ~ /"skill": *"design-audit"/ { a = 1 }
+    END { emit() }' "$@" 2>/dev/null); kd_dn_rc=$?
+  if [ "$kd_dn_rc" -ne 0 ]; then
+    printf '표본 부족\t원장을 읽지 못해 재지 못했습니다 — 매니페스트를 집계하지 못했습니다\n'
+    exit 0
+  fi
+  # Only the ledgers of runs kicked off in the last 30 days are opened, so the
+  # cost of a call grows with the window, not with every run ever kept.
+  set -- /dev/null
+  while IFS= read -r kd_dn_id; do
+    [ -n "$kd_dn_id" ] || continue
+    kd_dn_f="${KD_DN_LEDGER%/}/$kd_dn_id.md"
+    [ -f "$kd_dn_f" ] && [ -r "$kd_dn_f" ] && set -- "$@" "$kd_dn_f"
+  done <<EOF
+$(printf '%s\n' "$kd_dn_tab" | awk -F'\t' -v now="$KD_NOW" 'NF >= 4 && $2 <= now && now - $2 <= 2592000 { print $1 }')
+EOF
+  KD_DN_TABLE="$kd_dn_tab" LC_ALL=C awk -v NOW="$KD_NOW" -v L="$kd_dn_len" -v CUR="$kd_dn_audit" \
+      -v SHAPE="$kd_dn_shape" "$KD_DN_AWK_LIB"'
+    function fmt(x,   v) { v = sprintf("%.1f", x); sub(/\.0$/, "", v); return v }
+    BEGIN {
+      nr = split(ENVIRON["KD_DN_TABLE"], R, "\n")
+      for (i = 1; i <= nr; i++) {
+        if (split(R[i], f, "\t") < 4) continue
+        K[f[1]] = f[2] + 0; D[f[1]] = f[3] + 0; A[f[1]] = f[4] + 0; P[f[1]] = f[5]
+      }
+    }
+    FNR == 1 { id = FILENAME; sub(/.*\//, "", id); sub(/\.md$/, "", id); endseen = 0 }
+    # The end row is the one rk_end_select picks: the first `자율 승인` row with
+    # 결정=종료, or `blocked` row with 스코프=run, that carries a 재킥 원인 — a
+    # `blocked` row whose cause is 대상미선언 or 슬라이싱 is passed over.
+    !endseen && ((index($0, "- `자율 승인` | ") == 1 && index($0, " | 결정=종료 | ") > 0) ||
+                 (index($0, "- `blocked` | ") == 1 && index($0, " | 스코프=run | ") > 0)) {
+      v = fld($0, "재킥 원인"); if (v == "") next
+      if (index($0, "- `blocked` | ") == 1 && (v == "대상미선언" || v == "슬라이싱")) next
+      endseen = 1; cl = fld($0, "종료 부류")
+      C[id] = (cl == "완료") ? "완료" : (v == "마감") ? "마감" : "기타"
+      next
+    }
+    # The end row has no time of its own: the first 기록 시각 after it is when
+    # the run ended.
+    endseen && !(id in E) && index($0, "기록 시각=") > 0 { t = ep(fld($0, "기록 시각")); if (t >= 0) E[id] = t }
+    END {
+      n = 0; m = 0; k = 0
+      for (id in C) {
+        if (!(id in K) || A[id] != CUR) continue
+        if (C[id] != "완료" && C[id] != "마감") continue
+        len = D[id] - K[id]
+        if (8 * len < 7 * L || 8 * len > 9 * L) continue
+        n++; if (C[id] == "마감") m++
+      }
+      # The time to completion runs from the kickoff of the chain root, found
+      # through 이어받은 런 at most ten steps back while a manifest exists, and
+      # the root manifest gives the shape.
+      for (id in C) {
+        if (C[id] != "완료" || !(id in E) || !(id in K)) continue
+        r = id
+        for (s = 0; s < 10; s++) { p = P[r]; if (p == "" || !(p in K)) break; r = p }
+        if (A[r] != CUR) continue
+        t = E[id] - K[r]; if (t < 0) continue
+        V[++k] = t
+      }
+      for (i = 2; i <= k; i++) { x = V[i]; for (j = i - 1; j >= 1 && V[j] > x; j--) V[j + 1] = V[j]; V[j + 1] = x }
+      lo = fmt(7 * L / 8 / 3600); hi = fmt(9 * L / 8 / 3600)
+      if (n < 20) {
+        printf "표본 부족\t같은 형태 런이 부족해 재지 못했습니다 — 지난 30일 %s·마감 길이 %s~%s시간으로 끝난 런 %d건(하한 20건)\n", SHAPE, lo, hi, n
+        exit
+      }
+      s1 = sprintf("지난 30일 이 레포 원장에서 %s으로 마감 길이 %s~%s시간에 킥오프해 끝난 런 %d건 중 %d건(%d%%)이 마감으로 끝났습니다.", SHAPE, lo, hi, n, m, int(100 * m / n + 0.5))
+      if (k < 20) {
+        printf "고지\t%s 같은 형태로 완료한 런이 %d건뿐이라 완료 소요는 재지 못했습니다(하한 20건)\n", s1, k
+        exit
+      }
+      h50 = V[int((k + 1) / 2)]; h90 = V[int((9 * k + 9) / 10)]
+      printf "고지\t%s 같은 형태로 완료한 런 %d건의 소요(재킥오프로 이어 간 시간 포함)는 중앙값 %.1f시간, 상위 10%% %.1f시간입니다\n", s1, k, h50 / 3600, h90 / 3600
+      nh = int((h90 + 3599) / 3600)
+      if (nh * 3600 > L) printf "긴 마감\t+%dh\t같은 형태로 완료한 런의 소요 상위 10%%\n", nh
+    }' "$@" 2>/dev/null \
+    || printf '표본 부족\t원장을 읽지 못해 재지 못했습니다 — 원장을 집계하지 못했습니다\n'
+  exit 0
+fi
 
 if [ "$KD_RESOLVE_GIVEN" = "1" ]; then
   printf '%s\n' "$(kd_deadline "$KD_RESOLVE")"
