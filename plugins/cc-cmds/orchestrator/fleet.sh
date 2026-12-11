@@ -2167,9 +2167,10 @@ fleet_master_bot_parent() {
   # can write the name and the subject, so the file list is what the rule
   # rests on: such a commit changes no code the checks test, and its first
   # parent's (the merge commit's) results are its code's results. The push
-  # that made it starts no push-triggered run, so without its first parent the
-  # tip would carry the dispatched lint run alone and a red gate on the merge
-  # commit would read green.
+  # that made it goes through a deploy key and starts the master push lint run,
+  # but gate has no push trigger, so without its first parent the tip would
+  # carry that lint run alone and a red gate on the merge commit would read
+  # green.
   local slug="$1" h="$2" dl="$3" d="$4" author subject parent f n=0
   fleet_master_in_budget "$dl" || return 1
   fleet_master_gh "$d/meta" api "repos/$slug/commits/$h" \
