@@ -13583,8 +13583,36 @@ gate_review_pr_plan() {
   # replaced, and the posted review would land on a stale diff.
   remote=$( cd "$wt" && git ls-remote origin "refs/pull/${pr}/head" 2>/dev/null | awk 'NR == 1 { print $1 }' ) || remote=""
   if [ -z "$remote" ]; then
-    warn "PR #${pr} 의 현재 헤드를 원격에서 읽지 못했습니다 — git ls-remote origin refs/pull/${pr}/head 가 비었습니다"
-    return "$GATE_EXIT_RULE"
+    # A remote that does not advertise `refs/pull/<pr>/head` still has the pull
+    # request on GitHub; its head is then read from the pull request's metadata,
+    # whatever ref the router fetched it by. Only an open pull request is
+    # pinned. Neither refusal below says 「현재 헤드 <sha> 가 워크트리 HEAD」: the
+    # router reads that wording as a moved head and fetches again.
+    local slug obs ost ohd
+    slug=$(alias_slug "$al" 2>/dev/null) || slug=""
+    obs=""
+    [ -z "$slug" ] || obs=$(gh_q "$slug" pr view "$pr" --json state,headRefOid \
+        --jq '(.state // "-") + " " + (.headRefOid // "-")' 2>/dev/null) || obs=""
+    ost=""; ohd=""
+    read -r ost ohd <<EOF
+$obs
+EOF
+    if [ -z "$obs" ]; then
+      warn "PR #${pr} 의 헤드를 읽지 못했습니다 — git ls-remote origin refs/pull/${pr}/head 가 비었고 원격 ${slug:-(슬러그 없음)} 의 gh pr view 판독도 실패했습니다"
+      return "$GATE_EXIT_RULE"
+    fi
+    if [ "$ost" != 'OPEN' ]; then
+      warn "PR #${pr} 의 상태가 ${ost:-(없음)} 입니다 — git ls-remote origin refs/pull/${pr}/head 가 비었고, 열린 PR 만 계획합니다"
+      return "$GATE_EXIT_RULE"
+    fi
+    case "$ohd" in
+      *[!0-9a-f]*) remote="" ;;
+      *) if [ "${#ohd}" -eq 40 ] || [ "${#ohd}" -eq 64 ]; then remote="$ohd"; fi ;;
+    esac
+    if [ -z "$remote" ]; then
+      warn "PR #${pr} 의 헤드를 읽지 못했습니다 — git ls-remote origin refs/pull/${pr}/head 가 비었고 gh pr view 의 headRefOid 가 커밋 id 가 아닙니다(${ohd:-(없음)})"
+      return "$GATE_EXIT_RULE"
+    fi
   fi
   if [ "$remote" != "$head" ]; then
     warn "PR #${pr} 의 현재 헤드 ${remote} 가 워크트리 HEAD ${head} 와 다릅니다 — fetch 부터 한 번 다시 합니다"
@@ -40113,6 +40141,15 @@ gate_cone_edge() {
   for d in $(gate_chain_deps_of "$s"); do
     if [ "$d" = "$m" ]; then return 0; fi
   done
+
+  # TWO REVIEW-ONLY SEGMENTS OF A REVIEWER RUN NEVER STAND ON EACH OTHER. Each
+  # is another author's pull request that this run does not merge and plans with
+  # `선행=없음`, so no commit of one is built on the other inside the run. Asking
+  # git would only fail on a segment parked before its worktree existed and write
+  # an undecidable row for every other pull request, hiding the real cause.
+  if gate_reviewer_run && gate_review_pr_row "$m" >/dev/null && gate_review_pr_row "$s" >/dev/null; then
+    return 1
+  fi
 
   # A CROSS-REPOSITORY PAIR IS SETTLED WITHOUT ASKING GIT. Commits do not stack
   # across repositories, so such an edge orders work rather than placing it in
