@@ -265,6 +265,23 @@
 #       line of another form, a block with no line, two blocks, or a
 #       document whose sidecar cannot be located prints
 #       `정지 판독 실패 — <reason>` and exits 1.
+#   scan-new <baseline scan file> <candidate scan file> <baseline dir> <candidate dir>
+#       Print the findings of the candidate `scan` output that the baseline
+#       `scan` output does not have, in the candidate's order. Lines starting
+#       `# ` and blank lines are skipped. A finding's key is its rule id (up
+#       to the first space), the base name of its file (what comes before the
+#       first `:<digits>` followed by a space, cut after its last `/`) and the
+#       rest of the line; the line number is no part of it. A line of no such
+#       shape is its own key and belongs to no hunk. For every base name with
+#       a candidate finding, `diff <baseline dir>/<name> <candidate dir>/<name>`
+#       in its default form gives the hunks; a baseline finding belongs to a
+#       hunk when its line is inside the old range, a candidate finding when
+#       its line is inside the new range. Inside a hunk the candidate
+#       findings are paired in order with the hunk's baseline findings of the
+#       same rule id. The unpaired candidate findings and those outside every
+#       hunk are then taken off a multiset of the keys of the baseline
+#       findings outside every hunk and of those left unpaired in one; what
+#       is left is printed. Exit 0, an empty output included.
 #
 # The sidecar is found the way every visual skill finds it: the document key is
 # the document's path below `git rev-parse --show-toplevel`, the slug is the
@@ -288,7 +305,9 @@
 #       still open at its </style>/</script> or closing attribute quote
 #       (scan and size); drift: a block line whose document side was not
 #       found; pin: the copy could not be written; runtime-repin: a missing
-#       document, --scan file or record, or a sidecar that cannot be located
+#       document, --scan file or record, or a sidecar that cannot be located;
+#       scan-new: a scan file or a screen file to compare that cannot be
+#       read, or a failed diff
 #
 # Compatibility: bash 3.2 (macOS) — no associative arrays, no `mapfile`; BSD
 # and GNU userland alike; `grep -E` only.
@@ -296,7 +315,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -817,6 +836,109 @@ cmd_size() {
   trap 'rm -rf "$WORK"' EXIT
   split_streams "$1" "$WORK" || exit 2
   { grep -oE '<[A-Za-z]' "$WORK/markup" || true; } | wc -l | tr -d ' '
+}
+
+# scan-new <baseline scan file> <candidate scan file> <baseline dir> <candidate
+# dir> — the candidate findings the baseline does not have. The hunks of every
+# screen file a candidate finding names come from `diff` in its default form,
+# one `<name>\t<old start>\t<old end>\t<new start>\t<new end>` line per hunk,
+# an empty side written as start 1 and end 0. The awk program then pairs the
+# findings inside each hunk by rule id and takes the rest off the multiset of
+# the baseline keys, both in the candidate file's order.
+cmd_scan_new() {
+  [ $# -eq 4 ] || usage
+  local bscan=$1 cscan=$2 bdir=$3 cdir=$4 f name rc
+  for f in "$bscan" "$cscan"; do
+    [ -f "$f" ] && [ -r "$f" ] || { echo "visual-check.sh scan-new: 검사 파일을 읽을 수 없다: $f" >&2; exit 2; }
+  done
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT
+  : > "$WORK/hunks"
+  LC_ALL=C awk '
+    /^# / || /^$/ { next }
+    {
+      sp = index($0, " "); if (!sp) next
+      rest = substr($0, sp + 1)
+      if (!match(rest, /:[0-9]+ /)) next
+      f = substr(rest, 1, RSTART - 1); n = f; sub(/.*\//, "", n)
+      if (sp > 1 && f != "" && n != "") print n
+    }
+  ' "$cscan" | LC_ALL=C sort -u > "$WORK/names"
+  while IFS= read -r name; do
+    for f in "$bdir/$name" "$cdir/$name"; do
+      [ -f "$f" ] && [ -r "$f" ] || { echo "visual-check.sh scan-new: 비교할 화면 파일을 읽을 수 없다: $f" >&2; exit 2; }
+    done
+    rc=0
+    diff "$bdir/$name" "$cdir/$name" > "$WORK/diff" || rc=$?
+    [ "$rc" -le 1 ] || { echo "visual-check.sh scan-new: diff 실패: $name" >&2; exit 2; }
+    LC_ALL=C awk -v name="$name" '
+      /^[0-9]+(,[0-9]+)?[acd][0-9]+(,[0-9]+)?$/ {
+        match($0, /[acd]/); op = substr($0, RSTART, 1)
+        o = substr($0, 1, RSTART - 1); nw = substr($0, RSTART + 1)
+        if (index(o, ",")) { o1 = substr(o, 1, index(o, ",") - 1); o2 = substr(o, index(o, ",") + 1) } else { o1 = o; o2 = o }
+        if (index(nw, ",")) { n1 = substr(nw, 1, index(nw, ",") - 1); n2 = substr(nw, index(nw, ",") + 1) } else { n1 = nw; n2 = nw }
+        if (op == "a") { o1 = 1; o2 = 0 }
+        if (op == "d") { n1 = 1; n2 = 0 }
+        print name "\t" o1 "\t" o2 "\t" n1 "\t" n2
+      }
+    ' "$WORK/diff" >> "$WORK/hunks"
+  done < "$WORK/names"
+  LC_ALL=C awk -v hf="$WORK/hunks" -v bf="$bscan" '
+    function parse(l,   sp, rest, f) {
+      P_ok = 0; P_key = "\001" l
+      sp = index(l, " "); if (!sp) return
+      P_rule = substr(l, 1, sp - 1); rest = substr(l, sp + 1)
+      if (!match(rest, /:[0-9]+ /)) return
+      f = substr(rest, 1, RSTART - 1)
+      P_line = substr(rest, RSTART + 1, RLENGTH - 2) + 0
+      P_text = substr(rest, RSTART + RLENGTH)
+      P_name = f; sub(/.*\//, "", P_name)
+      if (P_rule == "" || f == "" || P_name == "") return
+      P_ok = 1; P_key = P_rule SUBSEP P_name SUBSEP P_text
+    }
+    function hunk_of(name, ln, side,   k, h) {
+      for (k = 1; k <= hc[name]; k++) {
+        h = hl[name, k]
+        if (side == "o" && ln >= o1[h] && ln <= o2[h]) return h
+        if (side == "n" && ln >= n1[h] && ln <= n2[h]) return h
+      }
+      return 0
+    }
+    FILENAME == hf {
+      split($0, a, "\t"); nh++
+      hl[a[1], ++hc[a[1]]] = nh
+      o1[nh] = a[2] + 0; o2[nh] = a[3] + 0; n1[nh] = a[4] + 0; n2[nh] = a[5] + 0
+      next
+    }
+    /^# / || /^$/ { next }
+    FILENAME == bf {
+      parse($0); h = 0
+      if (P_ok) h = hunk_of(P_name, P_line, "o")
+      if (h) {
+        if (!((h, P_rule) in nb)) { np++; ph[np] = h; pr[np] = P_rule }
+        bk[h, P_rule, ++nb[h, P_rule]] = P_key
+      } else M[P_key]++
+      next
+    }
+    {
+      parse($0); nc++
+      c[nc] = $0; ck[nc] = P_key; cr[nc] = P_rule; ch[nc] = 0
+      if (P_ok) ch[nc] = hunk_of(P_name, P_line, "n")
+    }
+    END {
+      for (i = 1; i <= nc; i++) {
+        h = ch[i]
+        if (h && used[h, cr[i]] < nb[h, cr[i]]) { used[h, cr[i]]++; skip[i] = 1 }
+      }
+      for (p = 1; p <= np; p++)
+        for (j = used[ph[p], pr[p]] + 1; j <= nb[ph[p], pr[p]]; j++) M[bk[ph[p], pr[p], j]]++
+      for (i = 1; i <= nc; i++) {
+        if (skip[i]) continue
+        if (M[ck[i]] > 0) { M[ck[i]]--; continue }
+        print c[i]
+      }
+    }
+  ' "$WORK/hunks" "$bscan" - < "$cscan"
 }
 
 # --- sidecar location ---------------------------------------------------------
@@ -2183,5 +2305,6 @@ case "$sub" in
   pin) cmd_pin "$@" ;;
   since-approval) cmd_since_approval "$@" ;;
   stopped) cmd_stopped "$@" ;;
+  scan-new) cmd_scan_new "$@" ;;
   *) usage ;;
 esac

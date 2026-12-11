@@ -116,11 +116,18 @@
 #                           pass records, and the budget still cuts them
 #   CC_CHECK_PUSH_STOP_GRACE  seconds a stopped job gets between TERM and
 #                           KILL (default 60)
+#   CHECK_PUSH_SATURATION_PERMILLE  the saturation threshold in permille of
+#                           load1 per core (default 1500); not a positive
+#                           whole number is a usage error
 #   CC_CHECK_PUSH_MAKE      the make for lint, readme and check-cheap (default
 #                           make); the self-test swaps in doubles through it,
 #                           as it does through CC_TEST_TREE_GATE,
-#                           CC_TEST_TREE_SHARD, CC_TEST_TREE_MAKE and
-#                           CC_TEST_TREE_GH
+#                           CC_TEST_TREE_SHARD, CC_TEST_TREE_MAKE,
+#                           CC_TEST_TREE_GH, CC_CHECK_PUSH_LOAD_SAMPLE
+#                           ("<load1> <ncpu>", read instead of sysctl) and
+#                           CC_CHECK_PUSH_REQUIRED_CONTEXTS (the required
+#                           checks, comma-separated, 없음 for none, 판정불가
+#                           for a failed read, read instead of gh)
 #
 # A RUN CUT BY ITS BUDGET IS TAKEN UP AGAIN, NOT STARTED OVER. An unattended
 # merged run with its base from FETCH_HEAD keeps a record per head commit
@@ -142,7 +149,31 @@
 # script nor one of its direct targets nor the list itself. Whatever of this
 # cannot be decided runs the goal here. Each such goal gets a `check-push: CI 몫
 # — <goal> (유도로만 들어왔고 …)` line and joins `CI몫=` in the stamp. To run
-# one here, name it in CHECK_PUSH_GOALS. items leaves nothing to CI.
+# one here, name it in CHECK_PUSH_GOALS. items leaves no derived goal to CI;
+# only the saturation rule below reaches items.
+#
+# A SATURATED HOST LEAVES NAMED ITEMS TO CI. An unattended run and items
+# measure the host once, after the items are checked: one `sysctl -n
+# vm.loadavg hw.ncpu` call, load1 x 1000 rounded and divided by the cores,
+# floored, as the orchestrator's fleet sample does. At or above
+# CHECK_PUSH_SATURATION_PERMILLE it is saturated; a sample that cannot be read
+# is not. Saturated, the base branch's required checks are read once
+# (`gh api repos/<owner>/<repo>/rules/branches/<CHECK_PUSH_BASE_BRANCH>`, the
+# slug from origin's URL), and a failed read leaves nothing to CI. A section
+# CHECK_PUSH_SECTIONS names is left to the gate workflow when gate-required is
+# required, scripts/ci-paths.sh matches the change to the gate rows and
+# scripts/gate-select.sh picks the whole suite or the section; a section of
+# `make print-darwin-gate-sections` also needs notify-macos-required and a
+# notify-macos match. A run/ goal CHECK_PUSH_GOALS names is left to rest-tests
+# when lint-required is required and CI runs the REST goals for this head.
+# Both scripts judge the pair CI judges, the base and the merge of the head
+# into it; a merge that conflicts starts no CI run and leaves nothing to CI.
+# An item a pass record lets skip its run is reused first; anything undecided
+# runs here, and lint, readme and check-cheap always do. Each left item gets a
+# `check-push: CI 몫(포화) — <item> (<reason>)` line and leaves no record. run
+# stamps `포화=<permille>/<threshold>` (or 판정불가) and `CI몫절=`, and a left
+# goal joins `CI몫=`; verify names both and passes. items stamps nothing, so
+# a later run judges its left items again.
 #
 # WHAT FAILED LAST STARTS FIRST. run and items keep the sections and goals that
 # failed in cc-cmds-last-failed.tsv under this worktree's own git directory,
@@ -177,6 +208,7 @@ CP_JOBS="${CHECK_PUSH_JOBS:-4}"
 CP_REUSE="${CHECK_PUSH_REUSE:-1}"
 CP_BUDGET="${CHECK_PUSH_BUDGET_SECS:-}"
 CP_FAIL_FAST="${CHECK_PUSH_FAIL_FAST:-}"
+CP_SAT_THR="${CHECK_PUSH_SATURATION_PERMILLE:-1500}"
 CP_RESUME_DIR="cc-cmds-check-push-resume"
 CP_CI_LIST="scripts/check-push-ci.tsv"
 CP_LAST_FAILED="cc-cmds-last-failed.tsv"
@@ -415,12 +447,21 @@ check_push_cut_bump() {
   printf '%s' "$list"
 }
 
+# Runs script $1 of the tested tree with the rest of the arguments the way CI
+# runs it: inside the clone, the only place that holds the merge commit
+# tt_build made, and without the variables of this run's callers.
+check_push_tree_script() {
+  (cd "$TT_WORK" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE && tt_scrubbed bash "$@" < /dev/null)
+}
+
 # 0 when the pull request's CI runs the REST goals for this head: the tested
 # tree's .github/workflows/lint.yml has jobs.rest-tests, and the tested tree's
-# scripts/ci-paths.sh says a path head $2 changed since its merge-base with
-# base $1 matches the `lint` patterns of scripts/ci-paths.tsv in head's own
-# tree — the same judgement the lint workflow's `changes` job makes. A list the
-# judge cannot read is not a match. Otherwise 1 with the reason in CP_CI_WHY.
+# scripts/ci-paths.sh says a path changed from base $1 to the tested commit $2
+# matches the `lint` patterns of scripts/ci-paths.tsv in that commit's tree.
+# The tested commit is the merge of the head into the base (TT_COMMIT), so the
+# pair is the `HEAD^1 HEAD` the lint workflow's `changes` job judges. A list
+# the judge cannot read is not a match. Otherwise 1 with the reason in
+# CP_CI_WHY.
 check_push_ci_covers() {
   local base="$1" commit="$2" wf="$TT_WORK/.github/workflows/lint.yml" judge="$TT_WORK/scripts/ci-paths.sh" has rc=0
   CP_CI_WHY=""
@@ -437,7 +478,7 @@ check_push_ci_covers() {
     CP_CI_WHY="시험 트리에 scripts/ci-paths.sh 가 없다"
     return 1
   fi
-  bash "$judge" match lint "$base" "$commit" > /dev/null 2>&1 || rc=$?
+  check_push_tree_script scripts/ci-paths.sh match lint "$base" "$commit" > /dev/null 2>&1 || rc=$?
   case "$rc" in
     0) return 0 ;;
     1) CP_CI_WHY="시험 커밋의 scripts/ci-paths.tsv 의 lint 경로가 head 가 바꾼 경로에 맞지 않는다" ;;
@@ -450,8 +491,8 @@ check_push_ci_covers() {
 # the goal came in by derivation and is not in the named list $2, the tested
 # tree's CP_CI_LIST lists it with at least one direct target, the change holds
 # neither the list nor the goal's entry script nor a direct target, and CI runs
-# the REST goals for head $4 against base $3. Anything else, an undecided step
-# included, is 1.
+# the REST goals for the tested commit $4 against base $3. Anything else, an
+# undecided step included, is 1.
 check_push_ci_defers() {
   local g="$1" named="$2" list="$TT_WORK/$CP_CI_LIST" k v p t targets=() row=()
   [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ -n "${CP_CHANGED_LIST:-}" ] || return 1
@@ -481,12 +522,204 @@ EOF
   check_push_ci_covers "$3" "$4"
 }
 
+# THE HOST'S SATURATION, read once per run with the formula of the
+# orchestrator's fleet_host_block: one `sysctl -n vm.loadavg hw.ncpu` call, whose
+# two non-empty lines are `{ <load1> <load5> <load15> }` and the core count,
+# gives load1 x 1000 rounded to an integer, divided by the cores and floored.
+# CC_CHECK_PUSH_LOAD_SAMPLE="<load1> <ncpu>" stands in for the call. A failed
+# call, another shape or no core is undecided, which is not saturated. Sets
+# CP_SAT (포화 / 아님 / 판정불가), CP_SAT_PERMILLE, CP_SAT_FIELD
+# (`<permille>/<threshold>` or 판정불가) and, when undecided, CP_SAT_WHY.
+check_push_saturation() {
+  local thr="$1" out="" a b rest l1="" l2="" ln int frac milli num='[0-9]+(\.[0-9]+)?'
+  CP_SAT="판정불가"
+  CP_SAT_PERMILLE=""
+  CP_SAT_FIELD="판정불가"
+  CP_SAT_WHY=""
+  if [ -n "${CC_CHECK_PUSH_LOAD_SAMPLE:-}" ]; then
+    read -r a b rest <<EOF
+$CC_CHECK_PUSH_LOAD_SAMPLE
+EOF
+    out=$(printf '{ %s 0.00 0.00 }\n%s\n' "$a" "$b")
+  elif ! out=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null); then
+    CP_SAT_WHY="sysctl -n vm.loadavg hw.ncpu 가 실패했다"
+    return 0
+  fi
+  while IFS= read -r ln; do
+    case "$ln" in *[![:space:]]*) ;; *) continue ;; esac
+    if [ -z "$l1" ]; then l1="$ln"; elif [ -z "$l2" ]; then l2="$ln"; else l1=""; break; fi
+  done <<EOF
+$out
+EOF
+  if [ -z "$l1" ] || [ -z "$l2" ] \
+    || ! [[ "$l1" =~ ^[[:space:]]*\{[[:space:]]*($num)[[:space:]]+$num[[:space:]]+$num[[:space:]]*\}[[:space:]]*$ ]]; then
+    CP_SAT_WHY="부하 표본이 두 줄 { <load1> <load5> <load15> } 와 코어 수의 꼴이 아니다"
+    return 0
+  fi
+  a="${BASH_REMATCH[1]}"
+  l2="${l2//[[:space:]]/}"
+  case "$l2" in ''|*[!0-9]*) CP_SAT_WHY="코어 수가 정수가 아니다"; return 0 ;; esac
+  int="${a%%.*}"
+  frac=""
+  [ "$int" = "$a" ] || frac="${a#*.}"
+  if [ "${#int}" -gt 9 ] || [ "${#l2}" -gt 9 ] || [ "$((10#$l2))" = 0 ]; then
+    CP_SAT_WHY="코어 수가 0 이거나 표본 값이 너무 크다"
+    return 0
+  fi
+  # load1 x 1000 rounded half up from the fourth decimal on, as jq's round does
+  # for a non-negative number.
+  milli=$((10#$int * 1000))
+  if [ "${#frac}" -le 3 ]; then
+    frac="${frac}000"
+    milli=$((milli + 10#${frac:0:3}))
+  else
+    milli=$((milli + 10#${frac:0:3}))
+    [ "${frac:3:1}" -lt 5 ] || milli=$((milli + 1))
+  fi
+  CP_SAT_PERMILLE=$((milli / 10#$l2))
+  CP_SAT_FIELD="$CP_SAT_PERMILLE/$thr"
+  if [ "$CP_SAT_PERMILLE" -ge "$thr" ]; then CP_SAT="포화"; else CP_SAT="아님"; fi
+  return 0
+}
+
+# The base branch's required status checks: CC_CHECK_PUSH_REQUIRED_CONTEXTS
+# when set (comma-separated names, 없음 for none, 판정불가 for a failed read),
+# else one `gh api repos/<owner>/<repo>/rules/branches/<branch>` read whose
+# required_status_checks rules give the contexts, the slug from origin's URL.
+# Sets CP_REQ (comma list) and CP_REQ_OK (1 read, 0 not), CP_SAT_WHY on 0.
+check_push_required_contexts() {
+  local branch="${CHECK_PUSH_BASE_BRANCH:-master}" url repo owner pre out
+  CP_REQ=""
+  CP_REQ_OK=0
+  if [ -n "${CC_CHECK_PUSH_REQUIRED_CONTEXTS:-}" ]; then
+    case "$CC_CHECK_PUSH_REQUIRED_CONTEXTS" in
+      판정불가) CP_SAT_WHY="필수 체크를 읽지 못했다(대역)"; return 0 ;;
+      없음) ;;
+      *) CP_REQ="$CC_CHECK_PUSH_REQUIRED_CONTEXTS" ;;
+    esac
+    CP_REQ_OK=1
+    return 0
+  fi
+  url=$(git remote get-url origin 2>/dev/null) || url=""
+  url=$(tt_url_norm "$url")
+  repo="${url##*[/:]}"
+  pre="${url%[/:]*}"
+  owner="${pre##*[/:]}"
+  if [ -z "$url" ] || [ "$pre" = "$url" ] || [ "$owner" = "$pre" ] \
+    || [[ ! "$owner/$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    CP_SAT_WHY="origin 의 URL 에서 <소유자>/<레포> 를 얻지 못해 필수 체크를 읽지 못했다"
+    return 0
+  fi
+  if ! out=$(gh api "repos/$owner/$repo/rules/branches/$branch" \
+    --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' 2>/dev/null); then
+    CP_SAT_WHY="gh api 로 $branch 의 필수 체크를 읽지 못했다"
+    return 0
+  fi
+  CP_REQ=$(printf '%s\n' "$out" | grep -v '^$' | paste -sd, -)
+  CP_REQ_OK=1
+  return 0
+}
+
+# 0 when check $1 is in CP_REQ.
+check_push_required() {
+  case ",$CP_REQ," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# The inputs every delegation judgement shares, each read once from the tested
+# tree: whether the change runs the gate and notify-macos workflows
+# (scripts/ci-paths.sh match, exit 0 runs), the sections scripts/gate-select.sh
+# picks (`전량`, the list, or 판정불가 on a nonzero exit) and the sections the
+# macOS workflow runs (make print-darwin-gate-sections; 판정불가 when it fails).
+# $2 is the tested commit, the merge of the head into base $1. gate-select
+# diffs the two commits it is given, so the unmerged head would add what the
+# base gained after the fork and pick sections CI does not.
+check_push_sat_judge() {
+  local base="$1" commit="$2" judge="$TT_WORK/scripts/ci-paths.sh" sel="$TT_WORK/scripts/gate-select.sh" out first rc
+  CP_SJ_GATE=2
+  CP_SJ_MAC=2
+  CP_SJ_SEL="판정불가"
+  CP_SJ_IDS=""
+  CP_SJ_DARWIN="판정불가"
+  if [ -f "$judge" ]; then
+    CP_SJ_GATE=0
+    check_push_tree_script scripts/ci-paths.sh match gate "$base" "$commit" > /dev/null 2>&1 || CP_SJ_GATE=$?
+    CP_SJ_MAC=0
+    check_push_tree_script scripts/ci-paths.sh match notify-macos "$base" "$commit" > /dev/null 2>&1 || CP_SJ_MAC=$?
+  fi
+  if [ -f "$sel" ]; then
+    rc=0
+    out=$(check_push_tree_script scripts/gate-select.sh --base "$base" --head "$commit" 2>/dev/null) || rc=$?
+    first="${out%%$'\n'*}"
+    if [ "$rc" = 0 ]; then
+      case "$first" in
+        전량$'\t'*) CP_SJ_SEL="전량" ;;
+        절$'\t'*) CP_SJ_SEL="절"; CP_SJ_IDS="${first#*$'\t'}" ;;
+      esac
+    fi
+  fi
+  if out=$(tt_make -s --no-print-directory print-darwin-gate-sections 2>/dev/null); then
+    out="${out%%$'\n'*}"
+    out="${out//[[:space:]]/}"
+    [ -z "$out" ] || CP_SJ_DARWIN="$out"
+  fi
+  return 0
+}
+
+# 0 when named section $1 is left to the pull request's gate workflow: the
+# required checks were read and hold gate-required, the head's change runs the
+# gate workflow, gate-select picks the whole suite or the section, and a
+# section the macOS workflow runs also needs notify-macos-required and a
+# change that runs that workflow. Otherwise 1 with the reason in CP_SAT_WHY.
+check_push_sat_defers_section() {
+  local s="$1"
+  if [ "$CP_REQ_OK" != 1 ]; then CP_SAT_WHY="필수 체크를 읽지 못했다"; return 1; fi
+  if [ "$CP_SJ_DARWIN" = "판정불가" ]; then CP_SAT_WHY="macOS 워크플로가 돌리는 절 목록을 읽지 못했다"; return 1; fi
+  if ! check_push_required gate-required; then CP_SAT_WHY="gate-required 가 필수 체크가 아니다"; return 1; fi
+  if [ "$CP_SJ_GATE" != 0 ]; then CP_SAT_WHY="이 변경이 gate 워크플로의 경로에 걸리지 않는다(또는 판정하지 못했다)"; return 1; fi
+  case "$CP_SJ_SEL" in
+    전량) ;;
+    절)
+      case ",$CP_SJ_IDS," in
+        *",$s,"*) ;;
+        *) CP_SAT_WHY="gate-select 가 이 절을 고르지 않는다"; return 1 ;;
+      esac
+      ;;
+    *) CP_SAT_WHY="gate-select 가 판정하지 못했다"; return 1 ;;
+  esac
+  case ",$CP_SJ_DARWIN," in
+    *",$s,"*)
+      if ! check_push_required notify-macos-required; then CP_SAT_WHY="macOS 절인데 notify-macos-required 가 필수 체크가 아니다"; return 1; fi
+      if [ "$CP_SJ_MAC" != 0 ]; then CP_SAT_WHY="macOS 절인데 이 변경이 notify-macos 워크플로의 경로에 걸리지 않는다(또는 판정하지 못했다)"; return 1; fi
+      CP_SAT_WHY="gate-required·notify-macos-required 필수, 두 워크플로가 이 변경에 돈다"
+      return 0
+      ;;
+  esac
+  CP_SAT_WHY="gate-required 필수, gate 워크플로가 이 절을 돌린다"
+  return 0
+}
+
+# 0 when named goal $1 is left to the pull request's rest-tests: it is a run/
+# goal, the required checks were read and hold lint-required, and CI runs the
+# REST goals for this head (check_push_ci_covers, judged once into
+# CP_SJ_LINT). Every goal here is in the tested tree's REST goal list, because
+# tt_check_items refuses any other. Otherwise 1 with the reason in CP_SAT_WHY.
+check_push_sat_defers_goal() {
+  case "$1" in run/?*) ;; *) CP_SAT_WHY="run/ 목표가 아니다"; return 1 ;; esac
+  if [ "$CP_REQ_OK" != 1 ]; then CP_SAT_WHY="필수 체크를 읽지 못했다"; return 1; fi
+  if ! check_push_required lint-required; then CP_SAT_WHY="lint-required 가 필수 체크가 아니다"; return 1; fi
+  if [ "$CP_SJ_LINT" != 0 ]; then CP_SAT_WHY="$CP_SJ_LINT_WHY"; return 1; fi
+  CP_SAT_WHY="lint-required 필수, rest-tests 가 이 변경에 돈다"
+  return 0
+}
+
 # run (the default) checks and stamps; items runs check-cheap, the sections and
 # the goals only so their passes are recorded, and touches no stamp.
 check_push_run() {
   local verb="${1:-run}" make_bin commit tree gdir stamp_dir stamp mode src base="" fetch="없음" secs goals added="없음" doubles rc stage="" step old got how key steps it rec
   local start budget ff deadline="" sdone="" cutstep="" left="" prc=0 unfinished=0 now
   local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named
+  local satf="" cis="" satg="" cand_s cand_g reus
   start=$(date +%s)
   make_bin="${CC_CHECK_PUSH_MAKE:-make}"
   secs="${CHECK_PUSH_SECTIONS:-}"
@@ -507,6 +740,13 @@ check_push_run() {
       ;;
     *) budget="$CP_BUDGET" ;;
   esac
+  case "$CP_SAT_THR" in
+    ''|*[!0-9]*|0*)
+      printf 'check-push: CHECK_PUSH_SATURATION_PERMILLE=%s 는 양의 정수가 아니다 — 비우면 1500\n' "$(printf %q "${CHECK_PUSH_SATURATION_PERMILLE:-}")" >&2
+      return 2
+      ;;
+  esac
+  [ "${#CP_SAT_THR}" -le 9 ] || CP_SAT_THR=999999999
   case "$CP_FAIL_FAST" in
     '') if [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ "$verb" = run ]; then ff=1; else ff=0; fi ;;
     0|1) ff="$CP_FAIL_FAST" ;;
@@ -731,6 +971,91 @@ check_push_run() {
     return "$rc"
   fi
 
+  # A SATURATED HOST LEAVES NAMED ITEMS TO THE PULL REQUEST'S CI. An unattended
+  # run (run and items) measures the host once here; when it is saturated and
+  # the base branch's required checks were read, a section CHECK_PUSH_SECTIONS
+  # names and a goal CHECK_PUSH_GOALS names that CI runs for this head as a
+  # required check do not run here (check_push_sat_defers_section,
+  # check_push_sat_defers_goal). An item a pass record lets skip its run is
+  # reused rather than left. A derived goal stays with the rule below. A merge
+  # that conflicts has no commit for CI to judge or run, so it leaves nothing.
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    check_push_saturation "$CP_SAT_THR"
+    satf="$CP_SAT_FIELD"
+    if [ "$CP_SAT" = "판정불가" ]; then
+      printf 'check-push: 포화 판정불가 — %s\n' "$CP_SAT_WHY" >&2
+    else
+      printf 'check-push: 포화 — %s (%s)\n' "$CP_SAT_FIELD" "$CP_SAT" >&2
+    fi
+    if [ "$CP_SAT" = "포화" ] && [ "$TT_OUTCOME" = "충돌" ]; then
+      printf 'check-push: 포화 위임 없음 — 베이스와의 합침이 충돌해 PR 의 CI 가 돌지 않는다 · 지명 항목은 로컬에서 돈다\n' >&2
+    elif [ "$CP_SAT" = "포화" ]; then
+      cand_s="$TT_SECTIONS"
+      cand_g=""
+      rest="${TT_GOALS:+$TT_GOALS,}"
+      while [ -n "$rest" ]; do
+        g="${rest%%,*}"
+        rest="${rest#*,}"
+        case ",$named," in *",$g,"*) cand_g="${cand_g:+$cand_g,}$g" ;; esac
+      done
+      reus=""
+      if [ "$TT_JOBS" -gt 1 ] && { [ -n "$cand_s" ] || [ -n "$cand_g" ]; }; then
+        reus=$(tt_reusable_items "$cand_s" "$cand_g")
+      fi
+      if [ -n "$cand_s" ] || [ -n "$cand_g" ]; then
+        check_push_required_contexts
+        if [ "$CP_REQ_OK" != 1 ]; then
+          printf 'check-push: 포화 위임 없음 — %s · 지명 항목은 로컬에서 돈다\n' "$CP_SAT_WHY" >&2
+        else
+          check_push_sat_judge "$base" "$TT_COMMIT"
+          CP_SJ_LINT=1
+          CP_SJ_LINT_WHY=""
+          if [ -n "$cand_g" ]; then
+            if check_push_ci_covers "$base" "$TT_COMMIT"; then CP_SJ_LINT=0; else CP_SJ_LINT_WHY="$CP_CI_WHY"; fi
+          fi
+          keep=""
+          rest="${TT_SECTIONS:+$TT_SECTIONS,}"
+          while [ -n "$rest" ]; do
+            g="${rest%%,*}"
+            rest="${rest#*,}"
+            case "
+$reus
+" in *"
+절 $g
+"*) keep="${keep:+$keep,}$g"; continue ;; esac
+            if check_push_sat_defers_section "$g"; then
+              printf 'check-push: CI 몫(포화) — 절 %s (%s)\n' "$g" "$CP_SAT_WHY" >&2
+              cis="${cis:+$cis,}$g"
+              continue
+            fi
+            keep="${keep:+$keep,}$g"
+          done
+          TT_SECTIONS="$keep"
+          keep=""
+          rest="${TT_GOALS:+$TT_GOALS,}"
+          while [ -n "$rest" ]; do
+            g="${rest%%,*}"
+            rest="${rest#*,}"
+            case ",$cand_g," in *",$g,"*) ;; *) keep="${keep:+$keep,}$g"; continue ;; esac
+            case "
+$reus
+" in *"
+목표 $g
+"*) keep="${keep:+$keep,}$g"; continue ;; esac
+            if check_push_sat_defers_goal "$g"; then
+              printf 'check-push: CI 몫(포화) — %s (%s)\n' "$g" "$CP_SAT_WHY" >&2
+              ci="${ci:+$ci,}$g"
+              satg="${satg:+$satg,}$g"
+              continue
+            fi
+            keep="${keep:+$keep,}$g"
+          done
+          TT_GOALS="$keep"
+        fi
+      fi
+    fi
+  fi
+
   # A GOAL THE BUDGET CUT TWICE ON THIS HEAD IS LEFT TO CI when CI runs it for
   # this head, and so is a listed heavy goal that only the derivation brought in
   # (check_push_ci_defers). Every goal left in TT_GOALS is in the tested tree's
@@ -747,14 +1072,14 @@ check_push_run() {
       [ -z "$cutl" ] || n=$(check_push_cut_count "$cutl" "$g")
       case "$n" in ''|*[!0-9]*) n=0 ;; esac
       if [ "$n" -ge 2 ]; then
-        if check_push_ci_covers "$base" "$commit"; then
+        if check_push_ci_covers "$base" "$TT_COMMIT"; then
           printf 'check-push: CI 몫 — %s (이 커밋의 시도에서 시간 예산에 두 번 잘림, PR 의 rest-tests 가 돌린다)\n' "$g" >&2
           ci="${ci:+$ci,}$g"
           continue
         fi
         printf 'check-push: CI 몫 아님 — %s (시간 예산에 %s번 잘렸지만 %s) · 로컬에서 다시 돈다\n' "$g" "$n" "$CP_CI_WHY" >&2
       fi
-      if check_push_ci_defers "$g" "$named" "$base" "$commit"; then
+      if check_push_ci_defers "$g" "$named" "$base" "$TT_COMMIT"; then
         printf 'check-push: CI 몫 — %s (유도로만 들어왔고 직접 대상이 바뀌지 않음, PR 의 rest-tests 가 돌린다)\n' "$g" >&2
         ci="${ci:+$ci,}$g"
         continue
@@ -897,6 +1222,10 @@ check_push_run() {
     fi
     printf 'check-push: items 통과 — 커밋 %s (시험 트리 %s) 의 통과를 기록했다 (재사용=%s 재사용절=%s). 도장은 건드리지 않는다\n' \
       "$commit" "$TT_TREE" "$(tt_or_none "$TT_REUSED")" "$(check_push_reused_sections)"
+    if [ -n "$cis$satg" ]; then
+      printf 'check-push: CI 몫(포화)으로 돌리지 않아 기록하지 않은 항목 — 절 %s · 목표 %s (뒤의 run 이 다시 판정한다)\n' \
+        "$(tt_or_none "$cis")" "$(tt_or_none "$satg")"
+    fi
     return 0
   fi
 
@@ -968,6 +1297,10 @@ check_push_run() {
     printf '유도목표=%s\n' "$(tt_or_none "$CP_DERIVED")"
     printf '유도없음=%s\n' "$CP_UNREAD_N"
     printf '유도릴리스=%s\n' "$(tt_or_none "$(printf '%s' "$CP_RELEASE" | tr ' ' ',')")"
+    if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+      printf '포화=%s\n' "$satf"
+      printf 'CI몫절=%s\n' "$(tt_or_none "$cis")"
+    fi
   } > "$CP_TMP_STAMP" || return 1
   mv -f "$CP_TMP_STAMP" "$stamp" || return 1
   CP_TMP_STAMP=""
@@ -1011,6 +1344,11 @@ check_push_verify() {
   f=$(check_push_field "$stamp" CI몫)
   if [ -n "$f" ] && [ "$f" != "없음" ]; then
     printf 'check-push: CI 몫 — %s (로컬에서 돌리지 않았다)\n' "$f"
+  fi
+  # So is a section a saturated host left to the pull request's gate workflow.
+  f=$(check_push_field "$stamp" CI몫절)
+  if [ -n "$f" ] && [ "$f" != "없음" ]; then
+    printf 'check-push: CI 몫 절 — %s (로컬에서 돌리지 않았다)\n' "$f"
   fi
   if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
     f=$(check_push_field "$stamp" 합침)
@@ -1112,6 +1450,11 @@ if [ "${1:-}" = -n ]; then
   [ ! -f "@T@/n-$last" ] || cat "@T@/n-$last"
   exit 0
 fi
+if [ "$*" = "-s --no-print-directory print-darwin-gate-sections" ]; then
+  [ ! -f "@T@/darwin-fail" ] || exit 1
+  if [ -f "@T@/darwin" ]; then cat "@T@/darwin"; else echo zz; fi
+  exit 0
+fi
 printf 'make:%s\n' "$*" >> "@T@/order.log"
 if [ "$*" = "-s --no-print-directory print-rest-goals" ]; then cat goals.txt; exit 0; fi
 printf 'menv:%s|REC=%s\n' "$*" "${CC_GATE_TIMING_RECORD-unset}" >> "@T@/env.log"
@@ -1137,6 +1480,9 @@ for id in $(printf '%s' "$only" | tr ',' ' '); do k=$((k + 1)); printf '%s\t-\t%
 EOF
   chmod +x "$T/bin/bundle" "$T/bin/bundle-bad" "$T/bin/gate" "$T/bin/make" "$T/bin/gh" "$T/bin/shard"
   export CC_CHECK_PUSH_MAKE="$T/bin/bundle" CC_TEST_TREE_GATE="$T/bin/gate" CC_TEST_TREE_MAKE="$T/bin/make" CC_TEST_TREE_GH="$T/bin/gh"
+  # The host's own load never moves an unattended case: the sample is not
+  # saturated unless a case says otherwise, so no case reads the real gh.
+  export CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8"
   # Every case but F41 checks a run that neither judges nor records, so reuse
   # is off unless a case turns it on.
   export CHECK_PUSH_REUSE=0
@@ -1235,7 +1581,8 @@ EOF
   has "F12 묶음 단계마다 자리를 잡는다" "$out" "check-push: 자리 잡음 단계 lint (0초 대기)"
   has "F12 마지막 묶음 단계도 자리를 잡는다" "$out" "check-push: 자리 잡음 단계 check-cheap (0초 대기)"
   out=$(sed -n 's/=.*$//p' "$stamp" | tr '\n' ' ')
-  check "F12 도장 v2 필드" "$out" "v commit at bash 합침 base base출처 fetch tested_tree sections goals 절+베이스 충돌경로 대역 병렬 자리대기 재사용 재사용절 시간예산 시도 CI몫 fetch베이스 유도목표 유도없음 유도릴리스 "
+  check "F12 도장 v2 필드" "$out" "v commit at bash 합침 base base출처 fetch tested_tree sections goals 절+베이스 충돌경로 대역 병렬 자리대기 재사용 재사용절 시간예산 시도 CI몫 fetch베이스 유도목표 유도없음 유도릴리스 포화 CI몫절 "
+  check "F12 무인 도장의 포화·CI몫절" "$(check_push_field "$stamp" 포화) $(check_push_field "$stamp" CI몫절)" "0/1500 없음"
   check "F12 재사용을 끈 실행의 도장은 재사용=꺼짐" "$(check_push_field "$stamp" 재사용)" "꺼짐"
   check "F12 재사용을 끈 실행의 도장은 재사용절=꺼짐" "$(check_push_field "$stamp" 재사용절)" "꺼짐"
   check "F12 사적 저장소에서는 자리를 기다리지 않는다" "$(check_push_field "$stamp" 자리대기)" "0"
@@ -1450,8 +1797,10 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   check "F18 무인 런의 합침·FETCH_HEAD·대역=없음 → 0" "$rc" "0"
   fh_line "$sm2"
   out=$(cprun CC_PIPELINE_RUN_ID=t CC_TEST_TREE_SHARD="$T/bin/shard"); rc=$?
-  has "F27 기록 줄에 대역 이름들" "$out" "대역=CC_CHECK_PUSH_MAKE,CC_TEST_TREE_GATE,CC_TEST_TREE_SHARD,CC_TEST_TREE_MAKE,CC_TEST_TREE_GH"
-  check "F27 도장에 대역 이름들" "$(check_push_field "$stamp" 대역)" "CC_CHECK_PUSH_MAKE,CC_TEST_TREE_GATE,CC_TEST_TREE_SHARD,CC_TEST_TREE_MAKE,CC_TEST_TREE_GH"
+  has "F27 기록 줄에 대역 이름들" "$out" "대역=CC_CHECK_PUSH_MAKE,CC_TEST_TREE_GATE,CC_TEST_TREE_SHARD,CC_TEST_TREE_MAKE,CC_TEST_TREE_GH,CC_CHECK_PUSH_LOAD_SAMPLE"
+  check "F27 도장에 대역 이름들" "$(check_push_field "$stamp" 대역)" "CC_CHECK_PUSH_MAKE,CC_TEST_TREE_GATE,CC_TEST_TREE_SHARD,CC_TEST_TREE_MAKE,CC_TEST_TREE_GH,CC_CHECK_PUSH_LOAD_SAMPLE"
+  out=$(cprun CC_PIPELINE_RUN_ID=t CC_CHECK_PUSH_REQUIRED_CONTEXTS=없음); rc=$?
+  has "F27 필수 체크 대역도 대역 이름에 든다" "$out" "CC_TEST_TREE_GH,CC_CHECK_PUSH_LOAD_SAMPLE,CC_CHECK_PUSH_REQUIRED_CONTEXTS fetch베이스="
   out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
   check "F27 무인 verify 는 대역 도장에 1" "$rc" "1"
   out=$(cvrun); rc=$?
@@ -2191,6 +2540,13 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   v45_at "$V45_IN; printf '경로\tlint\tdocs/x.md\n' > scripts/ci-paths.tsv"
   out=$(v45); rc=$?
   v45_local "F45 CI 가 돌리지 않는 커밋이면 로컬에서 돈다"
+  # The base dropped the lint row after the fork. The head's own list still has
+  # it, the merge CI judges does not.
+  (cd "$W" && sgit checkout -q -b vl v && printf '경로\tlint\tdocs/x.md\n' > scripts/ci-paths.tsv && sgit commit -q -am VL) > /dev/null 2>&1
+  v45_at "$V45_IN"
+  fh_line "$(cd "$W" && git rev-parse vl)"
+  out=$(v45); rc=$?
+  v45_local "F45 포크 뒤 베이스가 lint 경로 행을 지웠으면 로컬에서 돈다"
   # The base carries no list at all, and one whose row has no direct target.
   (cd "$W" && sgit checkout -q -b vn v && sgit rm -q scripts/check-push-ci.tsv && sgit commit -q -m VN \
     && sgit checkout -q -b vb v && printf 'run/tools/r.sh\n' > scripts/check-push-ci.tsv && sgit commit -q -am VB) > /dev/null 2>&1
@@ -2245,7 +2601,9 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   # both goals to CI, a change to run.sh runs them here. The rest of the input
   # is the F45 fixture's: the unattended mark, the derived list, lint.yml of
   # branch v, and the list of branch v1, whose lint paths match what v1
-  # changed against v.
+  # changed against v. The judge runs inside the tree, so the tree is a clone
+  # that holds both commits.
+  sgit clone -q --shared --no-checkout "$W" "$T/real45" > /dev/null 2>&1
   mkdir -p "$T/real45/scripts" "$T/real45/.github/workflows"
   cp "$root45/$CP_CI_LIST" "$T/real45/$CP_CI_LIST"
   cp "$root45/scripts/ci-paths.sh" "$T/real45/scripts/ci-paths.sh"
@@ -2256,7 +2614,7 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
     for g in "$tr45" "$ss45"; do
       for p in plugins/cc-cmds/orchestrator/gate.sh plugins/cc-cmds/orchestrator/run.sh; do
         CP_CHANGED_LIST="$p"
-        if check_push_ci_defers "$g" "" "$sv" v1; then printf 'CI '; else printf '로컬 '; fi
+        if check_push_ci_defers "$g" "" "$sv" "$(git rev-parse v1)"; then printf 'CI '; else printf '로컬 '; fi
       done
     done
   )
@@ -2282,6 +2640,185 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   check "F46 통과하면 자기 기록만 지운다" "$rc $(lf46n "$lf46")|$(lf46n "$lw46")" "0 |목표:g2 "
   (cd "$W" && sgit worktree remove --force "$wt46") > /dev/null 2>&1
 
+  # --- F47 포화 위임 ------------------------------------------------------------------
+  # Branch s47 adds to the F45 fixture the gate and notify-macos rows of
+  # scripts/ci-paths.tsv and a gate-select double that prints $T/sel47 (exit 2
+  # without it), or 전량 when data/mech.txt differs between the two commits it
+  # is given, which it diffs as the real one does; it writes the parents of its
+  # --head to $T/sel47-parents. Each case commits a change on a new branch from
+  # s47, which is the base, so data/zz.txt matches the lint and gate rows and
+  # data/mac/ the notify-macos row. The sample 9.00 over 4 cores is 2250
+  # permille.
+  local s47 n47=0 all47="gate-required,lint-required,notify-macos-required" sat47="9.00 4"
+  (
+    cd "$W" || exit 1
+    sgit checkout -q -b s47 v
+    printf '경로\tlint\tdata/**\n경로\tlint\ttools/**\n경로\tgate\tdata/**\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv
+    sed "s|@T@|$T|g" > scripts/gate-select.sh <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $3" = "--base --head" ] && [ -f "@T@/sel47" ] || exit 2
+git log -1 --format=%P "$4" > "@T@/sel47-parents" || exit 2
+d=$(git diff --name-only "$2" "$4") || exit 2
+case "
+$d
+" in *"
+data/mech.txt
+"*) printf '전량\tdata/mech.txt\n' ;; *) cat "@T@/sel47" ;; esac
+EOF
+    sgit add -A && sgit commit -q -m S47
+  ) > /dev/null 2>&1 || bad "F47 픽스처" "s47 커밋 실패"
+  s47=$(cd "$W" && git rev-parse s47)
+  printf '절\ts1\n' > "$T/sel47"
+  rm -f "$T/darwin" "$T/darwin-fail"
+  s47_at() {  # <commands> — a new branch from s47 with them committed
+    n47=$((n47 + 1))
+    (cd "$W" && sgit checkout -q -b "s47-$n47" s47 && eval "$1" && sgit add -A && sgit commit -q -m "s47-$n47") > /dev/null 2>&1
+    fh_line "$s47"
+    : > "$T/order.log"
+  }
+  r47() { cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=1 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_GOALS=g1,run/tools/r.sh "$@"; }
+  # Where each named item went: `<s1>/<r.sh>`, 로컬 when it ran here, CI when
+  # the stamp left it to CI.
+  w47() {
+    local a=로컬 b=로컬
+    grep -q '^gate:--sections s1$' "$T/order.log" || a=없음
+    case ",$(cur_field CI몫절)," in *,s1,*) a=CI ;; esac
+    grep -q '^make:--no-print-directory .*run/tools/r.sh' "$T/order.log" || b=없음
+    case ",$(cur_field CI몫)," in *,run/tools/r.sh,*) b=CI ;; esac
+    printf '%s/%s' "$a" "$b"
+  }
+  Z47="printf 'z\n' > data/zz.txt"
+
+  s47_at "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포화·필수 체크·경로 걸림: 지명 절과 run/ 목표는 CI 몫, 그 밖은 로컬" "$rc $(w47) $(cur_field 포화) $(cur_field CI몫절) $(cur_field sections) $(cur_field goals)" "0 CI/CI 2250/1500 s1 없음 g1"
+  has "F47 측정 줄" "$out" "check-push: 포화 — 2250/1500 (포화)"
+  has "F47 절 위임 줄" "$out" "check-push: CI 몫(포화) — 절 s1 (gate-required 필수, gate 워크플로가 이 절을 돌린다)"
+  has "F47 목표 위임 줄" "$out" "check-push: CI 몫(포화) — run/tools/r.sh (lint-required 필수, rest-tests 가 이 변경에 돈다)"
+  check "F47 run/ 이 아닌 지명 목표는 로컬에서 돈다" "$(dgoals)" "make:--no-print-directory g1 "
+  out=$(cvrun)
+  has "F47 verify 가 맡긴 절을 찍는다" "$out" "check-push: CI 몫 절 — s1 (로컬에서 돌리지 않았다)"
+  has "F47 verify 가 맡긴 목표를 찍는다" "$out" "check-push: CI 몫 — run/tools/r.sh (로컬에서 돌리지 않았다)"
+  sed 's/^대역=.*$/대역=없음/' "$W/.git/cc-cmds-check-push/$(cur_tree)" > "$T/stamp.tmp" && mv -f "$T/stamp.tmp" "$W/.git/cc-cmds-check-push/$(cur_tree)"
+  out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
+  check "F47 맡긴 절이 있는 도장도 대역=없음 이면 무인 verify 0" "$rc" "0"
+
+  s47_at "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="1.2345 1" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포화 아님(소수 넷째 자리 반올림 1235): 둘 다 로컬" "$rc $(w47) $(cur_field 포화) $(cur_field CI몫절)" "0 로컬/로컬 1235/1500 없음"
+  has "F47 포화 아님 줄" "$out" "check-push: 포화 — 1235/1500 (아님)"
+  hasnt "F47 포화가 아니면 위임 줄이 없다" "$out" "CI 몫(포화)"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="1.5 1" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 문턱과 같은 퍼밀은 포화" "$rc $(w47) $(cur_field 포화)" "0 CI/CI 1500/1500"
+  for v in "x 4" "1.00 0" "1.00" "{ 1.00 }"; do
+    out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$v" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+    check "F47 읽지 못한 표본($v)은 포화=판정불가, 로컬" "$rc $(w47) $(cur_field 포화) $(printf '%s\n' "$out" | grep -c '^check-push: 포화 판정불가 — ')" "0 로컬/로컬 판정불가 1"
+  done
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47" CHECK_PUSH_SATURATION_PERMILLE=3000); rc=$?
+  check "F47 문턱 조정값이 판정을 바꾼다" "$rc $(w47) $(cur_field 포화)" "0 로컬/로컬 2250/3000"
+  for v in abc 0 -1 07; do
+    out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CHECK_PUSH_SATURATION_PERMILLE="$v"); rc=$?
+    check "F47 잘못된 문턱($v) → 2" "$rc" "2"
+  done
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS=판정불가); rc=$?
+  check "F47 필수 체크를 읽지 못하면 로컬" "$rc $(w47) $(cur_field 포화)" "0 로컬/로컬 2250/1500"
+  has "F47 위임 없음 줄" "$out" "check-push: 포화 위임 없음 — 필수 체크를 읽지 못했다(대역)"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS=없음); rc=$?
+  check "F47 필수 체크가 없으면 로컬" "$rc $(w47)" "0 로컬/로컬"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS=lint-required); rc=$?
+  check "F47 gate-required 가 없으면 절만 로컬" "$rc $(w47)" "0 로컬/CI"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS=gate-required); rc=$?
+  check "F47 lint-required 가 없으면 목표만 로컬" "$rc $(w47)" "0 CI/로컬"
+  printf '절\ts9\n' > "$T/sel47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 gate-select 가 고르지 않은 절은 로컬" "$rc $(w47)" "0 로컬/CI"
+  printf '전량\t이유\n' > "$T/sel47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 gate-select 가 전량이면 절을 맡긴다" "$rc $(w47)" "0 CI/CI"
+  rm -f "$T/sel47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 gate-select 가 판정하지 못하면 절은 로컬" "$rc $(w47)" "0 로컬/CI"
+  printf '절\ts1\n' > "$T/sel47"
+  printf 's1\n' > "$T/darwin"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS=gate-required,lint-required); rc=$?
+  check "F47 macOS 절은 notify-macos-required 가 없으면 로컬" "$rc $(w47)" "0 로컬/CI"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 macOS 절은 notify-macos 경로에 걸리지 않으면 로컬" "$rc $(w47)" "0 로컬/CI"
+  s47_at "mkdir -p data/mac && printf 'm\n' > data/mac/m.txt"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 macOS 절은 두 필수 체크와 두 경로가 걸리면 맡긴다" "$rc $(w47)" "0 CI/CI"
+  rm -f "$T/darwin"
+  : > "$T/darwin-fail"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 macOS 절 목록을 읽지 못하면 절은 로컬" "$rc $(w47)" "0 로컬/CI"
+  rm -f "$T/darwin-fail"
+  s47_at "printf 'h3\n' > h.txt"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 gate·lint 경로에 걸리지 않는 변경은 로컬" "$rc $(w47)" "0 로컬/로컬"
+
+  # The base moved after the fork: the judges get the merge CI judges, not the
+  # head. b47_at commits $2 on branch $1 from s47, then the case's head is made
+  # and the fetched base is $1.
+  b47_at() {  # <base branch> <base commands> <head commands>
+    (cd "$W" && sgit checkout -q -b "$1" s47 && eval "$2" && sgit add -A && sgit commit -q -m "$1") > /dev/null 2>&1
+    s47_at "$3"
+    fh_line "$(cd "$W" && git rev-parse "$1")"
+    rm -f "$T/sel47-parents"
+  }
+  printf '절\ts9\n' > "$T/sel47"
+  b47_at b47-mech "printf 'm\n' > data/mech.txt" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스만 바꾼 선택 기계 장치 파일은 절을 CI 로 넘기지 않는다" "$rc $(cur_field 합침) $(w47)" "0 합침 로컬/CI"
+  check "F47 gate-select 는 베이스와 head 를 합친 커밋을 받는다" "$(cat "$T/sel47-parents" 2>/dev/null)" "$(cd "$W" && git rev-parse b47-mech HEAD | tr '\n' ' ' | sed 's/ $//')"
+  printf '절\ts1\n' > "$T/sel47"
+  b47_at b47-lint "printf '경로\tlint\tdocs/x.md\n경로\tgate\tdata/**\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스가 lint 경로 행을 지웠으면 목표는 로컬" "$rc $(cur_field 합침) $(w47)" "0 합침 CI/로컬"
+  b47_at b47-gate "printf '경로\tlint\tdata/**\n경로\tgate\tdocs/x.md\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스가 gate 경로 행을 지웠으면 절은 로컬" "$rc $(cur_field 합침) $(w47)" "0 합침 로컬/CI"
+  printf 's1\n' > "$T/darwin"
+  b47_at b47-mac "printf '경로\tlint\tdata/**\n경로\tgate\tdata/**\n경로\tnotify-macos\tdocs/x.md\n' > scripts/ci-paths.tsv" "mkdir -p data/mac && printf 'm\n' > data/mac/m.txt"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 포크 뒤 베이스가 notify-macos 경로 행을 지웠으면 macOS 절은 로컬" "$rc $(cur_field 합침) $(w47)" "0 합침 로컬/CI"
+  rm -f "$T/darwin"
+  b47_at b47-conflict "printf 'other\n' > data/zz.txt" "$Z47"
+  out=$(r47 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 합침이 충돌하면 CI 런이 없으므로 둘 다 로컬" "$rc $(cur_field 합침) $(w47) $(cur_field 포화)" "0 충돌 로컬/로컬 2250/1500"
+  has "F47 충돌의 위임 없음 줄" "$out" "check-push: 포화 위임 없음 — 베이스와의 합침이 충돌해 PR 의 CI 가 돌지 않는다"
+
+  # The interactive run measures nothing and its stamp keeps its fields.
+  s47_at "$Z47"
+  out=$(cprun CHECK_PUSH_JOBS=1 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_GOALS=g1,run/tools/r.sh CHECK_PUSH_BASE="$s47" \
+    CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 대화형 실행은 맡기지 않고 도장에 포화·CI몫절이 없다" "$rc $(w47) $(grep -c -e '^포화=' -e '^CI몫절=' "$W/.git/cc-cmds-check-push/$(cur_tree)")" "0 로컬/로컬 0"
+  hasnt "F47 대화형 실행은 포화 줄이 없다" "$out" "포화"
+
+  # items: the left items print their lines and leave no record; a record a
+  # pass left is reused before anything is left to CI.
+  s47_at "$Z47"
+  rm -rf "$items_dir"
+  out=$(cirun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_GOALS=run/tools/r.sh \
+    CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 items 는 맡긴 항목을 돌리지 않는다" "$rc $(grep -c '^gate:--sections s1$' "$T/order.log") $(grep -c 'run/tools/r.sh' "$T/order.log")" "0 0 0"
+  has "F47 items 의 절 위임 줄" "$out" "check-push: CI 몫(포화) — 절 s1 ("
+  has "F47 items 통과 줄 뒤에 기록하지 않은 항목" "$out" "check-push: CI 몫(포화)으로 돌리지 않아 기록하지 않은 항목 — 절 s1 · 목표 run/tools/r.sh"
+  check "F47 items 는 맡긴 항목의 기록을 남기지 않는다" "$(ls "$items_dir" 2>/dev/null | grep -v -e '^make:check-cheap$' | tr '\n' ' ')" ""
+  out=$(cirun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_GOALS=run/tools/r.sh); rc=$?
+  check "F47 포화가 아닌 items 는 둘 다 돌린다" "$rc" "0"
+  : > "$T/order.log"
+  out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_GOALS=run/tools/r.sh \
+    CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 재사용 기록이 있으면 위임보다 재사용이 먼저" "$rc $(cur_field CI몫절) $(cur_field CI몫) $(cur_field 재사용절)" \
+    "0 $(ve '없음 없음 s1' 's1 run/tools/r.sh 없음')"
+
+  # A head that changed gate.sh and names no section is refused before any
+  # measurement, saturated or not.
+  s47_at "mkdir -p plugins/cc-cmds/orchestrator && printf 'g\n' > plugins/cc-cmds/orchestrator/gate.sh"
+  out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=1 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
+  check "F47 gate.sh 를 바꾸고 절을 지명하지 않은 무인 실행은 포화여도 2" "$rc $(printf '%s\n' "$out" | grep -c '포화')" "2 0"
+  (cd "$W" && sgit checkout -q h) > /dev/null 2>&1
+
   # --- (5) a commit that changes the tree has no stamp ------------------------------
   (cd "$W" && printf 'two\n' > h.txt && sgit commit -q -am second)
   out=$(cvrun); rc=$?
@@ -2296,8 +2833,8 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 310 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 310 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 318 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 318 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

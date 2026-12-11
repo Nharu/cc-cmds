@@ -87,6 +87,13 @@
 경로	notify-macos	scripts/suite-guard.sh
 경로	notify-macos	scripts/ci-step-guard.sh
 경로	notify-macos	scripts/test-suite-guard.sh
+# The process count's run assertions hold only on the host its baseline was
+# measured on, darwin under bash 3.2, so the gate section that runs them is on
+# this leg; the measured hook is the one unit target outside the orchestrator.
+경로	notify-macos	scripts/measure-spawn-count.sh
+경로	notify-macos	scripts/test-measure-spawn-count.sh
+경로	notify-macos	tests/fixtures/measure-spawn-count/**
+경로	notify-macos	plugins/cc-cmds/hooks/gate-pretool.sh
 경로	notify-macos	tests/fixtures/active-notify-lifecycle/**
 경로	notify-macos	tests/fixtures/active-notify-hooks/**
 경로	notify-macos	tests/fixtures/lint-bash-portability/**

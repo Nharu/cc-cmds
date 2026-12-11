@@ -1669,6 +1669,151 @@ else
   fi
 fi
 
+# --- scan-new -----------------------------------------------------------------
+# The candidate findings a baseline scan does not have: keyed by rule id, the
+# screen file's base name and the line text, paired by rule id inside a diff
+# hunk of the two screen files, and taken off a multiset outside one.
+SN="$T/scannew"
+mkdir -p "$SN/b" "$SN/c" "$SN/other"
+snew() { # <out> <args...> — prints rc
+  local out=$1 rc=0
+  shift
+  bash "$CHECK" scan-new "$@" > "$out" 2> "$out.err" || rc=$?
+  echo "$rc"
+}
+# sn_files <baseline screen lines> <candidate screen lines> — home.html in b/ and c/.
+sn_files() { printf '%s\n' "$1" > "$SN/b/home.html"; printf '%s\n' "$2" > "$SN/c/home.html"; }
+SNH='# 검사 밖: 계산된 색(스크립트가 실행 중에 값을 이어 만드는 색)은 이 검사가 보지 못한다
+# 금지 해제: 없음
+# 토큰 블록: 대조 안 함 (--tokens 없음)'
+SNSCREEN='<!doctype html>
+<style>
+p { color: #fff; }
+.q { margin: 4px; }
+</style>
+<p>x</p>'
+sn_files "$SNSCREEN" "$SNSCREEN"
+printf '%s\n%s\n' "$SNH" "token-color $SN/b/home.html:3 p { color: #fff; }" > "$SN/same.b"
+printf '%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 p { color: #fff; }" > "$SN/same.c"
+rc=$(snew "$SN/same.out" "$SN/same.b" "$SN/same.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ ! -s "$SN/same.out" ] && pass "scan-new: 같은 결과 두 개는 빈 출력이고 종료 0" || fail "scan-new 같은 결과: rc=$rc $(cat "$SN/same.out")"
+printf '%s\n%s\n' "$SNH" "token-color /elsewhere/dir/home.html:3 p { color: #fff; }" > "$SN/dir.b"
+rc=$(snew "$SN/dir.out" "$SN/dir.b" "$SN/same.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ ! -s "$SN/dir.out" ] && pass "scan-new: 디렉터리가 달라도 파일 이름이 같으면 맞춰진다" || fail "scan-new 디렉터리: rc=$rc $(cat "$SN/dir.out")"
+printf '%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 p { color: #fff; }" | sed 's/^# 금지 해제: 없음$/# 금지 해제: x-ban/' > "$SN/head.c"
+rc=$(snew "$SN/head.out" "$SN/same.b" "$SN/head.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ ! -s "$SN/head.out" ] && pass "scan-new: # 머리 줄의 차이는 영향이 없다" || fail "scan-new 머리 줄: rc=$rc $(cat "$SN/head.out")"
+printf '%s\n%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 p { color: #fff; }" "token-color $SN/c/home.html:3 p { color: #fff; }" > "$SN/more.c"
+rc=$(snew "$SN/more.out" "$SN/same.b" "$SN/more.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ "$(grep -c . "$SN/more.out")" = 1 ] && pass "scan-new: 같은 열쇠가 기준선보다 하나 많으면 한 줄이 나온다" || fail "scan-new 하나 많음: rc=$rc $(cat "$SN/more.out")"
+printf '%s\n%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 p { color: #fff; }" "token-space $SN/c/home.html:4 .q { margin: 4px; }" > "$SN/new.c"
+rc=$(snew "$SN/new.out" "$SN/same.b" "$SN/new.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ "$(cat "$SN/new.out")" = "token-space $SN/c/home.html:4 .q { margin: 4px; }" ] && pass "scan-new: 새 문면의 발견은 그 줄이 나온다" || fail "scan-new 새 문면: rc=$rc $(cat "$SN/new.out")"
+
+# Line numbers only: a line inserted above moves the finding from 3 to 4.
+sn_files "$SNSCREEN" "<!-- top -->
+$SNSCREEN"
+printf '%s\n%s\n' "$SNH" "token-color $SN/c/home.html:4 p { color: #fff; }" > "$SN/shift.c"
+rc=$(snew "$SN/shift.out" "$SN/same.b" "$SN/shift.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ ! -s "$SN/shift.out" ] && pass "scan-new: 줄 번호만 다른 같은 발견은 빈 출력이다" || fail "scan-new 줄 번호: rc=$rc $(cat "$SN/shift.out")"
+
+for a in "" "$SN/same.b" "$SN/same.b $SN/same.c" "$SN/same.b $SN/same.c $SN/b"; do
+  # shellcheck disable=SC2086
+  rc=$(snew "$SN/arg.out" $a)
+  [ "$rc" = 2 ] || fail "scan-new 인자 ${a:-없음}: rc=$rc (기대 2)"
+done
+rc=$(snew "$SN/arg.out" "$SN/same.b" "$SN/same.c" "$SN/b" "$SN/c" extra)
+[ "$rc" = 2 ] && pass "scan-new: 인자 수가 틀리면 종료 2" || fail "scan-new 인자 다섯: rc=$rc (기대 2)"
+rc=$(snew "$SN/nofile.out" "$SN/none.b" "$SN/same.c" "$SN/b" "$SN/c")
+[ "$rc" = 2 ] && pass "scan-new: 검사 파일이 없으면 종료 2" || fail "scan-new 검사 파일 없음: rc=$rc"
+rc=$(snew "$SN/noscreen.out" "$SN/same.b" "$SN/same.c" "$SN/b" "$SN/other")
+[ "$rc" = 2 ] && pass "scan-new: 비교할 화면 파일이 없으면 종료 2" || fail "scan-new 화면 파일 없음: rc=$rc $(cat "$SN/noscreen.out")"
+
+# Edit units: the hunks of diff <baseline> <candidate>.
+sn_files '<!doctype html>
+<body>
+<p style="color: #fff">안녕</p>
+<p>둘</p>
+</body>' '<!doctype html>
+<body>
+<p style="color: #fff">반가워</p>
+<p>둘</p>
+</body>'
+printf '%s\n%s\n' "$SNH" "token-color $SN/b/home.html:3 <p style=\"color: #fff\">안녕</p>" > "$SN/word.b"
+printf '%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 <p style=\"color: #fff\">반가워</p>" > "$SN/word.c"
+rc=$(snew "$SN/word.out" "$SN/word.b" "$SN/word.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ ! -s "$SN/word.out" ] && pass "scan-new: 낱말만 바꾼 줄의 같은 규칙 발견은 빈 출력이다" || fail "scan-new 낱말 교체: rc=$rc $(cat "$SN/word.out")"
+
+sn_files '<!doctype html>
+<body>
+<p style="color: #fff">안녕</p>
+<p>둘</p>
+</body>' '<!doctype html>
+<body>
+<p style="color: #fff">반가워</p>
+<p style="color: #000">둘</p>
+</body>'
+printf '%s\n%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 <p style=\"color: #fff\">반가워</p>" "token-color $SN/c/home.html:4 <p style=\"color: #000\">둘</p>" > "$SN/plus.c"
+rc=$(snew "$SN/plus.out" "$SN/word.b" "$SN/plus.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ "$(cat "$SN/plus.out")" = "token-color $SN/c/home.html:4 <p style=\"color: #000\">둘</p>" ] && pass "scan-new: 바꾼 줄에 같은 규칙 발견이 하나 많으면 한 줄이 나온다" || fail "scan-new 같은 규칙 하나 많음: rc=$rc $(cat "$SN/plus.out")"
+
+sn_files '<!doctype html>
+<body>
+<p style="color: #fff">안녕</p>
+<p>둘</p>
+</body>' '<!doctype html>
+<body>
+<p style="color: #fff; margin: 4px">반가워</p>
+<p>둘</p>
+<img src="https://x.example/a.png">
+</body>'
+printf '%s\n%s\n%s\n%s\n' "$SNH" "token-color $SN/c/home.html:3 <p style=\"color: #fff; margin: 4px\">반가워</p>" "token-space $SN/c/home.html:3 <p style=\"color: #fff; margin: 4px\">반가워</p>" "external-ref $SN/c/home.html:5 <img src=\"https://x.example/a.png\">" > "$SN/other.c"
+rc=$(snew "$SN/otherrule.out" "$SN/word.b" "$SN/other.c" "$SN/b" "$SN/c")
+if [ "$rc" = 0 ] && [ "$(grep -c . "$SN/otherrule.out")" = 2 ] && grep -q '^token-space ' "$SN/otherrule.out" && grep -q '^external-ref ' "$SN/otherrule.out"; then
+  pass "scan-new: 바꾼 줄의 다른 규칙 새 발견과 삽입된 줄의 발견은 나온다"
+else
+  fail "scan-new 다른 규칙·삽입: rc=$rc $(cat "$SN/otherrule.out")"
+fi
+
+# A baseline finding inside a hunk whose key reappears outside every hunk.
+sn_files '<style>
+p { color: var(--zz); }
+.a { margin: 0; }
+p { color: var(--zz); }
+</style>' '<style>
+p { font-weight: 700; }
+.a { margin: 0; }
+p { color: var(--zz); }
+</style>'
+printf '%s\n%s\n' "$SNH" "token-undefined $SN/b/home.html:2 p { color: var(--zz); }" > "$SN/move.b"
+printf '%s\n%s\n' "$SNH" "token-undefined $SN/c/home.html:4 p { color: var(--zz); }" > "$SN/move.c"
+rc=$(snew "$SN/move.out" "$SN/move.b" "$SN/move.c" "$SN/b" "$SN/c")
+[ "$rc" = 0 ] && [ ! -s "$SN/move.out" ] && pass "scan-new: 덩어리 밖으로 옮겨진 같은 열쇠의 발견은 나오지 않는다" || fail "scan-new 덩어리 밖 이동: rc=$rc $(cat "$SN/move.out")"
+
+# The same-condition case: a candidate no edit pair touched, measured by the
+# round's own procedure — screens copied under their original names into a
+# baseline and a candidate directory beside their asset files, one screen
+# from a regeneration copy `<s>.<screen file name>`, both sides scanned with
+# the same tokens file — has no new machine finding.
+SC="$T/samecond"
+mkdir -p "$SC/docs/visual" "$SC/run/visual-migration" "$SC/round/base" "$SC/round/cand"
+cp "$AD/docs-x.asset-home-1.svg" "$SC/docs/visual/docs-x.asset-home-1.svg"
+asset_screen "$SC/docs/visual/docs-x.home.html" "$SC/docs/visual/docs-x.asset-home-1.svg"
+tok_screen "$SC/run/visual-migration/S2.docs-x.list.html" "$TOK" changed
+for d in base cand; do
+  cp "$SC/docs/visual/docs-x.home.html" "$SC/docs/visual/docs-x.asset-home-1.svg" "$SC/round/$d/"
+  cp "$SC/run/visual-migration/S2.docs-x.list.html" "$SC/round/$d/docs-x.list.html"
+done
+rcb=$(run_scan "$SC/base.scan" "$SC/round/base/docs-x.home.html" "$SC/round/base/docs-x.list.html" --tokens "$TOK")
+rcc=$(run_scan "$SC/cand.scan" "$SC/round/cand/docs-x.home.html" "$SC/round/cand/docs-x.list.html" --tokens "$TOK")
+rc=$(snew "$SC/new.out" "$SC/base.scan" "$SC/cand.scan" "$SC/round/base" "$SC/round/cand")
+if [ "$rcb" = 1 ] && [ "$rcc" = 1 ] && grep -q '^token-block ' "$SC/base.scan" && grep -q '^external-ref ' "$SC/base.scan" \
+   && ! grep -q '^asset-region ' "$SC/base.scan" && [ "$rc" = 0 ] && [ ! -s "$SC/new.out" ]; then
+  pass "scan-new: 편집 쌍이 없는 후보를 회차 절차대로 측정하면 새 기계 발견이 0건이다"
+else
+  fail "scan-new 같은 조건: base=$rcb cand=$rcc new=$rc $(cat "$SC/new.out") | $(cat "$SC/base.scan" "$SC/new.out.err" 2>/dev/null)"
+fi
+
 echo
 echo "passed=${passed} failures=${failures}"
 [ "$failures" = 0 ] || exit 1

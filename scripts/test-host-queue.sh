@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Test driver for the host queue: plugins/cc-cmds/hostq/classify.sh,
-# hostq.sh, the two runner hooks and install-runner-hooks.sh.
+# hostq.sh, the two runner hooks, install-runner-hooks.sh and the session hook
+# plugins/cc-cmds/hooks/hostq-pretool.sh. The unattended path through the gate
+# is asserted by the gate's own suite, section 83q.
 #
 # Every case runs against a store of its own under a temporary directory, with
 # HOME and the XDG directories moved there too, so no queue, setting or runner
@@ -155,6 +157,13 @@ cls_case "command line: a build, then a device" "queued *|make%20build device:an
 cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
 cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
 cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
+cls_case "a subshell's last word ends at its )" "queued *|npm%20test -" "(cd web && npm test)"
+cls_case "a word that opened ( keeps its )" "pass" 'echo $(make test)'
+cls_case "adb logcat observes, holds no device" "pass" "adb -s emu1 logcat -v time"
+cls_case "adb shell screenrecord observes" "pass" "adb -s emu1 shell screenrecord /sdcard/a.mp4"
+cls_case "adb exec-out screenrecord observes" "pass" "adb exec-out screenrecord --output-format=h264 -"
+cls_case "adb shell am start holds the device" "queued * device:android:emu1" "adb -s emu1 shell am start x"
+cls_case "simctl io observes" "pass" "xcrun simctl io booted recordVideo a.mp4"
 
 decl="$work/repo"
 mkdir -p "$decl/.git" "$decl/sub"
@@ -648,6 +657,120 @@ rm -f "$work/busy"
 out=$(inst --uninstall 2>&1)
 rc=$?
 [[ "$rc" == 0 && ! -e "$d" ]] && ok "install: run again once that runner is down, the copy is removed" || bad "install: run again once that runner is down, the copy is removed" "rc=$rc $out"
+
+# --- the session hook ------------------------------------------------------------------
+# Each case feeds hooks/hostq-pretool.sh one Bash tool payload and checks its
+# exit code and output. The commands are data, never run. The payload's cwd is
+# a directory with a `.git` of its own, so no `.cc-hostq` of this repository
+# is read.
+
+hook_sh="$repo_root/plugins/cc-cmds/hooks/hostq-pretool.sh"
+hroot="$repo_root/plugins/cc-cmds"
+hrepo="$work/hrepo"
+mkdir -p "$hrepo/.git"
+hq_w="bash \"$hroot/hostq/hostq.sh\" run --"
+hkstore="$work/hkq"
+
+# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>]: one hook
+# input; `-` leaves that key out of tool_input.
+payload() {
+  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "$hrepo" '
+    {tool_name: "Bash", cwd: $d,
+     tool_input: ({command: $c}
+       + (if $bg == "-" then {} else {run_in_background: ($bg == "true")} end)
+       + (if $t == "-" then {} else {timeout: ($t | tonumber)} end))}
+    + (if $a == "" then {} else {agent_id: $a} end)'
+}
+
+# run_case <name> <want: deny|empty> <fixed string the deny reason holds, or ""> <payload> [<run id>]
+run_case() {
+  local name=$1 want=$2 pat=$3 in=$4 run_id=${5:-} rc=0 out dec reason
+  printf '%s' "$in" > "$work/hk-in.json"
+  CC_HOSTQ_DIR="$hkstore" CLAUDE_PLUGIN_ROOT="$hroot" CC_PIPELINE_RUN_ID="$run_id" \
+    bash "$hook_sh" < "$work/hk-in.json" > "$work/hk-out" 2> "$work/hk-err" || rc=$?
+  out=$(cat "$work/hk-out")
+  if [[ "$rc" != 0 ]]; then bad "hook: $name" "exit $rc"; return; fi
+  if [[ "$want" == empty ]]; then
+    if [[ -z "$out" ]]; then ok "hook: $name"; else bad "hook: $name" "want empty output, got: $out"; fi
+    return
+  fi
+  dec=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null)
+  reason=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null)
+  if [[ "$dec" == deny && "$reason" == *"$pat"* ]]; then ok "hook: $name"; else bad "hook: $name" "got: $out"; fi
+}
+hklog() { cat "$hkstore/hook.log" 2>/dev/null; }
+
+mkdir -p "$hkstore"
+run_case "감싸지 않은 make test 는 고친 명령과 함께 거부한다" deny \
+  "cd sub && FOO=1 $hq_w make test > log 2>&1" "$(payload 'cd sub && FOO=1 make test > log 2>&1' true 7200000)"
+run_case "거부 이유가 백그라운드와 timeout 7200000 을 함께 안내한다" deny \
+  '`run_in_background` 를 참으로, `timeout` 을 7200000 으로' "$(payload 'make test' true 7200000)"
+run_case "두 큐 대상 조각은 그 자리에서 각각 감싼다" deny \
+  "$hq_w npm test; echo ok | $hq_w go test ./..." "$(payload 'npm test; echo ok | go test ./...' true 7200000)"
+run_case "bash -c 안에서 찾은 조각은 bash -c 원문 전체를 감싼다" deny \
+  "$hq_w bash -c \"make test\"" "$(payload 'bash -c "make test"' true 7200000)"
+# fix_case <name> <command> <want>: the deny reason gives exactly <want>, which
+# bash can parse and the hook lets through when it is called again.
+fix_case() {
+  local name=$1 want=$3
+  run_case "$name" deny "다시 부르십시오: $want — " "$(payload "$2" true 7200000)"
+  if bash -n -c "$want" 2> "$work/hk-err"; then ok "hook: $name — 구문이 맞다"; else bad "hook: $name — 구문이 맞다" "$(cat "$work/hk-err")"; fi
+  run_case "$name — 다시 부르면 들인다" empty "" "$(payload "$want" true 7200000)"
+}
+fix_case "앞 조각에 같은 글자가 있어도 큐 대상 조각만 감싼다" 'cmake .. && make' "cmake .. && $hq_w make"
+fix_case "주석과 here-doc 본문의 같은 글자는 바꾸지 않는다" \
+  $'# make test\ncat <<E > f\nmake test\nE\nmake test' $'# make test\ncat <<E > f\nmake test\nE\n'"$hq_w make test"
+fix_case "한글이 앞에 있어도 조각의 자리가 맞다" "echo '빌드 make' && make test" "echo '빌드 make' && $hq_w make test"
+fix_case "따옴표 값의 대입은 bash 앞에 남는다" \
+  'NODE_OPTIONS="--max-old-space-size=4096 --x" npm test' "NODE_OPTIONS=\"--max-old-space-size=4096 --x\" $hq_w npm test"
+fix_case "변수·치환·백슬래시 값의 대입은 bash 앞에 남는다" \
+  'A=$HOME B=$(echo a b) C=`echo c d` D=a\ b make test' "A=\$HOME B=\$(echo a b) C=\`echo c d\` D=a\\ b $hq_w make test"
+fix_case "반복문의 do 는 bash 앞에 남는다" \
+  'for i in 1 2 3; do make test; done' "for i in 1 2 3; do $hq_w make test; done"
+fix_case "조건문의 키워드는 bash 앞에 남는다" \
+  'if ! make test; then make build; else { npm test; }; fi' "if ! $hq_w make test; then $hq_w make build; else { $hq_w npm test; }; fi"
+fix_case "time 과 그 뒤의 대입은 bash 앞에 남는다" 'time -p FOO=1 make test' "time -p FOO=1 $hq_w make test"
+fix_case "command 와 exec 는 bash 앞에 남는다" \
+  'command make test && exec -a x make build' "command $hq_w make test && exec -a x $hq_w make build"
+fix_case "앞말에 붙은 리다이렉션은 띄어서 감싼다" \
+  'FOO=1>log make test; B=a\ >log make test; if>log make build; then exec>log npm test; fi' \
+  "FOO=1 $hq_w >log make test; B=a\\  $hq_w >log make test; if $hq_w >log make build; then exec $hq_w >log npm test; fi"
+fix_case "괄호로 묶은 조각도 괄호 안에서 감싼다" '(cd web && npm test)' "(cd web && $hq_w npm test)"
+fix_case "기기 로그를 켠 채 같은 기기를 조작하면 조작만 감싼다" \
+  'adb -s emu1 logcat > d.log & adb -s emu1 shell am start x; kill %1' \
+  "adb -s emu1 logcat > d.log & $hq_w adb -s emu1 shell am start x; kill %1"
+fix_case "env 와 timeout 은 큐 안에서 돈다" 'FOO=1 env BAR=2 timeout 60 make test' "FOO=1 $hq_w env BAR=2 timeout 60 make test"
+run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
+  '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
+if [[ "$(cat "$work/hk-out")" != *run_in_background* ]]; then ok "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다"; else bad "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"; fi
+run_case "감싼 백그라운드 호출은 들인다" empty "" "$(payload "$hq_w make test" true 7200000)"
+run_case "감싼 전면 호출은 두 값을 함께 안내하며 거부한다" deny \
+  '`run_in_background` 를 참으로, `timeout` 을 7200000 으로' "$(payload "$hq_w make test" false 600000)"
+run_case "감싼 백그라운드 호출도 timeout 이 7200000 이 아니면 거부한다" deny \
+  '7200000' "$(payload "$hq_w make test" true 600000)"
+run_case "하위 에이전트의 감싼 전면 호출은 들인다" empty "" "$(payload "$hq_w make test" false 600000 agent-1)"
+run_case "큐 대상 argv 의 게이트 exec 는 감싼 조각이다" deny \
+  '7200000' "$(payload "bash /p/orchestrator/gate.sh exec --manifest m -- make test" false 120000)"
+run_case "큐 대상 argv 의 백그라운드 게이트 exec 는 들인다" empty "" \
+  "$(payload "bash /p/orchestrator/gate.sh exec --manifest m -- make test" true 7200000)"
+run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
+run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
+: > "$hkstore/hook.log"
+run_case "키가 없으면 그 키의 검사만 건너뛴다" empty "" "$(payload "$hq_w make test")"
+[[ "$(hklog)" == *"run_in_background 키 없음"* && "$(hklog)" == *"timeout 키 없음"* ]] \
+  && ok "hook: 없는 키마다 hook.log 에 한 줄을 남긴다" || bad "hook: 없는 키마다 hook.log 에 한 줄을 남긴다" "$(hklog)"
+run_case "timeout 키만 있어도 그 값은 검사한다" deny '7200000' "$(payload "$hq_w make test" - 600000)"
+: > "$hkstore/hook.log"
+run_case "나눌 수 없는 명령은 들인다" empty "" "$(payload 'make test "x' false 120000)"
+[[ "$(hklog)" == *"나눌 수 없는 명령"* ]] && ok "hook: 나눌 수 없는 명령은 hook.log 에 남는다" || bad "hook: 나눌 수 없는 명령은 hook.log 에 남는다" "$(hklog)"
+[[ ! -e "$hkstore/bypass.log" ]] && ok "hook: 훅은 bypass.log 에 쓰지 않는다" || bad "hook: 훅은 bypass.log 에 쓰지 않는다"
+head -c 1048577 /dev/zero | tr '\0' 'x' > "$hkstore/hook.log"
+run_case "1 MiB 를 넘은 hook.log 는 돌린 뒤 덧붙인다" empty "" "$(payload "$hq_w make test")"
+[[ -f "$hkstore/hook.log.1" && "$(wc -c < "$hkstore/hook.log" | tr -d ' ')" -lt 1000 ]] \
+  && ok "hook: hook.log.1 로 이름을 바꾸고 새 파일에 쓴다" || bad "hook: hook.log.1 로 이름을 바꾸고 새 파일에 쓴다"
+rm -rf "$hkstore"
+run_case "저장소가 없으면 hook.log 를 만들지 않는다" empty "" "$(payload "$hq_w make test")"
+[[ ! -e "$hkstore" ]] && ok "hook: 저장소 디렉터리를 만들지 않는다" || bad "hook: 저장소 디렉터리를 만들지 않는다"
 
 echo "test-host-queue: $passed passed, $failures failed"
 [[ "$failures" == 0 ]]

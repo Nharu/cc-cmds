@@ -214,6 +214,8 @@ check-cheap:
 #   CC_TEST_SLOTS_DIR       where the slots live (default
 #                           $XDG_STATE_HOME/cc-cmds/test-slots, else
 #                           ~/.local/state/cc-cmds/test-slots)
+#   CHECK_PUSH_SATURATION_PERMILLE  saturation threshold, load1 per core in
+#                           permille (default 1500)
 # CHECK_PUSH_JOBS reaches check-push.sh the way CHECK_PUSH_SECTIONS does, as a
 # command-line variable or from the environment; the recipe stays as it is.
 # An unattended run whose head changed plugins/cc-cmds/orchestrator/gate.sh
@@ -240,7 +242,21 @@ check-cheap:
 # the REST goals for the head, and the change holds neither the goal's entry
 # script nor its direct targets nor the list: each gets a `check-push: CI 몫 —
 # <goal>` line and joins `CI몫=` in the stamp. 로컬에서 돌리려면
-# `CHECK_PUSH_GOALS` 로 지명한다. check-items leaves nothing to CI.
+# `CHECK_PUSH_GOALS` 로 지명한다. check-items leaves no derived goal to CI;
+# only the saturation rule below reaches it.
+#
+# On a saturated host (load1 per core in permille at or above
+# CHECK_PUSH_SATURATION_PERMILLE, measured once as the orchestrator's fleet
+# sample does) an unattended check-push and check-items leave the sections
+# CHECK_PUSH_SECTIONS names and the run/ goals CHECK_PUSH_GOALS names to the
+# pull request's CI when the base branch requires the check that runs them
+# (gate-required; notify-macos-required too for a section of
+# print-darwin-gate-sections; lint-required for a goal) and that CI runs them
+# for this head, judged on the merge of the head into the base as CI does; a
+# merge that conflicts has no CI run and leaves nothing. A reusable pass comes
+# first, and lint, readme and check-cheap always run here. Each such item gets a
+# `check-push: CI 몫(포화) — <item>` line; the stamp keeps `포화=` and `CI몫절=`,
+# and check-push-verify names them and passes.
 #
 # The sections and goals that failed last in this worktree start first in the
 # next check-push or check-items of it.
@@ -1019,6 +1035,10 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 the lock but passes no transition argument, so
 #                                 it skips that body too. 31ai runs a real
 #                                 `close`, which is how the guard gets reached.
+#   test-gate.sh, section 118m    the process count of every resident unit
+#                                 against its bound. The baseline is measured
+#                                 on darwin under bash 3.2, and the count's
+#                                 suite asserts nothing on another host.
 #   test-gate.sh, section 84      gate_metrics_timed in a detached child under
 #                                 Apple make 3.81, which waits for anything
 #                                 the call leaves holding its jobserver pipe.
@@ -1034,9 +1054,14 @@ test-darwin: test-active-notify test-orchestrator \
 # stay in those patterns that this list does not run, source or refer to.
 # scripts/lint-macos-keepset-paths.sh checks both directions, and
 # `scripts/ci-paths.sh check` holds the workflow's push paths to the same list.
-DARWIN_GATE_SECTIONS := 18,31ai,84
+DARWIN_GATE_SECTIONS := 18,31ai,84,118m
 
-.PHONY: run-gate-darwin-sections run-test-run-part1 run-test-run-part2
+.PHONY: run-gate-darwin-sections run-test-run-part1 run-test-run-part2 print-darwin-gate-sections
+
+# The list above on one line, read by check-push to tell which sections the
+# macOS workflow runs.
+print-darwin-gate-sections:
+	@echo $(DARWIN_GATE_SECTIONS)
 
 run-gate-darwin-sections:
 	bash scripts/suite-guard.sh scripts/test-gate.sh --sections $(DARWIN_GATE_SECTIONS)

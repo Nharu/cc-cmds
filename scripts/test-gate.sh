@@ -2554,6 +2554,13 @@ trap 'eval "$CANON_REAP"; rm -rf "$WORK_ROOT"' EXIT
 FXREPORT="$WORK/fixture-review.md"
 printf '# 픽스처 리뷰 리포트\n\n- **발견 요약**: P0 0건 | P1 0건\n' > "$FXREPORT"
 export XDG_STATE_HOME="$WORK/state"
+# The gate runs a test or build act through the host queue, so every fixture
+# `exec` of such an argv queues in a store of this run rather than the host's,
+# and a lease the caller ran this suite under is not passed on: a fixture's
+# run is then nested only when the queue itself finds a live lease of an
+# ancestor in this store.
+export CC_HOSTQ_DIR="$WORK/host-queue"
+unset CC_HOSTQ_LEASE
 # The attention spool root points at a path under the work directory that is
 # never created, so the attention tap writes nothing from this suite and never
 # reaches the account spool. Every gate run below inherits it.
@@ -42582,6 +42589,354 @@ cap_gate "$CLQ_SHIFT" "$CLQ_RID#1" act --manifest "$CAP_NM" --kind propose-done 
 check "34q: 모든 절이 정산된 뒤 propose-done 이 받아들여진다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
 
+# --- 34qp. park 귀결 — 사람이 고른 park 가 질문이 이름 댄 종료 절을 정산한다 ---
+# --- section: 34qp | group: cone | covers: act, snapshot, shift-halt, halt-answer, park-consequence, gate_halt_answer_consumer, gate_halt_answer_is_park | anchors: 34qp: 귀결 절을 단 도달 거부 기록이 park 귀결 절 줄을 싣는다, 34qp: 사람의 세그먼트 park 답이 귀결 절=C1,C2 를 싣는다, 34qp: park 귀결 을 인용한 C1 의 불가능 정산이 선다, 34qp: park-consequence 행이 park 라벨=세그먼트 park 를 싣는다, 34qp: 귀결 절을 담으면 상한을 넘는 답은 귀결 절 없이 쓰인다 ---
+#
+# A PARK A PERSON CHOOSES SETTLES THE CLAUSES ITS QUESTION NAMED. A shift's
+# record at a park site carries `귀결 절` in its body; a stage's record gets a
+# `park 귀결` row from the shift. A person's park answer to either stamps the
+# list as `귀결 절` on the `중단 답` row, and once the segment's park row stands
+# each listed clause is settled `불가능` citing that answer line — and no
+# evidence request asks about it again while that decision is open or stands.
+PCQ_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+PCQ_RID=RPCQ1
+cap_fx_new "$PCQ_RID"
+mkdir -p "$CAP_DIR/halt/shift"
+sed -i.bak '/^\*\*구속 다이제스트\*\*/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+sed -i.bak '/^- `종료 절` /d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+for pcq_c in C1 C2 C3 C4 C5 C7 C8 C10; do
+  printf -- '- `종료 절` | id=%s | 문면=절 %s\n' "$pcq_c" "$pcq_c" >> "$CAP_NM"
+done
+printf -- '- `종료 절` | id=C6 | 문면=절 C6 | 근거 시점=종단 뒤\n' >> "$CAP_NM"
+# Long ids, so a consequence list can fill a `park 귀결` row up to the cap.
+PCQ_PAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+pcq_i=1
+while [ "$pcq_i" -le 25 ]; do
+  printf -- '- `종료 절` | id=P%02d_%s | 문면=긴 id 의 절\n' "$pcq_i" "$PCQ_PAD" >> "$CAP_NM"
+  pcq_i=$((pcq_i + 1))
+done
+PCQ_SEAT="6e6e6e6e-7777-2222-3333-444444444444"
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$PCQ_SEAT.jsonl"
+cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment A \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
+         --rationale x -- 워크트리="$CONE_C" 상태=실행중 선행=없음
+pcq_s0=$rc
+cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind router-shift --target infra \
+         --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
+         --rationale "픽스처 — 교대 기동" \
+         -- 상한 -p "/cc-cmds:autopilot-router-shift $CAP_NM"
+check "34qp: 픽스처의 세그먼트 행과 교대 기동이 섰다" "$pcq_s0/$rc" "0/0"
+PCQ_SHIFT=$(row_field "$(cap_rows '교대 기동' | tail -1)" '세션 id')
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$PCQ_SHIFT.jsonl"
+hw_row segment 교대=0 id=B "워크트리=$CONE_D" 상태=머지됨 선행=없음
+for pcq_s in D E H S T U N V W X Y RX5 LC F G; do
+  hw_row segment 교대=0 "id=$pcq_s" "워크트리=$CONE_C" 상태=실행중 선행=없음
+done
+pcq_halt() {  # pcq_halt <세그먼트> <자리> [argv…] — the shift's stop
+  local s="$1" site="$2"; shift 2
+  cap_gate "$PCQ_SHIFT" "$PCQ_RID#1" act --manifest "$CAP_NM" --kind shift-halt --target infra --segment "$s" \
+           --site "$site" --cutpoint 커밋 --surface 읽기 \
+           --snapshot-digest "$(cap_H "$PCQ_SHIFT" "$PCQ_RID#1")" --rationale "픽스처 — 교대 정지" -- "$@"
+}
+pcq_ask() {  # pcq_ask <절> — the shift's evidence request for that clause
+  pcq_halt - '종료 절 근거' "절=$1" "질문=$1 의 실측을 돌려 결과를 남기는가?" '관측=그 실측은 이 런의 읽기로 만들 수 없다'
+}
+pcq_pc() {  # pcq_pc <세그먼트> <기록> <절 목록> — the shift's park-consequence
+  cap_gate "$PCQ_SHIFT" "$PCQ_RID#1" act --manifest "$CAP_NM" --kind park-consequence --target infra --segment "$1" \
+           --cutpoint 커밋 --surface 읽기 \
+           --snapshot-digest "$(cap_H "$PCQ_SHIFT" "$PCQ_RID#1")" --rationale "픽스처 — park 귀결" \
+           -- "중단 기록=$2" "절=$3"
+}
+pcq_ans() {  # pcq_ans <세그먼트> <기록> <선택지> — a person's answer at the seat
+  cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment "$1" \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
+           --rationale "픽스처 — 사람의 답" \
+           -- "중단 기록=$2" "선택지=$3" '답한 주체=사람' '근거=사람이 고름'
+}
+pcq_settle() {  # pcq_settle <절> <근거> — the shift's `불가능` settlement
+  cap_gate "$PCQ_SHIFT" "$PCQ_RID#1" act --manifest "$CAP_NM" --kind clause --target infra \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SHIFT" "$PCQ_RID#1")" \
+           --rationale "픽스처 — 절 정산" -- "id=$1" 상태=불가능 "근거=$2"
+}
+pcq_n() { { cap_rows "$1" | grep -c . || true; } | tr -d ' '; }
+pcq_last_ans() { cap_rows '중단 답' | tail -1; }
+pcq_ans_line() { grep -n '^- `중단 답` ' "$CAP_LEDGER" | tail -1 | cut -d: -f1; }
+pcq_pcj() {  # pcq_pcj <절> — that clause's `park 귀결` in clauses[], compact
+  cap_snap "$PCQ_SEAT" '' | jq -c --arg i "$1" '[.clauses[] | select(.id == $i) | .["park 귀결"]] | first'
+}
+pcq_has() { [ -e "$1" ] && printf yes || printf no; }
+pcq_rec() {  # pcq_rec <파일> <stage> <스킬> <스텝> [줄…] — a stage's record; the lines go before the fence
+  local f="$1" st="$2" sk="$3" step="$4"; shift 4
+  { printf '<!-- cc-pipeline-halt v1; writer=%s; reader=orchestrator; stage=%s; run=%s -->\n' "$sk" "$st" "$PCQ_RID"
+    printf '**중단 시각**: 2026-12-08T00:00:00Z\n**스킬**: %s\n**스텝**: %s\n**분류**: gate-unanswerable\n' "$sk" "$step"
+    printf '**질문 문면**: 이 세그먼트를 어떻게 할까요?\n**관측 상세**: 픽스처의 관측\n'
+    [ "$#" = 0 ] || printf '%s\n' "$@"
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$f"
+}
+pcq_sr() {  # pcq_sr <키> — the key's settled implement attempt that halted
+  printf -- '- `stage-result` | 교대=0 | 세그먼트=%s | 스테이지=%s | 종류=implement | 실행 버전=1 | 세션 id=s-%s-1 | 종단 부류=의도된 park | prev=x\n' \
+    "$1" "$1" "$1" >> "$CAP_LEDGER"
+}
+PCQ_OPTS=('**선택지**:' '- `구현 재파견` — 같은 계획으로 구현 스테이지를 다시 보냅니다' \
+  '- `세그먼트 park` — 이 세그먼트를 이 런에서 내려놓습니다')
+
+# 1. A shift's record at `도달 거부` with `귀결 절=C1,C2`: the record says so in a
+# body line, in the park option and in its risk; one `park 귀결` row binds the
+# record's bytes. Until a person answers, C1 is not asked about.
+pcq_p0=$(pcq_n 'park 귀결')
+pcq_halt A '도달 거부' '귀결 절=C1,C2' '질문=이 런이 그 행위가 닿는 곳에 닿아도 되는가?' \
+  '관측=게이트가 도달 칸에서 park 했다'
+check "34qp: 귀결 절을 단 도달 거부의 shift-halt 가 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qp: %s\n' "$msg"
+PCQ_RA="$CAP_DIR/halt/shift/A#1.md"
+check "34qp: 귀결 절을 단 도달 거부 기록이 park 귀결 절 줄을 싣는다" \
+  "$(grep -c '^\*\*park 귀결 절\*\*: C1, C2$' "$PCQ_RA")" "1"
+check "34qp: 그 기록의 세그먼트 park 선택지 끝에 고정 문장이 붙는다" \
+  "$(grep -c '^- `세그먼트 park` — .*이 답은 종료 절 C1·C2 을 이 답을 근거로 불가능으로 정산하는 데까지 동의한다 — 런은 무효화로 끝난다$' "$PCQ_RA")" "1"
+check "34qp: 재시도 선택지에는 고정 문장이 붙지 않는다" "$(grep -c '^- `재시도` — .*이 답은 종료 절' "$PCQ_RA")" "0"
+check "34qp: 그 기록의 park 리스크가 귀결과 런 무효화를 말한다" \
+  "$(grep -c '이 답으로 종료 절 C1·C2 도 불가능으로 정산되어 런이 무효화로 끝납니다' "$PCQ_RA")" "1"
+pcq_pr=$(cap_rows 'park 귀결' | tail -1)
+check "34qp: park 귀결 행 하나가 기록·다이제스트·절을 싣는다" \
+  "$(pcq_n 'park 귀결')|$(row_field "$pcq_pr" '중단 기록')|$(row_field "$pcq_pr" '기록 다이제스트')|$(row_field "$pcq_pr" '절')|$(row_field "$pcq_pr" 'park 라벨')" \
+  "$((pcq_p0 + 1))|$PCQ_RA|$(shasum -a 256 "$PCQ_RA" | cut -d' ' -f1)|C1,C2|"
+pcq_b1=$(pcq_n blocked)
+pcq_ask C1
+check "34qp: 답 전의 C1 근거 요청은 exit 3 이고 기록을 쓰지 않는다" \
+  "$rc/$(pcq_n blocked)/$(pcq_has "$CAP_DIR/halt/shift/clause-C1#1.md")" "3/$pcq_b1/no"
+
+# 2. A person's `세그먼트 park` carries the list. Before the park row C1 is still
+# not asked about and its snapshot value is null; after it, C1 and C2 name the
+# answer line and C3 stays null.
+pcq_ans A "$PCQ_RA" '세그먼트 park'
+pcq_la=$(pcq_ans_line)
+check "34qp: 사람의 세그먼트 park 답이 귀결 절=C1,C2 를 싣는다" "$rc/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/C1,C2"
+pcq_ask C1
+check "34qp: 답 뒤 park 행 전의 C1 근거 요청은 exit 3 이다" "$rc/$(pcq_n blocked)" "3/$pcq_b1"
+check "34qp: park 행 전의 clauses[] park 귀결 은 null 이다" "$(pcq_pcj C1)" "null"
+cap_gate "$PCQ_SHIFT" "$PCQ_RID#1" act --manifest "$CAP_NM" --kind segment --target infra --segment A \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SHIFT" "$PCQ_RID#1")" \
+         --rationale "픽스처 — park 집행" -- 상태=park "워크트리=$CONE_C" 선행=없음
+check "34qp: 교대가 세그먼트 A 의 park 행을 쓴다" "$rc" "0"
+check "34qp: park 행 뒤 C1·C2 의 park 귀결 은 그 답 줄이고 C3 은 null 이다" \
+  "$(pcq_pcj C1)|$(pcq_pcj C2)|$(pcq_pcj C3)" \
+  "{\"답 줄\":$pcq_la,\"세그먼트\":\"A\"}|{\"답 줄\":$pcq_la,\"세그먼트\":\"A\"}|null"
+
+# 3. The park stands: C1 is refused toward the settlement's form, C3 is asked.
+pcq_ask C1
+check "34qp: park 귀결 이 선 C1 의 근거 요청은 exit 3 이다" "$rc/$(pcq_n blocked)" "3/$pcq_b1"
+check "34qp: 그 거절은 park 귀결 정산 형태를 가리킨다" \
+  "$(case "$msg" in (*"park 귀결 — 중단 답 줄 $pcq_la"*) printf yes ;; (*) printf no ;; esac)" "yes"
+pcq_ask C3
+check "34qp: 귀결 밖의 C3 근거 요청은 기록을 쓴다" "$rc/$(pcq_has "$CAP_DIR/halt/shift/clause-C3#1.md")" "0/yes"
+
+# 4 and 7. The settlement citing the answer line holds for the listed clauses
+# only, and only while the segment's last row is the park. C2's execution
+# failed before; that does not keep it from the same settlement.
+hw_row '종료 절 실행' 교대=1 절=C2 '명령=bash probe.sh' '종료 코드=1' '요지=실패' \
+  "출력=$CAP_DIR/pcq-probe.out" '출력 sha256=0' '시작 앵커=pcq-probe'
+pcq_settle C1 "park 귀결 — 중단 답 줄 $pcq_la"
+check "34qp: park 귀결 을 인용한 C1 의 불가능 정산이 선다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qp: %s\n' "$msg"
+pcq_settle C3 "park 귀결 — 중단 답 줄 $pcq_la"
+check "34qp: 귀결 밖의 C3 을 같은 근거로 정산하면 exit 3 이다" "$rc" "3"
+hw_row segment 교대=1 id=A "워크트리=$CONE_C" 상태=실행중 선행=없음
+check "34qp: A 의 마지막 행이 park 가 아니면 C2 의 park 귀결 은 null 이다" "$(pcq_pcj C2)" "null"
+pcq_settle C2 "park 귀결 — 중단 답 줄 $pcq_la"
+check "34qp: park 가 풀린 동안 C2 의 park 귀결 정산은 exit 3 이다" "$rc" "3"
+hw_row segment 교대=1 id=A "워크트리=$CONE_C" 상태=park 선행=없음
+pcq_settle C2 "park 귀결 — 중단 답 줄 $pcq_la"
+check "34qp: 실행이 실패로 남은 C2 도 다시 선 park 위에서 정산된다" "$rc" "0"
+
+# 5. A stage's record: the shift's `park-consequence` names the one park label;
+# a person's park answer after the row carries the list, one before it does not.
+PCQ_RT="$CAP_DIR/halt/T#1.md"
+pcq_rec "$PCQ_RT" 'T#1' implement-unattended 'Step 3 — 픽스처의 정지' "${PCQ_OPTS[@]}"
+pcq_sr T
+pcq_ans T "$PCQ_RT" '세그먼트 park'
+check "34qp: park-consequence 전에 쓴 사람의 park 답은 귀결 절을 싣지 않는다" \
+  "$rc/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/"
+pcq_p1=$(pcq_n 'park 귀결')
+pcq_pc T "$PCQ_RT" C4
+check "34qp: 답이 이미 선 기록의 park-consequence 는 exit 3 이다" "$rc/$(pcq_n 'park 귀결')" "3/$pcq_p1"
+PCQ_RS="$CAP_DIR/halt/S#1.md"
+pcq_rec "$PCQ_RS" 'S#1' implement-unattended 'Step 3 — 픽스처의 정지' "${PCQ_OPTS[@]}"
+pcq_sr S
+pcq_pc S "$PCQ_RS" C4
+pcq_pr=$(cap_rows 'park 귀결' | tail -1)
+check "34qp: park-consequence 행이 park 라벨=세그먼트 park 를 싣는다" \
+  "$rc|$(row_field "$pcq_pr" '중단 기록')|$(row_field "$pcq_pr" '기록 다이제스트')|$(row_field "$pcq_pr" '절')|$(row_field "$pcq_pr" 'park 라벨')" \
+  "0|$PCQ_RS|$(shasum -a 256 "$PCQ_RS" | cut -d' ' -f1)|C4|세그먼트 park"
+[ "$rc" = "0" ] || printf '  34qp: %s\n' "$msg"
+pcq_ask C4
+check "34qp: 답을 기다리는 park 귀결 행의 절 근거 요청은 exit 3 이다" "$rc" "3"
+pcq_p1=$(pcq_n 'park 귀결')
+pcq_pc S "$PCQ_RS" C4
+check "34qp: 같은 기록의 두 번째 park-consequence 는 exit 3 이다" "$rc/$(pcq_n 'park 귀결')" "3/$pcq_p1"
+pcq_ans S "$PCQ_RS" '세그먼트 park'
+check "34qp: park-consequence 뒤의 사람 park 답은 귀결 절=C4 를 싣는다" \
+  "$rc/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/C4"
+
+# 6. What is refused writes neither a record nor a row.
+pcq_b2=$(pcq_n blocked); pcq_p2=$(pcq_n 'park 귀결')
+pcq_none() {  # pcq_none <이름> <기대 코드> — the code, no new row of either series, no record of D or B
+  check "34qp: $1 은 $2 로 거절된다" "$rc" "$2"
+  check "34qp: $1 의 거절은 기록도 행도 남기지 않는다" \
+    "$(pcq_n blocked)/$(pcq_n 'park 귀결')/$(pcq_has "$CAP_DIR/halt/shift/D#1.md")/$(pcq_has "$CAP_DIR/halt/shift/B#1.md")" \
+    "$pcq_b2/$pcq_p2/no/no"
+}
+pcq_dq() {  # pcq_dq <세그먼트> <자리> <귀결 절> — a park-site stop with that list
+  pcq_halt "$1" "$2" "귀결 절=$3" '질문=이 세그먼트를 어떻게 할까요?' '관측=픽스처의 관측'
+}
+pcq_dq D '도달 거부' C99;   pcq_none "선언 밖 절의 귀결 절" 3
+pcq_dq D '도달 거부' C6;    pcq_none "종단 뒤 절의 귀결 절" 3
+pcq_dq D '도달 거부' C1;    pcq_none "이미 정산된 절의 귀결 절" 3
+hw_row '종료 절' 교대=1 id=C5 상태=보류 근거=픽스처의 보류
+pcq_dq D '도달 거부' C5;    pcq_none "보류 절의 귀결 절" 3
+pcq_dq D '도달 거부' C3;    pcq_none "열린 근거 요청이 있는 절의 귀결 절" 3
+pcq_dq D '도달 거부' 'C7,,C8'; pcq_none "빈 항목이 든 귀결 절" 2
+pcq_dq D '도달 거부' 'C7,C7';  pcq_none "같은 절을 두 번 든 귀결 절" 2
+pcq_halt - '종료 절 근거' 절=C7 '귀결 절=C7' '질문=C7 의 실측을 돌리는가?' '관측=x'
+pcq_none "종료 절 근거 자리의 귀결 절" 2
+pcq_dq D '종료 조건 11 판독 불가' C7; pcq_none "종료 조건 11 판독 불가 자리의 귀결 절" 2
+pcq_dq D '적용 정산' C7;           pcq_none "적용 정산 자리의 귀결 절" 2
+pcq_dq D '들여온 적용 정산' C7;     pcq_none "들여온 적용 정산 자리의 귀결 절" 2
+pcq_dq B '적용 전제 거부' C7;       pcq_none "머지된 세그먼트의 적용 전제 거부 귀결 절" 2
+pcq_dq B '도달 거부' C7;            pcq_none "머지된 세그먼트의 도달 거부 귀결 절" 2
+PCQ_RU="$CAP_DIR/halt/U#1.md"
+pcq_rec "$PCQ_RU" 'U#1' implement-unattended 'Step 3 — 픽스처의 정지' "${PCQ_OPTS[@]}"
+cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind park-consequence --target infra --segment U \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
+         --rationale "픽스처 — 좌석의 park 귀결" -- "중단 기록=$PCQ_RU" 절=C7
+pcq_none "교대가 아닌 호출의 park-consequence" 3
+pcq_pc U "$PCQ_RU" C99;  pcq_none "선언 밖 절을 든 park-consequence" 3
+PCQ_RZ="$CAP_DIR/halt/Z#1.md"
+pcq_rec "$PCQ_RZ" 'Z#1' implement-unattended 'Step 3 — 픽스처의 정지' "${PCQ_OPTS[@]}"
+pcq_pc Z "$PCQ_RZ" C7;   pcq_none "segment 행이 없는 키의 park-consequence" 3
+PCQ_RN="$CAP_DIR/halt/N#1.md"
+pcq_rec "$PCQ_RN" 'N#1' implement-unattended 'Step 3 — 선택지 없는 정지'
+pcq_pc N "$PCQ_RN" C7;   pcq_none "선택지 줄이 없는 스테이지 기록의 park-consequence" 3
+PCQ_RV="$CAP_DIR/halt/V#1.md"
+pcq_rec "$PCQ_RV" 'V#1' implement-unattended 'Step 3 구현 중 반증 — R2 가 반증됐다' \
+  '**선택지**:' '- `구현 수정` — 구현을 고친다' '- `세그먼트 park` — 이 세그먼트를 내려놓습니다'
+pcq_pc V "$PCQ_RV" C7;   pcq_none "구현 중 반증 기록의 park-consequence" 3
+PCQ_RW="$CAP_DIR/halt/W#1.md"
+pcq_rec "$PCQ_RW" 'W#1' implement-unattended 'Step 3 강제 표면 좌석 적용 — 규칙 파일' \
+  '**선택지**:' '- `좌석 적용` — 게이트가 커밋한다' '- `보류` — 적용하지 않는다' '- `세그먼트 park` — 이 세그먼트를 내려놓습니다'
+pcq_pc W "$PCQ_RW" C7;   pcq_none "park 로 소비되는 라벨이 둘인 기록의 park-consequence" 3
+
+# 8. Where the consequence does not ride, and where it still does.
+# The bytes the person answered differ from the bytes the row bound.
+PCQ_RX="$CAP_DIR/halt/X#1.md"
+pcq_rec "$PCQ_RX" 'X#1' implement-unattended 'Step 3 — 픽스처의 정지' "${PCQ_OPTS[@]}"
+pcq_sr X
+pcq_pc X "$PCQ_RX" C7
+pcq_xrc=$rc
+sed -i.bak 's/^\*\*관측 상세\*\*: 픽스처의 관측$/**관측 상세**: 행 뒤에 바뀐 관측/' "$PCQ_RX" && rm -f "$PCQ_RX.bak"
+pcq_ans X "$PCQ_RX" '세그먼트 park'
+check "34qp: 다이제스트가 달라진 기록의 사람 park 답은 귀결 절을 싣지 않는다" \
+  "$pcq_xrc/$rc/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/0/"
+# The seat's answer to a shift record whose park it recommends.
+pcq_halt Y '적용 전제 거부' '귀결 절=C7' '질문=적용 전제를 갖춘 뒤 다시 시도하는가?' \
+  '관측=적용 전제가 없다' '추천=세그먼트 park' '추천 근거=매니페스트 인가:## 인가'
+pcq_yrc=$rc
+PCQ_RY="$CAP_DIR/halt/shift/Y#1.md"
+printf '%s\n' '추천 근거 인용: 픽스처의 인용 (픽스처.md:1)' '되돌리는 법: 다른 선택지로 다시 답한다' > "$CAP_DIR/halt/Y.answer.md"
+cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment Y \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
+         --rationale "픽스처 — 좌석의 자동 답" \
+         -- "중단 기록=$PCQ_RY" '답한 주체=좌석' '근거=기록의 추천을 고름' "첨부=$CAP_DIR/halt/Y.answer.md"
+check "34qp: 좌석의 park 답은 귀결 절을 싣지 않는다" \
+  "$pcq_yrc/$rc/$(row_field "$(pcq_last_ans)" '선택지')/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/0/세그먼트 park/"
+# The seat run whose route is `외부-보류`.
+PCQ_RR="$CAP_DIR/halt/RX5#1.md"
+pcq_rec "$PCQ_RR" 'RX5#1' implement-unattended 'Step 3 잔여 검증 좌석 실행 — 외부 API 가 응답하지 않는다' \
+  '**좌석 실행 항목**: R2, R5' '**선택지**:' \
+  '- `좌석 실행` — 좌석이 이 호스트에서 항목의 레시피를 돌리고 결과를 설계 문서에 W1/W2 로 적은 뒤 이 세션을 다시 붙인다.' \
+  '- `보류` — 사람이 처분을 정한다.' '- `세그먼트 park` — 이 세그먼트를 내려놓습니다'
+pcq_sr RX5
+pcq_pc RX5 "$PCQ_RR" C7
+pcq_rrc=$rc
+cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment RX5 \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
+         --rationale "픽스처 — 좌석 실행" \
+         -- "중단 기록=$PCQ_RR" '선택지=좌석 실행' '답한 주체=좌석' '근거=좌석이 R2·R5 레시피를 돌림' \
+            '고칠 곳=외부 서비스' '판정 근거=GET /v1/items 503 Service Unavailable' \
+            '측정 등급=R2:검증불가(드리프트),R5:검증불가(드리프트)'
+check "34qp: 외부-보류 라우팅의 답은 귀결 절을 싣지 않는다" \
+  "$pcq_rrc/$rc/$(row_field "$(pcq_last_ans)" '라우팅')/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/0/외부-보류/"
+# A list that fills the `park 귀결` row to the cap leaves the answer no room.
+PCQ_RL="$CAP_DIR/halt/LC#1.md"
+pcq_rec "$PCQ_RL" 'LC#1' implement-unattended 'Step 3 — 픽스처의 정지' "${PCQ_OPTS[@]}"
+pcq_sr LC
+pcq_cap=$(sed -n 's/^readonly GATE_ROW_MAX=\([0-9][0-9]*\)$/\1/p' "$GATE")
+pcq_list=''; pcq_i=1
+while [ "$pcq_i" -le 25 ]; do
+  pcq_try="${pcq_list:+$pcq_list,}$(printf 'P%02d_%s' "$pcq_i" "$PCQ_PAD")"
+  pcq_len=$(hw_in gate_row_projected_bytes 'park 귀결' 세그먼트=LC "중단 기록=$PCQ_RL" \
+    "기록 다이제스트=$(printf '%064d' 0)" "절=$pcq_try" 'park 라벨=세그먼트 park')
+  [ "$pcq_len" -le "$pcq_cap" ] || break
+  pcq_list=$pcq_try; pcq_i=$((pcq_i + 1))
+done
+pcq_pc LC "$PCQ_RL" "$pcq_list"
+check "34qp: 상한까지 채운 귀결 목록의 park-consequence 가 선다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qp: %s\n' "$msg"
+pcq_ans LC "$PCQ_RL" '세그먼트 park'
+check "34qp: 귀결 절을 담으면 상한을 넘는 답은 귀결 절 없이 쓰인다" \
+  "$rc/$(row_field "$(pcq_last_ans)" '중단 기록')/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/$PCQ_RL/"
+check "34qp: 그 답은 귀결 절을 뺐다는 경고 한 줄을 남긴다" \
+  "$(grep -c 'does not fit the row cap with `귀결 절=' "$CAP_ERR")" "1"
+# A non-park answer closes the record's window: its clause is asked about again.
+pcq_halt E '도달 거부' '귀결 절=C8' '질문=이 런이 그 행위가 닿는 곳에 닿아도 되는가?' '관측=게이트가 park 했다'
+pcq_erc=$rc
+pcq_ans E "$CAP_DIR/halt/shift/E#1.md" '재시도'
+check "34qp: 재시도 답은 귀결 절을 싣지 않는다" "$pcq_erc/$rc/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/0/"
+pcq_ask C8
+check "34qp: park 아닌 답 뒤에는 그 기록의 park 귀결 이 근거 요청을 막지 않는다" "$rc" "0"
+# The row the shift could not write: the record and its cone row stand.
+pcq_b3=$(pcq_n blocked); pcq_p3=$(pcq_n 'park 귀결')
+CC_GATE_PARK_CONSEQUENCE_TEST_FAIL=1 pcq_halt H '도달 거부' '귀결 절=C7' \
+  '질문=이 런이 그 행위가 닿는 곳에 닿아도 되는가?' '관측=게이트가 park 했다'
+check "34qp: park 귀결 행 쓰기가 실패해도 기록과 원뿔 행은 남는다" \
+  "$rc/$(pcq_n blocked)/$(pcq_n 'park 귀결')/$(pcq_has "$CAP_DIR/halt/shift/H#1.md")" "0/$((pcq_b3 + 1))/$pcq_p3/yes"
+check "34qp: 그 실패는 경고 한 줄을 남긴다" "$(grep -c 'row of .* could not be written' "$CAP_ERR")" "1"
+pcq_ans H "$CAP_DIR/halt/shift/H#1.md" '세그먼트 park'
+check "34qp: park 귀결 행이 없는 교대 기록의 park 답은 귀결 절을 싣지 않는다" \
+  "$rc/$(row_field "$(pcq_last_ans)" '귀결 절')" "0/"
+# A label that is a park only by the record's kind.
+PCQ_RF="$CAP_DIR/halt/F#1.md"
+pcq_rec "$PCQ_RF" 'F#1' implement-unattended 'Step 1.5a 반증 대기 — R3 의 반증을 기다린다' \
+  '**선택지**:' '- `파킹` — 이 세그먼트를 내려놓습니다' '- `재수렴` — 설계를 다시 수렴합니다'
+pcq_pc F "$PCQ_RF" C10
+check "34qp: 반증 대기 기록의 파킹 라벨에도 park-consequence 가 선다" \
+  "$rc/$(row_field "$(cap_rows 'park 귀결' | tail -1)" 'park 라벨')" "0/파킹"
+
+# The helper and the consumer judge the same input the same way.
+PCQ_RG="$CAP_DIR/halt/G#1.md"
+pcq_rec "$PCQ_RG" 'G#1' implement-unattended '파견 전 / 설계 문서 크기 초과' \
+  '**선택지**:' '- `런 밖에서 처리` — 사람이 문서를 줄인다' '- `재시도` — 다시 보낸다'
+pcq_isp() {  # pcq_isp <키> <기록> <라벨> — park or no, by the helper
+  if hw_in gate_halt_answer_is_park "$1" "$2" implement-unattended "$3" ''; then printf park; else printf no; fi
+}
+check "34qp: 도우미는 segment 행이 있는 키의 파견 전 런 밖에서 처리만 park 로 본다" \
+  "$(pcq_isp G "$PCQ_RG" '런 밖에서 처리')/$(pcq_isp NOSEG "$PCQ_RG" '런 밖에서 처리')/$(pcq_isp G "$PCQ_RG" '재시도')" "park/no/no"
+check "34qp: 도우미는 강제 표면 좌석 적용의 보류와 반증 대기의 파킹을 park 로 보고 잔여 검증의 보류는 아니다" \
+  "$(pcq_isp W "$PCQ_RW" '보류')/$(pcq_isp F "$PCQ_RF" '파킹')/$(pcq_isp RX5 "$PCQ_RR" '보류')" "park/park/no"
+hw_row '중단 답' 세그먼트=G "중단 기록=$PCQ_RG" 스킬=implement-unattended '선택지=런 밖에서 처리' 답한 주체=사람 근거=x
+pcq_gl=$(wc -l < "$CAP_LEDGER" | tr -d ' ')
+hw_row segment 교대=1 id=G "워크트리=$CONE_C" 상태=park 선행=없음
+pcq_gp=$(wc -l < "$CAP_LEDGER" | tr -d ' ')
+hw_row '중단 답' 세그먼트=NOSEG "중단 기록=$PCQ_RG" 스킬=implement-unattended '선택지=런 밖에서 처리' 답한 주체=사람 근거=x
+pcq_nl=$(wc -l < "$CAP_LEDGER" | tr -d ' ')
+hw_row blocked 교대=1 대상=infra 스코프=run 원인=막힘 '앵커 세그먼트=NOSEG' 사유=크기-보류 근거=x
+pcq_nb=$(wc -l < "$CAP_LEDGER" | tr -d ' ')
+check "34qp: 소비 판정은 도우미가 park 로 본 답을 park 행으로, 아닌 답을 크기-보류 행으로 소비한다" \
+  "$(hw_in gate_halt_answer_consumer "$CAP_LEDGER" G "$pcq_gl" | cut -d: -f1)|$(hw_in gate_halt_answer_consumer "$CAP_LEDGER" NOSEG "$pcq_nl" | cut -d: -f1)" \
+  "$pcq_gp|$pcq_nb"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$PCQ_PREV_AR"
+
 # --- 34qw. 교대 정지 기록의 사람 대기 배너 — 감시자가 띄우고 걷는다 ---
 # --- section: 34qw | group: cone | covers: shift-halt, halt-answer, watch, notify, cc_waiting_shift_halts, cc_shift_halt_held, settle_stall_arm | anchors: 34qw: 종료 절 근거 기록이 런의 대기 목록에 오르고 런 칸 배너가 한 번 뜬다, 34qw: 런 전체 대기 안내가 교대 정지 기록 1건을 싣는다, 34qw: 대기 기록이 있는 동안 정산 정체 안내는 없다, 34qw: 종료 절 행으로 닫힌 기록이 목록에서 빠져 런 칸을 한 번 걷는다, 34qw: 닫힌 뒤에는 정산 정체 안내가 뜬다, 34qw: 잡힌 세그먼트만 비종단이면 대기 안내가 뜨고 일반 정체는 없다, 34qw: 잡히지 않은 비종단이 있으면 대기 안내는 없고 일반 정체가 뜬다, 34qw: 중단 답 뒤 다음 주기에 런 칸을 걷는다, 34qw: 되돌린 답은 런 칸에 다시 뜬다, 34qw: 보증 행 없는 기록 모양 파일은 목록에 오르지 않는다 ---
 #
@@ -62169,6 +62524,7 @@ done
 for w79v in scan size approval bundle binding system reuse since-approval; do
   graded_as '읽기'       "79v:visual-check.sh $w79v 은 읽기다"                -- "$CC_ORCH/visual-check.sh" "$w79v" docs/x.md
 done
+graded_as '읽기'         '79v:visual-check.sh scan-new 는 읽기다'             -- "$CC_ORCH/visual-check.sh" scan-new /tmp/x/base.scan /tmp/x/cand.scan /tmp/x/base /tmp/x/cand
 graded_as '등급 미상'    '79v:스테이지 없는 visual-check.sh pin 은 등급 미상이다' -- "$CC_ORCH/visual-check.sh" pin docs/x.md
 graded_as '등급 미상'    '79v:모르는 visual-check.sh 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-check.sh" frob docs/x.md
 graded_as '트리밖쓰기'   '79v:visual-capture.sh ref 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-capture.sh" ref docs/visual/x.home.html --out /tmp/x --size 1280x800
@@ -66339,6 +66695,128 @@ x83_run "$X83PB/maestro" test g.yaml
 check "83x: 기본 행 아래 기기전역 으로 신고한 경로 maestro 도 park 한다" "$rc|$(printf '%s' "$msg" | grep -c 'program is named by a path')" "11|1"
 check "83x: 기본 행 아래 park 한 경로 기기 도구는 대역에 닿지 않는다" "$(grep -c . "$X83L")" "0"
 rm -rf "$X83D"
+
+# ---------------------------------------------------------------------------
+# 83q. 호스트 큐 — 게이트가 돌리는 시험·빌드 행위는 무인 리스 안에서 돈다
+# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
+#
+# 큐 대상은 워크트리 꼭대기의 `.cc-hostq` 선언으로 정한다. 저장소는 전주가 고정한
+# CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽으므로 이 호스트의 큐 설정이 결과를
+# 바꾸지 않는다. 대역 스크립트는 받은 리스 이름과 그 리스의 종류, 저장소의 리스·표 개수를 찍는다.
+# ---------------------------------------------------------------------------
+pre_reach
+pre_ledger_series
+Q83D="$WORK/s83q"; rm -rf "$Q83D"; mkdir -p "$Q83D/home" "$Q83D/stub"
+Q83P="$Q83D/q83-probe.sh"
+cat > "$Q83P" <<'Q83EOF'
+#!/bin/sh
+printf 'lease=%s\n' "${CC_HOSTQ_LEASE:-}"
+if [ -n "${CC_HOSTQ_LEASE:-}" ]; then grep '^kind=' "$CC_HOSTQ_DIR/leases/$CC_HOSTQ_LEASE"; fi
+n=0
+for f in "$CC_HOSTQ_DIR"/leases/[ab]-* "$CC_HOSTQ_DIR"/tickets/[ab]-*; do [ -f "$f" ] && n=$((n + 1)); done
+printf 'entries=%s\n' "$n"
+Q83EOF
+# 안쪽에서 큐를 한 번 더 부르는 스크립트 — 중첩된 게이트 exec 가 붙이는 접두와 같은 꼴이다.
+cat > "$Q83D/q83-outer.sh" <<Q83EOF
+#!/bin/sh
+bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" run --kind 무인 --key q83-inner -- bash "$Q83P"
+Q83EOF
+cat > "$Q83D/stub/xcrun" <<Q83EOF
+#!/bin/sh
+printf 'xcrun %s lease=%s\n' "\$*" "\${CC_HOSTQ_LEASE:-}" >> "$Q83D/stub.log"
+case "\$2" in create) printf '%s\n' '7A1B2C3D-0000-4000-8000-000000000083' ;; esac
+exit 0
+Q83EOF
+chmod +x "$Q83P" "$Q83D/q83-outer.sh" "$Q83D/stub/xcrun"
+printf '%s\n' "queued bash */q83-probe.sh" "queued bash */q83-outer.sh" "queued xcrun simctl create *" \
+  "queued printenv CC_HOSTQ_LEASE" "queued grep -r -h -e ^kind= *" \
+  "weight bash */q83-probe.sh 2" "device bash */q83-probe.sh device:ios:Q83" > "$WT/.cc-hostq"
+rx_manifest R83Q "bash q83-never.sh"
+Q83LED="$WT/docs/pipeline-run/R83Q.md"
+# q83_run <argv…> — 파견 S5 의 읽기 exec 를 게이트를 제자리로 올린 서브셸에서 부른다. 행위는
+# 등급표가 읽기로 아는 명령만 쓴다 — 이름 없는 스크립트는 불투명 쓰기로 판정되어 열리지 않는다.
+q83_run() {
+  local out h
+  h=$(rx_H "$RX_M")
+  out=$( (
+    export RX_M h Q83D
+    cd "$WT" || exit 1
+    IFS=$' \t\n'
+    gate_seam_scrub
+    gate_seam_enter
+    export HOME="$Q83D/home" CC_PIPELINE_STAGE_ID='S5#1'
+    gate_main exec --manifest "$RX_M" --target front3 --segment S5 --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$h" --rationale '호스트 큐 시험' -- "$@"
+  ) 2>/dev/null ); rc=$?
+  q83_out=$out
+}
+q83_field() {
+  local l
+  while IFS= read -r l; do
+    case $l in "$1="*) printf '%s\n' "${l#"$1="}"; return 0 ;; esac
+  done <<<"$q83_out"
+}
+# q83_inproc <GATE_DIR> <함수> <argv…> — 게이트 함수를 행위 쪽 환경과 같은 서브셸에서 부른다.
+q83_inproc() {
+  local gd=$1
+  shift
+  (
+    cd "$WT" || exit 1
+    gate_seam_enter
+    export HOME="$Q83D/home" CC_PIPELINE_STAGE_ID='S5#1'
+    PATH="$Q83D/stub:$PATH"; RUN_DIR="$Q83D/run"; RUN_ID=R83Q; GATE_ACT_CWD=''
+    GATE_DIR=$gd
+    "$@"
+  ) 2>&1
+}
+q83_prefix() {
+  gate_hostq_prefix "$@"
+  local IFS=' '
+  printf '%s\n' "${GATE_HOSTQ_PREFIX[*]-}"
+}
+
+q83_run printenv CC_HOSTQ_LEASE
+check "83q: 큐 대상 exec 는 무인 리스 안에서 돈다" "$rc|$(printf '%s' "$q83_out" | cut -c1-2)" "0|b-"
+q83_run grep -r -h -e '^kind=' "$CC_HOSTQ_DIR/leases"
+check "83q: 그 리스는 저장소에 무인 리스 하나로 있다" "$rc|$q83_out" "0|kind=무인"
+check "83q: 행위가 끝나면 리스가 남지 않는다" "$(find "$CC_HOSTQ_DIR/leases" -type f -name '[ab]-*' 2>/dev/null | wc -l | tr -d ' ')" "0"
+q83_run ls -A "$CC_HOSTQ_DIR/leases"
+check "83q: 큐 대상이 아닌 exec 에는 리스가 없다" "$rc|$q83_out" "0|"
+check "83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다" \
+  "$([ "$(grep -c 'printenv CC_HOSTQ_LEASE' "$Q83LED" 2>/dev/null)" -ge 1 ] && printf 'rows')|$(grep -c 'hostq' "$Q83LED" 2>/dev/null)" "rows|0"
+q83_g1=$(cd "$WT" && gate_inproc grade --manifest "$RX_M" -- printenv CC_HOSTQ_LEASE 2>/dev/null)
+mv "$WT/.cc-hostq" "$Q83D/cc-hostq.off"
+q83_g0=$(cd "$WT" && gate_inproc grade --manifest "$RX_M" -- printenv CC_HOSTQ_LEASE 2>/dev/null)
+mv "$Q83D/cc-hostq.off" "$WT/.cc-hostq"
+check "83q: 큐 선언이 있어도 등급은 같다" "$([ -n "$q83_g1" ] && [ "$q83_g1" = "$q83_g0" ] && printf same)" "same"
+q83_pf=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix bash "$Q83P")
+check "83q: 선언의 무게와 장치가 접두에 실린다" \
+  "$(printf '%s' "$q83_pf" | awk '{ sub(/.*\/plugins\/cc-cmds\//, "", $2); print $1, $2, $3, $4, $5, $6 }')|$(printf '%s' "$q83_pf" | grep -o -- '--device [^ ]* --weight [^ ]* --$')" \
+  "bash hostq/hostq.sh run --kind 무인 --key|--device device:ios:Q83 --weight 2 --"
+check "83q: 큐 대상이 아닌 argv 의 접두는 비어 있다" "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix sh "$Q83P")" ""
+# 분류기와 엔진이 곁에 없는 플러그인 사본 — 오케스트레이터 디렉터리만 옮겨 둔다.
+mkdir -p "$Q83D/bare/plugin"
+cp -R "$repo_root/plugins/cc-cmds/orchestrator" "$Q83D/bare/plugin/"
+q83_out=$(q83_inproc "$Q83D/bare/plugin/orchestrator" gate_run_device_aware bash "$Q83P")
+check "83q: 분류기가 없는 사본은 접두 없이 돌린다" \
+  "$(q83_inproc "$Q83D/bare/plugin/orchestrator" q83_prefix bash "$Q83P")|$(q83_field lease)|$(q83_field entries)" "||0"
+q83_out=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware bash "$Q83D/q83-outer.sh")
+check "83q: 중첩된 큐 실행은 새 표를 내지 않는다" \
+  "$(q83_field lease | cut -c1-2)|$(q83_field kind)|$(q83_field entries)" "b-|무인|1"
+: > "$Q83D/stub.log"
+q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware xcrun simctl create cc-R83Q-S5-a iPhone >/dev/null
+check "83q: 감싼 만들기도 원래 argv 로 기기를 남긴다" \
+  "$(awk -F '\t' '$3 == "cc-R83Q-S5-a" { print $1 "/" $2 }' "$Q83D/run/devices/created.tsv" 2>/dev/null)|$(grep -c 'simctl create cc-R83Q-S5-a iPhone lease=b-' "$Q83D/stub.log")" \
+  "S5/7A1B2C3D-0000-4000-8000-000000000083|1"
+# 정적 대조 — exec 와 act 의 기본 가지는 같은 실행 함수를 부르고, 그 함수의 네 실행 자리가
+# 모두 접두를 받으며, 지표 시간 재기 자리는 이 함수를 거치지 않는다.
+q83_gs="$repo_root/plugins/cc-cmds/orchestrator/gate.sh"
+check "83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다" \
+  "$(grep -cF 'gate_run_device_aware "$@" || rc=$?' "$q83_gs")|$(grep -cF 'gate_run_readonly ${hq[@]+"${hq[@]}"} "$@"' "$q83_gs")" "2|4"
+check "83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다" \
+  "$(grep -c 'gate_run_readonly \${hq.*gate_metrics_timed\|gate_metrics_timed.*hostq' "$q83_gs")" "0"
+rm -f "$WT/.cc-hostq"
+rm -rf "$Q83D" "$CC_HOSTQ_DIR"
 
 # ---------------------------------------------------------------------------
 # 95d. 런을 넘는 이월 — 입양과 재킥오프 연쇄가 앞선 런의 이월된 중단 답을 들이고, 운반 act 만 그 답을 낸다
@@ -81389,6 +81867,33 @@ done <<'EOF'
 1776 20 plugins/cc-cmds/orchestrator/dashboard_read.py plugins/cc-cmds/orchestrator/gate.sh plugins/cc-cmds/orchestrator/liveness.sh plugins/cc-cmds/orchestrator/run-stops.sh plugins/cc-cmds/orchestrator/run.sh plugins/cc-cmds/orchestrator/test-run.sh plugins/cc-cmds/skills/_common/pipeline-sidecar.md plugins/cc-cmds/skills/autopilot-router-shift/SKILL.md plugins/cc-cmds/skills/autopilot-router-shift/references/halt-answer-2.md plugins/cc-cmds/skills/autopilot-router-shift/references/review-next-2.md plugins/cc-cmds/skills/autopilot/references/router-lead-copy.md plugins/cc-cmds/skills/design-audit-unattended/SKILL.md plugins/cc-cmds/skills/implement-unattended/SKILL.md plugins/cc-cmds/skills/review-unattended/SKILL.md plugins/cc-cmds/skills/visual-publish-unattended/SKILL.md plugins/cc-cmds/skills/visual-unattended/SKILL.md scripts/test-gate.sh scripts/test-liveness-agreement.sh scripts/test-run-stops.sh scripts/test-snapshot.sh
 EOF
 unset S118 s118_goal s118_pr s118_want s118_files s118_rc
+
+# ---------------------------------------------------------------------------
+# 118m. 상주 작업 단위마다 띄우는 프로세스 수가 상한 이하다
+# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 모든 단위가 상한 이하 줄을 낸다 ---
+#
+# `scripts/test-measure-spawn-count.sh --runs` 가 `scripts/measure-spawn-count.sh` 로
+# 단위마다 잰다. 프로세스 셈 시험의 실행 단언은 기준선을 잰 호스트(darwin, bash 3.2)에서만 단언하고,
+# 다른 호스트에서는 건너뛴다는 한 줄을 내고 통과한다. 그래서 이 절은 macOS 다리에서
+# 돈다. 단위마다 상한 이하 줄이 있는지 이름으로 세어, 단위가 빠지거나 측정이 조용히
+# 줄어도 초록이 나지 않게 한다.
+# ---------------------------------------------------------------------------
+S118M="$WORK/s118m"; rm -rf "$S118M"; mkdir -p "$S118M"
+s118m_rc=0
+bash "$repo_root/scripts/test-measure-spawn-count.sh" --runs \
+  > "$S118M/out" 2> "$S118M/err" < /dev/null || s118m_rc=$?
+check "118m: 프로세스 셈 시험의 실행 단언이 통과한다" "$s118m_rc" "0"
+[ "$s118m_rc" = 0 ] || sed 's/^/    /' "$S118M/err" | tail -n 20 >&2
+s118m_miss=""
+if grep -q -x -F '측정 조건 다름 — 셈 단언 건너뜀' "$S118M/out"; then
+  printf '    118m: 기준선과 다른 호스트라 단위별 셈을 단언하지 않는다\n'
+else
+  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18; do
+    grep -q -F "PASS: $s118m_u 셈이 상한 이하다 (" "$S118M/out" || s118m_miss="$s118m_miss $s118m_u"
+  done
+fi
+check "118m: 모든 단위가 상한 이하 줄을 낸다" "${s118m_miss:-없음}" "없음"
+unset S118M s118m_rc s118m_miss s118m_u
 
 # ---------------------------------------------------------------------------
 # 119. 스테이지와 교대는 런에 급함을 달지 못한다

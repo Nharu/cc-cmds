@@ -45,6 +45,10 @@
 #                       to cut the lanes
 #   CC_TEST_TREE_MAKE   the make for `print-rest-goals` and the goal run
 #   CC_TEST_TREE_GH     the gh of `ci-base`
+# Two doubles check-push reads in its own process also land in `대역=`:
+#   CC_CHECK_PUSH_LOAD_SAMPLE        "<load1> <ncpu>", read instead of sysctl
+#   CC_CHECK_PUSH_REQUIRED_CONTEXTS  the base branch's required checks, read
+#                                    instead of the gh rules read
 #
 # repro exit codes: 0 verdict given, 1 unknown item, 2 usage or item syntax,
 # 3 the merge conflicts, 4 an object is missing, 5 the tree is not --expect,
@@ -152,7 +156,8 @@ tt_is_sha() {
 # The double variables that are set, comma-joined, or 없음.
 tt_doubles() {
   local n out=""
-  for n in CC_CHECK_PUSH_MAKE CC_TEST_TREE_GATE CC_TEST_TREE_SHARD CC_TEST_TREE_MAKE CC_TEST_TREE_GH; do
+  for n in CC_CHECK_PUSH_MAKE CC_TEST_TREE_GATE CC_TEST_TREE_SHARD CC_TEST_TREE_MAKE CC_TEST_TREE_GH \
+    CC_CHECK_PUSH_LOAD_SAMPLE CC_CHECK_PUSH_REQUIRED_CONTEXTS; do
     if [ -n "${!n:-}" ]; then out="${out:+$out,}$n"; fi
   done
   tt_or_none "$out"
@@ -739,6 +744,44 @@ $hit
 EOF
   printf '%s: 재사용 %s ← %s (%s%s)\n' "$TT_PREFIX" "$key" "$h" "$e" "$(tt_reuse_how "$how")" >&2
   TT_REUSED="${TT_REUSED:+$TT_REUSED,}$key"
+  return 0
+}
+
+# Prints the sections of $1 and the goals of $2 (comma lists) a pass record
+# would let skip their run, one per line as `절 <id>` or `목표 <goal>`, with
+# the same judgments as the lane reuse of tt_pool_run and tt_item_reuse. It
+# prints no reuse line and leaves TT_REUSED and TT_REUSED_SECTIONS alone.
+tt_reusable_items() {
+  local secs="$1" goals="$2" rest g picks ids tab
+  tt_reuse_on || return 0
+  tt_reuse_list
+  TR_OBJ_REPO="$TT_WORK"
+  tab=$(printf '\t')
+  if [ -n "$secs" ]; then
+    picks=$(tr_lane_pick "$TT_REUSE_GDIR" "$secs" "$TT_TREE" "$TT_REUSE_COMMIT" "$TT_REUSE_BASE" \
+      "$(tt_doubles)" "$TT_REUSE_LIST" tt_lane_digest)
+    while IFS="$tab" read -r ids _; do
+      [ -n "$ids" ] || continue
+      rest="$ids,"
+      while [ -n "$rest" ]; do
+        g="${rest%%,*}"
+        rest="${rest#*,}"
+        [ -z "$g" ] || printf '절 %s\n' "$g"
+      done
+    done <<EOF
+$picks
+EOF
+  fi
+  rest="${goals:+$goals,}"
+  while [ -n "$rest" ]; do
+    g="${rest%%,*}"
+    rest="${rest#*,}"
+    [ -n "$g" ] || continue
+    if tr_reuse_find "$TT_REUSE_GDIR" "make:$g" "$TT_TREE" "$TT_REUSE_COMMIT" "$TT_REUSE_BASE" \
+      "$(tt_doubles)" "$TT_REUSE_LIST" > /dev/null; then
+      printf '목표 %s\n' "$g"
+    fi
+  done
   return 0
 }
 

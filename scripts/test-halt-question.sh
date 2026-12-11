@@ -115,10 +115,10 @@ URL1='https://example.invalid/canvas/p1'
 LONGQ="캔버스 $URL1 과 https://example.invalid/canvas/p2 를 확인합니다. $(for i in $(seq 1 80); do printf '화면 %d 에서 규칙 token-block 발견이 남았고 사소 발견도 함께 확인했습니다. ' "$i"; done)"
 LONGQ=${LONGQ% }
 VOPTS='- `승인` — 기계 검사 발견을 그대로 받아들이고 구현 승인을 씁니다
-- `수정 요청` — 댓글을 입력으로 다시 만들어 같은 주소에 새 판을 발행합니다
+- `수정 요청` — 코멘트와 첨부가 요청한 곳만 고쳐 같은 주소에 새 버전을 발행합니다
 - `거부` — 아무것도 쓰지 않고 화면 슬라이스를 묶어 둡니다
 - `디자인 시스템 다시 열기` — 디자인 시스템 수정 요청으로 돌아갑니다'
-VRISK='`승인` — 남은 발견이 그대로 구현에 들어갑니다 / `수정 요청` — 한 판을 더 만들어 시간이 듭니다 / `거부` — 화면 슬라이스가 이 런에서 착지하지 않습니다 / `디자인 시스템 다시 열기` — 다른 문서의 구현 승인이 무효가 됩니다'
+VRISK='`승인` — 남은 발견이 그대로 구현에 들어갑니다 / `수정 요청` — 세 회차 안에 통과하지 못하면 남은 미반영이 보이는 새 버전이 발행됩니다 / `거부` — 화면 슬라이스가 이 런에서 착지하지 않습니다 / `디자인 시스템 다시 열기` — 다른 문서의 구현 승인이 무효가 됩니다'
 
 # --- 1. 옛 형식 긴 기록 -----------------------------------------------------------
 check "1: 픽스처 질문 문면이 2,085 코드포인트 이상" "$([ "$(cpn "$LONGQ")" -ge 2085 ] && echo 1)" "1"
@@ -133,7 +133,7 @@ check "1: 시각-판정 대체 문장을 담는다" "$(has '캔버스의 화면�
 check "1: 첫 주소를 담는다" "$(has "— 주소: $URL1 " "$Q1")" "1"
 check "1: 둘째 주소는 담지 않는다" "$(has 'canvas/p2' "$Q1")" "0"
 check "1: header 는 기록 이름" "$(jqv .header)" "S2P#5"
-want_pv=$(printf '%s\n' '남은 발견이 그대로 구현에 들어갑니다' '한 판을 더 만들어 시간이 듭니다' '화면 슬라이스가 이 런에서 착지하지 않습니다' '다른 문서의 구현 승인이 무효가 됩니다')
+want_pv=$(printf '%s\n' '남은 발견이 그대로 구현에 들어갑니다' '세 회차 안에 통과하지 못하면 남은 미반영이 보이는 새 버전이 발행됩니다' '화면 슬라이스가 이 런에서 착지하지 않습니다' '다른 문서의 구현 승인이 무효가 됩니다')
 check "1: 각 preview 가 그 라벨의 리스크 조각과 같다" "$(jqv '.options[].preview')" "$want_pv"
 B1=$(jqv .body)
 check "1: 본문에 추천 근거 줄이 있다" "$(printf '%s\n' "$B1" | grep -cxF '**추천 근거**: (없음)')" "1"
@@ -417,10 +417,51 @@ form "$F20n"
 check "20: 후보가 없음이면 질문은 하나" "$(jqv '.questions | length')" "1"
 form "$F16"
 check "20: 후보 필드가 없으면 질문은 하나" "$(jqv '.questions | length')" "1"
-F20r=$(mk 'c20/S2P#11.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" '- `수정 요청` — 다시 만듭니다
+F20r=$(mk 'c20/S2P#11.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" '- `수정 요청` — 요청한 곳만 고칩니다
 - `거부` — 멈춥니다' - "$XCAND")
 form "$F20r"
 check "20: 첫 질문에 승인이 없으면 질문은 하나" "$(jqv '.questions | length')" "1"
+
+# --- 21. park 귀결: 원장의 park 귀결 행이 park 선택지 설명 끝에 고정 문장을 붙인다 ------
+# 이 기록을 이름 대는 마지막 park 귀결 행의 기록 다이제스트가 지금 기록의 sha256 이고
+# park 라벨이 있을 때만, 그 라벨의 선택지 설명 끝에만 붙는다. 그 밖에는 출력과 종료 코드가
+# 행이 없던 때와 바이트로 같다.
+RID21=20990101-hq000021
+RD21="$WORK/run/$RID21"
+mkdir -p "$RD21/halt"
+L21="$WORK/ledger-21.md"
+printf '# 파이프라인 런 보고서 — %s\n\n' "$RID21" > "$L21"
+printf '%s\n' "$L21" > "$RD21/ledger-path"
+PARK_OPTS='- `구현 재파견` — 같은 계획으로 구현 스테이지를 다시 보냅니다
+- `세그먼트 park` — 이 세그먼트를 이 런에서 내려놓습니다'
+F21=$(mk "run/$RID21/halt/P1#1.md" implement-unattended 'Step 3 검사' - "$SHORTQ" "$PARK_OPTS" -)
+render "$F21"
+BASE21=$OUT; RC21=$rc
+check "21: 행이 없으면 선택지는 기록과 바이트 동일" "$rc/$(json_option_lines)" "0/$(record_option_lines "$F21")"
+DIG21=$(shasum -a 256 "$F21" | cut -d' ' -f1)
+SENT21='이 답은 종료 절 C1·C2 을 이 답을 근거로 불가능으로 정산하는 데까지 동의한다 — 런은 무효화로 끝난다'
+pk_row() {  # pk_row <다이제스트> [park 라벨] — one park 귀결 row naming F21
+  printf -- '- `park 귀결` | 교대=1 | 대상=cc | 세그먼트=P1 | 중단 기록=%s | 기록 다이제스트=%s | 절=C1,C2%s | prev=x\n' \
+    "$F21" "$1" "${2:+ | park 라벨=$2}" >> "$L21"
+}
+pk_row 0000000000000000000000000000000000000000000000000000000000000000 '세그먼트 park'
+render "$F21"
+check "21: 다이제스트가 다른 행이면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
+pk_row "$DIG21"
+render "$F21"
+check "21: park 라벨이 없는 행이면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
+pk_row "$DIG21" '세그먼트 park'
+render "$F21"
+check "21: 같은 다이제스트와 park 라벨의 행이면 그 선택지 설명 끝에 고정 문장이 붙는다" \
+  "$rc/$(jqv '.options[1].description')" "0/이 세그먼트를 이 런에서 내려놓습니다. $SENT21"
+check "21: 다른 선택지의 설명은 그대로다" "$(jqv '.options[0].description')" "같은 계획으로 구현 스테이지를 다시 보냅니다"
+check "21: question 과 body 는 그대로다" \
+  "$(printf '%s' "$OUT" | jq -cS 'del(.options)')" "$(printf '%s' "$BASE21" | jq -cS 'del(.options)')"
+mkdir -p "$WORK/bin21"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/bin21/shasum"
+chmod +x "$WORK/bin21/shasum"
+OUT=$(PATH="$WORK/bin21:$PATH" bash "$HQ" render --record "$F21" 2>"$WORK/err"); rc=$?
+check "21: 실패하는 shasum 이 PATH 앞에 있으면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]

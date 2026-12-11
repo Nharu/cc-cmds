@@ -6,10 +6,23 @@
 gate.sh act --manifest <매니페스트> --kind shift-halt --target <alias> --segment <id> \
   --cutpoint <token> --surface 읽기 --snapshot-digest <H> --site '<자리>' \
   -- '질문=<사람에게 물을 것, 한 줄>' '관측=<본 것 — 줄 번호, 종료 코드, 게이트 문면>' \
-     ['추천=<재시도 | 세그먼트 park | 근거 제출>' '추천 근거=<종류>:<인용>[ / <종류>:<인용>]']
+     ['추천=<재시도 | 세그먼트 park | 근거 제출>' '추천 근거=<종류>:<인용>[ / <종류>:<인용>]'] \
+     ['귀결 절=<절 id>,<절 id>']
 ```
 
 `근거 제출` is the recommendation of `종료 절 근거` alone; every other site whose recommendation reads `allowed` takes `재시도` or `세그먼트 park`.
+
+**Name the clauses the park would settle with `'귀결 절=<id>,<id>'`.** Add it when the segment is not merged and a `미정산` termination clause in `clauses[]` cannot be met once this segment is put down — its `문면` asks for this segment's change, or for a stage or execution only this segment leads to. When you are unsure whether a clause leans on the segment, leave it out: a clause left out is asked again later as an evidence request, while a clause put in wrongly is settled `불가능` by the person's park answer. The gate checks every id — a declared clause, not settled, not `"종단 뒤"`, with no open evidence request — and refuses with exit 3 and nothing written when one fails; call again without the field. It refuses the field with exit 2 at `종료 조건 11 판독 불가`, `적용 정산`, `들여온 적용 정산` and `종료 절 근거`, and on a segment whose `segment` row reads `상태=머지됨`. With the field the record gains a `**park 귀결 절**` line, the `세그먼트 park` option and its risk say that the answer settles those clauses `불가능`, and the gate writes one `park 귀결` row for the record last; when that row cannot be written the record stands without it and one warning line says so. A person's `세그먼트 park` answer then carries `귀결 절`, and the settling order closes those clauses on it.
+
+**Hold a key whose stage halt record waits for a person with `park-consequence`.** For each record in `awaiting_halts[]` that has no `park 귀결` row yet, read the record file — `$CC_PIPELINE_RUN_DIR/` before the element's `기록` — and look at its option labels. When one of them is `세그먼트 park`, `보류`, `파킹` or `런 밖에서 처리`, choose the `미정산` clauses that lean on that segment by the rule above, and before the shift ends issue once:
+
+```
+gate.sh act --manifest <매니페스트> --kind park-consequence --target <alias> --segment <키> \
+  --cutpoint <token> --surface 읽기 --snapshot-digest <H> \
+  -- '중단 기록=<그 기록의 절대 경로>' '절=<id>,<id>'
+```
+
+Issue nothing when no clause leans on it, or when the record file cannot be read. The gate takes it only from a routing shift, only for a record a person still has to answer that no `중단 답` row names yet, on a key with a `segment` row, and only when exactly one of the record's labels is one it reads as the segment's park; it writes that label into the row as `park 라벨`, and the seat's question shows the consequence on that option. Exit 3 writes nothing: do not issue it again for that record in this shift — a later shift may issue it once more — and its clauses go to evidence requests as before. Exit 2 is your argv.
 
 **At `강제 표면 승인` the gate measures before it writes.** It runs the provenance check itself and writes the record only when the check refuses and every refused path is one an approval can let through; the record then carries one `**승인 대상**: <경로> | <분류> | <베이스 항목> | <승인 항목>` line per path. A path changed on both the base and the branch, a path name no approval row can carry, a check that cannot decide, or an unanswered `강제 표면 승인` record already on the segment is refused with exit 3 and nothing written — then take the refusal's own path (the block row it wrote, or `병합 거절` for a merge) and route the others. Only a person answers `승인`: the seat asks with the question line `surface-approval-preview` prints, the gate checks the shown paths against a fresh measurement and writes the approval rows with the answer.
 
