@@ -39,6 +39,12 @@ changes nothing**, call the fan-out without asking for approval, even outside a
 skill run. The harness may still refuse the call; that is expected behavior
 rather than a fault — proceed solo when it does.
 
+The `Workflow` tool asks for the user's direct request before it is called.
+For a fan-out whose assigned work changes nothing, the standing opt-in above
+**is** that direct request — do not ask per task. For a fan-out that changes
+something, the approving answer of the §5 confirmation gate is the direct
+request.
+
 Short conversations, simple edits, and narrow-scope work do not pass the test.
 Handle those solo.
 
@@ -67,6 +73,20 @@ scouting itself as a fan-out**. For repeating patterns, state a repeat ceiling
 explicitly. A fan-out launched to sweep without a gap must cover the whole
 settled target list — **do not trim the list to fit a recommended agent
 ceiling**; bundle targets instead.
+
+### Which tool carries it
+
+Choose the tool by **who decides the next move once the results are back**.
+
+- Steps fixed before firing go to `Workflow`: a sweep that meets (a) and (b)
+  above, or a sweep followed by verification of what it found. The number of
+  targets is not a criterion — §2 has already sent the cases where solo wins
+  away before this point.
+- Work where the main session reads the results and then decides what to ask
+  next goes to `Agent`: a few investigations or idea passes, or rounds whose
+  next question depends on the last answer.
+- That `Workflow` has a higher bar to call (§1) is not a reason to send
+  `Workflow`-shaped work through `Agent`.
 
 ## 4. The one-line notice before firing
 
@@ -117,9 +137,12 @@ during a skill run include that skill's prohibitions as well.
 
 ## 7. Results
 
-- Filter results through `.filter(Boolean)` before using them, and `log()` the number sent against the number returned. Without the filter, a `null` sits in the failed slot and the counts look equal.
+- Before using the results, compare the number of agents sent with the number of results returned, and leave that comparison as one line. A failed or missing agent must show up as a gap, never inside an equal count.
+    - `Workflow`: filter results through `.filter(Boolean)` and `log()` the number sent against the number returned. Without the filter, a `null` sits in the failed slot and the counts look equal.
+    - `Agent`: the main session counts the agents it launched and the results it received, and writes one line with both numbers and the names of the agents that did not return.
 - **If the number of returned results differs from the number of agents sent, do not use it as grounds for deleting, migrating, or removing anything** — a missing result is "unknown", not "absent".
 - If results come back empty or the run ends early, do not summarize from what is left alone — state what is missing.
+- **Bring the agents down in the turn you use their results.** A `Workflow` run ends its agents with the script. An `Agent` agent that has returned is still listed and resumes on a message, so send a stop request to each one you will not ask again, then check `ListAgents` that none of this fan-out's agents is still running — one listed as `completed` after returning its result does not count as left. Keep only agents whose results you are still waiting for. If one does not stop, do not poll it (§8); report its name in one line.
 - Worktrees a fan-out creates (`isolation: "worktree"`) are separate from a worktree the user asked for (which must be a plain `git worktree`) and are not subject to that rule. But one left behind after an abnormal exit may be the only copy of a change — do not force-remove it; report it, on the same principle as post-merge cleanup (on failure: no force delete, no worktree removal, no stash — report only).
 
 ## 8. Waiting while it runs
