@@ -12093,14 +12093,38 @@ gate_ledger_warm() {
   # with `` - ` `` and so is never empty, which makes the final newline the only
   # one stripped and the answer byte-identical to the grep.
   #
-  # ONE `grep` PER SERIES: `scripts/test-gate.sh` section 68 pins the ledger
-  # grep count of a warmed reader to the number of series it warms.
-  local k n=0
+  # SEVERAL SERIES TAKE ONE `grep`, over the alternation of their names, and the
+  # matched lines are then sorted to their series by the literal head
+  # `` - `<series>` `` — the line set each per-series `grep` would have printed,
+  # in ledger order. A series name holding a regex metacharacter is not a
+  # literal in that alternation, so then each series keeps its own `grep`.
+  local k n=0 __glw_alt='' __glw_one=1 __glw_all __glw_r __glw_acc
   for k in "$@"; do
-    GATE_ROWS_MEMO_KINDS[$n]="$k"
-    GATE_ROWS_MEMO_ROWS[$n]=$(grep -E "^- \`$k\`" "$LEDGER" 2>/dev/null) || GATE_ROWS_MEMO_ROWS[$n]=''
-    n=$((n + 1))
+    case "$k" in
+      *'.'*|*'['*|*']'*|*'('*|*')'*|*'*'*|*'+'*|*'?'*|*'{'*|*'}'*|*'|'*|*'^'*|*'$'*|*'\'*) __glw_one=0 ;;
+    esac
+    __glw_alt="${__glw_alt:+$__glw_alt|}$k"
   done
+  if [ "$__glw_one" = 1 ] && [ "$#" -gt 1 ]; then
+    __glw_all=$(grep -E "^- \`($__glw_alt)\`" "$LEDGER" 2>/dev/null) || __glw_all=''
+    for k in "$@"; do
+      __glw_acc=''
+      if [ -n "$__glw_all" ]; then
+        while IFS= read -r __glw_r; do
+          case "$__glw_r" in "- \`$k\`"*) __glw_acc="$__glw_acc$__glw_r"$'\n' ;; esac
+        done <<< "$__glw_all"
+      fi
+      GATE_ROWS_MEMO_KINDS[$n]="$k"
+      GATE_ROWS_MEMO_ROWS[$n]="${__glw_acc%$'\n'}"
+      n=$((n + 1))
+    done
+  else
+    for k in "$@"; do
+      GATE_ROWS_MEMO_KINDS[$n]="$k"
+      GATE_ROWS_MEMO_ROWS[$n]=$(grep -E "^- \`$k\`" "$LEDGER" 2>/dev/null) || GATE_ROWS_MEMO_ROWS[$n]=''
+      n=$((n + 1))
+    done
+  fi
   GATE_ROWS_MEMO_N=$n
   GATE_ROWS_MEMO_LEDGER="$LEDGER"
 }
