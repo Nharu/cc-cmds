@@ -1420,7 +1420,11 @@ check "7: 재킥오프 흐름 전후 원 런의 plugin-pin 과 plugin/cc-cmds �
 # one carrying 2, the row is not carried: the draft drops it, and a mapping 5o
 # confirmed is written as a new row bound to the probe bytes and compared.
 AC_SHA=$(printf '%s' 'make probe' | shasum -a 256 | cut -d' ' -f1)
-printf '5o 런:apply-probe-codes\t이대로\n' > "$WORK/asked-ac"
+# A source the pipeline applies never passes its `적용 점검` row on: every draft
+# meant to pass carries the row 5c's check gave again, under `5c 점검`.
+ACK_N=$(ack_line 'make probe')
+ACK_SET=(--set "런:apply-check=$ACK_N")
+printf '5o 런:apply-probe-codes\t이대로\n5c 점검\t%s\n' "$ACK_N" > "$WORK/asked-ac"
 blanks "$WORK/blanks-ac" "런${TAB}apply-probe-codes${TAB}0/21"
 for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
   ac_id=${ac_case%%:*}; ac_v=${ac_case#*:}; ac_x=""
@@ -1448,30 +1452,30 @@ for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
   vs "대응 행 $ac_v 인 파이프라인 원천에서 5c 답 없이 행을 뺀 초안은 실패한다" 실패 "$WORK/v-ar.md" "$E" 고정값
   vs "대응 행 $ac_v 인 파이프라인 원천의 좌석 초안(--set 없음)도 같은 검사로 실패한다" 실패 "$WORK/v-ar.md" "$E" 고정값 \
     --blank-rows "$WORK/carry-ar"
-  printf '5c\t0/21\n' > "$WORK/asked-ac5c"
+  printf '5c\t0/21\n5c 점검\t%s\n' "$ACK_N" > "$WORK/asked-ac5c"
   rk render-manifest --prev "$ac_id" --base "$BASE" --run-id "${ac_id}N" --kickoff-at "$KAT1" --deadline "$DL1" \
      --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$WORK/asked-ac5c" \
-     --set '런:apply-probe-codes=0/21' > "$WORK/v-ar5c.md"
+     --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" > "$WORK/v-ar5c.md"
   vs "다시 물음에 5c 로 답한 대응을 실은 초안은 실제 --carry 출력과 같은 --set 으로 통과한다 ($ac_v)" 통과 \
-    "$WORK/v-ar5c.md" "$WORK/asked-ac5c" "" --set '런:apply-probe-codes=0/21' --blank-rows "$WORK/carry-ar"
-  printf '5c\t0/22\n' > "$WORK/asked-ac5x"
+    "$WORK/v-ar5c.md" "$WORK/asked-ac5c" "" --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" --blank-rows "$WORK/carry-ar"
+  printf '5c\t0/22\n5c 점검\t%s\n' "$ACK_N" > "$WORK/asked-ac5x"
   vs "5c 답과 다른 --set 은 실패한다 ($ac_v)" 실패 "$WORK/v-ar5c.md" "$WORK/asked-ac5x" 확정값 \
-    --set '런:apply-probe-codes=0/21' --blank-rows "$WORK/carry-ar"
+    --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" --blank-rows "$WORK/carry-ar"
   vs "5o 도 5c 도 묻지 않은 대응의 --set 은 실패한다 ($ac_v)" 실패 "$WORK/v-ar5c.md" "$E" 확정값 \
-    --set '런:apply-probe-codes=0/21' --blank-rows "$WORK/carry-ar"
+    --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" --blank-rows "$WORK/carry-ar"
   rk render-manifest --prev "$ac_id" --base "$BASE" --run-id "${ac_id}N" --kickoff-at "$KAT1" --deadline "$DL1" \
      --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$WORK/asked-ac" \
-     --set '런:apply-probe-codes=0/21' > "$WORK/v-ars.md"; rc=$?
+     --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" > "$WORK/v-ars.md"; rc=$?
   check "7: 대응 행 $ac_v 원천에 --set 런:apply-probe-codes 를 준 render-manifest 는 0 으로 끝난다" "$rc" "0"
   check "7: 그 --set 이 지금 적용 프로브 바이트에 묶은 새 행을 하나 쓴다 ($ac_v)" \
     "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-ars.md")/$(grep -cxF -- "$AC_ROW" "$WORK/v-ars.md")" "1/1"
   mf_check "$WORK/v-ars.md"; rc=$?
   check "7: 새 대응 행을 실은 초안이 check_manifest 를 통과한다 ($ac_v)" "$rc" "0"
   vs "확인한 대응을 실은 초안은 같은 --set 으로 통과한다 ($ac_v)" 통과 "$WORK/v-ars.md" "$WORK/asked-ac" "" \
-    --set '런:apply-probe-codes=0/21' --blank-rows "$WORK/blanks-ac"
+    --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" --blank-rows "$WORK/blanks-ac"
   sed 's/| 필요=21 |/| 필요=22 |/' "$WORK/v-ars.md" > "$WORK/v-ars-ch.md"
   vs "확인한 대응과 다른 행을 실은 초안은 실패한다 ($ac_v)" 실패 "$WORK/v-ars-ch.md" "$WORK/asked-ac" 고정값 \
-    --set '런:apply-probe-codes=0/21' --blank-rows "$WORK/blanks-ac"
+    --set '런:apply-probe-codes=0/21' "${ACK_SET[@]}" --blank-rows "$WORK/blanks-ac"
   out=$(rk render-manifest --prev "$ac_id" --base "$BASE" --run-id "${ac_id}N" --kickoff-at "$KAT1" --deadline "$DL1" \
           --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --set '런:apply-probe-codes=0/2' 2>/dev/null); rc=$?
   check "7: 2 를 담은 --set 런:apply-probe-codes 는 render-manifest 가 1 로 거절한다 ($ac_v)" "$rc/$out" "1/"
@@ -1490,7 +1494,46 @@ out=$(rk render-manifest --prev RKARK --base "$BASE" --run-id RKARKN --kickoff-a
 check "7: 이어받는 대응 행이 있으면 --set 런:apply-probe-codes 는 render-manifest 가 1 로 거절한다" "$rc/$out" "1/"
 grep -vF -- "$AC_ROW" "$WORK/v-ark.md" > "$WORK/v-ark-drop.md"
 vs "이어받는 대응 행을 뺀 초안은 실패한다" 실패 "$WORK/v-ark-drop.md" "$E" 고정값
+
+# (g1) The `적용 점검` row is never carried: it measured the previous run's base.
+# The draft carries the row 5c's check gave again (`--set 런:apply-check`, the
+# same line under `5c 점검`) or none, and a pipeline-applied draft without it
+# fails. The graph's judgment copy keeps the source's row, so the row alone is
+# no graph change, with or without one in the source.
+ACK_SRC=$(grep '^- `적용 점검`' "$VS_PREV")
+check "7: 파이프라인 원천은 적용 점검 행을 하나 갖는다 (다음 단언이 공허하지 않다)" "$(printf '%s\n' "$ACK_SRC" | grep -c .)" "1"
+check "7: --set 없는 초안에는 적용 점검 행이 없다" "$(grep -c '^- `적용 점검`' "$WORK/v-ark.md")" "0"
+vs "적용 점검 행 없이 파이프라인이 적용하는 초안은 실패한다" 실패 "$WORK/v-ark.md" "$E"
+has "7: 그 실패 문면은 5c 로 다시 돌린 점검을 요구한다" "$(cat "$WORK/vs.out")" "5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
+printf '5c 점검\t%s\n' "$ACK_N" > "$WORK/asked-ack"
+rk render-manifest --prev RKARK --base "$BASE" --run-id RKARKN --kickoff-at "$KAT1" --deadline "$DL1" \
+   --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$WORK/asked-ack" "${ACK_SET[@]}" > "$WORK/v-ack.md"; rc=$?
+check "7: --set 런:apply-check 의 render-manifest 는 0 이고 그 행 하나를 싣는다 (원천 행이 아니다)" \
+  "$rc/$(grep -c '^- `적용 점검`' "$WORK/v-ack.md")/$(grep -cxF -- "$ACK_N" "$WORK/v-ack.md")/$(grep -cxF -- "$ACK_SRC" "$WORK/v-ack.md")" "0/1/1/0"
+mf_check "$WORK/v-ack.md"; rc=$?
+check "7: 새 적용 점검 행을 실은 초안이 check_manifest 를 통과한다" "$rc" "0"
+# Every `--set` is checked beside the 5o output the seat saved, so the call
+# passes one; the apply check has no `빈칸` row, and the file holds none.
+blanks "$WORK/blanks-none"
+vs "5c 점검 답과 같은 --set 의 적용 점검 행을 실은 초안은 통과한다" 통과 "$WORK/v-ack.md" "$WORK/asked-ack" "" "${ACK_SET[@]}" \
+  --blank-rows "$WORK/blanks-none"
+vs "5c 점검 답 없는 --set 런:apply-check 는 실패한다" 실패 "$WORK/v-ack.md" "$E" 확정값 "${ACK_SET[@]}" \
+  --blank-rows "$WORK/blanks-none"
+ACK_X=$(ack_line 'make probe' 2222222222222222222222222222222222222222)
+printf '5c 점검\t%s\n' "$ACK_X" > "$WORK/asked-ackx"
+vs "확인한 점검 행과 다른 행을 실은 초안은 실패한다" 실패 "$WORK/v-ack.md" "$WORK/asked-ackx" "" --set "런:apply-check=$ACK_X"
+has "7: 그 실패 문면은 두 점검 행이 다르다고 말한다" "$(cat "$WORK/vs.out")" "적용 점검 행이 확인한 점검 행과 다릅니다"
+out=$(rk render-manifest --prev RKARK --base "$BASE" --run-id RKARKN --kickoff-at "$KAT1" --deadline "$DL1" \
+        --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --set '런:apply-check=통과' 2>/dev/null); rc=$?
+check "7: 행 줄이 아닌 --set 런:apply-check 는 render-manifest 가 초안 없이 거절한다" "$( [ "$rc" != 0 ] && echo 거절 || echo 통과)/$out" "거절/"
+has "7: 그 거절 문면은 --apply-check 의 행 줄을 요구한다" "$(cat "$WORK/rk.err")" "--apply-check 가 낸 행 줄"
+check "7: 적용 점검 행을 가진 원천의 graph 는 순수 이다" "$(col "$(rk graph --prev RKARK --base "$BASE")" 그래프)" "순수"
+P_PROBE='`make probe`' P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 P_EXTRA="$AC_ROW" P_NOACK=1 mk_prev RKARKX; fx_done
+check "7: 적용 점검 행이 없는 파이프라인 원천의 graph 도 순수 이다" "$(col "$(rk graph --prev RKARKX --base "$BASE")" 그래프)" "순수"
 VS_PREV="$PM"; VS_PMSHA="$PMSHA"; VS_PGSHA="$PGSHA"
+{ cat "$NM1"; printf '%s\n' "$ACK_N"; } > "$WORK/v-ack-add.md"
+vs "파이프라인이 적용하지 않는 초안에 확인 값 없이 적용 점검 행을 더하면 실패한다" 실패 "$WORK/v-ack-add.md" "$E"
+has "7: 그 실패 문면은 확인 값 없는 행을 짚는다" "$(cat "$WORK/vs.out")" "적용 점검 행이 확인 값(--set 런:apply-check) 없이 초안에 있습니다"
 
 # (g2) A probe the pipeline runs that names a run id is carried neither as the
 # probe nor as its mapping: 5c is asked for a new probe and mapping, and the
@@ -1525,8 +1568,8 @@ out=$(rk render-manifest --prev RKRB --base "$BASE" --run-id RKRBN --kickoff-at 
         --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --set "런:apply-probe=make probe${TAB}x" \
         --set '런:apply-probe-codes=0/21' 2>/dev/null); rc=$?
 check "7: 탭이 든 새 프로브의 --set 은 render-manifest 가 용법 오류 2 로 거절한다" "$rc/$out" "2/"
-printf '5c 프로브\t%s\n5c\t0/21\n' "$RB_NEW" > "$WORK/asked-rb"
-RB_SETS=(--set "런:apply-probe=$RB_NEW" --set '런:apply-probe-codes=0/21')
+printf '5c 프로브\t%s\n5c\t0/21\n5c 점검\t%s\n' "$RB_NEW" "$(ack_line "$RB_NEW")" > "$WORK/asked-rb"
+RB_SETS=(--set "런:apply-probe=$RB_NEW" --set '런:apply-probe-codes=0/21' --set "런:apply-check=$(ack_line "$RB_NEW")")
 rk render-manifest --prev RKRB --base "$BASE" --run-id RKRBN --kickoff-at "$KAT1" --deadline "$DL1" \
    --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$WORK/asked-rb" "${RB_SETS[@]}" > "$WORK/v-rb5c.md"; rc=$?
 check "7: 5c 로 다시 물은 프로브와 대응을 준 render-manifest 는 0 으로 끝난다" "$rc" "0"
@@ -1538,7 +1581,7 @@ mf_check "$WORK/v-rb5c.md"; rc=$?
 check "7: 그 초안이 check_manifest 를 통과한다" "$rc" "0"
 vs "5c 로 다시 물은 프로브와 대응을 실은 초안은 같은 --set 으로 통과한다" 통과 "$WORK/v-rb5c.md" "$WORK/asked-rb" "" \
   "${RB_SETS[@]}" --blank-rows "$WORK/carry-rb"
-printf '5c 프로브\tmake probe\n5c\t0/21\n' > "$WORK/asked-rbx"
+printf '5c 프로브\tmake probe\n5c\t0/21\n5c 점검\t%s\n' "$(ack_line "$RB_NEW")" > "$WORK/asked-rbx"
 vs "5c 프로브 답과 다른 프로브 --set 은 실패한다" 실패 "$WORK/v-rb5c.md" "$WORK/asked-rbx" 확정값 \
   "${RB_SETS[@]}" --blank-rows "$WORK/carry-rb"
 # The render wraps the new probe in one pair of backticks and the driver
@@ -1559,8 +1602,8 @@ has "7: 그 거절 문면도 백틱을 든다" "$(cat "$WORK/rk.err")" "값이 �
 # passes the fixed-value and confirmed-value checks.
 RB_BS='test -f "rev\.$CC_APPLY_RUN_ID" && printf "%s\n" ok'
 RB_BSROW="- \`적용 프로브 코드\` | 불필요=0 | 필요=21 | 프로브 sha256=$(printf '%s' "$RB_BS" | shasum -a 256 | cut -d' ' -f1)"
-printf '5c 프로브\t%s\n5c\t0/21\n' "$RB_BS" > "$WORK/asked-rbbs"
-RB_BSSETS=(--set "런:apply-probe=$RB_BS" --set '런:apply-probe-codes=0/21')
+printf '5c 프로브\t%s\n5c\t0/21\n5c 점검\t%s\n' "$RB_BS" "$(ack_line "$RB_BS")" > "$WORK/asked-rbbs"
+RB_BSSETS=(--set "런:apply-probe=$RB_BS" --set '런:apply-probe-codes=0/21' --set "런:apply-check=$(ack_line "$RB_BS")")
 rk render-manifest --prev RKRB --base "$BASE" --run-id RKRBN --kickoff-at "$KAT1" --deadline "$DL1" \
    --expect-sha256 "$PMA" --expect-grant-sha256 "$PGA" --asked "$WORK/asked-rbbs" "${RB_BSSETS[@]}" > "$WORK/v-rbbs.md"; rc=$?
 check "7: 역슬래시가 든 새 프로브의 render-manifest 는 0 이고 대응 행이 그 바이트에 묶인다" \

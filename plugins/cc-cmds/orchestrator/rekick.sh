@@ -213,6 +213,18 @@
 # recorded under `5c`. Nothing here writes the previous run's pinned plugin copy or its
 # pin record; the draft is the only file this mode makes.
 #
+# The `적용 점검` row of `## 인가` is never carried: it is evidence measured on
+# the previous run's base commit. `--set 런:apply-check=<행>` gives the `행`
+# line of the `kickoff-defaults.sh --apply-check` 5c ran again on the new
+# base, recorded under `5c 점검` in `--asked`; `render-manifest` writes it as
+# the draft's row, and `verify-subset` holds the draft's row, that value and
+# the `5c 점검` answer equal. A draft whose apply actor is the pipeline and
+# that has no such value is refused — by `render-manifest --auto` and
+# `verify-subset` before either runs the manifest check — with 「원천의 적용
+# 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이
+# 필요합니다」, so a seat's link stops there and opens no successor run.
+# `graph`'s judgment copy keeps the source row.
+#
 # `--blank-rows` is the `--carry` output 5o showed, saved byte for byte. It is
 # required with `--set` in `verify-subset`: each entry must equal one of its
 # `빈칸` rows in scope, key and value, so a value moved to another target or
@@ -527,7 +539,8 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             manifest_targets manifest_rule_lines manifest_preauth_rows manifest_autoadopt_rows_anywhere \
             manifest_design_roster_rows_anywhere manifest_clause_rows_raw manifest_base_design_rows \
             manifest_design_scope manifest_split_run manifest_design_delivery manifest_source_ticket_rows \
-            manifest_apply_code_rows target_field target_aliases canonical_targets binding_set_bytes \
+            manifest_apply_code_rows manifest_apply_check_rows apply_probe_sha apply_unquote \
+            target_field target_aliases canonical_targets binding_set_bytes \
             doc_size_verdict doc_size_threshold \
             check_manifest clause_disposition_check clause_postrun_text_basis \
             rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
@@ -3420,7 +3433,7 @@ rk_graph() {
   if [ -z "$why" ] && [ -n "$G_REMOVED" ]; then
     # The manifest the removal would freeze, with this run's own identity, put
     # through the driver's own manifest check.
-    rk_render "$RK_TMP/graph-draft.md" "$RK_PREV" \
+    RK_GRAPH_JUDGE=1 rk_render "$RK_TMP/graph-draft.md" "$RK_PREV" \
       "$(manifest_field '런 정체' '킥오프 일시')" "$(manifest_field '인가' '벽시계 마감')" \
       "$(manifest_field '런 정체' '사용자 확인 문면')" "$(manifest_field '실행 계획' '승인 문면')" \
       "$(rk_sha "$MANIFEST")" "-" \
@@ -3618,6 +3631,22 @@ EOF
       acrow="- \`적용 프로브 코드\` | 불필요=${acv%%/*} | 필요=${acv#*/} | 프로브 sha256=$(apply_probe_sha "$(apply_unquote "$acprobe")")"
     fi
   fi
+  # THE APPLY CHECK ROW IS NOT CARRIED: its evidence was measured on the
+  # previous run's base commit. The draft carries the row 5c's check gave on
+  # the new base (`--set 런:apply-check`), or none. The graph's judgment copy
+  # is not a new run's draft, so it keeps the source row; a source with none
+  # and a pipeline-run apply gets a stand-in row the manifest check accepts —
+  # the check reads only the row's form, and a missing row alone is no change
+  # of the graph.
+  local ackrow="" ackkeep=""
+  ackrow=$(awk -F '\t' '$5 == "apply-check" { print $4 }' "$RK_TMP/sets.tsv")
+  if [ "${RK_GRAPH_JUDGE:-}" = "1" ]; then
+    ackkeep=1; ackrow=""
+    if [ -z "$(manifest_apply_check_rows)" ] && [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
+      ackrow="- \`적용 점검\` | 결과=통과 | 명령 sha256=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 지점')")") | 프로브 sha256=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")") | 진입 sha256=0000000000000000000000000000000000000000000000000000000000000000 | 대상=$(target_aliases | head -n 1) | 기준 커밋=0000000000000000000000000000000000000000 | 미룸=0"
+    fi
+  fi
+  R_ACKROW="$ackrow" R_ACKKEEP="$ackkeep" \
   R_ACDROP="$acdrop" R_ACROW="$acrow" R_PROBEBT="$probebt" \
   R_SETS="$RK_TMP/sets.tsv" R_NEWID="$newid" R_KAT="$kat" R_DL="$dl" R_CONFIRM="$confirm" R_APPROVAL="$approval" \
   R_MAXCUT="$maxcut" R_VISUAL="$RK_VISUAL" R_DOUT="$G_DESIGN_OUT" R_IVKEEP="$G_IV_KEEP" R_DOCSHA="$G_DOC_SHA" \
@@ -3641,6 +3670,7 @@ EOF
         if (!rows_done && rfile != "") { while ((getline l < rfile) > 0) print l; close(rfile); rows_done = 1 }
         if (!adopt_done && ENVIRON["R_ADOPT"] != "") { while ((getline l < ENVIRON["R_ADOPT"]) > 0) print l; close(ENVIRON["R_ADOPT"]); adopt_done = 1 }
         if (!acrow_done && ENVIRON["R_ACROW"] != "") { print ENVIRON["R_ACROW"]; acrow_done = 1 }
+        if (!ackrow_done && ENVIRON["R_ACKROW"] != "") { print ENVIRON["R_ACKROW"]; ackrow_done = 1 }
         if (!plugin_done && pfile != "") { while ((getline l < pfile) > 0) print l; close(pfile); plugin_done = 1 }
         if (!failover_done && ENVIRON["R_FFILE"] != "") { while ((getline l < ENVIRON["R_FFILE"]) > 0) print l; close(ENVIRON["R_FFILE"]); failover_done = 1 }
         if (!urgrow_done && ENVIRON["R_URGROW"] != "") { print ENVIRON["R_URGROW"]; urgrow_done = 1 }
@@ -3731,6 +3761,8 @@ EOF
     # A mapping row the pipeline cannot run on is not carried; 5c answers it
     # again and the confirmed row is written when the section closes.
     /^- `적용 프로브 코드`/ { if (ENVIRON["R_ACDROP"] == "1") next; print; next }
+    # The apply check row is never carried; the judgment copy keeps it.
+    /^- `적용 점검`/ { if (ENVIRON["R_ACKKEEP"] == "1") print; next }
     # The interview row stays, its path moved to the new run, while the
     # remaining plan holds a design or a visual step — the stages that read it.
     /^- `사전 인가` \| 인터뷰 기록=/ {
@@ -3993,6 +4025,20 @@ rk_sets_resolve() {
     sc=${e%%:*}; rest=${e#*:}; k=${rest%%=*}; v=${rest#*=}; rsc=$sc
     # The mapping is a row, not a field: it is a blank only where the previous
     # row cannot be carried, and its value is held to the manifest check's rule.
+    # The apply check row is never carried, so it is no blank of the previous
+    # manifest: its value is the `행` line of the `--apply-check` 5c ran again,
+    # whole, and the manifest check holds the row to its rule.
+    if [ "$k" = "apply-check" ]; then
+      [ "$sc" = "런" ] || { printf '%s' "--set $k 의 범위는 런입니다"; return 1; }
+      case "$v" in
+        '- `적용 점검` | '*) ;;
+        *) printf '%s' "--set 런:$k 의 값은 --apply-check 가 낸 행 줄(- \`적용 점검\` | …) 그대로입니다: $v"; return 1 ;;
+      esac
+      awk -F '\t' -v k="$k" '$5 == k { d = 1 } END { exit !d }' "$out" \
+        && { printf '%s' "--set 런:$k 가 두 번 주어졌습니다"; return 1; }
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sc" '인가 행' '적용 점검' "$v" "$k" "$rsc" >> "$out"
+      continue
+    fi
     if [ "$k" = "apply-probe-codes" ]; then
       [ "$sc" = "런" ] || { printf '%s' "--set $k 의 범위는 런입니다"; return 1; }
       apply_code_value_ok "${v%%/*}" && apply_code_value_ok "${v#*/}" && [ "${v%%/*}" != "${v#*/}" ] \
@@ -4151,6 +4197,12 @@ EOF
   RK_RENDER_WHY=''
   rk_render "$RK_TMP/draft.md" "$RK_NEWID" "$RK_KAT" "$RK_DEADLINE" "$confirm" "$approval" "$RK_XSHA" "$RK_XGSHA" \
     || rk_fail "${RK_RENDER_WHY:-매니페스트 초안을 그리지 못했습니다}"
+  # A seat's link asks nothing, so it has no check 5c ran again; it stops here,
+  # before the manifest check, so this reason and not a generic one is shown.
+  if [ "$RK_AUTO" = "1" ] && [ "$(MANIFEST="$RK_TMP/draft.md" manifest_field '요소' '적용 주체')" = "파이프라인" ] \
+     && ! awk -F '\t' '$5 == "apply-check" { d = 1 } END { exit !d }' "$RK_TMP/sets.tsv"; then
+    rk_fail "원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
+  fi
   if [ "$RK_AUTO" = "1" ] && [ -n "$G_REMOVED" ]; then
     rk_check_manifest "$RK_TMP/draft.md" \
       || rk_refuse "빼고 난 매니페스트가 매니페스트 검사를 통과하지 않습니다 — 좌석은 바뀐 그래프를 승인하지 않습니다"
@@ -4397,6 +4449,18 @@ EOF
     [ "$(MANIFEST="$prev" manifest_apply_code_rows)" = "$(MANIFEST="$draft" manifest_apply_code_rows)" ] \
       || why="${why:+$why; }적용 프로브 코드 행이 원천과 다릅니다"
   fi
+  # The apply check row is never the previous one: the draft carries the row
+  # 5c's check gave on the new base, equal to the `--set` value, or none.
+  local ackset dack
+  ackset=$(awk -F '\t' '$5 == "apply-check" { print $4 }' "$VS_SETS" 2>/dev/null)
+  dack=$(MANIFEST="$draft" manifest_apply_check_rows)
+  if [ -n "$ackset" ]; then
+    [ "$dack" = "$ackset" ] || why="${why:+$why; }적용 점검 행이 확인한 점검 행과 다릅니다"
+  elif [ "$(MANIFEST="$draft" manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
+    why="${why:+$why; }원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
+  elif [ -n "$dack" ]; then
+    why="${why:+$why; }적용 점검 행이 확인 값(--set 런:apply-check) 없이 초안에 있습니다"
+  fi
   local prules drules rl rk rv
   prules=$(MANIFEST="$prev" manifest_rule_lines | sort); drules=$(MANIFEST="$draft" manifest_rule_lines | sort)
   if [ "$prules" != "$drules" ]; then
@@ -4437,7 +4501,11 @@ EOF
       # (no file value, so `--carry` named the key `다시 물음`) or the person did
       # not confirm the offered one, 5c is asked and its answer, recorded under
       # `5c`, is the value — the same one `--set` carries.
-      if [ "$sk" = "apply-probe-codes" ] && [ -n "$(rk_asked_answer '5c')" ]; then
+      # The apply check row has no `빈칸` row at all: its one source is the
+      # check 5c ran again, its `행` line recorded under `5c 점검`.
+      if [ "$sk" = "apply-check" ]; then
+        [ "$(rk_asked_answer '5c 점검')" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 5c 점검 답과 다릅니다"
+      elif [ "$sk" = "apply-probe-codes" ] && [ -n "$(rk_asked_answer '5c')" ]; then
         [ "$(rk_asked_answer '5c')" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 5c 답과 다릅니다"
       # The probe has the same second source when the source probe was bound
       # to a run: 5c asked for a new one, recorded under `5c 프로브`.
@@ -4450,6 +4518,7 @@ EOF
       fi
       case " / $D_CONFIRM / " in *" / $srsc:$sk=$sv / "*) ;; *) why="${why:+$why; }$ssc:$sk 의 확정값이 사용자 확인 문면에 없습니다" ;; esac
       if [ "$ssec" = "대상" ]; then sdv=$(MANIFEST="$draft" target_field "$ssc" "$sf")
+      elif [ "$sk" = "apply-check" ]; then sdv=$(MANIFEST="$draft" manifest_apply_check_rows | head -n 1)
       elif [ "$sk" = "apply-probe-codes" ]; then
         dac=$(MANIFEST="$draft" manifest_apply_code_rows | head -n 1)
         sdv="$(manifest_row_fields "$dac" '불필요' 1 | head -1)/$(manifest_row_fields "$dac" '필요' 1 | head -1)"

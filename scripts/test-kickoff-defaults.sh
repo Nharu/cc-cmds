@@ -1261,6 +1261,138 @@ check "--apply-probe-sha 는 --target 과 함께 쓰지 않는다" "$(kd --apply
 check "--apply-probe-sha 에 없는 파일 → 3" "$(kd --apply-probe-sha "$WORK/none.md" >/dev/null 2>&1; echo $?)" "3"
 
 # ---------------------------------------------------------------------------
+# --apply-check — 적용 명령의 점검 갈래와 적용 프로브를 대상 베이스 끝의 임시
+# 워크트리에서 한 번씩 돌린다. 메인 워크트리의 커밋되지 않은 변경은 점검 트리에
+# 들어가지 않고, 프로브는 CC_APPLY_CHECK 없이 세 변수를 받으며, 둘 다 통과해야
+# `행` 줄이 나온다. 대상 행·베이스를 정하지 못하면 아무것도 돌리지 않고 3 이다.
+# ---------------------------------------------------------------------------
+AK="$WORK/apply-check"; AKR="$AK/repo"; mkdir -p "$AKR/scripts"
+cat > "$AKR/scripts/deploy.sh" <<'EOF'
+#!/bin/sh
+set -eu
+# cc-apply-check: v1
+if [ -n "${CC_APPLY_CHECK:-}" ]; then
+  [ -z "${CC_PIPELINE_RUN_ID:-}" ] || { echo "pipeline variable leaked" >&2; exit 1; }
+  [ "$CC_APPLY_CHECK" = kickoff ] && echo "cc-apply-check: deferred build/out.bin"
+  echo "cc-apply-check: ok"
+  exit 0
+fi
+echo deployed
+EOF
+cat > "$AKR/scripts/unset.sh" <<'EOF'
+#!/bin/sh
+set -eu
+# cc-apply-check: v1
+if [ -n "${CC_APPLY_CHECK:-}" ]; then
+  echo "$AK_NOT_SET_ANYWHERE"
+  echo "cc-apply-check: ok"
+fi
+EOF
+printf '#!/bin/sh\necho no marker\n' > "$AKR/scripts/nomark.sh"
+( cd "$AKR" \
+  && git init -q . \
+  && git config user.email t@example.invalid \
+  && git config user.name T \
+  && git add -A \
+  && git commit -q --no-gpg-sign -m init \
+  && git branch -M main \
+  && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+AK_HEAD=$(cd "$AKR" && git rev-parse HEAD 2>/dev/null)
+AK_ENTRY=$(shasum -a 256 < "$AKR/scripts/deploy.sh" | awk '{ print $1 }')
+# ak_write <file> <적용 지점> <적용 프로브> [<베이스 브랜치>]
+ak_write() {
+  {
+    printf '<!-- cc-run-manifest v1; run-id=20261001-feedbeef; anchor-key=Nharu/cc-cmds; -->\n'
+    printf '## 런 정체\n**런 id**: 20261001-feedbeef\n\n'
+    printf -- '## 대상\n- `target` | 별칭=home | 메인 워크트리=%s | 베이스 브랜치=%s | 홈=예 | 원격 슬러그=Nharu/cc-cmds\n\n' \
+      "$AKR" "${4-main}"
+    printf '## 요소\n**적용 지점**: `%s`\n**적용 프로브**: `%s`\n**적용 주체**: 파이프라인\n' "$2" "$3"
+  } > "$1"
+}
+akv() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length(k) + 2); exit }'; }
+AKD="$AK/draft.md"
+# The main worktree drifts from the base tip: the check must not see it.
+printf '#!/bin/sh\necho drifted\n' > "$AKR/scripts/deploy.sh"
+AK_PROBE='[ -z "${CC_APPLY_CHECK:-}" ] && [ "$CC_APPLY_SEGMENT" = kickoff ] && [ "$CC_APPLY_RUN_ID" = 20261001-feedbeef ] && [ "$CC_APPLY_MERGE_COMMIT" = "$(git rev-parse HEAD)" ]'
+ak_write "$AKD" 'sh scripts/deploy.sh' "$AK_PROBE"
+out=$(CC_APPLY_CHECK=leak kd --apply-check "$AKD" --worktree "$AKR"); rc=$?
+check "--apply-check 는 0 으로 끝난다" "$rc" "0"
+check "--apply-check 베이스 끝의 표지 있는 진입 → 점검 통과" "$(akv "$out" 점검)" "통과"
+check "--apply-check 킥오프 미룸 줄을 싣는다" "$(akv "$out" 미룸)" "build/out.bin"
+check "--apply-check 프로브는 CC_APPLY_CHECK 없이 세 변수를 받는다" "$(akv "$out" 프로브)" "맞음	0"
+check "--apply-check 기준은 원격 추적 참조다" "$(akv "$out" 기준)" "refs/remotes/origin/main"
+AK_CMD_SHA=$(printf '%s' 'sh scripts/deploy.sh' | shasum -a 256 | awk '{ print $1 }')
+AK_PROBE_SHA=$(printf '%s' "$AK_PROBE" | shasum -a 256 | awk '{ print $1 }')
+check "--apply-check 행은 명령·프로브·진입 해시와 대상·기준 커밋·미룸 개수를 싣는다" "$(akv "$out" 행)" \
+  "- \`적용 점검\` | 결과=통과 | 명령 sha256=$AK_CMD_SHA | 프로브 sha256=$AK_PROBE_SHA | 진입 sha256=$AK_ENTRY | 대상=home | 기준 커밋=$AK_HEAD | 미룸=1"
+check "--apply-check 출력에 진입 줄은 따로 없다" "$(printf '%s\n' "$out" | grep -c '^진입	')" "0"
+ak_log=$(akv "$out" 로그)
+check "--apply-check 로그 디렉터리는 남는다" "$([ -f "$ak_log" ] && [ -f "$(akv "$out" '프로브 로그')" ] && echo 있음)" "있음"
+check "--apply-check 임시 워크트리는 지워진다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+( cd "$AKR" && git checkout -q -- scripts/deploy.sh ) >/dev/null 2>&1
+
+ak_write "$AKD" 'sh scripts/unset.sh' 'exit 0'
+out=$(kd --apply-check "$AKD" --worktree "$AKR")
+check "--apply-check 미정의 변수 → 점검 실패" "$(akv "$out" 점검)|$(akv "$out" 유형)" "실패|미정의 변수"
+case "$(akv "$out" 근거)" in
+  *AK_NOT_SET_ANYWHERE*) ok "--apply-check 근거는 표준 오류의 그 줄이다" ;;
+  *) bad "--apply-check 근거" "$out" ;;
+esac
+check "--apply-check 점검 실패면 행 줄이 없다" "$(printf '%s\n' "$out" | grep -c '^행	')" "0"
+
+ak_write "$AKD" 'sh scripts/deploy.sh' 'echo "probe: /no/such/file: No such file or directory" >&2; exit 5'
+out=$(kd --apply-check "$AKD" --worktree "$AKR")
+check "--apply-check 대응 밖 프로브 코드 → 프로브 실패" "$(akv "$out" 프로브)" "실패	5"
+check "--apply-check 프로브 실패면 유형이 있고 행 줄이 없다" \
+  "$([ -n "$(akv "$out" '프로브 유형')" ] && echo 있음)|$(printf '%s\n' "$out" | grep -c '^행	')" "있음|0"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'sleep 30'
+out=$(CC_APPLY_CHECK_TIMEOUT_SECS=2 kd --apply-check "$AKD" --worktree "$AKR")
+check "--apply-check 시간 제한에 걸린 프로브 → 시간 초과" "$(akv "$out" 프로브)|$(akv "$out" '프로브 유형')" "실패	시간 초과|시간 초과"
+
+ak_write "$AKD" 'deploy.sh' 'exit 0'
+check "--apply-check 이름만인 진입 → 꼴 거부" "$(akv "$(kd --apply-check "$AKD" --worktree "$AKR")" 점검)" "꼴 거부"
+ak_write "$AKD" 'sh scripts/nomark.sh' 'exit 0'
+check "--apply-check 표지 없는 진입 → 표지 없음" "$(akv "$(kd --apply-check "$AKD" --worktree "$AKR")" 점검)" "표지 없음"
+
+# 거부 — 아무것도 돌리지 않고 표준 출력이 비며 3, 쓰임 오류는 2.
+ak_refuse() {
+  local lbl="$1" want="$2"; shift 2
+  local o r
+  o=$(kd "$@" 2>/dev/null); r=$?
+  check "--apply-check $lbl → $want" "$r|$o" "$want|"
+}
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
+ak_refuse '맞는 대상 행 없음' 3 --apply-check "$AKD" --worktree "$WORK"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0' ''
+ak_refuse '베이스 브랜치 빈 값' 3 --apply-check "$AKD" --worktree "$AKR"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0' '(없음)'
+ak_refuse '베이스 브랜치 (없음)' 3 --apply-check "$AKD" --worktree "$AKR"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0' 'nosuch'
+ak_refuse '두 참조 모두 없음' 3 --apply-check "$AKD" --worktree "$AKR"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
+ak_refuse '--worktree 없음' 2 --apply-check "$AKD"
+ak_refuse '--worktree 만' 2 --worktree "$AKR"
+ak_refuse '--digests 동반' 2 --apply-check "$AKD" --worktree "$AKR" --digests "$AKD"
+ak_refuse '--apply-probe-sha 동반' 2 --apply-check "$AKD" --worktree "$AKR" --apply-probe-sha "$AKD"
+ak_refuse '--target 동반' 2 --apply-check "$AKD" --worktree "$AKR" $T
+ak_refuse '--probe-check 동반' 2 --probe-check "$AKD" --worktree "$AKR"
+ak_refuse '--plugin-candidates 동반' 2 --plugin-candidates --worktree "$AKR"
+ak_refuse '없는 초안' 3 --apply-check "$AK/none.md" --worktree "$AKR"
+check "--apply-check 도 런 안에서는 3" \
+  "$(CC_PIPELINE_RUN_ID=x "$BASH" "$HELPER" --apply-check "$AKD" --worktree "$AKR" >/dev/null 2>&1; echo $?)" "3"
+check "--apply-check 거부 뒤에도 임시 워크트리가 남지 않는다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+# 이전 런의 적용 점검 행은 이어받지 않는다 — 행이 있어도 다시 물음이다.
+CW_ROWS_SAVE="$CW_ROWS"
+CW_ROWS="$CW_ROWS
+- \`적용 점검\` | 결과=통과 | 명령 sha256=$AK_CMD_SHA | 프로브 sha256=$AK_PROBE_SHA | 진입 sha256=$AK_ENTRY | 대상=home | 기준 커밋=$AK_HEAD | 미룸=0"
+cw_write "$CW"
+out=$(kc '')
+check "--carry 는 적용 점검을 다시 물음으로 내고 적용 행으로 잇지 않는다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$3=="apply-check" { print $1"|"$4 }')" "이어받지 않음|다시 물음"
+CW_ROWS="$CW_ROWS_SAVE"
+cw_write "$CW"
+
+# ---------------------------------------------------------------------------
 # --digests — 첫 킥오프가 두 다이제스트를 얻는 정해진 진입점. 드라이버는 소싱될 때
 # MANIFEST 를 비우므로, 소싱 전에 환경 변수로 넘긴 경로는 사라지고 빈 피연산자를
 # 받은 awk 는 표준 입력을 읽는다 — 빈 표준 입력이면 빈 입력의 해시가, 열린
