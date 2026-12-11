@@ -77774,7 +77774,7 @@ unset h1 r1 r2 h3 h4 h5 w6m r6 h7 h8 b10 w11m r11 h11
 
 # ---------------------------------------------------------------------------
 # 108. 리뷰어 런 — 리뷰 전용 세그먼트의 계획·리뷰 줄·쓰기 거절·게시·대조
-# --- section: 108 | group: sa | covers: snapshot, act, plan, exec, review-line, review-post, gate_review_pr_plan, gate_exec_review_post_form, gate_exec_author_write_form, gate_check_review_post, gate_perform_review_post, gate_clause_review_evidence_check, binding_set_bytes, gate_review_fetch_surface, gate_collaboration_surface, gate_worktree_add_base_mismatch, reach, autopilot-router-shift | anchors: 108: 스냅숏이 리뷰 PR 행마다 리뷰 전용 세그먼트를 낸다, 108: 계획 행이 종류·고정 헤드·베이스 sha 를 싣는다, 108: 원격 헤드가 워크트리 HEAD 와 다른 계획은 rc 3 이다, 108: 리뷰 줄이 PR·베이스·고정 헤드·깊이·게시 항목 요청을 싣는다, 108: 리뷰 전용 세그먼트의 작성자 브랜치 쓰기는 모두 rc 3 이다, 108: 게시가 POST 한 번과 대조 일치 행을 남긴다, 108: 재판독이 한 바이트 다르면 대조 불일치 행과 rc 3 이다, 108: 리뷰를 근거로 한 충족은 대조 일치 리뷰에만 선다, 108: 직접 리뷰 게시는 사전 인가 행이 있어도 rc 3 이다, 108: 렌더는 방식·의사표시로 종류를 정하고 diff 밖 항목을 본문에 둔다, 108: 리뷰어 네 행이 구속 다이제스트를 움직인다, 108: 결과 미상 뒤의 재호출은 POST 없이 올라간 리뷰를 대조한다, 108: 계획하지 못한 리뷰 PR 세그먼트는 park 로만 닫힌다, 108: 인라인 코멘트가 붙은 게시는 PR 단위 코멘트 목록으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 가짜 gh 는 보류 리뷰의 코멘트를 PR 단위 목록에서 빼고 리뷰 단위 조회의 줄·면을 null 로 낸다, 108: 보류 방식에 인라인 코멘트가 붙은 게시는 GraphQL 판독으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 보류 리뷰의 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 직접 방식의 재판독은 GraphQL 을 부르지 않는다, 108: 헤드가 움직여 line 이 옮겨진 뒤의 재판독은 POST 없이 대조 일치다, 108: 대조는 게시 커밋 기준 줄과 면으로 응답 모양을 가른다, 108: 리뷰어 런 밖의 세그먼트 행은 호출자의 베이스 sha 를 받는다, 108: 스킬 문면에서 리뷰어 런 호출 일곱 가지를 모두 읽는다, 108: 스킬 문면 그대로의 리뷰어 런 호출이 계획부터 정리까지 통과한다, 108: 스킬 문면의 fetch 는 도달 협업으로 기록되고 게시는 대조 일치다, 108: 헤드가 움직인 재시도는 워크트리를 다시 만들어 새 헤드를 고정하고 메인 체크아웃은 그대로다, 108: 닫힌 PR 은 fetch 가 도달 park 가 아닌 실패이고 park 와 ref 정리는 통과한다, 108: 다른 런 id 목적지의 fetch 는 협업이 아니어서 도달 park 다, 108: 다른 세그먼트의 리뷰 ref 로 뜨는 리뷰 워크트리는 시작점 검사에 rc 2 다, 108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 좁은 형태 하나다 ---
+# --- section: 108 | group: sa | covers: snapshot, act, plan, exec, review-line, review-post, gate_review_pr_plan, gate_exec_review_post_form, gate_exec_author_write_form, gate_check_review_post, gate_perform_review_post, gate_clause_review_evidence_check, binding_set_bytes, gate_review_fetch_surface, gate_collaboration_surface, gate_worktree_add_base_mismatch, gate_cone_edge, gate_record_cone, reach, autopilot-router-shift | anchors: 108: 스냅숏이 리뷰 PR 행마다 리뷰 전용 세그먼트를 낸다, 108: 계획 행이 종류·고정 헤드·베이스 sha 를 싣는다, 108: 원격 헤드가 워크트리 HEAD 와 다른 계획은 rc 3 이다, 108: 리뷰 줄이 PR·베이스·고정 헤드·깊이·게시 항목 요청을 싣는다, 108: 리뷰 전용 세그먼트의 작성자 브랜치 쓰기는 모두 rc 3 이다, 108: 게시가 POST 한 번과 대조 일치 행을 남긴다, 108: 재판독이 한 바이트 다르면 대조 불일치 행과 rc 3 이다, 108: 리뷰를 근거로 한 충족은 대조 일치 리뷰에만 선다, 108: 직접 리뷰 게시는 사전 인가 행이 있어도 rc 3 이다, 108: 렌더는 방식·의사표시로 종류를 정하고 diff 밖 항목을 본문에 둔다, 108: 리뷰어 네 행이 구속 다이제스트를 움직인다, 108: 결과 미상 뒤의 재호출은 POST 없이 올라간 리뷰를 대조한다, 108: 계획하지 못한 리뷰 PR 세그먼트는 park 로만 닫힌다, 108: 인라인 코멘트가 붙은 게시는 PR 단위 코멘트 목록으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 가짜 gh 는 보류 리뷰의 코멘트를 PR 단위 목록에서 빼고 리뷰 단위 조회의 줄·면을 null 로 낸다, 108: 보류 방식에 인라인 코멘트가 붙은 게시는 GraphQL 판독으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 보류 리뷰의 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 직접 방식의 재판독은 GraphQL 을 부르지 않는다, 108: 헤드가 움직여 line 이 옮겨진 뒤의 재판독은 POST 없이 대조 일치다, 108: 대조는 게시 커밋 기준 줄과 면으로 응답 모양을 가른다, 108: 리뷰어 런 밖의 세그먼트 행은 호출자의 베이스 sha 를 받는다, 108: 스킬 문면에서 리뷰어 런 호출 열 가지를 모두 읽는다, 108: 스킬 문면 그대로의 리뷰어 런 호출이 계획부터 정리까지 통과한다, 108: 스킬 문면의 fetch 는 도달 협업으로 기록되고 게시는 대조 일치다, 108: 헤드가 움직인 재시도는 워크트리를 다시 만들어 새 헤드를 고정하고 메인 체크아웃은 그대로다, 108: 닫힌 PR 은 fetch 가 도달 park 가 아닌 실패이고 park 와 ref 정리는 통과한다, 108: 대체 판독의 헤드가 워크트리 HEAD 와 다르면 현재 헤드 문면의 rc 3 이다, 108: 열리지 않은 PR 과 판독 실패의 대체 판독은 현재 헤드 문면 없는 rc 3 이다, 108: PR ref 가 없는 열린 같은 레포 PR 은 head 브랜치로 가져와 그 끝을 고정한다, 108: 호출 2 뒤 멈춘 세그먼트의 재계획은 목록에 있는 워크트리를 지우고 다시 만들며 메인 체크아웃은 그대로다, 108: 워크트리를 만든 뒤 park 한 세그먼트는 목록 판독으로 워크트리를 지우고 ref 를 정리한다, 108: 리뷰어 런의 워크트리 없는 park 의 cone 막힘은 조상 관계 판정 불가 행을 쓰지 않는다, 108: 다른 런 id 목적지의 fetch 는 협업이 아니어서 도달 park 다, 108: 다른 세그먼트의 리뷰 ref 로 뜨는 리뷰 워크트리는 시작점 검사에 rc 2 다, 108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 좁은 형태 하나다 ---
 #
 # 베어 원격 하나에 다른 작성자의 PR 둘(`refs/pull/7/head`, `refs/pull/8/head`)을 두고,
 # 리뷰어 계획(`run_profile: reviewer`)과 `리뷰 PR`·`리뷰 게시`·`리뷰 깊이` 행을 실은
@@ -77810,6 +77810,19 @@ D=${RV106_S:?}
 printf '%s\n' "$*" >> "$D/gh.log"
 printf 'GH_TOKEN=%s GITHUB_TOKEN=%s\n' "${GH_TOKEN+있음}" "${GITHUB_TOKEN+있음}" >> "$D/env.log"
 if [ "$*" = "api user --jq .login" ]; then cat "$D/login"; exit 0; fi
+# `pr view <n>` — `-R <슬러그>` 가 앞에 오든 뒤에 오든 `prview-<n>` 파일의 JSON 을 내고(`--jq`
+# 가 있으면 그 필터를 거친다), 파일이 없으면 판독 실패다.
+rv_pv() {
+  [ "${1:-}" != -R ] || shift 2
+  [ "${1:-} ${2:-}" = "pr view" ] || return 0
+  local n="$3" f=""
+  shift 3
+  while [ $# -gt 0 ]; do case "$1" in --jq) f="$2"; shift 2 ;; *) shift ;; esac; done
+  [ -f "$D/prview-$n" ] || exit 1
+  if [ -n "$f" ]; then jq -r "$f" "$D/prview-$n"; else cat "$D/prview-$n"; fi
+  exit 0
+}
+rv_pv "$@"
 [ "${1:-}" = api ] || exit 1
 if [ "$2 $3" = "-X POST" ]; then
   cp "$7" "$D/posted.json"
@@ -78419,6 +78432,9 @@ rv108_tpl=$(awk '
 ' "$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/reviewer-run.md" | awk '!seen[$0]++')
 rv108_pick() { printf '%s\n' "$rv108_tpl" | awk -v n="$1" '!f && index($0, n) { print; f = 1 }'; }
 rv108_fetch_t=$(rv108_pick 'git fetch origin ')
+rv108_pv_t=$(rv108_pick 'gh pr view ')
+rv108_fb_t=$(rv108_pick '+refs/heads/<헤드브랜치>:')
+rv108_ls_t=$(rv108_pick 'git worktree list ')
 rv108_add_t=$(rv108_pick 'git worktree add ')
 rv108_rm_t=$(rv108_pick 'git worktree remove ')
 rv108_plan_t=$(rv108_pick '--review-pr')
@@ -78426,18 +78442,20 @@ rv108_post_t=$(rv108_pick '--kind review-post')
 rv108_ur1=$(printf '%s\n' "$rv108_tpl" | { grep -F 'git update-ref -d ' || true; } | sed -n 1p)
 rv108_ur2=$(printf '%s\n' "$rv108_tpl" | { grep -F 'git update-ref -d ' || true; } | sed -n 2p)
 rv108_have=""
-for rv108_x in "$rv108_fetch_t" "$rv108_add_t" "$rv108_rm_t" "$rv108_plan_t" "$rv108_post_t" "$rv108_ur1" "$rv108_ur2"; do
+for rv108_x in "$rv108_fetch_t" "$rv108_pv_t" "$rv108_fb_t" "$rv108_ls_t" "$rv108_add_t" "$rv108_rm_t" \
+    "$rv108_plan_t" "$rv108_post_t" "$rv108_ur1" "$rv108_ur2"; do
   if [ -n "$rv108_x" ]; then rv108_have="${rv108_have}o"; else rv108_have="${rv108_have}x"; fi
 done
-check "108: 스킬 문면에서 리뷰어 런 호출 일곱 가지를 모두 읽는다" "$rv108_have" "ooooooo"
+check "108: 스킬 문면에서 리뷰어 런 호출 열 가지를 모두 읽는다" "$rv108_have" "oooooooooo"
 rv108_call() {
-  # rv108_call <문면> <세그먼트> <PR> <워크트리> — 문면의 자리표시자를 픽스처 값으로 바꿔 게이트에
-  # 태운다. `…` 자리에는 매니페스트·절단점·스냅숏 다이제스트·근거만 채운다.
+  # rv108_call <문면> <세그먼트> <PR> <워크트리> [헤드 브랜치] — 문면의 자리표시자를 픽스처 값으로
+  # 바꿔 게이트에 태운다. `…` 자리에는 매니페스트·절단점·스냅숏 다이제스트·근거만 채운다.
   local t="$1" h p
   local -a a
   h=$(SAH)
   p="exec --manifest $SA_MANIFEST --cutpoint 커밋 --snapshot-digest $h --rationale x"
   t=${t//'gate.sh exec …'/$p}; t=${t#gate.sh }
+  t=${t//'<슬러그>'/$rv108_slug}; t=${t//'<헤드브랜치>'/${5:-}}
   t=${t//'<매니페스트>'/$SA_MANIFEST}; t=${t//'<대상>'/main}; t=${t//'<PR>'/$3}; t=${t//'<베이스>'/main}
   t=${t//'<run id>'/$SA_ID}; t=${t//'<id>'/$2}; t=${t//'<워크트리>'/$4}; t=${t//'<H>'/$h}
   read -ra a <<< "$t"
@@ -78447,9 +78465,19 @@ rv108_ur() {
   # rv108_ur <update-ref 문면> <세그먼트> <PR> <워크트리> — 정리의 ref 삭제는 같은 방식(`워크트리쓰기`)으로 부른다.
   rv108_call "gate.sh exec … --target <대상> --surface 워크트리쓰기 -- $1" "$2" "$3" "$4"
 }
-rv106_new "스킬 문면 그대로" 직접 허용 "$(printf -- '- `리뷰 PR` | 세그먼트=P3 | 대상=main | PR=9 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `사전 인가` | 형태=git fetch | 사유=테스트\n- `사전 인가` | 형태=git worktree | 사유=테스트')" 커밋
+rv106_new "스킬 문면 그대로" 직접 허용 "$(printf -- '- `리뷰 PR` | 세그먼트=P3 | 대상=main | PR=9 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `리뷰 PR` | 세그먼트=P4 | 대상=main | PR=10 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `리뷰 PR` | 세그먼트=P5 | 대상=main | PR=11 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `리뷰 PR` | 세그먼트=P6 | 대상=main | PR=12 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `사전 인가` | 형태=git fetch | 사유=테스트\n- `사전 인가` | 형태=git worktree | 사유=테스트')" 커밋
+# PR 10 은 원격에 head 브랜치만 있고 `refs/pull/10/head` 가 없다. PR 11·12 는 PR ref 가 있다.
+( cd "$SA_REPO" && git checkout -q -b pr10 main && printf 'p10\n' > c.txt && git add c.txt && git commit -qm pr10 \
+    && git push -q origin HEAD:refs/heads/feat10 \
+    && git checkout -q -b pr11 main && printf 'p11\n' > d.txt && git add d.txt && git commit -qm pr11 \
+    && git push -q origin HEAD:refs/pull/11/head \
+    && git checkout -q -b pr12 main && printf 'p12\n' > e.txt && git add e.txt && git commit -qm pr12 \
+    && git push -q origin HEAD:refs/pull/12/head && git checkout -q main ) >/dev/null 2>&1
 ( cd "$SA_REPO" && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
 rv108_w1=$(rv106_wt P1); rv108_w2=$(rv106_wt P2); rv108_w3=$(rv106_wt P3)
+rv108_w4=$(rv106_wt P4); rv108_w5=$(rv106_wt P5); rv108_w6=$(rv106_wt P6)
+rv108_slug=$( ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
+  | jq -r '.["리뷰 세그먼트"][]? | select(.id == "P4") | .["슬러그"]')
 rv108_h7=$(git --git-dir="$SA_REMOTE" rev-parse refs/pull/7/head)
 
 # 양성 경로 — fetch 부터 게시·완료·정리까지
@@ -78501,6 +78529,83 @@ rv108_ur "$rv108_ur2" P3 9 "$rv108_w3"; rv108_got="$rv108_got ur=$rc"
 check "108: 닫힌 PR 은 fetch 가 도달 park 가 아닌 실패이고 park 와 ref 정리는 통과한다" "$rv108_got" \
   " fetch=128 park=0 ur=0 ur=0"
 
+# 대체 경로 — PR ref 가 없는 같은 레포 PR 은 head 브랜치로 가져와 계획한다
+rv108_h10=$(git --git-dir="$SA_REMOTE" rev-parse refs/heads/feat10)
+rv108_pv10() {  # rv108_pv10 <상태> <헤드 sha> — gh 대역이 PR 10 에 내는 메타
+  jq -nc --arg s "$1" --arg h "$2" '{state: $s, isCrossRepository: false, headRefName: "feat10", headRefOid: $h}' \
+    > "$RV106_S/prview-10"
+}
+rv108_pv10 OPEN "$rv108_h10"
+rv108_got=""
+rv108_call "$rv108_fetch_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got fetch=$([ "$rc" != 0 ] && echo 실패 || echo "$rc")"
+rv108_call "$rv108_pv_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got view=$rc"
+case "$msg" in *'"state":"OPEN"'*'"headRefName":"feat10"'*) ;; *) rv108_got="$rv108_got[view $msg]" ;; esac
+rv108_call "$rv108_fb_t" P4 10 "$rv108_w4" feat10; rv108_got="$rv108_got fb=$rc"
+rv108_call "$rv108_ls_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got list=$rc"
+rv108_call "$rv108_add_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got add=$rc"
+# 게이트 대체 판독의 음성 — 다른 헤드, 열리지 않은 PR, 판독 실패
+rv108_pv10 OPEN "$rv108_h7"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
+case "$rc|$msg" in
+  "3|"*"현재 헤드 $rv108_h7"*) ok "108: 대체 판독의 헤드가 워크트리 HEAD 와 다르면 현재 헤드 문면의 rc 3 이다" ;;
+  *) bad "108: 대체 판독의 헤드가 워크트리 HEAD 와 다르면 현재 헤드 문면의 rc 3 이다" "rc=$rc $msg" ;;
+esac
+rv108_neg=""
+rv108_pv10 CLOSED "$rv108_h10"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
+case "$rc|$msg" in "3|"*"상태가 CLOSED"*) ;; *) rv108_neg="$rv108_neg[closed rc=$rc $msg]" ;; esac
+if printf '%s' "$msg" | grep -qE '현재 헤드 [0-9a-f]{7}'; then rv108_neg="$rv108_neg[closed 현재 헤드]"; fi
+rm -f "$RV106_S/prview-10"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
+case "$rc|$msg" in "3|"*"gh pr view 판독도 실패"*) ;; *) rv108_neg="$rv108_neg[read rc=$rc $msg]" ;; esac
+if printf '%s' "$msg" | grep -qE '현재 헤드 [0-9a-f]{7}'; then rv108_neg="$rv108_neg[read 현재 헤드]"; fi
+check "108: 열리지 않은 PR 과 판독 실패의 대체 판독은 현재 헤드 문면 없는 rc 3 이다" "$rv108_neg" ""
+rv108_pv10 OPEN "$rv108_h10"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got plan=$rc"
+check "108: PR ref 가 없는 열린 같은 레포 PR 은 head 브랜치로 가져와 그 끝을 고정한다" \
+  "$rv108_got|$(sa_field "$(sa_seg_last P4)" '고정 헤드')" \
+  " fetch=실패 view=0 fb=0 list=0 add=0 plan=0|$rv108_h10"
+
+# 재계획 — 호출 1·2 뒤 계획 행 없이 멈춘 세그먼트를 다음 교대가 목록 판독으로 지우고 다시 만든다
+rv108_call "$rv108_fetch_t" P5 11 "$rv108_w5"; rv108_call "$rv108_ls_t" P5 11 "$rv108_w5"
+rv108_call "$rv108_add_t" P5 11 "$rv108_w5"
+rv108_got=""
+rv108_call "$rv108_fetch_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got fetch=$rc"
+rv108_call "$rv108_ls_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got list=$rc"
+case "$msg" in *"worktree $rv108_w5"*) rv108_got="$rv108_got 있음" ;; *) rv108_got="$rv108_got 없음" ;; esac
+rv108_call "$rv108_rm_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got remove=$rc"
+rv108_call "$rv108_add_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got add=$rc"
+rv108_call "$rv108_plan_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got plan=$rc"
+check "108: 호출 2 뒤 멈춘 세그먼트의 재계획은 목록에 있는 워크트리를 지우고 다시 만들며 메인 체크아웃은 그대로다" \
+  "$rv108_got|$(sa_field "$(sa_seg_last P5)" '고정 헤드')|$(cd "$SA_REPO" && git rev-parse --abbrev-ref HEAD)" \
+  " fetch=0 list=0 있음 remove=0 add=0 plan=0|$(git --git-dir="$SA_REMOTE" rev-parse refs/pull/11/head)|main"
+
+# park 정리 — 워크트리를 만든 뒤 park 한 세그먼트는 목록에 있어 지우고, 지운 뒤 목록에 없다
+rv108_call "$rv108_fetch_t" P6 12 "$rv108_w6"; rv108_call "$rv108_ls_t" P6 12 "$rv108_w6"
+rv108_call "$rv108_add_t" P6 12 "$rv108_w6"
+rv108_got=""
+sag act --manifest "$SA_MANIFEST" --kind segment --target main --segment P6 --cutpoint 커밋 \
+    --snapshot-digest "$(SAH)" --rationale x -- 상태=park "워크트리=$rv108_w6" 선행=없음
+rv108_got="$rv108_got park=$rc"
+rv108_call "$rv108_ls_t" P6 12 "$rv108_w6"
+case "$rc|$msg" in "0|"*"worktree $rv108_w6"*) rv108_got="$rv108_got list=있음" ;; *) rv108_got="$rv108_got list=$rc" ;; esac
+rv108_call "$rv108_rm_t" P6 12 "$rv108_w6"; rv108_got="$rv108_got remove=$rc"
+rv108_ur "$rv108_ur1" P6 12 "$rv108_w6"; rv108_got="$rv108_got ur=$rc"
+rv108_ur "$rv108_ur2" P6 12 "$rv108_w6"; rv108_got="$rv108_got ur=$rc"
+rv108_call "$rv108_ls_t" P6 12 "$rv108_w6"
+case "$rc|$msg" in "0|"*"worktree $rv108_w6"*) rv108_got="$rv108_got list=남음" ;; "0|"*) rv108_got="$rv108_got list=없음" ;; *) rv108_got="$rv108_got list=$rc" ;; esac
+check "108: 워크트리를 만든 뒤 park 한 세그먼트는 목록 판독으로 워크트리를 지우고 ref 를 정리한다" "$rv108_got" \
+  " park=0 list=있음 remove=0 ur=0 ur=0 list=없음"
+
+# 원뿔 — 워크트리 없이 park 한 세그먼트의 cone 막힘이 다른 리뷰 세그먼트마다 판정 불가 행을 쓰지 않는다
+sag act --manifest "$SA_MANIFEST" --kind blocked --target main --cutpoint 커밋 --surface 읽기 \
+    --snapshot-digest "$(SAH)" --rationale x \
+    -- 스코프=cone 원인=막힘 "앵커 세그먼트=P3" "사유=refs/pull/9/head fetch 실패(rc=128) · PR 메타 판독 실패(rc=1)" \
+       "근거=픽스처" "재개 명령=-"
+check "108: 리뷰어 런의 워크트리 없는 park 의 cone 막힘은 조상 관계 판정 불가 행을 쓰지 않는다" \
+  "$rc|$( { grep -F '`blocked`' "$SA_LEDGER" || true; } | { grep -cF '조상 관계 판정 불가' || true; } )" "0|0"
+unset -f rv108_pv10
+
 # 음성 대조 — 좁힌 형태 밖의 fetch 는 협업이 아니다
 rv108_call "gate.sh exec … --target <대상> --surface 워크트리쓰기 --reach 협업 -- git fetch origin +refs/pull/<PR>/head:refs/cc-review/RX0/<id>" P1 7 -
 check "108: 다른 런 id 목적지의 fetch 는 협업이 아니어서 도달 park 다" "$rc" "11"
@@ -78534,7 +78639,8 @@ check "108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 �
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$rv108_prev_ar"
 unset -f rv108_pick rv108_call rv108_ur rv108_cs
 unset rv108_prev_ar rv108_tpl rv108_fetch_t rv108_add_t rv108_rm_t rv108_plan_t rv108_post_t rv108_ur1 rv108_ur2 \
-  rv108_have rv108_x rv108_w1 rv108_w2 rv108_w3 rv108_h7 rv108_h8 rv108_got rv108_fr rv108_l1 rv108_pv rv108_ok rv108_okb
+  rv108_have rv108_x rv108_w1 rv108_w2 rv108_w3 rv108_h7 rv108_h8 rv108_got rv108_fr rv108_l1 rv108_pv rv108_ok rv108_okb \
+  rv108_pv_t rv108_fb_t rv108_ls_t rv108_w4 rv108_w5 rv108_w6 rv108_slug rv108_h10 rv108_neg
 
 unset -f gh rv106_new rv106_done rv106_wt rv106_fetch rv106_plan rv106_cycle rv106_post rv106_post_amb rv106_next rv106_posts rv106_n rv106_last rv106_ev rv106_rp rv106_bsb rd106 rd106_ev rd106_v
 unset RV106_STUB RV106_S rv106_direct_s rv106_pend
