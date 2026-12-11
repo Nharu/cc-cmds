@@ -21323,15 +21323,17 @@ gate_json_escape_into() {
   # backslash, by parameter expansion. Trailing newlines are cut, as the command
   # substitution around `gate_json_escape` cuts them.
   #
-  # The replacement strings are quoted: bash 5.2 (`patsub_replacement`) reads
-  # backslashes in an unquoted replacement as escapes, so the doubling there
-  # yields one backslash. Quoted, bash 3.2 and 5.2 both insert the text as it is.
+  # The replacement strings are quoted and the expansions are not: bash 5.2
+  # (`patsub_replacement`) reads backslashes in an unquoted replacement as
+  # escapes, so the doubling there yields one backslash, and bash 3.2 keeps the
+  # quote characters of a quoted replacement inside an outer pair of double
+  # quotes. This form gives the same bytes in both, as `jstr_into` in the hook.
   local __gje="$2" __gje_bs='\' __gje_q='"' __gje_nl=$'\n'
   while :; do
     case "$__gje" in *"$__gje_nl") __gje="${__gje%"$__gje_nl"}" ;; *) break ;; esac
   done
-  __gje="${__gje//"$__gje_bs"/"$__gje_bs$__gje_bs"}"
-  __gje="${__gje//"$__gje_q"/"$__gje_bs$__gje_q"}"
+  __gje=${__gje//"$__gje_bs"/"$__gje_bs$__gje_bs"}
+  __gje=${__gje//"$__gje_q"/"$__gje_bs$__gje_q"}
   printf -v "$1" '%s' "$__gje"
 }
 
