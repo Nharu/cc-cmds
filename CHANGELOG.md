@@ -5,6 +5,17 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.86.2] - 2026-12-11
+
+리뷰어 런이 원격에 `refs/pull/<번호>/head` 가 없는 열린 PR 도 계획하고 리뷰한다. 계획하지 못해 park 한 세그먼트의 막힘 사유에는 관측한 결과만 적고, 워크트리 정리와 재계획은 워크트리가 실제로 있는지로 가른다.
+
+### Fixed
+
+- **PR ref 가 없는 열린 PR 의 계획** — 라우터 교대가 PR ref fetch 에 실패하면 `gh pr view` 로 PR 메타를 읽어, 열린 같은 레포 PR 이면 head 브랜치로 가져온다. 게이트의 계획 행은 `git ls-remote` 가 비면 GitHub 의 PR 메타(`state`·`headRefOid`)로 현재 헤드를 읽어 워크트리 HEAD 와 대조하고, 열리지 않은 PR 이나 판독 실패는 거부한다. 포크 PR 은 지금처럼 park 한다.
+- **park 사유** — `blocked` 행의 `사유`·`근거` 에 실패한 호출과 종료 코드, PR 메타 판독 결과만 적고, 밤사이 닫힌 PR 이라는 짐작을 더 이상 적지 않는다.
+- **워크트리 정리와 재계획** — 호출 2 앞과 정리 단계에서 `git worktree list --porcelain` 으로 워크트리가 있는지 보고 있을 때만 지운다. 호출 2 와 3 사이에서 교대가 끝나 워크트리만 남은 세그먼트를 다음 교대가 다시 계획해도 park 되지 않고, 워크트리를 만든 뒤 park 된 세그먼트의 워크트리도 정리된다.
+- **원뿔 판정** — 리뷰어 런에서 두 리뷰 전용 세그먼트 사이에는 조상 관계를 묻지 않아, 워크트리 없이 park 된 세그먼트 하나가 다른 세그먼트마다 「조상 관계 판정 불가」 막힘 행을 쌓지 않는다.
+
 ## [3.86.1] - 2026-12-11
 
 리뷰의 설계 수준 잔여로 파견한 재수렴이 사람에게 묻고 멈춘 뒤, 그 질문에 사람이 준 답을 교대가 넘기면 게이트가 더 이상 거부하지 않습니다. 답은 멈춘 재수렴 세션에 다시 붙어 이어집니다.
