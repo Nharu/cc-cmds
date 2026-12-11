@@ -12966,14 +12966,6 @@ kind_pin_request_json() {
     || if [ "$mig" = true ]; then printf '{"migratable":true}'; else printf '{}'; fi
 }
 
-kind_pin_request_json_into() {
-  # kind_pin_request_json_into <out-var> <kind> — `kind_pin_request_json`,
-  # assigned instead of printed; every kind but the visual publish stage takes
-  # its `{}` without a subshell.
-  if [ "${2:-}" != "visual-publish" ]; then printf -v "$1" '%s' '{}'; return 0; fi
-  printf -v "$1" '%s' "$(kind_pin_request_json "$2")"
-}
-
 # ---------------------------------------------------------------------------
 # WAITING FOR AN ACCOUNT BEFORE A SPAWN.
 #
@@ -13257,13 +13249,12 @@ stage_wait_loop() {
     # `위임=1` with `limit_delegate: true` — read on every turn, so a marker the
     # waiter sets after a grant it could not use is honoured by the next one.
     wait_request_deadline_into rdl "$kind"
-    kind_pin_request_json_into pinf "$kind"
     cc_waiting_field_into nm "$m" '이관금지'; nm="${nm//[[:space:]]/}"
     cc_waiting_field_into dg "$m" '위임'; dg="${dg//[[:space:]]/}"
     req=$(jq -cn --arg run "$RUN_ID" --arg lin "$lin" --arg ev "$ev" --arg kind "$kind" \
             --arg bound "$bound" --argjson pid "${holder:-0}" \
             --argjson dl "$rdl" --arg seen "$seen" \
-            --argjson pinf "$pinf" \
+            --argjson pinf "$(kind_pin_request_json "$kind")" \
             --arg nm "$nm" \
             --arg dg "$dg" \
             '{run_id: $run, lineage: $lin, event: $ev, kind: $kind, holders: [$pid], after_wait: true,

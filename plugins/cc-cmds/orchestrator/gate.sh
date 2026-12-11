@@ -12093,38 +12093,14 @@ gate_ledger_warm() {
   # with `` - ` `` and so is never empty, which makes the final newline the only
   # one stripped and the answer byte-identical to the grep.
   #
-  # SEVERAL SERIES TAKE ONE `grep`, over the alternation of their names, and the
-  # matched lines are then sorted to their series by the literal head
-  # `` - `<series>` `` — the line set each per-series `grep` would have printed,
-  # in ledger order. A series name holding a regex metacharacter is not a
-  # literal in that alternation, so then each series keeps its own `grep`.
-  local k n=0 __glw_alt='' __glw_one=1 __glw_all __glw_r __glw_acc
+  # ONE `grep` PER SERIES: `scripts/test-gate.sh` section 68 pins the ledger
+  # grep count of a warmed reader to the number of series it warms.
+  local k n=0
   for k in "$@"; do
-    case "$k" in
-      *'.'*|*'['*|*']'*|*'('*|*')'*|*'*'*|*'+'*|*'?'*|*'{'*|*'}'*|*'|'*|*'^'*|*'$'*|*'\'*) __glw_one=0 ;;
-    esac
-    __glw_alt="${__glw_alt:+$__glw_alt|}$k"
+    GATE_ROWS_MEMO_KINDS[$n]="$k"
+    GATE_ROWS_MEMO_ROWS[$n]=$(grep -E "^- \`$k\`" "$LEDGER" 2>/dev/null) || GATE_ROWS_MEMO_ROWS[$n]=''
+    n=$((n + 1))
   done
-  if [ "$__glw_one" = 1 ] && [ "$#" -gt 1 ]; then
-    __glw_all=$(grep -E "^- \`($__glw_alt)\`" "$LEDGER" 2>/dev/null) || __glw_all=''
-    for k in "$@"; do
-      __glw_acc=''
-      if [ -n "$__glw_all" ]; then
-        while IFS= read -r __glw_r; do
-          case "$__glw_r" in "- \`$k\`"*) __glw_acc="$__glw_acc$__glw_r"$'\n' ;; esac
-        done <<< "$__glw_all"
-      fi
-      GATE_ROWS_MEMO_KINDS[$n]="$k"
-      GATE_ROWS_MEMO_ROWS[$n]="${__glw_acc%$'\n'}"
-      n=$((n + 1))
-    done
-  else
-    for k in "$@"; do
-      GATE_ROWS_MEMO_KINDS[$n]="$k"
-      GATE_ROWS_MEMO_ROWS[$n]=$(grep -E "^- \`$k\`" "$LEDGER" 2>/dev/null) || GATE_ROWS_MEMO_ROWS[$n]=''
-      n=$((n + 1))
-    done
-  fi
   GATE_ROWS_MEMO_N=$n
   GATE_ROWS_MEMO_LEDGER="$LEDGER"
 }
@@ -15109,7 +15085,8 @@ gate_replan_due_json() {
     [ -n "$st" ] && [ -n "$at" ] || continue
     [ -z "$vp" ] || [ "$rs" != "-" ] || [ "$st" != "$vp" ] || continue
     cite="$st#$at"
-    gate_segment_ids_into GATE_SEGIDS_LIST; for sib in ${GATE_SEGIDS_LIST%$'\n'}; do
+    # Through `gate_segment_ids`, the name section 15vq swaps in.
+    for sib in $(gate_segment_ids); do
       [ -n "$sib" ] && [ "$sib" != "$rs" ] || continue
       # STDIN IS CUT. This loop reads its rows from the here-document, and the
       # clause 7 readers called inside the evaluation read standard input once
@@ -21321,12 +21298,16 @@ gate_json_escape_into() {
   # <out-var>: each backslash doubled, then each double quote preceded by a
   # backslash, by parameter expansion. Trailing newlines are cut, as the command
   # substitution around `gate_json_escape` cuts them.
+  #
+  # The replacement strings are quoted: bash 5.2 (`patsub_replacement`) reads
+  # backslashes in an unquoted replacement as escapes, so the doubling there
+  # yields one backslash. Quoted, bash 3.2 and 5.2 both insert the text as it is.
   local __gje="$2" __gje_bs='\' __gje_q='"' __gje_nl=$'\n'
   while :; do
     case "$__gje" in *"$__gje_nl") __gje="${__gje%"$__gje_nl"}" ;; *) break ;; esac
   done
-  __gje="${__gje//"$__gje_bs"/$__gje_bs$__gje_bs}"
-  __gje="${__gje//"$__gje_q"/$__gje_bs$__gje_q}"
+  __gje="${__gje//"$__gje_bs"/"$__gje_bs$__gje_bs"}"
+  __gje="${__gje//"$__gje_q"/"$__gje_bs$__gje_q"}"
   printf -v "$1" '%s' "$__gje"
 }
 
