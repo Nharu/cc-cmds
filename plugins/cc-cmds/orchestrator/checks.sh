@@ -419,6 +419,22 @@ num_or_zero_into() {
   case "$2" in ''|*[!0-9]*) printf -v "$1" '0' ;; *) printf -v "$1" '%s' "$2" ;; esac
 }
 
+obs_line_has_round() {
+  # obs_line_has_round <line> — succeeds when the observed line has at least
+  # nine tab-separated fields and its sixth and seventh are digits, the shape
+  # that carries the round columns.
+  local t r f6 f7
+  t=${1//[!$TAB]/}
+  [ "${#t}" -ge 8 ] || return 1
+  r=${1#*"$TAB"*"$TAB"*"$TAB"*"$TAB"*"$TAB"}
+  f6=${r%%"$TAB"*}
+  r=${r#*"$TAB"}
+  f7=${r%%"$TAB"*}
+  case "$f6" in ''|*[!0-9]*) return 1 ;; esac
+  case "$f7" in ''|*[!0-9]*) return 1 ;; esac
+  return 0
+}
+
 seed_table() {
   # ONCE AT STARTUP, NOT ONCE A PASS. A restarted poller that skipped this would
   # re-emit the current state of every pair as if it were a transition, and the
@@ -458,17 +474,24 @@ seed_table() {
     tbl_state_into cur "$st" "$pend"
     tbl_put "$pr" "$sha" "$g" "$cur"
   done <<EOF
-$( { grep '^- `checks`' "$LEDGER" 2>/dev/null || true; } )
+$CHECKS_ROWS
 EOF
   # `ls -tr` orders the temporaries by mtime, which `mv` carried across from the
   # file each was renamed from — so it is the order the lines were observed in.
+  # With no temporary on disk there is nothing to order and `ls` is not run.
+  local drains=""
+  for f in "$RUN_DIR"/checks.observed.draining.*; do
+    [ -e "$f" ] || continue
+    drains=$( { ls -tr "$RUN_DIR"/checks.observed.draining.* 2>/dev/null || true; } )
+    break
+  done
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     [ -f "$f" ] || continue
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       g=0; pend=0
-      if [ "$(printf '%s' "$line" | awk -F'\t' '{ print (NF >= 9 && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/) ? 1 : 0 }')" = "1" ]; then
+      if obs_line_has_round "$line"; then
         IFS="$TAB" read -r ts seg pr sha st g pend req fail <<LINE
 $line
 LINE
@@ -482,7 +505,7 @@ LINE
       tbl_put "$pr" "$sha" "$g" "$cur"
     done < "$f"
   done <<EOF
-$( { ls -tr "$RUN_DIR"/checks.observed.draining.* 2>/dev/null || true; } )
+$drains
 $OBSERVED
 EOF
 }
@@ -502,26 +525,59 @@ EOF
 # so the id list and each segment's last row come from one read rather than a
 # pipeline per segment.
 SEG_ROWS=""
+# The ledger's `checks` rows, read beside `SEG_ROWS` and seeded from by
+# `seed_table`.
+CHECKS_ROWS=""
+
+ledger_rows_read() {
+  # One `grep` for both row kinds, split here by their head mark.
+  local rows l nl=$'\n'
+  SEG_ROWS=""; CHECKS_ROWS=""
+  rows=$( { grep -E '^- `(segment|checks)`' "$LEDGER" 2>/dev/null || true; } )
+  while IFS= read -r l; do
+    case "$l" in
+      '- `segment`'*) SEG_ROWS="${SEG_ROWS:+$SEG_ROWS$nl}$l" ;;
+      '- `checks`'*) CHECKS_ROWS="${CHECKS_ROWS:+$CHECKS_ROWS$nl}$l" ;;
+    esac
+  done <<EOF
+$rows
+EOF
+}
 
 segment_ids() {
   # The id after the LAST `|` whose piece starts, past its spaces, with `id=`, up
   # to the next `|`, trailing whitespace off, first occurrence order — what the
   # greedy `s/^- `segment` .*| *id=\([^|]*\).*/\1/p` and `awk '!seen[$0]++'`
   # pipeline gave.
+  local ids
+  segment_ids_into ids
+  printf '%s' "$ids"
+}
+
+segment_ids_into() {
+  # segment_ids_into <var> — `segment_ids`, one id a line, set into <var>.
+  local l s t v got seen=$'\n' out=""
+  printf -v "$1" '%s' ""
   [ -n "$SEG_ROWS" ] || return 0
-  awk '
-    index($0, "- `segment` ") == 1 {
-      s = substr($0, 13); n = split(s, p, "|"); got = 0
-      for (i = n; i >= 2; i--) {
-        t = p[i]; sub(/^ */, "", t)
-        if (index(t, "id=") == 1) { v = substr(t, 4); got = 1; break }
-      }
-      if (!got) next
-      sub(/[[:space:]]*$/, "", v)
-      if (!seen[v]++) print v
-    }' <<EOF
+  while IFS= read -r l; do
+    case "$l" in '- `segment` '*) ;; *) continue ;; esac
+    s=${l#'- `segment` '}
+    got=0
+    while :; do
+      case "$s" in *'|'*) ;; *) break ;; esac
+      t=${s##*|}; s=${s%|*}
+      t=${t#"${t%%[! ]*}"}
+      case "$t" in id=*) v=${t#id=}; got=1; break ;; esac
+    done
+    [ "$got" = 1 ] || continue
+    v=${v%"${v##*[![:space:]]}"}
+    case "$seen" in *$'\n'"$v"$'\n'*) continue ;; esac
+    seen="$seen$v"$'\n'
+    out="$out$v"$'\n'
+  done <<EOF
 $SEG_ROWS
 EOF
+  printf -v "$1" '%s' "$out"
 }
 
 segment_last_row_into() {
@@ -924,6 +980,32 @@ poll_status_into() {
 # ---------------------------------------------------------------------------
 RULES_MEMO=""
 
+rules_contexts_into() {
+  # rules_contexts_into <var> <answer> — every `"context" : "<value>"` of the
+  # answer, the spaces around the colon spaces or tabs and the value holding no
+  # quote and no line break, as `\t<value>` each, an empty value left out and a
+  # repeated one kept at its first place.
+  local __s="$2" __t __m __out="" __sp=$' \t'
+  while :; do
+    case "$__s" in *'"context"'*) ;; *) break ;; esac
+    __s=${__s#*'"context"'}
+    __t=${__s#"${__s%%[!$__sp]*}"}
+    case "$__t" in :*) ;; *) continue ;; esac
+    __t=${__t#:}
+    __t=${__t#"${__t%%[!$__sp]*}"}
+    case "$__t" in '"'*) ;; *) continue ;; esac
+    __t=${__t#'"'}
+    case "$__t" in *'"'*) ;; *) continue ;; esac
+    __m=${__t%%'"'*}
+    case "$__m" in *$'\n'*) continue ;; esac
+    __s=${__t#*'"'}
+    [ -n "$__m" ] || continue
+    case "$__out$TAB" in *"$TAB$__m$TAB"*) continue ;; esac
+    __out="$__out$TAB$__m"
+  done
+  printf -v "$1" '%s' "$__out"
+}
+
 rules_read_into() {
   # rules_read_into <var> <slug> <base> — sets <var> to `ok[\t<context>…]` or
   # `fail`, reading `gh api` once per pair per pass.
@@ -950,19 +1032,8 @@ EOF
     if [ "$__rc" != 0 ] || [ "${__first:0:1}" != "[" ]; then
       __v=fail
     else
-      __v=ok$(LC_ALL=C awk '
-        {
-          s = $0
-          while (match(s, /"context"[ \t]*:[ \t]*"[^"]*"/)) {
-            m = substr(s, RSTART, RLENGTH)
-            sub(/^"context"[ \t]*:[ \t]*"/, "", m); sub(/"$/, "", m)
-            if (m != "" && !(m in seen)) { seen[m] = 1; printf "\t%s", m }
-            s = substr(s, RSTART + RLENGTH)
-          }
-        }' <<EOF
-$__out
-EOF
-)
+      rules_contexts_into __v "$__out"
+      __v=ok$__v
     fi
     RULES_MEMO="${RULES_MEMO}$__k$__v
 "
@@ -1060,14 +1131,15 @@ TARGETS=""
 discover_targets() {
   # Which segments are asked about, and under which slug and branch. The one
   # place that decides it, so `--spec` names exactly the pairs a pass would ask.
-  local seg row st wt branch slug
+  local seg row st wt branch slug ids
   TARGETS=""
   [ -f "$LEDGER" ] || return 0
-  SEG_ROWS=$( { grep '^- `segment`' "$LEDGER" 2>/dev/null || true; } )
+  ledger_rows_read
   HOME_SLUG_READ=0
   HOME_ORIGIN=""
 
-  for seg in $(segment_ids); do
+  segment_ids_into ids
+  for seg in $ids; do
     segment_last_row_into row "$seg"
     [ -n "$row" ] || continue
     row_field_into st "$row" '상태'
@@ -1102,7 +1174,7 @@ discover_targets() {
 }
 
 pass_once() {
-  local seg branch slug listed n sha status fails req prev line g pend cur base held
+  local seg branch slug listed n sha status fails req prev line g pend cur base held round
   # The poller's own pid, so a person can tell a live poller from a finished
   # run's. NO `.start`/`.pgid` SIBLING IS WRITTEN, and that is what exempts this
   # file from the live-stage census structurally — that predicate requires the
@@ -1110,8 +1182,10 @@ pass_once() {
   # "is this pid still here", so it carries the name `checks` explicitly.
   [ -d "$RUN_DIR" ] && printf '%s' "$CHECKS_SELF_PID" > "$PIDF"
   [ -f "$LEDGER" ] || return 0
-  seed_table
+  # The discovery reads the ledger's `segment` and `checks` rows in one read,
+  # so it goes first and the seeding takes the `checks` rows from it.
   discover_targets
+  seed_table
   RULES_MEMO=""
 
   # The list is read on fd 3, so nothing a question runs reads it as its stdin.
@@ -1143,7 +1217,9 @@ pass_once() {
     # key must be a `gh pr checks` answer asked after that row was read. Read
     # the other way round, a pass straddling the row files the screen from
     # before the rerun — its `실패` — as round g's first line.
-    num_or_zero_into g "$(cc_ci_round_get "$(cc_ci_round "$LEDGER" "$seg" "$sha")" g)"
+    round=$(cc_ci_round "$LEDGER" "$seg" "$sha")
+    cc_ci_round_get_into g "$round" g
+    num_or_zero_into g "$g"
     poll_status_into line "$slug" "$n" "$branch"
     status=${line%%"$TAB"*}
     line=${line#*"$TAB"}

@@ -88,12 +88,66 @@ gate_rows() {
   grep -E "^- \`$1\`" "$LEDGER" 2>/dev/null || true
 }
 
+gate_rows_into() {
+  # gate_rows_into <out-var> <series> — `gate_rows`, assigned to <out-var>
+  # without its final newline: from the warmed memo with builtins only, else by
+  # one `grep` of the ledger.
+  local __gr_m=0
+  if [ -n "${GATE_ROWS_MEMO_LEDGER:-}" ] && [ "$GATE_ROWS_MEMO_LEDGER" = "$LEDGER" ]; then
+    while [ "$__gr_m" -lt "${GATE_ROWS_MEMO_N:-0}" ]; do
+      if [ "${GATE_ROWS_MEMO_KINDS[$__gr_m]}" = "$2" ]; then
+        printf -v "$1" '%s' "${GATE_ROWS_MEMO_ROWS[$__gr_m]}"
+        return 0
+      fi
+      __gr_m=$((__gr_m + 1))
+    done
+  fi
+  local __gr_v
+  __gr_v=$(grep -E "^- \`$2\`" "$LEDGER" 2>/dev/null) || __gr_v=''
+  printf -v "$1" '%s' "$__gr_v"
+}
+
 gate_row_field() {
   # gate_row_field <row-text> <key> — the last value with that key in ONE row.
   # `gate_field_of` reads an argv field LIST; carrying a value forward needs a
   # field of a row already written, and the two are not interchangeable.
-  local row="$1" key="$2"
-  printf '%s' "$row" | tr '|' '\n' | sed -n "s/^ *$key=//p" | sed 's/[[:space:]]*$//' | tail -1
+  #
+  # The value is printed with a newline unless it came from the row's final
+  # segment, which carries none — the bytes the line-oriented reading printed.
+  local v tail_seg
+  gate_row_field_into v "$1" "$2" || return 0
+  tail_seg="${1##*|}"; tail_seg="${tail_seg##*$'\n'}"
+  tail_seg="${tail_seg#"${tail_seg%%[! ]*}"}"
+  case "$tail_seg" in
+    "$2="*) printf '%s' "$v" ;;
+    *) printf '%s\n' "$v" ;;
+  esac
+}
+
+gate_row_field_into() {
+  # gate_row_field_into <out-var> <row-text> <key> — `gate_row_field`, assigned
+  # to <out-var> instead of printed, read with parameter expansion only. The row
+  # is split on `|` and on newlines; a field whose text after its leading spaces
+  # starts with `<key>=` is a match, the last match wins, and its trailing
+  # whitespace is cut. Returns 1, with <out-var> empty, when no field carries the
+  # key.
+  local __grf_rest="${2//$'\n'/|}" __grf_key="$3" __grf_f __grf_v='' __grf_hit=1
+  while :; do
+    case "$__grf_rest" in
+      *'|'*) __grf_f="${__grf_rest%%|*}"; __grf_rest="${__grf_rest#*|}" ;;
+      *) __grf_f="$__grf_rest"; __grf_rest='' ;;
+    esac
+    __grf_f="${__grf_f#"${__grf_f%%[! ]*}"}"
+    case "$__grf_f" in
+      "$__grf_key="*)
+        __grf_v="${__grf_f#"$__grf_key="}"
+        __grf_v="${__grf_v%"${__grf_v##*[![:space:]]}"}"
+        __grf_hit=0 ;;
+    esac
+    [ -n "$__grf_rest" ] || break
+  done
+  printf -v "$1" '%s' "$__grf_v"
+  return "$__grf_hit"
 }
 
 gate_pending_approval_ids() {
@@ -113,19 +167,50 @@ gate_pending_approval_ids() {
   # set: the kind of question the run does not end around. Its answer is not an
   # input a successor consumes but the decision the held segment is waiting on,
   # so termination condition 2 counts these beside the act approvals.
-  local want="${1:-}" id st row cut
-  for id in $(gate_rows '승인' | tr '|' '\n' | sed -n 's/^ *승인 id=//p' | sed 's/[[:space:]]*$//' | sort -u); do
+  #
+  # The `승인` rows are read once; every id, the last row naming each id and the
+  # fields of that row are taken from that one text with parameter expansion,
+  # and the ids are ordered by one `sort -u`.
+  local want="${1:-}" id st row cut cls rows ids='' f rest
+  rows=$(gate_rows '승인')
+  [ -n "$rows" ] || return 0
+  while IFS= read -r row; do
+    rest="$row"
+    while :; do
+      case "$rest" in
+        *'|'*) f="${rest%%|*}"; rest="${rest#*|}" ;;
+        *) f="$rest"; rest='' ;;
+      esac
+      f="${f#"${f%%[! ]*}"}"
+      case "$f" in
+        '승인 id='*) id="${f#승인 id=}"; id="${id%"${id##*[![:space:]]}"}"
+                     [ -z "$id" ] || ids="$ids$id"$'\n' ;;
+      esac
+      [ -n "$rest" ] || break
+    done
+  done <<EOF
+$rows
+EOF
+  [ -n "$ids" ] || return 0
+  ids=$(printf '%s' "$ids" | sort -u)
+  for id in $ids; do
     [ -n "$id" ] || continue
-    row=$( { gate_rows '승인' | grep -F "| 승인 id=$id |" || true; } | tail -1)
-    st=$(gate_row_field "$row" '상태')
+    row=''
+    while IFS= read -r f; do
+      case "$f" in *"| 승인 id=$id |"*) row="$f" ;; esac
+    done <<EOF
+$rows
+EOF
+    gate_row_field_into st "$row" '상태' || st=''
     [ "$st" = "대기" ] || continue
     if [ -n "$want" ]; then
-      cut=$(gate_row_field "$row" '절단점')
+      gate_row_field_into cut "$row" '절단점' || cut=''
       case "$want" in
         act)  [ "$cut" = "판단" ] && continue ;;
         판단) [ "$cut" = "판단" ] || continue ;;
         사람) [ "$cut" = "판단" ] || continue
-              judgment_class_person "$(gate_row_field "$row" '판단 부류')" || continue ;;
+              gate_row_field_into cls "$row" '판단 부류' || cls=''
+              judgment_class_person "$cls" || continue ;;
       esac
     fi
     printf '%s\n' "$id"

@@ -123,14 +123,22 @@ cc_live_stages() {
   # `cc_stage_is_live` above. The `if` is not stylistic — a bare `&&` here
   # returns non-zero on the last iteration when that stage is dead, and this
   # file is sourced by consumers running under `set -e`.
-  local run_dir="$1" f seg n=0
-  [ -n "$run_dir" ] || { printf '0'; return 0; }
-  for f in "$run_dir"/*.pid; do
-    [ -f "$f" ] || continue
-    seg=${f##*/}; seg=${seg%.pid}
-    if cc_stage_is_live "$run_dir" "$seg"; then n=$((n + 1)); fi
-  done
+  local n
+  cc_live_stages_into n "${1:-}"
   printf '%s' "$n"
+}
+
+cc_live_stages_into() {
+  # cc_live_stages_into <var> <run-dir> — `cc_live_stages`, set into <var>.
+  local __ls_f __ls_seg __ls_n=0
+  if [ -n "${2:-}" ]; then
+    for __ls_f in "$2"/*.pid; do
+      [ -f "$__ls_f" ] || continue
+      __ls_seg=${__ls_f##*/}; __ls_seg=${__ls_seg%.pid}
+      if cc_stage_is_live "$2" "$__ls_seg"; then __ls_n=$((__ls_n + 1)); fi
+    done
+  fi
+  printf -v "$1" '%s' "$__ls_n"
 }
 
 cc_orphan_stages() {
@@ -651,6 +659,19 @@ cc_ci_round() {
 cc_ci_round_get() {
   # cc_ci_round_get <cc_ci_round output> <key> — one value of it.
   printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1
+}
+
+cc_ci_round_get_into() {
+  # cc_ci_round_get_into <var> <cc_ci_round output> <key> — `cc_ci_round_get`,
+  # set into <var>: the value of the first line that starts with `<key>=`.
+  local __cg_l
+  printf -v "$1" '%s' ""
+  while IFS= read -r __cg_l; do
+    case "$__cg_l" in "$3="*) printf -v "$1" '%s' "${__cg_l#"$3="}"; return 0 ;; esac
+  done <<EOF
+$2
+EOF
+  return 0
 }
 
 cc_ci_latest_verdict() {
@@ -1209,21 +1230,40 @@ cc_failover_wait_resume() {
   # any other result after it ends the wait, and so does a new `handoff`.
   # Read from the file and not a row memo: readers call it while the gate
   # appends.
-  local r at
-  [ -n "${1:-}" ] && [ -f "$1" ] || return 0
-  r=$(LC_ALL=C awk '
+  local at
+  cc_failover_wait_resume_into at "${1:-}"
+  printf '%s' "$at"
+}
+
+cc_failover_wait_resume_into() {
+  # cc_failover_wait_resume_into <var> <ledger> — `cc_failover_wait_resume`,
+  # set into <var>. The file is still read by one `awk`; the `재개 시각` field
+  # of the row it finds — the last `|`-separated field after the first that
+  # starts with `재개 시각=` once its blanks and tabs are trimmed — is taken out
+  # by expansions, and the stamp is converted by `cc_iso_to_epoch_into`.
+  local __fw_r __fw_rest __fw_f __fw_at="" __fw_tab=$'\t'
+  printf -v "$1" '%s' ""
+  [ -n "${2:-}" ] && [ -f "$2" ] || return 0
+  __fw_r=$(LC_ALL=C awk '
     /^- `handoff` / { r = "" }
     /^- `계정 이전` / { r = $0 }
     END { printf "%s", r }
-  ' "$1" 2>/dev/null || true)
-  case "$r" in *" | 결과=대기 | "*) : ;; *) return 0 ;; esac
-  at=$(printf '%s\n' "$r" | LC_ALL=C awk -F'|' '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    { for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, "재개 시각=") == 1) v = substr(f, length("재개 시각=") + 1) } }
-    END { printf "%s", v }
-  ' 2>/dev/null || true)
-  [ -n "$at" ] && [ "$at" != "-" ] || return 0
-  cc_iso_to_epoch "$at"
+  ' "$2" 2>/dev/null || true)
+  case "$__fw_r" in *" | 결과=대기 | "*) : ;; *) return 0 ;; esac
+  __fw_rest=${__fw_r#*|}
+  while :; do
+    __fw_f=${__fw_rest%%|*}
+    while :; do
+      case "$__fw_f" in ' '*|"$__fw_tab"*) __fw_f=${__fw_f#?} ;; *) break ;; esac
+    done
+    while :; do
+      case "$__fw_f" in *' '|*"$__fw_tab") __fw_f=${__fw_f%?} ;; *) break ;; esac
+    done
+    case "$__fw_f" in "재개 시각="*) __fw_at=${__fw_f#"재개 시각="} ;; esac
+    case "$__fw_rest" in *'|'*) __fw_rest=${__fw_rest#*|} ;; *) break ;; esac
+  done
+  [ -n "$__fw_at" ] && [ "$__fw_at" != "-" ] || return 0
+  cc_iso_to_epoch_into "$1" "$__fw_at"
 }
 
 # How long past a failover wait's resume time the watcher still reads the run
@@ -1246,7 +1286,7 @@ cc_failover_waiting_now() {
   # itself the relay or the tick has yet to call, and a silence record there
   # would leave a run-scope `blocked` row nothing clears on its own.
   local at now="${2:-}" slack="${3:-0}"
-  at=$(cc_failover_wait_resume "${1:-}")
+  cc_failover_wait_resume_into at "${1:-}"
   case "$at" in ''|*[!0-9]*) return 1 ;; esac
   case "$now" in ''|*[!0-9]*) now=$(date -u +%s) ;; esac
   case "$slack" in ''|*[!0-9]*) slack=0 ;; esac
@@ -1747,6 +1787,25 @@ machine_slept_since() {
 # sourced it). There is no second literal to drift. When that declaration is not
 # exactly one, nothing is printed and the status is 1: the caller does not wait.
 # ---------------------------------------------------------------------------
+cc_effective_stall_into() {
+  # cc_effective_stall_into <out-var> <run-dir> — `cc_effective_stall`, assigned
+  # instead of printed, with the same status. Only the watcher's default
+  # declaration is scanned with `grep`; its lines are counted here, and a
+  # present `watch.stall` falls to the printing form.
+  local __ces_f="${2:-}/watch.stall" __ces_decl __ces_v
+  if [ -n "${2:-}" ] && [ -f "$__ces_f" ]; then
+    __ces_v=$(cc_effective_stall "$2") || return 1
+    printf -v "$1" '%s' "$__ces_v"
+    return 0
+  fi
+  __ces_decl=$(LC_ALL=C grep -oE '(^|[;[:space:]])STALL=[0-9]+' "$CC_LIVENESS_DIR/watch.sh" 2>/dev/null || true)
+  [ -n "$__ces_decl" ] || return 1
+  case "$__ces_decl" in *$'\n'*) return 1 ;; esac
+  __ces_v=${__ces_decl##*=}
+  [ "$((10#$__ces_v))" -gt 0 ] || return 1
+  printf -v "$1" '%s' "$((10#$__ces_v))"
+}
+
 cc_effective_stall() {
   # cc_effective_stall <run-dir> — the threshold in seconds, or rc 1.
   local f="${1:-}/watch.stall" v pid rec now decl n
@@ -1777,10 +1836,18 @@ cc_wait_chunk() {
   # cc_wait_chunk <stall> — half the threshold, never below one second. A row
   # every half threshold leaves the other half for the router call that comes
   # between two rows; the floor keeps a test-sized threshold from a busy loop.
-  local s="$((10#${1:-0}))"
-  s=$((s / 2))
-  [ "$s" -ge 1 ] || s=1
+  local s
+  cc_wait_chunk_into s "${1:-0}"
   printf '%s' "$s"
+}
+
+cc_wait_chunk_into() {
+  # cc_wait_chunk_into <out-var> <stall> — `cc_wait_chunk`, assigned instead of
+  # printed.
+  local __cwc_s="$((10#${2:-0}))"
+  __cwc_s=$((__cwc_s / 2))
+  [ "$__cwc_s" -ge 1 ] || __cwc_s=1
+  printf -v "$1" '%s' "$__cwc_s"
 }
 
 # ---------------------------------------------------------------------------
@@ -1812,6 +1879,19 @@ cc_wait_chunk() {
 cc_waiting_field() {
   # cc_waiting_field <marker> <key> — the value of that key, or empty.
   { sed -n "s/^$2=//p" "$1" 2>/dev/null || true; } | tail -1
+}
+
+cc_waiting_field_into() {
+  # cc_waiting_field_into <out-var> <marker> <key> — `cc_waiting_field`,
+  # assigned instead of printed: the value of the last `<key>=` line, empty when
+  # there is none or the marker cannot be read. A builtin read of the marker.
+  local __cwf_l __cwf_v='' __cwf_k="$3="
+  if [ -r "$2" ] && [ -f "$2" ]; then
+    while IFS= read -r __cwf_l || [ -n "$__cwf_l" ]; do
+      case "$__cwf_l" in "$__cwf_k"*) __cwf_v="${__cwf_l#"$__cwf_k"}" ;; esac
+    done 2>/dev/null < "$2" || :
+  fi
+  printf -v "$1" '%s' "$__cwf_v"
 }
 
 cc_rows_naming_lineage() {
@@ -1908,6 +1988,20 @@ cc_waiting_fresh_count() {
   [ -n "$any" ] || { printf '0'; return 0; }
   n=$(cc_waiting_records "$@" | awk -F'\t' '$8 == "true"' | grep -c . || true)
   printf '%s' "${n:-0}"
+}
+
+cc_waiting_fresh_count_into() {
+  # cc_waiting_fresh_count_into <var> <run-dir> <ledger> [stall] —
+  # `cc_waiting_fresh_count`, set into <var>. A run with no marker counts
+  # none without a fork.
+  local __wf_var="$1" __wf_f __wf_n=""
+  shift
+  if [ -n "${1:-}" ]; then
+    for __wf_f in "$1"/*.waiting; do
+      if [ -f "$__wf_f" ]; then __wf_n=$(cc_waiting_fresh_count "$@"); break; fi
+    done
+  fi
+  printf -v "$__wf_var" '%s' "${__wf_n:-0}"
 }
 
 # ---------------------------------------------------------------------------
@@ -2106,6 +2200,55 @@ cc__segment_table() {
   ' "$1" 2>/dev/null || true
 }
 
+# THE PARSE MEMO. A reader that asks one ledger several questions in a row —
+# `cc_run_state_into` asks for the segment table twice and the approval table
+# and the blocked fold once — parses it once inside a memo window and takes
+# the later answers from shell variables. The window is opened by
+# `cc_ledger_memo_begin` and closed by `cc_ledger_memo_end`; outside one,
+# every call parses the file again, so a long-lived reader (the gate, the
+# relay, the fleet tick) never reads a stale parse. Windows nest by count, and
+# only the outermost one clears the memo. What the memo holds is the output of
+# a parse — a table, the fold's lines — never a verdict drawn from it.
+CC__LM_DEPTH=${CC__LM_DEPTH:-0}
+CC__LM_KEYS=(); CC__LM_VALS=()
+
+cc_ledger_memo_begin() {
+  # cc_ledger_memo_begin — opens a memo window (see above).
+  if [ "${CC__LM_DEPTH:-0}" -le 0 ]; then CC__LM_DEPTH=0; CC__LM_KEYS=(); CC__LM_VALS=(); fi
+  CC__LM_DEPTH=$((CC__LM_DEPTH + 1))
+}
+
+cc_ledger_memo_end() {
+  # cc_ledger_memo_end — closes the window `cc_ledger_memo_begin` opened.
+  CC__LM_DEPTH=$(( ${CC__LM_DEPTH:-0} - 1 ))
+  if [ "$CC__LM_DEPTH" -le 0 ]; then CC__LM_DEPTH=0; CC__LM_KEYS=(); CC__LM_VALS=(); fi
+  return 0
+}
+
+cc__memo_capture() {
+  # cc__memo_capture <var> <function> <arg>... — sets <var> to what
+  # `$(<function> <arg>...)` prints, taken from the memo when a window is open
+  # and the same call was made inside it.
+  local __mc_var="$1" __mc_key="" __mc_a __mc_j=0 __mc_v
+  shift
+  for __mc_a in "$@"; do __mc_key="$__mc_key$__mc_a"$'\037'; done
+  if [ "${CC__LM_DEPTH:-0}" -gt 0 ]; then
+    while [ "$__mc_j" -lt "${#CC__LM_KEYS[@]}" ]; do
+      if [ "${CC__LM_KEYS[$__mc_j]}" = "$__mc_key" ]; then
+        printf -v "$__mc_var" '%s' "${CC__LM_VALS[$__mc_j]}"
+        return 0
+      fi
+      __mc_j=$((__mc_j + 1))
+    done
+  fi
+  __mc_v=$("$@")
+  if [ "${CC__LM_DEPTH:-0}" -gt 0 ]; then
+    CC__LM_KEYS[${#CC__LM_KEYS[@]}]=$__mc_key
+    CC__LM_VALS[${#CC__LM_VALS[@]}]=$__mc_v
+  fi
+  printf -v "$__mc_var" '%s' "$__mc_v"
+}
+
 cc__table_into() {
   # cc__table_into <var> <table function> <ledger> — sets <var> to that table
   # behind a leading newline, so `${var#*"<newline><id><US>"}` finds an id's
@@ -2113,9 +2256,29 @@ cc__table_into() {
   # the shell's `IFS` is not the default one the per-id pipeline was split by.
   local __cc_t
   case "${IFS-$' \t\n'}" in $' \t\n') ;; *) return 1 ;; esac
-  __cc_t=$("$2" "$3")
+  cc__memo_capture __cc_t "$2" "$3"
   [ "$__cc_t" != F ] || return 1
   printf -v "$1" '\n%s' "$__cc_t"
+}
+
+cc_open_approvals_into() {
+  # cc_open_approvals_into <var> <ledger> — `cc_open_approvals`, set into
+  # <var>. The table path forks only for the table itself; where the table
+  # declines, the per-id pipeline of `cc_open_approvals` answers.
+  local __oa_id __oa_st __oa_cp __oa_n=0 __oa_tbl
+  if [ -z "${2:-}" ]; then printf -v "$1" '%s' 0; return 0; fi
+  if cc__table_into __oa_tbl cc__approval_table "$2"; then
+    while IFS=$'\037' read -r __oa_id __oa_st __oa_cp; do
+      [ -n "$__oa_id" ] || continue
+      if [ "$__oa_st" = "대기" ]; then __oa_n=$((__oa_n + 1)); fi
+    done <<EOF
+$__oa_tbl
+EOF
+    printf -v "$1" '%s' "$__oa_n"
+    return 0
+  fi
+  __oa_n=$(cc_open_approvals "$2")
+  printf -v "$1" '%s' "$__oa_n"
 }
 
 cc_open_approvals() {
@@ -2238,6 +2401,24 @@ cc_nonterminal_segments() {
   # (`0` with no ledger).
   cc__nonterminal_segment_scan "$1"
   printf '%s' "$CC__NTS_N"
+}
+
+cc_segment_count_into() {
+  # cc_segment_count_into <var> <ledger> — `cc_segment_count`, set into <var>.
+  local __sc_tbl __sc_sid __sc_st __sc_n=0
+  if [ -z "${2:-}" ]; then printf -v "$1" '%s' 0; return 0; fi
+  if cc__table_into __sc_tbl cc__segment_table "$2"; then
+    while IFS=$'\037' read -r __sc_sid __sc_st; do
+      [ -n "$__sc_sid" ] || continue
+      __sc_n=$((__sc_n + 1))
+    done <<EOF
+$__sc_tbl
+EOF
+    printf -v "$1" '%s' "$__sc_n"
+    return 0
+  fi
+  __sc_n=$(cc_segment_count "$2")
+  printf -v "$1" '%s' "$__sc_n"
 }
 
 cc_segment_count() {
@@ -2426,6 +2607,29 @@ cc_unresolved_blocked() {
   # the whole run — a run-scope row, or a cone row anchored on a design step —
   # as `<원인><TAB><사유>`. The fold is `cc__blocked_fold`'s.
   cc__blocked_fold "$1" | LC_ALL=C awk -F '\t' '{ printf "%s\t%s\n", $2, $1 }'
+}
+
+cc_unresolved_blocked_into() {
+  # cc_unresolved_blocked_into <var> <ledger> [<count var>] — sets <var> to
+  # what `cc_unresolved_blocked` prints, and <count var>, when given, to its
+  # line count (`| grep -c .`). The fold runs once, through the parse memo,
+  # and its two fields are swapped by expansions.
+  local __ub_f __ub_l __ub_r __ub_out="" __ub_n=0 __ub_tab=$'\t'
+  cc__memo_capture __ub_f cc__blocked_fold "${2:-}"
+  while IFS= read -r __ub_l; do
+    [ -n "$__ub_l" ] || continue
+    __ub_n=$((__ub_n + 1))
+    case "$__ub_l" in
+      *"$__ub_tab"*)
+        __ub_r=${__ub_l#*"$__ub_tab"}
+        __ub_out="$__ub_out${__ub_r%%"$__ub_tab"*}$__ub_tab${__ub_l%%"$__ub_tab"*}"$'\n' ;;
+      *) __ub_out="$__ub_out$__ub_tab$__ub_l"$'\n' ;;
+    esac
+  done <<EOF
+$__ub_f
+EOF
+  printf -v "$1" '%s' "$__ub_out"
+  [ -z "${3:-}" ] || printf -v "$3" '%s' "$__ub_n"
 }
 
 cc_unresolved_blocked_where() {
@@ -2724,15 +2928,41 @@ cc_ledger_growth_at() {
   # EMPTY IS STILL A VERDICT. When neither exists, nothing has been recorded
   # about this run — and `cc_run_state` reads that as 버려짐 rather than as
   # 진행중, because "no clock to judge by" is not evidence of progress.
-  local run_dir="$1" ledger="${2:-}" hb v
-  [ -n "$run_dir" ] || return 0
-  hb="$run_dir/watch.heartbeat"
-  if [ -f "$hb" ]; then
-    v=$(sed -n 's/.*마지막성장=\([0-9][0-9]*\).*/\1/p' "$hb" 2>/dev/null | tail -1 || true)
-    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  local v
+  cc_ledger_growth_at_into v "$@"
+  printf '%s' "$v"
+}
+
+cc_ledger_growth_at_into() {
+  # cc_ledger_growth_at_into <var> <run-dir> [ledger] — `cc_ledger_growth_at`,
+  # set into <var>. The heartbeat is read by the shell: on each line the digits
+  # after the last `마지막성장=` that has any, the last such line winning, which
+  # is what `sed -n 's/.*마지막성장=\([0-9][0-9]*\).*/\1/p' | tail -1` printed.
+  # Only the ledger-mtime fallback forks.
+  local __ga_hb __ga_v="" __ga_l __ga_s __ga_p __ga_post
+  printf -v "$1" '%s' ""
+  [ -n "${2:-}" ] || return 0
+  __ga_hb="$2/watch.heartbeat"
+  if [ -f "$__ga_hb" ] && [ -r "$__ga_hb" ]; then
+    while IFS= read -r __ga_l || [ -n "$__ga_l" ]; do
+      __ga_s=$__ga_l
+      while :; do
+        case "$__ga_s" in *마지막성장=*) ;; *) break ;; esac
+        __ga_p=${__ga_s%마지막성장=*}
+        __ga_post=${__ga_s#"$__ga_p"마지막성장=}
+        case "$__ga_post" in
+          [0123456789]*) __ga_v=${__ga_post%%[!0123456789]*}; break ;;
+        esac
+        __ga_s=$__ga_p
+      done
+      __ga_l=""
+    done 2>/dev/null < "$__ga_hb"
+    if [ -n "$__ga_v" ]; then printf -v "$1" '%s' "$__ga_v"; return 0; fi
   fi
-  [ -n "$ledger" ] || return 0
-  cc_mtime "$ledger"
+  [ -n "${3:-}" ] || return 0
+  [ -f "$3" ] || return 0
+  __ga_v=$(cc_mtime "$3")
+  printf -v "$1" '%s' "$__ga_v"
 }
 
 cc_run_ends_on_done() {
@@ -2796,13 +3026,39 @@ cc_run_idle_seconds() {
   # Clamped, because a ledger mtime in the future is not hypothetical — one run
   # on this host measured 28 seconds ahead. A negative idle would otherwise read
   # as the freshest run on the screen.
-  local run_dir="$1" ledger="${2:-}" now="${3:-}" grew idle
-  grew=$(cc_ledger_growth_at "$run_dir" "$ledger")
+  #
+  # With `CC__RI_INTO` naming a variable the value is set there instead of
+  # printed; `cc_run_idle_seconds_into` calls it that way, so the subtraction
+  # stays in this one body. The target must not be `now`, `grew` or `__ri_idle`,
+  # the locals below.
+  local now="${3:-}" grew __ri_idle
+  [ -z "${CC__RI_INTO:-}" ] || printf -v "$CC__RI_INTO" '%s' ""
+  cc_ledger_growth_at_into grew "${1:-}" "${2:-}"
   [ -n "$grew" ] || return 0
-  [ -n "$now" ] || now=$(date -u +%s)
-  idle=$((now - grew))
-  [ "$idle" -lt 0 ] && idle=0
-  printf '%s' "$idle"
+  if [ -z "$now" ]; then
+    if [ -n "${CC_CLOCK_EPOCH0:-}" ]; then
+      cc_clock_now_into now
+    else
+      now=$(date -u +%s)
+    fi
+  fi
+  __ri_idle=$((now - grew))
+  [ "$__ri_idle" -lt 0 ] && __ri_idle=0
+  if [ -n "${CC__RI_INTO:-}" ]; then
+    printf -v "$CC__RI_INTO" '%s' "$__ri_idle"
+  else
+    printf '%s' "$__ri_idle"
+  fi
+}
+
+cc_run_idle_seconds_into() {
+  # cc_run_idle_seconds_into <var> <run-dir> <ledger> [now] —
+  # `cc_run_idle_seconds`, set into <var> without a subshell. Without <now> the
+  # time comes from the memory clock when the caller anchored it
+  # (`cc_clock_start`), else from one `date`.
+  local __ri_var=$1
+  shift
+  CC__RI_INTO=$__ri_var cc_run_idle_seconds "$@"
 }
 
 cc_run_settled_for_report() {
@@ -2947,8 +3203,14 @@ cc_run_state() {
   # ended. A run WITH the marker is the opposite case: its seat writes `done`
   # when the exit clauses are settled, so there `done` (with no live shift) is
   # the definition, and the ledger-derived conjunction reads as 정산중.
-  local run_dir="$1" ledger="$2" stall="${3:-180}" abandon="${4:-3600}"
-  local live pend nonterm n_seg blocked_n idle settle=0
+  #
+  # A fifth argument, <now>, is the time the idle tests measure against; a
+  # caller that already holds the time passes it instead of a `date`. Every
+  # count is taken into a variable rather than through `$( )`, and the ledger's
+  # tables and fold are parsed once, inside one parse-memo window that this
+  # call opens and closes.
+  local run_dir="$1" ledger="$2" stall="${3:-180}" abandon="${4:-3600}" now="${5:-}"
+  local live wait_n pend nonterm n_seg blocked_n blocked_out idle settle=0
 
   # A FRESH WAITER IS FOLDED INTO THE LIVE COUNT, never given a token of its
   # own: every token this function can return needs an arm in the status line,
@@ -2956,8 +3218,9 @@ cc_run_state() {
   # is still going. Its freshness is judged on the watcher's effective
   # threshold, not on `stall` above, because the waiter paces its refresh on
   # that one.
-  live=$(cc_live_stages "$run_dir")
-  live=$(( ${live:-0} + $(cc_waiting_fresh_count "$run_dir" "$ledger") ))
+  cc_live_stages_into live "$run_dir"
+  cc_waiting_fresh_count_into wait_n "$run_dir" "$ledger"
+  live=$(( ${live:-0} + ${wait_n:-0} ))
   # AN EFFECTIVE RELAY IS FOLDED IN THE SAME WAY. A run whose relay waits on a
   # halt record's confirmation runs no stage and grows no ledger for hours, and
   # it is not abandoned while that relay refreshes `relay.live` and has no
@@ -2969,10 +3232,13 @@ cc_run_state() {
   fi
   [ "$live" -gt 0 ] 2>/dev/null && { printf '도는중'; return 0; }
 
-  blocked_n=$(cc_unresolved_blocked "$ledger" | grep -c . || true)
-  pend=$(cc_open_approvals "$ledger")
-  nonterm=$(cc_nonterminal_segments "$ledger")
-  n_seg=$(cc_segment_count "$ledger")
+  cc_ledger_memo_begin
+  cc_unresolved_blocked_into blocked_out "$ledger" blocked_n
+  cc_open_approvals_into pend "$ledger"
+  cc__nonterminal_segment_scan "$ledger"
+  nonterm=$CC__NTS_N
+  cc_segment_count_into n_seg "$ledger"
+  cc_ledger_memo_end
 
   # terminal ⟺ no unresolved run-scope block ∧ ( settled done ∨ ( no
   # `ends-on-done` marker ∧ live = 0 ∧ pend = 0 ∧ nonterm = 0 ∧ n_seg ≥ 1 ) )
@@ -2997,7 +3263,7 @@ cc_run_state() {
 
   [ "${pend:-0}" -gt 0 ] 2>/dev/null && { printf '승인대기'; return 0; }
 
-  idle=$(cc_run_idle_seconds "$run_dir" "$ledger")
+  cc_run_idle_seconds_into idle "$run_dir" "$ledger" "$now"
   # NO CLOCK AT ALL IS THE STRONGEST IDLE SIGNAL, not the weakest. Neither the
   # watcher's field nor a ledger file means nothing has ever been recorded about
   # this run, and the honest reading of that is 버려짐 rather than 진행중.

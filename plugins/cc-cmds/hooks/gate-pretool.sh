@@ -161,13 +161,26 @@ allow() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":%s}}\n' "$1"
   exit 0
 }
-jstr() {
+jstr_into() {  # jstr_into <out-var> <text> — the JSON string literal of <text>
   # Newlines collapse to spaces before the quoting runs. A denial reason quotes
   # the offending command back, a heredoc command carries newlines, and a raw
   # newline inside a JSON string is a parse error — which the harness reads as a
-  # malformed hook rather than as a denial.
-  printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/"/'
+  # malformed hook rather than as a denial. Empty text gives an empty value.
+  # The replacement strings are quoted: bash 5 drops an unquoted backslash in
+  # them, bash 3.2 keeps it, and the quoted form gives the same bytes in both.
+  local __js_s="$2" __js_bs='\' __js_q='"'
+  if [ -z "$__js_s" ]; then printf -v "$1" '%s' ''; return 0; fi
+  __js_s=${__js_s//$'\n'/ }
+  __js_s=${__js_s//$'\r'/ }
+  __js_s=${__js_s//$'\t'/ }
+  __js_s=${__js_s//"$__js_bs"/"$__js_bs$__js_bs"}
+  __js_s=${__js_s//"$__js_q"/"$__js_bs$__js_q"}
+  printf -v "$1" '"%s"' "$__js_s"
+}
+jstr() {
+  local __jw
+  jstr_into __jw "$1"
+  printf '%s\n' "$__jw"
 }
 
 if [ -z "$RUN_DIR" ]; then
@@ -1798,14 +1811,18 @@ hook_unquoted_shell_op() {
 # ---------------------------------------------------------------------------
 # Tokenized rather than pattern-matched: a path is full of regex metacharacters,
 # and an escaping bug in an allow-list fails OPEN.
-first=$(printf '%s' "$cmd" | awk '{print $1; exit}')
+# `read` takes the first line only and splits it on spaces and tabs, the same
+# fields awk's default splitting gives, without starting a process.
+first="" second=""
+IFS=$' \t' read -r first second _ <<< "$cmd" || true
 case "$first" in
-  bash|sh) first=$(printf '%s' "$cmd" | awk '{print $2; exit}') ;;
+  bash|sh) first="$second" ;;
 esac
 # A quoted path is the same call. Denying `bash '/…/gate.sh' …` while allowing
 # the unquoted spelling would train the model out of quoting a path, which is
 # the opposite of what any other advice would tell it.
-first=$(printf '%s' "$first" | sed -e "s/^['\"]//" -e "s/['\"]$//")
+case "$first" in \'*|\"*) first="${first#?}" ;; esac
+case "$first" in *\'|*\") first="${first%?}" ;; esac
 if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # 게이트 뒤에는 파이프가 하나도 허용되지 않는다. 앞선 판본은 `| jq -r .H` 를
   # 명령 끝의 축자 연속 한 번에 한해 특례로 잘라 냈는데, 그 특례가 있던 이유 —
@@ -1836,7 +1853,8 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # the tool after, and a probe timeout, whose verdict only the real hook knows.
   if [ "$THP_OK" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "${CLAUDE_PROJECT_DIR:-}" ]; then
     h1_inner=$(thp_after_dashdash "$cmd_exact" 2>/dev/null) || h1_inner=""
-    if [ -n "$(printf '%s' "$h1_inner" | tr -d ' \t')" ]; then
+    h1_tab=$'\t'
+    if [ -n "${h1_inner//[ $h1_tab]/}" ]; then
       h1_hooks=$(thp_bash_hooks "$CLAUDE_PROJECT_DIR" 2>/dev/null); h1_rc=$?
       if [ -n "$h1_hooks" ] || [ "$h1_rc" -ne 0 ]; then
         h1_out=$(thp_probe "$CLAUDE_PROJECT_DIR" "$cmd_exact" "$pcwd" "$tuid")
@@ -1871,7 +1889,8 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
       fi
     fi
   fi
-  allow "$(jstr 'gate: a gate call')"
+  jstr_into gate_call_reason 'gate: a gate call'
+  allow "$gate_call_reason"
 fi
 
 # THE TICKET. The gate's `admit` graded a recorded request, wrote its row and
