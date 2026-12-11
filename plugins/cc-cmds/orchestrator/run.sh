@@ -1219,12 +1219,130 @@ clause_postrun_text_basis() {
   return 0
 }
 
+clause_raw_values() {
+  # clause_raw_values <row> <key> — every `<key>=` value of one row as its bytes
+  # stand, one per line, each behind a `v:` mark so an empty last value survives
+  # a command substitution. Only the one space the row grammar puts before the
+  # next `|` is taken off; `manifest_row_fields` trims every surrounding space,
+  # which hides a value that begins or ends with one.
+  local row="$1" key="$2" part n=0 i=0 oldifs="$IFS"
+  IFS='|'
+  set -f
+  for part in $row; do n=$((n + 1)); done
+  for part in $row; do
+    i=$((i + 1))
+    part="${part#"${part%%[! ]*}"}"
+    case "$part" in
+      "$key="*)
+        part="${part#"$key="}"
+        [ "$i" = "$n" ] || part="${part% }"
+        printf 'v:%s\n' "$part" ;;
+    esac
+  done
+  set +f
+  IFS="$oldifs"
+}
+
+clause_ci_row_check() {
+  # clause_ci_row_check <row> — a `근거 처분=CI 결과` row: exactly one `근거 대상`,
+  # a declared alias whose target row has a `원격 슬러그`, and one `근거 체크` or
+  # more, one field per check name as `gh pr checks` prints it. The binding
+  # digest folds runs of spaces and the re-kickoff reads ` ← ` as an option mark,
+  # so a name carrying either cannot be frozen; a comma can. A `|` inside a name
+  # splits it, and the piece it leaves is no ` <키>=<값>` field.
+  local row="$1" v al='' n=0 seen slug part i=0 oldifs="$IFS"
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    n=$((n + 1)); al="${v#v:}"
+  done <<EOF
+$(clause_raw_values "$row" '근거 대상')
+EOF
+  [ "$n" = 1 ] || die "「근거 처분=CI 결과」 행에는 「근거 대상」이 정확히 하나 있어야 합니다(관측 ${n}개): $row"
+  case "$al" in ''|*[[:space:]]*) die "「종료 절」 행의 「근거 대상」이 비었거나 공백이 있습니다: $row" ;; esac
+  case " $(target_aliases | tr '\n' ' ') " in
+    *" $al "*) ;;
+    *) die "「종료 절」 행의 「근거 대상」이 「## 대상」 별칭이 아닙니다: $al" ;;
+  esac
+  slug=$(target_field "$al" '원격 슬러그')
+  case "$slug" in ''|'-'|'(없음)') die "「종료 절」 행의 「근거 대상」에 「원격 슬러그」가 없습니다: $al" ;; esac
+  IFS='|'
+  set -f
+  for part in $row; do
+    i=$((i + 1))
+    [ "$i" -gt 1 ] || continue
+    case "$part" in
+      ' '[!\ =]*=*) ;;
+      *) set +f; IFS="$oldifs"
+         die "「근거 처분=CI 결과」 행에 「키=값」 꼴이 아닌 조각이 있습니다 — 체크 이름에 「|」를 쓸 수 없습니다: $row" ;;
+    esac
+  done
+  set +f
+  IFS="$oldifs"
+  n=0
+  seen="
+"
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    n=$((n + 1)); v="${v#v:}"
+    case "$v" in
+      '') die "「종료 절」 행의 「근거 체크」가 비었습니다: $row" ;;
+      [[:space:]]*|*[[:space:]]) die "「종료 절」 행의 「근거 체크」 값 앞뒤에 공백이 있습니다: $row" ;;
+      *'  '*|*[[:cntrl:]]*) die "「종료 절」 행의 「근거 체크」에 탭·연속 공백·제어 문자가 있습니다: $row" ;;
+      *' ← '*) die "「종료 절」 행의 「근거 체크」에 선택지 표지 「 ← 」가 있습니다: $row" ;;
+    esac
+    case "$seen" in
+      *"
+$v
+"*) die "「종료 절」 행의 「근거 체크」가 중복됩니다: $v" ;;
+    esac
+    seen="$seen$v
+"
+  done <<EOF
+$(clause_raw_values "$row" '근거 체크')
+EOF
+  [ "$n" -ge 1 ] || die "「근거 처분=CI 결과」 행에는 「근거 체크」가 하나 이상 있어야 합니다: $row"
+  return 0
+}
+
+clause_scope_check() {
+  # clause_scope_check <row> — the optional `변경 범위`: at most one, on a row with
+  # exactly one `근거 실행`, and not on the section-selector shape, whose scope the
+  # selector decides. Its value is git pathspecs split by single spaces; the gate
+  # passes each word behind `:(glob)`, so a word that is an option, an absolute
+  # path, its own pathspec magic or a climb out of the tree is refused.
+  local row="$1" vals v w n=0 shape
+  local -a ws=()
+  vals=$(clause_raw_values "$row" '변경 범위')
+  [ -n "$vals" ] || return 0
+  [ "$(printf '%s\n' "$vals" | wc -l | tr -d ' ')" = 1 ] || die "「종료 절」 행의 「변경 범위」가 둘 이상입니다: $row"
+  shape=$(manifest_row_fields "$row" '근거 실행' 1)
+  [ -z "$shape" ] || n=$(printf '%s\n' "$shape" | wc -l | tr -d ' ')
+  [ "$n" = 1 ] || die "「변경 범위」는 「근거 실행」이 정확히 하나인 「종료 절」 행에만 둡니다(관측 ${n}개): $row"
+  case "$shape" in
+    'bash scripts/test-gate.sh --sections'|'bash scripts/test-gate.sh --sections '*)
+      die "「근거 실행=bash scripts/test-gate.sh --sections」 행에는 「변경 범위」를 둘 수 없습니다 — 범위는 절 선택기가 정합니다: $row" ;;
+  esac
+  v="${vals#v:}"
+  case "$v" in
+    ''|' '*|*' '|*'  '*|*[[:cntrl:]]*) die "「종료 절」 행의 「변경 범위」가 비었거나 앞뒤 공백·탭·연속 공백·제어 문자가 있습니다: $row" ;;
+  esac
+  read -r -a ws <<<"$v"
+  for w in "${ws[@]}"; do
+    case "$w" in
+      -*|/*|:*) die "「종료 절」 행의 「변경 범위」 낱말은 「-」·「/」·「:」로 시작할 수 없습니다: $w" ;;
+    esac
+    case "/$w/" in */../*) die "「종료 절」 행의 「변경 범위」에 「..」 경로 조각이 있습니다: $w" ;; esac
+  done
+  return 0
+}
+
 # Every `종료 절` row carries exactly one disposition: `근거 실행` (one or more),
-# `근거 시점=종단 뒤`, or `근거 처분=` with `사람 확인` or `런 안 사실`. A row
-# with no field counts as `종단 뒤` only when `clause_postrun_text_basis` reads
-# its `문면` that way, because the gate already settles such a row after the
-# run. Which disposition a clause should have is kickoff's judgment; this check
-# only refuses a row that has none or mixes two kinds.
+# `근거 시점=종단 뒤`, or `근거 처분=` with `사람 확인`, `런 안 사실` or `CI 결과`.
+# A row with no field counts as `종단 뒤` only when `clause_postrun_text_basis`
+# reads its `문면` that way, because the gate already settles such a row after
+# the run. Which disposition a clause should have is kickoff's judgment; this
+# check only refuses a row that has none or mixes two kinds, and a `근거 대상`,
+# `근거 체크` or `변경 범위` that its row's disposition does not take.
 #
 # THIS IS NOT PART OF `check_manifest`. The gate re-enters `check_manifest` on
 # every act, and a run frozen before dispositions were required would then stop
@@ -1236,6 +1354,7 @@ clause_disposition_check() {
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     kinds=0
+    k=''
     case "$row" in *"| 근거 실행="*) kinds=$((kinds + 1)) ;; esac
     case "$row" in *"| 근거 시점="*) kinds=$((kinds + 1)) ;; esac
     case "$row" in
@@ -1246,15 +1365,21 @@ clause_disposition_check() {
           || die "「종료 절」 행의 「근거 처분」이 둘 이상입니다: $row"
         k="${disp%"${disp##*[! ]}"}"
         case "$k" in
-          '사람 확인'|'런 안 사실') ;;
-          *) die "「종료 절」 행의 「근거 처분」 값은 「사람 확인」 또는 「런 안 사실」입니다: ${k:-(빈 값)}" ;;
+          '사람 확인'|'런 안 사실'|'CI 결과') ;;
+          *) die "「종료 절」 행의 「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다: ${k:-(빈 값)}" ;;
         esac ;;
     esac
     [ "$kinds" -le 1 ] \
       || die "「종료 절」 행이 처분 두 종류(근거 실행·근거 시점·근거 처분)를 섞었습니다 — 한 종류만 둡니다: $row"
     if [ "$kinds" = 0 ] && [ -z "$(clause_postrun_text_basis "$row")" ]; then
-      die "「종료 절」 행에 처분이 없습니다 — 근거 실행·근거 시점=종단 뒤·근거 처분=사람 확인|런 안 사실 가운데 하나를 둡니다: $row"
+      die "「종료 절」 행에 처분이 없습니다 — 근거 실행·근거 시점=종단 뒤·근거 처분=사람 확인|런 안 사실|CI 결과 가운데 하나를 둡니다: $row"
     fi
+    if [ "$k" = 'CI 결과' ]; then
+      clause_ci_row_check "$row"
+    elif [ -n "$(clause_raw_values "$row" '근거 대상')$(clause_raw_values "$row" '근거 체크')" ]; then
+      die "「근거 대상」·「근거 체크」는 「근거 처분=CI 결과」 행에만 둡니다: $row"
+    fi
+    clause_scope_check "$row"
   done <<EOF
 $(manifest_clause_rows_raw)
 EOF

@@ -22839,6 +22839,11 @@ readonly GATE_MASTER_REASON_MAX=160
 # the gate can shrink them to reach the cut and the timeout in seconds.
 GATE_CI_MATCH_LOG_MAX_BYTES=8388608
 GATE_CI_MATCH_GH_SECONDS=20
+# A caller with a whole limit of its own gives one call fewer seconds here;
+# empty is GATE_CI_MATCH_GH_SECONDS.
+GATE_CI_MATCH_GH_LIMIT=''
+# All the GitHub reads of one `CI 결과` clause settlement, in seconds.
+GATE_CLAUSE_CI_SECONDS=60
 
 gate_master_enc_into() {
   # gate_master_enc_into <var> <piece> — one piece of the file name with `%`,
@@ -33014,18 +33019,320 @@ gate_clause_postrun() {
   [ -n "$(gate_clause_postrun_basis "$1")" ]
 }
 
+gate_clause_row() {
+  # gate_clause_row <id> — the manifest row of that termination clause, as its
+  # bytes stand, picked by its parsed `id` field.
+  manifest_clause_rows_raw | gate_rows_field_eq 'id' "$1" | sed -n '1p'
+}
+
+gate_clause_is_ci() {
+  # gate_clause_is_ci <id> — exit 0 when that clause is settled by the checks of
+  # the merged PRs' heads (`근거 처분=CI 결과`).
+  [ "$(manifest_row_fields "$(gate_clause_row "$1")" '근거 처분' 1 | sed -n '1p')" = 'CI 결과' ]
+}
+
+gate_pr_number() {
+  # gate_pr_number <PR field> — the number in a `PR` field, written as digits or
+  # as a URL ending in `/pull/<n>`, or nothing.
+  local v="$1"
+  case "$v" in */pull/*) v=${v##*/pull/}; v=${v%/} ;; esac
+  case "$v" in ''|*[!0-9]*|0*) return 0 ;; esac
+  printf '%s' "$v"
+}
+
+gate_clause_landing_alias() {
+  # gate_clause_landing_alias <segment> — the target a landed segment's merge
+  # belongs to: the `대상` of the segment's last authorization row, else the
+  # target its slice's declared `레포` names, else the run's one target when the
+  # slice declares no `레포`. A segment imported from an earlier run or from a
+  # `선행 착지` row has a `segment` row and no authorization row, so the
+  # declaration is what places it. Prints the alias and returns 0; returns 2
+  # when the declared `레포` names no target of this run (the merge is another
+  # repository's), and 1 when nothing places it.
+  #
+  # Callers read ledger rows from standard input in a loop, so the declaration
+  # is read only from a readable document and never from standard input: awk
+  # given an empty path reads standard input and would swallow the rows left.
+  local seg=$1 a slug=''
+  a=$(gate_rows '자율 승인' | gate_rows_field_eq '세그먼트' "$seg" | gate_rows_field_values '대상' \
+        | awk 'NF && $0 != "-" { v = $0 } END { print v }')
+  if [ -n "$a" ]; then printf '%s' "$a"; return 0; fi
+  if [ -n "${DOC:-}" ] && [ -r "$DOC" ]; then
+    slug=$(slice_field "$DOC" "$seg" '레포' 2>/dev/null </dev/null | tr -d '`' \
+             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || slug=''
+  fi
+  if [ -n "$slug" ]; then
+    a=$(alias_for_slug "$slug" 2>/dev/null) || return 2
+    [ -n "$a" ] || return 2
+    printf '%s' "$a"; return 0
+  fi
+  a=$(target_aliases 2>/dev/null | awk 'NF { n++; v = $0 } END { if (n == 1) print v }')
+  [ -n "$a" ] || return 1
+  printf '%s' "$a"
+}
+
+gate_clause_landings() {
+  # gate_clause_landings <alias> — every merge this ledger records for the
+  # target, one `<머지 커밋><TAB><PR>` line each in ledger order: the `segment`
+  # rows in `머지됨` or `완료` whose `머지 커밋` is a commit and whose segment
+  # gate_clause_landing_alias places in this target. Rows of one merge are one
+  # line: a commit written short is the same commit as the longer value it
+  # begins, and the longest is printed. `<PR>` is a number, `-` when no row of
+  # the merge names one and `충돌` when they name different ones. A merge whose
+  # rows no target places is printed with `대상 미상` rather than left out: it
+  # may be this target's, and a merge left out unread would let the clause pass.
+  # A row placed in this target makes its merge this target's.
+  local al="$1" r v s p u sal sa i n=0
+  local -a cs=() ps=()
+  [ -n "$al" ] || return 0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    case "$(gate_row_field "$r" '상태')" in 머지됨|완료) ;; *) continue ;; esac
+    v=$(gate_row_field "$r" '머지 커밋')
+    gate_clause_exec_hex_commit "$v" || continue
+    s=$(gate_row_field "$r" 'id')
+    [ -n "$s" ] || continue
+    sa=0; sal=$(gate_clause_landing_alias "$s") || sa=$?
+    u=''
+    case "$sa" in
+      0) [ "$sal" = "$al" ] || continue ;;
+      2) continue ;;
+      *) u=1 ;;
+    esac
+    if [ -n "$u" ]; then p='대상 미상'; else p=$(gate_pr_number "$(gate_row_field "$r" 'PR')"); fi
+    i=0
+    while [ "$i" -lt "$n" ]; do
+      case "$v" in "${cs[$i]}"*) cs[$i]=$v; break ;; esac
+      case "${cs[$i]}" in "$v"*) break ;; esac
+      i=$((i + 1))
+    done
+    if [ "$i" = "$n" ]; then
+      cs[$n]=$v; ps[$n]=${p:--}; n=$((n + 1))
+    elif [ -n "$u" ]; then
+      :
+    elif [ "${ps[$i]}" = '대상 미상' ]; then
+      ps[$i]=${p:--}
+    elif [ -n "$p" ] && [ "${ps[$i]}" != "$p" ]; then
+      if [ "${ps[$i]}" = '-' ]; then ps[$i]=$p; else ps[$i]='충돌'; fi
+    fi
+  done <<EOF
+$(gate_rows 'segment')
+EOF
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    printf '%s\t%s\n' "${cs[$i]}" "${ps[$i]}"
+    i=$((i + 1))
+  done
+  return 0
+}
+
+gate_clause_answer_cited() {
+  # gate_clause_answer_cited <id> <근거> <선택지> — exit 0 when the grounds cite
+  # one `중단 답 줄 <n>` and line <n> of the ledger is a `중단 답` row on this
+  # clause's open evidence request that chose that option. The wording alone
+  # proves nothing, and another clause's answer is not this one's.
+  local n row req
+  n=$(grep -oE '중단 답 줄 [0-9]+' <<<"$2") || return 1
+  n=$(sed 's/^.* //' <<<"$n" | LC_ALL=C sort -u)
+  case "$n" in ''|*[!0-9]*|0*) return 1 ;; esac
+  [ "${#n}" -le 9 ] || return 1
+  req=$(gate_clause_open_request "$1")
+  [ -n "$req" ] || return 1
+  row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
+  case "$row" in '- `중단 답`'*) ;; *) return 1 ;; esac
+  [ "$(gate_row_field "$row" '중단 기록')" = "$req" ] && [ "$(gate_row_field "$row" '선택지')" = "$3" ]
+}
+
+gate_clause_ci_checks_state() {
+  # gate_clause_ci_checks_state <PR number> <head sha> — the `상태` of the last
+  # `checks` row of that PR at that head, or nothing.
+  local r h last=''
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    [ "$(gate_pr_number "$(gate_row_field "$r" 'PR')")" = "$1" ] || continue
+    h=$(gate_row_field "$r" 'head sha')
+    gate_clause_exec_hex_commit "$h" || continue
+    case "$2" in "$h"*) last=$(gate_row_field "$r" '상태') ;; esac
+  done <<EOF
+$(gate_rows 'checks')
+EOF
+  printf '%s' "$last"
+}
+
+gate_clause_ci_note() {
+  # gate_clause_ci_note <값> <where> — one reading of gate_clause_ci_read: kept
+  # for the verdict and written as a line of the reading.
+  GATE_CLAUSE_CI_NOTES="${GATE_CLAUSE_CI_NOTES}$1	$2
+"
+  GATE_CLAUSE_CI_BODY="${GATE_CLAUSE_CI_BODY}- $1 — $2
+"
+}
+
+gate_clause_ci_gh() {
+  # gate_clause_ci_gh <out file> <gh args…> — one read inside the settlement's
+  # whole limit: the runner's own limit or the seconds left, whichever is
+  # shorter. 124 when either ran out.
+  local left=$(( GATE_CLAUSE_CI_END - $(date +%s) ))
+  [ "$left" -gt 0 ] || return 124
+  [ "$left" -le "$GATE_CI_MATCH_GH_SECONDS" ] || left=$GATE_CI_MATCH_GH_SECONDS
+  GATE_CI_MATCH_GH_LIMIT=$left gate_ci_match_gh "$@"
+}
+
+gate_clause_ci_pr() {
+  # gate_clause_ci_pr <slug> <머지 커밋> <PR number> <out file> <check…> — reads one
+  # merged PR and notes one value per bound check, or one value for the PR when
+  # it could not be read that far. Sets GATE_CLAUSE_CI_HEAD to the PR's head.
+  local slug="$1" mc="$2" n="$3" out="$4" rc=0 v st head oid roll k at rows
+  shift 4
+  GATE_CLAUSE_CI_HEAD=''
+  at="$slug#$n"
+  gate_clause_ci_gh "$out" pr view "$n" -R "$slug" --json state,headRefOid,mergeCommit,statusCheckRollup || rc=$?
+  if [ "$rc" = "124" ]; then gate_clause_ci_note '판정 불가' "$at · PR 읽기 한도 초과"; return 0; fi
+  v=''
+  [ "$rc" != "0" ] || v=$(jq -r 'if type == "object" then
+      [.state // "-", .headRefOid // "-", (.mergeCommit | if type == "object" then .oid // "-" else "-" end),
+       (.statusCheckRollup | if type == "array" then (length | tostring) else "-" end)] | join(" ")
+    else empty end' "$out" 2>/dev/null) || v=''
+  if [ -z "$v" ]; then gate_clause_ci_note '판정 불가' "$at · PR 을 읽지 못함"; return 0; fi
+  read -r st head oid roll <<<"$v"
+  if [ "$st" != 'MERGED' ] || ! gate_clause_exec_hex_commit "$oid" || ! gate_clause_exec_hex_commit "$head" \
+     || [ "${oid#"$mc"}" = "$oid" ]; then
+    gate_clause_ci_note '판정 불가' "$at · 원장의 머지 커밋 $mc 과 맞지 않음(state $st, mergeCommit $oid)"
+    return 0
+  fi
+  GATE_CLAUSE_CI_HEAD=$head
+  at="$at@${head:0:12}"
+  # A head the run itself recorded as having no registered or no readable checks
+  # keeps that value; every other state leaves the names below to decide.
+  v=$(gate_clause_ci_checks_state "$n" "$head")
+  case "$v" in 미등록|'판정 불가') gate_clause_ci_note "$v" "$at · 원장 checks 행"; return 0 ;; esac
+  case "$roll" in
+    0) gate_clause_ci_note '없음' "$at · 체크 0개"; return 0 ;;
+    -) gate_clause_ci_note '판정 불가' "$at · statusCheckRollup 을 읽지 못함"; return 0 ;;
+  esac
+  # `gh pr checks` exits non-zero for a failing or pending check too, so the JSON
+  # is read and not the exit code.
+  rc=0
+  gate_clause_ci_gh "$out" pr checks "$n" -R "$slug" --json name,bucket,state,workflow,event || rc=$?
+  if [ "$rc" = "124" ]; then gate_clause_ci_note '판정 불가' "$at · 체크 읽기 한도 초과"; return 0; fi
+  if ! jq -e 'type == "array" and all(.[]; type == "object")' "$out" >/dev/null 2>&1; then
+    gate_clause_ci_note '판정 불가' "$at · 체크를 읽지 못함"
+    return 0
+  fi
+  for k in "$@"; do
+    # Every line of that exact name counts: one name can come from several
+    # workflows, and one of them passing says nothing about the others.
+    v=$(jq -r --arg n "$k" '[.[] | select(.name == $n) | .bucket] as $b
+      | if ($b | length) == 0 then "없음"
+        elif any($b[]; . == "fail" or . == "cancel") then "실패"
+        elif any($b[]; . == "pending") then "대기"
+        elif any($b[]; . == "skipping") then "건너뜀"
+        elif all($b[]; . == "pass") then "통과"
+        else "판정 불가" end' "$out" 2>/dev/null) || v=''
+    gate_clause_ci_note "${v:-판정 불가}" "$at · 체크 $k"
+    rows=$(jq -r --arg n "$k" '.[] | select(.name == $n)
+      | "  - 워크플로 \(.workflow // "-") · bucket \(.bucket // "-") · state \(.state // "-") · event \(.event // "-")"
+      | gsub("[\r\n]"; " ")' "$out" 2>/dev/null) || rows=''
+    [ -z "$rows" ] || GATE_CLAUSE_CI_BODY="${GATE_CLAUSE_CI_BODY}${rows}
+"
+  done
+  return 0
+}
+
+gate_clause_ci_read() {
+  # gate_clause_ci_read <id> — judges a `CI 결과` clause from GitHub: every merge
+  # this ledger records for its `근거 대상` has every bound `근거 체크` passing at
+  # its PR's head. Exit 0 with the grounds in GATE_CLAUSE_CI_GROUNDS when all
+  # pass. Otherwise exit 3 after one line with the fixed head `CI 근거 <값> — `:
+  # the first value present in the order 머지 없음 · 실패 · 대기 · 판정 불가 · 미등록 ·
+  # 없음 · 건너뜀, the first PR and check that has it, and the reading's path.
+  #
+  # The reading goes to `clause-ci/<id>.md` whatever the verdict. A place that
+  # cannot be written is `판정 불가` before anything is read, because grounds with
+  # no reading behind them could not be checked.
+  local id="$1" row al slug='' dir dst tmp out c n v w k sha g=0 first=''
+  local -a ck=()
+  GATE_CLAUSE_CI_NOTES=''; GATE_CLAUSE_CI_BODY=''; GATE_CLAUSE_CI_GROUNDS=''
+  row=$(gate_clause_row "$id")
+  al=$(manifest_row_fields "$row" '근거 대상' 1 | sed -n '1p')
+  while IFS= read -r k; do [ -z "$k" ] || ck+=("$k"); done <<EOF
+$(manifest_row_fields "$row" '근거 체크' 1)
+EOF
+  case "$id" in
+    */*|.*) warn "CI 근거 판정 불가 — 절 id $id 로 판독 파일 이름을 만들 수 없습니다"; return "$GATE_EXIT_RULE" ;;
+  esac
+  dir=$(gate_clause_handover_dir clause-ci) || {
+    warn "CI 근거 판정 불가 — 판독 자리 clause-ci 를 쓸 수 없습니다"; return "$GATE_EXIT_RULE"; }
+  dst="$dir/$id.md"
+  tmp=$( (umask 077; mktemp "$dir/.$id.XXXXXX") 2>/dev/null) || {
+    warn "CI 근거 판정 불가 — 판독 파일을 쓰지 못했습니다: $dst"; return "$GATE_EXIT_RULE"; }
+  out=$( (umask 077; mktemp "$dir/.$id.XXXXXX") 2>/dev/null) || {
+    rm -f "$tmp"
+    warn "CI 근거 판정 불가 — 판독 파일을 쓰지 못했습니다: $dst"; return "$GATE_EXIT_RULE"; }
+  GATE_CLAUSE_CI_END=$(( $(date +%s) + $(gate_confirm_test_value "$GATE_CLAUSE_CI_SECONDS" "${CC_GATE_CLAUSE_CI_TEST_SECONDS:-}") ))
+  case " $(target_aliases 2>/dev/null | tr '\n' ' ') " in
+    *" ${al:--} "*) slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true) ;;
+  esac
+  case "$slug" in
+    ?*/?*)
+      while IFS=$'\t' read -r c n; do
+        [ -n "$c" ] || continue
+        g=$((g + 1))
+        case "$n" in
+          -)    gate_clause_ci_note '판정 불가' "$slug · 머지 커밋 $c 의 행에 PR 번호가 없음" ;;
+          충돌) gate_clause_ci_note '판정 불가' "$slug · 머지 커밋 $c 의 행이 서로 다른 PR 번호를 적음" ;;
+          '대상 미상') gate_clause_ci_note '판정 불가' "$slug · 머지 커밋 $c 의 행이 어느 대상의 머지인지 알 수 없음" ;;
+          *)    gate_clause_ci_pr "$slug" "$c" "$n" "$out" ${ck[@]+"${ck[@]}"}
+                [ -n "$first" ] || first="$slug#$n@${GATE_CLAUSE_CI_HEAD:0:12}" ;;
+        esac
+      done <<EOF
+$(gate_clause_landings "$al")
+EOF
+      [ "$g" -gt 0 ] || gate_clause_ci_note '머지 없음' "$slug · 원장에 이 대상의 머지가 없음" ;;
+    *) gate_clause_ci_note '판정 불가' "대상 ${al:-(없음)} 의 원격 슬러그를 읽지 못함" ;;
+  esac
+  rm -f "$out"
+  [ "${#ck[@]}" -gt 0 ] || gate_clause_ci_note '판정 불가' "절 $id 의 근거 체크를 읽지 못함"
+  v='통과'; w=''
+  for k in '머지 없음' 실패 대기 '판정 불가' 미등록 없음 건너뜀; do
+    w=$(K="$k" awk -F '\t' '$1 == ENVIRON["K"] && !d { print $2; d = 1 }' <<<"$GATE_CLAUSE_CI_NOTES")
+    [ -z "$w" ] || { v=$k; break; }
+  done
+  if ! { printf '# 종료 절 %s 의 CI 판독\n\n**대상**: %s\n**원격 슬러그**: %s\n**판독 시각**: %s\n**결과**: %s\n\n%s' \
+           "$id" "${al:--}" "${slug:--}" "$(now_iso)" "$v" "$GATE_CLAUSE_CI_BODY" > "$tmp" \
+         && chmod 600 "$tmp" && mv -f "$tmp" "$dst"; } 2>/dev/null; then
+    rm -f "$tmp"
+    warn "CI 근거 판정 불가 — 판독 파일을 쓰지 못했습니다: $dst"
+    return "$GATE_EXIT_RULE"
+  fi
+  sha=$(shasum -a 256 "$dst" 2>/dev/null | cut -d' ' -f1) || sha=''
+  if [ "${#sha}" != "64" ] || [ -n "${sha//[0-9a-f]/}" ]; then
+    warn "CI 근거 판정 불가 — 판독 파일의 sha256 을 얻지 못했습니다: $dst"
+    return "$GATE_EXIT_RULE"
+  fi
+  if [ "$v" != '통과' ]; then
+    warn "CI 근거 $v — $w · 판독 $dst"
+    return "$GATE_EXIT_RULE"
+  fi
+  [ "$g" -le 1 ] || first="$first 외 $((g - 1))건"
+  GATE_CLAUSE_CI_GROUNDS="CI 통과 $first · 체크 ${#ck[@]}개 · 판독 $dst · sha256 $sha"
+  return 0
+}
+
 gate_clause_handover_dir() {
-  # The run's `clause-handover` directory, made on first use with mode 700, or
-  # nothing (exit 1) when it is not a real directory at the place it is named —
-  # the same symlink and physical-path check as `halt/shift`. The driver never
-  # makes it; the first `이관` settlement does.
-  local d="$RUN_DIR/clause-handover" have want
+  # gate_clause_handover_dir <name> — the run's directory of that name
+  # (`clause-handover` for an `이관` settlement's material, `clause-ci` for a
+  # `CI 결과` clause's reading), made on first use with mode 700, or nothing
+  # (exit 1) when it is not a real directory at the place it is named — the same
+  # symlink and physical-path check as `halt/shift`. The driver never makes it;
+  # the first settlement that writes there does.
+  local d="$RUN_DIR/$1" have want
   [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 1
   [ -L "$d" ] && return 1
   [ -d "$d" ] || mkdir -m 700 "$d" 2>/dev/null || return 1
   [ -d "$d" ] && [ ! -L "$d" ] || return 1
   have=$(cd -P -- "$d" 2>/dev/null && pwd -P) || return 1
-  want="$(cd -P -- "$RUN_DIR" 2>/dev/null && pwd -P)/clause-handover" || return 1
+  want="$(cd -P -- "$RUN_DIR" 2>/dev/null && pwd -P)/$1" || return 1
   [ "$have" = "$want" ] || return 1
   printf '%s' "$d"
 }
@@ -33310,8 +33617,11 @@ gate_clauses_json() {
   # `근거 실행` is the clause's first bound execution shape (JSON null when
   # none) and `근거 실행 목록` every bound shape in document order (`[]` when
   # none) — a clause that needs several commands repeats the field; `근거 처분`
-  # is the row's `근거 처분` value (`사람 확인` or `런 안 사실`, JSON null when
-  # the row has none); `실행` is its last `종료 절 실행` row as anchor, exit code and axis 2 (null
+  # is the row's `근거 처분` value (`사람 확인`, `런 안 사실` or `CI 결과`, JSON
+  # null when the row has none); `근거 대상` (null when none) and `근거 체크` (`[]`
+  # when none) are the target alias and the check names a `CI 결과` clause is
+  # bound to, and `변경 범위` the pathspecs that narrow a bound execution to the
+  # merged files (null when none); `실행` is its last `종료 절 실행` row as anchor, exit code and axis 2 (null
   # when none) and `실행 이력` every such row in order — a shift whose context
   # was compacted gets a write's anchor back from there.
   #
@@ -33328,7 +33638,7 @@ gate_clauses_json() {
   # `park 귀결` is `{"답 줄": <n>, "세그먼트": "<키>"}` when a person's park
   # answer on line <n> agreed to settling this clause and the segment's park
   # stands (`gate_clause_park_consequence`), JSON null otherwise.
-  local first=1 id row st why req bx bxj bxl dp dpj xr xh xl xe ptj dk dr dj dst dsec dend dbeg apj apa pcj pcv
+  local first=1 id row st why req bx bxj bxl dp dpj xr xh xl xe ptj dk dr dj dst dsec dend dbeg apj apa crow ctj ckl csj pcj pcv
   for id in $(gate_clause_ids); do
     row=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
     if gate_clause_settled "$id"; then
@@ -33349,6 +33659,21 @@ $(manifest_row_fields "$row" '근거 실행' 1)
 EOF
     dp=$(manifest_row_fields "$row" '근거 처분' 1 | sed -n '1p')
     if [ -n "$dp" ]; then dpj="\"$(gate_json_escape "$dp")\""; else dpj=null; fi
+    ctj=null; ckl=''; csj=null
+    case "$row" in
+      *'| 근거 대상='*|*'| 근거 체크='*|*'| 변경 범위='*)
+        crow=$(gate_clause_row "$id")
+        dp=$(manifest_row_fields "$crow" '근거 대상' 1 | sed -n '1p')
+        [ -z "$dp" ] || ctj="\"$(gate_json_escape "$dp")\""
+        while IFS= read -r dp; do
+          [ -n "$dp" ] || continue
+          ckl="${ckl:+$ckl, }\"$(gate_json_escape "$dp")\""
+        done <<EOF
+$(manifest_row_fields "$crow" '근거 체크' 1)
+EOF
+        dp=$(manifest_row_fields "$crow" '변경 범위' 1 | sed -n '1p')
+        [ -z "$dp" ] || csj="\"$(gate_json_escape "$dp")\"" ;;
+    esac
     if gate_clause_postrun "$id"; then ptj='"종단 뒤"'; else ptj=null; fi
     xh=''; xl=null
     while IFS= read -r xr; do
@@ -33391,10 +33716,10 @@ EOF
     fi
     [ "$first" = "1" ] || printf ',\n'
     first=0
-    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 실행 목록": [%s], "근거 처분": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s, "적용 근거": %s, "park 귀결": %s}' \
+    printf '    {"id": "%s", "문면": "%s", "상태": "%s", "근거": "%s", "요청": "%s", "근거 실행": %s, "근거 실행 목록": [%s], "근거 처분": %s, "근거 시점": %s, "실행": %s, "실행 이력": [%s], "분리": %s, "적용 근거": %s, "근거 대상": %s, "근거 체크": [%s], "변경 범위": %s, "park 귀결": %s}' \
       "$(gate_json_escape "$id")" "$(gate_json_escape "$(gate_row_field "$row" '문면')")" \
       "$(gate_json_escape "$st")" "$(gate_json_escape "$why")" "$(gate_json_escape "$req")" \
-      "$bxj" "$bxl" "$dpj" "$ptj" "$xl" "$xh" "$dj" "$apj" "$pcj"
+      "$bxj" "$bxl" "$dpj" "$ptj" "$xl" "$xh" "$dj" "$apj" "$ctj" "$ckl" "$csj" "$pcj"
   done
   [ "$first" = "1" ] || printf '\n'
 }
@@ -46862,6 +47187,26 @@ EOF
             warn "termination clause $cid takes its evidence only after the run ends ($(gate_clause_postrun_basis "$cid")) — it is not settled \`충족\` on any grounds; settle it with \`act --kind clause -- id=$cid 상태=이관\`"
             return "$GATE_EXIT_RULE"
           fi
+          if gate_clause_is_ci "$cid"; then
+            # MET BY THE MERGED PRS' CHECKS, WHICH THE GATE READS ITSELF. With no
+            # `근거` the gate judges the bound checks and writes the grounds; the
+            # only grounds a caller passes are a person's answer to this
+            # clause's own request. While that request is open the answer
+            # settles the clause, not another reading.
+            local _ca _cgiven=''
+            for _ca in "$@"; do case "$_ca" in 근거=*) _cgiven=1 ;; esac; done
+            if [ -n "$_cgiven" ]; then
+              gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '근거 제출' || {
+                warn "termination clause $cid is met by its CI checks — its \`충족\` takes no \`근거\` except \`중단 답 줄 <n>\` naming the \`근거 제출\` answer to this clause's open request; call it without \`근거\` and the gate reads the checks"
+                return "$GATE_EXIT_RULE"; }
+            elif [ -n "$(gate_clause_open_request "$cid")" ]; then
+              warn "termination clause $cid has an open evidence request ($(gate_clause_open_request "$cid")) — the person's answer settles it, not another reading of its checks"
+              return "$GATE_EXIT_RULE"
+            else
+              gate_clause_ci_read "$cid" || return $?
+              set -- "$@" "근거=$GATE_CLAUSE_CI_GROUNDS"
+            fi
+          fi
           gate_clause_review_evidence_check "$(gate_field_of '근거' "$@")" || return $? ;;
         불가능)
           # A CLAUSE WHOSE EVIDENCE EXISTS ONLY AFTER THE RUN ENDS IS SETTLED
@@ -46871,13 +47216,11 @@ EOF
           # decides from those rows, never from the grounds' wording, so one
           # failure, a refusal that was not a reader failure, or no attempt at
           # all does not let a shift close the clause and invalidate the run.
-          # Every other clause takes `불가능` as before.
-          #
           # GROUNDS CITING A PARK'S CONSEQUENCE ARE MEASURED, not read: the
           # cited answer line has to be a person's park answer that agreed to
           # this clause, with the segment's park row after it and still its
           # last row (`gate_park_answer_holds`, the snapshot's own test).
-          local _pcw _pcn
+          local _pcw _pcn _pch=0
           _pcw=$(gate_field_of '근거' "$@")
           case "$_pcw" in
             'park 귀결 — '*)
@@ -46887,8 +47230,20 @@ EOF
               if ! gate_park_answer_holds "$cid" "$_pcn" >/dev/null; then
                 warn "termination clause $cid is not settled by a park's consequence on ledger line ${_pcn:-(none)}: that line is not a person's park answer naming $cid in \`귀결 절\` whose segment's park stands — ask for its evidence instead"
                 return "$GATE_EXIT_RULE"
-              fi ;;
+              fi
+              _pch=1 ;;
           esac
+          # A `CI 결과` clause whose target has a merge is closed only by a
+          # person's answer: the `불가능으로 정산` answer to its request, or a
+          # park answer that agreed to this clause and still stands (above).
+          # Checks that failed or cannot be read are a question, not an end.
+          # Every other clause takes `불가능` on the caller's grounds.
+          if [ "$_pch" = 0 ] && gate_clause_is_ci "$cid" \
+             && [ -n "$(gate_clause_landings "$(manifest_row_fields "$(gate_clause_row "$cid")" '근거 대상' 1 | sed -n '1p')")" ] \
+             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산'; then
+            warn "termination clause $cid is met by its CI checks and its target has a merge — it is settled \`불가능\` only on \`중단 답 줄 <n>\` naming the \`불가능으로 정산\` answer to this clause's open request"
+            return "$GATE_EXIT_RULE"
+          fi
           if gate_clause_postrun "$cid"; then
             local _ik _ik1
             _ik=$(gate_clause_handover_fail_shifts "$cid" | tail -2 | sed -n '1p')
@@ -46937,7 +47292,7 @@ EOF
           # failure left headless would never count towards the two shifts that
           # let this clause be settled `불가능`, so the same cause would repeat
           # with no end.
-          _hdir=$(gate_clause_handover_dir) || {
+          _hdir=$(gate_clause_handover_dir clause-handover) || {
             gate_clause_handover_fail "$cid" "이관 판독기 실패 — 자리 검사"
             return $?; }
           _hdst="$_hdir/$cid.md"
@@ -51840,6 +52195,7 @@ gate_plan_unchecked_axes() {
       # stand on the checked-out tree were not run, and the base tip it read
       # may not be the one the act checks out after its fetch.
       warn "  - execution tree HEAD and clean check — act checks the fixed commit out and refuses with 3 when the tree's HEAD is not it or the tree is not clean"
+      warn "  - changed-file list of a clause with \`변경 범위\` — act computes it on the fixed commit and refuses with 3 when the words after the bound shape are not it"
       warn "  - grade on the checked-out tree — this preview graded in the unchecked-out directory; act grades in the tree it checks out"
       warn "  - base tip after the fetch — this preview read the tracking ref as it stands; act fetches the base first, so its fixed commit can differ" ;;
   esac
@@ -55332,17 +55688,21 @@ gate_ci_match_kill_tree() {
 
 gate_ci_match_gh() {
   # gate_ci_match_gh <out file> <gh args…> — one GET into the file, abandoned
-  # after GATE_CI_MATCH_GH_SECONDS. A read that hangs leaves the act's lock
+  # after GATE_CI_MATCH_GH_SECONDS, or after GATE_CI_MATCH_GH_LIMIT when the
+  # caller gave this call one. A read that hangs leaves the act's lock
   # held for as long as it hangs, and the act would rather say `판정 불가`.
-  local out=$1 pid t=0 lim
+  local out=$1 pid t=0 lim end=''
   shift
   gate_ci_rerun_gh "$@" > "$out" 2>/dev/null &
   pid=$!
-  lim=$((GATE_CI_MATCH_GH_SECONDS * 5))
+  lim=$((${GATE_CI_MATCH_GH_LIMIT:-$GATE_CI_MATCH_GH_SECONDS} * 5))
+  # A given limit is a share of the caller's clock, so it is held to the clock
+  # too: on a loaded host each turn of the loop takes longer than its sleep.
+  [ -z "$GATE_CI_MATCH_GH_LIMIT" ] || end=$((SECONDS + GATE_CI_MATCH_GH_LIMIT))
   # The repository's shared reading of whether a pid exists, not a probe of
   # the gate's own: the gate holds no liveness rule of its own.
   while cc_pid_exists "$pid"; do
-    if [ "$t" -ge "$lim" ]; then
+    if [ "$t" -ge "$lim" ] || { [ -n "$end" ] && [ "$SECONDS" -gt "$end" ]; }; then
       gate_ci_match_kill_tree "$pid"
       wait "$pid" 2>/dev/null || true
       return 124
@@ -56258,14 +56618,17 @@ gate_clause_exec_last_merge() {
   # gate_clause_exec_last_merge <alias> — this target's last merge, printed as
   # `<머지 커밋> <segment>`: the last `segment` row with `상태=머지됨` whose
   # `머지 커밋` is a commit and whose segment acts in this target, or nothing.
-  # A segment whose target cannot be told is no segment of this target.
+  # The segment's target is told the way the landing list tells it
+  # (gate_clause_landing_alias), so a segment imported with no authorization
+  # row counts here as it counts there; one whose target cannot be told is no
+  # segment of this target.
   local al="$1" r v s last=''
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     v=$(gate_row_field "$r" '머지 커밋')
     gate_clause_exec_hex_commit "$v" || continue
     s=$(gate_row_field "$r" 'id')
-    [ -n "$s" ] && [ "$(gate_segment_target_alias "$s")" = "$al" ] || continue
+    [ -n "$s" ] && [ "$(gate_clause_landing_alias "$s")" = "$al" ] || continue
     last="$v $s"
   done <<EOF
 $(gate_rows 'segment' | gate_rows_field_eq '상태' '머지됨')
@@ -56370,6 +56733,9 @@ gate_clause_exec_resolve() {
   #      row (`트리=머지`), which must be this target's last merge or descend
   #      from it;
   #   3. otherwise this target's last merge (`트리=머지`);
+  #   under rules 1 to 3 the fixed commit must also hold every merge the
+  #   ledger places in this target (checked in gate_clause_exec_fix), since
+  #   the last merge is told by ledger order and not by history;
   #   4. otherwise the HEAD of a `실행 워크트리` other than the main worktree
   #      (`트리=실행워크트리`, never fetched), else the base tip
   #      (`트리=베이스`): the remote-tracking ref after a fetch, or the local
@@ -56523,12 +56889,14 @@ gate_clause_exec_fix() {
   # gate_clause_exec_fix <alias> <fetch: 1|0> — fix the commit after
   # gate_clause_exec_resolve: fetch the base when the rule needs it and <fetch>
   # is 1, resolve every commit to its full sha, and run the ancestry checks of
-  # rules 1 and 2 and of a landed segment. With <fetch> 0 nothing is fetched,
+  # rules 1 and 2 and of a landed segment. Under rules 1 to 3 every merge the
+  # ledger places in this target must also be in the fixed commit's history.
+  # With <fetch> 0 nothing is fetched,
   # which is what `plan` and the staleness recomputation read. Sets
   # GATE_CLAUSE_EXEC_FIXED. Exit 3 with a warning on a refusal; a merge
   # commit that does not resolve without a fetch also sets
   # GATE_CLAUSE_EXEC_UNRESOLVED=1.
-  local al="$1" allow="$2" fetched=0 f lm l
+  local al="$1" allow="$2" fetched=0 f lm l c p h
   GATE_CLAUSE_EXEC_UNRESOLVED=''
   if [ "$GATE_CLAUSE_EXEC_NEEDS_FETCH" = "1" ] && [ "$allow" = "1" ]; then
     fetched=1
@@ -56571,7 +56939,35 @@ gate_clause_exec_fix() {
          && ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$lm" "$f" 2>/dev/null); then
         warn "clause-exec: 트리=$GATE_CLAUSE_EXEC_TREE_SEG 의 커밋 $f 가 대상 $al 의 마지막 머지 커밋 $lm 을 조상으로 지니지 않습니다 — 마지막 머지 뒤의 코드에서 돌지 않습니다"
         return "$GATE_EXIT_RULE"
-      fi ;;
+      fi
+      # The last merge is the last `머지됨` row in ledger order, and a merge
+      # imported after this run's merges can be older than they are, so every
+      # merge the ledger places in this target has to be in the fixed commit's
+      # history. A merge no target places is left to the scoped check, which
+      # refuses it.
+      while IFS=$'\t' read -r c p; do
+        [ -n "$c" ] && [ "$p" != '대상 미상' ] || continue
+        h=$(gate_clause_exec_full "$c")
+        if [ -z "$h" ] && [ "$fetched" = "0" ] && [ "$allow" = "1" ] && target_has_origin "$al"; then
+          fetched=1
+          gate_clause_exec_fetch "$al" \
+            || warn "clause-exec: 머지 커밋을 찾으려던 베이스 갱신이 시한 안에 끝나지 않았거나 실패했습니다"
+          h=$(gate_clause_exec_full "$c")
+        fi
+        if [ -z "$h" ]; then
+          [ "$allow" = "1" ] || GATE_CLAUSE_EXEC_UNRESOLVED=1
+          warn "clause-exec: 대상 $al 의 머지 커밋 $c 가 커밋으로 해소되지 않아 실행 트리의 커밋 $f 가 그것을 지니는지 알 수 없습니다"
+          return "$GATE_EXIT_RULE"
+        fi
+        [ "$h" != "$f" ] || continue
+        if ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$h" "$f" 2>/dev/null); then
+          warn "clause-exec: 대상 $al 의 머지 커밋 $h 가 실행 트리의 커밋 $f (트리=$GATE_CLAUSE_EXEC_TREE, 트리 출처=$GATE_CLAUSE_EXEC_TREE_SRC) 의 조상이 아닙니다 — 원장 순서로 마지막인 머지가 이력에서 가장 늦은 머지가 아닙니다. 다른 머지를 모두 지닌 머지의 세그먼트를 트리= 로 지명해야 합니다"
+          return "$GATE_EXIT_RULE"
+        fi
+      done <<EOF
+$(gate_clause_landings "$al")
+EOF
+      ;;
   esac
   if [ -n "$l" ] && [ "$l" != "$f" ] \
      && ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$l" "$f" 2>/dev/null); then
@@ -57047,6 +57443,11 @@ gate_clause_apply_evidence() {
   local out osha csha cmd rest step more=1 fw hit=0 rk fx fa fb xk sp
   local -a ss=() hw=()
   crow=$( { manifest_clause_rows_raw | grep -F "id=$id " || true; } | sed -n '1p')
+  # A scoped clause runs on the files its target's merges changed, and an apply
+  # step is the bound shape with no file after it: it checked none of them.
+  if [ -n "$(manifest_row_fields "$crow" '변경 범위' 1 | sed -n '1p')" ]; then
+    warn "clause $id runs on the files its target's merges changed (변경 범위), and an apply step carries no such list — an apply is not its evidence; clause-exec settles it"; return 1
+  fi
   shapes=$(manifest_row_fields "$crow" '근거 실행' 1)
   while IFS= read -r shape; do
     [ -n "$shape" ] && [ "$shape" != "-" ] || continue
@@ -57166,6 +57567,98 @@ EOF
   printf '%s' "$want"
 }
 
+gate_clause_exec_scope_files() {
+  # gate_clause_exec_scope_files <id> <alias> <변경 범위> — the files a scoped
+  # execution runs on, one per line in byte order: what each merge of the target
+  # changed against its first parent within the pathspecs, less the files the
+  # fixed commit no longer holds. Every merge has to be in the fixed commit's
+  # history, or the files it added would drop out of the list as files that are
+  # gone. Exit 3 with a warning when the list cannot be trusted or cannot be
+  # passed as words.
+  local id="$1" al="$2" c f n p d all='' tree
+  local -a ws=() specs=()
+  read -r -a ws <<<"$3"
+  for p in "${ws[@]}"; do specs+=(":(glob)$p"); done
+  while IFS=$'\t' read -r c n; do
+    [ -n "$c" ] || continue
+    if [ "$n" = '대상 미상' ]; then
+      warn "변경 범위 거절 — clause $id: the ledger cannot tell which target the merge commit $c belongs to; nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
+    f=$(gate_clause_exec_full "$c")
+    if [ -z "$f" ]; then
+      warn "변경 범위 거절 — clause $id: the merge commit $c does not resolve in target $al; nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
+    # One parent is a squash or a rebase, and a rebase's last commit holds only
+    # part of what landed.
+    n=$( (cd "$GATE_CLAUSE_EXEC_ROOT" && git rev-list --parents -n 1 "$f" 2>/dev/null) | wc -w | tr -d ' ') || n=0
+    if [ "$n" != "3" ]; then
+      warn "변경 범위 거절 — clause $id: the merge commit $f does not have exactly two parents, so its changed files cannot be told; nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
+    if ! (cd "$GATE_CLAUSE_EXEC_ROOT" && git merge-base --is-ancestor "$f" "$GATE_CLAUSE_EXEC_FIXED" 2>/dev/null); then
+      warn "변경 범위 거절 — clause $id: the merge commit $f is not in the history of the fixed commit $GATE_CLAUSE_EXEC_FIXED, so its changed files cannot be run there; nothing was run"
+      return "$GATE_EXIT_RULE"
+    fi
+    d=$(cd "$GATE_CLAUSE_EXEC_ROOT" && git -c core.quotePath=false diff --name-only --diff-filter=d "$f^1" "$f" -- "${specs[@]}" 2>/dev/null) || {
+      warn "변경 범위 거절 — clause $id: git could not list the files the merge commit $f changed; nothing was run"
+      return "$GATE_EXIT_RULE"; }
+    [ -z "$d" ] || all="$all$d
+"
+  done <<EOF
+$(gate_clause_landings "$al")
+EOF
+  # Before the files are looked up in the fixed commit: git prints a path with a
+  # control character, a quote or a backslash quoted, and the quoted spelling
+  # would drop out there as a file that is gone.
+  while IFS= read -r p; do
+    case "$p" in
+      -*|*[[:space:]]*|*[[:cntrl:]]*|*\"*|*\\*)
+        warn "변경 범위 거절 — clause $id: the changed path $p holds a space, a control character, a quote or a backslash, or starts with '-'; nothing was run"
+        return "$GATE_EXIT_RULE" ;;
+    esac
+  done <<<"$all"
+  tree=$(cd "$GATE_CLAUSE_EXEC_ROOT" && git -c core.quotePath=false ls-tree -r --full-tree "$GATE_CLAUSE_EXEC_FIXED" 2>/dev/null) || {
+    warn "변경 범위 거절 — clause $id: git could not list the files of the fixed commit $GATE_CLAUSE_EXEC_FIXED; nothing was run"
+    return "$GATE_EXIT_RULE"; }
+  all=$(LC_ALL=C awk -F '\t' 'NR == FNR { if ($1 ~ / blob /) have[$2] = 1; next } $0 in have' \
+          <(printf '%s\n' "$tree") <(printf '%s' "$all") | LC_ALL=C sort -u)
+  if [ -z "$all" ]; then
+    warn "변경 범위 거절 — clause $id: no merged file is within '$3'; nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
+  n=$(wc -c <<<"$all" | tr -d ' ')
+  if [ "$n" -gt 32768 ]; then
+    warn "변경 범위 거절 — clause $id: the changed files take $n bytes, over 32768; nothing was run"
+    return "$GATE_EXIT_RULE"
+  fi
+  printf '%s\n' "$all"
+}
+
+gate_clause_exec_scope_check() {
+  # gate_clause_exec_scope_check <id> <alias> <변경 범위> <words after the shape…> —
+  # 0 when those words are the files gate_clause_exec_scope_files lists, in its
+  # order. A difference is exit 3 under the fixed head `변경 범위 불일치 — ` with
+  # the whole expected list after it on standard error, one path per line: a file a
+  # later merge removed is in the caller's union and not in this list, and the
+  # caller cannot drop it without being told.
+  local id="$1" al="$2" scope="$3" list p i=0 miss=''
+  local -a want=() got
+  shift 3
+  got=("$@")
+  list=$(gate_clause_exec_scope_files "$id" "$al" "$scope") || return $?
+  while IFS= read -r p; do want+=("$p"); done <<<"$list"
+  while [ "$i" -lt "${#want[@]}" ] || [ "$i" -lt "${#got[@]}" ]; do
+    if [ "${want[$i]:-}" != "${got[$i]:-}" ]; then miss=${want[$i]:-${got[$i]}}; break; fi
+    i=$((i + 1))
+  done
+  [ "${#want[@]}" = "${#got[@]}" ] && [ -z "$miss" ] && return 0
+  warn "변경 범위 불일치 — clause $id: the words after its bound shape are not the merged files (기대 ${#want[@]}개, 받은 ${#got[@]}개, 처음 어긋난 경로 ${miss:-(빈 낱말)}); nothing was run. The expected list follows, one path per line"
+  printf '%s\n' "$list" >&2
+  return "$GATE_EXIT_RULE"
+}
+
 gate_clause_exec_preconditions() {
   # gate_clause_exec_preconditions <alias> <argv…> — the checks a clause
   # execution passes before any row is written; the clause id is in
@@ -57174,7 +57667,7 @@ gate_clause_exec_preconditions() {
   # needs travels in GATE_CLAUSE_EXEC_* globals.
   local al="$1"; shift
   local id="$GATE_CLAUSE_EXEC_ID" st req shape probe pf pk='없음' pp=0 n='-' rs='-' sha
-  local rows last lrc w wsha bind='-' mc head vs vsp vsh vso
+  local rows last lrc w wsha bind='-' mc head vs vsp vsh vso scope='' tail_at=0
   # The argv the performer runs starts as the declared one on every call, so
   # no earlier call's value is left; only the relocation below changes it.
   GATE_CLAUSE_EXEC_ARGV=("$@")
@@ -57192,6 +57685,10 @@ gate_clause_exec_preconditions() {
   esac
   if gate_clause_postrun "$id"; then
     warn "termination clause $id takes its evidence only after the run ends ($(gate_clause_postrun_basis "$id")) — there is no execution to run for it during the run; settle it with \`act --kind clause -- id=$id 상태=이관\`"
+    return "$GATE_EXIT_RULE"
+  fi
+  if gate_clause_is_ci "$id"; then
+    warn "termination clause $id is met by the CI checks of its merged PRs — nothing is run for it; settle it with \`act --kind clause -- id=$id 상태=충족\` and no \`근거\`"
     return "$GATE_EXIT_RULE"
   fi
   req=$(gate_clause_open_request "$id")
@@ -57362,6 +57859,21 @@ EOF
         return "$GATE_EXIT_RULE"
       fi
       bind='명시'
+      # A SCOPED EXECUTION TAKES THE MERGED FILES AND NOTHING ELSE after its
+      # shape. What the ledger alone decides is refused here, before a tree is
+      # needed; the list itself is compared on the fixed commit below.
+      scope=$(manifest_row_fields "$(gate_clause_row "$id")" '변경 범위' 1 | sed -n '1p')
+      if [ -n "$scope" ]; then
+        tail_at=${#sw[@]}
+        if [ -n "${GATE_CLAUSE_EXEC_TREE_SEG:-}" ]; then
+          warn "변경 범위 거절 — clause $id runs on the files its target's merges changed, so it takes no \`트리=\` (given: $GATE_CLAUSE_EXEC_TREE_SEG); nothing was run"
+          return "$GATE_EXIT_RULE"
+        fi
+        if [ -z "$(gate_clause_landings "$al")" ]; then
+          warn "변경 범위 거절 — this ledger records no merge of target $al, so clause $id has no changed file to run on; nothing was run"
+          return "$GATE_EXIT_RULE"
+        fi
+      fi
     else
       bind='대조'
     fi
@@ -57375,6 +57887,9 @@ EOF
     if [ "$head" != "$GATE_CLAUSE_EXEC_FIXED" ] || ! gate_clause_exec_tree_clean "${GATE_ACT_CWD:-.}"; then
       warn "clause $id: the execution tree ${GATE_ACT_CWD:-.} is not the fixed commit $GATE_CLAUSE_EXEC_FIXED, clean — observed HEAD ${head:-미상}, tree source ${GATE_CLAUSE_EXEC_TREE_SRC:--} (트리=${GATE_CLAUSE_EXEC_TREE:--}); nothing was run"
       return "$GATE_EXIT_RULE"
+    fi
+    if [ -n "$scope" ]; then
+      gate_clause_exec_scope_check "$id" "$al" "$scope" "${@:$((tail_at + 1))}" || return $?
     fi
     # A VERIFICATION SCRIPT RUNS ONLY WITH THE BYTES A PERSON SAW AT KICKOFF.
     # Every `확인 스크립트` row of the target is checked in the main worktree
