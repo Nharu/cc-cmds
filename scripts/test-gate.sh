@@ -47335,7 +47335,19 @@ check "34n: 새 답이 서면 답 없는 기록 수가 돌아온다" "$(cc_unans
 # it has been carried out. The segment has a worktree of its own whose tip is
 # what moves the state.
 CX_SEC=34n
+# THE RULE IS TURNED BACK ON IN THIS FIXTURE'S OWN MANIFEST. Condition 11 is read
+# only while `리뷰-후-머지` is on, and section 9 leaves `**리뷰-후-머지**: 끔` in the
+# shared manifest every cone manifest is copied from. A cut that names 9 beside
+# this section reaches here with that line (measured: `--sections 8,9,34n`), so
+# without this the assertions below read an empty condition 11 and fail on the
+# setting rather than on the merge they are about.
+cx_fx_hook() {
+  sed -i.bak '/^\*\*리뷰-후-머지\*\*: 끔$/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+}
 cx_fx RC11 '- `종료 절` | id=C1 | 문면=픽스처의 절'
+unset -f cx_fx_hook
+check "34n: K11 픽스처의 매니페스트에는 리뷰-후-머지 끔 줄이 없다" \
+  "$(grep -c '^\*\*리뷰-후-머지\*\*: 끔$' "$CAP_NM" || true)" "0"
 RRT_SEAT="$CX_SEAT"
 K11_WT="$WORK/rc11-wt"
 ( cd "$REPO" && git worktree add -q -b rc11-b "$K11_WT" main ) >/dev/null 2>&1
