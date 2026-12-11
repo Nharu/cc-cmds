@@ -54711,8 +54711,9 @@ fi
 #
 # 동일성만 재면 메모가 꺼져 있어도 통과한다. 그래서 메모가 실제로 답했다는 것도
 # 함께 단언한다: 워밍된 종류의 읽기가 grep 을 띄우지 않고, 구간 안에서 붙인 행을
-# 구간 안의 읽기가 보지 않으며, 세 리더 한 번 호출의 원장 grep 수가 워밍한 종류
-# 수와 같다(id 마다 원장을 다시 읽던 수가 아니라).
+# 구간 안의 읽기가 보지 않으며, 세 리더 한 번 호출의 원장 grep 수가 리더마다
+# 한 번이다(메타 문자 없는 여러 종류를 grep 하나로 워밍하고, id 마다 원장을 다시
+# 읽지 않는다).
 #
 # 관측은 매번 새 bash 에서 게이트를 소싱 전용으로 읽어 한다. 픽스처는 이 절이 스스로
 # 만들고 앞 절의 상태에 기대지 않는다.
@@ -54948,9 +54949,9 @@ check "68: (전제) 비교한 출력이 비어 있지 않다" \
   "$(printf '%s\n' "$m68_fns" | awk '$1 != "same" || $3 == 0 { bad++ } END { print bad + 0 }')" "0"
 check "68: 답변된 판단 하나와 미이행 의무 둘·하나가 나온다" \
   "$(printf '%s\n' "$m68_fns" | awk '$2 != "pv" { printf "%s=%s ", $2, $3 }')" "aj=1 uo=2 uo1=1 "
-check "68: 세 리더 한 번 호출의 원장 grep 수는 워밍한 종류 수다" \
+check "68: 세 리더 한 번 호출의 원장 grep 수는 원장 행 수와 무관하게 리더마다 한 번이다" \
   "$(m68 fnhits "$M68_L" "$M68/manifest.md" "$M68/run" "$M68/stub-a" "$M68/argv.log")" \
-  "gate_progress_vector=6 gate_answered_judgments_json=2 gate_unfulfilled_review_obligations=1 "
+  "gate_progress_vector=1 gate_answered_judgments_json=1 gate_unfulfilled_review_obligations=1 "
 
 check "68: 워밍 함수가 반환하면 메모가 사라지고 같은 셸의 다음 읽기가 새 행을 보인다" \
   "$(m68 vanish "$M68/ledger-v.md")" "left=[] inside=0 after=1 fn=O9 "

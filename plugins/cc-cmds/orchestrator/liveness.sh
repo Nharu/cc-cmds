@@ -1747,6 +1747,25 @@ machine_slept_since() {
 # sourced it). There is no second literal to drift. When that declaration is not
 # exactly one, nothing is printed and the status is 1: the caller does not wait.
 # ---------------------------------------------------------------------------
+cc_effective_stall_into() {
+  # cc_effective_stall_into <out-var> <run-dir> — `cc_effective_stall`, assigned
+  # instead of printed, with the same status. Only the watcher's default
+  # declaration is scanned with `grep`; its lines are counted here, and a
+  # present `watch.stall` falls to the printing form.
+  local __ces_f="${2:-}/watch.stall" __ces_decl __ces_v
+  if [ -n "${2:-}" ] && [ -f "$__ces_f" ]; then
+    __ces_v=$(cc_effective_stall "$2") || return 1
+    printf -v "$1" '%s' "$__ces_v"
+    return 0
+  fi
+  __ces_decl=$(LC_ALL=C grep -oE '(^|[;[:space:]])STALL=[0-9]+' "$CC_LIVENESS_DIR/watch.sh" 2>/dev/null || true)
+  [ -n "$__ces_decl" ] || return 1
+  case "$__ces_decl" in *$'\n'*) return 1 ;; esac
+  __ces_v=${__ces_decl##*=}
+  [ "$((10#$__ces_v))" -gt 0 ] || return 1
+  printf -v "$1" '%s' "$((10#$__ces_v))"
+}
+
 cc_effective_stall() {
   # cc_effective_stall <run-dir> — the threshold in seconds, or rc 1.
   local f="${1:-}/watch.stall" v pid rec now decl n
@@ -1777,10 +1796,18 @@ cc_wait_chunk() {
   # cc_wait_chunk <stall> — half the threshold, never below one second. A row
   # every half threshold leaves the other half for the router call that comes
   # between two rows; the floor keeps a test-sized threshold from a busy loop.
-  local s="$((10#${1:-0}))"
-  s=$((s / 2))
-  [ "$s" -ge 1 ] || s=1
+  local s
+  cc_wait_chunk_into s "${1:-0}"
   printf '%s' "$s"
+}
+
+cc_wait_chunk_into() {
+  # cc_wait_chunk_into <out-var> <stall> — `cc_wait_chunk`, assigned instead of
+  # printed.
+  local __cwc_s="$((10#${2:-0}))"
+  __cwc_s=$((__cwc_s / 2))
+  [ "$__cwc_s" -ge 1 ] || __cwc_s=1
+  printf -v "$1" '%s' "$__cwc_s"
 }
 
 # ---------------------------------------------------------------------------
@@ -1812,6 +1839,19 @@ cc_wait_chunk() {
 cc_waiting_field() {
   # cc_waiting_field <marker> <key> — the value of that key, or empty.
   { sed -n "s/^$2=//p" "$1" 2>/dev/null || true; } | tail -1
+}
+
+cc_waiting_field_into() {
+  # cc_waiting_field_into <out-var> <marker> <key> — `cc_waiting_field`,
+  # assigned instead of printed: the value of the last `<key>=` line, empty when
+  # there is none or the marker cannot be read. A builtin read of the marker.
+  local __cwf_l __cwf_v='' __cwf_k="$3="
+  if [ -r "$2" ] && [ -f "$2" ]; then
+    while IFS= read -r __cwf_l || [ -n "$__cwf_l" ]; do
+      case "$__cwf_l" in "$__cwf_k"*) __cwf_v="${__cwf_l#"$__cwf_k"}" ;; esac
+    done 2>/dev/null < "$2" || :
+  fi
+  printf -v "$1" '%s' "$__cwf_v"
 }
 
 cc_rows_naming_lineage() {
