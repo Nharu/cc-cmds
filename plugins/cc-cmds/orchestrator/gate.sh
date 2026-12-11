@@ -12107,15 +12107,23 @@ gate_ledger_warm() {
   done
   if [ "$__glw_one" = 1 ] && [ "$#" -gt 1 ]; then
     __glw_all=$(grep -E "^- \`($__glw_alt)\`" "$LEDGER" 2>/dev/null) || __glw_all=''
+    # One pass over the matched lines, each line offered to every series in
+    # argument order, so the read loop runs once however many series are warmed.
+    __glw_acc=()
+    for k in "$@"; do __glw_acc[$n]=''; n=$((n + 1)); done
+    if [ -n "$__glw_all" ]; then
+      while IFS= read -r __glw_r; do
+        n=0
+        for k in "$@"; do
+          case "$__glw_r" in "- \`$k\`"*) __glw_acc[$n]="${__glw_acc[$n]}$__glw_r"$'\n' ;; esac
+          n=$((n + 1))
+        done
+      done <<< "$__glw_all"
+    fi
+    n=0
     for k in "$@"; do
-      __glw_acc=''
-      if [ -n "$__glw_all" ]; then
-        while IFS= read -r __glw_r; do
-          case "$__glw_r" in "- \`$k\`"*) __glw_acc="$__glw_acc$__glw_r"$'\n' ;; esac
-        done <<< "$__glw_all"
-      fi
       GATE_ROWS_MEMO_KINDS[$n]="$k"
-      GATE_ROWS_MEMO_ROWS[$n]="${__glw_acc%$'\n'}"
+      GATE_ROWS_MEMO_ROWS[$n]="${__glw_acc[$n]%$'\n'}"
       n=$((n + 1))
     done
   else
@@ -15109,7 +15117,8 @@ gate_replan_due_json() {
     [ -n "$st" ] && [ -n "$at" ] || continue
     [ -z "$vp" ] || [ "$rs" != "-" ] || [ "$st" != "$vp" ] || continue
     cite="$st#$at"
-    # Through `gate_segment_ids`, the name section 15vq swaps in.
+    # Through `gate_segment_ids`, the name section 15vq of
+    # `scripts/test-gate.sh` swaps in.
     for sib in $(gate_segment_ids); do
       [ -n "$sib" ] && [ "$sib" != "$rs" ] || continue
       # STDIN IS CUT. This loop reads its rows from the here-document, and the

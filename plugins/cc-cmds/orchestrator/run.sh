@@ -13191,7 +13191,7 @@ stage_wait_loop() {
   # here when nothing in this process anchored it yet), and the router's answer
   # by one `jq` that returns every cell the turn uses.
   local lin holder stall chunk now upto ready e d slp t seen req env verdict why basis rdy gnonce wgrp
-  local rdl pinf nm dg cells wreason wurg wres_has wres
+  local rdl nm dg cells wreason wurg wres_has wres
   WAIT_LOOP_ENV=""
   cc_waiting_field_into lin "$m" '계보'
   cc_waiting_field_into holder "$m" '보유자'; holder="${holder//[[:space:]]/}"
