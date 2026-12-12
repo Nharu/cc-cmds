@@ -78882,6 +78882,72 @@ rv108_got="$rv108_got|$(rv108_cs "$RV106_ROOT/standard.md" git fetch origin "$rv
 rv108_got="$rv108_got|$(rv108_cs "$SA_MANIFEST" git fetch origin "$rv108_ok")"
 check "108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 좁은 형태 하나다" "$rv108_got" \
   "협업|아님|아님|아님|아님|아님|아님|아님|아님"
+
+# 커밋 id 로 첫 고정한 PR 의 재리뷰 — 게시 거절의 재리뷰 갈래를 스킬 문면 그대로 몬다. 1c 의
+# 커밋 id 는 그 거절이 이름 댄 현재 헤드이고, 계획 행의 옛 고정 헤드가 아니다.
+rv106_new "커밋 id 첫 고정의 재리뷰" 직접 허용 "$(printf -- '- `사전 인가` | 형태=git fetch | 사유=테스트\n- `사전 인가` | 형태=git worktree | 사유=테스트')" 커밋
+( cd "$SA_REPO" && git checkout -q pr7 && printf 'n1\n' >> a.txt && git commit -qam n1 \
+    && git push -q origin HEAD:refs/heads/feat7 && git checkout -q main \
+    && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+rv108_n1=$(git --git-dir="$SA_REMOTE" rev-parse refs/heads/feat7)
+rv108_pv7() {  # rv108_pv7 <헤드 sha> — gh 대역이 PR 7 에 내는 메타와 pulls API 헤드
+  jq -nc --arg h "$1" '{state: "OPEN", isCrossRepository: false, headRefName: "feat7", headRefOid: $h}' \
+    > "$RV106_S/prview-7"
+  printf '%s\n' "$1" > "$RV106_S/head"
+}
+rv108_pv7 "$rv108_n1"
+rv108_w8=$(rv106_wt P1)
+rv108_got=""
+rv108_call "$rv108_fetch_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got fetch=$rc"
+rv108_call "$rv108_add_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got add=$rc"
+rv108_call "$rv108_plan_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got plan=$rc"
+rv108_re='커밋 id ([0-9a-f]+) 로'
+rv108_cid=""; [[ "$msg" =~ $rv108_re ]] && rv108_cid="${BASH_REMATCH[1]}"
+rv108_call "$rv108_cf_t" P1 7 "$rv108_w8" "" "$rv108_cid"; rv108_got="$rv108_got commit-fetch=$rc"
+rv108_call "$rv108_ls_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got list=$rc"
+rv108_call "$rv108_rm_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got remove=$rc"
+rv108_call "$rv108_add_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got add=$rc"
+rv108_call "$rv108_plan_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got plan=$rc"
+rv108_got="$rv108_got pin=$(sa_field "$(sa_seg_last P1)" '고정 헤드')/$(sa_field "$(sa_seg_last P1)" '헤드 출처')"
+rv106_cycle P1 "$rv108_n1"; rv108_got="$rv108_got cycle=$rc next=$(rv106_next P1)"
+( cd "$SA_REPO" && git checkout -q pr7 && printf 'n2\n' >> a.txt && git commit -qam n2 \
+    && git push -q "$SA_REMOTE" HEAD:refs/heads/feat7 && git checkout -q main ) >/dev/null 2>&1
+rv108_n2=$(git --git-dir="$SA_REMOTE" rev-parse refs/heads/feat7)
+rv108_pv7 "$rv108_n2"; printf '801\n' > "$RV106_S/rid"
+rv108_call "$rv108_post_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got post=$rc"
+check "108: 커밋 id 로 첫 고정한 PR 은 리뷰 뒤 헤드가 움직이면 게시 거절이 재리뷰를 낸다" \
+  "$rv108_got|$rv108_cid|$(rv106_posts)" \
+  " fetch=0 add=0 plan=3 commit-fetch=0 list=0 remove=0 add=0 plan=0 pin=$rv108_n1/PR 메타 cycle=0 next=게시 post=3|$rv108_n1|0"
+# 재리뷰 갈래의 문면이 1c 의 커밋 id 로 가리키는 거절 조각을 그 갈래 줄에서 읽어, 게시 거절에서 값을 뽑는다.
+rv108_rr=$(grep -F -- '- `처분=재리뷰` → ' "$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/reviewer-run.md" || true)
+rv108_cid=""
+case "$rv108_rr" in
+  *'1c with the `현재 헤드 <sha>` this post refusal names'*)
+    rv108_re='현재 헤드 ([0-9a-f]+) 가 리뷰한'
+    [[ "$msg" =~ $rv108_re ]] && rv108_cid="${BASH_REMATCH[1]}" ;;
+esac
+rv108_got=""
+rv108_call "$rv108_cf_t" P1 7 "$rv108_w8" "" "$rv108_cid"; rv108_got="$rv108_got commit-fetch=$rc"
+rv108_call "$rv108_ls_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got list=$rc"
+rv108_call "$rv108_rm_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got remove=$rc"
+rv108_call "$rv108_add_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got add=$rc"
+rv108_call "$rv108_plan_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got plan=$rc"
+rv108_got="$rv108_got pin=$(sa_field "$(sa_seg_last P1)" '고정 헤드')"
+sag review-line --manifest "$SA_MANIFEST" --segment P1; rv108_l8="$msg"
+sag plan --manifest "$SA_MANIFEST" --kind skill --target main --segment P1 --cutpoint 커밋 --surface 워크트리쓰기 \
+    --snapshot-digest "$(SAH)" --rationale x --trigger '첫 리뷰' -- review -p "$rv108_l8"
+rv108_got="$rv108_got dispatch=$rc"
+rv106_cycle P1 "$rv108_n2" 2; rv108_got="$rv108_got cycle=$rc next=$(rv106_next P1)"
+rv108_call "$rv108_post_t" P1 7 "$rv108_w8"; rv108_got="$rv108_got post=$rc"
+check "108: 재리뷰 갈래의 1c 는 게시 거절의 현재 헤드로 다시 받아 새 헤드를 리뷰하고 게시가 대조 일치다" \
+  "$rv108_cid|$rv108_got|$(rv106_posts)|$(sa_field "$(rv106_last '리뷰 게시')" 대조)" \
+  "$rv108_n2| commit-fetch=0 list=0 remove=0 add=0 plan=0 pin=$rv108_n2 dispatch=0 cycle=0 next=게시 post=0|1|일치"
+case "$rv108_l8" in
+  *" --pr-head $rv108_n2 "*) ok "108: 커밋 id 첫 고정의 재리뷰 줄은 게시 거절의 현재 헤드를 싣는다" ;;
+  *) bad "108: 커밋 id 첫 고정의 재리뷰 줄은 게시 거절의 현재 헤드를 싣는다" "$rv108_l8" ;;
+esac
+unset -f rv108_pv7
+unset rv108_n1 rv108_n2 rv108_w8 rv108_cid rv108_rr rv108_l8
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$rv108_prev_ar"
 unset -f rv108_pick rv108_call rv108_ur rv108_cs
 unset rv108_prev_ar rv108_tpl rv108_fetch_t rv108_add_t rv108_rm_t rv108_plan_t rv108_post_t rv108_ur1 rv108_ur2 \
