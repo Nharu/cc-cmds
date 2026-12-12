@@ -6409,6 +6409,29 @@ CB60EOF
     printf -- '- `CI 처분` | 교대=1 | 세그먼트=CK | PR=%s#1 | head sha=%s | 처분=라벨 | 상태=%s | 회차=%s | 실행=777 | 워크플로=.github/workflows/gate.yml | 실패 체크=gate | 체크=gate | 라벨=api-change | 기본 브랜치=통과 | 응답=- | 관측=- | prev=x\n' \
       "$CB60_SLUG" "$CK60_SHA" "$1" "$2" >> "$SA_LEDGER"
   }
+  # 라벨 행위를 실제로 내는 두 절(60e, 60f)이 함께 쓴다.
+  la61_doc() {
+    # la61_doc <슬라이스 필드 줄|""> — 세그먼트 CK 의 슬라이스 하나를 가진 설계 문서를
+    # 매니페스트의 설계 문서로 두고 매니페스트를 다시 쓴다.
+    printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 CK — 라벨\n\n**스킬**: implement\n**레포**: t/%s\n**선언 파일**: `a.txt`\n**선행**: 없음\n%s' \
+      "$SA_ID" "$1" > "$SA_ROOT/slice-doc.md"
+    SA_OWNER_DOC="${SA_ROOT#/}/slice-doc.md"
+    sa_manifest 리뷰없음
+  }
+  la61_new() {
+    # la61_new <라벨> [행 0] — 라벨 인정 행과 슬라이스 필드가 같은 체크 gate 를 이름 짓고 PR 에
+    # 라벨이 아직 없는 픽스처. 둘째 인자가 0 이면 사전 인가 행을 싣지 않는다.
+    cb60_new "$1"
+    SA_LABEL_ACK="gate api-change"
+    [ "${2:-1}" = 0 ] || SA_PREAUTH_EXTRA="라벨 $CK60_SHA"
+    la61_doc $'**라벨 인정**: `gate`\n'
+    : > "$CB60_S/labels"
+  }
+  la61_act() {
+    sag act --manifest "$SA_MANIFEST" --kind label-ack --target main --segment CK --cutpoint PR \
+        --surface 외부상태변경 --snapshot-digest "$(SAH)" --rationale "픽스처 — 라벨" -- 라벨 "${1:-$CK60_SHA}"
+  }
+  la61_post_n() { { grep -c -- "^api -X POST -i repos/$CB60_SLUG/issues/1/labels -f labels\[\]=api-change\$" "$CB60_S/gh.log" || true; }; }
 }
 
 # `review` — the head of section 37: the `SH_*` run derived from the clean
@@ -58407,26 +58430,9 @@ LA61_WF="$CB60_WF"
 # 쓰기 자격은 고정한 픽스처 값이다. 비워 두면 게이트가 이 기기의 키체인을 읽는다.
 LA61_PREV_RW="${CC_GATE_TOKEN_RW-}"; LA61_HAD_RW="${CC_GATE_TOKEN_RW+1}"
 export CC_GATE_TOKEN_RW=cb60-rw-fixture
-la61_doc() {
-  # la61_doc <슬라이스 필드 줄|""> — 세그먼트 CK 의 슬라이스 하나를 가진 설계 문서를
-  # 매니페스트의 설계 문서로 두고 매니페스트를 다시 쓴다.
-  printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 CK — 라벨\n\n**스킬**: implement\n**레포**: t/%s\n**선언 파일**: `a.txt`\n**선행**: 없음\n%s' \
-    "$SA_ID" "$1" > "$SA_ROOT/slice-doc.md"
-  SA_OWNER_DOC="${SA_ROOT#/}/slice-doc.md"
-  sa_manifest 리뷰없음
-}
 la61_pre() {
   # la61_pre — 현재 tip 의 라벨 행위를 축자로 적은 사전 인가 행을 싣는다.
   SA_PREAUTH_EXTRA="라벨 $CK60_SHA"; sa_manifest 리뷰없음
-}
-la61_new() {
-  # la61_new <라벨> [행 0] — 라벨 인정 행과 슬라이스 필드가 같은 체크 gate 를 이름 짓고 PR 에
-  # 라벨이 아직 없는 픽스처. 둘째 인자가 0 이면 사전 인가 행을 싣지 않는다.
-  cb60_new "$1"
-  SA_LABEL_ACK="gate api-change"
-  [ "${2:-1}" = 0 ] || SA_PREAUTH_EXTRA="라벨 $CK60_SHA"
-  la61_doc $'**라벨 인정**: `gate`\n'
-  : > "$CB60_S/labels"
 }
 la61_again() {
   # la61_again [tip 워크플로] — 같은 픽스처에서 다음 사례를 새 tip 으로 연다.
@@ -58434,11 +58440,6 @@ la61_again() {
   la61_pre
   : > "$CB60_S/labels"
 }
-la61_act() {
-  sag act --manifest "$SA_MANIFEST" --kind label-ack --target main --segment CK --cutpoint PR \
-      --surface 외부상태변경 --snapshot-digest "$(SAH)" --rationale "픽스처 — 라벨" -- 라벨 "${1:-$CK60_SHA}"
-}
-la61_post_n() { { grep -c -- "^api -X POST -i repos/$CB60_SLUG/issues/1/labels -f labels\[\]=api-change\$" "$CB60_S/gh.log" || true; }; }
 la61_fail=''
 la61_park() {
   # la61_park <칸> <관측 조각> <라벨> [수리 문구 조각] — 이미 고친 픽스처에서 라벨 행위 하나가
@@ -58631,6 +58632,128 @@ check "60e: 사전 인가 행 없는 라벨 행위가 규칙을 지나 수락된
   "$rc|$(( $(cb60_posts) - la61_np ))|$(sa_field "$(cb60_last 'CI 처분')" 상태)" "0|1|수락"
 if [ -n "$LA61_HAD_RW" ]; then export CC_GATE_TOKEN_RW="$LA61_PREV_RW"; else unset CC_GATE_TOKEN_RW; fi
 unset LA61_PREV_RW LA61_HAD_RW
+cb60_foot
+
+# ---------------------------------------------------------------------------
+# 60f. 라벨 인정 park 뒤 사람의 재시도 — 재실행 회차, 섞인 실패의 순서, 재선언 재판정
+# --- section: 60f | group: sa | covers: act, snapshot, halt-answer, gate_ci_next, gate_ci_answer_rerun, gate_ci_ack_failure, gate_ci_early, gate_ci_fix_next, gate_shift_halt_options, gate_shift_halt_site_table, gate_park_repair_line, gate_check_ci_rerun | anchors: 60f: 라벨 park 의 사람 재시도 답 뒤 다음은 CI 재실행 이다, 60f: 그 답의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다, 60f: 같은 답은 회차를 두 번 열지 않는다, 60f: 회차 뒤 같은 칸의 라벨 재선언은 행 없이 지금 판정을 싣는다, 60f: 예산을 다 쓴 head 에서도 사람의 재시도가 회차를 연다, 60f: 좌석의 재시도 답은 회차를 열지 않고 라벨 행위는 rc 11 이다, 60f: 열린 라벨 회차에서도 사람의 재시도가 CI 재실행 을 낸다, 60f: 칸이 바뀐 라벨 재선언은 새 blocked 행을 쓴다, 60f: 섞인 실패의 회차 0 에서 다음은 CI 재실행 이다, 60f: 회차 뒤에도 섞인 실패는 CI 라벨 인정 이다, 60f: 정지 자리 표와 라벨 park 복구 문면이 재시도 회차를 말한다 ---
+#
+# 60b 의 픽스처(`cb60_head`·`cb60_new`) 위에 60e 처럼 라벨 행위를 실제로 낸다. 라벨이 이미 PR
+# 에 있는 픽스처로 라벨 행위를 `라벨이미있음` 에 park 시키고, 교대의 `도달 거부` 정지 cone 행과
+# 그 기록에 준 `중단 답` 행을 원장에 직접 심는다(`sb19_cone`·`sb19_ans`). 사람의 `재시도` 는
+# 라벨 행위가 아니라 이 head 의 실패한 실행 전체를 다시 돌리는 회차를 연다. 사례마다 새 픽스처를
+# 만들어 앞 사례의 원장에 기대지 않는다.
+# ---------------------------------------------------------------------------
+cb60_head
+CB60_WF=$'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true'
+LA62_PREV_RW="${CC_GATE_TOKEN_RW-}"; LA62_HAD_RW="${CC_GATE_TOKEN_RW+1}"
+export CC_GATE_TOKEN_RW=cb60-rw-fixture
+la62_halt() {
+  # la62_halt <이름> <답한 주체> — 세그먼트 CK 의 도달 거부 정지와 그 재시도 답. 답의 줄 번호를 찍는다.
+  local rec; rec=$(sb19_cone "$SA_RUN" "$SA_LEDGER" CK '도달 거부' "$1")
+  sb19_ans "$SA_LEDGER" CK "$rec" 재시도 "$2"
+}
+la62_answer() { sb_in gate_ci_answer_rerun CK "$CK60_SHA"; }
+la62_parked() {
+  # la62_parked — 라벨이 이미 있는 PR 에서 라벨 행위 하나를 내고 rc·칸을 찍는다.
+  printf 'api-change\n' > "$CB60_S/labels"
+  la61_act
+  printf '%s|%s' "$rc" "$(sa_field "$(cb60_last blocked)" '도달 판정')"
+}
+
+# 라벨 park → 사람의 재시도 → 실행 전체 재실행 회차 → 회차 뒤 라벨만 남은 실패 → 새 질문 ----
+la61_new "라벨 재시도 — 사람의 답"
+check "60f: 라벨이 이미 있는 PR 의 라벨 행위는 라벨이미있음 으로 park 한다" "$(la62_parked)|$(cb60_next)" "11|라벨이미있음|CI 라벨 인정"
+la62_l=$(la62_halt CK-1 사람)
+check "60f: 라벨 park 의 사람 재시도 답 뒤 다음은 CI 재실행 이다" "$(la62_answer)|$(cb60_next)" "$la62_l|CI 재실행"
+la62_np=$(cb60_posts); la62_nb=$(cb60_n blocked)
+cb60_act
+la62_acc=$(cb60_last 'CI 처분')
+check "60f: 그 답의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다" \
+  "$rc|$(( $(cb60_posts) - la62_np ))|$( { grep -c "^api -X POST -i repos/$CB60_SLUG/actions/runs/777/rerun\$" "$CB60_S/gh.log" || true; } )|$(( $(cb60_n blocked) - la62_nb ))|$(sa_field "$la62_acc" 처분)|$(sa_field "$la62_acc" 상태)|$(sa_field "$la62_acc" 근거)" \
+  "0|1|1|0|재실행|수락|중단 답 줄 $la62_l"
+check "60f: 같은 답은 회차를 두 번 열지 않는다" "$(la62_answer)|$(cb60_next)" "|CI 대기"
+# 회차 1 도 라벨 체크만 실패했다 — 예산(u=1)이 다 쓰여 라벨이 먼저이고, 같은 라벨 행위는 같은
+# 칸이라 행 없이 지금 판정을 싣는다. 교대는 이것을 새 질문으로 다시 정지한다.
+cb60_line 실패 1 0
+# 회차 1 의 실행도 실패로 정착했다 — 체크 화면은 POST 앞의 실패 화면이다.
+rm -f "$CB60_S/posted"
+la62_nb=$(cb60_n blocked)
+la61_act
+la62_m=; case "$raw" in *"already parked"*"judged again now: '라벨이미있음'"*) la62_m=있음 ;; esac
+check "60f: 회차 뒤 같은 칸의 라벨 재선언은 행 없이 지금 판정을 싣는다" \
+  "$(cb60_next)|$rc|$(( $(cb60_n blocked) - la62_nb ))|$la62_m" "CI 라벨 인정|11|0|있음"
+la62_l2=$(la62_halt CK-2 사람)
+cb60_run 777 '' '.run_attempt = 2'
+cb60_run 777 post '.run_attempt = 3'
+la62_n1=$(cb60_next)
+cb60_act
+la62_acc=$(cb60_last 'CI 처분')
+check "60f: 예산을 다 쓴 head 에서도 사람의 재시도가 회차를 연다" \
+  "$la62_n1|$rc|$(sa_field "$la62_acc" 상태)|$(sa_field "$la62_acc" 회차)|$(sa_field "$la62_acc" 근거)" \
+  "CI 재실행|0|수락|2|중단 답 줄 $la62_l2"
+
+# 좌석의 답 — 회차를 열지 않고, 라벨 행위는 같은 park 로 돌아간다 ------------------------------
+la61_new "라벨 재시도 — 좌석의 답"
+la62_parked >/dev/null
+la62_halt CK-1 좌석 >/dev/null
+la62_nb=$(cb60_n blocked); la62_np=$(cb60_posts)
+la62_n1=$(cb60_next)
+la61_act
+check "60f: 좌석의 재시도 답은 회차를 열지 않고 라벨 행위는 rc 11 이다" \
+  "$(la62_answer)|$la62_n1|$rc|$(( $(cb60_n blocked) - la62_nb ))|$(( $(cb60_posts) - la62_np ))" "|CI 라벨 인정|11|0|0"
+
+# 열린 라벨 회차 — 라벨요청실패(open) park 의 사람 답이 열린 라벨 회차보다 먼저다 ----------------
+la61_new "라벨 재시도 — 열린 라벨 회차"
+la60_row 요청 1
+la61_act
+la62_c=$(sa_field "$(cb60_last blocked)" '도달 판정')
+la62_l=$(la62_halt CK-1 사람)
+la62_n1=$(cb60_next)
+cb60_act
+la62_acc=$(cb60_last 'CI 처분')
+check "60f: 열린 라벨 회차에서도 사람의 재시도가 CI 재실행 을 낸다" \
+  "$la62_c|$la62_n1|$rc|$(sa_field "$la62_acc" 처분)|$(sa_field "$la62_acc" 상태)|$(sa_field "$la62_acc" 회차)|$(sa_field "$la62_acc" 근거)" \
+  "라벨요청실패|CI 재실행|0|재실행|수락|2|중단 답 줄 $la62_l"
+
+# 칸이 바뀐 재선언 — 같은 head 의 같은 라벨 행위가 다른 라벨 칸에 서면 그 칸의 행을 쓴다 -----------
+la61_new "라벨 재시도 — 칸이 바뀐 재선언"
+la62_parked >/dev/null
+: > "$CB60_S/labels"
+la61_doc ''
+la62_nb=$(cb60_n blocked)
+la61_act
+check "60f: 칸이 바뀐 라벨 재선언은 새 blocked 행을 쓴다" \
+  "$rc|$(( $(cb60_n blocked) - la62_nb ))|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(cb60_posts)" "11|1|라벨인정없음|0"
+
+# 섞인 실패 — 인정 체크와 그 밖의 체크가 함께 실패하면 회차 0 에서는 재실행이 먼저다 -------------
+la61_new "라벨 재시도 — 섞인 실패"
+cb60_line 실패 0 0 'gate, other'
+check "60f: 섞인 실패의 회차 0 에서 다음은 CI 재실행 이다" "$(cb60_next)" "CI 재실행"
+cb60_line 실패 0 0 gate
+check "60f: 인정 체크만 실패하면 다음은 CI 라벨 인정 이다" "$(cb60_next)" "CI 라벨 인정"
+cb60_line 실패 0 0 'gate, other'
+cb60_act
+cb60_line 실패 1 0 'gate, other'
+check "60f: 회차 뒤에도 섞인 실패는 CI 라벨 인정 이다" "$rc|$(cb60_next)" "0|CI 라벨 인정"
+
+# 정지 자리 표·리스크 표와 라벨 칸 복구 문면 ------------------------------------------------
+la62_txt=""
+case "$( { gate_shift_halt_site_table | grep '^도달 거부|' || true; } )" in
+  *"막힌 행위가 라벨 인정이면"*"실행 전체를 다시 돌리는 회차를 열고"*"GitHub 에서 라벨을 붙인 뒤 고른다"*) ;;
+  *) la62_txt="$la62_txt[자리 표]" ;;
+esac
+for la62_c in 라벨인정없음:- 라벨새실행없음:- 라벨배포트리거:- 라벨이미있음:- 라벨요청실패:open 라벨요청실패:-; do
+  la62_m=$(cd "$SA_WT" && CC_GATE_SOURCE_ONLY=1 bash -c '. "$0" >/dev/null 2>&1; gate_park_repair_line "$1" "$2" 2>&1' \
+    "$GATE" "${la62_c%%:*}" "${la62_c#*:}" 2>/dev/null)
+  case "$la62_m" in
+    *"answer"*"the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run"*) ;;
+    *) la62_txt="$la62_txt[$la62_c $la62_m]" ;;
+  esac
+done
+check "60f: 정지 자리 표와 라벨 park 복구 문면이 재시도 회차를 말한다" "$la62_txt" ""
+if [ -n "$LA62_HAD_RW" ]; then export CC_GATE_TOKEN_RW="$LA62_PREV_RW"; else unset CC_GATE_TOKEN_RW; fi
+unset LA62_PREV_RW LA62_HAD_RW
 cb60_foot
 
 # ---------------------------------------------------------------------------
