@@ -36250,7 +36250,8 @@ gate_ci_label_row_live() {
   # highest `회차` R whose `처분=재실행` rows, none with `실행 주체=사람`,
   # include one at `상태=수락` and one with `근거=중단 답 줄 <n>`, where line <n> is a `중단 답`
   # row whose record's cone row (`gate_shift_halt_row_of`) stands at
-  # `자리=도달 거부` — the third answer `gate_ci_answer_rerun` reads. A label
+  # `자리=도달 거부` — the third answer `gate_ci_answer_rerun` reads — or a
+  # person's round on that answer's chain (below). A label
   # row is live when its `회차` is above R, or, with no such round, whatever its
   # `회차`. Rounds of both kinds share one numbering (`cc_ci_round`), so a label
   # round below R came before the round the answer opened.
@@ -36266,32 +36267,67 @@ gate_ci_label_row_live() {
   # carries `근거` on its request and hold rows, while the row its recheck
   # closes it with does not, so the round counts when one of its `처분=재실행`
   # rows carries the answer and one of them reads `상태=수락`.
+  #
+  # A PERSON'S ROUND ON THAT ANSWER'S CHAIN COVERS TOO. When the round the
+  # answer opened closes `실패`, the rerun act parks, and a person who reran the
+  # run on GitHub answers that park with `재시도`, the act records a person's
+  # round (`실행 주체=사람`) instead of a second gate round. That round counts
+  # as opened when an answer-opened round k0 stands below it, its own answer's
+  # line stands below the answer line of k0, and no `처분=라벨` row has a
+  # `회차` between the two: it continues the chain the label park's answer
+  # started, so a label-only failure after it reads L5m and gets the new
+  # question. A person's round with no such round below it covers nothing, as
+  # a gate round with no answer covers nothing.
   local seg="$1" sha="$2" r k bas ln aw cone top=0 hit='' opened=' ' acc=' '
+  local ola='' hum='' lrs=' ' e o k0 l
   [ -n "$seg" ] && [ -n "$sha" ] && [ -f "$LEDGER" ] || return 1
   local rows
   rows=$( { gate_rows 'CI 처분' || true; } | gate_rows_field_eq '세그먼트' "$seg" \
     | gate_rows_field_eq 'head sha' "$sha")
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    [ "$(gate_row_field "$r" '처분')" = "재실행" ] || continue
-    [ "$(gate_row_field "$r" '실행 주체')" = "사람" ] && continue
     k=$(gate_row_field "$r" '회차')
     case "$k" in ''|*[!0-9]*) continue ;; esac
+    case "$(gate_row_field "$r" '처분')" in
+      라벨) lrs="$lrs$k "; continue ;;
+      재실행) ;;
+      *) continue ;;
+    esac
+    ln=''
+    bas=$(gate_row_field "$r" '근거')
+    case "$bas" in '중단 답 줄 '*) ln=${bas#중단 답 줄 } ;; esac
+    case "$ln" in *[!0-9]*) ln='' ;; esac
+    if [ "$(gate_row_field "$r" '실행 주체')" = "사람" ]; then
+      [ "$(gate_row_field "$r" '상태')" = "수락" ] && [ -n "$ln" ] && hum="$hum$k:$ln "
+      continue
+    fi
     [ "$(gate_row_field "$r" '상태')" = "수락" ] && acc="$acc$k "
     case "$opened" in *" $k "*) continue ;; esac
-    bas=$(gate_row_field "$r" '근거')
-    case "$bas" in '중단 답 줄 '*) ;; *) continue ;; esac
-    ln=${bas#중단 답 줄 }
-    case "$ln" in ''|*[!0-9]*) continue ;; esac
+    [ -n "$ln" ] || continue
     aw=$(sed -n "${ln}p" "$LEDGER" 2>/dev/null)
     case "$aw" in '- `중단 답` '*) ;; *) continue ;; esac
     cone=$(gate_shift_halt_row_of "$(gate_row_field "$aw" '중단 기록')")
     [ -n "$cone" ] || continue
     [ "$(gate_row_field "${cone#*:}" '자리')" = "도달 거부" ] || continue
-    opened="$opened$k "
+    opened="$opened$k "; ola="$ola$k:$ln "
   done <<EOF
 $rows
 EOF
+  for e in $hum; do
+    k=${e%%:*}; ln=${e#*:}
+    for o in $ola; do
+      k0=${o%%:*}
+      [ "$k0" -lt "$k" ] && [ "${o#*:}" -lt "$ln" ] || continue
+      hit=''
+      for l in $lrs; do
+        [ "$l" -gt "$k0" ] && [ "$l" -lt "$k" ] && { hit=1; break; }
+      done
+      [ -n "$hit" ] && continue
+      opened="$opened$k "; acc="$acc$k "
+      break
+    done
+  done
+  hit=''
   for k in $opened; do
     case "$acc" in *" $k "*) [ "$k" -gt "$top" ] && top=$k ;; esac
   done
@@ -36547,6 +36583,8 @@ gate_ci_next() {
   #       — a held round (hold = 1) before its recheck time      CI 대기
   #   L1r a = 열림, top round's 처분 라벨, and an answer opens a
   #       whole-run rerun of H (`gate_ci_answer_rerun`)          CI 재실행
+  #       — V = 대기, or V = 실패 with 진행 중 > 0                 CI 대기
+  #         (CI 대기 한도 past a CI join target's wait cap)
   #   L1l a = 열림, top round's 처분 라벨                            CI 라벨 인정
   #   L2  g = 0, and no V or V ∈ {통과, 미등록, 판정 불가}           the table's
   #       — on a CI join target: g = 0, and V = 통과 or 미등록
@@ -36643,7 +36681,18 @@ gate_ci_next() {
   f=$(cc_ci_round_get "$rd" f); fix=$(cc_ci_round_get "$rd" fix); base=$(cc_ci_round_get "$rd" base)
   ad=$(cc_ci_round_get "$rd" ad)
   if [ "$a" = "열림" ]; then
-    if [ "$ad" = "라벨" ] && [ -n "$(gate_ci_answer_rerun "$seg" "$h")" ]; then printf 'CI 재실행'
+    if [ "$ad" = "라벨" ] && [ -n "$(gate_ci_answer_rerun "$seg" "$h")" ]; then
+      # L1r waits while round g's checks are still running: the rerun act
+      # refuses that screen with no row, so the answer stays open and the same
+      # value would send the same act back on every reading.
+      v=$(gate_ci_verdict_row "$seg" "$h" "${g:-0}")
+      vst=$(gate_row_field "$v" '상태'); vpend=$(gate_row_field "$v" '진행 중')
+      case "$vpend" in ''|*[!0-9]*) vpend=0 ;; esac
+      if [ "$vst" = "대기" ] || { [ "$vst" = "실패" ] && [ "$vpend" -gt 0 ]; }; then
+        if gate_ci_join_target "$seg" && gate_ci_wait_capped "$seg" "$h" "${g:-0}"; then
+          printf 'CI 대기 한도'
+        else printf 'CI 대기'; fi
+      else printf 'CI 재실행'; fi
     elif [ "$ad" = "라벨" ]; then printf 'CI 라벨 인정'
     elif [ "$ad" = "재실행" ] && [ "$(cc_ci_round_get "$rd" hold)" = "1" ] \
          && ! gate_ci_rerun_recheck_due "$(cc_ci_round_get "$rd" hobs)"; then printf 'CI 대기'
