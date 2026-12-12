@@ -5,6 +5,28 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.86.5] - 2026-12-12
+
+`fanout-policy` 스킬이 팬아웃 하나를 `Workflow` 와 `Agent` 중 어디로 보낼지 고르는 기준을 갖습니다. 단계가 발동 전에 고정된 전수 조사는 대상 수와 상관없이 `Workflow` 로 가고, 결과 대조와 에이전트 정리 규칙은 `Agent` 경로에서도 따를 수 있는 문면이 됩니다.
+
+master 에 필수 체크 룰셋이 걸려, `lint-required`·`gate-required`·`notify-macos-required` 세 집약 체크가 보고되고 통과해야 PR 을 머지할 수 있습니다. 레포 관리자는 웹 화면에서 명시적으로 우회할 수 있습니다. 릴리스 워크플로는 쓰기 배포 키로 master 에 직접 push 하며, 그 push 가 릴리스 커밋에 lint 런을 직접 띄웁니다.
+
+### Added
+
+- **master 필수 체크 룰셋** — `.github/rulesets/master-required-checks.json` 이 master 룰셋의 정의입니다. 필수 문맥은 세 집약 체크이고, 우회 주체는 레포 관리자와 배포 키입니다.
+
+### Changed
+
+- **릴리스 push 경로** — 릴리스 워크플로가 Actions 시크릿 `RELEASE_DEPLOY_KEY` 의 배포 키로 체크아웃하고 push 합니다. 룰셋이 배포 키를 우회 주체로 두므로 master 직접 push 가 막히지 않습니다. 시크릿이 비면 체크아웃이 실패해 아무것도 push 하지 않고 조각은 master 에 남습니다.
+- **릴리스 커밋의 lint 런** — 배포 키 push 는 push 이벤트로 워크플로를 띄우므로 릴리스 커밋에 master push lint 런이 직접 착지합니다. 그래서 릴리스 워크플로의 lint 디스패치 단계와 그 단계만 쓰던 `actions: write` 권한을 없앴고, 릴리스 커밋의 lint 런은 이제 CI 기간 판정의 기준선 창에 듭니다. 릴리스 push 가 release 워크플로를 한 번 더 띄우지만, 그 런은 master 끝에서 조립하므로 조각이 없으면 push 전에 끝납니다.
+- **fleet 의 릴리스 커밋 판별 주석** — `fleet_master_bot_parent` 의 머리 주석을 지금 동작(릴리스 커밋에 push 이벤트 lint 런은 있고 gate 런은 없음)으로 고쳤습니다. 판별 조건은 바뀌지 않습니다.
+
+### Fixed
+
+- **도구 선택 기준** — 3절 끝에 `### Which tool carries it` 소절을 더했습니다. 결과가 돌아온 뒤 다음 수를 누가 정하는가로 고릅니다. 단계가 발동 전에 고정된 일(확정된 목록을 하나의 프롬프트로 도는 전수 조사, 조사 뒤 검증)은 `Workflow`, 메인 세션이 결과를 읽고 다음 질문을 정하는 일은 `Agent` 입니다. `Workflow` 를 부르는 요건이 더 높다는 것은 `Workflow` 에 맞는 일을 `Agent` 로 보낼 이유가 아니라고 적었습니다.
+- **상시 승인과 `Workflow` 직접 요청의 관계** — 1절에, 아무것도 바꾸지 않는 팬아웃은 상시 승인이 곧 `Workflow` 도구가 요구하는 직접 요청이라 건마다 묻지 않고, 바꾸는 팬아웃은 5절 확인 게이트의 승인 답이 직접 요청이라는 문단을 더했습니다.
+- **도구 중립 결과 규칙** — 7절의 결과 대조를 행위 규칙(보낸 수와 돌아온 수를 결과 사용 전에 한 줄로 대조)으로 바꾸고 `Workflow`(`.filter(Boolean)`·`log()`)와 `Agent`(메인 세션이 직접 세어 빠진 에이전트 이름까지 남김) 표기를 그 아래에 두었습니다. 결과를 쓴 턴 안에서 에이전트를 내리는 정리 규칙을 더했습니다: `Agent` 는 다시 물을 일이 없는 에이전트에 종료 요청을 보내고 `ListAgents` 에서 이 팬아웃의 에이전트가 하나도 실행 중이 아닌지 확인합니다. 결과를 돌려주고 `completed` 로 남은 것은 남은 것으로 세지 않습니다.
+
 ## [3.86.4] - 2026-12-12
 
 autopilot 킥오프가 마감 줄 곁에 이 레포 원장에서 잰 실측 고지를 보입니다. 지금 계획과 같은 형태(감사 단계 유무)의 지난 30일 런이 같은 길이 마감에서 마감으로 끝난 비율과, 재킥오프 연쇄를 포함한 완료 소요의 중앙값·상위 10% 를 한 줄로 보여, 고지가 없는 화면을 안전하다고 읽는 일을 막습니다.
