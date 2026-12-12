@@ -45800,7 +45800,7 @@ rm -f "$QY_STORE/term.out" "$QY_STORE/term.qwait"
   GATE_CLAUSE_EXEC_SIG=''
   trap 'GATE_CLAUSE_EXEC_SIG=15' TERM
   GATE_CLAUSE_EXEC_HQ=(bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" acquire --kind 무인 --key qy-term --device device:ios:QY)
-  gate_clause_exec_acquire fg "$BASHPID" 60 "$QY_STORE/term.out"
+  gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$QY_STORE/term.out"
   printf '%s\n' "$GATE_CLAUSE_EXEC_QWAIT" > "$QY_STORE/term.qwait" ) >/dev/null 2>&1 &
 qy_tp=$!
 qy_tk() { ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -q '^[ab]-'; }

@@ -58923,7 +58923,9 @@ gate_perform_clause_exec() {
   # left after the wait. An act or queue run inside the command sees the lease
   # as its ancestor's and runs at once.
   ( umask 077; : >"$out" )
-  owner=$BASHPID
+  # This shell's own pid: bash 3.2 has no BASHPID, and `$$` is the parent's
+  # in a subshell.
+  owner=$(exec sh -c 'echo $PPID')
   gate_clause_exec_hostq_opts
   gate_clause_exec_acquire fg "$owner" "$(gate_clause_exec_remaining)" "$out"
   case "$GATE_CLAUSE_EXEC_QWAIT" in
@@ -59364,7 +59366,8 @@ gate_clause_exec_detached_run() {
   # manifest names no deadline that reads), and the limit is cut to that same
   # point after it, so the execution still ends before the run does. A wait
   # that reaches the deadline starts nothing and ends as `준비=한도 초과`.
-  owner=$BASHPID
+  # This shell's own pid, the way the attached executor takes it.
+  owner=$(exec sh -c 'echo $PPID')
   dl=$(gate_deadline_epoch)
   cap=''
   [ -z "$dl" ] || cap=$(( dl - 300 - $(date +%s) ))
