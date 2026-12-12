@@ -58099,19 +58099,32 @@ gate_clause_exec_preconditions() {
   fi
   if [ -n "$last" ]; then
     lrc=$(gate_row_field "$last" '종료 코드')
-    local pfn
+    local pfn nvn
     pfn=$(gate_rows_field_eq '종료 코드' '준비 실패' <<<"$rows" | gate_count)
+    nvn=$(gate_rows_field_eq '종료 코드' '75' <<<"$rows" | gate_count)
     # ONE EXCEPTION: a foreground execution the limit cut is not a failure of
     # the command, so the same command runs once more, detached. The detached
     # row that follows carries `분리=예`, so the exception does not open again.
     # A SECOND ONE: a preparation the gate saw fail before the command started
     # says nothing about the command, so the same command runs once more after
     # the clause's first such row; after a second one it does not.
+    # A THIRD ONE: exit code 75 (`EX_TEMPFAIL`) is a run that gave no verdict —
+    # test-gate's whole suite ends with it when a lane died before its total
+    # line — so the same command runs once more after the clause's first such
+    # row; after a second one it does not. The gate does not check that a 75 is
+    # true: a false one buys one more execution of the same command, and the
+    # clause is settled only by a row that ended with 0.
     if [ "$lrc" = '준비 실패' ] && [ "$pfn" = "1" ] \
        && [ "$(gate_row_field "$last" '명령 sha256')" = "$sha" ]; then
       log "clause-exec: 절 $id 의 마지막 실행은 명령 전에 준비가 실패했고($(gate_clause_exec_anchor_of "$last")) 같은 명령이라 한 번 더 받습니다"
     elif [ "$lrc" = '준비 실패' ] && [ "${pfn:-0}" -ge 2 ]; then
       warn "clause $id: its last execution ended with $lrc — a failed execution is not run again, and the preparation failed twice; the clause goes to a person"
+      return "$GATE_EXIT_RULE"
+    elif [ "$lrc" = '75' ] && [ "$nvn" = "1" ] \
+       && [ "$(gate_row_field "$last" '명령 sha256')" = "$sha" ]; then
+      log "clause-exec: 절 $id 의 마지막 실행은 판정 없음(종료 코드 75)으로 끝났고($(gate_clause_exec_anchor_of "$last")) 같은 명령이라 한 번 더 받습니다"
+    elif [ "$lrc" = '75' ] && [ "${nvn:-0}" -ge 2 ]; then
+      warn "clause $id: its last execution ended with $lrc — a failed execution is not run again, and the run gave no verdict twice; the clause goes to a person"
       return "$GATE_EXIT_RULE"
     elif [ "$lrc" != "0" ] && [ "${GATE_CLAUSE_EXEC_DETACHED:-}" = "1" ] \
        && [ "$(gate_row_field "$last" '한도 초과')" = "예" ] \

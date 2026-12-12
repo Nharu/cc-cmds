@@ -400,6 +400,9 @@ est_table_given=0
 # outer caller's base — a commit that repository does not have — and stop.
 tg_select_base="${CC_GATE_SELECT_BASE:-}"
 unset CC_GATE_SELECT_BASE
+# Whether a `--sections` value named the selection form `선택=<commit>`, kept
+# apart from the value because a later `--sections` or `--run-one` replaces it.
+tg_pick_seen=0
 # The arguments as given, for the slot re-exec below.
 tg_orig_args=("$@")
 while [ "$#" -gt 0 ]; do
@@ -430,14 +433,20 @@ while [ "$#" -gt 0 ]; do
       if [ "$#" -ge 2 ]; then shift 2; else shift; fi ;;
     --sections)
       sections_want="${2-}"; sections_given=1
+      case "$sections_want" in *선택=*) tg_pick_seen=1 ;; esac
       if [ "$#" -ge 2 ]; then shift 2; else shift; fi ;;
     --sections=*)
-      sections_want="${1#--sections=}"; sections_given=1; shift ;;
+      sections_want="${1#--sections=}"; sections_given=1
+      case "$sections_want" in *선택=*) tg_pick_seen=1 ;; esac
+      shift ;;
     --run-one)
       sections_want="${2-}"; sections_strict=1
+      case "$sections_want" in *선택=*) tg_pick_seen=1 ;; esac
       if [ "$#" -ge 2 ]; then shift 2; else shift; fi ;;
     --run-one=*)
-      sections_want="${1#--run-one=}"; sections_strict=1; shift ;;
+      sections_want="${1#--run-one=}"; sections_strict=1
+      case "$sections_want" in *선택=*) tg_pick_seen=1 ;; esac
+      shift ;;
     --oracle-judge)
       oracle_mode="judge"; oracle_arg1="${2-}"; tg_query_given=1
       if [ "$#" -ge 2 ]; then shift 2; else shift; fi ;;
@@ -447,7 +456,7 @@ while [ "$#" -gt 0 ]; do
       oracle_mode="wrap"; oracle_arg1="${2-}"; oracle_arg2="${3-}"; tg_query_given=1
       if [ "$#" -ge 3 ]; then shift 3; else shift "$#"; fi ;;
     *)
-      printf 'test-gate: 모르는 인자입니다: %s (쓸 수 있는 것: --list, --sections <id>[,<id>...], --run-one <id>, --changed, --full, --estimate [--goals <목표>[,<목표>...]] [--timing-table <path>], --record-add <file>, --digests [--from <file>], --sections <id>[,<id>...] --cut-digest, 그리고 오라클 시험용 --oracle-judge <dir> / --oracle-probe / --oracle-wrap <script> <map>)\n' "$1" >&2
+      printf 'test-gate: 모르는 인자입니다: %s (쓸 수 있는 것: --list, --sections <id>[,<id>...], --sections 선택=<커밋>, --run-one <id>, --changed, --full, --estimate [--goals <목표>[,<목표>...]] [--timing-table <path>], --record-add <file>, --digests [--from <file>], --sections <id>[,<id>...] --cut-digest, 그리고 오라클 시험용 --oracle-judge <dir> / --oracle-probe / --oracle-wrap <script> <map>)\n' "$1" >&2
       exit 2 ;;
   esac
 done
@@ -458,6 +467,106 @@ if [ "$sections_strict" = "1" ]; then
       exit 2 ;;
   esac
 fi
+
+# THE HEAD OF A SELECTION IS A COMMIT BUILT FROM THE WORKING TREE in a temporary
+# index, so uncommitted and untracked files count; no ref points at it, and the
+# real index, tree and refs are untouched. Prints the commit, or `ERR <step>`
+# when a step fails. The changed-axis selection and `--sections 선택=` share it.
+tg_snapshot_head() {
+  (
+    cd "$repo_root" || { printf 'ERR cd'; exit 0; }
+    tg_sd=$(mktemp -d "${TMPDIR:-/tmp}/cc-gate-snap.XXXXXX") || { printf 'ERR mktemp -d'; exit 0; }
+    trap 'rm -rf "$tg_sd"' EXIT
+    GIT_INDEX_FILE="$tg_sd/index"
+    export GIT_INDEX_FILE
+    git read-tree HEAD > /dev/null 2>&1 || { printf 'ERR git read-tree HEAD'; exit 0; }
+    git add -A > /dev/null 2>&1 || { printf 'ERR git add -A'; exit 0; }
+    t=$(git write-tree 2>/dev/null) || { printf 'ERR git write-tree'; exit 0; }
+    c=$(GIT_AUTHOR_NAME=test-gate GIT_AUTHOR_EMAIL=test-gate@localhost \
+        GIT_COMMITTER_NAME=test-gate GIT_COMMITTER_EMAIL=test-gate@localhost \
+        git commit-tree "$t" -p HEAD -m 'test-gate --changed snapshot' 2>/dev/null) \
+      || { printf 'ERR git commit-tree'; exit 0; }
+    printf '%s' "$c"
+  )
+}
+
+# `--sections 선택=<commit>` LETS THIS TREE'S OWN SELECTOR PICK THE SECTIONS. The
+# value is `선택=` and one 40-hex commit, alone: it mixes with no other id and
+# with no other mode or query. The base is that commit and the head the working
+# tree (`tg_snapshot_head`), judged by `scripts/gate-select.sh` of this tree, so
+# the commit under test picks its own sections and a caller holding an older
+# selector cannot judge it differently. The answer is resolved here, before
+# every other check of `--sections`: a pick of ids continues as `--sections
+# <ids>`; `전량` continues as `--sections 전량`, through the whole-suite checks
+# and the unattended refusal below; no section prints the zero total and then,
+# as the last line, the selector's verdict, and ends with 0; a selector that
+# ends non-zero, a base this repository does not hold, a head that cannot be
+# built or an answer of no known shape falls back to `--sections 전량` with a
+# line saying so, since the whole suite is a superset of any pick. The slot
+# re-exec gets the resolved value, so the slot does not select again.
+if [ "$tg_pick_seen" = "1" ]; then
+  tg_pick_val="$sections_want"
+  if [ "$sections_strict" = "1" ] || [ "$sections_list" = "1" ] || [ "$est_mode" = "1" ] \
+     || [ "$est_goals_given" = "1" ] || [ "$est_table_given" = "1" ] || [ -n "$rec_add_file" ] \
+     || [ "$digests_mode" = "1" ] || [ "$digests_from_given" = "1" ] || [ "$cutdig_mode" = "1" ] \
+     || [ "$changed_mode" = "1" ] || [ "$full_mode" = "1" ] || [ -n "$oracle_mode" ]; then
+    printf 'test-gate: --sections 선택=<커밋> 은 다른 실행 방식·조회 인자와 함께 쓰지 않습니다\n' >&2
+    exit 2
+  fi
+  tg_pick_base="${tg_pick_val#선택=}"
+  case "$tg_pick_val" in
+    선택=*) ;;
+    *) tg_pick_base="" ;;
+  esac
+  if [ "${#tg_pick_base}" != "40" ] || [ -n "$(printf '%s' "$tg_pick_base" | tr -d '0-9a-f')" ]; then
+    printf 'test-gate: --sections 선택= 은 40자 16진 커밋 하나만 받고 다른 절 id 와 섞이지 않습니다 (받은 것: 「%s」)\n' "$tg_pick_val" >&2
+    exit 2
+  fi
+  tg_tab=$(printf '\t')
+  tg_pick_rc=0
+  tg_pick_first=""
+  if ! (cd "$repo_root" && git rev-parse --verify --quiet "$tg_pick_base^{commit}" > /dev/null 2>&1); then
+    printf 'test-gate: 선택 기준 커밋 %s 를 이 저장소에서 찾지 못했습니다\n' "$tg_pick_base" >&2
+    tg_pick_rc=1
+  else
+    tg_pick_head=$(tg_snapshot_head)
+    case "$tg_pick_head" in
+      ''|ERR*)
+        printf 'test-gate: 선택의 머리 스냅샷을 만들지 못했습니다 (%s 실패)\n' "${tg_pick_head#ERR }" >&2
+        tg_pick_rc=1 ;;
+      *)
+        tg_pick_out=$(cd "$repo_root" && bash "$repo_root/scripts/gate-select.sh" --base "$tg_pick_base" --head "$tg_pick_head" < /dev/null) \
+          || tg_pick_rc=$?
+        tg_pick_first=$(printf '%s\n' "${tg_pick_out:-}" | sed -n '1p')
+        if [ "$tg_pick_rc" = "0" ]; then
+          case "$tg_pick_first" in
+            "절$tg_tab"*|"전량$tg_tab"*) ;;
+            *) printf 'test-gate: 선택기가 알 수 없는 답을 냈습니다: %s\n' "$tg_pick_first" >&2 ;;
+          esac
+        fi ;;
+    esac
+  fi
+  case "$tg_pick_rc|$tg_pick_first" in
+    "0|절$tg_tab"*)
+      tg_pick_ids="${tg_pick_first#"절$tg_tab"}"
+      if [ -z "$tg_pick_ids" ]; then
+        printf 'test-gate: 0 passed, 0 failed\n'
+        printf 'test-gate: 선택기 판정 — 돌릴 절 없음 (기준 %s)\n' "$tg_pick_base"
+        exit 0
+      fi
+      printf 'test-gate: 선택기 판정 — 절 %d개 (%s) (기준 %s)\n' \
+        "$(printf '%s\n' "$tg_pick_ids" | tr ',' '\n' | grep -c .)" "$tg_pick_ids" "$tg_pick_base" >&2
+      sections_want="$tg_pick_ids" ;;
+    "0|전량$tg_tab"*)
+      printf 'test-gate: 선택기 판정 — 전량 (%s) (기준 %s)\n' "${tg_pick_first#"전량$tg_tab"}" "$tg_pick_base" >&2
+      sections_want=전량 ;;
+    *)
+      printf 'test-gate: 선택기가 판정하지 못했습니다 (종료 코드 %s) — 전량으로 돕니다\n' "$tg_pick_rc" >&2
+      sections_want=전량 ;;
+  esac
+  tg_orig_args=(--sections "$sections_want")
+fi
+
 # `--sections 전량` IS EVERY SECTION `--list` NAMES, RUN IN LANES. It is told
 # apart before any other check of the value, it names no other id beside it,
 # and it takes no query but `--estimate`: the outer call runs no section of its
@@ -594,21 +703,7 @@ if [ "$changed_mode" = "1" ]; then
     [ -n "$tg_base" ] \
       || tg_refuse_select "기준점을 찾지 못했습니다 (origin/HEAD, origin/master, master 가운데 지금 브랜치가 아니면서 HEAD 와 merge-base 를 갖는 것이 없습니다)"
   fi
-  tg_head=$(
-    cd "$repo_root" || { printf 'ERR cd'; exit 0; }
-    tg_sd=$(mktemp -d "${TMPDIR:-/tmp}/cc-gate-snap.XXXXXX") || { printf 'ERR mktemp -d'; exit 0; }
-    trap 'rm -rf "$tg_sd"' EXIT
-    GIT_INDEX_FILE="$tg_sd/index"
-    export GIT_INDEX_FILE
-    git read-tree HEAD > /dev/null 2>&1 || { printf 'ERR git read-tree HEAD'; exit 0; }
-    git add -A > /dev/null 2>&1 || { printf 'ERR git add -A'; exit 0; }
-    t=$(git write-tree 2>/dev/null) || { printf 'ERR git write-tree'; exit 0; }
-    c=$(GIT_AUTHOR_NAME=test-gate GIT_AUTHOR_EMAIL=test-gate@localhost \
-        GIT_COMMITTER_NAME=test-gate GIT_COMMITTER_EMAIL=test-gate@localhost \
-        git commit-tree "$t" -p HEAD -m 'test-gate --changed snapshot' 2>/dev/null) \
-      || { printf 'ERR git commit-tree'; exit 0; }
-    printf '%s' "$c"
-  )
+  tg_head=$(tg_snapshot_head)
   case "$tg_head" in
     ''|ERR*) tg_refuse_select "머리 스냅샷을 만들지 못했습니다 (${tg_head#ERR } 실패)" ;;
   esac
@@ -1953,7 +2048,10 @@ if [ "$tg_all" = "1" ]; then
       printf 'test-gate: --sections 전량 은 Makefile 과 scripts/gate-shard.sh 옆의 scripts/test-gate.sh 로만 돕니다 (이 파일: %s) — 절을 돌리지 않고 멈춥니다\n' "$SELF" >&2
       exit 2
     fi
-    tg_all_dir=$(mktemp -d "${TMPDIR:-/tmp}/cc-gate-all.XXXXXX") || exit 2
+    # The name stays outside the `cc-gate-*` pattern the oracle's cleanup removes
+    # once it is two hours old: a run of every section outlasts that, and its
+    # lanes' outputs and totals live under this directory until the end.
+    tg_all_dir=$(mktemp -d "${TMPDIR:-/tmp}/tg-all.XXXXXX") || exit 2
     tg_all_tflag=()
     [ ! -f "$tg_all_root/scripts/gate-timing.tsv" ] \
       || tg_all_tflag=(--timing "$tg_all_root/scripts/gate-timing.tsv")
@@ -1988,14 +2086,46 @@ if [ "$tg_all" = "1" ]; then
         "$tg_all_dir/lanes/lane-$tg_all_k.out" 2>/dev/null | tail -n 1)
       [ -z "$tg_all_ids_f" ] || tg_all_failed="$tg_all_failed${tg_all_failed:+,}$tg_all_ids_f"
     done
+    # A LANE THAT DIED BEFORE ITS TOTAL LINE IS NO VERDICT. When the lanes failed,
+    # no failed section can be named and the totals that were written count no
+    # failure, nothing says the suite is broken: a lane killed from outside, or
+    # one whose output went missing, looks the same. That ends with 75 and names
+    # every row whose result holds no total line, `총계 줄 없음` when its output
+    # file is there and `출력 없음` when it is not, so a caller can tell it from
+    # a failure and run it again. A named failed section, or a total counting a
+    # failure, still ends with 1.
+    tg_all_nov=0
     if [ "$tg_all_rc" != "0" ] && [ -n "$tg_all_failed" ]; then
       printf 'test-gate: 전량 — 실패한 절 — %s\n' "$tg_all_failed" >&2
       printf 'test-gate: 실패한 절만 다시 — bash scripts/test-gate.sh --sections %s\n' "$tg_all_failed" >&2
     elif [ "$tg_all_rc" != "0" ]; then
       printf 'test-gate: 전량 — 레인이 실패했습니다 (종료 코드 %s, 실패한 절을 가리지 못함 — 위의 gate-shard 줄)\n' "$tg_all_rc" >&2
+      if [ "$tg_all_f" = "0" ]; then
+        tg_all_nov=1
+        tg_all_bad=""
+        tg_all_k=1
+        while [ "$tg_all_k" -le "$tg_all_rows" ]; do
+          tg_all_sum=""
+          [ ! -f "$tg_all_dir/lanes/result-$tg_all_k.tsv" ] \
+            || tg_all_sum=$(cut -f3 "$tg_all_dir/lanes/result-$tg_all_k.tsv")
+          case "$tg_all_sum" in
+            'test-gate: '*' passed, '*' failed'|'빈 행'|'격리 전용 행') ;;
+            *)
+              if [ -f "$tg_all_dir/lanes/lane-$tg_all_k.out" ]; then
+                tg_all_why='총계 줄 없음'
+              else
+                tg_all_why='출력 없음'
+              fi
+              tg_all_bad="$tg_all_bad${tg_all_bad:+, }행 $tg_all_k($tg_all_why)" ;;
+          esac
+          tg_all_k=$((tg_all_k + 1))
+        done
+        printf 'test-gate: 전량 — 판정 없음: 합계 줄을 남기지 못한 레인 %s\n' "${tg_all_bad:-없음}" >&2
+      fi
     fi
     rm -rf "$tg_all_dir"
     printf 'test-gate: %d passed, %d failed\n' "$tg_all_p" "$tg_all_f"
+    [ "$tg_all_nov" != "1" ] || exit 75
     [ "$tg_all_rc" = "0" ] && [ "$tg_all_f" = "0" ] || exit 1
     exit 0
   fi
@@ -8844,7 +8974,7 @@ rm -rf "$chg_dir"
 
 # ---------------------------------------------------------------------------
 # 0jw. `--sections 전량` runs every section in lanes, and in an unattended run only under the gate's marker
-# --- section: 0jw | group: static | covers: - | anchors: 0jw: 전량은 다른 절 id 와 섞이지 않는다, 0jw: 표지 없는 무인 런의 전량은 절 없이 종료 2 로 멈춘다, 0jw: 런 기록에 없는 표지 값은 표지가 아니다, 0jw: 표지가 맞는 무인 런의 전량은 레인으로 돌고 판정 한 줄로 끝난다, 0jw: 레인은 절을 지명받아 돌고 빈 선택 울타리에 걸리지 않는다, 0jw: 레인의 실패는 실패한 절과 종료 1 로 모인다, 0jw: 전량의 예상은 레인 벽시계 줄을 낸다 ---
+# --- section: 0jw | group: static | covers: - | anchors: 0jw: 전량은 다른 절 id 와 섞이지 않는다, 0jw: 표지 없는 무인 런의 전량은 절 없이 종료 2 로 멈춘다, 0jw: 런 기록에 없는 표지 값은 표지가 아니다, 0jw: 표지가 맞는 무인 런의 전량은 레인으로 돌고 판정 한 줄로 끝난다, 0jw: 레인은 절을 지명받아 돌고 빈 선택 울타리에 걸리지 않는다, 0jw: 레인의 실패는 실패한 절과 종료 1 로 모인다, 0jw: 전량의 작업 디렉터리는 오라클 청소의 cc-gate-* 밖에 있다, 0jw: 합계 줄 없이 죽은 레인은 판정 없음과 종료 75 로 끝나고 행에 총계 줄 없음 을 붙인다, 0jw: 출력 파일까지 사라진 레인은 행에 출력 없음 을 붙인다, 0jw: 전량의 예상은 레인 벽시계 줄을 낸다 ---
 # ---------------------------------------------------------------------------
 # The fixture suite is this file's head and tail around three tiny sections,
 # beside a copy of the Makefile and the partitioner, so the lanes run the real
@@ -8860,9 +8990,12 @@ cp "$repo_root/scripts/gate-shard.sh" "$repo_root/scripts/wait-fixture.sh" "$tga
   printf '%s\n' \
     '# --- 9901. 첫 절 ---' \
     '# --- section: 9901 | group: static | covers: - | anchors: 9901: 첫 절이 돈다 ---' \
+    '[ "${CC_TGA_KILL:-}" != drop ] || rm -f "${TMPDIR}.out"' \
+    '[ -z "${CC_TGA_KILL:-}" ] || kill -KILL $$' \
     'check "9901: 첫 절이 돈다" "a" "a"' \
     '# --- 9902. 둘째 절 ---' \
     '# --- section: 9902 | group: static | covers: - | anchors: 9902: 둘째 절이 돈다 ---' \
+    '[ -z "${CC_TGA_REC:-}" ] || printf "%s\n" "$TMPDIR" >> "$CC_TGA_REC"' \
     'check "9902: 둘째 절이 돈다" "${CC_TGA_FAIL:-a}" "a"' \
     '# --- 9903. 셋째 절 ---' \
     '# --- section: 9903 | group: static | covers: - | anchors: 9903: 셋째 절이 돈다 ---' \
@@ -8900,21 +9033,148 @@ check "0jw: 런 기록에 없는 표지 값은 표지가 아니다" \
   "2|0"
 # Every lane runs the preamble's own checks as well, so the total is the
 # number of PASS lines the lanes printed, not the three fixture sections.
-tga_rc=$(tga_call ok CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
+tga_rc=$(tga_call ok CC_TGA_REC="$tga_dir/rec" CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
 check "0jw: 표지가 맞는 무인 런의 전량은 레인으로 돌고 판정 한 줄로 끝난다" \
   "$tga_rc|$(tga_has ok '^test-gate: 전량 — 절 3개를 레인 2개로 돕니다')|$(tga_has ok '^PASS: 990[123]: ')|$(tail -n 1 "$tga_dir/ok.out")" \
   "0|1|3|test-gate: $(tga_has ok '^PASS: ') passed, 0 failed"
 [ "$tga_rc" = "0" ] || sed 's/^/  0jw: /' "$tga_dir/ok.out" | tail -n 20
+# The run's own directory is gone by the end, so the section that ran in a lane
+# wrote down its `TMPDIR`: the directory right under the caller's `TMPDIR` is
+# the run's, and its name has to stay outside the oracle cleanup's `cc-gate-*`.
+check "0jw: 전량의 작업 디렉터리는 오라클 청소의 cc-gate-* 밖에 있다" \
+  "$(awk -v p="$tga_dir/" 'index($0, p) == 1 { s = substr($0, length(p) + 1); sub(/\/.*/, "", s); sub(/\.[^.]*$/, "", s); print s }' "$tga_dir/rec" 2>/dev/null | sort -u | tr '\n' ' ')" \
+  "tg-all "
 check "0jw: 레인은 절을 지명받아 돌고 빈 선택 울타리에 걸리지 않는다" \
   "$(tga_has ok '전량은 --full 로만')|$(tga_has ok '^=== gate row ')" "0|2"
 tga_rc=$(tga_call bad CC_TGA_FAIL=b CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
 check "0jw: 레인의 실패는 실패한 절과 종료 1 로 모인다" \
   "$tga_rc|$(tga_has bad '^test-gate: 전량 — 실패한 절 — 9902$')|$(tail -n 1 "$tga_dir/bad.out")" \
   "1|1|test-gate: $(tga_has bad '^PASS: ') passed, 1 failed"
+# A lane killed before its total line names no failed section and counts no
+# failure: that is no verdict, 75, with the row annotated by whether the lane's
+# output file was still there.
+tga_rc=$(tga_call keep CC_TGA_KILL=keep CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
+check "0jw: 합계 줄 없이 죽은 레인은 판정 없음과 종료 75 로 끝나고 행에 총계 줄 없음 을 붙인다" \
+  "$tga_rc|$(tga_has keep '^test-gate: 전량 — 판정 없음: 합계 줄을 남기지 못한 레인 행 [0-9]*(총계 줄 없음)$')|$(tail -n 1 "$tga_dir/keep.out" | sed 's/^test-gate: [0-9][0-9]* passed/test-gate: N passed/')" \
+  "75|1|test-gate: N passed, 0 failed"
+[ "$tga_rc" = "75" ] || sed 's/^/  0jw: /' "$tga_dir/keep.out" | tail -n 20
+tga_rc=$(tga_call drop CC_TGA_KILL=drop CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tga_dir/rd" CC_GATE_CLAUSE_EXEC="$tga_mark" bash "$tga_fx" --sections 전량)
+check "0jw: 출력 파일까지 사라진 레인은 행에 출력 없음 을 붙인다" \
+  "$tga_rc|$(tga_has drop '^test-gate: 전량 — 판정 없음: 합계 줄을 남기지 못한 레인 행 [0-9]*(출력 없음)$')" \
+  "75|1"
+[ "$tga_rc" = "75" ] || sed 's/^/  0jw: /' "$tga_dir/drop.out" | tail -n 20
 check "0jw: 전량의 예상은 레인 벽시계 줄을 낸다" \
   "$(tga_call est bash "$tga_fx" --sections 전량 --estimate)|$(tga_has est '^test-gate: 레인 2개 벽시계 예상 — ')|$(tga_has est '^=== gate row ')" \
   "0|1|0"
 rm -rf "$tga_dir"
+
+# ---------------------------------------------------------------------------
+# 0js. `--sections 선택=<commit>` lets the tree's own selector pick the sections
+# --- section: 0js | group: static | covers: - | anchors: 0js: 바뀐 것이 없으면 총계 줄 뒤 판정 줄로 끝나고 종료 0 이다, 0js: 작업 트리에서 바뀐 절만 돈다, 0js: 선택기가 전량을 답하면 표지 없는 무인 런은 절 없이 종료 2 로 멈춘다, 0js: 선택기가 전량을 답하면 표지가 맞는 무인 런은 레인으로 돈다, 0js: 선택기가 실패하면 그 오류를 흘리고 전량으로 간다, 0js: 저장소에 없는 기준 커밋은 전량으로 간다, 0js: 꼴이 틀린 선택 값과 다른 인자와 함께 온 선택은 절 없이 종료 2 다, 0js: 선택 뒤 저장소의 인덱스와 ref 는 그대로다 ---
+# ---------------------------------------------------------------------------
+# The fixture is a git repository holding a three-section suite (this file's
+# head and tail around three tiny sections), the real selector and what it
+# reads, the Makefile and the partitioner, so the selection runs on a real base
+# commit and the whole-suite answer can run in lanes. The calls drop
+# `CC_TEST_GATE_REPO_ROOT`, so the suite takes the fixture as its repository;
+# the preamble sources the gate and the run fixture from there, so `plugins`
+# is a link to this repository's, the same in the base and the head, and
+# `scripts/run-fixture.sh` is copied with the rest.
+tgs_dir=$(mktemp -d "${TMPDIR:-/tmp}/cc-gate-pick-fx.XXXXXX")
+tgs_r="$tgs_dir/repo"
+mkdir -p "$tgs_r/scripts" "$tgs_r/.github/workflows" "$tgs_dir/rd/clause-exec"
+cp "$repo_root/Makefile" "$tgs_r/"
+cp "$repo_root/scripts/gate-shard.sh" "$repo_root/scripts/wait-fixture.sh" "$repo_root/scripts/run-fixture.sh" \
+  "$repo_root/scripts/gate-select.sh" "$repo_root/scripts/_yq-preflight.sh" "$repo_root/scripts/ci-paths.tsv" "$repo_root/scripts/ci-paths.sh" "$tgs_r/scripts/"
+cp "$repo_root/.github/workflows/gate.yml" "$tgs_r/.github/workflows/"
+ln -s "$repo_root/plugins" "$tgs_r/plugins"
+{
+  sed -n '1,/^# --- preamble-end ---$/p' "$repo_root/scripts/test-gate.sh"
+  printf '%s\n' \
+    '# --- 9901. 첫 절 ---' \
+    '# --- section: 9901 | group: static | covers: - | anchors: 9901: 첫 절이 돈다 ---' \
+    'check "9901: 첫 절이 돈다" "a" "a"' \
+    '# --- 9902. 둘째 절 ---' \
+    '# --- section: 9902 | group: static | covers: - | anchors: 9902: 둘째 절이 돈다 ---' \
+    'check "9902: 둘째 절이 돈다" "a" "a"' \
+    '# --- 9903. 셋째 절 ---' \
+    '# --- section: 9903 | group: static | covers: - | anchors: 9903: 셋째 절이 돈다 ---' \
+    'check "9903: 셋째 절이 돈다" "a" "a"'
+  sed -n '/^# --- epilogue-begin ---$/,$p' "$repo_root/scripts/test-gate.sh"
+} > "$tgs_r/scripts/test-gate.sh"
+tgs_fx="$tgs_r/scripts/test-gate.sh"
+tgs_mark=$(printf '%064d' 7)
+printf '%s\n' "$tgs_mark" > "$tgs_dir/rd/clause-exec/X#1.mark"
+tgs_git() { ( cd "$tgs_r" && git -c user.name=test-gate -c user.email=test-gate@localhost -c commit.gpgsign=false "$@" ); }
+tgs_call() {  # tgs_call <꼬리표> <env 할당…> bash <스위트> <인자…> — leaves the output in <꼬리표>.out, prints `<exit status>|<PASS and FAIL lines>`
+  local tag="$1" p n
+  shift
+  ( env -u CC_TEST_GATE_ORACLE_INNER -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_RUN_DIR -u CC_GATE_CLAUSE_EXEC \
+      -u CC_TEST_GATE_REPO_ROOT -u CC_GATE_SELECT_BASE \
+      TMPDIR="$tgs_dir" CC_GATE_TIMING_OUT="$tgs_dir/$tag.tsv" CC_TEST_GATE_LANES=2 "$@" > "$tgs_dir/$tag.out" 2>&1
+    printf '%s' "$?" > "$tgs_dir/$tag.rc" ) < /dev/null &
+  p=$!
+  if ! wait_pid_gone "$p"; then
+    pkill -f "$tgs_dir/" 2>/dev/null || true
+    kill "$p" 2>/dev/null || true
+    printf '안끝남' > "$tgs_dir/$tag.rc"
+  fi
+  n=$(grep -c -E '^(PASS|FAIL): ' "$tgs_dir/$tag.out" 2>/dev/null || true)
+  printf '%s|%s' "$(cat "$tgs_dir/$tag.rc" 2>/dev/null)" "${n:-0}"
+}
+tgs_has() { grep -c -- "$2" "$tgs_dir/$1.out" 2>/dev/null || true; }
+if tgs_git init -q > /dev/null 2>&1 && tgs_git add -A && tgs_git commit -q -m base > /dev/null 2>&1 \
+   && tgs_git branch -M master; then
+  tgs_base=$(tgs_git rev-parse HEAD)
+  tgs_v="선택=$tgs_base"
+
+  check "0js: 바뀐 것이 없으면 총계 줄 뒤 판정 줄로 끝나고 종료 0 이다" \
+    "$(tgs_call clean bash "$tgs_fx" --sections "$tgs_v")|$(tail -n 2 "$tgs_dir/clean.out" | tr '\n' '/')" \
+    "0|0|test-gate: 0 passed, 0 failed/test-gate: 선택기 판정 — 돌릴 절 없음 (기준 $tgs_base)/"
+
+  awk '{ print } index($0, "check \"9902: ") == 1 { print ": pick-fixture" }' "$tgs_fx" > "$tgs_dir/edited" \
+    && cat "$tgs_dir/edited" > "$tgs_fx"
+  tgs_res=$(tgs_call ids bash "$tgs_fx" --sections "$tgs_v")
+  check "0js: 작업 트리에서 바뀐 절만 돈다" \
+    "${tgs_res%%|*}|$(tgs_has ids "^test-gate: 선택기 판정 — 절 1개 (9902) (기준 $tgs_base)$")|$(tgs_has ids '^PASS: 9902: ')|$(tgs_has ids '^PASS: 990[13]: ')" \
+    "0|1|1|0"
+  [ "${tgs_res%%|*}" = "0" ] || sed 's/^/  0js: /' "$tgs_dir/ids.out" | tail -n 20
+  tgs_git checkout -q -- scripts/test-gate.sh
+
+  # A change to the suite's top level touches every section: the selector
+  # answers the whole suite.
+  awk 'NR == 2 { print ":" } { print }' "$tgs_fx" > "$tgs_dir/edited" && cat "$tgs_dir/edited" > "$tgs_fx"
+  check "0js: 선택기가 전량을 답하면 표지 없는 무인 런은 절 없이 종료 2 로 멈춘다" \
+    "$(tgs_call all CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tgs_dir/rd" bash "$tgs_fx" --sections "$tgs_v")|$(tgs_has all '^test-gate: 선택기 판정 — 전량 (')|$(tgs_has all '^test-gate: 무인 런에서는 전량을 돌리지 않습니다 — --sections 전량 은 게이트의 종료 절 실행')" \
+    "2|0|1|1"
+  tgs_res=$(tgs_call allm CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tgs_dir/rd" CC_GATE_CLAUSE_EXEC="$tgs_mark" bash "$tgs_fx" --sections "$tgs_v")
+  check "0js: 선택기가 전량을 답하면 표지가 맞는 무인 런은 레인으로 돈다" \
+    "${tgs_res%%|*}|$(tgs_has allm '^test-gate: 전량 — 절 3개를 레인 2개로 돕니다')|$(tgs_has allm '^PASS: 990[123]: ')" \
+    "0|1|3"
+  [ "${tgs_res%%|*}" = "0" ] || sed 's/^/  0js: /' "$tgs_dir/allm.out" | tail -n 20
+  tgs_git checkout -q -- scripts/test-gate.sh
+
+  printf '#!/usr/bin/env bash\necho "gate-select: 의도된 실패" >&2\nexit 3\n' > "$tgs_r/scripts/gate-select.sh"
+  check "0js: 선택기가 실패하면 그 오류를 흘리고 전량으로 간다" \
+    "$(tgs_call fail CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tgs_dir/rd" bash "$tgs_fx" --sections "$tgs_v")|$(tgs_has fail '^gate-select: 의도된 실패$')|$(tgs_has fail '^test-gate: 선택기가 판정하지 못했습니다 (종료 코드 3) — 전량으로 돕니다$')|$(tgs_has fail '^test-gate: 무인 런에서는 전량을 돌리지 않습니다')" \
+    "2|0|1|1|1"
+  tgs_git checkout -q -- scripts/gate-select.sh
+
+  check "0js: 저장소에 없는 기준 커밋은 전량으로 간다" \
+    "$(tgs_call nobase CC_PIPELINE_RUN_ID=x CC_PIPELINE_RUN_DIR="$tgs_dir/rd" bash "$tgs_fx" --sections "선택=$(printf '%040d' 0)")|$(tgs_has nobase '^test-gate: 선택기가 판정하지 못했습니다 (종료 코드 1) — 전량으로 돕니다$')|$(tgs_has nobase '^test-gate: 무인 런에서는 전량을 돌리지 않습니다')" \
+    "2|0|1|1"
+
+  check "0js: 꼴이 틀린 선택 값과 다른 인자와 함께 온 선택은 절 없이 종료 2 다" \
+    "$(tgs_call u1 bash "$tgs_fx" --sections 선택=abc) $(tgs_call u2 bash "$tgs_fx" --sections "$tgs_v,9901") $(tgs_call u3 bash "$tgs_fx" --sections "9901,$tgs_v") $(tgs_call u4 bash "$tgs_fx" --sections "$tgs_v" --estimate) $(tgs_call u5 bash "$tgs_fx" --run-one "$tgs_v") $(tgs_call u6 bash "$tgs_fx" --changed --sections "$tgs_v") $(tgs_call u7 bash "$tgs_fx" --sections "$tgs_v" --list)|$(tgs_has u1 '^test-gate: --sections 선택= 은 40자 16진 커밋 하나만')|$(tgs_has u4 '^test-gate: --sections 선택=<커밋> 은 다른 실행 방식')" \
+    "2|0 2|0 2|0 2|0 2|0 2|0 2|0|1|1"
+
+  check "0js: 선택 뒤 저장소의 인덱스와 ref 는 그대로다" \
+    "$(tgs_git status --porcelain | grep -c . || true)|$(tgs_git for-each-ref --format='%(refname)' | tr '\n' ' ')" \
+    "0|refs/heads/master "
+else
+  bad "0js 선택 픽스처" "임시 저장소를 만들지 못했습니다"
+fi
+rm -rf "$tgs_dir"
 
 # ---------------------------------------------------------------------------
 # 1. The snapshot is a JSON object, not a table
@@ -45743,6 +46003,68 @@ unset CX_MADE
 ( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
 if [ -n "$QY_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QY_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QY_PREV_AR"
+
+# --- 34qv. 종료 절 실행의 판정 없음 — 첫 종료 코드 75 뒤 같은 명령 한 번 ---
+# --- section: 34qv | group: cone | covers: act, snapshot, clause-exec | anchors: 34qv: 종료 코드 75 로 끝난 실행은 75 행을 남긴다, 34qv: 첫 75 뒤 같은 명령은 한 번 더 돈다, 34qv: 75 가 두 번인 절은 판정 없음이 두 번이라는 문구로 거절된다, 34qv: 75 뒤 다른 명령은 거절된다, 34qv: 75 뒤 같은 명령이 통과하면 종료 코드=0 행이 선다 ---
+#
+# EXIT CODE 75 IS A RUN THAT GAVE NO VERDICT — the test suite's whole run ends
+# with it when a lane died before its total line — so the rule that refuses an
+# execution after a failed one takes the same command once more after the
+# clause's first 75 row, as it does after a first failed preparation. A second
+# 75 row sends the clause to a person, and a different command after a 75 is
+# refused as after any failure.
+CX_SEC=34qv
+QV_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QV_PREV_RO="${CC_GATE_TOKEN_RO-}"; QV_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=qv-ro-fixture
+QV_STORE="$WORK/qv-store"; mkdir -p "$QV_STORE"
+qv_row() { cap_rows '종료 절 실행' | grep -F "| 절=$1 |" | tail -1; }
+qv_nrows() { { cap_rows '종료 절 실행' | grep -cF "| 절=$1 |" || true; }; }
+cx_fx RQVA '- `종료 절` | id=V1 | 문면=판정 없음 두 번' \
+           '- `종료 절` | id=V2 | 문면=판정 없음 뒤의 다른 명령' \
+           '- `종료 절` | id=V3 | 문면=판정 없음 뒤의 통과' \
+           '- `사전 인가` | 형태=sh scripts/qv-cmd.sh | 사유=판정 없음을 내는 명령'
+cx_script qv-cmd.sh "echo qv-run
+if [ -e '$QV_STORE/pass' ]; then exit 0; fi
+exit 75"
+QV_M=$(cx_commit)
+cx_merged QVM "$QV_M"
+
+cx_exec V1 워크트리쓰기 -- sh scripts/qv-cmd.sh
+check "34qv: 종료 코드 75 로 끝난 실행은 75 행을 남긴다" \
+  "$rc|$(qv_nrows V1)|$(row_field "$(qv_row V1)" '종료 코드')" "75|1|75"
+cx_exec V1 워크트리쓰기 -- sh scripts/qv-cmd.sh
+check "34qv: 첫 75 뒤 같은 명령은 한 번 더 돈다" \
+  "$rc|$(qv_nrows V1)|$(row_field "$(qv_row V1)" '종료 코드')" "75|2|75"
+cx_exec V1 워크트리쓰기 -- sh scripts/qv-cmd.sh
+case "$rc|$(qv_nrows V1)|$msg" in
+  "3|2|"*'clause V1: its last execution ended with 75 — a failed execution is not run again, and the run gave no verdict twice; the clause goes to a person'*)
+    ok "34qv: 75 가 두 번인 절은 판정 없음이 두 번이라는 문구로 거절된다" ;;
+  *) bad "34qv: 75 가 두 번인 절은 판정 없음이 두 번이라는 문구로 거절된다" "rc=$rc rows=$(qv_nrows V1) $msg" ;;
+esac
+
+cx_exec V2 워크트리쓰기 -- sh scripts/qv-cmd.sh
+cx_exec V2 워크트리쓰기 -- sh scripts/qv-cmd.sh other
+case "$rc|$(qv_nrows V2)|$msg" in
+  "3|1|"*'clause V2: its last execution ended with 75 — a failed execution is not run again; the clause goes to a person'*)
+    ok "34qv: 75 뒤 다른 명령은 거절된다" ;;
+  *) bad "34qv: 75 뒤 다른 명령은 거절된다" "rc=$rc rows=$(qv_nrows V2) $msg" ;;
+esac
+
+cx_exec V3 워크트리쓰기 -- sh scripts/qv-cmd.sh
+: > "$QV_STORE/pass"
+cx_exec V3 워크트리쓰기 -- sh scripts/qv-cmd.sh
+check "34qv: 75 뒤 같은 명령이 통과하면 종료 코드=0 행이 선다" \
+  "$rc|$(qv_nrows V3)|$(row_field "$(qv_row V3)" '종료 코드')|$(cx_trees)" "0|2|0|0"
+[ "$rc" = "0" ] || printf '  34qv: %s\n' "$msg"
+
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" 2>/dev/null || true
+unset CX_MADE
+( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+if [ -n "$QV_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QV_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QV_PREV_AR"
 
 # --- 34qz. 종료 절 실행의 확인 스크립트 묶음 — 해시 대조 · 복사 · 묶음 없는 실행 ---
 # --- section: 34qz | group: cone | covers: act, snapshot, clause-exec, check_manifest, binding_set_bytes, manifest_verify_script_rows, verify_script_pairs, verify_script_observed, verify_script_tree_mismatch, gate_clause_exec_preconditions, gate_clause_exec_prepare_body, gate_clause_exec_copy_one | anchors: 34qz: 확인 스크립트 행과 해시가 같은 상대 경로 스크립트는 복사되어 종료 코드=0 행을 남긴다, 34qz: 메모를 켠 판독과 끈 판독의 구속 집합이 같다, 34qz: 메인 워크트리의 확인 스크립트가 해시와 다르면 3 이고 행 없이 아무것도 돌지 않는다, 34qz: 복사한 사본이 해시와 다르면 준비 본문이 복사 실패 를 쓴다, 34qz: 확인 스크립트 행이 없는 매니페스트의 실행은 지금과 같다 ---
