@@ -20,6 +20,11 @@
 # verdict: the weight key and weight of the first, and the device keys of all
 # of them, joined by commas, since the run may use any of those devices.
 #
+# HQ_V_DEVOP is 1 when every queued piece is a device operation, else empty: an
+# `adb` piece that holds a device, or `xcrun simctl boot|install|launch`, that no
+# repository `weight` declaration matches. Such a run takes the command default
+# weight 1 in the engine until a measured weight exists.
+#
 # A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
 # newlines. Quotes are removed from the words; separators inside quotes and
 # here-doc bodies do not split, here-doc bodies are not classified, and a line
@@ -700,11 +705,12 @@ hq_key() {
 # --- verdicts --------------------------------------------------------------------------
 
 # The verdict of the words in HQ_W run from directory $1, at `bash -c` depth
-# $2, in HQ_V; HQ_V_WEIGHT as above.
+# $2, in HQ_V; HQ_V_WEIGHT and HQ_V_DEVOP as above.
 _hq_verdict() {
-  local cwd=$1 depth=$2 w0 b i w str="" found=0 out joined queued=0
+  local cwd=$1 depth=$2 w0 b i w str="" found=0 out joined queued=0 devop=""
   HQ_V=pass
   HQ_V_WEIGHT=""
+  HQ_V_DEVOP=""
   hq_strip
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   w0=${HQ_W[0]}
@@ -726,11 +732,13 @@ _hq_verdict() {
       done
       if [ "$found" = 1 ]; then
         [ "$depth" -lt 1 ] || return 0
-        # The `w=` mark keeps the line break when the weight is empty; a command
-        # substitution drops trailing ones.
-        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s' "$HQ_V" "$HQ_V_WEIGHT")
+        # The `w=` and `d=` marks keep the line breaks when a value is empty; a
+        # command substitution drops trailing ones.
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nd=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_DEVOP")
         HQ_V=${out%%$'\n'*}
-        HQ_V_WEIGHT=${out#*$'\n'w=}
+        out=${out#*$'\n'w=}
+        HQ_V_WEIGHT=${out%%$'\n'd=*}
+        HQ_V_DEVOP=${out##*$'\n'd=}
         return 0
       fi
       ;;
@@ -743,22 +751,32 @@ _hq_verdict() {
   if _hq_decl_match exclude "$joined"; then return 0; fi
   if _hq_decl_match queued "$joined" || hq_default_match; then queued=1; fi
   hq_device
-  [ -z "$HQ_DEV" ] || queued=1
+  if [ -n "$HQ_DEV" ]; then
+    queued=1
+    # hq_device holds a device for `xcrun` only on simctl boot|install|launch.
+    case "$b" in adb|xcrun) devop=1 ;; esac
+  fi
   [ "$queued" = 1 ] || return 0
   if _hq_decl_match device "$joined"; then HQ_DEV=${HQ_DV[$HQ_DI]}; fi
   [ "$HQ_DEV" != - ] || HQ_DEV=""
-  if _hq_decl_match weight "$joined"; then HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}; fi
+  if _hq_decl_match weight "$joined"; then
+    HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}
+    devop=""
+  fi
+  HQ_V_DEVOP=$devop
   hq_key "$HQ_TOP" "$joined"
   HQ_V="queued $HQ_KEY ${HQ_DEV:--}"
   return 0
 }
 
 # The verdict of command line $1 run as one, in HQ_V: the weight key and weight
-# of its first queued piece, the devices of all its queued pieces.
+# of its first queued piece, the devices of all its queued pieces; HQ_V_DEVOP
+# is 1 only when every queued piece is a device operation.
 _hq_text_verdict() {
-  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" devs="" rest d
+  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" devs="" rest d allop=1
   HQ_V=pass
   HQ_V_WEIGHT=""
+  HQ_V_DEVOP=""
   hq_split "$text" || return 0
   while [ "$i" -lt "$HQ_N" ]; do
     _hq_load_words "$i"
@@ -771,6 +789,7 @@ _hq_text_verdict() {
           key=${rest%% *}
           weight=$HQ_V_WEIGHT
         fi
+        [ "$HQ_V_DEVOP" = 1 ] || allop=0
         case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
         ;;
     esac
@@ -778,7 +797,9 @@ _hq_text_verdict() {
   done
   HQ_V=pass
   HQ_V_WEIGHT=$weight
+  HQ_V_DEVOP=""
   [ -z "$key" ] || HQ_V="queued $key ${devs:--}"
+  if [ -n "$key" ] && [ "$allop" = 1 ]; then HQ_V_DEVOP=1; fi
   return 0
 }
 
