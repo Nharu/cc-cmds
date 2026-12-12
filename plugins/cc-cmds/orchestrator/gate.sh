@@ -95,7 +95,9 @@
 #      the record or the segment worktree fails a check the apply makes. From
 #      `surface-provenance`: the branch changed an enforcement surface outside
 #      a seat apply and no `강제 표면 승인` row lets it through. The reviewer run's fixed rules refuse with 3 too: planning
-#      a review-only segment whose pull-request head moved, any write to an
+#      a review-only segment whose pull-request head moved, planning on a
+#      `refs/pull/<n>/head` older than the pull request's metadata head, a
+#      post whose pull-request head is no longer the pinned head, any write to an
 #      author's branch from a review-only segment (push, commit, implement
 #      dispatch, lead fix, merge, pull-request creation), `review-post`'s
 #      precondition, account and held-review refusals, a direct review post
@@ -2149,11 +2151,14 @@ gate_review_fetch_surface() {
   # ONLY THE ONE SHAPE THE ROUTER SHIFT'S SKILL WRITES: a reviewer run, no git
   # global flag, `fetch` followed by exactly `origin`, no option, at least one
   # refspec, each refspec's source `refs/pull/<n>/head` or `refs/heads/<x>`
-  # and its destination under `refs/cc-review/<this run id>/`, no `*` on
-  # either side, and `origin` resolving to the target row's remote slug. A
-  # fetch into another run's namespace or a local branch, with an option, from
-  # a path remote, of another source, or from an `origin` of another slug
-  # stays off this surface and keeps its reach contradiction.
+  # — the first one's may also be a full commit id, 40 or 64 lowercase hex
+  # digits, the pull request's metadata head the router fetches when
+  # `refs/pull/<n>/head` lags behind it — and its destination under
+  # `refs/cc-review/<this run id>/`, no `*` on either side, and `origin`
+  # resolving to the target row's remote slug. A fetch into another run's
+  # namespace or a local branch, with an option, from a path remote, of
+  # another source, or from an `origin` of another slug stays off this surface
+  # and keeps its reach contradiction.
   local alias="$1" rd="$2"; shift 2
   [ "$rd" != "배포트리거" ] || return 1
   [ "${#GATE_GIT_GLOBALS[@]}" -eq 0 ] || return 1
@@ -2161,13 +2166,18 @@ gate_review_fetch_surface() {
   gate_reviewer_run || return 1
   [ "${1:-}" = fetch ] && [ "${2:-}" = origin ] && [ "$#" -ge 3 ] || return 1
   shift 2
-  local a src dst
+  local a src dst first=1
   for a in "$@"; do
     a="${a#+}"
     case "$a" in *\**|-*) return 1 ;; *:*) ;; *) return 1 ;; esac
     src="${a%%:*}"; dst="${a#*:}"
-    case "$src" in refs/pull/*/head|refs/heads/?*) ;; *) return 1 ;; esac
+    case "$src" in
+      refs/pull/*/head|refs/heads/?*) ;;
+      *[!0-9a-f]*|'') return 1 ;;
+      *) [ -n "$first" ] && { [ "${#src}" -eq 40 ] || [ "${#src}" -eq 64 ]; } || return 1 ;;
+    esac
     case "$dst" in "refs/cc-review/$RUN_ID/"?*) ;; *) return 1 ;; esac
+    first=""
   done
   # Which remote `origin` is, asked the way a push asks it, so "is this the
   # target's remote" has one definition. Run in a subshell: the question
@@ -13460,6 +13470,55 @@ gate_segment_review_only() {
   [ "$kind" = '리뷰전용' ]
 }
 
+gate_segment_review_plan_rows() {
+  # gate_segment_review_plan_rows <segment> — the segment's planning rows, one
+  # per line in ledger order: its `segment` rows that carry `고정 헤드`. Only
+  # the `--review-pr` planning act writes that field, so the count of these
+  # rows is how many times the segment was planned — the `회차` of a post that
+  # found the head moved.
+  local rows r v
+  gate_rows_eq_into rows segment id "$1"
+  [ -n "$rows" ] || return 0
+  while IFS= read -r r; do
+    gate_row_field_into v "${r#*|}" '고정 헤드' || continue
+    [ -n "$v" ] && printf '%s\n' "$r"
+  done <<< "$rows"
+  return 0
+}
+
+gate_segment_review_cycle_row() {
+  # gate_segment_review_cycle_row <segment> — the cycle row the segment's
+  # review state reads. On a review-only segment it is the last `cycle` row
+  # whose `리뷰 HEAD` is the CURRENT `고정 헤드`: a segment planned again after
+  # its head moved keeps the cycle rows of the earlier pin, and those reviewed a
+  # head nobody will post to. Every other segment reads its last cycle row, as
+  # `gate_segment_last_cycle_row` gives it.
+  [ -n "$1" ] || return 0
+  if ! gate_segment_review_only "$1"; then
+    gate_segment_last_cycle_row "$1"
+    return 0
+  fi
+  local rows pin
+  gate_segment_kept_field_into pin "$1" '고정 헤드'
+  gate_rows_eq_into rows cycle '세그먼트' "$1"
+  [ -n "$rows" ] && [ -n "$pin" ] || return 0
+  printf '%s\n' "$rows" | gate_rows_field_eq '리뷰 HEAD' "$pin" | tail -1
+}
+
+gate_review_replan_open() {
+  # gate_review_replan_open <segment> — true when a review-only segment may be
+  # planned once more: it has one planning row, and its last `리뷰 헤드 어긋남`
+  # row is about the current `고정 헤드` and reads `처분=재리뷰`. That is the
+  # one re-review a post refusal grants; a second pin never gets another.
+  local n pin last
+  n=$(gate_segment_review_plan_rows "$1" | gate_count)
+  [ "${n:-0}" = 1 ] || return 1
+  gate_segment_kept_field_into pin "$1" '고정 헤드'
+  last=$( { gate_rows '리뷰 헤드 어긋남' || true; } | gate_rows_field_eq '세그먼트' "$1" | tail -1)
+  [ -n "$last" ] && [ -n "$pin" ] || return 1
+  [ "$(gate_row_field "$last" '고정 헤드')" = "$pin" ] && [ "$(gate_row_field "$last" '처분')" = '재리뷰' ]
+}
+
 gate_reviewer_run() {
   # gate_reviewer_run — the manifest's plan reads `run_profile: reviewer`.
   [ "$(manifest_plan_field '.run_profile // "standard"' 2>/dev/null || true)" = 'reviewer' ]
@@ -13532,11 +13591,14 @@ EOF
 gate_review_pr_plan() {
   # gate_review_pr_plan <alias> <segment> <state> <worktree> — the checks of a
   # review-only segment's planning act (`act --kind segment --review-pr`). On
-  # success sets GATE_RP_HEAD (the pull request head, pinned) and GATE_RP_BASE
-  # (the base commit the router fetched under `refs/cc-review/<run>/P<k>-base`).
+  # success sets GATE_RP_HEAD (the pull request head, pinned), GATE_RP_BASE
+  # (the base commit the router fetched under `refs/cc-review/<run>/P<k>-base`)
+  # and the three fields of where the head was read: GATE_RP_SRC (`PR ref`,
+  # `헤드 브랜치` or `PR 메타`), GATE_RP_META (the metadata head) and
+  # GATE_RP_REF (`refs/pull/<n>/head`, `없음` when the remote has none).
   # Every refusal is exit 3: the run's fixed rule, not an unknown token.
   local al="$1" sg="$2" st="$3" wt="$4" row ral pr want_wt wt_p want_p head remote
-  GATE_RP_HEAD=""; GATE_RP_BASE=""
+  GATE_RP_HEAD=""; GATE_RP_BASE=""; GATE_RP_SRC=""; GATE_RP_META=""; GATE_RP_REF=""
   if ! gate_reviewer_run; then
     warn "--review-pr 는 리뷰어 런(run_profile: reviewer)에서만 씁니다 — 이 런의 계획은 리뷰어 계획이 아닙니다"
     return "$GATE_EXIT_RULE"
@@ -13554,8 +13616,11 @@ gate_review_pr_plan() {
     warn "--review-pr 는 계획 행에만 씁니다 — 「상태=계획됨」 이어야 하는데 ${st:-(없음)} 입니다"
     return "$GATE_EXIT_RULE"
   fi
-  if gate_segment_review_only "$sg"; then
-    warn "세그먼트 ${sg} 는 이미 리뷰 전용으로 계획되었습니다 — 고정 헤드는 한 번만 매깁니다"
+  # A SEGMENT ALREADY PLANNED IS PLANNED AGAIN ONCE, and only after its post
+  # found the pull request's head moved and granted the re-review
+  # (`gate_review_replan_open`). Any other second plan is refused.
+  if gate_segment_review_only "$sg" && ! gate_review_replan_open "$sg"; then
+    warn "세그먼트 ${sg} 는 이미 리뷰 전용으로 계획되었습니다 — 고정 헤드는 한 번만 매기고, 게시가 헤드 어긋남으로 재리뷰를 낸 뒤에만 한 번 더 매깁니다"
     return "$GATE_EXIT_RULE"
   fi
   want_wt=$(gate_review_worktree_of "$al" "$sg") || want_wt=""
@@ -13578,47 +13643,57 @@ gate_review_pr_plan() {
     warn "리뷰 전용 세그먼트 ${sg} 의 HEAD 나 refs/cc-review/${RUN_ID}/${sg}-base 를 읽지 못했습니다 — PR 헤드와 베이스를 먼저 fetch 합니다"
     return "$GATE_EXIT_RULE"
   fi
-  # The pull request's head as the remote reads it NOW. A head that moved
-  # between the fetch and this act would pin a commit the author has already
-  # replaced, and the posted review would land on a stale diff.
-  remote=$( cd "$wt" && git ls-remote origin "refs/pull/${pr}/head" 2>/dev/null | awk 'NR == 1 { print $1 }' ) || remote=""
-  if [ -z "$remote" ]; then
-    # A remote that does not advertise `refs/pull/<pr>/head` still has the pull
-    # request on GitHub; its head is then read from the pull request's metadata,
-    # whatever ref the router fetched it by. Only an open pull request is
-    # pinned. Neither refusal below says 「현재 헤드 <sha> 가 워크트리 HEAD」: the
-    # router reads that wording as a moved head and fetches again.
-    local slug obs ost ohd
-    slug=$(alias_slug "$al" 2>/dev/null) || slug=""
-    obs=""
-    [ -z "$slug" ] || obs=$(gh_q "$slug" pr view "$pr" --json state,headRefOid \
-        --jq '(.state // "-") + " " + (.headRefOid // "-")' 2>/dev/null) || obs=""
-    ost=""; ohd=""
-    read -r ost ohd <<EOF
+  # THE PULL REQUEST'S HEAD IS ITS METADATA'S `headRefOid`, read NOW. A head
+  # that moved between the fetch and this act would pin a commit the author has
+  # already replaced, and the posted review would land on a stale diff.
+  # `refs/pull/<pr>/head` is a ref GitHub derives and can leave behind the
+  # branch; read as the head, a lagging one pinned a commit the pull request
+  # had moved past. It is observed here only, to name where the pinned head was
+  # read and to tell a lagging ref from a moved head. Only an open pull request
+  # is pinned. None of the three metadata refusals says 「현재 헤드 <sha> 가
+  # 워크트리 HEAD」: the router reads that wording as a moved head and fetches
+  # again.
+  local slug obs ost ohd meta=""
+  slug=$(alias_slug "$al" 2>/dev/null) || slug=""
+  obs=""
+  [ -z "$slug" ] || obs=$(gh_q "$slug" pr view "$pr" --json state,headRefOid \
+      --jq '(.state // "-") + " " + (.headRefOid // "-")' 2>/dev/null) || obs=""
+  ost=""; ohd=""
+  read -r ost ohd <<EOF
 $obs
 EOF
-    if [ -z "$obs" ]; then
-      warn "PR #${pr} 의 헤드를 읽지 못했습니다 — git ls-remote origin refs/pull/${pr}/head 가 비었고 원격 ${slug:-(슬러그 없음)} 의 gh pr view 판독도 실패했습니다"
-      return "$GATE_EXIT_RULE"
-    fi
-    if [ "$ost" != 'OPEN' ]; then
-      warn "PR #${pr} 의 상태가 ${ost:-(없음)} 입니다 — git ls-remote origin refs/pull/${pr}/head 가 비었고, 열린 PR 만 계획합니다"
-      return "$GATE_EXIT_RULE"
-    fi
-    case "$ohd" in
-      *[!0-9a-f]*) remote="" ;;
-      *) if [ "${#ohd}" -eq 40 ] || [ "${#ohd}" -eq 64 ]; then remote="$ohd"; fi ;;
-    esac
-    if [ -z "$remote" ]; then
-      warn "PR #${pr} 의 헤드를 읽지 못했습니다 — git ls-remote origin refs/pull/${pr}/head 가 비었고 gh pr view 의 headRefOid 가 커밋 id 가 아닙니다(${ohd:-(없음)})"
-      return "$GATE_EXIT_RULE"
-    fi
+  if [ -z "$obs" ]; then
+    warn "PR #${pr} 의 헤드를 읽지 못했습니다 — 원격 ${slug:-(슬러그 없음)} 의 gh pr view 판독이 실패했습니다"
+    return "$GATE_EXIT_RULE"
   fi
-  if [ "$remote" != "$head" ]; then
-    warn "PR #${pr} 의 현재 헤드 ${remote} 가 워크트리 HEAD ${head} 와 다릅니다 — fetch 부터 한 번 다시 합니다"
+  if [ "$ost" != 'OPEN' ]; then
+    warn "PR #${pr} 의 상태가 ${ost:-(없음)} 입니다 — 열린 PR 만 계획합니다"
+    return "$GATE_EXIT_RULE"
+  fi
+  case "$ohd" in
+    *[!0-9a-f]*) ;;
+    *) if [ "${#ohd}" -eq 40 ] || [ "${#ohd}" -eq 64 ]; then meta="$ohd"; fi ;;
+  esac
+  if [ -z "$meta" ]; then
+    warn "PR #${pr} 의 헤드를 읽지 못했습니다 — gh pr view 의 headRefOid 가 커밋 id 가 아닙니다(${ohd:-(없음)})"
+    return "$GATE_EXIT_RULE"
+  fi
+  remote=$( cd "$wt" && git ls-remote origin "refs/pull/${pr}/head" 2>/dev/null | awk 'NR == 1 { print $1 }' ) || remote=""
+  [ -n "$remote" ] || remote='없음'
+  if [ "$head" != "$meta" ]; then
+    if [ "$remote" = "$head" ]; then
+      warn "PR #${pr} 의 refs/pull/${pr}/head ${remote} 가 PR 메타 headRefOid ${meta} 보다 낡았습니다 — 커밋 id ${meta} 로 다시 받습니다"
+    else
+      warn "PR #${pr} 의 현재 헤드 ${meta} 가 워크트리 HEAD ${head} 와 다릅니다 — fetch 부터 한 번 다시 합니다"
+    fi
     return "$GATE_EXIT_RULE"
   fi
   GATE_RP_HEAD="$head"
+  GATE_RP_META="$meta"
+  GATE_RP_REF="$remote"
+  if [ "$remote" = "$meta" ]; then GATE_RP_SRC='PR ref'
+  elif [ "$remote" = '없음' ]; then GATE_RP_SRC='헤드 브랜치'
+  else GATE_RP_SRC='PR 메타'; fi
   return 0
 }
 
@@ -34859,7 +34934,9 @@ gate_cycle_trigger_facts() {
   #
   # Never refuses and writes nothing; `라우터 판단` is never in F.
   local seg=$1 p p0='' p1='' pcyc='' pend='' phead='' al wt wh
-  p=$(gate_segment_last_cycle_row "$seg")
+  # A review-only segment's P is its last review of the current pin, so one
+  # planned again after its head moved reads `첫 리뷰` for the new head.
+  p=$(gate_segment_review_cycle_row "$seg")
   al=$(gate_segment_target_alias "$seg")
   if [ -n "$p" ]; then
     p0=$(gate_row_field "$p" 'P0'); p1=$(gate_row_field "$p" 'P1')
@@ -35702,17 +35779,21 @@ gate_segment_review_next_table() {
   # and the driver branch on this value and on nothing else, and the merge rule
   # reads the same facts through its environment in the same order.
   local seg=$1 row p0 p1 walk n
-  row=$(gate_segment_last_cycle_row "$seg")
-  [ -n "$row" ] || { printf '리뷰 없음'; return 0; }
   # A REVIEW-ONLY SEGMENT'S ONE NEXT STEP IS TO POST. Its tree is someone
   # else's pull request, so no row of this table that fixes, re-authors,
   # re-converges or merges applies: a finished review with canonical counts
-  # reads `게시`, whatever the counts are.
+  # reads `게시`, whatever the counts are. Only a review of the current pin
+  # counts (`gate_segment_review_cycle_row`): planned again after its head
+  # moved, the segment reads `리뷰 없음` until the new head is reviewed.
   if gate_segment_review_only "$seg"; then
+    row=$(gate_segment_review_cycle_row "$seg")
+    [ -n "$row" ] || { printf '리뷰 없음'; return 0; }
     p0=$(gate_row_field "$row" 'P0'); p1=$(gate_row_field "$row" 'P1')
     gate_canon_count "$p0" && gate_canon_count "$p1" || { printf '판정 불가'; return 0; }
     printf '게시'; return 0
   fi
+  row=$(gate_segment_last_cycle_row "$seg")
+  [ -n "$row" ] || { printf '리뷰 없음'; return 0; }
   [ -n "$(gate_segment_review_dismissed "$seg")" ] && { printf '머지'; return 0; }
   p0=$(gate_row_field "$row" 'P0'); p1=$(gate_row_field "$row" 'P1')
   gate_canon_count "$p0" && gate_canon_count "$p1" || { printf '판정 불가'; return 0; }
@@ -45645,7 +45726,11 @@ gate_record_row() {
       # act writes them, after reading the pull request's head on the remote. A
       # caller's value would make a segment review-only — or stop being one —
       # with nothing checked. Later rows leave them off; `gate_segment_kept_field`
-      # carries them.
+      # carries them. `헤드 출처`, `PR 메타 헤드` and `PR ref 헤드` are the gate's
+      # on every segment in the same way: the planning act's record of where the
+      # pinned head was read, which a post refusal reads to tell a head stale
+      # from the start from one that moved during the review. No other writer
+      # has a value for them.
       #
       # `베이스 sha` IS THE GATE'S ONLY ON A REVIEW-ONLY SEGMENT. The driver
       # writes it on every segment's merged row and the merge-check rows read it
@@ -45657,7 +45742,7 @@ gate_record_row() {
       if gate_segment_review_only "$seg" || { gate_reviewer_run && gate_review_pr_row "$seg" >/dev/null; }; then
         rp_seg=1
       fi
-      for rp_f in '종류' '고정 헤드' '베이스 sha'; do
+      for rp_f in '종류' '고정 헤드' '베이스 sha' '헤드 출처' 'PR 메타 헤드' 'PR ref 헤드'; do
         [ "$rp_f" != '베이스 sha' ] || [ -n "$rp_seg" ] || continue
         gate_field_of_into __grr_fv "$rp_f" "$@"
         if [ -n "$__grr_fv" ]; then
@@ -45669,7 +45754,8 @@ gate_record_row() {
         local rp_rc=0
         gate_review_pr_plan "$alias" "$seg" "$st" "$wt" || rp_rc=$?
         [ "$rp_rc" = 0 ] || return "$rp_rc"
-        set -- "$@" "종류=리뷰전용" "고정 헤드=$GATE_RP_HEAD" "베이스 sha=$GATE_RP_BASE"
+        set -- "$@" "종류=리뷰전용" "고정 헤드=$GATE_RP_HEAD" "베이스 sha=$GATE_RP_BASE" \
+          "헤드 출처=$GATE_RP_SRC" "PR 메타 헤드=$GATE_RP_META" "PR ref 헤드=$GATE_RP_REF"
         [ -n "$(gate_field_of '선행' "$@")" ] || set -- "$@" "선행=없음"
       elif gate_reviewer_run && gate_review_pr_row "$seg" >/dev/null && ! gate_segment_review_only "$seg"; then
         # A `park` is the one other first row: a segment whose fetch, worktree
@@ -59163,7 +59249,7 @@ gate_review_post_preconditions() {
     GATE_RVP_ACCOUNT=$(gate_review_post_field '계정')
     rh=""
   fi
-  crow=$(gate_segment_last_cycle_row "$seg")
+  crow=$(gate_segment_review_cycle_row "$seg")
   [ -n "$crow" ] || { warn "세그먼트 ${seg} 에 리뷰 cycle 행이 없습니다 — 게시할 리뷰가 없습니다"; return "$GATE_EXIT_RULE"; }
   [ -n "$rh" ] || rh=$(gate_row_field "$crow" '리뷰 HEAD')
   if [ -z "$rh" ] || [ "$(gate_row_field "$crow" '리뷰 HEAD')" != "$rh" ]; then
@@ -59223,6 +59309,33 @@ gate_review_post_kind() {
   elif [ "$((GATE_RVP_P0 + GATE_RVP_P1))" -gt 0 ]; then ev=REQUEST_CHANGES
   else ev=APPROVE; fi
   if [ "$GATE_RVP_MODE" = "직접" ]; then printf '%s' "$ev"; else printf '제안:%s' "$ev"; fi
+}
+
+gate_review_head_mismatch() {
+  # gate_review_head_mismatch <segment> <current head> — the refusal of a
+  # review-only segment's post whose pull request head is no longer the pinned
+  # head: writes one `리뷰 헤드 어긋남` row and exits 3. `회차` is the number of
+  # the segment's planning rows; the first pin reads `처분=재리뷰` and a later
+  # one `park`. `원인` is `리뷰 중 움직임` when the last planning row's
+  # `PR 메타 헤드` is its `고정 헤드` — the pin was the head when it was taken —
+  # and `처음부터 낡음` otherwise, a row written before that field existed
+  # included. A row about the same pin already standing last is not written
+  # again, so a call repeated across shifts answers the same. A forecast
+  # (`plan`) writes nothing.
+  local seg="$1" cur="$2" head="$GATE_RVP_HEAD" plans n last meta cause disp prev
+  plans=$(gate_segment_review_plan_rows "$seg")
+  n=$(printf '%s' "$plans" | gate_count); n=${n:-0}
+  last=$(printf '%s\n' "$plans" | awk 'NF { l = $0 } END { print l }')
+  meta=$(gate_row_field "$last" 'PR 메타 헤드')
+  if [ -n "$meta" ] && [ "$meta" = "$(gate_row_field "$last" '고정 헤드')" ]; then cause='리뷰 중 움직임'; else cause='처음부터 낡음'; fi
+  if [ "$n" -le 1 ]; then disp='재리뷰'; else disp='park'; fi
+  prev=$( { gate_rows '리뷰 헤드 어긋남' || true; } | gate_rows_field_eq '세그먼트' "$seg" | tail -1)
+  if [ "${verb:-}" != plan ] && { [ -z "$prev" ] || [ "$(gate_row_field "$prev" '고정 헤드')" != "$head" ]; }; then
+    gate_append '리뷰 헤드 어긋남' "세그먼트=$seg" "PR=$GATE_RVP_PR" "고정 헤드=$head" "현재 헤드=$cur" \
+      "원인=$cause" "회차=$n" "처분=$disp" "관측=$(now_iso)"
+  fi
+  warn "PR ${GATE_RVP_PR} 의 현재 헤드 ${cur} 가 리뷰한 고정 헤드 ${head} 와 다릅니다(${cause}) — 게시하지 않습니다. 처분=${disp}"
+  exit "$GATE_EXIT_RULE"
 }
 
 gate_check_review_post() {
@@ -59302,6 +59415,15 @@ gate_check_review_post() {
   if [ -n "$landed" ]; then
     warn "세그먼트 ${seg} 의 마지막 게시는 GitHub 가 받았으나 리뷰 id 를 읽지 못했고, 고정 헤드에서 계정 ${login} 의 리뷰를 찾지 못했습니다 — 다시 게시하지 않습니다 (정지 자리 「게시 대조」)"
     exit "$GATE_EXIT_RULE"
+  fi
+  # A NEW POST OF A REVIEW-ONLY SEGMENT STANDS ONLY ON THE HEAD IT REVIEWED.
+  # The re-read branches above go first: a review an earlier attempt may have
+  # posted is found and compared whatever the head did since. Here, with a
+  # fresh POST next, a head other than the pin is refused before the held
+  # review check, so the refusal always leaves its row. A clause settlement is
+  # this run's own record and posts as before.
+  if [ -z "$GATE_REVIEW_CLAUSE" ] && [ "$cur" != "$GATE_RVP_HEAD" ]; then
+    gate_review_head_mismatch "$seg" "$cur"
   fi
   lastc=$(printf '%s' "$revs" | jq -r --arg u "$login" \
     '[.[] | select(.user.login == $u and .state == "PENDING")] | length' 2>/dev/null || echo x)
