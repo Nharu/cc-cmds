@@ -36647,7 +36647,9 @@ gate_ci_next() {
   # label-only failure left after that round reads L5m. So does one left after
   # the round a person's `재시도` to a label park opened, even where that park
   # stood on a label row of H (`라벨요청실패`): the round covers that row
-  # (`gate_ci_label_row_live`), so the label act parks again and the person
+  # (`gate_ci_label_row_live`), and so does a person's round that continues
+  # that answer's chain after the round closed `실패` and the rerun act
+  # parked, so the label act parks again and the person
   # gets the new question rather than a CI fix. The early rerun E and
   # the fix layer's M3a read the same predicate (`gate_ci_ack_failure`), so
   # neither a review still running nor a review that asked for a fix judges
