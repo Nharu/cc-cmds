@@ -9,9 +9,10 @@ on:
   push:
     branches:
       - master
-  # The release workflow dispatches this on master after its push, because a
-  # push made with GITHUB_TOKEN starts no run: without it the release commit
-  # would carry no lint run at all. ci-duration.sh judges increments on
+  # For a run started by hand. The release commit needs no dispatch: the
+  # release workflow pushes with a deploy key, and that push starts the master
+  # push run above, so the release commit's lint run is a master push run and
+  # enters ci-duration.sh's baseline window. ci-duration.sh judges increments on
   # pull_request runs and takes its baseline window from master push runs only,
   # so a dispatched run neither fails on duration nor enters the window.
   workflow_dispatch:
