@@ -5264,6 +5264,8 @@ gate_park_repair_line() {
     # repository and of GitHub, and a `사전 인가` row would only hide it.
     재실행배포트리거/*)
       msg="repair: a rerun of this run may start a deploy (a deploy-trigger identifier, a base-branch workflow triggered by workflow_run/check_suite/check_run/status, or an environment or reusable workflow in the run's file) — a person reruns it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next rerun act records it as this head's round — or a new commit moves the head" ;;
+    재실행대상미상/no-fail)
+      msg="repair: an answer asked for this head's whole failing run again, but the pull request shows no failing check now, so nothing was rerun and the answer is spent — a person reads the checks screen on GitHub: once the poller records a pass on this head the segment moves on, unless a label round of this head is still open, where the label act asks again; otherwise move the head with a new commit or put the segment down" ;;
     재실행대상미상/*)
       msg="repair: the failing run could not be proved to be this pull request's own run at this head (or reading it failed) — a person checks the run on GitHub, reruns it there and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next rerun act records it as this head's round — or a new commit moves the head" ;;
     재실행요청실패/open)
@@ -5274,17 +5276,17 @@ gate_park_repair_line() {
     # is the kickoff's `라벨 인정` row and the slice's field, and what a label
     # event wakes is a fact of the repository.
     라벨인정없음/*)
-      msg="repair: the failing check has a \`라벨 인정\` row but the segment's slice does not name it in its \`라벨 인정\` field (or the run has no slicing section) — a person decides whether this change was meant to move that check's surface, and labels the pull request or fixes the change" ;;
+      msg="repair: the failing check has a \`라벨 인정\` row but the segment's slice does not name it in its \`라벨 인정\` field (or the run has no slicing section) — a person decides whether this change was meant to move that check's surface, and labels the pull request or fixes the change — or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨새실행없음/*)
-      msg="repair: the failing check's workflow does not start on a \`labeled\` event (or its trigger could not be read), so a label would start no new run — a person labels and reruns it on GitHub, or the target's workflow is changed to run on labeled events first" ;;
+      msg="repair: the failing check's workflow does not start on a \`labeled\` event (or its trigger could not be read), so a label would start no new run — a person labels and reruns it on GitHub, or the target's workflow is changed to run on labeled events first — or a person labels it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨배포트리거/*)
-      msg="repair: a label on this pull request may wake a workflow that deploys (a deploy-trigger identifier, a workflow file with an environment or a reusable workflow that a label event starts, or a base-branch workflow triggered by workflow_run/check_suite/check_run/status) — a person labels it on GitHub" ;;
+      msg="repair: a label on this pull request may wake a workflow that deploys (a deploy-trigger identifier, a workflow file with an environment or a reusable workflow that a label event starts, or a base-branch workflow triggered by workflow_run/check_suite/check_run/status) — a person labels it on GitHub, or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨이미있음/*)
-      msg="repair: the acknowledged label is already on the pull request and the check still fails, so labelling again starts nothing — a person reads the check's output; the failure is not the one the label answers" ;;
+      msg="repair: the acknowledged label is already on the pull request and the check still fails, so labelling again starts nothing — a person reads the check's output; the failure is not the one the label answers — or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨요청실패/open)
-      msg="repair: a label of this head was requested and its closing row never came — check the pull request's labels and that check's runs on GitHub, then move the head with a new commit or put the segment down; the gate does not close the request row without a person" ;;
+      msg="repair: a label of this head was requested and its closing row never came — check the pull request's labels and that check's runs on GitHub, then move the head with a new commit or put the segment down, or answer the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run; the gate does not close the request row without a person" ;;
     라벨요청실패/*)
-      msg="repair: the label POST or the check-screen confirmation failed and the gate does not label again — a person checks whether the label is on the pull request and whether the check ran again; once the new run passes, the poller records the pass on this round and the segment moves on" ;;
+      msg="repair: the label POST or the check-screen confirmation failed and the gate does not label again — a person checks whether the label is on the pull request and whether the check ran again; once the new run passes, the poller records the pass on this round and the segment moves on — or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     *) return 0 ;;
   esac
   # A ROW THAT CANNOT NAME THE ACT WORD FOR WORD IS NOT PRINTED. An argument
@@ -32893,7 +32895,7 @@ gate_shift_halt_site_table() {
 적용 전제 거부|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|사람이 적용 전제를 갖춘 뒤, 다음 교대가 이 세그먼트의 적용을 다시 시도한다
 병합 거절|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|다음 교대가 거절 원인을 다시 읽고 이 세그먼트의 병합을 다시 시도한다. 이 기록에 「실패 수용 후 머지」 가 있으면 병합 대신 이 세그먼트의 「다음」 을 다시 읽어 실패한 체크가 속한 워크플로 실행 전체를 새로 돌리는 회차를 열고(CI 시간이 한 번 더 든다), 그 회차의 결과로 판정한다
 push원격불일치|없음|원격 가지가 왜 어긋났고 어느 쪽을 남길지는 원격을 본 사람만 안다|사람이 원격 가지를 맞춘 뒤, 다음 교대가 이 세그먼트의 push 를 다시 시도한다
-도달 거부|없음|그 행위가 닿는 곳에 이 런이 닿아도 되는지는 사람만 정한다|막힌 행위가 CI 재실행이면, 사람이 GitHub 에서 실패한 실행을 다시 돌려 그 결과가 나온 뒤(또는 지금 실패를 그대로 이 head 의 재실행 결과로 받기로 하고) 고른다 — 다음 교대의 재실행 행위가 이 답을 이 head 의 재실행 회차로 기록하고 게이트는 재실행을 내지 않는다. 다른 행위는 다음 교대가 한 번 더 내고, 게이트가 같은 판정을 내리면 다시 park 되어 이 자리에 다시 선다
+도달 거부|없음|그 행위가 닿는 곳에 이 런이 닿아도 되는지는 사람만 정한다|막힌 행위가 CI 재실행이면, 사람이 GitHub 에서 실패한 실행을 다시 돌려 그 결과가 나온 뒤(또는 지금 실패를 그대로 이 head 의 재실행 결과로 받기로 하고) 고른다 — 다음 교대의 재실행 행위가 이 답을 이 head 의 재실행 회차로 기록하고 게이트는 재실행을 내지 않는다. 막힌 행위가 라벨 인정이면, 다음 교대가 이 head 의 실패한 워크플로 실행 전체를 다시 돌리는 회차를 열고(CI 시간이 한 번 더 든다) 그 결과로 다시 판정한다 — 라벨이 있어야 통과하는 체크면 GitHub 에서 라벨을 붙인 뒤 고른다 — 그 회차를 보낼 수 없으면 재실행 판정으로 다시 이 자리에 선다. 다른 행위는 다음 교대가 한 번 더 내고, 게이트가 같은 판정을 내리면 다시 park 되어 이 자리에 다시 선다
 베이스 해소 한도|없음|어느 베이스 위에 다시 쌓을지는 사람만 정한다|사람이 베이스를 정해 이 세그먼트의 가지에 해소를 올린 뒤, 다음 교대가 그 해소를 리뷰에 보낸다 — 코드 충돌 수는 세그먼트마다 쌓이므로 교대의 해소 파견은 다시 열리지 않는다
 워크트리 기록 없음|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|다음 교대가 세그먼트 행의 워크트리를 다시 읽고 이 세그먼트를 다시 시도한다
 종료 조건 11 판독 불가|없음|리뷰가 덮지 않은 이 머지를 그대로 받아들일지는 사람만 정한다|사람이 워크트리를 머지 앞 가지 끝으로 되돌리거나 지워진 워크트리를 되살린 뒤, 다음 교대가 가지 끝을 다시 읽고 종료 조건 11 판정을 다시 시도한다
@@ -32983,7 +32985,7 @@ gate_shift_halt_risk_table() {
 병합 거절|실패 수용 후 머지|실패한 체크가 가리키는 결함이 베이스에 들어갈 수 있고, 수용한 뒤 head 가 움직이거나 수용하지 않은 체크가 실패하면 머지는 다시 거절됩니다
 push원격불일치|재시도|사람이 원격 가지를 맞추기 전에 고르면 같은 불일치로 push 가 다시 막히고, 잘못 맞추면 원격의 커밋을 잃을 수 있습니다
 push원격불일치|세그먼트 park|이 세그먼트의 변경이 원격에 올라가지 않은 채 이번 런에서 빠지고, 이 세그먼트에 기대는 세그먼트도 함께 빠집니다
-도달 거부|재시도|게이트가 같은 판정을 내리면 다시 park 되어 이 자리에 다시 서고, CI 재실행을 받아들인 경우에는 지금 실패가 이 head 의 재실행 결과로 굳습니다
+도달 거부|재시도|게이트가 같은 판정을 내리면 다시 park 되어 이 자리에 다시 서고, CI 재실행을 받아들인 경우에는 지금 실패가 이 head 의 재실행 결과로 굳습니다. 라벨 인정이 막힌 경우에는 실행 전체를 다시 돌리는 회차 하나만큼 CI 시간이 들고, 라벨이 있어야 통과하는 체크는 그 회차만으로 통과하지 않아 라벨 없이는 이 자리에 다시 섭니다
 도달 거부|세그먼트 park|막힌 행위가 이번 런에서 실행되지 않고 이 세그먼트와 기대는 세그먼트가 빠집니다
 베이스 해소 한도|재시도|사람이 해소를 올리기 전에 고르면 리뷰할 해소가 없어 같은 자리에 다시 섭니다
 베이스 해소 한도|세그먼트 park|이 세그먼트가 베이스와 충돌한 채 이번 런에서 빠지고, 다음 런에서 해소부터 다시 해야 합니다
@@ -36297,22 +36299,130 @@ gate_ci_wait_capped() {
 }
 
 gate_ci_ack_failure() {
-  # gate_ci_ack_failure <segment> <V row> — true when one element of V's
-  # `실패 체크`, split on ", " as the poller joins them, is exactly the `체크` of a
-  # `라벨 인정` row of the segment's target. The target is the slice alias, else
-  # the segment's target alias. L5m, M3a and E read this one predicate, so the
-  # three never judge one failure two ways. Whether the pair already carries a
-  # label row is the caller's to read.
-  local seg=$1 v=$2 al acks
+  # gate_ci_ack_failure <segment> <V row> <u> — true when the failure is the
+  # label path's before a rerun's: one element of V's `실패 체크`, split on ", "
+  # as the poller joins them, is exactly the `체크` of a `라벨 인정` row of the
+  # segment's target, and either every element is such a check or <u>, the
+  # head's rerun rounds, has reached `CI_RERUN_CAP`. A failure that mixes an
+  # acknowledged check with others is rerun first while the budget lasts: a
+  # label answers only its own check, and the rerun's result says whether the
+  # others were transient. The target is the slice alias, else the segment's
+  # target alias. L5m, M3a and E read this one predicate, so the three never
+  # judge one failure two ways. Whether the pair already carries a live label
+  # row is the caller's to read (`gate_ci_label_row_live`).
+  local seg=$1 v=$2 u=${3:-0} al acks spent=0
+  case "$u" in ''|*[!0-9]*) u=0 ;; esac
+  [ "$u" -lt "$CI_RERUN_CAP" ] || spent=1
   al=$(gate_slice_alias "$seg" 2>/dev/null) || al=""
   [ -n "$al" ] || al=$(gate_segment_target_alias "$seg")
   [ -n "$al" ] || return 1
   acks=$(manifest_label_ack_checks "$al" 2>/dev/null || true)
   [ -n "$acks" ] || return 1
-  gate_row_field "$v" '실패 체크' | GATE_CIN_ACKS="$acks" awk '
-    BEGIN { n = split(ENVIRON["GATE_CIN_ACKS"], w, "\n"); for (i = 1; i <= n; i++) if (w[i] != "") ack[w[i]] = 1 }
-    { m = split($0, e, /, /); for (j = 1; j <= m; j++) if (e[j] in ack) hit = 1 }
-    END { exit hit ? 0 : 1 }'
+  gate_row_field "$v" '실패 체크' | GATE_CIN_ACKS="$acks" awk -v spent="$spent" '
+    BEGIN { n = split(ENVIRON["GATE_CIN_ACKS"], w, "\n"); for (i = 1; i <= n; i++) if (w[i] != "") ack[w[i]] = 1; all = 1 }
+    { m = split($0, e, /, /); for (j = 1; j <= m; j++) { if (e[j] == "") continue; if (e[j] in ack) hit = 1; else all = 0 } }
+    END { exit (hit && (all || spent == 1)) ? 0 : 1 }'
+}
+
+gate_ci_label_row_live() {
+  # gate_ci_label_row_live <segment> <head sha> — true when (segment, head)
+  # carries a `처분=라벨` row that no later rerun round opened by a person's
+  # `재시도` to a label act's reach park covers. Such a round is the head's
+  # highest `회차` R whose `처분=재실행` rows, none with `실행 주체=사람`,
+  # include one at `상태=수락` and one with `근거=중단 답 줄 <n>`, where line <n> is a `중단 답`
+  # row whose record's cone row (`gate_shift_halt_row_of`) stands at
+  # `자리=도달 거부` — the third answer `gate_ci_answer_rerun` reads — or a
+  # person's round on that answer's chain (below). A label
+  # row is live when its `회차` is above R, or, with no such round, whatever its
+  # `회차`. Rounds of both kinds share one numbering (`cc_ci_round`), so a label
+  # round below R came before the round the answer opened.
+  #
+  # THE LABEL ROW STOPS THE LABEL PATH UNTIL A PERSON'S ANSWER REOPENS IT. Every
+  # `라벨요청실패` park stands on a label row of its head, so reading any label
+  # row (`cc_ci_round`'s `lab`) would send a label-only failure after the round
+  # the answer opened to a CI fix rather than to the new question the answer
+  # asked for. A rerun round with no such answer covers nothing: a label already
+  # given whose check still fails after a rerun is the change's to fix.
+  #
+  # THE ANSWER IS READ OFF ANY ROW OF THE ROUND. A round held for confirmation
+  # carries `근거` on its request and hold rows, while the row its recheck
+  # closes it with does not, so the round counts when one of its `처분=재실행`
+  # rows carries the answer and one of them reads `상태=수락`.
+  #
+  # A PERSON'S ROUND ON THAT ANSWER'S CHAIN COVERS TOO. When the round the
+  # answer opened closes `실패`, the rerun act parks, and a person who reran the
+  # run on GitHub answers that park with `재시도`, the act records a person's
+  # round (`실행 주체=사람`) instead of a second gate round. That round counts
+  # as opened when an answer-opened round k0 stands below it, its own answer's
+  # line stands below the answer line of k0, and no `처분=라벨` row has a
+  # `회차` between the two: it continues the chain the label park's answer
+  # started, so a label-only failure after it reads L5m and gets the new
+  # question. A person's round with no such round below it covers nothing, as
+  # a gate round with no answer covers nothing.
+  local seg="$1" sha="$2" r k bas ln aw cone top=0 hit='' opened=' ' acc=' '
+  local ola='' hum='' lrs=' ' e o k0 l
+  [ -n "$seg" ] && [ -n "$sha" ] && [ -f "$LEDGER" ] || return 1
+  local rows
+  rows=$( { gate_rows 'CI 처분' || true; } | gate_rows_field_eq '세그먼트' "$seg" \
+    | gate_rows_field_eq 'head sha' "$sha")
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    k=$(gate_row_field "$r" '회차')
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    case "$(gate_row_field "$r" '처분')" in
+      라벨) lrs="$lrs$k "; continue ;;
+      재실행) ;;
+      *) continue ;;
+    esac
+    ln=''
+    bas=$(gate_row_field "$r" '근거')
+    case "$bas" in '중단 답 줄 '*) ln=${bas#중단 답 줄 } ;; esac
+    case "$ln" in *[!0-9]*) ln='' ;; esac
+    if [ "$(gate_row_field "$r" '실행 주체')" = "사람" ]; then
+      [ "$(gate_row_field "$r" '상태')" = "수락" ] && [ -n "$ln" ] && hum="$hum$k:$ln "
+      continue
+    fi
+    [ "$(gate_row_field "$r" '상태')" = "수락" ] && acc="$acc$k "
+    case "$opened" in *" $k "*) continue ;; esac
+    [ -n "$ln" ] || continue
+    aw=$(sed -n "${ln}p" "$LEDGER" 2>/dev/null)
+    case "$aw" in '- `중단 답` '*) ;; *) continue ;; esac
+    cone=$(gate_shift_halt_row_of "$(gate_row_field "$aw" '중단 기록')")
+    [ -n "$cone" ] || continue
+    [ "$(gate_row_field "${cone#*:}" '자리')" = "도달 거부" ] || continue
+    opened="$opened$k "; ola="$ola$k:$ln "
+  done <<EOF
+$rows
+EOF
+  for e in $hum; do
+    k=${e%%:*}; ln=${e#*:}
+    for o in $ola; do
+      k0=${o%%:*}
+      [ "$k0" -lt "$k" ] && [ "${o#*:}" -lt "$ln" ] || continue
+      hit=''
+      for l in $lrs; do
+        [ "$l" -gt "$k0" ] && [ "$l" -lt "$k" ] && { hit=1; break; }
+      done
+      [ -n "$hit" ] && continue
+      opened="$opened$k "; acc="$acc$k "
+      break
+    done
+  done
+  hit=''
+  for k in $opened; do
+    case "$acc" in *" $k "*) [ "$k" -gt "$top" ] && top=$k ;; esac
+  done
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    [ "$(gate_row_field "$r" '처분')" = "라벨" ] || continue
+    k=$(gate_row_field "$r" '회차')
+    if [ "$top" -eq 0 ]; then hit=1; break; fi
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    [ "$k" -gt "$top" ] && { hit=1; break; }
+  done <<EOF
+$rows
+EOF
+  [ -n "$hit" ]
 }
 
 gate_ci_fix_next() {
@@ -36325,9 +36435,11 @@ gate_ci_fix_next() {
   #   M2  no V, V = 대기, V = 실패 with 진행 중 > 0, V = 판정 불가,
   #       or V = 미등록 not past the grace                         CI 대기
   #   M3  V = 통과, or round 0's 미등록 past the grace               수정
-  #   M3a settled, (segment, H) has no 처분=라벨 row, and one of V's
+  #   M3a settled, (segment, H) has no live 처분=라벨 row
+  #       (`gate_ci_label_row_live`), one of V's
   #       `실패 체크` is the `체크` of a `라벨 인정` row of the
-  #       segment's target                                       수정
+  #       segment's target, and every failing check is one or
+  #       u ≥ CI_RERUN_CAP (`gate_ci_ack_failure`)               수정
   #   M4  settled, u < CI_RERUN_CAP (after an accepted label round) 수정
   #   M5  settled, a = 수락, the round's request saw the base fail  수정
   #   M6  otherwise (settled, a = 수락)                            CI 합류 수정
@@ -36344,12 +36456,12 @@ gate_ci_fix_next() {
   # on the new head once the review lets a merge through. A failed or open
   # label round already reads `수정` at M1. A tip that does not resolve leaves
   # `수정`.
-  local seg=$1 wt h rd u a g base lab v vst vpend
+  local seg=$1 wt h rd u a g base v vst vpend
   wt=$(gate_segment_worktree "$seg")
   h=$(gate_worktree_tip "$wt") || { printf '수정'; return 0; }
   rd=$(cc_ci_round "$LEDGER" "$seg" "$h")
   u=$(cc_ci_round_get "$rd" u); a=$(cc_ci_round_get "$rd" a); g=$(cc_ci_round_get "$rd" g)
-  base=$(cc_ci_round_get "$rd" base); lab=$(cc_ci_round_get "$rd" lab)
+  base=$(cc_ci_round_get "$rd" base)
   case "$a" in 열림|실패|없음|'') printf '수정'; return 0 ;; esac
   v=$(gate_ci_verdict_row "$seg" "$h" "${g:-0}")
   vst=""; vpend=0
@@ -36365,7 +36477,7 @@ gate_ci_fix_next() {
     if gate_ci_wait_capped "$seg" "$h" "${g:-0}"; then printf 'CI 대기 한도'; else printf 'CI 대기'; fi
     return 0
   fi
-  if [ "$lab" != "1" ] && gate_ci_ack_failure "$seg" "$v"; then
+  if ! gate_ci_label_row_live "$seg" "$h" && gate_ci_ack_failure "$seg" "$v" "${u:-0}"; then
     printf '수정'; return 0
   fi
   [ "${u:-0}" -lt "$CI_RERUN_CAP" ] && { printf '수정'; return 0; }
@@ -36377,17 +36489,19 @@ gate_ci_early() {
   # gate_ci_early <segment> — E, the early rerun predicate: a CI join target
   # neither `머지됨` nor `park`, a live stage on it that is a review, its tip
   # resolves, no round of either kind on that head (max = 0), round 0's V a
-  # settled failure none of whose `실패 체크` a `라벨 인정` row of the target
-  # names, and no rerun `도달 park` row below the head's first `checks` row.
+  # settled failure that is not the label path's first (`gate_ci_ack_failure`
+  # with u = 0: not every `실패 체크` is one a `라벨 인정` row of the target
+  # names), and no rerun `도달 park` row below the head's first `checks` row.
   # While a review runs, the rerun goes out now rather than after it. A live
   # implement or lead fix is about to make a new head, so rerunning the old one
   # buys nothing.
   #
   # NO ROUND, NOT NO RERUN. A label round raises g and max and never u, so
   # reading u = 0 here would read round 0's superseded V after an accepted
-  # label and spend the one rerun a later failure was meant to keep. AN
-  # ACKNOWLEDGED CHECK'S FAILURE IS THE LABEL PATH'S: L5m and M3a read the same
+  # label and spend the one rerun a later failure was meant to keep. A FAILURE
+  # OF ACKNOWLEDGED CHECKS ALONE IS THE LABEL PATH'S: L5m and M3a read the same
   # `gate_ci_ack_failure`, and a rerun here would only spend that rerun first.
+  # One that mixes in other checks is rerun first, here as at L6.
   #
   # THE PARK CLAUSE IS WHAT ENDS IT. A rerun act that parks does so before its
   # `요청` row, so u stays 0; without the clause E would stay true and the same
@@ -36408,7 +36522,7 @@ gate_ci_early() {
   v=$(gate_ci_verdict_row "$seg" "$h" 0)
   [ "$(gate_row_field "$v" '상태')" = "실패" ] || return 1
   case "$(gate_row_field "$v" '진행 중')" in ''|0) : ;; *) return 1 ;; esac
-  if gate_ci_ack_failure "$seg" "$v"; then return 1; fi
+  if gate_ci_ack_failure "$seg" "$v" 0; then return 1; fi
   if cc_ci_rerun_parked "$LEDGER" "$seg" "$h"; then return 1; fi
   return 0
 }
@@ -36548,6 +36662,10 @@ gate_ci_next() {
   #   B   the base overlay changes the value                     that value
   #   L1  a = 열림, top round's 처분 재실행                          CI 재실행
   #       — a held round (hold = 1) before its recheck time      CI 대기
+  #   L1r a = 열림, top round's 처분 라벨, and an answer opens a
+  #       whole-run rerun of H (`gate_ci_answer_rerun`)          CI 재실행
+  #       — V = 대기, or V = 실패 with 진행 중 > 0                 CI 대기
+  #         (CI 대기 한도 past a CI join target's wait cap)
   #   L1l a = 열림, top round's 처분 라벨                            CI 라벨 인정
   #   L2  g = 0, and no V or V ∈ {통과, 미등록, 판정 불가}           the table's
   #       — on a CI join target: g = 0, and V = 통과 or 미등록
@@ -36561,13 +36679,15 @@ gate_ci_next() {
   #   L5  g ≥ 1, V = 통과                                         the table's
   #   L5a settled, and a person accepted every check V names as
   #       failing at H (`gate_ci_failure_accepted`)               the table's
-  #   L5l settled, top round's 처분 라벨 and a = 실패                CI 라벨 인정
-  #   L5m settled, (segment, H) has no 처분=라벨 row, and one of V's
-  #       `실패 체크` is the `체크` of a `라벨 인정` row of the
-  #       segment's target                                       CI 라벨 인정
   #   L6r settled, an answer opens a whole-run rerun of H that has
   #       not ended yet (`gate_ci_answer_rerun`) — one answer is
   #       one round, and a person's takes no budget               CI 재실행
+  #   L5l settled, top round's 처분 라벨 and a = 실패                CI 라벨 인정
+  #   L5m settled, (segment, H) has no live 처분=라벨 row
+  #       (`gate_ci_label_row_live`), one of V's
+  #       `실패 체크` is the `체크` of a `라벨 인정` row of the
+  #       segment's target, and every failing check is one or
+  #       u ≥ CI_RERUN_CAP (`gate_ci_ack_failure`)               CI 라벨 인정
   #   L6  settled, u < CI_RERUN_CAP                               CI 재실행
   #   L6b settled, a = 실패, top round's 처분 재실행                  CI 재실행
   #   LM  a CI join target with a fresh reading of its base branch
@@ -36595,13 +36715,26 @@ gate_ci_next() {
   # which parks it again instead of spending the fix budget on an API failure.
   # L1l is L1 for a label round. L5l stands after L5 and not at L1, so that a
   # person who fixes the change after a failed label round has the pass taken
-  # by L2 or L5 rather than having the head held for good. L5m stands ahead of
-  # L6 and so takes a failure of an acknowledged check before a rerun can, at
-  # the cost that a transient failure of that check gets the label rather than
-  # its rerun. The early rerun E and the fix layer's M3a read the same
-  # predicate (`gate_ci_ack_failure`), so neither a review still running nor a
-  # review that asked for a fix reruns that failure first or hands it to the
-  # implement stage. A worktree whose tip does not resolve leaves the base overlay's
+  # by L2 or L5 rather than having the head held for good. A PERSON'S ANSWER
+  # GOES BEFORE THE LABEL ROWS: L6r stands ahead of L5l and L5m, and L1r ahead
+  # of L1l, because a person's `재시도` to a label act's reach park asks for the
+  # whole failing run again — the gate cannot put on the label the park refused
+  # — and the label rows would only send the same label act to the same park.
+  # An answer is spent by the round it opens, so past that round the order
+  # below reads as it did. L5m stands ahead of L6 and so takes a failure of
+  # acknowledged checks alone before a rerun can, at the cost that a transient
+  # failure of such a check gets the label rather than its rerun; a failure
+  # that mixes in other checks is rerun first while u < CI_RERUN_CAP, and a
+  # label-only failure left after that round reads L5m. So does one left after
+  # the round a person's `재시도` to a label park opened, even where that park
+  # stood on a label row of H (`라벨요청실패`): the round covers that row
+  # (`gate_ci_label_row_live`), and so does a person's round that continues
+  # that answer's chain after the round closed `실패` and the rerun act
+  # parked, so the label act parks again and the person
+  # gets the new question rather than a CI fix. The early rerun E and
+  # the fix layer's M3a read the same predicate (`gate_ci_ack_failure`), so
+  # neither a review still running nor a review that asked for a fix judges
+  # that failure another way. A worktree whose tip does not resolve leaves the base overlay's
   # value: the merge rule reads the same HEAD and refuses on its own.
   #
   # ON A CI JOIN TARGET NOTHING RECORDED IS A WAIT, NOT A PASS. The merge rule
@@ -36614,7 +36747,7 @@ gate_ci_next() {
   # `선머지` HAS NO REVIEW TO STAND BEFORE, so L0 is not read for it: a CI fix
   # of a merge-first head is reviewed after its merge, and the value goes on to
   # the base overlay and the rounds as the two merging values do.
-  local seg=$1 nx=$2 b wt h r rd u a g f fix base v vst vpend ad lab join=0
+  local seg=$1 nx=$2 b wt h r rd u a g f fix base v vst vpend ad join=0
   wt=$(gate_segment_worktree "$seg")
   h=$(gate_worktree_tip "$wt") || { gate_base_next "$seg" "$nx"; return 0; }
   if [ "$nx" != '선머지' ] && gate_ci_fix_after_last_cycle "$seg"; then
@@ -36629,9 +36762,21 @@ gate_ci_next() {
   rd=$(cc_ci_round "$LEDGER" "$seg" "$h")
   u=$(cc_ci_round_get "$rd" u); a=$(cc_ci_round_get "$rd" a); g=$(cc_ci_round_get "$rd" g)
   f=$(cc_ci_round_get "$rd" f); fix=$(cc_ci_round_get "$rd" fix); base=$(cc_ci_round_get "$rd" base)
-  ad=$(cc_ci_round_get "$rd" ad); lab=$(cc_ci_round_get "$rd" lab)
+  ad=$(cc_ci_round_get "$rd" ad)
   if [ "$a" = "열림" ]; then
-    if [ "$ad" = "라벨" ]; then printf 'CI 라벨 인정'
+    if [ "$ad" = "라벨" ] && [ -n "$(gate_ci_answer_rerun "$seg" "$h")" ]; then
+      # L1r waits while round g's checks are still running: the rerun act
+      # refuses that screen with no row, so the answer stays open and the same
+      # value would send the same act back on every reading.
+      v=$(gate_ci_verdict_row "$seg" "$h" "${g:-0}")
+      vst=$(gate_row_field "$v" '상태'); vpend=$(gate_row_field "$v" '진행 중')
+      case "$vpend" in ''|*[!0-9]*) vpend=0 ;; esac
+      if [ "$vst" = "대기" ] || { [ "$vst" = "실패" ] && [ "$vpend" -gt 0 ]; }; then
+        if gate_ci_join_target "$seg" && gate_ci_wait_capped "$seg" "$h" "${g:-0}"; then
+          printf 'CI 대기 한도'
+        else printf 'CI 대기'; fi
+      else printf 'CI 재실행'; fi
+    elif [ "$ad" = "라벨" ]; then printf 'CI 라벨 인정'
     elif [ "$ad" = "재실행" ] && [ "$(cc_ci_round_get "$rd" hold)" = "1" ] \
          && ! gate_ci_rerun_recheck_due "$(cc_ci_round_get "$rd" hobs)"; then printf 'CI 대기'
     else printf 'CI 재실행'; fi
@@ -36664,11 +36809,11 @@ gate_ci_next() {
   [ "$vst" = "통과" ] && { printf '%s' "$nx"; return 0; }
   # Only a settled failure is left: the poller writes no other value.
   gate_ci_failure_accepted "$seg" "$h" "$v" && { printf '%s' "$nx"; return 0; }
+  [ -n "$(gate_ci_answer_rerun "$seg" "$h")" ] && { printf 'CI 재실행'; return 0; }
   [ "$ad" = "라벨" ] && [ "$a" = "실패" ] && { printf 'CI 라벨 인정'; return 0; }
-  if [ "$lab" != "1" ] && gate_ci_ack_failure "$seg" "$v"; then
+  if ! gate_ci_label_row_live "$seg" "$h" && gate_ci_ack_failure "$seg" "$v" "${u:-0}"; then
     printf 'CI 라벨 인정'; return 0
   fi
-  [ -n "$(gate_ci_answer_rerun "$seg" "$h")" ] && { printf 'CI 재실행'; return 0; }
   [ "${u:-0}" -lt "$CI_RERUN_CAP" ] && { printf 'CI 재실행'; return 0; }
   [ "$a" = "실패" ] && [ "$ad" = "재실행" ] && { printf 'CI 재실행'; return 0; }
   local lm skip_base=0
@@ -55090,15 +55235,23 @@ gate_check_ci_rerun() {
   local pa=""
   [ "$nx" = "CI 재실행" ] && pa=$(gate_ci_rerun_person_answer "$seg" "$h")
   # AN ANSWER THAT OPENS A WHOLE-RUN ROUND IS READ NEXT (`gate_ci_answer_rerun`:
-  # a person's `실행 전체 다시 돌리기`, or a `재시도` to a merge refusal that
-  # offered `실패 수용 후 머지`). The gate sends that round itself, through every
+  # a person's `실행 전체 다시 돌리기`, a `재시도` to a merge refusal that
+  # offered `실패 수용 후 머지`, or a person's `재시도` to a label act's reach
+  # park). The gate sends that round itself, through every
   # check below, and each row the act ends on — the request and its closing
   # row, or the park — carries `근거=중단 답 줄 <n>`, so the answer opens one
   # round and no more. `GATE_CI_RERUN_OPENED` keeps the line for the park,
-  # which clears the verdict and its answer line.
+  # which clears the verdict and its answer line. A LATER ANSWER GOES FIRST: a
+  # person's `재시도` to this act's park that a round-opening answer below it in
+  # the ledger followed is a closed question — the person asked again on a
+  # later halt — so it neither records a person's round nor keeps the opened
+  # round from being sent or parked.
   GATE_CI_RERUN_OPENED=""
-  if [ -z "$pa" ] && [ "$nx" = "CI 재실행" ]; then
+  if [ "$nx" = "CI 재실행" ]; then
     GATE_CI_RERUN_OPENED=$(gate_ci_answer_rerun "$seg" "$h")
+    if [ -n "$pa" ] && [ -n "$GATE_CI_RERUN_OPENED" ]; then
+      if [ "$GATE_CI_RERUN_OPENED" -gt "$pa" ] 2>/dev/null; then pa=""; else GATE_CI_RERUN_OPENED=""; fi
+    fi
   fi
   # ITS OWN ROUNDS ONLY: a label round open or failed on the same head is the
   # label act's to park, never this act's.
@@ -55168,6 +55321,19 @@ EOF
   if [ -z "$basebr" ] || ! ( cd "$wt" && git cat-file -e "$basebr^{commit}" ) 2>/dev/null; then
     warn "the base branch's tip ${basebr:-(unknown)} is not a local object — fetch the base first"
     exit "$GATE_EXIT_RULE"
+  fi
+  # A ROUND AN ANSWER OPENED ENDS ON A ROW EVEN WITH NOTHING TO RERUN. The
+  # answer is spent only by a row, and the round it asked for may stand on a
+  # label round that only a person closes (`gate_ci_next`'s L1r), so a refusal
+  # with no row would send the same act back on every reading of `다음`. The
+  # park carries `근거=중단 답 줄 <n>` and hands the head back to a person. A
+  # screen still pending, or a run still in progress, is refused with no row as
+  # before: it settles on its own, into a failure this act reruns or into this
+  # park.
+  if [ -z "$fails" ] && [ -n "${GATE_CI_RERUN_OPENED:-}" ] && [ -z "$pa" ]; then
+    gate_ci_rerun_park '재실행대상미상' "실패 체크 없음 (PR $pnum)"
+    GATE_PARK_CAUSE='no-fail'; export GATE_PARK_CAUSE
+    return 0
   fi
   if [ -z "$fails" ]; then
     warn "PR $pnum shows no failing check now — nothing to rerun"
@@ -55465,7 +55631,9 @@ gate_ci_rerun_person_answer() {
   #      `cc_ci_rerun_parked` ties a park to its head by, over a wider set of
   #      cells, so an answer to an older head's halt is not this head's round;
   #   5. no `CI 처분` row carries `근거=중단 답 줄 <its line>` — one answer is
-  #      one round.
+  #      one round — and no `CI 처분` row or shift reach park row carries
+  #      `근거=중단 답 줄 <n>` with <n> below it in the ledger: an answer the
+  #      gate already acted on closes every earlier answer of the segment.
   #
   # THE ANSWER SAYS A PERSON TOOK THE ROUND — they reran the failing run on
   # GitHub, or took the result on the screen as the rerun's — never that the
@@ -55486,17 +55654,28 @@ gate_ci_rerun_person_answer() {
     /^- `blocked` / {
       if (val("세그먼트") != seg || val("사유") != "도달 park") next
       st = val("스테이지"); if (st != "" && st != "-") next
-      print "P " NR " " val("도달 판정"); next
+      print "P " NR " " val("도달 판정")
+      b = val("근거"); if (index(b, pfx) == 1) { split(substr(b, length(pfx) + 1), w, " "); print "M " w[1] }
+      next
     }
-    /^- `CI 처분` / { b = val("근거"); if (index(b, pfx) == 1) print "U " substr(b, length(pfx) + 1); next }
+    /^- `CI 처분` / {
+      b = val("근거")
+      if (index(b, pfx) == 1) {
+        print "U " substr(b, length(pfx) + 1)
+        if (val("세그먼트") == seg) { split(substr(b, length(pfx) + 1), w, " "); print "M " w[1] }
+      }
+      next
+    }
     END { print "F " (fc + 0) }
   ' "$LEDGER" 2>/dev/null) || return 0
+  local top=0
   while read -r tag a b; do
     case "$tag" in
       F) fc=$a ;;
       P) parks="$parks$a $b
 " ;;
       U) used="$used$a " ;;
+      M) case "$a" in ''|*[!0-9]*) ;; *) [ "$a" -gt "$top" ] && top=$a ;; esac ;;
     esac
   done <<EOF
 $r
@@ -55508,6 +55687,7 @@ EOF
     [ "$(gate_row_field "$row" '선택지')" = "재시도" ] || continue
     [ "$(gate_row_field "$row" '답한 주체')" = "사람" ] || continue
     case "$used" in *" $ln "*) continue ;; esac
+    [ "$ln" -lt "$top" ] && continue
     rec=$(gate_row_field "$row" '중단 기록')
     cone=$(gate_shift_halt_row_of "$rec")
     [ -n "$cone" ] || continue
@@ -55687,7 +55867,7 @@ gate_ci_answer_rerun() {
   # gate_ci_answer_rerun <segment> <head sha> — the ledger line of the last
   # `중단 답` row of the segment that opens a whole-run rerun round of the head
   # and whose act has not ended yet (`gate_ci_answer_rerun_used`), or nothing.
-  # Two answers open one:
+  # Three answers open one:
   #   1. `선택지=실행 전체 다시 돌리기` routed `CI-전체재실행`, to a record whose
   #      `**CI 수정 head**` is <head>;
   #   2. `선택지=재시도` to a shift record written at `자리=병합 거절` that offers
@@ -55696,11 +55876,21 @@ gate_ci_answer_rerun() {
   #      (segment, head) — the line order `gate_ci_rerun_person_answer` ties a
   #      record to its head by. An answer no person gave counts only while the
   #      head's unattended rounds (`gate_ci_unattended_rounds`) are under
-  #      `CI_RERUN_CAP`.
+  #      `CI_RERUN_CAP`;
+  #   3. `선택지=재시도` with `답한 주체=사람` to a shift record written at
+  #      `자리=도달 거부`, where the segment's last shift reach park row above
+  #      the record's cone row (`gate_shift_reach_park_above`) has one of the
+  #      five label cells (라벨인정없음, 라벨이미있음, 라벨새실행없음,
+  #      라벨배포트리거, 라벨요청실패) and stands below the first `checks` row of
+  #      (segment, head) — the line order of `gate_ci_rerun_person_answer`'s
+  #      fourth condition over the label cells. The gate cannot label the pull
+  #      request, so the person's `재시도` asks for the head's whole failing run
+  #      again, and the rerun act sends it through its own deploy-risk checks.
+  #      An answer no person gave opens nothing here: the label act parks again.
   # A person's answer is one round each, with no budget. An answer a later
   # answer to the same record replaced (`gate_halt_answer_superseded`) opens
   # nothing.
-  local seg="$1" sha="$2" r ln row rec cone fc used sup hit=''
+  local seg="$1" sha="$2" r ln row rec cone fc used sup pk hit=''
   [ -n "$seg" ] && [ -n "$sha" ] && [ -f "$LEDGER" ] || return 0
   used=$(gate_ci_answer_rerun_used)
   sup=$(gate_halt_answer_superseded "$seg")
@@ -55720,18 +55910,73 @@ gate_ci_answer_rerun() {
         [ -n "$fc" ] || continue
         cone=$(gate_shift_halt_row_of "$rec")
         [ -n "$cone" ] || continue
-        [ "$(gate_row_field "${cone#*:}" '자리')" = "병합 거절" ] || continue
         [ "${cone%%:*}" -gt "$fc" ] || continue
-        grep -qxF '실패 수용 후 머지' <<<"$(gate_halt_option_labels "$rec")" || continue
-        if [ "$(gate_halt_answered_by "$row")" != "사람" ]; then
-          [ "$(gate_ci_unattended_rounds "$seg" "$sha")" -lt "$CI_RERUN_CAP" ] || continue
-        fi
+        case "$(gate_row_field "${cone#*:}" '자리')" in
+          '병합 거절')
+            grep -qxF '실패 수용 후 머지' <<<"$(gate_halt_option_labels "$rec")" || continue
+            if [ "$(gate_halt_answered_by "$row")" != "사람" ]; then
+              [ "$(gate_ci_unattended_rounds "$seg" "$sha")" -lt "$CI_RERUN_CAP" ] || continue
+            fi ;;
+          '도달 거부')
+            [ "$(gate_halt_answered_by "$row")" = "사람" ] || continue
+            pk=$(gate_shift_reach_park_above "$seg" "${cone%%:*}")
+            [ -n "$pk" ] && [ "${pk%% *}" -gt "$fc" ] || continue
+            case "${pk#* }" in
+              라벨인정없음|라벨이미있음|라벨새실행없음|라벨배포트리거|라벨요청실패) : ;;
+              *) continue ;;
+            esac ;;
+          *) continue ;;
+        esac
         hit=$ln ;;
     esac
   done <<EOF
 $( { grep -nE '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '세그먼트' "$seg")
 EOF
   [ -z "$hit" ] || printf '%s' "$hit"
+}
+
+gate_shift_reach_park_above() {
+  # gate_shift_reach_park_above <segment> <ledger line> — `<line> <도달 판정>` of
+  # the segment's last shift reach park row (`blocked`, `사유=도달 park`,
+  # `스테이지` empty or `-`) above the given line, or nothing.
+  [ -n "$1" ] && [ -n "$2" ] && [ -f "$LEDGER" ] || return 0
+  LC_ALL=C awk -F'|' -v seg="$1" -v lim="$2" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function val(n,   i, f, v) {
+      v = ""
+      for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, n "=") == 1) v = substr(f, length(n) + 2) }
+      return v
+    }
+    NR >= lim + 0 { exit }
+    /^- `blocked` / {
+      if (val("세그먼트") != seg || val("사유") != "도달 park") next
+      st = val("스테이지"); if (st != "" && st != "-") next
+      out = NR " " val("도달 판정")
+    }
+    END { if (out != "") print out }
+  ' "$LEDGER" 2>/dev/null || true
+}
+
+gate_shift_reach_park_last_digest() {
+  # gate_shift_reach_park_last_digest <segment> — `행위 다이제스트` of the
+  # segment's last shift reach park row (`blocked`, `사유=도달 park`,
+  # `스테이지` empty or `-`), the row `gate_shift_reach_park_above` reads for
+  # the next halt, or nothing.
+  [ -n "$1" ] && [ -f "$LEDGER" ] || return 0
+  LC_ALL=C awk -F'|' -v seg="$1" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function val(n,   i, f, v) {
+      v = ""
+      for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, n "=") == 1) v = substr(f, length(n) + 2) }
+      return v
+    }
+    /^- `blocked` / {
+      if (val("세그먼트") != seg || val("사유") != "도달 park") next
+      st = val("스테이지"); if (st != "" && st != "-") next
+      out = val("행위 다이제스트")
+    }
+    END { if (out != "") print out }
+  ' "$LEDGER" 2>/dev/null || true
 }
 
 gate_ci_failure_accepted() {
@@ -64817,24 +65062,39 @@ gate_verb_act() {
     # answers a park by changing its `--reach` and trying again would otherwise
     # walk the table until some cell let it through.
     if gate_has_row 'blocked' "행위 다이제스트=$_ad"; then
-      # A RERUN ACT IS JUDGED AGAIN EVERY TIME, ahead of this seat, so its park
-      # names what stands now: the same rerun cell as the act's last park
-      # writes no row and says the cause and observation of now; another rerun
-      # cell writes that cell's row. Exit 11 either way — only the row and the
-      # words change, never the disposition.
-      if [ "$kind" = "ci-rerun" ]; then
-        case "$GATE_PARK_CELL" in
-          재실행대상미상|재실행배포트리거|재실행요청실패)
-            local _pc
-            _pc=$(gate_row_field "$(gate_rows 'blocked' | gate_rows_field_eq '행위 다이제스트' "$_ad" | tail -n 1)" '도달 판정')
-            if [ "$_pc" = "$GATE_PARK_CELL" ]; then
-              warn "this act is already parked (act digest=$_ad) — judged again now: '$GATE_PARK_CELL' (${GATE_PARK_CAUSE:--}; ${GATE_PARK_OBS:--})"
-              exit "$GATE_EXIT_PARK"
-            fi
-            warn "reach park — judgment '$GATE_PARK_CELL' (${GATE_PARK_CAUSE:--}; ${GATE_PARK_OBS:--}), where this act's earlier park read '${_pc:--}'. This act was not performed"
-            gate_park_record "$GATE_PARK_CELL" "${GATE_PARK_CAUSE:--}" "${GATE_PARK_OBS:-$1}" "$@"
-            exit "$GATE_EXIT_PARK" ;;
-        esac
+      # A RERUN OR LABEL ACT IS JUDGED AGAIN EVERY TIME, ahead of this seat, so
+      # its park names what stands now: the same cell as the act's last park
+      # writes no row and says the cause and observation of now; another cell
+      # of the act's own family writes that cell's row. Exit 11 either way —
+      # only the row and the words change, never the disposition. A label act
+      # taken again after the rerun round a person's answer opened asks the
+      # person a new question, and that question names the cell of now.
+      #
+      # THE SAME CELL STILL WRITES ITS ROW in two cases, because the answer
+      # readers tie a shift halt to the nearest shift reach park row above its
+      # cone row and count an answer spent only by a row: when this act was
+      # opened by an answer (`GATE_CI_RERUN_OPENED`), whose park must carry
+      # `근거=중단 답 줄 <n>`, and when the segment's last shift reach park row
+      # is another act's — the label act after a rerun park, or the reverse —
+      # so the next halt reads this act and its cell, not the other act's. The
+      # second case is a shift's only: no shift halt reads a stage's park row.
+      local _fam=''
+      case "$kind/$GATE_PARK_CELL" in
+        ci-rerun/재실행대상미상|ci-rerun/재실행배포트리거|ci-rerun/재실행요청실패) _fam=1 ;;
+        label-ack/라벨인정없음|label-ack/라벨이미있음|label-ack/라벨새실행없음|label-ack/라벨배포트리거|label-ack/라벨요청실패) _fam=1 ;;
+      esac
+      if [ -n "$_fam" ]; then
+        local _pc
+        _pc=$(gate_row_field "$(gate_rows 'blocked' | gate_rows_field_eq '행위 다이제스트' "$_ad" | tail -n 1)" '도달 판정')
+        if [ "$_pc" = "$GATE_PARK_CELL" ] && [ -z "${GATE_CI_RERUN_OPENED:-}" ] \
+           && { [ -n "${CC_PIPELINE_STAGE_ID:-}" ] \
+                || [ "$(gate_shift_reach_park_last_digest "${CC_PIPELINE_SEGMENT:-$segment}")" = "$_ad" ]; }; then
+          warn "this act is already parked (act digest=$_ad) — judged again now: '$GATE_PARK_CELL' (${GATE_PARK_CAUSE:--}; ${GATE_PARK_OBS:--})"
+          exit "$GATE_EXIT_PARK"
+        fi
+        warn "reach park — judgment '$GATE_PARK_CELL' (${GATE_PARK_CAUSE:--}; ${GATE_PARK_OBS:--}), where this act's earlier park read '${_pc:--}'. This act was not performed"
+        gate_park_record "$GATE_PARK_CELL" "${GATE_PARK_CAUSE:--}" "${GATE_PARK_OBS:-$1}" "$@"
+        exit "$GATE_EXIT_PARK"
       fi
       warn "this act is already parked (act digest=$_ad) — re-declaring does not change the disposition"
       exit "$GATE_EXIT_PARK"
