@@ -145,6 +145,43 @@
     return el("span", { cls: "copy" + (num ? " num" : ""), text: text });
   }
 
+  // A text as nodes: every http or https address becomes a link that opens in
+  // a new tab, everything else stays a text node. Trailing sentence
+  // punctuation, and closing parentheses beyond the address's opening ones,
+  // go back to the text that follows.
+  var URL_RE = /https?:\/\/[A-Za-z0-9\-._~:\/?#\[\]@!$&'()*+,;=%]+/g;
+  var URL_TAIL = ".,;:!?'\"";
+
+  function count(s, ch) { return s.split(ch).length - 1; }
+
+  function linkify(text) {
+    var s = text == null ? "" : String(text), out = [], at = 0, m;
+    URL_RE.lastIndex = 0;
+    while ((m = URL_RE.exec(s)) !== null) {
+      var u = m[0];
+      for (;;) {
+        var last = u.charAt(u.length - 1);
+        if (URL_TAIL.indexOf(last) >= 0) u = u.slice(0, -1);
+        else if (last === ")" && count(u, ")") > count(u, "(")) u = u.slice(0, -1);
+        else break;
+      }
+      if (!/^https?:\/\/./.test(u)) continue;
+      if (m.index > at) out.push(document.createTextNode(s.slice(at, m.index)));
+      out.push(el("a", { cls: "tlink", href: u, target: "_blank", rel: "noopener noreferrer", text: u }));
+      at = m.index + u.length;
+      URL_RE.lastIndex = at;
+    }
+    if (at < s.length) out.push(document.createTextNode(s.slice(at)));
+    return out;
+  }
+
+  // An element whose children are `linkify(text)`.
+  function linked(name, cls, text) {
+    var n = el(name, { cls: cls });
+    linkify(text).forEach(function (c) { n.appendChild(c); });
+    return n;
+  }
+
   // ----------------------------------------------------------- formatting
 
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
@@ -1129,8 +1166,8 @@
     var chip = isWait ? tag("neutral", w.kind, "i-hourglass") : tag("need", w.kind, isHalt ? "i-flag" : "i-stamp");
     // The first line of the text is the heading; the rest keeps its line breaks.
     var lines = (w.text || "").split("\n");
-    var body = el("div", { cls: "body" }, el("p", { cls: "wtext", text: lines[0] || "(문면 없음)" }));
-    if (lines.length > 1) body.appendChild(el("p", { cls: "wrest", text: lines.slice(1).join("\n") }));
+    var body = el("div", { cls: "body" }, linked("p", "wtext", lines[0] || "(문면 없음)"));
+    if (lines.length > 1) body.appendChild(linked("p", "wrest", lines.slice(1).join("\n")));
     var opts = isHalt ? w.options || [] : [];
     if (isHalt) {
       var row = el("div", { cls: "opts" }, span("ol", "선택지"));
@@ -1166,21 +1203,22 @@
       if (w["class"]) { kv.appendChild(el("dt", { text: "분류" })); kv.appendChild(el("dd", { text: w["class"] })); }
     }
     if (w.returned) { kv.appendChild(el("dt", { text: "상태" })); kv.appendChild(el("dd", null, tag("neutral", "되돌림"))); }
+    if (w.visual) visualRows(kv, w.visual);
     body.appendChild(kv);
-    if (isHalt && w.recommend) body.appendChild(el("div", { cls: "rec" }, el("b", { text: "추천" }), el("span", { text: w.recommend })));
+    if (isHalt && w.recommend) body.appendChild(el("div", { cls: "rec" }, el("b", { text: "추천" }), linked("span", null, w.recommend)));
     if (isHalt) {
       var described = opts.some(function (o) { return o.text; });
       if (described || w.gist || w.risk || w.recommend_reason) {
         var det = el("dl", { cls: "wdet-b" });
         var field = function (k, v) {
           det.appendChild(el("dt", { text: k }));
-          det.appendChild(el("dd", null, typeof v === "string" ? el("p", { cls: "pre", text: v }) : v));
+          det.appendChild(el("dd", null, typeof v === "string" ? linked("p", "pre", v) : v));
         };
         if (w.gist) field("판정 요지", w.gist);
         if (opts.length) {
           var ul = el("ul", { cls: "odesc" });
           opts.forEach(function (o) {
-            ul.appendChild(el("li", null, copyText(o.label), o.text ? el("p", { cls: "pre", text: o.text }) : null));
+            ul.appendChild(el("li", null, copyText(o.label), o.text ? linked("p", "pre", o.text) : null));
           });
           field("선택지", ul);
         }
@@ -1193,7 +1231,39 @@
     var waited = el("div", { cls: "waited" }, span("sub small", "기다린 시간"),
       span("v num", w.since != null ? dur(now - w.since) : "미상"),
       w.since != null ? span("sub small num", fmtMDHM(w.since) + " 부터") : null);
-    return el("div", { cls: "wait" }, chip, body, waited);
+    return el("div", { cls: "wait", "data-ref": w.ref }, chip, body, waited);
+  }
+
+  // A visual approval's 「볼 화면」 and 「답할 중단 기록」 rows.
+  function visualRows(kv, v) {
+    kv.appendChild(el("dt", { text: "볼 화면" }));
+    if (v.missing) {
+      kv.appendChild(el("dd", null, span("sub", v.missing)));
+    } else {
+      var scr = el("span", { cls: "scr" });
+      (v.screens || []).forEach(function (s) {
+        if (s.url && /^https?:\/\//.test(s.url)) {
+          scr.appendChild(el("a", { cls: "lnk", href: s.url, target: "_blank", rel: "noopener noreferrer", title: s.url, text: s.id }));
+        } else {
+          scr.appendChild(span("sub small", s.id + " — 발행 전"));
+        }
+      });
+      kv.appendChild(el("dd", null, scr));
+    }
+    if (v.answer_ref) {
+      var ref = v.answer_ref;
+      kv.appendChild(el("dt", { text: "답할 중단 기록" }));
+      kv.appendChild(el("dd", null, el("a", {
+        cls: "tlink", href: "#", text: ref.split("/").pop(),
+        onclick: function (e) {
+          e.preventDefault();
+          var all = document.querySelectorAll(".wait");
+          for (var i = 0; i < all.length; i++) {
+            if (all[i].getAttribute("data-ref") === ref) { all[i].scrollIntoView(); return; }
+          }
+        },
+      })));
+    }
   }
 
   function waitingSection(d, now) {
