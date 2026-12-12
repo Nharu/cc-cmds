@@ -78947,7 +78947,7 @@ sag act --manifest "$SA_MANIFEST" --kind segment --target main --segment P2 --cu
 rv109_got="$rv109_got park=$rc"
 check "108: 다시 고정한 헤드가 또 움직인 게시는 회차 2 의 park 이고 세 번째 계획은 rc 3 이다" \
   "$rv109_got|$(rv106_posts)|$(sa_field "$rv109_r" '고정 헤드')|$(sa_field "$rv109_r" 회차)|$(sa_field "$rv109_r" 처분)" \
-  " post=3 plan=0 cycle=0 post=3 plan=3 park=0|1|$rv109_c|2|park"
+  "post=3 plan=0 cycle=0 post=3 plan=3 park=0|1|$rv109_c|2|park"
 unset -f rv109_mv rv109_mm
 unset rv109_got rv109_a rv109_b rv109_c rv109_d rv109_m1 rv109_r rv109_l
 
