@@ -2159,6 +2159,130 @@ fc >/dev/null 2>&1; rc=$?
 check "--failover-candidates: 없는 인벤토리는 0 이 아니다" "$([ "$rc" -ne 0 ] && echo 비영)" "비영"
 
 # ---------------------------------------------------------------------------
+# --deadline-notice — 가짜 docs/pipeline-run 에서 같은 형태·같은 길이 마감의 마감 종료
+# 비율과, 재킥오프 연쇄를 포함한 완료 소요 분위를 잰다
+# ---------------------------------------------------------------------------
+DN_H=3600
+DN_KB=$((NOW - 10 * 86400))
+# dn_run <dir> <id> <kickoff epoch> <deadline length h> <audit 0|1> <완료|마감|기타|없음> <end epoch> [prev id]
+# 매니페스트의 킥오프는 Z, 마감은 +09:00 으로 적는다. 원장 머리의 blocked 슬라이싱 행은
+# 종료 행으로 고르지 않아야 하고, 그 행의 기록 시각은 완료 시각이 아니어야 한다.
+dn_run() {
+  local dir="$1" id="$2" k="$3" lh="$4" au="$5" end="$6" e="$7" pv="${8:-}" t
+  mkdir -p "$dir"
+  t=$(jq -nr --argjson k "$k" --argjson d "$((k + lh * DN_H))" --argjson e "$e" \
+    '($k | todate) + "\t" + (($d + 32400) | todate | sub("Z$"; "+09:00")) + "\t" + ($e | todate) + "\t" + (($k + 60) | todate) + "\t" + (($e + 7200) | todate)')
+  IFS='	' read -r dn_k dn_d dn_e dn_early dn_late <<EOF
+$t
+EOF
+  {
+    printf '# 런 매니페스트\n\n## 런 정체\n**킥오프 일시**: %s\n\n## 실행 계획\n\n```json\n{"steps": [\n' "$dn_k"
+    printf '    {"id": "D1", "skill": "design", "depends_on": []},\n'
+    if [ "$au" = 1 ]; then printf '    {"id": "A1", "skill":"design-audit", "depends_on": ["D1"]},\n'; fi
+    printf '    {"id": "I1", "skill": "implement", "depends_on": ["D1"]}\n]}\n```\n\n## 인가\n**벽시계 마감**: %s\n' "$dn_d"
+    if [ -n "$pv" ]; then printf -- '- `사전 인가` | 이어받은 런=%s | 매니페스트 sha256=0 | 인가 기록 sha256=0\n' "$pv"; fi
+  } > "$dir/$id.plan.md"
+  {
+    printf -- '- `blocked` | 교대=1 | 스코프=run | 재킥 원인=슬라이싱 | 기록 시각=%s | prev=0\n' "$dn_early"
+    case "$end" in
+      완료) printf -- '- `자율 승인` | 교대=9 | kind=boundary | 결정=종료 | 재킥 원인=완료 | 종료 부류=완료 | prev=0\n' ;;
+      마감) printf -- '- `자율 승인` | 교대=9 | kind=boundary | 결정=종료 | 재킥 원인=마감 | 종료 부류=마감 | prev=0\n' ;;
+      기타) printf -- '- `자율 승인` | 교대=9 | kind=boundary | 결정=종료 | 재킥 원인=사용량 한도 | 종료 부류=중단 | prev=0\n' ;;
+    esac
+    printf -- '- `handoff` | 교대=9 | 기록 시각=%s | prev=0\n' "$dn_e"
+    printf -- '- `handoff` | 교대=10 | 기록 시각=%s | prev=0\n' "$dn_late"
+  } > "$dir/$id.md"
+}
+dn() { kd --deadline-notice --now "$NOW" "$@"; }
+dn_row() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length($1) + 2); exit }'; }
+
+DNP="$WORK/dn/docs/pipeline-run"
+# 감사 형태 — 창 안·48시간 대역: 완료 15(소요 2·4·…·30시간), 마감 3, 연쇄 뿌리 마감 7.
+i=1; while [ "$i" -le 15 ]; do k=$((DN_KB - i * DN_H)); dn_run "$DNP" "ac$i" "$k" 48 1 완료 $((k + 2 * i * DN_H)); i=$((i + 1)); done
+i=1; while [ "$i" -le 3 ]; do k=$((DN_KB - (20 + i) * DN_H)); dn_run "$DNP" "am$i" "$k" 48 1 마감 $((k + 48 * DN_H)); i=$((i + 1)); done
+# 연쇄 — 감사 뿌리 r<j> 가 마감으로 끝나고, 감사 단계가 빠진 후속 s<j> 가 완료한다. 소요는
+# 뿌리 킥오프부터 50·55·60·65·70.5·80시간, r7 은 두 단계(m7 마감 → s7 완료) 뒤 100시간.
+j=1
+for d in 180000 198000 216000 234000 253800 288000; do
+  rk=$((DN_KB - (30 + j) * DN_H))
+  dn_run "$DNP" "r$j" "$rk" 48 1 마감 $((rk + 48 * DN_H))
+  dn_run "$DNP" "s$j" $((rk + 48 * DN_H)) 48 0 완료 $((rk + d)) "r$j"
+  j=$((j + 1))
+done
+rk=$((DN_KB - 37 * DN_H))
+dn_run "$DNP" r7 "$rk" 48 1 마감 $((rk + 48 * DN_H))
+dn_run "$DNP" m7 $((rk + 48 * DN_H)) 48 0 마감 $((rk + 96 * DN_H)) r7
+dn_run "$DNP" s7 $((rk + 96 * DN_H)) 48 0 완료 $((rk + 100 * DN_H)) m7
+# 대역 밖(60시간) 감사 완료 — 비율에는 들지 않고 소요(31시간)에는 든다.
+k=$((DN_KB - 50 * DN_H)); dn_run "$DNP" xb "$k" 60 1 완료 $((k + 31 * DN_H))
+# 무감사 형태 — 완료 20(소요 1…20시간), 마감 2.
+i=1; while [ "$i" -le 20 ]; do k=$((DN_KB - (60 + i) * DN_H)); dn_run "$DNP" "nc$i" "$k" 48 0 완료 $((k + i * DN_H)); i=$((i + 1)); done
+i=1; while [ "$i" -le 2 ]; do k=$((DN_KB - (90 + i) * DN_H)); dn_run "$DNP" "nm$i" "$k" 48 0 마감 $((k + 48 * DN_H)); i=$((i + 1)); done
+# 어디에도 들지 않는 감사 런 — 창 밖 마감·창 밖 완료, 60·41시간 마감, 기타 원인, 종료 행 없음.
+k=$((NOW - 40 * 86400)); dn_run "$DNP" x1 "$k" 48 1 마감 $((k + 48 * DN_H))
+k=$((NOW - 40 * 86400 - 5 * DN_H)); dn_run "$DNP" x9 "$k" 48 1 완료 $((k + 5 * DN_H))
+k=$((DN_KB - 100 * DN_H)); dn_run "$DNP" x2 "$k" 60 1 마감 $((k + 60 * DN_H))
+k=$((DN_KB - 101 * DN_H)); dn_run "$DNP" x3 "$k" 41 1 마감 $((k + 41 * DN_H))
+k=$((DN_KB - 102 * DN_H)); dn_run "$DNP" x4 "$k" 48 1 기타 $((k + 10 * DN_H))
+k=$((DN_KB - 103 * DN_H)); dn_run "$DNP" x5 "$k" 48 1 없음 $((k + 10 * DN_H))
+
+out=$(dn --ledger-dir "$DNP" --plan-skills design,design-audit,implement,review --deadline '+48h'); rc=$?
+check "--deadline-notice 는 0 으로 끝난다" "$rc" "0"
+check "감사 계획: 형태 행" "$(dn_row "$out" 형태)" "감사 단계가 든 계획"
+check "감사 계획: 고지 행의 비율·건수·중앙값·상위 10% (대역 밖·창 밖·기타·종료 행 없음 제외, 연쇄는 뿌리 킥오프부터)" \
+  "$(dn_row "$out" 고지)" \
+  "지난 30일 이 레포 원장에서 감사 단계가 든 계획으로 마감 길이 42~54시간에 킥오프해 끝난 런 25건 중 10건(40%)이 마감으로 끝났습니다. 같은 형태로 완료한 런 23건의 소요(재킥오프로 이어 간 시간 포함)는 중앙값 24.0시간, 상위 10% 70.5시간입니다"
+check "감사 계획: 상위 10% 가 L 보다 길면 긴 마감 행이 시간 올림으로 나온다" "$(dn_row "$out" '긴 마감')" "+71h	같은 형태로 완료한 런의 소요 상위 10%"
+check "감사 계획: 행은 형태·고지·긴 마감 세 줄" "$(printf '%s\n' "$out" | cut -f1 | tr '\n' '|')" "형태|고지|긴 마감|"
+out=$(dn --ledger-dir "$DNP" --plan-skills design,implement,review --deadline '+48h')
+check "무감사 계획: 형태 행" "$(dn_row "$out" 형태)" "감사 단계가 없는 계획"
+check "무감사 계획: 고지 행 (연쇄 후속은 자기 형태로 비율에, 뿌리 형태로 소요에)" "$(dn_row "$out" 고지)" \
+  "지난 30일 이 레포 원장에서 감사 단계가 없는 계획으로 마감 길이 42~54시간에 킥오프해 끝난 런 30건 중 3건(10%)이 마감으로 끝났습니다. 같은 형태로 완료한 런 20건의 소요(재킥오프로 이어 간 시간 포함)는 중앙값 10.0시간, 상위 10% 18.0시간입니다"
+check "무감사 계획: 상위 10% 가 L 이하면 긴 마감 행이 없다" "$(printf '%s\n' "$out" | grep -c '^긴 마감' || true)" "0"
+out=$(dn --ledger-dir "$DNP" --plan-skills design,design-audit --deadline '+60h')
+check "L=60h 의 대역은 52.5~67.5시간이고 분모가 20 미만이면 표본 부족" "$(dn_row "$out" '표본 부족')" \
+  "같은 형태 런이 부족해 재지 못했습니다 — 지난 30일 감사 단계가 든 계획·마감 길이 52.5~67.5시간으로 끝난 런 2건(하한 20건)"
+check "표본 부족이면 고지·긴 마감 행이 없다" "$(printf '%s\n' "$out" | cut -f1 | tr '\n' '|')" "형태|표본 부족|"
+
+DNF="$WORK/dn-few"
+i=1; while [ "$i" -le 18 ]; do k=$((DN_KB - i * DN_H)); dn_run "$DNF" "fm$i" "$k" 48 1 마감 $((k + 48 * DN_H)); i=$((i + 1)); done
+i=1; while [ "$i" -le 2 ]; do k=$((DN_KB - (20 + i) * DN_H)); dn_run "$DNF" "fc$i" "$k" 48 1 완료 $((k + 90 * DN_H)); i=$((i + 1)); done
+out=$(dn --ledger-dir "$DNF" --plan-skills design-audit --deadline '+48h')
+check "완료 소요 표본이 20 미만이면 둘째 문장이 바뀌고 긴 마감이 없다" "$out" \
+  "형태	감사 단계가 든 계획
+고지	지난 30일 이 레포 원장에서 감사 단계가 든 계획으로 마감 길이 42~54시간에 킥오프해 끝난 런 20건 중 18건(90%)이 마감으로 끝났습니다. 같은 형태로 완료한 런이 2건뿐이라 완료 소요는 재지 못했습니다(하한 20건)"
+
+out=$(dn --ledger-dir "$WORK/dn-absent" --plan-skills design --deadline '+48h'); rc=$?
+check "원장 디렉터리가 없어도 0" "$rc" "0"
+check "원장 디렉터리가 없으면 원장을 읽지 못해 문면의 표본 부족" "$(dn_row "$out" '표본 부족')" \
+  "원장을 읽지 못해 재지 못했습니다 — 원장 디렉터리가 없습니다: $WORK/dn-absent"
+mkdir -p "$WORK/dn-empty"
+out=$(dn --ledger-dir "$WORK/dn-empty" --plan-skills design --deadline '+48h')
+check "매니페스트가 없는 디렉터리도 원장을 읽지 못해" "$(dn_row "$out" '표본 부족')" \
+  "원장을 읽지 못해 재지 못했습니다 — 원장 디렉터리에 매니페스트가 없습니다: $WORK/dn-empty"
+
+dn_all=$(dn --ledger-dir "$DNP" --plan-skills design-audit --deadline '+48h'; dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h'; dn --ledger-dir "$DNF" --plan-skills design-audit --deadline '+48h')
+check "--deadline-notice 출력 어디에도 (추천) 이 없다" "$(printf '%s\n' "$dn_all" | grep -c '(추천)' || true)" "0"
+check "--deadline-notice 도 런 안에서는 3" \
+  "$(CC_PIPELINE_RUN_ID=x "$BASH" "$HELPER" --deadline-notice --ledger-dir "$DNP" --plan-skills design --deadline '+48h' >/dev/null 2>&1; echo $?)" "3"
+check "--deadline-notice: 풀리지 않는 마감은 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline 'tomorrow' >/dev/null 2>&1; echo $?)" "2"
+out=$(dn --ledger-dir "$DNP" --plan-skills design --deadline 'tomorrow' 2>/dev/null)
+check "--deadline-notice: 용법 오류일 때 stdout 은 비어 있다" "$out" ""
+check "--deadline-notice: 다른 모드 인자와 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' $T >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --resolve-deadline 과 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' --resolve-deadline '+8h' >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --apply-check 와 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' --apply-check x --worktree "$DNP" >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --worktree 와 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' --worktree "$DNP" >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --ledger-dir 이 없으면 2" "$(dn --plan-skills design --deadline '+48h' >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --plan-skills 가 없으면 2" "$(dn --ledger-dir "$DNP" --deadline '+48h' >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --deadline 이 없으면 2" "$(dn --ledger-dir "$DNP" --plan-skills design >/dev/null 2>&1; echo $?)" "2"
+check "--ledger-dir 은 --deadline-notice 없이 쓰면 2" "$(kd --now "$NOW" $T --ledger-dir "$DNP" >/dev/null 2>&1; echo $?)" "2"
+check "--deadline 은 --deadline-notice 없이 쓰면 2" "$(kd --resolve-deadline '+8h' --deadline '+8h' >/dev/null 2>&1; echo $?)" "2"
+p5o=$(awk '/^\*\*5o — /{f=1; print; next} f&&(/^\*\*5[a-z] — /||/^#/){exit} f' "$BOUNDARIES")
+case "$p5o" in *'--deadline-notice'*) ok "5o 문단이 --deadline-notice 호출을 적는다" ;; *) bad "5o 문단" "--deadline-notice 가 없다" ;; esac
+p5e=$(awk '/^\*\*5e — /{f=1; print; next} f&&(/^\*\*5[a-z] — /||/^#/){exit} f' "$BOUNDARIES")
+case "$p5e" in *'--deadline-notice'*'긴 마감'*) ok "5e 문단이 고지 호출과 긴 마감 선택지를 적는다" ;; *) bad "5e 문단" "--deadline-notice 또는 긴 마감이 없다" ;; esac
+
+# ---------------------------------------------------------------------------
 # SKILL.md 문면 — 호출 철자와 5n 고지
 # ---------------------------------------------------------------------------
 if grep -F 'bash <plugin root>/orchestrator/kickoff-defaults.sh' "$SKILL" >/dev/null; then
