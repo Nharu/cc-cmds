@@ -58636,7 +58636,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 60f. 라벨 인정 park 뒤 사람의 재시도 — 재실행 회차, 섞인 실패의 순서, 재선언 재판정
-# --- section: 60f | group: sa | covers: act, snapshot, halt-answer, gate_ci_next, gate_ci_answer_rerun, gate_ci_ack_failure, gate_ci_early, gate_ci_fix_next, gate_shift_halt_options, gate_shift_halt_site_table, gate_park_repair_line, gate_check_ci_rerun, gate_ci_label_row_live, gate_shift_reach_park_last_digest | anchors: 60f: 라벨 park 의 사람 재시도 답 뒤 다음은 CI 재실행 이다, 60f: 답이 연 회차 뒤 라벨만 남은 실패는 라벨요청실패 칸에서도 CI 라벨 인정 이다, 60f: 답 없이 연 회차 뒤에는 앞선 라벨 행이 라벨 인정을 막는다, 60f: 답이 연 재실행의 park 는 그 답을 근거로 싣는다, 60f: 재실행 park 뒤 같은 칸의 라벨 재선언은 새 blocked 행을 쓴다, 60f: 그 라벨 park 의 사람 재시도가 다시 회차를 연다, 60f: 답이 연 재실행이 같은 칸으로 다시 park 해도 행을 쓰고 답을 쓴다, 60f: 답이 연 재실행도 진행 중인 화면에서는 행 없이 rc 3 이다, 60f: 실패 체크가 없으면 답이 연 재실행은 답을 근거로 park 한다, 60f: 그 park 뒤 답은 쓰였고 다음은 CI 라벨 인정 이다, 60f: 그 답의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다, 60f: 같은 답은 회차를 두 번 열지 않는다, 60f: 회차 뒤 같은 칸의 라벨 재선언은 행 없이 지금 판정을 싣는다, 60f: 예산을 다 쓴 head 에서도 사람의 재시도가 회차를 연다, 60f: 좌석의 재시도 답은 회차를 열지 않고 라벨 행위는 rc 11 이다, 60f: 열린 라벨 회차에서도 사람의 재시도가 CI 재실행 을 낸다, 60f: 칸이 바뀐 라벨 재선언은 새 blocked 행을 쓴다, 60f: 섞인 실패의 회차 0 에서 다음은 CI 재실행 이다, 60f: 회차 뒤에도 섞인 실패는 CI 라벨 인정 이다, 60f: 정지 자리 표와 라벨 park 복구 문면이 재시도 회차를 말한다 ---
+# --- section: 60f | group: sa | covers: act, snapshot, halt-answer, gate_ci_next, gate_ci_answer_rerun, gate_ci_ack_failure, gate_ci_early, gate_ci_fix_next, gate_shift_halt_options, gate_shift_halt_site_table, gate_park_repair_line, gate_check_ci_rerun, gate_ci_label_row_live, gate_shift_reach_park_last_digest | anchors: 60f: 라벨 park 의 사람 재시도 답 뒤 다음은 CI 재실행 이다, 60f: 답이 연 회차 뒤 라벨만 남은 실패는 라벨요청실패 칸에서도 CI 라벨 인정 이다, 60f: 답 없이 연 회차 뒤에는 앞선 라벨 행이 라벨 인정을 막는다, 60f: 답이 연 재실행의 park 는 그 답을 근거로 싣는다, 60f: 재실행 park 뒤 같은 칸의 라벨 재선언은 새 blocked 행을 쓴다, 60f: 그 라벨 park 의 사람 재시도가 다시 회차를 연다, 60f: 답이 연 재실행이 같은 칸으로 다시 park 해도 행을 쓰고 답을 쓴다, 60f: 답이 연 재실행도 진행 중인 화면에서는 행 없이 rc 3 이다, 60f: 실패 체크가 없으면 답이 연 재실행은 답을 근거로 park 한다, 60f: 그 park 뒤 답은 쓰였고 다음은 CI 라벨 인정 이다, 60f: 빈 실패 park 에 준 사람 답 뒤에도 나중 답이 연 재실행이 답을 근거로 park 한다, 60f: 확인보류를 거친 답의 회차 뒤에도 라벨만 남은 실패는 CI 라벨 인정 이다, 60f: 그 답의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다, 60f: 같은 답은 회차를 두 번 열지 않는다, 60f: 회차 뒤 같은 칸의 라벨 재선언은 행 없이 지금 판정을 싣는다, 60f: 예산을 다 쓴 head 에서도 사람의 재시도가 회차를 연다, 60f: 좌석의 재시도 답은 회차를 열지 않고 라벨 행위는 rc 11 이다, 60f: 열린 라벨 회차에서도 사람의 재시도가 CI 재실행 을 낸다, 60f: 칸이 바뀐 라벨 재선언은 새 blocked 행을 쓴다, 60f: 섞인 실패의 회차 0 에서 다음은 CI 재실행 이다, 60f: 회차 뒤에도 섞인 실패는 CI 라벨 인정 이다, 60f: 정지 자리 표와 라벨 park 복구 문면이 재시도 회차를 말한다 ---
 #
 # 60b 의 픽스처(`cb60_head`·`cb60_new`) 위에 60e 처럼 라벨 행위를 실제로 낸다. 라벨이 이미 PR
 # 에 있는 픽스처로 라벨 행위를 `라벨이미있음` 에 park 시키고, 교대의 `도달 거부` 정지 cone 행과
@@ -58779,6 +58779,31 @@ check "60f: 실패 체크가 없으면 답이 연 재실행은 답을 근거로 
   "$la62_n1|$rc|$(( $(cb60_n blocked) - la62_nb ))|$(sa_field "$(cb60_last blocked)" '도달 판정')|$(sa_field "$(cb60_last blocked)" '근거' | sed 's/ · .*//')|$la62_m" \
   "CI 재실행|11|1|재실행대상미상|중단 답 줄 $la62_l|있음"
 check "60f: 그 park 뒤 답은 쓰였고 다음은 CI 라벨 인정 이다" "$(la62_answer)|$(cb60_next)" "|CI 라벨 인정"
+# 그 park 에 사람이 재시도로 답하고, 다시 선 라벨 park 에도 사람이 답한다 — 나중 답이 연 회차가 앞의
+# 답보다 먼저라 행 없는 거부로 되풀이되지 않고 다시 답을 근거로 park 한다.
+la62_halt CK-2 사람 >/dev/null
+la62_n1=$(cb60_next)
+la61_act
+la62_l3=$(la62_halt CK-3 사람)
+la62_n2=$(cb60_next)
+la62_nb=$(cb60_n blocked)
+cb60_act
+check "60f: 빈 실패 park 에 준 사람 답 뒤에도 나중 답이 연 재실행이 답을 근거로 park 한다" \
+  "$la62_n1|$la62_n2|$rc|$(( $(cb60_n blocked) - la62_nb ))|$(sa_field "$(cb60_last blocked)" '근거' | sed 's/ · .*//')|$(la62_answer)|$(sb_in gate_ci_rerun_person_answer CK "$CK60_SHA")" \
+  "CI 라벨 인정|CI 재실행|11|1|중단 답 줄 $la62_l3||"
+
+# 확인보류를 거친 답의 회차 — 닫는 행에 근거가 없어도 같은 회차의 행이 답을 싣는다 ------------------
+la61_new "라벨 재시도 — 확인보류를 거친 회차"
+la60_row 요청 1
+la61_act
+la62_l=$(la62_halt CK-1 사람)
+for la62_c in 확인보류 수락; do
+  la62_b=; [ "$la62_c" = 확인보류 ] && la62_b=" | 근거=중단 답 줄 $la62_l"
+  printf -- '- `CI 처분` | 교대=1 | 세그먼트=CK | PR=%s#1 | head sha=%s | 처분=재실행 | 상태=%s | 회차=2 | 실행=777 | 워크플로=.github/workflows/gate.yml | 실패 체크=gate | 기본 브랜치=통과 | 응답=201 | 관측=-%s | prev=x\n' \
+    "$CB60_SLUG" "$CK60_SHA" "$la62_c" "$la62_b" >> "$SA_LEDGER"
+done
+cb60_line 실패 2 0
+check "60f: 확인보류를 거친 답의 회차 뒤에도 라벨만 남은 실패는 CI 라벨 인정 이다" "$(cb60_next)" "CI 라벨 인정"
 
 # 칸이 바뀐 재선언 — 같은 head 의 같은 라벨 행위가 다른 라벨 칸에 서면 그 칸의 행을 쓴다 -----------
 la61_new "라벨 재시도 — 칸이 바뀐 재선언"
