@@ -42,7 +42,8 @@ mf_check() {
 
 # write_manifest <path> <id> — the previous run's manifest. Knobs (all optional):
 #   P_KAT P_DL P_PLAN P_DOC P_CUT P_AXES P_RULES P_EXTRA P_NOIV P_INTENT P_PROBE
-#   P_AA (the apply actor, with an apply point beside it) P_AUTOADOPT (the auto-adoption row's class)
+#   P_AA (the apply actor, with an apply point beside it; 파이프라인 adds the
+#   `적용 점검` row unless P_NOACK is set) P_AUTOADOPT (the auto-adoption row's class)
 #   P_NOROSTER (no design roster row, as a solo-audit plan has none)
 #   P_DOCSHA (the frozen document hash line, as a kickoff whose graph keeps the design writes it)
 write_manifest() {
@@ -79,8 +80,23 @@ write_manifest() {
     fi
     [ -n "${P_NOROSTER:-}" ] || printf -- '- `설계 로스터` | 역할=architecture | 범위=구조 | 모델=opus\n'
     [ -z "${P_EXTRA:-}" ] || printf '%s\n' "$P_EXTRA"
+    # A source whose pipeline runs the apply passed its kickoff check, so it
+    # holds the `적용 점검` row check_manifest asks for (P_NOACK leaves it out).
+    if [ "${P_AA:-}" = 파이프라인 ] && [ -z "${P_NOACK:-}" ]; then
+      ack_line "$(printf '%s' "${P_PROBE:-}" | sed 's/^`//; s/`$//')" "$(printf '%040d' 0)"
+    fi
   } > "$m"
   seal "$m"
+}
+
+# ack_line <probe> [기준 커밋] — the `적용 점검` row a `--apply-check` gives for
+# the fixture's apply point (`픽스처 배포`) and <probe>, on target rk. The
+# default base commit is 40 `1`s, so a row 5c measured again differs from the
+# source's own row.
+ack_line() {
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=rk | 기준 커밋=%s | 미룸=0\n' \
+    "$(printf '%s' '픽스처 배포' | shasum -a 256 | cut -d' ' -f1)" "$(printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1)" \
+    "$(printf '%064d' 0)" "${2:-1111111111111111111111111111111111111111}"
 }
 
 # grant_block <id> <cut> [종료 지점] [사용자 확인 문면] [설계 문서 전체 sha256]

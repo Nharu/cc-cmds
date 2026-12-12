@@ -2804,6 +2804,27 @@ check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; 
 # 제 줄로 찍는다.
 skip() { skipped=$((skipped + 1)); printf 'SKIP: %s\n' "$1"; [ -z "${tg_iso_rec:-}" ] || tg_iso_put SKIP "$1"; }
 
+# ack_row <명령> <프로브> <대상> [<진입 sha256>] — 파이프라인이 적용하는 매니페스트가
+# 매니페스트 검사를 지나려고 싣는 `적용 점검` 행 하나. 명령과 프로브는 백틱을 벗긴
+# 바이트로 묶는다. 진입 sha256 의 기본은 0 64자다 — 적용을 실제로 돌리지 않는
+# 픽스처만 기본을 쓴다.
+ack_row() {
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+    "$(printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1)" "$(printf '%s' "$2" | shasum -a 256 | cut -d' ' -f1)" \
+    "${4:-$(printf '%064d' 0)}" "$3" "$(printf '%040d' 0)"
+}
+# ack_row_add <매니페스트> — 그 매니페스트의 적용 지점·적용 프로브·첫 대상 별칭으로 만든
+# `적용 점검` 행을 첫 `## 인가` 줄 바로 아래에 넣는다(그 절이 없으면 끝에 절을 연다).
+ack_row_add() {
+  local m="$1" cmd probe al row
+  cmd=$(sed -n 's/^\*\*적용 지점\*\*: //p' "$m" | sed -n '1p' | sed 's/^`//; s/`$//')
+  probe=$(sed -n 's/^\*\*적용 프로브\*\*: //p' "$m" | sed -n '1p' | sed 's/^`//; s/`$//')
+  al=$(sed -n 's/^- `target` | 별칭=\([^ |]*\).*/\1/p' "$m" | sed -n '1p')
+  row=$(ack_row "$cmd" "$probe" "$al")
+  awk -v r="$row" '{ print } $0 == "## 인가" && !d { print r; d = 1 }
+    END { if (!d) { print ""; print "## 인가"; print r } }' "$m" > "$m.ack" && mv "$m.ack" "$m"
+}
+
 # THE SECTION-SCOPED TRACE, for the ids a cut was asked to trace. The selector
 # writes `tg_iso_on <id>` in front of such a section and `tg_iso_off <id>`
 # behind it. The trace goes to its own descriptor through an EXPORTED
@@ -5610,7 +5631,25 @@ pre_sa() {
     # 다이제스트와 구속 다이제스트가 함께 움직이므로 부분 편집이 아니라 재작성이
     # 유일하게 맞는 형태다.
     local ceil="$1"; shift
-    local row td plan pd extra
+    local row td plan pd extra acmd="${SA_APPLY_CMD:-}"
+    # 파이프라인이 돌리는 적용 명령은 킥오프 적용 점검을 지난 꼴이어야 한다. 그래서 고른
+    # 명령은 본문 파일에 두고, 적용 지점은 표지를 단 절대 경로 래퍼 하나다. 래퍼는 점검
+    # 모드에서 받은 단계를 apply-checks 에 적고 ok 줄을 내며, apply-ckfail 파일이 있으면
+    # 그 내용을 표준 오류로 내고 점검에서 실패하고, 점검이 아니면 본문을 돌린다.
+    if [ "${SA_APPLY:-}" = 파이프라인 ] && [ -n "$acmd" ]; then
+      printf '%s\n' "$acmd" > "$SA_ROOT/apply-body.sh"
+      cat > "$SA_ROOT/apply-wrap.sh" <<SAWEOF
+#!/bin/sh
+# cc-apply-check: v1
+if [ -n "\${CC_APPLY_CHECK:-}" ]; then
+  printf '%s\n' "\$CC_APPLY_CHECK" >> $SA_ROOT/apply-checks
+  if [ -e $SA_ROOT/apply-ckfail ]; then cat $SA_ROOT/apply-ckfail >&2; exit 1; fi
+  echo 'cc-apply-check: ok'; exit 0
+fi
+exec sh $SA_ROOT/apply-body.sh
+SAWEOF
+      acmd="sh $SA_ROOT/apply-wrap.sh"
+    fi
     # 대상 행·권한 절단점·런 최대 절단점. 실제 리뷰어 런처럼 `커밋` 으로 둘 집합만 이 값을
     # 둔다. 빈 값이면 `배포` 이고 기존 매니페스트는 바이트 그대로다.
     local cut="${SA_CUT:-배포}"
@@ -5656,7 +5695,7 @@ SAGEOF
       printf '## 요소\n**설계 문서**: %s\n**적용 주체**: %s\n' "${SA_OWNER_DOC:-(없음)}" "${SA_APPLY:-(해당 없음)}"
       # 적용 지점·프로브는 고른 집합만 싣는다. 기본이 빈 문자열이라 다른 집합의
       # 매니페스트는 바이트 그대로다.
-      [ -z "${SA_APPLY_CMD:-}" ]   || printf '**적용 지점**: `%s`\n' "$SA_APPLY_CMD"
+      [ -z "$acmd" ]               || printf '**적용 지점**: `%s`\n' "$acmd"
       [ -z "${SA_APPLY_PROBE:-}" ] || printf '**적용 프로브**: `%s`\n' "$SA_APPLY_PROBE"
       # 종료 코드 대응 행도 고른 집합만 싣는다. 값은 `<불필요> <필요>` 이고 sha 는
       # 백틱을 벗긴 프로브 바이트에 묶인다.
@@ -5669,6 +5708,9 @@ SAGEOF
       printf '**벽시계 마감**: 2030-01-01T00:00:00Z\n**시각 정합 마커**: 없음\n'
       printf '**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
       printf -- '- `사전 인가` | 형태=git push | 사유=테스트\n'
+      # 적용 점검 행은 래퍼를 적용 지점으로 둔 집합만 싣는다.
+      [ "$acmd" = "${SA_APPLY_CMD:-}" ] \
+        || ack_row "$acmd" "${SA_APPLY_PROBE:-}" main "$(shasum -a 256 < "$SA_ROOT/apply-wrap.sh" | cut -d' ' -f1)"
       # 라벨 인정 행도 고른 집합만 싣는다(줄마다 `<체크> <라벨>`). 빈 값이면 바이트 그대로다.
       if [ -n "${SA_LABEL_ACK:-}" ]; then
         while IFS= read -r extra; do
@@ -21422,6 +21464,7 @@ g15a_run() {  # g15a_run <run id> <문서> — g15_run with the pipeline as the 
   g15_run "$1" "$2" "$plan15g_rv" -
   awk '/^\*\*적용 주체\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`"; next } { print }' \
     "$WORK/plan-$1.md" > "$WORK/plan-$1.md.tmp" && mv "$WORK/plan-$1.md.tmp" "$WORK/plan-$1.md"
+  ack_row_add "$WORK/plan-$1.md"
 }
 g15a_led() { printf '%s/docs/pipeline-run/%s.md' "$WT" "$1"; }
 g15a_prep() {  # g15a_prep <run id> — the `적용 준비` row the apply arm writes before the supervisor
@@ -21719,6 +21762,7 @@ two_slice_doc "$WT/$DOC15H7" t/infra 배포
 g15_run R15H7 "$DOC15H7" "$plan15g_rv" -
 awk '/^\*\*적용 주체\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`"; next } { print }' \
   "$WORK/plan-R15H7.md" > "$WORK/plan-R15H7.md.tmp" && mv "$WORK/plan-R15H7.md.tmp" "$WORK/plan-R15H7.md"
+ack_row_add "$WORK/plan-R15H7.md"
 g15_land R15H7 SA t/infra "$m15h"
 g15_plan act R15H7 SA 상태=계획됨 "워크트리=$(g15_wt R15H7 SA)"
 check "15g-6: 적용이 남는 대상 레포 슬라이스는 자기 착지 행으로 들이지 않고 거부한다" \
@@ -25935,7 +25979,7 @@ sed 's/| 사유=밤새 이어서 돈다$/| 사유=런이 고쳐 썼다/' "$BRK" 
 gate snapshot --manifest "$BRK"
 case "$rc/$msg" in
   0/*) bad "재킥오프 행을 고치면 구속 다이제스트가 깨진다" "$msg" ;;
-  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"선행 착지·재킥오프·적용 프로브 코드·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"*) ok "재킥오프 행을 고치면 구속 다이제스트가 깨진다" ;;
+  *"구속 다이제스트가 얼린 집합과 일치하지 않습니다"*"선행 착지·재킥오프·적용 프로브 코드·적용 점검·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"*) ok "재킥오프 행을 고치면 구속 다이제스트가 깨진다" ;;
   *) bad "재킥오프 행을 고치면 구속 다이제스트가 깨진다" "$msg" ;;
 esac
 # The form of each row is refused before anything reads it, fail-closed.
@@ -40234,6 +40278,7 @@ while IFS= read -r sdh_l || [ -n "$sdh_l" ]; do
   [ "$sdh_l" = "## 인가" ] && printf '%s\n' '- `사전 인가` | 형태=curl -X POST | 사유=prod 업로드 경로 변이 요청' >> "$sdh_nm"
 done < "$CAP_NM"
 mv "$sdh_nm" "$CAP_NM"
+ack_row_add "$CAP_NM"
 check "34d: bec8dd06 픽스처 매니페스트가 적용 주체와 사전 인가를 싣는다" \
   "$(grep -c -e '^\*\*적용 주체\*\*: 파이프라인$' -e '형태=curl -X POST' "$CAP_NM" | tr -d ' ')" "2"
 SDH_BEC="$CAP_DIR/halt/C1#2.md"
@@ -51406,6 +51451,130 @@ case "$rc:$(sb_seg_last SD)" in
 esac
 check "21: 입구 d 의 정산 프로브는 증거 런이 아니라 이 런의 id 를 받는다" \
   "$(cat "$sb21_rec" 2>/dev/null)" "20260902-000000e1:SD:$SD_M:$SD_M"
+
+# --- 38-22. 적용 직전 점검이 멈춘 세그먼트 -------------------------------------------
+# --- section: 38-22 | group: sb | covers: act, apply, supervise-apply, apply-settle, apply-settle-confirm, halt-answer, snapshot | anchors: 22: 점검 실패는 명령 없이 점검=실패 park 로 끝난다, 22: 점검은 적용 직전 단계로 한 번 돈다, 22: 점검 실패의 막힘이 유형과 근거를 싣는다, 22: 점검 park 는 apply_unsettled 에 든다, 22: 점검 park 의 정산은 점검= 를 지닌 필요 판정 park 이고 런 범위 막힘을 열지 않는다, 22: 게이트가 재실행을 추천하고 근거가 판정 파일과 유형을 싣는다, 22: 사람이 아닌 재실행 답은 거부된다, 22: 사람의 재실행 답은 점검을 다시 지나 명령을 돌리고 수렴한다, 22: 수렴하면 점검 막힘이 해소된다, 22: 진입 스크립트를 고치면 점검이 진입 불일치 로 멈춘다, 22: 진입 불일치 는 판정 파일이 없어 추천이 서지 않는다, 22: 홈이 아닌 대상을 점검한 런에서 그 대상의 적용은 점검 대조를 지난다, 22: 홈이 아닌 대상을 점검한 런에서 다른 대상의 적용은 거부된다, 22: 두 대상 대조는 원장에 행을 남기지 않는다 ---
+#
+# 킥오프가 점검한 래퍼를 적용 지점으로 둔 매니페스트에서, 적용 직전 점검이 실패하면
+# 명령은 돌지 않고 세그먼트는 `점검=` 을 실은 사전 실패로 park 한다. 그 park 는 정산
+# 입구이고, 시작 전제 유형의 실패면 게이트가 `재실행` 을 추천한다.
+sb22_mark="$WORK/sb22-applied"
+rm -f "$sb22_mark" "$SA_ROOT/apply-checks"
+SB_CODES='0 21' sb_apply_new '22 점검 실패' "test -e $sb22_mark && exit 0 || exit 21" "touch $sb22_mark"
+printf 'apply.sh: line 3: TARGET_HOST: unbound variable\n' > "$SA_ROOT/apply-ckfail"
+sb_reviewed_landing SB22
+sb_apply SB22
+if [ -e "$sb22_mark" ]; then bad "22: 점검 실패" "명령이 실행됐다"
+else
+  case "$(sb_seg_last SB22)" in
+    *"상태=park"*"적용=사전 실패"*"점검=실패"*) ok "22: 점검 실패는 명령 없이 점검=실패 park 로 끝난다" ;;
+    *) bad "22: 점검 실패 park" "$(sb_seg_last SB22)" ;;
+  esac
+fi
+check "22: 점검은 적용 직전 단계로 한 번 돈다" "$(cat "$SA_ROOT/apply-checks" 2>/dev/null)" "pre-apply"
+case "$( { grep -F '`blocked`' "$SA_LEDGER" || true; } | tail -1 )" in
+  *"대상=SB22"*"스코프=act"*"사유=적용 사전 실패(적용 점검 실패)"*"미정의 변수"*"TARGET_HOST: unbound variable"*)
+    ok "22: 점검 실패의 막힘이 유형과 근거를 싣는다" ;;
+  *) bad "22: 점검 실패 막힘" "$( { grep -F '`blocked`' "$SA_LEDGER" || true; } | tail -1 )" ;;
+esac
+check "22: 점검 park 는 apply_unsettled 에 든다" "$(sb_snap_list apply_unsettled)" "SB22"
+sb_settle act SB22
+case "$(sb_seg_last SB22)" in
+  *"상태=park"*"적용=사전 실패"*"점검=실패"*"정산 판정=필요"*)
+    if [ "$(sb_blocked_open '적용 불명 SB22')" = 0 ]; then
+      ok "22: 점검 park 의 정산은 점검= 를 지닌 필요 판정 park 이고 런 범위 막힘을 열지 않는다"
+    else bad "22: 점검 park 정산 막힘" "런 범위 막힘이 열렸다"; fi ;;
+  *) bad "22: 점검 park 정산" "rc=$rc $msg $(sb_seg_last SB22)" ;;
+esac
+sb22_rec=$(sb_in eval 'gate_apply_settle_recommend SB22 && printf "%s\n%s\n" "$GATE_ASR_GROUNDS" "$GATE_ASR_OBS"')
+case "$sb22_rec" in
+  *"기기 사실:$SA_RUN/log/apply-SB22.check.judgment 유형=미정의 변수"*"적용 직전 점검 실패로 명령은 실행되지 않았다"*"정산 프로브 exit 21"*)
+    ok "22: 게이트가 재실행을 추천하고 근거가 판정 파일과 유형을 싣는다" ;;
+  *) bad "22: 게이트 추천" "${sb22_rec:-추천 없음}" ;;
+esac
+sb22_halt=$(sb19_cone "$SA_RUN" "$SA_LEDGER" SB22 '적용 정산' SB22-1)
+sb22_refused=0
+for sb22_by in 좌석 교대; do
+  sb22_l=$(sb19_ans "$SA_LEDGER" SB22 "$sb22_halt" 재실행 "$sb22_by")
+  sb22_base=$(sa_rows)
+  sb_apply SB22 "$sb22_l"
+  case "$rc:$msg" in
+    3:*"적용 행위 전제 1 불충족"*"재실행 답(원장 ${sb22_l} 번째 줄)이 확인되지 않습니다"*)
+      [ "$(sa_rows)" = "$sb22_base" ] && sb22_refused=$((sb22_refused + 1)) ;;
+    *) bad "22: 답한 주체=$sb22_by 재실행" "rc=$rc $msg" ;;
+  esac
+done
+check "22: 사람이 아닌 재실행 답은 거부된다" "$sb22_refused" "2"
+rm -f "$SA_ROOT/apply-ckfail"
+sb22_l=$(sb19_ans "$SA_LEDGER" SB22 "$sb22_halt" 재실행 사람)
+sb_apply SB22 "$sb22_l"
+case "$rc:$(sb_seg_last SB22):$(cat "$SA_ROOT/apply-checks" 2>/dev/null | grep -c .)" in
+  0:*"상태=완료"*"적용=수렴"*:2)
+    if [ -e "$sb22_mark" ]; then ok "22: 사람의 재실행 답은 점검을 다시 지나 명령을 돌리고 수렴한다"
+    else bad "22: 재실행" "명령이 돌지 않았다"; fi ;;
+  *) bad "22: 재실행" "rc=$rc $msg $(sb_seg_last SB22) 점검 $(cat "$SA_ROOT/apply-checks" 2>/dev/null | tr '\n' ' ')" ;;
+esac
+check "22: 수렴하면 점검 막힘이 해소된다" "$(sb_blocked_open '적용 사전 실패(적용 점검 실패)')" "0"
+
+# 진입 스크립트를 동결 뒤에 고쳤다 — 같은 머지 커밋의 재실행으로 고쳐지지 않으니 판정
+# 파일을 남기지 않고, 추천도 서지 않는다.
+sb22e_mark="$WORK/sb22e-applied"
+rm -f "$sb22e_mark" "$SA_ROOT/apply-checks"
+SB_CODES='0 21' sb_apply_new '22 진입 불일치' "test -e $sb22e_mark && exit 0 || exit 21" "touch $sb22e_mark"
+printf '# 동결 뒤 고침\n' >> "$SA_ROOT/apply-wrap.sh"
+sb_reviewed_landing SB22E
+sb_apply SB22E
+case "$(sb_seg_last SB22E):$(cat "$SA_ROOT/apply-checks" 2>/dev/null | grep -c .)" in
+  *"상태=park"*"적용=사전 실패"*"점검=진입 불일치"*:0)
+    if [ -e "$sb22e_mark" ]; then bad "22: 진입 불일치" "명령이 실행됐다"
+    else ok "22: 진입 스크립트를 고치면 점검이 진입 불일치 로 멈춘다"; fi ;;
+  *) bad "22: 진입 불일치" "$(sb_seg_last SB22E) 점검 $(cat "$SA_ROOT/apply-checks" 2>/dev/null | tr '\n' ' ')" ;;
+esac
+sb_settle act SB22E
+sb22e_rec=$(sb_in eval 'gate_apply_settle_recommend SB22E && printf "%s\n" "$GATE_ASR_GROUNDS"')
+case "$(sb_seg_last SB22E)" in
+  *"점검=진입 불일치"*"정산 판정=필요"*)
+    check "22: 진입 불일치 는 판정 파일이 없어 추천이 서지 않는다" "$sb22e_rec" "" ;;
+  *) bad "22: 진입 불일치 정산" "rc=$rc $msg $(sb_seg_last SB22E)" ;;
+esac
+
+# 두 대상 런에서 킥오프가 홈이 아닌 대상(side)의 트리에서 점검했다. 라우터 런에는
+# plan.tsv 가 없어 세그먼트 대상을 그것으로 읽으면 늘 홈(main)이 되므로, 게이트의 적용
+# 행위는 자기 --target 으로 행의 대상과 대조해야 한다. 같은 매니페스트를 둘째 대상 행과
+# `대상=side` 인 적용 점검 행으로 고친 사본에서 적용 행위의 디스패치 절반을 두 대상으로
+# 부른다. alias_root 를 실패하게 바꿔, 대조를 지난 행위는 워크트리도 행도 만들기 전에
+# 거기서 멈춘다.
+sb22t_m="$WORK/sb22t-manifest.md"
+awk '
+  /^- `target` \| 별칭=main / { print; print "- `target` | 별칭=side | 메인 워크트리=/nonexistent/side | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=t/side"; next }
+  /^- `적용 점검` / { sub(/\| 대상=main \|/, "| 대상=side |") }
+  { print }
+' "$SA_MANIFEST" > "$sb22t_m"
+sb22t_cmd=$(grep -F '**적용 지점**: ' "$sb22t_m" | sed 's/^\*\*적용 지점\*\*: `//; s/`$//')
+sb22t_probe=$(grep -F '**적용 프로브**: ' "$sb22t_m" | sed 's/^\*\*적용 프로브\*\*: `//; s/`$//')
+sb22t_go() {
+  # sb22t_go <대상> — 그 대상으로 부른 디스패치 절반의 종료 코드와 경고 문면.
+  ( cd "$SA_WT" && bash -c '
+      CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null >/dev/null 2>&1 || exit 97
+      set +e; unset CC_GATE_SOURCE_ONLY
+      MANIFEST=$2; LEDGER=$3; RUN_DIR=$4; RUN_ID=$5
+      GATE_APPLY_COMMAND=$6; GATE_APPLY_PROBE=$7; GATE_APPLY_MERGE=x; GATE_APPLY_RERUN_LINE=""
+      alias_root() { return 1; }
+      gate_perform_apply "$8" SBT 2>&1; printf "rc=%s\n" "$?"' _ \
+      "$GATE" "$sb22t_m" "$SA_LEDGER" "$SA_RUN" "$SA_ID" "$sb22t_cmd" "$sb22t_probe" "$1" ) | tr '\n' ' '
+}
+sb22t_base=$(sa_rows)
+case "$(grep -c '| 대상=side |' "$sb22t_m"):$(sb22t_go side)" in
+  1:*"적용 점검 불일치"*) bad "22: 두 대상 — 점검한 대상의 적용" "$(sb22t_go side)" ;;
+  1:*"rc=1 "*) ok "22: 홈이 아닌 대상을 점검한 런에서 그 대상의 적용은 점검 대조를 지난다" ;;
+  *) bad "22: 두 대상 — 점검한 대상의 적용 픽스처" "$(grep -F '`적용 점검`' "$sb22t_m") $(sb22t_go side)" ;;
+esac
+case "$(sb22t_go main)" in
+  *"적용 점검 불일치 — 세그먼트 대상(main)이 적용 점검 행의 대상(side)과 다르다"*"rc=3 "*)
+    ok "22: 홈이 아닌 대상을 점검한 런에서 다른 대상의 적용은 거부된다" ;;
+  *) bad "22: 두 대상 — 다른 대상의 적용" "$(sb22t_go main)" ;;
+esac
+check "22: 두 대상 대조는 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb22t_base"
 
 # ---------------------------------------------------------------------------
 # 39. The in-process seam holds what it claims
@@ -71111,6 +71280,7 @@ sed 's/절단점=머지/절단점=배포/' "$MN88C" | awk '
   { print }
   /^\*\*설계 문서\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`" }
 ' > "$MA88C"
+ack_row_add "$MA88C"
 ap88c() {  # ap88c <매니페스트> <원장> — 적용 전제의 rc 와 세 값, 그리고 거부 문면
   local m=$1 l=$2
   lsr_in Linux "$l" - lsr_rp_in "$m" ap88c_in 2>/dev/null
@@ -71423,6 +71593,7 @@ sed -e 's/베이스 브랜치=main/베이스 브랜치=land-88m/' -e 's/절단�
   { print }
   /^\*\*설계 문서\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`" }
 ' > "$MA88M"
+ack_row_add "$MA88M"
 ap88m_in() {
   local rc=0
   gate_apply_preconditions act t S 2>"$D88M/ap.err" >/dev/null || rc=$?
@@ -71721,6 +71892,7 @@ sed -e 's/베이스 브랜치=main/베이스 브랜치=land/' -e 's/절단점=�
   { print }
   /^\*\*설계 문서\*\*: / { print "**적용 주체**: 파이프라인"; print "**적용 지점**: `true`"; print "**적용 프로브**: `exit 0`" }
 ' > "$MA88P"
+ack_row_add "$MA88P"
 ap88p_in() {
   local rc=0
   gate_apply_preconditions act t S 2>"$D88P/ap.err" >/dev/null || rc=$?
@@ -77774,7 +77946,7 @@ unset h1 r1 r2 h3 h4 h5 w6m r6 h7 h8 b10 w11m r11 h11
 
 # ---------------------------------------------------------------------------
 # 108. 리뷰어 런 — 리뷰 전용 세그먼트의 계획·리뷰 줄·쓰기 거절·게시·대조
-# --- section: 108 | group: sa | covers: snapshot, act, plan, exec, review-line, review-post, gate_review_pr_plan, gate_exec_review_post_form, gate_exec_author_write_form, gate_check_review_post, gate_perform_review_post, gate_clause_review_evidence_check, binding_set_bytes, gate_review_fetch_surface, gate_collaboration_surface, gate_worktree_add_base_mismatch, reach, autopilot-router-shift | anchors: 108: 스냅숏이 리뷰 PR 행마다 리뷰 전용 세그먼트를 낸다, 108: 계획 행이 종류·고정 헤드·베이스 sha 를 싣는다, 108: 원격 헤드가 워크트리 HEAD 와 다른 계획은 rc 3 이다, 108: 리뷰 줄이 PR·베이스·고정 헤드·깊이·게시 항목 요청을 싣는다, 108: 리뷰 전용 세그먼트의 작성자 브랜치 쓰기는 모두 rc 3 이다, 108: 게시가 POST 한 번과 대조 일치 행을 남긴다, 108: 재판독이 한 바이트 다르면 대조 불일치 행과 rc 3 이다, 108: 리뷰를 근거로 한 충족은 대조 일치 리뷰에만 선다, 108: 직접 리뷰 게시는 사전 인가 행이 있어도 rc 3 이다, 108: 렌더는 방식·의사표시로 종류를 정하고 diff 밖 항목을 본문에 둔다, 108: 리뷰어 네 행이 구속 다이제스트를 움직인다, 108: 결과 미상 뒤의 재호출은 POST 없이 올라간 리뷰를 대조한다, 108: 계획하지 못한 리뷰 PR 세그먼트는 park 로만 닫힌다, 108: 인라인 코멘트가 붙은 게시는 PR 단위 코멘트 목록으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 가짜 gh 는 보류 리뷰의 코멘트를 PR 단위 목록에서 빼고 리뷰 단위 조회의 줄·면을 null 로 낸다, 108: 보류 방식에 인라인 코멘트가 붙은 게시는 GraphQL 판독으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 보류 리뷰의 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 직접 방식의 재판독은 GraphQL 을 부르지 않는다, 108: 헤드가 움직여 line 이 옮겨진 뒤의 재판독은 POST 없이 대조 일치다, 108: 대조는 게시 커밋 기준 줄과 면으로 응답 모양을 가른다, 108: 리뷰어 런 밖의 세그먼트 행은 호출자의 베이스 sha 를 받는다, 108: 스킬 문면에서 리뷰어 런 호출 일곱 가지를 모두 읽는다, 108: 스킬 문면 그대로의 리뷰어 런 호출이 계획부터 정리까지 통과한다, 108: 스킬 문면의 fetch 는 도달 협업으로 기록되고 게시는 대조 일치다, 108: 헤드가 움직인 재시도는 워크트리를 다시 만들어 새 헤드를 고정하고 메인 체크아웃은 그대로다, 108: 닫힌 PR 은 fetch 가 도달 park 가 아닌 실패이고 park 와 ref 정리는 통과한다, 108: 다른 런 id 목적지의 fetch 는 협업이 아니어서 도달 park 다, 108: 다른 세그먼트의 리뷰 ref 로 뜨는 리뷰 워크트리는 시작점 검사에 rc 2 다, 108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 좁은 형태 하나다 ---
+# --- section: 108 | group: sa | covers: snapshot, act, plan, exec, review-line, review-post, gate_review_pr_plan, gate_exec_review_post_form, gate_exec_author_write_form, gate_check_review_post, gate_perform_review_post, gate_clause_review_evidence_check, binding_set_bytes, gate_review_fetch_surface, gate_collaboration_surface, gate_worktree_add_base_mismatch, gate_cone_edge, gate_record_cone, reach, autopilot-router-shift | anchors: 108: 스냅숏이 리뷰 PR 행마다 리뷰 전용 세그먼트를 낸다, 108: 계획 행이 종류·고정 헤드·베이스 sha 를 싣는다, 108: 원격 헤드가 워크트리 HEAD 와 다른 계획은 rc 3 이다, 108: 리뷰 줄이 PR·베이스·고정 헤드·깊이·게시 항목 요청을 싣는다, 108: 리뷰 전용 세그먼트의 작성자 브랜치 쓰기는 모두 rc 3 이다, 108: 게시가 POST 한 번과 대조 일치 행을 남긴다, 108: 재판독이 한 바이트 다르면 대조 불일치 행과 rc 3 이다, 108: 리뷰를 근거로 한 충족은 대조 일치 리뷰에만 선다, 108: 직접 리뷰 게시는 사전 인가 행이 있어도 rc 3 이다, 108: 렌더는 방식·의사표시로 종류를 정하고 diff 밖 항목을 본문에 둔다, 108: 리뷰어 네 행이 구속 다이제스트를 움직인다, 108: 결과 미상 뒤의 재호출은 POST 없이 올라간 리뷰를 대조한다, 108: 계획하지 못한 리뷰 PR 세그먼트는 park 로만 닫힌다, 108: 인라인 코멘트가 붙은 게시는 PR 단위 코멘트 목록으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 가짜 gh 는 보류 리뷰의 코멘트를 PR 단위 목록에서 빼고 리뷰 단위 조회의 줄·면을 null 로 낸다, 108: 보류 방식에 인라인 코멘트가 붙은 게시는 GraphQL 판독으로 대조 일치다, 108: 줄이나 면이 렌더와 다른 보류 리뷰의 인라인 코멘트는 대조 불일치와 rc 3 이다, 108: 직접 방식의 재판독은 GraphQL 을 부르지 않는다, 108: 헤드가 움직여 line 이 옮겨진 뒤의 재판독은 POST 없이 대조 일치다, 108: 대조는 게시 커밋 기준 줄과 면으로 응답 모양을 가른다, 108: 리뷰어 런 밖의 세그먼트 행은 호출자의 베이스 sha 를 받는다, 108: 스킬 문면에서 리뷰어 런 호출 열 가지를 모두 읽는다, 108: 스킬 문면 그대로의 리뷰어 런 호출이 계획부터 정리까지 통과한다, 108: 스킬 문면의 fetch 는 도달 협업으로 기록되고 게시는 대조 일치다, 108: 헤드가 움직인 재시도는 워크트리를 다시 만들어 새 헤드를 고정하고 메인 체크아웃은 그대로다, 108: 닫힌 PR 은 fetch 가 도달 park 가 아닌 실패이고 park 와 ref 정리는 통과한다, 108: 대체 판독의 헤드가 워크트리 HEAD 와 다르면 현재 헤드 문면의 rc 3 이다, 108: 열리지 않은 PR 과 판독 실패의 대체 판독은 현재 헤드 문면 없는 rc 3 이다, 108: PR ref 가 없는 열린 같은 레포 PR 은 head 브랜치로 가져와 그 끝을 고정한다, 108: 호출 2 뒤 멈춘 세그먼트의 재계획은 목록에 있는 워크트리를 지우고 다시 만들며 메인 체크아웃은 그대로다, 108: 워크트리를 만든 뒤 park 한 세그먼트는 목록 판독으로 워크트리를 지우고 ref 를 정리한다, 108: 리뷰어 런의 워크트리 없는 park 의 cone 막힘은 조상 관계 판정 불가 행을 쓰지 않는다, 108: 다른 런 id 목적지의 fetch 는 협업이 아니어서 도달 park 다, 108: 다른 세그먼트의 리뷰 ref 로 뜨는 리뷰 워크트리는 시작점 검사에 rc 2 다, 108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 좁은 형태 하나다 ---
 #
 # 베어 원격 하나에 다른 작성자의 PR 둘(`refs/pull/7/head`, `refs/pull/8/head`)을 두고,
 # 리뷰어 계획(`run_profile: reviewer`)과 `리뷰 PR`·`리뷰 게시`·`리뷰 깊이` 행을 실은
@@ -77810,6 +77982,19 @@ D=${RV106_S:?}
 printf '%s\n' "$*" >> "$D/gh.log"
 printf 'GH_TOKEN=%s GITHUB_TOKEN=%s\n' "${GH_TOKEN+있음}" "${GITHUB_TOKEN+있음}" >> "$D/env.log"
 if [ "$*" = "api user --jq .login" ]; then cat "$D/login"; exit 0; fi
+# `pr view <n>` — `-R <슬러그>` 가 앞에 오든 뒤에 오든 `prview-<n>` 파일의 JSON 을 내고(`--jq`
+# 가 있으면 그 필터를 거친다), 파일이 없으면 판독 실패다.
+rv_pv() {
+  [ "${1:-}" != -R ] || shift 2
+  [ "${1:-} ${2:-}" = "pr view" ] || return 0
+  local n="$3" f=""
+  shift 3
+  while [ $# -gt 0 ]; do case "$1" in --jq) f="$2"; shift 2 ;; *) shift ;; esac; done
+  [ -f "$D/prview-$n" ] || exit 1
+  if [ -n "$f" ]; then jq -r "$f" "$D/prview-$n"; else cat "$D/prview-$n"; fi
+  exit 0
+}
+rv_pv "$@"
 [ "${1:-}" = api ] || exit 1
 if [ "$2 $3" = "-X POST" ]; then
   cp "$7" "$D/posted.json"
@@ -78419,6 +78604,9 @@ rv108_tpl=$(awk '
 ' "$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/reviewer-run.md" | awk '!seen[$0]++')
 rv108_pick() { printf '%s\n' "$rv108_tpl" | awk -v n="$1" '!f && index($0, n) { print; f = 1 }'; }
 rv108_fetch_t=$(rv108_pick 'git fetch origin ')
+rv108_pv_t=$(rv108_pick 'gh pr view ')
+rv108_fb_t=$(rv108_pick '+refs/heads/<헤드브랜치>:')
+rv108_ls_t=$(rv108_pick 'git worktree list ')
 rv108_add_t=$(rv108_pick 'git worktree add ')
 rv108_rm_t=$(rv108_pick 'git worktree remove ')
 rv108_plan_t=$(rv108_pick '--review-pr')
@@ -78426,18 +78614,20 @@ rv108_post_t=$(rv108_pick '--kind review-post')
 rv108_ur1=$(printf '%s\n' "$rv108_tpl" | { grep -F 'git update-ref -d ' || true; } | sed -n 1p)
 rv108_ur2=$(printf '%s\n' "$rv108_tpl" | { grep -F 'git update-ref -d ' || true; } | sed -n 2p)
 rv108_have=""
-for rv108_x in "$rv108_fetch_t" "$rv108_add_t" "$rv108_rm_t" "$rv108_plan_t" "$rv108_post_t" "$rv108_ur1" "$rv108_ur2"; do
+for rv108_x in "$rv108_fetch_t" "$rv108_pv_t" "$rv108_fb_t" "$rv108_ls_t" "$rv108_add_t" "$rv108_rm_t" \
+    "$rv108_plan_t" "$rv108_post_t" "$rv108_ur1" "$rv108_ur2"; do
   if [ -n "$rv108_x" ]; then rv108_have="${rv108_have}o"; else rv108_have="${rv108_have}x"; fi
 done
-check "108: 스킬 문면에서 리뷰어 런 호출 일곱 가지를 모두 읽는다" "$rv108_have" "ooooooo"
+check "108: 스킬 문면에서 리뷰어 런 호출 열 가지를 모두 읽는다" "$rv108_have" "oooooooooo"
 rv108_call() {
-  # rv108_call <문면> <세그먼트> <PR> <워크트리> — 문면의 자리표시자를 픽스처 값으로 바꿔 게이트에
-  # 태운다. `…` 자리에는 매니페스트·절단점·스냅숏 다이제스트·근거만 채운다.
+  # rv108_call <문면> <세그먼트> <PR> <워크트리> [헤드 브랜치] — 문면의 자리표시자를 픽스처 값으로
+  # 바꿔 게이트에 태운다. `…` 자리에는 매니페스트·절단점·스냅숏 다이제스트·근거만 채운다.
   local t="$1" h p
   local -a a
   h=$(SAH)
   p="exec --manifest $SA_MANIFEST --cutpoint 커밋 --snapshot-digest $h --rationale x"
   t=${t//'gate.sh exec …'/$p}; t=${t#gate.sh }
+  t=${t//'<슬러그>'/$rv108_slug}; t=${t//'<헤드브랜치>'/${5:-}}
   t=${t//'<매니페스트>'/$SA_MANIFEST}; t=${t//'<대상>'/main}; t=${t//'<PR>'/$3}; t=${t//'<베이스>'/main}
   t=${t//'<run id>'/$SA_ID}; t=${t//'<id>'/$2}; t=${t//'<워크트리>'/$4}; t=${t//'<H>'/$h}
   read -ra a <<< "$t"
@@ -78447,9 +78637,19 @@ rv108_ur() {
   # rv108_ur <update-ref 문면> <세그먼트> <PR> <워크트리> — 정리의 ref 삭제는 같은 방식(`워크트리쓰기`)으로 부른다.
   rv108_call "gate.sh exec … --target <대상> --surface 워크트리쓰기 -- $1" "$2" "$3" "$4"
 }
-rv106_new "스킬 문면 그대로" 직접 허용 "$(printf -- '- `리뷰 PR` | 세그먼트=P3 | 대상=main | PR=9 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `사전 인가` | 형태=git fetch | 사유=테스트\n- `사전 인가` | 형태=git worktree | 사유=테스트')" 커밋
+rv106_new "스킬 문면 그대로" 직접 허용 "$(printf -- '- `리뷰 PR` | 세그먼트=P3 | 대상=main | PR=9 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `리뷰 PR` | 세그먼트=P4 | 대상=main | PR=10 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `리뷰 PR` | 세그먼트=P5 | 대상=main | PR=11 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `리뷰 PR` | 세그먼트=P6 | 대상=main | PR=12 | 작성자=other-dev | 드래프트=아니오 | 베이스=main\n- `사전 인가` | 형태=git fetch | 사유=테스트\n- `사전 인가` | 형태=git worktree | 사유=테스트')" 커밋
+# PR 10 은 원격에 head 브랜치만 있고 `refs/pull/10/head` 가 없다. PR 11·12 는 PR ref 가 있다.
+( cd "$SA_REPO" && git checkout -q -b pr10 main && printf 'p10\n' > c.txt && git add c.txt && git commit -qm pr10 \
+    && git push -q origin HEAD:refs/heads/feat10 \
+    && git checkout -q -b pr11 main && printf 'p11\n' > d.txt && git add d.txt && git commit -qm pr11 \
+    && git push -q origin HEAD:refs/pull/11/head \
+    && git checkout -q -b pr12 main && printf 'p12\n' > e.txt && git add e.txt && git commit -qm pr12 \
+    && git push -q origin HEAD:refs/pull/12/head && git checkout -q main ) >/dev/null 2>&1
 ( cd "$SA_REPO" && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
 rv108_w1=$(rv106_wt P1); rv108_w2=$(rv106_wt P2); rv108_w3=$(rv106_wt P3)
+rv108_w4=$(rv106_wt P4); rv108_w5=$(rv106_wt P5); rv108_w6=$(rv106_wt P6)
+rv108_slug=$( ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
+  | jq -r '.["리뷰 세그먼트"][]? | select(.id == "P4") | .["슬러그"]')
 rv108_h7=$(git --git-dir="$SA_REMOTE" rev-parse refs/pull/7/head)
 
 # 양성 경로 — fetch 부터 게시·완료·정리까지
@@ -78501,6 +78701,84 @@ rv108_ur "$rv108_ur2" P3 9 "$rv108_w3"; rv108_got="$rv108_got ur=$rc"
 check "108: 닫힌 PR 은 fetch 가 도달 park 가 아닌 실패이고 park 와 ref 정리는 통과한다" "$rv108_got" \
   " fetch=128 park=0 ur=0 ur=0"
 
+# 대체 경로 — PR ref 가 없는 같은 레포 PR 은 head 브랜치로 가져와 계획한다
+rv108_h10=$(git --git-dir="$SA_REMOTE" rev-parse refs/heads/feat10)
+rv108_pv10() {  # rv108_pv10 <상태> <헤드 sha> — gh 대역이 PR 10 에 내는 메타
+  jq -nc --arg s "$1" --arg h "$2" '{state: $s, isCrossRepository: false, headRefName: "feat10", headRefOid: $h}' \
+    > "$RV106_S/prview-10"
+}
+rv108_pv10 OPEN "$rv108_h10"
+rv108_got=""
+rv108_call "$rv108_fetch_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got fetch=$([ "$rc" != 0 ] && echo 실패 || echo "$rc")"
+rv108_call "$rv108_pv_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got view=$rc"
+case "$msg" in *'"state":"OPEN"'*'"headRefName":"feat10"'*) ;; *) rv108_got="$rv108_got[view $msg]" ;; esac
+rv108_call "$rv108_fb_t" P4 10 "$rv108_w4" feat10; rv108_got="$rv108_got fb=$rc"
+rv108_call "$rv108_ls_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got list=$rc"
+rv108_call "$rv108_add_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got add=$rc"
+# 게이트 대체 판독의 음성 — 다른 헤드, 열리지 않은 PR, 판독 실패
+rv108_pv10 OPEN "$rv108_h7"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
+case "$rc|$msg" in
+  "3|"*"현재 헤드 $rv108_h7"*) ok "108: 대체 판독의 헤드가 워크트리 HEAD 와 다르면 현재 헤드 문면의 rc 3 이다" ;;
+  *) bad "108: 대체 판독의 헤드가 워크트리 HEAD 와 다르면 현재 헤드 문면의 rc 3 이다" "rc=$rc $msg" ;;
+esac
+rv108_neg=""
+rv108_pv10 CLOSED "$rv108_h10"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
+case "$rc|$msg" in "3|"*"상태가 CLOSED"*) ;; *) rv108_neg="$rv108_neg[closed rc=$rc $msg]" ;; esac
+rv108_re='현재 헤드 [0-9a-f]{7}'
+if [[ "$msg" =~ $rv108_re ]]; then rv108_neg="$rv108_neg[closed 현재 헤드]"; fi
+rm -f "$RV106_S/prview-10"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"
+case "$rc|$msg" in "3|"*"gh pr view 판독도 실패"*) ;; *) rv108_neg="$rv108_neg[read rc=$rc $msg]" ;; esac
+if [[ "$msg" =~ $rv108_re ]]; then rv108_neg="$rv108_neg[read 현재 헤드]"; fi
+check "108: 열리지 않은 PR 과 판독 실패의 대체 판독은 현재 헤드 문면 없는 rc 3 이다" "$rv108_neg" ""
+rv108_pv10 OPEN "$rv108_h10"
+rv108_call "$rv108_plan_t" P4 10 "$rv108_w4"; rv108_got="$rv108_got plan=$rc"
+check "108: PR ref 가 없는 열린 같은 레포 PR 은 head 브랜치로 가져와 그 끝을 고정한다" \
+  "$rv108_got|$(sa_field "$(sa_seg_last P4)" '고정 헤드')" \
+  " fetch=실패 view=0 fb=0 list=0 add=0 plan=0|$rv108_h10"
+
+# 재계획 — 호출 1·2 뒤 계획 행 없이 멈춘 세그먼트를 다음 교대가 목록 판독으로 지우고 다시 만든다
+rv108_call "$rv108_fetch_t" P5 11 "$rv108_w5"; rv108_call "$rv108_ls_t" P5 11 "$rv108_w5"
+rv108_call "$rv108_add_t" P5 11 "$rv108_w5"
+rv108_got=""
+rv108_call "$rv108_fetch_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got fetch=$rc"
+rv108_call "$rv108_ls_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got list=$rc"
+case "$msg" in *"worktree $rv108_w5"*) rv108_got="$rv108_got 있음" ;; *) rv108_got="$rv108_got 없음" ;; esac
+rv108_call "$rv108_rm_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got remove=$rc"
+rv108_call "$rv108_add_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got add=$rc"
+rv108_call "$rv108_plan_t" P5 11 "$rv108_w5"; rv108_got="$rv108_got plan=$rc"
+check "108: 호출 2 뒤 멈춘 세그먼트의 재계획은 목록에 있는 워크트리를 지우고 다시 만들며 메인 체크아웃은 그대로다" \
+  "$rv108_got|$(sa_field "$(sa_seg_last P5)" '고정 헤드')|$(cd "$SA_REPO" && git rev-parse --abbrev-ref HEAD)" \
+  " fetch=0 list=0 있음 remove=0 add=0 plan=0|$(git --git-dir="$SA_REMOTE" rev-parse refs/pull/11/head)|main"
+
+# park 정리 — 워크트리를 만든 뒤 park 한 세그먼트는 목록에 있어 지우고, 지운 뒤 목록에 없다
+rv108_call "$rv108_fetch_t" P6 12 "$rv108_w6"; rv108_call "$rv108_ls_t" P6 12 "$rv108_w6"
+rv108_call "$rv108_add_t" P6 12 "$rv108_w6"
+rv108_got=""
+sag act --manifest "$SA_MANIFEST" --kind segment --target main --segment P6 --cutpoint 커밋 \
+    --snapshot-digest "$(SAH)" --rationale x -- 상태=park "워크트리=$rv108_w6" 선행=없음
+rv108_got="$rv108_got park=$rc"
+rv108_call "$rv108_ls_t" P6 12 "$rv108_w6"
+case "$rc|$msg" in "0|"*"worktree $rv108_w6"*) rv108_got="$rv108_got list=있음" ;; *) rv108_got="$rv108_got list=$rc" ;; esac
+rv108_call "$rv108_rm_t" P6 12 "$rv108_w6"; rv108_got="$rv108_got remove=$rc"
+rv108_ur "$rv108_ur1" P6 12 "$rv108_w6"; rv108_got="$rv108_got ur=$rc"
+rv108_ur "$rv108_ur2" P6 12 "$rv108_w6"; rv108_got="$rv108_got ur=$rc"
+rv108_call "$rv108_ls_t" P6 12 "$rv108_w6"
+case "$rc|$msg" in "0|"*"worktree $rv108_w6"*) rv108_got="$rv108_got list=남음" ;; "0|"*) rv108_got="$rv108_got list=없음" ;; *) rv108_got="$rv108_got list=$rc" ;; esac
+check "108: 워크트리를 만든 뒤 park 한 세그먼트는 목록 판독으로 워크트리를 지우고 ref 를 정리한다" "$rv108_got" \
+  " park=0 list=있음 remove=0 ur=0 ur=0 list=없음"
+
+# 원뿔 — 워크트리 없이 park 한 세그먼트의 cone 막힘이 다른 리뷰 세그먼트마다 판정 불가 행을 쓰지 않는다
+sag act --manifest "$SA_MANIFEST" --kind blocked --target main --cutpoint 커밋 --surface 읽기 \
+    --snapshot-digest "$(SAH)" --rationale x \
+    -- 스코프=cone 원인=막힘 "앵커 세그먼트=P3" "사유=refs/pull/9/head fetch 실패(rc=128) · PR 메타 판독 실패(rc=1)" \
+       "근거=픽스처" "재개 명령=-"
+check "108: 리뷰어 런의 워크트리 없는 park 의 cone 막힘은 조상 관계 판정 불가 행을 쓰지 않는다" \
+  "$rc|$( { grep -F '`blocked`' "$SA_LEDGER" || true; } | { grep -cF '조상 관계 판정 불가' || true; } )" "0|0"
+unset -f rv108_pv10
+
 # 음성 대조 — 좁힌 형태 밖의 fetch 는 협업이 아니다
 rv108_call "gate.sh exec … --target <대상> --surface 워크트리쓰기 --reach 협업 -- git fetch origin +refs/pull/<PR>/head:refs/cc-review/RX0/<id>" P1 7 -
 check "108: 다른 런 id 목적지의 fetch 는 협업이 아니어서 도달 park 다" "$rc" "11"
@@ -78534,7 +78812,8 @@ check "108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 �
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$rv108_prev_ar"
 unset -f rv108_pick rv108_call rv108_ur rv108_cs
 unset rv108_prev_ar rv108_tpl rv108_fetch_t rv108_add_t rv108_rm_t rv108_plan_t rv108_post_t rv108_ur1 rv108_ur2 \
-  rv108_have rv108_x rv108_w1 rv108_w2 rv108_w3 rv108_h7 rv108_h8 rv108_got rv108_fr rv108_l1 rv108_pv rv108_ok rv108_okb
+  rv108_have rv108_x rv108_w1 rv108_w2 rv108_w3 rv108_h7 rv108_h8 rv108_got rv108_fr rv108_l1 rv108_pv rv108_ok rv108_okb \
+  rv108_pv_t rv108_fb_t rv108_ls_t rv108_w4 rv108_w5 rv108_w6 rv108_slug rv108_h10 rv108_neg rv108_re
 
 unset -f gh rv106_new rv106_done rv106_wt rv106_fetch rv106_plan rv106_cycle rv106_post rv106_post_amb rv106_next rv106_posts rv106_n rv106_last rv106_ev rv106_rp rv106_bsb rd106 rd106_ev rd106_v
 unset RV106_STUB RV106_S rv106_direct_s rv106_pend

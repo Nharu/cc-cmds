@@ -3075,15 +3075,44 @@ AP_CG=$(cd "$AP_REPO" && git rev-parse --path-format=absolute --git-common-dir)
 AP_SHA=$(cd "$AP_REPO" && git rev-parse HEAD)
 AP_ST="$AP_DIR/state"; AP_CNT="$AP_DIR/ran"
 
+# 파이프라인이 돌리는 적용 명령은 킥오프 적용 점검을 지난 꼴이어야 하므로, 각 경우의
+# 명령 본문은 본문 파일에 두고 매니페스트의 적용 지점은 표지를 단 절대 경로 래퍼
+# 하나로 고정한다. 래퍼는 점검 모드에서 받은 단계를 기록하고 ok 줄을 내며,
+# 실패 표지 파일이 있으면 점검에서 실패한다.
+AP_WRAP="$AP_DIR/apply.sh"; AP_BODY="$AP_DIR/body.sh"; AP_CHK="$AP_DIR/checks"
+cat > "$AP_WRAP" <<EOF
+#!/bin/sh
+# cc-apply-check: v1
+if [ -n "\${CC_APPLY_CHECK:-}" ]; then
+  printf '%s\n' "\$CC_APPLY_CHECK" >> $AP_CHK
+  if [ -e $AP_DIR/ckfail ]; then echo 'check boom' >&2; exit 1; fi
+  echo 'cc-apply-check: ok'; exit 0
+fi
+exec sh $AP_BODY
+EOF
+AP_WCMD="sh $AP_WRAP"
+
+ap_check_row() {   # ap_check_row [<명령 sha256>] [<진입 sha256>] [<대상>]
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+    "${1:-$(apply_probe_sha "$AP_WCMD")}" "$(apply_probe_sha "$(apply_probe_cmd segA)")" \
+    "${2:-$(shasum -a 256 < "$AP_WRAP" | cut -d' ' -f1)}" "${3:-only}" "$AP_SHA"
+}
+
 ap_manifest() {   # ap_manifest <적용명령> <적용주체>
+  local cmd="$1"
+  if [ "$2" = "파이프라인" ] && [ "$1" != "(없음)" ]; then
+    printf '%s\n' "$1" > "$AP_BODY"; cmd="$AP_WCMD"
+  fi
   {
     printf '# a\n<!-- cc-run-manifest v1; run-id=ap; anchor-key=k -->\n\n'
     printf '## 대상\n'
     printf -- '- `target` | 별칭=only | 메인 워크트리=%s | 공통 git 디렉터리=%s | 베이스 브랜치=main | 홈=예 | 원격 슬러그=o/repo | 절단점=배포 | 말단 행위 상한=없음\n\n' "$AP_REPO" "$AP_CG"
     printf '## 요소\n**적용 지점**: %s\n**적용 프로브**: %s\n**적용 주체**: %s\n' \
-      "$1" "sh -c 'exit \$(cat $AP_ST)'" "$2"
+      "$cmd" "sh -c 'exit \$(cat $AP_ST)'" "$2"
   } > "$AP_DIR/plan.md"
   MANIFEST="$AP_DIR/plan.md"
+  printf '\n## 인가\n' >> "$MANIFEST"
+  [ "$cmd" != "$AP_WCMD" ] || ap_check_row >> "$MANIFEST"
 }
 
 AP_DOC_SAVE="${DOC:-}"; DOC=""
@@ -3161,7 +3190,7 @@ AP_WT="$(apply_worktree segA)"
 
 ap_manifest_codes() {   # ap_manifest_codes <적용명령> <불필요> <필요>
   ap_manifest "$1" "파이프라인"
-  printf -- '\n## 인가\n- `적용 프로브 코드` | 불필요=%s | 필요=%s | 프로브 sha256=%s\n' "$2" "$3" \
+  printf -- '- `적용 프로브 코드` | 불필요=%s | 필요=%s | 프로브 sha256=%s\n' "$2" "$3" \
     "$(apply_probe_sha "$(apply_probe_cmd segA)")" >> "$MANIFEST"
 }
 
@@ -3178,6 +3207,69 @@ if grep -q '종단 부류=정상 완료' "$LEDGER"; then
 else
   bad "수렴 기록" "정상 완료 행이 없다"
 fi
+
+# (4s) 적용 직전 점검 — 킥오프가 점검한 명령은 머지 커밋 워크트리에서 명령 전에 한 번
+# pre-apply 로 점검된다. 점검이 통과가 아니면 명령은 돌지 않고, 마지막 segment 행이
+# `점검=<결과>` 를 싣는 사전 실패 park 이며 보고서 보류 절에 한 줄이 남는다.
+ap_wt_clean() {
+  AP_WT="$(apply_worktree segA)"
+  [ -d "$AP_WT" ] && ( cd "$AP_REPO" && git worktree remove --force "$AP_WT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1 )
+  return 0
+}
+ap_wt_clean
+ap_manifest_codes "sh -c 'echo x >> $AP_CNT; echo 0 > $AP_ST'" 0 21
+: > "$LEDGER"; : > "$AP_CNT"; : > "$AP_CHK"; printf '21\n' > "$AP_ST"
+if apply_stage segA; then ok "적용 점검 통과: 수렴한다"; else bad "적용 점검 통과" "수렴하지 않았다"; fi
+check "적용 점검 통과: 래퍼가 pre-apply 점검을 한 번 받는다" "$(cat "$AP_CHK")" "pre-apply"
+check "적용 점검 통과: 명령은 한 번 돈다" "$(grep -c . "$AP_CNT")" "1"
+ap_wt_clean
+: > "$LEDGER"; : > "$AP_CNT"; : > "$AP_CHK"; printf '21\n' > "$AP_ST"; : > "$AP_DIR/ckfail"
+if apply_stage segA; then bad "적용 점검 실패" "점검이 실패했는데 성공을 돌려줬다"; else ok "적용 점검 실패: 적용을 거부한다"; fi
+rm -f "$AP_DIR/ckfail"
+check "적용 점검 실패: 명령이 돌지 않는다" "$(grep -c . "$AP_CNT")" "0"
+check "적용 점검 실패: 마지막 segment 행이 점검=실패 의 사전 실패 park 다" \
+  "$( { grep -F '`segment`' "$LEDGER" || true; } | tail -1 | grep -c '상태=park | 적용=사전 실패 | 점검=실패' || true)" "1"
+check "적용 점검 실패: 보고서 보류 절에 점검 결과가 남는다" \
+  "$( { grep -c 'segA — 적용 직전 점검 실패 로 적용 명령을 실행하지 않았다' "$(report_path)" || true; } )" "1"
+check "적용 점검 실패: 점검 로그가 남는다" "$( [ -e "$RUN_DIR/log/S9-segA.check.err" ] && echo 있다 || echo 없다 )" "있다"
+check "적용 점검 실패: 워크트리를 치운다" "$( [ -d "$(apply_worktree segA)" ] && echo 있다 || echo 없다 )" "없다"
+# 진입 스크립트가 행의 진입 sha256 과 다르면 점검 모드도 돌리지 않는다.
+ap_wt_clean
+ap_manifest "sh -c 'echo x >> $AP_CNT; echo 0 > $AP_ST'" "파이프라인"
+grep -v '^- `적용 점검`' "$MANIFEST" > "$AP_DIR/plan.tmp"; mv "$AP_DIR/plan.tmp" "$MANIFEST"
+ap_check_row "" "0000000000000000000000000000000000000000000000000000000000000000" >> "$MANIFEST"
+printf -- '- `적용 프로브 코드` | 불필요=0 | 필요=21 | 프로브 sha256=%s\n' "$(apply_probe_sha "$(apply_probe_cmd segA)")" >> "$MANIFEST"
+: > "$LEDGER"; : > "$AP_CNT"; : > "$AP_CHK"; printf '21\n' > "$AP_ST"
+if apply_stage segA; then bad "진입 불일치" "진입 스크립트가 바뀌었는데 성공을 돌려줬다"; else ok "진입 불일치: 적용을 거부한다"; fi
+check "진입 불일치: 점검 모드도 명령도 돌지 않는다" "$(cat "$AP_CHK")|$(grep -c . "$AP_CNT")" "|0"
+check "진입 불일치: 마지막 segment 행이 점검=진입 불일치 를 싣는다" \
+  "$( { grep -F '`segment`' "$LEDGER" || true; } | tail -1 | grep -c '적용=사전 실패 | 점검=진입 불일치' || true)" "1"
+
+# (4t) 킥오프가 점검하지 않은 명령 — 행이 없거나, 행의 명령 sha256 이 다르거나, 행의
+# 대상이 세그먼트 대상이 아니면 사전 프로브 전에 park 한다. 워크트리도 적용 준비 행도
+# 없고, segment 행의 점검= 필드도 없다.
+ap_refuse_case() {   # ap_refuse_case <이름> <기대 사유 조각>
+  ap_wt_clean
+  : > "$LEDGER"; : > "$AP_CNT"; : > "$AP_CHK"; printf '21\n' > "$AP_ST"
+  if apply_stage segA; then bad "$1" "점검되지 않은 명령인데 성공을 돌려줬다"; else ok "$1: 적용을 거부한다"; fi
+  case "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" in
+    *"적용 점검 불일치 — "*"$2"*"사전 프로브도 apply 도 실행하지 않는다"*) ok "$1: park 사유가 불일치를 말한다" ;;
+    *) bad "$1 park" "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" ;;
+  esac
+  check "$1: 점검도 명령도 돌지 않는다" "$(cat "$AP_CHK")|$(grep -c . "$AP_CNT")" "|0"
+  check "$1: 적용 준비 행도 점검 필드도 없다" \
+    "$( { grep -c -e '상태=적용 준비' -e '점검=' "$LEDGER" || true; } )" "0"
+  check "$1: 워크트리를 만들지 않는다" "$( [ -d "$(apply_worktree segA)" ] && echo 있다 || echo 없다 )" "없다"
+}
+ap_manifest_codes "sh -c 'echo x >> $AP_CNT; echo 0 > $AP_ST'" 0 21
+grep -v '^- `적용 점검`' "$MANIFEST" > "$AP_DIR/plan.tmp"; mv "$AP_DIR/plan.tmp" "$MANIFEST"
+ap_refuse_case "적용 점검 행 없음" "적용 점검 행이 없다"
+ap_check_row "$(apply_probe_sha 'sh /elsewhere/apply.sh')" >> "$MANIFEST"
+ap_refuse_case "명령 sha256 불일치" "킥오프에서 점검되지 않은 명령이다"
+grep -v '^- `적용 점검`' "$MANIFEST" > "$AP_DIR/plan.tmp"; mv "$AP_DIR/plan.tmp" "$MANIFEST"
+ap_check_row "" "" "other" >> "$MANIFEST"
+ap_refuse_case "대상 불일치" "킥오프가 그 대상의 트리에서 점검하지 않았다"
+ap_wt_clean
 
 # (5) 사전 21 → 명령 exit 1 → 사후 21 — 적용 불명. 재시도 0회, 워크트리 보존, 사람
 # 대조 표시. 명령이 실패했으니 대상 결함 신호(exit 0 인데 사후가 「필요」)가 아니고,
@@ -3397,15 +3489,17 @@ check "apply_probe_head_ok: 워크트리가 없으면 1" "$ho_rc" "1"
 ( cd "$AP_REPO" && git worktree remove --force "$AP_ALT" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1 )
 
 ap_manifest_probe() {   # ap_manifest_probe <적용명령> <프로브> <불필요> <필요>
+  printf '%s\n' "$1" > "$AP_BODY"
   {
     printf '# a\n<!-- cc-run-manifest v1; run-id=ap; anchor-key=k -->\n\n'
     printf '## 대상\n'
     printf -- '- `target` | 별칭=only | 메인 워크트리=%s | 공통 git 디렉터리=%s | 베이스 브랜치=main | 홈=예 | 원격 슬러그=o/repo | 절단점=배포 | 말단 행위 상한=없음\n\n' "$AP_REPO" "$AP_CG"
-    printf '## 요소\n**적용 지점**: %s\n**적용 프로브**: %s\n**적용 주체**: 파이프라인\n' "$1" "$2"
+    printf '## 요소\n**적용 지점**: %s\n**적용 프로브**: %s\n**적용 주체**: 파이프라인\n' "$AP_WCMD" "$2"
   } > "$AP_DIR/plan.md"
   MANIFEST="$AP_DIR/plan.md"
   printf -- '\n## 인가\n- `적용 프로브 코드` | 불필요=%s | 필요=%s | 프로브 sha256=%s\n' "$3" "$4" \
     "$(apply_probe_sha "$(apply_probe_cmd segA)")" >> "$MANIFEST"
+  ap_check_row >> "$MANIFEST"
 }
 AP_RUNID_SAVE="${RUN_ID:-}"; RUN_ID="ap-env-run"
 AP_ENV="$AP_DIR/probe-env"; AP_CMDENV="$AP_DIR/cmd-env"
@@ -4401,7 +4495,32 @@ MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
 grep -v '^- `머지 입양`' "$MFROS" > "$MFROS.t" && mv "$MFROS.t" "$MFROS"
 check "머지 입양 행이 없으면 그 행을 얼리기 전과 같은 바이트다" \
   "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" "$bd_noros"
-unset md_a md_b bd_md
+
+# 구속 집합의 적용 점검 행. 킥오프는 메모 없이 파일 판독으로 다이제스트를 얼리고 게이트는
+# 메모를 켠 뒤 다시 계산하므로, 메모 경로가 이 행을 빠뜨리면 적용 주체가 파이프라인인
+# 런이 게이트 진입마다 다이제스트 불일치로 멈추고, 얼린 뒤 고친 행도 잡히지 않는다.
+printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=main | 기준 커밋=%s | 미룸=없음\n' \
+  "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" "$(printf 'd%.0s' $(seq 40))" >> "$MFROS"
+check "픽스처가 실제로 적용 점검 행을 얻었다 (아래가 공허하지 않다)" \
+  "$(manifest_apply_check_rows | grep -c .)" "1"
+bd_ak=$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)
+if [ "$bd_ak" = "$bd_noros" ]; then
+  bad "구속 집합 감도" "적용 점검 행을 더했는데 다이제스트가 그대로다 — 런 도중 점검 기준 바이트를 바꿀 수 있다"
+else
+  ok "적용 점검 행이 생기면 구속 다이제스트가 움직인다"
+fi
+check "구속 집합이 적용 점검 행을 자기 접두로 싣는다" \
+  "$( { binding_set_bytes | grep -c '^applycheck' || true; } )" "1"
+manifest_snapshot_take
+check "메모 판독기가 파일 판독기와 같은 적용 점검 행을 낸다" \
+  "$(manifest_apply_check_rows)" "$(grep -E '^- `적용 점검`' "$MFROS")"
+check "메모가 켜진 상태의 적용 점검 다이제스트가 파일 판독과 같다" \
+  "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" "$bd_ak"
+MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+grep -v '^- `적용 점검`' "$MFROS" > "$MFROS.t" && mv "$MFROS.t" "$MFROS"
+check "적용 점검 행이 없으면 그 행을 얼리기 전과 같은 바이트다" \
+  "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" "$bd_noros"
+unset md_a md_b bd_md bd_ak
 MANIFEST="$MANIFEST_SAVE21r"
 
 # --- 21c 설계 팔의 발화 조건과 재개 판별 — 팔을 태운다 ------------------------

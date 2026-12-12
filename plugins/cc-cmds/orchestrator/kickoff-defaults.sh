@@ -65,6 +65,7 @@
 #                       --expect-sha256 <hex> [--now <epoch>] [--auto]
 #   kickoff-defaults.sh --apply-probe-sha <manifest draft>
 #   kickoff-defaults.sh --digests <manifest draft>
+#   kickoff-defaults.sh --apply-check <manifest draft> --worktree <main worktree>
 #   kickoff-defaults.sh --plugin-candidates [--confirmed <키>]… [--released <키>]…
 #   kickoff-defaults.sh --preauth-candidates <worktree>
 #   kickoff-defaults.sh --probe-check <manifest draft>
@@ -179,6 +180,36 @@
 # a usage error (2); a path that is missing, unreadable or a directory, a draft
 # without the `cc-run-manifest v1` kind token, or one with no target row, is
 # refused (3) — the last so an empty input never yields the empty-input hash.
+#
+# `--apply-check <manifest draft> --worktree <main worktree>` takes no other
+# argument, and `--worktree` goes with it alone. The target is the draft's one
+# `## 대상` row whose `메인 워크트리` is --worktree (both resolved to real
+# paths); its base tip — `refs/remotes/origin/<베이스 브랜치>`, else
+# `refs/heads/<베이스 브랜치>` — is checked out in a temporary worktree, the
+# target's `확인 스크립트` files are staged into it as the night stages them,
+# and the `**적용 지점**` command is run once in its check mode and the
+# `**적용 프로브**` once, each in a new session with no terminal, stdin from
+# /dev/null and a time limit. The temporary worktree is removed; the log
+# directory `${TMPDIR:-/tmp}/cc-apply-check.XXXXXX` is kept. TAB-separated
+# lines, no header:
+#
+#   점검        통과 | 실패 | 꼴 거부 | 표지 없음
+#   유형        <failure type>              (check failed)
+#   근거        <one masked stderr line>    (check failed)
+#   미룸        <path>                      (each path the check deferred)
+#   프로브      맞음 | 실패  <exit code | 시간 초과>
+#   프로브 유형  <failure type>              (probe failed)
+#   프로브 근거  <one masked stderr line>    (probe failed)
+#   행          <the `적용 점검` row>         (check passed and probe matched)
+#   기준        <the ref the tree was made from>
+#   로그        <check stderr file>
+#   프로브 로그  <probe stderr file>
+#
+# The probe matches when its exit code is the mapping's 불필요 or 필요 code
+# (only 0 with no `적용 프로브 코드` row). It exits 0 whenever both ran. No
+# matching target row, no base branch or neither ref, a temporary worktree
+# that could not be made or verify scripts that could not be staged are
+# refused (3) with nothing on stdout.
 #
 # `--plugin-candidates` takes no other argument than its own two and prints,
 # with no header, the plugin keys the kickoff's 5t proposes from, read from the
@@ -437,6 +468,7 @@ KD_PA_GIVEN=0; KD_PA=''
 KD_PK_GIVEN=0; KD_PK=''
 KD_FC_GIVEN=0
 KD_DN_GIVEN=0; KD_DN_LEDGER=''; KD_DN_SKILLS=''; KD_DN_DEADLINE=''; KD_DN_ARGS=0
+KD_AC_GIVEN=0; KD_AC=''; KD_WT=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
@@ -493,6 +525,12 @@ while [ $# -gt 0 ]; do
       KD_PK_GIVEN=1; KD_PK="$2"; shift 2 ;;
     --failover-candidates)
       KD_FC_GIVEN=1; shift ;;
+    --apply-check)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--apply-check 에 매니페스트 초안 경로가 없습니다"
+      KD_AC_GIVEN=1; KD_AC="$2"; shift 2 ;;
+    --worktree)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--worktree 에 대상 메인 워크트리 경로가 없습니다"
+      KD_WT="$2"; shift 2 ;;
     --confirmed|--released)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "$1 에 값이 없습니다"
       printf '%s\n' "$2" | grep -E '^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$' >/dev/null \
@@ -528,6 +566,7 @@ if [ "$KD_DN_GIVEN" = "1" ]; then
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] \
     && [ "$KD_PK_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     && [ -z "$KD_KAT$KD_XSHA$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
     || kd_usage "--deadline-notice 는 --ledger-dir·--plan-skills·--deadline·--now 밖의 인자와 함께 쓰지 않습니다"
   [ -n "$KD_DN_LEDGER" ] || kd_usage "--deadline-notice 에는 --ledger-dir 이 필요합니다"
@@ -541,6 +580,7 @@ if [ "$KD_PK_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     && [ -z "$KD_KAT$KD_XSHA$KD_NOW$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
     || kd_usage "--probe-check 는 다른 인자와 함께 쓰지 않습니다"
   { [ -f "$KD_PK" ] && [ -r "$KD_PK" ]; } || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_PK"
@@ -632,6 +672,7 @@ if [ "$KD_FC_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--failover-candidates 는 다른 인자와 함께 쓰지 않습니다"
   command -v jq >/dev/null 2>&1 || kd_refuse "jq 가 없어 레인 인벤토리를 읽을 수 없습니다"
   kd_fc_inv="${XDG_CONFIG_HOME:-$HOME/.config}/cc-lane/accounts.json"
@@ -658,6 +699,7 @@ if [ "$KD_PC_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--plugin-candidates 는 다른 인자와 함께 쓰지 않습니다"
   command -v jq >/dev/null 2>&1 || kd_refuse "jq 가 없어 플러그인 기록을 읽을 수 없습니다"
   [ -r "$KD_DIR/plugin-isolation.sh" ] || kd_refuse "plugin-isolation.sh 를 읽을 수 없습니다: $KD_DIR/plugin-isolation.sh"
@@ -705,6 +747,7 @@ if [ "$KD_PA_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--preauth-candidates 는 다른 인자와 함께 쓰지 않습니다"
   [ -d "$KD_PA" ] || kd_usage "--preauth-candidates 의 작업 트리가 디렉터리가 아닙니다: '$KD_PA'"
   # The tracked files of the target's worktree are the only evidence: a trace
@@ -779,13 +822,24 @@ fi
 if [ "$KD_APS_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--apply-probe-sha 는 다른 인자와 함께 쓰지 않습니다"
 fi
 if [ "$KD_DIG_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--digests 는 다른 인자와 함께 쓰지 않습니다"
+fi
+if [ "$KD_AC_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--apply-check 는 --worktree 말고 다른 인자와 함께 쓰지 않습니다"
+  [ -n "$KD_WT" ] || kd_usage "--apply-check 에는 --worktree 가 필요합니다"
+elif [ -n "$KD_WT" ]; then
+  kd_usage "--worktree 는 --apply-check 와 함께만 씁니다"
 fi
 if [ "$KD_CHECK_GIVEN" = "1" ] && [ "$KD_RESOLVE_GIVEN" = "1" ]; then
   kd_usage "--check-deadline 과 --resolve-deadline 은 함께 쓰지 않습니다"
@@ -801,7 +855,8 @@ if [ "$KD_CARRY_GIVEN" = "1" ]; then
     || kd_usage "--carry 는 --target·--apply-actor·--check-deadline 과 함께 쓰지 않습니다 — 대상과 적용 주체는 이전 매니페스트에서 읽습니다"
   [ -n "$KD_KAT" ] || kd_usage "--carry 에는 --kickoff-at 이 필요합니다"
   [ -n "$KD_XSHA" ] || kd_usage "--carry 에는 --expect-sha256 이 필요합니다"
-elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ] || [ "$KD_DN_GIVEN" = "1" ]; then
+elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ] || [ "$KD_DN_GIVEN" = "1" ] \
+     || [ "$KD_AC_GIVEN" = "1" ]; then
   :
 elif [ -n "$KD_KAT$KD_XSHA" ]; then
   kd_usage "--kickoff-at·--expect-sha256 은 --carry 와 함께만 씁니다"
@@ -1074,6 +1129,132 @@ if [ "$KD_DIG_GIVEN" = "1" ]; then
   printf '%s\n' "$kd_bdig" | grep -E '^[0-9a-f]{64}$' >/dev/null \
     || kd_refuse "구속 다이제스트를 계산하지 못했습니다"
   printf '대상 맵 다이제스트\t%s\n구속 다이제스트\t%s\n' "$kd_tdig" "$kd_bdig"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# `--apply-check` — the apply command's check and the probe, run once each in a
+# temporary worktree of the target's base tip, by the functions the night's
+# apply uses: the same verify-script staging, the same check, the same timed
+# runner and the same exit-code mapping. The draft is read from a private copy,
+# so the hashes in the row and the strings that ran are one set of bytes. The
+# whole answer is held until the end, so a refusal prints nothing on stdout.
+# ---------------------------------------------------------------------------
+if [ "$KD_AC_GIVEN" = "1" ]; then
+  for kd_f in manifest_field manifest_targets manifest_row_fields apply_unquote apply_probe_sha \
+              apply_probe_codes apply_verify_scripts_stage apply_check apply_check_value \
+              apply_timed_run apply_failure_class; do
+    command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
+  done
+  command -v perl >/dev/null 2>&1 || kd_refuse "perl 이 없어 새 세션과 시간 제한으로 실행할 수 없습니다"
+  [ -r "$KD_AC" ] && [ ! -d "$KD_AC" ] || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_AC"
+  kd_ac_main=$(cd "$KD_WT" 2>/dev/null && pwd -P) || kd_refuse "--worktree 를 열 수 없습니다: $KD_WT"
+  KD_COPY=$(mktemp "${TMPDIR:-/tmp}/cc-kickoff-ac.XXXXXX" 2>/dev/null) || kd_refuse "개인 사본을 만들지 못했습니다"
+  KD_AC_TREE=''
+  # The temporary worktree goes on every way out, an interrupt included; the
+  # log directory stays, for the person to open the files the output names.
+  kd_ac_cleanup() {
+    if [ -n "$KD_AC_TREE" ]; then
+      ( cd "$kd_ac_main" && git worktree remove --force "$KD_AC_TREE" ) >/dev/null 2>&1
+      rm -rf "$KD_AC_TREE" 2>/dev/null
+      ( cd "$kd_ac_main" && git worktree prune ) >/dev/null 2>&1
+    fi
+    rm -f "$KD_COPY"
+  }
+  trap 'kd_ac_cleanup' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cat -- "$KD_AC" > "$KD_COPY" 2>/dev/null || kd_refuse "매니페스트 초안을 개인 사본으로 옮기지 못했습니다"
+  MANIFEST="$KD_COPY"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+  # The target is the one `## 대상` row whose main worktree is --worktree, both
+  # resolved to their real paths.
+  kd_ac_al=''; kd_ac_base=''
+  while IFS= read -r kd_ac_row; do
+    [ -n "$kd_ac_row" ] || continue
+    kd_ac_w=$(manifest_row_fields "$kd_ac_row" '메인 워크트리' | head -1)
+    [ -n "$kd_ac_w" ] || continue
+    kd_ac_w=$(cd "$kd_ac_w" 2>/dev/null && pwd -P) || continue
+    [ "$kd_ac_w" = "$kd_ac_main" ] || continue
+    kd_ac_al=$(manifest_row_fields "$kd_ac_row" '별칭' | head -1)
+    kd_ac_base=$(manifest_row_fields "$kd_ac_row" '베이스 브랜치' | head -1)
+    break
+  done <<EOF
+$(manifest_targets)
+EOF
+  [ -n "$kd_ac_al" ] || kd_refuse "초안 ## 대상 에 메인 워크트리가 --worktree 인 행이 없습니다: $KD_WT"
+  # No base branch is not derived from the main worktree's HEAD, as the driver
+  # does: that would check whatever the main checkout happens to hold.
+  case "$kd_ac_base" in
+    ''|'(없음)') kd_refuse "대상 $kd_ac_al 의 베이스 브랜치가 초안에 없어 점검할 트리를 정하지 못했습니다" ;;
+  esac
+  if ( cd "$kd_ac_main" && git rev-parse --verify --quiet "refs/remotes/origin/$kd_ac_base^{commit}" ) >/dev/null 2>&1; then
+    kd_ac_ref="refs/remotes/origin/$kd_ac_base"
+  elif ( cd "$kd_ac_main" && git rev-parse --verify --quiet "refs/heads/$kd_ac_base^{commit}" ) >/dev/null 2>&1; then
+    kd_ac_ref="refs/heads/$kd_ac_base"
+  else
+    kd_refuse "대상 $kd_ac_al 에 refs/remotes/origin/$kd_ac_base 도 refs/heads/$kd_ac_base 도 없습니다"
+  fi
+  kd_ac_cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
+  kd_ac_probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
+  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점이 없습니다: $KD_AC"
+  [ -n "$kd_ac_probe" ] || kd_refuse "매니페스트 초안에 적용 프로브가 없습니다: $KD_AC"
+  KD_AC_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check-tree.XXXXXX" 2>/dev/null) \
+    || { KD_AC_TREE=''; kd_refuse "임시 워크트리 자리를 만들지 못했습니다"; }
+  ( cd "$kd_ac_main" && git worktree add --detach "$KD_AC_TREE" "$kd_ac_ref" ) >/dev/null 2>&1 \
+    || kd_refuse "임시 워크트리를 만들지 못했습니다: $kd_ac_ref"
+  kd_ac_head=$(cd "$KD_AC_TREE" && git rev-parse --verify HEAD 2>/dev/null) || kd_ac_head=''
+  printf '%s\n' "$kd_ac_head" | grep -Eq '^[0-9a-f]{40}$' || kd_refuse "임시 워크트리의 HEAD 를 읽지 못했습니다"
+  if ! kd_ac_why=$(apply_verify_scripts_stage "$kd_ac_al" "$KD_AC_TREE" "$kd_ac_head"); then
+    kd_refuse "확인 스크립트를 임시 워크트리에 놓지 못해 점검하지 않았습니다 — $kd_ac_why"
+  fi
+  kd_ac_log=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check.XXXXXX" 2>/dev/null) || kd_refuse "로그 디렉터리를 만들지 못했습니다"
+  : > "$kd_ac_log/check.out"; : > "$kd_ac_log/check.err"
+  kd_ac_out=$(apply_check "$KD_AC_TREE" "$kd_ac_cmd" kickoff "$kd_ac_log/check")
+  kd_ac_v=$(apply_check_value "$kd_ac_out" '점검')
+  # The probe: the caller's environment without `CC_APPLY_CHECK`, the three
+  # variables the night's probe receives, in a new session with no terminal.
+  APPLY_PROBE_ENV=("$APPLY_ENV_RUN_ID=$(manifest_field '런 정체' '런 id')" \
+                   "$APPLY_ENV_SEGMENT=kickoff" "$APPLY_ENV_MERGE=$kd_ac_head")
+  : > "$kd_ac_log/probe.out"; : > "$kd_ac_log/probe.err"
+  kd_ac_pres=$(apply_timed_run "$KD_AC_TREE" "$kd_ac_log/probe" probe-env sh -c "$kd_ac_probe")
+  kd_ac_pv='실패'; kd_ac_pc=''; kd_ac_pty=''; kd_ac_pev=''
+  case "$kd_ac_pres" in
+    'rc '*) kd_ac_pc=${kd_ac_pres#rc } ;;
+    timeout) kd_ac_pc='시간 초과'; kd_ac_pty='시간 초과'; kd_ac_pev='시간 제한에 걸렸다 — 입력을 기다렸을 수 있다' ;;
+    *) kd_refuse "적용 프로브를 새 세션으로 띄우지 못했습니다 — $kd_ac_pres" ;;
+  esac
+  if [ -z "$kd_ac_pty" ]; then
+    # A mapping row whose probe hash is not the present probe defines no code:
+    # the night refuses before its pre-probe on the same row.
+    if kd_ac_codes=$(apply_probe_codes "$kd_ac_probe"); then
+      kd_ac_nu=${kd_ac_codes%% *}; kd_ac_ne=${kd_ac_codes#* }
+      if [ "$kd_ac_pc" = "$kd_ac_nu" ] || { [ "$kd_ac_ne" != "-" ] && [ "$kd_ac_pc" = "$kd_ac_ne" ]; }; then
+        kd_ac_pv='맞음'
+      fi
+    else
+      kd_ac_pty='기타'; kd_ac_pev='적용 프로브 코드 행이 지금 적용 프로브에 묶여 있지 않아 대응을 정하지 못했다'
+    fi
+    if [ "$kd_ac_pv" = '실패' ] && [ -z "$kd_ac_pty" ]; then
+      kd_ac_cls=$(apply_failure_class "$kd_ac_log/probe.err" "$kd_ac_pc")
+      kd_ac_pty=${kd_ac_cls%%	*}; kd_ac_pev=${kd_ac_cls#*	}
+    fi
+  fi
+  kd_ac_txt=$(printf '%s\n' "$kd_ac_out" | grep -v '^진입	')
+  kd_ac_txt="$kd_ac_txt
+$(printf '프로브\t%s\t%s' "$kd_ac_pv" "$kd_ac_pc")"
+  if [ "$kd_ac_pv" = '실패' ]; then
+    kd_ac_txt="$kd_ac_txt
+$(printf '프로브 유형\t%s\n프로브 근거\t%s' "$kd_ac_pty" "$kd_ac_pev")"
+  fi
+  if [ "$kd_ac_v" = '통과' ] && [ "$kd_ac_pv" = '맞음' ]; then
+    kd_ac_entry=$(apply_check_value "$kd_ac_out" '진입')
+    kd_ac_nd=$(printf '%s\n' "$kd_ac_out" | grep -c '^미룸	')
+    kd_ac_txt="$kd_ac_txt
+$(printf '행\t- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=%s' \
+      "$(apply_probe_sha "$kd_ac_cmd")" "$(apply_probe_sha "$kd_ac_probe")" "$kd_ac_entry" "$kd_ac_al" "$kd_ac_head" "$kd_ac_nd")"
+  fi
+  printf '%s\n기준\t%s\n로그\t%s\n프로브 로그\t%s\n' "$kd_ac_txt" "$kd_ac_ref" "$kd_ac_log/check.err" "$kd_ac_log/probe.err"
   exit 0
 fi
 
@@ -2528,6 +2709,11 @@ EOF
     kd_out_not run apply-probe-codes '행 없음' '이전 매니페스트에 적용 프로브 코드 행이 없습니다 — 파이프라인이 실행하는 적용 프로브가 없어 대응을 묻지 않습니다. 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다'
   fi
   kd_carry_scalar run apply-actor "$(manifest_field '요소' '적용 주체')" auth
+  # THE APPLY CHECK ROW IS NEVER CARRIED. Its evidence was measured on the
+  # previous run's base commit; carried, it would vouch for a tree it never
+  # saw. Not a key of the key table — the defaults file holds no value for it —
+  # it is named here so the re-kickoff runs 5c's check again.
+  kd_out_not run apply-check '다시 물음' '적용 점검 행은 이전 런의 기준 커밋에서 잰 증거라 이어받지 않습니다 — 적용 주체가 파이프라인이면 5c 로 새 베이스에서 --apply-check 를 다시 돌려 그 행 줄을 확인 값(--set 런:apply-check)으로 넘겨야 합니다'
 
   # The deadline: the previous interval, started again from this kickoff.
   kd_pd=$(manifest_field '인가' '벽시계 마감')
