@@ -70515,8 +70515,13 @@ gate_verb_supervise_stage() {
   # predicate asks for a non-empty `.start` as well, deliberately — but it makes
   # a partial set attributable, and the lenient capture below is what keeps this
   # block from being interrupted at all.
-  printf '%s\n' "$spid" > "$RUN_DIR/$seg.pid"
+  #
+  # `.kind` PRECEDES `.pid` as well, so that a reader who finds `.pid` always
+  # finds `.kind` beside it. Every remover takes `.pid` first, so `.kind` alone
+  # is a state readers already meet while a record is going away; `.pid` alone
+  # would be one they meet nowhere else.
   printf '%s\n' "$kind" > "$RUN_DIR/$seg.kind"
+  printf '%s\n' "$spid" > "$RUN_DIR/$seg.pid"
   cc_proc_fingerprint "$spid" > "$RUN_DIR/$seg.start"
   # THE MARKER GOES ONLY NOW that all three records exist: in between the key
   # reads as a live stage, never as nothing at all.
