@@ -300,6 +300,8 @@ if is_int "$rc_n" && is_int "$rc_m" && [ "$rc_m" = "$((rc_n + 3))" ]; then
 else
   bad "런 수 쌍둥이의 양성 대조" "한 런 '$rc_n', 런을 셋 더한 '$rc_m' — 더한 런을 단위가 찾는 자리에 두지 못한다"
 fi
+check "런 수 쌍둥이의 양성 대조에서 런을 더한 측정도 스텁을 거치지 않은 명령이 없다" \
+  "$(field "$WORK/runs-control.out" runs-control.runs.bypass)" "0"
 
 for u in $UNITS; do
   bf="$BOUNDS_DIR/$u"

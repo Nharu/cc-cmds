@@ -177,8 +177,8 @@
 #                            added run's id is appended to that session index.
 #                            The row puts the runs where the unit's target
 #                            looks for runs: in the session index for the
-#                            status line, the pane and the observer, beside the
-#                            run directory it is handed for the others. Its
+#                            status line and the pane, beside the run
+#                            directory it is handed for the others. Its
 #                            values are printed as `<U>.runs=` and
 #                            `<U>.runs.<key>=`. `--no-runs-twin` skips it.
 #   minus    KIND ARGS       `sleep-cycles <n> arg <v> limit <s>` or
@@ -1009,8 +1009,8 @@ live_start() {
 # one, written now: a reader that walks the run root's heartbeats (watch's
 # host-load line) counts each added run as one whose watcher beats. With an
 # index, each added run's id (the directory's name) is appended to that file,
-# created when absent: the status line, the pane and the observer pick their
-# runs from the session index only, so a run not listed there is one they never
+# created when absent: the status line and the pane pick their runs from the
+# session index only, so a run not listed there is one they never
 # look at. A <run-dir> that does not exist (a unit that has no run of its own)
 # gives copies holding only the stand-in and the heartbeat.
 runs_twin_add() {
