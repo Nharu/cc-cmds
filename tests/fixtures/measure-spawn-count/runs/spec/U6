@@ -19,6 +19,7 @@ twin	inflate	state/cc-cmds/run/W1/ledger.md 1000000 W1
 twin	inflate	state/cc-cmds/run/Q1/ledger.md 1000000 Q1
 twin	inflate	state/cc-cmds/run/E1/ledger.md 1000000 E1
 fixture	live	state/cc-cmds/run/W1/S1
+runs-twin	live	state/cc-cmds/run/W1 3
 argv	main	@ORCH@/run-pane.sh
 argv	main	SID1
 stop	exit	-
