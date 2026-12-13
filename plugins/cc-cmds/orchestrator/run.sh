@@ -718,7 +718,7 @@ precache_load() {
   # `PRECACHE_MBYTES` for the write.
   local c head rs=$'\x1e' us=$'\x1f' rec k v d f fb memo="" plan="" planok="" ver="" \
     inputs_ok=1 have_m=0 have_memo=0 gp="" gr="" gb="" gk="" go=""
-  precache_bytes_into PRECACHE_MBYTES "$MANIFEST" || return 1
+  precache_bytes_into PRECACHE_MBYTES "$MANIFEST" </dev/null || return 1
   PRECACHE_MOK=1
   precache_runid_into PRECACHE_RID "$PRECACHE_MBYTES"
   [ -n "$PRECACHE_RID" ] || return 1
@@ -803,7 +803,7 @@ precache_store() {
   # `PRECACHE_MBYTES`, so the two are known to match only when the file still
   # holds those bytes.
   if [ "$PRECACHE_HIT" = 0 ]; then
-    precache_bytes_into now_m "$MANIFEST" && [ "$now_m" = "$PRECACHE_MBYTES" ] || return 0
+    precache_bytes_into now_m "$MANIFEST" </dev/null && [ "$now_m" = "$PRECACHE_MBYTES" ] || return 0
   fi
   out="$PRECACHE_MBYTES$MANIFEST_MEMO"
   [ "$plan_cur" = 0 ] || out="$out${MANIFEST_PLAN_MEMO:-}"
