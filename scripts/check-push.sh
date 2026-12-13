@@ -128,6 +128,24 @@
 #                           CC_CHECK_PUSH_REQUIRED_CONTEXTS (the required
 #                           checks, comma-separated, 없음 for none, 판정불가
 #                           for a failed read, read instead of gh)
+#   CC_CHECK_PUSH_KEEP      0 turns the output keep below off
+#   CC_CHECK_PUSH_KEEP_DIR  the keep directory (default: cc-cmds/check-push-out
+#                           under ${XDG_STATE_HOME:-$HOME/.local/state})
+#   CC_CHECK_PUSH_KEEP_ACTIVE  set by the keeper on the child it starts, so a
+#                           check-push started under it keeps nothing
+#
+# AN UNATTENDED RUN KEEPS ITS OUTPUT FOR 30 DAYS. When CC_PIPELINE_RUN_ID is set
+# and the verb is run, items or verify, the script starts itself again as a
+# child and copies the child's stdout and stderr, byte for byte, both to where
+# they would have gone and to one file <start UTC YYYYmmddTHHMMSSZ>-<pid>.log of
+# the keep directory: a head block (`# cc-check-push-out v1`, 시작=, 런=,
+# 스테이지= with - for an empty CC_PIPELINE_STAGE_ID, 동사=, 워크트리=,
+# `# 출력`), the output,
+# and a tail block (`# 끝`, 끝=, 종료코드=). A file without `# 끝` is a run whose
+# keeper died first. The keeper ends with the child's exit code and changes no
+# check, stamp or exit code. Each keep first deletes the directory's *.log
+# files older than 43200 minutes. A keep that cannot start prints one line
+# `check-push: 출력 보존 실패 — <reason>` and the check runs unkept.
 #
 # A RUN CUT BY ITS BUDGET IS TAKEN UP AGAIN, NOT STARTED OVER. An unattended
 # merged run with its base from FETCH_HEAD keeps a record per head commit
@@ -216,6 +234,79 @@ CP_LAST_FAILED="cc-cmds-last-failed.tsv"
 check_push_usage() {
   printf 'check-push: 사용법 — run / items / verify / --self-test 중 하나\n' >&2
   exit 2
+}
+
+# The output keeper. An unattended run, items or verify (CC_PIPELINE_RUN_ID set,
+# CC_CHECK_PUSH_KEEP not 0, CC_CHECK_PUSH_KEEP_ACTIVE empty) starts this script
+# again as a child with CC_CHECK_PUSH_KEEP_ACTIVE=1, passes the child's stdout
+# and stderr on unchanged and appends both to one file of the keep directory,
+# between a head block and a tail block that carries the child's exit code,
+# then ends with that code. Anything else returns at once. A keep that cannot
+# start prints one `check-push: 출력 보존 실패 — <reason>` line and returns,
+# so the check runs as it would without it.
+check_push_keep_fail() {
+  printf 'check-push: 출력 보존 실패 — %s\n' "$1" >&2
+}
+
+check_push_keep() {
+  local verb="$1" dir stamp start iso file fd fo fe t1 t2 cpid rc r2
+  [ -n "${CC_PIPELINE_RUN_ID:-}" ] || return 0
+  [ "${CC_CHECK_PUSH_KEEP:-}" != "0" ] || return 0
+  [ -z "${CC_CHECK_PUSH_KEEP_ACTIVE:-}" ] || return 0
+  case "$verb" in run|items|verify) ;; *) return 0 ;; esac
+  dir="${CC_CHECK_PUSH_KEEP_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/check-push-out}"
+  if ! mkdir -p "$dir" 2>/dev/null || [ ! -d "$dir" ]; then
+    check_push_keep_fail "디렉터리를 만들 수 없음 $dir"
+    return 0
+  fi
+  find "$dir" -maxdepth 1 -type f -name '*.log' -mmin +43200 -exec rm -f {} + 2>/dev/null
+  stamp=$(date -u '+%Y%m%dT%H%M%SZ %Y-%m-%dT%H:%M:%SZ')
+  start="${stamp%% *}"
+  iso="${stamp#* }"
+  file="$dir/$start-$$.log"
+  fd=$(mktemp -d "${TMPDIR:-/tmp}/cc-check-push.keep.XXXXXX" 2>/dev/null) || fd=""
+  fo="$fd/out"
+  fe="$fd/err"
+  if [ -z "$fd" ] || ! mkfifo "$fo" "$fe" 2>/dev/null; then
+    [ -z "$fd" ] || rm -rf "$fd"
+    check_push_keep_fail "임시 FIFO 를 만들 수 없음"
+    return 0
+  fi
+  if ! printf '# cc-check-push-out v1\n시작=%s\n런=%s\n스테이지=%s\n동사=%s\n워크트리=%s\n# 출력\n' \
+      "$iso" "$CC_PIPELINE_RUN_ID" "${CC_PIPELINE_STAGE_ID:-"-"}" "$verb" "$(pwd -P)" > "$file" 2>/dev/null; then
+    rm -rf "$fd"
+    check_push_keep_fail "파일을 쓸 수 없음 $file"
+    return 0
+  fi
+  # Only the copiers ignore the signals, so a child that is still writing while
+  # it cleans up after one is not killed by a broken pipe.
+  ( trap '' INT TERM HUP; exec tee -a "$file" ) < "$fo" &
+  t1=$!
+  ( trap '' INT TERM HUP; exec tee -a "$file" ) < "$fe" >&2 &
+  t2=$!
+  # A handler, not an ignore, so the child does not inherit an ignored signal;
+  # a signal to the group or the tree reaches the child itself.
+  trap ':' INT TERM HUP
+  CC_CHECK_PUSH_KEEP_ACTIVE=1 bash "$0" "$verb" > "$fo" 2> "$fe" <&0 &
+  cpid=$!
+  while :; do
+    wait "$cpid"
+    rc=$?
+    if [ "$rc" -gt 128 ]; then
+      if kill -0 "$cpid" 2>/dev/null; then continue; fi
+      wait "$cpid" 2>/dev/null
+      r2=$?
+      [ "$r2" = 127 ] || rc="$r2"
+    fi
+    break
+  done
+  while kill -0 "$t1" 2>/dev/null || kill -0 "$t2" 2>/dev/null; do
+    wait "$t1" "$t2" 2>/dev/null
+  done
+  rm -rf "$fd"
+  [ -z "$(tail -c 1 "$file" 2>/dev/null)" ] || printf '\n' >> "$file"
+  printf '# 끝\n끝=%s\n종료코드=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc" >> "$file" 2>/dev/null
+  exit "$rc"
 }
 
 # The common git directory as an absolute path, read from the current directory.
@@ -1486,6 +1577,9 @@ EOF
   # Every case but F41 checks a run that neither judges nor records, so reuse
   # is off unless a case turns it on.
   export CHECK_PUSH_REUSE=0
+  # The unattended cases keep nothing unless F48 turns the keep on, and a keep
+  # that slips through lands under $T, never in the real keep directory.
+  export CC_CHECK_PUSH_KEEP=0 CC_CHECK_PUSH_KEEP_DIR="$T/keep-off"
 
   # History. master: A - B1, later moved to M2 (adds section s2 in front of s1)
   # with M3 (adds a file that breaks check-cheap) on branch m3. Branches from A:
@@ -1795,6 +1889,79 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   hand_stamp 합침 FETCH_HEAD 없음
   out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
   check "F18 무인 런의 합침·FETCH_HEAD·대역=없음 → 0" "$rc" "0"
+
+  # --- F48 무인 실행의 출력 보존 -----------------------------------------------------
+  # kp <name> <verb> <env>... runs the verb with stdout and stderr in files of
+  # their own and prints its exit code; kon does it with the keep on in $K.
+  kp() { local n="$1" v="$2"; shift 2; (cd "$W" && env "$@" bash "$self" "$v" > "$T/kp-$n.out" 2> "$T/kp-$n.err"); printf '%s' "$?"; }
+  kon() { local n="$1" v="$2"; shift 2; kp "$n" "$v" CC_PIPELINE_RUN_ID=t CC_CHECK_PUSH_KEEP= CC_CHECK_PUSH_KEEP_ACTIVE= CC_CHECK_PUSH_KEEP_DIR="$K" "$@"; }
+  kcount() { find "$1" -maxdepth 1 -type f -name '*.log' 2>/dev/null | wc -l | tr -d ' '; }
+  ksame() { if cmp -s "$T/kp-$2.out" "$T/kp-$3.out" && cmp -s "$T/kp-$2.err" "$T/kp-$3.err"; then ok "$1"; else bad "$1" "$2 와 $3 의 출력이 다르다"; fi; }
+  knew() { find "$K" -maxdepth 1 -type f -name '*.log' | sort > "$T/k-now"; comm -13 "$T/k-seen" "$T/k-now" | head -n 1; cp "$T/k-now" "$T/k-seen"; }
+  K="$T/keep"
+  : > "$T/k-seen"
+  cp "$stamp" "$T/stamp.f48"
+  rc=$(kp off0 verify CC_PIPELINE_RUN_ID=t)
+  out=$(kon on0 verify CC_PIPELINE_STAGE_ID='A#9')
+  check "F48 verify 0 — 보존 끔과 켬의 종료 코드" "$rc $out" "0 0"
+  ksame "F48 verify 0 — 표준 출력과 표준 오류가 각각 같은 바이트다" off0 on0
+  check "F48 verify 0 — 파일 하나" "$(kcount "$K")" "1"
+  kf=$(knew)
+  check "F48 파일 이름은 시작 시각과 pid" "$(basename "$kf" | grep -cE '^[0-9]{8}T[0-9]{6}Z-[0-9]+\.log$') $(basename "$kf" | cut -d- -f1)" "1 $(sed -n 's/^시작=//p' "$kf" | tr -d ':-')"
+  check "F48 머리 줄" "$(sed -n '1p;3,5p;7p' "$kf" | tr '\n' '|')" "# cc-check-push-out v1|런=t|스테이지=A#9|동사=verify|# 출력|"
+  check "F48 시작= 은 ISO UTC" "$(sed -n '2p' "$kf" | grep -cE '^시작=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')" "1"
+  check "F48 워크트리= 는 실행한 디렉터리" "$(sed -n '6p' "$kf")" "워크트리=$(cd "$W" && pwd -P)"
+  check "F48 꼬리 줄" "$(tail -n 3 "$kf" | sed -n '1p;3p' | tr '\n' '|')" "# 끝|종료코드=0|"
+  check "F48 끝= 은 ISO UTC" "$(tail -n 2 "$kf" | head -n 1 | grep -cE '^끝=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')" "1"
+  check "F48 마지막 줄이 종료코드" "$(tail -n 1 "$kf")" "종료코드=0"
+  sed -n '/^# 출력$/,/^# 끝$/p' "$kf" | sed '1d;$d' | sort > "$T/k-body"
+  cat "$T/kp-on0.out" "$T/kp-on0.err" | sort > "$T/k-want"
+  if cmp -s "$T/k-body" "$T/k-want"; then ok "F48 # 출력 과 # 끝 사이가 자식의 출력 줄이다"; else bad "F48 # 출력 과 # 끝 사이가 자식의 출력 줄이다" "$(diff "$T/k-want" "$T/k-body" | head -n 5)"; fi
+  rm -f "$stamp"
+  rc=$(kp off1 verify CC_PIPELINE_RUN_ID=t)
+  out=$(kon on1 verify)
+  check "F48 verify 1 — 종료 코드" "$rc $out" "1 1"
+  ksame "F48 verify 1 — 같은 바이트" off1 on1
+  check "F48 verify 1 — 파일이 하나 는다" "$(kcount "$K")" "2"
+  kf=$(knew)
+  check "F48 빈 스테이지 id 는 -" "$(sed -n '4p' "$kf")" "스테이지=-"
+  check "F48 verify 1 — 마지막 줄" "$(tail -n 1 "$kf")" "종료코드=1"
+  cp "$T/stamp.f48" "$stamp"
+  [ ! -f "$W/.git/FETCH_HEAD" ] || cp -p "$W/.git/FETCH_HEAD" "$T/fh.f48"
+  rm -f "$W/.git/FETCH_HEAD"
+  rc=$(kp off4 run CC_PIPELINE_RUN_ID=t)
+  cp "$T/stamp.f48" "$stamp"
+  out=$(kon on4 run)
+  check "F48 run 4 — 종료 코드" "$rc $out" "4 4"
+  ksame "F48 run 4 — 같은 바이트" off4 on4
+  check "F48 run 4 — 파일이 하나 는다" "$(kcount "$K")" "3"
+  kf=$(knew)
+  check "F48 run 4 — 동사와 마지막 줄" "$(sed -n '5p' "$kf") $(tail -n 1 "$kf")" "동사=run 종료코드=4"
+  cp "$T/stamp.f48" "$stamp"
+  [ ! -f "$T/fh.f48" ] || cp -p "$T/fh.f48" "$W/.git/FETCH_HEAD"
+  out=$(kon x1 verify CC_PIPELINE_RUN_ID=)
+  check "F48 꺼짐 — CC_PIPELINE_RUN_ID 가 비면 파일이 늘지 않는다" "$(kcount "$K")" "3"
+  out=$(kon x2 verify CC_CHECK_PUSH_KEEP=0)
+  check "F48 꺼짐 — CC_CHECK_PUSH_KEEP=0" "$(kcount "$K")" "3"
+  out=$(kon x3 verify CC_CHECK_PUSH_KEEP_ACTIVE=1)
+  check "F48 꺼짐 — CC_CHECK_PUSH_KEEP_ACTIVE=1" "$(kcount "$K")" "3"
+  out=$(kon x4 bogus)
+  check "F48 꺼짐 — 동사가 아닌 인자는 2 이고 파일이 늘지 않는다" "$out $(kcount "$K")" "2 3"
+  mkdir -p "$T/keep-age"
+  : > "$T/keep-age/old.log"
+  : > "$T/keep-age/recent.log"
+  : > "$T/keep-age/old.txt"
+  touch -t 202001010000 "$T/keep-age/old.log" "$T/keep-age/old.txt"
+  out=$(kon age verify CC_CHECK_PUSH_KEEP_DIR="$T/keep-age")
+  check "F48 30일이 지난 *.log 만 지운다" "$([ -e "$T/keep-age/old.log" ] && echo 남음 || echo 지움) $([ -e "$T/keep-age/recent.log" ] && echo 남음 || echo 지움) $([ -e "$T/keep-age/old.txt" ] && echo 남음 || echo 지움)" "지움 남음 남음"
+  : > "$T/keep-file"
+  rc=$(kp offb verify CC_PIPELINE_RUN_ID=t)
+  out=$(kon bad verify CC_CHECK_PUSH_KEEP_DIR="$T/keep-file/sub")
+  check "F48 디렉터리를 만들 수 없어도 종료 코드는 그대로" "$out" "$rc"
+  check "F48 디렉터리를 만들 수 없으면 표준 오류 첫 줄이 경고" "$(head -n 1 "$T/kp-bad.err" | grep -c '^check-push: 출력 보존 실패 — ')" "1"
+  tail -n +2 "$T/kp-bad.err" > "$T/kp-bad2.err"
+  if cmp -s "$T/kp-bad2.err" "$T/kp-offb.err"; then ok "F48 경고 뒤 표준 오류는 끈 실행과 같다"; else bad "F48 경고 뒤 표준 오류는 끈 실행과 같다" "$(diff "$T/kp-offb.err" "$T/kp-bad2.err" | head -n 5)"; fi
+  if cmp -s "$T/kp-bad.out" "$T/kp-offb.out"; then ok "F48 경고가 나도 표준 출력은 끈 실행과 같다"; else bad "F48 경고가 나도 표준 출력은 끈 실행과 같다" "다름"; fi
   fh_line "$sm2"
   out=$(cprun CC_PIPELINE_RUN_ID=t CC_TEST_TREE_SHARD="$T/bin/shard"); rc=$?
   has "F27 기록 줄에 대역 이름들" "$out" "대역=CC_CHECK_PUSH_MAKE,CC_TEST_TREE_GATE,CC_TEST_TREE_SHARD,CC_TEST_TREE_MAKE,CC_TEST_TREE_GH,CC_CHECK_PUSH_LOAD_SAMPLE"
@@ -2833,8 +3000,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 318 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 318 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 347 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 347 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
@@ -2843,6 +3010,7 @@ EOF
 # --- main --------------------------------------------------------------------
 
 [ "$#" -eq 1 ] || check_push_usage
+check_push_keep "$1"
 case "$1" in
   run)         check_push_run run ;;
   items)       check_push_run items ;;

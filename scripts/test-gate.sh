@@ -82910,7 +82910,7 @@ s117_push() {
     cd "$S117/repo" || exit 2
     s117_git checkout -q --detach "$1" || exit 2
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-    CHECK_PUSH_BASE="$s117_a" CHECK_PUSH_REUSE=0 \
+    CHECK_PUSH_BASE="$s117_a" CHECK_PUSH_REUSE=0 CC_CHECK_PUSH_KEEP=0 \
       CC_CHECK_PUSH_MAKE="$S117/bin/push-make" CC_TEST_TREE_MAKE="$S117/bin/tree-make" \
       bash "$repo_root/scripts/check-push.sh" run
   ) < /dev/null > "$2" 2>&1
