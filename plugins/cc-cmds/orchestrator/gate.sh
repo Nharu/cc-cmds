@@ -58793,7 +58793,8 @@ gate_clause_exec_acquire() {
   # gate_clause_exec_acquire <fg|bg> <owner pid> <seconds or empty> <output
   # file> — waits in the host queue for this execution's lease, owned by the
   # given pid, and appends `[clause-exec] 큐 대기 <n>초` to the output file
-  # (a zero-second wait too). Sets GATE_CLAUSE_EXEC_QWAIT: `입장` when the wait
+  # (a zero-second wait too; the attached executor leaves that line out of what
+  # it hands its caller). Sets GATE_CLAUSE_EXEC_QWAIT: `입장` when the wait
   # ended 0, `신호` when GATE_CLAUSE_EXEC_SIG was raised during it, `한도 초과`
   # when it ended 143 after the given seconds less one (or the seconds were
   # already spent), and `열림` for any other end — a warning, and the
@@ -58972,7 +58973,13 @@ gate_perform_clause_exec() {
   rm -f "$dir/$id#$k.mark"
   [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ] || gate_clause_exec_unrun_tail "$out"
   chmod 600 "$out" 2>/dev/null || true
-  cat "$out" 2>/dev/null || true
+  # The caller gets the output without the queue line the wait put first: the
+  # line is the record's evidence, not the command's output.
+  if sed -n 1p "$out" 2>/dev/null | LC_ALL=C grep -qE '^\[clause-exec\] 큐 대기 [0-9]+초$'; then
+    tail -n +2 "$out" 2>/dev/null || true
+  else
+    cat "$out" 2>/dev/null || true
+  fi
   if [ "$rc" = '준비 실패' ]; then
     warn "the act failed (준비=$GATE_CLAUSE_EXEC_PREP) — the command was not started; the row is already in the ledger"
     gate_clause_exec_failure_row "$al" "$graded" "$rc" "준비=$GATE_CLAUSE_EXEC_PREP"
