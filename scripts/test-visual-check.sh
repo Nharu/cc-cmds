@@ -557,6 +557,9 @@ dc_case "<x-dc> 밖의 data-props 는 보지 않는다" "" '13=<body data-props=
 dc_case "값 없는 sc-if 속성은 그 줄" "15" '15=<p sc-if>a</p>'
 dc_case "여러 줄 여는 태그의 둘째 줄 sc-for 는 태그 이름 줄" "14" '14=<x-dc><p' '15=sc-for="i in xs">a</p>'
 dc_case "닫는 </x-import> 만 있어도 그 줄" "15" '15=</x-import>'
+dc_case "<x-dc> 여는 태그 자신의 data-props 속성은 그 줄" "14" '14=<x-dc data-props="{}">'
+dc_case "따옴표 없는 값 안의 = 뒤 sc-if 속성은 그 줄" "15" '15=<p title=a=b sc-if>a</p>'
+dc_case "x-import 를 접두로만 담은 태그 이름은 발견 없음" "" '15=<x-importer>a</x-importer>'
 for ok in '<p class="desc-form">a</p>' '<style>.desc-format { font-weight: var(--w); }</style>' \
   '<div data-props-count="2">a</div>' '<script>var e = document.querySelector(".desc-form");</script>' \
   '<p title="sc-if sc-for data-props">a</p>' '<p title=sc-if>a</p>'; do

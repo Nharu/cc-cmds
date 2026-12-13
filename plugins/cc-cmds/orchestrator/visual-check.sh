@@ -826,8 +826,8 @@ dc_skeleton() {
         # attribute named exactly `sc-for`, `sc-if` or `data-props`, is a
         # finding on the tag line; `{{` is a substring in either stream.
         for (k = 1; k <= nt; k++) {
-          if (k == o1 || k == c1) continue
-          if (!before(tl[o1], tp[o1], tl[k], tp[k]) || !before(tl[k], tp[k], tl[c1], tp[c1])) continue
+          # The `<x-dc>` opening tag counts as inside, as its `{{` does.
+          if (k != o1 && (!before(tl[o1], tp[o1], tl[k], tp[k]) || !before(tl[k], tp[k], tl[c1], tp[c1]))) continue
           if (tn[k] == "x-import" || (!tc[k] && (" " an[k] " ") ~ /[[:space:]](sc-for|sc-if|data-props)[[:space:]]/)) bad[tl[k]] = 1
         }
         for (ln = lo; ln <= hi; ln++) {
