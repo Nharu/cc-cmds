@@ -998,28 +998,28 @@ attr	U22	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U22	plugins/cc-cmds/orchestrator/run.sh	rule_setting_load	1
 attr	U22	plugins/cc-cmds/orchestrator/run.sh	run_urgent_mark	1
 attr	U22	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-summary	U1	C	상한=54 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=54,54,54 런4=54 빠짐=없음	성립
-summary	U2	C	상한=1691 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=1691,1691,1691 런4=1691 빠짐=없음	성립
-summary	U3	C	상한=24 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=24,24,24 런4=24 빠짐=없음	성립
-summary	U4	C	상한=21 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=21,21,21 런4=21 빠짐=없음	성립
-summary	U5	C	상한=47 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=47,47,47 런4=47 빠짐=없음	성립
-summary	U6	C	상한=99 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=99,99,99 런4=99 빠짐=없음	성립
-summary	U7	A	상한=19 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=19,19,19 런4=19 빠짐=없음	성립
-summary	U8	B	상한=376 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=376,376,376 런4=376 빠짐=없음	성립
-summary	U9	A	상한=1 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=1,1,1 런4=1 빠짐=없음	성립
-summary	U10	A	상한=1 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=1,1,1 런4=1 빠짐=없음	성립
-summary	U11	B	상한=566 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=566,566,566 런4=566 빠짐=없음	성립
-summary	U12	B	상한=453 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=453,453,453 런4=453 빠짐=없음	성립
-summary	U13	C	상한=49 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=49,49,49 런4=49 빠짐=없음	성립
-summary	U14	C	상한=101 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=101,101,101 런4=101 빠짐=없음	성립
-summary	U15	A	상한=35 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=35,35,35 런4=35 빠짐=없음	성립
-summary	U16	A·B	상한=130 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=130,130,130 런4=130 빠짐=없음	성립
-summary	U17	C	상한=53 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=53,53,53 런4=53 빠짐=없음	성립
-summary	U18	A·B	상한(U18-U16)=45 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=175,175,175(U16 130,130,130) 런4=175(U16 130) 빠짐=없음	성립
-summary	U19	A·B	상한=237 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=237,237,237 런4=237 빠짐=없음	성립
-summary	U20	A·C	상한=5 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=5,5,5(54-49) 런4=5 빠짐=없음	성립
-summary	U21	A·B	상한=4 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=4,4,4(130-126) 런4=4 빠짐=없음	성립
-summary	U22	A·B	상한=82 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=82,82,82(283-201) 런4=82 빠짐=없음	성립
+summary	U1	C	상한=54 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=54,54,54 런4=54(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
+summary	U2	C	상한=1691 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=1691,1691,1691 런4=1691(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
+summary	U3	C	상한=24 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=24,24,24 런4=24 빠짐=없음 사유=checks 는 인자로 받은 자기 런 디렉터리만 읽고 다른 런을 찾지 않는다	구조상
+summary	U4	C	상한=21 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=21,21,21 런4=21 빠짐=없음 사유=feed 는 인자로 받은 자기 런 디렉터리만 읽고 다른 런을 찾지 않는다	구조상
+summary	U5	C	상한=47 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=47,47,47 런4=62 빠짐=없음 사유=세션 인덱스의 런마다 판정해 런 하나에 5(cc__proc_fingerprint_into 2, cc_mtime 1, sl_mtime_into 1, sl_judge 1)가 는다	no-runs-twin
+summary	U6	C	상한=99 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=99,99,99 런4=114 빠짐=없음 사유=세션 인덱스의 런마다 판정해 런 하나에 5(cc__proc_fingerprint_into 2, cc_mtime 1, sl_mtime_into 1, sl_judge 1)가 는다	no-runs-twin
+summary	U7	A	상한=19 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=19,19,19 런4=19 빠짐=없음 사유=hook 은 환경으로 받은 자기 런 디렉터리만 읽고 다른 런을 찾지 않는다	구조상
+summary	U8	B	상한=376 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=376,376,376 런4=376 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U9	A	상한=1 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=1,1,1 런4=1 빠짐=없음 사유=빠른 길은 관측기 facts 만 읽고 세션 인덱스와 런을 읽지 않는다(인덱스에 런 셋을 적어도 같다)	구조상
+summary	U10	A	상한=1 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=1,1,1 런4=1 빠짐=없음 사유=빠른 길은 관측기 facts 만 읽고 세션 인덱스와 런을 읽지 않는다(인덱스에 런 셋을 적어도 같다)	구조상
+summary	U11	B	상한=566 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=566,566,566 런4=566 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U12	B	상한=453 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=453,453,453 런4=453 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U13	C	상한=49 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=49,49,49 런4=70 빠짐=없음 사유=세션 인덱스의 런마다 판정해 런 하나에 7(cc__proc_fingerprint_into 2, cc_mtime 2, sl_mtime_into 2, sl_judge 1)이 는다	no-runs-twin
+summary	U14	C	상한=101 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=101,101,101 런4=122 빠짐=없음 사유=세션 인덱스의 런마다 판정해 런 하나에 7(cc__proc_fingerprint_into 2, cc_mtime 2, sl_mtime_into 2, sl_judge 1)이 는다	no-runs-twin
+summary	U15	A	상한=35 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=35,35,35 런4=35 빠짐=없음 사유=notify-focus 는 런을 읽지 않는다	구조상
+summary	U16	A·B	상한=130 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=130,130,130 런4=130 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U17	C	상한=53 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=53,53,53 런4=53(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
+summary	U18	A·B	상한(U18-U16)=45 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=175,175,175(U16 130,130,130) 런4=175(U16 130) 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U19	A·B	상한=237 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=237,237,237 런4=237 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U20	A·C	상한=5 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=5,5,5(54-49) 런4=5 빠짐=없음 사유=인자로 받은 런 id 하나를 세션 인덱스에서 grep 한 번으로 찾고 다른 런을 열지 않는다	구조상
+summary	U21	A·B	상한=4 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=4,4,4(130-126) 런4=4 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
+summary	U22	A·B	상한=82 트리=6fc9f930+슬라이스A 호스트=개발(Darwin bash 3.2.57) 반복=82,82,82(283-201) 런4=82 빠짐=없음 사유=게이트는 매니페스트 하나의 자기 런만 읽고 세션 id 가 없어 세션 인덱스도 읽지 않는다	구조상
 summary	메모	-	PATH 대조: U8 을 맨 앞 /bin 강제 PATH 아래와 강제 없이 각각 재어 376 과 376	같음
 summary	메모	-	깨우기 FIFO 갈래 gate.sh wait 한 바퀴(U21-fifo, 상한 없음): 4(132-128, fork 3 exec 2 self 1 bypass 0), FIFO 없는 갈래 U21 도 4	4
 summary	메모	-	118m 단독 소요: test-gate --sections 118m 벽시계 844초(호스트 큐 대기 약 547초 포함, 개발 호스트), 판정 호스트 값은 macOS 레그가 낸다	844초

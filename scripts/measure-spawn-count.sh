@@ -165,11 +165,20 @@
 #                            tree registered as a worktree at
 #                            `<worktree>-run-<run-id>-cx-<id>-<round>`. It is
 #                            made afresh for each measurement.
-#   runs-twin live RUN N     `<run-dir> <n>`. A unit with this row is measured
-#                            once more with <n> further run directories beside
-#                            <run-dir> (`<run-dir>-x1` …), each holding a live
-#                            stand-in stage `S1` as `fixture live` makes it,
-#                            made at the row's place in the fixture order. Its
+#   runs-twin live RUN N     `<run-dir> <n> [index <file>]`. A unit with this
+#                            row is measured once more with <n> further runs
+#                            beside <run-dir> (`<run-dir>-x1` …), made at the
+#                            row's place in the fixture order: each a copy of
+#                            <run-dir> as it stands there, its `ledger-path`
+#                            pointed at its own copy, its stand-in stages
+#                            (`<name>.pid` with `.start`, and `S1` at least)
+#                            started afresh as `fixture live` starts them, and
+#                            a `watch.heartbeat`. With `index <file>`, each
+#                            added run's id is appended to that session index.
+#                            The row puts the runs where the unit's target
+#                            looks for runs: in the session index for the
+#                            status line, the pane and the observer, beside the
+#                            run directory it is handed for the others. Its
 #                            values are printed as `<U>.runs=` and
 #                            `<U>.runs.<key>=`. `--no-runs-twin` skips it.
 #   minus    KIND ARGS       `sleep-cycles <n> arg <v> limit <s>` or
@@ -238,6 +247,12 @@
 #                                                      run-count twin
 #   bash scripts/measure-spawn-count.sh --attribute U8  one unit's count by source
 #                                                      file and innermost function
+#   bash scripts/measure-spawn-count.sh --attribute-runs U5
+#                                                      the same split of the
+#                                                      unit's run-count twin
+#                                                      measurement, the runs its
+#                                                      `runs-twin` row adds in
+#                                                      place
 #   bash scripts/measure-spawn-count.sh --attribution   rewrite attribution.tsv from
 #                                                      every unit a bound lowers
 #   bash scripts/measure-spawn-count.sh --static       static counts only
@@ -276,8 +291,12 @@ UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U2
 # counted to find the turns: the gate's prelude makes four, `wait` one at its
 # start, the first turn two (its time and its heartbeat line), and every later
 # turn one, so the ninth less the eighth is the third turn's time less the
-# second's, one turn with no heartbeat line.
-EXTRA_UNITS="U21-fifo"
+# second's, one turn with no heartbeat line. `runs-control` is the run-count
+# twin's positive control: a script that runs `cat` once for each run its
+# session index lists, so its twin must count three more than its own
+# measurement — a twin that put its runs where no reader looks would count the
+# same, and the suite fails it.
+EXTRA_UNITS="U21-fifo runs-control"
 TARGETS="plugins/cc-cmds/orchestrator/watch.sh
 plugins/cc-cmds/orchestrator/checks.sh
 plugins/cc-cmds/orchestrator/feed.sh
@@ -296,11 +315,12 @@ BUILTINS=" $(sed -n 's/^#   builtins: //p' "$0" | tr '\n' ' ')"
 case "$BUILTINS" in *" printf "*" wait "*) ;; *) die2 "머리 주석에서 빌트인 목록을 읽지 못했습니다" ;; esac
 UNIT_TIMEOUT=900
 
-MODE=all ONE="" SMALL_ONLY=0 NO_RUNS_TWIN=0
+MODE=all ONE="" SMALL_ONLY=0 NO_RUNS_TWIN=0 RUNS_ONLY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --unit) [ "$#" -ge 2 ] || die2 "--unit 에 단위가 없습니다"; MODE=unit; ONE=$2; shift 2 ;;
     --attribute) [ "$#" -ge 2 ] || die2 "--attribute 에 단위가 없습니다"; MODE=attribute; ONE=$2; shift 2 ;;
+    --attribute-runs) [ "$#" -ge 2 ] || die2 "--attribute-runs 에 단위가 없습니다"; MODE=attribute; ONE=$2; RUNS_ONLY=1; shift 2 ;;
     --attribution) MODE=attribution; shift ;;
     --small-only) SMALL_ONLY=1; shift ;;
     --no-runs-twin) NO_RUNS_TWIN=1; shift ;;
@@ -978,6 +998,57 @@ live_start() {
   LC_ALL=C ps -o lstart= -p "$LIVE_PID" | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//' > "$ROOT/$1.start"
 }
 
+# runs_twin_add <run-dir> <n> [<index>] — the `runs-twin live` row applied in
+# the copy root (see the spec grammar above). Each added run `<run-dir>-x<j>`
+# is a copy of <run-dir> as it stands at the row's place, so a reader that
+# judges a run finds in it what it finds in the unit's own: the ledger, the
+# heartbeat, the `done` file. A `ledger-path` naming a file under <run-dir>
+# names the copy's file instead, so the added runs do not share one ledger.
+# Every `<name>.pid` with its `.start` becomes a fresh stand-in process, and a
+# copy with no `S1.pid` gets one. A copy with no `watch.heartbeat` gets an empty
+# one, written now: a reader that walks the run root's heartbeats (watch's
+# host-load line) counts each added run as one whose watcher beats. With an
+# index, each added run's id (the directory's name) is appended to that file,
+# created when absent: the status line, the pane and the observer pick their
+# runs from the session index only, so a run not listed there is one they never
+# look at. A <run-dir> that does not exist (a unit that has no run of its own)
+# gives copies holding only the stand-in and the heartbeat.
+runs_twin_add() {
+  local src=$1 k=$2 idx=${3:-} j d pf seg lp line out
+  for ((j = 1; j <= k; j++)); do
+    d="$src-x$j"
+    mkdir -p "$ROOT/$d" || die2 "mkdir 실패: $d"
+    if [ -d "$ROOT/$src" ]; then
+      cp -R "$ROOT/$src/." "$ROOT/$d/" || die2 "${U}: runs-twin 런 복사 실패 — $d"
+    fi
+    lp="$ROOT/$d/ledger-path"
+    if [ -f "$lp" ]; then
+      out=""
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$ROOT/$src/"*) line="$ROOT/$d/${line#"$ROOT/$src/"}" ;; esac
+        out="$out$line
+"
+      done < "$lp"
+      printf '%s' "$out" > "$lp"
+    fi
+    for pf in "$ROOT/$d"/*.pid; do
+      [ -f "$pf" ] && [ -f "${pf%.pid}.start" ] || continue
+      seg=${pf##*/}; seg=${seg%.pid}
+      live_start "$d/$seg"
+      lives="$lives $LIVE_PID"
+    done
+    if [ ! -f "$ROOT/$d/S1.pid" ]; then
+      live_start "$d/S1"
+      lives="$lives $LIVE_PID"
+    fi
+    [ -f "$ROOT/$d/watch.heartbeat" ] || : > "$ROOT/$d/watch.heartbeat"
+    if [ -n "$idx" ]; then
+      mkdir -p "$(dirname "$ROOT/$idx")" || die2 "mkdir 실패: $(dirname "$idx")"
+      printf '%s\n' "${d##*/}" >> "$ROOT/$idx"
+    fi
+  done
+}
+
 # clause_fixture <id> <round> <worktree> — the `fixture clause` verb: what the
 # gate's dispatch half leaves for `clause-run` (see the spec grammar above).
 # The worktree's ledger is its only `docs/pipeline-run/<run-id>.md`, and the
@@ -1044,12 +1115,9 @@ run_once() {
       [ "${V[i]}" = live ] || die2 "${U}: 알 수 없는 runs-twin 동사 — ${V[i]}"
       [ "$RUNS_PASS" = 1 ] || continue
       set -- $(subst "${A[i]}")
-      [ "$#" -eq 2 ] && [ -n "$2" ] && [ "${2//[0-9]/}" = "" ] || die2 "${U}: runs-twin 행의 꼴이 아닙니다 — ${A[i]}"
-      for ((j = 1; j <= $2; j++)); do
-        mkdir -p "$ROOT/$1-x$j" || die2 "mkdir 실패: $1-x$j"
-        live_start "$1-x$j/S1"
-        lives="$lives $LIVE_PID"
-      done
+      { [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = index ] && [ -n "$4" ]; }; } \
+        && [ -n "$2" ] && [ "${2//[0-9]/}" = "" ] || die2 "${U}: runs-twin 행의 꼴이 아닙니다 — ${A[i]}"
+      runs_twin_add "$1" "$2" "${4:-}"
       continue
     fi
     [ "${K[i]}" = fixture ] || continue
@@ -1296,6 +1364,14 @@ measure_unit() {
   done
   MINUS_UNIT=$minus
   LARGE=0 RUNS_PASS=0
+  # `--attribute-runs` splits the run-count twin measurement alone.
+  if [ "$RUNS_ONLY" = 1 ]; then
+    [ "$runs" = 1 ] || die2 "${U}: runs-twin 행이 없습니다"
+    RUNS_PASS=1
+    measure_pass "$U.runs"
+    RUNS_PASS=0
+    return 0
+  fi
   measure_pass "$U"
   if [ "$twin" = 1 ] && [ "$SMALL_ONLY" = 0 ]; then
     LARGE=1
@@ -1367,11 +1443,14 @@ measure_pass() {
 # unpaired one is `(unpaired)`. A function maps to the orchestrator or hook
 # file that defines it (the tokenizer's `D` records); `main` is a script's top
 # level and a name no file defines is `(other)`. Only the unit's first
-# measurement is split, from the same log and cut as its count.
+# measurement is split, from the same log and cut as its count; under
+# `--attribute-runs` it is the run-count twin measurement instead, so the two
+# tables side by side say which file and function the added runs cost.
 attribute() {
   local u=$1 logs
   ATTR_OUT="$WORK/attr.$u"; : > "$ATTR_OUT"
-  SMALL_ONLY=1 NO_RUNS_TWIN=1
+  SMALL_ONLY=1
+  [ "$RUNS_ONLY" = 1 ] || NO_RUNS_TWIN=1
   ( measure_unit "$u" ) > "$WORK/attr.$u.values" || exit 2
   ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks tests/fixtures/measure-spawn-count/runs \
       -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |

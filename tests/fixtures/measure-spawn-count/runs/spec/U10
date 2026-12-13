@@ -16,7 +16,7 @@ env	GH_HOST	invalid.invalid
 env	GH_TOKEN
 fixture	copy	fastpath .
 fixture	live	state/cc-cmds/observer/observer
-runs-twin	live	state/cc-cmds/run/R1 3
+runs-twin	live	state/cc-cmds/run/R1 3 index state/cc-cmds/session/SID10
 argv	main	@ORCH@/run-pane.sh
 argv	main	SID10
 stop	exit	-

@@ -82472,14 +82472,15 @@ unset S118 s118_goal s118_pr s118_want s118_files s118_rc
 
 # ---------------------------------------------------------------------------
 # 118m. 상주 작업 단위마다 띄우는 프로세스 수가 상한 이하다
-# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now, clause-run, gate_verb_clause_run, gate_verb_wait, rekick, rk_await_live, liveness, gate_relay_wait | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 모든 단위가 상한 이하 줄을 낸다, 118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다 ---
+# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now, clause-run, gate_verb_clause_run, gate_verb_wait, rekick, rk_await_live, liveness, gate_relay_wait | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 모든 단위가 상한 이하 줄을 낸다, 118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다, 118m: 런 수 쌍둥이의 양성 대조 줄이 있다 ---
 #
 # `scripts/test-measure-spawn-count.sh --runs` 가 `scripts/measure-spawn-count.sh` 로
 # 단위마다 잰다. 프로세스 셈 시험의 실행 단언은 기준선을 잰 호스트(darwin, bash 3.2)에서만 단언하고,
 # 다른 호스트에서는 건너뛴다는 한 줄을 내고 통과한다. 그래서 이 절은 macOS 다리에서
 # 돈다. 단위마다 상한 이하 줄이 있는지 이름으로 세어, 단위가 빠지거나 측정이 조용히
 # 줄어도 초록이 나지 않게 한다. 상한 파일에 `no-runs-twin` 이 없는 단위는 살아 있는
-# 런을 셋 더해도 셈이 같다는 줄도 이름으로 센다.
+# 런을 셋 더해도 셈이 같다는 줄도 이름으로 센다. 더한 런을 읽는 양성 대조가 셋만큼 더
+# 센다는 줄도 센다.
 # ---------------------------------------------------------------------------
 S118M="$WORK/s118m"; rm -rf "$S118M"; mkdir -p "$S118M"
 s118m_rc=0
@@ -82487,10 +82488,13 @@ bash "$repo_root/scripts/test-measure-spawn-count.sh" --runs \
   > "$S118M/out" 2> "$S118M/err" < /dev/null || s118m_rc=$?
 check "118m: 프로세스 셈 시험의 실행 단언이 통과한다" "$s118m_rc" "0"
 [ "$s118m_rc" = 0 ] || sed 's/^/    /' "$S118M/err" | tail -n 20 >&2
-s118m_miss="" s118m_rmiss=""
+s118m_miss="" s118m_rmiss="" s118m_ctl=있음
 if grep -q -x -F '측정 조건 다름 — 셈 단언 건너뜀' "$S118M/out"; then
   printf '    118m: 기준선과 다른 호스트라 단위별 셈을 단언하지 않는다\n'
 else
+  # The positive control shows the twin can fail: without its line every
+  # unit's twin could pass on runs nothing reads.
+  grep -q -F "PASS: 런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 (" "$S118M/out" || s118m_ctl=없음
   for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22; do
     grep -q -F "PASS: $s118m_u 셈이 상한 이하다 (" "$S118M/out" || s118m_miss="$s118m_miss $s118m_u"
     # A unit whose bound carries no `no-runs-twin` is measured beside three
@@ -82502,7 +82506,8 @@ else
 fi
 check "118m: 모든 단위가 상한 이하 줄을 낸다" "${s118m_miss:-없음}" "없음"
 check "118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다" "${s118m_rmiss:-없음}" "없음"
-unset S118M s118m_rc s118m_miss s118m_rmiss s118m_u
+check "118m: 런 수 쌍둥이의 양성 대조 줄이 있다" "$s118m_ctl" "있음"
+unset S118M s118m_rc s118m_miss s118m_rmiss s118m_u s118m_ctl
 
 # ---------------------------------------------------------------------------
 # 119. 스테이지와 교대는 런에 급함을 달지 못한다

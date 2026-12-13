@@ -1,0 +1,7 @@
+env	XDG_STATE_HOME	@ROOT@/state
+fixture	copy	runs-control .
+fixture	live	state/cc-cmds/run/C1/S1
+runs-twin	live	state/cc-cmds/run/C1 3 index state/cc-cmds/session/SIDC
+argv	main	@ROOT@/loop.sh
+argv	main	@ROOT@/state/cc-cmds/session/SIDC
+stop	exit	-

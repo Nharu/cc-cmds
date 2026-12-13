@@ -30,7 +30,9 @@
 #     every unit counts no more than its bound, no command the trap saw run by
 #     name went around its stub, a unit with a twin counts the same on its
 #     small ledgers and on the grown ones, and a unit counts the same with
-#     three more live runs beside its own (the run-count twin).
+#     three more live runs beside its own, copied from its run and listed where
+#     it looks for runs (the run-count twin). A positive control that reads one
+#     file per listed run counts three more, so the twin can fail.
 #
 # A BOUND is `tests/fixtures/measure-spawn-count/bounds/<unit>`: one line, the
 # unit's largest allowed count, followed by ` no-twin` for a unit measured on
@@ -288,6 +290,16 @@ chmod +x "$WORK/item.shim/sed"
 PATH="$WORK/item.shim:$PATH" bash "$MEASURE" --calibrate > "$WORK/cal-shim.txt" 2>"$WORK/cal-shim.err"
 check "감시 shim 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이 6 이다 (shim 의 하위 셸을 세지 않는다)" \
   "$(field "$WORK/cal-shim.txt" calibrate)" "6"
+# The positive control reads one file per run its session index lists, so the
+# run-count twin counts it three more: a twin that adds runs nothing reads
+# would leave the two counts equal and fail this, not pass every unit.
+bash "$MEASURE" --unit runs-control > "$WORK/runs-control.out" 2>"$WORK/runs-control.err"
+rc_n=$(field "$WORK/runs-control.out" runs-control) rc_m=$(field "$WORK/runs-control.out" runs-control.runs)
+if is_int "$rc_n" && is_int "$rc_m" && [ "$rc_m" = "$((rc_n + 3))" ]; then
+  ok "런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 ($rc_n → $rc_m)"
+else
+  bad "런 수 쌍둥이의 양성 대조" "한 런 '$rc_n', 런을 셋 더한 '$rc_m' — 더한 런을 단위가 찾는 자리에 두지 못한다"
+fi
 
 for u in $UNITS; do
   bf="$BOUNDS_DIR/$u"

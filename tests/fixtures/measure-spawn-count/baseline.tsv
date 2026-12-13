@@ -44,6 +44,6 @@ pipeline	plugins/cc-cmds/orchestrator/rekick.sh	75
 cond	os	Darwin
 cond	bash	3.2.57(1)-release
 cond	stubs	b2a523202e56a81f78aa8106324d295b4892625ff7c7b83d9adcabba7625203b
-cond	spec	16fd9ff70c9d310139dcacb4417ed25768a5bc25a96865dc3cb57cb3f24f4240
-cond	fixture	0c377f89c79263c8f5a5806ac7dbd7ba09da7d363aca44fe52a998e53f81ba90
+cond	spec	577948c2904b08efdb12f7fd8f7742f35b471cec057f1fe8f88db465bf3e278c
+cond	fixture	3e903d1740e3d65eae462fe739738e3c2dd430ffee08f2f60fb591c1a11bcd91
 cond	u8-caller	stage

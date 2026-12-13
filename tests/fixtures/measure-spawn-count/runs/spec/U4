@@ -11,7 +11,7 @@ env	GH_HOST	invalid.invalid
 env	GH_TOKEN
 fixture	copy	quiet .
 fixture	chain	ledger.md R1
-runs-twin	live	state/cc-cmds/run/R1 3
+runs-twin	live	R1 3
 mtime	ledger.md	-600
 mtime	R1/.feed.readmark	-5
 argv	main	@ORCH@/feed.sh
