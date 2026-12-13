@@ -147,9 +147,9 @@ rows=[l for l in open(sys.argv[2],encoding="utf-8") if l.startswith(sel)]
 print(rows[0][len(sel):].rsplit("}",1)[0].strip() if len(rows)==1 else "규칙 %d개" % len(rows))' "$1" "$SCREEN/app.css"
 }
 TL=$(rule_of .tlink)
-check "S5b .tlink 가 인라인이다" "$(case "$TL" in *"display: inline;"*) printf 예;; *) printf '아니오 — %s' "$TL";; esac)" "예"
-check "S5b .tlink 가 긴 주소를 아무 데서나 접는다" "$(case "$TL" in *"overflow-wrap: anywhere;"*) printf 예;; *) printf 아니오;; esac)" "예"
-check "S5b .tlink 에 최소 높이가 없다" "$(case "$TL" in *min-height*) printf 있음;; *) printf 없음;; esac)" "없음"
+check "S5b .tlink 가 인라인이다" "$(case "$TL" in (*"display: inline;"*) printf 예;; (*) printf '아니오 — %s' "$TL";; esac)" "예"
+check "S5b .tlink 가 긴 주소를 아무 데서나 접는다" "$(case "$TL" in (*"overflow-wrap: anywhere;"*) printf 예;; (*) printf 아니오;; esac)" "예"
+check "S5b .tlink 에 최소 높이가 없다" "$(case "$TL" in (*min-height*) printf 있음;; (*) printf 없음;; esac)" "없음"
 for sel in .tlink .scr '.kv .scr .lnk'; do
   check "S5b '$sel' 규칙에 숫자 길이 리터럴이 없다" \
     "$(rule_of "$sel" | pyq -c 'import re,sys; print(len(re.findall(r"(?<![\w-])\d*\.?\d+(px|rem|em|%|vh|vw)\b", sys.stdin.read())))')" "0"
