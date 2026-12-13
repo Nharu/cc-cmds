@@ -19,6 +19,7 @@ env	GH_HOST	invalid.invalid
 env	GH_TOKEN
 fixture	copy	fastpath .
 fixture	live	state/cc-cmds/observer/observer
+runs-twin	live	state/cc-cmds/run/R1 3 index state/cc-cmds/session/SID9
 fixture	stdin	stdin.json
 argv	main	@ORCH@/statusline.sh
 stop	exit	-

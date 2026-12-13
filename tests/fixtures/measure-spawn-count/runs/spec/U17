@@ -14,6 +14,7 @@ fixture	chain	ledger.md R1
 fixture	append	ledger.md failover/rows.md R1
 twin	inflate	ledger.md 1000000 R1
 fixture	live	R1/S1
+runs-twin	live	R1 3
 argv	main	@ORCH@/watch.sh
 argv	main	--run-dir
 argv	main	@ROOT@/R1
