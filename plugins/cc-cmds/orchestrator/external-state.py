@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Read or write one piece of external state for a termination clause.
+
+    external-state.py read clickup-task <ticket id>
+    external-state.py read clickup-comments <ticket id>
+    external-state.py read jenkins-build --cred <file> <job path> [<build>|lastSuccessfulBuild]
+    external-state.py read github-issue <owner/repo> <number> [--comments]
+    external-state.py read http-get [--cred <file> --prefix <PREFIX>] <path|URL>
+    external-state.py write clickup-comment <ticket id> --body-file <file>
+    external-state.py write clickup-status <ticket id> <status>
+
+Only the gate runs this, from `act --kind external-read` and
+`act --kind external-write`; the gate grades a direct call as an external
+state change. It prints one JSON object on standard output.
+
+Credentials are read inside this process from the credential store
+(`cc_tracker.cred_store()`): ClickUp from `clickup.env`, Jenkins from the
+named file's `JENKINS_URL`/`JENKINS_USER`/`JENKINS_PASS`, a credentialed
+`http-get` from the named file's `<PREFIX>_URL` and `<PREFIX>_TOKEN` (bearer)
+or `<PREFIX>_USER`/`<PREFIX>_PASS` (basic). Only those keys are read. The
+argv carries a file name and a prefix, never a value, and every value read is
+replaced by `<가림>` wherever it would appear in the output or an error line.
+GitHub goes through `gh api` with whatever authentication `gh` finds in the
+environment.
+
+No request follows a redirect: a 3xx comes back as its status code, so a
+credential header never travels to a host other than the base URL's.
+
+Exit codes: 0 the remote answered (`http-get`: any status; every other
+adapter: a 2xx), 1 a remote failure (the output names the failure kind
+only), 2 an argument refused - nothing was sent.
+
+Run it by path, with no interpreter in front.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import base64  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import urllib.parse  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import cc_tracker  # noqa: E402
+
+PROG = "external-state.py"
+MASK = "<가림>"
+OUTPUT_CAP = cc_tracker.RESPONSE_CAP
+TIMEOUT = cc_tracker.EXTERNAL_TIMEOUT
+
+TICKET_RE = re.compile(r"^[A-Za-z0-9]+$")
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+NUMBER_RE = re.compile(r"^[0-9]+$")
+BUILD_RE = re.compile(r"^([0-9]+|lastSuccessfulBuild)$")
+JOB_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+STATUS_RE = re.compile(r"^[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*$")
+
+# The read-only path forms a credentialed `http-get` may reach. A GET that
+# changes state - a build trigger, a hook driven by a token in the query - is
+# outside every one of them.
+CRED_READ_PATHS = (
+    # Jenkins remote access API: the JSON view of the root, a job or a build.
+    re.compile(r"^(/job/[A-Za-z0-9._-]+)*(/[0-9]+|/lastSuccessfulBuild|/lastBuild|/lastCompletedBuild"
+               r"|/lastFailedBuild)?/api/json$"),
+    # ClickUp API v2 reads of a task, its comments, a list's tasks.
+    re.compile(r"^(/api)?/v2/task/[A-Za-z0-9]+(/comment)?$"),
+    re.compile(r"^(/api)?/v2/list/[0-9]+(/task)?$"),
+    # GitHub REST reads of an issue or a pull request and their comments.
+    re.compile(r"^/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pulls)/[0-9]+(/comments)?$"),
+)
+QUERY_KEY_RE = re.compile(r"^[a-z_]+$")
+
+
+class Refused(Exception):
+    """An argument this helper does not take; exit 2, nothing sent."""
+
+
+class Remote(Exception):
+    """A remote failure; the message is the failure kind only."""
+
+
+# ---------------------------------------------------------------------------
+# Masking and output
+# ---------------------------------------------------------------------------
+
+SECRETS = []
+
+
+def remember(values):
+    for v in values:
+        if v and v not in SECRETS:
+            SECRETS.append(v)
+    SECRETS.sort(key=len, reverse=True)
+
+
+def mask(text):
+    for v in SECRETS:
+        text = text.replace(v, MASK)
+    return text
+
+
+def fit(obj):
+    """Cut the object until its JSON is at most OUTPUT_CAP bytes: the last
+    list items first, then the longest string."""
+    while True:
+        out = json.dumps(obj, ensure_ascii=False)
+        size = len(out.encode("utf-8"))
+        if size <= OUTPUT_CAP:
+            return out
+        obj["truncated"] = True
+        lists = [k for k, v in obj.items() if isinstance(v, list) and v]
+        if lists:
+            obj[lists[0]].pop()
+            continue
+        strs = [k for k, v in obj.items() if isinstance(v, str) and v]
+        if not strs:
+            return out[:OUTPUT_CAP]
+        k = max(strs, key=lambda key: len(obj[key]))
+        over = size - OUTPUT_CAP
+        obj[k] = obj[k][:max(0, len(obj[k]) - over - 16)]
+
+
+def emit(obj):
+    sys.stdout.buffer.write((mask(fit(obj)) + "\n").encode("utf-8"))
+    sys.stdout.flush()
+
+
+def say(line):
+    sys.stderr.write(mask("%s: %s\n" % (PROG, line)))
+
+
+# ---------------------------------------------------------------------------
+# Argument rules
+# ---------------------------------------------------------------------------
+
+def need(cond, why):
+    if not cond:
+        raise Refused(why)
+
+
+def ticket(value):
+    need(value is not None and TICKET_RE.match(value), "ticket id must match ^[A-Za-z0-9]+$")
+    return value
+
+
+def base_url_ok(url):
+    """A base URL from a credential file: https, or http to this machine."""
+    p = urllib.parse.urlsplit(url)
+    if p.username is not None or p.password is not None:
+        return False
+    if p.scheme == "https" and p.hostname:
+        return True
+    return p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost")
+
+
+def cred_path_ok(path):
+    """A credentialed `http-get` target: a path under the base URL, with no
+    scheme, no `//`, no `..`, and only a known read-only form."""
+    if not path.startswith("/") or "//" in path or ".." in path or ":" in path or "#" in path:
+        return False
+    bare, _, query = path.partition("?")
+    if not any(r.match(bare) for r in CRED_READ_PATHS):
+        return False
+    if query:
+        for part in query.split("&"):
+            key, sep, _value = part.partition("=")
+            if not sep or not QUERY_KEY_RE.match(key) or "token" in key or "hook" in key:
+                return False
+    return True
+
+
+def open_url_ok(url):
+    p = urllib.parse.urlsplit(url)
+    return (p.scheme == "https" and bool(p.hostname) and "@" not in p.netloc
+            and p.username is None and p.password is None)
+
+
+def cred_values(name, keys):
+    values, why = cc_tracker.read_cred_keys(name, keys)
+    if why == "cred-name":
+        raise Refused("credential file name must match ^[a-z0-9][a-z0-9-]*\\.env$")
+    remember(values.values())
+    if why is not None:
+        raise Remote(why)
+    return values
+
+
+def take_option(args, flag):
+    """Remove `flag <value>` from args; the value, or None when absent."""
+    if flag not in args:
+        return None
+    i = args.index(flag)
+    need(i + 1 < len(args), "%s needs a value" % flag)
+    value = args[i + 1]
+    del args[i:i + 2]
+    need(flag not in args, "%s given twice" % flag)
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Remote calls
+# ---------------------------------------------------------------------------
+
+def clickup_token():
+    try:
+        base = cc_tracker.clickup_base()
+    except cc_tracker.UsageError as e:
+        raise Refused(str(e))
+    token, why = cc_tracker.read_clickup_token()
+    if token is None:
+        raise Remote(why)
+    remember([token])
+    return base, token
+
+
+def get_json(url, headers):
+    status, _ctype, raw, failure = cc_tracker.http_request(url, headers=headers, timeout=TIMEOUT, cap=None)
+    if failure is not None:
+        raise Remote(failure)
+    if not 200 <= status < 300:
+        raise Remote("http:%s" % status)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise Remote("json")
+
+
+def clickup_read(path):
+    base, token = clickup_token()
+    return get_json(base + path, {"Authorization": token})
+
+
+def task_fields(data):
+    if not isinstance(data, dict):
+        raise Remote("json")
+    st = data.get("status")
+    return {"name": data.get("name"),
+            "status": st.get("status") if isinstance(st, dict) else st,
+            "date_updated": data.get("date_updated")}
+
+
+def comment_list(data):
+    if not isinstance(data, dict) or not isinstance(data.get("comments"), list):
+        raise Remote("json")
+    out = []
+    for c in data["comments"]:
+        if isinstance(c, dict):
+            out.append({"id": str(c.get("id")), "date": c.get("date"), "text": c.get("comment_text")})
+    return out
+
+
+def basic(user, password):
+    return "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+
+
+def jenkins_commits(data):
+    shas = []
+
+    def add(v):
+        if isinstance(v, str) and re.match(r"^[0-9a-f]{7,64}$", v) and v not in shas:
+            shas.append(v)
+
+    for a in data.get("actions") or []:
+        if isinstance(a, dict) and isinstance(a.get("lastBuiltRevision"), dict):
+            add(a["lastBuiltRevision"].get("SHA1"))
+    sets = list(data.get("changeSets") or [])
+    if isinstance(data.get("changeSet"), dict):
+        sets.append(data["changeSet"])
+    for s in sets:
+        for item in (s.get("items") or []) if isinstance(s, dict) else []:
+            if isinstance(item, dict):
+                add(item.get("commitId"))
+    return shas
+
+
+def gh_api(path):
+    try:
+        p = subprocess.run(["gh", "api", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise Remote("timeout")
+    except OSError:
+        raise Remote("gh-absent")
+    if p.returncode != 0:
+        raise Remote("gh:%s" % p.returncode)
+    try:
+        return json.loads(p.stdout)
+    except ValueError:
+        raise Remote("json")
+
+
+# ---------------------------------------------------------------------------
+# Adapters
+# ---------------------------------------------------------------------------
+
+def read_adapter(adapter, args):
+    out = {"adapter": adapter}
+    if adapter in ("clickup-task", "clickup-comments"):
+        need(len(args) == 1, "%s takes one ticket id" % adapter)
+        tid = ticket(args[0])
+        out["target"] = tid
+        if adapter == "clickup-task":
+            out.update(task_fields(clickup_read("/task/%s" % tid)))
+        else:
+            out["comments"] = comment_list(clickup_read("/task/%s/comment" % tid))
+        return out
+    if adapter == "jenkins-build":
+        cred = take_option(args, "--cred")
+        need(cred is not None, "jenkins-build needs --cred <file>")
+        need(len(args) in (1, 2), "jenkins-build takes <job path> [<build>]")
+        job = args[0]
+        build = args[1] if len(args) == 2 else "lastSuccessfulBuild"
+        need(JOB_RE.match(job), "job path must be /-joined [A-Za-z0-9._-]+ pieces")
+        need(BUILD_RE.match(build), "build must be a number or lastSuccessfulBuild")
+        v = cred_values(cred, ("JENKINS_URL", "JENKINS_USER", "JENKINS_PASS"))
+        if not all(k in v for k in ("JENKINS_URL", "JENKINS_USER", "JENKINS_PASS")):
+            raise Remote("cred-keys")
+        need(base_url_ok(v["JENKINS_URL"]), "the credential file's base URL must be https")
+        out["target"] = "%s %s" % (job, build)
+        url = "%s%s/%s/api/json" % (v["JENKINS_URL"].rstrip("/"),
+                                    "".join("/job/" + p for p in job.split("/")), build)
+        data = get_json(url, {"Authorization": basic(v["JENKINS_USER"], v["JENKINS_PASS"])})
+        if not isinstance(data, dict):
+            raise Remote("json")
+        out.update({"number": data.get("number"), "result": data.get("result"),
+                    "timestamp": data.get("timestamp"), "commits": jenkins_commits(data)})
+        return out
+    if adapter == "github-issue":
+        comments = "--comments" in args
+        args = [a for a in args if a != "--comments"]
+        need(len(args) == 2, "github-issue takes <owner/repo> <number> [--comments]")
+        need(REPO_RE.match(args[0]), "repository must be owner/repo")
+        need(NUMBER_RE.match(args[1]), "issue number must be digits")
+        out["target"] = "%s#%s" % (args[0], args[1])
+        data = gh_api("repos/%s/issues/%s" % (args[0], args[1]))
+        if not isinstance(data, dict):
+            raise Remote("json")
+        out.update({"state": data.get("state"), "title": data.get("title"),
+                    "labels": [lb.get("name") if isinstance(lb, dict) else lb for lb in data.get("labels") or []],
+                    "closed_at": data.get("closed_at")})
+        if comments:
+            cs = gh_api("repos/%s/issues/%s/comments?per_page=100" % (args[0], args[1]))
+            out["comments"] = [{"id": str(c.get("id")), "date": c.get("created_at"), "text": c.get("body")}
+                               for c in cs if isinstance(c, dict)] if isinstance(cs, list) else []
+        return out
+    if adapter == "http-get":
+        cred = take_option(args, "--cred")
+        prefix = take_option(args, "--prefix")
+        need((cred is None) == (prefix is None), "--cred and --prefix go together")
+        need(len(args) == 1, "http-get takes one path or URL")
+        target = args[0]
+        headers = {}
+        if cred is None:
+            need(open_url_ok(target), "without --cred the target is an https URL with no user part")
+            url = target
+            out["target"] = urllib.parse.urlsplit(target)._replace(query="", fragment="").geturl()
+        else:
+            need(PREFIX_RE.match(prefix), "prefix must match ^[A-Z][A-Z0-9_]*$")
+            need(cred_path_ok(target), "the path is not a known read-only path under the base URL")
+            keys = tuple(prefix + s for s in ("_URL", "_TOKEN", "_USER", "_PASS"))
+            v = cred_values(cred, keys)
+            base = v.get(prefix + "_URL")
+            if base is None:
+                raise Remote("cred-keys")
+            need(base_url_ok(base), "the credential file's base URL must be https")
+            if prefix + "_TOKEN" in v:
+                headers["Authorization"] = "Bearer " + v[prefix + "_TOKEN"]
+            elif prefix + "_USER" in v and prefix + "_PASS" in v:
+                headers["Authorization"] = basic(v[prefix + "_USER"], v[prefix + "_PASS"])
+            else:
+                raise Remote("cred-keys")
+            remember([headers["Authorization"], headers["Authorization"].split(" ", 1)[1]])
+            url = base.rstrip("/") + target
+            out["target"] = target.partition("?")[0]
+        status, ctype, raw, failure = cc_tracker.http_request(url, headers=headers, timeout=TIMEOUT)
+        if failure is not None:
+            raise Remote(failure)
+        out.update({"status_code": status, "content_type": ctype,
+                    "body": raw.decode("utf-8", errors="replace")})
+        return out
+    raise Refused("unknown read adapter: %s" % adapter)
+
+
+def write_adapter(adapter, args):
+    out = {"adapter": adapter}
+    if adapter == "clickup-comment":
+        body_file = take_option(args, "--body-file")
+        need(body_file is not None, "clickup-comment needs --body-file <file>")
+        need(len(args) == 1, "clickup-comment takes one ticket id")
+        tid = ticket(args[0])
+        try:
+            with open(body_file, encoding="utf-8") as f:
+                body = f.read()
+        except (OSError, UnicodeDecodeError):
+            raise Refused("cannot read the body file")
+        need(body.strip() != "", "the body file is empty")
+        out["target"] = tid
+        base, token = clickup_token()
+        status, data, failure = cc_tracker.clickup_write(
+            "POST", "/task/%s/comment" % tid, token, {"comment_text": body, "notify_all": False}, TIMEOUT)
+        if failure is not None:
+            raise Remote(failure)
+        out["status_code"] = status
+        if not 200 <= status < 300:
+            raise Remote("http:%s" % status)
+        rid = data.get("id") if isinstance(data, dict) else None
+        out["response_id"] = None if rid is None else str(rid)
+        out["recheck"] = "실패"
+        if rid is not None:
+            try:
+                comments = comment_list(clickup_read("/task/%s/comment" % tid))
+            except Remote:
+                comments = None
+            if comments is not None:
+                hit = [c for c in comments if c["id"] == str(rid)]
+                same = bool(hit) and (hit[0]["text"] or "").strip() == body.strip()
+                out["recheck"] = "일치" if same else "불일치"
+        return out
+    if adapter == "clickup-status":
+        need(len(args) == 2, "clickup-status takes <ticket id> <status> - a multi-word status is one argument")
+        tid = ticket(args[0])
+        need(STATUS_RE.match(args[1]), "status must be words of [A-Za-z0-9_-] joined by one space")
+        out["target"] = tid
+        base, token = clickup_token()
+        status, _data, failure = cc_tracker.clickup_write("PUT", "/task/%s" % tid, token, {"status": args[1]}, TIMEOUT)
+        if failure is not None:
+            raise Remote(failure)
+        out["status_code"] = status
+        if not 200 <= status < 300:
+            raise Remote("http:%s" % status)
+        out["response_id"] = None
+        try:
+            now = task_fields(clickup_read("/task/%s" % tid))["status"]
+            out["recheck"] = "일치" if isinstance(now, str) and now.casefold() == args[1].casefold() else "불일치"
+        except Remote:
+            out["recheck"] = "실패"
+        return out
+    raise Refused("unknown write adapter: %s" % adapter)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) < 2 or argv[0] not in ("read", "write"):
+        say("usage: read|write <adapter> <args...>")
+        return 2
+    verb, adapter, args = argv[0], argv[1], argv[2:]
+    try:
+        out = read_adapter(adapter, args) if verb == "read" else write_adapter(adapter, args)
+    except Refused as e:
+        say("refused: %s" % e)
+        return 2
+    except Remote as e:
+        emit({"adapter": adapter, "failure": str(e)})
+        return 1
+    except Exception as e:  # never echo a value that might carry a credential
+        say("internal error (%s)" % type(e).__name__)
+        emit({"adapter": adapter, "failure": "internal"})
+        return 1
+    emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

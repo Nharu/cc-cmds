@@ -43661,12 +43661,27 @@ for cx_dv in '런 안 사실' '사람 확인'; do
   check "34qe: 근거 처분=$cx_dv 은 처분 검사를 통과한다" "$rc" "0"
   [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
 done
+cx_disp ' | 근거 처분=외부 조회'
+check "34qe: 근거 처분=외부 조회 는 처분 검사를 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+cx_disp ' | 근거 처분=외부 쓰기'
+case "$rc|$msg" in
+  *'「근거 처분=외부 쓰기」 인 「종료 절」 행이 있는데'*'「사전 인가」 행이 없습니다'*) ok "34qe: 쓰기 사전 인가 행 없는 외부 쓰기 절은 거절된다" ;;
+  *) bad "34qe: 쓰기 사전 인가 행 없는 외부 쓰기 절은 거절된다" "rc=$rc $msg" ;;
+esac
+cp "$cx_m" "$cx_m.keep"
+awk -v r='- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=판정 결과 코멘트' \
+  '{ print } !d && $0 == "## 인가" { print r; d = 1 }' "$cx_m.keep" > "$cx_m"
+cx_disp ' | 근거 처분=외부 쓰기'
+check "34qe: 쓰기 사전 인가 행이 있는 외부 쓰기 절은 처분 검사를 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+mv "$cx_m.keep" "$cx_m"
 cx_disp ' | 근거 실행=gh api | 근거 실행=gh api -X POST'
 check "34qe: 근거 실행 둘은 한 종류의 처분이다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
 cx_disp ' | 근거 처분=곧'
 case "$rc|$msg" in
-  *'「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
+  *'「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」·「외부 조회」·「외부 쓰기」 가운데 하나입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
   *) bad "34qe: 어휘 밖의 근거 처분은 거절된다" "rc=$rc $msg" ;;
 esac
 cx_disp ' | 근거 처분=사람 확인 | 근거 처분=런 안 사실'
@@ -43691,6 +43706,215 @@ rmdir "$CX_TWT/scripts" 2>/dev/null || true
 unset CX_MADE
 if [ -n "$CX_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$CX_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CX_PREV_AR"
+
+# --- 34qv. 외부 조회·외부 쓰기·유료 호출 — 교대가 외부 상태와 지출로 종료 절을 정산한다 ---
+# --- section: 34qv | group: cone | covers: act, snapshot, clause, clause-exec, clause_disposition_check, gate_append_spend, gate_record_spend, gate_external_preconditions, gate_perform_external_read, gate_perform_external_write, gate_clause_external_evidence_check, gate_snapshot_spend_json, gate_evidence_anchors | anchors: 34qv: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다, 34qv: 조회를 인용한 충족에 자체 근거=예 가 붙는다, 34qv: 다른 절의 조회를 인용한 충족은 거절된다, 34qv: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다, 34qv: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다, 34qv: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다, 34qv: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다, 34qv: 같은 절의 두 번째 external-write 는 거절된다, 34qv: 사전 인가 행 없는 쓰기는 승인 대기다, 34qv: 이 절의 답 줄을 인용한 충족이 선다, 34qv: 유료 호출 행 없음 근거는 거절된다, 34qv: 스냅숏 spend 는 마지막 유료 호출 행이다, 34qv: 스테이지 좌석의 spend 가 선다, 34qv: 스테이지 좌석의 external-read 와 external-write 는 거절된다, 34qv: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다 ---
+#
+# A CLAUSE WHOSE EVIDENCE IS THE STATE OF AN EXTERNAL SYSTEM IS SETTLED BY THE
+# SHIFT WITHOUT A PERSON. The gate's helper reads ClickUp, Jenkins and a plain
+# HTTP service — here a loopback stand-in — with credentials read inside the
+# helper from a store of mode-600 files, keeps each answer as a run-directory
+# file whose sha256 the row carries, and the `충족` grounds cite the row. A
+# write runs only under a `사전 인가` row that names it whole and is read back
+# before it counts. A paid call leaves a `유료 호출` row whose running total the
+# snapshot carries, and a run-wide spending clause is settled from the last one.
+XS_FX="$repo_root/tests/fixtures/external-state"
+XS_W="$WORK/xs"; mkdir -p "$XS_W/store"; chmod 700 "$XS_W/store"
+XS_TOK="xs-mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+XS_PASS="xs-pass-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+XS_OUTS="$XS_W/outs"; : > "$XS_OUTS"
+python3 "$XS_FX/stub-server.py" "$XS_W" &
+XS_PID=$!
+xs_port_up() { [ -s "$XS_W/port" ] || ! kill -0 "$XS_PID" 2>/dev/null; }
+wait_until xs_port_up || true
+XS_PORT=$(cat "$XS_W/port" 2>/dev/null || true)
+check "34qv: 픽스처 — 루프백 스텁이 떴다" "$( [ -n "$XS_PORT" ] && printf 떴다 || printf 안떴다)" "떴다"
+( umask 077
+  printf 'CLICKUP_API_TOKEN=%s\n' "$XS_TOK" > "$XS_W/store/clickup.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_USER=fx\nJENKINS_PASS=%s\n' "$XS_PORT" "$XS_PASS" > "$XS_W/store/jenkins-fx.env"
+  printf 'SVC_URL=http://127.0.0.1:%s\nSVC_TOKEN=%s\n' "$XS_PORT" "$XS_TOK" > "$XS_W/store/svc-fx.env" )
+XS_PREV_STORE="${CC_CMDS_CRED_STORE-}"; XS_HAD_STORE="${CC_CMDS_CRED_STORE+1}"
+XS_PREV_CU="${CC_SIMILAR_CLICKUP_URL-}"; XS_HAD_CU="${CC_SIMILAR_CLICKUP_URL+1}"
+export CC_CMDS_CRED_STORE="$XS_W/store"
+export CC_SIMILAR_CLICKUP_URL="http://127.0.0.1:$XS_PORT/api/v2"
+CX_SEC=34qv
+
+xs_act() {  # xs_act <kind> <절|-> <argv…> — the shift's act; leaves rc, msg and the anchor line in xs_l
+  local k="$1" c="$2"; shift 2
+  local cl=() s=읽기
+  [ "$c" = "-" ] || cl=(--clause "$c")
+  [ "$k" = external-write ] && s=외부상태변경
+  cap_gate "$CX_SHIFT" "$CX_RID#1" act --manifest "$CAP_NM" --kind "$k" ${cl[@]+"${cl[@]}"} --target infra \
+           --cutpoint 커밋 --surface "$s" --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" --rationale "픽스처 — $k" -- "$@" < "${XS_IN:-/dev/null}"
+  cat "$CAP_OUT" "$CAP_ERR" >> "$XS_OUTS"
+  xs_l=$( { grep -E "^\[$k\] 행 A-[0-9a-f]{8}" "$CAP_ERR" || true; } | tail -1)
+  xs_a=$(printf '%s' "$xs_l" | sed -n 's/^.*행 \(A-[0-9a-f]\{8\}\).*$/\1/p')
+}
+xs_leaks() { { grep -c '"path": "/leak/' "$XS_W/requests.jsonl" 2>/dev/null || true; } | tail -1; }
+xs_cfx=()
+while IFS= read -r xs_line; do [ -n "$xs_line" ] && xs_cfx+=("$xs_line"); done < "$XS_FX/clauses.txt"
+cx_fx_hook() { cx_target_fields '배포트리거 식별자=argv:deploy-hook-42'; }
+cx_fx RXSA "${xs_cfx[@]}"
+unset -f cx_fx_hook
+
+# ---- 외부 조회 ----
+xs_act external-read C1 조회 jenkins-build --cred jenkins-fx.env app/main
+xs_ja=$xs_a
+check "34qv: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다" "$rc|$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" "0|[external-read] 행 A-x 실패=0"
+[ "$rc" = "0" ] || printf '  34qv: %s\n' "$msg"
+check "34qv: 조회 출력이 마지막 성공 빌드의 커밋을 싣는다" \
+  "$(jq -r '.commits | join(",")' "$CAP_OUT" 2>/dev/null)|$(jq -r '.result' "$CAP_OUT" 2>/dev/null)" \
+  "3f2a9c1d4b5e6f708192a3b4c5d6e7f8091a2b3c|SUCCESS"
+xs_r=$(cap_rows '외부 조회' | tail -1)
+check "34qv: 조회 행이 절·회차·어댑터·대상·종료 코드·출력을 싣는다" \
+  "$(row_field "$xs_r" '절')|$(row_field "$xs_r" '회차')|$(row_field "$xs_r" '어댑터')|$(row_field "$xs_r" '대상')|$(row_field "$xs_r" '종료 코드')|$(row_field "$xs_r" '출력')" \
+  "C1|1|jenkins-build|--cred jenkins-fx.env app/main|0|external/C1#1.json"
+check "34qv: 출력 파일의 sha256 이 행과 같고 모드가 600·700 이다" \
+  "$(shasum -a 256 "$CAP_DIR/external/C1#1.json" | cut -d' ' -f1)|$(ls -l "$CAP_DIR/external/C1#1.json" | cut -c1-10)|$(ls -ld "$CAP_DIR/external" | cut -c1-10)" \
+  "$(row_field "$xs_r" '출력 sha256')|-rw-------|drwx------"
+check "34qv: 앵커는 행 prev 의 앞 8 hex 다" "$xs_ja" "A-$(row_field "$xs_r" 'prev' | cut -c1-8)"
+xs_act external-read C2 조회 clickup-comments T1
+xs_ca=$xs_a
+check "34qv: 티켓 코멘트 조회가 상한 코멘트를 싣는다" "$rc|$(jq -r '.comments[0].text' "$CAP_OUT" 2>/dev/null)" \
+  "0|상한: p95 300ms 이하 · 통과 규칙: 세 번 연속"
+xs_act external-read C6 조회 clickup-comments T4
+xs_fa=$xs_a
+cx_clause C6 충족 "조회 $xs_ca 의 코멘트"
+check "34qv: 다른 절의 조회를 인용한 충족은 거절된다" "$rc" "3"
+cx_clause C6 충족 "재조회 $xs_fa"
+check "34qv: 재조회 낱말은 조회 앵커로 읽히지 않아 근거가 없다" "$rc" "3"
+cx_clause C1 충족 "조회 $xs_ja 의 커밋"
+check "34qv: 조회를 인용한 충족에 자체 근거=예 가 붙는다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+cx_clause C6 충족 "조회 $xs_fa: FE 인계 코멘트"
+check "34qv: 대조 — 이 절의 조회를 인용한 충족은 선다" "$rc" "0"
+xs_act external-read C1 조회 jenkins-build --cred jenkins-fx.env app/main
+check "34qv: 정산된 절의 external-read 는 거절된다" "$rc" "3"
+xs_n=$(cx_n '외부 조회')
+xs_act external-read C7 조회 clickup-task T1
+check "34qv: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다" "$rc|$(cx_n '외부 조회')" "3|$xs_n"
+xs_act external-read C2 조회 http-get https://ci.example.invalid/x/deploy-hook-42/run
+check "34qv: 배포트리거 식별자를 담은 http-get 은 보내지 않고 거절된다" "$rc|$(cx_n '외부 조회')" "3|$xs_n"
+xs_act external-read C2 조회 clickup-task 'T1;x'
+check "34qv: 도우미가 거절한 인자는 2 이고 행도 출력 파일도 없다" \
+  "$rc|$(cx_n '외부 조회')|$(ls "$CAP_DIR/external" | grep -c '^C2#2' || true)" "2|$xs_n|0"
+
+# A credentialed read whose answer echoes the header is masked.
+xs_act external-read C2 조회 http-get --cred svc-fx.env --prefix SVC /job/echo/api/json
+check "34qv: 응답이 되돌린 자격 값은 가림으로 바뀐다" \
+  "$rc|$(jq -r '.body' "$CAP_OUT" 2>/dev/null | grep -c '<가림>' || true)" "0|1"
+
+# 3xx: nothing follows the redirect, so the header never reaches another host.
+xs_act external-read C3 조회 clickup-task REDIR
+check "34qv: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다" \
+  "$rc|$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)|$(xs_leaks)" "1|http:302|0"
+check "34qv: 실패 조회의 앵커 줄이 실패=1 을 싣는다" "$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" "[external-read] 행 A-x 실패=1"
+xs_act external-read C3 조회 jenkins-build --cred jenkins-fx.env redir
+check "34qv: 젠킨스 3xx 도 따라가지 않는다" "$rc|$(xs_leaks)" "1|0"
+check "34qv: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다" "$(printf '%s' "$xs_l" | sed 's/^.* 실패=//')" "2"
+xs_rd=$xs_a
+cx_clause C3 충족 "조회 $xs_rd"
+check "34qv: 실패한 조회를 인용한 충족은 거절된다" "$rc" "3"
+
+# The github-issue adapter goes through `gh`; the helper is run by its path
+# with the stand-in first on PATH, so no real `gh` is ever reached.
+xs_gh=$(PATH="$XS_FX/bin:$PATH" "$repo_root/plugins/cc-cmds/orchestrator/external-state.py" \
+          read github-issue t/infra 7 --comments 2>&1); xs_ghrc=$?
+check "34qv: github-issue 어댑터가 gh 로 상태와 코멘트를 읽는다" \
+  "$xs_ghrc|$(printf '%s' "$xs_gh" | jq -r '.state + "|" + .comments[0].text' 2>/dev/null)" "0|closed|인계 완료"
+
+# ---- 외부 쓰기 ----
+xs_ap0=$(cx_n '승인')
+printf '%s\n' '판정 결과: 통과 (p95 280ms, 세 번 연속)' > "$XS_W/body.md"
+XS_IN="$XS_W/body.md" xs_act external-write C3 쓰기 clickup-comment T2
+xs_wa=$xs_a
+xs_w=$(cap_rows '외부 쓰기' | tail -1)
+check "34qv: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다" \
+  "$rc|$(( $(cx_n '승인') - xs_ap0 ))|$(row_field "$xs_w" '재조회')|$(row_field "$xs_w" '사전 인가 행')" "0|0|일치|-"
+[ "$rc" = "0" ] || printf '  34qv: %s\n' "$msg"
+check "34qv: 쓰기 행의 본문 sha256 은 표준 입력으로 받은 본문의 것이다" \
+  "$(row_field "$xs_w" '본문 sha256')|$(row_field "$xs_w" '응답 id')|$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" \
+  "$(shasum -a 256 "$XS_W/body.md" | cut -d' ' -f1)|901|[external-write] 행 A-x"
+xs_wn=$(cx_n '외부 쓰기')
+XS_IN="$XS_W/body.md" xs_act external-write C3 쓰기 clickup-comment T2
+check "34qv: 같은 절의 두 번째 external-write 는 거절된다" "$rc|$(cx_n '외부 쓰기')" "3|$xs_wn"
+cx_clause C3 충족 "쓰기 $xs_wa"
+check "34qv: 재조회가 일치한 쓰기를 인용한 충족이 선다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+xs_act external-write C5 쓰기 clickup-status T3 complete
+xs_sa=$xs_a
+check "34qv: 상태 쓰기가 0 이고 재조회가 일치한다" \
+  "$rc|$(row_field "$(cap_rows '외부 쓰기' | tail -1)" '재조회')" "0|일치"
+cx_clause C5 충족 "쓰기 $xs_sa"
+check "34qv: 상태 쓰기를 인용한 충족이 선다" "$rc" "0"
+printf '%s\n' '인가 밖 코멘트' > "$XS_W/body9.md"
+xs_wn=$(cx_n '외부 쓰기'); xs_ap0=$(cx_n '승인')
+XS_IN="$XS_W/body9.md" xs_act external-write C8 쓰기 clickup-comment T9
+check "34qv: 사전 인가 행 없는 쓰기는 승인 대기다" \
+  "$rc|$(cx_n '외부 쓰기')|$(( $(cx_n '승인') - xs_ap0 ))|$( { grep -c '"path": "/api/v2/task/T9/comment"' "$XS_W/requests.jsonl" || true; } | tail -1)" \
+  "5|$xs_wn|1|0"
+
+# The person's answer settles a clause the shift could not.
+cx_halt - '종료 절 근거' '절=C8' '질문=T9 코멘트를 사람이 남기는가?' '관측=사전 인가 행이 없다'
+check "34qv: 픽스처 — 종료 절 근거 정지가 선다" "$rc" "0"
+XS_R8="$CAP_DIR/halt/shift/clause-C8#1.md"
+printf '%s\n' 'T9 에 코멘트를 남겼다' > "${XS_R8%.md}.answer.md"
+cx_seat_ans "$XS_R8" 사람 '근거 제출' clause-C8 "첨부=${XS_R8%.md}.answer.md"
+xs_al=$(grep -n '^- `중단 답`' "$CAP_LEDGER" | tail -1 | cut -d: -f1)
+cx_clause C8 충족 "중단 답 줄 $xs_al"
+check "34qv: 이 절의 답 줄을 인용한 충족이 선다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qv: %s\n' "$msg"
+
+# ---- 유료 호출 ----
+check "34qv: 유료 호출 행이 없으면 스냅숏 spend 는 null 이다" "$(cap_snap "$CX_SEAT" '' | jq -c '.spend')" "null"
+cx_clause C4 충족 "유료 호출 행 없음 — 지출 0"
+check "34qv: 유료 호출 행 없음 근거는 거절된다" "$rc" "3"
+xs_act spend - 0.5 jev-judgment
+xs_s1=$xs_a
+check "34qv: spend 가 새 누적을 내고 앵커 줄을 찍는다" \
+  "$rc|$(cat "$CAP_OUT")|$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" "0|0.500000|[spend] 행 A-x"
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --cutpoint 커밋 \
+               --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.25 typesafe
+check "34qv: 스테이지 좌석의 spend 가 선다" "$rc|$(cat "$CAP_OUT")" "0|0.750000"
+[ "$rc" = "0" ] || printf '  34qv: %s\n' "$(cat "$CAP_ERR")"
+xs_s2=$( { grep -oE '^\[spend\] 행 A-[0-9a-f]{8}' "$CAP_ERR" || true; } | sed 's/^.*행 //')
+xs_r=$(cap_rows '유료 호출' | tail -1)
+check "34qv: 유료 호출 행이 금액·출처·누적을 싣는다" \
+  "$(row_field "$xs_r" '금액 usd')|$(row_field "$xs_r" '출처')|$(row_field "$xs_r" '누적 usd')" "0.25|typesafe|0.750000"
+check "34qv: 스냅숏 spend 는 마지막 유료 호출 행이다" \
+  "$(cap_snap "$CX_SEAT" '' | jq -r '.spend["누적 usd"] + "|" + .spend["행"]')" "0.750000|$xs_s2"
+check "34qv: 스냅숏의 마지막 키는 여전히 H 다" "$(cap_snap "$CX_SEAT" '' | jq -r 'keys_unsorted | last')" "H"
+xs_act spend - 0.1234567 x
+check "34qv: 소수 일곱째 자리의 금액은 거절된다" "$rc|$(cx_n '유료 호출')" "2|2"
+cx_clause C4 충족 "지출 $xs_s1 누적 0.5"
+check "34qv: 마지막이 아닌 유료 호출 행을 인용한 충족은 거절된다" "$rc" "3"
+cx_clause C4 충족 "지출 $xs_s2 누적 0.75 usd ≤ 5"
+check "34qv: 마지막 유료 호출 행을 인용한 충족이 선다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+
+# A stage seat records spending and nothing else of the three.
+for xs_k in external-read external-write; do
+  xs_n=$(( $(cx_n '외부 조회') + $(cx_n '외부 쓰기') ))
+  cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind "$xs_k" --clause C2 --target infra --cutpoint 커밋 \
+                 --surface "$( [ "$xs_k" = external-read ] && printf 읽기 || printf 외부상태변경)" --snapshot-digest @H@ --rationale "픽스처 — 스테이지 $xs_k" -- \
+                 "$( [ "$xs_k" = external-read ] && printf 조회 || printf 쓰기)" \
+                 "$( [ "$xs_k" = external-read ] && printf clickup-task || printf clickup-comment)" T2 < "$XS_W/body.md"
+  case "$xs_k" in external-read) xs_r1=$rc ;; *) xs_r2=$rc ;; esac
+  xs_n2=$(( $(cx_n '외부 조회') + $(cx_n '외부 쓰기') ))
+  [ "$xs_n" = "$xs_n2" ] || xs_r1="행 생김"
+done
+check "34qv: 스테이지 좌석의 external-read 와 external-write 는 거절된다" "$xs_r1|$xs_r2" "3|3"
+
+# ---- 자격 값 ----
+check "34qv: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다" \
+  "$( { grep -rlF -e "$XS_TOK" -e "$XS_PASS" "$CAP_LEDGER" "$CAP_DIR" "$XS_OUTS" 2>/dev/null || true; } | wc -l | tr -d ' ')" "0"
+check "34qv: 대조 — 스텁은 자격 헤더를 받았다" \
+  "$( { grep -c '"auth": true' "$XS_W/requests.jsonl" || true; } | tail -1 | sed 's/^[1-9][0-9]*$/받음/')" "받음"
+
+kill "$XS_PID" 2>/dev/null; wait "$XS_PID" 2>/dev/null || true
+if [ -n "$XS_HAD_STORE" ]; then export CC_CMDS_CRED_STORE="$XS_PREV_STORE"; else unset CC_CMDS_CRED_STORE; fi
+if [ -n "$XS_HAD_CU" ]; then export CC_SIMILAR_CLICKUP_URL="$XS_PREV_CU"; else unset CC_SIMILAR_CLICKUP_URL; fi
+unset XS_IN
 
 # --- 34qc. 종료 절의 CI 결과 정산 — 게이트가 머지된 PR 헤드의 묶은 체크를 읽어 판정한다 ---
 # --- section: 34qc | group: cone | covers: act, plan, snapshot, clause-exec, shift-halt, gate_record_row, gate_clause_ci_read, gate_clause_landings, gate_clause_answer_cited, gate_clause_handover_dir, gate_ci_match_gh | anchors: 34qc: 모든 체크가 통과하면 근거 없는 충족이 게이트가 쓴 근거로 선다, 34qc: 판독 파일의 sha256 이 근거와 같고 모드는 700/600 이다, 34qc: 체크가 없는 PR 에서는 체크를 더 읽지 않는다, 34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다, 34qc: 한도가 다한 뒤의 PR 은 읽지 않고 판정 불가로 적는다, 34qc: CI 결과 절의 clause-exec 는 아무것도 돌리지 않고 거절된다, 34qc: 이 절의 답 줄을 인용한 충족이 선다, 34qc: 다른 절의 답 줄을 인용한 충족은 거절된다, 34qc: plan 은 GitHub 를 읽지 않는다 ---
@@ -44614,7 +44838,7 @@ case "$qt_p1" in
   *'` ← 기본값`'*'「스킬의 기본값」'*'`추천 출처: 기본값`'*'bash scripts/test-gate.sh'*) ok "34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다" ;;
   *) bad "34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다" "$qt_p1" ;;
 esac
-qt_p2=$(grep -F 'Any other clause — one that asks for a paid or credentialed call' "$qt_bd" || true)
+qt_p2=$(grep -E '^Any other clause — ' "$qt_bd" || true)
 case "$qt_p2" in
   *'← 기본값'*) bad "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" "$qt_p2" ;;
   *'`추천 없음`'*) ok "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" ;;

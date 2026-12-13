@@ -179,6 +179,22 @@
 #                    re-measures an apply whose supervisor is gone or whose
 #                    outcome is unknown; `--answer` records a person's
 #                    `사람 확인 정산` instead; refused elsewhere
+#   gate.sh act --kind external-read --clause <id> --cutpoint 커밋 ... -- 조회 <adapter> <args...>
+#                    the routing shift reads an external system for a clause
+#                    whose 근거 처분 is 외부 조회 or 외부 쓰기; writes the output
+#                    under the run directory's external/, then one 외부 조회 row,
+#                    and prints `[external-read] 행 A-<8 hex> 실패=<n>` on stderr
+#   gate.sh act --kind external-write --clause <id> --cutpoint 커밋 ... \\
+#               -- 쓰기 <clickup-comment <ticket>|clickup-status <ticket> <status>>
+#                    the routing shift writes for a clause whose 근거 처분 is
+#                    외부 쓰기, opened only by a 사전 인가 row of that form; a
+#                    comment's body is standard input. One 외부 쓰기 row and
+#                    `[external-write] 행 A-<8 hex>` on stderr
+#   gate.sh act --kind spend --cutpoint 커밋 ... -- <usd> <source>
+#                    a stage or a shift records one paid call; one 유료 호출 row
+#                    whose 누적 usd is the running total, the total on stdout and
+#                    `[spend] 행 A-<8 hex>` on stderr. None of the three takes
+#                    --reach or needs --segment
 #   gate.sh metrics-round
 #                    --manifest <path> [--target <alias>] --nonce <hex>
 #                                                           (internal; see above)
@@ -8182,7 +8198,7 @@ surface_of_argv0() {
   # the worktree is an arbitrary program, so it takes `등급 미상` like any other
   # command the table has no row for, and the refusal that grade carries.
   case "$cmd" in
-    clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh)
+    clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh|external-state.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
@@ -8353,6 +8369,12 @@ surface_of_argv0() {
       printf '외부상태변경' ;;
     # The ClickUp dependency writer: one POST that hangs one task on another.
     clickup-relate.py)
+      printf '외부상태변경' ;;
+    # The external state helper. The gate runs it itself inside
+    # `act --kind external-read`/`external-write`; called directly it takes
+    # the external grade whatever its arguments, so a call outside those acts
+    # waits for approval unless a 사전 인가 row names it.
+    external-state.py)
       printf '외부상태변경' ;;
     # The base split helper is graded by its subcommand, which is its first
     # argument. `check` and `fence-check` only read; `plan` writes its plan file
@@ -12301,6 +12323,46 @@ gate_append_cost() {
   fi
   [ "$rc" = "0" ] || die "could not write the ledger row (rc=$rc) — an act with no record is not performed: cost"
   return 0
+}
+
+gate_append_spend() {
+  # gate_append_spend <usd> <source> — one `유료 호출` row whose `누적 usd` is
+  # the previous such row's total plus this amount, read and written inside the
+  # ledger lock for the reason `gate_append_cost` gives. It is a second writer
+  # and not that one: the cost row's prefix and fields are bound into its
+  # locked script. The total keeps six decimals, the precision an amount is
+  # taken at. Prints `<total> <prev>` — the new total and the `prev` the row was
+  # chained with, from which its anchor is read.
+  local usd="$1" src="$2" tool rc=0 out=''
+  tool=$(lock_tool)
+  if [ -n "$tool" ] && [ -x "$tool" ] && [ -n "${RUN_DIR:-}" ]; then
+    out=$("$tool" -k "$RUN_DIR/ledger.lock" \
+      /bin/sh -c '
+        led=$2
+        prevusd=$(grep "$5" "$led" 2>/dev/null | tail -1 | tr "|" "\n" \
+                  | sed -n "s/^ *누적 usd=//p" | tr -d " " | tail -1)
+        total=$(awk -v a="${prevusd:-0}" -v b="$1" "BEGIN{ printf \"%.6f\", a + b }")
+        body="$6 | 금액 usd=$1 | 출처=$3 | 누적 usd=$total"
+        last=$(grep "$4" "$led" 2>/dev/null | tail -1)
+        [ -n "$last" ] || last=$7
+        prev=$(printf "%s" "$last" | shasum -a 256 | cut -d" " -f1)
+        printf "%s | prev=%s\n" "$body" "$prev" >> "$led" || exit 1
+        printf "%s %s\n" "$total" "$prev"
+      ' _ "$usd" "$LEDGER" "$src" '^- `' '^- `유료 호출`' '- `유료 호출`' "## 실행 $RUN_ID") || rc=$?
+  else
+    # Unserialized, as `gate_append_cost`'s matching branch says: reached only
+    # where no lock tool exists, which `run.sh` refuses to run on.
+    local prevusd total prev
+    prevusd=$( { gate_rows '유료 호출' || true; } | sed '/^$/d' | tail -1 | tr '|' '\n' \
+              | sed -n 's/^ *누적 usd=//p' | tr -d ' ' | tail -1)
+    total=$(awk -v a="${prevusd:-0}" -v b="$usd" 'BEGIN{ printf "%.6f", a + b }')
+    prev=$(gate_chain_tip)
+    printf '%s | prev=%s\n' "- \`유료 호출\` | 금액 usd=$usd | 출처=$src | 누적 usd=$total" "$prev" \
+      >> "$LEDGER" || rc=$?
+    out="$total $prev"
+  fi
+  [ "$rc" = "0" ] && [ -n "$out" ] || die "could not write the ledger row (rc=$rc) — an act with no record is not performed: 유료 호출"
+  printf '%s\n' "$out"
 }
 
 gate_row_body() {
@@ -21821,6 +21883,10 @@ gate_snapshot() {
   printf '  "apply_target_stopped": %s,\n' "$__gs_v"
   printf '  "ledger_damage": %s,\n' "$(gate_ledger_damage)"
   printf '  "chain_intact": %s,\n' "$(gate_chain_verify >/dev/null 2>&1 && printf 'true' || printf 'false')"
+  # The run's last `유료 호출` row — its total and anchor — or null when there
+  # is none. Kept out of `H` and out of the default `--fields`; a shift settles
+  # a spending-total clause by citing this anchor.
+  printf '  "spend": %s,\n' "$(gate_snapshot_spend_json)"
   printf '  "H": "%s"\n' "$(gate_caller_snapshot_digest)"
   printf '}\n'
 }
@@ -21854,6 +21920,16 @@ gate_snapshot_fields() {
   # shellcheck disable=SC2046
   printf '%s' "$snap" | jq -c --args '. as $s | $ARGS.positional | map({key: ., value: $s[.]}) | from_entries' \
     $(printf '%s' "$list" | tr ',' ' ')
+}
+
+gate_snapshot_spend_json() {
+  # `{"누적 usd": "<total>", "행": "A-<8 hex>"}` for the last `유료 호출` row,
+  # `null` when the ledger has none.
+  local r
+  r=$( { gate_rows '유료 호출' || true; } | sed '/^$/d' | tail -1)
+  if [ -z "$r" ]; then printf 'null'; return 0; fi
+  jq -cn --arg t "$(gate_row_field "$r" '누적 usd')" --arg a "$(gate_clause_exec_anchor_of "$r")" \
+    '{"누적 usd": $t, "행": $a}'
 }
 
 gate_snapshot_design_required_json() {
@@ -25967,9 +26043,12 @@ gate_main() {
   # other kind or verb it would be a flag the caller believes is working.
   # The internal `clause-run` takes it too, with `--round`: the detached
   # runner's clause and round.
+  # The external read and write name the clause their row is evidence for.
   if [ -n "$GATE_REVIEW_CLAUSE" ] && [ "$verb:$kind" != "act:review-post" ] && [ "$verb:$kind" != "plan:review-post" ] \
-     && [ "$verb" != "clause-run" ]; then
-    printf 'gate: --clause is used only with act --kind review-post (received: %s --kind %s)\n' "$verb" "${kind:-(none)}" >&2
+     && [ "$verb" != "clause-run" ] \
+     && [ "$verb:$kind" != "act:external-read" ] && [ "$verb:$kind" != "plan:external-read" ] \
+     && [ "$verb:$kind" != "act:external-write" ] && [ "$verb:$kind" != "plan:external-write" ]; then
+    printf 'gate: --clause is used only with act --kind review-post, external-read and external-write (received: %s --kind %s)\n' "$verb" "${kind:-(none)}" >&2
     exit 2
   fi
   if [ -n "$cx_round" ] && [ "$verb" != "clause-run" ]; then
@@ -26097,6 +26176,23 @@ gate_main() {
          exit 2 ;;
     esac
   fi
+  # The external read and write and the spend record too: the gate runs its own
+  # helper or writes the row. The kind fixes the grade, so a declared surface
+  # is that grade and nothing else.
+  case "$kind" in
+    external-read|external-write|spend)
+      case "$verb" in
+        act|plan) ;;
+        *) printf 'gate: --kind %s is used only with act/plan (verb received: %s)\n' "$kind" "$verb" >&2
+           exit 2 ;;
+      esac
+      __xs_want=읽기
+      [ "$kind" != "external-write" ] || __xs_want=외부상태변경
+      if [ -n "$surface" ] && [ "$surface" != "$__xs_want" ]; then
+        printf 'gate: --kind %s grades %s — a declared --surface is that value (received: %s)\n' "$kind" "$__xs_want" "$surface" >&2
+        exit 2
+      fi ;;
+  esac
 
   # ACCEPTED ONLY WHERE THEY DECIDE SOMETHING — the `--reach` precedent below.
   # `--interval`/`--timeout` govern one verb's loop and `--nonce` is the launch
@@ -33663,8 +33759,8 @@ gate_clauses_json() {
   # `근거 실행` is the clause's first bound execution shape (JSON null when
   # none) and `근거 실행 목록` every bound shape in document order (`[]` when
   # none) — a clause that needs several commands repeats the field; `근거 처분`
-  # is the row's `근거 처분` value (`사람 확인`, `런 안 사실` or `CI 결과`, JSON
-  # null when the row has none); `근거 대상` (null when none) and `근거 체크` (`[]`
+  # is the row's `근거 처분` value (`사람 확인`, `런 안 사실`, `CI 결과`,
+  # `외부 조회` or `외부 쓰기`, JSON null when the row has none); `근거 대상` (null when none) and `근거 체크` (`[]`
   # when none) are the target alias and the check names a `CI 결과` clause is
   # bound to, and `변경 범위` the pathspecs that narrow a bound execution to the
   # merged files (null when none); `실행` is its last `종료 절 실행` row as anchor, exit code and axis 2 (null
@@ -45447,6 +45543,33 @@ gate_notify_slot_key_alive() {
   return 1
 }
 
+gate_spend_argv_check() {
+  # gate_spend_argv_check <word>... — 0 when the words are exactly `<usd>
+  # <source>` in the two shapes a `유료 호출` row takes; a refusal line and
+  # GATE_EXIT_VOCAB otherwise.
+  if [ $# -ne 2 ] \
+     || ! printf '%s' "$1" | LC_ALL=C grep -Eqx '[0-9]+(\.[0-9]{1,6})?' \
+     || ! printf '%s' "$2" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]+' \
+     || [ "$(printf '%s\n' "$1" | wc -l | tr -d ' ')" != 1 ] \
+     || [ "$(printf '%s\n' "$2" | wc -l | tr -d ' ')" != 1 ]; then
+    warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]+(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]+\$ (받은 낱말 $#개)"
+    return "$GATE_EXIT_VOCAB"
+  fi
+  return 0
+}
+
+gate_record_spend() {
+  # gate_record_spend <usd> <source> — the `spend` act's row. Prints the new
+  # total on standard output and `[spend] 행 A-<8 hex>` on standard error.
+  gate_spend_argv_check "$@" || return $?
+  local out total prev
+  out=$(gate_append_spend "$1" "$2") || return $?
+  total=${out%% *}; prev=${out#* }
+  printf '[spend] 행 A-%s\n' "$(printf '%s' "$prev" | cut -c1-8)" >&2
+  printf '%s\n' "$total"
+  return 0
+}
+
 gate_record_row() {
   # gate_record_row <kind> <segment-id> <target-alias> <키=값>...
   #
@@ -45483,10 +45606,17 @@ gate_record_row() {
      && [ "$kind" != "obligation-done" ] && [ "$kind" != "obligation-drop" ] \
      && [ "$kind" != "limit-cleared" ] && [ "$kind" != "reentry" ] \
      && [ "$kind" != "seat-limit-recall" ] \
-     && [ "$kind" != "shift-halt" ] \
+     && [ "$kind" != "shift-halt" ] && [ "$kind" != "spend" ] \
      && { [ -z "$seg" ] || [ "$seg" = "-" ]; }; then
     warn "a $kind row needs --segment"
     return "$GATE_EXIT_VOCAB"
+  fi
+  # `spend` takes two positional words, not `키=값` fields: the spending
+  # sentence a stage follows names them that way. It leaves here, before the
+  # field loop below would refuse both words.
+  if [ "$kind" = "spend" ]; then
+    gate_record_spend "$@"
+    return $?
   fi
   # `base-check` takes nothing after `--`: every field of its row is the gate's.
   [ $# -ge 1 ] || [ "$kind" = "base-check" ] || [ "$kind" = "remote-check" ] \
@@ -47561,6 +47691,11 @@ EOF
         local _crc=0
         _cself=$(gate_clause_exec_evidence_check "$cid" "$(gate_field_of '근거' "$@")") || _crc=$?
         [ "$_crc" = "0" ] || return "$_crc"
+        # The external rows and the spending row, beside the execution rows.
+        local _cxself=''
+        _cxself=$(gate_clause_external_evidence_check "$cid" "$(gate_field_of '근거' "$@")") || _crc=$?
+        [ "$_crc" = "0" ] || return "$_crc"
+        [ "$_cxself" != "예" ] || _cself='예'
       fi
       if [ "$_cself" = "예" ]; then
         gate_append '종료 절' "$@" "자체 근거=예"
@@ -52348,6 +52483,14 @@ gate_plan_unchecked_axes() {
       warn "  - changed-file list of a clause with \`변경 범위\` — act computes it on the fixed commit and refuses with 3 when the words after the bound shape are not it"
       warn "  - grade on the checked-out tree — this preview graded in the unchecked-out directory; act grades in the tree it checks out"
       warn "  - base tip after the fetch — this preview read the tracking ref as it stands; act fetches the base first, so its fixed commit can differ" ;;
+    external-read|external-write)
+      # The helper runs only on the performing path, so what it refuses and
+      # what the remote answers were not seen.
+      warn "  - the helper's own argument checks — act runs external-state.py, which refuses an argument with 2 and leaves no row"
+      [ "$kind" != "external-write" ] \
+        || warn "  - the in-act 사전 인가 probe and the comment body — act refuses with 3 when no row names the write whole, and with 2 when standard input is empty" ;;
+    spend)
+      warn "  - the running total — act reads the last 유료 호출 row inside the ledger lock, so the total it prints can differ from one read now" ;;
   esac
 }
 
@@ -57717,6 +57860,395 @@ gate_clause_exec_evidence_check() {
   printf '예'
 }
 
+# ---------------------------------------------------------------------------
+# The external read and write acts and the evidence they leave.
+#
+# `act --kind external-read --clause <id> -- 조회 <adapter> <args…>` and
+# `act --kind external-write --clause <id> -- 쓰기 <adapter> <ticket> [<status>]`
+# run the gate's own `external-state.py` beside this file, write its output
+# under `${RUN_DIR}/external/` and then one `외부 조회` or `외부 쓰기` row.
+# A shift settles an `외부 조회` or `외부 쓰기` clause by citing that row's
+# anchor (`조회 A-…`, `쓰기 A-…`); a spending total is settled by citing the
+# last `유료 호출` row (`지출 A-…`).
+# ---------------------------------------------------------------------------
+
+gate_clause_disposition() {
+  # gate_clause_disposition <clause id> — the clause row's `근거 처분`, or
+  # nothing when it has none.
+  manifest_row_fields "$(gate_clause_row "$1")" '근거 처분' 1 | sed -n '1p'
+}
+
+gate_external_dir() {
+  # The run's `external` output directory, made on first use with mode 700,
+  # or nothing (exit 1) when it is not a real directory at the place it is
+  # named — the same check as `gate_clause_exec_dir`, made on every write.
+  local d="$RUN_DIR/external" have want
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 1
+  [ -L "$d" ] && return 1
+  [ -d "$d" ] || mkdir -m 700 "$d" 2>/dev/null || return 1
+  [ -d "$d" ] && [ ! -L "$d" ] || return 1
+  have=$(cd -P -- "$d" 2>/dev/null && pwd -P) || return 1
+  want="$(cd -P -- "$RUN_DIR" 2>/dev/null && pwd -P)/external" || return 1
+  [ "$have" = "$want" ] || return 1
+  printf '%s' "$d"
+}
+
+gate_external_rows() {
+  # gate_external_rows <series> <clause id> — that clause's rows of the series
+  # (`외부 조회` or `외부 쓰기`), in ledger order.
+  { gate_rows "$1" || true; } | gate_rows_field_eq '절' "$2"
+}
+
+gate_external_target() {
+  # gate_external_target <adapter> <args…> — the row's `대상`: the arguments
+  # with no credential value in them (the argv carries a file name and a prefix
+  # at most), a URL's query and fragment taken off.
+  local a out='' w
+  a="$1"; shift
+  for w in "$@"; do
+    case "$a:$w" in
+      http-get:*'?'*) w=${w%%\?*} ;;
+      http-get:*'#'*) w=${w%%#*} ;;
+    esac
+    out="${out:+$out }$w"
+  done
+  printf '%s' "$out"
+}
+
+gate_external_claim() {
+  # gate_external_claim <dir> <series> <clause id> <suffix> — the round of the
+  # next row of that series for the clause, counted inside the ledger lock: the
+  # number of such rows plus one, moved past any output file a round already
+  # claimed. The output file `<id>#<k>.<suffix>` is created empty in the same
+  # lock, so a second act cannot take the round. Prints the round.
+  local dir="$1" series="$2" id="$3" sfx="$4" tool rc=0 out=''
+  local script='
+    n=$(grep -F "$2" "$1" 2>/dev/null | grep -cF "$3")
+    k=$(( ${n:-0} + 1 ))
+    while [ -e "$4/$5#$k.$6" ]; do k=$((k + 1)); done
+    ( umask 077; : > "$4/$5#$k.$6" ) || exit 1
+    printf "%s\n" "$k"'
+  tool=$(lock_tool)
+  if [ -n "$tool" ] && [ -x "$tool" ] && [ -n "${RUN_DIR:-}" ]; then
+    out=$("$tool" -k "$RUN_DIR/ledger.lock" /bin/sh -c "$script" _ \
+          "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
+  else
+    out=$(/bin/sh -c "$script" _ "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
+  fi
+  [ "$rc" = "0" ] && [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
+gate_external_prev_take() {
+  # gate_external_prev_take <file> — the 8 hex of the `prev` gate_append wrote
+  # into the file named by GATE_APPEND_PREV_OUT, and the file removed. The
+  # callers name their series to gate_append as a literal so the field-table
+  # lint reads their keys.
+  local prev=''
+  [ -n "$1" ] && prev=$(cat "$1" 2>/dev/null || true)
+  [ -n "$1" ] && rm -f "$1"
+  printf '%s' "$prev" | cut -c1-8
+}
+
+gate_external_preconditions() {
+  # gate_external_preconditions <kind> <argv…> — the refusals an external read
+  # or write meets before any row: exit 3 for the clause's state, its
+  # disposition, a deploy-trigger identifier or a confirmed write; exit 2 when
+  # the row would take more than half the row cap, so a remote write never
+  # lands without a row that fits.
+  local kind="$1"; shift
+  local id="$GATE_REVIEW_CLAUSE" st req d adapter="${2:-}" al ids v w k proj
+  case " $(gate_clause_ids | tr '\n' ' ') " in
+    *" $id "*) ;;
+    *) warn "the manifest declares no termination clause '$id' — $kind runs only for a declared clause"
+       return "$GATE_EXIT_RULE" ;;
+  esac
+  st=$(gate_clause_last_state "$id")
+  case "$st" in
+    충족|불가능|이관)
+      warn "termination clause $id is already settled ($st) — a settled clause takes no $kind"
+      return "$GATE_EXIT_RULE" ;;
+  esac
+  if gate_clause_postrun "$id"; then
+    warn "termination clause $id takes its evidence only after the run ends ($(gate_clause_postrun_basis "$id")) — settle it with \`act --kind clause -- id=$id 상태=이관\`"
+    return "$GATE_EXIT_RULE"
+  fi
+  if gate_clause_is_ci "$id"; then
+    warn "termination clause $id is met by the CI checks of its merged PRs — settle it with \`act --kind clause -- id=$id 상태=충족\` and no \`근거\`"
+    return "$GATE_EXIT_RULE"
+  fi
+  req=$(gate_clause_open_request "$id")
+  if [ -n "$req" ]; then
+    warn "termination clause $id has an open evidence request ($req) — the person's answer settles it, not an external $kind"
+    return "$GATE_EXIT_RULE"
+  fi
+  d=$(gate_clause_disposition "$id")
+  if [ "$kind" = "external-read" ]; then
+    case "$d" in
+      '외부 조회'|'외부 쓰기') ;;
+      *) warn "termination clause $id has 근거 처분=${d:-(없음)} — external-read reads a clause whose disposition is 외부 조회 or 외부 쓰기"
+         return "$GATE_EXIT_RULE" ;;
+    esac
+    # A GET can trigger a deploy as well as a POST can, so a target holding any
+    # of the manifest's deploy-trigger identifiers is not read.
+    if [ "$adapter" = "http-get" ]; then
+      for al in $(target_aliases); do
+        ids=$(target_field "$al" '배포트리거 식별자' 2>/dev/null || true)
+        while IFS= read -r v; do
+          v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
+          v=${v#*:}
+          [ -n "$v" ] || continue
+          for w in "${@:3}"; do
+            case "$w" in
+              *"$v"*) warn "external-read http-get: the target holds the deploy-trigger identifier $v of target $al — it is not read"
+                      return "$GATE_EXIT_RULE" ;;
+            esac
+          done
+        done <<EOF
+$(printf '%s\n' "$ids" | tr ',' '\n')
+EOF
+      done
+    fi
+    k=$(( $(gate_external_rows '외부 조회' "$id" | sed '/^$/d' | wc -l | tr -d ' ') + 1 ))
+    proj=$(gate_row_projected_bytes '외부 조회' "절=$id" "회차=$k" "어댑터=$adapter" \
+           "대상=$(gate_external_target "$adapter" "${@:3}")" "종료 코드=0" "출력=external/$id#$k.json")
+  else
+    if [ "$d" != '외부 쓰기' ]; then
+      warn "termination clause $id has 근거 처분=${d:-(없음)} — external-write writes only for a clause whose disposition is 외부 쓰기"
+      return "$GATE_EXIT_RULE"
+    fi
+    if [ -n "$(gate_external_rows '외부 쓰기' "$id" | gate_rows_field_eq '재조회' '일치' | sed '/^$/d')" ]; then
+      warn "termination clause $id already has an 외부 쓰기 row read back as 재조회=일치 — the write is done; settle the clause with it"
+      return "$GATE_EXIT_RULE"
+    fi
+    k=$(( $(gate_external_rows '외부 쓰기' "$id" | sed '/^$/d' | wc -l | tr -d ' ') + 1 ))
+    proj=$(gate_row_projected_bytes '외부 쓰기' "절=$id" "회차=$k" "어댑터=$adapter" \
+           "대상=${3:-}" "본문 sha256=-" "사전 인가 행=-" "종료 코드=0")
+  fi
+  if [ "${proj:-0}" -gt $(( GATE_ROW_MAX / 2 )) ]; then
+    warn "act --kind $kind: the row before its result fields is ${proj} bytes, over half the row cap ${GATE_ROW_MAX} — nothing was sent; shorten the arguments"
+    return 2
+  fi
+  return 0
+}
+
+gate_external_helper() {
+  # The gate's own helper beside this file, run by its path.
+  printf '%s' "$GATE_DIR/external-state.py"
+}
+
+gate_perform_external_read() {
+  # gate_perform_external_read <alias> 조회 <adapter> <args…> — run the read
+  # adapter into `external/<id>#<k>.json`, then the `외부 조회` row. The output
+  # also goes to standard output; standard error gets `[external-read] 행
+  # A-<8 hex> 실패=<n>`. A helper that refuses its arguments (exit 2) leaves no
+  # file and no row, and the act ends 2.
+  shift
+  local id="$GATE_REVIEW_CLAUSE" adapter="$2" dir k out rc=0 osha tgt a fails pfile arc=0
+  shift 2
+  dir=$(gate_external_dir) || { warn "the run's external directory is not a real directory at $RUN_DIR/external — nothing was read"; return "$GATE_EXIT_RULE"; }
+  k=$(gate_external_claim "$dir" '외부 조회' "$id" json) || { warn "could not claim the round of clause $id's 외부 조회 under the ledger lock"; return "$GATE_EXIT_RULE"; }
+  out="$dir/$id#$k.json"
+  tgt=$(gate_external_target "$adapter" "$@")
+  "$(gate_external_helper)" read "$adapter" "$@" > "$out" || rc=$?
+  if [ "$rc" = "2" ]; then
+    rm -f "$out"
+    warn "external-read: the helper refused the arguments of $adapter — no output file and no row"
+    return 2
+  fi
+  [ "$rc" = "0" ] || rc=1
+  gate_external_dir >/dev/null || { warn "the run's external directory changed under the read — no row"; return "$GATE_EXIT_RULE"; }
+  osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1)
+  pfile=$(mktemp "${TMPDIR:-/tmp}/gate-xs-prev.XXXXXX") || pfile=''
+  GATE_APPEND_PREV_OUT="$pfile"
+  gate_append '외부 조회' "절=$id" "회차=$k" "어댑터=$adapter" "대상=$tgt" \
+    "종료 코드=$rc" "출력=external/$id#$k.json" "출력 sha256=${osha:--}" || arc=$?
+  GATE_APPEND_PREV_OUT=''
+  a=$(gate_external_prev_take "$pfile")
+  if [ "$arc" != "0" ] || [ -z "$a" ]; then
+    cat "$out"
+    warn "the 외부 조회 row of clause $id round $k could not be written — the read is no evidence"
+    return "$GATE_EXIT_RULE"
+  fi
+  fails=$(gate_external_rows '외부 조회' "$id" | sed '/^$/d' | { grep -vF '| 종료 코드=0 |' || true; } | wc -l | tr -d ' ')
+  cat "$out"
+  printf '[external-read] 행 A-%s 실패=%s\n' "$a" "$fails" >&2
+  return "$rc"
+}
+
+gate_perform_external_write() {
+  # gate_perform_external_write <alias> 쓰기 <adapter> <ticket> [<status>] —
+  # the probe the 사전 인가 row has to answer `P=1` and `형태=완전` for, the
+  # comment body taken from standard input into `external/<id>#<k>.body.md`,
+  # the write adapter into `external/<id>#<k>.write.json`, then the `외부 쓰기`
+  # row. Standard error gets `[external-write] 행 A-<8 hex>`.
+  local al="$1"; shift
+  local id="$GATE_REVIEW_CLAUSE" adapter="$2" ticket="$3" dir k out body='' bsha='-' rc=0
+  local probe pf pp=0 pk='없음' n='-' rid rck a pfile arc=0
+  probe=$(gate_clause_exec_probe '외부상태변경' '' '' 0 '-' "$al" "$@")
+  pf=" ${probe%% 제안=*} "
+  case "$pf" in *" P=1 "*) pp=1 ;; esac
+  case "$pf" in *" 형태=완전 "*) pk=완전 ;; *" 형태=러너 "*) pk=러너 ;; esac
+  case "$pf" in *" 행="*) n=${pf#* 행=}; n=${n%% *} ;; esac
+  case "$n" in ''|*[!0-9]*) n='-' ;; esac
+  if [ "$pp" != "1" ] || [ "$pk" != "완전" ]; then
+    warn "clause $id: an external write needs a 사전 인가 row of the form 「쓰기 $adapter …」 that names it whole (probe P=$pp 형태=$pk) — nothing was written"
+    return "$GATE_EXIT_RULE"
+  fi
+  dir=$(gate_external_dir) || { warn "the run's external directory is not a real directory at $RUN_DIR/external — nothing was written"; return "$GATE_EXIT_RULE"; }
+  k=$(gate_external_claim "$dir" '외부 쓰기' "$id" write.json) || { warn "could not claim the round of clause $id's 외부 쓰기 under the ledger lock"; return "$GATE_EXIT_RULE"; }
+  out="$dir/$id#$k.write.json"
+  if [ "$adapter" = "clickup-comment" ]; then
+    body="$dir/$id#$k.body.md"
+    ( umask 077; printf '%s' "${GATE_XW_BODY:-}" > "$body" ) || { rm -f "$out"; warn "could not write the comment body to $body — nothing was written"; return "$GATE_EXIT_RULE"; }
+    bsha=$(shasum -a 256 "$body" 2>/dev/null | cut -d' ' -f1)
+    "$(gate_external_helper)" write clickup-comment "$ticket" --body-file "$body" > "$out" || rc=$?
+  else
+    "$(gate_external_helper)" write clickup-status "$ticket" "$4" > "$out" || rc=$?
+  fi
+  if [ "$rc" = "2" ]; then
+    rm -f "$out" ${body:+"$body"}
+    warn "external-write: the helper refused the arguments of $adapter — nothing was sent, no output file and no row"
+    return 2
+  fi
+  [ "$rc" = "0" ] || rc=1
+  rid=$(jq -r 'if (.response_id // null) == null then "-" else (.response_id | tostring) end' "$out" 2>/dev/null) || rid='-'
+  printf '%s' "$rid" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' || rid='-'
+  rck=$(jq -r '.recheck // "실패"' "$out" 2>/dev/null) || rck='실패'
+  case "$rck" in 일치|불일치) ;; *) rck='실패' ;; esac
+  [ "$rc" = "0" ] || rck='실패'
+  pfile=$(mktemp "${TMPDIR:-/tmp}/gate-xs-prev.XXXXXX") || pfile=''
+  GATE_APPEND_PREV_OUT="$pfile"
+  gate_append '외부 쓰기' "절=$id" "회차=$k" "어댑터=$adapter" "대상=$ticket" \
+    "본문 sha256=${bsha:--}" "사전 인가 행=$n" "종료 코드=$rc" "응답 id=$rid" "재조회=$rck" || arc=$?
+  GATE_APPEND_PREV_OUT=''
+  a=$(gate_external_prev_take "$pfile")
+  cat "$out"
+  if [ "$arc" != "0" ] || [ -z "$a" ]; then
+    warn "the 외부 쓰기 row of clause $id round $k could not be written — the remote write ran (see the output above) but is no evidence"
+    return "$GATE_EXIT_RULE"
+  fi
+  printf '[external-write] 행 A-%s\n' "$a" >&2
+  return "$rc"
+}
+
+gate_row_by_anchor_in() {
+  # gate_row_by_anchor_in <series> <A-xxxxxxxx> — the row of that series the
+  # anchor names, as `<ordinal>:<row>`, or nothing (exit 1).
+  local s="$1" a="${2#A-}" r n=0
+  case "$a" in ????????) ;; *) return 1 ;; esac
+  case "$a" in *[!0-9a-f]*) return 1 ;; esac
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    n=$((n + 1))
+    case "$(gate_row_field "$r" 'prev')" in
+      "$a"*) printf '%s:%s' "$n" "$r"; return 0 ;;
+    esac
+  done <<EOF
+$(gate_rows "$s")
+EOF
+  return 1
+}
+
+# One lookup per row kind: an anchor cited as `조회` names an `외부 조회` row
+# and nothing else, and so on.
+gate_external_read_row_by_anchor()  { gate_row_by_anchor_in '외부 조회' "$1"; }
+gate_external_write_row_by_anchor() { gate_row_by_anchor_in '외부 쓰기' "$1"; }
+gate_spend_row_by_anchor()          { gate_row_by_anchor_in '유료 호출' "$1"; }
+
+gate_evidence_anchors() {
+  # gate_evidence_anchors <word> <grounds> — every `<word> A-<8 hex>` in the
+  # grounds whose word starts the grounds or follows a blank or a punctuation
+  # mark, as `A-…` one per line, without repeats. So `재조회 A-…` is never
+  # read as `조회 A-…`.
+  printf '%s' "$2" | LC_ALL=C grep -oE "(^|[[:space:][:punct:]]|·|「|『|（)$1 A-[0-9a-f]{8}" \
+    | sed 's/^.*A-/A-/' | LC_ALL=C sort -u
+}
+
+gate_clause_external_evidence_check() {
+  # gate_clause_external_evidence_check <clause id> <근거> — the check a `충족`
+  # row meets for the external evidence: every cited `조회 A-…` names an
+  # `외부 조회` row of this clause that ended 0 and whose output file still has
+  # its recorded sha256; every cited `쓰기 A-…` names an `외부 쓰기` row of this
+  # clause that ended 0 and read back `재조회=일치`; every cited `지출 A-…`
+  # names the ledger's last `유료 호출` row. A clause whose disposition is
+  # `외부 조회` needs a valid `조회`, one whose disposition is `외부 쓰기` a valid
+  # `쓰기` or `조회`, unless the grounds cite a person's answer (`중단 답 줄`).
+  # Grounds reading `유료 호출 행 없음` are refused: no row does not tell no
+  # spending from a spending nobody recorded. Prints `예` when an anchor was
+  # cited and every check passed. Exit 3 on any failure.
+  local id="$1" ev="$2" d ca wa sa a r rn f fsha cited=0 last lastp
+  d=$(gate_clause_disposition "$id")
+  case "$ev" in
+    *'유료 호출 행 없음'*)
+      warn "clause $id: \`유료 호출 행 없음\` is not evidence — no row cannot tell no spending from a spending nobody recorded"
+      return "$GATE_EXIT_RULE" ;;
+  esac
+  ca=$(gate_evidence_anchors '조회' "$ev")
+  wa=$(gate_evidence_anchors '쓰기' "$ev")
+  sa=$(gate_evidence_anchors '지출' "$ev")
+  for a in $ca; do
+    r=$(gate_external_read_row_by_anchor "$a") || {
+      warn "clause $id: no 외부 조회 row has the anchor $a"; return "$GATE_EXIT_RULE"; }
+    r=${r#*:}
+    [ "$(gate_row_field "$r" '절')" = "$id" ] || {
+      warn "clause $id: the cited read $a belongs to clause $(gate_row_field "$r" '절')"; return "$GATE_EXIT_RULE"; }
+    [ "$(gate_row_field "$r" '종료 코드')" = "0" ] || {
+      warn "clause $id: the cited read $a ended with $(gate_row_field "$r" '종료 코드') — a failed read is not evidence"; return "$GATE_EXIT_RULE"; }
+    f=$(gate_row_field "$r" '출력')
+    case "$f" in external/*) ;; *)
+      warn "clause $id: the cited read $a names no output under external/"; return "$GATE_EXIT_RULE" ;;
+    esac
+    fsha=$(shasum -a 256 "$RUN_DIR/$f" 2>/dev/null | cut -d' ' -f1)
+    [ -n "$fsha" ] && [ "$fsha" = "$(gate_row_field "$r" '출력 sha256')" ] || {
+      warn "clause $id: the output $f of the cited read $a no longer has the sha256 its row recorded"; return "$GATE_EXIT_RULE"; }
+    cited=1
+  done
+  for a in $wa; do
+    r=$(gate_external_write_row_by_anchor "$a") || {
+      warn "clause $id: no 외부 쓰기 row has the anchor $a"; return "$GATE_EXIT_RULE"; }
+    r=${r#*:}
+    [ "$(gate_row_field "$r" '절')" = "$id" ] || {
+      warn "clause $id: the cited write $a belongs to clause $(gate_row_field "$r" '절')"; return "$GATE_EXIT_RULE"; }
+    [ "$(gate_row_field "$r" '종료 코드')" = "0" ] || {
+      warn "clause $id: the cited write $a ended with $(gate_row_field "$r" '종료 코드') — a failed write is not evidence"; return "$GATE_EXIT_RULE"; }
+    [ "$(gate_row_field "$r" '재조회')" = "일치" ] || {
+      warn "clause $id: the cited write $a was read back as $(gate_row_field "$r" '재조회') — only 재조회=일치 is evidence"; return "$GATE_EXIT_RULE"; }
+    cited=1
+  done
+  if [ -n "$sa" ]; then
+    last=$( { gate_rows '유료 호출' || true; } | sed '/^$/d' | tail -1)
+    lastp=''
+    [ -z "$last" ] || lastp=$(gate_clause_exec_anchor_of "$last")
+    for a in $sa; do
+      gate_spend_row_by_anchor "$a" >/dev/null || {
+        warn "clause $id: no 유료 호출 row has the anchor $a"; return "$GATE_EXIT_RULE"; }
+      [ "$a" = "$lastp" ] || {
+        warn "clause $id: the cited spending $a is not the ledger's last 유료 호출 row ($lastp) — a total is read from the last row"; return "$GATE_EXIT_RULE"; }
+    done
+    cited=1
+  fi
+  case "$d" in
+    '외부 조회'|'외부 쓰기')
+      local need_ok=0
+      [ -z "$ca" ] || need_ok=1
+      [ "$d" != '외부 쓰기' ] || [ -z "$wa" ] || need_ok=1
+      if [ "$need_ok" = 0 ]; then
+        case "$ev" in
+          *'중단 답 줄'*) return 0 ;;
+        esac
+        if [ "$d" = '외부 조회' ]; then
+          warn "clause $id has 근거 처분=외부 조회 — its \`충족\` grounds cite this clause's 외부 조회 row (\`조회 A-…\`) or a person's answer (\`중단 답 줄\`)"
+        else
+          warn "clause $id has 근거 처분=외부 쓰기 — its \`충족\` grounds cite this clause's 외부 쓰기 row (\`쓰기 A-…\`), its 외부 조회 row (\`조회 A-…\`) or a person's answer (\`중단 답 줄\`)"
+        fi
+        return "$GATE_EXIT_RULE"
+      fi ;;
+  esac
+  [ "$cited" = 1 ] && printf '예'
+  return 0
+}
+
 gate_clause_shape_script_word() {
   # gate_clause_shape_script_word <shape> — the script word of a `근거 실행`
   # shape whose first word is bash, sh, zsh, python3 or node: the first word
@@ -59720,8 +60252,10 @@ gate_kind_is_bookkeeping() {
   # `apply-settle-confirm` records a person's `사람 확인 정산` answer on a
   # segment brought in unsettled from an earlier run: one `segment` row, no
   # probe, no tree, and its authorization is the person's answer row.
+  # `spend` records a paid call a stage or a shift already made: one
+  # `유료 호출` row, no tree.
   case "$1" in
-    segment|cycle|problem|blocked|clause|judgment|obligation|handoff) return 0 ;;
+    segment|cycle|problem|blocked|clause|judgment|obligation|handoff|spend) return 0 ;;
     obligation-done|obligation-drop|limit-cleared|reentry|seat-limit-recall|halt-answer|review-dismiss|review-carry) return 0 ;;
     shift-halt|park-consequence|base-check|remote-check|replan|apply-settle-confirm|halt-settle) return 0 ;;
   esac
@@ -60833,6 +61367,14 @@ gate_act_cell_front() {
       # `대조 <sha>` is a token as well; what the act performs is GETs and the
       # ledger row, so it reads.
       graded="읽기" ;;
+    external-read)
+      # `조회 <adapter> …` is a token list; the gate runs its own helper's
+      # read adapter, a GET, and writes the output file and the row.
+      graded="읽기" ;;
+    external-write)
+      # `쓰기 <adapter> <ticket> …` likewise; the helper's write adapter posts
+      # to the tracker, a change of state outside the tree as a review post is.
+      graded="외부상태변경" ;;
     *)
       if gate_kind_is_bookkeeping "$kind"; then
         # A bookkeeping act: its argv is a list of `키=값` fields, not a command,
@@ -61815,6 +62357,68 @@ gate_verb_act() {
       exit "$GATE_EXIT_RULE"
     fi
   fi
+  # THE EXTERNAL READ AND WRITE: a clause named with `--clause`, the `커밋`
+  # rung, and an argv the gate reads as tokens — `조회 <adapter> <args…>` and
+  # `쓰기 <adapter> <ticket> [<status>]`. The command is built from the gate's
+  # own helper; the arguments the adapter takes are checked again there. Only
+  # the routing shift issues them, for the reason clause-exec gives: the rows
+  # are a clause's evidence, and one party settles clauses.
+  if [ "$kind" = "external-read" ] || [ "$kind" = "external-write" ]; then
+    [ "$cutpoint" = "커밋" ] || { warn "act --kind $kind 는 --cutpoint 커밋 으로만 냅니다 (받은 값: ${cutpoint})"; exit "$GATE_EXIT_VOCAB"; }
+    [ -n "$GATE_REVIEW_CLAUSE" ] || { warn "act --kind $kind 는 --clause <종료 절 id> 가 필요합니다 — 그 행이 근거가 될 절입니다"; exit "$GATE_EXIT_VOCAB"; }
+    printf '%s' "$GATE_REVIEW_CLAUSE" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]+' \
+      || { warn "act --kind $kind 의 --clause 는 [A-Za-z0-9._-] 낱말입니다 (받은 값: $GATE_REVIEW_CLAUSE)"; exit "$GATE_EXIT_VOCAB"; }
+    if [ "$kind" = "external-read" ]; then
+      case "${1:-}:${2:-}" in
+        조회:clickup-task|조회:clickup-comments|조회:jenkins-build|조회:github-issue|조회:http-get) ;;
+        *) warn "act --kind external-read 의 argv 는 「조회 <어댑터> <인자…>」 이고 어댑터는 clickup-task·clickup-comments·jenkins-build·github-issue·http-get 입니다"
+           exit "$GATE_EXIT_VOCAB" ;;
+      esac
+      [ $# -ge 3 ] || { warn "act --kind external-read 는 어댑터 뒤에 인자가 있어야 합니다"; exit "$GATE_EXIT_VOCAB"; }
+    else
+      case "${1:-}:${2:-}:$#" in
+        쓰기:clickup-comment:3|쓰기:clickup-status:4) ;;
+        쓰기:clickup-comment:*)
+          warn "act --kind external-write 의 「쓰기 clickup-comment」 는 티켓 id 하나만 받습니다 — 본문은 표준 입력으로 넘깁니다"
+          exit "$GATE_EXIT_VOCAB" ;;
+        *) warn "act --kind external-write 의 argv 는 「쓰기 clickup-comment <티켓 id>」 또는 「쓰기 clickup-status <티켓 id> <상태>」 입니다"
+           exit "$GATE_EXIT_VOCAB" ;;
+      esac
+      printf '%s' "$3" | LC_ALL=C grep -Eqx '[A-Za-z0-9]+' \
+        || { warn "act --kind external-write 의 티켓 id 는 [A-Za-z0-9] 낱말입니다 (받은 값: $3)"; exit "$GATE_EXIT_VOCAB"; }
+    fi
+    if cc_caller_is_stage || { [ -z "$(gate_shift_self_ordinal)" ] && [ -z "${CC_PIPELINE_SHIFT_ID:-}" ]; }; then
+      warn "\`$kind\` 는 라우터 교대만 냅니다 — 스테이지와 좌석은 종료 절의 외부 근거를 만들지 않습니다"
+      exit "$GATE_EXIT_RULE"
+    fi
+    # THE COMMENT BODY ARRIVES ON STANDARD INPUT and is taken here, once,
+    # before anything else in this process can read the stream. The gate
+    # writes it into its own output directory before the post.
+    GATE_XW_BODY=''
+    if [ "$verb" = "act" ] && [ "$kind" = "external-write" ] && [ "$2" = "clickup-comment" ]; then
+      if [ -t 0 ]; then
+        warn "act --kind external-write 의 「쓰기 clickup-comment」 는 본문을 표준 입력으로 받습니다 — 표준 입력이 터미널입니다"
+        exit "$GATE_EXIT_VOCAB"
+      fi
+      GATE_XW_BODY=$(cat; printf x)
+      GATE_XW_BODY=${GATE_XW_BODY%x}
+      case "$GATE_XW_BODY" in
+        *[![:space:]]*) ;;
+        *) warn "act --kind external-write 의 「쓰기 clickup-comment」 본문(표준 입력)이 비어 있습니다 — 아무것도 게시하지 않았습니다"
+           exit "$GATE_EXIT_VOCAB" ;;
+      esac
+    fi
+  fi
+  # THE SPEND RECORD: `<usd> <source>`, the `커밋` rung. A paid call happens in
+  # any stage, so a stage issues it as well as a shift; the seat does not.
+  if [ "$kind" = "spend" ]; then
+    gate_spend_argv_check "$@" || exit $?
+    [ "$cutpoint" = "커밋" ] || { warn "act --kind spend 는 --cutpoint 커밋 으로만 냅니다 (받은 값: ${cutpoint})"; exit "$GATE_EXIT_VOCAB"; }
+    if ! cc_caller_is_stage && [ -z "$(gate_shift_self_ordinal)" ] && [ -z "${CC_PIPELINE_SHIFT_ID:-}" ]; then
+      warn "\`spend\` 는 라우터 교대와 무인 스테이지만 냅니다 — 좌석의 유료 호출은 이 행으로 남기지 않습니다"
+      exit "$GATE_EXIT_RULE"
+    fi
+  fi
   # THE POST ACT'S ONE SPELLING: the token `게시`, the `커밋` rung, one
   # segment. The pull request, the body, the comments and the event are the
   # gate's — read from the manifest, the report and the format file — never
@@ -61866,7 +62470,7 @@ gate_verb_act() {
   GATE_ACT_DERIVED=""
   GATE_ACT_ARGV_LADDER=""
   case "$kind" in
-    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) : ;;
+    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|external-read|external-write) : ;;
     *) if ! gate_kind_is_bookkeeping "$kind"; then
          GATE_ACT_ARGV_LADDER=1
          GATE_ACT_DERIVED=$(ladder_of_argv0 "$@")
@@ -63754,6 +64358,12 @@ gate_verb_act() {
   if [ "$kind" = "clause-exec" ]; then
     gate_clause_exec_preconditions "$alias" "$@" || exit $?
   fi
+  # The external read's and write's own refusals, at the same seat: the clause's
+  # state and disposition, the deploy-trigger identifiers, a write already
+  # confirmed, and a row that would not fit. Nothing is written on a refusal.
+  if [ "$kind" = "external-read" ] || [ "$kind" = "external-write" ]; then
+    gate_external_preconditions "$kind" "$@" || exit $?
+  fi
 
   # THE SECOND argv-DERIVED VALUE, PUBLISHED BESIDE THE FIRST. `리뷰-후-머지`
   # narrows on the graded surface and then splits that surface's worktree-write
@@ -63768,7 +64378,7 @@ gate_verb_act() {
   # has no answer, and 0 is the honest one: no history is being integrated.
   GATE_HISTORY_INTEGRATION=0
   case "$kind" in
-    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) : ;;
+    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|external-read|external-write) : ;;
     *) gate_kind_is_bookkeeping "$kind" \
          || GATE_HISTORY_INTEGRATION=$(gate_history_integration "$@") ;;
   esac
@@ -63920,7 +64530,7 @@ gate_verb_act() {
      && [ -n "$segment" ] && [ "$segment" != '-' ] \
      && [ -n "$(gate_segment_field "$segment" '상태')" ]; then
     case "$kind" in
-      propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) : ;;
+      propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|external-read|external-write) : ;;
       *)
         [ "$(gate_merge_binding_of_argv0 "$@")" = '해당없음' ] || _mo_land=1
         if [ "$_mo_land" = 0 ]; then
@@ -64745,7 +65355,7 @@ gate_verb_act() {
     # The pair the same argv would open as an act, forecast and never written:
     # the dry run writes no row. Only the kinds that run their argv open one.
     case "$kind" in
-      skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|propose-done) ;;
+      skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|external-read|external-write|propose-done) ;;
       *)
         local _fn='-'
         case "${GATE_PARK_PAIRN:--}" in
@@ -64958,7 +65568,7 @@ gate_verb_act() {
     # left off and the exec row is the only one that records them. A router's
     # own kinds never reach a row value — their argv is the table's to grade.
     case "$kind" in
-      skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) ;;
+      skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|external-read|external-write) ;;
       *)
         gate_row_value_fields
         gate_kind_is_bookkeeping "$kind" && GATE_RV_FIELDS=()
@@ -65105,6 +65715,9 @@ gate_verb_act() {
                      return "$rc" ;;
         # The review POST, its re-read and its row, never the argv.
         review-post) gate_perform_review_post "$alias" "$segment" || rc=$? ;;
+        # The gate's own helper, its output file and the row, never the argv.
+        external-read) gate_perform_external_read "$alias" "$@" || rc=$? ;;
+        external-write) gate_perform_external_write "$alias" "$@" || rc=$? ;;
         # The tidy under the document lock and its row, never the argv.
         doc-tidy) gate_perform_doc_tidy "$alias" "$segment" "$@" || rc=$? ;;
         # The argv itself runs here, so the pair opens here as it does on exec.

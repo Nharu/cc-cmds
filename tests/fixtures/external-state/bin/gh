@@ -1,0 +1,12 @@
+#!/bin/sh
+# A `gh` stand-in for the github-issue adapter: answers `gh api` for one issue
+# and its comments, and records its argv in $GH_STUB_LOG when that is set.
+[ -n "${GH_STUB_LOG:-}" ] && printf '%s\n' "$*" >> "$GH_STUB_LOG"
+[ "$1" = "api" ] || exit 1
+case "$2" in
+  repos/t/infra/issues/7)
+    printf '%s\n' '{"state":"closed","title":"인계 확인","labels":[{"name":"handoff"}],"closed_at":"2026-12-12T00:00:00Z"}' ;;
+  repos/t/infra/issues/7/comments*)
+    printf '%s\n' '[{"id":71,"created_at":"2026-12-12T00:00:00Z","body":"인계 완료"}]' ;;
+  *) exit 1 ;;
+esac
