@@ -1023,3 +1023,4 @@ summary	U22	A·B	상한=82 트리=6fc9f930+슬라이스A 호스트=개발(Darwin
 summary	메모	-	PATH 대조: U8 을 맨 앞 /bin 강제 PATH 아래와 강제 없이 각각 재어 376 과 376	같음
 summary	메모	-	깨우기 FIFO 갈래 gate.sh wait 한 바퀴(U21-fifo, 상한 없음): 4(132-128, fork 3 exec 2 self 1 bypass 0), FIFO 없는 갈래 U21 도 4	4
 summary	메모	-	118m 단독 소요: test-gate --sections 118m 벽시계 844초(호스트 큐 대기 약 547초 포함, 개발 호스트), 판정 호스트 값은 macOS 레그가 낸다	844초
+summary	메모	-	기준선 pipeline 행의 gate.sh 는 슬라이스 A 트리 661 이 아니라 그 트리를 master 6dc0d50e 와 합친 트리의 664 다(master 가 베이스 6fc9f930 뒤에 gate.sh 를 고쳐 자리 3개가 늘었고, 시험은 기준선 이하를 단언한다). 합친 트리의 118m 실행 셈과 런 수 쌍둥이는 이 상한으로 통과	664
