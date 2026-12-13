@@ -58975,11 +58975,16 @@ gate_perform_clause_exec() {
   chmod 600 "$out" 2>/dev/null || true
   # The caller gets the output without the queue line the wait put first: the
   # line is the record's evidence, not the command's output.
-  if sed -n 1p "$out" 2>/dev/null | LC_ALL=C grep -qE '^\[clause-exec\] 큐 대기 [0-9]+초$'; then
-    tail -n +2 "$out" 2>/dev/null || true
-  else
-    cat "$out" 2>/dev/null || true
-  fi
+  local first=''
+  IFS= read -r first <"$out" 2>/dev/null || true
+  case "$first" in
+    '[clause-exec] 큐 대기 '*초)
+      case "${first#'[clause-exec] 큐 대기 '}" in
+        *[!0-9]*초|초) cat "$out" 2>/dev/null || true ;;
+        *) tail -n +2 "$out" 2>/dev/null || true ;;
+      esac ;;
+    *) cat "$out" 2>/dev/null || true ;;
+  esac
   if [ "$rc" = '준비 실패' ]; then
     warn "the act failed (준비=$GATE_CLAUSE_EXEC_PREP) — the command was not started; the row is already in the ledger"
     gate_clause_exec_failure_row "$al" "$graded" "$rc" "준비=$GATE_CLAUSE_EXEC_PREP"

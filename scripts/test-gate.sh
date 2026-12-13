@@ -44986,7 +44986,7 @@ export CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS=5
 cx_exec D12 워크트리쓰기 -- 분리=예 sh scripts/qx-q.sh
 qx_rc12=$rc
 [ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
-qx_tk() { ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -q '^[ab]-'; }
+qx_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
 wait_until qx_tk || bad "34qx: 큐 대기 뒤의 분리 실행" "공용 상한 안에 실행기의 표가 서지 않았다"
 sleep 4
 bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" release --owner-pid "$qx_hp" >/dev/null 2>&1
@@ -45803,7 +45803,7 @@ rm -f "$QY_STORE/term.out" "$QY_STORE/term.qwait"
   gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$QY_STORE/term.out"
   printf '%s\n' "$GATE_CLAUSE_EXEC_QWAIT" > "$QY_STORE/term.qwait" ) >/dev/null 2>&1 &
 qy_tp=$!
-qy_tk() { ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -q '^[ab]-'; }
+qy_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
 wait_until qy_tk || bad "34qy: 큐 대기 중의 TERM" "공용 상한 안에 표가 서지 않았다"
 qy_tpid=$(sed -n 's/^pid=//p' "$CC_HOSTQ_DIR"/tickets/[ab]-* 2>/dev/null | sed -n 1p)
 kill -TERM "$qy_tp" ${qy_tpid:+"$qy_tpid"} 2>/dev/null
