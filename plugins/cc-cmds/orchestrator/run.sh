@@ -1400,7 +1400,8 @@ EOF
     local prow pshape pfound=0
     while IFS= read -r prow; do
       [ -n "$prow" ] || continue
-      pshape=$(manifest_row_fields "$prow" '형태' | head -n 1)
+      pshape=$(manifest_row_fields "$prow" '형태')
+      pshape=${pshape%%$'\n'*}
       case "$pshape" in
         '쓰기 clickup-comment'|'쓰기 clickup-comment '*|'쓰기 clickup-status'|'쓰기 clickup-status '*) pfound=1 ;;
       esac
