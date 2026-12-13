@@ -602,7 +602,13 @@ case "$GATE_DIR" in
   */*) GATE_DIR=${GATE_DIR%/*}; [ -n "$GATE_DIR" ] || GATE_DIR=/ ;;
   *) GATE_DIR=. ;;
 esac
-GATE_DIR=$(cd "$GATE_DIR" && pwd)
+# A parent that is already a clean absolute name of an existing directory is
+# what `cd … && pwd` would print, so the substitution runs only for the rest.
+case "$GATE_DIR" in
+  /*//*|/*/./*|/*/../*|/*/.|/*/..|/*/|/) GATE_DIR=$(cd "$GATE_DIR" && pwd) ;;
+  /*) [ -d "$GATE_DIR" ] || GATE_DIR=$(cd "$GATE_DIR" && pwd) ;;
+  *) GATE_DIR=$(cd "$GATE_DIR" && pwd) ;;
+esac
 
 # Source the driver for its definitions only. This must happen before `set -e`
 # considerations below: run.sh sets `-euo pipefail` itself and we keep it.
@@ -1660,12 +1666,31 @@ gate_free_budget() {
   # not record itself would die exactly when the act it approved was about to
   # run. The fixed part is measured from the same fields the row will carry, with
   # the widest shift number and the prev hash stood in, and 8 bytes of slack.
-  local _fixed _free
-  _fixed=$(printf -- '- `자율 승인` | 교대=999 | %s근거= | prev=%064d\n' "$(printf '%s | ' "$@")" 0 \
-           | wc -c | tr -d ' ')
-  _free=$(( GATE_ROW_MAX - _fixed - 8 ))
-  [ "$_free" -lt 0 ] && _free=0
+  local _free
+  gate_free_budget_into _free "$@"
   printf '%s' "$_free"
+}
+
+gate_free_budget_into() {
+  # gate_free_budget_into <out-var> <field>... — `gate_free_budget`, assigned
+  # instead of printed. The skeleton is built with `printf -v` and measured
+  # under the C locale, where `${#…}` counts bytes as `wc -c` does.
+  local __gfb_out="$1"; shift
+  local LC_ALL=C
+  local __gfb_fields __gfb_s __gfb_free
+  printf -v __gfb_fields '%s | ' "$@"
+  printf -v __gfb_s -- '- `자율 승인` | 교대=999 | %s근거= | prev=%064d\n' "$__gfb_fields" 0
+  __gfb_free=$(( GATE_ROW_MAX - ${#__gfb_s} - 8 ))
+  [ "$__gfb_free" -lt 0 ] && __gfb_free=0
+  printf -v "$__gfb_out" '%s' "$__gfb_free"
+}
+
+gate_byte_len_into() {
+  # gate_byte_len_into <out-var> <text> — the text's length in bytes, the
+  # number `printf '%s' <text> | wc -c` gives, taken under the C locale.
+  local LC_ALL=C
+  local __gbl_s="$2"
+  printf -v "$1" '%s' "${#__gbl_s}"
 }
 
 # ---------------------------------------------------------------------------
@@ -4838,6 +4863,7 @@ gate_pair_append() {
       printf '%s | prev=%s\n' "$body" "$prev" >> "$LEDGER" || rc=$?
     fi
   fi
+  run_ledger_gen_bump "${#body}"
   return "$rc"
 }
 
@@ -12146,6 +12172,17 @@ gate_count() {
   grep -c . || true
 }
 
+gate_count_into() {
+  # gate_count_into <out-var> <text> — what `printf '%s\n' "<text>" | gate_count`
+  # prints, without its newline: the number of non-empty lines, counted with
+  # builtins.
+  local __gci_n=0 __gci_l
+  while IFS= read -r __gci_l; do
+    [ -z "$__gci_l" ] || __gci_n=$((__gci_n + 1))
+  done <<< "$2"
+  printf -v "$1" '%s' "$__gci_n"
+}
+
 gate_ledger_warm() {
   # gate_ledger_warm <series>... — read each named series from the ledger ONCE
   # and hold it for the rest of the calling function.
@@ -12171,6 +12208,40 @@ gate_ledger_warm() {
   # `` - `<series>` `` — the line set each per-series `grep` would have printed,
   # in ledger order. A series name holding a regex metacharacter is not a
   # literal in that alternation, so then each series keeps its own `grep`.
+  #
+  # INSIDE A CALL-LONG ZONE (`gate_ledger_zone_open`) the series the zone
+  # already holds for the ledger as it now stands are copied from it, and only
+  # the others are read — then kept in the zone for the next warm or read.
+  if [ "${GATE_ZONE_ON:-}" = 1 ] && gate_ledger_zone_valid; then
+    local __glw_k __glw_v __glw_miss=() __glw_mn=0 __glw_n=0
+    for __glw_k in "$@"; do
+      gate_ledger_zone_find_into __glw_v "$__glw_k" \
+        || { __glw_miss[$__glw_mn]="$__glw_k"; __glw_mn=$((__glw_mn + 1)); }
+    done
+    if [ "$__glw_mn" -gt 0 ]; then
+      gate_ledger_warm_raw "${__glw_miss[@]}"
+      while [ "$__glw_n" -lt "$GATE_ROWS_MEMO_N" ]; do
+        gate_ledger_zone_put "${GATE_ROWS_MEMO_KINDS[$__glw_n]}" "${GATE_ROWS_MEMO_ROWS[$__glw_n]}"
+        __glw_n=$((__glw_n + 1))
+      done
+    fi
+    __glw_n=0
+    for __glw_k in "$@"; do
+      gate_ledger_zone_find_into __glw_v "$__glw_k" || __glw_v=''
+      GATE_ROWS_MEMO_KINDS[$__glw_n]="$__glw_k"
+      GATE_ROWS_MEMO_ROWS[$__glw_n]="$__glw_v"
+      __glw_n=$((__glw_n + 1))
+    done
+    GATE_ROWS_MEMO_N=$__glw_n
+    GATE_ROWS_MEMO_LEDGER="$LEDGER"
+    return 0
+  fi
+  gate_ledger_warm_raw "$@"
+}
+
+gate_ledger_warm_raw() {
+  # gate_ledger_warm_raw <series>... — `gate_ledger_warm`'s read of the ledger
+  # itself, with no zone consulted: the memo it fills is the caller's.
   local k n=0 __glw_alt='' __glw_one=1 __glw_all __glw_r __glw_acc
   for k in "$@"; do
     case "$k" in
@@ -12208,6 +12279,94 @@ gate_ledger_warm() {
   fi
   GATE_ROWS_MEMO_N=$n
   GATE_ROWS_MEMO_LEDGER="$LEDGER"
+}
+
+# ---------------------------------------------------------------------------
+# The call-long read zone.
+#
+# A warmed memo (`gate_ledger_warm`) lives for one function and holds one
+# ledger state because nothing in that function appends. A whole gate call —
+# a snapshot, an act's decision — reads the same series many times from many
+# functions, and appends between them. The call-long zone keeps each series it
+# was asked for, the first time it was asked, and answers the next ask from
+# memory while the ledger is the one it read: the same `LEDGER` path and the
+# same token in `<run dir>/ledger-gen`, which every chained row writer moves
+# after its append (`run_ledger_gen_bump`), in this process or any other. A
+# moved or unreadable token empties the zone, so the next ask reads the file.
+# Reading the token is a builtin `read`, so a hit starts no process.
+#
+# THE CALLER DECLARES `GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N
+# GATE_ZONE_KINDS GATE_ZONE_ROWS` `local` and then calls
+# `gate_ledger_zone_open`; the zone is gone when the caller returns, and a
+# callee that runs a command whose ledger writes are not chained rows closes it
+# with `GATE_ZONE_ON=0` first. The readers (`gate_rows`, `gate_rows_into`,
+# `gate_rows_eq_into`, `gate_ledger_warm`) ask it only when `GATE_ZONE_ON` is 1.
+# ---------------------------------------------------------------------------
+gate_ledger_zone_open() {
+  # gate_ledger_zone_open — start an empty zone. It stays off when the run
+  # directory is unset, absent or not writable, because the token that tells a
+  # zone the ledger moved lives there and a writer that cannot move it would
+  # leave the zone answering an older ledger.
+  GATE_ZONE_ON=0 GATE_ZONE_LEDGER='' GATE_ZONE_GEN='' GATE_ZONE_N=0
+  GATE_ZONE_KINDS=() GATE_ZONE_ROWS=()
+  [ -n "${LEDGER:-}" ] && [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] && [ -w "$RUN_DIR" ] || return 0
+  GATE_ZONE_ON=1
+}
+
+gate_ledger_zone_valid() {
+  # gate_ledger_zone_valid — make the zone hold the ledger as it now stands:
+  # when the path or the token differs from the ones it was filled under, it is
+  # emptied and takes the current ones. An incomplete token empties it every
+  # time and is not kept, so nothing read under it is trusted on the next ask.
+  local __glzv_g
+  if ! run_ledger_gen_read_into __glzv_g; then
+    GATE_ZONE_N=0 GATE_ZONE_KINDS=() GATE_ZONE_ROWS=()
+    GATE_ZONE_LEDGER="$LEDGER" GATE_ZONE_GEN=''
+    return 0
+  fi
+  if [ "$GATE_ZONE_LEDGER" != "$LEDGER" ] || [ "$GATE_ZONE_GEN" != "$__glzv_g" ]; then
+    GATE_ZONE_N=0 GATE_ZONE_KINDS=() GATE_ZONE_ROWS=()
+    GATE_ZONE_LEDGER="$LEDGER" GATE_ZONE_GEN="$__glzv_g"
+  fi
+  return 0
+}
+
+gate_ledger_zone_find_into() {
+  # gate_ledger_zone_find_into <out-var> <series> — the rows the zone holds for
+  # <series>; returns 1 when it holds none for it. Call after
+  # `gate_ledger_zone_valid`.
+  local __glzf_m=0
+  while [ "$__glzf_m" -lt "$GATE_ZONE_N" ]; do
+    if [ "${GATE_ZONE_KINDS[$__glzf_m]}" = "$2" ]; then
+      printf -v "$1" '%s' "${GATE_ZONE_ROWS[$__glzf_m]}"
+      return 0
+    fi
+    __glzf_m=$((__glzf_m + 1))
+  done
+  printf -v "$1" '%s' ''
+  return 1
+}
+
+gate_ledger_zone_put() {
+  # gate_ledger_zone_put <series> <rows> — keep <rows> for <series>.
+  GATE_ZONE_KINDS[$GATE_ZONE_N]="$1"
+  GATE_ZONE_ROWS[$GATE_ZONE_N]="$2"
+  GATE_ZONE_N=$((GATE_ZONE_N + 1))
+}
+
+gate_ledger_zone_rows_into() {
+  # gate_ledger_zone_rows_into <out-var> <series> — the series' rows as
+  # `gate_rows_into` assigns them: from the zone when it holds them, else by
+  # one `grep` of the ledger whose answer the zone then keeps. Returns 1, with
+  # nothing assigned, when no zone is on.
+  [ "${GATE_ZONE_ON:-}" = 1 ] || return 1
+  gate_ledger_zone_valid
+  local __glzr_v
+  if ! gate_ledger_zone_find_into __glzr_v "$2"; then
+    __glzr_v=$(grep -E "^- \`$2\`" "$LEDGER" 2>/dev/null) || __glzr_v=''
+    gate_ledger_zone_put "$2" "$__glzr_v"
+  fi
+  printf -v "$1" '%s' "$__glzr_v"
 }
 
 gate_chain_tip() {
@@ -12311,6 +12470,7 @@ gate_append_cost() {
       "- \`cost\` | 누적 usd=$total | 스테이지 수=$n_stage | 관측 시각=$at" \
       "$(gate_chain_tip)" >> "$LEDGER" || rc=$?
   fi
+  run_ledger_gen_bump "$n_stage"
   [ "$rc" = "0" ] || die "could not write the ledger row (rc=$rc) — an act with no record is not performed: cost"
   return 0
 }
@@ -12671,6 +12831,12 @@ gate_append() {
       printf '%s | prev=%s\n' "$body" "$prev" >> "$LEDGER" || rc=$?
     fi
   fi
+  # A warmed zone this append runs inside no longer holds the ledger it read,
+  # so its memo is closed here: the reads after this one go to the file. The
+  # ledger token moves too, so a call-long zone (`gate_ledger_zone_open`) here
+  # or in another process reads the series again.
+  GATE_ROWS_MEMO_LEDGER=""
+  run_ledger_gen_bump "${#body}"
   if [ "$rc" = "90" ] && [ -n "$guard_id" ]; then
     return 90
   fi
@@ -19846,6 +20012,10 @@ gate_rows_eq_into() {
       __gre_m=$((__gre_m + 1))
     done
   fi
+  if [ "${GATE_ZONE_ON:-}" = 1 ] && gate_ledger_zone_rows_into __gre_v "$2"; then
+    gate_rows_eq_memo_into "$1" "$__gre_v" "- \`$2\`" "$3" "$4"
+    return 0
+  fi
   __gre_v=$(GATE_FEQ_P="- \`$2\`" GATE_FEQ_K="$3" GATE_FEQ_V="$4" awk "$__gre_awk" "$LEDGER" 2>/dev/null) || __gre_v=''
   printf -v "$1" '%s' "$__gre_v"
 }
@@ -20892,9 +21062,23 @@ gate_problem_identities() {
   # by contract, so this is the sort where it bites hardest: distinct problems
   # would merge into one, the cone built from them would be wrong, and every
   # check over it would report success.
-  gate_rows 'problem' \
+  local v
+  gate_problem_identities_into v
+  [ -z "$v" ] || printf '%s\n' "$v"
+  return 0
+}
+
+gate_problem_identities_into() {
+  # gate_problem_identities_into <out-var> — the identities
+  # `gate_problem_identities` prints, newline-joined without the last newline.
+  # A ledger with no `problem` row answers empty without the pipeline.
+  local __gpi_r
+  gate_rows_into __gpi_r 'problem'
+  if [ -z "$__gpi_r" ]; then printf -v "$1" '%s' ''; return 0; fi
+  __gpi_r=$(printf '%s\n' "$__gpi_r" \
     | tr '|' '\n' | sed -n 's/^ *동일성=//p' | sed 's/[[:space:]]*$//' \
-    | LC_ALL=C sort -u | grep -v '^$' || true
+    | LC_ALL=C sort -u | grep -v '^$' || true)
+  printf -v "$1" '%s' "$__gpi_r"
 }
 
 gate_obligation_id() {
@@ -22827,12 +23011,17 @@ gate_pace_root() {
   printf '%s' "${GATE_PACE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace}"
 }
 
+gate_pace_root_into() {
+  # gate_pace_root_into <out-var> — what `gate_pace_root` prints.
+  printf -v "$1" '%s' "${GATE_PACE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace}"
+}
+
 gate_pace_state() {
   # gate_pace_state — the published state object on one line, or nothing.
   # Nothing for: file absent, unparseable, schema not equal, or
   # `computed_at_epoch` older than GATE_PACE_STALE_SECONDS.
   local f s age now
-  f="$(gate_pace_root)/state.json"
+  gate_pace_root_into f; f="$f/state.json"
   [ -r "$f" ] || return 0
   s=$(jq -c --arg schema "$GATE_PACE_SCHEMA" 'select(.schema == $schema)' "$f" 2>/dev/null) || return 0
   [ -n "$s" ] || return 0
@@ -22883,8 +23072,11 @@ gate_pace_row_if_changed() {
   # verdict without a row, as before. The `호스트` field is the host block the
   # sensor published: `-` with no state or no block, `꺼짐` for `off`, `미상`
   # for `unread`, else `포화`/`정상` with the ratio and the core count.
-  local state verdict reason tick obs host last prev prev_reason
-  state=$(gate_pace_state)
+  local state="" verdict reason tick obs host last prev prev_reason pf
+  # A state file that cannot be read is absence, decided here without the
+  # reader's subshell.
+  gate_pace_root_into pf
+  [ ! -r "$pf/state.json" ] || state=$(gate_pace_state)
   if [ -n "$state" ]; then
     verdict=$(printf '%s' "$state" | jq -r '.verdict // "(미상)"')
     reason=$(printf '%s' "$state" | jq -r '.verdict_reason // "(미상)"')
@@ -22900,12 +23092,13 @@ gate_pace_row_if_changed() {
   else
     verdict='(미상)'; reason='(미상)'; tick='-'; obs='-'; host='-'
   fi
-  last=$(gate_rows pace | tail -1)
+  gate_rows_into last pace
+  last=${last##*$'\n'}
   prev='(미상)'
   if [ -n "$last" ]; then
-    prev=$(gate_row_field "$last" '판정')
+    gate_row_field_into prev "$last" '판정' || prev=''
     if [ "$prev" = "$verdict" ]; then
-      prev_reason=$(gate_row_field "$last" '사유')
+      gate_row_field_into prev_reason "$last" '사유' || prev_reason=''
       [ "$prev_reason" = "$reason" ] && return 0
       case "$prev_reason" in host|brake-host) ;; *)
         case "$reason" in host|brake-host) ;; *) return 0 ;; esac ;;
@@ -22975,11 +23168,20 @@ gate_master_enc() {
 
 gate_master_file() {
   # gate_master_file <owner/name> <base branch> — the reading's path.
-  local o n b
-  gate_master_enc_into o "${1%%/*}"
-  gate_master_enc_into n "${1#*/}"
-  gate_master_enc_into b "$2"
-  printf '%s/master/%s__%s__%s.json' "$(gate_pace_root)" "$o" "$n" "$b"
+  local f
+  gate_master_file_into f "$1" "$2"
+  printf '%s' "$f"
+}
+
+gate_master_file_into() {
+  # gate_master_file_into <out-var> <owner/name> <base branch> — what
+  # `gate_master_file` prints.
+  local __gmf_o __gmf_n __gmf_b __gmf_r
+  gate_master_enc_into __gmf_o "${2%%/*}"
+  gate_master_enc_into __gmf_n "${2#*/}"
+  gate_master_enc_into __gmf_b "$3"
+  gate_pace_root_into __gmf_r
+  printf -v "$1" '%s/master/%s__%s__%s.json' "$__gmf_r" "$__gmf_o" "$__gmf_n" "$__gmf_b"
 }
 
 gate_master_state() {
@@ -22987,7 +23189,7 @@ gate_master_state() {
   # line, or nothing for a file that is absent, unparseable or on another
   # schema. No freshness here: that is judged on the ledger row.
   local f s
-  f=$(gate_master_file "$1" "$2")
+  gate_master_file_into f "$1" "$2"
   [ -r "$f" ] || return 0
   s=$(jq -c --arg schema "$GATE_MASTER_SCHEMA" 'select(type == "object" and .schema == $schema)' "$f" 2>/dev/null) || return 0
   printf '%s' "$s"
@@ -22995,7 +23197,19 @@ gate_master_state() {
 
 gate_master_last_row() {
   # gate_master_last_row <alias> — the target's newest `master 판독` row.
-  gate_rows 'master 판독' | gate_rows_field_eq '대상' "$1" | awk 'NF { r = $0 } END { if (r != "") print r }'
+  local r
+  gate_master_last_row_into r "$1"
+  [ -z "$r" ] || printf '%s\n' "$r"
+}
+
+gate_master_last_row_into() {
+  # gate_master_last_row_into <out-var> <alias> — what `gate_master_last_row`
+  # prints, without its newline: the last non-empty row of the series whose
+  # last `대상` field equals <alias>.
+  local __gml_r
+  gate_rows_eq_into __gml_r 'master 판독' '대상' "$2"
+  __gml_r=${__gml_r%$'\n'}
+  printf -v "$1" '%s' "${__gml_r##*$'\n'}"
 }
 
 gate_master_fresh() {
@@ -23099,9 +23313,12 @@ gate_master_reading() {
 gate_master_row_one() {
   # gate_master_row_one <alias> <owner/name> <base branch> — one target's row,
   # when the reading changed or a held reading is about to go stale.
-  local al=$1 slug=$2 br=$3 s rd last tip st prec n fp ev reason obs ep lep now
-  s=$(gate_master_state "$slug" "$br")
-  last=$(gate_master_last_row "$al")
+  local al=$1 slug=$2 br=$3 s="" rd last tip st prec n fp ev reason obs ep lep now mf
+  # An unreadable reading file is absence, decided without the reader's
+  # subshell.
+  gate_master_file_into mf "$slug" "$br"
+  [ ! -r "$mf" ] || s=$(gate_master_state "$slug" "$br")
+  gate_master_last_row_into last "$al"
   rd=""
   [ -z "$s" ] || rd=$(gate_master_reading "$s") || rd=""
   if [ -z "$rd" ]; then
@@ -23145,7 +23362,10 @@ gate_master_row_if_changed() {
   while IFS= read -r al; do
     [ -n "$al" ] || continue
     target_field_into slug "$al" '원격 슬러그' 2>/dev/null || true
-    br=$(base_branch "$al" 2>/dev/null || true)
+    # The declared base branch is `base_branch`'s first answer; it derives one
+    # only when the row declares none.
+    target_field_into br "$al" '베이스 브랜치' 2>/dev/null || br=''
+    case "$br" in ''|'(없음)') br=$(base_branch "$al" 2>/dev/null || true) ;; esac
     { [ -n "$slug" ] && [ -n "$br" ]; } || continue
     gate_master_row_one "$al" "$slug" "$br"
   done <<EOF
@@ -25154,8 +25374,18 @@ gate_grant_block_take() {
   # The same range the file-reading form cuts: from the line equal to this
   # run's heading through the next `## ` line. A leading newline makes the
   # first line addressable by the same `<newline>**key**: ` prefix as the rest.
-  GATE_GRANT_MEMO_BLOCK="
+  # The run directory's cache answers instead when it holds this grant's bytes
+  # for this run id (`precache_grant_check`), and records the cut otherwise.
+  precache_grant_check
+  if [ "$PRECACHE_G_HIT" = 1 ]; then
+    GATE_GRANT_MEMO_BLOCK=$PRECACHE_GC_BLOCK
+  else
+    GATE_GRANT_MEMO_BLOCK="
 $(sed -n "/^## 인가 ${RUN_ID}\$/,/^## /p" "$GRANT" 2>/dev/null)"
+    if [ -n "$PRECACHE_GN_PATH" ]; then
+      PRECACHE_GN_BLOCK=$GATE_GRANT_MEMO_BLOCK; PRECACHE_GN_HAVE_BLOCK=1
+    fi
+  fi
   GATE_GRANT_MEMO_PATH="$GRANT"; GATE_GRANT_MEMO_RUN="$RUN_ID"
 }
 
@@ -25787,7 +26017,14 @@ gate_hop_or_die() {
   # ONE SPELLING FOR BOTH HOP POINTS. The two sites carried the same call and the
   # same `case` in two copies, which is a refusal text that gets fixed on one
   # side and a new return code that gets handled on one side.
+  #
+  # NO PIN FILE IS rc 1 WITHOUT THE SUBSTITUTION. `pin_hop_target`'s first test
+  # is that `pin_file` (`<run-dir>/plugin-pin`, the spelling the refusals below
+  # and hop (B) also use) names a regular file; a run directory with none
+  # answers rc 1 there, so the same test is asked here first and the fork is
+  # spent only on a run that has a pin.
   local t rc=0
+  [ -f "$1/plugin-pin" ] || return 0
   t=$(pin_hop_target "$1" "$GATE_DIR") || rc=$?
   case "$rc" in
     0) gate_pin_hop "$t" ;;
@@ -25819,6 +26056,14 @@ gate_pin_version_field() {
     digest)
       printf '%s' "$(pin_read "$rd" 'digest')" ;;
   esac
+}
+
+gate_manifest_normalize() {
+  # gate_manifest_normalize — `MANIFEST` with its parent made absolute by
+  # `cd … && pwd`, when that parent is a directory; left as it is otherwise.
+  if [ -d "$(dirname "$MANIFEST")" ]; then
+    MANIFEST="$(cd "$(dirname "$MANIFEST")" && pwd)/$(basename "$MANIFEST")"
+  fi
 }
 
 gate_main() {
@@ -26346,14 +26591,28 @@ gate_main() {
   # every caller spelled into one they never used. Symlink identity belongs to
   # the comparison that needs it: `gate_manifest_write_guard` resolves both
   # sides physically at the point of comparison and leaves this value alone.
-  if [ -d "$(dirname "$MANIFEST")" ]; then
-    MANIFEST="$(cd "$(dirname "$MANIFEST")" && pwd)/$(basename "$MANIFEST")"
-  fi
+  #
+  # A clean absolute path — no empty, `.` or `..` component, no trailing slash —
+  # is already that answer when its parent exists and is left alone when it does
+  # not, so it is kept without the five forks the normalization costs; every
+  # other spelling, and a file directly under the root, takes the normalization.
+  case "$MANIFEST" in
+    /*//*|*/./*|*/../*|*/.|*/..|*/) gate_manifest_normalize ;;
+    /*/*) : ;;
+    *) gate_manifest_normalize ;;
+  esac
   # ONE READ OF THE MANIFEST FOR THIS WHOLE CALL. Taken after the path is
   # settled and before the first reader, in this shell so every reader — the
   # ones inside command substitutions included — answers from the same bytes.
   # A missing file leaves the memo empty and `check_manifest` refuses it with
   # the same message it always did.
+  #
+  # THE GATE READS AND FILLS THE RUN DIRECTORY'S PREPROCESSING CACHE. The memo
+  # and the verdict of the manifest checks that read only bytes are taken from
+  # `<run-dir>/precache` when it was written from these same bytes, and what
+  # this call builds is written back once the run directory is in place
+  # (`precache_store` after `rundir_init`).
+  PRECACHE_ON=1
   manifest_snapshot_take
 
   # `reach-screen` LEAVES HERE, before the hop, the manifest check, the grant
@@ -26383,9 +26642,9 @@ gate_main() {
   # helper that builds the path refuses an id carrying a path component and the
   # call dies rather than continuing with an unchecked directory.
   local hop_rid hop_rd hop_tg hop_al
-  hop_rid=$(manifest_hdr_field 'run-id' 2>/dev/null) || hop_rid=""
+  manifest_hdr_field_into hop_rid 'run-id' 2>/dev/null || hop_rid=""
   if [ -n "$hop_rid" ]; then
-    hop_rd=$(rundir_of_run_id "$hop_rid") \
+    rundir_of_run_id_into hop_rd "$hop_rid" \
       || die "the run id in the manifest header carries a path component: $hop_rid"
     gate_hop_or_die "$hop_rd"
   fi
@@ -26434,7 +26693,7 @@ gate_main() {
   # that opened before this code exists still passes through untouched: it has no
   # pin, so `pin_hop_target` answers rc 1 and nothing happens.
   if [ "${CC_GATE_PIN_DISABLE:-0}" != "1" ]; then
-    hop_rd=$(rundir_of_run_id "$RUN_ID") \
+    rundir_of_run_id_into hop_rd "$RUN_ID" \
       || die "the run id carries a path component: $RUN_ID"
     if [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
       hop_tg=""
@@ -26448,6 +26707,7 @@ gate_main() {
   fi
 
   rundir_init
+  precache_store
 
   # THE DETACHED METRICS ROUND LEAVES HERE, before anything below writes. What
   # follows is the per-entry bookkeeping of a caller — the ledger handle, the
@@ -26664,7 +26924,9 @@ gate_main() {
   # path does not share a declared target's common git directory is REFUSED at
   # write time rather than silently dropped from the list. Nothing here grants a
   # cutpoint, and the cutpoint is what governs whatever leaves the machine.
-  if [ ! -d "$(gate_settings_dir)" ]; then
+  # The directory is `gate_settings_dir`'s answer, spelled in place so the test
+  # forks nothing.
+  if [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" ]; then
     gate_write_settings
     # The baseline is written inside that call, so both halves have succeeded
     # by here and the key describes what is on disk.
@@ -26784,6 +27046,16 @@ gate_main() {
     # one — see `gate_dashboard_ensure`. Not re-checked during the run.
     gate_dashboard_ensure "$verb" || true
   fi
+
+  # THE CALL-LONG READ ZONE, for the verbs that read many series once each call
+  # and then return: a snapshot, and an act's decision up to the command it
+  # performs (`gate_verb_act` closes it there). The waiting verbs keep reading
+  # the file, since they watch the ledger for rows another writer adds.
+  local GATE_ZONE_ON=0 GATE_ZONE_LEDGER='' GATE_ZONE_GEN='' GATE_ZONE_N=0
+  local -a GATE_ZONE_KINDS=() GATE_ZONE_ROWS=()
+  case "$verb" in
+    snapshot|exec|act|clause-run) gate_ledger_zone_open ;;
+  esac
 
   # LOST DISPATCHES ARE SETTLED HERE, ON EVERY VERB BUT `plan`. The prelude is
   # already where every verb writes the `run` row; a lost dispatch (a record
@@ -39056,13 +39328,37 @@ gate_common_git_of_dir() {
   # on the way in; this is the half that holds when the assignment arrived by
   # some route the grammar did not see.
   local out
-  [ -n "$1" ] || return 1
-  [ -d "$1" ] || return 1
-  out=$( { cd "$1" 2>/dev/null \
-           && env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
-                git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
-  [ -n "$out" ] || return 1
+  gate_common_git_of_dir_into out "$1" || return 1
   printf '%s' "$out"
+}
+
+# gate_common_git_of_dir_into <out-var> <dir> — `gate_common_git_of_dir`,
+# assigned to <out-var>. The answer is kept for the rest of the process, keyed
+# by the current directory and <dir>: one gate call asks it of the same
+# worktrees from several checks, and git's answer depends only on the
+# directory once the inherited git variables are dropped. The directory test
+# runs on every ask; a new process asks git again. A key or answer holding a
+# tab or newline is not kept.
+GATE_COMMON_GIT_MEMO=""
+gate_common_git_of_dir_into() {
+  local __gcg_k="$PWD|$2" __gcg_r
+  printf -v "$1" '%s' ''
+  [ -n "$2" ] || return 1
+  [ -d "$2" ] || return 1
+  case "$GATE_COMMON_GIT_MEMO" in
+    *$'\n'"$__gcg_k"$'\t'*)
+      __gcg_r=${GATE_COMMON_GIT_MEMO#*$'\n'"$__gcg_k"$'\t'}; __gcg_r=${__gcg_r%%$'\n'*} ;;
+    *)
+      __gcg_r=$( { cd "$2" 2>/dev/null \
+                   && env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
+                        git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+      case "$__gcg_k$__gcg_r" in
+        *$'\n'*|*$'\t'*) ;;
+        *) GATE_COMMON_GIT_MEMO="$GATE_COMMON_GIT_MEMO"$'\n'"$__gcg_k"$'\t'"$__gcg_r"$'\n' ;;
+      esac ;;
+  esac
+  [ -n "$__gcg_r" ] || return 1
+  printf -v "$1" '%s' "$__gcg_r"
 }
 
 gate_segment_common_git() {
@@ -39107,7 +39403,7 @@ gate_path_of_target() {
   [ -d "$wt" ] || return 1
   target_field_into want "$2" '공통 git 디렉터리'
   [ -n "$want" ] || return 1
-  cg=$(gate_path_common_git "$wt") || return 1
+  gate_common_git_of_dir_into cg "$wt" || return 1
   [ "$cg" = "$want" ] && return 0
   cg_p=$(cd "$cg" 2>/dev/null && pwd -P) || return 1
   want_p=$(cd "$want" 2>/dev/null && pwd -P) || return 1
@@ -57229,8 +57525,17 @@ gate_clause_exec_anchor_of() {
   # gate_clause_exec_anchor_of <row> — the row's anchor, `A-` and the first 8
   # hex of its `prev`.
   local p
-  p=$(gate_row_field "$1" 'prev')
-  printf 'A-%s' "$(printf '%s' "$p" | cut -c1-8)"
+  gate_clause_exec_anchor_of_into p "$1"
+  printf '%s' "$p"
+}
+
+gate_clause_exec_anchor_of_into() {
+  # gate_clause_exec_anchor_of_into <out-var> <row> — `gate_clause_exec_anchor_of`,
+  # assigned instead of printed. `prev` is a hex digest, so its first eight
+  # characters are its first eight bytes.
+  local __gcea_p
+  gate_row_field_into __gcea_p "$2" 'prev' || :
+  printf -v "$1" 'A-%s' "${__gcea_p:0:8}"
 }
 
 gate_clause_exec_row_by_anchor() {
@@ -57254,10 +57559,20 @@ EOF
 gate_clause_exec_argv_sha() {
   # gate_clause_exec_argv_sha <argv…> — the sha256 of the argv words joined
   # with NUL, no trailing NUL.
-  {
+  local h
+  gate_clause_exec_argv_sha_into h "$@"
+  printf '%s\n' "$h"
+}
+
+gate_clause_exec_argv_sha_into() {
+  # gate_clause_exec_argv_sha_into <out-var> <argv…> — `gate_clause_exec_argv_sha`,
+  # assigned instead of printed: the digest is the first word of `shasum`'s line.
+  local __gcas_out="$1" __gcas_h; shift
+  __gcas_h=$({
     printf '%s' "$1"; shift
     while [ $# -gt 0 ]; do printf '\0%s' "$1"; shift; done
-  } | shasum -a 256 | cut -d' ' -f1
+  } | shasum -a 256) || __gcas_h=''
+  printf -v "$__gcas_out" '%s' "${__gcas_h%% *}"
 }
 
 gate_clause_exec_hex_commit() {
@@ -57333,7 +57648,20 @@ gate_clause_exec_start_rows() {
 gate_clause_exec_has_result() {
   # gate_clause_exec_has_result <clause id> <round> — 0 when that clause has a
   # `종료 절 실행` row of that round.
-  [ -n "$(gate_clause_exec_rows "$1" | gate_rows_field_eq '회차' "$2" | sed '/^$/d')" ]
+  local rows
+  gate_rows_eq_into rows '종료 절 실행' '절' "$1"
+  gate_rows_eq_memo_into rows "$rows" '- `종료 절 실행`' '회차' "$2"
+  [ -n "$rows" ]
+}
+
+gate_clause_exec_start_row_into() {
+  # gate_clause_exec_start_row_into <out-var> <clause id> <round> — the last
+  # `종료 절 분리 시작` row of that clause and round, or nothing: the rows of the
+  # clause, then those of the round, read the way `gate_rows_field_eq` reads.
+  local __gcsr_rows
+  gate_rows_eq_into __gcsr_rows '종료 절 분리 시작' '절' "$2"
+  gate_rows_eq_memo_into __gcsr_rows "$__gcsr_rows" '- `종료 절 분리 시작`' '회차' "$3"
+  printf -v "$1" '%s' "${__gcsr_rows##*$'\n'}"
 }
 
 gate_clause_exec_pending() {
@@ -58702,8 +59030,8 @@ gate_clause_exec_prepare_read() {
   # gate_clause_exec_prepare_read <result file> — set GATE_CLAUSE_EXEC_PREP and
   # GATE_CLAUSE_EXEC_COPIED from the body's result file. A file the body did
   # not write (it was cut by a signal before its end) reads as `-` and 0.
-  local l
-  l=$(sed -n '1p' "$1" 2>/dev/null || true)
+  local l=''
+  { IFS= read -r l || :; } 2>/dev/null < "$1" || l=''
   GATE_CLAUSE_EXEC_PREP=${l%%$'\t'*}
   GATE_CLAUSE_EXEC_COPIED=${l#*$'\t'}
   [ -n "$l" ] && [ "$GATE_CLAUSE_EXEC_PREP" != "$l" ] || { GATE_CLAUSE_EXEC_PREP='-'; GATE_CLAUSE_EXEC_COPIED=0; }
@@ -58719,7 +59047,7 @@ gate_clause_exec_prepare_check() {
   # by `command -v` in the tree, in the environment the command gets (else
   # `명령 없음`). Sets GATE_CLAUSE_EXEC_PREP on a failure.
   local al="$1" t="${GATE_ACT_CWD:-.}" h e p c ok list
-  h=$( (cd "$t" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || true)
+  h=$(cd "$t" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || h=''
   if [ -z "$h" ] || [ "$h" != "${GATE_CLAUSE_EXEC_FIXED:-}" ]; then
     GATE_CLAUSE_EXEC_PREP='트리 변경'; return 0
   fi
@@ -58901,11 +59229,19 @@ gate_clause_exec_head_after() {
   # command was started on: `-` when it did not move, the moved HEAD's full sha
   # otherwise, `미상` when it cannot be read.
   local ah
-  ah=$( (cd "${GATE_ACT_CWD:-.}" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || true)
-  if [ -z "$ah" ]; then printf '미상'
-  elif [ "$ah" = "${GATE_CLAUSE_EXEC_FIXED:-}" ]; then printf -- '-'
-  else printf '%s' "$ah"
+  gate_clause_exec_head_after_into ah
+  printf '%s' "$ah"
+}
+
+gate_clause_exec_head_after_into() {
+  # gate_clause_exec_head_after_into <out-var> — `gate_clause_exec_head_after`,
+  # assigned instead of printed.
+  local __gcha
+  __gcha=$(cd "${GATE_ACT_CWD:-.}" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || __gcha=''
+  if [ -z "$__gcha" ]; then __gcha='미상'
+  elif [ "$__gcha" = "${GATE_CLAUSE_EXEC_FIXED:-}" ]; then __gcha='-'
   fi
+  printf -v "$1" '%s' "$__gcha"
 }
 
 gate_clause_exec_row() {
@@ -58931,18 +59267,20 @@ gate_clause_exec_row() {
     "준비=$prep" "복사=$copied" "종료 코드=$rc"
     "출력=$out" "출력 sha256=${osha:--}" "$@")
   # The series name is four bytes longer than the one the budget measures.
-  free=$(( $(gate_free_budget "${fx[@]}") - 4 ))
+  gate_free_budget_into free "${fx[@]}"
+  free=$(( free - 4 ))
   [ "$free" -lt 0 ] && free=0
   # The gist takes what the command leaves: a short command keeps all of its
   # bytes and the gist gets the rest, and only a command longer than half the
   # budget holds the gist to that half. The row's fixed fields grow with the
   # tree and the output path, so a fixed half cut a 160-character gist short.
-  local cneed gbud
-  cneed=$(LC_ALL=C; c="$ctext"; printf '%s' "${#c}")
+  local cneed gbud glen
+  gate_byte_len_into cneed "$ctext"
   [ "$cneed" -gt $(( free / 2 )) ] && cneed=$(( free / 2 ))
   gbud=$(( free - cneed ))
   gist=$(gate_row_safe "$gist" "$gbud")
-  cmd=$(gate_row_safe "$ctext" $(( free - $(printf '%s' "$gist" | wc -c | tr -d ' ') )))
+  gate_byte_len_into glen "$gist"
+  cmd=$(gate_row_safe "$ctext" $(( free - glen )))
   pfile=$(mktemp "${TMPDIR:-/tmp}/gate-cx-prev.XXXXXX") || pfile=''
   GATE_APPEND_PREV_OUT="$pfile"
   gate_append '종료 절 실행' "절=$id" "회차=$k" "명령=$cmd" \
@@ -58954,10 +59292,14 @@ gate_clause_exec_row() {
     "종료 코드=$rc" "출력=$out" "출력 sha256=${osha:--}" "$@" "요지=$gist" || arc=$?
   GATE_APPEND_PREV_OUT=''
   prev=''
-  [ -n "$pfile" ] && prev=$(cat "$pfile" 2>/dev/null || true)
-  [ -n "$pfile" ] && rm -f "$pfile"
+  # The file holds one digest with no newline, so the builtin `read` takes it
+  # whole and answers 1 at the end of the file.
+  if [ -n "$pfile" ]; then
+    { IFS= read -r prev || :; } 2>/dev/null < "$pfile" || prev=''
+    rm -f "$pfile"
+  fi
   if [ -n "$prev" ]; then
-    printf '[clause-exec] 행 A-%s\n' "$(printf '%s' "$prev" | cut -c1-8)" >&2
+    printf '[clause-exec] 행 A-%s\n' "${prev:0:8}" >&2
   else
     warn "the 종료 절 실행 row was written but its anchor could not be read back"
   fi
@@ -59093,20 +59435,20 @@ gate_clause_exec_from_start() {
   # carries `-` in both of its fields.
   GATE_CLAUSE_EXEC_PREP=''
   GATE_CLAUSE_EXEC_COPIED=''
-  GATE_CLAUSE_EXEC_ID=$(gate_row_field "$r" '절')
-  GATE_CLAUSE_EXEC_ROUND=$(gate_row_field "$r" '회차')
-  GATE_CLAUSE_EXEC_SHA=$(gate_row_field "$r" '명령 sha256')
-  GATE_CLAUSE_EXEC_GRADED=$(gate_row_field "$r" '축2')
-  GATE_SURFACE=$(gate_row_field "$r" '실효 표면')
-  GATE_CLAUSE_EXEC_BIND=$(gate_row_field "$r" '결속')
-  GATE_CLAUSE_EXEC_ROWN=$(gate_row_field "$r" '사전 인가 행')
-  GATE_CLAUSE_EXEC_FIXED=$(gate_row_field "$r" '커밋')
-  GATE_CLAUSE_EXEC_TREE=$(gate_row_field "$r" '트리')
-  GATE_CLAUSE_EXEC_TREE_SRC=$(gate_row_field "$r" '트리 출처')
-  GATE_CLAUSE_EXEC_ALIAS=$(gate_row_field "$r" '대상')
-  GATE_ACT_EFFECTIVE=$(gate_row_field "$r" '절단점')
-  GATE_ACT_DERIVED=$(gate_row_field "$r" '유도 절단점')
-  main=$(target_field "$GATE_CLAUSE_EXEC_ALIAS" '메인 워크트리' 2>/dev/null || true)
+  gate_row_field_into GATE_CLAUSE_EXEC_ID "$r" '절' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_ROUND "$r" '회차' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_SHA "$r" '명령 sha256' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_GRADED "$r" '축2' || :
+  gate_row_field_into GATE_SURFACE "$r" '실효 표면' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_BIND "$r" '결속' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_ROWN "$r" '사전 인가 행' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_FIXED "$r" '커밋' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_TREE "$r" '트리' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_TREE_SRC "$r" '트리 출처' || :
+  gate_row_field_into GATE_CLAUSE_EXEC_ALIAS "$r" '대상' || :
+  gate_row_field_into GATE_ACT_EFFECTIVE "$r" '절단점' || :
+  gate_row_field_into GATE_ACT_DERIVED "$r" '유도 절단점' || :
+  target_field_into main "$GATE_CLAUSE_EXEC_ALIAS" '메인 워크트리' 2>/dev/null || main=''
   case "$main" in ''|'(없음)') return "$GATE_EXIT_RULE" ;; esac
   main=${main%/}
   case "$GATE_CLAUSE_EXEC_ID" in ''|.*|*/*|*[[:space:]]*|*[[:cntrl:]]*) return "$GATE_EXIT_RULE" ;; esac
@@ -59162,7 +59504,7 @@ gate_verb_clause_run() {
     warn "the clause-run launch token is missing or already consumed ($id#$k) — nothing is run"
     return "$GATE_EXIT_RULE"
   fi
-  got=$(sed -n '1p' "$mine" 2>/dev/null | tr -d '[:space:]')
+  run_record_flag_into got "$mine"
   mv -f "$mine" "$b.consumed"
   if [ -z "$got" ] || [ "$got" != "$tok" ]; then
     warn "the clause-run launch token differs from --nonce ($id#$k) — nothing is run"
@@ -59184,8 +59526,10 @@ gate_clause_exec_detached_run() {
   local ran=0 pt1
   local -a argv=()
   b="$RUN_DIR/clause-exec/$id#$k"
-  start=$(gate_clause_exec_start_rows "$id" | gate_rows_field_eq '회차' "$k" | sed '/^$/d' | tail -1)
-  if [ -z "$start" ] || [ "$(gate_row_field "$start" '감독 토큰')" != "$tok" ]; then
+  local stok
+  gate_clause_exec_start_row_into start "$id" "$k"
+  gate_row_field_into stok "$start" '감독 토큰' || :
+  if [ -z "$start" ] || [ "$stok" != "$tok" ]; then
     warn "clause-run: 절 $id 회차 $k 의 종료 절 분리 시작 행이 없거나 이 감독 토큰의 행이 아닙니다 — nothing is run"
     return "$GATE_EXIT_RULE"
   fi
@@ -59196,7 +59540,7 @@ gate_clause_exec_detached_run() {
   # The tree is this process's from here: every exit removes it.
   GATE_CLAUSE_EXEC_WT="$GATE_CLAUSE_EXEC_PATH"
   GATE_ACT_CWD="$GATE_CLAUSE_EXEC_PATH"; export GATE_ACT_CWD
-  a=$(gate_clause_exec_anchor_of "$start")
+  gate_clause_exec_anchor_of_into a "$start"
   if gate_clause_exec_has_result "$id" "$k"; then
     log "clause-run: 절 $id 회차 $k 에는 이미 종료 절 실행 행이 있습니다 — 명령을 돌리지 않고 남은 것만 지웁니다"
     gate_clause_exec_cleanup
@@ -59205,7 +59549,9 @@ gate_clause_exec_detached_run() {
   if [ -f "$b.argv" ]; then
     while IFS= read -r -d '' w; do argv+=("$w"); done < "$b.argv"
   fi
-  if [ "${#argv[@]}" -eq 0 ] || [ "$(gate_clause_exec_argv_sha "${argv[@]}")" != "$GATE_CLAUSE_EXEC_SHA" ]; then
+  local asha=''
+  [ "${#argv[@]}" -eq 0 ] || gate_clause_exec_argv_sha_into asha "${argv[@]}"
+  if [ "${#argv[@]}" -eq 0 ] || [ "$asha" != "$GATE_CLAUSE_EXEC_SHA" ]; then
     if [ -s "$RUN_DIR/done" ]; then
       log "clause-run: 런이 이미 끝나 절 $id 회차 $k 의 기동 실패 행을 쓰지 않습니다"
     else
@@ -59230,8 +59576,8 @@ gate_clause_exec_detached_run() {
     gate_clause_exec_cleanup
     return "$GATE_EXIT_RULE"
   fi
-  mark=$(sed -n '1p' "$b.mark" 2>/dev/null | tr -d '[:space:]')
-  lim=$(gate_row_field "$start" '시한')
+  run_record_flag_into mark "$b.mark"
+  gate_row_field_into lim "$start" '시한' || :
   case "$lim" in ''|*[!0-9]*) lim=$GATE_CLAUSE_EXEC_DETACH_SECONDS ;; esac
   out="$b.out"
   ( umask 077; : >"$out" )
@@ -59247,8 +59593,11 @@ gate_clause_exec_detached_run() {
   GATE_CLAUSE_EXEC_RUNNING=1
   # THE PREPARATION GOES FIRST, in the background like the command and waited
   # for by the same loop, under the start row's limit; the command gets what
-  # the preparation left of it.
-  pt1=$(date +%s)
+  # the preparation left of it. The call-long read zone ends here, before
+  # anything the run did not write starts. Elapsed seconds are read from the
+  # shell's own `SECONDS`, which counts the same whole seconds `date +%s` does.
+  GATE_ZONE_ON=0
+  pt1=$SECONDS
   ( trap ':' TERM INT HUP; umask 077
     gate_clause_exec_prepare_body "$al" "$out" "$lim" "$mark" "$b.prep" ) &
   cpid=$!
@@ -59263,7 +59612,7 @@ gate_clause_exec_detached_run() {
   [ -n "$GATE_CLAUSE_EXEC_SIG" ] || case "$GATE_CLAUSE_EXEC_PREP" in
     없음|성공) gate_clause_exec_prepare_check "$al" ;;
   esac
-  lim=$(( lim - ($(date +%s) - pt1) ))
+  lim=$(( lim - (SECONDS - pt1) ))
   if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
     :
   else
@@ -59273,7 +59622,7 @@ gate_clause_exec_detached_run() {
           GATE_CLAUSE_EXEC_PREP='한도 초과'; rc=143; over='예'
         else
           ran=1
-          t1=$(date +%s)
+          t1=$SECONDS
           ( trap ':' TERM INT HUP; umask 077; [ -z "$mark" ] || export CC_GATE_CLAUSE_EXEC="$mark"
             gate_run_readonly gate_metrics_timed "$lim" "${GATE_CLAUSE_EXEC_ARGV[@]}" >>"$out" 2>&1 ) &
           cpid=$!
@@ -59287,7 +59636,7 @@ gate_clause_exec_detached_run() {
             wait "$cpid" || rc=$?
             [ "$GATE_CLAUSE_EXEC_SIGS" != "$n" ] && [ "$rc" -gt 128 ] || break
           done
-          t2=$(date +%s)
+          t2=$SECONDS
         fi ;;
       '한도 초과') rc=143; over='예' ;;
       *) rc='준비 실패' ;;
@@ -59313,7 +59662,7 @@ gate_clause_exec_detached_run() {
       gate_clause_exec_failure_row "$al" "${GATE_CLAUSE_EXEC_GRADED:--}" "$rc"
     fi
     if [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
-      after=$(gate_clause_exec_head_after)
+      gate_clause_exec_head_after_into after
     else
       after='-'
     fi
@@ -65412,6 +65761,10 @@ gate_verb_act() {
 
   # ---- and now PERFORM it -------------------------------------------------
   #
+  # The call-long read zone ends here: the command may write the ledger by a
+  # path that moves no token, and every read after it goes to the file.
+  GATE_ZONE_ON=0
+  #
   # Recording without performing is what the first cut of this file did, and it
   # makes the whole layer unreachable: layer 1 denies every bash line that is
   # not this script, so if this script does not run the line, nothing runs at
@@ -65564,7 +65917,7 @@ gate_undeclared_target() {
     return "$GATE_EXIT_VOCAB"
   }
   [ -d "$wt" ] || { warn "the worktree of undeclared target '$alias' does not exist: $wt"; return "$GATE_EXIT_VOCAB"; }
-  cg=$(gate_common_git_of_dir "$wt" || true)
+  gate_common_git_of_dir_into cg "$wt" || :
   [ -n "$cg" ] || { warn "could not read the common git directory of undeclared target '$alias'"; return "$GATE_EXIT_VOCAB"; }
 
   # Layer 0 is read-only; anything at `커밋` or above is a local write.
@@ -70300,8 +70653,13 @@ gate_settle_lost_dispatches() {
   # append; (4) append; (5) remove the same file set the supervisor's normal
   # path removes. No `cost` row — there is no envelope to read a cost from, and
   # the morning report counts these as `정산됨(비용 불명)` instead.
-  local seg src kind attempt marker sid window lane acct
-  for seg in $( { cc_orphan_stages "$RUN_DIR" || true; } | sort -u); do
+  #
+  # The list is sorted and its duplicates dropped only when it has more than one
+  # line: an empty or single-line list is already in that form.
+  local seg src kind attempt marker sid window lane acct orphans
+  orphans=$(cc_orphan_stages "$RUN_DIR" || true)
+  case "$orphans" in *$'\n'*) orphans=$(printf '%s\n' "$orphans" | sort -u) ;; esac
+  for seg in $orphans; do
     [ -n "$seg" ] || continue
     [ -f "$RUN_DIR/$seg.kind" ] || continue
     [ -s "$RUN_DIR/$seg.start" ] || continue
@@ -70428,8 +70786,10 @@ gate_settle_dead_waiters() {
   # THE ROW NAMES NO ACCOUNT. This attempt never held a lease, and the
   # segment's `.window` may still name an earlier attempt's account.
   # Driver-written markers are the driver's to clear.
-  local own="${1:-}" f key me took m pid fp kind att lin nonce hacarry
-  me=$(exec sh -c 'echo $PPID')
+  #
+  # This process's pid names the settling marker, and it is asked for at the
+  # first marker taken: a run directory with no dead waiter forks nothing.
+  local own="${1:-}" f key me="" took m pid fp kind att lin nonce hacarry
   for f in "$RUN_DIR"/*.waiting; do
     [ -f "$f" ] || continue
     key=${f##*/}; key=${key%.waiting}
@@ -70446,6 +70806,7 @@ gate_settle_dead_waiters() {
       gate_dispatch_lock_take "$key" || continue
       took=1
     fi
+    [ -n "$me" ] || me=$(exec sh -c 'echo $PPID')
     m="$f.settling.$me"
     if ! mv "$f" "$m" 2>/dev/null; then
       [ "$took" = "0" ] || gate_dispatch_lock_release
@@ -71431,7 +71792,9 @@ gate_attention_work_waiting() {
 gate_attention_cycle() {
   # Called from the prelude right after the halt reporter's cycle, under the
   # same exclusions; its own stamp keeps almost every call at one read. A
-  # fallback only — no ending relies on it. Always returns 0.
+  # fallback only — no ending relies on it. Always returns 0. The switch the
+  # body tests first is read here too, so a round that is off forks no subshell.
+  gate_attention_enabled || return 0
   ( gate_attention_cycle_body ) || true
   return 0
 }
@@ -72270,11 +72633,16 @@ gate_verb_wait() {
   # GATE_WAKE_MAX_SECONDS. Without the observer it polls every
   # GATE_WAIT_POLL_SECONDS as before. Every return closes the FIFO first.
   local seg="$1" interval="$2" timeout="$3"
-  local start now elapsed last_beat=0 attempt row code klass grace_done=0 p s ws
-  start=$(date -u +%s)
+  local start start_s now elapsed last_beat=0 attempt row code klass grace_done=0 p s ws
+  # THE CLOCK IS READ ONCE. Each poll's time is the start time plus the
+  # seconds bash counted since (`SECONDS`), so a poll forks no `date`; both
+  # are whole seconds, so the elapsed time is the one `date` gave give or take
+  # one second, and the timeout, the heartbeat interval and the wake timeout
+  # all read the same `now`.
+  start=$(date -u +%s); start_s=$SECONDS
   gate_wake_open wait
   while :; do
-    now=$(date -u +%s); elapsed=$((now - start)); ws=$SECONDS
+    ws=$SECONDS; now=$((start + ws - start_s)); elapsed=$((now - start))
     case " $GATE_SETTLED_SEGMENTS " in
       *" $seg "*)
         printf '%s [wait] %s 고아였고 정산됨 — rc=%s\n' "$(now_iso)" "$seg" "$GATE_EXIT_WAIT_SETTLED"
@@ -74501,7 +74869,13 @@ gate_done_c1() {
   # A RE-CONVERGENCE ON ITS KEY, waits whatever follows it in the plan: the line
   # is the audit-first arm's, which the disposition does not drop.
   local n_seg dstep dwhy dname drows dlast dlastrow dfresh dnext astep dwait dmet
-  n_seg=$(gate_rows 'segment' | gate_count)
+  # The `segment` rows are warmed for this predicate, which appends nothing:
+  # the count, the id list and every segment's state below read one ledger
+  # state with builtins.
+  local GATE_ROWS_MEMO_LEDGER GATE_ROWS_MEMO_N GATE_ROWS_MEMO_KINDS GATE_ROWS_MEMO_ROWS
+  gate_ledger_warm 'segment'
+  gate_rows_into n_seg 'segment'
+  gate_count_into n_seg "$n_seg"
   if [ "$n_seg" = "0" ]; then
     dwhy=""; dnext=""; dwait=""; dmet=""
     if dstep=$(gate_run_scope_step design); then
@@ -78649,7 +79023,7 @@ gate_relay_wait() {
   # every GATE_WAIT_POLL_SECONDS as before. The order of the checks and the
   # refresh of `relay.live` on every round do not change, and every return
   # closes the FIFO first.
-  local stages ci reset defer resume hold now mw cw ws
+  local stages ci reset defer resume hold now mw cw ws clock0 clock0_s
   # A detached clause execution whose runner is gone is settled before the
   # wait set is read, so its dead `cx:` key does not hold the relay, and again
   # on every poll while the set holds one.
@@ -78663,13 +79037,16 @@ gate_relay_wait() {
   cw=$(gate_relay_confirm_names)
   gate_relay_confirm_set "$cw"
   GATE_RELAY_W_STAGES=$stages GATE_RELAY_W_CI=$ci GATE_RELAY_W_RESET=$reset
-  [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$(date -u +%s)
+  # THE CLOCK IS READ ONCE, as in `gate_verb_wait`: each poll's time is this
+  # reading plus the seconds bash counted since, so a poll forks no `date`.
+  clock0=$(date -u +%s); clock0_s=$SECONDS
+  [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$clock0
   gate_relay_write "$stages" "$ci" "$reset"
   hold=$(gate_relay_hold)
   log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--}"
   gate_wake_open relay
   while :; do
-    now=$(date -u +%s); ws=$SECONDS
+    ws=$SECONDS; now=$((clock0 + ws - clock0_s))
     if [ -e "$RUN_DIR/done" ]; then
       gate_wake_close
       gate_relay_hand_back "$stages" "$ci" "$reset" "런이 끝났다"
@@ -78917,9 +79294,9 @@ gate_boundaries() {
   # every act looks.
   gate_disposition_latch_update
   gate_b2_window_observe
-  ids=$(gate_pending_approval_ids act)
+  gate_pending_approval_ids_into ids act
   if gate_withdraw_stale_boundaries "$ids"; then
-    ids=$(gate_pending_approval_ids act)
+    gate_pending_approval_ids_into ids act
   fi
   # WITHDRAWAL RUNS FIRST, AUTO-RESOLUTION SECOND, and neither subsumes the
   # other. Withdrawal removes an approval whose condition has gone away, so it
@@ -78943,10 +79320,10 @@ gate_boundaries() {
       fi
     done
     if [ -n "$closed" ]; then
-      ids=$(gate_pending_approval_ids act)
+      gate_pending_approval_ids_into ids act
     fi
   fi
-  pending=$(printf '%s\n' "$ids" | gate_count)
+  gate_count_into pending "$ids"
   # A PERSON-SET QUESTION SUSPENDS B1..B3 ONLY WHEN NO SHIFT IS LIVE. It is the
   # kind of question the run does not end around, so with no shift running the run
   # is genuinely waiting on a person and stagnation is not what is happening. A
@@ -78954,7 +79331,10 @@ gate_boundaries() {
   # counting the question there would switch off the very detection the
   # paragraph above restored for open questions.
   if ! cc_shift_is_live "$RUN_DIR"; then
-    pending=$((pending + $(gate_pending_approval_ids 사람 | gate_count)))
+    local p_person n_person
+    gate_pending_approval_ids_into p_person 사람
+    gate_count_into n_person "$p_person"
+    pending=$((pending + n_person))
   fi
 
   # THE JUDGMENT PREDICATE — see the block comment above. A stage is not a
@@ -80076,20 +80456,21 @@ gate_disposition_latch_update() {
   # disposition counts read `0 · 0 · 0` for the whole run, and an excusal that
   # held mid-run and lapsed before the end was never latched — the walk-back
   # this file exists to stop.
-  local latch="${RUN_DIR:-}/obligation-latch" ident d tab latched nl
+  local latch="${RUN_DIR:-}/obligation-latch" ident d tab=$'\t' latched nl=$'\n' idents
   [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 0
-  tab=$(printf '\t')
-  nl=$(printf '\n_'); nl=${nl%_}
+  # No identity, nothing to latch: the latch is read only when there is one.
+  gate_problem_identities_into idents
+  [ -n "$idents" ] || return 0
   # MEMBERSHIP IS THE WHOLE IDENTITY. `grep -F "<tab><identity>"` anchored the
   # start and not the end, so once `P0-ab` was latched `P0-a` read as latched too
   # and its disposition never reached the counts or the terminal enumeration.
   latched=$(gate_disposition_latch | cut -f2-)
-  gate_problem_identities | while IFS= read -r ident; do
+  while IFS= read -r ident; do
     [ -n "$ident" ] || continue
     case "$nl$latched$nl" in *"$nl$ident$nl"*) continue ;; esac
     d=$(gate_obligation_disposition "$ident")
     if [ -n "$d" ]; then printf '%s%s%s\n' "$d" "$tab" "$ident" >> "$latch"; fi
-  done
+  done <<< "$idents"
   return 0
 }
 

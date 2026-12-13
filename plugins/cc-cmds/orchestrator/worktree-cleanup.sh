@@ -64,9 +64,12 @@
 # load. A caller whose environment carried one of them in would otherwise have
 # that scalar read as element 0 of the memo, and `gate_rows` would answer rows
 # the ledger does not hold. This is the file's only statement run at load, and
-# it runs in every process that loads run.sh, the driver included.
+# it runs in every process that loads run.sh, the driver included. The
+# call-long zone's `GATE_ZONE_*` names (gate.sh, `gate_ledger_zone_open`) are
+# cleared with them for the same reason.
 # ---------------------------------------------------------------------------
-unset GATE_ROWS_MEMO_LEDGER GATE_ROWS_MEMO_N GATE_ROWS_MEMO_KINDS GATE_ROWS_MEMO_ROWS
+unset GATE_ROWS_MEMO_LEDGER GATE_ROWS_MEMO_N GATE_ROWS_MEMO_KINDS GATE_ROWS_MEMO_ROWS \
+  GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS
 gate_rows() {
   # gate_rows <series>
   #
@@ -74,7 +77,9 @@ gate_rows() {
   # with builtins only, so the read spawns no process. The memo is consulted
   # only while `LEDGER` is still the path it was filled from; a string compare,
   # not a freshness probe — a probe would be a process per call, the very cost
-  # the memo removes. Everything else falls through to the grep, unchanged.
+  # the memo removes. Inside the gate's call-long zone the series is answered
+  # from that zone, which reads the file once per ledger state. Everything else
+  # falls through to the grep, unchanged.
   if [ -n "${GATE_ROWS_MEMO_LEDGER:-}" ] && [ "$GATE_ROWS_MEMO_LEDGER" = "$LEDGER" ]; then
     local m=0
     while [ "$m" -lt "${GATE_ROWS_MEMO_N:-0}" ]; do
@@ -85,13 +90,20 @@ gate_rows() {
       m=$((m + 1))
     done
   fi
+  if [ "${GATE_ZONE_ON:-}" = 1 ]; then
+    local __grz_v
+    if gate_ledger_zone_rows_into __grz_v "$1"; then
+      [ -z "$__grz_v" ] || printf '%s\n' "$__grz_v"
+      return 0
+    fi
+  fi
   grep -E "^- \`$1\`" "$LEDGER" 2>/dev/null || true
 }
 
 gate_rows_into() {
   # gate_rows_into <out-var> <series> — `gate_rows`, assigned to <out-var>
-  # without its final newline: from the warmed memo with builtins only, else by
-  # one `grep` of the ledger.
+  # without its final newline: from the warmed memo or the call-long zone with
+  # builtins only, else by one `grep` of the ledger.
   local __gr_m=0
   if [ -n "${GATE_ROWS_MEMO_LEDGER:-}" ] && [ "$GATE_ROWS_MEMO_LEDGER" = "$LEDGER" ]; then
     while [ "$__gr_m" -lt "${GATE_ROWS_MEMO_N:-0}" ]; do
@@ -103,6 +115,10 @@ gate_rows_into() {
     done
   fi
   local __gr_v
+  if [ "${GATE_ZONE_ON:-}" = 1 ] && gate_ledger_zone_rows_into __gr_v "$2"; then
+    printf -v "$1" '%s' "$__gr_v"
+    return 0
+  fi
   __gr_v=$(grep -E "^- \`$2\`" "$LEDGER" 2>/dev/null) || __gr_v=''
   printf -v "$1" '%s' "$__gr_v"
 }
@@ -171,8 +187,19 @@ gate_pending_approval_ids() {
   # The `승인` rows are read once; every id, the last row naming each id and the
   # fields of that row are taken from that one text with parameter expansion,
   # and the ids are ordered by one `sort -u`.
-  local want="${1:-}" id st row cut cls rows ids='' f rest
-  rows=$(gate_rows '승인')
+  local out
+  gate_pending_approval_ids_into out "${1:-}"
+  [ -z "$out" ] || printf '%s\n' "$out"
+  return 0
+}
+
+gate_pending_approval_ids_into() {
+  # gate_pending_approval_ids_into <out-var> [act|판단|사람] — the ids
+  # `gate_pending_approval_ids` prints, newline-joined without the last
+  # newline, assigned to <out-var>.
+  local want="${2:-}" id st row cut cls rows ids='' f rest acc=''
+  printf -v "$1" '%s' ''
+  gate_rows_into rows '승인'
   [ -n "$rows" ] || return 0
   while IFS= read -r row; do
     rest="$row"
@@ -213,8 +240,9 @@ EOF
               judgment_class_person "$cls" || continue ;;
       esac
     fi
-    printf '%s\n' "$id"
+    acc="$acc$id"$'\n'
   done
+  printf -v "$1" '%s' "${acc%$'\n'}"
   return 0
 }
 
