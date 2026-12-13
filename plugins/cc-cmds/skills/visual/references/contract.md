@@ -71,7 +71,7 @@ class Component extends DCLogic {}
 </html>
 ```
 
-`DC` 골격의 네 항목 — `./support.js` 를 부르는 `<script>` 가 정확히 하나이고 `</head>` 앞에 있다, `<x-dc>` 와 `</x-dc>` 가 각각 정확히 하나이고 여는 태그가 앞이다, `type="text/x-dc"` 와 `data-dc-script` 를 함께 단 `<script>` 가 정확히 하나이고 `</x-dc>` 뒤에 있으며 `extends DCLogic` 을 담는다, `<x-dc>` 안에 `{{`·`sc-for`·`sc-if`·`<x-import`·`data-props` 가 없다 — 은 기계 검사 `dc-skeleton`(§4)이 본다. 골격의 자리(토큰 블록 바로 뒤, `<body>` 안)는 저자 지시이고 검사하지 않는다.
+`DC` 골격의 네 항목 — `./support.js` 를 부르는 `<script>` 가 정확히 하나이고 `</head>` 앞에 있다, `<x-dc>` 와 `</x-dc>` 가 각각 정확히 하나이고 여는 태그가 앞이다, `type="text/x-dc"` 와 `data-dc-script` 를 함께 단 `<script>` 가 정확히 하나이고 `</x-dc>` 뒤에 있으며 `extends DCLogic` 을 담는다, `<x-dc>` 안에 `{{` 가 없고, 그 안의 태그에 이름이 정확히 `sc-for`·`sc-if`·`data-props` 인 속성이 없으며, 이름이 `x-import` 인 태그가 없다 — 은 기계 검사 `dc-skeleton`(§4)이 본다. 넷째 항목은 `{{` 만 글자로 찾고 나머지는 속성 이름·태그 이름으로 찾으므로, `class="desc-form"`·`.desc-format`·`data-props-count` 처럼 그 글자를 이름의 일부로만 담은 클래스 이름·선택자·다른 속성 이름은 발견을 내지 않는다. 골격의 자리(토큰 블록 바로 뒤, `<body>` 안)는 저자 지시이고 검사하지 않는다.
 
 화면을 스택의 부품·상태·라우팅으로 옮기는 판단은 구현의 몫이다. 화면은 빌드 입력이지 구속 문서가 아니다. 승인한 화면의 문면·구조가 설계 문서와 다르면 그 차이는 반영(`../../_common/approval-reflection.md`)으로 설계 문서의 구속 티어에 들어가고, 반영이 끝날 때까지 승인은 `승인 보류` 로 읽힌다.
 

@@ -107,9 +107,14 @@
 #              `</head>` before it, no wrapper, no block or no `extends
 #              DCLogic` on line 1; a second call, wrapper or block on its own
 #              line; a closing wrapper before the opening one on the closing
-#              line; a block before `</x-dc>` on the block's line; a hole,
-#              sc-for, sc-if, <x-import or data-props inside the wrapper, an
-#              inline script there included, on its line, and not outside it.
+#              line; a block before `</x-dc>` on the block's line; a hole
+#              inside the wrapper, an inline script there included, an
+#              attribute named sc-for, sc-if or data-props (valueless or on
+#              the second line of a tag, which is the tag-name line) and an
+#              x-import tag (a lone closing one included) there, on its line,
+#              and not outside it; a class name, selector, other attribute
+#              name or attribute value that only contains those letters is
+#              no finding.
 #              Without --form, a broken screen included, and with --form
 #              일반 the rule never runs; a value other than DC and 일반, and a
 #              missing value, are usage errors (exit 2)
@@ -549,6 +554,14 @@ done
 dc_case "</x-dc> 만 없어도 줄 1" "1" '16='
 dc_case "<x-dc> 안 인라인 스크립트의 {{ 는 그 줄" "15" '15=<script>var t = "{{x}}";</script>'
 dc_case "<x-dc> 밖의 data-props 는 보지 않는다" "" '13=<body data-props="x">'
+dc_case "값 없는 sc-if 속성은 그 줄" "15" '15=<p sc-if>a</p>'
+dc_case "여러 줄 여는 태그의 둘째 줄 sc-for 는 태그 이름 줄" "14" '14=<x-dc><p' '15=sc-for="i in xs">a</p>'
+dc_case "닫는 </x-import> 만 있어도 그 줄" "15" '15=</x-import>'
+for ok in '<p class="desc-form">a</p>' '<style>.desc-format { font-weight: var(--w); }</style>' \
+  '<div data-props-count="2">a</div>' '<script>var e = document.querySelector(".desc-form");</script>' \
+  '<p title="sc-if sc-for data-props">a</p>' '<p title=sc-if>a</p>'; do
+  dc_case "<x-dc> 안의 ${ok} 는 금지어가 이름의 일부·값일 뿐이라 발견 없음" "" "15=${ok}"
+done
 dc_with "$T/dcv.html" '8=' '15=<p>{{name}}</p>'
 rc=$(run_scan "$T/dcv.out" "$T/dcv.html")
 [ "$rc" = 0 ] && ! grep -q '^dc-skeleton' "$T/dcv.out" && pass "--form 없으면 골격이 어긋난 화면에도 dc-skeleton 을 내지 않는다" || fail "--form 없음 어긋난 화면 = ${rc}: $(cat "$T/dcv.out")"

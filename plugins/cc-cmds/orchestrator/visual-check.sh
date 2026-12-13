@@ -78,9 +78,13 @@
 #                      (3) exactly one `<script>` carrying both
 #                      `type="text/x-dc"` and `data-dc-script`, after
 #                      `</x-dc>`, whose content holds `extends DCLogic`;
-#                      (4) none of `{{`, `sc-for`, `sc-if`, `<x-import`,
-#                      `data-props` inside `<x-dc>`…`</x-dc>`, in either
-#                      stream. A tag sits on the line holding its name, and
+#                      (4) inside `<x-dc>`…`</x-dc>`, no `{{` in either
+#                      stream, no tag with an attribute named exactly
+#                      `sc-for`, `sc-if` or `data-props`, and no tag named
+#                      `x-import` (a class name, selector or other attribute
+#                      name that only contains those letters, such as
+#                      `desc-form` or `data-props-count`, is no finding).
+#                      A tag sits on the line holding its name, and
 #                      two marks on one line are ordered by byte position. A
 #                      missing mark (a missing `</head>` included) or missing
 #                      content is a finding on line 1, a second one is a
@@ -741,9 +745,6 @@ dc_skeleton() {
   LC_ALL=C awk '
     function before(l1, p1, l2, p2) { return l1 < l2 || (l1 == l2 && p1 < p2) }
     function hit(ln) { print "dc-skeleton\t" ln }
-    function banned(t) {
-      return index(t, "{{") || index(t, "sc-for") || index(t, "sc-if") || index(t, "<x-import") || index(t, "data-props")
-    }
     FILENAME == ARGV[1] { mk[FNR] = $0; nm = FNR; next }
     { js[FNR] = $0 }
     END {
@@ -759,22 +760,27 @@ dc_skeleton() {
               if (c ~ /[[:space:]]/ || c == "/") naming = 0
               else { tn[nt] = tn[nt] tolower(c); i++; continue }
             }
-            if ((c == "\"" || c == "\047") && aeq) { q = c; aeq = 0; at[nt] = at[nt] c; i++; continue }
-            if (c == "=") aeq = 1
+            # an[] keeps the attribute names alone, space-separated: a quoted
+            # or unquoted value adds nothing, and `=` or `/` ends a name.
+            if ((c == "\"" || c == "\047") && aeq) { q = c; aeq = 0; at[nt] = at[nt] c; an[nt] = an[nt] " "; i++; continue }
+            if (c ~ /[[:space:]]/) { av = 0; an[nt] = an[nt] " " }
+            else if (!av && aeq) av = 1
+            else if (!av) an[nt] = an[nt] ((c == "=" || c == "/") ? " " : c)
+            if (c == "=" && !av) aeq = 1
             else if (c !~ /[[:space:]]/) aeq = 0
             at[nt] = at[nt] c; i++; continue
           }
           nx = substr(s, i + 1, 1)
           if (c == "<" && (nx ~ /[A-Za-z]/ || nx == "/")) {
-            nt++; tl[nt] = ln; tp[nt] = i; tn[nt] = ""; at[nt] = ""
-            intag = 1; naming = 1; aeq = 0; q = ""
+            nt++; tl[nt] = ln; tp[nt] = i; tn[nt] = ""; at[nt] = ""; an[nt] = ""
+            intag = 1; naming = 1; aeq = 0; av = 0; q = ""
             if (nx == "/") { tc[nt] = 1; i += 2 } else { tc[nt] = 0; i++ }
             continue
           }
           i++
         }
         # A line end inside a tag is whitespace: it ends the tag name.
-        if (intag) { naming = 0; at[nt] = at[nt] " " }
+        if (intag) { naming = 0; av = 0; at[nt] = at[nt] " "; an[nt] = an[nt] " " }
       }
 
       ns = 0; nb = 0; no = 0; nc = 0; h1 = 0
@@ -816,6 +822,14 @@ dc_skeleton() {
 
       if (no >= 1 && nc >= 1 && before(tl[o1], tp[o1], tl[c1], tp[c1])) {
         lo = tl[o1]; hi = tl[c1]
+        # Inside the region a tag named `x-import`, or an opening tag with an
+        # attribute named exactly `sc-for`, `sc-if` or `data-props`, is a
+        # finding on the tag line; `{{` is a substring in either stream.
+        for (k = 1; k <= nt; k++) {
+          if (k == o1 || k == c1) continue
+          if (!before(tl[o1], tp[o1], tl[k], tp[k]) || !before(tl[k], tp[k], tl[c1], tp[c1])) continue
+          if (tn[k] == "x-import" || (!tc[k] && (" " an[k] " ") ~ /[[:space:]](sc-for|sc-if|data-props)[[:space:]]/)) bad[tl[k]] = 1
+        }
         for (ln = lo; ln <= hi; ln++) {
           m = mk[ln]
           st = (ln == lo) ? tp[o1] : 1
@@ -829,7 +843,8 @@ dc_skeleton() {
             if (ln == hi && !tc[k] && tp[k] > tp[c1]) j = ""
             if (ln == lo && tc[k] && tp[k] < tp[o1]) j = ""
           }
-          if (banned(m) || banned(j)) hit(ln)
+          if (index(m, "{{") || index(j, "{{")) bad[ln] = 1
+          if (bad[ln]) hit(ln)
         }
       }
     }
