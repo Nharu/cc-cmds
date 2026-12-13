@@ -78194,10 +78194,10 @@ o104=$(bash -c '
   . "$0"
   LEDGER=$1
   probe() { local "$1"; gate_pending_approval_ids_into "$1" act; printf "%s=%s " "$1" "${!1}"; }
-  for n in ids out rows row acc id want st cut f rest; do probe "$n"; done
+  for n in ids out rows row acc id want st cut cls f rest; do probe "$n"; done
   echo "rc=0"' "$WTC_SRC" "$l104" 2>&1)
 check "104d: 보류 승인 id 헬퍼는 부르는 쪽의 어떤 결과 이름에도 값을 돌려준다" "$o104" \
-  "ids=B1-1 out=B1-1 rows=B1-1 row=B1-1 acc=B1-1 id=B1-1 want=B1-1 st=B1-1 cut=B1-1 f=B1-1 rest=B1-1 rc=0"
+  "ids=B1-1 out=B1-1 rows=B1-1 row=B1-1 acc=B1-1 id=B1-1 want=B1-1 st=B1-1 cut=B1-1 cls=B1-1 f=B1-1 rest=B1-1 rc=0"
 rm -f "$l104"
 # 경계 종료는 감싼 함수 하나로만 간다. 주석 줄을 빼고, 감싼 함수 이름을 지운 뒤에도
 # `gate_end_run` 을 부르는 줄은 감싼 함수 본문 안의 한 줄뿐이어야 한다.
