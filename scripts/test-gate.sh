@@ -78147,7 +78147,7 @@ unset -f drv_new drv_skip
 
 # ---------------------------------------------------------------------------
 # 104d. 런 완주 정리 — 게이트 호출 자리와 판독 함수의 정의 수
-# --- section: 104d | covers: worktree-cleanup, gate_rows, gate_end_run_synced | anchors: 104d: 게이트의 정리 호출은 두 종단 갈래에 하나씩이다, 104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩이다, 104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다 ---
+# --- section: 104d | covers: worktree-cleanup, gate_rows, gate_end_run_synced, gate_pending_approval_ids | anchors: 104d: 게이트의 정리 호출은 두 종단 갈래에 하나씩이다, 104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩이다, 104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다, 104d: 보류 승인 id 헬퍼는 부르는 쪽의 어떤 결과 이름에도 값을 돌려준다 ---
 #
 # 정적 판독. 주석 줄을 뺀 gate.sh 에서 호출 줄이 둘이고, 하나는 수락 분기의
 # 처분 보고서 줄 바로 뒤에 와서 같은 분기의 ended 발화보다 앞서며, 다른 하나는
@@ -78177,6 +78177,28 @@ check "104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩
   "gate_rows=1 gate_row_field=1 gate_pending_approval_ids=1 "
 check "104d: 정의는 정리 파일 쪽에 있다" \
   "$( { grep -cE '^(gate_rows|gate_row_field|gate_pending_approval_ids)\(\)' "$WTC_SRC" || true; } )" "3"
+# 결과 변수 이름은 부르는 쪽 것이다. `gate_boundaries` 는 `local ids` 를 선언하고
+# 그 이름을 넘기므로, 헬퍼에 같은 이름의 지역 변수가 있으면 값이 헬퍼 안에서 버려진다
+# (bash 5 는 `set -u` 아래 전개에서 멈추고 bash 3.2 는 빈 값으로 지나간다). 그래서
+# 헬퍼가 쓰던 지역 이름들을 부르는 쪽의 지역 변수로 넘겨, 받은 값이 보류 중인 행위
+# 승인 id 와 같은지 본다. 닫힌 승인과 판단 승인은 좁힘에서 빠져야 한다.
+l104=$(mktemp "${TMPDIR:-/tmp}/ledger104.XXXXXX")
+{
+  printf -- '- `승인` | 승인 id=B1-1 | 상태=대기 | 절단점=경계 | prev=0\n'
+  printf -- '- `승인` | 승인 id=B2-1 | 상태=대기 | 절단점=경계 | prev=0\n'
+  printf -- '- `승인` | 승인 id=B2-1 | 상태=승인 | 절단점=경계 | prev=0\n'
+  printf -- '- `승인` | 승인 id=J-1 | 상태=대기 | 절단점=판단 | prev=0\n'
+} > "$l104"
+o104=$(bash -c '
+  set -uo pipefail
+  . "$0"
+  LEDGER=$1
+  probe() { local "$1"; gate_pending_approval_ids_into "$1" act; printf "%s=%s " "$1" "${!1}"; }
+  for n in ids out rows row acc id want st cut f rest; do probe "$n"; done
+  echo "rc=0"' "$WTC_SRC" "$l104" 2>&1)
+check "104d: 보류 승인 id 헬퍼는 부르는 쪽의 어떤 결과 이름에도 값을 돌려준다" "$o104" \
+  "ids=B1-1 out=B1-1 rows=B1-1 row=B1-1 acc=B1-1 id=B1-1 want=B1-1 st=B1-1 cut=B1-1 f=B1-1 rest=B1-1 rc=0"
+rm -f "$l104"
 # 경계 종료는 감싼 함수 하나로만 간다. 주석 줄을 빼고, 감싼 함수 이름을 지운 뒤에도
 # `gate_end_run` 을 부르는 줄은 감싼 함수 본문 안의 한 줄뿐이어야 한다.
 e104=$(awk '
@@ -78188,7 +78210,7 @@ e104=$(awk '
 check "104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다" "$e104" "감싼"
 check "104d: 감싼 함수 본문이 경계 모드 메인 정리를 부른다" \
   "$(awk '/^gate_end_run_synced\(\)/ { on = 1 } on && !/^[[:space:]]*#/ && /wtc_main_sync 경계/ { n++ } on && /^}/ { on = 0 } END { print n + 0 }' "$GATE")" "1"
-unset d104 c104 p104 f104 d104n e104
+unset d104 c104 p104 f104 d104n e104 l104 o104
 
 # ---------------------------------------------------------------------------
 # 104e. 런 종료 메인 워크트리 정리 — 베이스 유지와 최신화

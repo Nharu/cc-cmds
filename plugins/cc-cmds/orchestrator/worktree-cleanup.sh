@@ -196,53 +196,58 @@ gate_pending_approval_ids() {
 gate_pending_approval_ids_into() {
   # gate_pending_approval_ids_into <out-var> [act|판단|사람] — the ids
   # `gate_pending_approval_ids` prints, newline-joined without the last
-  # newline, assigned to <out-var>.
-  local want="${2:-}" id st row cut cls rows ids='' f rest acc=''
+  # newline, assigned to <out-var>. Every local carries the `__gpa_` prefix: a
+  # caller passes its own variable's name as <out-var> (`gate_boundaries` passes
+  # `ids`), and a local of the same name here would take the assignment and
+  # drop it on return.
+  local __gpa_want="${2:-}" __gpa_id __gpa_st __gpa_row __gpa_cut __gpa_cls \
+        __gpa_rows __gpa_ids='' __gpa_f __gpa_rest __gpa_acc=''
   printf -v "$1" '%s' ''
-  gate_rows_into rows '승인'
-  [ -n "$rows" ] || return 0
-  while IFS= read -r row; do
-    rest="$row"
+  gate_rows_into __gpa_rows '승인'
+  [ -n "$__gpa_rows" ] || return 0
+  while IFS= read -r __gpa_row; do
+    __gpa_rest="$__gpa_row"
     while :; do
-      case "$rest" in
-        *'|'*) f="${rest%%|*}"; rest="${rest#*|}" ;;
-        *) f="$rest"; rest='' ;;
+      case "$__gpa_rest" in
+        *'|'*) __gpa_f="${__gpa_rest%%|*}"; __gpa_rest="${__gpa_rest#*|}" ;;
+        *) __gpa_f="$__gpa_rest"; __gpa_rest='' ;;
       esac
-      f="${f#"${f%%[! ]*}"}"
-      case "$f" in
-        '승인 id='*) id="${f#승인 id=}"; id="${id%"${id##*[![:space:]]}"}"
-                     [ -z "$id" ] || ids="$ids$id"$'\n' ;;
+      __gpa_f="${__gpa_f#"${__gpa_f%%[! ]*}"}"
+      case "$__gpa_f" in
+        '승인 id='*) __gpa_id="${__gpa_f#승인 id=}"
+                     __gpa_id="${__gpa_id%"${__gpa_id##*[![:space:]]}"}"
+                     [ -z "$__gpa_id" ] || __gpa_ids="$__gpa_ids$__gpa_id"$'\n' ;;
       esac
-      [ -n "$rest" ] || break
+      [ -n "$__gpa_rest" ] || break
     done
   done <<EOF
-$rows
+$__gpa_rows
 EOF
-  [ -n "$ids" ] || return 0
-  ids=$(printf '%s' "$ids" | sort -u)
-  for id in $ids; do
-    [ -n "$id" ] || continue
-    row=''
-    while IFS= read -r f; do
-      case "$f" in *"| 승인 id=$id |"*) row="$f" ;; esac
+  [ -n "$__gpa_ids" ] || return 0
+  __gpa_ids=$(printf '%s' "$__gpa_ids" | sort -u)
+  for __gpa_id in $__gpa_ids; do
+    [ -n "$__gpa_id" ] || continue
+    __gpa_row=''
+    while IFS= read -r __gpa_f; do
+      case "$__gpa_f" in *"| 승인 id=$__gpa_id |"*) __gpa_row="$__gpa_f" ;; esac
     done <<EOF
-$rows
+$__gpa_rows
 EOF
-    gate_row_field_into st "$row" '상태' || st=''
-    [ "$st" = "대기" ] || continue
-    if [ -n "$want" ]; then
-      gate_row_field_into cut "$row" '절단점' || cut=''
-      case "$want" in
-        act)  [ "$cut" = "판단" ] && continue ;;
-        판단) [ "$cut" = "판단" ] || continue ;;
-        사람) [ "$cut" = "판단" ] || continue
-              gate_row_field_into cls "$row" '판단 부류' || cls=''
-              judgment_class_person "$cls" || continue ;;
+    gate_row_field_into __gpa_st "$__gpa_row" '상태' || __gpa_st=''
+    [ "$__gpa_st" = "대기" ] || continue
+    if [ -n "$__gpa_want" ]; then
+      gate_row_field_into __gpa_cut "$__gpa_row" '절단점' || __gpa_cut=''
+      case "$__gpa_want" in
+        act)  [ "$__gpa_cut" = "판단" ] && continue ;;
+        판단) [ "$__gpa_cut" = "판단" ] || continue ;;
+        사람) [ "$__gpa_cut" = "판단" ] || continue
+              gate_row_field_into __gpa_cls "$__gpa_row" '판단 부류' || __gpa_cls=''
+              judgment_class_person "$__gpa_cls" || continue ;;
       esac
     fi
-    acc="$acc$id"$'\n'
+    __gpa_acc="$__gpa_acc$__gpa_id"$'\n'
   done
-  printf -v "$1" '%s' "${acc%$'\n'}"
+  printf -v "$1" '%s' "${__gpa_acc%$'\n'}"
   return 0
 }
 
