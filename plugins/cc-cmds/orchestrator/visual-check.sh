@@ -3,7 +3,7 @@
 # visual design skills.
 #
 # Subcommands:
-#   scan <screen file>... [--bans <file>] [--lifts <system.md>] [--tokens <tokens.css>]
+#   scan <screen file>... [--bans <file>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반]
 #       Print one finding per (rule, line) as `<rule id> <file>:<line> <text>`.
 #       Comments (`<!-- -->`, `/* */`, a script's `//` line-end comment) are
 #       stripped first — a `/*` or `//` inside a quoted string is not one,
@@ -69,6 +69,27 @@
 #                      `<!-- cc-asset:<id> -->` left in the screen, and any
 #                      other line whose trimmed text starts with
 #                      `<!-- cc-asset:` are findings on their own lines.
+#         dc-skeleton  (only with `--form DC`) the Design Component skeleton,
+#                      read from the markup and script streams with tag and
+#                      attribute names in the skeleton's lower-case spelling:
+#                      (1) exactly one `<script>` whose src is `./support.js`,
+#                      before `</head>`; (2) exactly one `<x-dc>` opening tag
+#                      and one `</x-dc>` closing tag, the opening one first;
+#                      (3) exactly one `<script>` carrying both
+#                      `type="text/x-dc"` and `data-dc-script`, after
+#                      `</x-dc>`, whose content holds `extends DCLogic`;
+#                      (4) none of `{{`, `sc-for`, `sc-if`, `<x-import`,
+#                      `data-props` inside `<x-dc>`…`</x-dc>`, in either
+#                      stream. A tag sits on the line holding its name, and
+#                      two marks on one line are ordered by byte position. A
+#                      missing mark (a missing `</head>` included) or missing
+#                      content is a finding on line 1, a second one is a
+#                      finding on its own line, and marks out of order are a
+#                      finding on the line of the mark that should come later.
+#                      Where the skeleton sits (right after the token block,
+#                      inside `<body>`) is not checked. `--form` defaults to
+#                      `일반`, which runs no skeleton rule; any other value is
+#                      a usage error (exit 2).
 #       Each `마크업` ban item runs on the markup stream and each `스크립트`
 #       item on the script stream, under its own id. A `**금지 해제**: <id> —`
 #       line of --lifts skips that id. The three header lines, prefixed `# `,
@@ -315,7 +336,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -714,14 +735,119 @@ load_bans() {
   done < "$1"
 }
 
+# dc_skeleton <stream dir> — print a `dc-skeleton\t<line>` finding for each
+# way the file departs from the Design Component skeleton (see the header).
+dc_skeleton() {
+  LC_ALL=C awk '
+    function before(l1, p1, l2, p2) { return l1 < l2 || (l1 == l2 && p1 < p2) }
+    function hit(ln) { print "dc-skeleton\t" ln }
+    function banned(t) {
+      return index(t, "{{") || index(t, "sc-for") || index(t, "sc-if") || index(t, "<x-import") || index(t, "data-props")
+    }
+    FILENAME == ARGV[1] { mk[FNR] = $0; nm = FNR; next }
+    { js[FNR] = $0 }
+    END {
+      nt = 0; intag = 0
+      for (ln = 1; ln <= nm; ln++) {
+        s = mk[ln]; n = length(s); i = 1
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (intag) {
+            if (q != "") { if (c == q) q = ""; at[nt] = at[nt] c; i++; continue }
+            if (c == ">") { intag = 0; i++; continue }
+            if (naming) {
+              if (c ~ /[[:space:]]/ || c == "/") naming = 0
+              else { tn[nt] = tn[nt] tolower(c); i++; continue }
+            }
+            if ((c == "\"" || c == "\047") && aeq) { q = c; aeq = 0; at[nt] = at[nt] c; i++; continue }
+            if (c == "=") aeq = 1
+            else if (c !~ /[[:space:]]/) aeq = 0
+            at[nt] = at[nt] c; i++; continue
+          }
+          nx = substr(s, i + 1, 1)
+          if (c == "<" && (nx ~ /[A-Za-z]/ || nx == "/")) {
+            nt++; tl[nt] = ln; tp[nt] = i; tn[nt] = ""; at[nt] = ""
+            intag = 1; naming = 1; aeq = 0; q = ""
+            if (nx == "/") { tc[nt] = 1; i += 2 } else { tc[nt] = 0; i++ }
+            continue
+          }
+          i++
+        }
+        # A line end inside a tag is whitespace: it ends the tag name.
+        if (intag) { naming = 0; at[nt] = at[nt] " " }
+      }
+
+      ns = 0; nb = 0; no = 0; nc = 0; h1 = 0
+      for (k = 1; k <= nt; k++) {
+        if (!tc[k] && tn[k] == "script") {
+          a = " " at[k] " "
+          if (a ~ /[[:space:]]src[[:space:]]*=[[:space:]]*("\.\/support\.js"|\047\.\/support\.js\047|\.\/support\.js[[:space:]\/])/) {
+            ns++; if (ns == 1) s1 = k; else if (ns == 2) s2 = k
+          }
+          if (a ~ /[[:space:]]type[[:space:]]*=[[:space:]]*("text\/x-dc"|\047text\/x-dc\047)/ && a ~ /[[:space:]]data-dc-script([[:space:]]|=|\/)/) {
+            nb++; if (nb == 1) b1 = k; else if (nb == 2) b2 = k
+          }
+        }
+        if (tc[k] && tn[k] == "head" && !h1) h1 = k
+        if (!tc[k] && tn[k] == "x-dc") { no++; if (no == 1) o1 = k; else if (no == 2) o2 = k }
+        if (tc[k] && tn[k] == "x-dc") { nc++; if (nc == 1) c1 = k; else if (nc == 2) c2 = k }
+      }
+
+      if (ns == 0) hit(1)
+      else if (ns >= 2) hit(tl[s2])
+      else if (!h1) hit(1)
+      else if (!before(tl[s1], tp[s1], tl[h1], tp[h1])) hit(tl[h1])
+
+      if (no == 0 || nc == 0) hit(1)
+      if (no >= 2) hit(tl[o2])
+      if (nc >= 2) hit(tl[c2])
+      if (no == 1 && nc == 1 && !before(tl[o1], tp[o1], tl[c1], tp[c1])) hit(tl[c1])
+
+      if (nb == 0) hit(1)
+      else if (nb >= 2) hit(tl[b2])
+      else {
+        if (nc == 1 && !before(tl[c1], tp[c1], tl[b1], tp[b1])) hit(tl[b1])
+        e = 0
+        for (k = b1 + 1; k <= nt; k++) if (tc[k] && tn[k] == "script") { e = k; break }
+        last = e ? tl[e] : nm; body = ""
+        for (ln = tl[b1]; ln <= last; ln++) body = body " " js[ln]
+        if (body !~ /extends[[:space:]]+DCLogic/) hit(1)
+      }
+
+      if (no >= 1 && nc >= 1 && before(tl[o1], tp[o1], tl[c1], tp[c1])) {
+        lo = tl[o1]; hi = tl[c1]
+        for (ln = lo; ln <= hi; ln++) {
+          m = mk[ln]
+          st = (ln == lo) ? tp[o1] : 1
+          en = (ln == hi) ? tp[c1] - 1 : length(m)
+          m = substr(m, st, en - st + 1)
+          j = js[ln]
+          # On a boundary line the script stream belongs inside only when no
+          # script outside the region shares the line.
+          for (k = 1; k <= nt; k++) {
+            if (tn[k] != "script" || tl[k] != ln) continue
+            if (ln == hi && !tc[k] && tp[k] > tp[c1]) j = ""
+            if (ln == lo && tc[k] && tp[k] < tp[o1]) j = ""
+          }
+          if (banned(m) || banned(j)) hit(ln)
+        }
+      }
+    }
+  ' "$1/markup" "$1/script"
+}
+
 cmd_scan() {
-  local files='' bans='' lifts='' tokens='' f
+  local files='' bans='' lifts='' tokens='' form=일반 f
   local -a fl=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --bans) [ $# -ge 2 ] || usage; bans=$2; shift 2 ;;
       --lifts) [ $# -ge 2 ] || usage; lifts=$2; shift 2 ;;
       --tokens) [ $# -ge 2 ] || usage; tokens=$2; shift 2 ;;
+      --form)
+        [ $# -ge 2 ] || usage
+        case "$2" in DC|일반) form=$2 ;; *) usage ;; esac
+        shift 2 ;;
       --*) usage ;;
       *) fl+=("$1"); shift ;;
     esac
@@ -792,6 +918,7 @@ cmd_scan() {
     done < "$banlist"
 
     token_undefined "$s" >> "$FOUND"
+    [ "$form" != DC ] || dc_skeleton "$s" >> "$FOUND"
     if [ -n "$tokens" ]; then
       rm -f "$WORK/range"
       token_block "$f" "$tokens" "$WORK/range" >> "$FOUND"
