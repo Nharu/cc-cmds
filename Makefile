@@ -187,8 +187,10 @@ check-cheap:
 # this worktree's fresh FETCH_HEAD. Variables, all optional:
 #   CHECK_PUSH_BASE         base commit to merge with (interactive use)
 #   CHECK_PUSH_BASE_BRANCH  branch whose FETCH_HEAD line is the base (master)
-#   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated
-#   CHECK_PUSH_GOALS        REST goals (`make -s print-rest-goals`), comma-separated
+#   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated; whitespace
+#                           and newlines are read as commas
+#   CHECK_PUSH_GOALS        REST goals (`make -s print-rest-goals`), separated
+#                           the same way
 #   CHECK_PUSH_JOBS         section lanes and goal jobs run at once (default 4;
 #                           1 runs them in turn, as before)
 #   CHECK_PUSH_REUSE        0 turns off the reuse of recorded passes (default 1)

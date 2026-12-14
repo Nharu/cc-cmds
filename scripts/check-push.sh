@@ -79,9 +79,10 @@
 #                           unattended verify refuses the stamp it leaves)
 #   CHECK_PUSH_BASE_BRANCH  branch whose FETCH_HEAD line is the base (default
 #                           master)
-#   CHECK_PUSH_SECTIONS     test-gate section ids to run, comma-separated
+#   CHECK_PUSH_SECTIONS     test-gate section ids to run, comma-separated;
+#                           whitespace and newlines are read as commas
 #   CHECK_PUSH_GOALS        REST goals to run (`make -s print-rest-goals`),
-#                           comma-separated
+#                           separated the same way
 #   CHECK_PUSH_JOBS         how many of the section lanes and goal jobs run at
 #                           once (default 4; 1 runs the sections in one
 #                           test-gate call and the goals in one make, in turn,
@@ -713,6 +714,27 @@ check_push_sat_defers_goal() {
   return 0
 }
 
+# The item list $1 with whitespace read as a separator: the value is cut at its
+# commas, each piece loses its outer whitespace, and a run of whitespace inside
+# a piece becomes one comma. A piece that holds nothing stays an empty item, so
+# tt_items_syntax still refuses it; a value of whitespace alone is empty.
+check_push_norm_items() {
+  local rest="${1//[[:space:]]/ }" out="" sep="" piece p words
+  case "$rest" in *[!\ ]*) ;; *) return 0 ;; esac
+  rest="$rest,"
+  while [ -n "$rest" ]; do
+    IFS=' ' read -r -a words <<EOF
+${rest%%,*}
+EOF
+    rest="${rest#*,}"
+    piece=""
+    for p in ${words[@]+"${words[@]}"}; do piece="${piece:+$piece,}$p"; done
+    out="$out$sep$piece"
+    sep=","
+  done
+  printf '%s' "$out"
+}
+
 # run (the default) checks and stamps; items runs check-cheap, the sections and
 # the goals only so their passes are recorded, and touches no stamp.
 check_push_run() {
@@ -722,8 +744,8 @@ check_push_run() {
   local satf="" cis="" satg="" cand_s cand_g reus
   start=$(date +%s)
   make_bin="${CC_CHECK_PUSH_MAKE:-make}"
-  secs="${CHECK_PUSH_SECTIONS:-}"
-  goals="${CHECK_PUSH_GOALS:-}"
+  secs=$(check_push_norm_items "${CHECK_PUSH_SECTIONS:-}")
+  goals=$(check_push_norm_items "${CHECK_PUSH_GOALS:-}")
   named="$goals"
   case "$CP_JOBS" in
     ''|*[!0-9]*|0*)
@@ -2620,6 +2642,21 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   )
   check "F45 이 저장소의 목록: 두 목표는 gate.sh 만 바꾼 변경에서 CI 몫, run.sh 를 바꾼 변경에서 로컬" "$out" "CI 로컬 CI 로컬 "
 
+  # --- 구분자: 공백과 줄바꿈도 쉼표로 읽는다 --------------------------------------------
+  check "구분자 — 공백" "$(check_push_norm_items 'a b')" "a,b"
+  check "구분자 — 쉼표와 공백" "$(check_push_norm_items 'a, b')" "a,b"
+  check "구분자 — 줄바꿈" "$(check_push_norm_items $'a\nb')" "a,b"
+  check "구분자 — 앞뒤 공백" "$(check_push_norm_items '  a  ')" "a"
+  check "구분자 — 빈 항목은 남는다" "$(check_push_norm_items 'a,,b')" "a,,b"
+  check "구분자 — 공백만 든 항목은 빈 항목이다" "$(check_push_norm_items 'a , ,b')" "a,,b"
+  check "구분자 — 공백만 있는 값은 빈 값이다" "$(check_push_norm_items $' \t\r\n')" ""
+  : > "$T/order.log"
+  out=$(cprun CHECK_PUSH_JOBS=1 CHECK_PUSH_GOALS="g1 g2"); rc=$?
+  check "구분자 — 실행: 공백으로 나눈 두 목표가 모두 돈다" "$rc $(dgoals)" "0 make:--no-print-directory g1 g2 "
+  has "구분자 — 실행: 시험 트리 줄은 쉼표로 이은 목표를 찍는다" "$out" " 목표=g1,g2 "
+  out=$(cprun CHECK_PUSH_JOBS=1 CHECK_PUSH_GOALS="g1, ,g2"); rc=$?
+  check "구분자 — 실행: 빈 항목은 2" "$rc" "2"
+
   # --- F46 지난 실패 기록은 부른 워크트리의 것이다 ------------------------------------------
   local lf46="$W/.git/cc-cmds-last-failed.tsv" wt46="$T/wt46" lw46
   lf46n() { cut -f 2,3 "$1" 2>/dev/null | tr '\t\n' ': '; }
@@ -2833,8 +2870,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 318 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 318 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 328 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 328 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
