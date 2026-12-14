@@ -2049,6 +2049,155 @@ def approval_text(row):
     return text + (" — " + " · ".join(tail) if tail else "")
 
 
+VISUAL_NO_DOC = "볼 화면 없음 — 이 런에 설계 문서가 없습니다"
+VISUAL_NO_SIDECAR = "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
+VISUAL_NO_SCREENS = "캔버스 아직 없음 — 시각 사이드카에 화면이 없습니다"
+VISUAL_PUBLISH_FAILED = "캔버스 아직 없음 — S2P 발행이 실패해 중단 기록이 답을 기다립니다"
+VISUAL_UNPUBLISHED = "캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다"
+_SCREEN_URL = re.compile(r"https?://\S+")
+
+
+def _step_is(step, prefixes):
+    """Whether a halt step equals one of `prefixes` or starts with `<prefix> — `."""
+    s = step or ""
+    return any(s == p or s.startswith(p + " — ") for p in prefixes)
+
+
+def _visual_halts(waiting, prefixes):
+    """The visual publish stage's halt items of `waiting` whose step matches."""
+    return [w for w in waiting if w.get("kind") == "중단 기록"
+            and (w.get("skill") or "").startswith("visual-publish")
+            and _step_is(w.get("step"), prefixes)]
+
+
+def visual_answer_ref(waiting):
+    """The `ref` of the latest visual-judgement or design-system halt among
+    `waiting`, or None. An item with no `since` counts as the earliest."""
+    best = None
+    for w in _visual_halts(waiting, ("시각-판정", "디자인-시스템-판정")):
+        if best is None or (w.get("since") or 0) >= (best.get("since") or 0):
+            best = w
+    return best["ref"] if best else None
+
+
+def visual_doc_key(base, design_doc):
+    """The design document as a path relative to `base`, or None when it is
+    absolute and outside `base`."""
+    if not design_doc:
+        return None
+    if os.path.isabs(design_doc):
+        root = (base or "").rstrip("/") + "/"
+        if not base or not design_doc.startswith(root):
+            return None
+        return design_doc[len(root):]
+    return design_doc
+
+
+def sidecar_screens(text):
+    """[(screen id, canvas url or None)] in the sidecar's order. A screen's url
+    is the value of the first `**아티팩트**: ` line of its block when it is one
+    http or https address with no space."""
+    out = []
+    cur = None
+    for ln in text.split("\n"):
+        if ln.startswith("### "):
+            cur = None
+            if ln.startswith("### 화면 "):
+                cur = [ln[len("### 화면 "):].strip(), None, False]
+                out.append(cur)
+            continue
+        if cur is not None and not cur[2] and ln.startswith("**아티팩트**: "):
+            cur[2] = True
+            v = ln[len("**아티팩트**: "):].strip()
+            if _SCREEN_URL.fullmatch(v):
+                cur[1] = v
+    return [(sid, url) for sid, url, _seen in out]
+
+
+def slice_screen_ids(text, segment):
+    """The id list of the `**화면**: ` line of `### 슬라이스 <segment>` inside
+    the design document's `## 구현 슬라이싱`, or None when there is no such
+    list (no section, block or line, or the value `없음`)."""
+    if not text or not segment:
+        return None
+    in_sec = in_blk = False
+    head = "### 슬라이스 " + segment
+    for ln in text.split("\n"):
+        if ln.startswith("## "):
+            in_sec = ln == "## 구현 슬라이싱"
+            in_blk = False
+            continue
+        if not in_sec:
+            continue
+        if ln.startswith("### "):
+            in_blk = ln == head or ln.startswith(head + " — ")
+            continue
+        if in_blk and ln.startswith("**화면**: "):
+            v = ln[len("**화면**: "):].strip()
+            if not v or v == "없음":
+                return None
+            return [s.strip() for s in v.split(", ") if s.strip()]
+    return None
+
+
+def visual_info(base, design_doc, segment, waiting, docs):
+    """The `visual` of a visual approval item: the screens its blocked segment
+    builds, the reason when none has a canvas, and the halt to answer.
+
+    `docs` caches the design document and sidecar texts across the items of
+    one detail request; this reads files and writes none."""
+    info = {"segment": segment, "screens": [], "missing": None,
+            "answer_ref": visual_answer_ref(waiting)}
+    if not design_doc:
+        info["missing"] = VISUAL_NO_DOC
+        return info
+    if "sidecar" not in docs:
+        key = visual_doc_key(base, design_doc)
+        docs["sidecar"] = docs["doc"] = None
+        if key is not None and base:
+            name = (key[:-3] if key.endswith(".md") else key).replace("/", "-") + ".md"
+            docs["sidecar"] = read_text(os.path.join(base, "docs", "visual", name))
+            docs["doc"] = read_text(os.path.join(base, key))
+    if docs["sidecar"] is None:
+        info["missing"] = VISUAL_NO_SIDECAR
+        return info
+    screens = sidecar_screens(docs["sidecar"])
+    if not screens:
+        info["missing"] = VISUAL_NO_SCREENS
+        return info
+    ids = slice_screen_ids(docs["doc"], segment)
+    if ids is not None:
+        urls = dict(screens)
+        screens = [(sid, urls.get(sid)) for sid in ids]
+    info["screens"] = [{"id": sid, "url": url} for sid, url in screens]
+    if not any(url for _sid, url in screens):
+        info["missing"] = (VISUAL_PUBLISH_FAILED if _visual_halts(waiting, ("발행-실패",))
+                           else VISUAL_UNPUBLISHED)
+    return info
+
+
+def detail_waiting(waiting, lines, base, design_doc):
+    """The detail response's `waiting`: a new list in which each visual
+    approval item (an approval whose row reads `판단 부류=시각-승인`) is a copy
+    carrying `visual`. The items of `waiting` are shared with the list
+    response and are not changed."""
+    rows = None
+    docs = {}
+    out = []
+    for w in waiting:
+        if w.get("kind") == "승인":
+            if rows is None:
+                rows = dict(open_approval_rows(lines))
+            f = split_fields(rows[w["ref"]]) if w.get("ref") in rows else {}
+            if f.get("판단 부류") == "시각-승인":
+                seg = f.get("막는 세그먼트")
+                w = dict(w)
+                w["visual"] = visual_info(base, design_doc, seg if seg and seg != "-" else None,
+                                          waiting, docs)
+        out.append(w)
+    return out
+
+
 WAIT_UNKNOWN = "원인 미상"
 WAIT_REASON_GROUP = {
     "group-exhausted": "계정 한도",
@@ -2961,7 +3110,7 @@ class Model:
         return {
             "summary": summary,
             "steps": steps,
-            "waiting": summary["waiting"],
+            "waiting": detail_waiting(summary["waiting"], lines, src.base, run_fields.get("설계 문서")),
             "judgments": run_judgments(led),
             "reviews": reviews,
             "links": {

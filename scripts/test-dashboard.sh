@@ -1919,6 +1919,95 @@ check "T41 런 id 날짜의 하한보다 이른 시각은 시작이 아니다" \
 XDG_STATE_HOME="$MAIN_XDG"
 
 # ---------------------------------------------------------------------------
+# T44 — a visual approval (an approval row reading `판단 부류=시각-승인`) carries
+# `visual` in the detail response only: the screens of its blocked segment's
+# slice, or every sidecar screen; the reason line when no screen has a canvas;
+# and the latest visual-judgement halt to answer. Each run has a base of its
+# own, so its design document and sidecar are its own.
+# ---------------------------------------------------------------------------
+XDG_STATE_HOME="$WORK/vix"
+VXR="$XDG_STATE_HOME/cc-cmds/run"
+mkdir -p "$VXR"
+vx_run() {
+  # vx_run <run-id> [<설계 문서 value, or - for none>] — a live run whose ledger
+  # sits in its own base, with one open visual approval blocking B and one open
+  # judgement approval of another class.
+  local doc="${2-docs/vdoc.md}"
+  VXB="$WORK/vxb/$1"; mkdir -p "$VXB/docs/pipeline-run" "$VXB/docs/visual"
+  fx_mkrun "$1"; FX_LEDGER="$VXB/docs/pipeline-run/$1.md"; : > "$FX_LEDGER"; fx_ledger_path
+  if [ "$doc" = "-" ]; then fx_row 'run' "run-id=$1"; else fx_row 'run' "run-id=$1" "설계 문서=$doc"; fi
+  fx_segment B 실행중; fx_heartbeat 0 5
+  fx_row '승인' '승인 id=V1' '상태=대기' '대상=-' '절단점=판단' '질문 문면=시각 승인 대기' '답변 문면=-' \
+    '막는 세그먼트=B' '판단 부류=시각-승인' '발행 시각=2026-12-01T00:00:00Z' '해소 시각=-'
+  fx_row '승인' '승인 id=V2' '상태=대기' '대상=-' '절단점=판단' '질문 문면=다른 판단' '답변 문면=-' \
+    '막는 세그먼트=B' '판단 부류=감사-발견' '발행 시각=2026-12-01T00:00:00Z' '해소 시각=-'
+}
+vx_doc() {
+  # vx_doc <화면 line or - for none> — the design document with a slice B.
+  { printf '# 문서\n\n## 구현 슬라이싱\n\n### 슬라이스 A — 다른 것\n**화면**: s2\n\n### 슬라이스 B — 볼 것\n**스킬**: implement\n'
+    [ "$1" = "-" ] || printf '**화면**: %s\n' "$1"
+    printf '\n## 다음 섹션\n\n### 슬라이스 B\n**화면**: s2\n'; } > "$VXB/docs/vdoc.md"
+}
+vx_side() {
+  # vx_side <id=artifact value>... — the sidecar's screen blocks in order.
+  { printf '# 시각 사이드카\n\n### 묶음\n**아티팩트**: https://example.test/not-a-screen\n'
+    local s; for s in "$@"; do printf '\n### 화면 %s\n**상태**: 초안\n**아티팩트**: %s\n**아티팩트**: https://example.test/second\n' "${s%%=*}" "${s#*=}"; done
+  } > "$VXB/docs/visual/docs-vdoc.md"
+}
+vx_halt() {
+  # vx_halt <file name> <step> [<age seconds>] — a visual publish halt record.
+  mkdir -p "$FX_RUN_DIR/halt"
+  printf '<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator -->\n**스킬**: visual-publish-unattended\n**스텝**: %s\n**분류**: gate-unanswerable\n**질문 문면**: 시각 판정\n**선택지**:\n- `채택` — 고른다\n**추천**: `채택`\n<!-- /cc-pipeline-halt v1 -->\n' \
+    "$2" > "$FX_RUN_DIR/halt/$1"
+  [ -z "${3:-}" ] || fx_age_file "$FX_RUN_DIR/halt/$1" "$3"
+}
+U1=https://example.test/a/s1
+vx_run vis-pub; vx_doc 's1, s3'; vx_side "s1=$U1" 's2=(미발행)'
+vx_halt 'S2P#1.md' '시각-판정 — 첫 판정' 600; vx_halt 'S2P#2.md' '디자인-시스템-판정'; vx_halt 'S2P#3.md' '금지-후보'
+vx_run vis-all; vx_doc -; vx_side "s1=$U1" 's2=(미발행)'
+vx_run vis-none; vx_doc 's1'
+vx_run vis-noblk; vx_doc 's1'; printf '# 시각 사이드카\n\n### 묶음\n' > "$VXB/docs/visual/docs-vdoc.md"
+vx_run vis-unpub; vx_doc 's1'; vx_side 's1=(미발행)'
+vx_run vis-fail; vx_doc 's1'; vx_side 's1=(미발행)'; vx_halt 'S2P#1.md' '발행-실패 — 업로드 거절'
+vx_run vis-nodoc -
+vx_run vis-abs "$WORK/vxb/vis-abs/docs/vdoc.md"; vx_doc 's1, s3'; vx_side "s1=$U1"
+vx_run vis-out "$WORK/elsewhere/docs/vdoc.md"; vx_doc 's1'; vx_side "s1=$U1"
+vq() {
+  # vq <run-id> <expression over v (V1's visual), d (detail) and m> — over this root.
+  (cd "$ORCH" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, time
+import dashboard_read as m
+now = int(time.time())
+M = m.Model(root=sys.argv[1])
+d = M.detail(sys.argv[2], now=now)
+v = [w for w in d["waiting"] if w.get("ref") == "V1"][0].get("visual")
+print(eval(sys.argv[3]))' "$VXR" "$1" "$2")
+}
+check "T44 슬라이스 화면 목록이 있으면 그 화면만 목록 순서로, 사이드카에 없는 id 는 주소 없음" \
+  "$(vq vis-pub '(v["segment"], v["screens"], v["missing"])')" \
+  "('B', [{'id': 's1', 'url': '$U1'}, {'id': 's3', 'url': None}], None)"
+check "T44 답할 중단 기록은 시각-판정·디자인-시스템-판정 가운데 늦은 것이다" \
+  "$(vq vis-pub 'v["answer_ref"].endswith("/halt/S2P#2.md")')" "True"
+check "T44 판단 부류가 다른 승인에는 visual 이 없다" \
+  "$(vq vis-pub '[("visual" in w) for w in d["waiting"] if w.get("ref") == "V2"]')" "[False]"
+check "T44 상세를 만든 뒤에도 summary 의 대기 항목에 visual 이 없다" \
+  "$(vq vis-pub 'any("visual" in w for w in d["summary"]["waiting"])')" "False"
+check "T44 목록 응답의 대기 항목에 visual 이 없다" \
+  "$(vq vis-pub '[any("visual" in w for w in r["waiting"]) for r in M.runs(days="all", dead=True, exp=True, now=now)["runs"] if r["id"] == "vis-pub"]')" "[False]"
+check "T44 슬라이스에 화면 줄이 없으면 사이드카의 모든 화면이다" \
+  "$(vq vis-all '([s["id"] for s in v["screens"]], v["missing"], v["answer_ref"])')" "(['s1', 's2'], None, None)"
+check "T44 사이드카가 없으면 S2V 문면이다" "$(vq vis-none 'v["missing"]')" "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
+check "T44 화면 블록이 없으면 화면 없음 문면이다" "$(vq vis-noblk 'v["missing"]')" "캔버스 아직 없음 — 시각 사이드카에 화면이 없습니다"
+check "T44 모두 미발행이면 발행 전 문면이고 화면은 그대로 싣는다" \
+  "$(vq vis-unpub '(v["missing"], v["screens"])')" "('캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다', [{'id': 's1', 'url': None}])"
+check "T44 발행 실패 중단 기록이 있으면 발행 실패 문면이다" "$(vq vis-fail 'v["missing"]')" "캔버스 아직 없음 — S2P 발행이 실패해 중단 기록이 답을 기다립니다"
+check "T44 run 행에 설계 문서가 없으면 볼 화면 없음 문면이다" "$(vq vis-nodoc 'v["missing"]')" "볼 화면 없음 — 이 런에 설계 문서가 없습니다"
+check "T44 base 밑의 절대 경로 설계 문서는 상대 경로와 같게 읽는다" \
+  "$(vq vis-abs '(v["screens"], v["missing"])')" "([{'id': 's1', 'url': '$U1'}, {'id': 's3', 'url': None}], None)"
+check "T44 base 밖의 절대 경로 설계 문서는 사이드카 없음이다" "$(vq vis-out 'v["missing"]')" "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
+XDG_STATE_HOME="$MAIN_XDG"
+
+# ---------------------------------------------------------------------------
 # T14 — Python 3.9 syntax, pinned by the parser rather than by the host.
 # ---------------------------------------------------------------------------
 for f in "$ORCH"/dashboard*.py; do

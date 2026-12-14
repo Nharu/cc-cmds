@@ -8994,6 +8994,110 @@ mkdir -p "$(dirname "$FX_LEDGER")"
 } > "$FX_LEDGER"
 
 # ---------------------------------------------------------------------------
+# 1s. The preprocessing cache answers by bytes, never by time
+# --- section: 1s | group: base | covers: spawn-cache, check_manifest, manifest_snapshot_take, precache_load, precache_store | anchors: 1s: 따뜻한 캐시에서 같은 초에 바꾼 매니페스트의 판정이 새 바이트를 따른다, 1s: 형식 버전 줄이 다른 캐시 사본은 읽지 않는다, 1s: 쓸 수 없는 런 디렉터리에서는 캐시 없이 같은 판정을 낸다, 1s: 현재 디렉터리의 git 검사는 따뜻한 캐시에서도 돈다 ---
+# The gate turns the run directory's cache on (`PRECACHE_ON=1`) and takes the
+# manifest memo and the verdict of the byte-only checks from it. Each call here
+# is one gate entry's manifest check — `manifest_snapshot_take`,
+# `check_manifest`, then `precache_store` as `gate_main` orders them — run in a
+# child bash on a copy of the pristine manifest, under a state root of its own,
+# so neither the fixture's run directory nor its ledger sees these calls.
+SC1="$WORK/spawn-cache"
+rm -rf "$SC1"; mkdir -p "$SC1/state/cc-cmds/run/R1" "$SC1/nogit"
+SC1_M="$SC1/plan.md"; cp "$MBAK" "$SC1_M"
+SC1_RD="$SC1/state/cc-cmds/run/R1"
+SC1_C="$SC1_RD/precache"
+# sc1_run <cwd> — one manifest check of `$SC1_M` from <cwd>. Prints
+# `hit=<0|1> verdict=<0|1>` when the check passed; the check's stderr is in
+# `$SC1/err`, and the status is the child's.
+sc1_run() {
+  ( cd "$1" && XDG_STATE_HOME="$SC1/state" bash -c '
+      CC_ORCH_SOURCE_ONLY=1 . "$0/plugins/cc-cmds/orchestrator/run.sh"
+      MANIFEST=$1; PRECACHE_ON=1
+      manifest_snapshot_take
+      check_manifest
+      precache_store
+      printf "hit=%s verdict=%s\n" "$PRECACHE_HIT" "$PRECACHE_VERDICT"' \
+      "$repo_root" "$SC1_M" 2>"$SC1/err" )
+}
+# sc1_first_line <file> — the file's first line, empty when it is absent.
+sc1_first_line() { local l=''; { IFS= read -r l || :; } 2>/dev/null < "$1"; printf '%s' "$l"; }
+
+# The broken copy: one hex character of the binding digest changed, so the
+# bytes keep their length and the cached first stretch is what refuses them.
+SC1_ORIG=''; IFS= read -r -d '' SC1_ORIG < "$SC1_M" || :
+sc1_bd=${SC1_ORIG#*'**구속 다이제스트**: '}; sc1_bd=${sc1_bd%%$'\n'*}
+case "$sc1_bd" in 0*) sc1_nbd="1${sc1_bd#?}" ;; *) sc1_nbd="0${sc1_bd#?}" ;; esac
+SC1_BROKEN=${SC1_ORIG/"$sc1_bd"/"$sc1_nbd"}
+cp -p "$SC1_M" "$SC1/plan.ref"
+
+out=$(sc1_run "$WT"); rc=$?
+check "1s: 차가운 첫 호출이 통과하고 캐시를 쓴다" "$rc/$out/$(sc1_first_line "$SC1_C")" "0/hit=0 verdict=0/cc-precache 1"
+out=$(sc1_run "$WT"); rc=$?
+check "1s: 다음 호출은 캐시의 메모와 판정을 쓴다" "$rc/$out" "0/hit=1 verdict=1"
+
+# (1) Same length, same second, modification time put back: only the bytes moved.
+printf '%s' "$SC1_BROKEN" > "$SC1_M"; touch -r "$SC1/plan.ref" "$SC1_M"
+out=$(sc1_run "$WT"); rc=$?
+if [ "$rc" != 0 ] && grep -q '구속 다이제스트가 얼린 집합과 일치하지 않습니다' "$SC1/err"; then
+  ok "1s: 따뜻한 캐시에서 같은 초에 바꾼 매니페스트의 판정이 새 바이트를 따른다"
+else
+  bad "1s: 따뜻한 캐시에서 같은 초에 바꾼 매니페스트의 판정이 새 바이트를 따른다" "rc=$rc out=$out err=$(cat "$SC1/err")"
+fi
+cp -p "$SC1/plan.ref" "$SC1_M"
+out=$(sc1_run "$WT"); rc=$?
+check "1s: 되돌린 바이트는 거부가 쓰지 않은 캐시로 다시 답한다" "$rc/$out" "0/hit=1 verdict=1"
+
+# (2) A cache forged for the broken bytes — every copy of the old digest in it
+# rewritten — is read when its format line is this code's (the control), and
+# ignored when the format line is another version's.
+SC1_CACHE=''; IFS= read -r -d '' SC1_CACHE < "$SC1_C" || :
+SC1_FORGED=${SC1_CACHE//"$sc1_bd"/"$sc1_nbd"}
+printf '%s' "$SC1_BROKEN" > "$SC1_M"; touch -r "$SC1/plan.ref" "$SC1_M"
+printf '%s' "$SC1_FORGED" > "$SC1_C"
+out=$(sc1_run "$WT"); rc=$?
+check "1s: 같은 형식 버전의 위조 사본은 읽힌다(대조군)" "$rc/$out" "0/hit=1 verdict=1"
+printf '%s' "cc-precache 0${SC1_FORGED#cc-precache 1}" > "$SC1_C"
+out=$(sc1_run "$WT"); rc=$?
+if [ "$rc" != 0 ] && grep -q '구속 다이제스트가 얼린 집합과 일치하지 않습니다' "$SC1/err" \
+   && [ "$(sc1_first_line "$SC1_C")" = "cc-precache 0" ]; then
+  ok "1s: 형식 버전 줄이 다른 캐시 사본은 읽지 않는다"
+else
+  bad "1s: 형식 버전 줄이 다른 캐시 사본은 읽지 않는다" "rc=$rc out=$out first=$(sc1_first_line "$SC1_C") err=$(cat "$SC1/err")"
+fi
+cp -p "$SC1/plan.ref" "$SC1_M"
+out=$(sc1_run "$WT"); rc=$?
+check "1s: 다른 형식 버전의 사본은 이 코드의 사본으로 바뀐다" "$rc/$out/$(sc1_first_line "$SC1_C")" "0/hit=0 verdict=0/cc-precache 1"
+
+# (3) No cache can be written: the same verdicts, from the manifest itself.
+rm -f "$SC1_C"; chmod 555 "$SC1_RD"
+out=$(sc1_run "$WT"); rc=$?
+sc1_w="$rc/$out/$([ -e "$SC1_C" ] && echo 있음 || echo 없음)"
+printf '%s' "$SC1_BROKEN" > "$SC1_M"; touch -r "$SC1/plan.ref" "$SC1_M"
+sc1_run "$WT" >/dev/null; sc1_w="$sc1_w/$?"
+cp -p "$SC1/plan.ref" "$SC1_M"
+chmod 755 "$SC1_RD"; rm -rf "$SC1_RD"
+out=$(sc1_run "$WT"); rc=$?
+sc1_w="$sc1_w/$rc/$out"
+check "1s: 쓸 수 없는 런 디렉터리에서는 캐시 없이 같은 판정을 낸다" "$sc1_w" "0/hit=0 verdict=0/없음/1/0/hit=0 verdict=0"
+
+# (4) The git checks stay outside the cache: with a cache holding a verdict for
+# these bytes, a call from a directory in no repository is still refused, and
+# the target worktree loop sits above the first cached stretch.
+mkdir -p "$SC1_RD"
+sc1_run "$WT" >/dev/null; out=$(sc1_run "$WT"); rc=$?
+check "1s: 캐시가 판정을 쥔 상태다" "$rc/$out" "0/hit=1 verdict=1"
+out=$(sc1_run "$SC1/nogit"); rc=$?
+if [ "$rc" != 0 ] && grep -q '현재 디렉터리가 매니페스트에 선언된 어느 대상의 레포도 아닙니다' "$SC1/err"; then
+  ok "1s: 현재 디렉터리의 git 검사는 따뜻한 캐시에서도 돈다"
+else
+  bad "1s: 현재 디렉터리의 git 검사는 따뜻한 캐시에서도 돈다" "rc=$rc out=$out err=$(cat "$SC1/err")"
+fi
+check "1s: 대상 워크트리 검사가 첫 캐시 구간보다 위에 있다" \
+  "$(awk '/^check_manifest\(\)/ { on = 1 } on && /메인 워크트리가 없습니다/ && !w { w = NR } on && /^  if \[ "\$pc_run" = 1 \]; then/ && !p { p = NR } END { print (w && p && w < p) ? "위" : "아님" }' "$repo_root/plugins/cc-cmds/orchestrator/run.sh")" "위"
+rm -rf "$SC1"
+
+# ---------------------------------------------------------------------------
 # 1b. The run settings the gate generates
 # --- section: 1b | group: base | covers: - | anchors: 게이트가 런 개시에 설정 디렉터리를 만든다 ---
 #
@@ -78198,7 +78302,7 @@ unset -f drv_new drv_skip
 
 # ---------------------------------------------------------------------------
 # 104d. 런 완주 정리 — 게이트 호출 자리와 판독 함수의 정의 수
-# --- section: 104d | covers: worktree-cleanup, gate_rows, gate_end_run_synced | anchors: 104d: 게이트의 정리 호출은 두 종단 갈래에 하나씩이다, 104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩이다, 104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다 ---
+# --- section: 104d | covers: worktree-cleanup, gate_rows, gate_end_run_synced, gate_pending_approval_ids | anchors: 104d: 게이트의 정리 호출은 두 종단 갈래에 하나씩이다, 104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩이다, 104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다, 104d: 보류 승인 id 헬퍼는 부르는 쪽의 어떤 결과 이름에도 값을 돌려준다 ---
 #
 # 정적 판독. 주석 줄을 뺀 gate.sh 에서 호출 줄이 둘이고, 하나는 수락 분기의
 # 처분 보고서 줄 바로 뒤에 와서 같은 분기의 ended 발화보다 앞서며, 다른 하나는
@@ -78228,6 +78332,28 @@ check "104d: 옮긴 판독 함수는 두 파일을 통틀어 정의가 하나씩
   "gate_rows=1 gate_row_field=1 gate_pending_approval_ids=1 "
 check "104d: 정의는 정리 파일 쪽에 있다" \
   "$( { grep -cE '^(gate_rows|gate_row_field|gate_pending_approval_ids)\(\)' "$WTC_SRC" || true; } )" "3"
+# 결과 변수 이름은 부르는 쪽 것이다. `gate_boundaries` 는 `local ids` 를 선언하고
+# 그 이름을 넘기므로, 헬퍼에 같은 이름의 지역 변수가 있으면 값이 헬퍼 안에서 버려진다
+# (bash 5 는 `set -u` 아래 전개에서 멈추고 bash 3.2 는 빈 값으로 지나간다). 그래서
+# 헬퍼가 쓰던 지역 이름들을 부르는 쪽의 지역 변수로 넘겨, 받은 값이 보류 중인 행위
+# 승인 id 와 같은지 본다. 닫힌 승인과 판단 승인은 좁힘에서 빠져야 한다.
+l104=$(mktemp "${TMPDIR:-/tmp}/ledger104.XXXXXX")
+{
+  printf -- '- `승인` | 승인 id=B1-1 | 상태=대기 | 절단점=경계 | prev=0\n'
+  printf -- '- `승인` | 승인 id=B2-1 | 상태=대기 | 절단점=경계 | prev=0\n'
+  printf -- '- `승인` | 승인 id=B2-1 | 상태=승인 | 절단점=경계 | prev=0\n'
+  printf -- '- `승인` | 승인 id=J-1 | 상태=대기 | 절단점=판단 | prev=0\n'
+} > "$l104"
+o104=$(bash -c '
+  set -uo pipefail
+  . "$0"
+  LEDGER=$1
+  probe() { local "$1"; gate_pending_approval_ids_into "$1" act; printf "%s=%s " "$1" "${!1}"; }
+  for n in ids out rows row acc id want st cut cls f rest; do probe "$n"; done
+  echo "rc=0"' "$WTC_SRC" "$l104" 2>&1)
+check "104d: 보류 승인 id 헬퍼는 부르는 쪽의 어떤 결과 이름에도 값을 돌려준다" "$o104" \
+  "ids=B1-1 out=B1-1 rows=B1-1 row=B1-1 acc=B1-1 id=B1-1 want=B1-1 st=B1-1 cut=B1-1 cls=B1-1 f=B1-1 rest=B1-1 rc=0"
+rm -f "$l104"
 # 경계 종료는 감싼 함수 하나로만 간다. 주석 줄을 빼고, 감싼 함수 이름을 지운 뒤에도
 # `gate_end_run` 을 부르는 줄은 감싼 함수 본문 안의 한 줄뿐이어야 한다.
 e104=$(awk '
@@ -78239,7 +78365,7 @@ e104=$(awk '
 check "104d: 게이트의 종료 직접 호출은 감싼 함수 안의 한 줄뿐이다" "$e104" "감싼"
 check "104d: 감싼 함수 본문이 경계 모드 메인 정리를 부른다" \
   "$(awk '/^gate_end_run_synced\(\)/ { on = 1 } on && !/^[[:space:]]*#/ && /wtc_main_sync 경계/ { n++ } on && /^}/ { on = 0 } END { print n + 0 }' "$GATE")" "1"
-unset d104 c104 p104 f104 d104n e104
+unset d104 c104 p104 f104 d104n e104 l104 o104
 
 # ---------------------------------------------------------------------------
 # 104e. 런 종료 메인 워크트리 정리 — 베이스 유지와 최신화
@@ -83118,13 +83244,15 @@ unset S118 s118_goal s118_pr s118_want s118_files s118_rc
 
 # ---------------------------------------------------------------------------
 # 118m. 상주 작업 단위마다 띄우는 프로세스 수가 상한 이하다
-# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 모든 단위가 상한 이하 줄을 낸다 ---
+# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now, clause-run, gate_verb_clause_run, gate_verb_wait, rekick, rk_await_live, liveness, gate_relay_wait | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 모든 단위가 상한 이하 줄을 낸다, 118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다, 118m: 런 수 쌍둥이의 양성 대조 줄이 있다 ---
 #
 # `scripts/test-measure-spawn-count.sh --runs` 가 `scripts/measure-spawn-count.sh` 로
 # 단위마다 잰다. 프로세스 셈 시험의 실행 단언은 기준선을 잰 호스트(darwin, bash 3.2)에서만 단언하고,
 # 다른 호스트에서는 건너뛴다는 한 줄을 내고 통과한다. 그래서 이 절은 macOS 다리에서
 # 돈다. 단위마다 상한 이하 줄이 있는지 이름으로 세어, 단위가 빠지거나 측정이 조용히
-# 줄어도 초록이 나지 않게 한다.
+# 줄어도 초록이 나지 않게 한다. 상한 파일에 `no-runs-twin` 이 없는 단위는 살아 있는
+# 런을 셋 더해도 셈이 같다는 줄도 이름으로 센다. 더한 런을 읽는 양성 대조가 셋만큼 더
+# 센다는 줄도 센다.
 # ---------------------------------------------------------------------------
 S118M="$WORK/s118m"; rm -rf "$S118M"; mkdir -p "$S118M"
 s118m_rc=0
@@ -83132,16 +83260,26 @@ bash "$repo_root/scripts/test-measure-spawn-count.sh" --runs \
   > "$S118M/out" 2> "$S118M/err" < /dev/null || s118m_rc=$?
 check "118m: 프로세스 셈 시험의 실행 단언이 통과한다" "$s118m_rc" "0"
 [ "$s118m_rc" = 0 ] || sed 's/^/    /' "$S118M/err" | tail -n 20 >&2
-s118m_miss=""
+s118m_miss="" s118m_rmiss="" s118m_ctl=있음
 if grep -q -x -F '측정 조건 다름 — 셈 단언 건너뜀' "$S118M/out"; then
   printf '    118m: 기준선과 다른 호스트라 단위별 셈을 단언하지 않는다\n'
 else
-  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18; do
+  # The positive control shows the twin can fail: without its line every
+  # unit's twin could pass on runs nothing reads.
+  grep -q -F "PASS: 런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 (" "$S118M/out" || s118m_ctl=없음
+  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22; do
     grep -q -F "PASS: $s118m_u 셈이 상한 이하다 (" "$S118M/out" || s118m_miss="$s118m_miss $s118m_u"
+    # A unit whose bound carries no `no-runs-twin` is measured beside three
+    # further live runs too, and its count must not change.
+    if ! grep -q -w -F 'no-runs-twin' "$repo_root/tests/fixtures/measure-spawn-count/bounds/$s118m_u" 2>/dev/null; then
+      grep -q -F "PASS: $s118m_u 런 수 쌍둥이 셈이 같다 (" "$S118M/out" || s118m_rmiss="$s118m_rmiss $s118m_u"
+    fi
   done
 fi
 check "118m: 모든 단위가 상한 이하 줄을 낸다" "${s118m_miss:-없음}" "없음"
-unset S118M s118m_rc s118m_miss s118m_u
+check "118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다" "${s118m_rmiss:-없음}" "없음"
+check "118m: 런 수 쌍둥이의 양성 대조 줄이 있다" "$s118m_ctl" "있음"
+unset S118M s118m_rc s118m_miss s118m_rmiss s118m_u s118m_ctl
 
 # ---------------------------------------------------------------------------
 # 119. 스테이지와 교대는 런에 급함을 달지 못한다
