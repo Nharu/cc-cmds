@@ -962,10 +962,12 @@ EOF
 # count that is not a number reads as alive: a run that cannot be shown idle is
 # not taken over.
 rk_is_live() {
-  local nlive nwait
-  nlive=$(cc_live_stages "$RK_PRD" 2>/dev/null)
+  local nlive="" nwait=""
+  # The counts are taken into variables, not through `$( )`: `await` asks this
+  # once per turn of its wait, and a substitution is a fork per question.
+  cc_live_stages_into nlive "$RK_PRD" 2>/dev/null
   case "$nlive" in 0) ;; *) return 0 ;; esac
-  nwait=$(cc_waiting_fresh_count "$RK_PRD" "$RK_PL" 2>/dev/null)
+  cc_waiting_fresh_count_into nwait "$RK_PRD" "$RK_PL" 2>/dev/null
   case "$nwait" in 0) ;; *) return 0 ;; esac
   if cc_shift_is_live "$RK_PRD" 2>/dev/null; then return 0; fi
   if cc_relay_is_live "$RK_PRD" 2>/dev/null; then return 0; fi
@@ -2223,24 +2225,30 @@ rk_detect_ended_wait() {
 # seconds have passed (`상한`, followed by the `남은 프로세스` lines). It writes
 # nothing and reads no network; a run it cannot pick ends as `detect` does,
 # with `지정 불가`.
+#
+# THE ELAPSED TIME IS THE SHELL'S `SECONDS`, NOT A `date` PER TURN. `SECONDS` is
+# the wall clock in whole seconds since the shell started, so the difference of
+# two readings is the difference two `date +%s` readings gave: the timeout falls
+# on the same turn and the `대기 결과` line carries the same kind of count, with
+# no fork. Nothing in this process assigns `SECONDS`, which would move its base.
 rk_await() {
-  local sid="${CLAUDE_CODE_SESSION_ID:-}" idx raw start now left nap
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" idx raw start elapsed left nap
   raw=$(rk_trim "$RK_ARG")
   rk_arg_run_id "$raw" || rk_usage "await 의 --arg 는 런 id 하나여야 합니다: '$RK_ARG'"
   [ "$raw" = "$RK_ARG_ID" ] || rk_usage "await 의 --arg 는 런 id 하나여야 합니다: '$RK_ARG'"
   case "$sid" in ''|.|..|*/*) idx="" ;; *) idx="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/$sid" ;; esac
   printf 'cc-rekick v1\n'
   rk_locate_run_id "$sid" "$idx" "$raw" || exit 0
-  start=$(date +%s)
+  start=$SECONDS
   while :; do
-    now=$(date +%s)
+    elapsed=$((SECONDS - start))
     if ! rk_await_live; then
-      printf '대기 결과\t끝남\t%s\n' "$((now - start))"
+      printf '대기 결과\t끝남\t%s\n' "$elapsed"
       exit 0
     fi
-    left=$((RK_TIMEOUT - (now - start)))
+    left=$((RK_TIMEOUT - elapsed))
     if [ "$left" -le 0 ]; then
-      printf '대기 결과\t상한\t%s\n' "$((now - start))"
+      printf '대기 결과\t상한\t%s\n' "$elapsed"
       rk_remaining_lines
       exit 0
     fi
