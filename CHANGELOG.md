@@ -5,6 +5,19 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.86.10] - 2026-12-14
+
+규칙 API 가 요금제 제한 403 으로 닫힌 비공개 무료 요금제 레포에서, CI 관측기가 통과한 PR 과 체크가 없는 PR 을 `대기` 로 묶어 2시간 대기 한도에서 park 하던 문제를 고칩니다. 베이스 브랜치가 보호되지 않았음을 확인하면 필수 체크 집합을 빈 집합으로 읽어 두 PR 이 그대로 다음 수로 넘어갑니다.
+
+### Fixed
+
+- **요금제 제한 403 규칙 읽기** — `checks.sh` 의 규칙 읽기가 실패 코드와 함께 표준 출력으로 받은 답이 JSON 객체이고 `"status"` 가 `"403"` 이며 `Upgrade to GitHub Pro or make this repository public` 문구를 담을 때만, `gh api "repos/<slug>/branches/<base>"` 를 한 번 더 읽습니다. 그 답이 `"protected": false` 이면 필수 집합을 비우고 표준 오류에 한 줄을 남기며, 실시간 패스와 관측기 스냅숏 패스가 같은 판정을 냅니다. 브랜치 읽기가 실패하거나 보호된 브랜치이거나 요금제가 아닌 실패(다른 문구의 403, 404, 네트워크)는 지금처럼 `대기` 이고 스냅숏 패스는 종료 코드 5 로 끝납니다. 확인 결과도 규칙 읽기와 같은 메모에 남아 같은 레포·베이스 쌍은 한 패스에 한 번만 묻습니다.
+- **폴러 울타리** — `scripts/test-meta-invariants.sh` 의 gh 철자 허용 집합에 브랜치 읽기 한 꼴(`api branches`)을 더하고, 진짜 파일에서 그 꼴을 읽었다는 단언과 같은 엔드포인트를 쓰기로 바꾸는 철자(`-X PUT …/protection`, `--method PATCH`, `…/rename -f …`)의 음성 대조군을 더했습니다.
+
+### Why
+
+- 체크가 없는 PR 이 `대기` 에 묶이는 자리는 필수 집합 대조 하나뿐이라, 요금제 제한 레포에서 규칙 읽기가 늘 실패로 읽히면 체크 없는 PR 도 함께 대기 한도까지 갔습니다.
+
 ## [3.86.9] - 2026-12-14
 
 게이트 호출 한 번이 띄우는 외부 프로세스 수를 줄여, 무인 런의 스테이지가 게이트를 부를 때마다 드는 시간이 짧아집니다. 판정은 바뀌지 않습니다.
