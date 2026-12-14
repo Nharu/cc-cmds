@@ -84364,7 +84364,7 @@ unset -f h123_tr h123_hook h123_mark h123_has_mark h123_lin h123_idx h123_gate h
 
 # ---------------------------------------------------------------------------
 # 124. 폴러는 베이스 브랜치의 필수 체크가 모두 보고되기 전에는 통과를 쓰지 않는다
-# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다 ---
+# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다, 124: 요금제 403 에 보호되지 않은 베이스면 필수 집합이 비어 통과와 미등록이 그대로다, 124: 스냅숏 패스도 요금제 403 에 보호되지 않은 베이스면 통과와 미등록을 쓰고 0 으로 끝난다, 124: 요금제 403 뒤 브랜치 읽기가 실패하거나 보호된 베이스면 대기다, 124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다 ---
 #
 # `checks.sh --once` 를 gh 대역 앞에서 한 패스씩 돌린다. 대역은 경우마다 자료
 # 디렉터리에서 PR 목록·체크 출력·베이스 브랜치 규칙·PR 베이스를 답하고 호출을 한 줄씩
@@ -84379,11 +84379,22 @@ printf '%s\n' "$*" >> "$S124_FX/gh.log"
 d=$S124_FX
 if [ "$1" = api ]; then
   [ "$#" = 2 ] || exit 2
-  key=${2##*/rules/branches/}
-  rc=$(cat "$d/rules-$key.rc" 2>/dev/null || printf 0)
-  [ "$rc" = 0 ] || { printf 'HTTP 403\n' >&2; exit "$rc"; }
-  cat "$d/rules-$key.json" 2>/dev/null || printf '[]\n'
-  exit 0
+  case "$2" in
+    */rules/branches/*)
+      key=${2##*/rules/branches/}
+      rc=$(cat "$d/rules-$key.rc" 2>/dev/null || printf 0)
+      [ "$rc" = 0 ] || { cat "$d/rules-$key.body" 2>/dev/null; printf 'HTTP 403\n' >&2; exit "$rc"; }
+      cat "$d/rules-$key.json" 2>/dev/null || printf '[]\n'
+      exit 0 ;;
+    */branches/*)
+      key=${2##*/branches/}
+      rc=$(cat "$d/branch-$key.rc" 2>/dev/null || printf 0)
+      [ "$rc" = 0 ] || { printf 'HTTP 502\n' >&2; exit "$rc"; }
+      [ -f "$d/branch-$key.json" ] || { printf 'HTTP 404\n' >&2; exit 1; }
+      cat "$d/branch-$key.json"
+      exit 0 ;;
+  esac
+  exit 2
 fi
 [ "$1" = -R ] || exit 2
 shift 2
@@ -84434,6 +84445,19 @@ s124_rules() {
   else
     printf '[]\n'
   fi > "$S124_FX/rules-$b.json"
+}
+# s124_plan403 <베이스> [<문구>] — 그 베이스의 규칙 읽기가 실패 코드로 끝나며 403
+# 본문을 표준 출력에 낸다. 문구를 주지 않으면 요금제 제한 문구다.
+s124_plan403() {
+  printf '1\n' > "$S124_FX/rules-$1.rc"
+  printf '{"message":"%s","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}\n' \
+    "${2:-Upgrade to GitHub Pro or make this repository public to enable this feature.}" \
+    > "$S124_FX/rules-$1.body"
+}
+# s124_branch <베이스> <true|false> — 그 베이스의 브랜치 읽기 답.
+s124_branch() {
+  printf '{"name":"%s","protected":%s,"protection":{"enabled":%s,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}\n' \
+    "$1" "$2" "$2" > "$S124_FX/branch-$1.json"
 }
 # s124_once [인자…] — 폴러 한 패스. 표준 오류는 err 에, 종료 코드는 rc 에 남는다.
 s124_once() {
@@ -84597,8 +84621,80 @@ s124_once
 check "124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다" \
   "$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")" "대기|5/통과|0/5/대기|0"
 
+# 요금제 제한 403: 규칙 API 가 닫힌 레포에서 베이스가 보호되지 않았음을 확인하면
+# 필수 집합이 빈다. 같은 베이스의 두 세그먼트가 규칙과 브랜치를 각각 한 번 읽는다.
+s124_notice='checks: Nharu/fx 의 규칙 API 가 요금제 제한으로 닫혀 있고 베이스 브랜치 master 가 보호되지 않아 필수 집합을 비웁니다'
+s124_failline='checks: Nharu/fx 의 베이스 브랜치 master 규칙 읽기가 실패해 대기로 씁니다'
+s124_case c14
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+s124_seg S2 seg/b 22 master '' 1 "no checks reported on the 'seg/b' branch"
+s124_plan403 master
+s124_branch master false
+s124_once
+check "124: 요금제 403 에 보호되지 않은 베이스면 필수 집합이 비어 통과와 미등록이 그대로다" \
+  "$(s124_state S1)/$(s124_state S2)|$(s124_calls 'api repos/Nharu/fx/rules/branches/master')|$(s124_calls 'api repos/Nharu/fx/branches/master')|$(grep -c -x -F "$s124_notice" "$S124_FX/err" || true)|$(grep -c -F "$s124_failline" "$S124_FX/err" || true)|$(cat "$S124_FX/rc")" \
+  "통과/미등록|1|1|1|0|0"
+
+# 스냅숏 패스도 같은 대조를 한다: 체크가 통과한 PR 은 통과, `ctx` 줄이 없는 PR 은
+# 미등록이고 둘 다 종료 코드 0 이다.
+s124_case c15
+s124_snap
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_plan403 master
+s124_branch master false
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c15="$(s124_state S1)|$(cat "$S124_FX/rc")"
+s124_case c15b
+printf 'checks-snapshot 1\npr\tNharu/fx\tseg/a\t21\t%s\n' "$S124_SHA" > "$S124_FX/snap"
+printf -- '- `segment` | 교대=0 | id=S1 | 상태=실행중 | 브랜치=seg/a | prev=x\n' >> "$S124_FX/ledger.md"
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_plan403 master
+s124_branch master false
+s124_once --from-snapshot "$S124_FX/snap"
+check "124: 스냅숏 패스도 요금제 403 에 보호되지 않은 베이스면 통과와 미등록을 쓰고 0 으로 끝난다" \
+  "$s124_c15/$(s124_state S1)|$(cat "$S124_FX/rc")" "통과|0/미등록|0"
+
+# 확인이 서지 않으면 지금처럼 대기다: 브랜치 읽기가 실패한 경우와 보호된 베이스.
+# 실시간 패스는 실패 줄을 내고, 스냅숏 패스는 종료 코드 5 로 끝난다.
+s124_c16=""
+for s124_br in 없음 true; do
+  s124_case "c16-$s124_br"
+  s124_seg S1 seg/a 21 master "$s124_pass" 0
+  s124_plan403 master
+  [ "$s124_br" = 없음 ] || s124_branch master "$s124_br"
+  s124_once
+  s124_c16="$s124_c16$(s124_state S1)|$(grep -c -F "$s124_failline" "$S124_FX/err" || true)|$(grep -c -F '요금제 제한으로 닫혀' "$S124_FX/err" || true)|$(s124_calls 'api repos/Nharu/fx/branches/master')"
+  s124_case "c16s-$s124_br"
+  s124_snap
+  printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+  s124_plan403 master
+  [ "$s124_br" = 없음 ] || s124_branch master "$s124_br"
+  s124_once --from-snapshot "$S124_FX/snap"
+  s124_c16="$s124_c16|$(s124_state S1)|$(cat "$S124_FX/rc")/"
+done
+check "124: 요금제 403 뒤 브랜치 읽기가 실패하거나 보호된 베이스면 대기다" \
+  "$s124_c16" "대기|1|0|1|대기|5/대기|1|0|1|대기|5/"
+
+# 요금제가 아닌 실패는 브랜치를 읽지 않는다: 다른 문구의 403 본문, 본문 없는 실패
+# 코드, 성공했으나 배열이 아닌 답.
+s124_c17=""
+for s124_kind in 문구 코드 배열; do
+  s124_case "c17-$s124_kind"
+  s124_seg S1 seg/a 21 master "$s124_pass" 0
+  s124_branch master false
+  case "$s124_kind" in
+    문구) s124_plan403 master 'Resource not accessible by integration' ;;
+    코드) printf '1\n' > "$S124_FX/rules-master.rc" ;;
+    배열) printf '{"message":"Not Found"}\n' > "$S124_FX/rules-master.json" ;;
+  esac
+  s124_once
+  s124_c17="$s124_c17$(s124_state S1)|$(s124_calls 'api repos/Nharu/fx/branches/master')/"
+done
+check "124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다" "$s124_c17" "대기|0/대기|0/대기|0/"
+
 unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_amp s124_c13
-unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
+unset s124_notice s124_failline s124_c15 s124_c16 s124_br s124_c17 s124_kind
+unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap s124_plan403 s124_branch
 
 # --- epilogue-begin ---
 #

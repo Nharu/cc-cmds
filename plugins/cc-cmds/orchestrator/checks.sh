@@ -30,9 +30,11 @@
 # on an unattended night with neither a record nor an approval. So the fence is
 # an ALLOWLIST OF SPELLINGS and `scripts/test-meta-invariants.sh` holds it: every
 # `pr` call below is `gh -R "$slug" pr <verb> …` with the verb set exactly
-# {list, view, checks}, and the one other call is the read-only rule read
-# `gh api "repos/$slug/rules/branches/$base"`, spelled exactly that way with no
-# argument after it — a method, a field or an input added to it is a write, and
+# {list, view, checks}, and the two other calls are read-only GETs: the rule read
+# `gh api "repos/$slug/rules/branches/$base"`, and the branch read
+# `gh api "repos/$slug/branches/$base"` made only when the rule read answered
+# with the plan-limit 403. Each is spelled exactly that way with no argument
+# after it — a method, a field or an input added to either is a write, and
 # the fence counts any such spelling as one it cannot parse. A denylist would let
 # a fourth verb through in silence, which is precisely what this fence exists to
 # stop. Keeping the calls in those shapes is what lets the assertion extract them
@@ -54,6 +56,19 @@
 # judges the run again on its next cycle instead of leaving that `대기` standing
 # until the CI wait cap. A ruleset switched on or off while nothing else moves is
 # seen at the next pass the observer runs, not at the next minute.
+#
+# A PRIVATE REPOSITORY ON A FREE PLAN CANNOT READ ITS RULES, AND THAT IS NOT A
+# FAILED READ WHEN THE BASE IS UNPROTECTED. There the rule API ends non-zero
+# with a 403 whose body — which `gh` prints on standard output even on an HTTP
+# error — is a JSON object carrying `"status":"403"` and the phrase `Upgrade to
+# GitHub Pro or make this repository public`. That answer, and only that one, is
+# followed by one read of the base branch itself: when it ends zero with an
+# object whose `"protected"` is `false`, no rule can require a context, so the
+# required set is empty and one line on standard error says so. A branch read
+# that fails, an answer that is not an object, or a protected base leaves the
+# rule read failed, exactly as any other failure — a 403 without that phrase, a
+# 404, the network — and the PR stays `대기`. The branch read is memoised with
+# the rule read, once per pair per pass.
 #
 # THE BASE NAME IS READ TO ITS CLOSING QUOTE AND ENCODED FOR THE PATH. Git allows
 # far more bytes in a branch name than a URL path does, so the name is taken whole
@@ -1006,9 +1021,49 @@ rules_contexts_into() {
   printf -v "$1" '%s' "$__out"
 }
 
+json_key_is() {
+  # json_key_is <answer> <key> <value> — true when some `"<key>"` of the answer
+  # is followed by a colon and then <value>, spaces or tabs allowed around the
+  # colon, and the byte after <value> is not a letter, a digit or `_`. A key
+  # spelled inside a longer one (`"protected"` against `"protection"`) does not
+  # match, because the quotes are part of what is searched for.
+  local __s="$1" __t __sp=$' \t'
+  while :; do
+    case "$__s" in *"\"$2\""*) ;; *) return 1 ;; esac
+    __s=${__s#*"\"$2\""}
+    __t=${__s#"${__s%%[!$__sp]*}"}
+    case "$__t" in :*) ;; *) continue ;; esac
+    __t=${__t#:}
+    __t=${__t#"${__t%%[!$__sp]*}"}
+    case "$__t" in "$3"*) ;; *) continue ;; esac
+    __t=${__t#"$3"}
+    case "$__t" in [A-Za-z0-9_]*) continue ;; esac
+    return 0
+  done
+}
+
+rules_plan_limited() {
+  # rules_plan_limited <exit code> <answer> — true when a rule read is the plan
+  # limit's 403: a non-zero exit, an answer that is a JSON object, its
+  # `"status"` the string `"403"`, and the upgrade phrase in it.
+  local __first=${2#"${2%%[![:space:]]*}"}
+  [ "$1" != 0 ] || return 1
+  [ "${__first:0:1}" = "{" ] || return 1
+  json_key_is "$2" status '"403"' || return 1
+  case "$2" in *'Upgrade to GitHub Pro or make this repository public'*) return 0 ;; esac
+  return 1
+}
+
 rules_read_into() {
   # rules_read_into <var> <slug> <base> — sets <var> to `ok[\t<context>…]` or
-  # `fail`, reading `gh api` once per pair per pass.
+  # `fail`, reading `gh api` once per pair per pass (twice when the rule read is
+  # the plan limit's 403 and the branch read follows it).
+  #
+  # THE PLAN LIMIT'S 403 IS AN EMPTY SET ONLY ON AN UNPROTECTED BASE. When
+  # `rules_plan_limited` holds, the base branch is read once; an answer that ends
+  # zero, is a JSON object and carries `"protected"` as `false` reads as `ok`
+  # with no context, and one line on standard error names the slug and base.
+  # Anything else there is `fail`, as is any other failed rule read.
   #
   # THE CONTEXTS ARE EVERY `"context"` VALUE OF THE ANSWER. In the REST rule
   # schema the `context` key appears only inside a `required_status_checks`
@@ -1016,7 +1071,7 @@ rules_read_into() {
   # carries it — so taking every `"context":"…"` string of the answer is the
   # set of required contexts without parsing the JSON. An answer that is not a
   # JSON array, or a call that ends non-zero, is a failed read.
-  # `slug` and `base` are the names the fence's one accepted spelling carries;
+  # `slug` and `base` are the names the fence's two accepted spellings carry;
   # `base` is the branch name encoded for the path, the memo keeps it raw.
   local slug="$2" base
   local __k="$2$TAB$3$TAB" __l __v="" __out __rc __first
@@ -1029,11 +1084,21 @@ EOF
   if [ -z "$__v" ]; then
     __out=$(gh api "repos/$slug/rules/branches/$base" 2>/dev/null); __rc=$?
     __first=${__out#"${__out%%[![:space:]]*}"}
-    if [ "$__rc" != 0 ] || [ "${__first:0:1}" != "[" ]; then
-      __v=fail
-    else
+    if [ "$__rc" = 0 ] && [ "${__first:0:1}" = "[" ]; then
       rules_contexts_into __v "$__out"
       __v=ok$__v
+    elif rules_plan_limited "$__rc" "$__out"; then
+      __out=$(gh api "repos/$slug/branches/$base" 2>/dev/null); __rc=$?
+      __first=${__out#"${__out%%[![:space:]]*}"}
+      if [ "$__rc" = 0 ] && [ "${__first:0:1}" = "{" ] \
+         && json_key_is "$__out" protected false; then
+        __v=ok
+        printf 'checks: %s 의 규칙 API 가 요금제 제한으로 닫혀 있고 베이스 브랜치 %s 가 보호되지 않아 필수 집합을 비웁니다\n' "$slug" "$3" >&2
+      else
+        __v=fail
+      fi
+    else
+      __v=fail
     fi
     RULES_MEMO="${RULES_MEMO}$__k$__v
 "
