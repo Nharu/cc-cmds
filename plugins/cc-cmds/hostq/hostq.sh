@@ -20,9 +20,13 @@
 # with one `중첩` line. Tickets and leases carry `role=` (the classifier's role
 # of argv: serve, client or -) and `top=` (the git top level of the working
 # directory, or -); `acquire` writes `role=-`. A `client` run whose top level is
-# known joins a live `serve` lease of the same top level instead of queueing:
-# it runs at once with one `붙음` line, and writes no ticket, lease or weight
-# record. Records without the two lines read as `-`.
+# known and no device joins a live `serve` lease of the same top level
+# instead of queueing: it runs at once with one `붙음` line, and writes no
+# ticket, lease or weight record, only `joins/<lease name>` (its pid and start
+# time). One client at a time joins a lease; while that client lives, the next
+# one queues. A `serve` lease counts toward no admission: it keeps its device,
+# but neither its weight nor its presence holds back the next ticket, since a
+# dev server lives for hours. Records without the two lines read as `-`.
 #
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
@@ -628,9 +632,10 @@ hq_try_admit() {
   for f in "$HQ_DIR"/leases/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
+    ldevs="$ldevs$R_device$nl"
+    [ "$R_role" != serve ] || continue
     used=$((used + R_weight))
     nlease=$((nlease + 1))
-    ldevs="$ldevs$R_device$nl"
   done
   if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
     hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY" || return 1
@@ -800,19 +805,33 @@ EOF
   return 0
 }
 
-# 0 when this run is a `client` with a known top level and a `serve` lease of
-# the same top level is live (its owner's pid and start time match); the
-# lease's name is in HQ_JOIN.
+# 0 when this run is a `client` with a known top level and no device, a
+# `serve` lease of the same top level is live (its owner's pid and start time
+# match) and no live client has joined it; the join is then written as
+# `joins/<lease name>` and the lease's name is in HQ_JOIN. Join records whose
+# lease is gone are removed on the way. Called under the lock.
 hq_serve_lease() {
-  local f
+  local f j
   HQ_JOIN=""
   [ "$HQ_ROLE" = client ] && [ -n "$HQ_RTOP" ] && [ "$HQ_RTOP" != - ] || return 1
+  [ -z "$O_DEVICE" ] || return 1
+  for j in "$HQ_DIR"/joins/[ab]-*; do
+    [ -f "$j" ] || continue
+    [ -f "$HQ_DIR/leases/${j##*/}" ] || hq_rm "$j" || true
+  done
   for f in "$HQ_DIR"/leases/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
     [ "$R_role" = serve ] && [ "$R_top" = "$HQ_RTOP" ] || continue
     [ -n "$R_pid" ] && [ -n "$R_fp" ] || continue
     [ "$(hq_fp "$R_pid")" = "$R_fp" ] || continue
+    j="$HQ_DIR/joins/${f##*/}"
+    if hq_rec_read "$j" && [ -n "$R_pid" ] && [ -n "$R_fp" ] && [ "$(hq_fp "$R_pid")" = "$R_fp" ]; then
+      continue
+    fi
+    mkdir -p "$HQ_DIR/joins" 2>/dev/null || return 1
+    hq_put "$j" "pid=$$
+fp=$HQ_MY_FP" || return 1
     HQ_JOIN=${f##*/}
     return 0
   done
@@ -870,9 +889,13 @@ hq_cmd_run() {
   HQ_LEASE_PID=$$
   HQ_LEASE_FP=$HQ_MY_FP
   hq_derive "$@"
-  if hq_serve_lease; then
-    hq_msg "붙음 — 서버 리스 ${HQ_JOIN}"
-    exec "$@"
+  if [ "$HQ_ROLE" = client ] && hq_lock; then
+    if hq_serve_lease; then
+      hq_unlock
+      hq_msg "붙음 — 서버 리스 ${HQ_JOIN}"
+      exec "$@"
+    fi
+    hq_unlock
   fi
   if ! hq_enqueue_wait "$(hq_summary "$@")"; then
     trap - INT TERM HUP

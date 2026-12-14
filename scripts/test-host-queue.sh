@@ -211,6 +211,14 @@ role_case "npm install is queued" "queued|" "npm install"
 role_case "npm i is queued" "queued|" "npm i"
 role_case "jest is queued" "queued|" "jest --runInBand"
 role_case "vitest is queued" "queued|" "vitest run"
+role_case "bare vitest is queued" "queued|" "vitest"
+role_case "tsc -w is a watch and not queued" "pass|" "tsc -w -p ."
+role_case "npx tsc --watch is a watch and not queued" "pass|" "npx tsc --watch"
+role_case "jest --watch is a watch and not queued" "pass|" "jest --watch"
+role_case "jest --watchAll is a watch and not queued" "pass|" "npx jest --watchAll"
+role_case "jest -w is a worker count and queued" "queued|" "jest -w 4"
+role_case "vitest watch is a watch and not queued" "pass|" "vitest watch"
+role_case "pnpm exec vitest --watch is a watch and not queued" "pass|" "pnpm exec vitest --watch"
 role_case "npm test has no role" "queued|" "npm test"
 role_case "npm run dev serves" "queued|serve" "npm run dev"
 role_case "npm run-script dev:web serves" "queued|serve" "npm run-script dev:web"
@@ -560,7 +568,7 @@ drop "$holder"
 rbin="$work/rbin"
 mkdir -p "$rbin" "$work/proj/.git" "$work/proj2/.git" "$work/nogit"
 printf '#!/bin/sh\necho $$ > "%s/npm.pid"\nexec sleep 30\n' "$work" > "$rbin/npm"
-printf '#!/bin/sh\necho "lease=${CC_HOSTQ_LEASE:-}"\n' > "$rbin/npx"
+printf '#!/bin/sh\necho "lease=${CC_HOSTQ_LEASE:-}"\n[ -z "${NPX_SLEEP:-}" ] || exec sleep "$NPX_SLEEP"\n' > "$rbin/npx"
 chmod +x "$rbin/npm" "$rbin/npx"
 here=$PWD
 # srv_up <dir>: starts `npm run dev` from <dir> through the queue; waits for its lease.
@@ -599,6 +607,42 @@ cli "$work/proj" npx tsc
   && ok "serve: a run of the same top level that is not a client takes its own lease" || bad "serve: a run of the same top level that is not a client takes its own lease" "out=[$out]"
 srv_down
 wait_until is_n leases 0 && ok "serve: the lease is gone when the server ends" || bad "serve: the lease is gone when the server ends"
+
+# A serve lease holds back no admission: under a load above the factor, a run
+# of another top level is admitted at once, as if no lease were live.
+fresh
+srv_up "$work/proj"
+set_load 50
+cli "$work/proj2" npx tsc
+[[ "$out" == lease=a-* && "$(tickets)" == 0 ]] \
+  && ok "serve: a serve lease does not hold back the next ticket under load" || bad "serve: a serve lease does not hold back the next ticket under load" "out=[$out] $(cat "$work/cli.err")"
+set_load 0.1
+srv_down
+
+# One client at a time joins a lease; while it lives the next one queues.
+fresh
+srv_up "$work/proj"
+slease=$(cd "$CC_HOSTQ_DIR/leases" && ls)
+( cd "$work/proj" && NPX_SLEEP=30 PATH="$rbin:$PATH" bash "$engine" run -- npx playwright test > "$work/c1.out" 2> "$work/c1.err" ) &
+c1=$!
+joined() { [[ -s "$CC_HOSTQ_DIR/joins/$slease" ]]; }
+wait_until joined || bad "serve: the first client joins" "$(cat "$work/c1.err")"
+cli "$work/proj" npx playwright test
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* ]] \
+  && ok "serve: a second client queues while the first joined one lives" || bad "serve: a second client queues while the first joined one lives" "out=[$out] $(cat "$work/cli.err")"
+pkill -P "$c1" 2>/dev/null || true
+drop "$c1"
+cli "$work/proj" npx playwright test
+[[ "$out" == "lease=" && "$(cat "$work/cli.err")" == *"붙음"* ]] \
+  && ok "serve: a client joins again once the joined one is gone" || bad "serve: a client joins again once the joined one is gone" "out=[$out] $(cat "$work/cli.err")"
+out=$(cd "$work/proj" && PATH="$rbin:$PATH" bash "$engine" run --device device:ios:Z -- npx playwright test 2> "$work/cli.err")
+[[ "$out" == lease=a-* ]] \
+  && ok "serve: a client with a device never joins" || bad "serve: a client with a device never joins" "out=[$out] $(cat "$work/cli.err")"
+srv_down
+wait_until is_n leases 0
+cli "$work/proj" npx playwright test
+[[ ! -e "$CC_HOSTQ_DIR/joins/$slease" ]] \
+  && ok "serve: a join record whose lease is gone is removed" || bad "serve: a join record whose lease is gone is removed" "$(ls "$CC_HOSTQ_DIR/joins" 2>&1)"
 
 fresh
 srv_up "$work/proj"

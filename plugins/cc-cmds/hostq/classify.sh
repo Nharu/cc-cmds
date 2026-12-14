@@ -401,6 +401,29 @@ _hq_runner_at() {
   esac
 }
 
+# 0 when the runner named at index $1 of HQ_W runs in watch mode, which lives
+# until someone stops it and is left off the built-in list: `tsc` with `-w` or
+# `--watch`, `jest` with `--watch` or `--watchAll`, `vitest` whose first word
+# after it is `watch` or `dev`, or with `-w` or `--watch`.
+_hq_watch_at() {
+  local r=${HQ_W[$1]:-} i=$(($1 + 1)) w
+  r=${r##*/}
+  case "$r" in tsc|jest|vitest) ;; *) return 1 ;; esac
+  if [ "$r" = vitest ]; then
+    case "${HQ_W[$i]:-}" in watch|dev) return 0 ;; esac
+  fi
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$i]}
+    i=$((i + 1))
+    case "$r:$w" in
+      tsc:-w|tsc:--watch|tsc:--watch=true) return 0 ;;
+      jest:--watch|jest:--watchAll|jest:--watch=true|jest:--watchAll=true) return 0 ;;
+      vitest:-w|vitest:--watch|vitest:--watch=true) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 # The role of the runner named at index $1 of HQ_W, in HQ_V_ROLE: `serve` for
 # `next dev`, `client` for `playwright test`, else unchanged.
 _hq_role_at() {
@@ -471,7 +494,7 @@ hq_default_match() {
     npm|pnpm|yarn)
       if [ "$b" = pnpm ] && [ "${HQ_W[1]:-}" = exec ]; then
         _hq_sub 2 ""
-        [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI"
+        [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI" && ! _hq_watch_at "$HQ_SUBI"
         return
       fi
       _hq_sub 1 "--prefix -C --dir --filter -F --workspace -w"
@@ -487,10 +510,11 @@ hq_default_match() {
       ;;
     npx)
       _hq_sub 1 "-p --package -c --call"
-      [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI"
+      [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI" && ! _hq_watch_at "$HQ_SUBI"
       return
       ;;
-    jest|vitest|pytest|xcodebuild|tsc) return 0 ;;
+    jest|vitest|tsc) ! _hq_watch_at 0; return ;;
+    pytest|xcodebuild) return 0 ;;
     playwright) [ "${HQ_W[1]:-}" = test ]; return ;;
     next) [ "${HQ_W[1]:-}" = dev ]; return ;;
     python|python3|python3.*|python2|python2.*)
