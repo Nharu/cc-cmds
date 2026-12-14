@@ -1680,14 +1680,19 @@ cc__proc_fingerprint_into() {
   # ONLY THE TOP-LEVEL SHELL LOADS THE TABLE. A question asked inside a `$( )`
   # subshell before the reader's own shell has loaded it would read the whole
   # table and throw it away with the subshell, so every such question paid a
-  # full `ps -A` for one answer. Such a question asks `ps` for its own pid
-  # instead; a subshell forked after the load inherits the table and answers
-  # from it.
+  # full `ps -A` for one answer. The first such question asks `ps` for its own
+  # pid instead; a second one in the same subshell loads the table there, so a
+  # subshell that asks many questions spawns at most one process more than a
+  # load on its first question would. A subshell forked after the load
+  # inherits the table and answers from it.
   local __cc_ps="" __cc_hit=0 IFS=$' \t\n'
   local -a __cc_w=()
-  if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" = 0 ] \
-     && [ "${BASH_SUBSHELL:-0}" = 0 ]; then
-    cc__proc_memo_load
+  if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" = 0 ]; then
+    if [ "${BASH_SUBSHELL:-0}" = 0 ] || [ "${CC__PS_SUBQ:-0}" -gt 0 ]; then
+      cc__proc_memo_load
+    else
+      CC__PS_SUBQ=1
+    fi
   fi
   # The pid is an array index, so a leading zero (read as octal) and a string
   # longer than any pid are left to `ps`, as a malformed argument is.
@@ -1736,6 +1741,7 @@ cc__proc_fingerprint_into() {
 # that sources this file.
 CC__PS_MEMO=0
 CC__PS_LOADED=0
+CC__PS_SUBQ=0
 CC__PS_LST=()
 
 cc_proc_memo_enable() {
