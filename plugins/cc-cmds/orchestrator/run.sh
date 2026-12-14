@@ -82,7 +82,20 @@ fi
 # because two consumers now sit hundreds of lines apart, and a path variable
 # defined after its first use is set to the empty string on that path — which
 # resolves to the filesystem root and fails somewhere else entirely.
-ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+#
+# A source path that is already a clean absolute name — leading `/`, no empty,
+# `.` or `..` component, no trailing slash — of an existing directory is the
+# answer `cd … && pwd` would print, so it is taken as it is and the two forks of
+# the substitution are spent only on every other spelling.
+ORCH_DIR=${BASH_SOURCE[0]}
+case "$ORCH_DIR" in
+  /*/*) ORCH_DIR=${ORCH_DIR%/*} ;;
+  *) ORCH_DIR="" ;;
+esac
+case "$ORCH_DIR" in
+  ""|*//*|*/./*|*/../*|*/.|*/..|*/) ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
+  *) [ -d "$ORCH_DIR" ] || ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
+esac
 
 # The shared liveness predicates, sourced for ONE function here:
 # `cc_proc_fingerprint`. `stage_spawn` used to re-spell the fingerprint capture
@@ -191,9 +204,14 @@ ORCH_LOCALE_SOURCE=""
 # Measured: standalone the driver selected `en_US.UTF-8`; sourced into a harness
 # that had already turned on `pipefail` the same loop selected nothing, and the
 # fallback below quietly covered for it.
+#
+# The whole-line match is a `case` on the list with a newline on each side, so
+# a name is found only as a complete line, as `grep -x` found it, without a
+# pipeline per candidate.
 _locales=$(locale -a 2>/dev/null || printf '')
+_locales=$'\n'"$_locales"$'\n'
 for _loc in en_US.UTF-8 C.UTF-8 en_US.utf8 C.utf8; do
-  if printf '%s\n' "$_locales" | grep -xF "$_loc" >/dev/null; then
+  if case "$_locales" in *$'\n'"$_loc"$'\n'*) true ;; *) false ;; esac; then
     ORCH_UTF8_LOCALE="$_loc"; ORCH_LOCALE_SOURCE="선택"
     break
   fi
@@ -223,7 +241,18 @@ export LC_COLLATE
 # Darwin-vs-non-Darwin branches uniformly across CI legs (positive injection
 # rather than a negative-framed skip). Default = uname -s for normal use.
 # Same spelling convention as the notification helper's seam, deliberately.
-ORCH_HOST_OS="${CC_CMDS_ORCH_HOST_OS:-$(uname -s)}"
+# bash's own `OSTYPE` names the two hosts this driver knows (`darwin…`,
+# `linux…`) with the answer `uname -s` gives for them; any other value asks
+# `uname`.
+if [ -n "${CC_CMDS_ORCH_HOST_OS:-}" ]; then
+  ORCH_HOST_OS=$CC_CMDS_ORCH_HOST_OS
+else
+  case "${OSTYPE:-}" in
+    darwin*) ORCH_HOST_OS=Darwin ;;
+    linux*) ORCH_HOST_OS=Linux ;;
+    *) ORCH_HOST_OS=$(uname -s) ;;
+  esac
+fi
 
 set -euo pipefail
 
@@ -320,7 +349,13 @@ LOG_FILE=""
 log()  { printf '%s [run] %s\n' "$(now_iso)" "$*" >&2; }
 # The gate turns GATE_HALT_REFUSE_CAPTURE on around a content check of an
 # automatic halt answer, so the refusal's own text can go on its ledger row.
+# `WARN_COUNT` counts the warnings this shell printed, so a check can tell
+# whether a stretch of it spoke (`check_manifest` caches only a silent pass).
+# Every read defaults it to 0: a shell that holds `warn` without this
+# assignment (a test seam that clears sourced variables) runs under `set -u`.
+WARN_COUNT=0
 warn() {
+  WARN_COUNT=$(( ${WARN_COUNT:-0} + 1 ))
   printf '%s [run][warn] %s\n' "$(now_iso)" "$*" >&2
   [ "${GATE_HALT_REFUSE_CAPTURE:-0}" != 1 ] || GATE_HALT_REFUSE_WHY="$*"
   return 0
@@ -506,7 +541,14 @@ manifest_snapshot_take() {
   # kept in this process (`rule_setting_load`) knows it is stale.
   MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
   MANIFEST_MEMO_GEN=$(( ${MANIFEST_MEMO_GEN:-0} + 1 ))
+  precache_reset
   [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || return 0
+  # A caller that turned the run directory's cache on gets the memo from it when
+  # the cache was written from these same manifest bytes (`precache_load`).
+  if [ "$PRECACHE_ON" = 1 ] && precache_load; then
+    MANIFEST_MEMO_PATH="$MANIFEST"
+    return 0
+  fi
   MANIFEST_MEMO="
 $(LC_ALL=C awk '
     BEGIN { n_auth = 0; hdr = ""; cur = ""; ina = 0 }
@@ -585,6 +627,227 @@ $(LC_ALL=C awk '
     }
   ' "$MANIFEST" </dev/null)"
   MANIFEST_MEMO_PATH="$MANIFEST"
+}
+
+# ---------------------------------------------------------------------------
+# The run directory's preprocessing cache, `<run-dir>/precache`. The gate turns
+# it on (`PRECACHE_ON=1`); the driver never does, and without it nothing below
+# reads or writes a file.
+#
+# WHAT IT HOLDS. The manifest bytes it was written from, the memo
+# `manifest_snapshot_take` built from those bytes, the plan memo when the call
+# that wrote it had built one, and — when `check_manifest` passed without a
+# warning — the verdict of the checks that read nothing but the manifest and
+# the files `PRECACHE_INPUTS` names, each recorded with the bytes it held.
+#
+# VALID BY BYTES, NEVER BY TIME. Each entry reads the manifest with a builtin
+# and takes the memo only when the bytes equal the cached ones, and the verdict
+# only when every input file still holds its recorded bytes. A change made in
+# the same second, or one that puts the old modification time back, is seen
+# all the same: nothing here asks the filesystem for a time.
+#
+# NOTHING GIT ANSWERS IS CACHED. The current directory's common git directory,
+# a target worktree's existence and its `git rev-parse` are asked on every call
+# in `check_manifest`, outside the cached stretches: the manifest bytes stay
+# the same when the repositories move.
+#
+# THE FIRST LINE IS THE FORMAT AND THE SECOND THIS FILE'S DIRECTORY. A cache
+# whose first two lines are not this code's is ignored and replaced. Records
+# follow as `\x1e<key>\x1f<value>`; a value holding either separator is not
+# written, and a file holding a NUL byte is not read.
+#
+# AT MOST ONE WRITE PER CALL, AND ONLY WHEN THE CACHE GAINS SOMETHING, to a
+# temp file in the same directory renamed over the old one, so a reader sees a
+# whole old cache or a whole new one. A missing or unwritable run directory
+# skips the write and changes no verdict: the call builds what it needs.
+# ---------------------------------------------------------------------------
+PRECACHE_FORMAT='cc-precache 1'
+PRECACHE_ON=0
+# The files under this directory the cached checks read besides the manifest:
+# the runner list of the pre-authorization matcher and the entry plan checker.
+PRECACHE_INPUTS='rules/사전-인가-대조.sh prompts/entry-plan.check.jq'
+
+precache_reset() {
+  PRECACHE_FILE=""; PRECACHE_RID=""; PRECACHE_MBYTES=""; PRECACHE_MOK=0
+  PRECACHE_HIT=0; PRECACHE_PLAN_HIT=0; PRECACHE_VERDICT=0; PRECACHE_VERDICT_NEW=0
+  # The grant's records: `GC_*` as the cache holds them, `GN_*` as this call
+  # read them. `PRECACHE_G_HIT` says the cached ones answer for this grant.
+  PRECACHE_GC_PATH=""; PRECACHE_GC_RUN=""; PRECACHE_GC_BYTES=""
+  PRECACHE_GC_BLOCK=""; PRECACHE_GC_OWNER=""; PRECACHE_G_HIT=0
+  PRECACHE_GN_PATH=""; PRECACHE_GN_RUN=""; PRECACHE_GN_BYTES=""
+  PRECACHE_GN_BLOCK=""; PRECACHE_GN_OWNER=""; PRECACHE_GN_HAVE_OWNER=0; PRECACHE_GN_HAVE_BLOCK=0
+}
+precache_reset
+
+precache_bytes_into() {
+  # precache_bytes_into <out-var> <file> — the file's whole bytes, read with a
+  # builtin. rc 1 when it is not a readable regular file, when the read failed,
+  # or when it holds a NUL byte (`read -d ''` answers 0 when it stops at a NUL
+  # and 1 at the end of the file).
+  local __pcb=""
+  [ -f "$2" ] && [ -r "$2" ] || return 1
+  if { IFS= read -r -d '' __pcb; } 2>/dev/null < "$2"; then return 1; fi
+  [ -n "$__pcb" ] || [ ! -s "$2" ] || return 1
+  printf -v "$1" '%s' "$__pcb"
+}
+
+precache_runid_into() {
+  # precache_runid_into <out-var> <manifest bytes> — the header's `run-id=` read
+  # from the bytes the way the memo reads it: lines 2 to 8 joined by spaces, the
+  # last `[; ]run-id=`, up to the next `;`, trailing white space cut. Empty when
+  # there is none. It only says where the cache is; the memo's own value is
+  # compared before a write.
+  local __pr_rest="$2" __pr_line __pr_hdr="" __pr_i=1 __pr_v=""
+  while [ "$__pr_i" -le 8 ] && [ -n "$__pr_rest" ]; do
+    __pr_line=${__pr_rest%%$'\n'*}
+    case "$__pr_rest" in *$'\n'*) __pr_rest=${__pr_rest#*$'\n'} ;; *) __pr_rest="" ;; esac
+    [ "$__pr_i" -lt 2 ] || __pr_hdr="$__pr_hdr$__pr_line "
+    __pr_i=$((__pr_i + 1))
+  done
+  case "$__pr_hdr" in
+    *[\;\ ]run-id=*)
+      __pr_v=${__pr_hdr##*[; ]run-id=}
+      __pr_v=${__pr_v%%;*}
+      __pr_v="${__pr_v%"${__pr_v##*[![:space:]]}"}" ;;
+  esac
+  printf -v "$1" '%s' "$__pr_v"
+}
+
+precache_load() {
+  # precache_load — fill the memo (and the plan memo, and the verdict flag) from
+  # the run directory's cache when it was written from this manifest's bytes.
+  # rc 1 leaves the memo to the caller; the bytes it read stay in
+  # `PRECACHE_MBYTES` for the write.
+  local c head rs=$'\x1e' us=$'\x1f' rec k v d f fb memo="" plan="" planok="" ver="" \
+    inputs_ok=1 have_m=0 have_memo=0 gp="" gr="" gb="" gk="" go=""
+  precache_bytes_into PRECACHE_MBYTES "$MANIFEST" </dev/null || return 1
+  PRECACHE_MOK=1
+  precache_runid_into PRECACHE_RID "$PRECACHE_MBYTES"
+  [ -n "$PRECACHE_RID" ] || return 1
+  rundir_of_run_id_into d "$PRECACHE_RID" || return 1
+  PRECACHE_FILE="$d/precache"
+  precache_bytes_into c "$PRECACHE_FILE" || return 1
+  head="$PRECACHE_FORMAT"$'\n'"$ORCH_DIR"$'\n'
+  case "$c" in "$head"*) c=${c#"$head"} ;; *) return 1 ;; esac
+  while :; do
+    case "$c" in "$rs"*) c=${c#"$rs"} ;; *) break ;; esac
+    rec=${c%%"$rs"*}; c=${c#"$rec"}
+    k=${rec%%"$us"*}; v=${rec#*"$us"}
+    case "$k" in
+      M) [ "$v" = "$PRECACHE_MBYTES" ] || return 1; have_m=1 ;;
+      MEMO) memo=$v; have_memo=1 ;;
+      PLANOK) planok=$v ;;
+      PLAN) plan=$v ;;
+      V) ver=$v ;;
+      GP) gp=$v ;;
+      GR) gr=$v ;;
+      GB) gb=$v ;;
+      GK) gk=$v ;;
+      GO) go=$v ;;
+      I:*)
+        f=${k#I:}
+        if ! precache_bytes_into fb "$ORCH_DIR/$f" || [ "$fb" != "$v" ]; then inputs_ok=0; fi ;;
+    esac
+  done
+  [ -z "$c" ] && [ "$have_m" = 1 ] && [ "$have_memo" = 1 ] || return 1
+  MANIFEST_MEMO=$memo
+  PRECACHE_HIT=1
+  if [ -n "$planok" ]; then
+    MANIFEST_PLAN_MEMO_FOR="${MANIFEST_MEMO_GEN:-0}:$MANIFEST"
+    MANIFEST_PLAN_MEMO=$plan; MANIFEST_PLAN_MEMO_OK=$planok
+    PRECACHE_PLAN_HIT=1
+  fi
+  if [ "$ver" = 1 ] && [ "$inputs_ok" = 1 ]; then PRECACHE_VERDICT=1; fi
+  PRECACHE_GC_PATH=$gp; PRECACHE_GC_RUN=$gr; PRECACHE_GC_BYTES=$gb
+  PRECACHE_GC_BLOCK=$gk; PRECACHE_GC_OWNER=$go
+  return 0
+}
+
+precache_grant_check() {
+  # precache_grant_check — set `PRECACHE_G_HIT` when the cache holds the grant
+  # at `GRANT`, for this run id, with the bytes the file holds now; otherwise
+  # note those bytes as this call's, for the write. Called by the grant block's
+  # reader before it cuts the block.
+  local gb
+  PRECACHE_G_HIT=0
+  PRECACHE_GN_PATH=""; PRECACHE_GN_RUN=""; PRECACHE_GN_BYTES=""
+  PRECACHE_GN_BLOCK=""; PRECACHE_GN_OWNER=""; PRECACHE_GN_HAVE_OWNER=0; PRECACHE_GN_HAVE_BLOCK=0
+  [ "$PRECACHE_ON" = 1 ] && [ "$PRECACHE_MOK" = 1 ] && [ -n "${GRANT:-}" ] || return 0
+  precache_bytes_into gb "$GRANT" || return 0
+  if [ "$PRECACHE_HIT" = 1 ] && [ -n "$PRECACHE_GC_PATH" ] && [ "$PRECACHE_GC_PATH" = "$GRANT" ] \
+     && [ "$PRECACHE_GC_RUN" = "${RUN_ID:-}" ] && [ "$PRECACHE_GC_BYTES" = "$gb" ]; then
+    PRECACHE_G_HIT=1
+    return 0
+  fi
+  PRECACHE_GN_PATH=$GRANT; PRECACHE_GN_RUN=${RUN_ID:-}; PRECACHE_GN_BYTES=$gb
+}
+
+precache_store() {
+  # precache_store — write what this call built into the run directory's cache
+  # when the cache did not already hold it. Never fails the caller.
+  local d tmp out v f fb now_m rid g="" rs=$'\x1e' us=$'\x1f' plan_cur=0 grant_new=0
+  [ "$PRECACHE_ON" = 1 ] && [ "$PRECACHE_MOK" = 1 ] && [ -n "$PRECACHE_FILE" ] || return 0
+  manifest_memo_on || return 0
+  [ "${MANIFEST_PLAN_MEMO_FOR:-}" != "${MANIFEST_MEMO_GEN:-0}:$MANIFEST" ] || plan_cur=1
+  if [ -n "$PRECACHE_GN_PATH" ] && [ "$PRECACHE_GN_HAVE_BLOCK" = 1 ] \
+     && [ "$PRECACHE_GN_HAVE_OWNER" = 1 ]; then
+    grant_new=1
+  fi
+  if [ "$PRECACHE_HIT" = 1 ] && [ "$PRECACHE_VERDICT_NEW" = 0 ] && [ "$grant_new" = 0 ] \
+     && { [ "$plan_cur" = 0 ] || [ "$PRECACHE_PLAN_HIT" = 1 ]; }; then
+    return 0
+  fi
+  d=${PRECACHE_FILE%/*}
+  [ -d "$d" ] && [ -w "$d" ] || return 0
+  manifest_memo_one_into rid "HF	run-id	"
+  [ "$rid" = "$PRECACHE_RID" ] || return 0
+  # A memo this call built came from a read after the one kept in
+  # `PRECACHE_MBYTES`, so the two are known to match only when the file still
+  # holds those bytes.
+  if [ "$PRECACHE_HIT" = 0 ]; then
+    precache_bytes_into now_m "$MANIFEST" </dev/null && [ "$now_m" = "$PRECACHE_MBYTES" ] || return 0
+  fi
+  out="$PRECACHE_MBYTES$MANIFEST_MEMO"
+  [ "$plan_cur" = 0 ] || out="$out${MANIFEST_PLAN_MEMO:-}"
+  case "$out" in *"$rs"*|*"$us"*) return 0 ;; esac
+  out="$PRECACHE_FORMAT"$'\n'"$ORCH_DIR"$'\n'"${rs}M${us}$PRECACHE_MBYTES${rs}MEMO${us}$MANIFEST_MEMO"
+  if [ "$plan_cur" = 1 ]; then
+    out="$out${rs}PLANOK${us}${MANIFEST_PLAN_MEMO_OK:-0}${rs}PLAN${us}${MANIFEST_PLAN_MEMO:-}"
+  fi
+  if [ "$PRECACHE_VERDICT_NEW" = 1 ] || [ "$PRECACHE_VERDICT" = 1 ]; then
+    v="${rs}V${us}1"
+    for f in $PRECACHE_INPUTS; do
+      if precache_bytes_into fb "$ORCH_DIR/$f"; then
+        case "$fb" in *"$rs"*|*"$us"*) v=""; break ;; esac
+        v="$v${rs}I:$f${us}$fb"
+      else
+        v=""; break
+      fi
+    done
+    out="$out$v"
+  fi
+  # The grant's records: the cached ones carried over when they answered this
+  # call, or the ones this call read when the grant still holds those bytes.
+  if [ "$PRECACHE_G_HIT" = 1 ]; then
+    g="${rs}GP${us}$PRECACHE_GC_PATH${rs}GR${us}$PRECACHE_GC_RUN${rs}GB${us}$PRECACHE_GC_BYTES"
+    g="$g${rs}GK${us}$PRECACHE_GC_BLOCK${rs}GO${us}$PRECACHE_GC_OWNER"
+  elif [ "$grant_new" = 1 ] && precache_bytes_into fb "$PRECACHE_GN_PATH" \
+       && [ "$fb" = "$PRECACHE_GN_BYTES" ]; then
+    case "$PRECACHE_GN_PATH$PRECACHE_GN_RUN$PRECACHE_GN_BYTES$PRECACHE_GN_BLOCK$PRECACHE_GN_OWNER" in
+      *"$rs"*|*"$us"*) ;;
+      *)
+        g="${rs}GP${us}$PRECACHE_GN_PATH${rs}GR${us}$PRECACHE_GN_RUN${rs}GB${us}$PRECACHE_GN_BYTES"
+        g="$g${rs}GK${us}$PRECACHE_GN_BLOCK${rs}GO${us}$PRECACHE_GN_OWNER" ;;
+    esac
+  fi
+  out="$out$g"
+  tmp="$PRECACHE_FILE.tmp.$$"
+  if printf '%s' "$out" 2>/dev/null > "$tmp"; then
+    mv -f "$tmp" "$PRECACHE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || :
+  else
+    rm -f "$tmp" 2>/dev/null || :
+  fi
+  return 0
 }
 
 manifest_memo_on() {
@@ -1989,14 +2252,12 @@ manifest_target_row_raw_into() {
 }
 
 target_aliases() {
+  # With the memo on, the aliases come from `target_aliases_into`, one per
+  # line, with builtins only.
   if manifest_memo_on; then
-    local row
-    while IFS= read -r row; do
-      [ -n "$row" ] || continue
-      manifest_row_fields "$row" '별칭' 1
-    done <<EOF
-$(manifest_targets)
-EOF
+    local __ta_v
+    target_aliases_into __ta_v
+    [ -z "$__ta_v" ] || printf '%s\n' "$__ta_v"
     return 0
   fi
   manifest_targets | tr '|' '\n' | sed -n 's/^ *별칭=//p' | sed 's/[[:space:]]*$//'
@@ -2015,6 +2276,30 @@ manifest_allowed_common_dirs() {
   [ -z "$dirs" ] || printf '%s\n' "$dirs"
 }
 
+# dir_common_git_into <out-var> <dir> — the absolute common git directory of
+# the repository <dir> is in, empty when it is in none: `git rev-parse` run in
+# <dir> once per process, current directory and <dir>. The manifest check, the
+# allowed-directory list, the path derivation and the target root all ask it
+# of the same few directories within one call, and the answer is the
+# repository's, which that call does not move. A new process asks git again.
+# The memo holds one `<newline><cwd>|<dir><tab><answer><newline>` entry per
+# directory; a key or answer holding a tab or newline is not kept.
+DIR_COMMON_GIT_MEMO=""
+dir_common_git_into() {
+  local __dcg_k="$PWD|$2" __dcg_r
+  case "$DIR_COMMON_GIT_MEMO" in
+    *$'\n'"$__dcg_k"$'\t'*)
+      __dcg_r=${DIR_COMMON_GIT_MEMO#*$'\n'"$__dcg_k"$'\t'}
+      printf -v "$1" '%s' "${__dcg_r%%$'\n'*}"; return 0 ;;
+  esac
+  __dcg_r=$( { cd "$2" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+  case "$__dcg_k$__dcg_r" in
+    *$'\n'*|*$'\t'*) ;;
+    *) DIR_COMMON_GIT_MEMO="$DIR_COMMON_GIT_MEMO"$'\n'"$__dcg_k"$'\t'"$__dcg_r"$'\n' ;;
+  esac
+  printf -v "$1" '%s' "$__dcg_r"
+}
+
 # manifest_allowed_common_dirs_into <out-var> — the same list, newline-joined
 # with no trailing newline, assigned to <out-var>. Repeats are dropped in the
 # shell; only the origin-worktree's `git rev-parse` runs as a process.
@@ -2024,7 +2309,7 @@ manifest_allowed_common_dirs_into() {
 '
   manifest_hdr_field_into __acd_ow 'origin-worktree'
   if [ -n "$__acd_ow" ]; then
-    __acd_ow_cg=$( { cd "$__acd_ow" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+    dir_common_git_into __acd_ow_cg "$__acd_ow"
     [ -z "$__acd_ow_cg" ] || __acd_all="$__acd_ow_cg$__acd_nl"
   fi
   target_aliases_into __acd_as
@@ -2425,7 +2710,7 @@ warn_once() {
   # through to speaking: dying on this path would let a warning kill the run, and
   # the suppression directory is only a deduplication.
   d=""
-  d="$(rundir_of_run_id "${RUN_ID:-}")/warn-once" || d=""
+  if rundir_of_run_id_into d "${RUN_ID:-}"; then d="$d/warn-once"; else d=""; fi
   if [ -n "$d" ] && [ -n "${RUN_ID:-}" ] && mkdir -p "$d" 2>/dev/null; then
     mkdir "$d/$slug" 2>/dev/null || return 0
   fi
@@ -2576,7 +2861,7 @@ check_manifest() {
   # in. A directory of an undeclared repository, or one outside any git
   # repository, still fails, which is the case the check was written for.
   local ow_cg cur_cg
-  ow_cg=$( { cd "$ow" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+  dir_common_git_into ow_cg "$ow"
   if [ -n "$ow" ] && [ -z "$ow_cg" ]; then
     die "매니페스트 origin-worktree= 가 git 저장소가 아닙니다: $ow"
   fi
@@ -2631,6 +2916,19 @@ $cur_cg
       || die "대상 '$a' 의 절단점 토큰이 어휘에 없습니다"
   done
 
+  # THE CACHED STRETCHES. From here on, the stretches between a `pc_run` test
+  # and its `fi` read nothing but the manifest bytes and the files
+  # `PRECACHE_INPUTS` names. They are skipped when the run directory's cache
+  # holds a verdict for those same bytes (`precache_load`); otherwise they run,
+  # and a pass in which none of them printed a warning is offered to the cache.
+  # The git checks above and the stretches outside them run on every call. The
+  # stretches are not indented under their test so that each check keeps the
+  # place it always had.
+  local pc_run=1 pc_quiet=1 pc_w0 pc_ap_who
+  [ "$PRECACHE_VERDICT" != 1 ] || pc_run=0
+  manifest_field_into pc_ap_who '요소' '적용 주체'
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 5·6 — the two digests that are computed, recorded, AND compared. Without
   # this the fields ship in the state the binding-surface digest was in.
   local tm_have tm_want
@@ -2695,12 +2993,16 @@ $cur_cg
   # person froze a meaning, and running another reading instead would apply on
   # a code they said meant something else.
   apply_code_row_check
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 9 (cont.) — the kickoff's apply check. A pipeline apply freezes only with
   # one passing `적용 점검` row bound to the present command and probe bytes.
   # The caller tests `적용 주체` from the value read above, so a manifest whose
   # apply is not the pipeline's starts no process for this check at any gate
-  # entry.
-  [ "$ap_who" != "파이프라인" ] || apply_check_row_check
+  # entry. It reads files beyond the manifest, so it runs on every call.
+  [ "$pc_ap_who" != "파이프라인" ] || apply_check_row_check
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 9 (cont.) — the `라벨 인정` rows' shape. A row the gate cannot match exactly
   # would acknowledge nothing, or the wrong check, so it is refused at kickoff.
   label_ack_row_check
@@ -2801,6 +3103,8 @@ EOF
   if [ "$rc_any_none" = "1" ] && [ "$ap_who" = "파이프라인" ]; then
     die "적용 주체가 파이프라인인데 리뷰 정책 상한이 「리뷰없음」인 대상이 있습니다 — 그 조합은 끌 수 없는 룰에 막혀 적용을 수행할 수 없고 런이 종단하지 못합니다"
   fi
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
 
   # 13 — `## 룰 설정` keys naming rules that cannot be turned off.
   #
@@ -2863,6 +3167,8 @@ EOF
     done
   fi
 
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 14 — `dev 식별자` on the target rows.
   #
   # HARD STOP ON A MALFORMED ELEMENT, and the direction is what makes it one: a
@@ -3308,6 +3614,8 @@ EOF
     [ "$impl_free" -le 1 ] \
       || die "설계 문서 없는 계획에 입양 행이 있는데 입양 행 없는 구현 단계가 ${impl_free}개입니다 — 많아야 하나입니다"
   fi
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 17d — `강제 표면 승인` rows. Each is a person's approval, taken at kickoff,
   # of one enforcement-surface path's bytes on an adopted branch: the
   # merge-time provenance check lets the path through when the branch and the
@@ -3316,9 +3624,12 @@ EOF
   # newline or other control character and no leading or trailing space — the
   # gate refuses to approve such a path, and the ledger writer would rewrite
   # its `|`), the class the classifier gives the path now, one row per
-  # (segment, path), and an adoption row of the same segment and branch.
+  # (segment, path), and an adoption row of the same segment and branch. The
+  # classifier is a program outside the manifest, so this runs on every call,
+  # and a manifest that carries such a row offers no verdict to the cache.
   local sa_rows sa_row sa_seg sa_br sa_p sa_cls sa_keys=$'\n' sa_paths=() sa_out sa_rc=0
-  sa_rows=$(manifest_surface_approval_rows)
+  manifest_rows_into sa_rows SA manifest_surface_approval_rows
+  [ -z "$sa_rows" ] || pc_quiet=0
   if [ -n "$sa_rows" ]; then
     while IFS= read -r sa_row; do
       [ -n "$sa_row" ] || continue
@@ -3352,6 +3663,8 @@ EOF
         || die "「강제 표면 승인」 행의 분류 ${sa_cls} 가 경로 ${sa_p} 의 지금 분류기 판정과 다릅니다: $sa_row"
     done <<<"$sa_rows"
   fi
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 17c — the four reviewer rows. `리뷰 PR` names one pull request a reviewer
   # run reviews, on a declared target whose remote slug is the pull request's
   # repository; the row's segment ids are `P1`, `P2`, … in row order. The other
@@ -3554,6 +3867,11 @@ EOF
   if [ "$(manifest_design_path)" = "solo-audit" ] \
      && [ -n "$(manifest_design_roster_rows_anywhere)" ]; then
     die "solo-audit 계획에 「설계 로스터」 행이 있습니다 — 로스터는 토론 경로(discuss-audit)에서만 승인합니다"
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
+  # Every cached stretch ran and none of them spoke: the verdict is offered to
+  # the cache (`precache_store` writes it when the gate turned the cache on).
+  [ "$pc_quiet" != 1 ] || PRECACHE_VERDICT_NEW=1
   fi
 
   local t_count
@@ -3841,7 +4159,7 @@ rule_setting_load() {
   if manifest_memo_on; then for="memo:${MANIFEST_MEMO_GEN:-0}:$MANIFEST"; else for=""; fi
   if [ -n "$for" ] && [ "$for" = "$RULE_SETTING_FOR" ]; then return 0; fi
   if manifest_memo_on; then
-    raw=$(manifest_memo_all "F	룰 설정	")
+    manifest_memo_all_into raw "F	룰 설정	"
   else
     raw=$(awk '
       $0 == "## 룰 설정" { inb=1; next }
@@ -4005,13 +4323,34 @@ check_local_only_cutpoints() {
 # Manifest-derived paths. `BASE` from the declared worktree, everything else
 # from the run id — which is what closes the aliasing of two runs of one
 # document onto one ledger, one report, one worktree path and one session uuid.
+run_dirname_into() {
+  # run_dirname_into <out-var> <path> — what `dirname <path>` prints, without
+  # its newline, read with parameter expansion: trailing slashes are dropped,
+  # then the last component and the slashes before it; a path with no slash
+  # left gives `.`, and one that runs out of characters gives `/`.
+  local __rdn_p="$2"
+  if [ -z "$__rdn_p" ]; then printf -v "$1" '%s' '.'; return 0; fi
+  while [ "${__rdn_p%/}" != "$__rdn_p" ] && [ -n "${__rdn_p%/}" ]; do __rdn_p="${__rdn_p%/}"; done
+  if [ "$__rdn_p" = "/" ]; then printf -v "$1" '%s' '/'; return 0; fi
+  case "$__rdn_p" in
+    */*) ;;
+    *) printf -v "$1" '%s' '.'; return 0 ;;
+  esac
+  __rdn_p="${__rdn_p%/*}"
+  while [ "${__rdn_p%/}" != "$__rdn_p" ] && [ -n "${__rdn_p%/}" ]; do __rdn_p="${__rdn_p%/}"; done
+  [ -n "$__rdn_p" ] || __rdn_p=/
+  printf -v "$1" '%s' "$__rdn_p"
+}
+
 derive_paths_from_manifest() {
-  BASE=$(manifest_hdr_field 'origin-worktree')
+  local _dp_cg _dp_d
+  manifest_hdr_field_into BASE 'origin-worktree'
   [ -n "$BASE" ] || BASE=$(git rev-parse --show-toplevel)
-  BASE=$(dirname "$(cd "$BASE" && git rev-parse --path-format=absolute --git-common-dir)")
+  dir_common_git_into _dp_cg "$BASE"
+  run_dirname_into BASE "$_dp_cg"
   GRANT="$BASE/docs/pipeline-grant/$RUN_ID.md"
   LEDGER="$BASE/docs/pipeline-run/$RUN_ID.md"
-  DOC=$(manifest_field '요소' '설계 문서')
+  manifest_field_into DOC '요소' '설계 문서'
   # The document key has TWO branches and only one of them is repo-relative.
   # The shared contract defines it as the path relative to the document's own
   # repository root when one contains it, and otherwise as the ABSOLUTE path
@@ -4036,14 +4375,15 @@ derive_paths_from_manifest() {
   # before the document does, in the same order the file checks are tried, so a
   # key that resolves nowhere still ends on the fallback.
   case "$DOC" in ''|'(없음)') DOC=""; DOC_KEY="$ANCHOR_KEY"; DOC_DIR="$BASE" ;;
-    *) DOC_KEY=$(manifest_field '요소' '설계 문서')
+    *) DOC_KEY=$DOC
+       run_dirname_into _dp_d "$DOC"
        if [ -f "$BASE/$DOC" ]; then DOC="$BASE/$DOC"
        elif [ -f "/$DOC" ];   then DOC="/$DOC"
-       elif [ -d "$BASE/$(dirname "$DOC")" ]; then DOC="$BASE/$DOC"
-       elif [ -d "/$(dirname "$DOC")" ];       then DOC="/$DOC"
+       elif [ -d "$BASE/$_dp_d" ]; then DOC="$BASE/$DOC"
+       elif [ -d "/$_dp_d" ];       then DOC="/$DOC"
        else DOC="$BASE/$DOC"
        fi
-       DOC_DIR=$(dirname "$DOC") ;;
+       run_dirname_into DOC_DIR "$DOC" ;;
   esac
   # The document's OWN base, by the same rule the shared contract uses to place
   # a sidecar: its repository's main worktree root when a root contains it, and
@@ -4058,7 +4398,9 @@ derive_paths_from_manifest() {
     DOC_BASE="$DOC_DIR"
     if [ -n "$_droot" ]; then
       case "$DOC" in
-        "$_droot"/*) DOC_BASE=$(dirname "$(cd "$_droot" && git rev-parse --path-format=absolute --git-common-dir)") ;;
+        "$_droot"/*)
+          _dp_cg=$(cd "$_droot" && git rev-parse --path-format=absolute --git-common-dir) || _dp_cg=""
+          run_dirname_into DOC_BASE "$_dp_cg" ;;
       esac
     fi
   fi
@@ -4069,7 +4411,7 @@ derive_paths_from_manifest() {
   # read then, and its predicate refuses rather than globbing a bare directory.
   case "$DOC_KEY" in
     ''|'(없음)') DOC_SLUG="" ;;
-    *)           DOC_SLUG=$(printf '%s' "${DOC_KEY%.md}" | tr '/' '-') ;;
+    *)           DOC_SLUG=${DOC_KEY%.md}; DOC_SLUG=${DOC_SLUG//\//-} ;;
   esac
 }
 
@@ -5402,6 +5744,24 @@ grant_owner_doc_into() {
   # its last `owner-doc=` up to the next `;`, trailing whitespace cut. A line
   # holding a byte outside ASCII, or a grant that is not a file, goes through
   # the `sed` form, whose `.` does not match an invalid byte.
+  #
+  # The gate's run directory cache answers when it holds this grant's bytes
+  # (`precache_grant_check`, run by the gate before this), and is handed the
+  # value this call reads otherwise.
+  local __godc_v=''
+  if [ "${PRECACHE_G_HIT:-0}" = 1 ] && [ "$PRECACHE_GC_PATH" = "$GRANT" ]; then
+    printf -v "$1" '%s' "$PRECACHE_GC_OWNER"; return 0
+  fi
+  grant_owner_doc_read_into __godc_v
+  if [ -n "${PRECACHE_GN_PATH:-}" ] && [ "$PRECACHE_GN_PATH" = "$GRANT" ]; then
+    PRECACHE_GN_OWNER=$__godc_v; PRECACHE_GN_HAVE_OWNER=1
+  fi
+  printf -v "$1" '%s' "$__godc_v"
+}
+
+grant_owner_doc_read_into() {
+  # grant_owner_doc_read_into <out-var> — `grant_owner_doc_into` read from the
+  # grant file itself.
   local __god_l='' __god_v=''
   if [ ! -f "$GRANT" ]; then printf -v "$1" '%s' "$(grant_owner_doc)"; return 0; fi
   { IFS= read -r __god_l; __god_l=''; IFS= read -r __god_l; } < "$GRANT"
@@ -5634,7 +5994,7 @@ ledger_scope_resolve() {
   #          given for them.
   if [ -f "$LEDGER" ] && grep -qE '^## 실행 ' "$LEDGER" 2>/dev/null; then
     LEDGER_SCOPE=블록
-  elif [ "$(basename "$LEDGER")" = "$RUN_ID.md" ]; then
+  elif [ "${LEDGER##*/}" = "$RUN_ID.md" ]; then
     LEDGER_SCOPE=파일
   elif [ -f "$LEDGER" ] && grep -qF -- '- `segment`' "$LEDGER" 2>/dev/null; then
     LEDGER_SCOPE=불명
@@ -5928,6 +6288,42 @@ run_chain_tip() {
   printf '%s\n' "${__rct_h%% *}"
 }
 
+RUN_LEDGER_GEN_SEQ=0
+run_ledger_gen_bump() {
+  # run_ledger_gen_bump [<salt>] — after a row append, write a new value into
+  # `<run dir>/ledger-gen`, the token a gate read zone compares to decide that
+  # the rows it holds are still the ledger's. Every chained row writer calls
+  # it once its append has returned, whatever the append's status: a token that
+  # moves without a row costs a zone one re-read, a row without a moved token
+  # would leave the zone answering an older ledger. The value joins the
+  # process id, the shell's clock, a random number, a per-process counter and
+  # the caller's salt, and ends in `!`, so a reader that meets a half-written
+  # file sees no `!` and does not trust it. Builtins only: no process is
+  # started. A run directory that is unset or absent has no zone to tell.
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 0
+  RUN_LEDGER_GEN_SEQ=$((RUN_LEDGER_GEN_SEQ + 1))
+  { printf '%s.%s.%s.%s.%s!\n' "$$" "$SECONDS" "$RANDOM" "$RUN_LEDGER_GEN_SEQ" "${1:-}" \
+      > "$RUN_DIR/ledger-gen"; } 2>/dev/null || :
+  return 0
+}
+
+run_ledger_gen_read_into() {
+  # run_ledger_gen_read_into <out-var> — the token `run_ledger_gen_bump` last
+  # wrote, read with the builtin `read`. A missing file reads as `none!`, the
+  # state before the run's first append. Returns 1 when the file holds no
+  # complete token (no trailing `!`): a reader must then treat what it holds as
+  # stale.
+  local __rlg_v=''
+  if [ -e "$RUN_DIR/ledger-gen" ]; then
+    { IFS= read -r __rlg_v || :; } 2>/dev/null < "$RUN_DIR/ledger-gen" || __rlg_v=''
+  else
+    __rlg_v='none!'
+  fi
+  printf -v "$1" '%s' "$__rlg_v"
+  case "$__rlg_v" in *'!') return 0 ;; esac
+  return 1
+}
+
 run_chained_append() {
   # run_chained_append <body> — append `<body> | prev=<tip>`, the tip read
   # INSIDE the ledger lock. Returns the append's status and never dies: the two
@@ -5972,6 +6368,7 @@ run_chained_append() {
       printf '%s' "$prev" > "$pout" || rc=$?
     fi
   fi
+  run_ledger_gen_bump "${#body}"
   return "$rc"
 }
 
@@ -6821,11 +7218,20 @@ rundir_of_run_id() {
   # would refuse those along with the attack. Rejecting `/`, `.` and `..` is
   # complete against escape on its own terms: `/` is the only component separator,
   # so an id without one names exactly one entry under the run root.
-  case "$1" in
+  local __rd
+  rundir_of_run_id_into __rd "$1" || return 2
+  printf '%s' "$__rd"
+}
+
+rundir_of_run_id_into() {
+  # rundir_of_run_id_into <out-var> <run-id> — `rundir_of_run_id`, assigned to
+  # <out-var> with builtins only; rc 2 and <out-var> untouched when the id is not
+  # a single directory name. This is where the formula is spelled.
+  case "$2" in
     ''|.|..) return 2 ;;
     */*) return 2 ;;
   esac
-  printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$1"
+  printf -v "$1" '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2"
 }
 
 run_urgent_source() {
@@ -6854,6 +7260,11 @@ run_urgent_mark() {
   # the first writer's. A failure is a warning, never a stop.
   local src tmp
   [ -n "${MANIFEST:-}" ] && [ -n "${RUN_DIR:-}" ] || return 0
+  # A memo with no `급한 런` row answers "not urgent" without the pipeline.
+  if manifest_memo_on; then
+    manifest_memo_all_into src "UR	"
+    [ -n "$src" ] || return 0
+  fi
   src=$(manifest_urgent_source 2>/dev/null) || src=""
   [ -n "$src" ] || return 0
   [ -e "$RUN_DIR/urgent" ] || [ -L "$RUN_DIR/urgent" ] && return 0
@@ -6866,7 +7277,7 @@ run_urgent_mark() {
 }
 
 rundir_init() {
-  RUN_DIR=$(rundir_of_run_id "$RUN_ID") \
+  rundir_of_run_id_into RUN_DIR "$RUN_ID" \
     || die "런 id 에 경로 성분이 있습니다 — 런 디렉터리 이름은 한 칸이어야 합니다: $RUN_ID"
   # `digest/` IS A QUARANTINE, not a tidier layout. The gate's `--emit-digest`
   # write is graded by nothing, guarded by nothing and recorded in no ledger
@@ -6891,13 +7302,16 @@ rundir_init() {
   # `halt/shift/` holds the halt records the gate writes for a routing shift
   # that stops one segment; the gate refuses to write one anywhere but a real
   # directory at that place, so the driver makes it with the rest.
-  mkdir -p "$RUN_DIR/halt" "$RUN_DIR/halt/shift" "$RUN_DIR/log" "$RUN_DIR/digest" "$RUN_DIR/shared"
+  # A run directory that already holds all five is left as it is without a fork.
+  [ -d "$RUN_DIR/halt/shift" ] && [ -d "$RUN_DIR/log" ] && [ -d "$RUN_DIR/digest" ] \
+    && [ -d "$RUN_DIR/shared" ] \
+    || mkdir -p "$RUN_DIR/halt" "$RUN_DIR/halt/shift" "$RUN_DIR/log" "$RUN_DIR/digest" "$RUN_DIR/shared"
   # The urgency marker the router reads, from the manifest's `급한 런` row, on
   # every entry and only when absent.
   run_urgent_mark
   LOG_FILE="$RUN_DIR/log/driver.log"
   spawn_drop_dead_waiters
-  printf '%s\n' "$(now_epoch)" > "$RUN_DIR/started-at"
+  date -u +%s > "$RUN_DIR/started-at"
   # The lane this run opened in, and the orchestrator directory it actually
   # loaded. `config-dir` is tier 2 of `resolve_account`, and it is written HERE
   # — before any stage exists, so the tiers below it decide the value exactly
@@ -7138,8 +7552,17 @@ run_routed() {
   # ask the build switch asks this instead; a run with no record is unrouted.
   local rec=""
   [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/routing-guard" ] || return 1
-  rec=$( { head -1 "$RUN_DIR/routing-guard" 2>/dev/null || true; } | tr -d '[:space:]')
+  run_record_flag_into rec "$RUN_DIR/routing-guard"
   [ "$rec" = "1" ]
+}
+
+run_record_flag_into() {
+  # run_record_flag_into <out-var> <file> — the file's first line with every
+  # whitespace character removed, empty when it cannot be read: what
+  # `head -1 <file> | tr -d '[:space:]'` prints, read with the builtin.
+  local __rrf_l=''
+  { IFS= read -r __rrf_l || :; } 2>/dev/null < "$2" || __rrf_l=''
+  printf -v "$1" '%s' "${__rrf_l//[[:space:]]/}"
 }
 
 run_ci_layer() {
@@ -7149,7 +7572,7 @@ run_ci_layer() {
   local rec=""
   run_routed && return 0
   [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/ci-layer" ] && [ ! -e "$RUN_DIR/fixed-graph" ] || return 1
-  rec=$( { head -1 "$RUN_DIR/ci-layer" 2>/dev/null || true; } | tr -d '[:space:]')
+  run_record_flag_into rec "$RUN_DIR/ci-layer"
   [ "$rec" = "1" ]
 }
 
@@ -7817,13 +8240,16 @@ lane_record_read() {
   # 한 함수인 이유는 두 단이 **같은** 처리를 받아야 하기 때문이다. 나란한 두 블록은
   # 한쪽만 고쳐도 통과하고, 그때 아래 주석의 진술은 절반만 참인 채로 남는다.
   #
-  # `[ -r ]` 검사와 `sed` 종료 상태 검사는 서로의 중복 커버다 — 실측으로 확인했다:
-  # 어느 한쪽을 지워도 거부는 그대로 나고 거부 사유 문면만 바뀐다. 둘 다 두는 이유는
-  # 두 실패가 같은 것이 아니기 때문이다. 「열 수 없다」는 권한이고 「읽다 실패했다」는
-  # 그 밖의 모든 것이며, 무인 런의 아침 감사에서 그 둘은 다른 행동을 부른다.
-  # `sed` 의 종료 상태는 `rc=$?` 로 따로 받지 않고 `|| rc=$?` 로 받는다. 이 파일은
-  # `set -e` 아래 돌므로 실패한 대입은 다음 줄이 실행되기 전에 셸을 끝내고, 그러면
-  # 이 함수가 존재하는 이유인 「읽기 실패」 분기가 도달 불가가 된다.
+  # `[ -r ]` 검사와 첫 줄 읽기의 종료 상태 검사는 서로의 중복 커버다 — 어느 한쪽을
+  # 지워도 거부는 그대로 나고 거부 사유 문면만 바뀐다. 둘 다 두는 이유는 두 실패가
+  # 같은 것이 아니기 때문이다. 「열 수 없다」는 권한이고 「읽다 실패했다」는 그 밖의
+  # 모든 것이며, 무인 런의 아침 감사에서 그 둘은 다른 행동을 부른다.
+  # 첫 줄은 내장 `read` 로 읽는다. 개행 없이 끝나는 마지막 줄도 `read` 가 값을 채운 뒤
+  # rc 1 을 내므로, 값이 있거나 파일이 비어 있으면 읽기 성공으로 본다. 그 밖의 rc 1 과
+  # 리다이렉션 실패는 「읽기 실패」다. 종료 상태는 `rc=$?` 로 따로 받지 않고
+  # `|| rc=$?` 로 받는다. 이 파일은 `set -e` 아래 돌므로 실패한 명령은 다음 줄이
+  # 실행되기 전에 셸을 끝내고, 그러면 이 함수가 존재하는 이유인 「읽기 실패」 분기가
+  # 도달 불가가 된다.
   local f="$1" src="$2" harm="$3" v rc
   LANE_RECORD=""
   [ -f "$f" ] || return 2
@@ -7832,7 +8258,8 @@ lane_record_read() {
     return 1
   fi
   rc=0
-  v=$(sed -n '1p' "$f" 2>/dev/null) || rc=$?
+  v=''
+  { IFS= read -r v || [ -n "$v" ] || [ ! -s "$f" ]; } 2>/dev/null < "$f" || rc=$?
   if [ "$rc" != "0" ]; then
     warn "$src 를 읽는 중 실패했습니다(rc=$rc): $f — 폴백하지 않고 정지합니다(폴백하면 $harm)"
     return 1
@@ -9208,20 +9635,32 @@ home_alias() {
 }
 
 alias_root() {
-  local a="$1" wt cg
-  { [ -z "$MANIFEST" ] || [ "$a" = "." ]; } && { main_root; return 0; }
-  target_field_into wt "$a" '메인 워크트리'
-  [ -n "$wt" ] || return 1
+  local r
+  alias_root_into r "$1" || return 1
+  printf '%s\n' "$r"
+}
+
+alias_root_into() {
+  # alias_root_into <out-var> <alias> — what `alias_root` prints, without its
+  # newline, assigned to <out-var>; rc 1 when the target row names no main
+  # worktree. The common git directory comes from `dir_common_git_into`, so a
+  # root asked again within one process asks git once.
+  local __ari_wt __ari_cg
+  if [ -z "$MANIFEST" ] || [ "$2" = "." ]; then
+    printf -v "$1" '%s' "$(main_root)"; return 0
+  fi
+  target_field_into __ari_wt "$2" '메인 워크트리'
+  [ -n "$__ari_wt" ] || return 1
   # `dirname` by parameter expansion, with its answers kept: `.` for an empty
   # value (a worktree git could not read) or one without a slash, `/` for a
   # directory right under the root. The gate resolves a root several times on
   # every act, and the external `dirname` was one process each time.
-  cg=$(cd "$wt" && git rev-parse --path-format=absolute --git-common-dir) || cg=''
-  case "$cg" in
-    */*) cg=${cg%/*}; [ -n "$cg" ] || cg=/ ;;
-    *) cg=. ;;
+  dir_common_git_into __ari_cg "$__ari_wt"
+  case "$__ari_cg" in
+    */*) __ari_cg=${__ari_cg%/*}; [ -n "$__ari_cg" ] || __ari_cg=/ ;;
+    *) __ari_cg=. ;;
   esac
-  printf '%s\n' "$cg"
+  printf -v "$1" '%s' "$__ari_cg"
 }
 
 # The `-R` argument. Deriving it from the origin URL is the fallback, not the
@@ -15218,11 +15657,14 @@ BASE_BRANCH=""
 # over the answer, so a reader never sees half a line.
 target_has_origin() {
   local al="${1:-$(home_alias)}" root f v tmp
-  root=$(alias_root "$al" 2>/dev/null) || return 0
+  alias_root_into root "$al" 2>/dev/null || return 0
   [ -n "$root" ] || return 0
   f="${RUN_DIR:-}/target-origin.$al"
   if [ -n "${RUN_DIR:-}" ] && [ -f "$f" ]; then
-    v=$(cat "$f" 2>/dev/null) || v=''
+    # The whole file, read with the builtin; `read` reports end of file with
+    # rc 1 after it has filled `v`.
+    v=''
+    { IFS= read -r -d '' v; } 2>/dev/null < "$f" || :
     if [ "${v%%$'\t'*}" = "$root" ]; then
       case "${v#*$'\t'}" in
         있음) return 0 ;;
