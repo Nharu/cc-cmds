@@ -59746,7 +59746,7 @@ gate_clause_exec_detached_run() {
   GATE_ZONE_ON=0
   # This shell's own pid, the way the attached executor takes it.
   owner=$(exec sh -c 'echo $PPID')
-  dl=$(gate_deadline_epoch)
+  gate_deadline_epoch_into dl
   cap=$lim
   [ -z "$dl" ] || cap=$(( dl - 300 - $(date +%s) ))
   gate_clause_exec_hostq_opts
@@ -78883,22 +78883,32 @@ gate_deadline_epoch() {
   # gate_deadline_epoch — the manifest's `벽시계 마감` as epoch seconds, or
   # nothing when it is absent or does not read. The stamp's first 19
   # characters are converted as UTC and its `±HH:MM` offset is taken off.
-  local dl ep off h m s
+  local __gde
+  gate_deadline_epoch_into __gde
+  printf '%s' "$__gde"
+}
+
+gate_deadline_epoch_into() {
+  # gate_deadline_epoch_into <var> — `gate_deadline_epoch`, set into <var>
+  # (empty when there is no deadline that reads), with the field read and the
+  # stamp cut by expansions rather than `cut` and `printf` pipes, so the detached
+  # clause runner, which reads it once per execution, forks for none of it.
+  local __dl __ep __off __s
+  printf -v "$1" '%s' ""
   [ -n "${MANIFEST:-}" ] || return 0
-  dl=$(manifest_field '인가' '벽시계 마감')
-  case "$dl" in ''|없음|'(없음)') return 0 ;; esac
-  ep=$(cc_iso_to_epoch "$(printf '%s' "$dl" | cut -c1-19)Z")
-  case "$ep" in ''|*[!0-9]*) return 0 ;; esac
-  off=$(printf '%s' "$dl" | cut -c20-)
-  case "$off" in
-    Z|'') s=0 ;;
+  manifest_field_into __dl '인가' '벽시계 마감'
+  case "$__dl" in ''|없음|'(없음)') return 0 ;; esac
+  cc_iso_to_epoch_into __ep "${__dl:0:19}Z"
+  case "$__ep" in ''|*[!0-9]*) return 0 ;; esac
+  __off="${__dl:19}"
+  case "$__off" in
+    Z|'') __s=0 ;;
     [+-][0-9][0-9]:[0-9][0-9])
-      h=$(printf '%s' "$off" | cut -c2-3); m=$(printf '%s' "$off" | cut -c5-6)
-      s=$(( (10#$h * 3600) + (10#$m * 60) ))
-      case "$off" in +*) s=$((0 - s)) ;; esac ;;
+      __s=$(( (10#${__off:1:2} * 3600) + (10#${__off:4:2} * 60) ))
+      case "$__off" in +*) __s=$((0 - __s)) ;; esac ;;
     *) return 0 ;;
   esac
-  printf '%s' "$((ep + s))"
+  printf -v "$1" '%s' "$((__ep + __s))"
 }
 
 gate_relay_defer_clock() {
