@@ -351,9 +351,11 @@ log()  { printf '%s [run] %s\n' "$(now_iso)" "$*" >&2; }
 # automatic halt answer, so the refusal's own text can go on its ledger row.
 # `WARN_COUNT` counts the warnings this shell printed, so a check can tell
 # whether a stretch of it spoke (`check_manifest` caches only a silent pass).
+# Every read defaults it to 0: a shell that holds `warn` without this
+# assignment (a test seam that clears sourced variables) runs under `set -u`.
 WARN_COUNT=0
 warn() {
-  WARN_COUNT=$((WARN_COUNT + 1))
+  WARN_COUNT=$(( ${WARN_COUNT:-0} + 1 ))
   printf '%s [run][warn] %s\n' "$(now_iso)" "$*" >&2
   [ "${GATE_HALT_REFUSE_CAPTURE:-0}" != 1 ] || GATE_HALT_REFUSE_WHY="$*"
   return 0
@@ -2925,7 +2927,7 @@ $cur_cg
   local pc_run=1 pc_quiet=1 pc_w0 pc_ap_who
   [ "$PRECACHE_VERDICT" != 1 ] || pc_run=0
   manifest_field_into pc_ap_who '요소' '적용 주체'
-  pc_w0=$WARN_COUNT
+  pc_w0=${WARN_COUNT:-0}
   if [ "$pc_run" = 1 ]; then
   # 5·6 — the two digests that are computed, recorded, AND compared. Without
   # this the fields ship in the state the binding-surface digest was in.
@@ -2992,14 +2994,14 @@ $cur_cg
   # a code they said meant something else.
   apply_code_row_check
   fi
-  [ "$WARN_COUNT" = "$pc_w0" ] || pc_quiet=0
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 9 (cont.) — the kickoff's apply check. A pipeline apply freezes only with
   # one passing `적용 점검` row bound to the present command and probe bytes.
   # The caller tests `적용 주체` from the value read above, so a manifest whose
   # apply is not the pipeline's starts no process for this check at any gate
   # entry. It reads files beyond the manifest, so it runs on every call.
   [ "$pc_ap_who" != "파이프라인" ] || apply_check_row_check
-  pc_w0=$WARN_COUNT
+  pc_w0=${WARN_COUNT:-0}
   if [ "$pc_run" = 1 ]; then
   # 9 (cont.) — the `라벨 인정` rows' shape. A row the gate cannot match exactly
   # would acknowledge nothing, or the wrong check, so it is refused at kickoff.
@@ -3102,7 +3104,7 @@ EOF
     die "적용 주체가 파이프라인인데 리뷰 정책 상한이 「리뷰없음」인 대상이 있습니다 — 그 조합은 끌 수 없는 룰에 막혀 적용을 수행할 수 없고 런이 종단하지 못합니다"
   fi
   fi
-  [ "$WARN_COUNT" = "$pc_w0" ] || pc_quiet=0
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
 
   # 13 — `## 룰 설정` keys naming rules that cannot be turned off.
   #
@@ -3165,7 +3167,7 @@ EOF
     done
   fi
 
-  pc_w0=$WARN_COUNT
+  pc_w0=${WARN_COUNT:-0}
   if [ "$pc_run" = 1 ]; then
   # 14 — `dev 식별자` on the target rows.
   #
@@ -3613,7 +3615,7 @@ EOF
       || die "설계 문서 없는 계획에 입양 행이 있는데 입양 행 없는 구현 단계가 ${impl_free}개입니다 — 많아야 하나입니다"
   fi
   fi
-  [ "$WARN_COUNT" = "$pc_w0" ] || pc_quiet=0
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 17d — `강제 표면 승인` rows. Each is a person's approval, taken at kickoff,
   # of one enforcement-surface path's bytes on an adopted branch: the
   # merge-time provenance check lets the path through when the branch and the
@@ -3661,7 +3663,7 @@ EOF
         || die "「강제 표면 승인」 행의 분류 ${sa_cls} 가 경로 ${sa_p} 의 지금 분류기 판정과 다릅니다: $sa_row"
     done <<<"$sa_rows"
   fi
-  pc_w0=$WARN_COUNT
+  pc_w0=${WARN_COUNT:-0}
   if [ "$pc_run" = 1 ]; then
   # 17c — the four reviewer rows. `리뷰 PR` names one pull request a reviewer
   # run reviews, on a declared target whose remote slug is the pull request's
@@ -3866,7 +3868,7 @@ EOF
      && [ -n "$(manifest_design_roster_rows_anywhere)" ]; then
     die "solo-audit 계획에 「설계 로스터」 행이 있습니다 — 로스터는 토론 경로(discuss-audit)에서만 승인합니다"
   fi
-  [ "$WARN_COUNT" = "$pc_w0" ] || pc_quiet=0
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # Every cached stretch ran and none of them spoke: the verdict is offered to
   # the cache (`precache_store` writes it when the gate turned the cache on).
   [ "$pc_quiet" != 1 ] || PRECACHE_VERDICT_NEW=1
