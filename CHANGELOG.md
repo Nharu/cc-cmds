@@ -5,6 +5,21 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.86.11] - 2026-12-15
+
+무인 `make check-push` 가 바꾼 파일에서 유도한 `run/` 목표를 기본으로 PR 의 rest-tests 에 맡긴다. 널리 읽히는 파일을 바꾸면 간접으로 읽는 목표 수십 개가 로컬에서 돌아 시간 예산을 넘기던 것을 줄인다. 엔트리 스크립트가 바뀐 목표, 직접 대상이 바뀐 목표, `CHECK_PUSH_GOALS` 로 지명한 목표는 전처럼 로컬에서 돈다.
+
+### Changed
+
+- **유도 목표의 위임 범위** — `scripts/check-push-ci.tsv` 에 행이 있는 목표만 맡기던 것을, 유도로만 들어온 `run/` 목표 전부로 넓혔다. 그 파일은 이제 목표를 로컬에 붙잡는 직접 대상의 목록이다. macOS 좁힘 스위트는 notify-macos 워크플로가 그 변경에 돌 때만 맡긴다. 판정할 수 없거나 rest-tests 가 그 변경에 돌지 않으면 로컬에서 돈다. 대화형 실행과 `make check-items` 는 전과 같다.
+- **위임 결과 출력** — 로컬에 남긴 목표마다 `check-push: 로컬 유도 — <목표> (<까닭>)` 을, 끝에 `check-push: 유도 <n>개 — 위임 <m>개 · 로컬 <k>개` 를 찍는다. 까닭은 엔트리 스크립트, 직접 대상, macOS 확인 셋이다.
+- **목록 구분자** — `CHECK_PUSH_GOALS` 와 `CHECK_PUSH_SECTIONS` 가 공백과 줄바꿈도 쉼표로 읽는다. 쉼표 사이의 빈 항목은 전처럼 종료 코드 2 로 거부한다.
+
+### Added
+
+- **`make print-darwin-narrow-suites`** — macOS 좁힘 스위트의 경로를 한 줄에 하나씩 찍는다.
+- **`scripts/replay-check-push-derive.py`** — check-push 가 남긴 기록에 옛 위임 규칙과 새 규칙을 다시 적용해 로컬에 남는 유도 목표 수와 예상 소요를 비교한다. 기록을 읽기만 한다.
+
 ## [3.86.10] - 2026-12-14
 
 규칙 API 가 요금제 제한 403 으로 닫힌 비공개 무료 요금제 레포에서, CI 관측기가 통과한 PR 과 체크가 없는 PR 을 `대기` 로 묶어 2시간 대기 한도에서 park 하던 문제를 고칩니다. 베이스 브랜치가 보호되지 않았음을 확인하면 필수 체크 집합을 빈 집합으로 읽어 두 PR 이 그대로 다음 수로 넘어갑니다.
