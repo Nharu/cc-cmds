@@ -83214,6 +83214,110 @@ unset -f s117_git s117_push
 unset S117 s117_key s117_goal s117_real_make s117_a s117_b s117_want s117_now s117_n s117_rc s117_line s117_has
 
 # ---------------------------------------------------------------------------
+# 117f. 호스트 큐 대기 뒤 check-push 가 묵은 FETCH_HEAD 를 다시 받아 시험을 시작한다
+# --- section: 117f | group: static | covers: check-push, tt_base_from_fetch_head, tt_fetch_base | anchors: 117f: 큐 대기 뒤 묵은 FETCH_HEAD 로도 check-push 가 0 으로 끝난다, 117f: 큐 입장 뒤 다시 받는다 줄이 있다, 117f: 시험 트리의 base 는 대기 중 움직인 origin master 끝이다, 117f: 첫 묶음 단계 lint 가 시작됐다, 117f: 다시 받기가 실패하면 4 이고 시험을 시작하지 않는다 ---
+#
+# 스테이지는 게이트 밖에서 베이스를 fetch 한 뒤 check-push 를 게이트로 부르고, 게이트는 그
+# 행위를 `hostq.sh run --kind 무인` 접두로 감싸 큐 대기를 행위 안에 둔다. 이 절은 그 순서를
+# 재현한다 — 복제본에서 신선한 FETCH_HEAD 를 쓰고, 같은 접두로 감싼 스크립트가 FETCH_HEAD 를
+# 2020년으로 묵히고(10분 넘는 대기) origin master 에 커밋 하나를 더 민(대기 중 움직인 master)
+# 뒤 무인 check-push 를 부른다. 묶음 단계는 기록만 하는 대역이다. 큐 저장소는 전주가 고정한
+# CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽는다.
+# ---------------------------------------------------------------------------
+S117F="$WORK/s117f"; rm -rf "$S117F"; mkdir -p "$S117F/home" "$S117F/bin" "$S117F/seed/scripts"
+S117F=$(cd -P "$S117F" && pwd)
+s117f_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR \
+    git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false \
+    -c init.defaultBranch=master "$@"
+}
+(
+  cd "$S117F/seed" || exit 1
+  s117f_git init -q --bare "$S117F/origin.git"
+  s117f_git init -q
+  s117f_git remote add origin "$S117F/origin.git"
+  printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+  printf 'readme\n' > README.md
+  s117f_git add -A && s117f_git commit -q -m A
+  s117f_git checkout -q -b h
+  printf 'h\n' > h.txt
+  s117f_git add -A && s117f_git commit -q -m H
+  s117f_git checkout -q master
+  s117f_git push -q origin master h
+  s117f_git clone -q -b h "$S117F/origin.git" "$S117F/work"
+) > "$S117F/init.log" 2>&1
+cat > "$S117F/bin/bundle" <<EOF
+#!/usr/bin/env bash
+printf 'bundle:%s\n' "\$1" >> "$S117F/bundle.log"
+EOF
+# 시험 트리의 make 대역은 목표 목록(print-rest-goals)을 비워 내고 아무것도 돌리지 않는다.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$S117F/bin/tree-make"
+cat > "$S117F/bin/tree-gate" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in --list) printf 's1 # t\n' ;; esac
+exit 0
+EOF
+printf '#!/usr/bin/env bash\nexit 9\n' > "$S117F/bin/gh"
+# 큐 안에서 도는 행위: 대기를 대신해 FETCH_HEAD 를 묵히고 origin master 를 한 커밋 옮긴 뒤,
+# 인자가 있으면 origin 을 닿지 않는 경로로 돌려 놓고 무인 check-push 를 부른다.
+cat > "$S117F/inside.sh" <<EOF
+#!/usr/bin/env bash
+cd "$S117F/work" || exit 2
+touch -t 202001010000 .git/FETCH_HEAD
+(
+  cd "$S117F/seed" || exit 1
+  printf 'm%s\n' "\$#" >> moved.txt
+  git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false add -A
+  git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false commit -q -m moved
+  git push -q origin master
+) > /dev/null 2>&1 || exit 2
+[ -z "\${1:-}" ] || git remote set-url origin "\$1"
+bash "$repo_root/scripts/check-push.sh" run
+EOF
+chmod +x "$S117F/bin/bundle" "$S117F/bin/tree-make" "$S117F/bin/tree-gate" "$S117F/bin/gh" "$S117F/inside.sh"
+# s117f_queued <out> [<origin url>] — 게이트 밖의 신선한 fetch, 이어 게이트와 같은 큐 접두.
+s117f_queued() {
+  local out="$1"
+  shift
+  (
+    for v in $(compgen -e); do
+      case "$v" in CC_PIPELINE_*|CHECK_PUSH_*|CC_CHECK_PUSH_*|CC_TEST_TREE_*|CC_TEST_SLOT*) unset "$v" ;; esac
+    done
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    cd "$S117F/work" || exit 2
+    git remote set-url origin "$S117F/origin.git"
+    git fetch -q --no-tags --refmap= origin refs/heads/master || exit 2
+    export HOME="$S117F/home" CC_PIPELINE_RUN_ID=t117f CHECK_PUSH_REUSE=0 CC_TEST_SLOTS=0 \
+      CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8" CC_CHECK_PUSH_MAKE="$S117F/bin/bundle" \
+      CC_TEST_TREE_MAKE="$S117F/bin/tree-make" CC_TEST_TREE_GATE="$S117F/bin/tree-gate" \
+      CC_TEST_TREE_GH="$S117F/bin/gh"
+    bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" run --kind 무인 --key s117f -- bash "$S117F/inside.sh" "$@"
+  ) < /dev/null > "$out" 2>&1
+}
+s117f_stamps() { find "$S117F/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | wc -l | tr -d ' '; }
+
+s117f_rc=0
+s117f_queued "$S117F/fresh.out" || s117f_rc=$?
+s117f_tip=$(cd "$S117F/seed" && s117f_git rev-parse master)
+check "117f: 큐 대기 뒤 묵은 FETCH_HEAD 로도 check-push 가 0 으로 끝난다" "$s117f_rc" "0"
+check "117f: 큐 입장 뒤 다시 받는다 줄이 있다" \
+  "$(grep -c -x -F 'check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — FETCH_HEAD 가 10분보다 오래됨' "$S117F/fresh.out" || true)" "1"
+check "117f: 시험 트리의 base 는 대기 중 움직인 origin master 끝이다" \
+  "$(grep -c -F "check-push: 시험 트리 — 합침=합침 base=$s117f_tip base출처=FETCH_HEAD " "$S117F/fresh.out" || true)" "1"
+check "117f: 첫 묶음 단계 lint 가 시작됐다" "$(sed -n 1p "$S117F/bundle.log" 2>/dev/null)" "bundle:lint"
+
+: > "$S117F/bundle.log"
+s117f_rc=0
+s117f_queued "$S117F/gone.out" "$S117F/nowhere.git" || s117f_rc=$?
+check "117f: 다시 받기가 실패하면 4 이고 시험을 시작하지 않는다" \
+  "$s117f_rc|$(grep -c -F 'check-push: 베이스 master 를 다시 받지 못했다 — git fetch 종료 ' "$S117F/gone.out" || true)|$(s117f_stamps)|$(grep -c . "$S117F/bundle.log" || true)|$(grep -c -F '시험 트리 —' "$S117F/gone.out" || true)" \
+  "4|1|0|0|0"
+rm -rf "$S117F"
+unset -f s117f_git s117f_queued s117f_stamps
+unset S117F s117f_rc s117f_tip
+
+# ---------------------------------------------------------------------------
 # 118. 지난 다섯 세그먼트의 변경 파일에서 유도한 목표가 그들이 CI 에서 처음 실패한 목표를 담는다
 # --- section: 118 | group: static | covers: - | anchors: 118: 지난 세그먼트의 변경 파일로 유도한 목표가 자리 수 목표를 담는다 ---
 #
