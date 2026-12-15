@@ -13,8 +13,10 @@
 # WHICH COMMIT. CI tests the merge of the head into the base branch, not the
 # head. In an unattended run (CC_PIPELINE_RUN_ID set) `run` therefore tests that
 # merge, with the base read from the FETCH_HEAD a fetch in this worktree wrote
-# in the last ten minutes; CHECK_PUSH_BASE names the base instead. Otherwise it
-# tests the head, as it always did, and records `합침=안함`.
+# in the last ten minutes; CHECK_PUSH_BASE names the base instead. When that
+# FETCH_HEAD cannot give the base — it aged in the host queue's wait, or is
+# missing — `run` fetches the base once more after admission and reads it
+# again. Otherwise it tests the head, as it always did, and records `합침=안함`.
 #
 # THE STAMP IS KEYED ON THE TREE, NOT THE COMMIT. A commit that only rewrites
 # the message keeps the tree, and the same tree has already passed. Stamps live
@@ -822,7 +824,7 @@ check_push_run() {
   local verb="${1:-run}" make_bin commit tree gdir stamp_dir stamp mode src base="" fetch="없음" secs goals added="없음" doubles rc stage="" step old got how key steps it rec
   local start budget ff deadline="" sdone="" cutstep="" left="" prc=0 unfinished=0 now
   local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
-  local satf="" cis="" satg="" cand_s cand_g reus
+  local satf="" cis="" satg="" cand_s cand_g reus fhb
   start=$(date +%s)
   check_push_judge_reset
   make_bin="${CC_CHECK_PUSH_MAKE:-make}"
@@ -935,8 +937,18 @@ check_push_run() {
         return 2
       }
     else
-      tt_base_from_fetch_head "${CHECK_PUSH_BASE_BRANCH:-master}"
+      # A wait in the host queue can outlast the ten minutes of the fetch made
+      # before it, so a base this run cannot read is fetched once more here,
+      # after admission, and read again.
+      fhb="${CHECK_PUSH_BASE_BRANCH:-master}"
+      tt_base_from_fetch_head "$fhb" quiet
       rc=$?
+      if [ "$rc" = 4 ]; then
+        printf 'check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — %s\n' "$TT_FH_WHY" >&2
+        tt_fetch_base "$fhb" || return "$?"
+        tt_base_from_fetch_head "$fhb"
+        rc=$?
+      fi
       [ "$rc" = 0 ] || return "$rc"
       base="$TT_BASE"
       fetch="$TT_FETCH"
@@ -1697,6 +1709,7 @@ EOF
   : > "$T/held.log"
   out=$(cprun CC_PIPELINE_RUN_ID=t CC_TEST_SLOTS=auto); rc=$?
   check "F12 통과" "$rc" "0"
+  hasnt "F12 신선한 FETCH_HEAD 는 다시 받지 않는다" "$out" "다시 받는다"
   check "F12 base 는 FETCH_HEAD 의 sha" "$(check_push_field "$stamp" base) $(check_push_field "$stamp" base출처)" "$sm2 FETCH_HEAD"
   check "F12 tested_tree 가 따로 만든 merge-tree 와 같다" "$(check_push_field "$stamp" tested_tree)" "$tm"
   has "F12 make 대역이 base 에만 있는 파일을 본다" "$(cat "$T/seen.log")" "saw-base-only"
@@ -1860,15 +1873,25 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   has "F20 절을 목표로 주면 CHECK_PUSH_SECTIONS 를 이름 댄다" "$rc $out" "CHECK_PUSH_SECTIONS 로 준다"
 
   # --- F16 FETCH_HEAD 없음·오래됨 -------------------------------------------------
+  # origin is reachable, so the run fetches the base once more and passes;
+  # with origin out of reach that fetch fails and the run ends 4 before cloning.
   rm -f "$W/.git/FETCH_HEAD"
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
-  check "F16 FETCH_HEAD 없음 → 4, 도장 없음" "$rc $(stamp_count)" "4 0"
-  has "F16 --refmap= fetch 를 이름 댄다" "$out" "git fetch --no-tags --refmap= origin refs/heads/master (게이트 --surface 읽기 --reach 협업)"
-  hasnt "F16 복제 전에 끝난다" "$out" "시험 트리 —"
+  check "F16 FETCH_HEAD 없음 → 다시 받아 통과, base 는 origin master" "$rc $(stamp_count) $(check_push_field "$stamp" base)" "0 1 $sm2"
+  has "F16 FETCH_HEAD 없음의 다시 받는다 줄" "$out" "check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — FETCH_HEAD 없음"
+  hasnt "F16 다시 받아 통과하면 fetch 안내 줄이 없다" "$out" "먼저 git fetch"
   fh_line "$sm2"
   touch -t 202001010000 "$W/.git/FETCH_HEAD"
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
-  check "F16 오래된 FETCH_HEAD → 4, 도장 없음" "$rc $(stamp_count)" "4 0"
+  check "F16 오래된 FETCH_HEAD → 다시 받아 통과" "$rc $(stamp_count) $(check_push_field "$stamp" base)" "0 1 $sm2"
+  has "F16 오래됨의 다시 받는다 줄" "$out" "check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — FETCH_HEAD 가 10분보다 오래됨"
+  touch -t 202001010000 "$W/.git/FETCH_HEAD"
+  (cd "$W" && git remote set-url origin "$T/nowhere.git")
+  out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
+  (cd "$W" && git remote set-url origin "$T/origin.git")
+  check "F16 오래됨에 origin 이 닿지 않으면 4, 도장 없음" "$rc $(stamp_count)" "4 0"
+  has "F16 다시 받지 못했다 줄" "$out" "check-push: 베이스 master 를 다시 받지 못했다 — git fetch 종료 "
+  hasnt "F16 복제 전에 끝난다" "$out" "시험 트리 —"
 
   # --- F26 새 base 에서 실패한 트리에는 도장이 없다 ---------------------------------
   fh_line "$sb1"
@@ -1883,7 +1906,8 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
   touch -t 202001010000 "$W/.git/FETCH_HEAD"
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
-  check "F26 도장을 둔 뒤 FETCH_HEAD 를 묵히면 4 이고 도장이 없다" "$rc $(stamp_count)" "4 0"
+  check "F26 도장을 둔 뒤 FETCH_HEAD 를 묵히면 다시 받은 origin master 로 도장을 새로 쓴다" "$rc $(stamp_count) $(check_push_field "$stamp" base)" "0 1 $sm2"
+  has "F26 묵힌 FETCH_HEAD 는 다시 받는다" "$out" "다시 받는다 — FETCH_HEAD 가 10분보다 오래됨"
 
   # --- F21 다른 base 브랜치 ---------------------------------------------------------
   (cd "$W" && sgit fetch -q --no-tags --refmap= origin refs/heads/review-base/x) > /dev/null 2>&1
