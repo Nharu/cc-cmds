@@ -187,8 +187,10 @@ check-cheap:
 # this worktree's fresh FETCH_HEAD. Variables, all optional:
 #   CHECK_PUSH_BASE         base commit to merge with (interactive use)
 #   CHECK_PUSH_BASE_BRANCH  branch whose FETCH_HEAD line is the base (master)
-#   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated
-#   CHECK_PUSH_GOALS        REST goals (`make -s print-rest-goals`), comma-separated
+#   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated; whitespace
+#                           and newlines are read as commas
+#   CHECK_PUSH_GOALS        REST goals (`make -s print-rest-goals`), separated
+#                           the same way
 #   CHECK_PUSH_JOBS         section lanes and goal jobs run at once (default 4;
 #                           1 runs them in turn, as before)
 #   CHECK_PUSH_REUSE        0 turns off the reuse of recorded passes (default 1)
@@ -237,13 +239,17 @@ check-cheap:
 # are not derivation input: a line of their own names them and the stamp keeps
 # them in `유도릴리스=`.
 #
-# An unattended check-push leaves the goals scripts/check-push-ci.tsv lists to
-# the pull request's rest-tests when they came in only by derivation, CI runs
-# the REST goals for the head, and the change holds neither the goal's entry
-# script nor its direct targets nor the list: each gets a `check-push: CI 몫 —
-# <goal>` line and joins `CI몫=` in the stamp. 로컬에서 돌리려면
-# `CHECK_PUSH_GOALS` 로 지명한다. check-items leaves no derived goal to CI;
-# only the saturation rule below reaches it.
+# An unattended check-push leaves a run/ goal that came in only by derivation to
+# the pull request's rest-tests when CI runs the REST goals for the head, the
+# change does not hold the goal's entry script, and, for a goal that
+# scripts/check-push-ci.tsv lists, neither its direct targets nor that list. A
+# suite of print-darwin-narrow-suites also needs the notify-macos workflow to
+# run for the change. Each goal left gets a `check-push: CI 몫 — <goal>` line
+# and joins `CI몫=` in the stamp; one the entry script, a direct target or the
+# macOS condition holds here gets `check-push: 로컬 유도 — <goal> (<reason>)`,
+# and `check-push: 유도 <n>개 — 위임 <m>개 · 로컬 <k>개` ends them. 로컬에서
+# 돌리려면 `CHECK_PUSH_GOALS` 로 지명한다. check-items leaves no derived goal to
+# CI; only the saturation rule below reaches it.
 #
 # On a saturated host (load1 per core in permille at or above
 # CHECK_PUSH_SATURATION_PERMILLE, measured once as the orchestrator's fleet
@@ -520,6 +526,8 @@ LINT_TESTS := \
 	scripts/test-measure-lead-context.sh \
 	scripts/test-measure-bookkeeping.sh \
 	scripts/test-measure-read-chains.sh \
+	scripts/test-measure-check-push.sh \
+	scripts/test-replay-check-push-derive.sh \
 	scripts/test-measure-test-share.sh \
 	scripts/test-measure-test-slots.sh \
 	scripts/test-measure-discussion-passes.sh \
@@ -1086,7 +1094,12 @@ DARWIN_NARROW_SUITES := $(sort $(NOTIFY_TESTS) \
 	scripts/test-lint-bash-portability.sh \
 	$(DARWIN_TESTS))
 
-.PHONY: $(DARWIN_NARROW_SUITES:%=darwin-run/%)
+.PHONY: $(DARWIN_NARROW_SUITES:%=darwin-run/%) print-darwin-narrow-suites
+
+# The list above, one path per line, read by check-push to tell which derived
+# goals only the macOS workflow checks on macOS.
+print-darwin-narrow-suites:
+	@printf '%s\n' $(DARWIN_NARROW_SUITES)
 
 $(DARWIN_NARROW_SUITES:%=darwin-run/%): darwin-run/%:
 	bash scripts/suite-guard.sh $*

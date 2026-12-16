@@ -15,6 +15,19 @@
 # that pid's leases. `status` prints the leases, the tickets and the bypass
 # counts of the last 24 hours.
 #
+# A run nested in a live lease (its owner is this engine's ancestor) runs at
+# once without a ticket; `acquire` nested so ends with 0 and writes no lease,
+# with one `중첩` line. Tickets and leases carry `role=` (the classifier's role
+# of argv: serve, client or -) and `top=` (the git top level of the working
+# directory, or -); `acquire` writes `role=-`. A `client` run whose top level is
+# known and no device joins a live `serve` lease of the same top level
+# instead of queueing: it runs at once with one `붙음` line, and writes no
+# ticket, lease or weight record, only `joins/<lease name>` (its pid and start
+# time). One client at a time joins a lease; while that client lives, the next
+# one queues. A `serve` lease counts toward no admission: it keeps its device,
+# but neither its weight nor its presence holds back the next ticket, since a
+# dev server lives for hours. Records without the two lines read as `-`.
+#
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
@@ -345,9 +358,12 @@ hq_unlock() {
 hq_rec_read() {
   local line
   R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""
+  R_role=""; R_top=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     case "$line" in
+      role=*) R_role=${line#role=} ;;
+      top=*) R_top=${line#top=} ;;
       pid=*) R_pid=${line#pid=} ;;
       fp=*) R_fp=${line#fp=} ;;
       weight=*) R_weight=${line#weight=} ;;
@@ -562,7 +578,8 @@ hq_child_ms() {
 # --- admission ----------------------------------------------------------------------------
 
 # Puts this engine's ticket: kind $1, weight $2, device $3, weight key $4,
-# command summary $5. The ticket's owner is this engine.
+# command summary $5, role HQ_ROLE and top level HQ_RTOP. The ticket's owner is
+# this engine.
 hq_ticket_put() {
   local now grade name
   now=$(hq_now)
@@ -582,7 +599,9 @@ device=${3:--}
 kind=$1
 key=$4
 cmd=$5
-arrived=$HQ_ARRIVED"
+arrived=$HQ_ARRIVED
+role=${HQ_ROLE:--}
+top=${HQ_RTOP:--}"
   hq_put "$HQ_DIR/tickets/$name" "$HQ_T_BODY" || return 1
   HQ_TICKET=$name
 }
@@ -613,9 +632,10 @@ hq_try_admit() {
   for f in "$HQ_DIR"/leases/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
+    ldevs="$ldevs$R_device$nl"
+    [ "$R_role" != serve ] || continue
     used=$((used + R_weight))
     nlease=$((nlease + 1))
-    ldevs="$ldevs$R_device$nl"
   done
   if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
     hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY" || return 1
@@ -666,7 +686,9 @@ kind=$R_kind
 key=$R_key
 cmd=$R_cmd
 arrived=$R_arrived
-admitted=$now"; then
+admitted=$now
+role=${R_role:--}
+top=${R_top:--}"; then
     return 1
   fi
   HQ_LEASE=$HQ_TICKET
@@ -741,15 +763,23 @@ hq_check_opts() {
   fi
 }
 
-# Derives the weight key, the declared weight and the device of argv "$@" for
+# Derives the role (HQ_ROLE) and the top level (HQ_RTOP) of argv "$@" whatever
+# the options say, then the weight key, the declared weight and the device for
 # whatever the options did not give.
 hq_derive() {
   local v k d IFS=' '
   HQ_DECL_WEIGHT=""
+  HQ_ROLE=""
+  HQ_RTOP=-
+  if [ "$HQ_HAVE_CLASSIFY" = 1 ]; then
+    if hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi
+    HQ_V=pass
+    HQ_V_ROLE=""
+    hq_classify_argv "$PWD" "$@" > /dev/null
+    case "$HQ_V" in queued\ *) HQ_ROLE=$HQ_V_ROLE ;; esac
+  fi
   if [ -n "$O_KEY" ] && [ -n "$O_DEVICE" ]; then return 0; fi
   if [ "$HQ_HAVE_CLASSIFY" = 1 ]; then
-    HQ_V=pass
-    hq_classify_argv "$PWD" "$@" > /dev/null
     case "$HQ_V" in
       queued\ *)
         read -r v k d <<EOF
@@ -773,6 +803,39 @@ EOF
     O_KEY=${O_KEY//[ ]/%20}
   fi
   return 0
+}
+
+# 0 when this run is a `client` with a known top level and no device, a
+# `serve` lease of the same top level is live (its owner's pid and start time
+# match) and no live client has joined it; the join is then written as
+# `joins/<lease name>` and the lease's name is in HQ_JOIN. Join records whose
+# lease is gone are removed on the way. Called under the lock.
+hq_serve_lease() {
+  local f j
+  HQ_JOIN=""
+  [ "$HQ_ROLE" = client ] && [ -n "$HQ_RTOP" ] && [ "$HQ_RTOP" != - ] || return 1
+  [ -z "$O_DEVICE" ] || return 1
+  for j in "$HQ_DIR"/joins/[ab]-*; do
+    [ -f "$j" ] || continue
+    [ -f "$HQ_DIR/leases/${j##*/}" ] || hq_rm "$j" || true
+  done
+  for f in "$HQ_DIR"/leases/[ab]-*; do
+    [ -f "$f" ] || continue
+    hq_rec_read "$f" || continue
+    [ "$R_role" = serve ] && [ "$R_top" = "$HQ_RTOP" ] || continue
+    [ -n "$R_pid" ] && [ -n "$R_fp" ] || continue
+    [ "$(hq_fp "$R_pid")" = "$R_fp" ] || continue
+    j="$HQ_DIR/joins/${f##*/}"
+    if hq_rec_read "$j" && [ -n "$R_pid" ] && [ -n "$R_fp" ] && [ "$(hq_fp "$R_pid")" = "$R_fp" ]; then
+      continue
+    fi
+    mkdir -p "$HQ_DIR/joins" 2>/dev/null || return 1
+    hq_put "$j" "pid=$$
+fp=$HQ_MY_FP" || return 1
+    HQ_JOIN=${f##*/}
+    return 0
+  done
+  return 1
 }
 
 hq_summary() {
@@ -826,6 +889,14 @@ hq_cmd_run() {
   HQ_LEASE_PID=$$
   HQ_LEASE_FP=$HQ_MY_FP
   hq_derive "$@"
+  if [ "$HQ_ROLE" = client ] && hq_lock; then
+    if hq_serve_lease; then
+      hq_unlock
+      hq_msg "붙음 — 서버 리스 ${HQ_JOIN}"
+      exec "$@"
+    fi
+    hq_unlock
+  fi
   if ! hq_enqueue_wait "$(hq_summary "$@")"; then
     trap - INT TERM HUP
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
@@ -881,8 +952,15 @@ hq_cmd_acquire() {
     hq_open_broken
     exit 0
   fi
+  if hq_nested; then
+    hq_msg "중첩 — 리스를 새로 쓰지 않음"
+    exit 0
+  fi
   HQ_MY_FP=$(hq_fp $$)
   HQ_DECL_WEIGHT=""
+  HQ_ROLE=""
+  HQ_RTOP=-
+  if [ "$HQ_HAVE_CLASSIFY" = 1 ] && hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi
   [ -n "$O_KEY" ] || O_KEY="acquire|$O_KIND"
   if ! hq_enqueue_wait "${O_KEY//%20/ }"; then
     trap - INT TERM HUP

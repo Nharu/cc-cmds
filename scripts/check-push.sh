@@ -13,8 +13,10 @@
 # WHICH COMMIT. CI tests the merge of the head into the base branch, not the
 # head. In an unattended run (CC_PIPELINE_RUN_ID set) `run` therefore tests that
 # merge, with the base read from the FETCH_HEAD a fetch in this worktree wrote
-# in the last ten minutes; CHECK_PUSH_BASE names the base instead. Otherwise it
-# tests the head, as it always did, and records `합침=안함`.
+# in the last ten minutes; CHECK_PUSH_BASE names the base instead. When that
+# FETCH_HEAD cannot give the base — it aged in the host queue's wait, or is
+# missing — `run` fetches the base once more after admission and reads it
+# again. Otherwise it tests the head, as it always did, and records `합침=안함`.
 #
 # THE STAMP IS KEYED ON THE TREE, NOT THE COMMIT. A commit that only rewrites
 # the message keeps the tree, and the same tree has already passed. Stamps live
@@ -79,9 +81,10 @@
 #                           unattended verify refuses the stamp it leaves)
 #   CHECK_PUSH_BASE_BRANCH  branch whose FETCH_HEAD line is the base (default
 #                           master)
-#   CHECK_PUSH_SECTIONS     test-gate section ids to run, comma-separated
+#   CHECK_PUSH_SECTIONS     test-gate section ids to run, comma-separated;
+#                           whitespace and newlines are read as commas
 #   CHECK_PUSH_GOALS        REST goals to run (`make -s print-rest-goals`),
-#                           comma-separated
+#                           separated the same way
 #   CHECK_PUSH_JOBS         how many of the section lanes and goal jobs run at
 #                           once (default 4; 1 runs the sections in one
 #                           test-gate call and the goals in one make, in turn,
@@ -160,15 +163,21 @@
 # the tested commit's scripts/ci-paths.tsv (`CI몫=` in the stamp). A stamp removes the
 # record; a failure leaves it.
 #
-# A HEAVY DERIVED GOAL IS LEFT TO CI FROM THE FIRST ATTEMPT when the tested
-# tree's scripts/check-push-ci.tsv lists it, the run is unattended, the goal
-# came in by derivation and CHECK_PUSH_GOALS does not name it, the lint
-# workflow runs the REST goals for this head (the same judgement), and the change holds neither the goal's entry
-# script nor one of its direct targets nor the list itself. Whatever of this
-# cannot be decided runs the goal here. Each such goal gets a `check-push: CI 몫
-# — <goal> (유도로만 들어왔고 …)` line and joins `CI몫=` in the stamp. To run
-# one here, name it in CHECK_PUSH_GOALS. items leaves no derived goal to CI;
-# only the saturation rule below reaches items.
+# A DERIVED GOAL IS LEFT TO CI FROM THE FIRST ATTEMPT when the run is
+# unattended, it is a run/ goal that came in by derivation and
+# CHECK_PUSH_GOALS does not name it, and the lint workflow runs the REST goals
+# for this head (the same judgement), unless the change holds it here: its
+# entry script changed; the tested tree's scripts/check-push-ci.tsv has a line
+# for it and one of that line's direct targets or the list itself changed; or
+# it is a suite of `make print-darwin-narrow-suites`, which the macOS workflow
+# also runs, and scripts/ci-paths.sh does not match the change to the
+# notify-macos rows. Whatever of this cannot be decided runs the goal here.
+# Each goal left gets a `check-push: CI 몫 — <goal> (유도로만 들어왔고 …)` line
+# and joins `CI몫=` in the stamp; each goal one of those three holds gets
+# `check-push: 로컬 유도 — <goal> (<reason>)`; and a run ends them with
+# `check-push: 유도 <n>개 — 위임 <m>개 · 로컬 <k>개`. To run one here, name it
+# in CHECK_PUSH_GOALS. items leaves no derived goal to CI; only the saturation
+# rule below reaches items.
 #
 # A SATURATED HOST LEAVES NAMED ITEMS TO CI. An unattended run and items
 # measure the host once, after the items are checked: one `sysctl -n
@@ -230,6 +239,21 @@ CP_SAT_THR="${CHECK_PUSH_SATURATION_PERMILLE:-1500}"
 CP_RESUME_DIR="cc-cmds-check-push-resume"
 CP_CI_LIST="scripts/check-push-ci.tsv"
 CP_LAST_FAILED="cc-cmds-last-failed.tsv"
+
+# What a run asks once and every goal's judgement reads: whether CI runs the
+# REST goals (CP_LINT_RC, CP_LINT_WHY), whether it runs the macOS workflow
+# (CP_MAC_RC) and the suites that workflow also runs (CP_NARROW_RC, CP_NARROW).
+# An empty code means not asked yet. The functions that fill them are called
+# in the run's own shell, never in a command substitution, which would lose
+# the answer.
+check_push_judge_reset() {
+  CP_LINT_RC=""
+  CP_LINT_WHY=""
+  CP_MAC_RC=""
+  CP_NARROW_RC=""
+  CP_NARROW=""
+}
+check_push_judge_reset
 
 check_push_usage() {
   printf 'check-push: 사용법 — run / items / verify / --self-test 중 하나\n' >&2
@@ -552,8 +576,19 @@ check_push_tree_script() {
 # The tested commit is the merge of the head into the base (TT_COMMIT), so the
 # pair is the `HEAD^1 HEAD` the lint workflow's `changes` job judges. A list
 # the judge cannot read is not a match. Otherwise 1 with the reason in
-# CP_CI_WHY.
+# CP_CI_WHY. Judged once a run.
 check_push_ci_covers() {
+  if [ -z "$CP_LINT_RC" ]; then
+    CP_LINT_RC=0
+    check_push_ci_judge "$1" "$2" || CP_LINT_RC=1
+    CP_LINT_WHY="$CP_CI_WHY"
+  fi
+  CP_CI_WHY="$CP_LINT_WHY"
+  return "$CP_LINT_RC"
+}
+
+# The judgement of check_push_ci_covers, made anew at every call.
+check_push_ci_judge() {
   local base="$1" commit="$2" wf="$TT_WORK/.github/workflows/lint.yml" judge="$TT_WORK/scripts/ci-paths.sh" has rc=0
   CP_CI_WHY=""
   if [ ! -f "$wf" ]; then
@@ -578,38 +613,88 @@ check_push_ci_covers() {
   return 1
 }
 
+# What the tested tree's scripts/ci-paths.sh says of the notify-macos rows for
+# the change from base $1 to the tested commit $2: 0 the macOS workflow runs,
+# 1 it does not, anything else undecided, 2 for a tree without the judge.
+# Judged once a run, into CP_MAC_RC.
+check_push_mac_match() {
+  if [ -z "$CP_MAC_RC" ]; then
+    CP_MAC_RC=2
+    if [ -f "$TT_WORK/scripts/ci-paths.sh" ]; then
+      CP_MAC_RC=0
+      check_push_tree_script scripts/ci-paths.sh match notify-macos "$1" "$2" > /dev/null 2>&1 || CP_MAC_RC=$?
+    fi
+  fi
+  return "$CP_MAC_RC"
+}
+
+# The tested tree's print-darwin-narrow-suites, one path per line without the
+# run/ prefix, asked once a run into CP_NARROW. 1 when the call fails or prints
+# nothing.
+check_push_narrow_suites() {
+  if [ -z "$CP_NARROW_RC" ]; then
+    CP_NARROW_RC=0
+    CP_NARROW=$(tt_make -s --no-print-directory print-darwin-narrow-suites 2>/dev/null) || CP_NARROW_RC=1
+    [ -n "$CP_NARROW" ] || CP_NARROW_RC=1
+  fi
+  return "$CP_NARROW_RC"
+}
+
 # 0 when goal $1 is left to CI from the first attempt: the run is unattended,
-# the goal came in by derivation and is not in the named list $2, the tested
-# tree's CP_CI_LIST lists it with at least one direct target, the change holds
-# neither the list nor the goal's entry script nor a direct target, and CI runs
-# the REST goals for the tested commit $4 against base $3. Anything else, an
-# undecided step included, is 1.
+# it is a run/ goal that came in by derivation and is not in the named list $2,
+# nothing of the change holds it here, and CI runs the REST goals for the
+# tested commit $4 against base $3. Three things hold it, each with its reason
+# in CP_DEFER_WHY, which is empty for every other answer: its entry script
+# changed (엔트리 스크립트); its line of the tested tree's CP_CI_LIST names a
+# direct target that changed, or it has a line and the list changed, or the
+# list cannot be read (직접 대상); it is a suite the macOS workflow also runs
+# and that workflow does not run for the change, or the suites cannot be read
+# (macOS 확인). Anything else, an undecided step included, is 1.
 check_push_ci_defers() {
   local g="$1" named="$2" list="$TT_WORK/$CP_CI_LIST" k v p t targets=() row=()
+  CP_DEFER_WHY=""
   [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ -n "${CP_CHANGED_LIST:-}" ] || return 1
   case "$g" in run/?*) ;; *) return 1 ;; esac
   case ",$named," in *",$g,"*) return 1 ;; esac
   case ",$CP_DERIVED," in *",$g,"*) ;; *) return 1 ;; esac
-  [ -f "$list" ] && [ -r "$list" ] || return 1
+  case "
+$CP_CHANGED_LIST
+" in *"
+${g#run/}
+"*) CP_DEFER_WHY="엔트리 스크립트"; return 1 ;; esac
+  if [ ! -f "$list" ] || [ ! -r "$list" ]; then
+    CP_DEFER_WHY="직접 대상"
+    return 1
+  fi
+  # A goal with a line is held by the list's own change too; a goal without
+  # one compares nothing.
   while IFS=$'\t' read -r k v || [ -n "$k" ]; do
     case "$k" in ''|'#'*) continue ;; esac
     [ "$k" = "$g" ] || continue
     IFS=' ' read -r -a row <<EOF
 $v
 EOF
-    targets+=(${row[@]+"${row[@]}"})
+    targets+=("$CP_CI_LIST" ${row[@]+"${row[@]}"})
   done < "$list"
-  [ "${#targets[@]}" -gt 0 ] || return 1
   while IFS= read -r p; do
-    for t in "$CP_CI_LIST" "${g#run/}" "${targets[@]}"; do
+    for t in ${targets[@]+"${targets[@]}"}; do
       case "$t" in
-        */) case "$p" in "$t"*) return 1 ;; esac ;;
-        *) [ "$p" != "$t" ] || return 1 ;;
+        */) case "$p" in "$t"*) CP_DEFER_WHY="직접 대상"; return 1 ;; esac ;;
+        *) if [ "$p" = "$t" ]; then CP_DEFER_WHY="직접 대상"; return 1; fi ;;
       esac
     done
   done <<EOF
 $CP_CHANGED_LIST
 EOF
+  if ! check_push_narrow_suites; then
+    CP_DEFER_WHY="macOS 확인"
+    return 1
+  fi
+  case "
+$CP_NARROW
+" in *"
+${g#run/}
+"*) if ! check_push_mac_match "$3" "$4"; then CP_DEFER_WHY="macOS 확인"; return 1; fi ;; esac
   check_push_ci_covers "$3" "$4"
 }
 
@@ -728,15 +813,14 @@ check_push_required() {
 check_push_sat_judge() {
   local base="$1" commit="$2" judge="$TT_WORK/scripts/ci-paths.sh" sel="$TT_WORK/scripts/gate-select.sh" out first rc
   CP_SJ_GATE=2
-  CP_SJ_MAC=2
+  check_push_mac_match "$base" "$commit" || :
+  CP_SJ_MAC="$CP_MAC_RC"
   CP_SJ_SEL="판정불가"
   CP_SJ_IDS=""
   CP_SJ_DARWIN="판정불가"
   if [ -f "$judge" ]; then
     CP_SJ_GATE=0
     check_push_tree_script scripts/ci-paths.sh match gate "$base" "$commit" > /dev/null 2>&1 || CP_SJ_GATE=$?
-    CP_SJ_MAC=0
-    check_push_tree_script scripts/ci-paths.sh match notify-macos "$base" "$commit" > /dev/null 2>&1 || CP_SJ_MAC=$?
   fi
   if [ -f "$sel" ]; then
     rc=0
@@ -804,17 +888,39 @@ check_push_sat_defers_goal() {
   return 0
 }
 
+# The item list $1 with whitespace read as a separator: the value is cut at its
+# commas, each piece loses its outer whitespace, and a run of whitespace inside
+# a piece becomes one comma. A piece that holds nothing stays an empty item, so
+# tt_items_syntax still refuses it; a value of whitespace alone is empty.
+check_push_norm_items() {
+  local rest="${1//[[:space:]]/ }" out="" sep="" piece p words
+  case "$rest" in *[!\ ]*) ;; *) return 0 ;; esac
+  rest="$rest,"
+  while [ -n "$rest" ]; do
+    IFS=' ' read -r -a words <<EOF
+${rest%%,*}
+EOF
+    rest="${rest#*,}"
+    piece=""
+    for p in ${words[@]+"${words[@]}"}; do piece="${piece:+$piece,}$p"; done
+    out="$out$sep$piece"
+    sep=","
+  done
+  printf '%s' "$out"
+}
+
 # run (the default) checks and stamps; items runs check-cheap, the sections and
 # the goals only so their passes are recorded, and touches no stamp.
 check_push_run() {
   local verb="${1:-run}" make_bin commit tree gdir stamp_dir stamp mode src base="" fetch="없음" secs goals added="없음" doubles rc stage="" step old got how key steps it rec
   local start budget ff deadline="" sdone="" cutstep="" left="" prc=0 unfinished=0 now
-  local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named
-  local satf="" cis="" satg="" cand_s cand_g reus
+  local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
+  local satf="" cis="" satg="" cand_s cand_g reus fhb
   start=$(date +%s)
+  check_push_judge_reset
   make_bin="${CC_CHECK_PUSH_MAKE:-make}"
-  secs="${CHECK_PUSH_SECTIONS:-}"
-  goals="${CHECK_PUSH_GOALS:-}"
+  secs=$(check_push_norm_items "${CHECK_PUSH_SECTIONS:-}")
+  goals=$(check_push_norm_items "${CHECK_PUSH_GOALS:-}")
   named="$goals"
   case "$CP_JOBS" in
     ''|*[!0-9]*|0*)
@@ -922,8 +1028,18 @@ check_push_run() {
         return 2
       }
     else
-      tt_base_from_fetch_head "${CHECK_PUSH_BASE_BRANCH:-master}"
+      # A wait in the host queue can outlast the ten minutes of the fetch made
+      # before it, so a base this run cannot read is fetched once more here,
+      # after admission, and read again.
+      fhb="${CHECK_PUSH_BASE_BRANCH:-master}"
+      tt_base_from_fetch_head "$fhb" quiet
       rc=$?
+      if [ "$rc" = 4 ]; then
+        printf 'check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — %s\n' "$TT_FH_WHY" >&2
+        tt_fetch_base "$fhb" || return "$?"
+        tt_base_from_fetch_head "$fhb"
+        rc=$?
+      fi
       [ "$rc" = 0 ] || return "$rc"
       base="$TT_BASE"
       fetch="$TT_FETCH"
@@ -1148,10 +1264,11 @@ $reus
   fi
 
   # A GOAL THE BUDGET CUT TWICE ON THIS HEAD IS LEFT TO CI when CI runs it for
-  # this head, and so is a listed heavy goal that only the derivation brought in
-  # (check_push_ci_defers). Every goal left in TT_GOALS is in the tested tree's
-  # REST goal list, because tt_check_items refuses any other. items does not
-  # leave one out: recording its pass is what items is for.
+  # this head, and so is a run/ goal that only the derivation brought in and
+  # nothing of the change holds here (check_push_ci_defers). Every goal left in
+  # TT_GOALS is in the tested tree's REST goal list, because tt_check_items
+  # refuses any other. items does not leave one out: recording its pass is what
+  # items is for.
   if [ "$verb" = run ] && [ -n "$TT_GOALS" ]; then
     keep=""
     rest="$TT_GOALS,"
@@ -1175,9 +1292,21 @@ $reus
         ci="${ci:+$ci,}$g"
         continue
       fi
+      [ -z "$CP_DEFER_WHY" ] || printf 'check-push: 로컬 유도 — %s (%s)\n' "$g" "$CP_DEFER_WHY" >&2
       keep="${keep:+$keep,}$g"
     done
     TT_GOALS="$keep"
+  fi
+  # The count over every derived goal, whichever rule left one to CI. It never
+  # says `CI 몫`: the lines that do name one goal each, and readers count them.
+  if [ "$verb" = run ] && [ "$CP_DERIVED" != "판정불가" ]; then
+    dn=0
+    dm=0
+    for g in $(printf '%s' "$CP_DERIVED" | tr ',' ' '); do
+      dn=$((dn + 1))
+      case ",$ci," in *",$g,"*) dm=$((dm + 1)) ;; esac
+    done
+    printf 'check-push: 유도 %s개 — 위임 %s개 · 로컬 %s개\n' "$dn" "$dm" "$((dn - dm))" >&2
   fi
 
   # Each step of the serial bundle waits for as many host-wide test slots as
@@ -1546,6 +1675,12 @@ if [ "$*" = "-s --no-print-directory print-darwin-gate-sections" ]; then
   if [ -f "@T@/darwin" ]; then cat "@T@/darwin"; else echo zz; fi
   exit 0
 fi
+if [ "$*" = "-s --no-print-directory print-darwin-narrow-suites" ]; then
+  echo asked >> "@T@/narrow.log"
+  [ ! -f "@T@/narrow-fail" ] || exit 1
+  if [ -f "@T@/narrow" ]; then cat "@T@/narrow"; else echo scripts/none.sh; fi
+  exit 0
+fi
 printf 'make:%s\n' "$*" >> "@T@/order.log"
 if [ "$*" = "-s --no-print-directory print-rest-goals" ]; then cat goals.txt; exit 0; fi
 printf 'menv:%s|REC=%s\n' "$*" "${CC_GATE_TIMING_RECORD-unset}" >> "@T@/env.log"
@@ -1668,6 +1803,7 @@ EOF
   : > "$T/held.log"
   out=$(cprun CC_PIPELINE_RUN_ID=t CC_TEST_SLOTS=auto); rc=$?
   check "F12 통과" "$rc" "0"
+  hasnt "F12 신선한 FETCH_HEAD 는 다시 받지 않는다" "$out" "다시 받는다"
   check "F12 base 는 FETCH_HEAD 의 sha" "$(check_push_field "$stamp" base) $(check_push_field "$stamp" base출처)" "$sm2 FETCH_HEAD"
   check "F12 tested_tree 가 따로 만든 merge-tree 와 같다" "$(check_push_field "$stamp" tested_tree)" "$tm"
   has "F12 make 대역이 base 에만 있는 파일을 본다" "$(cat "$T/seen.log")" "saw-base-only"
@@ -1831,15 +1967,25 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   has "F20 절을 목표로 주면 CHECK_PUSH_SECTIONS 를 이름 댄다" "$rc $out" "CHECK_PUSH_SECTIONS 로 준다"
 
   # --- F16 FETCH_HEAD 없음·오래됨 -------------------------------------------------
+  # origin is reachable, so the run fetches the base once more and passes;
+  # with origin out of reach that fetch fails and the run ends 4 before cloning.
   rm -f "$W/.git/FETCH_HEAD"
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
-  check "F16 FETCH_HEAD 없음 → 4, 도장 없음" "$rc $(stamp_count)" "4 0"
-  has "F16 --refmap= fetch 를 이름 댄다" "$out" "git fetch --no-tags --refmap= origin refs/heads/master (게이트 --surface 읽기 --reach 협업)"
-  hasnt "F16 복제 전에 끝난다" "$out" "시험 트리 —"
+  check "F16 FETCH_HEAD 없음 → 다시 받아 통과, base 는 origin master" "$rc $(stamp_count) $(check_push_field "$stamp" base)" "0 1 $sm2"
+  has "F16 FETCH_HEAD 없음의 다시 받는다 줄" "$out" "check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — FETCH_HEAD 없음"
+  hasnt "F16 다시 받아 통과하면 fetch 안내 줄이 없다" "$out" "먼저 git fetch"
   fh_line "$sm2"
   touch -t 202001010000 "$W/.git/FETCH_HEAD"
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
-  check "F16 오래된 FETCH_HEAD → 4, 도장 없음" "$rc $(stamp_count)" "4 0"
+  check "F16 오래된 FETCH_HEAD → 다시 받아 통과" "$rc $(stamp_count) $(check_push_field "$stamp" base)" "0 1 $sm2"
+  has "F16 오래됨의 다시 받는다 줄" "$out" "check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — FETCH_HEAD 가 10분보다 오래됨"
+  touch -t 202001010000 "$W/.git/FETCH_HEAD"
+  (cd "$W" && git remote set-url origin "$T/nowhere.git")
+  out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
+  (cd "$W" && git remote set-url origin "$T/origin.git")
+  check "F16 오래됨에 origin 이 닿지 않으면 4, 도장 없음" "$rc $(stamp_count)" "4 0"
+  has "F16 다시 받지 못했다 줄" "$out" "check-push: 베이스 master 를 다시 받지 못했다 — git fetch 종료 "
+  hasnt "F16 복제 전에 끝난다" "$out" "시험 트리 —"
 
   # --- F26 새 base 에서 실패한 트리에는 도장이 없다 ---------------------------------
   fh_line "$sb1"
@@ -1854,7 +2000,8 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
   touch -t 202001010000 "$W/.git/FETCH_HEAD"
   out=$(cprun CC_PIPELINE_RUN_ID=t); rc=$?
-  check "F26 도장을 둔 뒤 FETCH_HEAD 를 묵히면 4 이고 도장이 없다" "$rc $(stamp_count)" "4 0"
+  check "F26 도장을 둔 뒤 FETCH_HEAD 를 묵히면 다시 받은 origin master 로 도장을 새로 쓴다" "$rc $(stamp_count) $(check_push_field "$stamp" base)" "0 1 $sm2"
+  has "F26 묵힌 FETCH_HEAD 는 다시 받는다" "$out" "다시 받는다 — FETCH_HEAD 가 10분보다 오래됨"
 
   # --- F21 다른 base 브랜치 ---------------------------------------------------------
   (cd "$W" && sgit fetch -q --no-tags --refmap= origin refs/heads/review-base/x) > /dev/null 2>&1
@@ -1929,9 +2076,16 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   cp "$T/stamp.f48" "$stamp"
   [ ! -f "$W/.git/FETCH_HEAD" ] || cp -p "$W/.git/FETCH_HEAD" "$T/fh.f48"
   rm -f "$W/.git/FETCH_HEAD"
+  # A missing FETCH_HEAD is fetched again after admission, so origin is put
+  # out of reach for this pair to keep the run ending 4 before cloning.
+  (cd "$W" && git remote set-url origin "$T/nowhere.git")
   rc=$(kp off4 run CC_PIPELINE_RUN_ID=t)
   cp "$T/stamp.f48" "$stamp"
+  # The failed fetch leaves an empty FETCH_HEAD behind; the second run has to
+  # meet the same missing file for the two outputs to be compared.
+  rm -f "$W/.git/FETCH_HEAD"
   out=$(kon on4 run)
+  (cd "$W" && git remote set-url origin "$T/origin.git")
   check "F48 run 4 — 종료 코드" "$rc $out" "4 4"
   ksame "F48 run 4 — 같은 바이트" off4 on4
   check "F48 run 4 — 파일이 하나 는다" "$(kcount "$K")" "3"
@@ -2611,12 +2765,12 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   check "F42 거부는 검사 전에 끝난다" "$(grep -c '^bundle:' "$T/order.log")" "0"
   (cd "$W" && sgit checkout -q h) > /dev/null 2>&1
 
-  # --- F45 유도로만 든 무거운 목표는 처음부터 CI 몫 ---------------------------------------
+  # --- F45 유도로만 든 목표는 처음부터 CI 몫 ---------------------------------------------
   # Branch v carries two run/ goals: r.sh, which the tree's list names with the
   # direct targets data/direct.txt and data/dir/, and u.sh, which it does not.
   # Both read data/in.txt. Each case commits on a new branch from v and runs
   # with v as the base.
-  local sv R45=run/tools/r.sh L45="유도로만 들어왔고 직접 대상이 바뀌지 않음, PR 의 rest-tests 가 돌린다" W45 cp_judge45
+  local sv R45=run/tools/r.sh U45=run/tools/u.sh L45="유도로만 들어왔고 직접 대상이 바뀌지 않음, PR 의 rest-tests 가 돌린다" W45 cp_judge45
   cp_judge45="$(cd "$(dirname "$self")" && pwd)/ci-paths.sh"
   (
     cd "$W" || exit 1
@@ -2649,16 +2803,17 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
 
   v45_at "$V45_IN"
   out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=2); rc=$?
-  check "F45 첫 시도에서 이연: 통과하고 도장 CI몫 은 그 목표다" "$rc $(cur_field CI몫) $(cur_field 시도)" "0 $R45 1"
+  check "F45 첫 시도에서 이연: 통과하고 도장 CI몫 은 목록에 있는 목표와 없는 목표다" "$rc $(cur_field CI몫) $(cur_field 시도)" "0 $R45,$U45 1"
   has "F45 이연 줄" "$out" "check-push: CI 몫 — $R45 ($L45)"
-  check "F45 이연 줄은 이연한 목표에만 나온다" "$(printf '%s\n' "$out" | grep -c 'CI 몫')" "1"
-  check "F45 이연한 목표는 돌지 않고 목록에 없는 유도 목표는 돈다" "$(dgoals)" "make:--no-print-directory run/tools/u.sh "
-  check "F45 도장의 goals 에서 빠지고 유도목표에는 남는다" "$(cur_field goals) $(cur_field 유도목표)" "run/tools/u.sh run/tools/r.sh,run/tools/u.sh"
+  has "F45 목록에 없는 유도 목표의 이연 줄" "$out" "check-push: CI 몫 — $U45 ($L45)"
+  check "F45 이연 줄은 이연한 목표에만 나온다" "$(printf '%s\n' "$out" | grep -c 'CI 몫')" "2"
+  check "F45 이연한 목표는 돌지 않는다" "$(dgoals)" ""
+  check "F45 도장의 goals 에서 빠지고 유도목표에는 남는다" "$(cur_field goals) $(cur_field 유도목표)" "없음 $R45,$U45"
   out=$(cvrun)
-  has "F45 verify 가 CI 몫 줄을 목표 이름만으로 찍는다" "$out" "check-push: CI 몫 — $R45 (로컬에서 돌리지 않았다)"
+  has "F45 verify 가 CI 몫 줄을 목표 이름만으로 찍는다" "$out" "check-push: CI 몫 — $R45,$U45 (로컬에서 돌리지 않았다)"
   fh_line "$sv"
   out=$(v45 CHECK_PUSH_JOBS=1 CHECK_PUSH_GOALS=g2); rc=$?
-  check "F45 다른 목표를 지명해도 유도로만 든 목표는 이연한다" "$rc $(cur_field CI몫)" "0 $R45"
+  check "F45 다른 목표를 지명해도 유도로만 든 목표는 이연한다" "$rc $(cur_field CI몫)" "0 $R45,$U45"
 
   v45_at "$V45_IN"
   hb0=$(cd "$W" && git rev-parse HEAD)
@@ -2666,41 +2821,43 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   mkdir -p "${rsf%/*}"
   printf 'v=1\ncommit=%s\nbase=%s\n처음=%s\n시도=2\n잘린목표=g2:2\n' "$hb0" "$sv" "$(date +%s)" > "$rsf"
   out=$(v45 CHECK_PUSH_GOALS=g2); rc=$?
-  check "F45 두 번 잘린 목표와 이연 목표가 함께: 통과하고 둘 다 CI몫" "$rc $(cur_field CI몫)" "0 g2,$R45"
+  check "F45 두 번 잘린 목표와 이연 목표가 함께: 통과하고 모두 CI몫" "$rc $(cur_field CI몫)" "0 g2,$R45,$U45"
   has "F45 함께: 두 번 잘린 목표의 줄" "$out" "check-push: CI 몫 — g2 (이 커밋의 시도에서 시간 예산에 두 번 잘림, PR 의 rest-tests 가 돌린다)"
   has "F45 함께: 이연 목표의 줄" "$out" "check-push: CI 몫 — $R45 ($L45)"
-  check "F45 함께: 남은 유도 목표만 돈다" "$(dgoals)" "make:--no-print-directory run/tools/u.sh "
+  check "F45 함께: 로컬에 남은 목표가 없다" "$(dgoals)" ""
 
-  # Every case where it runs here: the goal runs and no line names it CI's.
+  # Every case where r.sh runs here: it runs, and the goals left to CI are $2
+  # (없음 when not given) with one line each.
   v45_local() {
-    local ran=아니오
+    local ran=아니오 left="${2:-없음}" lines=0
     case "$(dgoals)" in *"$R45 "*) ran=예 ;; esac
-    check "$1" "rc=$rc CI몫=$(cur_field CI몫) 돎=$ran 줄=$(printf '%s\n' "$out" | grep -c 'CI 몫')" "rc=0 CI몫=없음 돎=예 줄=0"
+    [ "$left" = 없음 ] || lines=$(printf '%s\n' "$left" | tr ',' '\n' | grep -c .)
+    check "$1" "rc=$rc CI몫=$(cur_field CI몫) 돎=$ran 줄=$(printf '%s\n' "$out" | grep -c 'CI 몫')" "rc=0 CI몫=$left 돎=예 줄=$lines"
   }
   v45_at "$V45_IN"
   out=$(cprun CHECK_PUSH_BASE="$sv" CHECK_PUSH_JOBS=1); rc=$?
   v45_local "F45 무인 런이 아니면 로컬에서 돈다"
   v45_at "$V45_IN"
   out=$(v45 CHECK_PUSH_GOALS="$R45"); rc=$?
-  v45_local "F45 지명하고 유도에도 든 목표는 로컬에서 돈다"
+  v45_local "F45 지명하고 유도에도 든 목표는 로컬에서 돈다" "$U45"
   v45_at "printf 'h2\n' > h.txt; printf 'd2\n' > data/zz.txt"
   out=$(v45 CHECK_PUSH_GOALS="$R45"); rc=$?
   v45_local "F45 지명만 하고 유도에 들지 않은 목표도 로컬에서 돈다"
   v45_at "$V45_IN; printf 'd2\n' > data/direct.txt"
   out=$(v45); rc=$?
-  v45_local "F45 직접 대상이 바뀌면 로컬에서 돈다"
+  v45_local "F45 직접 대상이 바뀌면 로컬에서 돈다" "$U45"
   v45_at "$V45_IN; printf 'a2\n' > data/dir/a.txt"
   out=$(v45); rc=$?
-  v45_local "F45 접두 직접 대상 아래가 바뀌면 로컬에서 돈다"
+  v45_local "F45 접두 직접 대상 아래가 바뀌면 로컬에서 돈다" "$U45"
   v45_at "printf 'x2\n' > data/dirx.txt"
   out=$(v45); rc=$?
   check "F45 접두는 이름이 이어지는 다른 파일에 맞지 않는다" "$rc $(cur_field CI몫)" "0 $R45"
   v45_at "$V45_IN; printf '# e\n' >> tools/r.sh"
   out=$(v45); rc=$?
-  v45_local "F45 진입 파일이 바뀌면 로컬에서 돈다"
+  v45_local "F45 진입 파일이 바뀌면 로컬에서 돈다" "$U45"
   v45_at "$V45_IN; printf '# more\n' >> scripts/check-push-ci.tsv"
   out=$(v45); rc=$?
-  v45_local "F45 목록이 바뀌면 로컬에서 돈다"
+  v45_local "F45 목록이 바뀌면 목록에 있는 목표는 로컬에서 돈다" "$U45"
   v45_at "$V45_IN; sgit rm -q scripts/check-push-ci.tsv"
   out=$(v45); rc=$?
   v45_local "F45 head 가 목록을 지우면 로컬에서 돈다"
@@ -2714,16 +2871,24 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   fh_line "$(cd "$W" && git rev-parse vl)"
   out=$(v45); rc=$?
   v45_local "F45 포크 뒤 베이스가 lint 경로 행을 지웠으면 로컬에서 돈다"
-  # The base carries no list at all, and one whose row has no direct target.
+  # The base carries no list at all, and one whose row has no direct target: the
+  # row holds its goal only when the list itself changed.
   (cd "$W" && sgit checkout -q -b vn v && sgit rm -q scripts/check-push-ci.tsv && sgit commit -q -m VN \
     && sgit checkout -q -b vb v && printf 'run/tools/r.sh\n' > scripts/check-push-ci.tsv && sgit commit -q -am VB) > /dev/null 2>&1
-  for p in vn vb; do
-    (cd "$W" && sgit checkout -q -b "$p-w" "$p" && printf 'in2\n' > data/in.txt && sgit commit -q -am "$p-w") > /dev/null 2>&1
-    fh_line "$(cd "$W" && git rev-parse "$p")"
+  vp45_at() {  # <base branch> <branch> <commands>
+    (cd "$W" && sgit checkout -q -b "$2" "$1" && eval "$3" && sgit commit -q -am "$2") > /dev/null 2>&1
+    fh_line "$(cd "$W" && git rev-parse "$1")"
     : > "$T/order.log"
-    out=$(v45); rc=$?
-    v45_local "F45 목록이 없거나 줄에 직접 대상이 없으면 로컬에서 돈다($p)"
-  done
+  }
+  vp45_at vn vn-w "$V45_IN"
+  out=$(v45); rc=$?
+  v45_local "F45 목록이 없으면 로컬에서 돈다"
+  vp45_at vb vb-w "$V45_IN"
+  out=$(v45); rc=$?
+  check "F45 줄에 직접 대상이 없고 목록이 그대로면 이연한다" "$rc $(cur_field CI몫) $(dgoals)" "0 $R45,$U45 "
+  vp45_at vb vb-l "$V45_IN; printf '# more\n' >> scripts/check-push-ci.tsv"
+  out=$(v45); rc=$?
+  v45_local "F45 줄에 직접 대상이 없어도 목록이 바뀌면 로컬에서 돈다" "$U45"
   v45_at "$V45_IN"
   out=$(cd "$W" && env CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 bash "$self" items 2>&1); rc=$?
   check "F45 items 는 이연하지 않는다" "$rc $(grep -c "^make:--no-print-directory $R45\$" "$T/order.log")" "0 1"
@@ -2786,6 +2951,119 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
     done
   )
   check "F45 이 저장소의 목록: 두 목표는 gate.sh 만 바꾼 변경에서 CI 몫, run.sh 를 바꾼 변경에서 로컬" "$out" "CI 로컬 CI 로컬 "
+
+  # --- 유도 위임: 붙잡는 까닭이 없으면 CI 몫 --------------------------------------------
+  # Branch x adds to branch v a third run/ goal, m.sh, which is the only suite
+  # print-darwin-narrow-suites names and whose workflow runs for data/mac/. The
+  # goal g1, which is not a run/ goal, is derived through tools/r.sh. Every
+  # goal reads data/in.txt.
+  local sx nx=0 M48=run/tools/m.sh
+  (
+    cd "$W" || exit 1
+    sgit checkout -q -b x v
+    mkdir -p data/mac
+    printf 'g1\ng2\n%s\n%s\n%s\n' "$R45" "$U45" "$M48" > goals.txt
+    printf 'cat data/in.txt data/mac/m.txt\n' > tools/m.sh
+    printf 'm\n' > data/mac/m.txt
+    printf '경로\tlint\tdata/**\n경로\tlint\ttools/**\n경로\tnotify-macos\tdata/mac/**\n' > scripts/ci-paths.tsv
+    sgit add -A && sgit commit -q -m X
+  ) > /dev/null 2>&1 || bad "유도 위임 픽스처" "x 커밋 실패"
+  sx=$(cd "$W" && git rev-parse x)
+  printf 'bash tools/r.sh --self-test\n' > "$T/n-g1"
+  printf 'tools/m.sh\n' > "$T/narrow"
+  x48_at() {  # <commands> — a new branch from x with them committed
+    nx=$((nx + 1))
+    (cd "$W" && sgit checkout -q -b "x$nx" x && eval "$1" && sgit add -A && sgit commit -q -m "x$nx") > /dev/null 2>&1
+    fh_line "$sx"
+    : > "$T/order.log"
+    : > "$T/narrow.log"
+  }
+  # Where each goal went, joined with `/`: CI when the stamp left it to CI, 로컬
+  # when it ran here, each with the reason its 로컬 유도 line gives.
+  w48() {
+    local g w s=""
+    for g in "$@"; do
+      w=없음
+      case " $(dgoals)" in *" $g "*) w=로컬 ;; esac
+      case ",$(cur_field CI몫)," in *",$g,"*) w="${w#없음}CI" ;; esac
+      printf '%s%s[%s]' "$s" "$w" "$(printf '%s\n' "$out" | sed -n "s|^check-push: 로컬 유도 — $g (\(.*\))\$|\1|p")"
+      s=/
+    done
+  }
+
+  x48_at "$V45_IN"
+  out=$(v45); rc=$?
+  check "유도 위임 — 목록에 행이 없고 엔트리 스크립트가 그대로인 run/ 목표는 CI 몫" "$rc $(w48 "$U45")" "0 CI[]"
+  check "유도 위임 — run/ 이 아닌 유도 목표는 로컬" "$(w48 g1)" "로컬[]"
+  check "유도 위임 — macOS 스위트는 notify-macos 가 돌지 않으면 로컬" "$(w48 "$M48")" "로컬[macOS 확인]"
+  has "유도 위임 — 요약 줄" "$out" "check-push: 유도 4개 — 위임 2개 · 로컬 2개"
+  check "유도 위임 — 요약 줄과 로컬 줄은 CI 몫 줄로 세지 않는다" "$(printf '%s\n' "$out" | grep -c 'CI 몫')" "2"
+  check "유도 위임 — 스위트 목록은 한 실행에 한 번 묻는다" "$(grep -c . "$T/narrow.log")" "1"
+
+  : > "$T/order.log"
+  out=$(v45 CHECK_PUSH_GOALS="$U45"); rc=$?
+  check "유도 위임 — 지명한 유도 목표는 로컬" "$rc $(w48 "$U45" "$R45")" "0 로컬[]/CI[]"
+
+  : > "$T/order.log"
+  : > "$T/narrow-fail"
+  out=$(v45); rc=$?
+  rm -f "$T/narrow-fail"
+  check "유도 위임 — 스위트 목록의 종료 코드가 0 이 아니면 모든 run/ 목표가 로컬" "$rc $(w48 "$R45" "$U45" "$M48")" "0 로컬[macOS 확인]/로컬[macOS 확인]/로컬[macOS 확인]"
+  : > "$T/order.log"
+  : > "$T/narrow"
+  out=$(v45); rc=$?
+  printf 'tools/m.sh\n' > "$T/narrow"
+  check "유도 위임 — 스위트 목록이 비면 모든 run/ 목표가 로컬" "$rc $(w48 "$R45" "$U45" "$M48")" "0 로컬[macOS 확인]/로컬[macOS 확인]/로컬[macOS 확인]"
+
+  : > "$T/order.log"
+  out=$(cprun CHECK_PUSH_BASE="$sx" CHECK_PUSH_JOBS=1); rc=$?
+  check "유도 위임 — 대화형 실행은 모든 유도 목표가 로컬" "$rc $(w48 g1 "$R45" "$U45" "$M48")" "0 로컬[]/로컬[]/로컬[]/로컬[]"
+  has "유도 위임 — 대화형 실행의 요약 줄" "$out" "check-push: 유도 4개 — 위임 0개 · 로컬 4개"
+
+  rm -rf "$items_dir"
+  fh_line "$sx"
+  : > "$T/order.log"
+  out=$(cirun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2); rc=$?
+  check "유도 위임 — check-items 는 모든 유도 목표가 로컬" \
+    "$rc $(grep -e '^make:--no-print-directory' "$T/order.log" | sort | tr '\n' ' ')$(printf '%s\n' "$out" | grep -c -e 'CI 몫' -e '로컬 유도' -e ' — 위임 ')" \
+    "0 make:--no-print-directory g1 make:--no-print-directory $M48 make:--no-print-directory $R45 make:--no-print-directory $U45 0"
+
+  x48_at "$V45_IN; printf '# e\n' >> tools/u.sh"
+  out=$(v45); rc=$?
+  check "유도 위임 — 엔트리 스크립트가 바뀐 목표는 로컬" "$rc $(w48 "$U45" "$R45")" "0 로컬[엔트리 스크립트]/CI[]"
+  x48_at "$V45_IN; printf 'd2\n' > data/direct.txt"
+  out=$(v45); rc=$?
+  check "유도 위임 — 목록 행의 직접 대상이 바뀐 목표는 로컬" "$rc $(w48 "$R45" "$U45")" "0 로컬[직접 대상]/CI[]"
+  x48_at "$V45_IN; printf '# more\n' >> scripts/check-push-ci.tsv"
+  out=$(v45); rc=$?
+  check "유도 위임 — 목록이 바뀌면 목록에 있는 목표는 로컬" "$rc $(w48 "$R45")" "0 로컬[직접 대상]"
+  check "유도 위임 — 목록이 바뀌어도 목록에 없는 목표는 CI 몫" "$(w48 "$U45")" "CI[]"
+  x48_at "$V45_IN; sgit rm -q scripts/check-push-ci.tsv"
+  out=$(v45); rc=$?
+  check "유도 위임 — 목록을 읽지 못하면 모든 run/ 목표가 로컬" "$rc $(w48 "$R45" "$U45" "$M48")" "0 로컬[직접 대상]/로컬[직접 대상]/로컬[직접 대상]"
+  x48_at "$V45_IN; printf 'm2\n' > data/mac/m.txt"
+  out=$(v45); rc=$?
+  check "유도 위임 — macOS 스위트도 notify-macos 가 돌면 CI 몫" "$rc $(w48 "$M48")" "0 CI[]"
+  x48_at "$V45_IN; printf '경로\tlint\tdocs/x.md\n경로\tnotify-macos\tdata/**\n' > scripts/ci-paths.tsv"
+  out=$(v45); rc=$?
+  check "유도 위임 — lint 가 돌지 않는 변경이면 모든 유도 목표가 로컬" "$rc $(w48 g1 "$R45" "$U45" "$M48")" "0 로컬[]/로컬[]/로컬[]/로컬[]"
+  rm -f "$T/n-g1" "$T/narrow"
+  (cd "$W" && sgit checkout -q h) > /dev/null 2>&1
+
+  # --- 구분자: 공백과 줄바꿈도 쉼표로 읽는다 --------------------------------------------
+  check "구분자 — 공백" "$(check_push_norm_items 'a b')" "a,b"
+  check "구분자 — 쉼표와 공백" "$(check_push_norm_items 'a, b')" "a,b"
+  check "구분자 — 줄바꿈" "$(check_push_norm_items $'a\nb')" "a,b"
+  check "구분자 — 앞뒤 공백" "$(check_push_norm_items '  a  ')" "a"
+  check "구분자 — 빈 항목은 남는다" "$(check_push_norm_items 'a,,b')" "a,,b"
+  check "구분자 — 공백만 든 항목은 빈 항목이다" "$(check_push_norm_items 'a , ,b')" "a,,b"
+  check "구분자 — 공백만 있는 값은 빈 값이다" "$(check_push_norm_items $' \t\r\n')" ""
+  : > "$T/order.log"
+  out=$(cprun CHECK_PUSH_JOBS=1 CHECK_PUSH_GOALS="g1 g2"); rc=$?
+  check "구분자 — 실행: 공백으로 나눈 두 목표가 모두 돈다" "$rc $(dgoals)" "0 make:--no-print-directory g1 g2 "
+  has "구분자 — 실행: 시험 트리 줄은 쉼표로 이은 목표를 찍는다" "$out" " 목표=g1,g2 "
+  out=$(cprun CHECK_PUSH_JOBS=1 CHECK_PUSH_GOALS="g1, ,g2"); rc=$?
+  check "구분자 — 실행: 빈 항목은 2" "$rc" "2"
 
   # --- F46 지난 실패 기록은 부른 워크트리의 것이다 ------------------------------------------
   local lf46="$W/.git/cc-cmds-last-failed.tsv" wt46="$T/wt46" lw46
@@ -3000,8 +3278,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 347 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 347 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 429 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 429 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

@@ -1,0 +1,30 @@
+env	CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND	1
+env	CC_CMDS_GATE_PATH_DISABLE_PREPEND	1
+env	CC_CMDS_SESSION_NOTIFY	0
+env	CC_CMDS_ATTENTION	off
+env	CC_CMDS_ATTENTION_ROOT	@ROOT@/attention-absent
+env	CC_CMDS_DASHBOARD	off
+env	XDG_STATE_HOME	@ROOT@/state
+env	XDG_CONFIG_HOME	@ROOT@/config
+env	GH_CONFIG_DIR	@ROOT@/gh-offline
+env	GH_HOST	invalid.invalid
+env	GH_TOKEN
+env	GITHUB_TOKEN
+env	TMUX	@UNSET@
+env	TMUX_PANE	@UNSET@
+env	CLAUDE_CODE_SESSION_ID	measure-session
+fixture	copy	rekick/session state/cc-cmds/session
+fixture	copy	rekick/run state/cc-cmds/run/20260101-0000aaaa
+fixture	copy	rekick/plan u8/wt/docs/pipeline-run
+fixture	manifest	u8/wt/docs/pipeline-run/20260101-0000aaaa.plan.md
+fixture	mkdir	gh-offline
+fixture	live	state/cc-cmds/run/20260101-0000aaaa/S1
+runs-twin	live	state/cc-cmds/run/20260101-0000aaaa 3
+argv	main	@ORCH@/rekick.sh
+argv	main	await
+argv	main	--arg
+argv	main	20260101-0000aaaa
+argv	main	--timeout
+argv	main	570
+stop	sleep-cycles	2 arg 10 limit 600
+minus	sleep-cycles	1 arg 10 limit 600

@@ -1025,9 +1025,9 @@ out=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tm
   --window discuss-lead="$tmp/disc.txt" --audit-findings "$tmp/audit-judge.tsv" --json); rc=$?
 check "판정: rc 0" "$rc" "0"
 check "판정: 한 실행이 모든 id 를 표의 차례로" "$(j '.items | map(.id) | join(",")')" \
-  "목표1,목표2,목표3-단독,목표3-토론,목표3-토론-최대,기준1,기준2,기준3,기준4,G1,G2,G3,DC1,DC2,DC3,DC4,DC5"
+  "목표1,목표2,목표3-단독,기준1,기준2,기준3,기준4,G1,G2,G3,DC1,DC2,DC3,DC4,DC5"
 check "판정: 기준선 없이 낸 판정 값" "$(verdicts)" \
-  "넘음,통과,통과,통과,통과,넘음,넘음,통과,통과,산출불가,산출불가,산출불가,통과,통과,산출불가,통과,산출불가"
+  "넘음,통과,통과,넘음,넘음,통과,통과,산출불가,산출불가,산출불가,통과,통과,산출불가,통과,산출불가"
 check "판정 창: 단독 창은 미상 런을 빼고 스테이지 50·반환 위임 60, 토론 창은 적격 5" \
   "$(j '[.windows["delegation-v2"].runs, .windows["delegation-v2"].stages, .windows["delegation-v2"].returned_delegates, .windows["delegation-v2"].sample, .windows["discuss-lead"].stages, .windows["discuss-lead"].sample] | join(",")')" \
   "2,50,60,충족,5,충족"
@@ -1036,6 +1036,9 @@ check "기준2 의 n 은 반환 있는 위임 수" "$(item 기준2 '"\(.value) \
 check "DC4 는 기준선 없으면 문턱 34" "$(item DC4 '"\(.threshold) \(.value)"')" "34 30.0"
 check "토론 행 이름에 적격 표시" "$(item DC1 .row)" "design/discuss (적격)"
 check "진단 필드는 판정 없이 실린다" "$(j '.diagnostics["design/discuss"].eligible_stages')" "5"
+check "토론 스킬 Read 는 판정 항목 없이 진단으로만 실린다" \
+  "$(j '[([.items[] | select(.row == "design/discuss (적격)" and (.field | startswith("skill_read")))] | length), .diagnostics["design/discuss"].skill_read_requests_per_stage, .diagnostics["design/discuss"].skill_read_requests_max] | map(tostring) | join(",")')" \
+  "0,0.0,0"
 out=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt" \
   --window discuss-lead="$tmp/disc.txt" --json); rc=$?
 check "감사 지적 파일 없으면 DC4 산출불가" "$(item DC4 .verdict)" "산출불가"
