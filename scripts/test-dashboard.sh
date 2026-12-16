@@ -757,6 +757,30 @@ sr '세그먼트=B' '스테이지=B' '종류=implement' '실행 버전=2' '종�
 fx_stage_live A; fx_stage_meta A review 2
 fx_stage_live B; fx_stage_meta B implement 2
 
+# Two targets whose main worktrees share a prefix, and pull requests named by
+# segment, checks and 원격 판독 rows: A's worktree is cut from /w/cc-cmds, B's
+# only pull request is in a checks row, C's two numbers are in 원격 판독 rows,
+# D's worktree is only in the manifest's adoption row, and two checks rows have
+# no segment — one a number B already holds, one a number no segment holds.
+fx_mkrun nb-multi; FX_LEDGER="$NBP/nb-multi.md"; : > "$FX_LEDGER"; fx_ledger_path; fx_heartbeat 0 5
+{
+  printf '# 파이프라인 런 매니페스트 — nb-multi\n\n## 대상\n'
+  printf -- '- `target` | 별칭=cc | 메인 워크트리=/w/cc | 원격 슬러그=Own/cc | 절단점=머지\n'
+  printf -- '- `target` | 별칭=cc-cmds | 메인 워크트리=/w/cc-cmds | 원격 슬러그=Own/cc-cmds | 절단점=머지\n\n'
+  printf -- '- `세그먼트 입양` | 세그먼트=D | 브랜치=seg/d | 워크트리=/w/cc-run-x-D\n\n## 실행 계획\n\n```json\n'
+  printf '{"steps":[{"id":"I1","skill":"implement"}]}\n```\n\n## 인가\n\n**벽시계 마감**: 없음\n'
+} > "$NBP/nb-multi.plan.md"
+fx_row 'segment' 'id=A' '상태=실행중' 'PR=31' '워크트리=/w/cc-cmds-run-x-A'
+fx_row 'segment' 'id=B' '상태=실행중'
+fx_row 'segment' 'id=C' '상태=실행중' '워크트리=/w/cc-run-x-C'
+fx_row 'segment' 'id=D' '상태=실행중' 'PR=35' '워크트리=-'
+fx_row 'checks' 'PR=Other/b#32' 'head sha=s1' '상태=진행중' '세그먼트=B'
+fx_row '원격 판독' '세그먼트=B' 'PR=32' 'PR 상태=OPEN'
+fx_row '원격 판독' '세그먼트=C' 'PR=33' 'PR 상태=CLOSED'
+fx_row '원격 판독' '세그먼트=C' 'PR=34' 'PR 상태=OPEN'
+fx_row 'checks' 'PR=Other/b#32' 'head sha=s2' '상태=통과' '세그먼트=-'
+fx_row 'checks' 'PR=Own/cc#36' 'head sha=s3' '상태=통과' '세그먼트=-'
+
 # An experiment base: under `<state home>/cc-cmds/`, as a suite's scratch tree is.
 EBP="$NX/cc-cmds/exp/repo/docs/pipeline-run"
 mkdir -p "$EBP"
@@ -1031,6 +1055,9 @@ check "T26 PR 주소 (레포= 우선, 단일 대상 슬러그)" "$(row_of nb-anc
   "[[{'seg': 'A', 'number': 11, 'url': 'https://github.com/Other/repo/pull/11'}, {'seg': 'B', 'number': 12, 'url': 'https://github.com/Nharu/cc-cmds/pull/12'}]]"
 check "T26 슬러그를 정할 수 없거나 꼴이 아니면 url 이 null 이다" \
   "$(row_of nb-two '[p["url"] for p in r["prs"]]' all)" "[[None, None]]"
+check "T26 PR 은 segment·checks·원격 판독 행에서 모이고 레포는 checks 슬러그·워크트리 대응·입양 워크트리로 정해진다" \
+  "$(row_of nb-multi '[(p["seg"], p["number"], p["url"]) for p in r["prs"]]' all)" \
+  "[[('A', 31, 'https://github.com/Own/cc-cmds/pull/31'), ('D', 35, 'https://github.com/Own/cc/pull/35'), ('B', 32, 'https://github.com/Other/b/pull/32'), ('C', 33, 'https://github.com/Own/cc/pull/33'), ('C', 34, 'https://github.com/Own/cc/pull/34'), ('-', 36, 'https://github.com/Own/cc/pull/36')]]"
 check "T26 링크" \
   "$(nq "(lambda L: (L['branches'], L['design_doc'], L['report'], L['review_reports'], L['ledger'] == '$NBP/nb-anchor.md', L['manifest'] == '$NBP/nb-anchor.plan.md'))(M.detail('nb-anchor', now=now)['links'])")" \
   "([{'seg': 'A', 'branch': 'seg/a'}, {'seg': 'B', 'branch': 'seg/b'}], '/d/doc.md', '/d/report.md', [{'seg': 'A', 'cycle': '1', 'path': '/r/a1.md'}], True, True)"
