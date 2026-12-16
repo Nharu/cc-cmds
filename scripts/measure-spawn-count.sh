@@ -132,7 +132,10 @@
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
 #                            inherited variable but PATH, HOME, TMPDIR, USER,
-#                            LOGNAME and SHELL is unset first.
+#                            LOGNAME and SHELL is unset first, and HOME is
+#                            set to the copy root's `home` before the rows
+#                            apply, so no setting file of the measuring
+#                            host's HOME reaches a count.
 #   fixture  VERB ARGS       prepares the copy root before the window opens:
 #                            `copy <dir> <dest>` copies `runs/<dir>`; `chain
 #                            <ledger> <run-id>` fills the `prev=@PREV@` chain;
@@ -1099,6 +1102,12 @@ run_once() {
   : > "$log"
   stubs="$log.stubs"
 
+  # HOME is the copy root's `home`, never the measuring host's: a setting file
+  # under the host's HOME (the host queue's `.config/cc-cmds/host-queue.conf`
+  # among them) moved a count between the host that set a bound and the host
+  # that judged it. A spec's own `env HOME` row still wins.
+  mkdir -p "$ROOT/home" || die2 "${U}: HOME 디렉터리를 만들지 못했습니다"
+  export HOME="$ROOT/home"
   for ((i = 0; i < n; i++)); do
     [ "${K[i]}" = env ] || continue
     if [ "${A[i]}" = @UNSET@ ]; then unset "${V[i]}"; else export "${V[i]}=$(subst "${A[i]}")"; fi

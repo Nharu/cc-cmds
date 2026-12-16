@@ -83356,12 +83356,20 @@ unset S118 s118_goal s118_pr s118_want s118_files s118_rc
 # 돈다. 단위마다 상한 이하 줄이 있는지 이름으로 세어, 단위가 빠지거나 측정이 조용히
 # 줄어도 초록이 나지 않게 한다. 상한 파일에 `no-runs-twin` 이 없는 단위는 살아 있는
 # 런을 셋 더해도 셈이 같다는 줄도 이름으로 센다. 더한 런을 읽는 양성 대조가 셋만큼 더
-# 센다는 줄도 센다.
+# 센다는 줄도 센다. 통과하든 실패하든 단위마다의 셈 줄(`PASS: U<번호> `·`FAIL: U<번호> `
+# 로 시작하는 줄)을 표준 출력, 표준 오류 차례로 `    118m 셈: ` 을 붙여 로그에 낸다.
 # ---------------------------------------------------------------------------
 S118M="$WORK/s118m"; rm -rf "$S118M"; mkdir -p "$S118M"
 s118m_rc=0
 bash "$repo_root/scripts/test-measure-spawn-count.sh" --runs \
   > "$S118M/out" 2> "$S118M/err" < /dev/null || s118m_rc=$?
+# Every unit's count goes to the log whether the section passes or fails, so a
+# host that judges differently from the host that set the bounds shows which
+# unit moved and by how much. The prefix keeps these lines from starting with
+# `PASS:` or `FAIL:`, so they never read as this section's own verdicts.
+for s118m_f in "$S118M/out" "$S118M/err"; do
+  grep -E '^(PASS|FAIL): U[0-9]+ ' "$s118m_f" | sed 's/^/    118m 셈: /' || :
+done
 check "118m: 프로세스 셈 시험의 실행 단언이 통과한다" "$s118m_rc" "0"
 [ "$s118m_rc" = 0 ] || sed 's/^/    /' "$S118M/err" | tail -n 20 >&2
 s118m_miss="" s118m_rmiss="" s118m_ctl=있음
@@ -83383,7 +83391,7 @@ fi
 check "118m: 모든 단위가 상한 이하 줄을 낸다" "${s118m_miss:-없음}" "없음"
 check "118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다" "${s118m_rmiss:-없음}" "없음"
 check "118m: 런 수 쌍둥이의 양성 대조 줄이 있다" "$s118m_ctl" "있음"
-unset S118M s118m_rc s118m_miss s118m_rmiss s118m_u s118m_ctl
+unset S118M s118m_rc s118m_miss s118m_rmiss s118m_u s118m_ctl s118m_f
 
 # ---------------------------------------------------------------------------
 # 119. 스테이지와 교대는 런에 급함을 달지 못한다
