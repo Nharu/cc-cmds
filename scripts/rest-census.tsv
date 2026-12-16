@@ -39,6 +39,7 @@ run/scripts/test-lint-unattended-surfaces.sh	2	0
 run/scripts/test-lint-verification-literals.sh	1	0
 run/scripts/test-liveness-agreement.sh	55	0
 run/scripts/test-lost-dispatch.sh	1	0
+run/scripts/test-measure-check-push.sh	0	0
 run/scripts/test-measure-team-cost.sh	0	0
 run/scripts/test-notify-focus.sh	38	0
 run/scripts/test-readme-gen-parity.sh	1	0

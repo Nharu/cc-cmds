@@ -41,6 +41,7 @@ rm
 rmdir
 sed
 sh
+sha256sum
 shasum
 sleep
 sort

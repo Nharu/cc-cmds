@@ -313,10 +313,14 @@ tt_url_norm() {
   printf '%s' "$u"
 }
 
+# tt_base_from_fetch_head <branch> [quiet] — 0 sets TT_BASE and TT_FETCH, 2 is a
+# malformed branch name, 4 is no usable line. A 4 leaves its reason in
+# TT_FH_WHY and, with `quiet`, prints nothing; any other end empties TT_FH_WHY.
 tt_base_from_fetch_head() {
-  local b="$1" gd fh origin line sha rest nfm desc url why="" found=""
+  local b="$1" quiet="${2:-}" gd fh origin line sha rest nfm desc url why="" found=""
   TT_BASE=""
   TT_FETCH="없음"
+  TT_FH_WHY=""
   if ! git check-ref-format --branch "$b" > /dev/null 2>&1; then
     printf '%s: 베이스 브랜치 %s 는 브랜치 이름 형식이 아니다\n' "$TT_PREFIX" "$(printf %q "$b")" >&2
     return 2
@@ -350,12 +354,33 @@ tt_base_from_fetch_head() {
     done < "$fh"
   fi
   if [ -z "$found" ]; then
+    TT_FH_WHY="$why"
+    [ "$quiet" = quiet ] && return 4
     printf '%s: 베이스 %s 를 이 워크트리에서 10분 안에 받지 않았다 — 먼저 git fetch --no-tags --refmap= origin refs/heads/%s (게이트 --surface 읽기 --reach 협업)\n' "$TT_PREFIX" "$b" "$b" >&2
     printf '%s: (사유: %s)\n' "$TT_PREFIX" "$why" >&2
     return 4
   fi
   TT_BASE="$found"
   TT_FETCH=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  return 0
+}
+
+# Fetch the base branch <b> from origin into this directory's FETCH_HEAD, the
+# same fetch the refusal above asks for. --refmap= keeps every tracking ref
+# where it is: what it writes is this worktree's FETCH_HEAD and objects. No
+# prompt can block it. 0 on success, 2 for a malformed branch name, 4 with one
+# line naming git's exit code when the fetch fails.
+tt_fetch_base() {
+  local b="$1" rc=0
+  if ! git check-ref-format --branch "$b" > /dev/null 2>&1; then
+    printf '%s: 베이스 브랜치 %s 는 브랜치 이름 형식이 아니다\n' "$TT_PREFIX" "$(printf %q "$b")" >&2
+    return 2
+  fi
+  GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --refmap= origin "refs/heads/$b" < /dev/null || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s: 베이스 %s 를 다시 받지 못했다 — git fetch 종료 %s\n' "$TT_PREFIX" "$b" "$rc" >&2
+    return 4
+  fi
   return 0
 }
 
@@ -2308,6 +2333,15 @@ EOF
   out=$( (cd "$W" && tt_base_from_fetch_head master; printf '%s' "$?") 2>&1)
   has "F5 나이를 먹은 FETCH_HEAD 는 4 이고 fetch 를 이름 댄다" "$out" "git fetch --no-tags --refmap= origin refs/heads/master"
   case "$out" in *4) ok "F5 오래됨 → 4" ;; *) bad "F5 오래됨 → 4" "$out" ;; esac
+  out=$( (cd "$W" && tt_base_from_fetch_head master quiet 2> "$T/fh-quiet.err"; printf '%s|%s|%s' "$?" "$TT_FH_WHY" "$(cat "$T/fh-quiet.err")") )
+  check "F5 조용한 호출은 오래됨에 4 이고 표준 오류가 비며 사유를 TT_FH_WHY 에 남긴다" "$out" "4|FETCH_HEAD 가 10분보다 오래됨|"
+  out=$( (cd "$W" && tt_fetch_base master; rc=$?; tt_base_from_fetch_head master; printf '%s %s %s' "$rc" "$?" "$TT_BASE") 2>&1)
+  check "F5 tt_fetch_base 는 닿는 origin 에서 0 이고 FETCH_HEAD 를 새로 쓴다" "$out" "0 0 $sm"
+  (cd "$W" && git remote set-url origin "$T/nowhere.git")
+  out=$( (cd "$W" && tt_fetch_base master; printf 'rc=%s' "$?") 2>&1)
+  (cd "$W" && git remote set-url origin "$T/origin.git")
+  has "F5 tt_fetch_base 는 닿지 않는 origin 에서 다시 받지 못했다 줄을 낸다" "$out" "test-tree: 베이스 master 를 다시 받지 못했다 — git fetch 종료 "
+  case "$out" in *rc=4) ok "F5 tt_fetch_base 실패 → 4" ;; *) bad "F5 tt_fetch_base 실패 → 4" "$out" ;; esac
   printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$sm" "$T/origin.git" > "$fh"
   out=$( (cd "$W" && tt_base_from_fetch_head master > /dev/null 2>&1; printf '%s' "$?") )
   check "F5 다른 브랜치 → 4" "$out" "4"

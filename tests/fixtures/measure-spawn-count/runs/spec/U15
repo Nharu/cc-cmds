@@ -29,6 +29,7 @@ fixture	copy	focus focus
 fixture	chmod	focus/tmux
 fixture	chmod	focus/ax
 fixture	chmod	focus/iterm
+runs-twin	live	state/cc-cmds/run/R1 3
 argv	exec-arg	@ORCH@/notify-focus.sh
 argv	exec-arg	exec-arg
 argv	prime	@ORCH@/notify-focus.sh
