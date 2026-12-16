@@ -26062,6 +26062,78 @@ gate_pin_version_field() {
   esac
 }
 
+gate_run_reaped() {
+  # gate_run_reaped <run-dir> — 0 when the ledger says this run was opened and
+  # its run directory holds neither the settings nor the pin: the reaper took
+  # the directory away, or it was lost.
+  #
+  # THE ORDER IS DIRECTORY, ROW, DIRECTORY AGAIN. A call that opens a run writes
+  # the settings before the `run` row, so a row read here beside a directory
+  # read before it could belong to a run another call is opening right now. Read
+  # again after the row, the directory of such a run is there. The first read
+  # stands in front so a call on a live run never reads the ledger for this.
+  #
+  # A `run` row that names another run does not count. One with no `run-id`
+  # field is an old row of this run, because the ledger is this run's own file.
+  local rd="$1" rows row hit=0
+  gate_run_dir_unopened "$rd" || return 1
+  gate_rows_into rows 'run'
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$row | " in
+      *" | run-id=$RUN_ID | "*) hit=1; break ;;
+      *" | run-id="*) ;;
+      *) hit=1; break ;;
+    esac
+  done <<EOF
+$rows
+EOF
+  [ "$hit" = 1 ] || return 1
+  gate_run_dir_unopened "$rd"
+}
+
+gate_run_dir_unopened() {
+  # gate_run_dir_unopened <run-dir> — 0 when the directory holds neither the
+  # settings nor the pin.
+  [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$1/settings}" ] && [ ! -f "$1/plugin-pin" ]
+}
+
+gate_verb_is_read() {
+  # gate_verb_is_read <verb> — 0 for a verb that reads and performs nothing.
+  #
+  # A CLOSED LIST, AND ANYTHING OUTSIDE IT IS A WRITE. On a run that ended, a
+  # write taken for a read would act with no pin and no settings, while a read
+  # taken for a write is only refused; so a new verb is a write until it is
+  # named here. `wait` is a write: it settles lost dispatches with rows.
+  case "$1" in
+    snapshot|grade|plan|digest-path|prompt|review-line|surface-screen|residual-check) return 0 ;;
+    reconverge-spent|unclosed-decisions|pr-links|seat-apply-preview|adopt-preview) return 0 ;;
+    surface-approval-preview|surface-provenance|binding-digest|pair-residue|report-check|answers) return 0 ;;
+  esac
+  return 1
+}
+
+gate_run_end_evidence() {
+  # gate_run_end_evidence <run-dir> — one line saying why this run counts as
+  # ended, or 1 when nothing says so.
+  #
+  # The ending row answers first. A ledger from before that row existed has
+  # none, so the state the status line reads is asked, and only its `종단` is an
+  # end: `버려짐` is a run that went quiet, which a write may still take up.
+  local row v k out=""
+  row=$(gate_rows '자율 승인' | { grep -F '| 결정=종료 |' || true; } | tail -n 1)
+  if [ -n "$row" ]; then
+    for k in '기준' '재킥 원인' '근거'; do
+      gate_row_field_into v "$row" "$k" || continue
+      [ -z "$v" ] || out="$out${out:+ · }$k=$v"
+    done
+    printf '%s' "결정=종료${out:+ · $out}"
+    return 0
+  fi
+  [ "$(cc_run_state "$1" "$LEDGER" 2>/dev/null || true)" = '종단' ] || return 1
+  printf '%s' 'run state=종단 (the ledger holds no ending row)'
+}
+
 gate_manifest_normalize() {
   # gate_manifest_normalize — `MANIFEST` with its parent made absolute by
   # `cd … && pwd`, when that parent is a directory; left as it is otherwise.
@@ -26666,10 +26738,43 @@ gate_main() {
   ledger_scope_resolve
   gate_check_grant || exit $?
 
+  # A RUN WHOSE DIRECTORY WAS TAKEN AWAY IS NOT A NEW RUN. The reaper removes
+  # the directory of a run that ended, and the ledger outlives it. Judged by the
+  # directory alone, a `snapshot` of such a run looks like a first call: it
+  # would pin today's version, write settings and append a second `run` row to a
+  # closed ledger. The `run` row is what says the run was opened, so it is asked
+  # here, once, above both sites that open a run and above `rundir_init`.
+  #
+  # A read then opens nothing: no pin, no settings, no row, and it runs on the
+  # code that was called. A write on a run that ended is refused before
+  # anything is written. A write on a run that did not end falls through and
+  # opens the run again below. The three detached rounds only skip the pin; they
+  # leave on their own nonce check before the settings are reached.
+  #
+  # `CC_GATE_PIN_DISABLE` has no say here: the site that writes the settings and
+  # the `run` row does not read it either.
+  local run_reaped_read=0 run_end=""
+  rundir_of_run_id_into hop_rd "$RUN_ID" \
+    || die "the run id carries a path component: $RUN_ID"
+  if gate_run_reaped "$hop_rd"; then
+    case "$verb" in
+      metrics-round|halt-report-round|attention-round) run_reaped_read=1 ;;
+      *)
+        if gate_verb_is_read "$verb"; then
+          run_reaped_read=1
+        elif run_end=$(gate_run_end_evidence "$hop_rd"); then
+          printf 'gate: %s is refused — run %s ended and its run directory was removed, so nothing can be written to it (%s). Reading verbs such as snapshot still work; new work needs a new run.\n' \
+            "$verb" "$RUN_ID" "$run_end" >&2
+          exit "$GATE_EXIT_RULE"
+        fi ;;
+    esac
+  fi
+
   # HOP (B) — A RUN OPENING RIGHT NOW. Still above `rundir_init`, and for the
   # same reason: everything that leaves a trace in the run directory is below it.
   #
-  # "New run" is the pair of absences, and both halves are needed. `settings/`
+  # "New run" is the pair of absences, unless this call reads a run whose
+  # directory was taken away (above). Both halves are needed. `settings/`
   # alone would re-pin a run opened before this code existed — those runs are
   # deliberately left unpinned rather than retrofitted, because their watcher and
   # their in-flight shift are already running the old file. `plugin-pin` alone
@@ -26697,9 +26802,7 @@ gate_main() {
   # that opened before this code exists still passes through untouched: it has no
   # pin, so `pin_hop_target` answers rc 1 and nothing happens.
   if [ "${CC_GATE_PIN_DISABLE:-0}" != "1" ]; then
-    rundir_of_run_id_into hop_rd "$RUN_ID" \
-      || die "the run id carries a path component: $RUN_ID"
-    if [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
+    if [ "$run_reaped_read" != 1 ] && [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
       hop_tg=""
       for hop_al in $(target_aliases); do
         hop_tg="$hop_tg$(printf '%s\t%s' "$(target_field "$hop_al" '공통 git 디렉터리')" "$(target_field "$hop_al" '베이스 브랜치')")"$'\n'
@@ -26896,7 +26999,9 @@ gate_main() {
   [ -n "${CC_PIPELINE_STAGE_ID:-}" ] || [ -n "${CC_PIPELINE_SHIFT_ID:-}" ] \
     || gate_session_lineage_record
 
-  # Run start is "the settings directory does not exist yet".
+  # Run start is "the settings directory does not exist yet", except when this
+  # call reads a run whose directory was taken away: that run already started,
+  # and a read does not start it again.
   #
   # THIS IS THE ONE CALL THAT RENDERS THE SETTINGS FROM THE PRELUDE, and it runs
   # once per run. The settings used to be RE-DERIVED here as well, on every
@@ -26930,7 +27035,7 @@ gate_main() {
   # cutpoint, and the cutpoint is what governs whatever leaves the machine.
   # The directory is `gate_settings_dir`'s answer, spelled in place so the test
   # forks nothing.
-  if [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" ]; then
+  if [ "$run_reaped_read" != 1 ] && [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" ]; then
     gate_write_settings
     # The baseline is written inside that call, so both halves have succeeded
     # by here and the key describes what is on disk.
@@ -27087,9 +27192,12 @@ gate_main() {
   if [ "$verb" = "wait" ]; then gate_cap_directive wait ''; fi
 
   # `pair-residue` is kept out by the same contract: it is a reader of the
-  # ledger, and the settlement writes `stage-result` rows into it.
+  # ledger, and the settlement writes `stage-result` rows into it. So is every
+  # read of a run whose directory was taken away: its ledger takes no row from a
+  # read, and there is no dispatch record left to settle.
   GATE_SETTLED_SEGMENTS=""
-  [ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || gate_settle_lost_dispatches
+  [ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || [ "$run_reaped_read" = 1 ] \
+    || gate_settle_lost_dispatches
   # The metrics round is started from the same prelude for the same reason and
   # is kept out of `plan` by the same contract; it is stamped, so almost every
   # call stops at one read. The call that meets an expired stamp pays for the
@@ -27104,9 +27212,10 @@ gate_main() {
   # exclusions, on its own stamp and lock. `pair-residue` and
   # `reconverge-spent` are excluded with them: a reader of the ledger starts no
   # writer. The attention round's sweep follows under the same exclusions, on
-  # its own stamp and lock.
-  case "$verb" in
-    plan|digest-path|pair-residue|reconverge-spent) ;;
+  # its own stamp and lock. A read of a run whose directory was taken away
+  # starts none of the three either: they write into the ledger they run on.
+  case "$run_reaped_read:$verb" in
+    1:*|*:plan|*:digest-path|*:pair-residue|*:reconverge-spent) ;;
     *) gate_metrics_cycle || true
        gate_halt_cycle || true
        gate_attention_cycle || true ;;
