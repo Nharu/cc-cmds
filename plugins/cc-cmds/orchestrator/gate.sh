@@ -8173,15 +8173,31 @@ gate_visual_doc_is_run_doc() {
 }
 
 gate_ban_line_id() {
-  # gate_ban_line_id <line> — the id a `visual-config.sh append` line adds:
-  # the line in either form the helper takes (a sidecar candidate line
-  # ``- `<id>` | … — <n>회 <screen>`` or a bare `<id> | …`), up to its first
-  # ` | `.
-  local line="$1"
+  # gate_ban_line_id <line> — the id a `visual-config.sh append` line adds. The
+  # line is a sidecar candidate line ``- `<id>` | … — <n>회 <screen>``, whole or
+  # with part of that decoration gone, or a bare `<id> | …`. The helper's three
+  # steps (`ban_line_normalize`) are taken here in its order, each whatever the
+  # others found, and the id is what stands before the first ` | `.
+  local line="$1" rest
+  line=${line#'- '}
   case "$line" in
-    '- `'*) line=${line#'- `'}; line=${line/\`/} ;;
+    \`*\`*) rest=${line#\`}; line=${rest%%\`*}${rest#*\`} ;;
   esac
+  line=$(printf '%s' "$line" | sed -E 's/ — [0-9]+회 [a-z0-9-]+$//')
   printf '%s' "${line%% | *}" | sed 's/[[:space:]]*$//'
+}
+
+gate_ban_append_line() {
+  # gate_ban_append_line <args after `append`…> — prints the line argument of
+  # either form the helper takes, `<line>` or `--from <doc> <line>`, or returns
+  # 1. The second form also removes the candidate from <doc>'s sidecar, so
+  # <doc> has to be the run's own design document: another one would let the
+  # stage choose whose sidecar is edited.
+  case "$#" in
+    1) [ "$1" != "--from" ] || return 1; printf '%s' "$1" ;;
+    3) [ "$1" = "--from" ] && gate_visual_doc_is_run_doc "$2" || return 1; printf '%s' "$3" ;;
+    *) return 1 ;;
+  esac
 }
 
 gate_ban_append_answer() {
@@ -8438,7 +8454,9 @@ surface_of_argv0() {
     # the same two conditions as `record`, so a stage pins only its own
     # account's canvas and only for the run's own document. `append` adds one
     # forbidden-list line, and only on the person's `승인` to the candidate the
-    # line names (`gate_ban_append_answer`). All four writes land outside the
+    # line names (`gate_ban_append_answer`); its form `append --from <doc>
+    # <line>` also removes that candidate from the document's sidecar, so it
+    # takes the run's own document alone. All four writes land outside the
     # tree on this machine, so the stage declares them `기기전역`, and the
     # machine-global cell of `gate_reach_disposition` opens exactly the four
     # this row grades `트리밖쓰기`. Anywhere else, and every other subcommand — `assign`, a
@@ -8470,7 +8488,12 @@ surface_of_argv0() {
             printf '등급 미상'
           fi ;;
         append)
-          if [ "$#" -eq 2 ] && gate_ban_append_answer "$2" >/dev/null; then printf '트리밖쓰기'; else printf '등급 미상'; fi ;;
+          local _bal
+          if _bal=$(gate_ban_append_line "${@:2}") && gate_ban_append_answer "$_bal" >/dev/null; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
         canvas)
           if [ "$#" -eq 2 ]; then
             printf '읽기'
@@ -65818,10 +65841,10 @@ gate_verb_act() {
     fi
     # A forbidden-list append the person's answer opened names that answer's
     # record, and the field is what spends it (`gate_ban_append_answer`).
-    local _vpc=''
-    if [ "${1##*/}" = "visual-config.sh" ] && [ "${2:-}" = "append" ] && [ "$#" -eq 3 ] \
-       && [ "$graded" = "트리밖쓰기" ]; then
-      _vpc=$(gate_ban_append_answer "$3" 2>/dev/null || true)
+    local _vpc='' _vpl
+    if [ "${1##*/}" = "visual-config.sh" ] && [ "${2:-}" = "append" ] \
+       && [ "$graded" = "트리밖쓰기" ] && _vpl=$(gate_ban_append_line "${@:3}" 2>/dev/null); then
+      _vpc=$(gate_ban_append_answer "$_vpl" 2>/dev/null || true)
       [ -z "$_vpc" ] || _adm+=("소비 중단 답=$_vpc")
     fi
     # The row value's two fields are budgeted at their closed-vocabulary

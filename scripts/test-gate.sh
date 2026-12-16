@@ -18359,7 +18359,7 @@ rm -f "$WORK/plan15v-shape.md"
 
 # ---------------------------------------------------------------------------
 # 15vp. The run-scope visual publish step: its readers, its halts and its grades
-# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting | anchors: 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
+# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer | anchors: 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
 #
 # The publish step is the fifth row of the run-scope table. It runs after the
 # visual step, publishes the screens at the one lane the host file pins, and
@@ -18590,9 +18590,35 @@ check "15vp: 발행 단계 밖의 append 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" append "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp")" "등급 미상"
 check "15vp: 줄이 둘인 append 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append "$2" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp")" "등급 미상"
+# The three forms a candidate line is handed over in — whole, without its `- `,
+# and without its `- ` and backticks — name one id, and `--from <run document>`
+# is graded like the plain form for each of them.
+for form15vp in "$ban15vp" "${ban15vp#- }" 'hero-gradient | 그라데이션 히어로 — 3회 home'; do
+  check "15vp: 후보 줄의 세 꼴은 같은 id 다 — ${form15vp%% | *}" \
+    "$(vp15 "$VP15/m.md" - 'gate_ban_line_id "$1"' "$form15vp")" "hero-gradient"
+  check "15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다 — ${form15vp%% | *}" \
+    "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append "$2"; printf "/"; surface_of_argv0 "$1" append --from "$3" "$2"' \
+       "$CC_ORCH/visual-config.sh" "$form15vp" "$vp15_doc")" "트리밖쓰기/트리밖쓰기"
+done
+check "15vp: 줄 전체가 id 와 꼬리뿐이어도 꼬리는 id 가 아니다" \
+  "$(vp15 "$VP15/m.md" - 'gate_ban_line_id "$1"' '- `hero-gradient` — 3회 home')" "hero-gradient"
+check "15vp: 다른 문서를 든 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp" docs/other-design.md)" "등급 미상"
+check "15vp: 줄이 없거나 둘인 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'for a in 0 1 2 3; do
+       case $a in 0) surface_of_argv0 "$1" append ;; 1) surface_of_argv0 "$1" append --from ;;
+         2) surface_of_argv0 "$1" append --from "$3" ;; 3) surface_of_argv0 "$1" append --from "$3" "$2" "$2" ;; esac
+       printf /
+     done' "$CC_ORCH/visual-config.sh" "$ban15vp" "$vp15_doc")" "등급 미상/등급 미상/등급 미상/등급 미상/"
+check "15vp: 발행 단계 밖의 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp" "$vp15_doc")" "등급 미상"
+check "15vp: 다른 후보의 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" '- `other-id` | 다른 후보 — 3회 home' "$vp15_doc")" "등급 미상"
 printf -- '- `자율 승인` | 행위=visual-config.sh append | 소비 중단 답=S2P#5.md\n' >> "$VP15/led.md"
 check "15vp: 소비된 답의 append 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp")" "등급 미상"
+check "15vp: 소비된 답의 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp" "$vp15_doc")" "등급 미상"
 vp15_halt 6 '금지-후보' 'hero-gradient'
 vp15_answer 6 좌석 승인
 check "15vp: 좌석이 승인한 후보의 append 는 등급 미상이다" \
@@ -18687,6 +18713,8 @@ check "15vp: assign 은 같은 등급으로도 기기전역 선언으로 열리�
   "$(vp15_reach 'S2P#3' 트리밖쓰기 0 "$CC_ORCH/visual-config.sh" assign "$vp15_doc" a@example.com)" "트리밖쓰기|기기전역/argv0-path"
 check "15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다" \
   "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" append "$ban15vp")" "트리밖쓰기|열림"
+check "15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다" \
+  "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" append --from "$vp15_doc" "$ban15vp")" "트리밖쓰기|열림"
 check "15vp: 발행 단계 밖의 account 는 기기전역 선언으로 열리지 않는다" \
   "$(vp15_reach 'S2#1' - 0 "$CC_ORCH/visual-config.sh" account "$vp15_doc")" "등급 미상|기기전역/argv0-path"
 check "15vp: 다른 후보의 append 는 기기전역 선언으로 열리지 않는다" \
@@ -64567,7 +64595,7 @@ pb_is "83b: 떨어진 = 단어 앞에서 끊기는 제안은 없다" 'Sx=dropped
 
 # ---------------------------------------------------------------------------
 # 83c. 수리 문구 — park 한 칸마다 문구대로 고치면 같은 행위가 통과한다
-# --- section: 83c | group: reach | covers: plan, reach, exec, gate_reach_disposition | anchors: 수리 문구 칸마다 문구대로 고치면 같은 행위가 통과한다, 발행 단계의 게이트 옆 헬퍼 account 는 기기전역 선언으로 park 하지 않는다 ---
+# --- section: 83c | group: reach | covers: plan, reach, exec, gate_reach_disposition, gate_ban_append_line, gate_ban_append_answer | anchors: 수리 문구 칸마다 문구대로 고치면 같은 행위가 통과한다, 발행 단계의 게이트 옆 헬퍼 account 는 기기전역 선언으로 park 하지 않는다, 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다, append --from 의 자율 승인 행이 쓴 답을 싣는다, 답을 쓴 append --from 은 다시 열리지 않는다 ---
 #
 # park 은 행위를 하지 않고 고치는 법을 말해야 한다. 그 말이 틀리면 스테이지는 찍힌
 # 행을 붙여 넣고 다시 킥오프해 같은 칸에서 다시 멈춘다. 그래서 이 절은 칸·원인마다
@@ -64990,8 +65018,36 @@ t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" record "$t3v_doc"
 if [ "$rc" = 0 ] && [ -z "$(rx_cell)" ] && grep -qxF '**계정**: vp83v@example.com' "$t3v_rec" 2>/dev/null; then
   ok "83c: 8v — 발행 단계의 record 는 기기전역 선언으로 열려 계정 기록을 쓴다"
 else bad "83c: 8v — 발행 단계의 record 는 기기전역 선언으로 열려 계정 기록을 쓴다" "rc=$rc 칸=$(rx_cell): $msg"; fi
+# `append --from <문서> <줄>` 은 사람의 `승인` 답 하나로 한 번 열린다. 헬퍼가 줄을 금지
+# 목록에 덧붙이고 그 문서의 사이드카에서 지우며, 행이 쓴 답을 싣기 때문에 같은 호출을
+# 다시 내면 열리지 않는다. 열렸다면 헬퍼는 이미 있는 같은 줄로 보고 0 을 냈을 것이다.
+t3v_halt="$XDG_STATE_HOME/cc-cmds/run/R83V/halt"
+t3v_led="$WT/docs/pipeline-run/R83V.md"
+t3v_bans="$WORK/vp83v-cfg/cc-cmds/visual-bans"
+t3v_side="$t3v_repo/docs/visual/docs-d.md"
+t3v_cand='- `hero-gradient` | 판단 | 그라데이션 히어로 | - — 3회 home'
+mkdir -p "$t3v_halt" "${t3v_side%/*}"
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 금지-후보\n**금지 후보**: hero-gradient\n**질문 문면**: 픽스처\n' > "$t3v_halt/S2P#1.md"
+printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | prev=x\n' "$t3v_halt/S2P#1.md" >> "$t3v_led"
+printf 'mine | 판단 | 있던 줄 | -\n' > "$t3v_bans"
+printf '%s\n' '# 시각 사이드카' '<!-- cc-visual v1; writer=visual; owner-doc=docs/d.md; reader=implement -->' \
+  '**상태**: 발행됨' '' '### 금지 후보' "$t3v_cand" > "$t3v_side"
+t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_cand"
+if [ "$rc" = 0 ] && grep -qxF 'hero-gradient | 판단 | 그라데이션 히어로 | -' "$t3v_bans" \
+   && ! grep -qF -e 'hero-gradient' -e '### 금지 후보' "$t3v_side"; then
+  ok "83c: 8v — 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다"
+else bad "83c: 8v — 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다" "rc=$rc 칸=$(rx_cell): $msg"; fi
+t3v_row=$( { grep -F '`자율 승인`' "$t3v_led" 2>/dev/null || true; } | tail -1)
+case "$t3v_row" in *'| 소비 중단 답=S2P#1.md'*) ok "83c: 8v — append --from 의 자율 승인 행이 쓴 답을 싣는다" ;;
+  *) bad "83c: 8v — append --from 의 자율 승인 행이 쓴 답을 싣는다" "$t3v_row" ;; esac
+t3v_n0=$(t3v_n)
+t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_cand"
+t3v_n1=$(t3v_n)
+if [ "$rc" != 0 ] && [ "${t3v_n1:-0}" = "${t3v_n0:-0}" ]; then
+  ok "83c: 8v — 답을 쓴 append --from 은 다시 열리지 않는다"
+else bad "83c: 8v — 답을 쓴 append --from 은 다시 열리지 않는다" "rc=$rc 행 ${t3v_n0}→${t3v_n1}: $msg"; fi
 rm -rf "$t3v_repo"
-unset t3v_key t3v_rec t3v_repo t3v_doc t3v_g
+unset t3v_key t3v_rec t3v_repo t3v_doc t3v_g t3v_halt t3v_led t3v_bans t3v_side t3v_cand
 rm -rf "$WORK/vp83v-cfg" "$WORK/vp83v-copy" "$WORK/vp83v-bin" "$WORK/vp83v-claude-home" "$WORK/vp83v-claude-calls"
 
 # 9 — 기기전역 경로를 담은 외부 상태 변경.
