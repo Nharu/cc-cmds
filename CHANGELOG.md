@@ -5,6 +5,14 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.86.18] - 2026-12-17
+
+대시보드 런 상세의 경로·id 칩이 Safari(WebKit)에서도 한 번 누르면 칩 글자 전체가 선택됩니다(#2156).
+
+### Fixed
+
+- **WebKit 에서 칩 전체 선택** — 칩 스타일에 `-webkit-user-select: all` 을 더해, 접두어 없는 `user-select: all` 로는 칩 전체를 고르지 않던 WebKit 에서도 한 번 눌러 경로·id 를 통째로 고를 수 있습니다. 브라우저 시험에 링크 섹션의 경로 칩을 마우스로 한 번 눌러 선택이 칩 글자와 같은지 보는 판정을 더했습니다.
+
 ## [3.86.17] - 2026-12-17
 
 종료 절 실행이 시험 스위트의 절 선택을 스스로 하게 되어, 라우팅 교대가 옛 선택기로 다른 판정을 내리지 않습니다. 전량 실행이 레인 합계 없이 끝난 경우는 실패가 아니라 판정 없음(종료 코드 75)으로 구분되고, 게이트는 그 첫 판정 없음 뒤에 같은 명령을 한 번 더 받습니다.
