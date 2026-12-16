@@ -290,11 +290,11 @@ UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U2
 # Specs measured only when `--unit` names them: no bound, no baseline row and
 # no part of the `spec` condition. `U21-fifo` is one turn of `gate.sh wait` on
 # the observer's wake FIFO, the branch U21 leaves out; it waits the FIFO's
-# timeout on the wall clock, about thirty seconds a turn. Its `date` calls are
-# counted to find the turns: the gate's prelude makes four, `wait` one at its
-# start, the first turn two (its time and its heartbeat line), and every later
-# turn one, so the ninth less the eighth is the third turn's time less the
-# second's, one turn with no heartbeat line. `runs-control` is the run-count
+# timeout on the wall clock, about thirty seconds a turn. Its `ps` calls are
+# counted to find the turns: the gate's prelude makes one (the lost-dispatch
+# settle), and every turn makes one at its start, when it asks whether the
+# stage is still live; so the fourth less the third is the whole second turn,
+# one turn without the first turn's heartbeat line. `runs-control` is the run-count
 # twin's positive control: a script that runs `cat` once for each run its
 # session index lists, so its twin must count three more than its own
 # measurement — a twin that put its runs where no reader looks would count the
