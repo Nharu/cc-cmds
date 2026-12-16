@@ -8,7 +8,8 @@
 # dims the received values with the time they were received, and refuses links
 # into the dashboard and filter changes; a server error after a good answer
 # keeps the page up under a yellow notice, a 404 for a run still replaces it,
-# and neither the notice appearing nor recovery moves the scroll.
+# and neither the notice appearing nor recovery moves the scroll. One mouse
+# press on a path chip of the run page's links section selects the whole chip.
 #
 # Pages, assets and /healthz come from a real `preview` server over a fixture
 # root, the way S4 of test-dashboard-screen.sh starts it. Every /api/runs request
@@ -200,6 +201,7 @@ const count = (days, base) => String(runsFor(days, base).length);
 // starts below the window.
 const LINKS_RUN = "links-run", ANSWER = "/r/halt/S2P#2.md", CANVAS = "https://ex.test/canvas/s1";
 const NO_CANVAS = "캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다";
+const DESIGN_DOC = "/w/alpha/docs/links-run.md";
 function linksBody() {
   const waiting = [
     { kind: "승인", text: "시각 승인 대기", ref: "J-1", since: GEN - 9000, returned: false,
@@ -216,7 +218,7 @@ function linksBody() {
   return { tz_offset_s: 32400,
     summary: { id: LINKS_RUN, state: "진행중", attention: "need", started_at: GEN, elapsed_s: 60 + gen, prs: [], notes: [] },
     judgments: { items: [], by_class: {} }, waiting, steps: [], timeline: [], shifts: [],
-    clauses: [], reviews: [], segments: [], links: {}, cost: {} };
+    clauses: [], reviews: [], segments: [], links: { design_doc: DESIGN_DOC }, cost: {} };
 }
 function bodyFor(path) {
   const u = new URL(path, "http://x"), m = u.pathname.match(/^\/api\/runs\/(.+)$/);
@@ -570,6 +572,18 @@ async function linksCase() {
   report("L3 캔버스가 없으면 까닭 한 줄이 보이고 캔버스 링크가 없다",
     await ev(s, "document.querySelectorAll(" + JSON.stringify(N + " a.lnk") + ").length + ' ' + Array.from(document.querySelectorAll(" + JSON.stringify(N + " dd .sub") + ")).some(function (x) { return x.textContent === " + JSON.stringify(NO_CANVAS) + "; })"),
     "0 true");
+
+  // One real mouse press on a path chip of the links section selects the whole
+  // chip; a scripted element.click() would not touch the selection.
+  const CHIP = "dl.links .copy";
+  report("L4 링크 섹션에 경로 칩이 있다",
+    await ev(s, "(document.querySelector(" + JSON.stringify(CHIP) + ") || {}).textContent || ''"), DESIGN_DOC);
+  const at = JSON.parse(await ev(s, "(function () { getSelection().removeAllRanges(); var c = document.querySelector(" + JSON.stringify(CHIP) + "); " +
+    "c.scrollIntoView({ block: 'center' }); var r = c.getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()"));
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cmd("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 }, s);
+  }
+  report("L4 경로 칩을 한 번 누르면 칩 글자 전체가 선택된다", await ev(s, "getSelection().toString()"), DESIGN_DOC);
 }
 
 (async () => {
