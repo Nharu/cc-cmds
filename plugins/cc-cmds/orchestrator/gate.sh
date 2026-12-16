@@ -21504,13 +21504,13 @@ gate_snapshot() {
   # rather than through a command substitution per value; each list keeps the
   # reading its pipeline form gave it, as the comment at that list says.
   #
-  # The snapshot writes no row, so the `segment` and `cycle` series and the plan
-  # rows are read once for the whole object: every per-segment read below
-  # answers from those reads.
+  # The snapshot writes no row, so the `segment`, `cycle` and `유료 호출` series
+  # and the plan rows are read once for the whole object: every per-segment read
+  # and the `spend` field below answer from those reads.
   local a total shown __gs_v __gs_e __gs_e1 __gs_e2 __gs_e3 __gs_al __gs_l __gs_n
   local GATE_ROWS_MEMO_LEDGER GATE_ROWS_MEMO_N GATE_ROWS_MEMO_KINDS GATE_ROWS_MEMO_ROWS
   local GATE_PLAN_ROWS_MEMO_LEDGER GATE_PLAN_ROWS_MEMO
-  gate_ledger_warm segment cycle
+  gate_ledger_warm segment cycle '유료 호출'
   gate_plan_rows_warm
   printf '{\n'
   gate_json_escape_into __gs_e "$RUN_ID"
@@ -21888,7 +21888,8 @@ gate_snapshot() {
   # The run's last `유료 호출` row — its total and anchor — or null when there
   # is none. Kept out of `H` and out of the default `--fields`; a shift settles
   # a spending-total clause by citing this anchor.
-  printf '  "spend": %s,\n' "$(gate_snapshot_spend_json)"
+  gate_snapshot_spend_json_into __gs_v
+  printf '  "spend": %s,\n' "$__gs_v"
   printf '  "H": "%s"\n' "$(gate_caller_snapshot_digest)"
   printf '}\n'
 }
@@ -21924,14 +21925,21 @@ gate_snapshot_fields() {
     $(printf '%s' "$list" | tr ',' ' ')
 }
 
-gate_snapshot_spend_json() {
-  # `{"누적 usd": "<total>", "행": "A-<8 hex>"}` for the last `유료 호출` row,
-  # `null` when the ledger has none.
-  local r
-  r=$( { gate_rows '유료 호출' || true; } | sed '/^$/d' | tail -1)
-  if [ -z "$r" ]; then printf 'null'; return 0; fi
-  jq -cn --arg t "$(gate_row_field "$r" '누적 usd')" --arg a "$(gate_clause_exec_anchor_of "$r")" \
-    '{"누적 usd": $t, "행": $a}'
+gate_snapshot_spend_json_into() {
+  # gate_snapshot_spend_json_into <out-var> — `{"누적 usd":"<total>","행":"A-<8 hex>"}`
+  # for the last `유료 호출` row, `null` when the ledger has none, assigned to
+  # <out-var>. Read with builtins from the snapshot's warmed series, so the
+  # field adds no process to a snapshot; outside a warmed zone the rows cost
+  # the one `grep` of `gate_rows_into`.
+  local __gss_rows __gss_r __gss_t __gss_p __gss_e1 __gss_e2
+  gate_rows_into __gss_rows '유료 호출'
+  if [ -z "$__gss_rows" ]; then printf -v "$1" '%s' 'null'; return 0; fi
+  __gss_r="${__gss_rows##*$'\n'}"
+  gate_row_field_into __gss_t "$__gss_r" '누적 usd' || true
+  gate_row_field_into __gss_p "$__gss_r" 'prev' || true
+  gate_json_escape_into __gss_e1 "$__gss_t"
+  gate_json_escape_into __gss_e2 "A-${__gss_p:0:8}"
+  printf -v "$1" '{"누적 usd":"%s","행":"%s"}' "$__gss_e1" "$__gss_e2"
 }
 
 gate_snapshot_design_required_json() {
