@@ -4,8 +4,10 @@
 # kickoff says where its recommendation comes from.
 #
 # The kickoff shows two kinds of recommendation that look alike on screen: one
-# the entry judgment chose for this work (` ← 추천`, ` ← 에이전트 추천`) and one
-# the skill fixes as policy whatever the work (` ← 기본값`). A person who cannot
+# about this work (` ← 추천`, ` ← 에이전트 추천`) — chosen by the entry judgment
+# (`추천 출처: 판정 <key>`) or by the kickoff reading the wording in front of it
+# (`추천 출처: 킥오프 판단`) — and one the skill fixes as policy whatever the
+# work (` ← 기본값`). A person who cannot
 # tell them apart reads a fixed policy default as advice about the task. Each
 # line that carries recommendation wording therefore carries a backquoted source
 # token, and this lint is what notices a line that lost it or never had it.
@@ -25,6 +27,7 @@
 # Tokens: the backquoted spans of the line that start with `추천 출처:` or equal
 # `추천 없음`. The closed set is
 #   `추천 출처: 판정 <key>`   — <key> must be a property of the entry-plan schema
+#   `추천 출처: 킥오프 판단`
 #   `추천 출처: 기본값`
 #   `추천 출처: 킥오프 기본값`
 #   `추천 없음`
@@ -34,7 +37,7 @@
 #   2. [fail] a span starts with `추천 출처:` and is not one of the closed forms.
 #   3. [fail] a judgment token names a key outside the schema's `properties`.
 #   4. [fail] the line carries at least one marker, and the number of judgment
-#      tokens differs from the number of ` ← 추천` + ` ← 에이전트 추천` markers,
+#      tokens (`추천 출처: 판정 <key>` and `추천 출처: 킥오프 판단`) differs from the number of ` ← 추천` + ` ← 에이전트 추천` markers,
 #      or the number of default tokens differs from the number of ` ← 기본값`
 #      markers, or the line carries `추천 없음`. `추천 출처: 킥오프 기본값` pairs
 #      with no marker and is not counted.
@@ -123,6 +126,8 @@ for rel in $TARGETS; do
           n_default=$((n_default + 1)) ;;
         "추천 출처: 킥오프 기본값")
           n_kickoff=$((n_kickoff + 1)) ;;
+        "추천 출처: 킥오프 판단")
+          n_judged=$((n_judged + 1)) ;;
         "추천 출처:"*)
           is_judged=$(printf '%s\n' "$span" | grep -cE "$JUDGED_RE" || true)
           if [[ "$is_judged" = "1" ]]; then

@@ -4705,10 +4705,12 @@ gate_run_device_aware() {
   # computes, so `exec` and the default arm of `act` wait for the queue, while
   # the act's kind and its device record are still read from the act as it was
   # given. The grade, the authorization and the ledger rows were all settled on
-  # that same argv before this layer, so the ledger never names the queue. The
-  # callers of `gate_run_readonly gate_metrics_timed …` do not come through
-  # this layer and run outside the queue. The wait is inside the act, so the
-  # act's recorded duration includes it.
+  # that same argv before this layer, so the ledger never names the queue. A
+  # clause execution does not come through this layer: it takes its lease with
+  # the engine's `acquire` before its timers start, so its wait is outside the
+  # timed command (`gate_clause_exec_acquire`). The other callers of
+  # `gate_run_readonly gate_metrics_timed …` run outside the queue. The wait
+  # is inside the act, so the act's recorded duration includes it.
   #
   # AN EMULATOR IS RECORDED WHILE IT RUNS. `emulator -avd <name> -port <p>`
   # stays in the foreground for as long as the device lives, so a row written
@@ -5801,12 +5803,14 @@ export -n GATE_CLAUSE_EXEC_ACTIVE GATE_CLAUSE_EXEC_ALIAS GATE_CLAUSE_EXEC_WT GAT
   GATE_CLAUSE_EXEC_RUNNING GATE_CLAUSE_EXEC_TREE_SEG GATE_CLAUSE_EXEC_T0 GATE_CLAUSE_EXEC_TREE \
   GATE_CLAUSE_EXEC_TREE_SRC GATE_CLAUSE_EXEC_RAW GATE_CLAUSE_EXEC_LASTMERGE GATE_CLAUSE_EXEC_LANDED \
   GATE_CLAUSE_EXEC_NEEDS_FETCH GATE_CLAUSE_EXEC_FIXED GATE_CLAUSE_EXEC_PATH GATE_CLAUSE_EXEC_SIG \
-  GATE_CLAUSE_EXEC_SIGS GATE_CLAUSE_EXEC_UNRESOLVED GATE_CLAUSE_EXEC_ARGV GATE_CLAUSE_EXEC_MOVED 2>/dev/null || true
+  GATE_CLAUSE_EXEC_SIGS GATE_CLAUSE_EXEC_UNRESOLVED GATE_CLAUSE_EXEC_ARGV GATE_CLAUSE_EXEC_MOVED \
+  GATE_CLAUSE_EXEC_HQ GATE_CLAUSE_EXEC_QWAIT 2>/dev/null || true
 GATE_CLAUSE_EXEC_ACTIVE=''; GATE_CLAUSE_EXEC_ALIAS=''; GATE_CLAUSE_EXEC_WT=''; GATE_CLAUSE_EXEC_ROOT=''
 GATE_CLAUSE_EXEC_RUNNING=''; GATE_CLAUSE_EXEC_TREE_SEG=''; GATE_CLAUSE_EXEC_T0=''; GATE_CLAUSE_EXEC_TREE=''
 GATE_CLAUSE_EXEC_TREE_SRC=''; GATE_CLAUSE_EXEC_RAW=''; GATE_CLAUSE_EXEC_LASTMERGE=''; GATE_CLAUSE_EXEC_LANDED=''
 GATE_CLAUSE_EXEC_NEEDS_FETCH=''; GATE_CLAUSE_EXEC_FIXED=''; GATE_CLAUSE_EXEC_PATH=''; GATE_CLAUSE_EXEC_SIG=''
 GATE_CLAUSE_EXEC_UNRESOLVED=''; GATE_CLAUSE_EXEC_SIGS=0; GATE_CLAUSE_EXEC_ARGV=(); GATE_CLAUSE_EXEC_MOVED=''
+GATE_CLAUSE_EXEC_HQ=(); GATE_CLAUSE_EXEC_QWAIT=''
 
 surface_of_mv() {
   # surface_of_mv [options] <source>... <dest>   (argv0 already dropped)
@@ -58721,7 +58725,15 @@ gate_clause_exec_preconditions() {
   fi
   sha=$(gate_clause_exec_argv_sha "$@")
   rows=$(gate_clause_exec_rows "$id")
-  last=$(printf '%s\n' "$rows" | sed '/^$/d' | tail -1)
+  # A row reading `준비=큐 대기 한도 초과` is passed over: the host queue wait
+  # used up the limit, so neither the preparation nor the command started —
+  # the time went to other work on the host — and it is no execution of this
+  # clause. The row before it decides, as if it were not there.
+  last=$(printf '%s\n' "$rows" | sed '/^$/d' \
+      | awk -F'|' '{ q = 0
+                     for (i = 2; i <= NF; i++) { s = $i; sub(/^ +/, "", s); sub(/ +$/, "", s)
+                       if (s == "준비=큐 대기 한도 초과") q = 1 }
+                     if (!q) print $0 }' | tail -1)
   # THE DETACHED EXECUTION'S OWN THREE REFUSALS, before the run-again rule its
   # one exception belongs to. It takes a read, a worktree write, and an
   # off-tree write only when the row that decided it is a new-form `사전 인가`
@@ -58790,7 +58802,7 @@ gate_clause_exec_preconditions() {
       | awk -F'|' '{ wr = 0; skip = 0
                      for (i = 2; i <= NF; i++) { s = $i; sub(/^ +/, "", s); sub(/ +$/, "", s)
                        if (s == "축2=트리밖쓰기" || s == "축2=외부상태변경") wr = 1
-                       if (s == "종료 코드=준비 실패" || s == "준비=한도 초과") skip = 1 }
+                       if (s == "종료 코드=준비 실패" || s == "준비=한도 초과" || s == "준비=큐 대기 한도 초과") skip = 1 }
                      if (wr && !skip) print $0 }' | tail -1)
   if [ -n "$w" ]; then
     wsha=$(gate_row_field "$w" '명령 sha256')
@@ -59088,6 +59100,99 @@ gate_clause_exec_unrun_tail() {
   printf '[clause-exec] 준비=%s\n' "${GATE_CLAUSE_EXEC_PREP:--}" >>"$1" 2>/dev/null || true
 }
 
+gate_clause_exec_hostq_opts() {
+  # gate_clause_exec_hostq_opts — sets GATE_CLAUSE_EXEC_HQ to the host queue's
+  # `acquire` words for this execution's lease, without `--owner-pid`, or to
+  # nothing when this gate's plugin copy carries no queue engine or classifier
+  # (the execution then runs without a lease, as before).
+  #
+  # The lease is taken whatever the classifier says. GATE_CLAUSE_EXEC_ARGV is
+  # classified from the execution tree (GATE_ACT_CWD) by `gate_hostq_prefix`:
+  # a `queued` verdict gives its key, device and weight; `pass` gives the key
+  # `clause-exec|<clause id>` and the queue's default weight. The kind is `무인`.
+  local hq eng n
+  GATE_CLAUSE_EXEC_HQ=()
+  hq="${GATE_DIR%/*}/hostq"
+  eng="$hq/hostq.sh"
+  [ -f "$hq/classify.sh" ] && [ -f "$eng" ] || return 0
+  gate_hostq_prefix "${GATE_CLAUSE_EXEC_ARGV[@]}"
+  n=${#GATE_HOSTQ_PREFIX[@]}
+  if [ "$n" -gt 4 ]; then
+    # The prefix reads `bash <engine> run <options…> --`.
+    GATE_CLAUSE_EXEC_HQ=(bash "$eng" acquire "${GATE_HOSTQ_PREFIX[@]:3:$((n - 4))}")
+  else
+    GATE_CLAUSE_EXEC_HQ=(bash "$eng" acquire --kind 무인 --key "clause-exec|${GATE_CLAUSE_EXEC_ID:--}")
+  fi
+}
+
+gate_clause_exec_acquire() {
+  # gate_clause_exec_acquire <fg|bg> <owner pid> <seconds or empty> <output
+  # file> — waits in the host queue for this execution's lease, owned by the
+  # given pid, and appends `[clause-exec] 큐 대기 <n>초` to the output file
+  # (a zero-second wait too; the attached executor leaves that line out of what
+  # it hands its caller). Sets GATE_CLAUSE_EXEC_QWAIT: `입장` when the wait
+  # ended 0, `신호` when GATE_CLAUSE_EXEC_SIG was raised during it, `한도 초과`
+  # when it ended 143 after the given seconds less one and the wait lasted at
+  # least the engine's 2-second poll, `소진` when the seconds were already spent
+  # or ran out before the engine waited one poll (the limit went to the gate's
+  # own work, not to the queue), and `열림` for any other end — a warning, and the
+  # execution goes on without a lease, as the engine itself does on a broken
+  # queue. With no engine (GATE_CLAUSE_EXEC_HQ empty) it does nothing: `입장`.
+  #
+  # THE WAIT IS OUTSIDE EVERY TIMER OF THE COMMAND. `acquire` is called the way
+  # the executor calls the command: `fg` in a foreground subshell that ignores
+  # the signals (the attached executor), `bg` in the background with the
+  # signal-tolerant wait loop (the detached runner). So a signal during the
+  # wait reaches `acquire` the way it would reach the command, and `acquire`
+  # removes its ticket and ends. With seconds, `acquire` runs under
+  # `gate_metrics_timed`; without them it runs untimed.
+  local mode="$1" owner="$2" cap="$3" out="$4" rc=0 t1 t2 cpid n
+  GATE_CLAUSE_EXEC_QWAIT='입장'
+  [ "${#GATE_CLAUSE_EXEC_HQ[@]}" -gt 0 ] || return 0
+  t1=$(date +%s)
+  if [ -n "$cap" ] && [ "$cap" -le 0 ]; then
+    rc=143
+  elif [ "$mode" = fg ]; then
+    ( trap ':' TERM INT HUP
+      if [ -n "$cap" ]; then
+        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+      else
+        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+      fi ) || rc=$?
+  else
+    ( trap ':' TERM INT HUP
+      if [ -n "$cap" ]; then
+        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+      else
+        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+      fi ) &
+    cpid=$!
+    while :; do
+      rc=0; n=${GATE_CLAUSE_EXEC_SIGS:-0}
+      wait "$cpid" || rc=$?
+      [ "${GATE_CLAUSE_EXEC_SIGS:-0}" != "$n" ] && [ "$rc" -gt 128 ] || break
+    done
+  fi
+  t2=$(date +%s)
+  printf '[clause-exec] 큐 대기 %s초\n' "$((t2 - t1))" >>"$out" 2>/dev/null || true
+  if [ -n "${GATE_CLAUSE_EXEC_SIG:-}" ]; then
+    GATE_CLAUSE_EXEC_QWAIT='신호'
+  elif [ "$rc" = "143" ] && [ -n "$cap" ] && [ $((t2 - t1)) -ge $((cap - 1)) ]; then
+    if [ $((t2 - t1)) -ge 2 ]; then GATE_CLAUSE_EXEC_QWAIT='한도 초과'; else GATE_CLAUSE_EXEC_QWAIT='소진'; fi
+  elif [ "$rc" != "0" ]; then
+    GATE_CLAUSE_EXEC_QWAIT='열림'
+    warn "clause-exec: 호스트 큐 대기가 rc=$rc 로 끝났습니다 — 리스 없이 실행을 이어 갑니다"
+  fi
+  return 0
+}
+
+gate_clause_exec_release() {
+  # gate_clause_exec_release <owner pid> — removes the leases the pid owns;
+  # nothing when it owns none or this copy carries no engine.
+  [ "${#GATE_CLAUSE_EXEC_HQ[@]}" -gt 0 ] || return 0
+  bash "${GATE_CLAUSE_EXEC_HQ[1]}" release --owner-pid "$1" >/dev/null 2>&1 || true
+}
+
 gate_perform_clause_exec() {
   # gate_perform_clause_exec <alias> <axis-2 grade> <argv…> — run a clause's
   # evidence command into its own output file, hand the output to the caller,
@@ -59109,7 +59214,7 @@ gate_perform_clause_exec() {
   # the tree is removed, and only then does the gate end on the signal.
   local al="$1" graded="$2"; shift 2
   local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" dir out rc=0
-  local head gist rem t1 t2 over='아니오' after ah sig mark ran=0
+  local head gist rem t1 t2 over='아니오' after ah sig mark ran=0 owner
   # The argv run is the one the preconditions left in GATE_CLAUSE_EXEC_ARGV;
   # the declared argv in "$@" is what the row records. An empty one would run
   # nothing and still leave a `종료 코드=0` row, so it starts nothing. A
@@ -59148,11 +59253,33 @@ gate_perform_clause_exec() {
   # subshell that ignores the signals, then the second clean check and the
   # command lookup here. The output file is emptied once, before it; the
   # preparation's output and the command's are appended to it in that order.
+  #
+  # BOTH RUN UNDER ONE HOST QUEUE LEASE, owned by this shell (the ancestor of
+  # both subshells, alive until both have ended) and released before the row
+  # is written. The wait comes first, inside the same signal window, and it is
+  # spent from the same limit: a wait that uses all of it starts nothing and
+  # ends as `준비=큐 대기 한도 초과`, which does not stop the next execution;
+  # a limit already spent before the queue waited one poll ends as
+  # `준비=한도 초과`. The preparation and the command take the seconds left
+  # after the wait. An act or queue run inside the command sees the lease
+  # as its ancestor's and runs at once.
   ( umask 077; : >"$out" )
-  ( trap ':' TERM INT HUP; umask 077
-    gate_clause_exec_prepare_body "$al" "$out" "$rem" "$mark" "$dir/$id#$k.prep" ) || true
-  gate_clause_exec_prepare_read "$dir/$id#$k.prep"
-  rm -f "$dir/$id#$k.prep"
+  # This shell's own pid: bash 3.2 has no BASHPID, and `$$` is the parent's
+  # in a subshell.
+  owner=$(exec sh -c 'echo $PPID')
+  gate_clause_exec_hostq_opts
+  gate_clause_exec_acquire fg "$owner" "$(gate_clause_exec_remaining)" "$out"
+  case "$GATE_CLAUSE_EXEC_QWAIT" in
+    신호) GATE_CLAUSE_EXEC_PREP='-'; GATE_CLAUSE_EXEC_COPIED=0 ;;
+    '한도 초과') GATE_CLAUSE_EXEC_PREP='큐 대기 한도 초과'; GATE_CLAUSE_EXEC_COPIED=0 ;;
+    '소진') GATE_CLAUSE_EXEC_PREP='한도 초과'; GATE_CLAUSE_EXEC_COPIED=0 ;;
+    *)
+      rem=$(gate_clause_exec_remaining)
+      ( trap ':' TERM INT HUP; umask 077
+        gate_clause_exec_prepare_body "$al" "$out" "$rem" "$mark" "$dir/$id#$k.prep" ) || true
+      gate_clause_exec_prepare_read "$dir/$id#$k.prep"
+      rm -f "$dir/$id#$k.prep" ;;
+  esac
   ran=0
   if [ -z "$GATE_CLAUSE_EXEC_SIG" ]; then
     case "$GATE_CLAUSE_EXEC_PREP" in 없음|성공) gate_clause_exec_prepare_check "$al" ;; esac
@@ -59178,15 +59305,27 @@ gate_perform_clause_exec() {
             over='예'
           fi
         fi ;;
-      '한도 초과') rc=143; over='예' ;;
+      '한도 초과'|'큐 대기 한도 초과') rc=143; over='예' ;;
       *) rc='준비 실패' ;;
     esac
   fi
   GATE_CLAUSE_EXEC_RUNNING=''
+  gate_clause_exec_release "$owner"
   rm -f "$dir/$id#$k.mark"
   [ "$ran" = "1" ] || [ -n "$GATE_CLAUSE_EXEC_SIG" ] || gate_clause_exec_unrun_tail "$out"
   chmod 600 "$out" 2>/dev/null || true
-  cat "$out" 2>/dev/null || true
+  # The caller gets the output without the queue line the wait put first: the
+  # line is the record's evidence, not the command's output.
+  local first=''
+  IFS= read -r first <"$out" 2>/dev/null || true
+  case "$first" in
+    '[clause-exec] 큐 대기 '*초)
+      case "${first#'[clause-exec] 큐 대기 '}" in
+        *[!0-9]*초|초) cat "$out" 2>/dev/null || true ;;
+        *) tail -n +2 "$out" 2>/dev/null || true ;;
+      esac ;;
+    *) cat "$out" 2>/dev/null || true ;;
+  esac
   if [ "$rc" = '준비 실패' ]; then
     warn "the act failed (준비=$GATE_CLAUSE_EXEC_PREP) — the command was not started; the row is already in the ledger"
     gate_clause_exec_failure_row "$al" "$graded" "$rc" "준비=$GATE_CLAUSE_EXEC_PREP"
@@ -59523,7 +59662,7 @@ gate_clause_exec_detached_run() {
   # gate_clause_exec_detached_run <alias> <clause id> <round> <token> — the
   # command and the rows, after the token was consumed.
   local al="$1" id="$2" k="$3" tok="$4" b start a lim out rc=0 t1 t2 over='아니오' after gist mark cpid w n
-  local ran=0 pt1
+  local ran=0 pt1 owner dl cap left
   local -a argv=()
   b="$RUN_DIR/clause-exec/$id#$k"
   local stok
@@ -59591,24 +59730,53 @@ gate_clause_exec_detached_run() {
   trap 'gate_clause_exec_detached_sig 2' INT
   trap 'gate_clause_exec_detached_sig 1' HUP
   GATE_CLAUSE_EXEC_RUNNING=1
-  # THE PREPARATION GOES FIRST, in the background like the command and waited
-  # for by the same loop, under the start row's limit; the command gets what
-  # the preparation left of it. The call-long read zone ends here, before
-  # anything the run did not write starts. Elapsed seconds are read from the
-  # shell's own `SECONDS`, which counts the same whole seconds `date +%s` does.
+  # THE HOST QUEUE LEASE COMES FIRST, owned by this runner shell (the parent
+  # of both background subshells, waiting for each) and released before the
+  # row is written. The wait is not spent from the start row's limit: it is
+  # bound by the run's `벽시계 마감` less 300 seconds, and the limit is cut to
+  # that same point after it, so the execution still ends before the run does.
+  # With no deadline that reads, the wait is bound by the start row's limit
+  # instead, so a lease held for hours elsewhere cannot keep the runner, and
+  # the clause it holds, waiting for the rest of the run. A wait
+  # that reaches the deadline, or the start row's limit when the manifest names
+  # no deadline that reads, starts nothing and ends as `준비=큐 대기 한도 초과`.
+  # The call-long read zone ends before the wait, before anything the run did
+  # not write starts: the wait may be long, and others write the ledger
+  # meanwhile.
   GATE_ZONE_ON=0
+  # This shell's own pid, the way the attached executor takes it.
+  owner=$(exec sh -c 'echo $PPID')
+  gate_deadline_epoch_into dl
+  cap=$lim
+  [ -z "$dl" ] || cap=$(( dl - 300 - $(date +%s) ))
+  gate_clause_exec_hostq_opts
+  gate_clause_exec_acquire bg "$owner" "$cap" "$out"
+  if [ -n "$dl" ]; then
+    left=$(( dl - 300 - $(date +%s) ))
+    [ "$left" -ge "$lim" ] || lim=$left
+  fi
+  # THE PREPARATION GOES NEXT, in the background like the command and waited
+  # for by the same loop, under the start row's limit; the command gets what
+  # the preparation left of it. Elapsed seconds are read from the shell's own
+  # `SECONDS`, which counts the same whole seconds `date +%s` does.
   pt1=$SECONDS
-  ( trap ':' TERM INT HUP; umask 077
-    gate_clause_exec_prepare_body "$al" "$out" "$lim" "$mark" "$b.prep" ) &
-  cpid=$!
-  while :; do
-    rc=0; n=$GATE_CLAUSE_EXEC_SIGS
-    wait "$cpid" || rc=$?
-    [ "$GATE_CLAUSE_EXEC_SIGS" != "$n" ] && [ "$rc" -gt 128 ] || break
-  done
+  case "$GATE_CLAUSE_EXEC_QWAIT" in
+    신호) GATE_CLAUSE_EXEC_PREP='-'; GATE_CLAUSE_EXEC_COPIED=0 ;;
+    '한도 초과') GATE_CLAUSE_EXEC_PREP='큐 대기 한도 초과'; GATE_CLAUSE_EXEC_COPIED=0 ;;
+    '소진') GATE_CLAUSE_EXEC_PREP='한도 초과'; GATE_CLAUSE_EXEC_COPIED=0 ;;
+    *)
+      ( trap ':' TERM INT HUP; umask 077
+        gate_clause_exec_prepare_body "$al" "$out" "$lim" "$mark" "$b.prep" ) &
+      cpid=$!
+      while :; do
+        rc=0; n=$GATE_CLAUSE_EXEC_SIGS
+        wait "$cpid" || rc=$?
+        [ "$GATE_CLAUSE_EXEC_SIGS" != "$n" ] && [ "$rc" -gt 128 ] || break
+      done
+      gate_clause_exec_prepare_read "$b.prep"
+      rm -f "$b.prep" ;;
+  esac
   rc=0
-  gate_clause_exec_prepare_read "$b.prep"
-  rm -f "$b.prep"
   [ -n "$GATE_CLAUSE_EXEC_SIG" ] || case "$GATE_CLAUSE_EXEC_PREP" in
     없음|성공) gate_clause_exec_prepare_check "$al" ;;
   esac
@@ -59638,11 +59806,12 @@ gate_clause_exec_detached_run() {
           done
           t2=$SECONDS
         fi ;;
-      '한도 초과') rc=143; over='예' ;;
+      '한도 초과'|'큐 대기 한도 초과') rc=143; over='예' ;;
       *) rc='준비 실패' ;;
     esac
   fi
   GATE_CLAUSE_EXEC_RUNNING=''
+  gate_clause_exec_release "$owner"
   rm -f "$b.mark"
   if [ -n "$GATE_CLAUSE_EXEC_SIG" ]; then
     rc=143; over='아니오'
@@ -78714,22 +78883,32 @@ gate_deadline_epoch() {
   # gate_deadline_epoch — the manifest's `벽시계 마감` as epoch seconds, or
   # nothing when it is absent or does not read. The stamp's first 19
   # characters are converted as UTC and its `±HH:MM` offset is taken off.
-  local dl ep off h m s
+  local __gde
+  gate_deadline_epoch_into __gde
+  printf '%s' "$__gde"
+}
+
+gate_deadline_epoch_into() {
+  # gate_deadline_epoch_into <var> — `gate_deadline_epoch`, set into <var>
+  # (empty when there is no deadline that reads), with the field read and the
+  # stamp cut by expansions rather than `cut` and `printf` pipes, so the detached
+  # clause runner, which reads it once per execution, forks for none of it.
+  local __dl __ep __off __s
+  printf -v "$1" '%s' ""
   [ -n "${MANIFEST:-}" ] || return 0
-  dl=$(manifest_field '인가' '벽시계 마감')
-  case "$dl" in ''|없음|'(없음)') return 0 ;; esac
-  ep=$(cc_iso_to_epoch "$(printf '%s' "$dl" | cut -c1-19)Z")
-  case "$ep" in ''|*[!0-9]*) return 0 ;; esac
-  off=$(printf '%s' "$dl" | cut -c20-)
-  case "$off" in
-    Z|'') s=0 ;;
+  manifest_field_into __dl '인가' '벽시계 마감'
+  case "$__dl" in ''|없음|'(없음)') return 0 ;; esac
+  cc_iso_to_epoch_into __ep "${__dl:0:19}Z"
+  case "$__ep" in ''|*[!0-9]*) return 0 ;; esac
+  __off="${__dl:19}"
+  case "$__off" in
+    Z|'') __s=0 ;;
     [+-][0-9][0-9]:[0-9][0-9])
-      h=$(printf '%s' "$off" | cut -c2-3); m=$(printf '%s' "$off" | cut -c5-6)
-      s=$(( (10#$h * 3600) + (10#$m * 60) ))
-      case "$off" in +*) s=$((0 - s)) ;; esac ;;
+      __s=$(( (10#${__off:1:2} * 3600) + (10#${__off:4:2} * 60) ))
+      case "$__off" in +*) __s=$((0 - __s)) ;; esac ;;
     *) return 0 ;;
   esac
-  printf '%s' "$((ep + s))"
+  printf -v "$1" '%s' "$((__ep + __s))"
 }
 
 gate_relay_defer_clock() {

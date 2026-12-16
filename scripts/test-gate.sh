@@ -44787,7 +44787,7 @@ if [ -n "$QT_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QT_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QT_PREV_AR"
 
 # --- 34qx. 종료 절의 분리 실행 — 끊긴 실행기 아래에서 돌고 결과 행을 나중에 쓴다 ---
-# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay | anchors: 34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다, 34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다, 34qx: 새 형식 트리밖쓰기 행의 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 새 형식 트리밖쓰기 분리 실행의 결과 행은 종료 코드 0 · 분리=예 · 축2=트리밖쓰기 · 숫자 사전 인가 행이다, 34qx: 트리밖쓰기 분리 실행의 결과만 인용한 충족은 3 이다, 34qx: 새 형식 트리밖쓰기 분리 실행과 재조회를 인용한 충족은 0 이고 자체 근거=예 가 붙는다, 34qx: 새 형식 외부상태변경 행의 분리 실행은 3 이고 분리 시작 행이 없다 ---
+# --- section: 34qx | group: cone | covers: act, snapshot, clause-exec, clause-run, gate_clause_exec_reap, liveness, relay, gate_clause_exec_acquire, gate_clause_exec_release | anchors: 34qx: 큐에서 기다린 분리 실행의 명령은 대기만큼 시한을 잃지 않는다, 34qx: 분리 실행이 끝나면 저장소에 리스도 표도 없다,34qx: 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 도는 분리 실행의 cx 키가 감독 키와 교대 대기 집합에 있다, 34qx: 도는 분리 실행을 쉘과 대시보드가 같이 산 것으로 본다, 34qx: 도는 분리 실행이 스냅숏 분리 에 진행 으로 보인다, 34qx: 분리 실행이 도는 절의 전경 실행은 거절되고 행을 남기지 않는다, 34qx: 분리 실행이 사는 동안 둘째 분리 시작은 3 이고 행이 없다, 34qx: 끝난 분리 실행은 종료 코드 0 · 분리=예 · 시작 앵커의 행 하나를 남기고 트리와 키를 지운다, 34qx: 결과 행 뒤 스냅숏 분리 는 null 이고 실행 이 결과를 싣는다, 34qx: 분리 실행을 인용한 충족 행에 자체 근거=예 가 붙는다, 34qx: 실행기가 사라진 분리 실행은 스냅숏 분리 에 끊김 으로 보인다, 34qx: 죽은 실행기를 쉘과 대시보드가 같이 죽은 것으로 본다, 34qx: 거두기가 결과 없이 끝난 분리 실행에 중단 행을 쓰고 다음 실행을 거절한다, 34qx: 거두기가 실행기 기록을 지우고 출력 파일은 남긴다, 34qx: 신호를 받은 분리 실행기는 명령이 끝난 뒤 143 행 하나를 남기고 트리와 키를 지운다, 34qx: 신호를 받은 분리 실행의 명령은 끝까지 돌지 않는다, 34qx: 쓰기 표면의 분리 실행은 3 이고 행이 없다, 34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다, 34qx: 마감이 멀면 분리 시한은 21600 이다, 34qx: 전경 시한에 끊긴 같은 명령은 분리로 한 번 더 돈다, 34qx: 분리 재실행이 실패한 뒤 같은 명령의 분리 실행은 거절된다, 34qx: argv 기록이 시작 행과 맞지 않으면 기동 실패 행을 쓰고 명령을 돌리지 않는다, 34qx: 결과 행이 있는 분리 실행의 남은 기록은 거두기가 지우기만 한다, 34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다, 34qx: 새 형식 트리밖쓰기 행의 분리 실행은 0 으로 돌아오고 분리 시작 행 하나를 남긴다, 34qx: 새 형식 트리밖쓰기 분리 실행의 결과 행은 종료 코드 0 · 분리=예 · 축2=트리밖쓰기 · 숫자 사전 인가 행이다, 34qx: 트리밖쓰기 분리 실행의 결과만 인용한 충족은 3 이다, 34qx: 새 형식 트리밖쓰기 분리 실행과 재조회를 인용한 충족은 0 이고 자체 근거=예 가 붙는다, 34qx: 새 형식 외부상태변경 행의 분리 실행은 3 이고 분리 시작 행이 없다 ---
 #
 # A DETACHED CLAUSE EXECUTION (`분리=예`) RUNS UNDER A RUNNER THE GATE STARTS
 # CUT FROM ITS CALLER, so neither the shift's tool-call limit nor the shift's
@@ -44849,7 +44849,9 @@ cx_fx RQXA '- `종료 절` | id=D1 | 문면=분리 실행이 끝까지 돈다' \
            '- `종료 절` | id=D7 | 문면=argv 불일치' \
            '- `종료 절` | id=D8 | 문면=실행기가 신호를 받는다' \
            '- `종료 절` | id=D9 | 문면=거두기를 부르는 읽기' \
+           '- `종료 절` | id=D12 | 문면=큐 대기 뒤의 분리 실행' \
            '- `사전 인가` | 형태=sh scripts/qx-run.sh | 사유=분리 실행 확인' \
+           '- `사전 인가` | 형태=sh scripts/qx-q.sh | 사유=큐 대기 뒤 명령' \
            '- `사전 인가` | 형태=sh scripts/qx-w.sh | 사유=쓰기 표면의 분리 거절'
 cx_script qx-run.sh ": > '$QX_STORE/started-'\"\${1:-x}\"
 i=0
@@ -44858,6 +44860,8 @@ echo \"done-\${1:-x}\"
 if [ -s '$QX_STORE/rc-'\"\${1:-x}\" ]; then exit \"\$(cat '$QX_STORE/rc-'\"\${1:-x}\")\"; fi
 exit 0"
 cx_script qx-w.sh ": > '$QX_STORE/w-ran'"
+cx_script qx-q.sh 'sleep 3
+echo q-done'
 unset -f cx_fx_hook
 cx_script qx-tw.sh "printf '%s\\n' tw-written > '$QX_STORE/tw-mark'
 echo tw-done"
@@ -45065,6 +45069,41 @@ qx_sf0=$(cat "$qx_sf" 2>/dev/null | shasum -a 256 | cut -c1-16)
 cap_gate "$CX_SHIFT" "$CX_RID#1" clause-run --manifest "$CAP_NM" --target infra --clause D1 --round 1 --nonce "$(printf '%064d' 9)"
 check "34qx: 교대가 부른 clause-run 은 기동 토큰 없이 거절되고 행과 정지 파일을 바꾸지 않는다" \
   "$rc|$(cx_nof '종료 절 실행' D1)|$(cat "$qx_sf" 2>/dev/null | shasum -a 256 | cut -c1-16)" "3|1|$qx_sf0"
+
+# ---- 큐 대기 뒤의 분리 실행 ----
+# A merge whose host queue declaration gives the command a device, and a lease
+# this section holds on that device for 4 seconds. The detached limit is 5
+# seconds and the command sleeps 3: the wait is not spent from the limit, so the
+# command ends 0 although the wait and the command take longer than the limit.
+printf '%s\n' 'queued sh scripts/qx-q.sh' 'device sh scripts/qx-q.sh device:ios:QXQ' > "$CX_TWT/.cc-hostq"
+CX_MADE="${CX_MADE:-} $CX_TWT/.cc-hostq"
+QX_MQ=$(cd "$CX_TWT" && export GIT_INDEX_FILE="$WORK/qx-index" && rm -f "$GIT_INDEX_FILE" \
+  && git read-tree "$QX_M" && git add -- .cc-hostq \
+  && t=$(git write-tree) && rm -f "$GIT_INDEX_FILE" \
+  && git commit-tree "$t" -p "$QX_M" -m qx-queue)
+cx_merged QXQ "$QX_MQ"
+wait_holder >/dev/null 2>&1 &
+qx_hp=$!
+bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" acquire --owner-pid "$qx_hp" --kind 무인 --key qx-hold --device device:ios:QXQ >/dev/null 2>&1
+export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
+export CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS=5
+cx_exec D12 워크트리쓰기 -- 분리=예 sh scripts/qx-q.sh
+qx_rc12=$rc
+[ "$rc" = "0" ] || printf '  34qx: %s\n' "$msg"
+qx_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
+wait_until qx_tk || bad "34qx: 큐 대기 뒤의 분리 실행" "공용 상한 안에 실행기의 표가 서지 않았다"
+sleep 4
+bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" release --owner-pid "$qx_hp" >/dev/null 2>&1
+kill "$qx_hp" 2>/dev/null; wait "$qx_hp" 2>/dev/null
+wait_until qx_settled D12 1 || bad "34qx: 큐 대기 뒤 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+qx_r12=$(cx_of '종료 절 실행' D12 | tail -1)
+qx_o12=$(row_field "$qx_r12" '출력')
+qx_w12=$(sed -n 's/^\[clause-exec\] 큐 대기 \([0-9][0-9]*\)초$/\1/p' "$qx_o12" 2>/dev/null | sed -n 1p)
+check "34qx: 큐에서 기다린 분리 실행의 명령은 대기만큼 시한을 잃지 않는다" \
+  "$qx_rc12|$(row_field "$qx_r12" '종료 코드')|$(row_field "$qx_r12" '한도 초과')|$( [ "${qx_w12:-0}" -ge 3 ] && printf 기다림 || printf '대기=%s' "${qx_w12:-없음}")|$(grep -c '^q-done$' "$qx_o12" 2>/dev/null)" \
+  "0|0|아니오|기다림|1"
+check "34qx: 분리 실행이 끝나면 저장소에 리스도 표도 없다" \
+  "$(ls "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" "0"
 
 for qx_c in D1 D2 D4 D5 D6 D7; do : > "$QX_STORE/release-$qx_c"; done
 unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS
@@ -45572,7 +45611,7 @@ check "34t: park 뒤에는 승계되지 않는다" "$rc" "3"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SAQ_PREV_AR"
 
 # --- 34qy. 종료 절 실행의 준비 — 복사 · 준비 명령 · 두 번째 깨끗함 확인 · 맨 이름 래퍼 ---
-# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only, gate_clause_exec_checkout, gate_clause_exec_own_path | anchors: 34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다, 34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다 ---
+# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only, gate_clause_exec_checkout, gate_clause_exec_own_path, gate_clause_exec_hostq_opts, gate_clause_exec_acquire, gate_clause_exec_release, gate_hostq_prefix | anchors: 34qy: 붙은 실행의 준비와 명령은 절 id 키의 무인 리스 안에서 돈다, 34qy: 큐 대기 줄이 출력 파일의 첫 줄이고 실행 뒤에는 리스가 없다, 34qy: 큐 대기가 시한을 다 쓴 붙은 실행은 준비=큐 대기 한도 초과 로 남고 준비도 명령도 돌지 않는다, 34qy: 큐 대기로 시한을 다 쓴 절은 장치가 풀린 뒤 같은 명령을 다시 받는다, 34qy: 큐 대기 중의 TERM 은 표를 남기지 않고 신호로 끝난다,34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다, 34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다 ---
 #
 # A TARGET MAY DECLARE WHAT ITS EXECUTION TREE NEEDS BEYOND THE FIXED COMMIT:
 # `실행 복사` names untracked files of the main worktree copied to the same
@@ -45634,7 +45673,11 @@ cx_fx RQYA '- `종료 절` | id=E1 | 문면=준비와 복사 뒤의 명령' \
            '- `종료 절` | id=E13 | 문면=행 없는 준비' \
            '- `종료 절` | id=E14 | 문면=닫힌 플래그 뒤의 래퍼' \
            '- `종료 절` | id=E15 | 문면=링크인 실행 트리 자리' \
+           '- `종료 절` | id=E16 | 문면=호스트 큐 리스 안의 준비와 명령' \
+           '- `종료 절` | id=E17 | 문면=큐 대기가 다 쓴 시한' \
            '- `사전 인가` | 형태=sh scripts/qy-prep.sh | 사유=실행 준비' \
+           '- `사전 인가` | 형태=sh scripts/qy-lease.sh | 사유=리스 확인' \
+           '- `사전 인가` | 형태=sh scripts/qy-block.sh | 사유=막힌 장치의 명령' \
            '- `사전 인가` | 형태=sh scripts/qy-cmd.sh | 사유=준비 뒤 명령' \
            '- `사전 인가` | 형태=bash qy-wrap | 사유=맨 이름 래퍼' \
            '- `사전 인가` | 형태=bash -x qy-wrap | 사유=닫힌 플래그 뒤의 래퍼'
@@ -45645,7 +45688,15 @@ cx_script qy-prep.sh "echo prep-out
 if [ -e '$QY_STORE/prep-fail' ]; then exit 5; fi
 if [ -e '$QY_STORE/prep-touch' ]; then echo changed >> scripts/qy-cmd.sh; fi
 if [ -e '$QY_STORE/prep-sleep' ]; then sleep 1200; fi
+cat '$CC_HOSTQ_DIR'/leases/[ab]-* > '$QY_STORE/prep-lease' 2>/dev/null || :
 : > '$QY_STORE/prep-ran'"
+cx_script qy-lease.sh "cat '$CC_HOSTQ_DIR'/leases/[ab]-* 2>/dev/null
+echo cmd-done"
+cx_script qy-block.sh 'echo block-ran'
+# The host queue declaration of the fixed commit: the blocked command claims a
+# device a lease this section holds.
+printf '%s\n' 'queued sh scripts/qy-block.sh' 'device sh scripts/qy-block.sh device:ios:QY' > "$CX_TWT/.cc-hostq"
+CX_MADE="${CX_MADE:-} $CX_TWT/.cc-hostq"
 cx_script qy-cmd.sh 'if [ -e qy-local.env ]; then echo "env=$(cat qy-local.env)"; else echo env=없음; fi
 if [ -e scripts/qy-ignored ]; then echo ignored=있음; else echo ignored=없음; fi
 echo cmd-done'
@@ -45655,7 +45706,7 @@ cx_script .gitignore 'qy-ignored'
 printf '%s\n' 'cd "${0%/*}" || exit 9' 'echo "wrap-dir=$(pwd -P)"' > "$CX_TWT/qy-wrap"
 printf '%s\n' 'local-value' > "$CX_TWT/qy-local.env"
 CX_MADE="${CX_MADE:-} $CX_TWT/qy-wrap $CX_TWT/qy-local.env"
-QY_M=$(qy_commit HEAD scripts qy-wrap)
+QY_M=$(qy_commit HEAD scripts qy-wrap .cc-hostq)
 cx_merged QYM "$QY_M"
 qy_twt=${CX_TWT%/}
 
@@ -45812,6 +45863,71 @@ qy_r=$(qy_row E12)
 check "34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다" \
   "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '한도 초과')|$(row_field "$qy_r" '준비')|$(row_field "$qy_r" '명령 뒤 HEAD')|$(cx_trees)" \
   "143|143|예|한도 초과|-|0"
+
+# ---- 호스트 큐 리스 ----
+# The preparation and the command run inside one lease of the host queue the
+# gate takes before them; the command reads the store the section's preamble
+# fixed, and the preparation copies it to a file of the section's store.
+rm -f "$QY_STORE/prep-lease"
+cx_exec E16 워크트리쓰기 -- sh scripts/qy-lease.sh
+qy_r=$(qy_row E16)
+qy_o=$(row_field "$qy_r" '출력')
+check "34qy: 붙은 실행의 준비와 명령은 절 id 키의 무인 리스 안에서 돈다" \
+  "$rc|$(grep -c '^kind=무인$' "$qy_o")|$(grep -c '^key=clause-exec|E16$' "$qy_o")|$(grep -c '^key=clause-exec|E16$' "$QY_STORE/prep-lease" 2>/dev/null)" \
+  "0|1|1|1"
+[ "$rc" = "0" ] || printf '  34qy: %s\n' "$msg"
+check "34qy: 큐 대기 줄이 출력 파일의 첫 줄이고 실행 뒤에는 리스가 없다" \
+  "$(sed -n 1p "$qy_o" | sed 's/[0-9][0-9]*초$/N초/')|$(ls "$CC_HOSTQ_DIR/leases" 2>/dev/null | grep -c '^[ab]-')" \
+  "[clause-exec] 큐 대기 N초|0"
+
+# A lease held on the device the blocked command declares: the wait spends the
+# whole foreground limit, so neither the preparation nor the command starts.
+wait_holder >/dev/null 2>&1 &
+qy_hp=$!
+bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" acquire --owner-pid "$qy_hp" --kind 무인 --key qy-hold --device device:ios:QY >/dev/null 2>&1
+rm -f "$QY_STORE/prep-ran"
+# Eight seconds, so the queue still waits past its 2-second poll after the
+# gate's own work before the queue: a limit spent before that reads
+# `준비=한도 초과`, not a queue wait.
+export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=8
+cx_exec E17 워크트리쓰기 -- sh scripts/qy-block.sh
+unset CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS
+qy_r=$(qy_row E17)
+check "34qy: 큐 대기가 시한을 다 쓴 붙은 실행은 준비=큐 대기 한도 초과 로 남고 준비도 명령도 돌지 않는다" \
+  "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '한도 초과')|$(row_field "$qy_r" '준비')|$(qy_ran prep-ran)|$(grep -c '^block-ran$' "$(row_field "$qy_r" '출력')")|$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')|$(cx_trees)" \
+  "143|143|예|큐 대기 한도 초과|안돌았다|0|0|0"
+
+# A TERM during the wait, to the waiting shell and to the engine as a signal to
+# the act's process group delivers it: the engine takes its ticket back and the
+# wait ends as a signal.
+rm -f "$QY_STORE/term.out" "$QY_STORE/term.qwait"
+( cd "$WT" || exit 1
+  gate_seam_enter
+  GATE_DIR="$repo_root/plugins/cc-cmds/orchestrator"; GATE_ACT_CWD=''
+  GATE_CLAUSE_EXEC_SIG=''
+  trap 'GATE_CLAUSE_EXEC_SIG=15' TERM
+  GATE_CLAUSE_EXEC_HQ=(bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" acquire --kind 무인 --key qy-term --device device:ios:QY)
+  gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$QY_STORE/term.out"
+  printf '%s\n' "$GATE_CLAUSE_EXEC_QWAIT" > "$QY_STORE/term.qwait" ) >/dev/null 2>&1 &
+qy_tp=$!
+qy_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
+wait_until qy_tk || bad "34qy: 큐 대기 중의 TERM" "공용 상한 안에 표가 서지 않았다"
+qy_tpid=$(sed -n 's/^pid=//p' "$CC_HOSTQ_DIR"/tickets/[ab]-* 2>/dev/null | sed -n 1p)
+kill -TERM "$qy_tp" ${qy_tpid:+"$qy_tpid"} 2>/dev/null
+wait "$qy_tp" 2>/dev/null
+check "34qy: 큐 대기 중의 TERM 은 표를 남기지 않고 신호로 끝난다" \
+  "$(cat "$QY_STORE/term.qwait" 2>/dev/null)|$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')|$(grep -c '^\[clause-exec\] 큐 대기 [0-9]*초$' "$QY_STORE/term.out" 2>/dev/null)" \
+  "신호|0|1"
+bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" release --owner-pid "$qy_hp" >/dev/null 2>&1
+kill "$qy_hp" 2>/dev/null; wait "$qy_hp" 2>/dev/null
+
+# The queue wait ran nothing of the clause, so with the device free the same
+# command is taken again and runs.
+cx_exec E17 워크트리쓰기 -- sh scripts/qy-block.sh
+qy_r=$(qy_row E17)
+check "34qy: 큐 대기로 시한을 다 쓴 절은 장치가 풀린 뒤 같은 명령을 다시 받는다" \
+  "$rc|$(qy_nrows E17)|$(row_field "$qy_r" '종료 코드')|$(grep -c '^block-ran$' "$(row_field "$qy_r" '출력')")" \
+  "0|2|0|1"
 
 # The detached runner prepares in the same order.
 export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
@@ -67563,7 +67679,7 @@ rm -rf "$X83D"
 
 # ---------------------------------------------------------------------------
 # 83q. 호스트 큐 — 게이트가 돌리는 시험·빌드 행위는 무인 리스 안에서 돈다
-# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
+# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: npx tsc 와 npm ci 는 무인 리스 안에서 돈다, 83q: 게이트 exec 로 띄운 dev 서버는 사는 동안 serve 리스를 쥔다, 83q: 같은 최상위의 playwright test 는 새 표 없이 서버 리스에 붙는다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
 #
 # 큐 대상은 워크트리 꼭대기의 `.cc-hostq` 선언으로 정한다. 저장소는 전주가 고정한
 # CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽으므로 이 호스트의 큐 설정이 결과를
@@ -67673,13 +67789,52 @@ q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware xcrun
 check "83q: 감싼 만들기도 원래 argv 로 기기를 남긴다" \
   "$(awk -F '\t' '$3 == "cc-R83Q-S5-a" { print $1 "/" $2 }' "$Q83D/run/devices/created.tsv" 2>/dev/null)|$(grep -c 'simctl create cc-R83Q-S5-a iPhone lease=b-' "$Q83D/stub.log")" \
   "S5/7A1B2C3D-0000-4000-8000-000000000083|1"
+# 기본 목록에 새로 든 꼴 — 대역 npx·npm 이 받은 리스와 저장소의 리스·표 개수를 찍는다. `npm run dev`
+# 대역은 멈춤 파일이 생길 때까지 살아 있는 dev 서버다.
+cat > "$Q83D/stub/npx" <<'Q83EOF'
+#!/bin/sh
+printf 'npx %s lease=%s\n' "$*" "${CC_HOSTQ_LEASE:-}"
+n=0
+for f in "$CC_HOSTQ_DIR"/leases/[ab]-* "$CC_HOSTQ_DIR"/tickets/[ab]-*; do [ -f "$f" ] && n=$((n + 1)); done
+printf 'entries=%s\n' "$n"
+Q83EOF
+cat > "$Q83D/stub/npm" <<Q83EOF
+#!/bin/sh
+case "\$1" in
+  run)
+    printf '%s\n' "\${CC_HOSTQ_LEASE:-}" > "$Q83D/srv.lease"
+    while [ ! -e "$Q83D/srv.stop" ]; do sleep 0.1; done ;;
+  *) printf 'npm %s lease=%s\n' "\$*" "\${CC_HOSTQ_LEASE:-}" ;;
+esac
+Q83EOF
+chmod +x "$Q83D/stub/npx" "$Q83D/stub/npm"
+q83_tsc=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware npx tsc --noEmit)
+q83_ci=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware npm ci)
+check "83q: npx tsc 와 npm ci 는 무인 리스 안에서 돈다" \
+  "$(printf '%s\n' "$q83_tsc" | grep -c '^npx tsc --noEmit lease=b-')|$(printf '%s\n' "$q83_ci" | grep -c '^npm ci lease=b-')" "1|1"
+rm -f "$Q83D/srv.lease" "$Q83D/srv.stop"
+q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware npm run dev >/dev/null &
+q83_sp=$!
+wait_until test -s "$Q83D/srv.lease" || bad "83q: dev 서버 대역" "공용 상한 안에 리스를 받지 않았다"
+q83_sl=$(cat "$Q83D/srv.lease" 2>/dev/null)
+check "83q: 게이트 exec 로 띄운 dev 서버는 사는 동안 serve 리스를 쥔다" \
+  "$(printf '%s' "$q83_sl" | cut -c1-2)|$(grep -c '^role=serve$' "$CC_HOSTQ_DIR/leases/$q83_sl" 2>/dev/null)" "b-|1"
+q83_pw=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" gate_run_device_aware npx playwright test)
+check "83q: 같은 최상위의 playwright test 는 새 표 없이 서버 리스에 붙는다" \
+  "$(printf '%s\n' "$q83_pw" | grep -c '^npx playwright test lease=$')|$(printf '%s\n' "$q83_pw" | grep -c "^entries=1$")|$(printf '%s\n' "$q83_pw" | grep -c "hostq: 붙음 — 서버 리스 $q83_sl")" \
+  "1|1|1"
+: > "$Q83D/srv.stop"
+wait "$q83_sp" 2>/dev/null
+check "83q: dev 서버가 끝나면 그 리스가 없다" "$(find "$CC_HOSTQ_DIR/leases" -type f -name '[ab]-*' 2>/dev/null | wc -l | tr -d ' ')" "0"
 # 정적 대조 — exec 와 act 의 기본 가지는 같은 실행 함수를 부르고, 그 함수의 네 실행 자리가
-# 모두 접두를 받으며, 지표 시간 재기 자리는 이 함수를 거치지 않는다.
+# 모두 접두를 받으며, 지표 시간 재기 자리는 이 함수를 거치지 않는다. 큐 접두의 꼴은 둘이다 — 실행
+# 함수의 `${hq[@]…}` 확장과 엔진의 `hostq.sh run` 낱말. 절 실행이 엔진의 `acquire` 를 시간 재기
+# 아래에서 부르는 것은 접두가 아니라 리스 대기다.
 q83_gs="$repo_root/plugins/cc-cmds/orchestrator/gate.sh"
 check "83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다" \
   "$(grep -cF 'gate_run_device_aware "$@" || rc=$?' "$q83_gs")|$(grep -cF 'gate_run_readonly ${hq[@]+"${hq[@]}"} "$@"' "$q83_gs")" "2|4"
 check "83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다" \
-  "$(grep -c 'gate_run_readonly \${hq.*gate_metrics_timed\|gate_metrics_timed.*hostq' "$q83_gs")" "0"
+  "$(grep -c 'gate_run_readonly \${hq\[@\].*gate_metrics_timed\|gate_metrics_timed.*\${hq\[@\]\|gate_metrics_timed.*hostq\.sh.* run ' "$q83_gs")" "0"
 rm -f "$WT/.cc-hostq"
 rm -rf "$Q83D" "$CC_HOSTQ_DIR"
 
@@ -83059,6 +83214,110 @@ unset -f s117_git s117_push
 unset S117 s117_key s117_goal s117_real_make s117_a s117_b s117_want s117_now s117_n s117_rc s117_line s117_has
 
 # ---------------------------------------------------------------------------
+# 117f. 호스트 큐 대기 뒤 check-push 가 묵은 FETCH_HEAD 를 다시 받아 시험을 시작한다
+# --- section: 117f | group: static | covers: check-push, tt_base_from_fetch_head, tt_fetch_base | anchors: 117f: 큐 대기 뒤 묵은 FETCH_HEAD 로도 check-push 가 0 으로 끝난다, 117f: 큐 입장 뒤 다시 받는다 줄이 있다, 117f: 시험 트리의 base 는 대기 중 움직인 origin master 끝이다, 117f: 첫 묶음 단계 lint 가 시작됐다, 117f: 다시 받기가 실패하면 4 이고 시험을 시작하지 않는다 ---
+#
+# 스테이지는 게이트 밖에서 베이스를 fetch 한 뒤 check-push 를 게이트로 부르고, 게이트는 그
+# 행위를 `hostq.sh run --kind 무인` 접두로 감싸 큐 대기를 행위 안에 둔다. 이 절은 그 순서를
+# 재현한다 — 복제본에서 신선한 FETCH_HEAD 를 쓰고, 같은 접두로 감싼 스크립트가 FETCH_HEAD 를
+# 2020년으로 묵히고(10분 넘는 대기) origin master 에 커밋 하나를 더 민(대기 중 움직인 master)
+# 뒤 무인 check-push 를 부른다. 묶음 단계는 기록만 하는 대역이다. 큐 저장소는 전주가 고정한
+# CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽는다.
+# ---------------------------------------------------------------------------
+S117F="$WORK/s117f"; rm -rf "$S117F"; mkdir -p "$S117F/home" "$S117F/bin" "$S117F/seed/scripts"
+S117F=$(cd -P "$S117F" && pwd)
+s117f_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR \
+    git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false \
+    -c init.defaultBranch=master "$@"
+}
+(
+  cd "$S117F/seed" || exit 1
+  s117f_git init -q --bare "$S117F/origin.git"
+  s117f_git init -q
+  s117f_git remote add origin "$S117F/origin.git"
+  printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+  printf 'readme\n' > README.md
+  s117f_git add -A && s117f_git commit -q -m A
+  s117f_git checkout -q -b h
+  printf 'h\n' > h.txt
+  s117f_git add -A && s117f_git commit -q -m H
+  s117f_git checkout -q master
+  s117f_git push -q origin master h
+  s117f_git clone -q -b h "$S117F/origin.git" "$S117F/work"
+) > "$S117F/init.log" 2>&1
+cat > "$S117F/bin/bundle" <<EOF
+#!/usr/bin/env bash
+printf 'bundle:%s\n' "\$1" >> "$S117F/bundle.log"
+EOF
+# 시험 트리의 make 대역은 목표 목록(print-rest-goals)을 비워 내고 아무것도 돌리지 않는다.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$S117F/bin/tree-make"
+cat > "$S117F/bin/tree-gate" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in --list) printf 's1 # t\n' ;; esac
+exit 0
+EOF
+printf '#!/usr/bin/env bash\nexit 9\n' > "$S117F/bin/gh"
+# 큐 안에서 도는 행위: 대기를 대신해 FETCH_HEAD 를 묵히고 origin master 를 한 커밋 옮긴 뒤,
+# 인자가 있으면 origin 을 닿지 않는 경로로 돌려 놓고 무인 check-push 를 부른다.
+cat > "$S117F/inside.sh" <<EOF
+#!/usr/bin/env bash
+cd "$S117F/work" || exit 2
+touch -t 202001010000 .git/FETCH_HEAD
+(
+  cd "$S117F/seed" || exit 1
+  printf 'm%s\n' "\$#" >> moved.txt
+  git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false add -A
+  git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false commit -q -m moved
+  git push -q origin master
+) > /dev/null 2>&1 || exit 2
+[ -z "\${1:-}" ] || git remote set-url origin "\$1"
+bash "$repo_root/scripts/check-push.sh" run
+EOF
+chmod +x "$S117F/bin/bundle" "$S117F/bin/tree-make" "$S117F/bin/tree-gate" "$S117F/bin/gh" "$S117F/inside.sh"
+# s117f_queued <out> [<origin url>] — 게이트 밖의 신선한 fetch, 이어 게이트와 같은 큐 접두.
+s117f_queued() {
+  local out="$1"
+  shift
+  (
+    for v in $(compgen -e); do
+      case "$v" in CC_PIPELINE_*|CHECK_PUSH_*|CC_CHECK_PUSH_*|CC_TEST_TREE_*|CC_TEST_SLOT*) unset "$v" ;; esac
+    done
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    cd "$S117F/work" || exit 2
+    git remote set-url origin "$S117F/origin.git"
+    git fetch -q --no-tags --refmap= origin refs/heads/master || exit 2
+    export HOME="$S117F/home" CC_PIPELINE_RUN_ID=t117f CHECK_PUSH_REUSE=0 CC_TEST_SLOTS=0 \
+      CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8" CC_CHECK_PUSH_MAKE="$S117F/bin/bundle" \
+      CC_TEST_TREE_MAKE="$S117F/bin/tree-make" CC_TEST_TREE_GATE="$S117F/bin/tree-gate" \
+      CC_TEST_TREE_GH="$S117F/bin/gh"
+    bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" run --kind 무인 --key s117f -- bash "$S117F/inside.sh" "$@"
+  ) < /dev/null > "$out" 2>&1
+}
+s117f_stamps() { find "$S117F/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | wc -l | tr -d ' '; }
+
+s117f_rc=0
+s117f_queued "$S117F/fresh.out" || s117f_rc=$?
+s117f_tip=$(cd "$S117F/seed" && s117f_git rev-parse master)
+check "117f: 큐 대기 뒤 묵은 FETCH_HEAD 로도 check-push 가 0 으로 끝난다" "$s117f_rc" "0"
+check "117f: 큐 입장 뒤 다시 받는다 줄이 있다" \
+  "$(grep -c -x -F 'check-push: 베이스를 쓸 수 없어 큐 입장 뒤 다시 받는다 — FETCH_HEAD 가 10분보다 오래됨' "$S117F/fresh.out" || true)" "1"
+check "117f: 시험 트리의 base 는 대기 중 움직인 origin master 끝이다" \
+  "$(grep -c -F "check-push: 시험 트리 — 합침=합침 base=$s117f_tip base출처=FETCH_HEAD " "$S117F/fresh.out" || true)" "1"
+check "117f: 첫 묶음 단계 lint 가 시작됐다" "$(sed -n 1p "$S117F/bundle.log" 2>/dev/null)" "bundle:lint"
+
+: > "$S117F/bundle.log"
+s117f_rc=0
+s117f_queued "$S117F/gone.out" "$S117F/nowhere.git" || s117f_rc=$?
+check "117f: 다시 받기가 실패하면 4 이고 시험을 시작하지 않는다" \
+  "$s117f_rc|$(grep -c -F 'check-push: 베이스 master 를 다시 받지 못했다 — git fetch 종료 ' "$S117F/gone.out" || true)|$(s117f_stamps)|$(grep -c . "$S117F/bundle.log" || true)|$(grep -c -F '시험 트리 —' "$S117F/gone.out" || true)" \
+  "4|1|0|0|0"
+rm -rf "$S117F"
+unset -f s117f_git s117f_queued s117f_stamps
+unset S117F s117f_rc s117f_tip
+
+# ---------------------------------------------------------------------------
 # 118. 지난 다섯 세그먼트의 변경 파일에서 유도한 목표가 그들이 CI 에서 처음 실패한 목표를 담는다
 # --- section: 118 | group: static | covers: - | anchors: 118: 지난 세그먼트의 변경 파일로 유도한 목표가 자리 수 목표를 담는다 ---
 #
@@ -84364,7 +84623,7 @@ unset -f h123_tr h123_hook h123_mark h123_has_mark h123_lin h123_idx h123_gate h
 
 # ---------------------------------------------------------------------------
 # 124. 폴러는 베이스 브랜치의 필수 체크가 모두 보고되기 전에는 통과를 쓰지 않는다
-# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다 ---
+# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다, 124: 요금제 403 에 보호되지 않은 베이스면 필수 집합이 비어 통과와 미등록이 그대로다, 124: 스냅숏 패스도 요금제 403 에 보호되지 않은 베이스면 통과와 미등록을 쓰고 0 으로 끝난다, 124: 요금제 403 뒤 브랜치 읽기가 실패하거나 보호된 베이스면 대기다, 124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다 ---
 #
 # `checks.sh --once` 를 gh 대역 앞에서 한 패스씩 돌린다. 대역은 경우마다 자료
 # 디렉터리에서 PR 목록·체크 출력·베이스 브랜치 규칙·PR 베이스를 답하고 호출을 한 줄씩
@@ -84379,11 +84638,22 @@ printf '%s\n' "$*" >> "$S124_FX/gh.log"
 d=$S124_FX
 if [ "$1" = api ]; then
   [ "$#" = 2 ] || exit 2
-  key=${2##*/rules/branches/}
-  rc=$(cat "$d/rules-$key.rc" 2>/dev/null || printf 0)
-  [ "$rc" = 0 ] || { printf 'HTTP 403\n' >&2; exit "$rc"; }
-  cat "$d/rules-$key.json" 2>/dev/null || printf '[]\n'
-  exit 0
+  case "$2" in
+    */rules/branches/*)
+      key=${2##*/rules/branches/}
+      rc=$(cat "$d/rules-$key.rc" 2>/dev/null || printf 0)
+      [ "$rc" = 0 ] || { cat "$d/rules-$key.body" 2>/dev/null; printf 'HTTP 403\n' >&2; exit "$rc"; }
+      cat "$d/rules-$key.json" 2>/dev/null || printf '[]\n'
+      exit 0 ;;
+    */branches/*)
+      key=${2##*/branches/}
+      rc=$(cat "$d/branch-$key.rc" 2>/dev/null || printf 0)
+      [ "$rc" = 0 ] || { printf 'HTTP 502\n' >&2; exit "$rc"; }
+      [ -f "$d/branch-$key.json" ] || { printf 'HTTP 404\n' >&2; exit 1; }
+      cat "$d/branch-$key.json"
+      exit 0 ;;
+  esac
+  exit 2
 fi
 [ "$1" = -R ] || exit 2
 shift 2
@@ -84434,6 +84704,19 @@ s124_rules() {
   else
     printf '[]\n'
   fi > "$S124_FX/rules-$b.json"
+}
+# s124_plan403 <베이스> [<문구>] — 그 베이스의 규칙 읽기가 실패 코드로 끝나며 403
+# 본문을 표준 출력에 낸다. 문구를 주지 않으면 요금제 제한 문구다.
+s124_plan403() {
+  printf '1\n' > "$S124_FX/rules-$1.rc"
+  printf '{"message":"%s","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}\n' \
+    "${2:-Upgrade to GitHub Pro or make this repository public to enable this feature.}" \
+    > "$S124_FX/rules-$1.body"
+}
+# s124_branch <베이스> <true|false> — 그 베이스의 브랜치 읽기 답.
+s124_branch() {
+  printf '{"name":"%s","protected":%s,"protection":{"enabled":%s,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}\n' \
+    "$1" "$2" "$2" > "$S124_FX/branch-$1.json"
 }
 # s124_once [인자…] — 폴러 한 패스. 표준 오류는 err 에, 종료 코드는 rc 에 남는다.
 s124_once() {
@@ -84597,8 +84880,80 @@ s124_once
 check "124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다" \
   "$s124_c13/$(s124_state S1)|$(cat "$S124_FX/rc")" "대기|5/통과|0/5/대기|0"
 
+# 요금제 제한 403: 규칙 API 가 닫힌 레포에서 베이스가 보호되지 않았음을 확인하면
+# 필수 집합이 빈다. 같은 베이스의 두 세그먼트가 규칙과 브랜치를 각각 한 번 읽는다.
+s124_notice='checks: Nharu/fx 의 규칙 API 가 요금제 제한으로 닫혀 있고 베이스 브랜치 master 가 보호되지 않아 필수 집합을 비웁니다'
+s124_failline='checks: Nharu/fx 의 베이스 브랜치 master 규칙 읽기가 실패해 대기로 씁니다'
+s124_case c14
+s124_seg S1 seg/a 21 master "$s124_pass" 0
+s124_seg S2 seg/b 22 master '' 1 "no checks reported on the 'seg/b' branch"
+s124_plan403 master
+s124_branch master false
+s124_once
+check "124: 요금제 403 에 보호되지 않은 베이스면 필수 집합이 비어 통과와 미등록이 그대로다" \
+  "$(s124_state S1)/$(s124_state S2)|$(s124_calls 'api repos/Nharu/fx/rules/branches/master')|$(s124_calls 'api repos/Nharu/fx/branches/master')|$(grep -c -x -F "$s124_notice" "$S124_FX/err" || true)|$(grep -c -F "$s124_failline" "$S124_FX/err" || true)|$(cat "$S124_FX/rc")" \
+  "통과/미등록|1|1|1|0|0"
+
+# 스냅숏 패스도 같은 대조를 한다: 체크가 통과한 PR 은 통과, `ctx` 줄이 없는 PR 은
+# 미등록이고 둘 다 종료 코드 0 이다.
+s124_case c15
+s124_snap
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_plan403 master
+s124_branch master false
+s124_once --from-snapshot "$S124_FX/snap"
+s124_c15="$(s124_state S1)|$(cat "$S124_FX/rc")"
+s124_case c15b
+printf 'checks-snapshot 1\npr\tNharu/fx\tseg/a\t21\t%s\n' "$S124_SHA" > "$S124_FX/snap"
+printf -- '- `segment` | 교대=0 | id=S1 | 상태=실행중 | 브랜치=seg/a | prev=x\n' >> "$S124_FX/ledger.md"
+printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+s124_plan403 master
+s124_branch master false
+s124_once --from-snapshot "$S124_FX/snap"
+check "124: 스냅숏 패스도 요금제 403 에 보호되지 않은 베이스면 통과와 미등록을 쓰고 0 으로 끝난다" \
+  "$s124_c15/$(s124_state S1)|$(cat "$S124_FX/rc")" "통과|0/미등록|0"
+
+# 확인이 서지 않으면 지금처럼 대기다: 브랜치 읽기가 실패한 경우와 보호된 베이스.
+# 실시간 패스는 실패 줄을 내고, 스냅숏 패스는 종료 코드 5 로 끝난다.
+s124_c16=""
+for s124_br in 없음 true; do
+  s124_case "c16-$s124_br"
+  s124_seg S1 seg/a 21 master "$s124_pass" 0
+  s124_plan403 master
+  [ "$s124_br" = 없음 ] || s124_branch master "$s124_br"
+  s124_once
+  s124_c16="$s124_c16$(s124_state S1)|$(grep -c -F "$s124_failline" "$S124_FX/err" || true)|$(grep -c -F '요금제 제한으로 닫혀' "$S124_FX/err" || true)|$(s124_calls 'api repos/Nharu/fx/branches/master')"
+  s124_case "c16s-$s124_br"
+  s124_snap
+  printf '{"baseRefName":"master"}\n' > "$S124_FX/view-21.json"
+  s124_plan403 master
+  [ "$s124_br" = 없음 ] || s124_branch master "$s124_br"
+  s124_once --from-snapshot "$S124_FX/snap"
+  s124_c16="$s124_c16|$(s124_state S1)|$(cat "$S124_FX/rc")/"
+done
+check "124: 요금제 403 뒤 브랜치 읽기가 실패하거나 보호된 베이스면 대기다" \
+  "$s124_c16" "대기|1|0|1|대기|5/대기|1|0|1|대기|5/"
+
+# 요금제가 아닌 실패는 브랜치를 읽지 않는다: 다른 문구의 403 본문, 본문 없는 실패
+# 코드, 성공했으나 배열이 아닌 답.
+s124_c17=""
+for s124_kind in 문구 코드 배열; do
+  s124_case "c17-$s124_kind"
+  s124_seg S1 seg/a 21 master "$s124_pass" 0
+  s124_branch master false
+  case "$s124_kind" in
+    문구) s124_plan403 master 'Resource not accessible by integration' ;;
+    코드) printf '1\n' > "$S124_FX/rules-master.rc" ;;
+    배열) printf '{"message":"Not Found"}\n' > "$S124_FX/rules-master.json" ;;
+  esac
+  s124_once
+  s124_c17="$s124_c17$(s124_state S1)|$(s124_calls 'api repos/Nharu/fx/branches/master')/"
+done
+check "124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다" "$s124_c17" "대기|0/대기|0/대기|0/"
+
 unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_amp s124_c13
-unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
+unset s124_notice s124_failline s124_c15 s124_c16 s124_br s124_c17 s124_kind
+unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap s124_plan403 s124_branch
 
 # --- epilogue-begin ---
 #
