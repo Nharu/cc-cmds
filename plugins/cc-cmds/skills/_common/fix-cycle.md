@@ -68,18 +68,45 @@ Run after the last fix commit and before the turn ends. It has two branches.
 
 Run the repository's pre-push check, as its own instructions name it, once after the last commit, and hand it the test sections the diff reaches, chosen the way the repository's instructions choose sections (cc-cmds: `make check-push CHECK_PUSH_SECTIONS=…`). Do not run the sections handed to it a second time beside it; while fixing, run only the sections that failed. In a repository whose pre-push check takes no sections, run them once beside it, on this host. A section that runs a path differently on macOS runs whole all the same. Do not run a full test-gate pass.
 
-When the repository's section selector takes `--estimate` (cc-cmds' `scripts/test-gate.sh`), size each narrowed run before starting it; a repository whose selector does not keeps the rules above as they are. Run the selector with the same arguments and `--estimate` first, and start the run as a harness-tracked background task with the recommended limit it printed. When the limit cuts the run, read the last progress line of its output (`test-gate: 진행 — 절 <id> <초>초째(예상 <e>초) · …`): elapsed within three times the estimate, or no estimate, is not a stall, so start the same set once more with twice the limit (at most 7200000), never dropping or splitting a section, and not at all when the recommended limit was already 7200000. Past three times, write `멈춤 의심 — 절 <id>, <경과>초(예상 <e>초)` on the `**시험 범위**` line. `백그라운드 제한에 잘림 — 판정 없음` is only for a second run that was cut too, and for a run started at 7200000 that was cut. check-push (7200000): on `미완` fetch+rerun; after 3 runs/commit (cuts too) halt unpushed, the label, items left on `시험 범위`/`관측 상세`; `CI 몫 — <목표>` too; `실패 확정` fails.
+When the repository's section selector takes `--estimate` (cc-cmds' `scripts/test-gate.sh`), size each narrowed run before starting it; a repository whose selector does not keeps the rules above as they are. Run the selector with the same arguments and `--estimate` first, and start the run as a harness-tracked background task with the recommended limit it printed. When the limit cuts the run, read the last progress line of its output (`test-gate: 진행 — 절 <id> <초>초째(예상 <e>초) · …`): elapsed within three times the estimate, or no estimate, is not a stall, so start the same set once more with twice the limit (at most 7200000), never dropping or splitting a section, and not at all when the recommended limit was already 7200000. Past three times, write `멈춤 의심 — 절 <id>, <경과>초(예상 <e>초)` on the `**시험 범위**` line. `백그라운드 제한에 잘림 — 판정 없음` is only for a second run that was cut too, and for a run started at 7200000 that was cut. check-push starts at 7200000: on `미완`, or when that limit cut it, fetch the base and run the same command again, at most three runs a commit, cut ones counted. Its `CI 몫 — <목표>` lines go onto the `**시험 범위**` line, and how it ends is read by **How the pre-push check ended** below.
 
 A narrowed run that ends with `test-gate: 판정=부하통과` passed. Its `test-gate: 부하 실패 —` lines name load-marked wall-clock assertions that failed and then passed when their section ran again alone; they are not a regression and not a reason to run anything again. Carry each such section id onto the `**시험 범위**` line as `부하 실패 <절 id>`. A `test-gate: 회귀 —` line, and a load-marked failure in a full run, are ordinary failures.
 
 The `**시험 범위**` line names the sections run and the regression tests question 4 answered for. When the repository's instructions name no pre-push check, run none and write `push 전 검사 없음 — 레포 지침에 없음` on that line. When they carry no section-selection rule, choose the suites that test the files the diff changed, and say on the same line why.
 
-**When the pre-push check or a chosen section fails, do not push.**
+**How the pre-push check ended.** This paragraph, the halt record and the answers below bind a fix cycle, a first implementation and a base resolution's merge alike.
 
-- If the failure narrows to one item's fix commit, undo that commit with one `git revert` commit, record the item as `수정 불가 — push 전 검사 실패: <check name>`, and run the failed check once more. This revert commit is not the one commit the fix check allows. Do not fix the failure and run again.
-- If the failure does not narrow to one item, or the second run fails too, do not push: halt with `분류: precondition-failed`, and put the failed check's name and the tail of its output in `**질문 문면**`.
+- **Exit 0 with `무관 실패 — …` lines** — the base gives the same failures and the pull request's CI runs those checks again. Copy each such line onto the `**시험 범위**` line and go on to the push. Revert nothing for them.
+- **Exit 1** — do not run the check again on the same commit. Read its `무관 판정 — <항목>: …` lines. An item that reads `미확인 · 베이스 통과 · 재실행 실패` is this change's failure: a first implementation or a base resolution fixes it inside the declared files and checks the new commit; a fix cycle takes the one revert below. In a repository whose check prints no such line, write `무관 판정 없음 — 이 레포의 검사가 내지 않음` where a verdict line is asked for, and judge from the output whether the change made the failure.
+- **A failure left after that, an `앞선 실패 — …` line no person's answer covers, or a third run that did not finish** (`미완`, or cut) — do not push. Write the halt record below. A pass that carries an `앞선 실패` line is not a pass: the same commit failed there before, and only a person settles that.
 
-The commits stay, so no uncommitted path is left behind. This branch creates no new halt class. The `**시험 범위**` line names the failed check and the reverted commit.
+**The one revert of a fix cycle.** When the pre-push check or a chosen section fails and the failure narrows to one item's fix commit, undo that commit with one `git revert` commit, record the item as `수정 불가 — push 전 검사 실패: <check name>`, and run the failed check once more on the new commit. This revert commit is not the one commit the fix check allows. Do not fix the failure and run again. When the failure does not narrow to one item, or the second run fails too, write the halt record.
+
+**The halt record of a check that still fails.**
+
+- `**분류**: precondition-failed`; `**스텝**` is `push 전 검사 실패 — <항목>`, beginning with that literal.
+- `**질문 문면**` names the failed or unfinished items and quotes the tail of their output.
+- `**관측 상세**` is `커밋=<40-hex sha of HEAD>`, then the `무관 판정`, `앞선 실패` and `미완` lines verbatim.
+- `**선택지**:` is followed by these four lines, verbatim:
+
+```
+- `원인 해소 후 다시 검사` — 같은 커밋에서 push 전 검사를 다시 돌리고, 통과하면 push 로 이어 갑니다.
+- `이 세그먼트에서 고친다` — 멈춘 세션이 선언 파일 안에서 실패를 고쳐 새 커밋으로 다시 검사합니다.
+- `무관으로 보고 push` — 위험 수용: 실패를 남긴 채 이 커밋을 push 하고 PR 의 CI 결과로 판단합니다. 사람만 고를 수 있습니다.
+- `세그먼트 park` — 이 세그먼트를 런 끝까지 내려놓습니다.
+```
+
+- `**추천**` is `` `이 세그먼트에서 고친다` `` when any item left reads `베이스 통과 · 재실행 실패`, and `` `원인 해소 후 다시 검사` `` otherwise. `**추천 근거**` is `기기 사실:` followed by that item's line, verbatim.
+- The risk line is fixed: ``**선택지 리스크**: `원인 해소 후 다시 검사` — 원인이 남아 있으면 같은 실패로 다시 멈춘다 / `이 세그먼트에서 고친다` — 원인이 변경 밖이면 세그먼트와 상관없는 수정이 섞인다 / `무관으로 보고 push` — 실패가 가리키는 결함이 PR 에 들어가고 CI 가 그 검사를 돌리지 않으면 머지까지 드러나지 않는다 / `세그먼트 park` — 이 세그먼트의 변경이 이 런에서 착지하지 않는다``.
+
+Only a person answers this record. The commits stay, so no uncommitted path is left behind, and the `**시험 범위**` line names the failed check and the reverted commit, when there is one.
+
+**Re-attached with a person's answer to it.**
+
+- `원인 해소 후 다시 검사` → fetch the base and run the pre-push check again on the same commit. The answer covers the `앞선 실패` lines of that run, so a pass that carries them is a pass: copy them onto the `**시험 범위**` line and push. A failure is read as above.
+- `이 세그먼트에서 고친다` → fix the failure inside the declared files in a new commit, a fix cycle included, and run the pre-push check on it.
+- `무관으로 보고 push` → compare HEAD with the record's `커밋=`. When they are equal, push that one commit without a stamp, do not ask `make check-push-verify` to pass, and write `사람 수용 — <항목>` on the `**시험 범위**` line. When they differ, push nothing and write a new halt record.
+- `세그먼트 park` → the shift parks the segment and does not re-attach this session.
 
 ## Rule D — a root cause outside the declared files
 
