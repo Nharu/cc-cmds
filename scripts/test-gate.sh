@@ -83191,7 +83191,7 @@ s117_push() {
     cd "$S117/repo" || exit 2
     s117_git checkout -q --detach "$1" || exit 2
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-    CHECK_PUSH_BASE="$s117_a" CHECK_PUSH_REUSE=0 \
+    CHECK_PUSH_BASE="$s117_a" CHECK_PUSH_REUSE=0 CC_CHECK_PUSH_KEEP=0 \
       CC_CHECK_PUSH_MAKE="$S117/bin/push-make" CC_TEST_TREE_MAKE="$S117/bin/tree-make" \
       bash "$repo_root/scripts/check-push.sh" run
   ) < /dev/null > "$2" 2>&1
@@ -83273,7 +83273,7 @@ touch -t 202001010000 .git/FETCH_HEAD
   git push -q origin master
 ) > /dev/null 2>&1 || exit 2
 [ -z "\${1:-}" ] || git remote set-url origin "\$1"
-bash "$repo_root/scripts/check-push.sh" run
+CC_CHECK_PUSH_KEEP=0 bash "$repo_root/scripts/check-push.sh" run
 EOF
 chmod +x "$S117F/bin/bundle" "$S117F/bin/tree-make" "$S117F/bin/tree-gate" "$S117F/bin/gh" "$S117F/inside.sh"
 # s117f_queued <out> [<origin url>] — 게이트 밖의 신선한 fetch, 이어 게이트와 같은 큐 접두.
