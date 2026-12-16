@@ -1,21 +1,25 @@
-# The heavy REST goals an unattended `check-push run` leaves to the pull
-# request's rest-tests from the first attempt on, when the change reaches them
-# only by derivation.
+# The direct targets that hold a REST goal in the local run of an unattended
+# `check-push run` when the change reaches the goal only by derivation. Every
+# derived `run/` goal is left to the pull request's rest-tests unless something
+# holds it here, and this list is one of those things: a goal needs no line to
+# be left to CI.
 #
 # One goal per line: `<goal><TAB><direct targets>`, the targets
 # repository-relative paths separated by spaces; a target ending in `/` is a
 # prefix. Lines starting with `#` and empty lines are comments. The direct
 # targets are the files the goal mainly tests, not every file it reads.
 #
-# A goal is left to CI only when the run is unattended, CHECK_PUSH_GOALS does
-# not name it, CI runs the REST goals for the head, and the change holds
-# neither the goal's entry script, nor one of its direct targets, nor this
-# file. Anything that cannot be decided runs the goal locally.
+# A goal with a line here runs locally when the change holds one of its direct
+# targets or this file. A goal without a line is held only by the other
+# conditions of check_push_ci_defers in scripts/check-push.sh: its entry script
+# changed, it is a suite the macOS workflow also runs and that workflow does
+# not run for the change, or the lint workflow does not. When this file cannot
+# be read, every derived goal runs locally.
 #
-# When a goal this list leaves to CI fails in CI, the pull request that fixes
-# the failure adds the changed files that caused it to the goal's direct
-# targets. plugins/cc-cmds/orchestrator/gate.sh and
-# plugins/cc-cmds/skills/_common/stage-policy.md are never added: every heavy
+# When a goal left to CI fails there, the pull request that fixes the failure
+# adds the changed files that caused it to the goal's direct targets, with a
+# new line when the goal has none. plugins/cc-cmds/orchestrator/gate.sh and
+# plugins/cc-cmds/orchestrator/stage-policy.md are never added: every heavy
 # goal reads them, and gate.sh changes run test-gate sections locally anyway.
 run/scripts/test-rekick.sh	plugins/cc-cmds/orchestrator/rekick.sh plugins/cc-cmds/orchestrator/kickoff-defaults.sh scripts/run-fixture.sh tests/fixtures/rekick/
 run/scripts/test-rekick-part2.sh	plugins/cc-cmds/orchestrator/rekick.sh plugins/cc-cmds/orchestrator/kickoff-defaults.sh scripts/run-fixture.sh tests/fixtures/rekick/
