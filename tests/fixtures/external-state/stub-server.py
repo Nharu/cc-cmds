@@ -9,13 +9,18 @@ appends one JSON line per request to `<work dir>/requests.jsonl`:
 `Authorization` header arrived, never its value.
 
 Routes:
-  GET  /api/v2/task/<id>            a task (`REDIR` answers 302 to another host)
-  GET  /api/v2/task/<id>/comment    its comments
-  POST /api/v2/task/<id>/comment    adds a comment, answers its id
+  GET  /api/v2/task/<id>            a task (`REDIR` answers 302 to another host,
+                                    `BARE` answers 200 without a status or an
+                                    update time)
+  GET  /api/v2/task/<id>/comment    its comments (`BARE`: a comment without
+                                    its text)
+  POST /api/v2/task/<id>/comment    adds a comment, answers its id, and keeps
+                                    the posted text as `<work dir>/posted-<id>.txt`
   PUT  /api/v2/task/<id>            sets its status
   GET  /job/<job…>/<build>/api/json a Jenkins build (`job/redir` answers 302,
                                     `job/echo` puts the Authorization header in
-                                    the body so the caller's masking is seen)
+                                    the body so the caller's masking is seen,
+                                    `job/bare` answers 200 with no commit)
   GET  /leak/…                      where a followed redirect would land
 """
 import json
@@ -86,11 +91,17 @@ class H(BaseHTTPRequestHandler):
                 return self.away("jenkins")
             if self.path.startswith("/job/echo/"):
                 return self.reply(200, {"auth": self.headers.get("Authorization", "")})
+            if self.path.startswith("/job/bare/"):
+                return self.reply(200, {"number": 43, "result": "SUCCESS", "timestamp": 1765500000000})
             return self.reply(200, {"number": 42, "result": "SUCCESS", "timestamp": 1765500000000,
                                     "actions": [{"lastBuiltRevision": {"SHA1": BUILD_SHA}}]})
         tid, sub = self.task_parts()
         if tid == "REDIR":
             return self.away("clickup")
+        if tid == "BARE":
+            if sub == "comment":
+                return self.reply(200, {"comments": [{"id": "1", "date": "1"}]})
+            return self.reply(200, {"name": "꼴 없음"})
         if tid not in TASKS:
             return self.reply(404, {"err": "no task"})
         t = TASKS[tid]
@@ -105,8 +116,10 @@ class H(BaseHTTPRequestHandler):
             return self.reply(404, {"err": "no task"})
         NEXT[0] += 1
         cid = str(NEXT[0])
-        TASKS[tid]["comments"].insert(0, {"id": cid, "comment_text": self.body().get("comment_text", ""),
-                                          "date": cid})
+        text = self.body().get("comment_text", "")
+        with open(os.path.join(WORK, "posted-%s.txt" % cid), "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        TASKS[tid]["comments"].insert(0, {"id": cid, "comment_text": text, "date": cid})
         return self.reply(200, {"id": int(cid), "hist_id": "h", "date": cid})
 
     def do_PUT(self):

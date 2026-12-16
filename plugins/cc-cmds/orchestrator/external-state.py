@@ -17,7 +17,10 @@ Credentials are read inside this process from the credential store
 (`cc_tracker.cred_store()`): ClickUp from `clickup.env`, Jenkins from the
 named file's `JENKINS_URL`/`JENKINS_USER`/`JENKINS_PASS`, a credentialed
 `http-get` from the named file's `<PREFIX>_URL` and `<PREFIX>_TOKEN` (bearer)
-or `<PREFIX>_USER`/`<PREFIX>_PASS` (basic). Only those keys are read. The
+or `<PREFIX>_USER`/`<PREFIX>_PASS` (basic) - a file holding both forms is
+refused, and a prefix reaches only the read-only paths
+`CRED_READ_PATHS_BY_PREFIX` lists for it (a prefix with no list is refused).
+Only those keys are read. The
 argv carries a file name and a prefix, never a value, and every value read is
 replaced by `<가림>` wherever it would appear in the output or an error line.
 GitHub goes through `gh api` with whatever authentication `gh` finds in the
@@ -28,7 +31,9 @@ credential header never travels to a host other than the base URL's.
 
 Exit codes: 0 the remote answered (`http-get`: any status; every other
 adapter: a 2xx), 1 a remote failure (the output names the failure kind
-only), 2 an argument refused - nothing was sent.
+only; a 2xx answer of any adapter but `http-get` that lacks a value the
+adapter returns is the kind `응답 꼴`), 2 an argument refused - nothing was
+sent.
 
 Run it by path, with no interpreter in front.
 """
@@ -59,19 +64,27 @@ JOB_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 STATUS_RE = re.compile(r"^[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*$")
 
-# The read-only path forms a credentialed `http-get` may reach. A GET that
-# changes state - a build trigger, a hook driven by a token in the query - is
-# outside every one of them.
-CRED_READ_PATHS = (
+# The read-only path forms a credentialed `http-get` may reach, per credential
+# file prefix (`--prefix`). A prefix with no list here is refused with
+# `--cred`. A GET that changes state - a build trigger, a hook driven by a
+# token in the query - is outside every one of them.
+CRED_READ_PATHS_BY_PREFIX = {
     # Jenkins remote access API: the JSON view of the root, a job or a build.
-    re.compile(r"^(/job/[A-Za-z0-9._-]+)*(/[0-9]+|/lastSuccessfulBuild|/lastBuild|/lastCompletedBuild"
-               r"|/lastFailedBuild)?/api/json$"),
+    "JENKINS": (
+        re.compile(r"^(/job/[A-Za-z0-9_-][A-Za-z0-9._-]*)*(/[0-9]+|/lastSuccessfulBuild|/lastBuild"
+                   r"|/lastCompletedBuild|/lastFailedBuild)?/api/json$"),
+    ),
     # ClickUp API v2 reads of a task, its comments, a list's tasks.
-    re.compile(r"^(/api)?/v2/task/[A-Za-z0-9]+(/comment)?$"),
-    re.compile(r"^(/api)?/v2/list/[0-9]+(/task)?$"),
+    "CLICKUP": (
+        re.compile(r"^(/api)?/v2/task/[A-Za-z0-9]+(/comment)?$"),
+        re.compile(r"^(/api)?/v2/list/[0-9]+(/task)?$"),
+    ),
     # GitHub REST reads of an issue or a pull request and their comments.
-    re.compile(r"^/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pulls)/[0-9]+(/comments)?$"),
-)
+    "GITHUB": (
+        re.compile(r"^/repos/[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*"
+                   r"/(issues|pulls)/[0-9]+(/comments)?$"),
+    ),
+}
 QUERY_KEY_RE = re.compile(r"^[a-z_]+$")
 
 
@@ -157,13 +170,22 @@ def base_url_ok(url):
     return p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost")
 
 
-def cred_path_ok(path):
+def no_dot_pieces(pieces):
+    """No piece is `.` or `..`: a server normalising the path would otherwise
+    move the request outside the adapter's read-only prefix."""
+    return all(p not in (".", "..") for p in pieces)
+
+
+def cred_path_ok(path, prefix):
     """A credentialed `http-get` target: a path under the base URL, with no
-    scheme, no `//`, no `..`, and only a known read-only form."""
+    scheme, no `//`, no `..`, and only a read-only form listed for the
+    prefix."""
     if not path.startswith("/") or "//" in path or ".." in path or ":" in path or "#" in path:
         return False
     bare, _, query = path.partition("?")
-    if not any(r.match(bare) for r in CRED_READ_PATHS):
+    if not no_dot_pieces(bare.split("/")[1:]):
+        return False
+    if not any(r.match(bare) for r in CRED_READ_PATHS_BY_PREFIX[prefix]):
         return False
     if query:
         for part in query.split("&"):
@@ -234,22 +256,33 @@ def clickup_read(path):
     return get_json(base + path, {"Authorization": token})
 
 
+SHAPE = "응답 꼴"
+
+
+def need_keys(data, keys):
+    """A 2xx answer that lacks a value the adapter table promises is a remote
+    failure of kind `응답 꼴`, never an output with that value left empty."""
+    if not isinstance(data, dict) or any(k not in data for k in keys):
+        raise Remote(SHAPE)
+
+
 def task_fields(data):
-    if not isinstance(data, dict):
-        raise Remote("json")
-    st = data.get("status")
-    return {"name": data.get("name"),
-            "status": st.get("status") if isinstance(st, dict) else st,
-            "date_updated": data.get("date_updated")}
+    need_keys(data, ("name", "status", "date_updated"))
+    st = data["status"]
+    if isinstance(st, dict):
+        need_keys(st, ("status",))
+        st = st["status"]
+    return {"name": data["name"], "status": st, "date_updated": data["date_updated"]}
 
 
 def comment_list(data):
-    if not isinstance(data, dict) or not isinstance(data.get("comments"), list):
-        raise Remote("json")
+    need_keys(data, ("comments",))
+    if not isinstance(data["comments"], list):
+        raise Remote(SHAPE)
     out = []
     for c in data["comments"]:
-        if isinstance(c, dict):
-            out.append({"id": str(c.get("id")), "date": c.get("date"), "text": c.get("comment_text")})
+        need_keys(c, ("id", "date", "comment_text"))
+        out.append({"id": str(c["id"]), "date": c["date"], "text": c["comment_text"]})
     return out
 
 
@@ -315,6 +348,7 @@ def read_adapter(adapter, args):
         job = args[0]
         build = args[1] if len(args) == 2 else "lastSuccessfulBuild"
         need(JOB_RE.match(job), "job path must be /-joined [A-Za-z0-9._-]+ pieces")
+        need(no_dot_pieces(job.split("/")), "no piece of the job path may be . or ..")
         need(BUILD_RE.match(build), "build must be a number or lastSuccessfulBuild")
         v = cred_values(cred, ("JENKINS_URL", "JENKINS_USER", "JENKINS_PASS"))
         if not all(k in v for k in ("JENKINS_URL", "JENKINS_USER", "JENKINS_PASS")):
@@ -324,28 +358,35 @@ def read_adapter(adapter, args):
         url = "%s%s/%s/api/json" % (v["JENKINS_URL"].rstrip("/"),
                                     "".join("/job/" + p for p in job.split("/")), build)
         data = get_json(url, {"Authorization": basic(v["JENKINS_USER"], v["JENKINS_PASS"])})
-        if not isinstance(data, dict):
-            raise Remote("json")
-        out.update({"number": data.get("number"), "result": data.get("result"),
-                    "timestamp": data.get("timestamp"), "commits": jenkins_commits(data)})
+        need_keys(data, ("number", "result", "timestamp"))
+        commits = jenkins_commits(data)
+        if not commits:
+            raise Remote(SHAPE)
+        out.update({"number": data["number"], "result": data["result"],
+                    "timestamp": data["timestamp"], "commits": commits})
         return out
     if adapter == "github-issue":
         comments = "--comments" in args
         args = [a for a in args if a != "--comments"]
         need(len(args) == 2, "github-issue takes <owner/repo> <number> [--comments]")
         need(REPO_RE.match(args[0]), "repository must be owner/repo")
+        need(no_dot_pieces(args[0].split("/")), "no piece of the repository may be . or ..")
         need(NUMBER_RE.match(args[1]), "issue number must be digits")
         out["target"] = "%s#%s" % (args[0], args[1])
         data = gh_api("repos/%s/issues/%s" % (args[0], args[1]))
-        if not isinstance(data, dict):
-            raise Remote("json")
-        out.update({"state": data.get("state"), "title": data.get("title"),
-                    "labels": [lb.get("name") if isinstance(lb, dict) else lb for lb in data.get("labels") or []],
-                    "closed_at": data.get("closed_at")})
+        need_keys(data, ("state", "title", "labels", "closed_at"))
+        if not isinstance(data["labels"], list):
+            raise Remote(SHAPE)
+        out.update({"state": data["state"], "title": data["title"],
+                    "labels": [lb.get("name") if isinstance(lb, dict) else lb for lb in data["labels"]],
+                    "closed_at": data["closed_at"]})
         if comments:
             cs = gh_api("repos/%s/issues/%s/comments?per_page=100" % (args[0], args[1]))
-            out["comments"] = [{"id": str(c.get("id")), "date": c.get("created_at"), "text": c.get("body")}
-                               for c in cs if isinstance(c, dict)] if isinstance(cs, list) else []
+            if not isinstance(cs, list):
+                raise Remote(SHAPE)
+            for c in cs:
+                need_keys(c, ("id", "created_at", "body"))
+            out["comments"] = [{"id": str(c["id"]), "date": c["created_at"], "text": c["body"]} for c in cs]
         return out
     if adapter == "http-get":
         cred = take_option(args, "--cred")
@@ -360,13 +401,18 @@ def read_adapter(adapter, args):
             out["target"] = urllib.parse.urlsplit(target)._replace(query="", fragment="").geturl()
         else:
             need(PREFIX_RE.match(prefix), "prefix must match ^[A-Z][A-Z0-9_]*$")
-            need(cred_path_ok(target), "the path is not a known read-only path under the base URL")
+            need(prefix in CRED_READ_PATHS_BY_PREFIX,
+                 "prefix %s has no read-only path list - one of %s" % (prefix, ", ".join(sorted(CRED_READ_PATHS_BY_PREFIX))))
+            need(cred_path_ok(target, prefix), "the path is not a read-only path listed for prefix %s" % prefix)
             keys = tuple(prefix + s for s in ("_URL", "_TOKEN", "_USER", "_PASS"))
             v = cred_values(cred, keys)
             base = v.get(prefix + "_URL")
             if base is None:
                 raise Remote("cred-keys")
             need(base_url_ok(base), "the credential file's base URL must be https")
+            need(not (prefix + "_TOKEN" in v and (prefix + "_USER" in v or prefix + "_PASS" in v)),
+                 "the credential file holds both %s_TOKEN and %s_USER/%s_PASS - which one reads is unclear"
+                 % (prefix, prefix, prefix))
             if prefix + "_TOKEN" in v:
                 headers["Authorization"] = "Bearer " + v[prefix + "_TOKEN"]
             elif prefix + "_USER" in v and prefix + "_PASS" in v:

@@ -179,22 +179,24 @@
 #                    re-measures an apply whose supervisor is gone or whose
 #                    outcome is unknown; `--answer` records a person's
 #                    `사람 확인 정산` instead; refused elsewhere
-#   gate.sh act --kind external-read --clause <id> --cutpoint 커밋 ... -- 조회 <adapter> <args...>
+#   gate.sh act --kind external-read --clause <id> --segment - --cutpoint 커밋 ... -- 조회 <adapter> <args...>
 #                    the routing shift reads an external system for a clause
 #                    whose 근거 처분 is 외부 조회 or 외부 쓰기; writes the output
 #                    under the run directory's external/, then one 외부 조회 row,
 #                    and prints `[external-read] 행 A-<8 hex> 실패=<n>` on stderr
-#   gate.sh act --kind external-write --clause <id> --cutpoint 커밋 ... \\
-#               -- 쓰기 <clickup-comment <ticket>|clickup-status <ticket> <status>>
+#   gate.sh act --kind external-write --clause <id> --segment - --cutpoint 커밋 ... \\
+#               -- 쓰기 <clickup-comment <ticket> <body>|clickup-status <ticket> <status>>
 #                    the routing shift writes for a clause whose 근거 처분 is
 #                    외부 쓰기, opened only by a 사전 인가 row of that form; a
-#                    comment's body is standard input. One 외부 쓰기 row and
-#                    `[external-write] 행 A-<8 hex>` on stderr
+#                    comment's body is the one argv element after the ticket
+#                    (not empty, at most 64 KiB), recorded only as its sha256.
+#                    One 외부 쓰기 row and `[external-write] 행 A-<8 hex>` on stderr
 #   gate.sh act --kind spend --cutpoint 커밋 ... -- <usd> <source>
 #                    a stage or a shift records one paid call; one 유료 호출 row
 #                    whose 누적 usd is the running total, the total on stdout and
-#                    `[spend] 행 A-<8 hex>` on stderr. None of the three takes
-#                    --reach or needs --segment
+#                    `[spend] 행 A-<8 hex>` on stderr. `--segment` is `-` or the
+#                    stage's own segment and is not carried into the row. None
+#                    of the three takes --reach or --destructive
 #   gate.sh metrics-round
 #                    --manifest <path> [--target <alias>] --nonce <hex>
 #                                                           (internal; see above)
@@ -45549,10 +45551,10 @@ gate_spend_argv_check() {
   # GATE_EXIT_VOCAB otherwise.
   if [ $# -ne 2 ] \
      || ! printf '%s' "$1" | LC_ALL=C grep -Eqx '[0-9]+(\.[0-9]{1,6})?' \
-     || ! printf '%s' "$2" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]+' \
+     || ! printf '%s' "$2" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' \
      || [ "$(printf '%s\n' "$1" | wc -l | tr -d ' ')" != 1 ] \
      || [ "$(printf '%s\n' "$2" | wc -l | tr -d ' ')" != 1 ]; then
-    warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]+(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]+\$ (받은 낱말 $#개)"
+    warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]+(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]{1,64}\$ (받은 낱말 $#개)"
     return "$GATE_EXIT_VOCAB"
   fi
   return 0
@@ -52488,7 +52490,7 @@ gate_plan_unchecked_axes() {
       # what the remote answers were not seen.
       warn "  - the helper's own argument checks — act runs external-state.py, which refuses an argument with 2 and leaves no row"
       [ "$kind" != "external-write" ] \
-        || warn "  - the in-act 사전 인가 probe and the comment body — act refuses with 3 when no row names the write whole, and with 2 when standard input is empty" ;;
+        || warn "  - the in-act 사전 인가 probe and the comment body file — act refuses with 3 when no row names the write whole, or when the body file it writes does not hash to the argv's 본문 sha256" ;;
     spend)
       warn "  - the running total — act reads the last 유료 호출 row inside the ledger lock, so the total it prints can differ from one read now" ;;
   esac
@@ -57864,7 +57866,7 @@ gate_clause_exec_evidence_check() {
 # The external read and write acts and the evidence they leave.
 #
 # `act --kind external-read --clause <id> -- 조회 <adapter> <args…>` and
-# `act --kind external-write --clause <id> -- 쓰기 <adapter> <ticket> [<status>]`
+# `act --kind external-write --clause <id> -- 쓰기 <adapter> <ticket> <body|status>`
 # run the gate's own `external-state.py` beside this file, write its output
 # under `${RUN_DIR}/external/` and then one `외부 조회` or `외부 쓰기` row.
 # A shift settles an `외부 조회` or `외부 쓰기` clause by citing that row's
@@ -58077,15 +58079,21 @@ gate_perform_external_read() {
 }
 
 gate_perform_external_write() {
-  # gate_perform_external_write <alias> 쓰기 <adapter> <ticket> [<status>] —
-  # the probe the 사전 인가 row has to answer `P=1` and `형태=완전` for, the
-  # comment body taken from standard input into `external/<id>#<k>.body.md`,
-  # the write adapter into `external/<id>#<k>.write.json`, then the `외부 쓰기`
-  # row. Standard error gets `[external-write] 행 A-<8 hex>`.
+  # gate_perform_external_write <alias> 쓰기 <adapter> <ticket> <본문 sha256=<h>|<status>>
+  # — the probe the 사전 인가 row has to answer `P=1` and `형태=완전` for (a
+  # comment's probe reads `쓰기 clickup-comment <ticket>` alone), the comment
+  # body kept in GATE_XW_BODY written into `external/<id>#<k>.body.md` and
+  # posted only when its digest is still the one on the argv, the write adapter
+  # into `external/<id>#<k>.write.json`, then the `외부 쓰기` row. Standard
+  # error gets `[external-write] 행 A-<8 hex>`.
   local al="$1"; shift
   local id="$GATE_REVIEW_CLAUSE" adapter="$2" ticket="$3" dir k out body='' bsha='-' rc=0
   local probe pf pp=0 pk='없음' n='-' rid rck a pfile arc=0
-  probe=$(gate_clause_exec_probe '외부상태변경' '' '' 0 '-' "$al" "$@")
+  if [ "$adapter" = "clickup-comment" ]; then
+    probe=$(gate_clause_exec_probe '외부상태변경' '' '' 0 '-' "$al" "${@:1:3}")
+  else
+    probe=$(gate_clause_exec_probe '외부상태변경' '' '' 0 '-' "$al" "$@")
+  fi
   pf=" ${probe%% 제안=*} "
   case "$pf" in *" P=1 "*) pp=1 ;; esac
   case "$pf" in *" 형태=완전 "*) pk=완전 ;; *" 형태=러너 "*) pk=러너 ;; esac
@@ -58102,6 +58110,11 @@ gate_perform_external_write() {
     body="$dir/$id#$k.body.md"
     ( umask 077; printf '%s' "${GATE_XW_BODY:-}" > "$body" ) || { rm -f "$out"; warn "could not write the comment body to $body — nothing was written"; return "$GATE_EXIT_RULE"; }
     bsha=$(shasum -a 256 "$body" 2>/dev/null | cut -d' ' -f1)
+    if [ -z "$bsha" ] || [ "${4:-}" != "본문 sha256=$bsha" ]; then
+      rm -f "$out" "$body"
+      warn "the comment body written to $body does not hash to the ${4:-(none)} the act checked — nothing was sent"
+      return "$GATE_EXIT_RULE"
+    fi
     "$(gate_external_helper)" write clickup-comment "$ticket" --body-file "$body" > "$out" || rc=$?
   else
     "$(gate_external_helper)" write clickup-status "$ticket" "$4" > "$out" || rc=$?
@@ -62358,12 +62371,13 @@ gate_verb_act() {
     fi
   fi
   # THE EXTERNAL READ AND WRITE: a clause named with `--clause`, the `커밋`
-  # rung, and an argv the gate reads as tokens — `조회 <adapter> <args…>` and
-  # `쓰기 <adapter> <ticket> [<status>]`. The command is built from the gate's
+  # rung, `--segment -`, and an argv the gate reads as tokens — `조회 <adapter>
+  # <args…>` and `쓰기 <adapter> <ticket> <body|status>`. The command is built from the gate's
   # own helper; the arguments the adapter takes are checked again there. Only
   # the routing shift issues them, for the reason clause-exec gives: the rows
   # are a clause's evidence, and one party settles clauses.
   if [ "$kind" = "external-read" ] || [ "$kind" = "external-write" ]; then
+    [ "$segment" = "-" ] || { warn "act --kind $kind 는 --segment - 로만 냅니다 — 종료 절은 세그먼트가 아니라 런의 것입니다 (받은 값: ${segment:-(없음)})"; exit "$GATE_EXIT_VOCAB"; }
     [ "$cutpoint" = "커밋" ] || { warn "act --kind $kind 는 --cutpoint 커밋 으로만 냅니다 (받은 값: ${cutpoint})"; exit "$GATE_EXIT_VOCAB"; }
     [ -n "$GATE_REVIEW_CLAUSE" ] || { warn "act --kind $kind 는 --clause <종료 절 id> 가 필요합니다 — 그 행이 근거가 될 절입니다"; exit "$GATE_EXIT_VOCAB"; }
     printf '%s' "$GATE_REVIEW_CLAUSE" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]+' \
@@ -62377,11 +62391,11 @@ gate_verb_act() {
       [ $# -ge 3 ] || { warn "act --kind external-read 는 어댑터 뒤에 인자가 있어야 합니다"; exit "$GATE_EXIT_VOCAB"; }
     else
       case "${1:-}:${2:-}:$#" in
-        쓰기:clickup-comment:3|쓰기:clickup-status:4) ;;
+        쓰기:clickup-comment:4|쓰기:clickup-status:4) ;;
         쓰기:clickup-comment:*)
-          warn "act --kind external-write 의 「쓰기 clickup-comment」 는 티켓 id 하나만 받습니다 — 본문은 표준 입력으로 넘깁니다"
+          warn "act --kind external-write 의 「쓰기 clickup-comment」 는 티켓 id 뒤에 본문 원소 정확히 하나를 받습니다 — 본문은 작은따옴표로 감싼 argv 한 원소로 넘깁니다 (받은 원소 $(( $# > 3 ? $# - 3 : 0 ))개)"
           exit "$GATE_EXIT_VOCAB" ;;
-        *) warn "act --kind external-write 의 argv 는 「쓰기 clickup-comment <티켓 id>」 또는 「쓰기 clickup-status <티켓 id> <상태>」 입니다"
+        *) warn "act --kind external-write 의 argv 는 「쓰기 clickup-comment <티켓 id> <본문>」 또는 「쓰기 clickup-status <티켓 id> <상태>」 입니다"
            exit "$GATE_EXIT_VOCAB" ;;
       esac
       printf '%s' "$3" | LC_ALL=C grep -Eqx '[A-Za-z0-9]+' \
@@ -62391,22 +62405,28 @@ gate_verb_act() {
       warn "\`$kind\` 는 라우터 교대만 냅니다 — 스테이지와 좌석은 종료 절의 외부 근거를 만들지 않습니다"
       exit "$GATE_EXIT_RULE"
     fi
-    # THE COMMENT BODY ARRIVES ON STANDARD INPUT and is taken here, once,
-    # before anything else in this process can read the stream. The gate
-    # writes it into its own output directory before the post.
+    # THE COMMENT BODY IS THE FOURTH ARGV ELEMENT. It is checked here, kept in
+    # GATE_XW_BODY for the performing path, and then replaced in the
+    # positional parameters by `본문 sha256=<h>`, so every later consumer — the
+    # decision row's argv, the write fences, the rule chain and the in-act
+    # probe, an approval wait and a park record — reads the digest and never
+    # the body.
     GATE_XW_BODY=''
-    if [ "$verb" = "act" ] && [ "$kind" = "external-write" ] && [ "$2" = "clickup-comment" ]; then
-      if [ -t 0 ]; then
-        warn "act --kind external-write 의 「쓰기 clickup-comment」 는 본문을 표준 입력으로 받습니다 — 표준 입력이 터미널입니다"
-        exit "$GATE_EXIT_VOCAB"
-      fi
-      GATE_XW_BODY=$(cat; printf x)
-      GATE_XW_BODY=${GATE_XW_BODY%x}
+    GATE_XW_BODY_SHA=''
+    if [ "$kind" = "external-write" ] && [ "$2" = "clickup-comment" ]; then
+      GATE_XW_BODY=$4
       case "$GATE_XW_BODY" in
         *[![:space:]]*) ;;
-        *) warn "act --kind external-write 의 「쓰기 clickup-comment」 본문(표준 입력)이 비어 있습니다 — 아무것도 게시하지 않았습니다"
+        *) warn "act --kind external-write 의 「쓰기 clickup-comment」 본문 원소가 비어 있습니다 — 아무것도 게시하지 않았습니다"
            exit "$GATE_EXIT_VOCAB" ;;
       esac
+      if [ "$(printf '%s' "$GATE_XW_BODY" | LC_ALL=C wc -c | tr -d ' ')" -gt 65536 ]; then
+        warn "act --kind external-write 의 「쓰기 clickup-comment」 본문 원소가 64 KiB 를 넘습니다 — 아무것도 게시하지 않았습니다"
+        exit "$GATE_EXIT_VOCAB"
+      fi
+      GATE_XW_BODY_SHA=$(printf '%s' "$GATE_XW_BODY" | shasum -a 256 | cut -d' ' -f1)
+      set -- "$1" "$2" "$3" "본문 sha256=$GATE_XW_BODY_SHA"
+      argv="$*"
     fi
   fi
   # THE SPEND RECORD: `<usd> <source>`, the `커밋` rung. A paid call happens in
@@ -64729,6 +64749,10 @@ gate_verb_act() {
   local _rv_pargv
   if [ "$kind" = "review-post" ] && [ -n "${GATE_RVP_SLUG:-}" ]; then
     _rv_pargv=$(gate_preauth_argv "$alias" gh api "repos/$GATE_RVP_SLUG/pulls/$GATE_RVP_PR/reviews" -X POST)
+  elif [ "$kind" = "external-write" ] && [ "${2:-}" = "clickup-comment" ]; then
+    # The comment's digest is no word of the write's form: the row the kickoff
+    # froze names `쓰기 clickup-comment <ticket>`, so that is what is compared.
+    _rv_pargv=$(gate_preauth_argv "$alias" "${@:1:3}")
   else
     _rv_pargv=$(gate_preauth_argv "$alias" "$@")
   fi

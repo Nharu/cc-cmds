@@ -780,20 +780,43 @@ the run, or record what a paid call cost:
   `외부 조회` rows whose `종료 코드` is not 0. The clause's disposition is
   `외부 조회` or `외부 쓰기`; an `http-get` target that holds a target's
   `배포트리거 식별자` is refused. The helper follows no redirect, so a
-  credential header never leaves the host it was meant for.
-- `act --kind external-write --clause <id> -- 쓰기 <clickup-comment|clickup-status> <ticket> [<status>]`
-  (grade `외부상태변경`) writes only for a clause whose disposition is
-  `외부 쓰기` and that has no `외부 쓰기` row read back as `재조회=일치`, and only
-  when the `사전 인가` probe answers `P=1` and `형태=완전` for the argv. A
-  comment's body comes on standard input, is kept as
-  `RUN_DIR/external/<id>#<k>.body.md`, and is posted from that file; the
-  helper's output goes to `RUN_DIR/external/<id>#<k>.write.json`; then the
+  credential header never leaves the host it was meant for. A credentialed
+  `http-get` (`--cred <file> --prefix <PREFIX>`) reaches only the read-only
+  paths the helper lists for that prefix — `JENKINS` (the remote access API's
+  `api/json` of the root, a job or a build), `CLICKUP` (a task, its comments,
+  a list's tasks) and `GITHUB` (an issue, its comments, a pull request); a
+  prefix with no list, a path outside it, and a file that holds both
+  `<PREFIX>_TOKEN` and `<PREFIX>_USER`/`<PREFIX>_PASS` are refused before
+  anything is sent. A `github-issue` repository piece or a `jenkins-build` job
+  path piece that is `.` or `..` is refused. A refused argument ends with exit
+  2 and leaves no row. A read whose answer is 2xx but lacks a field the
+  adapter's output takes is a failed read: exit 1, its output's `failure` is
+  `응답 꼴`, and its row's `종료 코드` is 1.
+- `act --kind external-write --clause <id> -- 쓰기 clickup-comment <ticket> <body>`
+  or `-- 쓰기 clickup-status <ticket> <status>` (grade `외부상태변경`) writes
+  only for a clause whose disposition is `외부 쓰기` and that has no `외부 쓰기`
+  row read back as `재조회=일치`, and only when the `사전 인가` probe answers
+  `P=1` and `형태=완전` for the argv without the body. A comment's body is
+  exactly one argv element after the ticket — single-quoted, so it may hold
+  newlines — not empty and at most 64 KiB; none, two or more, an empty one
+  and a longer one end with exit 2 and leave no row. The gate replaces it in
+  the argv with `본문 sha256=<h>` before anything reads or records the argv,
+  so the ledger, an approval wait and a park record carry the digest and
+  never the body. At the write the body is kept as
+  `RUN_DIR/external/<id>#<k>.body.md`, hashed again, and posted from that
+  file only when the hash equals the argv's (exit 3 otherwise); the helper's
+  output goes to `RUN_DIR/external/<id>#<k>.write.json`; then the
   `외부 쓰기` row, and standard error gets `[external-write] 행 A-<8 hex>`.
 - `act --kind spend -- <usd> <source>` (`<usd>` `^[0-9]+(\.[0-9]{1,6})?$`,
-  `<source>` `^[A-Za-z0-9._-]+$`) appends a `유료 호출` row whose `누적 usd` is
-  the previous row's plus this one, summed inside the ledger lock with six
-  decimals, prints the new total, and gets `[spend] 행 A-<8 hex>` on standard
-  error. The routing shift and an unattended stage may call it.
+  `<source>` `^[A-Za-z0-9._-]{1,64}$`) appends a `유료 호출` row whose
+  `누적 usd` is the previous row's plus this one, summed inside the ledger lock
+  with six decimals, prints the new total, and gets `[spend] 행 A-<8 hex>` on
+  standard error. The routing shift and an unattended stage may call it.
+
+The three are called with `--cutpoint 커밋`. `external-read` and
+`external-write` take `--segment -` only (any other value ends with exit 2);
+`spend` takes `-` or the calling stage's own segment and does not carry it
+into the row. None of the three takes `--reach` or `--destructive`.
 
 The first two are the routing shift's alone, refused for a stage seat and for
 a call with no shift generation, and both refuse a clause that is undeclared,
@@ -1827,9 +1850,9 @@ Both carry a derived `의무 id` (`PO-<8 hex>` over the run id and the free-text
 | `종료 절 실행` | `절` · `회차` · `명령`(clipped) · `명령 sha256`(the argv words joined with NUL) · `축2`(the call's effective surface) · `결속`(`명시` \| `대조` \| `-`) · `사전 인가 행`(the probe's row ordinal \| `-`) · `커밋`(the fixed commit the execution tree was checked out at, full length) · `트리`(`세그먼트` \| `머지` \| `실행워크트리` \| `베이스`) · `트리 출처`(the named or merged segment \| `-`) · `한도 초과`(`예` \| `아니오`) · `명령 뒤 HEAD`(`-` \| the moved HEAD's sha \| `미상`; not `-` is no evidence) · `경로 이전`(the relative path a main-worktree script operand ran as inside the tree, or `./<word>` for a slash-free shell script word \| `-`) · `준비`(`없음` \| `성공` \| `실패:<rc>` \| `한도 초과` \| `복사 실패` \| `트리 변경` \| `명령 없음` \| `-`) · `복사`(files copied \| `-`) · `종료 코드`(the command's status \| `준비 실패` \| `중단` \| `기동 실패`) · `출력`(`RUN_DIR/clause-exec/<id>#<회차>.out`, mode 600 \| `-`) · `출력 sha256`(\| `-`) · `분리`(`예`, detached rows only) · `시작`(`A-<anchor of its 종료 절 분리 시작 row>`, detached rows only) · `요지`(the output's last non-empty line, masked and cut at 160 characters) — gate-written by `act --kind clause-exec` only |
 | `종료 절 분리 시작` | `절` · `회차` · `명령`(clipped) · `명령 sha256` · `축2` · `실효 표면` · `결속` · `사전 인가 행` · `커밋` · `트리` · `트리 출처` · `대상` · `절단점` · `유도 절단점` · `시한`(seconds) · `시한 끝`(ISO time) · `감독 토큰` — gate-written by `act --kind clause-exec … 분리=예` only |
 | `리뷰 게시 시도` | `세그먼트` · `PR`(number) · `렌더 sha256`(sha256 of the rendered request file) · `절`(the clause id on a `--clause` settlement, `-` on a review-only segment's own post) · `게시 자격`(`전용` when the POST ran under the dedicated write credential \| `주변` when, with none, it ran under this host's `gh` login with `GH_TOKEN`/`GITHUB_TOKEN` dropped) — gate-written by `act --kind review-post` right before its one POST |
-| `외부 조회` | `절` · `회차`(this clause's `외부 조회` rows, from 1) · `어댑터` · `대상`(the arguments, no credential value, a URL's query and fragment taken off) · `종료 코드`(`0` \| `1`, the helper's) · `출력`(`external/<id>#<회차>.json`, relative to the run directory, mode 600) · `출력 sha256` — gate-written by `act --kind external-read` only |
-| `외부 쓰기` | `절` · `회차` · `어댑터`(`clickup-comment` \| `clickup-status`) · `대상`(the ticket id) · `본문 sha256`(the comment body's \| `-`) · `사전 인가 행`(the probe's row ordinal \| `-`, an old-form row having none) · `종료 코드`(`0` \| `1`) · `응답 id`(the comment id \| `-`) · `재조회`(`일치` \| `불일치` \| `실패`) — gate-written by `act --kind external-write` only |
-| `유료 호출` | `금액 usd` · `출처` · `누적 usd`(the previous row's plus this one, `%.6f`, summed inside the ledger lock) — gate-written by `act --kind spend` only |
+| `외부 조회` | `절` · `회차`(this clause's `외부 조회` rows, from 1) · `어댑터` · `대상`(the arguments, no credential value, a URL's query and fragment taken off) · `종료 코드`(`0` \| `1`, the helper's; `1` also for a 2xx answer whose output's `failure` is `응답 꼴`) · `출력`(`external/<id>#<회차>.json`, relative to the run directory, mode 600) · `출력 sha256` — gate-written by `act --kind external-read` only |
+| `외부 쓰기` | `절` · `회차` · `어댑터`(`clickup-comment` \| `clickup-status`) · `대상`(the ticket id) · `본문 sha256`(the comment body's, the body being the argv element the gate replaced with that digest \| `-`) · `사전 인가 행`(the probe's row ordinal \| `-`, an old-form row having none) · `종료 코드`(`0` \| `1`) · `응답 id`(the comment id \| `-`) · `재조회`(`일치` \| `불일치` \| `실패`) — gate-written by `act --kind external-write` only |
+| `유료 호출` | `금액 usd` · `출처`(1 to 64 bytes of `[A-Za-z0-9._-]`) · `누적 usd`(the previous row's plus this one, `%.6f`, summed inside the ledger lock) — gate-written by `act --kind spend` only; no segment field |
 | `리뷰 게시` | `세그먼트` · `PR` · `리뷰 id`(\| `-` when GitHub refused the post, or accepted it with no id the gate could read) · `방식`(`보류` \| `직접`) · `종류`(the submitted event, `제안:<event>` on a pending review, `-` when none) · `헤드 변경`(`예` \| `아니오`) · `대조`(`일치` \| `불일치` \| `판독불가` \| `게시 실패` — a 4xx only) · `응답`(`게시 실패` only: the HTTP status) · `렌더 sha256` · `절`(as on `리뷰 게시 시도`) · `게시 자격`(`전용` \| `주변`, the credential of the POST that put the review there, not of the call writing the row: a re-read call that posts nothing copies it from the segment's last `리뷰 게시 시도` row, and writes `-` when that row or its field is absent) — gate-written by `act --kind review-post`; a POST whose outcome is unknown (no status line, a 5xx) writes no row, so its `리뷰 게시 시도` row stays the last record and the next call looks for the account's review at the pinned head before it posts; nothing edits, deletes or posts the review again |
 | `문서 해시` | `스테이지` · `sha256` · `동결값` · `관측` |
 | `handoff` | `교대` · `대상` · `사유` · `버린 선택지` · `막힌 지점` · `다음 후보` · `CI 대기`(shift-written rows; `-` unless `사유=대기` names segments) · `리셋 대기`(shift-written `대기` rows only, and only when given: cut stage keys joined by `,`, each refused with exit 3 unless its latest `stage-result` is a cut whose stream carries a binding `rejected` frame with a reset within the horizon; never clipped) · `master 대기`(shift-written `대기` rows only, and only when given: segment ids joined by `,`, each refused with exit 3 unless its `다음` reads `master 대기`; never clipped) · `확인 대기`(shift-written `대기` rows only, and only when given: halt record names joined by `,`, `#` allowed; each refused with exit 3 unless it is a record with no option carrying both confirmation fields of §4, its key's last settled halt, unanswered, passing the confirm command's pre-run checks and under the per-record cap; never clipped, so a row that does not fit is refused with no row) · `답 대기 기록`(gate-computed on every handoff row, and only when any is held: the run-directory-relative paths of the unanswered halt records that wait for a person's answer — the snapshot's `awaiting_halts[]` — joined by `, `; never clipped) · `이관 재기동`(gate-written `예` on a `사유=중단` row only, when the shift wrote an `이관 실패` row, no halt record waits for a person's answer, and a clause that failed in that shift lacks a row at the shift two before it or the one before it; the relay then launches the next shift with `사유=중단`; a caller passing it is exit 2) · `기록 시각` · `종료 코드`(gate-written `무기록` row only) · `행위 수`(gate-written `무기록` row only) · `일시 원인`(`예` \| `아니오`, gate-written `무기록` row only: whether the lost shift's own stream ended on a dropped connection or a server error (5xx, 529)) · `마지막 정지`(gate-written `무기록` row only: the last line of `stop/shift-<n>` — the text of that shift's last gate call that stopped on `die`; a later call of the shift that succeeded removed the file — cut from 300 bytes down in steps of 40 until the row fits; `-` when the shift has no such line or it does not fit at 40; a row without the key was written before it existed) |
