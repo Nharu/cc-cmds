@@ -204,9 +204,11 @@ check-cheap:
 #   CHECK_PUSH_FAIL_FAST    1 stops the jobs at the first failure, 0 runs them
 #                           all to their end (unset or empty: 1 in an
 #                           unattended run, else 0; check-items always 0).
-#                           An unattended run with a time budget only stops
-#                           starting jobs then: the running ones end and keep
-#                           their pass records, until the budget runs out
+#                           An unattended run only stops starting the jobs no
+#                           variable names then: the named sections and goals
+#                           still start and run to their end, and the running
+#                           ones end and keep their pass records, with the
+#                           budget off too; only the budget's end cuts them
 #   CC_TEST_SLOTS           host-wide test slots, one CPU's share each: a
 #                           positive whole number, or auto for max(4, CPUs);
 #                           0 turns them off. Unset or empty, an unattended
@@ -264,8 +266,16 @@ check-cheap:
 # `check-push: CI 몫(포화) — <item>` line; the stamp keeps `포화=` and `CI몫절=`,
 # and check-push-verify names them and passes.
 #
-# The sections and goals that failed last in this worktree start first in the
+# The sections and goals the two variables name start before the derived ones,
+# and within each the ones that failed last in this worktree start first in the
 # next check-push or check-items of it.
+#
+# An unattended check-push that runs jobs at once judges a failure against the
+# base before it ends: lint, readme, check-cheap and derived goals that fail with
+# the same lines on the base too, and whose check the pull request's CI runs, are
+# unrelated to the change. With no other failure the run ends 0 and the stamp
+# keeps them in `무관실패=`; a named section or goal is never unrelated. The
+# verdicts of the last judged commit stay in the run directory's push-check/.
 #
 # check-cheap, each goal and each lane of sections run in a checkout of their
 # own and leave a record of the tracked files they read (a lane also the digest

@@ -82681,6 +82681,95 @@ unset -f car110f mk110f rf110f err110f seed110f ad110f
 unset w110f d110f c110f l110f s110f r110f h110f t110f src110f kd110f
 
 # ---------------------------------------------------------------------------
+# 110g. push 전 검사가 끝내 실패한 스테이지의 기록 — 네 답의 경로, 답할 수 있는 주체, 움직인 head
+# --- section: 110g | group: sa | covers: act, halt-answer, gate_halt_answer_route, gate_halt_record_is_push_check, gate_halt_push_check_current, gate_halt_option_labels, gate_halt_auto_answer_admit | anchors: 110g: 선택지 네 줄은 수정 절차 문서의 울타리 블록에서 읽는다, 110g: 보이는 선택지 라벨이 기록의 네 줄과 같다, 110g: 사람의 네 답이 각자의 경로로 받힌다, 110g: 좌석과 교대의 답은 받히지 않는다, 110g: head 가 움직이면 무관으로 보고 push 만 거절된다, 110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다, 110g: 스텝이 다른 기록은 이 갈래에 들지 않는다 ---
+#
+# 구현 스테이지와 리뷰의 리드 수정이 같은 꼴의 기록을 쓴다. 스테이지가 쓰고 멈춘 꼴을 원장의
+# 정산 행과 기록 파일로 심고, 답은 게이트의 `halt-answer` 로 쓴다. 선택지 네 줄은 스테이지가
+# 옮겨 적는 수정 절차 문서에서 읽으므로, 문서와 게이트의 라벨이 갈리면 이 절이 실패한다.
+# ---------------------------------------------------------------------------
+o110g=$(awk '
+  index($0, "**The halt record of a check that still fails.**") == 1 { on = 1 }
+  on && $0 == "```" { f++; if (f == 2) exit; next }
+  on && f == 1' "$repo_root/plugins/cc-cmds/skills/_common/fix-cycle.md")
+l110g=$(printf '%s\n' "$o110g" | sed -n 's/^- `\([^`]*\)`.*/\1/p')
+check "110g: 선택지 네 줄은 수정 절차 문서의 울타리 블록에서 읽는다" "$(printf '%s\n' "$l110g" | tr '\n' ';')" \
+  "원인 해소 후 다시 검사;이 세그먼트에서 고친다;무관으로 보고 push;세그먼트 park;"
+mk110g() {  # mk110g <스킬> <커밋 줄> [스텝] — 세그먼트 CK 의 멈춘 시도 2 가 남긴 기록
+  {
+    printf '<!-- cc-pipeline-halt v1; writer=%s; reader=orchestrator; stage=CK#2; run=%s -->\n' "$1" "$SA_ID"
+    printf '**중단 시각**: 2026-12-17T00:00:00Z\n**스킬**: %s\n' "$1"
+    printf '**스텝**: %s\n**분류**: precondition-failed\n' "${3:-push 전 검사 실패 — lint}"
+    printf '**관측 상세**: %s\n무관 판정 — lint: 미확인 · 베이스 통과 · 재실행 통과 · CI 돈다\n' "$2"
+    printf '**질문 문면**: lint 가 실패했다\n**선택지**:\n%s\n' "$o110g"
+    printf '**추천**: `원인 해소 후 다시 검사`\n**추천 근거**: 기기 사실: lint 는 재실행에서 통과했다\n'
+    printf '**선택지 리스크**: `원인 해소 후 다시 검사` — a / `이 세그먼트에서 고친다` — b / `무관으로 보고 push` — c / `세그먼트 park` — d\n'
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$r110g"
+}
+new110g() {  # new110g <스킬> <종류> — 시도 2 가 멈춘 세그먼트와 그 기록
+  sa_new "push 전 검사 실패 — $1" 리뷰없음
+  c110g=$(sa_commit '작업')
+  sa_seg_row CK 선리뷰후머지
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=CK | 종류=%s | 종료 코드=0 | 실행 버전=2 | 세션 id=sess-110g | 부모=router-1 | 종단 부류=의도된 park | 실패 서명=%s/의도된 park/CK#2/%s\n' \
+    "$2" "$2" "${c110g:0:8}" >> "$SA_LEDGER"
+  mkdir -p "$SA_RUN/halt"
+  r110g="$SA_RUN/halt/CK#2.md"
+  mk110g "$1" "커밋=$c110g"
+}
+ans110g() {  # ans110g <선택지> [답한 주체]
+  sag act --manifest "$SA_MANIFEST" --kind halt-answer --target main --segment CK --cutpoint 커밋 \
+    --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 답" \
+    -- "중단 기록=$r110g" "선택지=$1" "답한 주체=${2:-사람}" '근거=픽스처가 고름'
+}
+rows110g() { grep -c '^- `중단 답` ' "$SA_LEDGER" || true; }
+last110g() { sa_field "$( { grep '^- `중단 답` ' "$SA_LEDGER" || true; } | tail -1)" 라우팅; }
+in110g() {  # in110g <함수> <인자>… — 새로 소싱한 게이트에서 부른다
+  ( cd "$SA_WT" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; RUN_DIR="$2"; LEDGER="$3"; MANIFEST="$4"; shift 4; "$@"' \
+      _ "$GATE" "$SA_RUN" "$SA_LEDGER" "$SA_MANIFEST" "$@" )
+}
+for s110g in implement-unattended:implement review-unattended:review; do
+  k110g=${s110g%%:*}
+  new110g "$k110g" "${s110g#*:}"
+  check "110g: 보이는 선택지 라벨이 기록의 네 줄과 같다 — $k110g" "$(in110g gate_halt_option_labels "$r110g")" "$l110g"
+  n110g=$(rows110g); g110g=''
+  CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 ans110g '원인 해소 후 다시 검사' 좌석; g110g="$g110g$([ "$rc" = 0 ] && printf 받힘 || printf 거절);"
+  CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 ans110g '원인 해소 후 다시 검사' 교대; g110g="$g110g$([ "$rc" = 0 ] && printf 받힘 || printf 거절);"
+  check "110g: 좌석과 교대의 답은 받히지 않는다 — $k110g" "$g110g$(( $(rows110g) - n110g ))" "거절;거절;0"
+  g110g=''
+  for o110g_l in '세그먼트 park' '원인 해소 후 다시 검사' '이 세그먼트에서 고친다' '무관으로 보고 push'; do
+    ans110g "$o110g_l"
+    g110g="$g110g$rc:$(last110g);"
+  done
+  check "110g: 사람의 네 답이 각자의 경로로 받힌다 — $k110g" "$g110g" "0:원인-보류;0:재부착;0:재부착;0:재부착;"
+done
+
+# 기록의 커밋 — push 만 그 커밋에 묶인다.
+mk110g review-unattended '커밋 줄이 없다'
+n110g=$(rows110g)
+ans110g '무관으로 보고 push'
+check "110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다" \
+  "$([ "$rc" = 0 ] && printf 받힘 || printf 거절)|$(( $(rows110g) - n110g ))|$(case "$raw" in *'`커밋=<40자 sha>`'*) printf 까닭 ;; esac)" "거절|0|까닭"
+mk110g review-unattended "커밋=$c110g"
+sa_commit '둘째 작업' > /dev/null
+n110g=$(rows110g); g110g=''
+ans110g '무관으로 보고 push'
+g110g="$([ "$rc" = 0 ] && printf 받힘 || printf 거절);$(( $(rows110g) - n110g ));"
+for o110g_l in '원인 해소 후 다시 검사' '이 세그먼트에서 고친다'; do
+  ans110g "$o110g_l"
+  g110g="$g110g$rc:$(last110g);"
+done
+check "110g: head 가 움직이면 무관으로 보고 push 만 거절된다" "$g110g" "거절;0;0:재부착;0:재부착;"
+g110g=''
+for s110g in 'push 전 검사 실패' 'push 전 검사 실패 — lint' 'push 전 검사 실패함 — lint' 'Step 3 — push 전 검사 실패'; do
+  mk110g implement-unattended "커밋=$c110g" "$s110g"
+  g110g="$g110g$(in110g gate_halt_record_is_push_check "$r110g" && printf 예 || printf 아니오);"
+done
+check "110g: 스텝이 다른 기록은 이 갈래에 들지 않는다" "$g110g" "예;예;아니오;아니오;"
+unset -f mk110g new110g ans110g rows110g last110g in110g
+unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l
+
+# ---------------------------------------------------------------------------
 # 111. 스테이지의 기동 디렉터리 — 비홈 대상의 세그먼트 워크트리, 감사 워크트리, 리뷰전용의 메인 워크트리, 재부착, 소실 거절
 # --- section: 111 | group: tguard | covers: launch, gate_stage_launch_dir, gate_stage_launch_dir_record, gate_launch_stage, gate_launch_wait, gate_verb_supervise_stage | anchors: 111: 비홈 대상 스테이지는 그 대상의 세그먼트 워크트리에서 뜬다, 111: 그 스테이지의 지시 파일은 대상 훅 문단을 싣는다, 111: 홈 대상 스테이지는 파견한 디렉터리에서 뜬다, 111: 런 범위 감사 단계는 감사 워크트리에서 뜬다, 111: 리뷰전용 세그먼트 스테이지는 대상 메인 워크트리에서 뜨고 PR 헤드 트리의 훅을 따르지 않는다, 111: 재부착은 기록된 디렉터리를 쓰고 기록 없는 세션은 움직이지 않는다, 111: 체크아웃이 없으면 rc 127 이고 임대를 반납하며 시도 핀을 남기지 않는다, 111: WAIT 판정에서도 체크아웃이 없으면 rc 127 이고 대기 흔적을 남기지 않는다, 111: WAIT 갈래의 감독자는 기동 디렉터리를 받고 지시문을 그 안에서 합성한다, 111: 부여 뒤 기동 디렉터리가 사라지면 감독자는 준비 거절로 끝나고 흔적을 남기지 않는다 ---
 #
@@ -83638,6 +83727,213 @@ check "117f: 다시 받기가 실패하면 4 이고 시험을 시작하지 않�
 rm -rf "$S117F"
 unset -f s117f_git s117f_queued s117f_stamps
 unset S117F s117f_rc s117f_tip
+
+# ---------------------------------------------------------------------------
+# 117g. 무인 check-push 가 베이스에도 있는 실패를 변경의 실패와 가른다
+# --- section: 117g | group: static | covers: check-push, tt_unset_callers, tt_step_record, tt_unrelated, check_push_verdict_file | anchors: 117g: 베이스에도 있는 lint 실패 뒤 지명한 절이 한 번 돌고 0 으로 끝난다, 117g: 부른 쪽의 ORCH_ROOT 는 lint 에 닿지 않는다, 117g: 베이스에도 있는 유도 목표 실패는 지명한 목표를 막지 않고 0 으로 끝난다, 117g: 한 번만 실패한 유도 목표는 1 이고 도장이 없으며 지명한 목표는 한 번 돈다, 117g: 같은 커밋의 실패 뒤 통과는 앞선 실패를 이름 댄다, 117g: 시험 트리에만 있는 실패 줄이 섞인 lint 는 1 이다, 117g: 지명한 목표의 실패는 베이스에도 있어도 1 이다, 117g: CI 가 lint 를 돌리지 않는 변경은 1 이다, 117g: 기록 셸은 실패한 명령 뒤의 명령까지 돌리고 출력을 남긴다, 117g: 검사 스크립트가 환경에서 받는 이름은 모두 지우는 목록에 있다 ---
+#
+# 한 작은 레포에서 베이스 커밋과 head 커밋을 사례마다 새로 만들고, 신선한 FETCH_HEAD 를 손으로
+# 쓴 뒤 무인 check-push 를 부른다. lint·readme·check-cheap 은 픽스처 Makefile 을 진짜 make 로
+# 돌리고, 목표와 절은 기록을 남기는 대역이다. 스크립트는 `data/<이름>-fail` 이 트리에 있으면
+# 실패하므로, 그 파일을 어느 커밋에 두는지가 실패가 어느 쪽에 있는지를 정한다.
+# ---------------------------------------------------------------------------
+S117G="$WORK/s117g"; rm -rf "$S117G"
+mkdir -p "$S117G/home" "$S117G/bin" "$S117G/run" "$S117G/work/scripts" "$S117G/work/tools" "$S117G/work/data" "$S117G/work/.github/workflows"
+S117G=$(cd -P "$S117G" && pwd)
+s117g_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR \
+    git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false \
+    -c init.defaultBranch=master "$@"
+}
+(
+  cd "$S117G/work" || exit 1
+  s117g_git init -q --bare "$S117G/origin.git"
+  s117g_git init -q
+  s117g_git remote add origin "$S117G/origin.git"
+  printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+  printf 'readme\n' > README.md
+  printf 'lint:\n\t@bash tools/lint.sh\nreadme:\n\t@:\ncheck-cheap:\n\t@:\n' > Makefile
+  printf 'run/tools/a.sh\nrun/tools/n.sh\n' > goals.txt
+  printf 'jobs:\n  lint-and-readme:\n    runs-on: x\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+  cp "$repo_root/scripts/ci-paths.sh" scripts/ci-paths.sh
+  printf '경로\tlint\tdata/**\n' > scripts/ci-paths.tsv
+  printf 'a\n' > data/a.txt
+  printf 'n\n' > data/n.txt
+  cat > tools/lint.sh <<EOF
+printf 'orch:%s\n' "\${ORCH_ROOT-없음}" >> "$S117G/orch.log"
+bad=0
+[ ! -f data/lint-fail ] || { echo "FAIL: 베이스의 줄 — \$\$"; bad=1; }
+[ ! -f data/lint-head ] || { echo "FAIL: head 의 줄"; bad=1; }
+exit "\$bad"
+EOF
+  cat > tools/a.sh <<EOF
+cat data/a.txt
+[ ! -f data/a-fail ] || { echo "FAIL: a — \$\$"; exit 1; }
+if [ -f data/a-once ] && [ ! -e "$S117G/once" ]; then
+  : > "$S117G/once"
+  echo "FAIL: 한 번"
+  exit 1
+fi
+EOF
+  printf 'cat data/n.txt\n[ ! -f data/n-fail ] || { echo "FAIL: n"; exit 1; }\n' > tools/n.sh
+  s117g_git add -A && s117g_git commit -q -m U && s117g_git branch -q u
+) > "$S117G/init.log" 2>&1
+cat > "$S117G/bin/tree-make" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do last="\$a"; done
+case "\$last" in
+  print-rest-goals) cat goals.txt ;;
+  run/tools/*) printf '%s\n' "\$last" >> "$S117G/items.log"; bash "\${last#run/}" ;;
+esac
+EOF
+cat > "$S117G/bin/tree-gate" <<EOF
+#!/usr/bin/env bash
+case "\$1" in --list) printf 's1 # t\n' ;; *) printf 'gate:%s\n' "\$*" >> "$S117G/items.log" ;; esac
+exit 0
+EOF
+cat > "$S117G/bin/shard" <<'EOF'
+#!/usr/bin/env bash
+only=""
+while [ "$#" -gt 0 ]; do case "$1" in --only) only="${2-}"; shift 2 ;; *) shift ;; esac; done
+k=0
+for id in $(printf '%s' "$only" | tr ',' ' '); do k=$((k + 1)); printf '%s\t-\t%s\n' "$k" "$id"; done
+EOF
+printf '#!/usr/bin/env bash\nexit 9\n' > "$S117G/bin/gh"
+chmod +x "$S117G/bin/tree-make" "$S117G/bin/tree-gate" "$S117G/bin/shard" "$S117G/bin/gh"
+s117g_n=0
+# s117g_at <베이스에 더할 파일> <head 에 더할 파일>… — u 에서 갈라진 베이스와 head. head 가 체크아웃된다.
+s117g_at() {
+  local b="$1" f
+  shift
+  s117g_n=$((s117g_n + 1))
+  (
+    cd "$S117G/work" || exit 1
+    s117g_git checkout -q -b "b$s117g_n" u
+    [ -z "$b" ] || printf 'x\n' > "$b"
+    s117g_git add -A && s117g_git commit -q --allow-empty -m "b$s117g_n"
+    s117g_git checkout -q -b "h$s117g_n" u
+    for f in "$@"; do printf 'h%s\n' "$s117g_n" > "$f"; done
+    s117g_git add -A && s117g_git commit -q -m "h$s117g_n"
+  ) > /dev/null 2>&1
+  s117g_fetch
+  : > "$S117G/items.log"; : > "$S117G/orch.log"
+  rm -rf "$S117G/work/.git/cc-cmds-check-push"
+}
+# s117g_fetch — 이 사례의 베이스를 가리키는 신선한 FETCH_HEAD.
+s117g_fetch() {
+  printf "%s\t\tbranch 'master' of %s\n" "$(cd "$S117G/work" && s117g_git rev-parse "b$s117g_n")" \
+    "$S117G/origin.git" > "$S117G/work/.git/FETCH_HEAD"
+}
+# s117g_run [<이름>=<값>]… — 물려받은 파이프라인 변수를 지운 환경의 무인 check-push. s117g_rc 와 $S117G/out.
+s117g_run() {
+  s117g_rc=0
+  (
+    for v in $(compgen -e); do
+      case "$v" in CC_PIPELINE_*|CHECK_PUSH_*|CC_CHECK_PUSH_*|CC_TEST_TREE_*|CC_TEST_SLOT*) unset "$v" ;; esac
+    done
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES ORCH_ROOT
+    cd "$S117G/work" || exit 2
+    exec env HOME="$S117G/home" CC_PIPELINE_RUN_ID=t117g CC_PIPELINE_RUN_DIR="$S117G/run" CC_PIPELINE_SEGMENT=S \
+      CHECK_PUSH_JOBS=2 CHECK_PUSH_REUSE=0 CC_TEST_SLOTS=0 CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8" CC_CHECK_PUSH_KEEP=0 \
+      CC_TEST_TREE_MAKE="$S117G/bin/tree-make" CC_TEST_TREE_GATE="$S117G/bin/tree-gate" \
+      CC_TEST_TREE_SHARD="$S117G/bin/shard" CC_TEST_TREE_GH="$S117G/bin/gh" "$@" \
+      bash "$repo_root/scripts/check-push.sh" run
+  ) < /dev/null > "$S117G/out" 2>&1 || s117g_rc=$?
+}
+# s117g_field <필드> — 이 사례가 남긴 도장의 값. 도장이 없으면 `도장없음`.
+s117g_field() {
+  local f
+  f=$(find "$S117G/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | head -n 1)
+  if [ -n "$f" ]; then sed -n "s/^$1=//p" "$f"; else printf 도장없음; fi
+}
+s117g_has() { grep -c -F -- "$1" "$S117G/out" || true; }
+s117g_ran() { grep -c -F -- "$1" "$S117G/items.log" || true; }
+
+s117g_at data/lint-fail data/zz.txt
+s117g_run ORCH_ROOT=/nonexistent CHECK_PUSH_SECTIONS=s1
+check "117g: 베이스에도 있는 lint 실패 뒤 지명한 절이 한 번 돌고 0 으로 끝난다" \
+  "$s117g_rc|$(s117g_ran 'gate:--sections s1')|$(s117g_field 무관실패)" "0|1|lint"
+check "117g: 통과한 실행이 무관 실패를 이름 댄다" "$(s117g_has 'check-push: 무관 실패 — lint (')" "1"
+check "117g: 부른 쪽의 ORCH_ROOT 는 lint 에 닿지 않는다" "$(sort -u "$S117G/orch.log")" "orch:없음"
+check "117g: 판정 파일은 커밋과 판정과 판정 줄을 싣는다" "$(cat "$S117G/run/push-check/S.md" 2>/dev/null)" \
+  "커밋=$(cd "$S117G/work" && s117g_git rev-parse HEAD)
+판정=무관통과
+- 무관 판정 — lint: 무관 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+
+s117g_at "" data/zz.txt
+s117g_run
+check "117g: 실패 없는 통과는 판정 파일을 지운다" \
+  "$s117g_rc|$([ -e "$S117G/run/push-check/S.md" ] && printf 있음 || printf 없음)|$(s117g_field 무관실패)" "0|없음|없음"
+
+s117g_at data/a-fail data/a.txt
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 베이스에도 있는 유도 목표 실패는 지명한 목표를 막지 않고 0 으로 끝난다" \
+  "$s117g_rc|$(s117g_ran run/tools/n.sh)|$(s117g_field 무관실패)" "0|1|run/tools/a.sh"
+
+rm -f "$S117G/once"
+s117g_at "" data/a-once
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 한 번만 실패한 유도 목표는 1 이고 도장이 없으며 지명한 목표는 한 번 돈다" \
+  "$s117g_rc|$(s117g_ran run/tools/n.sh)|$(s117g_field 무관실패)" "1|1|도장없음"
+check "117g: 한 번만 실패한 유도 목표의 판정 줄" \
+  "$(s117g_has 'check-push: 무관 판정 — run/tools/a.sh: 미확인 · 베이스 통과 · 재실행 통과 · CI 돈다')" "1"
+check "117g: 멈춘 실행의 판정 파일은 멈춤이다" "$(sed -n 's/^판정=//p' "$S117G/run/push-check/S.md" 2>/dev/null)" "멈춤"
+s117g_fetch
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 같은 커밋의 실패 뒤 통과는 앞선 실패를 이름 댄다" \
+  "$s117g_rc|$(s117g_has 'check-push: 앞선 실패 — run/tools/a.sh')|$(s117g_field 앞선실패)" "0|1|run/tools/a.sh"
+
+s117g_at data/lint-fail data/lint-head
+s117g_run
+check "117g: 시험 트리에만 있는 실패 줄이 섞인 lint 는 1 이다" \
+  "$s117g_rc|$(s117g_field 무관실패)|$(s117g_has 'check-push: 무관 판정 — lint: 미확인 · 베이스 다른 실패 · 재실행 실패 · CI 돈다')" "1|도장없음|1"
+
+s117g_at data/n-fail data/n.txt
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 지명한 목표의 실패는 베이스에도 있어도 1 이다" \
+  "$s117g_rc|$(s117g_field 무관실패)|$(s117g_has 'check-push: 무관 판정 — run/tools/n.sh: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다')" "1|도장없음|1"
+
+s117g_at data/lint-fail h.txt
+s117g_run
+check "117g: CI 가 lint 를 돌리지 않는 변경은 1 이다" \
+  "$s117g_rc|$(s117g_field 무관실패)|$(s117g_has 'check-push: 무관 판정 — lint: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 안 돈다 (')" "1|도장없음|1"
+
+# 기록 셸 — 여러 줄 `@` 명령과 `$(shell …)` 값이 그대로이고, 실패한 명령 뒤도 돈다.
+mkdir -p "$S117G/rec"
+cat > "$S117G/rec/Makefile" <<'EOF'
+V := $(shell printf '값 하나')
+multi:
+	@bad=1; \
+	  test "$$bad" = 0 || { echo "FAIL: 둘 $(V)" >&2; exit 1; }
+	@echo "뒤 $(V)" > after.txt
+EOF
+s117g_got=$(
+  unset CC_CHECK_PUSH_MAKE CC_TEST_SLOT_HELD
+  CC_TEST_SLOTS=0 bash -c '. "$1"; TT_WORK="$2"; tt_step_record multi "$2/log" > /dev/null 2>&1 || exit 1
+    f=$(tt_step_failed "$2/log")
+    printf "%s|%s|%s" "$(cat "$2/log/rc")" "$(printf "%s\n" "$f" | grep -c .)" "$(cat "$2/log/cmds/$f/err")"' \
+    _ "$repo_root/scripts/test-tree.sh" "$S117G/rec" < /dev/null
+)
+check "117g: 기록 셸은 실패한 명령 뒤의 명령까지 돌리고 출력을 남긴다" \
+  "$s117g_got|$(cat "$S117G/rec/after.txt" 2>/dev/null)" "0|1|FAIL: 둘 값 하나|뒤 값 하나"
+
+# 검사 스크립트가 경로나 상한을 받는 환경 이름. 목록에 없는 이름은 부른 쪽의 값이 시험 트리의
+# 검사를 다른 곳으로 돌린다. XDG_STATE_HOME 은 검사의 대상이 아니라 상태를 두는 자리다.
+s117g_names=$(grep -hoE '[A-Za-z_][A-Za-z0-9_]*="?[$][{][A-Z][A-Z0-9_]*:-' "$repo_root"/scripts/lint-*.sh \
+  "$repo_root/scripts/generate-readme.sh" "$repo_root/scripts/ci-paths.sh" "$repo_root/scripts/test-meta-invariants.sh" \
+  | sed -e 's/^.*{//' -e 's/:-$//' | LC_ALL=C sort -u)
+s117g_list=$(CC_TEST_SLOTS=0 bash -c '. "$1"; printf "%s" "$TT_SCAN_OVERRIDES"' _ "$repo_root/scripts/test-tree.sh" < /dev/null)
+s117g_miss=""
+for s117g_v in $s117g_names; do
+  case " $s117g_list XDG_STATE_HOME " in *" $s117g_v "*) ;; *) s117g_miss="$s117g_miss $s117g_v" ;; esac
+done
+[ -n "$s117g_names" ] || s117g_miss=" (뽑은 이름 0개)"
+check "117g: 검사 스크립트가 환경에서 받는 이름은 모두 지우는 목록에 있다" "${s117g_miss:-없음}" "없음"
+rm -rf "$S117G"
+unset -f s117g_git s117g_at s117g_fetch s117g_run s117g_field s117g_has s117g_ran
+unset S117G s117g_n s117g_rc s117g_got s117g_names s117g_list s117g_miss s117g_v
 
 # ---------------------------------------------------------------------------
 # 118. 지난 다섯 세그먼트의 변경 파일에서 유도한 목표가 그들이 CI 에서 처음 실패한 목표를 담는다
