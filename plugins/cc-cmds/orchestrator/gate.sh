@@ -28176,6 +28176,8 @@ gate_halt_record_no_options() {
 
 GATE_HALT_FIXED_RESUME='원인 해소 후 재개'
 GATE_HALT_FIXED_PARK='세그먼트 park'
+# The `**스텝**` of a stage's record that its check before the push still fails.
+GATE_HALT_PUSH_CHECK_STEP='push 전 검사 실패'
 
 gate_halt_option_labels() {
   # gate_halt_option_labels <record> — the labels of `gate_halt_option_lines`,
@@ -32661,6 +32663,39 @@ gate_halt_answer_route() {
     if [ -z "$why" ] && [ "$id" = CI-실패수용 ] \
        && ! gate_ci_verdict_settled_failure "$(gate_ci_current_verdict "$key" "$(gate_halt_record_ci_head "$rec")")"; then
       why="세그먼트 $key 의 head $(gate_halt_record_ci_head "$rec") 의 현재 회차 판정이 진행 중 0 인 \`실패\` 가 아니어서 받아들일 실패가 없습니다"
+    fi
+    if [ -z "$why" ] && [ "$id" = 재부착 ]; then
+      last=$(gate_stage_last_settled_row "$key")
+      sid=$(gate_row_field "$last" '세션 id')
+      case "$sid" in
+        ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
+      esac
+    fi
+  elif gate_halt_record_is_push_check "$rec"; then
+    # A STAGE WHOSE CHECK BEFORE THE PUSH STILL FAILS offers four options, and
+    # only a person answers any of them. Three re-attach the halted session,
+    # which checks the same commit again, fixes the failure, or pushes the
+    # commit as it is; `세그먼트 park` is the shift's park.
+    #
+    # ONLY THE PUSH IS HELD TO THE RECORD'S COMMIT. `무관으로 보고 push` accepts
+    # the failures of one commit, so it is refused once the worktree tip is
+    # another; the other options judge whatever the tip is when they run.
+    case "$opt" in
+      '원인 해소 후 다시 검사'|'이 세그먼트에서 고친다'|'무관으로 보고 push') id=재부착 ;;
+      "$GATE_HALT_FIXED_PARK") id=원인-보류 ;;
+      *) why="$GATE_HALT_PUSH_CHECK_STEP 기록에는 「${opt}」 를 실행할 갈래가 없습니다 — 갈래는 「원인 해소 후 다시 검사」·「이 세그먼트에서 고친다」·「무관으로 보고 push」·「세그먼트 park」 뿐입니다" ;;
+    esac
+    if [ -z "$why" ] && [ "$by" != "사람" ]; then
+      why="$GATE_HALT_PUSH_CHECK_STEP 기록에는 사람만 답합니다 — 답한 주체=${by:-(없음)} 인 「${opt}」 답은 교대가 실행할 갈래가 없습니다"
+    fi
+    if [ -z "$why" ] && [ "$id" = 원인-보류 ] && gate_run_scope_kind_of_key "$key" >/dev/null 2>&1; then
+      why="런 범위 키 $key 에는 세그먼트가 없어 \`$GATE_HALT_FIXED_PARK\` 을 실행할 갈래가 없습니다"
+    fi
+    if [ -z "$why" ] && [ -n "$st" ] && gate_segment_terminal "$key"; then
+      why=$terminal
+    fi
+    if [ -z "$why" ] && [ "$opt" = '무관으로 보고 push' ] && ! gate_halt_push_check_current "$key" "$rec"; then
+      why=$GATE_HALT_PUSH_CHECK_WHY
     fi
     if [ -z "$why" ] && [ "$id" = 재부착 ]; then
       last=$(gate_stage_last_settled_row "$key")
@@ -56055,6 +56090,47 @@ gate_halt_record_is_ci_outside() {
   sk=$(sed -n 's/^\*\*스킬\*\*: //p' "$1" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
   st=$(sed -n 's/^\*\*스텝\*\*: //p' "$1" 2>/dev/null | sed -n '1p')
   [ "$sk" = "implement-unattended" ] && [ "${st#CI 수정 원인 밖}" != "$st" ]
+}
+
+gate_halt_record_is_push_check() {
+  # gate_halt_record_is_push_check <record> — true for the record of a stage
+  # whose check before the push still fails: `**스킬**` is implement-unattended
+  # or review-unattended and `**스텝**` is GATE_HALT_PUSH_CHECK_STEP, alone or
+  # followed by ` — `.
+  local sk st
+  sk=$(sed -n 's/^\*\*스킬\*\*: //p' "$1" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  st=$(sed -n 's/^\*\*스텝\*\*: //p' "$1" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  case "$sk" in
+    implement-unattended|review-unattended) ;;
+    *) return 1 ;;
+  esac
+  [ "${st%% — *}" = "$GATE_HALT_PUSH_CHECK_STEP" ]
+}
+
+gate_halt_push_check_current() {
+  # gate_halt_push_check_current <segment> <record> — true while the segment's
+  # worktree tip is the commit the record's `**관측 상세**` names in `커밋=<40
+  # hex>`. Otherwise 1 with the reason in GATE_HALT_PUSH_CHECK_WHY.
+  local sha tip
+  GATE_HALT_PUSH_CHECK_WHY=''
+  sha=$(awk '
+    index($0, "**관측 상세**") == 1 { on = 1 }
+    on && index($0, "**") == 1 && index($0, "**관측 상세**") != 1 { exit }
+    on' "$2" 2>/dev/null | grep -oE '커밋=[0-9a-f]+' | sed -n '1s/^커밋=//p')
+  if ! printf '%s' "$sha" | grep -qxE '[0-9a-f]{40}'; then
+    GATE_HALT_PUSH_CHECK_WHY="기록 ${2##*/} 의 관측 상세에서 \`커밋=<40자 sha>\` 를 읽지 못해 무엇을 push 할지 알 수 없습니다"
+    return 1
+  fi
+  tip=$(gate_segment_tip "$1" || true)
+  if [ -z "$tip" ]; then
+    GATE_HALT_PUSH_CHECK_WHY="세그먼트 $1 의 워크트리 tip 을 읽지 못해 기록의 커밋 $sha 과 견줄 수 없습니다"
+    return 1
+  fi
+  if [ "$tip" != "$sha" ]; then
+    GATE_HALT_PUSH_CHECK_WHY="답을 기다리는 사이 head 가 움직였습니다 — 기록 ${2##*/} 은 커밋 $sha 의 실패에 대한 질문이고 세그먼트 $1 의 워크트리 tip 은 이제 $tip 입니다. 「원인 해소 후 다시 검사」 를 고르면 지금 커밋을 검사합니다"
+    return 1
+  fi
+  return 0
 }
 
 gate_ci_current_verdict() {
