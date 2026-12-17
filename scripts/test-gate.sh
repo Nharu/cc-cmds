@@ -15797,12 +15797,12 @@ check "15c: 그 종료 제안을 act 로 내면 받아들여진다" "$rc" "0"
 check "15c: 원장에 무효화 종료 행이 하나 남는다" \
   "$( { grep -F 'kind=propose-done' "$WT/docs/pipeline-run/R15G.md" 2>/dev/null || true; } \
       | { grep -F '기준=무효화 종료' || true; } | grep -c . || true)" "1"
-# done 을 쓰는 갈래는 종료 행도 쓴다. 무효화는 정상 완료가 아니므로 종료 부류 없이
-# 재킥 원인=해당없음 이다.
-check "15c: 무효화 종료가 재킥 원인=해당없음 의 종료 행을 남긴다" \
+# done 을 쓰는 갈래는 종료 행도 쓴다. 무효화는 정상 완료가 아니므로 재킥 원인=해당없음
+# 이고, 설계 단계가 더는 파견되지 않는 줄로 닫힌 런이므로 종료 부류=단계닫힘 이다.
+check "15c: 무효화 종료가 재킥 원인=해당없음 · 종료 부류=단계닫힘 의 종료 행을 남긴다" \
   "$( { grep -F '| 결정=종료 |' "$WT/docs/pipeline-run/R15G.md" 2>/dev/null || true; } \
       | { grep -F '기준=무효화 종료' || true; } | { grep -F '| 재킥 원인=해당없음 |' || true; } \
-      | { grep -vF '종료 부류=' || true; } | grep -c . || true)" "1"
+      | { grep -F '| 종료 부류=단계닫힘 |' || true; } | grep -c . || true)" "1"
 check "15c: done 파일이 런을 무효화로 기록한다" \
   "$( { grep -F '무효화' "$STATE_LATE/cc-cmds/run/R15G/done" 2>/dev/null || true; } | grep -c . || true)" "1"
 rm -f "$WT/docs/fixture-design-15g.md"
@@ -42969,11 +42969,12 @@ esac
 check "34q: 절 키 원뿔은 차단 접기의 런 막힘이 아니다" \
   "$( . "$LIVENESS"; cc_unresolved_blocked "$CAP_LEDGER" | { grep -F '종료 절 근거' || true; } )" ""
 clq_rec_body=$(cat "$CLQ_REC" 2>/dev/null)
-check "34q: 기록은 근거 제출·불가능으로 정산 두 선택지와 (없음) 추천을 싣는다" \
+check "34q: 기록은 근거 제출·불가능으로 정산·불가능으로 정산하고 이어 가기 세 선택지와 (없음) 추천을 싣는다" \
   "$(case "$clq_rec_body" in (*'- `근거 제출` — '*) printf a ;; esac
      case "$clq_rec_body" in (*'- `불가능으로 정산` — '*) printf b ;; esac
+     case "$clq_rec_body" in (*'- `불가능으로 정산하고 이어 가기` — '*) printf d ;; esac
      case "$clq_rec_body" in (*'- `재시도`'*|*'- `세그먼트 park`'*) printf X ;; esac
-     case "$clq_rec_body" in (*'**추천**: (없음)'*) printf c ;; esac)" "abc"
+     case "$clq_rec_body" in (*'**추천**: (없음)'*) printf c ;; esac)" "abdc"
 clq_clause() {  # clq_clause <id> <field> — one field of that clause's `clauses[]` element
   cap_snap "$CLQ_SEAT" '' | jq -r --arg i "$1" --arg f "$2" '[.clauses[] | select(.id == $i) | .[$f]] | first // "부재"'
 }
@@ -44289,6 +44290,13 @@ cx_clause K3 충족 "중단 답 줄 $qc_a3"
 check "34qc: 불가능으로 정산 답을 인용한 충족은 거절된다" "$rc" "3"
 cx_clause K3 불가능 "중단 답 줄 $qc_a3"
 check "34qc: 이 절의 답 줄을 인용한 불가능이 선다" "$rc|$(cx_cl K3 '.["상태"]')" "0|불가능"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+# The second settle label stands where the first does.
+QC_R5="$CAP_DIR/halt/shift/clause-K5#1.md"
+cx_seat_ans "$QC_R5" 사람 '불가능으로 정산하고 이어 가기' clause-K5
+qc_a5=$(qc_ansline)
+cx_clause K5 불가능 "중단 답 줄 $qc_a5"
+check "34qc: 이어 가기 답 줄을 인용한 불가능도 선다" "$rc|$(cx_cl K5 '.["상태"]')" "0|불가능"
 [ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
 
 # Every merge of the target counts, whichever run it came from.
@@ -70886,6 +70894,77 @@ check "88s: P0 지문 성분 여섯이 행에 실린다" \
   "$(printf '%s' "$fp88s" | tr ',' '\n' | grep -cE '^[0-9a-f]{12}$' || true)" "6"
 
 # ---------------------------------------------------------------------------
+# 88sv. 무효화 종료의 종료 부류 — 정산 답·미충족 줄·P0 잔존이 부류를 고르는 순서
+# --- section: 88sv | group: ledger_series | covers: gate_void_end_kind, gate_clause_settle_answer, gate_impossible_clause_ids, gate_end_row, gate_rekick_p0_residual | needs: 88s | anchors: 88sv: 불가능으로 정산 답 하나면 포기 다, 88sv: 모든 불가능 절이 이어 가기로 정산되면 이어감 이다, 88sv: 런 스코프 blocked 줄이 있으면 부류가 없다, 88sv: 설계 단계 줄은 단계닫힘 이다, 88sv: 이어 가기와 불가능으로 정산이 섞이면 포기 다, 88sv: park 귀결 불가능은 부류가 없다, 88sv: 불가능 절이 없으면 부류가 없다, 88sv: 좌석이 답한 이어 가기는 부류가 없다, 88sv: P0 잔존이 서면 이어 가기 답이 있어도 부류가 없다, 88sv: 이어감 종료 행은 부류를 그대로 싣는다 ---
+#
+# 무효화 갈래의 종료 부류는 미충족 텍스트와 원장의 불가능 절, 그 절을 정산한 중단 답에서
+# 정해진다. 원장은 픽스처가 직접 쓴다 — 중단 답 행을 붙인 뒤 그 줄 번호를 세어 종료 절
+# 행의 근거로 인용한다.
+# ---------------------------------------------------------------------------
+pre_ledger_series
+D88SV="$lsr_root/s88sv"; rm -rf "$D88SV"; mkdir -p "$D88SV"
+M88SV=$(lsr_rp_manifest "$D88SV/manifest.md")
+printf -- '- `종료 절` | id=K1 | 문면=하나\n- `종료 절` | id=K2 | 문면=둘\n' >> "$M88SV"
+v88s_ans() {  # v88s_ans <원장> <절> <선택지> [<답한 주체>] — 절의 증거 요청에 답한 행을 붙이고 줄 번호를 낸다
+  printf -- '- `중단 답` | 교대=1 | 중단 기록=%s/halt/shift/clause-%s#1.md | 선택지=%s | 답한 주체=%s | prev=x\n' \
+    "${1%/*}" "$2" "$3" "${4:-사람}" >> "$1"
+  wc -l < "$1" | tr -d ' '
+}
+v88s_cl() {  # v88s_cl <원장> <절> <상태> <근거>
+  printf -- '- `종료 절` | 교대=1 | id=%s | 상태=%s | 근거=%s | prev=x\n' "$2" "$3" "$4" >> "$1"
+}
+v88s_settle() {  # v88s_settle <원장> <절> <선택지> [<답한 주체>] — 답 줄을 인용한 불가능 행까지
+  local n
+  n=$(v88s_ans "$1" "$2" "$3" "${4:-사람}")
+  v88s_cl "$1" "$2" 불가능 "중단 답 줄 $n"
+}
+v88s_kind() {  # v88s_kind <원장> <미충족 텍스트> [<매니페스트>]
+  lsr_in Linux "$1" - lsr_rp_in "${3:-$M88SV}" gate_void_end_kind "$2" 2>/dev/null
+}
+V88S_U1=$'10 종료 절 K1 불가능 정산'
+V88S_U2=$'10 종료 절 K1 불가능 정산\n10 종료 절 K2 불가능 정산'
+
+L88SV1=$(lsr_ledger w88sv-1)
+v88s_settle "$L88SV1" K1 '불가능으로 정산'
+check "88sv: 불가능으로 정산 답 하나면 포기 다" "$(v88s_kind "$L88SV1" "$V88S_U1")" "포기"
+L88SV2=$(lsr_ledger w88sv-2)
+v88s_settle "$L88SV2" K1 '불가능으로 정산하고 이어 가기'
+v88s_settle "$L88SV2" K2 '불가능으로 정산하고 이어 가기'
+check "88sv: 모든 불가능 절이 이어 가기로 정산되면 이어감 이다" "$(v88s_kind "$L88SV2" "$V88S_U2")" "이어감"
+check "88sv: 런 스코프 blocked 줄이 있으면 부류가 없다" \
+  "$(v88s_kind "$L88SV2" "$V88S_U2"$'\n5 런 스코프 blocked 가 해소 불가입니다 (r1)')" ""
+check "88sv: 설계 단계 줄은 단계닫힘 이다" \
+  "$(v88s_kind "$L88SV2" $'1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 (x)\n'"$V88S_U2")" "단계닫힘"
+check "88sv: 다른 미충족 줄이 남으면 이어 가기 답이 있어도 부류가 없다" \
+  "$(v88s_kind "$L88SV2" "$V88S_U2"$'\n3 세그먼트 A 가 착지하지 않았습니다')" ""
+L88SV3=$(lsr_ledger w88sv-3)
+v88s_settle "$L88SV3" K1 '불가능으로 정산하고 이어 가기'
+v88s_settle "$L88SV3" K2 '불가능으로 정산'
+check "88sv: 이어 가기와 불가능으로 정산이 섞이면 포기 다" "$(v88s_kind "$L88SV3" "$V88S_U2")" "포기"
+L88SV4=$(lsr_ledger w88sv-4)
+v88s_cl "$L88SV4" K1 불가능 'park 귀결 — 세그먼트 A park'
+check "88sv: park 귀결 불가능은 부류가 없다" "$(v88s_kind "$L88SV4" "$V88S_U1")" ""
+check "88sv: park 귀결이 있어도 설계 단계 줄은 단계닫힘 이다" \
+  "$(v88s_kind "$L88SV4" $'1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 (x)\n'"$V88S_U1")" "단계닫힘"
+v88s_settle "$L88SV4" K2 '불가능으로 정산'
+check "88sv: park 귀결과 불가능으로 정산이 함께면 포기 다" "$(v88s_kind "$L88SV4" "$V88S_U2")" "포기"
+L88SV5=$(lsr_ledger w88sv-5)
+check "88sv: 불가능 절이 없으면 부류가 없다" "$(v88s_kind "$L88SV5" "$V88S_U1")" ""
+L88SV6=$(lsr_ledger w88sv-6)
+v88s_settle "$L88SV6" K1 '불가능으로 정산하고 이어 가기' 좌석
+check "88sv: 좌석이 답한 이어 가기는 부류가 없다" "$(v88s_kind "$L88SV6" "$V88S_U1")" ""
+L88SV7=$(lsr_ledger w88sv-7)
+rp88s_cap "$L88SV7" A "$R88SA"
+rp88s_seg "$L88SV7" B 머지됨
+v88s_settle "$L88SV7" K1 '불가능으로 정산하고 이어 가기'
+check "88sv: 픽스처 — 이 원장에서 P0 선택자가 선다" \
+  "$(lsr_in Linux "$L88SV7" - lsr_rp_in "$M88SV" gate_rekick_p0_residual >/dev/null 2>&1 && echo 섬 || echo 안섬)" "섬"
+check "88sv: P0 잔존이 서면 이어 가기 답이 있어도 부류가 없다" "$(v88s_kind "$L88SV7" "$V88S_U1")" ""
+check "88sv: 이어감 종료 행은 부류를 그대로 싣는다" \
+  "$(e88s "$L88SV2" v-cont 해당없음 이어감 | cut -d'|' -f1-2)" "해당없음|이어감"
+unset -f v88s_ans v88s_cl v88s_settle v88s_kind
+
+# ---------------------------------------------------------------------------
 # 88b. 베이스 판정과 해소 — base-check 의 세 판정, 다음 오버레이, 해소 사이클, 상한
 # --- section: 88b | group: ledger_series | covers: gate_base_check_row, gate_base_next, gate_segment_review_next, gate_base_remote_tip, gate_segment_cycle_count, gate_base_resolve_basis_row, gate_record_row | anchors: 88b: 베이스가 리뷰 HEAD 의 조상이면 일치 다, 88b: 같은 R·판정 HEAD·베이스의 둘째 판정은 행을 더 쓰지 않는다, 88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다, 88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 머지 다, 88b: 충돌한 베이스는 충돌·일반 이고 다음은 베이스 해소 다, 88b: 충돌 행이 넷이면 다음은 베이스 해소 한도 다, 88b: 라우팅 기록이 없는 런은 충돌에도 다음이 머지 다, 88b: 해소 커밋이 선 HEAD 의 다음은 해소 리뷰 다, 88b: 해소 사이클 행이 기록된다, 88b: 해소 사이클 뒤의 다음은 머지 이고 베이스 판정은 일치 다, 88b: 다음이 해소 리뷰 가 아닌 세그먼트의 해소 사이클 행은 rc 3 이다 ---
 #
@@ -82029,7 +82108,7 @@ unset r110c n110c f110c a110c o110c
 
 # ---------------------------------------------------------------------------
 # 110d. 확인 명령과 좌석 답 — 일치 기록, 좌석 답의 수용과 거절, 릴레이의 확인 갈래, 돌려줌 줄, 확인 대기 런의 상태
-# --- section: 110d | group: sa | covers: act, halt-answer, relay, gate_halt_confirm_admit, gate_confirm_precheck, gate_confirm_run, gate_confirm_eligible, gate_relay_confirm_set, gate_relay_confirm_due, gate_relay_wait, gate_relay_hand_back, cc_run_state, gate_master_claim_run_ended | anchors: 110d: 일치 기록 없는 좌석 답은 거부되고 횟수 파일을 늘리지 않는다, 110d: 기대 출력과 같은 출력은 일치 기록을 남긴다, 110d: 일치 뒤 좌석 답은 해소 확인 근거로 적힌다, 110d: 기대 출력이 다르면 일치가 아니고 좌석 답은 거부된다, 110d: 시간 제한을 넘긴 명령은 일치가 아니다, 110d: 쓰기 명령과 값 조회형 명령은 돌지 않고 세지 않는다, 110d: 자동 답 스위치가 꺼지면 좌석 답도 확인 갈래도 닫힌다, 110d: 같은 키의 넷째 해소 확인 답은 거부된다, 110d: 릴레이는 일치에서 해소 확인 일치 로 돌려준다, 110d: 상한에 닿은 기록만 남은 대기는 확인 소진 으로 돌려준다, 110d: 다른 갈래가 남으면 소진 뒤에도 기다린다, 110d: 돌려줌 줄은 런 끝·확인 소진·해소 확인 일치·이어지는 대기가 서로 다르다, 110d: 살아 있는 릴레이의 확인 대기 런은 도는중 이고 끝난 런이 아니다 ---
+# --- section: 110d | group: sa | covers: act, halt-answer, relay, gate_halt_confirm_admit, gate_confirm_precheck, gate_confirm_run, gate_confirm_eligible, gate_relay_confirm_set, gate_relay_confirm_due, gate_relay_wait, gate_relay_hand_back, cc_run_state, gate_master_claim_run_ended, gate_confirm_probe, gate_confirm_exec | anchors: 110d: 판정의 확인은 런 디렉터리와 원장에 아무것도 쓰지 않는다, 110d: 일치 기록 없는 좌석 답은 거부되고 횟수 파일을 늘리지 않는다, 110d: 기대 출력과 같은 출력은 일치 기록을 남긴다, 110d: 일치 뒤 좌석 답은 해소 확인 근거로 적힌다, 110d: 기대 출력이 다르면 일치가 아니고 좌석 답은 거부된다, 110d: 시간 제한을 넘긴 명령은 일치가 아니다, 110d: 쓰기 명령과 값 조회형 명령은 돌지 않고 세지 않는다, 110d: 자동 답 스위치가 꺼지면 좌석 답도 확인 갈래도 닫힌다, 110d: 같은 키의 넷째 해소 확인 답은 거부된다, 110d: 릴레이는 일치에서 해소 확인 일치 로 돌려준다, 110d: 상한에 닿은 기록만 남은 대기는 확인 소진 으로 돌려준다, 110d: 다른 갈래가 남으면 소진 뒤에도 기다린다, 110d: 돌려줌 줄은 런 끝·확인 소진·해소 확인 일치·이어지는 대기가 서로 다르다, 110d: 살아 있는 릴레이의 확인 대기 런은 도는중 이고 끝난 런이 아니다 ---
 #
 # 확인 명령은 릴레이의 확인 갈래 한 곳에서만 돈다. 일치하면 `$RUN_DIR/confirm/<이름>.match`
 # 가 남고, 좌석의 `원인 해소 후 재개` 는 그 일치 기록에 기대어서만 선다. `halt-answer` 는
@@ -82147,6 +82226,46 @@ check "110d: 확인의 git 은 실행 키를 끈 설정으로 돈다" \
       esac
     }
     r=0; gate_confirm_run "$C110D_N" >/dev/null 2>&1 || r=$?; printf "%s" "$r"')" "0"
+
+# 판정의 확인(gate_confirm_probe)은 같은 명령을 같은 읽기 자격으로 돌리되 런 디렉터리에
+# 아무것도 쓰지 않는다. 시간 제한 실행기를 gh 자리의 대역으로 바꿔, 읽기 전용 gh 설정
+# 디렉터리가 어디에 생기고 끝나면 지워지는지를 잰다.
+c110d_sum() {  # c110d_sum — 런 디렉터리의 파일과 내용, 원장의 다이제스트
+  { (cd "$SA_RUN" && find . -type f -exec shasum {} + | LC_ALL=C sort); shasum < "$SA_LEDGER"; } | shasum | cut -c1-16
+}
+c110d_probe() {  # c110d_probe <기록> <로그> [환경 할당…] — 「출력」, 탭은 / 로
+  local rec=$1 log=$2; shift 2
+  C110D_R="$rec" C110D_LOG="$log" C110D_WT="$SA_WT" sb_in eval '
+    for a in '"$*"'; do export "$a"; done
+    gate_metrics_timed() {
+      shift
+      printf "%s\n" "$GH_CONFIG_DIR" >> "$C110D_LOG"
+      mkdir -p "$GH_CONFIG_DIR" && : > "$GH_CONFIG_DIR/hosts.yml"
+      echo MERGED
+    }
+    gate_confirm_probe "$C110D_R" "$C110D_WT" 2>/dev/null' | tr '\t' '/'
+}
+l110dp="$WORK/c110d-probe.log"; : > "$l110dp"
+c110d_new "판정 확인 실행" MERGED "gh pr view 1 --repo o/r --json state --jq .state"
+s110dp=$(c110d_sum)
+check "110d: 판정의 확인은 기대 출력과 같으면 일치 를 낸다" \
+  "$(c110d_probe "$r110d" "$l110dp" CC_GATE_TOKEN_RO=c110d-ro)" "일치"
+d110dp=$(head -1 "$l110dp")
+check "110d: 판정의 확인은 런 디렉터리와 원장에 아무것도 쓰지 않는다" \
+  "$(c110d_sum)|$( [ -e "$SA_RUN/gh-ro" ] && printf 있음 || printf 없음)" "$s110dp|없음"
+check "110d: 판정의 확인의 gh 설정 디렉터리는 런 디렉터리 밖이고 끝나면 지워진다" \
+  "$(case "$d110dp" in ('') printf 빔 ;; ("$SA_RUN"/*) printf 안 ;; (*) printf 밖 ;; esac)|$( [ -e "$d110dp" ] && printf 남음 || printf 지움)" \
+  "밖|지움"
+c110d_new "판정 확인 거부" x "git status"
+: > "$l110dp"
+check "110d: 판정의 확인은 허용 밖 명령을 돌리지 않는다" \
+  "$(c110d_probe "$r110d" "$l110dp" CC_GATE_TOKEN_RO=c110d-ro | cut -d/ -f1)|$(wc -l < "$l110dp" | tr -d ' ')" "거부|0"
+c110d_new "판정 확인 자격 없음" MERGED "gh pr view 1 --repo o/r --json state --jq .state"
+check "110d: 판정의 확인은 읽기 자격이 없으면 판정불가 다" \
+  "$(c110d_probe "$r110d" "$l110dp" CC_GATE_TOKEN_RO= CC_GATE_KEYCHAIN=c110d-absent)|$(wc -l < "$l110dp" | tr -d ' ')" \
+  "판정불가/읽기 자격 없음|0"
+unset -f c110d_sum c110d_probe
+unset l110dp s110dp d110dp
 
 c110d_new "자동 답 스위치" true
 check "110d: 스위치를 끄기 전에는 일치한다 (아래 단언이 공허하지 않다)" "$(c110d_run 'RF#1')" "0|1|0"
