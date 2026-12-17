@@ -780,6 +780,7 @@ owner_is "미설정도 발행 전 확인 불가" '캔버스 계정: 확인 불�
 write_side 'https://example.invalid/canvas/o1'
 vc "$HO" -- owner "$DOC"
 owner_is "발행됐는데 계정 기록이 없으면(미지정) 확인 불가" '캔버스 계정: 확인 불가 — 발행된 문서인데 계정 기록이 없습니다'
+mkdir -p "$(dirname "$ACCT")"
 { acct_head docs/feature.md; printf '**계정**: \n'; } > "$ACCT"
 vc "$HO" -- owner "$DOC"
 owner_is "손상된 계정 기록은 그 경로를 싣는 확인 불가" "캔버스 계정: 확인 불가 — 계정 기록을 읽지 못했습니다(${ACCT})"
