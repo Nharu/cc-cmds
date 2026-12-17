@@ -69641,8 +69641,9 @@ gate_sup_lease_secure() {
   # another run's admission is queued on the table lock. The hold that follows
   # waits the hold budget, longer than an admission's, because a dispatch that
   # was admitted is spent if this hold fails — and a hold that ran out of budget
-  # reads again before it tries again, inside twice the hold budget in all. This
-  # is the one hold that retries; the act's hold and the stage pid's hold do not.
+  # reads again before it tries again, inside twice the hold budget in all. The
+  # act's hold (`gate_act_sup_hold`) retries on rc 3 too; only the stage pid's
+  # hold is a single try.
   local lin="$1" nonce="$2" t budget deadline rem rc
   t="$(run_pace_root)/leases"
   budget=$(route_lease_hold_wait_s)
@@ -69660,6 +69661,34 @@ gate_sup_lease_secure() {
   done
 }
 
+gate_act_sup_hold() {
+  # gate_act_sup_hold <lineage> <nonce> <supervisor pid> — the dispatch act puts
+  # the supervisor it started on the lease's holders before it returns. 0 once
+  # the supervisor is a holder; otherwise the lease verbs' answer, 3 when the
+  # table lock stayed busy for the whole budget.
+  #
+  # THE ACT'S OWN PID IS A HOLDER ONLY WHILE THE ACT RUNS. If the act returned
+  # with the supervisor not on the holders, the lease would go stale, and the
+  # supervisor's own hold does not revive a stale lease (rc 5). So a hold that
+  # found the table lock busy (rc 3) is tried again, inside the hold budget
+  # (`route_lease_hold_wait_s`) in all; the last try begun inside it waits its
+  # full lock wait. Between tries the holders are read without the lock, and a
+  # supervisor that already holds itself ends the wait at once. No budget
+  # argument goes to the hold, so each try waits the lease verb's default lock
+  # wait and the read comes that often. Every answer but 3 cannot change by
+  # waiting and is returned as it is.
+  local lin="$1" nonce="$2" sup="$3" t deadline rc
+  t="$(run_pace_root)/leases"
+  deadline=$(( $(now_epoch) + $(route_lease_hold_wait_s) ))
+  while :; do
+    rc=0
+    route_lease_hold "$t" "$RUN_ID" "$lin" "$nonce" "$sup" >/dev/null 2>&1 || rc=$?
+    [ "$rc" = "3" ] || return "$rc"
+    route_lease_has_holder "$t" "$RUN_ID" "$lin" "$nonce" "$sup" >/dev/null 2>&1 && return 0
+    [ "$(now_epoch)" -lt "$deadline" ] || return 3
+  done
+}
+
 gate_sup_lease_fail() {
   # gate_sup_lease_fail <alias> <segment> <stage-kind> <attempt> <lineage>
   #                     <nonce> <waiting marker or ""> <rc> — the end of a
@@ -69674,8 +69703,10 @@ gate_sup_lease_fail() {
   # identity files this attempt left are removed so no snapshot list and no
   # settlement takes the attempt for a live, orphaned or waiting stage; the pin
   # stays, as the consumed attempt it names. The act that started this process
-  # writes `.sup` after it returns from its own hold, so this waits for that act
-  # to end before it removes anything.
+  # writes `.sup` before its own hold and may still be holding, so this waits
+  # for that act to end before it removes anything — removed while the act
+  # runs, nothing would write the files again, but the act's view of them would
+  # change under it.
   #
   # ANY OTHER ANSWER IS A FAULT. A malformed call or table (rc 2/4) leaves the
   # act-scope park row with this attempt's lineage, which `wait` reads as 16,
@@ -70103,22 +70134,27 @@ gate_launch_stage() {
     [ "$routed" = "0" ] || gate_launch_route_drop
     return 1
   fi
-  # THE SUPERVISOR JOINS THE LEASE'S HOLDERS, because this act returns at once
-  # and its own pid stops counting the moment it does. Not fatal: the supervisor
-  # holds itself before it launches anything, and a supervisor already gone is
-  # refused as a holder — both are logged and nothing else.
-  if [ "$routed" = "1" ] && [ -n "$GATE_ROUTE_NONCE" ]; then
-    rrc=0
-    route_lease_hold "$(run_pace_root)/leases" "$RUN_ID" "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" "$sup" >/dev/null 2>&1 || rrc=$?
-    [ "$rrc" = "0" ] || log "감독자 임대 보유 rc=$rrc — $seg#$attempt ($GATE_ROUTE_LINEAGE)"
-  fi
   # `.sup` and `.sup.start` are the SUPERVISOR's identity, written by this side
   # because the supervisor cannot know its own pid before it exists. The
   # fingerprint goes through `cc_proc_fingerprint` and nothing else: a hand-
   # spelled `ps -o lstart=` leaves the padding `ps` adds, the compare fails
   # every time, and the orphan predicate quietly reads "no supervisor".
+  # Written BEFORE the hold below: `wait` tells a live supervisor only by
+  # `.pid` and `.sup`, and the hold can take tens of seconds.
   printf '%s\n' "$sup" > "$RUN_DIR/$seg.sup"
   cc_proc_fingerprint "$sup" > "$RUN_DIR/$seg.sup.start"
+  # THE SUPERVISOR JOINS THE LEASE'S HOLDERS BEFORE THIS ACT RETURNS, because
+  # this act's own pid stops counting the moment it does, and a lease with no
+  # live holder is stale. The act returns once the supervisor is a holder or the
+  # hold budget is spent — usually within seconds, tens of seconds when the
+  # table lock is busy. Not fatal: the supervisor holds itself before it
+  # launches anything, and a supervisor already gone is refused as a holder —
+  # both are logged and nothing else.
+  if [ "$routed" = "1" ] && [ -n "$GATE_ROUTE_NONCE" ]; then
+    rrc=0
+    gate_act_sup_hold "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" "$sup" || rrc=$?
+    [ "$rrc" = "0" ] || log "감독자 임대 보유 rc=$rrc — $seg#$attempt ($GATE_ROUTE_LINEAGE)"
+  fi
   # A COURTESY WAIT FOR `<seg>.pid`, NOT A GATE. The supervisor writes the pid
   # record within milliseconds of consuming the token; giving it up to five
   # seconds makes the snapshot taken right after this act deterministic (the
@@ -70555,9 +70591,11 @@ gate_verb_supervise_stage() {
   # whose `/bin/sh` is dash the wrapper died at its second line.
   #
   # ROUTING ON: THIS PROCESS HOLDS THE LEASE BEFORE IT LAUNCHES ANYTHING. The
-  # dispatch act that took the grant has returned, so without this hold a stage
-  # could run on a lease whose holders are all dead. It is a securing step, not
-  # one try: already a holder (the act's hold took) is enough, and a hold that
+  # dispatch act that took the grant may still be trying its own hold for this
+  # process, or may already have returned, and once it has, a stage launched
+  # without this hold could run on a lease whose holders are all dead. It is a
+  # securing step, not one try: already a holder (the act's hold took) is
+  # enough, and a hold that
   # found the table lock busy reads and tries again inside twice the hold
   # budget. A stale lease is not revived (rc 5), and no stage is launched on any
   # answer but 0 — a busy lock or a lost lease ends with a cause row the shift

@@ -179,7 +179,7 @@ gate.sh act --manifest <매니페스트> --kind skill --target <alias> --segment
 
 **The audit stage is the one caller whose `--segment -` acts do not take that fallback.** They run in a linked worktree of its own that the gate makes at the audit's dispatch and resolves for every act the audit stage issues — 「Dispatching the audit stage」 says how; the router creates no worktree for it and writes no row naming one.
 
-**Issue that call in the foreground. It returns within seconds.** The gate starts the stage under a supervisor whose process lineage is cut from yours before the call returns, and that supervisor — not your session — waits on the stage and writes its `stage-result` row. So the dispatch's exit status says whether the LAUNCH succeeded, never how the stage ended, and nothing you do afterwards can kill the stage: ending your turn, reaching the cap, taking exit 5 or crashing all leave it running and recording.
+**Issue that call in the foreground. It usually returns within seconds, and within tens of seconds when the lease table lock is busy** — the act returns once the supervisor holds the lease or the hold budget runs out. The gate starts the stage under a supervisor whose process lineage is cut from yours before the call returns, and that supervisor — not your session — waits on the stage and writes its `stage-result` row. So the dispatch's exit status says whether the LAUNCH succeeded, never how the stage ended, and nothing you do afterwards can kill the stage: ending your turn, reaching the cap, taking exit 5 or crashing all leave it running and recording.
 
 No instruction governs a stage's survival, and therefore no instruction can end it.
 

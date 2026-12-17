@@ -2923,6 +2923,7 @@ route__lock_wait_s() {
 }
 route_lease_hold_wait_s() {
   # 감독자의 자기 보유가 넘기는 예산. 감독자의 보유 총예산은 이 값의 두 배다.
+  # 파견 act 가 감독자를 보유자로 세우려 다시 시도하는 총예산으로도 쓰인다.
   route__lease_budget "$ROUTE_LEASE_HOLD_WAIT_S" "${CC_ROUTE_LEASE_HOLD_WAIT_TEST_SECONDS:-}"
 }
 
