@@ -2136,8 +2136,11 @@ tt_make_end() {
 }
 
 # Whether the outputs $1 and $2 close alike, with $3.x and $3.y left holding what
-# each run said itself: the last line of either stands in both as many times,
-# unless it is a failure line, which tt_same_failure compares itself. Two runs
+# each run said itself: the last line of either stands in both as many times.
+# The one exception is a failure line closing the tested tree's output $1, which
+# tt_same_failure compares itself; it looks only for failure lines the base
+# lacks, so a failure line closing the base's output is counted here, and a run
+# that stopped before the base's last failure does not close alike. Two runs
 # that said nothing close alike; one that did and one that did not do not.
 tt_same_last() {
   local f last
@@ -2148,7 +2151,7 @@ tt_same_last() {
     last=$(tail -n 1 "$f")
     [ -n "$last" ] || return 1
     printf '%s\n' "$last" > "$3.z"
-    tt_fail_lines "$3.z" > /dev/null && continue
+    if [ "$f" = "$3.x" ] && tt_fail_lines "$3.z" > /dev/null; then continue; fi
     [ "$(LC_ALL=C grep -acFx -e "$last" "$3.x")" = "$(LC_ALL=C grep -acFx -e "$last" "$3.y")" ] || return 1
   done
   return 0
@@ -3532,6 +3535,9 @@ EOF
   f50_end "끝 줄이 mktemp 가 지은 이름만 다르면 같은 실패다" 같음 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/d.abcdef/o.Zx9kLm (보기)\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/d.123456/o.aB3dEf (보기)\n'
   f50_end "끝 줄의 경로가 다르면 같은 실패가 아니다" 다름 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/x.Zx9kLm\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/o.aB3dEf\n'
   f50_end "끝 줄이 틀 없는 mktemp 의 이름만 다르면 같은 실패다" 같음 'FAIL: a\n남김 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/tmp.Zx9kLmQw3R\n' 'FAIL: a\n남김 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/tmp.aB3dEf7hJk\n'
+  f50_end "베이스의 마지막 FAIL 줄 앞에서 멈추면 같은 실패가 아니다" 다름 'FAIL: a\n' 'FAIL: a\nFAIL: b\n'
+  f50_end "되풀이되는 FAIL 줄의 일부에서 멈추면 같은 실패가 아니다" 다름 'FAIL: a — 1.sh\n' 'FAIL: a — 1.sh\nFAIL: a — 2.sh\n'
+  f50_end "끝의 FAIL 줄이 같은 수로 있으면 같은 실패다" 같음 'FAIL: b\nFAIL: a\n' 'FAIL: a\nFAIL: b\n'
   # A `run/...` goal's output as make prints it: the recipe, what the suite said
   # ($3 here, $4 on the base), the wrapper's closing line and make's error.
   f50_run() {  # <label> <want> <tested tree's lines> <base's lines>
