@@ -739,6 +739,13 @@ want_scan=$(shasum -a 256 "$T/rp.scan" | awk '{print $1}')
 기계 검사 sha256=${want_scan}" ] && pass "runtime-repin: 조각 모드는 runtime 줄을 뺀 묶음과 scan 파일의 sha256 두 줄" || fail "runtime-repin 조각 = ${got}"
 printf '%s\n' '/* runtime repin */' > "$RTJS"
 [ "$(rp "$DOC" --scan "$T/rp.scan")" = "$got" ] && pass "runtime-repin: support.js 만 바꾸면 두 조각은 그대로" || fail "runtime-repin 조각이 런타임을 따라 움직였다"
+printf '%s' "$(cat "$T/rp.scan")" > "$T/rp.scan.nonl"
+if cmp -s "$T/rp.scan" "$T/rp.scan.nonl"; then
+  fail "runtime-repin: 마지막 줄바꿈을 뺀 사본이 원본과 같은 바이트다 (아래가 공허하다)"
+else
+  [ "$(rp "$DOC" --scan "$T/rp.scan.nonl")" = "$got" ] && pass "runtime-repin: 마지막 줄바꿈만 빠진 scan 사본은 원본과 같은 두 조각" || fail "runtime-repin 줄바꿈 없는 사본 = $(rp "$DOC" --scan "$T/rp.scan.nonl")"
+fi
+rm -f "$T/rp.scan.nonl"
 printf '%s\n' '/* runtime */' > "$RTJS"
 RPS=$(rp_piece '화면 묶음 sha256'); RPC=$(rp_piece '기계 검사 sha256')
 RPD=$(bash "$CHECK" drift "$DOC" | sed 's/^어긋남 //')
@@ -827,6 +834,29 @@ cmp -s "$T/ar.o0.tail" "$T/ar.base" \
   && pass "approval-rescan: 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan 4줄부터가 scan 출력과 다르다"
 [ "$(sed -n 3p "$T/ar.o0")" = "기계 검사 sha256=$(shasum -a 256 "$T/ar.base" | awk '{print $1}')" ] \
   && pass "approval-rescan: 3줄은 검사 출력 바이트의 sha256" || fail "approval-rescan 3줄 = $(sed -n 3p "$T/ar.o0")"
+
+# The record's piece is measured by `runtime-repin` from a copy a stage wrote.
+# A copy that lost its final newline, or gained one more, still approves; a
+# copy carrying one more line (a gate line copied in) asks again.
+printf '%s' "$(cat "$T/ar.base")" > "$T/ar.copy1"
+{ cat "$T/ar.base"; echo; } > "$T/ar.copy2"
+{ cat "$T/ar.base"; echo '[gate-digest] H=x actor=A#1'; } > "$T/ar.copy3"
+for c in copy1:0 copy2:0 copy3:1; do
+  cf="$T/ar.${c%%:*}"; want_rc=${c#*:}
+  if cmp -s "$cf" "$T/ar.base"; then
+    fail "approval-rescan: ${c%%:*} 가 원본과 같은 바이트다 (공허하다)"; continue
+  fi
+  piece=$(XDG_STATE_HOME="$T/xdg" bash "$CHECK" runtime-repin "$DOC" --scan "$cf" | sed -nE 's/^기계 검사 sha256=//p')
+  ar_record "$piece" "$T/ar.crec"
+  rc=$(ar_out "$T/ar.oc" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.crec")
+  if [ "$want_rc" = 0 ]; then
+    [ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.oc")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+      && pass "approval-rescan: 끝 줄바꿈만 다른 사본(${c%%:*})으로 잰 기록 조각은 승인 가능" || fail "approval-rescan ${c%%:*} = ${rc} $(cat "$T/ar.oc" "$T/ar.oc.err")"
+  else
+    [ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.oc")" = "다시 묻기 — 기계 검사 결과가 다르다" ] \
+      && pass "approval-rescan: 게이트 줄이 섞인 사본으로 잰 기록 조각은 다시 묻기" || fail "approval-rescan ${c%%:*} = ${rc} $(cat "$T/ar.oc" "$T/ar.oc.err")"
+  fi
+done
 
 # 1 — another run appended a markup line the screen never meets.
 { cat "$T/ar.L0"; printf '%s\n' 'other-run | 마크업 | 다른 런이 더한 꼴 | qqq-absent-token'; } > "$T/ar.L1"

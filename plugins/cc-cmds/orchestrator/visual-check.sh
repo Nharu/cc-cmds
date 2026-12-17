@@ -247,7 +247,9 @@
 #       `화면 묶음 sha256=<hex>` (the `bundle --lines` text without its
 #       `runtime ` line, so it moves with a screen file or `tokens.css` and not
 #       with the runtime) and `기계 검사 sha256=<hex>` (the --scan file, the
-#       `scan` output, byte for byte), and exit 0. With --record, decide
+#       `scan` output, byte for byte except that its trailing newlines are
+#       folded to one, as `approval-rescan` measures), and exit 0. With
+#       --record, decide
 #       whether an approval answer whose only difference is the runtime may go
 #       on without asking again: the record's `**관측 상세**` must carry the
 #       two pieces with the values measured now, and the piece
@@ -264,7 +266,9 @@
 #       a temporary directory, run `scan` on the screens with that copy and the
 #       given --lifts/--tokens, and print the verdict line, then
 #       `금지 목록 sha256=<hex>` (the copy), `기계 검사 sha256=<hex>` (the scan
-#       output bytes), then the scan output as it is. The verdict is the first
+#       output bytes, measured by the rule `runtime-repin` uses, so a stage's
+#       copy of them that differs only in its trailing newlines gives the same
+#       piece), then the scan output as it is. The verdict is the first
 #       that holds: `다시 묻기 — 기록에 기계 검사 조각 없음` (the record's
 #       `**관측 상세**` has no `기계 검사 sha256=` piece),
 #       `다시 묻기 — 승인이 받지 않는 발견 <rule id>, …` (an `external-ref`,
@@ -408,6 +412,23 @@ sha256_stdin() {
     shasum -a 256 | awk '{print $1}'
   else
     sha256sum | awk '{print $1}'
+  fi
+}
+
+# scan_sha <scan output file> — the `기계 검사 sha256` value: the sha256 of the
+# file with its trailing newlines folded to exactly one (an empty file stays
+# empty). `scan` output always ends in exactly one newline, so for the output
+# itself this is the sha256 of its bytes; a copy a stage wrote that lost or
+# gained a final newline measures the same. Every other byte counts. Both
+# `runtime-repin` and `approval-rescan` measure with this, so the record's
+# piece and the re-run scan compare by one rule.
+scan_sha() {
+  local body
+  body=$(cat "$1")
+  if [ -n "$body" ]; then
+    printf '%s\n' "$body" | sha256_stdin
+  else
+    printf '' | sha256_stdin
   fi
 }
 
@@ -2269,7 +2290,7 @@ detail_hex() {
 # answer whose only difference is the runtime may go on without asking again.
 # The screen bundle piece is the sha256 of the `bundle --lines` text without
 # its `runtime ` line, so replacing the runtime leaves it as it was; the scan
-# piece is the sha256 of the --scan file's bytes. With --record, the record's
+# piece is `scan_sha` of the --scan file. With --record, the record's
 # screen bundle piece, scan piece and `설계 문서 어긋남=<n>건 · sha256 <hex>`
 # piece must equal the values measured now, and the `runtime-users` list built
 # the way `런타임 무효 대상=` is built must be `없음`; the first that fails is
@@ -2296,7 +2317,7 @@ cmd_runtime_repin() {
   locate_sidecar "$doc" >/dev/null
   [ -f "$SIDECAR" ] || { echo "visual-check.sh runtime-repin: 사이드카 없음 (${SIDECAR})" >&2; exit 2; }
   screens=$(bundle_text | { grep -v '^runtime ' || true; } | sha256_stdin)
-  scansha=$(sha256_of "$scan")
+  scansha=$(scan_sha "$scan")
   if [ -z "$rec" ]; then
     echo "화면 묶음 sha256=${screens}"
     echo "기계 검사 sha256=${scansha}"
@@ -2352,7 +2373,7 @@ EOF
 # byte-equal to a run on the host path. The verdict is the first that holds:
 # the record carries no `기계 검사 sha256=` piece; the scan holds a finding of a
 # rule the approval never takes (`external-ref`, `token-block`,
-# `token-undefined`); the scan output's sha256 differs from the piece; else the
+# `token-undefined`); the scan output's `scan_sha` differs from the piece; else the
 # result is the one the person answered. Prints the verdict, then
 # `금지 목록 sha256=<hex>`, then `기계 검사 sha256=<hex>`, then the scan output
 # byte for byte. Exit 0 approvable, 1 ask again, 2 not runnable (no standard
@@ -2386,7 +2407,7 @@ cmd_approval_rescan() {
   if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then
     echo "visual-check.sh approval-rescan: scan 실패 — $(sed -n '1p' "$WORK/scan.err")" >&2; exit 2
   fi
-  scansha=$(sha256_of "$WORK/scan")
+  scansha=$(scan_sha "$WORK/scan")
 
   detail=$(record_detail "$rec")
   want=$(detail_hex "$detail" '기계 검사 sha256')
