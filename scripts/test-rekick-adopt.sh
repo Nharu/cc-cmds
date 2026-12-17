@@ -448,8 +448,8 @@ fx_row '종료 절' "id=C1" "상태=충족" "근거=픽스처"
 OUT=$(rk_as "s-$NF13" detect --arg '다시')
 check "13 완료 런: 열린 PR 기록이 없으면 판정은 완료다" "$(col "$OUT" 판정)" "완료"
 check "13 완료 런: 완료 고지는 고정 두 줄과 사유 줄 하나다" "$(cnt "$OUT" 고지)" "3"
-check "13 완료 런: 사유 줄은 PR기록없음 과 새 킥오프 입양을 든다" \
-  "$(printf '%s\n' "$OUT" | grep -c -x -F "고지${TAB}이전 런의 머지되지 않은 작업(I1 PR 41)은 이어받지 않습니다(PR기록없음) — 이어받으려면 의도를 적어 새 킥오프에서 입양하세요")" "1"
+check "13 완료 런: 사유 줄은 PR기록없음 과 할 일(PR 을 리뷰해 머지하거나 닫고 새 킥오프로 다시 하기)을 든다" \
+  "$(printf '%s\n' "$OUT" | grep -c -x -F "고지${TAB}이전 런의 머지되지 않은 작업(I1 PR 41)은 이어받지 않습니다(PR기록없음) — 그 PR 을 직접 리뷰해 머지하거나, PR 을 닫고 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요")" "1"
 check "13 완료 런: 사유 줄은 두 고정 줄 사이에 있다" \
   "$(printf '%s\n' "$OUT" | awk -F'\t' '$1 == "고지" { n++; if (index($2, "PR기록없음")) print n }')" "2"
 # verify-subset: a draft of the done source that takes over nothing is refused,
