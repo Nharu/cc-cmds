@@ -261,13 +261,39 @@ pin_version_gt() {
   [ "$((10#$a3))" -gt "$((10#$b3))" ]
 }
 
+pin_origin_url() {
+  # pin_origin_url <top> — the URL `origin` resolves to in <top>, or `-` when
+  # <top> is empty, git is missing, or there is no `origin` remote (git then
+  # echoes the name back).
+  local top="$1" u
+  [ -n "$top" ] && command -v git >/dev/null 2>&1 || { printf -- '-'; return 0; }
+  u=$(cd "$top" 2>/dev/null && git --no-optional-locks ls-remote --get-url origin 2>/dev/null) || u=""
+  case "$u" in ''|origin|*'
+'*) printf -- '-' ;; *) printf '%s' "$u" ;; esac
+}
+
+pin__origin_same() {
+  # pin__origin_same <top> <url> — rc 0 when <top>'s `origin` still resolves to
+  # <url> and <url> itself resolves to <url> (no `insteadOf` rule redirects a
+  # fetch of it elsewhere). Sets PIN_REL_DETAIL on a mismatch.
+  local top="$1" url="$2" now lit
+  now=$(pin_origin_url "$top")
+  lit=$(cd "$top" 2>/dev/null && git --no-optional-locks ls-remote --get-url "$url" 2>/dev/null) || lit=""
+  if [ "$now" != "$url" ]; then PIN_REL_DETAIL="origin 이 다른 곳을 가리킴"; return 1; fi
+  if [ "$lit" != "$url" ]; then PIN_REL_DETAIL="고정한 URL 이 다른 곳으로 바뀌어 읽힘"; return 1; fi
+  return 0
+}
+
 pin_release_find() {
   # pin_release_find <run-dir> — the newest release of this run's source, read
   # from its remote base branch. Results in globals, because the caller needs
   # several of them:
   #
-  #   PIN_REL_STATE    `있음`, `fetch 실패` or `없음` (no source, no base, or no
-  #                    release commit on the remote branch)
+  #   PIN_REL_STATE    `있음`, `fetch 실패`, `출처 바뀜` (the source's `origin`
+  #                    no longer resolves to the URL the pin recorded; nothing
+  #                    is fetched) or `없음` (no source, no base, no recorded
+  #                    origin URL, or no release commit on the remote branch)
+  #   PIN_REL_DETAIL   what differed, for `출처 바뀜`
   #   PIN_REL_TOP      the source repository's top level
   #   PIN_REL_COMMIT   the release commit
   #   PIN_REL_TREE     that commit's plugin subtree
@@ -277,21 +303,39 @@ pin_release_find() {
   # has taken yet; the last commit on the first-parent line that touched
   # `plugin.json` is the one whose version number names its code. Only the
   # remote-tracking ref is moved — the person's checkout is not touched.
-  local rd="$1" src b top prefix pj
-  PIN_REL_STATE='없음'; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
+  #
+  # THE PINNED ORIGIN ONLY. The fetch names the URL the pin recorded, never the
+  # remote's name, and `origin` is checked against that URL before and after
+  # it: a remote re-pointed at another repository is refused rather than
+  # followed. The tip is read once, right after the second check, and every
+  # later read uses that commit, not the ref.
+  local rd="$1" src b top prefix pj url tip
+  PIN_REL_STATE='없음'; PIN_REL_DETAIL=''; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
   src=$(pin_read "$rd" 'source')
   b=$(pin_read "$rd" 'base-branch')
+  url=$(pin_read "$rd" 'origin-url')
   [ -n "$src" ] && [ -n "$b" ] && [ "$b" != '-' ] || return 0
+  [ -n "$url" ] && [ "$url" != '-' ] || return 0
   command -v git >/dev/null 2>&1 || return 0
   top=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-toplevel 2>/dev/null) || top=""
   [ -n "$top" ] || return 0
   prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
-  if ! pin__fetch_bounded "$top" "$b"; then
+  if ! pin__origin_same "$top" "$url"; then
+    PIN_REL_STATE='출처 바뀜'
+    return 0
+  fi
+  if ! pin__fetch_bounded "$top" "$b" "$url"; then
     PIN_REL_STATE='fetch 실패'
     return 0
   fi
+  tip=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "refs/remotes/origin/$b^{commit}" 2>/dev/null) || tip=""
+  if ! pin__origin_same "$top" "$url"; then
+    PIN_REL_STATE='출처 바뀜'
+    return 0
+  fi
+  [ -n "$tip" ] || return 0
   pj="${prefix}.claude-plugin/plugin.json"
-  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks log --first-parent -1 --format=%H "refs/remotes/origin/$b" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
+  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks log --first-parent -1 --format=%H "$tip" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
   [ -n "$PIN_REL_COMMIT" ] || return 0
   if [ -n "$prefix" ]; then
     PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
@@ -614,9 +658,11 @@ pin__copy_index_names() {
 }
 
 pin__fetch_bounded() {
-  # pin__fetch_bounded <top> <branch> — fetch one branch of `origin` into its
-  # remote-tracking ref, killed after 20 seconds. rc 0 only when the fetch itself
-  # succeeded in time.
+  # pin__fetch_bounded <top> <branch> [<from>] — fetch one branch of `origin`
+  # into its remote-tracking ref, killed after 20 seconds. rc 0 only when the
+  # fetch itself succeeded in time. <from> names where the branch comes from
+  # (a URL); it defaults to the remote `origin`, whose configured URL is then
+  # read at fetch time.
   #
   # A SHELL WATCHDOG, NOT `timeout(1)`: stock macOS does not ship it. The fetch
   # runs in the background as an `exec`ed subshell, so `$!` is git's own pid; the
@@ -624,9 +670,9 @@ pin__fetch_bounded() {
   # helper or ssh a hanging remote is stuck in) and to git. A fetch that ends
   # first has its watchdog taken down with the watchdog's own sleep, so no
   # sleeper outlives the call.
-  local top="$1" b="$2" fpid wpid rc limit=20
+  local top="$1" b="$2" from="${3:-origin}" fpid wpid rc limit=20
   ( cd "$top" 2>/dev/null || exit 1
-    GIT_TERMINAL_PROMPT=0 exec git fetch --quiet --no-tags origin "+refs/heads/$b:refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1 &
+    GIT_TERMINAL_PROMPT=0 exec git fetch --quiet --no-tags "$from" "+refs/heads/$b:refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1 &
   fpid=$!
   ( s=""
     trap 'if [ -n "$s" ]; then kill "$s" 2>/dev/null; fi; exit 0' TERM
@@ -815,7 +861,7 @@ pin_take() {
   local rd="$1" src="$2" targets="${3:-}"
   local tmpdir="$rd/plugin.$$" tmppin="$rd/plugin-pin.$$" dst
   local method commit tree dirty digest ver onorigin top prefix ref waited
-  local dirtyn irenamed iunmatched inames follow
+  local dirtyn irenamed iunmatched inames follow ourl
   dst="$tmpdir/cc-cmds"
 
   mkdir -p "$rd" || return 1
@@ -827,6 +873,10 @@ pin_take() {
   if command -v git >/dev/null 2>&1; then
     top=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-toplevel 2>/dev/null) || top=""
   fi
+  # THE ORIGIN THE RUN WAS PINNED AGAINST. A later re-pin fetches releases from
+  # this URL and from no other, so a remote renamed or re-pointed mid-run cannot
+  # hand the run code from a source nobody pinned. `-` when there is no origin.
+  ourl=$(pin_origin_url "$top")
   pin_sync "$src" "$targets"
   if [ -n "$top" ] && [ "$PIN_SYNC_REMOTE" = 1 ]; then
     # THE REMOTE TIP TREE, TAKEN WITHOUT TOUCHING THE CHECKOUT. The checkout could
@@ -938,6 +988,7 @@ pin_take() {
     printf 'index-unmatched\t%s\n' "$iunmatched"
     printf 'follow\t%s\n' "${follow%%	*}"
     printf 'follow-reason\t%s\n' "${follow#*	}"
+    printf 'origin-url\t%s\n' "$ourl"
   } > "$tmppin" || { rm -rf "$tmpdir" "$tmppin"; return 1; }
 
   # THE PUBLICATION. A single `link(2)` — the same idiom `gate_end_run` uses to

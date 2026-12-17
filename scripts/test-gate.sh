@@ -54193,7 +54193,7 @@ check "56: 프레임 종류 — id 를 담은 줄이 없으면 none 이다" "$(b
 
 # ---------------------------------------------------------------------------
 # 57. 판본 고정 — 새 런은 사본으로 hop 한다
-# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다 ---
+# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다, 57M: 고정은 소스의 origin URL 을 적는다, 57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다, 57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다, 57M: 옮길 자리에 이미 무언가 있으면 그 안으로 옮기지 않고 물러난다, 57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다, 57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다, 57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다, 57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다 ---
 #
 # 고정은 프리앰블의 씨앗 `CC_GATE_PIN_DISABLE=1` 로 이 스위트 전체에서 꺼져 있고,
 # 이 절만 그것을 벗긴다. 그래서 여기의 게이트 호출은 전부 자기 헬퍼를 지나며,
@@ -54782,8 +54782,163 @@ check "57A: accept-view 의 몸 줄이 정렬되어 있다" \
   "$(printf '%s\n' "$p57a_out" | sed '1d' | LC_ALL=C sort -c 2>/dev/null && printf yes || printf no)" "yes"
 check "57A: accept-view 는 원장을 바꾸지 않는다" "$(shasum -a 256 < "$P57_LEDGER")" "$p57a_bytes"
 check "57A: accept-view 는 런 디렉터리를 바꾸지 않는다" "$( cd "$P57_RD" && find . | LC_ALL=C sort )" "$p57a_ls"
-check "57A: 이동을 시도하지 않은 런에는 세대 기록이 없다" \
-  "$( [ -e "$P57_RD/plugin-generation" ] && printf 있음 || printf 없음 )" "없음"
+
+# (18) 버전 이동 종단 — 릴리스 탐색, 수용, 발행, 착지, 되돌림 ---------------------------------
+# 픽스처 원격(bare)과 그것을 origin 으로 둔 메인 체크아웃, 릴리스를 올리는 두 번째 클론을
+# 만든다. 런은 이 절의 픽스처로 열고, 고정 기록을 그 메인 체크아웃에서 릴리스를 따라가는
+# 고정으로 고쳐 쓴다. 이동 준비(`gate_repin_try`)는 런 사본의 게이트를 소싱한 새 bash 에서
+# 부르고, 그 셸의 `gate_pin_hop` 은 옮겨 탈 경로를 찍고 끝나는 대역이다 — 실제 옮겨 타기와
+# 착지는 뒤이은 게이트 호출이 한다. 셸마다 새 프로세스라, 한 셸이 `repin.live` 에 남긴
+# 주인은 다음 셸에서 죽은 프로세스다.
+p57_fixture R57M
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 런이 열렸다" "$rc" "0"
+P57M=$(mktemp -d "$WORK/pin57m.XXXXXX"); P57M=$(cd "$P57M" && pwd -P)
+P57M_O="$P57M/origin.git"; P57M_M="$P57M/main"; P57M_P="$P57M/pub"; P57M_X="$P57M/other.git"
+P57M_G1="$P57_RD/plugin/cc-cmds/orchestrator/gate.sh"
+P57M_G2="$P57_RD/plugin.g2/cc-cmds/orchestrator/gate.sh"
+p57m_g() {  # p57m_g <dir> <git 인자…> — 사용자 설정의 서명·훅에 기대지 않는 git
+  local d="$1"; shift
+  ( cd "$d" && GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+      GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+      git -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@" ) >/dev/null 2>&1
+}
+p57m_bump() {  # p57m_bump <버전> — 두 번째 클론에서 plugin.json 의 버전을 올려 원격에 올린다
+  local pj="$P57M_P/plugins/cc-cmds/.claude-plugin/plugin.json"
+  sed "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$1\"/" "$pj" > "$pj.new" && mv "$pj.new" "$pj"
+  p57m_g "$P57M_P" commit -qam "release $1"
+  p57m_g "$P57M_P" push -q origin master
+}
+p57m_pinset() {  # p57m_pinset <키> <값> — 고정 기록의 한 키를 바꾸거나 더한다
+  awk -F'\t' -v k="$1" -v v="$2" 'BEGIN { OFS = "\t" } $1 == k { print k, v; f = 1; next } { print } END { if (!f) print k, v }' \
+    "$P57_RD/plugin-pin" > "$P57M/pin.new" && mv "$P57M/pin.new" "$P57_RD/plugin-pin"
+}
+p57m_src() {  # p57m_src <gate.sh> <셸 코드> — 그 게이트를 소싱한 새 bash 에서 셸 코드를 돈다
+  ( cd "$WT" || exit 1
+    unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID CC_GATE_PIN_SYNC_DISABLE
+    export XDG_STATE_HOME="$P57_STATE"
+    bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; unset CC_GATE_SOURCE_ONLY; MANIFEST=$2
+      check_manifest >/dev/null 2>&1; derive_paths_from_manifest; rundir_of_run_id_into RUN_DIR "$RUN_ID"
+      gate_pin_hop() { printf "HOP %s\n" "$1"; exit 0; }
+      eval "$3"' _ "$1" "$P57_MAN" "$2" 2>/dev/null )
+}
+p57m_try() {  # p57m_try <gate.sh> [앞 셸 코드] — 이동 준비 한 번. 대역이 찍은 줄과 기억한 보류를 낸다
+  p57m_src "$1" "${2:-}
+    gate_repin_try \"\$RUN_DIR\" act router-shift
+    printf 'HOLD %s\n' \"\${GATE_REPIN_HOLD_REASON:--}\""
+}
+p57m_state() {  # p57m_state <키> — repin.state 의 값
+  awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$P57_RD/repin.state" 2>/dev/null
+}
+p57m_gen() {  # p57m_gen <키> — plugin-generation 의 값
+  awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$P57_RD/plugin-generation" 2>/dev/null
+}
+p57m_hops() { printf '%s\n' "$1" | grep -c '^HOP ' || true; }
+p57m_copies() { ls -d "$P57_RD"/plugin.g* 2>/dev/null | grep -c . || true; }
+
+git init -q --bare "$P57M_O" >/dev/null 2>&1
+p57m_g "$P57M_O" symbolic-ref HEAD refs/heads/master
+git clone -q "$P57M_O" "$P57M_M" >/dev/null 2>&1
+p57m_g "$P57M_M" symbolic-ref HEAD refs/heads/master
+mkdir -p "$P57M_M/plugins"
+cp -R "$P57_RD/plugin/cc-cmds" "$P57M_M/plugins/cc-cmds"
+p57m_g "$P57M_M" add -A -f .
+p57m_g "$P57M_M" commit -qm C1
+p57m_g "$P57M_M" push -q origin master
+P57M_C1=$(cd "$P57M_M" && git rev-parse HEAD 2>/dev/null)
+git clone -q "$P57M_O" "$P57M_P" >/dev/null 2>&1
+p57m_bump 99.0.0
+git clone -q --bare "$P57M_O" "$P57M_X" >/dev/null 2>&1
+check "57M: 픽스처 — 원격에 메인 체크아웃보다 앞선 릴리스가 있다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$P57M_C1" ] && [ "$(cd "$P57M_O" && git rev-parse master 2>/dev/null)" != "$P57M_C1" ] \
+      && [ -f "$P57M_M/plugins/cc-cmds/orchestrator/gate.sh" ] && printf yes || printf no )" "yes"
+p57m_pinset source "$P57M_M/plugins/cc-cmds"
+p57m_pinset base-branch master
+p57m_pinset follow 릴리스
+p57m_pinset commit "$P57M_C1"
+p57m_pinset origin-url "$P57M_O"
+
+p57_take "$P57ROOT/take-url" "$P57M_M/plugins/cc-cmds"
+check "57M: 고정은 소스의 origin URL 을 적는다" "$(p57_pin "$P57ROOT/take-url" origin-url)" "$P57M_O"
+check "57M: origin 이 없는 소스의 고정은 origin URL 을 - 로 적는다" "$(p57_pin "$P57T1" origin-url)" "-"
+
+# origin 이 고정 때와 다른 곳을 가리키면 아무것도 가져오지 않는다 — 원격 추적 ref 가 그대로다.
+p57m_g "$P57M_M" remote set-url origin "$P57M_X"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다" \
+  "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "출처 바뀜|0|0|$P57M_C1"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+p57m_g "$P57M_M" config "url.$P57M_X.insteadOf" "$P57M_O"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 고정한 URL 이 insteadOf 로 다른 곳으로 읽혀도 가져오지 않는다" \
+  "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "출처 바뀜|0|0|$P57M_C1"
+p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
+
+check "57M: 원격의 새 릴리스가 보인다" \
+  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 릴리스를 따라가는 런도 경계가 아닌 호출로는 옮기지 않는다" \
+  "$rc|$( [ -e "$P57_RD/plugin-generation" ] && printf 기록 || printf 없음 )|$(p57m_copies)" "0|없음|0"
+
+# 두 사본의 판독 사이에 원장이 움직이면(여기서는 후보를 읽는 동안 답 없는 중단 기록이 생긴다)
+# 후보의 결함으로 보류하지 않는다. 다음 경계는 같은 릴리스를 다시 본다.
+mkdir -p "$P57_RD/halt"
+p57m_o=$(p57m_try "$P57M_G1" '
+  eval "p57m_orig_$(declare -f gate_repin_call)"
+  gate_repin_call() {
+    if [ "$1" != "$GATE_DIR/gate.sh" ] && [ "$4" = accept-view ]; then : > "$RUN_DIR/halt/p57m-moved.md"; fi
+    p57m_orig_gate_repin_call "$@"
+  }')
+check "57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다" \
+  "$(p57m_hops "$p57m_o")|$(printf '%s\n' "$p57m_o" | sed -n 's/^HOLD //p')|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" \
+  "0|-|산 실행|원장 움직임|0"
+rm -f "$P57_RD/halt/p57m-moved.md"
+
+# 옮길 자리에 이미 무언가 있으면 그 안으로 옮기지 않는다.
+: > "$P57_RD/plugin.g2"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 옮길 자리에 이미 무언가 있으면 그 안으로 옮기지 않고 물러난다" \
+  "$(p57m_hops "$p57m_o")|$( [ -f "$P57_RD/plugin.g2" ] && printf 파일 || printf 다름 )|$(p57m_state result)|$( [ -e "$P57_RD/plugin-generation" ] && printf 기록 || printf 없음 )|$( [ -e "$P57_RD/repin.live" ] && printf 남음 || printf 없음 )" \
+  "0|파일|산 실행|없음|없음"
+rm -f "$P57_RD/plugin.g2"
+
+# 준비한 뒤 세대가 바뀌었으면 잠금 안에서 물러난다.
+mkdir -p "$P57M/unpacked/cc-cmds"
+p57m_o=$(p57m_src "$P57M_G1" "gate_repin_publish \"\$RUN_DIR\" 2 '$P57M/unpacked' 99.0.0 7")
+check "57M: 준비할 때의 세대가 잠금 안에서 달라져 있으면 발행하지 않는다" \
+  "$(p57m_hops "$p57m_o")|$( [ -e "$P57M/unpacked" ] && printf 남음 || printf 치움 )|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" \
+  "0|치움|산 실행|세대가 그사이 바뀜|0"
+
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다" \
+  "$(p57_fold "$(printf '%s\n' "$p57m_o" | sed -n 's/^HOP //p')")|$(p57m_gen generation)|$(p57m_gen version)|$( [ -f "$P57M_G2" ] && printf 사본 || printf 없음 )" \
+  "$(p57_fold "$P57_RD/plugin.g2/cc-cmds/orchestrator")|2|99.0.0|사본"
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다" \
+  "$rc|$(cat "$P57_RD/settings-generation" 2>/dev/null)|$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -c -F '결과=이동' || true)" "0|2|1"
+
+# 착지하지 못하는 세대 — 세 번째 hop 이 되돌리고, 착지 실패 행이 쓰이기 전에도 같은 버전을
+# 다시 발행하지 않는다.
+p57m_bump 99.0.1
+p57m_o=$(p57m_try "$P57M_G2")
+check "57M: 다음 릴리스가 세대 3 으로 발행된다" "$(p57m_hops "$p57m_o")|$(p57m_gen generation)|$(p57m_gen version)" "1|3|99.0.1"
+printf '#!/usr/bin/env bash\nexit 7\n' > "$P57_RD/plugin.g3/cc-cmds/orchestrator/gate.sh"
+p57m_o=""
+for p57m_i in 1 2 3; do
+  p57m_o="$p57m_o$(p57m_src "$P57M_G2" 'gate_repin_hop_count "$RUN_DIR"; printf "R%s " "${GATE_REPIN_REVERTED:--}"
+    if [ -n "$GATE_REPIN_REVERTED" ]; then gate_repin_try "$RUN_DIR" act router-shift; fi')"
+done
+check "57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다" \
+  "$p57m_o|$(p57m_gen generation)|$( [ -f "$P57_RD/plugin.g3/landing-failed" ] && printf 표지 || printf 없음 )" "R- R- R1 |2|표지"
+p57m_o=$(p57m_try "$P57M_G2")
+check "57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다" \
+  "$(p57m_hops "$p57m_o")|$( [ -e "$P57_RD/plugin.g4" ] && printf 있음 || printf 없음 )|$(p57m_gen generation)" "0|없음|2"
+p57_gate snapshot --manifest "$P57_MAN"
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 착지 실패 보류는 원장에 한 번 쓰인다" \
+  "$rc|$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -c -F '사유=착지 실패' || true)" "0|1"
 
 # ---------------------------------------------------------------------------
 # 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
@@ -55698,6 +55853,12 @@ check "57g: 현재 세대 사본에 그 스크립트가 없으면 rc 2 다" \
   "$(p57g_loop "$P57G_RD" "$P57G_O1" absent.sh)" "2:"
 # 루프는 이 판정을 매 회전 부르므로, 세대가 같은 평상시 갈래가 프로세스를 띄우면
 # 회전마다 하나씩 쌓인다. 평상시 갈래가 출력도 하위 셸도 쓰지 않는지 본문으로 확인한다.
+# 먼저 세 파일이 그 판정을 부르는지 본다 — 부르지 않는 파일이면 아래 부정 grep 은 늘 0 이다.
+check "57g: 세 루프가 회전 첫머리 판정을 부른다 (아래 부정 grep 이 공허하지 않다)" \
+  "$(for p57g_lf in watch feed checks; do
+       p57g_ln=$(grep -cE '^[[:space:]]*pin_loop_target "\$RUN_DIR" ' "$repo_root/plugins/cc-cmds/orchestrator/$p57g_lf.sh" || true)
+       [ "${p57g_ln:-0}" -ge 1 ] && printf 'yes ' || printf 'no '
+     done)" "yes yes yes "
 check "57g: 루프의 회전 첫머리 판정은 명령 치환 안에서 불리지 않는다" \
   "$(grep -hcE '=\$\(pin_loop_target ' "$repo_root/plugins/cc-cmds/orchestrator/watch.sh" \
       "$repo_root/plugins/cc-cmds/orchestrator/feed.sh" "$repo_root/plugins/cc-cmds/orchestrator/checks.sh" | tr '\n' ' ')" "0 0 0 "

@@ -26201,12 +26201,21 @@ gate_repin_hold_flush() {
 }
 
 gate_repin_version_held() {
-  # gate_repin_version_held <version> — 0 when a hold for that version stands.
-  # The two holds that name a passing condition of this machine (`사본 실패`,
-  # `기준선 어긋남`) do not stand: the next boundary tries again.
-  local r
+  # gate_repin_version_held <run-dir> <version> — 0 when a hold for that version
+  # stands. The two holds that name a passing condition of this machine
+  # (`사본 실패`, `기준선 어긋남`) do not stand: the next boundary tries again.
+  #
+  # A COPY MARKED AS FAILED TO LAND HOLDS ITS VERSION BEFORE ITS ROW EXISTS.
+  # The revert writes the `landing-failed` marker at once, but the `착지 실패`
+  # row only once a later call initialises the run directory; a boundary in
+  # between must not publish the same version again.
+  local m r
+  for m in "$1"/plugin.g*/landing-failed; do
+    [ -f "$m" ] || continue
+    [ "$(pin__kv_get "$m" 'version')" = "$2" ] && return 0
+  done
   for r in '갈라짐' '형식 다름' '불수용' '해석 달라짐' '착지 실패'; do
-    gate_has_row '버전 이동' '결과=보류' "후보 버전=$1" "사유=$r" && return 0
+    gate_has_row '버전 이동' '결과=보류' "후보 버전=$2" "사유=$r" && return 0
   done
   return 1
 }
@@ -26413,21 +26422,31 @@ gate_repin_try() {
   [ "$(pin_read "$rd" 'follow')" = '릴리스' ] || return 0
   [ ! -e "$rd/done" ] || return 0
   gate_end_token >/dev/null 2>&1 && return 0
+  # The hop count just took this run back from a copy that never landed: this
+  # call is the revert, not a boundary at which to try a move again.
+  [ -z "$GATE_REPIN_REVERTED" ] || return 0
   case "$(gate_repin_live_state "$rd")" in 자기|산) return 0 ;; esac
 
-  local cur curv curc ver n k tmpd cand out_c out_n err tdig
+  local cur curv curc ver n k tmpd cand out_c out_c2 out_n err tdig
   cur=$(pin_generation "$rd")
   curv=$(pin_current_read "$rd" 'version')
   curc=$(pin_current_read "$rd" 'commit')
   pin_release_find "$rd"
   case "$PIN_REL_STATE" in
     'fetch 실패') pin_state_write "$rd" 'fetch 실패' '-' '-' || true; return 0 ;;
+    '출처 바뀜')
+      # Not a hold of a version: no candidate was fetched, so there is no
+      # version to name. The state file and the warning carry it; nothing is
+      # written to the ledger, and the next boundary looks again.
+      pin_state_write "$rd" '출처 바뀜' '-' "$PIN_REL_DETAIL" || true
+      warn "새 버전을 찾지 않았습니다 — 고정할 때의 origin 과 지금 origin 이 다릅니다: $PIN_REL_DETAIL"
+      return 0 ;;
     '있음') ;;
     *) return 0 ;;
   esac
   ver="$PIN_REL_VERSION"
   pin_version_gt "$ver" "$curv" || return 0
-  gate_repin_version_held "$ver" && return 0
+  gate_repin_version_held "$rd" "$ver" && return 0
   if [ -n "$curc" ] && ! ( cd "$PIN_REL_TOP" 2>/dev/null \
        && git --no-optional-locks merge-base --is-ancestor "$curc" "$PIN_REL_COMMIT" ) >/dev/null 2>&1; then
     gate_repin_hold "$rd" '갈라짐' "$ver" "$PIN_REL_COMMIT" "지금 커밋 $curc 이 새 릴리스 커밋의 조상이 아닙니다"
@@ -26452,13 +26471,24 @@ gate_repin_try() {
     return 0
   fi
   cand="$tmpd/cc-cmds/orchestrator/gate.sh"
-  out_c="$tmpd/av.cur"; out_n="$tmpd/av.new"; err="$tmpd/av.err"
+  out_c="$tmpd/av.cur"; out_c2="$tmpd/av.cur2"; out_n="$tmpd/av.new"; err="$tmpd/av.err"
+  # THE CURRENT COPY IS ASKED BEFORE AND AFTER THE CANDIDATE. The reading
+  # carries the ledger's row count, hash chain and unanswered halt records,
+  # which a stage, a session or a person can change between two calls. When the
+  # two readings of the current copy differ, the records moved under the
+  # comparison: nothing is held, the state says so, and the next boundary tries
+  # again. A failure of the current copy is no verdict on the candidate either.
   if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c" "$err" accept-view; then
-    gate_repin_hold "$rd" '불수용' "$ver" "$PIN_REL_COMMIT" "지금 사본: $(gate_repin_first_error "$err")"
+    pin_state_write "$rd" '산 실행' "$ver" "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err")" || true
     rm -rf "$tmpd"; return 0
   fi
   k=0
   gate_repin_call "$cand" "$out_n" "$err" accept-view || k=$?
+  if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c2" "$err.2" accept-view \
+     || ! cmp -s "$out_c" "$out_c2"; then
+    pin_state_write "$rd" '산 실행' "$ver" '원장 움직임' || true
+    rm -rf "$tmpd"; return 0
+  fi
   if [ "$(pin__first_line "$out_n")" != 'cc-accept-view v1' ]; then
     gate_repin_hold "$rd" '형식 다름' "$ver" "$PIN_REL_COMMIT" "후보가 받아들임 보기를 내지 않았습니다: $(gate_repin_first_error "$err")"
     rm -rf "$tmpd"; return 0
@@ -26476,14 +26506,21 @@ gate_repin_try() {
     gate_repin_hold "$rd" '불수용' "$ver" "$PIN_REL_COMMIT" "$(gate_repin_first_error "$err")"
     rm -rf "$tmpd"; return 0
   fi
-  rm -f "$out_c" "$out_n" "$err"
-  gate_repin_publish "$rd" "$n" "$tmpd" "$ver"
+  rm -f "$out_c" "$out_c2" "$out_n" "$err" "$err.2"
+  gate_repin_publish "$rd" "$n" "$tmpd" "$ver" "$cur"
 }
 
 gate_repin_publish() {
-  # gate_repin_publish <run-dir> <N> <unpacked dir> <version> — make generation
-  # N current and `exec` into it, or leave everything as it was.
-  local rd="$1" n="$2" tmpd="$3" ver="$4" RUN_DIR="$1" base now m prevg dirty
+  # gate_repin_publish <run-dir> <N> <unpacked dir> <version> <prev generation>
+  # — make generation N current and `exec` into it, or leave everything as it
+  # was.
+  #
+  # EVERYTHING THE PREPARATION READ OUTSIDE THE LOCK IS READ AGAIN INSIDE IT.
+  # Two boundaries can prepare at once; the one that takes the lock second finds
+  # a live mover or a generation past the one it prepared against, and steps
+  # back. A `plugin.g<N>` already in place is never a rename target: `mv` would
+  # put the new copy inside it.
+  local rd="$1" n="$2" tmpd="$3" ver="$4" expg="$5" RUN_DIR="$1" base now m prevg dirty
   local pv pc pt pd dg k kp
   if ! gate_shift_launch_lock; then
     rm -rf "$tmpd"; pin_state_write "$rd" '산 실행' "$ver" '-' || true; return 0
@@ -26495,6 +26532,17 @@ gate_repin_publish() {
      || { [ "$lpid" != "$$" ] && cc_holder_is_live "$lpid" "$lfp"; }; then
     gate_shift_launch_unlock; rm -rf "$tmpd"
     pin_state_write "$rd" '산 실행' "$ver" '-' || true
+    return 0
+  fi
+  case "$(gate_repin_live_state "$rd")" in
+    자기|산)
+      gate_shift_launch_unlock; rm -rf "$tmpd"
+      pin_state_write "$rd" '산 실행' "$ver" '다른 이동 진행 중' || true
+      return 0 ;;
+  esac
+  if [ "$(pin_generation "$rd")" != "$expg" ]; then
+    gate_shift_launch_unlock; rm -rf "$tmpd"
+    pin_state_write "$rd" '산 실행' "$ver" '세대가 그사이 바뀜' || true
     return 0
   fi
   gate_repin_live_write "$rd"
@@ -26526,6 +26574,11 @@ gate_repin_publish() {
     [ -f "$m/landing-failed" ] && continue
     rm -rf "$m"
   done
+  if [ -e "$rd/plugin.g$n" ] || [ -L "$rd/plugin.g$n" ]; then
+    rm -f "$rd/repin.live"; gate_shift_launch_unlock; rm -rf "$tmpd"
+    pin_state_write "$rd" '산 실행' "$ver" "plugin.g$n 이 이미 있습니다" || true
+    return 0
+  fi
   if ! mv "$tmpd" "$rd/plugin.g$n"; then
     rm -f "$rd/repin.live"; gate_shift_launch_unlock; rm -rf "$tmpd"
     gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "plugin.g$n 로 옮기지 못했습니다"
@@ -26798,6 +26851,7 @@ gate_repin_relay_offer() {
   pin_version_gt "$v" "$cur" || return 1
   if [ -f "$RUN_DIR/repin.asked" ] && grep -qxF "$v" "$RUN_DIR/repin.asked" 2>/dev/null; then return 1; fi
   gate_has_row '버전 이동' '결과=보류' "후보 버전=$v" && return 1
+  gate_repin_version_held "$RUN_DIR" "$v" && return 1
   { cat "$RUN_DIR/repin.asked" 2>/dev/null || true; printf '%s\n' "$v"; } > "$RUN_DIR/repin.asked.tmp.$$" \
     && mv -f "$RUN_DIR/repin.asked.tmp.$$" "$RUN_DIR/repin.asked" || { rm -f "$RUN_DIR/repin.asked.tmp.$$"; return 1; }
   gate_relay_hand_back "$(cc_relay_wait_stages "$RUN_DIR")" "$(gate_relay_ci_segments)" \
