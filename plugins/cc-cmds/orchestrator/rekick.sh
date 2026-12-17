@@ -3031,7 +3031,7 @@ rk_cause_records() {
     done <<EOF
 $(rk_continue_settle_records)
 EOF
-    printf '%s' "$out" | awk 'NF && !s[$0]++'
+    awk 'NF && !s[$0]++' <<<"$out"
     return 0
   fi
   for key in $parked; do
@@ -3075,7 +3075,7 @@ EOF
 " ;;
     esac
   done
-  printf '%s' "$out" | awk 'NF && !s[$0]++'
+  awk 'NF && !s[$0]++' <<<"$out"
 }
 
 # rk_record_confirm_field <record> <field> — the backquoted value of the
