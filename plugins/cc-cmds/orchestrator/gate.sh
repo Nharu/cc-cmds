@@ -36626,8 +36626,13 @@ gate_ci_wait_clock() {
 }
 
 gate_ci_wait_capped() {
-  # gate_ci_wait_capped <segment> <head sha> <round> — the wait cap has passed.
-  cc_ci_wait_capped "$(gate_ci_wait_clock "$1" "$2" "$3")"
+  # gate_ci_wait_capped <segment> <head sha> <round> — the wait's deadline has
+  # passed: the absolute cap since the gate's wait clock, or the stall limit
+  # since the last progress, the later of that clock and the ledger's progress
+  # clock (`cc_ci_progress_clock`).
+  local pg
+  pg=$(cc_ci_progress_clock "" "$LEDGER" "$1" "$2" "$3")
+  cc_ci_wait_capped "$(gate_ci_wait_clock "$1" "$2" "$3")" "" "${pg%%$'\t'*}"
 }
 
 gate_ci_ack_failure() {
@@ -36878,18 +36883,28 @@ CI_FIX_CAP=1
 
 gate_ci_verdict_row() {
   # gate_ci_verdict_row <segment> <head sha> <round> — V: the newest `checks` row
-  # of that segment and head whose `재실행 회차` is <round>. A row written before
-  # the field existed is round 0, so a run that began on the older poller keeps
-  # its verdicts.
+  # of that segment and head whose `재실행 회차` is <round>, except that when
+  # that newest row reads `상태=판정 불가` and the newest earlier row of the same
+  # key that is not `판정 불가` reads `통과`, V is that `통과` row. A `통과` of
+  # one head and round does not go back by itself on GitHub, and a person's
+  # rerun leaves a `대기` row, which is not `판정 불가`; a `판정 불가` after
+  # `대기`, `실패` or `미등록` stays V. The relay reads the same rule over its
+  # records (`cc_ci_pick_verdict`). A row written before the round field
+  # existed is round 0, so a run that began on the older poller keeps its
+  # verdicts.
   gate_rows 'checks' | gate_rows_field_eq '세그먼트' "$1" | gate_rows_field_eq 'head sha' "$2" \
     | GATE_CIV_G="$3" awk '
-      { g = 0; n = split($0, f, "|")
+      { g = 0; st = ""; n = split($0, f, "|")
         for (i = 2; i <= n; i++) {
           s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
           if (index(s, "재실행 회차=") == 1) g = substr(s, length("재실행 회차=") + 1)
+          else if (index(s, "상태=") == 1) st = substr(s, length("상태=") + 1)
         }
-        if (g + 0 == ENVIRON["GATE_CIV_G"] + 0) r = $0 }
-      END { if (r != "") print r }'
+        if (g + 0 == ENVIRON["GATE_CIV_G"] + 0) { r = $0; rs = st; if (st != "판정 불가") { q = $0; qs = st } } }
+      END {
+        if (rs == "판정 불가" && qs == "통과") print q
+        else if (r != "") print r
+      }'
 }
 
 gate_ci_fix_after_last_cycle() {
@@ -76406,10 +76421,12 @@ gate_snapshot_ci_keys_json() {
   # checks a person reads at a park, and the round and base evidence the value
   # was decided on. The same ledger reads `gate_ci_next` makes. At
   # `CI 대기 한도` <nx> it also carries the round's `상태` (`관측 없음` when no
-  # verdict came) and its `대기 시계`, which the park's evidence quotes. At
+  # verdict came), its `대기 시계` and its `마지막 진전` (the progress clock's
+  # time, `없음` when the round has no verdict), which the park's evidence
+  # quotes: the two say whether the stall limit or the absolute cap was met. At
   # `CI 수정 중단` it also carries `중단 기록`, the absolute path of the halt
   # record of the CI fix attempt that stopped, which the router's handoff names.
-  local s=$1 nx=${2:-} h rd g v st hr
+  local s=$1 nx=${2:-} h rd g v st hr pg
   h=$(gate_segment_tip "$s" || true)
   rd=$(cc_ci_round "$LEDGER" "$s" "$h")
   g=$(cc_ci_round_get "$rd" g)
@@ -76422,9 +76439,12 @@ gate_snapshot_ci_keys_json() {
     "$(gate_json_escape "$(cc_ci_round_get "$rd" base)")"
   if [ "$nx" = 'CI 대기 한도' ]; then
     st=$(gate_row_field "$v" '상태')
-    printf ', "상태": "%s", "대기 시계": "%s"' \
+    pg=$(cc_ci_progress_clock "" "$LEDGER" "$s" "$h" "${g:-0}")
+    pg=${pg%%$'\t'*}
+    printf ', "상태": "%s", "대기 시계": "%s", "마지막 진전": "%s"' \
       "$(gate_json_escape "${st:-관측 없음}")" \
-      "$(gate_json_escape "$(gate_ci_wait_clock "$s" "$h" "${g:-0}")")"
+      "$(gate_json_escape "$(gate_ci_wait_clock "$s" "$h" "${g:-0}")")" \
+      "$(gate_json_escape "${pg:-없음}")"
   fi
   if [ "$nx" = 'CI 수정 중단' ]; then
     hr=$(gate_ci_fix_attempt "$s" "$h")
@@ -79166,12 +79186,14 @@ gate_relay_ci_time_arms() {
   # gate_relay_ci_time_arms <segment> — the epochs at which a CI wait on the
   # segment wakes by time alone, one per line: a held rerun round's `관측` plus
   # `CC_CI_RERUN_RECHECK_SECONDS`, round 0's `미등록` verdict at its
-  # `관측` plus the grace, and the wait clock plus the cap. Read from the same
-  # inputs `cc_ci_relay_condition` reads (the segment worktree's tip, its round,
-  # the round's newest verdict, `cc_ci_wait_clock`), past ones included; the
+  # `관측` plus the grace, and the wait's deadline (`cc_ci_wait_deadline`, the
+  # stall limit or the absolute cap). Read from the same inputs
+  # `cc_ci_relay_condition` reads (the segment worktree's tip, its round, the
+  # round's verdict V by `cc_ci_pick_verdict`, `cc_ci_wait_clock`,
+  # `cc_ci_progress_clock`), past ones included; the
   # caller drops what has passed. A verdict that wakes the relay at once is a
   # row the observer sees, not a time, so it is not listed.
-  local seg="$1" tab recs last wt h g v ep clk rd
+  local seg="$1" tab recs last wt h g v ep clk rd pg
   [ -n "$seg" ] || return 0
   tab=$(printf '\t')
   recs=$(cc_ci_records "$RUN_DIR" "$LEDGER" "$seg")
@@ -79192,16 +79214,16 @@ gate_relay_ci_time_arms() {
     ep=$(cc_iso_to_epoch "$(cc_ci_round_get "$rd" hobs)")
     [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_RERUN_RECHECK_SECONDS))"
   fi
-  v=$(LC_ALL=C awk -F'\t' -v sha="$h" -v g="$g" \
-    'NF > 0 && $1 == sha && $2 == g { p = $0 } END { printf "%s", p }' <<<"$recs")
+  v=$(cc_ci_pick_verdict "$h" "$g" <<<"$recs")
   if [ -n "$v" ] && [ "$g" = "0" ] && [ "$(cut -f4 <<<"$v")" = "미등록" ]; then
     ep=$(cc_iso_to_epoch "$(cut -f5 <<<"$v")")
     [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_UNREGISTERED_GRACE_SECONDS))"
   fi
   clk=$(cc_ci_wait_clock "$RUN_DIR" "$LEDGER" "$seg" "$h" "$g" "$wt")
   [ -n "$clk" ] || return 0
-  ep=$(cc_iso_to_epoch "${clk%%"$tab"*}")
-  [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_WAIT_CAP_SECONDS))"
+  pg=$(cc_ci_progress_clock "$RUN_DIR" "$LEDGER" "$seg" "$h" "$g")
+  ep=$(cc_ci_wait_deadline "${clk%%"$tab"*}" "${pg%%"$tab"*}")
+  [ -z "$ep" ] || printf '%s\n' "$ep"
   return 0
 }
 
