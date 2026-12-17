@@ -3500,7 +3500,7 @@ EOF
   # --- F50 base-verdict --unrelated ------------------------------------------------
   # The comparison itself, on files.
   printf 'PASS: a\n  FAIL: 하나 — got 12\nx FAIL /v/T//cc-test-tree.Ab12Cd/tree/a.sh:10\n' > "$T/fa"
-  printf 'x FAIL /w/cc-test-tree.zzzzzz/items/7/a.sh:99\n  FAIL: 하나 — got 3\nFAIL: 셋\n' > "$T/fb"
+  printf 'FAIL: 셋\nx FAIL /w/cc-test-tree.zzzzzz/items/7/a.sh:99\n  FAIL: 하나 — got 3\n' > "$T/fb"
   v=$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" && echo 같음)
   check "F50 경로·숫자·자세한 값만 다른 실패 줄은 같다" "$v" "같음"
   v=$(tt_same_failure "$T/fb" "$T/fa" "$T/fc" || echo 다름)
