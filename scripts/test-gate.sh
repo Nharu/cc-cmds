@@ -3135,7 +3135,27 @@ gate() {
 # the stale-router pattern the check exists to refuse, and tests that did so
 # were passing only because the digest could not move.
 HH()  { cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
-HH7() { cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+# open_home <state root> — open run R1 in a state root that does not hold it
+# yet, the way a first call opens a new run; a root that already holds its
+# settings is left alone.
+#
+# The shared ledger carries a `run` row from the main root, so a first call in a
+# second root reads as a run whose directory was taken away: a read opens
+# nothing there, and a write is refused once the shared ledger reads as ended,
+# which depends on the sections in the cut. So the `run` rows step aside for the
+# one opening call and come back with the rows that call wrote after them.
+open_home() {
+  local root="$1" keep="$WORK/open-home.ledger" n orc=0
+  [ ! -d "$root/cc-cmds/run/R1/settings" ] || return 0
+  cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep"
+  { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER"
+  n=$(awk 'END { print NR }' "$FX_LEDGER")
+  ( cd "$WT" && XDG_STATE_HOME="$root" gate_inproc snapshot --manifest "$FX_MANIFEST" ) || orc=$?
+  awk -v n="$n" 'NR > n' "$FX_LEDGER" >> "$keep"
+  cat "$keep" > "$FX_LEDGER"
+  return "$orc"
+}
+HH7() { open_home "$STATE7" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
 # The PROGRESS digest, which is a different value from the snapshot's H and must
 # stay so — B1 watches this one, and seeding B1's state file with H made the
 # boundary compare two unrelated values and reset instead of firing.
@@ -3866,7 +3886,7 @@ pre_base() {
     out=$(cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc "$@" 2>&1); rc=$?
     msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   }
-  HL() { cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+  HL() { open_home "$STATE_LATE" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
   # 14m's state home, for the same reason as `STATE_LATE`: 14l leaves the base
   # home's surface moved, and 14m asserts on a settings tree it can trust. A home
   # of its own rather than `STATE_LATE`, because the sections that use that one
@@ -3878,7 +3898,7 @@ pre_base() {
     out=$(cd "$WT" && XDG_STATE_HOME="$STATE_SEG" gate_inproc "$@" 2>&1); rc=$?
     msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   }
-  HM() { cd "$WT" && XDG_STATE_HOME="$STATE_SEG" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+  HM() { open_home "$STATE_SEG" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_SEG" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
   # seg_wt_row <id> <worktree> [<state>] — a `segment` row for target infra
   # naming that worktree, written through the gate like a router would.
   seg_wt_row() {
@@ -11586,7 +11606,7 @@ fi
 # learn at kickoff and not at 3am. Nothing called it, so nothing ever did.
 # ---------------------------------------------------------------------------
 freshstate="$WORK/state-fresh"
-out=$(cd "$WT" && XDG_STATE_HOME="$freshstate" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>&1 >/dev/null)
+out=$(open_home "$freshstate" 2>&1 >/dev/null)
 case "$out" in
   *"credential"*) ok "런 개시에 자격 상태가 보고된다" ;;
   *) bad "자격 개시 보고" "'"'"'$out'"'"'" ;;
@@ -12692,7 +12712,7 @@ check "14hq: 리포트가 마지막 cycle 행의 것과 다른 carry 는 가드�
 # judgment rather than anything the contract said.
 # ---------------------------------------------------------------------------
 # `STATE7` is set in `pre_base`, in the head.
-H=$(cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H)
+H=$(HH7)
 # Editing a settings file IS moving the surface — that file is one of the four.
 printf '\n' >> "$STATE7/cc-cmds/run/R1/settings/generic.json"
 n_before=$(grep -c '^- `blocked` ' "$FX_LEDGER" 2>/dev/null || true)
@@ -14085,7 +14105,7 @@ graded_as '등급 미상' 'od 도 표에 없다 (의도된 배제)'   -- od -An 
 
 set_exec_wt "$LINKED" >/dev/null 2>&1 || true
 rm -rf "$SETTINGS_DIR"
-( cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" >/dev/null 2>&1 )
+open_home "$XDG_STATE_HOME" >/dev/null 2>&1
 if jq -e --arg d "$LINKED" '.permissions.additionalDirectories | index($d)' \
      "$SETTINGS_DIR/generic.json" >/dev/null 2>&1; then
   ok "실행 워크트리가 스테이지의 읽기 집합에 들어간다"
@@ -14788,7 +14808,7 @@ gateP() {
   out=$(cd "$WT" && XDG_STATE_HOME="$STATE_PRE" gate_inproc "$@" 2>&1); rc=$?
   msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
 }
-HP() { cd "$WT" && XDG_STATE_HOME="$STATE_PRE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+HP() { open_home "$STATE_PRE" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_PRE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
 PRE_WT="$WORK/pre-wt"
 ( cd "$WT" && git worktree add -q -b prebr "$PRE_WT" ) >/dev/null 2>&1
 if [ -d "$PRE_WT" ]; then
@@ -23254,7 +23274,7 @@ done
 # and names the base state's run directory; reassigning it here would hand every
 # later reader of that name this section's directory instead.
 RD_21="$STATE_LATE/cc-cmds/run/R1"
-PL() { cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" --render 2>/dev/null \
+PL() { open_home "$STATE_LATE" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" --render 2>/dev/null \
        | sed -n 's/^진전 해시 : //p' | sed 's/[[:space:]]*$//'; }
 printf '%s\n' "$(PL)" > "$RD_21/progress-digest"
 printf '%s\n' "1" > "$RD_21/progress-repeat"
@@ -54737,6 +54757,235 @@ p57d_out=$( cd "$WT" || exit 1
 check "57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다" \
   "$rc:$(tr '\n' ' ' < "$P57D_LOG" 2>/dev/null)" "0:--manifest $P57_MAN "
 [ "$rc" = 0 ] || printf '%s\n' "$p57d_out" > "$WORK/last-output.txt"
+
+# ---------------------------------------------------------------------------
+# 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
+# --- section: 57r | group: base | covers: gate_main, pin, snapshot | anchors: 57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다, 57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다, 57r: 끝난 런의 exec 는 3 으로 거부된다, 57r: 끝난 런의 act 는 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다, 57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다, 57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다, 57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다, 57r: 디스패치의 쓰기 동사 전수가 이 목록이다 ---
+#
+# 회수기가 런 디렉터리를 치운 뒤의 호출을 잰다. 「치워진 런」은 원장에 `run` 행이 있는데
+# 런 디렉터리에 `settings` 도 `plugin-pin` 도 없는 상태다. 읽기는 아무것도 열지 않고
+# 읽고, 쓰기는 끝난 런이면 거부되며 안 끝난 런이면 런을 다시 연다.
+#
+# 이 절은 픽스처를 자기가 만든다. 고정은 프리앰블의 씨앗으로 꺼져 있으므로 아래 헬퍼
+# `p57r_gate` 가 벗기고, 고정 전 fetch 를 막는 씨앗은 그대로 둔다.
+# ---------------------------------------------------------------------------
+P57R_ROOT=$(mktemp -d "$WORK/reaped57r.XXXXXX")
+
+p57r_fixture() {
+  # p57r_fixture <run-id> — 매니페스트·인가·원장·상태 루트 하나씩.
+  local rid="$1"
+  P57R_MAN="$P57R_ROOT/$rid.plan.md"
+  P57R_LEDGER="$WT/docs/pipeline-run/$rid.md"
+  P57R_STATE="$P57R_ROOT/state-$rid"
+  P57R_RD="$P57R_STATE/cc-cmds/run/$rid"
+  fx_rid_copy R1 "$rid" "$MBAK" "$P57R_MAN"
+  fx_rid_copy R1 "$rid" "$GBAK" "$WT/docs/pipeline-grant/$rid.md"
+  {
+    printf '# 파이프라인 런 보고서 — %s\n\n' "$rid"
+    printf '런 id %s · 치워진 런 픽스처\n' "$rid"
+  } > "$P57R_LEDGER"
+  mkdir -p "$P57R_STATE"
+}
+p57r_gate() {  # p57r_gate <게이트 인자…> — 고정을 켠 호출. `rc`·`msg`·마지막 출력을 남긴다
+  local out
+  out=$( cd "$WT" || exit 1
+         unset CC_GATE_PIN_DISABLE
+         XDG_STATE_HOME="$P57R_STATE" gate_inproc "$@" 2>&1 ); rc=$?
+  msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  printf '%s' "$out" > "$WORK/last-output.txt"
+}
+p57r_h() {  # p57r_h — 고정을 켠 snapshot 의 H
+  ( cd "$WT" || exit 1
+    unset CC_GATE_PIN_DISABLE
+    XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" 2>/dev/null ) | jq -r .H
+}
+p57r_exec() {  # p57r_exec <H> — 읽기 하나를 감싼 exec
+  p57r_gate exec --manifest "$P57R_MAN" --target infra --cutpoint 커밋 --surface 읽기 \
+    --snapshot-digest "$1" --rationale x -- ls
+}
+p57r_sha() { shasum -a 256 "$P57R_LEDGER" | cut -d' ' -f1; }
+p57r_runrows() { { grep -c '^- `run` ' "$P57R_LEDGER" || true; }; }
+p57r_made() {  # 런 디렉터리에 선 것 — 고정 파일·사본·설정 가운데 있는 이름
+  local n out=""
+  for n in plugin-pin plugin settings; do
+    [ ! -e "$P57R_RD/$n" ] || out="$out$n "
+  done
+  printf '%s' "${out:-없음}"
+}
+p57r_base_rows() { { grep -c '^- `인벤토리 기준선` ' "$P57R_LEDGER" || true; }; }
+p57r_unlocked() {  # 계측 회차 잠금과 정지 보고 잠금이 모두 없다
+  [ ! -d "$P57R_STATE/cc-cmds/.metrics.lock" ] && [ ! -d "$P57R_STATE/cc-cmds/.halt.lock" ]
+}
+p57r_reap() {
+  # 런 디렉터리를 치우고 그때의 원장을 기준으로 남긴다. 앞선 호출이 띄운 분리 회차도
+  # 런 디렉터리에 들어오므로, 끝나기 전에 치우면 그 회차의 흔적이 재려는 읽기의 것과 섞인다.
+  wait_until p57r_unlocked \
+    || bad "57r: (선행) 앞선 호출의 분리 회차가 끝난다" "잠금이 공용 상한 안에 풀리지 않았다"
+  rm -rf "$P57R_RD"
+  cp "$P57R_LEDGER" "$P57R_ROOT/ledger-before"
+  p57r_s0=$(p57r_sha)
+}
+p57r_same() {  # 기준 뒤로 원장이 그대로인가 — 다르면 더해진 행의 머리를 함께 낸다
+  if [ "$(p57r_sha)" = "$p57r_s0" ]; then printf 같음; return 0; fi
+  printf '다름: %s' "$({ diff "$P57R_ROOT/ledger-before" "$P57R_LEDGER" || true; } | cut -c1-160 | tr '\n' ' ')"
+}
+p57r_end_row() {
+  printf -- '- `자율 승인` | 교대=0 | kind=boundary | 결정=종료 | 대상=- | 세그먼트=- | 절단점=경계 | 유도 절단점=- | 축2=읽기 | 등급=1 | 기준=픽스처 종료 기준 | 되돌리는 법=새 런으로 다시 킥오프 | 재킥 원인=해당없음 | 종료 부류=완료 | 근거=픽스처 종료 근거 | prev=x\n' \
+    >> "$P57R_LEDGER"
+}
+
+# A — 끝난 런. 먼저 열어 두 부재의 반대쪽을 확인하고, 종료 행을 둔 뒤 디렉터리를 치운다.
+p57r_fixture R57RA
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: run 행이 없는 새 런은 첫 snapshot 이 연다" \
+  "$rc/$(p57r_made)/$(p57r_runrows)" "0/plugin-pin plugin settings /1"
+p57r_end_row
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: 디렉터리가 온전한 끝난 런의 snapshot 은 전처럼 통과한다" "$rc/$(p57r_runrows)" "0/1"
+p57r_reap
+p57r_out=$( cd "$WT" || exit 1
+            unset CC_GATE_PIN_DISABLE
+            XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" 2>/dev/null ); rc=$?
+check "57r: 끝난 런의 snapshot 이 통과한다" "$rc" "0"
+check "57r: 그 출력은 H 를 담은 JSON 이다" \
+  "$( printf '%s' "$p57r_out" | jq -r 'if (.H | type) == "string" and (.H | length) > 0 then "예" else "아니오" end' 2>/dev/null )" "예"
+check "57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다" "$(p57r_same)" "같음"
+check "57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다" "$(p57r_made)" "없음"
+p57r_read() {  # p57r_read <이름> <게이트 인자…> — 다른 읽기 동사도 같은가
+  local n="$1"; shift
+  p57r_gate "$@"
+  check "57r: 끝난 런의 $n 도 통과하고 아무것도 열지 않는다" \
+    "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+}
+p57r_read 'snapshot --render' snapshot --manifest "$P57R_MAN" --render
+p57r_read 'snapshot --fields H' snapshot --manifest "$P57R_MAN" --fields H
+p57r_read pair-residue pair-residue --manifest "$P57R_MAN"
+p57r_read digest-path digest-path --manifest "$P57R_MAN"
+p57r_read plan plan --manifest "$P57R_MAN" --kind x --target infra --segment S57R \
+  --cutpoint 커밋 --surface 읽기 -- ls
+# 고정을 끈 호출 — 판정이 고정 블록 안에만 있으면 이쪽에서 설정과 `run` 행이 생긴다.
+( cd "$WT" && XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" ) >/dev/null 2>&1; rc=$?
+check "57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다" "$rc/$(p57r_made)" "0/없음"
+check "57r: 고정을 끈 호출도 끝난 런의 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
+
+# 쓰기 동사는 거부된다. 거부는 다이제스트 대조보다 앞이므로 H 는 실제 값을 준다 — 낡은
+# 값이면 다른 이유로 막힌 것과 섞인다.
+p57r_hv=$(p57r_h)
+p57r_exec "$p57r_hv"
+check "57r: 끝난 런의 exec 는 3 으로 거부된다" "$rc" "3"
+case "$msg" in
+  *R57RA*'픽스처 종료 기준'*'픽스처 종료 근거'*) ok "57r: 그 거부가 런 id 와 종료 행의 기준·근거를 든다" ;;
+  *) bad "57r: 그 거부가 런 id 와 종료 행의 기준·근거를 든다" "$msg" ;;
+esac
+p57r_gate act --manifest "$P57R_MAN" --kind segment --target infra --segment S57R --cutpoint 커밋 \
+  --surface 읽기 --snapshot-digest "$p57r_hv" --rationale x -- 상태=계획됨 워크트리="$WT" 선행=없음
+check "57r: 끝난 런의 act 는 3 으로 거부된다" "$rc" "3"
+check "57r: 거부된 쓰기는 원장을 바꾸지 않고 아무것도 열지 않는다" \
+  "$(p57r_same)/$(p57r_made)" "같음/없음"
+# 닫는 동사 둘은 쓰기 동사지만 이미 닫힌 런에서는 할 일이 없다. 부르는 쪽이 3 을 「살아
+# 있는 것이 있다」로 읽으므로 0 이어야 한다.
+p57r_closed() {  # p57r_closed <이름> <게이트 인자…> — 0 으로 지나가고 아무것도 남기지 않는가
+  local n="$1"; shift
+  p57r_gate "$@"
+  check "57r: 끝난 런의 $n 은 0 으로 지나가고 아무것도 쓰지 않는다" \
+    "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+}
+p57r_closed '이어받음 end-abandoned' end-abandoned --manifest "$P57R_MAN" --cause 이어받음 --successor R57RNEXT
+p57r_closed '포기 end-abandoned' end-abandoned --manifest "$P57R_MAN" --cause 포기
+p57r_closed end-overdue end-overdue --manifest "$P57R_MAN"
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기 --successor R57RNEXT
+check "57r: 끝난 런에서도 end-abandoned 의 잘못 짝지은 인자는 어휘 오류다" \
+  "$rc/$(p57r_same)" "$GATE_EXIT_VOCAB/같음"
+( export CC_PIPELINE_SHIFT_ID='R57RA#1'
+  p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기; exit "$rc" ); rc=$?
+check "57r: 끝난 런에서도 교대가 부른 end-abandoned 는 부른 쪽을 이유로 3 으로 거부된다" \
+  "$rc/$(p57r_same)/$(grep -cF 'end-abandoned is called by the seat' "$WORK/last-output.txt" || true)" "3/같음/1"
+
+# B — 종료 행이 없는 옛 원장. 모든 세그먼트가 종단이라는 상태 판정이 끝의 증거다.
+p57r_fixture R57RB
+p57r_gate snapshot --manifest "$P57R_MAN"
+printf -- '- `segment` | 교대=0 | id=S57RB | 상태=머지됨 | 워크트리=- | 선행=없음 | prev=x\n' >> "$P57R_LEDGER"
+p57r_reap
+check "57r: (선행) 그 원장의 상태 판정은 종단이다" "$(cc_run_state "$P57R_RD" "$P57R_LEDGER")" "종단"
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: 종료 행이 없는 옛 원장의 snapshot 도 아무것도 열지 않는다" \
+  "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+p57r_exec "$(p57r_h)"
+check "57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다" "$rc" "3"
+check "57r: 그 거부도 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
+# 종료 행이 없으므로 0 은 「닫혔다」는 거짓 보고가 된다.
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기
+check "57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다" "$rc/$(p57r_same)" "3/같음"
+
+# B2 — 교대가 돌던 안 끝난 런. 기록된 세그먼트가 모두 종단이라 상태 판정은 종단이지만
+# 종료 행이 없다. 첫 쓰기가 런을 다시 열고, 닫는 동사도 종료 행을 남길 수 있어야 한다.
+p57r_shift_run() {  # p57r_shift_run <run-id> — 그런 런을 만들고 디렉터리를 치운다
+  p57r_fixture "$1"
+  p57r_gate snapshot --manifest "$P57R_MAN"
+  printf -- '- `교대 기동` | 교대=1 | 기록 시각=2026-01-01T00:00:00Z | 세션 id=s57r | 레인=1 | prev=x\n' >> "$P57R_LEDGER"
+  printf -- '- `segment` | 교대=1 | id=S57RE | 상태=머지됨 | 워크트리=- | 선행=없음 | prev=x\n' >> "$P57R_LEDGER"
+  p57r_reap
+  check "57r: (선행) $1 원장의 상태 판정은 종단이고 종료 행이 없다" \
+    "$(cc_run_state "$P57R_RD" "$P57R_LEDGER")/$(grep -cF '| 결정=종료 |' "$P57R_LEDGER" || true)" "종단/0"
+}
+p57r_shift_run R57RE
+p57r_exec "$(p57r_h)"
+check "57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다" \
+  "$rc/$(p57r_made)/$(p57r_runrows)" "0/plugin-pin plugin settings /2"
+p57r_shift_run R57RF
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기
+check "57r: 그런 런의 end-abandoned 는 종료 행을 하나 쓴다" \
+  "$rc/$(grep -cF '| 결정=종료 |' "$P57R_LEDGER" || true)" "0/1"
+
+# C — 안 끝난 런. 읽기는 열지 않고, 그 읽기가 준 H 로 부른 첫 쓰기가 다시 연다.
+p57r_fixture R57RC
+p57r_gate snapshot --manifest "$P57R_MAN"
+p57r_reap
+p57r_b0=$(p57r_base_rows)
+p57r_hv=$(p57r_h)
+check "57r: 안 끝난 런의 snapshot 도 아무것도 열지 않는다" \
+  "$(p57r_made)/$(p57r_same)" "없음/같음"
+check "57r: 그 읽기가 잡은 인벤토리 기준선은 미기록 표지로 남는다" \
+  "$([ -e "$P57R_RD/inventory.unrecorded" ] && printf 있음 || printf 없음)" "있음"
+p57r_exec "$p57r_hv"
+check "57r: 첫 쓰기가 그 기준선 행을 하나 쓰고 표지를 거둔다" \
+  "$(( $(p57r_base_rows) - p57r_b0 ))/$([ -e "$P57R_RD/inventory.unrecorded" ] && printf 있음 || printf 없음)" "1/없음"
+check "57r: 안 끝난 런의 첫 쓰기는 그 읽기의 H 로 통과한다" "$rc" "0"
+check "57r: 안 끝난 런의 첫 쓰기가 고정과 설정을 다시 만든다" "$(p57r_made)" "plugin-pin plugin settings "
+check "57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다" "$(p57r_runrows)" "2"
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: 다시 열린 런의 그다음 호출은 run 행을 더하지 않는다" "$rc/$(p57r_runrows)" "0/2"
+
+# D — 동사 분류. 디스패치 갈래를 본문에서 뽑아 전수를 두 목록과 대조한다. 새 동사가
+# 생기면 어느 쪽인지 정하기 전에는 이 단언이 붉다.
+p57r_arms=$(LC_ALL=C awk '
+  $0 == "    digest-path)" { on = 1 }
+  !on { next }
+  /^}/ { exit }
+  /^    [a-z][a-z|-]*\)$/ { v = $1; sub(/\)$/, "", v); getline nx; k = "-"
+    if (nx ~ /^ *# Reading/) k = "R"
+    if (nx ~ /^ *# Writing/) k = "W"
+    n = split(v, a, "|"); for (i = 1; i <= n; i++) print a[i] "\t" k }
+' "$GATE")
+p57r_rd=""; p57r_wr=""; p57r_off=""
+while IFS=$'\t' read -r p57r_v p57r_k; do
+  [ -n "$p57r_v" ] || continue
+  if gate_verb_is_read "$p57r_v"; then
+    p57r_rd="$p57r_rd$p57r_v "
+    [ "$p57r_k" != W ] || p57r_off="$p57r_off$p57r_v "
+  else
+    p57r_wr="$p57r_wr$p57r_v "
+    [ "$p57r_k" != R ] || p57r_off="$p57r_off$p57r_v "
+  fi
+done <<P57REOF
+$p57r_arms
+P57REOF
+check "57r: 디스패치의 읽기 동사 전수가 이 목록이다" "$p57r_rd" \
+  "digest-path snapshot grade plan prompt review-line surface-screen residual-check reconverge-spent unclosed-decisions pr-links seat-apply-preview adopt-preview surface-approval-preview surface-provenance binding-digest pair-residue report-check answers "
+check "57r: 디스패치의 쓰기 동사 전수가 이 목록이다" "$p57r_wr" \
+  "act exec admit wait supervise-stage supervise-apply clause-run close carry-body residual-body decision-collect defect-fix meta-merge end-overdue end-abandoned drain-release "
+check "57r: 갈래의 주석이 말하는 읽기·쓰기와 분류가 어긋나는 동사가 없다" "${p57r_off:-없음}" "없음"
+
 # ---------------------------------------------------------------------------
 # 57p. 고정 전 fetch 와 빨리감기 — 원천이 원격보다 뒤처지면 앞당기거나 원격 끝을 고정한다
 # --- section: 57p | group: base | covers: pin | anchors: 57p: 뒤처진 깨끗한 클론은 ff 뒤 원격 끝 하위 트리를 고정한다, 57p: 덮어쓸 변경이 있는 클론은 그대로 두고 원격 끝을 고정한다, 57p: 상류가 추적을 시작한 경로의 무시 파일은 덮어쓰이지 않는다, 57p: 매달리는 원격은 20초 상한 안에 fetch 실패로 끝난다, 57p: 봉합이 서면 fetch 없이 클론 자신의 HEAD 를 고정한다 ---
@@ -66333,9 +66582,10 @@ check "83p: pair-residue 동사는 원장과 런 디렉터리를 바꾸지 않�
   "$(shasum -a 256 "$l83" | cut -d' ' -f1)|$(ls -A "$XDG_STATE_HOME/cc-cmds/run/R83P" 2>/dev/null | tr '\n' ' ')" "$p83_h0|$p83_d0"
 # 읽는 동사 셋의 면제 — 정산과 전제 쓰기에서 pair-residue 가 plan 곁에 선다.
 check "83p: pair-residue 는 잃은 파견 정산에서 빠진다" \
-  "$(grep -cF '[ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || gate_settle_lost_dispatches' "$GATE")" "1"
+  "$( { grep -A1 -F '[ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] ||' "$GATE" || true; } | grep -cE '^ *\|\| gate_settle_lost_dispatches$')" "1"
+# 면제 갈래 둘 — 하나는 동사만, 하나는 치워진 런의 읽기 표지와 동사를 `:` 로 이어 본다.
 check "83p: pair-residue 는 plan·digest-path·reconverge-spent 와 같은 두 면제 갈래에 있다" \
-  "$(grep -cE '^ *plan\|digest-path\|pair-residue\|reconverge-spent\)' "$GATE")" "2"
+  "$(grep -cE '^ *(plan\|digest-path\|pair-residue\|reconverge-spent|1:\*\|\*:plan\|\*:digest-path\|\*:pair-residue\|\*:reconverge-spent)\)' "$GATE")" "2"
 [ -z "$p83_made" ] || { rm -f "$WT/scripts/publish.sh"; rmdir "$WT/scripts" 2>/dev/null || true; }
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CC_GATE_PREV_AR83P"
 
@@ -76194,7 +76444,8 @@ check "96: 첫 진입이 끝나면 잠금이 풀려 있다" "$(p96_lock_state)" 
 check "96: 사건 없는 회차는 원장에 리포트 행을 쓰지 않는다" \
   "$( { grep -c -F -e '`중단 리포트 건너뜀`' -e 'kind=halt-report' "$P96_LEDGER" || true; } )" "0"
 
-# R8 — 종결된 기록은 런 개시 가지가 다시 돌아도 바이트 하나 바뀌지 않는다. 가지가
+# R8 — 종결된 기록은 런 개시 가지가 다시 돌아도 바이트 하나 바뀌지 않는다. 런 행이
+# 있는 원장의 런을 다시 여는 것은 쓰기 동사뿐이라 `exec` 로 부른다. 가지가
 # 다시 돌았다는 것은 `run` 행이 하나 는 것으로 먼저 확인한다 — 돌지 않았다면 아래
 # 단언은 아무것도 배제하지 않는다.
 jq -c '.["상태"] = "종결" | .["종결 시각"] = "2026-01-02T00:00:00Z" | .["런 처분"] = "대상 없음"' \
@@ -76202,7 +76453,10 @@ jq -c '.["상태"] = "종결" | .["종결 시각"] = "2026-01-02T00:00:00Z" | .[
 p96_sha_before=$(shasum -a 256 "$P96_REC" | cut -d' ' -f1)
 p96_run_before=$(p96_runrows)
 rm -rf "$P96_RUNDIR/settings"
-p96_gate snapshot --manifest "$P96_MAN"
+p96_h=$( cd "$WT" && XDG_STATE_HOME="$P96_STATE" CC_HALT_STOPS="$P96_STOPS" \
+         gate_inproc snapshot --manifest "$P96_MAN" 2>/dev/null | jq -r .H )
+p96_gate exec --manifest "$P96_MAN" --target infra --cutpoint 커밋 --surface 읽기 \
+  --snapshot-digest "$p96_h" --rationale x -- ls || true
 p96_wait_round
 check "96: (선행) 설정 디렉터리가 사라진 재진입은 런 개시 가지를 다시 돈다" \
   "$(( $(p96_runrows) - p96_run_before ))" "1"
