@@ -129,16 +129,18 @@ cycle() {
       if (j > 0) a = substr(a, 1, j - 1)
       return a
     }
-    # The three `ps` reads are blank-separated, not tab-separated.
+    # The three `ps` reads are blank-separated, not tab-separated, and `ps -A`
+    # pads the last column with trailing blanks, which are dropped here so a
+    # start time reads the same as the hook'"'"'s `ps -p` read of it.
     FILENAME == ARGV[1] || FILENAME == ARGV[2] {
-      line = $0; sub(/^[ \t]+/, "", line)
+      line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
       p = line; sub(/[ \t].*$/, "", p)
       r = line; if (!sub(/^[^ \t]+[ \t]+/, "", r)) r = ""
       if (FILENAME == ARGV[1]) { gsub(/[ \t]+/, " ", r); lst[p] = r } else { cm[p] = base(r) }
       next
     }
     FILENAME == ARGV[3] {
-      line = $0; sub(/^[ \t]+/, "", line)
+      line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
       split(line, w, /[ \t]+/)
       p = w[1]; pp[p] = w[2]; pg[p] = w[3]; cpu[p] = secs(w[4])
       a = line
@@ -164,10 +166,13 @@ cycle() {
       next
     }
     END {
+      # Membership is tested with `in` throughout: a plain `tr[x]` or `live[x]`
+      # read would add x to the array, and `for (p in tr)` and the claude count
+      # below would then take in every process `ps` listed.
       # New job shells.
       for (i = 1; i <= np; i++) {
         p = order[i]
-        if (tr[p] || !live[pp[p]]) continue
+        if ((p in tr) || !(pp[p] in live)) continue
         b = cm[p]
         if (b != "zsh" && b != "bash" && b != "sh") continue
         a = args[p]; k = index(a, " -c ")
@@ -182,7 +187,7 @@ cycle() {
         added = 0
         for (i = 1; i <= np; i++) {
           p = order[i]
-          if (tr[p] || !tr[pp[p]]) continue
+          if ((p in tr) || !(pp[p] in tr)) continue
           if (p == me || pp[p] == me || cm[p] == "claude") continue
           q = pp[p]
           tr[p] = 1; tst[p] = lst[p]; tcl[p] = tcl[q]; tli[p] = tli[q]
