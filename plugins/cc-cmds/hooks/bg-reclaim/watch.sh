@@ -148,20 +148,24 @@ cycle() {
       args[p] = clean(a); order[++np] = p
       next
     }
+    # A record whose key, pid or group field is not a number is skipped: those
+    # fields become paths the shell removes and targets it signals.
     FILENAME == ARGV[4] {
-      if ($1 == "") next
+      if ($1 !~ /^[0-9]+$/) next
       if (lst[$1] != "" && lst[$1] == $2) live[$1] = 1; else print "C\t" $1
       next
     }
     FILENAME == ARGV[5] {
-      if ($1 == "") next
+      if ($1 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ || $7 !~ /^[0-9]+$/) next
+      if ($5 != "-" && $5 !~ /^[0-9]+$/) next
+      if ($6 != "-" && $6 !~ /^[0-9]+$/) next
       if (lst[$1] == "" || lst[$1] != $2) next
       tr[$1] = 1; tst[$1] = $2; tcl[$1] = $3; tli[$1] = $4; tgr[$1] = $5
       tdl[$1] = $6; tro[$1] = $7; tcm[$1] = $8
       next
     }
     FILENAME == ARGV[6] {
-      if ($1 == "") next
+      if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) next
       if (lst[$1] != "" && lst[$1] == $3) { ov[$1] = $2 } else { print "L\t" $1 }
       next
     }
@@ -246,7 +250,7 @@ cycle() {
     event "$claude" warn "$pid" "[cc-bg-reclaim] CPU limit reached: pid $pid (job shell $root) has used $(bgr_fmt_dur "$cpu") of CPU; its limit is $(bgr_fmt_limit "$lim"). It will be terminated at $(bgr_fmt_utc "$dl") (in $(bgr_fmt_dur "$BGR_GRACE_SEC")) unless it ends or its limit is raised.
 Command: ${cmd:0:120}
 If it is no longer needed: kill $pid
-To keep it running: bash $CTL extend $pid <minutes>"
+To keep it running, give it a new total limit above the CPU it has used: bash $CTL extend $pid <total minutes>"
   done < "$T/out"
 
   # Reclaims: TERM every target first, then wait once and KILL what is left.

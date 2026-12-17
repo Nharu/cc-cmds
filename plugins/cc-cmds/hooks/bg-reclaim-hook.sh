@@ -7,7 +7,8 @@
 #   bg-reclaim-hook.sh prompt     UserPromptSubmit: the session's tracked
 #                                 processes and its undelivered warning and
 #                                 reclaim events, as additionalContext
-#   bg-reclaim-hook.sh batch      PostToolBatch: its undelivered warnings
+#   bg-reclaim-hook.sh batch      PostToolBatch: its undelivered warnings, on
+#                                 the main thread only (no `agent_id` input)
 #   bg-reclaim-hook.sh stop-wait  Stop (asyncRewake): waits while the session
 #                                 has tracked processes and exits 2 with a
 #                                 warning on stderr when one arrives
@@ -32,7 +33,7 @@ if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
   cat >/dev/null 2>&1
   exit 0
 fi
-cat >/dev/null 2>&1
+input=$(cat 2>/dev/null)
 
 if [ -z "${CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND:-}" ]; then
   PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -69,7 +70,7 @@ case "$BGR_SUB" in
     if [ -n "$list" ]; then
       text="[cc-bg-reclaim] Background processes this session's Bash tool started and that are still running (each process has a CPU-time limit; over it, a warning, then termination after the grace period):
 $list
-Stop one that is no longer needed with kill <pid>; raise a limit with: bash $BGR_LIB_DIR/ctl.sh extend <pid> <minutes>"
+Stop one that is no longer needed with kill <pid>; give one a new total limit, above the CPU it has used, with: bash $BGR_LIB_DIR/ctl.sh extend <pid> <total minutes>"
     fi
     if [ -n "$events" ]; then
       text="${text:+$text
@@ -80,6 +81,11 @@ Stop one that is no longer needed with kill <pid>; raise a limit with: bash $BGR
     ;;
   batch)
     command -v jq >/dev/null 2>&1 || exit 0
+    # A subagent's tool batch runs this hook too, under the same claude; a
+    # warning it claimed would reach only the subagent, so it claims nothing.
+    agent_id=$(printf '%s' "$input" | jq -r \
+      'if type == "object" then (.agent_id // "" | tostring) else "" end' 2>/dev/null) || exit 0
+    [ -z "$agent_id" ] || exit 0
     emit PostToolBatch "$(bgr_claim "$claude" warn)"
     ;;
   stop-wait)

@@ -85528,7 +85528,7 @@ unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
 
 # ---------------------------------------------------------------------------
 # 125. 백그라운드 작업 회수 훅은 CPU 한도를 넘긴 작업을 경고한 뒤 유예가 지나면 끝낸다
-# --- section: 125 | group: static | covers: bg-reclaim-hook | anchors: 125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다, 125: 쉬는 세션의 Stop 대기는 경고로 깨운다, 125: 한도를 넘긴 작업은 유예 뒤 회수된다, 125: CPU 를 쓰지 않는 작업은 회수되지 않는다, 125: 도구 묶음 훅은 경고를 넣는다, 125: 한도를 올린 작업은 유예가 지나도 남는다, 125: 추적하지 않는 pid 의 한도 올리기는 거부된다, 125: 무인 스테이지에서는 훅이 비킨다, 125: 세션이 끝나면 감시자도 끝난다 ---
+# --- section: 125 | group: static | covers: bg-reclaim-hook | anchors: 125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다, 125: 쉬는 세션의 Stop 대기는 경고로 깨운다, 125: 한도를 넘긴 작업은 유예 뒤 회수된다, 125: CPU 를 쓰지 않는 작업은 회수되지 않는다, 125: 도구 묶음 훅은 경고를 넣는다, 125: 한도를 올린 작업은 유예가 지나도 남는다, 125: 추적하지 않는 pid 의 한도 올리기는 거부된다, 125: 무인 스테이지에서는 훅이 비킨다, 125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다, 125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다, 125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다, 125: 막 만든 빈 감시 잠금은 존중된다, 125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다, 125: 세션이 끝나면 감시자도 끝난다 ---
 #
 # 백그라운드 작업 회수 훅을 가짜 claude 앞에서 돌린다. 가짜 claude 는 `set -m` 으로
 # Bash 도구 셸 모양의 작업 셸(`bash -c "source …/shell-snapshots/snapshot-… && eval '…'"`)
@@ -85561,11 +85561,13 @@ while [ -e "$D/run" ]; do sleep 0.2; done
 FAKECLAUDE
 bash "$S125/claude.sh" "$S125" >/dev/null 2>&1 &
 s125_claude=$!
-s125_hook() {
-  printf '{}' | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$S125/state" \
+s125_hook_in() {
+  local in=$1; shift
+  printf '%s' "$in" | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$S125/state" \
     CC_BG_RECLAIM_CLAUDE_PID="$s125_claude" CC_BG_RECLAIM_DEFAULT_CPU_SEC=3 \
     CC_BG_RECLAIM_GRACE_SEC=8 CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_HOOK" "$@"
 }
+s125_hook() { s125_hook_in '{}' "$@"; }
 s125_ctl() { CC_BG_RECLAIM_DIR="$S125/state" CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_CTL" "$@"; }
 s125_has() { [ -s "$1" ]; }
 s125_gone() { ! kill -0 "$1" 2>/dev/null; }
@@ -85625,12 +85627,25 @@ for s125_f in "$S125/state/events/$s125_claude/pending/"*-warn-*; do
   s125_p4=${s125_f##*-warn-}
   break
 done
+# 하위 에이전트의 도구 묶음(입력에 agent_id)은 경고를 가져가지 않아, 경고가 메인 스레드 몫으로 남는다.
+s125_out=$(s125_hook_in '{"agent_id":"a125","agent_type":"Explore"}' batch); s125_arc=$?
+s125_left=gone; s125_warn_pending && s125_left=pending
+check "125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다" "$s125_arc|$s125_out|$s125_left" "0||pending"
 s125_out=$(s125_hook batch)
 s125_bw=no
 s125_ctx=$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
 case "$s125_ctx" in *"CPU limit reached: pid $s125_p4 "*) s125_bw=yes ;; esac
 check "125: 도구 묶음 훅은 경고를 넣는다" \
   "$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)|$s125_bw" "PostToolBatch|yes"
+# 분 값은 새 총 한도다. 이미 쓴 CPU(가짜 ps 가 1:02:03 으로 답한다) 이하의 값은 한도 파일을 쓰지 않고 거부된다.
+mkdir -p "$S125/fakebin"
+printf '#!/bin/sh\ncase " $* " in *" time= "*) echo "   1:02:03"; exit 0 ;; esac\nexec %s "$@"\n' \
+  "$(command -v ps)" > "$S125/fakebin/ps"
+chmod +x "$S125/fakebin/ps"
+( PATH="$S125/fakebin:$PATH"; s125_ctl extend "$s125_p4" 30 ) >/dev/null 2> "$S125/x.err"; s125_lrc=$?
+s125_lmsg=no; grep -q -F 'already used 1:02:03' "$S125/x.err" && s125_lmsg=yes
+s125_lf=absent; [ -e "$S125/state/limits/$s125_p4" ] && s125_lf=present
+check "125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다" "$s125_lrc|$s125_lmsg|$s125_lf" "1|yes|absent"
 s125_ctl extend "$s125_p4" 1 >/dev/null 2>&1; s125_xrc=$?
 wait_until s125_cleared "$s125_p4" || bad "125: 올린 한도가 마감을 지우지 않았다"
 s125_dl=set; s125_cleared "$s125_p4" && s125_dl=cleared
@@ -85644,6 +85659,51 @@ s125_out=$(printf '{}' | CC_PIPELINE_RUN_ID=x CC_BG_RECLAIM_DIR="$S125/state2" \
   CC_BG_RECLAIM_CLAUDE_PID="$s125_claude" bash "$S125_HOOK" prompt 2>&1); s125_urc=$?
 s125_ud=absent; [ -e "$S125/state2" ] && s125_ud=present
 check "125: 무인 스테이지에서는 훅이 비킨다" "$s125_out|$s125_urc|$s125_ud" "|0|absent"
+
+# 감시 잠금과 상태 디렉터리의 신뢰는 작업 셸이 없는 claude(대기 보유 프로세스) 앞에서 따로 본다.
+wait_holder >/dev/null 2>&1 & s125_sc=$!; FX_PIDS="${FX_PIDS:-}$s125_sc "
+s125_hook_at() {
+  printf '{}' | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$1" CC_BG_RECLAIM_CLAUDE_PID="$s125_sc" \
+    CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_HOOK" prompt >/dev/null 2>&1
+}
+s125_relocked() {
+  local p
+  p=$(cut -f1 "$1/watch.lock/pid" 2>/dev/null)
+  [ -n "$p" ] && [ "$p" != "$2" ] && kill -0 "$p" 2>/dev/null
+}
+# pid 파일의 감시자는 죽었고 owner 파일은 없는 잠금.
+true & s125_dead=$!; wait "$s125_dead"
+mkdir -m 700 "$S125/st3"; mkdir "$S125/st3/watch.lock"
+printf '%s\t%s\n' "$s125_dead" "Thu Jan  1 00:00:00 1970" > "$S125/st3/watch.lock/pid"
+s125_hook_at "$S125/st3"
+s125_r3=kept; wait_until s125_relocked "$S125/st3" "$s125_dead" && s125_r3=restarted
+# 만든 뒤 1분이 지났는데 두 파일이 다 없는 빈 잠금.
+mkdir -m 700 "$S125/st4"; mkdir "$S125/st4/watch.lock"
+touch -t 200001010000 "$S125/st4/watch.lock"
+s125_hook_at "$S125/st4"
+s125_r4=kept; wait_until s125_relocked "$S125/st4" "" && s125_r4=restarted
+check "125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다" "$s125_r3|$s125_r4" "restarted|restarted"
+# 막 만든 빈 잠금은 그 주인이 아직 쓰는 중으로 보고 건드리지 않는다.
+mkdir -m 700 "$S125/st5"; mkdir "$S125/st5/watch.lock"
+s125_hook_at "$S125/st5"
+s125_r5=kept; [ -e "$S125/st5/watch.lock/pid" ] && s125_r5=replaced
+check "125: 막 만든 빈 감시 잠금은 존중된다" "$s125_r5" "kept"
+# 남에게 열린 디렉터리와 심볼릭 링크는 쓰지 않는다.
+mkdir -m 755 "$S125/st6"
+s125_hook_at "$S125/st6"
+s125_t6=unused; [ -e "$S125/st6/claudes" ] || [ -e "$S125/st6/watch.lock" ] && s125_t6=used
+mkdir -m 700 "$S125/st7real"; ln -s "$S125/st7real" "$S125/st7"
+s125_hook_at "$S125/st7"
+s125_t7=unused; [ -e "$S125/st7real/claudes" ] || [ -e "$S125/st7real/watch.lock" ] && s125_t7=used
+check "125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다" "$s125_t6|$s125_t7" "unused|unused"
+s125_ws=""
+for s125_d in "$S125/st3" "$S125/st4"; do
+  s125_ws="$s125_ws $(cut -f1 "$s125_d/watch.lock/pid" 2>/dev/null)"
+done
+kill -KILL "$s125_sc" >/dev/null 2>&1
+for s125_w in $s125_ws; do
+  wait_until s125_gone "$s125_w" || kill -KILL "$s125_w" >/dev/null 2>&1
+done
 
 # 정리: 작업 그룹, 가짜 claude, 감시자 순으로 내린다.
 rm -f "$S125/run"
@@ -85664,8 +85724,10 @@ rm -rf "$S125"
 
 unset S125 S125_HOOK S125_CTL s125_claude s125_j1 s125_j2 s125_j3 s125_out s125_ctx s125_sw s125_swwarn
 unset s125_state s125_term s125_grp s125_quiet s125_a2 s125_a3 s125_p4 s125_bw s125_xrc s125_dl s125_a4
-unset s125_nrc s125_urc s125_ud s125_j s125_w s125_wend s125_f
-unset -f s125_hook s125_ctl s125_has s125_gone s125_tracked s125_warn_pending s125_cleared s125_line
+unset s125_nrc s125_urc s125_ud s125_j s125_w s125_wend s125_f s125_arc s125_left s125_lrc s125_lmsg s125_lf
+unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d
+unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked
+unset -f s125_warn_pending s125_cleared s125_line
 
 # --- epilogue-begin ---
 #

@@ -4,26 +4,34 @@
 #
 #   ctl.sh list [<claude pid>]   the tracked processes (of one claude, or all):
 #                                pid, CPU, limit, elapsed, state, command head
-#   ctl.sh extend <pid> <min>    raise the CPU limit of a tracked process to
-#                                <min> minutes (at most 1440)
+#   ctl.sh extend <pid> <min>    set the CPU limit of a tracked process to a new
+#                                total of <min> minutes (at most 1440), which
+#                                must be above the CPU it has used
 #
 # THE CONTRACT THIS FILE IMPLEMENTS IS WRITTEN DOWN IN ../README.md, section
 # "The background task reclaim hook".
 #
 # `extend` writes `limits/<pid>` (`<pid> <limit s> <lstart>`) through a dot
 # file and `mv -f`; the watcher reads it on its next cycle and ignores it once
-# the start time no longer matches. A pid that is not tracked, or minutes that
-# are not a positive integer, is refused with exit 1 and a reason on stderr;
-# a usage error exits 2.
+# the start time no longer matches. A pid that is not tracked, minutes that are
+# not a positive integer, a limit at or below the CPU the process has already
+# used (the watcher would keep its deadline), and a state directory that
+# `bgr_dir_trusted` rejects are refused with exit 1 and a reason on stderr; a
+# usage error exits 2.
 set -uo pipefail
 
 # shellcheck source=./lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh" || exit 2
 
 usage() {
-  echo "usage: ctl.sh list [<claude pid>] | ctl.sh extend <pid> <minutes>" >&2
+  echo "usage: ctl.sh list [<claude pid>] | ctl.sh extend <pid> <total minutes>" >&2
   exit 2
 }
+
+if [ -d "$BGR_DIR" ] && ! bgr_dir_trusted; then
+  echo "ctl.sh: $BGR_DIR is not a directory of this user with mode 0700; not using it" >&2
+  exit 1
+fi
 
 case "${1:-}" in
   list)
@@ -58,11 +66,17 @@ case "${1:-}" in
       echo "ctl.sh: pid $pid is not a tracked background process" >&2
       exit 1
     fi
+    cpu=$(bgr_cpu_sec "$pid")
+    case "$cpu" in ''|*[!0-9]*) cpu=0 ;; esac
+    if [ $((min * 60)) -le "$cpu" ]; then
+      echo "ctl.sh: pid $pid has already used $(bgr_fmt_dur "$cpu") of CPU; <minutes> is the new total limit, not an addition, so give more than $((cpu / 60))" >&2
+      exit 1
+    fi
     bgr_write "$BGR_DIR/limits/$pid" "${pid}	$((min * 60))	${st}" || {
       echo "ctl.sh: cannot write the limit for pid $pid under $BGR_DIR" >&2
       exit 1
     }
-    echo "pid $pid: CPU limit raised to $min min (the watcher applies it within ${BGR_POLL_SEC} s)"
+    echo "pid $pid: CPU limit raised to a total of $min min; it has used $(bgr_fmt_dur "$cpu") (the watcher applies it within ${BGR_POLL_SEC} s)"
     exit 0
     ;;
   *) usage ;;

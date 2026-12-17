@@ -1253,7 +1253,7 @@ runs `bg-reclaim-hook.sh batch`, both with `"timeout": 5`; `Stop` runs
 `bg-reclaim-hook.sh stop-wait` with `"asyncRewake": true` and
 `"timeout": 86400`.
 
-**Every subcommand first** reads and drops its input, and steps aside — exit 0,
+**Every subcommand first** reads its input (only `batch` looks at it), and steps aside — exit 0,
 nothing printed — when `CC_PIPELINE_RUN_ID` is not empty: an unattended stage
 is bounded by its own budget. Then it finds the claude it runs under
 (`CC_BG_RECLAIM_CLAUDE_PID` when set, else `$PPID` and up to seven ancestors
@@ -1262,12 +1262,20 @@ with its start time in `claudes/<pid>`, and starts the watcher when no live one
 holds `watch.lock/`.
 
 **State directory.** `${CC_BG_RECLAIM_DIR:-${TMPDIR:-/tmp}/cc-cmds-bg-reclaim}`,
-made with umask 077. Every record is written through a dot file and `mv -f`:
+made with umask 077. It is used only when it is a directory, not a symbolic
+link, owned by this user with mode 0700; otherwise the hook and the watcher
+step aside and `ctl.sh` refuses, because under a shared `/tmp` another account
+could make it first. The watcher skips a record whose key, pid or group field
+is not a number. Every record is written through a dot file `mktemp` makes and
+`mv -f`:
 `claudes/<pid>`, `turn/<claude>` (the epoch of its last prompt),
 `procs/<pid>` (one tracked process: pid, start time, claude, limit in seconds,
 group, deadline, job shell pid, command head), `limits/<pid>` (a raised
 limit), `events/<claude>/pending/` and `delivered/`, `waiter/<claude>` and
-`watch.lock/` (`pid` and `owner`, each a pid and its start time).
+`watch.lock/` (`pid` and `owner`, each a pid and its start time). The lock
+is live while the process its `pid` file names is; before that file exists,
+while the hook its `owner` file names is; with neither file, for a minute
+after it was made. Any other lock is dead and the next hook replaces it.
 
 **What is tracked.** A direct child of a registered claude whose executable is
 `zsh`, `bash` or `sh` and whose command line holds `/shell-snapshots/snapshot-`
@@ -1310,7 +1318,10 @@ lock and found no claude registered meanwhile.
   (at most 20 lines, highest CPU first: pid, CPU, limit, elapsed time, state,
   command head) with its pending warning and reclaim events as
   `UserPromptSubmit` `additionalContext`;
-- `batch` prints the pending warnings as `PostToolBatch` `additionalContext`;
+- `batch` prints the pending warnings as `PostToolBatch` `additionalContext`,
+  and only when its input has no `agent_id`: a subagent's tool batch runs the
+  hook under the same claude, and a warning it claimed would reach only the
+  subagent;
 - `stop-wait` returns at once when the session tracks nothing. Otherwise it
   writes a token to `waiter/<claude>` and polls: a pending warning goes to
   stderr with exit 2, which wakes the idle session; it exits 0 when a newer
@@ -1321,10 +1332,12 @@ The context is cut to 9,500 characters. Every path of `prompt` and `batch`
 exits 0, as does every path of `stop-wait` but the warning.
 
 **Raising a limit.** `bash bg-reclaim/ctl.sh extend <pid> <minutes>` writes
-`limits/<pid>` for a tracked live process (at most 1440 minutes); the watcher
-applies it on its next cycle and forgets it when the process is gone. A pid
-that is not tracked, or minutes that are not a positive integer, exit 1 with a
-reason on stderr. `bash bg-reclaim/ctl.sh list [<claude pid>]` prints the
+`limits/<pid>` for a tracked live process; `<minutes>` is the new total limit
+(at most 1440), not an addition. The watcher applies it on its next cycle and
+forgets it when the process is gone. A pid that is not tracked, minutes that
+are not a positive integer, and a limit at or below the CPU the process has
+already used (the watcher would keep its deadline) exit 1 with a reason on
+stderr. `bash bg-reclaim/ctl.sh list [<claude pid>]` prints the
 tracked processes. Every warning names both commands, and `kill <pid>`.
 
 **Not covered.** A process that left the tracked tree before the watcher saw

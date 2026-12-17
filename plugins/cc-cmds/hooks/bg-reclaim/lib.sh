@@ -36,17 +36,33 @@ case "$BGR_POLL_SEC" in ''|*[!0-9]*|0) BGR_POLL_SEC=15 ;; esac
 BGR_DIR=${CC_BG_RECLAIM_DIR:-${TMPDIR:-/tmp}/cc-cmds-bg-reclaim}
 BGR_DIR=${BGR_DIR%/}
 
-# bgr_init — make the state directory tree; 1 when it cannot be made.
+# bgr_dir_trusted — 0 when the state directory is a real directory, not a
+# symbolic link, owned by this user and closed to everyone else (mode 0700).
+# Under a shared /tmp another account could otherwise make it first and choose
+# the paths the watcher removes, the processes it signals and the text that
+# reaches the session.
+bgr_dir_trusted() {
+  [ -d "$BGR_DIR" ] && [ ! -L "$BGR_DIR" ] && [ -O "$BGR_DIR" ] || return 1
+  case "$(LC_ALL=C ls -ld "$BGR_DIR" 2>/dev/null)" in
+    drwx------*) return 0 ;;
+  esac
+  return 1
+}
+
+# bgr_init — make the state directory tree; 1 when it cannot be made or is not
+# trusted (bgr_dir_trusted), and then every caller steps aside.
 bgr_init() {
+  (umask 077; mkdir -p "$BGR_DIR") >/dev/null 2>&1
+  bgr_dir_trusted || return 1
   (umask 077; mkdir -p "$BGR_DIR/claudes" "$BGR_DIR/turn" "$BGR_DIR/procs" \
     "$BGR_DIR/limits" "$BGR_DIR/events" "$BGR_DIR/waiter") >/dev/null 2>&1
 }
 
 # bgr_write <file> <content> — write content plus a newline through a dot file
-# in the same directory and `mv -f`; 1 on failure.
+# `mktemp` makes in the same directory, then `mv -f`; 1 on failure.
 bgr_write() {
   local f=$1 tmp
-  tmp="${f%/*}/.${f##*/}.$$.tmp"
+  tmp=$(mktemp "${f%/*}/.${f##*/}.XXXXXX" 2>/dev/null) || return 1
   if ! (umask 077; printf '%s\n' "$2" > "$tmp") >/dev/null 2>&1; then
     rm -f "$tmp" >/dev/null 2>&1
     return 1
@@ -110,26 +126,29 @@ bgr_register_claude() {
   bgr_write "$BGR_DIR/claudes/$1" "$1	$st"
 }
 
-# bgr_alive_as <pid> <lstart> — 0 when the process is alive and started then.
+# bgr_alive_as <pid> <lstart> — 0 when <pid> is a number naming a live process
+# that started then.
 bgr_alive_as() {
-  [ -n "$1" ] && [ -n "$2" ] && [ "$(bgr_lstart "$1")" = "$2" ]
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$2" ] && [ "$(bgr_lstart "$1")" = "$2" ]
 }
 
-# bgr_lock_alive — 0 when watch.lock/ names a live watcher, or a live hook that
-# is starting one, or was made too recently to hold either file yet.
+# bgr_lock_alive — 0 when watch.lock/ belongs to a live holder: the watcher its
+# `pid` file names when that file exists; else the hook its `owner` file names,
+# which is starting the watcher; else, with neither file, a lock made less than
+# a minute ago whose maker has not written yet. A dead `pid` is dead whatever
+# `owner` says, and an empty lock older than that was left by a maker that died
+# between `mkdir` and its first write.
 bgr_lock_alive() {
-  local f pid st
+  local l="$BGR_DIR/watch.lock" f
+  [ -d "$l" ] || return 1
   for f in pid owner; do
-    if [ -f "$BGR_DIR/watch.lock/$f" ]; then
-      pid=$(cut -f1 "$BGR_DIR/watch.lock/$f" 2>/dev/null)
-      st=$(cut -f2 "$BGR_DIR/watch.lock/$f" 2>/dev/null)
-      bgr_alive_as "$pid" "$st" && return 0
-      [ "$f" = owner ] && return 1
+    if [ -f "$l/$f" ]; then
+      bgr_alive_as "$(cut -f1 "$l/$f" 2>/dev/null)" "$(cut -f2 "$l/$f" 2>/dev/null)"
+      return
     fi
   done
-  # Neither file: the lock was made a moment ago and its owner has not written
-  # yet — or the directory is gone. Only the second is dead.
-  [ -d "$BGR_DIR/watch.lock" ]
+  [ -z "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ]
 }
 
 # bgr_ensure_watch — start the watcher unless a live one holds the lock. The
@@ -197,6 +216,27 @@ bgr_claim() {
   return 0
 }
 
+# BGR_AWK_SECS — an awk function, `secs(v)`, reading a `ps` time or elapsed
+# time `[dd-][hh:]mm:ss[.ss]` as whole seconds.
+BGR_AWK_SECS='
+    function secs(v,   d, n, a, s) {
+      d = 0
+      if (index(v, "-") > 0) { d = substr(v, 1, index(v, "-") - 1); v = substr(v, index(v, "-") + 1) }
+      n = split(v, a, ":"); s = 0
+      if (n == 3) s = a[1] * 3600 + a[2] * 60 + a[3]
+      else if (n == 2) s = a[1] * 60 + a[2]
+      else s = a[1]
+      return int(d * 86400 + s)
+    }'
+
+# bgr_cpu_sec <pid> — the CPU time the process has used, in whole seconds;
+# nothing when it does not exist.
+bgr_cpu_sec() {
+  case "$1" in ''|*[!0-9]*) return 0 ;; esac
+  LC_ALL=C ps -o time= -p "$1" 2>/dev/null | awk "$BGR_AWK_SECS"'
+    NF { print secs($1); exit }'
+}
+
 # bgr_fmt_dur <seconds> — `h:mm:ss`, or `m:ss` under an hour.
 bgr_fmt_dur() {
   awk -v s="$1" 'BEGIN {
@@ -231,16 +271,7 @@ bgr_list() {
   {
     LC_ALL=C ps -A -o pid=,time=,etime= 2>/dev/null | awk '{ print "P\t" $1 "\t" $2 "\t" $3 }'
     cat "$BGR_DIR"/procs/* 2>/dev/null | awk '{ print "T\t" $0 }'
-  } | awk -F'\t' -v c="$c" -v head="$head" -v now="$now" '
-    function secs(v,   d, n, a, s) {
-      d = 0
-      if (index(v, "-") > 0) { d = substr(v, 1, index(v, "-") - 1); v = substr(v, index(v, "-") + 1) }
-      n = split(v, a, ":"); s = 0
-      if (n == 3) s = a[1] * 3600 + a[2] * 60 + a[3]
-      else if (n == 2) s = a[1] * 60 + a[2]
-      else s = a[1]
-      return int(d * 86400 + s)
-    }
+  } | awk -F'\t' -v c="$c" -v head="$head" -v now="$now" "$BGR_AWK_SECS"'
     function dur(s,   h, m, x) {
       h = int(s / 3600); m = int((s % 3600) / 60); x = s % 60
       if (h > 0) return sprintf("%d:%02d:%02d", h, m, x)
@@ -249,6 +280,7 @@ bgr_list() {
     function lim(s) { if (s % 60 == 0) return sprintf("%d min", s / 60); return sprintf("%d s", s) }
     $1 == "P" { cpu[$2] = secs($3); et[$2] = secs($4); next }
     $1 == "T" {
+      if ($2 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) next
       if (c != "" && $4 != c) next
       if (!($2 in cpu)) next
       st = ($7 == "-") ? "running" : sprintf("over its limit, terminated in %d s unless raised", ($7 > now) ? $7 - now : 0)
