@@ -5,6 +5,14 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.86.20] - 2026-12-17
+
+cc 레인이 무인 런의 계정을 빌려 쓰는 동안 그 계정에 묶인 세션을 재개해도 더는 사람을 부르며 멈추지 않는다. 차용이 끝나기를 기다렸다가 같은 계정에서 이어 간다.
+
+### Fixed
+
+- **빌려준 계정에 묶인 재개** — cc 레인이 빌린 계정이나 그 계정과 같은 그룹의 계정에 묶인 재개를, 레인 자신의 예약 때문에 무인 사용 대상이 아닌 계정으로 읽어 `resume-bound-ineligible` 로 멈췄다. 이제 `resume-bound-borrowed` 로 기다린다. 사람의 답을 받아 같은 세션을 다시 잇는 재개도 같다. 레인이 아닌 대화형 예약이 있는 그룹의 계정, 내리는 중인 계정, 설정 디렉터리가 맞지 않거나 로그인이 끊긴 계정의 재개는 전과 같이 멈춘다.
+
 ## [3.86.19] - 2026-12-17
 
 무인 런이 끝난 뒤에 사람이 정지 기록에 준 답이 끝난 런의 원장에만 남고 후속 런이 이어받지 못하던 문제를 고칩니다. 이제 끝난 런에서 기록된 답은 새 세션이 받을 수 있는 정지의 답이면 같은 행위 안에서 다음 런으로 이월됩니다.
