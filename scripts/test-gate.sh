@@ -52258,7 +52258,7 @@ esac
 check "22: 두 대상 대조는 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb22t_base"
 
 # --- 38-23. 대상마다 적용 명령이 다른 매니페스트 -------------------------------------
-# --- section: 38-23 | group: sb | covers: act, apply, supervise-apply, apply-settle, snapshot, manifest, check_manifest, gate_apply_value, gate_segment_owes_apply, gate_segment_apply_state, gate_segment_cutpoint, gate_apply_owed_check | anchors: 23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다, 23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다, 23: 메모를 켠 판독과 끈 판독이 같다, 23: 별칭 없는 판독은 닫힌 답을 낸다, 23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다, 23: 대상마다 제 명령의 적용은 점검 대조를 지난다, 23: 다른 대상의 명령으로 부른 적용은 거부된다, 23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다, 23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다 ---
+# --- section: 38-23 | group: sb | covers: act, apply, supervise-apply, apply-settle, snapshot, manifest, check_manifest, gate_apply_value, gate_segment_owes_apply, gate_segment_apply_state, gate_segment_cutpoint, gate_apply_owed_check | anchors: 23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다, 23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다, 23: 메모를 켠 판독과 끈 판독이 같다, 23: 별칭 없는 판독은 닫힌 답을 낸다, 23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다, 23: 대상마다 제 명령의 적용은 점검 대조를 지난다, 23: 다른 대상의 명령으로 부른 적용은 거부된다, 23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다, 23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다, 23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다 ---
 #
 # 적용 지점과 적용 프로브를 `(대상별)` 로 둔 매니페스트는 배포 대상마다 명령·프로브·대응
 # 행·점검 행을 따로 얼린다. 별칭은 서로 앞부분이 같은 쌍(ma·main)과, 정규식으로 읽으면
@@ -52486,6 +52486,11 @@ case "$(sb_mt_judge "$SB_MT_ONE")" in
   '통과|거부|대상 low 의 절단점이 배포인데 적용 점검 행이 없습니다'*) ok "23: 슬라이스가 올린 대상은 한 줄 매니페스트의 동결 검사도 멈춘다" ;;
   *) bad "23: 슬라이스가 올린 대상의 한 줄 매니페스트" "$(sb_mt_judge "$SB_MT_ONE")" ;;
 esac
+
+# 어느 대상의 원격 슬러그도 아닌 레포의 배포 슬라이스는 이 런의 적용이 아니라 세지 않는다.
+SB_SLICE_CUT=elsewhere sb_mt_new '23 대상 밖 레포의 슬라이스' main
+check "23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다" "$(sb_mt_judge "$SA_MANIFEST")" "통과|통과|"
+check "23: 대상 밖 레포의 배포 슬라이스는 한 줄 매니페스트의 두 검사를 막지 않는다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
 sb_mt_new '23 배포 대상 하나' main
 check "23: 배포 대상이 하나인 한 줄 매니페스트는 두 검사를 지난다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
 

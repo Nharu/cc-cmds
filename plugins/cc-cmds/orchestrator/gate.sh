@@ -53005,7 +53005,9 @@ gate_segment_apply_unread() {
   # command could not be read: the alias is empty, or its line is missing. Such
   # a segment is never read as one with no apply. A cutpoint known to be below
   # `배포` is not this case, whatever its command reads.
-  [ "$(apply_manifest_form)" != "한줄" ] || return 1
+  local form
+  apply_manifest_form_into form
+  [ "$form" != "한줄" ] || return 1
   case "$(gate_segment_cutpoint "$1" "$2")" in 배포|'') ;; *) return 1 ;; esac
   ! gate_apply_value "$2" '적용 명령' "$1" >/dev/null
 }
@@ -76301,7 +76303,7 @@ gate_snapshot_segments_json() {
   # field of them is taken from that text with parameter expansion; the
   # `stage-result` rows are read once for all segments.
   local out sid sres sform
-  sform=$(apply_manifest_form)
+  apply_manifest_form_into sform
   gate_rows_into sres 'stage-result'
   gate_segment_ids_into GATE_SEGIDS_LIST
   out=$( while IFS= read -r sid; do

@@ -3352,6 +3352,21 @@ case "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" in
   *) bad "대상별 대상 미상 park" "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" ;;
 esac
 RUN_HALTED=0; rm -f "$RUN_DIR/halted-repo.txt" "$RUN_DIR/halted-segments.txt"
+
+# 슬라이스 선언이 머지에서 멈추는 세그먼트는 대상의 절단점이 배포이고 명령이 있어도
+# 적용하지 않는다 — 게이트가 그 머지를 세그먼트의 끝으로 읽는 것과 같다. 같은 문서에서
+# 절단점을 선언하지 않은 세그먼트는 대상 행의 배포를 읽어 그대로 적용한다.
+AP_MT_DOC="$AP_DIR/mt-doc.md"
+printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 segB — 머지까지\n\n**스킬**: implement\n**레포**: o/two\n**선언 파일**: `a.txt`\n**선행**: 없음\n**절단점**: 머지\n' > "$AP_MT_DOC"
+DOC="$AP_MT_DOC"
+ap_mt_reset
+ap_rc=0; apply_stage segB || ap_rc=$?
+check "대상별: 슬라이스 절단점이 머지인 세그먼트는 대상의 명령을 돌리지 않고 끝난다" \
+  "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")|$( { grep -c . "$LEDGER" || true; } )" "0||0"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 절단점을 선언하지 않은 세그먼트는 대상 행의 배포로 적용한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+DOC=""
+ap_mt_clean
 printf 'segA\t`o/repo`\ta.txt\t없음\n' > "$RUN_DIR/plan.tsv"
 
 # (5) 사전 21 → 명령 exit 1 → 사후 21 — 적용 불명. 재시도 0회, 워크트리 보존, 사람

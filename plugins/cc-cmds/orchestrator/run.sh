@@ -14111,12 +14111,20 @@ readonly APPLY_PER_TARGET='(대상별)'
 
 # apply_manifest_form — `한줄`, `대상별` or `섞임`.
 apply_manifest_form() {
-  local c p
-  manifest_field_into c '요소' '적용 지점'
-  manifest_field_into p '요소' '적용 프로브'
-  if [ "$c" = "$APPLY_PER_TARGET" ] && [ "$p" = "$APPLY_PER_TARGET" ]; then printf '대상별'
-  elif [ "$c" = "$APPLY_PER_TARGET" ] || [ "$p" = "$APPLY_PER_TARGET" ]; then printf '섞임'
-  else printf '한줄'
+  local __amf_f
+  apply_manifest_form_into __amf_f
+  printf '%s' "$__amf_f"
+}
+
+# apply_manifest_form_into <out-var> — `apply_manifest_form`, assigned to
+# <out-var> with no subshell, for the readers a snapshot runs on every call.
+apply_manifest_form_into() {
+  local __amf_c __amf_p
+  manifest_field_into __amf_c '요소' '적용 지점'
+  manifest_field_into __amf_p '요소' '적용 프로브'
+  if [ "$__amf_c" = "$APPLY_PER_TARGET" ] && [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '대상별'
+  elif [ "$__amf_c" = "$APPLY_PER_TARGET" ] || [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '섞임'
+  else printf -v "$1" '%s' '한줄'
   fi
 }
 
@@ -14204,11 +14212,12 @@ manifest_doc_file() {
 # apply_deploy_aliases — the aliases this run deploys, one per line in target
 # row order: every target row whose `절단점` is 배포, and every target a slice
 # of the design document raises to 배포. A slice without a readable cutpoint
-# raises nothing, since its segment then reads the target row. No document, or
-# one without the section, leaves the target rows alone. Status 1 with nothing
-# printed when the section cannot be read — two declarations, an unclosed fence
-# — or when a slice raised to 배포 names a repository no target carries: the
-# caller refuses instead of counting short.
+# raises nothing, since its segment then reads the target row, and neither does
+# a slice whose repository no target carries: it is not this run's target, so it
+# has no apply here to count. No document, or one without the section, leaves
+# the target rows alone. Status 1 with nothing printed when the section cannot
+# be read — two declarations, an unclosed fence: the caller refuses instead of
+# counting short.
 apply_deploy_aliases() {
   local doc rc=0 id al cut aliases raised=""
   target_aliases_into aliases
@@ -14220,7 +14229,7 @@ apply_deploy_aliases() {
         while IFS= read -r id; do
           [ -n "$id" ] || continue
           [ "$(apply_unquote "$(slice_field "$doc" "$id" '절단점')")" = "배포" ] || continue
-          al=$(alias_for_slug "$(slice_field "$doc" "$id" '레포' | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" 2>/dev/null) || return 1
+          al=$(alias_for_slug "$(slice_field "$doc" "$id" '레포' | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" 2>/dev/null) || continue
           raised="$raised
 $al"
         done <<EOF
@@ -15328,6 +15337,18 @@ apply_target_stopped() {
 apply_stage() {
   local seg="$1" cmd actor radius wt root pre post rc acct al
   al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  # A SEGMENT THAT STOPS SHORT OF 배포 HAS NO APPLY, whatever its target's
+  # command reads. The cutpoint is the slice declaration's, else the target
+  # row's — the order the gate reads it in, so the driver and the gate agree on
+  # whether the merge is the segment's end. One that cannot be read decides
+  # nothing here, and the checks below refuse what they cannot read: a
+  # segment whose target cannot be named reads no per-target command and parks.
+  local scut sci dci
+  scut=$(apply_field "$seg" '절단점' "$al" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
+  [ -n "$scut" ] || [ -z "$al" ] || target_field_into scut "$al" '절단점'
+  if [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null && cutpoint_index_into dci 배포; then
+    [ "$sci" -ge "$dci" ] || return 0
+  fi
   cmd=$(apply_field "$seg" '적용 명령' "$al") || cmd=""
   cmd=$(apply_unquote "$cmd")
   if [ -z "$cmd" ] || [ "$cmd" = "(없음)" ]; then

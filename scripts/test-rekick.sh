@@ -1706,6 +1706,13 @@ has "7: 그 실패 문면은 바뀐 대상의 줄을 든다" "$(cat "$WORK/vs.ou
 sed 's/| 필요=22 |/| 필요=23 |/' "$WORK/v-mt2.md" > "$WORK/v-mt2d.md"
 vs "한 대상의 대응 행이 바뀐 초안은 실패한다" 실패 "$WORK/v-mt2d.md" "$WORK/asked-mt" "" "${MT_KSETS[@]}" --blank-rows "$WORK/blanks-mt"
 has "7: 그 실패 문면은 대응 행의 대상을 든다" "$(cat "$WORK/vs.out")" "대상 web: 적용 프로브 코드 행이 원천과 다릅니다"
+# A target that deploys only in the draft has no line the source could carry.
+awk '/^- `target` [|] 별칭=web [|]/ { print; sub(/별칭=web [|]/, "별칭=new |"); sub(/원격 슬러그=t\/web [|]/, "원격 슬러그=t/new |"); print; next } { print }' \
+  "$WORK/v-mt2.md" > "$WORK/v-mt2n.md"
+vs "원천에서 배포하지 않던 대상이 배포 대상인 대상별 초안은 실패한다" 실패 "$WORK/v-mt2n.md" "$WORK/asked-mt" 고정값 "${MT_KSETS[@]}" \
+  --blank-rows "$WORK/blanks-mt"
+has "7: 그 실패 문면은 그 대상을 이름으로 든다" "$(cat "$WORK/vs.out")" "대상 new 은 원천에서 배포 대상이 아니라 적용 지점@new 줄이 없습니다"
+hasnt "7: 그 실패 문면은 원천에서 배포하던 대상을 들지 않는다" "$(cat "$WORK/vs.out")" "대상 web 은 원천에서 배포 대상이 아니라"
 mt_refuse "같은 대상의 점검 행 둘" "--set 런:apply-check 가 대상 rk 로 두 번 주어졌습니다" \
   --set "런:apply-check=$MT_KR" --set "런:apply-check=$(mt_ack rk "$MT_PR" "$MT_C0")"
 mt_refuse "대상 칸이 없는 점검 행" "--set 런:apply-check 의 행에 대상이 없습니다" \

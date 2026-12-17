@@ -4582,6 +4582,21 @@ EOF
   done <<EOF
 $( { MANIFEST="$prev" apply_alias_lines; MANIFEST="$draft" apply_alias_lines; } | sort -u)
 EOF
+  # A per-target source carries its per-target lines whole, and no `--set` scope
+  # opens a line for a target the source does not deploy. So a target that
+  # deploys only in the draft — added at 6.2 or raised at 7.7 — could never get
+  # its own command and probe: it is refused here by name, and the person takes
+  # it at a cutpoint below 배포 or starts with a first kickoff.
+  local nal
+  if [ "$(MANIFEST="$prev" apply_manifest_form)" = "대상별" ]; then
+    while IFS= read -r nal; do
+      [ -n "$nal" ] || continue
+      MANIFEST="$prev" apply_manifest_value "$nal" '적용 지점' >/dev/null && continue
+      why="${why:+$why; }대상 $nal 은 원천에서 배포 대상이 아니라 적용 지점@$nal 줄이 없습니다 — 대상별 원천의 재킥오프는 배포 대상을 새로 더하지 못하므로 배포보다 낮은 절단점으로 받거나 첫 킥오프로 시작합니다"
+    done <<EOF
+$(MANIFEST="$draft" apply_deploy_aliases 2>/dev/null || true)
+EOF
+  fi
   # The apply mapping row is the previous row, or none — except where the
   # previous row cannot be carried, and then the draft's row is 5c's answer,
   # compared with the confirmed `--set` value. A draft there with no such value
