@@ -33088,21 +33088,10 @@ gate_confirm_run() {
   # `$RUN_DIR/confirm/<name>.match` — `<epoch> <record sha256>` — which the
   # seat's answer rests on. One gate log line names the record, the exit
   # code, the match and the output's length, never its bytes.
-  local name="$1" rec key al wd out rc=0 len=0 v hit=아니오 cnt t
-  local -a av
+  local name="$1" rec key al wd cnt rc=0
   rec="$RUN_DIR/halt/$name.md"
   key=${name%#*}
   gate_confirm_precheck "$rec" || return 1
-  read -r -a av <<< "$GATE_CONFIRM_CMD"
-  # git runs with the program-starting keys switched off, so a value the
-  # repository's own configuration holds for one of them is not run either,
-  # and under `env` with the lazy fetch and every transport turned off.
-  if [ "${av[0]}" = git ]; then
-    local -a gc ge
-    read -r -a gc <<< "$GATE_CONFIRM_GIT_CONFIG"
-    read -r -a ge <<< "$GATE_CONFIRM_GIT_ENV"
-    av=(env "${ge[@]}" git "${gc[@]}" "${av[@]:1}")
-  fi
   cnt=$(gate_confirm_count "$name"); cnt=${cnt%% *}
   gate_confirm_write "$name.n" "$((cnt + 1)) $(date -u +%s)" \
     || warn "could not write the confirmation count of $name"
@@ -33113,20 +33102,106 @@ gate_confirm_run() {
     log "해소 확인 — $name · 종료 코드 - · 일치 아니오 · 길이 0 (작업 디렉터리 없음)"
     return 1
   fi
-  out=$(mktemp "${TMPDIR:-/tmp}/gate-confirm.XXXXXX") || return 1
+  gate_confirm_exec "$wd" || rc=$?
+  [ "$rc" != "2" ] || return 1
+  log "해소 확인 — $name · 종료 코드 $GATE_CONFIRM_RC · 일치 $GATE_CONFIRM_HIT · 길이 $GATE_CONFIRM_LEN"
+  [ "$GATE_CONFIRM_HIT" = "예" ] || return 1
+  gate_confirm_write "$name.match" "$(date -u +%s) $(shasum -a 256 "$rec" | cut -d' ' -f1)" || return 1
+  return 0
+}
+
+gate_confirm_exec() {
+  # gate_confirm_exec <dir> — the execution both the relay's confirmation
+  # (`gate_confirm_run`) and the seat's probe (`gate_confirm_probe`) run, on
+  # the command and expected line the precheck just read (GATE_CONFIRM_CMD,
+  # GATE_CONFIRM_WANT): run without a shell in <dir>, under the read-scoped
+  # credential and the time limit, the stdout read into a file and the stderr
+  # dropped. Sets GATE_CONFIRM_RC (the exit code), GATE_CONFIRM_LEN (the
+  # stdout's bytes), GATE_CONFIRM_VLEN (its bytes with trailing whitespace
+  # taken off, or GATE_CONFIRM_LEN when it is over the 4096-byte cap and was
+  # not read) and GATE_CONFIRM_HIT (`예` or `아니오`). Returns 0 on a match —
+  # exit 0, within the cap, and the trimmed stdout equal to the expected line
+  # byte for byte — 1 otherwise, and 2 when no temporary file could be made
+  # and nothing ran. Writes nothing of its own: no count, no log line.
+  local wd="$1" out rc=0 len=0 v t
+  local -a av
+  GATE_CONFIRM_RC=-; GATE_CONFIRM_LEN=0; GATE_CONFIRM_VLEN=0; GATE_CONFIRM_HIT=아니오
+  read -r -a av <<< "$GATE_CONFIRM_CMD"
+  # git runs with the program-starting keys switched off, so a value the
+  # repository's own configuration holds for one of them is not run either,
+  # and under `env` with the lazy fetch and every transport turned off.
+  if [ "${av[0]}" = git ]; then
+    local -a gc ge
+    read -r -a gc <<< "$GATE_CONFIRM_GIT_CONFIG"
+    read -r -a ge <<< "$GATE_CONFIRM_GIT_ENV"
+    av=(env "${ge[@]}" git "${gc[@]}" "${av[@]:1}")
+  fi
+  out=$(mktemp "${TMPDIR:-/tmp}/gate-confirm.XXXXXX") || return 2
   t=$(gate_confirm_test_value "$GATE_CONFIRM_TIMEOUT_SECONDS" "${CC_GATE_CONFIRM_TIMEOUT_TEST_SECONDS:-}")
   GATE_ACT_CWD="$wd" gate_run_readonly gate_metrics_timed "$t" "${av[@]}" > "$out" 2>/dev/null || rc=$?
   len=$(wc -c < "$out" | tr -d '[:space:]')
-  if [ "$rc" = "0" ] && [ "${len:-0}" -le "$GATE_CONFIRM_OUT_MAX" ]; then
+  GATE_CONFIRM_RC=$rc; GATE_CONFIRM_LEN=${len:-0}; GATE_CONFIRM_VLEN=${len:-0}
+  if [ "${len:-0}" -le "$GATE_CONFIRM_OUT_MAX" ]; then
     v=$(cat "$out")
     v=${v%"${v##*[![:space:]]}"}
-    [ "$v" != "$GATE_CONFIRM_WANT" ] || hit=예
+    GATE_CONFIRM_VLEN=$(printf '%s' "$v" | wc -c | tr -d '[:space:]')
+    [ "$rc" != "0" ] || [ "$v" != "$GATE_CONFIRM_WANT" ] || GATE_CONFIRM_HIT=예
   fi
   rm -f "$out"
-  log "해소 확인 — $name · 종료 코드 $rc · 일치 $hit · 길이 ${len:-0}"
-  [ "$hit" = "예" ] || return 1
-  gate_confirm_write "$name.match" "$(date -u +%s) $(shasum -a 256 "$rec" | cut -d' ' -f1)" || return 1
-  return 0
+  [ "$GATE_CONFIRM_HIT" = "예" ]
+}
+
+gate_confirm_probe() {
+  # gate_confirm_probe <record> <dir> — the seat's reading of a finished run's
+  # record: run its confirmation command once in <dir> by the relay's rules
+  # and print one line —
+  #   `일치`                    the command matched (exit 0);
+  #   `불일치<TAB><n>`          it ran and did not match, the time limit (143)
+  #                             and an output over the cap included; <n> is the
+  #                             output's bytes with trailing whitespace taken off;
+  #   `없음`                    the record is not one the confirmation branch
+  #                             reads (`gate_halt_confirm_record`), nothing run;
+  #   `거부<TAB><사유>`          the precheck refused it, nothing run;
+  #   `판정불가<TAB><사유>`      it could not be run — no read credential, no
+  #                             working directory, or a command that did not
+  #                             start (127).
+  # Exit 0 on `일치` only.
+  #
+  # A FINISHED RUN IS READ, NEVER WRITTEN. No count file, no match file, no
+  # log line, no ledger row: those bind a seat's answer inside a live run, and
+  # a finished run has no such answer. The read credential sets `GH_CONFIG_DIR`
+  # under `$RUN_DIR` (`cred_readonly_env`), so the execution runs with
+  # `RUN_DIR` pointed at a temporary directory of its own, removed after; the
+  # precheck reads the run's own `RUN_DIR` and writes nothing, so its verdict
+  # is the one the relay would give.
+  local rec="$1" dir="$2" tmp rc=0
+  if ! gate_halt_confirm_record "$rec"; then
+    printf '없음\n'; return 1
+  fi
+  if ! gate_confirm_precheck "$rec"; then
+    printf '거부\t%s\n' "$GATE_CONFIRM_REFUSAL"; return 1
+  fi
+  if [ -z "$(cred_readonly_token 2>/dev/null)" ]; then
+    printf '판정불가\t읽기 자격 없음\n'; return 1
+  fi
+  if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+    printf '판정불가\t작업 디렉터리 없음\n'; return 1
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/gate-probe.XXXXXX") || {
+    printf '판정불가\t임시 디렉터리 없음\n'; return 1; }
+  RUN_DIR="$tmp" gate_confirm_exec "$dir" || rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" = "2" ]; then
+    printf '판정불가\t임시 파일 없음\n'; return 1
+  fi
+  if [ "$GATE_CONFIRM_RC" = "127" ]; then
+    printf '판정불가\t명령 시작 실패\n'; return 1
+  fi
+  if [ "$GATE_CONFIRM_HIT" = "예" ]; then
+    printf '일치\n'; return 0
+  fi
+  printf '불일치\t%s\n' "$GATE_CONFIRM_VLEN"
+  return 1
 }
 
 gate_shift_halt_site_table() {
@@ -33220,7 +33295,8 @@ gate_shift_halt_options() {
   # so neither `재시도` nor `세그먼트 park` names anything a shift could do.
   if [ "$1" = "종료 절 근거" ]; then
     printf '%s\n' "- \`근거 제출\` — 좌석이나 사람이 질문이 요구하는 실행·확인을 하고 그 결과를 첨부로 남기면, 다음 교대가 첨부를 읽어 이 절을 충족으로 정산하거나, 모자라면 다시 요청한다"
-    printf '%s\n' "- \`불가능으로 정산\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝난다"
+    printf '%s\n' "- \`불가능으로 정산\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝나고 이 런의 목표를 닫는다 — 좌석은 후속 런을 열지 않는다"
+    printf '%s\n' "- \`불가능으로 정산하고 이어 가기\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝나고, 멈춘 원인이 풀렸다는 근거가 있을 때 좌석이 후속 런을 연다"
     return 0
   fi
   retry=$(printf '%s' "$row" | cut -d'|' -f4)
@@ -33279,7 +33355,8 @@ push원격불일치|세그먼트 park|이 세그먼트의 변경이 원격에 �
 들여온 적용 정산|세그먼트 park|이전 런의 적용 결과가 정산되지 않은 채 이 세그먼트가 빠져, 대상 환경의 상태가 기록상 미정으로 남습니다
 들여온 적용 정산|사람 확인 정산|런이 대상 결과를 재지 않고 완료로 정산하므로, 확인이 틀렸다면 들어가지 않은 변경이 완료로 남습니다
 종료 절 근거|근거 제출|첨부가 절이 요구하는 실행과 결과를 담지 못하면 다음 교대가 다시 요청하고 런의 종료가 그만큼 늦어집니다
-종료 절 근거|불가능으로 정산|이 절이 불가능으로 정산되어 런이 무효화로 끝나고, 그 절이 요구한 결과는 이 런에서 얻지 못합니다
+종료 절 근거|불가능으로 정산|이 절이 불가능으로 정산되어 런이 무효화로 끝나고, 그 절이 요구한 결과는 이 런에서 얻지 못하며, 이 런의 목표가 닫혀 좌석이 후속 런을 열지 않습니다
+종료 절 근거|불가능으로 정산하고 이어 가기|이 절이 불가능으로 정산되어 런이 무효화로 끝나고, 원인이 풀렸다는 근거가 확인되면 좌석이 사람 없이 후속 런을 열어 같은 단계를 다시 지납니다. 원인이 풀리지 않았는데 확인 명령이 우연히 맞으면 후속 런이 같은 자리에서 다시 멈춥니다
 master 수리 불가|재시도|사람이 원인을 고치기 전에 고르면 CI 대조가 같은 결과를 내어 이 자리에 다시 섭니다
 master 수리 불가|세그먼트 park|이 세그먼트가 깨진 베이스 위에서 머지되지 않은 채 이번 런에서 빠지고, 이 세그먼트에 기대는 세그먼트도 함께 빠집니다
 강제 표면 승인|재시도|사람이 브랜치를 고치지 않고 고르면 출처 검사가 같은 거절을 내어 이 자리에 다시 섭니다
@@ -47908,14 +47985,18 @@ EOF
               _pch=1 ;;
           esac
           # A `CI 결과` clause whose target has a merge is closed only by a
-          # person's answer: the `불가능으로 정산` answer to its request, or a
-          # park answer that agreed to this clause and still stands (above).
-          # Checks that failed or cannot be read are a question, not an end.
-          # Every other clause takes `불가능` on the caller's grounds.
+          # person's answer: the `불가능으로 정산` or `불가능으로 정산하고 이어
+          # 가기` answer to its request, or a park answer that agreed to this
+          # clause and still stands (above). Each label is compared whole, one
+          # call each: the second begins with the first, so a prefix match
+          # would read the wrong one. Checks that failed or cannot be read are
+          # a question, not an end. Every other clause takes `불가능` on the
+          # caller's grounds.
           if [ "$_pch" = 0 ] && gate_clause_is_ci "$cid" \
              && [ -n "$(gate_clause_landings "$(manifest_row_fields "$(gate_clause_row "$cid")" '근거 대상' 1 | sed -n '1p')")" ] \
-             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산'; then
-            warn "termination clause $cid is met by its CI checks and its target has a merge — it is settled \`불가능\` only on \`중단 답 줄 <n>\` naming the \`불가능으로 정산\` answer to this clause's open request"
+             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산' \
+             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산하고 이어 가기'; then
+            warn "termination clause $cid is met by its CI checks and its target has a merge — it is settled \`불가능\` only on \`중단 답 줄 <n>\` naming the \`불가능으로 정산\` or \`불가능으로 정산하고 이어 가기\` answer to this clause's open request"
             return "$GATE_EXIT_RULE"
           fi
           if gate_clause_postrun "$cid"; then
@@ -51148,7 +51229,14 @@ gate_end_row() {
   #
   # The run-scope ending row, `자율 승인` with `결정=종료`, carrying the closed
   # `재킥 원인` token. `종료 부류=완료` marks a normal completion, whose token is
-  # still `해당없음`; `재킥 지문` goes with `결함` and `P0잔존` only. The row is appended
+  # still `해당없음`. The termination proposal's invalidation arm passes the
+  # kind `gate_void_end_kind` chose: `포기` when a person settled a clause
+  # `불가능으로 정산` and so closed the run's goal, `이어감` when every
+  # impossible clause was settled `불가능으로 정산하고 이어 가기`, `단계닫힘`
+  # when a design, audit or base-split step will not be dispatched again, and
+  # none otherwise — nor when the P0 residual selector holds, so the rewrite
+  # below still turns that ending into `P0잔존`. `end-abandoned` passes `포기`
+  # and a take-over `이어받음`. `재킥 지문` goes with `결함` and `P0잔존` only. The row is appended
   # whether or not the run already has an end token — a later row is a true
   # account of what else happened, and the earliest-row rule keeps it from
   # changing the token.
@@ -65389,8 +65477,16 @@ gate_verb_act() {
              "${_void_imp:+ · 불가능 절 $_void_imp}" "${_void_held:+ · 보류 절 $_void_held}" \
              "${_void_ho:+ · 이관 절 $_void_ho}" "$rationale")
       gate_done_note "$_void_line"
-      # Every `done` writer writes an ending row; gate_end_row says why.
-      gate_end_row "무효화 종료" "$rationale" 해당없음 || true
+      # Every `done` writer writes an ending row; gate_end_row says why. The
+      # kind is read off the same unmet text the disposition read; an empty
+      # kind writes the row with no fourth argument, as before.
+      local _void_kind
+      _void_kind=$(gate_void_end_kind "$unmet")
+      if [ -n "$_void_kind" ]; then
+        gate_end_row "무효화 종료" "$rationale" 해당없음 "$_void_kind" || true
+      else
+        gate_end_row "무효화 종료" "$rationale" 해당없음 || true
+      fi
       # The itemised dispositions land beside `done`, never inside it — the file
       # is a one-line contract with four consumers. An invalidated run gets the
       # enumeration too: what it disposed of on the way to being invalidated is
@@ -66734,6 +66830,89 @@ gate_impossible_clause_ids() {
     [ -n "$last" ] || continue
     [ "$(gate_row_field "$last" '상태')" = "불가능" ] && printf '%s\n' "$cid"
   done
+  return 0
+}
+
+gate_clause_settle_answer() {
+  # gate_clause_settle_answer <id> — the option a person chose on the clause's
+  # own evidence request when that answer settled the clause, or nothing.
+  #
+  # READ FROM THE TWO ROWS AND NOTHING ELSE. The open-request helper
+  # (`gate_clause_open_request`) forgets the request once a `종료 절` row of the
+  # same id stands, which is exactly when this is asked, so the clause's last
+  # `종료 절` row is read for its `근거` and the one ledger line it cites is read
+  # for the answer. Every condition must hold, or nothing is printed:
+  #   - the grounds are not a park consequence (`park 귀결 — `) and cite one
+  #     `중단 답 줄 <n>`;
+  #   - ledger line <n> is a `중단 답` row a person answered;
+  #   - its `중단 기록` is this clause's evidence request, a record under
+  #     `halt/shift/` whose name begins `clause-<id>#` — the number after `#`
+  #     is the key's shift record count, so a clause asked twice is read by the
+  #     one record its answer row names.
+  local last why n row rec base
+  last=$( { gate_rows '종료 절' | grep -F "id=$1 " || true; } | tail -1)
+  [ -n "$last" ] || return 0
+  why=$(gate_row_field "$last" '근거')
+  case "$why" in 'park 귀결 — '*) return 0 ;; esac
+  n=$(grep -oE '중단 답 줄 [0-9]+' <<<"$why") || return 0
+  n=$(sed 's/^.* //' <<<"$n" | LC_ALL=C sort -u)
+  case "$n" in ''|*[!0-9]*|0*) return 0 ;; esac
+  [ "${#n}" -le 9 ] || return 0
+  row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
+  case "$row" in '- `중단 답`'*) ;; *) return 0 ;; esac
+  [ "$(gate_halt_answered_by "$row")" = "사람" ] || return 0
+  rec=$(gate_row_field "$row" '중단 기록')
+  base=${rec##*/}
+  case "${rec%/*}" in */halt/shift|halt/shift) ;; *) return 0 ;; esac
+  case "$base" in "clause-$1#"*) ;; *) return 0 ;; esac
+  gate_row_field "$row" '선택지'
+}
+
+gate_void_end_kind() {
+  # gate_void_end_kind <미충족 텍스트> — the `종료 부류` of the termination
+  # proposal's invalidation arm, or nothing.
+  #
+  # TAKES THE TEXT THE DISPOSITION READ (`gate_done_disposition`), never a
+  # fresh evaluation: the ledger may move between the two, and the kind must
+  # describe the same unmet list that let the arm through.
+  #
+  # The P0 residual selector comes first. When it holds, `gate_end_row`
+  # rewrites the ending to `P0잔존`, and only an ending row with no kind is
+  # rewritten, so no kind is chosen here whatever the settle answers were.
+  # Then, in order:
+  #   1. an impossible clause whose settle answer (`gate_clause_settle_answer`)
+  #      is `불가능으로 정산` → `포기`: a person closed the run's goal, and one
+  #      such answer outweighs every other;
+  #   2. condition 5's run-scope blocked line → no kind;
+  #   3. condition 1's design, audit or base-split line → `단계닫힘`;
+  #   4. at least one impossible clause, every other line condition 10's
+  #      `불가능 정산` line, and every impossible clause settled by
+  #      `불가능으로 정산하고 이어 가기` → `이어감`;
+  #   5. no kind otherwise — a clause settled on other grounds (a residual
+  #      issue, a design step's result, a park consequence) carries no answer
+  #      that says to go on.
+  local unmet="$1" ids cid ans cont=1 rest
+  gate_rekick_p0_residual >/dev/null 2>&1 && return 0
+  ids=$(gate_impossible_clause_ids)
+  for cid in $ids; do
+    [ "$(gate_clause_settle_answer "$cid")" = "불가능으로 정산" ] && { printf '포기'; return 0; }
+  done
+  if printf '%s\n' "$unmet" | grep -q '^5 런 스코프 blocked 가 해소 불가입니다 '; then
+    return 0
+  fi
+  if printf '%s\n' "$unmet" | grep -q -e '^1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 ' \
+       -e '^1 세그먼트가 하나도 없고 감사 단계가 더는 파견되지 않습니다 ' \
+       -e '^1 베이스 분할이 더는 파견되지 않습니다 '; then
+    printf '단계닫힘'; return 0
+  fi
+  [ -n "$ids" ] || return 0
+  rest=$(printf '%s\n' "$unmet" | grep -v -e '^10 종료 절 [^ ]* 불가능 정산$' | awk 'NF' || true)
+  [ -z "$rest" ] || return 0
+  for cid in $ids; do
+    ans=$(gate_clause_settle_answer "$cid")
+    [ "$ans" = "불가능으로 정산하고 이어 가기" ] || { cont=0; break; }
+  done
+  [ "$cont" = "1" ] && printf '이어감'
   return 0
 }
 
