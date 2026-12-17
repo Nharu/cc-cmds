@@ -73553,7 +73553,7 @@ check "88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이
 L88Q2=$(l88q indet-after-wait)
 ck88q "$L88Q2" 통과 0 "$T88Q"; ck88q "$L88Q2" 대기 2 $((T88Q + 60)); ck88q "$L88Q2" '판정 불가' 0 $((T88Q + 120))
 check "88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다" \
-  "$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" 2>/dev/null)|$(lsr_in Linux "$L88Q2" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" 2>/dev/null)" \
+  "$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" o/r 2>/dev/null)|$(lsr_in Linux "$L88Q2" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" o/r 2>/dev/null)" \
   "통과|판정 불가"
 
 # 3 — 정체 한도. 행 하나 뒤로 진전이 없으면 마지막 진전에서 5400초에 한도다.

@@ -33599,17 +33599,22 @@ gate_clause_answer_cited() {
 }
 
 gate_clause_ci_checks_state() {
-  # gate_clause_ci_checks_state <PR number> <head sha> — the `상태` of the verdict
-  # V of that PR at that head, or nothing. V is chosen by `gate_ci_verdict_row`'s
+  # gate_clause_ci_checks_state <PR number> <head sha> [<slug>] — the `상태` of
+  # the verdict V of that PR at that head, or nothing. A row's `PR` matches when
+  # it is `<slug>#<PR number>`, the spelling the poller writes, or when
+  # `gate_pr_number` reads <PR number> from it. V is chosen by `gate_ci_verdict_row`'s
   # rule within the round of the newest such row: the newest row, except that a
   # newest `판정 불가` whose newest earlier non-`판정 불가` row of the round reads
   # `통과` leaves `통과`. The merge rule merges a head on that `통과`, and the
   # poller stops reading a merged pull request, so a newest `판정 불가` here
   # would otherwise stay on the merged head and refuse the clause for good.
-  local r h g recs='' lg='' last='' pass='' st
+  local r h g p recs='' lg='' last='' pass='' st
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    [ "$(gate_pr_number "$(gate_row_field "$r" 'PR')")" = "$1" ] || continue
+    p=$(gate_row_field "$r" 'PR')
+    if [ -z "${3:-}" ] || [ "$p" != "$3#$1" ]; then
+      [ "$(gate_pr_number "$p")" = "$1" ] || continue
+    fi
     h=$(gate_row_field "$r" 'head sha')
     gate_clause_exec_hex_commit "$h" || continue
     case "$2" in "$h"*) ;; *) continue ;; esac
@@ -33677,7 +33682,7 @@ gate_clause_ci_pr() {
   at="$at@${head:0:12}"
   # A head the run itself recorded as having no registered or no readable checks
   # keeps that value; every other state leaves the names below to decide.
-  v=$(gate_clause_ci_checks_state "$n" "$head")
+  v=$(gate_clause_ci_checks_state "$n" "$head" "$slug")
   case "$v" in 미등록|'판정 불가') gate_clause_ci_note "$v" "$at · 원장 checks 행"; return 0 ;; esac
   case "$roll" in
     0) gate_clause_ci_note '없음' "$at · 체크 0개"; return 0 ;;
