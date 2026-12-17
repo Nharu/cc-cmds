@@ -73468,7 +73468,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 88ci. 진전 기반 CI 대기 한도와 판정 행 선택 — 관측된 시각표, 정체 한도, 절대 상한, 판정 불가
-# --- section: 88ci | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_relay_condition, relay | anchors: 88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
+# --- section: 88ci | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_clause_ci_checks_state, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_relay_condition, relay | anchors: 88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다,88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
 #
 # 진행 중 수가 바뀌는 `checks` 행을 지금에서 거꾸로 센 시각으로 써서, 한도가 마지막 진전에서
 # 정체 한도(5400초)와 대기 시계에서 절대 상한(14400초) 가운데 이른 쪽에 서는지를 원장만으로
@@ -73550,6 +73550,11 @@ ck88q "$L88Q" 대기 3 "$T88Q"; ck88q "$L88Q" 통과 0 $((T88Q + 4164)); ck88q "
 check "88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다" \
   "$(nm88q "$L88Q")|$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_ci_verdict_row S "$R88Q" 0 2>/dev/null | grep -c '상태=통과' || true)|$(lsr_in Linux "$L88Q" - rv88q_in 2>/dev/null)|$(cnd88q "$L88Q")" \
   "머지|0|1|통과 $(iso88q $((T88Q + 4164)))|$((T88Q + 4164));"
+L88Q2=$(l88q indet-after-wait)
+ck88q "$L88Q2" 통과 0 "$T88Q"; ck88q "$L88Q2" 대기 2 $((T88Q + 60)); ck88q "$L88Q2" '판정 불가' 0 $((T88Q + 120))
+check "88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다" \
+  "$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" 2>/dev/null)|$(lsr_in Linux "$L88Q2" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" 2>/dev/null)" \
+  "통과|판정 불가"
 
 # 3 — 정체 한도. 행 하나 뒤로 진전이 없으면 마지막 진전에서 5400초에 한도다.
 NOW88Q=$(date -u +%s)

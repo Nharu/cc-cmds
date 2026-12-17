@@ -33599,18 +33599,36 @@ gate_clause_answer_cited() {
 }
 
 gate_clause_ci_checks_state() {
-  # gate_clause_ci_checks_state <PR number> <head sha> — the `상태` of the last
-  # `checks` row of that PR at that head, or nothing.
-  local r h last=''
+  # gate_clause_ci_checks_state <PR number> <head sha> — the `상태` of the verdict
+  # V of that PR at that head, or nothing. V is chosen by `gate_ci_verdict_row`'s
+  # rule within the round of the newest such row: the newest row, except that a
+  # newest `판정 불가` whose newest earlier non-`판정 불가` row of the round reads
+  # `통과` leaves `통과`. The merge rule merges a head on that `통과`, and the
+  # poller stops reading a merged pull request, so a newest `판정 불가` here
+  # would otherwise stay on the merged head and refuse the clause for good.
+  local r h g recs='' lg='' last='' pass='' st
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     [ "$(gate_pr_number "$(gate_row_field "$r" 'PR')")" = "$1" ] || continue
     h=$(gate_row_field "$r" 'head sha')
     gate_clause_exec_hex_commit "$h" || continue
-    case "$2" in "$h"*) last=$(gate_row_field "$r" '상태') ;; esac
+    case "$2" in "$h"*) ;; *) continue ;; esac
+    g=$(gate_row_field "$r" '재실행 회차')
+    case "$g" in ''|*[!0-9]*) g=0 ;; *) g=$((10#$g)) ;; esac
+    lg=$g
+    recs="${recs}${g}	$(gate_row_field "$r" '상태')
+"
   done <<EOF
 $(gate_rows 'checks')
 EOF
+  while IFS='	' read -r g st; do
+    [ -n "$g" ] && [ "$g" = "$lg" ] || continue
+    last=$st
+    [ "$st" = '판정 불가' ] || pass=$st
+  done <<EOF
+$recs
+EOF
+  if [ "$last" = '판정 불가' ] && [ "$pass" = '통과' ]; then last=통과; fi
   printf '%s' "$last"
 }
 
@@ -36889,7 +36907,8 @@ gate_ci_verdict_row() {
   # one head and round does not go back by itself on GitHub, and a person's
   # rerun leaves a `대기` row, which is not `판정 불가`; a `판정 불가` after
   # `대기`, `실패` or `미등록` stays V. The relay reads the same rule over its
-  # records (`cc_ci_pick_verdict`). A row written before the round field
+  # records (`cc_ci_pick_verdict`), and the `CI 결과` clause over a merged
+  # pull request's rows (`gate_clause_ci_checks_state`). A row written before the round field
   # existed is round 0, so a run that began on the older poller keeps its
   # verdicts.
   gate_rows 'checks' | gate_rows_field_eq '세그먼트' "$1" | gate_rows_field_eq 'head sha' "$2" \

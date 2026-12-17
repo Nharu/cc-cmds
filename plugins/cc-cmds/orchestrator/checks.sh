@@ -971,14 +971,19 @@ poll_status_into() {
   # registers, changes it, and the transition key below writes a line each
   # time, which is what the CI wait's stall clock reads from the ledger.
   # `통과`, `미등록` and `판정 불가` carry 0.
-  local out rc fails pend msg
+  local out rc fails pend msg bucket
   checks_answer "$2" "$3" "$4" 0
   out=$CK_OUT; rc=$CK_RC
   case "$rc" in
     0) printf -v "$1" '통과\t0\t-'; return 0 ;;
     8)
-      pend=$(printf '%s\n' "$out" | awk -F'\t' '$2 == "pending" { c++ } END { print c + 0 }')
-      printf -v "$1" '대기\t%s\t-' "${pend:-0}"; return 0 ;;
+      # Counted in this shell: the pending answer comes on every pass of the
+      # CI wait, and a pipeline here would be a fork the spawn count misses.
+      pend=0
+      while IFS=$'\t' read -r _ bucket _; do
+        case "$bucket" in pending) pend=$((pend + 1)) ;; esac
+      done <<<"$out"
+      printf -v "$1" '대기\t%s\t-' "$pend"; return 0 ;;
   esac
   if [ "$rc" = "1" ]; then
     fails=$(printf '%s' "$out" | awk -F'\t' '$2 == "fail" { printf "%s%s", sep, $1; sep = ", " }')

@@ -907,7 +907,8 @@ cc_relay_cut_cleared_at() {
 #   - the verdict V of a round is its newest verdict, except that a newest
 #     `판정 불가` whose newest earlier non-`판정 불가` verdict is `통과` leaves
 #     that `통과` as V (`cc_ci_pick_verdict`; the gate's `gate_ci_verdict_row`
-#     applies the same rule to ledger rows). A `통과` of one head and round does
+#     and its `CI 결과` clause reader `gate_clause_ci_checks_state` apply the
+#     same rule to ledger rows). A `통과` of one head and round does
 #     not go back by itself on GitHub, so a `gh pr checks` that broke once after
 #     it must not put the round back to waiting with its clock long past. A
 #     `판정 불가` after `대기`, `실패` or `미등록` stays V.
