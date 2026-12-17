@@ -2198,8 +2198,8 @@ tt_step_failed() {
   done
 }
 
-# Sets TT_UR_BASE and TT_UR_RERUN, the two cells of a serial step, from its
-# records on the tested tree $1 and on the base $2. The run on the tested tree
+# Sets TT_UR_BASE and TT_UR_RERUN, the two cells of the serial step $3, from
+# its records on the tested tree $1 and on the base $2. The run on the tested tree
 # is the one repeat the step gets: check-push had already failed it there.
 tt_step_cells() {
   local h="$1" b="$2" hf bf n m same one
@@ -2215,7 +2215,9 @@ tt_step_cells() {
   if [ -n "$hf" ]; then TT_UR_RERUN="실패"; else TT_UR_RERUN="통과"; fi
   [ -f "$b/rc" ] || return 0
   if [ "$(cat "$b/rc")" != 0 ]; then
-    [ -d "$b/cmds/1" ] || TT_UR_BASE="없음"
+    # A `$(shell …)` value is recorded as a command too, so a missing target is
+    # read from make's own message and not from an empty record.
+    if LC_ALL=C grep -q "No rule to make target .$3[^A-Za-z0-9_.-]" "$b/make.out" 2>/dev/null; then TT_UR_BASE="없음"; fi
     return 0
   fi
   # A make that ran no command gives nothing to judge by.
@@ -2361,7 +2363,7 @@ tt_unrelated() {
     for n in $(tt_step_failed "$d/head-$step"); do
       printf '명령\t%s\t%s\n' "$step" "$(tr '\n\t' '  ' < "$d/head-$step/cmds/$n/cmd")" >> "$d/lines.tsv"
     done
-    tt_step_cells "$d/head-$step" "$d/base-$step"
+    tt_step_cells "$d/head-$step" "$d/base-$step" "$step"
     printf '항목\t%s\t%s\t%s\n' "$step" "$TT_UR_BASE" "$TT_UR_RERUN" >> "$d/lines.tsv"
   done
   while IFS=$'\t' read -r g cell; do
@@ -3499,8 +3501,9 @@ EOF
   : > "$T/gate.log"; : > "$T/make.log"
   out=$(SEEN="$T/seen" ORCH_ROOT=/o ROOT=/r uv --steps same,diff,bpass,pass,headonly --goals g1,g2,g3,g4,g5 --sections s3 --head-logs "$logs")
   rc=$?
-  check "F50 종료 0, 단계의 명령 줄과 항목마다 한 줄" "$rc|$out" "0|명령	same	bash -c 'echo \"FAIL: 하나 — \$PWD 11\"; exit 1'
-명령	same	bad=1; \\   test \"\$bad\" = 0 || { echo \"FAIL 둘 값\" >&2; exit 1; }
+  # Some makes hand a continued line to the shell with the backslash, some join it.
+  check "F50 종료 0, 단계의 명령 줄과 항목마다 한 줄" "$rc|$(printf '%s\n' "$out" | sed 's/; \\ /; /')" "0|명령	same	bash -c 'echo \"FAIL: 하나 — \$PWD 11\"; exit 1'
+명령	same	bad=1;   test \"\$bad\" = 0 || { echo \"FAIL 둘 값\" >&2; exit 1; }
 항목	same	같은 실패	안 함
 명령	diff	bash d.sh
 항목	diff	다른 실패	실패

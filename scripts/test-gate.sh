@@ -82723,7 +82723,7 @@ ans110g() {  # ans110g <선택지> [답한 주체]
     -- "중단 기록=$r110g" "선택지=$1" "답한 주체=${2:-사람}" '근거=픽스처가 고름'
 }
 rows110g() { grep -c '^- `중단 답` ' "$SA_LEDGER" || true; }
-last110g() { sa_field "$( { grep '^- `중단 답` ' "$SA_LEDGER" || true; } | tail -1)" 라우팅; }
+route110g() { in110g gate_halt_answer_route CK "$r110g" "$1" 사람 2>/dev/null || true; }  # <선택지> — 답이 갈 경로
 in110g() {  # in110g <함수> <인자>… — 새로 소싱한 게이트에서 부른다
   ( cd "$SA_WT" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; RUN_DIR="$2"; LEDGER="$3"; MANIFEST="$4"; shift 4; "$@"' \
       _ "$GATE" "$SA_RUN" "$SA_LEDGER" "$SA_MANIFEST" "$@" )
@@ -82739,7 +82739,7 @@ for s110g in implement-unattended:implement review-unattended:review; do
   g110g=''
   for o110g_l in '세그먼트 park' '원인 해소 후 다시 검사' '이 세그먼트에서 고친다' '무관으로 보고 push'; do
     ans110g "$o110g_l"
-    g110g="$g110g$rc:$(last110g);"
+    g110g="$g110g$rc:$(route110g "$o110g_l");"
   done
   check "110g: 사람의 네 답이 각자의 경로로 받힌다 — $k110g" "$g110g" "0:원인-보류;0:재부착;0:재부착;0:재부착;"
 done
@@ -82748,8 +82748,10 @@ done
 mk110g review-unattended '커밋 줄이 없다'
 n110g=$(rows110g)
 ans110g '무관으로 보고 push'
+g110g=없음
+case "$raw" in *'커밋=<40자 sha>'*) g110g=까닭 ;; esac
 check "110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다" \
-  "$([ "$rc" = 0 ] && printf 받힘 || printf 거절)|$(( $(rows110g) - n110g ))|$(case "$raw" in *'`커밋=<40자 sha>`'*) printf 까닭 ;; esac)" "거절|0|까닭"
+  "$([ "$rc" = 0 ] && printf 받힘 || printf 거절)|$(( $(rows110g) - n110g ))|$g110g" "거절|0|까닭"
 mk110g review-unattended "커밋=$c110g"
 sa_commit '둘째 작업' > /dev/null
 n110g=$(rows110g); g110g=''
@@ -82757,7 +82759,7 @@ ans110g '무관으로 보고 push'
 g110g="$([ "$rc" = 0 ] && printf 받힘 || printf 거절);$(( $(rows110g) - n110g ));"
 for o110g_l in '원인 해소 후 다시 검사' '이 세그먼트에서 고친다'; do
   ans110g "$o110g_l"
-  g110g="$g110g$rc:$(last110g);"
+  g110g="$g110g$rc:$(route110g "$o110g_l");"
 done
 check "110g: head 가 움직이면 무관으로 보고 push 만 거절된다" "$g110g" "거절;0;0:재부착;0:재부착;"
 g110g=''
@@ -82766,7 +82768,7 @@ for s110g in 'push 전 검사 실패' 'push 전 검사 실패 — lint' 'push �
   g110g="$g110g$(in110g gate_halt_record_is_push_check "$r110g" && printf 예 || printf 아니오);"
 done
 check "110g: 스텝이 다른 기록은 이 갈래에 들지 않는다" "$g110g" "예;예;아니오;아니오;"
-unset -f mk110g new110g ans110g rows110g last110g in110g
+unset -f mk110g new110g ans110g rows110g route110g in110g
 unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l
 
 # ---------------------------------------------------------------------------
@@ -83789,7 +83791,10 @@ esac
 EOF
 cat > "$S117G/bin/tree-gate" <<EOF
 #!/usr/bin/env bash
-case "\$1" in --list) printf 's1 # t\n' ;; *) printf 'gate:%s\n' "\$*" >> "$S117G/items.log" ;; esac
+case "\$1" in
+  --list) printf 's1 # t\n' ;;
+  *) printf 'gate:%s\n' "\$*" >> "$S117G/items.log"; echo 'test-gate: 1 passed, 0 failed' ;;
+esac
 exit 0
 EOF
 cat > "$S117G/bin/shard" <<'EOF'
@@ -83849,7 +83854,7 @@ s117g_field() {
   if [ -n "$f" ]; then sed -n "s/^$1=//p" "$f"; else printf 도장없음; fi
 }
 s117g_has() { grep -c -F -- "$1" "$S117G/out" || true; }
-s117g_ran() { grep -c -F -- "$1" "$S117G/items.log" || true; }
+s117g_ran() { grep -c -x -F -- "$1" "$S117G/items.log" || true; }  # 예상 시간을 묻는 호출도 목표 이름을 싣는다
 
 s117g_at data/lint-fail data/zz.txt
 s117g_run ORCH_ROOT=/nonexistent CHECK_PUSH_SECTIONS=s1
