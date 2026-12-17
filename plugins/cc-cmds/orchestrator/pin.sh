@@ -75,6 +75,259 @@ pin_plugin_dir() {
   pin_read "$1" 'plugin-dir'
 }
 
+# ---------------------------------------------------------------------------
+# GENERATIONS. The first copy `<run-dir>/plugin/cc-cmds` and its `plugin-pin`
+# never change for the life of the run: that is generation 1. A run that moves
+# to a newer release takes each later copy at `<run-dir>/plugin.g<N>/cc-cmds`
+# (N from 2), and `plugin-generation` names the copy that is current now. It has
+# the pin's `키<TAB>값` shape and is replaced whole by a rename, so a reader sees
+# either the old record or the new one.
+#
+# WHY A SECOND FILE AND NOT AN EDITED PIN. An installed gate that predates
+# generations reads `plugin-pin` and refuses any copy but the literal first one;
+# leaving the pin alone lets such a caller hop into generation 1, whose code
+# then hops on into the current generation.
+#
+# The run files the move keeps beside them — `settings-generation`,
+# `repin.live`, `repin.failures`, `repin.asked`, `repin.state` — are written the
+# same way: a temporary file in the run directory, then `mv -f`.
+
+pin_gen_file() {
+  # pin_gen_file <run-dir> — the generation record's path.
+  printf '%s' "$1/plugin-generation"
+}
+
+pin__kv_get() {
+  # pin__kv_get <file> <key> — the value of that `키<TAB>값` line, or empty.
+  # Shell builtins only: the long-running loops call this on every cycle.
+  local f="$1" k="$2" line
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "${k}	"*) printf '%s' "${line#*	}"; return 0 ;;
+    esac
+  done < "$f"
+  return 0
+}
+
+pin__kv_write() {
+  # pin__kv_write <file> <key> <value> [<key> <value> ...] — replace <file> with
+  # those lines. A tab or a newline inside a value would split the record, so
+  # both become a space.
+  local f="$1" tmp k v
+  shift
+  tmp="$f.tmp.$$"
+  : > "$tmp" || { rm -f "$tmp"; return 1; }
+  while [ $# -ge 2 ]; do
+    k="$1"; v="$2"; shift 2
+    v=$(printf '%s' "$v" | tr '\t\n' '  ')
+    printf '%s\t%s\n' "$k" "$v" >> "$tmp" || { rm -f "$tmp"; return 1; }
+  done
+  mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+pin__line_write() {
+  # pin__line_write <file> <line>... — replace <file> with one line per argument.
+  local f="$1" tmp
+  shift
+  tmp="$f.tmp.$$"
+  printf '%s\n' "$@" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+pin__first_line() {
+  # pin__first_line <file> — the file's first line, or empty. Builtins only.
+  local line=""
+  [ -f "$1" ] || return 0
+  IFS= read -r line < "$1" || true
+  printf '%s' "$line"
+}
+
+pin_gen_read() {
+  # pin_gen_read <run-dir> <key> — a value of `plugin-generation`, or empty.
+  pin__kv_get "$(pin_gen_file "$1")" "$2"
+}
+
+pin_generation() {
+  # pin_generation <run-dir> — the current generation number: the record's
+  # `generation`, or 1 when there is no record or it does not hold a number.
+  local g
+  g=$(pin_gen_read "$1" 'generation')
+  case "$g" in
+    ''|*[!0-9]*|0*) printf '1' ;;
+    *) printf '%s' "$g" ;;
+  esac
+}
+
+pin_current_read() {
+  # pin_current_read <run-dir> <key> — the current generation's value of a key
+  # both records carry (`commit`, `tree`, `digest`, `version`, `plugin-dir`):
+  # from `plugin-generation` when there is one, else from `plugin-pin`.
+  if [ -f "$(pin_gen_file "$1")" ]; then
+    pin_gen_read "$1" "$2"
+  else
+    pin_read "$1" "$2"
+  fi
+}
+
+pin_dir_generation() {
+  # pin_dir_generation <run-dir> <dir> — which generation's copy <dir> is: 1 for
+  # `<run-dir>/plugin/cc-cmds` and anything under it, N for
+  # `<run-dir>/plugin.g<N>/cc-cmds` and anything under it, empty for a directory
+  # that is not this run's copy. A spelling comparison and nothing more, so a
+  # loop may call it on every cycle; the caller passes the run directory the
+  # same way it spelled <dir>.
+  local rd="$1" d="$2" rest n
+  case "$d" in
+    "$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) printf '1'; return 0 ;;
+    "$rd/plugin.g"*) ;;
+    *) return 0 ;;
+  esac
+  rest="${d#"$rd/plugin.g"}"
+  n="${rest%%/*}"
+  case "$n" in ''|*[!0-9]*|0*|1) return 0 ;; esac
+  case "${rest#"$n"}" in
+    /cc-cmds|/cc-cmds/*) printf '%s' "$n" ;;
+  esac
+  return 0
+}
+
+pin_loop_target() {
+  # pin_loop_target <run-dir> <this-orchestrator-dir> <script> — for a
+  # long-running loop at the head of a cycle: the current generation's copy of
+  # <script> when this loop runs another generation's copy.
+  #
+  #   rc 0  print the script's path; the loop cleans up and `exec`s into it
+  #   rc 1  nothing to do — this copy is current, or it is not one of the run's
+  #         copies (the startup hop already decided that case)
+  #   rc 2  the current copy cannot be read; the loop goes on and says so once
+  #
+  # Two builtin-only reads on the ordinary cycle; the hop target is resolved
+  # only when the generations differ.
+  local rd="$1" here="$2" s="$3" g mine t
+  [ -f "$rd/plugin-pin" ] || return 1
+  mine=$(pin_dir_generation "$rd" "$here")
+  [ -n "$mine" ] || return 1
+  g=$(pin_generation "$rd")
+  [ "$g" != "$mine" ] || return 1
+  t=$(pin_hop_target "$rd" "$here") || return 2
+  [ -r "$t/$s" ] || return 2
+  printf '%s' "$t/$s"
+}
+
+pin_version_gt() {
+  # pin_version_gt <a> <b> — rc 0 when version <a> is higher than <b>. Each is
+  # three dot-separated numbers compared from the left as numbers, so `3.86.16`
+  # is higher than `3.86.9`. Anything that is not that shape is never higher,
+  # on either side. `10#` keeps a leading zero from reading as octal.
+  local a="$1" b="$2" a1 a2 a3 b1 b2 b3 v
+  case "$a" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  case "$b" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  a1="${a%%.*}"; a2="${a#*.}"; a3="${a2#*.}"; a2="${a2%%.*}"
+  b1="${b%%.*}"; b2="${b#*.}"; b3="${b2#*.}"; b2="${b2%%.*}"
+  case "$a3" in *.*) return 1 ;; esac
+  case "$b3" in *.*) return 1 ;; esac
+  for v in "$a1" "$a2" "$a3" "$b1" "$b2" "$b3"; do
+    case "$v" in ''|*[!0-9]*) return 1 ;; esac
+  done
+  if [ "$((10#$a1))" -ne "$((10#$b1))" ]; then [ "$((10#$a1))" -gt "$((10#$b1))" ]; return; fi
+  if [ "$((10#$a2))" -ne "$((10#$b2))" ]; then [ "$((10#$a2))" -gt "$((10#$b2))" ]; return; fi
+  [ "$((10#$a3))" -gt "$((10#$b3))" ]
+}
+
+pin_release_find() {
+  # pin_release_find <run-dir> — the newest release of this run's source, read
+  # from its remote base branch. Results in globals, because the caller needs
+  # several of them:
+  #
+  #   PIN_REL_STATE    `있음`, `fetch 실패` or `없음` (no source, no base, or no
+  #                    release commit on the remote branch)
+  #   PIN_REL_TOP      the source repository's top level
+  #   PIN_REL_COMMIT   the release commit
+  #   PIN_REL_TREE     that commit's plugin subtree
+  #   PIN_REL_VERSION  the version that subtree's `plugin.json` declares
+  #
+  # THE RELEASE COMMIT, NOT THE BRANCH TIP. The tip can carry merges no release
+  # has taken yet; the last commit on the first-parent line that touched
+  # `plugin.json` is the one whose version number names its code. Only the
+  # remote-tracking ref is moved — the person's checkout is not touched.
+  local rd="$1" src b top prefix pj
+  PIN_REL_STATE='없음'; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
+  src=$(pin_read "$rd" 'source')
+  b=$(pin_read "$rd" 'base-branch')
+  [ -n "$src" ] && [ -n "$b" ] && [ "$b" != '-' ] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  top=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-toplevel 2>/dev/null) || top=""
+  [ -n "$top" ] || return 0
+  prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
+  if ! pin__fetch_bounded "$top" "$b"; then
+    PIN_REL_STATE='fetch 실패'
+    return 0
+  fi
+  pj="${prefix}.claude-plugin/plugin.json"
+  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks log --first-parent -1 --format=%H "refs/remotes/origin/$b" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
+  [ -n "$PIN_REL_COMMIT" ] || return 0
+  if [ -n "$prefix" ]; then
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
+  else
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
+  fi
+  [ -n "$PIN_REL_TREE" ] || { PIN_REL_COMMIT=''; return 0; }
+  PIN_REL_VERSION=$(cd "$top" 2>/dev/null && git --no-optional-locks show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
+    | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p') || PIN_REL_VERSION=""
+  PIN_REL_TOP="$top"
+  PIN_REL_STATE='있음'
+}
+
+pin_follow_of() {
+  # pin_follow_of <src-plugin-dir> <base-branch> — `<follow><TAB><reason>` for a
+  # pin taken from <src-plugin-dir>, decided once at pin time.
+  #
+  # `릴리스` ONLY FOR THE MAIN CHECKOUT ON A BRANCH OF A KNOWN BASE. A linked
+  # worktree and a separate clone with no known base are the two shapes the
+  # experimental runs pinned from; a source that is not git (another run's copy
+  # among them) and a detached HEAD name no branch a release could follow. An
+  # uncommitted change in the checkout is not asked about: it does not make the
+  # run an experiment. The test seam pins with base `-`, so it is `고정` too.
+  local src="$1" b="$2" gd cd gdp cdp
+  if ! command -v git >/dev/null 2>&1; then printf '고정\t비git'; return 0; fi
+  gd=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --path-format=absolute --git-dir 2>/dev/null) || gd=""
+  if [ -z "$gd" ]; then printf '고정\t비git'; return 0; fi
+  cd=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || cd=""
+  gdp=$(cd "$gd" 2>/dev/null && pwd -P) || gdp=""
+  cdp=$(cd "$cd" 2>/dev/null && pwd -P) || cdp=""
+  if [ -z "$gdp" ] || [ "$gdp" != "$cdp" ]; then printf '고정\t링크된 워크트리'; return 0; fi
+  if [ -z "$b" ] || [ "$b" = '-' ]; then printf '고정\t베이스 미상'; return 0; fi
+  if ! ( cd "$src" 2>/dev/null && git --no-optional-locks symbolic-ref -q HEAD ) >/dev/null 2>&1; then
+    printf '고정\t떨어진 HEAD'; return 0
+  fi
+  printf '릴리스\t메인 워크트리'
+}
+
+pin__archive_extract() {
+  # pin__archive_extract <top> <tree> <dst> — unpack tree object <tree> of the
+  # repository at <top> into <dst>. Fails when nothing came out.
+  #
+  # RUN FROM THE TOP LEVEL, NOT FROM THE SUBTREE. `git archive` applies the
+  # current directory's path prefix to whatever tree it is given, so the same
+  # command run from `plugins/cc-cmds` looks for `plugins/cc-cmds/` INSIDE that
+  # subtree's own tree object and matches nothing. The result was an empty
+  # archive, an empty copy, and a pin whose digest agreed with it — a
+  # self-consistent record of nothing, which no comparison catches. The
+  # emptiness check is the second half of that repair.
+  local top="$1" tree="$2" dst="$3"
+  mkdir -p "$dst" || return 1
+  ( cd "$top" 2>/dev/null && git --no-optional-locks archive --format=tar "$tree" ) | tar -x -C "$dst" \
+    && [ -n "$(ls -A "$dst" 2>/dev/null)" ]
+}
+
+pin_state_write() {
+  # pin_state_write <run-dir> <result> <candidate-version> <reason> — the last
+  # outcome a boundary reached, for `pins.sh` and the morning.
+  pin__kv_write "$1/repin.state" 'result' "$2" 'candidate-version' "${3:--}" \
+    'reason' "${4:--}" 'at' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+
 pin_digest() {
   # pin_digest <dir> — a content digest over every regular file: the per-file
   # digests (which carry the names, so a rename is a change) in `LC_ALL=C` order,
@@ -156,6 +409,26 @@ pin_hop_target() {
   [ -n "$rdp" ] || rdp="$rd"
   pp=$(cd "$pd" 2>/dev/null && pwd -P) || pp=""
   if [ -n "$pp" ] && [ "$pp" != "$rdp/plugin/cc-cmds" ]; then return 3; fi
+  # THE CURRENT GENERATION REPLACES THE TARGET BEFORE THE LAST TWO QUESTIONS.
+  # "Am I already the copy?" and "is the copy there?" are asked of the final
+  # target. Asked of generation 1 first, a generation-1 process would never see
+  # the record, and a later generation's process would hop back to 1 and
+  # `exec` round and round. The one accepted spelling is
+  # `<run-dir>/plugin.g<N>/cc-cmds` with N the record's own `generation`, and
+  # it is confined to the run directory's physical path like the pin is.
+  if [ -f "$(pin_gen_file "$rd")" ]; then
+    local gn gd gp
+    gn=$(pin_gen_read "$rd" 'generation')
+    gd=$(pin_gen_read "$rd" 'plugin-dir')
+    case "$gn" in ''|*[!0-9]*|0*|1) return 3 ;; esac
+    if [ "$gd" != "$rd/plugin.g$gn/cc-cmds" ]; then
+      gp=$(cd "$gd" 2>/dev/null && pwd -P) || gp=""
+      [ -n "$gp" ] && [ "$gp" = "$rdp/plugin.g$gn/cc-cmds" ] || return 3
+    fi
+    gp=$(cd "$gd" 2>/dev/null && pwd -P) || gp=""
+    if [ -n "$gp" ] && [ "$gp" != "$rdp/plugin.g$gn/cc-cmds" ]; then return 3; fi
+    pd="$gd"
+  fi
   tp=$(cd "$pd/orchestrator" 2>/dev/null && pwd -P) || tp=""
   hp=$(cd "$here" 2>/dev/null && pwd -P) || hp="$here"
   if [ -n "$tp" ] && [ "$tp" = "$hp" ]; then return 1; fi
@@ -516,7 +789,7 @@ pin_take() {
   local rd="$1" src="$2" targets="${3:-}"
   local tmpdir="$rd/plugin.$$" tmppin="$rd/plugin-pin.$$" dst
   local method commit tree dirty digest ver onorigin top prefix ref waited
-  local dirtyn irenamed iunmatched inames
+  local dirtyn irenamed iunmatched inames follow
   dst="$tmpdir/cc-cmds"
 
   mkdir -p "$rd" || return 1
@@ -540,9 +813,7 @@ pin_take() {
     if [ -n "$prefix" ]; then ref="refs/remotes/origin/$PIN_SYNC_BASE:${prefix%/}"; else ref="refs/remotes/origin/$PIN_SYNC_BASE^{tree}"; fi
     tree=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$ref" 2>/dev/null) || tree=""
     if [ -n "$tree" ]; then
-      mkdir -p "$dst" || return 1
-      if ( cd "$top" 2>/dev/null && git --no-optional-locks archive --format=tar "$tree" ) | tar -x -C "$dst" \
-         && [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then
+      if pin__archive_extract "$top" "$tree" "$dst"; then
         method=archive-remote; commit="$PIN_SYNC_OCOMMIT"; dirty='아니오'; onorigin='예'
       else
         rm -rf "$dst"
@@ -584,16 +855,7 @@ pin_take() {
       if [ -n "$prefix" ]; then ref="HEAD:${prefix%/}"; else ref="HEAD^{tree}"; fi
       tree=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse "$ref" 2>/dev/null) || tree=""
       if [ -n "$tree" ]; then
-        mkdir -p "$dst" || return 1
-        # RUN FROM THE TOP LEVEL, NOT FROM THE SUBTREE. `git archive` applies the
-        # current directory's path prefix to whatever tree it is given, so the
-        # same command run from `plugins/cc-cmds` looks for `plugins/cc-cmds/`
-        # INSIDE that subtree's own tree object and matches nothing. The result
-        # was an empty archive, an empty copy, and a pin whose digest agreed with
-        # it — a self-consistent record of nothing, which no comparison catches.
-        # The emptiness check below is the second half of that repair.
-        if ( cd "$top" 2>/dev/null && git --no-optional-locks archive --format=tar "$tree" ) | tar -x -C "$dst" \
-           && [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then
+        if pin__archive_extract "$top" "$tree" "$dst"; then
           method=archive
         else
           rm -rf "$dst"
@@ -626,6 +888,7 @@ pin_take() {
   digest=$(pin_digest "$dst")
   ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$dst/.claude-plugin/plugin.json" 2>/dev/null | sed -n '1p') || ver=""
   [ -n "$ver" ] || ver='(미상)'
+  follow=$(pin_follow_of "$src" "$PIN_SYNC_BASE")
 
   {
     printf 'schema\t1\n'
@@ -647,6 +910,8 @@ pin_take() {
     printf 'dirty-paths\t%s\n' "$dirtyn"
     printf 'index-renamed\t%s\n' "$irenamed"
     printf 'index-unmatched\t%s\n' "$iunmatched"
+    printf 'follow\t%s\n' "${follow%%	*}"
+    printf 'follow-reason\t%s\n' "${follow#*	}"
   } > "$tmppin" || { rm -rf "$tmpdir" "$tmppin"; return 1; }
 
   # THE PUBLICATION. A single `link(2)` — the same idiom `gate_end_run` uses to

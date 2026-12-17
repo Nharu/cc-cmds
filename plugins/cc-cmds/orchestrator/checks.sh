@@ -1421,7 +1421,22 @@ trap 'release_pid' EXIT HUP INT TERM
 # judged on polling cycles.
 checks_since_poll=0
 checks_cycle=0
+checks_follow_warned=""
 while :; do
+  # THE RUN MOVED TO ANOTHER COPY: carry on from that copy's poller with the
+  # same startup arguments. The EXIT trap does not survive `exec`, so the pid
+  # record is released here and the new process writes it again.
+  checks_follow_t=""; checks_follow_rc=0
+  checks_follow_t=$(pin_loop_target "$RUN_DIR" "$CHECKS_DIR" checks.sh) || checks_follow_rc=$?
+  case "$checks_follow_rc" in
+    0) release_pid
+       trap - EXIT HUP INT TERM
+       exec "${BASH:-/bin/bash}" "$checks_follow_t" ${CHECKS_ARGV[@]+"${CHECKS_ARGV[@]}"} ;;
+    2) if [ -z "$checks_follow_warned" ]; then
+         printf 'checks: 런이 옮겨 간 사본의 checks.sh 를 읽을 수 없어 지금 사본으로 계속합니다: %s\n' "$RUN_DIR" >&2
+         checks_follow_warned=1
+       fi ;;
+  esac
   checks_poll=1
   if [ "$checks_cycle" -gt 0 ] && [ -d "$RUN_DIR" ] && cc_watch_mode_quiet "$RUN_DIR" "$INTERVAL" \
      && [ "$checks_since_poll" -lt $(( ${CC_QUIET_PASS_EVERY:-4} - 1 )) ] \

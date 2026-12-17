@@ -54193,7 +54193,7 @@ check "56: 프레임 종류 — id 를 담은 줄이 없으면 none 이다" "$(b
 
 # ---------------------------------------------------------------------------
 # 57. 판본 고정 — 새 런은 사본으로 hop 한다
-# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다 ---
+# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다 ---
 #
 # 고정은 프리앰블의 씨앗 `CC_GATE_PIN_DISABLE=1` 로 이 스위트 전체에서 꺼져 있고,
 # 이 절만 그것을 벗긴다. 그래서 여기의 게이트 호출은 전부 자기 헬퍼를 지나며,
@@ -54758,8 +54758,35 @@ check "57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어�
   "$rc:$(tr '\n' ' ' < "$P57D_LOG" 2>/dev/null)" "0:--manifest $P57_MAN "
 [ "$rc" = 0 ] || printf '%s\n' "$p57d_out" > "$WORK/last-output.txt"
 
+# (17) accept-view 는 읽기다 --------------------------------------------------------
+# 버전 이동은 두 사본의 accept-view 출력을 비교한다. 이 동사가 런 디렉터리나 원장에
+# 한 바이트라도 쓰면 비교 자체가 런을 바꾼다. 이 픽스처의 원천은 링크된 워크트리이거나
+# 베이스를 모르는 고정이라 follow 가 고정이고, 그래서 이 호출은 이동을 시도하지 않는다.
+p57_fixture R57A
+p57_gate snapshot --manifest "$P57_MAN"
+check "57A: 고정이 섰다" "$rc" "0"
+check "57A: 이 픽스처의 고정은 릴리스를 따라가지 않는다" "$(p57_pin "$P57_RD" follow)" "고정"
+check "57A: 고정에 머무는 까닭이 적혀 있다" \
+  "$( [ -n "$(p57_pin "$P57_RD" 'follow-reason')" ] && printf yes || printf no )" "yes"
+p57a_bytes=$(shasum -a 256 < "$P57_LEDGER")
+p57a_ls=$( cd "$P57_RD" && find . | LC_ALL=C sort )
+p57_gate accept-view --manifest "$P57_MAN"
+check "57A: accept-view 가 통과한다" "$rc" "0"
+p57a_out=$(grep -v '\[run\] ' "$WORK/last-output.txt")
+check "57A: accept-view 의 첫 줄이 머리 줄이다" "$(printf '%s\n' "$p57a_out" | sed -n '1p')" "cc-accept-view v1"
+check "57A: accept-view 가 인가 블록 통과를 싣는다" \
+  "$(printf '%s\n' "$p57a_out" | grep -c "^인가\.블록$(printf '\t')통과$" || true)" "1"
+check "57A: accept-view 가 런 종료 아니오를 싣는다" \
+  "$(printf '%s\n' "$p57a_out" | grep -c "^원장\.런 종료$(printf '\t')아니오$" || true)" "1"
+check "57A: accept-view 의 몸 줄이 정렬되어 있다" \
+  "$(printf '%s\n' "$p57a_out" | sed '1d' | LC_ALL=C sort -c 2>/dev/null && printf yes || printf no)" "yes"
+check "57A: accept-view 는 원장을 바꾸지 않는다" "$(shasum -a 256 < "$P57_LEDGER")" "$p57a_bytes"
+check "57A: accept-view 는 런 디렉터리를 바꾸지 않는다" "$( cd "$P57_RD" && find . | LC_ALL=C sort )" "$p57a_ls"
+check "57A: 이동을 시도하지 않은 런에는 세대 기록이 없다" \
+  "$( [ -e "$P57_RD/plugin-generation" ] && printf 있음 || printf 없음 )" "없음"
+
 # ---------------------------------------------------------------------------
-# 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
+# 57r.치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
 # --- section: 57r | group: base | covers: gate_main, pin, snapshot | anchors: 57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다, 57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다, 57r: 끝난 런의 exec 는 3 으로 거부된다, 57r: 끝난 런의 act 는 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다, 57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다, 57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다, 57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다, 57r: 디스패치의 쓰기 동사 전수가 이 목록이다 ---
 #
 # 회수기가 런 디렉터리를 치운 뒤의 호출을 잰다. 「치워진 런」은 원장에 `run` 행이 있는데
@@ -55568,6 +55595,122 @@ for p9n_val in "끔" "$(p9n_nfd 끔)"; do
   p9n_v="$p9n_v$(p9n_src 'gate_rule_enabled 리뷰-후-머지 && printf 켬 || printf 끔' 2>/dev/null)/"
 done
 check "9n: 메모가 꺼진 읽기에서도 조합형 값만 리뷰-후-머지를 끈다" "$p9n_v" "끔/켬/"
+
+# ---------------------------------------------------------------------------
+# 57g. 세대 — 버전 비교, 따라가기 판정, 세대 사본으로의 hop, 두 판독의 대조
+# --- section: 57g | group: base | covers: pin | anchors: 57g: 3.86.16 은 3.86.9 보다 높고 모양이 다른 값은 어느 쪽에서도 높지 않다, 57g: 메인 워크트리의 브랜치만 릴리스를 따라간다, 57g: 첫 세대 프로세스는 현재 세대 사본으로 hop 한다, 57g: 현재 세대 사본은 다시 hop 하지 않는다, 57g: 런 밖을 가리키는 세대 기록으로는 hop 하지 않는다, 57g: 루프는 현재 세대의 같은 스크립트로 넘어간다, 57g: 대조는 처음 달라진 키를 낸다, 57g: 후보에만 있는 기본 닫힘 키는 달라진 것이 아니다 ---
+#
+# pin.sh 와 gate.sh 를 소싱해 함수를 직접 부른다. 게이트 런 픽스처를 쓰지 않으므로
+# `--sections 57g` 로 홀로 돌 수 있다. 런 디렉터리는 이 절이 만든 디렉터리 안의 가짜이고,
+# 물리 경로로 잡아 `/var` 같은 심볼릭 링크 철자가 비교를 가르지 않게 한다.
+# ---------------------------------------------------------------------------
+P57G=$(mktemp -d "$WORK/pin57g.XXXXXX")
+P57G=$(cd "$P57G" && pwd -P)
+p57g_pin() {  # p57g_pin <함수> <인자…> — pin.sh 를 소싱한 서브셸에서 부른다
+  ( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; "$@" ) 2>/dev/null
+}
+p57g_rc() {  # p57g_rc <함수> <인자…> — `rc:출력`
+  local o r
+  o=$(p57g_pin "$@"); r=$?
+  printf '%s:%s' "$r" "$o"
+}
+p57g_g() {  # p57g_g <dir> <git 인자…> — 사용자 설정의 서명·훅에 기대지 않는 git
+  local d="$1"; shift
+  ( cd "$d" && GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+      GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+      git -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@" ) >/dev/null 2>&1
+}
+
+# (1) 버전 비교 ---------------------------------------------------------------------
+p57g_v=""
+for p57g_pair in '3.86.16 3.86.9' '3.86.9 3.86.16' '4.0.0 3.99.99' '3.86.9 3.86.9' \
+                 '3.86.010 3.86.9' '3.86 3.85.0' '3.86.9-rc 3.86.8' '3.86.9 x'; do
+  # shellcheck disable=SC2086
+  if p57g_pin pin_version_gt $p57g_pair; then p57g_v="${p57g_v}예 "; else p57g_v="${p57g_v}아니오 "; fi
+done
+check "57g: 3.86.16 은 3.86.9 보다 높고 모양이 다른 값은 어느 쪽에서도 높지 않다" \
+  "$p57g_v" "예 아니오 예 아니오 예 아니오 아니오 아니오 "
+
+# (2) 따라가기 판정 -------------------------------------------------------------------
+P57G_MAIN="$P57G/main"
+mkdir -p "$P57G_MAIN/plugins/cc-cmds"
+printf 'x\n' > "$P57G_MAIN/plugins/cc-cmds/f"
+p57g_g "$P57G_MAIN" init -q .
+p57g_g "$P57G_MAIN" symbolic-ref HEAD refs/heads/master
+p57g_g "$P57G_MAIN" add -A
+p57g_g "$P57G_MAIN" commit -qm C1
+P57G_LINK="$P57G/linked"
+p57g_g "$P57G_MAIN" worktree add -q -b feat "$P57G_LINK"
+P57G_DET="$P57G/detached"
+git clone -q "$P57G_MAIN" "$P57G_DET" >/dev/null 2>&1
+p57g_g "$P57G_DET" checkout -q --detach
+P57G_NOGIT="$P57G/nogit"
+mkdir -p "$P57G_NOGIT/plugins/cc-cmds"
+check "57g: 픽스처 — 링크된 워크트리와 떨어진 HEAD 가 섰다 (아래 단언이 공허하지 않다)" \
+  "$( [ -f "$P57G_LINK/plugins/cc-cmds/f" ] && [ -f "$P57G_DET/plugins/cc-cmds/f" ] && printf yes || printf no )" "yes"
+p57g_f=""
+for p57g_case in "$P57G_MAIN|master" "$P57G_MAIN|-" "$P57G_LINK|feat" "$P57G_DET|master" "$P57G_NOGIT|master"; do
+  p57g_f="$p57g_f$(p57g_pin pin_follow_of "${p57g_case%|*}/plugins/cc-cmds" "${p57g_case#*|}" | tr '\t' '/')|"
+done
+check "57g: 메인 워크트리의 브랜치만 릴리스를 따라간다" "$p57g_f" \
+  "릴리스/메인 워크트리|고정/베이스 미상|고정/링크된 워크트리|고정/떨어진 HEAD|고정/비git|"
+
+# (3) 세대 사본으로의 hop ----------------------------------------------------------------
+P57G_RD="$P57G/rd"
+mkdir -p "$P57G_RD/plugin/cc-cmds/orchestrator" "$P57G_RD/plugin.g2/cc-cmds/orchestrator"
+printf '#!/usr/bin/env bash\n' > "$P57G_RD/plugin/cc-cmds/orchestrator/gate.sh"
+printf '#!/usr/bin/env bash\n' > "$P57G_RD/plugin.g2/cc-cmds/orchestrator/gate.sh"
+printf '#!/usr/bin/env bash\n' > "$P57G_RD/plugin.g2/cc-cmds/orchestrator/watch.sh"
+p57g_pin pin__kv_write "$P57G_RD/plugin-pin" schema 1 'plugin-dir' "$P57G_RD/plugin/cc-cmds"
+P57G_O1="$P57G_RD/plugin/cc-cmds/orchestrator"
+P57G_O2="$P57G_RD/plugin.g2/cc-cmds/orchestrator"
+check "57g: 세대 기록이 없으면 첫 세대 사본은 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1")" "1:"
+check "57g: 세대 기록이 없으면 현재 세대는 1 이다" "$(p57g_pin pin_generation "$P57G_RD")" "1"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugin-dir' "$P57G_RD/plugin.g2/cc-cmds"
+check "57g: 현재 세대는 기록의 generation 이다" "$(p57g_pin pin_generation "$P57G_RD")" "2"
+check "57g: 첫 세대 프로세스는 현재 세대 사본으로 hop 한다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1")" "0:$P57G_O2"
+check "57g: 현재 세대 사본은 다시 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O2")" "1:"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugin-dir' "$P57G/elsewhere/cc-cmds"
+mkdir -p "$P57G/elsewhere/cc-cmds/orchestrator"
+check "57g: 런 밖을 가리키는 세대 기록으로는 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1" | cut -d: -f1)" "3"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 1 'plugin-dir' "$P57G_RD/plugin/cc-cmds"
+check "57g: generation 1 을 적은 세대 기록으로는 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1" | cut -d: -f1)" "3"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugin-dir' "$P57G_RD/plugin.g2/cc-cmds"
+
+# (4) 루프의 회전 첫머리 판정 -------------------------------------------------------------
+check "57g: 루프는 현재 세대의 같은 스크립트로 넘어간다" \
+  "$(p57g_rc pin_loop_target "$P57G_RD" "$P57G_O1" watch.sh)" "0:$P57G_O2/watch.sh"
+check "57g: 현재 세대의 루프는 그대로 돈다" \
+  "$(p57g_rc pin_loop_target "$P57G_RD" "$P57G_O2" watch.sh)" "1:"
+check "57g: 런의 사본이 아닌 루프는 그대로 돈다" \
+  "$(p57g_rc pin_loop_target "$P57G_RD" "$repo_root/plugins/cc-cmds/orchestrator" watch.sh)" "1:"
+check "57g: 현재 세대 사본에 그 스크립트가 없으면 rc 2 다" \
+  "$(p57g_rc pin_loop_target "$P57G_RD" "$P57G_O1" absent.sh)" "2:"
+p57g_d=""
+for p57g_dir in "$P57G_RD/plugin/cc-cmds" "$P57G_RD/plugin.g3/cc-cmds/orchestrator" \
+                "$P57G_RD/plugin.g1/cc-cmds" "$P57G_RD/plugin.g02/cc-cmds" "$P57G_RD/plugin.g2/other"; do
+  p57g_d="$p57g_d$(p57g_pin pin_dir_generation "$P57G_RD" "$p57g_dir")|"
+done
+check "57g: 사본 디렉터리의 세대는 철자로만 정해진다" "$p57g_d" "1|3||||"
+
+# (5) 두 판독의 대조 ------------------------------------------------------------------
+p57g_cmp() {  # p57g_cmp <현재> <후보> — 두 출력은 printf 형식 문자열이다
+  printf "cc-accept-view v1\n$1" > "$P57G/cur.txt"
+  printf "cc-accept-view v1\n$2" > "$P57G/cand.txt"
+  ( CC_GATE_SOURCE_ONLY=1 . "$GATE" </dev/null >/dev/null 2>&1
+    gate_repin_compare "$P57G/cur.txt" "$P57G/cand.txt" )
+}
+p57g_c="$(p57g_cmp 'a\t1\nb\t2\n' 'a\t1\nb\t2\n')|$(p57g_cmp 'a\t1\nb\t2\n' 'a\t1\nb\t3\n')|$(p57g_cmp 'a\t1\nb\t2\n' 'b\t2\n')|$(p57g_cmp 'a\t1\n' 'a\t1\nd\t9\n')"
+check "57g: 대조는 처음 달라진 키를 낸다" "$p57g_c" "|b|a|d"
+check "57g: 후보에만 있는 기본 닫힘 키는 달라진 것이 아니다" \
+  "$(p57g_cmp 'a\t1\n' 'a\t1\nc\t수동\t기본:닫힘\n')" ""
+check "57g: 현재 사본의 기본 닫힘 키도 값이 다르면 달라진 것이다" \
+  "$(p57g_cmp 'a\t1\nc\t수동\t기본:닫힘\n' 'a\t1\nc\t자동\n')" "c"
 
 # ---------------------------------------------------------------------------
 # 58. argv 정규 파싱 층 — 한 번 파싱하고, 실제 도구의 문법대로 읽는다

@@ -2547,7 +2547,21 @@ fi
 # of a day.
 watch_cycle=0
 watch_since_full=0
+watch_follow_warned=""
 while :; do
+  # THE RUN MOVED TO ANOTHER COPY: carry on from that copy's watcher with the
+  # same startup arguments. `exec` keeps the pid, so the holder records stay
+  # this process's; the EXIT trap does not survive it, so it runs here first.
+  watch_follow_t=""; watch_follow_rc=0
+  watch_follow_t=$(pin_loop_target "$RUN_DIR" "$WATCH_DIR" watch.sh) || watch_follow_rc=$?
+  case "$watch_follow_rc" in
+    0) ledger_view_drop
+       exec "${BASH:-/bin/bash}" "$watch_follow_t" ${WATCH_ARGV[@]+"${WATCH_ARGV[@]}"} ;;
+    2) if [ -z "$watch_follow_warned" ]; then
+         printf '%s [watch] 런이 옮겨 간 사본의 watch.sh 를 읽을 수 없어 지금 사본으로 계속합니다: %s\n' "$(now_iso)" "$RUN_DIR" >&2
+         watch_follow_warned=1
+       fi ;;
+  esac
   # `done` IS JUDGED FIRST, AND WHILE IT IS ON DISK NO PASS RUNS. On a run that
   # ends on `done`, a shift can still be settling after `done` is written, and
   # several arms of `pass` carry no `done` condition — a boundary's `done` can
