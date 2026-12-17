@@ -131,9 +131,11 @@ whole, creation-only, no append form**), `ledger.md` (driver, append-only),
 **설계 문서**: <document key> | (없음)
 **설계 문서 전체 sha256**: <hex> | (해당 없음)
 **리뷰 대상**: <pr/branch 토큰> | (없음)
-**적용 지점**: <설계 문서에서 축자 복사한 선언> | (없음)
-**적용 프로브**: <apply가 필요한지 판정하는 읽기 전용 명령> | (없음)     ← 종료 코드의 뜻은 `## 인가` 의 `적용 프로브 코드` 행, 없으면 0=불필요이고 필요 코드는 정의되지 않음
-**적용 주체**: 파이프라인 | 사람 | (해당 없음)
+**적용 지점**: <설계 문서에서 축자 복사한 선언> | (대상별) | (없음)
+**적용 프로브**: <apply가 필요한지 판정하는 읽기 전용 명령> | (대상별) | (없음)     ← 종료 코드의 뜻은 `## 인가` 의 `적용 프로브 코드` 행, 없으면 0=불필요이고 필요 코드는 정의되지 않음
+**적용 지점@<별칭>**: <그 대상의 적용 명령>     ← 위 두 줄이 모두 `(대상별)` 일 때만, 절단점이 배포인 대상마다 한 줄
+**적용 프로브@<별칭>**: <그 대상의 읽기 전용 프로브>     ← 위와 같은 조건, 같은 대상마다 한 줄
+**적용 주체**: 파이프라인 | 사람 | (해당 없음)     ← 런 전체에 한 줄. `(대상별)` 은 `파이프라인` 일 때만
 
 ## 실행 계획
 **승인 문면**: <단계 그래프를 승인한 발화, 축자>
@@ -176,7 +178,8 @@ whole, creation-only, no append form**), `ledger.md` (driver, append-only),
 - `플러그인 허용` | 플러그인=<이름@마켓> | 사유=<한 줄>     ← 킥오프 5t 에서 사람이 고르거나 5o 에서 확정한 플러그인마다 한 행(5o 확정 행의 사유는 `킥오프 기본값`), 키마다 많아야 한 행
 - `계정 이전 허용` | 계정=<인벤토리 id> | 사유=<한 줄>     ← 킥오프 5v 에서 사람이 고르거나 5o 에서 확정한 계정마다 한 행(5o 확정 행의 사유는 `킥오프 기본값`), 계정마다 많아야 한 행. 좌석 레인이 한도일 때 교대가 옮겨 갈 수 있는 계정
 - `급한 런` | 출처=<킥오프|핫픽스|이어받음> | 사유=<한 줄>     ← `--urgent` 킥오프(사유는 의도의 첫 줄을 `|` → `/`, 앞뒤 공백 제거로 접은 것, 남는 것이 없으면 `의도 첫 줄이 비어 있는 급한 킥오프`), 언제나 쓰는 `--hotfix` 킥오프(사유는 핫픽스 고정 문자열), 또는 재킥오프의 이어받음에만, 많아야 한 행. 운전자가 이 행에서 런 디렉터리의 `urgent` 표지 파일을 만든다
-- `적용 프로브 코드` | 불필요=<0–125> | 필요=<0–125> | 프로브 sha256=<64자 소문자 hex>     ← 파이프라인이 동결 프로브를 실행하는 대상이면 킥오프 5c 가 늘 쓰는 한 행. 두 값 모두 1·2·126·127·128 이상 불가
+- `적용 프로브 코드` | 불필요=<0–125> | 필요=<0–125> | 프로브 sha256=<64자 소문자 hex>     ← 파이프라인이 동결 프로브를 실행하는 대상이면 킥오프 5c 가 늘 쓰는 한 행. 두 값 모두 1·2·126·127·128 이상 불가. 적용 지점과 적용 프로브가 `(대상별)` 이면 `대상=<별칭>` 을 첫 필드로 둔 행을 대상마다 하나씩
+- `적용 점검` | 결과=통과 | 명령 sha256=<hex> | 프로브 sha256=<hex> | 진입 sha256=<hex> | 대상=<별칭> | 기준 커밋=<40자리 hex> | 미룸=<정수>     ← 적용 주체가 파이프라인이면 한 행, 적용 지점과 적용 프로브가 `(대상별)` 이면 절단점이 배포인 대상마다 한 행. 킥오프 5c 의 `--apply-check` 가 낸 행 그대로
 - `라벨 인정` | 대상=<별칭> | 체크=<체크 이름> | 라벨=<라벨> | 사유=<한 줄>     ← 킥오프 5u 가 인정한 (대상, 체크) 쌍마다 한 행. 이 행이 없는 쌍은 라벨을 붙이지 않는다
 - `재킥오프` | 연쇄 상한=3 | 길이=<ISO 8601 기간> | 사유=<한 줄>     ← 킥오프가 묻지 않고 토글 없이 쓰는 한 행
 - `수리 사건` | <owner>/<name> | <베이스 브랜치> | <사건 id> | <서명 sha256>     ← 기본 브랜치의 CI 사건을 고치는 수리 런에만, 많아야 한 행. 위치로 읽는다
@@ -632,12 +635,33 @@ the design stage then instantiates the default roster frozen in its own skill
 file. Nothing is chosen at runtime on either path, which is what keeps `팀-구성`
 — a class the gate never adopts on its own — out of the stage's hands.
 
+**The apply point and the apply probe are written in one of two forms**, told
+apart by the two run-wide lines of `## 요소` alone. In the *one-line form* —
+every manifest written before the other form existed, and every run whose
+pipeline applies to one target — `**적용 지점**` and `**적용 프로브**` hold the
+values themselves and no `@` line exists. In the *per-target form* both lines
+read exactly `(대상별)` and each target whose cutpoint is `배포` has its own
+`**적용 지점@<별칭>**` and `**적용 프로브@<별칭>**` lines, both non-empty, with
+`<별칭>` an alias of `## 대상`. One line alone reading `(대상별)`, the marker
+beside an actor other than `파이프라인`, an `@` line in the one-line form, an
+unknown alias and a second line of one alias are refused. `**적용 주체**` stays
+one run-wide line. A target's cutpoint is `배포` when its target row says so or
+when a slice of the manifest's design document raises it to `배포` on that
+target's repository; without a document or a slicing section the target rows
+alone decide. In the per-target form every reader is handed the target alias by
+its caller and reads that alias's line and rows only. A reader that has no
+alias never takes `(대상별)`, an empty value or another target's value for an
+answer: a check fails, a probe reads as bound to a run, and an apply is refused
+before anything runs.
+
 **The `적용 프로브 코드` row says which exit codes of `**적용 프로브**` mean
 「적용 불필요」 and 「적용 필요」**, and it is a row for the same reason the roster
 is: as a `## 요소` field the mapping a person froze at kickoff would enter no
 digest. `프로브 sha256` binds the mapping to one probe — the sha256 of the
 `**적용 프로브**` value with its enclosing backticks removed and no trailing
-newline, the string the driver runs — and the mapping is read from the manifest
+newline, the string the driver runs. In the per-target form the row starts with
+`대상=<별칭>`, there is at most one per alias, and its hash and its codes are
+that alias's `**적용 프로브@<별칭>**` alone. The mapping is read from the manifest
 only, never from a slice declaration in the design document, which a stage
 writes during the run. When the probe that actually runs hashes differently —
 a slice declaration naming another probe — the apply is refused before the
@@ -665,7 +689,14 @@ pipeline: `결과=통과`, the `명령 sha256` and `프로브 sha256` of the fro
 values, the `진입 sha256` of the entry script the check ran, the `대상` alias
 whose base the check was taken on, the `기준 커밋` and the count of deferred
 paths. The manifest check refuses such a manifest without it and a row that
-does not match the frozen command or probe. At night an apply whose slice
+does not match the frozen command or probe. The per-target form holds one
+row for every target whose cutpoint is `배포` and no second row of any alias,
+each held to its own alias's command and probe. The one-line form holds one row, so it
+can carry one deploying target only: the kickoff's last check before freezing
+(`apply_check_entry_check`) asks, in both forms, for a row of every target
+whose cutpoint is `배포` and names the target that lacks one, while the manifest
+check of a one-line manifest does not, so that a run frozen earlier still
+starts. At night an apply whose slice
 declares another command, whose segment's target is not the row's `대상`, or
 that has no row is refused before its pre-probe and parks with
 `적용 점검 불일치 — …`. After the pre-probe and before the command, the apply
@@ -898,7 +929,15 @@ never compared.
    answer 5c again by a re-kickoff. Without the row only exit 0 means
    「적용 불필요」 and no code means 「적용 필요」. A probe that a
    slice declaration changes at apply time is not checked here; the apply
-   refuses it then, by the same rule.
+   refuses it then, by the same rule. **When `적용 지점` and `적용 프로브` both
+   read `(대상별)`**, the same rules hold alias by alias: every target whose
+   cutpoint is `배포` has a non-empty `적용 지점@<별칭>` and `적용 프로브@<별칭>`
+   and exactly one `적용 점검` row, a `적용 프로브 코드` row names its `대상` and
+   is at most one per alias, and each row's hashes are compared with that
+   alias's values. One of the two lines alone reading `(대상별)`, the marker
+   beside an actor other than `파이프라인`, an `@` line where the two lines hold
+   values, an alias `## 대상` does not declare and a slicing section that cannot
+   be read are hard stops.
 10. **`run-id=` and `anchor-key=` headers exist and match the body.** These are
     **fail-closed**: `origin-worktree=`'s fail-open tie-break is only sound
     *between* files that have already proven ownership, so removing the proof

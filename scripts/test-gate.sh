@@ -6961,6 +6961,98 @@ pre_sb() {
     { grep -F '`들여온 정산`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -F '세그먼트=SD ' || true; } | tail -1
   }
   sd_verdicts() { { grep -F '`들여온 정산`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -cF '세그먼트=SD ' || true; }; }
+
+  # ---- 대상별 적용(38-23)의 픽스처 ------------------------------------------
+  sb_mt_cmd() { printf 'sh %s/mt-%s.sh' "$SA_ROOT" "$1"; }
+  sb_mt_probe() { printf 'test -e %s/mt-%s.mark && exit 0 || exit %s' "$SA_ROOT" "$1" "$(sb_mt_need "$1")"; }
+  sb_mt_need() {
+    # sb_mt_need <별칭> — 그 대상의 프로브가 「필요」로 내는 코드. 대상마다 달라 다른 대상의
+    # 대응 행을 읽은 판독이 값으로 드러난다.
+    case "$1" in main) printf 21 ;; ma) printf 22 ;; axb) printf 23 ;; *) printf 24 ;; esac
+  }
+  sb_mt_new() {
+    # sb_mt_new <라벨> <배포 별칭…> — 배포 대상마다 제 적용 명령·프로브·대응 행·점검 행을
+    # 둔 대상별 매니페스트. 첫 별칭은 홈인 main 이고 나머지는 저마다 실제 git 레포다. 절단점이
+    # 머지인 대상 low 가 늘 함께 있고 줄도 행도 없다. 같은 대상 행을 지닌 한 줄 매니페스트는
+    # SB_MT_ONE 에 남긴다. SB_SLICE_CUT=<별칭> 을 앞에 붙이면 그 대상의 슬라이스가 절단점을
+    # 배포로 올린 설계 문서를 싣는다.
+    local label="$1" al d line rows=""; shift
+    sb_apply_new "$label" "$(printf 'test -e %s' "$WORK/mt-none")" 'true'
+    for al in "$@" low; do
+      [ "$al" != main ] || continue
+      d="$SA_ROOT/side-$al"
+      mkdir -p "$d"
+      ( cd "$d" && git init -q . && git config user.email t@example.invalid && git config user.name T \
+        && echo one > a.txt && git add -A && git commit -qm one && git branch -M main ) >/dev/null 2>&1
+      [ -z "$rows" ] || rows="$rows"$'\n'
+      rows="$rows- \`target\` | 별칭=$al | 메인 워크트리=$(cd "$d" && git rev-parse --show-toplevel) | 공통 git 디렉터리=$(cd "$d" && git rev-parse --path-format=absolute --git-common-dir) | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=t/$al | 절단점=$([ "$al" = low ] && printf 머지 || printf 배포) | 말단 행위 상한=없음 | 리뷰 정책 상한=선리뷰후머지"
+    done
+    SA_TARGET_ROW2="$rows"
+    if [ -n "${SB_SLICE_CUT:-}" ]; then
+      printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 A — 적용\n\n**스킬**: implement\n**레포**: t/%s\n**선언 파일**: `a.txt`\n**선행**: 없음\n**절단점**: 배포\n' \
+        "$SB_SLICE_CUT" > "$SA_ROOT/slice-doc.md"
+      SA_OWNER_DOC="${SA_ROOT#/}/slice-doc.md"
+    fi
+    SA_APPLY_CODES='0 21'
+    sa_manifest 선리뷰후머지
+    SB_MT_ONE="$SA_ROOT/one-line.md"
+    cp "$SA_MANIFEST" "$SB_MT_ONE"
+    for al in "$@"; do
+      printf '#!/bin/sh\n# cc-apply-check: v1\nif [ -n "${CC_APPLY_CHECK:-}" ]; then echo "cc-apply-check: ok"; exit 0; fi\ntouch %s/mt-%s.mark\n' \
+        "$SA_ROOT" "$al" > "$SA_ROOT/mt-$al.sh"
+    done
+    : > "$SA_MANIFEST.mt"
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        '**적용 지점**: '*)
+          printf '**적용 지점**: (대상별)\n'
+          for al in "$@"; do printf '**적용 지점@%s**: `%s`\n' "$al" "$(sb_mt_cmd "$al")"; done ;;
+        '**적용 프로브**: '*)
+          printf '**적용 프로브**: (대상별)\n'
+          for al in "$@"; do printf '**적용 프로브@%s**: `%s`\n' "$al" "$(sb_mt_probe "$al")"; done ;;
+        '- `적용 프로브 코드` '*)
+          for al in "$@"; do
+            printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=0 | 필요=%s | 프로브 sha256=%s\n' "$al" "$(sb_mt_need "$al")" \
+              "$(printf '%s' "$(sb_mt_probe "$al")" | shasum -a 256 | cut -d' ' -f1)"
+          done ;;
+        '- `적용 점검` '*)
+          for al in "$@"; do
+            ack_row "$(sb_mt_cmd "$al")" "$(sb_mt_probe "$al")" "$al" "$(shasum -a 256 < "$SA_ROOT/mt-$al.sh" | cut -d' ' -f1)"
+          done ;;
+        *) printf '%s\n' "$line" ;;
+      esac >> "$SA_MANIFEST.mt"
+    done < "$SA_MANIFEST"
+    mv "$SA_MANIFEST.mt" "$SA_MANIFEST"
+    sa_bd "$SA_MANIFEST" "$SA_WT"
+    sa_run_reset
+  }
+  sb_mt_judge() {
+    # sb_mt_judge <매니페스트> — `<매니페스트 검사>|<동결 검사>|<첫 정지 문면>`. 앞의 둘은
+    # 통과 나 거부 이고, 동결 검사는 킥오프가 동결 직전에 잇는 나머지 두 검사다.
+    ( cd "$SA_WT" && bash -c '
+        CC_ORCH_SOURCE_ONLY=1 . "$1" >/dev/null 2>&1
+        set +e
+        MANIFEST=$2
+        a=통과; b=통과
+        o=$( ( check_manifest ) 2>&1 ) || a=거부
+        p=$( ( clause_disposition_check && apply_check_entry_check ) 2>&1 ) || b=거부
+        printf "%s|%s|%s" "$a" "$b" "$(printf "%s\n%s\n" "$o" "$p" | sed -n "s/^.*\[run\]\[stop\] //p" | sed -n 1p)"' _ \
+        "$repo_root/plugins/cc-cmds/orchestrator/run.sh" "$1" )
+  }
+  sb_mt_case() {
+    # sb_mt_case <라벨> <매니페스트 검사|동결 검사> <문면 조각> <awk 프로그램> [<원본>] — 원본
+    # (기본은 대상별 매니페스트)을 한 곳만 고친 사본의 두 검사가 그 값이고 첫 정지 문면이 그
+    # 조각을 싣는다. 고침이 바이트를 바꾸지 않았으면 실패다.
+    local src="${5:-$SA_MANIFEST}" v="$SA_ROOT/variant.md" got
+    awk "$4" "$src" > "$v"
+    if cmp -s "$src" "$v"; then bad "$1" "픽스처의 고침이 아무 줄도 바꾸지 않았다"; return 0; fi
+    sa_bd "$v" "$SA_WT"
+    got=$(sb_mt_judge "$v")
+    case "$got" in
+      "$2|"*"$3"*) ok "$1" ;;
+      *) bad "$1" "got '$got', want '$2|…$3…'" ;;
+    esac
+  }
 }
 
 # `mf` — the merge-first sections (88f and its pieces, and 88h-2): a
@@ -46543,6 +46635,30 @@ qk_refused K14 '같은 커밋의 실패한 실행'
 cx_clause K15 충족 "적용 $qk_a"
 check "34qk: 실행이 없는 다른 절은 같은 적용으로 받아진다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qk: %s\n' "$msg"
+# One apply per target: the command hashed against the row is the one of the
+# target the clause's script row names. A manifest that holds no command for
+# that target makes the apply no evidence, whatever another target's line says.
+qk_ev() {  # qk_ev <매니페스트> — K1 의 적용 근거를 그 매니페스트로 직접 묻는다: `<앵커>|rc=<n>`
+  (cd "$WT" && XDG_STATE_HOME="$STATE_CONE" CC_GATE_SOURCE_ONLY=1 bash -c '
+    . "$1" </dev/null >/dev/null 2>&1
+    set +e
+    MANIFEST="$2"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""; LEDGER="$3"; RUN_DIR="$4"; RUN_ID=RQKA
+    o=$(gate_clause_apply_evidence K1 2>"$5"); r=$?
+    printf "%s|rc=%s" "$o" "$r"' _ "$GATE" "$1" "$CAP_LEDGER" "$CAP_DIR" "$WORK/qk-ev.err")
+}
+awk -v c="true && $QK_S" '
+  /^\*\*적용 (지점|프로브)\*\*: / { next }
+  { print }
+  /^\*\*적용 주체\*\*: / {
+    print "**적용 지점**: (대상별)"; print "**적용 프로브**: (대상별)"
+    print "**적용 지점@infra**: `" c "`"; print "**적용 프로브@infra**: `true`"
+    print "**적용 지점@front**: `true`"; print "**적용 프로브@front**: `true`" }' "$CAP_NM" > "$WORK/qk-mt.md"
+grep -v '^\*\*적용 지점@infra\*\*: ' "$WORK/qk-mt.md" > "$WORK/qk-mt-none.md"
+check "34qk: 한 줄 매니페스트로 직접 물은 적용 근거도 같은 앵커다" "$(qk_ev "$CAP_NM")" "$qk_a|rc=0"
+check "34qk: 적용 지점이 대상별이면 확인 스크립트 행의 대상 값으로 같은 앵커를 낸다" "$(qk_ev "$WORK/qk-mt.md")" "$qk_a|rc=0"
+check "34qk: 그 대상의 적용 지점 값이 없으면 적용은 근거가 아니다" "$(qk_ev "$WORK/qk-mt-none.md")" "|rc=1"
+check "34qk: 그 거절은 명령을 읽을 수 없음을 사유로 든다" \
+  "$(grep -c 'read now is empty or not the one the apply' "$WORK/qk-ev.err")" "1"
 # A scoped clause runs on the merged files; the apply's step names none of them.
 check "34qk: 변경 범위가 있는 절의 스냅숏 적용 근거는 null 이다" "$(cx_cl KR '.["적용 근거"]')" "null"
 qk_refused KR '변경 범위가 있는 절'
@@ -52140,6 +52256,238 @@ case "$(sb22t_go main)" in
   *) bad "22: 두 대상 — 다른 대상의 적용" "$(sb22t_go main)" ;;
 esac
 check "22: 두 대상 대조는 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb22t_base"
+
+# --- 38-23. 대상마다 적용 명령이 다른 매니페스트 -------------------------------------
+# --- section: 38-23 | group: sb | covers: act, apply, supervise-apply, apply-settle, snapshot, manifest, check_manifest, gate_apply_value, gate_segment_owes_apply, gate_segment_apply_state, gate_segment_cutpoint, gate_apply_owed_check | anchors: 23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다, 23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다, 23: 메모를 켠 판독과 끈 판독이 같다, 23: 별칭 없는 판독은 닫힌 답을 낸다, 23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다, 23: 대상마다 제 명령의 적용은 점검 대조를 지난다, 23: 다른 대상의 명령으로 부른 적용은 거부된다, 23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다, 23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다 ---
+#
+# 적용 지점과 적용 프로브를 `(대상별)` 로 둔 매니페스트는 배포 대상마다 명령·프로브·대응
+# 행·점검 행을 따로 얼린다. 별칭은 서로 앞부분이 같은 쌍(ma·main)과, 정규식으로 읽으면
+# 남의 줄에 맞는 쌍(a.b·axb)을 함께 쓴다. 판독기는 그 대상의 것만 읽고, 별칭 없이 부르면
+# `(대상별)` 을 값으로 내지 않고 닫힌 답을 낸다.
+sb_mt_new '23 배포 대상 넷' main ma axb a.b
+check "23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다" \
+  "$(sb_mt_judge "$SA_MANIFEST")" "통과|통과|"
+
+# 판독기의 답을 한 프로세스에서 모은다. 줄마다 `<별칭> <판독기>=<값>/<종료 코드>` 다.
+sb23_reads() {
+  # sb23_reads <끔|켬> — 매니페스트 메모를 끄거나 켜고 모은 판독.
+  sb_in eval '
+    memo='"$1"'
+    MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+    [ "$memo" = 끔 ] || { manifest_snapshot_take; [ -n "$MANIFEST_MEMO_PATH" ] || echo "메모가 서지 않았다"; }
+    rd() { local l="$1" o c=0; shift; o=$("$@" 2>/dev/null) || c=$?; printf "%s=%s/%s\n" "$l" "$o" "$c"; }
+    for al in main ma axb a.b; do
+      rd "$al 명령" gate_apply_value S "적용 명령" "$al"
+      rd "$al 프로브" apply_probe_cmd S "$al"
+      rd "$al 대응" apply_probe_codes "$(apply_probe_cmd S "$al")" "$al"
+      rd "$al 점검 행의 대상" manifest_row_fields "$(apply_check_row "$al")" 대상 1
+      rd "$al 런 묶임" apply_probe_run_bound "$al"
+      rd "$al 다시 물음" apply_code_row_reask "$al"
+    done'
+}
+sb23_want=$(for al in main ma axb a.b; do
+  printf '%s 명령=%s/0\n%s 프로브=%s/0\n%s 대응=0 %s/0\n%s 점검 행의 대상=%s/0\n%s 런 묶임=/1\n%s 다시 물음=/1\n' \
+    "$al" "$(sb_mt_cmd "$al")" "$al" "$(sb_mt_probe "$al")" "$al" "$(sb_mt_need "$al")" "$al" "$al" "$al" "$al"
+done)
+sb23_off=$(sb23_reads 끔)
+check "23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다" "$sb23_off" "$sb23_want"
+check "23: 메모를 켠 판독과 끈 판독이 같다" "$(sb23_reads 켬)" "$sb23_off"
+
+# 별칭 없이, 또는 대상에 없는 별칭으로 부른 판독. 원장의 SBQ 는 `적용` 을 싣지 않은 머지됨
+# 행이라, 명령을 읽지 못한 것을 「적용 없음」으로 읽으면 빚짐과 대기가 사라진다.
+sb23_led="$SA_ROOT/closed-ledger.md"
+printf -- '- `segment` | 교대=0 | id=SBQ | 상태=머지됨 | PR=1 | 워크트리=- | 선행=없음 | 머지 커밋=x | prev=x\n' > "$sb23_led"
+sb23_closed=$(sb_in eval '
+  LEDGER='"$sb23_led"'
+  rd() { local l="$1" o c=0; shift; o=$("$@" 2>/dev/null) || c=$?; printf "%s=%s/%s\n" "$l" "$o" "$c"; }
+  for al in "" nope; do
+    n=${al:-빈 별칭}
+    for k in "적용 지점" "적용 프로브"; do rd "$n 매니페스트 $k" apply_manifest_value "$al" "$k"; done
+    rd "$n 명령" apply_field SBQ "적용 명령" "$al"
+    rd "$n 게이트 명령" gate_apply_value SBQ "적용 명령" "$al"
+    rd "$n 프로브" apply_probe_cmd SBQ "$al"
+    rd "$n 점검 거절" apply_seg_check_refusal SBQ x 파이프라인 "$al"
+    ( gate_apply_owed_check "$al" SBQ; printf "%s 전제=%s/%s/%s/%s\n" "$n" "$GATE_APPLY_OWED_WHY" "$GATE_APPLY_COMMAND" "$GATE_APPLY_PROBE" "$?" ) 2>/dev/null
+    rd "$n 빚짐" gate_segment_owes_apply "$al" SBQ
+    rd "$n 상태" gate_segment_apply_state "$al" SBQ
+  done
+  rd "점검 행" apply_check_row
+  rd "대응" apply_probe_codes x
+  rd "대응 행" apply_code_row_fields
+  rd "대응 행 검사" apply_code_row_check
+  rd "얼린 프로브" apply_frozen_probe
+  rd "런 묶임" apply_probe_run_bound
+  rd "다시 물음" apply_code_row_reask')
+sb23_closed_of() {
+  # sb23_closed_of <별칭 이름> <점검 거절 문면> — 그 별칭의 닫힌 답 아홉 줄.
+  printf '%s 매니페스트 적용 지점=/1\n%s 매니페스트 적용 프로브=/1\n%s 명령=/1\n%s 게이트 명령=/1\n%s 프로브=/1\n%s 점검 거절=%s/0\n' \
+    "$1" "$1" "$1" "$1" "$1" "$1" "$2"
+  printf '%s 전제=세그먼트 SBQ 에 적용 명령 이 없습니다///1\n%s 빚짐=/0\n%s 상태=대기/0\n' "$1" "$1" "$1"
+}
+sb23_closed_want=$(
+  sb23_closed_of '빈 별칭' '세그먼트 대상을 정할 수 없어 어느 적용 점검 행이 그 대상의 것인지 알 수 없다'
+  sb23_closed_of nope '세그먼트 대상(nope)이 적용 점검 행의 대상(main, ma, axb, a.b)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다'
+  printf '점검 행=/1\n대응=/1\n대응 행=/1\n대응 행 검사=/1\n얼린 프로브=/2\n런 묶임=대상 별칭 없음/0\n다시 물음=/0\n')
+check "23: 별칭 없는 판독은 닫힌 답을 낸다" "$sb23_closed" "$sb23_closed_want"
+check "23: 배포하지 않는 대상의 세그먼트는 적용을 빚지지 않는다" \
+  "$(sb_in eval 'LEDGER='"$sb23_led"'; for al in axb low; do gate_segment_owes_apply "$al" SBQ; printf "%s:%s:%s " "$al" "$?" "$(gate_segment_apply_state "$al" SBQ)"; done')" \
+  "axb:0:없음 low:1:없음 "
+
+# 명령과 대상의 짝 열여섯. 짝이 맞는 넷만 대조를 지난다(1).
+sb23_pairs=$(sb_in eval '
+  for c in main ma axb a.b; do for t in main ma axb a.b; do
+    apply_seg_check_refusal S "$(gate_apply_value S "적용 명령" "$c")" 파이프라인 "$t" >/dev/null && printf "%s>%s:거절 " "$c" "$t" || printf "%s>%s:지남 " "$c" "$t"
+  done; done' | tr ' ' '\n' | grep -F ':지남' | tr '\n' ' ')
+check "23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다" "$sb23_pairs" "main>main:지남 ma>ma:지남 axb>axb:지남 a.b>a.b:지남 "
+
+# 적용 행위의 디스패치 절반. alias_root 를 실패하게 바꿔, 대조를 지난 행위는 워크트리도 행도
+# 만들기 전에 거기서 1 로 멈춘다.
+sb23_go() {
+  # sb23_go <대상> <명령의 대상> <프로브의 대상> — 종료 코드와 경고 문면.
+  sb_in eval '
+    GATE_APPLY_COMMAND=$(gate_apply_value S "적용 명령" '"$2"'); GATE_APPLY_PROBE=$(apply_probe_cmd S '"$3"')
+    GATE_APPLY_MERGE=x; GATE_APPLY_RERUN_LINE=""
+    alias_root() { return 1; }
+    gate_perform_apply "'"$1"'" S 2>&1; printf "rc=%s\n" "$?"' | tr '\n' ' '
+}
+sb23_base=$(sa_rows); sb23_n=0
+for sb23_al in main ma axb a.b; do
+  case "$(sb23_go "$sb23_al" "$sb23_al" "$sb23_al")" in
+    *"적용 점검 불일치"*|*"적용 프로브 코드 행"*) bad "23: $sb23_al 의 적용" "$(sb23_go "$sb23_al" "$sb23_al" "$sb23_al")" ;;
+    *"rc=1 "*) sb23_n=$((sb23_n + 1)) ;;
+    *) bad "23: $sb23_al 의 적용" "$(sb23_go "$sb23_al" "$sb23_al" "$sb23_al")" ;;
+  esac
+done
+check "23: 대상마다 제 명령의 적용은 점검 대조를 지난다" "$sb23_n" "4"
+case "$(sb23_go a.b axb a.b)" in
+  *"적용 점검 불일치 — "*"명령 sha256("*"과 다르다"*"rc=3 "*) ok "23: 다른 대상의 명령으로 부른 적용은 거부된다" ;;
+  *) bad "23: 다른 대상의 명령" "$(sb23_go a.b axb a.b)" ;;
+esac
+case "$(sb23_go ma ma main)" in
+  *"적용 프로브 코드 행의 프로브 sha256("*"맞지 않습니다"*"rc=3 "*) ok "23: 다른 대상의 프로브로 부른 적용은 거부된다" ;;
+  *) bad "23: 다른 대상의 프로브" "$(sb23_go ma ma main)" ;;
+esac
+case "$(sb23_go '' main main)" in
+  *"적용 프로브 코드 행을 읽을 수 없습니다"*"rc=3 "*) ok "23: 대상을 모르는 적용은 워크트리 전에 거부된다" ;;
+  *) bad "23: 대상을 모르는 적용" "$(sb23_go '' main main)" ;;
+esac
+check "23: 거부된 적용은 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb23_base"
+
+# 감독자와 정산의 닫힌 답. 원장 기록기와 토큰 대조를 바꿔치기해 그 절반만 부르고, 남긴
+# 필드를 출력으로 본다. 명령이 돌면 main 의 표식 파일이 생긴다.
+sb23_half() {
+  # sb23_half <감독|정산> <대상> — 그 절반의 출력과 종료 코드.
+  sb_in eval '
+    gate_apply_token_held() { return 0; }
+    gate_segment_field() { case "$2" in 워크트리) printf %s "'"$SA_WT"'" ;; "고정 커밋") printf x ;; esac; }
+    gate_apply_supervisor_row() { shift 3; printf "행[%s] " "$*"; }
+    gate_apply_segment_row() { shift 2; printf "행[%s] " "$*"; }
+    gate_append() { printf "행[%s] " "$*"; }
+    gate_apply_worktree_drop() { :; }
+    gate_apply_check_park() { return 1; }
+    gate_apply_seg_rows_n() { :; }
+    gate_apply_unknown_open() { return 0; }
+    alias_root() { return 1; }
+    GATE_SETTLE_ENTRY=b; GATE_SETTLE_HUMAN=""; GATE_SETTLE_MERGE=x; GATE_SETTLE_WT=-; GATE_SETTLE_PROBE=$(apply_probe_cmd S main)
+    case '"$1"' in
+      감독) gate_apply_supervise "'"$2"'" S t ;;
+      *) gate_perform_apply_settle "'"$2"'" S ;;
+    esac 2>&1; printf "rc=%s\n" "$?"' | tr '\n' ' '
+}
+rm -f "$SA_ROOT/mt-main.mark"
+sb23_sup=$(sb23_half 감독 '')
+case "$sb23_sup" in
+  *"적용=사전 실패"*"적용 명령을 매니페스트에서 다시 읽지 못했다"*"rc=11 "*)
+    if [ -e "$SA_ROOT/mt-main.mark" ]; then bad "23: 대상을 모르는 감독자" "명령이 실행됐다"
+    else ok "23: 대상을 모르는 감독자는 명령 없이 사전 실패로 끝난다"; fi ;;
+  *) bad "23: 대상을 모르는 감독자" "$sb23_sup" ;;
+esac
+case "$(sb23_half 정산 '')" in
+  *"정산 판정=측정 실패"*"적용 프로브 코드 행을 읽을 수 없다"*"rc=11 "*) ok "23: 대상을 모르는 정산은 측정 실패로 park 한다" ;;
+  *) bad "23: 대상을 모르는 정산" "$(sb23_half 정산 '')" ;;
+esac
+case "$(sb23_half 정산 main)" in
+  *"적용 프로브 코드 행"*) bad "23: 대상을 아는 정산" "$(sb23_half 정산 main)" ;;
+  *"고정 실패 — 대상 루트"*) ok "23: 대상을 아는 정산은 대응 행을 읽고 고정으로 나아간다" ;;
+  *) bad "23: 대상을 아는 정산" "$(sb23_half 정산 main)" ;;
+esac
+
+# 형태와 행의 거절. 각 사례는 지나는 매니페스트에서 한 곳만 고친 것이다.
+sb_mt_case "23: 적용 지점만 (대상별) 이면 거부된다" 거부 '가운데 한 줄만 (대상별) 입니다' \
+  '$0 == "**적용 프로브**: (대상별)" { print "**적용 프로브**: `true`"; next } { print }'
+sb_mt_case "23: 적용 프로브만 (대상별) 이면 거부된다" 거부 '가운데 한 줄만 (대상별) 입니다' \
+  '$0 == "**적용 지점**: (대상별)" { print "**적용 지점**: `true`"; next } { print }'
+for sb23_who in 사람 '(해당 없음)'; do
+  sb_mt_case "23: 적용 주체가 $sb23_who 인데 (대상별) 이면 거부된다" 거부 '적용 주체가 파이프라인이 아닌데 적용 지점과 적용 프로브가 (대상별) 입니다' \
+    '/^\*\*적용 주체\*\*: / { print "**적용 주체**: '"$sb23_who"'"; next } { print }'
+done
+sb_mt_case "23: 한 줄 매니페스트의 별칭 줄은 거부된다" 거부 '(대상별) 이 아닌데 별칭 줄이 있습니다: 적용 지점@main' \
+  '{ print } /^\*\*적용 지점\*\*: / { print "**적용 지점@main**: `true`" }' "$SB_MT_ONE"
+sb_mt_case "23: 대상에 없는 별칭 줄은 거부된다" 거부 '별칭 줄의 별칭(a-b)이 ## 대상 의 별칭이 아닙니다' \
+  '{ print } $0 == "**적용 지점**: (대상별)" { print "**적용 지점@a-b**: `true`" }'
+sb_mt_case "23: 같은 별칭 줄이 둘이면 거부된다" 거부 '같은 별칭 줄이 둘 이상입니다 — 하나만 받습니다: 적용 프로브@ma' \
+  '{ print } index($0, "**적용 프로브@ma**: ") == 1 { print }'
+sb_mt_case "23: 대상이 없는 대응 행은 거부된다" 거부 '적용 프로브 코드 행에 대상이 없습니다' \
+  '/^- `적용 프로브 코드` / && index($0, "| 대상=axb |") { sub(/ \| 대상=axb/, "") } { print }'
+sb_mt_case "23: 대상에 없는 별칭의 대응 행은 거부된다" 거부 '적용 프로브 코드 행의 대상(a-b)이 ## 대상 의 별칭이 아닙니다' \
+  '/^- `적용 프로브 코드` / { sub(/대상=axb/, "대상=a-b") } { print }'
+sb_mt_case "23: 한 대상의 대응 행이 둘이면 거부된다" 거부 '대상 main: 적용 프로브 코드 행이 둘 이상입니다' \
+  '{ print } /^- `적용 프로브 코드` / && index($0, "| 대상=main |") { print }'
+sb_mt_case "23: 대응 행의 대상을 바꾸면 거부된다" 거부 '대상 a.b: 적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다' \
+  '/^- `적용 프로브 코드` / { if (index($0, "| 대상=a.b |")) next; sub(/대상=axb/, "대상=a.b") } { print }'
+sb_mt_case "23: 점검 행이 없는 배포 대상이 있으면 거부된다" 거부 '대상 a.b 의 절단점이 배포인데 적용 점검 행이 없습니다' \
+  '/^- `적용 점검` / && index($0, "| 대상=a.b |") { next } { print }'
+sb_mt_case "23: 명령 줄이 없는 배포 대상이 있으면 거부된다" 거부 '대상 axb 의 절단점이 배포인데 적용 지점@axb 줄이 없거나 비었습니다' \
+  '/^- `적용 점검` / && index($0, "| 대상=axb |") { next } index($0, "**적용 지점@axb**: ") == 1 { next } { print }'
+sb_mt_case "23: 한 대상의 점검 행이 둘이면 거부된다" 거부 '대상 ma: 적용 점검 행이 둘 이상입니다' \
+  '{ print } /^- `적용 점검` / && index($0, "| 대상=ma |") { print }'
+sb_mt_case "23: 점검 행의 대상을 맞바꾸면 거부된다" 거부 '적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다' \
+  '/^- `적용 점검` / { if (!sub(/대상=axb /, "대상=a.b ")) sub(/대상=a\.b /, "대상=axb ") } { print }'
+sb_mt_case "23: 대상에 없는 별칭의 점검 행은 거부된다" 거부 '적용 점검 행의 대상(a-b)이 ## 대상 의 별칭이 아닙니다' \
+  '/^- `적용 점검` / { sub(/대상=axb /, "대상=a-b ") } { print }'
+
+# 킥오프 뒤에 한 대상의 진입 스크립트를 고쳤다 — 매니페스트 검사는 지나고 동결 검사만 멈춘다.
+cp "$SA_ROOT/mt-axb.sh" "$SA_ROOT/mt-axb.keep"
+printf '# 고침\n' >> "$SA_ROOT/mt-axb.sh"
+case "$(sb_mt_judge "$SA_MANIFEST")" in
+  '통과|거부|대상 axb: 적용 명령의 진입 스크립트 바이트가 '*) ok "23: 고친 진입 스크립트는 그 대상의 이름으로 동결 검사에서 멈춘다" ;;
+  *) bad "23: 고친 진입 스크립트" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+mv "$SA_ROOT/mt-axb.keep" "$SA_ROOT/mt-axb.sh"
+
+# 한 줄 매니페스트는 배포 대상이 둘 이상이어도 매니페스트 검사를 지난다 — 이미 얼린 런이
+# 서지 않게 하려면 거절은 새 동결에만 있어야 한다.
+case "$(sb_mt_judge "$SB_MT_ONE")" in
+  '통과|거부|대상 ma 의 절단점이 배포인데 적용 점검 행이 없습니다 — 배포 대상이 둘 이상이면 '*)
+    ok "23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다" ;;
+  *) bad "23: 두 배포 대상의 한 줄 매니페스트" "$(sb_mt_judge "$SB_MT_ONE")" ;;
+esac
+
+# 홈 대상의 세그먼트를 끝까지 적용한다 — 제 명령의 표식만 생긴다.
+sb_reviewed_landing SB23
+case "$(sb_seg_last SB23)" in
+  *"상태=머지됨"*"적용=대기"*) ok "23: 배포 대상의 머지됨 행은 적용을 기다린다" ;;
+  *) bad "23: 머지됨 행" "$(sb_seg_last SB23)" ;;
+esac
+check "23: 스냅숏도 그 세그먼트의 적용을 대기로 낸다" "$(sb_apply_state SB23)" "대기"
+sb_apply SB23
+case "$rc:$(sb_seg_last SB23):$(cd "$SA_ROOT" && printf '%s ' mt-*.mark)" in
+  0:*"상태=완료"*"적용=수렴"*":mt-main.mark ") ok "23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다" ;;
+  *) bad "23: 홈 대상의 적용" "rc=$rc $msg $(sb_seg_last SB23) $(cd "$SA_ROOT" && printf '%s ' mt-*.mark)" ;;
+esac
+
+# 설계 문서의 슬라이스만 절단점을 배포로 올린 대상도 배포 대상이다.
+SB_SLICE_CUT=low sb_mt_new '23 슬라이스가 올린 대상' main
+case "$(sb_mt_judge "$SA_MANIFEST")" in
+  '거부|거부|대상 low 의 절단점이 배포인데 적용 지점@low 줄이 없거나 비었습니다') ok "23: 슬라이스가 배포로 올린 대상도 제 줄과 행을 요구받는다" ;;
+  *) bad "23: 슬라이스가 올린 대상" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+case "$(sb_mt_judge "$SB_MT_ONE")" in
+  '통과|거부|대상 low 의 절단점이 배포인데 적용 점검 행이 없습니다'*) ok "23: 슬라이스가 올린 대상은 한 줄 매니페스트의 동결 검사도 멈춘다" ;;
+  *) bad "23: 슬라이스가 올린 대상의 한 줄 매니페스트" "$(sb_mt_judge "$SB_MT_ONE")" ;;
+esac
+sb_mt_new '23 배포 대상 하나' main
+check "23: 배포 대상이 하나인 한 줄 매니페스트는 두 검사를 지난다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
 
 # ---------------------------------------------------------------------------
 # 39. The in-process seam holds what it claims

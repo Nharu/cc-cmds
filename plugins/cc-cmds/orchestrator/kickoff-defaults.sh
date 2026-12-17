@@ -63,7 +63,7 @@
 #   kickoff-defaults.sh --resolve-deadline <5e answer> [--now <epoch>]
 #   kickoff-defaults.sh --carry <previous manifest> --kickoff-at <ISO8601>
 #                       --expect-sha256 <hex> [--now <epoch>] [--auto]
-#   kickoff-defaults.sh --apply-probe-sha <manifest draft>
+#   kickoff-defaults.sh --apply-probe-sha <manifest draft> [--alias <target alias>]
 #   kickoff-defaults.sh --digests <manifest draft>
 #   kickoff-defaults.sh --apply-check <manifest draft> --worktree <main worktree>
 #   kickoff-defaults.sh --plugin-candidates [--confirmed <키>]… [--released <키>]…
@@ -166,6 +166,13 @@
 # the manifest check's `적용 프로브 코드` half, which the run's first gate call
 # would otherwise be the first to run.
 #
+# A draft whose `**적용 지점**` and `**적용 프로브**` are both `(대상별)` holds one
+# probe per target, so it takes `--alias`: the two lines are then measured on
+# that alias's `**적용 프로브@<별칭>**` and on its own `적용 프로브 코드` row.
+# Without `--alias` such a draft is refused (3) with the aliases that deploy
+# named, and so is an alias no `## 대상` row carries, in either form. `--alias`
+# goes with `--apply-probe-sha` only (2).
+#
 # `--digests` reads a complete manifest draft the kickoff wrote with its file
 # tool and prints the two digests the manifest check recomputes at entry, two
 # TAB-separated lines and no header:
@@ -189,7 +196,10 @@
 # target's `확인 스크립트` files are staged into it as the night stages them,
 # and the `**적용 지점**` command is run once in its check mode and the
 # `**적용 프로브**` once, each in a new session with no terminal, stdin from
-# /dev/null and a time limit. The temporary worktree is removed; the log
+# /dev/null and a time limit. In a draft whose two lines are `(대상별)` both are
+# read from that target's `@<별칭>` lines and the mapping from its own row, so
+# the kickoff calls this once per deploying target, each with its main
+# worktree. The temporary worktree is removed; the log
 # directory `${TMPDIR:-/tmp}/cc-apply-check.XXXXXX` is kept. TAB-separated
 # lines, no header:
 #
@@ -285,6 +295,11 @@
 # cannot be judged, because an account file could not be read, is.
 # `account-failover` yields rows per account the same way, with every previous
 # `계정 이전 허용` row carried byte for byte and nothing judged again.
+# `apply-probe`, `apply-probe-codes` and `apply-check` yield run-wide rows when
+# the previous manifest holds one apply for the run. When it holds one per
+# target, the first two yield rows in the scope of each target that deploys or
+# has a probe line, compared with that target's own section of the file, and
+# `apply-check` one `다시 물음` row per target that deploys.
 # The previous manifest is copied once to a
 # private file whose whole sha256 must equal `--expect-sha256` — the hash the
 # kickoff verified — and every read after that is of the copy.
@@ -461,7 +476,7 @@ KD_NOW=''
 KD_CHECK_GIVEN=0; KD_CHECK=''
 KD_RESOLVE_GIVEN=0; KD_RESOLVE=''
 KD_CARRY_GIVEN=0; KD_CARRY=''; KD_KAT=''; KD_XSHA=''; KD_AUTO=0
-KD_APS_GIVEN=0; KD_APS=''
+KD_APS_GIVEN=0; KD_APS=''; KD_ALIAS=''
 KD_DIG_GIVEN=0; KD_DIG=''
 KD_PC_GIVEN=0; KD_PC_CONFIRMED=''; KD_PC_RELEASED=''
 KD_PA_GIVEN=0; KD_PA=''
@@ -512,6 +527,9 @@ while [ $# -gt 0 ]; do
     --apply-probe-sha)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--apply-probe-sha 에 값이 없습니다"
       KD_APS_GIVEN=1; KD_APS="$2"; shift 2 ;;
+    --alias)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--alias 에 대상 별칭이 없습니다"
+      KD_ALIAS="$2"; shift 2 ;;
     --digests)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--digests 에 값이 없습니다"
       KD_DIG_GIVEN=1; KD_DIG="$2"; shift 2 ;;
@@ -557,6 +575,12 @@ while [ $# -gt 0 ]; do
     *) kd_usage "모르는 인자: '$1'" ;;
   esac
 done
+
+# `--alias` goes with `--apply-probe-sha` only. Checked before every mode, so no
+# other mode's check has to name it.
+if [ -n "$KD_ALIAS" ] && [ "$KD_APS_GIVEN" = "0" ]; then
+  kd_usage "--alias 는 --apply-probe-sha 와 함께만 씁니다"
+fi
 
 # `--deadline-notice` takes its own three arguments and `--now`, and nothing
 # else; its three arguments go with it only. Checked before every other mode, so
@@ -823,7 +847,7 @@ if [ "$KD_APS_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA" ] \
     && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
-    || kd_usage "--apply-probe-sha 는 다른 인자와 함께 쓰지 않습니다"
+    || kd_usage "--apply-probe-sha 는 --alias 말고 다른 인자와 함께 쓰지 않습니다"
 fi
 if [ "$KD_DIG_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
@@ -1084,7 +1108,9 @@ KD_RUNNERS=$(awk -F'"' '/^runners="/ { print $2; exit }' "$KD_DIR/rules/사전-�
 # from a private copy so the hash and the check measure the same bytes.
 # ---------------------------------------------------------------------------
 if [ "$KD_APS_GIVEN" = "1" ]; then
-  for kd_f in manifest_field apply_unquote apply_probe_sha apply_code_row_check; do
+  for kd_f in target_aliases manifest_row_fields manifest_apply_code_rows apply_manifest_form \
+              apply_manifest_value apply_deploy_aliases apply_rows_of apply_unquote apply_probe_sha \
+              apply_code_row_check; do
     command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
   done
   [ -r "$KD_APS" ] && [ ! -d "$KD_APS" ] || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_APS"
@@ -1092,10 +1118,35 @@ if [ "$KD_APS_GIVEN" = "1" ]; then
   trap 'rm -f "$KD_COPY"' EXIT
   cat -- "$KD_APS" > "$KD_COPY" 2>/dev/null || kd_refuse "매니페스트 초안을 개인 사본으로 옮기지 못했습니다"
   MANIFEST="$KD_COPY"
-  printf '프로브\t%s\n' "$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")"
-  if [ -z "$(manifest_apply_code_rows)" ]; then
+  if [ -n "$KD_ALIAS" ]; then
+    target_aliases | grep -qxF -- "$KD_ALIAS" \
+      || kd_refuse "--alias 가 초안 ## 대상 의 별칭이 아닙니다: $KD_ALIAS"
+  fi
+  # The alias whose code row is judged. A row that names no target belongs to no
+  # alias, so in the per-target form it is judged first, as the empty alias the
+  # manifest check refuses.
+  kd_aps_al="$KD_ALIAS"
+  case "$(apply_manifest_form)" in
+    한줄) kd_aps_al='' ;;
+    대상별)
+      if [ -z "$KD_ALIAS" ]; then
+        kd_aps_d=$(apply_deploy_aliases | paste -sd, - | sed 's/,/, /g')
+        kd_refuse "적용 프로브가 대상별입니다 — --alias <별칭> 으로 대상을 지정하십시오 (절단점이 배포인 대상: ${kd_aps_d:-없음})"
+      fi
+      apply_manifest_value "$KD_ALIAS" '적용 프로브' >/dev/null \
+        || kd_refuse "초안에 적용 프로브@$KD_ALIAS 값이 없습니다: $KD_APS"
+      while IFS= read -r kd_r; do
+        [ -z "$kd_r" ] || [ -n "$(manifest_row_fields "$kd_r" '대상' 1)" ] || kd_aps_al=''
+      done <<EOF
+$(manifest_apply_code_rows)
+EOF
+      ;;
+    *) kd_refuse "초안의 적용 지점과 적용 프로브 가운데 한 줄만 $APPLY_PER_TARGET 입니다: $KD_APS" ;;
+  esac
+  printf '프로브\t%s\n' "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$KD_ALIAS" '적용 프로브')")")"
+  if kd_rows=$(apply_rows_of manifest_apply_code_rows "$kd_aps_al") && [ -z "$kd_rows" ]; then
     printf '행\t없음\n'
-  elif kd_err=$( (apply_code_row_check) 2>&1 >/dev/null ); then
+  elif kd_err=$( (apply_code_row_check "$kd_aps_al") 2>&1 >/dev/null ); then
     printf '행\t맞음\n'
   else
     printf '행\t거부\t%s\n' "$(printf '%s' "${kd_err#*\[run\]\[stop\] }" | LC_ALL=C tr '\001-\037\177' ' ')"
@@ -1142,7 +1193,7 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$KD_AC_GIVEN" = "1" ]; then
   for kd_f in manifest_field manifest_targets manifest_row_fields apply_unquote apply_probe_sha \
-              apply_probe_codes apply_verify_scripts_stage apply_check apply_check_value \
+              apply_manifest_form apply_manifest_value apply_probe_codes apply_verify_scripts_stage apply_check apply_check_value \
               apply_timed_run apply_failure_class; do
     command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
   done
@@ -1195,10 +1246,13 @@ EOF
   else
     kd_refuse "대상 $kd_ac_al 에 refs/remotes/origin/$kd_ac_base 도 refs/heads/$kd_ac_base 도 없습니다"
   fi
-  kd_ac_cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
-  kd_ac_probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점이 없습니다: $KD_AC"
-  [ -n "$kd_ac_probe" ] || kd_refuse "매니페스트 초안에 적용 프로브가 없습니다: $KD_AC"
+  # In the per-target form the two values are the target's own lines.
+  kd_ac_at=''
+  [ "$(apply_manifest_form)" = "한줄" ] || kd_ac_at="@$kd_ac_al"
+  kd_ac_cmd=$(apply_unquote "$(apply_manifest_value "$kd_ac_al" '적용 지점')")
+  kd_ac_probe=$(apply_unquote "$(apply_manifest_value "$kd_ac_al" '적용 프로브')")
+  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점${kd_ac_at}이 없습니다: $KD_AC"
+  [ -n "$kd_ac_probe" ] || kd_refuse "매니페스트 초안에 적용 프로브${kd_ac_at}가 없습니다: $KD_AC"
   KD_AC_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check-tree.XXXXXX" 2>/dev/null) \
     || { KD_AC_TREE=''; kd_refuse "임시 워크트리 자리를 만들지 못했습니다"; }
   ( cd "$kd_ac_main" && git worktree add --detach "$KD_AC_TREE" "$kd_ac_ref" ) >/dev/null 2>&1 \
@@ -1227,7 +1281,7 @@ EOF
   if [ -z "$kd_ac_pty" ]; then
     # A mapping row whose probe hash is not the present probe defines no code:
     # the night refuses before its pre-probe on the same row.
-    if kd_ac_codes=$(apply_probe_codes "$kd_ac_probe"); then
+    if kd_ac_codes=$(apply_probe_codes "$kd_ac_probe" "$kd_ac_al"); then
       kd_ac_nu=${kd_ac_codes%% *}; kd_ac_ne=${kd_ac_codes#* }
       if [ "$kd_ac_pc" = "$kd_ac_nu" ] || { [ "$kd_ac_ne" != "-" ] && [ "$kd_ac_pc" = "$kd_ac_ne" ]; }; then
         kd_ac_pv='맞음'
@@ -1292,7 +1346,7 @@ kd_wide_instant() {
   deadline_instant "$s"
 }
 if [ "$KD_CARRY_GIVEN" = "1" ]; then
-  for kd_f in deadline_instant manifest_field target_field target_aliases manifest_preauth_rows manifest_autoadopt_rows_anywhere manifest_design_roster_rows_anywhere manifest_rekick_rows manifest_plugin_allow_rows manifest_failover_allow_rows apply_code_row_reask apply_probe_run_bound; do
+  for kd_f in deadline_instant manifest_field target_field target_aliases manifest_preauth_rows manifest_autoadopt_rows_anywhere manifest_design_roster_rows_anywhere manifest_rekick_rows manifest_plugin_allow_rows manifest_failover_allow_rows apply_code_row_reask apply_probe_run_bound apply_manifest_form apply_manifest_value apply_rows_of apply_is_deploy_alias; do
     command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
   done
   KD_KAT_E=$(kd_wide_instant "$KD_KAT")
@@ -2414,8 +2468,9 @@ if [ "$KD_CARRY_GIVEN" = "1" ]; then
     kd_out_apply "$ci"
     [ -n "$auth" ] && kd_out_auth "$ci" "$pv"
     # The apply keys sit in each repository's section of the file and in one
-    # run-wide field or row of the manifest, so any section's value compares.
-    case "$k" in apply-probe|apply-probe-codes|apply-actor) xs=any ;; esac
+    # run-wide field or row of the manifest, so any section's value compares. A
+    # value of one target compares with that target's section.
+    case "$sc:$k" in run:apply-probe|run:apply-probe-codes|run:apply-actor) xs=any ;; esac
     if xi=$(kd_file_ok "$xs" "$k"); then
       [ "${E_NORM[xi]}" = "${E_NORM[ci]}" ] || kd_out_diff "$sc" "$k" "${E_NORM[ci]}" "${E_NORM[xi]}" "${E_SRC[xi]}"
     fi
@@ -2675,12 +2730,11 @@ EOF
   # are `다시 물음` and the re-kickoff asks 5c for a new probe and mapping
   # together. The file's mapping value is not offered as a `빈칸` row either —
   # it was chosen for the old probe.
-  kd_rb=$(apply_probe_run_bound) || kd_rb=''
-  if [ -n "$kd_rb" ]; then
-    kd_out_not run apply-probe '다시 물음' "이전 매니페스트의 적용 프로브가 런 id ${kd_rb} 를 담고 있어 이어받지 않습니다 — 그 런에만 맞는 프로브이므로, 5c 로 새 프로브와 대응을 함께 다시 물어야 합니다"
-  else
-    kd_carry_scalar run apply-probe "$(manifest_field '요소' '적용 프로브')"
-  fi
+  #
+  # kd_carry_apply <scope> [<alias>] — both keys' rows for one probe: the run's
+  # in the one-line form, one target's in the per-target form, where each alias
+  # is judged on its own probe and the text names the two keys to pass.
+  #
   # The mapping is a `## 인가` row, not a field, and is offered as the
   # `<불필요>/<필요>` the file spells it in. The row itself is carried byte for
   # byte by the re-kickoff renderer; this is the value the kickoff asks with.
@@ -2692,28 +2746,66 @@ EOF
   # value is the `빈칸` row offered as the proposal, and with no file value the
   # key is named `다시 물음` — the re-kickoff asks 5c on that row, and a seat
   # re-kickoff, which asks nothing, opens no successor run on it.
-  kd_ac=$(manifest_apply_code_rows | head -1)
-  if [ -n "$kd_rb" ]; then
-    kd_out_not run apply-probe-codes '다시 물음' "이전 매니페스트의 적용 프로브가 런 id ${kd_rb} 를 담고 있어 대응도 이어받지 않습니다 — 5c 로 새 프로브와 함께 대응을 다시 물어야 합니다"
-  elif apply_code_row_reask; then
-    if kd_xi=$(kd_file_ok any apply-probe-codes); then
-      kd_v="${E_NORM[kd_xi]}"
-      printf '빈칸\t런\tapply-probe-codes\t%s\t%s\t0\t%s\n' "$(kd_cell "$kd_v")" "${E_SRC[kd_xi]}" \
-        "$(kd_cell "이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 확인하면 대응(불필요=${kd_v%%/*}·필요=${kd_v#*/})을 지금 적용 프로브 바이트에 묶은 새 행으로 씁니다. 확인하지 않으면 행이 없어 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다")"
-    else
-      kd_out_not run apply-probe-codes '다시 물음' '이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않으므로, 5c 로 대응을 다시 물어야 합니다'
+  kd_carry_apply() {
+    local sc="$1" al="${2:-}" rb ac xi v xs="$1" who='' how='' howc=''
+    [ "$sc" != "run" ] || xs=any
+    if [ -n "$al" ]; then
+      who="대상 $al: "
+      how=" (--set $al:apply-probe=… 와 --set $al:apply-probe-codes=…)"
+      howc=" (--set $al:apply-probe-codes=…)"
     fi
-  elif [ -n "$kd_ac" ]; then
-    kd_carry_scalar run apply-probe-codes "$(manifest_row_fields "$kd_ac" '불필요' 1 | head -1)/$(manifest_row_fields "$kd_ac" '필요' 1 | head -1)"
+    rb=$(apply_probe_run_bound "$al") || rb=''
+    if [ -n "$rb" ]; then
+      kd_out_not "$sc" apply-probe '다시 물음' "${who}이전 매니페스트의 적용 프로브가 런 id ${rb} 를 담고 있어 이어받지 않습니다 — 그 런에만 맞는 프로브이므로, 5c 로 새 프로브와 대응을 함께 다시 물어야 합니다$how"
+    else
+      kd_carry_scalar "$sc" apply-probe "$(apply_manifest_value "$al" '적용 프로브')"
+    fi
+    ac=$(apply_rows_of manifest_apply_code_rows "$al" | head -1)
+    if [ -n "$rb" ]; then
+      kd_out_not "$sc" apply-probe-codes '다시 물음' "${who}이전 매니페스트의 적용 프로브가 런 id ${rb} 를 담고 있어 대응도 이어받지 않습니다 — 5c 로 새 프로브와 함께 대응을 다시 물어야 합니다$how"
+    elif apply_code_row_reask "$al"; then
+      if xi=$(kd_file_ok "$xs" apply-probe-codes); then
+        v="${E_NORM[xi]}"
+        printf '빈칸\t%s\tapply-probe-codes\t%s\t%s\t0\t%s\n' "$(kd_cell "$(kd_label "$sc")")" "$(kd_cell "$v")" "${E_SRC[xi]}" \
+          "$(kd_cell "${who}이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 확인하면 대응(불필요=${v%%/*}·필요=${v#*/})을 지금 적용 프로브 바이트에 묶은 새 행으로 씁니다. 확인하지 않으면 행이 없어 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다")"
+      else
+        kd_out_not "$sc" apply-probe-codes '다시 물음' "${who}이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않으므로, 5c 로 대응을 다시 물어야 합니다$howc"
+      fi
+    elif [ -n "$ac" ]; then
+      kd_carry_scalar "$sc" apply-probe-codes "$(manifest_row_fields "$ac" '불필요' 1 | head -1)/$(manifest_row_fields "$ac" '필요' 1 | head -1)"
+    else
+      kd_out_not "$sc" apply-probe-codes '행 없음' "${who}이전 매니페스트에 적용 프로브 코드 행이 없습니다 — 파이프라인이 실행하는 적용 프로브가 없어 대응을 묻지 않습니다. 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다"
+    fi
+  }
+  kd_form=$(apply_manifest_form)
+  if [ "$kd_form" = "한줄" ]; then
+    kd_carry_apply run
   else
-    kd_out_not run apply-probe-codes '행 없음' '이전 매니페스트에 적용 프로브 코드 행이 없습니다 — 파이프라인이 실행하는 적용 프로브가 없어 대응을 묻지 않습니다. 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다'
+    kd_t=0
+    while [ "$kd_t" -lt "$KD_NT" ]; do
+      kd_al="${KD_TALIAS[kd_t]}"
+      if apply_is_deploy_alias "$kd_al" || apply_manifest_value "$kd_al" '적용 프로브' >/dev/null; then
+        kd_carry_apply "$kd_t" "$kd_al"
+      fi
+      kd_t=$((kd_t + 1))
+    done
   fi
   kd_carry_scalar run apply-actor "$(manifest_field '요소' '적용 주체')" auth
   # THE APPLY CHECK ROW IS NEVER CARRIED. Its evidence was measured on the
   # previous run's base commit; carried, it would vouch for a tree it never
   # saw. Not a key of the key table — the defaults file holds no value for it —
   # it is named here so the re-kickoff runs 5c's check again.
-  kd_out_not run apply-check '다시 물음' '적용 점검 행은 이전 런의 기준 커밋에서 잰 증거라 이어받지 않습니다 — 적용 주체가 파이프라인이면 5c 로 새 베이스에서 --apply-check 를 다시 돌려 그 행 줄을 확인 값(--set 런:apply-check)으로 넘겨야 합니다'
+  if [ "$kd_form" = "한줄" ]; then
+    kd_out_not run apply-check '다시 물음' '적용 점검 행은 이전 런의 기준 커밋에서 잰 증거라 이어받지 않습니다 — 적용 주체가 파이프라인이면 5c 로 새 베이스에서 --apply-check 를 다시 돌려 그 행 줄을 확인 값(--set 런:apply-check)으로 넘겨야 합니다'
+  else
+    kd_t=0
+    while [ "$kd_t" -lt "$KD_NT" ]; do
+      kd_al="${KD_TALIAS[kd_t]}"
+      ! apply_is_deploy_alias "$kd_al" \
+        || kd_out_not "$kd_t" apply-check '다시 물음' "대상 $kd_al: 적용 점검 행은 이전 런의 기준 커밋에서 잰 증거라 이어받지 않습니다 — 5c 로 이 대상의 메인 워크트리에서 --apply-check 를 다시 돌려 그 행 줄을 확인 값(--set 런:apply-check)으로 넘겨야 합니다. 대상마다 한 번씩 되풀이합니다"
+      kd_t=$((kd_t + 1))
+    done
+  fi
 
   # The deadline: the previous interval, started again from this kickoff.
   kd_pd=$(manifest_field '인가' '벽시계 마감')

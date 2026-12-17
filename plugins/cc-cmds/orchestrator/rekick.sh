@@ -225,6 +225,17 @@
 # 필요합니다」, so a seat's link stops there and opens no successor run.
 # `graph`'s judgment copy keeps the source row.
 #
+# A SOURCE WITH ONE APPLY PER TARGET — its `**적용 지점**` and `**적용 프로브**`
+# are both `(대상별)` — is judged alias by alias, over every target that deploys
+# or has a probe line. Its `**적용 지점@<별칭>**` and `**적용 프로브@<별칭>**`
+# lines carry byte for byte. `apply-probe` and `apply-probe-codes` then take
+# the target as their scope (`--set <별칭>:apply-probe=…`) and not `런`; in the
+# one-line form it is the other way round. The answers are recorded per alias
+# as `5c 프로브 <별칭>` and `5c 대응 <별칭>`. `--set 런:apply-check=<행>` is
+# given once per deploying target, recorded as `5c 점검 <별칭>`; the row names
+# its own `대상`, and two rows of one target are refused. A draft in which a
+# deploying target has no row of its own is refused with that target named.
+#
 # `--blank-rows` is the `--carry` output 5o showed, saved byte for byte. It is
 # required with `--set` in `verify-subset`: each entry must equal one of its
 # `빈칸` rows in scope, key and value, so a value moved to another target or
@@ -540,6 +551,8 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             manifest_design_roster_rows_anywhere manifest_clause_rows_raw manifest_base_design_rows \
             manifest_design_scope manifest_split_run manifest_design_delivery manifest_source_ticket_rows \
             manifest_apply_code_rows manifest_apply_check_rows apply_probe_sha apply_unquote \
+            apply_manifest_form apply_manifest_value apply_alias_lines apply_rows_of apply_check_row \
+            apply_deploy_aliases apply_is_deploy_alias apply_code_value_ok apply_code_row_reask apply_probe_run_bound \
             target_field target_aliases canonical_targets binding_set_bytes \
             doc_size_verdict doc_size_threshold \
             check_manifest clause_disposition_check clause_postrun_text_basis \
@@ -3558,6 +3571,56 @@ EOF
   return 0
 }
 
+# rk_apply_scopes — the scopes the apply probe and its mapping are judged over
+# in the current MANIFEST, one per line: `런` in the one-line form, and in the
+# per-target form the alias of every target that deploys or has a probe line.
+rk_apply_scopes() {
+  local al
+  if [ "$(apply_manifest_form)" = "한줄" ]; then printf '런\n'; return 0; fi
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    if apply_is_deploy_alias "$al" || apply_manifest_value "$al" '적용 프로브' >/dev/null; then printf '%s\n' "$al"; fi
+  done <<EOF
+$(target_aliases)
+EOF
+}
+
+# rk_scope_alias <scope> — the alias an apply reader takes for a scope: none
+# for `런`.
+rk_scope_alias() { [ "$1" = "런" ] || printf '%s' "$1"; }
+
+# rk_set_of <sets.tsv> <scope> <key> — the value a `--set` entry gives there,
+# one line per entry, or nothing.
+rk_set_of() {
+  [ -r "$1" ] || return 0
+  RSO_S="$2" RSO_K="$3" awk -F '\t' '$1 == ENVIRON["RSO_S"] && $5 == ENVIRON["RSO_K"] { print $4 }' "$1"
+}
+
+# rk_check_need <draft> <sets.tsv> — status 0 when the draft's pipeline apply
+# still lacks a row of the check 5c ran again, printing in the per-target form
+# which deploying targets lack one. Status 1 when nothing is lacking.
+rk_check_need() {
+  local MANIFEST="$1" al rows row have="" miss="" deploys
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 1
+  rows=$(rk_set_of "$2" 런 apply-check)
+  if [ "$(apply_manifest_form)" != "대상별" ]; then [ -z "$rows" ]; return; fi
+  deploys=$(apply_deploy_aliases) || { printf ' — 설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다'; return 0; }
+  have=$(while IFS= read -r row; do
+    [ -z "$row" ] || printf '%s\n' "$(manifest_row_fields "$row" '대상' 1)"
+  done <<EOF
+$rows
+EOF
+)
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    printf '%s\n' "$have" | grep -qxF -- "$al" || miss="${miss:+$miss, }$al"
+  done <<EOF
+$deploys
+EOF
+  if [ -n "$miss" ]; then printf ' — 행이 없는 대상: %s' "$miss"; return 0; fi
+  [ -z "$rows" ]
+}
+
 # ---------------------------------------------------------------------------
 # The draft. rk_render <out> <new id> <kickoff at> <deadline> <confirmation>
 # <approval> <previous manifest sha256> <previous grant sha256> — reads the
@@ -3618,36 +3681,53 @@ EOF
   fi
   # A mapping row that cannot be carried is dropped, and a confirmed mapping is
   # written as a new row bound to the probe the draft will carry: the confirmed
-  # `apply-probe` when one is set, the previous value otherwise.
-  local acdrop="" acrow="" acv acprobe bindsha="$RK_BIND" probebt=""
+  # `apply-probe` when one is set, the previous value otherwise. In the
+  # per-target form each alias is judged on its own, so one target's dropped
+  # row leaves the others' rows where they are: `acdrop` is then the list of
+  # those aliases.
+  local acdrop="" acrow="" acv acprobe bindsha="$RK_BIND" probebt="" acform acsc acal
   if [ -z "$bindsha" ] && rk_upper_lineage_holds; then bindsha=$RK_UL_NOW; fi
-  apply_probe_run_bound >/dev/null && probebt=1
-  if apply_code_row_reask; then
-    acdrop=1
-    acv=$(awk -F '\t' '$5 == "apply-probe-codes" { print $4 }' "$RK_TMP/sets.tsv")
-    if [ -n "$acv" ]; then
-      acprobe=$(awk -F '\t' '$2 == "요소" && $3 == "적용 프로브" { print $4 }' "$RK_TMP/sets.tsv")
-      [ -n "$acprobe" ] || acprobe=$(manifest_field '요소' '적용 프로브')
-      acrow="- \`적용 프로브 코드\` | 불필요=${acv%%/*} | 필요=${acv#*/} | 프로브 sha256=$(apply_probe_sha "$(apply_unquote "$acprobe")")"
-    fi
-  fi
+  acform=$(apply_manifest_form)
+  while IFS= read -r acsc; do
+    [ -n "$acsc" ] || continue
+    acal=$(rk_scope_alias "$acsc")
+    if [ "$acform" = "한줄" ] && apply_probe_run_bound >/dev/null; then probebt=1; fi
+    apply_code_row_reask "$acal" || continue
+    if [ "$acform" = "한줄" ]; then acdrop=1; else acdrop="${acdrop:+$acdrop
+}$acal"; fi
+    acv=$(rk_set_of "$RK_TMP/sets.tsv" "$acsc" apply-probe-codes)
+    [ -n "$acv" ] || continue
+    acprobe=$(rk_set_of "$RK_TMP/sets.tsv" "$acsc" apply-probe)
+    [ -n "$acprobe" ] || acprobe=$(apply_manifest_value "$acal" '적용 프로브')
+    acrow="${acrow:+$acrow
+}- \`적용 프로브 코드\` | ${acal:+대상=$acal | }불필요=${acv%%/*} | 필요=${acv#*/} | 프로브 sha256=$(apply_probe_sha "$(apply_unquote "$acprobe")")"
+  done <<EOF
+$(rk_apply_scopes)
+EOF
   # THE APPLY CHECK ROW IS NOT CARRIED: its evidence was measured on the
   # previous run's base commit. The draft carries the row 5c's check gave on
   # the new base (`--set 런:apply-check`), or none. The graph's judgment copy
   # is not a new run's draft, so it keeps the source row; a source with none
   # and a pipeline-run apply gets a stand-in row the manifest check accepts —
   # the check reads only the row's form, and a missing row alone is no change
-  # of the graph.
-  local ackrow="" ackkeep=""
-  ackrow=$(awk -F '\t' '$5 == "apply-check" { print $4 }' "$RK_TMP/sets.tsv")
+  # of the graph. The stand-in is one row of the first target in the one-line
+  # form, and one row per deploying target in the per-target form.
+  local ackrow="" ackkeep="" ackal
+  ackrow=$(rk_set_of "$RK_TMP/sets.tsv" 런 apply-check)
   if [ "${RK_GRAPH_JUDGE:-}" = "1" ]; then
     ackkeep=1; ackrow=""
     if [ -z "$(manifest_apply_check_rows)" ] && [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
-      ackrow="- \`적용 점검\` | 결과=통과 | 명령 sha256=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 지점')")") | 프로브 sha256=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")") | 진입 sha256=0000000000000000000000000000000000000000000000000000000000000000 | 대상=$(target_aliases | head -n 1) | 기준 커밋=0000000000000000000000000000000000000000 | 미룸=0"
+      while IFS= read -r ackal; do
+        [ -n "$ackal" ] || continue
+        ackrow="${ackrow:+$ackrow
+}- \`적용 점검\` | 결과=통과 | 명령 sha256=$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$ackal" '적용 지점')")") | 프로브 sha256=$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$ackal" '적용 프로브')")") | 진입 sha256=0000000000000000000000000000000000000000000000000000000000000000 | 대상=$ackal | 기준 커밋=0000000000000000000000000000000000000000 | 미룸=0"
+      done <<EOF
+$(if [ "$acform" = "한줄" ]; then target_aliases | head -n 1; else apply_deploy_aliases; fi)
+EOF
     fi
   fi
   R_ACKROW="$ackrow" R_ACKKEEP="$ackkeep" \
-  R_ACDROP="$acdrop" R_ACROW="$acrow" R_PROBEBT="$probebt" \
+  R_ACFORM="$acform" R_ACDROP="$acdrop" R_ACROW="$acrow" R_PROBEBT="$probebt" \
   R_SETS="$RK_TMP/sets.tsv" R_NEWID="$newid" R_KAT="$kat" R_DL="$dl" R_CONFIRM="$confirm" R_APPROVAL="$approval" \
   R_MAXCUT="$maxcut" R_VISUAL="$RK_VISUAL" R_DOUT="$G_DESIGN_OUT" R_IVKEEP="$G_IV_KEEP" R_DOCSHA="$G_DOC_SHA" \
   R_PLANF="$planf" R_PROV="$prov" R_TFILE="$( [ -n "$RK_TARGETS" ] && printf '%s' "$RK_TMP/targets.rows")" \
@@ -3658,13 +3738,24 @@ EOF
   R_CLSFX="$RK_TMP/clause.sfx" \
   awk '
     function field(line,   p) { p = index(line, "**: "); return substr(line, 3, p - 3) }
+    # The probe of one target is written in one pair of backticks.
+    function setval(f, v) { return (index(f, "적용 프로브@") == 1) ? "`" v "`" : v }
+    # Whether a mapping row is one 5c answers again: every row in the one-line
+    # form, the rows of the listed aliases in the per-target form.
+    function code_dropped(line,   n, c, i, v) {
+      if (ENVIRON["R_ACFORM"] == "한줄") return ENVIRON["R_ACDROP"] == "1"
+      n = split(line, c, /[ \t]*\|[ \t]*/); v = ""
+      for (i = 2; i <= n; i++) if (index(c[i], "대상=") == 1) { v = substr(c[i], length("대상=") + 1); break }
+      sub(/[ \t]+$/, "", v)
+      return (v in acdrop)
+    }
     # What a section must still carry is written when it closes, before the
     # blank lines that separate it from the next one.
     function close_sec(   key, a) {
       # A confirmed blank whose line the previous manifest did not carry at all.
       for (key in rset) {
         split(key, a, SUBSEP)
-        if (("## " a[1]) == sec && !(key in rdone)) { print "**" a[2] "**: " rset[key]; rdone[key] = 1 }
+        if (("## " a[1]) == sec && !(key in rdone)) { print "**" a[2] "**: " setval(a[2], rset[key]); rdone[key] = 1 }
       }
       if (sec == "## 인가") {
         if (!rows_done && rfile != "") { while ((getline l < rfile) > 0) print l; close(rfile); rows_done = 1 }
@@ -3714,6 +3805,7 @@ EOF
       close(ENVIRON["R_SETS"])
       while ((getline l < ENVIRON["R_CLSFX"]) > 0) { p = index(l, "\t"); if (p) clsfx[substr(l, 1, p - 1)] = substr(l, p + 1) }
       close(ENVIRON["R_CLSFX"])
+      n = split(ENVIRON["R_ACDROP"], s, "\n"); for (i = 1; i <= n; i++) if (s[i] != "") acdrop[s[i]] = 1
     }
     NR == 1 { print "# 파이프라인 런 매니페스트 — " newid; next }
     hdr {
@@ -3760,7 +3852,7 @@ EOF
     /^- `급한 런`/ { print; next }
     # A mapping row the pipeline cannot run on is not carried; 5c answers it
     # again and the confirmed row is written when the section closes.
-    /^- `적용 프로브 코드`/ { if (ENVIRON["R_ACDROP"] == "1") next; print; next }
+    /^- `적용 프로브 코드`/ { if (code_dropped($0)) next; print; next }
     # The apply check row is never carried; the judgment copy keeps it.
     /^- `적용 점검`/ { if (ENVIRON["R_ACKKEEP"] == "1") print; next }
     # The interview row stays, its path moved to the new run, while the
@@ -3809,7 +3901,7 @@ EOF
       if (sec == "## 요소" && f == "적용 프로브" && ENVIRON["R_PROBEBT"] == "1" && (("요소", f) in rset)) {
         print "**" f "**: `" rset["요소", f] "`"; rdone["요소", f] = 1; next
       }
-      if ((substr(sec, 4), f) in rset) { print "**" f "**: " rset[substr(sec, 4), f]; rdone[substr(sec, 4), f] = 1; next }
+      if ((substr(sec, 4), f) in rset) { print "**" f "**: " setval(f, rset[substr(sec, 4), f]); rdone[substr(sec, 4), f] = 1; next }
       print; next
     }
     { print }
@@ -3973,14 +4065,17 @@ $(MANIFEST="$1" manifest_clause_rows_raw)
 EOF
 }
 
-# rk_set_field <key> — where a `--set` key lands: `<section><TAB><field>`.
+# rk_set_field <key> [<alias>] — where a `--set` key lands:
+# `<section><TAB><field>`. The alias is given for the apply keys of the
+# per-target form alone, whose probe sits in that target's own line.
 rk_set_field() {
   case "$1" in
     ladder-rungs)     printf '인가\t사다리 가용 단 수' ;;
     stagnation-bound) printf '인가\t무진전 상한' ;;
     cost-ceiling)     printf '인가\t비용 천장' ;;
     decision-confirm) printf '인가\t결정 수거 확정' ;;
-    apply-probe)      printf '요소\t적용 프로브' ;;
+    apply-probe)      printf '요소\t적용 프로브%s' "${2:+@$2}" ;;
+    apply-probe-codes) printf '인가 행\t적용 프로브 코드' ;;
     apply-actor)      printf '요소\t적용 주체' ;;
     cutpoint)         printf '대상\t절단점' ;;
     review-ceiling)   printf '대상\t리뷰 정책 상한' ;;
@@ -4008,6 +4103,17 @@ rk_target_of() {
   printf '%s' "$hit"
 }
 
+# rk_set_target <label> — the alias a `--set` scope names, or the refusal text
+# and status 1.
+rk_set_target() {
+  local hit
+  hit=$(rk_target_of "$1"); case $? in
+    0) printf '%s' "$hit" ;;
+    2) printf '%s' "--set 의 대상 $1 를 원격 슬러그로 선언한 대상이 여럿입니다"; return 1 ;;
+    *) printf '%s' "--set 의 대상 $1 가 원천 매니페스트에 없습니다"; return 1 ;;
+  esac
+}
+
 # rk_sets_resolve <out> — reads RK_SETS against the current MANIFEST (the
 # previous run's copy) and writes
 # `<범위><TAB><섹션><TAB><필드><TAB><값><TAB><키><TAB><적힌 범위>` per entry —
@@ -4016,10 +4122,12 @@ rk_target_of() {
 # confirmation line repeats. Prints the first refusal and returns 1 when an
 # entry names an unknown key, a scope that does not fit it, a target the previous manifest
 # does not hold, a value the previous manifest already has, a value a target
-# row cannot carry, or the same place twice.
+# row cannot carry, or the same place twice. `런:apply-check` alone may repeat
+# in the per-target form, once per `대상` its rows name.
 rk_sets_resolve() {
-  local out="$1" e sc rest k v loc sec f pv hit rsc
+  local out="$1" e sc rest k v loc sec f pv hit rsc form al row
   : > "$out"
+  form=$(apply_manifest_form)
   while IFS= read -r e; do
     [ -n "$e" ] || continue
     sc=${e%%:*}; rest=${e#*:}; k=${rest%%=*}; v=${rest#*=}; rsc=$sc
@@ -4034,34 +4142,55 @@ rk_sets_resolve() {
         '- `적용 점검` | '*) ;;
         *) printf '%s' "--set 런:$k 의 값은 --apply-check 가 낸 행 줄(- \`적용 점검\` | …) 그대로입니다: $v"; return 1 ;;
       esac
-      awk -F '\t' -v k="$k" '$5 == k { d = 1 } END { exit !d }' "$out" \
-        && { printf '%s' "--set 런:$k 가 두 번 주어졌습니다"; return 1; }
+      if [ "$form" = "한줄" ]; then
+        [ -z "$(rk_set_of "$out" 런 "$k")" ] \
+          || { printf '%s' "--set 런:$k 가 두 번 주어졌습니다"; return 1; }
+      else
+        al=$(manifest_row_fields "$v" '대상' 1)
+        [ -n "$al" ] || { printf '%s' "--set 런:$k 의 행에 대상이 없습니다 — 원천의 적용 지점과 적용 프로브가 대상별이라 행마다 대상=<별칭> 이 있어야 합니다: $v"; return 1; }
+        while IFS= read -r row; do
+          [ -n "$row" ] && [ "$(manifest_row_fields "$row" '대상' 1)" = "$al" ] \
+            && { printf '%s' "--set 런:$k 가 대상 $al 로 두 번 주어졌습니다"; return 1; }
+        done <<RKROWS
+$(rk_set_of "$out" 런 "$k")
+RKROWS
+      fi
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sc" '인가 행' '적용 점검' "$v" "$k" "$rsc" >> "$out"
       continue
     fi
+    # The probe and its mapping: one per run in the one-line form, one per
+    # target in the per-target form, and the scope has to say which.
+    al=""
+    case "$k" in apply-probe|apply-probe-codes)
+      if [ "$form" = "한줄" ]; then
+        [ "$sc" = "런" ] || { printf '%s' "--set $k 의 범위는 런입니다"; return 1; }
+      else
+        [ "$sc" != "런" ] || { printf '%s' "--set $k 의 범위는 대상 별칭입니다 — 원천의 적용 지점과 적용 프로브가 대상별입니다"; return 1; }
+        hit=$(rk_set_target "$sc") || { printf '%s' "$hit"; return 1; }
+        sc=$hit; al=$hit
+      fi ;;
+    esac
+    loc=$(rk_set_field "$k" "$al") || { printf '%s' "--set 의 키를 모릅니다: $k"; return 1; }
+    sec=${loc%%"$TAB"*}; f=${loc#*"$TAB"}
     if [ "$k" = "apply-probe-codes" ]; then
-      [ "$sc" = "런" ] || { printf '%s' "--set $k 의 범위는 런입니다"; return 1; }
       apply_code_value_ok "${v%%/*}" && apply_code_value_ok "${v#*/}" && [ "${v%%/*}" != "${v#*/}" ] \
         && [ "${v%%/*}/${v#*/}" = "$v" ] \
-        || { printf '%s' "--set 런:$k 의 값은 <불필요>/<필요> 이고, 두 값은 0–125 의 서로 다른 정수이며 1·2 가 아닙니다: $v"; return 1; }
-      apply_code_row_reask \
-        || { printf '%s' "--set 런:$k — 원천 매니페스트의 적용 프로브 코드 행을 그대로 이어받으므로 빈칸이 아닙니다"; return 1; }
-      awk -F '\t' -v k="$k" '$5 == k { d = 1 } END { exit !d }' "$out" \
-        && { printf '%s' "--set 런:$k 가 두 번 주어졌습니다"; return 1; }
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sc" '인가 행' '적용 프로브 코드' "$v" "$k" "$rsc" >> "$out"
+        || { printf '%s' "--set $sc:$k 의 값은 <불필요>/<필요> 이고, 두 값은 0–125 의 서로 다른 정수이며 1·2 가 아닙니다: $v"; return 1; }
+      apply_code_row_reask "$al" \
+        || { printf '%s' "--set $sc:$k — 원천 매니페스트의 적용 프로브 코드 행을 그대로 이어받으므로 빈칸이 아닙니다"; return 1; }
+      [ -z "$(rk_set_of "$out" "$sc" "$k")" ] \
+        || { printf '%s' "--set $sc:$k 가 두 번 주어졌습니다"; return 1; }
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sc" "$sec" "$f" "$v" "$k" "$rsc" >> "$out"
       continue
     fi
-    loc=$(rk_set_field "$k") || { printf '%s' "--set 의 키를 모릅니다: $k"; return 1; }
-    sec=${loc%%"$TAB"*}; f=${loc#*"$TAB"}
     if [ "$sec" = "대상" ]; then
       [ "$sc" != "런" ] || { printf '%s' "--set $k 의 범위는 대상 별칭입니다"; return 1; }
-      hit=$(rk_target_of "$sc"); case $? in
-        0) sc=$hit ;;
-        2) printf '%s' "--set 의 대상 $sc 를 원격 슬러그로 선언한 대상이 여럿입니다"; return 1 ;;
-        *) printf '%s' "--set 의 대상 $sc 가 원천 매니페스트에 없습니다"; return 1 ;;
-      esac
+      hit=$(rk_set_target "$sc") || { printf '%s' "$hit"; return 1; }
+      sc=$hit
       case "$v" in *'|'*) printf '%s' "--set $sc:$k 값에 | 가 있습니다"; return 1 ;; esac
       pv=$(target_field "$sc" "$f")
+    elif [ -n "$al" ]; then
+      pv=$(apply_manifest_value "$al" '적용 프로브')
     else
       [ "$sc" = "런" ] || { printf '%s' "--set $k 의 범위는 런입니다"; return 1; }
       pv=$(manifest_field "$sec" "$f")
@@ -4074,10 +4203,13 @@ rk_sets_resolve() {
     # exactly one from each end, so a value that itself starts or ends with a
     # backtick would run as a different probe from the one hashed into the new
     # mapping row: it is refused, and the person gives it without wrapping
-    # backticks, writing a trailing command substitution as `$(…)`.
-    if [ "$k" = "apply-probe" ] && [ -n "$pv" ] && apply_probe_run_bound >/dev/null; then
+    # backticks, writing a trailing command substitution as `$(…)`. The render
+    # writes a target's own probe line the same way whether or not it held a
+    # value.
+    if [ "$k" = "apply-probe" ] \
+       && { [ -n "$al" ] && [ -z "$pv" ] || { [ -n "$pv" ] && apply_probe_run_bound "$al" >/dev/null; }; }; then
       case "$v" in
-        '`'*|*'`') printf '%s' "--set 런:$k — 값이 백틱으로 시작하거나 끝납니다. 감싸는 백틱 없이 주고, 끝의 명령 치환은 \$(…) 로 씁니다: $v"; return 1 ;;
+        '`'*|*'`') printf '%s' "--set $sc:$k — 값이 백틱으로 시작하거나 끝납니다. 감싸는 백틱 없이 주고, 끝의 명령 치환은 \$(…) 로 씁니다: $v"; return 1 ;;
       esac
       pv=''
     fi
@@ -4096,12 +4228,16 @@ EOF
   # A mapping confirmed for a bound probe without the new probe would bind the
   # new row to the old run's probe.
   local rbtok
-  if rbtok=$(apply_probe_run_bound) \
-     && awk -F '\t' '$5 == "apply-probe-codes" { d = 1 } END { exit !d }' "$out" \
-     && ! awk -F '\t' '$5 == "apply-probe" { d = 1 } END { exit !d }' "$out"; then
-    printf '%s' "--set 런:apply-probe-codes — 원천 적용 프로브가 런 id $rbtok 를 담고 있어, 5c 로 다시 물은 새 프로브(--set 런:apply-probe)도 함께 주어야 합니다"
-    return 1
-  fi
+  while IFS= read -r sc; do
+    [ -n "$sc" ] || continue
+    if rbtok=$(apply_probe_run_bound "$(rk_scope_alias "$sc")") \
+       && [ -z "$(rk_set_of "$out" "$sc" apply-probe)" ]; then
+      printf '%s' "--set $sc:apply-probe-codes — 원천 적용 프로브가 런 id $rbtok 를 담고 있어, 5c 로 다시 물은 새 프로브(--set $sc:apply-probe)도 함께 주어야 합니다"
+      return 1
+    fi
+  done <<EOF
+$(awk -F '\t' '$5 == "apply-probe-codes" { print $1 }' "$out")
+EOF
   return 0
 }
 
@@ -4199,9 +4335,9 @@ EOF
     || rk_fail "${RK_RENDER_WHY:-매니페스트 초안을 그리지 못했습니다}"
   # A seat's link asks nothing, so it has no check 5c ran again; it stops here,
   # before the manifest check, so this reason and not a generic one is shown.
-  if [ "$RK_AUTO" = "1" ] && [ "$(MANIFEST="$RK_TMP/draft.md" manifest_field '요소' '적용 주체')" = "파이프라인" ] \
-     && ! awk -F '\t' '$5 == "apply-check" { d = 1 } END { exit !d }' "$RK_TMP/sets.tsv"; then
-    rk_fail "원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
+  local ackneed
+  if [ "$RK_AUTO" = "1" ] && ackneed=$(rk_check_need "$RK_TMP/draft.md" "$RK_TMP/sets.tsv"); then
+    rk_fail "원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다$ackneed"
   fi
   if [ "$RK_AUTO" = "1" ] && [ -n "$G_REMOVED" ]; then
     rk_check_manifest "$RK_TMP/draft.md" \
@@ -4424,41 +4560,78 @@ EOF
     if [ "$k" = "적용 프로브" ] && [ -n "$pbound" ] && vs_set_is 런 "$k" "$(apply_unquote "$dval")"; then continue; fi
     why="${why:+$why; }$k 가 원천과 다릅니다"
   done
+  # Every target's own apply line, in either file, is held to the same rule: a
+  # probe bound to a run, or one the previous run left empty, may differ only
+  # by the probe confirmed for that target, which the draft carries backticked.
+  local lk
+  while IFS= read -r lk; do
+    [ -n "$lk" ] || continue
+    k=${lk%%@*}; al=${lk#*@}
+    pval=$(MANIFEST="$prev" apply_manifest_value "$al" "$k"); dval=$(MANIFEST="$draft" apply_manifest_value "$al" "$k")
+    [ "$pval" = "$dval" ] && continue
+    if [ "$k" = "적용 프로브" ] && vs_set_is "$al" "$lk" "$(apply_unquote "$dval")" \
+       && { [ -z "$pval" ] || MANIFEST="$prev" apply_probe_run_bound "$al" >/dev/null; }; then continue; fi
+    why="${why:+$why; }$lk 가 원천과 다릅니다"
+  done <<EOF
+$( { MANIFEST="$prev" apply_alias_lines; MANIFEST="$draft" apply_alias_lines; } | sort -u)
+EOF
   # The apply mapping row is the previous row, or none — except where the
   # previous row cannot be carried, and then the draft's row is 5c's answer,
   # compared with the confirmed `--set` value. A draft there with no such value
   # is refused: it would freeze with only 불필요=0 defined, and every needed
-  # apply of the new run would stop before its command.
-  local acset dac
-  if MANIFEST="$prev" apply_code_row_reask; then
-    # A probe bound to a run needs the new probe 5c was asked again for, not
-    # only a new mapping: a seat re-kickoff, which asks nothing, stops here and
-    # opens no successor run.
-    if [ -n "$pbound" ] && ! awk -F '\t' '$5 == "apply-probe" { d = 1 } END { exit !d }' "$VS_SETS" 2>/dev/null; then
-      why="${why:+$why; }원천의 적용 프로브가 런 id $pbound 를 담고 있어 5c 로 다시 물은 새 프로브(--set 런:apply-probe)가 필요합니다"
-    fi
-    acset=$(awk -F '\t' '$5 == "apply-probe-codes" { print $4 }' "$VS_SETS" 2>/dev/null)
-    dac=$(MANIFEST="$draft" manifest_apply_code_rows)
-    if [ -n "$acset" ]; then
-      [ -n "$dac" ] && [ "$(manifest_row_fields "$dac" '불필요' 1 | head -1)/$(manifest_row_fields "$dac" '필요' 1 | head -1)" = "$acset" ] \
-        || why="${why:+$why; }적용 프로브 코드 행이 확인한 대응 $acset 과 다릅니다"
+  # apply of the new run would stop before its command. The per-target form is
+  # judged target by target, each text naming its target.
+  local acset dac pac asc aal aat acout acscopes
+  acscopes=$(MANIFEST="$prev" rk_apply_scopes)
+  while IFS= read -r asc; do
+    [ -n "$asc" ] || continue
+    aal=$(rk_scope_alias "$asc"); aat="${aal:+대상 $aal: }"
+    dac=$(MANIFEST="$draft" apply_rows_of manifest_apply_code_rows "$aal")
+    if MANIFEST="$prev" apply_code_row_reask "$aal"; then
+      # A probe bound to a run needs the new probe 5c was asked again for, not
+      # only a new mapping: a seat re-kickoff, which asks nothing, stops here and
+      # opens no successor run.
+      pbound=$(MANIFEST="$prev" apply_probe_run_bound "$aal") || pbound=''
+      if [ -n "$pbound" ] && [ -z "$(rk_set_of "$VS_SETS" "$asc" apply-probe)" ]; then
+        why="${why:+$why; }${aat}원천의 적용 프로브가 런 id $pbound 를 담고 있어 5c 로 다시 물은 새 프로브(--set $asc:apply-probe)가 필요합니다"
+      fi
+      acset=$(rk_set_of "$VS_SETS" "$asc" apply-probe-codes)
+      if [ -n "$acset" ]; then
+        [ -n "$dac" ] && [ "$(manifest_row_fields "$dac" '불필요' 1 | head -1)/$(manifest_row_fields "$dac" '필요' 1 | head -1)" = "$acset" ] \
+          || why="${why:+$why; }${aat}적용 프로브 코드 행이 확인한 대응 $acset 과 다릅니다"
+      else
+        why="${why:+$why; }${aat}원천의 적용 프로브 코드 행을 이어받을 수 없어 5c 로 다시 물은 대응(--set $asc:apply-probe-codes)이 필요합니다"
+      fi
     else
-      why="${why:+$why; }원천의 적용 프로브 코드 행을 이어받을 수 없어 5c 로 다시 물은 대응(--set 런:apply-probe-codes)이 필요합니다"
+      [ "$(MANIFEST="$prev" apply_rows_of manifest_apply_code_rows "$aal")" = "$dac" ] \
+        || why="${why:+$why; }${aat}적용 프로브 코드 행이 원천과 다릅니다"
     fi
-  else
-    [ "$(MANIFEST="$prev" manifest_apply_code_rows)" = "$(MANIFEST="$draft" manifest_apply_code_rows)" ] \
-      || why="${why:+$why; }적용 프로브 코드 행이 원천과 다릅니다"
+  done <<EOF
+$acscopes
+EOF
+  # A mapping row of no judged target is one the previous manifest also held.
+  if [ "$(MANIFEST="$prev" apply_manifest_form)" != "한줄" ]; then
+    pac=$(MANIFEST="$prev" manifest_apply_code_rows)
+    while IFS= read -r dac; do
+      [ -n "$dac" ] || continue
+      acout=$(manifest_row_fields "$dac" '대상' 1)
+      [ -n "$acout" ] && vs_in "$acout" "$acscopes" && continue
+      vs_in "$dac" "$pac" || why="${why:+$why; }적용 프로브 코드 행이 원천에 없습니다: $dac"
+    done <<EOF
+$(MANIFEST="$draft" manifest_apply_code_rows)
+EOF
   fi
   # The apply check row is never the previous one: the draft carries the row
-  # 5c's check gave on the new base, equal to the `--set` value, or none.
-  local ackset dack
-  ackset=$(awk -F '\t' '$5 == "apply-check" { print $4 }' "$VS_SETS" 2>/dev/null)
+  # 5c's check gave on the new base, equal to the `--set` value, or none. The
+  # per-target form holds one per deploying target, compared as a set.
+  local ackset dack ackneed
+  ackset=$(rk_set_of "$VS_SETS" 런 apply-check)
   dack=$(MANIFEST="$draft" manifest_apply_check_rows)
-  if [ -n "$ackset" ]; then
-    [ "$dack" = "$ackset" ] || why="${why:+$why; }적용 점검 행이 확인한 점검 행과 다릅니다"
-  elif [ "$(MANIFEST="$draft" manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
-    why="${why:+$why; }원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
-  elif [ -n "$dack" ]; then
+  if [ -n "$ackset" ] && [ "$(printf '%s\n' "$dack" | sort)" != "$(printf '%s\n' "$ackset" | sort)" ]; then
+    why="${why:+$why; }적용 점검 행이 확인한 점검 행과 다릅니다"
+  elif ackneed=$(rk_check_need "$draft" "$VS_SETS"); then
+    why="${why:+$why; }원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다$ackneed"
+  elif [ -z "$ackset" ] && [ -n "$dack" ]; then
     why="${why:+$why; }적용 점검 행이 확인 값(--set 런:apply-check) 없이 초안에 있습니다"
   fi
   local prules drules rl rk rv
@@ -4488,7 +4661,7 @@ EOF
   # 2b — each value 5o confirmed: the same scope, key and value as one `빈칸`
   # row 5o showed, asked at 5o for that scope, written whole beside the answers,
   # and carried by the draft where the previous run had none.
-  local ssc ssec sf sv sk sdv srsc
+  local ssc ssec sf sv sk sdv srsc sal sq
   why="$setwhy"
   if [ -z "$why" ] && [ -s "$VS_SETS" ]; then
     why=$(vs_load_blanks '--set') || :
@@ -4502,15 +4675,24 @@ EOF
       # not confirm the offered one, 5c is asked and its answer, recorded under
       # `5c`, is the value — the same one `--set` carries.
       # The apply check row has no `빈칸` row at all: its one source is the
-      # check 5c ran again, its `행` line recorded under `5c 점검`.
+      # check 5c ran again, its `행` line recorded under `5c 점검`. In the
+      # per-target form 5c is asked per target and each key ends in its alias:
+      # `5c 대응 <별칭>`, `5c 프로브 <별칭>`, `5c 점검 <별칭>`.
+      sal=$(rk_scope_alias "$ssc")
+      if [ "$sk" = "apply-check" ] && [ "$(MANIFEST="$prev" apply_manifest_form)" != "한줄" ]; then
+        sal=$(manifest_row_fields "$sv" '대상' 1)
+      fi
+      sq='5c'; [ -z "$sal" ] || sq="5c 대응 $sal"
       if [ "$sk" = "apply-check" ]; then
-        [ "$(rk_asked_answer '5c 점검')" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 5c 점검 답과 다릅니다"
-      elif [ "$sk" = "apply-probe-codes" ] && [ -n "$(rk_asked_answer '5c')" ]; then
-        [ "$(rk_asked_answer '5c')" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 5c 답과 다릅니다"
+        sq="5c 점검${sal:+ $sal}"
+        [ "$(rk_asked_answer "$sq")" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 $sq 답과 다릅니다"
+      elif [ "$sk" = "apply-probe-codes" ] && [ -n "$(rk_asked_answer "$sq")" ]; then
+        [ "$(rk_asked_answer "$sq")" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 $sq 답과 다릅니다"
       # The probe has the same second source when the source probe was bound
       # to a run: 5c asked for a new one, recorded under `5c 프로브`.
-      elif [ "$sk" = "apply-probe" ] && [ -n "$(rk_asked_answer '5c 프로브')" ]; then
-        [ "$(rk_asked_answer '5c 프로브')" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 5c 프로브 답과 다릅니다"
+      elif [ "$sk" = "apply-probe" ] && [ -n "$(rk_asked_answer "5c 프로브${sal:+ $sal}")" ]; then
+        sq="5c 프로브${sal:+ $sal}"
+        [ "$(rk_asked_answer "$sq")" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 $sq 답과 다릅니다"
       else
         MANIFEST="$prev" vs_blank_has "$ssc" "$sk" "$sv" \
           || why="${why:+$why; }$srsc:$sk 의 확정값이 5o 에서 확인한 빈칸 행과 다릅니다"
@@ -4518,11 +4700,11 @@ EOF
       fi
       case " / $D_CONFIRM / " in *" / $srsc:$sk=$sv / "*) ;; *) why="${why:+$why; }$ssc:$sk 의 확정값이 사용자 확인 문면에 없습니다" ;; esac
       if [ "$ssec" = "대상" ]; then sdv=$(MANIFEST="$draft" target_field "$ssc" "$sf")
-      elif [ "$sk" = "apply-check" ]; then sdv=$(MANIFEST="$draft" manifest_apply_check_rows | head -n 1)
+      elif [ "$sk" = "apply-check" ]; then sdv=$(MANIFEST="$draft" apply_check_row "$sal")
       elif [ "$sk" = "apply-probe-codes" ]; then
-        dac=$(MANIFEST="$draft" manifest_apply_code_rows | head -n 1)
+        dac=$(MANIFEST="$draft" apply_rows_of manifest_apply_code_rows "$sal" | head -n 1)
         sdv="$(manifest_row_fields "$dac" '불필요' 1 | head -1)/$(manifest_row_fields "$dac" '필요' 1 | head -1)"
-      elif [ "$sk" = "apply-probe" ]; then sdv=$(apply_unquote "$(MANIFEST="$draft" manifest_field "$ssec" "$sf")")
+      elif [ "$sk" = "apply-probe" ]; then sdv=$(apply_unquote "$(MANIFEST="$draft" apply_manifest_value "$sal" '적용 프로브')")
       else sdv=$(MANIFEST="$draft" manifest_field "$ssec" "$sf"); fi
       [ "$sdv" = "$sv" ] || why="${why:+$why; }초안의 $ssc:$sk 가 확정값이 아닙니다"
     done < "$VS_SETS"
