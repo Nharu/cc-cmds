@@ -591,7 +591,7 @@ hq_form() {
       | .question as $q
       | {
       title: $title,
-      questions: ([range(0; $scr | length) as $i
+      questions: (([range(0; $scr | length) as $i
         | ($scr[$i]) as $id
         | ("\($i + 1)") as $k
         | [$ex[] | select(.description | startswith($id + " · "))] as $mine
@@ -622,7 +622,7 @@ hq_form() {
           options: ([{label: $all, description: $alldesc}] + $extra),
           allowOther: false,
           allowNote: true
-        }] else [] end)
+        }] else [] end))
     }') || hq_die '질문지 입력을 JSON 으로 만들지 못했습니다'
     [ "$(hq_cplen "$json")" -le "$HQ_FORM_TOTAL_MAX" ] \
       || hq_die "질문지가 명세의 글자 총량 상한(${HQ_FORM_TOTAL_MAX})을 넘습니다: $rec" 4
