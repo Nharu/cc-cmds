@@ -94,6 +94,17 @@
 #              and 1 for each reason, and argument errors are 2; adding or
 #              updating an account canvas line moves neither the normalized
 #              digest nor the confirm reading
+#   system --form  no `**화면 형식**` line, two lines, another value, a line
+#              only inside the first `### ` block and an indented, quoted,
+#              bulleted or space-before-colon line read 일반; one DC line,
+#              surrounding whitespace included, reads DC, whatever the header
+#              or owner-doc (0); no sidecar is 사이드카 없음 (1); 일반 over a
+#              screen holding an `x-dc` opening tag — any case, the name ending
+#              at `>`, `/` or the line end — is 형식 어긋남 with that screen's
+#              path (1), while one DC line, a tag only in a comment or a script,
+#              `<x-dcfoo>` and a missing screen file are not; an unparsable
+#              screen and --form with --owner are 2; the field leaves the
+#              flagless and --owner outputs as they were
 #   scan assets  an expanded asset region equal to its asset file's render
 #              drops the token-color inside it and keeps external-ref and the
 #              findings outside it; a region with other bytes, a start line
@@ -603,6 +614,35 @@ n=$(grep -cF '`token-undefined`' "$SKP" || true)
 m=$(grep -F '`token-undefined`' "$SKP" | grep -cF '`dc-skeleton`' || true)
 [ "$n" -ge 5 ] && [ "$n" = "$m" ] && pass "visual-publish-unattended: 승인 차단 집합 ${n}곳 모두 dc-skeleton" \
   || fail "visual-publish-unattended: token-undefined ${n}곳 가운데 dc-skeleton ${m}곳"
+# The read rule lives in `system --form` alone: both skills call it, route its
+# mismatch line to an existing halt site, and no prose reads the field itself.
+CTR="$repo_root/plugins/cc-cmds/skills/visual/references/contract.md"
+has_text() { # <file> <label> <literal>
+  grep -qF -- "$3" "$1" && pass "$2" || fail "$2 — 「$3」 가 없다"
+}
+has_text "$SKU" "visual-unattended: system --form 을 부른다" 'visual-check.sh system <document> --form'
+has_text "$SKP" "visual-publish-unattended: system --form 을 부른다" 'visual-check.sh system <document> --form'
+has_text "$SKU" "visual-unattended: output-present 의 형식 어긋남 경우 행" '| `output-present` | `형식 어긋남` |'
+has_text "$SKU" "visual-unattended: 형식 어긋남은 output-present 로 정지" 'halt at `output-present` (`경우=형식 어긋남`)'
+has_text "$SKU" "visual-unattended: 그 밖의 끝은 tool-load 로 정지" 'any other end (a usage error or a read failure, exit 2) → make no screen, write no sidecar and halt at `tool-load`'
+n=$(grep -F '| `tool-load` |' "$SKU" | grep -cF 'system <문서> --form' || true)
+[ "$n" = 1 ] && pass "visual-unattended: tool-load 조건 칸에 system --form" || fail "visual-unattended: tool-load 조건 칸에 system --form 이 없다"
+n=$(grep -F '| `전제-불일치` |' "$SKP" | grep -F 'system <문서> --form' | grep -cF '형식 어긋남 ' || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: 전제-불일치 조건 칸에 형식 어긋남" || fail "visual-publish-unattended: 전제-불일치 조건 칸에 형식 어긋남이 없다"
+has_text "$SKP" "visual-publish-unattended: 형식을 읽지 못하면 scan 없이 전제-불일치" 'run no `scan` and halt at `전제-불일치`'
+has_text "$SKP" "visual-publish-unattended: 다른 scan 자리도 같은 --form 값" 'takes this call form, `--form` included'
+n=$(grep -F '`처음부터 다시 생성`(화면은' "$SKP" | grep -cF 'system <문서> --form' || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: Step 2a 4 행이 system --form 값을 쓴다" || fail "visual-publish-unattended: Step 2a 4 행에 system --form 이 없다"
+has_text "$REFS" "sidecar.md: 읽기 규칙의 코드는 system --form 하나" '이 읽기 규칙을 코드로 가진 것은 `visual-check.sh system <설계 문서> --form` 하나'
+n=$(grep -cF 'visual-check.sh system <설계 문서> --form` 이 낸 값을 `--form` 으로 넘기' "$CTR" || true)
+[ "$n" = 2 ] && pass "contract.md: scan --form 두 자리가 system --form 값" || fail "contract.md: system --form 값을 넘기는 자리 ${n}곳 (기대 2)"
+for f in "$SKU" "$SKP" "$CTR"; do
+  if grep -qF -e 'anything else `일반`' -e '의 읽기 규칙)을 `--form`' -e '읽기 규칙으로 읽은 형식' "$f"; then
+    fail "$(basename "$(dirname "$f")")/$(basename "$f"): 형식을 스스로 읽는 문면이 남았다"
+  else
+    pass "$(basename "$(dirname "$f")")/$(basename "$f"): 형식을 스스로 읽는 문면이 없다"
+  fi
+done
 
 # --- approval -----------------------------------------------------------------
 R="$T/repo"
@@ -1356,6 +1396,110 @@ for args in "" "$RDOC" "--record $REC" "$RDOC --record" "$RDOC --record $T/nope.
   bash "$CHECK" reuse $args > /dev/null 2>&1 || rc=$?
   [ "$rc" = 2 ] && pass "reuse: 인자 「${args}」 는 2" || fail "reuse 인자 「${args}」 = ${rc}"
 done
+
+# --- system --form ------------------------------------------------------------
+# form_sc <header> <document-level lines or empty> [<line in the home block>] —
+# a sidecar of docs/reuse.md naming the screens home and list.
+form_sc() {
+  {
+    echo "# 시각 디자인 연결 — docs/reuse.md"
+    echo "<!-- $1; writer=visual-unattended; reader=visual; owner-doc=docs/reuse.md; origin-worktree=$RR; NOT a design doc; mechanism-local, never staged by a skill -->"
+    echo "**상태**: 발행됨"
+    [ -z "$2" ] || printf '%s\n' "$2"
+    echo
+    echo "### 화면 home"
+    echo "**대상 경로**: docs/visual/docs-reuse.home.html"
+    [ -z "${3:-}" ] || printf '%s\n' "$3"
+    echo
+    echo "### 화면 list"
+    echo "**대상 경로**: docs/visual/docs-reuse.list.html"
+  } > "$RSC"
+}
+FHOME="$RR/docs/visual/docs-reuse.home.html"
+FLIST="$RR/docs/visual/docs-reuse.list.html"
+cp "$FHOME" "$T/fhome.keep"; cp "$FLIST" "$T/flist.keep"
+# form_case <label> <want rc> <want line, a glob> — runs system --form, checks
+# the answer and that no file it reads moved.
+form_case() {
+  local before after rc=0 out
+  before=$(reuse_sums)
+  out=$(bash "$CHECK" system "$RDOC" --form 2>&1) || rc=$?
+  after=$(reuse_sums)
+  # shellcheck disable=SC2254
+  case "$rc $out" in "$2 "$3) pass "system --form: $1" ;; *) fail "system --form $1 = ${rc} ${out} (기대 $2 $3)" ;; esac
+  [ "$before" = "$after" ] && pass "system --form: $1 — 읽는 파일이 그대로다" || fail "system --form: $1 — 파일이 바뀌었다"
+}
+V1='cc-visual v1'
+form_sc "$V1" ''
+form_case "화면 형식 줄이 없으면 일반" 0 '일반'
+form_sc "$V1" '**화면 형식**: DC'
+form_case "DC 한 줄이면 DC" 0 'DC'
+form_sc "$V1" '**화면 형식**: 일반'
+form_case "일반 한 줄이면 일반" 0 '일반'
+form_sc "$V1" "$(printf '%s\n%s' '**화면 형식**: DC' '**화면 형식**: DC')"
+form_case "줄 둘이면 일반" 0 '일반'
+for v in dc 'D C' DCX '일반 DC'; do
+  form_sc "$V1" "**화면 형식**: ${v}"
+  form_case "값 「${v}」 는 일반" 0 '일반'
+done
+form_sc "$V1" "$(printf '**화면 형식**:  \tDC \t')"
+form_case "앞뒤 공백이 붙은 DC 는 DC" 0 'DC'
+form_sc "$V1" '' '**화면 형식**: DC'
+form_case "첫 ### 블록 안에만 있는 줄은 일반" 0 '일반'
+for v in '  **화면 형식**: DC' '> **화면 형식**: DC' '- **화면 형식**: DC' '**화면 형식** : DC'; do
+  form_sc "$V1" "$v"
+  form_case "필드 줄 꼴이 아닌 「${v}」 만 있으면 일반" 0 '일반'
+done
+form_sc 'cc-visual v2' '**화면 형식**: DC'
+form_case "머리가 cc-visual v1 이 아니어도 필드만 읽는다" 0 'DC'
+sed 's/owner-doc=docs\/reuse\.md/owner-doc=docs\/other.md/' "$RSC" > "$T/fsc" && mv "$T/fsc" "$RSC"
+form_case "owner-doc 이 다른 문서여도 필드만 읽는다" 0 'DC'
+form_sc "$V1" ''
+printf '%s\n' '<!doctype html>' '<body>' '<x-dc>' '<p>home</p>' '</x-dc>' '</body>' > "$FHOME"
+form_case "줄 없음인데 화면에 <x-dc> 가 있으면 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.home.html"
+form_sc "$V1" '**화면 형식**: dc'
+form_case "다른 값인데 화면에 <x-dc> 가 있으면 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.home.html"
+form_sc "$V1" '**화면 형식**: DC'
+form_case "DC 한 줄이면 <x-dc> 화면이어도 DC" 0 'DC'
+form_sc "$V1" ''
+cp "$T/fhome.keep" "$FHOME"
+printf '%s\n' '<!doctype html>' '<body><X-DC class="a">' '<p>list</p>' '</X-DC></body>' > "$FLIST"
+form_case "대문자 <X-DC> 도 형식 어긋남이고 그 화면 파일을 적는다" 1 "형식 어긋남 */docs/visual/docs-reuse.list.html"
+printf '%s\n' '<!doctype html>' '<body><x-dc' 'class="a">' '<p>list</p>' '</x-dc></body>' > "$FLIST"
+form_case "줄 끝에서 이름이 끝나는 여는 태그도 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.list.html"
+printf '%s\n' '<!doctype html>' '<body><x-dc/>' '</body>' > "$FLIST"
+form_case "/ 로 이름이 끝나는 여는 태그도 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.list.html"
+printf '%s\n' '<!doctype html>' '<body><!-- <x-dc> -->' '<p>list</p>' '</body>' > "$FLIST"
+form_case "HTML 주석 안의 <x-dc> 는 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><script>var s = "<x-dc>";</script>' '<p>list</p>' '</body>' > "$FLIST"
+form_case "인라인 스크립트 안의 <x-dc> 는 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><x-dcfoo>a</x-dcfoo>' '</body>' > "$FLIST"
+form_case "<x-dcfoo> 는 다른 태그라 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><x-dc>' '<p>list</p>' '</x-dc></body>' > "$FLIST"
+mv "$FLIST" "$T/flist.moved"
+form_case "<x-dc> 를 담은 화면 파일이 없으면 판정에 들지 않아 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><!-- 닫히지 않은 주석' > "$FLIST"
+form_case "읽을 수 없는 화면 파일은 2" 2 '*'
+cp "$T/flist.keep" "$FLIST"; rm -f "$T/flist.moved"
+rm -f "$RSC"
+form_case "사이드카가 없으면 1" 1 '사이드카 없음'
+for args in "$RDOC --form --owner" "$RDOC --owner --form" "--form"; do
+  rc=0
+  # shellcheck disable=SC2086
+  bash "$CHECK" system $args > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && pass "system: 인자 「${args}」 는 2" || fail "system 인자 「${args}」 = ${rc}"
+done
+# The field leaves the flagless and --owner outputs as they were.
+write_reuse 발행됨
+plain_before=$(bash "$CHECK" system "$RDOC" 2>&1; echo "rc=$?")
+owner_before=$(bash "$CHECK" system "$RDOC" --owner 2>&1; echo "rc=$?")
+awk '{ print } /^\*\*상태\*\*:/ { print "**화면 형식**: DC" }' "$RSC" > "$T/fsc" && mv "$T/fsc" "$RSC"
+plain_after=$(bash "$CHECK" system "$RDOC" 2>&1; echo "rc=$?")
+owner_after=$(bash "$CHECK" system "$RDOC" --owner 2>&1; echo "rc=$?")
+[ "$plain_before" = "$plain_after" ] && [ "$owner_before" = "$owner_after" ] \
+  && pass "system: 화면 형식 줄이 있어도 플래그 없는 출력과 --owner 출력이 그대로다" \
+  || fail "system 출력이 바뀌었다: 「${plain_before}」→「${plain_after}」, 「${owner_before}」→「${owner_after}」"
+rm -f "$RSC"
 
 # --- confirm ------------------------------------------------------------------
 # The confirmation line sits right after `**출처**`; removing it in the

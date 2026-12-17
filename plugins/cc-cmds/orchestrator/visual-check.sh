@@ -152,8 +152,21 @@
 #       Print the design document's binding digest the sidecar's
 #       `**설계 문서 구속 다이제스트**` carries: the driver's `binding_digest`
 #       filter (run.sh) with the `## 시각 정합 기준` section dropped besides.
-#   system <design doc> [--owner]
-#       Without --owner, print the normalized digest of the repository's
+#   system <design doc> [--owner | --form]
+#       With --form, print the document's screen form, the only reader of the
+#       sidecar's `**화면 형식**` field: `DC` when exactly one line above the
+#       first `### ` block starts with the bytes `**화면 형식**:` and its value,
+#       with surrounding whitespace removed, is exactly `DC`, and `일반`
+#       otherwise (no such line, two or more, another value; an indented or
+#       quoted line is not counted), exit 0. The sidecar's header and
+#       `owner-doc` are not read. No sidecar prints `사이드카 없음` and exits 1.
+#       When the field reads `일반` but a screen file the sidecar names holds an
+#       `x-dc` opening tag in its comment-stripped markup stream (any case, the
+#       name ending at `>`, whitespace, `/` or the line end), print
+#       `형식 어긋남 <that screen file>` and exit 1; a screen file that does not
+#       exist is left out. A consumer tells the two exit-1 lines apart by the
+#       line, not the code. --form with --owner is a usage error (exit 2).
+#       Without --owner or --form, print the normalized digest of the repository's
 #       `system.md` — the sha256 of the file with every line that starts with
 #       `**아티팩트**: ` replaced by `**아티팩트**: (미발행)`, every line that
 #       starts with `**확인**: ` or `**계정 캔버스**: ` removed, and every
@@ -317,18 +330,20 @@
 #
 # Exit codes:
 #   0 — scan: no finding; approval: valid; reuse: reusable; system --owner:
-#       this document's; other subcommands: success
+#       this document's; system --form: `DC` or `일반`; other subcommands:
+#       success
 #   1 — scan: at least one finding; approval: none, void or held; drift: no
 #       block; bundle: no sidecar; runtime-users: the list is unknown;
 #       runtime-repin --record: ask again;
-#       reuse: not reusable; system --owner: not this document's; stopped:
+#       reuse: not reusable; system --owner: not this document's; system
+#       --form: `사이드카 없음` or `형식 어긋남 <screen file>`; stopped:
 #       the block cannot be read
 #   2 — usage error, an unreadable file, a malformed ban list or pattern, a
 #       --tokens file that is missing or contains `</style` (any case), a
 #       screen that ends inside a comment, a tag, a template string or an
 #       unclosed <style>/<script>, or whose CSS or script block comment is
 #       still open at its </style>/</script> or closing attribute quote
-#       (scan and size); drift: a block line whose document side was not
+#       (scan, size and system --form); drift: a block line whose document side was not
 #       found; pin: the copy could not be written; runtime-repin: a missing
 #       document, --scan file or record, or a sidecar that cannot be located;
 #       scan-new: a scan file or a screen file to compare that cannot be
@@ -340,7 +355,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -1673,21 +1688,71 @@ system_tokens_match() {
   [ "$TOK_LINE" != '(없음)' ] && [ "$TOK_FILE" != '(없음)' ] && [ "$TOK_LINE" = "$TOK_FILE" ]
 }
 
+# sidecar_form — the screen form the sidecar's `**화면 형식**` field gives:
+# `DC` when exactly one line above the first `### ` block starts with the bytes
+# `**화면 형식**:` and its value, with surrounding whitespace removed, is
+# exactly `DC`; `일반` otherwise (no such line, two or more, another value).
+# The scope and the trimming are `sidecar_field`'s; an indented or quoted line
+# is not a field line and is neither counted nor read.
+sidecar_form() {
+  awk -v k="**화면 형식**:" '
+    /^### / { exit }
+    index($0, k) == 1 { n++; v = substr($0, length(k) + 1); sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v) }
+    END { print (n == 1 && v == "DC") ? "DC" : "일반" }
+  ' "$SIDECAR"
+}
+
+# screen_has_dc_tag <screen file> <stream dir> — succeed when the screen's
+# comment-stripped markup stream holds an `x-dc` opening tag, in any case,
+# whose name ends at `>`, whitespace, `/` or the line end. Text inside an HTML
+# comment or a script, and another tag name such as `<x-dcfoo`, is no such tag.
+# Returns 2 when the screen cannot be parsed.
+screen_has_dc_tag() {
+  rm -rf "$2"; mkdir "$2"
+  split_streams "$1" "$2" || return 2
+  LC_ALL=C grep -qiE -e '<x-dc([[:space:]]|/|>)' -e '<x-dc$' "$2/markup"
+}
+
+# form_verdict — the `system --form` line for the located sidecar: the field's
+# form, except that `일반` over a screen file holding an `x-dc` opening tag is
+# `형식 어긋남 <that file>` (exit 1). Screen files that do not exist are left
+# out, as the bundle's runtime line leaves them out.
+form_verdict() {
+  local form id fp rc
+  [ -f "$SIDECAR" ] || { echo '사이드카 없음'; exit 1; }
+  form=$(sidecar_form)
+  if [ "$form" = 일반 ]; then
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+    trap 'rm -rf "$WORK"' EXIT
+    for id in $(screen_ids); do
+      fp="$BASE/docs/visual/${SLUG}.${id}.html"
+      [ -f "$fp" ] || continue
+      rc=0; screen_has_dc_tag "$fp" "$WORK/s" || rc=$?
+      [ "$rc" != 2 ] || exit 2
+      [ "$rc" != 0 ] || { echo "형식 어긋남 ${fp}"; exit 1; }
+    done
+  fi
+  echo "$form"
+}
+
 cmd_system() {
-  local doc='' owner_mode=0 why sys want norm full owner
+  local doc='' owner_mode=0 form_mode=0 why sys want norm full owner
   while [ $# -gt 0 ]; do
     case "$1" in
       --owner) owner_mode=1; shift ;;
+      --form) form_mode=1; shift ;;
       --*) usage ;;
       *) [ -z "$doc" ] || usage; doc=$1; shift ;;
     esac
   done
   [ -n "$doc" ] || usage
+  [ "$owner_mode" = 0 ] || [ "$form_mode" = 0 ] || usage
   [ -f "$doc" ] || { echo "visual-check.sh system: 설계 문서가 없다: $doc" >&2; exit 2; }
   if ! why=$(locate_sidecar "$doc"); then
     echo "visual-check.sh system: ${why}" >&2; exit 2
   fi
   locate_sidecar "$doc" >/dev/null
+  if [ "$form_mode" = 1 ]; then form_verdict; return 0; fi
   sys="$BASE/docs/visual-system/system.md"
   if [ "$owner_mode" = 0 ]; then
     if [ -f "$sys" ]; then system_norm_sha "$sys"; else echo '(없음)'; fi
