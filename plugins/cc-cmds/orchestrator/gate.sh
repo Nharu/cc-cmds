@@ -30935,6 +30935,62 @@ gate_carry_defer_row() {
   warn "중단 답 이월 — $key 는 마감 안에 자리가 없어 원장 ${ln} 번째 줄의 답을 다음 런으로 넘깁니다"
 }
 
+gate_halt_answer_defer_after_end() {
+  # gate_halt_answer_defer_after_end <alias> <key> <record> <skill> — after a
+  # `halt-answer` wrote its `중단 답` row, hand that answer on to the next run
+  # when this run has already ended, and say so when it cannot be handed on.
+  #
+  # A RECORDING ACT IS ADMITTED AFTER THE END, AND NOTHING ELSE CARRIED ITS
+  # ANSWER. `halt-answer` is a bookkeeping kind, so an ended run still records
+  # the row; the three places that write an `이월` row are all on the dispatch
+  # and carry side, and an answer recorded after the end reached none of them —
+  # it sat in the ended run's ledger and no successor took it up.
+  #
+  # THE END IS `done` OR THE LEDGER'S ENDING ROW. The two deadline endings a
+  # run can reach without a written mark — no progress axis declared, or a last
+  # hand-off of `사유=이월` — are written by the dispatcher's
+  # `gate_run_ended_ok` before this act's body runs, so the ending row always
+  # precedes the `이월` row written here. A run with a progress axis that is
+  # past its deadline but not ended is not handed on: its own stage takes the
+  # answer up.
+  #
+  # ONLY THE RE-ENTRY TABLE AND THE KEY'S LAST PARK ARE JUDGED HERE. Whether
+  # another branch routes the answer, whether the record moved, and whether the
+  # ledger-valued slots can be built are judged by the successor's first
+  # dispatch, as for every other carried-over answer; judging them here would
+  # copy the carry act's checks into an ended run's recording act. No guard
+  # against a second `이월` row: every call appends a new `중단 답` row, and the
+  # reader takes only each key's last one.
+  local alias="$1" key="$2" rec="$3" skill="$4" ln row lp=0 pkind step
+  [ -s "$RUN_DIR/done" ] || [ -n "$(gate_end_token)" ] || return 0
+  # The row this act just wrote is the ledger's last `중단 답` row; a write
+  # that failed leaves another row there, and no `이월` row may name it.
+  row=$( { grep -n '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | tail -1)
+  ln=${row%%:*}
+  row=${row#*:}
+  if [ -z "$ln" ] || [ "$(gate_row_field "$row" '세그먼트')" != "$key" ] \
+     || [ "$(gate_row_field "$row" '중단 기록')" != "$rec" ]; then
+    warn "끝난 런의 \`중단 답\` 행을 원장에서 찾지 못했습니다 — 이월하지 않습니다: $rec"
+    return 0
+  fi
+  gate_halt_record_of_last_park "$LEDGER" "$RUN_DIR" "$key" "$rec" || lp=$?
+  if [ "$lp" != "0" ]; then
+    warn "이 기록은 $key 의 마지막 의도된 park 시도(${GATE_LAST_PARK_STAGE:-없음}, 종단 부류=${GATE_LAST_PARK_CLASS:-미상})의 기록이 아닙니다 — 끝난 런의 답을 이월하지 않습니다: $rec"
+    return 0
+  fi
+  pkind=$(gate_row_field "$GATE_LAST_PARK_ROW" '종류')
+  if [ -z "$pkind" ]; then
+    warn "멈춘 시도의 종류를 읽지 못했습니다 — 끝난 런의 답을 이월하지 않습니다: $rec"
+    return 0
+  fi
+  step=$(gate_halt_record_step "$rec")
+  if ! gate_reentry_row_of "$skill" "$pkind" "$step"; then
+    printf '%s\n' '이 답은 후속 런이 받을 자리가 없어 이월하지 않습니다 — 원천에 기록으로만 남습니다'
+    return 0
+  fi
+  gate_carry_defer_row "$alias" "$(gate_stage_row_segment "$key" "$pkind")" "$key" - "$ln" '런 종료 뒤 중단 답'
+}
+
 gate_segment_decl_whole() {
   # gate_segment_decl_whole <segment> — the segment's declared set as a dispatch
   # spells it: `gate_segment_declared_whole`, with a clipped value that cannot be
@@ -49652,6 +49708,9 @@ EOF
         fi
       fi
       log "중단 답 기록 — $seg ← $hopt ($hby)"
+      # AN ANSWER RECORDED AFTER THE RUN ENDED is handed on to the next run
+      # when a fresh session can take it up; all three writes above end here.
+      gate_halt_answer_defer_after_end "$alias" "$seg" "$hrec" "${hskill:-미상}"
       # A PERSON'S NO AT THE PUBLISH STAGE CLOSES THE SCREENS' QUESTION IN THE
       # SAME ACT: `거부` on a `시각-판정` or `디자인-시스템-판정` record closes
       # the run's open `시각-승인` as `거부`, `발행하지 않음` on a `발행-실패`

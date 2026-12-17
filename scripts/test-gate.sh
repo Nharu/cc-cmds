@@ -68827,6 +68827,168 @@ rm -f "$LED96/$SRC96C.plan.md" "$LED96/$SRC96D.plan.md" "$LED96/$SRC96A.plan.md"
   "$LED96/$SRC96K.plan.md" "$LED96/$SRC96L.plan.md" "$LED96/$SRC96S.plan.md" "$WT/$DOC96" "$WT/$DOC96A"
 
 # ---------------------------------------------------------------------------
+# 95e. 끝난 런에 들어온 사람의 답을 다음 런으로 넘긴다
+# --- section: 95e | group: base | covers: act, halt-answer, gate_halt_answer_defer_after_end, gate_carry_defer_row, gate_reentry_row_of, gate_halt_record_of_last_park, gate_halt_answer_deferred, gate_halt_answers_by_state, gate_run_ended_ok, gate_defer_end_due, gate_defer_only_left | anchors: 95e: 끝난 런에서 재진입 표 안 기록의 사람 답은 그 답 줄을 이름 짓는 이월 행 하나를 받는다, 95e: 같은 키의 두 번째 답도 이월 행을 받고 판독기는 마지막 답만 이월로 읽는다, 95e: 끝난 런에서 재진입 표 밖 기록의 답은 이월 행 없이 자리 없음 줄을 낸다, 95e: 마지막 의도된 park 의 기록이 아닌 답은 이월하지 않는다, 95e: 진전 축 없는 런의 마감 뒤 답은 종료 행 · 중단 답 · 이월 순서로 선다, 95e: 진전 축 있는 런이 마감을 넘겨도 이월 인계가 없으면 답은 이월되지 않는다, 95e: 이월 인계 뒤 마감을 넘긴 런의 답은 종료 행 · 중단 답 · 이월 순서로 선다, 95e: 끝난 런의 이월은 halt-answer 의 공통 꼬리 한 자리에서만 불린다 ---
+#
+# 런이 끝난 뒤(`done` 이나 원장의 종료 행)에 사람이 정지 기록에 답하면, halt-answer 는
+# `중단 답` 행을 쓴 같은 행위 안에서 그 답을 다음 런으로 넘기는 `이월` 행을 쓴다. 넘기는
+# 것은 재진입 표가 새 세션으로 받는 기록이고 그 기록이 키의 마지막 의도된 park 일 때뿐이며,
+# 표 밖 기록의 답은 출력 한 줄로 받을 자리가 없다고 말한다. 마감으로 끝나는 두 갈래 —
+# 진전 축이 없는 런의 마감 경과, 마지막 인계가 `이월` 인 런의 마감 경과 — 는 디스패처가
+# 행위 본문보다 먼저 종료 행과 `done` 을 쓰므로, 행은 종료 행 → `중단 답` → `이월` 순서로
+# 선다. 감사 스테이지는 이 픽스처의 실제 게이트 파견으로 멈추고, 답은 halt-answer act 로 낸다.
+# ---------------------------------------------------------------------------
+DOC95E='docs/fixture-design-95e.md'
+au15_freeze "$DOC95E"
+LED95E="$WT/docs/pipeline-run"
+plan95e='{ "design_required": false, "steps": [ { "id": "A1", "skill": "design-audit", "summary": "감사", "depends_on": [] }, { "id": "S2", "skill": "implement", "summary": "구현", "depends_on": ["A1"] } ] }'
+au95e="/cc-cmds:design-audit-unattended $WT/$DOC95E"
+park95e() {  # park95e <run id> <대역> — 그 런과 인가 기록을 만들고 감사 스텝 A1 을 그 대역으로 파견해 끝을 기다린다
+  au15_run "$1" "$DOC95E" "$plan95e"
+  au15_dispatch "$1" "$2" audit "$au95e"
+  au15_wait "$1" A1
+}
+ans95e() {  # ans95e <run id> <기록> <선택지> — 사람의 중단 답 act. rc, msg 를 둔다
+  gateL act --manifest "$WORK/plan-$1.md" --kind halt-answer --target infra --segment A1 --cutpoint 커밋 \
+        --surface 읽기 --snapshot-digest "$(au15_H "$1")" --rationale x \
+        -- "중단 기록=$2" "선택지=$3" '답한 주체=사람' "근거=사람이 $3 를 골랐다"
+}
+rd95e() { printf '%s/cc-cmds/run/%s' "$STATE_LATE" "$1"; }  # rd95e <run id> — 그 런의 런 디렉터리
+ln95e() {  # ln95e <run id> — 그 런 원장의 마지막 `중단 답` 줄 번호
+  { grep -n '^- `중단 답` ' "$LED95E/$1.md" 2>/dev/null || true; } | tail -1 | cut -d: -f1
+}
+defers95e() {  # defers95e <run id> — 그 런 원장의 이월 행 수
+  { grep -F '| 사유=중단 답 이월 — 마감 안에 자리 없음 | ' "$LED95E/$1.md" 2>/dev/null || true; } | { grep -c . || true; } | tr -d ' '
+}
+deferred95e() {  # deferred95e <run id> <답 줄> — 그 답 줄을 이름 짓는 이월 행 수
+  { grep -F '| 사유=중단 답 이월 — 마감 안에 자리 없음 | ' "$LED95E/$1.md" 2>/dev/null || true; } \
+    | { grep -cF "| 중단 답 줄=$2 |" || true; } | tr -d ' '
+}
+dline95e() {  # dline95e <run id> <답 줄> — 그 답 줄을 이름 짓는 이월 행의 줄 번호
+  { grep -nF '| 사유=중단 답 이월 — 마감 안에 자리 없음 | ' "$LED95E/$1.md" 2>/dev/null || true; } \
+    | { grep -F "| 중단 답 줄=$2 |" || true; } | sed -n '1s/:.*//p'
+}
+eline95e() {  # eline95e <run id> — 그 런 원장의 첫 종료 행 줄 번호, 없으면 0
+  { grep -nF '| 결정=종료 |' "$LED95E/$1.md" 2>/dev/null || true; } | sed -n '1s/:.*//p' | grep . || printf 0
+}
+order95e() {  # order95e <run id> <답 줄> — 종료 행 < 답 줄 < 그 답의 이월 행이면 「순서」
+  local e d
+  e=$(eline95e "$1"); d=$(dline95e "$1" "$2")
+  if [ "$e" != 0 ] && [ -n "$2" ] && [ -n "$d" ] && [ "$e" -lt "$2" ] && [ "$2" -lt "$d" ]; then printf 순서; else printf '어긋남(%s/%s/%s)' "$e" "$2" "$d"; fi
+}
+in95e() {  # in95e <run id> <명령…> — 게이트를 소싱한 자식에서 그 런을 두고 한 명령
+  ( cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_GATE_SOURCE_ONLY=1 bash -c '
+      . "$1" >/dev/null 2>&1 || exit 9
+      set +e
+      unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
+      MANIFEST=$2; RUN_ID=$3; RUN_DIR=$4; LEDGER=$5; GRANT=""
+      shift 5
+      "$@"' _ "$GATE" "$WORK/plan-$1.md" "$1" "$(rd95e "$1")" "$LED95E/$1.md" "${@:2}" )
+}
+byst95e() {  # byst95e <run id> — 그 런에서 이월로 읽히는 답 「줄:키」
+  in95e "$1" gate_halt_answers_by_state 이월 2>/dev/null | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? "," : ""), $1, $2 }'
+}
+has95e() {  # has95e <문면> <고정 문자열> — 있으면 있음, 없으면 없음
+  case "$1" in *"$2"*) printf 있음 ;; *) printf 없음 ;; esac
+}
+past95e() {  # past95e <run id> [비용 천장] — 그 런의 매니페스트 마감을 지난 시각으로 옮기고, 값이 있으면 비용 천장을 더한다
+  awk -v cap="${2:-}" '/^\*\*벽시계 마감\*\*: / { print "**벽시계 마감**: 2020-01-01T00:00:00Z"; if (cap != "") print "**비용 천장**: " cap; next } { print }' \
+    "$WORK/plan-$1.md" > "$WORK/plan-$1.md.tmp" && mv "$WORK/plan-$1.md.tmp" "$WORK/plan-$1.md"
+}
+SKIP95E='이 답은 후속 런이 받을 자리가 없어 이월하지 않습니다 — 원천에 기록으로만 남습니다'
+
+# 끝난 런 — 재진입 표 안의 감사 종합 질문(design-audit-unattended 의 Step 6 CFI-3b)에 답한다.
+park95e R95EA "$STUB_AU_PARK"
+check "95e 픽스처: 감사가 종합 질문에서 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EA A1 audit)" "의도된 park"
+REC95EA="$(rd95e R95EA)/halt/A1#1.md"
+ans95e R95EA "$REC95EA" reject
+check "95e: 끝나지 않은 런의 답은 이월 행을 받지 않는다" "$rc/$(defers95e R95EA)" "0/0"
+printf '종단\n' > "$(rd95e R95EA)/done"
+ans95e R95EA "$REC95EA" 'adopt as a requirement'
+ln95ea=$(ln95e R95EA)
+check "95e: 끝난 런에서 재진입 표 안 기록의 사람 답은 그 답 줄을 이름 짓는 이월 행 하나를 받는다" \
+  "$rc/$(defers95e R95EA)/$(deferred95e R95EA "$ln95ea")" "0/1/1"
+case "$( { grep -F "| 중단 답 줄=$ln95ea |" "$LED95E/R95EA.md" || true; } )" in
+  *"| 스테이지=A1 | "*"| 관측=런 종료 뒤 중단 답 | "*) ok "95e: 그 이월 행은 스테이지 A1 과 관측 「런 종료 뒤 중단 답」 을 싣는다" ;;
+  *) bad "95e: 그 이월 행은 스테이지 A1 과 관측 「런 종료 뒤 중단 답」 을 싣는다" "$(grep -F '| 사유=중단 답 이월 — ' "$LED95E/R95EA.md")" ;;
+esac
+check "95e: 표 안 기록의 답은 자리 없음 줄을 내지 않는다" "$(has95e "$msg" "$SKIP95E")" "없음"
+check "95e: 판독기가 그 답을 이월로 읽는다" "$(byst95e R95EA)" "$ln95ea:A1"
+ans95e R95EA "$REC95EA" reject
+ln95eb=$(ln95e R95EA)
+check "95e: 같은 키의 두 번째 답도 이월 행을 받고 판독기는 마지막 답만 이월로 읽는다" \
+  "$rc/$(defers95e R95EA)/$(deferred95e R95EA "$ln95eb")/$(byst95e R95EA)" "0/2/1/$ln95eb:A1"
+
+# 끝난 런 — 재진입 표 밖의 기록(감사 Step 7 골격급 재발)에 답한다.
+park95e R95EB "$STUB_AU_SKPARK"
+check "95e 픽스처: 감사가 골격급 재발에서 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EB A1 audit)" "의도된 park"
+printf '종단\n' > "$(rd95e R95EB)/done"
+ans95e R95EB "$(rd95e R95EB)/halt/A1#1.md" '미해결 이슈로 두고 계속'
+check "95e: 끝난 런에서 재진입 표 밖 기록의 답은 이월 행 없이 자리 없음 줄을 낸다" \
+  "$rc/$(defers95e R95EB)/$(has95e "$msg" "$SKIP95E")" "0/0/있음"
+
+# 끝난 런 — 키의 마지막 의도된 park 가 아닌 기록에 답한다. 기록은 표 안의 것이고, 다른
+# 시도 표지를 단 사본이라 마지막 park 대조만 이 답을 넘기지 않는다.
+park95e R95EC "$STUB_AU_PARK"
+check "95e 픽스처: 셋째 런의 감사도 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EC A1 audit)" "의도된 park"
+REC95EC="$(rd95e R95EC)/halt/A1#9.md"
+sed '1s/stage=A1#1;/stage=A1#9;/' "$(rd95e R95EC)/halt/A1#1.md" > "$REC95EC"
+printf '종단\n' > "$(rd95e R95EC)/done"
+ans95e R95EC "$REC95EC" 'adopt as a requirement'
+check "95e: 마지막 의도된 park 의 기록이 아닌 답은 이월하지 않는다" \
+  "$rc/$(defers95e R95EC)/$(has95e "$msg" '마지막 의도된 park 시도(A1#1')" "0/0/있음"
+
+# 마감 갈래 1 — 진전 축이 없는 런이 마감을 넘긴 뒤 답한다. `done` 은 아직 없다.
+park95e R95ED "$STUB_AU_PARK"
+check "95e 픽스처: 넷째 런의 감사도 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95ED A1 audit)" "의도된 park"
+past95e R95ED
+check "95e 픽스처: 넷째 런은 아직 끝나지 않았고 종료 행이 없다" \
+  "$( [ -s "$(rd95e R95ED)/done" ] && printf done || printf open)/$(eline95e R95ED)" "open/0"
+ans95e R95ED "$(rd95e R95ED)/halt/A1#1.md" 'adopt as a requirement'
+ln95ed=$(ln95e R95ED)
+check "95e: 진전 축 없는 런의 마감 뒤 답은 종료 행 · 중단 답 · 이월 순서로 선다" \
+  "$rc/$( [ -s "$(rd95e R95ED)/done" ] && printf done || printf open)/$(order95e R95ED "$ln95ed")" "0/done/순서"
+check "95e: 그 답은 판독기가 이월로 읽는다" "$(byst95e R95ED)" "$ln95ed:A1"
+
+# 마감 갈래 2 — 진전 축(비용 천장)이 있는 런. 마감을 넘겨도 마지막 인계가 이월이 아니면 런은
+# 끝나지 않고 답은 이 런의 몫이다. 그 답을 이월하고 이월 인계를 쓰면, 다음 답에서 디스패처가
+# 런을 끝내고 그 답을 넘긴다.
+park95e R95EE "$STUB_AU_PARK"
+check "95e 픽스처: 다섯째 런의 감사도 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EE A1 audit)" "의도된 park"
+past95e R95EE 100
+check "95e 픽스처: 다섯째 런은 지난 마감 · 진전 축 있음이다" \
+  "$(in95e R95EE eval 'gate_past_deadline && printf y || printf n; printf "|"; gate_progress_axes_unbounded && printf y || printf n' 2>/dev/null)" "y|n"
+REC95EE="$(rd95e R95EE)/halt/A1#1.md"
+ans95e R95EE "$REC95EE" reject
+ln95ee=$(ln95e R95EE)
+check "95e: 진전 축 있는 런이 마감을 넘겨도 이월 인계가 없으면 답은 이월되지 않는다" \
+  "$rc/$( [ -s "$(rd95e R95EE)/done" ] && printf done || printf open)/$(eline95e R95EE)/$(defers95e R95EE)" "0/open/0/0"
+in95e R95EE gate_carry_defer_row infra - A1 'B:A1#2' "$ln95ee" '마감 경과' >/dev/null 2>&1
+in95e R95EE gate_append handoff 교대=1 사유=이월 '버린 선택지=-' '막힌 지점=-' '다음 후보=-' 'CI 대기=-' \
+  '대상=infra' '기록 시각=2026-10-19T00:00:00Z' >/dev/null 2>&1
+check "95e 픽스처: 이월 인계 뒤 다섯째 런은 마감 종료 판정이 선다" \
+  "$(in95e R95EE eval 'gate_defer_end_due && printf y || printf n' 2>/dev/null)" "y"
+ans95e R95EE "$REC95EE" 'adopt as a requirement'
+ln95ef=$(ln95e R95EE)
+check "95e: 이월 인계 뒤 마감을 넘긴 런의 답은 종료 행 · 중단 답 · 이월 순서로 선다" \
+  "$rc/$( [ -s "$(rd95e R95EE)/done" ] && printf done || printf open)/$(order95e R95EE "$ln95ef")/$(byst95e R95EE)" "0/done/순서/$ln95ef:A1"
+
+# 스테이지 자기 답과 입양 사본 — 이월은 halt-answer 의 세 `중단 답` 쓰기가 합쳐지는 로그 줄
+# 바로 뒤 한 자리에서만 불린다. 스테이지 자기 답은 그보다 앞에서 돌아가고, 입양 사본을 쓰는
+# 함수는 그 자리를 지나지 않는다.
+check "95e: 끝난 런의 이월은 halt-answer 의 공통 꼬리 한 자리에서만 불린다" \
+  "$( { grep -c 'gate_halt_answer_defer_after_end "' "$GATE" || true; } | tr -d ' ')/$(awk '
+      /log "중단 답 기록 — \$seg ← \$hopt \(\$hby\)"/ { at = NR; next }
+      at && /^[[:space:]]*#/ { next }
+      at { print (/gate_halt_answer_defer_after_end "/ ? "꼬리" : "다른 줄"); exit }' "$GATE")" "1/꼬리"
+
+for r95e in R95EA R95EB R95EC R95ED R95EE; do
+  ( cd "$WT" && git worktree remove --force "$WT-run-$r95e-A1" ) >/dev/null 2>&1 || true
+done
+( cd "$WT" && git worktree prune ) >/dev/null 2>&1 || true
+rm -f "$WT/$DOC95E"
+
+# ---------------------------------------------------------------------------
 # 86. 런 개시가 대시보드 서버를 하나 띄우고, 띄우지 말아야 할 자리에서는 띄우지 않는다
 # --- section: 86 | group: base | covers: snapshot, exec | anchors: 86: 끄개 기본값 아래의 런 개시는 서버 기록을 남기지 않는다, 86: 끄개만 풀면 같은 런 개시가 서버 기록을 남긴다, 86: python3 가 없으면 서버 기록을 남기지 않는다, 86: python3 부재는 원장의 행 계열 순서를 바꾸지 않는다, 86: 비스테이지 snapshot 의 런 개시가 서버 하나를 띄운다, 86: 두 번째 런 개시는 서버를 더 띄우지 않는다, 86: 동시에 들어온 첫 진입 둘도 서버 하나와 기록 하나를 남긴다, 86: 자동 해소가 켜져도 기기전역 open 은 플러그인 보호 룰에 거부되고 실행되지 않는다, 86: 자동 해소가 꺼져도 기기전역 open 은 승인 대기 없이 같은 룰에 거부된다, 86: 순수 읽기인 url 도 쓰기 등급으로 매겨져 같은 룰에 거부된다, 86: argv0 로 직접 부른 dashboard.py open 도 실행되지 않는다 ---
 #
