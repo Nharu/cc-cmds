@@ -113,10 +113,13 @@
 #   CHECK_PUSH_FAIL_FAST    1 stops the job pool at its first failure, 0 runs
 #                           every job to its end. Unset or empty, an
 #                           unattended run is 1 and any other run 0; items
-#                           is always 0. An unattended run with 1 and a
-#                           budget only stops starting jobs at the first
-#                           failure: the running ones end and keep their
-#                           pass records, and the budget still cuts them
+#                           is always 0. An unattended run with 1 cuts no
+#                           running job at the first failure, with a budget
+#                           or without one: the running ones end and keep
+#                           their pass records, the sections and goals the
+#                           caller named still start, and only the derived
+#                           goals wait for the verdict on the failure. The
+#                           budget still cuts them all
 #   CC_CHECK_PUSH_STOP_GRACE  seconds a stopped job gets between TERM and
 #                           KILL (default 60)
 #   CHECK_PUSH_SATURATION_PERMILLE  the saturation threshold in permille of
@@ -157,11 +160,43 @@
 # often the budget cut each goal. The next attempt on the same head within six
 # hours keeps that base when it is an ancestor of the base just fetched, so
 # the passes the cut run recorded are reused, and stamps `base출처=이어감`
-# with the fetched base in `fetch베이스=`. A goal the budget cut twice is left
-# to the pull request's rest-tests when the lint workflow runs them for a path
-# this head changed, judged by scripts/ci-paths.sh against the `lint` rows of
+# with the fetched base in `fetch베이스=`. A record that names a failure pins no
+# other base than the one just fetched, so a fix that landed there is tested. A
+# goal the budget cut twice is left to the pull request's rest-tests when the
+# lint workflow runs them for a path this head changed, judged by scripts/ci-paths.sh against the `lint` rows of
 # the tested commit's scripts/ci-paths.tsv (`CI몫=` in the stamp). A stamp removes the
-# record; a failure leaves it.
+# record; a failure leaves it, with the items that failed in `실패항목=`. A failed
+# item goes in before its `실패 확정` line is said and leaves only when it is
+# judged 무관, so a run killed in between leaves it too.
+#
+# A FAILURE THE BASE HAS TOO DOES NOT END AN UNATTENDED RUN. With
+# CHECK_PUSH_JOBS above 1, run judges each failed step and item where it fails:
+# scripts/test-tree.sh base-verdict --unrelated, a child with a clone of its
+# own, runs it on the base and compares what failed, and what the base does not
+# give as well it runs once more on the tested tree. A lint, readme or
+# check-cheap failure, or a failed derived goal, is 무관 when the base gives the
+# same failure and the pull request's CI runs the same check. Everything else is
+# 미확인: an item the caller named, a stale README.md, a check CI does not run
+# for this change, and whatever could not be judged. A pass of the second run
+# is reported and excuses nothing. Each judged item gets one line
+# `check-push: 무관 판정 — <item>: <무관|미확인> · 베이스 <cell> · 재실행 <cell>
+# · CI <돈다|안 돈다 (<reason>)>`. After 무관 alone the run goes on, starts the
+# goals that waited and passes with exit 0, `무관실패=` in the stamp and a
+# `check-push: 무관 실패 — …` line here and in verify. A failed step that is
+# 미확인 ends the serial steps, and then only the named items run, once, before
+# the run ends 1.
+#
+# A PASS AFTER A FAILURE OF THE SAME COMMIT SAYS SO. The items an earlier
+# attempt on this head failed, kept in the record's `실패항목=`, go into the
+# stamp's `앞선실패=`, and the pass and verify name them in a
+# `check-push: 앞선 실패 — …` line: running the same commit again until it passes
+# clears nothing by itself.
+#
+# THE VERDICT FILE. With CC_PIPELINE_RUN_DIR and CC_PIPELINE_SEGMENT set, a run
+# that judged a failure leaves push-check/<segment>.md in the run directory:
+# `커밋=<40 hex>`, `판정=<무관통과|멈춤>` and each 무관 판정 line as a list item.
+# A pass without a failure removes it, and an unfinished run leaves it alone. A
+# write that fails is a warning and changes nothing.
 #
 # A DERIVED GOAL IS LEFT TO CI FROM THE FIRST ATTEMPT when the run is
 # unattended, it is a run/ goal that came in by derivation and
@@ -206,7 +241,8 @@
 # failed in cc-cmds-last-failed.tsv under this worktree's own git directory,
 # and the next run's job pool starts those first (scripts/test-tree.sh).
 #
-# Exit codes: 0 passed / stamped, 1 a check failed or no stamp, 2 usage, a
+# Exit codes: 0 passed / stamped (failures judged 무관 included), 1 a check
+# failed or no stamp, 2 usage, a
 # base that is not a commit, or an unattended run whose head changed
 # plugins/cc-cmds/orchestrator/gate.sh against its merge-base with the base
 # while CHECK_PUSH_SECTIONS is empty (refused before the clone, so the tree is
@@ -229,6 +265,10 @@ CP_GATE_PATH="plugins/cc-cmds/orchestrator/gate.sh"
 # The derivation runs this script's sibling, not the tested tree's copy, so a
 # tree that lacks the script or carries an older one derives the same way.
 CP_READERS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rest-readers.sh"
+# The judge of the failures the base has too, and what it said in this run.
+CP_TEST_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-tree.sh"
+CP_UR_LINES=""
+CP_UR_STOP=""
 # Read once here: the children never see it, because tt_scrubbed drops every
 # CHECK_PUSH_* variable.
 CP_JOBS="${CHECK_PUSH_JOBS:-4}"
@@ -249,9 +289,12 @@ CP_LAST_FAILED="cc-cmds-last-failed.tsv"
 check_push_judge_reset() {
   CP_LINT_RC=""
   CP_LINT_WHY=""
+  CP_LJOB_RC=""
+  CP_LJOB_WHY=""
   CP_MAC_RC=""
   CP_NARROW_RC=""
   CP_NARROW=""
+  CP_SJ_DONE=""
 }
 check_push_judge_reset
 
@@ -499,6 +542,15 @@ check_push_union() {
   printf '%s' "$all"
 }
 
+# The comma list <list> without the items of <gone>.
+check_push_minus() {
+  local all="" g
+  for g in $(printf '%s' "$1" | tr ',' ' '); do
+    case ",$2," in *",$g,"*) ;; *) all="${all:+$all,}$g" ;; esac
+  done
+  printf '%s' "$all"
+}
+
 # The sections this run took from lane records, comma-joined; 없음 when none;
 # 꺼짐 when a switch kept lanes from being judged at all (CHECK_PUSH_REUSE=0,
 # or CHECK_PUSH_JOBS=1, which runs every section in one test-gate call).
@@ -511,20 +563,43 @@ check_push_reused_sections() {
 }
 
 # Writes the resume record $1 — head $2, base $3, first start $4, attempt $5,
-# cut goals $6 — through a temporary file, and drops the records of the same
-# directory older than 24 hours.
+# cut goals $6, the items earlier attempts of this head failed on $7 — through a
+# temporary file, and drops the records of the same directory older than 24
+# hours.
 check_push_resume_write() {
   local f="$1" d tmp
   d="${f%/*}"
   mkdir -p "$d" || return 1
   find "$d" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
   tmp=$(mktemp "$d/.resume.XXXXXX") || return 1
-  if ! printf 'v=1\ncommit=%s\nbase=%s\n처음=%s\n시도=%s\n잘린목표=%s\n' "$2" "$3" "$4" "$5" "$6" > "$tmp" \
+  if ! printf 'v=1\ncommit=%s\nbase=%s\n처음=%s\n시도=%s\n잘린목표=%s\n실패항목=%s\n' "$2" "$3" "$4" "$5" "$6" "$7" > "$tmp" \
     || ! mv -f "$tmp" "$f"; then
     rm -f "$tmp"
     return 1
   fi
   return 0
+}
+
+# Puts the items $1 among the ones this attempt failed (pend) and writes the
+# record again. With no item it only writes it. This and check_push_excused
+# work on the variables of the check_push_run that called them, at times
+# through the job pool. Only run keeps failures: items adds none.
+check_push_failed_note() {
+  [ "$verb" = run ] || return 0
+  pend=$(check_push_union "$pend" "${1:-}")
+  [ -n "$rs" ] || return 0
+  check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$pend")" \
+    || printf 'check-push: 경고 — 시도 기록 %s 에 실패한 항목을 적지 못했다\n' "$rs" >&2
+  return 0
+}
+
+# Takes the items $1, just judged 무관, into ur and out of the failures this
+# attempt and the ones before it left in the record.
+check_push_excused() {
+  ur=$(check_push_union "$ur" "$1")
+  pend=$(check_push_minus "$pend" "$1")
+  prior=$(check_push_minus "$prior" "$1")
+  check_push_failed_note
 }
 
 # How often the cut-goal list $1 (`<goal>:<count>,…`) counts goal $2; 0 when
@@ -587,17 +662,30 @@ check_push_ci_covers() {
   return "$CP_LINT_RC"
 }
 
-# The judgement of check_push_ci_covers, made anew at every call.
+# The same for the lint-and-readme job, which runs `make lint` and the README
+# check.
+check_push_ci_lints() {
+  if [ -z "$CP_LJOB_RC" ]; then
+    CP_LJOB_RC=0
+    check_push_ci_judge "$1" "$2" lint-and-readme || CP_LJOB_RC=1
+    CP_LJOB_WHY="$CP_CI_WHY"
+  fi
+  CP_CI_WHY="$CP_LJOB_WHY"
+  return "$CP_LJOB_RC"
+}
+
+# The judgement of check_push_ci_covers for job $3 of the lint workflow
+# (default rest-tests), made anew at every call.
 check_push_ci_judge() {
-  local base="$1" commit="$2" wf="$TT_WORK/.github/workflows/lint.yml" judge="$TT_WORK/scripts/ci-paths.sh" has rc=0
+  local base="$1" commit="$2" job="${3:-rest-tests}" wf="$TT_WORK/.github/workflows/lint.yml" judge="$TT_WORK/scripts/ci-paths.sh" has rc=0
   CP_CI_WHY=""
   if [ ! -f "$wf" ]; then
     CP_CI_WHY="시험 트리에 .github/workflows/lint.yml 이 없다"
     return 1
   fi
-  has=$(yq '.jobs | has("rest-tests")' "$wf" 2>/dev/null) || has=""
+  has=$(yq ".jobs | has(\"$job\")" "$wf" 2>/dev/null) || has=""
   if [ "$has" != true ]; then
-    CP_CI_WHY="시험 트리의 lint.yml 에 jobs.rest-tests 가 없다(또는 yq 로 읽지 못했다)"
+    CP_CI_WHY="시험 트리의 lint.yml 에 jobs.$job 가 없다(또는 yq 로 읽지 못했다)"
     return 1
   fi
   if [ ! -f "$judge" ]; then
@@ -813,6 +901,7 @@ check_push_required() {
 check_push_sat_judge() {
   local base="$1" commit="$2" judge="$TT_WORK/scripts/ci-paths.sh" sel="$TT_WORK/scripts/gate-select.sh" out first rc
   CP_SJ_GATE=2
+  CP_SJ_DONE=1
   check_push_mac_match "$base" "$commit" || :
   CP_SJ_MAC="$CP_MAC_RC"
   CP_SJ_SEL="판정불가"
@@ -888,6 +977,182 @@ check_push_sat_defers_goal() {
   return 0
 }
 
+# --- failures the base has too -----------------------------------------------
+#
+# An unattended run does not stop on a failure the base gives as well when the
+# pull request's CI runs the same check again: such a failure is 무관, and it is
+# said, stamped and left to CI. Everything else is 미확인 and fails the run.
+
+# 0 when CI runs every section of the comma list $1 on the pull request, else 1
+# with the reason in CP_CI_WHY. Whether the check is required is not asked: the
+# merge waits for every check of the head it merges.
+check_push_ur_ci_sections() {
+  local s
+  [ -n "$CP_SJ_DONE" ] || check_push_sat_judge "$2" "$3"
+  if [ "$CP_SJ_GATE" != 0 ]; then
+    CP_CI_WHY="이 변경이 gate 워크플로의 경로에 걸리지 않는다(또는 판정하지 못했다)"
+    return 1
+  fi
+  case "$CP_SJ_SEL" in
+    전량) return 0 ;;
+    절) ;;
+    *) CP_CI_WHY="gate-select 가 판정하지 못했다"; return 1 ;;
+  esac
+  for s in $(printf '%s' "$1" | tr ',' ' '); do
+    case ",$CP_SJ_IDS," in
+      *",$s,"*) ;;
+      *) CP_CI_WHY="gate-select 가 절 $s 를 고르지 않는다"; return 1 ;;
+    esac
+  done
+  return 0
+}
+
+# The same for one failed recipe command $1 of check-cheap: a test-gate call by
+# its sections, a command of the lint recipe by the lint job, a script the REST
+# goals run by rest-tests.
+check_push_ur_ci_command() {
+  local cmd="$1" s
+  case "$cmd" in
+    "bash scripts/test-gate.sh --sections "*)
+      s="${cmd#"bash scripts/test-gate.sh --sections "}"
+      case "$s" in
+        *[!A-Za-z0-9,._-]*) ;;
+        *) check_push_ur_ci_sections "$s" "$2" "$3"; return "$?" ;;
+      esac
+      ;;
+  esac
+  if awk '/^lint:/ { on = 1; next } on && !/^\t/ { exit } on { sub(/^\t[@-]*/, ""); print }' "$TT_WORK/Makefile" 2>/dev/null | grep -Fx -- "$cmd" > /dev/null; then
+    check_push_ci_lints "$2" "$3"
+    return "$?"
+  fi
+  case "$cmd" in
+    "bash "*" "*) ;;
+    "bash "?*)
+      if tt_list_goals | grep -Fx -- "run/${cmd#bash }" > /dev/null; then
+        check_push_ci_covers "$2" "$3"
+        return "$?"
+      fi
+      ;;
+  esac
+  CP_CI_WHY="CI 가 같은 명령을 돌리는지 확인하지 못했다: $cmd"
+  return 1
+}
+
+# Judges the failed serial steps $1, goals $2 and sections $3 of the tested tree
+# against base $4 and head $5. $6 is the goals the caller named, $7 the epoch
+# second to stop at (empty: none), and $8 `fresh` when step readme failed on a
+# stale README.md, which no base can excuse. Prints one 무관 판정 line an item,
+# appends it to CP_UR_LINES, and sets CP_UR_STOP to the items judged 미확인.
+# The comparison is made by a child, test-tree.sh base-verdict --unrelated, in a
+# clone of its own; a child that fails or leaves an item out excuses nothing.
+check_push_unrelated() {
+  local steps="$1" goals="$2" secs="$3" base="$4" head="$5" named="$6" dl="$7" fresh="${8:-}"
+  local dir="$TT_DIR/unrelated-logs" i it g pid rc kind a b c d bcell rcell ok why verdict line ncmd
+  CP_UR_STOP=""
+  rm -rf "$dir"
+  mkdir -p "$dir/logs"
+  : > "$dir/out"
+  if [ -n "$goals$secs" ]; then
+    i=0
+    while [ "$i" -lt "${#TT_PJ_KIND[@]}" ]; do
+      if [ "${TT_PJ_BAD[$i]:-0}" = 1 ]; then
+        for it in $(printf '%s' "${TT_PJ_FIDS[$i]}" | tr ',' ' '); do
+          cp "$TT_POOL_DIR/job-$i/out" "$dir/logs/${it//\//_}" 2>/dev/null
+        done
+      fi
+      i=$((i + 1))
+    done
+  fi
+  if [ "$fresh" != fresh ] && { [ "$TT_OUTCOME" = 합침 ] || [ "$TT_OUTCOME" = 조상 ]; }; then
+    printf 'check-push: 무관 판정을 시작한다 — 실패한 항목 %s 를 base %s 와 견준다\n' \
+      "$(printf '%s' "$steps $goals $secs" | tr -s ' ' ',' | sed -e 's/^,//' -e 's/,$//')" "$base" >&2
+    bash "$CP_TEST_TREE" base-verdict --unrelated --base "$base" --head "$head" --expect "$TT_TREE" \
+      --jobs "$TT_JOBS" --steps "$steps" --goals "$goals" --sections "$secs" --head-logs "$dir/logs" --deadline "$dl" \
+      > "$dir/out" 2> "$dir/err" < /dev/null &
+    pid=$!
+    TT_POOL_PIDS="$pid"
+    wait "$pid"
+    rc=$?
+    TT_POOL_PIDS=""
+    if [ "$rc" != 0 ]; then
+      printf 'check-push: 무관 판정 실패 — 판정 명령이 종료 코드 %s 로 끝났다\n' "$rc" >&2
+      tail -n 20 "$dir/err" >&2
+      : > "$dir/out"
+    fi
+  fi
+  for it in $(printf '%s' "$steps,$goals,$secs" | tr ',' ' '); do
+    kind=goal
+    case ",$steps," in *",$it,"*) kind=step ;; esac
+    case ",$secs," in *",$it,"*) kind=section ;; esac
+    bcell="판정 못 함"
+    rcell="안 함"
+    ok=1
+    ncmd=0
+    why=""
+    case "$kind:$it" in
+      step:check-cheap) ;;
+      step:*) check_push_ci_lints "$base" "$TT_COMMIT" || { ok=0; why="$CP_CI_WHY"; } ;;
+      goal:*) check_push_ci_covers "$base" "$TT_COMMIT" || { ok=0; why="$CP_CI_WHY"; } ;;
+      section:*) check_push_ur_ci_sections "$it" "$base" "$TT_COMMIT" || { ok=0; why="$CP_CI_WHY"; } ;;
+    esac
+    while IFS=$'\t' read -r a b c d; do
+      [ "$b" = "$it" ] || continue
+      case "$a" in
+        항목)
+          bcell="$c"
+          rcell="$d"
+          ;;
+        명령)
+          [ "$it" = check-cheap ] || continue
+          ncmd=$((ncmd + 1))
+          [ "$ok" = 1 ] || continue
+          check_push_ur_ci_command "$c" "$base" "$TT_COMMIT" < /dev/null || { ok=0; why="$CP_CI_WHY"; }
+          ;;
+      esac
+    done < "$dir/out"
+    if [ "$it" = check-cheap ] && [ "$ncmd" = 0 ]; then
+      ok=0
+      why="실패한 명령을 알 수 없다"
+    fi
+    verdict="미확인"
+    if [ "$bcell" = "같은 실패" ] && [ "$ok" = 1 ]; then
+      case "$kind" in
+        step) verdict="무관" ;;
+        goal) case ",$named," in *",$it,"*) ;; *) verdict="무관" ;; esac ;;
+      esac
+    fi
+    line="check-push: 무관 판정 — $it: $verdict · 베이스 $bcell · 재실행 $rcell · CI "
+    if [ "$ok" = 1 ]; then line="${line}돈다"; else line="${line}안 돈다 ($why)"; fi
+    printf '%s\n' "$line" >&2
+    CP_UR_LINES="${CP_UR_LINES}- ${line#check-push: }
+"
+    [ "$verdict" = "무관" ] || CP_UR_STOP="${CP_UR_STOP:+$CP_UR_STOP,}$it"
+  done
+  return 0
+}
+
+# The verdict file of the run's segment, push-check/<segment>.md in the run
+# directory: the commit $1, the outcome $2 (무관통과 or 멈춤) and the judged
+# lines, for whoever opens or comments on the pull request. With $2 empty the
+# run failed nothing and the file goes. It never changes the run's result.
+check_push_verdict_file() {
+  local d="${CC_PIPELINE_RUN_DIR:-}" s="${CC_PIPELINE_SEGMENT:-}" f tmp=""
+  [ -n "$d" ] && [ -n "$s" ] || return 0
+  case "$s" in */*|.*) return 0 ;; esac
+  f="$d/push-check/$s.md"
+  if [ -z "$2" ]; then
+    rm -f "$f" 2>/dev/null || printf 'check-push: 경고 — 판정 파일 %s 를 지우지 못했다\n' "$f" >&2
+    return 0
+  fi
+  if mkdir -p "$d/push-check" 2>/dev/null && tmp=$(mktemp "$d/push-check/.verdict.XXXXXX" 2>/dev/null) \
+    && printf '커밋=%s\n판정=%s\n%s' "$1" "$2" "$CP_UR_LINES" > "$tmp" && mv -f "$tmp" "$f"; then
+    return 0
+  fi
+  [ -z "$tmp" ] || rm -f "$tmp"
+  printf 'check-push: 경고 — 판정 파일 %s 를 쓰지 못했다\n' "$f" >&2
+  return 0
+}
+
 # The item list $1 with whitespace read as a separator: the value is cut at its
 # commas, each piece loses its outer whitespace, and a run of whitespace inside
 # a piece becomes one comma. A piece that holds nothing stays an empty item, so
@@ -916,8 +1181,10 @@ check_push_run() {
   local start budget ff deadline="" sdone="" cutstep="" left="" prc=0 unfinished=0 now
   local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
   local satf="" cis="" satg="" cand_s cand_g reus fhb
+  local judge=0 ur="" urstop="" prior="" pend="" istage="" psecs pgoals pn pdone="" st
   start=$(date +%s)
   check_push_judge_reset
+  CP_UR_LINES=""
   make_bin="${CC_CHECK_PUSH_MAKE:-make}"
   secs=$(check_push_norm_items "${CHECK_PUSH_SECTIONS:-}")
   goals=$(check_push_norm_items "${CHECK_PUSH_GOALS:-}")
@@ -1051,13 +1318,18 @@ check_push_run() {
   # FETCH_HEAD keeps one. A record of this head from the last six hours whose
   # base is here and is an ancestor of the base just fetched (or that base)
   # pins the tested base to it, so the passes an earlier attempt recorded
-  # still hold; anything else starts the record over at attempt 1.
+  # still hold; anything else starts the record over at attempt 1. So does a
+  # record that names a failure, once the base moved: the base's fix of that
+  # failure must reach the run. The goals the deadline cut stay counted then:
+  # they are goals of this head, and it is still too slow for them here.
   if [ "$src" = "FETCH_HEAD" ]; then
     rs="$gdir/$CP_RESUME_DIR/$commit"
     now=$(date +%s)
     rs_first="$now"
     tries=1
     if [ -f "$rs" ]; then
+      # What this head failed on before stays said, whatever base comes next.
+      if [ "$(check_push_field "$rs" commit)" = "$commit" ]; then prior=$(check_push_field "$rs" 실패항목); fi
       ob=$(check_push_field "$rs" base)
       of=$(check_push_field "$rs" 처음)
       ot=$(check_push_field "$rs" 시도)
@@ -1074,6 +1346,9 @@ check_push_run() {
               why="기록의 베이스 $ob 가 이 저장소에 없다"
             elif ! git merge-base --is-ancestor "$ob" "$base" 2>/dev/null; then
               why="기록의 베이스 $ob 가 방금 fetch 한 베이스 $base 의 조상이 아니다"
+            elif [ -n "$prior" ] && [ "$ob" != "$base" ]; then
+              why="앞선 시도가 $prior 에서 실패했고 베이스가 $ob 에서 움직였다"
+              cutl=$(check_push_field "$rs" 잘린목표)
             fi
             ;;
         esac
@@ -1109,7 +1384,7 @@ check_push_run() {
     return 2
   fi
 
-  if [ -n "$rs" ] && ! check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl"; then
+  if [ -n "$rs" ] && ! check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$prior"; then
     printf 'check-push: 경고 — 시도 기록 %s 를 쓰지 못했다. 이번 시도는 이어 돌릴 수 없다\n' "$rs" >&2
     rs=""
   fi
@@ -1318,6 +1593,11 @@ $reus
   # keeps is reused, and otherwise it runs in a checkout of its own, made
   # before it waits for its slots, and its pass is recorded.
   # Past the deadline no step starts: it and every item after it are left.
+  # A pooled unattended run judges a failed step where it fails: one the base
+  # fails as well and CI runs again does not end the bundle. Any other ends it,
+  # and what follows is the items the caller named, once, so the run still says
+  # how they stand.
+  if [ "$verb" = run ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ "$TT_JOBS" -gt 1 ]; then judge=1; fi
   tt_slots_init
   for step in $steps; do
     if [ -n "$deadline" ] && [ "$(date +%s)" -ge "$deadline" ]; then
@@ -1345,6 +1625,7 @@ $reus
         PATH="$it.shim:$PATH"
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
       fi
+      tt_unset_callers
       if [ "$how" = exec ]; then exec "$make_bin" "$step"; fi
       CC_TEST_SLOT_HELD=1
       export CC_TEST_SLOT_HELD
@@ -1354,13 +1635,31 @@ $reus
     ts_release "$got"
     [ "$step" != check-cheap ] || tt_item_done "$it" "$rc" "make:check-cheap" "$rec"
     if [ "$rc" != 0 ]; then
+      check_push_failed_note "$step"
       printf 'check-push: 실패 확정 — 단계 %s rc=%s\n' "$step" "$rc" >&2
+      if [ "$judge" = 1 ]; then
+        # A generator that died may leave half a README.md to the items below.
+        [ "$step" != readme ] || tt_git checkout --quiet -- README.md 2>/dev/null
+        check_push_unrelated "$step" "" "" "$base" "$commit" "$named" "$deadline"
+        if [ -z "$CP_UR_STOP" ]; then
+          check_push_excused "$step"
+          sdone="${sdone:+$sdone,}$step"
+          continue
+        fi
+      fi
+      urstop="$step"
       stage="$step"
       break
     fi
     if [ "$step" = readme ] && ! tt_git diff --exit-code -- README.md; then
+      check_push_failed_note readme
       printf 'check-push: README.md 가 생성 결과와 다르다 (make readme 뒤 커밋한다)\n' >&2
       printf 'check-push: 실패 확정 — 단계 readme (README.md 신선도)\n' >&2
+      if [ "$judge" = 1 ]; then
+        tt_git checkout --quiet -- README.md 2>/dev/null
+        check_push_unrelated readme "" "" "$base" "$commit" "$named" "$deadline" fresh
+      fi
+      urstop="readme"
       stage="readme"
       break
     fi
@@ -1368,13 +1667,25 @@ $reus
   done
 
   # The job pool stops at the deadline and, with fail-fast, at its first
-  # failure. An unattended run with a deadline drains instead of stopping at
-  # that failure: no job starts, the running ones end and keep their pass
-  # records, and the deadline still cuts them. Interactive fail-fast and a run
-  # with the budget off stop the running jobs. The CHECK_PUSH_JOBS=1 path runs
-  # the sections in one test-gate call and the goals in one make, with no
-  # record a later attempt could reuse, so neither reaches it.
-  if [ -z "$stage" ] && [ -z "$cutstep" ]; then
+  # failure. An unattended run drains instead of stopping at that failure: the
+  # running jobs end and keep their pass records, the items the caller named
+  # still start, and only the derived goals wait; the deadline still cuts them
+  # all. Once the pool ended, its failures are judged, and when the base has
+  # every one of them and CI runs it again the goals that waited go into
+  # another pool under the same deadline. Interactive fail-fast stops the
+  # running jobs. The CHECK_PUSH_JOBS=1 path runs the sections in one test-gate
+  # call and the goals in one make, with no record a later attempt could reuse
+  # and no result by item, so none of this reaches it. After a failed step that
+  # ended the bundle the pool holds the named items alone.
+  psecs="$TT_SECTIONS"
+  pgoals="$TT_GOALS"
+  if [ -n "$stage" ] && [ "$judge" = 1 ]; then
+    pgoals=""
+    for g in $(printf '%s' "$TT_GOALS" | tr ',' ' '); do
+      case ",$named," in *",$g,"*) pgoals="${pgoals:+$pgoals,}$g" ;; esac
+    done
+  fi
+  if [ -z "$cutstep" ] && { [ -z "$stage" ] || { [ "$judge" = 1 ] && [ -n "$psecs$pgoals" ]; }; }; then
     TT_FAIL_FAST="$ff"
     if [ "$TT_JOBS" -gt 1 ]; then
       TT_DEADLINE="$deadline"
@@ -1384,24 +1695,61 @@ $reus
         printf 'check-push: 경고 — CHECK_PUSH_JOBS=1 의 직렬 경로는 통과 기록이 없어 시간 예산 %s초를 절·목표에 적용하지 않는다\n' "$budget" >&2
       fi
     fi
-    if [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ "$verb" = run ] && [ "$ff" = 1 ] && [ -n "$TT_DEADLINE" ]; then
-      TT_FAIL_DRAIN=1
-    else
-      TT_FAIL_DRAIN=0
-    fi
-    tt_run_items "$TT_SECTIONS" "$TT_GOALS"
-    prc=$?
-    if [ -n "$TT_FAILED" ]; then
-      stage="$TT_FAILED"
-    elif [ "$prc" = 5 ]; then
-      unfinished=1
-    elif [ "$prc" != 0 ]; then
-      stage="$(check_push_items_step "$TT_SECTIONS" "$TT_GOALS")"
+    if [ "$judge" = 1 ] && [ "$ff" = 1 ]; then TT_FAIL_DRAIN=1; else TT_FAIL_DRAIN=0; fi
+    if [ "$judge" = 1 ]; then TT_NAMED="$named"; else unset TT_NAMED; fi
+    TT_FAIL_HOOK=check_push_failed_note
+    while :; do
+      tt_run_items "$psecs" "$pgoals"
+      prc=$?
+      pdone="$pdone${TT_DONE_ITEMS:+${pdone:+,}$TT_DONE_ITEMS}"
+      if [ -z "$TT_FAILED" ]; then
+        if [ "$prc" = 5 ]; then
+          unfinished=1
+        elif [ "$prc" != 0 ]; then
+          istage="$(check_push_items_step "$psecs" "$pgoals")"
+        fi
+        break
+      fi
+      if [ "$judge" = 0 ]; then
+        istage="$TT_FAILED"
+        break
+      fi
+      check_push_unrelated "" "$TT_FAILED_GOALS" "$TT_FAILED_SECTIONS" "$base" "$commit" "$named" "$deadline"
+      if [ -n "$CP_UR_STOP" ]; then
+        # What is 무관 stays excused beside what is not.
+        check_push_excused "$(check_push_minus "$TT_FAILED_GOALS,$TT_FAILED_SECTIONS" "$CP_UR_STOP")"
+        urstop=$(check_push_union "$urstop" "$CP_UR_STOP")
+        istage="$TT_FAILED"
+        break
+      fi
+      check_push_excused "$TT_FAILED_GOALS"
+      [ -n "$TT_UNFINISHED_GOALS$TT_UNFINISHED_SECTIONS" ] || break
+      if [ -n "$deadline" ] && [ "$(date +%s)" -ge "$deadline" ]; then
+        unfinished=1
+        break
+      fi
+      # Every failed goal has ended, so what is left is always fewer.
+      pn=$(printf '%s' "$pgoals" | tr ',' '\n' | grep -c .)
+      if [ -n "$TT_UNFINISHED_SECTIONS" ] || [ "$(printf '%s' "$TT_UNFINISHED_GOALS" | tr ',' '\n' | grep -c .)" -ge "$pn" ]; then
+        istage="$TT_FAILED"
+        break
+      fi
+      psecs=""
+      pgoals="$TT_UNFINISHED_GOALS"
+    done
+    TT_FAIL_HOOK=""
+    if [ "$judge" = 0 ] && [ -n "$istage" ]; then
+      check_push_failed_parts "$istage"
+      urstop=$(check_push_union "$CP_FAILED_SECTIONS" "$CP_FAILED_GOALS")
     fi
     if [ -n "$rs" ] && [ -n "${TT_CUT_GOALS:-}" ]; then
       cutl=$(check_push_cut_bump "$cutl" "$TT_CUT_GOALS")
-      check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" \
+      check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$pend")" \
         || printf 'check-push: 경고 — 시도 기록 %s 에 잘린 목표를 적지 못했다\n' "$rs" >&2
+    fi
+    if [ -z "$stage" ]; then
+      stage="$istage"
+      istage=""
     fi
   fi
 
@@ -1420,7 +1768,7 @@ $reus
       [ -z "$TT_SECTIONS" ] || left="$left,$TT_SECTIONS"
       [ -z "$TT_GOALS" ] || left="$left,$TT_GOALS"
     else
-      sdone="$sdone${TT_DONE_ITEMS:+${sdone:+,}$TT_DONE_ITEMS}"
+      sdone="$sdone${pdone:+${sdone:+,}$pdone}"
       left="$TT_UNFINISHED_SECTIONS"
       [ -z "$TT_UNFINISHED_GOALS" ] || left="${left:+$left,}$TT_UNFINISHED_GOALS"
     fi
@@ -1449,31 +1797,37 @@ $reus
     return 0
   fi
 
+  # A failed step and the named items that failed after it are two stages.
   if [ -n "$stage" ]; then
-    case "$TT_OUTCOME" in
-      합침|조상)
-        printf 'check-push: 합친 트리 실패 — base=%s 단계=%s\n' "$base" "$stage" >&2
-        check_push_merged_rerun_line "$stage" "$commit" >&2
-        # The cause line names only the failed step's items and runs them on
-        # the base alone, in a pool as wide as this run's, so nothing this
-        # tree already failed or passed is run again.
-        case "$stage" in
-          절=*|목표=*)
-            check_push_failed_parts "$stage"
-            printf 'check-push: 원인 판정 (게이트 --surface 트리밖쓰기 --reach 런로컬) — bash scripts/test-tree.sh base-verdict --base %s --head %s --expect %s%s%s --jobs %s\n' \
-              "$base" "$commit" "$TT_TREE" "${CP_FAILED_SECTIONS:+ --sections $CP_FAILED_SECTIONS}" "${CP_FAILED_GOALS:+ --goals $CP_FAILED_GOALS}" "$TT_JOBS" >&2
-            if [ "$TT_JOBS" = 1 ]; then
-              printf 'check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄다 — 원인 판정의 브랜치 결함 항목에는 이 트리에서 통과한 항목이 섞일 수 있다\n' >&2
-            fi
-            ;;
-        esac
-        tt_base_status_line "check-push" "$base" >&2
-        ;;
-      *)
-        printf 'check-push: 실패 — 단계=%s\n' "$stage" >&2
-        check_push_rerun_line "$stage" >&2
-        ;;
-    esac
+    for st in "$stage" "$istage"; do
+      [ -n "$st" ] || continue
+      case "$TT_OUTCOME" in
+        합침|조상)
+          printf 'check-push: 합친 트리 실패 — base=%s 단계=%s\n' "$base" "$st" >&2
+          check_push_merged_rerun_line "$st" "$commit" >&2
+          # The cause line names only the failed step's items and runs them on
+          # the base alone, in a pool as wide as this run's, so nothing this
+          # tree already failed or passed is run again.
+          case "$st" in
+            절=*|목표=*)
+              check_push_failed_parts "$st"
+              printf 'check-push: 원인 판정 (게이트 --surface 트리밖쓰기 --reach 런로컬) — bash scripts/test-tree.sh base-verdict --base %s --head %s --expect %s%s%s --jobs %s\n' \
+                "$base" "$commit" "$TT_TREE" "${CP_FAILED_SECTIONS:+ --sections $CP_FAILED_SECTIONS}" "${CP_FAILED_GOALS:+ --goals $CP_FAILED_GOALS}" "$TT_JOBS" >&2
+              if [ "$TT_JOBS" = 1 ]; then
+                printf 'check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄다 — 원인 판정의 브랜치 결함 항목에는 이 트리에서 통과한 항목이 섞일 수 있다\n' >&2
+              fi
+              ;;
+          esac
+          ;;
+        *)
+          printf 'check-push: 실패 — 단계=%s\n' "$st" >&2
+          check_push_rerun_line "$st" >&2
+          ;;
+      esac
+    done
+    case "$TT_OUTCOME" in 합침|조상) tt_base_status_line "check-push" "$base" >&2 ;; esac
+    check_push_failed_note "$urstop"
+    check_push_verdict_file "$commit" 멈춤
     printf 'check-push: 커밋 %s 검사 실패 — 도장을 찍지 않는다\n' "$commit" >&2
     return 1
   fi
@@ -1521,12 +1875,24 @@ $reus
       printf '포화=%s\n' "$satf"
       printf 'CI몫절=%s\n' "$(tt_or_none "$cis")"
     fi
+    printf '무관실패=%s\n' "$(tt_or_none "$ur")"
+    printf '앞선실패=%s\n' "$(tt_or_none "$prior")"
   } > "$CP_TMP_STAMP" || return 1
   mv -f "$CP_TMP_STAMP" "$stamp" || return 1
   CP_TMP_STAMP=""
   # The head passed: its attempts are over.
   [ -z "$rs" ] || rm -f "$rs"
+  check_push_verdict_file "$commit" "${ur:+무관통과}"
   printf 'check-push: 통과 — 커밋 %s (트리 %s) 에 도장을 찍었다\n' "$commit" "$tree"
+  check_push_excused_lines "$ur" "$prior"
+}
+
+# What a pass carries along, one line each when there is any: the failures the
+# base has too ($1) and the items earlier attempts of the same commit failed on
+# ($2), which a pass alone does not clear.
+check_push_excused_lines() {
+  [ -z "$1" ] || [ "$1" = "없음" ] || printf 'check-push: 무관 실패 — %s (base 에서도 같은 실패이고 PR 의 CI 가 다시 돌린다)\n' "$1"
+  [ -z "$2" ] || [ "$2" = "없음" ] || printf 'check-push: 앞선 실패 — %s (같은 커밋의 앞선 시도가 여기서 실패했다)\n' "$2"
 }
 
 check_push_verify() {
@@ -1570,6 +1936,8 @@ check_push_verify() {
   if [ -n "$f" ] && [ "$f" != "없음" ]; then
     printf 'check-push: CI 몫 절 — %s (로컬에서 돌리지 않았다)\n' "$f"
   fi
+  # Both are said and refuse nothing; a stamp without the fields has neither.
+  check_push_excused_lines "$(check_push_field "$stamp" 무관실패)" "$(check_push_field "$stamp" 앞선실패)"
   if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
     f=$(check_push_field "$stamp" 합침)
     case "$f" in
@@ -1601,6 +1969,8 @@ check_push_self_test() {
   hasnt() { case "$2" in *"$3"*) bad "$1" "「$3」 있음: $2" ;; *) ok "$1" ;; esac; }
   self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
   tt_st_scrub
+  # A case that wants a verdict file names a run directory of its own.
+  unset CC_PIPELINE_RUN_DIR CC_PIPELINE_SEGMENT
   T=$(mktemp -d "${TMPDIR:-/tmp}/check-push-selftest.XXXXXX") || return 1
   T=$(cd "$T" && pwd)
   mkdir -p "$T/tmp" "$T/bin"
@@ -1811,7 +2181,9 @@ EOF
   has "F12 묶음 단계마다 자리를 잡는다" "$out" "check-push: 자리 잡음 단계 lint (0초 대기)"
   has "F12 마지막 묶음 단계도 자리를 잡는다" "$out" "check-push: 자리 잡음 단계 check-cheap (0초 대기)"
   out=$(sed -n 's/=.*$//p' "$stamp" | tr '\n' ' ')
-  check "F12 도장 v2 필드" "$out" "v commit at bash 합침 base base출처 fetch tested_tree sections goals 절+베이스 충돌경로 대역 병렬 자리대기 재사용 재사용절 시간예산 시도 CI몫 fetch베이스 유도목표 유도없음 유도릴리스 포화 CI몫절 "
+  check "F12 도장 v2 필드" "$out" "v commit at bash 합침 base base출처 fetch tested_tree sections goals 절+베이스 충돌경로 대역 병렬 자리대기 재사용 재사용절 시간예산 시도 CI몫 fetch베이스 유도목표 유도없음 유도릴리스 포화 CI몫절 무관실패 앞선실패 "
+  check "F12 실패가 없던 도장의 무관실패·앞선실패" "$(check_push_field "$stamp" 무관실패) $(check_push_field "$stamp" 앞선실패)" "없음 없음"
+  hasnt "F12 실패가 없으면 무관 실패 줄도 앞선 실패 줄도 없다" "$out" " 실패 — "
   check "F12 무인 도장의 포화·CI몫절" "$(check_push_field "$stamp" 포화) $(check_push_field "$stamp" CI몫절)" "0/1500 없음"
   check "F12 재사용을 끈 실행의 도장은 재사용=꺼짐" "$(check_push_field "$stamp" 재사용)" "꺼짐"
   check "F12 재사용을 끈 실행의 도장은 재사용절=꺼짐" "$(check_push_field "$stamp" 재사용절)" "꺼짐"
@@ -2684,22 +3056,25 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   check "F42 조상이 아닌 기록 베이스: 새 베이스, base출처=FETCH_HEAD, 시도 1" "$rc $(cur_field base) $(cur_field base출처) $(cur_field 시도)" "0 $sm4 FETCH_HEAD 1"
   has "F42 조상이 아닌 기록 베이스: 잇지 않는 까닭" "$out" "가 방금 fetch 한 베이스 $sm4 의 조상이 아니다"
 
-  # Unattended early stop drains: g1 fails at once, g2 sleeps a few seconds
-  # and passes, and g3 waits behind the two jobs at a time and never starts.
-  # The run ends 1 after g2 ends, keeps g2's pass record and names g3 alone as
-  # unfinished; the next attempt, with g1 fixed, reuses g2. The commit changes
-  # goals.txt, which g1 reads, so no earlier record of g1 holds, and g2 reads
-  # b.txt so its pass leaves a record.
+  # An unattended run ends the items the caller named: g1 fails at once, g2
+  # sleeps a few seconds and passes, and g3 waits behind the two jobs at a time
+  # and still starts. The run ends 1 with both passes recorded and nothing
+  # unfinished; the next attempt, with g1 fixed, reuses g2 and g3 and says that
+  # g1 failed before. The commit changes goals.txt, which g1 reads, so no
+  # earlier record of g1 holds, and g2 and g3 read b.txt so their passes leave
+  # a record.
   rw goals.txt 'g1\ng2\ng3\n'
   printf 'b.txt\n' > "$T/reads-g2"
+  printf 'b.txt\n' > "$T/reads-g3"
   : > "$T/fail-g1"
   printf 'sleep 3\n' > "$T/run-g2"
   fh_line "$sm4"
   out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 CHECK_PUSH_GOALS=g1,g2,g3); rc=$?
   check "F42 무인 조기 종료: 종료 코드 1" "$rc" "1"
   has "F42 무인 조기 종료: 도는 목표는 끝까지 돌아 끝 줄을 남긴다" "$out" "check-push: 끝 — 목표 g2 rc=0"
-  has "F42 무인 조기 종료: 드레인 멈춤 줄" "$out" "check-push: 멈춤 — 실패 확정 · 새 잡을 시작하지 않고 도는 잡 1개는 끝까지 돌려 기록한다"
-  has "F42 무인 조기 종료: 시작하지 않은 목표만 끝나지 않은 항목" "$out" "check-push: 끝나지 않은 항목 — g3"
+  has "F42 무인 조기 종료: 드레인 멈춤 줄" "$out" "check-push: 멈춤 — 실패 확정 · 유도 목표의 새 잡을 시작하지 않고 도는 잡 1개는 끝까지 돌려 기록한다"
+  has "F42 무인 조기 종료: 기다리던 지명 목표도 시작해 끝낸다" "$out" "check-push: 끝 — 목표 g3 rc=0"
+  hasnt "F42 무인 조기 종료: 끝나지 않은 항목이 없다" "$out" "끝나지 않은 항목"
   has "F42 무인 조기 종료: 실패한 항목만 단계에 든다" "$out" "check-push: 합친 트리 실패 — base=$sm4 단계=목표=g1"
   case "$out" in
     *"check-push: 실패 확정 — 목표 g1 rc=1"*"검사 실패 — 도장을 찍지 않는다"*) ok "F42 무인 조기 종료: 실패 확정 줄이 마지막 판정 줄보다 앞" ;;
@@ -2709,27 +3084,77 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   fh_line "$sm4"
   : > "$T/order.log"
   out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 CHECK_PUSH_GOALS=g1,g2,g3); rc=$?
-  check "F42 무인 조기 종료 뒤 고친 시도: 통과하고 드레인이 남긴 g2 를 다시 돌리지 않는다" \
-    "$rc $(grep -c '^make:--no-print-directory g2$' "$T/order.log")" "0 $(ve 0 1)"
+  check "F42 무인 조기 종료 뒤 고친 시도: 통과하고 앞서 끝난 g2·g3 을 다시 돌리지 않는다" \
+    "$rc $(grep -c '^make:--no-print-directory g2$' "$T/order.log") $(grep -c '^make:--no-print-directory g3$' "$T/order.log")" "0 $(ve '0 0' '1 1')"
   has "F42 무인 조기 종료 뒤 고친 시도: g2 의 재사용 줄" "$out" "$(ve 'check-push: 재사용 make:g2 ← ' 'check-push: 통과')"
-  # Interactive fail-fast named 1 still stops the running job, and so does an
-  # unattended run with the budget off, which has no deadline to bound a drain.
+  check "F42 무인 조기 종료 뒤 고친 시도: 도장이 앞선 실패를 남긴다" "$(cur_field 무관실패) $(cur_field 앞선실패)" "없음 g1"
+  has "F42 무인 조기 종료 뒤 고친 시도: 앞선 실패 줄" "$out" "check-push: 앞선 실패 — g1 (같은 커밋의 앞선 시도가 여기서 실패했다)"
+  out=$(cvrun); rc=$?
+  check "F42 무인 조기 종료 뒤 고친 시도: verify 는 앞선 실패가 있는 도장을 받는다" "$rc" "0"
+  has "F42 무인 조기 종료 뒤 고친 시도: verify 의 앞선 실패 줄" "$out" "check-push: 앞선 실패 — g1 ("
+  # Killed after a failure was said and before it was judged: g1 fails at once
+  # and TERM comes while g2 still runs. The record already names g1, so the
+  # next pass of the commit says it failed before. The base had moved on by
+  # then, and the attempt after a failure takes the base just fetched, where a
+  # cut attempt without one keeps its own.
+  rw goals.txt 'g1\ng2\ng3\n\n'
+  hb0=$(cd "$W" && git rev-parse HEAD)
+  rsf="$W/.git/cc-cmds-check-push-resume/$hb0"
+  : > "$T/fail-g1"
+  printf 'sleep 60\n' > "$T/run-g2"
+  fh_line "$sm2"
+  (cd "$W" && exec env CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 CHECK_PUSH_GOALS=g1,g2 \
+    bash "$self" run > "$T/term.out" 2>&1) &
+  p=$!
+  t0=0
+  while [ "$t0" -lt 60 ] && ! grep -q '실패 확정 — 목표 g1' "$T/term.out" 2>/dev/null; do
+    sleep 1
+    t0=$((t0 + 1))
+  done
+  kill -TERM "$p" 2>/dev/null
+  wait "$p"
+  rc=$?
+  rm -f "$T/fail-g1" "$T/run-g2"
+  check "F42 실패 확정 뒤에 끊긴 실행: 종료 코드 143, 판정 전에 기록한 실패항목" \
+    "$rc $(grep -c '무관 판정' "$T/term.out") $(check_push_field "$rsf" 실패항목) $(check_push_field "$rsf" base)" "143 0 g1 $sm2"
+  # What the deadline cut before is still counted on the new base.
+  sed 's/^잘린목표=$/잘린목표=g2:2/' "$rsf" > "$T/rs-cut"
+  cp "$T/rs-cut" "$rsf"
+  fh_line "$sm4"
+  out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=2 CHECK_PUSH_GOALS=g1,g2); rc=$?
+  check "F42 실패 확정 뒤에 끊긴 실행의 다음 통과: 앞선실패, 새로 받은 베이스" \
+    "$rc $(cur_field 앞선실패) $(cur_field base) $(cur_field base출처)" "0 g1 $sm4 FETCH_HEAD"
+  has "F42 앞선 시도가 실패했고 베이스가 움직이면: 잇지 않는 까닭" "$out" "check-push: 시도 기록을 잇지 않는다 — 앞선 시도가 g1 에서 실패했고 베이스가 $sm2 에서 움직였다"
+  check "F42 앞선 시도가 실패했고 베이스가 움직여도: 두 번 잘린 목표의 수가 남는다" "$(printf '%s\n' "$out" | grep -cE 'CI 몫( 아님)? — g2 \(')" "1"
+  # items keeps no failure: only run's own failures stand against its pass. g1
+  # reads no file, so its pass above would be used again if its record stayed.
+  rm -rf "$items_dir/make:g1"
+  : > "$T/fail-g1"
+  fh_line "$sm4"
+  out=$(cirun CC_PIPELINE_RUN_ID=t CHECK_PUSH_REUSE=1 CHECK_PUSH_JOBS=2 CHECK_PUSH_GOALS=g1); rc=$?
+  rm -f "$T/fail-g1"
+  check "F42 items 의 실패는 실패항목에 들지 않는다" "$rc|$(check_push_field "$rsf" 실패항목)" "1|"
+  # Interactive fail-fast named 1 stops the running job.
   : > "$T/fail-g1"
   printf 'sleep 30\n' > "$T/run-g2"
-  for p in "대화형 CHECK_PUSH_FAIL_FAST=1" "무인 CHECK_PUSH_BUDGET_SECS=0"; do
-    fh_line "$sm4"
-    t0=$(date +%s)
-    case "$p" in
-      대화형*) out=$(cprun CHECK_PUSH_FAIL_FAST=1 CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 CHECK_PUSH_GOALS=g1,g2,g3); rc=$? ;;
-      *) out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_BUDGET_SECS=0 CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 CHECK_PUSH_GOALS=g1,g2,g3); rc=$? ;;
-    esac
-    el=$(( $(date +%s) - t0 ))
-    check "F42 $p: 종료 코드 1" "$rc" "1"
-    if [ "$el" -lt 25 ]; then ok "F42 $p: 느린 목표를 기다리지 않는다"; else bad "F42 $p: 느린 목표를 기다리지 않는다" "${el}초"; fi
-    has "F42 $p: 도는 잡을 끊는다" "$out" "check-push: 멈춤 — 실패 확정 · 새 잡을 시작하지 않고 도는 잡 1개를 끊는다"
-    has "F42 $p: 끊긴 목표와 시작하지 않은 목표가 끝나지 않은 항목" "$out" "check-push: 끝나지 않은 항목 — g2,g3"
-  done
-  rm -f "$T/reads-g2"
+  p="대화형 CHECK_PUSH_FAIL_FAST=1"
+  t0=$(date +%s)
+  out=$(cprun CHECK_PUSH_FAIL_FAST=1 CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 CHECK_PUSH_GOALS=g1,g2,g3); rc=$?
+  el=$(( $(date +%s) - t0 ))
+  check "F42 $p: 종료 코드 1" "$rc" "1"
+  if [ "$el" -lt 25 ]; then ok "F42 $p: 느린 목표를 기다리지 않는다"; else bad "F42 $p: 느린 목표를 기다리지 않는다" "${el}초"; fi
+  has "F42 $p: 도는 잡을 끊는다" "$out" "check-push: 멈춤 — 실패 확정 · 새 잡을 시작하지 않고 도는 잡 1개를 끊는다"
+  has "F42 $p: 끊긴 목표와 시작하지 않은 목표가 끝나지 않은 항목" "$out" "check-push: 끝나지 않은 항목 — g2,g3"
+  # An unattended run with the budget off ends its running jobs all the same.
+  printf 'sleep 3\n' > "$T/run-g2"
+  p="무인 CHECK_PUSH_BUDGET_SECS=0"
+  fh_line "$sm4"
+  out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_BUDGET_SECS=0 CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 CHECK_PUSH_GOALS=g1,g2,g3); rc=$?
+  check "F42 $p: 종료 코드 1" "$rc" "1"
+  has "F42 $p: 도는 잡을 끊지 않는다" "$out" "check-push: 끝 — 목표 g2 rc=0"
+  has "F42 $p: 기다리던 지명 목표도 끝낸다" "$out" "check-push: 끝 — 목표 g3 rc=0"
+  hasnt "F42 $p: 끝나지 않은 항목이 없다" "$out" "끝나지 않은 항목"
+  rm -f "$T/reads-g2" "$T/reads-g3"
   # Interactive runs every job to its end, and says the failure first.
   printf 'sleep 3\n' > "$T/run-g2"
   out=$(cprun CHECK_PUSH_JOBS=2 CHECK_PUSH_GOALS=g1,g2); rc=$?
@@ -3262,6 +3687,183 @@ EOF
   s47_at "mkdir -p plugins/cc-cmds/orchestrator && printf 'g\n' > plugins/cc-cmds/orchestrator/gate.sh"
   out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=1 CC_CHECK_PUSH_LOAD_SAMPLE="$sat47" CC_CHECK_PUSH_REQUIRED_CONTEXTS="$all47"); rc=$?
   check "F47 gate.sh 를 바꾸고 절을 지명하지 않은 무인 실행은 포화여도 2" "$rc $(printf '%s\n' "$out" | grep -c '포화')" "2 0"
+
+  # --- F51 베이스에도 있는 실패 -----------------------------------------------------
+  # Branch u51 adds to the F47 fixture a Makefile whose steps run scripts of the
+  # tree, with the real make, and goals a.sh, r.sh and b.sh that stay local when
+  # data/direct.txt changes. Each script fails when its data/<x>-fail is there,
+  # so a case puts the failure on the base, on the head or on both. Every head
+  # forks from u51 before its base moved, so the tested tree is a merge.
+  local u51 n51=0 A51=run/tools/a.sh B51=run/tools/b.sh f51="$T/run51/push-check/S.md" Z51="printf 'z\n' > data/zz.txt" D51="printf 'd2\n' > data/direct.txt"
+  sed "s|@T@|$T|g" > "$T/bin/rmake" <<'EOF'
+#!/usr/bin/env bash
+printf 'step:%s\n' "$1" >> "@T@/order.log"
+exec make --no-print-directory "$@"
+EOF
+  sed "s|@T@|$T|g" > "$T/bin/make51" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do last="$a"; done
+case "${1:-}:$last" in
+  --no-print-directory:run/tools/*)
+    printf 'make:%s\n' "$*" >> "@T@/order.log"
+    bash "${last#run/}"
+    exit ;;
+esac
+exec "@T@/bin/make" "$@"
+EOF
+  chmod +x "$T/bin/rmake" "$T/bin/make51"
+  (
+    cd "$W" || exit 1
+    sgit checkout -q -b u51 s47
+    printf 'lint:\n\t@bash tools/lint.sh\nreadme:\n\t@bash tools/readme.sh\ncheck-cheap:\n\t@bash scripts/test-gate.sh --sections s1\n\t@bash tools/u.sh\n\t@bash tools/odd.sh x\n' > Makefile
+    printf 'g1\ng2\nrun/tools/a.sh\nrun/tools/r.sh\nrun/tools/b.sh\nrun/tools/u.sh\n' > goals.txt
+    f51_sh() { printf '[ ! -f data/%s-fail ] || { echo "FAIL: %s — $$"; exit 1; }\n' "$1" "$1"; }
+    { f51_sh lint; printf 'printf "leak:%%s\\n" "${SKILLS_DIR-}${CC_PIPELINE_RUN_ID-}" >> "%s/leak51"\n' "$T"; } > tools/lint.sh
+    printf '[ ! -f data/stale ] || echo stale >> README.md\n' > tools/readme.sh
+    f51_sh gate >> scripts/test-gate.sh
+    { printf 'cat data/in.txt\n'; f51_sh u; } > tools/u.sh
+    f51_sh odd > tools/odd.sh
+    { printf 'cat data/direct.txt\n'; f51_sh a; } > tools/a.sh
+    printf 'cat data/direct.txt\nsleep 3\n' > tools/r.sh
+    printf 'cat data/direct.txt\n' > tools/b.sh
+    printf 'run/tools/a.sh\tdata/direct.txt\nrun/tools/r.sh\tdata/direct.txt\nrun/tools/b.sh\tdata/direct.txt\n' > scripts/check-push-ci.tsv
+    printf 'jobs:\n  lint-and-readme:\n    runs-on: x\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+    sgit add -A && sgit commit -q -m U51
+  ) > /dev/null 2>&1 || bad "F51 픽스처" "u51 커밋 실패"
+  u51_at() {  # <base commands> <head commands>
+    n51=$((n51 + 1))
+    (
+      cd "$W" || exit 1
+      sgit checkout -q -b "b51-$n51" u51 && eval "$1" && sgit add -A && sgit commit -q --allow-empty -m "b51-$n51"
+      sgit checkout -q -b "h51-$n51" u51 && eval "$2" && sgit add -A && sgit commit -q -m "h51-$n51"
+    ) > /dev/null 2>&1
+    fh_line "$(cd "$W" && git rev-parse "b51-$n51")"
+    : > "$T/order.log"
+  }
+  r51() {
+    cprun CC_PIPELINE_RUN_ID=t CC_PIPELINE_RUN_DIR="$T/run51" CC_PIPELINE_SEGMENT=S CHECK_PUSH_JOBS=2 CC_CHECK_PUSH_STOP_GRACE=2 \
+      CC_TEST_TREE_SHARD="$T/bin/shard" CC_CHECK_PUSH_MAKE="$T/bin/rmake" CC_TEST_TREE_MAKE="$T/bin/make51" "$@"
+  }
+  # What a run left: its exit code, the stamp and the verdict file's 판정.
+  e51() { printf '%s %s %s' "$rc" "$([ -f "$W/.git/cc-cmds-check-push/$(cur_tree)" ] && echo 도장 || echo 없음)" "$(sed -n 's/^판정=//p' "$f51" 2>/dev/null)"; }
+  mkdir -p "$T/run51"
+  printf '절\ts1\n' > "$T/sel47"
+
+  # A serial step: the same failure passes and the bundle goes on.
+  u51_at "echo x > data/lint-fail" "$Z51"
+  out=$(r51 SKILLS_DIR=/nonexistent); rc=$?
+  check "F51 베이스에도 있는 단계 실패: 통과, 도장, 무관통과" "$(e51)" "0 도장 무관통과"
+  has "F51 단계 실패의 판정 줄" "$out" "check-push: 무관 판정 — lint: 무관 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+  has "F51 통과 뒤 무관 실패 줄" "$out" "check-push: 무관 실패 — lint (base 에서도 같은 실패이고 PR 의 CI 가 다시 돌린다)"
+  check "F51 도장의 무관실패·앞선실패" "$(cur_field 무관실패) $(cur_field 앞선실패) $(cur_field 합침)" "lint 없음 합침"
+  has "F51 무관 단계 뒤에도 묶음이 이어진다" "$(tr '\n' ' ' < "$T/order.log")" "step:check-cheap "
+  check "F51 판정 파일" "$(cat "$f51")" "커밋=$(cd "$W" && git rev-parse HEAD)
+판정=무관통과
+- 무관 판정 — lint: 무관 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+  out=$(cvrun); rc=$?
+  check "F51 verify 는 무관 실패가 있는 도장을 받는다" "$rc" "0"
+  has "F51 verify 가 무관 실패 줄을 찍는다" "$out" "check-push: 무관 실패 — lint ("
+
+  # A pass without a failure clears the verdict file, and the step sees neither
+  # the caller's scan override nor the pipeline's variables.
+  rm -f "$T/leak51"
+  u51_at true "$Z51"
+  out=$(r51 SKILLS_DIR=/nonexistent); rc=$?
+  check "F51 실패 없는 통과는 판정 파일을 지운다" "$rc $([ -e "$f51" ] && echo 있음 || echo 없음)" "0 없음"
+  hasnt "F51 실패가 없으면 판정하지 않는다" "$out" "무관 판정"
+  check "F51 직렬 단계는 부른 쪽 변수를 물려받지 않는다" "$(cat "$T/leak51")" "leak:"
+
+  # The failure is the head's own: the bundle ends there, and the items the
+  # caller named run once before the run ends 1.
+  u51_at true "echo x > data/lint-fail"
+  out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
+  check "F51 시험 트리에만 있는 단계 실패: 1, 도장 없음, 멈춤" "$(e51)" "1 없음 멈춤"
+  has "F51 시험 트리에만 있는 실패의 판정 줄" "$out" "check-push: 무관 판정 — lint: 미확인 · 베이스 통과 · 재실행 실패 · CI 돈다"
+  has "F51 멈춘 단계 뒤에 지명 목표는 돈다" "$out" "check-push: 끝 — 목표 g1 rc=0"
+  hasnt "F51 멈춘 단계 뒤의 단계는 돌지 않는다" "$(tr '\n' ' ' < "$T/order.log")" "step:check-cheap"
+  has "F51 멈춘 단계의 합친 트리 실패 줄" "$out" "단계=lint"
+  check "F51 시도 기록의 실패항목" "$(check_push_field "$W/.git/cc-cmds-check-push-resume/$(cd "$W" && git rev-parse HEAD)" 실패항목)" "lint"
+
+  # The same failure on both trees, where CI does not run the check.
+  u51_at "echo x > data/lint-fail" "printf 'h3\n' > h.txt"
+  out=$(r51); rc=$?
+  check "F51 CI 가 돌리지 않는 변경: 1, 멈춤" "$(e51)" "1 없음 멈춤"
+  has "F51 CI 가 돌리지 않는 변경의 판정 줄" "$out" "check-push: 무관 판정 — lint: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 안 돈다 ("
+
+  # check-cheap is judged by its failed commands.
+  u51_at "echo x > data/u-fail" "$Z51"
+  out=$(r51); rc=$?
+  check "F51 check-cheap 의 REST 목표 명령: 통과" "$(e51) $(cur_field 무관실패)" "0 도장 무관통과 check-cheap"
+  u51_at "echo x > data/gate-fail" "$Z51"
+  out=$(r51); rc=$?
+  check "F51 check-cheap 의 test-gate 명령: CI 가 고른 절이면 통과" "$(e51) $(cur_field 무관실패)" "0 도장 무관통과 check-cheap"
+  printf '절\ts9\n' > "$T/sel47"
+  u51_at "echo x > data/gate-fail" "$Z51"
+  out=$(r51); rc=$?
+  check "F51 check-cheap 의 test-gate 명령: CI 가 고르지 않은 절이면 1" "$(e51)" "1 없음 멈춤"
+  has "F51 고르지 않은 절의 까닭" "$out" "CI 안 돈다 (gate-select 가 절 s1 를 고르지 않는다)"
+  printf '절\ts1\n' > "$T/sel47"
+  u51_at "echo x > data/odd-fail" "$Z51"
+  out=$(r51); rc=$?
+  check "F51 check-cheap 의 CI 가 모르는 명령: 1" "$(e51)" "1 없음 멈춤"
+  has "F51 CI 가 모르는 명령의 까닭" "$out" "CI 안 돈다 (CI 가 같은 명령을 돌리는지 확인하지 못했다: bash tools/odd.sh x)"
+
+  # A derived goal: the goals that waited run in another pool after the verdict.
+  u51_at "echo x > data/a-fail" "$D51"
+  out=$(r51); rc=$?
+  check "F51 베이스에도 있는 유도 목표 실패: 통과" "$(e51) $(cur_field 무관실패)" "0 도장 무관통과 $A51"
+  has "F51 유도 목표 실패의 판정 줄" "$out" "check-push: 무관 판정 — $A51: 무관 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+  has "F51 판정 전에는 유도 목표를 새로 시작하지 않는다" "$out" "check-push: 멈춤 — 실패 확정 · 유도 목표의 새 잡을 시작하지 않고 도는 잡 1개는 끝까지 돌려 기록한다"
+  has "F51 무관 판정 뒤 남은 유도 목표가 돈다" "$out" "check-push: 끝 — 목표 $B51 rc=0"
+  # A failure judged 무관 leaves the record, the one an attempt before this
+  # left included: the budget runs out on the goals after it, so the record
+  # stays to be read.
+  u51_at "echo x > data/lint-fail" "$D51"
+  p="$W/.git/cc-cmds-check-push-resume/$(cd "$W" && git rev-parse HEAD)"
+  mkdir -p "${p%/*}"
+  printf 'v=1\ncommit=%s\nbase=%s\n처음=%s\n시도=1\n잘린목표=\n실패항목=lint,g9\n' \
+    "${p##*/}" "$(cd "$W" && git rev-parse "b51-$n51")" "$(date +%s)" > "$p"
+  printf '90\n' > "$T/slow-s1"
+  out=$(r51 CHECK_PUSH_SECTIONS=s1 CHECK_PUSH_BUDGET_SECS=45); rc=$?
+  rm -f "$T/slow-s1"
+  has "F51 무관으로 본 단계 뒤에 예산이 끝난 실행의 판정 줄" "$out" "check-push: 무관 판정 — lint: 무관 ·"
+  check "F51 무관으로 본 항목은 시도 기록에 남지 않는다" "$rc $(check_push_field "$p" 실패항목)" "5 g9"
+  u51_at true "$D51; echo x > data/a-fail"
+  out=$(r51); rc=$?
+  check "F51 시험 트리에만 있는 유도 목표 실패: 1" "$(e51)" "1 없음 멈춤"
+  has "F51 시험 트리에만 있는 유도 목표 실패의 판정 줄" "$out" "check-push: 무관 판정 — $A51: 미확인 · 베이스 통과 · 재실행 실패 · CI 돈다"
+  has "F51 시작하지 않은 유도 목표가 끝나지 않은 항목" "$out" "check-push: 끝나지 않은 항목 — $B51"
+
+  # What the caller named is never excused, and neither is a stale README.md.
+  u51_at "echo x > data/a-fail" "$Z51"
+  out=$(r51 CHECK_PUSH_GOALS="$A51"); rc=$?
+  check "F51 지명한 목표의 실패: 1" "$(e51)" "1 없음 멈춤"
+  has "F51 지명한 목표의 판정 줄" "$out" "check-push: 무관 판정 — $A51: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+  u51_at "echo x > rows.txt" "$Z51"
+  out=$(r51 CHECK_PUSH_SECTIONS=s1); rc=$?
+  check "F51 지명한 절의 실패: 1" "$(e51)" "1 없음 멈춤"
+  has "F51 지명한 절의 판정 줄" "$out" "check-push: 무관 판정 — s1: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+  u51_at "echo x > data/stale" "$Z51"
+  out=$(r51); rc=$?
+  check "F51 README.md 신선도 실패: 1" "$(e51)" "1 없음 멈춤"
+  has "F51 README.md 신선도의 판정 줄" "$out" "check-push: 무관 판정 — readme: 미확인 · 베이스 판정 못 함 · 재실행 안 함 · CI 돈다"
+
+  # CHECK_PUSH_JOBS=1 judges nothing.
+  u51_at "echo x > data/lint-fail" "$Z51"
+  out=$(r51 CHECK_PUSH_JOBS=1); rc=$?
+  check "F51 CHECK_PUSH_JOBS=1 은 판정하지 않는다" "$rc $(printf '%s\n' "$out" | grep -c '무관 판정')" "1 0"
+
+  # A judge that dies excuses nothing. The copy of scripts/ carries a
+  # test-tree.sh that is the library for check-push and fails as a command.
+  mkdir -p "$T/cp51"
+  for p in "$(dirname "$self")"/*; do [ ! -f "$p" ] || ln -s "$p" "$T/cp51/${p##*/}"; done
+  rm -f "$T/cp51/test-tree.sh"
+  printf 'if [ "${1:-}" = base-verdict ]; then echo boom >&2; exit 7; fi\n. "%s"\n' "$(dirname "$self")/test-tree.sh" > "$T/cp51/test-tree.sh"
+  u51_at "echo x > data/lint-fail" "$Z51"
+  out=$(self="$T/cp51/check-push.sh"; r51); rc=$?
+  check "F51 판정 명령이 죽으면: 1" "$(e51)" "1 없음 멈춤"
+  has "F51 판정 명령이 죽은 줄" "$out" "check-push: 무관 판정 실패 — 판정 명령이 종료 코드 7 로 끝났다"
+  has "F51 판정 명령이 죽으면 미확인이다" "$out" "check-push: 무관 판정 — lint: 미확인 · 베이스 판정 못 함 · 재실행 안 함 · CI 돈다"
   (cd "$W" && sgit checkout -q h) > /dev/null 2>&1
 
   # --- (5) a commit that changes the tree has no stamp ------------------------------
@@ -3278,8 +3880,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 429 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 429 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 485 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 485 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
