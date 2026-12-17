@@ -50996,7 +50996,29 @@ gate_done_note() {
     printf '%s\n' "$1" >> "$RUN_DIR/done"
   else
     printf '%s\n' "$1" > "$RUN_DIR/done"
+    GATE_DONE_CREATED=1
   fi
+}
+
+# Set to 1 by the call that writes the first line of `done`.
+GATE_DONE_CREATED=0
+
+gate_successor_notice() {
+  # gate_successor_notice [종료 부류] — one log line, after the ending row, that
+  # tells the seat which called this gate that the run ended in its own call and
+  # that it judges the follow-up run in this call's return. Only when this call
+  # made `done`, the manifest carries a `재킥오프` consent row and the caller is
+  # the seat (`gate_may_raise_banner`). It is a log line, not a banner, and it
+  # is written whether or not the end has settled: the judgment records an
+  # unsettled end as a wait. A run a person gave up or another run took over
+  # (`포기`·`이어받음`) gets none — a person already decided what follows it.
+  # The gate never writes the judgment record itself.
+  [ "${GATE_DONE_CREATED:-0}" = "1" ] || return 0
+  case "${1:-}" in 포기|이어받음) return 0 ;; esac
+  [ -n "$(manifest_rekick_rows)" ] || return 0
+  gate_may_raise_banner || return 0
+  log "런이 끝났습니다 — 이 좌석이 이 호출의 반환에서 후속을 판정합니다(Seat re-kickoff)"
+  return 0
 }
 
 readonly GATE_REKICK_CAUSES="마감 천장 무진전 사이클예산 표면이동 연기마감 결함 외부대기 판단정지 대상미선언 슬라이싱 시각승인대기 말단상한 P0잔존 해당없음"
@@ -51351,6 +51373,7 @@ gate_end_run() {
     return 0
   fi
   rm -f "$RUN_DIR/done.$$" 2>/dev/null || true
+  GATE_DONE_CREATED=1
   # THE RUN'S DEAD LEASES GO WITH ITS END. A run that ended no longer
   # dispatches, so a lease nobody holds any more only lengthens the scan every
   # other run's admission makes under the table lock. Only records whose holders
@@ -51365,6 +51388,7 @@ gate_end_run() {
   fi
   # The rationale is clipped to what the row has left; see `gate_free_budget`.
   gate_end_row "$name" "$why" "$cause" "$ekind" "$fp"
+  gate_successor_notice "$ekind"
   warn "boundary $name ends the run — $why"
   if cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
     # `ended` is the event kind the run's other terminal points already use. A
@@ -65450,6 +65474,7 @@ gate_verb_act() {
       gate_done_note "$_void_line"
       # Every `done` writer writes an ending row; gate_end_row says why.
       gate_end_row "무효화 종료" "$rationale" 해당없음 || true
+      gate_successor_notice
       # The itemised dispositions land beside `done`, never inside it — the file
       # is a one-line contract with four consumers. An invalidated run gets the
       # enumeration too: what it disposed of on the way to being invalidated is
@@ -65532,6 +65557,7 @@ gate_verb_act() {
     else
       gate_end_row "종료 조건 성립" "$rationale" 해당없음 완료 || true
     fi
+    gate_successor_notice
     gate_write_disposition_report
     wtc_run 라우터 || true
     # The notification seat is carried over from the other parent; its own
