@@ -563,6 +563,7 @@ ORCH_TESTS := \
 	scripts/test-rekick.sh \
 	scripts/test-rekick-part2.sh \
 	scripts/test-rekick-adopt.sh \
+	scripts/test-successor.sh \
 	scripts/test-team-witness-init.sh \
 	scripts/test-team-witness-publish.sh \
 	scripts/test-witness-write-pretool-hook.sh \
