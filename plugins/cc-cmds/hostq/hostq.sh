@@ -799,9 +799,9 @@ hq_check_opts() {
   fi
 }
 
-# Derives the role (HQ_ROLE) and the top level (HQ_RTOP) of argv "$@" whatever
-# the options say, then the weight key, the declared weight, the command default
-# weight and the device for whatever the options did not give.
+# Derives the role (HQ_ROLE), the top level (HQ_RTOP) and the command default
+# weight (HQ_CMD_WEIGHT) of argv "$@" whatever the options say, then the weight
+# key, the declared weight and the device for whatever the options did not give.
 hq_derive() {
   local v k d IFS=' '
   HQ_DECL_WEIGHT=""
@@ -814,7 +814,7 @@ hq_derive() {
     HQ_V_ROLE=""
     HQ_V_DEVOP=""
     hq_classify_argv "$PWD" "$@" > /dev/null
-    # The command default weight holds whatever the options gave: the gate
+    # The command default weight is set whatever the options gave: the gate
     # always passes --key, and --device whenever the act has a device.
     case "$HQ_V" in
       queued\ *)
