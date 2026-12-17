@@ -46139,11 +46139,11 @@ gate_spend_argv_check() {
   # gate_spend_argv_check <word>... — 0 when the words are exactly `<usd>
   # <source>` in the two shapes a `유료 호출` row takes; a refusal line and
   # GATE_EXIT_VOCAB otherwise.
-  if [ $# -ne 2 ] \
-     || ! printf '%s' "$1" | LC_ALL=C grep -Eqx '[0-9]+(\.[0-9]{1,6})?' \
-     || ! printf '%s' "$2" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' \
-     || [ "$(printf '%s\n' "$1" | wc -l | tr -d ' ')" != 1 ] \
-     || [ "$(printf '%s\n' "$2" | wc -l | tr -d ' ')" != 1 ]; then
+  local multi=0
+  case "${1:-}${2:-}" in *$'\n'*) multi=1 ;; esac
+  if [ $# -ne 2 ] || [ "$multi" = 1 ] \
+     || ! LC_ALL=C grep -Eqx '[0-9]+(\.[0-9]{1,6})?' <<< "$1" \
+     || ! LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' <<< "$2"; then
     warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]+(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]{1,64}\$ (받은 낱말 $#개)"
     return "$GATE_EXIT_VOCAB"
   fi
@@ -46157,7 +46157,7 @@ gate_record_spend() {
   local out total prev
   out=$(gate_append_spend "$1" "$2") || return $?
   total=${out%% *}; prev=${out#* }
-  printf '[spend] 행 A-%s\n' "$(printf '%s' "$prev" | cut -c1-8)" >&2
+  printf '[spend] 행 A-%s\n' "${prev:0:8}" >&2
   printf '%s\n' "$total"
   return 0
 }
@@ -58665,7 +58665,7 @@ gate_external_claim() {
     out=$("$tool" -k "$RUN_DIR/ledger.lock" /bin/sh -c "$script" _ \
           "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
   else
-    out=$(/bin/sh -c "$script" _ "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
+    out=$(sh -c "$script" _ "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
   fi
   [ "$rc" = "0" ] && [ -n "$out" ] || return 1
   printf '%s' "$out"
@@ -58679,7 +58679,7 @@ gate_external_prev_take() {
   local prev=''
   [ -n "$1" ] && prev=$(cat "$1" 2>/dev/null || true)
   [ -n "$1" ] && rm -f "$1"
-  printf '%s' "$prev" | cut -c1-8
+  printf '%s' "${prev:0:8}"
 }
 
 gate_external_preconditions() {
@@ -58856,7 +58856,7 @@ gate_perform_external_write() {
   fi
   [ "$rc" = "0" ] || rc=1
   rid=$(jq -r 'if (.response_id // null) == null then "-" else (.response_id | tostring) end' "$out" 2>/dev/null) || rid='-'
-  printf '%s' "$rid" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' || rid='-'
+  LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' <<< "$rid" || rid='-'
   rck=$(jq -r '.recheck // "실패"' "$out" 2>/dev/null) || rck='실패'
   case "$rck" in 일치|불일치) ;; *) rck='실패' ;; esac
   [ "$rc" = "0" ] || rck='실패'
@@ -58904,7 +58904,7 @@ gate_evidence_anchors() {
   # grounds whose word starts the grounds or follows a blank or a punctuation
   # mark, as `A-…` one per line, without repeats. So `재조회 A-…` is never
   # read as `조회 A-…`.
-  printf '%s' "$2" | LC_ALL=C grep -oE "(^|[[:space:][:punct:]]|·|「|『|（)$1 A-[0-9a-f]{8}" \
+  LC_ALL=C grep -oE "(^|[[:space:][:punct:]]|·|「|『|（)$1 A-[0-9a-f]{8}" <<< "$2" \
     | sed 's/^.*A-/A-/' | LC_ALL=C sort -u
 }
 
@@ -63345,7 +63345,7 @@ gate_verb_act() {
     [ "$segment" = "-" ] || { warn "act --kind $kind 는 --segment - 로만 냅니다 — 종료 절은 세그먼트가 아니라 런의 것입니다 (받은 값: ${segment:-(없음)})"; exit "$GATE_EXIT_VOCAB"; }
     [ "$cutpoint" = "커밋" ] || { warn "act --kind $kind 는 --cutpoint 커밋 으로만 냅니다 (받은 값: ${cutpoint})"; exit "$GATE_EXIT_VOCAB"; }
     [ -n "$GATE_REVIEW_CLAUSE" ] || { warn "act --kind $kind 는 --clause <종료 절 id> 가 필요합니다 — 그 행이 근거가 될 절입니다"; exit "$GATE_EXIT_VOCAB"; }
-    printf '%s' "$GATE_REVIEW_CLAUSE" | LC_ALL=C grep -Eqx '[A-Za-z0-9._-]+' \
+    LC_ALL=C grep -Eqx '[A-Za-z0-9._-]+' <<< "$GATE_REVIEW_CLAUSE" \
       || { warn "act --kind $kind 의 --clause 는 [A-Za-z0-9._-] 낱말입니다 (받은 값: $GATE_REVIEW_CLAUSE)"; exit "$GATE_EXIT_VOCAB"; }
     if [ "$kind" = "external-read" ]; then
       case "${1:-}:${2:-}" in
@@ -63363,7 +63363,7 @@ gate_verb_act() {
         *) warn "act --kind external-write 의 argv 는 「쓰기 clickup-comment <티켓 id> <본문>」 또는 「쓰기 clickup-status <티켓 id> <상태>」 입니다"
            exit "$GATE_EXIT_VOCAB" ;;
       esac
-      printf '%s' "$3" | LC_ALL=C grep -Eqx '[A-Za-z0-9]+' \
+      LC_ALL=C grep -Eqx '[A-Za-z0-9]+' <<< "$3" \
         || { warn "act --kind external-write 의 티켓 id 는 [A-Za-z0-9] 낱말입니다 (받은 값: $3)"; exit "$GATE_EXIT_VOCAB"; }
     fi
     if cc_caller_is_stage || { [ -z "$(gate_shift_self_ordinal)" ] && [ -z "${CC_PIPELINE_SHIFT_ID:-}" ]; }; then
@@ -63385,11 +63385,13 @@ gate_verb_act() {
         *) warn "act --kind external-write 의 「쓰기 clickup-comment」 본문 원소가 비어 있습니다 — 아무것도 게시하지 않았습니다"
            exit "$GATE_EXIT_VOCAB" ;;
       esac
-      if [ "$(printf '%s' "$GATE_XW_BODY" | LC_ALL=C wc -c | tr -d ' ')" -gt 65536 ]; then
+      # The here-string adds one newline, so the body is over 64 KiB when wc
+      # counts more than 65537 bytes.
+      if [ "$(LC_ALL=C wc -c <<< "$GATE_XW_BODY" | tr -d ' ')" -gt 65537 ]; then
         warn "act --kind external-write 의 「쓰기 clickup-comment」 본문 원소가 64 KiB 를 넘습니다 — 아무것도 게시하지 않았습니다"
         exit "$GATE_EXIT_VOCAB"
       fi
-      GATE_XW_BODY_SHA=$(printf '%s' "$GATE_XW_BODY" | shasum -a 256 | cut -d' ' -f1)
+      gate_clause_exec_argv_sha_into GATE_XW_BODY_SHA "$GATE_XW_BODY"
       set -- "$1" "$2" "$3" "본문 sha256=$GATE_XW_BODY_SHA"
       argv="$*"
     fi
