@@ -64595,7 +64595,7 @@ pb_is "83b: 떨어진 = 단어 앞에서 끊기는 제안은 없다" 'Sx=dropped
 
 # ---------------------------------------------------------------------------
 # 83c. 수리 문구 — park 한 칸마다 문구대로 고치면 같은 행위가 통과한다
-# --- section: 83c | group: reach | covers: plan, reach, exec, gate_reach_disposition, gate_ban_append_line, gate_ban_append_answer | anchors: 수리 문구 칸마다 문구대로 고치면 같은 행위가 통과한다, 발행 단계의 게이트 옆 헬퍼 account 는 기기전역 선언으로 park 하지 않는다, 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다, append --from 의 자율 승인 행이 쓴 답을 싣는다, 답을 쓴 append --from 은 다시 열리지 않는다 ---
+# --- section: 83c | group: reach | covers: plan, reach, exec, gate_reach_disposition, gate_ban_append_line, gate_ban_append_answer | anchors: 수리 문구 칸마다 문구대로 고치면 같은 행위가 통과한다, 발행 단계의 게이트 옆 헬퍼 account 는 기기전역 선언으로 park 하지 않는다, 게이트가 거절한 append --from 은 종료 3 이어도 목록·사이드카·답을 건드리지 않는다, 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다, append --from 의 자율 승인 행이 쓴 답을 싣는다, 답을 쓴 append --from 은 다시 열리지 않는다 ---
 #
 # park 은 행위를 하지 않고 고치는 법을 말해야 한다. 그 말이 틀리면 스테이지는 찍힌
 # 행을 붙여 넣고 다시 킥오프해 같은 칸에서 다시 멈춘다. 그래서 이 절은 칸·원인마다
@@ -65032,6 +65032,21 @@ printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=
 printf 'mine | 판단 | 있던 줄 | -\n' > "$t3v_bans"
 printf '%s\n' '# 시각 사이드카' '<!-- cc-visual v1; writer=visual; owner-doc=docs/d.md; reader=implement -->' \
   '**상태**: 발행됨' '' '### 금지 후보' "$t3v_cand" > "$t3v_side"
+# A candidate whose description holds a word starting with `~` is refused by the
+# gate with the same exit 3 the helper uses after a failed sidecar drop. The
+# helper does not run: no line reaches the list, the sidecar is untouched, the
+# output has no `덧붙였다 — ` line, and the answer stays unspent — the call after
+# this one still opens.
+t3v_tcand='- `hero-gradient` | 판단 | 그라데이션 ~4px 히어로 | - — 3회 home'
+t3v_bans0=$(cat "$t3v_bans"); t3v_side0=$(cat "$t3v_side")
+t3v_c0=$( { grep -c '소비 중단 답=' "$t3v_led" 2>/dev/null || true; } )
+t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_tcand"
+t3v_c1=$( { grep -c '소비 중단 답=' "$t3v_led" 2>/dev/null || true; } )
+if [ "$rc" = 3 ] && [ "$(cat "$t3v_bans")" = "$t3v_bans0" ] && [ "$(cat "$t3v_side")" = "$t3v_side0" ] \
+   && [ "${t3v_c1:-0}" = "${t3v_c0:-0}" ] \
+   && ! grep -qxE '(덧붙였다|같은 줄이 이미 있다) — hero-gradient' "$WORK/last-output.txt"; then
+  ok "83c: 8v — 게이트가 거절한 append --from 은 종료 3 이어도 목록·사이드카·답을 건드리지 않는다"
+else bad "83c: 8v — 게이트가 거절한 append --from 은 종료 3 이어도 목록·사이드카·답을 건드리지 않는다" "rc=$rc 답 ${t3v_c0}→${t3v_c1}: $msg"; fi
 t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_cand"
 if [ "$rc" = 0 ] && grep -qxF 'hero-gradient | 판단 | 그라데이션 히어로 | -' "$t3v_bans" \
    && ! grep -qF -e 'hero-gradient' -e '### 금지 후보' "$t3v_side"; then
@@ -65047,7 +65062,7 @@ if [ "$rc" != 0 ] && [ "${t3v_n1:-0}" = "${t3v_n0:-0}" ]; then
   ok "83c: 8v — 답을 쓴 append --from 은 다시 열리지 않는다"
 else bad "83c: 8v — 답을 쓴 append --from 은 다시 열리지 않는다" "rc=$rc 행 ${t3v_n0}→${t3v_n1}: $msg"; fi
 rm -rf "$t3v_repo"
-unset t3v_key t3v_rec t3v_repo t3v_doc t3v_g t3v_halt t3v_led t3v_bans t3v_side t3v_cand
+unset t3v_key t3v_rec t3v_repo t3v_doc t3v_g t3v_halt t3v_led t3v_bans t3v_side t3v_cand t3v_tcand t3v_bans0 t3v_side0 t3v_c0 t3v_c1
 rm -rf "$WORK/vp83v-cfg" "$WORK/vp83v-copy" "$WORK/vp83v-bin" "$WORK/vp83v-claude-home" "$WORK/vp83v-claude-calls"
 
 # 9 — 기기전역 경로를 담은 외부 상태 변경.
