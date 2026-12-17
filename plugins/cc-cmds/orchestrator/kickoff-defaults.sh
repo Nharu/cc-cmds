@@ -66,6 +66,9 @@
 #   kickoff-defaults.sh --apply-probe-sha <manifest draft>
 #   kickoff-defaults.sh --digests <manifest draft>
 #   kickoff-defaults.sh --apply-check <manifest draft> --worktree <main worktree>
+#                       [--expect-entry <sha256>]
+#   kickoff-defaults.sh --measure-entry <manifest draft> --source <source manifest>
+#                       --worktree <main worktree>
 #   kickoff-defaults.sh --plugin-candidates [--confirmed <키>]… [--released <키>]…
 #   kickoff-defaults.sh --preauth-candidates <worktree>
 #   kickoff-defaults.sh --probe-check <manifest draft>
@@ -182,7 +185,8 @@
 # refused (3) — the last so an empty input never yields the empty-input hash.
 #
 # `--apply-check <manifest draft> --worktree <main worktree>` takes no other
-# argument, and `--worktree` goes with it alone. The target is the draft's one
+# argument than `--expect-entry`, and `--worktree` goes with it or with
+# `--measure-entry` alone. The target is the draft's one
 # `## 대상` row whose `메인 워크트리` is --worktree (both resolved to real
 # paths); its base tip — `refs/remotes/origin/<베이스 브랜치>`, else
 # `refs/heads/<베이스 브랜치>` — is checked out in a temporary worktree, the
@@ -210,6 +214,26 @@
 # matching target row, no base branch or neither ref, a temporary worktree
 # that could not be made or verify scripts that could not be staged are
 # refused (3) with nothing on stdout.
+#
+# `--expect-entry <sha256>` (64 lowercase hex, with `--apply-check` only) is the
+# entry script's sha256 the check may run: an entry script whose bytes differ
+# runs nothing, the probe does not run either, and the output is
+# `점검<TAB>진입 불일치`, `진입<TAB><measured sha256>` and the `기준`, `로그` and
+# `프로브 로그` lines, with no `행` line; exit 0.
+#
+# `--measure-entry <manifest draft> --source <source manifest> --worktree <main
+# worktree>` takes no other argument, and `--source` goes with it alone. It runs
+# nothing: in the tree `--apply-check` would make for the same draft and
+# worktree, verify scripts staged, it picks the step, the shape, the path and the
+# marker as the check does and measures the entry script. Three TAB-separated
+# lines, no header, exit 0:
+#
+#   원천 진입  <the source's first `적용 점검` row's `진입 sha256` | 없음>
+#   원천 명령  <the same row's `명령 sha256` | 없음>
+#   진입       <sha256> | 잴수없음<TAB><단계를 하나로 고르지 못함|꼴 거부|표지 없음>
+#
+# A draft or source that does not read, or a tree that could not be prepared,
+# is refused (3) with nothing on stdout.
 #
 # `--plugin-candidates` takes no other argument than its own two and prints,
 # with no header, the plugin keys the kickoff's 5t proposes from, read from the
@@ -468,7 +492,8 @@ KD_PA_GIVEN=0; KD_PA=''
 KD_PK_GIVEN=0; KD_PK=''
 KD_FC_GIVEN=0
 KD_DN_GIVEN=0; KD_DN_LEDGER=''; KD_DN_SKILLS=''; KD_DN_DEADLINE=''; KD_DN_ARGS=0
-KD_AC_GIVEN=0; KD_AC=''; KD_WT=''
+KD_AC_GIVEN=0; KD_AC=''; KD_WT=''; KD_XENTRY=''
+KD_ME_GIVEN=0; KD_ME=''; KD_SRC=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
@@ -531,6 +556,17 @@ while [ $# -gt 0 ]; do
     --worktree)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--worktree 에 대상 메인 워크트리 경로가 없습니다"
       KD_WT="$2"; shift 2 ;;
+    --expect-entry)
+      [ $# -ge 2 ] || kd_usage "--expect-entry 에 값이 없습니다"
+      printf '%s\n' "$2" | grep -E '^[0-9a-f]{64}$' >/dev/null \
+        || kd_usage "--expect-entry 는 소문자 16진 64자여야 합니다"
+      KD_XENTRY="$2"; shift 2 ;;
+    --measure-entry)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--measure-entry 에 매니페스트 초안 경로가 없습니다"
+      KD_ME_GIVEN=1; KD_ME="$2"; shift 2 ;;
+    --source)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--source 에 원천 매니페스트 경로가 없습니다"
+      KD_SRC="$2"; shift 2 ;;
     --confirmed|--released)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "$1 에 값이 없습니다"
       printf '%s\n' "$2" | grep -E '^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$' >/dev/null \
@@ -557,6 +593,26 @@ while [ $# -gt 0 ]; do
     *) kd_usage "모르는 인자: '$1'" ;;
   esac
 done
+
+# `--measure-entry` takes `--source` and `--worktree` and nothing else, and
+# `--source` goes with it only; `--expect-entry` goes with `--apply-check` only.
+# Checked before every other mode, so no other mode's check has to name them.
+if [ "$KD_ME_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] \
+    && [ "$KD_PK_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] && [ "$KD_AC_GIVEN" = "0" ] \
+    && [ "$KD_DN_GIVEN" = "0" ] && [ "$KD_DN_ARGS" = "0" ] \
+    && [ -z "$KD_KAT$KD_XSHA$KD_NOW$KD_PC_CONFIRMED$KD_PC_RELEASED$KD_XENTRY" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--measure-entry 는 --source·--worktree 말고 다른 인자와 함께 쓰지 않습니다"
+  [ -n "$KD_SRC" ] || kd_usage "--measure-entry 에는 --source 가 필요합니다"
+  [ -n "$KD_WT" ] || kd_usage "--measure-entry 에는 --worktree 가 필요합니다"
+elif [ -n "$KD_SRC" ]; then
+  kd_usage "--source 는 --measure-entry 와 함께만 씁니다"
+fi
+if [ -n "$KD_XENTRY" ] && [ "$KD_AC_GIVEN" = "0" ]; then
+  kd_usage "--expect-entry 는 --apply-check 와 함께만 씁니다"
+fi
 
 # `--deadline-notice` takes its own three arguments and `--now`, and nothing
 # else; its three arguments go with it only. Checked before every other mode, so
@@ -836,10 +892,10 @@ if [ "$KD_AC_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
-    || kd_usage "--apply-check 는 --worktree 말고 다른 인자와 함께 쓰지 않습니다"
+    || kd_usage "--apply-check 는 --worktree·--expect-entry 말고 다른 인자와 함께 쓰지 않습니다"
   [ -n "$KD_WT" ] || kd_usage "--apply-check 에는 --worktree 가 필요합니다"
-elif [ -n "$KD_WT" ]; then
-  kd_usage "--worktree 는 --apply-check 와 함께만 씁니다"
+elif [ -n "$KD_WT" ] && [ "$KD_ME_GIVEN" = "0" ]; then
+  kd_usage "--worktree 는 --apply-check 또는 --measure-entry 와 함께만 씁니다"
 fi
 if [ "$KD_CHECK_GIVEN" = "1" ] && [ "$KD_RESOLVE_GIVEN" = "1" ]; then
   kd_usage "--check-deadline 과 --resolve-deadline 은 함께 쓰지 않습니다"
@@ -856,7 +912,7 @@ if [ "$KD_CARRY_GIVEN" = "1" ]; then
   [ -n "$KD_KAT" ] || kd_usage "--carry 에는 --kickoff-at 이 필요합니다"
   [ -n "$KD_XSHA" ] || kd_usage "--carry 에는 --expect-sha256 이 필요합니다"
 elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ] || [ "$KD_DN_GIVEN" = "1" ] \
-     || [ "$KD_AC_GIVEN" = "1" ]; then
+     || [ "$KD_AC_GIVEN" = "1" ] || [ "$KD_ME_GIVEN" = "1" ]; then
   :
 elif [ -n "$KD_KAT$KD_XSHA" ]; then
   kd_usage "--kickoff-at·--expect-sha256 은 --carry 와 함께만 씁니다"
@@ -1139,33 +1195,39 @@ fi
 # runner and the same exit-code mapping. The draft is read from a private copy,
 # so the hashes in the row and the strings that ran are one set of bytes. The
 # whole answer is held until the end, so a refusal prints nothing on stdout.
+#
+# The tree is prepared by two functions `--measure-entry` shares, so the entry
+# script it measures is the file the check would run: `kd_tree_target` copies
+# the draft and picks the target row and the base ref, `kd_tree_make` checks
+# that ref out in a temporary worktree and stages the verify scripts. Both
+# refuse (3) on the spot, and the cleanup trap removes the tree on every way out.
 # ---------------------------------------------------------------------------
-if [ "$KD_AC_GIVEN" = "1" ]; then
-  for kd_f in manifest_field manifest_targets manifest_row_fields apply_unquote apply_probe_sha \
-              apply_probe_codes apply_verify_scripts_stage apply_check apply_check_value \
-              apply_timed_run apply_failure_class; do
-    command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
-  done
-  command -v perl >/dev/null 2>&1 || kd_refuse "perl 이 없어 새 세션과 시간 제한으로 실행할 수 없습니다"
-  [ -r "$KD_AC" ] && [ ! -d "$KD_AC" ] || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_AC"
+KD_COPY=''; KD_AC_TREE=''; KD_SRC_COPY=''
+kd_ac_cleanup() {
+  if [ -n "$KD_AC_TREE" ]; then
+    ( cd "$kd_ac_main" && git worktree remove --force "$KD_AC_TREE" ) >/dev/null 2>&1
+    rm -rf "$KD_AC_TREE" 2>/dev/null
+    ( cd "$kd_ac_main" && git worktree prune ) >/dev/null 2>&1
+  fi
+  [ -z "$KD_COPY" ] || rm -f "$KD_COPY"
+  [ -z "$KD_SRC_COPY" ] || rm -f "$KD_SRC_COPY"
+}
+
+# kd_tree_target <draft> — the draft's private copy as MANIFEST, and the target
+# (`kd_ac_main`, `kd_ac_al`, `kd_ac_base`, `kd_ac_ref`) whose main worktree is
+# --worktree.
+kd_tree_target() {
+  [ -r "$1" ] && [ ! -d "$1" ] || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $1"
   kd_ac_main=$(cd "$KD_WT" 2>/dev/null && pwd -P) || kd_refuse "--worktree 를 열 수 없습니다: $KD_WT"
-  KD_COPY=$(mktemp "${TMPDIR:-/tmp}/cc-kickoff-ac.XXXXXX" 2>/dev/null) || kd_refuse "개인 사본을 만들지 못했습니다"
+  KD_COPY=$(mktemp "${TMPDIR:-/tmp}/cc-kickoff-ac.XXXXXX" 2>/dev/null) || { KD_COPY=''; kd_refuse "개인 사본을 만들지 못했습니다"; }
   KD_AC_TREE=''
   # The temporary worktree goes on every way out, an interrupt included; the
   # log directory stays, for the person to open the files the output names.
-  kd_ac_cleanup() {
-    if [ -n "$KD_AC_TREE" ]; then
-      ( cd "$kd_ac_main" && git worktree remove --force "$KD_AC_TREE" ) >/dev/null 2>&1
-      rm -rf "$KD_AC_TREE" 2>/dev/null
-      ( cd "$kd_ac_main" && git worktree prune ) >/dev/null 2>&1
-    fi
-    rm -f "$KD_COPY"
-  }
   trap 'kd_ac_cleanup' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  cat -- "$KD_AC" > "$KD_COPY" 2>/dev/null || kd_refuse "매니페스트 초안을 개인 사본으로 옮기지 못했습니다"
+  cat -- "$1" > "$KD_COPY" 2>/dev/null || kd_refuse "매니페스트 초안을 개인 사본으로 옮기지 못했습니다"
   MANIFEST="$KD_COPY"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
   # The target is the one `## 대상` row whose main worktree is --worktree, both
   # resolved to their real paths.
@@ -1195,10 +1257,12 @@ EOF
   else
     kd_refuse "대상 $kd_ac_al 에 refs/remotes/origin/$kd_ac_base 도 refs/heads/$kd_ac_base 도 없습니다"
   fi
-  kd_ac_cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
-  kd_ac_probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점이 없습니다: $KD_AC"
-  [ -n "$kd_ac_probe" ] || kd_refuse "매니페스트 초안에 적용 프로브가 없습니다: $KD_AC"
+}
+
+# kd_tree_make — the temporary worktree of `kd_ac_ref` (`KD_AC_TREE`), its HEAD
+# (`kd_ac_head`), and the target's verify scripts staged into it as the night
+# stages them.
+kd_tree_make() {
   KD_AC_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check-tree.XXXXXX" 2>/dev/null) \
     || { KD_AC_TREE=''; kd_refuse "임시 워크트리 자리를 만들지 못했습니다"; }
   ( cd "$kd_ac_main" && git worktree add --detach "$KD_AC_TREE" "$kd_ac_ref" ) >/dev/null 2>&1 \
@@ -1208,10 +1272,33 @@ EOF
   if ! kd_ac_why=$(apply_verify_scripts_stage "$kd_ac_al" "$KD_AC_TREE" "$kd_ac_head"); then
     kd_refuse "확인 스크립트를 임시 워크트리에 놓지 못해 점검하지 않았습니다 — $kd_ac_why"
   fi
+}
+
+if [ "$KD_AC_GIVEN" = "1" ]; then
+  for kd_f in manifest_field manifest_targets manifest_row_fields apply_unquote apply_probe_sha \
+              apply_probe_codes apply_verify_scripts_stage apply_check apply_check_value \
+              apply_timed_run apply_failure_class; do
+    command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
+  done
+  command -v perl >/dev/null 2>&1 || kd_refuse "perl 이 없어 새 세션과 시간 제한으로 실행할 수 없습니다"
+  kd_tree_target "$KD_AC"
+  kd_ac_cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
+  kd_ac_probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
+  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점이 없습니다: $KD_AC"
+  [ -n "$kd_ac_probe" ] || kd_refuse "매니페스트 초안에 적용 프로브가 없습니다: $KD_AC"
+  kd_tree_make
   kd_ac_log=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check.XXXXXX" 2>/dev/null) || kd_refuse "로그 디렉터리를 만들지 못했습니다"
   : > "$kd_ac_log/check.out"; : > "$kd_ac_log/check.err"
-  kd_ac_out=$(apply_check "$KD_AC_TREE" "$kd_ac_cmd" kickoff "$kd_ac_log/check")
+  kd_ac_out=$(apply_check "$KD_AC_TREE" "$kd_ac_cmd" kickoff "$kd_ac_log/check" "$KD_XENTRY")
   kd_ac_v=$(apply_check_value "$kd_ac_out" '점검')
+  # An entry script whose bytes are not --expect-entry ran nothing, and the
+  # probe does not run either: the answer is that line, the measured bytes and
+  # where the tree and the (empty) logs are.
+  if [ "$kd_ac_v" = '진입 불일치' ]; then
+    : > "$kd_ac_log/probe.out"; : > "$kd_ac_log/probe.err"
+    printf '%s\n기준\t%s\n로그\t%s\n프로브 로그\t%s\n' "$kd_ac_out" "$kd_ac_ref" "$kd_ac_log/check.err" "$kd_ac_log/probe.err"
+    exit 0
+  fi
   # The probe: the caller's environment without `CC_APPLY_CHECK`, the three
   # variables the night's probe receives, in a new session with no terminal.
   APPLY_PROBE_ENV=("$APPLY_ENV_RUN_ID=$(manifest_field '런 정체' '런 id')" \
@@ -1255,6 +1342,58 @@ $(printf '행\t- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 
       "$(apply_probe_sha "$kd_ac_cmd")" "$(apply_probe_sha "$kd_ac_probe")" "$kd_ac_entry" "$kd_ac_al" "$kd_ac_head" "$kd_ac_nd")"
   fi
   printf '%s\n기준\t%s\n로그\t%s\n프로브 로그\t%s\n' "$kd_ac_txt" "$kd_ac_ref" "$kd_ac_log/check.err" "$kd_ac_log/probe.err"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# `--measure-entry` — the entry script's bytes the check would run, measured
+# without running anything, beside the source manifest's `적용 점검` row values.
+# The step, the shape, the path and the marker are decided by the functions
+# `apply_check` uses, in its order, in the tree `--apply-check` would run in.
+# ---------------------------------------------------------------------------
+if [ "$KD_ME_GIVEN" = "1" ]; then
+  for kd_f in manifest_field manifest_targets manifest_row_fields manifest_apply_check_rows apply_unquote \
+              apply_verify_scripts_stage apply_check_step apply_check_shape apply_check_resolve \
+              apply_check_marked; do
+    command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
+  done
+  [ -r "$KD_SRC" ] && [ ! -d "$KD_SRC" ] || kd_refuse "원천 매니페스트를 읽을 수 없습니다: $KD_SRC"
+  KD_SRC_COPY=$(mktemp "${TMPDIR:-/tmp}/cc-kickoff-me.XXXXXX" 2>/dev/null) || { KD_SRC_COPY=''; kd_refuse "개인 사본을 만들지 못했습니다"; }
+  trap 'kd_ac_cleanup' EXIT
+  cat -- "$KD_SRC" > "$KD_SRC_COPY" 2>/dev/null || kd_refuse "원천 매니페스트를 개인 사본으로 옮기지 못했습니다"
+  # The source row is read before MANIFEST names the draft's copy.
+  kd_me_row=$(MANIFEST="$KD_SRC_COPY"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""; manifest_apply_check_rows | sed -n '1p')
+  kd_me_se=''; kd_me_sc=''
+  if [ -n "$kd_me_row" ]; then
+    kd_me_se=$(manifest_row_fields "$kd_me_row" '진입 sha256' 1)
+    kd_me_sc=$(manifest_row_fields "$kd_me_row" '명령 sha256' 1)
+  fi
+  kd_tree_target "$KD_ME"
+  trap 'kd_ac_cleanup' EXIT
+  kd_ac_cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
+  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점이 없습니다: $KD_ME"
+  kd_tree_make
+  kd_me_cmd=$(apply_check_step "$MANIFEST" "$kd_ac_cmd")
+  kd_me_e=''
+  case "$kd_me_cmd" in
+    *' && '*) kd_me_e=$(printf '진입\t잴수없음\t단계를 하나로 고르지 못함') ;;
+  esac
+  if [ -z "$kd_me_e" ]; then
+    if ! kd_me_sh=$(apply_check_shape "$kd_me_cmd"); then
+      kd_me_e=$(printf '진입\t잴수없음\t꼴 거부')
+    else
+      kd_me_file=$(apply_check_resolve "$KD_AC_TREE" "${kd_me_sh%%	*}" "${kd_me_sh#*	}")
+      if ! apply_check_marked "$kd_me_file"; then
+        kd_me_e=$(printf '진입\t잴수없음\t표지 없음')
+      else
+        kd_me_sha=$(shasum -a 256 < "$kd_me_file" 2>/dev/null | cut -d' ' -f1)
+        printf '%s\n' "$kd_me_sha" | grep -Eq '^[0-9a-f]{64}$' \
+          || kd_refuse "진입 스크립트를 재지 못했습니다: $kd_me_file"
+        kd_me_e=$(printf '진입\t%s' "$kd_me_sha")
+      fi
+    fi
+  fi
+  printf '원천 진입\t%s\n원천 명령\t%s\n%s\n' "${kd_me_se:-없음}" "${kd_me_sc:-없음}" "$kd_me_e"
   exit 0
 fi
 
