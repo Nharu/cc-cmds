@@ -52,6 +52,9 @@ KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
      "handoff", "중단 답"]
 )
+# The row families, outside KEEP_SERIES, whose `PR` field names a pull request
+# of a segment; `Ledger.pr_refs` gathers them for `run_prs`.
+PR_REF_SERIES = frozenset(["checks", "원격 판독"])
 # The rows that record an event of the run itself, each with the field holding
 # its stamp. A run with no `run` row takes its start from the earliest of these;
 # a row family outside this map (`master 판독`, `pace` and any later one) records
@@ -73,6 +76,8 @@ _ROW_HEAD = re.compile(r"^- `([^`]*)`")
 _ISO = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))")
 _HB_GROWTH = re.compile(r".*마지막성장=([0-9][0-9]*)")
 _DIGITS = re.compile(r"[0-9]+")
+# A `PR` field of a checks or 원격 판독 row: `<owner>/<repo>#<n>` or a bare `<n>`.
+_PR_REF = re.compile(r"(?:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#)?([0-9]+)")
 
 
 def state_home():
@@ -1534,6 +1539,13 @@ class Ledger:
     `own_times` holds, in file order, the stamp of every row of a family in
     `RUN_OWN_STAMPS`, read from that family's field; `run_started_at` reads it
     when the ledger has no `run` row.
+
+    `pr_refs` holds the pull requests the `checks` and `원격 판독` rows name,
+    which are not kept families, as (line number, segment, number, slug or
+    None) in file order. The segment is the row's `세그먼트`, `-` when empty or
+    absent; the slug is the `<owner>/<repo>` of a `PR=<owner>/<repo>#<n>`, and
+    a bare `PR=<n>` has none. A (segment, number, slug) already held is not
+    added again, so the checks rows a poll rewrites do not grow it.
     """
 
     def __init__(self, path):
@@ -1555,6 +1567,8 @@ class Ledger:
         self.nlines = 0
         self.first_line = None
         self.own_times = []
+        self.pr_refs = []
+        self._pr_seen = set()
 
     def refresh(self):
         try:
@@ -1604,6 +1618,14 @@ class Ledger:
             lin = split_fields(line).get("계보", "")
             if lin:
                 self.last_wait[lin] = line
+        if m and m.group(1) in PR_REF_SERIES:
+            f = split_fields(line)
+            pm = _PR_REF.fullmatch(f.get("PR") or "")
+            if pm:
+                key = (f.get("세그먼트") or "-", pm.group(2), pm.group(1))
+                if key not in self._pr_seen:
+                    self._pr_seen.add(key)
+                    self.pr_refs.append((no,) + key)
         if m and m.group(1) in KEEP_SERIES:
             self.rows.append((m.group(1), line))
             self.linenos.append(no)
@@ -1685,7 +1707,7 @@ def parse_manifest(path):
     if text is None:
         return None
     out = {"steps": [], "goal": None, "deadline": None, "ceiling": None, "clauses": [], "anchor": None,
-           "targets": []}
+           "targets": [], "adoptions": {}}
     section = None
     in_json = False
     buf = []
@@ -1727,32 +1749,100 @@ def parse_manifest(path):
                 out["clauses"].append({"id": f["id"], "text": f.get("문면", "")})
         elif ln.startswith("- `target`"):
             f = split_fields(ln)
-            out["targets"].append({"alias": f.get("별칭"), "slug": f.get("원격 슬러그")})
+            out["targets"].append({"alias": f.get("별칭"), "slug": f.get("원격 슬러그"),
+                                   "main": f.get("메인 워크트리")})
+        elif ln.startswith("- `세그먼트 입양`"):
+            f = split_fields(ln)
+            seg, wt = f.get("세그먼트"), f.get("워크트리")
+            if seg and wt and wt != "-":
+                out["adoptions"][seg] = wt
     return out
 
 
 _SLUG = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 
-def run_prs(segment_rows, manifest):
-    """`{seg, number, url}` per `PR=<n>` a `segment` row carries, in ledger order.
+def _target_slug_of_worktree(targets, worktree):
+    """The `원격 슬러그` of the target whose main worktree the worktree is or
+    was cut from as `<main>-run-…`; the longest main wins, so `/w/cc` does not
+    claim `/w/cc-cmds-run-…`. None when no target matches."""
+    best = None
+    for t in targets:
+        main = t.get("main")
+        if main and (worktree == main or worktree.startswith(main + "-run-")):
+            if best is None or len(main) > len(best.get("main")):
+                best = t
+    return best.get("slug") if best else None
 
-    The slug is the row's `레포=`, else the one target's `원격 슬러그`; one that
-    cannot be settled, or is not `<owner>/<repo>`, leaves `url` null.
+
+def run_prs(segment_rows, pr_refs, manifest):
+    """`{seg, number, url}` per pull request the ledger names for a segment.
+
+    `segment_rows` is (line number, row) per `segment` row and `pr_refs` is
+    `Ledger.pr_refs`. Every (segment, number) a `segment` row's `PR=<n>` or a
+    checks or 원격 판독 row names is listed once, in the order its first line
+    stands in the ledger. A number named under segment `-` joins the first
+    pair a real segment holds for the same number, and is listed under `-`
+    only when there is none.
+
+    The slug is the first of these that is `<owner>/<repo>`: the pair's
+    checks slug (the first one named), the segment's last `레포=`, the target
+    whose main worktree matches the segment's last `워크트리=` (else its
+    `세그먼트 입양` worktree in the manifest), and the one target's
+    `원격 슬러그` when the manifest has exactly one. None of them leaves `url`
+    null.
     """
-    targets = (manifest or {}).get("targets") or []
+    manifest = manifest or {}
+    targets = manifest.get("targets") or []
+    adoptions = manifest.get("adoptions") or {}
     single = targets[0].get("slug") if len(targets) == 1 else None
-    out = []
-    seen = set()
-    for ln in segment_rows:
+    pairs = {}
+
+    def add(seg, n, no, slug):
+        p = pairs.get((seg, n))
+        if p is None:
+            pairs[(seg, n)] = p = {"line": no, "slugs": []}
+        elif no < p["line"]:
+            p["line"] = no
+        if slug and slug not in p["slugs"]:
+            p["slugs"].append(slug)
+
+    repo, worktree = {}, {}
+    for no, ln in segment_rows:
         f = split_fields(ln)
-        sid, n = f.get("id"), f.get("PR")
-        if not sid or not n or not _DIGITS.fullmatch(n) or (sid, n) in seen:
+        sid = f.get("id")
+        if not sid:
             continue
-        seen.add((sid, n))
-        slug = f.get("레포") or single
-        url = "https://github.com/%s/pull/%s" % (slug, n) if slug and _SLUG.fullmatch(slug) else None
-        out.append({"seg": sid, "number": int(n), "url": url})
+        if f.get("레포"):
+            repo[sid] = f["레포"]
+        w = f.get("워크트리")
+        if w and w != "-":
+            worktree[sid] = w
+        n = f.get("PR")
+        if n and _DIGITS.fullmatch(n):
+            add(sid, n, no, None)
+    loose = []
+    for no, seg, n, slug in pr_refs:
+        if seg == "-":
+            loose.append((no, n, slug))
+        else:
+            add(seg, n, no, slug)
+    for no, n, slug in loose:
+        owners = [k for k in pairs if k[0] != "-" and k[1] == n]
+        if owners:
+            p = pairs[min(owners, key=lambda k: pairs[k]["line"])]
+            if slug and slug not in p["slugs"]:
+                p["slugs"].append(slug)
+        else:
+            add("-", n, no, slug)
+
+    out = []
+    for (seg, n), p in sorted(pairs.items(), key=lambda kv: kv[1]["line"]):
+        w = worktree.get(seg) or adoptions.get(seg)
+        cands = p["slugs"] + [repo.get(seg), _target_slug_of_worktree(targets, w) if w else None, single]
+        slug = next((c for c in cands if c and _SLUG.fullmatch(c)), None)
+        url = "https://github.com/%s/pull/%s" % (slug, n) if slug else None
+        out.append({"seg": seg, "number": int(n), "url": url})
     return out
 
 
@@ -2047,6 +2137,155 @@ def approval_text(row):
         return text
     tail = ["%s %s" % (k, f[k]) for k in _ACTION_TAIL if f.get(k) and f[k] != "-"]
     return text + (" — " + " · ".join(tail) if tail else "")
+
+
+VISUAL_NO_DOC = "볼 화면 없음 — 이 런에 설계 문서가 없습니다"
+VISUAL_NO_SIDECAR = "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
+VISUAL_NO_SCREENS = "캔버스 아직 없음 — 시각 사이드카에 화면이 없습니다"
+VISUAL_PUBLISH_FAILED = "캔버스 아직 없음 — S2P 발행이 실패해 중단 기록이 답을 기다립니다"
+VISUAL_UNPUBLISHED = "캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다"
+_SCREEN_URL = re.compile(r"https?://\S+")
+
+
+def _step_is(step, prefixes):
+    """Whether a halt step equals one of `prefixes` or starts with `<prefix> — `."""
+    s = step or ""
+    return any(s == p or s.startswith(p + " — ") for p in prefixes)
+
+
+def _visual_halts(waiting, prefixes):
+    """The visual publish stage's halt items of `waiting` whose step matches."""
+    return [w for w in waiting if w.get("kind") == "중단 기록"
+            and (w.get("skill") or "").startswith("visual-publish")
+            and _step_is(w.get("step"), prefixes)]
+
+
+def visual_answer_ref(waiting):
+    """The `ref` of the latest visual-judgement or design-system halt among
+    `waiting`, or None. An item with no `since` counts as the earliest."""
+    best = None
+    for w in _visual_halts(waiting, ("시각-판정", "디자인-시스템-판정")):
+        if best is None or (w.get("since") or 0) >= (best.get("since") or 0):
+            best = w
+    return best["ref"] if best else None
+
+
+def visual_doc_key(base, design_doc):
+    """The design document as a path relative to `base`, or None when it is
+    absolute and outside `base`."""
+    if not design_doc:
+        return None
+    if os.path.isabs(design_doc):
+        root = (base or "").rstrip("/") + "/"
+        if not base or not design_doc.startswith(root):
+            return None
+        return design_doc[len(root):]
+    return design_doc
+
+
+def sidecar_screens(text):
+    """[(screen id, canvas url or None)] in the sidecar's order. A screen's url
+    is the value of the first `**아티팩트**: ` line of its block when it is one
+    http or https address with no space."""
+    out = []
+    cur = None
+    for ln in text.split("\n"):
+        if ln.startswith("### "):
+            cur = None
+            if ln.startswith("### 화면 "):
+                cur = [ln[len("### 화면 "):].strip(), None, False]
+                out.append(cur)
+            continue
+        if cur is not None and not cur[2] and ln.startswith("**아티팩트**: "):
+            cur[2] = True
+            v = ln[len("**아티팩트**: "):].strip()
+            if _SCREEN_URL.fullmatch(v):
+                cur[1] = v
+    return [(sid, url) for sid, url, _seen in out]
+
+
+def slice_screen_ids(text, segment):
+    """The id list of the `**화면**: ` line of `### 슬라이스 <segment>` inside
+    the design document's `## 구현 슬라이싱`, or None when there is no such
+    list (no section, block or line, or the value `없음`)."""
+    if not text or not segment:
+        return None
+    in_sec = in_blk = False
+    head = "### 슬라이스 " + segment
+    for ln in text.split("\n"):
+        if ln.startswith("## "):
+            in_sec = ln == "## 구현 슬라이싱"
+            in_blk = False
+            continue
+        if not in_sec:
+            continue
+        if ln.startswith("### "):
+            in_blk = ln == head or ln.startswith(head + " — ")
+            continue
+        if in_blk and ln.startswith("**화면**: "):
+            v = ln[len("**화면**: "):].strip()
+            if not v or v == "없음":
+                return None
+            return [s.strip() for s in v.split(", ") if s.strip()]
+    return None
+
+
+def visual_info(base, design_doc, segment, waiting, docs):
+    """The `visual` of a visual approval item: the screens its blocked segment
+    builds, the reason when none has a canvas, and the halt to answer.
+
+    `docs` caches the design document and sidecar texts across the items of
+    one detail request; this reads files and writes none."""
+    info = {"segment": segment, "screens": [], "missing": None,
+            "answer_ref": visual_answer_ref(waiting)}
+    if not design_doc:
+        info["missing"] = VISUAL_NO_DOC
+        return info
+    if "sidecar" not in docs:
+        key = visual_doc_key(base, design_doc)
+        docs["sidecar"] = docs["doc"] = None
+        if key is not None and base:
+            name = (key[:-3] if key.endswith(".md") else key).replace("/", "-") + ".md"
+            docs["sidecar"] = read_text(os.path.join(base, "docs", "visual", name))
+            docs["doc"] = read_text(os.path.join(base, key))
+    if docs["sidecar"] is None:
+        info["missing"] = VISUAL_NO_SIDECAR
+        return info
+    screens = sidecar_screens(docs["sidecar"])
+    if not screens:
+        info["missing"] = VISUAL_NO_SCREENS
+        return info
+    ids = slice_screen_ids(docs["doc"], segment)
+    if ids is not None:
+        urls = dict(screens)
+        screens = [(sid, urls.get(sid)) for sid in ids]
+    info["screens"] = [{"id": sid, "url": url} for sid, url in screens]
+    if not any(url for _sid, url in screens):
+        info["missing"] = (VISUAL_PUBLISH_FAILED if _visual_halts(waiting, ("발행-실패",))
+                           else VISUAL_UNPUBLISHED)
+    return info
+
+
+def detail_waiting(waiting, lines, base, design_doc):
+    """The detail response's `waiting`: a new list in which each visual
+    approval item (an approval whose row reads `판단 부류=시각-승인`) is a copy
+    carrying `visual`. The items of `waiting` are shared with the list
+    response and are not changed."""
+    rows = None
+    docs = {}
+    out = []
+    for w in waiting:
+        if w.get("kind") == "승인":
+            if rows is None:
+                rows = dict(open_approval_rows(lines))
+            f = split_fields(rows[w["ref"]]) if w.get("ref") in rows else {}
+            if f.get("판단 부류") == "시각-승인":
+                seg = f.get("막는 세그먼트")
+                w = dict(w)
+                w["visual"] = visual_info(base, design_doc, seg if seg and seg != "-" else None,
+                                          waiting, docs)
+        out.append(w)
+    return out
 
 
 WAIT_UNKNOWN = "원인 미상"
@@ -2573,7 +2812,7 @@ class Model:
                                        led.last_wait if led else {})
         out["now"] = run_now(src.run_dir, lines, numbered, live, state == "종단")
         out["result"] = run_result(src.run_dir, state)
-        out["prs"] = run_prs(led.series("segment") if led else [], manifest)
+        out["prs"] = run_prs(led.numbered("segment") if led else [], led.pr_refs if led else [], manifest)
         out["started_at"] = run_started_at(led, src.id)
         dl = (manifest or {}).get("deadline")
         dl_epoch = iso_epoch(dl)
@@ -2961,7 +3200,7 @@ class Model:
         return {
             "summary": summary,
             "steps": steps,
-            "waiting": summary["waiting"],
+            "waiting": detail_waiting(summary["waiting"], lines, src.base, run_fields.get("설계 문서")),
             "judgments": run_judgments(led),
             "reviews": reviews,
             "links": {

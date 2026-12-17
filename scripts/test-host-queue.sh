@@ -205,6 +205,57 @@ devop_case "simctl boot is a device operation" 1 "xcrun simctl boot U1"
 devop_case "a declared weight takes the mark away" - "adb -s emu7 shell input tap 1 2"
 devop_case "an adb command that holds no device is not queued" - "adb devices"
 devop_case "a device test run is not a device operation" - "maestro test flow.yaml"
+# The role a queued verdict carries: `serve` for a dev server, `client` for a
+# playwright test, empty otherwise. The cases read from a directory with a
+# `.git` of its own and no `.cc-hostq`, so only the default list decides.
+plain="$work/plain"
+mkdir -p "$plain/.git"
+clsr() { ( . "$src/classify.sh"; _hq_text_verdict "$1" "$plain" 0; printf '%s|%s\n' "${HQ_V%% *}" "$HQ_V_ROLE" ); }
+clsa() { ( . "$src/classify.sh"; HQ_W=("$@"); _hq_verdict "$plain" 0; printf '%s|%s\n' "${HQ_V%% *}" "$HQ_V_ROLE" ); }
+role_case() {
+  local name=$1 want=$2 got
+  got=$(clsr "$3")
+  if [[ "$got" == "$want" ]]; then ok "role: $name"; else bad "role: $name" "got [$got] want [$want]"; fi
+}
+role_case "npx tsc is queued" "queued|" "npx tsc --noEmit"
+role_case "bare tsc is queued" "queued|" "tsc -p ."
+role_case "pnpm exec tsc is queued" "queued|" "pnpm exec tsc"
+role_case "npm ci is queued" "queued|" "npm ci"
+role_case "npm install is queued" "queued|" "npm install"
+role_case "npm i is queued" "queued|" "npm i"
+role_case "jest is queued" "queued|" "jest --runInBand"
+role_case "vitest is queued" "queued|" "vitest run"
+role_case "bare vitest is queued" "queued|" "vitest"
+role_case "tsc -w is a watch and not queued" "pass|" "tsc -w -p ."
+role_case "npx tsc --watch is a watch and not queued" "pass|" "npx tsc --watch"
+role_case "jest --watch is a watch and not queued" "pass|" "jest --watch"
+role_case "jest --watchAll is a watch and not queued" "pass|" "npx jest --watchAll"
+role_case "jest -w is a worker count and queued" "queued|" "jest -w 4"
+role_case "vitest watch is a watch and not queued" "pass|" "vitest watch"
+role_case "pnpm exec vitest --watch is a watch and not queued" "pass|" "pnpm exec vitest --watch"
+role_case "npm test has no role" "queued|" "npm test"
+role_case "npm run dev serves" "queued|serve" "npm run dev"
+role_case "npm run-script dev:web serves" "queued|serve" "npm run-script dev:web"
+role_case "npm --prefix web run dev serves" "queued|serve" "npm --prefix web run dev"
+role_case "pnpm dev serves" "queued|serve" "pnpm dev"
+role_case "yarn dev serves" "queued|serve" "yarn dev"
+role_case "npm dev is not a script call" "pass|" "npm dev"
+role_case "next dev serves" "queued|serve" "next dev -p 3000"
+role_case "npx next dev serves" "queued|serve" "npx next dev"
+role_case "next build is not queued" "pass|" "next build"
+role_case "playwright test is a client" "queued|client" "playwright test"
+role_case "npx playwright test is a client" "queued|client" "npx playwright test e2e"
+role_case "pnpm exec playwright test is a client" "queued|client" "pnpm exec playwright test"
+role_case "bash -c carries the role" "queued|serve" "bash -c 'npm run dev'"
+role_case "two queued pieces have no role" "queued|" "npm run dev & npx playwright test"
+role_case "a passing line has no role" "pass|" "git status"
+got=$(clsa npx playwright test)
+[[ "$got" == "queued|client" ]] && ok "role: the argv form carries the role" || bad "role: the argv form carries the role" "got [$got]"
+excl="$work/excl"
+mkdir -p "$excl/.git"
+printf 'exclude npm ci\nexclude npm run dev*\n' > "$excl/.cc-hostq"
+cls_case "declared exclude wins over npm ci" "pass" "npm ci" "$excl"
+cls_case "declared exclude wins over npm run dev" "pass" "npm run dev" "$excl"
 
 # --- the engine: running ---------------------------------------------------------
 
@@ -692,6 +743,126 @@ kill -TERM "$bg"
 wait "$bg" 2>/dev/null
 drop "$h1"
 
+out=$(bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$ 2>&1; echo "rc=$?"' _ "$engine")
+[[ "$out" == *"hostq: 중첩 — 리스를 새로 쓰지 않음"*"rc=0" && "$(leases)" == 0 ]] \
+  && ok "nesting: acquire under an admitted run writes no lease and exits 0" || bad "nesting: acquire under an admitted run writes no lease and exits 0" "$out"
+hold --weight 1
+grep -qx 'role=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "acquire: the lease reads role=-" || bad "acquire: the lease reads role=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
+drop "$holder"
+
+# --- the engine: a dev server and the tests that use it -------------------------------
+# Stub `npm` and `npx` stand in for a dev server and a playwright test: `npm`
+# records its pid and sleeps, `npx` prints the lease it was given. Each project
+# directory has a `.git` of its own, so its top level is itself.
+
+rbin="$work/rbin"
+mkdir -p "$rbin" "$work/proj/.git" "$work/proj2/.git" "$work/nogit"
+printf '#!/bin/sh\necho $$ > "%s/npm.pid"\nexec sleep 30\n' "$work" > "$rbin/npm"
+printf '#!/bin/sh\necho "lease=${CC_HOSTQ_LEASE:-}"\n[ -z "${NPX_SLEEP:-}" ] || exec sleep "$NPX_SLEEP"\n' > "$rbin/npx"
+chmod +x "$rbin/npm" "$rbin/npx"
+here=$PWD
+# srv_up <dir>: starts `npm run dev` from <dir> through the queue; waits for its lease.
+srv_up() {
+  rm -f "$work/npm.pid"
+  cd "$1" || return 1
+  PATH="$rbin:$PATH" bgrun srv -- npm run dev
+  srv=$bg
+  cd "$here" || return 1
+  wait_until is_n leases 1
+}
+# cli <dir> <argv…>: runs argv from <dir> through the queue; stdout in $out, stderr in $work/cli.err.
+cli() {
+  local d=$1
+  shift
+  out=$(cd "$d" && PATH="$rbin:$PATH" bash "$engine" run -- "$@" 2> "$work/cli.err")
+}
+srv_down() {
+  drop "$srv"
+  [[ ! -s "$work/npm.pid" ]] || kill "$(cat "$work/npm.pid")" 2>/dev/null || true
+}
+
+fresh
+srv_up "$work/proj"
+slease=$(cd "$CC_HOSTQ_DIR/leases" && ls)
+grep -qx 'role=serve' "$CC_HOSTQ_DIR/leases/$slease" && grep -qx "top=$work/proj" "$CC_HOSTQ_DIR/leases/$slease" \
+  && ok "serve: a dev server holds a lease with its role and top level" || bad "serve: a dev server holds a lease with its role and top level" "$(cat "$CC_HOSTQ_DIR/leases/$slease")"
+cli "$work/proj" npx playwright test
+[[ "$out" == "lease=" && "$(cat "$work/cli.err")" == *"hostq: 붙음 — 서버 리스 $slease"* && "$(leases)" == 1 && "$(tickets)" == 0 ]] \
+  && ok "serve: a playwright test of the same top level joins without a ticket or lease" || bad "serve: a playwright test of the same top level joins without a ticket or lease" "out=[$out] $(cat "$work/cli.err")"
+cli "$work/proj2" npx playwright test
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* ]] \
+  && ok "serve: a playwright test of another top level takes its own lease" || bad "serve: a playwright test of another top level takes its own lease" "out=[$out]"
+cli "$work/proj" npx tsc
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* ]] \
+  && ok "serve: a run of the same top level that is not a client takes its own lease" || bad "serve: a run of the same top level that is not a client takes its own lease" "out=[$out]"
+srv_down
+wait_until is_n leases 0 && ok "serve: the lease is gone when the server ends" || bad "serve: the lease is gone when the server ends"
+
+# A serve lease holds back no admission: under a load above the factor, a run
+# of another top level is admitted at once, as if no lease were live.
+fresh
+srv_up "$work/proj"
+set_load 50
+cli "$work/proj2" npx tsc
+[[ "$out" == lease=a-* && "$(tickets)" == 0 ]] \
+  && ok "serve: a serve lease does not hold back the next ticket under load" || bad "serve: a serve lease does not hold back the next ticket under load" "out=[$out] $(cat "$work/cli.err")"
+set_load 0.1
+srv_down
+
+# One client at a time joins a lease; while it lives the next one queues.
+fresh
+srv_up "$work/proj"
+slease=$(cd "$CC_HOSTQ_DIR/leases" && ls)
+( cd "$work/proj" && NPX_SLEEP=30 PATH="$rbin:$PATH" bash "$engine" run -- npx playwright test > "$work/c1.out" 2> "$work/c1.err" ) &
+c1=$!
+joined() { [[ -s "$CC_HOSTQ_DIR/joins/$slease" ]]; }
+wait_until joined || bad "serve: the first client joins" "$(cat "$work/c1.err")"
+cli "$work/proj" npx playwright test
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* ]] \
+  && ok "serve: a second client queues while the first joined one lives" || bad "serve: a second client queues while the first joined one lives" "out=[$out] $(cat "$work/cli.err")"
+pkill -P "$c1" 2>/dev/null || true
+drop "$c1"
+cli "$work/proj" npx playwright test
+[[ "$out" == "lease=" && "$(cat "$work/cli.err")" == *"붙음"* ]] \
+  && ok "serve: a client joins again once the joined one is gone" || bad "serve: a client joins again once the joined one is gone" "out=[$out] $(cat "$work/cli.err")"
+out=$(cd "$work/proj" && PATH="$rbin:$PATH" bash "$engine" run --device device:ios:Z -- npx playwright test 2> "$work/cli.err")
+[[ "$out" == lease=a-* ]] \
+  && ok "serve: a client with a device never joins" || bad "serve: a client with a device never joins" "out=[$out] $(cat "$work/cli.err")"
+srv_down
+wait_until is_n leases 0
+cli "$work/proj" npx playwright test
+[[ ! -e "$CC_HOSTQ_DIR/joins/$slease" ]] \
+  && ok "serve: a join record whose lease is gone is removed" || bad "serve: a join record whose lease is gone is removed" "$(ls "$CC_HOSTQ_DIR/joins" 2>&1)"
+
+fresh
+srv_up "$work/proj"
+kill -KILL "$srv"
+wait "$srv" 2>/dev/null
+cli "$work/proj" npx playwright test
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* ]] \
+  && ok "serve: a client never joins a lease whose owner is gone" || bad "serve: a client never joins a lease whose owner is gone" "out=[$out]"
+srv_down
+
+fresh
+srv_up "$work/nogit"
+grep -qx 'top=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "serve: no top level reads top=-" || bad "serve: no top level reads top=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
+cli "$work/nogit" npx playwright test
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* ]] \
+  && ok "serve: a client with no top level never joins" || bad "serve: a client with no top level never joins" "out=[$out]"
+srv_down
+
+fresh
+srv_up "$work/proj"
+slease=$(cd "$CC_HOSTQ_DIR/leases" && ls)
+grep -v -e '^role=' -e '^top=' "$CC_HOSTQ_DIR/leases/$slease" > "$work/old.lease"
+cat "$work/old.lease" > "$CC_HOSTQ_DIR/leases/$slease"
+cli "$work/proj" npx playwright test
+bash "$engine" status > /dev/null 2>&1
+rc=$?
+[[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* && "$rc" == 0 ]] \
+  && ok "serve: a lease written without role and top reads as role - and top -" || bad "serve: a lease written without role and top reads as role - and top -" "out=[$out] rc=$rc"
+srv_down
+
 # --- status --------------------------------------------------------------------------
 
 fresh
@@ -944,6 +1115,10 @@ run_case "큐 대상 argv 의 게이트 exec 는 감싼 조각이다" deny \
   '7200000' "$(payload "bash /p/orchestrator/gate.sh exec --manifest m -- make test" false 120000)"
 run_case "큐 대상 argv 의 백그라운드 게이트 exec 는 들인다" empty "" \
   "$(payload "bash /p/orchestrator/gate.sh exec --manifest m -- make test" true 7200000)"
+run_case "감싸지 않은 npm ci 는 고친 명령과 함께 거부한다" deny "$hq_w npm ci" "$(payload 'npm ci' true 7200000)"
+run_case "감싸지 않은 npm run dev 는 고친 명령과 함께 거부한다" deny "$hq_w npm run dev" "$(payload 'npm run dev' true 7200000)"
+run_case "감싼 npm run dev 의 백그라운드 호출은 들인다" empty "" "$(payload "$hq_w npm run dev" true 7200000)"
+run_case "감싼 npm run dev 의 전면 호출은 거부한다" deny '7200000' "$(payload "$hq_w npm run dev" false 600000)"
 run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
 run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
 : > "$hkstore/hook.log"

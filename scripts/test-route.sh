@@ -1477,6 +1477,40 @@ out=$(decide "$BGRP | LEND(\"a\") | .leases = {state: \"corrupt\", items: [], co
 expect "차용 기증자에 묶인 재개라도 임대 표가 깨지면 지금처럼 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
 out=$(decide "$BGRP | .borrow = BRW(\"corrupt\"; \"a\"; \"/h/.claude-a\") | REQ({event: \"resume\", bound_account: \"a\"})")
 expect "차용 기록이 깨지면 기증자를 지명해도 묶인 재개 → PARK borrow-record-corrupt" "$out" '.verdict == "PARK" and .reason == "borrow-record-corrupt"'
+# 실제 차용 상태. 레인 행 cc 가 기증자 a 의 조직에 들어와 그룹이 차용 때문에만 예약된다.
+BREAL='.inventory.accounts = [A("a"), A("b"), A("c"), A("cc") + {interactive_reserved: true, unattended: "disabled"}]
+  | USE([UA("a"; 0.2; 0.2) + {org_hash: "h"}, UA("b"; 0.3; 0.3), UA("c"; 0.1; 0.1) + {org_hash: "h"}, UA("cc"; 0.2; 0.2) + {org_hash: "h"}])
+  | .borrow = (BRW("borrowed"; "a"; "/h/.claude-a") | .lane_config_dir = "/h/.claude-cc")'
+BREAL_A="REQ({event: \"resume\", bound_account: \"a\"})"
+expect "레인 행이 기증자 조직에 들어온 차용: 기증자의 보기는 예약 그룹이면서 차용 예약이다" "$(classify "$BREAL")" \
+  '.accounts[] | select(.id == "a") | .group_reserved == true and .reserved_by_borrow == true and .borrowed == "donor"'
+for acct in a c; do
+  out=$(decide "$BREAL | REQ({event: \"resume\", bound_account: \"$acct\"})")
+  expect "레인 행이 기증자 조직에 들어온 차용: $acct 에 묶인 재개 → 기증자 그룹을 지명한 WAIT resume-bound-borrowed" "$out" \
+    ".verdict == \"WAIT\" and .reason == \"resume-bound-borrowed\" and .group == \"org:h\" and .account == \"$acct\" and .until_epoch == null and .cost == null"
+  expect "레인 행이 기증자 조직에 들어온 차용: $acct 의 재개 대기는 임대를 쓰지 않는다" "$out" '.txn == null or .txn.op == "none"'
+done
+for st in intent returning; do
+  out=$(decide "$BREAL | .borrow.state = \"$st\" | $BREAL_A")
+  expect "레인 행이 기증자 조직에 있는 차용 상태 $st: 기증자에 묶인 재개 → WAIT resume-bound-borrowed" "$out" \
+    '.verdict == "WAIT" and .reason == "resume-bound-borrowed" and .group == "org:h" and .account == "a"'
+done
+out=$(decide "$BREAL | .inventory.accounts += [A(\"d\") + {interactive_reserved: true, unattended: \"disabled\"}]
+  | .usage.accounts += [UA(\"d\"; 0.1; 0.1) + {org_hash: \"h\"}] | $BREAL_A")
+expect "차용 중이라도 같은 조직에 레인 아닌 예약 행이 있으면 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .borrow.state = \"none\" | $BREAL_A")
+expect "차용이 없으면 레인 행과 같은 조직인 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .inventory.accounts[0].unattended = \"draining\" | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 draining 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .usage.accounts[0].config_dir = \"/elsewhere\" | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 디렉터리 불일치 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .usage.accounts[0].login = \"expired\" | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 로그인이 끊긴 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .leases = {state: \"corrupt\", items: [], corrupt: [{path: \"/t/x.lease\", key: \"r9+x\", why: \"schema\"}], stale_corrupt: []} | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 임대 표가 깨지면 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .borrow.state = \"corrupt\" | $BREAL_A")
+expect "차용 기록이 깨지면 레인 행과 같은 조직인 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+expect "레인 행이 들어온 차용 중 새 기동은 기증자 그룹을 빼고 고른다" "$(decide "$BREAL")" '.verdict == "GRANT" and .account == "b"'
 BC='.borrow = {state: "corrupt"}'
 expect "손상 차용 기록: 풀 → PARK borrow-record-corrupt" "$(decide "$BC")" '.verdict == "PARK" and .reason == "borrow-record-corrupt"'
 out=$(decide "$BC | ITEMS([LG(\"r1\"; \"S1\"; \"a\"; false)]) | REQ({event: \"crash-retry\"})")

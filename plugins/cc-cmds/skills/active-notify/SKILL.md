@@ -750,6 +750,8 @@ channel), and under an until-done arm also the completion turn of a
 they typed; the host's text says only when an ARM already placed is
 fired in those turns.
 
+Under an until-done arm the `autopilot` seat's rule fires nothing in its channel-event turn: a block the person must act on right away reaches the person in its shift-return turn instead.
+
 In such a turn, the per-turn tool-call self-check of this skill (the
 frontmatter's repeat self-check, "a user-task tool call ≥1 this turn")
 does **not** decide whether a fire-now is owed — the host's rule does.

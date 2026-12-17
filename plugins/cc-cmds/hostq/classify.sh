@@ -14,11 +14,19 @@
 # the repository top level and the stripped argv joined by single spaces, with
 # `%`, space, tab and newline percent-encoded so it stays one word; the engine
 # encodes `/` when it names a file after it. After a queued verdict HQ_V_WEIGHT
-# holds the weight a repository declaration gave it (empty: none).
+# holds the weight a repository declaration gave it (empty: none), and
+# HQ_V_ROLE the role the command's shape gives it: `serve` for a dev server
+# (`npm|pnpm|yarn run|run-script dev*`, `pnpm|yarn dev`, `next dev` bare or
+# after `npx`/`pnpm exec`), `client` for `playwright test` (bare or after
+# `npx`/`pnpm exec`), empty for anything else. The role follows the shape
+# whichever way the piece came to be queued (the built-in list, a repository
+# `queued` line or a device); a `pass` verdict, an `exclude` included, has none.
 #
 # A whole command line or `bash -c` string with several queued pieces gets one
 # verdict: the weight key and weight of the first, and the device keys of all
-# of them, joined by commas, since the run may use any of those devices.
+# of them, joined by commas, since the run may use any of those devices. Its
+# role is empty: a client joins a server's lease without a lease of its own, so
+# another heavy piece on the same line must not ride along.
 #
 # HQ_V_DEVOP is 1 when every queued piece is a device operation, else empty: an
 # `adb` piece that holds a device, or `xcrun simctl boot|install|launch`, that no
@@ -387,13 +395,79 @@ _hq_sub() {
   return 0
 }
 
-# 0 when the runner named at index $1 of HQ_W is jest, vitest or `playwright test`.
+# 0 when the runner named at index $1 of HQ_W is jest, vitest, tsc,
+# `playwright test` or `next dev`.
 _hq_runner_at() {
   case "${HQ_W[$1]:-}" in
-    jest|vitest) return 0 ;;
+    jest|vitest|tsc) return 0 ;;
     playwright) [ "${HQ_W[$(($1 + 1))]:-}" = test ] ;;
+    next) [ "${HQ_W[$(($1 + 1))]:-}" = dev ] ;;
     *) return 1 ;;
   esac
+}
+
+# 0 when the runner named at index $1 of HQ_W runs in watch mode, which lives
+# until someone stops it and is left off the built-in list: `tsc` with `-w` or
+# `--watch`, `jest` with `--watch` or `--watchAll`, `vitest` whose first word
+# after it is `watch` or `dev`, or with `-w` or `--watch`.
+_hq_watch_at() {
+  local r=${HQ_W[$1]:-} i=$(($1 + 1)) w
+  r=${r##*/}
+  case "$r" in tsc|jest|vitest) ;; *) return 1 ;; esac
+  if [ "$r" = vitest ]; then
+    case "${HQ_W[$i]:-}" in watch|dev) return 0 ;; esac
+  fi
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$i]}
+    i=$((i + 1))
+    case "$r:$w" in
+      tsc:-w|tsc:--watch|tsc:--watch=true) return 0 ;;
+      jest:--watch|jest:--watchAll|jest:--watch=true|jest:--watchAll=true) return 0 ;;
+      vitest:-w|vitest:--watch|vitest:--watch=true) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# The role of the runner named at index $1 of HQ_W, in HQ_V_ROLE: `serve` for
+# `next dev`, `client` for `playwright test`, else unchanged.
+_hq_role_at() {
+  case "${HQ_W[$1]:-}" in
+    next) [ "${HQ_W[$(($1 + 1))]:-}" != dev ] || HQ_V_ROLE=serve ;;
+    playwright) [ "${HQ_W[$(($1 + 1))]:-}" != test ] || HQ_V_ROLE=client ;;
+  esac
+  return 0
+}
+
+# The role of the words in HQ_W by their shape alone, in HQ_V_ROLE (see the
+# head of this file).
+_hq_role_of() {
+  local b
+  HQ_V_ROLE=""
+  b=${HQ_W[0]##*/}
+  case "$b" in
+    npm|pnpm|yarn)
+      if [ "$b" = pnpm ] && [ "${HQ_W[1]:-}" = exec ]; then
+        _hq_sub 2 ""
+        [ -z "$HQ_SUB" ] || _hq_role_at "$HQ_SUBI"
+        return 0
+      fi
+      _hq_sub 1 "--prefix -C --dir --filter -F --workspace -w"
+      case "$HQ_SUB" in
+        run|run-script)
+          _hq_sub $((HQ_SUBI + 1)) ""
+          case "$HQ_SUB" in dev*) HQ_V_ROLE=serve ;; esac
+          ;;
+        dev) [ "$b" = npm ] || HQ_V_ROLE=serve ;;
+      esac
+      ;;
+    npx)
+      _hq_sub 1 "-p --package -c --call"
+      [ -z "$HQ_SUB" ] || _hq_role_at "$HQ_SUBI"
+      ;;
+    next|playwright) _hq_role_at 0 ;;
+  esac
+  return 0
 }
 
 # 0 when HQ_W is on the built-in list of test and build commands.
@@ -425,26 +499,29 @@ hq_default_match() {
     npm|pnpm|yarn)
       if [ "$b" = pnpm ] && [ "${HQ_W[1]:-}" = exec ]; then
         _hq_sub 2 ""
-        [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI"
+        [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI" && ! _hq_watch_at "$HQ_SUBI"
         return
       fi
       _hq_sub 1 "--prefix -C --dir --filter -F --workspace -w"
       case "$HQ_SUB" in
-        test|build) return 0 ;;
+        test|build|ci|install|i) return 0 ;;
+        dev) [ "$b" != npm ]; return ;;
         run|run-script)
           _hq_sub $((HQ_SUBI + 1)) ""
-          case "$HQ_SUB" in test*|build*) return 0 ;; esac
+          case "$HQ_SUB" in test*|build*|dev*) return 0 ;; esac
           ;;
       esac
       return 1
       ;;
     npx)
       _hq_sub 1 "-p --package -c --call"
-      [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI"
+      [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI" && ! _hq_watch_at "$HQ_SUBI"
       return
       ;;
-    jest|vitest|pytest|xcodebuild) return 0 ;;
+    jest|vitest|tsc) ! _hq_watch_at 0; return ;;
+    pytest|xcodebuild) return 0 ;;
     playwright) [ "${HQ_W[1]:-}" = test ]; return ;;
+    next) [ "${HQ_W[1]:-}" = dev ]; return ;;
     python|python3|python3.*|python2|python2.*)
       [ "${HQ_W[1]:-}" = -m ] && [ "${HQ_W[2]:-}" = pytest ]
       return
@@ -705,11 +782,12 @@ hq_key() {
 # --- verdicts --------------------------------------------------------------------------
 
 # The verdict of the words in HQ_W run from directory $1, at `bash -c` depth
-# $2, in HQ_V; HQ_V_WEIGHT and HQ_V_DEVOP as above.
+# $2, in HQ_V; HQ_V_WEIGHT, HQ_V_ROLE and HQ_V_DEVOP as above.
 _hq_verdict() {
-  local cwd=$1 depth=$2 w0 b i w str="" found=0 out joined queued=0 devop=""
+  local cwd=$1 depth=$2 w0 b i w str="" found=0 out rest joined queued=0 devop=""
   HQ_V=pass
   HQ_V_WEIGHT=""
+  HQ_V_ROLE=""
   HQ_V_DEVOP=""
   hq_strip
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
@@ -732,13 +810,16 @@ _hq_verdict() {
       done
       if [ "$found" = 1 ]; then
         [ "$depth" -lt 1 ] || return 0
-        # The `w=` and `d=` marks keep the line breaks when a value is empty; a
-        # command substitution drops trailing ones.
-        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nd=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_DEVOP")
+        # The `w=`, `r=` and `d=` marks keep the line breaks when the weight,
+        # the role or the device-operation mark is empty; a command
+        # substitution drops trailing ones.
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s\nd=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE" "$HQ_V_DEVOP")
         HQ_V=${out%%$'\n'*}
-        out=${out#*$'\n'w=}
-        HQ_V_WEIGHT=${out%%$'\n'd=*}
-        HQ_V_DEVOP=${out##*$'\n'd=}
+        rest=${out#*$'\n'w=}
+        HQ_V_WEIGHT=${rest%%$'\n'r=*}
+        rest=${rest#*$'\n'r=}
+        HQ_V_ROLE=${rest%%$'\n'd=*}
+        HQ_V_DEVOP=${rest##*$'\n'd=}
         return 0
       fi
       ;;
@@ -766,16 +847,19 @@ _hq_verdict() {
   HQ_V_DEVOP=$devop
   hq_key "$HQ_TOP" "$joined"
   HQ_V="queued $HQ_KEY ${HQ_DEV:--}"
+  _hq_role_of
   return 0
 }
 
 # The verdict of command line $1 run as one, in HQ_V: the weight key and weight
-# of its first queued piece, the devices of all its queued pieces; HQ_V_DEVOP
-# is 1 only when every queued piece is a device operation.
+# of its first queued piece, the devices of all its queued pieces, and the role
+# of its queued piece when it has exactly one; HQ_V_DEVOP is 1 only when every
+# queued piece is a device operation.
 _hq_text_verdict() {
-  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" devs="" rest d allop=1
+  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" role="" nq=0 devs="" rest d allop=1
   HQ_V=pass
   HQ_V_WEIGHT=""
+  HQ_V_ROLE=""
   HQ_V_DEVOP=""
   hq_split "$text" || return 0
   while [ "$i" -lt "$HQ_N" ]; do
@@ -788,8 +872,10 @@ _hq_text_verdict() {
         if [ -z "$key" ]; then
           key=${rest%% *}
           weight=$HQ_V_WEIGHT
+          role=$HQ_V_ROLE
         fi
         [ "$HQ_V_DEVOP" = 1 ] || allop=0
+        nq=$((nq + 1))
         case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
         ;;
     esac
@@ -797,6 +883,8 @@ _hq_text_verdict() {
   done
   HQ_V=pass
   HQ_V_WEIGHT=$weight
+  HQ_V_ROLE=""
+  [ "$nq" != 1 ] || HQ_V_ROLE=$role
   HQ_V_DEVOP=""
   [ -z "$key" ] || HQ_V="queued $key ${devs:--}"
   if [ -n "$key" ] && [ "$allop" = 1 ]; then HQ_V_DEVOP=1; fi

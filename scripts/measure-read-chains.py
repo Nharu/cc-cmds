@@ -363,6 +363,10 @@ no window, or below 50 solo stages and 60 delegates with a return point
 follow their row's change, the `design` row every given window. With
 `--released discuss-lead=V@D` and `--as-of D2`, a short discuss window is
 `판정불가` from the 61st day after D; without `--as-of` it stays `샘플부족`.
+The `design/discuss` skill reads (`skill_read_requests_per_stage` and
+`skill_read_requests_max`) have no threshold: the discuss change was expected to
+leave about 12 to 19 skill read requests per eligible stage and no measured
+means reaches 3, so they are printed among the diagnostics and judge nothing.
 A value or a threshold that cannot be computed is `산출불가`. Thresholds are
 the table in the code: fixed values for the targets, 기준 1-4, DC1 and DC2, and
 for G1-G3 and DC3-DC5 a formula over the `--baseline` object's `solo` or
@@ -562,8 +566,6 @@ THRESHOLDS = [
     ("목표1", "targets", DESIGN_ROW, "chain_requests_pct", ">", 40.0),
     ("목표2", "targets", DESIGN_ROW, "chain_requests_median", ">", 18),
     ("목표3-단독", "targets", SOLO, "skill_read_requests_per_stage", ">", 3),
-    ("목표3-토론", "targets", DISCUSS, "skill_read_requests_per_stage", ">", 3),
-    ("목표3-토론-최대", "targets", DISCUSS, "skill_read_requests_max", ">", 6),
     ("기준1", "delegation-v2", SOLO, "rho_est_median", ">", 1.3),
     ("기준2", "delegation-v2", SOLO, "cold_return_pct", ">", 10.0),
     ("기준3", "delegation-v2", SOLO, "summed_weighted_cache_units_per_stage", ">", 1164000),
@@ -594,6 +596,7 @@ DIAGNOSTICS = ["absorbed_chain_share", "absorbed_call_share", "no_start_chain_st
                "cold_return_pct_at_result", "cold_return_pct_background",
                "cold_return_pct_foreground", "delegate_wall_seconds_p90",
                "delegate_wall_over_240_pct", "lead_weighted_cache_units_per_stage",
+               "skill_read_requests_per_stage", "skill_read_requests_max",
                "skill_read_requests_entry", "skill_read_requests_recovery",
                "skill_read_chars_entry", "skill_read_chars_recovery",
                "recovery_requests_per_compaction", "eligible_stages",

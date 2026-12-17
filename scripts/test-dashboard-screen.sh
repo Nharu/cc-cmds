@@ -135,6 +135,32 @@ check "S5 결과 줄의 원장 시각을 표시 시각으로 바꾼다" "$(hits 
 check "S5 app.js 에 사용량 한도 문자열이 남지 않는다" "$(hits '사용량 한도' "$SCREEN/app.js")" "0"
 
 # ---------------------------------------------------------------------------
+# S5b — the in-sentence link: `.tlink` is inline with no touch height, the
+# screen list and the canvas link inside it use existing tokens and keywords
+# only, and every new-tab link drops the opener.
+# ---------------------------------------------------------------------------
+rule_of() {
+  # rule_of <selector> — the declarations of the one rule whose line starts with it.
+  pyq -c 'import sys
+sel=sys.argv[1]+" {"
+rows=[l for l in open(sys.argv[2],encoding="utf-8") if l.startswith(sel)]
+print(rows[0][len(sel):].rsplit("}",1)[0].strip() if len(rows)==1 else "규칙 %d개" % len(rows))' "$1" "$SCREEN/app.css"
+}
+TL=$(rule_of .tlink)
+check "S5b .tlink 가 인라인이다" "$(case "$TL" in (*"display: inline;"*) printf 예;; (*) printf '아니오 — %s' "$TL";; esac)" "예"
+check "S5b .tlink 가 긴 주소를 아무 데서나 접는다" "$(case "$TL" in (*"overflow-wrap: anywhere;"*) printf 예;; (*) printf 아니오;; esac)" "예"
+check "S5b .tlink 에 최소 높이가 없다" "$(case "$TL" in (*min-height*) printf 있음;; (*) printf 없음;; esac)" "없음"
+for sel in .tlink .scr '.kv .scr .lnk'; do
+  check "S5b '$sel' 규칙에 숫자 길이 리터럴이 없다" \
+    "$(rule_of "$sel" | pyq -c 'import re,sys; print(len(re.findall(r"(?<![\w-])\d*\.?\d+(px|rem|em|%|vh|vw)\b", sys.stdin.read())))')" "0"
+done
+check "S5b 캔버스 링크는 터치 최소 높이를 풀고 인라인이다" "$(rule_of '.kv .scr .lnk')" "display: inline; min-height: auto;"
+check "S5b app.js 의 새 탭 링크가 opener 를 끊는다" \
+  "$(pyq -c 'import sys
+t=open(sys.argv[1],encoding="utf-8").read()
+print("예" if t.count("target: \"_blank\"") == t.count("rel: \"noopener noreferrer\"") > 0 else "아니오")' "$SCREEN/app.js")" "예"
+
+# ---------------------------------------------------------------------------
 # S6 — a poll must not take away what the reader is on. The real app.js runs
 # under node against a small DOM stand-in and a server whose ETag moves on every
 # poll, the way `generated_at` and `elapsed_s` move it in production. Timers are
