@@ -150,7 +150,7 @@ B1=$(jqv .body)
 check "1: 본문에 추천 근거 줄이 있다" "$(printf '%s\n' "$B1" | grep -cxF '**추천 근거**: (없음)')" "1"
 check "1: 본문에 추천 줄이 있다" "$(printf '%s\n' "$B1" | grep -cxF '**추천**: (없음) — 화면이 맞는지는 화면을 본 사람만 판정한다')" "1"
 check "1: 본문 첫 부분은 계정 줄" "$(printf '%s\n' "$B1" | sed -n '1p')" "$HEAD_OUT"
-check "1: 계정 줄 다음 부분은 도우미가 만든 판정 요지" "$(printf '%s\n' "$B1" | sed -n '3p')""**판정 요지**(기록에 없어 좌석 도우미가 만든 문장): 캔버스의 화면을 구현 기준으로 승인할지 판정합니다 — 주소: $URL1"
+check "1: 계정 줄 다음 부분은 도우미가 만든 판정 요지" "$(printf '%s\n' "$B1" | sed -n '3p')" "**판정 요지**(기록에 없어 좌석 도우미가 만든 문장): 캔버스의 화면을 구현 기준으로 승인할지 판정합니다 — 주소: $URL1"
 P1=$(qpart)
 truthy "1: 본문의 질문 원문 부분이 두 문단 이상" "$([ "$(printf '%s\n' "$P1" | grep -c .)" -ge 2 ] && echo 1)" "$(printf '%s\n' "$P1" | grep -c .) 문단"
 check "1: 공백을 지운 원문 부분이 공백을 지운 질문 문면과 같다" "$(nows "$P1")" "$(nows "$LONGQ")"
@@ -170,7 +170,9 @@ Q2=$(jqv .question)
 check "2: question 은 200 코드포인트를 꽉 채운다" "$(cpn "$Q2")" "200"
 check "2: question 은 계정 줄 머리 다음 [S2P#5] <요지> 로 시작한다" "$(has "$HEAD_OUT · [S2P#5] 판정 요지 문장" "$Q2")" "1"
 Q2=${Q2#"$HEAD_OUT · "}; Q2=${Q2%"$MORE"}
-check "2: 머리 뒤는 [S2P#5] <요지> 의 앞부분이고 끝이 $MORE" "$(case "[S2P#5] $GIST150" in "$Q2"*) echo 1 ;; *) echo 0 ;; esac)/$(has "$MORE" "$(jqv .question)")" "1/1"
+FULL2="[S2P#5] $GIST150"
+PRE2=0; [ -n "$Q2" ] && [ "${FULL2#"$Q2"}" != "$FULL2" ] && PRE2=1
+check "2: 머리 뒤는 [S2P#5] <요지> 의 앞부분이고 끝이 $MORE" "$PRE2/$(has "$MORE" "$(jqv .question)")" "1/1"
 check "2: source 가 요지" "$(jqv .source)" "요지"
 check "2: 계정 줄 다음 부분은 기록의 요지 줄" "$(jqv .body | sed -n '3p')" "**판정 요지**: $GIST150"
 
