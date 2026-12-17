@@ -5,6 +5,15 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.87.6] - 2026-12-18
+
+재부팅이나 강제 종료로 주인 기록 없이 남은 진행 채널 락이 더 이상 채널을 런 끝까지 막지 않습니다. 기록 없는 락은 만든 지 30초 안에만 획득 중으로 보고, 그보다 오래됐거나 30초 넘게 미래 시각으로 찍힌 락은 좌석의 첫 재연결이 회수해 채널을 띄웁니다.
+
+### Fixed
+
+- **기록 없는 진행 채널 락 회수** — `feed.sh` 가 `holder` 없는 `feed.lock.d` 를 나이와 무관하게 살아 있는 락으로 읽어, 재부팅·강제 종료 뒤 모든 재연결이 아무것도 띄우지 않고 물러나던 결함을 고쳤습니다. 락 디렉터리의 나이가 30초 보호 구간 밖이면 기존 rename 회수 경로로 회수합니다.
+- **물러남 문구 구분** — 보호 구간 안의 기록 없는 락 때문에 물러날 때는 「주인 기록이 아직 없습니다 (만든 지 n초)」로 따로 말하고, 살아 있는 보유자 문구의 `(pid …)` 괄호는 pid 를 읽었을 때만 붙여 빈 `(pid )` 가 나오지 않습니다.
+
 ## [3.87.5] - 2026-12-18
 
 끝나서 런 디렉터리가 치워진 autopilot 런을 조회해도 런이 다시 열리지 않습니다. 전에는 `snapshot` 같은 조회 한 번이 새 런의 첫 호출로 읽혀, 플러그인 버전을 새로 고정하고 설정을 만들고 닫힌 원장에 `run` 행을 하나 더 붙였습니다.
