@@ -573,6 +573,7 @@ ORCH_TESTS := \
 	scripts/test-measure-gate-cost.sh \
 	scripts/test-measure-gate-load.sh \
 	scripts/test-measure-spawn-count.sh \
+	scripts/test-measure-spawn-resume.sh \
 	scripts/test-snapshot.sh \
 	scripts/test-orchestrator-pretool-hook.sh \
 	scripts/test-test-gate-full-pretool-hook.sh \
@@ -1034,6 +1035,8 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 exit-code contract: a real Swift compile and
 #                                 a real binding of the AX and CGS symbols,
 #                                 neither of which ubuntu has.
+#   test-measure-spawn-resume.sh  the run count's kept rounds under bash 3.2, the
+#                                 bash every real run of them uses.
 #   test-gate.sh, section 18      the advisory-lock arm, which is darwin-only
 #                                 for real.
 #   test-gate.sh, section 31ai    the transition guard INSIDE that lock. The
@@ -1092,6 +1095,7 @@ DARWIN_NARROW_SUITES := $(sort $(NOTIFY_TESTS) \
 	scripts/test-gate-chain-equiv.sh \
 	scripts/test-suite-guard.sh \
 	scripts/test-lint-bash-portability.sh \
+	scripts/test-measure-spawn-resume.sh \
 	$(DARWIN_TESTS))
 
 .PHONY: $(DARWIN_NARROW_SUITES:%=darwin-run/%) print-darwin-narrow-suites
@@ -1117,4 +1121,5 @@ test-darwin-narrow: run-test-run-part1 run-test-run-part2 \
 	darwin-run/scripts/test-gate-chain-equiv.sh \
 	darwin-run/scripts/test-suite-guard.sh \
 	darwin-run/scripts/test-lint-bash-portability.sh \
+	darwin-run/scripts/test-measure-spawn-resume.sh \
 	$(DARWIN_TESTS:%=darwin-run/%)
