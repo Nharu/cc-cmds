@@ -58689,7 +58689,7 @@ gate_external_preconditions() {
   # the row would take more than half the row cap, so a remote write never
   # lands without a row that fits.
   local kind="$1"; shift
-  local id="$GATE_REVIEW_CLAUSE" st req d adapter="${2:-}" al ids v w k proj
+  local id="$GATE_REVIEW_CLAUSE" st req d adapter="${2:-}" al ids v w k proj nl=$'\n'
   case " $(gate_clause_ids | tr '\n' ' ') " in
     *" $id "*) ;;
     *) warn "the manifest declares no termination clause '$id' — $kind runs only for a declared clause"
@@ -58726,6 +58726,7 @@ gate_external_preconditions() {
     if [ "$adapter" = "http-get" ]; then
       for al in $(target_aliases); do
         ids=$(target_field "$al" '배포트리거 식별자' 2>/dev/null || true)
+        ids=${ids//,/$nl}
         while IFS= read -r v; do
           v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
           v=${v#*:}
@@ -58737,7 +58738,7 @@ gate_external_preconditions() {
             esac
           done
         done <<EOF
-$(printf '%s\n' "$ids" | tr ',' '\n')
+$ids
 EOF
       done
     fi
@@ -63386,8 +63387,11 @@ gate_verb_act() {
            exit "$GATE_EXIT_VOCAB" ;;
       esac
       # The here-string adds one newline, so the body is over 64 KiB when wc
-      # counts more than 65537 bytes.
-      if [ "$(LC_ALL=C wc -c <<< "$GATE_XW_BODY" | tr -d ' ')" -gt 65537 ]; then
+      # counts more than 65537 bytes. A count that is not a number (the
+      # here-string's temporary file could not be made) is refused as well.
+      GATE_XW_BODY_BYTES=$(LC_ALL=C wc -c <<< "$GATE_XW_BODY" | tr -d ' ')
+      case "$GATE_XW_BODY_BYTES" in ''|*[!0-9]*) GATE_XW_BODY_BYTES=65538 ;; esac
+      if [ "$GATE_XW_BODY_BYTES" -gt 65537 ]; then
         warn "act --kind external-write 의 「쓰기 clickup-comment」 본문 원소가 64 KiB 를 넘습니다 — 아무것도 게시하지 않았습니다"
         exit "$GATE_EXIT_VOCAB"
       fi
