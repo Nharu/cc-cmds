@@ -82682,7 +82682,7 @@ unset w110f d110f c110f l110f s110f r110f h110f t110f src110f kd110f
 
 # ---------------------------------------------------------------------------
 # 110g. push 전 검사가 끝내 실패한 스테이지의 기록 — 네 답의 경로, 답할 수 있는 주체, 움직인 head
-# --- section: 110g | group: sa | covers: act, halt-answer, gate_halt_answer_route, gate_halt_record_is_push_check, gate_halt_push_check_current, gate_halt_option_labels, gate_halt_auto_answer_admit | anchors: 110g: 선택지 네 줄은 수정 절차 문서의 울타리 블록에서 읽는다, 110g: 보이는 선택지 라벨이 기록의 네 줄과 같다, 110g: 사람의 네 답이 각자의 경로로 받힌다, 110g: 좌석과 교대의 답은 받히지 않는다, 110g: head 가 움직이면 무관으로 보고 push 만 거절된다, 110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다, 110g: 스텝이 다른 기록은 이 갈래에 들지 않는다 ---
+# --- section: 110g | group: sa | covers: act, halt-answer, gate_halt_answer_route, gate_halt_record_is_push_check, gate_halt_push_check_current, gate_halt_option_labels, gate_halt_auto_answer_admit, gate_reattach_last_row | anchors: 110g: 선택지 네 줄은 수정 절차 문서의 울타리 블록에서 읽는다, 110g: 보이는 선택지 라벨이 기록의 네 줄과 같다, 110g: 사람의 네 답이 각자의 경로로 받힌다, 110g: 좌석과 교대의 답은 받히지 않는다, 110g: head 가 움직이면 무관으로 보고 push 만 거절된다, 110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다, 110g: 스텝이 다른 기록은 이 갈래에 들지 않는다, 110g: 앞선 런이 이월로 적지 않은 답에는 재부착할 세션이 없다, 110g: 앞선 런에서 넘어온 답은 앞선 런의 세션으로 재부착한다, 110g: CI 수정 원인 밖 기록의 넘어온 답도 앞선 런의 세션으로 재부착한다 ---
 #
 # 구현 스테이지와 리뷰의 리드 수정이 같은 꼴의 기록을 쓴다. 스테이지가 쓰고 멈춘 꼴을 원장의
 # 정산 행과 기록 파일로 심고, 답은 게이트의 `halt-answer` 로 쓴다. 선택지 네 줄은 스테이지가
@@ -82768,8 +82768,38 @@ for s110g in 'push 전 검사 실패' 'push 전 검사 실패 — lint' 'push �
   g110g="$g110g$(in110g gate_halt_record_is_push_check "$r110g" && printf 예 || printf 아니오);"
 done
 check "110g: 스텝이 다른 기록은 이 갈래에 들지 않는다" "$g110g" "예;예;아니오;아니오;"
+
+# 앞선 런에서 넘어온 답 — 이 런에는 그 키의 시도가 없으므로 재부착할 세션은 앞선 런의
+# 원장에 있다. 앞선 런이 그 답을 이월로 적지 않았으면 넘어온 답이 아니라서 세션이 없다.
+sa_new "push 전 검사 실패 — 넘어온 답" 리뷰없음
+c110g=$(sa_commit '작업')
+sa_seg_row CK 선리뷰후머지
+mkdir -p "$SA_RUN/halt"
+r110g="$SA_RUN/halt/CK#2.md"
+p110g="20261201-110a110a"
+q110g="$(dirname "$SA_RUN")/$p110g/halt/CK#2.md"
+mkdir -p "${q110g%/*}"
+mk110g implement-unattended "커밋=$c110g"
+cp "$r110g" "$q110g"
+{ printf '# 앞선 런\n\n'
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=CK | 종류=implement | 종료 코드=0 | 실행 버전=2 | 세션 id=sess-110g-src | 부모=router-1 | 종단 부류=의도된 park | 실패 서명=x\n'
+  printf -- '- `중단 답` | 세그먼트=CK | 중단 기록=%s | 스킬=implement-unattended | 선택지=원인 해소 후 다시 검사 | 답한 주체=사람 | 근거=x | 레인=좌석 | 기록 시각=2026-12-01T01:00:00Z\n' "$q110g"
+} > "$(dirname "$SA_LEDGER")/$p110g.md"
+printf -- '- `중단 답` | 세그먼트=CK | 중단 기록=%s | 스킬=implement-unattended | 선택지=원인 해소 후 다시 검사 | 답한 주체=사람 | 근거=x | 출처 런=%s | 출처 기록=%s | 레인=좌석 | 기록 시각=2026-12-17T01:00:00Z\n' \
+  "$r110g" "$p110g" "$q110g" >> "$SA_LEDGER"
+check "110g: 앞선 런이 이월로 적지 않은 답에는 재부착할 세션이 없다" "$(route110g '원인 해소 후 다시 검사')" ""
+printf -- '- `blocked` | 대상=main | 스코프=act | 원인=막힘 | 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄=4 | 세그먼트=CK | 스테이지=CK | 근거=x\n' \
+  >> "$(dirname "$SA_LEDGER")/$p110g.md"
+g110g=''
+for o110g_l in '원인 해소 후 다시 검사' '이 세그먼트에서 고친다' '무관으로 보고 push' '세그먼트 park'; do
+  g110g="$g110g$(route110g "$o110g_l");"
+done
+check "110g: 앞선 런에서 넘어온 답은 앞선 런의 세션으로 재부착한다" "$g110g" "재부착;재부착;재부착;원인-보류;"
+mk110g implement-unattended "x
+**CI 수정 head**: $c110g" 'CI 수정 원인 밖 — lint'
+check "110g: CI 수정 원인 밖 기록의 넘어온 답도 앞선 런의 세션으로 재부착한다" "$(route110g '선언 밖 수정 허용')" "재부착"
 unset -f mk110g new110g ans110g rows110g route110g in110g
-unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l
+unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l p110g q110g
 
 # ---------------------------------------------------------------------------
 # 111. 스테이지의 기동 디렉터리 — 비홈 대상의 세그먼트 워크트리, 감사 워크트리, 리뷰전용의 메인 워크트리, 재부착, 소실 거절

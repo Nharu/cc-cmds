@@ -110,9 +110,14 @@ TT_POOL_PIDS=""
 # jobs first, and a draining one still starts those that are left: only the
 # derived goals stay unstarted after a failure. Unset, the pool makes no
 # difference between its goals.
+#
+# TT_FAIL_HOOK, when it is not empty, names a function the pool calls with the
+# comma-joined items of a failed job before it says `실패 확정`, so a caller
+# that is killed while the pool drains has already kept them.
 TT_DEADLINE=""
 TT_FAIL_FAST=0
 TT_FAIL_DRAIN=0
+TT_FAIL_HOOK=""
 unset TT_NAMED
 TT_UNFINISHED_SECTIONS=""
 TT_UNFINISHED_GOALS=""
@@ -1448,6 +1453,7 @@ EOF
         tt_last_failed_note "$i"
         nfail=$((nfail + 1))
         TT_PJ_SHOWN[$i]=1
+        [ -z "${TT_FAIL_HOOK:-}" ] || "$TT_FAIL_HOOK" "${TT_PJ_FIDS[$i]}"
         printf '%s: 실패 확정 — %s rc=1 (시작하지 못했다)\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" >&2
         ndone=$((ndone + 1))
       fi
@@ -1472,6 +1478,7 @@ EOF
       if [ "${TT_PJ_BAD[$i]}" = 1 ]; then
         nfail=$((nfail + 1))
         TT_PJ_SHOWN[$i]=1
+        [ -z "${TT_FAIL_HOOK:-}" ] || "$TT_FAIL_HOOK" "${TT_PJ_FIDS[$i]}"
         printf '%s: 실패 확정 — %s rc=%s\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" "$rc" >&2
         printf '=== %s: 잡 %s ===\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" >&2
         cat "$TT_POOL_DIR/job-$i/out" >&2 2>/dev/null
@@ -2103,11 +2110,49 @@ tt_fail_lines() {
   LC_ALL=C grep -aE '(^|[^A-Za-z0-9_])FAIL([^A-Za-z0-9_]|$)' "$1"
 }
 
-# Whether one unit failed the same way on both trees: every failure line of the
-# tested tree's output $1 is a failure line of the base's output $2, as many
-# times. When either side has no failure line, whole outputs are compared.
-# $3 names the two scratch files.
+# Standard input with the random part of every mktemp name under a clone of this
+# library called the same: each run draws its own, and a lane of the gate suite
+# closes its output with the path of one.
+tt_rand_norm() {
+  LC_ALL=C sed -E \
+    -e ':a' \
+    -e 's#(/cc-test-tree\.[A-Za-z0-9]{6}/[^[:space:]]*\.)[A-Za-z0-9]{6}([^A-Za-z0-9]|$)#\1@rand@\2#' \
+    -e 'ta'
+}
+
+# What make said last, in file $1, of a recipe that died (`Error 1`,
+# `Killed: 9`), with its number kept.
+tt_make_end() {
+  LC_ALL=C sed -nE 's/^[^[:space:]]*make(\[[0-9]+\])?: \*\*\* .*\] +//p' "$1" | tail -n 1
+}
+
+# Whether the runs behind outputs $1 (tested tree) and $2 (base) got to the same
+# end, with $3.x and $3.y as scratch files. A run that died midway holds only
+# lines the base has too, so its lines alone would read as the base's failure.
+# Each output must say something beside make's own lines, make must name the
+# same error, and the last line of either must stand in both as many times —
+# unless it is a failure line, which tt_same_failure compares itself.
+tt_same_end() {
+  local f last
+  [ "$(tt_make_end "$1")" = "$(tt_make_end "$2")" ] || return 1
+  tt_rand_norm < "$1" | tt_fail_norm > "$3.x" || return 1
+  tt_rand_norm < "$2" | tt_fail_norm > "$3.y" || return 1
+  for f in "$3.x" "$3.y"; do
+    last=$(LC_ALL=C grep -a '[^[:space:]]' "$f" | LC_ALL=C grep -avE '^[^[:space:]]*make(\[N\])?: ' | tail -n 1)
+    [ -n "$last" ] || return 1
+    printf '%s\n' "$last" > "$3.z"
+    tt_fail_lines "$3.z" > /dev/null && continue
+    [ "$(LC_ALL=C grep -acFx -e "$last" "$3.x")" = "$(LC_ALL=C grep -acFx -e "$last" "$3.y")" ] || return 1
+  done
+  return 0
+}
+
+# Whether one unit failed the same way on both trees: both runs got to the same
+# end, and every failure line of the tested tree's output $1 is a failure line
+# of the base's output $2, as many times. When either side has no failure line,
+# whole outputs are compared. $3 names the scratch files.
 tt_same_failure() {
+  tt_same_end "$1" "$2" "$3" || return 1
   if tt_fail_lines "$1" > /dev/null && tt_fail_lines "$2" > /dev/null; then
     tt_fail_lines "$1" | tt_fail_norm | LC_ALL=C sort > "$3.a"
     tt_fail_lines "$2" | tt_fail_norm | LC_ALL=C sort > "$3.b"
@@ -2235,6 +2280,8 @@ tt_step_cells() {
     one=0
     for m in $bf; do
       cmp -s "$h/cmds/$n/cmd" "$b/cmds/$m/cmd" || continue
+      # Another exit status is another end of the same command.
+      cmp -s "$h/cmds/$n/rc" "$b/cmds/$m/rc" || continue
       cat "$b/cmds/$m/out" "$b/cmds/$m/err" > "$b/cmds/$m/all"
       if tt_same_failure "$h/cmds/$n/all" "$b/cmds/$m/all" "$h/cmp"; then one=1; break; fi
     done
@@ -2557,6 +2604,8 @@ case "$1" in
       case "${TMPDIR:-}" in */pool/job-*) printf 'FAIL: 레인 TMPDIR 에서만 실패\n'; rc=1 ;; esac
     fi
     [ -z "$failed" ] || printf 'test-gate: 실패한 절만 다시 — bash scripts/test-gate.sh --sections %s\n' "$failed"
+    # As the suite's verdict does, a red run closes with a path mktemp drew.
+    [ "$rc" = 0 ] || printf 'test-gate: 캡처 — %s (`--oracle-judge %s`)\n' "$TMPDIR/cc-gate-oracle.aB3dEf" "$TMPDIR/cc-gate-oracle.aB3dEf"
     [ "$rc" != 0 ] || printf 'test-gate: %s passed, 0 failed\n' "$n"
     exit "$rc" ;;
 esac
@@ -3444,6 +3493,25 @@ EOF
   printf 'FAIL: 하나\n' > "$T/fb"
   v=$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" || echo 다름)
   check "F50 한쪽에만 FAIL 낱말이 있어도 출력 전체를 비교한다" "$v" "다름"
+  # The ends of two runs. In a 다름 case the tested tree's failure lines are all
+  # in the base's, and yet the failure is not shown to be the base's.
+  f50_end() {  # <label> <want> <tested tree's output> <base's output>
+    printf "$3" > "$T/fa"
+    printf "$4" > "$T/fb"
+    check "F50 $1" "$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" && echo 같음 || echo 다름)" "$2"
+  }
+  f50_end "두 출력이 모두 비면 같은 실패가 아니다" 다름 '' ''
+  f50_end "시험 트리의 출력만 비어도 같은 실패가 아니다" 다름 '\n' 'lint: 나쁨 3\n'
+  f50_end "make 의 줄만 있으면 같은 실패가 아니다" 다름 'make: *** [x] Error 1\n' 'make: *** [x] Error 1\n'
+  f50_end "FAIL 줄 없이 도중에 멈춘 출력은 같은 실패가 아니다" 다름 '검사 1\n검사 2\n' '검사 1\n검사 2\n나쁨 3\n'
+  f50_end "되풀이되는 줄에서 멈춘 출력은 같은 실패가 아니다" 다름 'ok 1\n' 'ok 1\nbad\nok 2\n'
+  f50_end "FAIL 줄 뒤에 조용히 멈추면 같은 실패가 아니다" 다름 'FAIL: a\nok 2\n' 'FAIL: a\nok 2\n3 passed, 1 failed\n'
+  f50_end "FAIL 줄 뒤에 다른 오류로 죽으면 같은 실패가 아니다" 다름 'FAIL: a\na.sh: line 3: x: unbound variable\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_end "make 의 오류 번호가 다르면 같은 실패가 아니다" 다름 'FAIL: a\nmake: *** [Makefile:3: x] Error 137\n' 'FAIL: a\nmake: *** [Makefile:3: x] Error 1\n'
+  f50_end "make 의 오류 번호까지 같으면 같은 실패다" 같음 'FAIL: a\n4 passed, 1 failed\nmake[1]: *** [Makefile:9: x] Error 1\n' 'FAIL: b\nFAIL: a\n3 passed, 2 failed\nmake[1]: *** [Makefile:3: x] Error 1\n'
+  f50_end "끝 줄이 mktemp 가 지은 이름만 다르면 같은 실패다" 같음 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/d.abcdef/o.Zx9kLm (보기)\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/d.123456/o.aB3dEf (보기)\n'
+  f50_end "끝 줄의 경로가 다르면 같은 실패가 아니다" 다름 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/x.Zx9kLm\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/o.aB3dEf\n'
+  f50_end "베이스의 위반 가운데 일부만 남아도 같은 실패다" 같음 '나쁨 a\n위반 1건\n' '나쁨 a\n나쁨 b\n위반 2건\n'
 
   # UB is a base whose steps, goals and section fail in known ways, and UH on
   # top of it differs where a cell has to. The steps go through the real make.
@@ -3459,12 +3527,15 @@ same:
 	@echo "뒤 $(V)" > after.txt
 diff:
 	@bash d.sh
+status:
+	@bash e.sh
 bpass:
 	@bash p.sh
 pass:
 	@echo "$${ORCH_ROOT-없음} $${ROOT-없음} $${MAKEFLAGS-없음}" > "$${SEEN:-/dev/null}"
 EOF
     printf 'echo "FAIL: d"\nexit 1\n' > d.sh
+    printf 'echo "FAIL: e"\nexit 1\n' > e.sh
     printf 'exit 0\n' > p.sh
     mkdir -p goals.d
     printf 'g1\ng2\ng3\ng4\n' > goals.txt
@@ -3475,6 +3546,7 @@ EOF
     sgit add -A && sgit commit -q -m UB
     sgit checkout -q -b uh ub
     printf 'echo "FAIL: d"\necho "FAIL: 새 줄"\nexit 1\n' > d.sh
+    printf 'echo "FAIL: e"\nexit 137\n' > e.sh
     printf 'echo "FAIL: p"\nexit 1\n' > p.sh
     printf 'headonly:\n\t@false\n' >> Makefile
     printf 'g1\ng2\ng3\ng4\ng5\n' > goals.txt
@@ -3493,13 +3565,14 @@ EOF
   printf 'FAIL: g3\n' > "$logs/g3"
   printf 'FAIL: g4\n' > "$logs/g4"
   printf 'FAIL: g5\n' > "$logs/g5"
-  printf 'FAIL: s3 — 8\n' > "$logs/s3"
+  v=/v/T/cc-test-tree.Ab12Cd/pool/job-2/tmp/cc-gate-oracle.Zx9kLm
+  printf 'FAIL: s3 — 8\ntest-gate: 캡처 — %s (`--oracle-judge %s`)\n' "$v" "$v" > "$logs/s3"
   uv() {
     (cd "$W" && CC_TEST_TREE_GATE="$T/bin/gate" CC_TEST_TREE_MAKE="$T/bin/make" CC_TEST_SLOTS=0 \
       bash "$self" base-verdict --unrelated --base "$sub" --head "$suh" --expect "$tuh" "$@" 2> "$T/uv.err")
   }
   : > "$T/gate.log"; : > "$T/make.log"
-  out=$(SEEN="$T/seen" ORCH_ROOT=/o ROOT=/r uv --steps same,diff,bpass,pass,headonly --goals g1,g2,g3,g4,g5 --sections s3 --head-logs "$logs")
+  out=$(SEEN="$T/seen" ORCH_ROOT=/o ROOT=/r uv --steps same,diff,status,bpass,pass,headonly --goals g1,g2,g3,g4,g5 --sections s3 --head-logs "$logs")
   rc=$?
   # Some makes hand a continued line to the shell with the backslash, some join it.
   check "F50 종료 0, 단계의 명령 줄과 항목마다 한 줄" "$rc|$(printf '%s\n' "$out" | sed 's/; \\ /; /')" "0|명령	same	bash -c 'echo \"FAIL: 하나 — \$PWD 11\"; exit 1'
@@ -3507,6 +3580,8 @@ EOF
 항목	same	같은 실패	안 함
 명령	diff	bash d.sh
 항목	diff	다른 실패	실패
+명령	status	bash e.sh
+항목	status	다른 실패	실패
 명령	bpass	bash p.sh
 항목	bpass	통과	실패
 항목	pass	통과	통과
@@ -3905,8 +3980,8 @@ EOF
   rm -rf "$T"
   printf 'test-tree self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 253 ]; then
-    printf 'test-tree self-test: 통과 수 %d 가 하한 253 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 265 ]; then
+    printf 'test-tree self-test: 통과 수 %d 가 하한 265 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

@@ -30508,6 +30508,20 @@ gate_key_imported_deferred_answer() {
   printf '%s' "$ln"
 }
 
+gate_reattach_last_row() {
+  # gate_reattach_last_row <key> [kind to pass over] — the `stage-result` row
+  # whose session an answer of <key> re-attaches: the key's last settled row of
+  # this run or, when the key has none here and its answer was brought over from
+  # an earlier run, that run's last attempt. Nothing when neither has one.
+  local last cl
+  last=$(gate_stage_last_settled_row "$1" "${2:-}")
+  if [ -z "$last" ]; then
+    cl=$(gate_key_imported_deferred_answer "$1")
+    [ -z "$cl" ] || last=$(gate_carry_source_last_row "$cl")
+  fi
+  printf '%s' "$last"
+}
+
 gate_defer_handoff_unmet() {
   # gate_defer_handoff_unmet — the first reason a `handoff 사유=이월` cannot be
   # taken now, or nothing when it can. The hand-off's own `CI 대기` field is
@@ -32665,7 +32679,7 @@ gate_halt_answer_route() {
       why="세그먼트 $key 의 head $(gate_halt_record_ci_head "$rec") 의 현재 회차 판정이 진행 중 0 인 \`실패\` 가 아니어서 받아들일 실패가 없습니다"
     fi
     if [ -z "$why" ] && [ "$id" = 재부착 ]; then
-      last=$(gate_stage_last_settled_row "$key")
+      last=$(gate_reattach_last_row "$key")
       sid=$(gate_row_field "$last" '세션 id')
       case "$sid" in
         ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
@@ -32698,7 +32712,7 @@ gate_halt_answer_route() {
       why=$GATE_HALT_PUSH_CHECK_WHY
     fi
     if [ -z "$why" ] && [ "$id" = 재부착 ]; then
-      last=$(gate_stage_last_settled_row "$key")
+      last=$(gate_reattach_last_row "$key")
       sid=$(gate_row_field "$last" '세션 id')
       case "$sid" in
         ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
@@ -32802,11 +32816,7 @@ gate_halt_answer_route() {
        && ! halt_step_has_prefix "$rec" 'Step 3 승인 화면 반영'; then
       skipk=reconverge
     fi
-    last=$(gate_stage_last_settled_row "$key" "$skipk")
-    if [ -z "$last" ]; then
-      cl=$(gate_key_imported_deferred_answer "$key")
-      [ -z "$cl" ] || last=$(gate_carry_source_last_row "$cl")
-    fi
+    last=$(gate_reattach_last_row "$key" "$skipk")
     sid=$(gate_row_field "$last" '세션 id')
     case "$sid" in
       ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
