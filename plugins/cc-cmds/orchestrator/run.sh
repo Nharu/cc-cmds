@@ -18547,6 +18547,18 @@ visual_sidecar_has_doc_approval() {
   grep -qE '^\*\*구현 승인\*\*:' "$sc" 2>/dev/null
 }
 
+visual_sidecar_per_screen() {
+  # visual_sidecar_per_screen <document path> — the document has a sidecar and
+  # it carries no document-level `**구현 승인**` line, so its approval is read
+  # screen by screen. A document without a sidecar, or one whose sidecar still
+  # carries that line, keeps every reader on the document-level path.
+  local sc
+  [ -n "${1:-}" ] || return 1
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 1
+  [ -f "$sc" ] || return 1
+  ! visual_sidecar_has_doc_approval "$1"
+}
+
 visual_slice_screens() {
   # visual_slice_screens <document path> <slice id> — the screen ids the
   # slice's `**화면**` field lists, comma-joined in C-locale order; nothing
@@ -18667,9 +18679,10 @@ visual_publish_standing_refusal() {
   # `거부` refuses every screen of its record), and that refusal stands only
   # while every screen still unapproved was refused in this run
   # (`visual_publish_unrefused_waiting`): a refusal of some screens leaves the
-  # others to be asked, and the slices that wait on them go on. A sidecar whose
-  # screens all stand approved leaves nothing unrefused, so the older
-  # document-level reading is unchanged.
+  # others to be asked, and the slices that wait on them go on. That narrowing
+  # holds only over a sidecar read screen by screen (`visual_sidecar_per_screen`);
+  # with no sidecar, or one still carrying the document-level line, a `거부`
+  # stands as it always did.
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
@@ -18686,7 +18699,7 @@ visual_publish_standing_refusal() {
     opt=$(visual_row_value "$row" '선택지')
     if halt_step_has_prefix "$rec" '시각-판정'; then
       verdicts=$(visual_row_screen_verdicts "$row" "$rec")
-      if printf '%s\n' "$verdicts" | grep ' 거부$' >/dev/null; then
+      if [ "$opt" = "거부" ] || printf '%s\n' "$verdicts" | grep ' 거부$' >/dev/null; then
         st='거부'; out="$rec"$'\t'"$opt"
       else
         st=''; out=''
@@ -18700,7 +18713,7 @@ visual_publish_standing_refusal() {
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
   [ -n "$st" ] || return 1
-  if [ "$st" = '거부' ] && [ -n "${DOC:-}" ] && halt_step_has_prefix "${out%%$'\t'*}" '시각-판정' \
+  if [ "$st" = '거부' ] && visual_sidecar_per_screen "${DOC:-}" && halt_step_has_prefix "${out%%$'\t'*}" '시각-판정' \
      && [ -n "$(visual_publish_unrefused_waiting "$DOC")" ]; then
     return 1
   fi
@@ -18747,7 +18760,7 @@ visual_approval_provenance() {
   # no line to stand on. The older `**구현 승인**` line is read as before.
   local src latest ref rec screens="${2:-}" id line
   manifest_has_visual_publish_step || return 0
-  if [ -n "${DOC:-}" ] && ! visual_sidecar_has_doc_approval "$DOC"; then
+  if visual_sidecar_per_screen "${DOC:-}"; then
     if ref=$(visual_publish_standing_refusal); then
       ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
       if ! halt_step_has_prefix "$rec" '시각-판정'; then
@@ -18840,7 +18853,7 @@ visual_publish_redispatch_holds() {
   #     again until that record is answered;
   # (4) no `발행하지 않음` a person gave to a `발행-실패` record stands.
   local pl sc line src latest ref rec id excl batch
-  if [ -n "${1:-}" ] && ! visual_sidecar_has_doc_approval "$1"; then
+  if visual_sidecar_per_screen "${1:-}"; then
     excl=$(visual_publish_refused_screens | paste -sd, -)
     batch=$(bash "$ORCH_DIR/visual-check.sh" next-batch "$1" --exclude "$excl" 2>/dev/null || true)
     if [ -z "$batch" ]; then
@@ -18965,9 +18978,9 @@ visual_approval_route_hint() {
     return 0
   fi
   pl=''
+  visual_sidecar_per_screen "${DOC:-}" && per=1 || screens=''
   if [ -n "${DOC:-}" ]; then
     pl=$(bash "$ORCH_DIR/visual-check.sh" approval "$DOC" ${screens:+--screens "$screens"} 2>/dev/null | sed -n 1p)
-    visual_sidecar_has_doc_approval "$DOC" || per=1
   fi
   [ -z "$per" ] || sid=$(printf '%s\n' "$pl" | sed -nE 's/.*\(화면 ([a-z0-9-]+)[,)].*/\1/p' | sed -n 1p)
   case "$pl" in
@@ -19054,6 +19067,7 @@ visual_approval_verdict() {
   # provenance is checked screen by screen. Empty judges every screen.
   local out rc=0 why screens="${2:-}"
   [ -n "${DOC:-}" ] || { printf '승인 없음 — 이 런에 설계 문서가 없다'; return 1; }
+  visual_sidecar_per_screen "$DOC" || screens=''
   out=$(bash "$1/visual-check.sh" approval "$DOC" ${screens:+--screens "$screens"} 2>&1) || rc=$?
   if [ "$rc" = "0" ] && visual_confirm_waiting "$DOC"; then
     printf '승인 무효 — 디자인 시스템 확인 대기'

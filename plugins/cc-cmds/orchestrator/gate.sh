@@ -14331,7 +14331,7 @@ gate_visual_redispatch_why() {
         if why=$(visual_publish_redispatch_holds "${DOC:-}"); then
           return 0
         fi
-        if [ -n "${DOC:-}" ] && ! visual_sidecar_has_doc_approval "$DOC"; then
+        if visual_sidecar_per_screen "${DOC:-}"; then
           printf '발행 단계 %s 는 정상 완료했고, 그 뒤 생성 단계%s 가 정상 완료한 행이 없습니다 — 같은 런에서 다시 띄우는 것은 생성 단계가 새 화면을 만든 뒤, 또는 다음 배치에 물을 화면이 있고, 사람 답으로 승인된 화면의 설계 문서 반영이 끝났고, 가장 마지막 시각-판정 기록에 사람이 답했고, 발행하지 않음 답이 서 있지 않을 때뿐입니다 — 서지 않은 조건: %s' \
             "$key" "${vkey:+ $vkey}" "${why#"$VISUAL_REDISPATCH_NOT_BUNDLE" }"
           return 1
@@ -16223,7 +16223,7 @@ gate_approval_reflection_entry() {
       GATE_ARE_WHY="시각-판정 기록 이름이 ${pstep}#<n>.md 가 아닙니다: $name"
       return 1 ;;
   esac
-  if [ -n "${DOC:-}" ] && ! visual_sidecar_has_doc_approval "$DOC"; then
+  if visual_sidecar_per_screen "${DOC:-}"; then
     gate_approval_reflection_screens "$pstep" "$opt" "$row" "$vrec" "$sdir" "$sledger" || return 1
     gate_approval_reflection_count_ok "$pstep" "$ln" || return 1
     GATE_ARE_RECORD=$scope
@@ -30064,11 +30064,11 @@ gate_visual_screen_verdict_check() {
       bad = "## 화면 판정 앞의 줄: " x
     }
     END {
-      if (bad != "") { print bad; exit 1 }
-      if (want) { print "마지막 줄 축자 아래 결정이 없다: " item; exit 1 }
-      for (i = 1; i <= nt; i++) if (!(t[i] in V)) { print "대상 화면 " t[i] " 의 판정 줄이 없다"; exit 1 }
-      for (id in V) if (V[id] == "수정 요청" && R[id] == 0) { print "화면 " id " 의 수정 요청 아래 요청 줄이 없다"; exit 1 }
-      for (id in E) if (V[id] != "승인") { print "첨부 결정 줄의 화면 " id " 은 승인 받지 않았다"; exit 1 }
+      if (bad != "") { printf "%s", bad; exit 1 }
+      if (want) { printf "%s", "마지막 줄 축자 아래 결정이 없다: " item; exit 1 }
+      for (i = 1; i <= nt; i++) if (!(t[i] in V)) { printf "%s", "대상 화면 " t[i] " 의 판정 줄이 없다"; exit 1 }
+      for (id in V) if (V[id] == "수정 요청" && R[id] == 0) { printf "%s", "화면 " id " 의 수정 요청 아래 요청 줄이 없다"; exit 1 }
+      for (id in E) if (V[id] != "승인") { printf "%s", "첨부 결정 줄의 화면 " id " 은 승인 받지 않았다"; exit 1 }
       n = 0; for (id in V) k[++n] = id
       for (i = 2; i <= n; i++) { y = k[i]; j = i - 1; while (j > 0 && k[j] > y) { k[j + 1] = k[j]; j-- } k[j + 1] = y }
       out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") k[i] ":" V[k[i]]
@@ -42467,7 +42467,7 @@ gate_visual_halt_linked_close() {
   ref=$(gate_visual_halt_refusal) || return 1
   st=${ref%%$'\t'*}; ref=${ref#*$'\t'}
   rec=${ref%%$'\t'*}; opt=${ref#*$'\t'}
-  if [ -n "${DOC:-}" ] && halt_step_has_prefix "$rec" '시각-판정' && ! visual_sidecar_has_doc_approval "$DOC"; then
+  if halt_step_has_prefix "$rec" '시각-판정' && visual_sidecar_per_screen "${DOC:-}"; then
     refused=$(visual_publish_refused_screens | tr '\n' ' ')
   fi
   for id in $( { gate_rows '승인' || true; } | { grep -F '| 판단 부류=시각-승인 |' || true; } \
