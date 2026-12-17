@@ -831,7 +831,18 @@ check "12: CI 결과 필드를 가진 원천 행은 바이트 그대로 이어�
 SL_ASKED=""; seat_link RKX0 RKX9
 check "12: 좌석의 render-manifest --auto 는 5x 답 없는 처분 없는 종료 절에 3 이고 매니페스트 초안이 없다" \
   "$SL_RC/$(grep -c '^\*\*' "$WORK/sl.draft")" "3/0"
-check "12: 그 출력은 처분 없는 절 줄 하나로 절 id 를 든다" "$(cat "$WORK/sl.draft")" "처분 없는 절${TAB}C1"
+check "12: 처분 없는 절 줄은 표준 오류에 하나로 절 id 를 들고 표준 출력은 비어 있다" \
+  "$(grep -c "^처분 없는 절${TAB}" "$WORK/sl.rerr")/$(grep "^처분 없는 절${TAB}" "$WORK/sl.rerr")/$( [ -s "$WORK/sl.draft" ] && echo 있음 || echo 없음)" \
+  "1/처분 없는 절${TAB}C1/없음"
+# The plan's shape refusal comes before the missing answer: a source whose
+# plan fails the shape check and whose clause is bare is refused for the shape,
+# with no `처분 없는 절` line.
+P_CLSFX='' P_PLAN='{ "design_required": true, "entry_skill": "design", "steps": [ { "id": "D1", "skill": "design", "summary": "설계", "depends_on": [] }, { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": ["D1", "X9"] } ] }' \
+  mk_seat RKXG0 마감
+SL_ASKED=""; seat_link RKXG0 RKXG1
+check "12: 모양 검사에 걸리고 처분 없는 절도 있는 원천은 모양 거부가 먼저이고 처분 없는 절 줄이 없다" \
+  "$SL_RC/$(grep -c "^처분 없는 절${TAB}" "$WORK/sl.rerr")" "3/0"
+has "12: 그 거부는 모양 검사를 든다" "$(cat "$WORK/sl.rerr")" "빼고 난 그래프가 모양 검사를 통과하지 않습니다"
 printf '5x C1\t사람이 확인\n' > "$WORK/asked-RKXS1"
 SL_ASKED="$WORK/asked-RKXS1"; seat_link RKX0 RKXS1
 check "12: 좌석이 5x 에 사람이 확인 을 쓰면 렌더와 verify-subset --auto 가 통과한다" "$SL_RC/$SL_VS" "0/통과"
@@ -885,7 +896,7 @@ vs "길이를 늘린 초안은 --auto 에서 실패한다" 실패 "$WORK/v-len.m
 L1KAT=$(awk -F': ' '$1 == "**킥오프 일시**" { print $2 }' "$L1DRAFT")
 L1FB=$(jq -rn --arg k "$L1KAT" '($k | fromdateiso8601) + 172800 | todateiso8601')
 sed "s/^\*\*벽시계 마감\*\*: .*/**벽시계 마감**: $L1FB/" "$L1DRAFT" > "$WORK/v-fb.md"; reseal "$WORK/v-fb.md"
-vs"킥오프 일시 + 원천 길이 의 마감은 --auto 에서 통과한다" 통과 "$WORK/v-fb.md" "$WORK/asked-seat0" "" --auto
+vs "킥오프 일시 + 원천 길이 의 마감은 --auto 에서 통과한다" 통과 "$WORK/v-fb.md" "$WORK/asked-seat0" "" --auto
 sed 's/ | 좌석 연쇄=1 | 뿌리 런=RKS0 | 원인=마감$//' "$WORK/v-fb.md" > "$WORK/v-fb4.md"
 vs "같은 마감은 --auto 없이 검사 10 에서 실패한다" 실패 "$WORK/v-fb4.md" "$WORK/asked-seat0" 마감
 L1FBX=$(jq -rn --arg k "$L1KAT" '($k | fromdateiso8601) + 172800 + 3600 | todateiso8601')
@@ -1030,14 +1041,15 @@ check "12: 좌석의 점검 행을 실은 초안이 check_manifest 를 통과한
 ACS_OUT="$WORK/acs-link.md"; cp "$SS_OUT" "$ACS_OUT"
 ZERO64=$(printf '%064d' 0); ONE64=$(printf '%064d' 1)
 CMD_SHA=$(printf '%s' '픽스처 배포' | shasum -a 256 | cut -d' ' -f1)
-for acs in "프로브 sha256|$(ack_line 'make other')" \
-           "진입 sha256|${ACKS/진입 sha256=$ZERO64/진입 sha256=$ONE64}" \
-           "명령 sha256|${ACKS/명령 sha256=$CMD_SHA/명령 sha256=$ONE64}"; do
-  acs_f=${acs%%|*}; acs_v=${acs#*|}
+for acs in "프로브 sha256|프로브 sha256 이 점검해야 할 프로브와 다릅니다|$(ack_line 'make other')" \
+           "진입 sha256|진입 sha256 이 원천의 진입도 5c 점검 승인으로 넘긴 진입도 아닙니다|${ACKS/진입 sha256=$ZERO64/진입 sha256=$ONE64}" \
+           "명령 sha256|명령 sha256 이 원천의 적용 지점과 다릅니다|${ACKS/명령 sha256=$CMD_SHA/명령 sha256=$ONE64}" \
+           "대상|대상이 점검할 대상 rk 이 아닙니다|${ACKS/대상=rk/대상=other}"; do
+  acs_f=${acs%%|*}; acs_r=${acs#*|}; acs_m=${acs_r%%|*}; acs_v=${acs_r#*|}
   printf '5c 점검\t%s\n' "$acs_v" > "$WORK/asked-acsx"
   v=$(ss_vs "$ACS_OUT" "$WORK/asked-acsx" --set "런:apply-check=$acs_v")
   check "12: 원천 행과 $acs_f 가 다른 좌석의 점검 행은 verify-subset --auto 가 거절한다" "$(col "$v" 판정)" "실패"
-  has "12: 그 거절은 $acs_f 를 짚는다" "$v" "좌석의 --set 런:apply-check 의 $acs_f 가 원천의 적용 점검 행과 다릅니다"
+  has "12: 그 거절은 $acs_f 를 짚는다" "$v" "좌석의 --set 런:apply-check 의 $acs_m"
 done
 ACKF=${ACKS/결과=통과/결과=실패}
 printf '5c 점검\t%s\n' "$ACKF" > "$WORK/asked-acsf"
@@ -1085,6 +1097,12 @@ has "12: 이번에 물은 5c 답 없는 좌석의 --set 런:apply-probe-codes �
 printf '5c\t0/22\n5c 점검\t%s\n' "$ACKS" > "$WORK/asked-ars-x"
 v=$(ss_vs "$ARS_OUT" "$WORK/asked-ars-x" --set '런:apply-probe-codes=0/21' --set "런:apply-check=$ACKS")
 has "12: 5c 답과 다른 좌석의 --set 런:apply-probe-codes 는 거절된다" "$v" "런:apply-probe-codes 의 확정값이 5c 답과 다릅니다"
+# The person's 「후속 런을 열지 않음」 under 5c gives no mapping: a link that
+# still carries one is refused.
+printf '5c\t후속 런을 열지 않음\n5c 점검\t%s\n' "$ACKS" > "$WORK/asked-ars-no"
+v=$(ss_vs "$ARS_OUT" "$WORK/asked-ars-no" --set '런:apply-probe-codes=0/21' --set "런:apply-check=$ACKS")
+has "12: 5c 에 후속 런을 열지 않음 을 답한 좌석 링크는 대응을 싣지 못해 거절된다" "$(col "$v" 판정)/$v" "실패/"
+has "12: 그 거절은 5c 답과 다른 대응을 짚는다" "$v" "런:apply-probe-codes 의 확정값이 5c 답과 다릅니다"
 # The probe bound to a run: the seat's `--set 런:apply-probe` stands on its own
 # `5c 프로브` answer, and its check row still has to match the source probe.
 printf '5c\t0/21\n5c 점검\t%s\n' "$(ack_line "$RB_NEW")" > "$WORK/asked-rbs-np"
@@ -1094,7 +1112,80 @@ printf '5c 프로브\t%s\n5c\t0/21\n5c 점검\t%s\n' "$RB_NEW" "$(ack_line "$RB_
 P_GCUT=배포 seat_set RKRBS RKRBS3 "$WORK/asked-rbs" --set "런:apply-probe=$RB_NEW" --set '런:apply-probe-codes=0/21' --set "런:apply-check=$(ack_line "$RB_NEW")"
 check "12: 5c 프로브 답을 실은 좌석 링크는 렌더가 0 이다" "$SS_RC" "0"
 case "$SS_V" in *"이번에 물은 5c 프로브 답이 있어야"*) bad "12: 5c 프로브 답이 있으면 그 거절은 없다" "$SS_V" ;; *) ok "12: 5c 프로브 답이 있으면 그 거절은 없다" ;; esac
-has "12: 새 프로브로 돈 점검 행은 원천 프로브와 달라 좌석이 후속 런을 열지 않는다" "$SS_V" "좌석의 --set 런:apply-check 의 프로브 sha256 가 원천의 적용 점검 행과 다릅니다"
+check "12: 새 프로브로 돈 점검 행은 그 프로브의 해시를 싣고 verify-subset --auto 를 통과한다" "$(col "$SS_V" 판정)" "통과"
+[ "$(col "$SS_V" 판정)" = "통과" ] || { tail -2 "$WORK/ss.rerr"; printf '%s\n' "$SS_V" | grep -F 실패; } >&2
+RBS_OUT="$WORK/rbs-link.md"; [ -s "$SS_OUT" ] && cp "$SS_OUT" "$RBS_OUT"
+printf '5c 프로브\t%s\n5c\t0/21\n5c 점검\t%s\n' "$RB_NEW" "$(ack_line "$RB_OLD")" > "$WORK/asked-rbs-old"
+v=$(ss_vs "$RBS_OUT" "$WORK/asked-rbs-old" --set "런:apply-probe=$RB_NEW" --set '런:apply-probe-codes=0/21' --set "런:apply-check=$(ack_line "$RB_OLD")")
+has "12: 묶인 원천 프로브의 해시를 실은 점검 행은 새 프로브와 달라 거절된다" "$(col "$v" 판정)/$v" "실패/"
+has "12: 그 거절은 점검해야 할 프로브를 짚는다" "$v" "좌석의 --set 런:apply-check 의 프로브 sha256 이 점검해야 할 프로브와 다릅니다"
+
+# An entry script the source row did not measure: the seat passes the check
+# run again only under the person's `5c 점검 승인` with the entry they saw.
+ACKA=${ACKS/진입 sha256=$ZERO64/진입 sha256=$ONE64}
+printf '5c 점검 승인\t점검 다시 돌려 넘기기\n5c 점검 승인 진입\t%s\n5c 점검\t%s\n' "$ONE64" "$ACKA" > "$WORK/asked-acap"
+P_GCUT=배포 seat_set RKACS RKACS4 "$WORK/asked-acap" --set "런:apply-check=$ACKA"
+check "12: 5c 점검 승인 으로 넘긴 진입을 실은 점검 행은 렌더와 verify-subset --auto 를 통과한다" "$SS_RC/$(col "$SS_V" 판정)" "0/통과"
+[ "$(col "$SS_V" 판정)" = "통과" ] || { tail -2 "$WORK/ss.rerr"; printf '%s\n' "$SS_V" | grep -F 실패; } >&2
+ACAP_OUT="$WORK/acap-link.md"; [ -s "$SS_OUT" ] && cp "$SS_OUT" "$ACAP_OUT"
+TWO64=$(printf '%064d' 2)
+for acap in "승인 진입 없음|$(printf '5c 점검 승인\t점검 다시 돌려 넘기기\n5c 점검\t%s' "$ACKA")" \
+            "승인 진입 잴수없음|$(printf '5c 점검 승인\t점검 다시 돌려 넘기기\n5c 점검 승인 진입\t잴수없음\n5c 점검\t%s' "$ACKA")" \
+            "승인 진입이 행과 다름|$(printf '5c 점검 승인\t점검 다시 돌려 넘기기\n5c 점검 승인 진입\t%s\n5c 점검\t%s' "$TWO64" "$ACKA")"; do
+  printf '%s\n' "${acap#*|}" > "$WORK/asked-acapx"
+  v=$(ss_vs "$ACAP_OUT" "$WORK/asked-acapx" --set "런:apply-check=$ACKA")
+  has "12: ${acap%%|*} 인 좌석의 점검 행은 진입을 짚어 거절된다" "$(col "$v" 판정)/$v" "실패/"
+  has "12: 그 거절의 사유 (${acap%%|*})" "$v" "좌석의 --set 런:apply-check 의 진입 sha256 이 원천의 진입도 5c 점검 승인으로 넘긴 진입도 아닙니다"
+done
+printf '5c 점검 승인\t후속 런을 열지 않음\n5c 점검 승인 진입\t%s\n5c 점검\t%s\n' "$ONE64" "$ACKA" > "$WORK/asked-acapn"
+v=$(ss_vs "$ACAP_OUT" "$WORK/asked-acapn" --set "런:apply-check=$ACKA")
+has "12: 5c 점검 승인 에 후속 런을 열지 않음 을 답한 좌석 링크는 거절된다" "$(col "$v" 판정)/$v" "실패/"
+has "12: 그 거절은 승인 답이 넘기기가 아님을 짚는다" "$v" "5c 점검 승인 의 답이 「점검 다시 돌려 넘기기」 가 아닙니다"
+P_GCUT=배포 seat_set RKACS RKACS5 "$WORK/asked-acapn" --set "런:apply-check=$ACKA"
+check "12: 같은 답에서 렌더는 초안을 그려도 verify-subset --auto 가 실패한다" "$(col "$SS_V" 판정)" "실패"
+
+# A source with no `적용 점검` row: the seat's row is held to the source's own
+# apply point and probe, and its entry stands only on the approval.
+P_NOACK=1 P_PROBE='`make probe`' P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 P_EXTRA="$SEAT_ROW
+$AC_ROW" mk_seat RKACN 마감
+check "12: 점검 행 없는 원천이다 (다음 단언이 공허하지 않다)" "$(grep -c '^- `적용 점검`' "$BASE/docs/pipeline-run/RKACN.plan.md")" "0"
+printf '5c 점검 승인\t점검 다시 돌려 넘기기\n5c 점검 승인 진입\t%s\n5c 점검\t%s\n' "$ZERO64" "$ACKS" > "$WORK/asked-acn"
+P_GCUT=배포 seat_set RKACN RKACN1 "$WORK/asked-acn" --set "런:apply-check=$ACKS"
+check "12: 점검 행 없는 원천에서 적용 지점·프로브와 같은 점검 행은 승인으로 통과한다" "$SS_RC/$(col "$SS_V" 판정)" "0/통과"
+[ "$(col "$SS_V" 판정)" = "통과" ] || { tail -2 "$WORK/ss.rerr"; printf '%s\n' "$SS_V" | grep -F 실패; } >&2
+ACN_OUT="$WORK/acn-link.md"; [ -s "$SS_OUT" ] && cp "$SS_OUT" "$ACN_OUT"
+ACKN=${ACKS/명령 sha256=$CMD_SHA/명령 sha256=$ONE64}
+printf '5c 점검 승인\t점검 다시 돌려 넘기기\n5c 점검 승인 진입\t%s\n5c 점검\t%s\n' "$ZERO64" "$ACKN" > "$WORK/asked-acnx"
+v=$(ss_vs "$ACN_OUT" "$WORK/asked-acnx" --set "런:apply-check=$ACKN")
+has "12: 점검 행 없는 원천에서 적용 지점과 다른 명령의 점검 행은 거절된다" "$v" "좌석의 --set 런:apply-check 의 명령 sha256 이 원천의 적용 지점과 다릅니다"
+printf '5c 점검\t%s\n' "$ACKS" > "$WORK/asked-acn0"
+v=$(ss_vs "$ACN_OUT" "$WORK/asked-acn0" --set "런:apply-check=$ACKS")
+has "12: 점검 행 없는 원천에서 승인 없는 점검 행은 진입을 짚어 거절된다" "$v" "좌석의 --set 런:apply-check 의 진입 sha256 이 원천의 진입도 5c 점검 승인으로 넘긴 진입도 아닙니다"
+
+# The check draft: the seat's render before it has a check row draws the draft
+# and names the target to run the check on — the source row's, not the home.
+: > "$WORK/asked-cd"
+SL_ASKED="$WORK/asked-cd"; seat_link RKACS RKACD --check-draft
+check "12: --check-draft 는 점검 행 없이 0 이고 초안을 그린다" \
+  "$SL_RC/$(grep -c '^- `적용 점검`' "$WORK/sl.draft")/$(grep -c '^## 대상' "$WORK/sl.draft")" "0/0/1"
+check "12: 그 렌더는 표준 오류에 점검 대상 줄을 하나 낸다" "$(grep "^점검 대상${TAB}" "$WORK/sl.rerr")" "점검 대상${TAB}rk${TAB}$WT"
+P_PROBE='`make probe`' P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 P_EXTRA="$SEAT_ROW
+$AC_ROW" mk_seat RKACT 마감
+sed 's/| 대상=rk | 기준 커밋=/| 대상=rk2 | 기준 커밋=/' "$BASE/docs/pipeline-run/RKACT.plan.md" > "$WORK/rkact.md"
+cp "$WORK/rkact.md" "$BASE/docs/pipeline-run/RKACT.plan.md"; reseal "$BASE/docs/pipeline-run/RKACT.plan.md"
+SL_ASKED="$WORK/asked-cd"; seat_link RKACT RKACT1 --check-draft
+check "12: 원천 점검 행의 대상이 홈과 다르면 --check-draft 는 그 대상을 골라 초안에 없음을 거부한다" \
+  "$SL_RC/$(grep -c "^점검 대상${TAB}" "$WORK/sl.rerr")" "3/0"
+has "12: 그 거부는 원천 행의 대상을 든다" "$(cat "$WORK/sl.rerr")" "점검할 대상 rk2 이 초안의 ## 대상 에 없습니다"
+SL_ASKED="$WORK/asked-cd"; seat_link RKACS RKACD2
+check "12: --check-draft 없이는 같은 렌더가 점검 행을 요구해 1 이다" "$SL_RC" "1"
+SL_ASKED="$WORK/asked-cd"; seat_link RKACS RKACD3 --check-draft --set "런:apply-check=$ACKS"
+check "12: --check-draft 와 --set 런:apply-check 를 함께 주면 용법 오류다" "$SL_RC" "2"
+has "12: 그 오류는 함께 쓰지 않는다고 짚는다" "$(cat "$WORK/sl.rerr")" "--check-draft 는 --set 런:apply-check 와 함께 쓰지 않습니다"
+SL_AUTO='' SL_ASKED="$WORK/asked-cd" seat_link RKACS RKACD4 --check-draft
+check "12: --auto 없는 --check-draft 는 용법 오류다" "$SL_RC" "2"
+has "12: 그 오류는 render-manifest --auto 에만 쓴다고 짚는다" "$(cat "$WORK/sl.rerr")" "--check-draft 는 render-manifest --auto 에만 씁니다"
+SL_ASKED=""
 printf '%s\n' "- \`플러그인 허용\` | 플러그인=$PA_O | 사유=킥오프 기본값" > "$WORK/rows-seat"
 seat_link RKPA RKPAR --rows "$WORK/rows-seat"
 check "12: --auto 의 --rows 에 플러그인 행이 있으면 render-manifest 가 1 이고 초안이 없다" \

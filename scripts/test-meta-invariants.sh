@@ -2070,6 +2070,28 @@ do
 done
 
 # ---------------------------------------------------------------------------
+# The seat re-kickoff's own questions — CFI-10 and CFI-11 name the three
+# `--set` keys the seat carries and the entry-measuring mode it reads the
+# source with, and the seat's procedure asks the apply-probe mapping on a
+# `빈칸` row as well as on `다시 물음`, takes the person's typed value only
+# through a shape check, and asks the apply-check approval again when the
+# entry moved. A rewording that drops one of these leaves the seat carrying a
+# default nobody confirmed or a value nobody typed, so each is pinned once.
+# ---------------------------------------------------------------------------
+for spec in \
+  "CFI-10:$AP_SKILL:it passes \`--set\` only for the three keys it asked or checked this time" \
+  "CFI-11:$AP_SKILL:\`<plugin root>/orchestrator/kickoff-defaults.sh\` in its \`--carry\` and \`--measure-entry\` modes" \
+  "좌석 절차:$AP_SEAT:when \`--carry\`'s \`apply-probe-codes\` row is \`다시 물음\` or \`빈칸\`" \
+  "좌석 절차:$AP_SEAT:a \`빈칸\` row's value is shown in the question only as a proposal" \
+  "좌석 절차:$AP_SEAT:**\`5c\` and \`5c 프로브\` are the exception, because the person types the value**" \
+  "좌석 절차:$AP_SEAT:The same rule holds for a value the person types to the printed question below." \
+  "좌석 절차:$AP_SEAT:except \`5c 점검 승인\`, which binds only the entry value the person saw"
+do
+  who=${spec%%:*}; rest=${spec#*:}; file=${rest%%:*}; lit=${rest#*:}
+  check "$who 이 「${lit:0:50}」 을 싣는다" "$(mo_count "$(cat "$file")" "$lit")" "1"
+done
+
+# ---------------------------------------------------------------------------
 # CFI-7 — a channel-event turn fires a person's notification on a state-change
 # line only
 #

@@ -1440,9 +1440,26 @@ AK_OTHER=$(printf '%064d' 0)
 out=$(kd --apply-check "$AKD" --worktree "$AKR" --expect-entry "$AK_OTHER"); rc=$?
 check "--apply-check --expect-entry 다르면 진입 불일치와 잰 바이트" "$rc|$(akv "$out" 점검)|$(akv "$out" 진입)" "0|진입 불일치|$AK_ENTRY"
 check "--apply-check 진입 불일치면 점검도 프로브도 돌지 않고 행이 없다" \
-  "$([ -f "$AK_MARK" ] && echo 돌았음)|$(printf '%s\n' "$out" | grep -c -e '^행	' -e '^프로브	' -e '^미룸	')" "|0"
+  "$([ -f "$AK_MARK" ] && echo 돌았음)|$(printf '%s\n' "$out" | grep -c -e '^행	' -e '^미룸	' -e '^프로브 유형	' -e '^프로브 근거	')" "|0"
+check "--apply-check 진입 불일치면 프로브 줄은 실행 안 함 하나다" \
+  "$(printf '%s\n' "$out" | grep '^프로브	')" "프로브	실행 안 함	-"
 check "--apply-check 진입 불일치에도 기준·로그 줄이 있다" \
   "$(akv "$out" 기준)|$([ -f "$(akv "$out" 로그)" ] && [ -f "$(akv "$out" '프로브 로그')" ] && echo 있음)" "refs/remotes/origin/main|있음"
+# 꼴 거부·표지 없음 도 --expect-entry 아래에서는 프로브를 돌리지 않는다.
+for ak_nr in "deploy.sh|꼴 거부" "sh scripts/nomark.sh|표지 없음"; do
+  rm -f "$AK_MARK"
+  ak_write "$AKD" "${ak_nr%%|*}" "touch '$AK_MARK'"
+  out=$(kd --apply-check "$AKD" --worktree "$AKR" --expect-entry "$AK_ENTRY"); rc=$?
+  check "--apply-check --expect-entry ${ak_nr#*|} 면 점검 값과 프로브 실행 안 함을 내고 0 이다" \
+    "$rc|$(akv "$out" 점검)|$(printf '%s\n' "$out" | grep '^프로브	')" "0|${ak_nr#*|}|프로브	실행 안 함	-"
+  check "--apply-check --expect-entry ${ak_nr#*|} 면 프로브가 돌지 않고 행·프로브 유형 줄이 없다" \
+    "$([ -f "$AK_MARK" ] && echo 돌았음)|$(printf '%s\n' "$out" | grep -c -e '^행	' -e '^프로브 유형	' -e '^프로브 근거	')" "|0"
+  rm -f "$AK_MARK"
+  out=$(kd --apply-check "$AKD" --worktree "$AKR")
+  check "--expect-entry 없는 ${ak_nr#*|} 점검은 지금처럼 프로브를 돌린다" \
+    "$(akv "$out" 점검)|$([ -f "$AK_MARK" ] && echo 돌았음)" "${ak_nr#*|}|돌았음"
+done
+rm -f "$AK_MARK"
 ak_refuse '--expect-entry 형식 오류' 2 --apply-check "$AKD" --worktree "$AKR" --expect-entry 'ABC'
 ak_refuse '--expect-entry 만' 2 --expect-entry "$AK_ENTRY"
 ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'

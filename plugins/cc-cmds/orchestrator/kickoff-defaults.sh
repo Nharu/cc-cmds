@@ -217,9 +217,11 @@
 #
 # `--expect-entry <sha256>` (64 lowercase hex, with `--apply-check` only) is the
 # entry script's sha256 the check may run: an entry script whose bytes differ
-# runs nothing, the probe does not run either, and the output is
-# `점검<TAB>진입 불일치`, `진입<TAB><measured sha256>` and the `기준`, `로그` and
-# `프로브 로그` lines, with no `행` line; exit 0.
+# runs nothing, and the output is `점검<TAB>진입 불일치`, `진입<TAB><measured
+# sha256>`, `프로브<TAB>실행 안 함<TAB>-` and the `기준`, `로그` and `프로브 로그`
+# lines, with no `행` line; exit 0. A check that ran nothing for another reason
+# (`꼴 거부`, `표지 없음`) under `--expect-entry` does not run the probe either and
+# prints the same `프로브` line with no `프로브 유형` or `프로브 근거` line.
 #
 # `--measure-entry <manifest draft> --source <source manifest> --worktree <main
 # worktree>` takes no other argument, and `--source` goes with it alone. It runs
@@ -1291,13 +1293,18 @@ if [ "$KD_AC_GIVEN" = "1" ]; then
   : > "$kd_ac_log/check.out"; : > "$kd_ac_log/check.err"
   kd_ac_out=$(apply_check "$KD_AC_TREE" "$kd_ac_cmd" kickoff "$kd_ac_log/check" "$KD_XENTRY")
   kd_ac_v=$(apply_check_value "$kd_ac_out" '점검')
-  # An entry script whose bytes are not --expect-entry ran nothing, and the
-  # probe does not run either: the answer is that line, the measured bytes and
-  # where the tree and the (empty) logs are.
-  if [ "$kd_ac_v" = '진입 불일치' ]; then
-    : > "$kd_ac_log/probe.out"; : > "$kd_ac_log/probe.err"
-    printf '%s\n기준\t%s\n로그\t%s\n프로브 로그\t%s\n' "$kd_ac_out" "$kd_ac_ref" "$kd_ac_log/check.err" "$kd_ac_log/probe.err"
-    exit 0
+  # With --expect-entry, a check that ran no apply command — its entry bytes
+  # were not the expected ones, or it stopped on the shape or the marker before
+  # comparing them — runs no probe either: the answer is the check's lines (the
+  # measured bytes among them on a mismatch), `프로브 실행 안 함`, and where the
+  # tree and the (empty) logs are. Without --expect-entry the probe runs as before.
+  if [ -n "$KD_XENTRY" ]; then
+    case "$kd_ac_v" in
+      '진입 불일치'|'꼴 거부'|'표지 없음')
+        : > "$kd_ac_log/probe.out"; : > "$kd_ac_log/probe.err"
+        printf '%s\n프로브\t실행 안 함\t-\n기준\t%s\n로그\t%s\n프로브 로그\t%s\n' "$kd_ac_out" "$kd_ac_ref" "$kd_ac_log/check.err" "$kd_ac_log/probe.err"
+        exit 0 ;;
+    esac
   fi
   # The probe: the caller's environment without `CC_APPLY_CHECK`, the three
   # variables the night's probe receives, in a new session with no terminal.
@@ -1369,7 +1376,6 @@ if [ "$KD_ME_GIVEN" = "1" ]; then
     kd_me_sc=$(manifest_row_fields "$kd_me_row" '명령 sha256' 1)
   fi
   kd_tree_target "$KD_ME"
-  trap 'kd_ac_cleanup' EXIT
   kd_ac_cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
   [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점이 없습니다: $KD_ME"
   kd_tree_make
@@ -2829,8 +2835,9 @@ EOF
   # means only 불필요=0 is defined and a row with 2 is refused by the manifest
   # check, so the renderer drops it and 5c answers it once more: the file's
   # value is the `빈칸` row offered as the proposal, and with no file value the
-  # key is named `다시 물음` — the re-kickoff asks 5c on that row, and a seat
-  # re-kickoff, which asks nothing, opens no successor run on it.
+  # key is named `다시 물음` — the re-kickoff asks 5c on that row. A seat
+  # re-kickoff asks 5c on either token as a must-wait question, shows a
+  # `빈칸` row's value only as a proposal, and carries the person's own answer.
   kd_ac=$(manifest_apply_code_rows | head -1)
   if [ -n "$kd_rb" ]; then
     kd_out_not run apply-probe-codes '다시 물음' "이전 매니페스트의 적용 프로브가 런 id ${kd_rb} 를 담고 있어 대응도 이어받지 않습니다 — 5c 로 새 프로브와 함께 대응을 다시 물어야 합니다"

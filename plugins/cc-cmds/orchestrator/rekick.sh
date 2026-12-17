@@ -115,7 +115,7 @@
 #                             --deadline <ISO8601> --expect-sha256 <hex> --expect-grant-sha256 <hex>
 #                             [--arg <인자>] [--asked <TSV>] [--visual-marker <값>]
 #                             [--targets <파일>] [--rows <파일>] [--rule <키>=<켬|끔>]…
-#                             [--bind-base <hex>] [--set <범위>:<키>=<값>]… [--auto] [--no-adopt]
+#                             [--bind-base <hex>] [--set <범위>:<키>=<값>]… [--auto [--check-draft]] [--no-adopt]
 #   rekick.sh adopt --prev <id> --base <base> --expect-sha256 <hex> [--targets <파일>] [--auto]
 #   rekick.sh render-interview --prev <id> --base <base> [--expect-sha256 <hex>]
 #   rekick.sh verify-subset <초안> <이전 매니페스트> --expect-sha256 <hex>
@@ -164,16 +164,29 @@
 # are refused with 3. A `종료 절` row with no disposition field and no post-run
 # text reading is carried only on the seat's `5x <절 id>` answer `사람이 확인`,
 # which appends `근거 처분=사람 확인`; each such row with no answer is printed as
-# `처분 없는 절<TAB><절 id>` on stdout, nothing is drawn, and the exit is 3.
+# `처분 없는 절<TAB><절 id>` on stderr, nothing is drawn on stdout, and the exit
+# is 3 — after the shape, chain and `강제 표면` refusals, which win.
+# `--check-draft` (with `--auto` only, never with `--set 런:apply-check`) draws
+# the draft the seat measures its apply check on: it skips only the refusal of
+# a pipeline-run draft with no check row and the removal's manifest check, and
+# prints `점검 대상<TAB><별칭><TAB><메인 워크트리>` on stderr — the alias is the
+# source `적용 점검` row's `대상`, else the source's home target (rk_check_alias,
+# the one choice verify-subset compares with), and the worktree is that alias's
+# row in the draft; a draft without it is refused with 3.
 # `verify-subset --auto` wants that seven-field row exactly, the previous
 # `재킥오프` row byte for byte, a deadline that keeps either the previous
 # interval or the consent row's `길이` from the draft's kickoff, the two fixed
-# texts built again here, a plan that passes the shape check and a draft that
-# passes the driver's manifest check. Its `--set 런:apply-probe-codes` and
-# `런:apply-probe` stand on this call's `5c` and `5c 프로브` answers, and its
-# `--set 런:apply-check` on a `결과=통과` row whose command, entry and probe
-# hashes are the source row's. Without `--auto` nothing of this changes: the
-# four-field row only.
+# texts built again here, a plan that passes the shape check and, when the
+# draft adopts nothing, a draft that passes the driver's manifest check (an
+# adopting draft is put through it by the `입양` check). Its
+# `--set 런:apply-probe-codes` and `런:apply-probe` stand on this call's `5c` and
+# `5c 프로브` answers, and its `--set 런:apply-check` on a `결과=통과` row whose
+# command and probe hashes are the source row's — or, with no source row, the
+# source's `적용 지점` and `적용 프로브` measured — with the probe the
+# `런:apply-probe` value when there is one, whose entry hash is the source row's
+# or the one `5c 점검 승인 진입` recorded under the answer `점검 다시 돌려 넘기기`,
+# and whose `대상` is rk_check_alias. Without `--auto` nothing of this changes:
+# the four-field row only.
 #
 # `adopt` lists, for each segment of the previous run the gate's landing walk
 # finds unlanded, whether this re-kickoff may adopt it: `입양후보` with the
@@ -235,9 +248,12 @@
 # that has no such value is refused — by `render-manifest --auto` and
 # `verify-subset` before either runs the manifest check — with 「원천의 적용
 # 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이
-# 필요합니다」. The seat gets that value from its own check: it measures the
-# entry script on the new base (`kickoff-defaults.sh --measure-entry`) and runs
-# `--apply-check --expect-entry <원천 진입>` only when the two are equal.
+# 필요합니다」 (not under `--check-draft`). The seat gets that value from its own
+# check: on the `--check-draft` draft it measures the entry script on the new
+# base (`kickoff-defaults.sh --measure-entry`, on the worktree the `점검 대상`
+# line names) and runs `--apply-check --expect-entry <measured>` only when the
+# measured hash equals the source's entry, or the one a person approved under
+# `5c 점검 승인`.
 # `graph`'s judgment copy keeps the source row.
 #
 # `--blank-rows` is the `--carry` output 5o showed, saved byte for byte. It is
@@ -431,7 +447,7 @@ RK_MODE="${1:-}"
 RK_ARG=""; RK_ARG_GIVEN=0; RK_PREV=""; RK_BASE=""; RK_XSHA=""; RK_XGSHA=""
 RK_ACCEPTED=""; RK_NEWID=""; RK_KAT=""; RK_DEADLINE=""; RK_ASKED=""
 RK_VISUAL=""; RK_TARGETS=""; RK_ROWS=""; RK_RULES=""; RK_BIND=""; RK_GRANT_BLOCK=""
-RK_POS1=""; RK_POS2=""; RK_SETS=""; RK_BLANKS=""; RK_AUTO=0; RK_NOADOPT=0
+RK_POS1=""; RK_POS2=""; RK_SETS=""; RK_BLANKS=""; RK_AUTO=0; RK_NOADOPT=0; RK_CHECKDRAFT=0
 RK_MARK_RUN=""; RK_MARK_GIVEN=0; RK_TIMEOUT=""; RK_TIMEOUT_GIVEN=0
 
 rk_need() { [ $# -ge 2 ] || rk_usage "$1 에 값이 없습니다"; }
@@ -464,6 +480,7 @@ while [ $# -gt 0 ]; do
     --blank-rows)          rk_need "$@"; RK_BLANKS="$2"; shift 2 ;;
     --auto)                RK_AUTO=1; shift ;;
     --no-adopt)            RK_NOADOPT=1; shift ;;
+    --check-draft)         RK_CHECKDRAFT=1; shift ;;
     --set)               rk_need "$@"
                            case "$2" in
                              *"$(printf '\t')"*|*'
@@ -550,6 +567,17 @@ $RK_SETS
 EOF
   [ -z "$RK_ACCEPTED" ] || rk_usage "--auto 에는 --accepted 를 넘기지 않습니다 — 좌석은 대상을 더하지 않습니다"
 fi
+# `--check-draft` is the draft the seat measures and checks against before it
+# has a check row, so it goes with the seat's render only and never with one.
+if [ "$RK_CHECKDRAFT" = "1" ]; then
+  [ "$RK_MODE" = "render-manifest" ] && [ "$RK_AUTO" = "1" ] \
+    || rk_usage "--check-draft 는 render-manifest --auto 에만 씁니다"
+  case "
+$RK_SETS" in
+    *"
+런:apply-check="*) rk_usage "--check-draft 는 --set 런:apply-check 와 함께 쓰지 않습니다" ;;
+  esac
+fi
 [ -z "$RK_ASKED" ] || [ -r "$RK_ASKED" ] || rk_usage "--asked 파일을 읽을 수 없습니다: $RK_ASKED"
 [ -z "$RK_TARGETS" ] || [ -r "$RK_TARGETS" ] || rk_usage "--targets 파일을 읽을 수 없습니다: $RK_TARGETS"
 [ -z "$RK_ROWS" ] || [ -r "$RK_ROWS" ] || rk_usage "--rows 파일을 읽을 수 없습니다: $RK_ROWS"
@@ -569,7 +597,7 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             manifest_design_roster_rows_anywhere manifest_clause_rows_raw manifest_base_design_rows \
             manifest_design_scope manifest_split_run manifest_design_delivery manifest_source_ticket_rows \
             manifest_apply_code_rows manifest_apply_check_rows apply_probe_sha apply_unquote \
-            target_field target_aliases canonical_targets binding_set_bytes \
+            target_field target_aliases home_alias canonical_targets binding_set_bytes \
             doc_size_verdict doc_size_threshold \
             check_manifest clause_disposition_check clause_postrun_text_basis \
             rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
@@ -2083,7 +2111,11 @@ EOF
       while IFS="$TAB" read -r dkind dseg df3 df4 _; do
         [ "$dkind" = "입양불가" ] || continue
         dn=$df3; [ "$dn" != "-" ] || dn='없음'
-        if [ "$dn" = '없음' ]; then
+        # Only a head that moved leaves the person something to do with the
+        # request itself; every other reason keeps the adoption line.
+        if [ "$df4" != 'HEAD불일치' ]; then
+          printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 이어받으려면 의도를 적어 새 킥오프에서 입양하세요\n' "$dseg" "$dn" "$df4"
+        elif [ "$dn" = '없음' ]; then
           printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요\n' "$dseg" "$dn" "$df4"
         else
           printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 그 PR 을 직접 리뷰해 머지하거나, PR 을 닫고 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요\n' "$dseg" "$dn" "$df4"
@@ -3871,7 +3903,7 @@ rk_confirm_text() {
   local s k a e
   s=$(rk_trim "$RK_ARG"); [ -n "$s" ] || s='/cc-cmds:autopilot'
   if [ -n "$RK_ASKED" ]; then
-    while IFS="$TAB" read -r k a; do
+    while IFS="$TAB" read -r k a || [ -n "$k" ]; do
       [ -n "$k" ] || continue
       s="$s / $a"
     done < "$RK_ASKED"
@@ -3892,7 +3924,7 @@ EOF
 rk_seat_confirm_text() {
   local s="좌석 재킥오프 $1" k a e
   if [ -n "$RK_ASKED" ]; then
-    while IFS="$TAB" read -r k a; do
+    while IFS="$TAB" read -r k a || [ -n "$k" ]; do
       [ -n "$k" ] || continue
       s="$s / $a"
     done < "$RK_ASKED"
@@ -4025,7 +4057,7 @@ rk_seat_clause_why() {
   while IFS="$TAB" read -r k a || [ -n "$k" ]; do
     case "$k" in '5x '*) ;; *) continue ;; esac
     id=${k#'5x '}
-    if ! printf '%s\n' "$bare" | grep -qxF -- "$id"; then
+    if ! vs_in "$id" "$bare"; then
       printf '%s' "좌석의 5x 는 처분 없는 종료 절에만 답합니다 — 절 $id"; return 0
     fi
     case "$seen" in *"$TAB$id$TAB"*) printf '%s' "좌석의 5x 답이 절 $id 에 둘 이상입니다"; return 0 ;; esac
@@ -4186,6 +4218,20 @@ EOF
   return 0
 }
 
+# rk_check_alias <source manifest> — the target the seat's apply check runs on:
+# the source's first `적용 점검` row's `대상`, else the source's home target. The
+# seat's render names it on its `점검 대상` line and verify-subset holds the
+# check row's `대상` to it, so the seat never picks the target itself.
+rk_check_alias() {
+  local r
+  r=$(MANIFEST="$1" manifest_apply_check_rows | head -n 1)
+  if [ -n "$r" ]; then
+    manifest_row_fields "$r" '대상' | head -n 1
+  else
+    MANIFEST="$1" home_alias
+  fi
+}
+
 rk_render_manifest() {
   rk_prev_paths
   MANIFEST=$(rk_copy "$RK_PM" prev.plan.md) || rk_fail "원천 매니페스트를 읽을 수 없습니다: $RK_PM"
@@ -4221,21 +4267,9 @@ rk_render_manifest() {
     # check is after the draft is drawn.
     rk_plan_shape "$G_PLAN" "$G_SPLIT" || rk_refuse "빼고 난 그래프가 모양 검사를 통과하지 않습니다 — 좌석은 바뀐 그래프를 승인하지 않습니다"
     RK_PROV_SEAT=" | 좌석 연쇄=$RK_CH_K | 뿌리 런=$RK_CH_ROOT | 원인=$RK_CH_CAUSE"
-    # A `종료 절` row with no disposition is carried only on the seat's own
-    # `5x <id>` answer `사람이 확인`. Each such row with no answer yet is named on
-    # a `처분 없는 절` line and nothing is drawn, so the seat records the answer
-    # and renders again.
-    local sw sid smiss=""
+    local sw
     sw=$(rk_seat_clause_why)
     [ -z "$sw" ] || rk_refuse "$sw"
-    while IFS= read -r sid; do
-      [ -n "$sid" ] || continue
-      [ -n "$(rk_asked_answer "5x $sid")" ] || smiss="${smiss}처분 없는 절${TAB}${sid}
-"
-    done <<EOF
-$(rk_seat_bare_clauses)
-EOF
-    if [ -n "$smiss" ]; then printf '%s' "$smiss"; exit 3; fi
     confirm=$(rk_seat_confirm_text "$RK_PREV")
     approval='좌석 재킥오프'
   else
@@ -4243,9 +4277,25 @@ EOF
     approval=$(rk_asked_answer '5l')
     if [ -z "$approval" ]; then approval=$(rk_trim "$RK_ARG"); [ -n "$approval" ] || approval='/cc-cmds:autopilot'; fi
   fi
-  # The seat asks nothing, so an approval answer on its link is one nobody gave.
+  # The seat never asks the enforcement-surface approval, so such an answer on
+  # its link is one nobody gave.
   if [ "$RK_AUTO" = "1" ] && [ -n "$RK_ASKED" ] && awk -F '\t' '$1 ~ /^강제 표면 / { f = 1 } END { exit !f }' "$RK_ASKED"; then
     rk_refuse "좌석은 강제 표면 승인을 묻지 않습니다 — --asked 에 강제 표면 키가 있습니다"
+  fi
+  # A `종료 절` row with no disposition is carried only on the seat's own
+  # `5x <id>` answer `사람이 확인`. Each such row with no answer yet is named on
+  # a `처분 없는 절` line on stderr and nothing is drawn, so the seat asks, records
+  # the answer and renders again; the refusals above come first.
+  if [ "$RK_AUTO" = "1" ]; then
+    local sid smiss=""
+    while IFS= read -r sid; do
+      [ -n "$sid" ] || continue
+      [ -n "$(rk_asked_answer "5x $sid")" ] || smiss="${smiss}처분 없는 절${TAB}${sid}
+"
+    done <<EOF
+$(rk_seat_bare_clauses)
+EOF
+    if [ -n "$smiss" ]; then printf '%s' "$smiss" >&2; exit 3; fi
   fi
   # The adoption rows, derived again here over the targets the draft carries:
   # every candidate on the seat's link, and each candidate a person answered
@@ -4293,13 +4343,24 @@ EOF
   RK_RENDER_WHY=''
   rk_render "$RK_TMP/draft.md" "$RK_NEWID" "$RK_KAT" "$RK_DEADLINE" "$confirm" "$approval" "$RK_XSHA" "$RK_XGSHA" \
     || rk_fail "${RK_RENDER_WHY:-매니페스트 초안을 그리지 못했습니다}"
-  # A seat's link asks nothing, so it has no check 5c ran again; it stops here,
-  # before the manifest check, so this reason and not a generic one is shown.
-  if [ "$RK_AUTO" = "1" ] && [ "$(MANIFEST="$RK_TMP/draft.md" manifest_field '요소' '적용 주체')" = "파이프라인" ] \
+  # The check draft is what the seat measures and checks on, so it carries no
+  # check row yet: it names the target the check runs on and is not refused for
+  # the missing row nor put through the manifest check that row would fail.
+  if [ "$RK_CHECKDRAFT" = "1" ]; then
+    local cal cwt
+    cal=$(rk_check_alias "$MANIFEST")
+    cwt=''
+    [ -z "$cal" ] || cwt=$(MANIFEST="$RK_TMP/draft.md" target_field "$cal" '메인 워크트리' | head -n 1)
+    [ -n "$cwt" ] || rk_refuse "점검할 대상 ${cal:-(없음)} 이 초안의 ## 대상 에 없습니다"
+    printf '점검 대상\t%s\t%s\n' "$cal" "$cwt" >&2
+  # Without a check draft, a seat's link has no check row only when it skipped
+  # the check; it stops here, before the manifest check, so this reason and not
+  # a generic one is shown.
+  elif [ "$RK_AUTO" = "1" ] && [ "$(MANIFEST="$RK_TMP/draft.md" manifest_field '요소' '적용 주체')" = "파이프라인" ] \
      && ! awk -F '\t' '$5 == "apply-check" { d = 1 } END { exit !d }' "$RK_TMP/sets.tsv"; then
     rk_fail "원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다"
   fi
-  if [ "$RK_AUTO" = "1" ] && [ -n "$G_REMOVED" ]; then
+  if [ "$RK_AUTO" = "1" ] && [ "$RK_CHECKDRAFT" != "1" ] && [ -n "$G_REMOVED" ]; then
     rk_check_manifest "$RK_TMP/draft.md" \
       || rk_refuse "빼고 난 매니페스트가 매니페스트 검사를 통과하지 않습니다 — 좌석은 바뀐 그래프를 승인하지 않습니다"
   fi
@@ -4528,8 +4589,7 @@ EOF
   local acset dac
   if MANIFEST="$prev" apply_code_row_reask; then
     # A probe bound to a run needs the new probe 5c was asked again for, not
-    # only a new mapping: a seat re-kickoff, which asks nothing, stops here and
-    # opens no successor run.
+    # only a new mapping, whether a person or the seat asked it.
     if [ -n "$pbound" ] && ! awk -F '\t' '$5 == "apply-probe" { d = 1 } END { exit !d }' "$VS_SETS" 2>/dev/null; then
       why="${why:+$why; }원천의 적용 프로브가 런 id $pbound 를 담고 있어 5c 로 다시 물은 새 프로브(--set 런:apply-probe)가 필요합니다"
     fi
@@ -4597,7 +4657,7 @@ EOF
     why=$(vs_load_blanks '--set') || :
     [ -n "$why" ] || VS_BLANKS="$RK_TMP/blanks.tsv"
   fi
-  local pack
+  local pack ack_cmd ack_probe ack_entry ack_np ack_got ack_appr
   pack=$(MANIFEST="$prev" manifest_apply_check_rows | head -n 1)
   if [ -z "$why" ]; then
     while IFS="$TAB" read -r ssc ssec sf sv sk srsc; do
@@ -4615,19 +4675,39 @@ EOF
       elif [ "$RK_AUTO" = "1" ] && [ "$sk" = "apply-probe" ] && [ -z "$(rk_asked_answer '5c 프로브')" ]; then
         why="${why:+$why; }좌석의 --set 런:$sk 는 이번에 물은 5c 프로브 답이 있어야 합니다"
       elif [ "$sk" = "apply-check" ]; then
-        # The seat runs the check on the source's own command, entry script
-        # and probe, and carries the row only when it passed.
+        # The seat runs the check on the source's own command and probe — the
+        # source row's hashes, or with no row the source's lines measured —
+        # with the new probe 5c was asked for in place of a bound one, on the
+        # target rk_check_alias names, and carries the row only when it passed.
+        # Its entry is the source row's, or the one a person let through under
+        # `5c 점검 승인`; an unmeasured or empty value equals nothing.
         if [ "$RK_AUTO" = "1" ]; then
-          if [ -z "$pack" ]; then
-            why="${why:+$why; }좌석의 --set 런:$sk 는 원천의 적용 점검 행이 있어야 합니다"
+          [ "$(manifest_row_fields "$sv" '결과' | head -n 1)" = "통과" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 결과가 통과가 아닙니다"
+          if [ -n "$pack" ]; then
+            ack_cmd=$(manifest_row_fields "$pack" '명령 sha256' | head -n 1)
+            ack_probe=$(manifest_row_fields "$pack" '프로브 sha256' | head -n 1)
+            ack_entry=$(manifest_row_fields "$pack" '진입 sha256' | head -n 1)
           else
-            [ "$(manifest_row_fields "$sv" '결과' | head -n 1)" = "통과" ] \
-              || why="${why:+$why; }좌석의 --set 런:$sk 의 결과가 통과가 아닙니다"
-            for f in '명령 sha256' '진입 sha256' '프로브 sha256'; do
-              [ "$(manifest_row_fields "$sv" "$f" | head -n 1)" = "$(manifest_row_fields "$pack" "$f" | head -n 1)" ] \
-                || why="${why:+$why; }좌석의 --set 런:$sk 의 $f 가 원천의 적용 점검 행과 다릅니다"
-            done
+            ack_cmd=$(apply_probe_sha "$(apply_unquote "$(MANIFEST="$prev" manifest_field '요소' '적용 지점')")")
+            ack_probe=$(apply_probe_sha "$(apply_unquote "$(MANIFEST="$prev" manifest_field '요소' '적용 프로브')")")
+            ack_entry=''
           fi
+          ack_np=$(awk -F '\t' '$5 == "apply-probe" { print $4 }' "$VS_SETS")
+          [ -z "$ack_np" ] || ack_probe=$(apply_probe_sha "$ack_np")
+          [ "$(manifest_row_fields "$sv" '명령 sha256' | head -n 1)" = "$ack_cmd" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 명령 sha256 이 원천의 적용 지점과 다릅니다"
+          [ "$(manifest_row_fields "$sv" '프로브 sha256' | head -n 1)" = "$ack_probe" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 프로브 sha256 이 점검해야 할 프로브와 다릅니다"
+          ack_got=$(manifest_row_fields "$sv" '진입 sha256' | head -n 1)
+          ack_appr=$(rk_asked_answer '5c 점검 승인 진입')
+          if [ -n "$ack_entry" ] && [ "$ack_got" = "$ack_entry" ]; then :
+          elif [ "$(rk_asked_answer '5c 점검 승인')" = '점검 다시 돌려 넘기기' ] && rk_hex64 "$ack_appr" && [ "$ack_got" = "$ack_appr" ]; then :
+          else
+            why="${why:+$why; }좌석의 --set 런:$sk 의 진입 sha256 이 원천의 진입도 5c 점검 승인으로 넘긴 진입도 아닙니다"
+          fi
+          [ "$(manifest_row_fields "$sv" '대상' | head -n 1)" = "$(rk_check_alias "$prev")" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 대상이 점검할 대상 $(rk_check_alias "$prev") 이 아닙니다"
         fi
         [ "$(rk_asked_answer '5c 점검')" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 5c 점검 답과 다릅니다"
       elif [ "$sk" = "apply-probe-codes" ] && [ -n "$(rk_asked_answer '5c')" ]; then
@@ -4684,8 +4764,11 @@ EOF
 
     # 3c — the texts render-manifest fixes on the seat's link, built again here
     # by the same function, and the draft put through the plan's shape check
-    # and the driver's manifest check whatever rows it carries, so a seat draft
-    # that did not come from render-manifest is not taken.
+    # always and the driver's manifest check when it adopts nothing, so a seat
+    # draft that did not come from render-manifest is not taken. An adopting
+    # draft goes through that same manifest check in the adoption check (13),
+    # so a failure there is reported once, as `입양`, and a `--no-adopt` draft
+    # is still the way out.
     local dplan dsplit
     why=""
     [ "$(MANIFEST="$draft" manifest_field '실행 계획' '승인 문면')" = "좌석 재킥오프" ] \
@@ -4695,8 +4778,10 @@ EOF
     dplan=$(MANIFEST="$draft" manifest_plan_json)
     if MANIFEST="$draft" manifest_split_run; then dsplit=true; else dsplit=false; fi
     rk_plan_shape "$dplan" "$dsplit" || why="${why:+$why; }초안의 실행 계획이 모양 검사를 통과하지 않습니다"
-    rk_check_manifest "$draft" \
-      || why="${why:+$why; }초안이 드라이버의 매니페스트 검사를 통과하지 않습니다 — $(sed -n 's/^.*\[run\]\[stop\] //p' "$RK_TMP/check.err" | tail -n 1)"
+    if [ -z "$(MANIFEST="$draft" manifest_adoption_rows)$(MANIFEST="$draft" manifest_merge_adoption_rows)" ]; then
+      rk_check_manifest "$draft" \
+        || why="${why:+$why; }초안이 드라이버의 매니페스트 검사를 통과하지 않습니다 — $(sed -n 's/^.*\[run\]\[stop\] //p' "$RK_TMP/check.err" | tail -n 1)"
+    fi
     vs_check 좌석고정 "$why"
   fi
 
@@ -4775,6 +4860,12 @@ EOF
   if rk_judge_asked '진전 없음'; then
     [ "$(rk_asked_answer '진전 없음')" = "후속 런 열기" ] \
       || why="${why:+$why; }진전 없음 의 답이 「후속 런 열기」 가 아닙니다"
+  fi
+  # A check whose entry script moved runs on the new entry only on a person's
+  # 「점검 다시 돌려 넘기기」 under `5c 점검 승인`.
+  if rk_judge_asked '5c 점검 승인'; then
+    [ "$(rk_asked_answer '5c 점검 승인')" = "점검 다시 돌려 넘기기" ] \
+      || why="${why:+$why; }5c 점검 승인 의 답이 「점검 다시 돌려 넘기기」 가 아닙니다"
   fi
   vs_check 원천기록 "$why"
 
@@ -5108,7 +5199,8 @@ EOF
   # candidate with one of its two labels and the row stands exactly where the
   # answer took it — `이어받기 — …` and `다시 하기 — …`, or for a candidate
   # carrying `미입양=PR들여오기` `이어받기 — …` and `그대로 두기 — …`, a redo
-  # answer refused; the seat asked nothing and wrote a subset of the candidates.
+  # answer refused; the seat asked no adoption question and wrote a subset of
+  # the candidates.
   local arows ain aout cands akey arow cline cb cw cn ch aans take redo
   why=""
   arows=$(MANIFEST="$draft" manifest_adoption_rows)
