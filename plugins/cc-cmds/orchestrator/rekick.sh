@@ -392,7 +392,9 @@
 # `입양 <세그먼트>`, `원천승인 <승인 id>`, `원천중단 <기록 이름>` (the last two
 # pass only when their answer is 「원천에 두고 새 런 열기」), `진전 없음` (passes
 # only on 「후속 런 열기」), and on the seat's link `5c`, `5c 프로브` and
-# `5c 점검`, each the source of one `--set` key. `5x <절 id>` is the
+# `5c 점검`, each the source of one `--set` key, and `5c 점검 승인` (passes only
+# on 「점검 다시 돌려 넘기기」) with `5c 점검 승인 진입`, the entry hash that
+# answer lets through. `5x <절 id>` is the
 # disposition of a carried `종료 절` row that has none, one line per option the
 # person chose — a multiple choice repeats the key, and so does a 「CI 결과」
 # choice of several checks, one line per check — and its answers map to the
@@ -3149,8 +3151,8 @@ EOF
 # The answer itself is not read: verify-subset reads it again — `7.8` and
 # `7.7 자동채택` in the rows they cover, and the source record keys
 # (`원천승인`, `원천중단`) in its `원천기록` check, which passes only
-# 「원천에 두고 새 런 열기」, and `진전 없음` there too, which passes only
-# 「후속 런 열기」.
+# 「원천에 두고 새 런 열기」, `진전 없음` there too, which passes only
+# 「후속 런 열기」, and `5c 점검 승인`, which passes only 「점검 다시 돌려 넘기기」.
 rk_judge_asked() {
   [ -n "$RK_ASKED" ] || return 1
   awk -F '\t' -v k="$1" '$1 == k { f = 1 } END { exit !f }' "$RK_ASKED"
@@ -4872,7 +4874,7 @@ EOF
   # 5 — every answer stands verbatim in the confirmation text.
   local qk qa
   why=""
-  while IFS="$TAB" read -r qk qa; do
+  while IFS="$TAB" read -r qk qa || [ -n "$qk" ]; do
     [ -n "$qk" ] || continue
     case "$D_CONFIRM" in *"$qa"*) ;; *) why="${why:+$why; }$qk 의 답이 사용자 확인 문면에 없습니다" ;; esac
   done < "$RK_ASKED"

@@ -197,11 +197,11 @@
 # directory `${TMPDIR:-/tmp}/cc-apply-check.XXXXXX` is kept. TAB-separated
 # lines, no header:
 #
-#   점검        통과 | 실패 | 꼴 거부 | 표지 없음
+#   점검        통과 | 실패 | 꼴 거부 | 표지 없음 | 진입 불일치 (--expect-entry)
 #   유형        <failure type>              (check failed)
 #   근거        <one masked stderr line>    (check failed)
 #   미룸        <path>                      (each path the check deferred)
-#   프로브      맞음 | 실패  <exit code | 시간 초과>
+#   프로브      맞음 | 실패  <exit code | 시간 초과> | 실행 안 함  -  (--expect-entry, check ran nothing)
 #   프로브 유형  <failure type>              (probe failed)
 #   프로브 근거  <one masked stderr line>    (probe failed)
 #   행          <the `적용 점검` row>         (check passed and probe matched)

@@ -676,7 +676,8 @@ check "12: 그린 계획의 단계 id 는 원천 계획의 부분집합이다" \
 check "12: 초안의 계획이 graph 가 그린 계획이다" "$(drv "$SL_OUT" manifest_plan_json | jq -c .)" "$(printf '%s' "$GPLAN0" | jq -c .)"
 L1DRAFT="$WORK/link1.md"; cp "$SL_OUT" "$L1DRAFT"; L1PMS=$SL_PMS; L1PGS=$SL_PGS
 # A kickoff default is not applied on the seat's path: `--carry --auto` may
-# show `빈칸` rows, but the seat passes no `--set`, so the draft keeps the
+# show `빈칸` rows, but the seat passes no `--set` for a kickoff default (only
+# its three apply keys, none here), so the draft keeps the
 # source's empty fields and still passes.
 printf 'cost-ceiling = 12\n[t/rk]\ndeploy-triggers = branch:release\n' > "$WORK/defaults-seat"
 cout=$(CC_CMDS_AUTOPILOT_DEFAULTS_FILE="$WORK/defaults-seat" "$BASH" "$KD" --carry "$BASE/docs/pipeline-run/RKS0.plan.md" \

@@ -1445,7 +1445,7 @@ for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
     "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-ar.md")" "0"
   # With no defaults file the real `--carry` offers no `빈칸` row and names the
   # key `다시 물음`; a draft frozen without 5c's answer would define only
-  # 불필요=0, so it is refused, as the seat's draft — which passes no `--set` — is.
+  # 불필요=0, so it is refused, as a seat's draft with no `--set 런:apply-probe-codes` is.
   "$BASH" "$KD" --carry "$VS_PREV" --kickoff-at "$KAT1" --expect-sha256 "$PMA" > "$WORK/carry-ar" 2>/dev/null
   check "7: 대응 행 $ac_v 원천의 실제 --carry 는 기본값 파일 없이 다시 물음을 낸다" \
     "$(awk -F'\t' '$3 == "apply-probe-codes" { print $1"|"$2"|"$4 }' "$WORK/carry-ar")" "이어받지 않음|런|다시 물음"
