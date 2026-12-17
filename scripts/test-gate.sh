@@ -54875,6 +54875,20 @@ check "57M: 고정한 URL 이 insteadOf 로 다른 곳으로 읽혀도 가져오
   "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
   "출처 바뀜|0|0|$P57M_C1"
 p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
+# origin 은 별칭을 거쳐 고정한 URL 로 읽히는데, 고정한 URL 자체는 다른 곳으로 다시 읽히는 경우 —
+# origin 판독만 보는 검사로는 지나간다.
+p57m_g "$P57M_M" config "url.$P57M_O.insteadOf" "$P57M/alias.git"
+p57m_g "$P57M_M" remote set-url origin "$P57M/alias.git"
+p57m_g "$P57M_M" config --add "url.$P57M_X.insteadOf" "$P57M_O"
+check "57M: 픽스처 — origin 은 고정한 URL 로 읽힌다 (아래 단언이 origin 판독에서 걸리지 않는다)" \
+  "$(cd "$P57M_M" && git ls-remote --get-url origin 2>/dev/null)" "$P57M_O"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 고정한 URL 만 다른 곳으로 다시 읽혀도 가져오지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "출처 바뀜|고정한 URL 이 다른 곳으로 바뀌어 읽힘|0|0|$P57M_C1"
+p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
+p57m_g "$P57M_M" config --unset "url.$P57M_O.insteadOf"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
 
 check "57M: 원격의 새 릴리스가 보인다" \
   "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"

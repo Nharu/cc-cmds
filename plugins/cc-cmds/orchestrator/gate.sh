@@ -26484,8 +26484,11 @@ gate_repin_try() {
   fi
   k=0
   gate_repin_call "$cand" "$out_n" "$err" accept-view || k=$?
-  if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c2" "$err.2" accept-view \
-     || ! cmp -s "$out_c" "$out_c2"; then
+  if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c2" "$err.2" accept-view; then
+    pin_state_write "$rd" '산 실행' "$ver" "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err.2")" || true
+    rm -rf "$tmpd"; return 0
+  fi
+  if ! cmp -s "$out_c" "$out_c2"; then
     pin_state_write "$rd" '산 실행' "$ver" '원장 움직임' || true
     rm -rf "$tmpd"; return 0
   fi

@@ -307,8 +307,11 @@ pin_release_find() {
   # THE PINNED ORIGIN ONLY. The fetch names the URL the pin recorded, never the
   # remote's name, and `origin` is checked against that URL before and after
   # it: a remote re-pointed at another repository is refused rather than
-  # followed. The tip is read once, right after the second check, and every
-  # later read uses that commit, not the ref.
+  # followed. The tip is the sha the pinned URL itself names for the branch
+  # (`ls-remote`, before the fetch), never the remote-tracking ref: that ref is
+  # shared with every linked worktree of the checkout, so any of them could move
+  # it between the fetch and the read. A sha is a content address, so once the
+  # fetch has brought its object, the bytes are the URL's.
   local rd="$1" src b top prefix pj url tip
   PIN_REL_STATE='없음'; PIN_REL_DETAIL=''; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
   src=$(pin_read "$rd" 'source')
@@ -324,16 +327,20 @@ pin_release_find() {
     PIN_REL_STATE='출처 바뀜'
     return 0
   fi
-  if ! pin__fetch_bounded "$top" "$b" "$url"; then
+  tip=$(pin__remote_sha_bounded "$top" "$url" "$b")
+  case "$tip" in
+    '') PIN_REL_STATE='fetch 실패'; return 0 ;;
+    -) return 0 ;;
+  esac
+  if ! pin__fetch_bounded "$top" "$b" "$url" \
+     || ! ( cd "$top" 2>/dev/null && git --no-optional-locks cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
     PIN_REL_STATE='fetch 실패'
     return 0
   fi
-  tip=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "refs/remotes/origin/$b^{commit}" 2>/dev/null) || tip=""
   if ! pin__origin_same "$top" "$url"; then
     PIN_REL_STATE='출처 바뀜'
     return 0
   fi
-  [ -n "$tip" ] || return 0
   pj="${prefix}.claude-plugin/plugin.json"
   PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks log --first-parent -1 --format=%H "$tip" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
   [ -n "$PIN_REL_COMMIT" ] || return 0
@@ -688,6 +695,43 @@ pin__fetch_bounded() {
   kill -TERM "$wpid" 2>/dev/null
   wait "$wpid" 2>/dev/null
   return "$rc"
+}
+
+pin__remote_sha_bounded() {
+  # pin__remote_sha_bounded <top> <url> <branch> — the commit <url> names for
+  # `refs/heads/<branch>`, asked of the remote itself with the same 20-second
+  # watchdog `pin__fetch_bounded` uses. Prints the sha; `-` when the remote
+  # answered and has no such branch; nothing when it could not be asked.
+  local top="$1" url="$2" b="$3" out fpid wpid rc limit=20 l sha=""
+  out=$(mktemp "${TMPDIR:-/tmp}/cc-pin-lsr.XXXXXX") || return 0
+  ( cd "$top" 2>/dev/null || exit 1
+    GIT_TERMINAL_PROMPT=0 exec git ls-remote "$url" "refs/heads/$b" ) </dev/null >"$out" 2>/dev/null &
+  fpid=$!
+  ( s=""
+    trap 'if [ -n "$s" ]; then kill "$s" 2>/dev/null; fi; exit 0' TERM
+    sleep "$limit" &
+    s=$!
+    wait "$s"
+    pkill -TERM -P "$fpid" 2>/dev/null
+    kill -TERM "$fpid" 2>/dev/null
+    exit 0 ) </dev/null >/dev/null 2>&1 &
+  wpid=$!
+  rc=0
+  wait "$fpid" 2>/dev/null || rc=$?
+  kill -TERM "$wpid" 2>/dev/null
+  wait "$wpid" 2>/dev/null
+  if [ "$rc" = 0 ]; then
+    while IFS= read -r l; do
+      [ "${l#*	}" = "refs/heads/$b" ] || continue
+      sha="${l%%	*}"
+    done < "$out"
+    case "$sha" in
+      '') sha='-' ;;
+      *[!0-9a-f]*) sha='' ;;
+    esac
+  fi
+  rm -f "$out"
+  printf '%s' "$sha"
 }
 
 pin__overlap() {
