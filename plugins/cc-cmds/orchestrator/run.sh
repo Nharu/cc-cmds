@@ -18592,11 +18592,12 @@ visual_row_screen_verdicts() {
   # `화면 판정=<id>:<판정>,…` field when it has one; an older row without it
   # reads its `선택지` as the verdict on every screen the record asked about,
   # when that option is `승인`, `수정 요청` or `거부`, and judges none
-  # otherwise.
+  # otherwise. Every line ends in a newline, so the output of several rows
+  # read in one stream stays one verdict per line.
   local v opt id
   v=$(visual_row_value "$1" '화면 판정')
   if [ -n "$v" ]; then
-    printf '%s' "$v" | tr ',' '\n' | sed -nE 's/^[[:space:]]*([a-z0-9-]+):(승인|수정 요청|거부)[[:space:]]*$/\1 \2/p'
+    printf '%s\n' "$v" | tr ',' '\n' | sed -nE 's/^[[:space:]]*([a-z0-9-]+):(승인|수정 요청|거부)[[:space:]]*$/\1 \2/p'
     return 0
   fi
   opt=$(visual_row_value "$1" '선택지')
@@ -18627,13 +18628,13 @@ EOF
   printf '%s' "$last"
 }
 
-visual_publish_refused_screens() {
-  # visual_publish_refused_screens — the screens a person refused in this run,
-  # one per line in C-locale order: walking the run's `중단 답` rows a person
-  # wrote to the publish stage's `시각-판정` records in ledger order, each
-  # screen keeps the verdict of the last row that judged it
-  # (`visual_row_screen_verdicts`), and a screen whose last verdict is `거부`
-  # is refused. A refusal holds for this run only: the next run asks again.
+visual_publish_screen_last_verdicts() {
+  # visual_publish_screen_last_verdicts — one `<screen id> <판정>` line per
+  # screen a person judged in this run, in C-locale order: walking the run's
+  # `중단 답` rows a person wrote to the publish stage's `시각-판정` records in
+  # ledger order, each screen keeps the verdict of the last row that judged it
+  # (`visual_row_screen_verdicts`). A verdict holds for this run only: the
+  # next run asks again.
   local row f rec
   [ -n "${RUN_DIR:-}" ] || return 0
   while IFS= read -r row; do
@@ -18644,9 +18645,16 @@ visual_publish_refused_screens() {
     rec="$RUN_DIR/halt/${f##*/}"
     halt_step_has_prefix "$rec" '시각-판정' || continue
     visual_row_screen_verdicts "$row" "$rec"
-  done <<EOF | awk '{ id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 } END { for (id in v) if (v[id] == "거부") print id }' | LC_ALL=C sort
+  done <<EOF | awk '{ id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 } END { for (id in v) print id " " v[id] }' | LC_ALL=C sort
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
+}
+
+visual_publish_refused_screens() {
+  # visual_publish_refused_screens — the screens a person refused in this run,
+  # one per line in C-locale order: those whose last verdict
+  # (`visual_publish_screen_last_verdicts`) is `거부`.
+  visual_publish_screen_last_verdicts | awk '{ id = $1; sub(/^[^ ]+ /, "") } $0 == "거부" { print id }'
 }
 
 visual_publish_unrefused_waiting() {
@@ -18754,11 +18762,13 @@ visual_approval_provenance() {
   # `**화면 승인**` tail names the run's latest `시각-판정` record that asked
   # about that screen (`visual_publish_latest_screen_record`), and a person's
   # last answer to that record judged that screen `승인`
-  # (`visual_publish_screen_answer`). A screen whose line does not is read as
-  # not approved. A standing `발행하지 않음` or design system refusal voids
+  # (`visual_publish_screen_answer`), and no later answer of this run to
+  # another record judged that screen otherwise
+  # (`visual_publish_screen_last_verdicts`). A screen whose line does not is
+  # read as not approved. A standing `발행하지 않음` or design system refusal voids
   # every screen; a `시각-판정` refusal is the refused screens' own, which have
   # no line to stand on. The older `**구현 승인**` line is read as before.
-  local src latest ref rec screens="${2:-}" id line
+  local src latest ref rec screens="${2:-}" id line verdict
   manifest_has_visual_publish_step || return 0
   if visual_sidecar_per_screen "${DOC:-}"; then
     if ref=$(visual_publish_standing_refusal); then
@@ -18786,6 +18796,11 @@ visual_approval_provenance() {
       fi
       if [ "$(visual_publish_screen_answer "$latest" "$id" || true)" != '승인' ]; then
         printf '승인 무효 — 시각-판정 기록 %s 에 사람이 화면 %s 를 「승인」 한 중단 답 행이 없다' "$src" "$id"
+        return 1
+      fi
+      verdict=$(visual_publish_screen_last_verdicts | awk -v s="$id" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
+      if [ -n "$verdict" ] && [ "$verdict" != '승인' ]; then
+        printf '승인 무효 — 사람이 이 런에서 화면 %s 에 남긴 마지막 판정이 「%s」 이다' "$id" "$verdict"
         return 1
       fi
     done

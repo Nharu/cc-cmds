@@ -40,8 +40,9 @@ with the approved screens as a second truth.
   block's lines are, in number and verbatim, the lines the record quotes, and
   every printed line is one of them, it is not that halt — the block is the
   approved one, and the lines `drift` prints are lines that cannot be applied
-  (`## 실패로 보는 경우`), which stay as the document has them. The
-  interactive path computes the block, shows it and asks in the same call, so
+  (`## 실패로 보는 경우`), which stay as the document has them. A sidecar
+  approved per screen binds by the evidence rule of `## 화면별 승인` instead,
+  over the scope screens' lines. The interactive path computes the block, shows it and asks in the same call, so
   the list shown is the list written.
 - **The exception list.** The person decides every line in the approval
   itself: the lines they keep as the document has them are the exception list,
@@ -100,8 +101,26 @@ reflects per screen:
 - **The lines are the scope screens' lines.** Only drift lines whose first
   field is a scope screen are reflected; another screen's line is left alone.
   The exception list is that screen's `**어긋남 예외**`, or the answer's
-  `## 첨부 결정` lines for scope screens. The record binds to
-  `visual-check.sh drift --screens <ids>`.
+  `## 첨부 결정` lines for scope screens.
+- **The evidence is the scope screens' lines, verbatim.** The record's
+  `설계 문서 어긋남=<n>건 · sha256 <hex>` piece measured the whole block, and a
+  later record of the same run rewrites the block for its own target screens —
+  the revision of another screen the same answer asked for included — so no
+  rule of this file compares that piece on this sidecar. Run
+  `visual-check.sh drift <설계 문서> --screens <the scope screens>` through the
+  gate (`--surface 읽기`) instead: it prints the scope screens' lines and exits
+  0, prints only those of them it could not find and exits 2, or exits 1.
+  - Exit 0 → the printed lines are, in number and verbatim, the drift lines of
+    the scope screens that the record's `**질문 문면**` quotes, and each scope
+    screen whose `**화면 반영**` reads `대기 — 어긋남 <n>건` has `<n>` of them.
+    Anything else is a halt with `분류: precondition-failed` naming both lists:
+    the lines the person approved are not the lines on disk.
+  - Exit 2 → read the block's lines of the scope screens instead. When they
+    are, in number and verbatim, the lines the record quotes for those screens
+    and every printed line is one of them, the printed lines are lines that
+    cannot be applied, carried to the Edit step as an exit 2 is under
+    `## 재수렴 범위`. Otherwise the same halt.
+  - Exit 1 → the same halt.
 - **The end is written per screen.** Each scope screen's `**화면 반영**` takes
   `완료` or `실패 — <사유>` in place of `**문서 반영**`; other screens keep theirs.
 - **The predicate is the scope screens'.** Every check this file makes with
@@ -366,6 +385,7 @@ answer carries no card and does not — its attachment is read from the
    `설계 문서 어긋남=<n>건 · sha256 <hex>` piece. When `drift` exits 2 it prints
    no sha256, so compare the block as `## 입력` reads an exit 2:
    an exit 2 is the same question when the block's lines are, in number and verbatim, the drift lines that `시각-판정` record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them.
+   On a sidecar approved per screen, the second half of this comparison is the evidence rule of `## 화면별 승인` over the scope screens, in place of the piece.
    A line another write removed from the document after the approval exits 2 this
    way, and the reflection keeps it as `문서대로 둠 — 적용할 수 없는 줄`. When the question is
    the same, apply the answer, even when a recomputed reason or line list reads otherwise than the
@@ -390,8 +410,9 @@ copy's `checkout --expect` takes, the before side of its Step 4 digest compariso
 place its Step 5 verdict returns to. The same skill's sub-case for a
 kept-drift stop reads `## 사람 둔 어긋남 재수렴` below instead. On a sidecar
 approved per screen, `## 화면별 승인` narrows every rule below to the scope
-screens: their drift lines alone, `drift --screens` in place of `drift`, and
-their `**화면 반영**` lines in place of `**문서 반영**`.
+screens: their drift lines alone, the evidence rule of that section in place
+of the Evidence bullet's comparison with the record's piece, and their
+`**화면 반영**` lines in place of `**문서 반영**`.
 
 - **Evidence.** The record's `**관측 상세**` carries `설계 문서 어긋남=<n>건 · sha256 <hex>`. Run `visual-check.sh drift <document>` through the gate (`--surface 읽기`); when its count or sha256 differs from the record's piece, or it exits 1, halt with `분류: precondition-failed` naming both values. An exit 2 prints only the lines it could not find and no count line, so read the block instead: when the block's `- ` lines are, in number and verbatim, the drift lines the record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them, that exit 2 is not that halt — the block is the one the person approved, and the lines it prints are lines that cannot be applied — the wording left the document, or its heading did not hold — so carry them to the Edit step below, which keeps them as `문서대로 둠 — 적용할 수 없는 줄`. An exit 2 repeats on every attempt over the same document, so a `precondition-failed` here would stop every attempt on a line the reflection can keep. **The scope is the block's lines and nothing wider**.
 - **Exceptions and the machine judgment.** Before the working copy, read the exception list from the ledger's `중단 답` row and its attachment, and run `drift-disposition` with the run's three arguments, as `## 입력` gives them. When `drift-disposition` exits non-zero, read no line as held by it; every line takes the rest of the order.

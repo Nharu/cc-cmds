@@ -18359,7 +18359,7 @@ rm -f "$WORK/plan15v-shape.md"
 
 # ---------------------------------------------------------------------------
 # 15vp. The run-scope visual publish step: its readers, its halts and its grades
-# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer | anchors: 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
+# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_screen_last_verdicts, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer | anchors: 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 뒤 기록의 답이 화면을 되돌리면 앞 기록의 화면 승인 출처는 무효다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
 #
 # The publish step is the fifth row of the run-scope table. It runs after the
 # visual step, publishes the screens at the one lane the host file pins, and
@@ -18503,6 +18503,37 @@ check "15vp: 사람 거부 뒤의 종결 문구는 산출이다" \
 vp15_answer 1 사람 승인
 check "15vp: 사람이 승인으로 바꾼 거부는 산출이 아니다" \
   "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+
+# Over a sidecar read screen by screen, a screen's approval stands only while
+# the person's last verdict on it in this run is `승인`: a later answer to
+# another record that sends the screen back voids the earlier approval, though
+# the screen's tail still names the latest record that asked about it.
+rm -f "$VP15/R15VP/halt"/S2P#*.md
+printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n\n### 화면 a\n\n**화면 승인**: 승인 — 사람 답 S2P#1.md\n\n### 화면 b\n\n**화면 승인**: 없음\n' > "$SC15VP"
+vp15_halt 1 '시각-판정'
+printf '**대상 화면**: a\n' >> "$VP15/R15VP/halt/S2P#1.md"
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=화면별 판정 | 화면 판정=a:승인\n' \
+  "$VP15/R15VP/halt/S2P#1.md" >> "$VP15/led.md"
+check "15vp: 화면별 사이드카에서 사람이 승인한 화면의 출처가 선다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_provenance "" a; printf "rc=%s" "$?"')" "rc=0"
+vp15_halt 2 '시각-판정'
+printf '**대상 화면**: b\n' >> "$VP15/R15VP/halt/S2P#2.md"
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=화면별 판정 | 화면 판정=b:승인,a:수정 요청\n' \
+  "$VP15/R15VP/halt/S2P#2.md" >> "$VP15/led.md"
+check "15vp: 뒤 기록의 답이 화면을 되돌리면 앞 기록의 화면 승인 출처는 무효다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_provenance "" a; printf " rc=%s" "$?"')" \
+  "승인 무효 — 사람이 이 런에서 화면 a 에 남긴 마지막 판정이 「수정 요청」 이다 rc=1"
+check "15vp: 화면마다 마지막 판정이 남고 거부한 화면은 없다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_screen_last_verdicts; printf "거부=%s" "$(visual_publish_refused_screens)"')" \
+  "a 수정 요청
+b 승인
+거부="
+rm -f "$VP15/R15VP/halt"/S2P#*.md
+printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
+vp15_halt 1 '시각-판정'
+vp15_answer 1 사람 거부
+vp15_answer 1 사람 승인
 rm -f "$SC15VP" "$WT/docs/fixture-design-15vp.md"
 
 # The grades: `account` and `record` write outside the tree only from the

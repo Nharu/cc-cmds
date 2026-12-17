@@ -2414,7 +2414,9 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     'for an answer of this run the tail equals the latest `시각-판정 기록` that `visual-check.sh run-state` prints' \
     'it equals the file name of that row'"'"'s `출처 기록` (`<run id>/halt/<file>.md`)' \
     'a second `precondition-failed` stop record carries no option either' \
-    'A reflection now writes no stop of its own: the person decided every line in the approval'
+    'A reflection now writes no stop of its own: the person decided every line in the approval' \
+    'Per screen — no `**구현 승인**` line — read the tail from the held screen'"'"'s `**화면 승인**` line' \
+    'dispatch the reflection of an approved screen still at `대기`'
   do
     check "$who 사본의 반영 파견 문단이 「${lit}」 을 싣는다" "$(mo_count "$para" "$lit")" "1"
   done
