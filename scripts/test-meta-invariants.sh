@@ -579,17 +579,20 @@ fi
 #     indirection defeats any line-based rule and banning it is cheaper than
 #     parsing it.
 #
-# ONE `gh api` SPELLING IS ACCEPTED, AND ONLY ONE. The poller reads the base
+# TWO `gh api` SPELLINGS ARE ACCEPTED, AND ONLY TWO. The poller reads the base
 # branch's required contexts every pass with `gh api "repos/$slug/rules/branches/$base"`
 # — a GET, read-only — so that a pass sees a ruleset the moment it is switched on
-# or off. That exact form, ending the call (the line's end, `)`, `;`, `|`, `&` or
-# a redirection right after it), is extracted as `api rules/branches` and taken
-# out of its line like a `pr` call. `gh api` is the generic escape hatch: a
-# method, a field or an input placed before or after that path (`-X`,
-# `--method`, `-f`, `-F`, `--field`, `--raw-field`, `--input`) turns the same
-# endpoint family into a write, and any other path reaches any other endpoint.
-# None of those matches the accepted form, so each is left on its line and
-# counted as `(추출 실패)` exactly as before.
+# or off; when that read is refused by the plan limit's 403 it reads the base
+# branch itself with `gh api "repos/$slug/branches/$base"`, another GET, to see
+# whether the branch is protected. Each exact form, ending the call (the line's
+# end, `)`, `;`, `|`, `&` or a redirection right after it), is extracted as
+# `api rules/branches` or `api branches` and taken out of its line like a `pr`
+# call. `gh api` is the generic escape hatch: a method, a field or an input
+# placed before or after either path (`-X`, `--method`, `-f`, `-F`, `--field`,
+# `--raw-field`, `--input`) turns the same endpoint family into a write — the
+# branch family holds the protection and rename endpoints — and any other path
+# reaches any other endpoint. None of those matches an accepted form, so each is
+# left on its line and counted as `(추출 실패)` exactly as before.
 #
 # WHAT IS STILL NOT COVERED, stated rather than implied: a command word assembled
 # from pieces, or read out of a file or the environment. That is deliberate
@@ -604,6 +607,8 @@ GH_FORM_RE='(^|[^A-Za-z0-9_-])gh -R "\$slug" pr [a-z][a-z-]*'
 # command separator or a redirection. The trailer is its own group so the
 # removal below can put it back.
 GH_API_RE='(^|[^A-Za-z0-9_-])gh api "repos/\$slug/rules/branches/\$base"($|[[:space:]]*[);|&<>]|[[:space:]]+[0-9]+[<>])'
+# The accepted branch read, with the same trailer.
+GH_BRANCH_API_RE='(^|[^A-Za-z0-9_-])gh api "repos/\$slug/branches/\$base"($|[[:space:]]*[);|&<>]|[[:space:]]+[0-9]+[<>])'
 # `:-` is let in front of `gh` because `${GH:-gh}` spells the binary's name as a
 # default, and `-` alone stays out so a hyphenated name ending in `gh` does not.
 GH_WORD_RE='(^|[^A-Za-z0-9_-]|:-)(gh|-R)([^A-Za-z0-9_-]|$)'
@@ -636,8 +641,12 @@ gh_verbs_of() {
       | { grep -oE "$GH_API_RE" || true; } \
       | sed 's/.*/api rules\/branches/'
     printf '%s\n' "$src" \
+      | { grep -oE "$GH_BRANCH_API_RE" || true; } \
+      | sed 's/.*/api branches/'
+    printf '%s\n' "$src" \
       | sed -E "s/$GH_FORM_RE/\\1 /g" \
       | sed -E "s#$GH_API_RE#\\1 \\2#g" \
+      | sed -E "s#$GH_BRANCH_API_RE#\\1 \\2#g" \
       | { grep -E "$GH_WORD_RE|$GH_PR_RE|$GH_CMDVAR_RE" || true; } \
       | sed 's/.*/(추출 실패)/'
     printf '%s\n' "$src" \
@@ -646,16 +655,16 @@ gh_verbs_of() {
   } | sort -u
 }
 if [ -f "$CHECKS_SH" ]; then
-  gh_allowed=$(printf '%s\n' 'pr list' 'pr view' 'pr checks' 'api rules/branches' | sort -u)
+  gh_allowed=$(printf '%s\n' 'pr list' 'pr view' 'pr checks' 'api rules/branches' 'api branches' | sort -u)
   gh_seen=$(gh_verbs_of "$CHECKS_SH")
   gh_extra=$(printf '%s\n' "$gh_seen" | { grep -v '^$' || true; } \
              | { grep -vxF "$gh_allowed" || true; } )
   if [ -n "$gh_extra" ]; then
-    bad "폴러 울타리" "checks.sh 의 gh 호출이 허용 집합 {pr list, pr view, pr checks, 규칙 읽기 api rules/branches 한 꼴} 밖이다: $(printf '%s' "$gh_extra" | tr '\n' ' ')"
+    bad "폴러 울타리" "checks.sh 의 gh 호출이 허용 집합 {pr list, pr view, pr checks, 규칙 읽기 api rules/branches 한 꼴, 브랜치 읽기 api branches 한 꼴} 밖이다: $(printf '%s' "$gh_extra" | tr '\n' ' ')"
   else
     ok "checks.sh 의 gh 호출이 전부 허용 집합 안이다 (차집합이 비었다)"
   fi
-  # THE ACCEPTED RULE READ MUST HAVE BEEN SEEN. An allowlist entry nothing ever
+  # THE ACCEPTED API READS MUST HAVE BEEN SEEN. An allowlist entry nothing ever
   # matches proves nothing: this tells "the extractor took the real call as the
   # accepted form" apart from "the real file no longer makes the call", which
   # the empty difference above cannot.
@@ -663,6 +672,11 @@ if [ -f "$CHECKS_SH" ]; then
     ok "추출기가 진짜 파일에서 규칙 읽기 한 꼴을 실제로 읽었다 (api rules/branches)"
   else
     bad "폴러 울타리" "진짜 checks.sh 에서 규칙 읽기 꼴을 추출하지 못했다 — 허용 집합의 그 원소가 아무것도 받지 않는다"
+  fi
+  if grep -qxF 'api branches' <<< "$gh_seen"; then
+    ok "추출기가 진짜 파일에서 브랜치 읽기 한 꼴을 실제로 읽었다 (api branches)"
+  else
+    bad "폴러 울타리" "진짜 checks.sh 에서 브랜치 읽기 꼴을 추출하지 못했다 — 허용 집합의 그 원소가 아무것도 받지 않는다"
   fi
   # THE EXTRACTOR MUST HAVE SEEN SOMETHING. An empty extraction also gives an
   # empty difference, and "the fence holds" and "the extractor saw nothing" are
@@ -698,6 +712,10 @@ if [ -f "$CHECKS_SH" ]; then
     '  out=$($GH api -X PUT "repos/$slug/pulls/$n/merge")' \
     '  gh api -X PUT "repos/$slug/rules/branches/$base"' \
     '  gh api "repos/$slug/rules/branches/$base" --method PUT' \
+    '  gh api -X PUT "repos/$slug/branches/$base/protection"' \
+    '  gh api "repos/$slug/branches/$base" --method PATCH' \
+    '  gh api "repos/$slug/branches/$base/rename" -f new_name=x' \
+    '  gh api -X PATCH "repos/$slug/branches/$base"' \
     '  gh api "repos/$slug/pulls/$n/merge"' \
     '  out=$(gh -R "$slug" pr checks "$n"); gh -R "$slug" pr merge "$n"'
   do
@@ -2083,6 +2101,28 @@ check "autopilot 본문에 채널 이벤트 차례의 fire-now 를 막던 옛 �
   "$(mo_count "$(cat "$AP_SKILL")" 'not even `fire-now` under a repeat-mode arm')" "0"
 check "CFI-4 가 완료까지 알림을 좌석이 완료의 --final fire 로만 닫는다는 문장을 한 번 싣는다" \
   "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm the seat makes one `--final` fire at the completion and otherwise never arms or cancels.')" "1"
+
+# Under an until-done arm the help notification moved from the channel-event
+# turn to the seat's own turn: the channel cannot tell whether a block waits on
+# the person or whether a dialog will ask about it, so no channel line rings.
+# The new CFI-7 sentence is pinned once and the old help-event fire absent;
+# the disposition table keeps no channel row that rings and carries the seat
+# row for a carry told to the person without asking; active-notify's
+# description of the host observation points says the same once.
+check "CFI-7 이 until-done 에서 채널 이벤트 차례가 어떤 줄에도 fire 하지 않는다는 문장을 한 번 싣는다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm, a channel-event turn fires nothing, whatever line it relays — a `세그먼트 <id> <이전 상태> → park` line and a `막힘 관측 · …` line included — because a block the person must act on right away reaches them in the seat'"'"'s own turn')" "1"
+check "autopilot 본문에 until-done 채널 줄을 울리던 옛 문구가 없다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm, fire once, without `--final`, when a relayed line is a help event')" "0"
+check "CFI-4 가 묻지 않고 알리는 운반을 남은 일이 없을 때만 울림으로 처분한다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'a carry the gate parked or capped, which the seat tells the person without asking, is `울림` when the return leaves no stage alive or dispatchable on another key and `무음` when it leaves one')" "1"
+check "until-done 처분 표에 채널이면서 울림인 행이 없다" \
+  "$(grep -cE '\| channel \| 울림 \|[[:space:]]*$' "$AP_SEAT")" "0"
+check "until-done 처분 표에 묻지 않고 알리는 운반의 좌석 차례 울림 행이 한 번 있다" \
+  "$(grep -cF '| a carry the gate parked or capped, told to the person and not asked (「A carry the gate parked or capped is told to the person, not asked.」), when the return leaves no stage alive or dispatchable on another key (`무음` when it leaves one) | the seat'"'"'s turn | 울림 |' "$AP_SEAT")" "1"
+check "until-done 처분 기준 문단이 채널 줄은 언제나 무음이라고 한 번 적는다" \
+  "$(mo_count "$(cat "$AP_SEAT")" 'A channel line is always `무음`: the channel cannot tell whether a block waits on the person or whether a dialog will ask about it')" "1"
+check "active-notify §4.7 이 until-done 에서 autopilot 채널 이벤트 차례가 fire 하지 않는다고 한 번 적는다" \
+  "$(mo_count "$(cat "$PLUGIN_ROOT/skills/active-notify/SKILL.md")" 'Under an until-done arm the `autopilot` seat'"'"'s rule fires nothing in its channel-event turn: a block the person must act on right away reaches the person in its shift-return turn instead.')" "1"
 
 # ---------------------------------------------------------------------------
 # 6e-6. The shift's branch index and its reference files agree

@@ -9,11 +9,15 @@
 # they run under two invocations.
 #
 #   - With no argument, the STATIC count. It reads source, not a run, so it
-#     holds on every host: for each of the nine target scripts, the exec sites
+#     holds on every host: for each of the ten target scripts, the exec sites
 #     by absolute path and the pipeline elements whose first word is a builtin
 #     (neither of which the run count sees) are no more than the baseline's,
 #     and every name a target runs through PATH is on the stub list. A name off
-#     the list would be a process the run count cannot see.
+#     the list would be a process the run count cannot see. Two more static
+#     facts are held here: the unit list is the same in the tool, in this
+#     suite and in the gate suite's section that runs it, and every waiting
+#     loop of the orchestrator (below) is listed in `wait-loops.tsv` with the
+#     unit that measures it or the reason none does.
 #   - With `--runs`, the RUN count. It depends on the host, so it is asserted
 #     only when the measuring conditions the baseline records equal the present
 #     ones. A different `uname -s` or bash version is another host: one line
@@ -24,14 +28,28 @@
 #     builtin pipeline line counts 1 and the function pipeline line counts 2
 #     (the omission the tool's head comment states, measured as it states it),
 #     every unit counts no more than its bound, no command the trap saw run by
-#     name went around its stub, and a unit with a twin counts the same on its
-#     small ledgers and on the grown ones.
+#     name went around its stub, a unit with a twin counts the same on its
+#     small ledgers and on the grown ones, and a unit counts the same with
+#     three more live runs beside its own, copied from its run and listed where
+#     it looks for runs (the run-count twin). A positive control that reads one
+#     file per listed run counts three more, so the twin can fail.
 #
 # A BOUND is `tests/fixtures/measure-spawn-count/bounds/<unit>`: one line, the
 # unit's largest allowed count, followed by ` no-twin` for a unit measured on
-# its small ledgers only. U18's bound is not of U18's count but of U18 less
-# U16, the cost of one turn of the supervisor's wait loop. The slices that make
-# a unit cheaper lower its bound with the change.
+# its small ledgers only and then by ` no-runs-twin` for a unit whose count is
+# not held against the number of live runs. U18's bound is not of U18's count
+# but of U18 less U16, the cost of one turn of the supervisor's wait loop, and
+# its run-count twin compares that difference too. U20, U21 and U22 are one turn
+# of a loop already: the tool prints their second cycle less their first. The
+# slices that make a unit cheaper lower its bound with the change.
+#
+# A WAITING LOOP is a `while :; do` or `while true; do` of a file under
+# `plugins/cc-cmds/orchestrator/`, from its head line to the `done` at the
+# same indentation, whose lines other than comments hold `sleep`, a `read`
+# with `-t`, `$(date`, `date -u`, `date +`, `SECONDS`, a `*_is_live` call or
+# `kill -0`. Each is a `<file> <function>` pair (`(main)` at a script's top
+# level), and `wait-loops.tsv` lists exactly those pairs, each with the unit
+# list (comma-separated) that measures it or `제외` and the reason.
 #
 # A TARGET THAT REWRITES PATH is the case the stub-bypass assertion is for: a
 # rewrite that puts the system directories first would hide every command after
@@ -56,7 +74,9 @@ MEASURE="$script_dir/measure-spawn-count.sh"
 FIX="$repo_root/tests/fixtures/measure-spawn-count"
 BASELINE="$FIX/baseline.tsv"
 BOUNDS_DIR="$FIX/bounds"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22"
+WAIT_LOOPS="$FIX/wait-loops.tsv"
+GATE_SUITE="$script_dir/test-gate.sh"
 # The unit that runs each target which rewrites PATH: `<target> <unit>` lines.
 # The status line and the pane write PATH only as a prefix of the one command
 # that starts the observer when python3 is off PATH and `/usr/bin/python3` is
@@ -75,6 +95,13 @@ case "${1:-}" in
   --runs) MODE=runs ;;
   *) printf 'usage: test-measure-spawn-count.sh [--runs]\n' >&2; exit 2 ;;
 esac
+# THE RUN COUNT MEASURES WITH THE SYSTEM BASH. The baseline's `bash` condition
+# is the version of the first `bash` on PATH, so a caller whose PATH starts
+# with another bash (a newer one from a package manager, a test's stand-in)
+# would read as another host and skip every run assertion.
+if [ "$MODE" = runs ]; then
+  PATH="/bin:$PATH"; export PATH
+fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -107,7 +134,7 @@ if [ "$MODE" = static ]; then
 # The static count, on every host.
 # ---------------------------------------------------------------------------
 rows=$(awk -F '\t' '$1 == "abspath"' "$BASELINE" | wc -l | tr -d ' ')
-check "기준선에 절대 경로 실행 행이 아홉 있다" "$rows" "9"
+check "기준선에 절대 경로 실행 행이 열 있다" "$rows" "10"
 # The pipeline count on a known input, so a tokenizer that records nothing
 # cannot pass the at-most-baseline assertions below. Counted: the builtin
 # element of the first line, the one in a one-line function body, and the one
@@ -124,7 +151,7 @@ EOF
 check "알려진 입력의 빌트인 파이프라인 요소 자리 수가 3 이다" \
   "$(bash "$MEASURE" --pipeline "$WORK/pipeline-known.sh" 2>&1)" "3"
 rows=$(awk -F '\t' '$1 == "pipeline"' "$BASELINE" | wc -l | tr -d ' ')
-check "기준선에 빌트인 파이프라인 요소 행이 아홉 있다" "$rows" "9"
+check "기준선에 빌트인 파이프라인 요소 행이 열 있다" "$rows" "10"
 while IFS="$(printf '\t')" read -r kind key want; do
   [ "$kind" = pipeline ] || continue
   got=$(field "$WORK/static.txt" "pipeline.$key")
@@ -150,15 +177,62 @@ while IFS="$(printf '\t')" read -r kind key want; do
   fi
 done < "$BASELINE"
 # Every unit has a bound, and every bound is one whole number with at most the
-# `no-twin` mark after it.
+# `no-twin` and then the `no-runs-twin` mark after it.
 for u in $UNITS; do
   bf="$BOUNDS_DIR/$u"
-  if [ -f "$bf" ] && awk 'NR == 1 && ($0 ~ /^[0-9]+$/ || $0 ~ /^[0-9]+ no-twin$/) { ok = 1 } END { exit !(ok && NR == 1) }' "$bf"; then
+  if [ -f "$bf" ] && awk 'NR == 1 && $0 ~ /^[0-9]+( no-twin)?( no-runs-twin)?$/ { ok = 1 } END { exit !(ok && NR == 1) }' "$bf"; then
     ok "$u 의 상한 파일이 정수 하나다"
   else
-    bad "$u 의 상한 파일" "$bf 가 없거나 '<정수>' 또는 '<정수> no-twin' 한 줄이 아니다"
+    bad "$u 의 상한 파일" "$bf 가 없거나 '<정수>[ no-twin][ no-runs-twin]' 한 줄이 아니다"
   fi
 done
+# The unit list is one list: the tool measures these units, this suite asserts
+# them and the gate suite's section runs this suite for them. A unit added to
+# one place and not the others would be measured without a bound, or bound
+# without being run.
+tool_units=$(sed -n 's/^UNITS="\(.*\)"$/\1/p' "$MEASURE")
+gate_units=$(awk '/^  for s118m_u in / { sub(/^  for s118m_u in /, ""); sub(/; do.*$/, ""); print; exit }' "$GATE_SUITE")
+check "측정 도구의 단위 목록이 이 시험의 목록과 같다" "$tool_units" "$UNITS"
+check "게이트 시험 118m 의 단위 목록이 이 시험의 목록과 같다" "$gate_units" "$UNITS"
+# Every waiting loop of the orchestrator is listed with the unit that measures
+# it, or excluded with a reason: a new loop that polls a live stage is a cost
+# no bound holds until it is listed.
+( cd "$repo_root" && for f in plugins/cc-cmds/orchestrator/*.sh; do
+    awk -v f="$f" '
+      function body_hit(s) {
+        return (s ~ /(^|[^A-Za-z0-9_])sleep([^A-Za-z0-9_]|$)/ || s ~ /(^|[^A-Za-z0-9_])read [^;|&]*-t/ ||
+                index(s, "$(date") || index(s, "date -u") || index(s, "date +") || index(s, "SECONDS") ||
+                s ~ /_is_live/ || index(s, "kill -0"))
+      }
+      depth == 0 && /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { fn = $0; sub(/\(\).*$/, "", fn) }
+      depth == 0 && /^\}/ { fn = "" }
+      depth == 0 && /^[ \t]*while (:|true); do[ \t]*$/ {
+        ind = $0; sub(/while.*$/, "", ind); depth = 1; hit = 0; next
+      }
+      depth == 1 {
+        if ($0 == ind "done" || index($0, ind "done ") == 1 || index($0, ind "done<") == 1 || index($0, ind "done;") == 1) {
+          if (hit) print f "\t" (fn == "" ? "(main)" : fn)
+          depth = 0; next
+        }
+        line = $0; sub(/^[ \t]+/, "", line)
+        if (substr(line, 1, 1) != "#" && body_hit(line)) hit = 1
+      }' "$f"
+  done ) | LC_ALL=C sort > "$WORK/wait-loops.found"
+if [ -f "$WAIT_LOOPS" ]; then
+  awk -F '\t' 'NR > 1 && NF >= 4 { print $1 "\t" $2 }' "$WAIT_LOOPS" | LC_ALL=C sort > "$WORK/wait-loops.listed"
+  if cmp -s "$WORK/wait-loops.found" "$WORK/wait-loops.listed"; then
+    ok "대기 루프 열거가 wait-loops.tsv 와 같다 ($(wc -l < "$WORK/wait-loops.found" | tr -d ' ')개)"
+  else
+    bad "대기 루프 열거" "wait-loops.tsv 와 다르다 — $(diff "$WORK/wait-loops.listed" "$WORK/wait-loops.found" | grep '^[<>]' | tr '\t\n' ' ')"
+  fi
+  badu=$(awk -F '\t' -v units=" $UNITS " 'NR > 1 {
+      if ($3 == "제외") { if ($4 == "" || $4 == "-") print $1 " " $2 ": 이유 없음"; next }
+      n = split($3, a, ","); if (n == 0) print $1 " " $2 ": 단위 없음"
+      for (i = 1; i <= n; i++) if (index(units, " " a[i] " ") == 0) print $1 " " $2 ": " a[i] }' "$WAIT_LOOPS")
+  check "wait-loops.tsv 의 셋째 열이 단위 목록의 단위이거나 이유가 붙은 제외다" "$badu" ""
+else
+  bad "대기 루프 목록" "$WAIT_LOOPS 가 없다"
+fi
 finish
 fi
 
@@ -216,21 +290,48 @@ chmod +x "$WORK/item.shim/sed"
 PATH="$WORK/item.shim:$PATH" bash "$MEASURE" --calibrate > "$WORK/cal-shim.txt" 2>"$WORK/cal-shim.err"
 check "감시 shim 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이 6 이다 (shim 의 하위 셸을 세지 않는다)" \
   "$(field "$WORK/cal-shim.txt" calibrate)" "6"
+# The positive control reads one file per run its session index lists, so the
+# run-count twin counts it three more: a twin that adds runs nothing reads
+# would leave the two counts equal and fail this, not pass every unit.
+bash "$MEASURE" --unit runs-control > "$WORK/runs-control.out" 2>"$WORK/runs-control.err"
+rc_n=$(field "$WORK/runs-control.out" runs-control) rc_m=$(field "$WORK/runs-control.out" runs-control.runs)
+if is_int "$rc_n" && is_int "$rc_m" && [ "$rc_m" = "$((rc_n + 3))" ]; then
+  ok "런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 ($rc_n → $rc_m)"
+else
+  bad "런 수 쌍둥이의 양성 대조" "한 런 '$rc_n', 런을 셋 더한 '$rc_m' — 더한 런을 단위가 찾는 자리에 두지 못한다"
+fi
+check "런 수 쌍둥이의 양성 대조에서 런을 더한 측정도 스텁을 거치지 않은 명령이 없다" \
+  "$(field "$WORK/runs-control.out" runs-control.runs.bypass)" "0"
 
 for u in $UNITS; do
   bf="$BOUNDS_DIR/$u"
-  read -r cap mark < "$bf" 2>/dev/null || cap=""
+  read -r cap rest < "$bf" 2>/dev/null || cap=""
   if ! is_int "$cap"; then
     bad "$u 상한" "상한 파일 $bf 를 읽지 못했다"
     continue
   fi
-  twin=0
-  if [ "${mark:-}" != no-twin ] && grep -q "^twin$(printf '\t')" "$FIX/runs/spec/$u"; then twin=1; fi
-  if [ "$twin" = 1 ]; then
-    bash "$MEASURE" --unit "$u" > "$WORK/$u.out" 2>"$WORK/$u.err"
-  else
-    bash "$MEASURE" --unit "$u" --small-only > "$WORK/$u.out" 2>"$WORK/$u.err"
+  # The marks are read token by token, so ` no-runs-twin` alone does not read as
+  # ` no-twin` and the other way round.
+  mark_twin=0 mark_runs=0
+  for tok in ${rest:-}; do
+    case "$tok" in
+      no-twin) mark_twin=1 ;;
+      no-runs-twin) mark_runs=1 ;;
+    esac
+  done
+  twin=0 runs=0
+  if [ "$mark_twin" = 0 ] && grep -q "^twin$(printf '\t')" "$FIX/runs/spec/$u"; then twin=1; fi
+  if [ "$mark_runs" = 0 ]; then
+    if grep -q "^runs-twin$(printf '\t')" "$FIX/runs/spec/$u"; then
+      runs=1
+    else
+      bad "$u 런 수 쌍둥이" "상한에 no-runs-twin 이 없는데 명세에 runs-twin 행이 없다"
+    fi
   fi
+  set --
+  [ "$twin" = 1 ] || set -- "$@" --small-only
+  [ "$runs" = 1 ] || set -- "$@" --no-runs-twin
+  bash "$MEASURE" --unit "$u" "$@" > "$WORK/$u.out" 2>"$WORK/$u.err"
   rc=$?
   if [ "$rc" != 0 ]; then
     bad "$u 측정" "종료 코드 $rc — $(tail -n 3 "$WORK/$u.err" | tr '\n' ' ')"
@@ -241,6 +342,24 @@ for u in $UNITS; do
   if [ "$twin" = 1 ]; then
     check "$u 의 셈이 원장을 키워도 같다" "$(field "$WORK/$u.out" "$u.large")" "$n"
     check "$u 에서 원장을 키운 측정도 스텁을 거치지 않은 명령이 없다" "$(field "$WORK/$u.out" "$u.large.bypass")" "0"
+  fi
+  if [ "$runs" = 1 ]; then
+    m=$(field "$WORK/$u.out" "$u.runs") nn=$n
+    if [ "$u" = U18 ]; then
+      # U18's count is held as U18 less U16, so its twin is too.
+      m16=$(field "$WORK/U16.out" U16.runs) n16=$(field "$WORK/U16.out" U16)
+      if is_int "$m" && is_int "$m16" && is_int "$n16"; then
+        m=$((m - m16)) nn=$((n - n16))
+      else
+        m="U18 '$m', U16 '$m16'"
+      fi
+    fi
+    if is_int "$m" && is_int "$nn" && [ "$m" = "$nn" ]; then
+      ok "$u 런 수 쌍둥이 셈이 같다 ($nn = $m)"
+    else
+      bad "$u 런 수 쌍둥이" "살아 있는 런을 셋 더한 셈 '$m', 한 런의 셈 '$nn' — 셈이 런 수에 따라 는다"
+    fi
+    check "$u 에서 런을 더한 측정도 스텁을 거치지 않은 명령이 없다" "$(field "$WORK/$u.out" "$u.runs.bypass")" "0"
   fi
   if [ "$u" = U18 ]; then
     n16=$(field "$WORK/U16.out" U16)

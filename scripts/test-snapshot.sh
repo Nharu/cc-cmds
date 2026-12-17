@@ -855,6 +855,8 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     'act --kind label-ack' \
     '--kind label-ack' \
     '-- 라벨 <head sha>' \
+    'and every failing check is such a check or the rerun budget is spent' \
+    'a failure that mixes a check a `라벨 인정` row names with other checks is rerun first while the budget lasts' \
     'the fourteen CI values' \
     '**Every other exit 3 is one disposition**' \
     '**Never send `gh run rerun`, a rerun or re-request REST path, or the `rerequestCheckSuite` mutation**' \

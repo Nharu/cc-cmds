@@ -8,7 +8,8 @@
 # dims the received values with the time they were received, and refuses links
 # into the dashboard and filter changes; a server error after a good answer
 # keeps the page up under a yellow notice, a 404 for a run still replaces it,
-# and neither the notice appearing nor recovery moves the scroll.
+# and neither the notice appearing nor recovery moves the scroll. One mouse
+# press on a path chip of the run page's links section selects the whole chip.
 #
 # Pages, assets and /healthz come from a real `preview` server over a fixture
 # root, the way S4 of test-dashboard-screen.sh starts it. Every /api/runs request
@@ -193,9 +194,36 @@ function runsFor(days, base) {
   return base ? out.filter((r) => r.base === base) : out;
 }
 const count = (days, base) => String(runsFor(days, base).length);
+// A run whose waiting items carry addresses in every text a halt record shows,
+// a visual approval with one published and one unpublished screen and a halt
+// to answer, and a visual approval with no canvas. Filler approvals sit
+// between the visual approval (oldest) and its halt (newest), so the halt
+// starts below the window.
+const LINKS_RUN = "links-run", ANSWER = "/r/halt/S2P#2.md", CANVAS = "https://ex.test/canvas/s1";
+const NO_CANVAS = "캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다";
+const DESIGN_DOC = "/w/alpha/docs/links-run.md";
+function linksBody() {
+  const waiting = [
+    { kind: "승인", text: "시각 승인 대기", ref: "J-1", since: GEN - 9000, returned: false,
+      visual: { segment: "A", screens: [{ id: "s1", url: CANVAS }, { id: "s2", url: null }], missing: null, answer_ref: ANSWER } },
+    { kind: "승인", text: "캔버스 없는 시각 승인", ref: "J-2", since: GEN - 8900, returned: false,
+      visual: { segment: "A", screens: [], missing: NO_CANVAS, answer_ref: null } },
+  ];
+  for (let i = 0; i < 20; i++) waiting.push({ kind: "승인", text: "채움 " + i, ref: "F-" + i, since: GEN - 8000 + i, returned: false });
+  waiting.push({ kind: "중단 기록", ref: ANSWER, since: GEN - 10, returned: false, skill: "visual-publish-unattended", step: "시각-판정",
+    "class": "gate-unanswerable", text: "질문 https://ex.test/q1. 끝\n이어서 (https://ex.test/q2) 그리고",
+    recommend: "`재시도` 참고 https://ex.test/r1,", gist: "요지 https://ex.test/g1!",
+    options: [{ label: "https://ex.test/label", text: "설명 https://ex.test/o1;" }],
+    risk: "리스크 \"https://ex.test/k1\"", recommend_reason: "근거 https://ex.test/n1?" });
+  return { tz_offset_s: 32400,
+    summary: { id: LINKS_RUN, state: "진행중", attention: "need", started_at: GEN, elapsed_s: 60 + gen, prs: [], notes: [] },
+    judgments: { items: [], by_class: {} }, waiting, steps: [], timeline: [], shifts: [],
+    clauses: [], reviews: [], segments: [], links: { design_doc: DESIGN_DOC }, cost: {} };
+}
 function bodyFor(path) {
   const u = new URL(path, "http://x"), m = u.pathname.match(/^\/api\/runs\/(.+)$/);
   gen++;
+  if (m && m[1] === LINKS_RUN) return linksBody();
   if (m) {
     // Sixty judgment rows make the run page taller than the window.
     const items = [];
@@ -506,6 +534,58 @@ async function detailOfflineCase() {
   api.fail = null;
 }
 
+// Addresses in a waiting item's texts are new-tab links without their trailing
+// punctuation; option labels stay copy text; a visual approval links its
+// published canvas, marks the unpublished screen, and jumps to its halt.
+async function linksCase() {
+  const s = await openPage();
+  await go(s, () => cmd("Page.navigate", { url: origin + "/run/" + LINKS_RUN }, s), "링크 상세");
+  const HALT = ".wait[data-ref=" + JSON.stringify(ANSWER) + "]";
+  report("L1 링크 상세가 그려진다", await waitFor(s, "document.querySelector(" + JSON.stringify(HALT + " details") + ")"), true);
+  report("L1 중단 기록 문면의 주소가 문면 순서대로 끝 문장부호 없이 링크다",
+    await ev(s, "Array.from(document.querySelectorAll(" + JSON.stringify(HALT + " a.tlink") + ")).map(function (a) { return a.getAttribute('href'); }).join(' ')"),
+    ["q1", "q2", "r1", "g1", "o1", "k1", "n1"].map((k) => "https://ex.test/" + k).join(" "));
+  report("L1 문면 링크는 모두 새 탭에서 opener 없이 열리고 글자가 주소다",
+    await ev(s, "Array.from(document.querySelectorAll(" + JSON.stringify(HALT + " a.tlink") + ")).every(function (a) { return a.target === '_blank' && /(^| )noopener( |$)/.test(a.rel) && a.textContent === a.getAttribute('href'); })"), true);
+  report("L1 링크로 바꾼 첫 줄·이어지는 줄의 글자는 원래 문면 그대로다",
+    await ev(s, "JSON.stringify([document.querySelector(" + JSON.stringify(HALT + " .wtext") + ").textContent, document.querySelector(" + JSON.stringify(HALT + " .wrest") + ").textContent])"),
+    JSON.stringify(["질문 https://ex.test/q1. 끝", "이어서 (https://ex.test/q2) 그리고"]));
+  report("L1 선택지 라벨은 링크가 아니다",
+    await ev(s, "document.querySelectorAll(" + JSON.stringify(HALT + " .copy a") + ").length + ' ' + Array.from(document.querySelectorAll(" + JSON.stringify(HALT + " .copy") + ")).some(function (c) { return c.textContent === 'https://ex.test/label'; })"),
+    "0 true");
+  const V = ".wait[data-ref=\"J-1\"]";
+  report("L2 발행된 화면은 화면 id 를 글자로 한 새 탭 캔버스 링크이고 title 이 주소다",
+    await ev(s, "(function () { var a = document.querySelectorAll(" + JSON.stringify(V + " .scr a.lnk") + "); return a.length + ' ' + a[0].textContent + ' ' + a[0].target + ' ' + a[0].title + ' ' + a[0].getAttribute('href') + ' ' + /(^| )noopener( |$)/.test(a[0].rel); })()"),
+    "1 s1 _blank " + CANVAS + " " + CANVAS + " true");
+  report("L2 발행 전 화면에는 발행 전 글자가 붙는다",
+    await ev(s, "Array.from(document.querySelectorAll(" + JSON.stringify(V + " .scr span") + ")).map(function (x) { return x.textContent; }).join('|')"), "s2 — 발행 전");
+  report("L2 답할 중단 기록 대상이 처음에는 뷰포트 밖이다",
+    await ev(s, "document.querySelector(" + JSON.stringify(HALT) + ").getBoundingClientRect().top >= innerHeight"), true);
+  const href = await ev(s, "location.href");
+  await ev(s, "document.querySelector(" + JSON.stringify(V + " dd a.tlink") + ").click(), 1");
+  await sleep(300);
+  report("L2 답할 중단 기록을 누르면 주소는 그대로이고 그 항목이 뷰포트 안으로 온다",
+    await ev(s, "(function () { var r = document.querySelector(" + JSON.stringify(HALT) + ").getBoundingClientRect(); return location.href === " + JSON.stringify(href) + " && r.top >= 0 && r.top < innerHeight; })()"), true);
+  report("L2 답할 중단 기록 링크의 글자는 기록 파일 이름이다",
+    await ev(s, "document.querySelector(" + JSON.stringify(V + " dd a.tlink") + ").textContent"), "S2P#2.md");
+  const N = ".wait[data-ref=\"J-2\"]";
+  report("L3 캔버스가 없으면 까닭 한 줄이 보이고 캔버스 링크가 없다",
+    await ev(s, "document.querySelectorAll(" + JSON.stringify(N + " a.lnk") + ").length + ' ' + Array.from(document.querySelectorAll(" + JSON.stringify(N + " dd .sub") + ")).some(function (x) { return x.textContent === " + JSON.stringify(NO_CANVAS) + "; })"),
+    "0 true");
+
+  // One real mouse press on a path chip of the links section selects the whole
+  // chip; a scripted element.click() would not touch the selection.
+  const CHIP = "dl.links .copy";
+  report("L4 링크 섹션에 경로 칩이 있다",
+    await ev(s, "(document.querySelector(" + JSON.stringify(CHIP) + ") || {}).textContent || ''"), DESIGN_DOC);
+  const at = JSON.parse(await ev(s, "(function () { getSelection().removeAllRanges(); var c = document.querySelector(" + JSON.stringify(CHIP) + "); " +
+    "c.scrollIntoView({ block: 'center' }); var r = c.getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()"));
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cmd("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 }, s);
+  }
+  report("L4 경로 칩을 한 번 누르면 칩 글자 전체가 선택된다", await ev(s, "getSelection().toString()"), DESIGN_DOC);
+}
+
 (async () => {
   const s = await openPage();
   await reproCase(s);
@@ -515,6 +595,7 @@ async function detailOfflineCase() {
   await freshTabCase();
   await listOfflineCase();
   await detailOfflineCase();
+  await linksCase();
   await send("Browser.close");
   clearTimeout(watchdog);
   chrome.kill("SIGKILL");
