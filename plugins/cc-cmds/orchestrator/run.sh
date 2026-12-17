@@ -15337,18 +15337,6 @@ apply_target_stopped() {
 apply_stage() {
   local seg="$1" cmd actor radius wt root pre post rc acct al
   al=$(seg_alias "$seg" 2>/dev/null) || al=""
-  # A SEGMENT THAT STOPS SHORT OF 배포 HAS NO APPLY, whatever its target's
-  # command reads. The cutpoint is the slice declaration's, else the target
-  # row's — the order the gate reads it in, so the driver and the gate agree on
-  # whether the merge is the segment's end. One that cannot be read decides
-  # nothing here, and the checks below refuse what they cannot read: a
-  # segment whose target cannot be named reads no per-target command and parks.
-  local scut sci dci
-  scut=$(apply_field "$seg" '절단점' "$al" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
-  [ -n "$scut" ] || [ -z "$al" ] || target_field_into scut "$al" '절단점'
-  if [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null && cutpoint_index_into dci 배포; then
-    [ "$sci" -ge "$dci" ] || return 0
-  fi
   cmd=$(apply_field "$seg" '적용 명령' "$al") || cmd=""
   cmd=$(apply_unquote "$cmd")
   if [ -z "$cmd" ] || [ "$cmd" = "(없음)" ]; then
@@ -15380,6 +15368,19 @@ apply_stage() {
       "실패 서명=$(failure_signature apply '정상 완료' - -)"
     report_append "적용 인계" "$seg — 사람이 실행할 명령: $cmd"
     return 0
+  fi
+
+  # A SEGMENT WHOSE CUTPOINT IS NOT 배포 HAS NO PIPELINE APPLY, whatever its
+  # target's command reads. The cutpoint is the slice declaration's, else the
+  # target row's — the order the gate reads it in — and it owes an apply only
+  # when it is exactly 배포, as the gate's apply debt reads it. A value outside
+  # the vocabulary, or none, decides nothing here. It stands after the handover
+  # above, which the gate reports for any cutpoint.
+  local scut sci
+  scut=$(apply_field "$seg" '절단점' "$al" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
+  [ -n "$scut" ] || [ -z "$al" ] || target_field_into scut "$al" '절단점'
+  if [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null; then
+    [ "$scut" = 배포 ] || return 0
   fi
 
   if ! authorized 배포; then
