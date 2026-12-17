@@ -729,8 +729,8 @@ def rt_aview($c; $orgs; $fresh; $gv; $donors; $bgroups; $borrow_reserved):
      else {} end)
   # 차용 표지가 붙은 보기 가운데 묶음 예약이 차용하는 레인의 행에서만 나온 묶음의 것에만
   # 붙는다(차용 예약 묶음은 차용 묶음의 부분집합이다). `group_reserved` 값은 그대로라 보통
-  # 입장·유지·재개 사다리는 이 표지를 읽지 않고, 이관 고정 입장과 이관 후보 거절 사유만
-  # 읽는다. 그 밖의 보기는 바이트가 그대로다.
+  # 입장·유지 사다리는 이 표지를 읽지 않고, 재개의 차용 대기, 급한 재개의 기증 그룹 술어,
+  # 이관 고정 입장, 이관 후보 거절 사유가 읽는다. 그 밖의 보기는 바이트가 그대로다.
   + (if (any($donors[]; . == $a.id) or any($bgroups[]; . == $g)) and any($borrow_reserved[]; . == $g)
      then {reserved_by_borrow: true} else {} end)
   # 대여 등록 행에만 붙는다 — 등록 아닌 행의 보기는 바이트가 그대로다. 결정은 신선한
@@ -1896,8 +1896,11 @@ def rt_resume($p):
             # 무인 사용에서 빠진 이유가 cc 레인의 차용뿐이면 사람을 부르지 않고 기다린다.
             # 그룹 대표의 대기 기록이 cc-lane 의 체인을 부르고, 차용이 끝나면 다음 질의에서
             # `borrowed` 가 떨어져 재개가 부여된다. 로그인·임대 표·차용 기록이 깨진 상태는
-            # 사람이 풀어야 하므로 이 갈래에 들지 않고 아래의 PARK 로 간다.
-            elif ($a.lend_enrolled != true) and ($a.unattended == "enabled") and ($a.group_reserved | not)
+            # 사람이 풀어야 하므로 이 갈래에 들지 않고 아래의 PARK 로 간다. 레인 행이 기증자
+            # 조직에 들어와 생긴 그룹 예약도 차용으로 보고, 레인 아닌 예약 행이 섞인 그룹은
+            # 아래의 PARK 로 간다.
+            elif ($a.lend_enrolled != true) and ($a.unattended == "enabled")
+                 and (($a.group_reserved and ($a.reserved_by_borrow != true)) | not)
                  and ($a.mismatch | not) and (($a.borrowed // null) != null)
                  and ($a.login_bad | not) and ($p.table_corrupt | not) and ($p.borrow_corrupt | not) then
               rt_env(rt_wait_c($a.group; $a.id; null; "resume-bound-borrowed"; null); "none"; null)
