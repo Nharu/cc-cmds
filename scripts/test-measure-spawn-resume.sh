@@ -39,9 +39,9 @@ ok()   { passed=$((passed + 1)); printf 'PASS: %s\n' "$1"; }
 bad()  { failed=$((failed + 1)); printf 'FAIL: %s — %s\n' "$1" "${2:-}" >&2; }
 check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; fi; }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-resume-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-resume-test.XXXXXX") || exit 2
 trap 'rm -rf "$WORK"' EXIT
-WORK=$(cd "$WORK" && pwd -P)
+WORK=$(cd "$WORK" && pwd -P) || exit 2
 
 # The scratch repository answers for itself: no inherited repository, no
 # personal configuration, and no repository above the scratch directory. A

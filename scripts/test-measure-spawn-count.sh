@@ -198,7 +198,7 @@ if [ "$MODE" = runs ]; then
   PATH="/bin:$PATH"; export PATH
 fi
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn-test.XXXXXX") || exit 2
 trap 'rm -rf "$WORK"' EXIT
 
 passed=0; failed=0
