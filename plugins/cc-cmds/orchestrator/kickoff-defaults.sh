@@ -2160,6 +2160,11 @@ KD_I_MERGE=$(kd_cut_i '머지'); KD_I_PUSH=$(kd_cut_i 'push')
 # conflict reads them.
 KD_PIPE_APPLY=0
 [ "$KD_AA" = "파이프라인" ] && KD_PIPE_APPLY=1
+# A carried manifest in the per-target form has a probe and a mapping place for
+# each target, so their count does not void the file's values. The actor is one
+# run-wide line in both forms.
+KD_APPLY_PLACES=one
+if [ "$KD_CARRY_GIVEN" = "1" ] && [ "$(apply_manifest_form)" = "대상별" ]; then KD_APPLY_PLACES=each; fi
 kd_i=0
 while [ "$kd_i" -lt "$KD_N" ]; do
   if [ "${E_ST[kd_i]}" = "ok" ]; then
@@ -2170,7 +2175,8 @@ while [ "$kd_i" -lt "$KD_N" ]; do
           kd_ign "$kd_i" '절단점 미정' '이 레포의 절단점이 기본값으로 정해질 때만 판정합니다'
         elif [ "$kd_c" != "배포" ]; then
           kd_ign "$kd_i" '불활성' "절단점이 배포가 아니면 적용이 없습니다 (절단점: $kd_c)"
-        elif [ "$KD_DEPLOY_N" -gt 1 ]; then
+        elif [ "$KD_DEPLOY_N" -gt 1 ] \
+             && { [ "$KD_APPLY_PLACES" = "one" ] || [ "${E_KEY[kd_i]}" = "apply-actor" ]; }; then
           kd_ign "$kd_i" '배포 대상 수' '절단점이 배포인 대상이 둘 이상이라 적용 필드를 채울 자리가 하나뿐입니다'
         elif [ "$KD_AA_GIVEN" = "1" ] && [ "$KD_AA" = "없음" ]; then
           kd_ign "$kd_i" '인터뷰 답과 다름' '요구사항 인터뷰가 적용이 없다고 답했습니다'

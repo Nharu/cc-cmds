@@ -3613,7 +3613,7 @@ EOF
 )
   while IFS= read -r al; do
     [ -n "$al" ] || continue
-    printf '%s\n' "$have" | grep -qxF -- "$al" || miss="${miss:+$miss, }$al"
+    vs_in "$al" "$have" || miss="${miss:+$miss, }$al"
   done <<EOF
 $deploys
 EOF
@@ -4404,6 +4404,13 @@ vs_check() {
 # vs_in <needle> <haystack lines> — the needle is one whole line of the list.
 vs_in() { printf '%s\n' "$2" | grep -qxF -- "$1"; }
 
+# vs_sorted <lines> — the lines in sorted order, to compare two lists as sets.
+vs_sorted() {
+  sort <<EOF
+$1
+EOF
+}
+
 # vs_set_is <scope> <field> <draft value> — a `--set` entry names this place,
 # and the draft carries exactly its value. That the entry is one 5o confirmed
 # is check 2b's to show, not this exemption's. The three values reach awk
@@ -4627,7 +4634,7 @@ EOF
   local ackset dack ackneed
   ackset=$(rk_set_of "$VS_SETS" 런 apply-check)
   dack=$(MANIFEST="$draft" manifest_apply_check_rows)
-  if [ -n "$ackset" ] && [ "$(printf '%s\n' "$dack" | sort)" != "$(printf '%s\n' "$ackset" | sort)" ]; then
+  if [ -n "$ackset" ] && [ "$(vs_sorted "$dack")" != "$(vs_sorted "$ackset")" ]; then
     why="${why:+$why; }적용 점검 행이 확인한 점검 행과 다릅니다"
   elif ackneed=$(rk_check_need "$draft" "$VS_SETS"); then
     why="${why:+$why; }원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다$ackneed"
