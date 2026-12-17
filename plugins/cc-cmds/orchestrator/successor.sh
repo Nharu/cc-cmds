@@ -37,6 +37,8 @@
 #   <source>/commit.<n>     the right to write the follow-up manifest
 #   <source>/asked          a copy of the answers a person gave the seat
 #   <source>/session.log    the headless judgment session's output
+#   <source>/session.launches  one line per headless session started
+#                           (session id, UTC ISO); the host starts no third
 #   <source>/error          the one-line cause of a claim or marker that could
 #                           not be made for an environment reason
 #
@@ -73,7 +75,7 @@
 #   successor.sh release --source <id>
 #   successor.sh commit  --source <id> --successor <새 id>
 #   successor.sh opened  --source <id> --ground <파일>
-#   successor.sh started --source <id> [--successor <기동한 후속 id>]
+#   successor.sh started --source <id> --successor <기동한 후속 id>
 #   successor.sh scan    --home <설정 디렉터리> --homes <JSON 목록>
 #   successor.sh session --source <id>
 #   successor.sh report  <원장> <런 id>
@@ -708,7 +710,7 @@ sc_cmd_opened() {
 }
 
 sc_cmd_started() {
-  # sc_cmd_started <follow-up id or empty> — turn `기동` to `예`, once. Under
+  # sc_cmd_started <follow-up id> — turn `기동` to `예`, once. Under
   # the claim, a record that already reads `예`, or that names another
   # follow-up than the one the caller started, is refused with 3 and left as
   # it is: a second starter, or one that read `후속` before a person's
@@ -722,7 +724,7 @@ sc_cmd_started() {
     sc_release "$SC_D" "$SC_CLAIM_N"
     return 3
   fi
-  if [ -n "$want" ] && [ "$cur" != "$want" ]; then
+  if [ "$cur" != "$want" ]; then
     sc_log "기록의 후속은 $cur 이고 기동한 것은 $want 이다 — 표시하지 않는다"
     sc_release "$SC_D" "$SC_CLAIM_N"
     return 3
@@ -812,8 +814,9 @@ sc_cmd_scan() {
 # ---------------------------------------------------------------------------
 
 sc_cmd_session() {
-  # Exit 0 only when the child ran; 1 when nothing was started (the switch, a
-  # record that is not `세션 판단`, CI without a CLI), and 3 or 4 from the claim.
+  # Exit 1 when nothing was started (the switch, a record that is not
+  # `세션 판단`, CI without a CLI), 3 or 4 from the claim; once the child ran,
+  # 0 — or the record write's own exit when the attempt could not be written.
   local sid rc=0 cfg bin child t0 n st succ tries kill_at
   if [ -e "$SC_OFF" ]; then sc_log "session: successor.off 가 있어 판정 세션을 띄우지 않는다"; return 1; fi
   [ "$(sc_rec_get "$SC_SRC" 상태)" = "대기 중" ] && [ "$(sc_rec_get "$SC_SRC" '대기 종류')" = "세션 판단" ] \
@@ -1056,7 +1059,8 @@ sc_main() {
     commit) sc_cmd_commit "$succ" ;;
     opened) sc_cmd_opened "$ground" ;;
     started)
-      [ -z "$succ" ] || sc_valid_id "$succ" || sc_usage "--successor 가 런 id 가 아니다: $succ"
+      [ -n "$succ" ] || sc_usage "started 에는 --successor 가 필요하다"
+      sc_valid_id "$succ" || sc_usage "--successor 가 런 id 가 아니다: $succ"
       sc_cmd_started "$succ" ;;
     session) sc_cmd_session ;;
     *) sc_usage "알 수 없는 명령: $cmd" ;;

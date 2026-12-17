@@ -2129,8 +2129,9 @@ fleet_successor_start() {
   #      writes), because the gate writes neither of the last two on a call that
   #      carries the re-entry marker;
   #   3. `successor.sh started`; when it fails — a seat or a person holds the
-  #      claim, or the environment failed — the three files go and nothing
-  #      starts. From here a reboot is the boot-time re-entry's to resume;
+  #      claim, the record no longer names this follow-up as waiting, or the
+  #      environment failed — the three files go when this call wrote them,
+  #      and nothing starts. From here a reboot is the boot-time re-entry's to resume;
   #   4. the watcher and the poller, then the chain with first reason `상한`.
   #
   # A RUN DIRECTORY THAT ALREADY HAS `seat-call` is told apart by

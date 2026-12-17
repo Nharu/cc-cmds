@@ -279,6 +279,8 @@ sc started --source "$S4" --successor 20261202-0000000a >/dev/null 2>&1; rc=$?
 check "started: 두 번째는 종료 3 이고 기동 예 그대로" "$rc/$(field "$S4" 기동)" "3/예"
 sc started --source "$S4" --successor ../x >/dev/null 2>&1; rc=$?
 check "started: --successor 가 런 id 가 아니면 종료 2" "$rc" "2"
+sc started --source "$S4" >/dev/null 2>&1; rc=$?
+check "started: --successor 없이는 종료 2" "$rc" "2"
 
 # Two starters at once: exactly one marks it.
 S16=20261201-00000016; mkrun "$S16" $((NOW - 3600)); printf 'seat-16\n' > "$RUNS/$S16/session-lineage"; live_session seat-16

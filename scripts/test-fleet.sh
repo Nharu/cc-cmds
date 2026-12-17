@@ -1552,7 +1552,7 @@ d_fresh d-succ6 sb6
 s_session SB6 "$H1" seat-sb6
 sfleet_s u1 >/dev/null 2>&1
 check "판정 세션: 좌석이 살아 있는 런에는 세션을 띄우지 않고 백로그로 간다" \
-  "$(grep -c '^sess SB6$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || true):$(backlog_status sb6)" "0:done"
+  "$(grep -c '^sess SB6$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || echo 0):$(backlog_status sb6)" "0:done"
 
 # (2c) THE START: a start that started nothing goes on to the backlog.
 d_fresh d-succ7 sb7
