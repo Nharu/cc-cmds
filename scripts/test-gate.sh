@@ -83845,7 +83845,7 @@ s117g_run() {
 # s117g_field <필드> — 이 사례가 남긴 도장의 값. 도장이 없으면 `도장없음`.
 s117g_field() {
   local f
-  f=$(find "$S117G/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | head -n 1)
+  f=$(find "$S117G/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | sed -n '1p')
   if [ -n "$f" ]; then sed -n "s/^$1=//p" "$f"; else printf 도장없음; fi
 }
 s117g_has() { grep -c -F -- "$1" "$S117G/out" || true; }

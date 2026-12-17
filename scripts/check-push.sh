@@ -987,14 +987,14 @@ check_push_ur_ci_command() {
       esac
       ;;
   esac
-  if awk '/^lint:/ { on = 1; next } on && !/^\t/ { exit } on { sub(/^\t[@-]*/, ""); print }' "$TT_WORK/Makefile" 2>/dev/null | grep -Fxq -- "$cmd"; then
+  if awk '/^lint:/ { on = 1; next } on && !/^\t/ { exit } on { sub(/^\t[@-]*/, ""); print }' "$TT_WORK/Makefile" 2>/dev/null | grep -Fx -- "$cmd" > /dev/null; then
     check_push_ci_lints "$2" "$3"
     return "$?"
   fi
   case "$cmd" in
     "bash "*" "*) ;;
     "bash "?*)
-      if tt_list_goals | grep -Fxq -- "run/${cmd#bash }"; then
+      if tt_list_goals | grep -Fx -- "run/${cmd#bash }" > /dev/null; then
         check_push_ci_covers "$2" "$3"
         return "$?"
       fi

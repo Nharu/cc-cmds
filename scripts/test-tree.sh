@@ -2115,7 +2115,7 @@ tt_same_failure() {
     tt_fail_norm < "$1" | LC_ALL=C sort > "$3.a" || return 1
     tt_fail_norm < "$2" | LC_ALL=C sort > "$3.b" || return 1
   fi
-  [ -z "$(LC_ALL=C comm -23 "$3.a" "$3.b" | head -n 1 | tr '\n' '|')" ]
+  [ "$(LC_ALL=C comm -23 "$3.a" "$3.b" | grep -c '')" = 0 ]
 }
 
 tt_past_deadline() {

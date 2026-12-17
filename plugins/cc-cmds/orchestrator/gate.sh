@@ -56117,7 +56117,7 @@ gate_halt_push_check_current() {
     index($0, "**관측 상세**") == 1 { on = 1 }
     on && index($0, "**") == 1 && index($0, "**관측 상세**") != 1 { exit }
     on' "$2" 2>/dev/null | grep -oE '커밋=[0-9a-f]+' | sed -n '1s/^커밋=//p')
-  if ! printf '%s' "$sha" | grep -qxE '[0-9a-f]{40}'; then
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
     GATE_HALT_PUSH_CHECK_WHY="기록 ${2##*/} 의 관측 상세에서 \`커밋=<40자 sha>\` 를 읽지 못해 무엇을 push 할지 알 수 없습니다"
     return 1
   fi
