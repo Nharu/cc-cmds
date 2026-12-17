@@ -73467,8 +73467,8 @@ for p88e in $P88E2; do kill "$p88e" 2>/dev/null || true; done
 cb60_foot
 
 # ---------------------------------------------------------------------------
-# 88q. 진전 기반 CI 대기 한도와 판정 행 선택 — 관측된 시각표, 정체 한도, 절대 상한, 판정 불가
-# --- section: 88q | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_relay_condition, relay | anchors: 88q: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88q: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88q: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88q: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88q: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88q: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88q: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
+# 88ci. 진전 기반 CI 대기 한도와 판정 행 선택 — 관측된 시각표, 정체 한도, 절대 상한, 판정 불가
+# --- section: 88ci | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_relay_condition, relay | anchors: 88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
 #
 # 진행 중 수가 바뀌는 `checks` 행을 지금에서 거꾸로 센 시각으로 써서, 한도가 마지막 진전에서
 # 정체 한도(5400초)와 대기 시계에서 절대 상한(14400초) 가운데 이른 쪽에 서는지를 원장만으로
@@ -73533,21 +73533,21 @@ NOW88Q=$(date -u +%s)
 L88Q=$(l88q tl1-wait); tl88q "$L88Q" $((NOW88Q - 7289)) 7289 $TL88Q1
 # shellcheck disable=SC2086
 L88Q2=$(l88q tl1-pass); tl88q "$L88Q2" $((NOW88Q - 8200)) 8200 $TL88Q1
-check "88q: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다" \
+check "88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다" \
   "$(nm88q "$L88Q")|$(nm88q "$L88Q2")" "CI 대기|3|머지|0"
 NOW88Q=$(date -u +%s)
 # shellcheck disable=SC2086
 L88Q=$(l88q tl2-wait); tl88q "$L88Q" $((NOW88Q - 7274)) 7274 $TL88Q2
 # shellcheck disable=SC2086
 L88Q2=$(l88q tl2-pass); tl88q "$L88Q2" $((NOW88Q - 7630)) 7630 $TL88Q2
-check "88q: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다" \
+check "88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다" \
   "$(pend88q "$L88Q")|$(n88q "$L88Q")|$(nm88q "$L88Q2")" "5|CI 대기|머지|0"
 
 # 2 — 통과 뒤 한참 지나 폴러가 판정 불가 를 적은 런. 판정 불가 는 통과 를 덮지 않는다.
 NOW88Q=$(date -u +%s); T88Q=$((NOW88Q - 31500))
 L88Q=$(l88q indet-after-pass)
 ck88q "$L88Q" 대기 3 "$T88Q"; ck88q "$L88Q" 통과 0 $((T88Q + 4164)); ck88q "$L88Q" '판정 불가' 0 $((T88Q + 31483))
-check "88q: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다" \
+check "88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다" \
   "$(nm88q "$L88Q")|$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_ci_verdict_row S "$R88Q" 0 2>/dev/null | grep -c '상태=통과' || true)|$(lsr_in Linux "$L88Q" - rv88q_in 2>/dev/null)|$(cnd88q "$L88Q")" \
   "머지|0|1|통과 $(iso88q $((T88Q + 4164)))|$((T88Q + 4164));"
 
@@ -73555,7 +73555,7 @@ check "88q: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이�
 NOW88Q=$(date -u +%s)
 L88QS=$(l88q stall-in); ck88q "$L88QS" 대기 5 $((NOW88Q - 5300))
 L88Q2=$(l88q stall-out); ck88q "$L88Q2" 대기 5 $((NOW88Q - 5401))
-check "88q: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다" \
+check "88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다" \
   "$(n88q "$L88QS")|$(nm88q "$L88Q2")|$(sn88q "$L88Q2" | grep -c "\"다음\": \"CI 대기 한도\".*\"상태\": \"대기\", \"대기 시계\": \"$(iso88q $((NOW88Q - 5401)))\", \"마지막 진전\": \"$(iso88q $((NOW88Q - 5401)))\"" || true)" \
   "CI 대기|CI 대기 한도|3|1"
 
@@ -73566,7 +73566,7 @@ for k88q in $(seq 0 24); do
   if [ $((k88q * 600)) -le 14000 ]; then ck88q "$L88Q" 대기 $((30 - k88q)) $((NOW88Q - 14000 + k88q * 600)); fi
   ck88q "$L88Q2" 대기 $((30 - k88q)) $((NOW88Q - 14401 + k88q * 600))
 done
-check "88q: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다" \
+check "88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다" \
   "$(n88q "$L88Q")|$(n88q "$L88Q2")" "CI 대기|CI 대기 한도"
 
 # 5 — 판정 불가 는 진전이 아니고, 그 뒤 앞과 같은 쌍으로 돌아온 행도 진전이 아니다.
@@ -73576,7 +73576,7 @@ for l88qx in "$L88Q" "$L88Q2"; do
   ck88q "$l88qx" 대기 3 $((NOW88Q - 6000)); ck88q "$l88qx" '판정 불가' 0 $((NOW88Q - 1000))
 done
 ck88q "$L88Q" 대기 3 $((NOW88Q - 900)); ck88q "$L88Q2" 대기 2 $((NOW88Q - 900))
-check "88q: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다" \
+check "88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다" \
   "$(n88q "$L88Q")|$(n88q "$L88Q2")" "CI 대기 한도|CI 대기"
 
 # 6 — 중계. 진전 행은 깨움 조건이 아니고, 깨움 시각은 기한이다.
@@ -73584,7 +73584,7 @@ NOW88Q=$(date -u +%s)
 L88Q=$(l88q relay-stall); ck88q "$L88Q" 대기 5 $((NOW88Q - 5300))
 # shellcheck disable=SC2086
 L88Q2=$(l88q relay-tl); tl88q "$L88Q2" $((NOW88Q - 7289)) 7289 $TL88Q1
-check "88q: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다" \
+check "88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다" \
   "[$(cnd88q "$L88Q")][$(cnd88q "$L88Q" $((NOW88Q + 200)))][$(cnd88q "$L88Q2")][$(cnd88q "$L88Q2" $((NOW88Q + 4700)))]" \
   "[][$((NOW88Q + 100));][][$((NOW88Q - 7289 + 6548 + 5400));]"
 unset -f iso88q l88q ck88q tl88q n88q mc88q_in mc88q nm88q sn88q cnd88q_in cnd88q rv88q_in pend88q
