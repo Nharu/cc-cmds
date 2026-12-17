@@ -2112,12 +2112,21 @@ tt_fail_lines() {
 
 # Standard input with the random part of every mktemp name under a clone of this
 # library called the same: each run draws its own, and a lane of the gate suite
-# closes its output with the path of one.
+# closes its output with the path of one. The part is six characters in a name
+# with a template and ten in the `tmp.` name mktemp picks without one.
 tt_rand_norm() {
   LC_ALL=C sed -E \
     -e ':a' \
-    -e 's#(/cc-test-tree\.[A-Za-z0-9]{6}/[^[:space:]]*\.)[A-Za-z0-9]{6}([^A-Za-z0-9]|$)#\1@rand@\2#' \
+    -e 's#(/cc-test-tree\.[A-Za-z0-9]{6}/[^[:space:]]*\.)([A-Za-z0-9]{6}|[A-Za-z0-9]{10})([^A-Za-z0-9]|$)#\1@rand@\3#' \
     -e 'ta'
+}
+
+# The lines of normalised standard input that a run said itself: blank lines,
+# make's own messages and what the wrappers of a `run/...` recipe add are not
+# its. scripts/suite-guard.sh closes every run with a line of its own.
+tt_own_lines() {
+  LC_ALL=C grep -a '[^[:space:]]' \
+    | LC_ALL=C grep -avE '^([^[:space:]]*make(\[N\])?: |(::error::)?suite-guard(\[[^]]*\])?: |bash scripts/(test-slots|suite-guard)\.sh )'
 }
 
 # What make said last, in file $1, of a recipe that died (`Error 1`,
@@ -2126,25 +2135,33 @@ tt_make_end() {
   LC_ALL=C sed -nE 's/^[^[:space:]]*make(\[[0-9]+\])?: \*\*\* .*\] +//p' "$1" | tail -n 1
 }
 
-# Whether the runs behind outputs $1 (tested tree) and $2 (base) got to the same
-# end, with $3.x and $3.y as scratch files. A run that died midway holds only
-# lines the base has too, so its lines alone would read as the base's failure.
-# Each output must say something beside make's own lines, make must name the
-# same error, and the last line of either must stand in both as many times —
-# unless it is a failure line, which tt_same_failure compares itself.
-tt_same_end() {
+# Whether the outputs $1 and $2 close alike, with $3.x and $3.y left holding what
+# each run said itself: the last line of either stands in both as many times,
+# unless it is a failure line, which tt_same_failure compares itself. Two runs
+# that said nothing close alike; one that did and one that did not do not.
+tt_same_last() {
   local f last
-  [ "$(tt_make_end "$1")" = "$(tt_make_end "$2")" ] || return 1
-  tt_rand_norm < "$1" | tt_fail_norm > "$3.x" || return 1
-  tt_rand_norm < "$2" | tt_fail_norm > "$3.y" || return 1
+  tt_rand_norm < "$1" | tt_fail_norm | tt_own_lines > "$3.x"
+  tt_rand_norm < "$2" | tt_fail_norm | tt_own_lines > "$3.y"
+  [ -s "$3.x" ] || [ -s "$3.y" ] || return 0
   for f in "$3.x" "$3.y"; do
-    last=$(LC_ALL=C grep -a '[^[:space:]]' "$f" | LC_ALL=C grep -avE '^[^[:space:]]*make(\[N\])?: ' | tail -n 1)
+    last=$(tail -n 1 "$f")
     [ -n "$last" ] || return 1
     printf '%s\n' "$last" > "$3.z"
     tt_fail_lines "$3.z" > /dev/null && continue
     [ "$(LC_ALL=C grep -acFx -e "$last" "$3.x")" = "$(LC_ALL=C grep -acFx -e "$last" "$3.y")" ] || return 1
   done
   return 0
+}
+
+# Whether the runs behind outputs $1 (tested tree) and $2 (base) got to the same
+# end, with $3 naming the scratch files. A run that died midway holds only
+# lines the base has too, so its lines alone would read as the base's failure.
+# Each run must say something itself, make must name the same error, and the
+# outputs must close alike.
+tt_same_end() {
+  [ "$(tt_make_end "$1")" = "$(tt_make_end "$2")" ] || return 1
+  tt_same_last "$1" "$2" "$3" && [ -s "$3.x" ]
 }
 
 # Whether one unit failed the same way on both trees: both runs got to the same
@@ -2282,6 +2299,9 @@ tt_step_cells() {
       cmp -s "$h/cmds/$n/cmd" "$b/cmds/$m/cmd" || continue
       # Another exit status is another end of the same command.
       cmp -s "$h/cmds/$n/rc" "$b/cmds/$m/rc" || continue
+      # Joined, the end of standard output would hide behind standard error.
+      tt_same_last "$h/cmds/$n/out" "$b/cmds/$m/out" "$h/cmp" || continue
+      tt_same_last "$h/cmds/$n/err" "$b/cmds/$m/err" "$h/cmp" || continue
       cat "$b/cmds/$m/out" "$b/cmds/$m/err" > "$b/cmds/$m/all"
       if tt_same_failure "$h/cmds/$n/all" "$b/cmds/$m/all" "$h/cmp"; then one=1; break; fi
     done
@@ -3511,6 +3531,19 @@ EOF
   f50_end "make 의 오류 번호까지 같으면 같은 실패다" 같음 'FAIL: a\n4 passed, 1 failed\nmake[1]: *** [Makefile:9: x] Error 1\n' 'FAIL: b\nFAIL: a\n3 passed, 2 failed\nmake[1]: *** [Makefile:3: x] Error 1\n'
   f50_end "끝 줄이 mktemp 가 지은 이름만 다르면 같은 실패다" 같음 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/d.abcdef/o.Zx9kLm (보기)\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/d.123456/o.aB3dEf (보기)\n'
   f50_end "끝 줄의 경로가 다르면 같은 실패가 아니다" 다름 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/x.Zx9kLm\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/o.aB3dEf\n'
+  f50_end "끝 줄이 틀 없는 mktemp 의 이름만 다르면 같은 실패다" 같음 'FAIL: a\n남김 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/tmp.Zx9kLmQw3R\n' 'FAIL: a\n남김 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/tmp.aB3dEf7hJk\n'
+  # A `run/...` goal's output as make prints it: the recipe, what the suite said
+  # ($3 here, $4 on the base), the wrapper's closing line and make's error.
+  f50_run() {  # <label> <want> <tested tree's lines> <base's lines>
+    local top='bash scripts/test-slots.sh --run make:run/a.sh x -- bash scripts/suite-guard.sh a.sh\nsuite-guard[a.sh]: MAKEFLAGS 에 jobserver 없음\n'
+    local end='make: *** [run/a.sh] Error 1\n'
+    f50_end "run 목표: $1" "$2" "$top$3suite-guard[a.sh]: 종료 rc=1 소요 2s\n$end" "$top$4suite-guard[a.sh]: 종료 rc=1 소요 31s\n$end"
+  }
+  f50_run "끝까지 돈 두 실행은 같은 실패다" 같음 'FAIL: a\n4 passed, 1 failed\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "시험 트리가 아무 말 없이 죽으면 같은 실패가 아니다" 다름 '' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "FAIL 줄 뒤에 조용히 멈추면 같은 실패가 아니다" 다름 'FAIL: a\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "FAIL 줄 뒤에 다른 오류로 죽으면 같은 실패가 아니다" 다름 'FAIL: a\na.sh: line 3: x: unbound variable\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "두 묶음이 모두 아무 말도 없으면 같은 실패가 아니다" 다름 '' ''
   f50_end "베이스의 위반 가운데 일부만 남아도 같은 실패다" 같음 '나쁨 a\n위반 1건\n' '나쁨 a\n나쁨 b\n위반 2건\n'
 
   # UB is a base whose steps, goals and section fail in known ways, and UH on
@@ -3529,6 +3562,8 @@ diff:
 	@bash d.sh
 status:
 	@bash e.sh
+split:
+	@bash o.sh
 bpass:
 	@bash p.sh
 pass:
@@ -3536,6 +3571,7 @@ pass:
 EOF
     printf 'echo "FAIL: d"\nexit 1\n' > d.sh
     printf 'echo "FAIL: e"\nexit 1\n' > e.sh
+    printf 'echo "FAIL: o" >&2\necho "3 passed, 1 failed"\nexit 1\n' > o.sh
     printf 'exit 0\n' > p.sh
     mkdir -p goals.d
     printf 'g1\ng2\ng3\ng4\n' > goals.txt
@@ -3547,6 +3583,7 @@ EOF
     sgit checkout -q -b uh ub
     printf 'echo "FAIL: d"\necho "FAIL: 새 줄"\nexit 1\n' > d.sh
     printf 'echo "FAIL: e"\nexit 137\n' > e.sh
+    printf 'echo "FAIL: o" >&2\nexit 1\n' > o.sh
     printf 'echo "FAIL: p"\nexit 1\n' > p.sh
     printf 'headonly:\n\t@false\n' >> Makefile
     printf 'g1\ng2\ng3\ng4\ng5\n' > goals.txt
@@ -3572,7 +3609,7 @@ EOF
       bash "$self" base-verdict --unrelated --base "$sub" --head "$suh" --expect "$tuh" "$@" 2> "$T/uv.err")
   }
   : > "$T/gate.log"; : > "$T/make.log"
-  out=$(SEEN="$T/seen" ORCH_ROOT=/o ROOT=/r uv --steps same,diff,status,bpass,pass,headonly --goals g1,g2,g3,g4,g5 --sections s3 --head-logs "$logs")
+  out=$(SEEN="$T/seen" ORCH_ROOT=/o ROOT=/r uv --steps same,diff,status,split,bpass,pass,headonly --goals g1,g2,g3,g4,g5 --sections s3 --head-logs "$logs")
   rc=$?
   # Some makes hand a continued line to the shell with the backslash, some join it.
   check "F50 종료 0, 단계의 명령 줄과 항목마다 한 줄" "$rc|$(printf '%s\n' "$out" | sed 's/; \\ /; /')" "0|명령	same	bash -c 'echo \"FAIL: 하나 — \$PWD 11\"; exit 1'
@@ -3582,6 +3619,8 @@ EOF
 항목	diff	다른 실패	실패
 명령	status	bash e.sh
 항목	status	다른 실패	실패
+명령	split	bash o.sh
+항목	split	다른 실패	실패
 명령	bpass	bash p.sh
 항목	bpass	통과	실패
 항목	pass	통과	통과
@@ -3980,8 +4019,8 @@ EOF
   rm -rf "$T"
   printf 'test-tree self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 265 ]; then
-    printf 'test-tree self-test: 통과 수 %d 가 하한 265 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 271 ]; then
+    printf 'test-tree self-test: 통과 수 %d 가 하한 271 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

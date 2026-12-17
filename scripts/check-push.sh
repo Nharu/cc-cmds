@@ -1320,7 +1320,8 @@ check_push_run() {
   # pins the tested base to it, so the passes an earlier attempt recorded
   # still hold; anything else starts the record over at attempt 1. So does a
   # record that names a failure, once the base moved: the base's fix of that
-  # failure must reach the run.
+  # failure must reach the run. The goals the deadline cut stay counted then:
+  # they are goals of this head, and it is still too slow for them here.
   if [ "$src" = "FETCH_HEAD" ]; then
     rs="$gdir/$CP_RESUME_DIR/$commit"
     now=$(date +%s)
@@ -1347,6 +1348,7 @@ check_push_run() {
               why="기록의 베이스 $ob 가 방금 fetch 한 베이스 $base 의 조상이 아니다"
             elif [ -n "$prior" ] && [ "$ob" != "$base" ]; then
               why="앞선 시도가 $prior 에서 실패했고 베이스가 $ob 에서 움직였다"
+              cutl=$(check_push_field "$rs" 잘린목표)
             fi
             ;;
         esac
@@ -3115,11 +3117,15 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   rm -f "$T/fail-g1" "$T/run-g2"
   check "F42 실패 확정 뒤에 끊긴 실행: 종료 코드 143, 판정 전에 기록한 실패항목" \
     "$rc $(grep -c '무관 판정' "$T/term.out") $(check_push_field "$rsf" 실패항목) $(check_push_field "$rsf" base)" "143 0 g1 $sm2"
+  # What the deadline cut before is still counted on the new base.
+  sed 's/^잘린목표=$/잘린목표=g2:2/' "$rsf" > "$T/rs-cut"
+  cp "$T/rs-cut" "$rsf"
   fh_line "$sm4"
   out=$(cprun CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=2 CHECK_PUSH_GOALS=g1,g2); rc=$?
   check "F42 실패 확정 뒤에 끊긴 실행의 다음 통과: 앞선실패, 새로 받은 베이스" \
     "$rc $(cur_field 앞선실패) $(cur_field base) $(cur_field base출처)" "0 g1 $sm4 FETCH_HEAD"
   has "F42 앞선 시도가 실패했고 베이스가 움직이면: 잇지 않는 까닭" "$out" "check-push: 시도 기록을 잇지 않는다 — 앞선 시도가 g1 에서 실패했고 베이스가 $sm2 에서 움직였다"
+  check "F42 앞선 시도가 실패했고 베이스가 움직여도: 두 번 잘린 목표의 수가 남는다" "$(printf '%s\n' "$out" | grep -cE 'CI 몫( 아님)? — g2 \(')" "1"
   # items keeps no failure: only run's own failures stand against its pass. g1
   # reads no file, so its pass above would be used again if its record stayed.
   rm -rf "$items_dir/make:g1"
@@ -3874,8 +3880,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 484 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 484 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 485 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 485 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
