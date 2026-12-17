@@ -16338,7 +16338,7 @@ EOF
       b=${f##*/}; n=${b#"$pstep#"}; n=${n%.md}
       case "$n" in ''|*[!0-9]*) continue ;; esac
       halt_step_has_prefix "$f" '시각-판정' || continue
-      visual_record_screens "$f" | grep -qxF -- "$id" || continue
+      visual_record_screens "$f" | grep -xF -- "$id" >/dev/null || continue
       if [ "$((10#$n))" -gt "$bestn" ]; then bestn=$((10#$n)); best=$f; fi
     done
     latest=${best##*/}

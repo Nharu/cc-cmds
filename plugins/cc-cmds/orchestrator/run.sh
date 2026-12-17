@@ -18686,7 +18686,7 @@ visual_publish_standing_refusal() {
     opt=$(visual_row_value "$row" '선택지')
     if halt_step_has_prefix "$rec" '시각-판정'; then
       verdicts=$(visual_row_screen_verdicts "$row" "$rec")
-      if printf '%s\n' "$verdicts" | grep -q ' 거부$'; then
+      if printf '%s\n' "$verdicts" | grep ' 거부$' >/dev/null; then
         st='거부'; out="$rec"$'\t'"$opt"
       else
         st=''; out=''
@@ -18718,7 +18718,7 @@ visual_publish_latest_screen_record() {
     b=${f##*/}; n=${b#S2P#}; n=${n%.md}
     case "$n" in ''|*[!0-9]*) continue ;; esac
     halt_step_has_prefix "$f" '시각-판정' || continue
-    visual_record_screens "$f" | grep -qxF -- "$1" || continue
+    visual_record_screens "$f" | grep -xF -- "$1" >/dev/null || continue
     if [ "$((10#$n))" -gt "$bestn" ]; then bestn=$((10#$n)); best=$f; fi
   done
   [ -n "$best" ] || return 1
