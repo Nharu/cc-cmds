@@ -670,11 +670,13 @@ hq_try_admit() {
     name=${f##*/}
     eg=${name:0:1}
     if [ "$eg" = b ] && [ $((now - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=a; fi
-    lines="$lines$eg $R_arrived $name $R_weight ${R_device:--} $R_light$nl"
+    # The device is the last field: `read` hands it the rest of the line, so a
+    # device key with a space (a simulator name) stays whole.
+    lines="$lines$eg $R_arrived $name $R_weight $R_light ${R_device:--}$nl"
   done
   sorted=$(printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3)
   HQ_USED=$used
-  while read -r eg arr name w d lt; do
+  while read -r eg arr name w lt d; do
     [ -n "$name" ] || continue
     if [ "$name" = "$HQ_TICKET" ]; then mine_seen=1; fi
     [ "$mine_seen" = 1 ] || ahead=$((ahead + 1))
@@ -812,7 +814,14 @@ hq_derive() {
     HQ_V_ROLE=""
     HQ_V_DEVOP=""
     hq_classify_argv "$PWD" "$@" > /dev/null
-    case "$HQ_V" in queued\ *) HQ_ROLE=$HQ_V_ROLE ;; esac
+    # The command default weight holds whatever the options gave: the gate
+    # always passes --key, and --device whenever the act has a device.
+    case "$HQ_V" in
+      queued\ *)
+        HQ_ROLE=$HQ_V_ROLE
+        [ "${HQ_V_DEVOP:-}" != 1 ] || HQ_CMD_WEIGHT=1
+        ;;
+    esac
   fi
   if [ -n "$O_KEY" ] && [ -n "$O_DEVICE" ]; then return 0; fi
   if [ "$HQ_HAVE_CLASSIFY" = 1 ]; then
@@ -825,7 +834,6 @@ EOF
         [ -n "$O_KEY" ] || O_KEY=$k
         [ -n "$O_DEVICE" ] || { [ "$d" = - ] || O_DEVICE=$d; }
         HQ_DECL_WEIGHT=$HQ_V_WEIGHT
-        [ "${HQ_V_DEVOP:-}" != 1 ] || HQ_CMD_WEIGHT=1
         ;;
       *)
         if [ -z "$O_KEY" ]; then

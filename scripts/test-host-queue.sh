@@ -665,6 +665,51 @@ set_load 0.1
 wait_until gone "$bg"
 drop "$h1"
 
+# The argument shape the gate builds: --kind 무인 --key <key> --device <device> --.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt10g --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until gone "$bg" && [[ "$(cat "$work/lt10g.out")" == in ]] \
+  && ok "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" || bad "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" "$(cat "$work/lt10g.err")"
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/gate%2Fdevop"
+bgrun lt10m --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a measured weight above 1 comes before the device operation default"; else bad "light: a measured weight above 1 comes before the device operation default"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
+
+# A device key with a space (a simulator name) stays whole in the admission order.
+sdev='device:ios:iPhone 15'
+fresh
+hold --weight 2 --device "$sdev"
+h1=$holder
+set_now 1000100
+bgrun lt13h --weight 2 --device "$sdev" -- echo in
+x1=$bg
+bgrun lt13 --weight 1 --device "$sdev" -- echo in
+x2=$bg
+wait_until is_n tickets 2
+sleep 0.5
+if kill -0 "$x1" 2>/dev/null && kill -0 "$x2" 2>/dev/null; then ok "device: heavy and light runs wait for a device key with a space"; else bad "device: heavy and light runs wait for a device key with a space"; fi
+drop "$h1"
+wait_until gone "$x1" && wait_until gone "$x2" && ok "device: they go in once that device is free" || bad "device: they go in once that device is free"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt14 --weight 1 --device "$sdev" -- echo in
+wait_until gone "$bg" && [[ "$(cat "$work/lt14.out")" == in ]] \
+  && ok "light: a light run on a free device key with a space goes in while load1 is high" || bad "light: a light run on a free device key with a space goes in while load1 is high" "$(cat "$work/lt14.err")"
+drop "$h1"
+
 fresh
 printf 'HOSTQ_CAPACITY=4\nHOSTQ_LIGHT_WEIGHT=2\n' > "$conf"
 hold --weight 1
