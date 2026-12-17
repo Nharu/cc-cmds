@@ -152,7 +152,7 @@ whole, creation-only, no append form**), `ledger.md` (driver, append-only),
 **사다리 가용 단 수**: 4 | 2
 **미선언 상황 처분**: park | 선언된 기본값 진행
 **결정 수거 확정**: 자동 | 수동     ← 선택. 없으면 수동으로 읽는다. 자동이면 좌석이 결정 수거 기록에 추천대로 확정으로 답할 수 있다
-- `종료 절` | id=C<n> | 문면=<종료 지점을 대조 가능한 한 절로 나눈 문면> | 근거 실행=<형태> | 변경 범위=<git pathspec …> | 근거 시점=종단 뒤 | 근거 처분=사람 확인|런 안 사실|CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크 이름>     ← 한 절 한 행, 하나 이상. 킥오프가 쓰는 행은 처분을 정확히 한 종류 단다 — `근거 실행`(하나 이상), `근거 시점`, `근거 처분` 가운데 하나, 또는 셋 다 없이 `문면` 에 `런 보고서에서 읽`·`아침 보고서에서 읽` 을 담는다. `근거 실행` 은 그 절의 근거를 만드는 실행을, 어느 `사전 인가` 행의 `형태` 와 같거나 그 형태의 낱말들로 시작하는 두 낱말 이상의 형태로 묶고, 형태마다 한 번씩 되풀이할 수 있되 같은 형태를 두 번 쓰지 않는다. `근거 시점` 은 근거가 런이 끝난 뒤에만 생기는 절(아침 보고서·런 보고서, 주의 좌석의 결과, done 파일과 종단 행)에 단다. 값은 정확히 `종단 뒤`, 한 행에 많아야 하나. `근거 처분` 은 값이 정확히 `사람 확인`(사람이 결과를 보고 판정한다), `런 안 사실`(런이 만든 기록·산출물을 읽어 판정한다) 또는 `CI 결과`(게이트가 머지된 PR 헤드의 체크를 읽어 판정한다), 한 행에 많아야 하나. `근거 대상` 과 `근거 체크` 는 `CI 결과` 행에만 온다 — `근거 대상` 은 정확히 하나이고 `원격 슬러그` 가 있는 대상의 별칭, `근거 체크` 는 하나 이상이고 체크마다 한 필드이며 `gh pr checks` 가 내는 이름 그대로다. `변경 범위` 는 `근거 실행` 이 정확히 하나이고 `bash scripts/test-gate.sh --sections` 가 아닌 행에만 많아야 하나 온다
+- `종료 절` | id=C<n> | 문면=<종료 지점을 대조 가능한 한 절로 나눈 문면> | 근거 실행=<형태> | 변경 범위=<git pathspec …> | 근거 시점=종단 뒤 | 근거 처분=사람 확인|런 안 사실|CI 결과|외부 조회|외부 쓰기 | 근거 대상=<별칭> | 근거 체크=<체크 이름>     ← 한 절 한 행, 하나 이상. 킥오프가 쓰는 행은 처분을 정확히 한 종류 단다 — `근거 실행`(하나 이상), `근거 시점`, `근거 처분` 가운데 하나, 또는 셋 다 없이 `문면` 에 `런 보고서에서 읽`·`아침 보고서에서 읽` 을 담는다. `근거 실행` 은 그 절의 근거를 만드는 실행을, 어느 `사전 인가` 행의 `형태` 와 같거나 그 형태의 낱말들로 시작하는 두 낱말 이상의 형태로 묶고, 형태마다 한 번씩 되풀이할 수 있되 같은 형태를 두 번 쓰지 않는다. `근거 시점` 은 근거가 런이 끝난 뒤에만 생기는 절(아침 보고서·런 보고서, 주의 좌석의 결과, done 파일과 종단 행)에 단다. 값은 정확히 `종단 뒤`, 한 행에 많아야 하나. `근거 처분` 은 값이 정확히 `사람 확인`(사람이 결과를 보고 판정한다), `런 안 사실`(런이 만든 기록·산출물을 읽어 판정한다), `CI 결과`(게이트가 머지된 PR 헤드의 체크를 읽어 판정한다), `외부 조회`(교대가 `act --kind external-read` 로 외부 시스템의 상태를 읽어 판정한다) 또는 `외부 쓰기`(교대가 `act --kind external-write` 로 ClickUp 코멘트 게시·상태 변경을 하고 다시 읽어 판정한다 — 매니페스트에 `쓰기 clickup-comment …` 나 `쓰기 clickup-status …` 형태의 `사전 인가` 행이 있어야 한다), 한 행에 많아야 하나. `근거 대상` 과 `근거 체크` 는 `CI 결과` 행에만 온다 — `근거 대상` 은 정확히 하나이고 `원격 슬러그` 가 있는 대상의 별칭, `근거 체크` 는 하나 이상이고 체크마다 한 필드이며 `gh pr checks` 가 내는 이름 그대로다. `변경 범위` 는 `근거 실행` 이 정확히 하나이고 `bash scripts/test-gate.sh --sections` 가 아닌 행에만 많아야 하나 온다
 - `사전 인가` | 형태=<argv 접두 형태> | 사유=<왜 이 형태가 예측 가능한가>
 - `사전 인가` | 형태=<argv 접두 형태> | 표면=<읽기|워크트리쓰기|트리밖쓰기|외부상태변경> | 도달=<dev|prod|배포트리거|기기전역> | 짝 정리=<셸 없는 argv 한 줄|기기 정리> | 사유=<…>     ← 새 형식 행. `도달=기기전역` 은 `표면=트리밖쓰기` 에만, 예약 값 `기기 정리` 는 `도달=기기전역` 행에만 두며, `도달=기기전역` 행의 `짝 정리=` 는 그 예약 값만 받는다. `짝 정리=` 는 선택이고, 예: `형태=bash /opt/x/publish.sh | 표면=외부상태변경 | 도달=dev | 짝 정리=bash /opt/x/unpublish.sh | 사유=<…>`
 - `자동 채택` | 판단 부류=<열세 값 중 하나> | 상한=없음|<정수> | 심각도 상한=<critical|major|minor|trivial> | 사유=<왜 이 부류가 미리 안전한가>
@@ -743,7 +743,8 @@ rows are inside the frozen set (the freeze list below names them), and the
 
 **Every clause row a kickoff writes carries exactly one disposition kind**:
 one or more `근거 실행=<shape>` (each shape at most once), `근거 시점=종단 뒤`,
-or `근거 처분=` with the value `사람 확인`, `런 안 사실` or `CI 결과`; a row with none of
+or `근거 처분=` with the value `사람 확인`, `런 안 사실`, `CI 결과`, `외부 조회` or
+`외부 쓰기`; a row with none of
 the three fields counts as disposed only when its `문면` contains
 `런 보고서에서 읽` or `아침 보고서에서 읽`. `clause_disposition_check` in
 `run.sh` refuses any other row — no disposition, an unknown `근거 처분` value,
@@ -758,7 +759,80 @@ audit scripts write. It is not part of `check_manifest`, so a run resumed with
 `--run-id`, and the gate's own manifest check on every act, read a row with no
 disposition as before. A `근거 처분=사람 확인` clause goes to a person through
 `shift-halt` at `종료 절 근거` without a `clause-exec`; a `근거 처분=런 안 사실`
-clause is settled from what the run itself recorded.
+clause is settled from what the run itself recorded. A `근거 처분=외부 조회`
+clause is settled from an `외부 조회` row of its own (the shift reads the
+external system with `act --kind external-read`), and a `근거 처분=외부 쓰기`
+clause from an `외부 쓰기` row read back as `재조회=일치` or an `외부 조회` row
+of its own; a manifest with a `외부 쓰기` clause and no `사전 인가` row whose
+`형태` is `쓰기 clickup-comment[ …]` or `쓰기 clickup-status[ …]` is refused at
+kickoff.
+
+**External acts and spending.** Three `act` kinds read or change state outside
+the run, or record what a paid call cost:
+
+- `act --kind external-read --clause <id> -- 조회 <adapter> <args…>` (grade
+  `읽기`) runs the gate's helper `external-state.py` with one of the read
+  adapters `clickup-task`, `clickup-comments`, `jenkins-build`, `github-issue`
+  and `http-get`, writes its output to `RUN_DIR/external/<id>#<k>.json` (the
+  directory made mode 700 on first use and checked to be a real directory on
+  every write) and to standard output, and then the `외부 조회` row; standard
+  error gets `[external-read] 행 A-<8 hex> 실패=<n>`, `<n>` the clause's
+  `외부 조회` rows whose `종료 코드` is not 0. The clause's disposition is
+  `외부 조회` or `외부 쓰기`; an `http-get` target that holds a target's
+  `배포트리거 식별자` is refused. The helper follows no redirect, so a
+  credential header never leaves the host it was meant for. A credentialed
+  `http-get` (`--cred <file> --prefix <PREFIX>`) reaches only the read-only
+  paths the helper lists for that prefix — `JENKINS` (the remote access API's
+  `api/json` of the root, a job or a build), `CLICKUP` (a task, its comments,
+  a list's tasks) and `GITHUB` (an issue, its comments, a pull request); a
+  prefix with no list, a path outside it, and a file that holds both
+  `<PREFIX>_TOKEN` and `<PREFIX>_USER`/`<PREFIX>_PASS` are refused before
+  anything is sent. A `github-issue` repository piece or a `jenkins-build` job
+  path piece that is `.` or `..` is refused. A refused argument ends with exit
+  2 and leaves no row. A read whose answer is 2xx but lacks a field the
+  adapter's output takes is a failed read: exit 1, its output's `failure` is
+  `응답 꼴`, and its row's `종료 코드` is 1.
+- `act --kind external-write --clause <id> -- 쓰기 clickup-comment <ticket> <body>`
+  or `-- 쓰기 clickup-status <ticket> <status>` (grade `외부상태변경`) writes
+  only for a clause whose disposition is `외부 쓰기` and that has no `외부 쓰기`
+  row read back as `재조회=일치`, and only when the `사전 인가` probe answers
+  `P=1` and `형태=완전` for the argv without the body. A comment's body is
+  exactly one argv element after the ticket — single-quoted, so it may hold
+  newlines — not empty and at most 64 KiB; none, two or more, an empty one
+  and a longer one end with exit 2 and leave no row. The gate replaces it in
+  the argv with `본문 sha256=<h>` before anything reads or records the argv,
+  so the ledger, an approval wait and a park record carry the digest and
+  never the body. At the write the body is kept as
+  `RUN_DIR/external/<id>#<k>.body.md`, hashed again, and posted from that
+  file only when the hash equals the argv's (exit 3 otherwise); the helper's
+  output goes to `RUN_DIR/external/<id>#<k>.write.json`; then the
+  `외부 쓰기` row, and standard error gets `[external-write] 행 A-<8 hex>`.
+- `act --kind spend -- <usd> <source>` (`<usd>` `^[0-9]+(\.[0-9]{1,6})?$`,
+  `<source>` `^[A-Za-z0-9._-]{1,64}$`) appends a `유료 호출` row whose
+  `누적 usd` is the previous row's plus this one, summed inside the ledger lock
+  with six decimals, prints the new total, and gets `[spend] 행 A-<8 hex>` on
+  standard error. The routing shift and an unattended stage may call it.
+
+The three are called with `--cutpoint 커밋`. `external-read` and
+`external-write` take `--segment -` only (any other value ends with exit 2);
+`spend` takes `-` or the calling stage's own segment and does not carry it
+into the row. None of the three takes `--reach` or `--destructive`.
+
+The first two are the routing shift's alone, refused for a stage seat and for
+a call with no shift generation, and both refuse a clause that is undeclared,
+already settled, `근거 시점=종단 뒤`, `근거 처분=CI 결과`, or holding an open
+evidence request. A `충족` row's grounds cite them as `조회 A-<8 hex>`,
+`쓰기 A-<8 hex>` and `지출 A-<8 hex>`, each read only where the word starts
+the grounds or follows a blank or punctuation mark (so `재조회 A-…` is not
+`조회 A-…`): a cited read is this clause's row with `종료 코드=0` whose output
+file still has its `출력 sha256`; a cited write is this clause's row with
+`종료 코드=0` and `재조회=일치`; a cited spending is the ledger's last
+`유료 호출` row. A clause disposed `외부 조회` or `외부 쓰기` needs such a
+citation or a person's `중단 답 줄 <n>`; grounds reading `유료 호출 행 없음`
+are refused, because no row cannot tell no spending from a spending nobody
+recorded. Grounds that pass carry `자체 근거=예`. The snapshot's top-level
+`spend` field is `{"누적 usd": "<total>", "행": "A-<8 hex>"}` of the last
+`유료 호출` row, or `null` when there is none.
 
 **Three fields go with a disposition.** `근거 대상=<alias>` (exactly one, a target
 with a `원격 슬러그`) and `근거 체크=<check name>` (one or more, one field per
@@ -1774,10 +1848,13 @@ Both carry a derived `의무 id` (`PO-<8 hex>` over the run id and the free-text
 | `적용 인계` | `세그먼트` · `대상` · `적용 주체`(`사람`) · `머지 커밋` · `적용 명령`(clipped) · `관측` — gate-written by the apply act when the actor is a person; nothing runs |
 | `들여온 정산` | `세그먼트` · `대상` · `정산 판정`(`필요` \| `측정 실패` \| `검증 불성립`) · `정산 근거`(the probe code and its mapping, or the reason the evidence or a precondition did not stand, clipped to 240) · `고정 커밋`(the imported row's `머지 커밋`, `-` when entry d stopped before reading it) · `증거 런`(the run id of the evidence ledger, the imported row's `출처`) — gate-written by `act --kind apply-settle` on entry d, in place of the park a settlement of this run's own merge writes; the segment row and the run-scope `blocked` row are not written, so the segment's last row stays `머지됨 적용=미정산` |
 | `대상 추가` | `별칭` · `원격 슬러그` · `메인 워크트리` · `공통 git 디렉터리` · `베이스 브랜치` · `층`(0\|1) · `발견 경로` · `기록 시각` |
-| `종료 절` | `id` · `상태`(충족\|불가능\|보류\|이관) · `근거`(gate-written on an `이관` row: `종단 재료 <path> · sha256 <hex> · 항목 <n>건 · 판별 <basis>`; a caller passing it there is exit 2; gate-written too on a `충족` row of a `근거 처분=CI 결과` clause that passed none: `CI 통과 <slug>#<n>@<head>[ 외 <k>건] · 체크 <m>개 · 판독 <path> · sha256 <hex>`) · `자체 근거`(`예`, gate-written on a `충족` row whose `근거` cites the run's own `실행 A-…` and passed the gate's check; a caller passing it is exit 2); a `불가능` row of a clause whose `근거 시점` is `종단 뒤` is written only when the clause's last two `이관 실패` rows carry `교대` k and k+1 with k ≥ 1 |
+| `종료 절` | `id` · `상태`(충족\|불가능\|보류\|이관) · `근거`(gate-written on an `이관` row: `종단 재료 <path> · sha256 <hex> · 항목 <n>건 · 판별 <basis>`; a caller passing it there is exit 2; gate-written too on a `충족` row of a `근거 처분=CI 결과` clause that passed none: `CI 통과 <slug>#<n>@<head>[ 외 <k>건] · 체크 <m>개 · 판독 <path> · sha256 <hex>`) · `자체 근거`(`예`, gate-written on a `충족` row whose `근거` cites the run's own `실행 A-…`, `조회 A-…`, `쓰기 A-…` or `지출 A-…` and passed the gate's check; a caller passing it is exit 2); a `불가능` row of a clause whose `근거 시점` is `종단 뒤` is written only when the clause's last two `이관 실패` rows carry `교대` k and k+1 with k ≥ 1 |
 | `종료 절 실행` | `절` · `회차` · `명령`(clipped) · `명령 sha256`(the argv words joined with NUL) · `축2`(the call's effective surface) · `결속`(`명시` \| `대조` \| `-`) · `사전 인가 행`(the probe's row ordinal \| `-`) · `커밋`(the fixed commit the execution tree was checked out at, full length) · `트리`(`세그먼트` \| `머지` \| `실행워크트리` \| `베이스`) · `트리 출처`(the named or merged segment \| `-`) · `한도 초과`(`예` \| `아니오`) · `명령 뒤 HEAD`(`-` \| the moved HEAD's sha \| `미상`; not `-` is no evidence) · `경로 이전`(the relative path a main-worktree script operand ran as inside the tree, or `./<word>` for a slash-free shell script word \| `-`) · `준비`(`없음` \| `성공` \| `실패:<rc>` \| `한도 초과` \| `복사 실패` \| `트리 변경` \| `명령 없음` \| `-`) · `복사`(files copied \| `-`) · `종료 코드`(the command's status \| `준비 실패` \| `중단` \| `기동 실패`) · `출력`(`RUN_DIR/clause-exec/<id>#<회차>.out`, mode 600 \| `-`) · `출력 sha256`(\| `-`) · `분리`(`예`, detached rows only) · `시작`(`A-<anchor of its 종료 절 분리 시작 row>`, detached rows only) · `요지`(the output's last non-empty line, masked and cut at 160 characters) — gate-written by `act --kind clause-exec` only |
 | `종료 절 분리 시작` | `절` · `회차` · `명령`(clipped) · `명령 sha256` · `축2` · `실효 표면` · `결속` · `사전 인가 행` · `커밋` · `트리` · `트리 출처` · `대상` · `절단점` · `유도 절단점` · `시한`(seconds) · `시한 끝`(ISO time) · `감독 토큰` — gate-written by `act --kind clause-exec … 분리=예` only |
 | `리뷰 게시 시도` | `세그먼트` · `PR`(number) · `렌더 sha256`(sha256 of the rendered request file) · `절`(the clause id on a `--clause` settlement, `-` on a review-only segment's own post) · `게시 자격`(`전용` when the POST ran under the dedicated write credential \| `주변` when, with none, it ran under this host's `gh` login with `GH_TOKEN`/`GITHUB_TOKEN` dropped) — gate-written by `act --kind review-post` right before its one POST |
+| `외부 조회` | `절` · `회차`(this clause's `외부 조회` rows, from 1) · `어댑터` · `대상`(the arguments, no credential value, a URL's query and fragment taken off) · `종료 코드`(`0` \| `1`, the helper's; `1` also for a 2xx answer whose output's `failure` is `응답 꼴`) · `출력`(`external/<id>#<회차>.json`, relative to the run directory, mode 600) · `출력 sha256` — gate-written by `act --kind external-read` only |
+| `외부 쓰기` | `절` · `회차` · `어댑터`(`clickup-comment` \| `clickup-status`) · `대상`(the ticket id) · `본문 sha256`(the comment body's, the body being the argv element the gate replaced with that digest \| `-`) · `사전 인가 행`(the probe's row ordinal \| `-`, an old-form row having none) · `종료 코드`(`0` \| `1`) · `응답 id`(the comment id \| `-`) · `재조회`(`일치` \| `불일치` \| `실패`) — gate-written by `act --kind external-write` only |
+| `유료 호출` | `금액 usd` · `출처`(1 to 64 bytes of `[A-Za-z0-9._-]`) · `누적 usd`(the previous row's plus this one, `%.6f`, summed inside the ledger lock) — gate-written by `act --kind spend` only; no segment field |
 | `리뷰 게시` | `세그먼트` · `PR` · `리뷰 id`(\| `-` when GitHub refused the post, or accepted it with no id the gate could read) · `방식`(`보류` \| `직접`) · `종류`(the submitted event, `제안:<event>` on a pending review, `-` when none) · `헤드 변경`(`예` \| `아니오`) · `대조`(`일치` \| `불일치` \| `판독불가` \| `게시 실패` — a 4xx only) · `응답`(`게시 실패` only: the HTTP status) · `렌더 sha256` · `절`(as on `리뷰 게시 시도`) · `게시 자격`(`전용` \| `주변`, the credential of the POST that put the review there, not of the call writing the row: a re-read call that posts nothing copies it from the segment's last `리뷰 게시 시도` row, and writes `-` when that row or its field is absent) — gate-written by `act --kind review-post`; a POST whose outcome is unknown (no status line, a 5xx) writes no row, so its `리뷰 게시 시도` row stays the last record and the next call looks for the account's review at the pinned head before it posts; nothing edits, deletes or posts the review again |
 | `리뷰 헤드 어긋남` | `세그먼트` · `PR` · `고정 헤드`(the pin the review read) · `현재 헤드`(the pull request's head when the post was asked for) · `원인`(`처음부터 낡음` \| `리뷰 중 움직임`) · `회차`(the segment's count of planning rows) · `처분`(`재리뷰` \| `park`) · `관측`(ISO time) — gate-written by `act --kind review-post` on a review-only segment's own post (no `--clause`), when a fresh POST is next and the current head is not the pinned head; such a post makes no POST and writes no `리뷰 게시 시도` row, and a row about the same `고정 헤드` already standing last for the segment is not written again |
 | `문서 해시` | `스테이지` · `sha256` · `동결값` · `관측` |

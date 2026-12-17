@@ -2133,8 +2133,17 @@ pd_case "처분 — 필드 없이 문면이 런 보고서에서 읽는 행은 �
   '- `종료 절` | id=C1 | 문면=남김 목록을 런 보고서에서 읽는다'
 pd_case "처분 — 처분 없는 행은 거부된다" "행에 처분이 없습니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
-pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다" \
+pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」·「외부 조회」·「외부 쓰기」 가운데 하나입니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=나중에'
+# `외부 조회` needs nothing else; `외부 쓰기` needs a `사전 인가` row whose shape
+# names one of the two write adapters.
+pd_case "처분 — 근거 처분=외부 조회 는 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=티켓이 닫혔다 | 근거 처분=외부 조회'
+pd_case "처분 — 쓰기 사전 인가 행 없는 근거 처분=외부 쓰기 는 거부된다" "「형태=쓰기 clickup-comment …」 나 「형태=쓰기 clickup-status …」 인 「사전 인가」 행이 없습니다" \
+  '- `종료 절` | id=C1 | 문면=티켓에 인계 코멘트가 있다 | 근거 처분=외부 쓰기'
+pd_case "처분 — 쓰기 사전 인가 행이 있는 근거 처분=외부 쓰기 는 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=티켓에 인계 코멘트가 있다 | 근거 처분=외부 쓰기' \
+  '- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=인계 코멘트 게시'
 # `CI 결과` — one target with a remote slug and the check names as GitHub prints
 # them, read from the row's own bytes.
 pd_ci='- `종료 절` | id=C1 | 문면=CI 시험이 통과한다 | 근거 처분=CI 결과'
