@@ -54732,7 +54732,7 @@ check "57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어�
 
 # ---------------------------------------------------------------------------
 # 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
-# --- section: 57r | group: base | covers: gate_main, pin, snapshot | anchors: 57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다, 57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다, 57r: 끝난 런의 exec 는 3 으로 거부된다, 57r: 끝난 런의 act 는 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다, 57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다, 57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다, 57r: 디스패치의 쓰기 동사 전수가 이 목록이다 ---
+# --- section: 57r | group: base | covers: gate_main, pin, snapshot | anchors: 57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다, 57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다, 57r: 끝난 런의 exec 는 3 으로 거부된다, 57r: 끝난 런의 act 는 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다, 57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다, 57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다, 57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다, 57r: 디스패치의 쓰기 동사 전수가 이 목록이다 ---
 #
 # 회수기가 런 디렉터리를 치운 뒤의 호출을 잰다. 「치워진 런」은 원장에 `run` 행이 있는데
 # 런 디렉터리에 `settings` 도 `plugin-pin` 도 없는 상태다. 읽기는 아무것도 열지 않고
@@ -54854,6 +54854,24 @@ p57r_gate act --manifest "$P57R_MAN" --kind segment --target infra --segment S57
 check "57r: 끝난 런의 act 는 3 으로 거부된다" "$rc" "3"
 check "57r: 거부된 쓰기는 원장을 바꾸지 않고 아무것도 열지 않는다" \
   "$(p57r_same)/$(p57r_made)" "같음/없음"
+# 닫는 동사 둘은 쓰기 동사지만 이미 닫힌 런에서는 할 일이 없다. 부르는 쪽이 3 을 「살아
+# 있는 것이 있다」로 읽으므로 0 이어야 한다.
+p57r_closed() {  # p57r_closed <이름> <게이트 인자…> — 0 으로 지나가고 아무것도 남기지 않는가
+  local n="$1"; shift
+  p57r_gate "$@"
+  check "57r: 끝난 런의 $n 은 0 으로 지나가고 아무것도 쓰지 않는다" \
+    "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+}
+p57r_closed '이어받음 end-abandoned' end-abandoned --manifest "$P57R_MAN" --cause 이어받음 --successor R57RNEXT
+p57r_closed '포기 end-abandoned' end-abandoned --manifest "$P57R_MAN" --cause 포기
+p57r_closed end-overdue end-overdue --manifest "$P57R_MAN"
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기 --successor R57RNEXT
+check "57r: 끝난 런에서도 end-abandoned 의 잘못 짝지은 인자는 어휘 오류다" \
+  "$rc/$(p57r_same)" "$GATE_EXIT_VOCAB/같음"
+( export CC_PIPELINE_SHIFT_ID='R57RA#1'
+  p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기; exit "$rc" ); rc=$?
+check "57r: 끝난 런에서도 교대가 부른 end-abandoned 는 부른 쪽을 이유로 3 으로 거부된다" \
+  "$rc/$(p57r_same)/$(grep -cF 'end-abandoned is called by the seat' "$WORK/last-output.txt" || true)" "3/같음/1"
 
 # B — 종료 행이 없는 옛 원장. 모든 세그먼트가 종단이라는 상태 판정이 끝의 증거다.
 p57r_fixture R57RB
@@ -54867,6 +54885,29 @@ check "57r: 종료 행이 없는 옛 원장의 snapshot 도 아무것도 열지 
 p57r_exec "$(p57r_h)"
 check "57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다" "$rc" "3"
 check "57r: 그 거부도 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
+# 종료 행이 없으므로 0 은 「닫혔다」는 거짓 보고가 된다.
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기
+check "57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다" "$rc/$(p57r_same)" "3/같음"
+
+# B2 — 교대가 돌던 안 끝난 런. 기록된 세그먼트가 모두 종단이라 상태 판정은 종단이지만
+# 종료 행이 없다. 첫 쓰기가 런을 다시 열고, 닫는 동사도 종료 행을 남길 수 있어야 한다.
+p57r_shift_run() {  # p57r_shift_run <run-id> — 그런 런을 만들고 디렉터리를 치운다
+  p57r_fixture "$1"
+  p57r_gate snapshot --manifest "$P57R_MAN"
+  printf -- '- `교대 기동` | 교대=1 | 기록 시각=2026-01-01T00:00:00Z | 세션 id=s57r | 레인=1 | prev=x\n' >> "$P57R_LEDGER"
+  printf -- '- `segment` | 교대=1 | id=S57RE | 상태=머지됨 | 워크트리=- | 선행=없음 | prev=x\n' >> "$P57R_LEDGER"
+  p57r_reap
+  check "57r: (선행) $1 원장의 상태 판정은 종단이고 종료 행이 없다" \
+    "$(cc_run_state "$P57R_RD" "$P57R_LEDGER")/$(grep -cF '| 결정=종료 |' "$P57R_LEDGER" || true)" "종단/0"
+}
+p57r_shift_run R57RE
+p57r_exec "$(p57r_h)"
+check "57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다" \
+  "$rc/$(p57r_made)/$(p57r_runrows)" "0/plugin-pin plugin settings /2"
+p57r_shift_run R57RF
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기
+check "57r: 그런 런의 end-abandoned 는 종료 행을 하나 쓴다" \
+  "$rc/$(grep -cF '| 결정=종료 |' "$P57R_LEDGER" || true)" "0/1"
 
 # C — 안 끝난 런. 읽기는 열지 않고, 그 읽기가 준 H 로 부른 첫 쓰기가 다시 연다.
 p57r_fixture R57RC
@@ -66470,9 +66511,10 @@ check "83p: pair-residue 동사는 원장과 런 디렉터리를 바꾸지 않�
   "$(shasum -a 256 "$l83" | cut -d' ' -f1)|$(ls -A "$XDG_STATE_HOME/cc-cmds/run/R83P" 2>/dev/null | tr '\n' ' ')" "$p83_h0|$p83_d0"
 # 읽는 동사 셋의 면제 — 정산과 전제 쓰기에서 pair-residue 가 plan 곁에 선다.
 check "83p: pair-residue 는 잃은 파견 정산에서 빠진다" \
-  "$(grep -cF '[ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || gate_settle_lost_dispatches' "$GATE")" "1"
+  "$( { grep -A1 -F '[ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] ||' "$GATE" || true; } | grep -cE '^ *\|\| gate_settle_lost_dispatches$')" "1"
+# 면제 갈래 둘 — 하나는 동사만, 하나는 치워진 런의 읽기 표지와 동사를 `:` 로 이어 본다.
 check "83p: pair-residue 는 plan·digest-path·reconverge-spent 와 같은 두 면제 갈래에 있다" \
-  "$(grep -cE '^ *plan\|digest-path\|pair-residue\|reconverge-spent\)' "$GATE")" "2"
+  "$(grep -cE '^ *(plan\|digest-path\|pair-residue\|reconverge-spent|1:\*\|\*:plan\|\*:digest-path\|\*:pair-residue\|\*:reconverge-spent)\)' "$GATE")" "2"
 [ -z "$p83_made" ] || { rm -f "$WT/scripts/publish.sh"; rmdir "$WT/scripts" 2>/dev/null || true; }
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CC_GATE_PREV_AR83P"
 

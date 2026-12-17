@@ -26120,6 +26120,17 @@ gate_run_end_evidence() {
   # The ending row answers first. A ledger from before that row existed has
   # none, so the state the status line reads is asked, and only its `종단` is an
   # end: `버려짐` is a run that went quiet, which a write may still take up.
+  #
+  # A RUN A SHIFT RAN IS ENDED BY ITS ENDING ROW ALONE. Between two slices,
+  # while it settles after the last merge, or with every segment parked, all its
+  # recorded segments are over and the run is not; what keeps the state reading
+  # from `종단` there is the mark `ends-on-done` in the run directory, and that
+  # went with the directory. So a ledger holding a `교대 기동` row takes no end
+  # from the state. The row is also written by a shift nobody's seat launched,
+  # which leaves no mark, and by shifts older than the ending row: those are not
+  # told apart here and count as not ended too. Opening such a run again costs
+  # one more `run` row, while refusing it leaves a run that can be neither
+  # continued nor closed.
   local row v k out=""
   row=$(gate_rows '자율 승인' | { grep -F '| 결정=종료 |' || true; } | tail -n 1)
   if [ -n "$row" ]; then
@@ -26130,6 +26141,8 @@ gate_run_end_evidence() {
     printf '%s' "결정=종료${out:+ · $out}"
     return 0
   fi
+  gate_rows_into row '교대 기동'
+  [ -z "$row" ] || return 1
   [ "$(cc_run_state "$1" "$LEDGER" 2>/dev/null || true)" = '종단' ] || return 1
   printf '%s' 'run state=종단 (the ledger holds no ending row)'
 }
@@ -26763,6 +26776,22 @@ gate_main() {
         if gate_verb_is_read "$verb"; then
           run_reaped_read=1
         elif run_end=$(gate_run_end_evidence "$hop_rd"); then
+          # THE TWO CLOSING VERBS FIND THE RUN ALREADY CLOSED. Their callers read
+          # 3 as "something in that run is still alive" and 0 as "it has its
+          # end", so an ending row answers 0 and nothing is written. An end
+          # that was only read from the state has no row, and 0 there would
+          # report a close the ledger does not hold: it is refused like any
+          # other write. `end-abandoned` still checks its caller and its words.
+          case "$verb" in
+            end-overdue|end-abandoned)
+              if gate_has_row '자율 승인' '| 결정=종료 |'; then
+                [ "$verb" = end-overdue ] \
+                  || gate_end_abandoned_args_ok "$end_cause" "$end_successor" || exit $?
+                printf 'gate: %s writes nothing — run %s already ended (%s).\n' \
+                  "$verb" "$RUN_ID" "$run_end" >&2
+                exit 0
+              fi ;;
+          esac
           printf 'gate: %s is refused — run %s ended and its run directory was removed, so nothing can be written to it (%s). Reading verbs such as snapshot still work; new work needs a new run.\n' \
             "$verb" "$RUN_ID" "$run_end" >&2
           exit "$GATE_EXIT_RULE"
@@ -51666,6 +51695,26 @@ gate_verb_end_abandoned() {
   # still working in that run, so it has not been abandoned — whoever is
   # closing it has to stop that first, or wait for it.
   local cause="$1" succ="${2:-}" why live
+  gate_end_abandoned_args_ok "$cause" "$succ" || return $?
+  live=$(cc_live_stages "$RUN_DIR" 2>/dev/null || printf 0)
+  live=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER:-}" 2>/dev/null || printf 0) ))
+  if cc_shift_is_live "$RUN_DIR" || cc_relay_is_live "$RUN_DIR" || [ "$live" -gt 0 ] 2>/dev/null; then
+    warn "this run still has a live shift, relay or stage — it has not been abandoned, so nothing is written"
+    return "$GATE_EXIT_RULE"
+  fi
+  case "$cause" in
+    이어받음) why="다른 런이 이 런을 이어받았다${succ:+ — 후계 런 $succ}" ;;
+    포기)     why="사람이 이 런을 포기했다" ;;
+  esac
+  gate_end_run_synced "$cause" "$why" 해당없음 "$cause"
+}
+
+gate_end_abandoned_args_ok() {
+  # gate_end_abandoned_args_ok <cause> <후계 런 id> — 0 when the caller may call
+  # `end-abandoned` and its two arguments are usable; otherwise the reason on
+  # standard error and the exit code the verb gives for it. Reads no run
+  # directory, so it also answers for a run whose directory was taken away.
+  local cause="$1" succ="${2:-}"
   if cc_caller_is_stage || [ -n "${CC_PIPELINE_SHIFT_ID:-}" ]; then
     warn "end-abandoned is called by the seat in the person's turn or by a kickoff taking over this run — not by a stage or a shift"
     return "$GATE_EXIT_RULE"
@@ -51688,17 +51737,7 @@ gate_verb_end_abandoned() {
       warn "--successor names this run itself: $succ"
       return "$GATE_EXIT_VOCAB"; }
   fi
-  live=$(cc_live_stages "$RUN_DIR" 2>/dev/null || printf 0)
-  live=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER:-}" 2>/dev/null || printf 0) ))
-  if cc_shift_is_live "$RUN_DIR" || cc_relay_is_live "$RUN_DIR" || [ "$live" -gt 0 ] 2>/dev/null; then
-    warn "this run still has a live shift, relay or stage — it has not been abandoned, so nothing is written"
-    return "$GATE_EXIT_RULE"
-  fi
-  case "$cause" in
-    이어받음) why="다른 런이 이 런을 이어받았다${succ:+ — 후계 런 $succ}" ;;
-    포기)     why="사람이 이 런을 포기했다" ;;
-  esac
-  gate_end_run_synced "$cause" "$why" 해당없음 "$cause"
+  return 0
 }
 
 gate_verb_drain_release() {
