@@ -18800,7 +18800,7 @@ visual_approval_provenance() {
       fi
       verdict=$(visual_publish_screen_last_verdicts | awk -v s="$id" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
       if [ -n "$verdict" ] && [ "$verdict" != '승인' ]; then
-        printf '승인 무효 — 사람이 이 런에서 화면 %s 에 남긴 마지막 판정이 「%s」 이다' "$id" "$verdict"
+        printf '승인 무효 — 사람이 이 런에서 남긴 마지막 판정이 「%s」 이다 (화면 %s)' "$verdict" "$id"
         return 1
       fi
     done
