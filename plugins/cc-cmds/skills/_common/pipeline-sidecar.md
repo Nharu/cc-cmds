@@ -696,8 +696,8 @@ values, the `진입 sha256` of the entry script the check ran, the `대상` alia
 whose base the check was taken on, the `기준 커밋` and the count of deferred
 paths. The manifest check refuses such a manifest without it and a row that
 does not match the frozen command or probe. The per-target form holds one
-row for every target whose cutpoint is `배포` and no second row of any alias,
-each held to its own alias's command and probe. The one-line form holds one row, so it
+row for every deploy target, counted as the two checks above count them, and
+no second row of any alias, each held to its own alias's command and probe. The one-line form holds one row, so it
 can carry one deploying target only: the kickoff's last check before freezing
 (`apply_check_entry_check`) asks, in both forms, for a row of every target
 whose cutpoint is `배포` and names the target that lacks one, while the manifest

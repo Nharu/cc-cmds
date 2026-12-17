@@ -15345,6 +15345,19 @@ apply_target_stopped() {
   bash "$d/run-stops.sh" --predicate target-stop "$LEDGER" "$1" 2>/dev/null
 }
 
+# apply_seg_below_deploy <seg> <alias> — status 0 when the segment's cutpoint
+# is known and is not exactly 배포, so the segment owes no pipeline apply,
+# whatever its target's command reads. The cutpoint is the slice
+# declaration's, else the target row's — the order the gate reads it in — and
+# the gate's apply debt reads only exactly 배포 as owing one. A value outside
+# the vocabulary, or none, decides nothing: status 1.
+apply_seg_below_deploy() {
+  local scut="" sci
+  scut=$(apply_field "$1" '절단점' "$2" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
+  [ -n "$scut" ] || [ -z "$2" ] || target_field_into scut "$2" '절단점'
+  [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null && [ "$scut" != 배포 ]
+}
+
 apply_stage() {
   local seg="$1" cmd actor radius wt root pre post rc acct al
   al=$(seg_alias "$seg" 2>/dev/null) || al=""
@@ -15352,11 +15365,13 @@ apply_stage() {
   cmd=$(apply_unquote "$cmd")
   if [ -z "$cmd" ] || [ "$cmd" = "(없음)" ]; then
     # No apply declared — unless the manifest holds a command per target and
-    # this segment's target cannot be named or is one that deploys. Its command
+    # this segment's target cannot be named or is one that deploys, and the
+    # segment's own cutpoint does not already rule the apply out. Its command
     # then exists and was not read, and ending here would call the merge the
     # segment's end.
     [ -n "$MANIFEST" ] && [ "$(apply_manifest_form)" != "한줄" ] || return 0
     if [ -n "$al" ] && ! apply_is_deploy_alias "$al"; then return 0; fi
+    ! apply_seg_below_deploy "$seg" "$al" || return 0
     park "$seg" act 막힘 "게이트 park" "대상(${al:-미상})의 적용 명령을 매니페스트에서 읽을 수 없다 — apply 를 실행하지 않는다"
     return 2
   fi
@@ -15382,17 +15397,9 @@ apply_stage() {
   fi
 
   # A SEGMENT WHOSE CUTPOINT IS NOT 배포 HAS NO PIPELINE APPLY, whatever its
-  # target's command reads. The cutpoint is the slice declaration's, else the
-  # target row's — the order the gate reads it in — and it owes an apply only
-  # when it is exactly 배포, as the gate's apply debt reads it. A value outside
-  # the vocabulary, or none, decides nothing here. It stands after the handover
-  # above, which the gate reports for any cutpoint.
-  local scut sci
-  scut=$(apply_field "$seg" '절단점' "$al" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
-  [ -n "$scut" ] || [ -z "$al" ] || target_field_into scut "$al" '절단점'
-  if [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null; then
-    [ "$scut" = 배포 ] || return 0
-  fi
+  # target's command reads (`apply_seg_below_deploy`). It stands after the
+  # handover above, which the gate reports for any cutpoint.
+  ! apply_seg_below_deploy "$seg" "$al" || return 0
 
   if ! authorized 배포; then
     park "$seg" act 막힘 "인가 한도" "권한 절단점이 배포를 인가하지 않음 — 명령은 보고서로 인계" "$cmd"
