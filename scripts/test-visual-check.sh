@@ -59,7 +59,16 @@
 #              call `support.js` keeps its approval over a runtime change and
 #              one that calls it loses it; a line of the older definition is
 #              valid again for a candidate runtime from `(없음)`, the current
-#              runtime or a 64-hex line of `support.history`, and void without
+#              runtime or a 64-hex line of `support.history`, and void without.
+#              These read the older document-level `**구현 승인**` line
+#   per-screen approval  on a document of four screens: bundle --screen; the
+#              `**화면 승인**` and `**화면 반영**` lines in each form; one
+#              screen's change leaves the others' verdicts; the older form is
+#              every screen's approval and void beside the new one;
+#              screen-states, next-batch, drift --screens; approval-migrate
+#              carries a valid or waiting older approval, deletes any other and
+#              writes nothing on a mismatch; since-approval, system-users,
+#              reuse, runtime-users and runtime-repin read the per-screen lines
 #   runtime-users  only other documents that call the runtime, with their
 #              approval verdict and the runs without `done` whose grant
 #              `owner-doc=` equals the key; a key holding `,` or ` — ` and a
@@ -514,7 +523,7 @@ got=$(approval)
 case "$got" in "1 승인 없음 — 상태가 발행됨이 아니다"*) pass "approval: 상태가 발행됨 아님" ;; *) fail "approval 상태 = ${got}" ;; esac
 write_sidecar 발행됨 -
 got=$(approval)
-[ "$got" = "1 승인 없음 — 구현 승인 줄 없음" ] && pass "approval: 승인 줄 없음" || fail "approval 승인 줄 없음 = ${got}"
+[ "$got" = "1 승인 없음 — 화면 home 의 화면 승인 줄 없음" ] && pass "approval: 승인 줄 없음" || fail "approval 승인 줄 없음 = ${got}"
 
 bash "$CHECK" bundle "$DOC" --lines > "$T/bundle.txt"
 {
@@ -686,7 +695,7 @@ printf '# 인가\n<!-- cc-pipeline-grant v1; writer=autopilot; reader=orchestrat
 got=$(ru "$DOC")
 [ "$got" = "0 런타임 사용 문서 2
 docs/b.md — 승인 없음 — 설계 문서가 없다 — 기대는 런 없음
-docs/c.md — 승인 없음 — 구현 승인 줄 없음 — 기대는 런 R0, R2" ] && pass "runtime-users: 부르는 문서만 키 순으로, 승인 판정 첫 줄과 done 없는 런 (owner-doc 바이트 일치만)" || fail "runtime-users = ${got}"
+docs/c.md — 승인 없음 — 화면 home 의 화면 승인 줄 없음 — 기대는 런 R0, R2" ] && pass "runtime-users: 부르는 문서만 키 순으로, 승인 판정 첫 줄과 done 없는 런 (owner-doc 바이트 일치만)" || fail "runtime-users = ${got}"
 ru_sidecar 'docs-x,y' 'docs/x,y.md' '<!doctype html><script src="./support.js"></script>'
 got=$(ru "$DOC")
 case "$got" in "1 런타임 사용 문서 판독 불가 — "*) pass "runtime-users: 쉼표를 담는 문서 키는 목록을 모르는 것으로 종료 1" ;; *) fail "runtime-users 모호한 키 = ${got}" ;; esac
@@ -1628,13 +1637,19 @@ else
       cp "$T/ex.sidecar" "$G/docs/visual/${gslug}.md"
       rc=0; bash "$CHECK" approval "$G/$key" > "$T/ex.ap" 2>&1 || rc=$?
       case "$(head -n 1 "$T/ex.ap")" in
-        "승인 무효 — 입력 묶음이 달라졌다"*) pass "사이드카 예시의 구현 승인 줄은 형식 검사를 지나 묶음 대조까지 간다" ;;
+        "승인 무효 — 입력 묶음이 달라졌다 (화면 "*) pass "사이드카 예시의 화면 승인 줄은 형식 검사를 지나 화면 입력 대조까지 간다" ;;
         *) fail "사이드카 예시의 approval = $(head -n 1 "$T/ex.ap")" ;;
       esac
-      GB=$(bash "$CHECK" bundle "$G/$key")
-      sed -E "s/ — 입력 묶음 [0-9a-f]{64} — / — 입력 묶음 ${GB} — /" "$T/ex.sidecar" > "$G/docs/visual/${gslug}.md"
+      for id in $(sed -nE 's/^### 화면 ([^[:space:]]+)[[:space:]]*$/\1/p' "$T/ex.sidecar"); do
+        GB=$(bash "$CHECK" bundle "$G/$key" --screen "$id")
+        awk -v h="### 화면 $id" -v v=" — 화면 입력 ${GB} — " '
+          /^### / { on = ($0 == h) }
+          on { sub(/ — 화면 입력 [0-9a-f]+ — /, v) }
+          { print }
+        ' "$G/docs/visual/${gslug}.md" > "$T/ex.fit" && cp "$T/ex.fit" "$G/docs/visual/${gslug}.md"
+      done
       rc=0; got=$(bash "$CHECK" approval "$G/$key" 2>&1) || rc=$?
-      [ "$rc:$got" = "0:승인 유효 ${GB:0:12}" ] && pass "사이드카 예시는 묶음을 맞추면 승인 유효로 읽힌다" || fail "맞춘 사이드카 예시의 approval = ${rc} ${got}"
+      case "$rc:$got" in "0:승인 유효 "*) pass "사이드카 예시는 화면 입력을 맞추면 승인 유효로 읽힌다" ;; *) fail "맞춘 사이드카 예시의 approval = ${rc} ${got}" ;; esac
       if grep -qE '^### 자산 [a-z0-9-]+$' "$T/ex.sidecar"; then
         pass "사이드카 예시에 자산 블록이 있다"
       else
@@ -1813,6 +1828,355 @@ if [ "$rcb" = 1 ] && [ "$rcc" = 1 ] && grep -q '^token-block ' "$SC/base.scan" &
 else
   fail "scan-new 같은 조건: base=$rcb cand=$rcc new=$rc $(cat "$SC/new.out") | $(cat "$SC/base.scan" "$SC/new.out.err" 2>/dev/null)"
 fi
+
+# --- per-screen approval --------------------------------------------------------
+# A document of four screens whose sidecar is built from parts: the lines above
+# the first block, each screen's own lines under its fields, and the blocks
+# after the screens. The slicing section names pay and home, so cart and list
+# come after them.
+PR="$T/psrepo"
+PV="$PR/docs/visual"
+PD="$PR/docs/multi.md"
+PS="$PV/docs-multi.md"
+PP="$T/psparts"
+mkdir -p "$PV" "$PR/docs/visual-system" "$PP"
+(cd "$PR" && git init -q)
+cat > "$PD" <<'EOF'
+# 설계
+
+## 합의된 아키텍처
+
+### 흐름
+
+첫 문장. 둘째 문장. 셋째 문장.
+
+## 구현 슬라이싱
+
+```
+### 슬라이스 Z — 울타리 안
+**화면**: cart
+```
+
+### 슬라이스 A — 바탕
+**화면**: 없음
+
+### 슬라이스 B — 결제
+**화면**: pay, home
+
+### 슬라이스 C — 나머지
+**화면**: ghost, home
+EOF
+ps_reset() {
+  local id
+  rm -f "$PP"/*
+  for id in cart home list pay; do printf '<!doctype html><p>%s</p>\n' "$id" > "$PV/docs-multi.$id.html"; done
+  printf '%s\n' '/* runtime */' > "$PV/support.js"
+  printf '%s\n' ':root { --c: #000; }' > "$PR/docs/visual-system/tokens.css"
+}
+ps_write() { # [state] [owner]
+  local id
+  {
+    echo "# 시각 디자인 연결 — docs/multi.md"
+    echo "<!-- cc-visual v1; writer=visual; reader=implement; owner-doc=${2:-docs/multi.md}; origin-worktree=$PR; NOT a design doc; mechanism-local, never staged by a skill -->"
+    echo "**상태**: ${1:-발행됨}"
+    [ ! -f "$PP/doc" ] || cat "$PP/doc"
+    for id in pay home cart list; do
+      echo
+      echo "### 화면 $id"
+      echo "**대상 경로**: docs/visual/docs-multi.$id.html"
+      echo "**동기 시각**: 2026-10-12T09:10:00Z"
+      [ ! -f "$PP/$id" ] || cat "$PP/$id"
+    done
+    [ ! -f "$PP/after" ] || { echo; cat "$PP/after"; }
+  } > "$PS"
+}
+ps_in() { bash "$CHECK" bundle "$PD" --screen "$1"; }
+ps_line() { # <id> [tail file]
+  printf '**화면 승인**: 2026-10-12T09:00:00Z — 화면 입력 %s — 금지 목록 %s — 기계 검사 수용 token-space%s\n' "$(ps_in "$1")" "$BANSHA" "${2:+ — 사람 답 $2}"
+}
+ps_want() { # <id>... — the verdict's 12 hex measured by hand
+  local id
+  for id in "$@"; do printf '%s %s\n' "$id" "$(ps_in "$id")"; done | shasum -a 256 | cut -c1-12
+}
+ps_run() { local rc=0 out; out=$(bash "$CHECK" "$@" 2>&1) || rc=$?; printf '%s %s' "$rc" "$out"; }
+ps_is() { # <label> <want> <got>
+  [ "$3" = "$2" ] && pass "$1" || fail "$1 = $3 (기대 $2)"
+}
+psha() { shasum -a 256 "$1" | awk '{print $1}'; }
+
+# bundle --screen
+ps_reset; ps_write
+ps_is "bundle --screen --lines: 그 화면·runtime·tokens 세 줄" "0 home $(psha "$PV/docs-multi.home.html")
+runtime (부르지 않음)
+tokens $(psha "$PR/docs/visual-system/tokens.css")" "$(ps_run bundle "$PD" --screen home --lines)"
+ps_is "bundle --screen 은 세 줄의 sha256" "$(bash "$CHECK" bundle "$PD" --screen home --lines | shasum -a 256 | awk '{print $1}')" "$(ps_in home)"
+PWHOLE=$(bash "$CHECK" bundle "$PD" --lines)
+printf '%s\n' '<script src="./Support.JS"></script>' > "$PV/docs-multi.cart.html"
+ps_is "bundle --screen: 부르는 화면은 support.js sha256" "runtime $(psha "$PV/support.js")" "$(bash "$CHECK" bundle "$PD" --screen cart --lines | sed -n 2p)"
+ps_is "bundle --screen: 다른 화면이 불러도 부르지 않는 화면은 그대로" "runtime (부르지 않음)" "$(bash "$CHECK" bundle "$PD" --screen home --lines | sed -n 2p)"
+rm -f "$PV/support.js" "$PR/docs/visual-system/tokens.css"
+ps_is "bundle --screen: 없는 런타임과 토큰은 (없음)" "runtime (없음)
+tokens (없음)" "$(bash "$CHECK" bundle "$PD" --screen cart --lines | sed 1d)"
+ps_is "bundle --screen: 사이드카에 없는 화면은 종료 1" "1 입력 묶음 없음 — 사이드카에 없는 화면 (ghost)" "$(ps_run bundle "$PD" --screen ghost)"
+ps_reset
+ps_is "bundle: --screen 이 없으면 문서 전체의 묶음" "$PWHOLE" "$(bash "$CHECK" bundle "$PD" --lines)"
+ps_is "bundle 전체는 화면 넷과 runtime·tokens 줄" 6 "$(printf '%s\n' "$PWHOLE" | grep -c .)"
+
+# approval: per-screen lines
+ps_line home > "$PP/home"; ps_line pay > "$PP/pay"; ps_write
+ps_is "화면 승인: 물은 화면이 모두 승인이면 유효 (12 hex 는 <id> <화면 입력> 줄의 sha256)" "0 승인 유효 $(ps_want home pay)" "$(ps_run approval "$PD" --screens pay,home)"
+ps_is "화면 승인: --screens 는 공백과 겹침을 받는다" "0 승인 유효 $(ps_want home pay)" "$(ps_run approval "$PD" --screens 'pay, home,pay')"
+ps_is "화면 승인: 전체로 물으면 줄 없는 첫 화면이 걸린다" "1 승인 없음 — 화면 cart 의 화면 승인 줄 없음" "$(ps_run approval "$PD")"
+ps_is "화면 승인: 사이드카에 없는 화면은 무효" "1 승인 무효 — 사이드카에 없는 화면 (ghost)" "$(ps_run approval "$PD" --screens home,ghost)"
+for bad in '' 'home,' 'Home' 'home;pay'; do
+  rc=0; bash "$CHECK" approval "$PD" --screens "$bad" > /dev/null 2>&1 || rc=$?
+  ps_is "화면 승인: --screens 「${bad}」 는 종료 2" 2 "$rc"
+done
+ps_line cart 'S2P#3.md' > "$PP/cart"; ps_line home 'S2P#9.md' > "$PP/home"; ps_line list 'S2P#3.md' > "$PP/list"; ps_write
+ps_is "화면 승인: 서로 다른 출처 꼬리를 화면 순서로 한 줄씩" "0 승인 유효 $(ps_want cart home list pay)
+출처 사람 답 S2P#3.md
+출처 사람 답 S2P#9.md" "$(ps_run approval "$PD")"
+{ ps_line home; ps_line home; } > "$PP/home"; ps_write
+ps_is "화면 승인: 두 줄은 무효" "1 승인 무효 — 화면 home 의 화면 승인 줄이 2개다" "$(ps_run approval "$PD")"
+ps_is "화면 승인: 다른 화면의 잘못된 줄은 묻지 않은 판정에 들지 않는다" "0 승인 유효 $(ps_want pay)" "$(ps_run approval "$PD" --screens pay)"
+for bad in "s/ — 기계 검사 수용 .*//" "s/화면 입력/입력 묶음/" "s/\$/ — 사람 답 halt\/a.md/"; do
+  ps_line home | sed "$bad" > "$PP/home"; ps_write
+  ps_is "화면 승인: 형식이 틀린 줄(${bad})은 무효" "1 승인 무효 — 화면 home 의 화면 승인 줄의 형식이 틀렸다" "$(ps_run approval "$PD" --screens home)"
+done
+rm -f "$PP/home"
+{ echo "### 자산 home-1"; echo "**화면**: home"; ps_line home; } > "$PP/after"; ps_write
+ps_is "화면 승인: 자산 블록의 줄은 화면 것으로 읽지 않는다" "1 승인 없음 — 화면 home 의 화면 승인 줄 없음" "$(ps_run approval "$PD" --screens home)"
+rm -f "$PP/after"; ps_line home > "$PP/home"; ps_write '검토 통과'
+ps_is "화면 승인: 상태가 발행됨이 아니면 승인 없음" "1 승인 없음 — 상태가 발행됨이 아니다 (검토 통과)" "$(ps_run approval "$PD" --screens home)"
+ps_write; rm -f "$PV/docs-multi.list.html"
+ps_is "화면 승인: 묻지 않은 화면의 파일이 없어도 무효" "1 승인 무효 — 화면 파일 없음 (list)" "$(ps_run approval "$PD" --screens home)"
+
+# independence of the screens
+ps_all() { local id; for id in cart home list pay; do ps_line "$id" > "$PP/$id"; done; ps_write; }
+ps_reset; ps_write; ps_all
+HOLD=$(ps_in home)
+printf '<!doctype html><p>home!</p>\n' > "$PV/docs-multi.home.html"
+ps_is "독립성: 바뀐 화면만 무효" "1 승인 무효 — 입력 묶음이 달라졌다 (화면 home, 줄 ${HOLD:0:12}, 지금 $(ps_in home | cut -c1-12))" "$(ps_run approval "$PD")"
+ps_is "독립성: 한 화면의 변경이 다른 화면의 승인을 지우지 않는다" "0 승인 유효 $(ps_want cart list pay)" "$(ps_run approval "$PD" --screens cart,list,pay)"
+printf '<script src="./support.js"></script>\n' > "$PV/docs-multi.home.html"
+ps_is "독립성: 한 화면이 런타임을 부르기 시작해도 다른 화면은 유효" "0 승인 유효 $(ps_want cart list pay)" "$(ps_run approval "$PD" --screens cart,list,pay)"
+ps_all; printf '%s\n' '/* v2 */' > "$PV/support.js"
+ps_is "독립성: 런타임 교체는 부르는 화면만 무효로 한다" "cart 승인
+home 승인 무효
+list 승인
+pay 승인" "$(bash "$CHECK" screen-states "$PD")"
+ps_all; printf '%s\n' ':root { --c: #111; }' > "$PR/docs/visual-system/tokens.css"
+ps_is "독립성: tokens.css 변경은 모든 화면을 무효로 한다" "cart 승인 무효
+home 승인 무효
+list 승인 무효
+pay 승인 무효" "$(bash "$CHECK" screen-states "$PD")"
+
+# the `**화면 반영**` line
+ps_reset; ps_write
+PVALID="0 승인 유효 $(ps_want home)"
+PBAD="1 승인 무효 — 화면 home 의 화면 반영 줄 형식 오류"
+ps_refl() { # <label> <want> <lines under the approval line>
+  { ps_line home; printf '%s\n' "$3"; } > "$PP/home"; ps_write
+  ps_is "화면 반영: $1" "$2" "$(ps_run approval "$PD" --screens home)"
+}
+for tail in '' ' — 사람 답 S2P#3.md'; do
+  ps_refl "불요${tail}" "$PVALID" "**화면 반영**: 불요${tail}"
+  ps_refl "완료${tail}" "$PVALID" "**화면 반영**: 완료 — 문서 sha256 ${SHA64}${tail}"
+  ps_refl "대기${tail}" "1 승인 보류 — 설계 문서 반영 대기 (화면 home)" "**화면 반영**: 대기 — 어긋남 2건${tail}"
+  ps_refl "실패${tail}" "1 승인 보류 — 설계 문서 반영 실패 — 충돌 (화면 home)" "**화면 반영**: 실패 — 충돌${tail}"
+done
+ps_refl "두 줄은 형식 오류" "$PBAD" "**화면 반영**: 불요
+**화면 반영**: 불요"
+ps_refl "승인 줄 바로 아래가 아니면 형식 오류" "$PBAD" "
+**화면 반영**: 불요"
+ps_refl "모르는 값은 형식 오류" "$PBAD" "**화면 반영**: 보류"
+ps_refl "꼬리의 꼴이 틀리면 형식 오류" "$PBAD" "**화면 반영**: 불요 — 사람 답 halt/a.md"
+ps_refl "어긋남 예외 줄은 판정에 쓰지 않는다" "$PVALID" "**화면 반영**: 불요
+**어긋남 예외**: 엉망"
+
+# the older document-level form
+ps_old() { # [tail] — the older approval line for the files as they are
+  printf '**구현 승인**: 2026-10-12T09:00:00Z — 입력 묶음 %s — 금지 목록 %s — 기계 검사 수용 token-space%s\n' "$(bash "$CHECK" bundle "$PD")" "$BANSHA" "${1:-}"
+}
+ps_reset; ps_write; ps_old ' — 사람 답 S2P#3.md' > "$PP/doc"; ps_write
+got=$(ps_run approval "$PD")
+ps_is "옛 꼴: 모든 화면의 승인으로 읽는다" "0 승인 유효 $(bash "$CHECK" bundle "$PD" | cut -c1-12)
+출처 사람 답 S2P#3.md" "$got"
+ps_is "옛 꼴: --screens 로 물어도 출력이 같다" "$got" "$(ps_run approval "$PD" --screens home)"
+ps_is "옛 꼴: 모든 화면이 승인 상태" "cart 승인
+home 승인
+list 승인
+pay 승인" "$(bash "$CHECK" screen-states "$PD")"
+ps_line home > "$PP/home"; ps_write
+ps_is "두 꼴이 함께 있으면 무효" "1 승인 무효 — 옛 구현 승인 줄과 화면 승인 줄이 함께 있다" "$(ps_run approval "$PD" --screens home)"
+
+# screen-states and next-batch
+ps_reset; ps_write
+ps_is "next-batch: 슬라이싱 순서 뒤에 나머지를 C 순서로, 최대 셋 (울타리 안은 읽지 않는다)" "0 pay
+home
+cart" "$(ps_run next-batch "$PD")"
+ps_is "next-batch: 제외한 화면을 빼고 모르는 id 는 무시한다" "0 home
+cart
+list" "$(ps_run next-batch "$PD" --exclude pay,ghost)"
+ps_is "next-batch: 빈 제외 목록은 제외 없음" "$(ps_run next-batch "$PD")" "$(ps_run next-batch "$PD" --exclude '')"
+ps_line home > "$PP/home"
+{ ps_line cart; echo "**화면 반영**: 대기 — 어긋남 1건"; } > "$PP/cart"
+{ ps_line list; echo "**화면 반영**: 실패 — 충돌"; } > "$PP/list"
+ps_write
+ps_is "screen-states: 승인·승인 없음·반영 대기·반영 실패" "0 cart 반영 대기
+home 승인
+list 반영 실패
+pay 승인 없음" "$(ps_run screen-states "$PD")"
+ps_is "next-batch: 승인·반영 대기·반영 실패 화면은 고르지 않는다" "0 pay" "$(ps_run next-batch "$PD")"
+printf '<!doctype html><p>home!</p>\n' > "$PV/docs-multi.home.html"
+ps_is "next-batch: 무효가 된 화면은 다시 고른다" "0 pay
+home" "$(ps_run next-batch "$PD")"
+ps_is "next-batch: 고를 것이 없으면 빈 출력과 종료 0" "0 " "$(ps_run next-batch "$PD" --exclude pay,home)"
+for sub in screen-states next-batch; do
+  ps_write 발행됨 docs/other.md
+  rc=0; out=$(bash "$CHECK" "$sub" "$PD" 2>/dev/null) || rc=$?
+  ps_is "${sub}: owner-doc 이 다르면 표준 출력 없이 종료 1" "1:" "$rc:$out"
+  mv "$PS" "$T/ps.keep"
+  rc=0; out=$(bash "$CHECK" "$sub" "$PD" 2>/dev/null) || rc=$?
+  ps_is "${sub}: 사이드카가 없으면 표준 출력 없이 종료 1" "1:" "$rc:$out"
+done
+
+# drift --screens
+PL1='- home · 흐름 · 「첫 문장.」 → 「새 첫 문장.」'
+PL2='- pay · 흐름 · 「없는 문면」 → (삭제)'
+PL3='- home · 흐름 · 「(없음)」 → 「더한 문장」'
+PL4='- cart · 흐름 · 「둘째 문장.」 → (삭제)'
+ps_reset
+printf '%s\n' "### 설계 문서 어긋남" "$PL1" "$PL2" "$PL3" "$PL4" > "$PP/after"; ps_write
+ps_is "drift --screens: 고른 화면의 줄만 블록 순서로" "0 $PL1
+$PL3
+$PL4" "$(ps_run drift "$PD" --screens cart,home)"
+ps_is "drift --screens: 줄이 없는 화면은 빈 출력과 종료 0" "0 " "$(ps_run drift "$PD" --screens list)"
+ps_is "drift --screens: 고른 화면의 찾지 못한 줄만 내고 종료 2" "2 $PL2" "$(ps_run drift "$PD" --screens home,pay)"
+ps_is "drift: 인자가 없으면 블록 전체를 본다" "2 $PL2" "$(ps_run drift "$PD")"
+ps_is "drift --screens: 사이드카에 없는 화면은 종료 1" "1 어긋남 줄 없음 — 사이드카에 없는 화면 (ghost)" "$(ps_run drift "$PD" --screens ghost)"
+rm -f "$PP/after"; ps_write
+case "$(ps_run drift "$PD" --screens home)" in "1 어긋남 블록 없음 — "*) pass "drift --screens: 블록이 없으면 종료 1" ;; *) fail "drift --screens 블록 없음 = $(ps_run drift "$PD" --screens home)" ;; esac
+
+# approval-migrate
+ps_block() { printf '%s\n' "### 설계 문서 어긋남" "$PL1" "$PL4" "$PL3" > "$PP/after"; }
+ps_field() { # <id> — the migrated lines of one screen block
+  awk -v h="### 화면 $1" '/^### / { on = ($0 == h); next } on && /^\*\*(화면 승인|화면 반영|어긋남 예외)\*\*:/' "$PS"
+}
+ps_left() { find "$PV" -name '.docs-multi.*' | grep -c . || true; }
+ps_migrate() { # <lines under the older approval line> [tail]
+  ps_reset; ps_block; ps_write
+  { ps_old "${2:-}"; [ -z "$1" ] || printf '%s\n' "$1"; } > "$PP/doc"; ps_write
+  cp "$PS" "$T/ps.before"
+}
+ps_migrate '' ' — 사람 답 S2P#3.md'
+ps_is "approval-migrate: 유효한 옛 승인을 화면마다 옮긴다" "0 옮김 4화면" "$(ps_run approval-migrate "$PD")"
+ps_is "approval-migrate: 시각·금지 목록·수용·꼬리를 잇고 반영 줄이 없으면 적지 않는다" "$(ps_line home 'S2P#3.md')" "$(ps_field home)"
+ps_is "approval-migrate: 마지막 필드 바로 아래에 적는다" "**동기 시각**: 2026-10-12T09:10:00Z" "$(awk '/^### 화면 list$/ { on = 1 } on && /^\*\*화면 승인\*\*:/ { print p; exit } { p = $0 }' "$PS")"
+ps_is "approval-migrate: 옮긴 뒤 승인 유효" "0 승인 유효 $(ps_want cart home list pay)
+출처 사람 답 S2P#3.md" "$(ps_run approval "$PD")"
+ps_is "approval-migrate: 옮긴 줄과 옛 줄 말고는 바이트가 같다" "$(grep -v '^\*\*구현 승인\*\*:' "$T/ps.before")" "$(grep -v '^\*\*화면 승인\*\*:' "$PS")"
+cp "$PS" "$T/ps.before"
+ps_is "approval-migrate: 두 번째 호출은 옮길 것 없음" "0 옮길 것 없음" "$(ps_run approval-migrate "$PD")"
+cmp -s "$PS" "$T/ps.before" && pass "approval-migrate: 옮길 것이 없으면 바이트 그대로" || fail "approval-migrate 가 옮길 것 없는 사이드카를 바꿨다"
+ps_migrate "**문서 반영**: 대기 — 어긋남 3건 — 사람 답 S2P#3.md
+**어긋남 예외**: 줄 2, 줄 3" ' — 사람 답 S2P#3.md'
+ps_is "approval-migrate: 반영 대기인 옛 승인도 옮긴다" "0 옮김 4화면" "$(ps_run approval-migrate "$PD")"
+ps_is "approval-migrate: 대기는 그 화면의 줄 수, 예외는 그 화면 안의 순번" "$(ps_line home 'S2P#3.md')
+**화면 반영**: 대기 — 어긋남 2건 — 사람 답 S2P#3.md
+**어긋남 예외**: 줄 2" "$(ps_field home)"
+ps_is "approval-migrate: 블록의 둘째 줄은 cart 의 첫 줄" "**어긋남 예외**: 줄 1" "$(ps_field cart | sed -n 3p)"
+ps_is "approval-migrate: 어긋남이 없는 화면은 불요이고 예외를 적지 않는다" "$(ps_line pay 'S2P#3.md')
+**화면 반영**: 불요 — 사람 답 S2P#3.md" "$(ps_field pay)"
+ps_is "approval-migrate: 옮긴 뒤 화면마다 반영 대기와 승인이 갈린다" "cart 반영 대기
+home 반영 대기
+list 승인
+pay 승인" "$(bash "$CHECK" screen-states "$PD")"
+ps_is "approval-migrate: 문서 수준의 옛 세 줄은 남지 않는다" "" "$(sed '/^### /,$d' "$PS" | grep -E '^\*\*(구현 승인|문서 반영|어긋남 예외)\*\*:' || true)"
+ps_migrate "**문서 반영**: 대기 — 어긋남 3건
+**어긋남 예외**: 줄 1"
+ps_run approval-migrate "$PD" > /dev/null
+ps_is "approval-migrate: 예외에 걸린 줄이 없는 화면은 없음" "**어긋남 예외**: 없음" "$(ps_field cart | sed -n 3p)"
+for v in "완료 — 문서 sha256 ${SHA64}" "실패 — 충돌 — 사람 답 S2P#3.md" "불요"; do
+  ps_migrate "**문서 반영**: $v"
+  ps_run approval-migrate "$PD" > /dev/null
+  ps_is "approval-migrate: 반영 값 「${v}」 는 그대로 잇는다" "**화면 반영**: $v" "$(ps_field list | sed -n 2p)"
+done
+ps_migrate "**문서 반영**: 대기 — 어긋남 3건
+**어긋남 예외**: 없음"
+printf '<!doctype html><p>home!</p>\n' > "$PV/docs-multi.home.html"
+ps_is "approval-migrate: 무효한 옛 승인은 지운다" "0 지움 — 무효한 옛 승인" "$(ps_run approval-migrate "$PD")"
+ps_is "approval-migrate: 지울 때 화면 블록과 어긋남 블록은 그대로" "$(grep -vE '^\*\*(구현 승인|문서 반영|어긋남 예외)\*\*:' "$T/ps.before")" "$(cat "$PS")"
+ps_reset; ps_write; ps_old > "$PP/doc"
+{ ps_line home; echo "**화면 반영**: 불요"; echo "**어긋남 예외**: 없음"; } > "$PP/home"; ps_write
+ps_is "approval-migrate: 두 꼴이 함께면 옛 줄만 지운다" "0 지움 — 무효한 옛 승인" "$(ps_run approval-migrate "$PD")"
+ps_is "approval-migrate: 화면 블록의 세 줄은 남는다" "$(cat "$PP/home")" "$(ps_field home)"
+ps_mig2() { # <label> — exit 2, nothing written
+  cp "$PS" "$T/ps.before"
+  local rc=0 out
+  out=$(bash "$CHECK" approval-migrate "$PD" 2>/dev/null) || rc=$?
+  [ "$rc:$out" = "2:" ] && cmp -s "$PS" "$T/ps.before" && pass "approval-migrate: $1 은 종료 2 이고 바이트 그대로" || fail "approval-migrate $1 = ${rc} ${out}"
+}
+ps_migrate "**문서 반영**: 대기 — 어긋남 2건"; ps_mig2 "건수 불일치"
+for bad in '줄 4' '줄 0' '1, 2' '줄 1,줄 2'; do
+  ps_migrate "**문서 반영**: 대기 — 어긋남 3건
+**어긋남 예외**: $bad"; ps_mig2 "맞지 않는 예외 「${bad}」"
+done
+ps_migrate ''; ps_write 발행됨 docs/other.md; ps_mig2 "owner-doc 불일치"
+ps_is "approval-migrate: 임시 파일이 남지 않는다" 0 "$(ps_left)"
+rm -f "$PS"
+rc=0; bash "$CHECK" approval-migrate "$PD" > /dev/null 2>&1 || rc=$?
+ps_is "approval-migrate: 사이드카가 없으면 종료 2" 2 "$rc"
+
+# the subcommands that only ask whether there is an approval line
+write_tr noappr
+awk -v l="**화면 승인**: x" '{ print } /^\*\*sha256\*\*:/ && !d { print l; d = 1 }' "$RSC" > "$T/rsc.ps" && cp "$T/rsc.ps" "$RSC"
+printf '%s\n' "$TRBASE" | awk '{ print } $0 == "첫 줄" { print "" }' > "$RDOC"
+RR_PIN=$(bash "$CHECK" pin "$RDOC")
+tr_doc '설명 글 — 승인 화면대로 카드 목록을 보인다.'
+awk -v d="$RR_PIN" 'index($0, "**설계 문서 구속 다이제스트**:") == 1 { $0 = "**설계 문서 구속 다이제스트**: " d } { print }' "$RSC" > "$T/rsc.ps" && cp "$T/rsc.ps" "$RSC"
+sa_case "화면 승인 줄만 있어도 승인으로 본다" "승인 뒤 문서 바뀜 — 승인 화면 문면만 옮김 1줄"
+tr_case "화면 승인 줄만 있어도 옮겨 적기를 잰다" 0 "다시 고정 구속 다이제스트"
+write_system
+write_user docs-a docs/a.md 발행됨 "$(bash "$CHECK" system "$RDOC")"
+printf '\n### 화면 home\n**화면 승인**: x\n' >> "$RR/docs/visual/docs-a.md"
+ps_is "system-users: 화면 승인 줄만 있어도 구현 승인 있음" "0 docs/a.md — 상태 발행됨 — 구현 승인 있음" "$(users)"
+rm -f "$RR/docs/visual/docs-a.md"
+
+# runtime-users and runtime-repin over a document approved in part
+ps_reset
+printf '<script src="./support.js"></script>\n' > "$PV/docs-multi.home.html"
+printf '<script src="./support.js"></script>\n' > "$PV/docs-multi.cart.html"
+ps_write; ps_line home > "$PP/home"; ps_line pay > "$PP/pay"; ps_write
+printf '# 나\n' > "$PR/docs/me.md"
+{
+  echo "# 시각 디자인 연결 — docs/me.md"
+  echo "<!-- cc-visual v1; writer=visual; reader=implement; owner-doc=docs/me.md; origin-worktree=$PR; NOT a design doc; mechanism-local, never staged by a skill -->"
+  echo "**상태**: 발행됨"
+  echo
+  echo "### 화면 one"
+  echo
+  echo "### 설계 문서 어긋남"
+  echo "없음"
+} > "$PV/docs-me.md"
+printf '<p>one</p>\n' > "$PV/docs-me.one.html"
+got=$(ru "$PR/docs/me.md")
+ps_is "runtime-users: 일부만 승인된 문서는 부르는 승인 화면의 판정을 싣는다" "0 런타임 사용 문서 1
+docs/multi.md — 승인 유효 $(ps_want home) — 기대는 런 없음" "$got"
+printf 'x\n' > "$T/ps.scan"
+{
+  echo "**관측 상세**: $(bash "$CHECK" runtime-repin "$PR/docs/me.md" --scan "$T/ps.scan" | paste -sd '/' -)"
+  echo "설계 문서 어긋남=$(bash "$CHECK" drift "$PR/docs/me.md" | sed 's/^어긋남 //')"
+  echo "**선택지**:"
+} > "$T/ps.rec"
+ps_is "runtime-repin: 일부만 승인된 문서도 무효 대상이다" "1 다시 묻기 — 런타임 무효 대상 docs/multi.md" "$(rp "$PR/docs/me.md" --scan "$T/ps.scan" --record "$T/ps.rec")"
+{ ps_line home; echo "**화면 반영**: 대기 — 어긋남 1건"; } > "$PP/home"; ps_write
+ps_is "runtime-users: 반영 대기 화면도 싣는다" "0 런타임 사용 문서 1
+docs/multi.md — 승인 보류 — 설계 문서 반영 대기 (화면 home) — 기대는 런 없음" "$(ru "$PR/docs/me.md")"
+rm -f "$PP/home"; ps_write
+ps_is "runtime-users: 부르는 승인 화면이 없으면 문서 전체를 묻는다" "0 런타임 사용 문서 1
+docs/multi.md — 승인 없음 — 화면 cart 의 화면 승인 줄 없음 — 기대는 런 없음" "$(ru "$PR/docs/me.md")"
+ps_is "runtime-repin: 부르는 화면이 승인되지 않은 문서는 무효 대상이 아니다" "0 재고정 가능 — 런타임만 다르다" "$(rp "$PR/docs/me.md" --scan "$T/ps.scan" --record "$T/ps.rec")"
 
 echo
 echo "passed=${passed} failures=${failures}"
