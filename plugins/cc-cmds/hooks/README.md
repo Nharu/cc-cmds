@@ -19,11 +19,12 @@ back to it, `session-title.sh` names a session after the slash command it is
 running, `session-permission-notify.sh` leaves a remote attention event when a
 permission dialog opens, `stage-rules-edit.sh` shows the stage rules status after an
 edit of the user-scope `CLAUDE.md`, `stage-values-sessionstart.sh` hands an
-unattended stage its pipeline values at session start, and
+unattended stage its pipeline values at session start,
 `session-status-snapshot.sh` leaves each session's state and recent output in
-the attention spool; the last six have their contracts in later sections
-of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
-module, listed under `"modules"`; its section is the last one. None of the eight
+the attention spool, and `bg-reclaim-hook.sh` puts a CPU-time limit on the
+background processes a session's Bash tool started; the last seven have their
+contracts in later sections of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
+module, listed under `"modules"`; its section is the last one. None of the nine
 raises a session banner, and the
 rules below are written for the two seats alone. The question form under
 `question-form/` is a sub-mod: `autopilot-status.tsx` is the one entry listed
@@ -300,18 +301,20 @@ nothing unless Apple events to iTerm2 are already allowed, so it cannot bring
 up a permission prompt. A hook whose session switch is off starts none, because
 the emitter checks the switch before it builds the value.
 
-**Thirty-one `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
+**Thirty-three `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
 return hook's three** (`UserPromptSubmit`, `PostToolUse` with the matcher
 `AskUserQuestion`, and `Stop`), **the session title hook's
 `UserPromptSubmit` entry, the permission prompt seat's nine, the session
 status snapshot hook's seven, the session adopt hook's two (`UserPromptSubmit`
 and `Stop`), and one each for the stage read batch hook, the witness-write
 `PreToolUse` hook, the remote reply `PreToolUse` and `PostToolUse` hooks, the
-stage values hook, the test-gate full-run hook and the host queue hook**. Of
+stage values hook, the test-gate full-run hook and the host queue hook, and the
+background task reclaim hook's two (`UserPromptSubmit` and `PostToolBatch`)**. Of
 the three `Bash` entries under `PreToolUse`, the active-notify one has no
 timeout and the test-gate full-run and host queue ones have 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
-so "every entry" would be wrong. All of these events block, and the default is long, so an emitter that
+and the reclaim hook's `Stop` entry runs with `"asyncRewake": true` and
+`"timeout": 86400`, so "every entry" would be wrong. All of these events block, and the default is long, so an emitter that
 stalls for any reason would stall the session with it. Nothing in the design
 depends on the number: the measured worst case for a hook body is 84 ms
 synchronous and 23 ms detached, and a stubbed notifier measured 62.6 ms — five
@@ -1235,6 +1238,98 @@ Turn economy).` Nothing reaches stderr.
 **Every path exits 0.** It runs under `set -uo pipefail`, never `-e`: an exit
 2 from `PostToolBatch` stops the agent loop. It writes no ledger row, calls no
 notifier and makes no gate call.
+
+## The background task reclaim hook
+
+`bg-reclaim-hook.sh` puts a CPU-time limit on the background processes an
+interactive session's Bash tool started, warns the session when one passes it
+and terminates the process when the warning goes unanswered. The watcher, the
+control command and the functions they share are under `bg-reclaim/`
+(`watch.sh`, `ctl.sh`, `lib.sh`).
+
+**Registrations.** Three entries, each the last of its array and without a
+matcher: `UserPromptSubmit` runs `bg-reclaim-hook.sh prompt` and `PostToolBatch`
+runs `bg-reclaim-hook.sh batch`, both with `"timeout": 5`; `Stop` runs
+`bg-reclaim-hook.sh stop-wait` with `"asyncRewake": true` and
+`"timeout": 86400`.
+
+**Every subcommand first** reads and drops its input, and steps aside — exit 0,
+nothing printed — when `CC_PIPELINE_RUN_ID` is not empty: an unattended stage
+is bounded by its own budget. Then it finds the claude it runs under
+(`CC_BG_RECLAIM_CLAUDE_PID` when set, else `$PPID` and up to seven ancestors
+whose executable name is `claude`; none found ends it), records that claude
+with its start time in `claudes/<pid>`, and starts the watcher when no live one
+holds `watch.lock/`.
+
+**State directory.** `${CC_BG_RECLAIM_DIR:-${TMPDIR:-/tmp}/cc-cmds-bg-reclaim}`,
+made with umask 077. Every record is written through a dot file and `mv -f`:
+`claudes/<pid>`, `turn/<claude>` (the epoch of its last prompt),
+`procs/<pid>` (one tracked process: pid, start time, claude, limit in seconds,
+group, deadline, job shell pid, command head), `limits/<pid>` (a raised
+limit), `events/<claude>/pending/` and `delivered/`, `waiter/<claude>` and
+`watch.lock/` (`pid` and `owner`, each a pid and its start time).
+
+**What is tracked.** A direct child of a registered claude whose executable is
+`zsh`, `bash` or `sh` and whose command line holds `/shell-snapshots/snapshot-`
+after ` -c ` — the shape of a Bash tool shell — and every process whose parent
+is tracked, except one whose executable is `claude` and the watcher's own
+children. A process stays tracked while its pid and start time hold, also
+after its parent has gone and it was reparented. A process the watcher never
+saw while its parent was tracked is not tracked.
+
+**The limit.** Each job shell takes its limit from a `CC_BG_CPU_LIMIT=<n>`
+marker in its command line — `<n>` minutes, or `<n>m` / `<n>h` — and its
+descendants inherit it. No marker, `0` or a malformed value gives the default,
+`CC_BG_RECLAIM_DEFAULT_CPU_SEC` seconds (3600); more than 24 hours gives 24
+hours. The limit is CPU time, not wall time, so a `sleep` or a server waiting
+on a socket never reaches it.
+
+**One watcher cycle**, every `CC_BG_RECLAIM_POLL_SEC` seconds (15), reads `ps -A`
+three times (pid, parent, group, CPU and elapsed time and command line; the
+executable name; the start time, all under `LC_ALL=C`), drops a claude that is
+gone or whose start time changed together with its turn, waiter and events, and
+compares each tracked process's CPU time with its limit:
+
+- over it for the first time: a warning event and a deadline of now plus
+  `CC_BG_RECLAIM_GRACE_SEC` seconds (600);
+- past the deadline and still over: it checks the start time again and sends
+  `TERM`, and `KILL` 5 seconds later when the process is still there; then a
+  reclaim event;
+- under a raised limit: the warning and the deadline are cleared.
+
+`TERM` and `KILL` go to the job shell's process group only when the job shell
+leads it, the process is still in it, and it is neither the watcher's group nor
+the claude's; otherwise to the process alone. The watcher exits when no
+registered claude is alive and nothing is tracked, after it has released the
+lock and found no claude registered meanwhile.
+
+**Delivery.** Events are claimed by moving them from `pending/` to
+`delivered/`, so each reaches the session once:
+
+- `prompt` writes `turn/<claude>` and prints the session's tracked processes
+  (at most 20 lines, highest CPU first: pid, CPU, limit, elapsed time, state,
+  command head) with its pending warning and reclaim events as
+  `UserPromptSubmit` `additionalContext`;
+- `batch` prints the pending warnings as `PostToolBatch` `additionalContext`;
+- `stop-wait` returns at once when the session tracks nothing. Otherwise it
+  writes a token to `waiter/<claude>` and polls: a pending warning goes to
+  stderr with exit 2, which wakes the idle session; it exits 0 when a newer
+  `stop-wait` replaced its token, when a prompt came after it started, when the
+  claude is gone or tracks nothing, or after 86,000 seconds.
+
+The context is cut to 9,500 characters. Every path of `prompt` and `batch`
+exits 0, as does every path of `stop-wait` but the warning.
+
+**Raising a limit.** `bash bg-reclaim/ctl.sh extend <pid> <minutes>` writes
+`limits/<pid>` for a tracked live process (at most 1440 minutes); the watcher
+applies it on its next cycle and forgets it when the process is gone. A pid
+that is not tracked, or minutes that are not a positive integer, exit 1 with a
+reason on stderr. `bash bg-reclaim/ctl.sh list [<claude pid>]` prints the
+tracked processes. Every warning names both commands, and `kill <pid>`.
+
+**Not covered.** A process that left the tracked tree before the watcher saw
+it, a process another session or a terminal started, and a storm of short
+processes each below the limit.
 
 ## The run-status pane module
 
