@@ -85607,8 +85607,8 @@ wait_until s125_gone "$s125_j1" || bad "125: 한도를 넘긴 작업이 회수�
 s125_state=alive; s125_gone "$s125_j1" && s125_state=gone
 s125_ctx=$(s125_hook prompt | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
 s125_term=no; s125_grp=no
-printf '%s\n' "$s125_ctx" | grep -q -F "Terminated pid" && s125_term=yes
-printf '%s\n' "$s125_ctx" | grep -q -F "to process group $s125_j1." && s125_grp=yes
+case "$s125_ctx" in *"Terminated pid"*) s125_term=yes ;; esac
+case "$s125_ctx" in *"to process group $s125_j1."*) s125_grp=yes ;; esac
 check "125: 한도를 넘긴 작업은 유예 뒤 회수된다" "$s125_state|$s125_term|$s125_grp" "gone|yes|yes"
 
 # CPU 를 쓰지 않는 작업과 표지로 한도를 올린 작업은 같은 시간 동안 경고도 회수도 받지 않는다.
@@ -85627,8 +85627,8 @@ for s125_f in "$S125/state/events/$s125_claude/pending/"*-warn-*; do
 done
 s125_out=$(s125_hook batch)
 s125_bw=no
-printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null \
-  | grep -q -F "CPU limit reached: pid $s125_p4 " && s125_bw=yes
+s125_ctx=$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+case "$s125_ctx" in *"CPU limit reached: pid $s125_p4 "*) s125_bw=yes ;; esac
 check "125: 도구 묶음 훅은 경고를 넣는다" \
   "$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)|$s125_bw" "PostToolBatch|yes"
 s125_ctl extend "$s125_p4" 1 >/dev/null 2>&1; s125_xrc=$?
