@@ -5,6 +5,17 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.88.0] - 2026-12-18
+
+대화형 세션이 Bash 도구로 띄운 백그라운드 작업에 CPU 시간 한도를 걸고, 한도를 넘긴 작업은 세션에 경고한 뒤 유예가 지나면 회수합니다.
+
+### Added
+
+- `bg-reclaim-hook.sh` 훅: `UserPromptSubmit` 에서 세션이 띄운 백그라운드 프로세스 목록과 쌓인 경고·회수 알림을 컨텍스트로 넣고, `PostToolBatch` 에서 경고를 넣으며, `Stop`(`asyncRewake`) 에서 쉬는 세션을 경고로 깨웁니다. 무인 스테이지에서는 비킵니다.
+- 감시자 `bg-reclaim/watch.sh`: Bash 도구 셸과 그 자손을 추적해 CPU 시간이 한도(기본 60분, 명령의 `CC_BG_CPU_LIMIT=<n>[m|h]` 표지로 바꿈)를 넘으면 경고하고, 유예(기본 10분) 뒤에도 그대로면 `TERM` 뒤 `KILL` 로 끝냅니다. 작업 셸이 프로세스 그룹을 이끌 때만 그룹 전체에 신호를 보냅니다.
+- 제어 명령 `bg-reclaim/ctl.sh`: `list` 로 추적 중인 프로세스를 보고, `extend <pid> <분>` 으로 새 총 한도를 정합니다. 이미 쓴 CPU 이하의 값은 거부되고, 바꾼 한도도 이미 넘었으면 새 경고와 새 유예가 다시 시작됩니다.
+- 상태 디렉터리는 이 사용자 소유의 0700 디렉터리(심볼릭 링크가 아님)일 때만 쓰고, 하위 에이전트의 `PostToolBatch` 는 경고를 가져가지 않습니다.
+
 ## [3.87.7] - 2026-12-18
 
 게이트가 느릴 때 단독 설계 리드가 한 응답에 싣는 게이트 호출을 두 개로 제한해, 차례로 도는 게이트 호출이 5분 프롬프트 캐시 수명을 넘겨 다음 요청이 문맥 전체를 다시 쓰는 일을 줄입니다. 측정 스크립트는 이 효과를 해석할 게이트 지연과 원인별 캐시 재기록 필드를 함께 냅니다.
