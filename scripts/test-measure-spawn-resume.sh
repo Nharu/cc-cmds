@@ -61,6 +61,11 @@ mkdir -p "$R/scripts" "$FIX/runs" "$R/plugins/cc-cmds/orchestrator"
 cp "$script_dir/test-measure-spawn-count.sh" "$SUITE"
 cp "$repo_root/tests/fixtures/measure-spawn-count/baseline.tsv" "$FIX/baseline.tsv"
 cp -R "$repo_root/tests/fixtures/measure-spawn-count/bounds" "$FIX/bounds"
+# The checks below name counts and bounds of these three units as numbers. The
+# committed bounds move with the work they bound, so the scratch copy gets its own.
+printf '54\n' > "$FIX/bounds/U1"
+printf '130\n' > "$FIX/bounds/U16"
+printf '45\n' > "$FIX/bounds/U18"
 cp -R "$repo_root/tests/fixtures/measure-spawn-count/runs/spec" "$FIX/runs/spec"
 printf 'echo target\n' > "$TARGET"
 
