@@ -69,14 +69,18 @@ case "${1:-}" in
     cpu=$(bgr_cpu_sec "$pid")
     case "$cpu" in ''|*[!0-9]*) cpu=0 ;; esac
     if [ $((min * 60)) -le "$cpu" ]; then
-      echo "ctl.sh: pid $pid has already used $(bgr_fmt_dur "$cpu") of CPU; <minutes> is the new total limit, not an addition, so give more than $((cpu / 60))" >&2
+      if [ "$cpu" -ge $((1440 * 60)) ]; then
+        echo "ctl.sh: pid $pid has already used $(bgr_fmt_dur "$cpu") of CPU, at or over the largest limit (1440 minutes); it cannot be kept running" >&2
+      else
+        echo "ctl.sh: pid $pid has already used $(bgr_fmt_dur "$cpu") of CPU; <total minutes> is the new total limit, not an addition, so give more than $((cpu / 60))" >&2
+      fi
       exit 1
     fi
     bgr_write "$BGR_DIR/limits/$pid" "${pid}	$((min * 60))	${st}" || {
       echo "ctl.sh: cannot write the limit for pid $pid under $BGR_DIR" >&2
       exit 1
     }
-    echo "pid $pid: CPU limit raised to a total of $min min; it has used $(bgr_fmt_dur "$cpu") (the watcher applies it within ${BGR_POLL_SEC} s)"
+    echo "pid $pid: CPU limit set to a total of $min min; it has used $(bgr_fmt_dur "$cpu") (the watcher applies it within ${BGR_POLL_SEC} s; if the process has used it all by then, it is warned again and gets a new grace period)"
     exit 0
     ;;
   *) usage ;;

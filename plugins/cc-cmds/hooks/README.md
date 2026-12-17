@@ -1274,8 +1274,9 @@ group, deadline, job shell pid, command head), `limits/<pid>` (a raised
 limit), `events/<claude>/pending/` and `delivered/`, `waiter/<claude>` and
 `watch.lock/` (`pid` and `owner`, each a pid and its start time). The lock
 is live while the process its `pid` file names is; before that file exists,
-while the hook its `owner` file names is; with neither file, for a minute
-after it was made. Any other lock is dead and the next hook replaces it.
+while the hook its `owner` file names is; with neither file, until `find -mmin +1`
+reads it as older than a minute (one to two minutes after it was made, by the
+platform's rounding). Any other lock is dead and the next hook replaces it.
 
 **What is tracked.** A direct child of a registered claude whose executable is
 `zsh`, `bash` or `sh` and whose command line holds `/shell-snapshots/snapshot-`
@@ -1303,7 +1304,9 @@ compares each tracked process's CPU time with its limit:
 - past the deadline and still over: it checks the start time again and sends
   `TERM`, and `KILL` 5 seconds later when the process is still there; then a
   reclaim event;
-- under a raised limit: the warning and the deadline are cleared.
+- under a raised limit: the warning and the deadline are cleared;
+- over a limit changed since the last cycle (a raise the process used up
+  before the watcher read it): a new warning and a new deadline.
 
 `TERM` and `KILL` go to the job shell's process group only when the job shell
 leads it, the process is still in it, and it is neither the watcher's group nor

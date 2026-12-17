@@ -85528,7 +85528,7 @@ unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap
 
 # ---------------------------------------------------------------------------
 # 125. 백그라운드 작업 회수 훅은 CPU 한도를 넘긴 작업을 경고한 뒤 유예가 지나면 끝낸다
-# --- section: 125 | group: static | covers: bg-reclaim-hook | anchors: 125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다, 125: 쉬는 세션의 Stop 대기는 경고로 깨운다, 125: 한도를 넘긴 작업은 유예 뒤 회수된다, 125: CPU 를 쓰지 않는 작업은 회수되지 않는다, 125: 도구 묶음 훅은 경고를 넣는다, 125: 한도를 올린 작업은 유예가 지나도 남는다, 125: 추적하지 않는 pid 의 한도 올리기는 거부된다, 125: 무인 스테이지에서는 훅이 비킨다, 125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다, 125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다, 125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다, 125: 막 만든 빈 감시 잠금은 존중된다, 125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다, 125: 세션이 끝나면 감시자도 끝난다 ---
+# --- section: 125 | group: static | covers: bg-reclaim-hook | anchors: 125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다, 125: 쉬는 세션의 Stop 대기는 경고로 깨운다, 125: 한도를 넘긴 작업은 유예 뒤 회수된다, 125: CPU 를 쓰지 않는 작업은 회수되지 않는다, 125: 도구 묶음 훅은 경고를 넣는다, 125: 한도를 올린 작업은 유예가 지나도 남는다, 125: 추적하지 않는 pid 의 한도 올리기는 거부된다, 125: 무인 스테이지에서는 훅이 비킨다, 125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다, 125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다, 125: 바뀐 한도도 이미 넘었으면 새 경고와 새 마감을 준다, 125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다, 125: 막 만든 빈 감시 잠금은 존중된다, 125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다, 125: 세션이 끝나면 감시자도 끝난다 ---
 #
 # 백그라운드 작업 회수 훅을 가짜 claude 앞에서 돌린다. 가짜 claude 는 `set -m` 으로
 # Bash 도구 셸 모양의 작업 셸(`bash -c "source …/shell-snapshots/snapshot-… && eval '…'"`)
@@ -85646,6 +85646,18 @@ chmod +x "$S125/fakebin/ps"
 s125_lmsg=no; grep -q -F 'already used 1:02:03' "$S125/x.err" && s125_lmsg=yes
 s125_lf=absent; [ -e "$S125/state/limits/$s125_p4" ] && s125_lf=present
 check "125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다" "$s125_lrc|$s125_lmsg|$s125_lf" "1|yes|absent"
+# 바뀐 한도를 감시자가 읽을 때 이미 넘었으면, 옛 마감이 아니라 새 경고와 새 마감을 준다.
+s125_dl0=$(cut -f6 "$S125/state/procs/$s125_p4" 2>/dev/null)
+printf '%s\t%s\t%s\n' "$s125_p4" 2 "$(cut -f2 "$S125/state/procs/$s125_p4" 2>/dev/null)" \
+  > "$S125/state/limits/$s125_p4"
+s125_rewarned() {
+  s125_warn_pending && [ "$(cut -f4 "$S125/state/procs/$s125_p4" 2>/dev/null)" = 2 ]
+}
+s125_rw=none; wait_until s125_rewarned && s125_rw=warned
+s125_dl1=$(cut -f6 "$S125/state/procs/$s125_p4" 2>/dev/null)
+s125_newdl=same; [ -n "$s125_dl0" ] && [ "$s125_dl0" != - ] && [ "$s125_dl1" != - ] \
+  && [ "$s125_dl1" -gt "$s125_dl0" ] && s125_newdl=later
+check "125: 바뀐 한도도 이미 넘었으면 새 경고와 새 마감을 준다" "$s125_rw|$s125_newdl" "warned|later"
 s125_ctl extend "$s125_p4" 1 >/dev/null 2>&1; s125_xrc=$?
 wait_until s125_cleared "$s125_p4" || bad "125: 올린 한도가 마감을 지우지 않았다"
 s125_dl=set; s125_cleared "$s125_p4" && s125_dl=cleared
@@ -85687,7 +85699,8 @@ check "125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다" "$s125
 mkdir -m 700 "$S125/st5"; mkdir "$S125/st5/watch.lock"
 s125_hook_at "$S125/st5"
 s125_r5=kept; [ -e "$S125/st5/watch.lock/pid" ] && s125_r5=replaced
-check "125: 막 만든 빈 감시 잠금은 존중된다" "$s125_r5" "kept"
+s125_reg5=no; [ -e "$S125/st5/claudes/$s125_sc" ] && s125_reg5=yes
+check "125: 막 만든 빈 감시 잠금은 존중된다" "$s125_reg5|$s125_r5" "yes|kept"
 # 남에게 열린 디렉터리와 심볼릭 링크는 쓰지 않는다.
 mkdir -m 755 "$S125/st6"
 s125_hook_at "$S125/st6"
@@ -85725,8 +85738,9 @@ rm -rf "$S125"
 unset S125 S125_HOOK S125_CTL s125_claude s125_j1 s125_j2 s125_j3 s125_out s125_ctx s125_sw s125_swwarn
 unset s125_state s125_term s125_grp s125_quiet s125_a2 s125_a3 s125_p4 s125_bw s125_xrc s125_dl s125_a4
 unset s125_nrc s125_urc s125_ud s125_j s125_w s125_wend s125_f s125_arc s125_left s125_lrc s125_lmsg s125_lf
-unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d
-unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked
+unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d s125_reg5
+unset s125_dl0 s125_dl1 s125_rw s125_newdl
+unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked s125_rewarned
 unset -f s125_warn_pending s125_cleared s125_line
 
 # --- epilogue-begin ---

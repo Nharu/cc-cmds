@@ -21,7 +21,8 @@
 #   4. compare each tracked process's CPU time with its limit: over it, the
 #      first time, write a warning event and set a deadline (now + grace); past
 #      the deadline and still over the limit, reclaim it; under a raised limit,
-#      clear the warning and the deadline;
+#      clear the warning and the deadline; over a limit changed since the last
+#      cycle, warn again with a new deadline;
 #   5. reclaim: check the start time again, then TERM — the job shell's process
 #      group when the process is in the group its job shell leads, else the
 #      process alone — and KILL the same scope after 5 seconds if it is still
@@ -90,16 +91,7 @@ cycle() {
   #   R <pid> <st> <claude> <cpu> <lim> <grp> <pgid> <root> <cmd> reclaim now
   #   L <pid>                           a raised limit whose process is gone
   awk -F'\t' -v me="$ME" -v now="$now" -v grace="$BGR_GRACE_SEC" \
-      -v defl="$BGR_DEFAULT_CPU_SEC" -v maxl="$BGR_MAX_CPU_SEC" '
-    function secs(v,   d, n, a, s) {
-      d = 0
-      if (index(v, "-") > 0) { d = substr(v, 1, index(v, "-") - 1); v = substr(v, index(v, "-") + 1) }
-      n = split(v, a, ":"); s = 0
-      if (n == 3) s = a[1] * 3600 + a[2] * 60 + a[3]
-      else if (n == 2) s = a[1] * 60 + a[2]
-      else s = a[1]
-      return int(d * 86400 + s)
-    }
+      -v defl="$BGR_DEFAULT_CPU_SEC" -v maxl="$BGR_MAX_CPU_SEC" "$BGR_AWK_SECS"'
     function base(c) { sub(/.*\//, "", c); sub(/^-/, "", c); return c }
     function clean(s) { gsub(/[\t\r\n]/, " ", s); return s }
     # The limit a job shell command line asks for with CC_BG_CPU_LIMIT=<n>[m|h];
@@ -205,8 +197,11 @@ cycle() {
         nt++
         lim = (p in ov) ? ov[p] : tli[p]
         dl = tdl[p]; c = cpu[p]
+        # A limit changed since the last cycle (a raise the process has
+        # already used up by the time it is read) starts over: a new warning
+        # and a new deadline, never the old deadline without a warning.
         if (c < lim) { dl = "-" }
-        else if (dl == "-") {
+        else if (dl == "-" || lim + 0 != tli[p] + 0) {
           dl = now + grace
           print "W\t" p "\t" tcl[p] "\t" c "\t" lim "\t" dl "\t" tro[p] "\t" tcm[p]
         } else if (now >= dl) {
