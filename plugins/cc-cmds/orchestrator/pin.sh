@@ -97,17 +97,25 @@ pin_gen_file() {
   printf '%s' "$1/plugin-generation"
 }
 
-pin__kv_get() {
-  # pin__kv_get <file> <key> — the value of that `키<TAB>값` line, or empty.
-  # Shell builtins only: the long-running loops call this on every cycle.
+pin__kv_get_into() {
+  # pin__kv_get_into <file> <key> — PIN_KV gets the value of that `키<TAB>값`
+  # line, or empty. Shell builtins only and no output: the long-running loops
+  # call it on every cycle, and a command substitution there is a process.
   local f="$1" k="$2" line
+  PIN_KV=""
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
-      "${k}	"*) printf '%s' "${line#*	}"; return 0 ;;
+      "${k}	"*) PIN_KV="${line#*	}"; return 0 ;;
     esac
   done < "$f"
   return 0
+}
+
+pin__kv_get() {
+  # pin__kv_get <file> <key> — the value of that `키<TAB>값` line, or empty.
+  pin__kv_get_into "$1" "$2"
+  printf '%s' "$PIN_KV"
 }
 
 pin__kv_write() {
@@ -148,15 +156,21 @@ pin_gen_read() {
   pin__kv_get "$(pin_gen_file "$1")" "$2"
 }
 
-pin_generation() {
-  # pin_generation <run-dir> — the current generation number: the record's
-  # `generation`, or 1 when there is no record or it does not hold a number.
-  local g
-  g=$(pin_gen_read "$1" 'generation')
-  case "$g" in
-    ''|*[!0-9]*|0*) printf '1' ;;
-    *) printf '%s' "$g" ;;
+pin__generation_set() {
+  # pin__generation_set <run-dir> — PIN_GEN gets the current generation number:
+  # the record's `generation`, or 1 when there is no record or it does not hold
+  # a number. Builtins only, for the loops' cycle.
+  pin__kv_get_into "$1/plugin-generation" 'generation'
+  case "$PIN_KV" in
+    ''|*[!0-9]*|0*) PIN_GEN=1 ;;
+    *) PIN_GEN="$PIN_KV" ;;
   esac
+}
+
+pin_generation() {
+  # pin_generation <run-dir> — the current generation number, on stdout.
+  pin__generation_set "$1"
+  printf '%s' "$PIN_GEN"
 }
 
 pin_current_read() {
@@ -170,16 +184,17 @@ pin_current_read() {
   fi
 }
 
-pin_dir_generation() {
-  # pin_dir_generation <run-dir> <dir> — which generation's copy <dir> is: 1 for
-  # `<run-dir>/plugin/cc-cmds` and anything under it, N for
-  # `<run-dir>/plugin.g<N>/cc-cmds` and anything under it, empty for a directory
-  # that is not this run's copy. A spelling comparison and nothing more, so a
-  # loop may call it on every cycle; the caller passes the run directory the
-  # same way it spelled <dir>.
+pin__dir_generation_set() {
+  # pin__dir_generation_set <run-dir> <dir> — PIN_DIR_GEN gets which
+  # generation's copy <dir> is: 1 for `<run-dir>/plugin/cc-cmds` and anything
+  # under it, N for `<run-dir>/plugin.g<N>/cc-cmds` and anything under it, empty
+  # for a directory that is not this run's copy. A spelling comparison with
+  # builtins only, so a loop may call it on every cycle; the caller passes the
+  # run directory the same way it spelled <dir>.
   local rd="$1" d="$2" rest n
+  PIN_DIR_GEN=""
   case "$d" in
-    "$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) printf '1'; return 0 ;;
+    "$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) PIN_DIR_GEN=1; return 0 ;;
     "$rd/plugin.g"*) ;;
     *) return 0 ;;
   esac
@@ -187,32 +202,43 @@ pin_dir_generation() {
   n="${rest%%/*}"
   case "$n" in ''|*[!0-9]*|0*|1) return 0 ;; esac
   case "${rest#"$n"}" in
-    /cc-cmds|/cc-cmds/*) printf '%s' "$n" ;;
+    /cc-cmds|/cc-cmds/*) PIN_DIR_GEN="$n" ;;
   esac
   return 0
+}
+
+pin_dir_generation() {
+  # pin_dir_generation <run-dir> <dir> — the same answer, on stdout.
+  pin__dir_generation_set "$1" "$2"
+  printf '%s' "$PIN_DIR_GEN"
 }
 
 pin_loop_target() {
   # pin_loop_target <run-dir> <this-orchestrator-dir> <script> — for a
   # long-running loop at the head of a cycle: the current generation's copy of
-  # <script> when this loop runs another generation's copy.
+  # <script> when this loop runs another generation's copy, in PIN_LOOP_TARGET.
   #
-  #   rc 0  print the script's path; the loop cleans up and `exec`s into it
+  #   rc 0  PIN_LOOP_TARGET holds the script's path; the loop cleans up and
+  #         `exec`s into it
   #   rc 1  nothing to do — this copy is current, or it is not one of the run's
   #         copies (the startup hop already decided that case)
   #   rc 2  the current copy cannot be read; the loop goes on and says so once
   #
-  # Two builtin-only reads on the ordinary cycle; the hop target is resolved
-  # only when the generations differ.
-  local rd="$1" here="$2" s="$3" g mine t
+  # The caller calls it directly, never inside a command substitution: the
+  # ordinary cycle is builtins only and starts no process, which the loops'
+  # per-cycle process count holds them to. The hop target is resolved, with
+  # its processes, only when the generations differ.
+  local rd="$1" here="$2" s="$3" mine t
+  PIN_LOOP_TARGET=""
   [ -f "$rd/plugin-pin" ] || return 1
-  mine=$(pin_dir_generation "$rd" "$here")
+  pin__dir_generation_set "$rd" "$here"
+  mine="$PIN_DIR_GEN"
   [ -n "$mine" ] || return 1
-  g=$(pin_generation "$rd")
-  [ "$g" != "$mine" ] || return 1
+  pin__generation_set "$rd"
+  [ "$PIN_GEN" != "$mine" ] || return 1
   t=$(pin_hop_target "$rd" "$here") || return 2
   [ -r "$t/$s" ] || return 2
-  printf '%s' "$t/$s"
+  PIN_LOOP_TARGET="$t/$s"
 }
 
 pin_version_gt() {

@@ -2553,7 +2553,8 @@ while :; do
   # same startup arguments. `exec` keeps the pid, so the holder records stay
   # this process's; the EXIT trap does not survive it, so it runs here first.
   watch_follow_t=""; watch_follow_rc=0
-  watch_follow_t=$(pin_loop_target "$RUN_DIR" "$WATCH_DIR" watch.sh) || watch_follow_rc=$?
+  pin_loop_target "$RUN_DIR" "$WATCH_DIR" watch.sh || watch_follow_rc=$?
+  watch_follow_t="$PIN_LOOP_TARGET"
   case "$watch_follow_rc" in
     0) ledger_view_drop
        exec "${BASH:-/bin/bash}" "$watch_follow_t" ${WATCH_ARGV[@]+"${WATCH_ARGV[@]}"} ;;

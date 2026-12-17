@@ -55614,6 +55614,11 @@ p57g_rc() {  # p57g_rc <함수> <인자…> — `rc:출력`
   o=$(p57g_pin "$@"); r=$?
   printf '%s:%s' "$r" "$o"
 }
+p57g_loop() {  # p57g_loop <run-dir> <dir> <script> — `rc:PIN_LOOP_TARGET`
+  ( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"
+    pin_loop_target "$@"; r=$?
+    printf '%s:%s' "$r" "$PIN_LOOP_TARGET" ) 2>/dev/null
+}
 p57g_g() {  # p57g_g <dir> <git 인자…> — 사용자 설정의 서명·훅에 기대지 않는 git
   local d="$1"; shift
   ( cd "$d" && GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
@@ -55684,13 +55689,18 @@ p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugi
 
 # (4) 루프의 회전 첫머리 판정 -------------------------------------------------------------
 check "57g: 루프는 현재 세대의 같은 스크립트로 넘어간다" \
-  "$(p57g_rc pin_loop_target "$P57G_RD" "$P57G_O1" watch.sh)" "0:$P57G_O2/watch.sh"
+  "$(p57g_loop "$P57G_RD" "$P57G_O1" watch.sh)" "0:$P57G_O2/watch.sh"
 check "57g: 현재 세대의 루프는 그대로 돈다" \
-  "$(p57g_rc pin_loop_target "$P57G_RD" "$P57G_O2" watch.sh)" "1:"
+  "$(p57g_loop "$P57G_RD" "$P57G_O2" watch.sh)" "1:"
 check "57g: 런의 사본이 아닌 루프는 그대로 돈다" \
-  "$(p57g_rc pin_loop_target "$P57G_RD" "$repo_root/plugins/cc-cmds/orchestrator" watch.sh)" "1:"
+  "$(p57g_loop "$P57G_RD" "$repo_root/plugins/cc-cmds/orchestrator" watch.sh)" "1:"
 check "57g: 현재 세대 사본에 그 스크립트가 없으면 rc 2 다" \
-  "$(p57g_rc pin_loop_target "$P57G_RD" "$P57G_O1" absent.sh)" "2:"
+  "$(p57g_loop "$P57G_RD" "$P57G_O1" absent.sh)" "2:"
+# 루프는 이 판정을 매 회전 부르므로, 세대가 같은 평상시 갈래가 프로세스를 띄우면
+# 회전마다 하나씩 쌓인다. 평상시 갈래가 출력도 하위 셸도 쓰지 않는지 본문으로 확인한다.
+check "57g: 루프의 회전 첫머리 판정은 명령 치환 안에서 불리지 않는다" \
+  "$(grep -hcE '=\$\(pin_loop_target ' "$repo_root/plugins/cc-cmds/orchestrator/watch.sh" \
+      "$repo_root/plugins/cc-cmds/orchestrator/feed.sh" "$repo_root/plugins/cc-cmds/orchestrator/checks.sh" | tr '\n' ' ')" "0 0 0 "
 p57g_d=""
 for p57g_dir in "$P57G_RD/plugin/cc-cmds" "$P57G_RD/plugin.g3/cc-cmds/orchestrator" \
                 "$P57G_RD/plugin.g1/cc-cmds" "$P57G_RD/plugin.g02/cc-cmds" "$P57G_RD/plugin.g2/other"; do

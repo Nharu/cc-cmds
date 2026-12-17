@@ -756,7 +756,8 @@ while :; do
   # startup arguments. The lock and the wake FIFO are released first — `exec`
   # keeps the pid, and the new feed takes the lock again as its own.
   feed_follow_t=""; feed_follow_rc=0
-  feed_follow_t=$(pin_loop_target "$RUN_DIR" "$FEED_DIR" feed.sh) || feed_follow_rc=$?
+  pin_loop_target "$RUN_DIR" "$FEED_DIR" feed.sh || feed_follow_rc=$?
+  feed_follow_t="$PIN_LOOP_TARGET"
   case "$feed_follow_rc" in
     0) release_lock
        trap - EXIT

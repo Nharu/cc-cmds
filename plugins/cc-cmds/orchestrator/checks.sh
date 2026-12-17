@@ -1427,7 +1427,8 @@ while :; do
   # same startup arguments. The EXIT trap does not survive `exec`, so the pid
   # record is released here and the new process writes it again.
   checks_follow_t=""; checks_follow_rc=0
-  checks_follow_t=$(pin_loop_target "$RUN_DIR" "$CHECKS_DIR" checks.sh) || checks_follow_rc=$?
+  pin_loop_target "$RUN_DIR" "$CHECKS_DIR" checks.sh || checks_follow_rc=$?
+  checks_follow_t="$PIN_LOOP_TARGET"
   case "$checks_follow_rc" in
     0) release_pid
        trap - EXIT HUP INT TERM

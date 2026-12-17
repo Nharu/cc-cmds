@@ -2551,7 +2551,7 @@ orchestrator/gate.sh|[ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$1/settings}" ] && [ !
 orchestrator/gate.sh|if [ "$run_reaped_read" != 1 ] && [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
 orchestrator/gate.sh|if [ "$run_reaped_read" != 1 ] && [ -f "$RUN_DIR/plugin-pin" ]; then
 orchestrator/pin.sh|printf '%s' "$1/plugin-pin"
-orchestrator/pin.sh|"$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) printf '1'; return 0 ;;
+orchestrator/pin.sh|"$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) PIN_DIR_GEN=1; return 0 ;;
 orchestrator/pin.sh|[ -f "$rd/plugin-pin" ] || return 1
 orchestrator/pin.sh|ep="$rd/plugin/cc-cmds"
 orchestrator/pin.sh|if [ -n "$pp" ] && [ "$pp" != "$rdp/plugin/cc-cmds" ]; then return 3; fi
