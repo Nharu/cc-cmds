@@ -59241,25 +59241,65 @@ gate_clause_exec_acquire() {
   # wait reaches `acquire` the way it would reach the command, and `acquire`
   # removes its ticket and ends. With seconds, `acquire` runs under
   # `gate_metrics_timed`; without them it runs untimed.
+  #
+  # THE FIRST ARRIVAL OF A CLAUSE IS KEPT ACROSS ITS ROUNDS, so a round whose
+  # wait the limit cut does not send the next round to the back of the queue.
+  # The record is `clause-exec/<clause id>.arrived`, one line holding the epoch
+  # seconds of the clause's first wait, mode 600, shared by every round of the
+  # clause (no `#<k>` in its name) and kept for this run only. Right before the
+  # engine is called, a record that is missing or does not hold digits is
+  # written with the current time (under a temporary name, then moved); a write
+  # that fails passes no arrival and the engine is called as before. The
+  # record's time goes to the engine as `--arrived <epoch>`, after
+  # `--owner-pid`, and that round says `[clause-exec] 큐 차례 보존 — 첫 도착
+  # <n>초 전` on standard error. A wait that ends `입장` or `열림` removes the
+  # record; `한도 초과`, `소진` and `신호` leave it for the next round. A limit
+  # spent before the engine is called neither writes nor removes it, and a copy
+  # with no engine neither reads nor writes it.
   local mode="$1" owner="$2" cap="$3" out="$4" rc=0 t1 t2 cpid n
+  local d af="" arr="" tmp
+  local -a arrw=()
   GATE_CLAUSE_EXEC_QWAIT='입장'
   [ "${#GATE_CLAUSE_EXEC_HQ[@]}" -gt 0 ] || return 0
   t1=$(date +%s)
+  if [ -z "$cap" ] || [ "$cap" -gt 0 ]; then
+    if [ -n "${GATE_CLAUSE_EXEC_ID:-}" ] && d=$(gate_clause_exec_dir); then
+      af="$d/$GATE_CLAUSE_EXEC_ID.arrived"
+      if [ -f "$af" ] && [ ! -L "$af" ]; then
+        IFS= read -r arr <"$af" 2>/dev/null || true
+      fi
+      case "$arr" in
+        ''|*[!0-9]*)
+          arr=""
+          tmp="$af.tmp.$$"
+          if ( umask 077; printf '%s\n' "$t1" >"$tmp" ) 2>/dev/null \
+            && chmod 600 "$tmp" 2>/dev/null && mv -f "$tmp" "$af" 2>/dev/null; then
+            arr=$t1
+          else
+            rm -f "$tmp" 2>/dev/null || true
+          fi ;;
+      esac
+      if [ -n "$arr" ]; then
+        arrw=(--arrived "$arr")
+        printf '[clause-exec] 큐 차례 보존 — 첫 도착 %s초 전\n' "$((t1 - arr))" >&2
+      fi
+    fi
+  fi
   if [ -n "$cap" ] && [ "$cap" -le 0 ]; then
     rc=143
   elif [ "$mode" = fg ]; then
     ( trap ':' TERM INT HUP
       if [ -n "$cap" ]; then
-        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       else
-        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       fi ) || rc=$?
   else
     ( trap ':' TERM INT HUP
       if [ -n "$cap" ]; then
-        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       else
-        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       fi ) &
     cpid=$!
     while :; do
@@ -59278,6 +59318,9 @@ gate_clause_exec_acquire() {
     GATE_CLAUSE_EXEC_QWAIT='열림'
     warn "clause-exec: 호스트 큐 대기가 rc=$rc 로 끝났습니다 — 리스 없이 실행을 이어 갑니다"
   fi
+  case "$GATE_CLAUSE_EXEC_QWAIT" in
+    입장|열림) [ -z "$af" ] || rm -f "$af" 2>/dev/null || true ;;
+  esac
   return 0
 }
 

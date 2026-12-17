@@ -3,9 +3,9 @@
 # this host, whatever repository, session or CI job starts it.
 #
 #   hostq.sh run [--kind 대화형|무인|ci] [--key <weight key>] [--weight <n>]
-#                [--device <device key>] -- <argv...>
+#                [--device <device key>] [--arrived <epoch>] -- <argv...>
 #   hostq.sh acquire --owner-pid <pid> [--kind ...] [--key ...] [--weight ...]
-#                [--device ...]
+#                [--device ...] [--arrived <epoch>]
 #   hostq.sh release --owner-pid <pid>
 #   hostq.sh status
 #
@@ -14,6 +14,13 @@
 # way, writes a lease owned by the given pid and ends with 0; `release` removes
 # that pid's leases. `status` prints the leases, the tickets and the bypass
 # counts of the last 24 hours.
+#
+# `--arrived` gives the ticket's arrival time (epoch seconds, digits only) in
+# place of the time it is written, so a caller whose earlier wait was cut keeps
+# its place: the ticket's name and `arrived=` carry it, and the age rule that
+# moves a waiting `b` ticket up to `a` counts from it. A time later than now is
+# taken as now. Without it the arrival is the time the ticket is first written;
+# HQ_ARRIVED from the environment is never read.
 #
 # A run nested in a live lease (its owner is this engine's ancestor) runs at
 # once without a ticket; `acquire` nested so ends with 0 and writes no lease,
@@ -67,6 +74,7 @@ fi
 HQ_DIR=${CC_HOSTQ_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/host-queue}
 HQ_CONF="$HOME/.config/cc-cmds/host-queue.conf"
 HQ_TICKET=""
+HQ_ARRIVED=""
 HQ_LEASE=""
 HQ_LOCKED=0
 HQ_TOKEN=""
@@ -783,15 +791,19 @@ hq_wait() {
 # --- subcommands ---------------------------------------------------------------------------
 
 hq_usage() {
-  hq_msg "사용법 — hostq.sh run [--kind 대화형|무인|ci] [--key <키>] [--weight <n>] [--device <장치 키>] -- <명령…> | acquire --owner-pid <pid> [같은 선택] | release --owner-pid <pid> | status"
+  hq_msg "사용법 — hostq.sh run [--kind 대화형|무인|ci] [--key <키>] [--weight <n>] [--device <장치 키>] [--arrived <epoch>] -- <명령…> | acquire --owner-pid <pid> [같은 선택] | release --owner-pid <pid> | status"
   exit 2
 }
 
 # Reads the shared options into O_ variables; O_REST is the count consumed.
 hq_parse_opts() {
-  O_KIND=""; O_KEY=""; O_WEIGHT=""; O_DEVICE=""; O_OWNER=""; O_REST=0
+  O_KIND=""; O_KEY=""; O_WEIGHT=""; O_DEVICE=""; O_OWNER=""; O_ARRIVED=""; O_REST=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --arrived)
+        [ "$#" -ge 2 ] || hq_usage
+        case "$2" in ''|*[!0-9]*) hq_usage ;; esac
+        O_ARRIVED=$2; shift 2; O_REST=$((O_REST + 2)) ;;
       --kind) [ "$#" -ge 2 ] || hq_usage; O_KIND=$2; shift 2; O_REST=$((O_REST + 2)) ;;
       --key) [ "$#" -ge 2 ] || hq_usage; O_KEY=$2; shift 2; O_REST=$((O_REST + 2)) ;;
       --weight) [ "$#" -ge 2 ] || hq_usage; O_WEIGHT=$2; shift 2; O_REST=$((O_REST + 2)) ;;
@@ -897,9 +909,24 @@ hq_summary() {
   printf '%s' "${s:0:200}"
 }
 
+# Sets HQ_ARRIVED from `--arrived`: the given time, or now when it is later
+# than now. Nothing without the option, and the ticket then takes the time it
+# is written.
+hq_arrived_set() {
+  local now
+  [ -n "$O_ARRIVED" ] || return 0
+  now=$(hq_now)
+  if [ "${#O_ARRIVED}" -gt 10 ] || [ "$((10#$O_ARRIVED))" -gt "$now" ]; then
+    HQ_ARRIVED=$now
+  else
+    HQ_ARRIVED=$((10#$O_ARRIVED))
+  fi
+}
+
 # Enqueues and waits; 0 admitted, 2 broken (the caller runs without a lease).
 hq_enqueue_wait() {
   hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT"
+  hq_arrived_set
   trap 'hq_on_wait_signal 2' INT
   trap 'hq_on_wait_signal 15' TERM
   trap 'hq_on_wait_signal 1' HUP
@@ -1030,6 +1057,7 @@ hq_cmd_release() {
   local f
   hq_parse_opts "$@"
   [ "$O_REST" -eq "$#" ] || hq_usage
+  [ -z "$O_ARRIVED" ] || hq_usage
   case "$O_OWNER" in ''|*[!0-9]*) hq_usage ;; esac
   [ -d "$HQ_DIR/leases" ] || exit 0
   for f in "$HQ_DIR"/leases/[ab]-*; do

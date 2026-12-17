@@ -45899,7 +45899,7 @@ check "34t: park 뒤에는 승계되지 않는다" "$rc" "3"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SAQ_PREV_AR"
 
 # --- 34qy. 종료 절 실행의 준비 — 복사 · 준비 명령 · 두 번째 깨끗함 확인 · 맨 이름 래퍼 ---
-# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only, gate_clause_exec_checkout, gate_clause_exec_own_path, gate_clause_exec_hostq_opts, gate_clause_exec_acquire, gate_clause_exec_release, gate_hostq_prefix | anchors: 34qy: 붙은 실행의 준비와 명령은 절 id 키의 무인 리스 안에서 돈다, 34qy: 큐 대기 줄이 출력 파일의 첫 줄이고 실행 뒤에는 리스가 없다, 34qy: 큐 대기가 시한을 다 쓴 붙은 실행은 준비=큐 대기 한도 초과 로 남고 준비도 명령도 돌지 않는다, 34qy: 큐 대기로 시한을 다 쓴 절은 장치가 풀린 뒤 같은 명령을 다시 받는다, 34qy: 큐 대기 중의 TERM 은 표를 남기지 않고 신호로 끝난다,34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다, 34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다 ---
+# --- section: 34qy | group: cone | covers: act, snapshot, clause-exec, clause-run, check_manifest, gate_clause_exec_prepare_body, gate_clause_exec_prepare_check, gate_clause_exec_copy_one, gate_clause_exec_relocate_bare, gate_closed_flags_only, gate_clause_exec_checkout, gate_clause_exec_own_path, gate_clause_exec_hostq_opts, gate_clause_exec_acquire, gate_clause_exec_release, gate_hostq_prefix | anchors: 34qy: 붙은 실행의 준비와 명령은 절 id 키의 무인 리스 안에서 돈다, 34qy: 큐 대기 줄이 출력 파일의 첫 줄이고 실행 뒤에는 리스가 없다, 34qy: 큐 대기가 시한을 다 쓴 붙은 실행은 준비=큐 대기 한도 초과 로 남고 준비도 명령도 돌지 않는다, 34qy: 큐 대기로 시한을 다 쓴 절은 장치가 풀린 뒤 같은 명령을 다시 받는다, 34qy: 큐 대기 중의 TERM 은 표를 남기지 않고 신호로 끝난다, 34qy: 큐 대기로 끊긴 회차 뒤 절의 첫 도착 기록이 남는다, 34qy: 둘째 회차의 표 이름 도착 시각이 첫 회차의 기록과 같고 신호 뒤에도 기록이 남는다, 34qy: 큐에 입장한 회차가 끝나면 절의 첫 도착 기록이 없다,34qy: 머지 커밋 없이 커밋을 적은 완료 세그먼트의 트리= 는 그 커밋을 세그먼트 트리로 꺼낸다, 34qy: 커밋도 머지 커밋도 없는 완료 세그먼트의 트리= 는 거절된다, 34qy: 준비와 복사가 끝난 실행은 준비=성공 · 복사=1 로 남는다, 34qy: 준비 출력 · 준비 끝 줄 · 명령 출력이 그 순서로 출력 파일에 있다, 34qy: 명령 전에 준비가 실패한 실행은 1 과 종료 코드=준비 실패 로 남고 명령이 돌지 않는다, 34qy: 준비 실패 행의 요지는 준비 값이다, 34qy: 첫 준비 실패 뒤 같은 명령은 한 번 더 돈다, 34qy: 준비가 두 번 실패한 절은 거절된다, 34qy: 준비 실패 뒤 다른 명령은 거절된다, 34qy: 추적 파일을 바꾼 준비는 트리 변경 으로 남는다, 34qy: 링크인 복사 원본은 복사 실패 로 남는다, 34qy: 맨 이름 래퍼는 ./ 를 붙여 돌고 경로 이전이 그 낱말이다, 34qy: 닫힌 플래그 뒤의 맨 이름 래퍼도 옮겨진다, 34qy: 읽기로 선언한 실행도 준비를 자기 행으로 연다, 34qy: 재사용한 실행 트리의 무시 파일은 지워진다, 34qy: 준비 실패 뒤 트리밖쓰기 재실행은 쓰기 뒤 규칙에 막히지 않는다, 34qy: 시한을 준비가 다 쓴 실행은 준비=한도 초과 · 명령 뒤 HEAD=- 로 남는다, 34qy: 분리 실행의 출력도 준비 출력 · 준비 끝 줄 · 명령 출력 순서다, 34qy: 추적되는 링크 상위 아래의 복사는 복사 실패 로 남는다, 34qy: 준비 명령을 통째로 적은 행이 없으면 아무것도 돌지 않고 행도 없다, 34qy: gate.sh 의 닫힌 플래그 사본이 규칙의 본문과 바이트 그대로 같다, 34qy: 링크인 실행 트리 자리는 따라가지 않고 거절되어 링크가 가리키는 트리의 무시 파일이 남는다 ---
 #
 # A TARGET MAY DECLARE WHAT ITS EXECUTION TREE NEEDS BEYOND THE FIXED COMMIT:
 # `실행 복사` names untracked files of the main worktree copied to the same
@@ -46184,6 +46184,37 @@ qy_r=$(qy_row E17)
 check "34qy: 큐 대기가 시한을 다 쓴 붙은 실행은 준비=큐 대기 한도 초과 로 남고 준비도 명령도 돌지 않는다" \
   "$rc|$(row_field "$qy_r" '종료 코드')|$(row_field "$qy_r" '한도 초과')|$(row_field "$qy_r" '준비')|$(qy_ran prep-ran)|$(grep -c '^block-ran$' "$(row_field "$qy_r" '출력')")|$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')|$(cx_trees)" \
   "143|143|예|큐 대기 한도 초과|안돌았다|0|0|0"
+# The cut round leaves the clause's first arrival, digits only and mode 600,
+# for the next round.
+qy_cxd=$(dirname "$(row_field "$qy_r" '출력')")
+qy_arv=$(cat "$qy_cxd/E17.arrived" 2>/dev/null)
+check "34qy: 큐 대기로 끊긴 회차 뒤 절의 첫 도착 기록이 남는다" \
+  "$(case "$qy_arv" in ''|*[!0-9]*) printf 없음 ;; *) printf 있음 ;; esac)|$(ls -l "$qy_cxd/E17.arrived" 2>/dev/null | cut -c1-10)" \
+  "있음|-rw-------"
+
+# The next round of the same clause, while the device is still held: its
+# ticket is named by the first arrival, not by the time it is written, and a
+# TERM leaves the record as it was.
+qy_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
+rm -f "$QY_STORE/arv.out" "$QY_STORE/arv.err" "$QY_STORE/arv.qwait"
+( cd "$WT" || exit 1
+  gate_seam_enter
+  GATE_DIR="$repo_root/plugins/cc-cmds/orchestrator"; GATE_ACT_CWD=''
+  RUN_DIR="${qy_cxd%/clause-exec}"; GATE_CLAUSE_EXEC_ID=E17
+  GATE_CLAUSE_EXEC_SIG=''
+  trap 'GATE_CLAUSE_EXEC_SIG=15' TERM
+  GATE_CLAUSE_EXEC_HQ=(bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" acquire --kind 무인 --key qy-arv --device device:ios:QY)
+  gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$QY_STORE/arv.out" 2>"$QY_STORE/arv.err"
+  printf '%s\n' "$GATE_CLAUSE_EXEC_QWAIT" > "$QY_STORE/arv.qwait" ) >/dev/null 2>&1 &
+qy_ap=$!
+wait_until qy_tk || bad "34qy: 둘째 회차의 큐 대기" "공용 상한 안에 표가 서지 않았다"
+qy_tn=$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep '^[ab]-' | sed -n 1p)
+qy_tpid=$(sed -n 's/^pid=//p' "$CC_HOSTQ_DIR"/tickets/[ab]-* 2>/dev/null | sed -n 1p)
+kill -TERM "$qy_ap" ${qy_tpid:+"$qy_tpid"} 2>/dev/null
+wait "$qy_ap" 2>/dev/null
+check "34qy: 둘째 회차의 표 이름 도착 시각이 첫 회차의 기록과 같고 신호 뒤에도 기록이 남는다" \
+  "$(printf '%s' "$qy_tn" | cut -d- -f2 | sed 's/^0*//')|$(cat "$qy_cxd/E17.arrived" 2>/dev/null)|$(cat "$QY_STORE/arv.qwait" 2>/dev/null)|$(grep -c '^\[clause-exec\] 큐 차례 보존 — 첫 도착 [0-9]*초 전$' "$QY_STORE/arv.err" 2>/dev/null)" \
+  "${qy_arv:-기록없음}|${qy_arv:-기록없음}|신호|1"
 
 # A TERM during the wait, to the waiting shell and to the engine as a signal to
 # the act's process group delivers it: the engine takes its ticket back and the
@@ -46198,7 +46229,6 @@ rm -f "$QY_STORE/term.out" "$QY_STORE/term.qwait"
   gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$QY_STORE/term.out"
   printf '%s\n' "$GATE_CLAUSE_EXEC_QWAIT" > "$QY_STORE/term.qwait" ) >/dev/null 2>&1 &
 qy_tp=$!
-qy_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
 wait_until qy_tk || bad "34qy: 큐 대기 중의 TERM" "공용 상한 안에 표가 서지 않았다"
 qy_tpid=$(sed -n 's/^pid=//p' "$CC_HOSTQ_DIR"/tickets/[ab]-* 2>/dev/null | sed -n 1p)
 kill -TERM "$qy_tp" ${qy_tpid:+"$qy_tpid"} 2>/dev/null
@@ -46216,6 +46246,8 @@ qy_r=$(qy_row E17)
 check "34qy: 큐 대기로 시한을 다 쓴 절은 장치가 풀린 뒤 같은 명령을 다시 받는다" \
   "$rc|$(qy_nrows E17)|$(row_field "$qy_r" '종료 코드')|$(grep -c '^block-ran$' "$(row_field "$qy_r" '출력')")" \
   "0|2|0|1"
+check "34qy: 큐에 입장한 회차가 끝나면 절의 첫 도착 기록이 없다" \
+  "$([ -e "$qy_cxd/E17.arrived" ] && printf 있음 || printf 없음)" "없음"
 
 # The detached runner prepares in the same order.
 export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2
