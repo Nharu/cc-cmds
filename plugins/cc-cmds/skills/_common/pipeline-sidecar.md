@@ -645,10 +645,16 @@ read exactly `(대상별)` and each target whose cutpoint is `배포` has its ow
 `<별칭>` an alias of `## 대상`. One line alone reading `(대상별)`, the marker
 beside an actor other than `파이프라인`, an `@` line in the one-line form, an
 unknown alias and a second line of one alias are refused. `**적용 주체**` stays
-one run-wide line. A target's cutpoint is `배포` when its target row says so or
-when a slice of the manifest's design document raises it to `배포` on that
-target's repository; without a document or a slicing section the target rows
-alone decide. In the per-target form every reader is handed the target alias by
+one run-wide line. The two checks count the targets at `배포` differently. The
+freeze check before kickoff writes the manifest counts a target whose target
+row says `배포` and a target a slice of the manifest's design document raises to
+`배포` on that target's repository; without a document or a slicing section the
+target rows alone decide, and a slicing section that cannot be read refuses the
+freeze. The manifest check at every gate entry reads no design document and
+counts the target rows whose cutpoint is `배포` alone: the document may change
+after the freeze, and a slice it raises then is met by that segment's apply,
+which its segment check or its apply step refuses, without stopping the run's
+other gate verbs. In the per-target form every reader is handed the target alias by
 its caller and reads that alias's line and rows only. A reader that has no
 alias never takes `(대상별)`, an empty value or another target's value for an
 answer: a check fails, a probe reads as bound to a run, and an apply is refused
@@ -931,13 +937,15 @@ never compared.
    slice declaration changes at apply time is not checked here; the apply
    refuses it then, by the same rule. **When `적용 지점` and `적용 프로브` both
    read `(대상별)`**, the same rules hold alias by alias: every target whose
-   cutpoint is `배포` has a non-empty `적용 지점@<별칭>` and `적용 프로브@<별칭>`
-   and exactly one `적용 점검` row, a `적용 프로브 코드` row names its `대상` and
-   is at most one per alias, and each row's hashes are compared with that
-   alias's values. One of the two lines alone reading `(대상별)`, the marker
-   beside an actor other than `파이프라인`, an `@` line where the two lines hold
-   values, an alias `## 대상` does not declare and a slicing section that cannot
-   be read are hard stops.
+   target row's cutpoint is `배포` has a non-empty `적용 지점@<별칭>` and
+   `적용 프로브@<별칭>` and exactly one `적용 점검` row, a `적용 프로브 코드` row
+   names its `대상` and is at most one per alias, and each row's hashes are
+   compared with that alias's values. This check reads no design document: a
+   target only a slice raises to `배포` is counted by the freeze check, and a
+   slicing section that cannot be read is the freeze check's refusal, not this
+   one's. One of the two lines alone reading `(대상별)`, the marker beside an
+   actor other than `파이프라인`, an `@` line where the two lines hold values and
+   an alias `## 대상` does not declare are hard stops.
 10. **`run-id=` and `anchor-key=` headers exist and match the body.** These are
     **fail-closed**: `origin-worktree=`'s fail-open tie-break is only sound
     *between* files that have already proven ownership, so removing the proof

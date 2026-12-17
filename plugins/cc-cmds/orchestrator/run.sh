@@ -14209,19 +14209,23 @@ manifest_doc_file() {
   return 0
 }
 
-# apply_deploy_aliases — the aliases this run deploys, one per line in target
-# row order: every target row whose `절단점` is 배포, and every target a slice
-# of the design document raises to 배포. A slice without a readable cutpoint
-# raises nothing, since its segment then reads the target row, and neither does
-# a slice whose repository no target carries: it is not this run's target, so it
-# has no apply here to count. No document, or one without the section, leaves
-# the target rows alone. Status 1 with nothing printed when the section cannot
-# be read — two declarations, an unclosed fence: the caller refuses instead of
-# counting short.
+# apply_deploy_aliases [행만] — the aliases this run deploys, one per line in
+# target row order: every target row whose `절단점` is 배포, and every target a
+# slice of the design document raises to 배포. A slice without a readable
+# cutpoint raises nothing, since its segment then reads the target row, and
+# neither does a slice whose repository no target carries: it is not this run's
+# target, so it has no apply here to count. No document, or one without the
+# section, leaves the target rows alone. Status 1 with nothing printed when the
+# section cannot be read — two declarations, an unclosed fence: the caller
+# refuses instead of counting short. With `행만` the design document is not
+# read at all and only the target rows count, so the status is always 0: the
+# manifest check at every gate entry counts this way, because the document may
+# change after the freeze and a slice it raises then stops only that segment's
+# apply, not every gate verb of the run.
 apply_deploy_aliases() {
-  local doc rc=0 id al cut aliases raised=""
+  local doc="" rc=0 id al cut aliases raised=""
   target_aliases_into aliases
-  doc=$(manifest_doc_file)
+  [ "${1:-}" = "행만" ] || doc=$(manifest_doc_file)
   if [ -n "$doc" ]; then
     slicing_present "$doc" || rc=$?
     case "$rc" in
@@ -14268,8 +14272,9 @@ $1
 }
 
 # apply_manifest_form_check — manifest check 9's form half, run whoever the
-# actor is. It reads the manifest alone; the deploy targets' completeness also
-# reads the design document and is `apply_deploy_complete_check`.
+# actor is. It reads the manifest alone; the deploy targets' completeness is
+# `apply_deploy_complete_check`, which reads the design document only when the
+# freeze check calls it.
 apply_manifest_form_check() {
   local form lines line al aliases seen=""
   form=$(apply_manifest_form)
@@ -14305,14 +14310,18 @@ EOF
   return 0
 }
 
-# apply_deploy_complete_check — every deploy target has what its apply reads:
-# its own `적용 점검` row, and in the per-target form both of its value lines.
-# The freeze check calls it in both forms, the manifest check in the per-target
-# form only: a manifest frozen in the one-line form keeps passing as it did.
+# apply_deploy_complete_check [행만] — every deploy target has what its apply
+# reads: its own `적용 점검` row, and in the per-target form both of its value
+# lines. The freeze check calls it in both forms and counts the deploy targets
+# with the design document's slices; the manifest check calls it in the
+# per-target form only, with `행만`, so it counts the target rows alone and
+# never refuses for the document: a manifest frozen in the one-line form keeps
+# passing as it did, and a document changed after the freeze stops only the
+# apply of the segment it raised.
 apply_deploy_complete_check() {
   local form deploys al key hint=""
   form=$(apply_manifest_form)
-  deploys=$(apply_deploy_aliases) \
+  deploys=$(apply_deploy_aliases "${1:-}") \
     || die "설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다"
   [ "$form" = "대상별" ] \
     || hint=" — 배포 대상이 둘 이상이면 적용 지점과 적용 프로브를 ${APPLY_PER_TARGET} 로 적고 대상마다 적용 지점@<별칭>·적용 프로브@<별칭> 줄과 적용 점검 행을 둡니다"
@@ -15058,8 +15067,10 @@ apply_check_row() {
 # apply_check_row_check — manifest check 9's `적용 점검` half. A manifest whose
 # pipeline runs the apply carries exactly one row in the one-line form, and in
 # the per-target form at most one row per alias with one for every deploy
-# target. `apply_check_row_fields_check` judges each row. A manifest whose
-# apply is not the pipeline's ignores the rows.
+# target, the deploy targets counted from the target rows alone: this check
+# runs at every gate entry and does not read the design document.
+# `apply_check_row_fields_check` judges each row. A manifest whose apply is
+# not the pipeline's ignores the rows.
 apply_check_row_check() {
   local rows row al aliases seen=""
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
@@ -15085,7 +15096,7 @@ $al"
     done <<EOF
 $rows
 EOF
-    apply_deploy_complete_check
+    apply_deploy_complete_check 행만
     return 0
   fi
   case "$rows" in *"

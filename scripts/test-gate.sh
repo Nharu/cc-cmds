@@ -52258,7 +52258,7 @@ esac
 check "22: 두 대상 대조는 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb22t_base"
 
 # --- 38-23. 대상마다 적용 명령이 다른 매니페스트 -------------------------------------
-# --- section: 38-23 | group: sb | covers: act, apply, supervise-apply, apply-settle, snapshot, manifest, check_manifest, gate_apply_value, gate_segment_owes_apply, gate_segment_apply_state, gate_segment_cutpoint, gate_apply_owed_check | anchors: 23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다, 23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다, 23: 메모를 켠 판독과 끈 판독이 같다, 23: 별칭 없는 판독은 닫힌 답을 낸다, 23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다, 23: 대상마다 제 명령의 적용은 점검 대조를 지난다, 23: 다른 대상의 명령으로 부른 적용은 거부된다, 23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다, 23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다, 23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다 ---
+# --- section: 38-23 | group: sb | covers: act, apply, supervise-apply, apply-settle, snapshot, manifest, check_manifest, gate_apply_value, gate_segment_owes_apply, gate_segment_apply_state, gate_segment_cutpoint, gate_apply_owed_check, apply_check_entry_check, apply_deploy_complete_check, apply_deploy_aliases | anchors: 23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다, 23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다, 23: 메모를 켠 판독과 끈 판독이 같다, 23: 별칭 없는 판독은 닫힌 답을 낸다, 23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다, 23: 대상마다 제 명령의 적용은 점검 대조를 지난다, 23: 다른 대상의 명령으로 부른 적용은 거부된다, 23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다, 23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다, 23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다, 23: 동결 뒤 문서가 대상을 배포로 올려도 매니페스트 검사는 지나고 동결 검사만 멈춘다, 23: 동결 뒤 배포로 올라간 대상의 세그먼트 적용은 거절된다, 23: 동결 뒤 구현 슬라이싱을 읽을 수 없어도 매니페스트 검사는 지나고 동결 검사만 멈춘다 ---
 #
 # 적용 지점과 적용 프로브를 `(대상별)` 로 둔 매니페스트는 배포 대상마다 명령·프로브·대응
 # 행·점검 행을 따로 얼린다. 별칭은 서로 앞부분이 같은 쌍(ma·main)과, 정규식으로 읽으면
@@ -52476,10 +52476,11 @@ case "$rc:$(sb_seg_last SB23):$(cd "$SA_ROOT" && printf '%s ' mt-*.mark)" in
   *) bad "23: 홈 대상의 적용" "rc=$rc $msg $(sb_seg_last SB23) $(cd "$SA_ROOT" && printf '%s ' mt-*.mark)" ;;
 esac
 
-# 설계 문서의 슬라이스만 절단점을 배포로 올린 대상도 배포 대상이다.
+# 설계 문서의 슬라이스만 절단점을 배포로 올린 대상도 동결 검사에서는 배포 대상이다. 게이트
+# 진입마다 도는 매니페스트 검사는 문서를 읽지 않고 target 행만 세므로 지난다.
 SB_SLICE_CUT=low sb_mt_new '23 슬라이스가 올린 대상' main
 case "$(sb_mt_judge "$SA_MANIFEST")" in
-  '거부|거부|대상 low 의 절단점이 배포인데 적용 지점@low 줄이 없거나 비었습니다') ok "23: 슬라이스가 배포로 올린 대상도 제 줄과 행을 요구받는다" ;;
+  '통과|거부|대상 low 의 절단점이 배포인데 적용 지점@low 줄이 없거나 비었습니다') ok "23: 슬라이스가 배포로 올린 대상은 동결 검사만 제 줄과 행을 요구한다" ;;
   *) bad "23: 슬라이스가 올린 대상" "$(sb_mt_judge "$SA_MANIFEST")" ;;
 esac
 case "$(sb_mt_judge "$SB_MT_ONE")" in
@@ -52491,6 +52492,32 @@ esac
 SB_SLICE_CUT=elsewhere sb_mt_new '23 대상 밖 레포의 슬라이스' main
 check "23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다" "$(sb_mt_judge "$SA_MANIFEST")" "통과|통과|"
 check "23: 대상 밖 레포의 배포 슬라이스는 한 줄 매니페스트의 두 검사를 막지 않는다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
+
+# 두 검사를 지나 동결된 뒤 설계 문서가 바뀐다. 슬라이스가 점검 행 없는 대상 low 를 배포로
+# 올려도, 구현 슬라이싱에 닫히지 않은 펜스가 들어가도 게이트 진입의 매니페스트 검사는 지나고
+# 동결 검사만 멈춘다. low 의 결함은 그 세그먼트의 적용이 만난다.
+sed 's#^\*\*레포\*\*: t/elsewhere$#**레포**: t/low#' "$SA_ROOT/slice-doc.md" > "$SA_ROOT/slice-doc.new"
+mv "$SA_ROOT/slice-doc.new" "$SA_ROOT/slice-doc.md"
+case "$(grep -c '^\*\*레포\*\*: t/low$' "$SA_ROOT/slice-doc.md"):$(sb_mt_judge "$SA_MANIFEST")" in
+  '1:통과|거부|대상 low 의 절단점이 배포인데 적용 지점@low 줄이 없거나 비었습니다')
+    ok "23: 동결 뒤 문서가 대상을 배포로 올려도 매니페스트 검사는 지나고 동결 검사만 멈춘다" ;;
+  *) bad "23: 동결 뒤 배포로 올린 문서" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+sb23_late=$(sb_in eval '
+  v=$(gate_apply_value S "적용 명령" low 2>/dev/null); printf "명령=%s/%s\n" "$v" "$?"
+  apply_seg_check_refusal S x 파이프라인 low 2>/dev/null')
+case "$sb23_late" in
+  "명령=/1"*"세그먼트 대상(low)이 적용 점검 행의 대상(main)과 다르다"*)
+    ok "23: 동결 뒤 배포로 올라간 대상의 세그먼트 적용은 거절된다" ;;
+  *) bad "23: 동결 뒤 배포로 올라간 대상의 적용" "$sb23_late" ;;
+esac
+printf '\n```\n열린 펜스\n' >> "$SA_ROOT/slice-doc.md"
+case "$(sb_mt_judge "$SA_MANIFEST")" in
+  '통과|거부|설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다')
+    ok "23: 동결 뒤 구현 슬라이싱을 읽을 수 없어도 매니페스트 검사는 지나고 동결 검사만 멈춘다" ;;
+  *) bad "23: 동결 뒤 닫히지 않은 펜스" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+
 sb_mt_new '23 배포 대상 하나' main
 check "23: 배포 대상이 하나인 한 줄 매니페스트는 두 검사를 지난다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
 
