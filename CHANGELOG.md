@@ -5,6 +5,22 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.87.7] - 2026-12-18
+
+게이트가 느릴 때 단독 설계 리드가 한 응답에 싣는 게이트 호출을 두 개로 제한해, 차례로 도는 게이트 호출이 5분 프롬프트 캐시 수명을 넘겨 다음 요청이 문맥 전체를 다시 쓰는 일을 줄입니다. 측정 스크립트는 이 효과를 해석할 게이트 지연과 원인별 캐시 재기록 필드를 함께 냅니다.
+
+### Changed
+
+- **단독 설계 스킬의 응답당 게이트 호출 상한** — `design-solo-unattended` 리드는 가장 최근에 게이트 호출을 두 개 이상 실은 응답의 마지막 두 호출 사이 `[run]` 시각 차를 게이트 지연으로 보고, 그 값이 60초 이상인 동안 한 응답에 게이트 호출을 두 개까지만 싣습니다. 60초 미만으로 재면 상한을 풉니다.
+
+### Added
+
+- **측정 스크립트의 게이트 대기 진단 필드** — `scripts/measure-read-chains.py` 가 리드 게이트 호출 수(`lead_gate_calls`), 게이트 호출을 셋 이상 실은 응답 수(`lead_gate3plus_responses`), 게이트 호출 지연 분위(`lead_gate_latency_p50_s`·`p90`·`p99`), 놓친 캐시 재기록을 원인별로 나눈 값(`lead_miss_rewrite_<원인>`)을 시도 합과 스테이지당 값으로 냅니다.
+
+### Why
+
+- 게이트 지연이 큰 창에서 단독 설계 리드의 캐시 쓰기 증가의 가장 큰 몫이 게이트 호출을 여러 개 실은 응답 뒤의 긴 도구 대기에서 나왔습니다.
+
 ## [3.87.6] - 2026-12-18
 
 재부팅이나 강제 종료로 주인 기록 없이 남은 진행 채널 락이 더 이상 채널을 런 끝까지 막지 않습니다. 기록 없는 락은 만든 지 30초 안에만 획득 중으로 보고, 그보다 오래됐거나 30초 넘게 미래 시각으로 찍힌 락은 좌석의 첫 재연결이 회수해 채널을 띄웁니다.
