@@ -73,7 +73,7 @@
 #   successor.sh release --source <id>
 #   successor.sh commit  --source <id> --successor <새 id>
 #   successor.sh opened  --source <id> --ground <파일>
-#   successor.sh started --source <id>
+#   successor.sh started --source <id> [--successor <기동한 후속 id>]
 #   successor.sh scan    --home <설정 디렉터리> --homes <JSON 목록>
 #   successor.sh session --source <id>
 #   successor.sh report  <원장> <런 id>
@@ -708,10 +708,25 @@ sc_cmd_opened() {
 }
 
 sc_cmd_started() {
-  local rc=0
+  # sc_cmd_started <follow-up id or empty> — turn `기동` to `예`, once. Under
+  # the claim, a record that already reads `예`, or that names another
+  # follow-up than the one the caller started, is refused with 3 and left as
+  # it is: a second starter, or one that read `후속` before a person's
+  # re-kickoff replaced it, marks nothing.
+  local want="$1" rc=0 cur
   [ "$(sc_rec_get "$SC_SRC" 상태)" = "열었음" ] || { sc_log "기록이 열었음이 아니다"; return 1; }
-  [ "$(sc_rec_get "$SC_SRC" 기동)" = "예" ] && return 0
   sc_writer_begin "$SC_ARG_ACTOR" 기동 || return
+  cur=$(sc_rec_get "$SC_SRC" 후속)
+  if [ "$(sc_rec_get "$SC_SRC" 기동)" = "예" ]; then
+    sc_log "후속 $cur 은 이미 기동으로 표시됐다 — 다시 표시하지 않는다"
+    sc_release "$SC_D" "$SC_CLAIM_N"
+    return 3
+  fi
+  if [ -n "$want" ] && [ "$cur" != "$want" ]; then
+    sc_log "기록의 후속은 $cur 이고 기동한 것은 $want 이다 — 표시하지 않는다"
+    sc_release "$SC_D" "$SC_CLAIM_N"
+    return 3
+  fi
   sc_put "$SC_D" "$SC_SESSION" '. + {"기동": "예"}' || rc=$?
   sc_release "$SC_D" "$SC_CLAIM_N"
   return "$rc"
@@ -797,17 +812,23 @@ sc_cmd_scan() {
 # ---------------------------------------------------------------------------
 
 sc_cmd_session() {
+  # Exit 0 only when the child ran; 1 when nothing was started (the switch, a
+  # record that is not `세션 판단`, CI without a CLI), and 3 or 4 from the claim.
   local sid rc=0 cfg bin child t0 n st succ tries kill_at
-  if [ -e "$SC_OFF" ]; then sc_log "session: successor.off 가 있어 판정 세션을 띄우지 않는다"; return 0; fi
+  if [ -e "$SC_OFF" ]; then sc_log "session: successor.off 가 있어 판정 세션을 띄우지 않는다"; return 1; fi
   [ "$(sc_rec_get "$SC_SRC" 상태)" = "대기 중" ] && [ "$(sc_rec_get "$SC_SRC" '대기 종류')" = "세션 판단" ] \
     || { sc_log "session: $SC_SRC 의 기록이 세션 판단이 아니다"; return 1; }
   if [ -n "${CI:-}" ] && [ -z "${CC_CLAUDE_BIN:-}" ]; then
     sc_log "session: CI 에서는 실제 CLI 를 부르지 않는다"
-    return 0
+    return 1
   fi
   sid=$(sc_uuid)
   SC_ACTOR=호스트; SC_SESSION="$sid"
   sc_take "$SC_D" 호스트 "$sid" "$$" || return
+  # One line per launch, outside the record: a child that gave the claim back
+  # with the record still unsettled counts no attempt, so the host reads this
+  # file too and starts no third session on the source.
+  printf '%s\t%s\n' "$sid" "$(sc_iso "$(sc_now)")" >> "$SC_D/session.launches" 2>/dev/null || true
   cfg=$(sed -n '1p' "$SC_RD/config-dir" 2>/dev/null); cfg=${cfg%/}
   bin="${CC_CLAUDE_BIN:-claude}"
   (
@@ -1034,7 +1055,9 @@ sc_main() {
     release) sc_cmd_release ;;
     commit) sc_cmd_commit "$succ" ;;
     opened) sc_cmd_opened "$ground" ;;
-    started) sc_cmd_started ;;
+    started)
+      [ -z "$succ" ] || sc_valid_id "$succ" || sc_usage "--successor 가 런 id 가 아니다: $succ"
+      sc_cmd_started "$succ" ;;
     session) sc_cmd_session ;;
     *) sc_usage "알 수 없는 명령: $cmd" ;;
   esac

@@ -2047,24 +2047,47 @@ fleet_successor_opener_gone() {
   [ "$rc" = "1" ]
 }
 
+fleet_successor_session_due() {
+  # fleet_successor_session_due <source id> <attempts> — rc 0 when a headless
+  # session may run on a `세션 판단` record now: its attempts are below the
+  # helper's cap of two, nobody holds a live claim on it (a seat, a person, or
+  # another label's session is judging it), and its run has no seat — the host
+  # moves such a wait only when no seat is there, so a session beside a live or
+  # unknown seat could only give the claim back. Read by the helper's own rules.
+  # The helper's launch file caps it too: a session whose child gave the claim
+  # back with the record unsettled counts no attempt, and without this a source
+  # would start one session every tick.
+  local n=0
+  case "$2" in ''|*[!0-9]*) ;; *) [ "$2" -lt 2 ] || return 1 ;; esac
+  [ ! -f "$PACE_ROOT/successor/$1/session.launches" ] \
+    || n=$(awk 'END { print NR }' "$PACE_ROOT/successor/$1/session.launches" 2>/dev/null || echo 0)
+  [ "${n:-0}" -lt 2 ] || return 1
+  ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" || exit 2
+    sc_claim_held "$SC_ROOT/$1" && exit 1
+    [ "$(sc_seat_state "$SC_RUN_ROOT/$1")" = "없음" ] ) >/dev/null 2>&1
+}
+
 fleet_successor_pick() {
   # fleet_successor_pick <session|start> <home> <homes json> — the source id of
   # the earliest record by `처음 시각` that is this label's and is waiting for
-  # a headless session (`세션 판단`), or for its follow-up to start (`열었음`,
-  # `기동=대기`, opened by the host or by a session that is gone).
-  local want="$1" home="$2" homes="$3" f src row st wk first up who sess best="" best_at=""
+  # a headless session (`세션 판단`, due by fleet_successor_session_due), or
+  # for its follow-up to start (`열었음`, `기동=대기`, opened by the host or by
+  # a session that is gone).
+  local want="$1" home="$2" homes="$3" f src row st wk first up who sess tries best="" best_at=""
   for f in "$PACE_ROOT/successor"/*/record.json; do
     [ -f "$f" ] || continue
     src=$(basename "$(dirname "$f")")
     # A separator that is not white space: `read` folds a run of tabs into one,
     # and an empty field would shift every field after it.
-    row=$(jq -r '[.["상태"] // "", .["대기 종류"] // "", .["처음 시각"] // "", .["기동"] // "", .["담당"] // "", .["세션"] // ""] | join("\u001f")' "$f" 2>/dev/null || true)
+    row=$(jq -r '[.["상태"] // "", .["대기 종류"] // "", .["처음 시각"] // "", .["기동"] // "", .["담당"] // "", .["세션"] // "", (.["시도"] // 0 | tostring)] | join("\u001f")' "$f" 2>/dev/null || true)
     [ -n "$row" ] || continue
-    IFS=$'\037' read -r st wk first up who sess <<EOF
+    IFS=$'\037' read -r st wk first up who sess tries <<EOF
 $row
 EOF
     case "$want" in
-      session) [ "$st" = "대기 중" ] && [ "$wk" = "세션 판단" ] || continue ;;
+      session)
+        [ "$st" = "대기 중" ] && [ "$wk" = "세션 판단" ] || continue
+        fleet_successor_session_due "$src" "$tries" || continue ;;
       start)
         [ "$st" = "열었음" ] && [ "$up" = "대기" ] || continue
         [ "$who" = "호스트" ] || fleet_successor_opener_gone "$sess" || continue ;;
@@ -2113,14 +2136,45 @@ fleet_successor_start() {
   # A RUN DIRECTORY THAT ALREADY HAS `seat-call` is told apart by
   # `host-started`: without it a seat already started the run and only step 3
   # remains; with it an earlier tick stopped between 2 and 3 and goes on from 3.
-  # Succeeds when the record was moved to `기동=예`.
-  local lane="$1" home="$2" src="$3" rec base succ man rd ledger lbase pdir tr rc=0 fresh=0
+  #
+  # ONE STARTER AT A TIME PER FOLLOW-UP. A source whose account is no label's
+  # is picked by every label, so the whole start runs under the follow-up run's
+  # re-entry lock — the one a boot re-entry of that run takes — and the record
+  # is read again under it: a starter that comes second finds `기동=예` (or a
+  # follow-up a person's re-kickoff replaced) and writes nothing, and the three
+  # files of step 2 are removed only by the call that wrote them.
+  # Succeeds when the record was moved to `기동=예`; 1 when nothing started.
+  local lane="$1" home="$2" src="$3" rec succ lk rc=0
+  rec="$PACE_ROOT/successor/$src/record.json"
+  succ=$(jq -r '.["후속"] // empty' "$rec" 2>/dev/null || true)
+  if [ -z "$succ" ]; then
+    fleet_log "후속 $lane: $src 의 기록에 후속이 없다 — 기동하지 않는다"
+    return 1
+  fi
+  mkdir -p "$(fleet_reentry_dir)"
+  lk="$(fleet_reentry_dir)/$succ.lock"
+  if ! fleet_reentry_lock "$lk"; then
+    fleet_log "후속 $lane: $succ 는 다른 기동이나 재진입이 쥐고 있다 — 기동하지 않는다"
+    return 1
+  fi
+  fleet_successor_start_locked "$lane" "$home" "$src" "$succ" || rc=$?
+  fleet_reentry_unlock "$lk"
+  return "$rc"
+}
+
+fleet_successor_start_locked() {
+  # fleet_successor_start_locked <lane> <home> <source id> <follow-up id> — the
+  # body of fleet_successor_start, run under the follow-up's lock.
+  local lane="$1" home="$2" src="$3" succ="$4" rec base man rd ledger lbase pdir tr rc=0 fresh=0
   local R_HOME R_GATE R_MAN R_WT R_MARK R_TGT R_CP R_SF
   rec="$PACE_ROOT/successor/$src/record.json"
   base=$(jq -r '.["베이스"] // empty' "$rec" 2>/dev/null || true)
-  succ=$(jq -r '.["후속"] // empty' "$rec" 2>/dev/null || true)
-  if [ -z "$base" ] || [ -z "$succ" ]; then
-    fleet_log "후속 $lane: $src 의 기록에 베이스나 후속이 없다 — 기동하지 않는다"
+  if [ "$(jq -r '[.["상태"] // "", .["후속"] // "", .["기동"] // ""] | join("/")' "$rec" 2>/dev/null || true)" != "열었음/$succ/대기" ]; then
+    fleet_log "후속 $lane: $src 의 기록이 더는 후속 $succ 의 기동 대기가 아니다 — 기동하지 않는다"
+    return 1
+  fi
+  if [ -z "$base" ]; then
+    fleet_log "후속 $lane: $src 의 기록에 베이스가 없다 — 기동하지 않는다"
     return 1
   fi
   man="$base/docs/pipeline-run/$succ.plan.md"
@@ -2130,7 +2184,7 @@ fleet_successor_start() {
   fi
   rd="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$succ"
   if [ -f "$rd/seat-call" ] && [ ! -e "$rd/host-started" ]; then
-    fleet_successor_cmd "$base" started --source "$src" --actor 호스트 >/dev/null 2>&1 || rc=$?
+    fleet_successor_cmd "$base" started --source "$src" --successor "$succ" --actor 호스트 >/dev/null 2>&1 || rc=$?
     fleet_log "후속 $lane: $src 의 후속 $succ 는 좌석이 이미 기동했다 — 기동 표시만 한다 (rc=$rc)"
     if [ "$rc" = "0" ]; then return 0; fi
     return 1
@@ -2172,9 +2226,9 @@ fleet_successor_start() {
     fi
   fi
   rc=0
-  fleet_successor_cmd "$base" started --source "$src" --actor 호스트 >/dev/null 2>&1 || rc=$?
+  fleet_successor_cmd "$base" started --source "$src" --successor "$succ" --actor 호스트 >/dev/null 2>&1 || rc=$?
   if [ "$rc" != "0" ]; then
-    rm -f "$rd/host-started" "$rd/ends-on-done" "$rd/seat-call"
+    [ "$fresh" != 1 ] || rm -f "$rd/host-started" "$rd/ends-on-done" "$rd/seat-call"
     fleet_log "후속 $lane: $src 의 기동 표시가 거부됐다 (rc=$rc) — $succ 를 기동하지 않는다"
     return 1
   fi
@@ -2195,8 +2249,10 @@ fleet_successor_start() {
 
 fleet_successor_work() {
   # fleet_successor_work <lane> <home> — (2c). rc 0 when it ran a session or
-  # started a run, so the tick starts no backlog head.
-  local lane="$1" home="${2%/}" inv homes src did=1
+  # started a run, so the tick starts no backlog head. A session that was not
+  # started and a start that started nothing are not work: a failure that
+  # repeats every tick must not hold this label's backlog back.
+  local lane="$1" home="${2%/}" inv homes src did=1 rc
   fleet_successor_off && return 1
   inv=$(fleet_inventory_json)
   homes=$(fleet_label_homes_json "$inv" "$(fleet_dirs_json "$inv")")
@@ -2204,18 +2260,21 @@ fleet_successor_work() {
   if [ -n "$src" ]; then
     fleet_busy_write "$lane" "$src" || fleet_log "후속 $lane: 실행 표지를 쓰지 못했다"
     fleet_log "후속 $lane: $src 의 판정 세션을 돌린다"
-    fleet_successor_cmd "${HOME:-/tmp}" session --source "$src" >> "$PACE_ROOT/successor-scan.log" 2>&1 \
-      || fleet_log "후속 $lane: $src 의 판정 세션이 실패했다 (rc=$?)"
+    rc=0
+    fleet_successor_cmd "${HOME:-/tmp}" session --source "$src" >> "$PACE_ROOT/successor-scan.log" 2>&1 || rc=$?
     fleet_busy_drop
-    did=0
+    if [ "$rc" = 0 ]; then did=0
+    else fleet_log "후속 $lane: $src 의 판정 세션을 띄우지 않았거나 실패했다 (rc=$rc)"
+    fi
   fi
   src=$(fleet_successor_pick start "$home" "$homes")
   if [ -n "$src" ]; then
     fleet_busy_write "$lane" "$(jq -r '.["후속"] // empty' "$PACE_ROOT/successor/$src/record.json" 2>/dev/null || true)" \
       || fleet_log "후속 $lane: 실행 표지를 쓰지 못했다"
-    fleet_successor_start "$lane" "$home" "$src" || true
+    rc=0
+    fleet_successor_start "$lane" "$home" "$src" || rc=$?
     fleet_busy_drop
-    did=0
+    [ "$rc" != 0 ] || did=0
   fi
   [ "$did" = 0 ] || return 1
   fleet_job_wait_repairs

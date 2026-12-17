@@ -156,7 +156,7 @@ Adoption is reached only here, from a person's interactive kickoff: the seat doe
 4. **Commit.** Right before 7.3, `successor.sh commit --source <id> --successor <new id>`. Any exit but 0 ends the mode with nothing written.
 5. **Open, do not start.** Finish 7.3–7.7, write item 8's head line to a file made by `mktemp`, call `successor.sh opened --source <id> --ground <that file>`, and end. Do not start the run — no `snapshot`, no `router-shift`, no watcher and no channel: the next host tick starts it. Item 7.8 is not performed.
 
-Any other stop between 1 and 5 calls `successor.sh release --source <id>` before it ends.
+Any other stop between 1 and 5 just ends, and never calls `successor.sh release`: the `session` that started this mode holds the claim until this mode ends, then counts the attempt — a second failed attempt records `판정 누락 · 판정 세션 실패` — and records `열지 않음 · 동결 중단` itself when a `commit` marker was left. Where `references/rekickoff.md` tells a stop to call `release`, this mode ends instead. A `release` here would leave the record unsettled with no attempt counted, so the next host tick would start another session on it.
 
 ### Step 1: Read the contracts, then judge the entry
 

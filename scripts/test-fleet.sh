@@ -1507,6 +1507,59 @@ check "scan: 다른 레이블 계정의 런은 그 레이블에 맡긴다" "$( [
 sfleet u2 >/dev/null 2>&1
 check "scan: 그 레이블의 틱이 판정한다" "$(s_rec SF4 원천)" "SF4"
 check "scan: 모델 없는 판정은 재킥오프 보조를 원천 베이스에서 부른다" "$(grep -c "^rekick judge --prev SE4 --base $WT_MAIN" "$TEST_LOG_DIR/rekick.log" || true)" "1"
+
+# (2c) THE SESSION: capped at two launches, never beside a live seat, and a tick
+# that started nothing goes on to the backlog.
+s_session() {
+  # s_session <source> <home> [seat session] — a `세션 판단` record whose run
+  # has no seat (`host-started`), or a live seat when one is named.
+  local rd="$WORK/xdg/cc-cmds/run/$1"
+  mkdir -p "$rd" "$PACE/successor/$1"
+  printf '%s\n' "$2" > "$rd/config-dir"
+  if [ -n "${3:-}" ]; then
+    printf '%s\n' "$3" > "$rd/session-lineage"
+    printf '{"last_activity_ms": %s}\n' "$(( $(date -u +%s) * 1000 ))" > "$WORK/attn/status/$3.json"
+  else
+    : > "$rd/host-started"
+  fi
+  jq -n --arg s "$1" --arg b "$WT_MAIN" --arg t "$(iso $(( NOW - 600 )))" '
+    {schema: "cc-successor v1", "원천": $s, "원장": ($b + "/docs/pipeline-run/" + $s + ".md"),
+     "매니페스트": ($b + "/docs/pipeline-run/" + $s + ".plan.md"), "베이스": $b,
+     "상태": "대기 중", "대기 종류": "세션 판단", "다시 볼 시각": null, "담당": "호스트", "세션": "host-1",
+     "사유": null, "근거": null, "질문": null, "후속": null, "기동": null, "시도": 0,
+     "처음 시각": $t, "갱신 시각": $t}' > "$PACE/successor/$1/record.json"
+}
+# A judgment session that gives the claim back with the record unsettled.
+cat > "$SO/claude-release" <<EOF
+#!/usr/bin/env bash
+src=\${2##* }
+printf 'sess %s\n' "\$src" >> "\$TEST_LOG_DIR/sess.log"
+bash "$SO/successor.sh" release --source "\$src" >/dev/null 2>&1
+EOF
+chmod +x "$SO/claude-release"
+sfleet_s() { CC_CLAUDE_BIN="$SO/claude-release" sfleet "$@"; }
+d_fresh d-succ5 sb5
+s_session SB5 "$H1"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 첫 틱은 세션을 띄우고 백로그를 시작하지 않는다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || true):$(backlog_status sb5)" "1:pending"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 반납한 자식이면 다음 틱이 한 번 더 띄운다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" || true)" "2"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 두 번 띄운 기록에는 셋째 세션이 없다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" || true)" "2"
+check "판정 세션: 띄울 것이 없는 틱은 백로그로 간다" "$(backlog_status sb5)" "done"
+
+d_fresh d-succ6 sb6
+s_session SB6 "$H1" seat-sb6
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 좌석이 살아 있는 런에는 세션을 띄우지 않고 백로그로 간다" \
+  "$(grep -c '^sess SB6$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || true):$(backlog_status sb6)" "0:done"
+
+# (2c) THE START: a start that started nothing goes on to the backlog.
+d_fresh d-succ7 sb7
+s_opened SA7 SN7 "$H1"
+rm -f "$SPR/SN7.plan.md"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 기동하지 못한 틱은 기동 대기를 두고 백로그로 간다" "$(s_rec SA7 기동):$(backlog_status sb7)" "대기:done"
 rm -rf "$WORK"/xdg/cc-cmds/run/S[ABEFN]* "$SPR"
 
 # --- usage ----------------------------------------------------------------------
