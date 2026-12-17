@@ -24,6 +24,10 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-halt-question-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 # 도우미는 기록의 절대 경로를 디렉터리에서 다시 구한다 — TMPDIR 끝의 / 가 겹친 꼴을 맞춰 둔다.
 WORK=$(cd "$WORK" && pwd)
+# 계정 줄 도우미(visual-config.sh owner)가 호스트의 cc-lane 목록과 설정을 읽지 않게 한다 —
+# 레인은 기록에서만 온다.
+export XDG_CONFIG_HOME="$WORK/xdg" XDG_STATE_HOME="$WORK/xdg-state"
+unset CC_PIPELINE_RUN_DIR CC_PIPELINE_RUN_ID
 
 passed=0; failed=0
 ok()    { passed=$((passed + 1)); printf 'PASS: %s\n' "$1"; }
@@ -33,6 +37,8 @@ truthy() { if [ "$2" = "1" ]; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 
 MAX=200
 MORE='…(본문에 이어짐)'
+# 런의 halt/ 밖에 있는 캔버스 기록(시각-판정·디자인-시스템-판정·발행-실패)의 계정 줄.
+HEAD_OUT='캔버스 계정: 확인 불가 — 정지 기록이 런의 halt 디렉터리 밖에 있습니다'
 
 cpn() { printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' '; }
 nows() { printf '%s' "$1" | tr -d ' \t\r\n'; }
@@ -66,12 +72,15 @@ json_option_lines() {
 
 assert_shape() {
   # assert_shape <제목> <기록> — 분량, 갈래, 선택지 바이트 동일 (실측 기록 재연에도 쓴다).
-  local t="$1" f="$2" q name
-  q=$(jqv .question)
+  local t="$1" f="$2" q qq name
+  qq=$(jqv .question)
+  # 캔버스 기록의 질문은 `<계정 줄> · ` 머리로 시작한다 — 갈래 단언은 머리 뒤를 본다.
+  q=$qq
+  case "$q" in '캔버스 계정: '*' · '*) q=${q#*' · '} ;; esac
   name=$(basename "$f"); name=${name%.md}
   check "$t: exit 0" "$rc" "0"
-  truthy "$t: question 이 ${MAX} 코드포인트 이하" "$([ "$(cpn "$q")" -le "$MAX" ] && echo 1)" "$(cpn "$q") 코드포인트"
-  check "$t: question 에 줄바꿈이 없다" "$(printf '%s' "$q" | wc -l | tr -d ' ')" "0"
+  truthy "$t: question 이 ${MAX} 코드포인트 이하" "$([ "$(cpn "$qq")" -le "$MAX" ] && echo 1)" "$(cpn "$qq") 코드포인트"
+  check "$t: question 에 줄바꿈이 없다" "$(printf '%s' "$qq" | wc -l | tr -d ' ')" "0"
   case "$(jqv .source)" in
     원문) ok "$t: 원문 갈래" ;;
     요지|대체) check "$t: question 이 [$name] 으로 시작한다" "$(has "[$name] " "${q:0:$((${#name} + 3))}")" "1" ;;
@@ -127,8 +136,10 @@ F1=$(mk 'c1/S2P#5.md' visual-publish-unattended '시각-판정 — 판 5' - "$LO
 render "$F1"
 assert_shape "1" "$F1"
 Q1=$(jqv .question)
+check "1: 런 밖 기록의 question 은 확인 불가 계정 줄 머리로 시작한다" "$(has "$HEAD_OUT · [S2P#5] " "$Q1")" "1"
+Q1=${Q1#"$HEAD_OUT · "}
 check "1: source 가 대체" "$(jqv .source)" "대체"
-check "1: [S2P#5] 로 시작한다" "${Q1:0:8}" "[S2P#5] "
+check "1: 머리 뒤는 [S2P#5] 로 시작한다" "${Q1:0:8}" "[S2P#5] "
 check "1: 시각-판정 대체 문장을 담는다" "$(has '캔버스의 화면을 구현 기준으로 승인할지 판정합니다' "$Q1")" "1"
 check "1: 첫 주소를 담는다" "$(has "— 주소: $URL1 " "$Q1")" "1"
 check "1: 둘째 주소는 담지 않는다" "$(has 'canvas/p2' "$Q1")" "0"
@@ -138,7 +149,8 @@ check "1: 각 preview 가 그 라벨의 리스크 조각과 같다" "$(jqv '.opt
 B1=$(jqv .body)
 check "1: 본문에 추천 근거 줄이 있다" "$(printf '%s\n' "$B1" | grep -cxF '**추천 근거**: (없음)')" "1"
 check "1: 본문에 추천 줄이 있다" "$(printf '%s\n' "$B1" | grep -cxF '**추천**: (없음) — 화면이 맞는지는 화면을 본 사람만 판정한다')" "1"
-check "1: 본문 첫 줄은 도우미가 만든 판정 요지" "$(printf '%s\n' "$B1" | sed -n '1p')" "**판정 요지**(기록에 없어 좌석 도우미가 만든 문장): 캔버스의 화면을 구현 기준으로 승인할지 판정합니다 — 주소: $URL1"
+check "1: 본문 첫 부분은 계정 줄" "$(printf '%s\n' "$B1" | sed -n '1p')" "$HEAD_OUT"
+check "1: 계정 줄 다음 부분은 도우미가 만든 판정 요지" "$(printf '%s\n' "$B1" | sed -n '3p')""**판정 요지**(기록에 없어 좌석 도우미가 만든 문장): 캔버스의 화면을 구현 기준으로 승인할지 판정합니다 — 주소: $URL1"
 P1=$(qpart)
 truthy "1: 본문의 질문 원문 부분이 두 문단 이상" "$([ "$(printf '%s\n' "$P1" | grep -c .)" -ge 2 ] && echo 1)" "$(printf '%s\n' "$P1" | grep -c .) 문단"
 check "1: 공백을 지운 원문 부분이 공백을 지운 질문 문면과 같다" "$(nows "$P1")" "$(nows "$LONGQ")"
@@ -153,9 +165,14 @@ mkdir -p "$WORK/c2"
 F2=$(mk 'c2/S2P#5.md' visual-publish-unattended '시각-판정' "$GIST150" "$LONGQ" "$VOPTS" "$VRISK")
 render "$F2"
 assert_shape "2" "$F2"
-check "2: question 이 [S2P#5] <요지> 와 바이트 동일" "$(jqv .question)" "[S2P#5] $GIST150"
+# 계정 줄 머리(43)와 ` · ` 가 예산을 154 로 줄이므로 `[S2P#5] <요지>`(158)는 잘린다.
+Q2=$(jqv .question)
+check "2: question 은 200 코드포인트를 꽉 채운다" "$(cpn "$Q2")" "200"
+check "2: question 은 계정 줄 머리 다음 [S2P#5] <요지> 로 시작한다" "$(has "$HEAD_OUT · [S2P#5] 판정 요지 문장" "$Q2")" "1"
+Q2=${Q2#"$HEAD_OUT · "}; Q2=${Q2%"$MORE"}
+check "2: 머리 뒤는 [S2P#5] <요지> 의 앞부분이고 끝이 $MORE" "$(case "[S2P#5] $GIST150" in "$Q2"*) echo 1 ;; *) echo 0 ;; esac)/$(has "$MORE" "$(jqv .question)")" "1/1"
 check "2: source 가 요지" "$(jqv .source)" "요지"
-check "2: 본문 첫 줄은 기록의 요지 줄" "$(jqv .body | sed -n '1p')" "**판정 요지**: $GIST150"
+check "2: 계정 줄 다음 부분은 기록의 요지 줄" "$(jqv .body | sed -n '3p')" "**판정 요지**: $GIST150"
 
 # --- 3. 너무 긴 요지 --------------------------------------------------------------
 GIST250=$(printf '가나다라마바사아자차%.0s' $(seq 1 25))
@@ -165,7 +182,7 @@ render "$F3"
 Q3=$(jqv .question)
 truthy "3: question 이 상한 이하" "$([ "$(cpn "$Q3")" -le "$MAX" ] && echo 1)" "$(cpn "$Q3")"
 check "3: 끝이 $MORE" "$(has "$MORE" "${Q3: -${#MORE}}")" "1"
-check "3: 본문 첫 부분에 요지 전체가 있다" "$(jqv .body | sed -n '1p')" "**판정 요지**: $GIST250"
+check "3: 계정 줄 다음 부분에 요지 전체가 있다" "$(jqv .body | sed -n '3p')" "**판정 요지**: $GIST250"
 
 # --- 4. 짧은 한 줄 기록 -----------------------------------------------------------
 SHORTQ='짧은 질문입니다 — 계속할까요?'
@@ -462,6 +479,99 @@ printf '#!/bin/sh\nexit 1\n' > "$WORK/bin21/shasum"
 chmod +x "$WORK/bin21/shasum"
 OUT=$(PATH="$WORK/bin21:$PATH" bash "$HQ" render --record "$F21" 2>"$WORK/err"); rc=$?
 check "21: 실패하는 shasum 이 PATH 앞에 있으면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
+
+# --- 22. 캔버스 계정 줄: 캔버스 기록은 질문 문면과 무관하게 계정 줄로 시작한다 ------------
+# 도우미는 기록 경로만으로 설계 문서를 찾는다 — 런 디렉터리(halt/ 의 부모)의 ledger-path 가
+# 가리키는 원장, 그 옆의 <런 id>.plan.md 매니페스트, 머리의 origin-worktree= 로 구한 베이스,
+# `## 요소` 의 `**설계 문서**`. 계정 줄은 그 문서로 visual-config.sh owner 를 부른 첫 줄이다.
+DR22="$WORK/drepo22"
+mkdir -p "$DR22/docs"
+(cd "$DR22" && git init -q)
+DRP22=$(cd "$DR22" && pwd -P)
+LONGNAME=$(printf 'long-design-name-%.0s' $(seq 1 9))
+printf '# 설계\n' > "$DR22/docs/feature.md"
+printf '# 설계\n' > "$DR22/docs/$LONGNAME.md"
+ACCT22="$DRP22/docs/visual-account/docs-feature.md"
+OWNER22='canvas.owner@example.invalid'
+write_acct22() { # <record path> <owner-doc> <account>
+  mkdir -p "$(dirname "$1")"
+  { printf '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=%s -->\n' "$2"
+    printf '**계정**: %s\n**출처**: 발행 · 2099-01-01T00:00:00Z\n' "$3"; } > "$1"
+}
+write_acct22 "$ACCT22" docs/feature.md "$OWNER22"
+mkrun() { # mkrun <런 id> <설계 문서 값> [noledger] — 런 디렉터리와 원장·매니페스트를 만들고 런 디렉터리를 낸다
+  local rd="$WORK/run/$1" pr="$WORK/pipeline-run-$1"
+  mkdir -p "$rd/halt" "$pr"
+  printf '# 파이프라인 런 보고서 — %s\n\n' "$1" > "$pr/$1.md"
+  printf '# 파이프라인 런 매니페스트 — %s\n<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=%s;\n     origin-worktree=%s;\n     NOT a design doc -->\n\n## 요소\n**설계 문서**: %s\n**리뷰 대상**: (없음)\n' \
+    "$1" "$1" "$DR22" "$2" > "$pr/$1.plan.md"
+  [ "${3:-}" = noledger ] || printf '%s\n' "$pr/$1.md" > "$rd/ledger-path"
+  printf '%s' "$rd"
+}
+RID22=20990101-hq000022
+RD22=$(mkrun "$RID22" docs/feature.md)
+Q22='캔버스의 화면을 보고 승인할지 답합니다'
+F22=$(mk "run/$RID22/halt/S2P#3.md" visual-publish-unattended '시각-판정 — 판 1' - "$Q22" "$VOPTS" "$VRISK")
+check "22: 픽스처 질문 문면에 계정이 없다" "$(has '계정' "$Q22")/$(has '@' "$Q22")" "0/0"
+render "$F22"
+assert_shape "22" "$F22"
+check "22: 본문 첫 부분이 계정 줄" "$(jqv .body | sed -n '1p')" "캔버스 계정: $OWNER22"
+check "22: question 이 <계정 줄> · <질문> 이다" "$(jqv .question)" "캔버스 계정: $OWNER22 · $Q22"
+check "22: 줄어든 예산에도 질문이 들면 source 는 원문" "$(jqv .source)" "원문"
+form "$F22"
+check "22: 질문지의 질문도 계정 줄로 시작한다" "$(jqv '.questions[0].question')" "캔버스 계정: $OWNER22 · $Q22"
+check "22: 질문지 title 은 그대로" "$(jqv .title)" "[S2P#3] 승인 질문"
+printf '%s\n' '<!-- cc-visual-lane v1; writer=gate; reader=run.sh,visual-config.sh,visual-publish-unattended -->' \
+  '**레인**: u7' "**계정**: $OWNER22" > "$RD22/visual-lane"
+render "$F22"
+check "22: 런 지역 이관 기록의 같은 계정이면 레인이 붙는다" "$(jqv .body | sed -n '1p')" "캔버스 계정: $OWNER22 (레인 u7)"
+check "22: 레인이 붙은 question" "$(jqv .question)" "캔버스 계정: $OWNER22 (레인 u7) · $Q22"
+rm -f "$RD22/visual-lane"
+for st in '디자인-시스템-판정' '발행-실패 — 회차 2'; do
+  F22s=$(mk "run/$RID22/halt/S2P#4.md" visual-publish-unattended "$st" - "$Q22" "$VOPTS" -)
+  render "$F22s"
+  check "22: $st 기록에도 계정 줄이 붙는다" "$(jqv .body | sed -n '1p')/$(has "캔버스 계정: $OWNER22 · " "$(jqv .question)")" "캔버스 계정: $OWNER22/1"
+done
+F22b=$(mk "run/$RID22/halt/S2P#5.md" visual-publish-unattended '금지-후보' - "$Q22" "$VOPTS" - '**금지 후보**: ban-x')
+F22o=$(mk "run/$RID22/halt/S9#1.md" implement-unattended 'Step 3 검사' - "$Q22" "$VOPTS" -)
+for f in "$F22b" "$F22o"; do
+  render "$f"
+  check "22: $(basename "$f") 기록에는 계정 줄이 없다" "$(has '캔버스 계정' "$OUT")/$(jqv .question)" "0/$Q22"
+done
+# 미지정: 계정 기록 없이 사이드카가 발행된 문서
+rm -f "$ACCT22"
+mkdir -p "$DRP22/docs/visual"
+printf '%s\n' '# 시각 사이드카' '<!-- cc-visual v1; writer=visual; owner-doc=docs/feature.md; reader=implement -->' \
+  '**상태**: 발행됨' '' '### 화면 home' '**아티팩트**: https://example.invalid/canvas/p1' > "$DRP22/docs/visual/docs-feature.md"
+render "$F22"
+check "22: 발행됐는데 계정 기록이 없으면 확인 불가 줄" "$(jqv .body | sed -n '1p')" "캔버스 계정: 확인 불가 — 발행된 문서인데 계정 기록이 없습니다"
+check "22: 확인 불가여도 질문은 그대로 낸다" "$(jqv .question)" "캔버스 계정: 확인 불가 — 발행된 문서인데 계정 기록이 없습니다 · $Q22"
+write_acct22 "$ACCT22" docs/feature.md "$OWNER22"
+# 실패 단계마다 자기 사유
+reason_of() { render "$1"; jqv .body | sed -n '1p'; }
+mkdir -p "$WORK/run/20990101-hq000023/halt"
+F22m=$(mk "run/20990101-hq000023/halt/S2P#1.md" visual-publish-unattended '시각-판정' - "$Q22" "$VOPTS" -)
+check "22: ledger-path 가 없으면 매니페스트를 찾지 못했다는 사유" "$(reason_of "$F22m")" "캔버스 계정: 확인 불가 — 런 매니페스트를 찾지 못했습니다"
+mkrun 20990101-hq000024 '(없음)' >/dev/null
+F22n=$(mk "run/20990101-hq000024/halt/S2P#1.md" visual-publish-unattended '시각-판정' - "$Q22" "$VOPTS" -)
+check "22: 매니페스트에 설계 문서가 없으면 그 사유" "$(reason_of "$F22n")" "캔버스 계정: 확인 불가 — 매니페스트에 설계 문서가 없습니다"
+mkrun 20990101-hq000025 docs/no-such.md >/dev/null
+F22d=$(mk "run/20990101-hq000025/halt/S2P#1.md" visual-publish-unattended '시각-판정' - "$Q22" "$VOPTS" -)
+check "22: 설계 문서가 없으면 그 경로를 싣는 사유" "$(reason_of "$F22d")" "캔버스 계정: 확인 불가 — 설계 문서를 찾지 못했습니다($DRP22/docs/no-such.md)"
+printf '# 밖\n' > "$WORK/outside22.md"
+mkrun 20990101-hq000026 "${WORK#/}/outside22.md" >/dev/null
+F22g=$(mk "run/20990101-hq000026/halt/S2P#1.md" visual-publish-unattended '시각-판정' - "$Q22" "$VOPTS" -)
+check "22: 계정 도우미가 실패하면 종료 코드를 싣는 사유" "$(reason_of "$F22g")" "캔버스 계정: 확인 불가 — 계정 도우미가 답하지 않았습니다(종료 코드 2)"
+# 긴 사유: 긴 문서 이름의 손상된 계정 기록
+ACCTL="$DRP22/docs/visual-account/docs-$LONGNAME.md"
+write_acct22 "$ACCTL" docs/other.md "$OWNER22"
+mkrun 20990101-hq000027 "docs/$LONGNAME.md" >/dev/null
+F22l=$(mk "run/20990101-hq000027/halt/S2P#1.md" visual-publish-unattended '시각-판정' - "$LONGQ" "$VOPTS" "$VRISK")
+render "$F22l"
+assert_shape "22 긴 사유" "$F22l"
+Q22l=$(jqv .question)
+check "22: 긴 손상 사유도 본문에는 경로까지 다 있다" "$(jqv .body | sed -n '1p')" "캔버스 계정: 확인 불가 — 계정 기록을 읽지 못했습니다($ACCTL)"
+check "22: 120 코드포인트를 넘는 머리는 119 에서 자르고 … 를 붙인다" "$(cpn "${Q22l%%' · '*}")/$(has '… · ' "$Q22l")" "120/1"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]

@@ -2473,6 +2473,8 @@ done <<'EOF'
 런타임 이력|_common/sidecar.md|**One headerless file in that directory is not an extract and no link file pins it:**
 재파견|autopilot/references/act2-seat.md|ask the new `시각-판정` record the re-dispatched stage writes, never `/cc-cmds:visual`
 재파견|autopilot/references/act3-report.md|write that sentence verbatim instead, never the one above
+계정 줄|visual/SKILL.md|run `visual-config.sh owner <document>` right before asking and open the question text with the one line it prints
+계정 줄|visual/SKILL.md|`캔버스 계정: 확인 불가 — 계정 도우미가 답하지 않았습니다(종료 코드 <n>)`
 EOF
 redispatch_blocked='「입력 묶음이 달라져 구현 승인이 무효가 되었다 — 교대가 `S2P` 를 다시 보냈으니 그 단계가 남기는 `시각-판정` 에 답할 것」'
 for lit in \

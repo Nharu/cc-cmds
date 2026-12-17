@@ -49,7 +49,8 @@
 # `account`, `expect` and `record` all read it, so the stage's K0, the gate's
 # pre-launch check and the interactive seat cannot expect different accounts.
 # A document argument that is not a file or sits outside git is a usage error
-# (exit 2) for all four document subcommands, which then write nothing.
+# (exit 2) for all four document subcommands and for `owner`, which then write
+# nothing.
 #
 # Subcommands:
 #   account <doc>      read `command claude auth status --json` in THIS
@@ -85,6 +86,25 @@
 #                      routing off and compares the login itself. The gate's
 #                      grading table has no row for it, so a stage that calls
 #                      it is refused there.
+#   owner <doc>        print the one line a question about this document's
+#                      canvas opens with, and exit 0: `캔버스 계정: <address>
+#                      (레인 <lane id>)`, `캔버스 계정: <address>` when no lane
+#                      is found, or `캔버스 계정: 확인 불가 — <reason>` —
+#                      `발행된 문서인데 계정 기록이 없습니다` (미지정), `계정
+#                      기록을 읽지 못했습니다(<path>)` (손상), `아직 발행 전이라
+#                      계정 기록이 없습니다` (허용, 미설정). The address is
+#                      `doc_expected`'s account, except that an account record
+#                      waiting for a move, when the run-local migration record
+#                      did not decide, prints the earlier address — the account
+#                      that still has the canvases — and ends the line with
+#                      ` — 이동 대기: <new address>`. The lane is the run-local
+#                      migration record's `**레인**`, else the document-level
+#                      migration record's, each only when that record's
+#                      `**계정**` is the printed address (case-insensitively);
+#                      else the first cc-lane inventory lane logged in as that
+#                      address. A record's lane `-` is no lane. Read-only: no
+#                      host log line, no read of this process's own login, and
+#                      allowed inside a run.
 #   record <doc>       the first publish's account record, written right after
 #                      K2 passes. The value is this process's login, never an
 #                      argument. A run-local migration record → nothing
@@ -252,7 +272,7 @@ MODEL_KEYS='ds-generate screen-generate polish implement-large implement-large-t
 MODEL_VOCAB='opus sonnet haiku fable'
 
 usage() {
-  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
+  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | owner <문서> | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
   exit 2
 }
 
@@ -408,6 +428,16 @@ doc_lane_account() {
   case "$(head -n 1 "$DOC_LANE_RECORD" 2>/dev/null || true)" in '<!-- cc-visual-lane-doc v1;'*) ;; *) return 0 ;; esac
   line=$(grep -E '^\*\*계정\*\*: ' "$DOC_LANE_RECORD" 2>/dev/null | tail -n 1 || true)
   trim "${line#\*\*계정\*\*: }"
+}
+
+# The `**레인**` of the document-level migration record, read as
+# doc_lane_account reads its `**계정**`.
+doc_lane_lane() {
+  local line
+  [ -f "$DOC_LANE_RECORD" ] || return 0
+  case "$(head -n 1 "$DOC_LANE_RECORD" 2>/dev/null || true)" in '<!-- cc-visual-lane-doc v1;'*) ;; *) return 0 ;; esac
+  line=$(grep -E '^\*\*레인\*\*: ' "$DOC_LANE_RECORD" 2>/dev/null | tail -n 1 || true)
+  trim "${line#\*\*레인\*\*: }"
 }
 
 # The `**계정**` of the account record when its head is `cc-visual-account v1`
@@ -596,6 +626,41 @@ cmd_expect() {
     미설정) printf '미설정\n' ;;
     손상) printf '손상 %s\n' "$EXP_PATH" ;;
   esac
+}
+
+# --- owner --------------------------------------------------------------------
+cmd_owner() {
+  local addr from tail='' lane='' found=0 la
+  doc_locate "$1" || exit 2
+  doc_expected
+  case "$EXP_KIND" in
+    기록)
+      addr=$EXP_ACCOUNT
+      if [ "$EXP_SRC" != 런이관 ]; then
+        from=$(acct_record_move_from)
+        if [ -n "$from" ]; then
+          tail=" — 이동 대기: $EXP_ACCOUNT"
+          addr=$from
+        fi
+      fi
+      ;;
+    미지정) echo '캔버스 계정: 확인 불가 — 발행된 문서인데 계정 기록이 없습니다'; return 0 ;;
+    손상) echo "캔버스 계정: 확인 불가 — 계정 기록을 읽지 못했습니다(${EXP_PATH})"; return 0 ;;
+    *) echo '캔버스 계정: 확인 불가 — 아직 발행 전이라 계정 기록이 없습니다'; return 0 ;;
+  esac
+  la=$(lower "$addr")
+  if [ "$rec_state" = 정상 ] && [ "$(lower "$rec_account")" = "$la" ]; then
+    lane=$rec_lane; found=1
+  elif [ "$(lower "$(doc_lane_account)")" = "$la" ] && [ -n "$(doc_lane_lane)" ]; then
+    lane=$(doc_lane_lane); found=1
+  fi
+  [ "$found" = 1 ] || lane=$(lane_for_login "$addr")
+  [ "$lane" != - ] || lane=''
+  if [ -n "$lane" ]; then
+    printf '캔버스 계정: %s (레인 %s)%s\n' "$addr" "$lane" "$tail"
+  else
+    printf '캔버스 계정: %s%s\n' "$addr" "$tail"
+  fi
 }
 
 # --- allowed ------------------------------------------------------------------
@@ -1540,6 +1605,7 @@ case "$sub" in
       *) usage ;;
     esac
     ;;
+  owner) [ $# -eq 1 ] || usage; cmd_owner "$1" ;;
   move) [ $# -eq 2 ] || usage; cmd_move "$1" "$2" ;;
   moved) [ $# -eq 1 ] || usage; cmd_moved "$1" ;;
   record) [ $# -eq 1 ] || usage; cmd_record "$1" ;;

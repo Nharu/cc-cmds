@@ -17,6 +17,10 @@
 #              else `[<record name>] <판정 요지>` (`source` = `요지`),
 #              else `[<record name>] <fallback sentence>` (`source` = `대체`),
 #              cut at a code point boundary and ended with HQ_MORE when over.
+#              A canvas record (below) opens it with `<head> · `, the head
+#              being its account line cut to HQ_HEAD_MAX code points, and the
+#              three branches are chosen and cut against what the head leaves
+#              of HQ_QUESTION_MAX; any other record's question has no head.
 #   header   — the first 12 code points of the record name; with
 #              `--approval <id>`, that id instead when it is at most 12 code
 #              points, and the record name's cut otherwise. The seat passes
@@ -24,7 +28,8 @@
 #              approval asked through its `S2P` record), and the session ask
 #              hook reads the header to find which approval's banner the
 #              question replaces. Nothing else in the output changes.
-#   body     — markdown, parts separated by blank lines: the reason the gate
+#   body     — markdown, parts separated by blank lines: a canvas record's
+#              account line, whole (below), the reason the gate
 #              refused an automatic answer to this record, when the run's
 #              ledger holds one (below), the 판정 요지 line, the 추천 and
 #              추천 근거 lines, the question split into paragraphs, the
@@ -50,6 +55,26 @@
 # record with `**어긋남 예외 후보**` lines adds a second question, `exceptions`
 # (see `hq_form`); those lines are read on their own, never as part of the
 # question block, which ends at their field line.
+#
+# THE ACCOUNT LINE. A canvas record — `**스킬**` `visual-publish-unattended`
+# with a `**스텝**` of `시각-판정`, `디자인-시스템-판정` or `발행-실패`, alone
+# or followed by ` — <free text>` — names the Claude Design account its
+# canvases belong to, whatever its own question says. The design document is
+# found from the record's path alone: the record's directory is the run's
+# `halt/`, its parent the run directory, whose `ledger-path` names the ledger;
+# the manifest is `<run directory name>.plan.md` beside the ledger; the base is
+# the common git directory's parent of the manifest head's `origin-worktree=`
+# (that worktree when it has none), and the `## 요소` section's `**설계 문서**`
+# is `<base>/<value>` when that is a file, else `/<value>` — the rule
+# `waiting-decisions.sh` resolves it by. The line is the first line of
+# `visual-config.sh owner <document>` beside this file, called with
+# `CC_PIPELINE_RUN_DIR` set to the run directory so the run-local migration
+# record is read, when it begins `캔버스 계정: `. Otherwise it is `캔버스 계정:
+# 확인 불가 — <reason>`, the reason naming the step that failed: `정지 기록이
+# 런의 halt 디렉터리 밖에 있습니다`, `런 매니페스트를 찾지 못했습니다`,
+# `매니페스트에 설계 문서가 없습니다`, `설계 문서를 찾지 못했습니다(<path>)`
+# or `계정 도우미가 답하지 않았습니다(종료 코드 <n>)`. Any other record's output
+# is what it was without this part, byte for byte.
 #
 # THE REFUSAL PART. When the gate refuses a seat's or a stage's automatic
 # answer on the record's content it writes an `auto-refused` row. The run
@@ -77,7 +102,9 @@
 # bytes; `form` takes render's options and carries the same sentence.
 #
 # READ ONLY, AND NOT THE GATE. This file never calls or sources the gate and
-# writes nothing; it reads the ledger the gate wrote, as a file. The question
+# writes nothing; it reads the ledger and the manifest the gate wrote, as
+# files. The account line comes from calling `visual-config.sh owner` — that
+# subcommand is read-only too. The question
 # block is read and folded by the same rule as
 # the gate's `gate_halt_record_question` — from the `**질문 문면**:` line to
 # the next field line or the closing fence, every run of white space made one
@@ -117,6 +144,12 @@ HQ_FORM_TOTAL_MAX=90000
 HQ_EXCEPTION_QUESTION='문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다.'
 HQ_EXCEPTION_NONE='고를 줄 없음'
 HQ_EXCEPTION_NONE_DESC='예외 없이 모든 어긋남 줄을 화면 문면으로 설계 문서에 반영합니다'
+# A canvas record's question opens with its account line cut to this many
+# code points (the last one `…` when cut), then ` · `.
+HQ_HEAD_MAX=120
+HQ_ACCOUNT_PREFIX='캔버스 계정: '
+HQ_ACCOUNT_UNKNOWN='캔버스 계정: 확인 불가 — '
+HQ_SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 hq_die() { printf 'halt-question: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -143,13 +176,14 @@ hq_cpcut() {
 }
 
 hq_fit() {
-  # hq_fit <text> — the text when it fits the question field, else its head
-  # cut so that HQ_MORE appended still fits.
-  local n
-  if [ "$(hq_cplen "$1")" -le "$HQ_QUESTION_MAX" ]; then
+  # hq_fit <text> [<limit>] — the text when it fits <limit> code points
+  # (HQ_QUESTION_MAX by default), else its head cut so that HQ_MORE appended
+  # still fits.
+  local n max="${2:-$HQ_QUESTION_MAX}"
+  if [ "$(hq_cplen "$1")" -le "$max" ]; then
     printf '%s' "$1"
   else
-    n=$((HQ_QUESTION_MAX - $(hq_cplen "$HQ_MORE")))
+    n=$((max - $(hq_cplen "$HQ_MORE")))
     printf '%s%s' "$(hq_cpcut "$1" "$n")" "$HQ_MORE"
   fi
 }
@@ -258,6 +292,78 @@ hq_fallback() {
       esac ;;
   esac
   printf '%s 의 %s 정지에 답합니다' "${skill:-미기재}" "${step:-미기재}"
+}
+
+hq_account_target() {
+  # hq_account_target <skill> <step> — 0 for a canvas record, whose question
+  # carries the account line; the same step forms `hq_fallback` tells apart.
+  [ "$1" = visual-publish-unattended ] || return 1
+  case "$2" in
+    '시각-판정'|'시각-판정 — '*|'디자인-시스템-판정'|'디자인-시스템-판정 — '*|'발행-실패'|'발행-실패 — '*) return 0 ;;
+  esac
+  return 1
+}
+
+hq_design_doc() {
+  # hq_design_doc <absolute record path> — `<run directory>\t<design document>`
+  # found from the record's path, exit 0; or the 확인 불가 reason of the step
+  # that failed, exit 1.
+  local rec="$1" dir rd ledger='' manifest hdr ow base='' gcd doc cand
+  dir=$(dirname "$rec")
+  case "$dir" in
+    */halt) rd=$(dirname "$dir") ;;
+    *) printf '%s' '정지 기록이 런의 halt 디렉터리 밖에 있습니다'; return 1 ;;
+  esac
+  if [ -f "$rd/ledger-path" ] && [ -r "$rd/ledger-path" ]; then
+    IFS= read -r ledger < "$rd/ledger-path" || true
+  fi
+  manifest=''
+  [ -z "$ledger" ] || manifest="$(dirname "$ledger")/${rd##*/}.plan.md"
+  if [ -z "$manifest" ] || [ ! -f "$manifest" ] || [ ! -r "$manifest" ]; then
+    printf '%s' '런 매니페스트를 찾지 못했습니다'; return 1
+  fi
+  # The base, as `waiting-decisions.sh` derives it from the manifest header.
+  hdr=$(sed -n '2,8p' "$manifest" | tr '\n' ' ')
+  ow=$(printf '%s' "$hdr" | sed -n 's/.*[; ]origin-worktree=\([^;]*\).*/\1/p' | sed -e 's/[[:space:]]*-->.*$//' -e 's/[[:space:]]*$//')
+  if [ -n "$ow" ]; then
+    if gcd=$(cd "$ow" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+      base=$(dirname "$gcd")
+    else
+      base=$ow
+    fi
+  fi
+  doc=$(LC_ALL=C awk '
+    /^## / { on = ($0 == "## 요소"); next }
+    on && index($0, "**설계 문서**:") == 1 {
+      v = substr($0, length("**설계 문서**:") + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit
+    }' "$manifest")
+  case "$doc" in
+    ''|'(없음)') printf '%s' '매니페스트에 설계 문서가 없습니다'; return 1 ;;
+  esac
+  if [ -n "$base" ] && [ -f "$base/$doc" ]; then
+    cand="$base/$doc"
+  elif [ -f "/$doc" ]; then
+    cand="/$doc"
+  else
+    printf '설계 문서를 찾지 못했습니다(%s)' "${base:+$base/}$doc"; return 1
+  fi
+  printf '%s\t%s' "$rd" "$cand"
+}
+
+hq_account_line() {
+  # hq_account_line <absolute record path> — the record's account line (THE
+  # ACCOUNT LINE in the head comment); never empty.
+  local found why rd doc out rc=0 tab=$'\t' nl=$'\n'
+  if ! found=$(hq_design_doc "$1"); then
+    printf '%s%s' "$HQ_ACCOUNT_UNKNOWN" "$found"; return 0
+  fi
+  rd=${found%%"$tab"*}; doc=${found#*"$tab"}
+  out=$(CC_PIPELINE_RUN_DIR="$rd" bash "$HQ_SELF_DIR/visual-config.sh" owner "$doc" 2>/dev/null) || rc=$?
+  out=${out%%"$nl"*}
+  case "$out" in
+    "$HQ_ACCOUNT_PREFIX"*) printf '%s' "$out" ;;
+    *) why="계정 도우미가 답하지 않았습니다(종료 코드 $rc)"; printf '%s%s' "$HQ_ACCOUNT_UNKNOWN" "$why" ;;
+  esac
 }
 
 hq_paragraphs() {
@@ -438,30 +544,41 @@ EOF
     gist=$(printf '%s' "$gist" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   fi
 
+  # A canvas record's account line, and the head it puts on the question.
+  local acct='' head='' budget=$HQ_QUESTION_MAX
+  if hq_account_target "$skill" "$step"; then
+    acct=$(hq_account_line "$abs")
+    head=$acct
+    [ "$(hq_cplen "$head")" -le "$HQ_HEAD_MAX" ] || head="$(hq_cpcut "$head" $((HQ_HEAD_MAX - 1)))…"
+    budget=$((HQ_QUESTION_MAX - $(hq_cplen "$head") - 3))
+  fi
+
   # The question field.
   fb='' url=''
-  if [ "$(hq_cplen "$q")" -le "$HQ_QUESTION_MAX" ]; then
+  if [ "$(hq_cplen "$q")" -le "$budget" ]; then
     question=$q; source='원문'
   elif [ -n "$gist" ]; then
-    question=$(hq_fit "[$name] $gist"); source='요지'
+    question=$(hq_fit "[$name] $gist" "$budget"); source='요지'
   else
     source='대체'
     fb=$(hq_fallback "$skill" "$step" "$ban" "$ndec")
     url=$(hq_first_url "$q")
     question="[$name] $fb"
-    if [ "$(hq_cplen "$question")" -gt "$HQ_QUESTION_MAX" ]; then
-      question=$(hq_fit "$question")
-    elif [ -n "$url" ] && [ "$(hq_cplen "$question — 주소: $url")" -le "$HQ_QUESTION_MAX" ]; then
+    if [ "$(hq_cplen "$question")" -gt "$budget" ]; then
+      question=$(hq_fit "$question" "$budget")
+    elif [ -n "$url" ] && [ "$(hq_cplen "$question — 주소: $url")" -le "$budget" ]; then
       question="$question — 주소: $url"
-      [ "$(hq_cplen "$question (원문은 위 본문)")" -gt "$HQ_QUESTION_MAX" ] || question="$question (원문은 위 본문)"
-    elif [ -z "$url" ] && [ "$(hq_cplen "$question (원문은 위 본문)")" -le "$HQ_QUESTION_MAX" ]; then
+      [ "$(hq_cplen "$question (원문은 위 본문)")" -gt "$budget" ] || question="$question (원문은 위 본문)"
+    elif [ -z "$url" ] && [ "$(hq_cplen "$question (원문은 위 본문)")" -le "$budget" ]; then
       question="$question (원문은 위 본문)"
     fi
   fi
+  [ -z "$head" ] || question="$head · $question"
 
   # The body, part by part.
   body=''
   hq_add() { [ -z "$1" ] || body="$body${body:+$nl$nl}$1"; }
+  hq_add "$acct"
   hq_add "$(hq_refusal "$abs")"
   if [ -n "$gist" ]; then
     hq_add "$gist_line"

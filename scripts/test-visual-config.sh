@@ -57,6 +57,12 @@
 #   expect     the expected account by the rule `account` uses: the allow
 #              list, a record's `**계정**`, `손상` for a broken record, `미설정`
 #              with no value; allowed inside a run with no marker
+#   owner      the canvas account line: 확인 불가 for 허용, 미설정, 미지정 and
+#              손상; the address alone, the inventory's lane, a document-level
+#              or run-local record's lane naming that account (`-` is no
+#              lane), the move wait tail and the run-local record overriding
+#              it; usage error 2 with no stdout; no refusal inside a run; no
+#              host log line
 #   share      not a subcommand: a usage error (exit 2) even with a `share =`
 #              line in claude-design
 #   canvas     the account canvas lines of system.md: the first canvas, an
@@ -737,6 +743,83 @@ vc "$HE" -- expect "$DOC"
 vc "$H" CC_PIPELINE_RUN_ID=20261012-deadbeef -- expect "$DOC"
 [ "$RC" = 0 ] && [ "$(cat "$T/out")" = "허용 Design.Owner@example.com" ] && ! grep -q '런 안에서는 거절한다' "$T/err" \
   && pass "expect: 발행 표지 없이 런 안에서도 허용" || fail "expect 런 안 = ${RC} $(cat "$T/err")"
+
+# --- owner --------------------------------------------------------------------
+# The one line a canvas question opens with: the expected account by the rule
+# `account` uses, its lane from the record naming that very account or else the
+# cc-lane inventory, the move wait tail, and `확인 불가` with a fixed reason.
+# Read-only, and allowed inside a run.
+HO="$T/h-owner"
+mkdir -p "$HO/config/cc-cmds" "$HO/config/cc-lane" "$HO/run" "$HO/lane-p"
+printf '%s\n' 'allow = owner.one@example.com' > "$HO/config/cc-cmds/claude-design"
+OLOG="$HO/state/cc-cmds/claude-design-account.log"
+OREC="$HO/run/visual-lane"
+owner_is() { # <title> <want> — the last owner call exited 0 and printed exactly <want>
+  [ "$RC" = 0 ] && [ "$(cat "$T/out")" = "$2" ] && pass "owner: $1" || fail "owner $1 = ${RC} 「$(cat "$T/out")」 $(cat "$T/err")"
+}
+write_dlane_as() { # <lane> <address>
+  mkdir -p "$(dirname "$DLANE")"
+  printf '%s\n' '<!-- cc-visual-lane-doc v1; writer=gate; reader=run.sh,visual-config.sh -->' \
+    "**레인**: $1" "**계정**: $2" '**출처**: 20261101-00000000 · 이관 1 · 2026-11-07T00:00:00Z' > "$DLANE"
+}
+write_run_rec() { # <lane> <address>
+  printf '%s\n' '<!-- cc-visual-lane v1; writer=gate; reader=run.sh,visual-config.sh,visual-publish-unattended -->' \
+    "**레인**: $1" "**계정**: $2" '**이관**: 1 · pub → u7 · reserve · 2026-11-07T00:00:00Z' > "$OREC"
+}
+clear_doc_state
+vc "$HO" -- owner
+[ "$RC" = 2 ] && [ ! -s "$T/out" ] && pass "owner: 문서 인자가 없으면 사용법 오류 (종료 2), 표준 출력 없음" || fail "owner 인자 없음 = ${RC} $(cat "$T/out")"
+vc "$HO" -- owner "$T/outside.md"
+[ "$RC" = 2 ] && [ ! -s "$T/out" ] && pass "owner: git 밖 문서는 사용법 오류 (종료 2), 표준 출력 없음" || fail "owner git 밖 = ${RC} $(cat "$T/out")"
+vc "$HO" -- owner "$T/no-such.md"
+[ "$RC" = 2 ] && [ ! -s "$T/out" ] && pass "owner: 없는 문서는 사용법 오류 (종료 2)" || fail "owner 없는 문서 = ${RC} $(cat "$T/out")"
+vc "$HO" -- owner "$DOC"
+owner_is "허용(새 문서)은 발행 전 확인 불가" '캔버스 계정: 확인 불가 — 아직 발행 전이라 계정 기록이 없습니다'
+vc "$T/h-unset" -- owner "$DOC"
+owner_is "미설정도 발행 전 확인 불가" '캔버스 계정: 확인 불가 — 아직 발행 전이라 계정 기록이 없습니다'
+write_side 'https://example.invalid/canvas/o1'
+vc "$HO" -- owner "$DOC"
+owner_is "발행됐는데 계정 기록이 없으면(미지정) 확인 불가" '캔버스 계정: 확인 불가 — 발행된 문서인데 계정 기록이 없습니다'
+{ acct_head docs/feature.md; printf '**계정**: \n'; } > "$ACCT"
+vc "$HO" -- owner "$DOC"
+owner_is "손상된 계정 기록은 그 경로를 싣는 확인 불가" "캔버스 계정: 확인 불가 — 계정 기록을 읽지 못했습니다(${ACCT})"
+write_acct owner.one@example.com
+vc "$HO" -- owner "$DOC"
+owner_is "문서 기록의 주소, 인벤토리가 없으면 레인 없이 주소만" '캔버스 계정: owner.one@example.com'
+printf '%s\n' Owner.One@example.com > "$HO/lane-p/fake-email"
+printf '{"schema":"cc-lane-accounts v1","accounts":[{"id":"lp","config_dir":"%s"}]}\n' "$HO/lane-p" > "$HO/config/cc-lane/accounts.json"
+vc "$HO" -- owner "$DOC"
+owner_is "인벤토리에서 그 주소로 로그인된 레인(대소문자 무시)" '캔버스 계정: owner.one@example.com (레인 lp)'
+write_dlane_as u4 owner.one@example.com
+vc "$HO" -- owner "$DOC"
+owner_is "같은 계정을 적은 문서 단위 이관 기록의 레인이 인벤토리보다 앞선다" '캔버스 계정: owner.one@example.com (레인 u4)'
+write_dlane_as - owner.one@example.com
+vc "$HO" -- owner "$DOC"
+owner_is "문서 단위 이관 기록의 레인 - 는 레인 없음이고 인벤토리로 넘어가지 않는다" '캔버스 계정: owner.one@example.com'
+write_dlane_as u4 other@example.com
+vc "$HO" -- owner "$DOC"
+owner_is "다른 계정을 적은 문서 단위 이관 기록은 손상" "캔버스 계정: 확인 불가 — 계정 기록을 읽지 못했습니다(${ACCT})"
+rm -f "$DLANE"
+write_run_rec u7 owner.one@example.com
+vc "$HO" CC_PIPELINE_RUN_DIR="$HO/run" CC_PIPELINE_RUN_ID=20261012-deadbeef -- owner "$DOC"
+owner_is "런 지역 이관 기록의 레인, 런 안에서도 거절하지 않는다" '캔버스 계정: owner.one@example.com (레인 u7)'
+write_run_rec u8 run.acct@example.com
+vc "$HO" CC_PIPELINE_RUN_DIR="$HO/run" -- owner "$DOC"
+owner_is "런 지역 이관 기록이 계정을 정한다" '캔버스 계정: run.acct@example.com (레인 u8)'
+write_run_rec - run.acct@example.com
+vc "$HO" CC_PIPELINE_RUN_DIR="$HO/run" -- owner "$DOC"
+owner_is "런 지역 이관 기록의 레인 - 는 레인 없음" '캔버스 계정: run.acct@example.com'
+{ acct_head docs/feature.md
+  printf '%s\n' '**계정**: new.two@example.com' '**출처**: 이동 · 2026-11-17T00:00:00Z' '**이동**: 대기 · 이전 owner.one@example.com'; } > "$ACCT"
+write_dlane_as u5 new.two@example.com
+vc "$HO" -- owner "$DOC"
+owner_is "이동 대기면 이전 주소와 그 레인, 끝에 새 주소" '캔버스 계정: owner.one@example.com (레인 lp) — 이동 대기: new.two@example.com'
+write_run_rec u5 new.two@example.com
+vc "$HO" CC_PIPELINE_RUN_DIR="$HO/run" -- owner "$DOC"
+owner_is "이동 대기라도 런 지역 이관 기록이 있으면 그 기록의 계정" '캔버스 계정: new.two@example.com (레인 u5)'
+[ ! -e "$OLOG" ] && pass "owner: 호스트 로그에 줄을 남기지 않는다" || fail "owner 가 호스트 로그를 썼다: $(cat "$OLOG")"
+rm -f "$OREC"
+clear_doc_state
 
 # --- share is not a subcommand -------------------------------------------------
 # A `share =` line a person left in claude-design is read by no subcommand, and
