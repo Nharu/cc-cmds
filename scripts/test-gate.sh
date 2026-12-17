@@ -85866,6 +85866,223 @@ unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_am
 unset s124_notice s124_failline s124_c15 s124_c16 s124_br s124_c17 s124_kind
 unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap s124_plan403 s124_branch
 
+# ---------------------------------------------------------------------------
+# 125. 백그라운드 작업 회수 훅은 CPU 한도를 넘긴 작업을 경고한 뒤 유예가 지나면 끝낸다
+# --- section: 125 | group: static | covers: bg-reclaim-hook | anchors: 125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다, 125: 쉬는 세션의 Stop 대기는 경고로 깨운다, 125: 한도를 넘긴 작업은 유예 뒤 회수된다, 125: CPU 를 쓰지 않는 작업은 회수되지 않는다, 125: 도구 묶음 훅은 경고를 넣는다, 125: 한도를 올린 작업은 유예가 지나도 남는다, 125: 추적하지 않는 pid 의 한도 올리기는 거부된다, 125: 무인 스테이지에서는 훅이 비킨다, 125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다, 125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다, 125: 바뀐 한도도 이미 넘었으면 새 경고와 새 마감을 준다, 125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다, 125: 막 만든 빈 감시 잠금은 존중된다, 125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다, 125: 세션이 끝나면 감시자도 끝난다 ---
+#
+# 백그라운드 작업 회수 훅을 가짜 claude 앞에서 돌린다. 가짜 claude 는 `set -m` 으로
+# Bash 도구 셸 모양의 작업 셸(`bash -c "source …/shell-snapshots/snapshot-… && eval '…'"`)
+# 을 각자의 프로세스 그룹으로 띄우고, 훅은 `CC_BG_RECLAIM_CLAUDE_PID` 로 그 pid 를
+# 받는다. 기본 한도 3초·유예 8초·주기 1초로 줄여, CPU 를 쓰는 작업이 경고되고 유예 뒤
+# 회수되는 것과, 쉬는 작업·표지로 한도를 올린 작업·`ctl.sh extend` 로 한도를 올린
+# 작업이 남는 것을 본다. 기다림은 모두 `wait_until` 이다.
+# ---------------------------------------------------------------------------
+S125="$WORK/s125"; rm -rf "$S125"; mkdir -p "$S125/shell-snapshots"
+S125_HOOK="$repo_root/plugins/cc-cmds/hooks/bg-reclaim-hook.sh"
+S125_CTL="$repo_root/plugins/cc-cmds/hooks/bg-reclaim/ctl.sh"
+: > "$S125/shell-snapshots/snapshot-bash-test.sh"
+: > "$S125/run"
+printf '%s\n' 'while :; do :; done' > "$S125/busy.sh"
+printf '%s\n' 'while [ -e "$1/run" ]; do sleep 1; done' > "$S125/idle.sh"
+cat > "$S125/claude.sh" <<'FAKECLAUDE'
+D=$1
+set -m
+spawn() {
+  bash -c "source $D/shell-snapshots/snapshot-bash-test.sh 2>/dev/null || true && eval '$2' < /dev/null" \
+    </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$D/$1.pid"
+}
+spawn job1 "bash $D/busy.sh & wait"
+spawn job2 "bash $D/idle.sh $D & wait"
+spawn job3 "CC_BG_CPU_LIMIT=2h bash $D/idle.sh $D & wait"
+while [ -e "$D/run" ] && [ ! -e "$D/spawn4" ]; do sleep 0.2; done
+[ -e "$D/run" ] && spawn job4 "bash $D/busy.sh & wait"
+while [ -e "$D/run" ]; do sleep 0.2; done
+FAKECLAUDE
+bash "$S125/claude.sh" "$S125" >/dev/null 2>&1 &
+s125_claude=$!
+s125_hook_in() {
+  local in=$1; shift
+  printf '%s' "$in" | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$S125/state" \
+    CC_BG_RECLAIM_CLAUDE_PID="$s125_claude" CC_BG_RECLAIM_DEFAULT_CPU_SEC=3 \
+    CC_BG_RECLAIM_GRACE_SEC=8 CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_HOOK" "$@"
+}
+s125_hook() { s125_hook_in '{}' "$@"; }
+s125_ctl() { CC_BG_RECLAIM_DIR="$S125/state" CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_CTL" "$@"; }
+s125_has() { [ -s "$1" ]; }
+s125_gone() { ! kill -0 "$1" 2>/dev/null; }
+s125_tracked() {
+  [ -f "$S125/state/procs/$(cat "$S125/job1.pid")" ] \
+    && [ -f "$S125/state/procs/$(cat "$S125/job2.pid")" ] \
+    && [ -f "$S125/state/procs/$(cat "$S125/job3.pid")" ]
+}
+s125_warn_pending() {
+  set -- "$S125/state/events/$s125_claude/pending/"*-warn-*
+  [ -e "$1" ]
+}
+s125_cleared() { [ "$(cut -f6 "$S125/state/procs/$1" 2>/dev/null)" = - ]; }
+s125_line() { printf '%s\n' "$1" | grep -F "pid $2 · cpu" | grep -c -F "$3" || true; }
+
+wait_until s125_has "$S125/job3.pid" || bad "125: 가짜 claude 가 작업 셸을 띄우지 못했다"
+s125_j1=$(cat "$S125/job1.pid"); s125_j2=$(cat "$S125/job2.pid"); s125_j3=$(cat "$S125/job3.pid")
+s125_hook prompt >/dev/null
+wait_until s125_tracked || bad "125: 감시자가 작업 셸을 추적하지 못했다"
+
+# 추적이 선 뒤의 프롬프트는 세 작업 셸을 목록에 싣고, 표지가 준 한도를 쓴다.
+s125_out=$(s125_hook prompt)
+s125_ctx=$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+check "125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다" \
+  "$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)|$(s125_line "$s125_ctx" "$s125_j1" 'limit 3 s')|$(s125_line "$s125_ctx" "$s125_j2" 'limit 3 s')|$(s125_line "$s125_ctx" "$s125_j3" 'limit 120 min')" \
+  "UserPromptSubmit|1|1|1"
+
+# 쉬는 세션의 Stop 대기는 CPU 를 쓰는 작업의 경고가 나오면 그것을 stderr 에 싣고 2 로 끝난다.
+( s125_hook stop-wait > /dev/null 2> "$S125/sw.err"; printf '%s\n' "$?" > "$S125/sw.rc" ) &
+s125_sw=$!
+wait_until s125_has "$S125/sw.rc" || bad "125: Stop 대기가 끝나지 않았다"
+wait_pid_gone "$s125_sw" || true
+s125_swwarn=no
+grep -q -F 'CPU limit reached' "$S125/sw.err" && grep -q -F "(job shell $s125_j1)" "$S125/sw.err" && s125_swwarn=yes
+check "125: 쉬는 세션의 Stop 대기는 경고로 깨운다" "$(cat "$S125/sw.rc")|$s125_swwarn" "2|yes"
+
+# 유예가 지나면 작업 셸이 이끄는 그룹이 끝나고, 다음 프롬프트가 회수를 알린다.
+wait_until s125_gone "$s125_j1" || bad "125: 한도를 넘긴 작업이 회수되지 않았다"
+s125_state=alive; s125_gone "$s125_j1" && s125_state=gone
+s125_ctx=$(s125_hook prompt | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+s125_term=no; s125_grp=no
+case "$s125_ctx" in *"Terminated pid"*) s125_term=yes ;; esac
+case "$s125_ctx" in *"to process group $s125_j1."*) s125_grp=yes ;; esac
+check "125: 한도를 넘긴 작업은 유예 뒤 회수된다" "$s125_state|$s125_term|$s125_grp" "gone|yes|yes"
+
+# CPU 를 쓰지 않는 작업과 표지로 한도를 올린 작업은 같은 시간 동안 경고도 회수도 받지 않는다.
+s125_quiet=none
+grep -r -q -F -e "(job shell $s125_j2)" -e "(job shell $s125_j3)" "$S125/state/events" && s125_quiet=hit
+s125_a2=gone; kill -0 "$s125_j2" 2>/dev/null && s125_a2=alive
+s125_a3=gone; kill -0 "$s125_j3" 2>/dev/null && s125_a3=alive
+check "125: CPU 를 쓰지 않는 작업은 회수되지 않는다" "$s125_a2|$s125_a3|$s125_quiet" "alive|alive|none"
+
+# 넷째 작업의 경고는 도구 묶음 훅이 넣고, extend 로 올린 한도는 마감을 지운다.
+: > "$S125/spawn4"
+wait_until s125_warn_pending || bad "125: 넷째 작업의 경고가 나오지 않았다"
+for s125_f in "$S125/state/events/$s125_claude/pending/"*-warn-*; do
+  s125_p4=${s125_f##*-warn-}
+  break
+done
+# 하위 에이전트의 도구 묶음(입력에 agent_id)은 경고를 가져가지 않아, 경고가 메인 스레드 몫으로 남는다.
+s125_out=$(s125_hook_in '{"agent_id":"a125","agent_type":"Explore"}' batch); s125_arc=$?
+s125_left=gone; s125_warn_pending && s125_left=pending
+check "125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다" "$s125_arc|$s125_out|$s125_left" "0||pending"
+s125_out=$(s125_hook batch)
+s125_bw=no
+s125_ctx=$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+case "$s125_ctx" in *"CPU limit reached: pid $s125_p4 "*) s125_bw=yes ;; esac
+check "125: 도구 묶음 훅은 경고를 넣는다" \
+  "$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)|$s125_bw" "PostToolBatch|yes"
+# 분 값은 새 총 한도다. 이미 쓴 CPU(가짜 ps 가 1:02:03 으로 답한다) 이하의 값은 한도 파일을 쓰지 않고 거부된다.
+mkdir -p "$S125/fakebin"
+printf '#!/bin/sh\ncase " $* " in *" time= "*) echo "   1:02:03"; exit 0 ;; esac\nexec %s "$@"\n' \
+  "$(command -v ps)" > "$S125/fakebin/ps"
+chmod +x "$S125/fakebin/ps"
+( PATH="$S125/fakebin:$PATH"; s125_ctl extend "$s125_p4" 30 ) >/dev/null 2> "$S125/x.err"; s125_lrc=$?
+s125_lmsg=no; grep -q -F 'already used 1:02:03' "$S125/x.err" && s125_lmsg=yes
+s125_lf=absent; [ -e "$S125/state/limits/$s125_p4" ] && s125_lf=present
+check "125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다" "$s125_lrc|$s125_lmsg|$s125_lf" "1|yes|absent"
+# 바뀐 한도를 감시자가 읽을 때 이미 넘었으면, 옛 마감이 아니라 새 경고와 새 마감을 준다.
+s125_dl0=$(cut -f6 "$S125/state/procs/$s125_p4" 2>/dev/null)
+printf '%s\t%s\t%s\n' "$s125_p4" 2 "$(cut -f2 "$S125/state/procs/$s125_p4" 2>/dev/null)" \
+  > "$S125/state/limits/$s125_p4"
+s125_rewarned() {
+  s125_warn_pending && [ "$(cut -f4 "$S125/state/procs/$s125_p4" 2>/dev/null)" = 2 ]
+}
+s125_rw=none; wait_until s125_rewarned && s125_rw=warned
+s125_dl1=$(cut -f6 "$S125/state/procs/$s125_p4" 2>/dev/null)
+s125_newdl=same; [ -n "$s125_dl0" ] && [ "$s125_dl0" != - ] && [ "$s125_dl1" != - ] \
+  && [ "$s125_dl1" -gt "$s125_dl0" ] && s125_newdl=later
+check "125: 바뀐 한도도 이미 넘었으면 새 경고와 새 마감을 준다" "$s125_rw|$s125_newdl" "warned|later"
+s125_ctl extend "$s125_p4" 1 >/dev/null 2>&1; s125_xrc=$?
+wait_until s125_cleared "$s125_p4" || bad "125: 올린 한도가 마감을 지우지 않았다"
+s125_dl=set; s125_cleared "$s125_p4" && s125_dl=cleared
+s125_a4=gone; kill -0 "$s125_p4" 2>/dev/null && s125_a4=alive
+check "125: 한도를 올린 작업은 유예가 지나도 남는다" "$s125_xrc|$s125_dl|$s125_a4" "0|cleared|alive"
+
+s125_ctl extend "$s125_claude" 5 >/dev/null 2>&1; s125_nrc=$?
+check "125: 추적하지 않는 pid 의 한도 올리기는 거부된다" "$s125_nrc" "1"
+
+s125_out=$(printf '{}' | CC_PIPELINE_RUN_ID=x CC_BG_RECLAIM_DIR="$S125/state2" \
+  CC_BG_RECLAIM_CLAUDE_PID="$s125_claude" bash "$S125_HOOK" prompt 2>&1); s125_urc=$?
+s125_ud=absent; [ -e "$S125/state2" ] && s125_ud=present
+check "125: 무인 스테이지에서는 훅이 비킨다" "$s125_out|$s125_urc|$s125_ud" "|0|absent"
+
+# 감시 잠금과 상태 디렉터리의 신뢰는 작업 셸이 없는 claude(대기 보유 프로세스) 앞에서 따로 본다.
+wait_holder >/dev/null 2>&1 & s125_sc=$!; FX_PIDS="${FX_PIDS:-}$s125_sc "
+s125_hook_at() {
+  printf '{}' | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$1" CC_BG_RECLAIM_CLAUDE_PID="$s125_sc" \
+    CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_HOOK" prompt >/dev/null 2>&1
+}
+s125_relocked() {
+  local p
+  p=$(cut -f1 "$1/watch.lock/pid" 2>/dev/null)
+  [ -n "$p" ] && [ "$p" != "$2" ] && kill -0 "$p" 2>/dev/null
+}
+# pid 파일의 감시자는 죽었고 owner 파일은 없는 잠금.
+true & s125_dead=$!; wait "$s125_dead"
+mkdir -m 700 "$S125/st3"; mkdir "$S125/st3/watch.lock"
+printf '%s\t%s\n' "$s125_dead" "Thu Jan  1 00:00:00 1970" > "$S125/st3/watch.lock/pid"
+s125_hook_at "$S125/st3"
+s125_r3=kept; wait_until s125_relocked "$S125/st3" "$s125_dead" && s125_r3=restarted
+# 만든 뒤 1분이 지났는데 두 파일이 다 없는 빈 잠금.
+mkdir -m 700 "$S125/st4"; mkdir "$S125/st4/watch.lock"
+touch -t 200001010000 "$S125/st4/watch.lock"
+s125_hook_at "$S125/st4"
+s125_r4=kept; wait_until s125_relocked "$S125/st4" "" && s125_r4=restarted
+check "125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다" "$s125_r3|$s125_r4" "restarted|restarted"
+# 막 만든 빈 잠금은 그 주인이 아직 쓰는 중으로 보고 건드리지 않는다.
+mkdir -m 700 "$S125/st5"; mkdir "$S125/st5/watch.lock"
+s125_hook_at "$S125/st5"
+s125_r5=kept; [ -e "$S125/st5/watch.lock/pid" ] && s125_r5=replaced
+s125_reg5=no; [ -e "$S125/st5/claudes/$s125_sc" ] && s125_reg5=yes
+check "125: 막 만든 빈 감시 잠금은 존중된다" "$s125_reg5|$s125_r5" "yes|kept"
+# 남에게 열린 디렉터리와 심볼릭 링크는 쓰지 않는다.
+mkdir -m 755 "$S125/st6"
+s125_hook_at "$S125/st6"
+s125_t6=unused; [ -e "$S125/st6/claudes" ] || [ -e "$S125/st6/watch.lock" ] && s125_t6=used
+mkdir -m 700 "$S125/st7real"; ln -s "$S125/st7real" "$S125/st7"
+s125_hook_at "$S125/st7"
+s125_t7=unused; [ -e "$S125/st7real/claudes" ] || [ -e "$S125/st7real/watch.lock" ] && s125_t7=used
+check "125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다" "$s125_t6|$s125_t7" "unused|unused"
+s125_ws=""
+for s125_d in "$S125/st3" "$S125/st4"; do
+  s125_ws="$s125_ws $(cut -f1 "$s125_d/watch.lock/pid" 2>/dev/null)"
+done
+kill -KILL "$s125_sc" >/dev/null 2>&1
+for s125_w in $s125_ws; do
+  wait_until s125_gone "$s125_w" || kill -KILL "$s125_w" >/dev/null 2>&1
+done
+
+# 정리: 작업 그룹, 가짜 claude, 감시자 순으로 내린다.
+rm -f "$S125/run"
+for s125_j in "$s125_j1" "$s125_j2" "$s125_j3" "$(cat "$S125/job4.pid" 2>/dev/null)"; do
+  [ -n "$s125_j" ] && kill -KILL -- "-$s125_j" >/dev/null 2>&1
+done
+wait_pid_gone "$s125_claude" || kill -KILL "$s125_claude" >/dev/null 2>&1
+# 등록된 claude 가 사라지고 추적할 것도 없으면 감시자는 스스로 끝난다.
+s125_w=$(cut -f1 "$S125/state/watch.lock/pid" 2>/dev/null)
+s125_wend=none
+if [ -n "$s125_w" ]; then
+  s125_wend=stayed
+  wait_until s125_gone "$s125_w" && s125_wend=exited
+  [ "$s125_wend" = exited ] || kill -KILL "$s125_w" >/dev/null 2>&1
+fi
+check "125: 세션이 끝나면 감시자도 끝난다" "$s125_wend" "exited"
+rm -rf "$S125"
+
+unset S125 S125_HOOK S125_CTL s125_claude s125_j1 s125_j2 s125_j3 s125_out s125_ctx s125_sw s125_swwarn
+unset s125_state s125_term s125_grp s125_quiet s125_a2 s125_a3 s125_p4 s125_bw s125_xrc s125_dl s125_a4
+unset s125_nrc s125_urc s125_ud s125_j s125_w s125_wend s125_f s125_arc s125_left s125_lrc s125_lmsg s125_lf
+unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d s125_reg5
+unset s125_dl0 s125_dl1 s125_rw s125_newdl
+unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked s125_rewarned
+unset -f s125_warn_pending s125_cleared s125_line
+
 # --- epilogue-begin ---
 #
 # THE UNCONDITIONAL TAIL. A selected run has to report its own totals, carry its
