@@ -35,6 +35,7 @@ holders=()
 
 cleanup() {
   local p
+  : > "$work/sim.stop"
   for p in ${holders[@]+"${holders[@]}"}; do kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
   rm -rf "$work"
@@ -624,12 +625,15 @@ bash "$engine" run --key e -- sh -c "echo 1000090 > '$nowf'" > /dev/null 2>&1
 rec_case "a run with the CPUs to itself is recorded" "3|samples=3 1|" e
 
 # Three worktrees of one repository start the same heavy command on a host of 12
-# CPUs. The stub `npm` lives until it is killed or the suite ends.
+# CPUs. The stub `npm` lives until `sim.stop` appears or the suite ends: the
+# suite waits for the runs it stops, so their end must not hang on a signal that
+# may reach the stub before it has started.
 sbin="$work/sbin"
 mkdir -p "$sbin"
-printf '#!/bin/sh\nwhile kill -0 %s 2>/dev/null; do sleep 0.2; done\n' "$$" > "$sbin/npm"
+printf '#!/bin/sh\nwhile [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.2; done\n' "$work/sim.stop" "$$" > "$sbin/npm"
 chmod +x "$sbin/npm"
 sim_fresh() {
+  rm -f "$work/sim.stop"
   fresh
   printf 'HOSTQ_CAPACITY=12\n' > "$conf"
   simkey=$(. "$engine"; hq_key "$work/w1" "npm test"; printf '%s' "$HQ_KEY")
@@ -668,6 +672,7 @@ sim_hold() {
 }
 sim_stop() {
   local p
+  : > "$work/sim.stop"
   for p in "${sims[@]}"; do drop "$p"; done
 }
 
