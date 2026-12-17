@@ -847,7 +847,8 @@ rc=$(ar_out "$T/ar.o2" "$T/ar.html" --bans "$T/ar.L2" --record "$T/ar.rec")
 rc=$(ar_out "$T/ar.o3" "$T/ar.html" --bans "$T/ar.L3" --record "$T/ar.rec")
 [ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o3")" = "다시 묻기 — 기계 검사 결과가 다르다" ] \
   && pass "approval-rescan: 화면에 걸리는 마크업 줄이 더해진 목록은 다시 묻기" || fail "approval-rescan L3 = ${rc} $(cat "$T/ar.o3" "$T/ar.o3.err")"
-sed '1,3d' "$T/ar.o3" | grep -qE '^greet-word [^ ]*:2 ' \
+sed '1,3d' "$T/ar.o3" > "$T/ar.o3.tail"
+grep -qE '^greet-word [^ ]*:2 ' "$T/ar.o3.tail" \
   && pass "approval-rescan: 4줄부터에 새 규칙의 발견이 있다" || fail "approval-rescan 4줄부터에 greet-word 발견이 없다"
 
 # Boundaries.
