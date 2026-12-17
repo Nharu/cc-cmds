@@ -26813,7 +26813,11 @@ gate_main() {
     gate_hop_or_die "$hop_rd"
   fi
 
-  rundir_init
+  # A fresh directory takes an inventory baseline, and the baseline writes a
+  # ledger row. A read of a run whose directory was taken away writes none, so
+  # `BASE` is empty for this one call: `rundir_ledger` then finds no ledger, and
+  # the trace waits in `inventory.unrecorded` for the entry that opens the run.
+  if [ "$run_reaped_read" = 1 ]; then BASE='' rundir_init; else rundir_init; fi
   precache_store
 
   # THE DETACHED METRICS ROUND LEAVES HERE, before anything below writes. What

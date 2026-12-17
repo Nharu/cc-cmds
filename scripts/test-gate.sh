@@ -54784,6 +54784,23 @@ p57r_made() {  # 런 디렉터리에 선 것 — 고정 파일·사본·설정 �
   done
   printf '%s' "${out:-없음}"
 }
+p57r_base_rows() { { grep -c '^- `인벤토리 기준선` ' "$P57R_LEDGER" || true; }; }
+p57r_unlocked() {  # 계측 회차 잠금과 정지 보고 잠금이 모두 없다
+  [ ! -d "$P57R_STATE/cc-cmds/.metrics.lock" ] && [ ! -d "$P57R_STATE/cc-cmds/.halt.lock" ]
+}
+p57r_reap() {
+  # 런 디렉터리를 치우고 그때의 원장을 기준으로 남긴다. 앞선 호출이 띄운 분리 회차도
+  # 런 디렉터리에 들어오므로, 끝나기 전에 치우면 그 회차의 흔적이 재려는 읽기의 것과 섞인다.
+  wait_until p57r_unlocked \
+    || bad "57r: (선행) 앞선 호출의 분리 회차가 끝난다" "잠금이 공용 상한 안에 풀리지 않았다"
+  rm -rf "$P57R_RD"
+  cp "$P57R_LEDGER" "$P57R_ROOT/ledger-before"
+  p57r_s0=$(p57r_sha)
+}
+p57r_same() {  # 기준 뒤로 원장이 그대로인가 — 다르면 더해진 행의 머리를 함께 낸다
+  if [ "$(p57r_sha)" = "$p57r_s0" ]; then printf 같음; return 0; fi
+  printf '다름: %s' "$({ diff "$P57R_ROOT/ledger-before" "$P57R_LEDGER" || true; } | cut -c1-160 | tr '\n' ' ')"
+}
 p57r_end_row() {
   printf -- '- `자율 승인` | 교대=0 | kind=boundary | 결정=종료 | 대상=- | 세그먼트=- | 절단점=경계 | 유도 절단점=- | 축2=읽기 | 등급=1 | 기준=픽스처 종료 기준 | 되돌리는 법=새 런으로 다시 킥오프 | 재킥 원인=해당없음 | 종료 부류=완료 | 근거=픽스처 종료 근거 | prev=x\n' \
     >> "$P57R_LEDGER"
@@ -54797,21 +54814,20 @@ check "57r: run 행이 없는 새 런은 첫 snapshot 이 연다" \
 p57r_end_row
 p57r_gate snapshot --manifest "$P57R_MAN"
 check "57r: 디렉터리가 온전한 끝난 런의 snapshot 은 전처럼 통과한다" "$rc/$(p57r_runrows)" "0/1"
-rm -rf "$P57R_RD"
-p57r_s0=$(p57r_sha)
+p57r_reap
 p57r_out=$( cd "$WT" || exit 1
             unset CC_GATE_PIN_DISABLE
             XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" 2>/dev/null ); rc=$?
 check "57r: 끝난 런의 snapshot 이 통과한다" "$rc" "0"
 check "57r: 그 출력은 H 를 담은 JSON 이다" \
   "$( printf '%s' "$p57r_out" | jq -r 'if (.H | type) == "string" and (.H | length) > 0 then "예" else "아니오" end' 2>/dev/null )" "예"
-check "57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다" "$(p57r_sha)" "$p57r_s0"
+check "57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다" "$(p57r_same)" "같음"
 check "57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다" "$(p57r_made)" "없음"
 p57r_read() {  # p57r_read <이름> <게이트 인자…> — 다른 읽기 동사도 같은가
   local n="$1"; shift
   p57r_gate "$@"
   check "57r: 끝난 런의 $n 도 통과하고 아무것도 열지 않는다" \
-    "$rc/$(p57r_made)/$([ "$(p57r_sha)" = "$p57r_s0" ] && printf 같음 || printf 다름)" "0/없음/같음"
+    "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
 }
 p57r_read 'snapshot --render' snapshot --manifest "$P57R_MAN" --render
 p57r_read 'snapshot --fields H' snapshot --manifest "$P57R_MAN" --fields H
@@ -54822,7 +54838,7 @@ p57r_read plan plan --manifest "$P57R_MAN" --kind x --target infra --segment S57
 # 고정을 끈 호출 — 판정이 고정 블록 안에만 있으면 이쪽에서 설정과 `run` 행이 생긴다.
 ( cd "$WT" && XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" ) >/dev/null 2>&1; rc=$?
 check "57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다" "$rc/$(p57r_made)" "0/없음"
-check "57r: 고정을 끈 호출도 끝난 런의 원장을 바꾸지 않는다" "$(p57r_sha)" "$p57r_s0"
+check "57r: 고정을 끈 호출도 끝난 런의 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
 
 # 쓰기 동사는 거부된다. 거부는 다이제스트 대조보다 앞이므로 H 는 실제 값을 준다 — 낡은
 # 값이면 다른 이유로 막힌 것과 섞인다.
@@ -54837,31 +54853,34 @@ p57r_gate act --manifest "$P57R_MAN" --kind segment --target infra --segment S57
   --surface 읽기 --snapshot-digest "$p57r_hv" --rationale x -- 상태=계획됨 워크트리="$WT" 선행=없음
 check "57r: 끝난 런의 act 는 3 으로 거부된다" "$rc" "3"
 check "57r: 거부된 쓰기는 원장을 바꾸지 않고 아무것도 열지 않는다" \
-  "$([ "$(p57r_sha)" = "$p57r_s0" ] && printf 같음 || printf 다름)/$(p57r_made)" "같음/없음"
+  "$(p57r_same)/$(p57r_made)" "같음/없음"
 
 # B — 종료 행이 없는 옛 원장. 모든 세그먼트가 종단이라는 상태 판정이 끝의 증거다.
 p57r_fixture R57RB
 p57r_gate snapshot --manifest "$P57R_MAN"
 printf -- '- `segment` | 교대=0 | id=S57RB | 상태=머지됨 | 워크트리=- | 선행=없음 | prev=x\n' >> "$P57R_LEDGER"
-rm -rf "$P57R_RD"
+p57r_reap
 check "57r: (선행) 그 원장의 상태 판정은 종단이다" "$(cc_run_state "$P57R_RD" "$P57R_LEDGER")" "종단"
-p57r_s0=$(p57r_sha)
 p57r_gate snapshot --manifest "$P57R_MAN"
 check "57r: 종료 행이 없는 옛 원장의 snapshot 도 아무것도 열지 않는다" \
-  "$rc/$(p57r_made)/$([ "$(p57r_sha)" = "$p57r_s0" ] && printf 같음 || printf 다름)" "0/없음/같음"
+  "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
 p57r_exec "$(p57r_h)"
 check "57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다" "$rc" "3"
-check "57r: 그 거부도 원장을 바꾸지 않는다" "$(p57r_sha)" "$p57r_s0"
+check "57r: 그 거부도 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
 
 # C — 안 끝난 런. 읽기는 열지 않고, 그 읽기가 준 H 로 부른 첫 쓰기가 다시 연다.
 p57r_fixture R57RC
 p57r_gate snapshot --manifest "$P57R_MAN"
-rm -rf "$P57R_RD"
-p57r_s0=$(p57r_sha)
+p57r_reap
+p57r_b0=$(p57r_base_rows)
 p57r_hv=$(p57r_h)
 check "57r: 안 끝난 런의 snapshot 도 아무것도 열지 않는다" \
-  "$(p57r_made)/$([ "$(p57r_sha)" = "$p57r_s0" ] && printf 같음 || printf 다름)" "없음/같음"
+  "$(p57r_made)/$(p57r_same)" "없음/같음"
+check "57r: 그 읽기가 잡은 인벤토리 기준선은 미기록 표지로 남는다" \
+  "$([ -e "$P57R_RD/inventory.unrecorded" ] && printf 있음 || printf 없음)" "있음"
 p57r_exec "$p57r_hv"
+check "57r: 첫 쓰기가 그 기준선 행을 하나 쓰고 표지를 거둔다" \
+  "$(( $(p57r_base_rows) - p57r_b0 ))/$([ -e "$P57R_RD/inventory.unrecorded" ] && printf 있음 || printf 없음)" "1/없음"
 check "57r: 안 끝난 런의 첫 쓰기는 그 읽기의 H 로 통과한다" "$rc" "0"
 check "57r: 안 끝난 런의 첫 쓰기가 고정과 설정을 다시 만든다" "$(p57r_made)" "plugin-pin plugin settings "
 check "57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다" "$(p57r_runrows)" "2"
