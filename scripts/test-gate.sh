@@ -18575,6 +18575,62 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+# The per-screen helpers: the two that read are reads everywhere, and the move
+# of a document-level approval into per-screen lines writes the sidecar, so it
+# opens only for the publish stage on the run's own document.
+check "15vp: screen-states 는 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" screen-states "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+check "15vp: next-batch 는 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" next-batch "$2" --exclude a' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+check "15vp: 발행 단계의 approval-migrate 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-migrate "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "트리밖쓰기"
+check "15vp: 다른 문서의 approval-migrate 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-migrate "$2"' "$CC_ORCH/visual-check.sh" docs/other-design.md)" "등급 미상"
+check "15vp: 발행 단계 밖의 approval-migrate 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" approval-migrate "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
+check "15vp: 인자가 더 붙은 approval-migrate 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-migrate "$2" x' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
+# A `화면별 판정` answer's attachment: one verdict line per target screen, a
+# request under each `수정 요청`, and kept lines of approved screens only. No
+# sidecar stands here, so no screen outside the record is approved.
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 시각-판정\n**질문 문면**: 픽스처\n**대상 화면**: a, b\n**어긋남 예외 후보**:\n- 줄 1 — a · 절 · 「문서」 → 「화면」\n- 줄 2 — b · 절 · 「문서2」 → 「화면2」\n**선택지**:\n' > "$VP15/sv-rec.md"
+vp15_sv() {  # vp15_sv <attachment body> — the verdict check's output and exit on one line
+  printf '%s' "$1" > "$VP15/sv-att.md"
+  vp15 "$VP15/m.md" - 'gate_visual_screen_verdict_check "$1" "$2"; printf " rc=%s" "$?"' "$VP15/sv-rec.md" "$VP15/sv-att.md"
+}
+check "15vp: 화면별 판정 첨부는 화면 판정 필드 값을 낸다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 b — 수정 요청
+  단추를 아래로
+- 화면 a — 승인
+## 첨부 결정
+- a · 절 · 「문서」 → 「화면」
+문서대로 둠
+')" "a:승인,b:수정 요청 rc=0"
+check "15vp: 대상 화면의 판정 줄이 빠진 첨부는 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+')" "대상 화면 b 의 판정 줄이 없다 rc=1"
+check "15vp: 승인되지 않은 대상 밖 화면의 수정 요청은 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+- 화면 b — 거부
+- 화면 c — 수정 요청
+  고칠 것
+')" "대상 밖 화면 c 은 지금 승인되어 있지 않다 rc=1"
+check "15vp: 요청 줄 없는 수정 요청은 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+- 화면 b — 수정 요청
+')" "화면 b 의 수정 요청 아래 요청 줄이 없다 rc=1"
+check "15vp: 승인 받지 않은 화면의 예외 줄은 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+- 화면 b — 거부
+## 첨부 결정
+- b · 절 · 「문서2」 → 「화면2」
+문서대로 둠
+')" "첨부 결정 줄의 화면 b 은 승인 받지 않았다 rc=1"
 check "15vp: 실행기 뒤의 시각 단계 pin 은 시각 헬퍼 쓰기로 읽힌다" \
   "$(vp15 "$VP15/m.md" 'S2V#1' 'gate_argv_visual_helper_write bash "$1" pin "$2" && printf 쓰기 || printf 아님' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "쓰기"
 vp15_halt 5 '금지-후보 — 반복 문구' 'hero-gradient'

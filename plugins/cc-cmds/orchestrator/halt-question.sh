@@ -117,6 +117,16 @@ HQ_FORM_TOTAL_MAX=90000
 HQ_EXCEPTION_QUESTION='문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다.'
 HQ_EXCEPTION_NONE='고를 줄 없음'
 HQ_EXCEPTION_NONE_DESC='예외 없이 모든 어긋남 줄을 화면 문면으로 설계 문서에 반영합니다'
+# A `시각-판정` record that asks about two screens or more is answered
+# `화면별 판정`: one question per screen with these three verdicts.
+HQ_SCREEN_OPTION='화면별 판정'
+HQ_SCREEN_APPROVE_DESC='이 화면을 승인합니다. 승인한 화면의 어긋남 줄은 화면 문면으로 설계 문서에 반영됩니다'
+HQ_SCREEN_REVISE_DESC='이 화면을 고쳐 달라고 요청합니다. 요청 문면은 메모에 적습니다'
+HQ_SCREEN_REFUSE_DESC='이 화면을 이 런에서 승인하지 않습니다. 이 런은 이 화면을 다시 묻지 않습니다'
+HQ_SCREEN_EXCEPTION_QUESTION='이 화면에서 문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다.'
+# The whole-record question of such a record, when it offers more options.
+HQ_SCREEN_ALL='화면별 판정대로'
+HQ_SCREEN_ALL_DESC='화면마다 고른 판정대로 답합니다'
 
 hq_die() { printf 'halt-question: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -164,7 +174,8 @@ hq_parse() {
   #   line · B the 추천 근거 line · K the 선택지 리스크 value · S 스킬 · T 스텝 ·
   #   F 금지 후보 · D the count of 「」 pairs in 미결 결정 항목 · C a `**확인**: `
   #   line after the question block and before the option block · X one
-  #   `- 줄 <k> — <line>` item of `**어긋남 예외 후보**`, as `<k>\t<line>`.
+  #   `- 줄 <k> — <line>` item of `**어긋남 예외 후보**`, as `<k>\t<line>` ·
+  #   V one screen id of `**대상 화면**`, in the record's order.
   LC_ALL=C awk '
     function fold(x) { gsub(/[ \t\r]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x); return x }
     function val(x, h) { x = substr(x, length(h) + 1); sub(/[ \t\r]+$/, "", x); return x }
@@ -180,6 +191,12 @@ hq_parse() {
     stop { next }
     !xc && index($0, "**어긋남 예외 후보**:") == 1 { xc = 1; inx = 1; next }
     inx && (/^\*\*/ || index($0, "<!--") == 1) { inx = 0 }
+    !vs && index($0, "**대상 화면**:") == 1 {
+      vs = 1; x = substr($0, length("**대상 화면**:") + 1); gsub(/`/, "", x)
+      nv0 = split(x, va, ",")
+      for (i = 1; i <= nv0; i++) { y = va[i]; gsub(/^[ \t\r]+|[ \t\r]+$/, "", y); if (y ~ /^[a-z0-9-]+$/) V[++nv] = y }
+      next
+    }
     inx {
       x = $0; sub(/[ \t\r]+$/, "", x)
       if (match(x, /^- 줄 [0-9]+ — /)) {
@@ -221,6 +238,7 @@ hq_parse() {
       printf "D\t%d\n", D
       for (i = 1; i <= nc; i++) printf "C\t%s\n", C[i]
       for (i = 1; i <= nx; i++) printf "X\t%s\n", X[i]
+      for (i = 1; i <= nv; i++) printf "V\t%s\n", V[i]
     }' "$1"
 }
 
@@ -537,7 +555,21 @@ hq_form() {
   # and last `고를 줄 없음`; no recommendation, no other answer and no note. A
   # form over the question form's total length limit is not printed: exit 4,
   # and the seat asks by its fallback.
-  local rec="$1" appr="${2:-}" out name title exj json
+  #
+  # A RECORD WHOSE `**대상 화면**` NAMES TWO SCREENS OR MORE and that offers
+  # `화면별 판정` is asked screen by screen instead: for the screen at
+  # position <k> of that line (from 1), a question `screen-<k>` with the
+  # screen id in its question and the options `승인`, `수정 요청` and `거부`
+  # (the note carries a revision's request); right after it, when some
+  # exception candidate is that screen's (its line starts `<id> · `), a
+  # question `exceptions-<k>` over those candidates shown only when
+  # `screen-<k>` is `승인`. When the record offers more options than
+  # `화면별 판정`, a last question `answer` offers `화면별 판정대로` and
+  # those options. The id carries the position, not the screen id, because a
+  # question id holds 32 characters at most; a question's `when` names one
+  # earlier question only, which is why each screen has its own exception
+  # question. A record that names one screen, or none, is asked as above.
+  local rec="$1" appr="${2:-}" out name title exj json scr
   out=$(hq_render "$rec" "$appr") || exit $?
   name=$(basename "$rec"); name=${name%.md}
   title=$(hq_cpcut "[$name] 승인 질문" "$HQ_TITLE_MAX")
@@ -545,6 +577,58 @@ hq_form() {
     | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")
         | {label: ("줄 " + .[0]), description: (.[1:] | join("\t"))})') \
     || hq_die '예외 후보를 JSON 으로 만들지 못했습니다'
+  scr=$(hq_parse "$rec" | LC_ALL=C awk 'index($0, "V\t") == 1 { print substr($0, 3) }' \
+    | jq -R -s -c 'split("\n") | map(select(length > 0))') \
+    || hq_die '대상 화면을 JSON 으로 만들지 못했습니다'
+  if [ "$(printf '%s' "$scr" | jq 'length')" -ge 2 ] \
+     && printf '%s' "$out" | jq -e --arg s "$HQ_SCREEN_OPTION" 'any(.options[]; .label == $s)' >/dev/null; then
+    json=$(printf '%s' "$out" | jq --arg title "$title" --argjson ex "$exj" --argjson scr "$scr" \
+      --arg so "$HQ_SCREEN_OPTION" --arg ad "$HQ_SCREEN_APPROVE_DESC" --arg rd "$HQ_SCREEN_REVISE_DESC" \
+      --arg fd "$HQ_SCREEN_REFUSE_DESC" --arg exq "$HQ_SCREEN_EXCEPTION_QUESTION" \
+      --arg none "$HQ_EXCEPTION_NONE" --arg nonedesc "$HQ_EXCEPTION_NONE_DESC" \
+      --arg all "$HQ_SCREEN_ALL" --arg alldesc "$HQ_SCREEN_ALL_DESC" '
+      [.options[] | select(.label != $so) | {label: .label, description: .description}] as $extra
+      | .question as $q
+      | {
+      title: $title,
+      questions: ([range(0; $scr | length) as $i
+        | ($scr[$i]) as $id
+        | ("\($i + 1)") as $k
+        | [$ex[] | select(.description | startswith($id + " · "))] as $mine
+        | [{
+            id: ("screen-" + $k),
+            header: ("화면 " + $k),
+            question: ("화면 " + $id + " 의 판정을 고르세요"),
+            kind: "single",
+            options: [{label: "승인", description: $ad}, {label: "수정 요청", description: $rd},
+                      {label: "거부", description: $fd}],
+            allowOther: false,
+            allowNote: true
+          }] + (if ($mine | length) > 0 then [{
+            id: ("exceptions-" + $k),
+            header: ("예외 줄 " + $k),
+            question: $exq,
+            kind: "multi",
+            options: ($mine + [{label: $none, description: $nonedesc}]),
+            allowOther: false,
+            allowNote: false,
+            when: {id: ("screen-" + $k), selected: ["승인"]}
+          }] else [] end)
+        ] | add) + (if ($extra | length) > 0 then [{
+          id: "answer",
+          header: .header,
+          question: $q,
+          kind: "single",
+          options: ([{label: $all, description: $alldesc}] + $extra),
+          allowOther: false,
+          allowNote: true
+        }] else [] end)
+    }') || hq_die '질문지 입력을 JSON 으로 만들지 못했습니다'
+    [ "$(hq_cplen "$json")" -le "$HQ_FORM_TOTAL_MAX" ] \
+      || hq_die "질문지가 명세의 글자 총량 상한(${HQ_FORM_TOTAL_MAX})을 넘습니다: $rec" 4
+    printf '%s\n' "$json"
+    return 0
+  fi
   json=$(printf '%s' "$out" | jq --arg title "$title" --argjson ex "$exj" \
     --arg exq "$HQ_EXCEPTION_QUESTION" --arg none "$HQ_EXCEPTION_NONE" --arg nonedesc "$HQ_EXCEPTION_NONE_DESC" '
     [.options[] | {label: .label, description: .description}] as $o

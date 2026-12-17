@@ -3049,6 +3049,21 @@ if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q 'GH_STDERR'; then
 else
   bad "merge_gate" "원인을 버리고 park 한다"
 fi
+# 화면 슬라이스는 머지 직전에 제 화면만의 승인 술어를 다시 읽고, 풀렸으면
+# 머지하지 않고 `시각 승인 풀림` 으로 park 한다.
+if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q -F 'visual_approval_why "$seg"' \
+   && sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q '"시각 승인 풀림"'; then
+  ok "머지 게이트가 화면 슬라이스의 승인을 다시 읽고 풀렸으면 시각 승인 풀림 으로 park 한다"
+else
+  bad "merge_gate" "화면 슬라이스의 승인을 머지 직전에 다시 읽지 않는다"
+fi
+# 착수 검사도 슬라이스 id 를 넘겨 그 슬라이스의 화면만으로 술어를 읽는다.
+if grep -qF 'visual_approval_why "$seg"' "$DRIVER" \
+   && sed -n '/^visual_approval_why()/,/^}/p' "$DRIVER" | grep_all_q 'visual_slice_screens'; then
+  ok "visual_approval_why 가 슬라이스의 화면 목록으로 술어를 읽는다"
+else
+  bad "visual_approval_why" "슬라이스의 화면 목록을 넘기지 않는다"
+fi
 # 술어는 세그먼트의 레포에서 평가돼야 한다. 홈에서 평가하면 홈이 아닌 레포의
 # 모든 세그먼트가 만들어진 적 없는 브랜치를 조회당해 공허한 성공으로 떨어진다.
 if sed -n '/^predicate_implement()/,/^}/p' "$DRIVER" | grep_all_q 'seg_root'; then

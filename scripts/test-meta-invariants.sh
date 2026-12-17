@@ -2423,6 +2423,29 @@ lead_para=$(reflect_para "$AP_ROUTER")
 shift_para=$(reflect_para "$RS_REFS/visual-dispatch.md")
 check "반영 파견 문단이 리드·교대 사본에서 바이트까지 같다" \
   "$([ -n "$lead_para" ] && [ "$lead_para" = "$shift_para" ] && echo 예 || echo 아니오)" "예"
+# The per-screen approval paragraph: both router copies read a slice's own
+# screens, ask the screen's latest record, and park a slice whose approval
+# broke before the merge, in the same words.
+screen_para() {
+  # screen_para <file> — the paragraph that begins with the per-screen head.
+  awk '/^\*\*Approval per screen\.\*\*/ { print; exit }' "$1"
+}
+lead_sp=$(screen_para "$AP_ROUTER")
+shift_sp=$(screen_para "$RS_REFS/visual-dispatch.md")
+for lit in \
+  '`visual-check.sh approval <스냅숏 design_doc> --screens <ids, comma-separated>`' \
+  'A failure line ends `(화면 <id>)`' \
+  'whose `**대상 화면**` names that screen' \
+  'with a warning containing `시각 승인 풀림`'
+do
+  check "교대 사본의 화면별 승인 문단이 「${lit}」 을 싣는다" "$(mo_count "$shift_sp" "$lit")" "1"
+done
+check "화면별 승인 문단이 리드·교대 사본에서 바이트까지 같다" \
+  "$([ -n "$lead_sp" ] && [ "$lead_sp" = "$shift_sp" ] && echo 예 || echo 아니오)" "예"
+for pair in "implement:$SK/implement/SKILL.md" "implement-unattended:$SK/implement-unattended/SKILL.md"; do
+  check "${pair%%:*} 가 슬라이스의 화면으로 승인 술어를 읽는다" \
+    "$(mo_count "$(cat "${pair#*:}")" 'approval <document> --screens <the slice'"'"'s screen ids, comma-separated>`')" "1"
+done
 
 # ---------------------------------------------------------------------------
 # 6e-8. Overwriting the shared runtime shows what it voids, and a person's

@@ -238,6 +238,30 @@ Every write rewrites the whole file through a same-directory temp file → renam
 
 ## Step 4: The answer's branch
 
+**The screens are approved per screen, in batches.** Every `시각-판정` record this stage writes asks about the screens `visual-check.sh next-batch <document> --exclude <the screens refused in this run>` prints (`--surface 읽기`; at most three, in the order of the design document's `## 구현 슬라이싱`), and names them in a `**대상 화면**: <id>, <id>` line after `**질문 문면**` and before `**어긋남 예외 후보**` and `**선택지**`. The screens refused in this run are read from the `화면 판정` field of every `중단 답` row that answers an `S2P` record of this run — a row without the field gives its `선택지=거부` to every screen of its record. Before the record, recompute the drift lines of the batch's screens alone against the document as it stands now (`visual-check.sh drift --screens <ids>`), replace those screens' lines in the `### 설계 문서 어긋남` block with them, measure the record's `설계 문서 어긋남=<n>건 · sha256 <hex>` piece with the same `--screens`, and put in `**관측 상세**` the piece `화면 수=<n> · 배치 <k>번째`, `<n>` the number of screen blocks in the sidecar and `<k>` this run's count of `시각-판정` records this one makes, followed by ` · 상한 3 초과` when `<n>` is more than 3. `**어긋남 예외 후보**` carries only the batch's screens' candidates, in the same `- 줄 <k> — <줄>` form. `**질문 문면**` gives each batch screen's canvas URL, and when a screen outside the batch is already approved, names it with 「승인한 화면을 다시 고치려면 요청 문면에 `화면 <id>:` 로 시작하는 줄을 적습니다」. A record with one target screen offers the options it always did. A record with two or more offers `화면별 판정` — 「화면마다 승인·수정 요청·거부 를 첨부에 적어 답합니다」 — with the two conditional options (`디자인 시스템 다시 열기`, `옛 코멘트 없이 수정`) under the same conditions; its answer's attachment is `<record file name without .md>.answer.md`:
+
+```
+## 화면 판정
+- 화면 <id> — 승인
+- 화면 <id> — 수정 요청
+  <요청 문면 줄>
+- 화면 <id> — 거부
+## 첨부 결정
+- <예외 후보 줄>
+문서대로 둠
+```
+
+The gate takes that answer from a person only, and writes the verdicts into the `중단 답` row as `화면 판정=<id>:<판정>,…`; an answer to a one-screen record gets the same field. Read the verdict per screen from that field — a row without it gives its `선택지` to every screen of its record, and a record without `**대상 화면**` asked about every screen of the sidecar. On an answered record, in one invocation:
+
+1. Run `visual-check.sh approval-migrate <document>` (`--surface 트리밖쓰기 --reach 런로컬`) before any approval write: it moves a document-level `**구현 승인**` into per-screen lines and removes a void one.
+2. Each screen answered `승인` takes the `승인` branch below for that screen alone — the same byte, runtime, scan, bundle and drift re-checks — and step 4 writes, in one write, that screen's `**화면 승인**: <now> — 화면 입력 <screen bundle> — 금지 목록 <sha256> — 기계 검사 수용 <ids|없음> — 사람 답 <the answered record's file name>` and `**화면 반영**` (`대기 — 어긋남 <n>건 — 사람 답 <name>` or `불요 — 사람 답 <name>`, `<n>` that screen's drift lines) and its `**어긋남 예외**` from the attachment's `## 첨부 결정`, inside its `### 화면 <id>` block, never a document-level line; check it with `visual-check.sh approval <document> --screens <id>`. A screen whose re-check differs gets no line and is asked again in the next batch.
+3. Each screen answered `수정 요청` — and each already approved screen named by a `화면 <id>:` request line, whose `**화면 승인**`, `**화면 반영**` and `**어긋남 예외**` lines and its drift lines are removed first, leaving every other screen's approval as it is — takes the `수정 요청` branch below, whose revision (`contract.md` §8) runs on those screens only.
+4. A screen answered `거부` gets nothing written.
+5. The next `금지-후보` candidate is asked as below.
+6. When no candidate is left and a screen whose `**화면 반영**` reads `대기` with a ` — 사람 답 ` tail stands, end without asking the next batch: the reflection runs first, and the re-dispatch after it asks the next batch. Otherwise take the next batch as above: a batch → halt at `시각-판정` with it; no batch → Step 5.
+
+The paragraphs below describe the branch for the screens an answer gives one verdict: where they write, delete or check `**구현 승인**`, `**문서 반영**` and `**어긋남 예외**`, take the `**화면 승인**`, `**화면 반영**` and `**어긋남 예외**` lines of those screens' blocks instead, and call `approval` with `--screens <those ids>`.
+
 **`시각-판정` — `승인`.** In this order, in one invocation:
 
 1. K1 + K3 for every pinned URL. When the bytes read differ from the screen files, pull them back as the attended 동기 does, write no approval line, and halt at `시각-판정` again with the new findings.

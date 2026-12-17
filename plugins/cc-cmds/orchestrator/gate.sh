@@ -8506,9 +8506,18 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|run-state|reuse|since-approval) printf '읽기' ;;
+        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|run-state|reuse|since-approval|screen-states|next-batch) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
+        # The one-time move of a document-level approval into per-screen lines
+        # writes the run document's sidecar, so only the publish stage may run
+        # it, and only on this run's document.
+        approval-migrate)
+          if [ "$#" -eq 2 ] && gate_caller_is_visual_publish_stage && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
           else
             printf '등급 미상'
@@ -14279,7 +14288,10 @@ gate_visual_redispatch_why() {
   #   ` — 사람 답` tail names the run's latest `시각-판정` record, a person's
   #   last answer to it is `승인` and no refusal stands. The stage then asks a
   #   new `시각-판정`, which moves the latest record, so the same line does not
-  #   open this again.
+  #   open this again. Over a sidecar of per-screen lines the same reader
+  #   decides the stage's next batch instead: a batch is left to ask, no
+  #   screen a person approved still waits on the design document, the latest
+  #   `시각-판정` record has a person's answer, and no `발행하지 않음` stands.
   # A step whose last row ended any other way is not this rule's to judge.
   local key="$1" k="$2" last vend why dep vkey='' vlast vln pln
   last=$(gate_run_scope_last_row "$key" "$k")
@@ -14318,6 +14330,11 @@ gate_visual_redispatch_why() {
       if [ -z "$vln" ] || [ -z "$pln" ] || [ "$vln" -le "$pln" ]; then
         if why=$(visual_publish_redispatch_holds "${DOC:-}"); then
           return 0
+        fi
+        if [ -n "${DOC:-}" ] && ! visual_sidecar_has_doc_approval "$DOC"; then
+          printf '발행 단계 %s 는 정상 완료했고, 그 뒤 생성 단계%s 가 정상 완료한 행이 없습니다 — 같은 런에서 다시 띄우는 것은 생성 단계가 새 화면을 만든 뒤, 또는 다음 배치에 물을 화면이 있고, 사람 답으로 승인된 화면의 설계 문서 반영이 끝났고, 가장 마지막 시각-판정 기록에 사람이 답했고, 발행하지 않음 답이 서 있지 않을 때뿐입니다 — 서지 않은 조건: %s' \
+            "$key" "${vkey:+ $vkey}" "${why#"$VISUAL_REDISPATCH_NOT_BUNDLE" }"
+          return 1
         fi
         printf '발행 단계 %s 는 정상 완료했고, 그 뒤 생성 단계%s 가 정상 완료한 행이 없습니다 — 같은 런에서 다시 띄우는 것은 생성 단계가 새 화면을 만든 뒤, 또는 입력 묶음이 달라져 무효가 된 구현 승인 줄이 이 런의 가장 마지막 시각-판정 기록에 대한 사람 「승인」 으로 쓰였고 서 있는 사람 거절이 없을 때뿐입니다' \
           "$key" "${vkey:+ $vkey}"
@@ -16095,9 +16112,16 @@ gate_approval_reflection_entry() {
   # approval predicate's verdict is the sidecar's own, so a tail naming an
   # earlier run's record holds the screens back in this run exactly as one
   # naming this run's record does.
+  #
+  # A SIDECAR OF PER-SCREEN LINES IS READ BY SCREEN. The walk back is the same,
+  # and a `화면별 판정` answer to a `시각-판정` record counts as the first kind
+  # of answer too; conditions 1 and 3 then hold for each screen the answer
+  # approved that still waits on the document (`gate_approval_reflection_screens`,
+  # which sets GATE_ARE_SCREENS to those screens). A sidecar that still
+  # carries the document-level `**구현 승인**` line is read as above.
   local pstep="$1" lines last cand ln row rec opt by src sdir sledger sman orec vrec scope name latest
-  local sc tail pred k s lrow rows n
-  GATE_ARE_RECORD=''; GATE_ARE_WHY=''
+  local sc tail pred s lrow n
+  GATE_ARE_RECORD=''; GATE_ARE_WHY=''; GATE_ARE_SCREENS=''
   for s in "$(gate_run_scope_step design 2>/dev/null || true)" \
            "$(gate_run_scope_step audit 2>/dev/null || true)" "$pstep"; do
     [ -n "$s" ] || continue
@@ -16163,9 +16187,9 @@ gate_approval_reflection_entry() {
     sdir=$RUN_DIR; sledger=$LEDGER; sman=${MANIFEST:-}; orec=$rec
   fi
   case "$opt" in
-    승인)
+    승인|'화면별 판정')
       if ! halt_step_has_prefix "$rec" '시각-판정'; then
-        GATE_ARE_WHY="「승인」 답의 기록이 시각-판정 기록이 아닙니다: $rec"
+        GATE_ARE_WHY="「${opt}」 답의 기록이 시각-판정 기록이 아닙니다: $rec"
         return 1
       fi
       vrec=$orec; scope=$rec ;;
@@ -16199,6 +16223,16 @@ gate_approval_reflection_entry() {
       GATE_ARE_WHY="시각-판정 기록 이름이 ${pstep}#<n>.md 가 아닙니다: $name"
       return 1 ;;
   esac
+  if [ -n "${DOC:-}" ] && ! visual_sidecar_has_doc_approval "$DOC"; then
+    gate_approval_reflection_screens "$pstep" "$opt" "$row" "$vrec" "$sdir" "$sledger" || return 1
+    gate_approval_reflection_count_ok "$pstep" "$ln" || return 1
+    GATE_ARE_RECORD=$scope
+    return 0
+  fi
+  if [ "$opt" = '화면별 판정' ]; then
+    GATE_ARE_WHY="「화면별 판정」 답은 화면별 승인 줄을 쓰는 사이드카에서만 반영을 엽니다 — 이 사이드카는 문서 단위 구현 승인 줄을 싣고 있습니다"
+    return 1
+  fi
   latest=$(bash "$GATE_DIR/visual-check.sh" run-state "${DOC:-}" --run-dir "$sdir" \
              --ledger "$sledger" --manifest "$sman" 2>/dev/null \
            | awk -v k='시각-판정 기록 ' 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }')
@@ -16220,17 +16254,113 @@ gate_approval_reflection_entry() {
     *) GATE_ARE_WHY="승인 술어가 반영을 기다리는 보류가 아닙니다(${pred:-출력 없음})"
        return 1 ;;
   esac
-  rows=$( { grep -n -F "세그먼트=- | 스테이지=$pstep | 종류=reconverge " "$LEDGER" 2>/dev/null || true; } \
+  gate_approval_reflection_count_ok "$pstep" "$ln" || return 1
+  GATE_ARE_RECORD=$scope
+}
+
+gate_approval_reflection_count_ok() {
+  # gate_approval_reflection_count_ok <step id> <answer ledger line> — 0 when
+  # condition 4 of `gate_approval_reflection_entry` holds: no re-convergence of
+  # the key landed after that answer, or the one that did ended so that the
+  # same answer is let in once more (`gate_approval_reflection_retry_ok`).
+  local rows k
+  rows=$( { grep -n -F "세그먼트=- | 스테이지=$1 | 종류=reconverge " "$LEDGER" 2>/dev/null || true; } \
           | { grep "^[0-9]*:- \`stage-result\` " || true; } \
           | { grep -vF '| 관측=스폰 전 대기 중' || true; } \
-          | awk -F: -v l="$ln" '$1 > l')
+          | awk -F: -v l="$2" '$1 > l')
   k=$(grep -c . <<< "$rows" || true)
   if [ "$k" -ge 2 ] \
-     || { [ "$k" = "1" ] && ! gate_approval_reflection_retry_ok "$pstep" "${rows#*:}"; }; then
-    GATE_ARE_WHY="이 답(원장 ${ln}번째 줄)으로 승인 화면 반영을 이미 ${k}번 들였습니다 — 같은 답으로 다시 들이는 것은 첫 시도가 게시 전 precondition-failed 나 정지 기록 없는 비정상 종료로 끝났을 때 한 번뿐입니다"
+     || { [ "$k" = "1" ] && ! gate_approval_reflection_retry_ok "$1" "${rows#*:}"; }; then
+    GATE_ARE_WHY="이 답(원장 ${2}번째 줄)으로 승인 화면 반영을 이미 ${k}번 들였습니다 — 같은 답으로 다시 들이는 것은 첫 시도가 게시 전 precondition-failed 나 정지 기록 없는 비정상 종료로 끝났을 때 한 번뿐입니다"
     return 1
   fi
-  GATE_ARE_RECORD=$scope
+}
+
+gate_approval_reflection_screens() {
+  # gate_approval_reflection_screens <step id> <option> <answer row>
+  #   <시각-판정 record> <answering run dir> <answering run ledger>
+  # — conditions 1 and 3 of `gate_approval_reflection_entry` over a sidecar of
+  # per-screen lines, read screen by screen. Sets GATE_ARE_SCREENS (exported)
+  # to the screens the reflection writes, comma-joined in C-locale order, and
+  # returns 0; on 1 GATE_ARE_WHY says which fact is missing.
+  #
+  # THE SCOPE IS THE SCREENS THE ANSWER APPROVED THAT STILL WAIT. A `승인` or
+  # `화면별 판정` answer approves the screens its `화면 판정` field gives
+  # `승인` (an older row without the field: every screen its record asked
+  # about); a `결정 첨부 후 다시 반영` answer reads the same from a person's
+  # last answer to the `시각-판정` record its stop's scope names. Of those,
+  # the screens whose `**화면 반영**` reads `대기` — and `실패` too for the
+  # second kind — are the scope, and an empty scope opens nothing. For each
+  # screen of it: the record is the answering run's latest `시각-판정` record
+  # whose `**대상 화면**` holds the screen, the screen's `**화면 승인**` line
+  # names it in its `사람 답` tail, and `visual-check.sh approval --screens
+  # <screen>` reads `승인 보류 — 설계 문서 반영 대기` (or, for the second
+  # kind, also `승인 보류 — 설계 문서 반영 실패`).
+  local pstep="$1" opt="$2" row="$3" vrec="$4" sdir="$5" sledger="$6"
+  local arow r name id st scope='' latest f b n best bestn tail pred
+  GATE_ARE_SCREENS=''; export GATE_ARE_SCREENS
+  name=${vrec##*/}
+  if [ "$opt" = '결정 첨부 후 다시 반영' ]; then
+    arow=''
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      [ "$(gate_halt_answered_by "$r")" = '사람' ] || continue
+      f=$(gate_row_field "$r" '중단 기록')
+      [ "${f##*/}" = "$name" ] || continue
+      arow=$r
+    done <<EOF
+$( { grep '^- `중단 답` ' "$sledger" 2>/dev/null || true; })
+EOF
+    if [ -z "$arow" ]; then
+      GATE_ARE_WHY="반영 정지 기록의 범위가 가리키는 시각-판정 기록 ${name} 에 사람이 답한 중단 답 행이 없습니다"
+      return 1
+    fi
+  else
+    arow=$row
+  fi
+  for id in $(visual_row_screen_verdicts "$arow" "$vrec" | awk '$2 == "승인" { print $1 }' | LC_ALL=C sort -u); do
+    st=$(visual_screen_line "$DOC" "$id" '화면 반영')
+    case "$st" in
+      '**화면 반영**: 대기'*) ;;
+      '**화면 반영**: 실패'*) [ "$opt" = '결정 첨부 후 다시 반영' ] || continue ;;
+      *) continue ;;
+    esac
+    scope="${scope:+$scope,}$id"
+  done
+  if [ -z "$scope" ]; then
+    GATE_ARE_WHY="답(${name})이 승인한 화면 가운데 화면 반영을 기다리는 화면이 없습니다 — 반영 범위가 비어 반영을 열지 않습니다"
+    return 1
+  fi
+  for id in $(printf '%s' "$scope" | tr ',' ' '); do
+    best=''; bestn=-1
+    for f in "$sdir"/halt/"$pstep"#*.md; do
+      [ -f "$f" ] || continue
+      b=${f##*/}; n=${b#"$pstep#"}; n=${n%.md}
+      case "$n" in ''|*[!0-9]*) continue ;; esac
+      halt_step_has_prefix "$f" '시각-판정' || continue
+      visual_record_screens "$f" | grep -qxF -- "$id" || continue
+      if [ "$((10#$n))" -gt "$bestn" ]; then bestn=$((10#$n)); best=$f; fi
+    done
+    latest=${best##*/}
+    if [ "$latest" != "$name" ]; then
+      GATE_ARE_WHY="기록 ${name} 이 화면 ${id} 를 물은 답한 런의 가장 마지막 시각-판정 기록(${latest:-없음})이 아닙니다"
+      return 1
+    fi
+    tail=$(visual_screen_line "$DOC" "$id" '화면 승인' \
+           | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
+    if [ "$tail" != "$name" ]; then
+      GATE_ARE_WHY="화면 ${id} 의 화면 승인 줄이 기록 ${name} 을 사람 답 꼬리로 달고 있지 않습니다(꼬리=${tail:-없음})"
+      return 1
+    fi
+    pred=$(bash "$GATE_DIR/visual-check.sh" approval "${DOC:-}" --screens "$id" 2>/dev/null | sed -n '1p')
+    case "$opt:$pred" in
+      *':승인 보류 — 설계 문서 반영 대기'*) ;;
+      '결정 첨부 후 다시 반영:승인 보류 — 설계 문서 반영 실패'*) ;;
+      *) GATE_ARE_WHY="화면 ${id} 의 승인 술어가 반영을 기다리는 보류가 아닙니다(${pred:-출력 없음})"
+         return 1 ;;
+    esac
+  done
+  GATE_ARE_SCREENS=$scope; export GATE_ARE_SCREENS
 }
 
 gate_stage_live_attempt() {
@@ -29847,6 +29977,105 @@ gate_visual_exception_attach_check() {
     }' "$1" "$2"
 }
 
+gate_visual_screen_verdict_check() {
+  # gate_visual_screen_verdict_check <시각-판정 record> <attachment> — reads
+  # the attachment of a `화면별 판정` answer. On success prints the row field
+  # value `<id>:<판정>,…` (C-locale order of the ids) and returns 0; otherwise
+  # prints why the attachment is refused and returns 1. The attachment reads
+  #   ## 화면 판정
+  #   - 화면 <id> — 승인 | 수정 요청 | 거부
+  #     <request line>            (indented, under a `수정 요청` only)
+  #   ## 첨부 결정
+  #   - <exception candidate line>
+  #   문서대로 둠
+  # with blank lines skipped. Each screen of the record's `**대상 화면**` has
+  # exactly one verdict line; a screen outside them is judged only `수정 요청`,
+  # and only while it stands approved now (its `**화면 승인**` line, or the
+  # older document-level `**구현 승인**` line that reads as every screen's);
+  # every `수정 요청` has at least one request line; and each `## 첨부 결정`
+  # line is a candidate of the record's `**어긋남 예외 후보**` whose screen
+  # (the text before its first ` · `) was judged `승인`, followed by
+  # `문서대로 둠`.
+  local rec="$1" att="$2" targets approved='' id
+  targets=$(visual_record_screens "$rec" | tr '\n' ' ')
+  if [ -z "${targets// /}" ]; then
+    printf '기록에서 대상 화면을 읽지 못했다'
+    return 1
+  fi
+  if [ -n "${DOC:-}" ]; then
+    if visual_sidecar_has_doc_approval "$DOC"; then
+      approved=$(visual_sidecar_screen_ids "$DOC" | tr '\n' ' ')
+    else
+      for id in $(visual_sidecar_screen_ids "$DOC"); do
+        [ -z "$(visual_screen_line "$DOC" "$id" '화면 승인')" ] || approved="$approved$id "
+      done
+    fi
+  fi
+  SV_TARGETS=$targets SV_APPROVED=$approved LC_ALL=C awk '
+    BEGIN {
+      nt = split(ENVIRON["SV_TARGETS"], t, " "); for (i = 1; i <= nt; i++) T[t[i]] = 1
+      na = split(ENVIRON["SV_APPROVED"], a, " "); for (i = 1; i <= na; i++) A[a[i]] = 1
+    }
+    FNR == 1 { f++ }
+    f == 1 {
+      if (index($0, "**어긋남 예외 후보**:") == 1) { inf = 1; next }
+      if (inf) {
+        if ($0 ~ /^\*\*/ || index($0, "<!--") == 1) { inf = 0; next }
+        x = $0; sub(/[ \t\r]+$/, "", x)
+        if (x ~ /^- 줄 [0-9]+ — /) { sub(/^- 줄 [0-9]+ — /, "", x); C[x] = 1 }
+      }
+      next
+    }
+    f == 2 && bad == "" {
+      raw = $0; sub(/[\r]+$/, "", raw)
+      x = raw; sub(/[ \t]+$/, "", x)
+      if (x == "") next
+      if (x == "## 화면 판정") { sec = "v"; want = 0; next }
+      if (x == "## 첨부 결정") { sec = "e"; want = 0; next }
+      if (sec == "v") {
+        if (raw ~ /^[ \t]+[^ \t]/) {
+          if (cur == "" || V[cur] != "수정 요청") { bad = "수정 요청 아래가 아닌 요청 줄: " x; next }
+          R[cur]++; next
+        }
+        if (x ~ /^- 화면 [a-z0-9-]+ — (승인|수정 요청|거부)$/) {
+          s = x; sub(/^- 화면 /, "", s); id = s; sub(/ — .*$/, "", id); v = s; sub(/^[^ ]+ — /, "", v)
+          if (id in V) { bad = "화면 " id " 의 판정 줄이 둘 이상이다"; next }
+          if (!(id in T)) {
+            if (v != "수정 요청") { bad = "대상 밖 화면 " id " 의 판정은 수정 요청 만 받는다"; next }
+            if (!(id in A)) { bad = "대상 밖 화면 " id " 은 지금 승인되어 있지 않다"; next }
+          }
+          V[id] = v; cur = id; next
+        }
+        bad = "화면 판정 줄의 꼴이 아니다: " x; next
+      }
+      if (sec == "e") {
+        if (want) {
+          if (x != "문서대로 둠") bad = "결정이 문서대로 둠 이 아닌 줄: " item
+          want = 0; next
+        }
+        if (substr(x, 1, 2) == "- ") {
+          item = substr(x, 3)
+          if (!(item in C)) { bad = "어긋남 예외 후보에 없는 줄: " item; next }
+          sid = item; sub(/ · .*$/, "", sid)
+          E[sid] = 1; want = 1; next
+        }
+        bad = "줄 축자도 결정도 아닌 줄: " x; next
+      }
+      bad = "## 화면 판정 앞의 줄: " x
+    }
+    END {
+      if (bad != "") { print bad; exit 1 }
+      if (want) { print "마지막 줄 축자 아래 결정이 없다: " item; exit 1 }
+      for (i = 1; i <= nt; i++) if (!(t[i] in V)) { print "대상 화면 " t[i] " 의 판정 줄이 없다"; exit 1 }
+      for (id in V) if (V[id] == "수정 요청" && R[id] == 0) { print "화면 " id " 의 수정 요청 아래 요청 줄이 없다"; exit 1 }
+      for (id in E) if (V[id] != "승인") { print "첨부 결정 줄의 화면 " id " 은 승인 받지 않았다"; exit 1 }
+      n = 0; for (id in V) k[++n] = id
+      for (i = 2; i <= n; i++) { y = k[i]; j = i - 1; while (j > 0 && k[j] > y) { k[j + 1] = k[j]; j-- } k[j + 1] = y }
+      out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") k[i] ":" V[k[i]]
+      printf "%s", out
+    }' "$rec" "$att"
+}
+
 readonly GATE_STAGE_FREEZE_OPT='잔여로 두고 동결'
 readonly GATE_STAGE_FREEZE_NOTE='이 동결은 설계 스테이지가 게이트의 좌석 검사를 거쳐 스스로 했습니다. 다르게 하려면 같은 기록에 골격 재검토를 답하십시오.'
 
@@ -40743,6 +40972,30 @@ gate_check_surface_provenance() {
   return "$GATE_EXIT_RULE"
 }
 
+gate_check_merge_visual() {
+  # gate_check_merge_visual <segment> <cutpoint> — refuse a merge act of a
+  # screen segment whose screens' approval no longer stands
+  # (`gate_visual_approval_holds <segment>`). A person can take a screen's
+  # approval back after the segment was dispatched — a later `수정 요청` on
+  # that screen, a `거부`, an input that changed — and the slice built on it
+  # must not land on that approval; the router parks it as `시각 승인 풀림`.
+  # The narrowing is the CI verdict's, on the same two argv-derived values:
+  # what is refused is what merges.
+  local seg="$1" cut="$2" why
+  [ -z "${GATE_PARK_CELL:-}" ] || return 0
+  [ "$cut" = "머지" ] || return 0
+  [ -n "$seg" ] && [ "$seg" != "-" ] || return 0
+  [ "${GATE_SURFACE:-}" = "읽기" ] && return 0
+  if [ "${GATE_SURFACE:-}" = "워크트리쓰기" ] && [ "${GATE_HISTORY_INTEGRATION:-}" = "0" ]; then
+    return 0
+  fi
+  gate_segment_screen_slice "$seg" || return 0
+  why=$(gate_visual_approval_holds "$seg") && return 0
+  warn "rule refused: 시각 승인 풀림 — 세그먼트 ${seg} 는 화면 슬라이스인데 그 화면의 승인이 머지 직전에 서지 않습니다 (${why})"
+  warn "이 세그먼트는 사유 「시각 승인 풀림」 으로 park 하세요. $(visual_approval_route_hint "$(visual_slice_screens "${DOC:-}" "$seg")")"
+  return "$GATE_EXIT_RULE"
+}
+
 gate_cone_edge() {
   # gate_cone_edge <member> <candidate> — does <candidate> stand on <member>?
   local m="$1" s="$2" cgm cgs d rc=0
@@ -42016,7 +42269,13 @@ gate_visual_approval_holds() {
   # line the stage wrote on any other footing does not open a screen slice.
   # The verdict is `visual_approval_verdict`'s, the one the driver's park
   # reason prints too.
-  visual_approval_verdict "$GATE_DIR"
+  #
+  # `gate_visual_approval_holds <segment>` judges only the screens that
+  # segment's slice lists in `**화면**` (`visual_slice_screens`); a slice that
+  # lists none, or no segment, waits on every screen.
+  local screens=''
+  [ -z "${1:-}" ] || [ "$1" = "-" ] || [ -z "${DOC:-}" ] || screens=$(visual_slice_screens "$DOC" "$1")
+  visual_approval_verdict "$GATE_DIR" "$screens"
 }
 
 gate_visual_approval_resolve() {
@@ -42055,7 +42314,7 @@ gate_visual_approval_resolve() {
     warn "judgment approval $id was closed as '$(gate_approval_state "$id")' by the person's answer to the visual publish stage's halt — the same question is not asked again"
     return "$GATE_EXIT_RULE"
   fi
-  why=$(gate_visual_approval_holds) || return 0
+  why=$(gate_visual_approval_holds "$(gate_approval_field "$id" '막는 세그먼트')") || return 0
   gate_approval_person_answered "$id" && return 0
   gate_auto_close_approval "$id" 승인 "$q" "시각 승인 술어 성립: $why" || return 0
   GATE_AUTO_RESOLVED_APPROVAL="$id"; export GATE_AUTO_RESOLVED_APPROVAL
@@ -42094,7 +42353,7 @@ gate_approval_waits_on_person() {
   local id="$1" cls row cut step last klass rec at
   cls=$(gate_approval_field "$id" '판단 부류')
   if [ "$cls" = "시각-승인" ]; then
-    if gate_visual_approval_holds >/dev/null 2>&1; then
+    if gate_visual_approval_holds "$(gate_approval_field "$id" '막는 세그먼트')" >/dev/null 2>&1; then
       if gate_approval_person_answered "$id"; then printf '사람\n'; else printf '술어 — 시각 승인 술어 성립\n'; fi
       return 0
     fi
@@ -42198,15 +42457,36 @@ gate_visual_halt_linked_close() {
   # answer, so its row names the halt answer it stands on in `답변 문면` and
   # carries `처분 사유=중단 답 연동`. From there the refusal is consumed the
   # way any person's refusal of a person-set question is (`결정=거절 소비`).
-  local only="${1:-}" ref st rec opt id n=0 q
+  #
+  # A REFUSAL BY SCREEN CLOSES ONLY THE QUESTIONS OF SLICES THAT WAIT ON A
+  # REFUSED SCREEN. When the standing refusal is a `시각-판정` answer over a
+  # sidecar of per-screen lines, a question whose `막는 세그먼트` names a slice
+  # listing screens none of which a person refused (`visual_publish_refused_screens`)
+  # stays open: its screens are still to be asked.
+  local only="${1:-}" ref st rec opt id n=0 q refused='' bseg bscr s hit
   ref=$(gate_visual_halt_refusal) || return 1
   st=${ref%%$'\t'*}; ref=${ref#*$'\t'}
   rec=${ref%%$'\t'*}; opt=${ref#*$'\t'}
+  if [ -n "${DOC:-}" ] && halt_step_has_prefix "$rec" '시각-판정' && ! visual_sidecar_has_doc_approval "$DOC"; then
+    refused=$(visual_publish_refused_screens | tr '\n' ' ')
+  fi
   for id in $( { gate_rows '승인' || true; } | { grep -F '| 판단 부류=시각-승인 |' || true; } \
                | tr '|' '\n' | sed -n 's/^ *승인 id=//p' | sed 's/[[:space:]]*$//' | sort -u); do
     [ -n "$id" ] || continue
     [ -z "$only" ] || [ "$id" = "$only" ] || continue
     [ "$(gate_approval_state "$id")" = "대기" ] || continue
+    if [ -n "$refused" ]; then
+      bseg=$(gate_approval_field "$id" '막는 세그먼트')
+      bscr=''
+      [ -z "$bseg" ] || bscr=$(visual_slice_screens "$DOC" "$bseg")
+      if [ -n "$bscr" ]; then
+        hit=''
+        for s in $(printf '%s' "$bscr" | tr ',' ' '); do
+          case " $refused" in *" $s "*) hit=1 ;; esac
+        done
+        [ -n "$hit" ] || continue
+      fi
+    fi
     q=$(gate_approval_field "$id" '질문 문면')
     gate_append '승인' --transition "$id" '대기' 0 "승인 id=$id" "상태=$st" \
       "질문 문면=$(gate_row_safe "$q" 400)" \
@@ -42308,7 +42588,8 @@ gate_argv_visual_helper_write() {
   # a document's account record or the repository's `system.md` (`canvas`
   # matches by name, so its read form behind a runner is refused too), or
   # names `visual-check.sh` and the word after it is `pin`, which writes the
-  # binding copy. The peel above stops at the
+  # binding copy, or `approval-migrate`, which rewrites the sidecar's
+  # approval into per-screen lines. The peel above stops at the
   # launchers whose operands the table reads; `find -exec`, `xargs`, `sudo`
   # and an interpreter (`bash <copy> append …`, `sh -c '<copy> append …'`)
   # run a helper the same way and name it only as a word further in, so this
@@ -42321,7 +42602,7 @@ gate_argv_visual_helper_write() {
       w=$(printf '%s' "$w" | tr "\"'\`;&|()<>" '            ')
       for t in $w; do
         case "${prev##*/}:$t" in
-          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:move|visual-config.sh:moved|visual-config.sh:canvas|visual-check.sh:pin) exit 0 ;;
+          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:move|visual-config.sh:moved|visual-config.sh:canvas|visual-check.sh:pin|visual-check.sh:approval-migrate) exit 0 ;;
         esac
         prev=$t
       done
@@ -49334,6 +49615,41 @@ EOF
           return "$GATE_EXIT_VOCAB"
         fi
       fi
+      # A `시각-판정` ANSWER CARRIES ITS VERDICT ON EACH SCREEN as the row
+      # field `화면 판정=<id>:<판정>,…`. A record that asks about several
+      # screens is answered `화면별 판정`, by a person only, and the verdicts
+      # are the attachment beside the record (`gate_visual_screen_verdict_check`);
+      # a record that asks about one screen names it in `**대상 화면**` and its
+      # `승인`, `수정 요청` or `거부` is that screen's verdict. An older record
+      # without `**대상 화면**` gets no field, and its readers take `선택지` as
+      # the verdict on every screen it asked about.
+      local hsv='' hsvt
+      if [ -z "$hdraft" ] && halt_step_is_visual_publish_site "$hrec" '시각-판정'; then
+        if [ "$hopt" = '화면별 판정' ]; then
+          if [ "$hby" != "사람" ]; then
+            warn "시각-판정 기록의 화면별 판정 답은 답한 주체=사람 의 답만 기록합니다: $hrec"
+            return "$GATE_EXIT_RULE"
+          fi
+          if [ "$hatt" != "${hrec%.md}.answer.md" ]; then
+            warn "화면별 판정 답은 \`첨부=${hrec%.md}.answer.md\` 를 싣습니다 — ## 화면 판정 아래 대상 화면마다 \`- 화면 <id> — <승인|수정 요청|거부>\` 줄을 적은 파일"
+            return "$GATE_EXIT_VOCAB"
+          fi
+          if ! hsv=$(gate_visual_screen_verdict_check "$hrec" "$hatt"); then
+            warn "화면별 판정 첨부를 받지 않습니다 — ${hsv}: $hatt"
+            return "$GATE_EXIT_VOCAB"
+          fi
+        else
+          case "$hopt" in
+            승인|'수정 요청'|거부)
+              if grep -q '^\*\*대상 화면\*\*:' "$hrec" 2>/dev/null; then
+                hsvt=$(visual_record_screens "$hrec")
+                if [ -n "$hsvt" ] && [ "$(printf '%s\n' "$hsvt" | grep -c .)" = 1 ]; then
+                  hsv="$hsvt:$hopt"
+                fi
+              fi ;;
+          esac
+        fi
+      fi
       # HOW MUCH OF THE DRAFT A PERSON TOOK is stamped as `초안 채택=<m>/<n>`
       # on every answer to a record that carries one, so the share of drafts
       # taken as written stays countable from the ledger.
@@ -49620,6 +49936,7 @@ EOF
           hwhy=$(gate_row_safe "$hpre$(gate_field_of '근거' "$@")" "$hw")
           hlen=$(gate_row_projected_bytes '중단 답' "세그먼트=$seg" "중단 기록=$hrec" \
             "스킬=${hskill:-미상}" "선택지=$hopt" "답한 주체=$hby" "근거=$hwhy" ${hpc:+"귀결 절=$hpc"} \
+            ${hsv:+"화면 판정=$hsv"} \
             ${hkinds:+"근거 종류=$hkinds"} ${hdcitems:+"확정 항목=$hdcitems"} ${hdcitems:+"확정 문서=$hdcdoc"} \
             ${hdm:+"초안 채택=$hdm"} ${hsac:+"좌석 커밋=$hsac"} ${hsana:+"적용 파일=$hsana"} \
             ${hsafr:+"승인 프레임=$hsafr"} ${hsasn:+"적용 범위 수=$hsasn"} ${hsasd:+"적용 범위 다이제스트=$hsasd"} \
@@ -49711,7 +50028,7 @@ EOF
               return "$GATE_EXIT_RULE"; }
           fi
           gate_append '중단 답' "세그먼트=$seg" "중단 기록=$hrec" "스킬=${hskill:-미상}" \
-            "선택지=$hopt" "답한 주체=$hby" "근거=$hwhy" ${hpc:+"귀결 절=$hpc"} ${hkinds:+"근거 종류=$hkinds"} \
+            "선택지=$hopt" "답한 주체=$hby" "근거=$hwhy" ${hpc:+"귀결 절=$hpc"} ${hsv:+"화면 판정=$hsv"} ${hkinds:+"근거 종류=$hkinds"} \
             ${hdcitems:+"확정 항목=$hdcitems"} ${hdcitems:+"확정 문서=$hdcdoc"} \
             ${hsafr:+"승인 프레임=$hsafr"} \
             ${hdm:+"초안 채택=$hdm"} ${hsanh:+"사람 몫=$hsanh"} ${hladder:+"잔여 판정=$hladder"} ${hxj:+"고칠 곳=$hfix"} ${hxj:+"판정 주체=$hxj"} \
@@ -63821,9 +64138,9 @@ gate_verb_act() {
       warn "그 세그먼트는 park 로 두고, 그 화면이 필요한 조항은 그 답을 근거로 불가능으로 정산하세요"
       exit "$GATE_EXIT_RULE"
     fi
-    if ! ss_why=$(gate_visual_approval_holds); then
+    if ! ss_why=$(gate_visual_approval_holds "$segment"); then
       warn "세그먼트 ${segment} 는 화면 슬라이스인데 설계 문서의 구현 승인이 서지 않습니다 (${ss_why}) — 화면이 승인되기 전에는 구현을 보내지 않습니다"
-      warn "$(visual_approval_route_hint) — 그 뒤 디스패치하세요"
+      warn "$(visual_approval_route_hint "$(visual_slice_screens "${DOC:-}" "$segment")") — 그 뒤 디스패치하세요"
       exit "$GATE_EXIT_RULE"
     fi
   fi
@@ -65654,6 +65971,9 @@ gate_verb_act() {
   # It refuses rather than parks: what it found is a branch to repair, not a
   # cell a declaration could open.
   gate_check_surface_provenance "$segment" "$GATE_ACT_EFFECTIVE" "$alias" || exit $?
+  # A SCREEN SEGMENT MERGES ONLY WHILE ITS SCREENS STAND APPROVED, in the same
+  # seat on the same narrowing, and it refuses for the same reason.
+  gate_check_merge_visual "$segment" "$GATE_ACT_EFFECTIVE" || exit $?
 
   # --- park 디스패치 -------------------------------------------------------
   # THE JUDGMENT WAS MADE ABOVE; ONLY THE WRITE IS HERE. Everything between the
@@ -74688,9 +75008,10 @@ gate_close() {
     # anything is written and the question stays `대기`. `거부` and `무효` need
     # no predicate: declining to build the screens is the person's to say.
     if [ "$label" = "승인" ] && [ "$(gate_approval_field "$id" '판단 부류')" = "시각-승인" ]; then
-      local vwhy
-      if ! vwhy=$(gate_visual_approval_holds); then
-        warn "approval $id is a '시각-승인' question and the sidecar's implementation approval does not hold ($vwhy) — '승인' is not recorded. $(visual_approval_route_hint), then answer '승인' again"
+      local vwhy vseg
+      vseg=$(gate_approval_field "$id" '막는 세그먼트')
+      if ! vwhy=$(gate_visual_approval_holds "$vseg"); then
+        warn "approval $id is a '시각-승인' question and the sidecar's implementation approval does not hold ($vwhy) — '승인' is not recorded. $(visual_approval_route_hint "$(visual_slice_screens "${DOC:-}" "$vseg")"), then answer '승인' again"
         exit "$GATE_EXIT_RULE"
       fi
     fi
