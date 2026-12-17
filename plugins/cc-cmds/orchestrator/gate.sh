@@ -66897,12 +66897,12 @@ gate_void_end_kind() {
   for cid in $ids; do
     [ "$(gate_clause_settle_answer "$cid")" = "불가능으로 정산" ] && { printf '포기'; return 0; }
   done
-  if printf '%s\n' "$unmet" | grep -q '^5 런 스코프 blocked 가 해소 불가입니다 '; then
+  if grep -q '^5 런 스코프 blocked 가 해소 불가입니다 ' <<<"$unmet"; then
     return 0
   fi
-  if printf '%s\n' "$unmet" | grep -q -e '^1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 ' \
+  if grep -q -e '^1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 ' \
        -e '^1 세그먼트가 하나도 없고 감사 단계가 더는 파견되지 않습니다 ' \
-       -e '^1 베이스 분할이 더는 파견되지 않습니다 '; then
+       -e '^1 베이스 분할이 더는 파견되지 않습니다 ' <<<"$unmet"; then
     printf '단계닫힘'; return 0
   fi
   [ -n "$ids" ] || return 0
