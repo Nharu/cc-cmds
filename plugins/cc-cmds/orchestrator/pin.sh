@@ -247,8 +247,8 @@ pin_version_gt() {
   # is higher than `3.86.9`. Anything that is not that shape is never higher,
   # on either side. `10#` keeps a leading zero from reading as octal.
   local a="$1" b="$2" a1 a2 a3 b1 b2 b3 v
-  case "$a" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
-  case "$b" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  case "$a" in *[!0-9.]*|.*|*.|*..*) return 1 ;; *.*.*) ;; *) return 1 ;; esac
+  case "$b" in *[!0-9.]*|.*|*.|*..*) return 1 ;; *.*.*) ;; *) return 1 ;; esac
   a1="${a%%.*}"; a2="${a#*.}"; a3="${a2#*.}"; a2="${a2%%.*}"
   b1="${b%%.*}"; b2="${b#*.}"; b3="${b2#*.}"; b2="${b2%%.*}"
   case "$a3" in *.*) return 1 ;; esac

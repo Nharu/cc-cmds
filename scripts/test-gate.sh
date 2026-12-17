@@ -55710,10 +55710,14 @@ check "57g: 사본 디렉터리의 세대는 철자로만 정해진다" "$p57g_d
 
 # (5) 두 판독의 대조 ------------------------------------------------------------------
 p57g_cmp() {  # p57g_cmp <현재> <후보> — 두 출력은 printf 형식 문자열이다
+  # 게이트는 새 bash 에서 소싱한다. 이 셸의 `set -u` 와 앞 절들이 남긴 변수·함수에
+  # 대조 결과가 기대지 않게 한다.
+  # shellcheck disable=SC2059
   printf "cc-accept-view v1\n$1" > "$P57G/cur.txt"
+  # shellcheck disable=SC2059
   printf "cc-accept-view v1\n$2" > "$P57G/cand.txt"
-  ( CC_GATE_SOURCE_ONLY=1 . "$GATE" </dev/null >/dev/null 2>&1
-    gate_repin_compare "$P57G/cur.txt" "$P57G/cand.txt" )
+  bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null >/dev/null 2>&1; shift; gate_repin_compare "$@"' \
+    _ "$GATE" "$P57G/cur.txt" "$P57G/cand.txt"
 }
 p57g_c="$(p57g_cmp 'a\t1\nb\t2\n' 'a\t1\nb\t2\n')|$(p57g_cmp 'a\t1\nb\t2\n' 'a\t1\nb\t3\n')|$(p57g_cmp 'a\t1\nb\t2\n' 'b\t2\n')|$(p57g_cmp 'a\t1\n' 'a\t1\nd\t9\n')"
 check "57g: 대조는 처음 달라진 키를 낸다" "$p57g_c" "|b|a|d"
