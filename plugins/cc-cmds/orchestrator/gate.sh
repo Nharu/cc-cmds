@@ -64632,27 +64632,33 @@ gate_verb_act() {
   local graded
   gate_act_cell_front "$verb" "$kind" "$alias" "$segment" "$surface" "$@"
 
-  # The watcher's observations, transcribed into properly chained rows. It
-  # records them as a file precisely because it is not the ledger's writer; this
-  # is the writer, so this is where they become rows.
-  gate_drain_stall
-  # The CI poller's observations, on the same seat and for the same reason. IT IS
-  # HERE AND NOT IN THE PRELUDE, and the position is the whole of its safety: the
-  # caller's digest has already passed the staleness test above, so an append
-  # made now cannot retroactively invalidate the very call that made it.
-  # "Simplifying" this up into the prelude brings the #592 ordering defect back to
-  # life in a new series, which is why the reason is written down beside the call.
-  gate_drain_checks
-  # The run hook's records of a target hook refusing a gate call, on the same
-  # seat for the same reason: the hook writes no row, and this is the writer.
-  gate_refused_drain
-  # This seat's own state, then the watcher's — both go through the same file, so
-  # whichever wrote it first is the one line the report carries and the two seats
-  # cannot leave two lines for one fact. `follow` is passed here and nowhere
-  # else: the seat calls the gate from the pane it sits in now, so this call is
-  # the one that moves the click record after the seat comes back elsewhere.
-  cc_notify_seat_state follow || true
-  gate_drain_notify_state
+  # A `plan` ON A RUN WHOSE DIRECTORY WAS TAKEN AWAY MOVES NOTHING. Everything in
+  # this block ends in the ledger, and a read of such a run leaves the ledger as
+  # it was. `run_reaped_read` is `gate_main`'s local; a caller that reaches this
+  # function without it reads as an ordinary call.
+  if [ "${run_reaped_read:-0}" != 1 ]; then
+    # The watcher's observations, transcribed into properly chained rows. It
+    # records them as a file precisely because it is not the ledger's writer; this
+    # is the writer, so this is where they become rows.
+    gate_drain_stall
+    # The CI poller's observations, on the same seat and for the same reason. IT IS
+    # HERE AND NOT IN THE PRELUDE, and the position is the whole of its safety: the
+    # caller's digest has already passed the staleness test above, so an append
+    # made now cannot retroactively invalidate the very call that made it.
+    # "Simplifying" this up into the prelude brings the #592 ordering defect back to
+    # life in a new series, which is why the reason is written down beside the call.
+    gate_drain_checks
+    # The run hook's records of a target hook refusing a gate call, on the same
+    # seat for the same reason: the hook writes no row, and this is the writer.
+    gate_refused_drain
+    # This seat's own state, then the watcher's — both go through the same file, so
+    # whichever wrote it first is the one line the report carries and the two seats
+    # cannot leave two lines for one fact. `follow` is passed here and nowhere
+    # else: the seat calls the gate from the pane it sits in now, so this call is
+    # the one that moves the click record after the seat comes back elsewhere.
+    cc_notify_seat_state follow || true
+    gate_drain_notify_state
+  fi
 
   # THE DEADLINE IS A DISPATCH GATE. It is frozen into the binding digest and
   # compared at entry, and then nothing read it — `gate.sh` mentioned neither
