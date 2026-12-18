@@ -54938,6 +54938,47 @@ check "57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실�
 p57m_pinset origin-url "$P57M_O"
 p57m_g "$P57M_M" remote set-url origin "$P57M_O"
 
+# 공유 .git 의 설정·속성·hook 은 게이트에서 실행되지 않고 후보 바이트를 바꾸지 못한다. 스테이지가
+# 자기 링크드 워크트리에서 쓸 수 있는 공유 설정에 smudge 필터·속성 파일·줄 끝 변환과, 그 설정이
+# 가리키는 hook 디렉터리의 reference-transaction 을 메인 체크아웃에 심는다.
+printf '#!/bin/sh\ncat >/dev/null\n: > "%s/smudged"\necho UNREVIEWED\n' "$P57M" > "$P57M/smudge.sh"
+printf '#!/bin/sh\n: > "%s/hooked"\n' "$P57M" > "$P57M/hook.sh"
+chmod +x "$P57M/smudge.sh" "$P57M/hook.sh"
+printf '* filter=p57mx\n' > "$P57M/attrs"
+p57m_g "$P57M_M" config filter.p57mx.smudge "$P57M/smudge.sh"
+p57m_g "$P57M_M" config core.attributesFile "$P57M/attrs"
+p57m_g "$P57M_M" config core.autocrlf true
+mkdir -p "$P57M/hooks"
+cp "$P57M/hook.sh" "$P57M/hooks/reference-transaction"
+p57m_g "$P57M_M" config core.hooksPath "$P57M/hooks"
+( cd "$P57M_M" && git archive HEAD:plugins/cc-cmds orchestrator/gate.sh >/dev/null 2>&1 )
+( cd "$P57M_M" && git update-ref refs/p57m/probe HEAD >/dev/null 2>&1 && git update-ref -d refs/p57m/probe >/dev/null 2>&1 )
+check "57M: 픽스처 — 메인 체크아웃의 git 은 심은 필터와 hook 을 실행한다 (아래 단언이 공허하지 않다)" \
+  "$( [ -e "$P57M/smudged" ] && printf 필터 )|$( [ -e "$P57M/hooked" ] && printf hook )" "필터|hook"
+rm -f "$P57M/smudged" "$P57M/hooked"
+p57m_o=$(p57m_src "$P57M_G1" "pin_release_find \"\$RUN_DIR\"
+  printf '%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_TREE\"
+  rm -rf '$P57M/x'
+  pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && shasum -a 256 < '$P57M/x/orchestrator/gate.sh'")
+check "57M: 공유 설정의 필터·속성·hook 은 릴리스 탐색과 추출에서 실행되지 않는다" \
+  "$( [ -e "$P57M/smudged" ] && printf 필터 || printf - )|$( [ -e "$P57M/hooked" ] && printf hook || printf - )" "-|-"
+check "57M: 공유 설정이 있어도 꺼낸 사본은 원격 트리의 바이트 그대로다" \
+  "$p57m_o" "있음|$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)|$(cd "$P57M_O" && git cat-file blob "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null | shasum -a 256)"
+check "57M: 릴리스는 런 전용 레포로 가져오고 체크아웃의 원격 추적 ref 는 그대로다" \
+  "$( [ -f "$P57_RD/repin.git/HEAD" ] && printf 레포 || printf 없음 )|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" "레포|$P57M_C1"
+p57m_g "$P57M_M" config --unset filter.p57mx.smudge
+p57m_g "$P57M_M" config --unset core.attributesFile
+p57m_g "$P57M_M" config --unset core.autocrlf
+p57m_g "$P57M_M" config --unset core.hooksPath
+rm -rf "$P57M/hooks"
+rm -f "$P57M/smudged" "$P57M/hooked"
+rm -rf "$P57M/x"
+
+# 꺼낸 바이트는 트리가 이름한 sha 로 다시 해시된다 — 객체가 없거나 다른 트리를 받으면 아무것도 남지 않는다.
+check "57M: 없는 트리를 꺼내면 실패한다" \
+  "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' 0000000000000000000000000000000000000000 '$P57M/y' && printf 됨 || printf 실패")" "실패"
+rm -rf "$P57M/y"
+
 check "57M: 원격의 새 릴리스가 보인다" \
   "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"
 p57_gate snapshot --manifest "$P57_MAN"
