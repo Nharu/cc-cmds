@@ -29933,8 +29933,13 @@ gate_visual_exception_attach_check() {
   # decision `문서대로 둠`. What this cannot show is that the person really
   # chose those lines — that rests on `답한 주체=사람` and on the seat copying
   # the form's answer as it is, as for every attachment.
+  # On a record that names its `**대상 화면**`, a line `화면 <id>: <request>`
+  # before `## 첨부 결정` sends another approved screen back and is no exception
+  # line: it is passed over here (`gate_visual_single_verdict` judges it), and
+  # an attachment holding such lines alone keeps no drift line.
   LC_ALL=C awk '
     FNR == 1 { f++ }
+    f == 1 && index($0, "**대상 화면**:") == 1 { tgt = 1 }
     f == 1 {
       if (index($0, "**어긋남 예외 후보**:") == 1) {
         v = substr($0, length("**어긋남 예외 후보**:") + 1)
@@ -29955,7 +29960,9 @@ gate_visual_exception_attach_check() {
     }
     f == 2 && bad == "" {
       x = $0; sub(/[ \t\r]+$/, "", x)
+      if (x == "## 첨부 결정") dec = 1
       if (x == "" || x ~ /^#/) next
+      if (tgt && !dec && !want && x ~ /^[ \t]*(- )?화면 [a-z0-9-]+[ \t]*:/) { q++; next }
       if (want) {
         if (x != "문서대로 둠") bad = "결정이 문서대로 둠 이 아닌 줄: " item
         want = 0; next
@@ -29968,6 +29975,7 @@ gate_visual_exception_attach_check() {
       bad = "줄 축자도 결정도 아닌 줄: " x
     }
     END {
+      if (q > 0 && n == 0 && bad == "") exit
       if (field == "") { print "기록에 **어긋남 예외 후보** 필드가 없어 예외 첨부를 받지 않는다"; exit }
       if (field == "없음") { print "기록의 **어긋남 예외 후보** 가 없음 이라 예외 첨부를 받지 않는다"; exit }
       if (field == "형식" || nc == 0) { print "기록의 **어긋남 예외 후보** 필드 형식 오류"; exit }
@@ -29975,6 +29983,70 @@ gate_visual_exception_attach_check() {
       if (want) { print "마지막 줄 축자 아래 결정이 없다: " item; exit }
       if (n == 0) print "첨부에 줄 축자가 하나도 없다"
     }' "$1" "$2"
+}
+
+gate_visual_approved_screens() {
+  # gate_visual_approved_screens — the screens of the run document's sidecar
+  # that stand approved now, one per line: those with a `**화면 승인**` line, or
+  # every screen while the older document-level `**구현 승인**` line stands.
+  # Nothing when the run has no document or no sidecar.
+  local id
+  [ -n "${DOC:-}" ] || return 0
+  if visual_sidecar_has_doc_approval "$DOC"; then
+    visual_sidecar_screen_ids "$DOC"
+    return 0
+  fi
+  for id in $(visual_sidecar_screen_ids "$DOC"); do
+    [ -z "$(visual_screen_line "$DOC" "$id" '화면 승인')" ] || printf '%s\n' "$id"
+  done
+}
+
+gate_visual_single_verdict() {
+  # gate_visual_single_verdict <시각-판정 record> <attachment or ''> <선택지> —
+  # the row field value of an answer whose option is one verdict. `승인`,
+  # `수정 요청` and `거부` are the verdict on the record's one target screen;
+  # `옛 코멘트 없이 수정` judges no target here. Each line of the attachment
+  # before `## 첨부 결정` that reads `화면 <id>: <request>` (a leading `- `
+  # allowed) and names a screen outside the targets adds `<id>:수정 요청`, so
+  # the answer that sends an approved screen back says so in the ledger and the
+  # approval that screen had no longer stands on it. Prints
+  # `<id>:<판정>,…` in C-locale order of the ids, or nothing when no screen is
+  # judged, and returns 0; otherwise prints why the attachment is refused and
+  # returns 1: such a line needs its request on the same line, and a screen
+  # outside the targets must stand approved now. A line naming the target
+  # screen is part of its request under `수정 요청` and `옛 코멘트 없이 수정`,
+  # and contradicts the answer under `승인` and `거부`.
+  local targets approved
+  targets=$(visual_record_screens "$1" | tr '\n' ' ')
+  approved=$(gate_visual_approved_screens | tr '\n' ' ')
+  SV_TARGETS=$targets SV_APPROVED=$approved SV_OPT=$3 LC_ALL=C awk '
+    BEGIN {
+      opt = ENVIRON["SV_OPT"]
+      nt = split(ENVIRON["SV_TARGETS"], t, " "); for (i = 1; i <= nt; i++) T[t[i]] = 1
+      na = split(ENVIRON["SV_APPROVED"], a, " "); for (i = 1; i <= na; i++) A[a[i]] = 1
+      if (opt != "옛 코멘트 없이 수정") for (i = 1; i <= nt; i++) V[t[i]] = opt
+    }
+    {
+      x = $0; sub(/[ \t\r]+$/, "", x)
+      if (x == "## 첨부 결정") exit
+      if (x !~ /^[ \t]*(- )?화면 [a-z0-9-]+[ \t]*:/) next
+      id = x; sub(/^[ \t]*(- )?화면 /, "", id); sub(/[ \t]*:.*$/, "", id)
+      s = x; sub(/^[^:]*:[ \t]*/, "", s)
+      if (s == "") { bad = "화면 " id " 의 요청 문면이 같은 줄에 없다"; exit }
+      if (id in T) {
+        if (opt == "승인" || opt == "거부") { bad = "대상 화면 " id " 의 요청 줄은 " opt " 답에 실을 수 없다"; exit }
+        next
+      }
+      if (!(id in A)) { bad = "대상 밖 화면 " id " 은 지금 승인되어 있지 않다"; exit }
+      V[id] = "수정 요청"
+    }
+    END {
+      if (bad != "") { printf "%s", bad; exit 1 }
+      n = 0; for (id in V) k[++n] = id
+      for (i = 2; i <= n; i++) { y = k[i]; j = i - 1; while (j > 0 && k[j] > y) { k[j + 1] = k[j]; j-- } k[j + 1] = y }
+      out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") k[i] ":" V[k[i]]
+      printf "%s", out
+    }' "${2:-/dev/null}"
 }
 
 gate_visual_screen_verdict_check() {
@@ -29996,21 +30068,13 @@ gate_visual_screen_verdict_check() {
   # line is a candidate of the record's `**어긋남 예외 후보**` whose screen
   # (the text before its first ` · `) was judged `승인`, followed by
   # `문서대로 둠`.
-  local rec="$1" att="$2" targets approved='' id
+  local rec="$1" att="$2" targets approved
   targets=$(visual_record_screens "$rec" | tr '\n' ' ')
   if [ -z "${targets// /}" ]; then
     printf '기록에서 대상 화면을 읽지 못했다'
     return 1
   fi
-  if [ -n "${DOC:-}" ]; then
-    if visual_sidecar_has_doc_approval "$DOC"; then
-      approved=$(visual_sidecar_screen_ids "$DOC" | tr '\n' ' ')
-    else
-      for id in $(visual_sidecar_screen_ids "$DOC"); do
-        [ -z "$(visual_screen_line "$DOC" "$id" '화면 승인')" ] || approved="$approved$id "
-      done
-    fi
-  fi
+  approved=$(gate_visual_approved_screens | tr '\n' ' ')
   SV_TARGETS=$targets SV_APPROVED=$approved LC_ALL=C awk '
     BEGIN {
       nt = split(ENVIRON["SV_TARGETS"], t, " "); for (i = 1; i <= nt; i++) T[t[i]] = 1
@@ -49620,7 +49684,10 @@ EOF
       # screens is answered `화면별 판정`, by a person only, and the verdicts
       # are the attachment beside the record (`gate_visual_screen_verdict_check`);
       # a record that asks about one screen names it in `**대상 화면**` and its
-      # `승인`, `수정 요청` or `거부` is that screen's verdict. An older record
+      # `승인`, `수정 요청` or `거부` is that screen's verdict. A `화면 <id>:`
+      # request line of the attachment sends an approved screen outside the
+      # record back, so its `수정 요청` joins the field
+      # (`gate_visual_single_verdict`). An older record
       # without `**대상 화면**` gets no field, and its readers take `선택지` as
       # the verdict on every screen it asked about.
       local hsv='' hsvt
@@ -49640,11 +49707,14 @@ EOF
           fi
         else
           case "$hopt" in
-            승인|'수정 요청'|거부)
+            승인|'수정 요청'|거부|'옛 코멘트 없이 수정')
               if grep -q '^\*\*대상 화면\*\*:' "$hrec" 2>/dev/null; then
                 hsvt=$(visual_record_screens "$hrec")
-                if [ -n "$hsvt" ] && [ "$(printf '%s\n' "$hsvt" | grep -c .)" = 1 ]; then
-                  hsv="$hsvt:$hopt"
+                if [ "$hopt" = '옛 코멘트 없이 수정' ] || [ "$(printf '%s\n' "$hsvt" | grep -c .)" = 1 ]; then
+                  if ! hsv=$(gate_visual_single_verdict "$hrec" "$hatt" "$hopt"); then
+                    warn "시각-판정 답의 첨부를 받지 않습니다 — ${hsv}: $hatt"
+                    return "$GATE_EXIT_VOCAB"
+                  fi
                 fi
               fi ;;
           esac

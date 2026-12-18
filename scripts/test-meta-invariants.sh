@@ -2287,6 +2287,10 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|**Every `시각-판정` record is preceded by the drift block.**
 무인 발행|visual-publish-unattended/SKILL.md|that the approval also decides every listed line in one answer
 무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
+무인 발행|visual-publish-unattended/SKILL.md|**No `시각-판정` record is written while an approved screen waits for its reflection.**
+무인 발행|visual-publish-unattended/SKILL.md|**On a sidecar approved per screen the check is the target screens' alone**
+무인 발행|visual-publish-unattended/SKILL.md|On a sidecar approved per screen the piece is not compared
+좌석 첨부|autopilot/references/act2-seat.md|**A `화면 <id>:` line in the note of an answer to a one-screen record goes into the attachment too.**
 좌석 첨부|autopilot/references/act2-seat.md|**A kept-line answer is read the same way on every surface.**
 좌석 첨부|autopilot/references/act2-seat.md|for each chosen line in the record's order, the line `- <line>` and under it the line `문서대로 둠`
 좌석 첨부|autopilot/references/act2-seat.md|a number in the note of that `승인` is not an exception

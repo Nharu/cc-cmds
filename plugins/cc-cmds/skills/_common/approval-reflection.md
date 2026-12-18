@@ -103,7 +103,8 @@ reflects per screen:
   The exception list is that screen's `**어긋남 예외**`, or the answer's
   `## 첨부 결정` lines for scope screens.
 - **The evidence is the scope screens' lines, verbatim.** The record's
-  `설계 문서 어긋남=<n>건 · sha256 <hex>` piece measured the whole block, and a
+  `설계 문서 어긋남=<n>건 · sha256 <hex>` piece, left out when another screen's
+  reflected line no longer stands in the document, measured the whole block, and a
   later record of the same run rewrites the block for its own target screens —
   the revision of another screen the same answer asked for included — so no
   rule of this file compares that piece on this sidecar. Run
@@ -252,7 +253,10 @@ record's path with `.md` replaced by `.answer.md` — holding `## 첨부 결정`
 then, for each kept line, the line `- <줄 축자>` and under it `문서대로 둠`. The
 gate takes it only when every line is one of the record's
 `**어긋남 예외 후보**` and every decision `문서대로 둠`, and takes none for a
-record with no candidate. A `승인` with no attachment keeps no line.
+record with no candidate. A `승인` with no attachment keeps no line. On a
+record that names its `**대상 화면**`, lines `화면 <id>: <요청 문면>` may stand
+before `## 첨부 결정`: each sends another approved screen back to the publish
+stage, and the reflection reads none of them as a kept line.
 
 **A record an earlier attempt left.** Earlier reflections stopped on a record
 only a person answers, `결정 첨부 후 다시 반영`, whose attachment named the
