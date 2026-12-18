@@ -392,7 +392,7 @@ RKMD="$repo_root/plugins/cc-cmds/skills/autopilot/references/rekickoff.md"
 check "스킬 문면: 사람의 경로에서 opened 는 원천을 닫는 7.8 뒤에 부른다" \
   "$(grep -F 'successor.sh opened --source' "$RKMD" | grep -cF "**After the last write of item 7** — after 7.8 on a person's re-kickoff")/$(grep -cF 'successor.sh opened --source' "$RKMD")" "1/1"
 check "스킬 문면: 7.8 은 종료 1 에서 멈춘다고 적는다" \
-  "$(grep -F 'Close the source run: `gate.sh end-abandoned' "$RKMD" | grep -cF 'Exit 1 means the gate refused the call before it reached the verb')" "1"
+  "$(grep -F 'Close the source run: `gate.sh end-abandoned' "$RKMD" | grep -F 'Exit 1 means the source was not closed in full.' | grep -cF 'Stop like any failure above in either case')" "1"
 
 # ---------------------------------------------------------------------------
 # session — failure count, a child that concluded, CI.
