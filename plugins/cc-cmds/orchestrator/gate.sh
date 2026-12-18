@@ -26448,7 +26448,7 @@ gate_repin_try() {
   pin_version_gt "$ver" "$curv" || return 0
   gate_repin_version_held "$rd" "$ver" && return 0
   if [ -n "$curc" ] && ! ( cd "$PIN_REL_TOP" 2>/dev/null \
-       && git --no-optional-locks merge-base --is-ancestor "$curc" "$PIN_REL_COMMIT" ) >/dev/null 2>&1; then
+       && git --no-optional-locks --no-replace-objects merge-base --is-ancestor "$curc" "$PIN_REL_COMMIT" ) >/dev/null 2>&1; then
     gate_repin_hold "$rd" '갈라짐' "$ver" "$PIN_REL_COMMIT" "지금 커밋 $curc 이 새 릴리스 커밋의 조상이 아닙니다"
     return 0
   fi

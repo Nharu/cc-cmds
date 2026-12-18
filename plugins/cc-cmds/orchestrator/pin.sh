@@ -265,10 +265,16 @@ pin_origin_url() {
   # pin_origin_url <top> — the URL `origin` resolves to in <top>, or `-` when
   # <top> is empty, git is missing, or there is no `origin` remote (git then
   # echoes the name back).
+  #
+  # A URL THAT STARTS WITH `-` IS NOT A URL. The remote's configuration is shared
+  # with every linked worktree of the checkout, so a stage can set `origin` to
+  # `--upload-pack=<command>`; recorded and later handed to git, that value is
+  # read as an option and the command runs inside the gate. It is recorded as
+  # `-`, which follows nothing.
   local top="$1" u
   [ -n "$top" ] && command -v git >/dev/null 2>&1 || { printf -- '-'; return 0; }
   u=$(cd "$top" 2>/dev/null && git --no-optional-locks ls-remote --get-url origin 2>/dev/null) || u=""
-  case "$u" in ''|origin|*'
+  case "$u" in ''|origin|-*|*'
 '*) printf -- '-' ;; *) printf '%s' "$u" ;; esac
 }
 
@@ -278,7 +284,7 @@ pin__origin_same() {
   # fetch of it elsewhere). Sets PIN_REL_DETAIL on a mismatch.
   local top="$1" url="$2" now lit
   now=$(pin_origin_url "$top")
-  lit=$(cd "$top" 2>/dev/null && git --no-optional-locks ls-remote --get-url "$url" 2>/dev/null) || lit=""
+  lit=$(cd "$top" 2>/dev/null && git --no-optional-locks ls-remote --get-url -- "$url" 2>/dev/null) || lit=""
   if [ "$now" != "$url" ]; then PIN_REL_DETAIL="origin 이 다른 곳을 가리킴"; return 1; fi
   if [ "$lit" != "$url" ]; then PIN_REL_DETAIL="고정한 URL 이 다른 곳으로 바뀌어 읽힘"; return 1; fi
   return 0
@@ -311,7 +317,14 @@ pin_release_find() {
   # (`ls-remote`, before the fetch), never the remote-tracking ref: that ref is
   # shared with every linked worktree of the checkout, so any of them could move
   # it between the fetch and the read. A sha is a content address, so once the
-  # fetch has brought its object, the bytes are the URL's.
+  # fetch has brought its object, the bytes are the URL's — but only when
+  # replacement is off: `refs/replace/<sha>` lives in that same shared ref space,
+  # and a git call that honours it reads another commit's tree under the
+  # remote's sha. Every object read here and in `pin__archive_extract` passes
+  # `--no-replace-objects`.
+  #
+  # A recorded URL that starts with `-` is refused before any git call sees it
+  # (see `pin_origin_url`), and every call that takes the URL puts `--` before it.
   local rd="$1" src b top prefix pj url tip
   PIN_REL_STATE='없음'; PIN_REL_DETAIL=''; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
   src=$(pin_read "$rd" 'source')
@@ -319,6 +332,9 @@ pin_release_find() {
   url=$(pin_read "$rd" 'origin-url')
   [ -n "$src" ] && [ -n "$b" ] && [ "$b" != '-' ] || return 0
   [ -n "$url" ] && [ "$url" != '-' ] || return 0
+  case "$url" in
+    -*) PIN_REL_STATE='출처 바뀜'; PIN_REL_DETAIL='고정한 URL 이 옵션 모양'; return 0 ;;
+  esac
   command -v git >/dev/null 2>&1 || return 0
   top=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-toplevel 2>/dev/null) || top=""
   [ -n "$top" ] || return 0
@@ -333,7 +349,7 @@ pin_release_find() {
     -) return 0 ;;
   esac
   if ! pin__fetch_bounded "$top" "$b" "$url" \
-     || ! ( cd "$top" 2>/dev/null && git --no-optional-locks cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
+     || ! ( cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
     PIN_REL_STATE='fetch 실패'
     return 0
   fi
@@ -342,15 +358,15 @@ pin_release_find() {
     return 0
   fi
   pj="${prefix}.claude-plugin/plugin.json"
-  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks log --first-parent -1 --format=%H "$tip" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
+  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects log --first-parent -1 --format=%H "$tip" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
   [ -n "$PIN_REL_COMMIT" ] || return 0
   if [ -n "$prefix" ]; then
-    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
   else
-    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
   fi
   [ -n "$PIN_REL_TREE" ] || { PIN_REL_COMMIT=''; return 0; }
-  PIN_REL_VERSION=$(cd "$top" 2>/dev/null && git --no-optional-locks show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
+  PIN_REL_VERSION=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
     | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p') || PIN_REL_VERSION=""
   PIN_REL_TOP="$top"
   PIN_REL_STATE='있음'
@@ -392,9 +408,12 @@ pin__archive_extract() {
   # archive, an empty copy, and a pin whose digest agreed with it — a
   # self-consistent record of nothing, which no comparison catches. The
   # emptiness check is the second half of that repair.
+  #
+  # `--no-replace-objects`: <tree> names the bytes to unpack, and a replace ref
+  # in the checkout's shared ref space must not swap them for another tree.
   local top="$1" tree="$2" dst="$3"
   mkdir -p "$dst" || return 1
-  ( cd "$top" 2>/dev/null && git --no-optional-locks archive --format=tar "$tree" ) | tar -x -C "$dst" \
+  ( cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects archive --format=tar "$tree" ) | tar -x -C "$dst" \
     && [ -n "$(ls -A "$dst" 2>/dev/null)" ]
 }
 
@@ -679,7 +698,7 @@ pin__fetch_bounded() {
   # sleeper outlives the call.
   local top="$1" b="$2" from="${3:-origin}" fpid wpid rc limit=20
   ( cd "$top" 2>/dev/null || exit 1
-    GIT_TERMINAL_PROMPT=0 exec git fetch --quiet --no-tags "$from" "+refs/heads/$b:refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1 &
+    GIT_TERMINAL_PROMPT=0 exec git fetch --quiet --no-tags -- "$from" "+refs/heads/$b:refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1 &
   fpid=$!
   ( s=""
     trap 'if [ -n "$s" ]; then kill "$s" 2>/dev/null; fi; exit 0' TERM
@@ -705,7 +724,7 @@ pin__remote_sha_bounded() {
   local top="$1" url="$2" b="$3" out fpid wpid rc limit=20 l sha=""
   out=$(mktemp "${TMPDIR:-/tmp}/cc-pin-lsr.XXXXXX") || return 0
   ( cd "$top" 2>/dev/null || exit 1
-    GIT_TERMINAL_PROMPT=0 exec git ls-remote "$url" "refs/heads/$b" ) </dev/null >"$out" 2>/dev/null &
+    GIT_TERMINAL_PROMPT=0 exec git ls-remote -- "$url" "refs/heads/$b" ) </dev/null >"$out" 2>/dev/null &
   fpid=$!
   ( s=""
     trap 'if [ -n "$s" ]; then kill "$s" 2>/dev/null; fi; exit 0' TERM
@@ -931,7 +950,7 @@ pin_take() {
     # `ff-refused` says why.
     prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
     if [ -n "$prefix" ]; then ref="refs/remotes/origin/$PIN_SYNC_BASE:${prefix%/}"; else ref="refs/remotes/origin/$PIN_SYNC_BASE^{tree}"; fi
-    tree=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --verify --quiet "$ref" 2>/dev/null) || tree=""
+    tree=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse --verify --quiet "$ref" 2>/dev/null) || tree=""
     if [ -n "$tree" ]; then
       if pin__archive_extract "$top" "$tree" "$dst"; then
         method=archive-remote; commit="$PIN_SYNC_OCOMMIT"; dirty='아니오'; onorigin='예'
@@ -973,7 +992,7 @@ pin_take() {
     fi
     if [ "$dirty" = '아니오' ] && [ "$commit" != '(미상)' ]; then
       if [ -n "$prefix" ]; then ref="HEAD:${prefix%/}"; else ref="HEAD^{tree}"; fi
-      tree=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse "$ref" 2>/dev/null) || tree=""
+      tree=$(cd "$src" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse "$ref" 2>/dev/null) || tree=""
       if [ -n "$tree" ]; then
         if pin__archive_extract "$top" "$tree" "$dst"; then
           method=archive

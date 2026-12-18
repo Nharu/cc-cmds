@@ -54193,7 +54193,7 @@ check "56: 프레임 종류 — id 를 담은 줄이 없으면 none 이다" "$(b
 
 # ---------------------------------------------------------------------------
 # 57. 판본 고정 — 새 런은 사본으로 hop 한다
-# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다, 57M: 고정은 소스의 origin URL 을 적는다, 57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다, 57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다, 57M: 옮길 자리에 이미 무언가 있으면 그 안으로 옮기지 않고 물러난다, 57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다, 57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다, 57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다, 57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다 ---
+# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다, 57M: 고정은 소스의 origin URL 을 적는다, 57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다, 57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다, 57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다, 57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다, 57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다, 57M: 옮길 자리에 이미 무언가 있으면 그 안으로 옮기지 않고 물러난다, 57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다, 57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다, 57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다, 57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다 ---
 #
 # 고정은 프리앰블의 씨앗 `CC_GATE_PIN_DISABLE=1` 로 이 스위트 전체에서 꺼져 있고,
 # 이 절만 그것을 벗긴다. 그래서 여기의 게이트 호출은 전부 자기 헬퍼를 지나며,
@@ -54888,6 +54888,54 @@ check "57M: 고정한 URL 만 다른 곳으로 다시 읽혀도 가져오지 않
   "출처 바뀜|고정한 URL 이 다른 곳으로 바뀌어 읽힘|0|0|$P57M_C1"
 p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
 p57m_g "$P57M_M" config --unset "url.$P57M_O.insteadOf"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+
+# 공유 ref 공간의 replace ref 는 원격 끝 커밋 sha 아래 다른 트리를 두지 못한다. 스테이지가 자기
+# 링크드 워크트리에서 만들 수 있는 ref 를 메인 체크아웃에 심는다 — 끝 커밋을 버전만 올린 다른
+# 커밋으로, 그 커밋의 플러그인 트리를 다른 트리로 바꿔 읽게 한다. 후보는 원격의 바이트 그대로다.
+P57M_TIP=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
+P57M_RTREE=$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)
+p57m_evil=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/evil.idx" GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+    GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+  && git read-tree HEAD \
+  && b=$(printf '{"version": "999.0.0"}\n' | git hash-object -w --stdin) \
+  && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/.claude-plugin/plugin.json" \
+  && git commit-tree "$(git write-tree)" -p HEAD -m evil ) 2>/dev/null
+p57m_g "$P57M_M" update-ref "refs/replace/$P57M_TIP" "$p57m_evil"
+p57m_g "$P57M_M" update-ref "refs/replace/$P57M_RTREE" "$(cd "$P57M_M" && git --no-replace-objects rev-parse "$p57m_evil:plugins/cc-cmds" 2>/dev/null)"
+p57m_o=$(p57m_src "$P57M_G1" "pin_release_find \"\$RUN_DIR\"
+  printf '%s|%s|%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_COMMIT\" \"\$PIN_REL_TREE\" \"\$PIN_REL_VERSION\"
+  rm -rf '$P57M/x'
+  pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && sed -n 's/.*\"version\"[^\"]*\"\\([^\"]*\\)\".*/\\1/p' '$P57M/x/.claude-plugin/plugin.json'")
+check "57M: 픽스처 — replace ref 가 메인 체크아웃에서 원격 끝 커밋을 다른 트리로 읽게 한다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_evil" ] && [ -n "$P57M_RTREE" ] \
+      && [ "$(cd "$P57M_M" && git rev-parse "$P57M_TIP:plugins/cc-cmds" 2>/dev/null)" != "$P57M_RTREE" ] \
+      && (cd "$P57M_M" && git show "$P57M_TIP:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null) | grep -q 999.0.0 \
+      && printf yes || printf no )" "yes"
+check "57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다" \
+  "$p57m_o" "있음|$P57M_TIP|$P57M_RTREE|99.0.0|99.0.0"
+p57m_g "$P57M_M" update-ref -d "refs/replace/$P57M_TIP"
+p57m_g "$P57M_M" update-ref -d "refs/replace/$P57M_RTREE"
+rm -rf "$P57M/x" "$P57M/evil.idx"
+
+# 옵션 모양의 origin URL 은 git 의 옵션으로 읽히지 않는다. 스테이지가 공유 설정에 심을 수 있는 값이다.
+p57m_inj="--upload-pack=touch p57m-injected"
+p57m_g "$P57M_M" remote set-url origin -- "$p57m_inj"
+check "57M: 픽스처 — origin 이 옵션 모양으로 읽힌다 (아래 단언이 공허하지 않다)" \
+  "$(cd "$P57M_M" && git ls-remote --get-url origin 2>/dev/null)" "$p57m_inj"
+check "57M: 고정은 옵션 모양의 origin URL 을 - 로 적는다" \
+  "$(p57m_src "$P57M_G1" "pin_origin_url '$P57M_M'")" "-"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: origin 이 옵션 모양이면 가져오지도 옮기지도 않는다" \
+  "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "출처 바뀜|0|0"
+p57m_pinset origin-url "$p57m_inj"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "출처 바뀜|고정한 URL 이 옵션 모양|0|0"
+p57m_src "$P57M_G1" "pin__remote_sha_bounded '$P57M_M' '$p57m_inj' master >/dev/null; pin__fetch_bounded '$P57M_M' master '$p57m_inj'" >/dev/null
+check "57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다" \
+  "$( [ -e "$P57M_M/p57m-injected" ] || [ -e "$WT/p57m-injected" ] && printf 실행됨 || printf 없음 )" "없음"
+p57m_pinset origin-url "$P57M_O"
 p57m_g "$P57M_M" remote set-url origin "$P57M_O"
 
 check "57M: 원격의 새 릴리스가 보인다" \
