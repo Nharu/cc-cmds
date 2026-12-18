@@ -285,8 +285,12 @@
 #                  고지  <한 줄>          굵게  <굵게 보일 한 줄>
 #   judge          판정  허용|대기|금지|미룸
 #                  금지선  <L>  <사유>
-#                  대기  베이스설계|어휘|원천승인|원천중단  <--asked 키>  <질문 문면>
+#                  대기  베이스설계|어휘|원천승인|원천중단|원인해소  <--asked 키>  <질문 문면>
 #                  사실  종료 토큰|연쇄|진전|열린 승인|미답 중단|종료 절|남은 단계  <값>
+#                  사실  원인 해소  <풀린 수>/<원인 수>|-   (`-` unless the end is
+#                        `해당없음` with `종료 부류=이어감`)
+#                  사실  원인 해소 근거  <기록 이름>  <확인 명령|->  <워크트리|->  일치|사람 답
+#                        (one per resolved cause of such a run, for the seat's report)
 #                  사실  재킥 하한|시작 하한  <ISO 8601>   (only on `미룸`)
 #   hold           보류  이어짐|도래  <시작 하한 ISO 8601|->   (`-` when it could not be read)
 #   verify        검사  다이제스트|인터뷰|인가|머리  통과|실패  <사유>
@@ -356,8 +360,10 @@
 # `<키><TAB><답 축자>` per line. The keys the checks read: `대상확인 <별칭>`,
 # `대상추가 <별칭>`, `5p`, `5q`, `5u <별칭> <체크>`, `5x <절 id>`, `5e`, `5e 값`, `5l`,
 # `5o <범위>:<키>`, `7.7 절단점 <별칭>`, `7.7 룰 <키>`, `7.7 자동채택`, `7.8`,
-# `입양 <세그먼트>`, `원천승인 <승인 id>`, `원천중단 <기록 이름>` (the last two
-# pass only when their answer is 「원천에 두고 새 런 열기」). `5x <절 id>` is the
+# `입양 <세그먼트>`, `원천승인 <승인 id>`, `원천중단 <기록 이름>` (these two
+# pass only when their answer is 「원천에 두고 새 런 열기」), `원인해소 <기록 이름>`
+# and `원인해소 세그먼트 <키>` (these two pass only when their answer is
+# 「원인이 풀렸음 — 새 런 열기」). `5x <절 id>` is the
 # disposition of a carried `종료 절` row that has none, one line per option the
 # person chose — a multiple choice repeats the key, and so does a 「CI 결과」
 # choice of several checks, one line per check — and its answers map to the
@@ -732,6 +738,21 @@ EOF
 #                                     the gate's one path verdict: 양쪽 변경,
 #                                     통과, 경로 문자, 승인 가능, or given a row
 #                                     승인 가능<TAB>맞음 | 승인 가능<TAB>내용 다름
+#   confirm-probe <record path>       일치 | 불일치<TAB><bytes> | 없음 | 거부<TAB><사유> |
+#                                     판정불가<TAB><사유> — the gate's
+#                                     `gate_confirm_probe` on a finished run's
+#                                     record, run in the main worktree the
+#                                     manifest's target row names for the
+#                                     record key's target; a key whose target
+#                                     alias cannot be read is 판정불가 with
+#                                     `대상 별칭 없음`. It writes nothing into
+#                                     the run directory or the ledger
+#   dep-park <seg>                    <unmet predecessor keys, space-joined> |
+#                                     아님 — `gate_segment_dep_park_unmet`:
+#                                     the keys when the segment's last
+#                                     `blocked` row is a dependency park
+#   target-of <seg>                   <target alias> | 미상 —
+#                                     `gate_segment_target_alias`
 #
 # The context is the caller's to choose and the gate functions trust it: for
 # `adopt-check` and `halt-source` the manifest is a private copy holding only
@@ -821,6 +842,19 @@ ROWS
         gate_surface_approval_ledger_rows "$a1" 2>"$err" ;;
       sa-verdict)
         gate_surface_path_verdict "$a1" "$a2" "$a3" "$a4" "$a5" 2>"$err" ;;
+      confirm-probe)
+        if ! gate_halt_confirm_record "$a1" 2>"$err"; then printf "없음"; exit 0; fi
+        k=${a1##*/}; k=${k%.md}; k=${k%#*}
+        al=$(gate_segment_target_alias "$k" 2>"$err")
+        [ -n "$al" ] || { printf "판정불가\t대상 별칭 없음"; exit 0; }
+        wd=$(target_field "$al" "메인 워크트리" 2>"$err") || wd=""
+        gate_confirm_probe "$a1" "$wd" 2>"$err" ;;
+      dep-park)
+        v=$(gate_segment_dep_park_unmet "$a1" 2>"$err") || rc=$?
+        case "$rc" in 0) printf "%s" "$v" ;; 1) printf "아님" ;; *) printf "미상" ;; esac ;;
+      target-of)
+        v=$(gate_segment_target_alias "$a1" 2>"$err")
+        if [ -n "$v" ]; then printf "%s" "$v"; else printf "미상"; fi ;;
     esac
   ' _ "$g" "$@" 2>/dev/null)
   case "$mode" in
@@ -888,6 +922,27 @@ EOF
         '양쪽 변경'|'통과'|'경로 문자'|'승인 가능'|"승인 가능${TAB}맞음"|"승인 가능${TAB}내용 다름") ;;
         *) out='판정불가' ;;
       esac ;;
+    confirm-probe)
+      # One line of the probe's five shapes; a reason is kept only when it is
+      # one line with no control character.
+      case "$out" in
+        일치|없음) ;;
+        "불일치${TAB}"*)
+          rk_num "${out#"불일치${TAB}"}" || out='판정불가' ;;
+        "거부${TAB}"*|"판정불가${TAB}"*)
+          case "${out#*"$TAB"}" in
+            ''|*[[:cntrl:]]*) out='판정불가' ;;
+          esac ;;
+        *) out='판정불가' ;;
+      esac ;;
+    dep-park)
+      # `아님`, or the unmet predecessors' keys joined by single spaces.
+      case "$out" in
+        아님) ;;
+        ''|' '*|*' '|*'  '*|*[!A-Za-z0-9._\ -]*) out='미상' ;;
+      esac ;;
+    target-of)
+      case "$out" in ''|*[!A-Za-z0-9._-]*) out='미상' ;; esac ;;
     *) out='판정불가' ;;
   esac
   printf '%s' "$out"
@@ -2880,6 +2935,168 @@ rk_seat_token() {
   return 1
 }
 
+# rk_seg_last_state <key> — the `상태` of the source ledger's last `segment`
+# row of that id, or nothing.
+rk_seg_last_state() {
+  manifest_row_fields "$(rk_ledger_seg_rows "$1" | tail -n 1)" '상태' | head -n 1
+}
+
+# rk_park_answer_records <key> — the records the person's `세그먼트 park`
+# answers of a parked segment name, one name under `halt/` per line (`<이름>`,
+# or `shift/<이름>` for a record under `halt/shift/`), in ledger order. Only an
+# answer standing inside the segment's last park stretch counts: after its
+# last `segment` row that is not `park`, and before the first `park` row
+# after that one. An answer from an earlier park the person lifted, or a
+# record answered another way before a gate rule parked the segment, is not
+# this park's cause. The fields are matched as `rk_adopt_causes` matches them.
+rk_park_answer_records() {
+  RC_K="$1" awk '
+    function fld(name,   n, i, a, s) {
+      n = split($0, a, / \| /)
+      for (i = 2; i <= n; i++) { s = a[i]; sub(/[[:space:]]+$/, "", s); if (s == name) return 1 }
+      return 0
+    }
+    function val(name,   n, i, a, s) {
+      n = split($0, a, / \| /)
+      for (i = 2; i <= n; i++) { s = a[i]; sub(/[[:space:]]+$/, "", s); if (index(s, name "=") == 1) return substr(s, length(name) + 2) }
+      return ""
+    }
+    index($0, "- `segment` | ") == 1 && fld("id=" ENVIRON["RC_K"]) {
+      if (val("상태") == "park") { if (!inpark) { tr = NR; inpark = 1 } }
+      else { np = NR; inpark = 0; tr = 0 }
+      next
+    }
+    index($0, "- `중단 답` | ") == 1 && fld("세그먼트=" ENVIRON["RC_K"]) && fld("선택지=세그먼트 park") {
+      na++; at[na] = NR; rec[na] = val("중단 기록")
+    }
+    END {
+      if (!inpark) exit
+      for (i = 1; i <= na; i++) {
+        if (at[i] <= np || at[i] >= tr) continue
+        r = rec[i]; p = index(r, "/halt/")
+        while (p > 0) { r = substr(r, p + 6); p = index(r, "/halt/") }
+        if (r != "" && !seen[r]++) print r
+      }
+    }' "$RK_PL" 2>/dev/null || true
+}
+
+# rk_continue_settle_records — the evidence-request records of the clauses a
+# person settled `불가능으로 정산하고 이어 가기`, one `shift/<이름>` per line:
+# for each clause whose last `종료 절` row is `불가능`, the one `중단 답 줄 <n>`
+# its grounds cite, when ledger line <n> is a person's `중단 답` choosing that
+# label on a record under `halt/shift/` named `clause-<id>#…` — the reading the
+# gate's `gate_clause_settle_answer` makes.
+rk_continue_settle_records() {
+  local ids cid last why n row rec base
+  ids=$( { grep -E '^- `종료 절` ' "$RK_PL" 2>/dev/null || true; } \
+    | while IFS= read -r row; do manifest_row_fields "$row" 'id' | head -n 1; printf '\n'; done | awk 'NF && !s[$0]++')
+  for cid in $ids; do
+    last=$( { grep -E '^- `종료 절` ' "$RK_PL" 2>/dev/null || true; } | { grep -F "| id=$cid |" || true; } | tail -n 1)
+    [ "$(manifest_row_fields "$last" '상태' | head -n 1)" = "불가능" ] || continue
+    why=$(manifest_row_fields "$last" '근거' | head -n 1)
+    case "$why" in 'park 귀결 — '*) continue ;; esac
+    n=$(grep -oE '중단 답 줄 [0-9]+' <<<"$why" | sed 's/^.* //' | LC_ALL=C sort -u)
+    case "$n" in ''|*[!0-9]*|0*) continue ;; esac
+    row=$(sed -n "${n}p" "$RK_PL" 2>/dev/null)
+    case "$row" in '- `중단 답` | '*) ;; *) continue ;; esac
+    [ "$(manifest_row_fields "$row" '답한 주체' | head -n 1)" = "사람" ] || continue
+    [ "$(manifest_row_fields "$row" '선택지' | head -n 1)" = "불가능으로 정산하고 이어 가기" ] || continue
+    rec=$(manifest_row_fields "$row" '중단 기록' | head -n 1)
+    base=${rec##*/}
+    case "${rec%/*}" in */halt/shift|halt/shift) ;; *) continue ;; esac
+    case "$base" in "clause-$cid#"*) printf 'shift/%s\n' "$base" ;; esac
+  done
+}
+
+# rk_cause_records — the causes a `종료 부류=이어감` run stopped on, one
+# `<종류><TAB><값>` line each, each value once:
+#   기록<TAB><기록 이름>     a record whose cause must be gone (`<이름>` under
+#                            `halt/`, `shift/<이름>` under `halt/shift/`);
+#   세그먼트<TAB><키>        a parked segment with no such record, asked of a
+#                            person: no `세그먼트 park` answer inside its last
+#                            park stretch, or a dependency park one of whose
+#                            predecessors (followed back) is not parked;
+#   미상<TAB><키>            a parked segment the gate could not tell a
+#                            dependency park from another, asked of a person.
+# A parked segment is one whose last `segment` row is `park`. Its cause is the
+# record its person's `세그먼트 park` answer names (`rk_park_answer_records`);
+# a dependency park (the gate's `dep-park`) has none of its own and stands for
+# its predecessors', which are parked segments counted themselves. With no
+# parked segment, the causes are the evidence-request records of the clauses
+# settled `불가능으로 정산하고 이어 가기`; with one, those records are not
+# causes.
+rk_cause_records() {
+  local keys key parked="" err="$RK_TMP/cause.err" dp q d seen walk nonpark r got out=""
+  keys=$( { grep -E '^- `segment` ' "$RK_PL" 2>/dev/null || true; } \
+    | while IFS= read -r r; do manifest_row_fields "$r" 'id' | head -n 1; printf '\n'; done | awk 'NF && !s[$0]++')
+  for key in $keys; do
+    [ "$(rk_seg_last_state "$key")" = "park" ] && parked="$parked $key"
+  done
+  if [ -z "$parked" ]; then
+    while IFS= read -r r; do
+      [ -n "$r" ] && out="${out}기록${TAB}${r}
+"
+    done <<EOF
+$(rk_continue_settle_records)
+EOF
+    awk 'NF && !s[$0]++' <<<"$out"
+    return 0
+  fi
+  for key in $parked; do
+    dp=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$key")
+    case "$dp" in
+      아님)
+        got=$(rk_park_answer_records "$key")
+        if [ -n "$got" ]; then
+          while IFS= read -r r; do
+            [ -n "$r" ] && out="${out}기록${TAB}${r}
+"
+          done <<EOF
+$got
+EOF
+        else
+          out="${out}세그먼트${TAB}${key}
+"
+        fi ;;
+      미상)
+        out="${out}미상${TAB}${key}
+" ;;
+      *)
+        # Follow the predecessors back. A predecessor that is not parked is a
+        # cause nobody recorded; parked ones are causes counted on their own.
+        q=$dp; seen=" $key "; nonpark=""
+        while [ -n "$q" ]; do
+          walk=$q; q=""
+          for d in $walk; do
+            case "$seen" in *" $d "*) continue ;; esac
+            seen="$seen$d "
+            if [ "$(rk_seg_last_state "$d")" != "park" ]; then nonpark=1; continue; fi
+            r=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$d")
+            case "$r" in
+              아님|미상) ;;
+              *) q="$q $r" ;;
+            esac
+          done
+          q=${q# }
+        done
+        [ -z "$nonpark" ] || out="${out}세그먼트${TAB}${key}
+" ;;
+    esac
+  done
+  awk 'NF && !s[$0]++' <<<"$out"
+}
+
+# rk_record_confirm_field <record> <field> — the backquoted value of the
+# record's `**해소 확인 명령**` or `**해소 기대 출력**` line, or nothing.
+rk_record_confirm_field() {
+  sed -n "s/^\*\*$2\*\*: \`\(.*\)\`\$/\1/p" "$1" 2>/dev/null | sed -n '1p'
+}
+
+# The total time one judgment may spend running confirmation commands. The
+# seat's judgment call runs under a 600-second limit, and each command under
+# the gate's own 60, so the last one started stays inside the call.
+RK_CAUSE_CAP=420
+
 # ---------------------------------------------------------------------------
 # judge — the seat's verdict on the run it just saw end. Every prohibition is
 # evaluated and printed; nothing is written and nothing is asked.
@@ -2950,6 +3167,81 @@ EOF
 $(rk_open_record_pairs "$RK_PRD" "$RK_PL")
 EOF
 
+  # The causes of a run a person chose to continue. Only a void ending with
+  # `종료 부류=이어감` reaches here; each cause either has its record's
+  # confirmation command match now, or is a wait a person answers. Nothing is
+  # written to the source: the probe keeps no count, no match file and no log.
+  local ncause=0 nres=0 cfacts="" ck cv ckey cf cq csent cpr ccmd cwant cal cwd cstart ccap
+  if [ "$etok" = "해당없음" ] && [ "$ekind" = "이어감" ]; then
+    ccap=$RK_CAUSE_CAP
+    case "${CC_REKICK_CAUSE_CAP_TEST_SECONDS:-}" in
+      ''|*[!0-9]*) ;;
+      *) [ "$CC_REKICK_CAUSE_CAP_TEST_SECONDS" -lt "$ccap" ] && ccap=$CC_REKICK_CAUSE_CAP_TEST_SECONDS ;;
+    esac
+    cstart=$(date -u +%s)
+    while IFS="$TAB" read -r ck cv; do
+      [ -n "$ck" ] || continue
+      ncause=$((ncause + 1))
+      case "$ck" in
+        기록) ckey="원인해소 $cv" ;;
+        *) ckey="원인해소 세그먼트 $cv" ;;
+      esac
+      if rk_judge_asked "$ckey"; then
+        nres=$((nres + 1))
+        cfacts="${cfacts}사실${TAB}원인 해소 근거${TAB}${cv}${TAB}-${TAB}-${TAB}사람 답
+"
+        continue
+      fi
+      case "$ck" in
+        세그먼트)
+          waits="${waits}대기${TAB}원인해소${TAB}${ckey}${TAB}세그먼트 \`$cv\` 는 \`세그먼트 park\` 답 없이 park 되었습니다 — 원인이 풀렸는지 확인해 주세요
+"
+          continue ;;
+        미상)
+          waits="${waits}대기${TAB}원인해소${TAB}${ckey}${TAB}세그먼트 \`$cv\` 가 의존 park 인지 판별하지 못했습니다 — 원인이 풀렸는지 확인해 주세요
+"
+          continue ;;
+      esac
+      cf="$RK_PRD/halt/$cv"
+      cq=""; csent=""
+      if [ ! -f "$cf" ] || [ ! -r "$cf" ]; then
+        csent='해소 확인 명령을 실행할 수 없습니다(기록을 읽지 못함)'
+      else
+        cq=$( { grep -m 1 -E '^\*\*질문 문면\*\*:' "$cf" 2>/dev/null || true; } | sed -E 's/^\*\*질문 문면\*\*:[[:space:]]*//' | tr '\t' ' ')
+        if [ $(( $(date -u +%s) - cstart )) -ge "$ccap" ]; then
+          csent='해소 확인 명령을 실행할 수 없습니다(판정 시간 상한)'
+        else
+          cpr=$(rk_gate confirm-probe "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/cause.err" "$cf")
+          ccmd=$(rk_record_confirm_field "$cf" '해소 확인 명령' | tr '\t' ' ')
+          cwant=$(rk_record_confirm_field "$cf" '해소 기대 출력' | tr '\t' ' ')
+          case "$cpr" in
+            일치)
+              nres=$((nres + 1))
+              cal=${cv##*/}; cal=${cal%.md}; cal=${cal%#*}
+              cal=$(rk_gate target-of "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/cause.err" "$cal")
+              cwd='-'
+              case "$cal" in 미상) ;; *) cwd=$(target_field "$cal" '메인 워크트리' 2>/dev/null) || cwd='-' ;; esac
+              cfacts="${cfacts}사실${TAB}원인 해소 근거${TAB}${cv}${TAB}${ccmd:--}${TAB}${cwd:--}${TAB}일치
+"
+              continue ;;
+            "불일치${TAB}"*)
+              csent="해소 확인 명령 \`$ccmd\` 의 출력이 기대 출력 \`$cwant\` 와 다릅니다(출력 ${cpr#*"$TAB"} 바이트)" ;;
+            없음)
+              csent='이 기록에는 해소 확인 명령이 없습니다 — 원인이 풀렸는지 확인해 주세요' ;;
+            "거부${TAB}"*|"판정불가${TAB}"*)
+              csent="해소 확인 명령을 실행할 수 없습니다(${cpr#*"$TAB"})" ;;
+            *)
+              csent='해소 확인 명령을 실행할 수 없습니다(판정불가)' ;;
+          esac
+        fi
+      fi
+      waits="${waits}대기${TAB}원인해소${TAB}${ckey}${TAB}${cq:+$cq — }${csent}
+"
+    done <<EOF
+$(rk_cause_records)
+EOF
+  fi
+
   # L6 · L7 — the chain's count against the consent row's cap, and the row.
   rk_chain "$MANIFEST" "$RK_PL" "$RK_PREV"
   if [ -n "$RK_CH_WHY" ]; then
@@ -2995,7 +3287,9 @@ EOF
   if [ "$etok" = "표면이동" ] || rk_invalidated "$ub"; then
     rk_fire L10 "원천 런 $RK_PREV 은 집행 표면 이동으로 끝났습니다"
   elif ! rk_seat_token "$etok"; then
-    if [ "$etok" = "해당없음" ] && [ "$ekind" = "완료" ]; then :
+    # A void ending a person chose to continue is the seat's to open too, once
+    # every cause is gone — the cause waits above decide that, not this line.
+    if [ "$etok" = "해당없음" ] && { [ "$ekind" = "완료" ] || [ "$ekind" = "이어감" ]; }; then :
     else rk_fire L11 "종료 토큰 '${etok:-}' 은 좌석이 이어 가는 끝(마감·천장·무진전)이 아닙니다"; fi
   fi
 
@@ -3078,6 +3372,12 @@ EOF
   printf '사실\t미답 중단\t%s\n' "$RK_HALT_N"
   printf '사실\t종료 절\t%s/%s\n' "$nmet" "$nclause"
   printf '사실\t남은 단계\t%s\n' "${remain:--}"
+  if [ "$etok" = "해당없음" ] && [ "$ekind" = "이어감" ]; then
+    printf '사실\t원인 해소\t%s/%s\n' "$nres" "$ncause"
+    printf '%s' "$cfacts"
+  else
+    printf '사실\t원인 해소\t-\n'
+  fi
   if [ -z "$lines" ] && [ -z "$waits" ] && [ -n "$defer" ]; then
     printf '사실\t재킥 하한\t%s\n' "$floor"
     printf '사실\t시작 하한\t%s\n' "$defer"
@@ -3089,7 +3389,8 @@ EOF
 # The answer itself is not read: verify-subset reads it again — `7.8` and
 # `7.7 자동채택` in the rows they cover, and the source record keys
 # (`원천승인`, `원천중단`) in its `원천기록` check, which passes only
-# 「원천에 두고 새 런 열기」.
+# 「원천에 두고 새 런 열기」, and the cause keys (`원인해소 …`) in its `원인해소`
+# check, which passes only 「원인이 풀렸음 — 새 런 열기」.
 rk_judge_asked() {
   [ -n "$RK_ASKED" ] || return 1
   awk -F '\t' -v k="$1" '$1 == k { f = 1 } END { exit !f }' "$RK_ASKED"
@@ -4637,6 +4938,21 @@ EOF
 $(awk -F '\t' '(index($1, "원천승인 ") == 1 || index($1, "원천중단 ") == 1) && !s[$1]++ { print $1 }' "$RK_ASKED")
 EOF
   vs_check 원천기록 "$why"
+
+  # 4d — a cause wait of a continued void run (`원인해소 <기록 이름>`,
+  # `원인해소 세그먼트 <키>`) lets the successor run open only on
+  # 「원인이 풀렸음 — 새 런 열기」: judge counts the key as resolved whatever
+  # its answer, so 「후속 런을 열지 않음」, or any other answer, is refused here.
+  why=""
+  while IFS= read -r rkey; do
+    [ -n "$rkey" ] || continue
+    rans=$(rk_asked_answer "$rkey")
+    [ "$rans" = "원인이 풀렸음 — 새 런 열기" ] \
+      || why="${why:+$why; }$rkey 의 답이 「원인이 풀렸음 — 새 런 열기」 가 아닙니다"
+  done <<EOF
+$(awk -F '\t' 'index($1, "원인해소 ") == 1 && !s[$1]++ { print $1 }' "$RK_ASKED")
+EOF
+  vs_check 원인해소 "$why"
 
   # 5 — every answer stands verbatim in the confirmation text.
   local qk qa

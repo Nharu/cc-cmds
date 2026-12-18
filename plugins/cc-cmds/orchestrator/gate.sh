@@ -8173,15 +8173,31 @@ gate_visual_doc_is_run_doc() {
 }
 
 gate_ban_line_id() {
-  # gate_ban_line_id <line> — the id a `visual-config.sh append` line adds:
-  # the line in either form the helper takes (a sidecar candidate line
-  # ``- `<id>` | … — <n>회 <screen>`` or a bare `<id> | …`), up to its first
-  # ` | `.
-  local line="$1"
+  # gate_ban_line_id <line> — the id a `visual-config.sh append` line adds. The
+  # line is a sidecar candidate line ``- `<id>` | … — <n>회 <screen>``, whole or
+  # with part of that decoration gone, or a bare `<id> | …`. The helper's three
+  # steps (`ban_line_normalize`) are taken here in its order, each whatever the
+  # others found, and the id is what stands before the first ` | `.
+  local line="$1" rest
+  line=${line#'- '}
   case "$line" in
-    '- `'*) line=${line#'- `'}; line=${line/\`/} ;;
+    \`*\`*) rest=${line#\`}; line=${rest%%\`*}${rest#*\`} ;;
   esac
+  line=$(printf '%s' "$line" | sed -E 's/ — [0-9]+회 [a-z0-9-]+$//')
   printf '%s' "${line%% | *}" | sed 's/[[:space:]]*$//'
+}
+
+gate_ban_append_line() {
+  # gate_ban_append_line <args after `append`…> — prints the line argument of
+  # either form the helper takes, `<line>` or `--from <doc> <line>`, or returns
+  # 1. The second form also removes the candidate from <doc>'s sidecar, so
+  # <doc> has to be the run's own design document: another one would let the
+  # stage choose whose sidecar is edited.
+  case "$#" in
+    1) [ "$1" != "--from" ] || return 1; printf '%s' "$1" ;;
+    3) [ "$1" = "--from" ] && gate_visual_doc_is_run_doc "$2" || return 1; printf '%s' "$3" ;;
+    *) return 1 ;;
+  esac
 }
 
 gate_ban_append_answer() {
@@ -8438,7 +8454,9 @@ surface_of_argv0() {
     # the same two conditions as `record`, so a stage pins only its own
     # account's canvas and only for the run's own document. `append` adds one
     # forbidden-list line, and only on the person's `승인` to the candidate the
-    # line names (`gate_ban_append_answer`). All four writes land outside the
+    # line names (`gate_ban_append_answer`); its form `append --from <doc>
+    # <line>` also removes that candidate from the document's sidecar, so it
+    # takes the run's own document alone. All four writes land outside the
     # tree on this machine, so the stage declares them `기기전역`, and the
     # machine-global cell of `gate_reach_disposition` opens exactly the four
     # this row grades `트리밖쓰기`. Anywhere else, and every other subcommand — `assign`, a
@@ -8470,7 +8488,12 @@ surface_of_argv0() {
             printf '등급 미상'
           fi ;;
         append)
-          if [ "$#" -eq 2 ] && gate_ban_append_answer "$2" >/dev/null; then printf '트리밖쓰기'; else printf '등급 미상'; fi ;;
+          local _bal
+          if _bal=$(gate_ban_append_line "${@:2}") && gate_ban_append_answer "$_bal" >/dev/null; then
+            printf '트리밖쓰기'
+          else
+            printf '등급 미상'
+          fi ;;
         canvas)
           if [ "$#" -eq 2 ]; then
             printf '읽기'
@@ -8483,7 +8506,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|run-state|reuse|since-approval) printf '읽기' ;;
+        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -26062,6 +26085,91 @@ gate_pin_version_field() {
   esac
 }
 
+gate_run_reaped() {
+  # gate_run_reaped <run-dir> — 0 when the ledger says this run was opened and
+  # its run directory holds neither the settings nor the pin: the reaper took
+  # the directory away, or it was lost.
+  #
+  # THE ORDER IS DIRECTORY, ROW, DIRECTORY AGAIN. A call that opens a run writes
+  # the settings before the `run` row, so a row read here beside a directory
+  # read before it could belong to a run another call is opening right now. Read
+  # again after the row, the directory of such a run is there. The first read
+  # stands in front so a call on a live run never reads the ledger for this.
+  #
+  # A `run` row that names another run does not count. One with no `run-id`
+  # field is an old row of this run, because the ledger is this run's own file.
+  local rd="$1" rows row hit=0
+  gate_run_dir_unopened "$rd" || return 1
+  gate_rows_into rows 'run'
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$row | " in
+      *" | run-id=$RUN_ID | "*) hit=1; break ;;
+      *" | run-id="*) ;;
+      *) hit=1; break ;;
+    esac
+  done <<EOF
+$rows
+EOF
+  [ "$hit" = 1 ] || return 1
+  gate_run_dir_unopened "$rd"
+}
+
+gate_run_dir_unopened() {
+  # gate_run_dir_unopened <run-dir> — 0 when the directory holds neither the
+  # settings nor the pin.
+  [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$1/settings}" ] && [ ! -f "$1/plugin-pin" ]
+}
+
+gate_verb_is_read() {
+  # gate_verb_is_read <verb> — 0 for a verb that reads and performs nothing.
+  #
+  # A CLOSED LIST, AND ANYTHING OUTSIDE IT IS A WRITE. On a run that ended, a
+  # write taken for a read would act with no pin and no settings, while a read
+  # taken for a write is only refused; so a new verb is a write until it is
+  # named here. `wait` is a write: it settles lost dispatches with rows.
+  case "$1" in
+    snapshot|grade|plan|digest-path|prompt|review-line|surface-screen|residual-check) return 0 ;;
+    reconverge-spent|unclosed-decisions|pr-links|seat-apply-preview|adopt-preview) return 0 ;;
+    surface-approval-preview|surface-provenance|binding-digest|pair-residue|report-check|answers) return 0 ;;
+  esac
+  return 1
+}
+
+gate_run_end_evidence() {
+  # gate_run_end_evidence <run-dir> — one line saying why this run counts as
+  # ended, or 1 when nothing says so.
+  #
+  # The ending row answers first. A ledger from before that row existed has
+  # none, so the state the status line reads is asked, and only its `종단` is an
+  # end: `버려짐` is a run that went quiet, which a write may still take up.
+  #
+  # A RUN A SHIFT RAN IS ENDED BY ITS ENDING ROW ALONE. Between two slices,
+  # while it settles after the last merge, or with every segment parked, all its
+  # recorded segments are over and the run is not; what keeps the state reading
+  # from `종단` there is the mark `ends-on-done` in the run directory, and that
+  # went with the directory. So a ledger holding a `교대 기동` row takes no end
+  # from the state. The row is also written by a shift nobody's seat launched,
+  # which leaves no mark, and by shifts older than the ending row: those are not
+  # told apart here and count as not ended too. Opening such a run again costs
+  # one more `run` row, while refusing it leaves a run that can be neither
+  # continued nor closed.
+  local row v k out=""
+  row=$(gate_rows '자율 승인' | { grep -F '| 결정=종료 |' || true; } | tail -n 1)
+  if [ -n "$row" ]; then
+    for k in '기준' '재킥 원인' '근거'; do
+      gate_row_field_into v "$row" "$k" || continue
+      [ -z "$v" ] || out="$out${out:+ · }$k=$v"
+    done
+    printf '%s' "결정=종료${out:+ · $out}"
+    return 0
+  fi
+  gate_rows_into row '교대 기동'
+  [ -z "$row" ] || return 1
+  [ "$(cc_run_state "$1" "$LEDGER" 2>/dev/null || true)" = '종단' ] || return 1
+  printf '%s' 'run state=종단 (the ledger holds no ending row)'
+}
+
 gate_manifest_normalize() {
   # gate_manifest_normalize — `MANIFEST` with its parent made absolute by
   # `cd … && pwd`, when that parent is a directory; left as it is otherwise.
@@ -26666,10 +26774,59 @@ gate_main() {
   ledger_scope_resolve
   gate_check_grant || exit $?
 
+  # A RUN WHOSE DIRECTORY WAS TAKEN AWAY IS NOT A NEW RUN. The reaper removes
+  # the directory of a run that ended, and the ledger outlives it. Judged by the
+  # directory alone, a `snapshot` of such a run looks like a first call: it
+  # would pin today's version, write settings and append a second `run` row to a
+  # closed ledger. The `run` row is what says the run was opened, so it is asked
+  # here, once, above both sites that open a run and above `rundir_init`.
+  #
+  # A read then opens nothing: no pin, no settings, no row, and it runs on the
+  # code that was called. A write on a run that ended is refused before
+  # anything is written. A write on a run that did not end falls through and
+  # opens the run again below. The three detached rounds only skip the pin; they
+  # leave on their own nonce check before the settings are reached.
+  #
+  # `CC_GATE_PIN_DISABLE` has no say here: the site that writes the settings and
+  # the `run` row does not read it either.
+  local run_reaped_read=0 run_end=""
+  rundir_of_run_id_into hop_rd "$RUN_ID" \
+    || die "the run id carries a path component: $RUN_ID"
+  if gate_run_reaped "$hop_rd"; then
+    case "$verb" in
+      metrics-round|halt-report-round|attention-round) run_reaped_read=1 ;;
+      *)
+        if gate_verb_is_read "$verb"; then
+          run_reaped_read=1
+        elif run_end=$(gate_run_end_evidence "$hop_rd"); then
+          # THE TWO CLOSING VERBS FIND THE RUN ALREADY CLOSED. Their callers read
+          # 3 as "something in that run is still alive" and 0 as "it has its
+          # end", so an ending row answers 0 and nothing is written. An end
+          # that was only read from the state has no row, and 0 there would
+          # report a close the ledger does not hold: it is refused like any
+          # other write. `end-abandoned` still checks its caller and its words.
+          case "$verb" in
+            end-overdue|end-abandoned)
+              if gate_has_row '자율 승인' '| 결정=종료 |'; then
+                [ "$verb" = end-overdue ] \
+                  || gate_end_abandoned_args_ok "$end_cause" "$end_successor" || exit $?
+                printf 'gate: %s writes nothing — run %s already ended (%s).\n' \
+                  "$verb" "$RUN_ID" "$run_end" >&2
+                exit 0
+              fi ;;
+          esac
+          printf 'gate: %s is refused — run %s ended and its run directory was removed, so nothing can be written to it (%s). Reading verbs such as snapshot still work; new work needs a new run.\n' \
+            "$verb" "$RUN_ID" "$run_end" >&2
+          exit "$GATE_EXIT_RULE"
+        fi ;;
+    esac
+  fi
+
   # HOP (B) — A RUN OPENING RIGHT NOW. Still above `rundir_init`, and for the
   # same reason: everything that leaves a trace in the run directory is below it.
   #
-  # "New run" is the pair of absences, and both halves are needed. `settings/`
+  # "New run" is the pair of absences, unless this call reads a run whose
+  # directory was taken away (above). Both halves are needed. `settings/`
   # alone would re-pin a run opened before this code existed — those runs are
   # deliberately left unpinned rather than retrofitted, because their watcher and
   # their in-flight shift are already running the old file. `plugin-pin` alone
@@ -26697,9 +26854,7 @@ gate_main() {
   # that opened before this code exists still passes through untouched: it has no
   # pin, so `pin_hop_target` answers rc 1 and nothing happens.
   if [ "${CC_GATE_PIN_DISABLE:-0}" != "1" ]; then
-    rundir_of_run_id_into hop_rd "$RUN_ID" \
-      || die "the run id carries a path component: $RUN_ID"
-    if [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
+    if [ "$run_reaped_read" != 1 ] && [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
       hop_tg=""
       for hop_al in $(target_aliases); do
         hop_tg="$hop_tg$(printf '%s\t%s' "$(target_field "$hop_al" '공통 git 디렉터리')" "$(target_field "$hop_al" '베이스 브랜치')")"$'\n'
@@ -26710,7 +26865,11 @@ gate_main() {
     gate_hop_or_die "$hop_rd"
   fi
 
-  rundir_init
+  # A fresh directory takes an inventory baseline, and the baseline writes a
+  # ledger row. A read of a run whose directory was taken away writes none, so
+  # `BASE` is empty for this one call: `rundir_ledger` then finds no ledger, and
+  # the trace waits in `inventory.unrecorded` for the entry that opens the run.
+  if [ "$run_reaped_read" = 1 ]; then BASE='' rundir_init; else rundir_init; fi
   precache_store
 
   # THE DETACHED METRICS ROUND LEAVES HERE, before anything below writes. What
@@ -26896,7 +27055,9 @@ gate_main() {
   [ -n "${CC_PIPELINE_STAGE_ID:-}" ] || [ -n "${CC_PIPELINE_SHIFT_ID:-}" ] \
     || gate_session_lineage_record
 
-  # Run start is "the settings directory does not exist yet".
+  # Run start is "the settings directory does not exist yet", except when this
+  # call reads a run whose directory was taken away: that run already started,
+  # and a read does not start it again.
   #
   # THIS IS THE ONE CALL THAT RENDERS THE SETTINGS FROM THE PRELUDE, and it runs
   # once per run. The settings used to be RE-DERIVED here as well, on every
@@ -26930,7 +27091,7 @@ gate_main() {
   # cutpoint, and the cutpoint is what governs whatever leaves the machine.
   # The directory is `gate_settings_dir`'s answer, spelled in place so the test
   # forks nothing.
-  if [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" ]; then
+  if [ "$run_reaped_read" != 1 ] && [ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" ]; then
     gate_write_settings
     # The baseline is written inside that call, so both halves have succeeded
     # by here and the key describes what is on disk.
@@ -27087,9 +27248,12 @@ gate_main() {
   if [ "$verb" = "wait" ]; then gate_cap_directive wait ''; fi
 
   # `pair-residue` is kept out by the same contract: it is a reader of the
-  # ledger, and the settlement writes `stage-result` rows into it.
+  # ledger, and the settlement writes `stage-result` rows into it. So is every
+  # read of a run whose directory was taken away: its ledger takes no row from a
+  # read, and there is no dispatch record left to settle.
   GATE_SETTLED_SEGMENTS=""
-  [ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || gate_settle_lost_dispatches
+  [ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || [ "$run_reaped_read" = 1 ] \
+    || gate_settle_lost_dispatches
   # The metrics round is started from the same prelude for the same reason and
   # is kept out of `plan` by the same contract; it is stamped, so almost every
   # call stops at one read. The call that meets an expired stamp pays for the
@@ -27104,9 +27268,10 @@ gate_main() {
   # exclusions, on its own stamp and lock. `pair-residue` and
   # `reconverge-spent` are excluded with them: a reader of the ledger starts no
   # writer. The attention round's sweep follows under the same exclusions, on
-  # its own stamp and lock.
-  case "$verb" in
-    plan|digest-path|pair-residue|reconverge-spent) ;;
+  # its own stamp and lock. A read of a run whose directory was taken away
+  # starts none of the three either: they write into the ledger they run on.
+  case "$run_reaped_read:$verb" in
+    1:*|*:plan|*:digest-path|*:pair-residue|*:reconverge-spent) ;;
     *) gate_metrics_cycle || true
        gate_halt_cycle || true
        gate_attention_cycle || true ;;
@@ -28176,6 +28341,8 @@ gate_halt_record_no_options() {
 
 GATE_HALT_FIXED_RESUME='원인 해소 후 재개'
 GATE_HALT_FIXED_PARK='세그먼트 park'
+# The `**스텝**` of a stage's record that its check before the push still fails.
+GATE_HALT_PUSH_CHECK_STEP='push 전 검사 실패'
 
 gate_halt_option_labels() {
   # gate_halt_option_labels <record> — the labels of `gate_halt_option_lines`,
@@ -30506,6 +30673,20 @@ gate_key_imported_deferred_answer() {
   printf '%s' "$ln"
 }
 
+gate_reattach_last_row() {
+  # gate_reattach_last_row <key> [kind to pass over] — the `stage-result` row
+  # whose session an answer of <key> re-attaches: the key's last settled row of
+  # this run or, when the key has none here and its answer was brought over from
+  # an earlier run, that run's last attempt. Nothing when neither has one.
+  local last cl
+  last=$(gate_stage_last_settled_row "$1" "${2:-}")
+  if [ -z "$last" ]; then
+    cl=$(gate_key_imported_deferred_answer "$1")
+    [ -z "$cl" ] || last=$(gate_carry_source_last_row "$cl")
+  fi
+  printf '%s' "$last"
+}
+
 gate_defer_handoff_unmet() {
   # gate_defer_handoff_unmet — the first reason a `handoff 사유=이월` cannot be
   # taken now, or nothing when it can. The hand-off's own `CI 대기` field is
@@ -30933,6 +31114,62 @@ gate_carry_defer_row() {
       || warn "could not write the carry-over row ($key)"
   fi
   warn "중단 답 이월 — $key 는 마감 안에 자리가 없어 원장 ${ln} 번째 줄의 답을 다음 런으로 넘깁니다"
+}
+
+gate_halt_answer_defer_after_end() {
+  # gate_halt_answer_defer_after_end <alias> <key> <record> <skill> — after a
+  # `halt-answer` wrote its `중단 답` row, hand that answer on to the next run
+  # when this run has already ended, and say so when it cannot be handed on.
+  #
+  # A RECORDING ACT IS ADMITTED AFTER THE END, AND NOTHING ELSE CARRIED ITS
+  # ANSWER. `halt-answer` is a bookkeeping kind, so an ended run still records
+  # the row; the three places that write an `이월` row are all on the dispatch
+  # and carry side, and an answer recorded after the end reached none of them —
+  # it sat in the ended run's ledger and no successor took it up.
+  #
+  # THE END IS `done` OR THE LEDGER'S ENDING ROW. The two deadline endings a
+  # run can reach without a written mark — no progress axis declared, or a last
+  # hand-off of `사유=이월` — are written by the dispatcher's
+  # `gate_run_ended_ok` before this act's body runs, so the ending row always
+  # precedes the `이월` row written here. A run with a progress axis that is
+  # past its deadline but not ended is not handed on: its own stage takes the
+  # answer up.
+  #
+  # ONLY THE RE-ENTRY TABLE AND THE KEY'S LAST PARK ARE JUDGED HERE. Whether
+  # another branch routes the answer, whether the record moved, and whether the
+  # ledger-valued slots can be built are judged by the successor's first
+  # dispatch, as for every other carried-over answer; judging them here would
+  # copy the carry act's checks into an ended run's recording act. No guard
+  # against a second `이월` row: every call appends a new `중단 답` row, and the
+  # reader takes only each key's last one.
+  local alias="$1" key="$2" rec="$3" skill="$4" ln row lp=0 pkind step
+  [ -s "$RUN_DIR/done" ] || [ -n "$(gate_end_token)" ] || return 0
+  # The row this act just wrote is the ledger's last `중단 답` row; a write
+  # that failed leaves another row there, and no `이월` row may name it.
+  row=$( { grep -n '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } | tail -1)
+  ln=${row%%:*}
+  row=${row#*:}
+  if [ -z "$ln" ] || [ "$(gate_row_field "$row" '세그먼트')" != "$key" ] \
+     || [ "$(gate_row_field "$row" '중단 기록')" != "$rec" ]; then
+    warn "끝난 런의 \`중단 답\` 행을 원장에서 찾지 못했습니다 — 이월하지 않습니다: $rec"
+    return 0
+  fi
+  gate_halt_record_of_last_park "$LEDGER" "$RUN_DIR" "$key" "$rec" || lp=$?
+  if [ "$lp" != "0" ]; then
+    warn "이 기록은 $key 의 마지막 의도된 park 시도(${GATE_LAST_PARK_STAGE:-없음}, 종단 부류=${GATE_LAST_PARK_CLASS:-미상})의 기록이 아닙니다 — 끝난 런의 답을 이월하지 않습니다: $rec"
+    return 0
+  fi
+  pkind=$(gate_row_field "$GATE_LAST_PARK_ROW" '종류')
+  if [ -z "$pkind" ]; then
+    warn "멈춘 시도의 종류를 읽지 못했습니다 — 끝난 런의 답을 이월하지 않습니다: $rec"
+    return 0
+  fi
+  step=$(gate_halt_record_step "$rec")
+  if ! gate_reentry_row_of "$skill" "$pkind" "$step"; then
+    printf '%s\n' '이 답은 후속 런이 받을 자리가 없어 이월하지 않습니다 — 원천에 기록으로만 남습니다'
+    return 0
+  fi
+  gate_carry_defer_row "$alias" "$(gate_stage_row_segment "$key" "$pkind")" "$key" - "$ln" '런 종료 뒤 중단 답'
 }
 
 gate_segment_decl_whole() {
@@ -32663,7 +32900,40 @@ gate_halt_answer_route() {
       why="세그먼트 $key 의 head $(gate_halt_record_ci_head "$rec") 의 현재 회차 판정이 진행 중 0 인 \`실패\` 가 아니어서 받아들일 실패가 없습니다"
     fi
     if [ -z "$why" ] && [ "$id" = 재부착 ]; then
-      last=$(gate_stage_last_settled_row "$key")
+      last=$(gate_reattach_last_row "$key")
+      sid=$(gate_row_field "$last" '세션 id')
+      case "$sid" in
+        ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
+      esac
+    fi
+  elif gate_halt_record_is_push_check "$rec"; then
+    # A STAGE WHOSE CHECK BEFORE THE PUSH STILL FAILS offers four options, and
+    # only a person answers any of them. Three re-attach the halted session,
+    # which checks the same commit again, fixes the failure, or pushes the
+    # commit as it is; `세그먼트 park` is the shift's park.
+    #
+    # ONLY THE PUSH IS HELD TO THE RECORD'S COMMIT. `무관으로 보고 push` accepts
+    # the failures of one commit, so it is refused once the worktree tip is
+    # another; the other options judge whatever the tip is when they run.
+    case "$opt" in
+      '원인 해소 후 다시 검사'|'이 세그먼트에서 고친다'|'무관으로 보고 push') id=재부착 ;;
+      "$GATE_HALT_FIXED_PARK") id=원인-보류 ;;
+      *) why="$GATE_HALT_PUSH_CHECK_STEP 기록에는 「${opt}」 를 실행할 갈래가 없습니다 — 갈래는 「원인 해소 후 다시 검사」·「이 세그먼트에서 고친다」·「무관으로 보고 push」·「세그먼트 park」 뿐입니다" ;;
+    esac
+    if [ -z "$why" ] && [ "$by" != "사람" ]; then
+      why="$GATE_HALT_PUSH_CHECK_STEP 기록에는 사람만 답합니다 — 답한 주체=${by:-(없음)} 인 「${opt}」 답은 교대가 실행할 갈래가 없습니다"
+    fi
+    if [ -z "$why" ] && [ "$id" = 원인-보류 ] && gate_run_scope_kind_of_key "$key" >/dev/null 2>&1; then
+      why="런 범위 키 $key 에는 세그먼트가 없어 \`$GATE_HALT_FIXED_PARK\` 을 실행할 갈래가 없습니다"
+    fi
+    if [ -z "$why" ] && [ -n "$st" ] && gate_segment_terminal "$key"; then
+      why=$terminal
+    fi
+    if [ -z "$why" ] && [ "$opt" = '무관으로 보고 push' ] && ! gate_halt_push_check_current "$key" "$rec"; then
+      why=$GATE_HALT_PUSH_CHECK_WHY
+    fi
+    if [ -z "$why" ] && [ "$id" = 재부착 ]; then
+      last=$(gate_reattach_last_row "$key")
       sid=$(gate_row_field "$last" '세션 id')
       case "$sid" in
         ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
@@ -32767,11 +33037,7 @@ gate_halt_answer_route() {
        && ! halt_step_has_prefix "$rec" 'Step 3 승인 화면 반영'; then
       skipk=reconverge
     fi
-    last=$(gate_stage_last_settled_row "$key" "$skipk")
-    if [ -z "$last" ]; then
-      cl=$(gate_key_imported_deferred_answer "$key")
-      [ -z "$cl" ] || last=$(gate_carry_source_last_row "$cl")
-    fi
+    last=$(gate_reattach_last_row "$key" "$skipk")
     sid=$(gate_row_field "$last" '세션 id')
     case "$sid" in
       ''|미상) why="$key 의 마지막 정산 stage-result 행에 세션 id 가 없어(세션 id=${sid:-빈 값}) 교대가 재부착할 세션이 없습니다" ;;
@@ -33088,21 +33354,10 @@ gate_confirm_run() {
   # `$RUN_DIR/confirm/<name>.match` — `<epoch> <record sha256>` — which the
   # seat's answer rests on. One gate log line names the record, the exit
   # code, the match and the output's length, never its bytes.
-  local name="$1" rec key al wd out rc=0 len=0 v hit=아니오 cnt t
-  local -a av
+  local name="$1" rec key al wd cnt rc=0
   rec="$RUN_DIR/halt/$name.md"
   key=${name%#*}
   gate_confirm_precheck "$rec" || return 1
-  read -r -a av <<< "$GATE_CONFIRM_CMD"
-  # git runs with the program-starting keys switched off, so a value the
-  # repository's own configuration holds for one of them is not run either,
-  # and under `env` with the lazy fetch and every transport turned off.
-  if [ "${av[0]}" = git ]; then
-    local -a gc ge
-    read -r -a gc <<< "$GATE_CONFIRM_GIT_CONFIG"
-    read -r -a ge <<< "$GATE_CONFIRM_GIT_ENV"
-    av=(env "${ge[@]}" git "${gc[@]}" "${av[@]:1}")
-  fi
   cnt=$(gate_confirm_count "$name"); cnt=${cnt%% *}
   gate_confirm_write "$name.n" "$((cnt + 1)) $(date -u +%s)" \
     || warn "could not write the confirmation count of $name"
@@ -33113,20 +33368,106 @@ gate_confirm_run() {
     log "해소 확인 — $name · 종료 코드 - · 일치 아니오 · 길이 0 (작업 디렉터리 없음)"
     return 1
   fi
-  out=$(mktemp "${TMPDIR:-/tmp}/gate-confirm.XXXXXX") || return 1
+  gate_confirm_exec "$wd" || rc=$?
+  [ "$rc" != "2" ] || return 1
+  log "해소 확인 — $name · 종료 코드 $GATE_CONFIRM_RC · 일치 $GATE_CONFIRM_HIT · 길이 $GATE_CONFIRM_LEN"
+  [ "$GATE_CONFIRM_HIT" = "예" ] || return 1
+  gate_confirm_write "$name.match" "$(date -u +%s) $(shasum -a 256 "$rec" | cut -d' ' -f1)" || return 1
+  return 0
+}
+
+gate_confirm_exec() {
+  # gate_confirm_exec <dir> — the execution both the relay's confirmation
+  # (`gate_confirm_run`) and the seat's probe (`gate_confirm_probe`) run, on
+  # the command and expected line the precheck just read (GATE_CONFIRM_CMD,
+  # GATE_CONFIRM_WANT): run without a shell in <dir>, under the read-scoped
+  # credential and the time limit, the stdout read into a file and the stderr
+  # dropped. Sets GATE_CONFIRM_RC (the exit code), GATE_CONFIRM_LEN (the
+  # stdout's bytes), GATE_CONFIRM_VLEN (its bytes with trailing whitespace
+  # taken off, or GATE_CONFIRM_LEN when it is over the 4096-byte cap and was
+  # not read) and GATE_CONFIRM_HIT (`예` or `아니오`). Returns 0 on a match —
+  # exit 0, within the cap, and the trimmed stdout equal to the expected line
+  # byte for byte — 1 otherwise, and 2 when no temporary file could be made
+  # and nothing ran. Writes nothing of its own: no count, no log line.
+  local wd="$1" out rc=0 len=0 v t
+  local -a av
+  GATE_CONFIRM_RC=-; GATE_CONFIRM_LEN=0; GATE_CONFIRM_VLEN=0; GATE_CONFIRM_HIT=아니오
+  read -r -a av <<< "$GATE_CONFIRM_CMD"
+  # git runs with the program-starting keys switched off, so a value the
+  # repository's own configuration holds for one of them is not run either,
+  # and under `env` with the lazy fetch and every transport turned off.
+  if [ "${av[0]}" = git ]; then
+    local -a gc ge
+    read -r -a gc <<< "$GATE_CONFIRM_GIT_CONFIG"
+    read -r -a ge <<< "$GATE_CONFIRM_GIT_ENV"
+    av=(env "${ge[@]}" git "${gc[@]}" "${av[@]:1}")
+  fi
+  out=$(mktemp "${TMPDIR:-/tmp}/gate-confirm.XXXXXX") || return 2
   t=$(gate_confirm_test_value "$GATE_CONFIRM_TIMEOUT_SECONDS" "${CC_GATE_CONFIRM_TIMEOUT_TEST_SECONDS:-}")
   GATE_ACT_CWD="$wd" gate_run_readonly gate_metrics_timed "$t" "${av[@]}" > "$out" 2>/dev/null || rc=$?
   len=$(wc -c < "$out" | tr -d '[:space:]')
-  if [ "$rc" = "0" ] && [ "${len:-0}" -le "$GATE_CONFIRM_OUT_MAX" ]; then
+  GATE_CONFIRM_RC=$rc; GATE_CONFIRM_LEN=${len:-0}; GATE_CONFIRM_VLEN=${len:-0}
+  if [ "${len:-0}" -le "$GATE_CONFIRM_OUT_MAX" ]; then
     v=$(cat "$out")
     v=${v%"${v##*[![:space:]]}"}
-    [ "$v" != "$GATE_CONFIRM_WANT" ] || hit=예
+    GATE_CONFIRM_VLEN=$(printf '%s' "$v" | wc -c | tr -d '[:space:]')
+    [ "$rc" != "0" ] || [ "$v" != "$GATE_CONFIRM_WANT" ] || GATE_CONFIRM_HIT=예
   fi
   rm -f "$out"
-  log "해소 확인 — $name · 종료 코드 $rc · 일치 $hit · 길이 ${len:-0}"
-  [ "$hit" = "예" ] || return 1
-  gate_confirm_write "$name.match" "$(date -u +%s) $(shasum -a 256 "$rec" | cut -d' ' -f1)" || return 1
-  return 0
+  [ "$GATE_CONFIRM_HIT" = "예" ]
+}
+
+gate_confirm_probe() {
+  # gate_confirm_probe <record> <dir> — the seat's reading of a finished run's
+  # record: run its confirmation command once in <dir> by the relay's rules
+  # and print one line —
+  #   `일치`                    the command matched (exit 0);
+  #   `불일치<TAB><n>`          it ran and did not match, the time limit (143)
+  #                             and an output over the cap included; <n> is the
+  #                             output's bytes with trailing whitespace taken off;
+  #   `없음`                    the record is not one the confirmation branch
+  #                             reads (`gate_halt_confirm_record`), nothing run;
+  #   `거부<TAB><사유>`          the precheck refused it, nothing run;
+  #   `판정불가<TAB><사유>`      it could not be run — no read credential, no
+  #                             working directory, or a command that did not
+  #                             start (127).
+  # Exit 0 on `일치` only.
+  #
+  # A FINISHED RUN IS READ, NEVER WRITTEN. No count file, no match file, no
+  # log line, no ledger row: those bind a seat's answer inside a live run, and
+  # a finished run has no such answer. The read credential sets `GH_CONFIG_DIR`
+  # under `$RUN_DIR` (`cred_readonly_env`), so the execution runs with
+  # `RUN_DIR` pointed at a temporary directory of its own, removed after; the
+  # precheck reads the run's own `RUN_DIR` and writes nothing, so its verdict
+  # is the one the relay would give.
+  local rec="$1" dir="$2" tmp rc=0
+  if ! gate_halt_confirm_record "$rec"; then
+    printf '없음\n'; return 1
+  fi
+  if ! gate_confirm_precheck "$rec"; then
+    printf '거부\t%s\n' "$GATE_CONFIRM_REFUSAL"; return 1
+  fi
+  if [ -z "$(cred_readonly_token 2>/dev/null)" ]; then
+    printf '판정불가\t읽기 자격 없음\n'; return 1
+  fi
+  if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+    printf '판정불가\t작업 디렉터리 없음\n'; return 1
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/gate-probe.XXXXXX") || {
+    printf '판정불가\t임시 디렉터리 없음\n'; return 1; }
+  RUN_DIR="$tmp" gate_confirm_exec "$dir" || rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" = "2" ]; then
+    printf '판정불가\t임시 파일 없음\n'; return 1
+  fi
+  if [ "$GATE_CONFIRM_RC" = "127" ]; then
+    printf '판정불가\t명령 시작 실패\n'; return 1
+  fi
+  if [ "$GATE_CONFIRM_HIT" = "예" ]; then
+    printf '일치\n'; return 0
+  fi
+  printf '불일치\t%s\n' "$GATE_CONFIRM_VLEN"
+  return 1
 }
 
 gate_shift_halt_site_table() {
@@ -33220,7 +33561,8 @@ gate_shift_halt_options() {
   # so neither `재시도` nor `세그먼트 park` names anything a shift could do.
   if [ "$1" = "종료 절 근거" ]; then
     printf '%s\n' "- \`근거 제출\` — 좌석이나 사람이 질문이 요구하는 실행·확인을 하고 그 결과를 첨부로 남기면, 다음 교대가 첨부를 읽어 이 절을 충족으로 정산하거나, 모자라면 다시 요청한다"
-    printf '%s\n' "- \`불가능으로 정산\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝난다"
+    printf '%s\n' "- \`불가능으로 정산\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝나고 이 런의 목표를 닫는다 — 좌석은 후속 런을 열지 않는다"
+    printf '%s\n' "- \`불가능으로 정산하고 이어 가기\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝나고, 멈춘 원인이 풀렸다는 근거가 있을 때 좌석이 후속 런을 연다"
     return 0
   fi
   retry=$(printf '%s' "$row" | cut -d'|' -f4)
@@ -33279,7 +33621,8 @@ push원격불일치|세그먼트 park|이 세그먼트의 변경이 원격에 �
 들여온 적용 정산|세그먼트 park|이전 런의 적용 결과가 정산되지 않은 채 이 세그먼트가 빠져, 대상 환경의 상태가 기록상 미정으로 남습니다
 들여온 적용 정산|사람 확인 정산|런이 대상 결과를 재지 않고 완료로 정산하므로, 확인이 틀렸다면 들어가지 않은 변경이 완료로 남습니다
 종료 절 근거|근거 제출|첨부가 절이 요구하는 실행과 결과를 담지 못하면 다음 교대가 다시 요청하고 런의 종료가 그만큼 늦어집니다
-종료 절 근거|불가능으로 정산|이 절이 불가능으로 정산되어 런이 무효화로 끝나고, 그 절이 요구한 결과는 이 런에서 얻지 못합니다
+종료 절 근거|불가능으로 정산|이 절이 불가능으로 정산되어 런이 무효화로 끝나고, 그 절이 요구한 결과는 이 런에서 얻지 못하며, 이 런의 목표가 닫혀 좌석이 후속 런을 열지 않습니다
+종료 절 근거|불가능으로 정산하고 이어 가기|이 절이 불가능으로 정산되어 런이 무효화로 끝나고, 원인이 풀렸다는 근거가 확인되면 좌석이 사람 없이 후속 런을 열어 같은 단계를 다시 지납니다. 원인이 풀리지 않았는데 확인 명령이 우연히 맞으면 후속 런이 같은 자리에서 다시 멈춥니다
 master 수리 불가|재시도|사람이 원인을 고치기 전에 고르면 CI 대조가 같은 결과를 내어 이 자리에 다시 섭니다
 master 수리 불가|세그먼트 park|이 세그먼트가 깨진 베이스 위에서 머지되지 않은 채 이번 런에서 빠지고, 이 세그먼트에 기대는 세그먼트도 함께 빠집니다
 강제 표면 승인|재시도|사람이 브랜치를 고치지 않고 고르면 출처 검사가 같은 거절을 내어 이 자리에 다시 섭니다
@@ -47908,14 +48251,18 @@ EOF
               _pch=1 ;;
           esac
           # A `CI 결과` clause whose target has a merge is closed only by a
-          # person's answer: the `불가능으로 정산` answer to its request, or a
-          # park answer that agreed to this clause and still stands (above).
-          # Checks that failed or cannot be read are a question, not an end.
-          # Every other clause takes `불가능` on the caller's grounds.
+          # person's answer: the `불가능으로 정산` or `불가능으로 정산하고 이어
+          # 가기` answer to its request, or a park answer that agreed to this
+          # clause and still stands (above). Each label is compared whole, one
+          # call each: the second begins with the first, so a prefix match
+          # would read the wrong one. Checks that failed or cannot be read are
+          # a question, not an end. Every other clause takes `불가능` on the
+          # caller's grounds.
           if [ "$_pch" = 0 ] && gate_clause_is_ci "$cid" \
              && [ -n "$(gate_clause_landings "$(manifest_row_fields "$(gate_clause_row "$cid")" '근거 대상' 1 | sed -n '1p')")" ] \
-             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산'; then
-            warn "termination clause $cid is met by its CI checks and its target has a merge — it is settled \`불가능\` only on \`중단 답 줄 <n>\` naming the \`불가능으로 정산\` answer to this clause's open request"
+             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산' \
+             && ! gate_clause_answer_cited "$cid" "$(gate_field_of '근거' "$@")" '불가능으로 정산하고 이어 가기'; then
+            warn "termination clause $cid is met by its CI checks and its target has a merge — it is settled \`불가능\` only on \`중단 답 줄 <n>\` naming the \`불가능으로 정산\` or \`불가능으로 정산하고 이어 가기\` answer to this clause's open request"
             return "$GATE_EXIT_RULE"
           fi
           if gate_clause_postrun "$cid"; then
@@ -49652,6 +49999,9 @@ EOF
         fi
       fi
       log "중단 답 기록 — $seg ← $hopt ($hby)"
+      # AN ANSWER RECORDED AFTER THE RUN ENDED is handed on to the next run
+      # when a fresh session can take it up; all three writes above end here.
+      gate_halt_answer_defer_after_end "$alias" "$seg" "$hrec" "${hskill:-미상}"
       # A PERSON'S NO AT THE PUBLISH STAGE CLOSES THE SCREENS' QUESTION IN THE
       # SAME ACT: `거부` on a `시각-판정` or `디자인-시스템-판정` record closes
       # the run's open `시각-승인` as `거부`, `발행하지 않음` on a `발행-실패`
@@ -51148,7 +51498,14 @@ gate_end_row() {
   #
   # The run-scope ending row, `자율 승인` with `결정=종료`, carrying the closed
   # `재킥 원인` token. `종료 부류=완료` marks a normal completion, whose token is
-  # still `해당없음`; `재킥 지문` goes with `결함` and `P0잔존` only. The row is appended
+  # still `해당없음`. The termination proposal's invalidation arm passes the
+  # kind `gate_void_end_kind` chose: `포기` when a person settled a clause
+  # `불가능으로 정산` and so closed the run's goal, `이어감` when every
+  # impossible clause was settled `불가능으로 정산하고 이어 가기`, `단계닫힘`
+  # when a design, audit or base-split step will not be dispatched again, and
+  # none otherwise — nor when the P0 residual selector holds, so the rewrite
+  # below still turns that ending into `P0잔존`. `end-abandoned` passes `포기`
+  # and a take-over `이어받음`. `재킥 지문` goes with `결함` and `P0잔존` only. The row is appended
   # whether or not the run already has an end token — a later row is a true
   # account of what else happened, and the earliest-row rule keeps it from
   # changing the token.
@@ -51553,6 +51910,26 @@ gate_verb_end_abandoned() {
   # still working in that run, so it has not been abandoned — whoever is
   # closing it has to stop that first, or wait for it.
   local cause="$1" succ="${2:-}" why live
+  gate_end_abandoned_args_ok "$cause" "$succ" || return $?
+  live=$(cc_live_stages "$RUN_DIR" 2>/dev/null || printf 0)
+  live=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER:-}" 2>/dev/null || printf 0) ))
+  if cc_shift_is_live "$RUN_DIR" || cc_relay_is_live "$RUN_DIR" || [ "$live" -gt 0 ] 2>/dev/null; then
+    warn "this run still has a live shift, relay or stage — it has not been abandoned, so nothing is written"
+    return "$GATE_EXIT_RULE"
+  fi
+  case "$cause" in
+    이어받음) why="다른 런이 이 런을 이어받았다${succ:+ — 후계 런 $succ}" ;;
+    포기)     why="사람이 이 런을 포기했다" ;;
+  esac
+  gate_end_run_synced "$cause" "$why" 해당없음 "$cause"
+}
+
+gate_end_abandoned_args_ok() {
+  # gate_end_abandoned_args_ok <cause> <후계 런 id> — 0 when the caller may call
+  # `end-abandoned` and its two arguments are usable; otherwise the reason on
+  # standard error and the exit code the verb gives for it. Reads no run
+  # directory, so it also answers for a run whose directory was taken away.
+  local cause="$1" succ="${2:-}"
   if cc_caller_is_stage || [ -n "${CC_PIPELINE_SHIFT_ID:-}" ]; then
     warn "end-abandoned is called by the seat in the person's turn or by a kickoff taking over this run — not by a stage or a shift"
     return "$GATE_EXIT_RULE"
@@ -51575,17 +51952,7 @@ gate_verb_end_abandoned() {
       warn "--successor names this run itself: $succ"
       return "$GATE_EXIT_VOCAB"; }
   fi
-  live=$(cc_live_stages "$RUN_DIR" 2>/dev/null || printf 0)
-  live=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER:-}" 2>/dev/null || printf 0) ))
-  if cc_shift_is_live "$RUN_DIR" || cc_relay_is_live "$RUN_DIR" || [ "$live" -gt 0 ] 2>/dev/null; then
-    warn "this run still has a live shift, relay or stage — it has not been abandoned, so nothing is written"
-    return "$GATE_EXIT_RULE"
-  fi
-  case "$cause" in
-    이어받음) why="다른 런이 이 런을 이어받았다${succ:+ — 후계 런 $succ}" ;;
-    포기)     why="사람이 이 런을 포기했다" ;;
-  esac
-  gate_end_run_synced "$cause" "$why" 해당없음 "$cause"
+  return 0
 }
 
 gate_verb_drain_release() {
@@ -56055,6 +56422,47 @@ gate_halt_record_is_ci_outside() {
   sk=$(sed -n 's/^\*\*스킬\*\*: //p' "$1" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
   st=$(sed -n 's/^\*\*스텝\*\*: //p' "$1" 2>/dev/null | sed -n '1p')
   [ "$sk" = "implement-unattended" ] && [ "${st#CI 수정 원인 밖}" != "$st" ]
+}
+
+gate_halt_record_is_push_check() {
+  # gate_halt_record_is_push_check <record> — true for the record of a stage
+  # whose check before the push still fails: `**스킬**` is implement-unattended
+  # or review-unattended and `**스텝**` is GATE_HALT_PUSH_CHECK_STEP, alone or
+  # followed by ` — `.
+  local sk st
+  sk=$(sed -n 's/^\*\*스킬\*\*: //p' "$1" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  st=$(sed -n 's/^\*\*스텝\*\*: //p' "$1" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  case "$sk" in
+    implement-unattended|review-unattended) ;;
+    *) return 1 ;;
+  esac
+  [ "${st%% — *}" = "$GATE_HALT_PUSH_CHECK_STEP" ]
+}
+
+gate_halt_push_check_current() {
+  # gate_halt_push_check_current <segment> <record> — true while the segment's
+  # worktree tip is the commit the record's `**관측 상세**` names in `커밋=<40
+  # hex>`. Otherwise 1 with the reason in GATE_HALT_PUSH_CHECK_WHY.
+  local sha tip
+  GATE_HALT_PUSH_CHECK_WHY=''
+  sha=$(awk '
+    index($0, "**관측 상세**") == 1 { on = 1 }
+    on && index($0, "**") == 1 && index($0, "**관측 상세**") != 1 { exit }
+    on' "$2" 2>/dev/null | grep -oE '커밋=[0-9a-f]+' | sed -n '1s/^커밋=//p')
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    GATE_HALT_PUSH_CHECK_WHY="기록 ${2##*/} 의 관측 상세에서 \`커밋=<40자 sha>\` 를 읽지 못해 무엇을 push 할지 알 수 없습니다"
+    return 1
+  fi
+  tip=$(gate_segment_tip "$1" || true)
+  if [ -z "$tip" ]; then
+    GATE_HALT_PUSH_CHECK_WHY="세그먼트 $1 의 워크트리 tip 을 읽지 못해 기록의 커밋 $sha 과 견줄 수 없습니다"
+    return 1
+  fi
+  if [ "$tip" != "$sha" ]; then
+    GATE_HALT_PUSH_CHECK_WHY="답을 기다리는 사이 head 가 움직였습니다 — 기록 ${2##*/} 은 커밋 $sha 의 실패에 대한 질문이고 세그먼트 $1 의 워크트리 tip 은 이제 $tip 입니다. 「원인 해소 후 다시 검사」 를 고르면 지금 커밋을 검사합니다"
+    return 1
+  fi
+  return 0
 }
 
 gate_ci_current_verdict() {
@@ -64519,27 +64927,33 @@ gate_verb_act() {
   local graded
   gate_act_cell_front "$verb" "$kind" "$alias" "$segment" "$surface" "$@"
 
-  # The watcher's observations, transcribed into properly chained rows. It
-  # records them as a file precisely because it is not the ledger's writer; this
-  # is the writer, so this is where they become rows.
-  gate_drain_stall
-  # The CI poller's observations, on the same seat and for the same reason. IT IS
-  # HERE AND NOT IN THE PRELUDE, and the position is the whole of its safety: the
-  # caller's digest has already passed the staleness test above, so an append
-  # made now cannot retroactively invalidate the very call that made it.
-  # "Simplifying" this up into the prelude brings the #592 ordering defect back to
-  # life in a new series, which is why the reason is written down beside the call.
-  gate_drain_checks
-  # The run hook's records of a target hook refusing a gate call, on the same
-  # seat for the same reason: the hook writes no row, and this is the writer.
-  gate_refused_drain
-  # This seat's own state, then the watcher's — both go through the same file, so
-  # whichever wrote it first is the one line the report carries and the two seats
-  # cannot leave two lines for one fact. `follow` is passed here and nowhere
-  # else: the seat calls the gate from the pane it sits in now, so this call is
-  # the one that moves the click record after the seat comes back elsewhere.
-  cc_notify_seat_state follow || true
-  gate_drain_notify_state
+  # A `plan` ON A RUN WHOSE DIRECTORY WAS TAKEN AWAY MOVES NOTHING. Everything in
+  # this block ends in the ledger, and a read of such a run leaves the ledger as
+  # it was. `run_reaped_read` is `gate_main`'s local; a caller that reaches this
+  # function without it reads as an ordinary call.
+  if [ "${run_reaped_read:-0}" != 1 ]; then
+    # The watcher's observations, transcribed into properly chained rows. It
+    # records them as a file precisely because it is not the ledger's writer; this
+    # is the writer, so this is where they become rows.
+    gate_drain_stall
+    # The CI poller's observations, on the same seat and for the same reason. IT IS
+    # HERE AND NOT IN THE PRELUDE, and the position is the whole of its safety: the
+    # caller's digest has already passed the staleness test above, so an append
+    # made now cannot retroactively invalidate the very call that made it.
+    # "Simplifying" this up into the prelude brings the #592 ordering defect back to
+    # life in a new series, which is why the reason is written down beside the call.
+    gate_drain_checks
+    # The run hook's records of a target hook refusing a gate call, on the same
+    # seat for the same reason: the hook writes no row, and this is the writer.
+    gate_refused_drain
+    # This seat's own state, then the watcher's — both go through the same file, so
+    # whichever wrote it first is the one line the report carries and the two seats
+    # cannot leave two lines for one fact. `follow` is passed here and nowhere
+    # else: the seat calls the gate from the pane it sits in now, so this call is
+    # the one that moves the click record after the seat comes back elsewhere.
+    cc_notify_seat_state follow || true
+    gate_drain_notify_state
+  fi
 
   # THE DEADLINE IS A DISPATCH GATE. It is frozen into the binding digest and
   # compared at entry, and then nothing read it — `gate.sh` mentioned neither
@@ -65389,8 +65803,16 @@ gate_verb_act() {
              "${_void_imp:+ · 불가능 절 $_void_imp}" "${_void_held:+ · 보류 절 $_void_held}" \
              "${_void_ho:+ · 이관 절 $_void_ho}" "$rationale")
       gate_done_note "$_void_line"
-      # Every `done` writer writes an ending row; gate_end_row says why.
-      gate_end_row "무효화 종료" "$rationale" 해당없음 || true
+      # Every `done` writer writes an ending row; gate_end_row says why. The
+      # kind is read off the same unmet text the disposition read; an empty
+      # kind writes the row with no fourth argument, as before.
+      local _void_kind
+      _void_kind=$(gate_void_end_kind "$unmet")
+      if [ -n "$_void_kind" ]; then
+        gate_end_row "무효화 종료" "$rationale" 해당없음 "$_void_kind" || true
+      else
+        gate_end_row "무효화 종료" "$rationale" 해당없음 || true
+      fi
       # The itemised dispositions land beside `done`, never inside it — the file
       # is a one-line contract with four consumers. An invalidated run gets the
       # enumeration too: what it disposed of on the way to being invalidated is
@@ -65818,10 +66240,10 @@ gate_verb_act() {
     fi
     # A forbidden-list append the person's answer opened names that answer's
     # record, and the field is what spends it (`gate_ban_append_answer`).
-    local _vpc=''
-    if [ "${1##*/}" = "visual-config.sh" ] && [ "${2:-}" = "append" ] && [ "$#" -eq 3 ] \
-       && [ "$graded" = "트리밖쓰기" ]; then
-      _vpc=$(gate_ban_append_answer "$3" 2>/dev/null || true)
+    local _vpc='' _vpl
+    if [ "${1##*/}" = "visual-config.sh" ] && [ "${2:-}" = "append" ] \
+       && [ "$graded" = "트리밖쓰기" ] && _vpl=$(gate_ban_append_line "${@:3}" 2>/dev/null); then
+      _vpc=$(gate_ban_append_answer "$_vpl" 2>/dev/null || true)
       [ -z "$_vpc" ] || _adm+=("소비 중단 답=$_vpc")
     fi
     # The row value's two fields are budgeted at their closed-vocabulary
@@ -66734,6 +67156,89 @@ gate_impossible_clause_ids() {
     [ -n "$last" ] || continue
     [ "$(gate_row_field "$last" '상태')" = "불가능" ] && printf '%s\n' "$cid"
   done
+  return 0
+}
+
+gate_clause_settle_answer() {
+  # gate_clause_settle_answer <id> — the option a person chose on the clause's
+  # own evidence request when that answer settled the clause, or nothing.
+  #
+  # READ FROM THE TWO ROWS AND NOTHING ELSE. The open-request helper
+  # (`gate_clause_open_request`) forgets the request once a `종료 절` row of the
+  # same id stands, which is exactly when this is asked, so the clause's last
+  # `종료 절` row is read for its `근거` and the one ledger line it cites is read
+  # for the answer. Every condition must hold, or nothing is printed:
+  #   - the grounds are not a park consequence (`park 귀결 — `) and cite one
+  #     `중단 답 줄 <n>`;
+  #   - ledger line <n> is a `중단 답` row a person answered;
+  #   - its `중단 기록` is this clause's evidence request, a record under
+  #     `halt/shift/` whose name begins `clause-<id>#` — the number after `#`
+  #     is the key's shift record count, so a clause asked twice is read by the
+  #     one record its answer row names.
+  local last why n row rec base
+  last=$( { gate_rows '종료 절' | grep -F "id=$1 " || true; } | tail -1)
+  [ -n "$last" ] || return 0
+  why=$(gate_row_field "$last" '근거')
+  case "$why" in 'park 귀결 — '*) return 0 ;; esac
+  n=$(grep -oE '중단 답 줄 [0-9]+' <<<"$why") || return 0
+  n=$(sed 's/^.* //' <<<"$n" | LC_ALL=C sort -u)
+  case "$n" in ''|*[!0-9]*|0*) return 0 ;; esac
+  [ "${#n}" -le 9 ] || return 0
+  row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
+  case "$row" in '- `중단 답`'*) ;; *) return 0 ;; esac
+  [ "$(gate_halt_answered_by "$row")" = "사람" ] || return 0
+  rec=$(gate_row_field "$row" '중단 기록')
+  base=${rec##*/}
+  case "${rec%/*}" in */halt/shift|halt/shift) ;; *) return 0 ;; esac
+  case "$base" in "clause-$1#"*) ;; *) return 0 ;; esac
+  gate_row_field "$row" '선택지'
+}
+
+gate_void_end_kind() {
+  # gate_void_end_kind <미충족 텍스트> — the `종료 부류` of the termination
+  # proposal's invalidation arm, or nothing.
+  #
+  # TAKES THE TEXT THE DISPOSITION READ (`gate_done_disposition`), never a
+  # fresh evaluation: the ledger may move between the two, and the kind must
+  # describe the same unmet list that let the arm through.
+  #
+  # The P0 residual selector comes first. When it holds, `gate_end_row`
+  # rewrites the ending to `P0잔존`, and only an ending row with no kind is
+  # rewritten, so no kind is chosen here whatever the settle answers were.
+  # Then, in order:
+  #   1. an impossible clause whose settle answer (`gate_clause_settle_answer`)
+  #      is `불가능으로 정산` → `포기`: a person closed the run's goal, and one
+  #      such answer outweighs every other;
+  #   2. condition 5's run-scope blocked line → no kind;
+  #   3. condition 1's design, audit or base-split line → `단계닫힘`;
+  #   4. at least one impossible clause, every other line condition 10's
+  #      `불가능 정산` line, and every impossible clause settled by
+  #      `불가능으로 정산하고 이어 가기` → `이어감`;
+  #   5. no kind otherwise — a clause settled on other grounds (a residual
+  #      issue, a design step's result, a park consequence) carries no answer
+  #      that says to go on.
+  local unmet="$1" ids cid ans cont=1 rest
+  gate_rekick_p0_residual >/dev/null 2>&1 && return 0
+  ids=$(gate_impossible_clause_ids)
+  for cid in $ids; do
+    [ "$(gate_clause_settle_answer "$cid")" = "불가능으로 정산" ] && { printf '포기'; return 0; }
+  done
+  if grep -q '^5 런 스코프 blocked 가 해소 불가입니다 ' <<<"$unmet"; then
+    return 0
+  fi
+  if grep -q -e '^1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 ' \
+       -e '^1 세그먼트가 하나도 없고 감사 단계가 더는 파견되지 않습니다 ' \
+       -e '^1 베이스 분할이 더는 파견되지 않습니다 ' <<<"$unmet"; then
+    printf '단계닫힘'; return 0
+  fi
+  [ -n "$ids" ] || return 0
+  rest=$(printf '%s\n' "$unmet" | grep -v -e '^10 종료 절 [^ ]* 불가능 정산$' | awk 'NF' || true)
+  [ -z "$rest" ] || return 0
+  for cid in $ids; do
+    ans=$(gate_clause_settle_answer "$cid")
+    [ "$ans" = "불가능으로 정산하고 이어 가기" ] || { cont=0; break; }
+  done
+  [ "$cont" = "1" ] && printf '이어감'
   return 0
 }
 
@@ -69654,8 +70159,9 @@ gate_sup_lease_secure() {
   # another run's admission is queued on the table lock. The hold that follows
   # waits the hold budget, longer than an admission's, because a dispatch that
   # was admitted is spent if this hold fails — and a hold that ran out of budget
-  # reads again before it tries again, inside twice the hold budget in all. This
-  # is the one hold that retries; the act's hold and the stage pid's hold do not.
+  # reads again before it tries again, inside twice the hold budget in all. The
+  # act's hold (`gate_act_sup_hold`) retries on rc 3 too; only the stage pid's
+  # hold is a single try.
   local lin="$1" nonce="$2" t budget deadline rem rc
   t="$(run_pace_root)/leases"
   budget=$(route_lease_hold_wait_s)
@@ -69673,6 +70179,34 @@ gate_sup_lease_secure() {
   done
 }
 
+gate_act_sup_hold() {
+  # gate_act_sup_hold <lineage> <nonce> <supervisor pid> — the dispatch act puts
+  # the supervisor it started on the lease's holders before it returns. 0 once
+  # the supervisor is a holder; otherwise the lease verbs' answer, 3 when the
+  # table lock stayed busy for the whole budget.
+  #
+  # THE ACT'S OWN PID IS A HOLDER ONLY WHILE THE ACT RUNS. If the act returned
+  # with the supervisor not on the holders, the lease would go stale, and the
+  # supervisor's own hold does not revive a stale lease (rc 5). So a hold that
+  # found the table lock busy (rc 3) is tried again, inside the hold budget
+  # (`route_lease_hold_wait_s`) in all; the last try begun inside it waits its
+  # full lock wait. Between tries the holders are read without the lock, and a
+  # supervisor that already holds itself ends the wait at once. No budget
+  # argument goes to the hold, so each try waits the lease verb's default lock
+  # wait and the read comes that often. Every answer but 3 cannot change by
+  # waiting and is returned as it is.
+  local lin="$1" nonce="$2" sup="$3" t deadline rc
+  t="$(run_pace_root)/leases"
+  deadline=$(( $(now_epoch) + $(route_lease_hold_wait_s) ))
+  while :; do
+    rc=0
+    route_lease_hold "$t" "$RUN_ID" "$lin" "$nonce" "$sup" >/dev/null 2>&1 || rc=$?
+    [ "$rc" = "3" ] || return "$rc"
+    route_lease_has_holder "$t" "$RUN_ID" "$lin" "$nonce" "$sup" >/dev/null 2>&1 && return 0
+    [ "$(now_epoch)" -lt "$deadline" ] || return 3
+  done
+}
+
 gate_sup_lease_fail() {
   # gate_sup_lease_fail <alias> <segment> <stage-kind> <attempt> <lineage>
   #                     <nonce> <waiting marker or ""> <rc> — the end of a
@@ -69687,8 +70221,10 @@ gate_sup_lease_fail() {
   # identity files this attempt left are removed so no snapshot list and no
   # settlement takes the attempt for a live, orphaned or waiting stage; the pin
   # stays, as the consumed attempt it names. The act that started this process
-  # writes `.sup` after it returns from its own hold, so this waits for that act
-  # to end before it removes anything.
+  # writes `.sup` before its own hold and may still be holding, so this waits
+  # for that act to end before it removes anything — removed while the act
+  # runs, nothing would write the files again, but the act's view of them would
+  # change under it.
   #
   # ANY OTHER ANSWER IS A FAULT. A malformed call or table (rc 2/4) leaves the
   # act-scope park row with this attempt's lineage, which `wait` reads as 16,
@@ -70116,22 +70652,27 @@ gate_launch_stage() {
     [ "$routed" = "0" ] || gate_launch_route_drop
     return 1
   fi
-  # THE SUPERVISOR JOINS THE LEASE'S HOLDERS, because this act returns at once
-  # and its own pid stops counting the moment it does. Not fatal: the supervisor
-  # holds itself before it launches anything, and a supervisor already gone is
-  # refused as a holder — both are logged and nothing else.
-  if [ "$routed" = "1" ] && [ -n "$GATE_ROUTE_NONCE" ]; then
-    rrc=0
-    route_lease_hold "$(run_pace_root)/leases" "$RUN_ID" "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" "$sup" >/dev/null 2>&1 || rrc=$?
-    [ "$rrc" = "0" ] || log "감독자 임대 보유 rc=$rrc — $seg#$attempt ($GATE_ROUTE_LINEAGE)"
-  fi
   # `.sup` and `.sup.start` are the SUPERVISOR's identity, written by this side
   # because the supervisor cannot know its own pid before it exists. The
   # fingerprint goes through `cc_proc_fingerprint` and nothing else: a hand-
   # spelled `ps -o lstart=` leaves the padding `ps` adds, the compare fails
   # every time, and the orphan predicate quietly reads "no supervisor".
+  # Written BEFORE the hold below: `wait` tells a live supervisor only by
+  # `.pid` and `.sup`, and the hold can take tens of seconds.
   printf '%s\n' "$sup" > "$RUN_DIR/$seg.sup"
   cc_proc_fingerprint "$sup" > "$RUN_DIR/$seg.sup.start"
+  # THE SUPERVISOR JOINS THE LEASE'S HOLDERS BEFORE THIS ACT RETURNS, because
+  # this act's own pid stops counting the moment it does, and a lease with no
+  # live holder is stale. The act returns once the supervisor is a holder or the
+  # hold budget is spent — usually within seconds, tens of seconds when the
+  # table lock is busy. Not fatal: the supervisor holds itself before it
+  # launches anything, and a supervisor already gone is refused as a holder —
+  # both are logged and nothing else.
+  if [ "$routed" = "1" ] && [ -n "$GATE_ROUTE_NONCE" ]; then
+    rrc=0
+    gate_act_sup_hold "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" "$sup" || rrc=$?
+    [ "$rrc" = "0" ] || log "감독자 임대 보유 rc=$rrc — $seg#$attempt ($GATE_ROUTE_LINEAGE)"
+  fi
   # A COURTESY WAIT FOR `<seg>.pid`, NOT A GATE. The supervisor writes the pid
   # record within milliseconds of consuming the token; giving it up to five
   # seconds makes the snapshot taken right after this act deterministic (the
@@ -70568,9 +71109,11 @@ gate_verb_supervise_stage() {
   # whose `/bin/sh` is dash the wrapper died at its second line.
   #
   # ROUTING ON: THIS PROCESS HOLDS THE LEASE BEFORE IT LAUNCHES ANYTHING. The
-  # dispatch act that took the grant has returned, so without this hold a stage
-  # could run on a lease whose holders are all dead. It is a securing step, not
-  # one try: already a holder (the act's hold took) is enough, and a hold that
+  # dispatch act that took the grant may still be trying its own hold for this
+  # process, or may already have returned, and once it has, a stage launched
+  # without this hold could run on a lease whose holders are all dead. It is a
+  # securing step, not one try: already a holder (the act's hold took) is
+  # enough, and a hold that
   # found the table lock busy reads and tries again inside twice the hold
   # budget. A stale lease is not revived (rc 5), and no stage is launched on any
   # answer but 0 — a busy lock or a lost lease ends with a cause row the shift

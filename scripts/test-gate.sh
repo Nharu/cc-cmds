@@ -3135,7 +3135,27 @@ gate() {
 # the stale-router pattern the check exists to refuse, and tests that did so
 # were passing only because the digest could not move.
 HH()  { cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
-HH7() { cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+# open_home <state root> — open run R1 in a state root that does not hold it
+# yet, the way a first call opens a new run; a root that already holds its
+# settings is left alone.
+#
+# The shared ledger carries a `run` row from the main root, so a first call in a
+# second root reads as a run whose directory was taken away: a read opens
+# nothing there, and a write is refused once the shared ledger reads as ended,
+# which depends on the sections in the cut. So the `run` rows step aside for the
+# one opening call and come back with the rows that call wrote after them.
+open_home() {
+  local root="$1" keep="$WORK/open-home.ledger" n orc=0
+  [ ! -d "$root/cc-cmds/run/R1/settings" ] || return 0
+  cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep"
+  { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER"
+  n=$(awk 'END { print NR }' "$FX_LEDGER")
+  ( cd "$WT" && XDG_STATE_HOME="$root" gate_inproc snapshot --manifest "$FX_MANIFEST" ) || orc=$?
+  awk -v n="$n" 'NR > n' "$FX_LEDGER" >> "$keep"
+  cat "$keep" > "$FX_LEDGER"
+  return "$orc"
+}
+HH7() { open_home "$STATE7" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
 # The PROGRESS digest, which is a different value from the snapshot's H and must
 # stay so — B1 watches this one, and seeding B1's state file with H made the
 # boundary compare two unrelated values and reset instead of firing.
@@ -3866,7 +3886,7 @@ pre_base() {
     out=$(cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc "$@" 2>&1); rc=$?
     msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   }
-  HL() { cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+  HL() { open_home "$STATE_LATE" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
   # 14m's state home, for the same reason as `STATE_LATE`: 14l leaves the base
   # home's surface moved, and 14m asserts on a settings tree it can trust. A home
   # of its own rather than `STATE_LATE`, because the sections that use that one
@@ -3878,7 +3898,7 @@ pre_base() {
     out=$(cd "$WT" && XDG_STATE_HOME="$STATE_SEG" gate_inproc "$@" 2>&1); rc=$?
     msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   }
-  HM() { cd "$WT" && XDG_STATE_HOME="$STATE_SEG" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+  HM() { open_home "$STATE_SEG" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_SEG" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
   # seg_wt_row <id> <worktree> [<state>] — a `segment` row for target infra
   # naming that worktree, written through the gate like a router would.
   seg_wt_row() {
@@ -11586,7 +11606,7 @@ fi
 # learn at kickoff and not at 3am. Nothing called it, so nothing ever did.
 # ---------------------------------------------------------------------------
 freshstate="$WORK/state-fresh"
-out=$(cd "$WT" && XDG_STATE_HOME="$freshstate" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>&1 >/dev/null)
+out=$(open_home "$freshstate" 2>&1 >/dev/null)
 case "$out" in
   *"credential"*) ok "런 개시에 자격 상태가 보고된다" ;;
   *) bad "자격 개시 보고" "'"'"'$out'"'"'" ;;
@@ -12692,7 +12712,7 @@ check "14hq: 리포트가 마지막 cycle 행의 것과 다른 carry 는 가드�
 # judgment rather than anything the contract said.
 # ---------------------------------------------------------------------------
 # `STATE7` is set in `pre_base`, in the head.
-H=$(cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H)
+H=$(HH7)
 # Editing a settings file IS moving the surface — that file is one of the four.
 printf '\n' >> "$STATE7/cc-cmds/run/R1/settings/generic.json"
 n_before=$(grep -c '^- `blocked` ' "$FX_LEDGER" 2>/dev/null || true)
@@ -14085,7 +14105,7 @@ graded_as '등급 미상' 'od 도 표에 없다 (의도된 배제)'   -- od -An 
 
 set_exec_wt "$LINKED" >/dev/null 2>&1 || true
 rm -rf "$SETTINGS_DIR"
-( cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" >/dev/null 2>&1 )
+open_home "$XDG_STATE_HOME" >/dev/null 2>&1
 if jq -e --arg d "$LINKED" '.permissions.additionalDirectories | index($d)' \
      "$SETTINGS_DIR/generic.json" >/dev/null 2>&1; then
   ok "실행 워크트리가 스테이지의 읽기 집합에 들어간다"
@@ -14788,7 +14808,7 @@ gateP() {
   out=$(cd "$WT" && XDG_STATE_HOME="$STATE_PRE" gate_inproc "$@" 2>&1); rc=$?
   msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
 }
-HP() { cd "$WT" && XDG_STATE_HOME="$STATE_PRE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
+HP() { open_home "$STATE_PRE" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_PRE" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
 PRE_WT="$WORK/pre-wt"
 ( cd "$WT" && git worktree add -q -b prebr "$PRE_WT" ) >/dev/null 2>&1
 if [ -d "$PRE_WT" ]; then
@@ -15797,12 +15817,12 @@ check "15c: 그 종료 제안을 act 로 내면 받아들여진다" "$rc" "0"
 check "15c: 원장에 무효화 종료 행이 하나 남는다" \
   "$( { grep -F 'kind=propose-done' "$WT/docs/pipeline-run/R15G.md" 2>/dev/null || true; } \
       | { grep -F '기준=무효화 종료' || true; } | grep -c . || true)" "1"
-# done 을 쓰는 갈래는 종료 행도 쓴다. 무효화는 정상 완료가 아니므로 종료 부류 없이
-# 재킥 원인=해당없음 이다.
-check "15c: 무효화 종료가 재킥 원인=해당없음 의 종료 행을 남긴다" \
+# done 을 쓰는 갈래는 종료 행도 쓴다. 무효화는 정상 완료가 아니므로 재킥 원인=해당없음
+# 이고, 설계 단계가 더는 파견되지 않는 줄로 닫힌 런이므로 종료 부류=단계닫힘 이다.
+check "15c: 무효화 종료가 재킥 원인=해당없음 · 종료 부류=단계닫힘 의 종료 행을 남긴다" \
   "$( { grep -F '| 결정=종료 |' "$WT/docs/pipeline-run/R15G.md" 2>/dev/null || true; } \
       | { grep -F '기준=무효화 종료' || true; } | { grep -F '| 재킥 원인=해당없음 |' || true; } \
-      | { grep -vF '종료 부류=' || true; } | grep -c . || true)" "1"
+      | { grep -F '| 종료 부류=단계닫힘 |' || true; } | grep -c . || true)" "1"
 check "15c: done 파일이 런을 무효화로 기록한다" \
   "$( { grep -F '무효화' "$STATE_LATE/cc-cmds/run/R15G/done" 2>/dev/null || true; } | grep -c . || true)" "1"
 rm -f "$WT/docs/fixture-design-15g.md"
@@ -18359,7 +18379,7 @@ rm -f "$WORK/plan15v-shape.md"
 
 # ---------------------------------------------------------------------------
 # 15vp. The run-scope visual publish step: its readers, its halts and its grades
-# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting | anchors: 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
+# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer | anchors: 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: approval-rescan 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 approval-rescan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
 #
 # The publish step is the fifth row of the run-scope table. It runs after the
 # visual step, publishes the screens at the one lane the host file pins, and
@@ -18590,9 +18610,35 @@ check "15vp: 발행 단계 밖의 append 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" append "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp")" "등급 미상"
 check "15vp: 줄이 둘인 append 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append "$2" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp")" "등급 미상"
+# The three forms a candidate line is handed over in — whole, without its `- `,
+# and without its `- ` and backticks — name one id, and `--from <run document>`
+# is graded like the plain form for each of them.
+for form15vp in "$ban15vp" "${ban15vp#- }" 'hero-gradient | 그라데이션 히어로 — 3회 home'; do
+  check "15vp: 후보 줄의 세 꼴은 같은 id 다 — ${form15vp%% | *}" \
+    "$(vp15 "$VP15/m.md" - 'gate_ban_line_id "$1"' "$form15vp")" "hero-gradient"
+  check "15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다 — ${form15vp%% | *}" \
+    "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append "$2"; printf "/"; surface_of_argv0 "$1" append --from "$3" "$2"' \
+       "$CC_ORCH/visual-config.sh" "$form15vp" "$vp15_doc")" "트리밖쓰기/트리밖쓰기"
+done
+check "15vp: 줄 전체가 id 와 꼬리뿐이어도 꼬리는 id 가 아니다" \
+  "$(vp15 "$VP15/m.md" - 'gate_ban_line_id "$1"' '- `hero-gradient` — 3회 home')" "hero-gradient"
+check "15vp: 다른 문서를 든 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp" docs/other-design.md)" "등급 미상"
+check "15vp: 줄이 없거나 둘인 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'for a in 0 1 2 3; do
+       case $a in 0) surface_of_argv0 "$1" append ;; 1) surface_of_argv0 "$1" append --from ;;
+         2) surface_of_argv0 "$1" append --from "$3" ;; 3) surface_of_argv0 "$1" append --from "$3" "$2" "$2" ;; esac
+       printf /
+     done' "$CC_ORCH/visual-config.sh" "$ban15vp" "$vp15_doc")" "등급 미상/등급 미상/등급 미상/등급 미상/"
+check "15vp: 발행 단계 밖의 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp" "$vp15_doc")" "등급 미상"
+check "15vp: 다른 후보의 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" '- `other-id` | 다른 후보 — 3회 home' "$vp15_doc")" "등급 미상"
 printf -- '- `자율 승인` | 행위=visual-config.sh append | 소비 중단 답=S2P#5.md\n' >> "$VP15/led.md"
 check "15vp: 소비된 답의 append 는 등급 미상이다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp")" "등급 미상"
+check "15vp: 소비된 답의 append --from 은 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" append --from "$3" "$2"' "$CC_ORCH/visual-config.sh" "$ban15vp" "$vp15_doc")" "등급 미상"
 vp15_halt 6 '금지-후보' 'hero-gradient'
 vp15_answer 6 좌석 승인
 check "15vp: 좌석이 승인한 후보의 append 는 등급 미상이다" \
@@ -18687,6 +18733,8 @@ check "15vp: assign 은 같은 등급으로도 기기전역 선언으로 열리�
   "$(vp15_reach 'S2P#3' 트리밖쓰기 0 "$CC_ORCH/visual-config.sh" assign "$vp15_doc" a@example.com)" "트리밖쓰기|기기전역/argv0-path"
 check "15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다" \
   "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" append "$ban15vp")" "트리밖쓰기|열림"
+check "15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다" \
+  "$(vp15_reach 'S2P#3' - 0 "$CC_ORCH/visual-config.sh" append --from "$vp15_doc" "$ban15vp")" "트리밖쓰기|열림"
 check "15vp: 발행 단계 밖의 account 는 기기전역 선언으로 열리지 않는다" \
   "$(vp15_reach 'S2#1' - 0 "$CC_ORCH/visual-config.sh" account "$vp15_doc")" "등급 미상|기기전역/argv0-path"
 check "15vp: 다른 후보의 append 는 기기전역 선언으로 열리지 않는다" \
@@ -18730,6 +18778,8 @@ check "15vp: runtime-users 는 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" runtime-users "$2"' "$CC_ORCH/visual-check.sh" "$WT/docs/fixture-design-15vp.md")" "읽기"
 check "15vp: runtime-repin 은 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" runtime-repin "$2" --scan "$2" --record "$2"' "$CC_ORCH/visual-check.sh" "$WT/docs/fixture-design-15vp.md")" "읽기"
+check "15vp: approval-rescan 은 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-rescan "$2" --bans "$2" --record "$2"' "$CC_ORCH/visual-check.sh" "$WT/docs/fixture-design-15vp.md")" "읽기"
 check "15vp: 픽스처의 확인 줄이 이 문서의 대기로 읽힌다 (아래가 공허하지 않다)" \
   "$(vp15 "$VP15/m.md" - 'visual_confirm_state "$DOC"')" "확인 대기 — 문서 docs/fixture-design-15vp.md"
 check "15vp: 디자인 시스템 종단 문구와 대기 확인 줄은 생성 단계의 산출이다" \
@@ -18965,6 +19015,11 @@ gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커�
   --surface 읽기 -- "$CC_ORCH/visual-check.sh" scan "$WT/docs/visual/screens" \
   --bans "$HOME/.config/cc-cmds/visual-bans" --lifts "$WT/docs/visual-system/system.md"
 check "15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다" "$rc" "0"
+gate plan --manifest "$FX_MANIFEST" --target infra --segment SW --cutpoint 커밋 \
+  --surface 읽기 -- "$CC_ORCH/visual-check.sh" approval-rescan "$WT/docs/visual/screens" \
+  --bans "$HOME/.config/cc-cmds/visual-bans" --record "$WT/docs/fixture-record-15vp.md" \
+  --lifts "$WT/docs/visual-system/system.md"
+check "15vp: 호스트 금지 목록을 그 경로로 읽는 approval-rescan 은 읽기 선언으로 통과한다" "$rc" "0"
 
 # An `append` no person approved is refused on the acting path in the default
 # auto-resolving mode, declared as the approved one would be. With the switch
@@ -23226,7 +23281,7 @@ done
 # and names the base state's run directory; reassigning it here would hand every
 # later reader of that name this section's directory instead.
 RD_21="$STATE_LATE/cc-cmds/run/R1"
-PL() { cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" --render 2>/dev/null \
+PL() { open_home "$STATE_LATE" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$FX_MANIFEST" --render 2>/dev/null \
        | sed -n 's/^진전 해시 : //p' | sed 's/[[:space:]]*$//'; }
 printf '%s\n' "$(PL)" > "$RD_21/progress-digest"
 printf '%s\n' "1" > "$RD_21/progress-repeat"
@@ -42969,11 +43024,12 @@ esac
 check "34q: 절 키 원뿔은 차단 접기의 런 막힘이 아니다" \
   "$( . "$LIVENESS"; cc_unresolved_blocked "$CAP_LEDGER" | { grep -F '종료 절 근거' || true; } )" ""
 clq_rec_body=$(cat "$CLQ_REC" 2>/dev/null)
-check "34q: 기록은 근거 제출·불가능으로 정산 두 선택지와 (없음) 추천을 싣는다" \
+check "34q: 기록은 근거 제출·불가능으로 정산·불가능으로 정산하고 이어 가기 세 선택지와 (없음) 추천을 싣는다" \
   "$(case "$clq_rec_body" in (*'- `근거 제출` — '*) printf a ;; esac
      case "$clq_rec_body" in (*'- `불가능으로 정산` — '*) printf b ;; esac
+     case "$clq_rec_body" in (*'- `불가능으로 정산하고 이어 가기` — '*) printf d ;; esac
      case "$clq_rec_body" in (*'- `재시도`'*|*'- `세그먼트 park`'*) printf X ;; esac
-     case "$clq_rec_body" in (*'**추천**: (없음)'*) printf c ;; esac)" "abc"
+     case "$clq_rec_body" in (*'**추천**: (없음)'*) printf c ;; esac)" "abdc"
 clq_clause() {  # clq_clause <id> <field> — one field of that clause's `clauses[]` element
   cap_snap "$CLQ_SEAT" '' | jq -r --arg i "$1" --arg f "$2" '[.clauses[] | select(.id == $i) | .[$f]] | first // "부재"'
 }
@@ -44289,6 +44345,13 @@ cx_clause K3 충족 "중단 답 줄 $qc_a3"
 check "34qc: 불가능으로 정산 답을 인용한 충족은 거절된다" "$rc" "3"
 cx_clause K3 불가능 "중단 답 줄 $qc_a3"
 check "34qc: 이 절의 답 줄을 인용한 불가능이 선다" "$rc|$(cx_cl K3 '.["상태"]')" "0|불가능"
+[ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
+# The second settle label stands where the first does.
+QC_R5="$CAP_DIR/halt/shift/clause-K5#1.md"
+cx_seat_ans "$QC_R5" 사람 '불가능으로 정산하고 이어 가기' clause-K5
+qc_a5=$(qc_ansline)
+cx_clause K5 불가능 "중단 답 줄 $qc_a5"
+check "34qc: 이어 가기 답 줄을 인용한 불가능도 선다" "$rc|$(cx_cl K5 '.["상태"]')" "0|불가능"
 [ "$rc" = "0" ] || printf '  34qc: %s\n' "$msg"
 
 # Every merge of the target counts, whichever run it came from.
@@ -54709,6 +54772,235 @@ p57d_out=$( cd "$WT" || exit 1
 check "57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다" \
   "$rc:$(tr '\n' ' ' < "$P57D_LOG" 2>/dev/null)" "0:--manifest $P57_MAN "
 [ "$rc" = 0 ] || printf '%s\n' "$p57d_out" > "$WORK/last-output.txt"
+
+# ---------------------------------------------------------------------------
+# 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
+# --- section: 57r | group: base | covers: gate_main, pin, snapshot | anchors: 57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다, 57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다, 57r: 끝난 런의 exec 는 3 으로 거부된다, 57r: 끝난 런의 act 는 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다, 57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다, 57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다, 57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다, 57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다, 57r: 디스패치의 쓰기 동사 전수가 이 목록이다 ---
+#
+# 회수기가 런 디렉터리를 치운 뒤의 호출을 잰다. 「치워진 런」은 원장에 `run` 행이 있는데
+# 런 디렉터리에 `settings` 도 `plugin-pin` 도 없는 상태다. 읽기는 아무것도 열지 않고
+# 읽고, 쓰기는 끝난 런이면 거부되며 안 끝난 런이면 런을 다시 연다.
+#
+# 이 절은 픽스처를 자기가 만든다. 고정은 프리앰블의 씨앗으로 꺼져 있으므로 아래 헬퍼
+# `p57r_gate` 가 벗기고, 고정 전 fetch 를 막는 씨앗은 그대로 둔다.
+# ---------------------------------------------------------------------------
+P57R_ROOT=$(mktemp -d "$WORK/reaped57r.XXXXXX")
+
+p57r_fixture() {
+  # p57r_fixture <run-id> — 매니페스트·인가·원장·상태 루트 하나씩.
+  local rid="$1"
+  P57R_MAN="$P57R_ROOT/$rid.plan.md"
+  P57R_LEDGER="$WT/docs/pipeline-run/$rid.md"
+  P57R_STATE="$P57R_ROOT/state-$rid"
+  P57R_RD="$P57R_STATE/cc-cmds/run/$rid"
+  fx_rid_copy R1 "$rid" "$MBAK" "$P57R_MAN"
+  fx_rid_copy R1 "$rid" "$GBAK" "$WT/docs/pipeline-grant/$rid.md"
+  {
+    printf '# 파이프라인 런 보고서 — %s\n\n' "$rid"
+    printf '런 id %s · 치워진 런 픽스처\n' "$rid"
+  } > "$P57R_LEDGER"
+  mkdir -p "$P57R_STATE"
+}
+p57r_gate() {  # p57r_gate <게이트 인자…> — 고정을 켠 호출. `rc`·`msg`·마지막 출력을 남긴다
+  local out
+  out=$( cd "$WT" || exit 1
+         unset CC_GATE_PIN_DISABLE
+         XDG_STATE_HOME="$P57R_STATE" gate_inproc "$@" 2>&1 ); rc=$?
+  msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  printf '%s' "$out" > "$WORK/last-output.txt"
+}
+p57r_h() {  # p57r_h — 고정을 켠 snapshot 의 H
+  ( cd "$WT" || exit 1
+    unset CC_GATE_PIN_DISABLE
+    XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" 2>/dev/null ) | jq -r .H
+}
+p57r_exec() {  # p57r_exec <H> — 읽기 하나를 감싼 exec
+  p57r_gate exec --manifest "$P57R_MAN" --target infra --cutpoint 커밋 --surface 읽기 \
+    --snapshot-digest "$1" --rationale x -- ls
+}
+p57r_sha() { shasum -a 256 "$P57R_LEDGER" | cut -d' ' -f1; }
+p57r_runrows() { { grep -c '^- `run` ' "$P57R_LEDGER" || true; }; }
+p57r_made() {  # 런 디렉터리에 선 것 — 고정 파일·사본·설정 가운데 있는 이름
+  local n out=""
+  for n in plugin-pin plugin settings; do
+    [ ! -e "$P57R_RD/$n" ] || out="$out$n "
+  done
+  printf '%s' "${out:-없음}"
+}
+p57r_base_rows() { { grep -c '^- `인벤토리 기준선` ' "$P57R_LEDGER" || true; }; }
+p57r_unlocked() {  # 계측 회차 잠금과 정지 보고 잠금이 모두 없다
+  [ ! -d "$P57R_STATE/cc-cmds/.metrics.lock" ] && [ ! -d "$P57R_STATE/cc-cmds/.halt.lock" ]
+}
+p57r_reap() {
+  # 런 디렉터리를 치우고 그때의 원장을 기준으로 남긴다. 앞선 호출이 띄운 분리 회차도
+  # 런 디렉터리에 들어오므로, 끝나기 전에 치우면 그 회차의 흔적이 재려는 읽기의 것과 섞인다.
+  wait_until p57r_unlocked \
+    || bad "57r: (선행) 앞선 호출의 분리 회차가 끝난다" "잠금이 공용 상한 안에 풀리지 않았다"
+  rm -rf "$P57R_RD"
+  cp "$P57R_LEDGER" "$P57R_ROOT/ledger-before"
+  p57r_s0=$(p57r_sha)
+}
+p57r_same() {  # 기준 뒤로 원장이 그대로인가 — 다르면 더해진 행의 머리를 함께 낸다
+  if [ "$(p57r_sha)" = "$p57r_s0" ]; then printf 같음; return 0; fi
+  printf '다름: %s' "$({ diff "$P57R_ROOT/ledger-before" "$P57R_LEDGER" || true; } | cut -c1-160 | tr '\n' ' ')"
+}
+p57r_end_row() {
+  printf -- '- `자율 승인` | 교대=0 | kind=boundary | 결정=종료 | 대상=- | 세그먼트=- | 절단점=경계 | 유도 절단점=- | 축2=읽기 | 등급=1 | 기준=픽스처 종료 기준 | 되돌리는 법=새 런으로 다시 킥오프 | 재킥 원인=해당없음 | 종료 부류=완료 | 근거=픽스처 종료 근거 | prev=x\n' \
+    >> "$P57R_LEDGER"
+}
+
+# A — 끝난 런. 먼저 열어 두 부재의 반대쪽을 확인하고, 종료 행을 둔 뒤 디렉터리를 치운다.
+p57r_fixture R57RA
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: run 행이 없는 새 런은 첫 snapshot 이 연다" \
+  "$rc/$(p57r_made)/$(p57r_runrows)" "0/plugin-pin plugin settings /1"
+p57r_end_row
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: 디렉터리가 온전한 끝난 런의 snapshot 은 전처럼 통과한다" "$rc/$(p57r_runrows)" "0/1"
+p57r_reap
+p57r_out=$( cd "$WT" || exit 1
+            unset CC_GATE_PIN_DISABLE
+            XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" 2>/dev/null ); rc=$?
+check "57r: 끝난 런의 snapshot 이 통과한다" "$rc" "0"
+check "57r: 그 출력은 H 를 담은 JSON 이다" \
+  "$( printf '%s' "$p57r_out" | jq -r 'if (.H | type) == "string" and (.H | length) > 0 then "예" else "아니오" end' 2>/dev/null )" "예"
+check "57r: 끝난 런의 snapshot 은 원장을 한 바이트도 바꾸지 않는다" "$(p57r_same)" "같음"
+check "57r: 끝난 런의 snapshot 은 고정도 설정도 만들지 않는다" "$(p57r_made)" "없음"
+p57r_read() {  # p57r_read <이름> <게이트 인자…> — 다른 읽기 동사도 같은가
+  local n="$1"; shift
+  p57r_gate "$@"
+  check "57r: 끝난 런의 $n 도 통과하고 아무것도 열지 않는다" \
+    "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+}
+p57r_read 'snapshot --render' snapshot --manifest "$P57R_MAN" --render
+p57r_read 'snapshot --fields H' snapshot --manifest "$P57R_MAN" --fields H
+p57r_read pair-residue pair-residue --manifest "$P57R_MAN"
+p57r_read digest-path digest-path --manifest "$P57R_MAN"
+p57r_read plan plan --manifest "$P57R_MAN" --kind x --target infra --segment S57R \
+  --cutpoint 커밋 --surface 읽기 -- ls
+# 고정을 끈 호출 — 판정이 고정 블록 안에만 있으면 이쪽에서 설정과 `run` 행이 생긴다.
+( cd "$WT" && XDG_STATE_HOME="$P57R_STATE" gate_inproc snapshot --manifest "$P57R_MAN" ) >/dev/null 2>&1; rc=$?
+check "57r: 고정을 끈 호출도 끝난 런의 설정을 만들지 않는다" "$rc/$(p57r_made)" "0/없음"
+check "57r: 고정을 끈 호출도 끝난 런의 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
+
+# 쓰기 동사는 거부된다. 거부는 다이제스트 대조보다 앞이므로 H 는 실제 값을 준다 — 낡은
+# 값이면 다른 이유로 막힌 것과 섞인다.
+p57r_hv=$(p57r_h)
+p57r_exec "$p57r_hv"
+check "57r: 끝난 런의 exec 는 3 으로 거부된다" "$rc" "3"
+case "$msg" in
+  *R57RA*'픽스처 종료 기준'*'픽스처 종료 근거'*) ok "57r: 그 거부가 런 id 와 종료 행의 기준·근거를 든다" ;;
+  *) bad "57r: 그 거부가 런 id 와 종료 행의 기준·근거를 든다" "$msg" ;;
+esac
+p57r_gate act --manifest "$P57R_MAN" --kind segment --target infra --segment S57R --cutpoint 커밋 \
+  --surface 읽기 --snapshot-digest "$p57r_hv" --rationale x -- 상태=계획됨 워크트리="$WT" 선행=없음
+check "57r: 끝난 런의 act 는 3 으로 거부된다" "$rc" "3"
+check "57r: 거부된 쓰기는 원장을 바꾸지 않고 아무것도 열지 않는다" \
+  "$(p57r_same)/$(p57r_made)" "같음/없음"
+# 닫는 동사 둘은 쓰기 동사지만 이미 닫힌 런에서는 할 일이 없다. 부르는 쪽이 3 을 「살아
+# 있는 것이 있다」로 읽으므로 0 이어야 한다.
+p57r_closed() {  # p57r_closed <이름> <게이트 인자…> — 0 으로 지나가고 아무것도 남기지 않는가
+  local n="$1"; shift
+  p57r_gate "$@"
+  check "57r: 끝난 런의 $n 은 0 으로 지나가고 아무것도 쓰지 않는다" \
+    "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+}
+p57r_closed '이어받음 end-abandoned' end-abandoned --manifest "$P57R_MAN" --cause 이어받음 --successor R57RNEXT
+p57r_closed '포기 end-abandoned' end-abandoned --manifest "$P57R_MAN" --cause 포기
+p57r_closed end-overdue end-overdue --manifest "$P57R_MAN"
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기 --successor R57RNEXT
+check "57r: 끝난 런에서도 end-abandoned 의 잘못 짝지은 인자는 어휘 오류다" \
+  "$rc/$(p57r_same)" "$GATE_EXIT_VOCAB/같음"
+( export CC_PIPELINE_SHIFT_ID='R57RA#1'
+  p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기; exit "$rc" ); rc=$?
+check "57r: 끝난 런에서도 교대가 부른 end-abandoned 는 부른 쪽을 이유로 3 으로 거부된다" \
+  "$rc/$(p57r_same)/$(grep -cF 'end-abandoned is called by the seat' "$WORK/last-output.txt" || true)" "3/같음/1"
+
+# B — 종료 행이 없는 옛 원장. 모든 세그먼트가 종단이라는 상태 판정이 끝의 증거다.
+p57r_fixture R57RB
+p57r_gate snapshot --manifest "$P57R_MAN"
+printf -- '- `segment` | 교대=0 | id=S57RB | 상태=머지됨 | 워크트리=- | 선행=없음 | prev=x\n' >> "$P57R_LEDGER"
+p57r_reap
+check "57r: (선행) 그 원장의 상태 판정은 종단이다" "$(cc_run_state "$P57R_RD" "$P57R_LEDGER")" "종단"
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: 종료 행이 없는 옛 원장의 snapshot 도 아무것도 열지 않는다" \
+  "$rc/$(p57r_made)/$(p57r_same)" "0/없음/같음"
+p57r_exec "$(p57r_h)"
+check "57r: 종료 행이 없는 옛 원장의 exec 도 3 으로 거부된다" "$rc" "3"
+check "57r: 그 거부도 원장을 바꾸지 않는다" "$(p57r_same)" "같음"
+# 종료 행이 없으므로 0 은 「닫혔다」는 거짓 보고가 된다.
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기
+check "57r: 종료 행이 없는 옛 원장의 end-abandoned 는 0 이 아니라 3 이다" "$rc/$(p57r_same)" "3/같음"
+
+# B2 — 교대가 돌던 안 끝난 런. 기록된 세그먼트가 모두 종단이라 상태 판정은 종단이지만
+# 종료 행이 없다. 첫 쓰기가 런을 다시 열고, 닫는 동사도 종료 행을 남길 수 있어야 한다.
+p57r_shift_run() {  # p57r_shift_run <run-id> — 그런 런을 만들고 디렉터리를 치운다
+  p57r_fixture "$1"
+  p57r_gate snapshot --manifest "$P57R_MAN"
+  printf -- '- `교대 기동` | 교대=1 | 기록 시각=2026-01-01T00:00:00Z | 세션 id=s57r | 레인=1 | prev=x\n' >> "$P57R_LEDGER"
+  printf -- '- `segment` | 교대=1 | id=S57RE | 상태=머지됨 | 워크트리=- | 선행=없음 | prev=x\n' >> "$P57R_LEDGER"
+  p57r_reap
+  check "57r: (선행) $1 원장의 상태 판정은 종단이고 종료 행이 없다" \
+    "$(cc_run_state "$P57R_RD" "$P57R_LEDGER")/$(grep -cF '| 결정=종료 |' "$P57R_LEDGER" || true)" "종단/0"
+}
+p57r_shift_run R57RE
+p57r_exec "$(p57r_h)"
+check "57r: 교대가 돌던 안 끝난 런은 모든 세그먼트가 종단이어도 첫 쓰기가 다시 연다" \
+  "$rc/$(p57r_made)/$(p57r_runrows)" "0/plugin-pin plugin settings /2"
+p57r_shift_run R57RF
+p57r_gate end-abandoned --manifest "$P57R_MAN" --cause 포기
+check "57r: 그런 런의 end-abandoned 는 종료 행을 하나 쓴다" \
+  "$rc/$(grep -cF '| 결정=종료 |' "$P57R_LEDGER" || true)" "0/1"
+
+# C — 안 끝난 런. 읽기는 열지 않고, 그 읽기가 준 H 로 부른 첫 쓰기가 다시 연다.
+p57r_fixture R57RC
+p57r_gate snapshot --manifest "$P57R_MAN"
+p57r_reap
+p57r_b0=$(p57r_base_rows)
+p57r_hv=$(p57r_h)
+check "57r: 안 끝난 런의 snapshot 도 아무것도 열지 않는다" \
+  "$(p57r_made)/$(p57r_same)" "없음/같음"
+check "57r: 그 읽기가 잡은 인벤토리 기준선은 미기록 표지로 남는다" \
+  "$([ -e "$P57R_RD/inventory.unrecorded" ] && printf 있음 || printf 없음)" "있음"
+p57r_exec "$p57r_hv"
+check "57r: 첫 쓰기가 그 기준선 행을 하나 쓰고 표지를 거둔다" \
+  "$(( $(p57r_base_rows) - p57r_b0 ))/$([ -e "$P57R_RD/inventory.unrecorded" ] && printf 있음 || printf 없음)" "1/없음"
+check "57r: 안 끝난 런의 첫 쓰기는 그 읽기의 H 로 통과한다" "$rc" "0"
+check "57r: 안 끝난 런의 첫 쓰기가 고정과 설정을 다시 만든다" "$(p57r_made)" "plugin-pin plugin settings "
+check "57r: 안 끝난 런은 첫 쓰기가 run 행을 정확히 하나 더한다" "$(p57r_runrows)" "2"
+p57r_gate snapshot --manifest "$P57R_MAN"
+check "57r: 다시 열린 런의 그다음 호출은 run 행을 더하지 않는다" "$rc/$(p57r_runrows)" "0/2"
+
+# D — 동사 분류. 디스패치 갈래를 본문에서 뽑아 전수를 두 목록과 대조한다. 새 동사가
+# 생기면 어느 쪽인지 정하기 전에는 이 단언이 붉다.
+p57r_arms=$(LC_ALL=C awk '
+  $0 == "    digest-path)" { on = 1 }
+  !on { next }
+  /^}/ { exit }
+  /^    [a-z][a-z|-]*\)$/ { v = $1; sub(/\)$/, "", v); getline nx; k = "-"
+    if (nx ~ /^ *# Reading/) k = "R"
+    if (nx ~ /^ *# Writing/) k = "W"
+    n = split(v, a, "|"); for (i = 1; i <= n; i++) print a[i] "\t" k }
+' "$GATE")
+p57r_rd=""; p57r_wr=""; p57r_off=""
+while IFS=$'\t' read -r p57r_v p57r_k; do
+  [ -n "$p57r_v" ] || continue
+  if gate_verb_is_read "$p57r_v"; then
+    p57r_rd="$p57r_rd$p57r_v "
+    [ "$p57r_k" != W ] || p57r_off="$p57r_off$p57r_v "
+  else
+    p57r_wr="$p57r_wr$p57r_v "
+    [ "$p57r_k" != R ] || p57r_off="$p57r_off$p57r_v "
+  fi
+done <<P57REOF
+$p57r_arms
+P57REOF
+check "57r: 디스패치의 읽기 동사 전수가 이 목록이다" "$p57r_rd" \
+  "digest-path snapshot grade plan prompt review-line surface-screen residual-check reconverge-spent unclosed-decisions pr-links seat-apply-preview adopt-preview surface-approval-preview surface-provenance binding-digest pair-residue report-check answers "
+check "57r: 디스패치의 쓰기 동사 전수가 이 목록이다" "$p57r_wr" \
+  "act exec admit wait supervise-stage supervise-apply clause-run close carry-body residual-body decision-collect defect-fix meta-merge end-overdue end-abandoned drain-release "
+check "57r: 갈래의 주석이 말하는 읽기·쓰기와 분류가 어긋나는 동사가 없다" "${p57r_off:-없음}" "없음"
+
 # ---------------------------------------------------------------------------
 # 57p. 고정 전 fetch 와 빨리감기 — 원천이 원격보다 뒤처지면 앞당기거나 원격 끝을 고정한다
 # --- section: 57p | group: base | covers: pin | anchors: 57p: 뒤처진 깨끗한 클론은 ff 뒤 원격 끝 하위 트리를 고정한다, 57p: 덮어쓸 변경이 있는 클론은 그대로 두고 원격 끝을 고정한다, 57p: 상류가 추적을 시작한 경로의 무시 파일은 덮어쓰이지 않는다, 57p: 매달리는 원격은 20초 상한 안에 fetch 실패로 끝난다, 57p: 봉합이 서면 fetch 없이 클론 자신의 HEAD 를 고정한다 ---
@@ -60242,7 +60534,7 @@ check "67b: 두 부류만 적은 줄을 사본에서 잡는다" \
 
 # ---------------------------------------------------------------------------
 # 67c. 잔여 사다리 동결과 골격 재검토 경로의 문면 고정
-# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
+# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다, 67c: 단독 설계 스킬이 느린 게이트의 응답당 게이트 호출 상한을 한 번 싣는다 ---
 #
 # The gate enforces the re-convergence entry; the routing shift, the design
 # skills, the seat and the morning report only describe it, and nothing runs
@@ -60377,6 +60669,9 @@ check "67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝
 check "67c: 재수렴 스킬이 구현 전 문장을 싣는다" \
   "$(fc67c_lits "$fc67c_sk/design-reconverge/SKILL.md" \
       'gets `**검증 시점**: 구현 전` and never `구현 후`: the person asked for the skeleton to be looked at again')" "1"
+
+check "67c: 단독 설계 스킬이 느린 게이트의 응답당 게이트 호출 상한을 한 번 싣는다" \
+  "$( { grep -cF -- '**Gate calls under a slow gate.**' "$fc67c_sk/design-solo-unattended/SKILL.md" || true; } | tr -d ' ')" "1"
 
 check "67c: 아침 보고서가 동결 잔여 목록을 싣는다" \
   "$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" \
@@ -64567,7 +64862,7 @@ pb_is "83b: 떨어진 = 단어 앞에서 끊기는 제안은 없다" 'Sx=dropped
 
 # ---------------------------------------------------------------------------
 # 83c. 수리 문구 — park 한 칸마다 문구대로 고치면 같은 행위가 통과한다
-# --- section: 83c | group: reach | covers: plan, reach, exec, gate_reach_disposition | anchors: 수리 문구 칸마다 문구대로 고치면 같은 행위가 통과한다, 발행 단계의 게이트 옆 헬퍼 account 는 기기전역 선언으로 park 하지 않는다 ---
+# --- section: 83c | group: reach | covers: plan, reach, exec, gate_reach_disposition, gate_ban_append_line, gate_ban_append_answer | anchors: 수리 문구 칸마다 문구대로 고치면 같은 행위가 통과한다, 발행 단계의 게이트 옆 헬퍼 account 는 기기전역 선언으로 park 하지 않는다, 게이트가 거절한 append --from 은 종료 3 이어도 목록·사이드카·답을 건드리지 않는다, 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다, append --from 의 자율 승인 행이 쓴 답을 싣는다, 답을 쓴 append --from 은 다시 열리지 않는다 ---
 #
 # park 은 행위를 하지 않고 고치는 법을 말해야 한다. 그 말이 틀리면 스테이지는 찍힌
 # 행을 붙여 넣고 다시 킥오프해 같은 칸에서 다시 멈춘다. 그래서 이 절은 칸·원인마다
@@ -64990,8 +65285,51 @@ t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" record "$t3v_doc"
 if [ "$rc" = 0 ] && [ -z "$(rx_cell)" ] && grep -qxF '**계정**: vp83v@example.com' "$t3v_rec" 2>/dev/null; then
   ok "83c: 8v — 발행 단계의 record 는 기기전역 선언으로 열려 계정 기록을 쓴다"
 else bad "83c: 8v — 발행 단계의 record 는 기기전역 선언으로 열려 계정 기록을 쓴다" "rc=$rc 칸=$(rx_cell): $msg"; fi
+# `append --from <문서> <줄>` 은 사람의 `승인` 답 하나로 한 번 열린다. 헬퍼가 줄을 금지
+# 목록에 덧붙이고 그 문서의 사이드카에서 지우며, 행이 쓴 답을 싣기 때문에 같은 호출을
+# 다시 내면 열리지 않는다. 열렸다면 헬퍼는 이미 있는 같은 줄로 보고 0 을 냈을 것이다.
+t3v_halt="$XDG_STATE_HOME/cc-cmds/run/R83V/halt"
+t3v_led="$WT/docs/pipeline-run/R83V.md"
+t3v_bans="$WORK/vp83v-cfg/cc-cmds/visual-bans"
+t3v_side="$t3v_repo/docs/visual/docs-d.md"
+t3v_cand='- `hero-gradient` | 판단 | 그라데이션 히어로 | - — 3회 home'
+mkdir -p "$t3v_halt" "${t3v_side%/*}"
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 금지-후보\n**금지 후보**: hero-gradient\n**질문 문면**: 픽스처\n' > "$t3v_halt/S2P#1.md"
+printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | prev=x\n' "$t3v_halt/S2P#1.md" >> "$t3v_led"
+printf 'mine | 판단 | 있던 줄 | -\n' > "$t3v_bans"
+printf '%s\n' '# 시각 사이드카' '<!-- cc-visual v1; writer=visual; owner-doc=docs/d.md; reader=implement -->' \
+  '**상태**: 발행됨' '' '### 금지 후보' "$t3v_cand" > "$t3v_side"
+# A candidate whose description holds a word starting with `~` is refused by the
+# gate with the same exit 3 the helper uses after a failed sidecar drop. The
+# helper does not run: no line reaches the list, the sidecar is untouched, the
+# output has no `덧붙였다 — ` line, and the answer stays unspent — the call after
+# this one still opens.
+t3v_tcand='- `hero-gradient` | 판단 | 그라데이션 ~4px 히어로 | - — 3회 home'
+t3v_bans0=$(cat "$t3v_bans"); t3v_side0=$(cat "$t3v_side")
+t3v_c0=$( { grep -c '소비 중단 답=' "$t3v_led" 2>/dev/null || true; } )
+t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_tcand"
+t3v_c1=$( { grep -c '소비 중단 답=' "$t3v_led" 2>/dev/null || true; } )
+if [ "$rc" = 3 ] && [ "$(cat "$t3v_bans")" = "$t3v_bans0" ] && [ "$(cat "$t3v_side")" = "$t3v_side0" ] \
+   && [ "${t3v_c1:-0}" = "${t3v_c0:-0}" ] \
+   && ! grep -qxE '(덧붙였다|같은 줄이 이미 있다) — hero-gradient' "$WORK/last-output.txt"; then
+  ok "83c: 8v — 게이트가 거절한 append --from 은 종료 3 이어도 목록·사이드카·답을 건드리지 않는다"
+else bad "83c: 8v — 게이트가 거절한 append --from 은 종료 3 이어도 목록·사이드카·답을 건드리지 않는다" "rc=$rc 답 ${t3v_c0}→${t3v_c1}: $msg"; fi
+t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_cand"
+if [ "$rc" = 0 ] && grep -qxF 'hero-gradient | 판단 | 그라데이션 히어로 | -' "$t3v_bans" \
+   && ! grep -qF -e 'hero-gradient' -e '### 금지 후보' "$t3v_side"; then
+  ok "83c: 8v — 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다"
+else bad "83c: 8v — 승인된 후보의 append --from 은 줄을 덧붙이고 사이드카에서 지운다" "rc=$rc 칸=$(rx_cell): $msg"; fi
+t3v_row=$( { grep -F '`자율 승인`' "$t3v_led" 2>/dev/null || true; } | tail -1)
+case "$t3v_row" in *'| 소비 중단 답=S2P#1.md'*) ok "83c: 8v — append --from 의 자율 승인 행이 쓴 답을 싣는다" ;;
+  *) bad "83c: 8v — append --from 의 자율 승인 행이 쓴 답을 싣는다" "$t3v_row" ;; esac
+t3v_n0=$(t3v_n)
+t3v_exec 'S2P#1' "$CC_ORCH/visual-config.sh" append --from "$t3v_doc" "$t3v_cand"
+t3v_n1=$(t3v_n)
+if [ "$rc" != 0 ] && [ "${t3v_n1:-0}" = "${t3v_n0:-0}" ]; then
+  ok "83c: 8v — 답을 쓴 append --from 은 다시 열리지 않는다"
+else bad "83c: 8v — 답을 쓴 append --from 은 다시 열리지 않는다" "rc=$rc 행 ${t3v_n0}→${t3v_n1}: $msg"; fi
 rm -rf "$t3v_repo"
-unset t3v_key t3v_rec t3v_repo t3v_doc t3v_g
+unset t3v_key t3v_rec t3v_repo t3v_doc t3v_g t3v_halt t3v_led t3v_bans t3v_side t3v_cand t3v_tcand t3v_bans0 t3v_side0 t3v_c0 t3v_c1
 rm -rf "$WORK/vp83v-cfg" "$WORK/vp83v-copy" "$WORK/vp83v-bin" "$WORK/vp83v-claude-home" "$WORK/vp83v-claude-calls"
 
 # 9 — 기기전역 경로를 담은 외부 상태 변경.
@@ -66262,9 +66600,10 @@ check "83p: pair-residue 동사는 원장과 런 디렉터리를 바꾸지 않�
   "$(shasum -a 256 "$l83" | cut -d' ' -f1)|$(ls -A "$XDG_STATE_HOME/cc-cmds/run/R83P" 2>/dev/null | tr '\n' ' ')" "$p83_h0|$p83_d0"
 # 읽는 동사 셋의 면제 — 정산과 전제 쓰기에서 pair-residue 가 plan 곁에 선다.
 check "83p: pair-residue 는 잃은 파견 정산에서 빠진다" \
-  "$(grep -cF '[ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] || gate_settle_lost_dispatches' "$GATE")" "1"
+  "$( { grep -A1 -F '[ "$verb" = "plan" ] || [ "$verb" = "pair-residue" ] ||' "$GATE" || true; } | grep -cE '^ *\|\| gate_settle_lost_dispatches$')" "1"
+# 면제 갈래 둘 — 하나는 동사만, 하나는 치워진 런의 읽기 표지와 동사를 `:` 로 이어 본다.
 check "83p: pair-residue 는 plan·digest-path·reconverge-spent 와 같은 두 면제 갈래에 있다" \
-  "$(grep -cE '^ *plan\|digest-path\|pair-residue\|reconverge-spent\)' "$GATE")" "2"
+  "$(grep -cE '^ *(plan\|digest-path\|pair-residue\|reconverge-spent|1:\*\|\*:plan\|\*:digest-path\|\*:pair-residue\|\*:reconverge-spent)\)' "$GATE")" "2"
 [ -z "$p83_made" ] || { rm -f "$WT/scripts/publish.sh"; rmdir "$WT/scripts" 2>/dev/null || true; }
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CC_GATE_PREV_AR83P"
 
@@ -68001,7 +68340,7 @@ rm -rf "$X83D"
 
 # ---------------------------------------------------------------------------
 # 83q. 호스트 큐 — 게이트가 돌리는 시험·빌드 행위는 무인 리스 안에서 돈다
-# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: npx tsc 와 npm ci 는 무인 리스 안에서 돈다, 83q: 게이트 exec 로 띄운 dev 서버는 사는 동안 serve 리스를 쥔다, 83q: 같은 최상위의 playwright test 는 새 표 없이 서버 리스에 붙는다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
+# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 같은 레포의 두 연결 워크트리는 접두의 무게 키가 같다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: npx tsc 와 npm ci 는 무인 리스 안에서 돈다, 83q: 게이트 exec 로 띄운 dev 서버는 사는 동안 serve 리스를 쥔다, 83q: 같은 최상위의 playwright test 는 새 표 없이 서버 리스에 붙는다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
 #
 # 큐 대상은 워크트리 꼭대기의 `.cc-hostq` 선언으로 정한다. 저장소는 전주가 고정한
 # CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽으므로 이 호스트의 큐 설정이 결과를
@@ -68097,6 +68436,18 @@ check "83q: 선언의 무게와 장치가 접두에 실린다" \
   "$(printf '%s' "$q83_pf" | awk '{ sub(/.*\/plugins\/cc-cmds\//, "", $2); print $1, $2, $3, $4, $5, $6 }')|$(printf '%s' "$q83_pf" | grep -o -- '--device [^ ]* --weight [^ ]* --$')" \
   "bash hostq/hostq.sh run --kind 무인 --key|--device device:ios:Q83 --weight 2 --"
 check "83q: 큐 대상이 아닌 argv 의 접두는 비어 있다" "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix sh "$Q83P")" ""
+# 한 레포의 연결된 워크트리 꼴 둘 — `.git` 파일이 같은 공통 디렉터리를 가리킨다.
+mkdir -p "$Q83D/repo/.git" "$Q83D/wa" "$Q83D/wb"
+printf 'gitdir: %s/repo/.git/worktrees/wa\n' "$Q83D" > "$Q83D/wa/.git"
+printf 'gitdir: %s/repo/.git/worktrees/wb\n' "$Q83D" > "$Q83D/wb/.git"
+q83_key_at() {
+  GATE_ACT_CWD=$1
+  q83_prefix make test | sed -n 's/.* --key \([^ ]*\) .*/\1/p'
+}
+q83_ka=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_key_at "$Q83D/wa")
+q83_kb=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_key_at "$Q83D/wb")
+check "83q: 같은 레포의 두 연결 워크트리는 접두의 무게 키가 같다" "$q83_ka|$q83_kb" \
+  "$Q83D/repo|make%20test|$Q83D/repo|make%20test"
 # 분류기와 엔진이 곁에 없는 플러그인 사본 — 오케스트레이터 디렉터리만 옮겨 둔다.
 mkdir -p "$Q83D/bare/plugin"
 cp -R "$repo_root/plugins/cc-cmds/orchestrator" "$Q83D/bare/plugin/"
@@ -68825,6 +69176,168 @@ done
 ( cd "$WT" && git worktree prune ) >/dev/null 2>&1 || true
 rm -f "$LED96/$SRC96C.plan.md" "$LED96/$SRC96D.plan.md" "$LED96/$SRC96A.plan.md" "$LED96/$SRC96E.plan.md" "$LED96/R96E.plan.md" \
   "$LED96/$SRC96K.plan.md" "$LED96/$SRC96L.plan.md" "$LED96/$SRC96S.plan.md" "$WT/$DOC96" "$WT/$DOC96A"
+
+# ---------------------------------------------------------------------------
+# 95e. 끝난 런에 들어온 사람의 답을 다음 런으로 넘긴다
+# --- section: 95e | group: base | covers: act, halt-answer, gate_halt_answer_defer_after_end, gate_carry_defer_row, gate_reentry_row_of, gate_halt_record_of_last_park, gate_halt_answer_deferred, gate_halt_answers_by_state, gate_run_ended_ok, gate_defer_end_due, gate_defer_only_left | anchors: 95e: 끝난 런에서 재진입 표 안 기록의 사람 답은 그 답 줄을 이름 짓는 이월 행 하나를 받는다, 95e: 같은 키의 두 번째 답도 이월 행을 받고 판독기는 마지막 답만 이월로 읽는다, 95e: 끝난 런에서 재진입 표 밖 기록의 답은 이월 행 없이 자리 없음 줄을 낸다, 95e: 마지막 의도된 park 의 기록이 아닌 답은 이월하지 않는다, 95e: 진전 축 없는 런의 마감 뒤 답은 종료 행 · 중단 답 · 이월 순서로 선다, 95e: 진전 축 있는 런이 마감을 넘겨도 이월 인계가 없으면 답은 이월되지 않는다, 95e: 이월 인계 뒤 마감을 넘긴 런의 답은 종료 행 · 중단 답 · 이월 순서로 선다, 95e: 끝난 런의 이월은 halt-answer 의 공통 꼬리 한 자리에서만 불린다 ---
+#
+# 런이 끝난 뒤(`done` 이나 원장의 종료 행)에 사람이 정지 기록에 답하면, halt-answer 는
+# `중단 답` 행을 쓴 같은 행위 안에서 그 답을 다음 런으로 넘기는 `이월` 행을 쓴다. 넘기는
+# 것은 재진입 표가 새 세션으로 받는 기록이고 그 기록이 키의 마지막 의도된 park 일 때뿐이며,
+# 표 밖 기록의 답은 출력 한 줄로 받을 자리가 없다고 말한다. 마감으로 끝나는 두 갈래 —
+# 진전 축이 없는 런의 마감 경과, 마지막 인계가 `이월` 인 런의 마감 경과 — 는 디스패처가
+# 행위 본문보다 먼저 종료 행과 `done` 을 쓰므로, 행은 종료 행 → `중단 답` → `이월` 순서로
+# 선다. 감사 스테이지는 이 픽스처의 실제 게이트 파견으로 멈추고, 답은 halt-answer act 로 낸다.
+# ---------------------------------------------------------------------------
+DOC95E='docs/fixture-design-95e.md'
+au15_freeze "$DOC95E"
+LED95E="$WT/docs/pipeline-run"
+plan95e='{ "design_required": false, "steps": [ { "id": "A1", "skill": "design-audit", "summary": "감사", "depends_on": [] }, { "id": "S2", "skill": "implement", "summary": "구현", "depends_on": ["A1"] } ] }'
+au95e="/cc-cmds:design-audit-unattended $WT/$DOC95E"
+park95e() {  # park95e <run id> <대역> — 그 런과 인가 기록을 만들고 감사 스텝 A1 을 그 대역으로 파견해 끝을 기다린다
+  au15_run "$1" "$DOC95E" "$plan95e"
+  au15_dispatch "$1" "$2" audit "$au95e"
+  au15_wait "$1" A1
+}
+ans95e() {  # ans95e <run id> <기록> <선택지> — 사람의 중단 답 act. rc, msg 를 둔다
+  gateL act --manifest "$WORK/plan-$1.md" --kind halt-answer --target infra --segment A1 --cutpoint 커밋 \
+        --surface 읽기 --snapshot-digest "$(au15_H "$1")" --rationale x \
+        -- "중단 기록=$2" "선택지=$3" '답한 주체=사람' "근거=사람이 $3 를 골랐다"
+}
+rd95e() { printf '%s/cc-cmds/run/%s' "$STATE_LATE" "$1"; }  # rd95e <run id> — 그 런의 런 디렉터리
+ln95e() {  # ln95e <run id> — 그 런 원장의 마지막 `중단 답` 줄 번호
+  { grep -n '^- `중단 답` ' "$LED95E/$1.md" 2>/dev/null || true; } | tail -1 | cut -d: -f1
+}
+defers95e() {  # defers95e <run id> — 그 런 원장의 이월 행 수
+  { grep -F '| 사유=중단 답 이월 — 마감 안에 자리 없음 | ' "$LED95E/$1.md" 2>/dev/null || true; } | { grep -c . || true; } | tr -d ' '
+}
+deferred95e() {  # deferred95e <run id> <답 줄> — 그 답 줄을 이름 짓는 이월 행 수
+  { grep -F '| 사유=중단 답 이월 — 마감 안에 자리 없음 | ' "$LED95E/$1.md" 2>/dev/null || true; } \
+    | { grep -cF "| 중단 답 줄=$2 |" || true; } | tr -d ' '
+}
+dline95e() {  # dline95e <run id> <답 줄> — 그 답 줄을 이름 짓는 이월 행의 줄 번호
+  { grep -nF '| 사유=중단 답 이월 — 마감 안에 자리 없음 | ' "$LED95E/$1.md" 2>/dev/null || true; } \
+    | { grep -F "| 중단 답 줄=$2 |" || true; } | sed -n '1s/:.*//p'
+}
+eline95e() {  # eline95e <run id> — 그 런 원장의 첫 종료 행 줄 번호, 없으면 0
+  { grep -nF '| 결정=종료 |' "$LED95E/$1.md" 2>/dev/null || true; } | sed -n '1s/:.*//p' | grep . || printf 0
+}
+order95e() {  # order95e <run id> <답 줄> — 종료 행 < 답 줄 < 그 답의 이월 행이면 「순서」
+  local e d
+  e=$(eline95e "$1"); d=$(dline95e "$1" "$2")
+  if [ "$e" != 0 ] && [ -n "$2" ] && [ -n "$d" ] && [ "$e" -lt "$2" ] && [ "$2" -lt "$d" ]; then printf 순서; else printf '어긋남(%s/%s/%s)' "$e" "$2" "$d"; fi
+}
+in95e() {  # in95e <run id> <명령…> — 게이트를 소싱한 자식에서 그 런을 두고 한 명령
+  ( cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_GATE_SOURCE_ONLY=1 bash -c '
+      . "$1" >/dev/null 2>&1 || exit 9
+      set +e
+      unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
+      MANIFEST=$2; RUN_ID=$3; RUN_DIR=$4; LEDGER=$5; GRANT=""
+      shift 5
+      "$@"' _ "$GATE" "$WORK/plan-$1.md" "$1" "$(rd95e "$1")" "$LED95E/$1.md" "${@:2}" )
+}
+byst95e() {  # byst95e <run id> — 그 런에서 이월로 읽히는 답 「줄:키」
+  in95e "$1" gate_halt_answers_by_state 이월 2>/dev/null | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? "," : ""), $1, $2 }'
+}
+has95e() {  # has95e <문면> <고정 문자열> — 있으면 있음, 없으면 없음
+  case "$1" in *"$2"*) printf 있음 ;; *) printf 없음 ;; esac
+}
+past95e() {  # past95e <run id> [비용 천장] — 그 런의 매니페스트 마감을 지난 시각으로 옮기고, 값이 있으면 비용 천장을 더한다
+  awk -v cap="${2:-}" '/^\*\*벽시계 마감\*\*: / { print "**벽시계 마감**: 2020-01-01T00:00:00Z"; if (cap != "") print "**비용 천장**: " cap; next } { print }' \
+    "$WORK/plan-$1.md" > "$WORK/plan-$1.md.tmp" && mv "$WORK/plan-$1.md.tmp" "$WORK/plan-$1.md"
+}
+SKIP95E='이 답은 후속 런이 받을 자리가 없어 이월하지 않습니다 — 원천에 기록으로만 남습니다'
+
+# 끝난 런 — 재진입 표 안의 감사 종합 질문(design-audit-unattended 의 Step 6 CFI-3b)에 답한다.
+park95e R95EA "$STUB_AU_PARK"
+check "95e 픽스처: 감사가 종합 질문에서 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EA A1 audit)" "의도된 park"
+REC95EA="$(rd95e R95EA)/halt/A1#1.md"
+ans95e R95EA "$REC95EA" reject
+check "95e: 끝나지 않은 런의 답은 이월 행을 받지 않는다" "$rc/$(defers95e R95EA)" "0/0"
+printf '종단\n' > "$(rd95e R95EA)/done"
+ans95e R95EA "$REC95EA" 'adopt as a requirement'
+ln95ea=$(ln95e R95EA)
+check "95e: 끝난 런에서 재진입 표 안 기록의 사람 답은 그 답 줄을 이름 짓는 이월 행 하나를 받는다" \
+  "$rc/$(defers95e R95EA)/$(deferred95e R95EA "$ln95ea")" "0/1/1"
+case "$( { grep -F "| 중단 답 줄=$ln95ea |" "$LED95E/R95EA.md" || true; } )" in
+  *"| 스테이지=A1 | "*"| 관측=런 종료 뒤 중단 답 | "*) ok "95e: 그 이월 행은 스테이지 A1 과 관측 「런 종료 뒤 중단 답」 을 싣는다" ;;
+  *) bad "95e: 그 이월 행은 스테이지 A1 과 관측 「런 종료 뒤 중단 답」 을 싣는다" "$(grep -F '| 사유=중단 답 이월 — ' "$LED95E/R95EA.md")" ;;
+esac
+check "95e: 표 안 기록의 답은 자리 없음 줄을 내지 않는다" "$(has95e "$msg" "$SKIP95E")" "없음"
+check "95e: 판독기가 그 답을 이월로 읽는다" "$(byst95e R95EA)" "$ln95ea:A1"
+ans95e R95EA "$REC95EA" reject
+ln95eb=$(ln95e R95EA)
+check "95e: 같은 키의 두 번째 답도 이월 행을 받고 판독기는 마지막 답만 이월로 읽는다" \
+  "$rc/$(defers95e R95EA)/$(deferred95e R95EA "$ln95eb")/$(byst95e R95EA)" "0/2/1/$ln95eb:A1"
+
+# 끝난 런 — 재진입 표 밖의 기록(감사 Step 7 골격급 재발)에 답한다.
+park95e R95EB "$STUB_AU_SKPARK"
+check "95e 픽스처: 감사가 골격급 재발에서 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EB A1 audit)" "의도된 park"
+printf '종단\n' > "$(rd95e R95EB)/done"
+ans95e R95EB "$(rd95e R95EB)/halt/A1#1.md" '미해결 이슈로 두고 계속'
+check "95e: 끝난 런에서 재진입 표 밖 기록의 답은 이월 행 없이 자리 없음 줄을 낸다" \
+  "$rc/$(defers95e R95EB)/$(has95e "$msg" "$SKIP95E")" "0/0/있음"
+
+# 끝난 런 — 키의 마지막 의도된 park 가 아닌 기록에 답한다. 기록은 표 안의 것이고, 다른
+# 시도 표지를 단 사본이라 마지막 park 대조만 이 답을 넘기지 않는다.
+park95e R95EC "$STUB_AU_PARK"
+check "95e 픽스처: 셋째 런의 감사도 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EC A1 audit)" "의도된 park"
+REC95EC="$(rd95e R95EC)/halt/A1#9.md"
+sed '1s/stage=A1#1;/stage=A1#9;/' "$(rd95e R95EC)/halt/A1#1.md" > "$REC95EC"
+printf '종단\n' > "$(rd95e R95EC)/done"
+ans95e R95EC "$REC95EC" 'adopt as a requirement'
+check "95e: 마지막 의도된 park 의 기록이 아닌 답은 이월하지 않는다" \
+  "$rc/$(defers95e R95EC)/$(has95e "$msg" '마지막 의도된 park 시도(A1#1')" "0/0/있음"
+
+# 마감 갈래 1 — 진전 축이 없는 런이 마감을 넘긴 뒤 답한다. `done` 은 아직 없다.
+park95e R95ED "$STUB_AU_PARK"
+check "95e 픽스처: 넷째 런의 감사도 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95ED A1 audit)" "의도된 park"
+past95e R95ED
+check "95e 픽스처: 넷째 런은 아직 끝나지 않았고 종료 행이 없다" \
+  "$( [ -s "$(rd95e R95ED)/done" ] && printf done || printf open)/$(eline95e R95ED)" "open/0"
+ans95e R95ED "$(rd95e R95ED)/halt/A1#1.md" 'adopt as a requirement'
+ln95ed=$(ln95e R95ED)
+check "95e: 진전 축 없는 런의 마감 뒤 답은 종료 행 · 중단 답 · 이월 순서로 선다" \
+  "$rc/$( [ -s "$(rd95e R95ED)/done" ] && printf done || printf open)/$(order95e R95ED "$ln95ed")" "0/done/순서"
+check "95e: 그 답은 판독기가 이월로 읽는다" "$(byst95e R95ED)" "$ln95ed:A1"
+
+# 마감 갈래 2 — 진전 축(비용 천장)이 있는 런. 마감을 넘겨도 마지막 인계가 이월이 아니면 런은
+# 끝나지 않고 답은 이 런의 몫이다. 그 답을 이월하고 이월 인계를 쓰면, 다음 답에서 디스패처가
+# 런을 끝내고 그 답을 넘긴다.
+park95e R95EE "$STUB_AU_PARK"
+check "95e 픽스처: 다섯째 런의 감사도 의도된 park 다 (아래가 공허하지 않다)" "$(au15_class R95EE A1 audit)" "의도된 park"
+past95e R95EE 100
+check "95e 픽스처: 다섯째 런은 지난 마감 · 진전 축 있음이다" \
+  "$(in95e R95EE eval 'gate_past_deadline && printf y || printf n; printf "|"; gate_progress_axes_unbounded && printf y || printf n' 2>/dev/null)" "y|n"
+REC95EE="$(rd95e R95EE)/halt/A1#1.md"
+ans95e R95EE "$REC95EE" reject
+ln95ee=$(ln95e R95EE)
+check "95e: 진전 축 있는 런이 마감을 넘겨도 이월 인계가 없으면 답은 이월되지 않는다" \
+  "$rc/$( [ -s "$(rd95e R95EE)/done" ] && printf done || printf open)/$(eline95e R95EE)/$(defers95e R95EE)" "0/open/0/0"
+in95e R95EE gate_carry_defer_row infra - A1 'B:A1#2' "$ln95ee" '마감 경과' >/dev/null 2>&1
+in95e R95EE gate_append handoff 교대=1 사유=이월 '버린 선택지=-' '막힌 지점=-' '다음 후보=-' 'CI 대기=-' \
+  '대상=infra' '기록 시각=2026-10-19T00:00:00Z' >/dev/null 2>&1
+check "95e 픽스처: 이월 인계 뒤 다섯째 런은 마감 종료 판정이 선다" \
+  "$(in95e R95EE eval 'gate_defer_end_due && printf y || printf n' 2>/dev/null)" "y"
+ans95e R95EE "$REC95EE" 'adopt as a requirement'
+ln95ef=$(ln95e R95EE)
+check "95e: 이월 인계 뒤 마감을 넘긴 런의 답은 종료 행 · 중단 답 · 이월 순서로 선다" \
+  "$rc/$( [ -s "$(rd95e R95EE)/done" ] && printf done || printf open)/$(order95e R95EE "$ln95ef")/$(byst95e R95EE)" "0/done/순서/$ln95ef:A1"
+
+# 스테이지 자기 답과 입양 사본 — 이월은 halt-answer 의 세 `중단 답` 쓰기가 합쳐지는 로그 줄
+# 바로 뒤 한 자리에서만 불린다. 스테이지 자기 답은 그보다 앞에서 돌아가고, 입양 사본을 쓰는
+# 함수는 그 자리를 지나지 않는다.
+check "95e: 끝난 런의 이월은 halt-answer 의 공통 꼬리 한 자리에서만 불린다" \
+  "$( { grep -c 'gate_halt_answer_defer_after_end "' "$GATE" || true; } | tr -d ' ')/$(awk '
+      /log "중단 답 기록 — \$seg ← \$hopt \(\$hby\)"/ { at = NR; next }
+      at && /^[[:space:]]*#/ { next }
+      at { print (/gate_halt_answer_defer_after_end "/ ? "꼬리" : "다른 줄"); exit }' "$GATE")" "1/꼬리"
+
+for r95e in R95EA R95EB R95EC R95ED R95EE; do
+  ( cd "$WT" && git worktree remove --force "$WT-run-$r95e-A1" ) >/dev/null 2>&1 || true
+done
+( cd "$WT" && git worktree prune ) >/dev/null 2>&1 || true
+rm -f "$WT/$DOC95E"
 
 # ---------------------------------------------------------------------------
 # 86. 런 개시가 대시보드 서버를 하나 띄우고, 띄우지 말아야 할 자리에서는 띄우지 않는다
@@ -70884,6 +71397,77 @@ done
 fp88s=$(e88s "$L88S9" six 해당없음 "" | cut -d'|' -f3)
 check "88s: P0 지문 성분 여섯이 행에 실린다" \
   "$(printf '%s' "$fp88s" | tr ',' '\n' | grep -cE '^[0-9a-f]{12}$' || true)" "6"
+
+# ---------------------------------------------------------------------------
+# 88sv. 무효화 종료의 종료 부류 — 정산 답·미충족 줄·P0 잔존이 부류를 고르는 순서
+# --- section: 88sv | group: ledger_series | covers: gate_void_end_kind, gate_clause_settle_answer, gate_impossible_clause_ids, gate_end_row, gate_rekick_p0_residual | needs: 88s | anchors: 88sv: 불가능으로 정산 답 하나면 포기 다, 88sv: 모든 불가능 절이 이어 가기로 정산되면 이어감 이다, 88sv: 런 스코프 blocked 줄이 있으면 부류가 없다, 88sv: 설계 단계 줄은 단계닫힘 이다, 88sv: 이어 가기와 불가능으로 정산이 섞이면 포기 다, 88sv: park 귀결 불가능은 부류가 없다, 88sv: 불가능 절이 없으면 부류가 없다, 88sv: 좌석이 답한 이어 가기는 부류가 없다, 88sv: P0 잔존이 서면 이어 가기 답이 있어도 부류가 없다, 88sv: 이어감 종료 행은 부류를 그대로 싣는다 ---
+#
+# 무효화 갈래의 종료 부류는 미충족 텍스트와 원장의 불가능 절, 그 절을 정산한 중단 답에서
+# 정해진다. 원장은 픽스처가 직접 쓴다 — 중단 답 행을 붙인 뒤 그 줄 번호를 세어 종료 절
+# 행의 근거로 인용한다.
+# ---------------------------------------------------------------------------
+pre_ledger_series
+D88SV="$lsr_root/s88sv"; rm -rf "$D88SV"; mkdir -p "$D88SV"
+M88SV=$(lsr_rp_manifest "$D88SV/manifest.md")
+printf -- '- `종료 절` | id=K1 | 문면=하나\n- `종료 절` | id=K2 | 문면=둘\n' >> "$M88SV"
+v88s_ans() {  # v88s_ans <원장> <절> <선택지> [<답한 주체>] — 절의 증거 요청에 답한 행을 붙이고 줄 번호를 낸다
+  printf -- '- `중단 답` | 교대=1 | 중단 기록=%s/halt/shift/clause-%s#1.md | 선택지=%s | 답한 주체=%s | prev=x\n' \
+    "${1%/*}" "$2" "$3" "${4:-사람}" >> "$1"
+  wc -l < "$1" | tr -d ' '
+}
+v88s_cl() {  # v88s_cl <원장> <절> <상태> <근거>
+  printf -- '- `종료 절` | 교대=1 | id=%s | 상태=%s | 근거=%s | prev=x\n' "$2" "$3" "$4" >> "$1"
+}
+v88s_settle() {  # v88s_settle <원장> <절> <선택지> [<답한 주체>] — 답 줄을 인용한 불가능 행까지
+  local n
+  n=$(v88s_ans "$1" "$2" "$3" "${4:-사람}")
+  v88s_cl "$1" "$2" 불가능 "중단 답 줄 $n"
+}
+v88s_kind() {  # v88s_kind <원장> <미충족 텍스트> [<매니페스트>]
+  lsr_in Linux "$1" - lsr_rp_in "${3:-$M88SV}" gate_void_end_kind "$2" 2>/dev/null
+}
+V88S_U1=$'10 종료 절 K1 불가능 정산'
+V88S_U2=$'10 종료 절 K1 불가능 정산\n10 종료 절 K2 불가능 정산'
+
+L88SV1=$(lsr_ledger w88sv-1)
+v88s_settle "$L88SV1" K1 '불가능으로 정산'
+check "88sv: 불가능으로 정산 답 하나면 포기 다" "$(v88s_kind "$L88SV1" "$V88S_U1")" "포기"
+L88SV2=$(lsr_ledger w88sv-2)
+v88s_settle "$L88SV2" K1 '불가능으로 정산하고 이어 가기'
+v88s_settle "$L88SV2" K2 '불가능으로 정산하고 이어 가기'
+check "88sv: 모든 불가능 절이 이어 가기로 정산되면 이어감 이다" "$(v88s_kind "$L88SV2" "$V88S_U2")" "이어감"
+check "88sv: 런 스코프 blocked 줄이 있으면 부류가 없다" \
+  "$(v88s_kind "$L88SV2" "$V88S_U2"$'\n5 런 스코프 blocked 가 해소 불가입니다 (r1)')" ""
+check "88sv: 설계 단계 줄은 단계닫힘 이다" \
+  "$(v88s_kind "$L88SV2" $'1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 (x)\n'"$V88S_U2")" "단계닫힘"
+check "88sv: 다른 미충족 줄이 남으면 이어 가기 답이 있어도 부류가 없다" \
+  "$(v88s_kind "$L88SV2" "$V88S_U2"$'\n3 세그먼트 A 가 착지하지 않았습니다')" ""
+L88SV3=$(lsr_ledger w88sv-3)
+v88s_settle "$L88SV3" K1 '불가능으로 정산하고 이어 가기'
+v88s_settle "$L88SV3" K2 '불가능으로 정산'
+check "88sv: 이어 가기와 불가능으로 정산이 섞이면 포기 다" "$(v88s_kind "$L88SV3" "$V88S_U2")" "포기"
+L88SV4=$(lsr_ledger w88sv-4)
+v88s_cl "$L88SV4" K1 불가능 'park 귀결 — 세그먼트 A park'
+check "88sv: park 귀결 불가능은 부류가 없다" "$(v88s_kind "$L88SV4" "$V88S_U1")" ""
+check "88sv: park 귀결이 있어도 설계 단계 줄은 단계닫힘 이다" \
+  "$(v88s_kind "$L88SV4" $'1 세그먼트가 하나도 없고 설계 단계가 더는 파견되지 않습니다 (x)\n'"$V88S_U1")" "단계닫힘"
+v88s_settle "$L88SV4" K2 '불가능으로 정산'
+check "88sv: park 귀결과 불가능으로 정산이 함께면 포기 다" "$(v88s_kind "$L88SV4" "$V88S_U2")" "포기"
+L88SV5=$(lsr_ledger w88sv-5)
+check "88sv: 불가능 절이 없으면 부류가 없다" "$(v88s_kind "$L88SV5" "$V88S_U1")" ""
+L88SV6=$(lsr_ledger w88sv-6)
+v88s_settle "$L88SV6" K1 '불가능으로 정산하고 이어 가기' 좌석
+check "88sv: 좌석이 답한 이어 가기는 부류가 없다" "$(v88s_kind "$L88SV6" "$V88S_U1")" ""
+L88SV7=$(lsr_ledger w88sv-7)
+rp88s_cap "$L88SV7" A "$R88SA"
+rp88s_seg "$L88SV7" B 머지됨
+v88s_settle "$L88SV7" K1 '불가능으로 정산하고 이어 가기'
+check "88sv: 픽스처 — 이 원장에서 P0 선택자가 선다" \
+  "$(lsr_in Linux "$L88SV7" - lsr_rp_in "$M88SV" gate_rekick_p0_residual >/dev/null 2>&1 && echo 섬 || echo 안섬)" "섬"
+check "88sv: P0 잔존이 서면 이어 가기 답이 있어도 부류가 없다" "$(v88s_kind "$L88SV7" "$V88S_U1")" ""
+check "88sv: 이어감 종료 행은 부류를 그대로 싣는다" \
+  "$(e88s "$L88SV2" v-cont 해당없음 이어감 | cut -d'|' -f1-2)" "해당없음|이어감"
+unset -f v88s_ans v88s_cl v88s_settle v88s_kind
 
 # ---------------------------------------------------------------------------
 # 88b. 베이스 판정과 해소 — base-check 의 세 판정, 다음 오버레이, 해소 사이클, 상한
@@ -75949,7 +76533,8 @@ check "96: 첫 진입이 끝나면 잠금이 풀려 있다" "$(p96_lock_state)" 
 check "96: 사건 없는 회차는 원장에 리포트 행을 쓰지 않는다" \
   "$( { grep -c -F -e '`중단 리포트 건너뜀`' -e 'kind=halt-report' "$P96_LEDGER" || true; } )" "0"
 
-# R8 — 종결된 기록은 런 개시 가지가 다시 돌아도 바이트 하나 바뀌지 않는다. 가지가
+# R8 — 종결된 기록은 런 개시 가지가 다시 돌아도 바이트 하나 바뀌지 않는다. 런 행이
+# 있는 원장의 런을 다시 여는 것은 쓰기 동사뿐이라 `exec` 로 부른다. 가지가
 # 다시 돌았다는 것은 `run` 행이 하나 는 것으로 먼저 확인한다 — 돌지 않았다면 아래
 # 단언은 아무것도 배제하지 않는다.
 jq -c '.["상태"] = "종결" | .["종결 시각"] = "2026-01-02T00:00:00Z" | .["런 처분"] = "대상 없음"' \
@@ -75957,7 +76542,10 @@ jq -c '.["상태"] = "종결" | .["종결 시각"] = "2026-01-02T00:00:00Z" | .[
 p96_sha_before=$(shasum -a 256 "$P96_REC" | cut -d' ' -f1)
 p96_run_before=$(p96_runrows)
 rm -rf "$P96_RUNDIR/settings"
-p96_gate snapshot --manifest "$P96_MAN"
+p96_h=$( cd "$WT" && XDG_STATE_HOME="$P96_STATE" CC_HALT_STOPS="$P96_STOPS" \
+         gate_inproc snapshot --manifest "$P96_MAN" 2>/dev/null | jq -r .H )
+p96_gate exec --manifest "$P96_MAN" --target infra --cutpoint 커밋 --surface 읽기 \
+  --snapshot-digest "$p96_h" --rationale x -- ls || true
 p96_wait_round
 check "96: (선행) 설정 디렉터리가 사라진 재진입은 런 개시 가지를 다시 돈다" \
   "$(( $(p96_runrows) - p96_run_before ))" "1"
@@ -77345,7 +77933,7 @@ check "98m: 대기 끝 이관 기동의 -p 는 끊긴 세션의 기록이다" \
 
 # ---------------------------------------------------------------------------
 # 98h. 감독자의 임대 확보 — 잠금 경합·잃은 임대의 원인 행, wait 20, 끝난 런의 임대 정리
-# --- section: 98h | group: ledger_series | covers: gate_sup_lease_secure, gate_sup_lease_fail, gate_verb_supervise_stage, gate_verb_wait, gate_lease_sweep_tick, gate_launch_route, gate_end_run, route_lease_release_run_dead, route_lease_sweep_done, autopilot-router-shift | needs: 75 | anchors: 98h: 잠금이 보유 총예산 내내 바쁘면 감독자는 rc 3 으로 끝나고 기동하지 않는다, 98h: 그 끝은 lease-hold-busy 원인 행 하나를 남긴다, 98h: wait 은 그 시도를 rc 20 자원 대기로 읽는다, 98h: stale 임대의 감독자는 lease-hold-lost 원인 행을 남기고 임대를 되살리지 않는다, 98h: act 의 보유가 rc 3 이어도 감독자의 확보가 보유자 목록에 오른다, 98h: 보유 오류 rc 4 는 blocked 행을 남기고 wait 은 16 이다, 98h: done 기록은 그 런의 사망 보유자 임대만 지운다, 98h: 첫 훑기는 끝난 런의 사망 보유자 기록만 지운다, 98h: carry 파견도 훑기 자리를 지난다, 98h: 교대 규약의 Exit codes 표에 20 from wait 행이 있다 ---
+# --- section: 98h | group: ledger_series | covers: gate_sup_lease_secure, gate_sup_lease_fail, gate_act_sup_hold, gate_launch_stage, gate_verb_supervise_stage, gate_verb_wait, gate_lease_sweep_tick, gate_launch_route, gate_end_run, route_lease_release_run_dead, route_lease_sweep_done, autopilot-router-shift | needs: 75 | anchors: 98h: 잠금이 보유 총예산 내내 바쁘면 감독자는 rc 3 으로 끝나고 기동하지 않는다, 98h: 그 끝은 lease-hold-busy 원인 행 하나를 남긴다, 98h: wait 은 그 시도를 rc 20 자원 대기로 읽는다, 98h: stale 임대의 감독자는 lease-hold-lost 원인 행을 남기고 임대를 되살리지 않는다, 98h: 경합을 넘긴 파견이 끝난 뒤 감독자 pid 가 보유자에 있다, 98h: 경합을 넘긴 파견의 감독자는 래퍼 기동에 닿는다, 98h: 잠금이 act 의 총예산 내내 바쁘면 act 의 보유는 rc 3 이다, 98h: 보유 오류 rc 4 는 blocked 행을 남기고 wait 은 16 이다, 98h: done 기록은 그 런의 사망 보유자 임대만 지운다, 98h: 첫 훑기는 끝난 런의 사망 보유자 기록만 지운다, 98h: carry 파견도 훑기 자리를 지난다, 98h: 교대 규약의 Exit codes 표에 20 from wait 행이 있다 ---
 #
 # 감독자 전체를 띄우지 않고, 감독자가 기동 앞에서 부르는 확보·실패 처분 두 함수를 절 75 의
 # 사본 자식에서 진짜 임대 동사로 부른다(임대 표 루트와 상태 루트는 픽스처 아래로 돌리고,
@@ -77479,22 +78067,108 @@ wait_pid_gone "$h98h_fp" || { h98h_fend=안끝남; kill "$h98h_fp" 2>/dev/null |
 check "98h: 이미 보유자인 감독자는 잠금이 바빠도 곧바로 확보한다" \
   "$(cat "$lsr_root/h98h-f.out" 2>/dev/null)|$h98h_fend" "0|끝남"
 
-# act 쪽 보유는 재시도 없이 rc 3 으로 돌아가고, 감독자의 확보가 잠금이 풀린 뒤 보유자에 든다.
+# 경합을 넘긴 파견 — 파견 자식이 `gate_launch_stage` 를 실제로 부른다. 임대의 보유자는
+# 파견 자식 자신뿐이고, `cc_detach_exec` 대역이 그 임대를 쓰고 테이블 잠금을 쥔 뒤(한 번의
+# 대기 1초보다 길고 총예산 6초보다 짧은 2.5초) 감독자 역할의 새 bash 를 띄워 그 pid 를
+# 낸다. 감독자는 파견 자식이 끝난 뒤에야 보유자 목록을 적고 게이트를 소싱해
+# `gate_verb_supervise_stage` 를 시작하며, 래퍼 기동은 `bash()` 대역이 표지로 잡는다.
+# act 의 첫 잠금 대기 도중(0.5초)에 대역이 신원 파일이 이미 있는지 적는다.
+h98h_sup_sh='
+  l=$1; shift
+  nonce=""
+  while [ "$#" -gt 0 ]; do [ "$1" != --nonce ] || nonce=$2; shift; done
+  while kill -0 "$H98H_DPID" 2>/dev/null; do sleep 0.1; done
+  d=${l%/*}
+  printf "%s\n" "$$" > "$d/h98h-self"
+  jq -c "[.holders[].pid]" "$RUN_PACE_ROOT"/leases/*.lease > "$d/h98h-holders" 2>/dev/null
+  CC_GATE_SOURCE_ONLY=1 . "$H98H_GATE" >/dev/null 2>&1 || exit 97
+  set +e
+  unset CC_GATE_SOURCE_ONLY CC_PIPELINE_SHIFT_ID
+  MANIFEST=$LSR75_MF; LEDGER=$l; RUN_DIR=$d; RUN_ID=LS; CLI_BIN=/usr/bin/true
+  route_lease_release() { printf "%s %s\n" "$3" "$4" >> "$LSR75_REL"; }
+  eval "h98h_sls() $(declare -f gate_sup_lease_secure | tail -n +2)"
+  gate_sup_lease_secure() { local r=0; h98h_sls "$@" || r=$?; printf "%s\n" "$r" > "$RUN_DIR/h98h-secure"; return "$r"; }
+  bash() {
+    if [ "${1:-}" = "$GATE_DIR/stage-wrapper.sh" ]; then
+      : > "$RUN_DIR/h98h-wrapper"
+      kill -KILL $$
+    fi
+    command bash "$@"
+  }
+  gate_verb_supervise_stage infra SHM "$nonce" implement -p x'
+h98h_pm="$lsr_root/pace98h-m"; rm -rf "$h98h_pm"
+h98h_lm=$(lsr75_new h98hm); h98h_dm="${h98h_lm%/*}"
+h98h_mrc=$(CC_ROUTE_LEASE_LOCK_WAIT_TEST_SECONDS=1 CC_ROUTE_LEASE_HOLD_WAIT_TEST_SECONDS=6 \
+  H98H_ENV=$h98h_GRANT H98H_SUP=$h98h_sup_sh H98H_GATE="$lsr75/cc-cmds/orchestrator/gate.sh" \
+  H98H_LOWN=$h98h_hold H98H_LOWN_FP=$h98h_hold_fp \
+  h98h_in "$h98h_pm" "$h98h_lm" eval '
+    gate_stage_launch_dir() { printf "%s" "$RUN_DIR"; }
+    gate_stage_instructions_for_launch() { :; }
+    cc_detach_exec() {
+      local t; shift 2
+      t="$(run_pace_root)/leases"
+      h98h_c_lease LS "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" grant $$ >/dev/null 2>&1
+      mkdir -p "$t/.lock"
+      printf "%s\n%s\n" "$H98H_LOWN" "$H98H_LOWN_FP" > "$t/.lock/owner"
+      ( sleep 0.5
+        if [ -f "$RUN_DIR/SHM.sup" ] && [ -f "$RUN_DIR/SHM.sup.start" ]; then printf 있음; else printf 없음; fi > "$RUN_DIR/h98h-order"
+        sleep 2
+        rm -rf "$t/.lock" ) >/dev/null 2>&1 &
+      H98H_DPID=$$ bash -c "$H98H_SUP" _ "$LEDGER" "$@" >/dev/null 2>&1 &
+      printf "%s\n" "$!" > "$RUN_DIR/h98h-sup"
+      printf "%s" "$!"
+    }
+    r=0; gate_launch_stage infra SHM implement -p x >/dev/null 2>&1 || r=$?; printf "%s" "$r"' 2>/dev/null)
+h98h_msup=$(cat "$h98h_dm/h98h-sup" 2>/dev/null)
+h98h_mend=끝남
+if [ -n "$h98h_msup" ]; then
+  wait_pid_gone "$h98h_msup" || { h98h_mend=안끝남; kill "$h98h_msup" 2>/dev/null || true; }
+fi
+h98h_mself=$(cat "$h98h_dm/h98h-self" 2>/dev/null)
+check "98h: 경합을 넘긴 파견이 끝난 뒤 감독자 pid 가 보유자에 있다" \
+  "$h98h_mrc/$h98h_mend/$( [ -n "$h98h_mself" ] && [ "$h98h_mself" = "$h98h_msup" ] && jq -r --argjson p "$h98h_mself" 'any(.[]; . == $p)' "$h98h_dm/h98h-holders" 2>/dev/null)" "0/끝남/true"
+check "98h: 경합을 넘긴 파견의 감독자 확보는 0 이다" "$(cat "$h98h_dm/h98h-secure" 2>/dev/null)" "0"
+check "98h: 경합을 넘긴 파견의 감독자는 래퍼 기동에 닿는다" "$( [ -e "$h98h_dm/h98h-wrapper" ] && printf 닿음)" "닿음"
+check "98h: act 의 보유가 잠금을 기다리는 동안 .sup 과 .sup.start 가 이미 있다" "$(cat "$h98h_dm/h98h-order" 2>/dev/null)" "있음"
+
+# act 쪽 보유 함수 — 일찍 돌아오기, 예산 소진, 재시도하지 않는 답.
 h98h_pa="$lsr_root/pace98h-a"; rm -rf "$h98h_pa"
 h98h_la=$(lsr75_new h98ha)
 h98h_in "$h98h_pa" "$h98h_la" h98h_c_lease LS 'B:SHA#1' na grant "$h98h_hold" >/dev/null 2>&1
 h98h_lock "$h98h_pa"
-h98h_aout=$(CC_ROUTE_LEASE_LOCK_WAIT_TEST_SECONDS=1 CC_ROUTE_LEASE_HOLD_WAIT_TEST_SECONDS=3 H98H_ACT=$h98h_hold \
-  h98h_in "$h98h_pa" "$h98h_la" eval '
-    r=0; route_lease_hold "$(run_pace_root)/leases" LS "B:SHA#1" na "$H98H_ACT" >/dev/null 2>&1 || r=$?
-    ( sleep 1; rm -rf "$(run_pace_root)/leases/.lock" ) &
-    s=0; gate_sup_lease_secure "B:SHA#1" na || s=$?; wait
-    printf "%s|%s|%s" "$r" "$s" "$$"' 2>/dev/null)
-h98h_apid=${h98h_aout##*|}
-check "98h: act 의 보유가 rc 3 이어도 감독자의 확보가 보유자 목록에 오른다" \
-  "${h98h_aout%|*}/$(jq -r --argjson p "${h98h_apid:-0}" 'any(.holders[]; .pid == $p)' "$h98h_pa"/leases/*.lease 2>/dev/null)" "3|0/true"
-check "98h: act 쪽 감독자 보유는 예산 인자 없이 한 번이다" \
-  "$( { grep -cF 'route_lease_hold "$(run_pace_root)/leases" "$RUN_ID" "$GATE_ROUTE_LINEAGE" "$GATE_ROUTE_NONCE" "$sup" >/dev/null 2>&1 || rrc=$?' "$repo_root/plugins/cc-cmds/orchestrator/gate.sh" || true; } )" "1"
+# 감독자 pid 가 이미 보유자면 잠금이 계속 바빠도 0 이다. 잠금은 이 사례 내내 바쁘므로,
+# 보유자 읽기로 끝나지 않았다면 총예산을 다 쓰고 3 을 돌려준다.
+( CC_ROUTE_LEASE_LOCK_WAIT_TEST_SECONDS=1 CC_ROUTE_LEASE_HOLD_WAIT_TEST_SECONDS=20 H98H_SUP=$h98h_hold \
+    h98h_in "$h98h_pa" "$h98h_la" eval 'r=0; gate_act_sup_hold "B:SHA#1" na "$H98H_SUP" || r=$?; printf "%s" "$r"' \
+    > "$lsr_root/h98h-a.out" 2>/dev/null ) &
+h98h_ap=$!
+h98h_aend=끝남
+wait_pid_gone "$h98h_ap" || { h98h_aend=안끝남; kill "$h98h_ap" 2>/dev/null || true; }
+check "98h: 감독자가 이미 보유자면 act 의 보유는 잠금이 바빠도 0 이다" \
+  "$(cat "$lsr_root/h98h-a.out" 2>/dev/null)|$h98h_aend" "0|끝남"
+# 감독자가 보유자가 아니고 잠금이 총예산 내내 바쁘면 rc 3 이다. 하한은 총예산 3초,
+# 상한은 공용 대기 상한이다.
+SECONDS=0
+( CC_ROUTE_LEASE_LOCK_WAIT_TEST_SECONDS=1 CC_ROUTE_LEASE_HOLD_WAIT_TEST_SECONDS=3 \
+    h98h_in "$h98h_pa" "$h98h_la" eval 'r=0; gate_act_sup_hold "B:SHA#1" na $$ || r=$?; printf "%s" "$r"' \
+    > "$lsr_root/h98h-x.out" 2>/dev/null ) &
+h98h_xp=$!
+h98h_xend=끝남
+wait_pid_gone "$h98h_xp" || { h98h_xend=안끝남; kill "$h98h_xp" 2>/dev/null || true; }
+h98h_xel=$SECONDS
+check "98h: 잠금이 act 의 총예산 내내 바쁘면 act 의 보유는 rc 3 이다" \
+  "$(cat "$lsr_root/h98h-x.out" 2>/dev/null)|$h98h_xend|$( [ "$h98h_xel" -ge 3 ] && printf 예산소진 || printf "${h98h_xel}초")" "3|끝남|예산소진"
+check "98h: 예산을 다 쓴 act 의 보유는 보유자 목록을 바꾸지 않는다" \
+  "$(jq -c '[.holders[].pid]' "$h98h_pa"/leases/*.lease 2>/dev/null)" "[$h98h_hold]"
+rm -rf "$h98h_pa/leases/.lock"
+# stale 임대의 rc 5 는 다시 시도하지 않고 돌려주며 보유자 목록이 그대로다. 잠금이
+# 비어 있으므로 rc 3 이 나올 자리가 없다.
+h98h_pz="$lsr_root/pace98h-z"; rm -rf "$h98h_pz"
+h98h_lz=$(lsr75_new h98hz)
+h98h_in "$h98h_pz" "$h98h_lz" h98h_c_lease LS 'B:SHZ#1' nz grant "$h98h_dead" 'Thu Jan 1 00:00:00 1970' >/dev/null 2>&1
+check "98h: stale 임대에서 act 의 보유는 rc 5 이고 보유자 목록이 그대로다" \
+  "$(h98h_in "$h98h_pz" "$h98h_lz" eval 'r=0; gate_act_sup_hold "B:SHZ#1" nz $$ || r=$?; printf "%s" "$r"' 2>/dev/null)/$(jq -c '[.holders[].pid]' "$h98h_pz"/leases/*.lease 2>/dev/null)" \
+  "5/[$h98h_dead]"
 
 # 보유 오류 — rc 2·4 는 대기가 아니라 act 스코프 blocked 행이다.
 h98h_pe="$lsr_root/pace98h-e"; rm -rf "$h98h_pe"
@@ -77575,6 +78249,7 @@ check "98h: 교대 규약의 Exit codes 표에 20 from wait 행이 있다" \
 check "98h: 교대 규약의 wait 동사 행과 Waiting on a stage 의 나열에 20 이 있다" \
   "$( { grep -c 'one of 11–14, 16 or 20, or 15' "$h98h_skill" || true; } )/$( { grep -c 'one of 11–14 or 20 from the table above' "$h98h_skill" || true; } )" "1/1"
 unset -f h98h_in h98h_c_lease h98h_c_fail h98h_c_wait h98h_lock h98h_files h98h_seed h98h_list
+unset h98h_sup_sh
 
 # ---------------------------------------------------------------------------
 # 98. gate-shard 레시피의 레인 — 행 배정, 레인별 결과 파일, 종료 코드와 합계 줄 검사
@@ -82029,7 +82704,7 @@ unset r110c n110c f110c a110c o110c
 
 # ---------------------------------------------------------------------------
 # 110d. 확인 명령과 좌석 답 — 일치 기록, 좌석 답의 수용과 거절, 릴레이의 확인 갈래, 돌려줌 줄, 확인 대기 런의 상태
-# --- section: 110d | group: sa | covers: act, halt-answer, relay, gate_halt_confirm_admit, gate_confirm_precheck, gate_confirm_run, gate_confirm_eligible, gate_relay_confirm_set, gate_relay_confirm_due, gate_relay_wait, gate_relay_hand_back, cc_run_state, gate_master_claim_run_ended | anchors: 110d: 일치 기록 없는 좌석 답은 거부되고 횟수 파일을 늘리지 않는다, 110d: 기대 출력과 같은 출력은 일치 기록을 남긴다, 110d: 일치 뒤 좌석 답은 해소 확인 근거로 적힌다, 110d: 기대 출력이 다르면 일치가 아니고 좌석 답은 거부된다, 110d: 시간 제한을 넘긴 명령은 일치가 아니다, 110d: 쓰기 명령과 값 조회형 명령은 돌지 않고 세지 않는다, 110d: 자동 답 스위치가 꺼지면 좌석 답도 확인 갈래도 닫힌다, 110d: 같은 키의 넷째 해소 확인 답은 거부된다, 110d: 릴레이는 일치에서 해소 확인 일치 로 돌려준다, 110d: 상한에 닿은 기록만 남은 대기는 확인 소진 으로 돌려준다, 110d: 다른 갈래가 남으면 소진 뒤에도 기다린다, 110d: 돌려줌 줄은 런 끝·확인 소진·해소 확인 일치·이어지는 대기가 서로 다르다, 110d: 살아 있는 릴레이의 확인 대기 런은 도는중 이고 끝난 런이 아니다 ---
+# --- section: 110d | group: sa | covers: act, halt-answer, relay, gate_halt_confirm_admit, gate_confirm_precheck, gate_confirm_run, gate_confirm_eligible, gate_relay_confirm_set, gate_relay_confirm_due, gate_relay_wait, gate_relay_hand_back, cc_run_state, gate_master_claim_run_ended, gate_confirm_probe, gate_confirm_exec | anchors: 110d: 판정의 확인은 런 디렉터리와 원장에 아무것도 쓰지 않는다, 110d: 일치 기록 없는 좌석 답은 거부되고 횟수 파일을 늘리지 않는다, 110d: 기대 출력과 같은 출력은 일치 기록을 남긴다, 110d: 일치 뒤 좌석 답은 해소 확인 근거로 적힌다, 110d: 기대 출력이 다르면 일치가 아니고 좌석 답은 거부된다, 110d: 시간 제한을 넘긴 명령은 일치가 아니다, 110d: 쓰기 명령과 값 조회형 명령은 돌지 않고 세지 않는다, 110d: 자동 답 스위치가 꺼지면 좌석 답도 확인 갈래도 닫힌다, 110d: 같은 키의 넷째 해소 확인 답은 거부된다, 110d: 릴레이는 일치에서 해소 확인 일치 로 돌려준다, 110d: 상한에 닿은 기록만 남은 대기는 확인 소진 으로 돌려준다, 110d: 다른 갈래가 남으면 소진 뒤에도 기다린다, 110d: 돌려줌 줄은 런 끝·확인 소진·해소 확인 일치·이어지는 대기가 서로 다르다, 110d: 살아 있는 릴레이의 확인 대기 런은 도는중 이고 끝난 런이 아니다 ---
 #
 # 확인 명령은 릴레이의 확인 갈래 한 곳에서만 돈다. 일치하면 `$RUN_DIR/confirm/<이름>.match`
 # 가 남고, 좌석의 `원인 해소 후 재개` 는 그 일치 기록에 기대어서만 선다. `halt-answer` 는
@@ -82147,6 +82822,46 @@ check "110d: 확인의 git 은 실행 키를 끈 설정으로 돈다" \
       esac
     }
     r=0; gate_confirm_run "$C110D_N" >/dev/null 2>&1 || r=$?; printf "%s" "$r"')" "0"
+
+# 판정의 확인(gate_confirm_probe)은 같은 명령을 같은 읽기 자격으로 돌리되 런 디렉터리에
+# 아무것도 쓰지 않는다. 시간 제한 실행기를 gh 자리의 대역으로 바꿔, 읽기 전용 gh 설정
+# 디렉터리가 어디에 생기고 끝나면 지워지는지를 잰다.
+c110d_sum() {  # c110d_sum — 런 디렉터리의 파일과 내용, 원장의 다이제스트
+  { (cd "$SA_RUN" && find . -type f -exec shasum {} + | LC_ALL=C sort); shasum < "$SA_LEDGER"; } | shasum | cut -c1-16
+}
+c110d_probe() {  # c110d_probe <기록> <로그> [환경 할당…] — 「출력」, 탭은 / 로
+  local rec=$1 log=$2; shift 2
+  C110D_R="$rec" C110D_LOG="$log" C110D_WT="$SA_WT" sb_in eval '
+    for a in '"$*"'; do export "$a"; done
+    gate_metrics_timed() {
+      shift
+      printf "%s\n" "$GH_CONFIG_DIR" >> "$C110D_LOG"
+      mkdir -p "$GH_CONFIG_DIR" && : > "$GH_CONFIG_DIR/hosts.yml"
+      echo MERGED
+    }
+    gate_confirm_probe "$C110D_R" "$C110D_WT" 2>/dev/null' | tr '\t' '/'
+}
+l110dp="$WORK/c110d-probe.log"; : > "$l110dp"
+c110d_new "판정 확인 실행" MERGED "gh pr view 1 --repo o/r --json state --jq .state"
+s110dp=$(c110d_sum)
+check "110d: 판정의 확인은 기대 출력과 같으면 일치 를 낸다" \
+  "$(c110d_probe "$r110d" "$l110dp" CC_GATE_TOKEN_RO=c110d-ro)" "일치"
+d110dp=$(head -1 "$l110dp")
+check "110d: 판정의 확인은 런 디렉터리와 원장에 아무것도 쓰지 않는다" \
+  "$(c110d_sum)|$( [ -e "$SA_RUN/gh-ro" ] && printf 있음 || printf 없음)" "$s110dp|없음"
+check "110d: 판정의 확인의 gh 설정 디렉터리는 런 디렉터리 밖이고 끝나면 지워진다" \
+  "$(case "$d110dp" in ('') printf 빔 ;; ("$SA_RUN"/*) printf 안 ;; (*) printf 밖 ;; esac)|$( [ -e "$d110dp" ] && printf 남음 || printf 지움)" \
+  "밖|지움"
+c110d_new "판정 확인 거부" x "git status"
+: > "$l110dp"
+check "110d: 판정의 확인은 허용 밖 명령을 돌리지 않는다" \
+  "$(c110d_probe "$r110d" "$l110dp" CC_GATE_TOKEN_RO=c110d-ro | cut -d/ -f1)|$(wc -l < "$l110dp" | tr -d ' ')" "거부|0"
+c110d_new "판정 확인 자격 없음" MERGED "gh pr view 1 --repo o/r --json state --jq .state"
+check "110d: 판정의 확인은 읽기 자격이 없으면 판정불가 다" \
+  "$(c110d_probe "$r110d" "$l110dp" CC_GATE_TOKEN_RO= CC_GATE_KEYCHAIN=c110d-absent)|$(wc -l < "$l110dp" | tr -d ' ')" \
+  "판정불가/읽기 자격 없음|0"
+unset -f c110d_sum c110d_probe
+unset l110dp s110dp d110dp
 
 c110d_new "자동 답 스위치" true
 check "110d: 스위치를 끄기 전에는 일치한다 (아래 단언이 공허하지 않다)" "$(c110d_run 'RF#1')" "0|1|0"
@@ -82679,6 +83394,127 @@ check "110f: 열린 선택지 없는 반증 기록은 고정 답을 지킨다" \
   "$(rf110f gate_halt_record_no_options "$w110f/n.md"; printf '%s' "$?")" "0"
 unset -f car110f mk110f rf110f err110f seed110f ad110f
 unset w110f d110f c110f l110f s110f r110f h110f t110f src110f kd110f
+
+# ---------------------------------------------------------------------------
+# 110g. push 전 검사가 끝내 실패한 스테이지의 기록 — 네 답의 경로, 답할 수 있는 주체, 움직인 head
+# --- section: 110g | group: sa | covers: act, halt-answer, gate_halt_answer_route, gate_halt_record_is_push_check, gate_halt_push_check_current, gate_halt_option_labels, gate_halt_auto_answer_admit, gate_reattach_last_row | anchors: 110g: 선택지 네 줄은 수정 절차 문서의 울타리 블록에서 읽는다, 110g: 보이는 선택지 라벨이 기록의 네 줄과 같다, 110g: 사람의 네 답이 각자의 경로로 받힌다, 110g: 좌석과 교대의 답은 받히지 않는다, 110g: head 가 움직이면 무관으로 보고 push 만 거절된다, 110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다, 110g: 스텝이 다른 기록은 이 갈래에 들지 않는다, 110g: 앞선 런이 이월로 적지 않은 답에는 재부착할 세션이 없다, 110g: 앞선 런에서 넘어온 답은 앞선 런의 세션으로 재부착한다, 110g: CI 수정 원인 밖 기록의 넘어온 답도 앞선 런의 세션으로 재부착한다 ---
+#
+# 구현 스테이지와 리뷰의 리드 수정이 같은 꼴의 기록을 쓴다. 스테이지가 쓰고 멈춘 꼴을 원장의
+# 정산 행과 기록 파일로 심고, 답은 게이트의 `halt-answer` 로 쓴다. 선택지 네 줄은 스테이지가
+# 옮겨 적는 수정 절차 문서에서 읽으므로, 문서와 게이트의 라벨이 갈리면 이 절이 실패한다.
+# ---------------------------------------------------------------------------
+o110g=$(awk '
+  index($0, "**The halt record of a check that still fails.**") == 1 { on = 1 }
+  on && $0 == "```" { f++; if (f == 2) exit; next }
+  on && f == 1' "$repo_root/plugins/cc-cmds/skills/_common/fix-cycle.md")
+l110g=$(printf '%s\n' "$o110g" | sed -n 's/^- `\([^`]*\)`.*/\1/p')
+check "110g: 선택지 네 줄은 수정 절차 문서의 울타리 블록에서 읽는다" "$(printf '%s\n' "$l110g" | tr '\n' ';')" \
+  "원인 해소 후 다시 검사;이 세그먼트에서 고친다;무관으로 보고 push;세그먼트 park;"
+mk110g() {  # mk110g <스킬> <커밋 줄> [스텝] — 세그먼트 CK 의 멈춘 시도 2 가 남긴 기록
+  {
+    printf '<!-- cc-pipeline-halt v1; writer=%s; reader=orchestrator; stage=CK#2; run=%s -->\n' "$1" "$SA_ID"
+    printf '**중단 시각**: 2026-12-17T00:00:00Z\n**스킬**: %s\n' "$1"
+    printf '**스텝**: %s\n**분류**: precondition-failed\n' "${3:-push 전 검사 실패 — lint}"
+    printf '**관측 상세**: %s\n무관 판정 — lint: 미확인 · 베이스 통과 · 재실행 통과 · CI 돈다\n' "$2"
+    printf '**질문 문면**: lint 가 실패했다\n**선택지**:\n%s\n' "$o110g"
+    printf '**추천**: `원인 해소 후 다시 검사`\n**추천 근거**: 기기 사실: lint 는 재실행에서 통과했다\n'
+    printf '**선택지 리스크**: `원인 해소 후 다시 검사` — a / `이 세그먼트에서 고친다` — b / `무관으로 보고 push` — c / `세그먼트 park` — d\n'
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$r110g"
+}
+new110g() {  # new110g <스킬> <종류> — 시도 2 가 멈춘 세그먼트와 그 기록
+  sa_new "push 전 검사 실패 — $1" 리뷰없음
+  c110g=$(sa_commit '작업')
+  sa_seg_row CK 선리뷰후머지
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=CK | 종류=%s | 종료 코드=0 | 실행 버전=2 | 세션 id=sess-110g | 부모=router-1 | 종단 부류=의도된 park | 실패 서명=%s/의도된 park/CK#2/%s\n' \
+    "$2" "$2" "${c110g:0:8}" >> "$SA_LEDGER"
+  mkdir -p "$SA_RUN/halt"
+  r110g="$SA_RUN/halt/CK#2.md"
+  mk110g "$1" "커밋=$c110g"
+}
+ans110g() {  # ans110g <선택지> [답한 주체]
+  sag act --manifest "$SA_MANIFEST" --kind halt-answer --target main --segment CK --cutpoint 커밋 \
+    --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 답" \
+    -- "중단 기록=$r110g" "선택지=$1" "답한 주체=${2:-사람}" '근거=픽스처가 고름'
+}
+rows110g() { grep -c '^- `중단 답` ' "$SA_LEDGER" || true; }
+route110g() { in110g gate_halt_answer_route CK "$r110g" "$1" 사람 2>/dev/null || true; }  # <선택지> — 답이 갈 경로
+in110g() {  # in110g <함수> <인자>… — 새로 소싱한 게이트에서 부른다
+  ( cd "$SA_WT" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; RUN_DIR="$2"; LEDGER="$3"; MANIFEST="$4"; shift 4; "$@"' \
+      _ "$GATE" "$SA_RUN" "$SA_LEDGER" "$SA_MANIFEST" "$@" )
+}
+for s110g in implement-unattended:implement review-unattended:review; do
+  k110g=${s110g%%:*}
+  new110g "$k110g" "${s110g#*:}"
+  check "110g: 보이는 선택지 라벨이 기록의 네 줄과 같다 — $k110g" "$(in110g gate_halt_option_labels "$r110g")" "$l110g"
+  n110g=$(rows110g); g110g=''
+  CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 ans110g '원인 해소 후 다시 검사' 좌석; g110g="$g110g$([ "$rc" = 0 ] && printf 받힘 || printf 거절);"
+  CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 ans110g '원인 해소 후 다시 검사' 교대; g110g="$g110g$([ "$rc" = 0 ] && printf 받힘 || printf 거절);"
+  check "110g: 좌석과 교대의 답은 받히지 않는다 — $k110g" "$g110g$(( $(rows110g) - n110g ))" "거절;거절;0"
+  g110g=''
+  for o110g_l in '세그먼트 park' '원인 해소 후 다시 검사' '이 세그먼트에서 고친다' '무관으로 보고 push'; do
+    ans110g "$o110g_l"
+    g110g="$g110g$rc:$(route110g "$o110g_l");"
+  done
+  check "110g: 사람의 네 답이 각자의 경로로 받힌다 — $k110g" "$g110g" "0:원인-보류;0:재부착;0:재부착;0:재부착;"
+done
+
+# 기록의 커밋 — push 만 그 커밋에 묶인다.
+mk110g review-unattended '커밋 줄이 없다'
+n110g=$(rows110g)
+ans110g '무관으로 보고 push'
+g110g=없음
+case "$raw" in *'커밋=<40자 sha>'*) g110g=까닭 ;; esac
+check "110g: 커밋을 적지 않은 기록의 무관으로 보고 push 는 거절된다" \
+  "$([ "$rc" = 0 ] && printf 받힘 || printf 거절)|$(( $(rows110g) - n110g ))|$g110g" "거절|0|까닭"
+mk110g review-unattended "커밋=$c110g"
+sa_commit '둘째 작업' > /dev/null
+n110g=$(rows110g); g110g=''
+ans110g '무관으로 보고 push'
+g110g="$([ "$rc" = 0 ] && printf 받힘 || printf 거절);$(( $(rows110g) - n110g ));"
+for o110g_l in '원인 해소 후 다시 검사' '이 세그먼트에서 고친다'; do
+  ans110g "$o110g_l"
+  g110g="$g110g$rc:$(route110g "$o110g_l");"
+done
+check "110g: head 가 움직이면 무관으로 보고 push 만 거절된다" "$g110g" "거절;0;0:재부착;0:재부착;"
+g110g=''
+for s110g in 'push 전 검사 실패' 'push 전 검사 실패 — lint' 'push 전 검사 실패함 — lint' 'Step 3 — push 전 검사 실패'; do
+  mk110g implement-unattended "커밋=$c110g" "$s110g"
+  g110g="$g110g$(in110g gate_halt_record_is_push_check "$r110g" && printf 예 || printf 아니오);"
+done
+check "110g: 스텝이 다른 기록은 이 갈래에 들지 않는다" "$g110g" "예;예;아니오;아니오;"
+
+# 앞선 런에서 넘어온 답 — 이 런에는 그 키의 시도가 없으므로 재부착할 세션은 앞선 런의
+# 원장에 있다. 앞선 런이 그 답을 이월로 적지 않았으면 넘어온 답이 아니라서 세션이 없다.
+sa_new "push 전 검사 실패 — 넘어온 답" 리뷰없음
+c110g=$(sa_commit '작업')
+sa_seg_row CK 선리뷰후머지
+mkdir -p "$SA_RUN/halt"
+r110g="$SA_RUN/halt/CK#2.md"
+p110g="20261201-110a110a"
+q110g="$(dirname "$SA_RUN")/$p110g/halt/CK#2.md"
+mkdir -p "${q110g%/*}"
+mk110g implement-unattended "커밋=$c110g"
+cp "$r110g" "$q110g"
+{ printf '# 앞선 런\n\n'
+  printf -- '- `stage-result` | 세그먼트=CK | 스테이지=CK | 종류=implement | 종료 코드=0 | 실행 버전=2 | 세션 id=sess-110g-src | 부모=router-1 | 종단 부류=의도된 park | 실패 서명=x\n'
+  printf -- '- `중단 답` | 세그먼트=CK | 중단 기록=%s | 스킬=implement-unattended | 선택지=원인 해소 후 다시 검사 | 답한 주체=사람 | 근거=x | 레인=좌석 | 기록 시각=2026-12-01T01:00:00Z\n' "$q110g"
+} > "$(dirname "$SA_LEDGER")/$p110g.md"
+printf -- '- `중단 답` | 세그먼트=CK | 중단 기록=%s | 스킬=implement-unattended | 선택지=원인 해소 후 다시 검사 | 답한 주체=사람 | 근거=x | 출처 런=%s | 출처 기록=%s | 레인=좌석 | 기록 시각=2026-12-17T01:00:00Z\n' \
+  "$r110g" "$p110g" "$q110g" >> "$SA_LEDGER"
+check "110g: 앞선 런이 이월로 적지 않은 답에는 재부착할 세션이 없다" "$(route110g '원인 해소 후 다시 검사')" ""
+printf -- '- `blocked` | 대상=main | 스코프=act | 원인=막힘 | 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄=4 | 세그먼트=CK | 스테이지=CK | 근거=x\n' \
+  >> "$(dirname "$SA_LEDGER")/$p110g.md"
+g110g=''
+for o110g_l in '원인 해소 후 다시 검사' '이 세그먼트에서 고친다' '무관으로 보고 push' '세그먼트 park'; do
+  g110g="$g110g$(route110g "$o110g_l");"
+done
+check "110g: 앞선 런에서 넘어온 답은 앞선 런의 세션으로 재부착한다" "$g110g" "재부착;재부착;재부착;원인-보류;"
+mk110g implement-unattended "x
+**CI 수정 head**: $c110g" 'CI 수정 원인 밖 — lint'
+check "110g: CI 수정 원인 밖 기록의 넘어온 답도 앞선 런의 세션으로 재부착한다" "$(route110g '선언 밖 수정 허용')" "재부착"
+unset -f mk110g new110g ans110g rows110g route110g in110g
+unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l p110g q110g
 
 # ---------------------------------------------------------------------------
 # 111. 스테이지의 기동 디렉터리 — 비홈 대상의 세그먼트 워크트리, 감사 워크트리, 리뷰전용의 메인 워크트리, 재부착, 소실 거절
@@ -83638,6 +84474,216 @@ check "117f: 다시 받기가 실패하면 4 이고 시험을 시작하지 않�
 rm -rf "$S117F"
 unset -f s117f_git s117f_queued s117f_stamps
 unset S117F s117f_rc s117f_tip
+
+# ---------------------------------------------------------------------------
+# 117g. 무인 check-push 가 베이스에도 있는 실패를 변경의 실패와 가른다
+# --- section: 117g | group: static | covers: check-push, tt_unset_callers, tt_step_record, tt_unrelated, check_push_verdict_file | anchors: 117g: 베이스에도 있는 lint 실패 뒤 지명한 절이 한 번 돌고 0 으로 끝난다, 117g: 부른 쪽의 ORCH_ROOT 는 lint 에 닿지 않는다, 117g: 베이스에도 있는 유도 목표 실패는 지명한 목표를 막지 않고 0 으로 끝난다, 117g: 한 번만 실패한 유도 목표는 1 이고 도장이 없으며 지명한 목표는 한 번 돈다, 117g: 같은 커밋의 실패 뒤 통과는 앞선 실패를 이름 댄다, 117g: 시험 트리에만 있는 실패 줄이 섞인 lint 는 1 이다, 117g: 지명한 목표의 실패는 베이스에도 있어도 1 이다, 117g: CI 가 lint 를 돌리지 않는 변경은 1 이다, 117g: 기록 셸은 실패한 명령 뒤의 명령까지 돌리고 출력을 남긴다, 117g: 검사 스크립트가 환경에서 받는 이름은 모두 지우는 목록에 있다 ---
+#
+# 한 작은 레포에서 베이스 커밋과 head 커밋을 사례마다 새로 만들고, 신선한 FETCH_HEAD 를 손으로
+# 쓴 뒤 무인 check-push 를 부른다. lint·readme·check-cheap 은 픽스처 Makefile 을 진짜 make 로
+# 돌리고, 목표와 절은 기록을 남기는 대역이다. 스크립트는 `data/<이름>-fail` 이 트리에 있으면
+# 실패하므로, 그 파일을 어느 커밋에 두는지가 실패가 어느 쪽에 있는지를 정한다.
+# ---------------------------------------------------------------------------
+S117G="$WORK/s117g"; rm -rf "$S117G"
+mkdir -p "$S117G/home" "$S117G/bin" "$S117G/run" "$S117G/work/scripts" "$S117G/work/tools" "$S117G/work/data" "$S117G/work/.github/workflows"
+S117G=$(cd -P "$S117G" && pwd)
+s117g_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR \
+    git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false \
+    -c init.defaultBranch=master "$@"
+}
+(
+  cd "$S117G/work" || exit 1
+  s117g_git init -q --bare "$S117G/origin.git"
+  s117g_git init -q
+  s117g_git remote add origin "$S117G/origin.git"
+  printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+  printf 'readme\n' > README.md
+  printf 'lint:\n\t@bash tools/lint.sh\nreadme:\n\t@:\ncheck-cheap:\n\t@:\n' > Makefile
+  printf 'run/tools/a.sh\nrun/tools/n.sh\n' > goals.txt
+  printf 'jobs:\n  lint-and-readme:\n    runs-on: x\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+  cp "$repo_root/scripts/ci-paths.sh" scripts/ci-paths.sh
+  printf '경로\tlint\tdata/**\n' > scripts/ci-paths.tsv
+  printf 'a\n' > data/a.txt
+  printf 'n\n' > data/n.txt
+  cat > tools/lint.sh <<EOF
+printf 'orch:%s\n' "\${ORCH_ROOT-없음}" >> "$S117G/orch.log"
+bad=0
+[ ! -f data/lint-fail ] || { echo "FAIL: 베이스의 줄 — \$\$"; bad=1; }
+[ ! -f data/lint-head ] || { echo "FAIL: head 의 줄"; bad=1; }
+exit "\$bad"
+EOF
+  cat > tools/a.sh <<EOF
+cat data/a.txt
+[ ! -f data/a-fail ] || { echo "FAIL: a — \$\$"; exit 1; }
+if [ -f data/a-once ] && [ ! -e "$S117G/once" ]; then
+  : > "$S117G/once"
+  echo "FAIL: 한 번"
+  exit 1
+fi
+EOF
+  printf 'cat data/n.txt\n[ ! -f data/n-fail ] || { echo "FAIL: n"; exit 1; }\n' > tools/n.sh
+  s117g_git add -A && s117g_git commit -q -m U && s117g_git branch -q u
+) > "$S117G/init.log" 2>&1
+cat > "$S117G/bin/tree-make" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do last="\$a"; done
+case "\$last" in
+  print-rest-goals) cat goals.txt ;;
+  run/tools/*) printf '%s\n' "\$last" >> "$S117G/items.log"; bash "\${last#run/}" ;;
+esac
+EOF
+cat > "$S117G/bin/tree-gate" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  --list) printf 's1 # t\n' ;;
+  *) printf 'gate:%s\n' "\$*" >> "$S117G/items.log"; echo 'test-gate: 1 passed, 0 failed' ;;
+esac
+exit 0
+EOF
+cat > "$S117G/bin/shard" <<'EOF'
+#!/usr/bin/env bash
+only=""
+while [ "$#" -gt 0 ]; do case "$1" in --only) only="${2-}"; shift 2 ;; *) shift ;; esac; done
+k=0
+for id in $(printf '%s' "$only" | tr ',' ' '); do k=$((k + 1)); printf '%s\t-\t%s\n' "$k" "$id"; done
+EOF
+printf '#!/usr/bin/env bash\nexit 9\n' > "$S117G/bin/gh"
+chmod +x "$S117G/bin/tree-make" "$S117G/bin/tree-gate" "$S117G/bin/shard" "$S117G/bin/gh"
+s117g_n=0
+# s117g_at <베이스에 더할 파일> <head 에 더할 파일>… — u 에서 갈라진 베이스와 head. head 가 체크아웃된다.
+s117g_at() {
+  local b="$1" f
+  shift
+  s117g_n=$((s117g_n + 1))
+  (
+    cd "$S117G/work" || exit 1
+    s117g_git checkout -q -b "b$s117g_n" u
+    [ -z "$b" ] || printf 'x\n' > "$b"
+    s117g_git add -A && s117g_git commit -q --allow-empty -m "b$s117g_n"
+    s117g_git checkout -q -b "h$s117g_n" u
+    for f in "$@"; do printf 'h%s\n' "$s117g_n" > "$f"; done
+    s117g_git add -A && s117g_git commit -q -m "h$s117g_n"
+  ) > /dev/null 2>&1
+  s117g_fetch
+  : > "$S117G/items.log"; : > "$S117G/orch.log"
+  rm -rf "$S117G/work/.git/cc-cmds-check-push"
+}
+# s117g_fetch — 이 사례의 베이스를 가리키는 신선한 FETCH_HEAD.
+s117g_fetch() {
+  printf "%s\t\tbranch 'master' of %s\n" "$(cd "$S117G/work" && s117g_git rev-parse "b$s117g_n")" \
+    "$S117G/origin.git" > "$S117G/work/.git/FETCH_HEAD"
+}
+# s117g_run [<이름>=<값>]… — 물려받은 파이프라인 변수를 지운 환경의 무인 check-push. s117g_rc 와 $S117G/out.
+s117g_run() {
+  s117g_rc=0
+  (
+    for v in $(compgen -e); do
+      case "$v" in CC_PIPELINE_*|CHECK_PUSH_*|CC_CHECK_PUSH_*|CC_TEST_TREE_*|CC_TEST_SLOT*) unset "$v" ;; esac
+    done
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES ORCH_ROOT
+    cd "$S117G/work" || exit 2
+    exec env HOME="$S117G/home" CC_PIPELINE_RUN_ID=t117g CC_PIPELINE_RUN_DIR="$S117G/run" CC_PIPELINE_SEGMENT=S \
+      CHECK_PUSH_JOBS=2 CHECK_PUSH_REUSE=0 CC_TEST_SLOTS=0 CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8" CC_CHECK_PUSH_KEEP=0 \
+      CC_TEST_TREE_MAKE="$S117G/bin/tree-make" CC_TEST_TREE_GATE="$S117G/bin/tree-gate" \
+      CC_TEST_TREE_SHARD="$S117G/bin/shard" CC_TEST_TREE_GH="$S117G/bin/gh" "$@" \
+      bash "$repo_root/scripts/check-push.sh" run
+  ) < /dev/null > "$S117G/out" 2>&1 || s117g_rc=$?
+}
+# s117g_field <필드> — 이 사례가 남긴 도장의 값. 도장이 없으면 `도장없음`.
+s117g_field() {
+  local f
+  f=$(find "$S117G/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | sed -n '1p')
+  if [ -n "$f" ]; then sed -n "s/^$1=//p" "$f"; else printf 도장없음; fi
+}
+s117g_has() { grep -c -F -- "$1" "$S117G/out" || true; }
+s117g_ran() { grep -c -x -F -- "$1" "$S117G/items.log" || true; }  # 예상 시간을 묻는 호출도 목표 이름을 싣는다
+
+s117g_at data/lint-fail data/zz.txt
+s117g_run ORCH_ROOT=/nonexistent CHECK_PUSH_SECTIONS=s1
+check "117g: 베이스에도 있는 lint 실패 뒤 지명한 절이 한 번 돌고 0 으로 끝난다" \
+  "$s117g_rc|$(s117g_ran 'gate:--sections s1')|$(s117g_field 무관실패)" "0|1|lint"
+check "117g: 통과한 실행이 무관 실패를 이름 댄다" "$(s117g_has 'check-push: 무관 실패 — lint (')" "1"
+check "117g: 부른 쪽의 ORCH_ROOT 는 lint 에 닿지 않는다" "$(sort -u "$S117G/orch.log")" "orch:없음"
+check "117g: 판정 파일은 커밋과 판정과 판정 줄을 싣는다" "$(cat "$S117G/run/push-check/S.md" 2>/dev/null)" \
+  "커밋=$(cd "$S117G/work" && s117g_git rev-parse HEAD)
+판정=무관통과
+- 무관 판정 — lint: 무관 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다"
+
+s117g_at "" data/zz.txt
+s117g_run
+check "117g: 실패 없는 통과는 판정 파일을 지운다" \
+  "$s117g_rc|$([ -e "$S117G/run/push-check/S.md" ] && printf 있음 || printf 없음)|$(s117g_field 무관실패)" "0|없음|없음"
+
+s117g_at data/a-fail data/a.txt
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 베이스에도 있는 유도 목표 실패는 지명한 목표를 막지 않고 0 으로 끝난다" \
+  "$s117g_rc|$(s117g_ran run/tools/n.sh)|$(s117g_field 무관실패)" "0|1|run/tools/a.sh"
+
+rm -f "$S117G/once"
+s117g_at "" data/a-once
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 한 번만 실패한 유도 목표는 1 이고 도장이 없으며 지명한 목표는 한 번 돈다" \
+  "$s117g_rc|$(s117g_ran run/tools/n.sh)|$(s117g_field 무관실패)" "1|1|도장없음"
+check "117g: 한 번만 실패한 유도 목표의 판정 줄" \
+  "$(s117g_has 'check-push: 무관 판정 — run/tools/a.sh: 미확인 · 베이스 통과 · 재실행 통과 · CI 돈다')" "1"
+check "117g: 멈춘 실행의 판정 파일은 멈춤이다" "$(sed -n 's/^판정=//p' "$S117G/run/push-check/S.md" 2>/dev/null)" "멈춤"
+s117g_fetch
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 같은 커밋의 실패 뒤 통과는 앞선 실패를 이름 댄다" \
+  "$s117g_rc|$(s117g_has 'check-push: 앞선 실패 — run/tools/a.sh')|$(s117g_field 앞선실패)" "0|1|run/tools/a.sh"
+
+s117g_at data/lint-fail data/lint-head
+s117g_run
+check "117g: 시험 트리에만 있는 실패 줄이 섞인 lint 는 1 이다" \
+  "$s117g_rc|$(s117g_field 무관실패)|$(s117g_has 'check-push: 무관 판정 — lint: 미확인 · 베이스 다른 실패 · 재실행 실패 · CI 돈다')" "1|도장없음|1"
+
+s117g_at data/n-fail data/n.txt
+s117g_run CHECK_PUSH_GOALS=run/tools/n.sh
+check "117g: 지명한 목표의 실패는 베이스에도 있어도 1 이다" \
+  "$s117g_rc|$(s117g_field 무관실패)|$(s117g_has 'check-push: 무관 판정 — run/tools/n.sh: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 돈다')" "1|도장없음|1"
+
+s117g_at data/lint-fail h.txt
+s117g_run
+check "117g: CI 가 lint 를 돌리지 않는 변경은 1 이다" \
+  "$s117g_rc|$(s117g_field 무관실패)|$(s117g_has 'check-push: 무관 판정 — lint: 미확인 · 베이스 같은 실패 · 재실행 안 함 · CI 안 돈다 (')" "1|도장없음|1"
+
+# 기록 셸 — 여러 줄 `@` 명령과 `$(shell …)` 값이 그대로이고, 실패한 명령 뒤도 돈다.
+mkdir -p "$S117G/rec"
+cat > "$S117G/rec/Makefile" <<'EOF'
+V := $(shell printf '값 하나')
+multi:
+	@bad=1; \
+	  test "$$bad" = 0 || { echo "FAIL: 둘 $(V)" >&2; exit 1; }
+	@echo "뒤 $(V)" > after.txt
+EOF
+s117g_got=$(
+  unset CC_CHECK_PUSH_MAKE CC_TEST_SLOT_HELD
+  CC_TEST_SLOTS=0 bash -c '. "$1"; TT_WORK="$2"; tt_step_record multi "$2/log" > /dev/null 2>&1 || exit 1
+    f=$(tt_step_failed "$2/log")
+    printf "%s|%s|%s" "$(cat "$2/log/rc")" "$(printf "%s\n" "$f" | grep -c .)" "$(cat "$2/log/cmds/$f/err")"' \
+    _ "$repo_root/scripts/test-tree.sh" "$S117G/rec" < /dev/null
+)
+check "117g: 기록 셸은 실패한 명령 뒤의 명령까지 돌리고 출력을 남긴다" \
+  "$s117g_got|$(cat "$S117G/rec/after.txt" 2>/dev/null)" "0|1|FAIL: 둘 값 하나|뒤 값 하나"
+
+# 검사 스크립트가 경로나 상한을 받는 환경 이름. 목록에 없는 이름은 부른 쪽의 값이 시험 트리의
+# 검사를 다른 곳으로 돌린다. XDG_STATE_HOME 은 검사의 대상이 아니라 상태를 두는 자리다.
+s117g_names=$(grep -hoE '[A-Za-z_][A-Za-z0-9_]*="?[$][{][A-Z][A-Z0-9_]*:-' "$repo_root"/scripts/lint-*.sh \
+  "$repo_root/scripts/generate-readme.sh" "$repo_root/scripts/ci-paths.sh" "$repo_root/scripts/test-meta-invariants.sh" \
+  | sed -e 's/^.*{//' -e 's/:-$//' | LC_ALL=C sort -u)
+s117g_list=$(CC_TEST_SLOTS=0 bash -c '. "$1"; printf "%s" "$TT_SCAN_OVERRIDES"' _ "$repo_root/scripts/test-tree.sh" < /dev/null)
+s117g_miss=""
+for s117g_v in $s117g_names; do
+  case " $s117g_list XDG_STATE_HOME " in *" $s117g_v "*) ;; *) s117g_miss="$s117g_miss $s117g_v" ;; esac
+done
+[ -n "$s117g_names" ] || s117g_miss=" (뽑은 이름 0개)"
+check "117g: 검사 스크립트가 환경에서 받는 이름은 모두 지우는 목록에 있다" "${s117g_miss:-없음}" "없음"
+rm -rf "$S117G"
+unset -f s117g_git s117g_at s117g_fetch s117g_run s117g_field s117g_has s117g_ran
+unset S117G s117g_n s117g_rc s117g_got s117g_names s117g_list s117g_miss s117g_v
 
 # ---------------------------------------------------------------------------
 # 118. 지난 다섯 세그먼트의 변경 파일에서 유도한 목표가 그들이 CI 에서 처음 실패한 목표를 담는다
@@ -85284,6 +86330,223 @@ check "124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않�
 unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_amp s124_c13
 unset s124_notice s124_failline s124_c15 s124_c16 s124_br s124_c17 s124_kind
 unset -f s124_case s124_seg s124_rules s124_once s124_state s124_calls s124_snap s124_plan403 s124_branch
+
+# ---------------------------------------------------------------------------
+# 125. 백그라운드 작업 회수 훅은 CPU 한도를 넘긴 작업을 경고한 뒤 유예가 지나면 끝낸다
+# --- section: 125 | group: static | covers: bg-reclaim-hook | anchors: 125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다, 125: 쉬는 세션의 Stop 대기는 경고로 깨운다, 125: 한도를 넘긴 작업은 유예 뒤 회수된다, 125: CPU 를 쓰지 않는 작업은 회수되지 않는다, 125: 도구 묶음 훅은 경고를 넣는다, 125: 한도를 올린 작업은 유예가 지나도 남는다, 125: 추적하지 않는 pid 의 한도 올리기는 거부된다, 125: 무인 스테이지에서는 훅이 비킨다, 125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다, 125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다, 125: 바뀐 한도도 이미 넘었으면 새 경고와 새 마감을 준다, 125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다, 125: 막 만든 빈 감시 잠금은 존중된다, 125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다, 125: 세션이 끝나면 감시자도 끝난다 ---
+#
+# 백그라운드 작업 회수 훅을 가짜 claude 앞에서 돌린다. 가짜 claude 는 `set -m` 으로
+# Bash 도구 셸 모양의 작업 셸(`bash -c "source …/shell-snapshots/snapshot-… && eval '…'"`)
+# 을 각자의 프로세스 그룹으로 띄우고, 훅은 `CC_BG_RECLAIM_CLAUDE_PID` 로 그 pid 를
+# 받는다. 기본 한도 3초·유예 8초·주기 1초로 줄여, CPU 를 쓰는 작업이 경고되고 유예 뒤
+# 회수되는 것과, 쉬는 작업·표지로 한도를 올린 작업·`ctl.sh extend` 로 한도를 올린
+# 작업이 남는 것을 본다. 기다림은 모두 `wait_until` 이다.
+# ---------------------------------------------------------------------------
+S125="$WORK/s125"; rm -rf "$S125"; mkdir -p "$S125/shell-snapshots"
+S125_HOOK="$repo_root/plugins/cc-cmds/hooks/bg-reclaim-hook.sh"
+S125_CTL="$repo_root/plugins/cc-cmds/hooks/bg-reclaim/ctl.sh"
+: > "$S125/shell-snapshots/snapshot-bash-test.sh"
+: > "$S125/run"
+printf '%s\n' 'while :; do :; done' > "$S125/busy.sh"
+printf '%s\n' 'while [ -e "$1/run" ]; do sleep 1; done' > "$S125/idle.sh"
+cat > "$S125/claude.sh" <<'FAKECLAUDE'
+D=$1
+set -m
+spawn() {
+  bash -c "source $D/shell-snapshots/snapshot-bash-test.sh 2>/dev/null || true && eval '$2' < /dev/null" \
+    </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$D/$1.pid"
+}
+spawn job1 "bash $D/busy.sh & wait"
+spawn job2 "bash $D/idle.sh $D & wait"
+spawn job3 "CC_BG_CPU_LIMIT=2h bash $D/idle.sh $D & wait"
+while [ -e "$D/run" ] && [ ! -e "$D/spawn4" ]; do sleep 0.2; done
+[ -e "$D/run" ] && spawn job4 "bash $D/busy.sh & wait"
+while [ -e "$D/run" ]; do sleep 0.2; done
+FAKECLAUDE
+bash "$S125/claude.sh" "$S125" >/dev/null 2>&1 &
+s125_claude=$!
+s125_hook_in() {
+  local in=$1; shift
+  printf '%s' "$in" | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$S125/state" \
+    CC_BG_RECLAIM_CLAUDE_PID="$s125_claude" CC_BG_RECLAIM_DEFAULT_CPU_SEC=3 \
+    CC_BG_RECLAIM_GRACE_SEC=8 CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_HOOK" "$@"
+}
+s125_hook() { s125_hook_in '{}' "$@"; }
+s125_ctl() { CC_BG_RECLAIM_DIR="$S125/state" CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_CTL" "$@"; }
+s125_has() { [ -s "$1" ]; }
+s125_gone() { ! kill -0 "$1" 2>/dev/null; }
+s125_tracked() {
+  [ -f "$S125/state/procs/$(cat "$S125/job1.pid")" ] \
+    && [ -f "$S125/state/procs/$(cat "$S125/job2.pid")" ] \
+    && [ -f "$S125/state/procs/$(cat "$S125/job3.pid")" ]
+}
+s125_warn_pending() {
+  set -- "$S125/state/events/$s125_claude/pending/"*-warn-*
+  [ -e "$1" ]
+}
+s125_cleared() { [ "$(cut -f6 "$S125/state/procs/$1" 2>/dev/null)" = - ]; }
+s125_line() { printf '%s\n' "$1" | grep -F "pid $2 · cpu" | grep -c -F "$3" || true; }
+
+wait_until s125_has "$S125/job3.pid" || bad "125: 가짜 claude 가 작업 셸을 띄우지 못했다"
+s125_j1=$(cat "$S125/job1.pid"); s125_j2=$(cat "$S125/job2.pid"); s125_j3=$(cat "$S125/job3.pid")
+s125_hook prompt >/dev/null
+wait_until s125_tracked || bad "125: 감시자가 작업 셸을 추적하지 못했다"
+
+# 추적이 선 뒤의 프롬프트는 세 작업 셸을 목록에 싣고, 표지가 준 한도를 쓴다.
+s125_out=$(s125_hook prompt)
+s125_ctx=$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+check "125: 프롬프트 훅은 추적 중인 작업과 표지의 한도를 알린다" \
+  "$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)|$(s125_line "$s125_ctx" "$s125_j1" 'limit 3 s')|$(s125_line "$s125_ctx" "$s125_j2" 'limit 3 s')|$(s125_line "$s125_ctx" "$s125_j3" 'limit 120 min')" \
+  "UserPromptSubmit|1|1|1"
+
+# 쉬는 세션의 Stop 대기는 CPU 를 쓰는 작업의 경고가 나오면 그것을 stderr 에 싣고 2 로 끝난다.
+( s125_hook stop-wait > /dev/null 2> "$S125/sw.err"; printf '%s\n' "$?" > "$S125/sw.rc" ) &
+s125_sw=$!
+wait_until s125_has "$S125/sw.rc" || bad "125: Stop 대기가 끝나지 않았다"
+wait_pid_gone "$s125_sw" || true
+s125_swwarn=no
+grep -q -F 'CPU limit reached' "$S125/sw.err" && grep -q -F "(job shell $s125_j1)" "$S125/sw.err" && s125_swwarn=yes
+check "125: 쉬는 세션의 Stop 대기는 경고로 깨운다" "$(cat "$S125/sw.rc")|$s125_swwarn" "2|yes"
+
+# 유예가 지나면 작업 셸이 이끄는 그룹이 끝나고, 다음 프롬프트가 회수를 알린다.
+wait_until s125_gone "$s125_j1" || bad "125: 한도를 넘긴 작업이 회수되지 않았다"
+s125_state=alive; s125_gone "$s125_j1" && s125_state=gone
+s125_ctx=$(s125_hook prompt | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+s125_term=no; s125_grp=no
+case "$s125_ctx" in *"Terminated pid"*) s125_term=yes ;; esac
+case "$s125_ctx" in *"to process group $s125_j1."*) s125_grp=yes ;; esac
+check "125: 한도를 넘긴 작업은 유예 뒤 회수된다" "$s125_state|$s125_term|$s125_grp" "gone|yes|yes"
+
+# CPU 를 쓰지 않는 작업과 표지로 한도를 올린 작업은 같은 시간 동안 경고도 회수도 받지 않는다.
+s125_quiet=none
+grep -r -q -F -e "(job shell $s125_j2)" -e "(job shell $s125_j3)" "$S125/state/events" && s125_quiet=hit
+s125_a2=gone; kill -0 "$s125_j2" 2>/dev/null && s125_a2=alive
+s125_a3=gone; kill -0 "$s125_j3" 2>/dev/null && s125_a3=alive
+check "125: CPU 를 쓰지 않는 작업은 회수되지 않는다" "$s125_a2|$s125_a3|$s125_quiet" "alive|alive|none"
+
+# 넷째 작업의 경고는 도구 묶음 훅이 넣고, extend 로 올린 한도는 마감을 지운다.
+: > "$S125/spawn4"
+wait_until s125_warn_pending || bad "125: 넷째 작업의 경고가 나오지 않았다"
+for s125_f in "$S125/state/events/$s125_claude/pending/"*-warn-*; do
+  s125_p4=${s125_f##*-warn-}
+  break
+done
+# 하위 에이전트의 도구 묶음(입력에 agent_id)은 경고를 가져가지 않아, 경고가 메인 스레드 몫으로 남는다.
+s125_out=$(s125_hook_in '{"agent_id":"a125","agent_type":"Explore"}' batch); s125_arc=$?
+s125_left=gone; s125_warn_pending && s125_left=pending
+check "125: 하위 에이전트의 도구 묶음 훅은 경고를 가져가지 않는다" "$s125_arc|$s125_out|$s125_left" "0||pending"
+s125_out=$(s125_hook batch)
+s125_bw=no
+s125_ctx=$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+case "$s125_ctx" in *"CPU limit reached: pid $s125_p4 "*) s125_bw=yes ;; esac
+check "125: 도구 묶음 훅은 경고를 넣는다" \
+  "$(printf '%s' "$s125_out" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)|$s125_bw" "PostToolBatch|yes"
+# 분 값은 새 총 한도다. 이미 쓴 CPU(가짜 ps 가 1:02:03 으로 답한다) 이하의 값은 한도 파일을 쓰지 않고 거부된다.
+mkdir -p "$S125/fakebin"
+printf '#!/bin/sh\ncase " $* " in *" time= "*) echo "   1:02:03"; exit 0 ;; esac\nexec %s "$@"\n' \
+  "$(command -v ps)" > "$S125/fakebin/ps"
+chmod +x "$S125/fakebin/ps"
+( PATH="$S125/fakebin:$PATH"; s125_ctl extend "$s125_p4" 30 ) >/dev/null 2> "$S125/x.err"; s125_lrc=$?
+s125_lmsg=no; grep -q -F 'already used 1:02:03' "$S125/x.err" && s125_lmsg=yes
+s125_lf=absent; [ -e "$S125/state/limits/$s125_p4" ] && s125_lf=present
+check "125: 이미 쓴 CPU 이하의 한도 올리기는 거부된다" "$s125_lrc|$s125_lmsg|$s125_lf" "1|yes|absent"
+# 바뀐 한도를 감시자가 읽을 때 이미 넘었으면, 옛 마감이 아니라 새 경고와 새 마감을 준다.
+s125_dl0=$(cut -f6 "$S125/state/procs/$s125_p4" 2>/dev/null)
+printf '%s\t%s\t%s\n' "$s125_p4" 2 "$(cut -f2 "$S125/state/procs/$s125_p4" 2>/dev/null)" \
+  > "$S125/state/limits/$s125_p4"
+s125_rewarned() {
+  s125_warn_pending && [ "$(cut -f4 "$S125/state/procs/$s125_p4" 2>/dev/null)" = 2 ]
+}
+s125_rw=none; wait_until s125_rewarned && s125_rw=warned
+s125_dl1=$(cut -f6 "$S125/state/procs/$s125_p4" 2>/dev/null)
+s125_newdl=same; [ -n "$s125_dl0" ] && [ "$s125_dl0" != - ] && [ "$s125_dl1" != - ] \
+  && [ "$s125_dl1" -gt "$s125_dl0" ] && s125_newdl=later
+check "125: 바뀐 한도도 이미 넘었으면 새 경고와 새 마감을 준다" "$s125_rw|$s125_newdl" "warned|later"
+s125_ctl extend "$s125_p4" 1 >/dev/null 2>&1; s125_xrc=$?
+wait_until s125_cleared "$s125_p4" || bad "125: 올린 한도가 마감을 지우지 않았다"
+s125_dl=set; s125_cleared "$s125_p4" && s125_dl=cleared
+s125_a4=gone; kill -0 "$s125_p4" 2>/dev/null && s125_a4=alive
+check "125: 한도를 올린 작업은 유예가 지나도 남는다" "$s125_xrc|$s125_dl|$s125_a4" "0|cleared|alive"
+
+s125_ctl extend "$s125_claude" 5 >/dev/null 2>&1; s125_nrc=$?
+check "125: 추적하지 않는 pid 의 한도 올리기는 거부된다" "$s125_nrc" "1"
+
+s125_out=$(printf '{}' | CC_PIPELINE_RUN_ID=x CC_BG_RECLAIM_DIR="$S125/state2" \
+  CC_BG_RECLAIM_CLAUDE_PID="$s125_claude" bash "$S125_HOOK" prompt 2>&1); s125_urc=$?
+s125_ud=absent; [ -e "$S125/state2" ] && s125_ud=present
+check "125: 무인 스테이지에서는 훅이 비킨다" "$s125_out|$s125_urc|$s125_ud" "|0|absent"
+
+# 감시 잠금과 상태 디렉터리의 신뢰는 작업 셸이 없는 claude(대기 보유 프로세스) 앞에서 따로 본다.
+wait_holder >/dev/null 2>&1 & s125_sc=$!; FX_PIDS="${FX_PIDS:-}$s125_sc "
+s125_hook_at() {
+  printf '{}' | env -u CC_PIPELINE_RUN_ID CC_BG_RECLAIM_DIR="$1" CC_BG_RECLAIM_CLAUDE_PID="$s125_sc" \
+    CC_BG_RECLAIM_POLL_SEC=1 bash "$S125_HOOK" prompt >/dev/null 2>&1
+}
+s125_relocked() {
+  local p
+  p=$(cut -f1 "$1/watch.lock/pid" 2>/dev/null)
+  [ -n "$p" ] && [ "$p" != "$2" ] && kill -0 "$p" 2>/dev/null
+}
+# pid 파일의 감시자는 죽었고 owner 파일은 없는 잠금.
+true & s125_dead=$!; wait "$s125_dead"
+mkdir -m 700 "$S125/st3"; mkdir "$S125/st3/watch.lock"
+printf '%s\t%s\n' "$s125_dead" "Thu Jan  1 00:00:00 1970" > "$S125/st3/watch.lock/pid"
+s125_hook_at "$S125/st3"
+s125_r3=kept; wait_until s125_relocked "$S125/st3" "$s125_dead" && s125_r3=restarted
+# 만든 뒤 1분이 지났는데 두 파일이 다 없는 빈 잠금.
+mkdir -m 700 "$S125/st4"; mkdir "$S125/st4/watch.lock"
+touch -t 200001010000 "$S125/st4/watch.lock"
+s125_hook_at "$S125/st4"
+s125_r4=kept; wait_until s125_relocked "$S125/st4" "" && s125_r4=restarted
+check "125: 주인이 죽은 감시 잠금은 다음 훅이 되살린다" "$s125_r3|$s125_r4" "restarted|restarted"
+# 막 만든 빈 잠금은 그 주인이 아직 쓰는 중으로 보고 건드리지 않는다.
+mkdir -m 700 "$S125/st5"; mkdir "$S125/st5/watch.lock"
+s125_hook_at "$S125/st5"
+s125_r5=kept; [ -e "$S125/st5/watch.lock/pid" ] && s125_r5=replaced
+s125_reg5=no; [ -e "$S125/st5/claudes/$s125_sc" ] && s125_reg5=yes
+check "125: 막 만든 빈 감시 잠금은 존중된다" "$s125_reg5|$s125_r5" "yes|kept"
+# 남에게 열린 디렉터리와 심볼릭 링크는 쓰지 않는다.
+mkdir -m 755 "$S125/st6"
+s125_hook_at "$S125/st6"
+s125_t6=unused; [ -e "$S125/st6/claudes" ] || [ -e "$S125/st6/watch.lock" ] && s125_t6=used
+mkdir -m 700 "$S125/st7real"; ln -s "$S125/st7real" "$S125/st7"
+s125_hook_at "$S125/st7"
+s125_t7=unused; [ -e "$S125/st7real/claudes" ] || [ -e "$S125/st7real/watch.lock" ] && s125_t7=used
+check "125: 믿을 수 없는 상태 디렉터리에서는 훅이 비킨다" "$s125_t6|$s125_t7" "unused|unused"
+s125_ws=""
+for s125_d in "$S125/st3" "$S125/st4"; do
+  s125_ws="$s125_ws $(cut -f1 "$s125_d/watch.lock/pid" 2>/dev/null)"
+done
+kill -KILL "$s125_sc" >/dev/null 2>&1
+for s125_w in $s125_ws; do
+  wait_until s125_gone "$s125_w" || kill -KILL "$s125_w" >/dev/null 2>&1
+done
+
+# 정리: 작업 그룹, 가짜 claude, 감시자 순으로 내린다.
+rm -f "$S125/run"
+for s125_j in "$s125_j1" "$s125_j2" "$s125_j3" "$(cat "$S125/job4.pid" 2>/dev/null)"; do
+  [ -n "$s125_j" ] && kill -KILL -- "-$s125_j" >/dev/null 2>&1
+done
+wait_pid_gone "$s125_claude" || kill -KILL "$s125_claude" >/dev/null 2>&1
+# 등록된 claude 가 사라지고 추적할 것도 없으면 감시자는 스스로 끝난다.
+s125_w=$(cut -f1 "$S125/state/watch.lock/pid" 2>/dev/null)
+s125_wend=none
+if [ -n "$s125_w" ]; then
+  s125_wend=stayed
+  wait_until s125_gone "$s125_w" && s125_wend=exited
+  [ "$s125_wend" = exited ] || kill -KILL "$s125_w" >/dev/null 2>&1
+fi
+check "125: 세션이 끝나면 감시자도 끝난다" "$s125_wend" "exited"
+rm -rf "$S125"
+
+unset S125 S125_HOOK S125_CTL s125_claude s125_j1 s125_j2 s125_j3 s125_out s125_ctx s125_sw s125_swwarn
+unset s125_state s125_term s125_grp s125_quiet s125_a2 s125_a3 s125_p4 s125_bw s125_xrc s125_dl s125_a4
+unset s125_nrc s125_urc s125_ud s125_j s125_w s125_wend s125_f s125_arc s125_left s125_lrc s125_lmsg s125_lf
+unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d s125_reg5
+unset s125_dl0 s125_dl1 s125_rw s125_newdl
+unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked s125_rewarned
+unset -f s125_warn_pending s125_cleared s125_line
 
 # --- epilogue-begin ---
 #
