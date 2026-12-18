@@ -2290,6 +2290,11 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|**No `시각-판정` record is written while an approved screen waits for its reflection.**
 무인 발행|visual-publish-unattended/SKILL.md|**A screen whose re-check differs never ends this list.**
 무인 발행|visual-publish-unattended/SKILL.md|then go on with the next screen answered `승인` and with items 3 to 6
+무인 발행|visual-publish-unattended/SKILL.md|**Read the owed-record file before judging each screen.**
+무인 발행|visual-publish-unattended/SKILL.md|this answer writes no approval line for it, however the comparison reads now
+무인 발행|visual-publish-unattended/SKILL.md|**The entry is therefore written before the screen file is overwritten**
+무인 발행|visual-publish-unattended/SKILL.md|read and overwrite the canvas of those screens alone
+무인 발행|visual-publish-unattended/SKILL.md|on a sidecar approved per screen, the judged screen's URL alone. When the bytes read differ from the screen files, write that screen's owed entry first
 무인 발행|visual-publish-unattended/SKILL.md|writes the owed-record file instead and goes on with what is left of the list above
 무인 발행|visual-publish-unattended/SKILL.md|under `공통` a piece replaces only an earlier piece of its own kind
 무인 발행|visual-publish-unattended/SKILL.md|A re-check of the `승인` branch that differs writes the file whether or not such a screen stands (item 2).
