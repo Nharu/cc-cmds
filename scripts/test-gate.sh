@@ -54910,7 +54910,7 @@ p57m_o=$(p57m_src "$P57M_G1" "pin_release_find \"\$RUN_DIR\"
 check "57M: 픽스처 — replace ref 가 메인 체크아웃에서 원격 끝 커밋을 다른 트리로 읽게 한다 (아래 단언이 공허하지 않다)" \
   "$( [ -n "$p57m_evil" ] && [ -n "$P57M_RTREE" ] \
       && [ "$(cd "$P57M_M" && git rev-parse "$P57M_TIP:plugins/cc-cmds" 2>/dev/null)" != "$P57M_RTREE" ] \
-      && (cd "$P57M_M" && git show "$P57M_TIP:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null) | grep -q 999.0.0 \
+      && [[ "$(cd "$P57M_M" && git show "$P57M_TIP:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null)" == *999.0.0* ]] \
       && printf yes || printf no )" "yes"
 check "57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다" \
   "$p57m_o" "있음|$P57M_TIP|$P57M_RTREE|99.0.0|99.0.0"
@@ -54978,6 +54978,43 @@ rm -rf "$P57M/x"
 check "57M: 없는 트리를 꺼내면 실패한다" \
   "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' 0000000000000000000000000000000000000000 '$P57M/y' && printf 됨 || printf 실패")" "실패"
 rm -rf "$P57M/y"
+
+# 공유 objects 에 원격이 나중에 이름할 sha 로 다른 커밋을 loose 객체로 심으면, git 은 그 객체를 이미
+# 가진 것으로 보고 가져오지 않고 해시도 다시 하지 않는다. 그 sha 로 읽은 커밋은 후보가 되지 않는다.
+# 원격은 다른 bare 클론을 쓴다 — 아래 단언들의 원격 릴리스를 바꾸지 않는다.
+p57m_g "$P57M_P" remote add x "$P57M_X"
+pj57="$P57M_P/plugins/cc-cmds/.claude-plugin/plugin.json"
+sed 's/"version"[[:space:]]*:[[:space:]]*"[^"]*"/"version": "99.0.1"/' "$pj57" > "$pj57.new" && mv "$pj57.new" "$pj57"
+p57m_g "$P57M_P" commit -qam "release 99.0.1"
+P57M_S=$(cd "$P57M_P" && git rev-parse HEAD 2>/dev/null)
+p57m_forged=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/forge.idx" GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+    GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+  && git read-tree HEAD \
+  && b=$(printf '{"version": "999.0.0"}\n' | git hash-object -w --stdin) \
+  && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/.claude-plugin/plugin.json" \
+  && git commit-tree "$(git write-tree)" -p HEAD -m forged ) 2>/dev/null
+p57m_od="$P57M_M/.git/objects"
+mkdir -p "$p57m_od/${P57M_S:0:2}"
+cp "$p57m_od/${p57m_forged:0:2}/${p57m_forged:2}" "$p57m_od/${P57M_S:0:2}/${P57M_S:2}" 2>/dev/null
+p57m_g "$P57M_P" push -q x master
+p57m_g "$P57M_P" reset -q --hard HEAD~1
+p57m_g "$P57M_M" remote set-url origin "$P57M_X"
+p57m_pinset origin-url "$P57M_X"
+check "57M: 픽스처 — 메인 체크아웃은 원격의 새 끝 sha 를 심은 커밋으로 읽는다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_forged" ] && [ "$(cd "$P57M_X" && git rev-parse master 2>/dev/null)" = "$P57M_S" ] \
+      && [[ "$(cd "$P57M_M" && git show "$P57M_S:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null)" == *999.0.0* ]] \
+      && printf yes || printf no )" "yes"
+check "57M: 공유 objects 에 심은 커밋은 해시가 맞지 않아 후보가 되지 않는다" \
+  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" "fetch 실패||"
+rm -f "$p57m_od/${P57M_S:0:2}/${P57M_S:2}" "$P57M/forge.idx"
+git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+p57m_pinset origin-url "$P57M_O"
+check "57M: 심은 객체를 걷어 내면 같은 원격의 릴리스가 해시를 지나 후보가 된다" \
+  "$(p57m_pinset origin-url "$P57M_X"; p57m_g "$P57M_M" remote set-url origin "$P57M_X"
+     p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"'
+     p57m_g "$P57M_M" remote set-url origin "$P57M_O"; p57m_pinset origin-url "$P57M_O")" "있음|$P57M_S|99.0.1"
+git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
 
 check "57M: 원격의 새 릴리스가 보인다" \
   "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"

@@ -17,10 +17,10 @@
 # it with everything else.
 #
 # TWO WAYS TO TAKE THE COPY, AND THE CHOICE IS NOT STYLISTIC. A subtree whose
-# tracked files match HEAD is taken with `git archive <tree>`: a tree object is
-# atomic, so a concurrent checkout in the source cannot hand back a
-# half-updated copy. Untracked entries do not make a subtree dirty — they are in
-# no tree and no archive. A subtree with changed tracked files has no tree
+# tracked files match HEAD is written from tree object <tree>'s stored blobs
+# (`pin__archive_extract`): a tree object is atomic, so a concurrent checkout in
+# the source cannot hand back a half-updated copy. Untracked entries do not make
+# a subtree dirty — they are in no tree. A subtree with changed tracked files has no tree
 # object to name, so it is taken with `cp -R` inside a bracket that checks
 # `index.lock` absence and HEAD stability on both sides and throws the copy away
 # when either moved; the copy's tracked entries are then renamed to the index's
@@ -30,8 +30,7 @@
 # compares them, so a name that still arrives decomposed is not a silent
 # mismatch either; the rename keeps the two ways of taking a copy byte-equal in
 # names. `tar -c` IS NEVER USED: on this host it rewrites Korean file names into
-# NFD on its own. `tar -x` on the receiving end of `git archive` is fine — it
-# only writes the names it was given.
+# NFD on its own; the tree's writer passes each name through as stored.
 #
 # EVERY GIT READ CARRIES `--no-optional-locks`. A plain `git status` rewrites the
 # index and holds `index.lock` for a quarter of a second, and the command this
@@ -276,7 +275,10 @@ pin__git_obj() {
   # The commit-graph file in the shared objects directory is a third: with it
   # on, git takes a commit's parents and root tree from the graph instead of
   # from the commit object, so a forged graph walks `log --first-parent` and
-  # `merge-base` onto another commit. `core.commitGraph=false` reads the objects.
+  # `merge-base` onto another commit. `core.commitGraph=false` reads the objects
+  # themselves. Whether an object is the one its sha names is a separate
+  # question git does not ask on a read: a move hashes again every object it
+  # walks or copies (`pin__release_objs_verified`, `pin__archive_extract`).
   GIT_GRAFT_FILE=/dev/null git --no-optional-locks --no-replace-objects -c core.commitGraph=false "$@"
 }
 
@@ -381,11 +383,11 @@ pin_release_find() {
   # followed. The tip is the sha the pinned URL itself names for the branch
   # (`ls-remote`, before the fetch), never the remote-tracking ref: that ref is
   # shared with every linked worktree of the checkout, so any of them could move
-  # it between the fetch and the read. A sha is a content address, so once the
-  # fetch has brought its object, the bytes are the URL's — but only when
-  # replace refs and grafts are off, since both live in that same shared space
-  # and make a read of the remote's sha return other history. Every object read
-  # here and in `pin__archive_extract` goes through `pin__git_obj`.
+  # it between the fetch and the read. A sha is a content address, but git does
+  # not hash an object again when it reads one, and replace refs and grafts in
+  # that same shared space make a read of the remote's sha return other
+  # history. So every object read here and in `pin__archive_extract` goes
+  # through `pin__git_obj`, and every one the choice rests on is hashed again.
   #
   # THE RUN'S OWN REPOSITORY, NOT THE CHECKOUT. The `ls-remote`, the fetch and
   # every read after it run in `pin__repin_repo`, so no hook, transport command
@@ -442,10 +444,70 @@ pin_release_find() {
     PIN_REL_TREE=$(cd "$repo" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
   fi
   [ -n "$PIN_REL_TREE" ] || { PIN_REL_COMMIT=''; return 0; }
+  # EVERY COMMIT THE WALK COULD READ, AND THE OBJECTS ON THE WAY TO THE SUBTREE
+  # AND `plugin.json`, HASHED AGAIN. The run's repository borrows the checkout's
+  # objects, and git reads an object it already holds without hashing it: a
+  # loose object a stage wrote under a sha the remote names later is read in
+  # place of the remote's, and the fetch does not replace it. So `log` and
+  # `merge-base` above could have walked forged parents onto a forged release
+  # commit. All of the tip's history is checked, not the part since the current
+  # pin: which commits that part holds is itself read from the same objects.
+  if ! pin__release_objs_verified "$repo" "$tip" "$PIN_REL_COMMIT" "$prefix" "$pj"; then
+    PIN_REL_COMMIT=''; PIN_REL_TREE=''
+    PIN_REL_STATE='fetch 실패'
+    return 0
+  fi
   PIN_REL_VERSION=$(cd "$repo" 2>/dev/null && pin__git_obj show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
     | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p') || PIN_REL_VERSION=""
   PIN_REL_TOP="$repo"
   PIN_REL_STATE='있음'
+}
+
+pin__release_objs_verified() {
+  # pin__release_objs_verified <repo> <tip> <commit> <prefix> <plugin.json path>
+  # — rc 0 when every commit reachable from <tip>, <commit>'s root tree, each
+  # tree on <prefix>, the `.claude-plugin` tree under it and the `plugin.json`
+  # blob are present in <repo> and hash to the sha they are read under.
+  local repo="$1" tip="$2" c="$3" prefix="$4" pj="$5" names out want rest p comp rc=1
+  names=$(mktemp "${TMPDIR:-/tmp}/cc-pin-objs.XXXXXX") || return 1
+  out=$(mktemp "${TMPDIR:-/tmp}/cc-pin-objb.XXXXXX") || { rm -f "$names"; return 1; }
+  if ( cd "$repo" 2>/dev/null && pin__git_obj rev-list "$tip" ) >"$names" 2>/dev/null; then
+    {
+      printf '%s^{tree}\n' "$c"
+      rest="${prefix%/}"; p=""
+      while [ -n "$rest" ]; do
+        comp="${rest%%/*}"
+        p="${p:+$p/}$comp"
+        printf '%s:%s\n' "$c" "$p"
+        if [ "$rest" = "$comp" ]; then rest=""; else rest="${rest#*/}"; fi
+      done
+      printf '%s:%s\n' "$c" "${prefix}.claude-plugin" "$c" "$pj"
+    } >>"$names"
+    want=$(wc -l <"$names" | tr -d ' ')
+    if ( cd "$repo" 2>/dev/null && pin__git_obj cat-file --batch ) <"$names" >"$out" 2>/dev/null \
+       && perl -e '
+         use strict; use warnings; use Digest::SHA;
+         my $want = shift; my $k = 0; binmode STDIN;
+         while (defined(my $h = <STDIN>)) {
+           $h =~ /\A([0-9a-f]+) (blob|tree|commit|tag) ([0-9]+)\n\z/ or exit 1;
+           my ($oid, $t, $n) = ($1, $2, $3); my $body = "";
+           while (length($body) < $n) {
+             my $r = read(STDIN, $body, $n - length($body), length($body));
+             exit 1 unless $r;
+           }
+           my $nl = ""; read(STDIN, $nl, 1) == 1 && $nl eq "\n" or exit 1;
+           my $d = Digest::SHA->new(length($oid) == 64 ? 256 : 1);
+           $d->add("$t $n\0"); $d->add($body);
+           $d->hexdigest eq $oid or exit 1;
+           $k++;
+         }
+         exit($k == $want && $k > 1 ? 0 : 1);
+       ' "$want" <"$out" 2>/dev/null; then
+      rc=0
+    fi
+  fi
+  rm -f "$names" "$out"
+  return "$rc"
 }
 
 pin_follow_of() {
@@ -502,12 +564,14 @@ pin__archive_extract() {
   mkdir -p "$dst" || return 1
   lst=$(mktemp "${TMPDIR:-/tmp}/cc-pin-tree.XXXXXX") || return 1
   blobs=$(mktemp "${TMPDIR:-/tmp}/cc-pin-blobs.XXXXXX") || { rm -f "$lst"; return 1; }
-  if ( cd "$top" 2>/dev/null && pin__git_obj ls-tree -r -z --full-tree "$tree" ) >"$lst" 2>/dev/null \
-     && perl -0ne 'print "$1\n" if /^[0-7]+ blob ([0-9a-f]+)\t/' "$lst" \
+  # The trees are hashed too, <tree> itself first: a tree object a stage wrote
+  # under the sha would list other blobs, each of which hashes to its own sha.
+  if ( cd "$top" 2>/dev/null && pin__git_obj ls-tree -r -t -z --full-tree "$tree" ) >"$lst" 2>/dev/null \
+     && { printf '%s\n' "$tree"; perl -0ne 'print "$1\n" if /^[0-7]+ (?:blob|tree) ([0-9a-f]+)\t/' "$lst"; } \
         | ( cd "$top" 2>/dev/null && pin__git_obj cat-file --batch ) >"$blobs" 2>/dev/null \
      && perl -e '
        use strict; use warnings; use Digest::SHA;
-       my ($lst, $blobs, $dst) = @ARGV;
+       my ($lst, $blobs, $dst, $root) = @ARGV;
        sub mkp {
          my $p = shift;
          return 1 if -d $p && !-l $p;
@@ -519,6 +583,22 @@ pin__archive_extract() {
        open(my $L, "<", $lst) or exit 1; binmode $L;
        my @e = do { local $/ = "\0"; <$L> }; close $L;
        open(my $B, "<", $blobs) or exit 1; binmode $B;
+       sub obj {
+         my ($oid, $t) = @_;
+         my $h = do { local $/ = "\n"; <$B> };
+         defined $h && $h =~ /\A([0-9a-f]+) (\w+) ([0-9]+)\n\z/ && $1 eq $oid && $2 eq $t or exit 1;
+         my $n = $3; my $body = "";
+         while (length($body) < $n) {
+           my $r = read($B, $body, $n - length($body), length($body));
+           exit 1 unless $r;
+         }
+         my $nl = ""; read($B, $nl, 1) == 1 && $nl eq "\n" or exit 1;
+         my $d = Digest::SHA->new(length($oid) == 64 ? 256 : 1);
+         $d->add("$t $n\0"); $d->add($body);
+         $d->hexdigest eq $oid or exit 1;
+         return $body;
+       }
+       obj($root, "tree");
        for my $e (@e) {
          $e =~ s/\0\z//;
          $e =~ /\A([0-7]+) (\w+) ([0-9a-f]+)\t(.+)\z/s or exit 1;
@@ -528,18 +608,9 @@ pin__archive_extract() {
          (my $dir = $abs) =~ s{/[^/]*\z}{};
          mkp($dir) or exit 1;
          if ($type eq "commit") { mkp($abs) or exit 1; next; }
+         if ($type eq "tree") { obj($oid, "tree"); mkp($abs) or exit 1; next; }
          exit 1 unless $type eq "blob";
-         my $h = do { local $/ = "\n"; <$B> };
-         defined $h && $h =~ /\A([0-9a-f]+) blob ([0-9]+)\n\z/ && $1 eq $oid or exit 1;
-         my $n = $2; my $body = "";
-         while (length($body) < $n) {
-           my $r = read($B, $body, $n - length($body), length($body));
-           exit 1 unless $r;
-         }
-         my $nl = ""; read($B, $nl, 1) == 1 && $nl eq "\n" or exit 1;
-         my $d = Digest::SHA->new(length($oid) == 64 ? 256 : 1);
-         $d->add("blob $n\0"); $d->add($body);
-         $d->hexdigest eq $oid or exit 1;
+         my $body = obj($oid, "blob");
          exit 1 if -e $abs || -l $abs;
          if ($mode eq "120000") { symlink($body, $abs) or exit 1; next; }
          exit 1 unless $mode eq "100644" || $mode eq "100755";
@@ -549,7 +620,7 @@ pin__archive_extract() {
          chmod($mode eq "100755" ? 0755 : 0644, $abs) or exit 1;
        }
        exit 1 unless eof($B);
-     ' "$lst" "$blobs" "$dst" 2>/dev/null; then
+     ' "$lst" "$blobs" "$dst" "$tree" 2>/dev/null; then
     rc=0
   fi
   rm -f "$lst" "$blobs"
@@ -1085,8 +1156,8 @@ pin_take() {
   if [ -n "$top" ] && [ "$PIN_SYNC_REMOTE" = 1 ]; then
     # THE REMOTE TIP TREE, TAKEN WITHOUT TOUCHING THE CHECKOUT. The checkout could
     # not be fast-forwarded, so the pin names the remote's commit and the
-    # remote's subtree, and the bytes are exactly that tree object — the morning
-    # report's `git archive <판본 트리>` reproduces them as it does for `archive`.
+    # remote's subtree, and the bytes are exactly that tree object's stored
+    # blobs — a restore from `판본 트리` reproduces them as it does for `archive`.
     # The checkout's own HEAD went into nothing, so no key carries it;
     # `ff-refused` says why.
     prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
