@@ -261,6 +261,20 @@ pin_version_gt() {
   [ "$((10#$a3))" -gt "$((10#$b3))" ]
 }
 
+pin__git_obj() {
+  # pin__git_obj <git 인자…> — git, reading objects as their shas name them.
+  #
+  # THE SOURCE CHECKOUT'S REF SPACE AND COMMON DIRECTORY ARE SHARED with every
+  # linked worktree of it, a stage's segment worktree among them. Two of git's
+  # history rewrites live there: `refs/replace/<sha>` makes a read of <sha>
+  # return another object, and `<common-dir>/info/grafts` gives a commit other
+  # parents. Either one puts code nobody reviewed under a sha that was. Every
+  # git call that reads the objects a pin or a move copies, compares or merges
+  # goes through here: `--no-replace-objects` turns off the first, and an empty
+  # graft file the second (`--no-replace-objects` does not).
+  GIT_GRAFT_FILE=/dev/null git --no-optional-locks --no-replace-objects "$@"
+}
+
 pin_origin_url() {
   # pin_origin_url <top> — the URL `origin` resolves to in <top>, or `-` when
   # <top> is empty, git is missing, or there is no `origin` remote (git then
@@ -318,10 +332,9 @@ pin_release_find() {
   # shared with every linked worktree of the checkout, so any of them could move
   # it between the fetch and the read. A sha is a content address, so once the
   # fetch has brought its object, the bytes are the URL's — but only when
-  # replacement is off: `refs/replace/<sha>` lives in that same shared ref space,
-  # and a git call that honours it reads another commit's tree under the
-  # remote's sha. Every object read here and in `pin__archive_extract` passes
-  # `--no-replace-objects`.
+  # replace refs and grafts are off, since both live in that same shared space
+  # and make a read of the remote's sha return other history. Every object read
+  # here and in `pin__archive_extract` goes through `pin__git_obj`.
   #
   # A recorded URL that starts with `-` is refused before any git call sees it
   # (see `pin_origin_url`), and every call that takes the URL puts `--` before it.
@@ -349,7 +362,7 @@ pin_release_find() {
     -) return 0 ;;
   esac
   if ! pin__fetch_bounded "$top" "$b" "$url" \
-     || ! ( cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
+     || ! ( cd "$top" 2>/dev/null && pin__git_obj cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
     PIN_REL_STATE='fetch 실패'
     return 0
   fi
@@ -358,15 +371,15 @@ pin_release_find() {
     return 0
   fi
   pj="${prefix}.claude-plugin/plugin.json"
-  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects log --first-parent -1 --format=%H "$tip" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
+  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && pin__git_obj log --first-parent -1 --format=%H "$tip" -- "$pj" 2>/dev/null) || PIN_REL_COMMIT=""
   [ -n "$PIN_REL_COMMIT" ] || return 0
   if [ -n "$prefix" ]; then
-    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
   else
-    PIN_REL_TREE=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
   fi
   [ -n "$PIN_REL_TREE" ] || { PIN_REL_COMMIT=''; return 0; }
-  PIN_REL_VERSION=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
+  PIN_REL_VERSION=$(cd "$top" 2>/dev/null && pin__git_obj show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
     | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p') || PIN_REL_VERSION=""
   PIN_REL_TOP="$top"
   PIN_REL_STATE='있음'
@@ -409,11 +422,11 @@ pin__archive_extract() {
   # self-consistent record of nothing, which no comparison catches. The
   # emptiness check is the second half of that repair.
   #
-  # `--no-replace-objects`: <tree> names the bytes to unpack, and a replace ref
-  # in the checkout's shared ref space must not swap them for another tree.
+  # `pin__git_obj`: <tree> names the bytes to unpack, and a replace ref in the
+  # checkout's shared ref space must not swap them for another tree.
   local top="$1" tree="$2" dst="$3"
   mkdir -p "$dst" || return 1
-  ( cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects archive --format=tar "$tree" ) | tar -x -C "$dst" \
+  ( cd "$top" 2>/dev/null && pin__git_obj archive --format=tar "$tree" ) | tar -x -C "$dst" \
     && [ -n "$(ls -A "$dst" 2>/dev/null)" ]
 }
 
@@ -766,7 +779,7 @@ pin__overlap() {
   # every path the merge would add is checked for something already on disk
   # there — which also covers an untracked file, whatever the ignore rules say.
   local top="$1" b="$2" mine theirs p
-  theirs=$(cd "$top" 2>/dev/null && git --no-optional-locks diff --no-renames --name-only -z HEAD "refs/remotes/origin/$b" 2>/dev/null \
+  theirs=$(cd "$top" 2>/dev/null && pin__git_obj diff --no-renames --name-only -z HEAD "refs/remotes/origin/$b" 2>/dev/null \
     | tr '\0' '\n') || theirs=""
   [ -n "$theirs" ] || return 1
   while IFS= read -r p; do
@@ -775,7 +788,7 @@ pin__overlap() {
       return 0
     fi
   done <<EOF
-$(cd "$top" 2>/dev/null && git --no-optional-locks diff --no-renames --diff-filter=A --name-only -z HEAD "refs/remotes/origin/$b" 2>/dev/null | tr '\0' '\n')
+$(cd "$top" 2>/dev/null && pin__git_obj diff --no-renames --diff-filter=A --name-only -z HEAD "refs/remotes/origin/$b" 2>/dev/null | tr '\0' '\n')
 EOF
   mine=$(cd "$top" 2>/dev/null && git --no-optional-locks status --porcelain -z --untracked-files=all 2>/dev/null \
     | tr '\0' '\n' \
@@ -889,7 +902,7 @@ EOF
   fi
   # The #752 measure: did the bytes this pin copies differ from the remote,
   # taken before the fast-forward can make them equal.
-  if ( cd "$top" 2>/dev/null && git --no-optional-locks diff --quiet HEAD "refs/remotes/origin/$b" -- ${prefix:+"$prefix"} ) >/dev/null 2>&1; then
+  if ( cd "$top" 2>/dev/null && pin__git_obj diff --quiet HEAD "refs/remotes/origin/$b" -- ${prefix:+"$prefix"} ) >/dev/null 2>&1; then
     PIN_SYNC_DIFFERS='아니오'
   else
     PIN_SYNC_DIFFERS='예'
@@ -901,11 +914,11 @@ EOF
   elif [ "$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse HEAD 2>/dev/null)" = "$PIN_SYNC_OCOMMIT" ]; then
     PIN_SYNC_ORIGIN='최신'
     return 0
-  elif ! ( cd "$top" 2>/dev/null && git --no-optional-locks merge-base --is-ancestor HEAD "refs/remotes/origin/$b" ) >/dev/null 2>&1; then
+  elif ! ( cd "$top" 2>/dev/null && pin__git_obj merge-base --is-ancestor HEAD "refs/remotes/origin/$b" ) >/dev/null 2>&1; then
     PIN_SYNC_REFUSED='로컬 커밋'
   elif pin__overlap "$top" "$b"; then
     PIN_SYNC_REFUSED='충돌 변경'
-  elif ( cd "$top" 2>/dev/null && GIT_TERMINAL_PROMPT=0 git merge --ff-only --no-overwrite-ignore --quiet "refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1; then
+  elif ( cd "$top" 2>/dev/null && GIT_TERMINAL_PROMPT=0 pin__git_obj merge --ff-only --no-overwrite-ignore --quiet "refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1; then
     PIN_SYNC_ORIGIN='ff'
     return 0
   else
@@ -950,7 +963,7 @@ pin_take() {
     # `ff-refused` says why.
     prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
     if [ -n "$prefix" ]; then ref="refs/remotes/origin/$PIN_SYNC_BASE:${prefix%/}"; else ref="refs/remotes/origin/$PIN_SYNC_BASE^{tree}"; fi
-    tree=$(cd "$top" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse --verify --quiet "$ref" 2>/dev/null) || tree=""
+    tree=$(cd "$top" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$ref" 2>/dev/null) || tree=""
     if [ -n "$tree" ]; then
       if pin__archive_extract "$top" "$tree" "$dst"; then
         method=archive-remote; commit="$PIN_SYNC_OCOMMIT"; dirty='아니오'; onorigin='예'
@@ -992,7 +1005,7 @@ pin_take() {
     fi
     if [ "$dirty" = '아니오' ] && [ "$commit" != '(미상)' ]; then
       if [ -n "$prefix" ]; then ref="HEAD:${prefix%/}"; else ref="HEAD^{tree}"; fi
-      tree=$(cd "$src" 2>/dev/null && git --no-optional-locks --no-replace-objects rev-parse "$ref" 2>/dev/null) || tree=""
+      tree=$(cd "$src" 2>/dev/null && pin__git_obj rev-parse "$ref" 2>/dev/null) || tree=""
       if [ -n "$tree" ]; then
         if pin__archive_extract "$top" "$tree" "$dst"; then
           method=archive
