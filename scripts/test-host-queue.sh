@@ -35,6 +35,7 @@ holders=()
 
 cleanup() {
   local p
+  : > "$work/sim.stop"
   for p in ${holders[@]+"${holders[@]}"}; do kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
   rm -rf "$work"
@@ -205,6 +206,25 @@ devop_case "simctl boot is a device operation" 1 "xcrun simctl boot U1"
 devop_case "a declared weight takes the mark away" - "adb -s emu7 shell input tap 1 2"
 devop_case "an adb command that holds no device is not queued" - "adb devices"
 devop_case "a device test run is not a device operation" - "maestro test flow.yaml"
+
+# A main checkout, three linked worktrees of it (w2's `.git` file holds a
+# relative path) and a submodule.
+main="$work/main"
+mkdir -p "$main/.git" "$main/vendor" "$work/w1" "$work/w2" "$work/w3"
+printf 'gitdir: %s/.git/worktrees/w1\n' "$main" > "$work/w1/.git"
+printf 'gitdir: ../main/.git/worktrees/w2\n' > "$work/w2/.git"
+printf 'gitdir: %s/.git/worktrees/w3\n' "$main" > "$work/w3/.git"
+printf 'gitdir: ../.git/modules/vendor\n' > "$main/vendor/.git"
+want="queued $main|make%20test -"
+got=$(cls "make test" "$main")
+[[ "$got" == "$want" ]] && ok "classify: a main checkout's key names its own top level" || bad "classify: a main checkout's key names its own top level" "got [$got]"
+got=$(cls "make test" "$work/w1")
+[[ "$got" == "$want" ]] && ok "classify: a linked worktree has the main checkout's key" || bad "classify: a linked worktree has the main checkout's key" "got [$got]"
+got=$(cls "make test" "$work/w2")
+[[ "$got" == "$want" ]] && ok "classify: a linked worktree with a relative gitdir has it too" || bad "classify: a linked worktree with a relative gitdir has it too" "got [$got]"
+got=$(cls "make test" "$main/vendor")
+[[ "$got" == "queued $main/vendor|make%20test -" ]] && ok "classify: a submodule's key names its own top level" || bad "classify: a submodule's key names its own top level" "got [$got]"
+
 # The role a queued verdict carries: `serve` for a dev server, `client` for a
 # playwright test, empty otherwise. The cases read from a directory with a
 # `.git` of its own and no `.cc-hostq`, so only the default list decides.
@@ -737,7 +757,7 @@ drop "$h1"
 
 fresh
 bash "$engine" run --key test/key -- sh -c "echo 1000030 > '$nowf'" > /dev/null 2>&1
-[[ "$(cat "$CC_HOSTQ_DIR/weights/test%2Fkey" 2>/dev/null)" == 1 ]] && ok "weight: a run of 10 seconds or more is measured" || bad "weight: a run of 10 seconds or more is measured"
+[[ "$(head -n 1 "$CC_HOSTQ_DIR/weights/test%2Fkey" 2>/dev/null)" == 1 ]] && ok "weight: a run of 10 seconds or more is measured" || bad "weight: a run of 10 seconds or more is measured"
 bash "$engine" run --key short/key -- sh -c "echo 1000035 > '$nowf'" > /dev/null 2>&1
 [[ ! -e "$CC_HOSTQ_DIR/weights/short%2Fkey" ]] && ok "weight: a shorter run is not" || bad "weight: a shorter run is not"
 calc=$( . "$engine"; hq_weight_calc 40000 10; printf ' '; hq_weight_calc 1000 10; printf ' '; hq_weight_calc 99999 9 )
@@ -756,9 +776,13 @@ st=$(bash "$engine" status)
 
 # --- the engine: progress, signals, nesting -------------------------------------------
 
-set_now 1000170
-sleep 0.5
-grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9$' "$work/wm.err" \
+# 0 once the waiting run has reported; else moves the clock 70 seconds on.
+reported() {
+  grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9$' "$work/wm.err" && return 0
+  set_now $(($(now) + 70))
+  return 1
+}
+wait_until reported \
   && ok "progress: a waiting run reports every 60 seconds" || bad "progress: a waiting run reports every 60 seconds" "$(cat "$work/wm.err")"
 kill -TERM "$bg"
 wait "$bg"
@@ -794,6 +818,146 @@ out=$(bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$ 2>&1; echo
 hold --weight 1
 grep -qx 'role=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "acquire: the lease reads role=-" || bad "acquire: the lease reads role=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
 drop "$holder"
+
+# --- the engine: the weight record ---------------------------------------------------
+
+# note <key> <weight> <load1 at the start> <load1 at the end>: records one
+# measurement in the case's store (4 CPUs). rec <key>: its lines joined by `|`.
+note() { ( . "$engine"; hq_conf_load; hq_store_init; hq_weight_note "$@" ); }
+rec() { tr '\n' '|' < "$CC_HOSTQ_DIR/weights/$1" 2>/dev/null; }
+rec_case() {
+  local name=$1 want=$2 got
+  got=$(rec "$3")
+  if [[ "$got" == "$want" ]]; then ok "record: $name"; else bad "record: $name" "got [$got] want [$want]"; fi
+}
+
+fresh
+for n in 6 1 2 1 3; do note r "$n" 0.1 0.1; done
+rec_case "the weight is the largest of the measurements" "6|samples=6 1 2 1 3|" r
+note r 2 0.1 0.1
+rec_case "the sixth measurement drops the oldest" "3|samples=1 2 1 3 2|" r
+note r 1 4 0.1
+note r 2 0.1 9
+note r 3 0.1 ""
+rec_case "a run that shared the CPUs does not lower or refill the record" "3|samples=1 2 1 3 2|" r
+note r 5 9 9
+rec_case "a run that shared the CPUs raises the weight" "5|samples=2 1 3 2 5|" r
+note d 4 9 9
+[[ ! -e "$CC_HOSTQ_DIR/weights/d" ]] && ok "record: with no record, a shared run is held against the default weight" || bad "record: with no record, a shared run is held against the default weight" "$(rec d)"
+note d 5 9 9
+rec_case "with no record, a shared run above the default weight is taken" "5|samples=5|" d
+echo 3 > "$CC_HOSTQ_DIR/weights/old"
+note old 1 0.1 0.1
+rec_case "a file of one line reads as one measurement" "3|samples=3 1|" old
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/e"
+bash "$engine" run --key e -- sh -c "echo 1000030 > '$nowf'; echo 9 > '$loadf'" > /dev/null 2>&1
+rec_case "the engine passes the load at the end of a run" "3|" e
+bash "$engine" run --key e -- sh -c "echo 1000060 > '$nowf'; echo 0.1 > '$loadf'" > /dev/null 2>&1
+rec_case "the engine passes the load at the start of a run" "3|" e
+bash "$engine" run --key e -- sh -c "echo 1000090 > '$nowf'" > /dev/null 2>&1
+rec_case "a run with the CPUs to itself is recorded" "3|samples=3 1|" e
+
+# Three worktrees of one repository start the same heavy command on a host of 12
+# CPUs. The stub `npm` lives until `sim.stop` appears or the suite ends: the
+# suite waits for the runs it stops, so their end must not hang on a signal that
+# may reach the stub before it has started.
+sbin="$work/sbin"
+mkdir -p "$sbin"
+printf '#!/bin/sh\nwhile [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.2; done\n' "$work/sim.stop" "$$" > "$sbin/npm"
+chmod +x "$sbin/npm"
+sim_fresh() {
+  rm -f "$work/sim.stop"
+  fresh
+  printf 'HOSTQ_CAPACITY=12\n' > "$conf"
+  simkey=$(. "$engine"; hq_key "$work/w1" "npm test"; printf '%s' "$HQ_KEY")
+}
+sim_is() { [[ "$(leases) $(tickets)" == "$1 $2" ]]; }
+sim_full() { cat "$work"/sim-*.err 2>/dev/null | grep -Ec '앞 0개 · 사용 무게 12/12 '; }
+sim_more() { [[ "$(sim_full)" -gt "$1" ]]; }
+# sim_start: starts `npm test` in w1, w2 and w3 and moves the clock past the
+# settle time, so the second one goes in.
+sim_start() {
+  local d back=$PWD
+  sims=()
+  rm -f "$work"/sim-*.err
+  for d in w1 w2 w3; do
+    cd "$work/$d" || return 1
+    PATH="$sbin:$PATH" bgrun "sim-$d" -- npm test
+    cd "$back" || return 1
+    sims+=("$bg")
+    holders+=("$bg")
+  done
+  wait_until sim_is 1 2 || return 1
+  set_now 1000100
+  wait_until sim_is 2 1
+}
+# sim_hold: moves the clock past the settle time three more times, each after
+# the waiting run reported a full queue. A report follows a refused admission, so
+# the last one follows a refusal the settle time had no part in.
+sim_hold() {
+  local t n
+  for t in 1000200 1000300 1000400; do
+    n=$(sim_full)
+    set_now "$t"
+    wait_until sim_more "$n" || return 1
+  done
+  sim_is 2 1
+}
+sim_stop() {
+  local p
+  : > "$work/sim.stop"
+  for p in "${sims[@]}"; do drop "$p"; done
+}
+
+export HOSTQ_TEST_NCPU=12
+sim_fresh
+note "$simkey" 6 0.1 0.1
+sim_start && sim_hold \
+  && ok "overlap: a weight of 6 measured in one worktree keeps the third worktree's run out" || bad "overlap: a weight of 6 measured in one worktree keeps the third worktree's run out" "leases=$(leases) tickets=$(tickets) $(cat "$work"/sim-*.err)"
+sim_stop
+sim_fresh
+note "$simkey" 6 0.1 0.1
+note "$simkey" 1 20 20
+sim_start && sim_hold \
+  && ok "overlap: a weight of 1 measured under load in between changes nothing" || bad "overlap: a weight of 1 measured under load in between changes nothing" "leases=$(leases) tickets=$(tickets) $(cat "$work"/sim-*.err)"
+sim_stop
+sim_fresh
+sim_start && set_now 1000200 && wait_until sim_is 3 0 \
+  && ok "overlap: with no measured weight all three go in" || bad "overlap: with no measured weight all three go in" "leases=$(leases) tickets=$(tickets) $(cat "$work"/sim-*.err)"
+sim_stop
+
+# picked <argv...>: the weight a run of argv from this repository gets after its
+# key was measured at 1, then the measured weight.
+picked() {
+  ( cd "$repo_root" && . "$engine" && hq_conf_load && hq_store_init || exit 1
+    O_KEY=""; O_DEVICE=""
+    hq_derive "$@"
+    hq_weight_note "$O_KEY" 1 0.1 0.1
+    hq_weight_pick 무인 "$O_KEY" "" "$HQ_DECL_WEIGHT"
+    printf '%s|%s' "$HQ_WEIGHT" "$(head -n 1 "$(hq_weight_file "$O_KEY")")" )
+}
+sim_fresh
+got=$(picked make check-push CHECK_PUSH_SECTIONS=1)
+[[ "$got" == "4|1" ]] && ok "declared: check-push weighs 4 whatever was measured" || bad "declared: check-push weighs 4 whatever was measured" "got [$got]"
+got=$(picked make test)
+[[ "$got" == "1|1" ]] && ok "declared: a command with no declared weight takes the measured one" || bad "declared: a command with no declared weight takes the measured one" "got [$got]"
+for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *"|4" ]] && ok "declared: $line weighs 4" || bad "declared: $line weighs 4" "got [$got]"
+done
+got=$(clsw "make check-push-verify")
+[[ "${got##*|}" == "" ]] && ok "declared: make check-push-verify has no declared weight" || bad "declared: make check-push-verify has no declared weight" "got [$got]"
+# The declared weights are the default job counts of the scripts they speak of.
+want=$(sed -nE 's/^CP_JOBS="\$\{CHECK_PUSH_JOBS:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/check-push.sh")
+got=$(awk '/^weight make .*check-(push|items)/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
+[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the check-push weights equal its default job count" || bad "declared: the check-push weights equal its default job count" "declared=[$got] default=[$want]"
+want=$(sed -nE 's/^ *local l="\$\{CC_TEST_GATE_LANES:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/test-gate.sh")
+got=$(awk '/^weight bash scripts\/test-gate\.sh / { print $NF }' "$repo_root/.cc-hostq" | sort -u)
+[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the test-gate weight equals its default lane count" || bad "declared: the test-gate weight equals its default lane count" "declared=[$got] default=[$want]"
+export HOSTQ_TEST_NCPU=4
 
 # --- the engine: a dev server and the tests that use it -------------------------------
 # Stub `npm` and `npx` stand in for a dev server and a playwright test: `npm`

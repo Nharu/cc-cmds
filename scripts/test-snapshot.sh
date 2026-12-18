@@ -976,9 +976,9 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     'The gate adds `자체 근거=예` to a row that passed; never pass it yourself (exit 2).' \
     'When the element'"'"'s `적용 근거` is not `null`, settle the clause before any `clause-exec` with `act --kind clause -- id=<id> 상태=충족 '"'"'근거=적용 A-…'"'"'`, citing that anchor; when the gate refuses it, go on to `clause-exec`.' \
     'Grounds citing `적용 A-…` are checked by the gate too: the anchor is an `적용=수렴` row of the clause'"'"'s target whose apply command joins its steps with ` && ` only' \
-    '- **`불가능` cites what decided it** — a residual issue URL, a design step'"'"'s `stage-result` row and halt record path, or the `중단 답 줄 <n>` of a `불가능으로 정산` answer.' \
+    '- **`불가능` cites what decided it** — a residual issue URL, a design step'"'"'s `stage-result` row and halt record path, or the `중단 답 줄 <n>` of a `불가능으로 정산` or `불가능으로 정산하고 이어 가기` answer.' \
     'A `"CI 결과"` clause takes no `근거` from you but the `중단 답 줄 <n>` of a `근거 제출` answer to its open request.' \
-    'A `"CI 결과"` clause whose target has a merge takes `불가능` only on the `중단 답 줄 <n>` of a `불가능으로 정산` answer to its open request.' \
+    'A `"CI 결과"` clause whose target has a merge takes `불가능` only on the `중단 답 줄 <n>` of a `불가능으로 정산` or `불가능으로 정산하고 이어 가기` answer to its open request.' \
     '1. Issue `act --kind clause -- id=<id> 상태=충족` with no `근거`. Exit 0 settles the clause.' \
     'git -c core.quotePath=false diff --name-only --diff-filter=d <머지 커밋>^1 <머지 커밋> -- '"'"':(glob)<pathspec>'"'"' …' \
     'A clause whose `park 귀결` is not `null` cites `park 귀결 — 중단 답 줄 <n>`, and the gate settles it only while that answer line still parks its segment.' \
@@ -996,7 +996,7 @@ done
 for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
   who=${pair%%:*}; f=${pair#*:}
   for lit in \
-    'or the `중단 답 줄 <n>` of a `불가능으로 정산` answer. An act that passed the gate and then failed cites its ledger row anchor `A-<8 hex>`; an act the gate refused cites the refusal line, the exit code and the target cutpoint.' \
+    'or the `중단 답 줄 <n>` of a `불가능으로 정산` or `불가능으로 정산하고 이어 가기` answer. An act that passed the gate and then failed cites its ledger row anchor `A-<8 hex>`; an act the gate refused cites the refusal line, the exit code and the target cutpoint.' \
     'Posting a pull request review is not such an execution:'; do
     if grep -qF -- "$lit" "$f"; then
       ok "$who 사본이 리뷰 게시 정산 문장을 싣는다: ${lit:0:60}"

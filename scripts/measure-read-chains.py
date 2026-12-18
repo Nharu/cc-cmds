@@ -11,6 +11,8 @@ have been batched into fewer requests.
                            [--baseline FILE] [--audit-findings FILE ...]
                            [--released discuss-lead=X.Y.Z@YYYY-MM-DD]
                            [--as-of YYYY-MM-DD] [--json [--out FILE]]
+    measure-read-chains.py --runs-root DIR --min-plugin-version X.Y.Z
+                           --window-write solo-read-v3=FILE
     measure-read-chains.py --render FILE [--samples]
     measure-read-chains.py --agreement VERDICTS FILE [FILE ...]
 
@@ -180,6 +182,12 @@ classified kinds only):
                             each log's skill_read_requests, logs with 0
                             included
 
+The `design/solo` row alone — in the `arms` output, in the baseline file's
+`solo` row and in the judgment's `solo-read-v3` window row — also carries:
+
+  chain_requests_per_stage           chain_requests / stages
+  chain_cache_read_tokens_per_stage  chain_cache_read_tokens / stages
+
 Lead and delegate cache. A delegate is the agent of one `parent_tool_use_id`:
 its records are the assistant records carrying that id, its requests their
 distinct `message.id`s, and each request's cache values those of its last
@@ -303,9 +311,40 @@ Absorption, start chains, compactions and skill reads per row:
                                    none)
   eligible_stages                  attempt logs with 60 or more lead requests
 
+Gate waits and missed cache rewrites per row. A record's time is its
+`timestamp`, else its `written_at`. A lead request's start is the time of the
+last lead user or `task_notification` record at or before its first record
+(its first record's time when there is none), moved up to the previous
+request's last record when it is earlier; its context is the `cache_read`,
+`cache_creation` and `input_tokens` of its latest record carrying a cache read.
+
+  lead_gate_calls                  the lead's `Bash` calls whose command's first
+                                   word (split at the first space) ends in
+                                   `gate.sh`
+  lead_gate3plus_responses         lead requests carrying 3 or more of them
+  lead_gate_latency_p50_s, lead_gate_latency_p90_s, lead_gate_latency_p99_s
+                                   `sorted[int(n * q)]` over every gate call's
+                                   latency: its first lead result record's time
+                                   minus that of the same request's previous
+                                   gate call (the request's last record for the
+                                   first); a call without both times has none
+  lead_miss_rewrite_<cause>        the previous request's context minus a
+                                   request's cache read, summed over requests
+                                   where it is 5,000 or more and both requests
+                                   have a start and the previous one an end.
+                                   The cause is the first that holds:
+                                   `within_ttl` (start minus the previous start
+                                   below 300 s), `wait_notification` (the
+                                   previous request has no call), `slow_tool`
+                                   (start minus the previous end 300 s or
+                                   more), `long_generation` (the previous end
+                                   minus its start 300 s or more),
+                                   `gen_plus_tool`
+  *_per_stage                      each count above / stages
+
 Distributions per row:
 
-  abnormal_terminal_share          attempts whose ledger row is neither `정상
+  abnormal_terminal_share         attempts whose ledger row is neither `정상
                                    완료` nor an `의도된 park` followed by a row
                                    of the same kind and `스테이지` with a larger
                                    `실행 버전` ending `정상 완료`, over the
@@ -363,6 +402,13 @@ no window, or below 50 solo stages and 60 delegates with a return point
 follow their row's change, the `design` row every given window. With
 `--released discuss-lead=V@D` and `--as-of D2`, a short discuss window is
 `판정불가` from the 61st day after D; without `--as-of` it stays `샘플부족`.
+`--window solo-read-v3=FILE` judges the `design/solo` attempts of the listed
+runs for the seven `읽기3-` ids, which read that window's row and no other; its
+floor is 50 solo stages alone, and it does not enter the `design` row's union.
+Its seven ids, its `windows` key and its `solo-read-v3` diagnostics key are
+printed only when that window is given, so a judgment without it prints what
+it printed before the change was added. `목표3-단독` reads the `delegation-v2`
+window's row in every call.
 The `design/discuss` skill reads (`skill_read_requests_per_stage` and
 `skill_read_requests_max`) have no threshold: the discuss change was expected to
 leave about 12 to 19 skill read requests per eligible stage and no measured
@@ -379,6 +425,18 @@ run's range, `--baseline-write discuss=FILE` the row of the eligible
 object in FILE, keeping the other name (an empty FILE, such as one `mktemp`
 made, holds no name yet); the normal output is printed as well.
 `--baseline FILE` reads that object.
+
+Window list. `--window-write solo-read-v3=FILE` needs `--min-plugin-version`
+and takes no other run filter, no output option, no `--audit-findings` and no
+judgment or baseline option. It orders the runs of that version and above that
+hold an attempt log by their `started-at` epoch seconds, then by run name, and
+counts each run's `design/solo` attempt logs — the unit the judgment compares
+with the floor. A run without a numeric `started-at` is left out, and the
+count of such runs goes to standard error. The runs up to the first one whose
+running total reaches or passes 50 go to FILE whole, one name per line as
+`--window` reads them, so the window may hold more than 50; standard output
+gets one line with the run count, the solo stage total and FILE. Below 50 (no
+run included) FILE is not written and the total goes to standard error.
 
 Judgment inputs, made in this order (the fixture case of the test follows it):
 (1) 런 루트는 런 디렉터리들의 부모 `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run`
@@ -447,9 +505,10 @@ duplicate or unknown id, or any other value, is a usage error. Neither reads
 run history.
 
 Exit codes: 0 when at least one run was read, or `--judge`, `--render` or
-`--agreement` finished, 1 when no run was read (the table or object is still
-printed), 2 for a usage error. It creates no file except the ones `--out` and
-`--baseline-write` name.
+`--agreement` finished, or `--window-write` wrote its file, 1 when no run was
+read (the table or object is still printed) or `--window-write` counted fewer
+than 50 solo stages, 2 for a usage error. It creates no file except the ones
+`--out`, `--baseline-write` and `--window-write` name.
 """
 import sys
 
@@ -482,7 +541,11 @@ HALT_RE = re.compile(r"^<!-- cc-pipeline-halt v1;(.*?)-->\s*$")
 MALFORMED_RE = re.compile(r"\.malformed(-\d+)?$")
 RUN_ID_RE = re.compile(r"^\d{8}-[0-9a-f]{8}$")
 DESIGN_DOC_PREFIX = "**설계 문서**:"
-WINDOW_CHANGES = ("delegation-v2", "discuss-lead")
+READ3 = "solo-read-v3"
+# The changes whose windows make up the targets' `design` row.
+DESIGN_CHANGES = ("delegation-v2", "discuss-lead")
+WINDOW_CHANGES = DESIGN_CHANGES + (READ3,)
+WRITE_WINDOWS = (READ3,)
 BASELINE_NAMES = ("solo", "discuss")
 # Sample floors: solo stages and returned delegates of the delegation window,
 # eligible discuss stages of the discuss window, and the days after the discuss
@@ -513,6 +576,9 @@ NONE = "없음"
 INDEPENDENT = "독립"
 DEPENDENT = "의존"
 VERDICTS = (INDEPENDENT, DEPENDENT)
+# The causes a missed cache rewrite is split by, in the order they are tested.
+MISS_CAUSES = ["within_ttl", "wait_notification", "slow_tool", "long_generation", "gen_plus_tool"]
+MISS_FIELDS = ["lead_miss_rewrite_" + cause for cause in MISS_CAUSES]
 
 FIELDS = ["stages", "lead_requests", "single_tool_pct", "read_only_pct", "chains",
           "chain_requests", "chain_requests_pct", "judged_calls", "batchable_calls",
@@ -525,7 +591,9 @@ FIELDS = ["stages", "lead_requests", "single_tool_pct", "read_only_pct", "chains
           "delegate_cache_creation_tokens", "summed_cache_read_tokens",
           "summed_cache_creation_tokens", "summed_weighted_cache_units",
           "summed_cache_read_tokens_per_stage", "summed_cache_creation_tokens_per_stage",
-          "summed_weighted_cache_units_per_stage", "agent_calls"]
+          "summed_weighted_cache_units_per_stage", "agent_calls", "lead_gate_calls",
+          "lead_gate3plus_responses", "lead_gate_latency_p50_s", "lead_gate_latency_p90_s",
+          "lead_gate_latency_p99_s"] + [f + "_per_stage" for f in MISS_FIELDS]
 PCT_FIELDS = {"single_tool_pct", "read_only_pct", "chain_requests_pct",
               "batchable_call_pct", "reducible_pct"}
 HOUR_FIELDS = {"exec_read_wait_h", "chain_wall_h"}
@@ -537,12 +605,19 @@ COUNTS = ["stages", "lead_requests", "single", "read_only", "chains", "chain_req
           "delegate_cache_read_tokens", "delegate_cache_creation_tokens", "agent_calls",
           "chain_calls", "no_start", "compactions", "skill_entry", "skill_recovery",
           "skill_entry_chars", "skill_recovery_chars", "eligible", "absorbed_tool_calls",
-          "term_n", "abnormal", "ladder_open"]
+          "term_n", "abnormal", "ladder_open", "lead_gate_calls",
+          "lead_gate3plus_responses"] + MISS_FIELDS
+# The prompt cache lifetime in seconds, the smallest missed rewrite counted, and
+# the gate calls a response carries from which it counts as a gate bundle.
+CACHE_TTL = 300
+MISS_MIN = 5000
+GATE_BUNDLE = 3
+GATE_QUANTILES = [("p50", 0.5), ("p90", 0.9), ("p99", 0.99)]
 # Per-attempt values kept for the medians: (list key, count key).
 PER_LOG = [("chain_list", "chain_requests"), ("skill_list", "skill_read_requests")]
 # Lists every attempt extends: the delegate entries, the delegate models and
 # the (run name, audit finding count) pairs of the attempt's run.
-LISTS = ["delegate_call_list", "delegate_model_list", "audit_list"]
+LISTS = ["delegate_call_list", "delegate_model_list", "audit_list", "lead_gate_latency_s"]
 BUNDLE_HELPER = "/orchestrator/lead-read-set.sh"
 AGENT_TOOL = "Agent"
 # Calls per chain request of the frozen design window (3,300 / 1,204): the
@@ -584,6 +659,16 @@ THRESHOLDS = [
      ("or", "discuss", "audit_findings_max", 34)),
     ("DC5", "discuss-lead", DISCUSS, "ladder_unsettled_open_share", ">",
      ("max", "discuss", "ladder_unsettled_open_share", 0.2)),
+    ("읽기3-목표1", READ3, SOLO, "chain_requests_per_stage", ">", 9.5),
+    ("읽기3-목표2", READ3, SOLO, "chain_cache_read_tokens_per_stage", ">", 1344855),
+    ("읽기3-보조", READ3, SOLO, "chain_requests_pct", ">", 40.0),
+    ("읽기3-G1", READ3, SOLO, "abnormal_terminal_share", ">",
+     ("max", "solo", "abnormal_terminal_share", 0.05)),
+    ("읽기3-G2", READ3, SOLO, "audit_findings_mean", ">",
+     ("times", "solo", "audit_findings_mean", 1.2)),
+    ("읽기3-G3", READ3, SOLO, "ladder_unsettled_per_stage", ">",
+     ("plus", "solo", "ladder_unsettled_per_stage", 0.02)),
+    ("읽기3-비용", READ3, SOLO, "summed_weighted_cache_units_per_stage", ">", 1039941),
 ]
 # The denominator a judged field reports as `n`; any other field reports stages.
 ITEM_N = {"cold_return_pct": "cold_return_n",
@@ -650,6 +735,12 @@ def run_date(run):
     if not s.isdigit():
         return None
     return datetime.datetime.fromtimestamp(int(s), datetime.timezone.utc).date()
+
+
+def run_started(run):
+    """The run's `started-at` epoch seconds as an integer, or None."""
+    s = (read_file(os.path.join(run, "started-at")) or "").strip()
+    return int(s) if s.isdigit() else None
 
 
 def plugin_version(run):
@@ -1070,6 +1161,8 @@ def parse_log(path):
     user_texts = []        # (line, text) of the lead's user records holding text
     parent_last = {}       # parent tool_use id -> (line, time) of its last record
     dgates = {}            # parent tool_use id -> {"calls": {id: time}, "results": {id: time}}
+    events = []            # times of the lead's user and `task_notification` records
+    result_times = {}      # tool_use id -> time of its first lead result record carrying one
     parts, pieces, src_ords, src_ends, size = [], [], [], [], 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f):
@@ -1117,16 +1210,25 @@ def parse_log(path):
                                         "duration_ms": number(usage.get("duration_ms")),
                                         "tool_uses": int_arg(usage.get("tool_uses")),
                                         "ts": record_time(o)}
+                    if record_time(o) is not None:
+                        events.append(record_time(o))
                 elif o.get("subtype") == "compact_boundary":
                     compacts.append(n)
                 continue
             ts = timestamp(o)
+            rt = record_time(o)
             if o.get("type") == "assistant" and msg.get("id"):
                 r = reqs.get(msg["id"])
                 if r is None:
                     r = reqs[msg["id"]] = {"ord": n, "ts": ts, "calls": [], "cache": None,
-                                           "creation": None}
+                                           "creation": None, "first": rt, "end": rt,
+                                           "context_usage": None}
+                if rt is not None:
+                    r["end"] = rt
                 fold_usage(r, msg)
+                usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+                if isinstance(usage.get("cache_read_input_tokens"), int):
+                    r["context_usage"] = usage
                 for b in msg.get("content") or []:
                     if not isinstance(b, dict) or b.get("type") != "tool_use":
                         continue
@@ -1136,6 +1238,8 @@ def parse_log(path):
             elif o.get("type") == "user":
                 cont = msg.get("content")
                 texts = []
+                if rt is not None:
+                    events.append(rt)
                 if isinstance(cont, str):
                     texts.append((cont, None))
                 for b in cont if isinstance(cont, list) else []:
@@ -1146,6 +1250,8 @@ def parse_log(path):
                     elif b.get("type") == "tool_result":
                         t = result_text(b.get("content"))
                         texts.append((t, b.get("tool_use_id") or ""))
+                        if rt is not None:
+                            result_times.setdefault(b.get("tool_use_id"), rt)
                         if b.get("tool_use_id") not in results:
                             results[b.get("tool_use_id")] = (t, ts)
                             result_ords[b.get("tool_use_id")] = n
@@ -1164,7 +1270,8 @@ def parse_log(path):
             "src": "\n".join(parts) + ("\n" if parts else ""), "src_pieces": pieces,
             "src_ords": src_ords, "src_ends": src_ends, "result_ords": result_ords,
             "delegates": delegates, "notifs": notifs, "compacts": compacts,
-            "user_texts": user_texts, "parent_last": parent_last, "dgates": dgates}
+            "user_texts": user_texts, "parent_last": parent_last, "dgates": dgates,
+            "events": sorted(events), "result_times": result_times}
 
 
 def source_hit(tok, log, k, end):
@@ -1370,6 +1477,57 @@ def delegate_calls(log, c, label):
              if tool_calls else None)]))
 
 
+def lead_gate_call(call):
+    """Whether a lead call is a `Bash` call whose command's first word, split at
+    the first space, ends in `gate.sh`."""
+    cmd = call["input"].get("command") if call["name"] == "Bash" else None
+    return isinstance(cmd, str) and cmd.split(" ", 1)[0].endswith("gate.sh")
+
+
+def gate_waits(log, c):
+    """Add the log's lead gate calls, gate bundles, gate latencies and missed
+    cache rewrites by cause to the counts."""
+    events, rtimes = log["events"], log["result_times"]
+    prev = None
+    for r in log["reqs"]:
+        gates = [call["id"] for call in r["calls"] if lead_gate_call(call)]
+        c["lead_gate_calls"] += len(gates)
+        if len(gates) >= GATE_BUNDLE:
+            c["lead_gate3plus_responses"] += 1
+        usage = r["context_usage"] or {}
+        read = usage.get("cache_read_input_tokens") or 0
+        context = (read + (usage.get("cache_creation_input_tokens") or 0)
+                   + (usage.get("input_tokens") or 0))
+        k = bisect.bisect_right(events, r["first"]) if r["first"] is not None else 0
+        start = events[k - 1] if k else r["first"]
+        if (prev is not None and start is not None and prev["end"] is not None
+                and start < prev["end"]):
+            start = prev["end"]
+        last = r["end"]
+        for gid in gates:
+            at = rtimes.get(gid)
+            if at is not None and last is not None:
+                c["lead_gate_latency_s"].append(at - last)
+                last = at
+        if prev is not None:
+            missed = max(0, prev["context"] - read)
+            if missed >= MISS_MIN and None not in (start, prev["start"], prev["end"]):
+                gap, wait = start - prev["start"], start - prev["end"]
+                gen = prev["end"] - prev["start"]
+                if gap < CACHE_TTL:
+                    cause = "within_ttl"
+                elif not prev["tools"]:
+                    cause = "wait_notification"
+                elif wait >= CACHE_TTL:
+                    cause = "slow_tool"
+                elif gen >= CACHE_TTL:
+                    cause = "long_generation"
+                else:
+                    cause = "gen_plus_tool"
+                c["lead_miss_rewrite_" + cause] += missed
+        prev = {"context": context, "start": start, "end": r["end"], "tools": len(r["calls"])}
+
+
 def measure(log, run=None, label=None):
     """The per-log counts and the judged calls' (request, call) indices. `run`
     is the attempt's run directory, whose plugin copy holds its skill files;
@@ -1381,6 +1539,7 @@ def measure(log, run=None, label=None):
     c["eligible"] = 1 if len(reqs) >= ELIGIBLE_LEAD_REQUESTS else 0
     c["compactions"] = len(log["compacts"])
     delegate_calls(log, c, label)
+    gate_waits(log, c)
     seen = set()
     for r in reqs:
         skill = [call for call in r["calls"] if skill_read(call, run)]
@@ -1567,8 +1726,23 @@ def finish(a):
         k[field] = float(a["ladder_open"]) / n if n else None
         k[field + "_n"] = n
         k[field + "_count"] = a["ladder_open"]
+    for key in ["lead_gate_calls", "lead_gate3plus_responses"] + MISS_FIELDS:
+        k[key] = a[key]
+        k[key + "_per_stage"] = per_stage(a[key], a)
+    lat = sorted(a["lead_gate_latency_s"])
+    for name, q in GATE_QUANTILES:
+        k["lead_gate_latency_%s_s" % name] = lat[int(len(lat) * q)] if lat else None
     k["delegate_models"] = sorted(set(a["delegate_model_list"]))
     k["delegate_calls"] = list(a["delegate_call_list"])
+    return k
+
+
+def solo_row(a):
+    """A `design/solo` row: the common row and the two per-stage chain fields
+    no other row carries."""
+    k = finish(a)
+    k["chain_requests_per_stage"] = per_stage(a["chain_requests"], a)
+    k["chain_cache_read_tokens_per_stage"] = per_stage(a["chain_cache_read_tokens"], a)
     return k
 
 
@@ -1923,7 +2097,8 @@ def measure_runs(args, names=None, audit=None, collected=None):
             total[key] += acc[key]
     doc = OrderedDict([("scope", scope),
                        ("kinds", OrderedDict((k, finish(a)) for k, a in accs.items())),
-                       ("arms", OrderedDict((k, finish(a)) for k, a in arms.items())),
+                       ("arms", OrderedDict((k, solo_row(a) if k == SOLO else finish(a))
+                                            for k, a in arms.items())),
                        ("design_fixed_mix", fixed_mix(arms)),
                        ("unclassified", finish(unclassified)), ("total", finish(total))])
     if args.sample is not None:
@@ -1934,7 +2109,7 @@ def measure_runs(args, names=None, audit=None, collected=None):
 def baseline_rows(attempts):
     """The two rows a baseline object names: `solo` the `design/solo` attempts,
     `discuss` the eligible `design/discuss` attempts."""
-    return OrderedDict([("solo", finish(acc_of(attempts, lambda e: e["arm"] == SOLO))),
+    return OrderedDict([("solo", solo_row(acc_of(attempts, lambda e: e["arm"] == SOLO))),
                         ("discuss", finish(acc_of(attempts, eligible_discuss)))])
 
 
@@ -1951,6 +2126,43 @@ def write_baseline(name, path, row):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         f.write(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
     os.replace(path + ".tmp", path)
+
+
+def write_window(args, path):
+    """Write the `solo-read-v3` window list: the runs in `started-at` order up
+    to the first whose running `design/solo` stage total reaches the floor.
+    Returns the exit code."""
+    _, attempts, _ = collect(args)
+    counts = OrderedDict()
+    for e in attempts:
+        counts[e["name"]] = counts.get(e["name"], 0) + (1 if e["arm"] == SOLO else 0)
+    order, unstarted = [], 0
+    for name in counts:
+        started = run_started(os.path.join(args.runs_root, name))
+        if started is None:
+            unstarted += 1
+        else:
+            order.append((started, name))
+    order.sort()
+    if unstarted:
+        sys.stderr.write("measure-read-chains.py: %d run(s) without a numeric started-at "
+                         "left out\n" % unstarted)
+    chosen, total = [], 0
+    for _, name in order:
+        chosen.append(name)
+        total += counts[name]
+        if total >= SOLO_STAGE_FLOOR:
+            break
+    if total < SOLO_STAGE_FLOOR:
+        sys.stderr.write("measure-read-chains.py: %d solo stage(s) in %d run(s), below %d; "
+                         "%s not written\n" % (total, len(chosen), SOLO_STAGE_FLOOR, path))
+        return 1
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write("".join(n + "\n" for n in chosen))
+    os.replace(path + ".tmp", path)
+    print("measure-read-chains: 판정 창 목록 %s — 런 %d · 단독 스테이지 %d · %s" % (
+        READ3, len(chosen), total, path))
+    return 0
 
 
 def threshold_of(spec, baseline):
@@ -1977,7 +2189,8 @@ def judge(args, scope, attempts, windows, baseline):
     """The judgment object: every id of the threshold table with its verdict."""
     rows, state = OrderedDict(), OrderedDict()
     keep = {"delegation-v2": lambda e: e["name"] in windows["delegation-v2"] and e["arm"] == SOLO,
-            "discuss-lead": lambda e: e["name"] in windows["discuss-lead"] and eligible_discuss(e)}
+            "discuss-lead": lambda e: e["name"] in windows["discuss-lead"] and eligible_discuss(e),
+            READ3: lambda e: e["name"] in windows[READ3] and e["arm"] == SOLO}
     late = False
     if args.released and args.as_of:
         late = (args.as_of - args.released[1]).days > DISCUSS_DAYS
@@ -1986,14 +2199,18 @@ def judge(args, scope, attempts, windows, baseline):
             rows[change] = None
             state[change] = UNDECIDABLE if change == "discuss-lead" and late else SHORT
             continue
-        row = finish(acc_of(attempts, keep[change]))
+        acc = acc_of(attempts, keep[change])
+        row = solo_row(acc) if change == READ3 else finish(acc)
         rows[change] = row
         if change == "delegation-v2":
             ok = row["stages"] >= SOLO_STAGE_FLOOR and row["cold_return_n"] >= DELEGATE_FLOOR
+        elif change == READ3:
+            ok = row["stages"] >= SOLO_STAGE_FLOOR
         else:
             ok = row["stages"] >= DISCUSS_STAGE_FLOOR
         state[change] = None if ok else (UNDECIDABLE if change == "discuss-lead" and late else SHORT)
-    given = [ch for ch in WINDOW_CHANGES if ch in windows]
+    read3 = READ3 in windows
+    given = [ch for ch in DESIGN_CHANGES if ch in windows]
     union = None
     if given:
         union = finish(acc_of(attempts, lambda e: any(keep[ch](e) for ch in given)))
@@ -2007,7 +2224,12 @@ def judge(args, scope, attempts, windows, baseline):
               DISCUSS: (rows["discuss-lead"], state["discuss-lead"])}
     items = []
     for iid, change, row_name, field, comp, spec in THRESHOLDS:
-        row, st = row_of[row_name]
+        if change == READ3:
+            if not read3:
+                continue
+            row, st = rows[READ3], state[READ3]
+        else:
+            row, st = row_of[row_name]
         value = row.get(field) if row else None
         threshold = threshold_of(spec, baseline)
         n = row.get(ITEM_N.get(field, "stages")) if row else 0
@@ -2027,8 +2249,12 @@ def judge(args, scope, attempts, windows, baseline):
     diag = OrderedDict()
     for name, (row, _) in row_of.items():
         diag[name] = (OrderedDict((f, row.get(f)) for f in DIAGNOSTICS) if row else None)
+    if read3:
+        diag[READ3] = OrderedDict((f, rows[READ3].get(f)) for f in DIAGNOSTICS)
     win = OrderedDict()
     for change in WINDOW_CHANGES:
+        if change == READ3 and not read3:
+            continue
         row = rows[change]
         win[change] = OrderedDict([
             ("list", args.window_files.get(change)),
@@ -2113,6 +2339,7 @@ def main(argv=None):
     ap.add_argument("--as-of", type=date_arg)
     ap.add_argument("--baseline", metavar="FILE")
     ap.add_argument("--baseline-write", type=pair_arg, metavar="NAME=FILE")
+    ap.add_argument("--window-write", type=pair_arg, metavar="NAME=FILE")
     ap.add_argument("--render", metavar="FILE")
     ap.add_argument("--samples", action="store_true")
     ap.add_argument("--agreement", nargs="+", metavar="FILE")
@@ -2125,7 +2352,25 @@ def main(argv=None):
                  or args.json or args.sample is not None
                  or args.seed is not None or args.names_file is not None
                  or args.out is not None or args.audit_findings is not None or args.judge
-                 or judging or args.baseline_write is not None)
+                 or judging or args.baseline_write is not None
+                 or args.window_write is not None)
+    if args.window_write is not None:
+        if args.window_write[0] not in WRITE_WINDOWS:
+            ap.error("--window-write expects solo-read-v3=FILE")
+        if args.min_plugin_version is None:
+            ap.error("--window-write needs --min-plugin-version")
+        others = [opt for opt, given in (
+            ("--judge", args.judge), ("--baseline-write", args.baseline_write is not None),
+            ("--window", args.window is not None), ("--released", args.released is not None),
+            ("--as-of", args.as_of is not None), ("--baseline", args.baseline is not None),
+            ("--since", args.since is not None), ("--until", args.until is not None),
+            ("--max-plugin-version", args.max_plugin_version is not None),
+            ("--names-file", args.names_file is not None), ("--json", args.json),
+            ("--out", args.out is not None), ("--sample", args.sample is not None),
+            ("--seed", args.seed is not None),
+            ("--audit-findings", args.audit_findings is not None)) if given]
+        if others:
+            ap.error("--window-write takes no %s" % ", ".join(others))
     if judging and not args.judge:
         ap.error("--window, --released, --as-of and --baseline need --judge")
     if args.judge and (args.sample is not None or args.baseline_write is not None):
@@ -2135,7 +2380,8 @@ def main(argv=None):
     args.window_files = OrderedDict()
     for change, path in args.window or []:
         if change not in WINDOW_CHANGES:
-            ap.error("--window expects delegation-v2=FILE or discuss-lead=FILE, got %r" % change)
+            ap.error("--window expects delegation-v2=FILE, discuss-lead=FILE or "
+                     "solo-read-v3=FILE, got %r" % change)
         if change in args.window_files:
             ap.error("--window %s given twice" % change)
         args.window_files[change] = path
@@ -2173,6 +2419,12 @@ def main(argv=None):
 
     if not os.path.isdir(args.runs_root):
         ap.error("not a directory: %s" % args.runs_root)
+    if args.window_write is not None:
+        try:
+            return write_window(args, args.window_write[1])
+        except (UsageError, OSError) as e:
+            sys.stderr.write("measure-read-chains.py: error: %s\n" % e)
+            return 2
     names = None
     if args.names_file is not None:
         names = read_names(args.names_file)

@@ -86,7 +86,7 @@ class S(object):
         self.lines.append(o)
 
     def req(self, mid, tools=(), parent=None, text=None, at=None, cache=None, creation=None,
-            model=None):
+            model=None, input_tokens=None):
         # One stream record per content block, all under the same message id,
         # as the real stream writes them. Only the last record carries the
         # final cache read and cache creation values; earlier records carry 1.
@@ -105,6 +105,8 @@ class S(object):
                 msg["usage"] = {"cache_read_input_tokens": cache if last else 1}
             if creation is not None:
                 msg.setdefault("usage", {})["cache_creation_input_tokens"] = creation if last else 1
+            if input_tokens is not None:
+                msg.setdefault("usage", {})["input_tokens"] = input_tokens if last else 1
             if model is not None:
                 msg["model"] = model
             o = {"type": "assistant", "parent_tool_use_id": parent, "session_id": self.sid,
@@ -691,6 +693,125 @@ run2(proc_root, "20991125-aaaa0011", [("design", "S1", "1", sid(300), "정상 �
 run2(proc_root, "20991125-aaaa0012", [("design", "S1", "1", sid(301), "정상 완료")],
      [("S1#1.json", one_read(301))], prompt=SOLO_SKILL, ledger_dir=pr_dir,
      doc=os.path.join(other, "docs", "delta.md"))
+
+
+# Ninth to eleventh runs roots `runs-v3`, `runs-v3b`, `runs-v3c`, for the
+# `solo-read-v3` window list and judgment. Each design attempt is `chain`
+# reads, one request each with cache read `cache` and no creation, so one chain
+# of `chain` requests and chain share 100%. Counted by hand:
+# runs-v3 (version 3.90.0 unless noted; started-at in seconds):
+#   V0 discuss, 2 attempts, started 500 — no solo stage.
+#   V1 solo 20 × (chain 3, cache 1000), started 1000.
+#   V2 solo 30 × (chain 5, cache 2000), started 2000.
+#   V3 solo 20 × (chain 4, cache 500), started 2000 — ties V2, after it by name.
+#   V5 solo 10, no started-at — left out.
+#   V6 solo 30, version 3.40.0, started 100 — below the minimum.
+#   List: V0, V1, V2 — 3 runs, 0 + 20 + 30 = exactly 50 solo stages.
+#   V1+V2: chain requests 20×3 + 30×5 = 210 → 4.2 per stage; chain cache
+#   20×3×1000 + 30×5×2000 = 360000 → 7200 per stage; weighted 0.1 × 7200 = 720.
+#   V3 alone: 20 stages, chain requests 4.0 per stage.
+# runs-v3b: W1 solo 30 (1000), W4 naming both arms, 1 attempt (1500), W2 solo
+#   30 (2000), W3 solo 10 (3000). List: W1, W4, W2 — 3 runs, 60 solo stages.
+# runs-v3c: Z1 solo 10 × (chain 3, cache 1000), started 1000 — below 50.
+def chained(n, count, cache):
+    s = S(sid(n))
+    s.user("설계 시작")
+    for k in range(count):
+        t = s.req("c%d" % k, [read("/w/c%d.txt" % k)], cache=cache)
+        s.result(t[0], "c")
+    return s
+
+
+def run3(under, name, started, attempts, chain=3, cache=1000, prompt=SOLO_SKILL, version="3.90.0"):
+    rows = [("design", "S%02d" % k, "1", sid(400 + k), "정상 완료") for k in range(1, attempts + 1)]
+    logs = [("S%02d#1.json" % k, chained(400 + k, chain, cache)) for k in range(1, attempts + 1)]
+    run2(under, name, rows, logs, prompt=prompt)
+    d = os.path.join(under, name)
+    if started is None:
+        os.remove(os.path.join(d, "started-at"))
+    else:
+        open(os.path.join(d, "started-at"), "w").write("%d\n" % started)
+    pj = os.path.join(d, "plugin", "cc-cmds", ".claude-plugin", "plugin.json")
+    json.dump({"name": "cc-cmds", "version": version}, open(pj, "w"))
+
+
+v3 = os.path.join(base, "runs-v3")
+run3(v3, "20991301-aaaa0000", 500, 2, chain=2, prompt=DISCUSS_SKILL)
+run3(v3, "20991301-aaaa0001", 1000, 20, chain=3, cache=1000)
+run3(v3, "20991301-aaaa0002", 2000, 30, chain=5, cache=2000)
+run3(v3, "20991301-aaaa0003", 2000, 20, chain=4, cache=500)
+run3(v3, "20991301-aaaa0005", None, 10)
+run3(v3, "20991301-aaaa0006", 100, 30, version="3.40.0")
+v3b = os.path.join(base, "runs-v3b")
+run3(v3b, "20991302-bbbb0001", 1000, 30)
+run3(v3b, "20991302-bbbb0004", 1500, 1, prompt=SOLO_SKILL + " " + DISCUSS_SKILL)
+run3(v3b, "20991302-bbbb0002", 2000, 30)
+run3(v3b, "20991302-bbbb0003", 3000, 10)
+run3(os.path.join(base, "runs-v3c"), "20991303-cccc0001", 1000, 10, chain=3, cache=1000)
+for fname, names in (("v3-solo.txt", ["20991301-aaaa0001", "20991301-aaaa0002"]),
+                     ("v3-short.txt", ["20991301-aaaa0003"])):
+    open(os.path.join(base, fname), "w").write("\n".join(names) + "\n")
+
+# Twelfth runs root `runs-gate`: one solo run, one design log GW#1 for the gate
+# call, gate latency and missed cache rewrite fields. A request's context is
+# its cache read + cache creation + input tokens; a request's start is the last
+# lead user or notification record at or before its first record. Counted by
+# hand (seconds):
+#   g1 at 10, three gate calls, results at 40, 100, 400 → latencies 30, 60,
+#     300; ctx 1000 + 30000 = 31000; start 0 (the first user text).
+#   g2 at 410, one gate call, result at 420 → latency 10; cache 1000 → missed
+#     30000; start 400, gap 400, g1 had calls, wait 400 - 10 = 390 → slow_tool.
+#     ctx 31000.
+#   A member's gate call at 415 is not a lead gate call.
+#   g3 at 430, no call; cache 31000 → missed 0; ctx 31000 + 10000 + 5000 input.
+#   A notification written at 900.
+#   g4 at 905, one Read (result 910); cache 1000 → missed 45000; start 900, gap
+#     480, g3 had no call → wait_notification. ctx 21000.
+#   g5 records at 920 (Read, result 1260) and 1250; cache 1000 → missed 20000;
+#     start 910, gap 10 → within_ttl. ctx 51000.
+#   g6 at 1270, one Read (result 1440); cache 1000 → missed 50000; start 1260,
+#     gap 350, wait 10, g5 generated 1250 - 910 = 340 → long_generation. ctx
+#     21000.
+#   g7 records at 1450 (Read, result 1780) and 1650; cache 17000 → missed 4000,
+#     below 5000, not counted. ctx 37000.
+#   g8 at 1790, one gate call whose result has no time (no latency); cache
+#     12000 → missed 25000; start 1780, gap 340, wait 130, generation 210 →
+#     gen_plus_tool. ctx 32000.
+#   g9 without a time: one gate call and one `bash <gate>` call (not a gate
+#     call); its missed 31000 is not counted.
+# Gate calls 3 + 1 + 1 + 1 = 6, one response with three or more; latencies
+# [10, 30, 60, 300] → p50 60, p90 300, p99 300.
+gate_root = os.path.join(base, "runs-gate")
+os.makedirs(gate_root)
+gw = S(sid(500))
+gw.user("설계 시작", at=0)
+t = gw.req("g1", [exec_("git grep -n a"), exec_("git grep -n b"), exec_("git grep -n c")],
+           at=10, cache=1000, creation=30000)
+gw.result(t[0], "a", at=40)
+gw.result(t[1], "b", at=100)
+gw.result(t[2], "c", at=400)
+t = gw.req("g2", [exec_("git status")], at=410, cache=1000, creation=30000)
+mt = gw.req("gm1", [exec_("git log")], parent="toolu_member", at=415)
+gw.result(mt[0], "m", parent="toolu_member", at=416)
+gw.result(t[0], "s", at=420)
+gw.req("g3", text="생각", at=430, cache=31000, creation=10000, input_tokens=5000)
+notify(gw, "toolu_none", 1000, written=900)
+t = gw.req("g4", [read("/w/g4.txt")], at=905, cache=1000, creation=20000)
+gw.result(t[0], "x", at=910)
+t = gw.req("g5", [read("/w/g5.txt")], at=920)
+gw.req("g5", text="정리", at=1250, cache=1000, creation=50000)
+gw.result(t[0], "x", at=1260)
+t = gw.req("g6", [read("/w/g6.txt")], at=1270, cache=1000, creation=20000)
+gw.result(t[0], "x", at=1440)
+t = gw.req("g7", [read("/w/g7.txt")], at=1450)
+gw.req("g7", text="정리", at=1650, cache=17000, creation=20000)
+gw.result(t[0], "x", at=1780)
+t = gw.req("g8", [exec_("git status")], at=1790, cache=12000, creation=20000)
+gw.result(t[0], "x")
+gw.req("g9", [exec_("git log"), ("Bash", {"command": "bash " + GATE + " exec --surface 읽기 -- ls"})],
+       cache=1000)
+run("20991401-aaaa0001", (2099, 11, 20), [("design", "GW", "1", sid(500))], [("GW#1.json", gw)],
+    plugin="3.50.1", under=gate_root, prompts=[("GW#1.md", SOLO_SKILL + " /w/d.md\n")])
 PY
 python3 -B "$tmp/gen.py" "$tmp"
 R="$tmp/runs"
@@ -848,6 +969,26 @@ check "갈래 표: rc 0" "$rc" "0"
 check "표의 갈래 행은 종류 행 뒤, 미분류 앞" \
   "$(awk -F' [|] ' 'NR > 4 { print $1 }' <<< "$table" | tr '\n' ',')" \
   "design,audit,reconverge,implement,review,lead-fix,design/solo,design/discuss,design/미상,미분류,합계,"
+
+# ---- gate calls, gate latency and missed cache rewrites (runs-gate) -----------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-gate" --json); rc=$?
+check "게이트 대기 픽스처: rc 0" "$rc" "0"
+check "리드 게이트 호출 여섯 (구성원 호출과 bash 로 감싼 호출은 아님), 셋 이상 실은 응답 하나" \
+  "$(sol '| [.lead_gate_calls, .lead_gate3plus_responses] | join(",")')" "6,1"
+check "게이트 지연 분위: 앞 게이트 결과(첫 호출은 응답 마지막 레코드)부터, 시각 없는 결과는 뺀다" \
+  "$(sol '| [.lead_gate_latency_p50_s, .lead_gate_latency_p90_s, .lead_gate_latency_p99_s] | map(round) | join(",")')" "60,300,300"
+check "놓침 재기록 원인별: within_ttl·wait_notification·slow_tool·long_generation·gen_plus_tool" \
+  "$(sol '| [.lead_miss_rewrite_within_ttl, .lead_miss_rewrite_wait_notification, .lead_miss_rewrite_slow_tool, .lead_miss_rewrite_long_generation, .lead_miss_rewrite_gen_plus_tool] | join(",")')" \
+  "20000,45000,30000,50000,25000"
+check "스테이지당 값 (한 스테이지)" \
+  "$(sol '| [.lead_gate_calls_per_stage, .lead_gate3plus_responses_per_stage, .lead_miss_rewrite_wait_notification_per_stage] | map(round) | join(",")')" "6,1,45000"
+check "게이트 호출 없는 행의 지연 분위는 null" "$(j '.kinds.review.lead_gate_latency_p50_s')" "null"
+table=$(python3 -B "$measure" --runs-root "$tmp/runs-gate"); rc=$?
+check "게이트 대기 표: rc 0" "$rc" "0"
+case "$(head -n 3 <<< "$table" | tail -n 1)" in
+  *"lead_gate_latency_p50_s"*"lead_miss_rewrite_gen_plus_tool_per_stage"*) pass "표 머리가 게이트 대기 필드를 싣는다" ;;
+  *) fail "표 머리가 게이트 대기 필드를 싣는다 — $table" ;;
+esac
 
 # ---- --out --------------------------------------------------------------------
 want=$(python3 -B "$measure" --runs-root "$tmp/runs-arms" --json)
@@ -1105,6 +1246,99 @@ case "$table" in
   *"기준2 | delegation-v2 | design/solo | cold_return_pct | > | 10.0000 | 20.0000 | 60 | 넘음"*) pass "판정 표에 항목 행이 있다" ;;
   *) fail "판정 표에 항목 행이 있다 — $table" ;;
 esac
+
+# ---- solo-read-v3 (runs-v3, runs-v3b, runs-v3c) ------------------------------------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-v3c" --json); rc=$?
+check "단독 행의 스테이지당 연쇄 요청·연쇄 캐시 읽기" \
+  "$rc,$(sol '| [.stages, .chain_requests, .chain_requests_per_stage, .chain_cache_read_tokens, .chain_cache_read_tokens_per_stage] | join(",")')" \
+  "0,10,30,3.0,30000,3000.0"
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-arms" --json)
+check "다른 행에는 두 필드가 없다" \
+  "$(j '[(.arms["design/discuss"] | has("chain_requests_per_stage")), (.kinds.design | has("chain_cache_read_tokens_per_stage")), .arms["design/solo"].chain_requests_per_stage] | map(tostring) | join(",")')" \
+  "false,false,3.0"
+check "기준선 solo 행에도 두 필드가 실린다" \
+  "$(jq -r '.solo | [has("chain_requests_per_stage"), has("chain_cache_read_tokens_per_stage")] | map(tostring) | join(",")' "$tmp/base1.json")" \
+  "true,true"
+
+# Without solo-read-v3 the judgment carries no trace of it.
+out=$(python3 -B "$measure" --runs-root "$J" --judge --window delegation-v2="$tmp/solo.txt" \
+  --window discuss-lead="$tmp/disc.txt" --json)
+check "solo-read-v3 창 없으면 그 항목·창 키·진단 키가 없다" \
+  "$(j '[([.items[] | select(.change == "solo-read-v3")] | length | tostring), (.windows | keys_unsorted | join("/")), (.diagnostics | keys_unsorted | join("/"))] | join(",")')" \
+  "0,delegation-v2/discuss-lead,design/design/solo/design/discuss"
+
+V="$tmp/runs-v3"
+READ3_IDS="읽기3-목표1,읽기3-목표2,읽기3-보조,읽기3-G1,읽기3-G2,읽기3-G3,읽기3-비용"
+r3() { jq -r '[.items[] | select(.change == "solo-read-v3") | '"$1"'] | join(",")' <<< "$out"; }
+out=$(python3 -B "$measure" --runs-root "$V" --judge --window solo-read-v3="$tmp/v3-solo.txt" --json); rc=$?
+check "solo-read-v3 판정: rc 0, 일곱 id 가 표의 차례로" "$rc,$(r3 .id)" "0,$READ3_IDS"
+check "solo-read-v3 판정 값 (기준선 없으면 G1~G3 산출불가)" "$(r3 .verdict)" \
+  "통과,통과,넘음,산출불가,산출불가,산출불가,통과"
+check "solo-read-v3 값은 그 창의 단독 행에서" "$(r3 '"\(.value)/\(.n)"')" \
+  "4.2/50,7200.0/50,100.0/50,0.0/50,null/0,0.0/50,720.0/50"
+check "solo-read-v3 창 키와 진단 키" \
+  "$(j '[.windows["solo-read-v3"].runs, .windows["solo-read-v3"].stages, .windows["solo-read-v3"].sample, .diagnostics["solo-read-v3"].lead_weighted_cache_units_per_stage] | map(tostring) | join(",")')" \
+  "2,50,충족,720.0"
+check "solo-read-v3 만 준 판정의 다른 항목은 샘플부족" \
+  "$(jq -r '[.items[] | select(.change != "solo-read-v3") | .verdict] | unique | join(",")' <<< "$out")" "샘플부족"
+alone=$(python3 -B "$measure" --runs-root "$V" --judge --window delegation-v2="$tmp/v3-short.txt" --json)
+out=$(python3 -B "$measure" --runs-root "$V" --judge --window delegation-v2="$tmp/v3-short.txt" \
+  --window solo-read-v3="$tmp/v3-solo.txt" --json)
+check "두 창: 목표3-단독은 delegation-v2 창, 읽기3-목표1 은 solo-read-v3 창" \
+  "$(item 목표3-단독 '"\(.n)"'),$(item 읽기3-목표1 '"\(.value)/\(.n)"')" "20,4.2/50"
+keep_old='{items: [.items[] | select(.change != "solo-read-v3")], windows: (.windows | del(.["solo-read-v3"])), diagnostics: (.diagnostics | del(.["solo-read-v3"]))}'
+check "solo-read-v3 창을 더해도 다른 항목·창·진단은 그대로" \
+  "$(jq -c "$keep_old" <<< "$out")" "$(jq -c '{items, windows, diagnostics}' <<< "$alone")"
+check "delegation-v2 단독 판정에는 solo-read-v3 흔적이 없다" \
+  "$(jq -r '[([.items[] | select(.change == "solo-read-v3")] | length), (.windows | has("solo-read-v3")), (.diagnostics | has("solo-read-v3"))] | map(tostring) | join(",")' <<< "$alone")" \
+  "0,false,false"
+out=$(python3 -B "$measure" --runs-root "$V" --judge --window solo-read-v3="$tmp/v3-short.txt" --json)
+check "단독 스테이지 50 미만이면 일곱 항목 모두 샘플부족" \
+  "$(r3 .verdict | tr ',' '\n' | sort -u | tr '\n' ' ')$(j '.windows["solo-read-v3"].stages')" "샘플부족 20"
+table=$(python3 -B "$measure" --runs-root "$V" --judge --window solo-read-v3="$tmp/v3-solo.txt")
+case "$table" in
+  *"판정 창 solo-read-v3: 목록 $tmp/v3-solo.txt · 런 2 · 스테이지 50"*) pass "판정 표에 solo-read-v3 창 줄이 있다" ;;
+  *) fail "판정 표에 solo-read-v3 창 줄이 있다 — $table" ;;
+esac
+
+# The window list.
+ww() { python3 -B "$measure" --runs-root "$1" --min-plugin-version 3.90.0 --window-write solo-read-v3="$2" 2>"$tmp/ww.err"; }
+out=$(ww "$V" "$tmp/w1.txt"); rc=$?
+check "창 목록: 정확히 50 에 닿은 런에서 멈추고 동률 시각은 이름 차례" \
+  "$rc,$(tr '\n' ' ' < "$tmp/w1.txt")" "0,20991301-aaaa0000 20991301-aaaa0001 20991301-aaaa0002 "
+check "창 목록: 표준 출력 한 줄에 런 수·단독 스테이지 합·경로" "$out" \
+  "measure-read-chains: 판정 창 목록 solo-read-v3 — 런 3 · 단독 스테이지 50 · $tmp/w1.txt"
+check "창 목록: 숫자 started-at 없는 런은 빠지고 그 수를 표준 오류에" \
+  "$(cat "$tmp/ww.err")" "measure-read-chains.py: 1 run(s) without a numeric started-at left out"
+out=$(python3 -B "$measure" --runs-root "$V" --judge --window solo-read-v3="$tmp/w1.txt" --json)
+check "쓴 목록으로 판정한 창 스테이지는 쓴 합과 같다" "$(j '.windows["solo-read-v3"].stages')" "50"
+out=$(ww "$tmp/runs-v3b" "$tmp/w2.txt"); rc=$?
+check "창 목록: 50 을 넘기는 런은 통째로, 토론·미상 런은 세지 않는다" \
+  "$rc,$(tr '\n' ' ' < "$tmp/w2.txt")$(sed -n 's/.*단독 스테이지 \([0-9]*\).*/\1/p' <<< "$out")" \
+  "0,20991302-bbbb0001 20991302-bbbb0004 20991302-bbbb0002 60"
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-v3b" --judge --window solo-read-v3="$tmp/w2.txt" --json)
+check "넘긴 목록으로 판정한 창 스테이지도 쓴 합과 같다" "$(j '.windows["solo-read-v3"].stages')" "60"
+out=$(ww "$tmp/runs-v3c" "$tmp/w3.txt"); rc=$?
+check "창 목록: 50 미만이면 rc 1, 파일 없음, 합을 표준 오류에" \
+  "$rc,$([ -e "$tmp/w3.txt" ] && echo 있음 || echo 없음),$(cat "$tmp/ww.err")" \
+  "1,없음,measure-read-chains.py: 10 solo stage(s) in 1 run(s), below 50; $tmp/w3.txt not written"
+python3 -B "$measure" --runs-root "$V" --min-plugin-version 9.0.0 --window-write solo-read-v3="$tmp/w4.txt" >/dev/null 2>&1; rc=$?
+check "창 목록: 런이 없어도 rc 1, 파일 없음" "$rc,$([ -e "$tmp/w4.txt" ] && echo 있음 || echo 없음)" "1,없음"
+for extra in "--judge" "--baseline-write solo=$tmp/wb.json" "--since 2099-01-01" \
+             "--max-plugin-version 9.0.0" "--names-file $tmp/v3-solo.txt" "--json" \
+             "--window solo-read-v3=$tmp/v3-solo.txt"; do
+  # shellcheck disable=SC2086
+  python3 -B "$measure" --runs-root "$V" --min-plugin-version 3.90.0 \
+    --window-write solo-read-v3="$tmp/w5.txt" $extra >/dev/null 2>&1; rc=$?
+  check "창 목록에 $extra 를 더하면 rc 2, 파일 없음" "$rc,$([ -e "$tmp/w5.txt" ] && echo 있음 || echo 없음)" "2,없음"
+done
+python3 -B "$measure" --runs-root "$V" --min-plugin-version 3.90.0 \
+  --window-write delegation-v2="$tmp/w5.txt" >/dev/null 2>&1; rc=$?
+check "창 목록의 다른 이름은 rc 2" "$rc,$([ -e "$tmp/w5.txt" ] && echo 있음 || echo 없음)" "2,없음"
+python3 -B "$measure" --runs-root "$V" --window-write solo-read-v3="$tmp/w5.txt" >/dev/null 2>&1; rc=$?
+check "창 목록은 --min-plugin-version 없으면 rc 2" "$rc,$([ -e "$tmp/w5.txt" ] && echo 있음 || echo 없음)" "2,없음"
+python3 -B "$measure" --runs-root "$V" --judge --window other="$tmp/v3-solo.txt" >/dev/null 2>"$tmp/ww.err"; rc=$?
+check "모르는 창 이름의 오류는 세 이름을 든다" "$rc,$(grep -c 'delegation-v2=FILE, discuss-lead=FILE or solo-read-v3=FILE' "$tmp/ww.err")" "2,1"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failures"
 [ "$failures" -eq 0 ]

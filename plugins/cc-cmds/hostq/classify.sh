@@ -11,9 +11,11 @@
 #   hq_classify_argv <cwd> <argv...>         one line for an argv already split
 #
 # A verdict is `queued <weight key> <device key|->` or `pass`. The weight key is
-# the repository top level and the stripped argv joined by single spaces, with
-# `%`, space, tab and newline percent-encoded so it stays one word; the engine
-# encodes `/` when it names a file after it. After a queued verdict HQ_V_WEIGHT
+# the repository and the stripped argv joined by single spaces, with `%`,
+# space, tab and newline percent-encoded so it stays one word; the engine
+# encodes `/` when it names a file after it. The repository is the git top
+# level, and for a linked worktree the top level of its main checkout, so the
+# same command has one key in every worktree. After a queued verdict HQ_V_WEIGHT
 # holds the weight a repository declaration gave it (empty: none), and
 # HQ_V_ROLE the role the command's shape gives it: `serve` for a dev server
 # (`npm|pnpm|yarn run|run-script dev*`, `pnpm|yarn dev`, `next dev` bare or
@@ -765,9 +767,35 @@ _hq_decl_match() {
   return 1
 }
 
+# Sets HQ_REPO to the path that stands for the repository of top level $1 in a
+# weight key. A linked worktree's `.git` is a file that reads
+# `gitdir: <common>/worktrees/<name>`: its repository is <common> less a
+# trailing `/.git`, the main checkout's own top level, and a relative <common>
+# is read from $1. Any other top level (a main checkout, a submodule, a `.git`
+# file that cannot be read) stands for itself. Runs no git.
+hq_repo() {
+  local line="" common name
+  HQ_REPO=$1
+  [ -n "$1" ] && [ -f "$1/.git" ] && [ -r "$1/.git" ] || return 0
+  IFS= read -r line < "$1/.git" 2>/dev/null || true
+  case "$line" in "gitdir: "*/worktrees/*) ;; *) return 0 ;; esac
+  name=${line##*/worktrees/}
+  case "$name" in ''|*/*) return 0 ;; esac
+  common=${line#gitdir: }
+  common=${common%/worktrees/*}
+  case "$common" in
+    /*) ;;
+    *) common=$(cd "$1/$common" 2>/dev/null && pwd) || return 0 ;;
+  esac
+  case "$common" in */.git) common=${common%/.git} ;; esac
+  HQ_REPO=${common:-/}
+}
+
 # Sets HQ_KEY to the weight key of top level $1 and joined argv $2.
 hq_key() {
-  local k="${1:--}|$2" sum
+  local k sum
+  hq_repo "$1"
+  k="${HQ_REPO:--}|$2"
   k=${k//[%]/%25}
   k=${k//[ ]/%20}
   k=${k//$'\t'/%09}
