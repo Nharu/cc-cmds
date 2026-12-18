@@ -142,7 +142,9 @@
 #              example carries it; every `visual-check.sh scan <…>` call form
 #              in the two unattended skills passes --form, and the publish
 #              stage names dc-skeleton wherever it names token-undefined in
-#              the approval block set
+#              the approval block set; its `approval-rescan` call form passes
+#              --form too, since that helper holds the set for the approval
+#              branch's re-scan
 #   stopped   no sidecar, no stop block and another owner-doc print nothing
 #              (0); the stop block's screen ids come once each in order; a
 #              line with another reason, an empty place, no `- ` or a bad id,
@@ -619,9 +621,13 @@ for sk in "$SKU" "$SKP"; do
   [ "$n" -ge 1 ] && [ "$n" = "$m" ] && pass "$(basename "$(dirname "$sk")"): scan 호출 꼴 ${n}곳 모두 --form" \
     || fail "$(basename "$(dirname "$sk")"): scan 호출 꼴 ${n}곳 가운데 --form ${m}곳"
 done
+n=$(grep -cF 'visual-check.sh approval-rescan <' "$SKP" || true)
+m=$(grep -F 'visual-check.sh approval-rescan <' "$SKP" | grep -cF -- '--form <' || true)
+[ "$n" -ge 1 ] && [ "$n" = "$m" ] && pass "visual-publish-unattended: approval-rescan 호출 꼴 ${n}곳 모두 --form" \
+  || fail "visual-publish-unattended: approval-rescan 호출 꼴 ${n}곳 가운데 --form ${m}곳"
 n=$(grep -cF '`token-undefined`' "$SKP" || true)
 m=$(grep -F '`token-undefined`' "$SKP" | grep -cF '`dc-skeleton`' || true)
-[ "$n" -ge 5 ] && [ "$n" = "$m" ] && pass "visual-publish-unattended: 승인 차단 집합 ${n}곳 모두 dc-skeleton" \
+[ "$n" -ge 4 ] && [ "$n" = "$m" ] && pass "visual-publish-unattended: 승인 차단 집합 ${n}곳 모두 dc-skeleton" \
   || fail "visual-publish-unattended: token-undefined ${n}곳 가운데 dc-skeleton ${m}곳"
 # The read rule lives in `system --form` alone: both skills call it, route its
 # mismatch line to an existing halt site, and no prose reads the field itself.
@@ -920,6 +926,13 @@ want_scan=$(shasum -a 256 "$T/rp.scan" | awk '{print $1}')
 기계 검사 sha256=${want_scan}" ] && pass "runtime-repin: 조각 모드는 runtime 줄을 뺀 묶음과 scan 파일의 sha256 두 줄" || fail "runtime-repin 조각 = ${got}"
 printf '%s\n' '/* runtime repin */' > "$RTJS"
 [ "$(rp "$DOC" --scan "$T/rp.scan")" = "$got" ] && pass "runtime-repin: support.js 만 바꾸면 두 조각은 그대로" || fail "runtime-repin 조각이 런타임을 따라 움직였다"
+printf '%s' "$(cat "$T/rp.scan")" > "$T/rp.scan.nonl"
+if cmp -s "$T/rp.scan" "$T/rp.scan.nonl"; then
+  fail "runtime-repin: 마지막 줄바꿈을 뺀 사본이 원본과 같은 바이트다 (아래가 공허하다)"
+else
+  [ "$(rp "$DOC" --scan "$T/rp.scan.nonl")" = "$got" ] && pass "runtime-repin: 마지막 줄바꿈만 빠진 scan 사본은 원본과 같은 두 조각" || fail "runtime-repin 줄바꿈 없는 사본 = $(rp "$DOC" --scan "$T/rp.scan.nonl")"
+fi
+rm -f "$T/rp.scan.nonl"
 printf '%s\n' '/* runtime */' > "$RTJS"
 RPS=$(rp_piece '화면 묶음 sha256'); RPC=$(rp_piece '기계 검사 sha256')
 RPD=$(bash "$CHECK" drift "$DOC" | sed 's/^어긋남 //')
@@ -970,6 +983,119 @@ case "$got" in "2 "*) pass "runtime-repin: --scan 이 빠지면 종료 2" ;; *) 
 rm -f "$R/docs/c.md" "$R/docs/visual/docs-c.md" "$R/docs/visual/docs-c.home.html" "$T/rp.scan" "$T/rp.scan2" "$T/rp.rec" "$T/rp.old"
 printf '%s\n' '<!doctype html><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
 write_sidecar 발행됨 "$APL"
+
+# --- approval-rescan ----------------------------------------------------------
+# Whether an approval answer still stands once the ban list may have changed:
+# the helper reads the list once into its own copy, scans with that copy, and
+# compares the scan output's sha256 with the record's `기계 검사 sha256=` piece.
+# A list that only gains lines the screen never meets, or `판단` lines, leaves
+# the output and the answer as they were; a line that meets the screen asks
+# again.
+ar() { local rc=0 out; out=$(bash "$CHECK" approval-rescan "$@" 2>&1) || rc=$?; printf '%s %s' "$rc" "$out"; }
+ar_out() { # <out> <args...> — standard output to <out>, prints rc
+  local out=$1 rc=0
+  shift
+  bash "$CHECK" approval-rescan "$@" > "$out" 2> "$out.err" || rc=$?
+  echo "$rc"
+}
+ar_record() { # <scan piece> <record file>
+  {
+    echo "# 시각-판정"
+    echo "**스텝**: 시각-판정"
+    echo "**질문 문면**: 기계 검사 sha256=${SHA64}"
+    echo "**관측 상세**: 설계 문서 어긋남=0건 · sha256 ${SHA64}"
+    echo "화면 묶음 sha256=${SHA64} / 기계 검사 sha256=$1"
+    echo "**선택지**:"
+    echo '- `승인` — 승인한다'
+  } > "$2"
+}
+printf '%s\n' '<!doctype html>' '<p class="greet">hello there</p>' > "$T/ar.html"
+printf '%s\n' 'never-here | 마크업 | 화면에 없는 꼴 | zzz-never-here' > "$T/ar.L0"
+rc=$(run_scan "$T/ar.base" "$T/ar.html" --bans "$T/ar.L0")
+ar_record "$(shasum -a 256 "$T/ar.base" | awk '{print $1}')" "$T/ar.rec"
+rc=$(ar_out "$T/ar.o0" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.rec")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o0")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 기록과 같은 목록은 승인 가능" || fail "approval-rescan L0 = ${rc} $(cat "$T/ar.o0" "$T/ar.o0.err")"
+sed '1,3d' "$T/ar.o0" > "$T/ar.o0.tail"
+cmp -s "$T/ar.o0.tail" "$T/ar.base" \
+  && pass "approval-rescan: 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan 4줄부터가 scan 출력과 다르다"
+[ "$(sed -n 3p "$T/ar.o0")" = "기계 검사 sha256=$(shasum -a 256 "$T/ar.base" | awk '{print $1}')" ] \
+  && pass "approval-rescan: 3줄은 검사 출력 바이트의 sha256" || fail "approval-rescan 3줄 = $(sed -n 3p "$T/ar.o0")"
+
+# The record's piece is measured by `runtime-repin` from a copy a stage wrote.
+# A copy that lost its final newline, or gained one more, still approves; a
+# copy carrying one more line (a gate line copied in) asks again.
+printf '%s' "$(cat "$T/ar.base")" > "$T/ar.copy1"
+{ cat "$T/ar.base"; echo; } > "$T/ar.copy2"
+{ cat "$T/ar.base"; echo '[gate-digest] H=x actor=A#1'; } > "$T/ar.copy3"
+for c in copy1:0 copy2:0 copy3:1; do
+  cf="$T/ar.${c%%:*}"; want_rc=${c#*:}
+  if cmp -s "$cf" "$T/ar.base"; then
+    fail "approval-rescan: ${c%%:*} 가 원본과 같은 바이트다 (공허하다)"; continue
+  fi
+  piece=$(XDG_STATE_HOME="$T/xdg" bash "$CHECK" runtime-repin "$DOC" --scan "$cf" | sed -nE 's/^기계 검사 sha256=//p')
+  ar_record "$piece" "$T/ar.crec"
+  rc=$(ar_out "$T/ar.oc" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.crec")
+  if [ "$want_rc" = 0 ]; then
+    [ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.oc")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+      && pass "approval-rescan: 끝 줄바꿈만 다른 사본(${c%%:*})으로 잰 기록 조각은 승인 가능" || fail "approval-rescan ${c%%:*} = ${rc} $(cat "$T/ar.oc" "$T/ar.oc.err")"
+  else
+    [ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.oc")" = "다시 묻기 — 기계 검사 결과가 다르다" ] \
+      && pass "approval-rescan: 게이트 줄이 섞인 사본으로 잰 기록 조각은 다시 묻기" || fail "approval-rescan ${c%%:*} = ${rc} $(cat "$T/ar.oc" "$T/ar.oc.err")"
+  fi
+done
+
+# 1 — another run appended a markup line the screen never meets.
+{ cat "$T/ar.L0"; printf '%s\n' 'other-run | 마크업 | 다른 런이 더한 꼴 | qqq-absent-token'; } > "$T/ar.L1"
+rc=$(ar_out "$T/ar.o1" "$T/ar.html" --bans "$T/ar.L1" --record "$T/ar.rec")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o1")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 화면에 걸리지 않는 마크업 줄이 더해진 목록은 승인 가능" || fail "approval-rescan L1 = ${rc} $(cat "$T/ar.o1" "$T/ar.o1.err")"
+[ "$(sed -n 2p "$T/ar.o1")" = "금지 목록 sha256=$(shasum -a 256 "$T/ar.L1" | awk '{print $1}')" ] \
+  && pass "approval-rescan: 2줄은 검사에 쓴 목록의 sha256" || fail "approval-rescan 2줄 = $(sed -n 2p "$T/ar.o1")"
+
+# 2 — only a `판단` line was added.
+{ cat "$T/ar.L0"; printf '%s\n' 'judge-only | 판단 | 사람이 보는 꼴 | hello'; } > "$T/ar.L2"
+rc=$(ar_out "$T/ar.o2" "$T/ar.html" --bans "$T/ar.L2" --record "$T/ar.rec")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o2")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 판단 줄만 더해진 목록은 승인 가능" || fail "approval-rescan L2 = ${rc} $(cat "$T/ar.o2" "$T/ar.o2.err")"
+
+# 3 — a markup line that meets the screen.
+{ cat "$T/ar.L0"; printf '%s\n' 'greet-word | 마크업 | 인사말 | hello'; } > "$T/ar.L3"
+rc=$(ar_out "$T/ar.o3" "$T/ar.html" --bans "$T/ar.L3" --record "$T/ar.rec")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o3")" = "다시 묻기 — 기계 검사 결과가 다르다" ] \
+  && pass "approval-rescan: 화면에 걸리는 마크업 줄이 더해진 목록은 다시 묻기" || fail "approval-rescan L3 = ${rc} $(cat "$T/ar.o3" "$T/ar.o3.err")"
+sed '1,3d' "$T/ar.o3" > "$T/ar.o3.tail"
+grep -qE '^greet-word [^ ]*:2 ' "$T/ar.o3.tail" \
+  && pass "approval-rescan: 4줄부터에 새 규칙의 발견이 있다" || fail "approval-rescan 4줄부터에 greet-word 발견이 없다"
+
+# Boundaries.
+printf '# 시각-판정\n**관측 상세**: 화면 묶음 sha256=%s\n**선택지**:\n' "$SHA64" > "$T/ar.old"
+rc=$(ar_out "$T/ar.o4" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.old")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o4")" = "다시 묻기 — 기록에 기계 검사 조각 없음" ] \
+  && pass "approval-rescan: 기계 검사 조각 없는 기록은 다시 묻기" || fail "approval-rescan 조각 없음 = ${rc} $(cat "$T/ar.o4")"
+printf '%s\n' '<!doctype html>' '<img src="https://example.com/a.png">' > "$T/ar.ext.html"
+rc=$(run_scan "$T/ar.ext.base" "$T/ar.ext.html" --bans "$T/ar.L0")
+ar_record "$(shasum -a 256 "$T/ar.ext.base" | awk '{print $1}')" "$T/ar.ext.rec"
+rc=$(ar_out "$T/ar.o5" "$T/ar.ext.html" --bans "$T/ar.L0" --record "$T/ar.ext.rec")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o5")" = "다시 묻기 — 승인이 받지 않는 발견 external-ref" ] \
+  && pass "approval-rescan: 기록과 같아도 external-ref 발견은 다시 묻기" || fail "approval-rescan external-ref = ${rc} $(cat "$T/ar.o5")"
+rc=$(run_scan "$T/ar.dc.base" "$T/ar.html" --bans "$T/ar.L0" --form DC)
+ar_record "$(shasum -a 256 "$T/ar.dc.base" | awk '{print $1}')" "$T/ar.dc.rec"
+rc=$(ar_out "$T/ar.o5d" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.dc.rec" --form DC)
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o5d")" = "다시 묻기 — 승인이 받지 않는 발견 dc-skeleton" ] \
+  && pass "approval-rescan: --form DC 를 scan 에 넘기고 기록과 같아도 dc-skeleton 발견은 다시 묻기" || fail "approval-rescan --form DC = ${rc} $(cat "$T/ar.o5d" "$T/ar.o5d.err")"
+sed -n '4,$p' "$T/ar.o5d" | cmp -s - "$T/ar.dc.base" \
+  && pass "approval-rescan: --form DC 의 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan --form DC 4줄부터가 scan --form DC 출력과 다르다"
+printf '%s\n' 'bad line without separators' > "$T/ar.bad"
+got=$(ar "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
+rc=$(ar_out "$T/ar.o6" "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
+[ "$rc" = 2 ] && [ ! -s "$T/ar.o6" ] && case "$got" in "2 visual-check.sh approval-rescan: scan 실패 — "*) true ;; *) false ;; esac \
+  && pass "approval-rescan: 꼴이 틀린 목록은 표준 출력 없이 종료 2 와 scan 의 오류 한 줄" || fail "approval-rescan 꼴 틀림 = ${got}"
+got=$(ar "$T/ar.html" --bans "$T/ar.L0")
+case "$got" in "2 "*) pass "approval-rescan: --record 가 빠지면 종료 2" ;; *) fail "approval-rescan --record 없음 = ${got}" ;; esac
+got=$(ar "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.none")
+case "$got" in "2 visual-check.sh approval-rescan: 기록 파일이 없다: "*) pass "approval-rescan: 없는 기록은 종료 2" ;; *) fail "approval-rescan 없는 기록 = ${got}" ;; esac
+rm -f "$T"/ar.*
 
 # --- drift --------------------------------------------------------------------
 # The block's count and digest (the body up to the next `### ` heading or the
