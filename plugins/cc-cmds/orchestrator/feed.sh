@@ -145,6 +145,15 @@ FEED_ROWS=0
 # the pid it describes does not change.
 FEED_FP=""
 cc__proc_fingerprint_into FEED_FP "$$"
+# How long a lock directory with no holder record is read as an acquisition in
+# progress, in seconds either side of now. A fixed value on purpose: no
+# environment variable can widen it back into the unbounded wait it replaces.
+FEED_LOCK_UNRECORDED_GRACE_SECONDS=30
+# Set by `lock_holder_alive` when it answers "alive" for a lock with no holder
+# record: the lock's age in seconds, or `?` when the age could not be read.
+# Empty for every other answer. `take_lock` reads it to say which kind of
+# back-off this is.
+LOCK_UNRECORDED_AGE=""
 
 file_mtime() {
   # file_mtime <path> — epoch seconds, or empty. `stat` takes a different flag on
@@ -232,15 +241,46 @@ row_field_into() {
 # deadline at all.
 # ---------------------------------------------------------------------------
 lock_holder_alive() {
-  local pid fp rec holder="$LOCKD/holder"
+  local pid fp rec holder="$LOCKD/holder" made now age
+  local grace=$FEED_LOCK_UNRECORDED_GRACE_SECONDS
+  LOCK_UNRECORDED_AGE=""
   [ -d "$LOCKD" ] || return 1
-  # NO RECORD YET MEANS ACQUISITION IN PROGRESS, AND THAT READS AS ALIVE. The
-  # directory exists, so some process won the `mkdir` and is on its way to
-  # writing the record. Answering "dead" here is the reclaiming failure this lock
-  # exists to prevent, and the two errors are not symmetric: backing off from a
-  # holder that turns out to be dead costs one re-arm cycle, while reclaiming
-  # from a holder that is alive puts two feeds on one run.
-  [ -f "$holder" ] || return 0
+  # A LOCK WITH NO RECORD IS AN ACQUISITION IN PROGRESS ONLY WHILE IT IS YOUNG.
+  # A holder writes its record right after winning the `mkdir`, with one
+  # `printf` and nothing else in between — the fingerprint is computed before
+  # the `mkdir` — so a healthy acquisition leaves the directory unrecorded for a
+  # fraction of a second. The grace period covers that window several orders of
+  # magnitude over, a heavily loaded machine included, and inside it the answer
+  # is "alive": reclaiming from a holder that is alive puts two feeds on one run.
+  #
+  # OUTSIDE THE GRACE PERIOD THE OWNER IS GONE. A reboot or a kill landing
+  # between the `mkdir` and the record leaves exactly this state, and nothing
+  # else ever records it, so reading it as alive would keep the channel down for
+  # the rest of the run. A modification time more than the grace period in the
+  # FUTURE is the same case after the clock stepped back; a fresh `mkdir` has a
+  # modification time of now. The rename reclaim in `take_lock` takes it from
+  # here like any other orphan.
+  #
+  # WHEN THE AGE CANNOT BE READ, BACK OFF. The two errors are not symmetric:
+  # backing off from a holder that turns out to be dead costs one re-arm cycle,
+  # while reclaiming from a holder that is alive puts two feeds on one run. A
+  # directory that is gone by then is left to the next `mkdir` to judge.
+  if [ ! -f "$holder" ]; then
+    made=$(date -u -r "$LOCKD" +%s 2>/dev/null || true)
+    case "$made" in
+      ''|*[!0123456789]*)
+        [ -d "$LOCKD" ] || return 1
+        LOCK_UNRECORDED_AGE='?'
+        return 0 ;;
+    esac
+    cc_clock_now_into now
+    age=$((now - made))
+    if [ "$age" -gt "$((0 - grace))" ] && [ "$age" -lt "$grace" ]; then
+      LOCK_UNRECORDED_AGE=$age
+      return 0
+    fi
+    return 1
+  fi
   pid=""; rec=""
   { IFS= read -r pid; IFS= read -r rec; } 2>/dev/null < "$holder" || :
   pid=${pid//[!0123456789]/}
@@ -275,7 +315,7 @@ take_lock() {
   # three turns is already generous; exhausting them backs off the same way a
   # live holder does. A re-arm on a healthy night must not report failure, so the
   # exhausted path exits 0 like the others.
-  local tries=0 dead
+  local tries=0 dead held
   while [ "$tries" -lt 3 ]; do
     tries=$((tries + 1))
     if mkdir "$LOCKD" 2>/dev/null; then
@@ -284,8 +324,24 @@ take_lock() {
       return 0
     fi
     if lock_holder_alive; then
-      printf '%s 진행 채널이 이미 돌고 있습니다 (pid %s) — 이 호출은 아무것도 중복하지 않습니다\n' \
-        "$(now_stamp)" "$(sed -n '1p' "$LOCKD/holder" 2>/dev/null | tr -dc '0-9')"
+      # TWO KINDS OF BACK-OFF, SAID APART. A young lock with no record is not a
+      # running channel, and saying "already running" for it would tell the
+      # reader a channel exists when none may. A live holder's pid is shown only
+      # when it was read: the holder can release between the judgement and this
+      # read, and an empty pair of parentheses tells the reader nothing.
+      if [ -n "$LOCK_UNRECORDED_AGE" ]; then
+        printf '%s 진행 채널의 락에 주인 기록이 아직 없습니다 (만든 지 %s초) — 다른 인스턴스가 막 잡는 중으로 보고 물러납니다. %s초가 지나도 기록이 없으면 다음 연결이 회수합니다\n' \
+          "$(now_stamp)" "$LOCK_UNRECORDED_AGE" "$FEED_LOCK_UNRECORDED_GRACE_SECONDS"
+      else
+        held=$(sed -n '1p' "$LOCKD/holder" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$held" ]; then
+          printf '%s 진행 채널이 이미 돌고 있습니다 (pid %s) — 이 호출은 아무것도 중복하지 않습니다\n' \
+            "$(now_stamp)" "$held"
+        else
+          printf '%s 진행 채널이 이미 돌고 있습니다 — 이 호출은 아무것도 중복하지 않습니다\n' \
+            "$(now_stamp)"
+        fi
+      fi
       exit 0
     fi
     dead="$LOCKD.dead.$$"
