@@ -32690,11 +32690,12 @@ check "F4 — 강제 표면 이동의 무효화 쓰기가 발사한다" \
 # itemised disposition report now lands between the `done` write and the notice,
 # and it carries the paragraph explaining why it is beside that file rather than
 # inside it. The printf carries a third `%s` for the handed-over clauses, which
-# also wraps its arguments onto one more line, so the notice sits sixteen lines
-# past the anchor and 18 leaves room for two more. The arm did not move; the
-# helper's reach had to.
+# also wraps its arguments onto one more line, and the ending row now branches
+# on the kind read off the unmet text, so the notice sits twenty-four lines past
+# the anchor and 26 leaves room for two more. The arm did not move; the helper's
+# reach had to.
 check "F4 — 무효화 종료의 done 표시가 발사한다" \
-  "$(fires_at '종단 — 무효화%s%s%s · 근거' 18)" "fires"
+  "$(fires_at '종단 — 무효화%s%s%s · 근거' 26)" "fires"
 # The anchor is the accepted proposal's `done` write, not the literal the line
 # prints. That literal now lives in `gate_satisfied_done_line`, which both
 # all-met endings call, so anchoring on it measured a function that fires
