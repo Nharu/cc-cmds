@@ -926,7 +926,12 @@ sc_first_line() {
       열었음)
         succ=$(sc_rec_get "$id" 후속); who=$(sc_rec_get "$id" 담당); go=$(sc_rec_get "$id" 기동)
         printf '후속 판정: 열었음 — 후속 %s · 담당 %s · 기동 %s' "$succ" "$who" "$go"
-        [ "$go" = "대기" ] && printf '%s' "$off"
+        # A follow-up a newer marker replaced waits for a start that never comes.
+        if [ "$go" = "대기" ] && ! sc_current_successor "$SC_ROOT/$id" "$succ"; then
+          printf ' (더 새 개설 표지로 대체됨 — 기동하지 않음)'
+        elif [ "$go" = "대기" ]; then
+          printf '%s' "$off"
+        fi
         printf '\n' ;;
       '열지 않음')
         why=$(sc_reason_text "$(jq -r '.["사유"] // ""' "$f")")

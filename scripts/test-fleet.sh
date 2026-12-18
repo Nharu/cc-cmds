@@ -1406,6 +1406,8 @@ case "$verb:$kind" in
     mkdir -p "$rd"
     [ -e "$rd/config-dir" ] || printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$rd/config-dir"
     [ -e "$rd/ledger-path" ] || printf '%s\n' "$led" > "$rd/ledger-path"
+    # What happens while the host prepares the start: the file this names appears.
+    [ -z "${TEST_S_DURING:-}" ] || printf '후속\tother\n세션\tperson-1\n' > "$TEST_S_DURING"
     printf '{"H":"h-%s"}\n' "$rid" ;;
   act:router-shift)
     TEST_S_LEDGER="$led" "$TEST_CLI" -p "/cc-cmds:autopilot-router-shift $man"
@@ -1596,6 +1598,19 @@ for s_off in "" on; do
   else
     check "스위치: 판정 세션이 도는 중에 켜지면 세션만 끝나고 기동하지 않는다" "$s_got" "1:대기:0:pending"
   fi
+done
+rm -f "$PACE/successor.off"
+
+# The switch, or a person's newer marker, that appears while the host prepares
+# the start: nothing starts, and no file is left that reads as a started run.
+for s_during in successor.off successor/SAa/commit.1; do
+  d_fresh "d-succ10${s_during##*.}" sba
+  s_opened SAa SNa "$H1"
+  rm -rf "$WORK/xdg/cc-cmds/run/SNa"
+  TEST_S_DURING="$PACE/$s_during" sfleet u1 >/dev/null 2>&1
+  check "후속 기동: 준비 중에 ${s_during##*/} 가 생기면 기동하지 않고 기동 흔적을 지운다" \
+    "$(s_rec SAa 기동):$(grep -c '^snapshot SNa ' "$TEST_LOG_DIR/s.log" || true):$(grep -c '^router-shift SNa ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SNa" && ls | tr '\n' ' ')" \
+    "대기:1:0:config-dir "
 done
 rm -f "$PACE/successor.off"
 rm -rf "$WORK"/xdg/cc-cmds/run/S[ABEFN]* "$SPR"

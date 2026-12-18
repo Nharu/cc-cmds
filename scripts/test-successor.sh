@@ -345,6 +345,8 @@ pn person-22 commit --source "$S22" --successor 20261202-0000a222; rc=$?
 check "대체: 기동 대기인 앞 후속이면 사람의 다음 표지를 만든다" "$rc/$(maxn "$S22" commit)/$(field "$S22" 후속)" "0/2/20261202-0000a221"
 sc started --source "$S22" --successor 20261202-0000a221 >/dev/null 2>&1; rc=$?
 check "대체: 사람의 세션이 release 없이 사라져도 앞 후속의 started 는 3 이다" "$rc/$(field "$S22" 기동)" "3/대기"
+check "대체: 보고는 대체된 후속이 기동되지 않음을 덧붙인다" "$(sc report "$BASE/docs/pipeline-run/$S22.md" "$S22" 2>/dev/null)" \
+  "후속 판정: 열었음 — 후속 20261202-0000a221 · 담당 좌석 · 기동 대기 (더 새 개설 표지로 대체됨 — 기동하지 않음)"
 pn person-22b judge --source "$S22" --base "$BASE" --actor 사람
 pn person-22b commit --source "$S22" --successor 20261202-0000a223; man_of 20261202-0000a223
 pn person-22b opened --source "$S22" --ground "$G"; a=$?
