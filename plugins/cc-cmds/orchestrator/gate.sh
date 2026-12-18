@@ -26162,14 +26162,50 @@ gate_proc_generation() {
   printf '%s' "$g"
 }
 
+gate_repin_utf8_cut() {
+  # gate_repin_utf8_cut <text> <bytes> — the first <bytes> bytes of <text>,
+  # less a UTF-8 sequence the cut left incomplete at the end. Call it under
+  # `LC_ALL=C`, where bash counts and slices bytes.
+  local t="${1:0:$2}" n k=0 i need=1
+  n=${#t}
+  while [ "$k" -lt 3 ] && [ "$k" -lt "$n" ]; do
+    case "${t:$((n - 1 - k)):1}" in
+      [$'\x80'-$'\xbf']) k=$((k + 1)) ;;
+      *) break ;;
+    esac
+  done
+  i=$((n - 1 - k))
+  if [ "$i" -ge 0 ]; then
+    case "${t:$i:1}" in
+      [$'\xc0'-$'\xdf']) need=2 ;;
+      [$'\xe0'-$'\xef']) need=3 ;;
+      [$'\xf0'-$'\xf7']) need=4 ;;
+    esac
+  fi
+  if [ "$i" -lt 0 ]; then
+    t=""
+  elif [ "$need" -gt 1 ] && [ $((k + 1)) -lt "$need" ]; then
+    t="${t:0:$i}"
+  elif [ "$need" = 1 ] && [ "$k" -gt 0 ]; then
+    t="${t:0:$((i + 1))}"
+  fi
+  printf '%s' "$t"
+}
+
 gate_repin_detail_into() {
   # gate_repin_detail_into <out-var> <text> — a hold's `상세`: one line, at most
   # 600 bytes, cut at a character boundary. `gate_append` maps the separators.
+  #
+  # THE CUT IS BASH ALONE, counted in bytes under `LC_ALL=C`: the first 600
+  # bytes, less a UTF-8 sequence the cut left incomplete at the end (its lead
+  # byte and the continuation bytes after it) or continuation bytes no lead
+  # byte opens. No converter runs, so the value is never emptied by one that
+  # exits non-zero after it dropped a byte.
   local __rd_v="$2" __rd_n
   __rd_v="${__rd_v//$'\n'/ }"; __rd_v="${__rd_v//$'\t'/ }"; __rd_v="${__rd_v//$'\r'/ }"
   __rd_n=$(LC_ALL=C; printf '%s' "${#__rd_v}")
   if [ "$__rd_n" -gt 600 ]; then
-    __rd_v=$(LC_ALL=C; printf '%s' "${__rd_v:0:600}" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null) || __rd_v=""
+    __rd_v=$(LC_ALL=C; gate_repin_utf8_cut "$__rd_v" 600)
   fi
   [ -n "$__rd_v" ] || __rd_v='-'
   printf -v "$1" '%s' "$__rd_v"
@@ -26380,10 +26416,12 @@ gate_verb_settings_trial() {
 gate_repin_call() {
   # gate_repin_call <gate.sh> <out-file> <err-file> <verb> — run one copy's
   # read verb against this run's manifest as a fresh call: no stage or shift
-  # marker and no test seam is carried into it.
+  # marker and no test seam is carried into it. `bash` is the one on PATH, the
+  # interpreter `#!/usr/bin/env bash` gives every gate call, so the spawn count's
+  # stubs see this process.
   env -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_SEGMENT \
       -u CC_GATE_SOURCE_ONLY -u CC_GATE_SETTINGS_OVERRIDE \
-      "${BASH:-/bin/bash}" "$1" "$4" --manifest "$MANIFEST" > "$2" 2> "$3"
+      bash "$1" "$4" --manifest "$MANIFEST" > "$2" 2> "$3"
 }
 
 gate_repin_first_error() {

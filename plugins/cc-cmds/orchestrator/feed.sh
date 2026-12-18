@@ -90,10 +90,16 @@ done
 # same ordering rule the watcher and the gate follow, and for the same reason:
 # `exec` keeps the pid and the fingerprint but drops EXIT traps, so a lock taken
 # before it would be held by a record nothing can release.
+#
+# feed_exec <feed.sh> — carry on as <feed.sh> with the same startup arguments,
+# in the bash running now. The hop below and the loop's move to another copy
+# both come here, so the feed has one exec site by absolute path, the one the
+# spawn count's baseline holds.
+feed_exec() { exec "${BASH:-/bin/bash}" "$1" ${FEED_ARGV[@]+"${FEED_ARGV[@]}"}; }
 feed_hop_t=""; feed_hop_rc=0
 feed_hop_t=$(pin_hop_target "$RUN_DIR" "$FEED_DIR") || feed_hop_rc=$?
 case "$feed_hop_rc" in
-  0) exec "${BASH:-/bin/bash}" "$feed_hop_t/feed.sh" ${FEED_ARGV[@]+"${FEED_ARGV[@]}"} ;;
+  0) feed_exec "$feed_hop_t/feed.sh" ;;
   2) printf 'feed: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
   3) printf 'feed: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
 esac
@@ -761,7 +767,7 @@ while :; do
   case "$feed_follow_rc" in
     0) release_lock
        trap - EXIT
-       exec "${BASH:-/bin/bash}" "$feed_follow_t" ${FEED_ARGV[@]+"${FEED_ARGV[@]}"} ;;
+       feed_exec "$feed_follow_t" ;;
     2) if [ -z "$feed_follow_warned" ]; then
          printf '%s 런이 옮겨 간 사본의 feed.sh 를 읽을 수 없어 지금 사본으로 계속합니다\n' "$(now_stamp)" >&2
          feed_follow_warned=1

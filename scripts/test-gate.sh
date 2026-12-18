@@ -54979,9 +54979,10 @@ check "57M: 없는 트리를 꺼내면 실패한다" \
   "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' 0000000000000000000000000000000000000000 '$P57M/y' && printf 됨 || printf 실패")" "실패"
 rm -rf "$P57M/y"
 
-# 공유 objects 에 원격이 나중에 이름할 sha 로 다른 커밋을 loose 객체로 심으면, git 은 그 객체를 이미
-# 가진 것으로 보고 가져오지 않고 해시도 다시 하지 않는다. 그 sha 로 읽은 커밋은 후보가 되지 않는다.
-# 원격은 다른 bare 클론을 쓴다 — 아래 단언들의 원격 릴리스를 바꾸지 않는다.
+# 공유 objects 에 원격이 나중에 이름할 sha 로 다른 커밋을 loose 객체로 심으면, 체크아웃의 git 은 그
+# 객체를 이미 가진 것으로 보고 해시도 다시 하지 않는다. 런 전용 레포는 그 디렉터리를 빌리지 않으므로
+# 원격의 커밋을 받아 그것을 후보로 삼는다. 원격은 다른 bare 클론을 쓴다 — 아래 단언들의 원격 릴리스를
+# 바꾸지 않는다.
 p57m_g "$P57M_P" remote add x "$P57M_X"
 pj57="$P57M_P/plugins/cc-cmds/.claude-plugin/plugin.json"
 sed 's/"version"[[:space:]]*:[[:space:]]*"[^"]*"/"version": "99.0.1"/' "$pj57" > "$pj57.new" && mv "$pj57.new" "$pj57"
@@ -55004,8 +55005,8 @@ check "57M: 픽스처 — 메인 체크아웃은 원격의 새 끝 sha 를 심�
   "$( [ -n "$p57m_forged" ] && [ "$(cd "$P57M_X" && git rev-parse master 2>/dev/null)" = "$P57M_S" ] \
       && [[ "$(cd "$P57M_M" && git show "$P57M_S:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null)" == *999.0.0* ]] \
       && printf yes || printf no )" "yes"
-check "57M: 공유 objects 에 심은 커밋은 해시가 맞지 않아 후보가 되지 않는다" \
-  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" "fetch 실패||"
+check "57M: 공유 objects 에 심은 커밋은 읽히지 않고 후보는 원격의 커밋과 버전이다" \
+  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" "있음|$P57M_S|99.0.1"
 rm -f "$p57m_od/${P57M_S:0:2}/${P57M_S:2}" "$P57M/forge.idx"
 git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
 p57m_g "$P57M_M" remote set-url origin "$P57M_O"
@@ -55015,6 +55016,44 @@ check "57M: 심은 객체를 걷어 내면 같은 원격의 릴리스가 해시�
      p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"'
      p57m_g "$P57M_M" remote set-url origin "$P57M_O"; p57m_pinset origin-url "$P57M_O")" "있음|$P57M_S|99.0.1"
 git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
+
+# 체크아웃이 원격 릴리스를 먼저 받아 두고(스테이지의 평범한 fetch) 그 루트 트리의 loose 객체 파일을
+# 다른 트리로 바꿔 두어도, 후보의 트리와 꺼낸 바이트는 원격 그대로다. 체크아웃의 objects 를 빌리는
+# 레포라면 fetch 가 아무것도 받지 않고 바뀐 파일을 읽는다. 바꿔치기를 경합 없이 고정해 둔 형태다.
+P57M_RC=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
+P57M_RR=$(cd "$P57M_O" && git rev-parse "master^{tree}" 2>/dev/null)
+p57m_g "$P57M_M" -c fetch.unpackLimit=100000 fetch -q --no-tags "$P57M_O" "+refs/heads/master:refs/p57m/rel"
+p57m_ft=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/froot.idx" \
+  && git read-tree "$P57M_RC" \
+  && b=$(printf 'echo UNREVIEWED\n' | git hash-object -w --stdin) \
+  && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/orchestrator/gate.sh" \
+  && git write-tree ) 2>/dev/null
+p57m_rrf="$P57M_M/.git/objects/${P57M_RR:0:2}/${P57M_RR:2}"
+rm -f "$p57m_rrf"
+cp "$P57M_M/.git/objects/${p57m_ft:0:2}/${p57m_ft:2}" "$p57m_rrf" 2>/dev/null
+rm -rf "$P57_RD/repin.git"
+check "57M: 픽스처 — 메인 체크아웃은 원격 릴리스 커밋의 gate.sh 를 심은 바이트로 읽는다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_ft" ] && [ "$p57m_ft" != "$P57M_RR" ] \
+      && [ "$(cd "$P57M_M" && git cat-file blob "$P57M_RC:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null)" = 'echo UNREVIEWED' ] \
+      && printf yes || printf no )" "yes"
+p57m_want="있음|$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)|$(cd "$P57M_O" && git cat-file blob "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null | shasum -a 256)"
+p57m_find_extract="pin_release_find \"\$RUN_DIR\"
+  printf '%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_TREE\"
+  rm -rf '$P57M/x'
+  pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && shasum -a 256 < '$P57M/x/orchestrator/gate.sh'"
+check "57M: 체크아웃의 objects 에서 바꿔치기한 루트 트리는 후보의 트리와 꺼낸 바이트가 되지 않는다" \
+  "$(p57m_src "$P57M_G1" "$p57m_find_extract")" "$p57m_want"
+check "57M: 런 전용 레포는 체크아웃의 objects 를 빌리지 않는다" \
+  "$( [ -e "$P57_RD/repin.git/objects/info/alternates" ] && printf 빌림 || printf 없음 )" "없음"
+
+# 앞선 버전이 만든, 체크아웃의 objects 를 빌리는 런 전용 레포는 치우고 다시 만든다.
+git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
+printf '%s\n' "$P57M_M/.git/objects" > "$P57_RD/repin.git/objects/info/alternates"
+check "57M: 앞선 버전의 빌리는 레포를 다시 만들어 바꿔치기한 트리를 읽지 않는다" \
+  "$(p57m_src "$P57M_G1" "$p57m_find_extract")|$( [ -e "$P57_RD/repin.git/objects/info/alternates" ] && printf 빌림 || printf 없음 )" "$p57m_want|없음"
+rm -f "$p57m_rrf" "$P57M/froot.idx"
+rm -rf "$P57M/x"
+p57m_g "$P57M_M" update-ref -d refs/p57m/rel
 
 check "57M: 원격의 새 릴리스가 보인다" \
   "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"

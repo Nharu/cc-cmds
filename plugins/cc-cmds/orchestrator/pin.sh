@@ -283,8 +283,8 @@ pin__git_obj() {
 }
 
 pin__repin_repo() {
-  # pin__repin_repo <run-dir> <top> — the run's own bare repository a move
-  # fetches into and reads from, on stdout; rc 1 when it cannot be made.
+  # pin__repin_repo <run-dir> — the run's own bare repository a move fetches
+  # into and reads from, on stdout; rc 1 when it cannot be made.
   #
   # THE SOURCE CHECKOUT'S CONFIGURATION, HOOKS AND ATTRIBUTES ARE SHARED with
   # every linked worktree of it, and git runs commands they name: a
@@ -293,15 +293,27 @@ pin__repin_repo() {
   # A stage can write them, and a move runs in the gate. So a move's git calls
   # run here instead, in a repository only the gate writes: its configuration
   # is the one below, it has no hooks, no attributes and no refs but the one a
-  # move fetches. It borrows the source's objects (`objects/info/alternates`)
-  # so a fetch brings only what the source lacks; user and system
-  # configuration still apply, as they do to the person's own git.
-  local rd="$1" top="$2" repo="$1/repin.git" objs tmp k
-  objs=$(cd "$top" 2>/dev/null && git --no-optional-locks rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || objs=""
-  [ -n "$objs" ] && [ -d "$objs/objects" ] || return 1
-  objs="$objs/objects"
-  case "$objs" in *'
-'*) return 1 ;; esac
+  # move fetches. User and system configuration still apply, as they do to the
+  # person's own git.
+  #
+  # NO ALTERNATE: IT HOLDS ONLY WHAT ITS OWN FETCHES RECEIVED. The checkout's
+  # objects directory is shared with every linked worktree too, and git reads
+  # an object it holds there without hashing it, so a stage that rewrites a
+  # loose object file between two of a move's git calls makes them read two
+  # different trees under one sha. A fetch computes each object's sha from the
+  # bytes it received, so every object here is the one its sha names, and the
+  # walk, the release choice, the subtree and the files a move unpacks are all
+  # read from them. The cost is the base branch's whole history on the run's
+  # first move (`pin_release_find` gives that fetch a longer limit). A
+  # repository an earlier version made with the checkout's objects as its
+  # alternate is set aside and made again.
+  local rd="$1" repo="$1/repin.git" tmp k old
+  if [ -e "$repo/objects/info/alternates" ]; then
+    old=$(mktemp -d "$rd/.repin.git.old.XXXXXX") || return 1
+    mv "$repo" "$old/" 2>/dev/null
+    rm -rf "$old"
+    [ ! -e "$repo/objects/info/alternates" ] || return 1
+  fi
   if [ ! -f "$repo/HEAD" ]; then
     tmp=$(mktemp -d "$rd/.repin.git.XXXXXX") || return 1
     if git init -q --bare --template= "$tmp" >/dev/null 2>&1; then
@@ -310,8 +322,6 @@ pin__repin_repo() {
                maintenance.auto=false fetch.writeCommitGraph=false; do
         git config --file "$tmp/config" "${k%%=*}" "${k#*=}" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
       done
-      mkdir -p "$tmp/objects/info" && printf '%s\n' "$objs" > "$tmp/objects/info/alternates" \
-        || { rm -rf "$tmp"; return 1; }
       # rename(2) onto a directory another call already made fails instead of
       # nesting, so two boundaries at once leave one repository.
       perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$repo" 2>/dev/null || rm -rf "$tmp"
@@ -319,10 +329,6 @@ pin__repin_repo() {
       rm -rf "$tmp"
     fi
     [ -f "$repo/HEAD" ] || return 1
-  fi
-  if [ "$(cat "$repo/objects/info/alternates" 2>/dev/null)" != "$objs" ]; then
-    printf '%s\n' "$objs" > "$repo/objects/info/alternates.$$" \
-      && mv -f "$repo/objects/info/alternates.$$" "$repo/objects/info/alternates" || return 1
   fi
   printf '%s' "$repo"
 }
@@ -392,11 +398,16 @@ pin_release_find() {
   # THE RUN'S OWN REPOSITORY, NOT THE CHECKOUT. The `ls-remote`, the fetch and
   # every read after it run in `pin__repin_repo`, so no hook, transport command
   # or attribute a stage wrote into the checkout's shared `.git` runs in the
-  # gate. The checkout is asked only what its `origin` resolves to.
+  # gate, and no object a stage wrote into its shared objects directory is
+  # read: that repository borrows none, so the walk, the release commit, its
+  # subtree, the version and the files a move unpacks are read from objects
+  # whose shas the fetch computed from the bytes it received. The checkout is
+  # asked only what its `origin` resolves to. The first fetch into it brings
+  # the base branch's whole history, so it gets 180 seconds instead of 20.
   #
   # A recorded URL that starts with `-` is refused before any git call sees it
   # (see `pin_origin_url`), and every call that takes the URL puts `--` before it.
-  local rd="$1" src b top prefix pj url tip repo
+  local rd="$1" src b top prefix pj url tip repo limit
   PIN_REL_STATE='없음'; PIN_REL_DETAIL=''; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
   src=$(pin_read "$rd" 'source')
   b=$(pin_read "$rd" 'base-branch')
@@ -414,14 +425,18 @@ pin_release_find() {
     PIN_REL_STATE='출처 바뀜'
     return 0
   fi
-  repo=$(pin__repin_repo "$rd" "$top") || repo=""
+  repo=$(pin__repin_repo "$rd") || repo=""
   [ -n "$repo" ] || { PIN_REL_STATE='fetch 실패'; return 0; }
   tip=$(pin__remote_sha_bounded "$repo" "$url" "$b")
   case "$tip" in
     '') PIN_REL_STATE='fetch 실패'; return 0 ;;
     -) return 0 ;;
   esac
-  if ! pin__fetch_bounded "$repo" "$b" "$url" \
+  limit=20
+  if ! ( cd "$repo" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "refs/remotes/origin/$b^{commit}" ) >/dev/null 2>&1; then
+    limit=180
+  fi
+  if ! pin__fetch_bounded "$repo" "$b" "$url" "$limit" \
      || ! ( cd "$repo" 2>/dev/null && pin__git_obj cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
     PIN_REL_STATE='fetch 실패'
     return 0
@@ -445,13 +460,12 @@ pin_release_find() {
   fi
   [ -n "$PIN_REL_TREE" ] || { PIN_REL_COMMIT=''; return 0; }
   # EVERY COMMIT THE WALK COULD READ, AND THE OBJECTS ON THE WAY TO THE SUBTREE
-  # AND `plugin.json`, HASHED AGAIN. The run's repository borrows the checkout's
-  # objects, and git reads an object it already holds without hashing it: a
-  # loose object a stage wrote under a sha the remote names later is read in
-  # place of the remote's, and the fetch does not replace it. So `log` and
-  # `merge-base` above could have walked forged parents onto a forged release
-  # commit. All of the tip's history is checked, not the part since the current
-  # pin: which commits that part holds is itself read from the same objects.
+  # AND `plugin.json`, HASHED AGAIN. The run's repository holds only what its
+  # fetches received, each object under the sha computed from its bytes, so
+  # this is a second check of a store nothing else writes: a damaged object is
+  # `fetch 실패`, not a candidate. All of the tip's history is checked, not the
+  # part since the current pin: which commits that part holds is itself read
+  # from the same objects.
   if ! pin__release_objs_verified "$repo" "$tip" "$PIN_REL_COMMIT" "$prefix" "$pj"; then
     PIN_REL_COMMIT=''; PIN_REL_TREE=''
     PIN_REL_STATE='fetch 실패'
@@ -894,11 +908,11 @@ pin__copy_index_names() {
 }
 
 pin__fetch_bounded() {
-  # pin__fetch_bounded <top> <branch> [<from>] — fetch one branch of `origin`
-  # into its remote-tracking ref, killed after 20 seconds. rc 0 only when the
-  # fetch itself succeeded in time. <from> names where the branch comes from
-  # (a URL); it defaults to the remote `origin`, whose configured URL is then
-  # read at fetch time.
+  # pin__fetch_bounded <top> <branch> [<from>] [<seconds>] — fetch one branch of
+  # `origin` into its remote-tracking ref, killed after <seconds> (20 when not
+  # given). rc 0 only when the fetch itself succeeded in time. <from> names
+  # where the branch comes from (a URL); it defaults to the remote `origin`,
+  # whose configured URL is then read at fetch time.
   #
   # A SHELL WATCHDOG, NOT `timeout(1)`: stock macOS does not ship it. The fetch
   # runs in the background as an `exec`ed subshell, so `$!` is git's own pid; the
@@ -906,7 +920,7 @@ pin__fetch_bounded() {
   # helper or ssh a hanging remote is stuck in) and to git. A fetch that ends
   # first has its watchdog taken down with the watchdog's own sleep, so no
   # sleeper outlives the call.
-  local top="$1" b="$2" from="${3:-origin}" fpid wpid rc limit=20
+  local top="$1" b="$2" from="${3:-origin}" fpid wpid rc limit="${4:-20}"
   ( cd "$top" 2>/dev/null || exit 1
     GIT_TERMINAL_PROMPT=0 exec git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
       fetch --quiet --no-tags -- "$from" "+refs/heads/$b:refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1 &
