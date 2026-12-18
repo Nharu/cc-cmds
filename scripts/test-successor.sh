@@ -20,7 +20,9 @@
 #   claims               — exit 3 for a lost race, exit 4 and `error` for a link
 #                          that fails with no file there
 #   commit               — `commit.1` only for the seat and the host, the next
-#                          number for a person when the follow-up never started
+#                          number for a person when no follow-up ever started
+#   take-over            — from a source without `done`; a follow-up a newer
+#                          marker replaced is not started
 #   session              — the failure count up to `판정 누락`, a child that
 #                          gave the claim back, CI without a CLI, one launch
 #                          line per started child
@@ -308,6 +310,69 @@ check "commit 사람: 앞 후속이 기동됐으면 종료 3" "$rc/$(maxn "$S10"
 CLAUDE_CODE_SESSION_ID=person-10 sc release --source "$S10" >/dev/null 2>&1
 check "release: 자기 표지가 있고 열었음이 아니면 열지 않음 · 동결 중단" "$(field "$S10" 상태)/$(field "$S10" 사유)/$(field "$S10" 후속)" "열지 않음/동결 중단/20261202-000000c2"
 check "release: 선점을 반납한다" "$([ -e "$SROOT/$S10/release.$(maxn "$S10" claim)" ] && echo y)" "y"
+
+# A source that ended without `done`: the claim is all a person's judge takes, so
+# the take-over goes through to the end, and a stop gives the claim back.
+pn() { local s="$1"; shift; CLAUDE_CODE_SESSION_ID="$s" sc "$@" >/dev/null 2>&1; }
+man_of() { printf '# m\n' > "$BASE/docs/pipeline-run/$1.plan.md"; }
+S20=20261201-00000020; mkrun "$S20" -
+pn person-20 judge --source "$S20" --base "$BASE" --actor 사람; rc=$?
+check "judge 사람: done 없는 원천도 선점하고 기록하지 않는다" "$rc/$(maxn "$S20" claim)/$([ -e "$SROOT/$S20/record.json" ] && echo y || echo n)" "0/1/n"
+pn person-20 commit --source "$S20" --successor 20261202-000000f1; a=$?
+man_of 20261202-000000f1
+pn person-20 opened --source "$S20" --ground "$G"; b=$?
+pn person-20 started --source "$S20" --successor 20261202-000000f1; c=$?
+check "done 없는 원천: commit · opened · started 가 이어진다" "$a$b$c/$(field "$S20" 담당)/$(field "$S20" 후속)/$(field "$S20" 기동)" "000/사람/20261202-000000f1/예"
+S21=20261201-00000021; mkrun "$S21" -; rm -rf "${RUNS:?}/$S21"
+pn person-21 judge --source "$S21" --base "$BASE" --actor 사람; a=$?
+pn person-21 release --source "$S21" --base "$BASE"; b=$?
+check "done 없는 원천: commit 전 release 는 반납만 한다" "$a$b/$([ -e "$SROOT/$S21/release.1" ] && echo y)/$([ -e "$SROOT/$S21/record.json" ] && echo y || echo n)" "00/y/n"
+pn person-21 judge --source "$S21" --base "$BASE" --actor 사람
+pn person-21 commit --source "$S21" --successor 20261202-000000f2 --base "$BASE"; rc=$?
+check "런 디렉터리가 없는 원천: --base 를 넘긴 commit 은 표지를 만든다" "$rc/$(maxn "$S21" commit)" "0/1"
+
+# A take-over of a follow-up that waits to start (F1), stopped after its own
+# marker (F2). opened_f1 <source> <F1> — a seat opened F1, its claim given back.
+opened_f1() {
+  mkrun "$1" $((NOW - 3600)); rk_out 허용
+  pn "seat-$1" judge --source "$1" --base "$BASE" --actor 좌석
+  pn "seat-$1" commit --source "$1" --successor "$2"; man_of "$2"
+  pn "seat-$1" opened --source "$1" --ground "$G"
+}
+S22=20261201-00000022; opened_f1 "$S22" 20261202-0000a221
+pn person-22 judge --source "$S22" --base "$BASE" --actor 사람
+pn person-22 commit --source "$S22" --successor 20261202-0000a222; rc=$?
+check "대체: 기동 대기인 앞 후속이면 사람의 다음 표지를 만든다" "$rc/$(maxn "$S22" commit)/$(field "$S22" 후속)" "0/2/20261202-0000a221"
+sc started --source "$S22" --successor 20261202-0000a221 >/dev/null 2>&1; rc=$?
+check "대체: 사람의 세션이 release 없이 사라져도 앞 후속의 started 는 3 이다" "$rc/$(field "$S22" 기동)" "3/대기"
+pn person-22b judge --source "$S22" --base "$BASE" --actor 사람
+pn person-22b commit --source "$S22" --successor 20261202-0000a223; man_of 20261202-0000a223
+pn person-22b opened --source "$S22" --ground "$G"; a=$?
+sc started --source "$S22" --successor 20261202-0000a223 >/dev/null 2>&1; b=$?
+check "대체: 다시 이어받은 후속은 열리고 기동된다" "$a$b/$(field "$S22" 후속)/$(field "$S22" 기동)" "00/20261202-0000a223/예"
+
+S23=20261201-00000023; opened_f1 "$S23" 20261202-0000a231
+pn person-23 judge --source "$S23" --base "$BASE" --actor 사람
+pn person-23 commit --source "$S23" --successor 20261202-0000a232
+pn person-23 release --source "$S23"
+check "release: 앞 후속의 열었음 위에도 열지 않음 · 동결 중단을 쓴다" "$(field "$S23" 상태)/$(field "$S23" 사유)/$(field "$S23" 후속)" "열지 않음/동결 중단/20261202-0000a232"
+
+# F1 started and a newer marker whose follow-up has no manifest beside it.
+S24=20261201-00000024; opened_f1 "$S24" 20261202-0000a241
+sc started --source "$S24" --successor 20261202-0000a241 >/dev/null 2>&1
+printf '후속\t20261202-0000a242\n행위자\t사람\n세션\tperson-old\n' > "$SROOT/$S24/commit.2"
+pn person-24 judge --source "$S24" --base "$BASE" --actor 사람
+pn person-24 commit --source "$S24" --successor 20261202-0000a243; rc=$?
+check "commit 사람: 가장 새 표지가 아니어도 기동된 후속이 있으면 종료 3" "$rc/$(maxn "$S24" commit)/$(field "$S24" 후속)" "3/2/20261202-0000a241"
+
+# The session that opened a follow-up and takes it over again, then stops.
+S25=20261201-00000025; mkrun "$S25" $((NOW - 3600))
+pn person-25 judge --source "$S25" --base "$BASE" --actor 사람
+pn person-25 commit --source "$S25" --successor 20261202-0000a251; man_of 20261202-0000a251
+pn person-25 opened --source "$S25" --ground "$G"
+pn person-25 judge --source "$S25" --base "$BASE" --actor 사람
+pn person-25 release --source "$S25"
+check "release: 이미 연 자기 후속의 기록은 그대로 둔다" "$(field "$S25" 상태)/$(field "$S25" 후속)/$(field "$S25" 기동)" "열었음/20261202-0000a251/대기"
 
 # ---------------------------------------------------------------------------
 # session — failure count, a child that concluded, CI.

@@ -362,6 +362,14 @@ sc_own_commit() {
   sc_field "$d/commit.$n" 후속
 }
 
+sc_current_successor() {
+  # sc_current_successor <dir> <follow-up id> — no larger commit marker replaced
+  # it: the largest one names this follow-up, or there is none.
+  local n
+  n=$(sc_max_n "$1" commit)
+  [ "$n" = "0" ] || [ "$(sc_field "$1/commit.$n" 후속)" = "$2" ]
+}
+
 # ---------------------------------------------------------------------------
 # The record.
 # ---------------------------------------------------------------------------
@@ -515,11 +523,18 @@ sc_cmd_judge() {
   # sc_cmd_judge <actor> <asked file or empty> — SC_* paths set.
   local a="$1" asked="$2" d="$SC_D" st wk seat rc out verdict lines settled de now
   local keep=0 claimf qj at why
+  sc_identity "$d" "$a"
+  if [ "$a" = "사람" ]; then
+    # A person takes the claim only, and records nothing. Before the `done`
+    # check: the re-kickoff also carries on a run that ended without `done`
+    # (invalidated by a forced surface move, or past its wall-clock deadline).
+    sc_take "$d" "$SC_ACTOR" "$SC_SESSION" "${SC_HOLDER_PID:-$$}"
+    return
+  fi
   if [ ! -e "$SC_RD/done" ]; then
     sc_log "원천 런 $SC_SRC 에 done 이 없다 — 게이트가 끝낸 런이 아니라 판정하지 않는다"
     return 1
   fi
-  sc_identity "$d" "$a"
   if [ "$a" = "호스트" ] && [ -z "${CLAUDE_CODE_SESSION_ID:-}" ]; then
     SC_SESSION="${SC_HOST_SESSION:-$(sc_uuid)}"
   elif [ "$a" = "호스트" ] && ! sc_own_claim "$d" "$SC_SESSION" >/dev/null 2>&1; then
@@ -530,7 +545,6 @@ sc_cmd_judge() {
   fi
   rc=0; sc_take "$d" "$SC_ACTOR" "$SC_SESSION" "${SC_HOLDER_PID:-$$}" || rc=$?
   [ "$rc" = "0" ] || return "$rc"
-  [ "$a" = "사람" ] && return 0
 
   st=$(sc_rec_get "$SC_SRC" 상태); wk=$(sc_rec_get "$SC_SRC" '대기 종류')
   seat=$(sc_seat_state "$SC_RD")
@@ -653,12 +667,16 @@ sc_cmd_ask() {
 }
 
 sc_cmd_release() {
+  # A marker this session made and never opened is settled as `동결 중단`, also
+  # over a record that still reads `열었음` for the follow-up it replaced: left
+  # as it is, that record would name a follow-up nobody starts any more.
   local n succ st rc=0
   sc_identity "$SC_D" "$SC_ARG_ACTOR"
   n=$(sc_own_claim "$SC_D" "$SC_SESSION") || { sc_log "이 세션이 쥔 선점이 없다"; return 0; }
   SC_CLAIM_N=$n
   st=$(sc_rec_get "$SC_SRC" 상태)
-  if succ=$(sc_own_commit "$SC_D" "$SC_SESSION") && [ "$st" != "열었음" ]; then
+  if succ=$(sc_own_commit "$SC_D" "$SC_SESSION") \
+    && { [ "$st" != "열었음" ] || [ "$(sc_rec_get "$SC_SRC" 후속)" != "$succ" ]; }; then
     sc_decide "$SC_D" "$SC_SESSION" "$SC_ACTOR" '열지 않음' '' '' '동결 중단' '' null \
       '. + {"후속": $succ}' --arg succ "$succ" || rc=$?
   fi
@@ -678,19 +696,25 @@ sc_successor_started() {
 }
 
 sc_cmd_commit() {
-  local new="$1" m prev rc=0
+  # A person's next marker needs every earlier one's follow-up never started,
+  # not the largest one's alone: a marker left by a take-over that stopped would
+  # otherwise hide a started follow-up behind it.
+  local new="$1" m prev f rc=0
   sc_valid_id "$new" || sc_usage "--successor 가 런 id 가 아니다: $new"
   sc_identity "$SC_D" "$SC_ARG_ACTOR"
   SC_CLAIM_N=$(sc_own_claim "$SC_D" "$SC_SESSION") || { sc_log "이 세션이 쥔 선점이 없다 — 개설 표지를 만들지 않는다"; return 3; }
   m=$(sc_max_n "$SC_D" commit)
   if [ "$SC_ACTOR" != "사람" ]; then
     [ "$m" = "0" ] || return 3
-  elif [ "$m" -gt 0 ]; then
-    prev=$(sc_field "$SC_D/commit.$m" 후속)
-    if sc_successor_started "$prev"; then
-      sc_log "앞 개설 표지의 후속 $prev 이 이미 기동됐다 — 새 표지를 만들지 않는다"
-      return 3
-    fi
+  else
+    for f in "$SC_D"/commit.*; do
+      [ -e "$f" ] || continue
+      prev=$(sc_field "$f" 후속)
+      if sc_successor_started "$prev"; then
+        sc_log "앞 개설 표지의 후속 $prev 이 이미 기동됐다 — 새 표지를 만들지 않는다"
+        return 3
+      fi
+    done
   fi
   sc_link_next "$SC_D" commit $((m + 1)) "$(printf '후속\t%s\n행위자\t%s\n세션\t%s\n시각\t%s\n' \
     "$new" "$SC_ACTOR" "$SC_SESSION" "$(sc_iso "$(sc_now)")")" || rc=$?
@@ -714,7 +738,8 @@ sc_cmd_started() {
   # the claim, a record that already reads `예`, or that names another
   # follow-up than the one the caller started, is refused with 3 and left as
   # it is: a second starter, or one that read `후속` before a person's
-  # re-kickoff replaced it, marks nothing.
+  # re-kickoff replaced it, marks nothing. A follow-up a larger commit marker
+  # replaced is refused the same way, before the record names the new one.
   local want="$1" rc=0 cur
   [ "$(sc_rec_get "$SC_SRC" 상태)" = "열었음" ] || { sc_log "기록이 열었음이 아니다"; return 1; }
   sc_writer_begin "$SC_ARG_ACTOR" 기동 || return
@@ -726,6 +751,11 @@ sc_cmd_started() {
   fi
   if [ "$cur" != "$want" ]; then
     sc_log "기록의 후속은 $cur 이고 기동한 것은 $want 이다 — 표시하지 않는다"
+    sc_release "$SC_D" "$SC_CLAIM_N"
+    return 3
+  fi
+  if ! sc_current_successor "$SC_D" "$want"; then
+    sc_log "후속 $want 은 더 새 개설 표지로 대체됐다 — 표시하지 않는다"
     sc_release "$SC_D" "$SC_CLAIM_N"
     return 3
   fi

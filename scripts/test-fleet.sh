@@ -1560,6 +1560,44 @@ s_opened SA7 SN7 "$H1"
 rm -f "$SPR/SN7.plan.md"
 sfleet u1 >/dev/null 2>&1
 check "후속 기동: 기동하지 못한 틱은 기동 대기를 두고 백로그로 간다" "$(s_rec SA7 기동):$(backlog_status sb7)" "대기:done"
+
+# A follow-up a person's newer commit marker replaced is not started, even while
+# the record still names it; one the newest marker names is.
+d_fresh d-succ8 sb8
+s_opened SA8 SN8 "$H1"
+s_opened SB8 SF8 "$H1"
+printf '후속\tSN8\n세션\thost-1\n' > "$PACE/successor/SA8/commit.1"
+printf '후속\tSN8b\n세션\tperson-1\n' > "$PACE/successor/SA8/commit.2"
+printf '후속\tSF8\n세션\thost-1\n' > "$PACE/successor/SB8/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 더 새 개설 표지로 대체된 후속은 건너뛰고 표지가 가리키는 후속을 기동한다" \
+  "$(s_rec SA8 기동):$(grep -c ' SN8 ' "$TEST_LOG_DIR/s.log" || true):$(s_rec SB8 기동)" "대기:0:예"
+
+# The switch made while a judgment session runs: the session finishes, and the
+# same tick starts no follow-up. Without the switch that tick starts it.
+cat > "$SO/claude-off" <<EOF
+#!/usr/bin/env bash
+[ -z "\${TEST_S_OFF:-}" ] || : > "\$TEST_S_OFF"
+exec "$SO/claude-release" "\$@"
+EOF
+chmod +x "$SO/claude-off"
+for s_off in "" on; do
+  d_fresh "d-succ9$s_off" sb9
+  s_session SB9 "$H1"
+  s_opened SA9 SN9 "$H1"
+  rm -rf "$WORK/xdg/cc-cmds/run/SN9"
+  TEST_S_OFF="${s_off:+$PACE/successor.off}" CC_CLAUDE_BIN="$SO/claude-off" sfleet u1 >/dev/null 2>&1
+  # A tick that starts nothing makes no s.log, and grep prints no count for a
+  # missing file.
+  touch "$TEST_LOG_DIR/sess.log" "$TEST_LOG_DIR/s.log"
+  s_got="$(grep -c '^sess SB9$' "$TEST_LOG_DIR/sess.log" || true):$(s_rec SA9 기동):$(grep -c ' SN9 ' "$TEST_LOG_DIR/s.log" || true):$(backlog_status sb9)"
+  if [ -z "$s_off" ]; then
+    check "판정 세션: 스위치가 없으면 같은 틱이 기동 대기인 후속을 기동한다" "$(printf '%s' "$s_got" | cut -d: -f1,2)" "1:예"
+  else
+    check "스위치: 판정 세션이 도는 중에 켜지면 세션만 끝나고 기동하지 않는다" "$s_got" "1:대기:0:pending"
+  fi
+done
+rm -f "$PACE/successor.off"
 rm -rf "$WORK"/xdg/cc-cmds/run/S[ABEFN]* "$SPR"
 
 # --- usage ----------------------------------------------------------------------
