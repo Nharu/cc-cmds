@@ -174,6 +174,7 @@ queued ./run-e2e*
 exclude make test-lint*
 weight make build* 7
 device ./run-e2e* device:ios:*
+weight adb -s emu7 * 1
 weight broken
 EOF
 cls_case "declared queued with device" "queued *|./run-e2e%20smoke device:ios:\\*" "./run-e2e smoke" "$decl/sub"
@@ -191,6 +192,20 @@ got=$(clsw "bash -c 'cargo test'" "$decl")
 [[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
 [[ "$got" == "queued $decl|make%20test -" ]] && ok "classify: key names the top level" || bad "classify: key names the top level" "got [$got]"
+
+# clsd <line> [cwd]: HQ_V_DEVOP of the line, `-` when empty.
+clsd() { ( . "$src/classify.sh"; _hq_text_verdict "$1" "${2:-$decl}" 0; printf '%s\n' "${HQ_V_DEVOP:--}" ); }
+devop_case() {
+  local name=$1 want=$2 got
+  got=$(clsd "$3" "${4:-$decl}")
+  if [[ "$got" == "$want" ]]; then ok "classify: $name"; else bad "classify: $name" "got [$got] want [$want]"; fi
+}
+devop_case "device operations only are marked" 1 "bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'"
+devop_case "a build beside a device operation is not" - "bash -c 'true || adb -s emu1 shell input tap 1 2 || make build; echo in'"
+devop_case "simctl boot is a device operation" 1 "xcrun simctl boot U1"
+devop_case "a declared weight takes the mark away" - "adb -s emu7 shell input tap 1 2"
+devop_case "an adb command that holds no device is not queued" - "adb devices"
+devop_case "a device test run is not a device operation" - "maestro test flow.yaml"
 
 # A main checkout, three linked worktrees of it (w2's `.git` file holds a
 # relative path) and a submodule.
@@ -367,10 +382,10 @@ fresh
 out=$(HOSTQ_DISABLE=1 bash "$engine" run -- sh -c 'echo "[${CC_HOSTQ_LEASE:-}]"')
 [[ "$out" == "[a-"* ]] && ok "settings: HOSTQ_DISABLE in the environment does nothing" || bad "settings: HOSTQ_DISABLE in the environment does nothing" "out=[$out]"
 fresh
-printf 'HOSTQ_CAPACITY=abc\nnot a setting\nHOSTQ_NOPE=1\nci-device a b\nHOSTQ_LOAD_FACTOR=2.5\n' > "$conf"
+printf 'HOSTQ_CAPACITY=abc\nnot a setting\nHOSTQ_NOPE=1\nci-device a b\nHOSTQ_LOAD_FACTOR=2.5\nHOSTQ_LIGHT_WEIGHT=0\n' > "$conf"
 out=$(bash "$engine" run -- echo ran 2> "$work/c.err")
 n=$(grep -c '경고 — 설정' "$work/c.err")
-[[ "$out" == ran && "$n" == 4 ]] && ok "settings: bad lines are warned about and ignored" || bad "settings: bad lines are warned about and ignored" "n=$n $(cat "$work/c.err")"
+[[ "$out" == ran && "$n" == 5 ]] && ok "settings: bad lines are warned about and ignored" || bad "settings: bad lines are warned about and ignored" "n=$n $(cat "$work/c.err")"
 
 # --- the engine: admission ------------------------------------------------------------
 
@@ -409,7 +424,7 @@ hold --weight 1
 h1=$holder
 set_now 1000100
 set_load 9
-bgrun load --weight 1 -- echo in
+bgrun load --weight 2 -- echo in
 sleep 0.6
 if kill -0 "$bg" 2>/dev/null; then ok "load: a run waits while load1 is high"; else bad "load: a run waits while load1 is high"; fi
 set_load 0.5
@@ -417,10 +432,10 @@ wait_until gone "$bg" && ok "load: the run goes in when the load drops" || bad "
 drop "$h1"
 
 fresh
-hold --weight 1
+hold --weight 2
 h1=$holder
 set_now 1000005
-bgrun settle --weight 1 -- echo in
+bgrun settle --weight 2 -- echo in
 sleep 0.6
 if kill -0 "$bg" 2>/dev/null; then ok "settle: a run waits within the settle time"; else bad "settle: a run waits within the settle time"; fi
 set_now 1000020
@@ -498,16 +513,17 @@ clash "$both" device:ios:U1 && clash device:ios:U1 "$both" && clash "$both" 'dev
   && ok "device: several keys leave other devices free" || bad "device: several keys leave other devices free"
 
 fresh
-hold --weight 2
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 4
 h1=$holder
 set_now 1000100
-hold --weight 1
+hold --weight 2
 h2=$holder
 set_now 1000200
-bgrun hol1 --weight 2 -- echo big
+bgrun hol1 --weight 4 -- echo big
 x1=$bg
 wait_until is_n tickets 1
-bgrun hol2 --weight 1 -- echo small
+bgrun hol2 --weight 2 -- echo small
 x2=$bg
 wait_until is_n tickets 2
 sleep 0.6
@@ -516,6 +532,226 @@ drop "$h1"
 drop "$h2"
 wait_until gone "$x1"
 wait_until gone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
+
+# --- the engine: light runs ------------------------------------------------------------
+# A light run that must not wait is started in the background and must end
+# while the clock stays where the case put it.
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt1 --weight 1 -- echo in
+wait_until gone "$bg" && [[ "$(cat "$work/lt1.out")" == in && "$(now)" == 1000100 ]] \
+  && ok "light: a light run goes in while load1 is high" || bad "light: a light run goes in while load1 is high" "$(cat "$work/lt1.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000005
+bgrun lt2 --weight 1 -- echo in
+wait_until gone "$bg" && [[ "$(now)" == 1000005 ]] \
+  && ok "light: a light run goes in within the settle time" || bad "light: a light run goes in within the settle time" "$(cat "$work/lt2.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000010
+bgrun lt3 --weight 1 -- echo in
+wait_until gone "$bg"
+[[ "$(cat "$CC_HOSTQ_DIR/last-admit")" == 1000000 ]] && ok "light: a light admission leaves last-admit alone" || bad "light: a light admission leaves last-admit alone" "$(cat "$CC_HOSTQ_DIR/last-admit")"
+set_now 1000016
+bgrun lt3b --weight 2 -- echo in
+wait_until gone "$bg" && [[ "$(now)" == 1000016 ]] \
+  && ok "light: the settle time counts from the last heavy admission" || bad "light: the settle time counts from the last heavy admission" "$(cat "$work/lt3b.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 2
+h2=$holder
+bgrun lt4 --weight 1 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a light run waits for capacity"; else bad "light: a light run waits for capacity"; fi
+drop "$h2"
+wait_until gone "$bg" && ok "light: it goes in once capacity is free" || bad "light: it goes in once capacity is free"
+drop "$h1"
+
+fresh
+hold --weight 1 --device device:android:emu1
+h1=$holder
+set_load 9
+bgrun lt5 --weight 1 --device device:android:emu1 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a light run waits for its device"; else bad "light: a light run waits for its device"; fi
+drop "$h1"
+wait_until gone "$bg" && ok "light: it goes in once the device is free" || bad "light: it goes in once the device is free"
+
+# A heavy ticket blocked by capacity: leases 2 and 1 of 4, the ticket weighs 2.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 1
+h2=$holder
+set_now 1000200
+bgrun lt6h --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+bgrun lt6 --weight 1 -- echo in
+wait_until gone "$bg" && kill -0 "$x1" 2>/dev/null \
+  && ok "light: a light run passes a heavy ticket blocked by capacity" || bad "light: a light run passes a heavy ticket blocked by capacity"
+drop "$h1"
+drop "$h2"
+wait_until gone "$x1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt7h --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+bgrun lt7 --weight 1 -- echo in
+wait_until gone "$bg" && kill -0 "$x1" 2>/dev/null \
+  && ok "light: a light run passes a heavy ticket blocked by load" || bad "light: a light run passes a heavy ticket blocked by load"
+set_load 0.1
+wait_until gone "$x1" && ok "light: the passed heavy ticket goes in when the load drops" || bad "light: the passed heavy ticket goes in when the load drops"
+drop "$h1"
+
+# The heavy run keeps its lease until rel8 exists; the light run counts the
+# leases when it starts, so 3 means the heavy run went in first.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 1
+h2=$holder
+set_now 1000200
+bgrun lt8h --weight 2 -- sh -c "while [ ! -e '$work/rel8' ]; do sleep 0.1; done"
+x1=$bg
+wait_until is_n tickets 1
+set_now 1000801
+bgrun lt8 --weight 1 -- sh -c 'ls "$CC_HOSTQ_DIR/leases" | wc -l'
+x2=$bg
+wait_until is_n tickets 2
+sleep 0.5
+if kill -0 "$x2" 2>/dev/null; then ok "guard: a light run waits behind a heavy ticket blocked by capacity past HOSTQ_AGE_SECS"; else bad "guard: a light run waits behind a heavy ticket blocked by capacity past HOSTQ_AGE_SECS"; fi
+drop "$h1"
+wait_until gone "$x2"
+[[ "$(tr -d ' ' < "$work/lt8.out")" == 3 ]] && ok "guard: the heavy ticket goes in first once room is made" || bad "guard: the heavy ticket goes in first once room is made" "$(cat "$work/lt8.out" "$work/lt8.err")"
+touch "$work/rel8"
+wait_until gone "$x1"
+drop "$h2"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt9h --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+set_now 1000800
+bgrun lt9 --weight 1 -- echo in
+wait_until gone "$bg" && kill -0 "$x1" 2>/dev/null \
+  && ok "guard: a heavy ticket blocked only by load is passed however long it waited" || bad "guard: a heavy ticket blocked only by load is passed however long it waited"
+set_load 0.1
+wait_until gone "$x1"
+drop "$h1"
+
+# First runs: no measured weight. The pieces are classified but never run.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt10 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until gone "$bg" && [[ "$(cat "$work/lt10.out")" == in ]] \
+  && ok "light: a first run of device operations only goes in while load1 is high" || bad "light: a first run of device operations only goes in while load1 is high" "$(cat "$work/lt10.err")"
+bgrun lt10b -- bash -c 'true || adb -s emu1 shell input tap 1 2 || make build; echo in'
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a first run with a build beside the device operation waits"; else bad "light: a first run with a build beside the device operation waits"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
+
+# The argument shape the gate builds: --kind 무인 --key <key> --device <device> --.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt10g --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until gone "$bg" && [[ "$(cat "$work/lt10g.out")" == in ]] \
+  && ok "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" || bad "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" "$(cat "$work/lt10g.err")"
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/gate%2Fdevop"
+bgrun lt10m --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a measured weight above 1 comes before the device operation default"; else bad "light: a measured weight above 1 comes before the device operation default"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
+
+# A device key with a space (a simulator name) stays whole in the admission order.
+sdev='device:ios:iPhone 15'
+fresh
+hold --weight 2 --device "$sdev"
+h1=$holder
+set_now 1000100
+bgrun lt13h --weight 2 --device "$sdev" -- echo in
+x1=$bg
+bgrun lt13 --weight 1 --device "$sdev" -- echo in
+x2=$bg
+wait_until is_n tickets 2
+sleep 0.5
+if kill -0 "$x1" 2>/dev/null && kill -0 "$x2" 2>/dev/null; then ok "device: heavy and light runs wait for a device key with a space"; else bad "device: heavy and light runs wait for a device key with a space"; fi
+drop "$h1"
+wait_until gone "$x1" && wait_until gone "$x2" && ok "device: they go in once that device is free" || bad "device: they go in once that device is free"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt14 --weight 1 --device "$sdev" -- echo in
+wait_until gone "$bg" && [[ "$(cat "$work/lt14.out")" == in ]] \
+  && ok "light: a light run on a free device key with a space goes in while load1 is high" || bad "light: a light run on a free device key with a space goes in while load1 is high" "$(cat "$work/lt14.err")"
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=4\nHOSTQ_LIGHT_WEIGHT=2\n' > "$conf"
+hold --weight 1
+h1=$holder
+set_load 9
+bgrun lt11 --weight 2 -- echo in
+wait_until gone "$bg" && ok "light: HOSTQ_LIGHT_WEIGHT=2 makes a weight 2 run light" || bad "light: HOSTQ_LIGHT_WEIGHT=2 makes a weight 2 run light" "$(cat "$work/lt11.err")"
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=2\n' > "$conf"
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt12 --weight 4 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: lightness is judged before the half-capacity cap"; else bad "light: lightness is judged before the half-capacity cap"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
 
 # --- the engine: weights -------------------------------------------------------------
 
