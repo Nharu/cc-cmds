@@ -2102,6 +2102,28 @@ check "autopilot 본문에 채널 이벤트 차례의 fire-now 를 막던 옛 �
 check "CFI-4 가 완료까지 알림을 좌석이 완료의 --final fire 로만 닫는다는 문장을 한 번 싣는다" \
   "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm the seat makes one `--final` fire at the completion and otherwise never arms or cancels.')" "1"
 
+# Under an until-done arm the help notification moved from the channel-event
+# turn to the seat's own turn: the channel cannot tell whether a block waits on
+# the person or whether a dialog will ask about it, so no channel line rings.
+# The new CFI-7 sentence is pinned once and the old help-event fire absent;
+# the disposition table keeps no channel row that rings and carries the seat
+# row for a carry told to the person without asking; active-notify's
+# description of the host observation points says the same once.
+check "CFI-7 이 until-done 에서 채널 이벤트 차례가 어떤 줄에도 fire 하지 않는다는 문장을 한 번 싣는다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm, a channel-event turn fires nothing, whatever line it relays — a `세그먼트 <id> <이전 상태> → park` line and a `막힘 관측 · …` line included — because a block the person must act on right away reaches them in the seat'"'"'s own turn')" "1"
+check "autopilot 본문에 until-done 채널 줄을 울리던 옛 문구가 없다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm, fire once, without `--final`, when a relayed line is a help event')" "0"
+check "CFI-4 가 묻지 않고 알리는 운반을 남은 일이 없을 때만 울림으로 처분한다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'a carry the gate parked or capped, which the seat tells the person without asking, is `울림` when the return leaves no stage alive or dispatchable on another key and `무음` when it leaves one')" "1"
+check "until-done 처분 표에 채널이면서 울림인 행이 없다" \
+  "$(grep -cE '\| channel \| 울림 \|[[:space:]]*$' "$AP_SEAT")" "0"
+check "until-done 처분 표에 묻지 않고 알리는 운반의 좌석 차례 울림 행이 한 번 있다" \
+  "$(grep -cF '| a carry the gate parked or capped, told to the person and not asked (「A carry the gate parked or capped is told to the person, not asked.」), when the return leaves no stage alive or dispatchable on another key (`무음` when it leaves one) | the seat'"'"'s turn | 울림 |' "$AP_SEAT")" "1"
+check "until-done 처분 기준 문단이 채널 줄은 언제나 무음이라고 한 번 적는다" \
+  "$(mo_count "$(cat "$AP_SEAT")" 'A channel line is always `무음`: the channel cannot tell whether a block waits on the person or whether a dialog will ask about it')" "1"
+check "active-notify §4.7 이 until-done 에서 autopilot 채널 이벤트 차례가 fire 하지 않는다고 한 번 적는다" \
+  "$(mo_count "$(cat "$PLUGIN_ROOT/skills/active-notify/SKILL.md")" 'Under an until-done arm the `autopilot` seat'"'"'s rule fires nothing in its channel-event turn: a block the person must act on right away reaches the person in its shift-return turn instead.')" "1"
+
 # ---------------------------------------------------------------------------
 # 6e-6. The shift's branch index and its reference files agree
 #

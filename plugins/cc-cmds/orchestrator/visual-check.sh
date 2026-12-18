@@ -102,8 +102,28 @@
 #   size <screen file>
 #       Print the number of start tags (`<` followed by a letter) outside
 #       comments and script.
-#   approval <design doc>
-#       Print `승인 유효 <first 12 hex of the line's input bundle>` and exit 0
+#   approval <design doc> [--screens <id>,<id>…]
+#       The approval verdict of the named screens, or of every screen of the
+#       sidecar. The sidecar must be `발행됨`, hold every named screen
+#       (`승인 무효 — 사이드카에 없는 화면 (<id>)`) and have every screen file.
+#       Each asked screen's block is then read in C-locale id order, and the
+#       first screen that fails gives the verdict: exactly one well-formed
+#       `**화면 승인**` line (`승인 없음 — 화면 <id> 의 화면 승인 줄 없음`, `승인
+#       무효 — 화면 <id> 의 화면 승인 줄이 <n>개다`, `… 줄의 형식이 틀렸다`) whose
+#       screen input equals `bundle --screen <id>` now (`승인 무효 — 입력 묶음이
+#       달라졌다 (화면 <id>, 줄 <12>, 지금 <12>)`), then the `**화면 반영**` line
+#       directly under it: none, `불요` or `완료` passes, `대기` prints `승인 보류
+#       — 설계 문서 반영 대기 (화면 <id>)`, `실패` prints `승인 보류 — 설계 문서
+#       반영 실패 — <사유> (화면 <id>)`, anything else `승인 무효 — 화면 <id> 의
+#       화면 반영 줄 형식 오류`. When all pass, print `승인 유효 <12 hex>` — the
+#       sha256 of the asked screens' `<id> <screen input>` lines — and one line
+#       `출처 사람 답 <file name>` per distinct provenance tail, and exit 0;
+#       otherwise exit 1.
+#       A sidecar with the older document-level `**구현 승인**` line is read as
+#       the approval of every screen whatever --screens names, and one that
+#       also has a `**화면 승인**` line is void (`승인 무효 — 옛 구현 승인 줄과
+#       화면 승인 줄이 함께 있다`). The older form:
+#       print `승인 유효 <first 12 hex of the line's input bundle>` and exit 0
 #       only when the document's sidecar is `발행됨`, carries exactly one
 #       well-formed `**구현 승인**` line, and the input bundle measured from the
 #       current files equals the line's value. When it does not and the
@@ -129,8 +149,33 @@
 #       `승인 보류 — 설계 문서 반영 실패 — <사유>`, and a misplaced, repeated
 #       or malformed line prints `승인 무효 — 문서 반영 줄 형식 오류`; those
 #       three exit 1.
-#   drift <design doc>
-#       Print `어긋남 <n>건 · sha256 <hex>` for the sidecar's
+#   screen-states <design doc>
+#       Print `<id> <state>` per screen in C-locale id order, the state being
+#       that screen's `approval` verdict: `승인`, `승인 없음`, `승인 무효`,
+#       `반영 대기` or `반영 실패`. No sidecar, another document's, or one with no
+#       screen prints the reason on stderr and exits 1.
+#   next-batch <design doc> [--exclude <id>,<id>…]
+#       Print the screens to ask a person about next, one per line and at most
+#       three: those whose state is `승인 없음` or `승인 무효` and that --exclude
+#       does not name, in the order the `**화면**:` fields of the document's
+#       `## 구현 슬라이싱` first name them, then the others in C-locale order.
+#       An empty --exclude value excludes none. Nothing to ask prints nothing
+#       and exits 0; an unreadable sidecar is `screen-states`'s exit 1.
+#   approval-migrate <design doc>
+#       Rewrite the older document-level `**구현 승인**`, `**문서 반영**` and
+#       `**어긋남 예외**` lines as each screen's own lines, in one rename. A
+#       valid or held older approval is carried to every screen and prints
+#       `옮김 <n>화면`; any other is deleted and prints `지움 — 무효한 옛 승인`;
+#       no older approval line prints `옮길 것 없음` and leaves the file as it is.
+#       Exits 0, or 2 with nothing written when the document or its sidecar is
+#       missing, the sidecar is another document's, the write fails, or the
+#       older lines do not match the drift block (the waiting count, the
+#       exception numbers).
+#   drift <design doc> [--screens <id>,<id>…]
+#       With --screens, print only the block lines of those screens, in block
+#       order and checked as below, and exit 0 also when there is none; an id
+#       that is not one of the sidecar's screens exits 1. Without it, print
+#       `어긋남 <n>건 · sha256 <hex>` for the sidecar's
 #       `### 설계 문서 어긋남` block: n is 0 for a body of the one line `없음`,
 #       else the number of `- ` lines; the sha256 is over the body (the line
 #       after the heading up to the next `### ` heading or the end of the file)
@@ -140,8 +185,14 @@
 #       title must be a heading of the document exactly once and its document
 #       text (not `(없음)`) must be inside that heading's section verbatim.
 #       Lines that fail are printed and the exit code is 2.
-#   bundle <design doc> [--lines]
-#       Print the input bundle sha256 (with --lines, the bundle text itself):
+#   bundle <design doc> [--screen <id>] [--lines]
+#       With --screen, print the input of that one screen, the value its
+#       `**화면 승인**` line carries: the sha256 of `<id> <sha256>`, a runtime
+#       line that holds a value only when that screen file itself calls the
+#       runtime, and the tokens line; an id that is not one of the sidecar's
+#       screens prints `입력 묶음 없음 — 사이드카에 없는 화면 (<id>)` and exits
+#       1. Without it, print the input bundle sha256 (with --lines, the bundle
+#       text itself):
 #       `<screen id> <sha256>` per screen in screen-id order, then the runtime
 #       line and `tokens <tokens.css sha256>`, with `(없음)` for a file that
 #       does not exist. The runtime line is `runtime <support.js sha256>` (or
@@ -207,7 +258,8 @@
 #       for every other document's sidecar under the same `docs/visual/`
 #       whose `**디자인 시스템 sha256**` equals the current normalized digest
 #       or whole-file hash of `system.md`, or the --also digest; `없음` when
-#       there is none. Exits 0.
+#       there is none. `구현 승인 있음` is a `**화면 승인**` line or an older
+#       `**구현 승인**` line. Exits 0.
 #   runtime-users <design doc>
 #       Print `런타임 사용 문서 <n>`, then one line
 #       `<document key> — <first line of its approval verdict> — 기대는 런
@@ -215,7 +267,9 @@
 #       the same `docs/visual/` whose document calls the runtime (its screen
 #       paths built from that sidecar's own slug), in C-locale key order. The
 #       verdict is the first line of a separate `approval <base>/<key>`
-#       process, whatever its exit code. The runs are the `## 인가 <run-id>`
+#       process, whatever its exit code; for a document approved screen by
+#       screen it is asked with --screens for the screens that call the runtime
+#       and stand approved or held, when there is one. The runs are the `## 인가 <run-id>`
 #       blocks of every `<base>/docs/pipeline-grant/*.md` whose header
 #       `owner-doc=` is byte-equal to the key, with no `done` file in
 #       `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/<run-id>`. A reader
@@ -272,7 +326,7 @@
 #       `**sha256**`. Print `재사용 <상태>` and exit 0 when all hold, otherwise
 #       `재사용 불가 — <reason>` for the first that fails and exit 1. Writes
 #       nothing. A binding digest that differs still passes when the sidecar
-#       carries a `**구현 승인**` line, the binding copy's sha256 is the
+#       carries a `**화면 승인**` or `**구현 승인**` line, the binding copy's sha256 is the
 #       sidecar's digest, and `transcript_verdict` reads the change as blank
 #       lines only or as lines that carry approved screen text; the line after
 #       `재사용 <상태>` is then
@@ -287,7 +341,7 @@
 #       resolved, or the directory or file cannot be written.
 #   since-approval <design doc>
 #       Print one notice line: `해당 없음 — <reason>` without a sidecar or a
-#       `**구현 승인**` line, `승인 뒤 문서 변경 없음` when the digest holds,
+#       `**화면 승인**` or `**구현 승인**` line, `승인 뒤 문서 변경 없음` when the digest holds,
 #       and otherwise the moved-document line for a transcription, another
 #       edit or no comparison base. Exits 0; writes nothing.
 #   stopped <design doc>
@@ -333,7 +387,9 @@
 #       this document's; system --form: `DC` or `일반`; other subcommands:
 #       success
 #   1 — scan: at least one finding; approval: none, void or held; drift: no
-#       block; bundle: no sidecar; runtime-users: the list is unknown;
+#       block, or a screen the sidecar does not hold; bundle: no sidecar or no
+#       such screen; screen-states, next-batch: no sidecar with a screen of this
+#       document; runtime-users: the list is unknown;
 #       runtime-repin --record: ask again;
 #       reuse: not reusable; system --owner: not this document's; system
 #       --form: `사이드카 없음` or `형식 어긋남 <screen file>`; stopped:
@@ -344,7 +400,8 @@
 #       unclosed <style>/<script>, or whose CSS or script block comment is
 #       still open at its </style>/</script> or closing attribute quote
 #       (scan, size and system --form); drift: a block line whose document side was not
-#       found; pin: the copy could not be written; runtime-repin: a missing
+#       found; pin: the copy could not be written; approval-migrate: nothing
+#       was written; runtime-repin: a missing
 #       document, --scan file or record, or a sidecar that cannot be located;
 #       scan-new: a scan file or a screen file to compare that cannot be
 #       read, or a failed diff
@@ -355,7 +412,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> | drift <설계 문서> | bundle <설계 문서> [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -1144,6 +1201,66 @@ doc_calls_runtime() {
   return 1
 }
 
+# screen_calls_runtime <id> [<slug>] — that one screen file calls the runtime, by
+# the byte check `doc_calls_runtime` uses. A screen file that does not exist
+# does not call it.
+screen_calls_runtime() {
+  local fp="$BASE/docs/visual/${2:-$SLUG}.$1.html"
+  [ -f "$fp" ] && LC_ALL=C grep -qiF 'support.js' "$fp"
+}
+
+# in_list <word> <newline list> — the word is one whole line of the list.
+in_list() {
+  case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  return 1
+}
+
+# parse_screens <value> — a comma list of screen ids, blanks around each id
+# dropped, one per line in C-locale order without repeats. An empty value or an
+# id outside `[a-z0-9-]+` is a usage error, so a caller takes the output with
+# `|| exit 2`.
+parse_screens() {
+  local rest=$1 id out=''
+  case "$rest" in ''|*$'\n'*) usage ;; esac
+  while :; do
+    id=$(printf '%s' "${rest%%,*}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    printf '%s\n' "$id" | LC_ALL=C grep -qE '^[a-z0-9-]+$' || usage
+    out="${out}${id}"$'\n'
+    case "$rest" in *,*) rest=${rest#*,} ;; *) break ;; esac
+  done
+  printf '%s' "$out" | LC_ALL=C sort -u
+}
+
+# unknown_screen <newline list> — the first id of the list that is not one of
+# the sidecar's screens, or nothing.
+unknown_screen() {
+  local known id
+  known=$(screen_ids)
+  for id in $1; do
+    in_list "$id" "$known" || { printf '%s\n' "$id"; return 0; }
+  done
+}
+
+# has_screen_approval / has_approval_line [<sidecar>] — the sidecar carries a
+# `**화면 승인**` line / that or an older document-level `**구현 승인**` line.
+has_screen_approval() {
+  grep -qE '^\*\*화면 승인\*\*:' "${1:-$SIDECAR}"
+}
+
+has_approval_line() {
+  grep -qE '^\*\*(구현|화면) 승인\*\*:' "${1:-$SIDECAR}"
+}
+
+# screen_field_lines <id> <name> — the `**<name>**:` lines of the screen's block,
+# from `### 화면 <id>` up to the next `### ` heading. A line of the document
+# level or of another block is not the screen's.
+screen_field_lines() {
+  SF_HEAD="### 화면 $1" SF_KEY="**$2**:" LC_ALL=C awk '
+    /^### / { h = $0; sub(/[ \t\r]+$/, "", h); on = (h == ENVIRON["SF_HEAD"]); next }
+    on && index($0, ENVIRON["SF_KEY"]) == 1 { print }
+  ' "$SIDECAR"
+}
+
 bundle_screen_lines() {
   local id fp
   for id in $(screen_ids); do
@@ -1177,6 +1294,22 @@ runtime_now() {
 bundle_text() {
   bundle_screen_lines
   if doc_calls_runtime; then
+    printf 'runtime %s\n' "$(runtime_now)"
+  else
+    printf 'runtime (부르지 않음)\n'
+  fi
+  bundle_tokens_line
+}
+
+# screen_input_text <id> — the input of one screen, which its `**화면 승인**` line
+# is bound to: the screen line, the runtime line and the tokens line. The
+# runtime line carries a value only when this very screen calls the runtime, so
+# another screen starting to call it, or a replaced runtime this screen does not
+# call, leaves the input as it was.
+screen_input_text() {
+  local fp="$BASE/docs/visual/${SLUG}.$1.html"
+  if [ -f "$fp" ]; then printf '%s %s\n' "$1" "$(sha256_of "$fp")"; else printf '%s (없음)\n' "$1"; fi
+  if screen_calls_runtime "$1"; then
     printf 'runtime %s\n' "$(runtime_now)"
   else
     printf 'runtime (부르지 않음)\n'
@@ -1220,10 +1353,11 @@ EOF
 }
 
 cmd_bundle() {
-  local doc='' lines=0 why
+  local doc='' lines=0 screen='' why
   while [ $# -gt 0 ]; do
     case "$1" in
       --lines) lines=1; shift ;;
+      --screen) [ $# -ge 2 ] && [ -n "$2" ] || usage; screen=$2; shift 2 ;;
       --*) usage ;;
       *) [ -z "$doc" ] || usage; doc=$1; shift ;;
     esac
@@ -1234,6 +1368,15 @@ cmd_bundle() {
   fi
   locate_sidecar "$doc" >/dev/null
   [ -f "$SIDECAR" ] || { echo "입력 묶음 없음 — 사이드카 없음 (${SIDECAR})"; exit 1; }
+  if [ -n "$screen" ]; then
+    in_list "$screen" "$(screen_ids)" || { echo "입력 묶음 없음 — 사이드카에 없는 화면 (${screen})"; exit 1; }
+    if [ "$lines" = 1 ]; then
+      screen_input_text "$screen"
+    else
+      screen_input_text "$screen" | sha256_stdin
+    fi
+    return 0
+  fi
   if [ "$lines" = 1 ]; then
     bundle_text
   else
@@ -1241,46 +1384,140 @@ cmd_bundle() {
   fi
 }
 
+# cmd_approval <design doc> [--screens <id>,<id>…] — the approval verdict of the
+# named screens, or of every screen of the sidecar.
 cmd_approval() {
-  [ $# -eq 1 ] || usage
-  local doc=$1 why owner state n line want id now src
+  local doc='' screens='' why
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --screens) [ $# -ge 2 ] || usage; screens=$(parse_screens "$2") || exit 2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] || usage
   if ! why=$(locate_sidecar "$doc"); then
     echo "승인 없음 — ${why}"; exit 1
   fi
   locate_sidecar "$doc" >/dev/null
-  [ -f "$SIDECAR" ] || { echo "승인 없음 — 사이드카 없음 (${SIDECAR})"; exit 1; }
+  approval_verdict "$screens" || exit 1
+}
+
+# approval_files_there — the sidecar names a screen and every screen file it
+# names exists; otherwise print the verdict and return 1.
+approval_files_there() {
+  local id
+  [ -n "$(screen_ids)" ] || { echo "승인 무효 — 사이드카에 화면이 없다"; return 1; }
+  for id in $(screen_ids); do
+    [ -f "$BASE/docs/visual/${SLUG}.${id}.html" ] || { echo "승인 무효 — 화면 파일 없음 (${id})"; return 1; }
+  done
+}
+
+# approval_verdict <newline list of screens, or empty for every screen> — the one
+# place the approval is judged. Prints the verdict and returns 0 when it is
+# valid, 1 otherwise. A sidecar with an older document-level `**구현 승인**` line
+# is read by `old_approval_verdict`, as the approval of every screen whichever
+# screens are asked; the two forms together are void. Otherwise each asked
+# screen's own lines are read in C-locale order and the first screen that fails
+# gives the verdict. Needs locate_sidecar.
+approval_verdict() {
+  local screens=$1 owner state id entries='' srcs='' src
+  [ -f "$SIDECAR" ] || { echo "승인 없음 — 사이드카 없음 (${SIDECAR})"; return 1; }
   owner=$(sidecar_owner)
-  [ "$owner" = "$DOC_KEY" ] || { echo "승인 없음 — 사이드카의 owner-doc 이 이 문서가 아니다"; exit 1; }
+  [ "$owner" = "$DOC_KEY" ] || { echo "승인 없음 — 사이드카의 owner-doc 이 이 문서가 아니다"; return 1; }
   state=$(sed -nE 's/^\*\*상태\*\*:[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' "$SIDECAR" | head -n 1)
-  [ "$state" = 발행됨 ] || { echo "승인 없음 — 상태가 발행됨이 아니다 (${state:-없음})"; exit 1; }
+  [ "$state" = 발행됨 ] || { echo "승인 없음 — 상태가 발행됨이 아니다 (${state:-없음})"; return 1; }
+  id=$(unknown_screen "$screens")
+  [ -z "$id" ] || { echo "승인 무효 — 사이드카에 없는 화면 (${id})"; return 1; }
+  if grep -qE '^\*\*구현 승인\*\*:' "$SIDECAR"; then
+    if has_screen_approval; then
+      echo "승인 무효 — 옛 구현 승인 줄과 화면 승인 줄이 함께 있다"; return 1
+    fi
+    old_approval_verdict || return 1
+    return 0
+  fi
+  approval_files_there || return 1
+  [ -n "$screens" ] || screens=$(screen_ids)
+  for id in $screens; do
+    screen_approval_verdict "$id" || return 1
+    entries="${entries}${id} ${SCREEN_WANT}"$'\n'
+    if [ -n "$SCREEN_SRC" ] && ! in_list "$SCREEN_SRC" "$srcs"; then
+      srcs="${srcs}${SCREEN_SRC}"$'\n'
+    fi
+  done
+  src=$(printf '%s' "$entries" | sha256_stdin)
+  echo "승인 유효 ${src:0:12}"
+  for src in $srcs; do echo "출처 사람 답 ${src}"; done
+}
+
+# old_approval_verdict — the checks of the document-level `**구현 승인**` line.
+old_approval_verdict() {
+  local n line want now src
   n=$({ grep -E '^\*\*구현 승인\*\*:' "$SIDECAR" || true; } | grep -c . || true)
-  [ "$n" != 0 ] || { echo "승인 없음 — 구현 승인 줄 없음"; exit 1; }
-  [ "$n" = 1 ] || { echo "승인 무효 — 구현 승인 줄이 ${n}개다"; exit 1; }
+  [ "$n" = 1 ] || { echo "승인 무효 — 구현 승인 줄이 ${n}개다"; return 1; }
   line=$(grep -E '^\*\*구현 승인\*\*:' "$SIDECAR")
   printf '%s\n' "$line" | grep -qE '^\*\*구현 승인\*\*: [^[:space:]]+ — 입력 묶음 [0-9a-f]{64} — 금지 목록 [0-9a-f]{64} — 기계 검사 수용 (없음|[a-z0-9-]+(, [a-z0-9-]+)*)( — 사람 답 [A-Za-z0-9._#-]+\.md)?[[:space:]]*$' \
-    || { echo "승인 무효 — 구현 승인 줄의 형식이 틀렸다"; exit 1; }
+    || { echo "승인 무효 — 구현 승인 줄의 형식이 틀렸다"; return 1; }
   want=$(printf '%s\n' "$line" | sed -E 's/^.* — 입력 묶음 ([0-9a-f]{64}) — .*$/\1/')
   src=$(printf '%s\n' "$line" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
-  [ -n "$(screen_ids)" ] || { echo "승인 무효 — 사이드카에 화면이 없다"; exit 1; }
-  for id in $(screen_ids); do
-    [ -f "$BASE/docs/visual/${SLUG}.${id}.html" ] || { echo "승인 무효 — 화면 파일 없음 (${id})"; exit 1; }
-  done
+  approval_files_there || return 1
   now=$(bundle_text | sha256_stdin)
   if [ "$now" != "$want" ]; then
     # Only a document that does not call the runtime is measured again under
     # the older definition; a document that calls it is void once the runtime
     # changed.
     if doc_calls_runtime || ! legacy_bundle_matches "$want"; then
-      echo "승인 무효 — 입력 묶음이 달라졌다 (줄 ${want:0:12}, 지금 ${now:0:12})"; exit 1
+      echo "승인 무효 — 입력 묶음이 달라졌다 (줄 ${want:0:12}, 지금 ${now:0:12})"; return 1
     fi
   fi
-  reflection_verdict || exit 1
+  reflection_verdict || return 1
   echo "승인 유효 ${want:0:12}"
   [ -z "$src" ] || echo "출처 사람 답 ${src}"
 }
 
-# reflection_verdict — read the sidecar's `**문서 반영**` line once the six
-# approval checks have passed. No line, `불요` or `완료 — 문서 sha256 <hex>`
+# screen_approval_verdict <id> — the checks of one screen's `**화면 승인**` and
+# `**화면 반영**` lines. Passing prints nothing, returns 0 and sets SCREEN_WANT
+# (the line's screen input) and SCREEN_SRC (its tail's file name, or empty);
+# otherwise the verdict is printed and 1 returned. The older runtime definition
+# is never measured here: no screen line was written under it.
+screen_approval_verdict() {
+  local id=$1 lines n now
+  SCREEN_WANT=''; SCREEN_SRC=''
+  lines=$(screen_field_lines "$id" '화면 승인')
+  [ -n "$lines" ] || { echo "승인 없음 — 화면 ${id} 의 화면 승인 줄 없음"; return 1; }
+  n=$(printf '%s\n' "$lines" | grep -c .)
+  [ "$n" = 1 ] || { echo "승인 무효 — 화면 ${id} 의 화면 승인 줄이 ${n}개다"; return 1; }
+  printf '%s\n' "$lines" | grep -qE '^\*\*화면 승인\*\*: [^[:space:]]+ — 화면 입력 [0-9a-f]{64} — 금지 목록 [0-9a-f]{64} — 기계 검사 수용 (없음|[a-z0-9-]+(, [a-z0-9-]+)*)( — 사람 답 [A-Za-z0-9._#-]+\.md)?[[:space:]]*$' \
+    || { echo "승인 무효 — 화면 ${id} 의 화면 승인 줄의 형식이 틀렸다"; return 1; }
+  SCREEN_WANT=$(printf '%s\n' "$lines" | sed -E 's/^.* — 화면 입력 ([0-9a-f]{64}) — .*$/\1/')
+  SCREEN_SRC=$(printf '%s\n' "$lines" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
+  now=$(screen_input_text "$id" | sha256_stdin)
+  [ "$now" = "$SCREEN_WANT" ] \
+    || { echo "승인 무효 — 입력 묶음이 달라졌다 (화면 ${id}, 줄 ${SCREEN_WANT:0:12}, 지금 ${now:0:12})"; return 1; }
+  screen_reflection_verdict "$id"
+}
+
+# screen_reflection_verdict <id> — the screen's `**화면 반영**` line, read by the
+# value rules of `reflection_body_verdict`. No line passes; a second line, or
+# one that is not directly under the screen's `**화면 승인**` line, is malformed.
+screen_reflection_verdict() {
+  local id=$1 bad="승인 무효 — 화면 $1 의 화면 반영 줄 형식 오류" lines prev value
+  lines=$(screen_field_lines "$id" '화면 반영')
+  [ -n "$lines" ] || return 0
+  [ "$(printf '%s\n' "$lines" | grep -c .)" = 1 ] || { echo "$bad"; return 1; }
+  prev=$(SF_HEAD="### 화면 $id" LC_ALL=C awk '
+    /^### / { h = $0; sub(/[ \t\r]+$/, "", h); on = (h == ENVIRON["SF_HEAD"]); p = ""; next }
+    on && index($0, "**화면 반영**:") == 1 { print p; exit }
+    { p = $0 }
+  ' "$SIDECAR")
+  case "$prev" in '**화면 승인**:'*) ;; *) echo "$bad"; return 1 ;; esac
+  value=$(printf '%s\n' "$lines" | sed -e 's/^\*\*화면 반영\*\*: //' -e 's/[[:space:]]*$//')
+  reflection_body_verdict "$value" " (화면 ${id})" "$bad"
+}
+
+# reflection_verdict — read the sidecar's older document-level `**문서 반영**`
+# line once the checks of the `**구현 승인**` line have passed. No line, `불요` or
+# `완료 — 문서 sha256 <hex>`
 # returns 0 and prints nothing (the `완료` hash is not compared: a later
 # re-convergence may edit the document again, as the input bundle does not hold
 # the document either). `대기 — 어긋남 <n>건` prints
@@ -1291,34 +1528,129 @@ cmd_approval() {
 # the tail ` — 사람 답 <file name>`, read from the line's last ` — 사람 답 `; its
 # file name is checked for shape only, never against the approval line's tail.
 reflection_verdict() {
-  local n prev value body tail
+  local n prev value
   n=$({ grep -E '^\*\*문서 반영\*\*:' "$SIDECAR" || true; } | grep -c . || true)
   [ "$n" != 0 ] || return 0
   [ "$n" = 1 ] || { echo "승인 무효 — 문서 반영 줄 형식 오류"; return 1; }
   prev=$(LC_ALL=C awk 'index($0, "**문서 반영**:") == 1 { print p; exit } { p = $0 }' "$SIDECAR")
   case "$prev" in '**구현 승인**:'*) ;; *) echo "승인 무효 — 문서 반영 줄 형식 오류"; return 1 ;; esac
   value=$(grep -E '^\*\*문서 반영\*\*:' "$SIDECAR" | sed -e 's/^\*\*문서 반영\*\*: //' -e 's/[[:space:]]*$//')
-  body=$value
+  reflection_body_verdict "$value" '' "승인 무효 — 문서 반영 줄 형식 오류"
+}
+
+# reflection_body_verdict <value> <suffix> <malformed verdict> — the four values
+# and the tail of a reflection line, document-level and per-screen alike. The
+# suffix ends the held verdicts, so their beginnings stay what consumers match.
+reflection_body_verdict() {
+  local value=$1 suffix=$2 bad=$3 body=$1 tail
   case "$value" in
     *' — 사람 답 '*)
       body=${value%' — 사람 답 '*}
       tail=${value##*' — 사람 답 '}
       printf '%s\n' "$tail" | grep -qE '^[A-Za-z0-9._#-]+\.md$' \
-        || { echo "승인 무효 — 문서 반영 줄 형식 오류"; return 1; }
+        || { echo "$bad"; return 1; }
       ;;
   esac
-  case "$body" in *' — 사람 답 '*) echo "승인 무효 — 문서 반영 줄 형식 오류"; return 1 ;; esac
+  case "$body" in *' — 사람 답 '*) echo "$bad"; return 1 ;; esac
   if [ "$body" = 불요 ] || printf '%s\n' "$body" | grep -qE '^완료 — 문서 sha256 [0-9a-f]{64}$'; then
     return 0
   fi
   if printf '%s\n' "$body" | grep -qE '^대기 — 어긋남 [0-9]+건$'; then
-    echo "승인 보류 — 설계 문서 반영 대기"; return 1
+    echo "승인 보류 — 설계 문서 반영 대기${suffix}"; return 1
   fi
   case "$body" in
-    '실패 — '?*) echo "승인 보류 — 설계 문서 반영 실패 — ${body#'실패 — '}"; return 1 ;;
+    '실패 — '?*) echo "승인 보류 — 설계 문서 반영 실패 — ${body#'실패 — '}${suffix}"; return 1 ;;
   esac
-  echo "승인 무효 — 문서 반영 줄 형식 오류"
+  echo "$bad"
   return 1
+}
+
+# screens_or_exit <subcommand> <design doc> — locate the sidecar for a subcommand
+# that lists its screens: no sidecar, another document's, or none with a screen
+# gives the reason on stderr and exit 1.
+screens_or_exit() {
+  local why
+  if ! why=$(locate_sidecar "$2"); then
+    echo "visual-check.sh $1: ${why}" >&2; exit 1
+  fi
+  locate_sidecar "$2" >/dev/null
+  [ -f "$SIDECAR" ] || { echo "visual-check.sh $1: 사이드카 없음 (${SIDECAR})" >&2; exit 1; }
+  [ "$(sidecar_owner)" = "$DOC_KEY" ] \
+    || { echo "visual-check.sh $1: 사이드카의 owner-doc 이 이 문서가 아니다" >&2; exit 1; }
+  [ -n "$(screen_ids)" ] || { echo "visual-check.sh $1: 사이드카에 화면이 없다" >&2; exit 1; }
+}
+
+# screen_state <id> — the screen's approval verdict as one word group.
+screen_state() {
+  case "$(approval_verdict "$1" || true)" in
+    '승인 유효'*) echo '승인' ;;
+    '승인 없음'*) echo '승인 없음' ;;
+    '승인 보류 — 설계 문서 반영 대기'*) echo '반영 대기' ;;
+    '승인 보류 — 설계 문서 반영 실패'*) echo '반영 실패' ;;
+    *) echo '승인 무효' ;;
+  esac
+}
+
+# cmd_screen_states <design doc> — one line `<id> <state>` per screen, in
+# C-locale order.
+cmd_screen_states() {
+  [ $# -eq 1 ] || usage
+  local id
+  screens_or_exit screen-states "$1"
+  for id in $(screen_ids); do
+    printf '%s %s\n' "$id" "$(screen_state "$id")"
+  done
+}
+
+# slice_screen_order <doc> — the screen ids the `**화면**:` fields of the
+# `### 슬라이스` blocks of `## 구현 슬라이싱` name, each once in the order they
+# first appear. A field reading `없음` names none. An id the sidecar does not
+# hold is the reader's to drop.
+slice_screen_order() {
+  LC_ALL=C awk '
+    /^ *(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    /^## / { insl = ($0 ~ /^## 구현 슬라이싱[ \t]*$/); on = 0; next }
+    /^### / { on = (insl && index($0, "### 슬라이스 ") == 1); next }
+    on && index($0, "**화면**:") == 1 {
+      v = substr($0, length("**화면**:") + 1)
+      if (v ~ /^[ \t]*없음/) next
+      gsub(/[^a-z0-9-]+/, " ", v)
+      n = split(v, f, " ")
+      for (i = 1; i <= n; i++) if (!(f[i] in seen)) { seen[f[i]] = 1; print f[i] }
+    }
+  ' "$1"
+}
+
+# cmd_next_batch <design doc> [--exclude <id>,<id>…] — the screens to ask about
+# next: at most three whose state is `승인 없음` or `승인 무효` and that are not
+# excluded, in the slicing order, then the rest in C-locale order. An empty
+# --exclude excludes none, because the caller's list may be empty.
+cmd_next_batch() {
+  local doc='' excl='' known order id n=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --exclude)
+        [ $# -ge 2 ] || usage
+        excl=''
+        [ -z "$2" ] || excl=$(parse_screens "$2") || exit 2
+        shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] || usage
+  screens_or_exit next-batch "$doc"
+  known=$(screen_ids)
+  order=$( { slice_screen_order "$doc"; printf '%s\n' "$known"; } | awk '!seen[$0]++')
+  for id in $order; do
+    in_list "$id" "$known" || continue
+    ! in_list "$id" "$excl" || continue
+    case "$(screen_state "$id")" in '승인 없음'|'승인 무효') ;; *) continue ;; esac
+    printf '%s\n' "$id"
+    n=$((n + 1))
+    [ "$n" -lt 3 ] || break
+  done
 }
 
 # norm_lines — the line-end normalization the binding digest uses: CR and
@@ -1372,12 +1704,46 @@ doc_section() {
   ' "$1"
 }
 
-# cmd_drift <design doc> — the count and digest of the sidecar's
-# `### 설계 문서 어긋남` block, after checking that every line's document side
-# is really in the document.
+# drift_line_screen <line> — the screen id a `- <id> · …` block line starts with,
+# or nothing.
+drift_line_screen() {
+  case "$1" in '- '*' · '*) ;; *) return 0 ;; esac
+  local id=${1#- }
+  printf '%s\n' "${id%%' · '*}"
+}
+
+# drift_line_stands <doc> <line> — the line's section title is a heading of the
+# document exactly once and its document text, unless `(없음)`, is inside that
+# section verbatim.
+drift_line_stands() {
+  local doc=$1 rest after title t2 text
+  rest=${2#- }
+  case "$rest" in *' · '*) ;; *) return 1 ;; esac
+  after=${rest#*' · '}
+  case "$after" in *' · 「'*) ;; *) return 1 ;; esac
+  title=${after%%' · 「'*}
+  t2=${after#*' · 「'}
+  case "$t2" in *'」 → '*) ;; *) return 1 ;; esac
+  text=${t2%%'」 → '*}
+  [ -n "$title" ] && [ "$(DRIFT_TITLE=$title doc_heading_count "$doc")" = 1 ] || return 1
+  [ "$text" != '(없음)' ] || return 0
+  DRIFT_TITLE=$title doc_section "$doc" | LC_ALL=C grep -qF -e "$text"
+}
+
+# cmd_drift <design doc> [--screens <id>,<id>…] — the count and digest of the
+# sidecar's `### 설계 문서 어긋남` block, after checking that every line's
+# document side is really in the document. With --screens, those screens' lines
+# themselves, checked the same way, and no other line.
 cmd_drift() {
-  [ $# -eq 1 ] || usage
-  local doc=$1 why body n=0 bad='' l rest after title t2 text sha
+  local doc='' screens='' why body n=0 bad='' l id sha out=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --screens) [ $# -ge 2 ] || usage; screens=$(parse_screens "$2") || exit 2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] || usage
   [ -f "$doc" ] || { echo "visual-check.sh drift: 설계 문서가 없다: $doc" >&2; exit 2; }
   if ! why=$(locate_sidecar "$doc"); then
     echo "어긋남 블록 없음 — ${why}"; exit 1
@@ -1385,26 +1751,20 @@ cmd_drift() {
   locate_sidecar "$doc" >/dev/null
   [ -f "$SIDECAR" ] || { echo "어긋남 블록 없음 — 사이드카 없음 (${SIDECAR})"; exit 1; }
   body=$(drift_block) || { echo "어긋남 블록 없음 — 사이드카에 ### 설계 문서 어긋남 이 없다"; exit 1; }
+  id=$(unknown_screen "$screens")
+  [ -z "$id" ] || { echo "어긋남 줄 없음 — 사이드카에 없는 화면 (${id})"; exit 1; }
   body=$(printf '%s\n' "$body" | norm_lines)
   if [ -n "$body" ]; then sha=$(printf '%s\n' "$body" | sha256_stdin); else sha=$(printf '' | sha256_stdin); fi
   if [ "$body" != 없음 ]; then
     while IFS= read -r l; do
       case "$l" in '- '*) ;; *) continue ;; esac
-      n=$((n + 1))
-      rest=${l#- }
-      case "$rest" in *' · '*) ;; *) bad="${bad}${l}"$'\n'; continue ;; esac
-      after=${rest#*' · '}
-      case "$after" in *' · 「'*) ;; *) bad="${bad}${l}"$'\n'; continue ;; esac
-      title=${after%%' · 「'*}
-      t2=${after#*' · 「'}
-      case "$t2" in *'」 → '*) ;; *) bad="${bad}${l}"$'\n'; continue ;; esac
-      text=${t2%%'」 → '*}
-      if [ -z "$title" ] || [ "$(DRIFT_TITLE=$title doc_heading_count "$doc")" != 1 ]; then
-        bad="${bad}${l}"$'\n'; continue
+      if [ -n "$screens" ]; then
+        id=$(drift_line_screen "$l")
+        [ -n "$id" ] && in_list "$id" "$screens" || continue
+        out="${out}${l}"$'\n'
       fi
-      [ "$text" = '(없음)' ] && continue
-      DRIFT_TITLE=$title doc_section "$doc" | LC_ALL=C grep -qF -e "$text" \
-        || bad="${bad}${l}"$'\n'
+      n=$((n + 1))
+      drift_line_stands "$doc" "$l" || bad="${bad}${l}"$'\n'
     done <<EOF
 $body
 EOF
@@ -1413,7 +1773,162 @@ EOF
     printf '%s' "$bad"
     exit 2
   fi
+  if [ -n "$screens" ]; then
+    printf '%s' "$out"
+    return 0
+  fi
   echo "어긋남 ${n}건 · sha256 ${sha}"
+}
+
+# cmd_approval_migrate <design doc> — turn the older document-level approval
+# into the per-screen lines, in one write. The older lines are the
+# `**구현 승인**`, `**문서 반영**` and `**어긋남 예외**` lines above the first
+# `### ` heading; an `**어긋남 예외**` line inside a screen block is the
+# per-screen one and stays. A valid approval, or one that only waits for its
+# reflection, is carried to every screen block, under the block's last field
+# line: the same time, ban list, accepted rules and tail with the screen input
+# measured now, a waiting reflection with that screen's own drift line count,
+# and the block-wide exception numbers as numbers within the screen. Any other
+# older approval holds nothing to carry, so its lines are only deleted.
+cmd_approval_migrate() {
+  [ $# -eq 1 ] || usage
+  local doc=$1 why me='visual-check.sh approval-migrate' verdict line head rest refl='' rbody='' rtail=''
+  local exc='' hasexc=0 wait=-1 body l id k n sum=0 nums lines_total=0 screens count=0 msg mode
+  [ -f "$doc" ] || { echo "$me: 설계 문서가 없다: $doc" >&2; exit 2; }
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "$me: ${why}" >&2; exit 2
+  fi
+  locate_sidecar "$doc" >/dev/null
+  [ -f "$SIDECAR" ] || { echo "$me: 사이드카 없음 (${SIDECAR})" >&2; exit 2; }
+  [ "$(sidecar_owner)" = "$DOC_KEY" ] \
+    || { echo "$me: 사이드카의 owner-doc 이 이 문서가 아니다" >&2; exit 2; }
+  line=$(doc_level_lines '구현 승인')
+  [ -n "$line" ] || { echo '옮길 것 없음'; return 0; }
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+  MIGRATE_TMP=''
+  trap 'rm -rf "$WORK"; [ -z "$MIGRATE_TMP" ] || rm -f "$MIGRATE_TMP"' EXIT
+  : > "$WORK/insert"
+  verdict=$(approval_verdict '' || true)
+  case "$verdict" in
+    '승인 유효'*|'승인 보류'*) mode=옮김 ;;
+    *) mode=지움; msg='지움 — 무효한 옛 승인' ;;
+  esac
+  if [ "$mode" = 옮김 ]; then
+    screens=$(screen_ids)
+    line=$(printf '%s\n' "$line" | sed 's/[[:space:]]*$//')
+    head=${line%%' — 입력 묶음 '*}
+    head=${head#'**구현 승인**: '}
+    rest=${line#*' — 입력 묶음 '}
+    rest=${rest#*' — '}
+    refl=$(doc_level_lines '문서 반영' | sed -e 's/^\*\*문서 반영\*\*: //' -e 's/[[:space:]]*$//')
+    rbody=$refl
+    case "$refl" in *' — 사람 답 '*) rbody=${refl%' — 사람 답 '*}; rtail=" — 사람 답 ${refl##*' — 사람 답 '}" ;; esac
+    case "$rbody" in '대기 — 어긋남 '*) wait=${rbody#'대기 — 어긋남 '}; wait=$((10#${wait%건})) ;; esac
+    exc=$(doc_level_lines '어긋남 예외')
+    if [ -n "$exc" ]; then
+      hasexc=1
+      printf '%s\n' "$exc" | sed 's/[[:space:]]*$//' > "$WORK/exc"
+      if [ "$(grep -c . "$WORK/exc")" != 1 ] \
+        || ! grep -qE '^\*\*어긋남 예외\*\*: (없음|줄 [1-9][0-9]*(, 줄 [1-9][0-9]*)*)$' "$WORK/exc"; then
+        echo "$me: 어긋남 예외 줄의 형식이 틀렸다" >&2; exit 2
+      fi
+      exc=$(grep -oE '[0-9]+' "$WORK/exc" || true)
+    fi
+    # The block's lines as `<block number> <number within the screen> <id>`.
+    body=$(drift_block || true)
+    body=$(printf '%s\n' "$body" | norm_lines)
+    while IFS= read -r l; do
+      case "$l" in '- '*) ;; *) continue ;; esac
+      lines_total=$((lines_total + 1))
+      id=$(drift_line_screen "$l")
+      if [ -n "$id" ] && in_list "$id" "$screens"; then printf '%s\n' "$id"; else printf -- '-\n'; fi
+    done > "$WORK/owners" <<EOF
+$body
+EOF
+    awk '{ print NR, ++c[$0], $0 }' "$WORK/owners" > "$WORK/numbers"
+    for k in $exc; do
+      if ! awk -v k="$k" '$1 == k && $3 != "-" { f = 1 } END { exit !f }' "$WORK/numbers"; then
+        echo "$me: 어긋남 예외의 줄 ${k} 이 어긋남 블록에 없다" >&2; exit 2
+      fi
+    done
+    for id in $screens; do
+      count=$((count + 1))
+      n=$(awk -v id="$id" '$3 == id { n++ } END { print n + 0 }' "$WORK/numbers")
+      sum=$((sum + n))
+      {
+        printf '%s\t**화면 승인**: %s — 화면 입력 %s — %s\n' "$id" "$head" "$(screen_input_text "$id" | sha256_stdin)" "$rest"
+        if [ "$wait" -ge 0 ]; then
+          if [ "$n" -gt 0 ]; then
+            printf '%s\t**화면 반영**: 대기 — 어긋남 %s건%s\n' "$id" "$n" "$rtail"
+          else
+            printf '%s\t**화면 반영**: 불요%s\n' "$id" "$rtail"
+          fi
+        elif [ -n "$refl" ]; then
+          printf '%s\t**화면 반영**: %s\n' "$id" "$refl"
+        fi
+        if [ "$hasexc" = 1 ] && [ "$n" -gt 0 ]; then
+          nums=$(while read -r k l rest_id; do
+            [ "$rest_id" = "$id" ] && in_list "$k" "$exc" && printf '줄 %s\n' "$l" || true
+          done < "$WORK/numbers")
+          nums=$(printf '%s\n' "$nums" | paste -sd ',' - | sed 's/,/, /g')
+          printf '%s\t**어긋남 예외**: %s\n' "$id" "${nums:-없음}"
+        fi
+      } >> "$WORK/insert"
+    done
+    if [ "$wait" -ge 0 ] && [ "$wait" != "$sum" ]; then
+      echo "$me: 문서 반영의 어긋남 건수가 화면별 줄 수의 합과 다르다 (줄 ${wait}, 합 ${sum})" >&2; exit 2
+    fi
+    msg="옮김 ${count}화면"
+  fi
+  # The copy keeps the sidecar's mode; its content is then written whole.
+  MIGRATE_TMP=$(mktemp "$(dirname "$SIDECAR")/.${SLUG}.XXXXXX" 2>/dev/null) \
+    || { echo "$me: 임시 파일을 만들 수 없다: $(dirname "$SIDECAR")" >&2; exit 2; }
+  if ! cp -p "$SIDECAR" "$MIGRATE_TMP" 2>/dev/null \
+    || ! migrated_sidecar "$WORK/insert" > "$MIGRATE_TMP" 2>/dev/null; then
+    echo "$me: 사이드카를 쓸 수 없다: $MIGRATE_TMP" >&2; exit 2
+  fi
+  mv -f "$MIGRATE_TMP" "$SIDECAR" 2>/dev/null \
+    || { echo "$me: 사이드카를 바꿀 수 없다: $SIDECAR" >&2; exit 2; }
+  MIGRATE_TMP=''
+  echo "$msg"
+}
+
+# doc_level_lines <name> — the `**<name>**:` lines above the first `### ` heading.
+doc_level_lines() {
+  SF_KEY="**$1**:" LC_ALL=C awk '
+    /^### / { exit }
+    index($0, ENVIRON["SF_KEY"]) == 1 { print }
+  ' "$SIDECAR"
+}
+
+# migrated_sidecar <insert file> — the sidecar without the three older lines
+# above its first `### ` heading, and with the insert file's `<id><TAB><line>`
+# lines under the last `**…**:` field line of that screen's first block (under
+# the heading when the block has no field line).
+migrated_sidecar() {
+  INSERT=$1 LC_ALL=C awk '
+    BEGIN {
+      while ((getline l < ENVIRON["INSERT"]) > 0) {
+        p = index(l, "\t"); id = substr(l, 1, p - 1)
+        ins[id] = ins[id] substr(l, p + 1) "\n"
+      }
+    }
+    NR == FNR {
+      if ($0 ~ /^### /) {
+        cur = ""
+        if ($0 ~ /^### 화면 /) {
+          cur = $0; sub(/^### 화면 /, "", cur); sub(/[ \t\r]+$/, "", cur)
+          if (cur in last) cur = ""; else last[cur] = FNR
+        }
+      } else if (cur != "" && $0 ~ /^\*\*[^*]+\*\*:/) last[cur] = FNR
+      next
+    }
+    FNR == 1 { for (id in last) at[last[id]] = id }
+    /^### / { below = 1 }
+    !below && (index($0, "**구현 승인**:") == 1 || index($0, "**문서 반영**:") == 1 || index($0, "**어긋남 예외**:") == 1) { next }
+    { print }
+    (FNR in at) { printf "%s", ins[at[FNR]] }
+  ' "$SIDECAR" "$SIDECAR"
 }
 
 # binding_text <design doc> — the document the binding digest hashes: the
@@ -1572,7 +2087,7 @@ cmd_since_approval() {
   fi
   locate_sidecar "$doc" >/dev/null
   [ -f "$SIDECAR" ] || { echo "해당 없음 — 사이드카 없음 (${SIDECAR})"; exit 0; }
-  grep -qE '^\*\*구현 승인\*\*:' "$SIDECAR" || { echo "해당 없음 — 구현 승인 줄 없음"; exit 0; }
+  has_approval_line || { echo "해당 없음 — 구현 승인 줄 없음"; exit 0; }
   want=$(sidecar_field '설계 문서 구속 다이제스트')
   now=$(binding_text "$doc" | sha256_stdin)
   if [ "$want" = "$now" ]; then
@@ -1826,7 +2341,7 @@ cmd_system_users() {
     { [ -n "$norm" ] && { [ "$want" = "$norm" ] || [ "$want" = "$full" ]; }; } \
       || { [ -n "$also" ] && [ "$want" = "$also" ]; } || continue
     state=$(sed -nE 's/^\*\*상태\*\*:[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' "$f" | head -n 1)
-    if grep -qE '^\*\*구현 승인\*\*:' "$f"; then appr='구현 승인 있음'; else appr='구현 승인 없음'; fi
+    if has_approval_line "$f"; then appr='구현 승인 있음'; else appr='구현 승인 없음'; fi
     printf '%s — 상태 %s — %s\n' "$owner" "${state:-없음}" "$appr"
     any=1
   done
@@ -1864,14 +2379,18 @@ grant_runs_waiting() {
 # `<document key> — <first line of its approval verdict> — 기대는 런 <runs>`
 # under the head line `런타임 사용 문서 <n>`. The verdict is taken from a
 # separate `approval` process on `<base>/<document key>`, whatever its exit
-# code, because `cmd_approval` exits and reads the located globals. A reader
+# code, because `cmd_approval` exits and reads the located globals. A document
+# approved screen by screen is asked only about its screens that call the
+# runtime and stand approved or held: asked whole, one unapproved screen would
+# hide the approvals the replacement voids. Without such a screen the whole
+# document is asked. A reader
 # splits a line at its first ` — ` (the key) and its last ` — 기대는 런 ` (the
 # verdict), so a selected key holding ` — ` or `,` makes the list unknown:
 # exit 1. No sidecar for this document prints `런타임 사용 문서 없음 — <사유>`
 # and exits 1.
 cmd_runtime_users() {
   [ $# -eq 1 ] || usage
-  local doc=$1 why f owner keys='' key slug verdict n=0 body=''
+  local doc=$1 why f owner keys='' key slug verdict n=0 body='' asked
   if ! why=$(locate_sidecar "$doc"); then
     echo "런타임 사용 문서 없음 — ${why}"; exit 1
   fi
@@ -1891,7 +2410,21 @@ cmd_runtime_users() {
     case "$key" in
       *' — '*|*,*) echo "런타임 사용 문서 판독 불가 — 문서 키가 구분자를 담는다 (${key})"; exit 1 ;;
     esac
-    verdict=$(bash "${BASH_SOURCE[0]}" approval "$BASE/$key" 2>/dev/null | sed -n '1p' || true)
+    slug=$(printf '%s' "${key%.md}" | tr '/' '-')
+    f="$BASE/docs/visual/${slug}.md"
+    asked=''
+    if [ -f "$f" ] && has_screen_approval "$f" && ! grep -qE '^\*\*구현 승인\*\*:' "$f"; then
+      asked=$(bash "${BASH_SOURCE[0]}" screen-states "$BASE/$key" 2>/dev/null \
+        | while read -r id state; do
+            case "$state" in (승인|'반영 대기'|'반영 실패') ;; (*) continue ;; esac
+            if screen_calls_runtime "$id" "$slug"; then printf '%s\n' "$id"; fi
+          done | paste -sd ',' - || true)
+    fi
+    if [ -n "$asked" ]; then
+      verdict=$(bash "${BASH_SOURCE[0]}" approval "$BASE/$key" --screens "$asked" 2>/dev/null | sed -n '1p' || true)
+    else
+      verdict=$(bash "${BASH_SOURCE[0]}" approval "$BASE/$key" 2>/dev/null | sed -n '1p' || true)
+    fi
     body="${body}${key} — ${verdict} — 기대는 런 $(grant_runs_waiting "$key")
 "
     n=$((n + 1))
@@ -2385,7 +2918,7 @@ cmd_reuse() {
   if [ "$want" != "$bnow" ]; then
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
     trap 'rm -rf "$WORK"' EXIT
-    if grep -qE '^\*\*구현 승인\*\*:' "$SIDECAR"; then
+    if has_approval_line; then
       verdict=$(transcript_verdict "$doc")
     else
       verdict='비교 기준 없음 — 구현 승인 줄 없음'
@@ -2498,6 +3031,9 @@ case "$sub" in
   scan) cmd_scan "$@" ;;
   size) cmd_size "$@" ;;
   approval) cmd_approval "$@" ;;
+  screen-states) cmd_screen_states "$@" ;;
+  next-batch) cmd_next_batch "$@" ;;
+  approval-migrate) cmd_approval_migrate "$@" ;;
   drift) cmd_drift "$@" ;;
   bundle) cmd_bundle "$@" ;;
   binding) cmd_binding "$@" ;;

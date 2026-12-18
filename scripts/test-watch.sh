@@ -690,9 +690,11 @@ case "$out" in
 esac
 
 # The run directory going away is the other end. A watcher for a run whose
-# directory was removed has nothing left to read.
+# directory was removed has nothing left to read. `STARTUP_MAX=1` caps the
+# startup grace for a directory the watcher never saw at one cycle; the exit
+# path is the same one the default cap of 60 reaches.
 WD2="$WORK/gonedir"; mkdir -p "$WD2"; rmdir "$WD2"
-out=$(bash "$WATCH" --run-dir "$WD2" --ledger "$LG2" --interval 1 2>&1); rc=$?
+out=$(STARTUP_MAX=1 bash "$WATCH" --run-dir "$WD2" --ledger "$LG2" --interval 1 2>&1); rc=$?
 check "런 디렉터리가 사라져도 끝난다" "$rc" "0"
 
 # The idle state is keyed by the LEDGER as well as the run directory. Its file
@@ -3573,6 +3575,29 @@ qp_seq() {  # 끝난 주기마다 F(전체 패스)·P(탐침 주기)
 qp_first_full_from() {  # qp_first_full_from <주기 번호> — 그 번호 이후 첫 전체 패스까지 센 주기 수
   qp_seq | "$qp_awk" -v c="$1" '{ for (i = c + 1; i <= length($0); i++) if (substr($0, i, 1) == "F") { print i - c; exit } print "없음" }'
 }
+qp_found_or_reached() {  # qp_found_or_reached — QP_C0 이후 첫 전체 패스가 나왔거나 QP_WANT 주기가 끝났다
+  [ "$(qp_int "$(qp_first_full_from "$QP_C0")")" = 수 ] && return 0
+  qp_reached
+}
+qp_wait_found() {  # qp_wait_found <주기 번호> — 그 번호 이후 첫 전체 패스가 나오거나 6주기가 끝날 때까지, 공용 기다림 상한 안에서
+  QP_C0="$1"; QP_WANT=$(( $1 + 6 ))
+  wait_until qp_found_or_reached || true
+  return 0
+}
+qp_as_lag() {  # qp_as_lag <문턱 초> — 문턱 뒤 첫 주기(j)와 배너가 난 첫 주기(k)의 차, 하나라도 없으면 없음
+  "$qp_awk" -v t="$(( ${qp_grew:-0} + $1 ))" '
+    $1 == "S" && $4 == "1" {
+      if (j == "" && n >= 1 && prev + 1 >= t) j = n
+      if (k == "" && $3 == 1) k = n
+      prev = $2; n++
+    }
+    END { if (j == "" || k == "") print "없음"; else print k - j }' "$QP_LOG"
+}
+qp_as_found_or_reached() {  # qp_as_found_or_reached — 감시자가 원장을 본 시각이 적혔고 지연이 정해졌거나 QP_WANT 주기가 끝났다
+  qp_grew=$(sed -n '2p' "$RD/watch.state" 2>/dev/null)
+  [ -n "$qp_grew" ] && [ "$(qp_as_lag "$QP_AS")" != 없음 ] && return 0
+  qp_reached
+}
 
 # 자기 쓰기만 있는 조용한 런 — 다른 두 상주 스크립트의 쓰기를 흉내 내며 9주기를 센다.
 qp_quiet
@@ -3638,7 +3663,7 @@ for qp_when in 같은초 다음초; do
     [ "$qp_when" = 다음초 ] && sleep 1.2
     qp_c0=$(qp_done)
     qp_change "$qp_k"
-    qp_wait $((qp_c0 + 6))
+    qp_wait_found "$qp_c0"
     qp_res="$qp_res $qp_k=$(qp_first_full_from "$qp_c0")"
   done
   qp_stop
@@ -3668,22 +3693,19 @@ for qp_as in 6 4; do
   qp_quiet
   printf -- '- `stage-result` | 세그먼트=S1 | 스테이지=S1#1 | 종류=implement | 종료 코드=0 | 종단 부류=정상 | prev=0\n' >> "$LG"
   qp_loop --after-stage "$qp_as"
-  qp_wait 11
+  # 지연이 정해지거나 11주기가 끝날 때까지 기다린다. j 와 k 는 모두 첫 주기라 한 번 정해지면 바뀌지 않는다.
+  QP_AS="$qp_as"; QP_WANT=11
+  wait_until qp_as_found_or_reached || true
   qp_stop
   qp_grew=$(sed -n '2p' "$RD/watch.state" 2>/dev/null)
-  qp_lag=$("$qp_awk" -v t="$(( ${qp_grew:-0} + qp_as ))" '
-    $1 == "S" && $4 == "1" {
-      if (j == "" && n >= 1 && prev + 1 >= t) j = n
-      if (k == "" && $3 == 1) k = n
-      prev = $2; n++
-    }
-    END { if (j == "" || k == "") print "없음"; else print k - j }' "$QP_LOG")
+  qp_lag=$(qp_as_lag "$qp_as")
   case "$qp_lag" in
     -*|0|1) ok "조용한 런: after-stage 문턱 ${qp_as}초 — 문턱 뒤 한 주기 안에 배너가 난다 (지연 $qp_lag 주기, $(qp_seq))" ;;
     *) bad "조용한 런의 after-stage 만기" "문턱 ${qp_as}초에서 지연 $qp_lag 주기 ($(qp_seq))" ;;
   esac
 done
-unset -f qp_quiet qp_loop qp_stop qp_done qp_reached qp_wait qp_last_full qp_seq qp_first_full_from qp_change
+unset -f qp_quiet qp_loop qp_stop qp_done qp_reached qp_wait qp_last_full qp_seq qp_first_full_from qp_change \
+  qp_found_or_reached qp_wait_found qp_as_lag qp_as_found_or_reached
 
 # 일하는 런의 `watch.mode` — 원장이 방금 자랐고 아무도 기다리지 않으면 work 다.
 fresh

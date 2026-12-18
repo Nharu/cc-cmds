@@ -416,7 +416,7 @@ h3.sub-h { margin: var(--space-0) var(--space-0) var(--space-4); font-size: var(
 .tlink { display: inline; color: var(--color-brand-strong); text-decoration: underline; text-underline-offset: var(--space-1); overflow-wrap: anywhere; border-radius: var(--radius-1); }
 .scr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0) var(--space-6); }
 .kv .scr .lnk { display: inline; min-height: auto; }
-.copy { user-select: all; background: var(--color-surface-sunken); color: var(--color-text); padding: var(--space-1) var(--space-3); border-radius: var(--radius-1); word-break: break-all; }
+.copy { -webkit-user-select: all; user-select: all; background: var(--color-surface-sunken); color: var(--color-text); padding: var(--space-1) var(--space-3); border-radius: var(--radius-1); word-break: break-all; }
 
 /* 상세 1 머리 */
 .head-top { padding: var(--space-8) var(--space-9) var(--space-7); display: flex; flex-direction: column; gap: var(--space-5); }
