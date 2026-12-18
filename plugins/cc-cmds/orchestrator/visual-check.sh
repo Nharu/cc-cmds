@@ -3,7 +3,7 @@
 # visual design skills.
 #
 # Subcommands:
-#   scan <screen file>... [--bans <file>] [--lifts <system.md>] [--tokens <tokens.css>]
+#   scan <screen file>... [--bans <file>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반]
 #       Print one finding per (rule, line) as `<rule id> <file>:<line> <text>`.
 #       Comments (`<!-- -->`, `/* */`, a script's `//` line-end comment) are
 #       stripped first — a `/*` or `//` inside a quoted string is not one,
@@ -69,6 +69,31 @@
 #                      `<!-- cc-asset:<id> -->` left in the screen, and any
 #                      other line whose trimmed text starts with
 #                      `<!-- cc-asset:` are findings on their own lines.
+#         dc-skeleton  (only with `--form DC`) the Design Component skeleton,
+#                      read from the markup and script streams with tag and
+#                      attribute names in the skeleton's lower-case spelling:
+#                      (1) exactly one `<script>` whose src is `./support.js`,
+#                      before `</head>`; (2) exactly one `<x-dc>` opening tag
+#                      and one `</x-dc>` closing tag, the opening one first;
+#                      (3) exactly one `<script>` carrying both
+#                      `type="text/x-dc"` and `data-dc-script`, after
+#                      `</x-dc>`, whose content holds `extends DCLogic`;
+#                      (4) inside `<x-dc>`…`</x-dc>`, no `{{` in either
+#                      stream, no tag with an attribute named exactly
+#                      `sc-for`, `sc-if` or `data-props`, and no tag named
+#                      `x-import` (a class name, selector or other attribute
+#                      name that only contains those letters, such as
+#                      `desc-form` or `data-props-count`, is no finding).
+#                      A tag sits on the line holding its name, and
+#                      two marks on one line are ordered by byte position. A
+#                      missing mark (a missing `</head>` included) or missing
+#                      content is a finding on line 1, a second one is a
+#                      finding on its own line, and marks out of order are a
+#                      finding on the line of the mark that should come later.
+#                      Where the skeleton sits (right after the token block,
+#                      inside `<body>`) is not checked. `--form` defaults to
+#                      `일반`, which runs no skeleton rule; any other value is
+#                      a usage error (exit 2).
 #       Each `마크업` ban item runs on the markup stream and each `스크립트`
 #       item on the script stream, under its own id. A `**금지 해제**: <id> —`
 #       line of --lifts skips that id. The three header lines, prefixed `# `,
@@ -178,8 +203,21 @@
 #       Print the design document's binding digest the sidecar's
 #       `**설계 문서 구속 다이제스트**` carries: the driver's `binding_digest`
 #       filter (run.sh) with the `## 시각 정합 기준` section dropped besides.
-#   system <design doc> [--owner]
-#       Without --owner, print the normalized digest of the repository's
+#   system <design doc> [--owner | --form]
+#       With --form, print the document's screen form, the only reader of the
+#       sidecar's `**화면 형식**` field: `DC` when exactly one line above the
+#       first `### ` block starts with the bytes `**화면 형식**:` and its value,
+#       with surrounding whitespace removed, is exactly `DC`, and `일반`
+#       otherwise (no such line, two or more, another value; an indented or
+#       quoted line is not counted), exit 0. The sidecar's header and
+#       `owner-doc` are not read. No sidecar prints `사이드카 없음` and exits 1.
+#       When the field reads `일반` but a screen file the sidecar names holds an
+#       `x-dc` opening tag in its comment-stripped markup stream (any case, the
+#       name ending at `>`, whitespace, `/` or the line end), print
+#       `형식 어긋남 <that screen file>` and exit 1; a screen file that does not
+#       exist is left out. A consumer tells the two exit-1 lines apart by the
+#       line, not the code. --form with --owner is a usage error (exit 2).
+#       Without --owner or --form, print the normalized digest of the repository's
 #       `system.md` — the sha256 of the file with every line that starts with
 #       `**아티팩트**: ` replaced by `**아티팩트**: (미발행)`, every line that
 #       starts with `**확인**: ` or `**계정 캔버스**: ` removed, and every
@@ -261,10 +299,11 @@
 #       value after its key, not by a separator. Writes nothing.
 #   approval-rescan <screen>... --bans <file> --record <halt record>
 #                   [--lifts <system.md>] [--tokens <tokens.css>]
+#                   [--form DC|일반]
 #       Decide whether an approval answer still stands when the ban list may
 #       have changed since the answered record. Copy the --bans file once into
 #       a temporary directory, run `scan` on the screens with that copy and the
-#       given --lifts/--tokens, and print the verdict line, then
+#       given --lifts/--tokens/--form, and print the verdict line, then
 #       `금지 목록 sha256=<hex>` (the copy), `기계 검사 sha256=<hex>` (the scan
 #       output bytes, measured by the rule `runtime-repin` uses, so a stage's
 #       copy of them that differs only in its trailing newlines gives the same
@@ -272,7 +311,7 @@
 #       that holds: `다시 묻기 — 기록에 기계 검사 조각 없음` (the record's
 #       `**관측 상세**` has no `기계 검사 sha256=` piece),
 #       `다시 묻기 — 승인이 받지 않는 발견 <rule id>, …` (an `external-ref`,
-#       `token-block` or `token-undefined` finding),
+#       `token-block`, `token-undefined` or `dc-skeleton` finding),
 #       `다시 묻기 — 기계 검사 결과가 다르다` (the scan output's sha256 is not
 #       the piece), else `승인 가능 — 기계 검사 결과가 기록과 같다`. Exit 0
 #       approvable, 1 ask again. Writes nothing outside its temporary
@@ -366,20 +405,22 @@
 #
 # Exit codes:
 #   0 — scan: no finding; approval: valid; reuse: reusable; system --owner:
-#       this document's; other subcommands: success
+#       this document's; system --form: `DC` or `일반`; other subcommands:
+#       success
 #   1 — scan: at least one finding; approval: none, void or held; drift: no
 #       block, or a screen the sidecar does not hold; bundle: no sidecar or no
 #       such screen; screen-states, next-batch: no sidecar with a screen of this
 #       document; runtime-users: the list is unknown;
 #       runtime-repin --record: ask again; approval-rescan: ask again;
-#       reuse: not reusable; system --owner: not this document's; stopped:
+#       reuse: not reusable; system --owner: not this document's; system
+#       --form: `사이드카 없음` or `형식 어긋남 <screen file>`; stopped:
 #       the block cannot be read
 #   2 — usage error, an unreadable file, a malformed ban list or pattern, a
 #       --tokens file that is missing or contains `</style` (any case), a
 #       screen that ends inside a comment, a tag, a template string or an
 #       unclosed <style>/<script>, or whose CSS or script block comment is
 #       still open at its </style>/</script> or closing attribute quote
-#       (scan and size); drift: a block line whose document side was not
+#       (scan, size and system --form); drift: a block line whose document side was not
 #       found; pin: the copy could not be written; approval-migrate: nothing
 #       was written; runtime-repin: a missing
 #       document, --scan file or record, or a sidecar that cannot be located;
@@ -395,7 +436,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | approval-rescan <화면>... --bans <파일> --record <기록> [--lifts <system.md>] [--tokens <tokens.css>] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | approval-rescan <화면>... --bans <파일> --record <기록> [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -811,14 +852,130 @@ load_bans() {
   done < "$1"
 }
 
+# dc_skeleton <stream dir> — print a `dc-skeleton\t<line>` finding for each
+# way the file departs from the Design Component skeleton (see the header).
+dc_skeleton() {
+  LC_ALL=C awk '
+    function before(l1, p1, l2, p2) { return l1 < l2 || (l1 == l2 && p1 < p2) }
+    function hit(ln) { print "dc-skeleton\t" ln }
+    FILENAME == ARGV[1] { mk[FNR] = $0; nm = FNR; next }
+    { js[FNR] = $0 }
+    END {
+      nt = 0; intag = 0
+      for (ln = 1; ln <= nm; ln++) {
+        s = mk[ln]; n = length(s); i = 1
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (intag) {
+            if (q != "") { if (c == q) q = ""; at[nt] = at[nt] c; i++; continue }
+            if (c == ">") { intag = 0; i++; continue }
+            if (naming) {
+              if (c ~ /[[:space:]]/ || c == "/") naming = 0
+              else { tn[nt] = tn[nt] tolower(c); i++; continue }
+            }
+            # an[] keeps the attribute names alone, space-separated: a quoted
+            # or unquoted value adds nothing, and `=` or `/` ends a name.
+            if ((c == "\"" || c == "\047") && aeq) { q = c; aeq = 0; at[nt] = at[nt] c; an[nt] = an[nt] " "; i++; continue }
+            if (c ~ /[[:space:]]/) { av = 0; an[nt] = an[nt] " " }
+            else if (!av && aeq) av = 1
+            else if (!av) an[nt] = an[nt] ((c == "=" || c == "/") ? " " : c)
+            if (c == "=" && !av) aeq = 1
+            else if (c !~ /[[:space:]]/) aeq = 0
+            at[nt] = at[nt] c; i++; continue
+          }
+          nx = substr(s, i + 1, 1)
+          if (c == "<" && (nx ~ /[A-Za-z]/ || nx == "/")) {
+            nt++; tl[nt] = ln; tp[nt] = i; tn[nt] = ""; at[nt] = ""; an[nt] = ""
+            intag = 1; naming = 1; aeq = 0; av = 0; q = ""
+            if (nx == "/") { tc[nt] = 1; i += 2 } else { tc[nt] = 0; i++ }
+            continue
+          }
+          i++
+        }
+        # A line end inside a tag is whitespace: it ends the tag name.
+        if (intag) { naming = 0; av = 0; at[nt] = at[nt] " "; an[nt] = an[nt] " " }
+      }
+
+      ns = 0; nb = 0; no = 0; nc = 0; h1 = 0
+      for (k = 1; k <= nt; k++) {
+        if (!tc[k] && tn[k] == "script") {
+          a = " " at[k] " "
+          if (a ~ /[[:space:]]src[[:space:]]*=[[:space:]]*("\.\/support\.js"|\047\.\/support\.js\047|\.\/support\.js[[:space:]\/])/) {
+            ns++; if (ns == 1) s1 = k; else if (ns == 2) s2 = k
+          }
+          if (a ~ /[[:space:]]type[[:space:]]*=[[:space:]]*("text\/x-dc"|\047text\/x-dc\047)/ && a ~ /[[:space:]]data-dc-script([[:space:]]|=|\/)/) {
+            nb++; if (nb == 1) b1 = k; else if (nb == 2) b2 = k
+          }
+        }
+        if (tc[k] && tn[k] == "head" && !h1) h1 = k
+        if (!tc[k] && tn[k] == "x-dc") { no++; if (no == 1) o1 = k; else if (no == 2) o2 = k }
+        if (tc[k] && tn[k] == "x-dc") { nc++; if (nc == 1) c1 = k; else if (nc == 2) c2 = k }
+      }
+
+      if (ns == 0) hit(1)
+      else if (ns >= 2) hit(tl[s2])
+      else if (!h1) hit(1)
+      else if (!before(tl[s1], tp[s1], tl[h1], tp[h1])) hit(tl[h1])
+
+      if (no == 0 || nc == 0) hit(1)
+      if (no >= 2) hit(tl[o2])
+      if (nc >= 2) hit(tl[c2])
+      if (no == 1 && nc == 1 && !before(tl[o1], tp[o1], tl[c1], tp[c1])) hit(tl[c1])
+
+      if (nb == 0) hit(1)
+      else if (nb >= 2) hit(tl[b2])
+      else {
+        if (nc == 1 && !before(tl[c1], tp[c1], tl[b1], tp[b1])) hit(tl[b1])
+        e = 0
+        for (k = b1 + 1; k <= nt; k++) if (tc[k] && tn[k] == "script") { e = k; break }
+        last = e ? tl[e] : nm; body = ""
+        for (ln = tl[b1]; ln <= last; ln++) body = body " " js[ln]
+        if (body !~ /extends[[:space:]]+DCLogic/) hit(1)
+      }
+
+      if (no >= 1 && nc >= 1 && before(tl[o1], tp[o1], tl[c1], tp[c1])) {
+        lo = tl[o1]; hi = tl[c1]
+        # Inside the region a tag named `x-import`, or an opening tag with an
+        # attribute named exactly `sc-for`, `sc-if` or `data-props`, is a
+        # finding on the tag line; `{{` is a substring in either stream.
+        for (k = 1; k <= nt; k++) {
+          # The `<x-dc>` opening tag counts as inside, as its `{{` does.
+          if (k != o1 && (!before(tl[o1], tp[o1], tl[k], tp[k]) || !before(tl[k], tp[k], tl[c1], tp[c1]))) continue
+          if (tn[k] == "x-import" || (!tc[k] && (" " an[k] " ") ~ /[[:space:]](sc-for|sc-if|data-props)[[:space:]]/)) bad[tl[k]] = 1
+        }
+        for (ln = lo; ln <= hi; ln++) {
+          m = mk[ln]
+          st = (ln == lo) ? tp[o1] : 1
+          en = (ln == hi) ? tp[c1] - 1 : length(m)
+          m = substr(m, st, en - st + 1)
+          j = js[ln]
+          # On a boundary line the script stream belongs inside only when no
+          # script outside the region shares the line.
+          for (k = 1; k <= nt; k++) {
+            if (tn[k] != "script" || tl[k] != ln) continue
+            if (ln == hi && !tc[k] && tp[k] > tp[c1]) j = ""
+            if (ln == lo && tc[k] && tp[k] < tp[o1]) j = ""
+          }
+          if (index(m, "{{") || index(j, "{{")) bad[ln] = 1
+          if (bad[ln]) hit(ln)
+        }
+      }
+    }
+  ' "$1/markup" "$1/script"
+}
+
 cmd_scan() {
-  local files='' bans='' lifts='' tokens='' f
+  local files='' bans='' lifts='' tokens='' form=일반 f
   local -a fl=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --bans) [ $# -ge 2 ] || usage; bans=$2; shift 2 ;;
       --lifts) [ $# -ge 2 ] || usage; lifts=$2; shift 2 ;;
       --tokens) [ $# -ge 2 ] || usage; tokens=$2; shift 2 ;;
+      --form)
+        [ $# -ge 2 ] || usage
+        case "$2" in DC|일반) form=$2 ;; *) usage ;; esac
+        shift 2 ;;
       --*) usage ;;
       *) fl+=("$1"); shift ;;
     esac
@@ -889,6 +1046,7 @@ cmd_scan() {
     done < "$banlist"
 
     token_undefined "$s" >> "$FOUND"
+    [ "$form" != DC ] || dc_skeleton "$s" >> "$FOUND"
     if [ -n "$tokens" ]; then
       rm -f "$WORK/range"
       token_block "$f" "$tokens" "$WORK/range" >> "$FOUND"
@@ -2086,21 +2244,71 @@ system_tokens_match() {
   [ "$TOK_LINE" != '(없음)' ] && [ "$TOK_FILE" != '(없음)' ] && [ "$TOK_LINE" = "$TOK_FILE" ]
 }
 
+# sidecar_form — the screen form the sidecar's `**화면 형식**` field gives:
+# `DC` when exactly one line above the first `### ` block starts with the bytes
+# `**화면 형식**:` and its value, with surrounding whitespace removed, is
+# exactly `DC`; `일반` otherwise (no such line, two or more, another value).
+# The scope and the trimming are `sidecar_field`'s; an indented or quoted line
+# is not a field line and is neither counted nor read.
+sidecar_form() {
+  awk -v k="**화면 형식**:" '
+    /^### / { exit }
+    index($0, k) == 1 { n++; v = substr($0, length(k) + 1); sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v) }
+    END { print (n == 1 && v == "DC") ? "DC" : "일반" }
+  ' "$SIDECAR"
+}
+
+# screen_has_dc_tag <screen file> <stream dir> — succeed when the screen's
+# comment-stripped markup stream holds an `x-dc` opening tag, in any case,
+# whose name ends at `>`, whitespace, `/` or the line end. Text inside an HTML
+# comment or a script, and another tag name such as `<x-dcfoo`, is no such tag.
+# Returns 2 when the screen cannot be parsed.
+screen_has_dc_tag() {
+  rm -rf "$2"; mkdir "$2"
+  split_streams "$1" "$2" || return 2
+  LC_ALL=C grep -qiE -e '<x-dc([[:space:]]|/|>)' -e '<x-dc$' "$2/markup"
+}
+
+# form_verdict — the `system --form` line for the located sidecar: the field's
+# form, except that `일반` over a screen file holding an `x-dc` opening tag is
+# `형식 어긋남 <that file>` (exit 1). Screen files that do not exist are left
+# out, as the bundle's runtime line leaves them out.
+form_verdict() {
+  local form id fp rc
+  [ -f "$SIDECAR" ] || { echo '사이드카 없음'; exit 1; }
+  form=$(sidecar_form)
+  if [ "$form" = 일반 ]; then
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+    trap 'rm -rf "$WORK"' EXIT
+    for id in $(screen_ids); do
+      fp="$BASE/docs/visual/${SLUG}.${id}.html"
+      [ -f "$fp" ] || continue
+      rc=0; screen_has_dc_tag "$fp" "$WORK/s" || rc=$?
+      [ "$rc" != 2 ] || exit 2
+      [ "$rc" != 0 ] || { echo "형식 어긋남 ${fp}"; exit 1; }
+    done
+  fi
+  echo "$form"
+}
+
 cmd_system() {
-  local doc='' owner_mode=0 why sys want norm full owner
+  local doc='' owner_mode=0 form_mode=0 why sys want norm full owner
   while [ $# -gt 0 ]; do
     case "$1" in
       --owner) owner_mode=1; shift ;;
+      --form) form_mode=1; shift ;;
       --*) usage ;;
       *) [ -z "$doc" ] || usage; doc=$1; shift ;;
     esac
   done
   [ -n "$doc" ] || usage
+  [ "$owner_mode" = 0 ] || [ "$form_mode" = 0 ] || usage
   [ -f "$doc" ] || { echo "visual-check.sh system: 설계 문서가 없다: $doc" >&2; exit 2; }
   if ! why=$(locate_sidecar "$doc"); then
     echo "visual-check.sh system: ${why}" >&2; exit 2
   fi
   locate_sidecar "$doc" >/dev/null
+  if [ "$form_mode" = 1 ]; then form_verdict; return 0; fi
   sys="$BASE/docs/visual-system/system.md"
   if [ "$owner_mode" = 0 ]; then
     if [ -f "$sys" ]; then system_norm_sha "$sys"; else echo '(없음)'; fi
@@ -2365,7 +2573,7 @@ EOF
 }
 
 # cmd_approval_rescan <screen>... --bans <file> --record <halt record>
-# [--lifts <system.md>] [--tokens <tokens.css>] — whether an approval answer
+# [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] — whether an approval answer
 # still stands after the ban list may have changed under it. The ban list is
 # read once, into a copy in this call's own temporary directory; its sha256
 # and the `scan` run both come from that copy, so the two cannot disagree. The
@@ -2373,7 +2581,7 @@ EOF
 # byte-equal to a run on the host path. The verdict is the first that holds:
 # the record carries no `기계 검사 sha256=` piece; the scan holds a finding of a
 # rule the approval never takes (`external-ref`, `token-block`,
-# `token-undefined`); the scan output's `scan_sha` differs from the piece; else the
+# `token-undefined`, `dc-skeleton`); the scan output's `scan_sha` differs from the piece; else the
 # result is the one the person answered. Prints the verdict, then
 # `금지 목록 sha256=<hex>`, then `기계 검사 sha256=<hex>`, then the scan output
 # byte for byte. Exit 0 approvable, 1 ask again, 2 not runnable (no standard
@@ -2385,7 +2593,7 @@ cmd_approval_rescan() {
     case "$1" in
       --bans) [ $# -ge 2 ] || usage; bans=$2; shift 2 ;;
       --record) [ $# -ge 2 ] || usage; rec=$2; shift 2 ;;
-      --lifts|--tokens) [ $# -ge 2 ] || usage; extra+=("$1" "$2"); shift 2 ;;
+      --lifts|--tokens|--form) [ $# -ge 2 ] || usage; extra+=("$1" "$2"); shift 2 ;;
       --*) usage ;;
       *) fl+=("$1"); shift ;;
     esac
@@ -2413,7 +2621,7 @@ cmd_approval_rescan() {
   want=$(detail_hex "$detail" '기계 검사 sha256')
   blocked=$(awk '
     /^# / || $0 == "" { next }
-    $1 == "external-ref" || $1 == "token-block" || $1 == "token-undefined" {
+    $1 == "external-ref" || $1 == "token-block" || $1 == "token-undefined" || $1 == "dc-skeleton" {
       if (!seen[$1]++) out = out (out == "" ? "" : ", ") $1
     }
     END { printf "%s", out }
