@@ -2289,6 +2289,9 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
 무인 발행|visual-publish-unattended/SKILL.md|**No `시각-판정` record is written while an approved screen waits for its reflection.**
 무인 발행|visual-publish-unattended/SKILL.md|**A screen whose re-check differs never ends this list.**
+무인 발행|visual-publish-unattended/SKILL.md|then go on with the next screen answered `승인` and with items 3 to 6
+무인 발행|visual-publish-unattended/SKILL.md|writes the owed-record file instead and goes on with what is left of the list above
+무인 발행|visual-publish-unattended/SKILL.md|under `공통` a piece replaces only an earlier piece of its own kind
 무인 발행|visual-publish-unattended/SKILL.md|A re-check of the `승인` branch that differs writes the file whether or not such a screen stands (item 2).
 무인 발행|visual-publish-unattended/SKILL.md|halts at `시각-판정` again, write nothing more for that screen and take item 2's course for a re-check that differs
 무인 발행|visual-publish-unattended/SKILL.md|**On a sidecar approved per screen the check is the target screens' alone**
