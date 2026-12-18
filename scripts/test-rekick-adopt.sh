@@ -1223,10 +1223,12 @@ has "13 머지 입양 사람: 입양 검사의 사유가 머지 입양 대상의
 # taken over. The draft then leaves I1 and I3 without an adoption row, which
 # the driver's manifest check refuses, so `입양` fails on both paths here,
 # before 7.8 would close the source in favour of a run the driver refuses.
+# Its manifest carries `설계 문서 전체 sha256: (해당 없음)` as a real manifest
+# with no document does, so the seat path's grant block matches the draft.
 PLAN13M_SAVE=$PLAN13M
 PLAN13M='{ "steps": [ { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "I2", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "I3", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "R1", "skill": "review", "summary": "리뷰", "depends_on": ["I1", "I2", "I3"] } ] }'
 S13M7=20261001-a00000d7
-mk13m "$S13M7" open I1=done I2
+P_DOCSHA='(해당 없음)' mk13m "$S13M7" open I1=done I2
 PLAN13M=$PLAN13M_SAVE
 a13 "$S13M7"
 check "13 머지 입양 셋: 의무를 마친 I1 은 줄이 없고 I2 만 후보다" "$(md13m)" \
