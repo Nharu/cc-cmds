@@ -3135,18 +3135,25 @@ gate() {
 # the stale-router pattern the check exists to refuse, and tests that did so
 # were passing only because the digest could not move.
 HH()  { cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
-# open_home <state root> — open run R1 in a state root that does not hold it
-# yet, the way a first call opens a new run; a root that already holds its
-# settings is left alone.
+# open_home <state root> — open the current fixture run in a state root that
+# does not hold it yet, the way a first call opens a new run; a root that
+# already holds that run's settings is left alone.
 #
 # The shared ledger carries a `run` row from the main root, so a first call in a
 # second root reads as a run whose directory was taken away: a read opens
 # nothing there, and a write is refused once the shared ledger reads as ended,
 # which depends on the sections in the cut. So the `run` rows step aside for the
 # one opening call and come back with the rows that call wrote after them.
+#
+# The run is the one `$FX_MANIFEST` names now, read from its `**런 id**` line.
+# Section 33 moves the fixture from R1 to R2, so a root that opened R1 before
+# that still has to open R2 after it; a check on R1's settings alone left R2
+# unopened there, and every read of R2 in that root saw a swept run.
 open_home() {
-  local root="$1" keep="$WORK/open-home.ledger" n orc=0
-  [ ! -d "$root/cc-cmds/run/R1/settings" ] || return 0
+  local root="$1" keep="$WORK/open-home.ledger" n orc=0 rid
+  rid=$( { sed -n 's/^\*\*런 id\*\*: *//p' "$FX_MANIFEST" 2>/dev/null || true; } \
+           | sed -n '1p' | tr -d '[:space:]')
+  [ ! -d "$root/cc-cmds/run/${rid:-R1}/settings" ] || return 0
   cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep"
   { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER"
   n=$(awk 'END { print NR }' "$FX_LEDGER")
