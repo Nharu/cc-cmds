@@ -376,6 +376,24 @@ pn person-25 judge --source "$S25" --base "$BASE" --actor 사람
 pn person-25 release --source "$S25"
 check "release: 이미 연 자기 후속의 기록은 그대로 둔다" "$(field "$S25" 상태)/$(field "$S25" 후속)/$(field "$S25" 기동)" "열었음/20261202-0000a251/대기"
 
+# A person's re-kickoff stopped while closing the source, the manifest of the
+# new run already written: with `opened` not called yet, no record is left that
+# the host tick would start.
+S26=20261201-00000026; mkrun "$S26" -
+pn person-26 judge --source "$S26" --base "$BASE" --actor 사람
+pn person-26 commit --source "$S26" --successor 20261202-0000a261 --base "$BASE"; man_of 20261202-0000a261
+pn person-26 release --source "$S26" --base "$BASE"
+sc started --source "$S26" --successor 20261202-0000a261 --base "$BASE" >/dev/null 2>&1; rc=$?
+check "원천을 닫다 멈춤: 열지 않음 · 동결 중단이고 그 후속은 기동으로 표시되지 않는다" "$rc/$(field "$S26" 상태)/$(field "$S26" 사유)/$(field "$S26" 후속)/$(field "$S26" 기동)" "1/열지 않음/동결 중단/20261202-0000a261/"
+# The order itself is skill text, so the text is what is held: the one bullet
+# that calls `opened` puts it after 7.8 on a person's path, and 7.8 says what
+# its exit 1 does.
+RKMD="$repo_root/plugins/cc-cmds/skills/autopilot/references/rekickoff.md"
+check "스킬 문면: 사람의 경로에서 opened 는 원천을 닫는 7.8 뒤에 부른다" \
+  "$(grep -F 'successor.sh opened --source' "$RKMD" | grep -cF "**After the last write of item 7** — after 7.8 on a person's re-kickoff")/$(grep -cF 'successor.sh opened --source' "$RKMD")" "1/1"
+check "스킬 문면: 7.8 은 종료 1 에서 멈춘다고 적는다" \
+  "$(grep -F 'Close the source run: `gate.sh end-abandoned' "$RKMD" | grep -cF 'Exit 1 means the gate refused the call before it reached the verb')" "1"
+
 # ---------------------------------------------------------------------------
 # session — failure count, a child that concluded, CI.
 # ---------------------------------------------------------------------------
