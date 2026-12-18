@@ -55029,6 +55029,7 @@ p57m_ft=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/froot.idx" \
   && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/orchestrator/gate.sh" \
   && git write-tree ) 2>/dev/null
 p57m_rrf="$P57M_M/.git/objects/${P57M_RR:0:2}/${P57M_RR:2}"
+cp "$p57m_rrf" "$P57M/rr.orig" 2>/dev/null
 rm -f "$p57m_rrf"
 cp "$P57M_M/.git/objects/${p57m_ft:0:2}/${p57m_ft:2}" "$p57m_rrf" 2>/dev/null
 rm -rf "$P57_RD/repin.git"
@@ -55052,8 +55053,22 @@ printf '%s\n' "$P57M_M/.git/objects" > "$P57_RD/repin.git/objects/info/alternate
 check "57M: 앞선 버전의 빌리는 레포를 다시 만들어 바꿔치기한 트리를 읽지 않는다" \
   "$(p57m_src "$P57M_G1" "$p57m_find_extract")|$( [ -e "$P57_RD/repin.git/objects/info/alternates" ] && printf 빌림 || printf 없음 )" "$p57m_want|없음"
 rm -f "$p57m_rrf" "$P57M/froot.idx"
+cp "$P57M/rr.orig" "$p57m_rrf" 2>/dev/null
+rm -f "$P57M/rr.orig"
 rm -rf "$P57M/x"
 p57m_g "$P57M_M" update-ref -d refs/p57m/rel
+
+# 보류의 상세는 600 바이트에서 마지막 온전한 글자로 끝난다: 경계에 걸린 한글은 통째로 빠지고,
+# 경계에 딱 맞으면 남고, 이어짐 바이트만 여럿 남거나 어떤 글자도 열지 않는 바이트가 끝에 오면 뺀다.
+check "57M: 보류 상세는 600 바이트 안에서 온전한 글자로 끝난다" \
+  "$(p57m_src "$P57M_G1" 'a=$(printf "%0598d" 0); b=$(printf "%0597d" 0); z=$(printf "%0599d" 0)
+    gate_repin_detail_into o1 "${a}가bbbbbbbbbb"
+    gate_repin_detail_into o2 "${b}가bbbbbbbbbb"
+    gate_repin_detail_into o3 "${z}$(printf "\200\200\200\200")bbbbbbbbbb"
+    gate_repin_detail_into o4 "${z}$(printf "\370")bbbbbbbbbb"
+    LC_ALL=C
+    p=no; [ "${o2:597}" = "가" ] && p=yes
+    printf "%s|%s|%s|%s|%s" "${#o1}" "${#o2}" "${#o3}" "${#o4}" "$p"')" "598|600|599|599|yes"
 
 check "57M: 원격의 새 릴리스가 보인다" \
   "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"

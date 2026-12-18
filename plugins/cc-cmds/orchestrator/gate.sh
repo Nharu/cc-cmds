@@ -26164,30 +26164,33 @@ gate_proc_generation() {
 
 gate_repin_utf8_cut() {
   # gate_repin_utf8_cut <text> <bytes> — the first <bytes> bytes of <text>,
-  # less a UTF-8 sequence the cut left incomplete at the end. Call it under
+  # ending at the last whole character: a sequence the cut left incomplete, a
+  # byte that opens no UTF-8 sequence (0xf8-0xff) and continuation bytes past
+  # what their lead byte opens are dropped from the end. Call it under
   # `LC_ALL=C`, where bash counts and slices bytes.
   local t="${1:0:$2}" n k=0 i need=1
   n=${#t}
-  while [ "$k" -lt 3 ] && [ "$k" -lt "$n" ]; do
+  while [ "$k" -lt "$n" ]; do
     case "${t:$((n - 1 - k)):1}" in
       [$'\x80'-$'\xbf']) k=$((k + 1)) ;;
       *) break ;;
     esac
   done
   i=$((n - 1 - k))
-  if [ "$i" -ge 0 ]; then
-    case "${t:$i:1}" in
-      [$'\xc0'-$'\xdf']) need=2 ;;
-      [$'\xe0'-$'\xef']) need=3 ;;
-      [$'\xf0'-$'\xf7']) need=4 ;;
-    esac
-  fi
   if [ "$i" -lt 0 ]; then
-    t=""
-  elif [ "$need" -gt 1 ] && [ $((k + 1)) -lt "$need" ]; then
+    printf ''
+    return 0
+  fi
+  case "${t:$i:1}" in
+    [$'\xc0'-$'\xdf']) need=2 ;;
+    [$'\xe0'-$'\xef']) need=3 ;;
+    [$'\xf0'-$'\xf7']) need=4 ;;
+    [$'\xf8'-$'\xff']) need=0 ;;
+  esac
+  if [ "$need" = 0 ] || [ $((k + 1)) -lt "$need" ]; then
     t="${t:0:$i}"
-  elif [ "$need" = 1 ] && [ "$k" -gt 0 ]; then
-    t="${t:0:$((i + 1))}"
+  else
+    t="${t:0:$((i + need))}"
   fi
   printf '%s' "$t"
 }
@@ -26197,10 +26200,9 @@ gate_repin_detail_into() {
   # 600 bytes, cut at a character boundary. `gate_append` maps the separators.
   #
   # THE CUT IS BASH ALONE, counted in bytes under `LC_ALL=C`: the first 600
-  # bytes, less a UTF-8 sequence the cut left incomplete at the end (its lead
-  # byte and the continuation bytes after it) or continuation bytes no lead
-  # byte opens. No converter runs, so the value is never emptied by one that
-  # exits non-zero after it dropped a byte.
+  # bytes, ending at the last whole character (`gate_repin_utf8_cut`). No
+  # converter runs, so the value is never emptied by one that exits non-zero
+  # after it dropped a byte.
   local __rd_v="$2" __rd_n
   __rd_v="${__rd_v//$'\n'/ }"; __rd_v="${__rd_v//$'\t'/ }"; __rd_v="${__rd_v//$'\r'/ }"
   __rd_n=$(LC_ALL=C; printf '%s' "${#__rd_v}")
