@@ -46196,7 +46196,7 @@ check "34qy: 큐 대기로 끊긴 회차 뒤 절의 첫 도착 기록이 남는�
 # ticket is named by the first arrival, not by the time it is written, and a
 # TERM leaves the record as it was.
 qy_tk() { [ "$(ls "$CC_HOSTQ_DIR/tickets" 2>/dev/null | grep -c '^[ab]-')" -gt 0 ]; }
-rm -f "$QY_STORE/arv.out" "$QY_STORE/arv.err" "$QY_STORE/arv.qwait"
+rm -f "$qy_cxd/qy-arv.out" "$QY_STORE/arv.err" "$QY_STORE/arv.qwait"
 ( cd "$WT" || exit 1
   gate_seam_enter
   GATE_DIR="$repo_root/plugins/cc-cmds/orchestrator"; GATE_ACT_CWD=''
@@ -46204,7 +46204,7 @@ rm -f "$QY_STORE/arv.out" "$QY_STORE/arv.err" "$QY_STORE/arv.qwait"
   GATE_CLAUSE_EXEC_SIG=''
   trap 'GATE_CLAUSE_EXEC_SIG=15' TERM
   GATE_CLAUSE_EXEC_HQ=(bash "$repo_root/plugins/cc-cmds/hostq/hostq.sh" acquire --kind 무인 --key qy-arv --device device:ios:QY)
-  gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$QY_STORE/arv.out" 2>"$QY_STORE/arv.err"
+  gate_clause_exec_acquire fg "$(exec sh -c 'echo $PPID')" 60 "$qy_cxd/qy-arv.out" 2>"$QY_STORE/arv.err"
   printf '%s\n' "$GATE_CLAUSE_EXEC_QWAIT" > "$QY_STORE/arv.qwait" ) >/dev/null 2>&1 &
 qy_ap=$!
 wait_until qy_tk || bad "34qy: 둘째 회차의 큐 대기" "공용 상한 안에 표가 서지 않았다"
@@ -46215,6 +46215,7 @@ wait "$qy_ap" 2>/dev/null
 check "34qy: 둘째 회차의 표 이름 도착 시각이 첫 회차의 기록과 같고 신호 뒤에도 기록이 남는다" \
   "$(printf '%s' "$qy_tn" | cut -d- -f2 | sed 's/^0*//')|$(cat "$qy_cxd/E17.arrived" 2>/dev/null)|$(cat "$QY_STORE/arv.qwait" 2>/dev/null)|$(grep -c '^\[clause-exec\] 큐 차례 보존 — 첫 도착 [0-9]*초 전$' "$QY_STORE/arv.err" 2>/dev/null)" \
   "${qy_arv:-기록없음}|${qy_arv:-기록없음}|신호|1"
+rm -f "$qy_cxd/qy-arv.out"
 
 # A TERM during the wait, to the waiting shell and to the engine as a signal to
 # the act's process group delivers it: the engine takes its ticket back and the
@@ -46247,7 +46248,7 @@ check "34qy: 큐 대기로 시한을 다 쓴 절은 장치가 풀린 뒤 같은 
   "$rc|$(qy_nrows E17)|$(row_field "$qy_r" '종료 코드')|$(grep -c '^block-ran$' "$(row_field "$qy_r" '출력')")" \
   "0|2|0|1"
 check "34qy: 큐에 입장한 회차가 끝나면 절의 첫 도착 기록이 없다" \
-  "$([ -e "$qy_cxd/E17.arrived" ] && printf 있음 || printf 없음)" "없음"
+  "$([ -s "$qy_cxd/E17.arrived" ] && printf 있음 || printf 없음)" "없음"
 
 # The detached runner prepares in the same order.
 export CC_GATE_CLAUSE_EXEC_TIMEOUT_TEST_SECONDS=2

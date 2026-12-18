@@ -643,7 +643,7 @@ hq_child_ms() {
 hq_ticket_put() {
   local now grade name
   now=$(hq_now)
-  [ -n "${HQ_ARRIVED:-}" ] || HQ_ARRIVED=$now
+  if [ -z "${HQ_ARRIVED:-}" ] || [ "$HQ_ARRIVED" -gt "$now" ]; then HQ_ARRIVED=$now; fi
   grade=b
   [ "$1" != 대화형 ] || grade=a
   if [ -z "$HQ_TICKET" ]; then
@@ -909,15 +909,14 @@ hq_summary() {
   printf '%s' "${s:0:200}"
 }
 
-# Sets HQ_ARRIVED from `--arrived`: the given time, or now when it is later
-# than now. Nothing without the option, and the ticket then takes the time it
-# is written.
+# Sets HQ_ARRIVED from `--arrived`. Nothing without the option, and the ticket
+# then takes the time it is written. A time later than now is cut to now where
+# the ticket is written, which reads the clock already; a value longer than
+# ten digits is later than any clock this engine meets, so it is set past one.
 hq_arrived_set() {
-  local now
   [ -n "$O_ARRIVED" ] || return 0
-  now=$(hq_now)
-  if [ "${#O_ARRIVED}" -gt 10 ] || [ "$((10#$O_ARRIVED))" -gt "$now" ]; then
-    HQ_ARRIVED=$now
+  if [ "${#O_ARRIVED}" -gt 10 ]; then
+    HQ_ARRIVED=9999999999
   else
     HQ_ARRIVED=$((10#$O_ARRIVED))
   fi

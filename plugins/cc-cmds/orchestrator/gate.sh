@@ -59244,39 +59244,50 @@ gate_clause_exec_acquire() {
   #
   # THE FIRST ARRIVAL OF A CLAUSE IS KEPT ACROSS ITS ROUNDS, so a round whose
   # wait the limit cut does not send the next round to the back of the queue.
-  # The record is `clause-exec/<clause id>.arrived`, one line holding the epoch
-  # seconds of the clause's first wait, mode 600, shared by every round of the
-  # clause (no `#<k>` in its name) and kept for this run only. Right before the
-  # engine is called, a record that is missing or does not hold digits is
-  # written with the current time (under a temporary name, then moved); a write
-  # that fails passes no arrival and the engine is called as before. The
-  # record's time goes to the engine as `--arrived <epoch>`, after
-  # `--owner-pid`, and that round says `[clause-exec] 큐 차례 보존 — 첫 도착
-  # <n>초 전` on standard error. A wait that ends `입장` or `열림` removes the
-  # record; `한도 초과`, `소진` and `신호` leave it for the next round. A limit
-  # spent before the engine is called neither writes nor removes it, and a copy
+  # The record is `<clause id>.arrived` beside the output file, which both
+  # callers keep in the run's `clause-exec` directory: one line holding the
+  # epoch seconds of the clause's first wait, mode 600, shared by every round
+  # of the clause (no `#<k>` in its name) and kept for this run only. Right
+  # before the engine is called, a record that is missing, empty or does not
+  # hold digits is written with the current time; a write that fails, or a
+  # record that is a link or not a regular file, passes no arrival and the
+  # engine is called as before. The record's time goes to the engine as
+  # `--arrived <epoch>`, after `--owner-pid`, and that round says
+  # `[clause-exec] 큐 차례 보존 — 첫 도착 <n>초 전` on standard error. A wait
+  # that ends `입장` or `열림` empties the record, which the next round reads
+  # as none; `한도 초과`, `소진` and `신호` leave it for the next round. A limit
+  # spent before the engine is called neither writes nor empties it, and a copy
   # with no engine neither reads nor writes it.
-  local mode="$1" owner="$2" cap="$3" out="$4" rc=0 t1 t2 cpid n
-  local d af="" arr="" tmp
+  #
+  # NO PROCESS IS ADDED FOR THE RECORD BUT ITS FIRST WRITE. One `clause-run`
+  # is a measured unit with a fixed process bound, so the record is found from
+  # the output path rather than a directory lookup, rewritten and emptied in
+  # place (it keeps the mode it was made with) rather than renamed or removed,
+  # and the wait's end time is `SECONDS` past the start rather than a second
+  # `date`; only the write that makes the file runs in a subshell, for its
+  # umask.
+  local mode="$1" owner="$2" cap="$3" out="$4" rc=0 t1 t2 s0 cpid n
+  local af="" arr=""
   local -a arrw=()
   GATE_CLAUSE_EXEC_QWAIT='입장'
   [ "${#GATE_CLAUSE_EXEC_HQ[@]}" -gt 0 ] || return 0
   t1=$(date +%s)
+  s0=$SECONDS
   if [ -z "$cap" ] || [ "$cap" -gt 0 ]; then
-    if [ -n "${GATE_CLAUSE_EXEC_ID:-}" ] && d=$(gate_clause_exec_dir); then
-      af="$d/$GATE_CLAUSE_EXEC_ID.arrived"
-      if [ -f "$af" ] && [ ! -L "$af" ]; then
-        IFS= read -r arr <"$af" 2>/dev/null || true
-      fi
+    case "$out" in */*) [ -z "${GATE_CLAUSE_EXEC_ID:-}" ] || af="${out%/*}/$GATE_CLAUSE_EXEC_ID.arrived" ;; esac
+    if [ -L "$af" ] || { [ -e "$af" ] && [ ! -f "$af" ]; }; then
+      af=""
+    elif [ -f "$af" ]; then
+      IFS= read -r arr <"$af" 2>/dev/null || true
+    fi
+    if [ -n "$af" ]; then
       case "$arr" in
         ''|*[!0-9]*)
           arr=""
-          tmp="$af.tmp.$$"
-          if ( umask 077; printf '%s\n' "$t1" >"$tmp" ) 2>/dev/null \
-            && chmod 600 "$tmp" 2>/dev/null && mv -f "$tmp" "$af" 2>/dev/null; then
-            arr=$t1
+          if [ -f "$af" ]; then
+            { printf '%s\n' "$t1" >"$af"; } 2>/dev/null && arr=$t1
           else
-            rm -f "$tmp" 2>/dev/null || true
+            ( umask 077; printf '%s\n' "$t1" >"$af" ) 2>/dev/null && arr=$t1
           fi ;;
       esac
       if [ -n "$arr" ]; then
@@ -59308,7 +59319,7 @@ gate_clause_exec_acquire() {
       [ "${GATE_CLAUSE_EXEC_SIGS:-0}" != "$n" ] && [ "$rc" -gt 128 ] || break
     done
   fi
-  t2=$(date +%s)
+  t2=$((t1 + SECONDS - s0))
   printf '[clause-exec] 큐 대기 %s초\n' "$((t2 - t1))" >>"$out" 2>/dev/null || true
   if [ -n "${GATE_CLAUSE_EXEC_SIG:-}" ]; then
     GATE_CLAUSE_EXEC_QWAIT='신호'
@@ -59319,7 +59330,7 @@ gate_clause_exec_acquire() {
     warn "clause-exec: 호스트 큐 대기가 rc=$rc 로 끝났습니다 — 리스 없이 실행을 이어 갑니다"
   fi
   case "$GATE_CLAUSE_EXEC_QWAIT" in
-    입장|열림) [ -z "$af" ] || rm -f "$af" 2>/dev/null || true ;;
+    입장|열림) [ -z "$af" ] || { : >"$af"; } 2>/dev/null || true ;;
   esac
   return 0
 }
