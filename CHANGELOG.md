@@ -5,6 +5,17 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.88.4] - 2026-12-18
+
+호스트 큐가 CPU 를 거의 쓰지 않는 가벼운 실행을 부하 문턱과 안정 시간 때문에 오래 붙잡지 않습니다. 기기 조작만으로 된 첫 실행도 가볍게 알아봅니다.
+
+### Changed
+
+- 무게가 `HOSTQ_LIGHT_WEIGHT`(기본 1, `~/.config/cc-cmds/host-queue.conf` 에서 바꿀 수 있음) 이하인 실행은 부하 검사(load1 < 코어 수 × 1.5)와 앞선 입장 뒤 15초 안정 시간을 보지 않고 입장합니다. 용량 검사와 같은 장치 배제는 그대로 적용됩니다. 가벼움은 용량 절반 상한을 씌우기 전의 무게로 판정합니다.
+- 가벼운 실행은 부하나 안정 시간 때문에 막힌 무거운 티켓을 앞지르고, 용량 때문에 막힌 무거운 티켓은 그 티켓이 `HOSTQ_AGE_SECS`(기본 600초)를 넘게 기다리기 전까지만 앞지릅니다.
+- 가벼운 실행의 입장은 안정 시간의 기준 시각을 새로 쓰지 않아, 무거운 실행의 안정 시간은 무거운 입장만으로 셉니다.
+- 측정 무게가 없는 실행 가운데 큐 대상 조각이 모두 기기 조작(`adb`, `xcrun simctl boot|install|launch`)인 줄은 기본 무게 4 대신 무게 1 로 다룹니다. 기기 조작을 안에서 부르는 스크립트는 레포의 `.cc-hostq` 에 `weight <glob> 1` 을 적어 가볍게 만들 수 있습니다.
+
 ## [3.88.3] - 2026-12-18
 
 무인 시각 발행의 승인 갈래가 사람이 답한 뒤 다른 런이 호스트 금지 목록을 바꿨다는 이유만으로 승인 줄을 쓰지 않고 같은 질문을 다시 하던 것을 고쳤습니다. 이제 바뀐 목록으로 기계 검사를 다시 돌려, 발견이 답한 기록과 같으면 승인하고 다를 때만 다시 묻습니다.
