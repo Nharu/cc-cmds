@@ -2288,6 +2288,9 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|that the approval also decides every listed line in one answer
 무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
 무인 발행|visual-publish-unattended/SKILL.md|**No `시각-판정` record is written while an approved screen waits for its reflection.**
+무인 발행|visual-publish-unattended/SKILL.md|**A screen whose re-check differs never ends this list.**
+무인 발행|visual-publish-unattended/SKILL.md|A re-check of the `승인` branch that differs writes the file whether or not such a screen stands (item 2).
+무인 발행|visual-publish-unattended/SKILL.md|halts at `시각-판정` again, write nothing more for that screen and take item 2's course for a re-check that differs
 무인 발행|visual-publish-unattended/SKILL.md|**On a sidecar approved per screen the check is the target screens' alone**
 무인 발행|visual-publish-unattended/SKILL.md|On a sidecar approved per screen the piece is not compared
 좌석 첨부|autopilot/references/act2-seat.md|**A `화면 <id>:` line in the note of an answer to a one-screen record goes into the attachment too.**
