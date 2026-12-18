@@ -2292,6 +2292,9 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|then go on with the next screen answered `승인` and with items 3 to 6
 무인 발행|visual-publish-unattended/SKILL.md|**Read the owed-record file before judging each screen.**
 무인 발행|visual-publish-unattended/SKILL.md|this answer writes no approval line for it, however the comparison reads now
+무인 발행|visual-publish-unattended/SKILL.md|lines when they belong to this answered record, keep the entry, and go on with the next screen
+무인 발행|visual-publish-unattended/SKILL.md|K1 + K3 for each of its screens this invocation has not read yet
+무인 발행|visual-publish-unattended/SKILL.md|measure `bundle` one screen at a time with `--screen <id>`
 무인 발행|visual-publish-unattended/SKILL.md|**The entry is therefore written before the screen file is overwritten**
 무인 발행|visual-publish-unattended/SKILL.md|read and overwrite the canvas of those screens alone
 무인 발행|visual-publish-unattended/SKILL.md|on a sidecar approved per screen, the judged screen's URL alone. When the bytes read differ from the screen files, write that screen's owed entry first
