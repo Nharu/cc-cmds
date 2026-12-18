@@ -6247,7 +6247,52 @@ run_row_body_into() {
     __rrb_body="$__rrb_body | 교대=$__rrb_sn"
   fi
   for __rrb_f in "$@"; do __rrb_body="$__rrb_body | $__rrb_f"; done
+  run_copy_generation_into __rrb_sn "$__rrb_series"
+  [ -z "$__rrb_sn" ] || __rrb_body="$__rrb_body | 사본 세대=$__rrb_sn"
   printf -v "$__rrb_out" '%s' "$__rrb_body"
+}
+
+run_copy_generation_into() {
+  # run_copy_generation_into <out-var> <계열> — the `사본 세대` value a row
+  # written by this process carries, or empty.
+  #
+  # A RUN THAT MOVED TO A NEWER RELEASE IS JUDGED BY ONE COPY PER STRETCH of
+  # its ledger: the `run` row's pin up to the first `버전 이동` row with
+  # `결과=이동`, then each such row's `세대` up to the next. A process that was
+  # already running when the move happened (a watcher between two cycles, a
+  # call that entered just before) writes from the old copy after that row, so
+  # its rows name their own generation here and every other row stays as it was.
+  #
+  # Empty for the `버전 이동` series itself (its rows name their generation in
+  # `세대`), for a process that is not one of this run's copies, and for a
+  # generation-1 process of a run that never moved — that last case reads no
+  # ledger, so an ordinary row costs nothing more than before. The process's
+  # generation comes from where its `run.sh` sits: the gate sources it from its
+  # own directory, so this is the gate's copy as well.
+  local __rcg_g __rcg_rest __rcg_row __rcg_last=1
+  printf -v "$1" '%s' ''
+  [ "$2" != '버전 이동' ] || return 0
+  [ -n "${RUN_DIR:-}" ] || return 0
+  case "$ORCH_DIR" in
+    "$RUN_DIR/plugin/cc-cmds/orchestrator") __rcg_g=1 ;;
+    "$RUN_DIR/plugin.g"*/cc-cmds/orchestrator)
+      __rcg_rest="${ORCH_DIR#"$RUN_DIR/plugin.g"}"
+      __rcg_g="${__rcg_rest%%/*}"
+      [ "$__rcg_rest" = "$__rcg_g/cc-cmds/orchestrator" ] || return 0
+      case "$__rcg_g" in ''|*[!0-9]*|0*|1) return 0 ;; esac ;;
+    *) return 0 ;;
+  esac
+  if [ "$__rcg_g" = 1 ] && [ ! -f "$RUN_DIR/plugin-generation" ]; then return 0; fi
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
+  __rcg_row=$(awk 'index($0, "- `버전 이동` | ") == 1 && index($0, " | 결과=이동 | ") > 0 { r = $0 }
+    END { printf "%s", r }' "$LEDGER" 2>/dev/null) || __rcg_row=""
+  if [ -n "$__rcg_row" ]; then
+    __rcg_rest="${__rcg_row#* | 세대=}"
+    if [ "$__rcg_rest" != "$__rcg_row" ]; then
+      __rcg_last="${__rcg_rest%% | *}"
+    fi
+  fi
+  [ "$__rcg_g" = "$__rcg_last" ] || printf -v "$1" '%s' "$__rcg_g"
 }
 
 run_row_bytes_of_body() {
@@ -19912,10 +19957,16 @@ RUN_END_LOOP_DONE=""
 RUN_DEADLINE_ENDED=""
 
 run_plugin_pin_id() {
-  # The pinned copy's content digest — the "which code" half of a defect's
-  # fingerprint. A run with no pin says so rather than leaving the field empty.
-  local v=""
-  [ -n "${RUN_DIR:-}" ] && v=$(awk -F'\t' '$1 == "digest" { print $2; exit }' "$RUN_DIR/plugin-pin" 2>/dev/null)
+  # The content digest of the copy that judges the run now — the "which code"
+  # half of a defect's fingerprint: the generation record's when the run moved
+  # to a newer release, else the pin's. A run with neither says so rather than
+  # leaving the field empty.
+  local v="" f
+  if [ -n "${RUN_DIR:-}" ]; then
+    f="$RUN_DIR/plugin-generation"
+    [ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+    v=$(awk -F'\t' '$1 == "digest" { print $2; exit }' "$f" 2>/dev/null)
+  fi
   printf '%s' "${v:-(미상)}"
 }
 

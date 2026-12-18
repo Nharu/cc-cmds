@@ -33,7 +33,9 @@
 # (6e-7) adds the fixed sentences of the writers and readers of the
 # approval and of the reflection's ends, the sentences of each router copy's
 # reflection paragraph, and that
-# paragraph's identity across the two copies. Every other assertion here is one
+# paragraph's identity across the two copies. The first-copy reader block
+# (6e-9) adds three: that the scan finds the sites at all, that every site is
+# listed, and that a fixture with unlisted sites is caught. Every other assertion here is one
 # a source suite used to make.
 #
 # Usage: bash scripts/test-meta-invariants.sh
@@ -2488,6 +2490,98 @@ do
 done
 check "아침 보고가 재파견 막힌 지점 문장을 축자로 싣는다" \
   "$(grep -cF -- "$redispatch_blocked" "$SK/autopilot/references/act3-report.md" || true)" "1"
+
+# ---------------------------------------------------------------------------
+# 6e-9. The first plugin copy is read directly only where the list says so
+#
+# A run that moved to a newer release runs `plugin.g<N>/cc-cmds` and records it
+# in `plugin-generation`; `plugin-pin` and `plugin/cc-cmds` stay as generation 1
+# for the whole run. Code that spells either name reads generation 1 whatever
+# the run runs now, which is right only where the value meant is the one taken
+# at run open (the hop's own checks, the `run` row's version fields, the
+# write-guard source) or where generation 1 is asked about on purpose. So every
+# code line under the orchestrator and the hooks that spells one of them is
+# listed here by file and text — not by line number, so an edit elsewhere in the
+# file moves nothing — and a line the list does not hold fails. Test files,
+# comments and Python docstrings are left out. `orchestrator/pins.sh` is listed
+# whole: the run list reads the first pin by design.
+# ---------------------------------------------------------------------------
+pin_reader_sites() {
+  # pin_reader_sites <plugin-root> — one `<path under the root>|<line, leading
+  # blanks removed>` per code line naming `plugin-pin` or `plugin/cc-cmds`.
+  local root="$1" f rel
+  find "$root/orchestrator" "$root/hooks" -type f \( -name '*.sh' -o -name '*.py' \) \
+    ! -name 'test-*' ! -name 'test_*' 2>/dev/null | LC_ALL=C sort |
+  while IFS= read -r f; do
+    rel=${f#"$root/"}
+    awk -v rel="$rel" '
+      index($0, "\"\"\"") {
+        t = $0; n = gsub(/"""/, "", t)
+        if (n % 2 == 1) { inq = !inq; next }
+        next
+      }
+      inq { next }
+      { line = $0; sub(/^[ \t]+/, "", line) }
+      line ~ /^#/ { next }
+      line ~ /plugin-pin|plugin\/cc-cmds/ { print rel "|" line }
+    ' "$f"
+  done
+}
+pin_reader_unlisted() {
+  # pin_reader_unlisted <allow-list file> — the sites on stdin the list lacks.
+  local s
+  while IFS= read -r s; do
+    case "${s%%|*}" in orchestrator/pins.sh) continue ;; esac
+    grep -qxF -- "$s" "$1" || printf '%s\n' "$s"
+  done
+}
+PIN_ALLOW="$WORK/pin-reader-allow.txt"
+cat > "$PIN_ALLOW" <<'EOF'
+orchestrator/checks.sh|2) printf 'checks: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+orchestrator/checks.sh|3) printf 'checks: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+orchestrator/feed.sh|2) printf 'feed: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+orchestrator/feed.sh|3) printf 'feed: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+orchestrator/gate.sh|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || { printf '미상'; return 0; }
+orchestrator/gate.sh|[ -f "$p" ] || p="$RUN_DIR/plugin-pin"
+orchestrator/gate.sh|[ -f "$1/plugin-pin" ] || return 0
+orchestrator/gate.sh|2) die "plugin-pin is present but the copy is not: $1/plugin-pin — recovery: rm \"$1/plugin-pin\"" ;;
+orchestrator/gate.sh|3) die "plugin-pin points at something that is not this run's copy: $1/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
+orchestrator/gate.sh|[ -f "$rd/plugin-pin" ] && [ -d "$rd/settings" ] || return 0
+orchestrator/gate.sh|[ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$1/settings}" ] && [ ! -f "$1/plugin-pin" ]
+orchestrator/gate.sh|if [ "$run_reaped_read" != 1 ] && [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
+orchestrator/gate.sh|if [ "$run_reaped_read" != 1 ] && [ -f "$RUN_DIR/plugin-pin" ]; then
+orchestrator/pin.sh|printf '%s' "$1/plugin-pin"
+orchestrator/pin.sh|"$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) PIN_DIR_GEN=1; return 0 ;;
+orchestrator/pin.sh|[ -f "$rd/plugin-pin" ] || return 1
+orchestrator/pin.sh|ep="$rd/plugin/cc-cmds"
+orchestrator/pin.sh|if [ -n "$pp" ] && [ "$pp" != "$rdp/plugin/cc-cmds" ]; then return 3; fi
+orchestrator/pin.sh|local tmpdir="$rd/plugin.$$" tmppin="$rd/plugin-pin.$$" dst
+orchestrator/pin.sh|printf 'plugin-dir\t%s\n' "$rd/plugin/cc-cmds"
+orchestrator/rekick.sh|pin="$rd/plugin/cc-cmds/orchestrator/route.sh"
+orchestrator/run.sh|"$RUN_DIR/plugin/cc-cmds/orchestrator") __rcg_g=1 ;;
+orchestrator/run.sh|[ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+orchestrator/run.sh|2) die "plugin-pin is present but the copy is not: $rd/plugin-pin — recovery: rm \"$rd/plugin-pin\"" ;;
+orchestrator/run.sh|3) die "plugin-pin points at something that is not this run's copy: $rd/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
+orchestrator/statusline.sh|if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
+orchestrator/watch.sh|2) printf 'watch: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+orchestrator/watch.sh|3) printf 'watch: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+EOF
+pin_sites=$(pin_reader_sites "$PLUGIN_ROOT")
+pin_unl=$(printf '%s\n' "$pin_sites" | sed '/^$/d' | pin_reader_unlisted "$PIN_ALLOW")
+check "고정 사본 직접 읽기 자리를 하나 이상 찾는다" \
+  "$([ "$(printf '%s\n' "$pin_sites" | grep -c '|' || true)" -ge 10 ] && echo 예 || echo 아니오)" "예"
+check "고정 사본을 직접 읽는 코드가 모두 목록에 있다" "$pin_unl" ""
+PINFIX="$WORK/pinfix"
+mkdir -p "$PINFIX/orchestrator" "$PINFIX/hooks"
+printf '%s\n' '#!/usr/bin/env bash' '# plugin-pin is named in a comment' \
+  '  v=$(cat "$RUN_DIR/plugin-pin")' > "$PINFIX/orchestrator/new-reader.sh"
+printf '%s\n' 'cat "$RUN_DIR/plugin-pin"' > "$PINFIX/orchestrator/test-new.sh"
+printf '%s\n' 'def f():' '    """reads plugin/cc-cmds' '    plugin/cc-cmds again"""' \
+  '    return "plugin/cc-cmds"' > "$PINFIX/hooks/h.py"
+check "목록 밖의 자리를 심은 픽스처에서 그 두 줄만 실패로 잡는다" \
+  "$(pin_reader_sites "$PINFIX" | pin_reader_unlisted "$PIN_ALLOW")" \
+  'hooks/h.py|return "plugin/cc-cmds"
+orchestrator/new-reader.sh|v=$(cat "$RUN_DIR/plugin-pin")'
 
 printf '\n통과 %s · 실패 %s\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]
