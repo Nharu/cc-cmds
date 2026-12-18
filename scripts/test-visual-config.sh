@@ -76,7 +76,12 @@
 #   bans       without a host file prints the seed verbatim under
 #              `# 호스트 파일 없음 — 씨앗 사용` and creates no file
 #   append     a ban line and a sidecar candidate line are accepted; a
-#              duplicate id, a bad kind and a missing host file are refused
+#              duplicate id, a bad kind and a missing host file are refused; a
+#              candidate line whole, without its `- ` and without its backticks
+#              gives the same ban line; --from also removes the candidate from
+#              the document's sidecar (the heading with the last one, no other
+#              byte), only that when the same line is already listed, and exits
+#              3 when the sidecar is another document's
 #   snapshot   hash match, hash mismatch, no row, no section, and a row whose
 #              `인터뷰 기록=` names another file (whose hash does match)
 #
@@ -945,6 +950,104 @@ mkdir -p "$H3/config"
 vc "$H3" -- append 'fresh | 판단 | 새 항목 | -'
 [ "$RC" = 1 ] && grep -q '먼저 visual-config.sh seed' "$T/err" && [ ! -e "$H3/config/cc-cmds" ] \
   && pass "append: 호스트 파일이 없으면 거절하고 아무것도 만들지 않는다" || fail "append 호스트 없음 = ${RC}"
+
+# A candidate line handed over whole, without its `- `, and without its `- `
+# and backticks but with the source tail still on: all three are one ban line.
+BAN='spin-badge | 마크업 | 도는 배지 | animation:[^;]*spin'
+CAND='- `spin-badge` | 마크업 | 도는 배지 | animation:[^;]*spin — 2회 home'
+CAND2='- `ticker` | 판단 | 흐르는 띠 | - — 1회 list'
+write_bans() { printf '%s\n' 'mine | 판단 | 사람이 고친 줄 | -' "$@" > "$BF"; }
+write_cands() { # <owner-doc> <candidate line...>
+  local owner=$1
+  shift
+  write_side '(미발행)' "$owner"
+  # The same wording above the block is not a candidate line.
+  { printf '%s\n' "$CAND" '' '### 금지 후보' '' "$@"; } >> "$SIDE"
+}
+clear_doc_state
+for form in "$CAND" "${CAND#- }" 'spin-badge | 마크업 | 도는 배지 | animation:[^;]*spin — 2회 home'; do
+  write_bans
+  write_cands docs/feature.md "$CAND" "$CAND2"
+  cp "$SIDE" "$T/side.before"
+  vc "$H" -- append "$form"
+  [ "$RC" = 0 ] && [ "$(sed -n 2p "$BF")" = "$BAN" ] && cmp -s "$SIDE" "$T/side.before" \
+    && pass "append: '${form%% | *}' 꼴이 같은 금지 줄로 덧붙고 사이드카는 그대로다" || fail "append 꼴 '${form%% | *}' = ${RC} $(cat "$T/err")"
+  write_bans
+  vc "$H" -- append --from "$DOC" "$form"
+  [ "$RC" = 0 ] && grep -qxF '덧붙였다 — spin-badge' "$T/out" && [ "$(sed -n 2p "$BF")" = "$BAN" ] && [ "$(grep -c . "$BF")" = 2 ] \
+    && pass "append --from: '${form%% | *}' 꼴이 같은 금지 줄로 덧붙는다" || fail "append --from 꼴 '${form%% | *}' = ${RC} $(cat "$T/err")"
+  { write_side '(미발행)'; cat "$SIDE"; printf '%s\n' "$CAND" '' '### 금지 후보' '' "$CAND2"; } > "$T/side.want"
+  write_cands docs/feature.md "$CAND" "$CAND2"
+  write_bans
+  vc "$H" -- append --from "$DOC" "$form"
+  [ "$RC" = 0 ] && cmp -s "$SIDE" "$T/side.want" \
+    && pass "append --from: '${form%% | *}' 꼴이 그 후보 줄만 지우고 다른 바이트는 그대로 둔다" || fail "append --from 사이드카 '${form%% | *}' = ${RC} $(diff "$T/side.want" "$SIDE" || true)"
+done
+{ write_side '(미발행)'; cat "$SIDE"; printf '%s\n' "$CAND" '' ''; } > "$T/side.want"
+write_cands docs/feature.md "$CAND2"
+perm=$(ls -l "$SIDE" | cut -c1-10)
+write_bans
+vc "$H" -- append --from "$DOC" "$CAND2"
+[ "$RC" = 0 ] && cmp -s "$SIDE" "$T/side.want" && [ "$(ls -l "$SIDE" | cut -c1-10)" = "$perm" ] \
+  && pass "append --from: 마지막 후보를 지우면 표제도 지운다" || fail "append --from 표제 = ${RC} $(diff "$T/side.want" "$SIDE" || true)"
+# A block followed by another heading, and no newline at the end of the file.
+{ write_side '(미발행)'; cat "$SIDE"; printf '%s\n' "$CAND" '' ''; printf '## 뒤 섹션\n%s' "$CAND"; } > "$T/side.want"
+write_cands docs/feature.md "$CAND"
+printf '## 뒤 섹션\n%s' "$CAND" >> "$SIDE"
+write_bans
+vc "$H" -- append --from "$DOC" "$CAND"
+[ "$RC" = 0 ] && cmp -s "$SIDE" "$T/side.want" \
+  && pass "append --from: 다음 표제 뒤의 같은 문면과 없는 마지막 개행은 그대로다" || fail "append --from 블록 경계 = ${RC} $(diff "$T/side.want" "$SIDE" || true)"
+
+write_bans "$BAN"
+cp "$BF" "$T/bans.before"
+write_cands docs/feature.md "$CAND"
+vc "$H" -- append --from "$DOC" "$CAND"
+[ "$RC" = 0 ] && cmp -s "$BF" "$T/bans.before" && ! grep -qxF '### 금지 후보' "$SIDE" && grep -q '이미 있다' "$T/out" \
+  && pass "append --from: 같은 줄이 이미 있으면 목록은 그대로 두고 사이드카 줄만 지운다" || fail "append --from 같은 줄 = ${RC} $(cat "$T/out" "$T/err")"
+vc "$H" -- append --from "$DOC" "$CAND"
+[ "$RC" = 0 ] && cmp -s "$BF" "$T/bans.before" && ! grep -q '지웠다' "$T/out" \
+  && pass "append --from: 사이드카에 그 줄이 없으면 지울 것 없이 종료 0" || fail "append --from 지울 것 없음 = ${RC} $(cat "$T/out" "$T/err")"
+vc "$H" -- append "$CAND"
+[ "$RC" = 1 ] && grep -q '이미 있다' "$T/err" && pass "append: --from 이 없으면 같은 줄도 거절" || fail "append 같은 줄 = ${RC}"
+write_bans 'spin-badge | 판단 | 다른 설명 | -'
+cp "$BF" "$T/bans.before"
+write_cands docs/feature.md "$CAND"
+cp "$SIDE" "$T/side.before"
+vc "$H" -- append --from "$DOC" "$CAND"
+[ "$RC" = 1 ] && cmp -s "$BF" "$T/bans.before" && cmp -s "$SIDE" "$T/side.before" \
+  && pass "append --from: 같은 id 의 다른 줄이면 거절하고 사이드카도 그대로다" || fail "append --from 다른 줄 = ${RC}"
+
+write_bans
+write_cands docs-feature.md "$CAND"
+cp "$SIDE" "$T/side.before"
+vc "$H" -- append --from "$DOC" "$CAND"
+[ "$RC" = 3 ] && grep -q 'owner-doc' "$T/err" && grep -qxF "$BAN" "$BF" && cmp -s "$SIDE" "$T/side.before" \
+  && pass "append --from: 다른 문서의 사이드카면 덧붙인 줄을 두고 종료 3 과 사유" || fail "append --from owner-doc = ${RC} $(cat "$T/err")"
+[ -z "$(find "$(dirname "$SIDE")" -name '.visual.*')" ] && pass "append --from: 임시 파일을 남기지 않는다" || fail "append --from 임시 파일이 남았다"
+
+write_bans
+cp "$BF" "$T/bans.before"
+vc "$H" -- append --from "$T/no-such.md" "$CAND"
+[ "$RC" = 2 ] && cmp -s "$BF" "$T/bans.before" && pass "append --from: 풀리지 않는 문서는 종료 2 이고 목록은 그대로다" || fail "append --from 없는 문서 = ${RC}"
+for args in 1 2 4; do
+  case "$args" in
+    1) vc "$H" -- append --from ;;
+    2) vc "$H" -- append --from "$DOC" ;;
+    4) vc "$H" -- append --from "$DOC" "$CAND" "$CAND" ;;
+  esac
+  [ "$RC" = 2 ] && grep -q '^사용법' "$T/err" && cmp -s "$BF" "$T/bans.before" \
+    && pass "append --from: 인자 ${args}개는 사용법 오류" || fail "append --from 인자 ${args}개 = ${RC}"
+done
+
+write_bans
+vc "$H" -- append 'tick | 마크업 | 글 속 `code` 장식 | `[a-z]+`'
+[ "$RC" = 0 ] && grep -qxF 'tick | 마크업 | 글 속 `code` 장식 | `[a-z]+`' "$BF" \
+  && pass "append: 설명과 패턴 안의 백틱은 남는다" || fail "append 백틱 = ${RC} $(cat "$BF")"
+vc "$H" -- append '- `tick-two` | 마크업 | 글 속 `code` 장식 | `[a-z]+` — 3회 home'
+[ "$RC" = 0 ] && grep -qxF 'tick-two | 마크업 | 글 속 `code` 장식 | `[a-z]+`' "$BF" \
+  && pass "append: 후보 줄은 id 의 백틱 한 쌍만 떼인다" || fail "append 후보 백틱 = ${RC} $(cat "$BF")"
+clear_doc_state
 
 # --- snapshot -----------------------------------------------------------------
 R="$T/repo"

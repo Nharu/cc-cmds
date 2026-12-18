@@ -8267,15 +8267,14 @@ if [ -f "$FEED_SH" ]; then
   ( : ) & dead_pid=$!
   wait "$dead_pid" 2>/dev/null || true
 
-  # --- THE ACQUISITION WINDOW, AND IT IS THE DEFECT ITSELF -------------------
+  # --- THE ACQUISITION WINDOW, INSIDE THE GRACE PERIOD -----------------------
   #
-  # Token present, ownership record absent: the state a holder passes through
-  # between winning the `mkdir` and writing down who it is. While the record
-  # lived in a separate file the liveness test opened by asking whether that file
-  # existed, so this state answered "nobody holds this" and an arriving instance
-  # reclaimed a lock whose owner was alive and running. Nothing asserted it,
-  # because every fixture created the two artifacts together and so never stood
-  # in the window the two-artifact design opened.
+  # Token present, ownership record absent, and the directory made just now: the
+  # state a holder passes through between winning the `mkdir` and writing down
+  # who it is. Inside the grace period this reads as alive, so an arriving
+  # instance backs off with 0, reclaims nothing, leaves the lock in place, and
+  # says it is waiting on a record rather than that a channel is running — with
+  # no empty `(pid )` pair, because there is no pid to show.
   rm -rf "$FEED_LD"
   mkdir -p "$FEED_LD"
   feed_once _win
@@ -8290,6 +8289,73 @@ if [ -f "$FEED_SH" ]; then
   else
     bad "피드 락" "물러나면서 획득 중인 락을 지웠다"
   fi
+  if grep -qF '(pid )' "$FEED_RD/out_win" 2>/dev/null; then
+    bad "피드 락" "기록 없는 락 앞에서 빈 pid 괄호를 찍었다: $(tr '\n' ' ' < "$FEED_RD/out_win")"
+  else
+    ok "기록 없는 락 앞에서 빈 pid 괄호를 찍지 않는다"
+  fi
+  if grep -q '주인 기록이 아직 없습니다' "$FEED_RD/out_win" 2>/dev/null; then
+    ok "기록 없는 락 때문에 물러난다는 것을 따로 말한다"
+  else
+    bad "피드 락" "기록 없는 락 앞에서 물러난 까닭을 말하지 않았다: $(tr '\n' ' ' < "$FEED_RD/out_win")"
+  fi
+
+  # --- AN UNRECORDED LOCK PAST THE GRACE PERIOD IS AN ORPHAN ----------------
+  #
+  # A reboot or a kill between the `mkdir` and the record leaves a directory
+  # with no holder that nothing will ever record. Old enough, it is reclaimed on
+  # the first re-arm and the channel comes up; a lock whose modification time
+  # is far in the future (the clock stepped back after it was made) is the same.
+  #
+  # The channel says `채널 시작` only on a pass that emits no ledger row and
+  # finds no earlier beat, so the cursor is set to the fixture ledger's one row
+  # first; otherwise the pass prints that row and the start line never appears.
+  # The cursor, beat and read mark these two runs leave are removed after them,
+  # so the cases below see the run directory as they did before.
+  rm -rf "$FEED_LD"
+  mkdir -p "$FEED_LD"
+  touch -t 200001010000 "$FEED_LD"
+  printf '1\n' > "$FEED_RD/feed.cursor"
+  feed_once _stale
+  check "기록 없는 오래된 락 앞에서 재장전은 0 으로 끝난다" "$feed_rc" "0"
+  if grep -q '회수' "$FEED_RD/err_stale" 2>/dev/null; then
+    ok "기록 없는 오래된 락을 회수한다"
+  else
+    bad "피드 락" "기록 없는 오래된 락을 회수하지 않았다: $(tr '\n' ' ' < "$FEED_RD/err_stale")"
+  fi
+  if grep -q '채널 시작' "$FEED_RD/out_stale" 2>/dev/null; then
+    ok "기록 없는 오래된 락을 회수한 뒤 채널이 선다"
+  else
+    bad "피드 락" "기록 없는 오래된 락 뒤에 채널이 서지 않았다: $(tr '\n' ' ' < "$FEED_RD/out_stale")"
+  fi
+  if grep -q '이미 돌고 있습니다' "$FEED_RD/out_stale" 2>/dev/null; then
+    bad "피드 락" "기록 없는 오래된 락을 살아 있는 채널로 읽었다"
+  else
+    ok "기록 없는 오래된 락을 살아 있는 채널로 읽지 않는다"
+  fi
+  if [ -d "$FEED_LD" ]; then
+    bad "피드 락" "기록 없는 오래된 락을 회수한 실행이 락을 남겼다"
+  else
+    ok "기록 없는 오래된 락을 회수한 실행은 끝난 뒤 락을 남기지 않는다"
+  fi
+
+  rm -rf "$FEED_LD"
+  mkdir -p "$FEED_LD"
+  touch -t 209901010000 "$FEED_LD"
+  feed_once _future
+  check "기록 없는 미래 시각 락 앞에서 재장전은 0 으로 끝난다" "$feed_rc" "0"
+  if grep -q '회수' "$FEED_RD/err_future" 2>/dev/null; then
+    ok "기록 없는 미래 시각 락을 회수한다"
+  else
+    bad "피드 락" "기록 없는 미래 시각 락을 회수하지 않았다: $(tr '\n' ' ' < "$FEED_RD/err_future")"
+  fi
+  if [ -d "$FEED_LD" ]; then
+    bad "피드 락" "기록 없는 미래 시각 락을 회수한 실행이 락을 남겼다"
+  else
+    ok "기록 없는 미래 시각 락을 회수한 실행은 끝난 뒤 락을 남기지 않는다"
+  fi
+  rm -rf "$FEED_LD"
+  rm -f "$FEED_RD/feed.cursor" "$FEED_RD/feed.heartbeat" "$FEED_RD/.feed.readmark"
 
   # --- AND THE SETTLED ORPHAN IS STILL RECLAIMED ----------------------------
   #

@@ -28,6 +28,15 @@
 # but neither its weight nor its presence holds back the next ticket, since a
 # dev server lives for hours. Records without the two lines read as `-`.
 #
+# A run of 10 seconds or more leaves its measured weight in `weights/<weight
+# key>`, and the worktrees of one repository share a command's key. The first
+# line of that file is the weight, an integer; the second, `samples=<n> <n>...`,
+# holds the last five measurements, oldest first, and the weight is the largest
+# of them. A file without the second line reads as one measurement. A run that
+# started or ended with load1 at or above the CPU count, or with a load that
+# could not be read, measures low because it shared the CPUs: its weight is
+# taken only when it is above the current one.
+#
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
@@ -561,6 +570,49 @@ hq_weight_calc() {
   printf '%s' "$w"
 }
 
+# 0 when load1 $1 shows the CPUs were shared: at or above the CPU count, or
+# unknown.
+hq_load_shared() {
+  [ -n "$1" ] || return 0
+  ! awk -v l="$1" -v n="$(hq_ncpu)" 'BEGIN { exit !(l + 0 < n + 0) }'
+}
+
+# Records measured weight $2 of weight key $1, whose run started at load1 $3
+# and ended at load1 $4: the file keeps the last five measurements and their
+# maximum, as the header says. Two runs of one key that end together may lose
+# one of the two measurements.
+hq_weight_note() {
+  local f cur="" line="" tok max=0
+  local -a toks=() keep=()
+  case "$2" in ''|*[!0-9]*) return 0 ;; esac
+  f=$(hq_weight_file "$1")
+  if [ -r "$f" ]; then
+    { IFS= read -r cur; IFS= read -r line; } 2>/dev/null < "$f" || true
+  fi
+  case "$cur" in *[!0-9]*) cur="" ;; esac
+  [ "${#cur}" -le 6 ] || cur=""
+  if hq_load_shared "$3" || hq_load_shared "$4"; then
+    [ "$2" -gt "${cur:-$C_DEFAULT_WEIGHT}" ] || return 0
+  fi
+  case "$line" in
+    samples=*) IFS=' ' read -r -a toks <<< "${line#samples=}" ;;
+    *) toks=("$cur") ;;
+  esac
+  for tok in ${toks[@]+"${toks[@]}"} "$2"; do
+    case "$tok" in ''|*[!0-9]*) continue ;; esac
+    [ "${#tok}" -le 6 ] || continue
+    keep+=("$((10#$tok))")
+  done
+  [ "${#keep[@]}" -gt 0 ] || return 0
+  [ "${#keep[@]}" -le 5 ] || keep=("${keep[@]:${#keep[@]}-5}")
+  for tok in "${keep[@]}"; do
+    [ "$tok" -le "$max" ] || max=$tok
+  done
+  local IFS=' '
+  hq_put "$f" "$max
+samples=${keep[*]}"
+}
+
 # Sets HQ_CMS to the children CPU milliseconds of this shell so far (empty when
 # unknown). Called in this shell, never in a command substitution: a subshell
 # has no children of its own to report.
@@ -873,7 +925,7 @@ hq_forward() {
 }
 
 hq_cmd_run() {
-  local rc t0 t1 c0 c1 w
+  local rc t0 t1 c0 c1 l0 w
   hq_parse_opts "$@"
   shift "$O_REST"
   [ "$#" -gt 0 ] || hq_usage
@@ -906,6 +958,7 @@ hq_cmd_run() {
   trap 'hq_forward INT' INT
   trap 'hq_forward TERM' TERM
   trap 'hq_forward HUP' HUP
+  l0=$(hq_load1)
   hq_child_ms
   c0=$HQ_CMS
   t0=$(hq_now)
@@ -930,7 +983,7 @@ hq_cmd_run() {
   HQ_LEASE=""
   if [ -n "$c0" ] && [ -n "$c1" ] && [ -n "$O_KEY" ]; then
     w=$(hq_weight_calc $((c1 - c0)) $((t1 - t0)))
-    [ -z "$w" ] || hq_put "$(hq_weight_file "$O_KEY")" "$w" || true
+    [ -z "$w" ] || hq_weight_note "$O_KEY" "$w" "$l0" "$(hq_load1)" || true
   fi
   exit "$rc"
 }

@@ -37,7 +37,7 @@ These rules decide what a phase may do and where it stops. They stay near the to
 
 **CFI-5 — The review loop is capped at three rounds with a fresh reviewer each.** A round that yields no verdict counts as a failed round. In 생성 and `처음부터 다시 생성`, after the third failed round the phase stops and asks (`contract.md` §3 and Step 3 below). In `수정 반영` the cap does not stop the phase: after the third round its candidate is published as a new version even on `REJECT`, and only a third round with no verdict publishes nothing (`contract.md` §8 7). Authors and reviewers are read-only subagents; the parent writes every file, and rejects an edit pair whose id is not on that round's fix list.
 
-**CFI-6 — Host files are written by `seed` and `append` only.** The ban list grows only by a candidate the person approved item by item, passed verbatim to `visual-config.sh append`. Nothing in this skill edits a host file with the file-edit tools.
+**CFI-6 — Host files are written by `seed` and `append` only.** The ban list grows only by a candidate the person approved item by item, passed verbatim to `visual-config.sh append --from <document>`. Nothing in this skill edits a host file with the file-edit tools.
 
 ## Step 0: Tool loading
 
@@ -141,7 +141,7 @@ After writing, tell the person: if an autopilot run is waiting on these screens,
 
 **금지 후보 승인.** For each line under `### 금지 후보`, show the id, kind, description, pattern and source screen.
 
-- `등급 2` AskUserQuestion per candidate — 옵션 `승인` / `거절` / `나중에` — and for `승인` pass the line verbatim to `visual-config.sh append` and report its output. Remove approved and rejected lines from the sidecar; keep `나중에`.
+- `등급 2` AskUserQuestion per candidate — 옵션 `승인` / `거절` / `나중에` — and for `승인` run `visual-config.sh append --from <document> <line>`, the line as it stands in the sidecar as one argument, and report its output. The helper removes the approved line from the sidecar; this skill removes only the rejected ones and keeps `나중에`. Exit 3 → the line is on the ban list and the sidecar still holds it: tell the person the reason the helper printed and run the same command again, which removes the sidecar line alone.
 
 ## Step 6: The paste block
 
