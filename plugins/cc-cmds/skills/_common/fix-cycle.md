@@ -68,7 +68,7 @@ Run after the last fix commit and before the turn ends. It has two branches.
 
 Run the repository's pre-push check, as its own instructions name it, once after the last commit, and hand it the test sections the diff reaches, chosen the way the repository's instructions choose sections (cc-cmds: `make check-push CHECK_PUSH_SECTIONS=…`). Do not run the sections handed to it a second time beside it; while fixing, run only the sections that failed. In a repository whose pre-push check takes no sections, run them once beside it, on this host. A section that runs a path differently on macOS runs whole all the same. Do not run a full test-gate pass.
 
-When the repository's section selector takes `--estimate` (cc-cmds' `scripts/test-gate.sh`), size each narrowed run before starting it; a repository whose selector does not keeps the rules above as they are. Run the selector with the same arguments and `--estimate` first, and start the run as a harness-tracked background task with the recommended limit it printed. When the limit cuts the run, read the last progress line of its output (`test-gate: 진행 — 절 <id> <초>초째(예상 <e>초) · …`): elapsed within three times the estimate, or no estimate, is not a stall, so start the same set once more with twice the limit (at most 7200000), never dropping or splitting a section, and not at all when the recommended limit was already 7200000. Past three times, write `멈춤 의심 — 절 <id>, <경과>초(예상 <e>초)` on the `**시험 범위**` line. `백그라운드 제한에 잘림 — 판정 없음` is only for a second run that was cut too, and for a run started at 7200000 that was cut. check-push starts at 7200000: on `미완`, or when that limit cut it before any `실패 확정` line that a `무관` verdict does not answer, fetch the base and run the same command again, at most three runs a commit, cut ones counted. Its `CI 몫 — <목표>` lines go onto the `**시험 범위**` line, and how it ends is read by **How the pre-push check ended** below.
+When the repository's section selector takes `--estimate` (cc-cmds' `scripts/test-gate.sh`), size each narrowed run before starting it; a repository whose selector does not keeps the rules above as they are. Run the selector with the same arguments and `--estimate` first, and start the run as a harness-tracked background task with the recommended limit it printed. When the limit cuts the run, read the last progress line of its output (`test-gate: 진행 — 절 <id> <초>초째(예상 <e>초) · …`): elapsed within three times the estimate, or no estimate, is not a stall, so start the same set once more with twice the limit (at most 7200000), never dropping or splitting a section, and not at all when the recommended limit was already 7200000. Past three times, write `멈춤 의심 — 절 <id>, <경과>초(예상 <e>초)` on the `**시험 범위**` line. `백그라운드 제한에 잘림 — 판정 없음` is only for a second run that was cut too, and for a run started at 7200000 that was cut. check-push starts at 7200000: on `미완`, or when that limit cut it before any `실패 확정` line that a `무관` verdict does not answer, read the cause first (**How the pre-push check ended** below); unless it is the load, fetch the base and run the same command again until the `코드=` count reaches its cap — at most three runs a commit, cut ones counted, where the repository's check prints no such count. Its `CI 몫 — <목표>` lines go onto the `**시험 범위**` line, and how it ends is read by **How the pre-push check ended** below.
 
 A narrowed run that ends with `test-gate: 판정=부하통과` passed. Its `test-gate: 부하 실패 —` lines name load-marked wall-clock assertions that failed and then passed when their section ran again alone; they are not a regression and not a reason to run anything again. Carry each such section id onto the `**시험 범위**` line as `부하 실패 <절 id>`. A `test-gate: 회귀 —` line, and a load-marked failure in a full run, are ordinary failures.
 
@@ -76,17 +76,35 @@ The `**시험 범위**` line names the sections run and the regression tests que
 
 **How the pre-push check ended.** This paragraph, the halt record and the answers below bind a fix cycle, a first implementation and a base resolution's merge alike.
 
+**Read the cause first.** After every end that is not a pass, a cut run included, call the repository's cause command (cc-cmds: `make check-push-cause`) and read `마지막=` on its `원인 셈 — …` line. Its `코드=<n>/<max>` and `부하=<n>/<max>` count this commit's attempts in this run, each against its own cap, and its `원인 — <항목>: …` lines give each item's cause.
+
+- **`마지막=코드`, `마지막=없음`, `마지막=도는 중`, or a repository whose check has no such command** — the rules below, as they stand. An item whose own `원인` line reads `부하` is not this change's failure there either.
+- **`마지막=부하`, and the `부하=` count below its cap** — the host was saturated, so this run says nothing about the commit. Do not run the check again in this session, fix nothing and revert nothing. Write the load wait record below and end the turn: the run checks the same commit again once the load has fallen.
+- **`마지막=부하`, and the `부하=` count at or past its cap** — do not push. Write the halt record of a check that still fails.
+
+**One exception, once a stage.** A first implementation or a base resolution that can quote one line of the failing output and one line of its own change and explain the defect with the two may fix it inside the declared files although the cause reads `부하`, and check the new commit. It is not for an assertion on elapsed time or on order. When the new commit's check ends on `부하` too, fix nothing more and write the load wait record. A stage dispatched with `재검사:` does not use it.
+
+- **Exit 0 with `부하 실패 뒤 통과 — <항목>` lines** — an earlier check of this commit failed on that item under load, and this one passed it. Copy each such line verbatim onto the `**시험 범위**` line, then push. `부하 실패 <절 id>` on the same line is another thing: a section that failed and then passed alone inside one test-gate run (`판정=부하통과`).
 - **Exit 0 with `무관 실패 — …` lines** — the base gives the same failures and the pull request's CI runs those checks again. Copy each such line onto the `**시험 범위**` line and go on to the push. Revert nothing for them.
-- **Exit 1, or a cut run whose output has a `실패 확정` line for an item with no `무관` verdict** — do not run the check again on the same commit; an item cut before its verdict is judged from the output. Read its `무관 판정 — <항목>: …` lines. An item that reads `미확인 · 베이스 통과 · 재실행 실패` is this change's failure: a first implementation or a base resolution fixes it inside the declared files and checks the new commit; a fix cycle takes the one revert below. In a repository whose check prints no such line, write `무관 판정 없음 — 이 레포의 검사가 내지 않음` where a verdict line is asked for, and judge from the output whether the change made the failure.
-- **A failure left after that, an `앞선 실패 — …` line no person's answer covers, or a third run that did not finish** (`미완`, or cut) — do not push. Write the halt record below. A pass that carries an `앞선 실패` line is not a pass: the same commit failed there before, and only a person settles that.
+- **Exit 1, or a cut run whose output has a `실패 확정` line for an item with no `무관` verdict** — do not run the check again on the same commit; an item cut before its verdict is judged from the output. Read its `무관 판정 — <항목>: …` lines. An item that reads `미확인 · 베이스 통과 · 재실행 실패` is this change's failure when its cause reads `코드` or the check prints none: a first implementation or a base resolution fixes it inside the declared files and checks the new commit; a fix cycle takes the one revert below. In a repository whose check prints no such line, write `무관 판정 없음 — 이 레포의 검사가 내지 않음` where a verdict line is asked for, and judge from the output whether the change made the failure.
+- **A failure left after that, an `앞선 실패 — …` line no person's answer covers, or a run that did not finish (`미완`, or cut) with the `코드=` count at its cap** — the third such run where the check prints no count — do not push. Write the halt record below. A pass that carries an `앞선 실패` line is not a pass: the same commit failed there before, and only a person settles that.
 
 **The one revert of a fix cycle.** When the pre-push check or a chosen section fails and the failure narrows to one item's fix commit, undo that commit with one `git revert` commit, record the item as `수정 불가 — push 전 검사 실패: <check name>`, and run the failed check once more on the new commit. This revert commit is not the one commit the fix check allows. Do not fix the failure and run again. When the failure does not narrow to one item, or the second run fails too, write the halt record.
+
+**The load wait record.** Its path and envelope are every halt record's; these fields are fixed, because the gate reads them:
+
+- `**분류**: precondition-failed`; `**스텝**` is `push 전 검사 부하 대기 — <항목 또는 미완>`, beginning with that literal.
+- `**질문 문면**` says that the same commit is checked again once the host's load has fallen.
+- `**관측 상세**` is, one to a line, `커밋=<40-hex sha of HEAD>`, `이어 갈 일=<첫 구현|수정 사이클|베이스 해소|CI 수정|리드 수정>`, `절=<id,…|없음>`, `목표=<이름,…|없음>` — the sections and goals this check was handed — then the `원인 셈` line and the `원인` lines verbatim. A lead fix adds its per-item result lines (`review-unattended`, the lead fix mode). A stage dispatched with `재검사:` copies `이어 갈 일`, `절`, `목표` and the per-item lines of the record it was handed.
+- `**선택지**: (없음)` and `**추천**: (없음)`, exactly so; no `**추천 근거**`, no `**선택지 리스크**` and neither confirmation field, since the gate measures the load itself.
+
+Nobody is asked: the routing shift dispatches the check again (`recheck_next[]`). In a fixed-graph run, which has no shift, a person answers the record with `원인 해소 후 재개`, and the session it is re-attached to runs the check once on the same commit and reads its end by this section.
 
 **The halt record of a check that still fails.**
 
 - `**분류**: precondition-failed`; `**스텝**` is `push 전 검사 실패 — <항목>`, beginning with that literal.
 - `**질문 문면**` names the failed or unfinished items and quotes the tail of their output.
-- `**관측 상세**` is `커밋=<40-hex sha of HEAD>`, then the `무관 판정`, `앞선 실패` and `미완` lines verbatim.
+- `**관측 상세**` is `커밋=<40-hex sha of HEAD>`, then the `무관 판정`, `앞선 실패`, `미완` and `원인 셈` lines verbatim.
 - `**선택지**:` is followed by these four lines, verbatim:
 
 ```
@@ -96,14 +114,14 @@ The `**시험 범위**` line names the sections run and the regression tests que
 - `세그먼트 park` — 이 세그먼트를 런 끝까지 내려놓습니다.
 ```
 
-- `**추천**` is `` `이 세그먼트에서 고친다` `` when any item left reads `베이스 통과 · 재실행 실패`, and `` `원인 해소 후 다시 검사` `` otherwise. `**추천 근거**` is `기기 사실:` followed by that item's line, verbatim.
+- `**추천**` is `` `이 세그먼트에서 고친다` `` when any item left reads `베이스 통과 · 재실행 실패`, and `` `원인 해소 후 다시 검사` `` otherwise and whenever the record stands on the `부하=` cap. `**추천 근거**` is `기기 사실:` followed by that item's line, verbatim.
 - The risk line is fixed: ``**선택지 리스크**: `원인 해소 후 다시 검사` — 원인이 남아 있으면 같은 실패로 다시 멈춘다 / `이 세그먼트에서 고친다` — 원인이 변경 밖이면 세그먼트와 상관없는 수정이 섞인다 / `무관으로 보고 push` — 실패가 가리키는 결함이 PR 에 들어가고 CI 가 그 검사를 돌리지 않으면 머지까지 드러나지 않는다 / `세그먼트 park` — 이 세그먼트의 변경이 이 런에서 착지하지 않는다``.
 
 Only a person answers this record. The commits stay, so no uncommitted path is left behind, and the `**시험 범위**` line names the failed check and the reverted commit, when there is one.
 
 **Re-attached with a person's answer to it.**
 
-- `원인 해소 후 다시 검사` → fetch the base and run the pre-push check again on the same commit. The answer covers the `앞선 실패` lines of that run, so a pass that carries them is a pass: copy them onto the `**시험 범위**` line and push. A failure is read as above.
+- `원인 해소 후 다시 검사` → fetch the base and run the pre-push check again on the same commit. The answer covers the `앞선 실패` lines of that run, so a pass that carries them is a pass: copy them onto the `**시험 범위**` line and push. One answer buys one check: a failure is read as above, and one that ends on `부하` again is past the cap already, so it writes this same record anew.
 - `이 세그먼트에서 고친다` → fix the failure inside the declared files in a new commit, a fix cycle included, and run the pre-push check on it.
 - `무관으로 보고 push` → compare HEAD with the record's `커밋=`. When they are equal, push that one commit without a stamp, do not ask `make check-push-verify` to pass, and write `사람 수용 — <항목>` on the `**시험 범위**` line. When they differ, push nothing and write a new halt record.
 - `세그먼트 park` → the shift parks the segment and does not re-attach this session.

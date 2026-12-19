@@ -243,6 +243,14 @@ A conflict whose resolution would change behaviour the design document's binding
 
   **Re-attached with `선언 밖 수정 허용`**, fix only the file the record's `**원인 경로**` names, run the checks that reach that file, and commit and push the segment branch the way the inside-cause branch above does, then end. The other three answers do not re-attach this session: the gate opens the rerun round, judges the merge by the accepted checks, or parks the segment.
 
+**A `재검사: <sha>` line in the prompt is a check run again, not a scope directive, and it takes neither process.** It emits no plan, edits no design document, fixes nothing except where item 5 says so, and neither the start disposition nor the end obligation applies to it:
+
+1. `git rev-parse HEAD` equals `<sha>` and `git status --short` is empty; otherwise halt with `분류: precondition-failed`, naming what you read in `**관측 상세**`.
+2. **Read the record the line's `기록:` piece names.** Its `**관측 상세**` gives `이어 갈 일=`, `절=` and `목표=` (`없음` is an empty list). An unreadable record or a missing piece is the same halt.
+3. **Fetch the base and run the pre-push check once**, with exactly those sections and goals, as `## Tests of a fix cycle` of `_common/fix-cycle.md` says, and no other test.
+4. **It passed** → copy every `부하 실패 뒤 통과 — <항목>` and `무관 실패 — …` line verbatim onto the `**시험 범위**` line, push the way a stage of the kind `이어 갈 일` names does, finish what that kind does after its push (the verdict lines on an open pull request, a residual item's result line), and end.
+5. **It did not pass** → read its end by **How the pre-push check ended** of that file. Change a file only when the cause reads `코드`, by that section's rule for the kind `이어 갈 일` names; a CI fix follows a first implementation's.
+
 A fix that would change behaviour the design document's binding tier fixes is CFI-U3's case, not this one's.
 
 ---
