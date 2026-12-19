@@ -628,6 +628,354 @@ for or_no in '원천승인 AP-5' '원천중단 I1#1.md'; do
 done
 SL_ASKED=""
 
+# ---------------------------------------------------------------------------
+# 12e. 이어감 — 사람이 이어 가기로 정산한 무효화 종료의 원인 해소
+# ---------------------------------------------------------------------------
+# A void end a person chose to continue (`재킥 원인=해당없음`, `종료 부류=이어감`)
+# opens a successor only once every cause it stopped on is gone: the record a
+# parked segment's `세그먼트 park` answer names, judged by that record's own
+# confirmation command, or else a person's answer. The judge runs the command
+# through the gate's probe and leaves the source as it found it.
+CR_BR=$(cd "$WT" && git rev-parse --abbrev-ref HEAD)
+CR_CMD='git rev-parse --abbrev-ref HEAD'
+CR_GH='gh pr view 7 --repo t/rk --json state --jq .state'
+# The fake gh logs the GH_CONFIG_DIR it ran under, makes a file there as the
+# real one does, and answers MERGED. The probe is told of it by name
+# (CC_GATE_CONFIRM_GH): the driver puts the system directories first on PATH,
+# so a real gh in one of them would run instead of a stub placed ahead.
+CR_GHLOG="$WORK/cr-gh.log"; : > "$CR_GHLOG"
+mkdir -p "$WORK/cr-ghbin"
+cat > "$WORK/cr-ghbin/gh" <<CRGH
+#!/bin/sh
+printf '%s\n' "\${GH_CONFIG_DIR:-}" >> "$CR_GHLOG"
+if [ -n "\${GH_CONFIG_DIR:-}" ]; then mkdir -p "\$GH_CONFIG_DIR" && : > "\$GH_CONFIG_DIR/hosts.yml"; fi
+printf 'MERGED\n'
+CRGH
+chmod +x "$WORK/cr-ghbin/gh"
+# cr_rec <name> [<command> <expected line>] [옵션] — a stage's halt record under
+# the current fixture run's halt/: no option and classed precondition-failed,
+# with both confirmation fields when a command is given; `옵션` gives it an
+# option line, so the probe does not read it whatever its fields say.
+cr_rec() {
+  local f="$FX_RUN_DIR/halt/$1"
+  mkdir -p "${f%/*}"
+  {
+    printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=%s; run=%s -->\n' "${1%.md}" "$FX_RUN_ID"
+    printf '**중단 시각**: 2026-11-04T00:00:00Z\n**스킬**: implement-unattended\n**스텝**: Step 1 외부 선행 미충족 — 다른 PR 의 머지\n'
+    printf '**분류**: precondition-failed\n**질문 문면**: %s 의 선행 대기\n' "${1%.md}"
+    if [ "${4:-}" = 옵션 ]; then printf '**선택지**:\n%s\n' '- `재시도` — 세션을 다시 붙인다'; else printf '**선택지**:\n'; fi
+    [ -z "${2:-}" ] || printf '**해소 확인 명령**: `%s`\n**해소 기대 출력**: `%s`\n' "$2" "$3"
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$f"
+}
+# cr_park <segment> <record name> [무다이제스트] — the segment runs, a person
+# answers its record `세그먼트 park`, and the segment parks. The answer row
+# carries the record's sha256 at that moment, as the gate's own writers do; the
+# third argument leaves the field out.
+cr_park() {
+  fx_segment "$1" 구현
+  if [ "${3:-}" = 무다이제스트 ]; then
+    fx_row '중단 답' "세그먼트=$1" "중단 기록=$FX_RUN_DIR/halt/$2" '선택지=세그먼트 park' '답한 주체=사람'
+  else
+    fx_row '중단 답' "세그먼트=$1" "중단 기록=$FX_RUN_DIR/halt/$2" '선택지=세그먼트 park' '답한 주체=사람' \
+      "기록 다이제스트=$(sha "$FX_RUN_DIR/halt/$2")"
+  fi
+  fx_segment "$1" park
+}
+# cr_dep <segment> <predecessor> — the segment parks behind that predecessor.
+cr_dep() {
+  fx_segment "$1" 구현
+  fx_row 'blocked' "대상=$1" "스코프=cone" "원인=무효화" "사유=선행 무효화" "미완 선행=$2"
+  fx_segment "$1" park
+}
+# cr_settle <n> <option> [무주체] — a person's answer to clause C1's n-th
+# evidence request, the record made first; CR_LN is the answer's ledger line.
+# The third argument leaves `답한 주체` out, as a row written before that field
+# existed has none.
+cr_settle() {
+  local r="$FX_RUN_DIR/halt/shift/clause-C1#$1.md"
+  mkdir -p "${r%/*}"
+  printf '# 종료 절 근거 요청\n\n**질문 문면**: 종료 절 C1 의 근거를 내 주세요\n' > "$r"
+  if [ "${3:-}" = 무주체 ]; then
+    fx_row '중단 답' "세그먼트=clause-C1" "중단 기록=$r" "선택지=$2" "기록 다이제스트=$(sha "$r")"
+  else
+    fx_row '중단 답' "세그먼트=clause-C1" "중단 기록=$r" "선택지=$2" '답한 주체=사람' "기록 다이제스트=$(sha "$r")"
+  fi
+  CR_LN=$(wc -l < "$FX_LEDGER" | tr -d ' ')
+}
+# cr_clause <n> — clause C1 settled `불가능` on ledger line n.
+cr_clause() { fx_row '종료 절' "id=C1" "상태=불가능" "근거=중단 답 줄 $1"; }
+cr_src() { P_EXTRA="$SEAT_ROW" mk_prev "$1"; }
+cr_end() { seat_end 해당없음 이어감; }
+# cjdg <id> [args…] — judge with a read credential and the fake gh.
+cjdg() { CC_GATE_TOKEN_RO=rk-fixture-ro CC_GATE_CONFIRM_GH="$WORK/cr-ghbin/gh" jdg "$@"; }
+# cwait <output> <key> — the question of the wait under that key.
+cwait() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == "대기" && $3 == k { print $4; exit }'; }
+cbasis() { printf '%s\n' "$1" | awk -F'\t' '$1 == "사실" && $2 == "원인 해소 근거" { printf "%s|%s|%s|%s\n", $3, $4, $5, $6 }'; }
+cgh_n() { wc -l < "$CR_GHLOG" | tr -d ' '; }
+
+# 1 — the parked segment's record has a confirmation command that matches now.
+CR=20261101-ae000001
+cr_src "$CR"; cr_rec 'B#1.md' "$CR_CMD" "$CR_BR"; cr_park B 'B#1.md'; cr_end
+before=$(src_sum "$CR")
+out=$(cjdg "$CR")
+check "12e: 원인 기록의 해소 확인 명령이 기대 출력과 맞으면 허용이고 L11 이 없다" "$(col "$out" 판정)/$(fired "$out")" "허용/"
+[ "$(col "$out" 판정)" = "허용" ] || { printf '%s\n' "$out"; tail -2 "$WORK/rk.err"; } >&2
+check "12e: 사실 줄 원인 해소는 1/1 이다" "$(fact "$out" '원인 해소')" "1/1"
+check "12e: 원인 해소 근거 줄은 기록·명령·작업 디렉터리·일치를 싣는다" "$(cbasis "$out")" "B#1.md|$CR_CMD|$WT|일치"
+# 7 — the probe leaves the source as it was: files, run directory and index.
+check "12e: 확인 명령을 실행한 판정도 원천 파일·런 디렉터리·색인을 바꾸지 않는다" "$(src_sum "$CR")" "$before"
+check "12e: 원천 런 디렉터리에 confirm·gh-ro 가 생기지 않는다" \
+  "$(ls -d "$FX_RUN_DIR/confirm" "$FX_RUN_DIR/gh-ro" 2>/dev/null)" ""
+out=$(jdg RKJ-E1)
+check "12e: 이어감이 아닌 원천의 원인 해소 사실은 - 다" "$(fact "$out" '원인 해소')/$(cnt "$out" '원인 해소 근거')" "-/0"
+
+# 2 — the same cause, the output differs from the expected line.
+CR2=20261101-ae000002
+cr_src "$CR2"; cr_rec 'B#1.md' "$CR_CMD" release; cr_park B 'B#1.md'; cr_end
+out=$(cjdg "$CR2")
+check "12e: 출력이 기대와 다르면 대기이고 키는 원인해소 <기록 이름> 이다" \
+  "$(col "$out" 판정)/$(col "$out" 대기)/$(col "$out" 대기 3)/$(fired "$out")" "대기/원인해소/원인해소 B#1.md/"
+check "12e: 그 질문은 기록의 질문 문면과 다르다는 문장이다" "$(cwait "$out" '원인해소 B#1.md')" \
+  "B#1 의 선행 대기 — 해소 확인 명령 \`$CR_CMD\` 의 출력이 기대 출력 \`release\` 와 다릅니다(출력 ${#CR_BR} 바이트)"
+check "12e: 풀리지 않은 원인은 원인 해소 0/1 이다" "$(fact "$out" '원인 해소')" "0/1"
+# 4 — a person's answer under the key resolves it.
+printf '원인해소 B#1.md\t원인이 풀렸음 — 새 런 열기\n' > "$WORK/asked-cr-yes"
+out=$(cjdg "$CR2" --asked "$WORK/asked-cr-yes")
+check "12e: 원인해소 키에 답하면 허용이고 근거는 사람 답이다" \
+  "$(col "$out" 판정)/$(fact "$out" '원인 해소')/$(cbasis "$out")" "허용/1/1/B#1.md|-|-|사람 답"
+# 8 — verify-subset takes only 「원인이 풀렸음 — 새 런 열기」 under that key.
+printf '원인해소 B#1.md\t후속 런을 열지 않음\n' > "$WORK/asked-cr-no"
+SL_ASKED="$WORK/asked-cr-no"; seat_link "$CR2" 20261101-ae000102
+check "12e: 원인해소 키에 다른 답을 단 좌석 경로는 verify-subset 이 원인해소로 거절한다" "$SL_RC/$SL_VS/$SL_VSN" "0/실패/원인해소"
+[ "$SL_VS" = "실패" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+SL_ASKED="$WORK/asked-cr-yes"; seat_link "$CR2" 20261101-ae000202
+check "12e: 원인이 풀렸음으로 답한 좌석 경로는 verify-subset 을 통과한다" "$SL_RC/$SL_VS" "0/통과"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+SL_ASKED=""
+
+# 3 — no confirmation fields, or a record with an option: nothing runs.
+CR3=20261101-ae000003
+cr_src "$CR3"; cr_rec 'B#1.md'; cr_park B 'B#1.md'; cr_end
+out=$(cjdg "$CR3")
+check "12e: 해소 확인 필드가 없는 원인 기록은 대기이고 명령이 없다는 질문이다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')" "대기/B#1 의 선행 대기 — 이 기록에는 해소 확인 명령이 없습니다 — 원인이 풀렸는지 확인해 주세요"
+CR3B=20261101-ae000013
+cr_src "$CR3B"; cr_rec 'B#1.md' "$CR_GH" MERGED 옵션; cr_park B 'B#1.md'; cr_end
+n0=$(cgh_n)
+out=$(cjdg "$CR3B")
+has "12e: 선택지가 있는 기록의 필드 모양 줄은 명령으로 읽지 않는다" "$(cwait "$out" '원인해소 B#1.md')" "이 기록에는 해소 확인 명령이 없습니다"
+check "12e: 그 기록의 명령은 실행되지 않는다" "$(cgh_n)" "$n0"
+
+# 5 — no parked segment: the cause is the clause settled 「…이어 가기」.
+CR5=20261101-ae000005
+cr_src "$CR5"; cr_settle 1 '불가능으로 정산하고 이어 가기'; cr_clause "$CR_LN"; cr_end
+out=$(cjdg "$CR5")
+check "12e: park 없이 이어 가기로 정산한 절만 있으면 그 근거 기록이 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/원인해소 shift/clause-C1#1.md/0/1"
+has "12e: 그 대기의 질문은 근거 기록의 질문 문면을 싣는다" "$(cwait "$out" '원인해소 shift/clause-C1#1.md')" "종료 절 C1 의 근거를 내 주세요 — "
+
+# 6 · 11 — the other kinds of a void end, and none.
+mk_seat 20261101-ae000006 해당없음 포기
+out=$(jdg 20261101-ae000006)
+has "12e: 무효화 갈래의 포기는 L3 이다" "$(fired "$out")" "L3 "
+mk_seat 20261101-ae000016 해당없음 단계닫힘
+out=$(jdg 20261101-ae000016)
+check "12e: 단계닫힘은 L11 이고 원인 해소를 판정하지 않는다" "$(fired "$out")/$(fact "$out" '원인 해소')" "L11 /-"
+mk_seat 20261101-ae000011 해당없음
+out=$(jdg 20261101-ae000011)
+check "12e: 부류 없는 무효화 종료는 L11 이다" "$(fired "$out")" "L11 "
+
+# 7 — a gh confirmation runs with its configuration directory outside the source.
+CR7=20261101-ae000007
+cr_src "$CR7"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'; cr_end
+before=$(src_sum "$CR7")
+n0=$(cgh_n)
+out=$(cjdg "$CR7")
+check "12e: gh 확인 명령을 실행한 판정도 원천 파일·런 디렉터리·색인을 바꾸지 않는다" "$(src_sum "$CR7")" "$before"
+check "12e: gh 실행 뒤에도 원천 런 디렉터리에 gh-ro 가 없다" "$(ls -d "$FX_RUN_DIR/gh-ro" 2>/dev/null)" ""
+gdir=$(tail -n 1 "$CR_GHLOG")
+check "12e: 가짜 gh 가 한 번 돌고 판정은 허용이다" "$(( $(cgh_n) - n0 ))/$(col "$out" 판정)" "1/허용"
+case "$gdir" in
+  ''|"$FX_RUN_DIR"*) bad "12e: gh 의 GH_CONFIG_DIR 은 원천 런 디렉터리 밖이다" "got '$gdir'" ;;
+  *) ok "12e: gh 의 GH_CONFIG_DIR 은 원천 런 디렉터리 밖이다" ;;
+esac
+check "12e: 그 임시 설정 디렉터리는 판정 뒤에 지워진다" "$(ls -d "$gdir" 2>/dev/null)" ""
+
+# 9 — a parked segment with no `세그먼트 park` answer is asked of a person.
+CR9=20261101-ae000009
+cr_src "$CR9"; fx_segment B 구현; fx_segment B park; cr_end
+out=$(cjdg "$CR9")
+check "12e: park 답 없는 park 세그먼트는 원인해소 세그먼트 <키> 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 세그먼트 B')" \
+  "대기/세그먼트 \`B\` 는 \`세그먼트 park\` 답 없이 park 되었습니다 — 원인이 풀렸는지 확인해 주세요"
+
+# 10 — two causes, one cleared.
+CR10=20261101-ae000010
+cr_src "$CR10"; cr_rec 'A#1.md' "$CR_CMD" "$CR_BR"; cr_rec 'B#1.md' "$CR_CMD" release
+cr_park A 'A#1.md'; cr_park B 'B#1.md'; cr_end
+out=$(cjdg "$CR10")
+check "12e: 원인 둘 가운데 하나만 풀리면 대기 줄 하나와 원인 해소 1/2 다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/1/원인해소 B#1.md/1/2"
+
+# 12 — an end row earlier than the void one decides the token.
+CR12=20261101-ae000012
+cr_src "$CR12"; fx_row 'cycle' "id=1" "상태=완료"
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=픽스처" "재킥 원인=마감" "근거=픽스처"
+cr_rec 'B#1.md' "$CR_CMD" release; cr_park B 'B#1.md'; cr_end
+out=$(cjdg "$CR12")
+check "12e: 더 이른 끝 행이 있으면 그 토큰으로 판정하고 원인 해소는 판정하지 않는다" \
+  "$(fact "$out" '종료 토큰')/$(fact "$out" '원인 해소')/$(cnt "$out" 대기)" "마감/-/0"
+
+# 13 — a record answered otherwise, or before a lifted park, is not this park's cause.
+CR13=20261101-ae000113
+cr_src "$CR13"; cr_rec 'B#1.md' "$CR_GH" MERGED
+fx_segment B 구현
+fx_row '중단 답' "세그먼트=B" "중단 기록=$FX_RUN_DIR/halt/B#1.md" '선택지=원인 해소 후 재개' '답한 주체=사람'
+fx_segment B park; cr_end
+n0=$(cgh_n)
+out=$(cjdg "$CR13")
+check "12e: 원인 해소 후 재개로 답한 기록 뒤의 park 는 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(cgh_n)" "대기/원인해소 세그먼트 B/$n0"
+CR13B=20261101-ae000213
+cr_src "$CR13B"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'
+fx_segment B 구현; fx_segment B park; cr_end
+n0=$(cgh_n)
+out=$(cjdg "$CR13B")
+check "12e: 사람이 풀었다가 다시 park 된 세그먼트는 옛 기록을 실행하지 않고 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(cgh_n)" "대기/원인해소 세그먼트 B/$n0"
+
+# 14 — a dependency park stands for its predecessor's cause.
+CR14=20261101-ae000014
+cr_src "$CR14"; cr_rec 'A#1.md' "$CR_CMD" "$CR_BR"; cr_park A 'A#1.md'
+fx_segment B 구현
+fx_row 'blocked' "대상=B" "스코프=cone" "원인=무효화" "사유=선행 무효화" "미완 선행=A"
+fx_segment B park; cr_end
+out=$(cjdg "$CR14")
+check "12e: 의존 park 는 선행의 원인 기록 하나로 판정되고 B 몫의 대기가 없다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')/$(fired "$out")" "허용/0/1/1/"
+[ "$(col "$out" 판정)" = "허용" ] || { printf '%s\n' "$out"; tail -2 "$WORK/rk.err"; } >&2
+CR14B=20261101-ae000114
+cr_src "$CR14B"; fx_segment C 구현; fx_segment B 구현
+fx_row 'blocked' "대상=B" "스코프=cone" "원인=무효화" "사유=선행 무효화" "미완 선행=C"
+fx_segment B park; cr_end
+out=$(cjdg "$CR14B")
+check "12e: 의존 park 의 선행이 park 가 아니면 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+
+# 15 — the record the answer names is not in the run directory.
+CR15=20261101-ae000015
+cr_src "$CR15"; cr_park B 'B#1.md'; cr_end
+out=$(cjdg "$CR15")
+check "12e: 원인 기록 파일이 없으면 기록을 읽지 못했다는 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')" "대기/해소 확인 명령을 실행할 수 없습니다(기록을 읽지 못함)"
+
+# 16 — three ways the probe cannot run the command.
+CR16=20261101-ae00016a
+cr_src "$CR16"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'; cr_end
+n0=$(cgh_n)
+out=$(CC_GATE_TOKEN_RO='' CC_GATE_KEYCHAIN=cc-cmds-rk-absent CC_GATE_CONFIRM_GH="$WORK/cr-ghbin/gh" jdg "$CR16")
+check "12e: 읽기 자격이 없으면 실행하지 않고 판정불가 사유로 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')/$(cgh_n)" \
+  "대기/B#1 의 선행 대기 — 해소 확인 명령을 실행할 수 없습니다(읽기 자격 없음)/$n0"
+CR16B=20261101-ae00016b
+cr_src "$CR16B"; cr_rec 'B#1.md' "$CR_CMD" "$CR_BR"; cr_park B 'B#1.md'; cr_end
+awk -v l="- \`target\` | 별칭=rk2 | 메인 워크트리=$WT | 공통 git 디렉터리=$CG | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=t/rk2 | 절단점=머지 | 말단 행위 상한=없음" \
+  '{ print } index($0, "- `target` | 별칭=rk |") == 1 { print l }' \
+  "$BASE/docs/pipeline-run/$CR16B.plan.md" > "$WORK/cr16b.plan.md" && mv "$WORK/cr16b.plan.md" "$BASE/docs/pipeline-run/$CR16B.plan.md"
+out=$(cjdg "$CR16B")
+has "12e: 대상이 둘이고 세그먼트의 대상 별칭이 없으면 판정불가 사유로 대기다" \
+  "$(cwait "$out" '원인해소 B#1.md')" "해소 확인 명령을 실행할 수 없습니다(대상 별칭 없음)"
+CR16C=20261101-ae00016c
+cr_src "$CR16C"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'; cr_end
+out=$(CC_GATE_TOKEN_RO=rk-fixture-ro CC_GATE_CONFIRM_GH="$WORK/cr-ghbin/no-such-gh" jdg "$CR16C")
+check "12e: 명령이 시작되지 못하면(127) 판정불가 사유로 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')" "대기/B#1 의 선행 대기 — 해소 확인 명령을 실행할 수 없습니다(명령 시작 실패)"
+
+# 17 — a settle answer with no `답한 주체` is a person's, as the gate reads it.
+CR17=20261101-ae000017
+cr_src "$CR17"; cr_settle 1 '불가능으로 정산하고 이어 가기' 무주체; cr_clause "$CR_LN"; cr_end
+out=$(cjdg "$CR17")
+check "12e: 답한 주체가 없는 이어 가기 답도 그 근거 기록이 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/원인해소 shift/clause-C1#1.md/0/1"
+
+# 18 — a run whose causes the ledger does not show is asked of a person.
+CR18=20261101-ae000018
+cr_src "$CR18"; cr_end
+out=$(cjdg "$CR18")
+check "12e: 원인을 하나도 찾지 못한 이어감 런은 원인 미상 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/원인해소 원인 미상/0/1"
+check "12e: 그 질문은 원장에서 원인을 확인하지 못했다는 문장이다" "$(cwait "$out" '원인해소 원인 미상')" \
+  "이 런이 멈춘 원인을 원장에서 확인하지 못했습니다 — 원인이 풀렸는지 확인해 주세요"
+printf '원인해소 원인 미상\t원인이 풀렸음 — 새 런 열기\n' > "$WORK/asked-cr-unknown"
+out=$(cjdg "$CR18" --asked "$WORK/asked-cr-unknown")
+check "12e: 원인 미상 키에 답하면 허용이고 원인 해소 1/1 이다" "$(col "$out" 판정)/$(fact "$out" '원인 해소')" "허용/1/1"
+
+# 19 — two parks waiting on each other name no cause, whatever else the run holds.
+CR19=20261101-ae000019
+cr_src "$CR19"; cr_dep A B; cr_dep B A; cr_end
+out=$(cjdg "$CR19")
+check "12e: 서로를 선행으로 둔 의존 park 둘은 세그먼트 대기 둘이다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(printf '%s\n' "$out" | awk -F'\t' '$1 == "대기" { printf "%s,", $3 }')" \
+  "대기/2/원인해소 세그먼트 A,원인해소 세그먼트 B,"
+CR19B=20261101-ae000119
+cr_src "$CR19B"; cr_rec 'C#1.md' "$CR_CMD" "$CR_BR"; cr_park C 'C#1.md'; cr_dep A B; cr_dep B A; cr_end
+out=$(cjdg "$CR19B")
+check "12e: 풀린 원인이 따로 있어도 의존 park 순환은 대기이고 원인 해소 1/3 이다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')" "대기/2/1/3"
+
+# 20 — the record changed after the answer, or cannot be told unchanged.
+CR20=20261101-ae000020
+cr_src "$CR20"; cr_rec 'B#1.md' "$CR_GH" OPEN; cr_park B 'B#1.md'; cr_end
+d0=$(sha "$FX_RUN_DIR/halt/B#1.md"); cr_rec 'B#1.md' "$CR_GH" MERGED; d1=$(sha "$FX_RUN_DIR/halt/B#1.md")
+n0=$(cgh_n)
+out=$(cjdg "$CR20")
+check "12e: 답한 뒤 바뀐 기록은 명령을 실행하지 않고 바뀌었다는 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')/$(( $(cgh_n) - n0 ))" \
+  "대기/답한 뒤 기록이 바뀌었습니다(답한 때 $(printf '%.12s' "$d0"), 지금 $(printf '%.12s' "$d1")) — 원인이 풀렸는지 확인해 주세요/0"
+CR20B=20261101-ae000120
+cr_src "$CR20B"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md' 무다이제스트; cr_end
+n0=$(cgh_n)
+out=$(cjdg "$CR20B")
+check "12e: 답 행에 기록 다이제스트가 없으면 명령을 실행하지 않고 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')/$(( $(cgh_n) - n0 ))" \
+  "대기/답한 뒤 기록이 바뀌었습니다(답 행에 기록 다이제스트가 없어 같은 기록인지 확인하지 못함) — 원인이 풀렸는지 확인해 주세요/0"
+
+# 21 — the last answer a person gave on the clause decides, not the one cited.
+CR21=20261101-ae000021
+cr_src "$CR21"; cr_settle 1 '불가능으로 정산하고 이어 가기'; n1=$CR_LN
+cr_settle 2 '불가능으로 정산'; cr_clause "$n1"; cr_end
+out=$(cjdg "$CR21")
+check "12e: 사람의 마지막 답이 불가능으로 정산 이면 이어감 종료라도 L3 이다" \
+  "$(col "$out" 판정)/$(fired "$out")/$(fact "$out" '원인 해소')" "금지/L3 /-"
+has "12e: 그 L3 은 절과 마지막 답을 말한다" "$out" \
+  "원천 런 $CR21 의 종료 절 C1 에 사람이 마지막으로 준 답이 \`불가능으로 정산\` 입니다"
+CR21B=20261101-ae000121
+cr_src "$CR21B"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'
+cr_settle 1 '불가능으로 정산하고 이어 가기'; n1=$CR_LN
+cr_settle 2 '불가능으로 정산'; cr_clause "$n1"; cr_end
+n0=$(cgh_n)
+out=$(cjdg "$CR21B")
+check "12e: park 의 원인이 풀렸어도 마지막 답이 불가능으로 정산 이면 L3 이고 명령은 돌지 않는다" \
+  "$(col "$out" 판정)/$(fired "$out")/$(( $(cgh_n) - n0 ))" "금지/L3 /0"
+CR21C=20261101-ae000221
+cr_src "$CR21C"; cr_settle 1 '불가능으로 정산하고 이어 가기'; n1=$CR_LN
+cr_settle 2 '근거를 더 모은다'; cr_clause "$n1"; cr_end
+out=$(cjdg "$CR21C")
+check "12e: 사람의 마지막 답이 두 정산 답이 아니면 원인 미상 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/원인해소 원인 미상/0/1"
+
+# 22 — the judgment's time cap stops before the command.
+CR22=20261101-ae000022
+cr_src "$CR22"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'; cr_end
+n0=$(cgh_n)
+out=$(CC_REKICK_CAUSE_CAP_TEST_SECONDS=0 cjdg "$CR22")
+check "12e: 시간 상한을 넘긴 원인은 명령을 실행하지 않고 판정 시간 상한 대기다" \
+  "$(col "$out" 판정)/$(cwait "$out" '원인해소 B#1.md')/$(fact "$out" '원인 해소')/$(( $(cgh_n) - n0 ))" \
+  "대기/B#1 의 선행 대기 — 해소 확인 명령을 실행할 수 없습니다(판정 시간 상한)/0/1/0"
+out=$(cjdg "$CR22")
+check "12e: 상한을 줄이지 않으면 같은 런은 허용이다" "$(col "$out" 판정)/$(( $(cgh_n) - n0 ))" "허용/1"
+
 # The seat's procedure gives await its own tool ceiling.
 has "12: 좌석 절차가 await 을 도구 timeout 600000 으로 부른다" \
   "$(grep -F 'await --arg' "$repo_root/plugins/cc-cmds/skills/autopilot/references/act2-seat.md")" "600000"

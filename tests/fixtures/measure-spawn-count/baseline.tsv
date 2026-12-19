@@ -45,5 +45,5 @@ cond	os	Darwin
 cond	bash	3.2.57(1)-release
 cond	stubs	b2a523202e56a81f78aa8106324d295b4892625ff7c7b83d9adcabba7625203b
 cond	spec	577948c2904b08efdb12f7fd8f7742f35b471cec057f1fe8f88db465bf3e278c
-cond	fixture	3e903d1740e3d65eae462fe739738e3c2dd430ffee08f2f60fb591c1a11bcd91
+cond	fixture	40a5884b3d6a9c5f82582520030aab8c0436f6ea38e6794247b6ca36308a8828
 cond	u8-caller	stage

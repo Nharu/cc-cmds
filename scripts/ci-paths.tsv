@@ -92,6 +92,7 @@
 # this leg; the measured hook is the one unit target outside the orchestrator.
 경로	notify-macos	scripts/measure-spawn-count.sh
 경로	notify-macos	scripts/test-measure-spawn-count.sh
+경로	notify-macos	scripts/test-measure-spawn-resume.sh
 경로	notify-macos	tests/fixtures/measure-spawn-count/**
 경로	notify-macos	plugins/cc-cmds/hooks/gate-pretool.sh
 경로	notify-macos	tests/fixtures/active-notify-lifecycle/**

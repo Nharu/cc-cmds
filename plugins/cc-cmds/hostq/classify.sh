@@ -11,9 +11,11 @@
 #   hq_classify_argv <cwd> <argv...>         one line for an argv already split
 #
 # A verdict is `queued <weight key> <device key|->` or `pass`. The weight key is
-# the repository top level and the stripped argv joined by single spaces, with
-# `%`, space, tab and newline percent-encoded so it stays one word; the engine
-# encodes `/` when it names a file after it. After a queued verdict HQ_V_WEIGHT
+# the repository and the stripped argv joined by single spaces, with `%`,
+# space, tab and newline percent-encoded so it stays one word; the engine
+# encodes `/` when it names a file after it. The repository is the git top
+# level, and for a linked worktree the top level of its main checkout, so the
+# same command has one key in every worktree. After a queued verdict HQ_V_WEIGHT
 # holds the weight a repository declaration gave it (empty: none), and
 # HQ_V_ROLE the role the command's shape gives it: `serve` for a dev server
 # (`npm|pnpm|yarn run|run-script dev*`, `pnpm|yarn dev`, `next dev` bare or
@@ -27,6 +29,11 @@
 # of them, joined by commas, since the run may use any of those devices. Its
 # role is empty: a client joins a server's lease without a lease of its own, so
 # another heavy piece on the same line must not ride along.
+#
+# HQ_V_DEVOP is 1 when every queued piece is a device operation, else empty: an
+# `adb` piece that holds a device, or `xcrun simctl boot|install|launch`, that no
+# repository `weight` declaration matches. Such a run takes the command default
+# weight 1 in the engine until a measured weight exists.
 #
 # A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
 # newlines. Quotes are removed from the words; separators inside quotes and
@@ -760,9 +767,35 @@ _hq_decl_match() {
   return 1
 }
 
+# Sets HQ_REPO to the path that stands for the repository of top level $1 in a
+# weight key. A linked worktree's `.git` is a file that reads
+# `gitdir: <common>/worktrees/<name>`: its repository is <common> less a
+# trailing `/.git`, the main checkout's own top level, and a relative <common>
+# is read from $1. Any other top level (a main checkout, a submodule, a `.git`
+# file that cannot be read) stands for itself. Runs no git.
+hq_repo() {
+  local line="" common name
+  HQ_REPO=$1
+  [ -n "$1" ] && [ -f "$1/.git" ] && [ -r "$1/.git" ] || return 0
+  IFS= read -r line < "$1/.git" 2>/dev/null || true
+  case "$line" in "gitdir: "*/worktrees/*) ;; *) return 0 ;; esac
+  name=${line##*/worktrees/}
+  case "$name" in ''|*/*) return 0 ;; esac
+  common=${line#gitdir: }
+  common=${common%/worktrees/*}
+  case "$common" in
+    /*) ;;
+    *) common=$(cd "$1/$common" 2>/dev/null && pwd) || return 0 ;;
+  esac
+  case "$common" in */.git) common=${common%/.git} ;; esac
+  HQ_REPO=${common:-/}
+}
+
 # Sets HQ_KEY to the weight key of top level $1 and joined argv $2.
 hq_key() {
-  local k="${1:--}|$2" sum
+  local k sum
+  hq_repo "$1"
+  k="${HQ_REPO:--}|$2"
   k=${k//[%]/%25}
   k=${k//[ ]/%20}
   k=${k//$'\t'/%09}
@@ -777,12 +810,13 @@ hq_key() {
 # --- verdicts --------------------------------------------------------------------------
 
 # The verdict of the words in HQ_W run from directory $1, at `bash -c` depth
-# $2, in HQ_V; HQ_V_WEIGHT and HQ_V_ROLE as above.
+# $2, in HQ_V; HQ_V_WEIGHT, HQ_V_ROLE and HQ_V_DEVOP as above.
 _hq_verdict() {
-  local cwd=$1 depth=$2 w0 b i w str="" found=0 out rest joined queued=0
+  local cwd=$1 depth=$2 w0 b i w str="" found=0 out rest joined queued=0 devop=""
   HQ_V=pass
   HQ_V_WEIGHT=""
   HQ_V_ROLE=""
+  HQ_V_DEVOP=""
   hq_strip
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   w0=${HQ_W[0]}
@@ -804,13 +838,16 @@ _hq_verdict() {
       done
       if [ "$found" = 1 ]; then
         [ "$depth" -lt 1 ] || return 0
-        # The `w=` and `r=` marks keep the line breaks when the weight or the
-        # role is empty; a command substitution drops trailing ones.
-        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE")
+        # The `w=`, `r=` and `d=` marks keep the line breaks when the weight,
+        # the role or the device-operation mark is empty; a command
+        # substitution drops trailing ones.
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s\nd=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE" "$HQ_V_DEVOP")
         HQ_V=${out%%$'\n'*}
         rest=${out#*$'\n'w=}
-        HQ_V_WEIGHT=${rest%$'\n'r=*}
-        HQ_V_ROLE=${rest##*$'\n'r=}
+        HQ_V_WEIGHT=${rest%%$'\n'r=*}
+        rest=${rest#*$'\n'r=}
+        HQ_V_ROLE=${rest%%$'\n'd=*}
+        HQ_V_DEVOP=${rest##*$'\n'd=}
         return 0
       fi
       ;;
@@ -823,11 +860,19 @@ _hq_verdict() {
   if _hq_decl_match exclude "$joined"; then return 0; fi
   if _hq_decl_match queued "$joined" || hq_default_match; then queued=1; fi
   hq_device
-  [ -z "$HQ_DEV" ] || queued=1
+  if [ -n "$HQ_DEV" ]; then
+    queued=1
+    # hq_device holds a device for `xcrun` only on simctl boot|install|launch.
+    case "$b" in adb|xcrun) devop=1 ;; esac
+  fi
   [ "$queued" = 1 ] || return 0
   if _hq_decl_match device "$joined"; then HQ_DEV=${HQ_DV[$HQ_DI]}; fi
   [ "$HQ_DEV" != - ] || HQ_DEV=""
-  if _hq_decl_match weight "$joined"; then HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}; fi
+  if _hq_decl_match weight "$joined"; then
+    HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}
+    devop=""
+  fi
+  HQ_V_DEVOP=$devop
   hq_key "$HQ_TOP" "$joined"
   HQ_V="queued $HQ_KEY ${HQ_DEV:--}"
   _hq_role_of
@@ -836,12 +881,14 @@ _hq_verdict() {
 
 # The verdict of command line $1 run as one, in HQ_V: the weight key and weight
 # of its first queued piece, the devices of all its queued pieces, and the role
-# of its queued piece when it has exactly one.
+# of its queued piece when it has exactly one; HQ_V_DEVOP is 1 only when every
+# queued piece is a device operation.
 _hq_text_verdict() {
-  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" role="" nq=0 devs="" rest d
+  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" role="" nq=0 devs="" rest d allop=1
   HQ_V=pass
   HQ_V_WEIGHT=""
   HQ_V_ROLE=""
+  HQ_V_DEVOP=""
   hq_split "$text" || return 0
   while [ "$i" -lt "$HQ_N" ]; do
     _hq_load_words "$i"
@@ -855,6 +902,7 @@ _hq_text_verdict() {
           weight=$HQ_V_WEIGHT
           role=$HQ_V_ROLE
         fi
+        [ "$HQ_V_DEVOP" = 1 ] || allop=0
         nq=$((nq + 1))
         case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
         ;;
@@ -865,7 +913,9 @@ _hq_text_verdict() {
   HQ_V_WEIGHT=$weight
   HQ_V_ROLE=""
   [ "$nq" != 1 ] || HQ_V_ROLE=$role
+  HQ_V_DEVOP=""
   [ -z "$key" ] || HQ_V="queued $key ${devs:--}"
+  if [ -n "$key" ] && [ "$allop" = 1 ]; then HQ_V_DEVOP=1; fi
   return 0
 }
 
