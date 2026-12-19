@@ -3,10 +3,14 @@
 queued bash scripts/test-*.sh*
 queued make run/*
 exclude bash scripts/test-gate.sh --list*
+# check-push chooses its own place (scripts/check-push.sh, WHERE A RUN RUNS): a
+# run a remote host takes waits for nothing here, and a run that stays takes its
+# place in the queue itself.
+exclude make *check-push
+exclude make *check-push *
 # These run jobs side by side. Each weight equals the script's default job
 # count: CHECK_PUSH_JOBS in scripts/check-push.sh, CC_TEST_GATE_LANES in
 # scripts/test-gate.sh.
-weight make *check-push 4
-weight make *check-push * 4
+weight make *check-items 4
 weight make *check-items * 4
 weight bash scripts/test-gate.sh --sections 전량* 4
