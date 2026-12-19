@@ -46404,7 +46404,7 @@ if [ -n "$QY_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QY_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QY_PREV_AR"
 
 # --- 34re. 경계로 끝난 런의 스테이지 — 거절 · 호스트 큐 회수 · 런 종료로 멈춤 ---
-# --- section: 34re | group: cone | covers: act, exec, snapshot, clause-exec, gate_run_ended_ok, gate_end_run, gate_run_end_boundary, gate_run_end_collect, gate_run_end_stage_refuse, gate_record_stage_outcome, gate_settle_lost_dispatches, gate_settle_dead_waiters, gate_clause_exec_taken_back, cc_relay_wait_stages | anchors: 34re: 마감이 런을 끝내고 회수까지 마친다,34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다, 34re: 돌던 스테이지의 큐 실행이 거둬진다, 34re: 다른 런의 큐 실행은 그대로 돈다, 34re: 종료 뒤에 온 스테이지 없는 큐 실행은 이어 하는 회수에도 남는다, 34re: 기록 없이 멈춘 시도의 행, 34re: 늦은 중단 기록의 행, 34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다, 34re: 거둬진 종료 절 실행은 행을 남기지 않는다 ---
+# --- section: 34re | group: cone | covers: act, exec, snapshot, clause-exec, gate_run_ended_ok, gate_end_run, gate_run_end_boundary, gate_run_end_collect, gate_run_end_stage_refuse, gate_record_stage_outcome, gate_settle_lost_dispatches, gate_settle_dead_waiters, gate_clause_exec_taken_back, cc_relay_wait_stages | anchors: 34re: 마감이 런을 끝내고 회수까지 마친다,34re: 스테이지 자신의 호출이 천장을 확정하면 그 호출이 거절된다,34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다, 34re: 돌던 스테이지의 큐 실행이 거둬진다, 34re: 다른 런의 큐 실행은 그대로 돈다, 34re: 종료 뒤에 온 스테이지 없는 큐 실행은 이어 하는 회수에도 남는다, 34re: 기록 없이 멈춘 시도의 행, 34re: 늦은 중단 기록의 행, 34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다, 34re: 거둬진 종료 절 실행은 행을 남기지 않는다 ---
 #
 # A BOUNDARY STOPS THE STAGES IT FINDS RUNNING. When a run ends on its deadline,
 # its cost ceiling or its no-progress streak, every act and exec of a stage is
@@ -46576,6 +46576,23 @@ for cx_f in $CX_MADE; do rm -f "$cx_f"; done
 rmdir "$CX_TWT/scripts" 2>/dev/null || true
 unset CX_MADE
 ( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+
+# ---- 천장: 스테이지 자신의 호출이 런을 끝낸다 ----
+# The run is still open when the stage calls; the cost the ledger already holds
+# reaches the ceiling inside that call's boundaries. The call that ended the run
+# is refused like the next one would be: no act row, no command, the mark left.
+cx_fx_hook() { cx_auth_row '**비용 천장**: 1000'; }
+cx_fx RREF '- `종료 절` | id=C1 | 문면=스테이지가 천장을 넘긴다'
+unset -f cx_fx_hook
+hw_row cost 교대=0 '누적 usd=1000.0000'
+re_n0=$(awk 'END { print NR }' "$CAP_LEDGER")
+re_call 'Q1#1' Q1 exec -- git log -1 --format=%H
+check "34re: 스테이지 자신의 호출이 천장을 확정하면 그 호출이 거절된다" \
+  "$rc|$(re_said 천장)|$(grep -cE '^[0-9a-f]{40}$' "$CAP_OUT" || true)" "3|문구|0"
+check "34re: 천장을 확정한 호출은 종료 행만 남기고 실행 행은 남기지 않는다" \
+  "$(awk -v n="$re_n0" 'NR > n' "$CAP_LEDGER" | grep -cF '| 결정=종료 |')|$(awk -v n="$re_n0" 'NR > n' "$CAP_LEDGER" | grep -cF '| 결정=exec |')" "1|0"
+check "34re: 천장을 확정한 호출이 그 시도의 멈춤 표지를 남긴다" \
+  "$(sed -n 's/^원인=//p' "$CAP_DIR/run-end-stop/Q1#1" 2>/dev/null)" "천장"
 
 # ---- 종료 조건 성립: 아무 스테이지도 멈추지 않는다 ----
 cx_fx RRED '- `종료 절` | id=C1 | 문면=성립한 조건'

@@ -66314,6 +66314,20 @@ gate_verb_act() {
 
   gate_boundaries "$graded" "$kind"
 
+  # THE END IS ASKED AGAIN AFTER THE BOUNDARIES. The check above ran before them,
+  # and the cost ceiling counts every caller's spend — so this very call can be
+  # the one that ends the run. A stage whose own call ended it on a boundary is
+  # refused here, before any row is written or the act is performed, exactly as
+  # its next call would be.
+  case "$verb" in
+    act|exec)
+      local eb_bound
+      if cc_caller_is_stage && eb_bound=$(gate_run_end_boundary); then
+        gate_run_end_stage_refuse "$eb_bound"
+        exit "$GATE_EXIT_RULE"
+      fi ;;
+  esac
+
   # Which credential the act will actually run under, recorded on every act.
   # With neither pipeline credential provisioned the gate used to fall through
   # to whatever the calling environment already held — on a developer machine a
