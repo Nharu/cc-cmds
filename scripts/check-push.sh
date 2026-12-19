@@ -192,7 +192,10 @@
 # attempt on this head failed, kept in the record's `실패항목=`, go into the
 # stamp's `앞선실패=`, and the pass and verify name them in a
 # `check-push: 앞선 실패 — …` line: running the same commit again until it passes
-# clears nothing by itself.
+# clears nothing by itself. An unattended run leaves out the items all of whose
+# failures in its run id were 부하, unless the record's `확정실패=` names them:
+# an item that failed with 코드 in any run, one no 부하 line covers, and one an
+# attempt without a cause record failed on stay there for good.
 #
 # THE VERDICT FILE. With CC_PIPELINE_RUN_DIR and CC_PIPELINE_SEGMENT set, a run
 # that judged a failure leaves push-check/<segment>.md in the run directory:
@@ -607,16 +610,16 @@ check_push_reused_sections() {
 }
 
 # Writes the resume record $1 — head $2, base $3, first start $4, attempt $5,
-# cut goals $6, the items earlier attempts of this head failed on $7 — through a
-# temporary file, and drops the records of the same directory older than 24
-# hours.
+# cut goals $6, the items earlier attempts of this head failed on $7, and those
+# of them a load failure can never excuse $8 — through a temporary file, and
+# drops the records of the same directory older than 24 hours.
 check_push_resume_write() {
   local f="$1" d tmp
   d="${f%/*}"
   mkdir -p "$d" || return 1
   find "$d" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
   tmp=$(mktemp "$d/.resume.XXXXXX") || return 1
-  if ! printf 'v=1\ncommit=%s\nbase=%s\n처음=%s\n시도=%s\n잘린목표=%s\n실패항목=%s\n' "$2" "$3" "$4" "$5" "$6" "$7" > "$tmp" \
+  if ! printf 'v=1\ncommit=%s\nbase=%s\n처음=%s\n시도=%s\n잘린목표=%s\n실패항목=%s\n확정실패=%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "${8:-}" > "$tmp" \
     || ! mv -f "$tmp" "$f"; then
     rm -f "$tmp"
     return 1
@@ -627,12 +630,15 @@ check_push_resume_write() {
 # Puts the items $1 among the ones this attempt failed (pend) and writes the
 # record again. With no item it only writes it. This and check_push_excused
 # work on the variables of the check_push_run that called them, at times
-# through the job pool. Only run keeps failures: items adds none.
+# through the job pool. Only run keeps failures: items adds none. An attempt
+# with no cause record of its own gives no sign of load, so its failures go
+# into conf as well.
 check_push_failed_note() {
   [ "$verb" = run ] || return 0
   pend=$(check_push_union "$pend" "${1:-}")
+  [ -n "$CP_CAUSE_ID" ] || conf=$(check_push_union "$conf" "${1:-}")
   [ -n "$rs" ] || return 0
-  check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$loadp,$pend")" \
+  check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$loadp,$pend")" "$conf" \
     || printf 'check-push: 경고 — 시도 기록 %s 에 실패한 항목을 적지 못했다\n' "$rs" >&2
   return 0
 }
@@ -644,6 +650,7 @@ check_push_excused() {
   pend=$(check_push_minus "$pend" "$1")
   prior=$(check_push_minus "$prior" "$1")
   loadp=$(check_push_minus "$loadp" "$1")
+  conf=$(check_push_minus "$conf" "$1")
   CP_CAUSE_UR="$ur"
   check_push_failed_note
 }
@@ -814,19 +821,36 @@ check_push_cause_lines() {
 }
 
 # The items of the comma list $2 that failed in run id $3 with the cause 부하 and
-# never with another, comma-joined, read from the record $1.
+# never with another in any run id, comma-joined, read from the record $1. A
+# 코드 failure of an earlier run that resumed the same commit keeps its item.
 check_push_cause_load_only() {
   [ -f "$1" ] || return 0
   CP_A_RUN="$3" CP_A_LIST="$2" LC_ALL=C awk -F '\t' '
-    $1 == "시도" && $3 == ENVIRON["CP_A_RUN"] { mine[$2] = 1; next }
-    $1 == "항목" && ($2 in mine) && !(($2, $3) in seen) {
+    $1 == "시도" && !($2 in run) { run[$2] = $3; next }
+    $1 == "항목" && ($2 in run) && !(($2, $3) in seen) {
       seen[$2, $3] = 1
-      if ($4 == "부하") load[$3] = 1; else code[$3] = 1
+      if ($4 != "부하") code[$3] = 1
+      else if (run[$2] == ENVIRON["CP_A_RUN"]) load[$3] = 1
     }
     END {
       n = split(ENVIRON["CP_A_LIST"], it, ",")
       for (i = 1; i <= n; i++) if ((it[i] in load) && !(it[i] in code)) { printf "%s%s", sep, it[i]; sep = "," }
     }' "$1" 2>/dev/null
+}
+
+# The items of the comma list $2 that no attempt of the record $1, in any run
+# id, failed with the cause 부하, comma-joined: nothing says load made them
+# fail, so they are earlier failures from now on. Without a record, all of them.
+check_push_cause_never_load() {
+  local f="$1"
+  [ -f "$f" ] || f=/dev/null
+  CP_A_LIST="$2" LC_ALL=C awk -F '\t' '
+    $1 == "시도" && !($2 in run) { run[$2] = 1; next }
+    $1 == "항목" && ($2 in run) && $4 == "부하" { load[$3] = 1 }
+    END {
+      n = split(ENVIRON["CP_A_LIST"], it, ",")
+      for (i = 1; i <= n; i++) if (it[i] != "" && !(it[i] in load)) { printf "%s%s", sep, it[i]; sep = "," }
+    }' "$f" 2>/dev/null
 }
 
 # What ends a run: its attempt is closed, its clone and jobs go, and one that
@@ -1391,7 +1415,7 @@ check_push_run() {
   local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
   local satf="" cis="" satg="" cand_s cand_g reus fhb
   local judge=0 ur="" urstop="" prior="" pend="" istage="" psecs pgoals pn pdone="" st
-  local loadp="" lpass="" t0
+  local loadp="" lpass="" conf="" t0
   start=$(date +%s)
   check_push_judge_reset
   CP_UR_LINES=""
@@ -1536,8 +1560,9 @@ check_push_run() {
   #
   # The cause record is read beside it. What an attempt that died left open is
   # settled first, against the failures the attempt record still names; then an
-  # item all of whose failures in this run id were 부하 is kept apart from the
-  # others, so it unpins no base. items neither settles nor writes a cause.
+  # item all of whose failures in this run id were 부하, that no run id failed
+  # with 코드 and that 확정실패 does not name, is kept apart from the others, so
+  # it unpins no base. items neither settles nor writes a cause.
   if [ "$verb" = run ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
     CP_CAUSE_F="$gdir/$CP_CAUSE_DIR/$commit"
     [ ! -d "${CP_CAUSE_F%/*}" ] || find "${CP_CAUSE_F%/*}" -type f -mmin +10080 -exec rm -f {} + 2>/dev/null
@@ -1550,11 +1575,17 @@ check_push_run() {
     tries=1
     if [ -f "$rs" ]; then
       # What this head failed on before stays said, whatever base comes next.
-      if [ "$(check_push_field "$rs" commit)" = "$commit" ]; then prior=$(check_push_field "$rs" 실패항목); fi
+      # Those in 확정실패 — a 코드 failure, or one no load sign ever touched —
+      # stay earlier failures; the rest may still be excused by this run's load.
+      if [ "$(check_push_field "$rs" commit)" = "$commit" ]; then
+        prior=$(check_push_field "$rs" 실패항목)
+        conf=$(check_push_field "$rs" 확정실패)
+      fi
       if [ -n "$prior" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
-        loadp=$(check_push_cause_load_only "$gdir/$CP_CAUSE_DIR/$commit" "$prior" "$CC_PIPELINE_RUN_ID")
+        loadp=$(check_push_cause_load_only "$gdir/$CP_CAUSE_DIR/$commit" "$(check_push_minus "$prior" "$conf")" "$CC_PIPELINE_RUN_ID")
         prior=$(check_push_minus "$prior" "$loadp")
       fi
+      conf=$(check_push_union "$conf" "$(check_push_cause_never_load "$gdir/$CP_CAUSE_DIR/$commit" "$prior")")
       ob=$(check_push_field "$rs" base)
       of=$(check_push_field "$rs" 처음)
       ot=$(check_push_field "$rs" 시도)
@@ -1609,7 +1640,7 @@ check_push_run() {
     return 2
   fi
 
-  if [ -n "$rs" ] && ! check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$loadp")"; then
+  if [ -n "$rs" ] && ! check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$loadp")" "$conf"; then
     printf 'check-push: 경고 — 시도 기록 %s 를 쓰지 못했다. 이번 시도는 이어 돌릴 수 없다\n' "$rs" >&2
     rs=""
   fi
@@ -1977,7 +2008,7 @@ $reus
     fi
     if [ -n "$rs" ] && [ -n "${TT_CUT_GOALS:-}" ]; then
       cutl=$(check_push_cut_bump "$cutl" "$TT_CUT_GOALS")
-      check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$loadp,$pend")" \
+      check_push_resume_write "$rs" "$commit" "$base" "$rs_first" "$tries" "$cutl" "$(check_push_union "$prior" "$loadp,$pend")" "$conf" \
         || printf 'check-push: 경고 — 시도 기록 %s 에 잘린 목표를 적지 못했다\n' "$rs" >&2
     fi
     if [ -z "$stage" ]; then
@@ -4165,6 +4196,32 @@ check-push: 원인 — g1: 부하 · 실패한 실행과 실패한 재실행이 
   out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
   check "F52 코드 실패가 있던 항목은 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
 
+  # A run that resumes the same commit under another run id: the 코드 failure
+  # of the earlier run keeps the item an earlier failure, though every failure
+  # of this run was 부하.
+  u51_at true "$Z51; echo 3 >> data/zz.txt"
+  at52
+  : > "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
+  out=$(r51 CHECK_PUSH_GOALS=g1 CC_PIPELINE_RUN_ID=t2 "$hot52" "$no52"); rc=$?
+  has "F52 다음 런의 첫 실패는 부하다" "$out" "마지막=부하 · 코드=0/3 · 부하=1/5"
+  rm -f "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1 CC_PIPELINE_RUN_ID=t2); rc=$?
+  check "F52 다른 런의 코드 실패가 있던 항목은 부하 뒤 통과여도 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
+  # A failure of an attempt with no cause record carries no sign of load, so a
+  # later 부하 failure of the same item does not excuse it.
+  u51_at true "$Z51; echo 4 >> data/zz.txt"
+  at52
+  : > "$T/fail-g1"
+  mkdir -p "$cf52"
+  out=$(r51 CHECK_PUSH_GOALS=g1 "$hot52" "$no52"); rc=$?
+  check "F52 원인 기록 없는 실패는 확정실패에 남는다" "$(check_push_field "$rf52" 확정실패)" "g1"
+  rmdir "$cf52"
+  out=$(r51 CHECK_PUSH_GOALS=g1 "$hot52" "$no52"); rc=$?
+  rm -f "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
+  check "F52 원인 기록 없는 실패가 있던 항목은 부하 뒤 통과여도 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
+
   # A lint failure is 코드 under any load; items and a run without a run id
   # leave no record.
   u51_at true "echo x > data/lint-fail"
@@ -4244,8 +4301,8 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 516 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 516 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 520 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 520 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
