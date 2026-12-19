@@ -42896,7 +42896,7 @@ gate_visual_halt_linked_close() {
       "응답 토큰=-" "답변 다이제스트=-" \
       "사이드카 앵커=$(gate_approval_sidecar_anchor "$id")" "처분 사유=중단 답 연동" || continue
     gate_close_settle "$id"
-    log "시각-승인 $id 을 $cst 로 닫음 — 시각 발행 단계 중단 기록 ${crec##*/} 의 사람 답 「$copt」"
+    log "시각-승인 $id 을 $cst 로 닫음 — 시각 발행 단계 중단 기록 ${crec##*/} 의 사람 답 「${copt}」"
     n=$((n + 1))
   done
   [ "$n" -gt 0 ]
