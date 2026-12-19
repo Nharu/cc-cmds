@@ -5,6 +5,15 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.88.10] - 2026-12-20
+
+무인 런의 구현·리드 수정 스테이지가 백그라운드 작업을 5분 넘게 기다린 뒤 컨텍스트 전체를 프롬프트 캐시에 다시 쓰던 비용을 줄입니다. 기다리는 동안 4분마다 짧은 턴을 한 번 열어 캐시를 읽기만 하고, 작업이 끝나면 바로 물러납니다. 다른 스테이지와 대화형 세션의 동작은 그대로입니다.
+
+### Added
+
+- **기다리는 구현 리드의 캐시 유지** — 구현과 리드 수정 스테이지의 리드가 백그라운드 작업을 남기고 턴을 끝내면, 새 `Stop` 훅이 240초마다 리드를 깨워 캐시 수명을 이어 갑니다. 이어서 깨우는 횟수는 30회(약 2시간)까지입니다. 스테이지가 이미 끝났거나 도는 작업이 없으면 깨우지 않습니다. 오케스트레이터 환경에 `CC_ORCH_CACHE_KEEPALIVE=off` 를 두면 끕니다.
+- **대기 뒤 재기록 측정 스크립트** — `scripts/measure-wait-rewrite.py` 가 런 로그에서 대기 뒤 캐시 재기록의 수와 비용, 캐시 유지 요청의 비용과 읽기 적중 수를 셉니다.
+
 ## [3.88.9] - 2026-12-19
 
 전경 종료 절 실행이 호스트 큐 대기로 시한에 끊겨도 다음 회차가 첫 도착 시각으로 줄에 서도록 고쳤습니다. 큐가 계속 바쁜 동안 다시 낸 실행이 매번 맨 뒤에 서서 입장하지 못하던 굶음이 사라집니다.
