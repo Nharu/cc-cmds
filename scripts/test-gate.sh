@@ -6870,9 +6870,11 @@ pre_sb() {
     # sb_apply <세그먼트> [재실행 답 줄] — 적용 행위. argv 는 고정 토큰 하나다. 행위는
     # 적용 준비 행을 쓰고 분리 감독자를 띄운 뒤 돌아오므로, 감독자가 종단 행을 쓰고
     # 끝날 때까지 기다린 다음 그 출력을 raw·msg 뒤에 붙인다. rc 는 행위의 것이다.
+    # 행위의 rc·msg 는 뒤의 호출이 덮어도 읽히도록 SB_APPLY_RC·SB_APPLY_MSG 에도 남긴다.
     sag act --manifest "$SA_MANIFEST" --kind apply --target main --segment "$1" --cutpoint 배포 \
         --surface 외부상태변경 --snapshot-digest "$(SAH)" --rationale x \
         ${2:+--rerun-answer "$2"} -- 적용
+    SB_APPLY_RC="$rc"; SB_APPLY_MSG="$msg"
     [ "$rc" = "0" ] || return 0
     case "$(sb_seg_last "$1")" in *"상태=적용 준비"*) sb_apply_wait "$1" ;; esac
   }
@@ -6897,6 +6899,35 @@ pre_sb() {
   }
 
   sb_seg_last() { { grep -E '^- `segment`' "$SA_LEDGER" 2>/dev/null || true; } | grep -F "id=$1 " | tail -1; }
+  sb_blocked_last() {
+    # sb_blocked_last <세그먼트> — 그 세그먼트를 대상으로 한 마지막 blocked 행. 없으면 빈 값이다.
+    { grep -E '^- `blocked`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -F "대상=$1 " || true; } | tail -1
+  }
+  sb_blocked_field() {
+    # sb_blocked_field <세그먼트> <필드> — 그 마지막 blocked 행의 필드 값.
+    sb_blocked_last "$1" | sed -n "s/.*| $2=\([^|]*\).*/\1/p" | sed 's/[[:space:]]*$//'
+  }
+  sb_apply_diag() {
+    # sb_apply_diag <세그먼트> — 마지막 sb_apply 가 어디서 멈췄는지를 한 줄로 낸다.
+    printf '적용 rc=%s msg=%s · segment 행: %s · 막힘 사유: %s · 막힘 관측: %s · 감독자 stderr: %s' \
+      "${SB_APPLY_RC:-}" "${SB_APPLY_MSG:-}" "$(sb_seg_last "$1")" \
+      "$(sb_blocked_field "$1" 사유)" "$(sb_blocked_field "$1" 관측)" \
+      "$( { cat "$SA_RUN/log/apply-$1.sup.err" 2>/dev/null || true; } | tr '\n' ' ')"
+  }
+  sb_apply_env_class() {
+    # sb_apply_env_class <세그먼트> — 적용이 호스트 환경 때문에 명령 전에 멈췄으면 그
+    # 부류를 찍는다. 빈 값은 환경 탓이라고 볼 근거가 없다는 뜻이다. 프로브의 126 이상은
+    # 셸을 띄우지 못했거나 신호로 끝난 값이라 프로브 자신의 대답이 아니다.
+    local obs n
+    if [ "$(sb_blocked_field "$1" 사유)" = "적용 사전 실패(감독자 기동 실패)" ]; then
+      printf '감독자 기동 실패'; return 0
+    fi
+    obs=$(sb_blocked_field "$1" 관측)
+    case "$obs" in *"HEAD 판독 실패"*) printf 'HEAD 판독 실패'; return 0 ;; esac
+    n=$(printf '%s' "$obs" | sed -n 's/.*사전 프로브 실패(exit \([0-9][0-9]*\).*/\1/p')
+    if [ -n "$n" ] && [ "$n" -ge 126 ]; then printf '사전 프로브 실행 실패(exit %s)' "$n"; fi
+    return 0
+  }
   sb_apply_state() {
     # sb_apply_state <세그먼트> — 스냅숏 segments[] 원소의 `적용`. 원소가 없으면 `원소 없음`.
     ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
@@ -51924,19 +51955,103 @@ check "18: 같은 거부를 예보도 낸다" "$rc" "3"
 
 # 대상 결함으로 판정된 park — 명령은 0 이었고 대상은 그대로다. 정산이 다시 필요 를
 # 재도 그 대상의 적용만 멈춘 채라 런 범위 막힘은 열리지 않는다.
-SB_CODES='0 21' sb_apply_new '18 대상 결함 정산' 'exit 21' 'true'
-sb_reviewed_landing SB18T
-sb_apply SB18T
-case "$(sb_seg_last SB18T)" in
-  *"상태=park"*"적용=불명"*"고칠 곳=대상 레포"*) ok "18: 대상 결함 정산 픽스처" ;;
-  *) bad "18: 대상 결함 정산 픽스처" "$(sb_seg_last SB18T)" ;;
+sb18t_try() {  # sb18t_try <세그먼트> <문면 덧붙임> [주입] — 픽스처를 새로 만들어 적용까지 간다
+  SB_CODES='0 21' sb_apply_new "18 대상 결함 정산$2" 'exit 21' 'true'
+  sb_reviewed_landing "$1"
+  if [ -n "${3:-}" ]; then sb18t_inject "$3" "$1"; else sb_apply "$1"; fi
+}
+sb18t_reached() {  # sb18t_reached <세그먼트> — 적용이 대상 결함 park 에 닿았다
+  case "$(sb_seg_last "$1")" in *"상태=park"*"적용=불명"*"고칠 곳=대상 레포"*) return 0 ;; esac
+  return 1
+}
+sb18t_run() {  # sb18t_run <세그먼트> [문면 덧붙임] [주입]
+  # 첫 시도가 호스트 환경 때문에 명령 전에 멈췄을 때만 새 세그먼트 id 로 픽스처를 한 번
+  # 다시 만든다. 원장이 함께 새것이 되므로 첫 시도의 마지막 blocked 행은 SB18T_BLOCKED 에
+  # 남긴다. 환경 부류가 아닌 결과는 다시 만들지 않고 실패한다.
+  local s="$1" tag="${2:-}" inj="${3:-}" cls="" first="" diag
+  sb18t_try "$s" "$tag" "$inj"
+  SB18T_BLOCKED=$(sb_blocked_last "$s")
+  sb18t_reached "$s" || cls=$(sb_apply_env_class "$s")
+  if [ -n "$cls" ]; then
+    first=" · 첫 시도($cls): $(sb_apply_diag "$s")"
+    printf 'test-gate: 대상 결함 픽스처를 %s 로 한 번 다시 만든다%s — 첫 시도의 환경 부류: %s\n' "${s}2" "$tag" "$cls" >&2
+    s="${s}2"
+    sb18t_try "$s" "$tag"
+  fi
+  diag="$(sb_apply_diag "$s")$first"
+  if sb18t_reached "$s"; then ok "18: 대상 결함 정산 픽스처${tag}"
+  else bad "18: 대상 결함 정산 픽스처${tag}" "$diag"; fi
+  sb_settle act "$s"
+  case "$(sb_seg_last "$s")" in
+    *"상태=park"*"적용=불명"*"정산 판정=필요"*) ok "18: 대상 결함 park 의 정산도 필요 를 재면 park 한다${tag}" ;;
+    *) bad "18: 대상 결함 정산 행${tag}" "rc=$rc $(sb_seg_last "$s") · 정산 전: $diag" ;;
+  esac
+  check "18: 대상 결함 park 정산이 필요 를 다시 재도 런 범위 막힘이 열리지 않는다${tag}" "$(sb_blocked_open "적용 불명 $s")" "0"
+}
+sb18t_double() {  # sb18t_double <이름> <조건> <종료 코드>
+  # SB18T_INJ 안의 실행 파일 대역. 조건에 맞는 첫 호출만 그 코드로 끝나며 소모 표지
+  # spent 를 남기고, 그 밖의 호출은 실제 실행 파일로 넘긴다.
+  {
+    printf '#!/bin/sh\n'
+    printf 'if %s && mkdir "%s/spent" 2>/dev/null; then exit %s; fi\n' "$2" "$SB18T_INJ" "$3"
+    printf 'exec "%s" "$@"\n' "$(type -P "$1")"
+  } > "$SB18T_INJ/$1"
+  chmod +x "$SB18T_INJ/$1"
+}
+sb18t_inject() {  # sb18t_inject <launch|head|probe> <세그먼트>
+  # 그 세그먼트의 sb_apply 동안만 대역을 건다. 이 셸의 PATH 를 바꾸면 gate_inproc 이
+  # 거부하고 게이트는 시스템 디렉터리를 PATH 맨 앞에 두므로, 게이트가 부르는 이름을
+  # 내보낸 함수로 가로채 대역에 넘긴다. sh 는 `env … sh -c` 로 불리므로 env 함수가
+  # 대역 디렉터리를 PATH 앞에 둔 채 실제 env 를 부른다.
+  local fns f
+  SB18T_INJ="$WORK/sb18t-$1"
+  rm -rf "$SB18T_INJ"; mkdir -p "$SB18T_INJ"
+  case "$1" in
+    launch)
+      fns=perl
+      [ -z "$(type -P python3)" ] || fns="perl python3"
+      for f in $fns; do
+        sb18t_double "$f" '{ case " $* " in *" supervise-apply "*) true ;; *) false ;; esac; }' 1
+      done ;;
+    head)
+      fns=git
+      sb18t_double git '{ case "$PWD" in *-apply|*-apply.[0-9]*) true ;; *) false ;; esac; } && [ "$*" = "rev-parse --verify --quiet HEAD" ]' 128 ;;
+    probe)
+      fns=env
+      sb18t_double sh '[ "$#" = 2 ] && [ "$1" = "-c" ] && [ "$2" = "exit 21" ]' 126
+      printf '#!/bin/sh\nPATH="%s:$PATH" exec "%s" "$@"\n' "$SB18T_INJ" "$(type -P env)" > "$SB18T_INJ/env"
+      chmod +x "$SB18T_INJ/env" ;;
+  esac
+  for f in $fns; do
+    eval "$f() { \"$SB18T_INJ/$f\" \"\$@\"; }"
+    export -f "$f"
+  done
+  sb_apply "$2"
+  for f in $fns; do unset -f "$f"; done
+}
+sb18t_spent() {  # sb18t_spent <문면 덧붙임> — 주입이 실제로 한 번 걸렸다
+  if [ -d "$SB18T_INJ/spent" ]; then ok "18: 대역이 한 번 실패했다$1"
+  else bad "18: 대역이 한 번 실패했다$1" "조건에 맞는 호출이 없었다"; fi
+}
+sb18t_run SB18T
+
+# 호스트 부하가 만드는 사전 실패 셋을 부하 없이 하나씩 넣는다.
+sb18t_run SB18TL ' (감독자 기동 실패 주입)' launch
+sb18t_spent ' (감독자 기동 실패 주입)'
+sb18t_run SB18TG ' (HEAD 판독 실패 주입)' head
+sb18t_spent ' (HEAD 판독 실패 주입)'
+case "$SB18T_BLOCKED" in
+  *"HEAD 판독 실패"*) ok "18: 막은 판독의 blocked 행에 HEAD 판독 실패 있음" ;;
+  *) bad "18: 막은 판독의 blocked 행에 HEAD 판독 실패 있음" "$SB18T_BLOCKED" ;;
 esac
-sb_settle act SB18T
-case "$(sb_seg_last SB18T)" in
-  *"상태=park"*"적용=불명"*"정산 판정=필요"*) ok "18: 대상 결함 park 의 정산도 필요 를 재면 park 한다" ;;
-  *) bad "18: 대상 결함 정산 행" "rc=$rc $(sb_seg_last SB18T)" ;;
+case "$SB18T_BLOCKED" in
+  *"HEAD 불일치"*) bad "18: 막은 판독의 blocked 행에 HEAD 불일치 없음" "$SB18T_BLOCKED" ;;
+  *) ok "18: 막은 판독의 blocked 행에 HEAD 불일치 없음" ;;
 esac
-check "18: 대상 결함 park 정산이 필요 를 다시 재도 런 범위 막힘이 열리지 않는다" "$(sb_blocked_open '적용 불명 SB18T')" "0"
+sb18t_run SB18TP ' (사전 프로브 실행 실패 주입)' probe
+sb18t_spent ' (사전 프로브 실행 실패 주입)'
+unset -f sb18t_try sb18t_reached sb18t_run sb18t_double sb18t_inject sb18t_spent
+unset SB18T_INJ SB18T_BLOCKED
 
 # 리뷰 기록 없음 — 이 런의 cycle 행이 없으면 리뷰 HEAD 를 증명할 길이 없어, 정산은
 # 프로브를 돌리지 않고 측정 실패로 park 한다. 완료 행은 생기지 않는다.
