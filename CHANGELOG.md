@@ -5,6 +5,15 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.88.9] - 2026-12-19
+
+전경 종료 절 실행이 호스트 큐 대기로 시한에 끊겨도 다음 회차가 첫 도착 시각으로 줄에 서도록 고쳤습니다. 큐가 계속 바쁜 동안 다시 낸 실행이 매번 맨 뒤에 서서 입장하지 못하던 굶음이 사라집니다.
+
+### Fixed
+- 게이트의 종료 절 실행은 절마다 첫 도착 시각을 런 디렉터리의 `clause-exec/<절 id>.arrived` 에 남기고 다음 회차의 큐 대기에 넘깁니다. 대기가 입장하거나 큐가 열려 끝나면 기록을 비우고, 시한·신호로 끊기면 남깁니다. 이 기록 때문에 `clause-run` 한 번이 띄우는 프로세스 수는 늘지 않습니다. 기록을 넘긴 회차는 표준 오류에 `[clause-exec] 큐 차례 보존 — 첫 도착 <n>초 전` 한 줄을 냅니다.
+- 호스트 큐 엔진 `hostq.sh` 의 `run` 과 `acquire` 가 `--arrived <epoch>` 를 받아 표의 도착 시각으로 씁니다. 지금보다 뒤의 시각은 지금 시각으로 줄이고, 숫자가 아닌 값은 사용법 오류(종료 코드 2)입니다. 이 선택을 넘기지 않는 기존 호출자의 표는 그대로입니다.
+- 환경에 있던 `HQ_ARRIVED` 가 표의 도착 시각과 이름을 바꾸던 길을 닫았습니다.
+
 ## [3.88.8] - 2026-12-19
 
 사람이 「불가능으로 정산하고 이어 가기」 로 끝낸 autopilot 런의 후속 런을, 멈춘 원인이 풀렸는지 확인하지 못한 채 여는 경우를 막았습니다. 원인을 확인할 수 없으면 허용하지 않고 사람에게 묻습니다.
