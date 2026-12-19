@@ -3610,11 +3610,18 @@ cc_halt_load_wait() {
   # THE PHRASE IS SPELLED HERE ONCE for code, and inside the function rather
   # than beside it: the rekick helper and `waiting-decisions.sh` carry functions
   # over by name, and a variable outside would stay behind.
-  local rec="${1:-}" dir st
+  #
+  # The first `**스텝**` line is read in this shell, its trailing whitespace
+  # dropped: the function runs once per record wherever halt records are
+  # walked, so it forks nothing.
+  local rec="${1:-}" dir st='' line
   [ -n "$rec" ] && [ -f "$rec" ] || return 1
   case "$rec" in */halt/*) dir=${rec%/halt/*} ;; *) return 1 ;; esac
   [ ! -e "$dir/fixed-graph" ] || return 1
-  st=$(sed -n 's/^\*\*스텝\*\*: //p' "$rec" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '**스텝**: '*) st=${line#'**스텝**: '}; break ;; esac
+  done 2>/dev/null < "$rec" || true
+  st=${st%"${st##*[![:space:]]}"}
   [ "${st%% — *}" = 'push 전 검사 부하 대기' ]
 }
 

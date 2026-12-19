@@ -30716,7 +30716,7 @@ gate_defer_handoff_unmet() {
   if [ "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" != "0" ]; then
     printf '답 없는 정지 기록이 있습니다 — 사람에게 묻는 것이므로 사유=중단 입니다'; return 0
   fi
-  if [ -n "$(gate_snapshot_recheck_next_json)" ]; then
+  if gate_recheck_next_any; then
     printf 'push 전 검사를 다시 돌릴 세그먼트가 있습니다 — recheck_next[] 의 원소를 먼저 처리하고, 기다릴 때는 사유=대기 입니다'; return 0
   fi
   if [ -z "$(gate_halt_answers_by_state '이월')" ]; then
@@ -30749,7 +30749,7 @@ gate_defer_only_left() {
   local cause why sid st
   [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] || return 1
   [ "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" = "0" ] || return 1
-  [ -z "$(gate_snapshot_recheck_next_json)" ] || return 1
+  ! gate_recheck_next_any || return 1
   [ -n "$(gate_halt_answers_by_state '이월')" ] || return 1
   [ -z "$(gate_halt_answers_by_state '열림')" ] || return 1
   [ -z "$(gate_pending_approval_ids act)" ] || return 1
@@ -48855,7 +48855,7 @@ EOF
       # something else names them beside it.
       local hrw hrk
       hrw=$(gate_field_of '재검사 대기' "$@")
-      hrw=$(printf '%s' "$hrw" | tr -d ' ')
+      hrw=${hrw// /}
       [ "$hrw" != "-" ] || hrw=""
       case "$hrw" in
         *[!A-Za-z0-9._,-]*)
@@ -48866,7 +48866,7 @@ EOF
         warn "\`재검사 대기\` belongs to a \`대기\` handoff only (received with \`사유=$hwhy\`)"
         return "$GATE_EXIT_VOCAB"
       fi
-      for hrk in $(printf '%s' "$hrw" | tr ',' ' '); do
+      for hrk in ${hrw//,/ }; do
         gate_recheck_next_read "$hrk" || true
         case "$GATE_RKN_NEXT" in 대기|재검사) continue ;; esac
         warn "\`재검사 대기\` segment $hrk has no \`recheck_next[]\` element that reads \`다음\`=\`대기\` or \`재검사\` now (${GATE_RKN_NEXT:-원소 없음}) — read the snapshot again"
@@ -56555,8 +56555,9 @@ gate_halt_record_detail_commit() {
   # gate_halt_record_detail_commit <record> — the first `커밋=<sha>` of the
   # record's `**관측 상세**` value (gate_halt_record_detail) when it is 40 hex
   # digits, or nothing.
-  local sha
-  sha=$(gate_halt_record_detail "$1" | { grep -oE '커밋=[0-9a-f]+' || true; } | sed -n '1s/^커밋=//p')
+  local det sha='' re='커밋=([0-9a-f]+)'
+  det=$(gate_halt_record_detail "$1")
+  [[ "$det" =~ $re ]] && sha=${BASH_REMATCH[1]}
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
   printf '%s' "$sha"
 }
@@ -77870,13 +77871,13 @@ gate_load_wait_low() {
   else
     out=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null) || return 1
   fi
-  printf '%s\n' "$out" | LC_ALL=C awk -v max="$GATE_LOAD_WAIT_PERMILLE" '
+  LC_ALL=C awk -v max="$GATE_LOAD_WAIT_PERMILLE" '
     NF == 0 { next }
     { n++ }
     n == 1 { if ($1 != "{" || $2 !~ /^[0-9]+(\.[0-9]+)?$/) bad = 1; l = $2 }
     n == 2 { if (NF != 1 || $1 !~ /^[0-9]+$/ || $1 + 0 == 0) bad = 1; c = $1 }
     END { if (bad || n != 2) exit 1
-          exit (int(int(l * 1000 + 0.5) / c) < max + 0) ? 0 : 1 }'
+          exit (int(int(l * 1000 + 0.5) / c) < max + 0) ? 0 : 1 }' <<< "$out"
 }
 
 gate_recheck_next_read() {
@@ -77894,7 +77895,7 @@ gate_recheck_next_read() {
   #
   # `다음` IS READ FROM FILES ALONE. The load is the relay's to measure, so a
   # shift that happens to look during one quiet second does not dispatch.
-  local seg="$1" f has='' last ver kind sha tip now mk mk_sha='' mk_at='' det
+  local seg="$1" f has='' last ver kind sha tip now mk mk_sha='' mk_at='' det re
   GATE_RKN_KIND='' GATE_RKN_VER='' GATE_RKN_REC='' GATE_RKN_SHA='' GATE_RKN_WORK=''
   GATE_RKN_LOAD='' GATE_RKN_NEXT='' GATE_RKN_WHY='' GATE_RKN_END='' GATE_RKN_MARKED=''
   [ -n "$seg" ] && [ "$seg" != "-" ] || return 1
@@ -77918,8 +77919,10 @@ gate_recheck_next_read() {
   GATE_RKN_END=$(gate_mtime "$RUN_DIR/log/$seg#$ver.json")
   [ -n "$GATE_RKN_END" ] || GATE_RKN_END=$(gate_mtime "$f")
   det=$(gate_halt_record_detail "$f")
-  GATE_RKN_WORK=$(printf '%s\n' "$det" | { grep -oE '이어 갈 일=(첫 구현|수정 사이클|베이스 해소|CI 수정|리드 수정)' || true; } | sed -n '1s/^[^=]*=//p')
-  GATE_RKN_LOAD=$(printf '%s\n' "$det" | { grep -oE '부하=[0-9]+/[0-9]+' || true; } | sed -n '1s/^[^=]*=//p')
+  re='이어 갈 일=(첫 구현|수정 사이클|베이스 해소|CI 수정|리드 수정)'
+  [[ "$det" =~ $re ]] && GATE_RKN_WORK=${BASH_REMATCH[1]}
+  re='부하=([0-9]+/[0-9]+)'
+  [[ "$det" =~ $re ]] && GATE_RKN_LOAD=${BASH_REMATCH[1]}
   sha=$(gate_halt_record_detail_commit "$f")
   if [ -z "$sha" ]; then
     GATE_RKN_NEXT='판정 불가'
@@ -77958,22 +77961,45 @@ gate_recheck_next_of() {
   # Keys in order `세그먼트, 종류, 기록, 커밋, 이어 갈 일, 부하 셈, 다음, 사유`;
   # a value the record does not name is `-`.
   gate_recheck_next_read "$1" || return 0
-  printf '    {"세그먼트": "%s", "종류": "%s", "기록": "%s", "커밋": "%s", "이어 갈 일": "%s", "부하 셈": "%s", "다음": "%s", "사유": "%s"},\n' \
+  gate_recheck_next_element "$1"
+  printf ',\n'
+}
+
+gate_recheck_next_element() {
+  # gate_recheck_next_element <segment> — the element's JSON object from the
+  # GATE_RKN_* names `gate_recheck_next_read` just set, with no separator after.
+  printf '    {"세그먼트": "%s", "종류": "%s", "기록": "%s", "커밋": "%s", "이어 갈 일": "%s", "부하 셈": "%s", "다음": "%s", "사유": "%s"}' \
     "$(gate_json_escape "$1")" "$(gate_json_escape "$GATE_RKN_KIND")" "$(gate_json_escape "$GATE_RKN_REC")" \
     "${GATE_RKN_SHA:--}" "${GATE_RKN_WORK:--}" "${GATE_RKN_LOAD:--}" \
     "$GATE_RKN_NEXT" "$(gate_json_escape "$GATE_RKN_WHY")"
 }
 
 gate_snapshot_recheck_next_json() {
-  # One element per segment `gate_recheck_next_of` names.
-  local out s
+  # One element per segment `gate_recheck_next_of` names, joined by `,` and
+  # ended by a newline; nothing when no segment has one. The loop runs in this
+  # shell, so a run with no load wait record forks nothing here.
+  local s first=1
   gate_segment_ids_into GATE_SEGIDS_LIST
-  out=$(while IFS= read -r s; do
-          [ -n "$s" ] || continue
-          gate_recheck_next_of "$s"
-        done <<< "$GATE_SEGIDS_LIST" )
-  [ -n "$out" ] || return 0
-  printf '%s\n' "${out%,}"
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    gate_recheck_next_read "$s" || continue
+    [ -n "$first" ] || printf ',\n'
+    first=''
+    gate_recheck_next_element "$s"
+  done <<< "$GATE_SEGIDS_LIST"
+  [ -n "$first" ] || printf '\n'
+}
+
+gate_recheck_next_any() {
+  # gate_recheck_next_any — succeeds when some segment has a `recheck_next[]`
+  # element (`gate_recheck_next_read`), read in this shell.
+  local s
+  gate_segment_ids_into GATE_SEGIDS_LIST
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    gate_recheck_next_read "$s" && return 0
+  done <<< "$GATE_SEGIDS_LIST"
+  return 1
 }
 
 gate_recheck_next_admit() {
@@ -77996,10 +78022,10 @@ gate_recheck_next_admit() {
   if [ "$sk" != "review" ] && [ -n "${GATE_RESUME:-}" ]; then return 0; fi
   dir=''
   if [ "$sk" != "review" ]; then
-    dir=$(printf '%s\n' "$prompt" | awk '
+    dir=$(awk '
       !got && /재검사:/ { s = $0; sub(/.*재검사:[ \t]*/, "", s); t = ""
                          if (match(s, /^[0-9a-fA-F]+/)) t = substr(s, 1, RLENGTH)
-                         print "T:" t; got = 1 }')
+                         print "T:" t; got = 1 }' <<< "$prompt")
   fi
   gate_recheck_next_read "$seg" && stands=1
   if [ -z "$stands" ]; then
