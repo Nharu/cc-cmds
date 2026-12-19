@@ -262,10 +262,12 @@
 #                    sidecar lines read as approved but whose approval does not
 #                    stand in this run — written by an earlier run or at the
 #                    interactive seat — one per line
-#                    (`visual_publish_stale_screens`). A screen waiting for its
-#                    reflection and one refused in this run are not listed;
-#                    empty when there is none, the run has no publish stage or
-#                    the sidecar is approved as a whole. Writes nothing
+#                    (`visual_publish_stale_screens`). A screen whose reflection
+#                    waits or failed is listed only when an earlier run's answer
+#                    approved it and no answer of this run can open that
+#                    reflection; one refused in this run is not listed. Empty
+#                    when there is none, the run has no publish stage or the
+#                    sidecar is approved as a whole. Writes nothing
 #   gate.sh residual-check --manifest <path> --document <design document>
 #                    prints one `<label><TAB><field><TAB><reason>` line per
 #                    violation of the machine-checkable residual-item
@@ -14299,7 +14301,7 @@ gate_visual_redispatch_why() {
   #   new `시각-판정`, which moves the latest record, so the same line does not
   #   open this again. Over a sidecar of per-screen lines the same reader
   #   decides the stage's next batch instead: a batch is left to ask or an
-  #   approved screen's approval was given by no answer of this run, no
+  #   approved screen's approval was given by no answer of this run, no other
   #   screen a person approved still waits on the design document, the latest
   #   `시각-판정` record has a person's answer, and no `발행하지 않음` stands.
   # A step whose last row ended any other way is not this rule's to judge.
