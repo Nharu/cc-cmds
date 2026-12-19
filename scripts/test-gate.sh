@@ -51772,19 +51772,88 @@ check "18: 같은 거부를 예보도 낸다" "$rc" "3"
 
 # 대상 결함으로 판정된 park — 명령은 0 이었고 대상은 그대로다. 정산이 다시 필요 를
 # 재도 그 대상의 적용만 멈춘 채라 런 범위 막힘은 열리지 않는다.
-SB_CODES='0 21' sb_apply_new '18 대상 결함 정산' 'exit 21' 'true'
-sb_reviewed_landing SB18T
-sb_apply SB18T
-case "$(sb_seg_last SB18T)" in
-  *"상태=park"*"적용=불명"*"고칠 곳=대상 레포"*) ok "18: 대상 결함 정산 픽스처" ;;
-  *) bad "18: 대상 결함 정산 픽스처" "$(sb_seg_last SB18T)" ;;
+sb18t_run() {  # sb18t_run <세그먼트> [문면 덧붙임] [주입]
+  # 첫 시도의 마지막 blocked 행을 SB18T_BLOCKED 에 남긴다.
+  local s="$1" tag="${2:-}" inj="${3:-}"
+  SB_CODES='0 21' sb_apply_new "18 대상 결함 정산${tag}" 'exit 21' 'true'
+  sb_reviewed_landing "$s"
+  if [ -n "$inj" ]; then sb18t_inject "$inj" "$s"; else sb_apply "$s"; fi
+  SB18T_BLOCKED=$( { grep -F '`blocked`' "$SA_LEDGER" || true; } | tail -1 )
+  case "$(sb_seg_last "$s")" in
+    *"상태=park"*"적용=불명"*"고칠 곳=대상 레포"*) ok "18: 대상 결함 정산 픽스처${tag}" ;;
+    *) bad "18: 대상 결함 정산 픽스처${tag}" "$(sb_seg_last "$s")" ;;
+  esac
+  sb_settle act "$s"
+  case "$(sb_seg_last "$s")" in
+    *"상태=park"*"적용=불명"*"정산 판정=필요"*) ok "18: 대상 결함 park 의 정산도 필요 를 재면 park 한다${tag}" ;;
+    *) bad "18: 대상 결함 정산 행${tag}" "rc=$rc $(sb_seg_last "$s")" ;;
+  esac
+  check "18: 대상 결함 park 정산이 필요 를 다시 재도 런 범위 막힘이 열리지 않는다${tag}" "$(sb_blocked_open "적용 불명 $s")" "0"
+}
+sb18t_double() {  # sb18t_double <이름> <조건> <종료 코드>
+  # SB18T_INJ 안의 실행 파일 대역. 조건에 맞는 첫 호출만 그 코드로 끝나며 소모 표지
+  # spent 를 남기고, 그 밖의 호출은 실제 실행 파일로 넘긴다.
+  {
+    printf '#!/bin/sh\n'
+    printf 'if %s && mkdir "%s/spent" 2>/dev/null; then exit %s; fi\n' "$2" "$SB18T_INJ" "$3"
+    printf 'exec "%s" "$@"\n' "$(type -P "$1")"
+  } > "$SB18T_INJ/$1"
+  chmod +x "$SB18T_INJ/$1"
+}
+sb18t_inject() {  # sb18t_inject <launch|head|probe> <세그먼트>
+  # 그 세그먼트의 sb_apply 동안만 대역을 건다. 이 셸의 PATH 를 바꾸면 gate_inproc 이
+  # 거부하고 게이트는 시스템 디렉터리를 PATH 맨 앞에 두므로, 게이트가 부르는 이름을
+  # 내보낸 함수로 가로채 대역에 넘긴다. sh 는 `env … sh -c` 로 불리므로 env 함수가
+  # 대역 디렉터리를 PATH 앞에 둔 채 실제 env 를 부른다.
+  local fns f
+  SB18T_INJ="$WORK/sb18t-$1"
+  rm -rf "$SB18T_INJ"; mkdir -p "$SB18T_INJ"
+  case "$1" in
+    launch)
+      fns=perl
+      [ -z "$(type -P python3)" ] || fns="perl python3"
+      for f in $fns; do
+        sb18t_double "$f" '{ case " $* " in *" supervise-apply "*) true ;; *) false ;; esac; }' 1
+      done ;;
+    head)
+      fns=git
+      sb18t_double git '{ case "$PWD" in *-apply|*-apply.[0-9]*) true ;; *) false ;; esac; } && [ "$*" = "rev-parse --verify --quiet HEAD" ]' 128 ;;
+    probe)
+      fns=env
+      sb18t_double sh '[ "$#" = 2 ] && [ "$1" = "-c" ] && [ "$2" = "exit 21" ]' 126
+      printf '#!/bin/sh\nPATH="%s:$PATH" exec "%s" "$@"\n' "$SB18T_INJ" "$(type -P env)" > "$SB18T_INJ/env"
+      chmod +x "$SB18T_INJ/env" ;;
+  esac
+  for f in $fns; do
+    eval "$f() { \"$SB18T_INJ/$f\" \"\$@\"; }"
+    export -f "$f"
+  done
+  sb_apply "$2"
+  for f in $fns; do unset -f "$f"; done
+}
+sb18t_spent() {  # sb18t_spent <문면 덧붙임> — 주입이 실제로 한 번 걸렸다
+  if [ -d "$SB18T_INJ/spent" ]; then ok "18: 대역이 한 번 실패했다$1"
+  else bad "18: 대역이 한 번 실패했다$1" "조건에 맞는 호출이 없었다"; fi
+}
+sb18t_run SB18T
+
+# 호스트 부하가 만드는 사전 실패 셋을 부하 없이 하나씩 넣는다.
+sb18t_run SB18TL ' (감독자 기동 실패 주입)' launch
+sb18t_spent ' (감독자 기동 실패 주입)'
+sb18t_run SB18TG ' (HEAD 판독 실패 주입)' head
+sb18t_spent ' (HEAD 판독 실패 주입)'
+case "$SB18T_BLOCKED" in
+  *"HEAD 판독 실패"*) ok "18: 막은 판독의 blocked 행에 HEAD 판독 실패 있음" ;;
+  *) bad "18: 막은 판독의 blocked 행에 HEAD 판독 실패 있음" "$SB18T_BLOCKED" ;;
 esac
-sb_settle act SB18T
-case "$(sb_seg_last SB18T)" in
-  *"상태=park"*"적용=불명"*"정산 판정=필요"*) ok "18: 대상 결함 park 의 정산도 필요 를 재면 park 한다" ;;
-  *) bad "18: 대상 결함 정산 행" "rc=$rc $(sb_seg_last SB18T)" ;;
+case "$SB18T_BLOCKED" in
+  *"HEAD 불일치"*) bad "18: 막은 판독의 blocked 행에 HEAD 불일치 없음" "$SB18T_BLOCKED" ;;
+  *) ok "18: 막은 판독의 blocked 행에 HEAD 불일치 없음" ;;
 esac
-check "18: 대상 결함 park 정산이 필요 를 다시 재도 런 범위 막힘이 열리지 않는다" "$(sb_blocked_open '적용 불명 SB18T')" "0"
+sb18t_run SB18TP ' (사전 프로브 실행 실패 주입)' probe
+sb18t_spent ' (사전 프로브 실행 실패 주입)'
+unset -f sb18t_run sb18t_double sb18t_inject sb18t_spent
+unset SB18T_INJ SB18T_BLOCKED
 
 # 리뷰 기록 없음 — 이 런의 cycle 행이 없으면 리뷰 HEAD 를 증명할 길이 없어, 정산은
 # 프로브를 돌리지 않고 측정 실패로 park 한다. 완료 행은 생기지 않는다.
