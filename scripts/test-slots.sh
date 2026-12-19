@@ -101,9 +101,12 @@ ts_self_pid() {
 }
 
 # The start time of pid $1 as one line, in the C locale so every reader spells
-# it the same; nothing when the pid is gone.
+# it the same; nothing when the pid is gone or the ps failed, and nothing while
+# TS_FP_OFF is set, which only the self-test sets, to stand for a failed ps.
+TS_FP_OFF=""
 ts_fp() {
   local out
+  [ -z "$TS_FP_OFF" ] || return 0
   out=$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null) || return 0
   # shellcheck disable=SC2086
   set -- $out
@@ -1023,6 +1026,55 @@ proc $pb $(ts_fp "$pb")
   ts_reap
   check "회수: owner 없는 자리는 30초에 지운다" "$([ -d "$T/s/slot-9" ] && echo 남음 || echo 없음)" "없음"
   clock 1000
+  # A ps that fails says nothing about a process. The switches stand for it only
+  # while ts_reap runs: ts_init under them would find no start time of its own
+  # and leave the store unused. The inner run skips these, so a failure here is
+  # reported once and not again through the inherited-variables cases.
+  if [ "$mode" != inner ]; then
+    left() { (cd "$T/s" && ls -d slot-* queue/[0-9]* 2>/dev/null | tr '\n' ' '); }
+    fresh 4
+    owner slot-1 "pool $pa $fpa
+"
+    owner slot-2 "pool $pa
+"
+    printf '%s %s\n' "$pb" "$(ts_fp "$pb")" > "$T/s/queue/0000000001-$(printf '%010d' "$pb")-000001"
+    printf '%s \n' "$pc" > "$T/s/queue/0000000002-$(printf '%010d' "$pc")-000001"
+    v=$(left)
+    TS_PS_OFF=1
+    TS_FP_OFF=1
+    ts_reap
+    TS_PS_OFF=""
+    TS_FP_OFF=""
+    out=$(left)
+    ts_reap
+    check "회수: 살아 있는 pid 의 항목은 ps 가 시작 시각을 돌려주지 못해도 남는다" "$out|$(left)" "$v|$v"
+    fresh 4
+    (exit 0) & w=$!
+    wait "$w"
+    owner slot-1 "pool $w $fpa
+"
+    owner slot-2 "pool $w
+"
+    printf '%s %s\n' "$w" "$fpa" > "$T/s/queue/0000000001-$(printf '%010d' "$w")-000001"
+    TS_PS_OFF=1
+    TS_FP_OFF=1
+    ts_reap
+    TS_PS_OFF=""
+    TS_FP_OFF=""
+    check "회수: 끝난 pid 의 항목은 ps 가 시작 시각을 돌려주지 못해도 지워진다" "$(left)" ""
+    out=""
+    for v in 1 ""; do
+      fresh 4
+      owner slot-1 "pool $pa Mon Jan  1 00:00:00 2001
+"
+      printf '%s Mon Jan 1 00:00:00 2001\n' "$pb" > "$T/s/queue/0000000001-$(printf '%010d' "$pb")-000001"
+      TS_PS_OFF="$v"
+      ts_reap
+      TS_PS_OFF=""
+      out="$out$(left)|"
+    done
+    check "회수: ps 가 다른 시작 시각을 돌려준 항목은 지워진다" "$out" "||"
+  fi
 
   # --- the wait cap and the progress line ---------------------------------------------------
   fresh 1
@@ -1219,7 +1271,7 @@ proc $pb $(ts_fp "$pb")
   rm -rf "$T"
   printf 'test-slots self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$mode" = inner ]; then w=108; else w=116; fi
+  if [ "$mode" = inner ]; then w=108; else w=119; fi
   if [ "$passed" -lt "$w" ]; then
     printf 'test-slots self-test: 통과 수 %d 가 하한 %d 에 못 미칩니다\n' "$passed" "$w" >&2
     return 1

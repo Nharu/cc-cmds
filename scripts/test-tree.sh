@@ -3329,6 +3329,64 @@ EOF
     bad "F38 목표 시간에 자리 대기가 빠진다" "대기=$out 끝=$line a2끝=$v 회수=$after $(cat "$T/sp-B.err")"
   fi
 
+  # The same two pools while every start-time ps of pool B fails, which is what
+  # a loaded host does to it: B's reaping must not take the slot or the ticket
+  # of the live pool A. The ps double stands on B's PATH alone and fails while
+  # $T/ps-fail exists, one log line per failure; a1 runs until $T/a1-go exists,
+  # so the order comes from these files and not from time.
+  mkdir -p "$T/psfail"
+  out=$(command -v ps)
+  sed "s|@T@|$T|g; s|@PS@|$out|g" > "$T/psfail/ps" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *lstart=*)
+    if [ -e "@T@/ps-fail" ]; then
+      printf '%s\n' "$*" >> "@T@/ps-fail.log"
+      exit 1
+    fi ;;
+esac
+exec "@PS@" "$@"
+EOF
+  sed "s|@T@|$T|g" > "$T/bin/flagmake" <<'EOF'
+#!/usr/bin/env bash
+g="${2:-}"
+printf 'S %s %s held=%s\n' "$g" "$(date +%s)" "${CC_TEST_SLOT_HELD-unset}" >> "@T@/slot.log"
+if [ "$g" = a1 ]; then
+  while [ ! -e "@T@/a1-go" ] && kill -0 "$WAIT_FIXTURE_OWNER" 2>/dev/null; do sleep 0.1; done
+fi
+printf 'E %s %s\n' "$g" "$(date +%s)" >> "@T@/slot.log"
+EOF
+  chmod +x "$T/psfail/ps" "$T/bin/flagmake"
+  tickets() { [ "$(find "$T/slots/queue" -name '[0-9]*' 2>/dev/null | wc -l | tr -d ' ')" = "$1" ]; }
+  # Two failed whole-host reads mean one reaping ran from start to end under
+  # the failure.
+  psfails() { grep -c -- '^-A ' "$T/ps-fail.log"; }
+  reaped() { [ "$(psfails)" -ge 2 ] || grep -q '^S b1 ' "$T/slot.log"; }
+  rm -rf "$T/slots" "$T/ps-fail" "$T/a1-go"
+  : > "$T/slot.log"
+  : > "$T/ps-fail.log"
+  sp A a1,a2 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/flagmake" &
+  v=$!
+  logwait "^S a1 "
+  wait_until tickets 1
+  sp B b1 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/flagmake" PATH="$T/psfail:$PATH" &
+  after=$!
+  wait_until tickets 2
+  : > "$T/ps-fail"
+  wait_until reaped
+  out=$(psfails)
+  line=$(grep -c '^S b1 ' "$T/slot.log")
+  if [ "$line" = 0 ] && [ "$out" -ge 2 ]; then
+    ok "F38 ps 가 실패해도 b1 은 a1 이 자리를 쥔 동안 시작하지 않는다"
+  else
+    bad "F38 ps 가 실패해도 b1 은 a1 이 자리를 쥔 동안 시작하지 않는다" "S b1=$line ps 실패=$out $(cat "$T/sp-B.err")"
+  fi
+  : > "$T/a1-go"
+  wait "$v" "$after"
+  check "F38 ps 가 실패해도 먼저 온 풀의 잡이 모두 먼저 돈다" "$(awk '$1 == "S" { printf "%s ", $2 }' "$T/slot.log")" "a1 a2 b1 "
+  check "F38 ps 가 실패해도 두 풀의 잡이 겹치지 않는다" "$(maxdepth)|$(cat "$T/sp-A.out" "$T/sp-B.out" | tr '\n' ' ')" "1|rc=0 rc=0 "
+  rm -rf "$T/psfail" "$T/ps-fail" "$T/ps-fail.log" "$T/a1-go"
+
   rm -rf "$T/slots"
   mkdir -p "$T/slots/weights"
   printf '2\n' > "$T/slots/weights/make:w1"
