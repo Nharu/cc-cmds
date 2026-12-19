@@ -25,7 +25,7 @@ export CC_GATE_PIN_SYNC_DISABLE := 1
 TEST_TZ := Asia/Seoul
 export TZ := $(TEST_TZ)
 
-.PHONY: lint readme check check-gate-suite policy-drift rule-enforcement testtest-rest gate-shard print-gate-shards print-gate-lanes print-gate-slots print-gate-sections print-gate-digests rest-shard print-rest-shards print-rest-goals test-active-notify test-orchestrator test-darwin test-darwin-narrow run-gate-shard-selftest run-check-gate-selftest run-rest-shard-selftest print-test-tz tz-probe check-cheap check-push check-push-verify check-items run-check-push-selftest run-test-tree-selftest run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest print-gate-iso-extra run-gate-isolation-selftest isolation-check isolation-sweep isolation-capacity
+.PHONY: lint readme check check-gate-suite policy-drift rule-enforcement testtest-rest gate-shard print-gate-shards print-gate-lanes print-gate-slots print-gate-sections print-gate-digests rest-shard print-rest-shards print-rest-goals test-active-notify test-orchestrator test-darwin test-darwin-narrow run-gate-shard-selftest run-check-gate-selftest run-rest-shard-selftest print-test-tz tz-probe check-cheap check-push check-push-verify check-push-cause check-items run-check-push-selftest run-test-tree-selftest run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest print-gate-iso-extra run-gate-isolation-selftest isolation-check isolation-sweep isolation-capacity
 
 lint:
 	bash scripts/lint-skill-invariants.sh
@@ -277,6 +277,12 @@ check-cheap:
 # keeps them in `무관실패=`; a named section or goal is never unrelated. The
 # verdicts of the last judged commit stay in the run directory's push-check/.
 #
+# An unattended check-push also measures the host's load while it runs and says
+# at its end whether a failure, or a run the budget cut, came of the load (부하)
+# or not (코드). `check-push-cause` repeats those lines for HEAD and the counts of
+# this run id, and always ends 0:
+#   check-push: 원인 셈 — 커밋=<sha> · 마지막=<부하|코드|통과|도는 중|없음> · 코드=<n>/<max> · 부하=<n>/<max> · 포화 샘플=<m>/<n>
+#
 # check-cheap, each goal and each lane of sections run in a checkout of their
 # own and leave a record of the tracked files they read (a lane also the digest
 # of the cut it ran); a later check-push whose tree keeps those files (and that
@@ -289,6 +295,9 @@ check-push:
 
 check-push-verify:
 	bash scripts/check-push.sh verify
+
+check-push-cause:
+	bash scripts/check-push.sh cause
 
 check-items:
 	bash scripts/check-push.sh items
