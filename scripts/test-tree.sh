@@ -4083,8 +4083,8 @@ EOF
   rm -rf "$T"
   printf 'test-tree self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 271 ]; then
-    printf 'test-tree self-test: 통과 수 %d 가 하한 271 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 274 ]; then
+    printf 'test-tree self-test: 통과 수 %d 가 하한 274 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
