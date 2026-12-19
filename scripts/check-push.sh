@@ -193,9 +193,10 @@
 # stamp's `앞선실패=`, and the pass and verify name them in a
 # `check-push: 앞선 실패 — …` line: running the same commit again until it passes
 # clears nothing by itself. An unattended run leaves out the items all of whose
-# failures in its run id were 부하, unless the record's `확정실패=` names them:
-# an item that failed with 코드 in any run, one no 부하 line covers, and one an
-# attempt without a cause record failed on stay there for good.
+# failures in its run id were 부하. An item that failed with 코드 in any run id
+# stays, read from the cause record; one that carries no sign of load — no 부하
+# line covers it, or an attempt without a cause record failed on it — stays for
+# good in the record's `확정실패=`.
 #
 # THE VERDICT FILE. With CC_PIPELINE_RUN_DIR and CC_PIPELINE_SEGMENT set, a run
 # that judged a failure leaves push-check/<segment>.md in the run directory:
@@ -268,8 +269,10 @@
 # 코드 counts the attempts that ended unfinished with that cause, 부하 every
 # attempt with that one. The cause-finding command a failed merged run offers is
 # left out when the cause is 부하. An item all of whose failures in this run id
-# were 부하 is no 앞선 실패: it does not unpin the base, and once it passes it goes
-# into the stamp's `부하실패=` and a `check-push: 부하 실패 뒤 통과 — …` line.
+# were 부하, that no run id failed with 코드 and that the attempt record's
+# `확정실패=` does not name, is no 앞선 실패: it does not unpin the base, and
+# once it passes it goes into the stamp's `부하실패=` and a
+# `check-push: 부하 실패 뒤 통과 — …` line.
 #
 # WHAT FAILED LAST STARTS FIRST. run and items keep the sections and goals that
 # failed in cc-cmds-last-failed.tsv under this worktree's own git directory,
@@ -4208,6 +4211,19 @@ check-push: 원인 — g1: 부하 · 실패한 실행과 실패한 재실행이 
   rm -f "$T/fail-g1"
   out=$(r51 CHECK_PUSH_GOALS=g1 CC_PIPELINE_RUN_ID=t2); rc=$?
   check "F52 다른 런의 코드 실패가 있던 항목은 부하 뒤 통과여도 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
+  # The same, when the earlier run's 코드 failure followed a 부하 one: a 부하
+  # line covers the item, so 확정실패 does not name it, and only the 코드 line
+  # of the other run id keeps it.
+  u51_at true "$Z51; echo 5 >> data/zz.txt"
+  at52
+  : > "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1 "$hot52" "$no52"); rc=$?
+  out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
+  out=$(r51 CHECK_PUSH_GOALS=g1 CC_PIPELINE_RUN_ID=t2 "$hot52" "$no52"); rc=$?
+  check "F52 부하 줄이 있는 항목은 확정실패에 들지 않는다" "$(check_push_field "$rf52" 확정실패)" ""
+  rm -f "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1 CC_PIPELINE_RUN_ID=t2); rc=$?
+  check "F52 부하 뒤 코드로 실패한 다른 런의 항목도 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
   # A failure of an attempt with no cause record carries no sign of load, so a
   # later 부하 failure of the same item does not excuse it.
   u51_at true "$Z51; echo 4 >> data/zz.txt"
@@ -4221,6 +4237,19 @@ check-push: 원인 — g1: 부하 · 실패한 실행과 실패한 재실행이 
   rm -f "$T/fail-g1"
   out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
   check "F52 원인 기록 없는 실패가 있던 항목은 부하 뒤 통과여도 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
+  # The same after a 부하 failure with a record: that 부하 line covers the item,
+  # so only the attempt without a record puts it in 확정실패.
+  u51_at true "$Z51; echo 6 >> data/zz.txt"
+  at52
+  : > "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1 "$hot52" "$no52"); rc=$?
+  mv "$cf52" "$cf52.keep"; mkdir -p "$cf52"
+  out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
+  rmdir "$cf52"; mv "$cf52.keep" "$cf52"
+  out=$(r51 CHECK_PUSH_GOALS=g1 "$hot52" "$no52"); rc=$?
+  rm -f "$T/fail-g1"
+  out=$(r51 CHECK_PUSH_GOALS=g1); rc=$?
+  check "F52 부하 뒤 원인 기록 없이 실패한 항목도 앞선 실패다" "$rc $(cur_field 앞선실패) $(cur_field 부하실패)" "0 g1 "
 
   # A lint failure is 코드 under any load; items and a run without a run id
   # leave no record.
@@ -4301,8 +4330,8 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 520 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 520 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 523 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 523 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
