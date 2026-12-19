@@ -399,11 +399,12 @@ empty file and anything that is not a regular file read as not urgent.
 
 **The `재킥오프` row is the person's consent that an ending run may be followed
 by a successor**, written by the kickoff on every run, unasked and with no
-toggle; the closing read-back shows it and says what it consents to: the seat
+toggle; the closing read-back shows it and says what it consents to: the seat,
+or the host tick when the run ended with no live seat or the host started it,
 may open a successor run without a person when this run ends on its deadline,
 its cost ceiling or its stagnation bound, or ends invalid with `종료 부류=이어감`
 — a person settled its termination clauses `불가능으로 정산하고 이어 가기` and the
-seat's judge confirmed that what stopped the run has cleared. `길이` is the kickoff's resolved
+judge confirmed that what stopped the run has cleared. `길이` is the kickoff's resolved
 deadline minus the moment it was resolved. The row is not the re-kickoff of
 `autopilot` Step 1.0, where a person calls the kickoff again and its restart
 helper carries a stopped run's answers into a new run: that path is the
