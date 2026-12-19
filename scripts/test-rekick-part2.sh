@@ -704,11 +704,33 @@ cr_nogh_path() {
   printf '%s' "${np#:}"
 }
 
+# basis_lines <judge output> — its cause lines, as printed.
+basis_lines() { printf '%s\n' "$1" | grep "^사실${TAB}원인 해소 근거${TAB}" || true; }
+# mk_stub <file> — a successor run's report stub as the seat writes it.
+mk_stub() {
+  printf '%s\n' '# 파이프라인 런 보고서 — 20261102-00000001' '' '런 20261102-00000001 · 픽스처' \
+    '좌석 재킥오프 근거: 원인이 풀려 이어 갑니다' '재킥오프 입양: B — 픽스처' > "$1"
+}
+# below <file> — the line right below the stub's reason line.
+below() { awk 'f { print; exit } index($0, "좌석 재킥오프 근거: ") == 1 { f = 1 }' "$1"; }
+# stub_refused <label> <basis> <report> — stub-basis exits 2 with nothing on
+# stdout, one line on stderr and the report's bytes as they were.
+stub_refused() {
+  local o r h
+  h=$(sha "$3")
+  o=$(rk stub-basis --basis "$2" --report "$3"); r=$?
+  check "$1" "$r/$o/$(wc -l < "$WORK/rk.err" | tr -d ' ')/$(sha "$3")" "2//1/$h"
+}
+
 # 1 — the parked segment's record has a confirmation command that matches now.
 CR=20261101-ae000001
 cr_src "$CR"; cr_rec 'B#1.md' "$CR_CMD" "$CR_BR"; cr_park B 'B#1.md'; cr_end
 before=$(src_sum "$CR")
-out=$(cjdg "$CR")
+plain=$(cjdg "$CR")
+out=$(cjdg "$CR" --basis-out "$WORK/cr1.basis")
+check "12e: --basis-out 을 주어도 판정의 표준 출력은 같다" "$out" "$plain"
+check "12e: 근거 파일은 판정이 낸 근거 줄 하나와 같다" \
+  "$(wc -l < "$WORK/cr1.basis" | tr -d ' ')/$(cat "$WORK/cr1.basis")" "1/$(basis_lines "$out")"
 check "12e: 원인 기록의 해소 확인 명령이 기대 출력과 맞으면 허용이고 L11 이 없다" "$(col "$out" 판정)/$(fired "$out")" "허용/"
 [ "$(col "$out" 판정)" = "허용" ] || { printf '%s\n' "$out"; tail -2 "$WORK/rk.err"; } >&2
 check "12e: 사실 줄 원인 해소는 1/1 이다" "$(fact "$out" '원인 해소')" "1/1"
@@ -717,8 +739,70 @@ check "12e: 원인 해소 근거 줄은 기록·명령·작업 디렉터리·일
 check "12e: 확인 명령을 실행한 판정도 원천 파일·런 디렉터리·색인을 바꾸지 않는다" "$(src_sum "$CR")" "$before"
 check "12e: 원천 런 디렉터리에 confirm·gh-ro 가 생기지 않는다" \
   "$(ls -d "$FX_RUN_DIR/confirm" "$FX_RUN_DIR/gh-ro" 2>/dev/null)" ""
-out=$(jdg RKJ-E1)
+# A path inside the source is not written: its run directory, and the source
+# base's docs/pipeline-run/.
+for t in "$FX_RUN_DIR/seat.basis" "$BASE/docs/pipeline-run/seat.basis"; do
+  out=$(cjdg "$CR" --basis-out "$t")
+  check "12e: 원천 자리의 --basis-out 은 쓰지 않고 판정은 같다 (${t#"$WORK"/})" \
+    "$([ -e "$t" ] && echo 있음)/$([ "$out" = "$plain" ] && echo 같음)/$(src_sum "$CR")" "/같음/$before"
+  has "12e: 그 거부는 표준 오류에 남는다 (${t#"$WORK"/})" "$(cat "$WORK/rk.err")" "원천 런의 자리에는"
+done
+
+# The cause line goes right below the stub's reason line.
+mk_stub "$WORK/cr1.md"; chmod 644 "$WORK/cr1.md"
+grep -v '^재킥오프 입양: ' "$WORK/cr1.md" > "$WORK/cr1.want"
+printf '%s\n' "좌석 재킥오프 원인 근거: 기록=B#1.md · 확인 명령=$CR_CMD · 워크트리=$WT · 결과=일치" '재킥오프 입양: B — 픽스처' >> "$WORK/cr1.want"
+out=$(rk stub-basis --basis "$WORK/cr1.basis" --report "$WORK/cr1.md"); rc=$?
+check "12e: stub-basis 는 넣은 줄 수를 낸다" "$rc/$out" "0/cc-rekick v1
+근거${TAB}1"
+check "12e: 근거 줄 바로 아래에 네 값이 실린다 (일치)" "$(below "$WORK/cr1.md")" \
+  "좌석 재킥오프 원인 근거: 기록=B#1.md · 확인 명령=$CR_CMD · 워크트리=$WT · 결과=일치"
+check "12e: 스텁의 다른 줄은 그대로다" "$(cat "$WORK/cr1.md")" "$(cat "$WORK/cr1.want")"
+check "12e: 스텁의 권한은 그대로다" "$(ls -l "$WORK/cr1.md" | cut -c1-10)" "-rw-r--r--"
+h=$(sha "$WORK/cr1.md")
+out=$(rk stub-basis --basis "$WORK/cr1.basis" --report "$WORK/cr1.md"); rc=$?
+check "12e: 다시 부른 stub-basis 는 0 이고 리포트를 바꾸지 않는다" \
+  "$rc/$(col "$out" 근거)/$(sha "$WORK/cr1.md")" "0/1/$h"
+
+# Two causes keep the judge's order, and other cause lines already there refuse.
+{ cat "$WORK/cr1.basis"; printf '사실\t원인 해소 근거\tA#1.md\t-\t-\t사람 답\n'; } > "$WORK/cr-two.basis"
+stub_refused "12e: 다른 원인 근거 줄이 이미 있는 리포트는 거부한다" "$WORK/cr-two.basis" "$WORK/cr1.md"
+mk_stub "$WORK/cr-two.md"
+out=$(rk stub-basis --basis "$WORK/cr-two.basis" --report "$WORK/cr-two.md")
+check "12e: 원인이 둘이면 판정이 낸 순서로 두 줄이 실린다" \
+  "$(col "$out" 근거)/$(grep -n '^좌석 재킥오프 원인 근거: ' "$WORK/cr-two.md" | sed 's/ · .*//' | tr '\n' ' ')" \
+  "2/5:좌석 재킥오프 원인 근거: 기록=B#1.md 6:좌석 재킥오프 원인 근거: 기록=A#1.md "
+
+# What stub-basis refuses, the report untouched.
+mk_stub "$WORK/cr-row.md"; printf -- '- `run` | 교대=0 | prev=0\n' >> "$WORK/cr-row.md"
+stub_refused "12e: 원장 행이 있는 리포트는 거부한다" "$WORK/cr1.basis" "$WORK/cr-row.md"
+mk_stub "$WORK/cr-none.md.src"; grep -v '^좌석 재킥오프 근거: ' "$WORK/cr-none.md.src" > "$WORK/cr-none.md"
+stub_refused "12e: 좌석 재킥오프 근거 줄이 없는 리포트는 거부한다" "$WORK/cr1.basis" "$WORK/cr-none.md"
+mk_stub "$WORK/cr-bad.md"
+printf '사실\t원인 해소 근거\tB#1.md\t-\t사람 답\n' > "$WORK/cr-bad5.basis"
+stub_refused "12e: 칸이 모자란 근거 파일은 거부한다" "$WORK/cr-bad5.basis" "$WORK/cr-bad.md"
+{ cat "$WORK/cr1.basis"; printf '사실\t원인 해소 근거\tA#1.md\t-\t-\t불일치\n'; } > "$WORK/cr-badv.basis"
+stub_refused "12e: 결과 값이 어긋난 줄이 하나라도 있으면 거부한다" "$WORK/cr-badv.basis" "$WORK/cr-bad.md"
+stub_refused "12e: 없는 근거 파일은 거부한다" "$WORK/cr-no-such.basis" "$WORK/cr-bad.md"
+
+# A source that did not end 이어감 leaves an empty file, an earlier judgment's
+# lines gone, and an empty file leaves the report as it is.
+cp "$WORK/cr1.basis" "$WORK/cr-e1.basis"
+out=$(jdg RKJ-E1 --basis-out "$WORK/cr-e1.basis")
 check "12e: 이어감이 아닌 원천의 원인 해소 사실은 - 다" "$(fact "$out" '원인 해소')/$(cnt "$out" '원인 해소 근거')" "-/0"
+check "12e: 그 판정은 앞 판정의 줄을 지우고 빈 근거 파일을 남긴다" \
+  "$([ -f "$WORK/cr-e1.basis" ] && wc -c < "$WORK/cr-e1.basis" | tr -d ' ')" "0"
+h=$(sha "$WORK/cr-bad.md")
+out=$(rk stub-basis --basis "$WORK/cr-e1.basis" --report "$WORK/cr-bad.md"); rc=$?
+check "12e: 빈 근거 파일이면 0 줄이고 리포트를 바꾸지 않는다" "$rc/$(col "$out" 근거)/$(sha "$WORK/cr-bad.md")" "0/0/$h"
+
+# The seat's and the morning report's instructions name the same line and calls.
+SKR="$repo_root/plugins/cc-cmds/skills/autopilot/references"
+has "12e: 아침 보고서의 이어받은 인가 항목이 원인 근거 줄을 보이라고 적는다" \
+  "$(grep '^- \*\*이어받은 인가\*\*' "$SKR/act3-report.md")" '좌석 재킥오프 원인 근거:'
+has "12e: 좌석 판정 항목이 --basis-out 을 준다" "$(grep '^2\. \*\*Judge\.\*\*' "$SKR/act2-seat.md")" '--basis-out'
+has "12e: 스텁 작성 항목이 stub-basis 를 부른다" \
+  "$(grep '^1\. \*\*Create the morning-report stub\*\*' "$SKR/act2-seat.md")" 'rekick.sh stub-basis --basis'
 
 # 2 — the same cause, the output differs from the expected line.
 CR2=20261101-ae000002
@@ -731,9 +815,13 @@ check "12e: 그 질문은 기록의 질문 문면과 다르다는 문장이다" 
 check "12e: 풀리지 않은 원인은 원인 해소 0/1 이다" "$(fact "$out" '원인 해소')" "0/1"
 # 4 — a person's answer under the key resolves it.
 printf '원인해소 B#1.md\t원인이 풀렸음 — 새 런 열기\n' > "$WORK/asked-cr-yes"
-out=$(cjdg "$CR2" --asked "$WORK/asked-cr-yes")
+out=$(cjdg "$CR2" --asked "$WORK/asked-cr-yes" --basis-out "$WORK/cr2.basis")
 check "12e: 원인해소 키에 답하면 허용이고 근거는 사람 답이다" \
   "$(col "$out" 판정)/$(fact "$out" '원인 해소')/$(cbasis "$out")" "허용/1/1/B#1.md|-|-|사람 답"
+mk_stub "$WORK/cr2.md"
+rk stub-basis --basis "$WORK/cr2.basis" --report "$WORK/cr2.md" >/dev/null
+check "12e: 근거 줄 바로 아래에 네 값이 실린다 (사람 답)" "$(below "$WORK/cr2.md")" \
+  "좌석 재킥오프 원인 근거: 기록=B#1.md · 확인 명령=- · 워크트리=- · 결과=사람 답"
 # 8 — verify-subset takes only 「원인이 풀렸음 — 새 런 열기」 under that key.
 printf '원인해소 B#1.md\t후속 런을 열지 않음\n' > "$WORK/asked-cr-no"
 SL_ASKED="$WORK/asked-cr-no"; seat_link "$CR2" 20261101-ae000102
