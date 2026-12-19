@@ -2994,6 +2994,52 @@ rk_park_answer_records() {
     }' "$RK_PL" 2>/dev/null || true
 }
 
+# rk_park_person_answered <key> — succeeds when a person's answer to a question
+# on the segment (`사람-결정` or `시각-승인`) may be what parked it, so the park
+# is its own cause. Either of two is enough:
+#   - an `자율 승인` row of the segment spending such an answer, `결정=거절 소비`
+#     or `결정=자유 입력 소비`, after its last `segment` row that is not `park`.
+#     The router spends a refusal only once the `park` row stands, so the row
+#     comes after that `park` row and the stretch is not cut there;
+#   - an answer no `자율 승인` row names in `해소 승인`: a `거부` or `무효`, which
+#     holds the segment until it is spent, or a free-text one. The run can end
+#     between the park and the row that spends the answer.
+# Free text may say anything, a park included, and only a person can tell. The
+# answer row carries neither the class nor the segment, so both are taken from
+# any row of the approval id, as the gate's `gate_approval_field` takes them.
+rk_park_person_answered() {
+  RC_K="$1" awk '
+    function val(name,   n, i, a, s) {
+      n = split($0, a, / \| /)
+      for (i = 2; i <= n; i++) { s = a[i]; sub(/[[:space:]]+$/, "", s); if (index(s, name "=") == 1) return substr(s, length(name) + 2) }
+      return ""
+    }
+    index($0, "- `segment` | ") == 1 && val("id") == ENVIRON["RC_K"] {
+      if (val("상태") != "park") spent = 0
+      next
+    }
+    index($0, "- `승인` | ") == 1 {
+      id = val("승인 id"); if (id == "") next
+      st[id] = val("상태"); why[id] = val("처분 사유")
+      v = val("막는 세그먼트"); if (v != "") seg[id] = v
+      v = val("판단 부류"); if (v != "") cls[id] = v
+      next
+    }
+    index($0, "- `자율 승인` | ") == 1 {
+      v = val("해소 승인"); if (v != "") used[v] = 1
+      v = val("결정")
+      if (val("세그먼트") == ENVIRON["RC_K"] && (v == "거절 소비" || v == "자유 입력 소비")) spent = 1
+    }
+    END {
+      for (id in st) {
+        if (used[id] || seg[id] != ENVIRON["RC_K"]) continue
+        if (cls[id] != "사람-결정" && cls[id] != "시각-승인") continue
+        if (st[id] == "거부" || st[id] == "무효" || (st[id] == "승인" && why[id] == "자유 입력")) spent = 1
+      }
+      exit(spent ? 0 : 1)
+    }' "$RK_PL" 2>/dev/null
+}
+
 # rk_continue_settle_records — the evidence-request records of the clauses a
 # person settled `불가능으로 정산하고 이어 가기`, one `shift/<이름>` per line:
 # for each clause whose last `종료 절` row is `불가능`, the one `중단 답 줄 <n>`
@@ -3026,13 +3072,16 @@ rk_continue_settle_records() {
 # dependency park waits on (space-joined), `아님` when its park is its own, or
 # `미상`. The driver's dependency park (`dep-park`) is asked first and answers
 # when it is not `아님`. A `세그먼트 park` answer inside the segment's last park
-# stretch is a cause of its own, so it gives `아님` before a router run's cone
-# rows are read (`cone-dep-park`).
+# stretch, or a person's answer to a question on the segment that may have
+# parked it (`rk_park_person_answered`), is a cause of its own, so it gives
+# `아님` before a router run's cone rows are read (`cone-dep-park`): a
+# predecessor's cone may hold a segment whose park has nothing to do with it.
 rk_dep_preds() {
   local v
   v=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1")
   if [ "$v" != "아님" ]; then printf '%s' "$v"; return 0; fi
   if [ -n "$(rk_park_answer_records "$1")" ]; then printf '아님'; return 0; fi
+  if rk_park_person_answered "$1"; then printf '아님'; return 0; fi
   rk_gate cone-dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1"
 }
 
@@ -3049,7 +3098,8 @@ rk_dep_preds() {
 # A parked segment is one whose last `segment` row is `park`. Its cause is the
 # record its person's `세그먼트 park` answer names (`rk_park_answer_records`);
 # a dependency park (`rk_dep_preds`) has none of its own and stands for its
-# predecessors', which are parked segments counted themselves. A dependency
+# predecessors', which are parked segments counted themselves. A park a
+# person's answer to a question may have caused is never one. A dependency
 # park is the driver's (`dep-park`), or a router run's (`cone-dep-park`): the
 # segment is a member of a parked predecessor's cone and reaches it through
 # its `선행`/`머지 순서`, or its own cone names that predecessor in

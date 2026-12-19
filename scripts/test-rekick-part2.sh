@@ -933,6 +933,47 @@ out=$(cjdg "$CR14G")
 check "12e: 선언 축으로 앵커에 닿지 않는 cone 구성원은 원인해소 세그먼트 대기다" \
   "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
 
+# 14H — a person's answer to a question on B parked it while A's cone held B,
+# so B's park is its own. cr_ask issues the question on B, cr_ans closes it the
+# way the gate does (the closing row names neither the class nor the segment),
+# and cr_spend is the router's row that spends the answer after the park.
+cr_ask() {
+  fx_row '승인' "승인 id=$1" '상태=대기' '대상=cc-cmds' '절단점=판단' '막는 세그먼트=B' '질문 문면=픽스처 물음' "판단 부류=${2:-사람-결정}"
+}
+cr_ans() { fx_row '승인' "승인 id=$1" "상태=$2" '질문 문면=픽스처 물음' "처분 사유=${3:--}"; }
+cr_spend() { fx_row '자율 승인' 'kind=judgment' "결정=$2" '세그먼트=B' "해소 승인=$1" '등급=2' '판단 부류=사람-결정' '근거=픽스처'; }
+# cr_bwait <label> <run> — B's own question stays and A's cause is the one met.
+cr_bwait() {
+  local o; o=$(cjdg "$2")
+  check "12e: $1" \
+    "$(col "$o" 판정)/$(cnt "$o" 대기)/$(cwait "$o" '원인해소 세그먼트 B')/$(fact "$o" '원인 해소')" \
+    "대기/1/세그먼트 \`B\` 는 \`세그먼트 park\` 답 없이 park 되었습니다 — 원인이 풀렸는지 확인해 주세요/1/2"
+}
+CR14H=20261101-ae000814
+cr_pred "$CR14H"; cr_seg B 구현 A; cr_ask ap-h1; cr_cone 14H A; cr_ans ap-h1 거부; cr_seg B park A; cr_spend ap-h1 '거절 소비'; cr_end
+cr_bwait "사람이 거부해 park 된 후속은 선행의 cone 이 담고 있어도 원인해소 세그먼트 대기다" "$CR14H"
+CR14H2=20261101-ae000914
+cr_pred "$CR14H2"; cr_seg B 구현 A; cr_ask ap-h2; cr_ans ap-h2 거부; cr_seg B park A; cr_spend ap-h2 '거절 소비'; cr_end
+cr_bwait "사람이 거부해 park 된 후속은 선행의 cone 이 담지 않아도 같은 대기다" "$CR14H2"
+CR14H3=20261101-ae001014
+cr_pred "$CR14H3"; cr_seg B 구현 A; cr_ask ap-h3; cr_cone 14H-자유입력 A; cr_ans ap-h3 승인 '자유 입력'; cr_seg B park A; cr_spend ap-h3 '자유 입력 소비'; cr_end
+cr_bwait "자유 입력 답을 소비한 park 도 원인해소 세그먼트 대기다" "$CR14H3"
+# The run ended between the park and the row that spends the answer.
+CR14H4=20261101-ae001114
+cr_pred "$CR14H4"; cr_seg B 구현 A; cr_ask ap-h4 시각-승인; cr_cone 14H-미소비 A; cr_ans ap-h4 무효; cr_seg B park A; cr_end
+cr_bwait "소비되지 않은 무효 답을 가진 후속은 원인해소 세그먼트 대기다" "$CR14H4"
+CR14H5=20261101-ae001214
+cr_pred "$CR14H5"; cr_seg B 구현 A; cr_ask ap-h5; cr_cone 14H-미소비-자유입력 A; cr_ans ap-h5 승인 '자유 입력'; cr_seg B park A; cr_end
+cr_bwait "소비되지 않은 자유 입력 답을 가진 후속도 원인해소 세그먼트 대기다" "$CR14H5"
+# An answer that cannot be this park's cause leaves the dependency park alone:
+# a refusal spent before the segment ran again, and an adopted recommendation.
+CR14H6=20261101-ae001314
+cr_pred "$CR14H6"; cr_seg B 구현 A; cr_ask ap-h6; cr_ans ap-h6 거부; cr_seg B park A; cr_spend ap-h6 '거절 소비'
+cr_seg B 구현 A; cr_ask ap-h7; cr_ans ap-h7 승인; cr_spend ap-h7 채택; cr_cone 14H-옛거부 A; cr_seg B park A; cr_end
+out=$(cjdg "$CR14H6")
+check "12e: 다시 진행하기 전의 거부와 채택된 답은 의존 park 를 막지 않는다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')" "허용/0/1/1"
+
 # 15 — the record the answer names is not in the run directory.
 CR15=20261101-ae000015
 cr_src "$CR15"; cr_park B 'B#1.md'; cr_end
