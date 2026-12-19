@@ -103,7 +103,7 @@ act --kind obligation-done -- 동일성=<problem 행의 동일성> 근거=<원�
 act --kind obligation-drop -- 동일성=<problem 행의 동일성> 근거=<원장에서 찾을 수 있는 객체를 지목>
 ```
 
-**A cone anchored on a segment that stops only because a `선행` or `머지 순서` predecessor it names was parked carries `'미완 선행=<that predecessor id>'`; a cone whose anchor has a cause of its own carries none.** The gate refuses the row when an id is not such a predecessor of the anchor or is not parked.
+**`미완 선행` lists the parked `선행`/`머지 순서` predecessors when they alone stop the anchor; else omit it.**
 
 **A segment planned with `--from-declaration` takes no `선언 파일 집합` on any later row either.** The gate writes that set on the planning row and again on a re-declaration row after a re-convergence moves it; a value you pass anyway is replaced with the gate's and leaves a warning. A segment planned without a declaration still carries the set you pass on its planning row.
 
