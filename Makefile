@@ -607,6 +607,7 @@ ORCH_TESTS := \
 	scripts/test-stage-values-hook.sh \
 	scripts/test-stage-read-batch-hook.sh \
 	scripts/test-stage-cache-keepalive-hook.sh \
+	scripts/test-stage-foreground-wait-pretool-hook.sh \
 	scripts/test-liveness-agreement.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
