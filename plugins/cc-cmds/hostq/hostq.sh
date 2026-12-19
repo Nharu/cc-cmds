@@ -58,9 +58,11 @@
 # device and the settle time past, and then either a used weight that stays
 # within HOSTQ_MIN_SHARE with its own weight added, or a load1 below
 # HOSTQ_LOAD_FACTOR times the CPU count. The share keeps the queue moving while
-# processes outside it hold the load up; 0 turns the share off. `status` and
-# the 60-second progress line end with `막힘` and why the first ticket that
-# cannot go in is held back, or `막힘 없음`.
+# processes outside it hold the load up; 0 turns the share off. A ticket
+# carries the share its own engine applies, as `share=`, and every engine judges
+# it by that one; a ticket without the line, written by an older engine, has a
+# share of 0. `status` and the 60-second progress line end with `막힘` and why
+# the first ticket that cannot go in is held back, or `막힘 없음`.
 #
 # A run is light when its weight before the half-capacity cap is at most
 # HOSTQ_LIGHT_WEIGHT; a command line made only of device operations (see
@@ -397,7 +399,7 @@ hq_unlock() {
 hq_rec_read() {
   local line
   R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""; R_light=""
-  R_role=""; R_top=""
+  R_role=""; R_top=""; R_share=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     case "$line" in
@@ -405,6 +407,7 @@ hq_rec_read() {
       top=*) R_top=${line#top=} ;;
       pid=*) R_pid=${line#pid=} ;;
       light=*) R_light=${line#light=} ;;
+      share=*) R_share=${line#share=} ;;
       fp=*) R_fp=${line#fp=} ;;
       weight=*) R_weight=${line#weight=} ;;
       device=*) R_device=${line#device=} ;;
@@ -419,6 +422,9 @@ hq_rec_read() {
   case "$R_arrived" in ''|*[!0-9]*) R_arrived=0 ;; esac
   # A ticket without the line, written by an older engine, is heavy.
   [ "$R_light" = 1 ] || R_light=0
+  # Its owner also checks the load whatever the used weight: a share of 0.
+  case "$R_share" in ''|*[!0-9]*) R_share=0 ;; esac
+  [ "${#R_share}" -le 7 ] || R_share=0
   return 0
 }
 
@@ -668,8 +674,8 @@ hq_child_ms() {
 # --- admission ----------------------------------------------------------------------------
 
 # Puts this engine's ticket: kind $1, weight $2, device $3, weight key $4,
-# command summary $5, light $6 (1 or 0), role HQ_ROLE and top level HQ_RTOP.
-# The ticket's owner is this engine.
+# command summary $5, light $6 (1 or 0), the share C_MIN_SHARE, role HQ_ROLE and
+# top level HQ_RTOP. The ticket's owner is this engine.
 hq_ticket_put() {
   local now grade name
   now=$(hq_now)
@@ -691,6 +697,7 @@ key=$4
 cmd=$5
 arrived=$HQ_ARRIVED
 light=${6:-0}
+share=$C_MIN_SHARE
 role=${HQ_ROLE:--}
 top=${HQ_RTOP:--}"
   hq_put "$HQ_DIR/tickets/$name" "$HQ_T_BODY" || return 1
@@ -729,10 +736,12 @@ hq_settle_left() {
 # Tickets are taken in order. A heavy ticket behind a blocked one waits; a
 # light one is judged on capacity alone, except behind a heavy ticket that has
 # been blocked by capacity for more than C_AGE_SECS since it arrived. A ticket
-# that waits only for the one before it gives no reason of its own.
+# that waits only for the one before it gives no reason of its own. Only its
+# owner lets a ticket in, so a heavy one is held to the share its owner wrote:
+# a ticket picked here that its owner keeps out would hold back all the others.
 hq_decide() {
   local now=$1 f nl=$'\n' used=0 nlease=0 ldevs="" lines="" sorted eg arr name w d lt ahead=0 mine_seen=0 o
-  local blocked=0 guard=0 fits left why
+  local blocked=0 guard=0 fits left why share
   HQ_CAND=""
   HQ_WHY=""
   HQ_WHY_NAME=""
@@ -752,11 +761,11 @@ hq_decide() {
     if [ "$eg" = b ] && [ $((now - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=a; fi
     # The device is the last field: `read` hands it the rest of the line, so a
     # device key with a space (a simulator name) stays whole.
-    lines="$lines$eg $R_arrived $name $R_weight $R_light ${R_device:--}$nl"
+    lines="$lines$eg $R_arrived $name $R_weight $R_light $R_share ${R_device:--}$nl"
   done
   sorted=$(printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3)
   HQ_USED=$used
-  while read -r eg arr name w lt d; do
+  while read -r eg arr name w lt share d; do
     [ -n "$name" ] || continue
     if [ "$name" = "$HQ_TICKET" ]; then mine_seen=1; fi
     [ "$mine_seen" = 1 ] || ahead=$((ahead + 1))
@@ -785,7 +794,7 @@ EOF
       if [ "$lt" != 1 ]; then
         left=$(hq_settle_left "$now")
         [ "$left" -le 0 ] || why="${why:+$why, }안정 ${left}초 남음"
-        if [ $((used + w)) -gt "$C_MIN_SHARE" ] && ! hq_load_ok; then
+        if [ $((used + w)) -gt "$share" ] && ! hq_load_ok; then
           why="${why:+$why, }부하 선 $(hq_load_line)"
         fi
         if [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then guard=1; fi

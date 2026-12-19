@@ -593,6 +593,27 @@ held "reason: the load line with the share off" 2/8 "부하 선 6"
 drop "$h1"
 wait_until gone "$bg"
 
+# A heavy ticket within the share whose owner checks the load all the same: an
+# older engine wrote it without `share=`, or the line does not read as a number.
+# Its owner is alive and never lets it in, so the light run must pass it.
+for line in "" "share=x"; do
+  fresh
+  printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+  hold --weight 2
+  h1=$holder
+  set_now 1000100
+  set_load 9
+  old=a-0001000050-0000000001-000001
+  printf 'pid=%s\nfp=%s\nweight=2\ndevice=-\nkind=대화형\nkey=old\ncmd=old\narrived=1000050\nlight=0\n%s\n' \
+    "$h1" "$( . "$engine"; hq_fp "$h1" )" "$line" > "$CC_HOSTQ_DIR/tickets/$old"
+  held "reason: the load line for a heavy ticket with [$line] for its share" 2/8 "부하 선 6"
+  bgrun ms7 --weight 1 -- echo in
+  wait_until gone "$bg" && [[ "$(cat "$work/ms7.out")" == in && -f "$CC_HOSTQ_DIR/tickets/$old" ]] \
+    && ok "share: a light run passes a heavy ticket with [$line] for its share" || bad "share: a light run passes a heavy ticket with [$line] for its share" "$(cat "$work/ms7.err")"
+  kill "$bg" 2>/dev/null
+  drop "$h1"
+done
+
 # share_of <settings>: the share those settings give, then the count of warnings.
 share_of() {
   printf '%b' "$1" > "$conf"
