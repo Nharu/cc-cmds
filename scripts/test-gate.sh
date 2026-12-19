@@ -44392,13 +44392,15 @@ check "34qg: 사전 인가 행 없는 쓰기는 승인 대기다" \
   "$rc|$(cx_n '외부 쓰기')|$(( $(cx_n '승인') - xs_ap0 ))|$( { grep -c '"path": "/api/v2/task/T9/comment"' "$XS_W/requests.jsonl" || true; } | tail -1)" \
   "5|$xs_wn|1|0"
 
-# The helper called directly, outside the two acts. Declared as a worktree
-# write it is refused and no request leaves: the guard over the installed
-# plugin's scripts answers first (3), with or without a python3 flag, so that
-# exit says nothing about the grade. The floor assertion in the loop is the one
-# that reads the grade: a python3 flag that changes no program source leaves
-# the helper's own row in force.
+# The helper called directly, outside the two acts, in a run that resolves on
+# its own — there an interpreter's declaration is compared with the floor. A
+# python3 flag that changes no program source leaves the helper's own row in
+# force, so a worktree write is an under-declaration (6) and no request leaves.
+# A floor of `읽기` would pass the comparison and end at the guard over the
+# installed plugin's scripts instead (3).
 xs_helper="$(dirname "$GATE")/external-state.py"
+XS_PREV_AR="$CC_CMDS_AUTOPILOT_AUTO_RESOLVE"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
 xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
 xs_ref=''
 for xs_k in '' -I -u -uB '-I -u'; do
@@ -44407,13 +44409,14 @@ for xs_k in '' -I -u -uB '-I -u'; do
            --surface 워크트리쓰기 --reach 런로컬 --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" --rationale '픽스처 — 도우미 직접 호출' \
            -- python3 $xs_k "$xs_helper" write clickup-status T9 complete
   xs_ref="$xs_ref $rc"
-  [ "$rc" = "3" ] || printf '  34qg: %s\n' "$msg"
+  [ "$rc" = "6" ] || printf '  34qg: %s\n' "$msg"
   # shellcheck disable=SC2086
   opaque_is '1/외부상태변경/' "34qg: 도우미 직접 호출의 하한은 외부상태변경 이다 (python3 ${xs_k:-플래그 없음})" -- \
     python3 $xs_k "$xs_helper" write clickup-status T9 complete
 done
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$XS_PREV_AR"
 check "34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다" \
-  "$xs_ref|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" " 3 3 3 3 3|$xs_q0"
+  "$xs_ref|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" " 6 6 6 6 6|$xs_q0"
 opaque_is '1/읽기/' "34qg: 대조 — 등급이 읽기인 도우미는 python3 -I 뒤에서도 하한을 올리지 않는다" -- \
   python3 -I "$(dirname "$GATE")/doc-tidy.py" plan x
 
@@ -44478,6 +44481,9 @@ for xs_k in $xs_cps; do
   xs_ref="$xs_ref $xs_k:$rc:$(cx_n '유료 호출')"; xs_want="$xs_want $xs_k:0:$xs_n"
 done
 check "34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다" "$xs_ref" "$xs_want"
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint PR \
+               --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+check "34qg: 스테이지 좌석의 spend 는 --surface 없이도 선다" "$rc|$(cx_n '유료 호출')" "0|$((xs_n + 1))"
 xs_n=$(cx_n '유료 호출')
 cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 없는절단점 \
                --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
@@ -44555,6 +44561,8 @@ for xs_k in $xs_cps; do
   xs_ref="$xs_ref $xs_k:$(xs_hook Q1#1 "$xs_f")"; xs_want="$xs_want $xs_k:allow"
 done
 check "34qg: 훅이 스테이지 좌석의 spend 를 모든 절단점에서 허용한다" "$xs_ref" "$xs_want"
+xs_form "${xs_forms[3]}" '"$CC_PIPELINE_SEGMENT"' PR - ''
+check "34qg: 훅이 --surface 없는 스테이지 좌석의 spend 를 허용한다" "$(xs_hook Q1#1 "${xs_f/ --surface 읽기/}")" "allow"
 check "34qg: 호출 꼴 픽스처에 채우지 못한 자리표시자가 없다" "$xs_left" ""
 unset -f xs_hook xs_fill xs_form
 

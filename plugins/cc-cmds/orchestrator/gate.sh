@@ -10651,9 +10651,10 @@ gate_argv_opaque() {
 # What it does NOT see is written down rather than implied: `eval`, a command
 # held in a variable, `source`, a function or alias, the contents of any script
 # file, and a script word standing after a python3 option other than the closed
-# flags (`-u -B -E -I -s -S -O`, alone or bundled) or after any node option.
-# Those are the residual the design records, and the boundary that holds there
-# is the credential split and the declaration ceiling.
+# flags (`-u -B -E -I -s -S -O`, alone or bundled), after any node option, or
+# behind an interpreter named inside a shell's `-c` string. Those are the
+# residual the design records, and the boundary that holds there is the
+# credential split and the declaration ceiling.
 #
 # Output is `<하한>\t<표지>\t<트리거>`.
 # ---------------------------------------------------------------------------
