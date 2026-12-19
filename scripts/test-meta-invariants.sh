@@ -2287,6 +2287,24 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|**Every `시각-판정` record is preceded by the drift block.**
 무인 발행|visual-publish-unattended/SKILL.md|that the approval also decides every listed line in one answer
 무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
+무인 발행|visual-publish-unattended/SKILL.md|**No `시각-판정` record is written while an approved screen waits for its reflection.**
+무인 발행|visual-publish-unattended/SKILL.md|**A screen whose re-check differs never ends this list.**
+무인 발행|visual-publish-unattended/SKILL.md|then go on with the next screen answered `승인` and with items 3 to 6
+무인 발행|visual-publish-unattended/SKILL.md|**Read the owed-record file before judging each screen.**
+무인 발행|visual-publish-unattended/SKILL.md|this answer writes no approval line for it, however the comparison reads now
+무인 발행|visual-publish-unattended/SKILL.md|lines when they belong to this answered record, keep the entry, and go on with the next screen
+무인 발행|visual-publish-unattended/SKILL.md|K1 + K3 for each of its screens this invocation has not read yet
+무인 발행|visual-publish-unattended/SKILL.md|measure `bundle` one screen at a time with `--screen <id>`
+무인 발행|visual-publish-unattended/SKILL.md|**The entry is therefore written before the screen file is overwritten**
+무인 발행|visual-publish-unattended/SKILL.md|read and overwrite the canvas of those screens alone
+무인 발행|visual-publish-unattended/SKILL.md|on a sidecar approved per screen, the judged screen's URL alone. When the bytes read differ from the screen files, write that screen's owed entry first
+무인 발행|visual-publish-unattended/SKILL.md|writes the owed-record file instead and goes on with what is left of the list above
+무인 발행|visual-publish-unattended/SKILL.md|under `공통` a piece replaces only an earlier piece of its own kind
+무인 발행|visual-publish-unattended/SKILL.md|A re-check of the `승인` branch that differs writes the file whether or not such a screen stands (item 2).
+무인 발행|visual-publish-unattended/SKILL.md|halts at `시각-판정` again, write nothing more for that screen and take item 2's course for a re-check that differs
+무인 발행|visual-publish-unattended/SKILL.md|**On a sidecar approved per screen the check is the target screens' alone**
+무인 발행|visual-publish-unattended/SKILL.md|On a sidecar approved per screen the piece is not compared
+좌석 첨부|autopilot/references/act2-seat.md|**A `화면 <id>:` line in the note of an answer to a one-screen record goes into the attachment too.**
 좌석 첨부|autopilot/references/act2-seat.md|**A kept-line answer is read the same way on every surface.**
 좌석 첨부|autopilot/references/act2-seat.md|for each chosen line in the record's order, the line `- <line>` and under it the line `문서대로 둠`
 좌석 첨부|autopilot/references/act2-seat.md|a number in the note of that `승인` is not an exception
@@ -2414,7 +2432,9 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     'for an answer of this run the tail equals the latest `시각-판정 기록` that `visual-check.sh run-state` prints' \
     'it equals the file name of that row'"'"'s `출처 기록` (`<run id>/halt/<file>.md`)' \
     'a second `precondition-failed` stop record carries no option either' \
-    'A reflection now writes no stop of its own: the person decided every line in the approval'
+    'A reflection now writes no stop of its own: the person decided every line in the approval' \
+    'Per screen — no `**구현 승인**` line — read the tail from the held screen'"'"'s `**화면 승인**` line' \
+    'dispatch the reflection of an approved screen still at `대기`'
   do
     check "$who 사본의 반영 파견 문단이 「${lit}」 을 싣는다" "$(mo_count "$para" "$lit")" "1"
   done
@@ -2423,6 +2443,29 @@ lead_para=$(reflect_para "$AP_ROUTER")
 shift_para=$(reflect_para "$RS_REFS/visual-dispatch.md")
 check "반영 파견 문단이 리드·교대 사본에서 바이트까지 같다" \
   "$([ -n "$lead_para" ] && [ "$lead_para" = "$shift_para" ] && echo 예 || echo 아니오)" "예"
+# The per-screen approval paragraph: both router copies read a slice's own
+# screens, ask the screen's latest record, and park a slice whose approval
+# broke before the merge, in the same words.
+screen_para() {
+  # screen_para <file> — the paragraph that begins with the per-screen head.
+  awk '/^\*\*Approval per screen\.\*\*/ { print; exit }' "$1"
+}
+lead_sp=$(screen_para "$AP_ROUTER")
+shift_sp=$(screen_para "$RS_REFS/visual-dispatch.md")
+for lit in \
+  '`visual-check.sh approval <스냅숏 design_doc> --screens <ids, comma-separated>`' \
+  'A failure line ends `(화면 <id>)`' \
+  'whose `**대상 화면**` names that screen' \
+  'with a warning containing `시각 승인 풀림`'
+do
+  check "교대 사본의 화면별 승인 문단이 「${lit}」 을 싣는다" "$(mo_count "$shift_sp" "$lit")" "1"
+done
+check "화면별 승인 문단이 리드·교대 사본에서 바이트까지 같다" \
+  "$([ -n "$lead_sp" ] && [ "$lead_sp" = "$shift_sp" ] && echo 예 || echo 아니오)" "예"
+for pair in "implement:$SK/implement/SKILL.md" "implement-unattended:$SK/implement-unattended/SKILL.md"; do
+  check "${pair%%:*} 가 슬라이스의 화면으로 승인 술어를 읽는다" \
+    "$(mo_count "$(cat "${pair#*:}")" 'approval <document> --screens <the slice'"'"'s screen ids, comma-separated>`')" "1"
+done
 
 # ---------------------------------------------------------------------------
 # 6e-8. Overwriting the shared runtime shows what it voids, and a person's

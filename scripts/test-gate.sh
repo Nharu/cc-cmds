@@ -18471,7 +18471,7 @@ rm -f "$WORK/plan15v-shape.md"
 
 # ---------------------------------------------------------------------------
 # 15vp. The run-scope visual publish step: its readers, its halts and its grades
-# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer | anchors: 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: approval-rescan 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 approval-rescan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다 ---
+# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_row_screen_verdicts, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer, gate_visual_single_verdict, gate_visual_approved_screens | anchors: 15vp: 한 화면 기록의 화면 요청 줄이 앞 기록의 화면 승인 출처를 무효로 만든다, 15vp: 후보 줄의 세 꼴은 같은 id 다,15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 뒤 기록의 답이 화면을 되돌리면 앞 기록의 화면 승인 출처는 무효다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다, 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: approval-rescan 은 읽기다, 15vp: 호스트 금지 목록을 그 경로로 읽는 approval-rescan 은 읽기 선언으로 통과한다 ---
 #
 # The publish step is the fifth row of the run-scope table. It runs after the
 # visual step, publishes the screens at the one lane the host file pins, and
@@ -18615,6 +18615,37 @@ check "15vp: 사람 거부 뒤의 종결 문구는 산출이다" \
 vp15_answer 1 사람 승인
 check "15vp: 사람이 승인으로 바꾼 거부는 산출이 아니다" \
   "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+
+# Over a sidecar read screen by screen, a screen's approval stands only while
+# the person's last verdict on it in this run is `승인`: a later answer to
+# another record that sends the screen back voids the earlier approval, though
+# the screen's tail still names the latest record that asked about it.
+rm -f "$VP15/R15VP/halt"/S2P#*.md
+printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n\n### 화면 a\n\n**화면 승인**: 승인 — 사람 답 S2P#1.md\n\n### 화면 b\n\n**화면 승인**: 없음\n' > "$SC15VP"
+vp15_halt 1 '시각-판정'
+printf '**대상 화면**: a\n' >> "$VP15/R15VP/halt/S2P#1.md"
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=화면별 판정 | 화면 판정=a:승인\n' \
+  "$VP15/R15VP/halt/S2P#1.md" >> "$VP15/led.md"
+check "15vp: 화면별 사이드카에서 사람이 승인한 화면의 출처가 선다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_provenance "" a; printf "rc=%s" "$?"')" "rc=0"
+vp15_halt 2 '시각-판정'
+printf '**대상 화면**: b\n' >> "$VP15/R15VP/halt/S2P#2.md"
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=화면별 판정 | 화면 판정=b:승인,a:수정 요청\n' \
+  "$VP15/R15VP/halt/S2P#2.md" >> "$VP15/led.md"
+check "15vp: 뒤 기록의 답이 화면을 되돌리면 앞 기록의 화면 승인 출처는 무효다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_provenance "" a; printf " rc=%s" "$?"')" \
+  "승인 무효 — 사람이 이 런에서 남긴 마지막 판정이 「수정 요청」 이다 (화면 a) rc=1"
+check "15vp: 화면마다 마지막 판정이 남고 거부한 화면은 없다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_screen_last_verdicts; printf "거부=%s" "$(visual_publish_refused_screens)"')" \
+  "a 수정 요청
+b 승인
+거부="
+rm -f "$VP15/R15VP/halt"/S2P#*.md
+printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
+vp15_halt 1 '시각-판정'
+vp15_answer 1 사람 거부
+vp15_answer 1 사람 승인
 rm -f "$SC15VP" "$WT/docs/fixture-design-15vp.md"
 
 # The grades: `account` and `record` write outside the tree only from the
@@ -18687,6 +18718,129 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+# The per-screen helpers: the two that read are reads everywhere, and the move
+# of a document-level approval into per-screen lines writes the sidecar, so it
+# opens only for the publish stage on the run's own document.
+check "15vp: screen-states 는 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" screen-states "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+check "15vp: next-batch 는 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" next-batch "$2" --exclude a' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+check "15vp: 발행 단계의 approval-migrate 는 트리 밖 쓰기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-migrate "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "트리밖쓰기"
+check "15vp: 다른 문서의 approval-migrate 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-migrate "$2"' "$CC_ORCH/visual-check.sh" docs/other-design.md)" "등급 미상"
+check "15vp: 발행 단계 밖의 approval-migrate 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2V#1' 'surface_of_argv0 "$1" approval-migrate "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
+check "15vp: 인자가 더 붙은 approval-migrate 는 등급 미상이다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" approval-migrate "$2" x' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
+# A `화면별 판정` answer's attachment: one verdict line per target screen, a
+# request under each `수정 요청`, and kept lines of approved screens only. No
+# sidecar stands here, so no screen outside the record is approved.
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 시각-판정\n**질문 문면**: 픽스처\n**대상 화면**: a, b\n**어긋남 예외 후보**:\n- 줄 1 — a · 절 · 「문서」 → 「화면」\n- 줄 2 — b · 절 · 「문서2」 → 「화면2」\n**선택지**:\n' > "$VP15/sv-rec.md"
+vp15_sv() {  # vp15_sv <attachment body> — the verdict check's output and exit on one line
+  printf '%s' "$1" > "$VP15/sv-att.md"
+  vp15 "$VP15/m.md" - 'gate_visual_screen_verdict_check "$1" "$2"; printf " rc=%s" "$?"' "$VP15/sv-rec.md" "$VP15/sv-att.md"
+}
+check "15vp: 화면별 판정 첨부는 화면 판정 필드 값을 낸다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 b — 수정 요청
+  단추를 아래로
+- 화면 a — 승인
+## 첨부 결정
+- a · 절 · 「문서」 → 「화면」
+문서대로 둠
+')" "a:승인,b:수정 요청 rc=0"
+check "15vp: 대상 화면의 판정 줄이 빠진 첨부는 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+')" "대상 화면 b 의 판정 줄이 없다 rc=1"
+check "15vp: 승인되지 않은 대상 밖 화면의 수정 요청은 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+- 화면 b — 거부
+- 화면 c — 수정 요청
+  고칠 것
+')" "대상 밖 화면 c 은 지금 승인되어 있지 않다 rc=1"
+check "15vp: 요청 줄 없는 수정 요청은 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+- 화면 b — 수정 요청
+')" "화면 b 의 수정 요청 아래 요청 줄이 없다 rc=1"
+check "15vp: 승인 받지 않은 화면의 예외 줄은 거부된다" \
+  "$(vp15_sv '## 화면 판정
+- 화면 a — 승인
+- 화면 b — 거부
+## 첨부 결정
+- b · 절 · 「문서2」 → 「화면2」
+문서대로 둠
+')" "첨부 결정 줄의 화면 b 은 승인 받지 않았다 rc=1"
+# An answer to a record about one screen: its option is that screen's verdict,
+# and a `화면 <id>:` request line of the attachment adds the approved screen it
+# sends back, so the earlier approval no longer stands. The field the gate
+# composes is what the provenance reader is given here.
+mkdir -p "$WT/docs/visual"
+printf '# 픽스처 설계\n' > "$WT/docs/fixture-design-15vp.md"
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n\n### 화면 a\n\n**화면 승인**: 승인 — 사람 답 S2P#1.md\n\n### 화면 b\n\n### 화면 c\n' > "$SC15VP"
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 시각-판정\n**질문 문면**: 픽스처\n**대상 화면**: b\n**어긋남 예외 후보**:\n- 줄 1 — b · 절 · 「문서」 → 「화면」\n**선택지**:\n' > "$VP15/one-rec.md"
+vp15_one() {  # vp15_one <선택지> <attachment body> — the field an answer gets, or the refusal, and the exit
+  printf '%s' "$2" > "$VP15/one-att.md"
+  vp15 "$VP15/m.md" - 'gate_visual_single_verdict "$1" "$2" "$3"; printf " rc=%s" "$?"' "$VP15/one-rec.md" "$VP15/one-att.md" "$1"
+}
+check "15vp: 한 화면 기록의 화면 요청 줄은 그 화면의 수정 요청으로 필드에 실린다" \
+  "$(vp15_one '수정 요청' '버튼을 아래로
+화면 a: 제목을 줄인다
+- 화면 a: 여백을 넓힌다
+')" "a:수정 요청,b:수정 요청 rc=0"
+check "15vp: 한 화면 기록의 승인 답도 다른 화면의 요청 줄을 필드에 싣는다" \
+  "$(vp15_one 승인 '화면 a: 제목을 줄인다
+## 첨부 결정
+- b · 절 · 「문서」 → 「화면」
+문서대로 둠
+')" "a:수정 요청,b:승인 rc=0"
+check "15vp: 옛 코멘트 없이 수정 답은 대상 밖 화면만 필드에 싣는다" \
+  "$(vp15_one '옛 코멘트 없이 수정' '화면 a: 제목을 줄인다
+')" "a:수정 요청 rc=0"
+check "15vp: 첨부 없는 한 화면 답은 대상 화면의 판정만 싣는다" \
+  "$(vp15 "$VP15/m.md" - 'gate_visual_single_verdict "$1" "" 거부; printf " rc=%s" "$?"' "$VP15/one-rec.md")" "b:거부 rc=0"
+check "15vp: 승인되지 않은 화면을 든 한 화면 답의 요청 줄은 거부된다" \
+  "$(vp15_one '수정 요청' '화면 c: 고칠 것
+')" "대상 밖 화면 c 은 지금 승인되어 있지 않다 rc=1"
+check "15vp: 문면이 빈 화면 요청 줄은 거부된다" \
+  "$(vp15_one '수정 요청' '화면 a:
+')" "화면 a 의 요청 문면이 같은 줄에 없다 rc=1"
+check "15vp: 승인 답에 대상 화면의 요청 줄은 거부된다" \
+  "$(vp15_one 승인 '화면 b: 고칠 것
+')" "대상 화면 b 의 요청 줄은 승인 답에 실을 수 없다 rc=1"
+vp15_exc() {  # vp15_exc <attachment body> — the exception check's refusal, or nothing, in brackets
+  printf '%s' "$1" > "$VP15/one-att.md"
+  vp15 "$VP15/m.md" - 'printf "[%s]" "$(gate_visual_exception_attach_check "$1" "$2")"' "$VP15/one-rec.md" "$VP15/one-att.md"
+}
+check "15vp: 화면 요청 줄만 있는 승인 첨부는 예외 검사를 지난다" "$(vp15_exc '화면 a: 제목을 줄인다
+')" "[]"
+check "15vp: 화면 요청 줄 뒤의 후보 밖 예외 줄은 거부된다" "$(vp15_exc '화면 a: 제목을 줄인다
+## 첨부 결정
+- b · 절 · 「다른 문서」 → 「화면」
+문서대로 둠
+')" "[어긋남 예외 후보에 없는 줄: b · 절 · 「다른 문서」 → 「화면」]"
+rm -f "$VP15/R15VP/halt"/S2P#*.md
+printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
+vp15_halt 1 '시각-판정'
+printf '**대상 화면**: a\n' >> "$VP15/R15VP/halt/S2P#1.md"
+vp15_halt 2 '시각-판정'
+printf '**대상 화면**: b\n' >> "$VP15/R15VP/halt/S2P#2.md"
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | 화면 판정=a:승인\n' \
+  "$VP15/R15VP/halt/S2P#1.md" >> "$VP15/led.md"
+check "15vp: 화면 요청 줄이 오기 전에는 앞 기록의 화면 승인 출처가 선다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_provenance "" a; printf "rc=%s" "$?"')" "rc=0"
+one15vp=$(vp15_one '수정 요청' '화면 a: 제목을 줄인다
+')
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=수정 요청 | 화면 판정=%s\n' \
+  "$VP15/R15VP/halt/S2P#2.md" "${one15vp% rc=*}" >> "$VP15/led.md"
+check "15vp: 한 화면 기록의 화면 요청 줄이 앞 기록의 화면 승인 출처를 무효로 만든다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_provenance "" a; printf " rc=%s" "$?"')" \
+  "승인 무효 — 사람이 이 런에서 남긴 마지막 판정이 「수정 요청」 이다 (화면 a) rc=1"
+rm -f "$VP15/R15VP/halt"/S2P#*.md "$SC15VP" "$WT/docs/fixture-design-15vp.md"
+printf '# 원장\n\n## 실행 R15VP\n' > "$VP15/led.md"
 check "15vp: 실행기 뒤의 시각 단계 pin 은 시각 헬퍼 쓰기로 읽힌다" \
   "$(vp15 "$VP15/m.md" 'S2V#1' 'gate_argv_visual_helper_write bash "$1" pin "$2" && printf 쓰기 || printf 아님' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "쓰기"
 vp15_halt 5 '금지-후보 — 반복 문구' 'hero-gradient'
@@ -19898,7 +20052,7 @@ rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check | anchors: 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict | anchors: 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -20069,6 +20223,26 @@ case "$rc/$msg" in
   *) bad "15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다" "rc=$rc $msg" ;;
 esac
 check "15vq: 거부된 예외 첨부는 중단 답 행을 쓰지 않는다" "$(grep -c '^- `중단 답` ' "$LED15VQ" || true)" "0"
+# A `화면 <id>:` request line of an answer to a one-screen record reaches the
+# row's `화면 판정` field through the act itself. The document stands approved
+# as a whole here, so `home` is approved and `other` is not. The ledger is put
+# back afterwards, since the record is answered once below.
+cp "$LED15VQ" "$WORK/led15vq-one.bak"
+vq15_xrec '**대상 화면**: b'
+printf '화면 other: 고칠 것\n' > "$VQ15_ATT"
+vq15_answer "$REC15VQ" 사람 '수정 요청' "첨부=$VQ15_ATT"
+case "$rc/$msg" in
+  0/*) bad "15vq: 승인되지 않은 화면을 든 한 화면 답은 기록되지 않는다" "rc=$rc" ;;
+  */*"대상 밖 화면 other 은 지금 승인되어 있지 않다"*) ok "15vq: 승인되지 않은 화면을 든 한 화면 답은 기록되지 않는다" ;;
+  *) bad "15vq: 승인되지 않은 화면을 든 한 화면 답은 기록되지 않는다" "rc=$rc $msg" ;;
+esac
+printf '화면 home: 제목을 줄인다\n' > "$VQ15_ATT"
+vq15_answer "$REC15VQ" 사람 '수정 요청' "첨부=$VQ15_ATT"
+case "$rc/$(grep '^- `중단 답` ' "$LED15VQ" | tail -1)" in
+  0/*"| 화면 판정=b:수정 요청,home:수정 요청 |"*) ok "15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다" ;;
+  *) bad "15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다" "rc=$rc $msg" ;;
+esac
+cp "$WORK/led15vq-one.bak" "$LED15VQ"
 # The seat's rule, applied to a sample answer bundle: each chosen `줄 <k>` is
 # turned into the candidate's line, written `- <line>` with `문서대로 둠` under
 # it, in the record's order.
