@@ -85440,6 +85440,136 @@ unset -f s117g_git s117g_at s117g_fetch s117g_run s117g_field s117g_has s117g_ra
 unset S117G s117g_n s117g_rc s117g_got s117g_names s117g_list s117g_miss s117g_v
 
 # ---------------------------------------------------------------------------
+# 117h. 무인 check-push 의 실패와 미완을 부하와 코드로 갈라 센다
+# --- section: 117h | group: static | covers: check-push, check-push-cause, tt_load_sample | anchors: 117h: 포화 중에 실패한 커밋은 부하로 세인다, 117h: 부하가 내려간 다음 실행은 앞선 실패 없이 통과해 도장을 찍는다, 117h: 낮은 부하의 실패는 코드다, 117h: 낮은 부하에서 잘린 시도는 코드로 세인다, 117h: 부하 다섯 번과 코드 세 번이 서로의 수를 바꾸지 않는다 ---
+#
+# 한 작은 레포의 목표 하나가 head 커밋에서만, 그리고 표지 파일이 있는 동안만 실패한다. 부하는
+# 대역이 낸다 — 8 코어에 20 은 포화이고 0.00 은 아니다. 상한까지의 셈은 check-push 를 여덟 번
+# 돌리지 않고, 끝 줄 없이 죽은 시도를 기록에 적은 뒤 `cause` 가 정산하게 해서 잰다.
+# ---------------------------------------------------------------------------
+S117H="$WORK/s117h"; rm -rf "$S117H"
+mkdir -p "$S117H/home" "$S117H/bin" "$S117H/run" "$S117H/work/scripts" "$S117H/work/tools" "$S117H/work/data" "$S117H/work/.github/workflows"
+S117H=$(cd -P "$S117H" && pwd)
+s117h_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR \
+    git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false \
+    -c init.defaultBranch=master "$@"
+}
+(
+  cd "$S117H/work" || exit 1
+  s117h_git init -q --bare "$S117H/origin.git"
+  s117h_git init -q
+  s117h_git remote add origin "$S117H/origin.git"
+  printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+  printf 'readme\n' > README.md
+  printf 'lint:\n\t@:\nreadme:\n\t@:\ncheck-cheap:\n\t@:\n' > Makefile
+  printf 'run/tools/a.sh\n' > goals.txt
+  printf 'jobs:\n  lint-and-readme:\n    runs-on: x\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+  cp "$repo_root/scripts/ci-paths.sh" scripts/ci-paths.sh
+  printf '경로\tlint\tdata/**\n' > scripts/ci-paths.tsv
+  printf 'a\n' > data/a.txt
+  printf 'cat data/a.txt\n[ ! -f data/head.txt ] || [ ! -e "%s/fail" ] || { echo "FAIL: a"; exit 1; }\n' "$S117H" > tools/a.sh
+  s117h_git add -A && s117h_git commit -q -m U && s117h_git branch -q u
+) > "$S117H/init.log" 2>&1
+cat > "$S117H/bin/tree-make" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do last="$a"; done
+case "$last" in
+  print-rest-goals) cat goals.txt ;;
+  run/tools/*) bash "${last#run/}" ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\n[ "$1" != --list ] || echo "s1 # t"\n' > "$S117H/bin/tree-gate"
+printf '#!/usr/bin/env bash\nexit 9\n' > "$S117H/bin/gh"
+chmod +x "$S117H/bin/tree-make" "$S117H/bin/tree-gate" "$S117H/bin/gh"
+# s117h_head <이름> — u 에서 갈라진 새 head 커밋. 체크아웃되고 s117h_sha 가 그 커밋이다.
+s117h_head() {
+  (
+    cd "$S117H/work" || exit 1
+    s117h_git checkout -q -b "$1" u
+    printf '%s\n' "$1" > data/head.txt
+    s117h_git add -A && s117h_git commit -q -m "$1"
+  ) > /dev/null 2>&1
+  s117h_sha=$(cd "$S117H/work" && s117h_git rev-parse HEAD)
+}
+# s117h_run <run|cause> [<이름>=<값>]… — 신선한 FETCH_HEAD 위의 무인 check-push. s117h_rc 와 $S117H/out.
+s117h_run() {
+  local verb="$1"
+  shift
+  s117h_rc=0
+  printf "%s\t\tbranch 'master' of %s\n" "$(cd "$S117H/work" && s117h_git rev-parse u)" \
+    "$S117H/origin.git" > "$S117H/work/.git/FETCH_HEAD"
+  (
+    for v in $(compgen -e); do
+      case "$v" in CC_PIPELINE_*|CHECK_PUSH_*|CC_CHECK_PUSH_*|CC_TEST_TREE_*|CC_TEST_SLOT*) unset "$v" ;; esac
+    done
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES ORCH_ROOT
+    cd "$S117H/work" || exit 2
+    exec env HOME="$S117H/home" CC_PIPELINE_RUN_ID=t117h CC_PIPELINE_RUN_DIR="$S117H/run" CC_PIPELINE_SEGMENT=S \
+      CHECK_PUSH_JOBS=2 CHECK_PUSH_REUSE=0 CHECK_PUSH_GOALS=run/tools/a.sh CC_TEST_SLOTS=0 \
+      CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8" CC_CHECK_PUSH_REQUIRED_CONTEXTS=없음 CC_CHECK_PUSH_KEEP=0 \
+      CC_TEST_TREE_MAKE="$S117H/bin/tree-make" CC_TEST_TREE_GATE="$S117H/bin/tree-gate" CC_TEST_TREE_GH="$S117H/bin/gh" \
+      "$@" bash "$repo_root/scripts/check-push.sh" "$verb"
+  ) < /dev/null > "$S117H/out" 2>&1 || s117h_rc=$?
+}
+# s117h_count — 원인 셈 줄의 「커밋이 맞는가|마지막|코드|부하」.
+s117h_count() {
+  sed -n "s/^check-push: 원인 셈 — 커밋=$s117h_sha · 마지막=\(.*\) · 코드=\(.*\) · 부하=\(.*\) · 포화 샘플=.*/\1|\2|\3/p" "$S117H/out"
+}
+s117h_item() { sed -n "s#^check-push: 원인 — $1: \([^ ]*\) · .*#\1#p" "$S117H/out"; }
+s117h_field() {
+  local f
+  f=$(find "$S117H/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | sed -n '1p')
+  if [ -n "$f" ]; then sed -n "s/^$1=//p" "$f"; else printf 도장없음; fi
+}
+
+s117h_head h1
+: > "$S117H/fail"
+s117h_run run CC_CHECK_PUSH_LOAD_SAMPLE="20 8"
+check "117h: 포화 중에 실패한 커밋은 부하로 세인다" \
+  "$s117h_rc|$(s117h_count)|$(s117h_item run/tools/a.sh)|$(s117h_field 부하실패)" "1|부하|0/3|1/5|부하|도장없음"
+rm -f "$S117H/fail"
+s117h_run run
+check "117h: 부하가 내려간 다음 실행은 앞선 실패 없이 통과해 도장을 찍는다" \
+  "$s117h_rc|$(grep -c '앞선 실패' "$S117H/out" || true)|$(grep -c -x -F 'check-push: 부하 실패 뒤 통과 — run/tools/a.sh' "$S117H/out" || true)|$(s117h_field 앞선실패)|$(s117h_field 부하실패)" \
+  "0|0|1|없음|run/tools/a.sh"
+s117h_run cause
+check "117h: 통과한 커밋의 부하 셈은 그대로다" "$s117h_rc|$(s117h_count)" "0|통과|0/3|1/5"
+
+s117h_head h2
+: > "$S117H/fail"
+s117h_run run
+check "117h: 낮은 부하의 실패는 코드다" "$s117h_rc|$(s117h_count)|$(s117h_item run/tools/a.sh)" "1|코드|0/3|0/5|코드"
+rm -f "$S117H/fail"
+
+# s117h_cut <번호> <포화|비포화> — 그 부하에서 끝 줄 없이 죽은 시도 하나를 적고 정산시킨다.
+true &
+s117h_dead=$!
+wait "$s117h_dead" 2>/dev/null || true
+s117h_cut() {
+  local at f="$S117H/work/.git/cc-cmds-check-push-cause/$s117h_sha"
+  at=$(date +%s)
+  printf '시도\t%s-%s\tt117h\t%s\t%s\n샘플\t%s-%s\t%s\t진행\t1\t%s\t본실행\n' \
+    "$1" "$1" "$at" "$s117h_dead" "$1" "$1" "$at" "$2" >> "$f"
+  s117h_run cause
+}
+s117h_cut 1 비포화
+check "117h: 낮은 부하에서 잘린 시도는 코드로 세인다" "$s117h_rc|$(s117h_count)|$(s117h_item 미완)" "0|코드|1/3|0/5|코드"
+s117h_got=""; s117h_n=1
+for s117h_s in 포화 비포화 포화 포화 비포화 포화 포화; do
+  s117h_n=$((s117h_n + 1))
+  s117h_cut "$s117h_n" "$s117h_s"
+  s117h_got="$s117h_got$(s117h_count) "
+done
+check "117h: 부하 다섯 번과 코드 세 번이 서로의 수를 바꾸지 않는다" "$s117h_got" \
+  "부하|1/3|1/5 코드|2/3|1/5 부하|2/3|2/5 부하|2/3|3/5 코드|3/3|3/5 부하|3/3|4/5 부하|3/3|5/5 "
+rm -rf "$S117H"
+unset -f s117h_git s117h_head s117h_run s117h_count s117h_item s117h_field s117h_cut
+unset S117H s117h_sha s117h_rc s117h_dead s117h_got s117h_n s117h_s
+
+# ---------------------------------------------------------------------------
 # 118. 지난 다섯 세그먼트의 변경 파일에서 유도한 목표가 그들이 CI 에서 처음 실패한 목표를 담는다
 # --- section: 118 | group: static | covers: - | anchors: 118: 지난 세그먼트의 변경 파일로 유도한 목표가 자리 수 목표를 담는다 ---
 #
