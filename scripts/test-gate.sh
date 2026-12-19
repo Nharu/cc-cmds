@@ -85813,7 +85813,7 @@ s128_open() {  # s128_open <기동> — the record of a follow-up the host opene
 s128_open 대기
 s128_a=$(s128 "$S128")
 s128_open 예
-printf 'a\nb\n' > "$SCX/pace/successor/$S128/start.launches"
+printf 'a\t20991216-00001280\nb\t20991216-00001280\n' > "$SCX/pace/successor/$S128/start.launches"
 printf '# 원장\n' > "$SCX/base/docs/pipeline-run/20991216-00001280.md"
 s128_b=$(s128 "$S128")
 printf -- '- `교대 기동` | 교대=0 | 서수=1 | 사유=상한 | prev=x\n' >> "$SCX/base/docs/pipeline-run/20991216-00001280.md"

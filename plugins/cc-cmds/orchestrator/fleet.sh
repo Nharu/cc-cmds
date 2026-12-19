@@ -2072,23 +2072,31 @@ fleet_successor_current() {
 }
 
 fleet_successor_launches() {
-  # fleet_successor_launches <source id> — how many times the host started that
-  # source's follow-up.
-  local f="$PACE_ROOT/successor/$1/start.launches"
-  [ -f "$f" ] || { echo 0; return 0; }
-  awk 'END { print NR }' "$f" 2>/dev/null || true
+  # fleet_successor_launches <source id> <follow-up id> — how many times the
+  # host started that follow-up of the source, by the helper's own count.
+  ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" && sc_start_count "$1" "$2" ) 2>/dev/null || true
+}
+
+fleet_successor_stands() {
+  # fleet_successor_stands <base> <follow-up id> — rc 0 when a follow-up
+  # recorded as started is not to be started again now: its ledger shows a
+  # launched shift, or its first shift stopped on an account-failover wait whose
+  # resume time is ahead — a start before that time would be spent on the same
+  # wait. A helper that cannot be read is taken as such a follow-up too.
+  ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" || exit 0
+    sc_successor_started "$1" "$2" || cc_failover_waiting_now "$(sc_followup_ledger "$1" "$2")" ) >/dev/null 2>&1
 }
 
 fleet_successor_startable() {
   # fleet_successor_startable <source id> <follow-up id> <기동> <base> — rc 0
   # when the host may still start that follow-up: no newer commit marker
-  # replaced it, fewer than two starts are recorded, and it waits for its start
-  # or was recorded as started with no `교대 기동` row to show for it (the first
-  # shift was refused, or a reboot fell between the record and the shift) and
-  # has not ended.
+  # replaced it, fewer than two starts of it are recorded, and it waits for its
+  # start or was recorded as started with no `교대 기동` row to show for it (the
+  # first shift was refused, or a reboot fell between the record and the shift),
+  # has not ended and is in no account-failover wait.
   local n
   fleet_successor_current "$1" "$2" || return 1
-  n=$(fleet_successor_launches "$1")
+  n=$(fleet_successor_launches "$1" "$2")
   [ "${n:-0}" -lt 2 ] || return 1
   case "$3" in
     대기) return 0 ;;
@@ -2096,8 +2104,7 @@ fleet_successor_startable() {
     *) return 1 ;;
   esac
   [ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2/done" ] || return 1
-  ! ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" || exit 0
-      sc_successor_started "$4" "$2" ) >/dev/null 2>&1
+  ! fleet_successor_stands "$4" "$2"
 }
 
 fleet_successor_held() {
@@ -2181,7 +2188,12 @@ fleet_successor_start() {
   #      then the chain with first reason `상한`.
   #
   # A RECORD ALREADY AT `기동=예` WITH NO `교대 기동` ROW is started again
-  # without step 3, and `start.launches` stops that at two.
+  # without step 3: what `started` refuses on — a live claim, a newer commit
+  # marker — is read again here instead. The follow-up's lines in
+  # `start.launches` stop that at two.
+  #
+  # A MANIFEST WHOSE `origin-worktree` IS GONE starts nothing: the run has no
+  # worktree to work in, and its ledger stub would remake that path.
   #
   # A RUN DIRECTORY THAT ALREADY HAS `seat-call` is told apart by
   # `host-started`: without it, while the record still waits, a seat already
@@ -2254,6 +2266,10 @@ fleet_successor_start_locked() {
     return 1
   fi
   R_WT=$(fleet_manifest_field "$man" origin-worktree)
+  if [ -n "$R_WT" ] && [ ! -d "$R_WT" ]; then
+    fleet_log "후속 $lane: $succ 매니페스트의 origin-worktree 가 없다 — 기동하지 않는다"
+    return 1
+  fi
   lbase=""
   if [ -n "$R_WT" ]; then
     lbase=$( { cd "$R_WT" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
@@ -2308,9 +2324,13 @@ fleet_successor_start_locked() {
       fleet_log "후속 $lane: $src 의 기동 표시가 거부됐다 (rc=$rc) — $succ 를 기동하지 않는다"
       return 1
     fi
+  elif fleet_successor_held "$src" || ! fleet_successor_startable "$src" "$succ" "$up" "$base"; then
+    fleet_successor_undo
+    fleet_log "후속 $lane: 기동 준비 중에 $src 가 선점되거나 후속이 바뀌었다 — $succ 를 기동하지 않는다"
+    return 1
   fi
   # Without this line nothing would stop the restarts at two.
-  if ! fleet_iso "$(fleet_now)" >> "$PACE_ROOT/successor/$src/start.launches"; then
+  if ! printf '%s\t%s\n' "$(fleet_iso "$(fleet_now)")" "$succ" >> "$PACE_ROOT/successor/$src/start.launches"; then
     fleet_log "후속 $lane: $src 의 start.launches 를 쓰지 못했다 — $succ 를 기동하지 않는다"
     return 1
   fi

@@ -41,8 +41,10 @@
 #   <source>/session.log    the headless judgment session's output
 #   <source>/session.launches  one line per headless session started
 #                           (session id, UTC ISO); the host starts no third
-#   <source>/start.launches  one UTC ISO line per time the host started the
-#                           follow-up run; written by `fleet.sh`
+#   <source>/start.launches  one line per time the host started a follow-up run
+#                           (UTC ISO, follow-up id); written by `fleet.sh`,
+#                           which starts each follow-up at most twice
+#   <source>/last-try       when `scan` last began to judge the source (UTC ISO)
 #   <source>/error         the one-line cause of a claim or marker that could
 #                           not be made for an environment reason
 #
@@ -127,7 +129,7 @@ SC_CUT_FLOOR_SECONDS=4200    # a `시작 하한` wait, from the later of its tim
 SC_CUT_SESSION_SECONDS=86400 # a `세션 판단` wait
 SC_PENDING_DAYS=14
 SC_PENDING_MAX=5
-SC_LAUNCH_MAX=2              # headless sessions, and starts of a follow-up, per source
+SC_LAUNCH_MAX=2              # headless sessions per source
 SC_SCAN_JUDGE_MAX=${SUCCESSOR_SCAN_JUDGE_MAX:-8}   # `rekick.sh judge` calls in one scan
 SC_SCAN_SECONDS=${SUCCESSOR_SCAN_SECONDS:-600}     # a scan this old starts no new run
 SC_RK_CALLS=0                # `rekick.sh judge` calls this process made
@@ -229,17 +231,29 @@ sc_line_count() {
   awk 'END { printf "%d", NR }' "$1" 2>/dev/null
 }
 
+sc_start_count() {
+  # sc_start_count <source id> <follow-up id> — how many times the host started
+  # that follow-up of the source. A follow-up opened after it has its own count.
+  local f="$SC_ROOT/$1/start.launches"
+  [ -f "$f" ] || { printf '0'; return 0; }
+  awk -F '\t' -v id="$2" '$2 == id { n++ } END { printf "%d", n }' "$f" 2>/dev/null
+}
+
 # ---------------------------------------------------------------------------
 # Whether a follow-up ever started.
 # ---------------------------------------------------------------------------
 
 sc_followup_ledger() {
-  # sc_followup_ledger <base> <follow-up id> — where that run's ledger is: beside
-  # the main worktree of the manifest's `origin-worktree`, else in that
-  # worktree, else under the base.
-  local base="$1" id="$2" wt lb=""
+  # sc_followup_ledger <base> <follow-up id> — where that run's ledger is: the
+  # file its run directory names, else beside the main worktree of the
+  # manifest's `origin-worktree`, else in that worktree, else under the base —
+  # the last too when that worktree is gone and nothing can be asked of it.
+  local base="$1" id="$2" wt lb="" led
+  led=$(sed -n '1p' "$SC_RUN_ROOT/$id/ledger-path" 2>/dev/null)
+  if [ -n "$led" ] && [ -e "$led" ]; then printf '%s' "$led"; return 0; fi
   wt=$(sed -n 's/.*[[:space:];]origin-worktree=\([^;]*\);*.*/\1/p' \
     "$base/docs/pipeline-run/$id.plan.md" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  [ -d "$wt" ] || wt=""
   if [ -n "$wt" ]; then
     lb=$( cd "$wt" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null )
     [ -z "$lb" ] || lb=$(dirname "$lb")
@@ -958,6 +972,9 @@ sc_scan_one() {
   sc_scan_act "$2" || return 0
   if [ "$SC_SCAN_ACT" = "판정" ]; then
     [ "$SC_RK_CALLS" -lt "$SC_SCAN_JUDGE_MAX" ] || return 0
+    # Written before the judgment and outside the record: one that fails, or is
+    # cut with its tick, leaves no record to say it was tried.
+    { mkdir -p "$SC_D" && printf '%s\n' "$(sc_iso "$2")" > "$SC_D/last-try"; } 2>/dev/null || true
     rc=0; SC_FROM_SCAN=1 sc_cmd_judge 호스트 "" >/dev/null < /dev/null || rc=$?
     sc_log "scan: $SC_SRC 판정 (종료 $rc) — $(sc_rec_get "$SC_SRC" 상태) $(sc_rec_get "$SC_SRC" '대기 종류')"
     return 0
@@ -975,8 +992,10 @@ sc_scan_one() {
 sc_cmd_scan() {
   # Every ended run, whichever account it ran on: no model is called here. The
   # one whose record was refreshed the longest ago comes first — a run with no
-  # record by when it ended — and what the two caps leave is the next tick's.
-  local now ap rd key rows="" t0 t
+  # record by when it ended — and what the two caps leave is the next tick's. A
+  # run tried since then stands at its last try, so runs whose judgment keeps
+  # failing do not take the whole cap from the others on every tick.
+  local now ap rd key try rows="" t0 t
   if [ -e "$SC_OFF" ]; then
     sc_log "scan: successor.off 가 있어 호스트 자동 판정을 하지 않는다"
     return 0
@@ -988,7 +1007,10 @@ sc_cmd_scan() {
     sc_scan_target "$rd" "$ap" || continue
     sc_scan_act "$now" || continue
     key=$(sc_epoch "$(sc_rec_get "$SC_SRC" '갱신 시각')")
-    rows="$rows${key:-$SC_SCAN_DONE}$TAB$rd
+    key=${key:-$SC_SCAN_DONE}
+    try=$(sc_epoch "$(sed -n '1p' "$SC_D/last-try" 2>/dev/null)")
+    if [ -n "$try" ] && [ "$try" -gt "$key" ]; then key=$try; fi
+    rows="$rows$key$TAB$rd
 "
   done
   while IFS="$TAB" read -r key rd <&3; do
@@ -1087,13 +1109,10 @@ sc_cmd_session() {
 
 sc_ledger_end_epoch() {
   # sc_ledger_end_epoch <ledger> — when the gate ended the run, from the ledger
-  # of a run whose directory was reclaimed: its ending row's time, else the
-  # file's modification time. 1 without an ending row.
-  local row v
-  row=$(grep -E '^- `자율 승인` ' "$1" 2>/dev/null | grep -F '| 결정=종료 |' | tail -1)
-  [ -n "$row" ] || return 1
-  v=$(printf '%s' "$row" | grep -oE '\| 시각=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' | sed 's/.*시각=//')
-  if [ -n "$v" ]; then sc_epoch "$v"; else cc_mtime "$1"; fi
+  # of a run whose directory was reclaimed. The ending row carries no time, so
+  # it is the file's modification time. 1 without an ending row.
+  grep -qE '^- `자율 승인` .*\| 결정=종료 \|' "$1" 2>/dev/null || return 1
+  cc_mtime "$1"
 }
 
 sc_reason_text() {
@@ -1115,7 +1134,7 @@ sc_first_line() {
         succ=$(sc_rec_get "$id" 후속); who=$(sc_rec_get "$id" 담당); go=$(sc_rec_get "$id" 기동)
         if [ "$go" = "대기" ]; then why="대기($(sc_rec_get "$id" '갱신 시각')부터)"
         elif sc_successor_started "$(sc_rec_get "$id" 베이스)" "$succ"; then why="$go"
-        else why="$go(교대 기동 없음 · 시도 $(sc_line_count "$SC_ROOT/$id/start.launches")회)"
+        else why="$go(교대 기동 없음 · 시도 $(sc_start_count "$id" "$succ")회)"
         fi
         printf '후속 판정: 열었음 — 후속 %s · 담당 %s · 기동 %s' "$succ" "$who" "$why"
         # A follow-up a newer marker replaced waits for a start that never comes.

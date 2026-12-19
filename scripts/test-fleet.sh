@@ -1475,7 +1475,8 @@ check "후속 기동: seat-call 은 게이트가 쓰는 다섯 키다" \
 check "후속 기동: 원천 기록의 기동은 예다" "$(s_rec SA1 기동)" "예"
 check "후속 기동: 이 틱은 백로그를 시작하지 않는다" "$(backlog_status sb1)" "pending"
 check "후속 기동: 감시자를 띄운다" "$(grep -c "^watch .*/SN1 " "$TEST_LOG_DIR/watch.log" || true)" "1"
-check "후속 기동: 원천에 기동 시각 한 줄을 남긴다" "$(count_lines "$PACE/successor/SA1/start.launches")" "1"
+check "후속 기동: 원천에 기동 시각과 후속 id 한 줄을 남긴다" \
+  "$(count_lines "$PACE/successor/SA1/start.launches"):$(cut -f2 "$PACE/successor/SA1/start.launches")" "1:SN1"
 # The next tick's scan takes the follow-up that ended as a candidate of its own.
 sfleet u1 >/dev/null 2>"$WORK/succ-2.err"
 check "후속 기동: 끝난 후속은 다음 틱의 scan 이 판정해 기록이 한 건 생긴다" "$(s_rec SN1 원천)" "SN1"
@@ -1612,6 +1613,47 @@ TEST_S_REFUSE=SN7d sfleet u1 >/dev/null 2>&1
 sfleet u1 >/dev/null 2>&1
 check "후속 기동: 다시 기동한 후속은 교대가 뜨고, 그 뒤로는 기동하지 않는다" \
   "$(grep -c '^- `교대 기동` ' "$SPR/SN7d.md" || true):$(sfleet u1 >/dev/null 2>&1; count_lines "$PACE/successor/SA7d/start.launches")" "1:2"
+
+# The two starts are each follow-up's own: one opened after another that was
+# refused twice still starts.
+d_fresh d-succ7e sb7e
+s_opened SA7e SN7e "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7e" "$SPR/SN7e.md"
+printf 'x\tSN7old\ny\tSN7old\n' > "$PACE/successor/SA7e/start.launches"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 앞 후속이 두 번 거절됐어도 새로 연 후속은 기동한다" \
+  "$(s_rec SA7e 기동):$(grep -c '^router-shift SN7e ' "$TEST_LOG_DIR/s.log" || true)" "예:1"
+
+# A restart reads the claim and the marker again after it prepared, and one
+# whose first shift stopped on an account-failover wait waits for its time.
+d_fresh d-succ7f sb7f
+s_opened SA7f SN7f "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7f" "$SPR/SN7f.md"
+TEST_S_REFUSE=SN7f sfleet u1 >/dev/null 2>&1
+s_wait_row() { printf -- '- `계정 이전` | 서수=1 | 좌석 레인=cc | 증거=사용량 | 결과=대기 | 레인=- | 계정=- | 재개 시각=%s | 후보=acct-a:소진 | 기록 시각=%s\n' "$(iso "$1")" "$(iso $(( NOW - 600 )))" >> "$SPR/SN7f.md"; }
+s_wait_row $(( $(date -u +%s) + 3600 ))
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 계정 이전 대기의 재개 시각 전에는 다시 기동하지 않는다" \
+  "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "1:1"
+s_wait_row $(( $(date -u +%s) - 60 ))
+TEST_S_DURING="$PACE/successor/SA7f/commit.1" sfleet u1 >/dev/null 2>&1
+check "후속 기동: 다시 기동하려 준비하는 중에 새 개설 표지가 생기면 기동하지 않는다" \
+  "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "1:1"
+rm -f "$PACE/successor/SA7f/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 재개 시각이 지나고 새 표지가 없으면 다시 기동한다" \
+  "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "2:2"
+
+# A follow-up whose worktree was deleted is not started, and the path is not
+# made again.
+d_fresh d-succ7g sb7g
+s_opened SA7g SN7g "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7g"
+printf '<!-- cc-run-manifest v1; run-id=SN7g; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n- `target` | 별칭=infra | 메인 워크트리=%s | 홈=예 | 절단점=머지\n' \
+  "$WORK/gone-wt" "$WT" > "$SPR/SN7g.plan.md"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 워크트리가 지워진 후속은 기동하지 않고 그 경로를 만들지 않는다" \
+  "$(s_rec SA7g 기동):$( [ -e "$WORK/gone-wt" ] && printf made || printf none):$(backlog_status sb7g)" "대기:none:done"
 
 # A follow-up a person's newer commit marker replaced is not started, even while
 # the record still names it; one the newest marker names is.

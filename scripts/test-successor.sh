@@ -389,8 +389,8 @@ check "commit 사람: 가장 새 표지가 아니어도 기동된 후속이 있�
 S27=20261201-00000027; opened_f1 "$S27" 20261202-0000a271
 sc started --source "$S27" --successor 20261202-0000a271 >/dev/null 2>&1
 mkdir -p "$RUNS/20261202-0000a271"; : > "$RUNS/20261202-0000a271/ledger-path"
-printf '2033-05-18T03:00:00Z\n' > "$SROOT/$S27/start.launches"
-check "보고: 교대 기동 행이 없는 기동 예는 시도 횟수를 붙인다" "$(sc report "$BASE/docs/pipeline-run/$S27.md" "$S27" 2>/dev/null)" \
+printf '2033-05-18T02:00:00Z\t20261202-0000a270\n2033-05-18T03:00:00Z\t20261202-0000a271\n' > "$SROOT/$S27/start.launches"
+check "보고: 교대 기동 행이 없는 기동 예는 그 후속의 시도 횟수를 붙인다" "$(sc report "$BASE/docs/pipeline-run/$S27.md" "$S27" 2>/dev/null)" \
   "후속 판정: 열었음 — 후속 20261202-0000a271 · 담당 좌석 · 기동 예(교대 기동 없음 · 시도 1회)"
 pn person-27 judge --source "$S27" --base "$BASE" --actor 사람
 pn person-27 decline --source "$S27" --ground "$G" --actor 사람; rc=$?
@@ -407,6 +407,23 @@ launched 20261202-0000a272
 pn person-27 judge --source "$S27" --base "$BASE" --actor 사람
 pn person-27 decline --source "$S27" --ground "$G" --actor 사람; rc=$?
 check "decline 사람: 기동된 후속의 열었음은 바꾸지 않는다" "$rc/$(field "$S27" 상태)" "1/열었음"
+
+# A started follow-up whose worktree was deleted: its ledger is the one its run
+# directory names, else the one under the base.
+for led in "$WORK/elsewhere.md" "$BASE/docs/pipeline-run/20261202-0000a361.md"; do
+  S38=20261201-00000038; [ "$led" = "$WORK/elsewhere.md" ] || S38=20261201-00000039
+  opened_f1 "$S38" 20261202-0000a361
+  sc started --source "$S38" --successor 20261202-0000a361 >/dev/null 2>&1
+  printf '<!-- cc-run-manifest v1; run-id=x; origin-worktree=%s; -->\n' "$WORK/gone-wt" > "$BASE/docs/pipeline-run/20261202-0000a361.plan.md"
+  rm -rf "${RUNS:?}/20261202-0000a361"
+  if [ "$led" = "$WORK/elsewhere.md" ]; then
+    mkdir -p "$RUNS/20261202-0000a361"; printf '%s\n' "$led" > "$RUNS/20261202-0000a361/ledger-path"
+  fi
+  printf -- '- `교대 기동` | 서수=1\n' > "$led"
+  pn "person-$S38" judge --source "$S38" --base "$BASE" --actor 사람
+  pn "person-$S38" commit --source "$S38" --successor 20261202-0000a362; rc=$?
+  check "commit 사람: 워크트리가 지워진 후속도 ${led#"$WORK/"} 의 교대 기동 행으로 기동된 것으로 읽는다" "$rc/$(maxn "$S38" commit)" "3/1"
+done
 
 # --take-over: the holder still reads as alive.
 claim_of() { awk -F '\t' -v k="$2" '$1 == k { print $2 }' "$SROOT/$1/claim.$(maxn "$1" claim)"; }
@@ -687,6 +704,20 @@ check "scan: 스위치로 꺼진 호출은 훑은 시각을 쓰지 않는다" "$
 rm -f "$FLEET_PACE_ROOT/successor.off"
 XDG_STATE_HOME="$WORK/state3" sc scan >/dev/null 2>&1
 check "scan: 남은 런은 다음 scan 이 판정한다" "$(field 20261203-00000002 상태)" "열지 않음"
+
+# Runs whose judgment keeps failing leave no record, and do not stand before the
+# others on every scan.
+RUNS2="$WORK/state4/cc-cmds/run"; mkdir -p "$RUNS2"
+for i in 1 2 3; do
+  mkrun2 "20261204-0000000$i" "gone-p$i"; : > "$RUNS2/20261204-0000000$i/host-started"
+  printf '%s 종료\n' "$(iso $((NOW - 4000 + i * 100)))" > "$RUNS2/20261204-0000000$i/done"
+done
+: > "$TEST_LOG"
+for i in 1 2; do
+  TEST_RK_RC=1 SUCCESSOR_NOW_EPOCH=$((NOW + i * 120)) SUCCESSOR_SCAN_JUDGE_MAX=2 XDG_STATE_HOME="$WORK/state4" sc scan >/dev/null 2>&1
+done
+check "scan: 판정이 기록 없이 실패한 런은 다음 scan 에서 다른 런 뒤에 선다" \
+  "$(sed -n 's/^rekick judge --prev 20261204-0000000\([^ ]*\) .*/\1/p' "$TEST_LOG" | tr '\n' ' ')" "1 2 3 1 "
 
 # ---------------------------------------------------------------------------
 # pending — order and cut.
