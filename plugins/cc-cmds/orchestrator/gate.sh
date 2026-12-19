@@ -33886,18 +33886,41 @@ gate_clause_answer_cited() {
 }
 
 gate_clause_ci_checks_state() {
-  # gate_clause_ci_checks_state <PR number> <head sha> — the `상태` of the last
-  # `checks` row of that PR at that head, or nothing.
-  local r h last=''
+  # gate_clause_ci_checks_state <PR number> <head sha> [<slug>] — the `상태` of
+  # the verdict V of that PR at that head, or nothing. A row's `PR` matches when
+  # it is `<slug>#<PR number>`, the spelling the poller writes, or when
+  # `gate_pr_number` reads <PR number> from it. V is chosen by `gate_ci_verdict_row`'s
+  # rule within the round of the newest such row: the newest row, except that a
+  # newest `판정 불가` whose newest earlier non-`판정 불가` row of the round reads
+  # `통과` leaves `통과`. The merge rule merges a head on that `통과`, and the
+  # poller stops reading a merged pull request, so a newest `판정 불가` here
+  # would otherwise stay on the merged head and refuse the clause for good.
+  local r h g p recs='' lg='' last='' pass='' st
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    [ "$(gate_pr_number "$(gate_row_field "$r" 'PR')")" = "$1" ] || continue
+    p=$(gate_row_field "$r" 'PR')
+    if [ -z "${3:-}" ] || [ "$p" != "$3#$1" ]; then
+      [ "$(gate_pr_number "$p")" = "$1" ] || continue
+    fi
     h=$(gate_row_field "$r" 'head sha')
     gate_clause_exec_hex_commit "$h" || continue
-    case "$2" in "$h"*) last=$(gate_row_field "$r" '상태') ;; esac
+    case "$2" in "$h"*) ;; *) continue ;; esac
+    g=$(gate_row_field "$r" '재실행 회차')
+    case "$g" in ''|*[!0-9]*) g=0 ;; *) g=$((10#$g)) ;; esac
+    lg=$g
+    recs="${recs}${g}	$(gate_row_field "$r" '상태')
+"
   done <<EOF
 $(gate_rows 'checks')
 EOF
+  while IFS='	' read -r g st; do
+    [ -n "$g" ] && [ "$g" = "$lg" ] || continue
+    last=$st
+    [ "$st" = '판정 불가' ] || pass=$st
+  done <<EOF
+$recs
+EOF
+  if [ "$last" = '판정 불가' ] && [ "$pass" = '통과' ]; then last=통과; fi
   printf '%s' "$last"
 }
 
@@ -33946,7 +33969,7 @@ gate_clause_ci_pr() {
   at="$at@${head:0:12}"
   # A head the run itself recorded as having no registered or no readable checks
   # keeps that value; every other state leaves the names below to decide.
-  v=$(gate_clause_ci_checks_state "$n" "$head")
+  v=$(gate_clause_ci_checks_state "$n" "$head" "$slug")
   case "$v" in 미등록|'판정 불가') gate_clause_ci_note "$v" "$at · 원장 checks 행"; return 0 ;; esac
   case "$roll" in
     0) gate_clause_ci_note '없음' "$at · 체크 0개"; return 0 ;;
@@ -36913,8 +36936,13 @@ gate_ci_wait_clock() {
 }
 
 gate_ci_wait_capped() {
-  # gate_ci_wait_capped <segment> <head sha> <round> — the wait cap has passed.
-  cc_ci_wait_capped "$(gate_ci_wait_clock "$1" "$2" "$3")"
+  # gate_ci_wait_capped <segment> <head sha> <round> — the wait's deadline has
+  # passed: the absolute cap since the gate's wait clock, or the stall limit
+  # since the last progress, the later of that clock and the ledger's progress
+  # clock (`cc_ci_progress_clock`).
+  local pg
+  pg=$(cc_ci_progress_clock "" "$LEDGER" "$1" "$2" "$3")
+  cc_ci_wait_capped "$(gate_ci_wait_clock "$1" "$2" "$3")" "" "${pg%%$'\t'*}"
 }
 
 gate_ci_ack_failure() {
@@ -37165,18 +37193,29 @@ CI_FIX_CAP=1
 
 gate_ci_verdict_row() {
   # gate_ci_verdict_row <segment> <head sha> <round> — V: the newest `checks` row
-  # of that segment and head whose `재실행 회차` is <round>. A row written before
-  # the field existed is round 0, so a run that began on the older poller keeps
-  # its verdicts.
+  # of that segment and head whose `재실행 회차` is <round>, except that when
+  # that newest row reads `상태=판정 불가` and the newest earlier row of the same
+  # key that is not `판정 불가` reads `통과`, V is that `통과` row. A `통과` of
+  # one head and round does not go back by itself on GitHub, and a person's
+  # rerun leaves a `대기` row, which is not `판정 불가`; a `판정 불가` after
+  # `대기`, `실패` or `미등록` stays V. The relay reads the same rule over its
+  # records (`cc_ci_pick_verdict`), and the `CI 결과` clause over a merged
+  # pull request's rows (`gate_clause_ci_checks_state`). A row written before the round field
+  # existed is round 0, so a run that began on the older poller keeps its
+  # verdicts.
   gate_rows 'checks' | gate_rows_field_eq '세그먼트' "$1" | gate_rows_field_eq 'head sha' "$2" \
     | GATE_CIV_G="$3" awk '
-      { g = 0; n = split($0, f, "|")
+      { g = 0; st = ""; n = split($0, f, "|")
         for (i = 2; i <= n; i++) {
           s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
           if (index(s, "재실행 회차=") == 1) g = substr(s, length("재실행 회차=") + 1)
+          else if (index(s, "상태=") == 1) st = substr(s, length("상태=") + 1)
         }
-        if (g + 0 == ENVIRON["GATE_CIV_G"] + 0) r = $0 }
-      END { if (r != "") print r }'
+        if (g + 0 == ENVIRON["GATE_CIV_G"] + 0) { r = $0; rs = st; if (st != "판정 불가") { q = $0; qs = st } } }
+      END {
+        if (rs == "판정 불가" && qs == "통과") print q
+        else if (r != "") print r
+      }'
 }
 
 gate_ci_fix_after_last_cycle() {
@@ -53282,10 +53321,16 @@ gate_plan_unchecked_axes() {
 # ---------------------------------------------------------------------------
 
 gate_apply_value() {
-  # gate_apply_value <segment> <key> — the frozen apply field with its backtick
-  # rendering stripped, `(없음)` and `없음` read as absent.
+  # gate_apply_value <segment> <key> [<alias>] — the frozen apply field with its
+  # backtick rendering stripped, `(없음)` and `없음` read as absent. The alias is
+  # the target whose `적용 지점@`·`적용 프로브@` line a per-target manifest is read
+  # for; the caller passes the one it already holds, and this function never
+  # derives one. Status 1 with nothing printed when such a manifest holds no
+  # value for the alias, or none was passed: the value exists and was not read,
+  # which is not the same as absent.
   local v
-  v=$(apply_unquote "$(apply_field "$1" "$2" 2>/dev/null || true)")
+  v=$(apply_field "$1" "$2" "${3:-}" 2>/dev/null) || [ "$(apply_manifest_form)" = "한줄" ] || return 1
+  v=$(apply_unquote "$v")
   case "$v" in '(없음)'|'없음') v="" ;; esac
   printf '%s' "$v"
 }
@@ -53296,9 +53341,22 @@ gate_segment_cutpoint() {
   # second, the target row last.
   local v
   v=$(gate_segment_field "$2" '절단점')
-  [ -n "$v" ] || v=$(gate_apply_value "$2" '절단점')
+  [ -n "$v" ] || v=$(gate_apply_value "$2" '절단점' "$1" || true)
   [ -n "$v" ] || v=$(target_field "$1" '절단점' 2>/dev/null || true)
   printf '%s' "$v"
+}
+
+gate_segment_apply_unread() {
+  # gate_segment_apply_unread <alias> <segment> — the manifest holds a command
+  # per target, the segment's cutpoint is `배포` or cannot be told, and its
+  # command could not be read: the alias is empty, or its line is missing. Such
+  # a segment is never read as one with no apply. A cutpoint known to be below
+  # `배포` is not this case, whatever its command reads.
+  local form
+  apply_manifest_form_into form
+  [ "$form" != "한줄" ] || return 1
+  case "$(gate_segment_cutpoint "$1" "$2")" in 배포|'') ;; *) return 1 ;; esac
+  ! gate_apply_value "$2" '적용 명령' "$1" >/dev/null
 }
 
 gate_segment_owes_apply() {
@@ -53313,9 +53371,15 @@ gate_segment_owes_apply() {
   # closes its deferred review. Only that caller passes the marker — the merge
   # row's `적용=대기` and the import readers ask about the merge in front of
   # them, which the earlier merge's apply did not perform.
-  [ -n "$(gate_apply_value "$2" '적용 명령')" ] || return 1
-  [ "$(gate_apply_value "$2" '적용 주체')" = "파이프라인" ] || return 1
-  [ "$(gate_segment_cutpoint "$1" "$2")" = "배포" ] || return 1
+  #
+  # A command that could not be read (`gate_segment_apply_unread`) is owed: the
+  # merge is then not taken for the segment's end, and the apply act refuses at
+  # its precondition 5 with the reason.
+  if ! gate_segment_apply_unread "$1" "$2"; then
+    [ -n "$(gate_apply_value "$2" '적용 명령' "$1")" ] || return 1
+    [ "$(gate_apply_value "$2" '적용 주체' "$1")" = "파이프라인" ] || return 1
+    [ "$(gate_segment_cutpoint "$1" "$2")" = "배포" ] || return 1
+  fi
   if [ "${3:-}" = '완료' ] && gate_segment_merge_first "$2" && gate_segment_applied_since_merge "$2"; then
     return 1
   fi
@@ -53371,9 +53435,10 @@ gate_segment_apply_state() {
   # wrote — a merge whose apply an earlier run started and never settled; this
   # run does not apply it again: the settlement's entry d measures it once with
   # the earlier run's ledger as evidence, and a person answers what that
-  # measurement does not settle. Two readers
-  # only: the apply preconditions and the snapshot. The alias is taken for the
-  # signature; the answer reads the ledger and the frozen apply fields alone.
+  # measurement does not settle. The alias is the segment's target, whose own
+  # command line a per-target manifest is read for; a command that could not be
+  # read there (`gate_segment_apply_unread`, an empty alias included) is `대기`,
+  # never `없음`, so the merge does not pass for the segment's end.
   #
   # A merge-first segment merges again after a review that asked for a fix, so
   # its handover is the one that names the merge commit of its last `머지됨`:
@@ -53389,10 +53454,10 @@ gate_segment_apply_state() {
     printf '없음'
   elif [ "$(cc_segment_apply_phase "$LEDGER" "$2")" = "미정산" ]; then
     printf '미정산'
-  elif gate_segment_apply_pending "$2"; then
+  elif gate_segment_apply_pending "$2" || gate_segment_apply_unread "$1" "$2"; then
     printf '대기'
-  elif [ -n "$(gate_apply_value "$2" '적용 명령')" ] \
-       && [ "$(gate_apply_value "$2" '적용 주체')" = "사람" ] \
+  elif [ -n "$(gate_apply_value "$2" '적용 명령' "$1")" ] \
+       && [ "$(gate_apply_value "$2" '적용 주체' "$1")" = "사람" ] \
        && [ -z "$ho" ]; then
     printf '인계'
   else
@@ -53421,12 +53486,12 @@ gate_apply_owed_check() {
   # what entry d checks in place of an `적용 준비` row is the same code.
   local alias="$1" seg="$2" actor cut
   GATE_APPLY_OWED_WHY=""; GATE_APPLY_COMMAND=""; GATE_APPLY_PROBE=""
-  GATE_APPLY_COMMAND=$(gate_apply_value "$seg" '적용 명령')
+  GATE_APPLY_COMMAND=$(gate_apply_value "$seg" '적용 명령' "$alias" || true)
   [ -n "$GATE_APPLY_COMMAND" ] || { GATE_APPLY_OWED_WHY="세그먼트 ${seg} 에 적용 명령 이 없습니다"; return 1; }
   actor=$(gate_apply_value "$seg" '적용 주체')
   [ "$actor" != "사람" ] || { GATE_APPLY_OWED_WHY="세그먼트 ${seg} 의 적용 주체가 사람 입니다"; return 2; }
   [ "$actor" = "파이프라인" ] || { GATE_APPLY_OWED_WHY="세그먼트 ${seg} 의 적용 주체가 파이프라인 이 아닙니다 (${actor:-(없음)})"; return 1; }
-  GATE_APPLY_PROBE=$(apply_probe_cmd "$seg" 2>/dev/null || true)
+  GATE_APPLY_PROBE=$(apply_probe_cmd "$seg" "$alias" 2>/dev/null || true)
   [ -n "$GATE_APPLY_PROBE" ] || { GATE_APPLY_OWED_WHY="세그먼트 ${seg} 에 적용 프로브 가 없습니다"; return 1; }
   cut=$(gate_segment_cutpoint "$alias" "$seg")
   [ "$cut" = "배포" ] || { GATE_APPLY_OWED_WHY="세그먼트 ${seg} 의 절단점이 배포 가 아닙니다 (${cut:-(없음)})"; return 1; }
@@ -53790,7 +53855,7 @@ gate_perform_apply() {
   # again from the same manifest and hands it to both of its verdicts — the
   # driver's S9 does the same, so the two cannot read one code two ways.
   local crc=0
-  codes=$(apply_probe_codes "$probe") || crc=$?
+  codes=$(apply_probe_codes "$probe" "$alias") || crc=$?
   case "$crc" in
     0) ;;
     2) warn "적용 프로브 코드 행의 프로브 sha256(${codes% *})이 실행할 적용 프로브의 sha256(${codes#* })과 맞지 않습니다 — 적용 워크트리도 원장 행도 남기지 않았습니다"
@@ -53985,9 +54050,9 @@ gate_apply_supervise() {
   # the readers the preconditions use. The row's `적용 명령` is a display copy
   # cut at 400 bytes and is never run. The mapping is read once and handed to
   # both verdicts. Any of the three unreadable is a refusal before the command.
-  cmd=$(gate_apply_value "$seg" '적용 명령')
-  probe=$(apply_probe_cmd "$seg" 2>/dev/null || true)
-  if [ -n "$probe" ]; then codes=$(apply_probe_codes "$probe") || crc=$?; else crc=1; fi
+  cmd=$(gate_apply_value "$seg" '적용 명령' "$alias" || true)
+  probe=$(apply_probe_cmd "$seg" "$alias" 2>/dev/null || true)
+  if [ -n "$probe" ]; then codes=$(apply_probe_codes "$probe" "$alias") || crc=$?; else crc=1; fi
   if [ -z "$cmd" ] || [ -z "$probe" ] || [ "$crc" != "0" ]; then
     if [ -z "$cmd" ]; then why="적용 명령을 매니페스트에서 다시 읽지 못했다"
     elif [ -z "$probe" ]; then why="적용 프로브를 매니페스트에서 다시 읽지 못했다"
@@ -54101,7 +54166,7 @@ gate_apply_supervise() {
   # settlement entry; a failure of one of the four start-premise types leaves
   # the judgment file the settlement record's recommendation reads.
   local ckrow ckout ckv ckpfx="${out%.out}.check"
-  ckrow=$(apply_check_row)
+  ckrow=$(apply_check_row "$alias" || true)
   if [ -n "$ckrow" ]; then
     rm -f "$ckpfx.judgment" 2>/dev/null || true
     ckout=$(apply_check "$wt" "$cmd" pre-apply "$ckpfx" "$(manifest_row_fields "$ckrow" '진입 sha256' 1)")
@@ -54180,7 +54245,7 @@ EOF
 $(apply_target_judgment)
 EOF
     tfx+=("대상=$alias")
-    radius=$(gate_apply_value "$seg" '폭발 반경'); [ -n "$radius" ] || radius='레포'
+    radius=$(gate_apply_value "$seg" '폭발 반경' "$alias"); [ -n "$radius" ] || radius='레포'
     apply_target_only_stop "$seg" "$radius" && tonly=1
     if ! gate_fix_fits 'segment' "id=$seg" "상태=park" "워크트리=$wt" "고정 커밋=$m" "적용=불명" \
          "선행=$(gate_segment_field "$seg" '선행')" "${tfx[@]}"; then
@@ -54842,7 +54907,7 @@ gate_apply_settle_preconditions() {
       gate_apply_settle_refuse "세그먼트 ${seg} 의 마지막 segment 행(상태=${st:-행 없음})은 정산 입구가 아닙니다 — 적용 준비, park 적용=불명, 적용 직전 점검이 쓴 park 적용=사전 실패 만 받습니다"; return $? ;;
   esac
   GATE_SETTLE_WT=$(gate_row_field "${prow#*:}" '워크트리')
-  GATE_SETTLE_PROBE=$(apply_probe_cmd "$seg" 2>/dev/null || true)
+  GATE_SETTLE_PROBE=$(apply_probe_cmd "$seg" "$alias" 2>/dev/null || true)
   [ -n "$GATE_SETTLE_PROBE" ] || GATE_SETTLE_FAIL="적용 프로브를 매니페스트에서 읽지 못했다"
   if gate_apply_subject_proof "$alias" "$seg" "$GATE_SETTLE_MERGE"; then
     GATE_SETTLE_SUBJECT=$GATE_APPLY_PROOF_HEAD
@@ -54891,7 +54956,7 @@ gate_apply_settle_park() {
     ${GATE_SETTLE_MERGE:+"고정 커밋=$GATE_SETTLE_MERGE"} "적용=불명" "정산 판정=$v" \
     "정산 근거=$(gate_row_safe "$why" 240)" || return $?
   if [ -n "$(gate_apply_seg_rows_n "$seg" | cut -d: -f2- | gate_rows_field_eq '판정 신호' "$APPLY_TARGET_SIGNAL" | awk 'NR<=1')" ]; then
-    radius=$(gate_apply_value "$seg" '폭발 반경'); [ -n "$radius" ] || radius='레포'
+    radius=$(gate_apply_value "$seg" '폭발 반경' "$alias"); [ -n "$radius" ] || radius='레포'
     if apply_target_only_stop "$seg" "$radius"; then
       warn "적용 정산 — $seg: 정산 판정 $v ($why) — 대상 결함으로 멈춘 세그먼트라 런 스코프 막힘을 열지 않습니다"
       return "$GATE_EXIT_PARK"
@@ -54935,7 +55000,7 @@ gate_perform_apply_settle() {
     gate_apply_settle_done "$alias" "$seg" 사람 "중단 답 ${GATE_SETTLE_HUMAN}·$ent"
     return $?
   fi
-  codes=$(apply_probe_codes "$probe") || crc=$?
+  codes=$(apply_probe_codes "$probe" "$alias") || crc=$?
   case "$crc" in
     0) ;;
     2) gate_apply_settle_park "$alias" "$seg" '측정 실패' "적용 프로브 코드 행의 프로브 sha256 이 실행할 적용 프로브와 맞지 않는다·$ent"; return $? ;;
@@ -58820,8 +58885,8 @@ gate_clause_apply_evidence() {
   # one of that target's segments' `적용=수렴` rows, is evidence when all of:
   #   (1) it is `상태=완료` with `적용 출력`, `적용 출력 sha256` and
   #       `적용 명령 sha256`, the output file still has that hash, and the
-  #       apply command read again now (gate_apply_value) is not empty and has
-  #       that hash, measured with no trailing newline;
+  #       target's apply command read again now (gate_apply_value) is not
+  #       empty and has that hash, measured with no trailing newline;
   #   (2) the command is non-empty steps joined by exactly ` && `, each step
   #       only of A-Z a-z 0-9, the space and `_ . / = : @ % + , -`, and no
   #       step's first word holds `=` or is a word that ends the shell, reads
@@ -58887,7 +58952,7 @@ EOF
   if [ "$(verify_script_observed "$out")" != "$osha" ]; then
     warn "clause $id: the apply $want's output $out no longer has the hash its row recorded"; return 1
   fi
-  cmd=$(gate_apply_value "$seg" '적용 명령')
+  cmd=$(gate_apply_value "$seg" '적용 명령' "$al" || true)
   if [ -z "$cmd" ] || [ "$(printf '%s' "$cmd" | shasum -a 256 | cut -d' ' -f1)" != "$csha" ]; then
     warn "clause $id: the apply command of $seg read now is empty or not the one the apply $want ran"; return 1
   fi
@@ -76722,7 +76787,8 @@ gate_snapshot_segments_json() {
   # Each segment's last row and last `원격 판독` row are read once, and every
   # field of them is taken from that text with parameter expansion; the
   # `stage-result` rows are read once for all segments.
-  local out sid sres
+  local out sid sres sform
+  apply_manifest_form_into sform
   gate_rows_into sres 'stage-result'
   gate_segment_ids_into GATE_SEGIDS_LIST
   out=$( while IFS= read -r sid; do
@@ -76747,7 +76813,9 @@ gate_snapshot_segments_json() {
            [ -z "$sbr" ] || srl=$(gate_review_line "$sid" 2>/dev/null || true)
            # `적용` is the apply state the apply act's preconditions read, so
            # the router and the gate cannot disagree on whether a merge is the
-           # segment's end. `착지` is the dispatch floor's own answer for a
+           # segment's end. Its target is looked up only when the manifest holds
+           # a command per target; otherwise the answer does not depend on it.
+           # `착지` is the dispatch floor's own answer for a
            # predecessor (`gate_segment_landed_now`), so the router plans a
            # dependent on the judgment the floor will apply to it.
            # `강제 표면` and `좌석 적용 커밋` are what a shift copies into the
@@ -76763,7 +76831,9 @@ gate_snapshot_segments_json() {
            gate_row_field_into slast "$slast" '스테이지' || slast=''
            gate_json_escape_into j_sid "$sid"
            gate_row_field_into v "$srow" '상태' || v=''; gate_json_escape_into j_st "$v"
-           gate_json_escape_into j_ap "$(gate_segment_apply_state "" "$sid")"
+           sal=''
+           [ "$sform" = "한줄" ] || sal=$(gate_segment_target_alias "$sid")
+           gate_json_escape_into j_ap "$(gate_segment_apply_state "$sal" "$sid")"
            gate_json_escape_into j_wt "$swt"
            gate_row_field_into v "$srow" '선행' || v=''; gate_json_escape_into j_pre "$v"
            gate_json_escape_into j_mo "${mo:-없음}"
@@ -76852,10 +76922,12 @@ gate_snapshot_ci_keys_json() {
   # checks a person reads at a park, and the round and base evidence the value
   # was decided on. The same ledger reads `gate_ci_next` makes. At
   # `CI 대기 한도` <nx> it also carries the round's `상태` (`관측 없음` when no
-  # verdict came) and its `대기 시계`, which the park's evidence quotes. At
+  # verdict came), its `대기 시계` and its `마지막 진전` (the progress clock's
+  # time, `없음` when the round has no verdict), which the park's evidence
+  # quotes: the two say whether the stall limit or the absolute cap was met. At
   # `CI 수정 중단` it also carries `중단 기록`, the absolute path of the halt
   # record of the CI fix attempt that stopped, which the router's handoff names.
-  local s=$1 nx=${2:-} h rd g v st hr
+  local s=$1 nx=${2:-} h rd g v st hr pg
   h=$(gate_segment_tip "$s" || true)
   rd=$(cc_ci_round "$LEDGER" "$s" "$h")
   g=$(cc_ci_round_get "$rd" g)
@@ -76868,9 +76940,12 @@ gate_snapshot_ci_keys_json() {
     "$(gate_json_escape "$(cc_ci_round_get "$rd" base)")"
   if [ "$nx" = 'CI 대기 한도' ]; then
     st=$(gate_row_field "$v" '상태')
-    printf ', "상태": "%s", "대기 시계": "%s"' \
+    pg=$(cc_ci_progress_clock "" "$LEDGER" "$s" "$h" "${g:-0}")
+    pg=${pg%%$'\t'*}
+    printf ', "상태": "%s", "대기 시계": "%s", "마지막 진전": "%s"' \
       "$(gate_json_escape "${st:-관측 없음}")" \
-      "$(gate_json_escape "$(gate_ci_wait_clock "$s" "$h" "${g:-0}")")"
+      "$(gate_json_escape "$(gate_ci_wait_clock "$s" "$h" "${g:-0}")")" \
+      "$(gate_json_escape "${pg:-없음}")"
   fi
   if [ "$nx" = 'CI 수정 중단' ]; then
     hr=$(gate_ci_fix_attempt "$s" "$h")
@@ -79612,12 +79687,14 @@ gate_relay_ci_time_arms() {
   # gate_relay_ci_time_arms <segment> — the epochs at which a CI wait on the
   # segment wakes by time alone, one per line: a held rerun round's `관측` plus
   # `CC_CI_RERUN_RECHECK_SECONDS`, round 0's `미등록` verdict at its
-  # `관측` plus the grace, and the wait clock plus the cap. Read from the same
-  # inputs `cc_ci_relay_condition` reads (the segment worktree's tip, its round,
-  # the round's newest verdict, `cc_ci_wait_clock`), past ones included; the
+  # `관측` plus the grace, and the wait's deadline (`cc_ci_wait_deadline`, the
+  # stall limit or the absolute cap). Read from the same inputs
+  # `cc_ci_relay_condition` reads (the segment worktree's tip, its round, the
+  # round's verdict V by `cc_ci_pick_verdict`, `cc_ci_wait_clock`,
+  # `cc_ci_progress_clock`), past ones included; the
   # caller drops what has passed. A verdict that wakes the relay at once is a
   # row the observer sees, not a time, so it is not listed.
-  local seg="$1" tab recs last wt h g v ep clk rd
+  local seg="$1" tab recs last wt h g v ep clk rd pg
   [ -n "$seg" ] || return 0
   tab=$(printf '\t')
   recs=$(cc_ci_records "$RUN_DIR" "$LEDGER" "$seg")
@@ -79638,16 +79715,16 @@ gate_relay_ci_time_arms() {
     ep=$(cc_iso_to_epoch "$(cc_ci_round_get "$rd" hobs)")
     [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_RERUN_RECHECK_SECONDS))"
   fi
-  v=$(LC_ALL=C awk -F'\t' -v sha="$h" -v g="$g" \
-    'NF > 0 && $1 == sha && $2 == g { p = $0 } END { printf "%s", p }' <<<"$recs")
+  v=$(cc_ci_pick_verdict "$h" "$g" <<<"$recs")
   if [ -n "$v" ] && [ "$g" = "0" ] && [ "$(cut -f4 <<<"$v")" = "미등록" ]; then
     ep=$(cc_iso_to_epoch "$(cut -f5 <<<"$v")")
     [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_UNREGISTERED_GRACE_SECONDS))"
   fi
   clk=$(cc_ci_wait_clock "$RUN_DIR" "$LEDGER" "$seg" "$h" "$g" "$wt")
   [ -n "$clk" ] || return 0
-  ep=$(cc_iso_to_epoch "${clk%%"$tab"*}")
-  [ -z "$ep" ] || printf '%s\n' "$((ep + CC_CI_WAIT_CAP_SECONDS))"
+  pg=$(cc_ci_progress_clock "$RUN_DIR" "$LEDGER" "$seg" "$h" "$g")
+  ep=$(cc_ci_wait_deadline "${clk%%"$tab"*}" "${pg%%"$tab"*}")
+  [ -z "$ep" ] || printf '%s\n' "$ep"
   return 0
 }
 

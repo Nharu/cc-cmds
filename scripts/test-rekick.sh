@@ -1621,6 +1621,153 @@ out=$(rk render-manifest --prev RKARK --base "$BASE" --run-id RKARKN --kickoff-a
 check "7: 런 id 를 담지 않은 프로브에 --set 런:apply-probe 는 지금처럼 render-manifest 가 1 로 거절한다" "$rc/$out" "1/"
 VS_PREV="$PM"; VS_PMSHA="$PMSHA"; VS_PGSHA="$PGSHA"
 
+# (g3) A source with one apply per target. Every target's lines and rows are
+# judged on their own: one target's answer neither serves nor drops another's.
+MT_PR='make probe-rk'; MT_PW='make probe-web'
+mt_h() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
+# mt_code <alias> <probe> <불필요>/<필요>, mt_ack <alias> <probe> [기준 커밋]
+mt_code() { printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=%s | 필요=%s | 프로브 sha256=%s\n' "$1" "${3%%/*}" "${3#*/}" "$(mt_h "$2")"; }
+mt_ack() {
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%064d | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+    "$(mt_h "픽스처 배포 $1")" "$(mt_h "$2")" 0 "$1" "${3:-1111111111111111111111111111111111111111}"
+}
+# mt_prev <id> <rk probe> <web probe> [<row>…] — mk_prev's run with a second
+# deploying target web and the two apply lines per target; the rows go last.
+mt_prev() {
+  local id="$1" m="$BASE/docs/pipeline-run/$1.plan.md" a="$2" b="$3"; shift 3
+  P_PROBE=- P_AA=파이프라인 P_CUT=배포 P_GCUT=배포 P_NOACK=1 mk_prev "$id"
+  MT_A="$a" MT_B="$b" awk '
+    /^\*\*대상 맵 다이제스트\*\*: / { print "**대상 맵 다이제스트**: @TD@"; next }
+    /^\*\*구속 다이제스트\*\*: / { print "**구속 다이제스트**: @BD@"; next }
+    /^- `target` [|] 별칭=rk [|]/ { print; sub(/별칭=rk [|]/, "별칭=web |"); sub(/홈=예/, "홈=아니오"); sub(/원격 슬러그=t\/rk [|]/, "원격 슬러그=t/web |"); print; next }
+    /^\*\*적용 프로브\*\*: / { print "**적용 프로브**: (대상별)"; print "**적용 프로브@rk**: `" ENVIRON["MT_A"] "`"; print "**적용 프로브@web**: `" ENVIRON["MT_B"] "`"; next }
+    /^\*\*적용 지점\*\*: / { print "**적용 지점**: (대상별)"; print "**적용 지점@rk**: `픽스처 배포 rk`"; print "**적용 지점@web**: `픽스처 배포 web`"; next }
+    { print }' "$m" > "$m.mt" && mv "$m.mt" "$m"
+  [ $# -eq 0 ] || printf '%s\n' "$@" >> "$m"
+  seal "$m"
+}
+# mt_src <id> — that run as the source of the render and verify-subset calls.
+mt_src() {
+  local v; v=$(rk verify --prev "$1" --base "$BASE"); MT_ID="$1"
+  VS_PREV="$BASE/docs/pipeline-run/$1.plan.md"
+  VS_PMSHA=$(printf '%s\n' "$v" | awk -F'\t' '$1 == "해시" && $2 == "매니페스트" { print $3 }')
+  VS_PGSHA=$(printf '%s\n' "$v" | awk -F'\t' '$1 == "해시" && $2 == "인가 기록" { print $3 }')
+}
+mt_render() {
+  rk render-manifest --prev "$MT_ID" --base "$BASE" --run-id "${MT_ID}N" --kickoff-at "$KAT1" --deadline "$DL1" \
+     --expect-sha256 "$VS_PMSHA" --expect-grant-sha256 "$VS_PGSHA" "$@"
+}
+# mt_refuse <label> <text> <set>… — a render refused with no draft, naming why.
+mt_refuse() {
+  local l="$1" t="$2" o r; shift 2
+  o=$(mt_render "$@"); r=$?
+  check "7: $l — 초안 없이 거절한다" "$( [ "$r" != 0 ] && echo 거절 || echo 통과)/$o" "거절/"
+  has "7: $l — 문면" "$(cat "$WORK/rk.err")" "$t"
+}
+mt_lines() { grep -E '^\*\*적용 (지점|프로브)(@[^*]*)?\*\*: ' "$1"; }
+mt_count() { printf '%s/%s' "$(grep -c '^- `적용 프로브 코드`' "$1")" "$(grep -c '^- `적용 점검`' "$1")"; }
+
+MT_C0=$(printf '%040d' 0)
+MT_CR=$(mt_code rk "$MT_PR" 0/21); MT_CW=$(mt_code web "$MT_PW" 0/22)
+MT_KR=$(mt_ack rk "$MT_PR"); MT_KW=$(mt_ack web "$MT_PW")
+mt_prev RKMT "$MT_PR" "$MT_PW" "$MT_CR" "$MT_CW" "$(mt_ack rk "$MT_PR" "$MT_C0")" "$(mt_ack web "$MT_PW" "$MT_C0")"; fx_done
+mf_check "$BASE/docs/pipeline-run/RKMT.plan.md"; rc=$?
+check "7: 적용이 대상별인 원천이 check_manifest 를 통과한다 (다음 단언이 공허하지 않다)" "$rc" "0"
+[ "$rc" = 0 ] || tail -1 "$WORK/check.err" >&2
+check "7: 적용이 대상별인 원천의 graph 는 순수 이다" "$(col "$(rk graph --prev RKMT --base "$BASE")" 그래프)" "순수"
+mt_prev RKMTX "$MT_PR" "$MT_PW" "$MT_CR" "$MT_CW"; fx_done
+check "7: 적용 점검 행이 없는 대상별 원천의 graph 도 배포 대상마다 대신할 행을 세워 순수 이다" \
+  "$(col "$(rk graph --prev RKMTX --base "$BASE")" 그래프)" "순수"
+mt_src RKMT
+mt_render > "$WORK/v-mt0.md"; rc=$?
+check "7: 대상별 원천의 render-manifest 는 대응 행을 모두 옮기고 점검 행은 옮기지 않는다" "$rc/$(mt_count "$WORK/v-mt0.md")" "0/2/0"
+check "7: 대상별 원천의 적용 줄이 바이트 그대로 옮겨진다" "$(mt_lines "$WORK/v-mt0.md")" "$(mt_lines "$VS_PREV")"
+vs "대상별 원천에서 점검 행이 하나도 없는 초안은 실패한다" 실패 "$WORK/v-mt0.md" "$E"
+has "7: 그 실패 문면은 행이 없는 대상을 모두 든다" "$(cat "$WORK/vs.out")" "— 행이 없는 대상: rk, web"
+blanks "$WORK/blanks-mt"
+printf '5c 점검 rk\t%s\n5c 점검 web\t%s\n' "$MT_KR" "$MT_KW" > "$WORK/asked-mt"
+MT_KSETS=(--set "런:apply-check=$MT_KR" --set "런:apply-check=$MT_KW")
+mt_render --asked "$WORK/asked-mt" --set "런:apply-check=$MT_KR" > "$WORK/v-mt1.md"
+vs "대상 하나의 점검만 실은 대상별 초안은 실패한다" 실패 "$WORK/v-mt1.md" "$WORK/asked-mt" "" --set "런:apply-check=$MT_KR" \
+  --blank-rows "$WORK/blanks-mt"
+has "7: 그 실패 문면은 빠진 대상만 든다" "$(cat "$WORK/vs.out")" "— 행이 없는 대상: web"
+mt_render --asked "$WORK/asked-mt" "${MT_KSETS[@]}" > "$WORK/v-mt2.md"; rc=$?
+check "7: 되풀이한 --set 런:apply-check 는 배포 대상마다 한 행을 쓴다" \
+  "$rc/$(mt_count "$WORK/v-mt2.md")/$(grep -cxF -- "$MT_KR" "$WORK/v-mt2.md")/$(grep -cxF -- "$MT_KW" "$WORK/v-mt2.md")" "0/2/2/1/1"
+mf_check "$WORK/v-mt2.md"; rc=$?
+check "7: 그 초안이 check_manifest 를 통과한다" "$rc" "0"
+[ "$rc" = 0 ] || tail -1 "$WORK/check.err" >&2
+vs "대상마다 점검을 다시 답한 대상별 초안은 통과한다" 통과 "$WORK/v-mt2.md" "$WORK/asked-mt" "" "${MT_KSETS[@]}" --blank-rows "$WORK/blanks-mt"
+printf '5c 점검 rk\t%s\n' "$MT_KR" > "$WORK/asked-mt1"
+vs "한 대상의 5c 점검 답이 없는 --set 은 실패한다" 실패 "$WORK/v-mt2.md" "$WORK/asked-mt1" 확정값 "${MT_KSETS[@]}" --blank-rows "$WORK/blanks-mt"
+awk '/^\*\*적용 지점@web\*\*: / { sub(/배포 web/, "배포 딴것") } { print }' "$WORK/v-mt2.md" > "$WORK/v-mt2c.md"
+vs "한 대상의 적용 지점이 바뀐 초안은 실패한다" 실패 "$WORK/v-mt2c.md" "$WORK/asked-mt" "" "${MT_KSETS[@]}" --blank-rows "$WORK/blanks-mt"
+has "7: 그 실패 문면은 바뀐 대상의 줄을 든다" "$(cat "$WORK/vs.out")" "적용 지점@web 가 원천과 다릅니다"
+sed 's/| 필요=22 |/| 필요=23 |/' "$WORK/v-mt2.md" > "$WORK/v-mt2d.md"
+vs "한 대상의 대응 행이 바뀐 초안은 실패한다" 실패 "$WORK/v-mt2d.md" "$WORK/asked-mt" "" "${MT_KSETS[@]}" --blank-rows "$WORK/blanks-mt"
+has "7: 그 실패 문면은 대응 행의 대상을 든다" "$(cat "$WORK/vs.out")" "대상 web: 적용 프로브 코드 행이 원천과 다릅니다"
+# A target that deploys only in the draft has no line the source could carry.
+awk '/^- `target` [|] 별칭=web [|]/ { print; sub(/별칭=web [|]/, "별칭=new |"); sub(/원격 슬러그=t\/web [|]/, "원격 슬러그=t/new |"); print; next } { print }' \
+  "$WORK/v-mt2.md" > "$WORK/v-mt2n.md"
+vs "원천에서 배포하지 않던 대상이 배포 대상인 대상별 초안은 실패한다" 실패 "$WORK/v-mt2n.md" "$WORK/asked-mt" 고정값 "${MT_KSETS[@]}" \
+  --blank-rows "$WORK/blanks-mt"
+has "7: 그 실패 문면은 그 대상을 이름으로 든다" "$(cat "$WORK/vs.out")" "대상 new 은 원천에서 배포 대상이 아니라 적용 지점@new 줄이 없습니다"
+hasnt "7: 그 실패 문면은 원천에서 배포하던 대상을 들지 않는다" "$(cat "$WORK/vs.out")" "대상 web 은 원천에서 배포 대상이 아니라"
+mt_refuse "같은 대상의 점검 행 둘" "--set 런:apply-check 가 대상 rk 로 두 번 주어졌습니다" \
+  --set "런:apply-check=$MT_KR" --set "런:apply-check=$(mt_ack rk "$MT_PR" "$MT_C0")"
+mt_refuse "대상 칸이 없는 점검 행" "--set 런:apply-check 의 행에 대상이 없습니다" \
+  --set "런:apply-check=$(printf '%s' "$MT_KR" | sed 's/ | 대상=rk//')"
+mt_refuse "대상별 원천의 런 범위 대응" "--set apply-probe-codes 의 범위는 대상 별칭입니다" --set '런:apply-probe-codes=0/21'
+mt_refuse "대상별 원천의 런 범위 프로브" "--set apply-probe 의 범위는 대상 별칭입니다" --set "런:apply-probe=$RB_NEW"
+mt_refuse "이어받는 대응 행이 있는 대상의 대응" "빈칸이 아닙니다" --set 'rk:apply-probe-codes=0/23'
+mt_src RKARK
+mt_refuse "한 줄 원천의 대상 범위 대응" "--set apply-probe-codes 의 범위는 런입니다" --set 'rk:apply-probe-codes=0/21'
+mt_refuse "한 줄 원천의 대상 범위 프로브" "--set apply-probe 의 범위는 런입니다" --set "rk:apply-probe=$RB_NEW"
+mt_refuse "한 줄 원천의 점검 행 둘" "--set 런:apply-check 가 두 번 주어졌습니다" "${ACK_SET[@]}" "${ACK_SET[@]}"
+
+# One target's probe names a run id: that target alone is asked again, and the
+# other target's probe and mapping stay as they are.
+mt_prev RKMB "$MT_PR" "$RB_OLD" "$MT_CR" "$(mt_code web "$RB_OLD" 0/22)" \
+  "$(mt_ack rk "$MT_PR" "$MT_C0")" "$(mt_ack web "$RB_OLD" "$MT_C0")"; fx_done
+mt_src RKMB
+"$BASH" "$KD" --carry "$VS_PREV" --kickoff-at "$KAT1" --expect-sha256 "$VS_PMSHA" > "$WORK/carry-mb" 2>/dev/null
+check "7: 한 대상의 프로브만 런 id 를 담으면 실제 --carry 는 그 대상만 다시 묻는다" \
+  "$(awk -F'\t' '$1 == "이어받지 않음" && ($3 == "apply-probe" || $3 == "apply-probe-codes") { print $2"|"$3 }' "$WORK/carry-mb")" \
+  "t/web|apply-probe
+t/web|apply-probe-codes"
+mt_render > "$WORK/v-mb0.md"; rc=$?
+check "7: 그 원천의 --set 없는 초안은 다른 대상의 대응 행만 옮긴다" \
+  "$rc/$(mt_count "$WORK/v-mb0.md")/$(grep -cxF -- "$MT_CR" "$WORK/v-mb0.md")" "0/1/0/1"
+vs "런 id 를 담은 대상을 다시 묻지 않은 초안은 실패한다" 실패 "$WORK/v-mb0.md" "$E" 고정값 --blank-rows "$WORK/carry-mb"
+has "7: 그 실패 문면은 다시 물을 대상과 키를 든다" "$(cat "$WORK/vs.out")" "--set web:apply-probe)가 필요합니다"
+hasnt "7: 그 실패 문면은 다른 대상을 다시 묻지 않는다" "$(cat "$WORK/vs.out")" "--set rk:apply-probe"
+mt_refuse "새 프로브 없이 대응만 준 대상" "새 프로브(--set web:apply-probe)도 함께" --set 'web:apply-probe-codes=0/22'
+MT_KB=$(mt_ack web "$RB_NEW")
+printf '5c 프로브 web\t%s\n5c 대응 web\t0/22\n5c 점검 rk\t%s\n5c 점검 web\t%s\n' "$RB_NEW" "$MT_KR" "$MT_KB" > "$WORK/asked-mb"
+MT_BSETS=(--set "web:apply-probe=$RB_NEW" --set 'web:apply-probe-codes=0/22' --set "런:apply-check=$MT_KR" --set "런:apply-check=$MT_KB")
+mt_render --asked "$WORK/asked-mb" "${MT_BSETS[@]}" > "$WORK/v-mb1.md"; rc=$?
+check "7: 다시 답한 대상의 프로브와 대응만 새로 쓰인다" \
+  "$rc/$(mt_count "$WORK/v-mb1.md")/$(grep -cxF -- "$MT_CR" "$WORK/v-mb1.md")/$(grep -cxF -- "$(mt_code web "$RB_NEW" 0/22)" "$WORK/v-mb1.md")/$(mt_lines "$WORK/v-mb1.md" | grep -cxF -e "**적용 프로브@rk**: \`$MT_PR\`" -e "**적용 프로브@web**: \`$RB_NEW\`")" \
+  "0/2/2/1/1/2"
+mf_check "$WORK/v-mb1.md"; rc=$?
+check "7: 그 초안이 check_manifest 를 통과한다 (대상별 다시 물음)" "$rc" "0"
+[ "$rc" = 0 ] || tail -1 "$WORK/check.err" >&2
+vs "다시 답한 대상별 초안은 실제 --carry 출력과 같은 --set 으로 통과한다" 통과 "$WORK/v-mb1.md" "$WORK/asked-mb" "" \
+  "${MT_BSETS[@]}" --blank-rows "$WORK/carry-mb"
+printf '5c 프로브 web\tmake probe\n5c 대응 web\t0/22\n5c 점검 rk\t%s\n5c 점검 web\t%s\n' "$MT_KR" "$MT_KB" > "$WORK/asked-mbx"
+vs "그 대상의 5c 프로브 답과 다른 --set 은 실패한다" 실패 "$WORK/v-mb1.md" "$WORK/asked-mbx" 확정값 \
+  "${MT_BSETS[@]}" --blank-rows "$WORK/carry-mb"
+
+# A seat's link asks nothing, so it stops at the first render and says which
+# targets lack a check.
+P_EXTRA='- `재킥오프` | 연쇄 상한=3 | 길이=PT48H0M0S | 사유=픽스처' mt_prev RKMS "$MT_PR" "$MT_PW" "$MT_CR" "$MT_CW" \
+  "$(mt_ack rk "$MT_PR" "$MT_C0")" "$(mt_ack web "$MT_PW" "$MT_C0")"
+seat_end 마감
+P_GCUT=배포 seat_link RKMS RKMS1
+check "7: 적용이 대상별인 좌석 원천도 render-manifest --auto 가 1 이다" "$SL_RC/$SL_VS" "1/"
+has "7: 그 거절은 점검이 없는 대상을 모두 든다" "$(cat "$WORK/sl.rerr")" "필요합니다 — 행이 없는 대상: rk, web"
+VS_PREV="$PM"; VS_PMSHA="$PMSHA"; VS_PGSHA="$PGSHA"
+
 # (h) The label acknowledgement rows are carried in the place the shape rows
 # are, and a row the previous run did not hold passes only under a 5u answer
 # that came with an added target or a cutpoint raised by 7.7.

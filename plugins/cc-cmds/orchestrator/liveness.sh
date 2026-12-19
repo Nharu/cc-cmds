@@ -890,14 +890,40 @@ cc_relay_cut_cleared_at() {
 #     transition, so an unbroken `미등록` is one row and its `관측` is the first
 #     sighting; a round that went `미등록` → `판정 불가` → `미등록` restarts the
 #     grace at the last transition.
-#   - every other wait for a verdict ends `CC_CI_WAIT_CAP_SECONDS` after the wait
-#     clock (`cc_ci_wait_clock`), whatever its reason — no row, `대기`, a failure
-#     still running, `판정 불가`, `미등록` — and `다음` then reads `CI 대기 한도`.
+#   - every other wait for a verdict — no row, `대기`, a failure still running,
+#     `판정 불가`, `미등록` — ends at the earlier of two deadlines, and `다음`
+#     then reads `CI 대기 한도`:
+#       the stall limit   `CC_CI_STALL_SECONDS` after the last progress P, the
+#                         later of the wait clock (`cc_ci_wait_clock`) and the
+#                         progress clock (`cc_ci_progress_clock`);
+#       the absolute cap  `CC_CI_WAIT_CAP_SECONDS` after the wait clock,
+#                         however long the progress goes on.
+#     Progress is a change of the (`상태`, `진행 중`) pair between the round's
+#     verdicts with every `판정 불가` left out: a check that ends lowers the
+#     running count and a check that registers raises it, and the poller writes
+#     a line for each. A `판정 불가`, and a verdict that comes back to the pair
+#     before it, is not progress. `cc_ci_wait_deadline` gives the earlier
+#     deadline; `cc_ci_wait_capped` says whether it has passed.
+#   - the verdict V of a round is its newest verdict, except that a newest
+#     `판정 불가` whose newest earlier non-`판정 불가` verdict is `통과` leaves
+#     that `통과` as V (`cc_ci_pick_verdict`; the gate's `gate_ci_verdict_row`
+#     and its `CI 결과` clause reader `gate_clause_ci_checks_state` apply the
+#     same rule to ledger rows). A `통과` of one head and round does
+#     not go back by itself on GitHub, so a `gh pr checks` that broke once after
+#     it must not put the round back to waiting with its clock long past. A
+#     `판정 불가` after `대기`, `실패` or `미등록` stays V.
 # The grace measured against one sample: CI started 33 seconds after the commit
 # and the 60-second poller saw `대기` at 84, so 300 leaves three times that. The
-# cap is three times a 25-40 minute CI, so a healthy one never reaches it.
+# two limits measured against three observed CIs whose checks all passed: the
+# longest gap between two checks ending was 955 seconds and the longest single
+# check took 3179, so a 5400-second stall never parks a CI still finishing its
+# last long shard; the last check ended 8191 and 7621 seconds after the wait
+# clock, so 14400 leaves 1.7 times that. A CI with no progress at all from the
+# start parks at the stall limit, earlier than the absolute cap. Both are
+# constants, never read from the environment.
 CC_CI_UNREGISTERED_GRACE_SECONDS=300
-CC_CI_WAIT_CAP_SECONDS=7200
+CC_CI_STALL_SECONDS=5400
+CC_CI_WAIT_CAP_SECONDS=14400
 # A rerun round held for confirmation (`CI 처분 … 처분=재실행 상태=확인보류`:
 # every POST answered 2xx but the attempt or the checks screen did not move
 # inside the act's own confirmation loops) is confirmed again once, by a later
@@ -1045,14 +1071,67 @@ cc_ci_unregistered_expired() {
   [ $((ep + CC_CI_UNREGISTERED_GRACE_SECONDS)) -le "$now" ]
 }
 
-cc_ci_wait_capped() {
-  # cc_ci_wait_capped <wait clock time> [<now>] — succeeds when the cap has
-  # passed since that clock.
-  local ep now="${2:-}"
+cc_ci_pick_verdict() {
+  # cc_ci_pick_verdict <head sha> <round> — reads `cc_ci_records` lines on
+  # standard input and prints V of that (head, round): its newest record, or,
+  # when that newest record is `판정 불가` and the newest earlier record that
+  # is not `판정 불가` is `통과`, that `통과` record. Nothing when the pair has
+  # no record. The relay's condition and the gate's time arms read V here.
+  LC_ALL=C awk -F'\t' -v sha="$1" -v g="$2" '
+    NF > 0 && $1 == sha && $2 == g { p = $0; ps = $4; if ($4 != "판정 불가") { q = $0; qs = $4 } }
+    END {
+      if (ps == "판정 불가" && qs == "통과") printf "%s", q
+      else printf "%s", p
+    }'
+}
+
+cc_ci_progress_clock() {
+  # cc_ci_progress_clock <run-dir> <ledger> <segment> <head sha> <round> —
+  # `<UTC time>\t<evidence line>`: when the CI of that (segment, head, round)
+  # last made progress, or nothing when it has no verdict. The round's records
+  # (`cc_ci_records`) are read oldest first with every `판정 불가` left out;
+  # the answer is the `관측` and the evidence column of the first record of
+  # the last unbroken stretch of records sharing one (`상태`, `진행 중`) pair.
+  # A verdict that came back to the pair before it, across a `판정 불가`, so
+  # continues that stretch and is not progress.
+  local run_dir="$1" ledger="$2" seg="$3" sha="$4" g="${5:-0}"
+  [ -n "$seg" ] && [ -n "$sha" ] || return 0
+  cc_ci_records "$run_dir" "$ledger" "$seg" \
+    | LC_ALL=C awk -F'\t' -v sha="$sha" -v g="$g" '
+        NF > 0 && $1 == sha && $2 == g && $4 != "판정 불가" {
+          k = $4 SUBSEP ($3 + 0)
+          if (k != pk) { t = $5 "\t" $6; pk = k }
+        }
+        END { printf "%s", t }'
+}
+
+cc_ci_wait_deadline() {
+  # cc_ci_wait_deadline <wait clock time> [<last progress time>] — the epoch the
+  # wait ends at: the earlier of the wait clock plus `CC_CI_WAIT_CAP_SECONDS`
+  # and the last progress plus `CC_CI_STALL_SECONDS`, where the last progress is
+  # the later of the wait clock and <last progress time>. A progress time that
+  # is empty or does not parse reads as the wait clock. Nothing when the wait
+  # clock does not parse.
+  local ep pp cap st
   ep=$(cc_iso_to_epoch "$1")
-  [ -n "$ep" ] || return 1
+  [ -n "$ep" ] || return 0
+  pp=""
+  [ -z "${2:-}" ] || pp=$(cc_iso_to_epoch "$2")
+  if [ -z "$pp" ] || [ "$pp" -lt "$ep" ]; then pp=$ep; fi
+  cap=$((ep + CC_CI_WAIT_CAP_SECONDS)); st=$((pp + CC_CI_STALL_SECONDS))
+  if [ "$st" -lt "$cap" ]; then printf '%s' "$st"; else printf '%s' "$cap"; fi
+}
+
+cc_ci_wait_capped() {
+  # cc_ci_wait_capped <wait clock time> [<now>] [<last progress time>] —
+  # succeeds when the wait's deadline (`cc_ci_wait_deadline`) has passed: the
+  # absolute cap since the wait clock, or the stall limit since the last
+  # progress. An empty <now> is the current time.
+  local dl now="${2:-}"
+  dl=$(cc_ci_wait_deadline "$1" "${3:-}")
+  [ -n "$dl" ] || return 1
   [ -n "$now" ] || now=$(date -u +%s)
-  [ $((ep + CC_CI_WAIT_CAP_SECONDS)) -le "$now" ]
+  [ "$dl" -le "$now" ]
 }
 
 cc_ci_rerun_parked() {
@@ -1088,9 +1167,13 @@ cc_ci_relay_condition() {
   #                                               `관측 + recheck`, evidence
   #                                               that row (`hline`)
   #   round 0's `미등록` past the grace            wake at `관측 + grace`
-  #   the wait cap reached                        wake at `wait clock + cap`
+  #   the wait's deadline reached                 wake at `cc_ci_wait_deadline`
+  #                                               (the stall limit or the
+  #                                               absolute cap, the earlier)
   # No verdict, `대기`, a failure still running, `판정 불가` and `미등록`
-  # inside the grace do not wake before the cap.
+  # inside the grace do not wake before that deadline, and a verdict that only
+  # moves the running count is progress, which moves the deadline and wakes
+  # nothing. V is `cc_ci_pick_verdict`'s.
   #
   # AN EXPIRED `미등록` IS FOLLOWED BY THE CAP. A shift that woke on the expiry
   # and still ended waiting on CI consumed that condition, and the same verdict
@@ -1100,7 +1183,7 @@ cc_ci_relay_condition() {
   # THE HEAD IS THE SEGMENT WORKTREE'S TIP, read from the `워크트리` of the
   # segment's last `segment` row, so a verdict of another head never wakes. A
   # worktree that does not resolve falls back to the newest verdict's own sha.
-  local run_dir="$1" ledger="$2" seg="$3" now="${4:-}" tab recs last wt h g v st pend ob ln ep clk rd hl hep
+  local run_dir="$1" ledger="$2" seg="$3" now="${4:-}" tab recs last wt h g v st pend ob ln ep clk rd hl hep pg
   [ -n "$seg" ] || return 0
   tab=$(printf '\t')
   [ -n "$now" ] || now=$(date -u +%s)
@@ -1130,8 +1213,7 @@ cc_ci_relay_condition() {
       hl=$(printf '%s\t%s' "$((hep + CC_CI_RERUN_RECHECK_SECONDS))" "$(cc_ci_round_get "$rd" hline)")
     fi
   fi
-  v=$(printf '%s\n' "$recs" | LC_ALL=C awk -F'\t' -v sha="$h" -v g="$g" \
-    'NF > 0 && $1 == sha && $2 == g { p = $0 } END { printf "%s", p }')
+  v=$(printf '%s\n' "$recs" | cc_ci_pick_verdict "$h" "$g")
   if [ -n "$v" ]; then
     pend=$(printf '%s' "$v" | cut -f3); st=$(printf '%s' "$v" | cut -f4)
     ob=$(printf '%s' "$v" | cut -f5); ln=$(printf '%s' "$v" | cut -f6)
@@ -1149,9 +1231,11 @@ cc_ci_relay_condition() {
   fi
   clk=$(cc_ci_wait_clock "$run_dir" "$ledger" "$seg" "$h" "$g" "$wt")
   [ -n "$clk" ] || return 0
-  cc_ci_wait_capped "${clk%%"$tab"*}" "$now" || return 0
-  ep=$(cc_iso_to_epoch "${clk%%"$tab"*}")
-  printf '%s\t%s\n' "$((ep + CC_CI_WAIT_CAP_SECONDS))" "${clk#*"$tab"}"
+  pg=$(cc_ci_progress_clock "$run_dir" "$ledger" "$seg" "$h" "$g")
+  pg=${pg%%"$tab"*}
+  cc_ci_wait_capped "${clk%%"$tab"*}" "$now" "$pg" || return 0
+  ep=$(cc_ci_wait_deadline "${clk%%"$tab"*}" "$pg")
+  printf '%s\t%s\n' "$ep" "${clk#*"$tab"}"
 }
 
 cc_ci_early_condition() {
@@ -1331,7 +1415,8 @@ cc_relay_wake_keys() {
   #                   a settled failure (clock: `관측`), a held rerun round past
   #                   its recheck time (clock: the hold row's `관측 + recheck`),
   #                   round 0's `미등록` past the grace (clock: `관측 + grace`),
-  #                   or the wait cap (clock: `wait clock + cap`) —
+  #                   or the wait's deadline, the stall limit or the absolute
+  #                   cap (clock: `cc_ci_wait_deadline`) —
   #                   `cc_ci_relay_condition`
   #   ce:<seg>\t<ep>  a live review stage's segment whose failure has settled
   #                   with no round of either kind — the early rerun predicate

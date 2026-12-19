@@ -2987,16 +2987,22 @@ $cur_cg
     manifest_field_into ap_v '요소' '적용 프로브'
     [ -n "$ap_v" ] || die "적용 주체가 파이프라인인데 적용 프로브가 없습니다"
   fi
+  # 9 (cont.) — which of the two forms the apply fields are in, whoever the
+  # actor is. Every later reader picks its values by this answer, so a manifest
+  # that is half one form and half the other is refused here.
+  apply_manifest_form_check
   # 9 (cont.) — the probe's exit-code mapping. Absent, only 0 is defined (the
   # apply is not needed) and no code says it is needed. A present row that does
   # not parse, or carries 1 or 2, is a hard stop, never a silent default: the
   # person froze a meaning, and running another reading instead would apply on
   # a code they said meant something else.
-  apply_code_row_check
+  apply_code_rows_check
   fi
   [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 9 (cont.) — the kickoff's apply check. A pipeline apply freezes only with
-  # one passing `적용 점검` row bound to the present command and probe bytes.
+  # a passing `적용 점검` row bound to the present command and probe bytes: one
+  # for the manifest in the one-line form, one for every deploy target in the
+  # per-target form, whose deploy targets the design document can add to.
   # The caller tests `적용 주체` from the value read above, so a manifest whose
   # apply is not the pipeline's starts no process for this check at any gate
   # entry. It reads files beyond the manifest, so it runs on every call.
@@ -3093,11 +3099,13 @@ EOF
   # only becomes visible in the morning, which is why it is judged here, at
   # kickoff, from two frozen declarations.
   #
-  # CONSERVATIVE BY NECESSITY AND NOT BY CHOICE. All three apply declarations
-  # are run-scope and none of them carries a target alias, and no target row
-  # carries an apply field — so "which target receives the apply" is not
-  # derivable at this point. Refusing when ANY target holds the loose ceiling is
-  # the only implementable shape. The price is over-refusal: a sibling target
+  # CONSERVATIVE BY NECESSITY AND NOT BY CHOICE. In the one-line form all three
+  # apply declarations are run-scope and none of them carries a target alias,
+  # and no target row carries an apply field — so "which target receives the
+  # apply" is not derivable at this point. Refusing when ANY target holds the
+  # loose ceiling is the only implementable shape there, and the per-target form
+  # is held to the same one: its apply actor is still a single run-wide
+  # declaration. The price is over-refusal: a sibling target
   # with nothing to do with the apply can stop the run. That price is paid
   # because the error in the other direction is a run that cannot end.
   if [ "$rc_any_none" = "1" ] && [ "$ap_who" = "파이프라인" ]; then
@@ -14088,11 +14096,259 @@ EOF
 # ---------------------------------------------------------------------------
 MERGE_COMMIT=""
 
+# THE TWO FORMS OF THE MANIFEST'S APPLY FIELDS. `한줄`: the run-wide
+# `**적용 지점**` and `**적용 프로브**` lines hold the one command and probe of
+# the run. `대상별`: both lines hold exactly the marker below, and every target
+# carries its own `**적용 지점@<별칭>**` and `**적용 프로브@<별칭>**`. `섞임`,
+# one line alone holding the marker, is refused by the manifest check.
+#
+# IN THE PER-TARGET FORM A READER CALLED WITHOUT AN ALIAS ANSWERS CLOSED. The
+# marker is never handed out as a command or a probe, and an alias that could
+# not be resolved never reads as "no apply": a value reader prints nothing and
+# returns nonzero, a check fails, and a question about a run-bound probe is
+# answered yes.
+readonly APPLY_PER_TARGET='(대상별)'
+
+# apply_manifest_form — `한줄`, `대상별` or `섞임`.
+apply_manifest_form() {
+  local __amf_f
+  apply_manifest_form_into __amf_f
+  printf '%s' "$__amf_f"
+}
+
+# apply_manifest_form_into <out-var> — `apply_manifest_form`, assigned to
+# <out-var> with no subshell, for the readers a snapshot runs on every call.
+apply_manifest_form_into() {
+  local __amf_c __amf_p
+  manifest_field_into __amf_c '요소' '적용 지점'
+  manifest_field_into __amf_p '요소' '적용 프로브'
+  if [ "$__amf_c" = "$APPLY_PER_TARGET" ] && [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '대상별'
+  elif [ "$__amf_c" = "$APPLY_PER_TARGET" ] || [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '섞임'
+  else printf -v "$1" '%s' '한줄'
+  fi
+}
+
+# apply_manifest_value <alias> <적용 지점|적용 프로브> — the manifest's value as
+# written, backticks included. One-line form: the run-wide line, whatever the
+# alias. Per-target form: the alias's own line; an empty alias, a missing line
+# or an empty value prints nothing and returns 1. The alias is compared as a
+# string on both paths, never as a pattern, and reaches awk through the
+# environment because `-v` would undo backslash escapes.
+apply_manifest_value() {
+  local al="$1" key="$2" v
+  case "$(apply_manifest_form)" in
+    한줄) manifest_field '요소' "$key"; return 0 ;;
+    대상별) ;;
+    *) return 1 ;;
+  esac
+  [ -n "$al" ] || return 1
+  if manifest_memo_on; then
+    manifest_memo_one_into v "F	요소	$key@${al}	"
+  else
+    v=$(AMV_PRE="**$key@$al**: " awk '
+      $0 == "## 요소" { inb = 1; next }
+      inb && /^## / { exit }
+      inb && index($0, ENVIRON["AMV_PRE"]) == 1 { print substr($0, length(ENVIRON["AMV_PRE"]) + 1); exit }
+    ' "$MANIFEST" </dev/null)
+  fi
+  case "$(apply_unquote "$v")" in ''|'(없음)'|'없음'|"$APPLY_PER_TARGET") return 1 ;; esac
+  printf '%s\n' "$v"
+}
+
+# apply_alias_lines — `<키>@<별칭>` of every per-target apply line of `## 요소`,
+# in file order, repeats and empty values included. Read from the file: the
+# memo keeps only the first line of a key, and a repeat is what the manifest
+# check looks for.
+apply_alias_lines() {
+  awk '
+    $0 == "## 요소" { inb = 1; next }
+    inb && /^## / { exit }
+    inb && (index($0, "**적용 지점@") == 1 || index($0, "**적용 프로브@") == 1) {
+      s = substr($0, 3); i = index(s, "**:")
+      print (i > 0) ? substr(s, 1, i - 1) : s
+    }
+  ' "$MANIFEST" </dev/null
+}
+
+# apply_rows_of <row reader> [<alias>] — the reader's rows that speak for the
+# alias, one per line: every row in the one-line form, the rows whose `대상` is
+# the alias in the per-target form. Status 1 with nothing printed when the
+# per-target form is asked without an alias, or the two forms are mixed.
+apply_rows_of() {
+  local al="${2:-}" rows row
+  rows=$("$1")
+  case "$(apply_manifest_form)" in
+    한줄) [ -z "$rows" ] || printf '%s\n' "$rows"; return 0 ;;
+    대상별) [ -n "$al" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$(manifest_row_fields "$row" '대상' 1)" != "$al" ] || printf '%s\n' "$row"
+  done <<EOF
+$rows
+EOF
+  return 0
+}
+
+# manifest_doc_file — the path of the manifest's design document, or nothing
+# when the manifest names none or the file does not exist yet. The same two
+# readings in the same order as `derive_paths_from_manifest`, made here from
+# the manifest alone because the freeze check runs before any path is derived.
+manifest_doc_file() {
+  local doc base cg=""
+  manifest_field_into doc '요소' '설계 문서'
+  case "$doc" in ''|'(없음)') return 0 ;; esac
+  manifest_hdr_field_into base 'origin-worktree'
+  [ -z "$base" ] || dir_common_git_into cg "$base"
+  if [ -n "$cg" ]; then
+    run_dirname_into base "$cg"
+    if [ -f "$base/$doc" ]; then printf '%s' "$base/$doc"; return 0; fi
+  fi
+  if [ -f "/$doc" ]; then printf '%s' "/$doc"; fi
+  return 0
+}
+
+# apply_deploy_aliases [행만] — the aliases this run deploys, one per line in
+# target row order: every target row whose `절단점` is 배포, and every target a
+# slice of the design document raises to 배포. A slice without a readable
+# cutpoint raises nothing, since its segment then reads the target row, and
+# neither does a slice whose repository no target carries: it is not this run's
+# target, so it has no apply here to count. No document, or one without the
+# section, leaves the target rows alone. Status 1 with nothing printed when the
+# section cannot be read — two declarations, an unclosed fence: the caller
+# refuses instead of counting short. With `행만` the design document is not
+# read at all and only the target rows count, so the status is always 0: the
+# manifest check at every gate entry counts this way, because the document may
+# change after the freeze and a slice it raises then stops only that segment's
+# apply, not every gate verb of the run.
+apply_deploy_aliases() {
+  local doc="" rc=0 id al cut aliases raised=""
+  target_aliases_into aliases
+  [ "${1:-}" = "행만" ] || doc=$(manifest_doc_file)
+  if [ -n "$doc" ]; then
+    slicing_present "$doc" || rc=$?
+    case "$rc" in
+      0)
+        while IFS= read -r id; do
+          [ -n "$id" ] || continue
+          [ "$(apply_unquote "$(slice_field "$doc" "$id" '절단점')")" = "배포" ] || continue
+          al=$(alias_for_slug "$(slice_field "$doc" "$id" '레포' | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" 2>/dev/null) || continue
+          raised="$raised
+$al"
+        done <<EOF
+$(slice_ids "$doc")
+EOF
+        ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+  fi
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    target_field_into cut "$al" '절단점'
+    if [ "$cut" = "배포" ]; then printf '%s\n' "$al"; continue; fi
+    case "$raised
+" in *"
+$al
+"*) printf '%s\n' "$al" ;; esac
+  done <<EOF
+$aliases
+EOF
+  return 0
+}
+
+# apply_is_deploy_alias <alias> — status 0 when the alias deploys, and also
+# when the deploy targets cannot be counted: not knowing is not "no".
+apply_is_deploy_alias() {
+  local list
+  list=$(apply_deploy_aliases) || return 0
+  case "
+$list
+" in *"
+$1
+"*) return 0 ;; esac
+  return 1
+}
+
+# apply_manifest_form_check — manifest check 9's form half, run whoever the
+# actor is. It reads the manifest alone; the deploy targets' completeness is
+# `apply_deploy_complete_check`, which reads the design document only when the
+# freeze check calls it.
+apply_manifest_form_check() {
+  local form lines line al aliases seen=""
+  form=$(apply_manifest_form)
+  [ "$form" != "섞임" ] \
+    || die "적용 지점과 적용 프로브 가운데 한 줄만 ${APPLY_PER_TARGET} 입니다 — 둘 다 ${APPLY_PER_TARGET} 로 적거나 둘 다 값을 적습니다"
+  lines=$(apply_alias_lines)
+  if [ "$form" = "한줄" ]; then
+    [ -z "$lines" ] \
+      || die "적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 이 아닌데 별칭 줄이 있습니다: $(printf '%s' "$lines" | tr '\n' ',' | sed 's/,/, /g')"
+    return 0
+  fi
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] \
+    || die "적용 주체가 파이프라인이 아닌데 적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 입니다"
+  target_aliases_into aliases
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    al=${line#*@}
+    [ -n "$al" ] || die "별칭 줄에 별칭이 없습니다: $line"
+    case "
+$aliases
+" in *"
+$al
+"*) ;; *) die "별칭 줄의 별칭(${al})이 ## 대상 의 별칭이 아닙니다: $line" ;; esac
+    case "$seen
+" in *"
+$line
+"*) die "같은 별칭 줄이 둘 이상입니다 — 하나만 받습니다: $line" ;; esac
+    seen="$seen
+$line"
+  done <<EOF
+$lines
+EOF
+  return 0
+}
+
+# apply_deploy_complete_check [행만] — every deploy target has what its apply
+# reads: its own `적용 점검` row, and in the per-target form both of its value
+# lines. The freeze check calls it in both forms and counts the deploy targets
+# with the design document's slices; the manifest check calls it in the
+# per-target form only, with `행만`, so it counts the target rows alone and
+# never refuses for the document: a manifest frozen in the one-line form keeps
+# passing as it did, and a document changed after the freeze stops only the
+# apply of the segment it raised.
+apply_deploy_complete_check() {
+  local form deploys al key hint=""
+  form=$(apply_manifest_form)
+  deploys=$(apply_deploy_aliases "${1:-}") \
+    || die "설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다"
+  [ "$form" = "대상별" ] \
+    || hint=" — 배포 대상이 둘 이상이면 적용 지점과 적용 프로브를 ${APPLY_PER_TARGET} 로 적고 대상마다 적용 지점@<별칭>·적용 프로브@<별칭> 줄과 적용 점검 행을 둡니다"
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    if [ "$form" = "대상별" ]; then
+      for key in '적용 지점' '적용 프로브'; do
+        apply_manifest_value "$al" "$key" >/dev/null \
+          || die "대상 $al 의 절단점이 배포인데 $key@$al 줄이 없거나 비었습니다"
+      done
+    fi
+    [ "$(manifest_row_fields "$(apply_check_row "$al")" '대상' 1)" = "$al" ] \
+      || die "대상 $al 의 절단점이 배포인데 적용 점검 행이 없습니다$hint"
+  done <<EOF
+$deploys
+EOF
+  return 0
+}
+
 # Declaration first, manifest second. The per-slice declaration is the more
 # specific statement, and a run that has one is a run whose author already
-# answered this question per slice.
+# answered this question per slice. <alias> is the segment's target, which the
+# CALLER resolves: a router run has no `plan.tsv`, so a segment's alias cannot
+# be read here. Status 1 with nothing printed when the per-target form holds no
+# value for it.
 apply_field() {
-  local seg="$1" key="$2" v id
+  local seg="$1" key="$2" al="${3:-}" v id
   if [ -n "${DOC:-}" ] && [ -f "${DOC:-}" ]; then
     for id in $(slice_ids "$DOC" 2>/dev/null); do
       [ "$id" = "$seg" ] || continue
@@ -14101,7 +14357,8 @@ apply_field() {
   fi
   [ -n "$MANIFEST" ] || return 0
   case "$key" in
-    '적용 명령') manifest_field '요소' '적용 지점' ;;
+    '적용 명령') apply_manifest_value "$al" '적용 지점' ;;
+    '적용 프로브') apply_manifest_value "$al" '적용 프로브' ;;
     '적용 주체') manifest_field '요소' '적용 주체' ;;
     '폭발 반경') printf '레포' ;;
     *)           printf '' ;;
@@ -14111,10 +14368,10 @@ apply_field() {
 # Backticks are the declaration's rendering, not part of the command.
 apply_unquote() { printf '%s' "$1" | sed 's/^`//; s/`$//'; }
 
+# apply_probe_cmd <segment> [<alias>] — the probe the segment's apply runs.
 apply_probe_cmd() {
-  local seg="$1" v
-  v=$(apply_field "$seg" '적용 프로브')
-  [ -n "$v" ] || { [ -n "$MANIFEST" ] && v=$(manifest_field '요소' '적용 프로브'); }
+  local v
+  v=$(apply_field "$1" '적용 프로브' "${2:-}") || return 1
   apply_unquote "$v"
 }
 
@@ -14172,7 +14429,8 @@ apply_probe() {
 }
 
 # The probe's exit-code mapping, frozen as the `## 인가` row
-# `- \`적용 프로브 코드\` | 불필요=<n> | 필요=<n> | 프로브 sha256=<hex>`.
+# `- \`적용 프로브 코드\` | 불필요=<n> | 필요=<n> | 프로브 sha256=<hex>`, with
+# `대상=<별칭>` before `불필요` in the per-target form, at most one per alias.
 #
 # A VALUE IS 0–125, WRITTEN WITHOUT LEADING ZEROS, AND NEVER 1 OR 2. 1 is what a
 # failed `cd`, a misused builtin under macOS `/bin/sh` and an unreadable file
@@ -14192,12 +14450,13 @@ apply_code_value_ok() {
 # the manifest check and the runtime comparison all measure these bytes.
 apply_probe_sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
 
-# apply_code_row_fields — `<불필요> <필요> <프로브 sha256>` of the one row, or
-# status 1 when the row is absent, repeated or malformed. Prints nothing then.
+# apply_code_row_fields [<alias>] — `<불필요> <필요> <프로브 sha256>` of the one
+# row of the alias, or status 1 when the row is absent, repeated or malformed,
+# or the per-target form is asked without an alias. Prints nothing then.
 apply_code_row_fields() {
   local rows row nu ne hx
   [ -n "${MANIFEST:-}" ] || return 1
-  rows=$(manifest_apply_code_rows)
+  rows=$(apply_rows_of manifest_apply_code_rows "${1:-}") || return 1
   [ -n "$rows" ] || return 1
   case "$rows" in *"
 "*) return 1 ;; esac
@@ -14211,39 +14470,84 @@ apply_code_row_fields() {
   printf '%s %s %s' "$nu" "$ne" "$hx"
 }
 
-# apply_code_row_check — manifest check 9's second half. No row passes (only
-# 불필요=0 is defined, and any other pre-probe code refuses the apply); one
-# well-formed row bound to the manifest's own probe passes; anything else dies,
-# because a broken row read as no row would refuse or skip where a person froze
-# another meaning.
+# apply_code_row_check [<alias>] — manifest check 9's mapping half for one
+# alias. No row passes (only 불필요=0 is defined, and any other pre-probe code
+# refuses the apply); one well-formed row bound to that alias's own probe
+# passes; anything else dies, because a broken row read as no row would refuse
+# or skip where a person froze another meaning. The per-target form without an
+# alias dies too: a row that names no target is bound to no probe.
 apply_code_row_check() {
-  local rows f hx want
-  rows=$(manifest_apply_code_rows)
+  local al="${1:-}" rows f hx want tag=""
+  if [ "$(apply_manifest_form)" != "한줄" ]; then
+    [ -n "$al" ] || die "적용 프로브 코드 행에 대상이 없습니다 — 적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 이면 행마다 대상=<별칭> 을 적습니다"
+    tag="대상 $al: "
+  fi
+  rows=$(apply_rows_of manifest_apply_code_rows "$al") \
+    || die "${tag}적용 프로브 코드 행을 읽을 수 없습니다"
   [ -n "$rows" ] || return 0
   case "$rows" in *"
-"*) die "적용 프로브 코드 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
-  f=$(apply_code_row_fields) \
-    || die "적용 프로브 코드 행이 깨졌습니다 — 불필요·필요는 0–125 의 서로 다른 정수이고 1·2 가 아니며, 프로브 sha256 은 64자 소문자 hex 여야 합니다. 다시 킥오프로 5c 를 다시 답하십시오: $rows"
+"*) die "${tag}적용 프로브 코드 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+  f=$(apply_code_row_fields "$al") \
+    || die "${tag}적용 프로브 코드 행이 깨졌습니다 — 불필요·필요는 0–125 의 서로 다른 정수이고 1·2 가 아니며, 프로브 sha256 은 64자 소문자 hex 여야 합니다. 다시 킥오프로 5c 를 다시 답하십시오: $rows"
   hx="${f##* }"
-  want=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")
+  want=$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$al" '적용 프로브')")")
   [ "$hx" = "$want" ] \
-    || die "적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
+    || die "${tag}적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
 }
 
-# apply_probe_run_bound — status 0, printing the token, when the current
-# MANIFEST's frozen probe is bound to a run: the pipeline runs the apply, a
-# probe is frozen, and the unquoted probe string holds a run id of either
+# apply_code_rows_check — `apply_code_row_check` over the whole manifest: once
+# in the one-line form, once per row in the per-target form, where every row
+# also has to name a `## 대상` alias.
+apply_code_rows_check() {
+  local row al aliases
+  if [ "$(apply_manifest_form)" != "대상별" ]; then apply_code_row_check; return; fi
+  target_aliases_into aliases
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    al=$(manifest_row_fields "$row" '대상' 1)
+    [ -z "$al" ] || case "
+$aliases
+" in *"
+$al
+"*) ;; *) die "적용 프로브 코드 행의 대상(${al})이 ## 대상 의 별칭이 아닙니다" ;; esac
+    apply_code_row_check "$al"
+  done <<EOF
+$(manifest_apply_code_rows)
+EOF
+  return 0
+}
+
+# apply_frozen_probe [<alias>] — the probe a kickoff froze for the alias,
+# unquoted, read from the manifest alone. Status 1 with nothing printed when
+# the pipeline does not run the apply or no probe is frozen; status 2 when the
+# per-target form is asked without an alias or the two forms are mixed, which
+# the two run-bound questions below answer closed.
+apply_frozen_probe() {
+  local probe
+  [ -n "${MANIFEST:-}" ] || return 1
+  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
+  if [ "$(apply_manifest_form)" != "한줄" ] && [ -z "${1:-}" ]; then return 2; fi
+  probe=$(apply_manifest_value "${1:-}" '적용 프로브') || return 1
+  probe=$(apply_unquote "$probe")
+  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
+  printf '%s' "$probe"
+}
+
+# apply_probe_run_bound [<alias>] — status 0, printing the token, when the
+# current MANIFEST's frozen probe is bound to a run: `apply_frozen_probe`
+# prints one, and the unquoted probe string holds a run id of either
 # grammar (`<8 digits>-<8 hex>` or `<yyyy>-<mm>-<dd>-<8 hex>`) with no hex
 # character on either side. Any run's id counts. Only the manifest string is
 # read — never the script it names, and never the design document's slice
 # declaration — so every caller inside one re-kickoff gets the same answer
-# from the same source manifest. Status 1 otherwise.
+# from the same source manifest. Status 1 otherwise. The per-target form asked
+# without an alias is bound: which probe is meant is not known, so it is never
+# carried as one that names no run.
 apply_probe_run_bound() {
-  local probe tok
-  [ -n "${MANIFEST:-}" ] || return 1
-  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
-  probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
+  local probe tok prc=0
+  probe=$(apply_frozen_probe "${1:-}") || prc=$?
+  [ "$prc" != 2 ] || { printf '대상 별칭 없음'; return 0; }
+  [ "$prc" = 0 ] || return 1
   tok=$(printf '%s\n' "$probe" | LC_ALL=C awk '{
     s = $0; off = 0
     while (match(substr(s, off + 1), /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
@@ -14257,7 +14561,8 @@ apply_probe_run_bound() {
   printf '%s' "$tok"
 }
 
-# apply_code_row_reask — status 0 when the current MANIFEST's mapping cannot be
+# apply_code_row_reask [<alias>] — status 0 when the current MANIFEST's mapping
+# (that alias's, in the per-target form; asked without one, always) cannot be
 # carried into a re-kickoff and 5c has to be asked again: the pipeline runs the
 # apply, a probe is frozen, and the `적용 프로브 코드` row is absent or carries
 # 2 in either value, or the probe is bound to a run (`apply_probe_run_bound`).
@@ -14266,13 +14571,12 @@ apply_probe_run_bound() {
 # a probe naming a run's id answers for that run and not for the next one. A
 # second row is left to the manifest check's own refusal.
 apply_code_row_reask() {
-  local rows nu ne probe
-  [ -n "${MANIFEST:-}" ] || return 1
-  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
-  probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
-  apply_probe_run_bound >/dev/null && return 0
-  rows=$(manifest_apply_code_rows)
+  local rows nu ne prc=0
+  apply_frozen_probe "${1:-}" >/dev/null || prc=$?
+  [ "$prc" != 2 ] || return 0
+  [ "$prc" = 0 ] || return 1
+  apply_probe_run_bound "${1:-}" >/dev/null && return 0
+  rows=$(apply_rows_of manifest_apply_code_rows "${1:-}") || return 0
   [ -n "$rows" ] || return 0
   case "$rows" in *"
 "*) return 1 ;; esac
@@ -14281,11 +14585,14 @@ apply_code_row_reask() {
   [ "$nu" = 2 ] || [ "$ne" = 2 ]
 }
 
-# apply_probe_codes <probe> — `<불필요> <필요>` for the probe string the apply
-# will actually run. Read from the manifest only, never through `apply_field`:
-# the design document's slice declaration is written mid-run by a stage, and
-# the mapping is what a person froze at kickoff. The row applies only to the
-# probe whose bytes it was frozen against. A probe that hashes differently — a
+# apply_probe_codes <probe> [<alias>] — `<불필요> <필요>` for the probe string
+# the apply will actually run, by the alias's own row in the per-target form.
+# That form asked without an alias prints nothing and returns 1, and every
+# caller refuses on it: `0 -` would claim a row nobody looked up. Read from the
+# manifest only, never through `apply_field`: the design document's slice
+# declaration is written mid-run by a stage, and the mapping is what a person
+# froze at kickoff. The row applies only to the probe whose bytes it was frozen
+# against. A probe that hashes differently — a
 # slice declaration naming another probe — is status 2 with
 # `<행 해시> <프로브 해시>` printed, and the caller refuses before the pre-probe:
 # reading it as no row would flip the verdict of a mapping like
@@ -14294,9 +14601,11 @@ apply_code_row_reask() {
 # `apply_disposition` can only skip or refuse. A broken row is status 1, which
 # the manifest check has already turned into a stop.
 apply_probe_codes() {
-  local probe="$1" f nu ne hx want
-  if [ -z "${MANIFEST:-}" ] || [ -z "$(manifest_apply_code_rows)" ]; then printf '0 -'; return 0; fi
-  f=$(apply_code_row_fields) || return 1
+  local probe="$1" al="${2:-}" rows f nu ne hx want
+  [ -n "${MANIFEST:-}" ] || { printf '0 -'; return 0; }
+  rows=$(apply_rows_of manifest_apply_code_rows "$al") || return 1
+  [ -n "$rows" ] || { printf '0 -'; return 0; }
+  f=$(apply_code_row_fields "$al") || return 1
   nu="${f%% *}"; f="${f#* }"; ne="${f%% *}"; hx="${f#* }"
   want=$(apply_probe_sha "$probe")
   [ "$hx" = "$want" ] || { printf '%s %s' "$hx" "$want"; return 2; }
@@ -14744,35 +15053,75 @@ apply_check_value() {
   printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length(k) + 2); exit }'
 }
 
-# apply_check_row — the manifest's one `적용 점검` row, or nothing.
+# apply_check_row [<alias>] — the `적용 점검` row that speaks for the alias, or
+# nothing: the manifest's one row in the one-line form, the row whose `대상` is
+# the alias in the per-target form. Status 1 when that form is asked without an
+# alias.
 apply_check_row() {
-  manifest_apply_check_rows | sed -n '1p'
+  local rows
+  rows=$(apply_rows_of manifest_apply_check_rows "${1:-}") || return 1
+  [ -z "$rows" ] || printf '%s\n' "${rows%%
+*}"
 }
 
 # apply_check_row_check — manifest check 9's `적용 점검` half. A manifest whose
-# pipeline runs the apply carries exactly one row with `결과=통과`, bound to
-# the present 적용 지점 and 적용 프로브 bytes (measured as `apply_probe_sha`
-# does), naming a `## 대상` alias, with a 40-hex `기준 커밋`, a decimal `미룸`
-# and a 64-hex `진입 sha256`. The entry script itself is not read: this check
-# runs again at every gate entry, and a wrapper edited after the freeze stops
-# that segment's apply at its pre-apply check, not the whole run. A manifest
-# whose apply is not the pipeline's ignores the row.
+# pipeline runs the apply carries exactly one row in the one-line form, and in
+# the per-target form at most one row per alias with one for every deploy
+# target, the deploy targets counted from the target rows alone: this check
+# runs at every gate entry and does not read the design document.
+# `apply_check_row_fields_check` judges each row. A manifest whose apply is
+# not the pipeline's ignores the rows.
 apply_check_row_check() {
-  local rows row v v_ok al ok=0
+  local rows row al aliases seen=""
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
   rows=$(manifest_apply_check_rows)
   [ -n "$rows" ] || die "적용 주체가 파이프라인인데 적용 점검 행이 없습니다 — 킥오프 5c 의 적용 점검을 통과한 행이 있어야 동결합니다"
+  if [ "$(apply_manifest_form)" = "대상별" ]; then
+    target_aliases_into aliases
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      al=$(manifest_row_fields "$row" '대상' 1)
+      [ -n "$al" ] && case "
+$aliases
+" in *"
+$al
+"*) ;; *) false ;; esac || die "적용 점검 행의 대상(${al:-빈 값})이 ## 대상 의 별칭이 아닙니다"
+      case "$seen
+" in *"
+$al
+"*) die "대상 $al: 적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+      seen="$seen
+$al"
+      apply_check_row_fields_check "$row" "$al"
+    done <<EOF
+$rows
+EOF
+    apply_deploy_complete_check 행만
+    return 0
+  fi
   case "$rows" in *"
 "*) die "적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
-  row="$rows"
+  apply_check_row_fields_check "$rows"
+}
+
+# apply_check_row_fields_check <row> [<alias>] — one `적용 점검` row says
+# `결과=통과`, is bound to the present 적용 지점 and 적용 프로브 bytes of the alias
+# (measured as `apply_probe_sha` does), names a `## 대상` alias, and carries a
+# 40-hex `기준 커밋`, a decimal `미룸` and a 64-hex `진입 sha256`. The entry
+# script itself is not read: this check runs again at every gate entry, and a
+# wrapper edited after the freeze stops that segment's apply at its pre-apply
+# check, not the whole run.
+apply_check_row_fields_check() {
+  local row="$1" tgt="${2:-}" v v_ok al ok=0 tag=""
+  [ -z "$tgt" ] || tag="대상 $tgt: "
   [ "$(manifest_row_fields "$row" '결과' 1)" = "통과" ] \
-    || die "적용 점검 행의 결과가 통과가 아닙니다: $row"
+    || die "${tag}적용 점검 행의 결과가 통과가 아닙니다: $row"
   v=$(manifest_row_fields "$row" '명령 sha256' 1)
-  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 지점')")")" ] \
-    || die "적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다 — 적용 명령이 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
+  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$tgt" '적용 지점')")")" ] \
+    || die "${tag}적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다 — 적용 명령이 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
   v=$(manifest_row_fields "$row" '프로브 sha256' 1)
-  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")" ] \
-    || die "적용 점검 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 — 적용 프로브가 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
+  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$tgt" '적용 프로브')")")" ] \
+    || die "${tag}적용 점검 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 — 적용 프로브가 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
   v=$(manifest_row_fields "$row" '대상' 1)
   while IFS= read -r al; do [ -n "$al" ] && [ "$al" = "$v" ] && ok=1; done <<EOF
 $(target_aliases)
@@ -14780,39 +15129,56 @@ EOF
   [ "$ok" = 1 ] || die "적용 점검 행의 대상(${v:-빈 값})이 ## 대상 의 별칭이 아닙니다"
   v=$(manifest_row_fields "$row" '기준 커밋' 1)
   case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
-  [ "$v_ok" = 1 ] && [ "${#v}" -eq 40 ] || die "적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 40 ] || die "${tag}적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
   v=$(manifest_row_fields "$row" '미룸' 1)
-  case "$v" in ''|*[!0-9]*) die "적용 점검 행의 미룸이 0 이상의 십진 정수가 아닙니다: ${v:-빈 값}" ;; esac
+  case "$v" in ''|*[!0-9]*) die "${tag}적용 점검 행의 미룸이 0 이상의 십진 정수가 아닙니다: ${v:-빈 값}" ;; esac
   v=$(manifest_row_fields "$row" '진입 sha256' 1)
   case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
-  [ "$v_ok" = 1 ] && [ "${#v}" -eq 64 ] || die "적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 64 ] || die "${tag}적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
   return 0
 }
 
-# apply_check_entry_check [<manifest>] — the freeze check's byte comparison of
-# an entry script at a home or absolute path (the shape a kickoff wrapper
-# takes): the file exists and its sha256 equals the row's `진입 sha256`.
-# Called by the kickoff's check just before freezing, never by
-# `check_manifest`. A manifest whose apply is not the pipeline's, or whose
-# entry script is repository-relative, passes with nothing read: no tree
-# exists to resolve it in before the merge, and the pre-apply check compares
-# it in the merge tree.
+# apply_check_entry_check [<manifest>] — the freeze check's two questions the
+# manifest check does not ask. Every `적용 점검` row: an entry script at a home
+# or absolute path (the shape a kickoff wrapper takes) exists and its sha256
+# equals the row's `진입 sha256`. Every deploy target: it has its own row, in
+# both forms. Called by the kickoff's check just before freezing, never by
+# `check_manifest`. A manifest whose apply is not the pipeline's passes with
+# nothing read.
 apply_check_entry_check() {
   [ -z "${1:-}" ] || MANIFEST="$1"
-  local cmd step sh kind rest file row want have
+  local row
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
-  cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
+  if [ "$(apply_manifest_form)" = "대상별" ]; then
+    while IFS= read -r row; do
+      [ -z "$row" ] || apply_check_entry_row_check "$row" "$(manifest_row_fields "$row" '대상' 1)"
+    done <<EOF
+$(manifest_apply_check_rows)
+EOF
+  else
+    apply_check_entry_row_check "$(apply_check_row)"
+  fi
+  apply_deploy_complete_check
+}
+
+# apply_check_entry_row_check <row> [<alias>] — the entry script of the alias's
+# 적용 지점 against one row. A repository-relative entry script passes with
+# nothing read: no tree exists to resolve it in before the merge, and the
+# pre-apply check compares it in the merge tree.
+apply_check_entry_row_check() {
+  local row="$1" al="${2:-}" cmd step sh kind rest file want have tag=""
+  [ -z "$al" ] || tag="대상 $al: "
+  cmd=$(apply_unquote "$(apply_manifest_value "$al" '적용 지점')")
   step=$(apply_check_step "${MANIFEST:-}" "$cmd" </dev/null)
-  sh=$(apply_check_shape "$step") || die "적용 명령의 꼴이 적용 점검 계약에 맞지 않습니다 — 5c 에서 래퍼로 감싸고 점검을 다시 돌립니다: $cmd"
+  sh=$(apply_check_shape "$step") || die "${tag}적용 명령의 꼴이 적용 점검 계약에 맞지 않습니다 — 5c 에서 래퍼로 감싸고 점검을 다시 돌립니다: $cmd"
   kind=${sh%%	*}; rest=${sh#*	}
   [ "$kind" = rel ] && return 0
   file=$(apply_check_resolve "" "$kind" "$rest")
-  [ -f "$file" ] || die "적용 명령의 진입 스크립트가 없습니다: $file — 5c 의 적용 점검을 다시 돌립니다"
-  row=$(apply_check_row)
+  [ -f "$file" ] || die "${tag}적용 명령의 진입 스크립트가 없습니다: $file — 5c 의 적용 점검을 다시 돌립니다"
   want=$(manifest_row_fields "$row" '진입 sha256' 1)
   have=$(shasum -a 256 < "$file" | cut -d' ' -f1)
   [ "$have" = "$want" ] \
-    || die "적용 명령의 진입 스크립트 바이트가 적용 점검 행의 진입 sha256 과 다릅니다 (행 ${want:-없음}, 파일 $have) — 진입 스크립트를 고쳤으면 5c 의 적용 점검을 다시 돌립니다"
+    || die "${tag}적용 명령의 진입 스크립트 바이트가 적용 점검 행의 진입 sha256 과 다릅니다 (행 ${want:-없음}, 파일 $have) — 진입 스크립트를 고쳤으면 5c 의 적용 점검을 다시 돌립니다"
   return 0
 }
 
@@ -14825,8 +15191,9 @@ apply_check_entry_check() {
 # target's tree). The gate passes the act's own target alias, which its apply
 # precondition already ties to the segment row's `레포`: a router run has no
 # `plan.tsv`, so `seg_alias` there always reads the home alias. Without the
-# fourth argument (the driver's S9, whose plan step wrote `plan.tsv`) the
-# segment's target is `seg_alias`.
+# fourth argument the segment's target is `seg_alias` in the one-line form. In
+# the per-target form the row is the alias's own, so no alias is a refusal, and
+# so is an alias no row names: the checks ran in other targets' trees.
 apply_seg_check_refusal() {
   local seg="$1" cmd="$2" actor="$3" tgt="${4:-}" row al want
   [ "$actor" = "파이프라인" ] || return 1
@@ -14834,7 +15201,18 @@ apply_seg_check_refusal() {
     printf '슬라이스만 적용 주체를 파이프라인으로 선언해 킥오프 적용 점검을 받지 않았다'
     return 0
   fi
-  row=$(apply_check_row)
+  if [ "$(apply_manifest_form)" != "한줄" ]; then
+    [ -n "$tgt" ] || { printf '세그먼트 대상을 정할 수 없어 어느 적용 점검 행이 그 대상의 것인지 알 수 없다'; return 0; }
+    row=$(apply_check_row "$tgt") || row=""
+    if [ -z "$row" ]; then
+      al=$(manifest_apply_check_rows | while IFS= read -r row; do manifest_row_fields "$row" '대상' 1; done \
+        | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+      [ -n "$al" ] || { printf '적용 점검 행이 없다'; return 0; }
+      printf '세그먼트 대상(%s)이 적용 점검 행의 대상(%s)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다' "$tgt" "$al"
+      return 0
+    fi
+  fi
+  row=$(apply_check_row "$tgt")
   [ -n "$row" ] || { printf '적용 점검 행이 없다'; return 0; }
   want=$(manifest_row_fields "$row" '명령 sha256' 1)
   if [ "$(apply_probe_sha "$cmd")" != "$want" ]; then
@@ -14967,10 +15345,36 @@ apply_target_stopped() {
   bash "$d/run-stops.sh" --predicate target-stop "$LEDGER" "$1" 2>/dev/null
 }
 
+# apply_seg_below_deploy <seg> <alias> — status 0 when the segment's cutpoint
+# is known and is not exactly 배포, so the segment owes no pipeline apply,
+# whatever its target's command reads. The cutpoint is the slice
+# declaration's, else the target row's — the order the gate reads it in — and
+# the gate's apply debt reads only exactly 배포 as owing one. A value outside
+# the vocabulary, or none, decides nothing: status 1.
+apply_seg_below_deploy() {
+  local scut="" sci
+  scut=$(apply_field "$1" '절단점' "$2" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
+  [ -n "$scut" ] || [ -z "$2" ] || target_field_into scut "$2" '절단점'
+  [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null && [ "$scut" != 배포 ]
+}
+
 apply_stage() {
-  local seg="$1" cmd actor radius wt root pre post rc acct
-  cmd=$(apply_unquote "$(apply_field "$seg" '적용 명령')")
-  [ -n "$cmd" ] && [ "$cmd" != "(없음)" ] || return 0     # no apply declared
+  local seg="$1" cmd actor radius wt root pre post rc acct al
+  al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  cmd=$(apply_field "$seg" '적용 명령' "$al") || cmd=""
+  cmd=$(apply_unquote "$cmd")
+  if [ -z "$cmd" ] || [ "$cmd" = "(없음)" ]; then
+    # No apply declared — unless the manifest holds a command per target and
+    # this segment's target cannot be named or is one that deploys, and the
+    # segment's own cutpoint does not already rule the apply out. Its command
+    # then exists and was not read, and ending here would call the merge the
+    # segment's end.
+    [ -n "$MANIFEST" ] && [ "$(apply_manifest_form)" != "한줄" ] || return 0
+    if [ -n "$al" ] && ! apply_is_deploy_alias "$al"; then return 0; fi
+    ! apply_seg_below_deploy "$seg" "$al" || return 0
+    park "$seg" act 막힘 "게이트 park" "대상(${al:-미상})의 적용 명령을 매니페스트에서 읽을 수 없다 — apply 를 실행하지 않는다"
+    return 2
+  fi
 
   actor=$(apply_field "$seg" '적용 주체')
   radius=$(apply_field "$seg" '폭발 반경'); [ -n "$radius" ] || radius='레포'
@@ -14992,6 +15396,11 @@ apply_stage() {
     return 0
   fi
 
+  # A SEGMENT WHOSE CUTPOINT IS NOT 배포 HAS NO PIPELINE APPLY, whatever its
+  # target's command reads (`apply_seg_below_deploy`). It stands after the
+  # handover above, which the gate reports for any cutpoint.
+  ! apply_seg_below_deploy "$seg" "$al" || return 0
+
   if ! authorized 배포; then
     park "$seg" act 막힘 "인가 한도" "권한 절단점이 배포를 인가하지 않음 — 명령은 보고서로 인계" "$cmd"
     report_append "적용 인계" "$seg — 미인가로 실행하지 않음, 사람이 실행할 명령: $cmd"
@@ -15009,8 +15418,7 @@ apply_stage() {
   # stopping segment itself is refused here too: this driver takes no rerun
   # answer, so the gate's exception for that segment's own rerun has no path
   # into it.
-  local al held
-  al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  local held
   if [ -n "$al" ] && held=$(apply_target_stopped "$al" | sed -n '1p') && [ -n "$held" ]; then
     ledger_row 'blocked' "대상=$al" "세그먼트=$seg" "스코프=act" "원인=막힘" \
       "사유=대상 적용 정지 $al" "관측=대상 $al 의 적용이 세그먼트 $held 의 대상 결함으로 멈춰 있다 — 명령을 실행하지 않는다" \
@@ -15024,7 +15432,7 @@ apply_stage() {
   # The probe and its mapping are settled before the apply worktree and the
   # `적용 준비` row exist, the order the gate's apply act reads them in, so a
   # refusal here leaves neither behind.
-  local probe; probe=$(apply_probe_cmd "$seg")
+  local probe; probe=$(apply_probe_cmd "$seg" "$al") || probe=""
   if [ -z "$probe" ]; then
     park "$seg" act 막힘 "게이트 park" "적용 프로브가 없어 필요 여부를 판정할 수 없다 — apply 를 실행하지 않는다"
     return 2
@@ -15033,7 +15441,7 @@ apply_stage() {
   # The mapping is read once and handed to both verdicts, so the pre- and
   # post-probe are read against the same meaning.
   local codes nu ne map crc=0
-  codes=$(apply_probe_codes "$probe") || crc=$?
+  codes=$(apply_probe_codes "$probe" "$al") || crc=$?
   case "$crc" in
     0) ;;
     2) park "$seg" act 막힘 "게이트 park" "적용 프로브 코드 행의 프로브 sha256(${codes% *})이 실행할 적용 프로브의 sha256(${codes#* })과 맞지 않는다 — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
@@ -15047,7 +15455,7 @@ apply_stage() {
   # of the probe-hash refusal above: no worktree, no `적용 준비` row, no
   # `점검=` field (this is not a settlement entry).
   local ckr
-  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$actor"); then
+  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$actor" "$al"); then
     park "$seg" act 막힘 "게이트 park" "적용 점검 불일치 — ${ckr} — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
     return 2
   fi
@@ -15104,7 +15512,7 @@ apply_stage() {
   # carries `점검=<결과>`, and this driver takes no settlement answer, so the
   # park is final here.
   local ckrow ckout ckv ckpfx="$RUN_DIR/log/S9-$seg.check"
-  ckrow=$(apply_check_row)
+  ckrow=$(apply_check_row "$al") || ckrow=""
   if [ -n "$ckrow" ]; then
     ckout=$(apply_check "$wt" "$cmd" pre-apply "$ckpfx" "$(manifest_row_fields "$ckrow" '진입 sha256' 1)")
     ckv=$(apply_check_value "$ckout" '점검')

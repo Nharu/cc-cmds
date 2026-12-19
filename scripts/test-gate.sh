@@ -6981,6 +6981,98 @@ pre_sb() {
     { grep -F '`들여온 정산`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -F '세그먼트=SD ' || true; } | tail -1
   }
   sd_verdicts() { { grep -F '`들여온 정산`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -cF '세그먼트=SD ' || true; }; }
+
+  # ---- 대상별 적용(38-23)의 픽스처 ------------------------------------------
+  sb_mt_cmd() { printf 'sh %s/mt-%s.sh' "$SA_ROOT" "$1"; }
+  sb_mt_probe() { printf 'test -e %s/mt-%s.mark && exit 0 || exit %s' "$SA_ROOT" "$1" "$(sb_mt_need "$1")"; }
+  sb_mt_need() {
+    # sb_mt_need <별칭> — 그 대상의 프로브가 「필요」로 내는 코드. 대상마다 달라 다른 대상의
+    # 대응 행을 읽은 판독이 값으로 드러난다.
+    case "$1" in main) printf 21 ;; ma) printf 22 ;; axb) printf 23 ;; *) printf 24 ;; esac
+  }
+  sb_mt_new() {
+    # sb_mt_new <라벨> <배포 별칭…> — 배포 대상마다 제 적용 명령·프로브·대응 행·점검 행을
+    # 둔 대상별 매니페스트. 첫 별칭은 홈인 main 이고 나머지는 저마다 실제 git 레포다. 절단점이
+    # 머지인 대상 low 가 늘 함께 있고 줄도 행도 없다. 같은 대상 행을 지닌 한 줄 매니페스트는
+    # SB_MT_ONE 에 남긴다. SB_SLICE_CUT=<별칭> 을 앞에 붙이면 그 대상의 슬라이스가 절단점을
+    # 배포로 올린 설계 문서를 싣는다.
+    local label="$1" al d line rows=""; shift
+    sb_apply_new "$label" "$(printf 'test -e %s' "$WORK/mt-none")" 'true'
+    for al in "$@" low; do
+      [ "$al" != main ] || continue
+      d="$SA_ROOT/side-$al"
+      mkdir -p "$d"
+      ( cd "$d" && git init -q . && git config user.email t@example.invalid && git config user.name T \
+        && echo one > a.txt && git add -A && git commit -qm one && git branch -M main ) >/dev/null 2>&1
+      [ -z "$rows" ] || rows="$rows"$'\n'
+      rows="$rows- \`target\` | 별칭=$al | 메인 워크트리=$(cd "$d" && git rev-parse --show-toplevel) | 공통 git 디렉터리=$(cd "$d" && git rev-parse --path-format=absolute --git-common-dir) | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=t/$al | 절단점=$([ "$al" = low ] && printf 머지 || printf 배포) | 말단 행위 상한=없음 | 리뷰 정책 상한=선리뷰후머지"
+    done
+    SA_TARGET_ROW2="$rows"
+    if [ -n "${SB_SLICE_CUT:-}" ]; then
+      printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 A — 적용\n\n**스킬**: implement\n**레포**: t/%s\n**선언 파일**: `a.txt`\n**선행**: 없음\n**절단점**: 배포\n' \
+        "$SB_SLICE_CUT" > "$SA_ROOT/slice-doc.md"
+      SA_OWNER_DOC="${SA_ROOT#/}/slice-doc.md"
+    fi
+    SA_APPLY_CODES='0 21'
+    sa_manifest 선리뷰후머지
+    SB_MT_ONE="$SA_ROOT/one-line.md"
+    cp "$SA_MANIFEST" "$SB_MT_ONE"
+    for al in "$@"; do
+      printf '#!/bin/sh\n# cc-apply-check: v1\nif [ -n "${CC_APPLY_CHECK:-}" ]; then echo "cc-apply-check: ok"; exit 0; fi\ntouch %s/mt-%s.mark\n' \
+        "$SA_ROOT" "$al" > "$SA_ROOT/mt-$al.sh"
+    done
+    : > "$SA_MANIFEST.mt"
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        '**적용 지점**: '*)
+          printf '**적용 지점**: (대상별)\n'
+          for al in "$@"; do printf '**적용 지점@%s**: `%s`\n' "$al" "$(sb_mt_cmd "$al")"; done ;;
+        '**적용 프로브**: '*)
+          printf '**적용 프로브**: (대상별)\n'
+          for al in "$@"; do printf '**적용 프로브@%s**: `%s`\n' "$al" "$(sb_mt_probe "$al")"; done ;;
+        '- `적용 프로브 코드` '*)
+          for al in "$@"; do
+            printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=0 | 필요=%s | 프로브 sha256=%s\n' "$al" "$(sb_mt_need "$al")" \
+              "$(printf '%s' "$(sb_mt_probe "$al")" | shasum -a 256 | cut -d' ' -f1)"
+          done ;;
+        '- `적용 점검` '*)
+          for al in "$@"; do
+            ack_row "$(sb_mt_cmd "$al")" "$(sb_mt_probe "$al")" "$al" "$(shasum -a 256 < "$SA_ROOT/mt-$al.sh" | cut -d' ' -f1)"
+          done ;;
+        *) printf '%s\n' "$line" ;;
+      esac >> "$SA_MANIFEST.mt"
+    done < "$SA_MANIFEST"
+    mv "$SA_MANIFEST.mt" "$SA_MANIFEST"
+    sa_bd "$SA_MANIFEST" "$SA_WT"
+    sa_run_reset
+  }
+  sb_mt_judge() {
+    # sb_mt_judge <매니페스트> — `<매니페스트 검사>|<동결 검사>|<첫 정지 문면>`. 앞의 둘은
+    # 통과 나 거부 이고, 동결 검사는 킥오프가 동결 직전에 잇는 나머지 두 검사다.
+    ( cd "$SA_WT" && bash -c '
+        CC_ORCH_SOURCE_ONLY=1 . "$1" >/dev/null 2>&1
+        set +e
+        MANIFEST=$2
+        a=통과; b=통과
+        o=$( ( check_manifest ) 2>&1 ) || a=거부
+        p=$( ( clause_disposition_check && apply_check_entry_check ) 2>&1 ) || b=거부
+        printf "%s|%s|%s" "$a" "$b" "$(printf "%s\n%s\n" "$o" "$p" | sed -n "s/^.*\[run\]\[stop\] //p" | sed -n 1p)"' _ \
+        "$repo_root/plugins/cc-cmds/orchestrator/run.sh" "$1" )
+  }
+  sb_mt_case() {
+    # sb_mt_case <라벨> <매니페스트 검사|동결 검사> <문면 조각> <awk 프로그램> [<원본>] — 원본
+    # (기본은 대상별 매니페스트)을 한 곳만 고친 사본의 두 검사가 그 값이고 첫 정지 문면이 그
+    # 조각을 싣는다. 고침이 바이트를 바꾸지 않았으면 실패다.
+    local src="${5:-$SA_MANIFEST}" v="$SA_ROOT/variant.md" got
+    awk "$4" "$src" > "$v"
+    if cmp -s "$src" "$v"; then bad "$1" "픽스처의 고침이 아무 줄도 바꾸지 않았다"; return 0; fi
+    sa_bd "$v" "$SA_WT"
+    got=$(sb_mt_judge "$v")
+    case "$got" in
+      "$2|"*"$3"*) ok "$1" ;;
+      *) bad "$1" "got '$got', want '$2|…$3…'" ;;
+    esac
+  }
 }
 
 # `mf` — the merge-first sections (88f and its pieces, and 88h-2): a
@@ -32679,15 +32771,16 @@ fires_at() {
 }
 check "F4 — 강제 표면 이동의 무효화 쓰기가 발사한다" \
   "$(fires_at '사유=강제 표면 이동' 24)" "fires"
-# The window is 18 rather than 8 for the same reason the 80 below is not 60: the
+# The window is 26 rather than 8 for the same reason the 80 below is not 60: the
 # itemised disposition report now lands between the `done` write and the notice,
 # and it carries the paragraph explaining why it is beside that file rather than
 # inside it. The printf carries a third `%s` for the handed-over clauses, which
-# also wraps its arguments onto one more line, so the notice sits sixteen lines
-# past the anchor and 18 leaves room for two more. The arm did not move; the
-# helper's reach had to.
+# also wraps its arguments onto one more line, and the ending row is written with
+# or without an ending kind, which takes eight lines more. The notice then sits
+# twenty-four lines past the anchor and 26 leaves room for two more. The arm did
+# not move; the helper's reach had to.
 check "F4 — 무효화 종료의 done 표시가 발사한다" \
-  "$(fires_at '종단 — 무효화%s%s%s · 근거' 18)" "fires"
+  "$(fires_at '종단 — 무효화%s%s%s · 근거' 26)" "fires"
 # The anchor is the accepted proposal's `done` write, not the literal the line
 # prints. That literal now lives in `gate_satisfied_done_line`, which both
 # all-met endings call, so anchoring on it measured a function that fires
@@ -46606,6 +46699,30 @@ qk_refused K14 '같은 커밋의 실패한 실행'
 cx_clause K15 충족 "적용 $qk_a"
 check "34qk: 실행이 없는 다른 절은 같은 적용으로 받아진다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qk: %s\n' "$msg"
+# One apply per target: the command hashed against the row is the one of the
+# target the clause's script row names. A manifest that holds no command for
+# that target makes the apply no evidence, whatever another target's line says.
+qk_ev() {  # qk_ev <매니페스트> — K1 의 적용 근거를 그 매니페스트로 직접 묻는다: `<앵커>|rc=<n>`
+  (cd "$WT" && XDG_STATE_HOME="$STATE_CONE" CC_GATE_SOURCE_ONLY=1 bash -c '
+    . "$1" </dev/null >/dev/null 2>&1
+    set +e
+    MANIFEST="$2"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""; LEDGER="$3"; RUN_DIR="$4"; RUN_ID=RQKA
+    o=$(gate_clause_apply_evidence K1 2>"$5"); r=$?
+    printf "%s|rc=%s" "$o" "$r"' _ "$GATE" "$1" "$CAP_LEDGER" "$CAP_DIR" "$WORK/qk-ev.err")
+}
+awk -v c="true && $QK_S" '
+  /^\*\*적용 (지점|프로브)\*\*: / { next }
+  { print }
+  /^\*\*적용 주체\*\*: / {
+    print "**적용 지점**: (대상별)"; print "**적용 프로브**: (대상별)"
+    print "**적용 지점@infra**: `" c "`"; print "**적용 프로브@infra**: `true`"
+    print "**적용 지점@front**: `true`"; print "**적용 프로브@front**: `true`" }' "$CAP_NM" > "$WORK/qk-mt.md"
+grep -v '^\*\*적용 지점@infra\*\*: ' "$WORK/qk-mt.md" > "$WORK/qk-mt-none.md"
+check "34qk: 한 줄 매니페스트로 직접 물은 적용 근거도 같은 앵커다" "$(qk_ev "$CAP_NM")" "$qk_a|rc=0"
+check "34qk: 적용 지점이 대상별이면 확인 스크립트 행의 대상 값으로 같은 앵커를 낸다" "$(qk_ev "$WORK/qk-mt.md")" "$qk_a|rc=0"
+check "34qk: 그 대상의 적용 지점 값이 없으면 적용은 근거가 아니다" "$(qk_ev "$WORK/qk-mt-none.md")" "|rc=1"
+check "34qk: 그 거절은 명령을 읽을 수 없음을 사유로 든다" \
+  "$(grep -c 'read now is empty or not the one the apply' "$WORK/qk-ev.err")" "1"
 # A scoped clause runs on the merged files; the apply's step names none of them.
 check "34qk: 변경 범위가 있는 절의 스냅숏 적용 근거는 null 이다" "$(cx_cl KR '.["적용 근거"]')" "null"
 qk_refused KR '변경 범위가 있는 절'
@@ -52203,6 +52320,270 @@ case "$(sb22t_go main)" in
   *) bad "22: 두 대상 — 다른 대상의 적용" "$(sb22t_go main)" ;;
 esac
 check "22: 두 대상 대조는 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb22t_base"
+
+# --- 38-23. 대상마다 적용 명령이 다른 매니페스트 -------------------------------------
+# --- section: 38-23 | group: sb | covers: act, apply, supervise-apply, apply-settle, snapshot, manifest, check_manifest, gate_apply_value, gate_segment_owes_apply, gate_segment_apply_state, gate_segment_cutpoint, gate_apply_owed_check, apply_check_entry_check, apply_deploy_complete_check, apply_deploy_aliases | anchors: 23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다, 23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다, 23: 메모를 켠 판독과 끈 판독이 같다, 23: 별칭 없는 판독은 닫힌 답을 낸다, 23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다, 23: 대상마다 제 명령의 적용은 점검 대조를 지난다, 23: 다른 대상의 명령으로 부른 적용은 거부된다, 23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다, 23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다, 23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다, 23: 동결 뒤 문서가 대상을 배포로 올려도 매니페스트 검사는 지나고 동결 검사만 멈춘다, 23: 동결 뒤 배포로 올라간 대상의 세그먼트 적용은 거절된다, 23: 동결 뒤 구현 슬라이싱을 읽을 수 없어도 매니페스트 검사는 지나고 동결 검사만 멈춘다 ---
+#
+# 적용 지점과 적용 프로브를 `(대상별)` 로 둔 매니페스트는 배포 대상마다 명령·프로브·대응
+# 행·점검 행을 따로 얼린다. 별칭은 서로 앞부분이 같은 쌍(ma·main)과, 정규식으로 읽으면
+# 남의 줄에 맞는 쌍(a.b·axb)을 함께 쓴다. 판독기는 그 대상의 것만 읽고, 별칭 없이 부르면
+# `(대상별)` 을 값으로 내지 않고 닫힌 답을 낸다.
+sb_mt_new '23 배포 대상 넷' main ma axb a.b
+check "23: 배포 대상 넷의 대상별 매니페스트는 매니페스트 검사와 동결 검사를 지난다" \
+  "$(sb_mt_judge "$SA_MANIFEST")" "통과|통과|"
+
+# 판독기의 답을 한 프로세스에서 모은다. 줄마다 `<별칭> <판독기>=<값>/<종료 코드>` 다.
+sb23_reads() {
+  # sb23_reads <끔|켬> — 매니페스트 메모를 끄거나 켜고 모은 판독.
+  sb_in eval '
+    memo='"$1"'
+    MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+    [ "$memo" = 끔 ] || { manifest_snapshot_take; [ -n "$MANIFEST_MEMO_PATH" ] || echo "메모가 서지 않았다"; }
+    rd() { local l="$1" o c=0; shift; o=$("$@" 2>/dev/null) || c=$?; printf "%s=%s/%s\n" "$l" "$o" "$c"; }
+    for al in main ma axb a.b; do
+      rd "$al 명령" gate_apply_value S "적용 명령" "$al"
+      rd "$al 프로브" apply_probe_cmd S "$al"
+      rd "$al 대응" apply_probe_codes "$(apply_probe_cmd S "$al")" "$al"
+      rd "$al 점검 행의 대상" manifest_row_fields "$(apply_check_row "$al")" 대상 1
+      rd "$al 런 묶임" apply_probe_run_bound "$al"
+      rd "$al 다시 물음" apply_code_row_reask "$al"
+    done'
+}
+sb23_want=$(for al in main ma axb a.b; do
+  printf '%s 명령=%s/0\n%s 프로브=%s/0\n%s 대응=0 %s/0\n%s 점검 행의 대상=%s/0\n%s 런 묶임=/1\n%s 다시 물음=/1\n' \
+    "$al" "$(sb_mt_cmd "$al")" "$al" "$(sb_mt_probe "$al")" "$al" "$(sb_mt_need "$al")" "$al" "$al" "$al" "$al"
+done)
+sb23_off=$(sb23_reads 끔)
+check "23: 판독기는 대상마다 제 명령·프로브·대응·점검 행을 읽는다" "$sb23_off" "$sb23_want"
+check "23: 메모를 켠 판독과 끈 판독이 같다" "$(sb23_reads 켬)" "$sb23_off"
+
+# 별칭 없이, 또는 대상에 없는 별칭으로 부른 판독. 원장의 SBQ 는 `적용` 을 싣지 않은 머지됨
+# 행이라, 명령을 읽지 못한 것을 「적용 없음」으로 읽으면 빚짐과 대기가 사라진다.
+sb23_led="$SA_ROOT/closed-ledger.md"
+printf -- '- `segment` | 교대=0 | id=SBQ | 상태=머지됨 | PR=1 | 워크트리=- | 선행=없음 | 머지 커밋=x | prev=x\n' > "$sb23_led"
+sb23_closed=$(sb_in eval '
+  LEDGER='"$sb23_led"'
+  rd() { local l="$1" o c=0; shift; o=$("$@" 2>/dev/null) || c=$?; printf "%s=%s/%s\n" "$l" "$o" "$c"; }
+  for al in "" nope; do
+    n=${al:-빈 별칭}
+    for k in "적용 지점" "적용 프로브"; do rd "$n 매니페스트 $k" apply_manifest_value "$al" "$k"; done
+    rd "$n 명령" apply_field SBQ "적용 명령" "$al"
+    rd "$n 게이트 명령" gate_apply_value SBQ "적용 명령" "$al"
+    rd "$n 프로브" apply_probe_cmd SBQ "$al"
+    rd "$n 점검 거절" apply_seg_check_refusal SBQ x 파이프라인 "$al"
+    ( gate_apply_owed_check "$al" SBQ; printf "%s 전제=%s/%s/%s/%s\n" "$n" "$GATE_APPLY_OWED_WHY" "$GATE_APPLY_COMMAND" "$GATE_APPLY_PROBE" "$?" ) 2>/dev/null
+    rd "$n 빚짐" gate_segment_owes_apply "$al" SBQ
+    rd "$n 상태" gate_segment_apply_state "$al" SBQ
+  done
+  rd "점검 행" apply_check_row
+  rd "대응" apply_probe_codes x
+  rd "대응 행" apply_code_row_fields
+  rd "대응 행 검사" apply_code_row_check
+  rd "얼린 프로브" apply_frozen_probe
+  rd "런 묶임" apply_probe_run_bound
+  rd "다시 물음" apply_code_row_reask')
+sb23_closed_of() {
+  # sb23_closed_of <별칭 이름> <점검 거절 문면> — 그 별칭의 닫힌 답 아홉 줄.
+  printf '%s 매니페스트 적용 지점=/1\n%s 매니페스트 적용 프로브=/1\n%s 명령=/1\n%s 게이트 명령=/1\n%s 프로브=/1\n%s 점검 거절=%s/0\n' \
+    "$1" "$1" "$1" "$1" "$1" "$1" "$2"
+  printf '%s 전제=세그먼트 SBQ 에 적용 명령 이 없습니다///1\n%s 빚짐=/0\n%s 상태=대기/0\n' "$1" "$1" "$1"
+}
+sb23_closed_want=$(
+  sb23_closed_of '빈 별칭' '세그먼트 대상을 정할 수 없어 어느 적용 점검 행이 그 대상의 것인지 알 수 없다'
+  sb23_closed_of nope '세그먼트 대상(nope)이 적용 점검 행의 대상(main, ma, axb, a.b)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다'
+  printf '점검 행=/1\n대응=/1\n대응 행=/1\n대응 행 검사=/1\n얼린 프로브=/2\n런 묶임=대상 별칭 없음/0\n다시 물음=/0\n')
+check "23: 별칭 없는 판독은 닫힌 답을 낸다" "$sb23_closed" "$sb23_closed_want"
+check "23: 배포하지 않는 대상의 세그먼트는 적용을 빚지지 않는다" \
+  "$(sb_in eval 'LEDGER='"$sb23_led"'; for al in axb low; do gate_segment_owes_apply "$al" SBQ; printf "%s:%s:%s " "$al" "$?" "$(gate_segment_apply_state "$al" SBQ)"; done')" \
+  "axb:0:없음 low:1:없음 "
+
+# 명령과 대상의 짝 열여섯. 짝이 맞는 넷만 대조를 지난다(1).
+sb23_pairs=$(sb_in eval '
+  for c in main ma axb a.b; do for t in main ma axb a.b; do
+    apply_seg_check_refusal S "$(gate_apply_value S "적용 명령" "$c")" 파이프라인 "$t" >/dev/null && printf "%s>%s:거절 " "$c" "$t" || printf "%s>%s:지남 " "$c" "$t"
+  done; done' | tr ' ' '\n' | grep -F ':지남' | tr '\n' ' ')
+check "23: 명령과 대상이 맞을 때만 적용 점검 대조를 지난다" "$sb23_pairs" "main>main:지남 ma>ma:지남 axb>axb:지남 a.b>a.b:지남 "
+
+# 적용 행위의 디스패치 절반. alias_root 를 실패하게 바꿔, 대조를 지난 행위는 워크트리도 행도
+# 만들기 전에 거기서 1 로 멈춘다.
+sb23_go() {
+  # sb23_go <대상> <명령의 대상> <프로브의 대상> — 종료 코드와 경고 문면.
+  sb_in eval '
+    GATE_APPLY_COMMAND=$(gate_apply_value S "적용 명령" '"$2"'); GATE_APPLY_PROBE=$(apply_probe_cmd S '"$3"')
+    GATE_APPLY_MERGE=x; GATE_APPLY_RERUN_LINE=""
+    alias_root() { return 1; }
+    gate_perform_apply "'"$1"'" S 2>&1; printf "rc=%s\n" "$?"' | tr '\n' ' '
+}
+sb23_base=$(sa_rows); sb23_n=0
+for sb23_al in main ma axb a.b; do
+  case "$(sb23_go "$sb23_al" "$sb23_al" "$sb23_al")" in
+    *"적용 점검 불일치"*|*"적용 프로브 코드 행"*) bad "23: $sb23_al 의 적용" "$(sb23_go "$sb23_al" "$sb23_al" "$sb23_al")" ;;
+    *"rc=1 "*) sb23_n=$((sb23_n + 1)) ;;
+    *) bad "23: $sb23_al 의 적용" "$(sb23_go "$sb23_al" "$sb23_al" "$sb23_al")" ;;
+  esac
+done
+check "23: 대상마다 제 명령의 적용은 점검 대조를 지난다" "$sb23_n" "4"
+case "$(sb23_go a.b axb a.b)" in
+  *"적용 점검 불일치 — "*"명령 sha256("*"과 다르다"*"rc=3 "*) ok "23: 다른 대상의 명령으로 부른 적용은 거부된다" ;;
+  *) bad "23: 다른 대상의 명령" "$(sb23_go a.b axb a.b)" ;;
+esac
+case "$(sb23_go ma ma main)" in
+  *"적용 프로브 코드 행의 프로브 sha256("*"맞지 않습니다"*"rc=3 "*) ok "23: 다른 대상의 프로브로 부른 적용은 거부된다" ;;
+  *) bad "23: 다른 대상의 프로브" "$(sb23_go ma ma main)" ;;
+esac
+case "$(sb23_go '' main main)" in
+  *"적용 프로브 코드 행을 읽을 수 없습니다"*"rc=3 "*) ok "23: 대상을 모르는 적용은 워크트리 전에 거부된다" ;;
+  *) bad "23: 대상을 모르는 적용" "$(sb23_go '' main main)" ;;
+esac
+check "23: 거부된 적용은 원장에 행을 남기지 않는다" "$(sa_rows)" "$sb23_base"
+
+# 감독자와 정산의 닫힌 답. 원장 기록기와 토큰 대조를 바꿔치기해 그 절반만 부르고, 남긴
+# 필드를 출력으로 본다. 명령이 돌면 main 의 표식 파일이 생긴다.
+sb23_half() {
+  # sb23_half <감독|정산> <대상> — 그 절반의 출력과 종료 코드.
+  sb_in eval '
+    gate_apply_token_held() { return 0; }
+    gate_segment_field() { case "$2" in 워크트리) printf %s "'"$SA_WT"'" ;; "고정 커밋") printf x ;; esac; }
+    gate_apply_supervisor_row() { shift 3; printf "행[%s] " "$*"; }
+    gate_apply_segment_row() { shift 2; printf "행[%s] " "$*"; }
+    gate_append() { printf "행[%s] " "$*"; }
+    gate_apply_worktree_drop() { :; }
+    gate_apply_check_park() { return 1; }
+    gate_apply_seg_rows_n() { :; }
+    gate_apply_unknown_open() { return 0; }
+    alias_root() { return 1; }
+    GATE_SETTLE_ENTRY=b; GATE_SETTLE_HUMAN=""; GATE_SETTLE_MERGE=x; GATE_SETTLE_WT=-; GATE_SETTLE_PROBE=$(apply_probe_cmd S main)
+    case '"$1"' in
+      감독) gate_apply_supervise "'"$2"'" S t ;;
+      *) gate_perform_apply_settle "'"$2"'" S ;;
+    esac 2>&1; printf "rc=%s\n" "$?"' | tr '\n' ' '
+}
+rm -f "$SA_ROOT/mt-main.mark"
+sb23_sup=$(sb23_half 감독 '')
+case "$sb23_sup" in
+  *"적용=사전 실패"*"적용 명령을 매니페스트에서 다시 읽지 못했다"*"rc=11 "*)
+    if [ -e "$SA_ROOT/mt-main.mark" ]; then bad "23: 대상을 모르는 감독자" "명령이 실행됐다"
+    else ok "23: 대상을 모르는 감독자는 명령 없이 사전 실패로 끝난다"; fi ;;
+  *) bad "23: 대상을 모르는 감독자" "$sb23_sup" ;;
+esac
+case "$(sb23_half 정산 '')" in
+  *"정산 판정=측정 실패"*"적용 프로브 코드 행을 읽을 수 없다"*"rc=11 "*) ok "23: 대상을 모르는 정산은 측정 실패로 park 한다" ;;
+  *) bad "23: 대상을 모르는 정산" "$(sb23_half 정산 '')" ;;
+esac
+case "$(sb23_half 정산 main)" in
+  *"적용 프로브 코드 행"*) bad "23: 대상을 아는 정산" "$(sb23_half 정산 main)" ;;
+  *"고정 실패 — 대상 루트"*) ok "23: 대상을 아는 정산은 대응 행을 읽고 고정으로 나아간다" ;;
+  *) bad "23: 대상을 아는 정산" "$(sb23_half 정산 main)" ;;
+esac
+
+# 형태와 행의 거절. 각 사례는 지나는 매니페스트에서 한 곳만 고친 것이다.
+sb_mt_case "23: 적용 지점만 (대상별) 이면 거부된다" 거부 '가운데 한 줄만 (대상별) 입니다' \
+  '$0 == "**적용 프로브**: (대상별)" { print "**적용 프로브**: `true`"; next } { print }'
+sb_mt_case "23: 적용 프로브만 (대상별) 이면 거부된다" 거부 '가운데 한 줄만 (대상별) 입니다' \
+  '$0 == "**적용 지점**: (대상별)" { print "**적용 지점**: `true`"; next } { print }'
+for sb23_who in 사람 '(해당 없음)'; do
+  sb_mt_case "23: 적용 주체가 $sb23_who 인데 (대상별) 이면 거부된다" 거부 '적용 주체가 파이프라인이 아닌데 적용 지점과 적용 프로브가 (대상별) 입니다' \
+    '/^\*\*적용 주체\*\*: / { print "**적용 주체**: '"$sb23_who"'"; next } { print }'
+done
+sb_mt_case "23: 한 줄 매니페스트의 별칭 줄은 거부된다" 거부 '(대상별) 이 아닌데 별칭 줄이 있습니다: 적용 지점@main' \
+  '{ print } /^\*\*적용 지점\*\*: / { print "**적용 지점@main**: `true`" }' "$SB_MT_ONE"
+sb_mt_case "23: 대상에 없는 별칭 줄은 거부된다" 거부 '별칭 줄의 별칭(a-b)이 ## 대상 의 별칭이 아닙니다' \
+  '{ print } $0 == "**적용 지점**: (대상별)" { print "**적용 지점@a-b**: `true`" }'
+sb_mt_case "23: 같은 별칭 줄이 둘이면 거부된다" 거부 '같은 별칭 줄이 둘 이상입니다 — 하나만 받습니다: 적용 프로브@ma' \
+  '{ print } index($0, "**적용 프로브@ma**: ") == 1 { print }'
+sb_mt_case "23: 대상이 없는 대응 행은 거부된다" 거부 '적용 프로브 코드 행에 대상이 없습니다' \
+  '/^- `적용 프로브 코드` / && index($0, "| 대상=axb |") { sub(/ \| 대상=axb/, "") } { print }'
+sb_mt_case "23: 대상에 없는 별칭의 대응 행은 거부된다" 거부 '적용 프로브 코드 행의 대상(a-b)이 ## 대상 의 별칭이 아닙니다' \
+  '/^- `적용 프로브 코드` / { sub(/대상=axb/, "대상=a-b") } { print }'
+sb_mt_case "23: 한 대상의 대응 행이 둘이면 거부된다" 거부 '대상 main: 적용 프로브 코드 행이 둘 이상입니다' \
+  '{ print } /^- `적용 프로브 코드` / && index($0, "| 대상=main |") { print }'
+sb_mt_case "23: 대응 행의 대상을 바꾸면 거부된다" 거부 '대상 a.b: 적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다' \
+  '/^- `적용 프로브 코드` / { if (index($0, "| 대상=a.b |")) next; sub(/대상=axb/, "대상=a.b") } { print }'
+sb_mt_case "23: 점검 행이 없는 배포 대상이 있으면 거부된다" 거부 '대상 a.b 의 절단점이 배포인데 적용 점검 행이 없습니다' \
+  '/^- `적용 점검` / && index($0, "| 대상=a.b |") { next } { print }'
+sb_mt_case "23: 명령 줄이 없는 배포 대상이 있으면 거부된다" 거부 '대상 axb 의 절단점이 배포인데 적용 지점@axb 줄이 없거나 비었습니다' \
+  '/^- `적용 점검` / && index($0, "| 대상=axb |") { next } index($0, "**적용 지점@axb**: ") == 1 { next } { print }'
+sb_mt_case "23: 한 대상의 점검 행이 둘이면 거부된다" 거부 '대상 ma: 적용 점검 행이 둘 이상입니다' \
+  '{ print } /^- `적용 점검` / && index($0, "| 대상=ma |") { print }'
+sb_mt_case "23: 점검 행의 대상을 맞바꾸면 거부된다" 거부 '적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다' \
+  '/^- `적용 점검` / { if (!sub(/대상=axb /, "대상=a.b ")) sub(/대상=a\.b /, "대상=axb ") } { print }'
+sb_mt_case "23: 대상에 없는 별칭의 점검 행은 거부된다" 거부 '적용 점검 행의 대상(a-b)이 ## 대상 의 별칭이 아닙니다' \
+  '/^- `적용 점검` / { sub(/대상=axb /, "대상=a-b ") } { print }'
+
+# 킥오프 뒤에 한 대상의 진입 스크립트를 고쳤다 — 매니페스트 검사는 지나고 동결 검사만 멈춘다.
+cp "$SA_ROOT/mt-axb.sh" "$SA_ROOT/mt-axb.keep"
+printf '# 고침\n' >> "$SA_ROOT/mt-axb.sh"
+case "$(sb_mt_judge "$SA_MANIFEST")" in
+  '통과|거부|대상 axb: 적용 명령의 진입 스크립트 바이트가 '*) ok "23: 고친 진입 스크립트는 그 대상의 이름으로 동결 검사에서 멈춘다" ;;
+  *) bad "23: 고친 진입 스크립트" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+mv "$SA_ROOT/mt-axb.keep" "$SA_ROOT/mt-axb.sh"
+
+# 한 줄 매니페스트는 배포 대상이 둘 이상이어도 매니페스트 검사를 지난다 — 이미 얼린 런이
+# 서지 않게 하려면 거절은 새 동결에만 있어야 한다.
+case "$(sb_mt_judge "$SB_MT_ONE")" in
+  '통과|거부|대상 ma 의 절단점이 배포인데 적용 점검 행이 없습니다 — 배포 대상이 둘 이상이면 '*)
+    ok "23: 두 배포 대상에 점검 행 하나뿐인 한 줄 매니페스트는 동결 검사만 거부한다" ;;
+  *) bad "23: 두 배포 대상의 한 줄 매니페스트" "$(sb_mt_judge "$SB_MT_ONE")" ;;
+esac
+
+# 홈 대상의 세그먼트를 끝까지 적용한다 — 제 명령의 표식만 생긴다.
+sb_reviewed_landing SB23
+case "$(sb_seg_last SB23)" in
+  *"상태=머지됨"*"적용=대기"*) ok "23: 배포 대상의 머지됨 행은 적용을 기다린다" ;;
+  *) bad "23: 머지됨 행" "$(sb_seg_last SB23)" ;;
+esac
+check "23: 스냅숏도 그 세그먼트의 적용을 대기로 낸다" "$(sb_apply_state SB23)" "대기"
+sb_apply SB23
+case "$rc:$(sb_seg_last SB23):$(cd "$SA_ROOT" && printf '%s ' mt-*.mark)" in
+  0:*"상태=완료"*"적용=수렴"*":mt-main.mark ") ok "23: 홈 대상의 적용이 제 명령 하나만 돌리고 수렴한다" ;;
+  *) bad "23: 홈 대상의 적용" "rc=$rc $msg $(sb_seg_last SB23) $(cd "$SA_ROOT" && printf '%s ' mt-*.mark)" ;;
+esac
+
+# 설계 문서의 슬라이스만 절단점을 배포로 올린 대상도 동결 검사에서는 배포 대상이다. 게이트
+# 진입마다 도는 매니페스트 검사는 문서를 읽지 않고 target 행만 세므로 지난다.
+SB_SLICE_CUT=low sb_mt_new '23 슬라이스가 올린 대상' main
+case "$(sb_mt_judge "$SA_MANIFEST")" in
+  '통과|거부|대상 low 의 절단점이 배포인데 적용 지점@low 줄이 없거나 비었습니다') ok "23: 슬라이스가 배포로 올린 대상은 동결 검사만 제 줄과 행을 요구한다" ;;
+  *) bad "23: 슬라이스가 올린 대상" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+case "$(sb_mt_judge "$SB_MT_ONE")" in
+  '통과|거부|대상 low 의 절단점이 배포인데 적용 점검 행이 없습니다'*) ok "23: 슬라이스가 올린 대상은 한 줄 매니페스트의 동결 검사도 멈춘다" ;;
+  *) bad "23: 슬라이스가 올린 대상의 한 줄 매니페스트" "$(sb_mt_judge "$SB_MT_ONE")" ;;
+esac
+
+# 어느 대상의 원격 슬러그도 아닌 레포의 배포 슬라이스는 이 런의 적용이 아니라 세지 않는다.
+SB_SLICE_CUT=elsewhere sb_mt_new '23 대상 밖 레포의 슬라이스' main
+check "23: 대상 밖 레포의 배포 슬라이스는 대상별 매니페스트의 두 검사를 막지 않는다" "$(sb_mt_judge "$SA_MANIFEST")" "통과|통과|"
+check "23: 대상 밖 레포의 배포 슬라이스는 한 줄 매니페스트의 두 검사를 막지 않는다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
+
+# 두 검사를 지나 동결된 뒤 설계 문서가 바뀐다. 슬라이스가 점검 행 없는 대상 low 를 배포로
+# 올려도, 구현 슬라이싱에 닫히지 않은 펜스가 들어가도 게이트 진입의 매니페스트 검사는 지나고
+# 동결 검사만 멈춘다. low 의 결함은 그 세그먼트의 적용이 만난다.
+sed 's#^\*\*레포\*\*: t/elsewhere$#**레포**: t/low#' "$SA_ROOT/slice-doc.md" > "$SA_ROOT/slice-doc.new"
+mv "$SA_ROOT/slice-doc.new" "$SA_ROOT/slice-doc.md"
+case "$(grep -c '^\*\*레포\*\*: t/low$' "$SA_ROOT/slice-doc.md"):$(sb_mt_judge "$SA_MANIFEST")" in
+  '1:통과|거부|대상 low 의 절단점이 배포인데 적용 지점@low 줄이 없거나 비었습니다')
+    ok "23: 동결 뒤 문서가 대상을 배포로 올려도 매니페스트 검사는 지나고 동결 검사만 멈춘다" ;;
+  *) bad "23: 동결 뒤 배포로 올린 문서" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+sb23_late=$(sb_in eval '
+  v=$(gate_apply_value S "적용 명령" low 2>/dev/null); printf "명령=%s/%s\n" "$v" "$?"
+  apply_seg_check_refusal S x 파이프라인 low 2>/dev/null')
+case "$sb23_late" in
+  "명령=/1"*"세그먼트 대상(low)이 적용 점검 행의 대상(main)과 다르다"*)
+    ok "23: 동결 뒤 배포로 올라간 대상의 세그먼트 적용은 거절된다" ;;
+  *) bad "23: 동결 뒤 배포로 올라간 대상의 적용" "$sb23_late" ;;
+esac
+printf '\n```\n열린 펜스\n' >> "$SA_ROOT/slice-doc.md"
+case "$(sb_mt_judge "$SA_MANIFEST")" in
+  '통과|거부|설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다')
+    ok "23: 동결 뒤 구현 슬라이싱을 읽을 수 없어도 매니페스트 검사는 지나고 동결 검사만 멈춘다" ;;
+  *) bad "23: 동결 뒤 닫히지 않은 펜스" "$(sb_mt_judge "$SA_MANIFEST")" ;;
+esac
+
+sb_mt_new '23 배포 대상 하나' main
+check "23: 배포 대상이 하나인 한 줄 매니페스트는 두 검사를 지난다" "$(sb_mt_judge "$SB_MT_ONE")" "통과|통과|"
 
 # ---------------------------------------------------------------------------
 # 39. The in-process seam holds what it claims
@@ -59201,7 +59582,7 @@ la60_row 실패 1
 check "60d: 실패로 닫힌 라벨 회차의 정착한 실패에서 다음은 CI 라벨 인정 이다" "$(cb60_next)" "CI 라벨 인정"
 cb60_line 대기 0 1 -
 # 실패로 닫힌 라벨 회차는 g 를 올리지 않아 대기 시계가 회차 0 의 가장 이른 판정(픽스처의
-# 고정 시각)이고, 그 시각이 7200초 넘게 지났으므로 대기 쪽 답은 CI 대기 한도 다.
+# 고정 시각)이고, 그 시각에서 정체 한도(5400초)가 넘게 지났으므로 대기 쪽 답은 CI 대기 한도 다.
 check "60d: 실패로 닫힌 라벨 회차 뒤 진행 중이면 라벨 인정이 아니라 대기 쪽(CI 대기 한도)이다" "$(cb60_next)" "CI 대기 한도"
 cb60_line 통과 0 0 -
 check "60d: 실패로 닫힌 라벨 회차 뒤 통과는 머지로 간다" "$(cb60_next)" "머지"
@@ -71628,7 +72009,7 @@ l88d() {  # l88d <이름> [unrouted] — 바탕 원장을 베낀 새 원장, 둘
   [ "${2:-}" = unrouted ] || printf '1\n' > "${l%/*}/routing-guard"
   printf '%s' "$l"
 }
-# 관측은 따로 주지 않으면 실행 시각이다 — 대기 한도(가장 이른 관측에서 7200초) 안에 둔다.
+# 관측은 따로 주지 않으면 실행 시각이다 — 대기 한도(마지막 진전에서 5400초) 안에 둔다.
 ck88d() {  # ck88d <원장> <상태> <회차> <진행 중> [head sha] [관측] — checks 행 하나
   printf -- '- `checks` | 교대=1 | PR=o/r#5 | head sha=%s | 상태=%s | 필수 집합=- | 실패 체크=gate | 관측=%s | 세그먼트=S | 재실행 회차=%s | 진행 중=%s | prev=x\n' \
     "${5:-$R88D}" "$2" "${6:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" "$3" "$4" >> "$1"
@@ -73432,7 +73813,7 @@ co88p z seg
 
 # ---------------------------------------------------------------------------
 # 88e. CI 판정의 리뷰 사이클 합류 — 판정 전 머지 금지, 수정 갈래의 CI 층, 대기 한도, 선재실행 술어, 중계 깨움
-# --- section: 88e | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_ci_early, relay | anchors: 88e: 회차 0 의 행 없음·유예 안 미등록·대기·진행 중 실패·판정 불가는 CI 대기 이고 머지 검사가 거절한다, 88e: 400초 전의 회차 0 미등록 은 머지 이고 머지 검사를 지난다, 88e: 수정 표에서 회차 없는 head 는 행 없음·정착 실패 모두 수정, 수락 뒤 판정 없음은 CI 대기, 회차 1 정착 실패는 CI 합류 수정 이다, 88e: 수정 표의 받아들여진 회차 뒤 진행 중 실패는 CI 대기 이고 통과 는 수정 이다 (M2, M3), 88e: 수락된 라벨 회차 뒤 라벨 인정 체크의 실패는 M3a 가 아니라 M4 의 수정 이다, 88e: 처분=합류 행은 CI 수정 예산 f 를 세지 않는다, 88e: 커밋 시각이 7200초 넘게 지난 행 없는 head 는 머지 표에서 CI 대기 한도 이고 머지 검사가 거절하며 수정 표에서는 수정 이다, 88e: 첫 관측이 오래되어도 방금 쓴 사람의 중단 답 뒤에는 CI 대기 이고 대기 시계는 그 답의 기록 시각이다, 88e: 답한 주체가 없는 옛 행은 자동 채택 접두가 없을 때만 시계를 옮긴다, 88e: CI 대기 한도 원소는 상태 와 대기 시계 를 싣는다, 88e: 오래된 head 에 방금 열린 PR 은 행이 없어도 CI 대기 이고 세 시간 전에 본 PR 이나 다른 head 의 PR 은 CI 대기 한도 다, 88e: 커밋 뒤 사람 답이 있고 7200초 넘게 지나 PR 이 열렸으면 CI 대기 이고 대기 시계는 PR 을 연 판독 시각이다, 88e: 절단점 push 세그먼트는 행 없음에서 머지·수정 이고 머지 검사를 지난다, 88e: 대상 별칭이 비는 세그먼트는 행 없음에서 머지 이고 머지 검사를 지난다, 88e: 살아 있는 리뷰 스테이지와 회차 0 정착 실패에서 ci_early 원소가 선다, 88e: 유예 안 미등록·판정 불가·다른 head 의 판정은 ci 키를 세우지 않는다, 88e: 통과의 ci 키는 교대 기동 행 뒤에 다시 서지 않고 그 뒤 줄에 전사된 판정은 한 번 더 세운다, 88e: ce 키는 살아 있는 리뷰의 정착 실패에 서고 교대 기동 뒤나 재실행 park 뒤에는 서지 않는다 ---
+# --- section: 88e | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_ci_early, relay | anchors: 88e: 회차 0 의 행 없음·유예 안 미등록·대기·진행 중 실패·판정 불가는 CI 대기 이고 머지 검사가 거절한다, 88e: 400초 전의 회차 0 미등록 은 머지 이고 머지 검사를 지난다, 88e: 수정 표에서 회차 없는 head 는 행 없음·정착 실패 모두 수정, 수락 뒤 판정 없음은 CI 대기, 회차 1 정착 실패는 CI 합류 수정 이다, 88e: 수정 표의 받아들여진 회차 뒤 진행 중 실패는 CI 대기 이고 통과 는 수정 이다 (M2, M3), 88e: 수락된 라벨 회차 뒤 라벨 인정 체크의 실패는 M3a 가 아니라 M4 의 수정 이다, 88e: 처분=합류 행은 CI 수정 예산 f 를 세지 않는다, 88e: 커밋 시각이 정체 한도 넘게 지난 행 없는 head 는 머지 표에서 CI 대기 한도 이고 머지 검사가 거절하며 수정 표에서는 수정 이다, 88e: 첫 관측이 오래되어도 방금 쓴 사람의 중단 답 뒤에는 CI 대기 이고 대기 시계는 그 답의 기록 시각이다, 88e: 답한 주체가 없는 옛 행은 자동 채택 접두가 없을 때만 시계를 옮긴다, 88e: CI 대기 한도 원소는 상태 와 대기 시계 를 싣는다, 88e: 오래된 head 에 방금 열린 PR 은 행이 없어도 CI 대기 이고 세 시간 전에 본 PR 이나 다른 head 의 PR 은 CI 대기 한도 다, 88e: 커밋 뒤 사람 답이 있고 정체 한도 넘게 지나 PR 이 열렸으면 CI 대기 이고 대기 시계는 PR 을 연 판독 시각이다, 88e: 절단점 push 세그먼트는 행 없음에서 머지·수정 이고 머지 검사를 지난다, 88e: 대상 별칭이 비는 세그먼트는 행 없음에서 머지 이고 머지 검사를 지난다, 88e: 살아 있는 리뷰 스테이지와 회차 0 정착 실패에서 ci_early 원소가 선다, 88e: 유예 안 미등록·판정 불가·다른 head 의 판정은 ci 키를 세우지 않는다, 88e: 통과의 ci 키는 교대 기동 행 뒤에 다시 서지 않고 그 뒤 줄에 전사된 판정은 한 번 더 세운다, 88e: ce 키는 살아 있는 리뷰의 정착 실패에 서고 교대 기동 뒤나 재실행 park 뒤에는 서지 않는다 ---
 #
 # 라우팅 런의 CI 합류 대상(절단점 PR·머지·배포)에서 리뷰가 CI 판정보다 먼저 끝나면 판정을
 # 기다리고, 그 기다림이 늘 끝나는지를 원장만으로 잰다. 시각은 `관측` 과 픽스처 커밋의 커밋
@@ -73573,24 +73954,27 @@ check "88e: 수락된 라벨 회차 뒤 라벨 인정 체크의 실패는 M3a �
 
 # 7 — 대기 한도. 커밋 시각·가장 이른 관측·수락 관측이 시계다.
 L88EO=$(l88e old "$WO88E" "$RO88E" 0); L88EOF=$(l88e old-fix "$WO88E" "$RO88E" 1)
-check "88e: 커밋 시각이 7200초 넘게 지난 행 없는 head 는 머지 표에서 CI 대기 한도 이고 머지 검사가 거절하며 수정 표에서는 수정 이다" \
+check "88e: 커밋 시각이 정체 한도 넘게 지난 행 없는 head 는 머지 표에서 CI 대기 한도 이고 머지 검사가 거절하며 수정 표에서는 수정 이다" \
   "$(nm88e "$L88EO")|$(n88e "$L88EOF")" "CI 대기 한도|3|수정"
 check "88e: 대기 시계는 커밋 시각을 UTC 로 읽는다 (+0900 커밋)" \
   "$(lsr_in Linux "$L88EO" - lsr_rp_in "$M88E" gate_ci_wait_clock S "$RO88E" 0 2>/dev/null)|$CO88E" "$(iso88e $((NOW88E - 10800)))|$(iso88e $((NOW88E - 10800)))"
 check "88e: CI 대기 한도 원소는 상태 와 대기 시계 를 싣는다" \
   "$(sn88e "$L88EO" | grep -c "\"다음\": \"CI 대기 한도\".*\"재실행 회차\": \"0\".*\"상태\": \"관측 없음\", \"대기 시계\": \"$CO88E\"" || true)" "1"
 o88e=""
-for c88e in 판정불가 대기 오감; do
+for c88e in 판정불가 대기 오감 첫답; do
   L88E=$(l88e "cap-$c88e" "$W88E" "$R88E" 0)
   case "$c88e" in
     판정불가) ck88e "$L88E" '판정 불가' 0 0 "$T3H88E" ;;
     대기) ck88e "$L88E" 대기 0 0 "$T3H88E" ;;
-    오감) ck88e "$L88E" '판정 불가' 0 0 "$T3H88E"; ck88e "$L88E" 대기 0 0 "$T088E"; ck88e "$L88E" '판정 불가' 0 0 "$T088E" ;;
+    오감) ck88e "$L88E" 대기 0 0 "$T3H88E"; ck88e "$L88E" '판정 불가' 0 0 "$T088E"; ck88e "$L88E" 대기 0 0 "$T088E" ;;
+    첫답) ck88e "$L88E" '판정 불가' 0 0 "$T3H88E"; ck88e "$L88E" 대기 0 0 "$T088E"; ck88e "$L88E" '판정 불가' 0 0 "$T088E" ;;
   esac
   o88e="$o88e$c88e=$(nm88e "$L88E");"
 done
-check "88e: 가장 이른 관측이 7200초 넘게 지난 판정 불가·대기 는 오가도 CI 대기 한도 다" "$o88e" \
-  "판정불가=CI 대기 한도|3;대기=CI 대기 한도|3;오감=CI 대기 한도|3;"
+# 판정 불가 는 진전이 아니고, 그 뒤에 앞과 같은 쌍으로 돌아온 행도 진전이 아니다. 판정 불가
+# 뒤에 처음 온 판정은 진전이라 절대 상한(가장 이른 관측에서 14400초) 전에는 CI 대기 다.
+check "88e: 가장 이른 관측이 정체 한도 넘게 지난 판정 불가·대기 는 오가도 CI 대기 한도 이고 판정 불가 뒤 첫 판정은 진전이다" "$o88e" \
+  "판정불가=CI 대기 한도|3;대기=CI 대기 한도|3;오감=CI 대기 한도|3;첫답=CI 대기|3;"
 L88E=$(l88e cap-r1 "$W88E" "$R88E" 0); ck88e "$L88E" 실패 0 0 "$T3H88E"; acc88e "$L88E" "$T3H88E"; ck88e "$L88E" 미등록 1 0 "$T3H88E"
 L88E2=$(l88e cap-r1-fix "$W88E" "$R88E" 1); ck88e "$L88E2" 실패 0 0 "$T3H88E"; acc88e "$L88E2" "$T3H88E"; ck88e "$L88E2" 미등록 1 0 "$T3H88E"
 check "88e: 회차 1 의 오래된 미등록 은 두 표에서 CI 대기 한도 이고 머지 검사가 거절한다" \
@@ -73648,13 +74032,13 @@ L88EF=$(l88e old-pr-new-fix "$WO88E" "$RO88E" 1); ro88e "$L88EF" "$RO88E" "$T088
 check "88e: 오래된 head 에 방금 열린 PR 은 행이 없어도 CI 대기 이고 세 시간 전에 본 PR 이나 다른 head 의 PR 은 CI 대기 한도 다" \
   "$(n88e "$L88E")|$(lsr_in Linux "$L88E" - lsr_rp_in "$M88E" gate_ci_wait_clock S "$RO88E" 0 2>/dev/null)|$(n88e "$L88EF")|$(sn88e "$L88E" | grep -c '"다음": "CI 대기 한도"' || true)|$(n88e "$L88E2")|$(n88e "$L88E3")" \
   "CI 대기|$T088E|수정|0|CI 대기 한도|CI 대기 한도"
-# 커밋 → 사람의 답 → PR 열림 순서에서 답과 PR 열림 사이가 7200초를 넘어도, 시계는 답에 머물지
-# 않고 PR 을 연 판독 시각으로 간다(세 시각의 최댓값). 답이 PR 열림보다 뒤면 시계는 답이다.
+# 커밋 → 사람의 답 → PR 열림 순서에서 답과 PR 열림 사이가 정체 한도(5400초)를 넘어도, 시계는
+# 답에 머물지 않고 PR 을 연 판독 시각으로 간다(세 시각의 최댓값). 답이 PR 열림보다 뒤면 시계는 답이다.
 L88E=$(l88e old-ans-pr "$WO88E" "$RO88E" 0); sb19_ans "$L88E" S x 재시도 사람 "$(iso88e $((NOW88E - 9000)))" >/dev/null
 o88e="$(n88e "$L88E")"; ro88e "$L88E" "$RO88E" "$T088E"
 L88E2=$(l88e old-pr-ans "$WO88E" "$RO88E" 0); ro88e "$L88E2" "$RO88E" "$(iso88e $((NOW88E - 9000)))"
 sb19_ans "$L88E2" S x 재시도 사람 "$T088E" >/dev/null
-check "88e: 커밋 뒤 사람 답이 있고 7200초 넘게 지나 PR 이 열렸으면 CI 대기 이고 대기 시계는 PR 을 연 판독 시각이다" \
+check "88e: 커밋 뒤 사람 답이 있고 정체 한도 넘게 지나 PR 이 열렸으면 CI 대기 이고 대기 시계는 PR 을 연 판독 시각이다" \
   "$o88e|$(n88e "$L88E")|$(lsr_in Linux "$L88E" - lsr_rp_in "$M88E" gate_ci_wait_clock S "$RO88E" 0 2>/dev/null)|$(n88e "$L88E2")|$(lsr_in Linux "$L88E2" - lsr_rp_in "$M88E" gate_ci_wait_clock S "$RO88E" 0 2>/dev/null)" \
   "CI 대기 한도|CI 대기|$T088E|CI 대기|$T088E"
 
@@ -73714,13 +74098,13 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$T40088E" S 'o/r#5' "$R88E" 통�
 check "88e: 관측 파일에만 있는 판정은 교대 기동 뒤에도 소비되지 않는다" "$(wk88e "$L88E" S -)" "ci:S $E40088E"
 L88E=$(l88e rk-cap "$WO88E" "$RO88E" 0); L88E2=$(l88e rk-nocap "$W88E" "$R88E" 0)
 o88e="[$(wk88e "$L88E" S -)][$(wk88e "$L88E2" S -)]"; launch88e "$L88E" "$T088E"
-check "88e: 대기 한도의 ci 키는 대기 시계 + 상한 을 시계로 서고 한도 전에는 서지 않으며 교대 기동이 소비한다" \
-  "$o88e[$(wk88e "$L88E" S -)]" "[ci:S $((E3H88E + 7200))][][]"
+check "88e: 대기 한도의 ci 키는 진전 없는 head 에서 대기 시계 + 정체 한도 를 시계로 서고 한도 전에는 서지 않으며 교대 기동이 소비한다" \
+  "$o88e[$(wk88e "$L88E" S -)]" "[ci:S $((E3H88E + 5400))][][]"
 L88E=$(l88e rk-ocap "$WO88E" "$RO88E" 0); ck88e "$L88E" 실패 0 0 "$T3H88E" "$RO88E"; acc88e "$L88E" - 없음 "$RO88E"
-check "88e: 수락 관측이 - 인 회차 1 은 커밋 시각의 한도로 ci 키가 선다" "$(wk88e "$L88E" S -)" "ci:S $((E3H88E + 7200))"
+check "88e: 수락 관측이 - 인 회차 1 은 커밋 시각의 한도로 ci 키가 선다" "$(wk88e "$L88E" S -)" "ci:S $((E3H88E + 5400))"
 L88E=$(l88e rk-ans "$W88E" "$R88E" 0); ck88e "$L88E" 대기 0 0 "$T3H88E"
 o88e="[$(wk88e "$L88E" S -)]"; sb19_ans "$L88E" S x 재시도 사람 "$T088E" >/dev/null
-check "88e: 중계의 대기 한도 깨움도 사람 답의 기록 시각에서 다시 잰다" "$o88e[$(wk88e "$L88E" S -)]" "[ci:S $((E3H88E + 7200))][]"
+check "88e: 중계의 대기 한도 깨움도 사람 답의 기록 시각에서 다시 잰다" "$o88e[$(wk88e "$L88E" S -)]" "[ci:S $((E3H88E + 5400))][]"
 # 미등록 만료로 깬 교대가 기다리며 끝나면 같은 만료로는 다시 서지 않고, 한도의 시각에 선다 —
 # 그 시각은 미래이므로 깨움 조건을 그 시각의 지금으로 읽어 두 줄의 차례와 소비를 잰다.
 L88E=$(l88e rk-unreg-cap "$W88E" "$R88E" 0); ck88e "$L88E" 미등록 0 0 "$T40088E"; launch88e "$L88E" "$T088E"
@@ -73731,8 +74115,8 @@ sm88e_in() {
   cc_relay_condition_consumed "${c%%"$tab"*}" "${c#*"$tab"}" "$1" "$2" && printf consumed || printf open
 }
 check "88e: 미등록 만료가 소비된 뒤에는 대기 한도의 시각에 ci 키가 선다" \
-  "[$(wk88e "$L88E" S -)]$(lsr_in Linux "$L88E" - cnd88e_in $((NOW88E + 7200)))$(lsr_in Linux "$L88E" - sm88e_in $((E40088E + 300)) "$ln88e")/$(lsr_in Linux "$L88E" - sm88e_in $((E40088E + 7200)) "$ln88e")" \
-  "[]$((E40088E + 300)) $ln88e;$((E40088E + 7200)) $ln88e;consumed/open"
+  "[$(wk88e "$L88E" S -)]$(lsr_in Linux "$L88E" - cnd88e_in $((NOW88E + 7200)))$(lsr_in Linux "$L88E" - sm88e_in $((E40088E + 300)) "$ln88e")/$(lsr_in Linux "$L88E" - sm88e_in $((E40088E + 5400)) "$ln88e")" \
+  "[]$((E40088E + 300)) $ln88e;$((E40088E + 5400)) $ln88e;consumed/open"
 L88E=$(l88e rk-early "$W88E" "$R88E" none); ck88e "$L88E" 실패 0 0 "$T40088E"; ls88e "$L88E" review
 o88e="[$(wk88e "$L88E" - S)]"; launch88e "$L88E" "$T088E"; o88e="$o88e[$(wk88e "$L88E" - S)]"
 L88E2=$(l88e rk-early-park "$W88E" "$R88E" none); ck88e "$L88E2" 실패 0 0 "$T40088E"; ls88e "$L88E2" review; park88e "$L88E2"
@@ -73884,6 +74268,134 @@ cb60_line 통과 1 0
 check "88e: 회차 1 의 통과 뒤 수정 표는 수정 이고 수정 대상 파견이 받아진다" "$(cb60_next)|$(cj88e_fix plan)" "수정|0"
 for p88e in $P88E2; do kill "$p88e" 2>/dev/null || true; done
 cb60_foot
+
+# ---------------------------------------------------------------------------
+# 88ci. 진전 기반 CI 대기 한도와 판정 행 선택 — 관측된 시각표, 정체 한도, 절대 상한, 판정 불가
+# --- section: 88ci | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_clause_ci_checks_state, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_relay_condition, relay | anchors: 88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다,88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
+#
+# 진행 중 수가 바뀌는 `checks` 행을 지금에서 거꾸로 센 시각으로 써서, 한도가 마지막 진전에서
+# 정체 한도(5400초)와 대기 시계에서 절대 상한(14400초) 가운데 이른 쪽에 서는지를 원장만으로
+# 잰다. 두 시각표의 초는 실제 런에서 체크가 하나씩 끝난 시각을 대기 시계에서 잰 값이고,
+# 마지막 체크가 끝난 행이 통과 다. 잠들지 않는다.
+# ---------------------------------------------------------------------------
+pre_ledger_series
+D88Q="$lsr_root/s88q"; rm -rf "$D88Q"; mkdir -p "$D88Q"
+G88Q="$D88Q/repo"; W88Q="$D88Q/seg"
+( git init -q "$G88Q" && cd "$G88Q" \
+  && git config user.email t@example.invalid && git config user.name T \
+  && printf 'a\n' > a.txt && git add -A && git commit -qm one && git branch -M main \
+  && git worktree add -q -b seg-88q "$W88Q" main ) >/dev/null 2>&1
+R88Q=$( ( cd "$W88Q" && printf 'A\n' > a.txt && git commit -qam seg && git rev-parse HEAD ) 2>/dev/null)
+M88Q="$D88Q/manifest.md"
+printf '## 대상\n\n- `target` | 별칭=t | 메인 워크트리=%s | 베이스 브랜치=main | 홈=예 | 원격 슬러그=o/r | 절단점=머지\n\n## 요소\n\n**설계 문서**: docs/x.md\n\n## 인가\n\n' "$G88Q" > "$M88Q"
+iso88q() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+l88q() {  # l88q <이름> — 판정표가 머지 인 깨끗한 사이클 하나의 라우팅 원장
+  local l; l=$(lsr_ledger "w88q-$1")
+  printf -- '- `segment` | 교대=1 | id=S | 상태=실행중 | 워크트리=%s | 브랜치=x | 선행=없음 | prev=x\n' "$W88Q" >> "$l"
+  printf -- '- `cycle` | 교대=1 | 세그먼트=S | 사이클=1 | P0=0 | P1=0 | 리뷰 HEAD=%s | 리포트 경로=%s | prev=x\n' \
+    "$R88Q" "$(lsr_rp_report "$D88Q/c-$1.md" 0 0 차단)" >> "$l"
+  printf '1\n' > "${l%/*}/routing-guard"
+  printf '%s' "$l"
+}
+ck88q() {  # ck88q <원장> <상태> <진행 중> <관측 epoch> — 회차 0 의 checks 행 하나
+  printf -- '- `checks` | 교대=1 | PR=o/r#5 | head sha=%s | 상태=%s | 필수 집합=- | 실패 체크=- | 관측=%s | 세그먼트=S | 재실행 회차=0 | 진행 중=%s | prev=x\n' \
+    "$R88Q" "$2" "$(iso88q "$4")" "$3" >> "$1"
+}
+tl88q() {
+  # tl88q <원장> <시작 epoch> <까지의 초> <초…> — 시각표 하나. 시작에 진행 중이 체크 수인
+  # 대기 행, 그 뒤 초마다 진행 중이 하나 준 대기 행, 마지막 초는 통과 행이다. <까지의 초>
+  # 뒤의 행은 쓰지 않는다.
+  local l=$1 t0=$2 upto=$3 n i=0 o
+  shift 3; n=$#
+  ck88q "$l" 대기 "$n" "$t0"
+  for o in "$@"; do
+    i=$((i + 1))
+    [ "$o" -le "$upto" ] || break
+    if [ "$i" = "$n" ]; then ck88q "$l" 통과 0 $((t0 + o)); else ck88q "$l" 대기 $((n - i)) $((t0 + o)); fi
+  done
+}
+n88q() { lsr_in Linux "$1" - lsr_rp_in "$M88Q" gate_segment_review_next S 2>/dev/null; }
+mc88q_in() { GATE_SURFACE=외부상태변경; gate_check_merge_checks S 머지; }
+mc88q() {  # mc88q <원장> — 머지 검사의 rc
+  local rc=0
+  lsr_in Linux "$1" - lsr_rp_in "$M88Q" mc88q_in >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+nm88q() { printf '%s|%s' "$(n88q "$1")" "$(mc88q "$1")"; }
+sn88q() { lsr_in Linux "$1" - lsr_rp_in "$M88Q" gate_snapshot_review_next_json 2>/dev/null; }
+cnd88q_in() { cc_ci_relay_condition "$RUN_DIR" "$LEDGER" S "${1:-}" | cut -f1 | tr '\n' ';'; }
+cnd88q() { lsr_in Linux "$1" - cnd88q_in "${2:-}" 2>/dev/null; }
+rv88q_in() { cc_ci_records "" "$LEDGER" S | cc_ci_pick_verdict "$R88Q" 0 | cut -f4,5 | tr '\t' ' '; }
+pend88q() { sed -n 's/^- `checks` .*| 진행 중=\([0-9]*\) .*/\1/p' "$1" | tail -1; }
+TL88Q1="251 481 568 831 1773 1998 2121 2253 2266 2315 2329 2388 2444 2526 2562 2634 2892 2909 3179 3226 3250 3277 3672 3727 3978 4211 4314 4994 5267 5525 5563 5720 6548 7503 7556 7827 8191"
+TL88Q2="36 259 363 888 1387 1553 1640 1710 1718 2046 2218 2237 2653 2981 3569 3927 4233 4737 4823 5482 5807 5822 6102 6124 6332 6424 6526 6562 6783 6945 7126 7141 7267 7489 7495 7589 7601 7621"
+
+# 1 — 체크가 계속 끝나던 두 런. 옛 두 시간 상한은 두 런을 마지막 체크 직전에 park 했다.
+NOW88Q=$(date -u +%s)
+# shellcheck disable=SC2086
+L88Q=$(l88q tl1-wait); tl88q "$L88Q" $((NOW88Q - 7289)) 7289 $TL88Q1
+# shellcheck disable=SC2086
+L88Q2=$(l88q tl1-pass); tl88q "$L88Q2" $((NOW88Q - 8200)) 8200 $TL88Q1
+check "88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다" \
+  "$(nm88q "$L88Q")|$(nm88q "$L88Q2")" "CI 대기|3|머지|0"
+NOW88Q=$(date -u +%s)
+# shellcheck disable=SC2086
+L88Q=$(l88q tl2-wait); tl88q "$L88Q" $((NOW88Q - 7274)) 7274 $TL88Q2
+# shellcheck disable=SC2086
+L88Q2=$(l88q tl2-pass); tl88q "$L88Q2" $((NOW88Q - 7630)) 7630 $TL88Q2
+check "88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다" \
+  "$(pend88q "$L88Q")|$(n88q "$L88Q")|$(nm88q "$L88Q2")" "5|CI 대기|머지|0"
+
+# 2 — 통과 뒤 한참 지나 폴러가 판정 불가 를 적은 런. 판정 불가 는 통과 를 덮지 않는다.
+NOW88Q=$(date -u +%s); T88Q=$((NOW88Q - 31500))
+L88Q=$(l88q indet-after-pass)
+ck88q "$L88Q" 대기 3 "$T88Q"; ck88q "$L88Q" 통과 0 $((T88Q + 4164)); ck88q "$L88Q" '판정 불가' 0 $((T88Q + 31483))
+check "88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다" \
+  "$(nm88q "$L88Q")|$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_ci_verdict_row S "$R88Q" 0 2>/dev/null | grep -c '상태=통과' || true)|$(lsr_in Linux "$L88Q" - rv88q_in 2>/dev/null)|$(cnd88q "$L88Q")" \
+  "머지|0|1|통과 $(iso88q $((T88Q + 4164)))|$((T88Q + 4164));"
+L88Q2=$(l88q indet-after-wait)
+ck88q "$L88Q2" 통과 0 "$T88Q"; ck88q "$L88Q2" 대기 2 $((T88Q + 60)); ck88q "$L88Q2" '판정 불가' 0 $((T88Q + 120))
+check "88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다" \
+  "$(lsr_in Linux "$L88Q" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" o/r 2>/dev/null)|$(lsr_in Linux "$L88Q2" - lsr_rp_in "$M88Q" gate_clause_ci_checks_state 5 "$R88Q" o/r 2>/dev/null)" \
+  "통과|판정 불가"
+
+# 3 — 정체 한도. 행 하나 뒤로 진전이 없으면 마지막 진전에서 5400초에 한도다.
+NOW88Q=$(date -u +%s)
+L88QS=$(l88q stall-in); ck88q "$L88QS" 대기 5 $((NOW88Q - 5300))
+L88Q2=$(l88q stall-out); ck88q "$L88Q2" 대기 5 $((NOW88Q - 5401))
+check "88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다" \
+  "$(n88q "$L88QS")|$(nm88q "$L88Q2")|$(sn88q "$L88Q2" | grep -c "\"다음\": \"CI 대기 한도\".*\"상태\": \"대기\", \"대기 시계\": \"$(iso88q $((NOW88Q - 5401)))\", \"마지막 진전\": \"$(iso88q $((NOW88Q - 5401)))\"" || true)" \
+  "CI 대기|CI 대기 한도|3|1"
+
+# 4 — 절대 상한. 600초마다 진행 중이 줄어 진전이 이어져도 대기 시계에서 14400초면 한도다.
+NOW88Q=$(date -u +%s)
+L88Q=$(l88q cap-in); L88Q2=$(l88q cap-out)
+for k88q in $(seq 0 24); do
+  if [ $((k88q * 600)) -le 14000 ]; then ck88q "$L88Q" 대기 $((30 - k88q)) $((NOW88Q - 14000 + k88q * 600)); fi
+  ck88q "$L88Q2" 대기 $((30 - k88q)) $((NOW88Q - 14401 + k88q * 600))
+done
+check "88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다" \
+  "$(n88q "$L88Q")|$(n88q "$L88Q2")" "CI 대기|CI 대기 한도"
+
+# 5 — 판정 불가 는 진전이 아니고, 그 뒤 앞과 같은 쌍으로 돌아온 행도 진전이 아니다.
+NOW88Q=$(date -u +%s)
+L88Q=$(l88q indet-same); L88Q2=$(l88q indet-other)
+for l88qx in "$L88Q" "$L88Q2"; do
+  ck88q "$l88qx" 대기 3 $((NOW88Q - 6000)); ck88q "$l88qx" '판정 불가' 0 $((NOW88Q - 1000))
+done
+ck88q "$L88Q" 대기 3 $((NOW88Q - 900)); ck88q "$L88Q2" 대기 2 $((NOW88Q - 900))
+check "88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다" \
+  "$(n88q "$L88Q")|$(n88q "$L88Q2")" "CI 대기 한도|CI 대기"
+
+# 6 — 중계. 진전 행은 깨움 조건이 아니고, 깨움 시각은 기한이다.
+NOW88Q=$(date -u +%s)
+L88Q=$(l88q relay-stall); ck88q "$L88Q" 대기 5 $((NOW88Q - 5300))
+# shellcheck disable=SC2086
+L88Q2=$(l88q relay-tl); tl88q "$L88Q2" $((NOW88Q - 7289)) 7289 $TL88Q1
+check "88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다" \
+  "[$(cnd88q "$L88Q")][$(cnd88q "$L88Q" $((NOW88Q + 200)))][$(cnd88q "$L88Q2")][$(cnd88q "$L88Q2" $((NOW88Q + 4700)))]" \
+  "[][$((NOW88Q + 100));][][$((NOW88Q - 7289 + 6548 + 5400));]"
+unset -f iso88q l88q ck88q tl88q n88q mc88q_in mc88q nm88q sn88q cnd88q_in cnd88q rv88q_in pend88q
 
 # ---------------------------------------------------------------------------
 # 88f. 머지 먼저 — 선머지후리뷰 세그먼트는 구현 뒤 리뷰 전에 머지로 간다
@@ -85999,7 +86511,7 @@ unset -f h123_tr h123_hook h123_mark h123_has_mark h123_lin h123_idx h123_gate h
 
 # ---------------------------------------------------------------------------
 # 124. 폴러는 베이스 브랜치의 필수 체크가 모두 보고되기 전에는 통과를 쓰지 않는다
-# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다, 124: 요금제 403 에 보호되지 않은 베이스면 필수 집합이 비어 통과와 미등록이 그대로다, 124: 스냅숏 패스도 요금제 403 에 보호되지 않은 베이스면 통과와 미등록을 쓰고 0 으로 끝난다, 124: 요금제 403 뒤 브랜치 읽기가 실패하거나 보호된 베이스면 대기다, 124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다 ---
+# --- section: 124 | group: static | covers: checks | anchors: 124: 필수 집합이 비면 통과와 미등록이 그대로다, 124: 필수 체크가 모두 보고되면 통과다, 124: 필수 체크 하나가 빠지면 대기다, 124: 필수 집합이 있는 미등록은 대기다, 124: 규칙 읽기가 실패하면 대기이고 슬러그를 알린다, 124: 필수 집합이 있어도 실패는 실패다, 124: 규칙 읽기는 목록이 준 베이스를 쓴다, 124: 같은 슬러그와 베이스의 규칙은 한 패스에 한 번 읽는다, 124: 스냅숏 패스는 베이스를 pr view 로 읽고 같은 대조를 한다, 124: 스냅숏 패스에서 베이스를 못 읽으면 대기다, 124: 밑줄이 든 베이스도 그 베이스의 규칙을 읽는다, 124: 경로에 쓸 수 없는 베이스 바이트는 퍼센트 인코딩된다, 124: 해석하지 않는 이스케이프가 든 베이스는 읽지 못한 베이스로 대기다, 124: 스냅숏 패스는 읽지 못한 대기를 종료 코드 5 로 알린다, 124: 요금제 403 에 보호되지 않은 베이스면 필수 집합이 비어 통과와 미등록이 그대로다, 124: 스냅숏 패스도 요금제 403 에 보호되지 않은 베이스면 통과와 미등록을 쓰고 0 으로 끝난다, 124: 요금제 403 뒤 브랜치 읽기가 실패하거나 보호된 베이스면 대기다, 124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다, 124: 대기 답의 진행 중 수가 바뀌면 줄 하나를 쓰고 같은 수면 쓰지 않는다 ---
 #
 # `checks.sh --once` 를 gh 대역 앞에서 한 패스씩 돌린다. 대역은 경우마다 자료
 # 디렉터리에서 PR 목록·체크 출력·베이스 브랜치 규칙·PR 베이스를 답하고 호출을 한 줄씩
@@ -86326,6 +86838,19 @@ for s124_kind in 문구 코드 배열; do
   s124_c17="$s124_c17$(s124_state S1)|$(s124_calls 'api repos/Nharu/fx/branches/master')/"
 done
 check "124: 요금제가 아닌 규칙 읽기 실패는 브랜치를 읽지 않고 대기다" "$s124_c17" "대기|0/대기|0/대기|0/"
+
+# 대기 답의 진행 중 수가 전이 키에 든다: 수가 바뀐 패스는 줄 하나를 쓰고, 같은 수의 패스는
+# 쓰지 않는다. 패스마다 새 프로세스라 앞 패스의 줄은 관측 파일의 시드로 읽힌다.
+s124_case c18
+s124_seg S1 seg/a 21 master 'lint\tpending\t0\thttp://x/1\ntest\tpending\t0\thttp://x/2\nunit\tpending\t0\thttp://x/3\n' 8
+s124_rules master
+s124_once
+s124_once
+printf 'lint\tpass\t1s\thttp://x/1\ntest\tpending\t0\thttp://x/2\nunit\tpending\t0\thttp://x/3\n' > "$S124_FX/checks-21.out"
+s124_once
+s124_once
+check "124: 대기 답의 진행 중 수가 바뀌면 줄 하나를 쓰고 같은 수면 쓰지 않는다" \
+  "$(awk -F'\t' '$2 == "S1" { printf "%s/%s|", $5, $7 }' "$S124_FX/run/checks.observed")" "대기/3|대기/2|"
 
 unset S124 S124_SHA S124_FX s124_pass s124_both s124_c5 s124_c9 s124_c11 s124_amp s124_c13
 unset s124_notice s124_failline s124_c15 s124_c16 s124_br s124_c17 s124_kind
