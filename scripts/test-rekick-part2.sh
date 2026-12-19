@@ -965,11 +965,17 @@ cr_bwait "소비되지 않은 무효 답을 가진 후속은 원인해소 세그
 CR14H5=20261101-ae001214
 cr_pred "$CR14H5"; cr_seg B 구현 A; cr_ask ap-h5; cr_cone 14H-미소비-자유입력 A; cr_ans ap-h5 승인 '자유 입력'; cr_seg B park A; cr_end
 cr_bwait "소비되지 않은 자유 입력 답을 가진 후속도 원인해소 세그먼트 대기다" "$CR14H5"
+# An act's approval carries no `판단 부류`, and no row spends its refusal.
+cr_act() { fx_row '승인' "승인 id=$1" '상태=대기' '대상=cc-cmds' '절단점=PR' '막는 세그먼트=B' '질문 문면=사전 인가 밖 행위를 수행할까요'; }
+CR14H7=20261101-ae001414
+cr_pred "$CR14H7"; cr_seg B 구현 A; cr_act ap-h8; cr_cone 14H-행위거부 A; cr_ans ap-h8 거부; cr_seg B park A; cr_end
+cr_bwait "행위 승인이 거부된 뒤 park 된 후속도 원인해소 세그먼트 대기다" "$CR14H7"
 # An answer that cannot be this park's cause leaves the dependency park alone:
-# a refusal spent before the segment ran again, and an adopted recommendation.
+# a refusal spent before the segment ran again, an act refused before it, and
+# an adopted recommendation.
 CR14H6=20261101-ae001314
 cr_pred "$CR14H6"; cr_seg B 구현 A; cr_ask ap-h6; cr_ans ap-h6 거부; cr_seg B park A; cr_spend ap-h6 '거절 소비'
-cr_seg B 구현 A; cr_ask ap-h7; cr_ans ap-h7 승인; cr_spend ap-h7 채택; cr_cone 14H-옛거부 A; cr_seg B park A; cr_end
+cr_act ap-h9; cr_ans ap-h9 거부; cr_seg B 구현 A; cr_ask ap-h7; cr_ans ap-h7 승인; cr_spend ap-h7 채택; cr_cone 14H-옛거부 A; cr_seg B park A; cr_end
 out=$(cjdg "$CR14H6")
 check "12e: 다시 진행하기 전의 거부와 채택된 답은 의존 park 를 막지 않는다" \
   "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')" "허용/0/1/1"

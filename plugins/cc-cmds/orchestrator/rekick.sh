@@ -2995,15 +2995,18 @@ rk_park_answer_records() {
 }
 
 # rk_park_person_answered <key> — succeeds when a person's answer to a question
-# on the segment (`사람-결정` or `시각-승인`) may be what parked it, so the park
-# is its own cause. Either of two is enough:
+# on the segment may be what parked it, so the park is its own cause. Any of
+# three is enough:
 #   - an `자율 승인` row of the segment spending such an answer, `결정=거절 소비`
 #     or `결정=자유 입력 소비`, after its last `segment` row that is not `park`.
 #     The router spends a refusal only once the `park` row stands, so the row
 #     comes after that `park` row and the stretch is not cut there;
-#   - an answer no `자율 승인` row names in `해소 승인`: a `거부` or `무효`, which
-#     holds the segment until it is spent, or a free-text one. The run can end
-#     between the park and the row that spends the answer.
+#   - a `사람-결정` or `시각-승인` answer no `자율 승인` row names in `해소 승인`:
+#     a `거부` or `무효`, which holds the segment until it is spent, or a
+#     free-text one. The run can end between the park and the row that spends it;
+#   - a `거부` or `무효` of any other approval on the segment, an act's included,
+#     after that last row that is not `park`. No row spends such a refusal, so
+#     one the segment went on from is not counted.
 # Free text may say anything, a park included, and only a person can tell. The
 # answer row carries neither the class nor the segment, so both are taken from
 # any row of the approval id, as the gate's `gate_approval_field` takes them.
@@ -3015,12 +3018,12 @@ rk_park_person_answered() {
       return ""
     }
     index($0, "- `segment` | ") == 1 && val("id") == ENVIRON["RC_K"] {
-      if (val("상태") != "park") spent = 0
+      if (val("상태") != "park") { spent = 0; split("", fresh) }
       next
     }
     index($0, "- `승인` | ") == 1 {
       id = val("승인 id"); if (id == "") next
-      st[id] = val("상태"); why[id] = val("처분 사유")
+      st[id] = val("상태"); why[id] = val("처분 사유"); fresh[id] = 1
       v = val("막는 세그먼트"); if (v != "") seg[id] = v
       v = val("판단 부류"); if (v != "") cls[id] = v
       next
@@ -3033,8 +3036,9 @@ rk_park_person_answered() {
     END {
       for (id in st) {
         if (used[id] || seg[id] != ENVIRON["RC_K"]) continue
-        if (cls[id] != "사람-결정" && cls[id] != "시각-승인") continue
-        if (st[id] == "거부" || st[id] == "무효" || (st[id] == "승인" && why[id] == "자유 입력")) spent = 1
+        person = (cls[id] == "사람-결정" || cls[id] == "시각-승인")
+        if ((st[id] == "거부" || st[id] == "무효") && (person || fresh[id])) spent = 1
+        if (person && st[id] == "승인" && why[id] == "자유 입력") spent = 1
       }
       exit(spent ? 0 : 1)
     }' "$RK_PL" 2>/dev/null
