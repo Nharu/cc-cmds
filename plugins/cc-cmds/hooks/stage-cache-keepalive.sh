@@ -26,6 +26,14 @@
 # the next wait, so it ends this one; its `completed` only closes that turn
 # while the task still runs, so it is passed over.
 #
+# THE LOG IS SPLIT AT THE END OF ITS LAST COMPLETE LINE when the hook starts.
+# Before that offset it looks once, for the completion notice of a watched task
+# alone: the task ended before the hook started and ends the wait at once.
+# After the offset it reads every complete line as above, so a completion line
+# that was being written when the hook started is read once it is whole. The
+# wake still names the case of a notice that reaches the lead between the last
+# look and the wake: its words tell the lead to handle a result it holds first.
+#
 # WHY `set -uo pipefail` AND NOT `-e`: exit 2 is the wake, so no failing
 # command may pick the exit status. A record that cannot be written changes
 # nothing. No ledger row, no notifier, no gate call.
@@ -57,10 +65,21 @@ log_size() {
   printf '%s' "${n:-0}"
 }
 
+complete_end() {
+  # complete_end — the byte count of the log's complete lines, so a line still
+  # being written lies after the offset and is read once it is whole. Lines
+  # only grow at the end, so the first <n> lines counted here stay whole.
+  local lines n
+  lines=$(wc -l 2>/dev/null < "$stage_log" | tr -d ' ')
+  case "$lines" in ''|*[!0-9]*|0) printf '0'; return ;; esac
+  n=$(head -n "$lines" "$stage_log" 2>/dev/null | wc -c | tr -d ' ')
+  printf '%s' "${n:-0}"
+}
+
 input=$(cat 2>/dev/null)
 # The offset is taken before anything else is decided, so that a completion
 # written meanwhile is still read as a new line.
-offset=$(log_size)
+offset=$(complete_end)
 
 positive_or() {
   # positive_or <value> <default> — the value when it is a positive integer.
@@ -159,6 +178,22 @@ fromjson?
   else select(($t | tostring) as $s | $ids | index([$s])) end
 | "done"'
 
+EARLIER_PROG='
+fromjson?
+| select(type == "object" and .subtype == "task_notification" and .task_id != null)
+| select((.task_id | tostring) as $s | $ids | index([$s]))
+| "done"'
+
+ended_before() {
+  # ended_before — true when the log before the offset already holds the
+  # completion notice of a watched task: the task ended before this hook
+  # started, and no later line will say so again. Only completion notices of
+  # watched tasks count here; lifecycle lines are read after the offset alone.
+  [ "$offset" -gt 0 ] || return 1
+  [ -n "$(head -c "$offset" "$stage_log" 2>/dev/null | LC_ALL=C grep -a 'task_notification' \
+          | jq -R -r --argjson ids "$tasks" "$EARLIER_PROG" 2>/dev/null)" ]
+}
+
 completed() {
   # completed — true when a complete line added to the log since the last look
   # says a watched task has ended or a scheduled wake-up has opened a lead turn.
@@ -175,6 +210,11 @@ completed() {
           | jq -R -r --argjson ids "$tasks" "$DONE_PROG" 2>/dev/null)" ]
 }
 
+if ended_before; then
+  note '완료'
+  exit 0
+fi
+
 while :; do
   if [ "$(cat "$state_dir/waiter" 2>/dev/null)" != "$token" ]; then
     note '교체'
@@ -188,7 +228,7 @@ while :; do
     wakes=$((wakes + 1))
     put wakes "$wakes" || exit 0
     note '깨움'
-    printf '%s\n' '[cc-cache-keepalive] A background task is still running and has given no result yet: call no tool, answer with one word and end the turn.' >&2
+    printf '%s\n' '[cc-cache-keepalive] If a completion notice or a result of a background task has reached you and is not handled yet, handle it now and go on with the work. Otherwise a background task is still running: call no tool, answer with one word and end the turn.' >&2
     exit 2
   fi
   sleep "$poll"
