@@ -52,5 +52,5 @@ argv	main	--manifest
 argv	main	@ROOT@/u8/plan.md
 argv	main	--segment
 argv	main	S1
-stop	stub-count	date 9
-minus	stub-count	date 8
+stop	stub-count	ps 4
+minus	stub-count	ps 3

@@ -1758,16 +1758,88 @@ cc__proc_fingerprint_into() {
   # cc__proc_fingerprint_into <var> <pid> — `cc_proc_fingerprint`, set into
   # <var>: the `ps` line with each run of blanks made one space and the ends
   # trimmed, by word splitting rather than a `sed`, so a probe pays for `ps`
-  # alone. <var> is empty for a dead pid, and this always succeeds.
-  local __cc_ps="" IFS=$' \t\n'
+  # alone. <var> is empty for a dead pid, and this always succeeds. With the
+  # process-table memo on (`cc_proc_memo_enable`), a pid the table holds is
+  # answered from it, and only a pid it lacks costs its own `ps`.
+  local __cc_ps="" __cc_hit=0 IFS=$' \t\n'
   local -a __cc_w=()
-  __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+  if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" != 1 ]; then
+    cc__proc_memo_load
+  fi
+  # Only a pid the table could hold under that exact spelling is looked up: a
+  # leading zero would read as octal in the subscript, and a run of ten or more
+  # digits could overflow it onto another pid. Either goes to its own `ps`.
+  case "${CC__PS_MEMO:-0}:${2:-}" in
+    1:*[!0123456789]*|1:|1:0*|1:??????????*) ;;
+    1:*)
+      if [ -n "${CC__PS_LS[$2]+x}" ]; then
+        __cc_ps=${CC__PS_LS[$2]}
+        __cc_hit=1
+      fi ;;
+  esac
+  if [ "$__cc_hit" = 0 ]; then
+    __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+  fi
   read -r -a __cc_w <<< "$__cc_ps" || :
   if [ "${#__cc_w[@]}" -gt 0 ]; then
     printf -v "$1" '%s' "${__cc_w[*]}"
   else
     printf -v "$1" '%s' ""
   fi
+}
+
+# THE PROCESS-TABLE MEMO. A one-shot reader that judges every run of a session
+# index — the status line, and the pane through it — asked `ps` once per live
+# pid, so its cost grew with the number of live runs. With the memo on, the
+# first fingerprint question reads the whole table with one `ps -A`, and every
+# later question is answered from it, so the cost is one `ps` however many runs
+# there are. A pid the table lacks (started after the read, or a malformed
+# argument) still gets its own `ps`, so an answer is never weaker than before.
+#
+# OFF UNLESS A CALLER TURNS IT ON, and it never turns off: the table is a
+# snapshot, and a long-lived reader (the watcher, the gate, a supervisor) must
+# ask the kernel each time. Only a process that lives for one render may call
+# `cc_proc_memo_enable`. `kill -0`, which every liveness test asks first, still
+# reads the kernel, so a process that exited after the snapshot is still dead.
+#
+# THE TABLE IS AN INDEXED ARRAY WITH THE PID AS ITS SUBSCRIPT, not one string
+# searched by pattern. Under bash 3.2 a `${tab#*<key>}` lookup tries every
+# prefix length against the pattern and a string built by appending copies it
+# whole each line, so both grew faster than the table: on a host with about
+# 2,000 processes the load took about a second and one lookup of a recent pid
+# up to two, against about 8ms for the `ps -p` the memo replaces. A subscript
+# lookup and an element assignment do not scan the other entries' bytes. The
+# array is inherited by a `$( )` subshell, so once this shell has loaded it a
+# question asked inside one costs no second load.
+CC__PS_MEMO=${CC__PS_MEMO:-0}
+CC__PS_LOADED=0
+CC__PS_LS=()
+
+cc_proc_memo_enable() {
+  # cc_proc_memo_enable — turns the process-table memo on for this process.
+  CC__PS_MEMO=1
+}
+
+cc__proc_memo_load() {
+  # cc__proc_memo_load — reads the process table once into CC__PS_LS, the
+  # `lstart` text of each pid at the pid's subscript, and marks it loaded. A
+  # `ps` that fails turns the memo off, and each question then asks `ps` for
+  # its own pid.
+  local __pm_out __pm_l __pm_pid __pm_noglob=0 IFS=$'\n'
+  CC__PS_LS=()
+  CC__PS_LOADED=1
+  if ! __pm_out=$(LC_ALL=C ps -A -o pid=,lstart= 2>/dev/null); then
+    CC__PS_MEMO=0; return 0
+  fi
+  case $- in *f*) __pm_noglob=1 ;; esac
+  set -f
+  for __pm_l in $__pm_out; do
+    __pm_l=${__pm_l#"${__pm_l%%[![:space:]]*}"}
+    __pm_pid=${__pm_l%%[[:space:]]*}
+    case "$__pm_pid" in ''|0*|*[!0123456789]*|??????????*) continue ;; esac
+    CC__PS_LS[$__pm_pid]=${__pm_l#"$__pm_pid"}
+  done
+  [ "$__pm_noglob" = 1 ] || set +f
 }
 
 cc_proc_pgid() {
@@ -2984,6 +3056,82 @@ cc_mtime() {
   date -u -r "$1" +%s 2>/dev/null || true
 }
 
+# THE MTIME MEMO. `cc_mtime` is a `date` per file, and a one-shot reader that
+# judges every run of a session index asked it for each run's ledger and
+# heartbeat, so its cost grew with the number of runs. `cc_mtime_memo_load`
+# reads the mtimes of every file such a reader may ask about with one `stat`,
+# and `cc_mtime_into` answers a path the memo holds from it. A path it does not
+# hold — no memo was loaded, the file appeared after the load, `stat` failed or
+# printed a line that does not parse — gets `cc_mtime`, so the answer is the one
+# `cc_mtime` gives in every case the memo cannot speak to.
+#
+# `stat` IS ASKED IN BOTH SPELLINGS, BSD FIRST. The flag that prints an mtime is
+# the very one BSD and GNU disagree on, which is why `cc_mtime` uses `date -r`;
+# here one call over many files is the point, so the BSD form runs and, only if
+# it fails, the GNU form. `-L` follows a link to the file's own time, as
+# `date -r` does. A load replaces the memo; a long-lived reader never loads one,
+# because the values are a snapshot.
+#
+# THE MEMO IS TWO PARALLEL ARRAYS AND A CURSOR, not one string searched by
+# pattern: under bash 3.2 a `${tab#*<key>}` lookup over a string of 150 entries
+# cost seconds a lookup. A lookup compares paths from the entry after the last
+# hit, wrapping once, and a reader that asks in the order it loaded — the status
+# line does, run by run — finds each path at the first comparison.
+CC__MT_K=()
+CC__MT_V=()
+CC__MT_AT=0
+
+cc_mtime_memo_load() {
+  # cc_mtime_memo_load <path>... — loads the mtimes of the regular files among
+  # <path>... into the memo, each path in CC__MT_K and its epoch at the same
+  # index of CC__MT_V. Empty and missing paths are skipped without a fork.
+  local __mm_p __mm_out __mm_l __mm_t __mm_n __mm_k=0 __mm_noglob=0 IFS=$' \t\n'
+  local -a __mm_a=()
+  CC__MT_K=(); CC__MT_V=(); CC__MT_AT=0
+  for __mm_p in "$@"; do
+    [ -n "$__mm_p" ] && [ -f "$__mm_p" ] || continue
+    __mm_a[${#__mm_a[@]}]=$__mm_p
+  done
+  [ "${#__mm_a[@]}" -gt 0 ] || return 0
+  __mm_out=$(stat -L -f '%m %N' -- "${__mm_a[@]}" 2>/dev/null) \
+    || __mm_out=$(stat -L -c '%Y %n' -- "${__mm_a[@]}" 2>/dev/null) \
+    || return 0
+  case $- in *f*) __mm_noglob=1 ;; esac
+  set -f
+  IFS=$'\n'
+  for __mm_l in $__mm_out; do
+    __mm_t=${__mm_l%% *}
+    __mm_n=${__mm_l#* }
+    case "$__mm_t" in ''|*[!0123456789]*) continue ;; esac
+    [ "$__mm_n" != "$__mm_l" ] || continue
+    [ -n "$__mm_n" ] || continue
+    CC__MT_K[$__mm_k]=$__mm_n
+    CC__MT_V[$__mm_k]=$__mm_t
+    __mm_k=$((__mm_k + 1))
+  done
+  [ "$__mm_noglob" = 1 ] || set +f
+}
+
+cc_mtime_into() {
+  # cc_mtime_into <var> <path> — sets <var> to `cc_mtime <path>`, from the memo
+  # when it holds the path, else by `cc_mtime` itself (a path that is not a
+  # regular file is empty without a fork, as `cc_mtime` answers it).
+  local __mi_r="" __mi_n=${#CC__MT_K[@]} __mi_j=0 __mi_i
+  if [ -n "${2:-}" ]; then
+    while [ "$__mi_j" -lt "$__mi_n" ]; do
+      __mi_i=$(( (CC__MT_AT + __mi_j) % __mi_n ))
+      if [ "${CC__MT_K[$__mi_i]}" = "$2" ]; then
+        CC__MT_AT=$(( (__mi_i + 1) % __mi_n ))
+        printf -v "$1" '%s' "${CC__MT_V[$__mi_i]}"
+        return 0
+      fi
+      __mi_j=$((__mi_j + 1))
+    done
+  fi
+  [ -n "${2:-}" ] && [ -f "$2" ] && __mi_r=$(cc_mtime "$2")
+  printf -v "$1" '%s' "$__mi_r"
+}
+
 cc_ledger_size() {
   # cc_ledger_size <ledger> — the ledger's size in bytes, or empty.
   #
@@ -3046,7 +3194,7 @@ cc_ledger_growth_at_into() {
   fi
   [ -n "${3:-}" ] || return 0
   [ -f "$3" ] || return 0
-  __ga_v=$(cc_mtime "$3")
+  cc_mtime_into __ga_v "$3"
   printf -v "$1" '%s' "$__ga_v"
 }
 
@@ -3250,8 +3398,32 @@ cc_run_grade() {
   esac
 }
 
+cc__rs_put() {
+  # cc__rs_put <token> — inside `cc_run_state_into`, sets the variable it names
+  # in CC__RS_INTO to <token> and succeeds; outside it, fails, so the caller's
+  # `|| printf '<token>'` prints the token instead.
+  [ -n "${CC__RS_INTO:-}" ] || return 1
+  printf -v "$CC__RS_INTO" '%s' "$1"
+}
+
+cc_run_state_into() {
+  # cc_run_state_into <var> <run-dir> <ledger> [stall-seconds] [abandon-seconds]
+  # [now] — sets <var> to the one token `cc_run_state` prints, by running it in
+  # this shell. A reader that judges every run of an index calls this rather
+  # than `$(cc_run_state …)`, so a run costs no fork for the substitution.
+  # <var> must not be one of the names `cc_run_state` declares local
+  # (`run_dir`, `ledger`, `stall`, `abandon`, `now`, `live`, `wait_n`, `pend`,
+  # `nonterm`, `n_seg`, `blocked_n`, `blocked_out`, `idle`, `settle`), which
+  # would set the local.
+  local CC__RS_INTO="$1"
+  shift
+  printf -v "$CC__RS_INTO" '%s' ""
+  cc_run_state "$@"
+}
+
 cc_run_state() {
-  # cc_run_state <run-dir> <ledger> [stall-seconds] [abandon-seconds] — one token.
+  # cc_run_state <run-dir> <ledger> [stall-seconds] [abandon-seconds] [now] —
+  # one token, printed (or set, under `cc_run_state_into`).
   #
   # Tokens: 도는중 · 승인대기 · 종단 · 정지경고 · 진행중 · 정산중 · 버려짐
   #
@@ -3315,7 +3487,7 @@ cc_run_state() {
   if cc_relay_is_effective "$run_dir" "$ledger" "$CC_RELAY_SILENCE_SECONDS" "$CC_RELAY_AFTER_STAGE_SECONDS"; then
     live=$((live + 1))
   fi
-  [ "$live" -gt 0 ] 2>/dev/null && { printf '도는중'; return 0; }
+  [ "$live" -gt 0 ] 2>/dev/null && { cc__rs_put 도는중 || printf '도는중'; return 0; }
 
   cc_ledger_memo_begin
   cc_unresolved_blocked_into blocked_out "$ledger" blocked_n
@@ -3336,28 +3508,32 @@ cc_run_state() {
   # with no age ladder, because the shift has not handed the seat its turn yet.
   if [ "${blocked_n:-0}" -eq 0 ] 2>/dev/null; then
     if [ -f "$run_dir/done" ]; then
-      if cc_run_end_settled "$run_dir"; then printf '종단'; else printf '정산중'; fi
+      if cc_run_end_settled "$run_dir"; then
+        cc__rs_put 종단 || printf '종단'
+      else
+        cc__rs_put 정산중 || printf '정산중'
+      fi
       return 0
     fi
     if [ "${pend:-0}" -eq 0 ] 2>/dev/null \
        && [ "${nonterm:-0}" -eq 0 ] 2>/dev/null \
        && [ "${n_seg:-0}" -ge 1 ] 2>/dev/null; then
-      if cc_run_ends_on_done "$run_dir"; then settle=1; else printf '종단'; return 0; fi
+      if cc_run_ends_on_done "$run_dir"; then settle=1; else cc__rs_put 종단 || printf '종단'; return 0; fi
     fi
   fi
 
-  [ "${pend:-0}" -gt 0 ] 2>/dev/null && { printf '승인대기'; return 0; }
+  [ "${pend:-0}" -gt 0 ] 2>/dev/null && { cc__rs_put 승인대기 || printf '승인대기'; return 0; }
 
   cc_run_idle_seconds_into idle "$run_dir" "$ledger" "$now"
   # NO CLOCK AT ALL IS THE STRONGEST IDLE SIGNAL, not the weakest. Neither the
   # watcher's field nor a ledger file means nothing has ever been recorded about
   # this run, and the honest reading of that is 버려짐 rather than 진행중.
-  [ -n "$idle" ] || { printf '버려짐'; return 0; }
-  [ "$idle" -ge "$abandon" ] 2>/dev/null && { printf '버려짐'; return 0; }
-  [ "$idle" -ge "$stall" ] 2>/dev/null && { printf '정지경고'; return 0; }
+  [ -n "$idle" ] || { cc__rs_put 버려짐 || printf '버려짐'; return 0; }
+  [ "$idle" -ge "$abandon" ] 2>/dev/null && { cc__rs_put 버려짐 || printf '버려짐'; return 0; }
+  [ "$idle" -ge "$stall" ] 2>/dev/null && { cc__rs_put 정지경고 || printf '정지경고'; return 0; }
 
-  [ "$settle" = 1 ] && { printf '정산중'; return 0; }
-  printf '진행중'
+  [ "$settle" = 1 ] && { cc__rs_put 정산중 || printf '정산중'; return 0; }
+  cc__rs_put 진행중 || printf '진행중'
 }
 
 # THE WATCHERS' IDLE-EXIT THRESHOLD, declared here once and read by both

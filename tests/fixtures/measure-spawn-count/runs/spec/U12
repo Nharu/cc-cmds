@@ -25,6 +25,8 @@ env	GITHUB_TOKEN
 env	TMUX	@UNSET@
 env	TMUX_PANE	@UNSET@
 env	CLAUDE_CODE_SESSION_ID	@UNSET@
+env	CC_PIPELINE_STAGE_ID	@UNSET@
+env	CC_PIPELINE_SEGMENT	@UNSET@
 fixture	copy	gate/u8/repo u8/wt
 fixture	git	u8/wt
 fixture	copy	gate/u8/wt-docs u8/wt/docs
