@@ -86,7 +86,7 @@ class S(object):
         self.lines.append(o)
 
     def req(self, mid, tools=(), parent=None, text=None, at=None, cache=None, creation=None,
-            model=None):
+            model=None, input_tokens=None):
         # One stream record per content block, all under the same message id,
         # as the real stream writes them. Only the last record carries the
         # final cache read and cache creation values; earlier records carry 1.
@@ -105,6 +105,8 @@ class S(object):
                 msg["usage"] = {"cache_read_input_tokens": cache if last else 1}
             if creation is not None:
                 msg.setdefault("usage", {})["cache_creation_input_tokens"] = creation if last else 1
+            if input_tokens is not None:
+                msg.setdefault("usage", {})["input_tokens"] = input_tokens if last else 1
             if model is not None:
                 msg["model"] = model
             o = {"type": "assistant", "parent_tool_use_id": parent, "session_id": self.sid,
@@ -749,6 +751,67 @@ run3(os.path.join(base, "runs-v3c"), "20991303-cccc0001", 1000, 10, chain=3, cac
 for fname, names in (("v3-solo.txt", ["20991301-aaaa0001", "20991301-aaaa0002"]),
                      ("v3-short.txt", ["20991301-aaaa0003"])):
     open(os.path.join(base, fname), "w").write("\n".join(names) + "\n")
+
+# Twelfth runs root `runs-gate`: one solo run, one design log GW#1 for the gate
+# call, gate latency and missed cache rewrite fields. A request's context is
+# its cache read + cache creation + input tokens; a request's start is the last
+# lead user or notification record at or before its first record. Counted by
+# hand (seconds):
+#   g1 at 10, three gate calls, results at 40, 100, 400 → latencies 30, 60,
+#     300; ctx 1000 + 30000 = 31000; start 0 (the first user text).
+#   g2 at 410, one gate call, result at 420 → latency 10; cache 1000 → missed
+#     30000; start 400, gap 400, g1 had calls, wait 400 - 10 = 390 → slow_tool.
+#     ctx 31000.
+#   A member's gate call at 415 is not a lead gate call.
+#   g3 at 430, no call; cache 31000 → missed 0; ctx 31000 + 10000 + 5000 input.
+#   A notification written at 900.
+#   g4 at 905, one Read (result 910); cache 1000 → missed 45000; start 900, gap
+#     480, g3 had no call → wait_notification. ctx 21000.
+#   g5 records at 920 (Read, result 1260) and 1250; cache 1000 → missed 20000;
+#     start 910, gap 10 → within_ttl. ctx 51000.
+#   g6 at 1270, one Read (result 1440); cache 1000 → missed 50000; start 1260,
+#     gap 350, wait 10, g5 generated 1250 - 910 = 340 → long_generation. ctx
+#     21000.
+#   g7 records at 1450 (Read, result 1780) and 1650; cache 17000 → missed 4000,
+#     below 5000, not counted. ctx 37000.
+#   g8 at 1790, one gate call whose result has no time (no latency); cache
+#     12000 → missed 25000; start 1780, gap 340, wait 130, generation 210 →
+#     gen_plus_tool. ctx 32000.
+#   g9 without a time: one gate call and one `bash <gate>` call (not a gate
+#     call); its missed 31000 is not counted.
+# Gate calls 3 + 1 + 1 + 1 = 6, one response with three or more; latencies
+# [10, 30, 60, 300] → p50 60, p90 300, p99 300.
+gate_root = os.path.join(base, "runs-gate")
+os.makedirs(gate_root)
+gw = S(sid(500))
+gw.user("설계 시작", at=0)
+t = gw.req("g1", [exec_("git grep -n a"), exec_("git grep -n b"), exec_("git grep -n c")],
+           at=10, cache=1000, creation=30000)
+gw.result(t[0], "a", at=40)
+gw.result(t[1], "b", at=100)
+gw.result(t[2], "c", at=400)
+t = gw.req("g2", [exec_("git status")], at=410, cache=1000, creation=30000)
+mt = gw.req("gm1", [exec_("git log")], parent="toolu_member", at=415)
+gw.result(mt[0], "m", parent="toolu_member", at=416)
+gw.result(t[0], "s", at=420)
+gw.req("g3", text="생각", at=430, cache=31000, creation=10000, input_tokens=5000)
+notify(gw, "toolu_none", 1000, written=900)
+t = gw.req("g4", [read("/w/g4.txt")], at=905, cache=1000, creation=20000)
+gw.result(t[0], "x", at=910)
+t = gw.req("g5", [read("/w/g5.txt")], at=920)
+gw.req("g5", text="정리", at=1250, cache=1000, creation=50000)
+gw.result(t[0], "x", at=1260)
+t = gw.req("g6", [read("/w/g6.txt")], at=1270, cache=1000, creation=20000)
+gw.result(t[0], "x", at=1440)
+t = gw.req("g7", [read("/w/g7.txt")], at=1450)
+gw.req("g7", text="정리", at=1650, cache=17000, creation=20000)
+gw.result(t[0], "x", at=1780)
+t = gw.req("g8", [exec_("git status")], at=1790, cache=12000, creation=20000)
+gw.result(t[0], "x")
+gw.req("g9", [exec_("git log"), ("Bash", {"command": "bash " + GATE + " exec --surface 읽기 -- ls"})],
+       cache=1000)
+run("20991401-aaaa0001", (2099, 11, 20), [("design", "GW", "1", sid(500))], [("GW#1.json", gw)],
+    plugin="3.50.1", under=gate_root, prompts=[("GW#1.md", SOLO_SKILL + " /w/d.md\n")])
 PY
 python3 -B "$tmp/gen.py" "$tmp"
 R="$tmp/runs"
@@ -906,6 +969,26 @@ check "갈래 표: rc 0" "$rc" "0"
 check "표의 갈래 행은 종류 행 뒤, 미분류 앞" \
   "$(awk -F' [|] ' 'NR > 4 { print $1 }' <<< "$table" | tr '\n' ',')" \
   "design,audit,reconverge,implement,review,lead-fix,design/solo,design/discuss,design/미상,미분류,합계,"
+
+# ---- gate calls, gate latency and missed cache rewrites (runs-gate) -----------
+out=$(python3 -B "$measure" --runs-root "$tmp/runs-gate" --json); rc=$?
+check "게이트 대기 픽스처: rc 0" "$rc" "0"
+check "리드 게이트 호출 여섯 (구성원 호출과 bash 로 감싼 호출은 아님), 셋 이상 실은 응답 하나" \
+  "$(sol '| [.lead_gate_calls, .lead_gate3plus_responses] | join(",")')" "6,1"
+check "게이트 지연 분위: 앞 게이트 결과(첫 호출은 응답 마지막 레코드)부터, 시각 없는 결과는 뺀다" \
+  "$(sol '| [.lead_gate_latency_p50_s, .lead_gate_latency_p90_s, .lead_gate_latency_p99_s] | map(round) | join(",")')" "60,300,300"
+check "놓침 재기록 원인별: within_ttl·wait_notification·slow_tool·long_generation·gen_plus_tool" \
+  "$(sol '| [.lead_miss_rewrite_within_ttl, .lead_miss_rewrite_wait_notification, .lead_miss_rewrite_slow_tool, .lead_miss_rewrite_long_generation, .lead_miss_rewrite_gen_plus_tool] | join(",")')" \
+  "20000,45000,30000,50000,25000"
+check "스테이지당 값 (한 스테이지)" \
+  "$(sol '| [.lead_gate_calls_per_stage, .lead_gate3plus_responses_per_stage, .lead_miss_rewrite_wait_notification_per_stage] | map(round) | join(",")')" "6,1,45000"
+check "게이트 호출 없는 행의 지연 분위는 null" "$(j '.kinds.review.lead_gate_latency_p50_s')" "null"
+table=$(python3 -B "$measure" --runs-root "$tmp/runs-gate"); rc=$?
+check "게이트 대기 표: rc 0" "$rc" "0"
+case "$(head -n 3 <<< "$table" | tail -n 1)" in
+  *"lead_gate_latency_p50_s"*"lead_miss_rewrite_gen_plus_tool_per_stage"*) pass "표 머리가 게이트 대기 필드를 싣는다" ;;
+  *) fail "표 머리가 게이트 대기 필드를 싣는다 — $table" ;;
+esac
 
 # ---- --out --------------------------------------------------------------------
 want=$(python3 -B "$measure" --runs-root "$tmp/runs-arms" --json)

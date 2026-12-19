@@ -232,6 +232,7 @@ Read the discuss arm's Step 7U and follow its five jobs in order, with the first
 - **Never reach a notification surface** and **never write a pipeline sidecar** (CFI-L3).
 - **Research** follows the research paragraph of the discuss arm's `## Constraints` as written.
 - **The design document's only writes** are: the Step 3 Write, Step 7U's in-place fixes, slicing repair, the residual item check's repair (잔여 검사 수리), a child run's re-copy of `## 베이스 제약` after a passed `revise`, requirement-decision entries and `### 확인된 요구와의 대응` block, W3 lines (with the `**검증 시점**` revert W3 entails), the `**잔여 동결**` line, and the freeze Edit.
+- **Gate calls under a slow gate.** The gate calls of one response run one after another, and a response whose calls together outlast the five-minute prompt cache makes the next request write the whole context again. Take the latest gate latency as the gap between the first `[run]` line times of the last two gate calls of the most recent response that carried two or more. While that latency is 60 seconds or more, send at most two gate calls per response — a lower bound the stage policy lets a skill state — and drop the bound once a later measurement is under 60 seconds. A response with one gate call leaves the latency as it was; Reads, which do not pass through the gate, are not counted.
 
 ## Resumed turns
 

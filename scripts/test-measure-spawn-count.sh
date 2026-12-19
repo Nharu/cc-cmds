@@ -62,9 +62,44 @@
 # `measure-spawn-count.sh --reproduce`, which is not part of this suite — a slice
 # that makes a unit cheaper must not fail here for having done so.
 #
+# A ROUND SURVIVES THE PROCESS. `--runs` alone keeps its results in a scratch
+# directory that goes with it, so a run cut off part way leaves nothing. With
+# `--round <name>` each unit's raw output is kept under the git common directory
+# (`cc-cmds-measure-spawn/<name>/<input digest>/<unit>`) as soon as it is
+# measured, and a later run of the same round measures only what is missing. A
+# kept output is used only when the measured input is the same: the working-tree
+# bytes of the plugin, of the tool and of `runs/`, the six conditions, the
+# kernel, HOME, and the binary each stub name resolves to, all in the digest,
+# and the arguments the unit was measured with, in the record. The verdict is
+# never kept. It is made again each time from the raw output and the present
+# bounds, so a count over its bound stays a failure in its round, and a lowered
+# bound is judged without measuring again.
+#
+#   - THE VERDICT ON EVERY UNIT is `--runs --round <name>` exiting 0 with a
+#     scope line that reads `판정 22/22`. Exit 0 alone says only that what this
+#     run selected passed; a host whose conditions differ also exits 0, with
+#     `판정 0/22`.
+#   - AN INDEPENDENT MEASUREMENT NEEDS A NEW ROUND NAME. The same name on the
+#     same tree reads back what it kept and measures nothing.
+#   - A round no run has used for 14 days is removed by the next `--round` run.
+#
 # Usage:
 #   bash scripts/test-measure-spawn-count.sh          the static count
 #   bash scripts/test-measure-spawn-count.sh --runs   the run count
+#   bash scripts/test-measure-spawn-count.sh --runs --units U1,U2
+#                                                     the run count of these
+#                                                     units; U18 brings U16,
+#                                                     whose count it is held
+#                                                     against
+#   bash scripts/test-measure-spawn-count.sh --runs --round <name>
+#                                                     measure what the round
+#                                                     still lacks and judge
+#                                                     every unit
+#   bash scripts/test-measure-spawn-count.sh --runs --round <name> --units U1,U2
+#                                                     the same, these units only
+#
+# <name> is 1 to 64 of `a-z0-9._-`, starting with a letter or a digit. Exit 2 is
+# a usage error, or `--round` outside a git repository.
 
 set -uo pipefail
 
@@ -89,11 +124,71 @@ plugins/cc-cmds/orchestrator/statusline.sh U5
 plugins/cc-cmds/orchestrator/run-pane.sh U6
 plugins/cc-cmds/orchestrator/notify-focus.sh U15"
 
-MODE=static
+usage() {
+  [ -z "${1:-}" ] || printf 'test-measure-spawn-count: %s\n' "$1" >&2
+  printf 'usage: test-measure-spawn-count.sh [--runs [--units <U1,U2,...>] [--round <name>]]\n' >&2
+  exit 2
+}
+
+# The characters are written out: a range such as `[a-z]` takes capitals too in
+# some locales, and `R1` and `r1` are one directory on a case-insensitive disk.
+valid_round() {
+  case "$1" in
+    ''|[._-]*|*[!abcdefghijklmnopqrstuvwxyz0123456789._-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 64 ]
+}
+
+# SELECTED is the units this run measures, in the order of UNITS. SCOPED is set
+# when either option was given, the runs that print the scope line.
+MODE=static SELECTED=$UNITS SCOPED="" ROUND="" STORE=""
 case "${1:-}" in
   '') ;;
-  --runs) MODE=runs ;;
-  *) printf 'usage: test-measure-spawn-count.sh [--runs]\n' >&2; exit 2 ;;
+  --runs)
+    MODE=runs; shift
+    picked=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --units)
+          [ -z "$picked" ] || usage "--units 를 두 번 주었습니다"
+          [ "$#" -ge 2 ] || usage "--units 에 단위가 없습니다"
+          rest=$2,
+          while [ -n "$rest" ]; do
+            u=${rest%%,*}; rest=${rest#*,}
+            case "$u" in ''|*[!U0123456789]*) usage "--units 의 '$2' 는 쉼표로 이은 단위 목록이 아닙니다" ;; esac
+            case " $UNITS " in *" $u "*) ;; *) usage "알 수 없는 단위: $u" ;; esac
+            picked="$picked $u"
+          done
+          shift 2 ;;
+        --round)
+          [ -z "$ROUND" ] || usage "--round 를 두 번 주었습니다"
+          [ "$#" -ge 2 ] || usage "--round 에 회차 이름이 없습니다"
+          valid_round "$2" || usage "회차 이름 '$2' 는 a-z0-9 로 시작하는 a-z0-9._- 1~64자가 아닙니다"
+          ROUND=$2
+          shift 2 ;;
+        *) usage "알 수 없는 인자: $1" ;;
+      esac
+    done
+    [ -z "$picked$ROUND" ] || SCOPED=1
+    if [ -n "$ROUND" ]; then
+      STORE=$(cd "$repo_root" && git rev-parse --git-common-dir 2>/dev/null) || STORE=""
+      [ -n "$STORE" ] || usage "--round 는 git 레포 안에서만 씁니다: $repo_root"
+      case "$STORE" in /*) ;; *) STORE="$repo_root/$STORE" ;; esac
+      STORE="$STORE/cc-cmds-measure-spawn"
+    fi
+    if [ -n "$picked" ]; then
+      case "$picked " in
+        *" U16 "*) ;;
+        *" U18 "*)
+          picked="$picked U16"
+          printf 'U18 의 판정이 U16 의 셈을 읽으므로 U16 을 함께 고릅니다\n' ;;
+      esac
+      SELECTED=""
+      for u in $UNITS; do
+        case "$picked " in *" $u "*) SELECTED="${SELECTED:+$SELECTED }$u" ;; esac
+      done
+    fi ;;
+  *) usage ;;
 esac
 # THE RUN COUNT MEASURES WITH THE SYSTEM BASH. The baseline's `bash` condition
 # is the version of the first `bash` on PATH, so a caller whose PATH starts
@@ -103,7 +198,7 @@ if [ "$MODE" = runs ]; then
   PATH="/bin:$PATH"; export PATH
 fi
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn-test.XXXXXX") || exit 2
 trap 'rm -rf "$WORK"' EXIT
 
 passed=0; failed=0
@@ -116,7 +211,27 @@ check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; 
 field() { awk -v k="$2=" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$1"; }
 is_int() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
+# The units this run measured and the ones it read back, comma-joined, the
+# positive control left out.
+MEASURED="" REUSED=""
+
+# scope_line — how much of the unit list this run judged. A unit whose
+# measurement failed is neither measured nor read back, so it is left over.
+scope_line() {
+  local u n=0 total=0 left=""
+  for u in $UNITS; do
+    total=$((total + 1))
+    case ",$MEASURED,$REUSED," in
+      *",$u,"*) n=$((n + 1)) ;;
+      *) left="${left:+$left,}$u" ;;
+    esac
+  done
+  printf '범위: 판정 %d/%d · 새로 잰 단위 %s · 다시 쓴 단위 %s · 남은 단위 %s\n' \
+    "$n" "$total" "${MEASURED:-없음}" "${REUSED:-없음}" "${left:-없음}"
+}
+
 finish() {
+  [ -z "$SCOPED" ] || scope_line
   printf 'test-measure-spawn-count: %d passed, %d failed\n' "$passed" "$failed"
   [ "$failed" = 0 ] || exit 1
   exit 0
@@ -125,6 +240,151 @@ finish() {
 [ -f "$MEASURE" ] || { printf 'FAIL: measure-spawn-count.sh not found\n' >&2; exit 2; }
 # A missing baseline is a harness defect, not a pass with nothing to compare.
 [ -f "$BASELINE" ] || { printf 'FAIL: baseline not found: %s\n' "$BASELINE" >&2; exit 2; }
+
+# ---------------------------------------------------------------------------
+# The kept results of a round.
+# ---------------------------------------------------------------------------
+
+# input_digest — one sha256 over everything that can move a count, on stdout. It
+# fails, with the reason on stderr, rather than print a digest of less: a git,
+# shasum or `--cond` that failed would otherwise give two trees one value.
+#
+# Ignored files are left out, because running the targets makes some
+# (`__pycache__`). What a path is made of goes in two lists in one order, the
+# paths with their executable bit and then the hashes of those that exist, so
+# shasum is started once per list and not once per file. The stub names are
+# resolved as the tool resolves them, past the `.shim` directories.
+input_digest() {
+  local d="$WORK/digest" f x p n real
+  rm -rf "$d" && mkdir -p "$d" || return 1
+  bash "$MEASURE" --cond > "$d/cond" || { printf '측정 조건을 읽지 못했다\n' >&2; return 1; }
+  ( cd "$repo_root" && git ls-files -z -c -o --exclude-standard -- \
+      plugins/cc-cmds scripts/measure-spawn-count.sh tests/fixtures/measure-spawn-count/runs ) > "$d/ls" &&
+    LC_ALL=C sort -z -u < "$d/ls" > "$d/paths" && [ -s "$d/paths" ] ||
+    { printf '측정 입력의 파일 목록을 읽지 못했다\n' >&2; return 1; }
+  : > "$d/files"
+  while IFS= read -r -d '' f; do
+    p="$repo_root/$f"
+    if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
+      printf '측정 입력에 일반 파일이 아닌 경로가 있다: %s\n' "$f" >&2
+      return 1
+    fi
+    if [ -f "$p" ]; then
+      x=-; [ ! -x "$p" ] || x=x
+      printf '%s\0' "$p" >> "$d/files"
+    else
+      x=없음
+    fi
+    printf '%s %s\0' "$x" "$f"
+  done < "$d/paths" > "$d/modes" || return 1
+  : > "$d/bins"
+  (
+    p="" IFS=:
+    for n in $PATH; do
+      case "$n" in *.shim|*.shim/) continue ;; esac
+      p="${p:+$p:}$n"
+    done
+    PATH=$p
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      if real=$(type -P "$n"); then
+        printf '%s\0' "$real" >> "$d/bins"
+      else
+        real=없음
+      fi
+      printf 'stub %s %s\n' "$n" "$real"
+    done < "$FIX/runs/spec/stubs" > "$d/stubs"
+  ) && [ -s "$d/files" ] && [ -s "$d/bins" ] ||
+    { printf '측정 입력의 파일이나 스텁 이름의 실제 바이너리를 찾지 못했다\n' >&2; return 1; }
+  # The repository's place is not an input: two worktrees of one tree share a
+  # round, so the hashes go in without the paths they were read from.
+  xargs -0 shasum -a 256 < "$d/files" > "$d/files.sum" &&
+    xargs -0 shasum -a 256 < "$d/bins" > "$d/bins.sum" &&
+    sed 's/^\\//; s/ .*$//' "$d/files.sum" > "$d/files.hash" ||
+    { printf '측정 입력의 해시를 구하지 못했다\n' >&2; return 1; }
+  {
+    cat "$d/cond" && uname -srm && printf 'HOME %s\n' "${HOME:-}" &&
+      cat "$d/stubs" "$d/bins.sum" "$d/modes" "$d/files.hash"
+  } > "$d/all" && shasum -a 256 < "$d/all" > "$d/sum" || return 1
+  read -r x p < "$d/sum" && [ "${#x}" = 64 ] && printf '%s\n' "$x"
+}
+
+# record_load <unit> <arguments> — put a kept output of this round and input
+# where a measurement would write it, and set `kept_at`. A record any line of
+# which is not what this run would have written is no record.
+record_load() {
+  local f="$STORE/$ROUND/$INPUT/$1" part="$WORK/$1.part" v r u i a t h
+  [ -f "$f" ] || return 1
+  {
+    IFS= read -r v && IFS= read -r r && IFS= read -r u && IFS= read -r i &&
+      IFS= read -r a && IFS= read -r t && IFS= read -r h && cat > "$part"
+  } < "$f" || return 1
+  [ "$v" = "형식: 1" ] && [ "$r" = "회차: $ROUND" ] && [ "$u" = "단위: $1" ] &&
+    [ "$i" = "입력: $INPUT" ] && [ "$a" = "인자: $2" ] && [ "$h" = "출력:" ] || return 1
+  [ "$(tail -n 1 "$part")" = "끝" ] || return 1
+  sed '$d' "$part" > "$WORK/$1.out" || return 1
+  is_int "$(field "$WORK/$1.out" "$1")" || return 1
+  kept_at=${t#"잰 시각: "}
+}
+
+# record_save <unit> <arguments> — keep the output just measured. The rename
+# leaves either the whole record or none, so two runs of one round need no lock
+# and a killed one leaves nothing that would have to be cleared.
+record_save() {
+  local d="$STORE/$ROUND/$INPUT" tmp
+  mkdir -p "$d" || return 1
+  tmp=$(mktemp "$d/.r.XXXXXX") || return 1
+  if { printf '형식: 1\n회차: %s\n단위: %s\n입력: %s\n인자: %s\n잰 시각: %s\n출력:\n' \
+         "$ROUND" "$1" "$INPUT" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" &&
+       cat "$WORK/$1.out" && printf '끝\n'; } > "$tmp" && mv -f "$tmp" "$d/$1"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# measure_unit <unit> [<argument>...] — the unit's output in `$WORK/<unit>.out`,
+# read back from the round or measured, with the tool's exit code. A kept output
+# lands where a measured one would, so no assertion below tells them apart. An
+# input that moved while the unit ran ends the suite: the values already read
+# belong to another tree than the ones still to come.
+measure_unit() {
+  local u=$1 rc now kept_at=""
+  shift
+  if [ -n "$ROUND" ] && record_load "$u" "$*"; then
+    printf '다시 쓴 결과: %s (잰 시각 %s)\n' "$u" "$kept_at"
+    [ "$u" = runs-control ] || REUSED="${REUSED:+$REUSED,}$u"
+    return 0
+  fi
+  bash "$MEASURE" --unit "$u" "$@" > "$WORK/$u.out" 2>"$WORK/$u.err"
+  rc=$?
+  if [ "$rc" != 0 ] || ! is_int "$(field "$WORK/$u.out" "$u")"; then return "$rc"; fi
+  if [ -n "$ROUND" ]; then
+    now=$(input_digest 2>"$WORK/digest.err") || now=""
+    if [ "$now" != "$INPUT" ]; then
+      bad "$u 를 재는 동안 측정 입력이 그대로다" "시작 때 '$INPUT', 지금 '${now}' — 이 단위를 보존하지 않고 멈춘다 $(tr '\n' ' ' < "$WORK/digest.err")"
+      finish
+    fi
+    record_save "$u" "$*" 2>"$WORK/record.err" ||
+      bad "$u 결과 보존" "$STORE/$ROUND/$INPUT/$u 에 쓰지 못했다 — $(tr '\n' ' ' < "$WORK/record.err")"
+  fi
+  [ "$u" = runs-control ] || MEASURED="${MEASURED:+$MEASURED,}$u"
+  return 0
+}
+
+if [ -n "$ROUND" ]; then
+  printf '보존 자리: %s\n' "$STORE/$ROUND"
+  # The round's own time is renewed before the old ones go, so a round in use is
+  # never the one removed.
+  if ! { mkdir -p "$STORE/$ROUND" && touch "$STORE/$ROUND"; } 2>"$WORK/store.err"; then
+    bad "회차의 보존 자리" "$STORE/$ROUND 를 만들지 못했다 — $(tr '\n' ' ' < "$WORK/store.err")"
+    finish
+  fi
+  for d in "$STORE"/*; do
+    valid_round "${d##*/}" && [ "${d##*/}" != "$ROUND" ] && [ -d "$d" ] && [ ! -L "$d" ] || continue
+    [ -z "$(find "$d" -prune -mmin +20160)" ] || rm -rf "$d"
+  done
+fi
 
 bash "$MEASURE" --static > "$WORK/static.txt" 2>"$WORK/static.err"
 check "정적 셈이 성공한다" "$?" "0"
@@ -265,6 +525,12 @@ if [ -n "$stale" ]; then
 $stale"
   finish
 fi
+if [ -n "$ROUND" ]; then
+  if ! INPUT=$(input_digest 2>"$WORK/digest.err"); then
+    bad "측정 입력의 다이제스트" "$(tr '\n' ' ' < "$WORK/digest.err")"
+    finish
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # The run count, on the host the baseline was measured on.
@@ -293,7 +559,7 @@ check "감시 shim 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이
 # The positive control reads one file per run its session index lists, so the
 # run-count twin counts it three more: a twin that adds runs nothing reads
 # would leave the two counts equal and fail this, not pass every unit.
-bash "$MEASURE" --unit runs-control > "$WORK/runs-control.out" 2>"$WORK/runs-control.err"
+measure_unit runs-control
 rc_n=$(field "$WORK/runs-control.out" runs-control) rc_m=$(field "$WORK/runs-control.out" runs-control.runs)
 if is_int "$rc_n" && is_int "$rc_m" && [ "$rc_m" = "$((rc_n + 3))" ]; then
   ok "런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 ($rc_n → $rc_m)"
@@ -303,7 +569,7 @@ fi
 check "런 수 쌍둥이의 양성 대조에서 런을 더한 측정도 스텁을 거치지 않은 명령이 없다" \
   "$(field "$WORK/runs-control.out" runs-control.runs.bypass)" "0"
 
-for u in $UNITS; do
+for u in $SELECTED; do
   bf="$BOUNDS_DIR/$u"
   read -r cap rest < "$bf" 2>/dev/null || cap=""
   if ! is_int "$cap"; then
@@ -331,7 +597,7 @@ for u in $UNITS; do
   set --
   [ "$twin" = 1 ] || set -- "$@" --small-only
   [ "$runs" = 1 ] || set -- "$@" --no-runs-twin
-  bash "$MEASURE" --unit "$u" "$@" > "$WORK/$u.out" 2>"$WORK/$u.err"
+  measure_unit "$u" "$@"
   rc=$?
   if [ "$rc" != 0 ]; then
     bad "$u 측정" "종료 코드 $rc — $(tail -n 3 "$WORK/$u.err" | tr '\n' ' ')"
@@ -389,6 +655,7 @@ while IFS= read -r line; do
     bad "PATH 를 다시 쓰는 대상의 단위 ($t)" "줄 $v 에서 PATH 를 다시 쓰는데 그 대상을 띄우는 단위가 REWRITE_UNITS 에 없다"
     continue
   fi
+  case " $SELECTED " in *" $u "*) ;; *) continue ;; esac
   ex=$(field "$WORK/$u.out" "$u.exec"); by=$(field "$WORK/$u.out" "$u.bypass")
   if is_int "$ex" && [ "$ex" -gt 0 ] && [ "$by" = 0 ]; then
     ok "PATH 를 다시 쓰는 $t 의 단위 $u 가 스텁을 거쳐 센다 (스텁 줄 $ex, 우회 0)"

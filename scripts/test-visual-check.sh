@@ -103,12 +103,48 @@
 #              and 1 for each reason, and argument errors are 2; adding or
 #              updating an account canvas line moves neither the normalized
 #              digest nor the confirm reading
+#   system --form  no `**화면 형식**` line, two lines, another value, a line
+#              only inside the first `### ` block and an indented, quoted,
+#              bulleted or space-before-colon line read 일반; one DC line,
+#              surrounding whitespace included, reads DC, whatever the header
+#              or owner-doc (0); no sidecar is 사이드카 없음 (1); 일반 over a
+#              screen holding an `x-dc` opening tag — any case, the name ending
+#              at `>`, `/` or the line end — is 형식 어긋남 with that screen's
+#              path (1), while one DC line, a tag only in a comment or a script,
+#              `<x-dcfoo>` and a missing screen file are not; an unparsable
+#              screen and --form with --owner are 2; the field leaves the
+#              flagless and --owner outputs as they were
 #   scan assets  an expanded asset region equal to its asset file's render
 #              drops the token-color inside it and keeps external-ref and the
 #              findings outside it; a region with other bytes, a start line
 #              whose sha256 no asset file of the screen's slug has, a start
 #              line with no end and a collapsed marker left in the screen are
 #              each one asset-region finding on the start line
+#   scan dc-skeleton  --form DC on a whole Design Component skeleton is clean
+#              (exit 0), also with a single-quoted src, an opening tag over two
+#              lines and `</x-dc>` glued to the block; each break of the four
+#              items is one finding on its line — no support.js call, no
+#              `</head>` before it, no wrapper, no block or no `extends
+#              DCLogic` on line 1; a second call, wrapper or block on its own
+#              line; a closing wrapper before the opening one on the closing
+#              line; a block before `</x-dc>` on the block's line; a hole
+#              inside the wrapper, an inline script there included, an
+#              attribute named sc-for, sc-if or data-props (valueless or on
+#              the second line of a tag, which is the tag-name line) and an
+#              x-import tag (a lone closing one included) there, on its line,
+#              and not outside it; a class name, selector, other attribute
+#              name or attribute value that only contains those letters is
+#              no finding.
+#              Without --form, a broken screen included, and with --form
+#              일반 the rule never runs; a value other than DC and 일반, and a
+#              missing value, are usage errors (exit 2)
+#   form text  the sidecar reference names the `**화면 형식**` field and its
+#              example carries it; every `visual-check.sh scan <…>` call form
+#              in the two unattended skills passes --form, and the publish
+#              stage names dc-skeleton wherever it names token-undefined in
+#              the approval block set; its `approval-rescan` call form passes
+#              --form too, since that helper holds the set for the approval
+#              branch's re-scan
 #   stopped   no sidecar, no stop block and another owner-doc print nothing
 #              (0); the stop block's screen ids come once each in order; a
 #              line with another reason, an empty place, no `- ` or a bad id,
@@ -489,6 +525,140 @@ printf '%s\n' '<!doctype html>' '<html><body>' '<!-- <div><div><div> -->' '<div>
 got=$(bash "$CHECK" size "$T/size.html")
 [ "$got" = 6 ] && pass "size 는 주석·스크립트 밖의 시작 태그 수 (6)" || fail "size = ${got}, 기대 6"
 
+# --- scan dc-skeleton ---------------------------------------------------------
+# The good skeleton below is clean under every other rule (no literal colour or
+# spacing, its one custom property defined), so a finding is dc-skeleton's own.
+printf '%s\n' '<!doctype html>' '<html lang="ko">' '<head>' '<meta charset="utf-8">' \
+  '<style data-cc-tokens>' ':root { --w: bold; }' '</style>' '<script src="./support.js"></script>' \
+  '<style>' 'p { font-weight: var(--w); }' '</style>' '</head>' '<body>' '<x-dc>' '<p>안녕</p>' \
+  '</x-dc>' '<script type="text/x-dc" data-dc-script>' 'class Component extends DCLogic {}' \
+  '</script>' '</body>' '</html>' > "$T/dc.html"
+# dc_with <out> <n=text>… — the good skeleton with line n replaced by text.
+dc_with() {
+  local out=$1 i=0 line e
+  shift
+  : > "$out"
+  while IFS= read -r line || [ -n "$line" ]; do
+    i=$((i + 1))
+    for e in "$@"; do [ "${e%%=*}" = "$i" ] && line=${e#*=}; done
+    printf '%s\n' "$line" >> "$out"
+  done < "$T/dc.html"
+}
+dc_case() { # <label> <want lines, space-separated, empty for none> <edits...>
+  local label=$1 want=$2 rc got wrc=0
+  shift 2
+  [ -z "$want" ] || wrc=1
+  dc_with "$T/dcv.html" "$@"
+  rc=$(run_scan "$T/dcv.out" "$T/dcv.html" --form DC)
+  got=$(lines_of dc-skeleton "$T/dcv.out" | tr '\n' ' ' | sed 's/ $//')
+  [ "$rc:$got" = "$wrc:$want" ] && pass "dc-skeleton: ${label}" \
+    || fail "dc-skeleton ${label} = ${rc}:${got} (기대 ${wrc}:${want}): $(grep -v '^# ' "$T/dcv.out" | head -n 3 | tr '\n' ' ')"
+}
+dc_case "온전한 골격은 발견 없음 (종료 0)" ""
+dc_case "작은따옴표 src 도 런타임 호출" "" "8=<script src='./support.js'></script>"
+dc_case "여러 줄에 걸친 블록 여는 태그" "" '17=<script' '18=type="text/x-dc" data-dc-script>class Component extends DCLogic {}'
+dc_case "</x-dc> 와 블록이 한 줄" "" '16=</x-dc><script type="text/x-dc" data-dc-script>class Component extends DCLogic {}</script>' '17=' '18=' '19='
+dc_case "support.js 호출 없음은 줄 1" "1" '8='
+dc_case "support.js 호출이 </head> 뒤면 </head> 줄" "12" '8=' '13=<body><script src="./support.js"></script>'
+dc_case "support.js 호출 둘이면 둘째 줄" "8" '4=<script src="./support.js"></script>'
+dc_case "</head> 가 없으면 줄 1" "1" '12='
+dc_case "<x-dc> 가 없으면 줄 1" "1" '14=' '16='
+dc_case "<x-dc> 둘이면 둘째 여는 줄과 둘째 닫는 줄" "15 16" '15=<x-dc><p>안녕</p></x-dc>'
+dc_case "닫는 태그가 앞이면 닫는 줄" "14" '14=</x-dc>' '16=<x-dc>'
+dc_case "블록이 없으면 줄 1" "1" '17=<script>'
+dc_case "블록 둘이면 둘째 줄" "19" '19=</script><script type="text/x-dc" data-dc-script>class Component extends DCLogic {}</script>'
+dc_case "블록이 </x-dc> 앞이면 블록 줄" "15" '15=<script type="text/x-dc" data-dc-script>class Component extends DCLogic {}</script>' '17=<script>' '18=var a = 1;'
+dc_case "블록에 extends DCLogic 이 없으면 줄 1" "1" '18=class Component {}'
+dc_case "data-dc-script 없는 text/x-dc 는 블록이 아니다" "1" '17=<script type="text/x-dc">'
+for bad in '<p>{{name}}</p>' '<li sc-for="i in xs">a</li>' '<p sc-if="x">a</p>' '<x-import name="card"></x-import>' '<div data-props="{}">a</div>'; do
+  dc_case "<x-dc> 안의 ${bad} 는 그 줄" "15" "15=${bad}"
+done
+dc_case "</x-dc> 만 없어도 줄 1" "1" '16='
+dc_case "<x-dc> 안 인라인 스크립트의 {{ 는 그 줄" "15" '15=<script>var t = "{{x}}";</script>'
+dc_case "<x-dc> 밖의 data-props 는 보지 않는다" "" '13=<body data-props="x">'
+dc_case "값 없는 sc-if 속성은 그 줄" "15" '15=<p sc-if>a</p>'
+dc_case "여러 줄 여는 태그의 둘째 줄 sc-for 는 태그 이름 줄" "14" '14=<x-dc><p' '15=sc-for="i in xs">a</p>'
+dc_case "닫는 </x-import> 만 있어도 그 줄" "15" '15=</x-import>'
+dc_case "<x-dc> 여는 태그 자신의 data-props 속성은 그 줄" "14" '14=<x-dc data-props="{}">'
+dc_case "따옴표 없는 값 안의 = 뒤 sc-if 속성은 그 줄" "15" '15=<p title=a=b sc-if>a</p>'
+dc_case "x-import 를 접두로만 담은 태그 이름은 발견 없음" "" '15=<x-importer>a</x-importer>'
+for ok in '<p class="desc-form">a</p>' '<style>.desc-format { font-weight: var(--w); }</style>' \
+  '<div data-props-count="2">a</div>' '<script>var e = document.querySelector(".desc-form");</script>' \
+  '<p title="sc-if sc-for data-props">a</p>' '<p title=sc-if>a</p>'; do
+  dc_case "<x-dc> 안의 ${ok} 는 금지어가 이름의 일부·값일 뿐이라 발견 없음" "" "15=${ok}"
+done
+dc_with "$T/dcv.html" '8=' '15=<p>{{name}}</p>'
+rc=$(run_scan "$T/dcv.out" "$T/dcv.html")
+[ "$rc" = 0 ] && ! grep -q '^dc-skeleton' "$T/dcv.out" && pass "--form 없으면 골격이 어긋난 화면에도 dc-skeleton 을 내지 않는다" || fail "--form 없음 어긋난 화면 = ${rc}: $(cat "$T/dcv.out")"
+dc_with "$T/dcv.html" '15=<div data-props="{}">a</div>'
+rc=$(run_scan "$T/dcv.out" "$T/dcv.html" --form DC)
+grep -qE "^dc-skeleton $T/dcv.html:15 <div data-props=\"\\{\\}\">a</div>\$" "$T/dcv.out" \
+  && pass "dc-skeleton 발견 줄은 '<규칙 id> <파일>:<줄> <문면>' 꼴" || fail "dc-skeleton 발견 줄 꼴 = $(grep '^dc-skeleton' "$T/dcv.out")"
+printf '%s\n' '<!doctype html>' '<html><head>' '<style data-cc-tokens>' ':root { --w: bold; }' '</style>' \
+  '</head><body><p style="font-weight: var(--w)">a</p></body></html>' > "$T/plain.html"
+rc=$(run_scan "$T/plain.out" "$T/plain.html")
+[ "$rc" = 0 ] && ! grep -q '^dc-skeleton' "$T/plain.out" && pass "--form 없으면 dc-skeleton 을 돌리지 않는다" || fail "--form 없음 = ${rc}: $(cat "$T/plain.out")"
+rc=$(run_scan "$T/plain.out" "$T/plain.html" --form 일반)
+[ "$rc" = 0 ] && ! grep -q '^dc-skeleton' "$T/plain.out" && pass "--form 일반 도 dc-skeleton 을 돌리지 않는다" || fail "--form 일반 = ${rc}: $(cat "$T/plain.out")"
+rc=$(run_scan "$T/plain.out" "$T/plain.html" --form DC)
+[ "$rc:$(lines_of dc-skeleton "$T/plain.out" | tr '\n' ' ')" = "1:1 " ] && pass "--form DC 의 일반 화면은 줄 1 의 dc-skeleton" || fail "일반 화면 --form DC = ${rc}: $(cat "$T/plain.out")"
+for badform in dc 'DC ' ''; do
+  rc=$(run_scan "$T/plain.out" "$T/plain.html" --form "$badform")
+  [ "$rc" = 2 ] && pass "--form 「${badform}」 는 사용법 오류 (종료 2)" || fail "--form 「${badform}」 종료 ${rc} (기대 2)"
+done
+rc=$(run_scan "$T/plain.out" "$T/plain.html" --form)
+[ "$rc" = 2 ] && pass "--form 값이 없으면 사용법 오류 (종료 2)" || fail "--form 값 없음 종료 ${rc} (기대 2)"
+
+# --- form text ----------------------------------------------------------------
+SKU="$repo_root/plugins/cc-cmds/skills/visual-unattended/SKILL.md"
+SKP="$repo_root/plugins/cc-cmds/skills/visual-publish-unattended/SKILL.md"
+grep -qF '**화면 형식**: DC | 일반' "$REFS" && pass "sidecar.md 필드 틀에 **화면 형식** 줄" || fail "sidecar.md 필드 틀에 **화면 형식**: DC | 일반 이 없다"
+awk '/^### 사이드카 예시/ { on = 1 } on && /^\*\*화면 형식\*\*: DC$/ { f = 1 } END { exit !f }' "$REFS" \
+  && pass "sidecar.md 예시에 **화면 형식**: DC" || fail "sidecar.md 예시에 **화면 형식**: DC 가 없다"
+for sk in "$SKU" "$SKP"; do
+  n=$(grep -cF 'visual-check.sh scan <' "$sk" || true)
+  m=$(grep -F 'visual-check.sh scan <' "$sk" | grep -cF -- '--form <' || true)
+  [ "$n" -ge 1 ] && [ "$n" = "$m" ] && pass "$(basename "$(dirname "$sk")"): scan 호출 꼴 ${n}곳 모두 --form" \
+    || fail "$(basename "$(dirname "$sk")"): scan 호출 꼴 ${n}곳 가운데 --form ${m}곳"
+done
+n=$(grep -cF 'visual-check.sh approval-rescan <' "$SKP" || true)
+m=$(grep -F 'visual-check.sh approval-rescan <' "$SKP" | grep -cF -- '--form <' || true)
+[ "$n" -ge 1 ] && [ "$n" = "$m" ] && pass "visual-publish-unattended: approval-rescan 호출 꼴 ${n}곳 모두 --form" \
+  || fail "visual-publish-unattended: approval-rescan 호출 꼴 ${n}곳 가운데 --form ${m}곳"
+n=$(grep -cF '`token-undefined`' "$SKP" || true)
+m=$(grep -F '`token-undefined`' "$SKP" | grep -cF '`dc-skeleton`' || true)
+[ "$n" -ge 4 ] && [ "$n" = "$m" ] && pass "visual-publish-unattended: 승인 차단 집합 ${n}곳 모두 dc-skeleton" \
+  || fail "visual-publish-unattended: token-undefined ${n}곳 가운데 dc-skeleton ${m}곳"
+# The read rule lives in `system --form` alone: both skills call it, route its
+# mismatch line to an existing halt site, and no prose reads the field itself.
+CTR="$repo_root/plugins/cc-cmds/skills/visual/references/contract.md"
+has_text() { # <file> <label> <literal>
+  grep -qF -- "$3" "$1" && pass "$2" || fail "$2 — 「$3」 가 없다"
+}
+has_text "$SKU" "visual-unattended: system --form 을 부른다" 'visual-check.sh system <document> --form'
+has_text "$SKP" "visual-publish-unattended: system --form 을 부른다" 'visual-check.sh system <document> --form'
+has_text "$SKU" "visual-unattended: output-present 의 형식 어긋남 경우 행" '| `output-present` | `형식 어긋남` |'
+has_text "$SKU" "visual-unattended: 형식 어긋남은 output-present 로 정지" 'halt at `output-present` (`경우=형식 어긋남`)'
+has_text "$SKU" "visual-unattended: 그 밖의 끝은 tool-load 로 정지" 'any other end (a usage error or a read failure, exit 2) → make no screen, write no sidecar and halt at `tool-load`'
+n=$(grep -F '| `tool-load` |' "$SKU" | grep -cF 'system <문서> --form' || true)
+[ "$n" = 1 ] && pass "visual-unattended: tool-load 조건 칸에 system --form" || fail "visual-unattended: tool-load 조건 칸에 system --form 이 없다"
+n=$(grep -F '| `전제-불일치` |' "$SKP" | grep -F 'system <문서> --form' | grep -cF '형식 어긋남 ' || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: 전제-불일치 조건 칸에 형식 어긋남" || fail "visual-publish-unattended: 전제-불일치 조건 칸에 형식 어긋남이 없다"
+has_text "$SKP" "visual-publish-unattended: 형식을 읽지 못하면 scan 없이 전제-불일치" 'run no `scan` and halt at `전제-불일치`'
+has_text "$SKP" "visual-publish-unattended: 다른 scan 자리도 같은 --form 값" 'takes this call form, `--form` included'
+n=$(grep -F '`처음부터 다시 생성`(화면은' "$SKP" | grep -cF 'system <문서> --form' || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: Step 2a 4 행이 system --form 값을 쓴다" || fail "visual-publish-unattended: Step 2a 4 행에 system --form 이 없다"
+has_text "$REFS" "sidecar.md: 읽기 규칙의 코드는 system --form 하나" '이 읽기 규칙을 코드로 가진 것은 `visual-check.sh system <설계 문서> --form` 하나'
+n=$(grep -cF 'visual-check.sh system <설계 문서> --form` 이 낸 값을 `--form` 으로 넘기' "$CTR" || true)
+[ "$n" = 2 ] && pass "contract.md: scan --form 두 자리가 system --form 값" || fail "contract.md: system --form 값을 넘기는 자리 ${n}곳 (기대 2)"
+for f in "$SKU" "$SKP" "$CTR"; do
+  if grep -qF -e 'anything else `일반`' -e '의 읽기 규칙)을 `--form`' -e '읽기 규칙으로 읽은 형식' "$f"; then
+    fail "$(basename "$(dirname "$f")")/$(basename "$f"): 형식을 스스로 읽는 문면이 남았다"
+  else
+    pass "$(basename "$(dirname "$f")")/$(basename "$f"): 형식을 스스로 읽는 문면이 없다"
+  fi
+done
+
 # --- approval -----------------------------------------------------------------
 R="$T/repo"
 mkdir -p "$R/docs/visual" "$R/docs/visual-system"
@@ -595,6 +765,12 @@ refl_case "실패 사유가 비면 형식 오류" "$BADFORM" "**문서 반영**:
 printf '%s\n' '<!doctype html><p>home!</p>' > "$R/docs/visual/docs-feature.home.html"
 refl_case "기존 검사가 먼저 — 묶음이 다르면 반영 줄보다 묶음 불일치" "1 승인 무효 — 입력 묶음이 달라졌다 (줄 ${B:0:12}, 지금 $(bash "$CHECK" bundle "$DOC" | cut -c1-12))" "**문서 반영**: 대기 — 어긋남 1건"
 printf '%s\n' '<!doctype html><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
+# The `**화면 형식**` line is outside the input bundle: adding it moves neither
+# the bundle nor the approval verdict.
+write_sidecar 발행됨 "$(printf '%s\n%s' '**화면 형식**: DC' "$APL")"
+[ "$(bash "$CHECK" bundle "$DOC")" = "$B" ] && pass "**화면 형식** 줄은 입력 묶음을 바꾸지 않는다" || fail "**화면 형식** 줄이 입력 묶음을 바꿨다"
+got=$(approval)
+[ "$got" = "$VALID" ] && pass "approval: **화면 형식** 줄이 있어도 승인 유효" || fail "approval **화면 형식** = ${got}"
 
 # --- approval: the runtime line follows whether the document calls it --------
 # A document none of whose screens holds `support.js` keeps its approval when
@@ -627,6 +803,17 @@ got=$(approval)
 case "$got" in "1 승인 무효 — 입력 묶음이 달라졌다"*) pass "approval 런타임: 부르는 문서는 이력에 값이 있어도 다시 재지 않는다" ;; *) fail "approval 런타임 부르는 문서 이력 = ${got}" ;; esac
 printf '%s\n' '<!doctype html><!-- SUPPORT.JS 언급 --><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
 [ "$(bash "$CHECK" bundle "$DOC" --lines | sed -n 3p)" = "runtime $(rt_sha)" ] && pass "bundle: support.js 판정은 대소문자를 가리지 않는 바이트 검사" || fail "bundle 대소문자 판정 = $(bash "$CHECK" bundle "$DOC" --lines | sed -n 3p)"
+# A DC skeleton screen calls the runtime: its bundle carries the runtime line,
+# so replacing support.js voids its approval as for any calling screen.
+cp "$T/dc.html" "$R/docs/visual/docs-feature.home.html"
+[ "$(bash "$CHECK" bundle "$DOC" --lines | sed -n 3p)" = "runtime $(rt_sha)" ] && pass "bundle: DC 골격 화면은 런타임을 부르는 문서" || fail "bundle DC 골격 runtime 줄 = $(bash "$CHECK" bundle "$DOC" --lines | sed -n 3p)"
+BDC=$(bash "$CHECK" bundle "$DOC")
+write_sidecar 발행됨 "**구현 승인**: 2026-10-12T09:00:00Z — 입력 묶음 ${BDC} — 금지 목록 ${BANSHA} — 기계 검사 수용 없음"
+printf '%s\n' '/* runtime v4 */' > "$RTJS"
+got=$(approval)
+case "$got" in "1 승인 무효 — 입력 묶음이 달라졌다"*) pass "approval: DC 골격 화면은 support.js 가 바뀌면 승인 무효" ;; *) fail "approval DC 골격 런타임 = ${got}" ;; esac
+printf '%s\n' '/* runtime v3 */' > "$RTJS"
+write_sidecar 발행됨 "$APL"
 printf '%s\n' '<!doctype html><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
 rm -f "$HIST"
 # The older definition: the same screen and tokens lines with `runtime <value>`.
@@ -739,6 +926,13 @@ want_scan=$(shasum -a 256 "$T/rp.scan" | awk '{print $1}')
 기계 검사 sha256=${want_scan}" ] && pass "runtime-repin: 조각 모드는 runtime 줄을 뺀 묶음과 scan 파일의 sha256 두 줄" || fail "runtime-repin 조각 = ${got}"
 printf '%s\n' '/* runtime repin */' > "$RTJS"
 [ "$(rp "$DOC" --scan "$T/rp.scan")" = "$got" ] && pass "runtime-repin: support.js 만 바꾸면 두 조각은 그대로" || fail "runtime-repin 조각이 런타임을 따라 움직였다"
+printf '%s' "$(cat "$T/rp.scan")" > "$T/rp.scan.nonl"
+if cmp -s "$T/rp.scan" "$T/rp.scan.nonl"; then
+  fail "runtime-repin: 마지막 줄바꿈을 뺀 사본이 원본과 같은 바이트다 (아래가 공허하다)"
+else
+  [ "$(rp "$DOC" --scan "$T/rp.scan.nonl")" = "$got" ] && pass "runtime-repin: 마지막 줄바꿈만 빠진 scan 사본은 원본과 같은 두 조각" || fail "runtime-repin 줄바꿈 없는 사본 = $(rp "$DOC" --scan "$T/rp.scan.nonl")"
+fi
+rm -f "$T/rp.scan.nonl"
 printf '%s\n' '/* runtime */' > "$RTJS"
 RPS=$(rp_piece '화면 묶음 sha256'); RPC=$(rp_piece '기계 검사 sha256')
 RPD=$(bash "$CHECK" drift "$DOC" | sed 's/^어긋남 //')
@@ -789,6 +983,119 @@ case "$got" in "2 "*) pass "runtime-repin: --scan 이 빠지면 종료 2" ;; *) 
 rm -f "$R/docs/c.md" "$R/docs/visual/docs-c.md" "$R/docs/visual/docs-c.home.html" "$T/rp.scan" "$T/rp.scan2" "$T/rp.rec" "$T/rp.old"
 printf '%s\n' '<!doctype html><p>home</p>' > "$R/docs/visual/docs-feature.home.html"
 write_sidecar 발행됨 "$APL"
+
+# --- approval-rescan ----------------------------------------------------------
+# Whether an approval answer still stands once the ban list may have changed:
+# the helper reads the list once into its own copy, scans with that copy, and
+# compares the scan output's sha256 with the record's `기계 검사 sha256=` piece.
+# A list that only gains lines the screen never meets, or `판단` lines, leaves
+# the output and the answer as they were; a line that meets the screen asks
+# again.
+ar() { local rc=0 out; out=$(bash "$CHECK" approval-rescan "$@" 2>&1) || rc=$?; printf '%s %s' "$rc" "$out"; }
+ar_out() { # <out> <args...> — standard output to <out>, prints rc
+  local out=$1 rc=0
+  shift
+  bash "$CHECK" approval-rescan "$@" > "$out" 2> "$out.err" || rc=$?
+  echo "$rc"
+}
+ar_record() { # <scan piece> <record file>
+  {
+    echo "# 시각-판정"
+    echo "**스텝**: 시각-판정"
+    echo "**질문 문면**: 기계 검사 sha256=${SHA64}"
+    echo "**관측 상세**: 설계 문서 어긋남=0건 · sha256 ${SHA64}"
+    echo "화면 묶음 sha256=${SHA64} / 기계 검사 sha256=$1"
+    echo "**선택지**:"
+    echo '- `승인` — 승인한다'
+  } > "$2"
+}
+printf '%s\n' '<!doctype html>' '<p class="greet">hello there</p>' > "$T/ar.html"
+printf '%s\n' 'never-here | 마크업 | 화면에 없는 꼴 | zzz-never-here' > "$T/ar.L0"
+rc=$(run_scan "$T/ar.base" "$T/ar.html" --bans "$T/ar.L0")
+ar_record "$(shasum -a 256 "$T/ar.base" | awk '{print $1}')" "$T/ar.rec"
+rc=$(ar_out "$T/ar.o0" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.rec")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o0")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 기록과 같은 목록은 승인 가능" || fail "approval-rescan L0 = ${rc} $(cat "$T/ar.o0" "$T/ar.o0.err")"
+sed '1,3d' "$T/ar.o0" > "$T/ar.o0.tail"
+cmp -s "$T/ar.o0.tail" "$T/ar.base" \
+  && pass "approval-rescan: 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan 4줄부터가 scan 출력과 다르다"
+[ "$(sed -n 3p "$T/ar.o0")" = "기계 검사 sha256=$(shasum -a 256 "$T/ar.base" | awk '{print $1}')" ] \
+  && pass "approval-rescan: 3줄은 검사 출력 바이트의 sha256" || fail "approval-rescan 3줄 = $(sed -n 3p "$T/ar.o0")"
+
+# The record's piece is measured by `runtime-repin` from a copy a stage wrote.
+# A copy that lost its final newline, or gained one more, still approves; a
+# copy carrying one more line (a gate line copied in) asks again.
+printf '%s' "$(cat "$T/ar.base")" > "$T/ar.copy1"
+{ cat "$T/ar.base"; echo; } > "$T/ar.copy2"
+{ cat "$T/ar.base"; echo '[gate-digest] H=x actor=A#1'; } > "$T/ar.copy3"
+for c in copy1:0 copy2:0 copy3:1; do
+  cf="$T/ar.${c%%:*}"; want_rc=${c#*:}
+  if cmp -s "$cf" "$T/ar.base"; then
+    fail "approval-rescan: ${c%%:*} 가 원본과 같은 바이트다 (공허하다)"; continue
+  fi
+  piece=$(XDG_STATE_HOME="$T/xdg" bash "$CHECK" runtime-repin "$DOC" --scan "$cf" | sed -nE 's/^기계 검사 sha256=//p')
+  ar_record "$piece" "$T/ar.crec"
+  rc=$(ar_out "$T/ar.oc" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.crec")
+  if [ "$want_rc" = 0 ]; then
+    [ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.oc")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+      && pass "approval-rescan: 끝 줄바꿈만 다른 사본(${c%%:*})으로 잰 기록 조각은 승인 가능" || fail "approval-rescan ${c%%:*} = ${rc} $(cat "$T/ar.oc" "$T/ar.oc.err")"
+  else
+    [ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.oc")" = "다시 묻기 — 기계 검사 결과가 다르다" ] \
+      && pass "approval-rescan: 게이트 줄이 섞인 사본으로 잰 기록 조각은 다시 묻기" || fail "approval-rescan ${c%%:*} = ${rc} $(cat "$T/ar.oc" "$T/ar.oc.err")"
+  fi
+done
+
+# 1 — another run appended a markup line the screen never meets.
+{ cat "$T/ar.L0"; printf '%s\n' 'other-run | 마크업 | 다른 런이 더한 꼴 | qqq-absent-token'; } > "$T/ar.L1"
+rc=$(ar_out "$T/ar.o1" "$T/ar.html" --bans "$T/ar.L1" --record "$T/ar.rec")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o1")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 화면에 걸리지 않는 마크업 줄이 더해진 목록은 승인 가능" || fail "approval-rescan L1 = ${rc} $(cat "$T/ar.o1" "$T/ar.o1.err")"
+[ "$(sed -n 2p "$T/ar.o1")" = "금지 목록 sha256=$(shasum -a 256 "$T/ar.L1" | awk '{print $1}')" ] \
+  && pass "approval-rescan: 2줄은 검사에 쓴 목록의 sha256" || fail "approval-rescan 2줄 = $(sed -n 2p "$T/ar.o1")"
+
+# 2 — only a `판단` line was added.
+{ cat "$T/ar.L0"; printf '%s\n' 'judge-only | 판단 | 사람이 보는 꼴 | hello'; } > "$T/ar.L2"
+rc=$(ar_out "$T/ar.o2" "$T/ar.html" --bans "$T/ar.L2" --record "$T/ar.rec")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o2")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 판단 줄만 더해진 목록은 승인 가능" || fail "approval-rescan L2 = ${rc} $(cat "$T/ar.o2" "$T/ar.o2.err")"
+
+# 3 — a markup line that meets the screen.
+{ cat "$T/ar.L0"; printf '%s\n' 'greet-word | 마크업 | 인사말 | hello'; } > "$T/ar.L3"
+rc=$(ar_out "$T/ar.o3" "$T/ar.html" --bans "$T/ar.L3" --record "$T/ar.rec")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o3")" = "다시 묻기 — 기계 검사 결과가 다르다" ] \
+  && pass "approval-rescan: 화면에 걸리는 마크업 줄이 더해진 목록은 다시 묻기" || fail "approval-rescan L3 = ${rc} $(cat "$T/ar.o3" "$T/ar.o3.err")"
+sed '1,3d' "$T/ar.o3" > "$T/ar.o3.tail"
+grep -qE '^greet-word [^ ]*:2 ' "$T/ar.o3.tail" \
+  && pass "approval-rescan: 4줄부터에 새 규칙의 발견이 있다" || fail "approval-rescan 4줄부터에 greet-word 발견이 없다"
+
+# Boundaries.
+printf '# 시각-판정\n**관측 상세**: 화면 묶음 sha256=%s\n**선택지**:\n' "$SHA64" > "$T/ar.old"
+rc=$(ar_out "$T/ar.o4" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.old")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o4")" = "다시 묻기 — 기록에 기계 검사 조각 없음" ] \
+  && pass "approval-rescan: 기계 검사 조각 없는 기록은 다시 묻기" || fail "approval-rescan 조각 없음 = ${rc} $(cat "$T/ar.o4")"
+printf '%s\n' '<!doctype html>' '<img src="https://example.com/a.png">' > "$T/ar.ext.html"
+rc=$(run_scan "$T/ar.ext.base" "$T/ar.ext.html" --bans "$T/ar.L0")
+ar_record "$(shasum -a 256 "$T/ar.ext.base" | awk '{print $1}')" "$T/ar.ext.rec"
+rc=$(ar_out "$T/ar.o5" "$T/ar.ext.html" --bans "$T/ar.L0" --record "$T/ar.ext.rec")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o5")" = "다시 묻기 — 승인이 받지 않는 발견 external-ref" ] \
+  && pass "approval-rescan: 기록과 같아도 external-ref 발견은 다시 묻기" || fail "approval-rescan external-ref = ${rc} $(cat "$T/ar.o5")"
+rc=$(run_scan "$T/ar.dc.base" "$T/ar.html" --bans "$T/ar.L0" --form DC)
+ar_record "$(shasum -a 256 "$T/ar.dc.base" | awk '{print $1}')" "$T/ar.dc.rec"
+rc=$(ar_out "$T/ar.o5d" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.dc.rec" --form DC)
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o5d")" = "다시 묻기 — 승인이 받지 않는 발견 dc-skeleton" ] \
+  && pass "approval-rescan: --form DC 를 scan 에 넘기고 기록과 같아도 dc-skeleton 발견은 다시 묻기" || fail "approval-rescan --form DC = ${rc} $(cat "$T/ar.o5d" "$T/ar.o5d.err")"
+sed -n '4,$p' "$T/ar.o5d" | cmp -s - "$T/ar.dc.base" \
+  && pass "approval-rescan: --form DC 의 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan --form DC 4줄부터가 scan --form DC 출력과 다르다"
+printf '%s\n' 'bad line without separators' > "$T/ar.bad"
+got=$(ar "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
+rc=$(ar_out "$T/ar.o6" "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
+[ "$rc" = 2 ] && [ ! -s "$T/ar.o6" ] && case "$got" in "2 visual-check.sh approval-rescan: scan 실패 — "*) true ;; *) false ;; esac \
+  && pass "approval-rescan: 꼴이 틀린 목록은 표준 출력 없이 종료 2 와 scan 의 오류 한 줄" || fail "approval-rescan 꼴 틀림 = ${got}"
+got=$(ar "$T/ar.html" --bans "$T/ar.L0")
+case "$got" in "2 "*) pass "approval-rescan: --record 가 빠지면 종료 2" ;; *) fail "approval-rescan --record 없음 = ${got}" ;; esac
+got=$(ar "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.none")
+case "$got" in "2 visual-check.sh approval-rescan: 기록 파일이 없다: "*) pass "approval-rescan: 없는 기록은 종료 2" ;; *) fail "approval-rescan 없는 기록 = ${got}" ;; esac
+rm -f "$T"/ar.*
 
 # --- drift --------------------------------------------------------------------
 # The block's count and digest (the body up to the next `### ` heading or the
@@ -1224,6 +1531,110 @@ for args in "" "$RDOC" "--record $REC" "$RDOC --record" "$RDOC --record $T/nope.
   bash "$CHECK" reuse $args > /dev/null 2>&1 || rc=$?
   [ "$rc" = 2 ] && pass "reuse: 인자 「${args}」 는 2" || fail "reuse 인자 「${args}」 = ${rc}"
 done
+
+# --- system --form ------------------------------------------------------------
+# form_sc <header> <document-level lines or empty> [<line in the home block>] —
+# a sidecar of docs/reuse.md naming the screens home and list.
+form_sc() {
+  {
+    echo "# 시각 디자인 연결 — docs/reuse.md"
+    echo "<!-- $1; writer=visual-unattended; reader=visual; owner-doc=docs/reuse.md; origin-worktree=$RR; NOT a design doc; mechanism-local, never staged by a skill -->"
+    echo "**상태**: 발행됨"
+    [ -z "$2" ] || printf '%s\n' "$2"
+    echo
+    echo "### 화면 home"
+    echo "**대상 경로**: docs/visual/docs-reuse.home.html"
+    [ -z "${3:-}" ] || printf '%s\n' "$3"
+    echo
+    echo "### 화면 list"
+    echo "**대상 경로**: docs/visual/docs-reuse.list.html"
+  } > "$RSC"
+}
+FHOME="$RR/docs/visual/docs-reuse.home.html"
+FLIST="$RR/docs/visual/docs-reuse.list.html"
+cp "$FHOME" "$T/fhome.keep"; cp "$FLIST" "$T/flist.keep"
+# form_case <label> <want rc> <want line, a glob> — runs system --form, checks
+# the answer and that no file it reads moved.
+form_case() {
+  local before after rc=0 out
+  before=$(reuse_sums)
+  out=$(bash "$CHECK" system "$RDOC" --form 2>&1) || rc=$?
+  after=$(reuse_sums)
+  # shellcheck disable=SC2254
+  case "$rc $out" in "$2 "$3) pass "system --form: $1" ;; *) fail "system --form $1 = ${rc} ${out} (기대 $2 $3)" ;; esac
+  [ "$before" = "$after" ] && pass "system --form: $1 — 읽는 파일이 그대로다" || fail "system --form: $1 — 파일이 바뀌었다"
+}
+V1='cc-visual v1'
+form_sc "$V1" ''
+form_case "화면 형식 줄이 없으면 일반" 0 '일반'
+form_sc "$V1" '**화면 형식**: DC'
+form_case "DC 한 줄이면 DC" 0 'DC'
+form_sc "$V1" '**화면 형식**: 일반'
+form_case "일반 한 줄이면 일반" 0 '일반'
+form_sc "$V1" "$(printf '%s\n%s' '**화면 형식**: DC' '**화면 형식**: DC')"
+form_case "줄 둘이면 일반" 0 '일반'
+for v in dc 'D C' DCX '일반 DC'; do
+  form_sc "$V1" "**화면 형식**: ${v}"
+  form_case "값 「${v}」 는 일반" 0 '일반'
+done
+form_sc "$V1" "$(printf '**화면 형식**:  \tDC \t')"
+form_case "앞뒤 공백이 붙은 DC 는 DC" 0 'DC'
+form_sc "$V1" '' '**화면 형식**: DC'
+form_case "첫 ### 블록 안에만 있는 줄은 일반" 0 '일반'
+for v in '  **화면 형식**: DC' '> **화면 형식**: DC' '- **화면 형식**: DC' '**화면 형식** : DC'; do
+  form_sc "$V1" "$v"
+  form_case "필드 줄 꼴이 아닌 「${v}」 만 있으면 일반" 0 '일반'
+done
+form_sc 'cc-visual v2' '**화면 형식**: DC'
+form_case "머리가 cc-visual v1 이 아니어도 필드만 읽는다" 0 'DC'
+sed 's/owner-doc=docs\/reuse\.md/owner-doc=docs\/other.md/' "$RSC" > "$T/fsc" && mv "$T/fsc" "$RSC"
+form_case "owner-doc 이 다른 문서여도 필드만 읽는다" 0 'DC'
+form_sc "$V1" ''
+printf '%s\n' '<!doctype html>' '<body>' '<x-dc>' '<p>home</p>' '</x-dc>' '</body>' > "$FHOME"
+form_case "줄 없음인데 화면에 <x-dc> 가 있으면 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.home.html"
+form_sc "$V1" '**화면 형식**: dc'
+form_case "다른 값인데 화면에 <x-dc> 가 있으면 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.home.html"
+form_sc "$V1" '**화면 형식**: DC'
+form_case "DC 한 줄이면 <x-dc> 화면이어도 DC" 0 'DC'
+form_sc "$V1" ''
+cp "$T/fhome.keep" "$FHOME"
+printf '%s\n' '<!doctype html>' '<body><X-DC class="a">' '<p>list</p>' '</X-DC></body>' > "$FLIST"
+form_case "대문자 <X-DC> 도 형식 어긋남이고 그 화면 파일을 적는다" 1 "형식 어긋남 */docs/visual/docs-reuse.list.html"
+printf '%s\n' '<!doctype html>' '<body><x-dc' 'class="a">' '<p>list</p>' '</x-dc></body>' > "$FLIST"
+form_case "줄 끝에서 이름이 끝나는 여는 태그도 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.list.html"
+printf '%s\n' '<!doctype html>' '<body><x-dc/>' '</body>' > "$FLIST"
+form_case "/ 로 이름이 끝나는 여는 태그도 형식 어긋남" 1 "형식 어긋남 */docs/visual/docs-reuse.list.html"
+printf '%s\n' '<!doctype html>' '<body><!-- <x-dc> -->' '<p>list</p>' '</body>' > "$FLIST"
+form_case "HTML 주석 안의 <x-dc> 는 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><script>var s = "<x-dc>";</script>' '<p>list</p>' '</body>' > "$FLIST"
+form_case "인라인 스크립트 안의 <x-dc> 는 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><x-dcfoo>a</x-dcfoo>' '</body>' > "$FLIST"
+form_case "<x-dcfoo> 는 다른 태그라 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><x-dc>' '<p>list</p>' '</x-dc></body>' > "$FLIST"
+mv "$FLIST" "$T/flist.moved"
+form_case "<x-dc> 를 담은 화면 파일이 없으면 판정에 들지 않아 일반" 0 '일반'
+printf '%s\n' '<!doctype html>' '<body><!-- 닫히지 않은 주석' > "$FLIST"
+form_case "읽을 수 없는 화면 파일은 2" 2 '*'
+cp "$T/flist.keep" "$FLIST"; rm -f "$T/flist.moved"
+rm -f "$RSC"
+form_case "사이드카가 없으면 1" 1 '사이드카 없음'
+for args in "$RDOC --form --owner" "$RDOC --owner --form" "--form"; do
+  rc=0
+  # shellcheck disable=SC2086
+  bash "$CHECK" system $args > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && pass "system: 인자 「${args}」 는 2" || fail "system 인자 「${args}」 = ${rc}"
+done
+# The field leaves the flagless and --owner outputs as they were.
+write_reuse 발행됨
+plain_before=$(bash "$CHECK" system "$RDOC" 2>&1; echo "rc=$?")
+owner_before=$(bash "$CHECK" system "$RDOC" --owner 2>&1; echo "rc=$?")
+awk '{ print } /^\*\*상태\*\*:/ { print "**화면 형식**: DC" }' "$RSC" > "$T/fsc" && mv "$T/fsc" "$RSC"
+plain_after=$(bash "$CHECK" system "$RDOC" 2>&1; echo "rc=$?")
+owner_after=$(bash "$CHECK" system "$RDOC" --owner 2>&1; echo "rc=$?")
+[ "$plain_before" = "$plain_after" ] && [ "$owner_before" = "$owner_after" ] \
+  && pass "system: 화면 형식 줄이 있어도 플래그 없는 출력과 --owner 출력이 그대로다" \
+  || fail "system 출력이 바뀌었다: 「${plain_before}」→「${plain_after}」, 「${owner_before}」→「${owner_after}」"
+rm -f "$RSC"
 
 # --- confirm ------------------------------------------------------------------
 # The confirmation line sits right after `**출처**`; removing it in the

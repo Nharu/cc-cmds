@@ -166,6 +166,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/bg-reclaim-hook.sh\" batch",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PermissionRequest": [
@@ -267,6 +276,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/bg-reclaim-hook.sh\" stop-wait",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -311,6 +330,15 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-adopt.sh\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/bg-reclaim-hook.sh\" prompt",
             "timeout": 5
           }
         ]
