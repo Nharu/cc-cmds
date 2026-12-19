@@ -21,8 +21,9 @@ or `<PREFIX>_USER`/`<PREFIX>_PASS` (basic) - a file holding both forms is
 refused, and a prefix reaches only the read-only paths
 `CRED_READ_PATHS_BY_PREFIX` lists for it (a prefix with no list is refused).
 Only those keys are read. The
-argv carries a file name and a prefix, never a value, and every value read is
-replaced by `<가림>` wherever it would appear in the output or an error line.
+argv carries a file name and a prefix, never a value, and every value read but
+the base URL (`<PREFIX>_URL`, an address and not a secret) is replaced by
+`<가림>` wherever it would appear in the output or an error line.
 GitHub goes through `gh api` with whatever authentication `gh` finds in the
 environment.
 
@@ -32,8 +33,9 @@ credential header never travels to a host other than the base URL's.
 Exit codes: 0 the remote answered (`http-get`: any status; every other
 adapter: a 2xx), 1 a remote failure (the output names the failure kind
 only; a 2xx answer of any adapter but `http-get` that lacks a value the
-adapter returns is the kind `응답 꼴`), 2 an argument refused - nothing was
-sent.
+adapter returns is the kind `응답 꼴`, and a credential file that is absent,
+unusable or short of a key is the kind `자격`, with nothing sent), 2 an
+argument refused - nothing was sent.
 
 Run it by path, with no interpreter in front.
 """
@@ -94,6 +96,11 @@ class Refused(Exception):
 
 class Remote(Exception):
     """A remote failure; the message is the failure kind only."""
+
+
+# The one failure kind of a credential that cannot be used, whichever file and
+# whatever is wrong with it.
+CRED = "자격"
 
 
 # ---------------------------------------------------------------------------
@@ -196,18 +203,20 @@ def cred_path_ok(path, prefix):
 
 
 def open_url_ok(url):
+    """An `http-get` target with no credential: https, no user part and no
+    `?` - a query can carry a token, and the argv is recorded."""
     p = urllib.parse.urlsplit(url)
     return (p.scheme == "https" and bool(p.hostname) and "@" not in p.netloc
-            and p.username is None and p.password is None)
+            and p.username is None and p.password is None and "?" not in url)
 
 
 def cred_values(name, keys):
     values, why = cc_tracker.read_cred_keys(name, keys)
     if why == "cred-name":
         raise Refused("credential file name must match ^[a-z0-9][a-z0-9-]*\\.env$")
-    remember(values.values())
+    remember(v for k, v in values.items() if not k.endswith("_URL"))
     if why is not None:
-        raise Remote(why)
+        raise Remote(CRED)
     return values
 
 
@@ -232,9 +241,9 @@ def clickup_token():
         base = cc_tracker.clickup_base()
     except cc_tracker.UsageError as e:
         raise Refused(str(e))
-    token, why = cc_tracker.read_clickup_token()
+    token, _why = cc_tracker.read_clickup_token()
     if token is None:
-        raise Remote(why)
+        raise Remote(CRED)
     remember([token])
     return base, token
 
@@ -352,7 +361,7 @@ def read_adapter(adapter, args):
         need(BUILD_RE.match(build), "build must be a number or lastSuccessfulBuild")
         v = cred_values(cred, ("JENKINS_URL", "JENKINS_USER", "JENKINS_PASS"))
         if not all(k in v for k in ("JENKINS_URL", "JENKINS_USER", "JENKINS_PASS")):
-            raise Remote("cred-keys")
+            raise Remote(CRED)
         need(base_url_ok(v["JENKINS_URL"]), "the credential file's base URL must be https")
         out["target"] = "%s %s" % (job, build)
         url = "%s%s/%s/api/json" % (v["JENKINS_URL"].rstrip("/"),
@@ -396,7 +405,7 @@ def read_adapter(adapter, args):
         target = args[0]
         headers = {}
         if cred is None:
-            need(open_url_ok(target), "without --cred the target is an https URL with no user part")
+            need(open_url_ok(target), "without --cred the target is an https URL with no user part and no ?")
             url = target
             out["target"] = urllib.parse.urlsplit(target)._replace(query="", fragment="").geturl()
         else:
@@ -408,7 +417,7 @@ def read_adapter(adapter, args):
             v = cred_values(cred, keys)
             base = v.get(prefix + "_URL")
             if base is None:
-                raise Remote("cred-keys")
+                raise Remote(CRED)
             need(base_url_ok(base), "the credential file's base URL must be https")
             need(not (prefix + "_TOKEN" in v and (prefix + "_USER" in v or prefix + "_PASS" in v)),
                  "the credential file holds both %s_TOKEN and %s_USER/%s_PASS - which one reads is unclear"
@@ -418,7 +427,7 @@ def read_adapter(adapter, args):
             elif prefix + "_USER" in v and prefix + "_PASS" in v:
                 headers["Authorization"] = basic(v[prefix + "_USER"], v[prefix + "_PASS"])
             else:
-                raise Remote("cred-keys")
+                raise Remote(CRED)
             remember([headers["Authorization"], headers["Authorization"].split(" ", 1)[1]])
             url = base.rstrip("/") + target
             out["target"] = target.partition("?")[0]

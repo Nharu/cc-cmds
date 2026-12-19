@@ -18,8 +18,9 @@ Routes:
                                     the posted text as `<work dir>/posted-<id>.txt`
   PUT  /api/v2/task/<id>            sets its status
   GET  /job/<job…>/<build>/api/json a Jenkins build (`job/redir` answers 302,
-                                    `job/echo` puts the Authorization header in
-                                    the body so the caller's masking is seen,
+                                    `job/echo` puts the Authorization header and
+                                    its own base URL in the body so the caller's
+                                    masking is seen,
                                     `job/bare` answers 200 with no commit)
   GET  /leak/…                      where a followed redirect would land
 """
@@ -90,7 +91,8 @@ class H(BaseHTTPRequestHandler):
             if self.path.startswith("/job/redir/"):
                 return self.away("jenkins")
             if self.path.startswith("/job/echo/"):
-                return self.reply(200, {"auth": self.headers.get("Authorization", "")})
+                return self.reply(200, {"auth": self.headers.get("Authorization", ""),
+                                        "url": "http://127.0.0.1:%d" % PORT[0]})
             if self.path.startswith("/job/bare/"):
                 return self.reply(200, {"number": 43, "result": "SUCCESS", "timestamp": 1765500000000})
             return self.reply(200, {"number": 42, "result": "SUCCESS", "timestamp": 1765500000000,

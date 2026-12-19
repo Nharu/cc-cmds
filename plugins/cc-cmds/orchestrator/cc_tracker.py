@@ -187,8 +187,10 @@ def read_cred_keys(name, keys):
     `name` is a bare file name in the store, never a path. Only the keys in
     `keys` are read; any other line of the file - an admin account's key in
     the same file, say - is skipped without being kept. `values` maps each key
-    found with a non-empty value. reason is None, 'cred-name', 'cred-absent'
-    or 'cred-invalid'. No path here prints a line of the file.
+    found to its value; a wanted key the file does not name is left out of it,
+    while one written with an empty value makes the whole file unusable.
+    reason is None, 'cred-name', 'cred-absent' or 'cred-invalid'. No path here
+    prints a line of the file.
     """
     if not isinstance(name, str) or not CRED_FILE_RE.match(name):
         return {}, "cred-name"
@@ -208,8 +210,9 @@ def read_cred_keys(name, keys):
                 if not sep or key not in wanted or key in values:
                     continue
                 value = value.strip().strip('"')
-                if value:
-                    values[key] = value
+                if not value:
+                    return {}, "cred-invalid"
+                values[key] = value
     except (OSError, UnicodeDecodeError):
         return {}, "cred-invalid"
     return values, None
