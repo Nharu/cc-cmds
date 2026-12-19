@@ -164,10 +164,19 @@
 #   seed               copy the plugin seed to the host file only when the host
 #                      file is absent (file 644, a new directory 700). Refused
 #                      inside a run.
-#   append <line>      append one approved ban line after checking its form.
+#   append [--from <doc>] <line>
+#                      append one approved ban line after checking its form.
 #                      Takes the ban line itself or a sidecar candidate line
-#                      (`- \`<id>\` | ... — <n>회 <screen id>`). Refused inside
-#                      a run, except in the visual publish stage (below).
+#                      (`- \`<id>\` | ... — <n>회 <screen id>`), whole or with
+#                      the `- `, the backticks or the source tail already
+#                      gone. With --from the design document's sidecar then
+#                      loses that id's lines under `### 금지 후보`, and the
+#                      heading when none is left; a list that already holds the
+#                      very same line is not changed and only the sidecar is.
+#                      Another line of the same id is refused either way. When
+#                      the sidecar cannot be changed the added line stays and
+#                      the exit code is 3. Refused inside a run, except in the
+#                      visual publish stage (below).
 #   snapshot [--part models|bans]
 #                      the unattended copy: find the run's interview record by
 #                      path convention, check it against the manifest's
@@ -233,6 +242,8 @@
 #       canvas pin
 #   2 — usage error (a document argument that does not resolve included), or a
 #       subcommand refused because it runs inside a run
+#   3 — append --from: the line is on the host ban list, the sidecar line could
+#       not be removed
 #
 # Compatibility: bash 3.2 (macOS) — no associative arrays, no `mapfile`; BSD
 # and GNU userland alike; `grep -E` only.
@@ -252,7 +263,7 @@ MODEL_KEYS='ds-generate screen-generate polish implement-large implement-large-t
 MODEL_VOCAB='opus sonnet haiku fable'
 
 usage() {
-  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append <줄> | snapshot [--part models|bans]" >&2
+  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append [--from <문서>] <줄> | snapshot [--part models|bans]" >&2
   exit 2
 }
 
@@ -1406,18 +1417,84 @@ ban_line_check() {
   printf '%s\n' "$id"
 }
 
+# Print <line> as a ban line. A sidecar candidate line is
+# ``- `<id>` | ... — <n>회 <screen id>``, and a caller may hand it over with part
+# of that decoration already gone, so each of the three steps applies whatever
+# the others found: the leading `- `, the one pair of backticks around a leading
+# id, and the source tail. A backtick in the description or the pattern stays.
+# The gate reads the id by the same steps (`gate_ban_line_id`).
+ban_line_normalize() {
+  local line=$1 rest
+  line=${line#'- '}
+  case "$line" in
+    \`*\`*) rest=${line#\`}; line=${rest%%\`*}${rest#*\`} ;;
+  esac
+  printf '%s' "$line" | sed -E 's/ — [0-9]+회 [a-z0-9-]+$//'
+}
+
+# sidecar_ban_drop <id> — remove this id's lines from the `### 금지 후보` block
+# of the sidecar `doc_locate` found, and the heading too when only blank lines
+# are left under it. Every other byte stays, the missing final newline
+# included. No sidecar or no such line is a success that writes nothing. Returns
+# 1 with the reason on stderr when the sidecar is another document's or the
+# write fails.
+sidecar_ban_drop() {
+  local id=$1 line norm n=0 head=0 left=0 hit=0 del=' ' owner nl=1 tmp
+  [ -f "$SIDECAR" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case "$line" in
+      '## '*|'### '*)
+        [ "$hit" = 0 ] || [ "$left" != 0 ] || del="$del$head "
+        head=0; left=0; hit=0
+        [ "$(trim "$line")" != '### 금지 후보' ] || head=$n
+        continue
+        ;;
+    esac
+    [ "$head" != 0 ] && [ -n "$(trim "$line")" ] || continue
+    norm=$(ban_line_normalize "$line")
+    norm=${norm%%' | '*}
+    if [ "$norm" = "$id" ]; then
+      del="$del$n "; hit=1
+    else
+      left=$((left + 1))
+    fi
+  done < "$SIDECAR"
+  [ "$hit" = 0 ] || [ "$left" != 0 ] || del="$del$head "
+  [ "$del" != ' ' ] || return 0
+  owner=$(sed -n '1,2p' "$SIDECAR" | { grep -E '^<!-- cc-visual v1;' || true; } | sed -n '1p' \
+    | sed -nE 's/^.*owner-doc=([^;]*);.*$/\1/p')
+  owner=$(trim "$owner")
+  if [ "$owner" != "$DOC_KEY" ]; then
+    echo "사이드카에서 지우지 못했다 — 사이드카의 owner-doc '${owner}' 이 이 문서 '${DOC_KEY}' 가 아니다: ${SIDECAR}" >&2
+    return 1
+  fi
+  [ -z "$(tail -c 1 "$SIDECAR")" ] || nl=0
+  tmp=$(mktemp "$(dirname "$SIDECAR")/.visual.XXXXXX") || {
+    echo "사이드카에서 지우지 못했다 — 같은 디렉터리에 임시 파일을 만들 수 없다: ${SIDECAR}" >&2
+    return 1
+  }
+  if ! cp -p "$SIDECAR" "$tmp" || ! LC_ALL=C awk -v del="$del" -v nl="$nl" '
+      index(del, " " NR " ") { next }
+      { if (w > 0) printf "\n"; printf "%s", $0; w++ }
+      END { if (w > 0 && nl) printf "\n" }
+    ' "$SIDECAR" > "$tmp" || ! mv "$tmp" "$SIDECAR"; then
+    rm -f "$tmp"
+    echo "사이드카에서 지우지 못했다 — 파일을 바꿔 쓸 수 없다: ${SIDECAR}" >&2
+    return 1
+  fi
+  echo "사이드카에서 지웠다 — ${id}"
+}
+
 cmd_append() {
   refuse_in_run_unless_publish append
-  [ $# -eq 1 ] || usage
-  local line=$1 id why t
-  # A sidecar candidate line: - `<id>` | ... — <n>회 <screen id>
-  case "$line" in
-    '- `'*)
-      line=${line#'- `'}
-      line=${line/\`/}
-      line=$(printf '%s' "$line" | sed -E 's/ — [0-9]+회 [a-z0-9-]+$//')
-      ;;
+  local line doc='' id why t
+  case $# in
+    1) [ "$1" != --from ] || usage; line=$1 ;;
+    3) [ "$1" = --from ] || usage; doc=$2; line=$3; doc_locate "$doc" || exit 2 ;;
+    *) usage ;;
   esac
+  line=$(ban_line_normalize "$line")
   if ! why=$(ban_line_check "$line"); then
     echo "덧붙이지 않았다 — ${why}" >&2
     exit 1
@@ -1426,6 +1503,13 @@ cmd_append() {
   if [ ! -f "$BANS_FILE" ]; then
     echo "덧붙이지 않았다 — 호스트 파일이 없다 (먼저 visual-config.sh seed)" >&2
     exit 1
+  fi
+  if [ -n "$doc" ] && grep -qxF -- "$line" "$BANS_FILE"; then
+    # The same line is already there: an earlier call added it and could not
+    # drop the candidate, so only the sidecar is left to do.
+    echo "같은 줄이 이미 있다 — ${id}"
+    sidecar_ban_drop "$id" || exit 3
+    return 0
   fi
   if grep -qE "^${id} \\| " "$BANS_FILE"; then
     echo "덧붙이지 않았다 — id '${id}' 가 이미 있다" >&2
@@ -1440,6 +1524,7 @@ cmd_append() {
   chmod 644 "$t"
   mv "$t" "$BANS_FILE"
   echo "덧붙였다 — ${id}"
+  [ -z "$doc" ] || sidecar_ban_drop "$id" || exit 3
 }
 
 # --- snapshot -----------------------------------------------------------------

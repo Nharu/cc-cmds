@@ -3271,6 +3271,104 @@ ap_check_row "" "" "other" >> "$MANIFEST"
 ap_refuse_case "대상 불일치" "킥오프가 그 대상의 트리에서 점검하지 않았다"
 ap_wt_clean
 
+# (4u) 대상별 매니페스트 — 적용 지점과 적용 프로브가 (대상별) 이고 대상마다 제 줄과 행이
+# 있다. 세그먼트는 제 레포의 명령만 돌리고, 한 대상의 진입 스크립트가 바뀌면 그 대상의
+# 적용만 멈추며, 대상을 정할 수 없는 세그먼트는 「적용 없음」이 아니라 park 다. 둘째 레포는
+# 첫 레포의 복제라 같은 머지 커밋을 지닌다.
+AP_REPO2="$AP_DIR/repo2"
+git clone -q "$AP_REPO" "$AP_REPO2" >/dev/null 2>&1
+AP_REPO2=$(cd "$AP_REPO2" && pwd -P)
+for ap_al in only two; do
+  cat > "$AP_DIR/mt-$ap_al.sh" <<EOF
+#!/bin/sh
+# cc-apply-check: v1
+if [ -n "\${CC_APPLY_CHECK:-}" ]; then echo 'cc-apply-check: ok'; exit 0; fi
+echo $ap_al >> $AP_CNT
+echo 0 > $AP_DIR/mt-$ap_al.st
+EOF
+done
+ap_mt_cmd() { printf 'sh %s/mt-%s.sh' "$AP_DIR" "$1"; }
+ap_mt_probe() { printf 'exit $(cat %s/mt-%s.st)' "$AP_DIR" "$1"; }
+ap_mt_need() { if [ "$1" = only ]; then printf 21; else printf 22; fi; }
+ap_mt_reset() {   # ap_mt_reset — 두 대상 모두 적용이 필요한 상태, 빈 원장과 실행 기록
+  : > "$LEDGER"; : > "$AP_CNT"
+  printf '21\n' > "$AP_DIR/mt-only.st"; printf '22\n' > "$AP_DIR/mt-two.st"
+}
+{
+  printf '# a\n<!-- cc-run-manifest v1; run-id=ap; anchor-key=k -->\n\n## 대상\n'
+  printf -- '- `target` | 별칭=only | 메인 워크트리=%s | 공통 git 디렉터리=%s | 베이스 브랜치=main | 홈=예 | 원격 슬러그=o/repo | 절단점=배포 | 말단 행위 상한=없음\n' "$AP_REPO" "$AP_CG"
+  printf -- '- `target` | 별칭=two | 메인 워크트리=%s | 공통 git 디렉터리=%s/.git | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=o/two | 절단점=배포 | 말단 행위 상한=없음\n\n' "$AP_REPO2" "$AP_REPO2"
+  printf '## 요소\n**적용 주체**: 파이프라인\n**적용 지점**: (대상별)\n**적용 프로브**: (대상별)\n'
+  for ap_al in only two; do
+    printf '**적용 지점@%s**: `%s`\n**적용 프로브@%s**: `%s`\n' "$ap_al" "$(ap_mt_cmd "$ap_al")" "$ap_al" "$(ap_mt_probe "$ap_al")"
+    printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=0 | 필요=%s | 프로브 sha256=%s\n' "$ap_al" "$(ap_mt_need "$ap_al")" \
+      "$(apply_probe_sha "$(ap_mt_probe "$ap_al")")"
+  done
+  printf '\n## 인가\n'
+  for ap_al in only two; do
+    printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+      "$(apply_probe_sha "$(ap_mt_cmd "$ap_al")")" "$(apply_probe_sha "$(ap_mt_probe "$ap_al")")" \
+      "$(shasum -a 256 < "$AP_DIR/mt-$ap_al.sh" | cut -d' ' -f1)" "$ap_al" "$AP_SHA"
+  done
+} > "$AP_DIR/plan-mt.md"
+MANIFEST="$AP_DIR/plan-mt.md"
+printf 'segA\t`o/repo`\ta.txt\t없음\nsegB\t`o/two`\ta.txt\t없음\nsegC\t`o/none`\ta.txt\t없음\n' > "$RUN_DIR/plan.tsv"
+ap_mt_clean() {   # ap_mt_clean — 두 레포의 적용 워크트리를 치운다
+  local s r w
+  for s in segA segB; do
+    r="$AP_REPO"; [ "$s" = segA ] || r="$AP_REPO2"
+    w="$(apply_worktree "$s")"
+    [ ! -d "$w" ] || ( cd "$r" && git worktree remove --force "$w" && git worktree prune ) >/dev/null 2>&1
+  done
+  return 0
+}
+
+ap_mt_reset
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 첫 대상의 세그먼트는 제 명령만 한 번 돌리고 수렴한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+ap_rc=0; apply_stage segB || ap_rc=$?
+check "대상별: 둘째 대상의 세그먼트는 제 명령만 한 번 돌리고 수렴한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only two "
+ap_mt_clean
+
+ap_mt_reset
+cp "$AP_DIR/mt-two.sh" "$AP_DIR/mt-two.keep"; printf '# 고침\n' >> "$AP_DIR/mt-two.sh"
+ap_rc=0; apply_stage segB || ap_rc=$?
+if [ "$ap_rc" != 0 ] && [ ! -s "$AP_CNT" ]; then ok "대상별: 진입 스크립트가 바뀐 대상의 적용은 명령 없이 멈춘다"
+else bad "대상별 진입 불일치" "rc=$ap_rc 실행 $(tr '\n' ' ' < "$AP_CNT")"; fi
+check "대상별: 그 park 가 점검=진입 불일치 를 싣는다" \
+  "$( { grep -F '`segment`' "$LEDGER" || true; } | tail -1 | grep -c '적용=사전 실패 | 점검=진입 불일치' || true)" "1"
+RUN_HALTED=0; rm -f "$RUN_DIR/halted-repo.txt" "$RUN_DIR/halted-segments.txt"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 다른 대상의 적용은 그대로 수렴한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+mv "$AP_DIR/mt-two.keep" "$AP_DIR/mt-two.sh"
+ap_mt_clean
+
+ap_mt_reset
+ap_rc=0; apply_stage segC || ap_rc=$?
+if [ "$ap_rc" != 0 ] && [ ! -s "$AP_CNT" ]; then ok "대상별: 대상을 정할 수 없는 세그먼트는 명령 없이 멈춘다"
+else bad "대상별 대상 미상" "rc=$ap_rc 실행 $(tr '\n' ' ' < "$AP_CNT")"; fi
+case "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" in
+  *"대상(미상)의 적용 명령을 매니페스트에서 읽을 수 없다"*) ok "대상별: 그 park 사유가 명령을 읽지 못한 것을 말한다" ;;
+  *) bad "대상별 대상 미상 park" "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" ;;
+esac
+RUN_HALTED=0; rm -f "$RUN_DIR/halted-repo.txt" "$RUN_DIR/halted-segments.txt"
+
+# 슬라이스 선언이 머지에서 멈추는 세그먼트는 대상의 절단점이 배포이고 명령이 있어도
+# 적용하지 않는다 — 게이트가 그 머지를 세그먼트의 끝으로 읽는 것과 같다. 같은 문서에서
+# 절단점을 선언하지 않은 세그먼트는 대상 행의 배포를 읽어 그대로 적용한다.
+AP_MT_DOC="$AP_DIR/mt-doc.md"
+printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 segB — 머지까지\n\n**스킬**: implement\n**레포**: o/two\n**선언 파일**: `a.txt`\n**선행**: 없음\n**절단점**: 머지\n' > "$AP_MT_DOC"
+DOC="$AP_MT_DOC"
+ap_mt_reset
+ap_rc=0; apply_stage segB || ap_rc=$?
+check "대상별: 슬라이스 절단점이 머지인 세그먼트는 대상의 명령을 돌리지 않고 끝난다" \
+  "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")|$( { grep -c . "$LEDGER" || true; } )" "0||0"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 절단점을 선언하지 않은 세그먼트는 대상 행의 배포로 적용한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+DOC=""
+ap_mt_clean
+printf 'segA\t`o/repo`\ta.txt\t없음\n' > "$RUN_DIR/plan.tsv"
+
 # (5) 사전 21 → 명령 exit 1 → 사후 21 — 적용 불명. 재시도 0회, 워크트리 보존, 사람
 # 대조 표시. 명령이 실패했으니 대상 결함 신호(exit 0 인데 사후가 「필요」)가 아니고,
 # 선언된 반경 정지가 그대로 선다.
@@ -8258,15 +8356,14 @@ if [ -f "$FEED_SH" ]; then
   ( : ) & dead_pid=$!
   wait "$dead_pid" 2>/dev/null || true
 
-  # --- THE ACQUISITION WINDOW, AND IT IS THE DEFECT ITSELF -------------------
+  # --- THE ACQUISITION WINDOW, INSIDE THE GRACE PERIOD -----------------------
   #
-  # Token present, ownership record absent: the state a holder passes through
-  # between winning the `mkdir` and writing down who it is. While the record
-  # lived in a separate file the liveness test opened by asking whether that file
-  # existed, so this state answered "nobody holds this" and an arriving instance
-  # reclaimed a lock whose owner was alive and running. Nothing asserted it,
-  # because every fixture created the two artifacts together and so never stood
-  # in the window the two-artifact design opened.
+  # Token present, ownership record absent, and the directory made just now: the
+  # state a holder passes through between winning the `mkdir` and writing down
+  # who it is. Inside the grace period this reads as alive, so an arriving
+  # instance backs off with 0, reclaims nothing, leaves the lock in place, and
+  # says it is waiting on a record rather than that a channel is running — with
+  # no empty `(pid )` pair, because there is no pid to show.
   rm -rf "$FEED_LD"
   mkdir -p "$FEED_LD"
   feed_once _win
@@ -8281,6 +8378,73 @@ if [ -f "$FEED_SH" ]; then
   else
     bad "피드 락" "물러나면서 획득 중인 락을 지웠다"
   fi
+  if grep -qF '(pid )' "$FEED_RD/out_win" 2>/dev/null; then
+    bad "피드 락" "기록 없는 락 앞에서 빈 pid 괄호를 찍었다: $(tr '\n' ' ' < "$FEED_RD/out_win")"
+  else
+    ok "기록 없는 락 앞에서 빈 pid 괄호를 찍지 않는다"
+  fi
+  if grep -q '주인 기록이 아직 없습니다' "$FEED_RD/out_win" 2>/dev/null; then
+    ok "기록 없는 락 때문에 물러난다는 것을 따로 말한다"
+  else
+    bad "피드 락" "기록 없는 락 앞에서 물러난 까닭을 말하지 않았다: $(tr '\n' ' ' < "$FEED_RD/out_win")"
+  fi
+
+  # --- AN UNRECORDED LOCK PAST THE GRACE PERIOD IS AN ORPHAN ----------------
+  #
+  # A reboot or a kill between the `mkdir` and the record leaves a directory
+  # with no holder that nothing will ever record. Old enough, it is reclaimed on
+  # the first re-arm and the channel comes up; a lock whose modification time
+  # is far in the future (the clock stepped back after it was made) is the same.
+  #
+  # The channel says `채널 시작` only on a pass that emits no ledger row and
+  # finds no earlier beat, so the cursor is set to the fixture ledger's one row
+  # first; otherwise the pass prints that row and the start line never appears.
+  # The cursor, beat and read mark these two runs leave are removed after them,
+  # so the cases below see the run directory as they did before.
+  rm -rf "$FEED_LD"
+  mkdir -p "$FEED_LD"
+  touch -t 200001010000 "$FEED_LD"
+  printf '1\n' > "$FEED_RD/feed.cursor"
+  feed_once _stale
+  check "기록 없는 오래된 락 앞에서 재장전은 0 으로 끝난다" "$feed_rc" "0"
+  if grep -q '회수' "$FEED_RD/err_stale" 2>/dev/null; then
+    ok "기록 없는 오래된 락을 회수한다"
+  else
+    bad "피드 락" "기록 없는 오래된 락을 회수하지 않았다: $(tr '\n' ' ' < "$FEED_RD/err_stale")"
+  fi
+  if grep -q '채널 시작' "$FEED_RD/out_stale" 2>/dev/null; then
+    ok "기록 없는 오래된 락을 회수한 뒤 채널이 선다"
+  else
+    bad "피드 락" "기록 없는 오래된 락 뒤에 채널이 서지 않았다: $(tr '\n' ' ' < "$FEED_RD/out_stale")"
+  fi
+  if grep -q '이미 돌고 있습니다' "$FEED_RD/out_stale" 2>/dev/null; then
+    bad "피드 락" "기록 없는 오래된 락을 살아 있는 채널로 읽었다"
+  else
+    ok "기록 없는 오래된 락을 살아 있는 채널로 읽지 않는다"
+  fi
+  if [ -d "$FEED_LD" ]; then
+    bad "피드 락" "기록 없는 오래된 락을 회수한 실행이 락을 남겼다"
+  else
+    ok "기록 없는 오래된 락을 회수한 실행은 끝난 뒤 락을 남기지 않는다"
+  fi
+
+  rm -rf "$FEED_LD"
+  mkdir -p "$FEED_LD"
+  touch -t 209901010000 "$FEED_LD"
+  feed_once _future
+  check "기록 없는 미래 시각 락 앞에서 재장전은 0 으로 끝난다" "$feed_rc" "0"
+  if grep -q '회수' "$FEED_RD/err_future" 2>/dev/null; then
+    ok "기록 없는 미래 시각 락을 회수한다"
+  else
+    bad "피드 락" "기록 없는 미래 시각 락을 회수하지 않았다: $(tr '\n' ' ' < "$FEED_RD/err_future")"
+  fi
+  if [ -d "$FEED_LD" ]; then
+    bad "피드 락" "기록 없는 미래 시각 락을 회수한 실행이 락을 남겼다"
+  else
+    ok "기록 없는 미래 시각 락을 회수한 실행은 끝난 뒤 락을 남기지 않는다"
+  fi
+  rm -rf "$FEED_LD"
+  rm -f "$FEED_RD/feed.cursor" "$FEED_RD/feed.heartbeat" "$FEED_RD/.feed.readmark"
 
   # --- AND THE SETTLED ORPHAN IS STILL RECLAIMED ----------------------------
   #

@@ -35,6 +35,7 @@ holders=()
 
 cleanup() {
   local p
+  : > "$work/sim.stop"
   for p in ${holders[@]+"${holders[@]}"}; do kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
   rm -rf "$work"
@@ -173,6 +174,7 @@ queued ./run-e2e*
 exclude make test-lint*
 weight make build* 7
 device ./run-e2e* device:ios:*
+weight adb -s emu7 * 1
 weight broken
 EOF
 cls_case "declared queued with device" "queued *|./run-e2e%20smoke device:ios:\\*" "./run-e2e smoke" "$decl/sub"
@@ -190,6 +192,38 @@ got=$(clsw "bash -c 'cargo test'" "$decl")
 [[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
 [[ "$got" == "queued $decl|make%20test -" ]] && ok "classify: key names the top level" || bad "classify: key names the top level" "got [$got]"
+
+# clsd <line> [cwd]: HQ_V_DEVOP of the line, `-` when empty.
+clsd() { ( . "$src/classify.sh"; _hq_text_verdict "$1" "${2:-$decl}" 0; printf '%s\n' "${HQ_V_DEVOP:--}" ); }
+devop_case() {
+  local name=$1 want=$2 got
+  got=$(clsd "$3" "${4:-$decl}")
+  if [[ "$got" == "$want" ]]; then ok "classify: $name"; else bad "classify: $name" "got [$got] want [$want]"; fi
+}
+devop_case "device operations only are marked" 1 "bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'"
+devop_case "a build beside a device operation is not" - "bash -c 'true || adb -s emu1 shell input tap 1 2 || make build; echo in'"
+devop_case "simctl boot is a device operation" 1 "xcrun simctl boot U1"
+devop_case "a declared weight takes the mark away" - "adb -s emu7 shell input tap 1 2"
+devop_case "an adb command that holds no device is not queued" - "adb devices"
+devop_case "a device test run is not a device operation" - "maestro test flow.yaml"
+
+# A main checkout, three linked worktrees of it (w2's `.git` file holds a
+# relative path) and a submodule.
+main="$work/main"
+mkdir -p "$main/.git" "$main/vendor" "$work/w1" "$work/w2" "$work/w3"
+printf 'gitdir: %s/.git/worktrees/w1\n' "$main" > "$work/w1/.git"
+printf 'gitdir: ../main/.git/worktrees/w2\n' > "$work/w2/.git"
+printf 'gitdir: %s/.git/worktrees/w3\n' "$main" > "$work/w3/.git"
+printf 'gitdir: ../.git/modules/vendor\n' > "$main/vendor/.git"
+want="queued $main|make%20test -"
+got=$(cls "make test" "$main")
+[[ "$got" == "$want" ]] && ok "classify: a main checkout's key names its own top level" || bad "classify: a main checkout's key names its own top level" "got [$got]"
+got=$(cls "make test" "$work/w1")
+[[ "$got" == "$want" ]] && ok "classify: a linked worktree has the main checkout's key" || bad "classify: a linked worktree has the main checkout's key" "got [$got]"
+got=$(cls "make test" "$work/w2")
+[[ "$got" == "$want" ]] && ok "classify: a linked worktree with a relative gitdir has it too" || bad "classify: a linked worktree with a relative gitdir has it too" "got [$got]"
+got=$(cls "make test" "$main/vendor")
+[[ "$got" == "queued $main/vendor|make%20test -" ]] && ok "classify: a submodule's key names its own top level" || bad "classify: a submodule's key names its own top level" "got [$got]"
 
 # The role a queued verdict carries: `serve` for a dev server, `client` for a
 # playwright test, empty otherwise. The cases read from a directory with a
@@ -348,10 +382,10 @@ fresh
 out=$(HOSTQ_DISABLE=1 bash "$engine" run -- sh -c 'echo "[${CC_HOSTQ_LEASE:-}]"')
 [[ "$out" == "[a-"* ]] && ok "settings: HOSTQ_DISABLE in the environment does nothing" || bad "settings: HOSTQ_DISABLE in the environment does nothing" "out=[$out]"
 fresh
-printf 'HOSTQ_CAPACITY=abc\nnot a setting\nHOSTQ_NOPE=1\nci-device a b\nHOSTQ_LOAD_FACTOR=2.5\n' > "$conf"
+printf 'HOSTQ_CAPACITY=abc\nnot a setting\nHOSTQ_NOPE=1\nci-device a b\nHOSTQ_LOAD_FACTOR=2.5\nHOSTQ_LIGHT_WEIGHT=0\n' > "$conf"
 out=$(bash "$engine" run -- echo ran 2> "$work/c.err")
 n=$(grep -c '경고 — 설정' "$work/c.err")
-[[ "$out" == ran && "$n" == 4 ]] && ok "settings: bad lines are warned about and ignored" || bad "settings: bad lines are warned about and ignored" "n=$n $(cat "$work/c.err")"
+[[ "$out" == ran && "$n" == 5 ]] && ok "settings: bad lines are warned about and ignored" || bad "settings: bad lines are warned about and ignored" "n=$n $(cat "$work/c.err")"
 
 # --- the engine: admission ------------------------------------------------------------
 
@@ -390,7 +424,7 @@ hold --weight 1
 h1=$holder
 set_now 1000100
 set_load 9
-bgrun load --weight 1 -- echo in
+bgrun load --weight 2 -- echo in
 sleep 0.6
 if kill -0 "$bg" 2>/dev/null; then ok "load: a run waits while load1 is high"; else bad "load: a run waits while load1 is high"; fi
 set_load 0.5
@@ -398,10 +432,10 @@ wait_until gone "$bg" && ok "load: the run goes in when the load drops" || bad "
 drop "$h1"
 
 fresh
-hold --weight 1
+hold --weight 2
 h1=$holder
 set_now 1000005
-bgrun settle --weight 1 -- echo in
+bgrun settle --weight 2 -- echo in
 sleep 0.6
 if kill -0 "$bg" 2>/dev/null; then ok "settle: a run waits within the settle time"; else bad "settle: a run waits within the settle time"; fi
 set_now 1000020
@@ -479,16 +513,17 @@ clash "$both" device:ios:U1 && clash device:ios:U1 "$both" && clash "$both" 'dev
   && ok "device: several keys leave other devices free" || bad "device: several keys leave other devices free"
 
 fresh
-hold --weight 2
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 4
 h1=$holder
 set_now 1000100
-hold --weight 1
+hold --weight 2
 h2=$holder
 set_now 1000200
-bgrun hol1 --weight 2 -- echo big
+bgrun hol1 --weight 4 -- echo big
 x1=$bg
 wait_until is_n tickets 1
-bgrun hol2 --weight 1 -- echo small
+bgrun hol2 --weight 2 -- echo small
 x2=$bg
 wait_until is_n tickets 2
 sleep 0.6
@@ -498,11 +533,231 @@ drop "$h2"
 wait_until gone "$x1"
 wait_until gone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
 
+# --- the engine: light runs ------------------------------------------------------------
+# A light run that must not wait is started in the background and must end
+# while the clock stays where the case put it.
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt1 --weight 1 -- echo in
+wait_until gone "$bg" && [[ "$(cat "$work/lt1.out")" == in && "$(now)" == 1000100 ]] \
+  && ok "light: a light run goes in while load1 is high" || bad "light: a light run goes in while load1 is high" "$(cat "$work/lt1.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000005
+bgrun lt2 --weight 1 -- echo in
+wait_until gone "$bg" && [[ "$(now)" == 1000005 ]] \
+  && ok "light: a light run goes in within the settle time" || bad "light: a light run goes in within the settle time" "$(cat "$work/lt2.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000010
+bgrun lt3 --weight 1 -- echo in
+wait_until gone "$bg"
+[[ "$(cat "$CC_HOSTQ_DIR/last-admit")" == 1000000 ]] && ok "light: a light admission leaves last-admit alone" || bad "light: a light admission leaves last-admit alone" "$(cat "$CC_HOSTQ_DIR/last-admit")"
+set_now 1000016
+bgrun lt3b --weight 2 -- echo in
+wait_until gone "$bg" && [[ "$(now)" == 1000016 ]] \
+  && ok "light: the settle time counts from the last heavy admission" || bad "light: the settle time counts from the last heavy admission" "$(cat "$work/lt3b.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 2
+h2=$holder
+bgrun lt4 --weight 1 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a light run waits for capacity"; else bad "light: a light run waits for capacity"; fi
+drop "$h2"
+wait_until gone "$bg" && ok "light: it goes in once capacity is free" || bad "light: it goes in once capacity is free"
+drop "$h1"
+
+fresh
+hold --weight 1 --device device:android:emu1
+h1=$holder
+set_load 9
+bgrun lt5 --weight 1 --device device:android:emu1 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a light run waits for its device"; else bad "light: a light run waits for its device"; fi
+drop "$h1"
+wait_until gone "$bg" && ok "light: it goes in once the device is free" || bad "light: it goes in once the device is free"
+
+# A heavy ticket blocked by capacity: leases 2 and 1 of 4, the ticket weighs 2.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 1
+h2=$holder
+set_now 1000200
+bgrun lt6h --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+bgrun lt6 --weight 1 -- echo in
+wait_until gone "$bg" && kill -0 "$x1" 2>/dev/null \
+  && ok "light: a light run passes a heavy ticket blocked by capacity" || bad "light: a light run passes a heavy ticket blocked by capacity"
+drop "$h1"
+drop "$h2"
+wait_until gone "$x1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt7h --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+bgrun lt7 --weight 1 -- echo in
+wait_until gone "$bg" && kill -0 "$x1" 2>/dev/null \
+  && ok "light: a light run passes a heavy ticket blocked by load" || bad "light: a light run passes a heavy ticket blocked by load"
+set_load 0.1
+wait_until gone "$x1" && ok "light: the passed heavy ticket goes in when the load drops" || bad "light: the passed heavy ticket goes in when the load drops"
+drop "$h1"
+
+# The heavy run keeps its lease until rel8 exists; the light run counts the
+# leases when it starts, so 3 means the heavy run went in first.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 1
+h2=$holder
+set_now 1000200
+bgrun lt8h --weight 2 -- sh -c "while [ ! -e '$work/rel8' ]; do sleep 0.1; done"
+x1=$bg
+wait_until is_n tickets 1
+set_now 1000801
+bgrun lt8 --weight 1 -- sh -c 'ls "$CC_HOSTQ_DIR/leases" | wc -l'
+x2=$bg
+wait_until is_n tickets 2
+sleep 0.5
+if kill -0 "$x2" 2>/dev/null; then ok "guard: a light run waits behind a heavy ticket blocked by capacity past HOSTQ_AGE_SECS"; else bad "guard: a light run waits behind a heavy ticket blocked by capacity past HOSTQ_AGE_SECS"; fi
+drop "$h1"
+wait_until gone "$x2"
+[[ "$(tr -d ' ' < "$work/lt8.out")" == 3 ]] && ok "guard: the heavy ticket goes in first once room is made" || bad "guard: the heavy ticket goes in first once room is made" "$(cat "$work/lt8.out" "$work/lt8.err")"
+touch "$work/rel8"
+wait_until gone "$x1"
+drop "$h2"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt9h --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+set_now 1000800
+bgrun lt9 --weight 1 -- echo in
+wait_until gone "$bg" && kill -0 "$x1" 2>/dev/null \
+  && ok "guard: a heavy ticket blocked only by load is passed however long it waited" || bad "guard: a heavy ticket blocked only by load is passed however long it waited"
+set_load 0.1
+wait_until gone "$x1"
+drop "$h1"
+
+# First runs: no measured weight. The pieces are classified but never run.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt10 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until gone "$bg" && [[ "$(cat "$work/lt10.out")" == in ]] \
+  && ok "light: a first run of device operations only goes in while load1 is high" || bad "light: a first run of device operations only goes in while load1 is high" "$(cat "$work/lt10.err")"
+bgrun lt10b -- bash -c 'true || adb -s emu1 shell input tap 1 2 || make build; echo in'
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a first run with a build beside the device operation waits"; else bad "light: a first run with a build beside the device operation waits"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
+
+# The argument shape the gate builds: --kind 무인 --key <key> --device <device> --.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt10g --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until gone "$bg" && [[ "$(cat "$work/lt10g.out")" == in ]] \
+  && ok "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" || bad "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" "$(cat "$work/lt10g.err")"
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/gate%2Fdevop"
+bgrun lt10m --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: a measured weight above 1 comes before the device operation default"; else bad "light: a measured weight above 1 comes before the device operation default"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
+
+# A device key with a space (a simulator name) stays whole in the admission order.
+sdev='device:ios:iPhone 15'
+fresh
+hold --weight 2 --device "$sdev"
+h1=$holder
+set_now 1000100
+bgrun lt13h --weight 2 --device "$sdev" -- echo in
+x1=$bg
+bgrun lt13 --weight 1 --device "$sdev" -- echo in
+x2=$bg
+wait_until is_n tickets 2
+sleep 0.5
+if kill -0 "$x1" 2>/dev/null && kill -0 "$x2" 2>/dev/null; then ok "device: heavy and light runs wait for a device key with a space"; else bad "device: heavy and light runs wait for a device key with a space"; fi
+drop "$h1"
+wait_until gone "$x1" && wait_until gone "$x2" && ok "device: they go in once that device is free" || bad "device: they go in once that device is free"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt14 --weight 1 --device "$sdev" -- echo in
+wait_until gone "$bg" && [[ "$(cat "$work/lt14.out")" == in ]] \
+  && ok "light: a light run on a free device key with a space goes in while load1 is high" || bad "light: a light run on a free device key with a space goes in while load1 is high" "$(cat "$work/lt14.err")"
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=4\nHOSTQ_LIGHT_WEIGHT=2\n' > "$conf"
+hold --weight 1
+h1=$holder
+set_load 9
+bgrun lt11 --weight 2 -- echo in
+wait_until gone "$bg" && ok "light: HOSTQ_LIGHT_WEIGHT=2 makes a weight 2 run light" || bad "light: HOSTQ_LIGHT_WEIGHT=2 makes a weight 2 run light" "$(cat "$work/lt11.err")"
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=2\n' > "$conf"
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun lt12 --weight 4 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "light: lightness is judged before the half-capacity cap"; else bad "light: lightness is judged before the half-capacity cap"; fi
+set_load 0.1
+wait_until gone "$bg"
+drop "$h1"
+
 # --- the engine: weights -------------------------------------------------------------
 
 fresh
 bash "$engine" run --key test/key -- sh -c "echo 1000030 > '$nowf'" > /dev/null 2>&1
-[[ "$(cat "$CC_HOSTQ_DIR/weights/test%2Fkey" 2>/dev/null)" == 1 ]] && ok "weight: a run of 10 seconds or more is measured" || bad "weight: a run of 10 seconds or more is measured"
+[[ "$(head -n 1 "$CC_HOSTQ_DIR/weights/test%2Fkey" 2>/dev/null)" == 1 ]] && ok "weight: a run of 10 seconds or more is measured" || bad "weight: a run of 10 seconds or more is measured"
 bash "$engine" run --key short/key -- sh -c "echo 1000035 > '$nowf'" > /dev/null 2>&1
 [[ ! -e "$CC_HOSTQ_DIR/weights/short%2Fkey" ]] && ok "weight: a shorter run is not" || bad "weight: a shorter run is not"
 calc=$( . "$engine"; hq_weight_calc 40000 10; printf ' '; hq_weight_calc 1000 10; printf ' '; hq_weight_calc 99999 9 )
@@ -521,9 +776,13 @@ st=$(bash "$engine" status)
 
 # --- the engine: progress, signals, nesting -------------------------------------------
 
-set_now 1000170
-sleep 0.5
-grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9$' "$work/wm.err" \
+# 0 once the waiting run has reported; else moves the clock 70 seconds on.
+reported() {
+  grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9$' "$work/wm.err" && return 0
+  set_now $(($(now) + 70))
+  return 1
+}
+wait_until reported \
   && ok "progress: a waiting run reports every 60 seconds" || bad "progress: a waiting run reports every 60 seconds" "$(cat "$work/wm.err")"
 kill -TERM "$bg"
 wait "$bg"
@@ -559,6 +818,146 @@ out=$(bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$ 2>&1; echo
 hold --weight 1
 grep -qx 'role=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "acquire: the lease reads role=-" || bad "acquire: the lease reads role=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
 drop "$holder"
+
+# --- the engine: the weight record ---------------------------------------------------
+
+# note <key> <weight> <load1 at the start> <load1 at the end>: records one
+# measurement in the case's store (4 CPUs). rec <key>: its lines joined by `|`.
+note() { ( . "$engine"; hq_conf_load; hq_store_init; hq_weight_note "$@" ); }
+rec() { tr '\n' '|' < "$CC_HOSTQ_DIR/weights/$1" 2>/dev/null; }
+rec_case() {
+  local name=$1 want=$2 got
+  got=$(rec "$3")
+  if [[ "$got" == "$want" ]]; then ok "record: $name"; else bad "record: $name" "got [$got] want [$want]"; fi
+}
+
+fresh
+for n in 6 1 2 1 3; do note r "$n" 0.1 0.1; done
+rec_case "the weight is the largest of the measurements" "6|samples=6 1 2 1 3|" r
+note r 2 0.1 0.1
+rec_case "the sixth measurement drops the oldest" "3|samples=1 2 1 3 2|" r
+note r 1 4 0.1
+note r 2 0.1 9
+note r 3 0.1 ""
+rec_case "a run that shared the CPUs does not lower or refill the record" "3|samples=1 2 1 3 2|" r
+note r 5 9 9
+rec_case "a run that shared the CPUs raises the weight" "5|samples=2 1 3 2 5|" r
+note d 4 9 9
+[[ ! -e "$CC_HOSTQ_DIR/weights/d" ]] && ok "record: with no record, a shared run is held against the default weight" || bad "record: with no record, a shared run is held against the default weight" "$(rec d)"
+note d 5 9 9
+rec_case "with no record, a shared run above the default weight is taken" "5|samples=5|" d
+echo 3 > "$CC_HOSTQ_DIR/weights/old"
+note old 1 0.1 0.1
+rec_case "a file of one line reads as one measurement" "3|samples=3 1|" old
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/e"
+bash "$engine" run --key e -- sh -c "echo 1000030 > '$nowf'; echo 9 > '$loadf'" > /dev/null 2>&1
+rec_case "the engine passes the load at the end of a run" "3|" e
+bash "$engine" run --key e -- sh -c "echo 1000060 > '$nowf'; echo 0.1 > '$loadf'" > /dev/null 2>&1
+rec_case "the engine passes the load at the start of a run" "3|" e
+bash "$engine" run --key e -- sh -c "echo 1000090 > '$nowf'" > /dev/null 2>&1
+rec_case "a run with the CPUs to itself is recorded" "3|samples=3 1|" e
+
+# Three worktrees of one repository start the same heavy command on a host of 12
+# CPUs. The stub `npm` lives until `sim.stop` appears or the suite ends: the
+# suite waits for the runs it stops, so their end must not hang on a signal that
+# may reach the stub before it has started.
+sbin="$work/sbin"
+mkdir -p "$sbin"
+printf '#!/bin/sh\nwhile [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.2; done\n' "$work/sim.stop" "$$" > "$sbin/npm"
+chmod +x "$sbin/npm"
+sim_fresh() {
+  rm -f "$work/sim.stop"
+  fresh
+  printf 'HOSTQ_CAPACITY=12\n' > "$conf"
+  simkey=$(. "$engine"; hq_key "$work/w1" "npm test"; printf '%s' "$HQ_KEY")
+}
+sim_is() { [[ "$(leases) $(tickets)" == "$1 $2" ]]; }
+sim_full() { cat "$work"/sim-*.err 2>/dev/null | grep -Ec '앞 0개 · 사용 무게 12/12 '; }
+sim_more() { [[ "$(sim_full)" -gt "$1" ]]; }
+# sim_start: starts `npm test` in w1, w2 and w3 and moves the clock past the
+# settle time, so the second one goes in.
+sim_start() {
+  local d back=$PWD
+  sims=()
+  rm -f "$work"/sim-*.err
+  for d in w1 w2 w3; do
+    cd "$work/$d" || return 1
+    PATH="$sbin:$PATH" bgrun "sim-$d" -- npm test
+    cd "$back" || return 1
+    sims+=("$bg")
+    holders+=("$bg")
+  done
+  wait_until sim_is 1 2 || return 1
+  set_now 1000100
+  wait_until sim_is 2 1
+}
+# sim_hold: moves the clock past the settle time three more times, each after
+# the waiting run reported a full queue. A report follows a refused admission, so
+# the last one follows a refusal the settle time had no part in.
+sim_hold() {
+  local t n
+  for t in 1000200 1000300 1000400; do
+    n=$(sim_full)
+    set_now "$t"
+    wait_until sim_more "$n" || return 1
+  done
+  sim_is 2 1
+}
+sim_stop() {
+  local p
+  : > "$work/sim.stop"
+  for p in "${sims[@]}"; do drop "$p"; done
+}
+
+export HOSTQ_TEST_NCPU=12
+sim_fresh
+note "$simkey" 6 0.1 0.1
+sim_start && sim_hold \
+  && ok "overlap: a weight of 6 measured in one worktree keeps the third worktree's run out" || bad "overlap: a weight of 6 measured in one worktree keeps the third worktree's run out" "leases=$(leases) tickets=$(tickets) $(cat "$work"/sim-*.err)"
+sim_stop
+sim_fresh
+note "$simkey" 6 0.1 0.1
+note "$simkey" 1 20 20
+sim_start && sim_hold \
+  && ok "overlap: a weight of 1 measured under load in between changes nothing" || bad "overlap: a weight of 1 measured under load in between changes nothing" "leases=$(leases) tickets=$(tickets) $(cat "$work"/sim-*.err)"
+sim_stop
+sim_fresh
+sim_start && set_now 1000200 && wait_until sim_is 3 0 \
+  && ok "overlap: with no measured weight all three go in" || bad "overlap: with no measured weight all three go in" "leases=$(leases) tickets=$(tickets) $(cat "$work"/sim-*.err)"
+sim_stop
+
+# picked <argv...>: the weight a run of argv from this repository gets after its
+# key was measured at 1, then the measured weight.
+picked() {
+  ( cd "$repo_root" && . "$engine" && hq_conf_load && hq_store_init || exit 1
+    O_KEY=""; O_DEVICE=""
+    hq_derive "$@"
+    hq_weight_note "$O_KEY" 1 0.1 0.1
+    hq_weight_pick 무인 "$O_KEY" "" "$HQ_DECL_WEIGHT"
+    printf '%s|%s' "$HQ_WEIGHT" "$(head -n 1 "$(hq_weight_file "$O_KEY")")" )
+}
+sim_fresh
+got=$(picked make check-push CHECK_PUSH_SECTIONS=1)
+[[ "$got" == "4|1" ]] && ok "declared: check-push weighs 4 whatever was measured" || bad "declared: check-push weighs 4 whatever was measured" "got [$got]"
+got=$(picked make test)
+[[ "$got" == "1|1" ]] && ok "declared: a command with no declared weight takes the measured one" || bad "declared: a command with no declared weight takes the measured one" "got [$got]"
+for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *"|4" ]] && ok "declared: $line weighs 4" || bad "declared: $line weighs 4" "got [$got]"
+done
+got=$(clsw "make check-push-verify")
+[[ "${got##*|}" == "" ]] && ok "declared: make check-push-verify has no declared weight" || bad "declared: make check-push-verify has no declared weight" "got [$got]"
+# The declared weights are the default job counts of the scripts they speak of.
+want=$(sed -nE 's/^CP_JOBS="\$\{CHECK_PUSH_JOBS:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/check-push.sh")
+got=$(awk '/^weight make .*check-(push|items)/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
+[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the check-push weights equal its default job count" || bad "declared: the check-push weights equal its default job count" "declared=[$got] default=[$want]"
+want=$(sed -nE 's/^ *local l="\$\{CC_TEST_GATE_LANES:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/test-gate.sh")
+got=$(awk '/^weight bash scripts\/test-gate\.sh / { print $NF }' "$repo_root/.cc-hostq" | sort -u)
+[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the test-gate weight equals its default lane count" || bad "declared: the test-gate weight equals its default lane count" "declared=[$got] default=[$want]"
+export HOSTQ_TEST_NCPU=4
 
 # --- the engine: a dev server and the tests that use it -------------------------------
 # Stub `npm` and `npx` stand in for a dev server and a playwright test: `npm`

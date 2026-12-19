@@ -37,6 +37,7 @@ on:
       - 'scripts/test-suite-guard.sh'
       - 'scripts/measure-spawn-count.sh'
       - 'scripts/test-measure-spawn-count.sh'
+      - 'scripts/test-measure-spawn-resume.sh'
       - 'tests/fixtures/measure-spawn-count/**'
       - 'plugins/cc-cmds/hooks/gate-pretool.sh'
       - 'tests/fixtures/active-notify-lifecycle/**'

@@ -28,6 +28,15 @@
 # but neither its weight nor its presence holds back the next ticket, since a
 # dev server lives for hours. Records without the two lines read as `-`.
 #
+# A run of 10 seconds or more leaves its measured weight in `weights/<weight
+# key>`, and the worktrees of one repository share a command's key. The first
+# line of that file is the weight, an integer; the second, `samples=<n> <n>...`,
+# holds the last five measurements, oldest first, and the weight is the largest
+# of them. A file without the second line reads as one measurement. A run that
+# started or ended with load1 at or above the CPU count, or with a load that
+# could not be read, measures low because it shared the CPUs: its weight is
+# taken only when it is above the current one.
+#
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
@@ -39,9 +48,18 @@
 # Settings come from ~/.config/cc-cmds/host-queue.conf, read line by line and
 # never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_LOAD_FACTOR (1.5),
 # HOSTQ_SETTLE_SECS (15), HOSTQ_AGE_SECS (600), HOSTQ_DEFAULT_WEIGHT (4),
-# HOSTQ_CI_WEIGHT (4), HOSTQ_DISABLE (0), and `ci-device` lines, which the
-# runner hook reads. HOSTQ_DISABLE=1 in that file is the only switch that turns
-# the queue off; no environment variable does.
+# HOSTQ_CI_WEIGHT (4), HOSTQ_LIGHT_WEIGHT (1), HOSTQ_DISABLE (0), and
+# `ci-device` lines, which the runner hook reads. HOSTQ_DISABLE=1 in that file
+# is the only switch that turns the queue off; no environment variable does.
+#
+# A run is light when its weight before the half-capacity cap is at most
+# HOSTQ_LIGHT_WEIGHT; a command line made only of device operations (see
+# classify.sh, HQ_V_DEVOP) weighs 1 until it has a measured weight. A light
+# run needs room in the capacity and a free device, but neither the load check
+# nor the settle time. It goes ahead of a heavy ticket blocked by load or the
+# settle time, and of one blocked by capacity until that ticket has waited
+# more than HOSTQ_AGE_SECS; then it waits behind it. Its admission does not
+# write `last-admit`, so the settle time counts heavy admissions only.
 #
 # The variables HOSTQ_TEST_NOW, HOSTQ_TEST_LOAD1 and HOSTQ_TEST_NCPU (a value,
 # or a file holding one), HOSTQ_TEST_POLL and HOSTQ_TEST_LOCK_SECS stand in for
@@ -154,6 +172,7 @@ hq_conf_load() {
   C_AGE_SECS=600
   C_DEFAULT_WEIGHT=4
   C_CI_WEIGHT=4
+  C_LIGHT_WEIGHT=1
   C_DISABLE=0
   C_CI_DEVICES=""
   [ -r "$HQ_CONF" ] || return 0
@@ -191,7 +210,7 @@ hq_conf_load() {
           HOSTQ_DISABLE)
             case "$val" in 0|1) C_DISABLE=$val ;; *) why="${key} 는 0 또는 1 이어야 한다" ;; esac
             ;;
-          HOSTQ_CAPACITY|HOSTQ_SETTLE_SECS|HOSTQ_AGE_SECS|HOSTQ_DEFAULT_WEIGHT|HOSTQ_CI_WEIGHT)
+          HOSTQ_CAPACITY|HOSTQ_SETTLE_SECS|HOSTQ_AGE_SECS|HOSTQ_DEFAULT_WEIGHT|HOSTQ_CI_WEIGHT|HOSTQ_LIGHT_WEIGHT)
             case "$val" in
               ''|*[!0-9]*) why="${key} 는 1 이상의 정수여야 한다" ;;
               *)
@@ -357,7 +376,7 @@ hq_unlock() {
 # ignored. 1 when the file is gone.
 hq_rec_read() {
   local line
-  R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""
+  R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""; R_light=""
   R_role=""; R_top=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
@@ -365,6 +384,7 @@ hq_rec_read() {
       role=*) R_role=${line#role=} ;;
       top=*) R_top=${line#top=} ;;
       pid=*) R_pid=${line#pid=} ;;
+      light=*) R_light=${line#light=} ;;
       fp=*) R_fp=${line#fp=} ;;
       weight=*) R_weight=${line#weight=} ;;
       device=*) R_device=${line#device=} ;;
@@ -377,6 +397,8 @@ hq_rec_read() {
   done 2>/dev/null < "$1" || return 1
   case "$R_weight" in ''|*[!0-9]*) R_weight=1 ;; esac
   case "$R_arrived" in ''|*[!0-9]*) R_arrived=0 ;; esac
+  # A ticket without the line, written by an older engine, is heavy.
+  [ "$R_light" = 1 ] || R_light=0
   return 0
 }
 
@@ -499,9 +521,11 @@ hq_weight_file() {
   printf '%s/weights/%s' "$HQ_DIR" "${1//\//%2F}"
 }
 
-# Sets HQ_WEIGHT for kind $1, weight key $2, given weight $3 and declared
-# weight $4: the given weight, the CI weight for a CI job, the declared weight,
-# the measured weight, else the default; capped at half the capacity, rounded up.
+# Sets HQ_WEIGHT for kind $1, weight key $2, given weight $3, declared weight
+# $4 and command default weight $5: the given weight, the CI weight for a CI
+# job, the declared weight, the measured weight, the command default, else the
+# default; capped at half the capacity, rounded up. HQ_LIGHT is 1 when the
+# weight before the cap is at most C_LIGHT_WEIGHT, else 0.
 hq_weight_pick() {
   local w="" f half
   if [ -n "$3" ]; then
@@ -514,7 +538,10 @@ hq_weight_pick() {
     f=$(hq_weight_file "$2")
     if [ -r "$f" ]; then IFS= read -r w < "$f" 2>/dev/null || true; fi
   fi
+  case "$w" in ''|*[!0-9]*) w=${5:-} ;; esac
   case "$w" in ''|*[!0-9]*) w=$C_DEFAULT_WEIGHT ;; esac
+  HQ_LIGHT=0
+  if [ "${#w}" -le 6 ] && [ "$((10#$w))" -le "$C_LIGHT_WEIGHT" ]; then HQ_LIGHT=1; fi
   [ "${#w}" -le 6 ] || w=$C_CAPACITY
   w=$((10#$w))
   half=$(((C_CAPACITY + 1) / 2))
@@ -561,6 +588,49 @@ hq_weight_calc() {
   printf '%s' "$w"
 }
 
+# 0 when load1 $1 shows the CPUs were shared: at or above the CPU count, or
+# unknown.
+hq_load_shared() {
+  [ -n "$1" ] || return 0
+  ! awk -v l="$1" -v n="$(hq_ncpu)" 'BEGIN { exit !(l + 0 < n + 0) }'
+}
+
+# Records measured weight $2 of weight key $1, whose run started at load1 $3
+# and ended at load1 $4: the file keeps the last five measurements and their
+# maximum, as the header says. Two runs of one key that end together may lose
+# one of the two measurements.
+hq_weight_note() {
+  local f cur="" line="" tok max=0
+  local -a toks=() keep=()
+  case "$2" in ''|*[!0-9]*) return 0 ;; esac
+  f=$(hq_weight_file "$1")
+  if [ -r "$f" ]; then
+    { IFS= read -r cur; IFS= read -r line; } 2>/dev/null < "$f" || true
+  fi
+  case "$cur" in *[!0-9]*) cur="" ;; esac
+  [ "${#cur}" -le 6 ] || cur=""
+  if hq_load_shared "$3" || hq_load_shared "$4"; then
+    [ "$2" -gt "${cur:-$C_DEFAULT_WEIGHT}" ] || return 0
+  fi
+  case "$line" in
+    samples=*) IFS=' ' read -r -a toks <<< "${line#samples=}" ;;
+    *) toks=("$cur") ;;
+  esac
+  for tok in ${toks[@]+"${toks[@]}"} "$2"; do
+    case "$tok" in ''|*[!0-9]*) continue ;; esac
+    [ "${#tok}" -le 6 ] || continue
+    keep+=("$((10#$tok))")
+  done
+  [ "${#keep[@]}" -gt 0 ] || return 0
+  [ "${#keep[@]}" -le 5 ] || keep=("${keep[@]:${#keep[@]}-5}")
+  for tok in "${keep[@]}"; do
+    [ "$tok" -le "$max" ] || max=$tok
+  done
+  local IFS=' '
+  hq_put "$f" "$max
+samples=${keep[*]}"
+}
+
 # Sets HQ_CMS to the children CPU milliseconds of this shell so far (empty when
 # unknown). Called in this shell, never in a command substitution: a subshell
 # has no children of its own to report.
@@ -578,8 +648,8 @@ hq_child_ms() {
 # --- admission ----------------------------------------------------------------------------
 
 # Puts this engine's ticket: kind $1, weight $2, device $3, weight key $4,
-# command summary $5, role HQ_ROLE and top level HQ_RTOP. The ticket's owner is
-# this engine.
+# command summary $5, light $6 (1 or 0), role HQ_ROLE and top level HQ_RTOP.
+# The ticket's owner is this engine.
 hq_ticket_put() {
   local now grade name
   now=$(hq_now)
@@ -600,6 +670,7 @@ kind=$1
 key=$4
 cmd=$5
 arrived=$HQ_ARRIVED
+light=${6:-0}
 role=${HQ_ROLE:--}
 top=${HQ_RTOP:--}"
   hq_put "$HQ_DIR/tickets/$name" "$HQ_T_BODY" || return 1
@@ -625,8 +696,13 @@ hq_settle_ok() {
 # One admission decision, under the lock. 0 when this engine's ticket was
 # admitted: the lease is written (owner HQ_LEASE_PID) and the ticket removed.
 # Sets HQ_AHEAD and HQ_USED for the progress line.
+#
+# Tickets are taken in order. A heavy ticket behind a blocked one waits; a
+# light one is judged on capacity alone, except behind a heavy ticket that has
+# been blocked by capacity for more than C_AGE_SECS since it arrived.
 hq_try_admit() {
-  local now f nl=$'\n' used=0 nlease=0 ldevs="" lines="" sorted eg arr name w d cand="" ahead=0 mine_seen=0 o
+  local now f nl=$'\n' used=0 nlease=0 ldevs="" lines="" sorted eg arr name w d lt cand="" ahead=0 mine_seen=0 o
+  local blocked=0 guard=0 fits
   now=$(hq_now)
   hq_reap
   for f in "$HQ_DIR"/leases/[ab]-*; do
@@ -646,16 +722,17 @@ hq_try_admit() {
     name=${f##*/}
     eg=${name:0:1}
     if [ "$eg" = b ] && [ $((now - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=a; fi
-    lines="$lines$eg $R_arrived $name $R_weight ${R_device:--}$nl"
+    # The device is the last field: `read` hands it the rest of the line, so a
+    # device key with a space (a simulator name) stays whole.
+    lines="$lines$eg $R_arrived $name $R_weight $R_light ${R_device:--}$nl"
   done
   sorted=$(printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3)
   HQ_USED=$used
-  while read -r eg arr name w d; do
+  while read -r eg arr name w lt d; do
     [ -n "$name" ] || continue
     if [ "$name" = "$HQ_TICKET" ]; then mine_seen=1; fi
     [ "$mine_seen" = 1 ] || ahead=$((ahead + 1))
     [ -z "$cand" ] || continue
-    [ "$cand" != blocked ] || continue
     o=""
     while IFS= read -r o; do
       [ -n "$o" ] || continue
@@ -666,15 +743,25 @@ EOF
     [ "$o" != clash ] || continue
     if [ "$nlease" -eq 0 ]; then
       cand=$name
-    elif [ $((used + w)) -le "$C_CAPACITY" ] && hq_settle_ok "$now" && hq_load_ok; then
-      cand=$name
+      continue
+    fi
+    fits=0
+    [ $((used + w)) -gt "$C_CAPACITY" ] || fits=1
+    if [ "$lt" = 1 ]; then
+      [ "$guard" = 0 ] || continue
+      if [ "$fits" = 1 ]; then cand=$name; else blocked=1; fi
     else
-      cand=blocked
+      [ "$blocked" = 0 ] || continue
+      if [ "$fits" = 1 ] && hq_settle_ok "$now" && hq_load_ok; then
+        cand=$name
+      else
+        blocked=1
+        if [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then guard=1; fi
+      fi
     fi
   done <<EOF
 $sorted
 EOF
-  : "$arr"
   HQ_AHEAD=$ahead
   [ "$cand" = "$HQ_TICKET" ] || return 1
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
@@ -694,7 +781,8 @@ top=${R_top:--}"; then
   HQ_LEASE=$HQ_TICKET
   hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   HQ_TICKET=""
-  hq_put "$HQ_DIR/last-admit" "$now" || true
+  # The settle time waits for an admitted run's load to show; a light run has none.
+  [ "$R_light" = 1 ] || hq_put "$HQ_DIR/last-admit" "$now" || true
   return 0
 }
 
@@ -763,20 +851,29 @@ hq_check_opts() {
   fi
 }
 
-# Derives the role (HQ_ROLE) and the top level (HQ_RTOP) of argv "$@" whatever
-# the options say, then the weight key, the declared weight and the device for
-# whatever the options did not give.
+# Derives the role (HQ_ROLE), the top level (HQ_RTOP) and the command default
+# weight (HQ_CMD_WEIGHT) of argv "$@" whatever the options say, then the weight
+# key, the declared weight and the device for whatever the options did not give.
 hq_derive() {
   local v k d IFS=' '
   HQ_DECL_WEIGHT=""
+  HQ_CMD_WEIGHT=""
   HQ_ROLE=""
   HQ_RTOP=-
   if [ "$HQ_HAVE_CLASSIFY" = 1 ]; then
     if hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi
     HQ_V=pass
     HQ_V_ROLE=""
+    HQ_V_DEVOP=""
     hq_classify_argv "$PWD" "$@" > /dev/null
-    case "$HQ_V" in queued\ *) HQ_ROLE=$HQ_V_ROLE ;; esac
+    # The command default weight is set whatever the options gave: the gate
+    # always passes --key, and --device whenever the act has a device.
+    case "$HQ_V" in
+      queued\ *)
+        HQ_ROLE=$HQ_V_ROLE
+        [ "${HQ_V_DEVOP:-}" != 1 ] || HQ_CMD_WEIGHT=1
+        ;;
+    esac
   fi
   if [ -n "$O_KEY" ] && [ -n "$O_DEVICE" ]; then return 0; fi
   if [ "$HQ_HAVE_CLASSIFY" = 1 ]; then
@@ -847,12 +944,12 @@ hq_summary() {
 
 # Enqueues and waits; 0 admitted, 2 broken (the caller runs without a lease).
 hq_enqueue_wait() {
-  hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT"
+  hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT" "${HQ_CMD_WEIGHT:-}"
   trap 'hq_on_wait_signal 2' INT
   trap 'hq_on_wait_signal 15' TERM
   trap 'hq_on_wait_signal 1' HUP
   if ! hq_lock; then return 2; fi
-  if ! hq_ticket_put "$O_KIND" "$HQ_WEIGHT" "$O_DEVICE" "$O_KEY" "$1"; then
+  if ! hq_ticket_put "$O_KIND" "$HQ_WEIGHT" "$O_DEVICE" "$O_KEY" "$1" "$HQ_LIGHT"; then
     hq_unlock
     HQ_BROKEN="표를 쓸 수 없음(${HQ_DIR})"
     return 2
@@ -873,7 +970,7 @@ hq_forward() {
 }
 
 hq_cmd_run() {
-  local rc t0 t1 c0 c1 w
+  local rc t0 t1 c0 c1 l0 w
   hq_parse_opts "$@"
   shift "$O_REST"
   [ "$#" -gt 0 ] || hq_usage
@@ -906,6 +1003,7 @@ hq_cmd_run() {
   trap 'hq_forward INT' INT
   trap 'hq_forward TERM' TERM
   trap 'hq_forward HUP' HUP
+  l0=$(hq_load1)
   hq_child_ms
   c0=$HQ_CMS
   t0=$(hq_now)
@@ -930,7 +1028,7 @@ hq_cmd_run() {
   HQ_LEASE=""
   if [ -n "$c0" ] && [ -n "$c1" ] && [ -n "$O_KEY" ]; then
     w=$(hq_weight_calc $((c1 - c0)) $((t1 - t0)))
-    [ -z "$w" ] || hq_put "$(hq_weight_file "$O_KEY")" "$w" || true
+    [ -z "$w" ] || hq_weight_note "$O_KEY" "$w" "$l0" "$(hq_load1)" || true
   fi
   exit "$rc"
 }
@@ -958,6 +1056,7 @@ hq_cmd_acquire() {
   fi
   HQ_MY_FP=$(hq_fp $$)
   HQ_DECL_WEIGHT=""
+  HQ_CMD_WEIGHT=""
   HQ_ROLE=""
   HQ_RTOP=-
   if [ "$HQ_HAVE_CLASSIFY" = 1 ] && hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi

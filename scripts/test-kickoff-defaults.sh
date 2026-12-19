@@ -1475,6 +1475,135 @@ CW_ROWS="$CW_ROWS_SAVE"
 cw_write "$CW"
 
 # ---------------------------------------------------------------------------
+# 적용 지점과 적용 프로브가 대상별인 매니페스트 — 세 모드가 값과 행을 별칭으로
+# 읽는다. 별칭을 정할 수 없으면 (대상별) 이라는 글자를 값으로 쓰지 않고 거부한다.
+# ---------------------------------------------------------------------------
+mt_sha() { printf '%s' "$1" | shasum -a 256 | awk '{ print $1 }'; }
+# mt_code <별칭> <프로브> <불필요>/<필요> — 그 대상의 적용 프로브 코드 행.
+mt_code() {
+  printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=%s | 필요=%s | 프로브 sha256=%s' "$1" "${3%%/*}" "${3#*/}" "$(mt_sha "$2")"
+}
+# cw_mt <home 프로브> <other 프로브> <행 블록> — $CW 를 배포 대상 home·other 와
+# 절단점이 머지인 대상 low 를 둔 대상별 매니페스트로 쓴다.
+cw_mt() {
+  local rows0="$CW_ROWS"
+  CW_ROWS="$rows0${3:+
+$3}"
+  CW_AP=- CW_AA=파이프라인 CW_CUT=배포 cw_write "$CW.one"
+  CW_ROWS="$rows0"
+  MT_H="$1" MT_O="$2" awk '
+    /^- `target` [|] 별칭=home [|]/ {
+      print
+      sub(/홈=예/, "홈=아니오"); r = $0
+      sub(/별칭=home/, "별칭=other", r); sub(/원격 슬러그=Nharu\/cc-cmds/, "원격 슬러그=t/other", r); print r
+      r = $0
+      sub(/별칭=home/, "별칭=low", r); sub(/원격 슬러그=Nharu\/cc-cmds/, "원격 슬러그=t/low", r); sub(/절단점=배포/, "절단점=머지", r); print r
+      next }
+    /^\*\*적용 프로브\*\*: / {
+      print "**적용 지점**: (대상별)"; print "**적용 지점@home**: `make apply-home`"; print "**적용 지점@other**: `make apply-other`"
+      print "**적용 프로브**: (대상별)"; print "**적용 프로브@home**: `" ENVIRON["MT_H"] "`"; print "**적용 프로브@other**: `" ENVIRON["MT_O"] "`"
+      next }
+    { print }' "$CW.one" > "$CW"
+}
+MT_PH='make probe-home'; MT_PO='make probe-other'
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)
+$(mt_code other "$MT_PO" 0/22)"
+out=$(kd --apply-probe-sha "$CW" 2>"$WORK/mt.err"); rc=$?
+check "대상별 초안의 --apply-probe-sha 는 --alias 없이 3 이고 출력이 없다" "$rc|$out" "3|"
+case "$(cat "$WORK/mt.err")" in
+  *"(절단점이 배포인 대상: home, other)"*) ok "그 거부 문면은 절단점이 배포인 대상만 든다" ;;
+  *) bad "그 거부 문면은 절단점이 배포인 대상만 든다" "$(cat "$WORK/mt.err")" ;;
+esac
+for mt_al in home other; do
+  mt_p="make probe-$mt_al"
+  check "대상별 초안의 --apply-probe-sha --alias $mt_al 는 그 대상의 해시와 맞음을 낸다" \
+    "$(kd --apply-probe-sha "$CW" --alias "$mt_al" | tr '\t\n' ' ;')" "프로브 $(mt_sha "$mt_p");행 맞음;"
+done
+check "대상별 초안에 값이 없는 대상의 --alias 는 3 이다" "$(kd --apply-probe-sha "$CW" --alias low 2>/dev/null; echo "$?")" "3"
+check "--alias 가 대상 별칭이 아니면 3 이다" "$(kd --apply-probe-sha "$CW" --alias nosuch 2>/dev/null; echo "$?")" "3"
+check "--alias 는 --apply-probe-sha 없이 2 다" "$(kd --digests "$CW" --alias home 2>/dev/null; echo "$?")" "2"
+check "--alias 만으로는 2 다" "$(kd --alias home 2>/dev/null; echo "$?")" "2"
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)
+$(mt_code other "$MT_PH" 0/22)"
+check "다른 대상의 프로브에 묶인 행은 그 대상에서만 거부다" \
+  "$(aps_row "$(kd --apply-probe-sha "$CW" --alias home)")|$(aps_row "$(kd --apply-probe-sha "$CW" --alias other)")" "맞음|거부"
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)"
+check "행이 없는 대상은 다른 대상의 행을 빌리지 않고 없음이다" "$(aps_row "$(kd --apply-probe-sha "$CW" --alias other)")" "없음"
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21 | sed 's/ | 대상=home//')"
+check "대상 칸이 없는 행은 어느 별칭에서도 거부다" \
+  "$(aps_row "$(kd --apply-probe-sha "$CW" --alias home)")|$(aps_row "$(kd --apply-probe-sha "$CW" --alias other)")" "거부|거부"
+CW_AP_SAVE="$CW_AP"; CW_AP="\`$MT_PH\`"
+cw_write "$CW"
+check "한 줄 초안의 --apply-probe-sha 는 --alias 가 있어도 같은 출력이다" \
+  "$(kd --apply-probe-sha "$CW" --alias home)" "$(kd --apply-probe-sha "$CW")"
+CW_AP="$CW_AP_SAVE"
+
+# --carry — 프로브와 대응은 그 대상의 범위로, 적용 점검은 배포 대상마다 한 행씩.
+mt_rows() { printf '%s\n' "$1" | awk -F'\t' '$3 == "apply-probe" || $3 == "apply-probe-codes" || $3 == "apply-check" { print $1"|"$2"|"$3 }' | LC_ALL=C sort; }
+cw_mt "$MT_PH" 'make probe RUN=20261121-4e3d8e05' "$(mt_code home "$MT_PH" 0/21)
+$(mt_code other 'make probe RUN=20261121-4e3d8e05' 0/22)"
+out=$(kc ''); rc=$?
+check "대상별 원천의 --carry 는 0 이다" "$rc" "0"
+check "대상별 원천의 --carry 는 런 id 를 담은 대상만 다시 묻고 점검은 배포 대상마다 묻는다" "$(mt_rows "$out")" \
+  "$(printf '%s\n' '적용|Nharu/cc-cmds|apply-probe' '적용|Nharu/cc-cmds|apply-probe-codes' '이어받지 않음|Nharu/cc-cmds|apply-check' \
+     '이어받지 않음|t/other|apply-probe' '이어받지 않음|t/other|apply-probe-codes' '이어받지 않음|t/other|apply-check' | LC_ALL=C sort)"
+case "$(printf '%s\n' "$out" | awk -F'\t' '$2 == "t/other" && $3 == "apply-probe" { print $5 }')" in
+  "대상 other: "*"--set other:apply-probe="*) ok "그 다시 물음은 대상과 넘길 키를 이름으로 든다" ;;
+  *) bad "그 다시 물음은 대상과 넘길 키를 이름으로 든다" "$out" ;;
+esac
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)"
+out=$(kc '[t/other]
+apply-probe-codes = 0/22
+[Nharu/cc-cmds]
+apply-probe-codes = 0/21')
+check "대응 행이 없는 대상의 빈칸 행은 그 대상 섹션의 파일 값을 싣는다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "빈칸" && $3 == "apply-probe-codes" { print $2"|"$4 }')" "t/other|0/22"
+out=$(kc '[Nharu/cc-cmds]
+apply-probe-codes = 0/21')
+check "다른 대상 섹션의 파일 값은 그 대상의 제안이 되지 않는다" \
+  "$(cnt "$out" 빈칸 apply-probe-codes)|$(printf '%s\n' "$out" | awk -F'\t' '$1 == "이어받지 않음" && $3 == "apply-probe-codes" { print $2"|"$4 }')" \
+  "0|t/other|다시 물음"
+cw_write "$CW"
+
+# --apply-check — --worktree 로 찾은 대상의 명령·프로브·대응으로 점검한다.
+AK_OTHER="$AK/other"
+git clone -q "$AKR" "$AK_OTHER" >/dev/null 2>&1
+# ak_mt <file> <home 적용 지점 줄 둘 곳> — 두 번째 인자가 빈 값이면 home 의 줄이 없다.
+ak_mt() {
+  ak_write "$1" - -
+  MT_H="$2" MT_W="$AK_OTHER" awk '
+    /^- `target` / { print; r = $0; sub(/별칭=home/, "별칭=other", r); sub(/메인 워크트리=[^|]* [|]/, "메인 워크트리=" ENVIRON["MT_W"] " |", r)
+      sub(/홈=예/, "홈=아니오", r); sub(/원격 슬러그=[^|]*$/, "원격 슬러그=t/other", r); print r; next }
+    /^\*\*적용 지점\*\*: / { print "**적용 지점**: (대상별)"; if (ENVIRON["MT_H"] != "") print "**적용 지점@home**: `" ENVIRON["MT_H"] "`"
+      print "**적용 지점@other**: `sh scripts/deploy.sh other`"; next }
+    /^\*\*적용 프로브\*\*: / { print "**적용 프로브**: (대상별)"; print "**적용 프로브@home**: `exit 0`"; print "**적용 프로브@other**: `exit 5`"; next }
+    { print }' "$1" > "$1.t" && mv "$1.t" "$1"
+  printf '\n## 인가\n%s\n' "$(mt_code other 'exit 5' 5/6)" >> "$1"
+}
+ak_mt "$AKD" 'sh scripts/deploy.sh'
+check "대상별 초안의 --apply-check 는 home 의 명령과 프로브로 행을 낸다" "$(akv "$(kd --apply-check "$AKD" --worktree "$AKR")" 행)" \
+  "- \`적용 점검\` | 결과=통과 | 명령 sha256=$AK_CMD_SHA | 프로브 sha256=$(mt_sha 'exit 0') | 진입 sha256=$AK_ENTRY | 대상=home | 기준 커밋=$AK_HEAD | 미룸=1"
+out=$(kd --apply-check "$AKD" --worktree "$AK_OTHER")
+check "대상별 초안의 --apply-check 는 other 의 대응 행으로 프로브 코드를 읽는다" "$(akv "$out" 프로브)" "맞음	5"
+check "대상별 초안의 --apply-check 는 other 의 명령과 프로브로 행을 낸다" "$(akv "$out" 행)" \
+  "- \`적용 점검\` | 결과=통과 | 명령 sha256=$(mt_sha 'sh scripts/deploy.sh other') | 프로브 sha256=$(mt_sha 'exit 5') | 진입 sha256=$AK_ENTRY | 대상=other | 기준 커밋=$AK_HEAD | 미룸=1"
+# --measure-entry 도 같은 대상의 줄과 행을 읽는다 — 원천의 두 행은 값이 서로 다르다.
+AKSM="$AK/source-mt.md"
+{ cat "$AKD"
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%064d | 프로브 sha256=%064d | 진입 sha256=%064d | 대상=home | 기준 커밋=%s | 미룸=0\n' 1 1 1 "$AK_HEAD"
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%064d | 프로브 sha256=%064d | 진입 sha256=%064d | 대상=other | 기준 커밋=%s | 미룸=0\n' 2 2 2 "$AK_HEAD"; } > "$AKSM"
+out=$(kd --measure-entry "$AKD" --source "$AKSM" --worktree "$AK_OTHER")
+check "대상별 초안의 --measure-entry 는 other 의 원천 행과 진입을 낸다" "$(akv "$out" '원천 진입')|$(akv "$out" '원천 명령')|$(akv "$out" 진입)" \
+  "$(printf '%064d|%064d' 2 2)|$AK_ENTRY"
+ak_mt "$AKD" ''
+me_refuse '대상별 초안에 그 대상의 적용 지점이 없음' 3 --measure-entry "$AKD" --source "$AKSM" --worktree "$AKR"
+ak_refuse '대상별 초안에 그 대상의 적용 지점이 없음' 3 --apply-check "$AKD" --worktree "$AKR"
+case "$(kd --apply-check "$AKD" --worktree "$AKR" 2>&1 >/dev/null)" in
+  *'적용 지점@home'*) ok "그 거부 문면은 없는 줄의 대상을 든다" ;;
+  *) bad "그 거부 문면은 없는 줄의 대상을 든다" ;;
+esac
+
+# ---------------------------------------------------------------------------
 # --digests — 첫 킥오프가 두 다이제스트를 얻는 정해진 진입점. 드라이버는 소싱될 때
 # MANIFEST 를 비우므로, 소싱 전에 환경 변수로 넘긴 경로는 사라지고 빈 피연산자를
 # 받은 awk 는 표준 입력을 읽는다 — 빈 표준 입력이면 빈 입력의 해시가, 열린

@@ -1027,7 +1027,7 @@ if grep -qF -- '진입 때 이미 서 있던 다른 문서의 승인은 이 정�
 else
   ok "visual sidecar 계약에 옛 무조건 면제 문장이 없다"
 fi
-for old in 'no consumer refuses a key mismatch' 'the key of the run answered first remains' 'the confirmation line stays as it is — waiting.' 'the confirmation line stays waiting and the screen slices stay parked' 'When it now prints a `사람 승인 — 문서 <key>` line whose key is not this document' 'Another document'"'"'s approval is never overwritten.' 'The line this run expects is the line Step 1.3 kept, and,' 'the only row that reaches such a line' 'a reopening (rows 11 and 12) is the only row to reach such a line' 'approval that already stood when Step 1.3 kept the line included' 'finds the line as its `기대 확인=` piece and passes it the same way.'; do
+for old in 'no consumer refuses a key mismatch' 'the key of the run answered first remains' 'the confirmation line stays as it is — waiting.' 'the confirmation line stays waiting and the screen slices stay parked' 'When it now prints a `사람 승인 — 문서 <key>` line whose key is not this document' 'Another document'"'"'s approval is never overwritten.' 'The line this run expects is the line Step 1.3 kept, and,' 'the only row that reaches such a line' 'a reopening (rows 11 and 12) is the only row to reach such a line' 'approval that already stood when Step 1.3 kept the line included' 'finds the line as its `기대 확인=` piece and passes it the same way.' 'the list changed under the scan'; do
   if grep -qF -- "$old" "$VP_SKILL"; then
     bad "visual-publish-unattended 문면의 옛 문장" "「${old}」가 남았다"
   else
