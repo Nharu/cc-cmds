@@ -61946,8 +61946,12 @@ gate_ci_budget_push_hold() {
   case "$kind" in
     propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) return 0 ;;
   esac
+  # An act already read as no segment push ends here, before any process starts:
+  # this runs on every act of a segment.
+  if [ "${GATE_PUSH_DONE:-0}" = 1 ] && [ "${GATE_PUSH_KIND:-}" != '없음' ]; then return 0; fi
   run_ci_layer || return 0
-  [ -n "$(gate_segment_field "$seg" '상태')" ] || return 0
+  gate_segment_field_into v "$seg" '상태' || return 0
+  [ -n "$v" ] || return 0
   [ "${GATE_PUSH_DONE:-0}" = 1 ] || gate_push_base_updates "$al" "$@"
   [ "${GATE_PUSH_KIND:-}" = '없음' ] || return 0
   slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
@@ -79969,9 +79973,11 @@ gate_relay_wake_timeout() {
     for d in $(gate_relay_ci_time_arms "$s"); do ds="$ds $d"; done
   done
   # A held push: the next count of the account's jobs, and the hold's cap.
-  for d in $(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now" | cut -f3); do
-    ds="$ds $((now + CC_CI_BUDGET_CACHE_SECONDS)) $((d + CC_CI_PUSH_HOLD_CAP_SECONDS))"
-  done
+  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
+    for d in $(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now" | cut -f3); do
+      ds="$ds $((now + CC_CI_BUDGET_CACHE_SECONDS)) $((d + CC_CI_PUSH_HOLD_CAP_SECONDS))"
+    done
+  fi
   for d in $ds; do
     case "$d" in ''|*[!0-9]*) continue ;; esac
     [ "$d" -ge "$now" ] || continue
@@ -80074,7 +80080,10 @@ gate_relay_wait() {
   [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$clock0
   gate_relay_write "$stages" "$ci" "$reset"
   hold=$(gate_relay_hold)
-  pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$clock0" | cut -f1 | paste -sd, -)
+  pm=""
+  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
+    pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$clock0" | cut -f1 | paste -sd, -)
+  fi
   log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--}"
   gate_wake_open relay
   while :; do
@@ -80095,7 +80104,8 @@ gate_relay_wait() {
       return 1
     fi
     [ -z "$cw" ] || gate_relay_confirm_set "$cw"
-    pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now")
+    pm=""
+    if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now"); fi
     if [ -z "$stages" ] && [ -z "$ci" ] && [ -z "$reset" ] && [ -z "$defer" ] && [ -z "$resume" ] && [ -z "$mw" ] \
        && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$pm" ]; then
       gate_wake_close

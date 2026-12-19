@@ -78,9 +78,17 @@ cc_ci_budget_config() {
   printf '%s' "$v"
 }
 
+cc_ci_budget_root_into() {
+  # cc_ci_budget_root_into <out-var> — the directory that holds one state
+  # directory per account, assigned without starting a process.
+  printf -v "$1" '%s' "${CC_CI_BUDGET_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/cc-cmds/ci-budget}"
+}
+
 cc_ci_budget_root() {
-  # The directory that holds one state directory per account.
-  printf '%s' "${CC_CI_BUDGET_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/cc-cmds/ci-budget}"
+  # `cc_ci_budget_root_into`, printed.
+  local root
+  cc_ci_budget_root_into root
+  printf '%s' "$root"
 }
 
 cc_ci_budget_dir() {
@@ -542,6 +550,18 @@ cc_ci_budget_decide() {
   [ -z "$copy" ] || rm -rf "$copy" 2>/dev/null || true
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$st" "$cs" "$cm" "$bs" "$bm" "${pos:--}" "$start" "$why" \
     "$((start + CC_CI_PUSH_HOLD_CAP_SECONDS))"
+}
+
+cc_ci_budget_run_queued() {
+  # cc_ci_budget_run_queued <run> — true when the run has any queue entry, on
+  # any account and in any state. It starts no process, so a caller that asks on
+  # every poll calls `cc_ci_budget_run_members` only when this holds.
+  local root f
+  cc_ci_budget_root_into root
+  for f in "$root"/*/queue/"${1//\//_}"__*; do
+    [ ! -f "$f" ] || return 0
+  done
+  return 1
 }
 
 cc_ci_budget_run_members() {
