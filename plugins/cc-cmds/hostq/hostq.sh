@@ -37,6 +37,23 @@
 # could not be read, measures low because it shared the CPUs: its weight is
 # taken only when it is above the current one.
 #
+# A run that ended by itself (an exit status under 128) and a lease given back
+# by `release` leave their seconds in `durations/exact/<weight key>`, and in
+# `durations/family/<family key>` when the key has a family: the same
+# repository and up to three leading words of the command, ending before the
+# first option or assignment. The first line is the median of the samples; the
+# second, `samples=<n> <n>...`, holds the last five, oldest first. A `serve` run
+# and a lease whose owner died leave none. The directory is made on the first
+# record, and a queue that cannot write it works as before.
+#
+# The wait lines and the lease lines of `status` carry an estimate made from
+# those records: the time left of every live lease plus the time of every
+# ticket ahead, as if they ran one after another. It is for display only and
+# decides no admission. A run with no record, or one past its record, adds
+# nothing but is counted, and the estimate then reads as a lower bound
+# (`최소`); one known only by its family is counted as a guess (`어림`). Times
+# are in the zone of CC_CMDS_AUTOPILOT_TZ, +09:00 by default.
+#
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
@@ -645,6 +662,120 @@ hq_child_ms() {
   HQ_CMS=$(hq_times_ms "$l2") || HQ_CMS=""
 }
 
+# --- durations ---------------------------------------------------------------------------
+
+# The duration record of key $2; $1 is `exact` or `family`.
+hq_dur_file() {
+  printf '%s/durations/%s/%s' "$HQ_DIR" "$1" "${2//\//%2F}"
+}
+
+# Sets HQ_FAMILY to the family key of weight key $1, or to nothing: a key with
+# no `|` or more than one (a CI job) has none, nor does one that is its own
+# family.
+hq_family_key() {
+  local repo cmd rest w out="" n=0
+  HQ_FAMILY=""
+  case "$1" in *\|*) ;; *) return 0 ;; esac
+  repo=${1%%|*}
+  cmd=${1#*|}
+  case "$cmd" in *\|*) return 0 ;; esac
+  rest=$cmd
+  while [ -n "$rest" ] && [ "$n" -lt 3 ]; do
+    w=${rest%%"%20"*}
+    case "$w" in -*|*=*) break ;; esac
+    [ "$n" -eq 0 ] || out="$out%20"
+    out="$out$w"
+    n=$((n + 1))
+    case "$rest" in *"%20"*) rest=${rest#*"%20"} ;; *) rest="" ;; esac
+  done
+  # With no word left the family would be the whole repository.
+  [ -n "$out" ] || return 0
+  # A shortened key ends in `~<checksum>`; its last word may be cut short.
+  if [ -z "$rest" ] && [ "${#1}" -ge 122 ]; then
+    case "$1" in
+      *"~"*) case "${1##*"~"}" in ''|*[!0-9]*) ;; *) return 0 ;; esac ;;
+    esac
+  fi
+  [ "$repo|$out" != "$1" ] || return 0
+  HQ_FAMILY="$repo|$out"
+}
+
+# Adds $2 seconds to duration record $1: the last five samples and their
+# median, the lower middle one when their count is even.
+hq_dur_add() {
+  local line="" tok mid
+  local -a toks=() keep=()
+  mkdir -p "${1%/*}" 2>/dev/null || return 0
+  if [ -r "$1" ]; then
+    { IFS= read -r line; IFS= read -r line; } 2>/dev/null < "$1" || true
+  fi
+  case "$line" in samples=*) IFS=' ' read -r -a toks <<< "${line#samples=}" ;; esac
+  for tok in ${toks[@]+"${toks[@]}"} "$2"; do
+    case "$tok" in ''|*[!0-9]*) continue ;; esac
+    [ "${#tok}" -le 9 ] || continue
+    keep+=("$((10#$tok))")
+  done
+  [ "${#keep[@]}" -gt 0 ] || return 0
+  [ "${#keep[@]}" -le 5 ] || keep=("${keep[@]:${#keep[@]}-5}")
+  mid=$(printf '%s\n' "${keep[@]}" | sort -n | sed -n "$(((${#keep[@]} + 1) / 2))p")
+  local IFS=' '
+  hq_put "$1" "$mid
+samples=${keep[*]}" 2>/dev/null
+}
+
+# Records that a run of weight key $1 took $2 seconds. Two runs of one key that
+# end together may lose one of the two samples.
+hq_dur_note() {
+  case "$2" in ''|*[!0-9]*) return 0 ;; esac
+  hq_dur_add "$(hq_dur_file exact "$1")" "$2" || true
+  hq_family_key "$1"
+  [ -z "$HQ_FAMILY" ] || hq_dur_add "$(hq_dur_file family "$HQ_FAMILY")" "$2"
+}
+
+# Sets HQ_EST to the recorded seconds of weight key $1 and HQ_EST_SRC to the
+# record they came from, `exact` or else `family`; both empty without one.
+hq_dur_est() {
+  local src key=$1 v f
+  HQ_EST=""
+  HQ_EST_SRC=""
+  for src in exact family; do
+    if [ "$src" = family ]; then
+      hq_family_key "$1"
+      key=$HQ_FAMILY
+    fi
+    [ -n "$key" ] || continue
+    f=$(hq_dur_file "$src" "$key")
+    [ -f "$f" ] || continue
+    v=""
+    { IFS= read -r v; } 2>/dev/null < "$f" || true
+    case "$v" in ''|*[!0-9]*) continue ;; esac
+    [ "${#v}" -le 9 ] || continue
+    HQ_EST=$((10#$v))
+    HQ_EST_SRC=$src
+    return 0
+  done
+  return 0
+}
+
+# Epoch $1 as `HH:MM` in the zone of CC_CMDS_AUTOPILOT_TZ: `UTC` or `Z`, a
+# `±HH:MM` from -12:00 to +14:00, else +09:00. The rule is the one of the
+# orchestrator's display-tz.sh, written out here because the runner hook copy
+# holds only the queue's own files.
+hq_clock() {
+  local v=${CC_CMDS_AUTOPILOT_TZ-} off=32400 o s
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  case "$v" in
+    [Uu][Tt][Cc]|[Zz]) off=0 ;;
+    [+-][0-9][0-9]:[0-9][0-9])
+      o=$((10#${v:1:2} * 3600 + 10#${v:4:2} * 60))
+      [ "${v:0:1}" != - ] || o=$((-o))
+      if [ "$((10#${v:4:2}))" -le 59 ] && [ "$o" -ge -43200 ] && [ "$o" -le 50400 ]; then off=$o; fi
+      ;;
+  esac
+  s=$(((($1 + off) % 86400 + 86400) % 86400))
+  printf '%02d:%02d' $((s / 3600)) $((s % 3600 / 60))
+}
+
 # --- admission ----------------------------------------------------------------------------
 
 # Puts this engine's ticket: kind $1, weight $2, device $3, weight key $4,
@@ -693,6 +824,114 @@ hq_settle_ok() {
   [ $(($1 - last)) -ge "$C_SETTLE_SECS" ]
 }
 
+# The tickets in admission order at time $1, one
+# `<grade> <arrived> <name> <weight> <light> <device>` line each; an unattended
+# ticket older than C_AGE_SECS ranks with the interactive ones.
+hq_ticket_order() {
+  local f nl=$'\n' lines="" name eg
+  for f in "$HQ_DIR"/tickets/[ab]-*; do
+    [ -f "$f" ] || continue
+    hq_rec_read "$f" || continue
+    name=${f##*/}
+    eg=${name:0:1}
+    if [ "$eg" = b ] && [ $(($1 - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=a; fi
+    # The device is the last field: `read` hands it the rest of the line, so a
+    # device key with a space (a simulator name) stays whole.
+    lines="$lines$eg $R_arrived $name $R_weight $R_light ${R_device:--}$nl"
+  done
+  printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3
+}
+
+# Estimates the wait of ticket $1 with weight key $2, as if every live lease and
+# every ticket ahead ran one after another. Sets HQ_ETA_NOW, HQ_ETA_START (the
+# seconds until it starts), HQ_ETA_OWN (its own recorded seconds, or nothing),
+# HQ_ETA_UNKNOWN (the runs that add no time for want of a usable record) and
+# HQ_ETA_BORROWED (the runs whose time is their family's). 1 when the ticket is
+# not in the queue. Reads the store without the lock.
+hq_eta() {
+  local f name left found=0
+  HQ_ETA_NOW=$(hq_now)
+  HQ_ETA_START=0
+  HQ_ETA_OWN=""
+  HQ_ETA_UNKNOWN=0
+  HQ_ETA_BORROWED=0
+  for f in "$HQ_DIR"/leases/[ab]-*; do
+    [ -f "$f" ] || continue
+    hq_rec_read "$f" || continue
+    [ "$R_role" != serve ] || continue
+    hq_dur_est "$R_key"
+    case "$R_admitted" in ''|*[!0-9]*) HQ_EST="" ;; esac
+    left=-1
+    [ -z "$HQ_EST" ] || left=$((HQ_EST - (HQ_ETA_NOW - 10#$R_admitted)))
+    hq_eta_add "$left"
+  done
+  while read -r _ _ name _; do
+    [ -n "$name" ] || continue
+    if [ "$name" = "$1" ]; then found=1; break; fi
+    hq_rec_read "$HQ_DIR/tickets/$name" || continue
+    hq_dur_est "$R_key"
+    hq_eta_add "${HQ_EST:--1}"
+  done <<EOF
+$(hq_ticket_order "$HQ_ETA_NOW")
+EOF
+  [ "$found" = 1 ] || return 1
+  hq_dur_est "$2"
+  HQ_ETA_OWN=$HQ_EST
+  [ "$HQ_EST_SRC" != family ] || HQ_ETA_BORROWED=$((HQ_ETA_BORROWED + 1))
+  return 0
+}
+
+# Adds one run ahead with $1 seconds left to the estimate; a negative count is a
+# run whose end nothing tells.
+hq_eta_add() {
+  if [ "$1" -lt 0 ]; then
+    HQ_ETA_UNKNOWN=$((HQ_ETA_UNKNOWN + 1))
+    return 0
+  fi
+  HQ_ETA_START=$((HQ_ETA_START + $1))
+  [ "$HQ_EST_SRC" != family ] || HQ_ETA_BORROWED=$((HQ_ETA_BORROWED + 1))
+}
+
+# The moment $1 seconds after $2 in words. The minutes round up; a lower bound
+# ($3 above 0) rounds down, so that it stays one.
+hq_eta_at() {
+  local c
+  if [ "$3" -gt 0 ]; then
+    c=$(hq_clock $(($2 + $1))) || return 1
+    printf '최소 %s분 뒤(%s 이후)' $(($1 / 60)) "$c"
+  else
+    c=$(hq_clock $(($2 + $1 + 59))) || return 1
+    printf '%s(%s분 뒤)' "$c" $((($1 + 59) / 60))
+  fi
+}
+
+# The estimate part of a wait line for ticket $1 with weight key $2.
+hq_eta_text() {
+  local s e="모름(이 실행의 기록 없음)" more=""
+  hq_eta "$1" "$2" || return 1
+  s=$(hq_eta_at "$HQ_ETA_START" "$HQ_ETA_NOW" "$HQ_ETA_UNKNOWN") || return 1
+  if [ -n "$HQ_ETA_OWN" ]; then
+    e=$(hq_eta_at $((HQ_ETA_START + HQ_ETA_OWN)) "$HQ_ETA_NOW" "$HQ_ETA_UNKNOWN") || return 1
+  fi
+  [ "$HQ_ETA_UNKNOWN" -eq 0 ] || more=" · 근거 없는 실행 ${HQ_ETA_UNKNOWN}개"
+  [ "$HQ_ETA_BORROWED" -eq 0 ] || more="$more · 어림 ${HQ_ETA_BORROWED}개(비슷한 명령의 기록)"
+  printf '예상 시작 %s · 끝 %s%s · 하나씩 돌 때 기준' "$s" "$e" "$more"
+}
+
+# When the lease in the R_ variables ends, as `status` shows it at time $1.
+hq_lease_end() {
+  local left c guess=""
+  if [ "$R_role" = serve ]; then printf '해당 없음(서버)'; return 0; fi
+  case "$R_admitted" in ''|*[!0-9]*) printf '모름(입장 시각 없음)'; return 0 ;; esac
+  hq_dur_est "$R_key"
+  if [ -z "$HQ_EST" ]; then printf '모름(기록 없음)'; return 0; fi
+  left=$((HQ_EST - ($1 - 10#$R_admitted)))
+  if [ "$left" -lt 0 ]; then printf '모름(기록보다 오래 돎)'; return 0; fi
+  c=$(hq_clock $(($1 + left + 59))) || return 1
+  [ "$HQ_EST_SRC" != family ] || guess=", 어림"
+  printf '%s(%s분 뒤%s)' "$c" $(((left + 59) / 60)) "$guess"
+}
+
 # One admission decision, under the lock. 0 when this engine's ticket was
 # admitted: the lease is written (owner HQ_LEASE_PID) and the ticket removed.
 # Sets HQ_AHEAD and HQ_USED for the progress line.
@@ -701,7 +940,7 @@ hq_settle_ok() {
 # light one is judged on capacity alone, except behind a heavy ticket that has
 # been blocked by capacity for more than C_AGE_SECS since it arrived.
 hq_try_admit() {
-  local now f nl=$'\n' used=0 nlease=0 ldevs="" lines="" sorted eg arr name w d lt cand="" ahead=0 mine_seen=0 o
+  local now f nl=$'\n' used=0 nlease=0 ldevs="" sorted eg arr name w d lt cand="" ahead=0 mine_seen=0 o
   local blocked=0 guard=0 fits
   now=$(hq_now)
   hq_reap
@@ -716,17 +955,7 @@ hq_try_admit() {
   if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
     hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY" || return 1
   fi
-  for f in "$HQ_DIR"/tickets/[ab]-*; do
-    [ -f "$f" ] || continue
-    hq_rec_read "$f" || continue
-    name=${f##*/}
-    eg=${name:0:1}
-    if [ "$eg" = b ] && [ $((now - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=a; fi
-    # The device is the last field: `read` hands it the rest of the line, so a
-    # device key with a space (a simulator name) stays whole.
-    lines="$lines$eg $R_arrived $name $R_weight $R_light ${R_device:--}$nl"
-  done
-  sorted=$(printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3)
+  sorted=$(hq_ticket_order "$now")
   HQ_USED=$used
   while read -r eg arr name w lt d; do
     [ -n "$name" ] || continue
@@ -793,10 +1022,11 @@ hq_on_wait_signal() {
   exit $((128 + $1))
 }
 
-# Waits until this engine's ticket is admitted, printing the progress line
-# every 60 seconds. 0 when admitted, 2 when the queue broke on the way.
+# Waits until this engine's ticket is admitted, printing one line when the first
+# try is refused and the progress line every 60 seconds. 0 when admitted, 2 when
+# the queue broke on the way.
 hq_wait() {
-  local start now last poll
+  local start now last poll eta first=1
   poll=$(hq_poll)
   start=$(hq_now)
   last=$start
@@ -807,9 +1037,15 @@ hq_wait() {
       return 0
     fi
     hq_unlock
+    if [ "$first" = 1 ]; then
+      first=0
+      eta=$(hq_eta_text "$HQ_TICKET" "$O_KEY" 2>/dev/null) || eta=""
+      hq_msg "줄에 섬 — 앞 ${HQ_AHEAD:-?}개${eta:+ · $eta}"
+    fi
     now=$(hq_now)
     if [ $((now - last)) -ge 60 ]; then
-      hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 $(hq_load1)"
+      eta=$(hq_eta_text "$HQ_TICKET" "$O_KEY" 2>/dev/null) || eta=""
+      hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 $(hq_load1)${eta:+ · $eta}"
       last=$now
     fi
     sleep "$poll"
@@ -1030,6 +1266,9 @@ hq_cmd_run() {
     w=$(hq_weight_calc $((c1 - c0)) $((t1 - t0)))
     [ -z "$w" ] || hq_weight_note "$O_KEY" "$w" "$l0" "$(hq_load1)" || true
   fi
+  if [ -n "$O_KEY" ] && [ "$HQ_ROLE" != serve ] && [ "$rc" -lt 128 ]; then
+    hq_dur_note "$O_KEY" $((t1 - t0)) || true
+  fi
   exit "$rc"
 }
 
@@ -1081,7 +1320,11 @@ hq_cmd_release() {
   for f in "$HQ_DIR"/leases/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
-    [ "$R_pid" != "$O_OWNER" ] || hq_rm "$f" || true
+    [ "$R_pid" = "$O_OWNER" ] || continue
+    hq_rm "$f" || continue
+    [ -n "$R_key" ] && [ "$R_role" != serve ] || continue
+    case "$R_admitted" in ''|*[!0-9]*) continue ;; esac
+    hq_dur_note "$R_key" $(($(hq_now) - 10#$R_admitted)) || true
   done
   exit 0
 }
@@ -1102,7 +1345,7 @@ hq_copy_stale() {
 }
 
 hq_cmd_status() {
-  local f now n=0 used=0 cap since
+  local f now n=0 used=0 cap since eta
   [ "$#" -eq 0 ] || hq_usage
   if hq_copy_stale; then
     printf 'hostq: 러너 훅 사본이 낡음 — install-runner-hooks.sh 를 다시 돌린다\n'
@@ -1118,8 +1361,9 @@ hq_cmd_status() {
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
     case "$R_admitted" in ''|*[!0-9]*) since=? ;; *) since=$((now - R_admitted)) ;; esac
-    printf '리스 %s · 출처 %s · 소유 pid %s · 무게 %s · 장치 %s · 입장 %s초 전 · %s\n' \
-      "${f##*/}" "$R_kind" "$R_pid" "$R_weight" "${R_device:--}" "$since" "$R_cmd"
+    eta=$(hq_lease_end "$now" 2>/dev/null) || eta=""
+    printf '리스 %s · 출처 %s · 소유 pid %s · 무게 %s · 장치 %s · 입장 %s초 전%s · %s\n' \
+      "${f##*/}" "$R_kind" "$R_pid" "$R_weight" "${R_device:--}" "$since" "${eta:+ · 예상 끝 $eta}" "$R_cmd"
     used=$((used + R_weight))
     n=$((n + 1))
   done
