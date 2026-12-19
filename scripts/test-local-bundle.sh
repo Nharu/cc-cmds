@@ -24,7 +24,7 @@
 #     fail on, so a recipe that stopped early or ignored the last status would
 #     pass on it.
 #   - Last, the targets that put the bundle in front of a push: `check-push`,
-#     `check-push-verify`, `check-items` (one call, not in `check`) and the
+#     `check-push-verify`, `check-push-cause`, `check-items` (one call, not in `check`) and the
 #     self-tests that `test` and `test-rest` run.
 #     Only the Makefile wiring is asserted. The instruction to run them lives in
 #     the repository CLAUDE.md, which is not tracked, so CI and the clone
@@ -216,6 +216,8 @@ for v in CHECK_PUSH_SECTIONS=x CHECK_PUSH_GOALS=x; do
 done
 dry=$(cd "$repo_root" && make -n check-push-verify 2>&1)
 if [ "$(printf '%s\n' "$dry" | grep -cxF 'bash scripts/check-push.sh verify' || true)" -ge 1 ]; then ok "make check-push-verify 가 check-push.sh verify 를 부른다"; else bad "check-push-verify 타깃" "$dry"; fi
+dry=$(cd "$repo_root" && make -n check-push-cause 2>&1)
+if [ "$(printf '%s\n' "$dry" | grep -cxF 'bash scripts/check-push.sh cause' || true)" -ge 1 ]; then ok "make check-push-cause 가 check-push.sh cause 를 부른다"; else bad "check-push-cause 타깃" "$dry"; fi
 # check-items records passes and nothing else, so it is exactly one call, takes
 # its goals the way check-push does, and stays out of `check`.
 for v in "" CHECK_PUSH_GOALS=x; do
