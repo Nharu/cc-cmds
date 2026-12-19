@@ -658,7 +658,7 @@ The router or the driver dispatches this mode once per segment, in the segment w
 1. `git rev-parse HEAD` equals `<sha>`, the branch is the review target's and the tree is clean; read the record the line's `기록:` piece names. Its per-item lines must number the cap report's P0 plus P1. Any of these failing is a halt (`precondition-failed`) before the check runs.
 2. Fetch the base and run the pre-push check once, with the record's `절=` and `목표=`.
 3. It passed → copy every `부하 실패 뒤 통과 — <항목>` line and every `무관 실패 — …` line verbatim onto the `**시험 범위**` line, push as step 4 says, then write the fix record of step 5 with the record's per-item lines as they stand, and stop as step 6 says.
-4. It did not pass → read its end as the fix cycle's tests say. On `마지막=부하`, write the record that section names, the per-item lines copied into it. Only when the cause reads `코드` does the failure branch of those tests apply, its one revert included; an item it reverted becomes `수정 불가` in the fix record, and the other lines stay as they are.
+4. It did not pass → read its end as the fix cycle's tests say. On `마지막=부하` of a run that checked something, write the record that section names, the per-item lines copied into it. Only when the cause reads `코드` does the failure branch of those tests apply, its one revert included; an item it reverted becomes `수정 불가` in the fix record, and the other lines stay as they are.
 
 A question this mode cannot answer from the report, the code and the repository's instructions is a halt, as everywhere in this arm.
 
