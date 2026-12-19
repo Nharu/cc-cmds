@@ -14431,29 +14431,45 @@ readonly APPLY_ENV_MERGE=CC_APPLY_MERGE_COMMIT
 
 # apply_probe_head_ok <worktree> <merge commit> — prints the full name of the
 # merge commit and returns 0 when it resolves in <worktree> and equals that
-# worktree's HEAD; returns 1 with nothing printed otherwise (an empty argument,
-# a missing worktree, a commit that does not resolve, another HEAD). A probe
-# answer from a tree that is not the merge commit is no evidence about this
-# run's apply, so a caller that gets 1 does not run the probe.
+# worktree's HEAD. Otherwise it prints nothing and says which failure it was:
+#   1 — HEAD is not the merge commit: both were read and differ, git answered
+#       that the commit does not exist (status 1 under `--quiet`), or there was
+#       nothing to compare (an empty argument, a missing worktree).
+#   2 — git could not read: the commit lookup ended with any other status, the
+#       HEAD lookup failed, or either printed nothing. A host that cannot start
+#       or finish git lands here, and it says nothing about where HEAD is.
+# A probe answer from a tree that is not known to be the merge commit is no
+# evidence about this run's apply, so a caller that gets 1 or 2 does not run
+# the probe.
 apply_probe_head_ok() {
-  local wt="$1" m="$2" full head
+  local wt="$1" m="$2" full head rc=0
   [ -n "$wt" ] && [ -n "$m" ] && [ -d "$wt" ] || return 1
-  full=$(cd "$wt" && git rev-parse --verify --quiet "${m}^{commit}" 2>/dev/null) || return 1
-  head=$(cd "$wt" && git rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
-  [ -n "$full" ] && [ "$full" = "$head" ] || return 1
+  full=$(cd "$wt" && git rev-parse --verify --quiet "${m}^{commit}" 2>/dev/null) || rc=$?
+  case "$rc" in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+  head=$(cd "$wt" && git rev-parse --verify --quiet HEAD 2>/dev/null) || return 2
+  [ -n "$full" ] && [ -n "$head" ] || return 2
+  [ "$full" = "$head" ] || return 1
   printf '%s' "$full"
 }
+
+# Why the last `apply_probe` ran no probe: the status of its HEAD check, 1 or
+# 2 as `apply_probe_head_ok` gives them, and 0 when the probe ran.
+APPLY_PROBE_HEAD=0
 
 apply_probe() {
   # apply_probe <worktree> <probe> <run id> <segment> <merge commit>
   # Echoes nothing; the CALLER reads the exit status, which is the whole point
   # of `-detailed-exitcode`. Swallowing it into a string would put a parser
   # between the tool and the decision. A worktree whose HEAD is not the merge
-  # commit runs no probe and returns 1, a value no mapping accepts, so the
-  # caller's verdict is 사전 실패 or 적용 불명; the caller calls
-  # `apply_probe_head_ok` again to write 「HEAD 불일치」 into its observation.
+  # commit, or could not be read, runs no probe and returns 1, a value no
+  # mapping accepts, so the caller's verdict is 사전 실패 or 적용 불명. The
+  # reason stays in `APPLY_PROBE_HEAD`, and the caller writes 「HEAD 불일치」 or
+  # 「HEAD 판독 실패」 from it. Reading HEAD a second time instead would lose a
+  # failure that has passed by then. Call this in the caller's own shell: a
+  # subshell keeps the variable to itself.
   local wt="$1" cmd="$2" rid="${3:-}" seg="${4:-}" m="${5:-}" full
-  full=$(apply_probe_head_ok "$wt" "$m") || return 1
+  APPLY_PROBE_HEAD=0
+  full=$(apply_probe_head_ok "$wt" "$m") || { APPLY_PROBE_HEAD=$?; return 1; }
   ( cd "$wt" && env "$APPLY_ENV_RUN_ID=$rid" "$APPLY_ENV_SEGMENT=$seg" "$APPLY_ENV_MERGE=$full" sh -c "$cmd" ) >/dev/null 2>&1
 }
 
@@ -15499,7 +15515,8 @@ apply_stage() {
 
   # A worktree left by an earlier attempt is reused without being pinned
   # again, so its HEAD may not be the merge commit: `apply_probe` runs no probe
-  # there and the verdict below is 사전 실패 with 「HEAD 불일치」.
+  # there and the verdict below is 사전 실패 with 「HEAD 불일치」, or with
+  # 「HEAD 판독 실패」 when git could not read the commit or HEAD.
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$MERGE_COMMIT"; pre=$?
   acct=$(stage_account_of "S9-$seg")
   case "$(apply_disposition "$nu" "$ne" "$pre")" in
@@ -15518,8 +15535,11 @@ apply_stage() {
        # apply leaves, so a later run reads a command that never ran as such.
        local nomap=""
        [ "$ne" = "-" ] && nomap=" — 적용 프로브 코드 행이 없어 필요 코드가 정의되지 않았다"
-       apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null \
-         || nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 머지 커밋 $MERGE_COMMIT 이 아니어서 프로브를 돌리지 않았다"
+       case "$APPLY_PROBE_HEAD" in
+         0) ;;
+         1) nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 머지 커밋 $MERGE_COMMIT 이 아니어서 프로브를 돌리지 않았다" ;;
+         *) nomap="${nomap} — HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+       esac
        ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
        park "$seg" act 막힘 "게이트 park" "사전 프로브 실패(exit $pre, $map)${nomap} — 아무것도 건드리기 전에 거부한다" "$cmd"
        return 2 ;;
@@ -15560,9 +15580,14 @@ apply_stage() {
 
   # A command that moved the worktree's HEAD leaves no tree the post-probe can
   # answer for: no probe runs, and the outcome is 적용 불명 with 「HEAD 불일치」.
+  # A HEAD git could not read ends the same way with 「HEAD 판독 실패」.
   local headx=""
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$MERGE_COMMIT"; post=$?
-  apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
+  case "$APPLY_PROBE_HEAD" in
+    0) ;;
+    1) headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다" ;;
+    *) headx=", HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 사후 프로브를 돌리지 않았다" ;;
+  esac
   acct=$(stage_account_of "S9-$seg")
   if [ "$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")" = "수렴" ]; then
     # A target with `확인 스크립트` rows gets the converged segment row the

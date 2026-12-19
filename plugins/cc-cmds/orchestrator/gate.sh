@@ -54107,6 +54107,8 @@ gate_apply_supervise() {
   # The probe receives the run information and runs only where HEAD is the
   # pinned commit `m`; the dispatch pinned this worktree to `m` a moment ago,
   # so a mismatch here is defensive and reads as 사전 실패 with 「HEAD 불일치」.
+  # 「HEAD 판독 실패」 is the other reason no probe ran: git could not read the
+  # commit or HEAD, which a loaded host does to a worktree that is in place.
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$m"; pre=$?
   disp=$(apply_disposition "$nu" "$ne" "$pre")
   case "$disp" in
@@ -54129,8 +54131,11 @@ gate_apply_supervise() {
       # pre-probe other than 0 could not be read as 「필요」.
       nomap=""
       [ "$ne" = "-" ] && nomap=" — 적용 프로브 코드 행이 없어 필요 코드가 정의되지 않았다"
-      apply_probe_head_ok "$wt" "$m" >/dev/null \
-        || nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 고정 커밋 $m 이 아니어서 프로브를 돌리지 않았다"
+      case "$APPLY_PROBE_HEAD" in
+        0) ;;
+        1) nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 고정 커밋 $m 이 아니어서 프로브를 돌리지 않았다" ;;
+        *) nomap="${nomap} — HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+      esac
       wrc=0
       gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=park" "워크트리=$wt" "고정 커밋=$m" "적용=사전 실패" || wrc=$?
       if [ "$wrc" != "0" ]; then
@@ -54198,10 +54203,15 @@ gate_apply_supervise() {
   rm -f "${err%.err}.judgment" 2>/dev/null || true
   ( cd "$wt" && apply_env_exec - sh -c "$cmd" ) >"$out" 2>"$err" || rc=$?
   # A command that moved HEAD off `m` gets no post-probe: 적용 불명 with
-  # 「HEAD 불일치」 in its observation.
+  # 「HEAD 불일치」 in its observation, or 「HEAD 판독 실패」 when git could not
+  # read the commit or HEAD.
   local headx=''
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$m"; post=$?
-  apply_probe_head_ok "$wt" "$m" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
+  case "$APPLY_PROBE_HEAD" in
+    0) ;;
+    1) headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다" ;;
+    *) headx=", HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 사후 프로브를 돌리지 않았다" ;;
+  esac
   disp=$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")
   if [ "$disp" = "수렴" ]; then
     # The three evidence fields ride on the row only when the target has
@@ -55037,11 +55047,17 @@ gate_perform_apply_settle() {
   # THE PROBE RUNS ONLY WHERE HEAD IS THE MERGE COMMIT, and it receives the
   # full name `apply_probe_head_ok` resolved, never the raw `m`. The worktree
   # was pinned to `m` just above, so a mismatch is defensive: no probe runs and
-  # the verdict is 측정 실패 with 「HEAD 불일치」.
-  local full
-  if ! full=$(apply_probe_head_ok "$swt" "$m"); then
+  # the verdict is 측정 실패 with 「HEAD 불일치」. A commit or HEAD git could not
+  # read gives the same verdict with 「HEAD 판독 실패」.
+  local full hrc=0 hwhy
+  full=$(apply_probe_head_ok "$swt" "$m") || hrc=$?
+  if [ "$hrc" != "0" ]; then
+    case "$hrc" in
+      1) hwhy="HEAD 불일치 — 정산 워크트리 HEAD 가 고정 커밋 ${m} 이 아니어서 프로브를 돌리지 않았다" ;;
+      *) hwhy="HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+    esac
     gate_apply_worktree_drop "$root" "$swt"
-    gate_apply_settle_park "$alias" "$seg" '측정 실패' "HEAD 불일치 — 정산 워크트리 HEAD 가 고정 커밋 ${m} 이 아니어서 프로브를 돌리지 않았다·$ent"; return $?
+    gate_apply_settle_park "$alias" "$seg" '측정 실패' "${hwhy}·$ent"; return $?
   fi
   t=${GATE_SETTLE_PROBE_TIMEOUT:-300}
   case "$t" in ''|*[!0-9]*) t=300 ;; esac
