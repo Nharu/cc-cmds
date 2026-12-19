@@ -46,11 +46,21 @@
 # removed by renaming them first.
 #
 # Settings come from ~/.config/cc-cmds/host-queue.conf, read line by line and
-# never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_LOAD_FACTOR (1.5),
-# HOSTQ_SETTLE_SECS (15), HOSTQ_AGE_SECS (600), HOSTQ_DEFAULT_WEIGHT (4),
-# HOSTQ_CI_WEIGHT (4), HOSTQ_LIGHT_WEIGHT (1), HOSTQ_DISABLE (0), and
-# `ci-device` lines, which the runner hook reads. HOSTQ_DISABLE=1 in that file
-# is the only switch that turns the queue off; no environment variable does.
+# never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_MIN_SHARE (half the
+# capacity, rounded down), HOSTQ_LOAD_FACTOR (1.5), HOSTQ_SETTLE_SECS (15),
+# HOSTQ_AGE_SECS (600), HOSTQ_DEFAULT_WEIGHT (4), HOSTQ_CI_WEIGHT (4),
+# HOSTQ_LIGHT_WEIGHT (1), HOSTQ_DISABLE (0), and `ci-device` lines, which the
+# runner hook reads. HOSTQ_DISABLE=1 in that file is the only switch that turns
+# the queue off; no environment variable does.
+#
+# With no lease counted, the first ticket whose device is free goes in whatever
+# the load. Beside running ones, a heavy run needs room in the capacity, a free
+# device and the settle time past, and then either a used weight that stays
+# within HOSTQ_MIN_SHARE with its own weight added, or a load1 below
+# HOSTQ_LOAD_FACTOR times the CPU count. The share keeps the queue moving while
+# processes outside it hold the load up; 0 turns the share off. `status` and
+# the 60-second progress line end with `막힘` and why the first ticket that
+# cannot go in is held back, or `막힘 없음`.
 #
 # A run is light when its weight before the half-capacity cap is at most
 # HOSTQ_LIGHT_WEIGHT; a command line made only of device operations (see
@@ -165,8 +175,9 @@ hq_sha() {
 # --- settings --------------------------------------------------------------------------
 
 hq_conf_load() {
-  local line key val n=0 why
+  local line key val n=0 why share=""
   C_CAPACITY=$(hq_ncpu)
+  C_MIN_SHARE=$((C_CAPACITY / 2))
   C_LOAD_FACTOR=1.5
   C_SETTLE_SECS=15
   C_AGE_SECS=600
@@ -210,6 +221,13 @@ hq_conf_load() {
           HOSTQ_DISABLE)
             case "$val" in 0|1) C_DISABLE=$val ;; *) why="${key} 는 0 또는 1 이어야 한다" ;; esac
             ;;
+          HOSTQ_MIN_SHARE)
+            if [[ "$val" =~ ^[0-9]+$ ]] && [ "${#val}" -le 7 ]; then
+              share=$((10#$val))
+            else
+              why="${key} 는 0 이상의 정수여야 한다"
+            fi
+            ;;
           HOSTQ_CAPACITY|HOSTQ_SETTLE_SECS|HOSTQ_AGE_SECS|HOSTQ_DEFAULT_WEIGHT|HOSTQ_CI_WEIGHT|HOSTQ_LIGHT_WEIGHT)
             case "$val" in
               ''|*[!0-9]*) why="${key} 는 1 이상의 정수여야 한다" ;;
@@ -229,6 +247,8 @@ hq_conf_load() {
     esac
     [ -z "$why" ] || hq_msg "경고 — 설정 ${HQ_CONF} ${n}줄을 무시한다: ${why}"
   done < "$HQ_CONF"
+  # The default share follows the capacity the whole file settled on.
+  C_MIN_SHARE=${share:-$((C_CAPACITY / 2))}
   return 0
 }
 
@@ -685,26 +705,37 @@ hq_load_ok() {
   awk -v l="$l" -v f="$C_LOAD_FACTOR" -v n="$(hq_ncpu)" 'BEGIN { exit !(l + 0 < f * n) }'
 }
 
-hq_settle_ok() {
-  local last=""
-  [ -f "$HQ_DIR/last-admit" ] || return 0
-  IFS= read -r last < "$HQ_DIR/last-admit" 2>/dev/null || true
-  case "$last" in ''|*[!0-9]*) return 0 ;; esac
-  [ $(($1 - last)) -ge "$C_SETTLE_SECS" ]
+# The load below which hq_load_ok passes.
+hq_load_line() {
+  awk -v f="$C_LOAD_FACTOR" -v n="$(hq_ncpu)" 'BEGIN { printf "%g", f * n }'
 }
 
-# One admission decision, under the lock. 0 when this engine's ticket was
-# admitted: the lease is written (owner HQ_LEASE_PID) and the ticket removed.
-# Sets HQ_AHEAD and HQ_USED for the progress line.
+# The seconds of the settle time left at time $1; 0 or less once it is past.
+hq_settle_left() {
+  local last=""
+  if [ -f "$HQ_DIR/last-admit" ]; then
+    IFS= read -r last < "$HQ_DIR/last-admit" 2>/dev/null || true
+  fi
+  case "$last" in ''|*[!0-9]*) printf 0; return 0 ;; esac
+  printf '%s' $((C_SETTLE_SECS - ($1 - last)))
+}
+
+# Which ticket goes in at time $1. Reads the store and writes nothing: dead
+# owners are the caller's to reap. Sets HQ_CAND (the ticket, or empty),
+# HQ_AHEAD (tickets before this engine's), HQ_USED, and HQ_WHY with
+# HQ_WHY_NAME: every condition the first ticket that cannot go in fails, and
+# its name; both empty when there is none.
 #
 # Tickets are taken in order. A heavy ticket behind a blocked one waits; a
 # light one is judged on capacity alone, except behind a heavy ticket that has
-# been blocked by capacity for more than C_AGE_SECS since it arrived.
-hq_try_admit() {
-  local now f nl=$'\n' used=0 nlease=0 ldevs="" lines="" sorted eg arr name w d lt cand="" ahead=0 mine_seen=0 o
-  local blocked=0 guard=0 fits
-  now=$(hq_now)
-  hq_reap
+# been blocked by capacity for more than C_AGE_SECS since it arrived. A ticket
+# that waits only for the one before it gives no reason of its own.
+hq_decide() {
+  local now=$1 f nl=$'\n' used=0 nlease=0 ldevs="" lines="" sorted eg arr name w d lt ahead=0 mine_seen=0 o
+  local blocked=0 guard=0 fits left why
+  HQ_CAND=""
+  HQ_WHY=""
+  HQ_WHY_NAME=""
   for f in "$HQ_DIR"/leases/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
@@ -713,9 +744,6 @@ hq_try_admit() {
     used=$((used + R_weight))
     nlease=$((nlease + 1))
   done
-  if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
-    hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY" || return 1
-  fi
   for f in "$HQ_DIR"/tickets/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
@@ -732,7 +760,8 @@ hq_try_admit() {
     [ -n "$name" ] || continue
     if [ "$name" = "$HQ_TICKET" ]; then mine_seen=1; fi
     [ "$mine_seen" = 1 ] || ahead=$((ahead + 1))
-    [ -z "$cand" ] || continue
+    [ -z "$HQ_CAND" ] || continue
+    why=""
     o=""
     while IFS= read -r o; do
       [ -n "$o" ] || continue
@@ -740,30 +769,51 @@ hq_try_admit() {
     done <<EOF
 $ldevs
 EOF
-    [ "$o" != clash ] || continue
-    if [ "$nlease" -eq 0 ]; then
-      cand=$name
-      continue
-    fi
-    fits=0
-    [ $((used + w)) -gt "$C_CAPACITY" ] || fits=1
-    if [ "$lt" = 1 ]; then
-      [ "$guard" = 0 ] || continue
-      if [ "$fits" = 1 ]; then cand=$name; else blocked=1; fi
+    if [ "$o" = clash ]; then
+      why="장치 $d"
+    elif [ "$nlease" -eq 0 ]; then
+      HQ_CAND=$name
     else
-      [ "$blocked" = 0 ] || continue
-      if [ "$fits" = 1 ] && hq_settle_ok "$now" && hq_load_ok; then
-        cand=$name
+      fits=0
+      [ $((used + w)) -gt "$C_CAPACITY" ] || fits=1
+      if [ "$lt" = 1 ]; then
+        [ "$guard" = 0 ] || continue
       else
-        blocked=1
+        [ "$blocked" = 0 ] || continue
+      fi
+      [ "$fits" = 1 ] || why="무게 $((used + w))/${C_CAPACITY}"
+      if [ "$lt" != 1 ]; then
+        left=$(hq_settle_left "$now")
+        [ "$left" -le 0 ] || why="${why:+$why, }안정 ${left}초 남음"
+        if [ $((used + w)) -gt "$C_MIN_SHARE" ] && ! hq_load_ok; then
+          why="${why:+$why, }부하 선 $(hq_load_line)"
+        fi
         if [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then guard=1; fi
       fi
+      if [ -z "$why" ]; then HQ_CAND=$name; else blocked=1; fi
+    fi
+    if [ -n "$why" ] && [ -z "$HQ_WHY" ]; then
+      HQ_WHY=$why
+      HQ_WHY_NAME=$name
     fi
   done <<EOF
 $sorted
 EOF
   HQ_AHEAD=$ahead
-  [ "$cand" = "$HQ_TICKET" ] || return 1
+}
+
+# One admission decision, under the lock. 0 when this engine's ticket was
+# admitted: the lease is written (owner HQ_LEASE_PID) and the ticket removed.
+# Leaves what hq_decide set for the progress line.
+hq_try_admit() {
+  local now
+  now=$(hq_now)
+  hq_reap
+  if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
+    hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY" || return 1
+  fi
+  hq_decide "$now"
+  [ "$HQ_CAND" = "$HQ_TICKET" ] || return 1
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
   if ! hq_put "$HQ_DIR/leases/$HQ_TICKET" "pid=$HQ_LEASE_PID
 fp=$HQ_LEASE_FP
@@ -809,7 +859,7 @@ hq_wait() {
     hq_unlock
     now=$(hq_now)
     if [ $((now - last)) -ge 60 ]; then
-      hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 $(hq_load1)"
+      hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 $(hq_load1) · 막힘 ${HQ_WHY:-없음}"
       last=$now
     fi
     sleep "$poll"
@@ -1133,7 +1183,10 @@ hq_cmd_status() {
     n=$((n + 1))
   done
   [ "$n" -gt 0 ] || printf '표 없음\n'
-  printf '사용 무게 %s/%s · load1 %s\n' "$used" "$cap" "$(hq_load1)"
+  # Judged without the lock: a ticket that moves meanwhile may be named once.
+  HQ_TICKET=""
+  hq_decide "$now"
+  printf '사용 무게 %s/%s · load1 %s · 막힘 %s\n' "$used" "$cap" "$(hq_load1)" "${HQ_WHY:+$HQ_WHY_NAME }${HQ_WHY:-없음}"
   if [ -f "$HQ_DIR/bypass.log" ]; then
     awk -F '\t' -v since=$((now - 86400)) '
       $1 + 0 >= since { c[$2]++ }
