@@ -1388,16 +1388,19 @@ exits 0, as it does without `jq` and on input that is not a JSON object:
 | End | Exit | Word in the record |
 |---|---|---|
 | A newer `Stop` of the same session started its own wait | 0 | `교체` |
-| The stage log gained a completion of a task it saw running | 0 | `완료` |
+| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn | 0 | `완료` |
 | 240 seconds passed | 2 | `깨움` |
 | 30 wakes in a row had already come (no wait starts) | 0 | `상한` |
 
 The stage log is read because the CLI holds a completion notice back until the
 hook ends. A completion is a complete line, added after the hook started, that
-is a `task_notification` whose `task_id` was running, or a `command_lifecycle`
-that names such a task or none. A completion of another task is passed over: it
-opens no lead turn, so ending there would stop the wakes with no new `Stop` to
-start them again.
+is a `task_notification` or a `command_lifecycle` whose `task_id` was running.
+A completion of another task is passed over: it opens no lead turn, so ending
+there would stop the wakes with no new `Stop` to start them again. A
+`command_lifecycle` without a `task_id` belongs to a scheduled wake-up, not to
+a task. Its `started` ends the wait, because the turn it opens has a `Stop` of
+its own; any other state, `completed` included, is passed over, because the
+task still runs after that turn.
 
 **The cap of the CLI.** The CLI lets `Stop` hooks continue a turn 8 times in a
 row by default. The launcher sets `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31` together

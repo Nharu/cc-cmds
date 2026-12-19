@@ -21,7 +21,10 @@
 # notice back until this hook has ended. A completion of a task this hook saw
 # running ends it at once; a completion of any other task is passed over, since
 # no lead turn opens for it and ending here would stop the wakes with no new
-# `Stop` to start them again.
+# `Stop` to start them again. A lifecycle line that names no task belongs to a
+# scheduled wake-up: its `started` opens a lead turn, whose own `Stop` starts
+# the next wait, so it ends this one; its `completed` only closes that turn
+# while the task still runs, so it is passed over.
 #
 # WHY `set -uo pipefail` AND NOT `-e`: exit 2 is the wake, so no failing
 # command may pick the exit status. A record that cannot be written changes
@@ -152,14 +155,14 @@ fromjson?
 | select(type == "object")
 | select(.subtype == "task_notification" or .subtype == "command_lifecycle" or .type == "command_lifecycle")
 | (.task_id // null) as $t
-| if $t == null then select(.subtype != "task_notification")
+| if $t == null then select(.subtype != "task_notification" and .state == "started")
   else select(($t | tostring) as $s | $ids | index([$s])) end
 | "done"'
 
 completed() {
   # completed — true when a complete line added to the log since the last look
-  # says a watched task has ended. A line still being written waits for the
-  # next look.
+  # says a watched task has ended or a scheduled wake-up has opened a lead turn.
+  # A line still being written waits for the next look.
   local size lines bytes
   size=$(log_size)
   [ "$size" -gt "$offset" ] || return 1
