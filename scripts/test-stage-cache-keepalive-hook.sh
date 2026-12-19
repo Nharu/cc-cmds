@@ -143,6 +143,8 @@ done_case "4 예약 깨움 턴이 열리는 수명 줄이면 0 으로 끝난다"
   '{"type":"command_lifecycle","command_uuid":"u1","state":"started","wakeup_source":"loop_wakeup","uuid":"u2","session_id":"s"}'
 pass_case "4 예약 깨움 턴이 끝난 수명 줄은 지나친다" \
   '{"type":"command_lifecycle","command_uuid":"u1","state":"completed","uuid":"u3","session_id":"s"}'
+pass_case "4 작업 id 가 없는 수명 줄은 started 가 아니면 지나친다" \
+  '{"type":"command_lifecycle","command_uuid":"u1","state":"queued","uuid":"u4","session_id":"s"}'
 done_case "4 지켜보는 작업의 수명 줄이면 0 으로 끝난다" '{"type":"system","subtype":"command_lifecycle","task_id":"t1"}'
 pass_case "4 다른 작업의 완료 줄은 지나친다" "$(notice t2)"
 pass_case "4 다른 작업의 수명 줄은 지나친다" '{"type":"command_lifecycle","task_id":"t2"}'
