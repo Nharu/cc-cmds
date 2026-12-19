@@ -1166,7 +1166,8 @@ and `authorized()` does not read it; two gates that can disagree are not built.
 accumulator: an accumulator that resets binds nothing, and only an absolute
 stamp stays correct across a reboot. No stage is killed at it, but a run that
 ended on a boundary (`마감`, `천장`, `무진전`) refuses every later `act` and
-`exec` of a stage still running and takes that stage's host queue work back, so
+`exec` of a stage still running, the stage's own call that ended it included,
+and takes that stage's host queue work back, so
 the stage ends its turn there; its row carries `런 종료 멈춤`. A run that ended
 any other way leaves a running stage to finish.
 

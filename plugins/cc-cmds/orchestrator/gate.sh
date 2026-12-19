@@ -66277,8 +66277,9 @@ gate_verb_act() {
   # write. Above this line sit the surface comparison, the segment-row existence
   # check, the predecessor-landing check, the termination conditions, the
   # obligation-naming arm and the anchor check — all reads, and all of them axes
-  # the same argv meets as an `act`. Below it sit the boundaries, the credential
-  # resolution, the ledger append and the act itself.
+  # the same argv meets as an `act`. Below it sit the boundaries, the run-end
+  # check a stage's own call meets again after them, the credential resolution,
+  # the ledger append and the act itself.
   if [ "$verb" = "plan" ]; then
     gate_plan_unchecked_axes "$kind"
     # The forecast reports the rung the act would be ADJUDICATED at, and names the
