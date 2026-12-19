@@ -1069,16 +1069,16 @@
     if (status === "끝남") return tag("ok", merged ? "끝남 · 머지" : "끝남", "i-check");
     if (status === "도는 중") return tag("run", status, "i-play");
     if (status === "실패") return tag("bad", status, "i-x");
-    if (status === "park") return tag("neutral", status, "i-pause");
+    if (status === "park" || status === "런 종료로 멈춤") return tag("neutral", status, "i-pause");
     return tag("neutral", status || "대기", "i-clock");
   }
 
   function sboxClass(status) {
-    return { "끝남": "s-ok", "도는 중": "s-run", "실패": "s-bad", "park": "s-park" }[status] || "s-wait";
+    return { "끝남": "s-ok", "도는 중": "s-run", "실패": "s-bad", "park": "s-park", "런 종료로 멈춤": "s-park" }[status] || "s-wait";
   }
 
   function dotFor(status) {
-    var map = { "끝남": ["ok", "i-tick"], "도는 중": ["run", "i-play"], "실패": ["bad", "i-cross"], "park": ["wait", "i-pause"] };
+    var map = { "끝남": ["ok", "i-tick"], "도는 중": ["run", "i-play"], "실패": ["bad", "i-cross"], "park": ["wait", "i-pause"], "런 종료로 멈춤": ["wait", "i-pause"] };
     var m = map[status] || ["wait", "i-clock"];
     return el("span", { cls: "dot " + m[0] }, ico(m[1], "ico-sm"));
   }
@@ -1531,7 +1531,7 @@
       } else {
         var w = Math.max(2, x(t.end) - x(t.start));
         rect = sv("rect", { "class": barClass(t["class"]), x: x(t.start), y: y, width: Math.round(w * 10) / 10, height: 14, rx: 2 });
-        title = head + fmtMDHM(t.start) + "–" + fmtHM(t.end) + " · " + (t["class"] || "부류 미상") +
+        title = head + fmtMDHM(t.start) + "–" + fmtHM(t.end) + " · " + (t.run_end_stop ? "런 종료로 멈춤(" + t.run_end_stop + ")" : (t["class"] || "부류 미상")) +
           (t.usd != null ? " · " + usd(t.usd) : "") + (t.shift ? " · 띄운 교대 " + t.shift : "");
       }
       rect.appendChild(sv("title", null, title));
@@ -1553,7 +1553,7 @@
     var legend = el("div", { cls: "legend" },
       el("span", null, el("i", { cls: "sw ok" }), "정상 완료"),
       el("span", null, el("i", { cls: "sw bad" }), "실패(크래시·정지)"),
-      el("span", null, el("i", { cls: "sw park" }), "의도된 park"));
+      el("span", null, el("i", { cls: "sw park" }), "의도된 park · 런 종료로 멈춤"));
     if (drewLive) legend.appendChild(el("span", null, el("i", { cls: "sw live" }), "도는 중"));
     legend.appendChild(el("span", null, el("i", { cls: "sw shift" }), "교대"));
     box.appendChild(legend);
@@ -1578,7 +1578,7 @@
     var counts = {};
     steps.forEach(function (s) { counts[s.status] = (counts[s.status] || 0) + 1; });
     var aside = ["스텝 " + steps.length];
-    ["끝남", "도는 중", "실패", "대기", "park"].forEach(function (k) { if (counts[k]) aside.push(k + " " + counts[k]); });
+    ["끝남", "도는 중", "실패", "대기", "park", "런 종료로 멈춤"].forEach(function (k) { if (counts[k]) aside.push(k + " " + counts[k]); });
     var sec = el("section", { cls: "card", "aria-labelledby": "h-steps" },
       sectionHead("i-steps", "h-steps", "단계별 진행", aside.join(" · ")));
     if (!steps.length) {

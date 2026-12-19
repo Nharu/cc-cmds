@@ -2157,7 +2157,7 @@ cc__table_awk_lib='
 # `scripts/test-liveness-agreement.sh` holds the two copies to one answer per
 # row through `cc__launch_evidence_rows` below.
 #
-# A row is evidence only when it is a `stage-result` row that meets all four:
+# A row is evidence only when it is a `stage-result` row that meets all five:
 #
 #   session   — it has a `세션 id` and the value is neither `-` nor `미상`. The
 #               gate and the driver write `stage-result` rows with no session
@@ -2178,7 +2178,10 @@ cc__table_awk_lib='
 #               end, a limit end and every other class end with no record of
 #               their own, and treating them as evidence would leave a person
 #               nothing to read. The values are chosen, not excluded, so a class
-#               added later is not evidence until it is added here.
+#               added later is not evidence until it is added here;
+#   stopped   — it has no `런 종료 멈춤` field. An attempt the run's own end
+#               stopped carries `의도된 park` with no halt record behind it, so
+#               the wait for a person has nowhere to move to.
 #
 # A row that only carries `계보=B:<key>#<n>` — `stage-lease`, `stage-wait`,
 # `blocked` — is never evidence: those are written before a launch, for an
@@ -2209,6 +2212,7 @@ cc__launch_evidence_awk_lib='
     if (le_has(line, "차단")) return 0
     if (le_fld(line, "답 운반") != "" && sid == "미상") return 0
     if (index(le_fld(line, "관측"), "스폰 전 대기 중") == 1) return 0
+    if (le_has(line, "런 종료 멈춤")) return 0
     t = le_fld(line, "종단 부류")
     return (t == "정상 완료" || t == "의도된 park")
   }

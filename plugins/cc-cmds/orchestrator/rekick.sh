@@ -60,8 +60,8 @@
 #
 # AN ENDED RUN WITH SOMETHING STILL RUNNING IS `끝남 대기`, NOT `진행 중`. A
 # boundary end (deadline, ceiling, no progress) writes a non-empty `done` without
-# waiting for a live stage, so the stage's `stage-result` row lands after the
-# end. When the run directory holds a non-empty `done` (`-s`, the reading the
+# waiting for a live stage: the gate refuses that stage's next act and the stage
+# ends its turn, so its `stage-result` row lands a little after the end. When the run directory holds a non-empty `done` (`-s`, the reading the
 # candidate state uses) and the waiting predicate holds, `detect` prints
 # `판정 끝남 대기 <id>`, one `남은 프로세스` line per live process and one notice,
 # and ends. The waiting predicate is `rk_await_live`: the four predicates above,
