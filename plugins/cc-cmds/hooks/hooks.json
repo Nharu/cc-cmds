@@ -286,6 +286,16 @@
             "timeout": 86400
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stage-cache-keepalive.sh\"",
+            "asyncRewake": true,
+            "timeout": 600
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

@@ -71240,6 +71240,7 @@ gate_verb_supervise_stage() {
   fi
   gate_launch_kind_env "$kind"
   stage_cache_ttl_env
+  stage_cache_keepalive_env "$kind"
   # THE ANSWER CARD, when the dispatch wrote one for this attempt. Its path
   # follows from `seg#attempt`, so the launch token carries nothing new; an
   # attempt with no card gets no variable, whatever this process inherited.
@@ -78983,9 +78984,11 @@ gate_launch_shift() {
   # Artifact tools and carry the helper marker.
   #
   # THE PROMPT CACHE LIFETIME is set or cleared here too, so a shift launched
-  # from inside a stage does not keep that stage's value under `auto`.
+  # from inside a stage does not keep that stage's value under `auto`. The
+  # keepalive marker and its cap are cleared with it: a shift is never woken.
   gate_launch_kind_env shift
   stage_cache_ttl_env
+  stage_cache_keepalive_env shift
   CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CC_ORCH_BG_WAIT_CEILING_MS:-14400000}" \
   CC_CLAUDE_BIN="$CLI_BIN" \
   CC_PIPELINE_RUN_ID="$RUN_ID" \
