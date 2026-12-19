@@ -1761,20 +1761,21 @@ cc__proc_fingerprint_into() {
   # alone. <var> is empty for a dead pid, and this always succeeds. With the
   # process-table memo on (`cc_proc_memo_enable`), a pid the table holds is
   # answered from it, and only a pid it lacks costs its own `ps`.
-  local __cc_ps="" __cc_rest __cc_hit=0 IFS=$' \t\n'
+  local __cc_ps="" __cc_hit=0 IFS=$' \t\n'
   local -a __cc_w=()
-  if [ "${CC__PS_MEMO:-0}" = 1 ]; then
-    [ -n "${CC__PS_TAB:-}" ] || cc__proc_memo_load
+  if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" != 1 ]; then
+    cc__proc_memo_load
   fi
+  # Only a pid the table could hold under that exact spelling is looked up: a
+  # leading zero would read as octal in the subscript, and a run of ten or more
+  # digits could overflow it onto another pid. Either goes to its own `ps`.
   case "${CC__PS_MEMO:-0}:${2:-}" in
-    1:*[!0123456789]*|1:) ;;
+    1:*[!0123456789]*|1:|1:0*|1:??????????*) ;;
     1:*)
-      case "$CC__PS_TAB" in
-        *$'\n'"$2 "*)
-          __cc_rest=${CC__PS_TAB#*$'\n'"$2 "}
-          __cc_ps=${__cc_rest%%$'\n'*}
-          __cc_hit=1 ;;
-      esac ;;
+      if [ -n "${CC__PS_LS[$2]+x}" ]; then
+        __cc_ps=${CC__PS_LS[$2]}
+        __cc_hit=1
+      fi ;;
   esac
   if [ "$__cc_hit" = 0 ]; then
     __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
@@ -1800,8 +1801,19 @@ cc__proc_fingerprint_into() {
 # ask the kernel each time. Only a process that lives for one render may call
 # `cc_proc_memo_enable`. `kill -0`, which every liveness test asks first, still
 # reads the kernel, so a process that exited after the snapshot is still dead.
+#
+# THE TABLE IS AN INDEXED ARRAY WITH THE PID AS ITS SUBSCRIPT, not one string
+# searched by pattern. Under bash 3.2 a `${tab#*<key>}` lookup tries every
+# prefix length against the pattern and a string built by appending copies it
+# whole each line, so both grew faster than the table: on a host with about
+# 2,000 processes the load took about a second and one lookup of a recent pid
+# up to two, against about 8ms for the `ps -p` the memo replaces. A subscript
+# lookup and an element assignment do not scan the other entries' bytes. The
+# array is inherited by a `$( )` subshell, so once this shell has loaded it a
+# question asked inside one costs no second load.
 CC__PS_MEMO=${CC__PS_MEMO:-0}
-CC__PS_TAB=${CC__PS_TAB:-}
+CC__PS_LOADED=0
+CC__PS_LS=()
 
 cc_proc_memo_enable() {
   # cc_proc_memo_enable — turns the process-table memo on for this process.
@@ -1809,23 +1821,25 @@ cc_proc_memo_enable() {
 }
 
 cc__proc_memo_load() {
-  # cc__proc_memo_load — reads the process table once into CC__PS_TAB, one
-  # `<pid> <lstart>` entry per line behind a leading newline. A `ps` that fails
-  # turns the memo off, and each question then asks `ps` for its own pid.
-  local __pm_out __pm_l __pm_pid __pm_tab=$'\n' __pm_noglob=0 IFS=$'\n'
+  # cc__proc_memo_load — reads the process table once into CC__PS_LS, the
+  # `lstart` text of each pid at the pid's subscript, and marks it loaded. A
+  # `ps` that fails turns the memo off, and each question then asks `ps` for
+  # its own pid.
+  local __pm_out __pm_l __pm_pid __pm_noglob=0 IFS=$'\n'
+  CC__PS_LS=()
+  CC__PS_LOADED=1
   if ! __pm_out=$(LC_ALL=C ps -A -o pid=,lstart= 2>/dev/null); then
-    CC__PS_MEMO=0; CC__PS_TAB=""; return 0
+    CC__PS_MEMO=0; return 0
   fi
   case $- in *f*) __pm_noglob=1 ;; esac
   set -f
   for __pm_l in $__pm_out; do
     __pm_l=${__pm_l#"${__pm_l%%[![:space:]]*}"}
     __pm_pid=${__pm_l%%[[:space:]]*}
-    case "$__pm_pid" in ''|*[!0123456789]*) continue ;; esac
-    __pm_tab="$__pm_tab$__pm_pid ${__pm_l#"$__pm_pid"}"$'\n'
+    case "$__pm_pid" in ''|0?*|*[!0123456789]*|??????????*) continue ;; esac
+    CC__PS_LS[$__pm_pid]=${__pm_l#"$__pm_pid"}
   done
   [ "$__pm_noglob" = 1 ] || set +f
-  CC__PS_TAB=$__pm_tab
 }
 
 cc_proc_pgid() {
@@ -3057,15 +3071,23 @@ cc_mtime() {
 # it fails, the GNU form. `-L` follows a link to the file's own time, as
 # `date -r` does. A load replaces the memo; a long-lived reader never loads one,
 # because the values are a snapshot.
-CC__MT_TAB=""
+#
+# THE MEMO IS TWO PARALLEL ARRAYS AND A CURSOR, not one string searched by
+# pattern: under bash 3.2 a `${tab#*<key>}` lookup over a string of 150 entries
+# cost seconds a lookup. A lookup compares paths from the entry after the last
+# hit, wrapping once, and a reader that asks in the order it loaded — the status
+# line does, run by run — finds each path at the first comparison.
+CC__MT_K=()
+CC__MT_V=()
+CC__MT_AT=0
 
 cc_mtime_memo_load() {
   # cc_mtime_memo_load <path>... — loads the mtimes of the regular files among
-  # <path>... into the memo, one `<path><TAB><epoch>` entry per line behind a
-  # leading newline. Empty and missing paths are skipped without a fork.
-  local __mm_p __mm_out __mm_l __mm_t __mm_n __mm_tab=$'\n' __mm_noglob=0 IFS=$' \t\n'
+  # <path>... into the memo, each path in CC__MT_K and its epoch at the same
+  # index of CC__MT_V. Empty and missing paths are skipped without a fork.
+  local __mm_p __mm_out __mm_l __mm_t __mm_n __mm_k=0 __mm_noglob=0 IFS=$' \t\n'
   local -a __mm_a=()
-  CC__MT_TAB=""
+  CC__MT_K=(); CC__MT_V=(); CC__MT_AT=0
   for __mm_p in "$@"; do
     [ -n "$__mm_p" ] && [ -f "$__mm_p" ] || continue
     __mm_a[${#__mm_a[@]}]=$__mm_p
@@ -3082,23 +3104,30 @@ cc_mtime_memo_load() {
     __mm_n=${__mm_l#* }
     case "$__mm_t" in ''|*[!0123456789]*) continue ;; esac
     [ "$__mm_n" != "$__mm_l" ] || continue
-    __mm_tab="$__mm_tab$__mm_n"$'\t'"$__mm_t"$'\n'
+    [ -n "$__mm_n" ] || continue
+    CC__MT_K[$__mm_k]=$__mm_n
+    CC__MT_V[$__mm_k]=$__mm_t
+    __mm_k=$((__mm_k + 1))
   done
   [ "$__mm_noglob" = 1 ] || set +f
-  CC__MT_TAB=$__mm_tab
 }
 
 cc_mtime_into() {
   # cc_mtime_into <var> <path> — sets <var> to `cc_mtime <path>`, from the memo
   # when it holds the path, else by `cc_mtime` itself (a path that is not a
   # regular file is empty without a fork, as `cc_mtime` answers it).
-  local __mi_r=""
-  case "$CC__MT_TAB" in
-    *$'\n'"${2:-}"$'\t'*)
-      __mi_r=${CC__MT_TAB#*$'\n'"$2"$'\t'}
-      printf -v "$1" '%s' "${__mi_r%%$'\n'*}"
-      return 0 ;;
-  esac
+  local __mi_r="" __mi_n=${#CC__MT_K[@]} __mi_j=0 __mi_i
+  if [ -n "${2:-}" ]; then
+    while [ "$__mi_j" -lt "$__mi_n" ]; do
+      __mi_i=$(( (CC__MT_AT + __mi_j) % __mi_n ))
+      if [ "${CC__MT_K[$__mi_i]}" = "$2" ]; then
+        CC__MT_AT=$(( (__mi_i + 1) % __mi_n ))
+        printf -v "$1" '%s' "${CC__MT_V[$__mi_i]}"
+        return 0
+      fi
+      __mi_j=$((__mi_j + 1))
+    done
+  fi
   [ -n "${2:-}" ] && [ -f "$2" ] && __mi_r=$(cc_mtime "$2")
   printf -v "$1" '%s' "$__mi_r"
 }
