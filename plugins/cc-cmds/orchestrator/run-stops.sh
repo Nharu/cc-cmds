@@ -402,7 +402,7 @@ run_stops_main() {
       [ -f "$f" ] || continue
       case "${f##*/}" in *.answer.md) continue ;; esac
       tail="${run_dir%/}"; tail="/${tail##*/}/halt/shift/${f##*/}"
-      cc_halt_answered "$ledger" "$tail" && continue
+      cc_halt_answered "$ledger" "$tail" "$f" && continue
       id=${f##*/}; id=${id%.md}
       cls=$( { grep -m1 -E '^\*\*분류\*\*: ' "$f" 2>/dev/null || true; } \
              | sed 's/^\*\*분류\*\*: //; s/[[:space:]]*$//')

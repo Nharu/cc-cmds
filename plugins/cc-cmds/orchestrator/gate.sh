@@ -22038,6 +22038,15 @@ gate_snapshot() {
   printf '  "cycle_due": [\n'
   gate_snapshot_cycle_due_json
   printf '  ],\n'
+  # THE SEGMENTS WHOSE CHECK BEFORE THE PUSH WAITS FOR THE HOST'S LOAD TO FALL
+  # (`gate_recheck_next_of`), each with the commit to check again and whether it
+  # is time to. A router reads this ahead of the segment's other dispositions:
+  # every other dispatch of it and its merge are refused while the element
+  # stands. Right after `cycle_due`; always emitted, empty included; outside the
+  # default `--fields` projection and outside `H`.
+  printf '  "recheck_next": [\n'
+  gate_snapshot_recheck_next_json
+  printf '  ],\n'
   printf '  "shift": %s,\n' "$(gate_shift_state)"
   # THE PACING VERDICT, beside `shift` and ahead of `handoff`, read from the
   # sensor's last published tick and never computed here. Absent, stale or of
@@ -23557,16 +23566,17 @@ gate_halt_is_collect_record() {
 gate_halt_stops_view() {
   # gate_halt_stops_view <run-dir> — prints the directory the classifier
   # reads in place of the run directory, or the run directory itself when it
-  # holds no decision collection record. The view is a fresh directory under a
-  # temporary parent with the run directory's own basename, since the
-  # classifier keys a routing shift's records on the run id at the end of the
-  # path; every entry of the run directory and of its `halt/` is a symbolic
-  # link to the original, the gate's collection records left out. Returns 1
-  # when the view cannot be made, and no path is printed then.
+  # holds no decision collection record and no load wait record. The view is a
+  # fresh directory under a temporary parent with the run directory's own
+  # basename, since the classifier keys a routing shift's records on the run id
+  # at the end of the path; every entry of the run directory and of its `halt/`
+  # is a symbolic link to the original, the gate's collection records and the
+  # load wait records (`cc_halt_load_wait`) left out. Returns 1 when the view
+  # cannot be made, and no path is printed then.
   local rd="${1%/}" base tmpd view e has=0
   if [ -z "$rd" ] || [ ! -d "$rd/halt" ]; then printf '%s' "$1"; return 0; fi
-  for e in "$rd"/halt/decision-collect-*.md; do
-    gate_halt_is_collect_record "$e" && { has=1; break; }
+  for e in "$rd"/halt/*.md; do
+    if gate_halt_is_collect_record "$e" || cc_halt_load_wait "$e"; then has=1; break; fi
   done
   [ "$has" = "1" ] || { printf '%s' "$1"; return 0; }
   base="${rd##*/}"
@@ -23580,7 +23590,7 @@ gate_halt_stops_view() {
   done
   for e in "$rd"/halt/* "$rd"/halt/.[!.]*; do
     { [ -e "$e" ] || [ -L "$e" ]; } || continue
-    gate_halt_is_collect_record "$e" && continue
+    if gate_halt_is_collect_record "$e" || cc_halt_load_wait "$e"; then continue; fi
     ln -s "$e" "$view/halt/${e##*/}" || { rm -rf "$tmpd"; return 1; }
   done
   printf '%s' "$view"
@@ -23598,8 +23608,10 @@ gate_halt_stops() {
   # write a `[cc-halt]` issue for every run that collected. The classifier is
   # handed a view of the run directory without them
   # (`gate_halt_stops_view`); the readers of unanswered halts read the run
-  # directory itself and still count the record. A view that cannot be made
-  # is the classifier failing, never the records passed through.
+  # directory itself and still count the record. A push check's load wait is
+  # left out for the same reason — the shift re-dispatches it, and an issue per
+  # wait would report a stop no person owes anything to. A view that cannot be
+  # made is the classifier failing, never the records passed through.
   local view rc=0
   view=$(gate_halt_stops_view "$2") || return 1
   if [ -n "${CC_HALT_STOPS:-}" ]; then
@@ -30690,10 +30702,12 @@ gate_reattach_last_row() {
 gate_defer_handoff_unmet() {
   # gate_defer_handoff_unmet — the first reason a `handoff 사유=이월` cannot be
   # taken now, or nothing when it can. The hand-off's own `CI 대기` field is
-  # the fifth condition and the caller's to check; the other four are the
+  # the sixth condition and the caller's to check; the other five are the
   # run's: no live stage or supervisor (they are still what the run waits on),
   # no halt record no row answers (that is a question to a person, so the
-  # shift hands off `중단`), at least one answer carried over (otherwise there
+  # shift hands off `중단`), no open `recheck_next[]` element (a load wait is
+  # not counted as unanswered, and this run still owes its push check), at
+  # least one answer carried over (otherwise there
   # is nothing to hand to the next run), and no ending (a run that has ended
   # hands off `종단`).
   if [ -n "$(cc_relay_wait_stages "$RUN_DIR")" ]; then
@@ -30701,6 +30715,9 @@ gate_defer_handoff_unmet() {
   fi
   if [ "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" != "0" ]; then
     printf '답 없는 정지 기록이 있습니다 — 사람에게 묻는 것이므로 사유=중단 입니다'; return 0
+  fi
+  if [ -n "$(gate_snapshot_recheck_next_json)" ]; then
+    printf 'push 전 검사를 다시 돌릴 세그먼트가 있습니다 — recheck_next[] 의 원소를 먼저 처리하고, 기다릴 때는 사유=대기 입니다'; return 0
   fi
   if [ -z "$(gate_halt_answers_by_state '이월')" ]; then
     printf '다음 런으로 넘긴 중단 답이 없습니다'; return 0
@@ -30717,7 +30734,8 @@ gate_defer_only_left() {
   # this one judgment: were they two, a run past its deadline whose ending
   # does not hold would refuse its `이월` hand-off and its `중단` alike.
   #
-  # All of: no live stage or supervisor; no halt record no row answers; at
+  # All of: no live stage or supervisor; no halt record no row answers; no open
+  # `recheck_next[]` element, which this run still dispatches; at
   # least one answer carried over (`이월`) and none still open (`열림`); no
   # pending act approval and no pending person-set question — any other
   # question is an input the next run consumes, the same reason termination
@@ -30731,6 +30749,7 @@ gate_defer_only_left() {
   local cause why sid st
   [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] || return 1
   [ "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" = "0" ] || return 1
+  [ -z "$(gate_snapshot_recheck_next_json)" ] || return 1
   [ -n "$(gate_halt_answers_by_state '이월')" ] || return 1
   [ -z "$(gate_halt_answers_by_state '열림')" ] || return 1
   [ -z "$(gate_pending_approval_ids act)" ] || return 1
@@ -48828,15 +48847,41 @@ EOF
           return "$GATE_EXIT_RULE"
         fi
       done
+      # `재검사 대기` NAMES THE SEGMENTS WHOSE CHECK BEFORE THE PUSH WAITS FOR THE
+      # HOST'S LOAD TO FALL, in the grammar of `master 대기`, never narrowed, and
+      # taken only on a `대기` handoff and only for a segment whose
+      # `recheck_next[]` element reads `대기` or `재검사` now. The relay measures
+      # the load for the segments named here and for no other, so a wait on
+      # something else names them beside it.
+      local hrw hrk
+      hrw=$(gate_field_of '재검사 대기' "$@")
+      hrw=$(printf '%s' "$hrw" | tr -d ' ')
+      [ "$hrw" != "-" ] || hrw=""
+      case "$hrw" in
+        *[!A-Za-z0-9._,-]*)
+          warn "\`재검사 대기\` has to be segment ids joined by ',' (received: $hrw)"
+          return "$GATE_EXIT_VOCAB" ;;
+      esac
+      if [ -n "$hrw" ] && [ "$hwhy" != "대기" ]; then
+        warn "\`재검사 대기\` belongs to a \`대기\` handoff only (received with \`사유=$hwhy\`)"
+        return "$GATE_EXIT_VOCAB"
+      fi
+      for hrk in $(printf '%s' "$hrw" | tr ',' ' '); do
+        gate_recheck_next_read "$hrk" || true
+        case "$GATE_RKN_NEXT" in 대기|재검사) continue ;; esac
+        warn "\`재검사 대기\` segment $hrk has no \`recheck_next[]\` element that reads \`다음\`=\`대기\` or \`재검사\` now (${GATE_RKN_NEXT:-원소 없음}) — read the snapshot again"
+        return "$GATE_EXIT_RULE"
+      done
       # `대기` HANDS THE WAIT TO THE SEAT CALL'S RELAY, SO IT NEEDS SOMETHING TO
-      # WAIT ON. Without a live stage or supervisor, without a `CI 대기` or
-      # `master 대기` segment, without a `리셋 대기` key and without a
-      # `확인 대기` record the relay would wake at once and the successor would
-      # find the same nothing — a shift turn spent to learn it. Refused without
-      # a row; a shift with nothing to wait on hands off with another reason.
-      if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] \
+      # WAIT ON. Without a live stage or supervisor, without a `CI 대기`,
+      # `master 대기` or `재검사 대기` segment, without a `리셋 대기` key and
+      # without a `확인 대기` record the relay would wake at once and the
+      # successor would find the same nothing — a shift turn spent to learn it.
+      # Refused without a row; a shift with nothing to wait on hands off with
+      # another reason.
+      if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] && [ -z "$hrw" ] \
          && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ]; then
-        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"
+        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"
         return "$GATE_EXIT_RULE"
       fi
       # `종단` SAYS THE RUN HAS ENDED, SO IT IS TAKEN ONLY FROM A RUN THAT HAS.
@@ -48946,6 +48991,7 @@ EOF
       [ -z "$hrs" ] || hrsf=" | 리셋 대기=$hrs"
       [ -z "$hms" ] || hrsf="$hrsf | master 대기=$hms"
       [ -z "$hcw" ] || hrsf="$hrsf | 확인 대기=$hcw"
+      [ -z "$hrw" ] || hrsf="$hrsf | 재검사 대기=$hrw"
       [ -z "$haw" ] || hrsf="$hrsf | 답 대기 기록=$haw"
       [ -z "$hre" ] || hrsf="$hrsf | 이관 재기동=$hre"
       while [ "$hw" -ge 40 ]; do
@@ -48959,12 +49005,13 @@ EOF
         hw=$((hw - 40))
       done
       if [ "$hlen" -gt "$GATE_ROW_MAX" ]; then
-        warn "the handoff row does not fit in ${GATE_ROW_MAX} bytes even with its free text narrowed to the floor — \`CI 대기\`, \`리셋 대기\`, \`master 대기\`, \`확인 대기\`, \`답 대기 기록\` and \`이관 재기동\` are never cut, so nothing is written"
+        warn "the handoff row does not fit in ${GATE_ROW_MAX} bytes even with its free text narrowed to the floor — \`CI 대기\`, \`리셋 대기\`, \`master 대기\`, \`확인 대기\`, \`재검사 대기\`, \`답 대기 기록\` and \`이관 재기동\` are never cut, so nothing is written"
         return "$GATE_EXIT_VOCAB"
       fi
       gate_append 'handoff' "교대=$hn" "사유=$hwhy" \
         "버린 선택지=$hd" "막힌 지점=$hb" "다음 후보=$hc" "CI 대기=${hci:--}" \
         ${hrs:+"리셋 대기=$hrs"} ${hms:+"master 대기=$hms"} ${hcw:+"확인 대기=$hcw"} \
+        ${hrw:+"재검사 대기=$hrw"} \
         ${haw:+"답 대기 기록=$haw"} ${hre:+"이관 재기동=$hre"} \
         "대상=$alias" "기록 시각=$(now_iso)"
       log "교대 $hn 기록 — 사유 $hwhy"
@@ -56504,17 +56551,31 @@ gate_halt_record_is_push_check() {
   [ "${st%% — *}" = "$GATE_HALT_PUSH_CHECK_STEP" ]
 }
 
+gate_halt_record_detail() {
+  # gate_halt_record_detail <record> — the record's `**관측 상세**` block.
+  awk '
+    index($0, "**관측 상세**") == 1 { on = 1 }
+    on && index($0, "**") == 1 && index($0, "**관측 상세**") != 1 { exit }
+    on' "$1" 2>/dev/null || true
+}
+
+gate_halt_record_detail_commit() {
+  # gate_halt_record_detail_commit <record> — the first `커밋=<sha>` of that
+  # block when it is 40 hex digits, or nothing.
+  local sha
+  sha=$(gate_halt_record_detail "$1" | { grep -oE '커밋=[0-9a-f]+' || true; } | sed -n '1s/^커밋=//p')
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  printf '%s' "$sha"
+}
+
 gate_halt_push_check_current() {
   # gate_halt_push_check_current <segment> <record> — true while the segment's
   # worktree tip is the commit the record's `**관측 상세**` names in `커밋=<40
   # hex>`. Otherwise 1 with the reason in GATE_HALT_PUSH_CHECK_WHY.
   local sha tip
   GATE_HALT_PUSH_CHECK_WHY=''
-  sha=$(awk '
-    index($0, "**관측 상세**") == 1 { on = 1 }
-    on && index($0, "**") == 1 && index($0, "**관측 상세**") != 1 { exit }
-    on' "$2" 2>/dev/null | grep -oE '커밋=[0-9a-f]+' | sed -n '1s/^커밋=//p')
-  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+  sha=$(gate_halt_record_detail_commit "$2")
+  if [ -z "$sha" ]; then
     GATE_HALT_PUSH_CHECK_WHY="기록 ${2##*/} 의 관측 상세에서 \`커밋=<40자 sha>\` 를 읽지 못해 무엇을 push 할지 알 수 없습니다"
     return 1
   fi
@@ -64260,13 +64321,25 @@ gate_verb_act() {
         fi
         ;;
     esac
+    # A PUSH CHECK THAT WAITED FOR THE LOAD IS RUN AGAIN BY A DISPATCH WHOSE
+    # PROMPT CARRIES `재검사: <40 hex>`, of the kind that stopped. Admitted
+    # (`gate_recheck_next_admit`), it is exempt from the declared-set phrase, the
+    # CI join line, the cycle budget and the lead fix's `다음` check below: it
+    # edits nothing it was not already dispatched for, and the attempt it
+    # continues spent those already.
+    local rk_ok=''
+    case "${1:-}" in
+      implement|lead-fix|review)
+        gate_recheck_next_admit "$segment" "$1" "$(gate_skill_prompt_of "$@")" || exit $?
+        rk_ok=$GATE_RKN_ADMITTED ;;
+    esac
     # The `· 선언 파일:` phrase of a prompt the router writes for a fresh
     # implementation session is compared next to the document argument. A
     # resume sends a fixed sentence, a carry act the gate's own re-entry frame,
     # and a base resolution or a CI fix a directive of its own: none of those is
     # a prompt the router spells the set into. The phrase is compared once
     # more inside the dispatch lock, and only when this one ran.
-    if [ "${1:-}" = "implement" ] && [ -z "$GATE_RESUME" ] && [ -z "$GATE_CARRY_ANSWER" ] \
+    if [ "${1:-}" = "implement" ] && [ -z "$rk_ok" ] && [ -z "$GATE_RESUME" ] && [ -z "$GATE_CARRY_ANSWER" ] \
        && { [ "$verb" = "act" ] || [ "$verb" = "plan" ]; } \
        && [ -n "$segment" ] && [ "$segment" != "-" ] && gate_decl_governed "$segment"; then
       case "$(gate_skill_prompt_of "$@")" in
@@ -64282,7 +64355,7 @@ gate_verb_act() {
     # router picked would merge a tree no check judged.
     local br_dir br_gh_rejoin="" br_gh_head="" br_gh_base=""
     br_dir=""
-    if [ "${1:-}" = "implement" ]; then
+    if [ "${1:-}" = "implement" ] && [ -z "$rk_ok" ]; then
       br_dir=$(printf '%s\n' "$(gate_skill_prompt_of "$@")" | awk '
         !got && /베이스 해소:/ { s = $0; sub(/.*베이스 해소:[ \t]*/, "", s); n = split(s, w, /[ \t]+/)
                                 print "T:" (n > 0 ? w[1] : ""); got = 1 }')
@@ -64336,7 +64409,7 @@ gate_verb_act() {
         br_gh_head=$(gate_worktree_tip "$br_wt" || true)
         br_gh_base=$br_c2
       fi
-    elif [ "${1:-}" = "implement" ]; then
+    elif [ "${1:-}" = "implement" ] && [ -z "$rk_ok" ]; then
       local ci_dir ci_ok=""
       # A CI FIX IS AN IMPLEMENT DISPATCH WHOSE PROMPT CARRIES `CI 수정: <sha>`.
       # It is let in only while `다음` reads `CI 수정` and only onto the head that
@@ -64547,7 +64620,7 @@ gate_verb_act() {
     case "${1:-}" in
       lead-fix)
         rn_next=$(gate_segment_review_next "$segment")
-        if [ "$rn_next" != "리드 수정" ]; then
+        if [ "$rn_next" != "리드 수정" ] && [ -z "$rk_ok" ]; then
           warn "세그먼트 ${segment} 의 다음 처분은 「${rn_next}」 입니다 — 리드 수정은 「다음」 이 「리드 수정」 일 때만 파견합니다"
           warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
           exit "$GATE_EXIT_RULE"
@@ -66050,6 +66123,7 @@ gate_verb_act() {
   gate_check_ci_match "$kind"
   gate_check_label_ack "$kind"
   gate_check_review_post "$kind"
+  gate_check_recheck_merge "$segment" "$GATE_ACT_EFFECTIVE"
   gate_check_merge_checks "$segment" "$GATE_ACT_EFFECTIVE"
   # THE LANDING TREE'S OWN GATE, asked before it lands. Same seat as the CI
   # verdict above and for the same three reasons; it does nothing when that
@@ -77769,6 +77843,226 @@ gate_snapshot_refutation_next_json() {
   printf '%s\n' "${out%,}"
 }
 
+# THE PUSH CHECK'S LOAD WAIT. A stage whose check before the push failed while
+# the host was saturated ends on a load wait record (`cc_halt_load_wait`), and
+# the run checks the same commit again once the load has fallen. The relay
+# measures: from GATE_LOAD_WAIT_MIN_SECONDS after the attempt's end it samples
+# every GATE_LOAD_WAIT_SAMPLE_SECONDS, and GATE_LOAD_WAIT_SAMPLES samples in a
+# row below GATE_LOAD_WAIT_PERMILLE (load1 x 1000 / cores, the formula and the
+# threshold the push check judges saturation by) leave the low-load mark. The
+# mark is fresh for GATE_LOAD_WAIT_READY_SECONDS. Past GATE_LOAD_WAIT_MAX_SECONDS
+# the check is dispatched whatever the load is. The test hook
+# CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS shortens the spacing alone, and
+# CC_GATE_LOADAVG names a program that prints what `sysctl -n vm.loadavg
+# hw.ncpu` prints.
+readonly GATE_LOAD_WAIT_MIN_SECONDS=600
+readonly GATE_LOAD_WAIT_MAX_SECONDS=7200
+readonly GATE_LOAD_WAIT_READY_SECONDS=600
+readonly GATE_LOAD_WAIT_SAMPLE_SECONDS=60
+readonly GATE_LOAD_WAIT_SAMPLES=3
+readonly GATE_LOAD_WAIT_PERMILLE=1500
+
+gate_load_wait_mark() {
+  # gate_load_wait_mark <segment> <실행 버전> — the path of the attempt's low-load
+  # mark: one line, the commit and the epoch the third low sample was read at.
+  printf '%s/recheck-ready/%s.%s' "$RUN_DIR" "$1" "$2"
+}
+
+gate_load_wait_low() {
+  # gate_load_wait_low — 0 when the host's load reads below the threshold now;
+  # 1 when it reads at or above it or cannot be read.
+  local out
+  if [ -n "${CC_GATE_LOADAVG:-}" ]; then
+    out=$("$CC_GATE_LOADAVG" 2>/dev/null) || return 1
+  else
+    out=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null) || return 1
+  fi
+  printf '%s\n' "$out" | LC_ALL=C awk -v max="$GATE_LOAD_WAIT_PERMILLE" '
+    NF == 0 { next }
+    { n++ }
+    n == 1 { if ($1 != "{" || $2 !~ /^[0-9]+(\.[0-9]+)?$/) bad = 1; l = $2 }
+    n == 2 { if (NF != 1 || $1 !~ /^[0-9]+$/ || $1 + 0 == 0) bad = 1; c = $1 }
+    END { if (bad || n != 2) exit 1
+          exit (int(int(l * 1000 + 0.5) / c) < max + 0) ? 0 : 1 }'
+}
+
+gate_recheck_next_read() {
+  # gate_recheck_next_read <segment> — the segment's load wait in the
+  # GATE_RKN_* names, or 1 when it has none. One stands while the segment is
+  # not `머지됨`, `완료` or `park`, no stage of it runs, its last settled
+  # `stage-result` row is an implement or a lead fix that ended `의도된 park`,
+  # and that attempt's own halt record is a load wait. A new attempt or a later
+  # row closes it; a dispatch that died before its session
+  # (`gate_stage_last_settled_row`) does not, since nothing was checked again.
+  #
+  # THE END OF THE ATTEMPT is the last write of its stream, for the row carries
+  # no time of its own; a stream that is gone leaves the record's time, which
+  # the stage wrote right before it ended.
+  #
+  # `다음` IS READ FROM FILES ALONE. The load is the relay's to measure, so a
+  # shift that happens to look during one quiet second does not dispatch.
+  local seg="$1" f has='' last ver kind sha tip now mk mk_sha='' mk_at='' det
+  GATE_RKN_KIND='' GATE_RKN_VER='' GATE_RKN_REC='' GATE_RKN_SHA='' GATE_RKN_WORK=''
+  GATE_RKN_LOAD='' GATE_RKN_NEXT='' GATE_RKN_WHY='' GATE_RKN_END='' GATE_RKN_MARKED=''
+  [ -n "$seg" ] && [ "$seg" != "-" ] || return 1
+  # The record is asked for before the ledger, so a segment with none costs no
+  # row read.
+  for f in "$RUN_DIR/halt/$seg#"*.md; do
+    if cc_halt_load_wait "$f"; then has=1; break; fi
+  done
+  [ -n "$has" ] || return 1
+  case "$(gate_segment_field "$seg" '상태')" in 머지됨|완료|park) return 1 ;; esac
+  gate_stage_live_attempt "$seg" && return 1
+  last=$(gate_stage_last_settled_row "$seg")
+  [ -n "$last" ] || return 1
+  kind=$(gate_row_field "$last" '종류')
+  case "$kind" in implement|lead-fix) ;; *) return 1 ;; esac
+  [ "$(gate_row_field "$last" '종단 부류')" = '의도된 park' ] || return 1
+  ver=$(gate_row_field "$last" '실행 버전')
+  f="$RUN_DIR/halt/$seg#$ver.md"
+  cc_halt_load_wait "$f" || return 1
+  GATE_RKN_KIND=$kind GATE_RKN_VER=$ver GATE_RKN_REC=$f
+  GATE_RKN_END=$(gate_mtime "$RUN_DIR/log/$seg#$ver.json")
+  [ -n "$GATE_RKN_END" ] || GATE_RKN_END=$(gate_mtime "$f")
+  det=$(gate_halt_record_detail "$f")
+  GATE_RKN_WORK=$(printf '%s\n' "$det" | { grep -oE '이어 갈 일=(첫 구현|수정 사이클|베이스 해소|CI 수정|리드 수정)' || true; } | sed -n '1s/^[^=]*=//p')
+  GATE_RKN_LOAD=$(printf '%s\n' "$det" | { grep -oE '부하=[0-9]+/[0-9]+' || true; } | sed -n '1s/^[^=]*=//p')
+  sha=$(gate_halt_record_detail_commit "$f")
+  if [ -z "$sha" ]; then
+    GATE_RKN_NEXT='판정 불가'
+    GATE_RKN_WHY="기록의 관측 상세에서 커밋=<40자 sha> 를 읽지 못했습니다"
+    return 0
+  fi
+  GATE_RKN_SHA=$sha
+  tip=$(gate_segment_tip "$seg" || true)
+  if [ "$tip" != "$sha" ]; then
+    GATE_RKN_NEXT='판정 불가'
+    GATE_RKN_WHY="세그먼트 워크트리의 HEAD (${tip:-읽지 못함}) 가 기록의 커밋이 아닙니다"
+    return 0
+  fi
+  now=$(date -u +%s)
+  mk=$(gate_load_wait_mark "$seg" "$ver")
+  if [ -f "$mk" ]; then read -r mk_sha mk_at < "$mk" || true; fi
+  case "$mk_at" in ''|*[!0-9]*) mk_sha='' ;; esac
+  [ "$mk_sha" != "$sha" ] || GATE_RKN_MARKED=1
+  if [ -n "$GATE_RKN_END" ] && [ $((now - GATE_RKN_END)) -ge "$GATE_LOAD_WAIT_MAX_SECONDS" ]; then
+    GATE_RKN_NEXT='재검사'
+    GATE_RKN_WHY="시도가 끝난 지 ${GATE_LOAD_WAIT_MAX_SECONDS}초가 지나 부하와 상관없이 다시 검사합니다"
+  elif [ -n "$GATE_RKN_MARKED" ] && [ $((now - mk_at)) -le "$GATE_LOAD_WAIT_READY_SECONDS" ]; then
+    GATE_RKN_NEXT='재검사'
+    GATE_RKN_WHY="낮은 부하가 ${GATE_LOAD_WAIT_SAMPLES}번 이어졌습니다"
+  else
+    GATE_RKN_NEXT='대기'
+    GATE_RKN_WHY="교대 대기가 낮은 부하를 ${GATE_LOAD_WAIT_SAMPLES}번 이어서 확인하기를 기다립니다"
+  fi
+  return 0
+}
+
+gate_recheck_next_of() {
+  # gate_recheck_next_of <segment> — the `recheck_next[]` element of one segment
+  # (`gate_recheck_next_read`), or nothing. `recheck` is the check before the
+  # push run again on the same commit, never a review's re-check of its items.
+  # Keys in order `세그먼트, 종류, 기록, 커밋, 이어 갈 일, 부하 셈, 다음, 사유`;
+  # a value the record does not name is `-`.
+  gate_recheck_next_read "$1" || return 0
+  printf '    {"세그먼트": "%s", "종류": "%s", "기록": "%s", "커밋": "%s", "이어 갈 일": "%s", "부하 셈": "%s", "다음": "%s", "사유": "%s"},\n' \
+    "$(gate_json_escape "$1")" "$(gate_json_escape "$GATE_RKN_KIND")" "$(gate_json_escape "$GATE_RKN_REC")" \
+    "${GATE_RKN_SHA:--}" "${GATE_RKN_WORK:--}" "${GATE_RKN_LOAD:--}" \
+    "$GATE_RKN_NEXT" "$(gate_json_escape "$GATE_RKN_WHY")"
+}
+
+gate_snapshot_recheck_next_json() {
+  # One element per segment `gate_recheck_next_of` names.
+  local out s
+  gate_segment_ids_into GATE_SEGIDS_LIST
+  out=$(while IFS= read -r s; do
+          [ -n "$s" ] || continue
+          gate_recheck_next_of "$s"
+        done <<< "$GATE_SEGIDS_LIST" )
+  [ -n "$out" ] || return 0
+  printf '%s\n' "${out%,}"
+}
+
+gate_recheck_next_admit() {
+  # gate_recheck_next_admit <segment> <stage kind> <prompt> — the admission of an
+  # implement, lead-fix or review dispatch against the segment's load wait.
+  # Returns 0 with GATE_RKN_ADMITTED=1 for a `재검사: <40 hex>` prompt that is let
+  # in, 0 with it empty when the load wait has nothing to say, and refuses with
+  # GATE_EXIT_RULE otherwise.
+  #
+  # WHILE THE ELEMENT STANDS NOTHING ELSE GOES OUT. A review would read a commit
+  # that has not passed its check, and a new implementation or lead fix would
+  # push the waiting commit aside. A `--resume` continues a session that already
+  # got its prompt and passes as it does today.
+  #
+  # NEITHER THE MARK'S AGE NOR THE LOAD NOW IS ASKED. The snapshot judged both,
+  # and a value that moved between the two would refuse the dispatch it asked for.
+  local seg="$1" sk="$2" prompt="$3" dir stands='' now
+  GATE_RKN_ADMITTED=''
+  [ -n "$seg" ] && [ "$seg" != "-" ] || return 0
+  if [ "$sk" != "review" ] && [ -n "${GATE_RESUME:-}" ]; then return 0; fi
+  dir=''
+  if [ "$sk" != "review" ]; then
+    dir=$(printf '%s\n' "$prompt" | awk '
+      !got && /재검사:/ { s = $0; sub(/.*재검사:[ \t]*/, "", s); t = ""
+                         if (match(s, /^[0-9a-fA-F]+/)) t = substr(s, 1, RLENGTH)
+                         print "T:" t; got = 1 }')
+  fi
+  gate_recheck_next_read "$seg" && stands=1
+  if [ -z "$stands" ]; then
+    [ -n "$dir" ] || return 0
+    warn "세그먼트 ${seg} 에 recheck_next[] 원소가 없습니다 — push 전 재검사는 부하 대기로 끝난 시도가 있을 때만 파견합니다"
+    warn "스냅숏을 다시 읽고 그 세그먼트의 처분으로 가세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  if [ -z "$dir" ]; then
+    warn "세그먼트 ${seg} 는 커밋 ${GATE_RKN_SHA:-미상} 의 push 전 재검사를 기다립니다 — \`재검사:\` 줄이 없는 ${sk} 는 파견하지 않습니다"
+    warn "스냅숏의 recheck_next[] 의 「다음」 (지금 「${GATE_RKN_NEXT}」) 을 읽고 그 처분으로 가세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  if [ "$sk" != "$GATE_RKN_KIND" ]; then
+    warn "재검사 파견의 종류 (${sk}) 가 세그먼트 ${seg} 의 recheck_next[] 원소의 종류 (${GATE_RKN_KIND}) 와 다릅니다"
+    warn "원소의 「종류」 로 다시 파견하세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  if [ "$GATE_RKN_NEXT" = "판정 불가" ]; then
+    warn "세그먼트 ${seg} 의 recheck_next[] 원소가 「판정 불가」 입니다 — ${GATE_RKN_WHY}"
+    warn "기록 ${GATE_RKN_REC##*/} 과 이 사유를 단 blocked 행을 쓰고 사람에게 넘기세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  if [ "${dir#T:}" != "$GATE_RKN_SHA" ]; then
+    warn "재검사 파견의 sha (${dir#T:}) 가 세그먼트 ${seg} 의 recheck_next[] 원소의 커밋 (${GATE_RKN_SHA}) 이 아닙니다"
+    warn "스냅숏의 recheck_next[] 의 「커밋」 값을 그대로 「재검사:」 뒤에 실어 다시 파견하세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  now=$(date -u +%s)
+  if [ -z "$GATE_RKN_MARKED" ] && [ $((now - ${GATE_RKN_END:-$now})) -lt "$GATE_LOAD_WAIT_MAX_SECONDS" ]; then
+    warn "세그먼트 ${seg} 의 이 시도에 낮은 부하 표식이 없고 시도가 끝난 지 ${GATE_LOAD_WAIT_MAX_SECONDS}초가 지나지 않았습니다 — 아직 다시 검사하지 않습니다"
+    warn "다른 일이 없으면 \`재검사 대기=${seg}\` 를 실은 사유=대기 로 교대를 끝내세요"
+    return "$GATE_EXIT_RULE"
+  fi
+  GATE_RKN_ADMITTED=1
+  return 0
+}
+
+gate_check_recheck_merge() {
+  # gate_check_recheck_merge <segment> <cutpoint> — refuses a merge while the
+  # segment's `recheck_next[]` element stands: its head has not passed the check
+  # before the push. The narrowing is `gate_check_merge_checks`'s, on the same
+  # two values, so a read, a bookkeeping row and the re-check's own launch pass.
+  local seg="$1" cut="$2"
+  [ "$cut" = "머지" ] || return 0
+  [ -n "$seg" ] && [ "$seg" != "-" ] || return 0
+  [ "${GATE_SURFACE:-}" = "읽기" ] && return 0
+  if [ "${GATE_SURFACE:-}" = "워크트리쓰기" ] && [ "${GATE_HISTORY_INTEGRATION:-}" = "0" ]; then
+    return 0
+  fi
+  gate_recheck_next_read "$seg" || return 0
+  warn "세그먼트 ${seg} 의 머지를 받지 않습니다 — 커밋 ${GATE_RKN_SHA:-미상} 이 push 전 검사를 통과하지 못했고 재검사를 기다립니다"
+  warn "스냅숏의 recheck_next[] 의 「다음」 (지금 「${GATE_RKN_NEXT}」) 을 읽고 그 처분으로 가세요"
+  exit "$GATE_EXIT_RULE"
+}
+
 # THE STALL LABELS, computed by `stall-class.awk` from the whole ledger and
 # nothing else. ONE AWK PROCESS on the success path, whatever the ledger's size:
 # every `snapshot` call — `--fields H` included, because the projection renders
@@ -79348,6 +79642,94 @@ gate_relay_confirm_names() {
   ' "$LEDGER" 2>/dev/null || true
 }
 
+gate_relay_recheck_segments() {
+  # The `재검사 대기` segments of the reference row — the latest `handoff`, when
+  # it is `대기` — comma-joined, or empty; read as `gate_relay_master_segments`
+  # reads its field.
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
+  LC_ALL=C awk -F'|' '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^- `handoff` / {
+      rw = ""
+      if (index($0, " | 사유=대기 | ") == 0) next
+      for (i = 2; i <= NF; i++) {
+        f = trim($i)
+        if (index(f, "재검사 대기=") == 1) rw = substr(f, length("재검사 대기=") + 1)
+      }
+    }
+    END { if (rw != "-") printf "%s", rw }
+  ' "$LEDGER" 2>/dev/null || true
+}
+
+gate_relay_recheck_wake() {
+  # gate_relay_recheck_wake <segments> <now> — 0 when a segment whose push check
+  # waits for the load is the next shift's to act on, with the reason in
+  # GATE_RELAY_RECHECK_WHY: its element closed or reads `판정 불가`, its attempt
+  # ended GATE_LOAD_WAIT_MAX_SECONDS ago, or the load stayed low for it — the
+  # last GATE_LOAD_WAIT_SAMPLES samples, each a spacing after the one before,
+  # all read low and the first of them was taken GATE_LOAD_WAIT_MIN_SECONDS
+  # after the end or later. The low-load mark of every such segment is written
+  # before the wake, so the shift it launches reads `재검사`.
+  #
+  # One sample serves every segment, and none is taken before the first segment
+  # is old enough for it. A sample that reads high, or cannot be read, empties
+  # GATE_RELAY_LOAD_LOW, the times of the low samples in a row; it lives in
+  # memory alone, so a relay called again counts from none.
+  local segs="$1" now="$2" s gap due='' ends='' e at v rest d
+  for s in ${segs//,/ }; do
+    if ! gate_recheck_next_read "$s"; then
+      GATE_RELAY_RECHECK_WHY="세그먼트 $s 의 재검사 원소가 닫혔다"
+      return 0
+    fi
+    if [ "$GATE_RKN_NEXT" = "판정 불가" ]; then
+      GATE_RELAY_RECHECK_WHY="세그먼트 $s 의 재검사 원소가 판정 불가다"
+      return 0
+    fi
+    e=${GATE_RKN_END:-$now}
+    if [ $((now - e)) -ge "$GATE_LOAD_WAIT_MAX_SECONDS" ]; then
+      GATE_RELAY_RECHECK_WHY="세그먼트 $s 의 시도가 끝난 지 ${GATE_LOAD_WAIT_MAX_SECONDS}초가 지났다"
+      return 0
+    fi
+    [ $((now - e)) -lt "$GATE_LOAD_WAIT_MIN_SECONDS" ] || due=1
+    ends="$ends $s:$GATE_RKN_VER:$GATE_RKN_SHA:$e"
+  done
+  GATE_RELAY_W_RECHECK_ENDS=$ends
+  [ -n "$due" ] || return 1
+  gap=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
+  if [ -n "$GATE_RELAY_LOAD_AT" ] && [ $((now - GATE_RELAY_LOAD_AT)) -lt "$gap" ]; then return 1; fi
+  GATE_RELAY_LOAD_AT=$now
+  if ! gate_load_wait_low; then GATE_RELAY_LOAD_LOW=''; return 1; fi
+  # shellcheck disable=SC2086 # a list of epochs, split on purpose
+  set -- $GATE_RELAY_LOAD_LOW "$now"
+  while [ "$#" -gt "$GATE_LOAD_WAIT_SAMPLES" ]; do shift; done
+  GATE_RELAY_LOAD_LOW="$*"
+  [ "$#" -eq "$GATE_LOAD_WAIT_SAMPLES" ] || return 1
+  at=$1; due=''
+  for d in $ends; do
+    s=${d%%:*}; rest=${d#*:}; v=${rest%%:*}; rest=${rest#*:}; e=${rest##*:}
+    [ $((at - e)) -ge "$GATE_LOAD_WAIT_MIN_SECONDS" ] || continue
+    if ! gate_load_wait_mark_put "$s" "$v" "${rest%%:*}" "$now"; then
+      warn "세그먼트 $s 의 낮은 부하 표식을 쓰지 못했습니다 — 다음 샘플에서 다시 기록합니다"
+      continue
+    fi
+    due="${due:+$due,}$s"
+  done
+  [ -n "$due" ] || return 1
+  GATE_RELAY_RECHECK_WHY="낮은 부하가 ${GATE_LOAD_WAIT_SAMPLES}번 이어졌다 ($due)"
+  return 0
+}
+
+gate_load_wait_mark_put() {
+  # gate_load_wait_mark_put <segment> <실행 버전> <commit> <epoch> — writes the
+  # low-load mark over any earlier one, whole or not at all.
+  local mk
+  mk=$(gate_load_wait_mark "$1" "$2")
+  mkdir -p "${mk%/*}" 2>/dev/null || return 1
+  { printf '%s %s\n' "$3" "$4" > "$mk.tmp.$$"; } 2>/dev/null && mv -f "$mk.tmp.$$" "$mk" 2>/dev/null && return 0
+  rm -f "$mk.tmp.$$" 2>/dev/null
+  return 1
+}
+
 gate_relay_confirm_set() {
   # gate_relay_confirm_set <names> — the confirmation branch of the wait set,
   # derived again on every poll: the names whose record the branch still runs
@@ -79734,9 +80116,11 @@ gate_relay_wake_timeout() {
   # <now>, at most GATE_WAKE_MAX_SECONDS and at least 1. The deadlines are the
   # ones no file change announces — the seat call's hold, each reset clock plus
   # the grace, the `이월` clock, a failover wait's resume time, each confirmation
-  # record's next run, each `master 대기` reading going stale, and each CI wait's
-  # time arms. A deadline already past is not counted: a missed wake is caught by
-  # the next round, and counting it would turn the sleep into a busy loop.
+  # record's next run, each `master 대기` reading going stale, each CI wait's
+  # time arms, and for each `재검사 대기` segment its first sample, its forced
+  # re-check and the load's next sample. A deadline already past is not
+  # counted: a missed wake is caught by the next round, and counting it would
+  # turn the sleep into a busy loop.
   local now="$1" best="$GATE_WAKE_MAX_SECONDS" d e k n c poll s al slug br st ob
   local ds=""
   ds="$((GATE_RELAY_SEAT_START + $(gate_relay_hold)))"
@@ -79768,6 +80152,14 @@ gate_relay_wake_timeout() {
   for s in ${GATE_RELAY_W_CI//,/ }; do
     for d in $(gate_relay_ci_time_arms "$s"); do ds="$ds $d"; done
   done
+  for e in ${GATE_RELAY_W_RECHECK_ENDS:-}; do
+    k=${e##*:}
+    ds="$ds $((k + GATE_LOAD_WAIT_MIN_SECONDS)) $((k + GATE_LOAD_WAIT_MAX_SECONDS))"
+  done
+  if [ -n "${GATE_RELAY_W_RECHECK_ENDS:-}" ] && [ -n "${GATE_RELAY_LOAD_AT:-}" ]; then
+    poll=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
+    ds="$ds $((GATE_RELAY_LOAD_AT + poll))"
+  fi
   for d in $ds; do
     case "$d" in ''|*[!0-9]*) continue ;; esac
     [ "$d" -ge "$now" ] || continue
@@ -79832,6 +80224,13 @@ gate_relay_wait() {
   # row now names it empties the set as any other member does, and the
   # successor routes that answer. The watcher's keys do not carry this member.
   #
+  # A PUSH CHECK THAT WAITS FOR THE LOAD IS THE EIGHTH, and the relay is what
+  # measures it. The `재검사 대기` segments of the reference row hold the set
+  # open, each one's element read again on every poll, and
+  # `gate_relay_recheck_wake` says when one is the next shift's to act on. No
+  # stage and no router session is kept while it waits. The watcher's keys do
+  # not carry this member.
+  #
   # BETWEEN TWO POLLS THE RELAY SLEEPS ON THE OBSERVER'S WAKE FIFO when the
   # observer can wake this run (`gate_relay_pause`): a ledger row, a stage's or
   # supervisor's end, a `checks` file or a reading file that changes wakes the
@@ -79840,7 +80239,7 @@ gate_relay_wait() {
   # every GATE_WAIT_POLL_SECONDS as before. The order of the checks and the
   # refresh of `relay.live` on every round do not change, and every return
   # closes the FIFO first.
-  local stages ci reset defer resume hold now mw cw ws clock0 clock0_s
+  local stages ci reset defer resume hold now mw cw rw ws clock0 clock0_s
   # A detached clause execution whose runner is gone is settled before the
   # wait set is read, so its dead `cx:` key does not hold the relay, and again
   # on every poll while the set holds one.
@@ -79853,6 +80252,8 @@ gate_relay_wait() {
   mw=$(gate_relay_master_segments)
   cw=$(gate_relay_confirm_names)
   gate_relay_confirm_set "$cw"
+  rw=$(gate_relay_recheck_segments)
+  GATE_RELAY_W_RECHECK_ENDS='' GATE_RELAY_LOAD_AT='' GATE_RELAY_LOAD_LOW='' GATE_RELAY_RECHECK_WHY=''
   GATE_RELAY_W_STAGES=$stages GATE_RELAY_W_CI=$ci GATE_RELAY_W_RESET=$reset
   # THE CLOCK IS READ ONCE, as in `gate_verb_wait`: each poll's time is this
   # reading plus the seconds bash counted since, so a poll forks no `date`.
@@ -79860,7 +80261,7 @@ gate_relay_wait() {
   [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$clock0
   gate_relay_write "$stages" "$ci" "$reset"
   hold=$(gate_relay_hold)
-  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--}"
+  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · 재검사 ${rw:--}"
   gate_wake_open relay
   while :; do
     ws=$SECONDS; now=$((clock0 + ws - clock0_s))
@@ -79881,7 +80282,7 @@ gate_relay_wait() {
     fi
     [ -z "$cw" ] || gate_relay_confirm_set "$cw"
     if [ -z "$stages" ] && [ -z "$ci" ] && [ -z "$reset" ] && [ -z "$defer" ] && [ -z "$resume" ] && [ -z "$mw" ] \
-       && [ -z "$GATE_RELAY_CONFIRM_SET" ]; then
+       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ]; then
       gate_wake_close
       if [ "$GATE_RELAY_CONFIRM_SPENT" = "1" ]; then
         gate_relay_hand_back "$stages" "$ci" "$reset" "확인 소진"
@@ -79917,6 +80318,11 @@ gate_relay_wait() {
     if [ -n "$mw" ] && gate_relay_master_wake "$mw"; then
       gate_wake_close
       log "교대 대기 끝 — master 판독이 바뀌었거나 낡았다"
+      return 0
+    fi
+    if [ -n "$rw" ] && gate_relay_recheck_wake "$rw" "$now"; then
+      gate_wake_close
+      log "교대 대기 끝 — $GATE_RELAY_RECHECK_WHY"
       return 0
     fi
     gate_relay_pause "$((now + SECONDS - ws))"

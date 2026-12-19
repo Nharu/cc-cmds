@@ -62484,9 +62484,9 @@ case "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" in
   "3|"*"이월 인계를 쓸 수 없습니다 — 런이 이미 끝났습니다"*) ok "95: TH1 끝난 런의 이월 인계는 exit 3 이다" ;;
   *) bad "95 TH1 끝난 런" "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" ;;
 esac
-# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
+# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기`·`재검사 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
 case "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" in
-  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
+  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
     ok "95: TH1 기다릴 것 없는 대기 인계는 기다릴 대상을 모두 적은 문면으로 거절된다" ;;
   *) bad "95 TH1 대기 문면" "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" ;;
 esac
@@ -84027,6 +84027,248 @@ mk110g implement-unattended "x
 check "110g: CI 수정 원인 밖 기록의 넘어온 답도 앞선 런의 세션으로 재부착한다" "$(route110g '선언 밖 수정 허용')" "재부착"
 unset -f mk110g new110g ans110g rows110g route110g in110g
 unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l p110g q110g
+
+# ---------------------------------------------------------------------------
+# 110h. 부하로 멈춘 push 전 검사의 재검사 — recheck_next 원소, 재검사 파견의 입장과 거절, 재검사 대기 교대, 사람 대기로 세지 않음
+# --- section: 110h | group: sa | covers: act, snapshot, handoff, relay, gate_recheck_next_read, gate_recheck_next_of, gate_snapshot_recheck_next_json, gate_recheck_next_admit, gate_check_recheck_merge, gate_load_wait_low, gate_load_wait_mark, gate_load_wait_mark_put, gate_relay_recheck_segments, gate_relay_recheck_wake, gate_relay_wake_timeout, gate_relay_wait, gate_halt_stops_view, gate_defer_handoff_unmet, gate_halt_record_detail, gate_halt_record_detail_commit, cc_halt_load_wait, cc_halt_answered, cc_unanswered_halts, halt_record_wellformed | anchors: 110h: 부하 대기 기록은 형식 검사를 지나 의도된 park 로 정산된다, 110h: 원소가 기록의 값을 싣고 대기로 선다, 110h: 새 표식과 7200초는 재검사이고 낡은 표식은 대기다, 110h: 커밋이 없거나 HEAD 와 다르면 판정 불가다, 110h: 뒤의 행이나 도는 시도가 원소를 닫는다, 110h: 원소가 선 동안 재검사 줄 없는 파견과 머지를 거절한다, 110h: 종류·sha·표식이 맞지 않는 재검사 파견을 거절한다, 110h: 표식이 있으면 낡았어도 재검사 파견을 받는다, 110h: 7200초가 지나면 표식 없이도 재검사 파견을 받는다, 110h: 리드 수정의 재검사 파견은 다음 값을 묻지 않는다, 110h: 원소가 없으면 재검사 파견을 거절한다, 110h: 재검사 대기는 원소가 선 세그먼트의 대기 인계에만 선다, 110h: 낮은 샘플 한두 번으로는 표식도 깨움도 없다, 110h: 60초보다 가까운 호출은 샘플로 세지 않는다, 110h: 높거나 읽히지 않는 샘플은 연속 수를 되돌린다, 110h: 600초 전에는 샘플을 재지 않는다, 110h: 이어진 세 샘플이 표식을 쓰고 깨운다, 110h: 7200초가 지나면 부하와 상관없이 깨운다, 110h: 기다리는 중 닫히거나 판정 불가가 된 원소는 깨운다, 110h: 교대 대기가 재검사 세그먼트를 적고 낮은 부하에서 끝난다, 110h: 부하 대기 기록은 미답 셈과 정지 뷰에서 빠진다, 110h: 고정 그래프 런에서는 원소가 없고 미답 셈과 정지 뷰에 남는다, 110h: 상한 기록은 원소를 세우지 않고 네 선택지로 사람을 기다린다 ---
+#
+# 스테이지가 쓰고 끝낸 꼴의 부하 대기 기록을 세그먼트 RF 의 시도 1 에 둔다. 시도가 끝난
+# 시각은 그 시도의 출력 파일의 시각이라 파일을 과거로 돌려 만들고, 부하는 `sysctl` 과 같은
+# 두 줄을 찍는 대역이 낸다. 깨움 판정은 시각을 인자로 받으므로 60초 간격도 기다리지 않고 잰다.
+# ---------------------------------------------------------------------------
+a110h="$WORK/load-110h"
+mkdir -p "$a110h"
+for s110h in low:1.00 edge:12.00 high:40.00; do
+  printf '#!/bin/sh\nprintf "{ %s 1.00 1.00 }\\n8\\n"\n' "${s110h#*:}" > "$a110h/${s110h%%:*}"
+done
+printf '#!/bin/sh\nexit 1\n' > "$a110h/none"
+# 호출마다 목록의 첫 낱말이 이름 짓는 대역의 답을 낸다.
+printf '#!/bin/sh\nn=$(sed -n 1p "%s/list")\nsed 1d "%s/list" > "%s/list.n"\nmv "%s/list.n" "%s/list"\nexec "%s/$n"\n' \
+  "$a110h" "$a110h" "$a110h" "$a110h" "$a110h" "$a110h" > "$a110h/seq"
+chmod +x "$a110h"/*
+rec110h() {  # rec110h <커밋 조각> [스텝] — 시도 1 의 부하 대기 기록
+  {
+    printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=RF#1; run=%s -->\n' "$SA_ID"
+    printf '**중단 시각**: 2026-12-17T00:00:00Z\n**스킬**: implement-unattended\n'
+    printf '**스텝**: %s\n**분류**: precondition-failed\n' "${2:-push 전 검사 부하 대기 — g1}"
+    printf '**관측 상세**: %s\n이어 갈 일=첫 구현\n절=110h\n목표=g1\n' "$1"
+    printf 'check-push: 원인 셈 — %s · 마지막=부하 · 코드=0/3 · 부하=1/5 · 포화 샘플=3/4\n' "$1"
+    printf 'check-push: 원인 — g1: 부하 · 실패한 실행이 포화 중이었다\n'
+    printf '**질문 문면**: 부하가 내려간 뒤 같은 커밋을 다시 검사한다\n**선택지**: (없음)\n**추천**: (없음)\n'
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$SA_RUN/halt/RF#1.md"
+}
+age110h() {  # age110h <초> — 시도 1 이 그만큼 앞에서 끝난 것으로 둔다
+  : > "$SA_RUN/log/RF#1.json"
+  perl -e '$t = time - shift; utime $t, $t, @ARGV' "$1" "$SA_RUN/log/RF#1.json"
+}
+mark110h() {  # mark110h <초> — 그만큼 앞에서 쓰인 낮은 부하 표식
+  mkdir -p "$SA_RUN/recheck-ready"
+  printf '%s %s\n' "$c110h" "$(( $(date -u +%s) - $1 ))" > "$SA_RUN/recheck-ready/RF.1"
+}
+new110h() {  # new110h <라벨> [종류] — 시도 1 이 부하 대기로 끝난 세그먼트 RF
+  rfa_new "$1"
+  c110h=$(sa_commit '작업')
+  rec110h "커밋=$c110h"
+  age110h 60
+  rfa_sr "${2:-implement}" 1 '의도된 park'
+}
+next110h() {  # next110h — 원소의 「다음」, 없으면 없음
+  sb_in eval 'gate_recheck_next_read RF || true; printf "%s" "${GATE_RKN_NEXT:-없음}"'
+}
+disp110h() {  # disp110h <종류> <프롬프트>
+  sag act --manifest "$SA_MANIFEST" --kind skill --target main --segment RF --cutpoint 커밋 \
+    --surface 워크트리쓰기 --snapshot-digest "$(SAH)" --rationale x -- "$1" -p "$2"
+}
+hand110h() {  # hand110h <사유> <재검사 대기 값>
+  sag act --manifest "$SA_MANIFEST" --kind handoff --target main --cutpoint 커밋 \
+    --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 인계" \
+    -- 교대=0 "사유=$1" "재검사 대기=$2" '버린 선택지=없음' '막힌 지점=없음' '다음 후보=없음'
+}
+ref110h() {  # ref110h <문구> — 그 문구를 말한 룰 거절이면 거절, 아니면 받은 답
+  case "$rc|$msg" in 3'|'*"$1"*) printf '거절' ;; *) printf '[%s|%s]' "$rc" "$msg" ;; esac
+}
+wake110h() {
+  # wake110h <부하 대역> <지금과의 차이(초)…> — 그 시각들에 차례로 부른 깨움 판정의
+  # 「rc 들|표식|까닭」. C110H_MID 는 첫 호출 뒤에 한 번 실행할 명령이다.
+  local l="$1"; shift
+  C110H_AT="$*" CC_GATE_LOADAVG="$a110h/$l" sb_in eval '
+    GATE_RELAY_W_RECHECK_ENDS="" GATE_RELAY_LOAD_AT="" GATE_RELAY_LOAD_LOW="" GATE_RELAY_RECHECK_WHY=""
+    now110h=$(date -u +%s); o=""
+    for d in $C110H_AT; do
+      r=0; gate_relay_recheck_wake RF $((now110h + d)) 2>/dev/null || r=$?; o="$o$r"
+      [ -z "${C110H_MID:-}" ] || { eval "$C110H_MID"; C110H_MID=""; }
+    done
+    m=표식없음; [ ! -f "$(gate_load_wait_mark RF 1)" ] || m=표식
+    printf "%s|%s|%s" "$o" "$m" "$GATE_RELAY_RECHECK_WHY"'
+}
+out110h() {  # out110h — 「미답 수|정지 뷰의 기록」
+  sb_in eval '
+    v=$(gate_halt_stops_view "$RUN_DIR"); s=빠짐; [ ! -e "$v/halt/RF#1.md" ] || s=남음
+    printf "%s|%s" "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" "$s"
+    [ "$v" = "$RUN_DIR" ] || rm -rf "${v%/*}"'
+}
+
+# 기록의 정산.
+rfa_new "부하 대기 — 정산"
+c110h=$(sa_commit '작업')
+rec110h "커밋=$c110h"
+sb_in eval '
+  printf "1\n" > "$RUN_DIR/RF.attempt"
+  printf "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"total_cost_usd\":0.1,\"session_id\":\"s-110h\",\"num_turns\":5}\n" > "$RUN_DIR/log/RF#1.json"
+  gate_record_stage_outcome main RF implement 1 0 "$(wc -l < "$LEDGER" | tr -d " ")" "$RUN_DIR/log/RF#1.json" >/dev/null 2>&1' >/dev/null
+l110h=$( { grep '^- `stage-result` ' "$SA_LEDGER" || true; } | tail -1)
+check "110h: 부하 대기 기록은 형식 검사를 지나 의도된 park 로 정산된다" \
+  "$(sb_in halt_record_wellformed "$SA_RUN/halt/RF#1.md")|$(gate_row_field "$l110h" '종단 부류')|$(next110h)" "|의도된 park|대기"
+
+# 원소의 값과 세 「다음」.
+new110h "부하 대기 — 원소"
+check "110h: 원소가 기록의 값을 싣고 대기로 선다" \
+  "$( ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
+      | jq -r '.recheck_next | map([.["세그먼트"], .["종류"], (.["기록"] | split("/") | last), .["커밋"], .["이어 갈 일"], .["부하 셈"], .["다음"]] | join("|")) | join(" ")')" \
+  "RF|implement|RF#1.md|$c110h|첫 구현|1/5|대기"
+g110h=''
+mark110h 10; g110h="$g110h$(next110h);"
+mark110h 700; g110h="$g110h$(next110h);"
+rm -f "$SA_RUN/recheck-ready/RF.1"
+age110h 7300; g110h="$g110h$(next110h);"
+check "110h: 새 표식과 7200초는 재검사이고 낡은 표식은 대기다" "$g110h" "재검사;대기;재검사;"
+g110h=''
+rec110h '커밋을 적지 않았다'; g110h="$g110h$(next110h);"
+rec110h "커밋=0000000000000000000000000000000000000000"; g110h="$g110h$(next110h);"
+disp110h implement "/cc-cmds:implement-unattended \"재검사: 0000000000000000000000000000000000000000\""
+g110h="$g110h$(ref110h '원소가 「판정 불가」 입니다')"
+check "110h: 커밋이 없거나 HEAD 와 다르면 판정 불가다" "$g110h" "판정 불가;판정 불가;거절"
+rec110h "커밋=$c110h"
+age110h 60
+
+# 원소가 선 동안의 거절.
+g110h=''
+for s110h in implement lead-fix review; do
+  disp110h "$s110h" "/cc-cmds:x \"세그먼트 RF (사이클 1) · 선언 파일: work.txt\""
+  g110h="$g110h$s110h=$(ref110h "push 전 재검사를 기다립니다 — \`재검사:\` 줄이 없는 $s110h 는 파견하지 않습니다");"
+done
+# 리뷰 룰이 먼저 막지 않도록 리뷰를 받지 않는 정책의 행을 잇는다. 실행이 시작된 세그먼트의
+# 정책은 게이트가 느슨하게 바꿔 주지 않으므로 행을 직접 적는다.
+l110h=$( { grep '^- `segment` ' "$SA_LEDGER" || true; } | tail -1)
+printf '%s\n' "${l110h/ | 워크트리=/ | 리뷰 정책=리뷰없음 | 워크트리=}" >> "$SA_LEDGER"
+sa_merge RF
+g110h="${g110h}머지=$(ref110h "의 머지를 받지 않습니다 — 커밋 $c110h 이 push 전 검사를 통과하지 못했고 재검사를 기다립니다")"
+check "110h: 원소가 선 동안 재검사 줄 없는 파견과 머지를 거절한다" "$g110h" "implement=거절;lead-fix=거절;review=거절;머지=거절"
+
+# 재검사 파견의 입장.
+p110h="/cc-cmds:implement-unattended \"재검사: $c110h · 이어 갈 일: 첫 구현 · 기록: $SA_RUN/halt/RF#1.md\""
+disp110h implement "$p110h"
+g110h="표식=$(ref110h '이 시도에 낮은 부하 표식이 없고');"
+mark110h 10
+disp110h lead-fix "$p110h"
+g110h="${g110h}종류=$(ref110h '재검사 파견의 종류 (lead-fix) 가 세그먼트 RF 의 recheck_next[] 원소의 종류 (implement) 와 다릅니다');"
+disp110h implement "/cc-cmds:implement-unattended \"재검사: ${c110h%????????}00000000\""
+g110h="${g110h}sha=$(ref110h "원소의 커밋 ($c110h) 이 아닙니다")"
+check "110h: 종류·sha·표식이 맞지 않는 재검사 파견을 거절한다" "$g110h" "표식=거절;종류=거절;sha=거절"
+mark110h 5000
+disp110h implement "$p110h"
+check "110h: 표식이 있으면 낡았어도 재검사 파견을 받는다" "$(cb60_pass)" "통과"
+new110h "부하 대기 — 7200초 입장"
+age110h 7300
+disp110h implement "/cc-cmds:implement-unattended \"재검사: $c110h · 이어 갈 일: 첫 구현\""
+check "110h: 7200초가 지나면 표식 없이도 재검사 파견을 받는다" "$(cb60_pass)" "통과"
+new110h "부하 대기 — 리드 수정" lead-fix
+mark110h 10
+disp110h lead-fix "/cc-cmds:review-unattended x --lead-fix \"재검사: $c110h · 이어 갈 일: 리드 수정\""
+check "110h: 리드 수정의 재검사 파견은 다음 값을 묻지 않는다" "$(cb60_pass)" "통과"
+
+# 닫힘.
+new110h "부하 대기 — 닫힘"
+g110h="$(next110h);"
+printf '%s\n' "$$" > "$SA_RUN/RF.pid"; cc_proc_fingerprint "$$" > "$SA_RUN/RF.start"
+g110h="$g110h$(next110h);"
+rm -f "$SA_RUN/RF.pid" "$SA_RUN/RF.start"
+rfa_sr implement 2 '정상 완료'
+g110h="$g110h$(next110h)"
+check "110h: 뒤의 행이나 도는 시도가 원소를 닫는다" "$g110h" "대기;없음;없음"
+disp110h implement "/cc-cmds:implement-unattended \"재검사: $c110h\""
+check "110h: 원소가 없으면 재검사 파견을 거절한다" "$(ref110h '에 recheck_next[] 원소가 없습니다')" "거절"
+hand110h 대기 RF
+g110h="닫힘=$(ref110h "\`재검사 대기\` segment RF has no \`recheck_next[]\` element");"
+
+# 재검사 대기 인계.
+new110h "부하 대기 — 인계"
+hand110h 중단 RF
+case "$rc|$msg" in
+  2'|'*"belongs to a \`대기\` handoff only"*) g110h="${g110h}사유=거절;" ;;
+  *) g110h="${g110h}사유=[$rc|$msg];" ;;
+esac
+hand110h 대기 RF
+g110h="${g110h}대기=$rc:$( { grep '^- `handoff` ' "$SA_LEDGER" || true; } | { grep -c '| 사유=대기 |.*| 재검사 대기=RF ' || true; })"
+check "110h: 재검사 대기는 원소가 선 세그먼트의 대기 인계에만 선다" "$g110h" "닫힘=거절;사유=거절;대기=0:1"
+case "$(sb_in gate_defer_handoff_unmet)" in
+  *'push 전 검사를 다시 돌릴 세그먼트가 있습니다'*) ok "110h: 원소가 남은 런은 이월로 끝내지 못한다" ;;
+  *) bad "110h: 원소가 남은 런은 이월로 끝내지 못한다" "$(sb_in gate_defer_handoff_unmet)" ;;
+esac
+
+# 깨움 판정.
+age110h 900
+check "110h: 낮은 샘플 한두 번으로는 표식도 깨움도 없다" "$(wake110h low -60 0)" "11|표식없음|"
+g110h=''
+for s110h in 'low low high low low' 'low low none low low' 'low low edge low low'; do
+  printf '%s\n' $s110h > "$a110h/list"
+  g110h="$g110h$(wake110h seq -240 -180 -120 -60 0);"
+done
+check "110h: 높거나 읽히지 않는 샘플은 연속 수를 되돌린다" "$g110h" "11111|표식없음|;11111|표식없음|;11111|표식없음|;"
+check "110h: 60초보다 가까운 호출은 샘플로 세지 않는다" "$(wake110h low -100 -70 -41 -30 -1)" "11111|표식없음|"
+age110h 650
+check "110h: 600초 전에는 샘플을 재지 않는다" "$(wake110h low -180 -120 -60 0)" "1111|표식없음|"
+age110h 900
+check "110h: 이어진 세 샘플이 표식을 쓰고 깨운다" "$(wake110h low -120 -60 0)|$(next110h)|$(cut -d' ' -f1 "$SA_RUN/recheck-ready/RF.1")" \
+  "110|표식|낮은 부하가 3번 이어졌다 (RF)|재검사|$c110h"
+rm -f "$SA_RUN/recheck-ready/RF.1"
+age110h 7300
+check "110h: 7200초가 지나면 부하와 상관없이 깨운다" "$(wake110h high 0)" "0|표식없음|세그먼트 RF 의 시도가 끝난 지 7200초가 지났다"
+age110h 900
+g110h="$(C110H_MID='printf "%s\n" "- \`stage-result\` | 세그먼트=RF | 스테이지=RF | 종류=implement | 종료 코드=0 | 실행 버전=2 | 세션 id=s-2 | 부모=router-1 | 종단 부류=정상 완료" >> "$LEDGER"' wake110h high -60 0)"
+new110h "부하 대기 — 깨움"
+age110h 900
+c110h_mid="sed 's/커밋=/커밋 /' \"\$RUN_DIR/halt/RF#1.md\" > \"\$RUN_DIR/halt/x\"; mv \"\$RUN_DIR/halt/x\" \"\$RUN_DIR/halt/RF#1.md\""
+g110h="$g110h;$(C110H_MID="$c110h_mid" wake110h high -60 0)"
+check "110h: 기다리는 중 닫히거나 판정 불가가 된 원소는 깨운다" "$g110h" \
+  "10|표식없음|세그먼트 RF 의 재검사 원소가 닫혔다;10|표식없음|세그먼트 RF 의 재검사 원소가 판정 불가다"
+
+# 교대 대기 전체 — 세 폴링이 한 샘플씩 잰다.
+new110h "부하 대기 — 교대 대기"
+age110h 900
+printf -- '- `handoff` | 교대=1 | 사유=대기 | 재검사 대기=RF | prev=x\n' >> "$SA_LEDGER"
+o110h=$(CC_GATE_LOADAVG="$a110h/low" CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS=1 CC_GATE_RELAY_HOLD_TEST_SECONDS=90 sb_in eval '
+  GATE_RELAY_FP=fp; GATE_RELAY_STARTED=""; GATE_RELAY_SEAT_START=$(date -u +%s)
+  r=0; gate_relay_wait 2>&1 || r=$?; printf "rc=%s\n" "$r"')
+check "110h: 교대 대기가 재검사 세그먼트를 적고 낮은 부하에서 끝난다" \
+  "$(printf '%s\n' "$o110h" | { grep -c '교대 대기 — .* · 재검사 RF$' || true; })|$(printf '%s\n' "$o110h" | { grep -cF '교대 대기 끝 — 낮은 부하가 3번 이어졌다 (RF)' || true; })|$(printf '%s\n' "$o110h" | tail -1)|$(next110h)" \
+  "1|1|rc=0|재검사"
+
+# 사람 대기로 세지 않는다 — 고정 그래프 런과 상한 기록은 사람을 기다린다.
+new110h "부하 대기 — 미답 셈"
+check "110h: 부하 대기 기록은 미답 셈과 정지 뷰에서 빠진다" "$(out110h)" "0|빠짐"
+: > "$SA_RUN/fixed-graph"
+check "110h: 고정 그래프 런에서는 원소가 없고 미답 셈과 정지 뷰에 남는다" "$(next110h)|$(out110h)" "없음|1|남음"
+rm -f "$SA_RUN/fixed-graph"
+o110h=$(awk '
+  index($0, "**The halt record of a check that still fails.**") == 1 { on = 1 }
+  on && $0 == "```" { f++; if (f == 2) exit; next }
+  on && f == 1' "$repo_root/plugins/cc-cmds/skills/_common/fix-cycle.md")
+rec110h "커밋=$c110h" 'push 전 검사 실패 — g1'
+O110H="$o110h" awk '/^\*\*선택지\*\*: / { print "**선택지**:"; print ENVIRON["O110H"]; next } { print }' \
+  "$SA_RUN/halt/RF#1.md" > "$SA_RUN/halt/x" && mv "$SA_RUN/halt/x" "$SA_RUN/halt/RF#1.md"
+g110h="$(next110h)|$(out110h)|$(sb_in gate_halt_option_labels "$SA_RUN/halt/RF#1.md" | tr '\n' ';')"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 sag act --manifest "$SA_MANIFEST" --kind halt-answer --target main --segment RF --cutpoint 커밋 \
+  --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 좌석의 답" \
+  -- "중단 기록=$SA_RUN/halt/RF#1.md" '선택지=원인 해소 후 다시 검사' '답한 주체=좌석' '근거=픽스처가 고름'
+g110h="$g110h|$([ "$rc" = 0 ] && printf 받힘 || printf 거절)"
+rfa_ans "$SA_RUN/halt/RF#1.md" '원인 해소 후 다시 검사'
+check "110h: 상한 기록은 원소를 세우지 않고 네 선택지로 사람을 기다린다" "$g110h|$rc" \
+  "없음|1|남음|원인 해소 후 다시 검사;이 세그먼트에서 고친다;무관으로 보고 push;세그먼트 park;|거절|0"
+rm -rf "$a110h"
+unset -f rec110h age110h mark110h new110h next110h disp110h hand110h ref110h wake110h out110h
+unset a110h s110h c110h l110h g110h p110h o110h c110h_mid
 
 # ---------------------------------------------------------------------------
 # 111. 스테이지의 기동 디렉터리 — 비홈 대상의 세그먼트 워크트리, 감사 워크트리, 리뷰전용의 메인 워크트리, 재부착, 소실 거절

@@ -1122,6 +1122,33 @@ check "cycle_due 의 값이 움직여도 H 는 그대로다" \
   "$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields H 2>/dev/null ) )" "$hc0"
 rm -f "$WORK/reviews/seg-R1-I9-cycle1.md"
 
+# `recheck_next[]` sits right after `cycle_due[]`, outside the default projection
+# and outside `H`. I10's last row is an implement that ended `의도된 park`; a halt
+# record of its attempt that waits for the load stands the element, and the
+# low-load mark moves it with `H` where it was. The gate's section 110h drives
+# the rest.
+check "recheck_next 는 cycle_due 바로 뒤의 배열이다" \
+  "$(jq -r '[(keys_unsorted | index("recheck_next")) - (keys_unsorted | index("cycle_due")), (.recheck_next | type), (.recheck_next | length)] | map(tostring) | join("|")' "$SNAP_I")" "1|array|0"
+check "recheck_next 는 기본 --fields 투영 밖이다" \
+  "$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields "$GATE_SNAPSHOT_FIELDS_DEFAULT" 2>/dev/null ) | jq -r 'has("recheck_next")')" "false"
+rk_ver=$( { grep '^- `stage-result` ' "$LEDGER" | grep -F '세그먼트=I10 ' || true; } | tail -1 | tr '|' '\n' | sed -n 's/^ *실행 버전=//p' | sed 's/ *$//')
+rk_sha=$(cd "$WORK/in-zero" && git rev-parse HEAD)
+rk_rd="$XDG_STATE_HOME/cc-cmds/run/R1"
+mkdir -p "$rk_rd/halt" "$rk_rd/recheck-ready"
+printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=I10#%s; run=R1 -->\n**스텝**: push 전 검사 부하 대기 — 미완\n**관측 상세**: 커밋=%s\n**선택지**: (없음)\n<!-- /cc-pipeline-halt v1 -->\n' \
+  "$rk_ver" "$rk_sha" > "$rk_rd/halt/I10#$rk_ver.md"
+rk_el() {
+  ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" 2>/dev/null ) \
+    | jq -r '[.recheck_next[] | .["세그먼트"] + "|" + .["다음"]] | join(" ")'
+}
+rk_h0=$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields H 2>/dev/null ) )
+check "부하 대기 기록이 서면 recheck_next 원소가 선다" "$(rk_el)" "I10|대기"
+printf '%s %s\n' "$rk_sha" "$(date -u +%s)" > "$rk_rd/recheck-ready/I10.$rk_ver"
+check "낮은 부하 표식이 서면 recheck_next 원소가 재검사다" "$(rk_el)" "I10|재검사"
+check "recheck_next 의 값이 움직여도 H 는 그대로다" \
+  "$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields H 2>/dev/null ) )" "$rk_h0"
+rm -f "$rk_rd/halt/I10#$rk_ver.md" "$rk_rd/recheck-ready/I10.$rk_ver"
+
 # ---------------------------------------------------------------------------
 # 6e-2. `audit_skeleton_due` — the audit that asked for its skeletal re-convergence
 #
