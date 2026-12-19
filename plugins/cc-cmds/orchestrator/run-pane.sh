@@ -829,6 +829,8 @@ if [ "$full" = 1 ]; then
         nsr++
         seg = field("세그먼트="); kd = field("종류="); ver = field("실행 버전=")
         code = field("종료 코드="); cls = field("종단 부류=")
+        # Stopped by the end of the run: not a park, whatever class it carries.
+        if (field("런 종료 멈춤=") != "") cls = "런 종료로 멈춤"
         txt = seg
         if (kd != "") txt = txt " " kd
         if (ver != "") txt = txt " " ver "회차"

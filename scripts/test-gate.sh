@@ -46403,6 +46403,274 @@ unset CX_MADE
 if [ -n "$QY_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QY_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QY_PREV_AR"
 
+# --- 34re. 경계로 끝난 런의 스테이지 — 거절 · 호스트 큐 회수 · 런 종료로 멈춤 ---
+# --- section: 34re | group: cone | covers: act, exec, snapshot, clause-exec, gate_run_ended_ok, gate_end_run, gate_run_end_boundary, gate_run_end_collect, gate_run_end_stage_refuse, gate_record_stage_outcome, gate_settle_lost_dispatches, gate_settle_dead_waiters, gate_clause_exec_taken_back, cc_relay_wait_stages | anchors: 34re: 마감이 런을 끝내고 회수까지 마친다,34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다, 34re: 돌던 스테이지의 큐 실행이 거둬진다, 34re: 다른 런의 큐 실행은 그대로 돈다, 34re: 종료 뒤에 온 스테이지 없는 큐 실행은 이어 하는 회수에도 남는다, 34re: 기록 없이 멈춘 시도의 행, 34re: 늦은 중단 기록의 행, 34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다, 34re: 거둬진 종료 절 실행은 행을 남기지 않는다 ---
+#
+# A BOUNDARY STOPS THE STAGES IT FINDS RUNNING. When a run ends on its deadline,
+# its cost ceiling or its no-progress streak, every act and exec of a stage is
+# refused, what the run has in the host queue is taken back, and the attempt's
+# row says `런 종료 멈춤`, so nobody reads it as a question. The router and the
+# seat go on, and a run that ended because its conditions were met stops nobody.
+CX_SEC=34re
+RE_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+RE_PREV_RO="${CC_GATE_TOKEN_RO-}"; RE_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=re-ro-fixture
+RE_STORE="$WORK/re-store"; mkdir -p "$RE_STORE"
+RE_HOSTQ="$repo_root/plugins/cc-cmds/hostq/hostq.sh"
+RE_PHRASE="this run has ended on its boundary '"
+RE_PIDS=""
+re_in() {
+  # re_in <code> [args…] — <code> in a child that sourced the gate over this
+  # run, with the args as its positional parameters. Banners go to a file.
+  local code="$1"; shift
+  ( cd "$WT" && RE_CODE="$code" RE_GATE="$GATE" RE_MF="$CAP_NM" XDG_STATE_HOME="$STATE_CONE" CLAUDE_CONFIG_DIR="$NCFG" \
+      CC_PIPELINE_STAGE_ID='' CC_PIPELINE_SEGMENT='' CC_PIPELINE_SHIFT_ID='' \
+      CC_GATE_SOURCE_ONLY=1 bash -c '
+        . "$RE_GATE" </dev/null
+        MANIFEST=$RE_MF
+        check_manifest >/dev/null 2>&1
+        derive_paths_from_manifest
+        rundir_init 2>/dev/null || true
+        mkdir -p "$RUN_DIR/log" "$RUN_DIR/halt"
+        cc_notify_fire() { printf "%s\n" "$*" >> "$RUN_DIR/re-fired"; }
+        eval "$RE_CODE"
+      ' _ "$@" 2>"$RE_STORE/in.err" )
+}
+re_call() {  # re_call <스테이지> <세그먼트> <verb> <argv…> — one gate call of a stage of the run
+  local st="$1" sg="$2" verb="$3"; shift 3
+  cap_stage_gate "$st" "$sg" '' "$verb" --manifest "$CAP_NM" --target infra --segment "$sg" \
+    --cutpoint 커밋 --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 멈춘 스테이지의 호출" "$@"
+}
+re_said() { if grep -qF "$RE_PHRASE$1'" "$CAP_ERR"; then printf 문구; else printf 없음; fi; }
+re_ended() {
+  # re_ended <토큰> — what a stage and the shift get from this run, which ended
+  # on the boundary whose token is given.
+  local tok="$1" n0
+  n0=$(awk 'END { print NR }' "$CAP_LEDGER")
+  re_call 'Q1#1' Q1 exec -- git log -1 --format=%H
+  check "34re: $tok — 스테이지의 exec 가 멈춤 문구와 함께 거절된다" "$rc|$(re_said "$tok")" "3|문구"
+  re_call 'Q1#1' Q1 act --kind segment -- "워크트리=$CONE_C" 상태=실행중 선행=없음
+  check "34re: $tok — 스테이지의 act 도 거절된다" "$rc|$(re_said "$tok")" "3|문구"
+  cap_stage_gate 'Q1#1' Q1 '' act --manifest "$CAP_NM" --kind propose-done --target infra --segment - \
+    --cutpoint 커밋 --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 멈춘 스테이지의 종료 제안" \
+    -- 절=C1 "근거=$CAP_LEDGER"
+  check "34re: $tok — 스테이지의 종료 제안도 거절된다" "$rc|$(re_said "$tok")" "3|문구"
+  check "34re: $tok — 거절은 세그먼트 행도 실행 행도 남기지 않는다" \
+    "$(awk -v n="$n0" 'NR > n' "$CAP_LEDGER" | grep -cE '^- `(segment|자율 승인)`')" "0"
+  check "34re: $tok — 거절이 그 시도의 멈춤 표지를 남긴다" \
+    "$(sed -n 's/^원인=//p' "$CAP_DIR/run-end-stop/Q1#1" 2>/dev/null)" "$tok"
+  re_call 'Q1#1' Q1 plan --kind segment -- "워크트리=$CONE_C" 상태=실행중 선행=없음
+  check "34re: $tok — 스테이지의 plan 은 멈춤으로 거절되지 않는다" "$(re_said "$tok")" "없음"
+  cap_stage_gate 'Q1#1' Q1 '' snapshot --manifest "$CAP_NM"
+  check "34re: $tok — 스테이지의 snapshot 은 나온다" "$rc|$(jq -r 'has("H")' "$CAP_OUT" 2>/dev/null)" "0|true"
+  cap_gate "$CX_SHIFT" "$CX_RID#1" exec --manifest "$CAP_NM" --target infra --segment Q1 \
+    --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" \
+    --rationale "픽스처 — 끝난 런의 교대" -- git log -1 --format=%H
+  check "34re: $tok — 교대의 exec 는 그대로 지나간다" "$rc|$(re_said "$tok")" "0|없음"
+  [ "$rc" = "0" ] || printf '  34re: %s\n' "$msg"
+}
+re_queue() {
+  # re_queue <이름> <런> <스테이지> <명령…> — an engine in the background that
+  # claims one device, its pid in RE_PID and its status left in <이름>.rc. A run
+  # other than the fixture's own has a run directory of its own.
+  local nm="$1" run="$2" st="$3" dir="$CAP_DIR"; shift 3
+  if [ "$run" != "$CX_RID" ]; then dir="$RE_STORE/run-$run"; mkdir -p "$dir"; fi
+  rm -f "$RE_STORE/$nm.rc"
+  ( CC_PIPELINE_RUN_ID="$run" CC_PIPELINE_STAGE_ID="$st" CC_PIPELINE_RUN_DIR="$dir" \
+      bash "$RE_HOSTQ" run --device device:ios:RE1 -- "$@" >/dev/null 2>&1
+    printf '%s\n' "$?" > "$RE_STORE/$nm.rc" ) &
+  RE_PID=$!; RE_PIDS="$RE_PIDS $RE_PID"
+}
+re_tk() { { grep -lxF "stage=$2" "$CC_HOSTQ_DIR"/tickets/[ab]-* 2>/dev/null || true; } | { xargs grep -lxF "run=$1" 2>/dev/null || true; } | grep -c . || true; }
+re_waits() { [ "$(re_tk "$1" "$2")" = "1" ]; }
+re_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# ---- 마감: 스테이지의 거절과 호스트 큐 ----
+cx_fx RREA '- `종료 절` | id=C1 | 문면=경계로 끝나는 런'
+# shellcheck disable=SC2016
+RE_SLEEP='sleep 900 & echo $! > "$1.n"; mv "$1.n" "$1"; wait'
+re_queue qa RREA 'QA#1' bash -c "$RE_SLEEP" _ "$RE_STORE/qa.pid"
+wait_until test -e "$RE_STORE/qa.pid" || bad "34re: 큐 픽스처" "공용 상한 안에 첫 실행이 시작되지 않았다"
+re_queue qb RREA 'QB#1' touch "$RE_STORE/qb.ran"
+wait_until re_waits RREA 'QB#1' || bad "34re: 큐 픽스처" "공용 상한 안에 둘째 표가 서지 않았다"
+re_queue ot REOTHER 'QA#1' bash -c "$RE_SLEEP" _ "$RE_STORE/ot.pid"
+wait_until re_waits REOTHER 'QA#1' || bad "34re: 큐 픽스처" "공용 상한 안에 다른 런의 표가 서지 않았다"
+re_in 'gate_end_run 마감 "픽스처 — 마감 도달"' >/dev/null
+check "34re: 마감이 런을 끝내고 회수까지 마친다" \
+  "$(cut -d' ' -f2-4 "$CAP_DIR/done" 2>/dev/null)|$( [ -e "$CAP_DIR/run-end-cancel.done" ] && printf 회수)" "종단 — 경계|회수"
+re_both() { [ -s "$RE_STORE/qa.rc" ] && [ -s "$RE_STORE/qb.rc" ]; }
+wait_until re_both || bad "34re: 큐 회수" "공용 상한 안에 두 실행이 끝나지 않았다"
+check "34re: 돌던 스테이지의 큐 실행이 거둬진다" \
+  "$(cat "$RE_STORE/qa.rc" 2>/dev/null)|$(re_gone "$(cat "$RE_STORE/qa.pid")" && printf 사라짐)" "143|사라짐"
+check "34re: 기다리던 스테이지의 큐 실행은 시작하지 않고 끝난다" \
+  "$(cat "$RE_STORE/qb.rc" 2>/dev/null)|$( [ -e "$RE_STORE/qb.ran" ] && printf 돌았다 || printf 안돌았다)" "143|안돌았다"
+check "34re: 회수는 큐에 일이 있던 두 스테이지의 표지를 남긴다" \
+  "$(cat "$CAP_DIR/run-end-stop/QA#1" "$CAP_DIR/run-end-stop/QB#1" 2>/dev/null | grep -c '^원인=마감$')" "2"
+wait_until test -e "$RE_STORE/ot.pid" || bad "34re: 다른 런" "공용 상한 안에 다른 런의 실행이 시작되지 않았다"
+check "34re: 다른 런의 큐 실행은 그대로 돈다" \
+  "$(re_gone "$(cat "$RE_STORE/ot.pid" 2>/dev/null)" && printf 사라짐 || printf 산다)|$( [ -e "$RE_STORE/ot.rc" ] && printf 끝남 || printf 도는중)" "산다|도는중"
+# What the router or the seat queues after the end is not the stopped stages'
+# work: a collection taken up again by a later refusal leaves it waiting.
+re_ep=$(re_in 'gate_run_end_epoch')
+re_later() { [ "$(date +%s)" -gt "$(( ${re_ep:-0} + 1 ))" ]; }
+wait_until re_later || bad "34re: 종료 뒤의 큐 실행" "종료 시각이 지나지 않았다"
+re_queue lt RREA '' touch "$RE_STORE/lt.ran"
+wait_until re_waits RREA - || bad "34re: 종료 뒤의 큐 실행" "공용 상한 안에 표가 서지 않았다"
+rm -f "$CAP_DIR/run-end-cancel.done"
+re_ended 마감
+check "34re: 종료 뒤에 온 스테이지 없는 큐 실행은 이어 하는 회수에도 남는다" \
+  "$( [ -e "$CAP_DIR/run-end-cancel.done" ] && printf 회수)|$(re_tk RREA -)|$( [ -e "$RE_STORE/lt.rc" ] && printf 끝남 || printf 기다림)" "회수|1|기다림"
+kill "$(cat "$RE_STORE/ot.pid" 2>/dev/null)" 2>/dev/null || true
+re_lt() { [ -s "$RE_STORE/lt.rc" ]; }
+wait_until re_lt || bad "34re: 종료 뒤의 큐 실행" "공용 상한 안에 끝나지 않았다"
+check "34re: 종료 뒤에 온 큐 실행은 장치가 풀리면 돈다" \
+  "$(cat "$RE_STORE/lt.rc" 2>/dev/null)|$( [ -e "$RE_STORE/lt.ran" ] && printf 돌았다)" "0|돌았다"
+
+# ---- 천장: 거절과 종료 절 실행의 회수 ----
+# The clause execution is the shift's and names no stage. It was queued before
+# the end, so it is taken back without a row, and the same command runs after.
+cx_fx RREB '- `종료 절` | id=C1 | 문면=도는 중에 런이 끝난다' \
+           '- `종료 절` | id=C2 | 문면=큐에서 기다리는 중에 런이 끝난다' \
+           '- `사전 인가` | 형태=sh scripts/re-long.sh | 사유=오래 도는 명령' \
+           '- `사전 인가` | 형태=sh scripts/re-short.sh | 사유=큐에서 기다리는 명령'
+cx_script re-long.sh "echo long-ran
+if [ -e '$RE_STORE/hold' ]; then : > '$RE_STORE/long.on'; sleep 900; fi"
+cx_script re-short.sh 'echo short-ran'
+printf '%s\n' 'queued sh scripts/re-long.sh' 'device sh scripts/re-long.sh device:ios:RE2' \
+  'queued sh scripts/re-short.sh' 'device sh scripts/re-short.sh device:ios:RE2' > "$CX_TWT/.cc-hostq"
+CX_MADE="${CX_MADE:-} $CX_TWT/.cc-hostq"
+RE_M=$(cx_commit)
+RE_M=$(cd "$CX_TWT" && export GIT_INDEX_FILE="$WORK/re-index" && rm -f "$GIT_INDEX_FILE" \
+  && git read-tree "$RE_M" && git add -- .cc-hostq \
+  && t=$(git write-tree) && rm -f "$GIT_INDEX_FILE" \
+  && git commit-tree "$t" -p "$RE_M" -m re-queue)
+cx_merged REM "$RE_M"
+re_clause() {  # re_clause <절> <스크립트> — that clause's execution in the background, its status in cx-<절>.rc
+  rm -f "$RE_STORE/cx-$1.rc"
+  ( CAP_OUT="$RE_STORE/cx-$1.out"; CAP_ERR="$RE_STORE/cx-$1.err"
+    export CC_PIPELINE_RUN_ID="$CX_RID" CC_PIPELINE_RUN_DIR="$CAP_DIR"
+    cx_exec "$1" 워크트리쓰기 -- sh "scripts/$2"
+    printf '%s\n' "$rc" > "$RE_STORE/cx-$1.rc" ) &
+  RE_PIDS="$RE_PIDS $!"
+}
+: > "$RE_STORE/hold"
+re_clause C1 re-long.sh
+wait_until test -e "$RE_STORE/long.on" || bad "34re: 종료 절 픽스처" "공용 상한 안에 첫 실행이 시작되지 않았다 — $(cat "$RE_STORE/cx-C1.err" 2>/dev/null)"
+re_clause C2 re-short.sh
+wait_until re_waits RREB - || bad "34re: 종료 절 픽스처" "공용 상한 안에 둘째 표가 서지 않았다 — $(cat "$RE_STORE/cx-C2.err" 2>/dev/null)"
+re_in 'gate_end_run B4 "픽스처 — 비용 천장"' >/dev/null
+re_cdone() { [ -s "$RE_STORE/cx-C1.rc" ] && [ -s "$RE_STORE/cx-C2.rc" ]; }
+wait_until re_cdone || bad "34re: 종료 절 실행의 회수" "공용 상한 안에 두 실행이 끝나지 않았다"
+check "34re: 거둬진 종료 절 실행은 행을 남기지 않는다" \
+  "$( [ "$(cat "$RE_STORE/cx-C1.rc")" != 0 ] && [ "$(cat "$RE_STORE/cx-C2.rc")" != 0 ] && printf 실패)|$(cx_nof '종료 절 실행' C1)|$(cx_nof '종료 절 실행' C2)|$(cx_trees)" "실패|0|0|0"
+check "34re: 두 실행은 런이 끝나 거둬졌다고 말한다" \
+  "$(cat "$RE_STORE/cx-C1.err" "$RE_STORE/cx-C2.err" | grep -c 'the run ended on a boundary during this execution and it was taken back')" "2"
+rm -f "$RE_STORE/hold"
+cx_exec C1 워크트리쓰기 -- sh scripts/re-long.sh
+check "34re: 거둬진 절의 같은 명령은 런이 끝난 뒤에도 다시 돈다" \
+  "$rc|$(cx_nof '종료 절 실행' C1)|$(row_field "$(cx_of '종료 절 실행' C1 | tail -1)" '종료 코드')" "0|1|0"
+[ "$rc" = "0" ] || printf '  34re: %s\n' "$msg"
+re_ended 천장
+for cx_f in $CX_MADE; do rm -f "$cx_f"; done
+rmdir "$CX_TWT/scripts" 2>/dev/null || true
+unset CX_MADE
+( cd "$CX_TWT" && git worktree prune ) >/dev/null 2>&1 || true
+
+# ---- 종료 조건 성립: 아무 스테이지도 멈추지 않는다 ----
+cx_fx RRED '- `종료 절` | id=C1 | 문면=성립한 조건'
+re_in 'gate_end_run "종료 조건 성립" "픽스처 — 모든 조건" 해당없음 완료' >/dev/null
+re_call 'Q1#1' Q1 exec -- git log -1 --format=%H
+check "34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다" \
+  "$( [ -s "$CAP_DIR/done" ] && printf 끝남)|$rc|$( [ -e "$CAP_DIR/run-end-cancel" ] && printf 회수 || printf 회수없음)|$( [ -e "$CAP_DIR/run-end-stop/Q1#1" ] && printf 표지 || printf 표지없음)" \
+  "끝남|0|회수없음|표지없음"
+
+# ---- 무진전: 멈춘 시도의 행 ----
+cx_fx RREC '- `종료 절` | id=C1 | 문면=멈춘 시도의 행'
+re_in 'gate_end_run B5 "픽스처 — 무진전"' >/dev/null
+re_ended 무진전
+RE_WT="$WORK/re-wt"; mkdir -p "$RE_WT"
+( cd "$RE_WT" && git init -q . && git config user.email t@example.invalid && git config user.name T \
+    && echo one > a.txt && git add -A && git commit -qm one \
+    && echo two > a.txt && echo new > b.txt ) >/dev/null 2>&1
+re_bytes() { (cd "$RE_WT" && find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1); }
+re_b0=$(re_bytes)
+re_row() { cap_rows 'stage-result' | { grep -F "| 스테이지=$1 |" || true; } | tail -1; }
+re_four() {  # re_four <스테이지> — 종단 부류와 런 종료로 멈춘 시도의 네 필드
+  local r; r=$(re_row "$1")
+  printf '%s|%s|%s|%s|%s' "$(row_field "$r" '종단 부류')" "$(row_field "$r" '런 종료 멈춤')" \
+    "$(row_field "$r" '보존 워크트리')" "$(row_field "$r" '미커밋 변경')" "$(row_field "$r" '옮긴 중단 기록')"
+}
+re_events() { bash "$repo_root/plugins/cc-cmds/orchestrator/run-stops.sh" "$CAP_LEDGER" "$CAP_DIR" 2>/dev/null | grep -c . || true; }
+re_seg() {  # re_seg <세그먼트> — a running segment in the dirty worktree, its attempt 1 pinned
+  hw_row segment 교대=0 "id=$1" "워크트리=$RE_WT" 상태=실행중 선행=없음
+  printf '1\n' > "$CAP_DIR/$1.attempt"; : > "$CAP_DIR/$1.attempt.1"
+}
+re_mark() {  # re_mark <세그먼트> — a stop mark of 2026-01-02
+  re_in 'run_end_stop_mark "$1" 무진전' "$1#1"
+  touch -t 202601020000 "$CAP_DIR/run-end-stop/$1#1"
+}
+re_halt() {  # re_halt <세그먼트> — the halt record of its attempt 1, with options for a person
+  { printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=%s#1; run=%s -->\n' "$1" "$CX_RID"
+    printf '%s\n' '**중단 시각**: 2026-10-18T00:00:00Z' '**스킬**: implement-unattended' '**스텝**: Step 3 — 픽스처' \
+      '**분류**: gate-unanswerable' '**질문 문면**: 픽스처 물음입니다. 어떻게 할까요?' '**관측 상세**: 픽스처' '**선택지**:' \
+      '- `갑` — 첫째 길로 갑니다' '- `을` — 둘째 길로 갑니다' '**추천**: `갑` — 기록이 정합니다' '**추천 근거**: 기기 사실:픽스처' \
+      '**선택지 리스크**: `갑` — 없음 / `을` — 없음' '**하네스 오류**: (없음)' '**재호출 명령**: (없음)' '**후속**: 보류 큐' \
+      '<!-- /cc-pipeline-halt v1 -->'
+  } > "$CAP_DIR/halt/$1#1.md"
+}
+re_record() {  # re_record <세그먼트> <종료 코드> — the supervisor's record of its attempt 1
+  re_in 'gate_record_stage_outcome infra "$1" implement 1 "$2" "$(grep -c . "$LEDGER")" "$RUN_DIR/log/$1#1.json"' "$1" "$2" >/dev/null
+}
+re_cut() { printf '%s\n' '{"type":"system","subtype":"init","session_id":"5a5a5a5a-1111-2222-3333-444444444444"}' > "$CAP_DIR/log/$1#1.json"; }
+re_e0=$(re_events)
+
+re_seg RA; re_mark RA; re_cut RA
+re_record RA 143
+check "34re: 기록 없이 멈춘 시도의 행" "$(re_four RA)" "의도된 park|무진전|$RE_WT|2|"
+
+re_seg RB; re_mark RB; re_halt RB
+jq -nc '{type: "result", subtype: "success", is_error: false, total_cost_usd: 0.1, session_id: "5b5b5b5b-1111-2222-3333-444444444444", num_turns: 1, result: "멈춤"}' > "$CAP_DIR/log/RB#1.json"
+re_record RB 0
+check "34re: 늦은 중단 기록의 행" "$(re_four RB)" "의도된 park|무진전|$RE_WT|2|halt/RB#1.md.run-ended"
+check "34re: 늦은 중단 기록은 옆으로 옮겨지고 답을 기다리지 않는다" \
+  "$(ls "$CAP_DIR/halt" | grep '^RB#1' | paste -sd, -)|$(row_field "$(re_row RB)" '답 대기 기록')" "RB#1.md.run-ended|"
+
+re_seg RD; re_mark RD
+printf 'implement\n' > "$CAP_DIR/RD.kind"; printf 'Mon Jan 1 00:00:00 2001\n' > "$CAP_DIR/RD.start"; printf '999999\n' > "$CAP_DIR/RD.pid"
+re_seg RE; re_mark RE
+printf '보유자=999999\n지문=-\n기록자=게이트\n계보=B:RE#1\n그룹=-\n까지=-\n갱신=%s\n종류=implement\n논스=-\n시도=1\n' \
+  "$(date +%s)" > "$CAP_DIR/RE.waiting"
+re_in 'GATE_SETTLED_SEGMENTS=""; gate_settle_lost_dispatches' >/dev/null
+check "34re: 잃어버린 파견의 정산 행도 런 종료로 멈춤이다" "$(re_four RD)" "의도된 park|무진전|$RE_WT|2|"
+check "34re: 스폰 전에 죽은 대기자의 정산 행도 런 종료로 멈춤이다" "$(re_four RE)" "의도된 park|무진전|$RE_WT|2|"
+check "34re: 멈춘 시도는 사람을 부르지 않고 정지 사건도 아니다" \
+  "$(ls "$CAP_DIR/notify" 2>/dev/null | grep -cE '^park-R[ABDE]$')|$(grep -cE 'R[ABDE]#1' "$CAP_DIR/re-fired" 2>/dev/null)|$(( $(re_events) - re_e0 ))" "0|0|0"
+check "34re: 멈춘 시도의 정산은 워크트리 바이트를 바꾸지 않는다" "$(re_bytes)" "$re_b0"
+
+# The control: the record was written before the stop, so it is a real question.
+re_seg RC; re_mark RC; re_halt RC; re_cut RC
+touch -t 202601010000 "$CAP_DIR/halt/RC#1.md"
+re_record RC 143
+check "34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다" \
+  "$(re_four RC)|$(row_field "$(re_row RC)" '답 대기 기록')|$( [ -f "$CAP_DIR/halt/RC#1.md" ] && printf 그대로)|$( [ -f "$CAP_DIR/notify/park-RC" ] && printf 알림)" \
+  "의도된 park|||||halt/RC#1.md|그대로|알림"
+check "34re: 그 기록은 정지 사건이다" "$( [ "$(re_events)" -gt "$re_e0" ] && printf 사건)" "사건"
+
+# A refused stage whose process is still there is waited for, and not after.
+wait_holder >/dev/null 2>&1 &
+re_lp=$!; RE_PIDS="$RE_PIDS $re_lp"
+printf '%s\n' "$re_lp" > "$CAP_DIR/RL.pid"
+( . "$LIVENESS"; cc_proc_fingerprint "$re_lp" ) > "$CAP_DIR/RL.start"
+check "34re: 끝난 런에서 아직 도는 스테이지는 대기 집합에 든다" "$(cx_wait_set)" "RL"
+kill "$re_lp" 2>/dev/null; wait "$re_lp" 2>/dev/null || true
+check "34re: 그 스테이지가 끝나면 대기 집합이 빈다" "$(cx_wait_set)" ""
+rm -f "$CAP_DIR/RL.pid" "$CAP_DIR/RL.start"
+
+for re_p in $RE_PIDS; do kill "$re_p" 2>/dev/null; wait "$re_p" 2>/dev/null || true; done
+if [ -n "$RE_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$RE_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$RE_PREV_AR"
+
 # --- 34qv. 종료 절 실행의 판정 없음 — 첫 종료 코드 75 뒤 같은 명령 한 번 ---
 # --- section: 34qv | group: cone | covers: act, snapshot, clause-exec | anchors: 34qv: 종료 코드 75 로 끝난 실행은 75 행을 남긴다, 34qv: 첫 75 뒤 같은 명령은 한 번 더 돈다, 34qv: 75 가 두 번인 절은 판정 없음이 두 번이라는 문구로 거절된다, 34qv: 75 뒤 다른 명령은 거절된다, 34qv: 75 뒤 같은 명령이 통과하면 종료 코드=0 행이 선다 ---
 #

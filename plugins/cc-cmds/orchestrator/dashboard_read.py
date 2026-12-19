@@ -734,7 +734,9 @@ def _launch_evidence(line):
     """liveness.sh's awk `launch_evidence`: a `stage-result` row of an attempt
     that really ran — a `세션 id` that is not `-` or `미상`, no `차단` field, not
     a death before the session (`답 운반` with `세션 id=미상`, or `관측`
-    beginning `스폰 전 대기 중`), and `종단 부류` `정상 완료` or `의도된 park`.
+    beginning `스폰 전 대기 중`), no `런 종료 멈춤` field (the run's own end
+    stopped it and no halt record stands behind it), and `종단 부류`
+    `정상 완료` or `의도된 park`.
     """
     if not line.startswith("- `stage-result`"):
         return False
@@ -746,6 +748,8 @@ def _launch_evidence(line):
     if _awk_fld(line, "답 운반") != "" and sid == "미상":
         return False
     if _awk_fld(line, "관측").startswith("스폰 전 대기 중"):
+        return False
+    if _awk_has(line, "런 종료 멈춤"):
         return False
     return _awk_fld(line, "종단 부류") in ("정상 완료", "의도된 park")
 
@@ -3288,6 +3292,10 @@ class Model:
                     # `run_steps`' owner once the steps are known.
                     "step": None,
                 }
+                # The boundary whose run end stopped the attempt, on such an
+                # attempt only.
+                if f.get("런 종료 멈춤"):
+                    pending["run_end_stop"] = f["런 종료 멈춤"]
                 out.append(pending)
             elif series == "cost":
                 f = split_fields(ln)
@@ -3405,7 +3413,7 @@ _DRIVER_NAME = {"audit": "S2", "split": "S2split", "visual": "S2V", "visual-publ
 _DRIVER_KIND = {"S4": "implement", "S5": "review", "S5R": "review", "S5F": "lead-fix"}
 # The plan skill of the step a segment attempt of that kind belongs to.
 _SEG_STEP_SKILL = {"implement": "implement", "review": "review", "lead-fix": "review"}
-_STATUS_ORDER = ("도는 중", "실패", "대기", "park", "끝남")
+_STATUS_ORDER = ("도는 중", "실패", "대기", "런 종료로 멈춤", "park", "끝남")
 
 
 def run_attempts(led, timeline):
@@ -3418,10 +3426,12 @@ def run_attempts(led, timeline):
         stages = _field_whole_values(ln, "스테이지")
         kind = kinds[-1] if kinds and kinds[-1] else None
         stage = stages[0] if stages else None
+        f = split_fields(ln)
         out.append({
             "line": no, "segs": segs, "stage": stage, "kind": kind, "has_kind": bool(kinds),
             "seg_kind": kind or _DRIVER_KIND.get(stage or ""),
-            "class": split_fields(ln).get("종단 부류"), "item": by_line.get(no),
+            "class": f.get("종단 부류"), "run_end_stop": f.get("런 종료 멈춤"),
+            "item": by_line.get(no),
         })
     return out
 
@@ -3430,6 +3440,8 @@ def _status_of(tries):
     if not tries:
         return "대기"
     cls = tries[-1]["class"]
+    if tries[-1]["run_end_stop"]:
+        return "런 종료로 멈춤"
     if cls == "정상 완료":
         return "끝남"
     if cls == "의도된 park":
@@ -3568,7 +3580,9 @@ def run_steps(plan_steps, attempts, segments, live, run_dir, running=()):
         for a in tries:
             owner.setdefault(a["line"], sid)
         started, ended, usd = _span(tries)
-        end_class = tries[-1]["class"] if tries else None
+        end_class = None
+        if tries:
+            end_class = "런 종료로 멈춤" if tries[-1]["run_end_stop"] else tries[-1]["class"]
         if now:
             starts = [e["start"] for e in now if e["start"] is not None]
             started = min(starts) if starts else None

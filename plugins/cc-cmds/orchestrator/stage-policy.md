@@ -49,5 +49,5 @@ You are an unattended pipeline stage or an agent spawned in one; no human reads 
 
 ## Ending the turn
 
-- A turn ends in one of three ways only: your own terminal artifact exists (the file your instructions name as the output, or, for a team member, the witness you published), you have written a halt record, or you have handed a judgment marker to the gate. If a person is needed, write the halt record, then end.
+- A turn ends in one of four ways only: your own terminal artifact exists (the file your instructions name as the output, or, for a team member, the witness you published), you have written a halt record, you have handed a judgment marker to the gate, or the gate refused your act because the run has ended: then end at once, with no halt record (a team member returns that line to its lead). If a person is needed, write the halt record, then end.
 - None of these is a terminal: a progress summary, a preview of the next step, asking whether to continue, a milestone report, a decision the given rules already settle. A routing shift ends with its own skill's handoff.

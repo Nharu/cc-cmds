@@ -688,6 +688,53 @@ cp "$HF/inline.md" "$RUN_DIR/halt/Sleg.md"
 if halt_record_format_clue Sleg >/dev/null; then bad "옛 경로" "시도 표지 없는 기록을 판정했다"; else ok "시도 표지 없는 옛 경로의 기록은 형식 판정을 하지 않는다"; fi
 check "형식 결함은 rc 0 에서만 공허한 성공으로 바꾼다" "$(printf '1\n' > "$RUN_DIR/Smr.attempt"; cp "$HF/inline.md" "$RUN_DIR/halt/Smr#1.md"; classify_termination Smr 1 1)" "의도된 park"
 
+# 런 종료로 멈춘 시도: 게이트가 남긴 표지가 있으면 사슬이 무엇을 읽었든 의도된 park
+# 이고, 정상 완료만 그대로다. 표지보다 먼저 쓰인 중단 기록은 스테이지가 정말 물은
+# 것이므로 남고, 뒤에 쓰인 것은 행을 쓰는 자리가 옮긴다.
+re_mark() {  # re_mark <스테이지> — 시도 1 을 핀으로 꽂고, 2026-01-02 의 표지를 남긴다
+  printf '1\n' > "$RUN_DIR/$1.attempt"
+  run_end_stop_mark "$1#1" 마감
+  touch -t 202601020000 "$RUN_DIR/run-end-stop/$1#1"
+}
+re_fields() {  # re_fields <스테이지> <워크트리|-> — 드라이버 행에 더해질 조각
+  stage_run_end_fields "$1" '의도된 park' "$2"
+  ( IFS='|'; printf '%s' "${RUN_END_ROW_PIECES[*]-}" )
+}
+printf '1\n' > "$RUN_DIR/Sra.attempt"
+check "종단: 표지 없는 시도는 그대로 크래시" "$(classify_termination Sra 1 1)" "크래시"
+check "표지 없는 시도의 행에는 아무것도 더해지지 않는다" "$(re_fields Sra -)" ""
+re_mark Sra
+check "종단: 런 종료로 멈춘 크래시는 의도된 park" "$(classify_termination Sra 1 1)" "의도된 park"
+check "종단: 런 종료로 멈춘 빈손 종료도 의도된 park" "$(classify_termination Sra 0 1)" "의도된 park"
+check "종단: 표지가 있어도 정상 완료는 정상 완료" "$(classify_termination Sra 0 0)" "정상 완료"
+check "기록 없이 멈춘 시도의 행은 멈춘 경계만 싣는다" "$(re_fields Sra -)" "런 종료 멈춤=마감"
+run_end_stop_mark 'Sra#1' 천장
+check "두 번째 표지는 첫 표지를 바꾸지 않는다" "$(run_end_stop_cause 'Sra#1' 크래시)" "마감"
+re_mark Srb
+cp "$HF/ok.md" "$RUN_DIR/halt/Srb#1.md"; touch -t 202601010000 "$RUN_DIR/halt/Srb#1.md"
+check "종단: 멈추기 전에 쓴 중단 기록은 그 기록의 의도된 park" "$(classify_termination Srb 0 1)" "의도된 park"
+check "멈추기 전에 쓴 중단 기록은 런 종료 멈춤이 아니다" \
+  "$(stage_run_end_stopped Srb '의도된 park' && printf 멈춤 || printf 물음)|$(re_fields Srb -)|$( [ -f "$RUN_DIR/halt/Srb#1.md" ] && printf 그대로)" "물음||그대로"
+re_mark Src
+cp "$HF/inline.md" "$RUN_DIR/halt/Src#1.md"
+check "종단: 멈춘 뒤의 기록은 형식이 어긋나도 의도된 park" "$(classify_termination Src 0 1)" "의도된 park"
+check "분류기는 늦은 기록을 옮기지 않는다" "$( [ -f "$RUN_DIR/halt/Src#1.md" ] && printf 그대로)" "그대로"
+check "행을 쓰는 자리가 늦은 기록을 옮기고 행에 적는다" "$(re_fields Src -)" \
+  "런 종료 멈춤=마감|옮긴 중단 기록=halt/Src#1.md.run-ended"
+check "두 번째 호출도 같은 답이다" \
+  "$(re_fields Src -)|$(ls "$RUN_DIR/halt" | grep -c '^Src#1\.md')" \
+  "런 종료 멈춤=마감|옮긴 중단 기록=halt/Src#1.md.run-ended|1"
+RE_WT="$WORK/re-wt"; mkdir -p "$RE_WT"
+( cd "$RE_WT" && git init -q . && git config user.email t@example.invalid && git config user.name T \
+  && echo one > a.txt && git add -A && git commit -qm one ) >/dev/null 2>&1
+check "깨끗한 워크트리는 행에 적지 않는다" "$(re_fields Sra "$RE_WT")" "런 종료 멈춤=마감"
+echo two > "$RE_WT/a.txt"; mkdir -p "$RE_WT/new"; echo x > "$RE_WT/new/x"; echo y > "$RE_WT/new/y"
+check "미커밋 변경은 워크트리와 파일 수로 남는다" "$(re_fields Sra "$RE_WT")" \
+  "런 종료 멈춤=마감|보존 워크트리=$RE_WT|미커밋 변경=3"
+check "런 종료로 멈춘 시도의 park 는 예산·벽시계 사유이고 기록을 가리키지 않는다" \
+  "$( park() { ( IFS='|'; printf '%s' "$*" ); }; park_run_end_stopped SG cone Sra )" \
+  "SG|cone|무효화|예산·벽시계|런 종료(마감)로 멈춤 — Sra"
+
 # 실패 서명: 두 원인이 모두 형식 결함 단서이면 진척을 빼고 비교한다.
 FMTH=$(printf '%s\n' '중단 기록 형식 결함' | sig_sha12)
 check "형식 결함 서명은 진척이 달라도 같은 실패" \

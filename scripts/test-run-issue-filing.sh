@@ -718,6 +718,20 @@ check "10f: 사건이 없는 런은 gh 를 부르지 않는다" "$(ghlines)" "0"
 check "10f: 사건이 없는 런은 원장 행을 남기지 않는다" "$(nrows "$(new_rows | grep -F -e 'kind=halt-report' -e '`중단 리포트 건너뜀`' || true)")" "0"
 check "10f: 사건이 없는 런은 대상 없음으로 종결된다" "$(hget "$HR1" '.["상태"] + "/" + .["런 처분"]')" "종결/대상 없음"
 
+# 10f-2. 런 종료로 멈춘 스테이지만 있는 런 — 사건 줄을 손으로 정하지 않고 진짜 분류기가 그
+# 원장에서 낸 것을 준다. 같은 시도가 크래시로 적히면 사건이 나오는 것을 함께 재서, 빈
+# 출력이 분류기를 못 불러서가 아님을 보인다.
+hfresh; hrec "$HR1"
+re_l="$WORK/halt-ledgers/$HR1.md"; re_rd="$WORK/re-rundir"; mkdir -p "$re_rd/halt"
+re_stops() { bash "$repo_root/plugins/cc-cmds/orchestrator/run-stops.sh" "$1" "$re_rd"; }
+{ cat "$re_l"; printf -- '- `stage-result` | 세그먼트=RE | 스테이지=RE | 종류=implement | 실행 버전=1 | 종단 부류=크래시 | prev=0\n'; } > "$WORK/re-crash.md"
+check "10f-2: 같은 시도가 크래시면 분류기가 사건을 낸다" "$(re_stops "$WORK/re-crash.md" | cut -f1)" "stage/크래시/implement"
+printf -- '- `stage-result` | 세그먼트=RE | 스테이지=RE | 종류=implement | 실행 버전=1 | 종단 부류=의도된 park | 런 종료 멈춤=마감 | 미커밋 변경=2 | prev=0\n' >> "$re_l"
+re_stops "$re_l" > "$WORK/halt-ev/$HR1.md"
+hround
+check "10f-2: 런 종료로 멈춘 스테이지는 gh 를 부르지 않는다" "$(ghlines)" "0"
+check "10f-2: 런 종료로 멈춘 스테이지만 있는 런은 대상 없음으로 종결된다" "$(hget "$HR1" '.["상태"] + "/" + .["런 처분"]')" "종결/대상 없음"
+
 # 10g. 쓰기 자격이 없다 → gh 0회, 자격 없음 최종 처분, 다음 회차에 다시 보지 않는다.
 hfresh; hrec "$HR1"; hev "$HR1" "$(U "$SIG1")"
 ( export CC_GATE_TOKEN_RW="" CC_GATE_KEYCHAIN="cc-cmds-no-such-keychain-$$"; hround )
