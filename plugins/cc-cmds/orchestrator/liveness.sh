@@ -1836,7 +1836,7 @@ cc__proc_memo_load() {
   for __pm_l in $__pm_out; do
     __pm_l=${__pm_l#"${__pm_l%%[![:space:]]*}"}
     __pm_pid=${__pm_l%%[[:space:]]*}
-    case "$__pm_pid" in ''|0?*|*[!0123456789]*|??????????*) continue ;; esac
+    case "$__pm_pid" in ''|0*|*[!0123456789]*|??????????*) continue ;; esac
     CC__PS_LS[$__pm_pid]=${__pm_l#"$__pm_pid"}
   done
   [ "$__pm_noglob" = 1 ] || set +f
