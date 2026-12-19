@@ -62517,9 +62517,9 @@ case "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" in
   "3|"*"이월 인계를 쓸 수 없습니다 — 런이 이미 끝났습니다"*) ok "95: TH1 끝난 런의 이월 인계는 exit 3 이다" ;;
   *) bad "95 TH1 끝난 런" "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" ;;
 esac
-# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
+# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록, 보류한 push)을 모두 적는다.
 case "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" in
-  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
+  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"*)
     ok "95: TH1 기다릴 것 없는 대기 인계는 기다릴 대상을 모두 적은 문면으로 거절된다" ;;
   *) bad "95 TH1 대기 문면" "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" ;;
 esac
@@ -74332,7 +74332,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 88ci. 진전 기반 CI 대기 한도와 판정 행 선택 — 관측된 시각표, 정체 한도, 절대 상한, 판정 불가
-# --- section: 88ci | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_clause_ci_checks_state, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_relay_condition, relay | anchors: 88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다,88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
+# --- section: 88ci | group: ledger_series | covers: gate_segment_review_next, gate_check_merge_checks, gate_snapshot_review_next_json, gate_snapshot_ci_keys_json, gate_ci_verdict_row, gate_clause_ci_checks_state, gate_ci_wait_capped, cc_ci_pick_verdict, cc_ci_progress_clock, cc_ci_wait_deadline, cc_ci_wait_capped, cc_ci_wait_clock, cc_ci_push_hold_seconds, cc_ci_relay_condition, relay | anchors: 88ci: 보류한 시간 600초는 정체 한도와 절대 상한을 함께 미룬다, 88ci: 7000초 보류도 한도를 3600초만 미룬다, 88ci: 체크 37개 시각표는 7289초에 CI 대기 이고 마지막 체크의 통과 뒤 머지 이며 머지 검사를 지난다, 88ci: 체크 38개 시각표는 진행 중 5 인 7274초에 CI 대기 이고 통과 뒤 머지 다, 88ci: 통과 뒤의 판정 불가 는 통과 를 덮지 않아 머지 이고 게이트와 중계가 같은 통과 행을 고른다, 88ci: CI 결과 절의 원장 판독도 통과 뒤의 판정 불가 는 통과 이고 대기 뒤의 판정 불가 는 판정 불가 다,88ci: 진전 없는 대기 는 5300초에 CI 대기 이고 5401초에 CI 대기 한도 이며 마지막 진전 은 그 행의 관측이다, 88ci: 진전이 이어지면 정체 한도를 넘겨도 CI 대기 이고 대기 시계에서 14401초면 CI 대기 한도 다, 88ci: 판정 불가 뒤 앞과 같은 쌍으로 돌아온 행은 진전이 아니고 다른 쌍은 진전이다, 88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다 ---
 #
 # 진행 중 수가 바뀌는 `checks` 행을 지금에서 거꾸로 센 시각으로 써서, 한도가 마지막 진전에서
 # 정체 한도(5400초)와 대기 시계에서 절대 상한(14400초) 가운데 이른 쪽에 서는지를 원장만으로
@@ -74456,7 +74456,29 @@ L88Q2=$(l88q relay-tl); tl88q "$L88Q2" $((NOW88Q - 7289)) 7289 $TL88Q1
 check "88ci: 중계는 진전 행만 있는 기한 전에는 줄을 내지 않고 기한 뒤에는 기한 시각에 깬다" \
   "[$(cnd88q "$L88Q")][$(cnd88q "$L88Q" $((NOW88Q + 200)))][$(cnd88q "$L88Q2")][$(cnd88q "$L88Q2" $((NOW88Q + 4700)))]" \
   "[][$((NOW88Q + 100));][][$((NOW88Q - 7289 + 6548 + 5400));]"
-unset -f iso88q l88q ck88q tl88q n88q mc88q_in mc88q nm88q sn88q cnd88q_in cnd88q rv88q_in pend88q
+
+# 7 — 보류한 push. 게이트가 push 를 붙든 시간은 대기 시계에 더해져 두 한도를 같은 초만큼
+# 옮긴다. 보류 하나가 더하는 것은 많아야 한 시간이다.
+ph88q() {  # ph88q <원장> <시작 epoch> <해제 epoch> — 닫힌 보류 하나의 두 행
+  local s
+  for s in "시작 $2" "해제 $3"; do
+    printf -- '- `push 보류` | 교대=1 | 상태=%s | 세그먼트=S | HEAD=%s | 표준=20 | macOS=0 | 표준 예산=20 | macOS 예산=5 | 보류 시작=%s | 관측=%s | 사유=- | prev=x\n' \
+      "${s% *}" "$R88Q" "$(iso88q "$2")" "$(iso88q "${s#* }")" >> "$1"
+  done
+}
+NOW88Q=$(date -u +%s)
+L88Q=$(l88q hold-stall); ck88q "$L88Q" 대기 5 $((NOW88Q - 5401)); ph88q "$L88Q" $((NOW88Q - 1600)) $((NOW88Q - 1000))
+L88Q2=$(l88q hold-cap)
+for k88q in $(seq 0 24); do ck88q "$L88Q2" 대기 $((30 - k88q)) $((NOW88Q - 14401 + k88q * 600)); done
+ph88q "$L88Q2" $((NOW88Q - 1600)) $((NOW88Q - 1000))
+check "88ci: 보류한 시간 600초는 정체 한도와 절대 상한을 함께 미룬다" \
+  "$(n88q "$L88Q")|$(n88q "$L88Q2")" "CI 대기|CI 대기"
+NOW88Q=$(date -u +%s)
+L88Q=$(l88q hold-hour-in); ck88q "$L88Q" 대기 5 $((NOW88Q - 8900)); ph88q "$L88Q" $((NOW88Q - 8000)) $((NOW88Q - 1000))
+L88Q2=$(l88q hold-hour-out); ck88q "$L88Q2" 대기 5 $((NOW88Q - 9001)); ph88q "$L88Q2" $((NOW88Q - 8000)) $((NOW88Q - 1000))
+check "88ci: 7000초 보류도 한도를 3600초만 미룬다" \
+  "$(n88q "$L88Q")|$(n88q "$L88Q2")" "CI 대기|CI 대기 한도"
+unset -f iso88q l88q ck88q tl88q n88q mc88q_in mc88q nm88q sn88q cnd88q_in cnd88q rv88q_in pend88q ph88q
 
 # ---------------------------------------------------------------------------
 # 88f. 머지 먼저 — 선머지후리뷰 세그먼트는 구현 뒤 리뷰 전에 머지로 간다
@@ -87125,6 +87147,125 @@ unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d s
 unset s125_dl0 s125_dl1 s125_rw s125_newdl
 unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked s125_rewarned
 unset -f s125_warn_pending s125_cleared s125_line
+
+# ---------------------------------------------------------------------------
+# 126. push 보류 — 계정의 GitHub Actions 잡이 예산에 차면 세그먼트 push 를 붙든다
+# --- section: 126 | group: sa | covers: act, plan, gate_ci_budget_push_hold, gate_push_hold_open_row, gate_relay_push_ready, gate_relay_wait, gate_relay_wake_timeout, cc_ci_budget_decide, cc_ci_budget_poll, cc_ci_budget_run_members, handoff, relay | anchors: 126: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다, 126: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다, 126: 되풀이한 push 는 행을 더하지 않는다, 126: 보류한 push 만 있는 런의 대기 인계가 받아진다, 126: 자리가 나면 릴레이가 차례로 깨운다, 126: 자리가 나면 push 가 나가고 해제 행이 선다, 126: 잡 수를 읽지 못하면 push 가 나가고 미상 행 하나를 남긴다 ---
+#
+# 잡 수는 계정의 `count` 파일에 방금 센 값으로 써서 정하고, GitHub 는 늘 실패하는 대역이다 —
+# 파일이 없거나 낡으면 곧 판독 실패다. 원격은 픽스처의 로컬 베어 저장소라, push 가 나갔는지는
+# 그 브랜치가 있는지로 읽는다. 릴레이는 게이트를 올린 서브셸에서 짧은 붙듦 상한으로 부른다.
+# ---------------------------------------------------------------------------
+D126="$WORK/s126"; rm -rf "$D126"; mkdir -p "$D126"
+printf '#!/bin/sh\nexit 1\n' > "$D126/gh"; chmod +x "$D126/gh"
+printf 'standard\t3\nmacos\t2\n' > "$D126/ci-budget"
+s126_gh=${CC_REMOTE_GH-}; s126_gh_set=${CC_REMOTE_GH+x}
+export CC_REMOTE_GH="$D126/gh" CC_CI_BUDGET_CONFIG="$D126/ci-budget" CC_CI_BUDGET_STATE_DIR="$D126/state"
+
+s126_jobs() {  # s126_jobs <표준 잡 수|-> — 방금 센 집계. `-` 는 집계를 지워 읽지 못하게 한다
+  mkdir -p "$D126/state/t"; rm -f "$D126/state/t/count"
+  [ "$1" = "-" ] || printf '%s\t%s\t0\n' "$(date -u +%s)" "$1" > "$D126/state/t/count"
+}
+s126_new() {  # s126_new <라벨> — 커밋 하나를 앞선 세그먼트 S 를 둔 CI 층 런. 앞 픽스처의 줄은 지운다
+  rm -rf "$D126/state"
+  sa_new "$1" 선머지후리뷰
+  [ -z "${S126_PLAN:-}" ] || { SA_PLAN="$S126_PLAN"; sa_manifest 선머지후리뷰; sa_run_reset; }
+  ( cd "$SA_REPO" && git config "url.$SA_REMOTE.insteadOf" "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+  sa_commit '작업' >/dev/null
+  sa_seg_row S 선머지후리뷰
+  printf '1\n' > "$SA_RUN/routing-guard"
+}
+s126_push() {  # s126_push <act|plan> — 세그먼트 브랜치의 push
+  local h=""
+  [ "$1" = plan ] || h=$(SAH)
+  sag "$1" --manifest "$SA_MANIFEST" --kind push --target main --segment S --cutpoint push \
+    ${h:+--snapshot-digest "$h" --rationale x} -- git push origin "$SA_SEGBR"
+}
+s126_remote() { ( cd "$SA_REPO" && git ls-remote "$SA_REMOTE" "refs/heads/$SA_SEGBR" ) 2>/dev/null | grep -c . || true; }
+s126_row() { { grep -F '`push 보류`' "$SA_LEDGER" 2>/dev/null || true; } | tail -1; }
+s126_states() { { grep -F '`push 보류`' "$SA_LEDGER" 2>/dev/null || true; } | tr '|' '\n' | sed -n 's/^ *상태=\([^ ]*\) *$/\1/p' | paste -sd, -; }
+s126_line() { find "$D126/state/t/queue" -type f 2>/dev/null | grep -c . || true; }
+s126_relay_in() {
+  LEDGER="$SA_LEDGER"; RUN_DIR="$SA_RUN"; RUN_ID="$SA_ID"; MANIFEST="$SA_MANIFEST"
+  GATE_RELAY_FP=fp; GATE_RELAY_STARTED=""; GATE_RELAY_SEAT_START=$(date -u +%s)
+  gate_relay_wait
+}
+s126_relay() {  # 「rc|끝난 까닭」 — 붙듦 상한 4초의 교대 대기
+  local o r=0
+  o=$( ( gate_seam_enter; set +e; CC_GATE_RELAY_HOLD_TEST_SECONDS=4; s126_relay_in ) 2>&1 ) || r=$?
+  case "$o" in
+    *'보류한 push 의 차례가 왔다'*) printf '%s|차례' "$r" ;;
+    *'이미 끝났다'*) printf '%s|빈 집합' "$r" ;;
+    *'대기 상한 4초'*) printf '%s|상한' "$r" ;;
+    *) printf '%s|%s' "$r" "$(printf '%s' "$o" | tail -1)" ;;
+  esac
+}
+
+s126_new 'push 보류'
+s126_jobs 3
+s126_push plan
+check "126: 예보는 rc 3 이고 행도 줄의 항목도 남기지 않는다" "$rc|$(s126_states)|$(s126_line)" "3||0"
+s126_push act
+check "126: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다" "$rc|$(s126_remote)" "3|0"
+case "$msg" in
+  *"push 보류"*"표준 3/3 · macOS 0/2 (예약 제외) · 줄의 순서 1"*"사유=대기"*"push 필요"*) ok "126: 거절 문면이 두 잡 수와 순서, 라우터와 스테이지의 다음 일을 말한다" ;;
+  *) bad "126 거절 문면" "$msg" ;;
+esac
+check "126: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다" \
+  "$(s126_states)|$(sa_field "$(s126_row)" 표준)|$(sa_field "$(s126_row)" '표준 예산')|$(grep -c '^- `승인`' "$SA_LEDGER" || true)" "시작|3|3|0"
+s126_from=$(sa_field "$(s126_row)" '보류 시작')
+s126_jobs 3; s126_push act
+check "126: 되풀이한 push 는 행을 더하지 않는다" "$rc|$(s126_states)|$(s126_line)" "3|시작|1"
+
+sag act --manifest "$SA_MANIFEST" --kind handoff --target main --cutpoint 커밋 --surface 읽기 \
+    --snapshot-digest "$(SAH)" --rationale x \
+    -- 교대=0 대상=main 사유=대기 '버린 선택지=-' '막힌 지점=-' '다음 후보=-'
+check "126: 보류한 push 만 있는 런의 대기 인계가 받아진다" "$rc" "0"
+s126_jobs 3
+check "126: 예산이 찬 동안 릴레이는 붙듦 상한까지 기다린다" "$(s126_relay)" "1|상한"
+s126_jobs 1
+check "126: 자리가 나면 릴레이가 차례로 깨운다" "$(s126_relay)" "0|차례"
+check "126: 살아 있는 스테이지가 있는 세그먼트의 차례는 깨우지 않는다" \
+  "$( ( gate_seam_enter; set +e; m=$(printf 'S\t차례\t1\t1'); gate_relay_push_ready "$m" S; a=$?; gate_relay_push_ready "$m" T; printf '%s|%s' "$a" "$?" ) 2>/dev/null)" "1|0"
+# 차례를 받고 열 분이 지난 push 는 릴레이의 구성원이 아니다.
+for s126_f in "$D126/state/t/queue"/*; do
+  awk -F'\t' -v OFS='\t' -v t="$(($(date -u +%s) - 601))" '{ $4 = t; print }' "$s126_f" > "$D126/entry" && cat "$D126/entry" > "$s126_f"
+done
+s126_jobs 3
+check "126: 쓰지 않은 차례가 만료되면 릴레이의 집합이 빈다" "$(s126_relay)" "0|빈 집합"
+s126_jobs 1; s126_push act
+check "126: 자리가 나면 push 가 나가고 해제 행이 선다" \
+  "$rc|$(s126_remote)|$(s126_states)|$(sa_field "$(s126_row)" 사유)|$( [ "$(sa_field "$(s126_row)" '보류 시작')" = "$s126_from" ] && echo 같은시작)" \
+  "0|1|시작,해제|자리|같은시작"
+s126_jobs 3; s126_push act
+check "126: 원격이 이미 그 HEAD 인 push 는 붙들지 않는다" "$rc|$(s126_states)" "0|시작,해제"
+sa_commit '작업 둘' >/dev/null
+s126_jobs 3
+sag plan --manifest "$SA_MANIFEST" --kind merge --target main --segment S --cutpoint 머지 -- git push origin "$SA_SEGBR:$SA_BASE"
+case "$msg" in
+  *"push 보류"*) bad "126 베이스 push" "$msg" ;;
+  *) check "126: 베이스로 가는 push 는 보류를 지나지 않는다" "$(s126_states)" "시작,해제" ;;
+esac
+
+s126_new '읽지 못한 잡 수'
+s126_jobs -; s126_push act
+check "126: 잡 수를 읽지 못하면 push 가 나가고 미상 행 하나를 남긴다" \
+  "$rc|$(s126_remote)|$(s126_states)|$(sa_field "$(s126_row)" 표준)|$(sa_field "$(s126_row)" 사유)" "0|1|미상|-|판독 실패"
+
+s126_new 'CI 층이 서지 않는 런'
+rm -f "$SA_RUN/routing-guard"
+s126_jobs 3; s126_push act
+check "126: CI 층이 서지 않는 런의 push 는 붙들지 않는다" "$rc|$(s126_remote)|$(s126_states)" "0|1|"
+
+S126_PLAN='{ "run_profile": "hotfix", "steps": [] }' s126_new '긴급 런'
+s126_jobs 3; s126_push act
+check "126: 긴급 런의 push 도 붙든다" "$rc|$(s126_remote)|$(s126_states)" "3|0|시작"
+
+if [ -n "$s126_gh_set" ]; then export CC_REMOTE_GH="$s126_gh"; else unset CC_REMOTE_GH; fi
+unset CC_CI_BUDGET_CONFIG CC_CI_BUDGET_STATE_DIR
+rm -rf "$D126"
+unset D126 s126_gh s126_gh_set s126_from s126_f
+unset -f s126_jobs s126_new s126_push s126_remote s126_row s126_states s126_line s126_relay_in s126_relay
 
 # --- epilogue-begin ---
 #

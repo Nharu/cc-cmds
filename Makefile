@@ -636,6 +636,7 @@ ORCH_TESTS := \
 	scripts/test-meta-invariants.sh \
 	scripts/test-local-bundle.sh \
 	scripts/test-ci-signature.sh \
+	scripts/test-ci-budget.sh \
 	scripts/test-repair.sh \
 	scripts/test-host-queue.sh
 
