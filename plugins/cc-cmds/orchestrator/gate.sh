@@ -33401,6 +33401,12 @@ gate_confirm_exec() {
     read -r -a gc <<< "$GATE_CONFIRM_GIT_CONFIG"
     read -r -a ge <<< "$GATE_CONFIRM_GIT_ENV"
     av=(env "${ge[@]}" git "${gc[@]}" "${av[@]:1}")
+  elif [ "${av[0]}" = gh ]; then
+    # A stub ahead on the caller's PATH cannot stand in for `gh`, for the
+    # reason `gate_metrics_gh` gives, so a test names one here. The precheck
+    # has already read the record's own words, and this replaces the program
+    # alone, so what a record may run is unchanged.
+    av[0]="${CC_GATE_CONFIRM_GH:-gh}"
   fi
   out=$(mktemp "${TMPDIR:-/tmp}/gate-confirm.XXXXXX") || return 2
   t=$(gate_confirm_test_value "$GATE_CONFIRM_TIMEOUT_SECONDS" "${CC_GATE_CONFIRM_TIMEOUT_TEST_SECONDS:-}")
@@ -51538,9 +51544,9 @@ gate_end_row() {
   # The run-scope ending row, `자율 승인` with `결정=종료`, carrying the closed
   # `재킥 원인` token. `종료 부류=완료` marks a normal completion, whose token is
   # still `해당없음`. The termination proposal's invalidation arm passes the
-  # kind `gate_void_end_kind` chose: `포기` when a person settled a clause
-  # `불가능으로 정산` and so closed the run's goal, `이어감` when every
-  # impossible clause was settled `불가능으로 정산하고 이어 가기`, `단계닫힘`
+  # kind `gate_void_end_kind` chose: `포기` when a person's last answer on an
+  # impossible clause is `불가능으로 정산`, which closes the run's goal, `이어감`
+  # when that last answer is `불가능으로 정산하고 이어 가기` on every one, `단계닫힘`
   # when a design, audit or base-split step will not be dispatched again, and
   # none otherwise — nor when the P0 residual selector holds, so the rewrite
   # below still turns that ending into `P0잔존`. `end-abandoned` passes `포기`
@@ -67224,23 +67230,31 @@ gate_impossible_clause_ids() {
   return 0
 }
 
-gate_clause_settle_answer() {
-  # gate_clause_settle_answer <id> — the option a person chose on the clause's
-  # own evidence request when that answer settled the clause, or nothing.
+gate_clause_settle_answer_row() {
+  # gate_clause_settle_answer_row <id> — the ledger's last `중단 답` row a
+  # person gave on the clause's own evidence requests, when such an answer
+  # settled the clause, or nothing.
   #
-  # READ FROM THE TWO ROWS AND NOTHING ELSE. The open-request helper
+  # READ FROM THE LEDGER'S ROWS AND NOTHING ELSE. The open-request helper
   # (`gate_clause_open_request`) forgets the request once a `종료 절` row of the
-  # same id stands, which is exactly when this is asked, so the clause's last
-  # `종료 절` row is read for its `근거` and the one ledger line it cites is read
-  # for the answer. Every condition must hold, or nothing is printed:
+  # same id stands, which is exactly when this is asked.
+  #
+  # TWO STEPS. The first asks whether an answer settled the clause at all: the
+  # clause's last `종료 절` row is read for its `근거` and the one ledger line it
+  # cites is read for the answer. Every condition must hold, or nothing is
+  # printed:
   #   - the grounds are not a park consequence (`park 귀결 — `) and cite one
   #     `중단 답 줄 <n>`;
   #   - ledger line <n> is a `중단 답` row a person answered;
   #   - its `중단 기록` is this clause's evidence request, a record under
   #     `halt/shift/` whose name begins `clause-<id>#` — the number after `#`
-  #     is the key's shift record count, so a clause asked twice is read by the
-  #     one record its answer row names.
-  local last why n row rec base
+  #     is the key's shift record count, so a clause asked twice has two.
+  # The second step then reads every `중단 답` row a person gave on a record of
+  # that clause, whatever its number, and prints the LAST, whether it stands
+  # before or after the cited line: a clause can be asked again after the first
+  # answer, and the row that settled it may still cite the first, while what
+  # the person wants is what they said last.
+  local last why n row rec base hit=""
   last=$( { gate_rows '종료 절' | grep -F "id=$1 " || true; } | tail -1)
   [ -n "$last" ] || return 0
   why=$(gate_row_field "$last" '근거')
@@ -67256,6 +67270,25 @@ gate_clause_settle_answer() {
   base=${rec##*/}
   case "${rec%/*}" in */halt/shift|halt/shift) ;; *) return 0 ;; esac
   case "$base" in "clause-$1#"*) ;; *) return 0 ;; esac
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    rec=$(gate_row_field "$row" '중단 기록')
+    base=${rec##*/}
+    case "${rec%/*}" in */halt/shift|halt/shift) ;; *) continue ;; esac
+    case "$base" in "clause-$1#"*) ;; *) continue ;; esac
+    [ "$(gate_halt_answered_by "$row")" = "사람" ] || continue
+    hit=$row
+  done < <(gate_rows '중단 답' | grep -F "/clause-$1#" || true)
+  [ -z "$hit" ] || printf '%s\n' "$hit"
+}
+
+gate_clause_settle_answer() {
+  # gate_clause_settle_answer <id> — the option of the person's last answer on
+  # the clause's evidence requests (`gate_clause_settle_answer_row`), or
+  # nothing.
+  local row
+  row=$(gate_clause_settle_answer_row "$1")
+  [ -n "$row" ] || return 0
   gate_row_field "$row" '선택지'
 }
 
@@ -67271,14 +67304,15 @@ gate_void_end_kind() {
   # rewrites the ending to `P0잔존`, and only an ending row with no kind is
   # rewritten, so no kind is chosen here whatever the settle answers were.
   # Then, in order:
-  #   1. an impossible clause whose settle answer (`gate_clause_settle_answer`)
-  #      is `불가능으로 정산` → `포기`: a person closed the run's goal, and one
-  #      such answer outweighs every other;
+  #   1. an impossible clause whose settle answer (`gate_clause_settle_answer`,
+  #      the person's last answer on that clause) is `불가능으로 정산` → `포기`:
+  #      a person closed the run's goal, and one clause so answered outweighs
+  #      every other clause's answer;
   #   2. condition 5's run-scope blocked line → no kind;
   #   3. condition 1's design, audit or base-split line → `단계닫힘`;
   #   4. at least one impossible clause, every other line condition 10's
-  #      `불가능 정산` line, and every impossible clause settled by
-  #      `불가능으로 정산하고 이어 가기` → `이어감`;
+  #      `불가능 정산` line, and the person's last answer on every impossible
+  #      clause `불가능으로 정산하고 이어 가기` → `이어감`;
   #   5. no kind otherwise — a clause settled on other grounds (a residual
   #      issue, a design step's result, a park consequence) carries no answer
   #      that says to go on.
