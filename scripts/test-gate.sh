@@ -5732,6 +5732,68 @@ STUB
   }
 }
 
+# `successor` — sections 126–128 run a copy of the successor helper beside the
+# real `liveness.sh` and a stub `rekick.sh` that prints the verdict file a case
+# writes (`scx_rk`). Every call goes through `scx`, which gives the copy its own
+# state roots and strips the `CC_PIPELINE_*` a stage would hand down, so no
+# variable of this shell changes. The application time is fixed in the past:
+# every source run here ended after it unless a case says otherwise.
+pre_successor() {
+  [ -n "${PRE_SUCCESSOR_DONE:-}" ] && return 0
+  PRE_SUCCESSOR_DONE=1 # gate-isolation: 변동
+  SCX="$WORK/successor" # gate-isolation: 변동
+  rm -rf "$SCX" # gate-isolation: 변동
+  mkdir -p "$SCX/orch" "$SCX/home" "$SCX/state/cc-cmds/run" "$SCX/pace/successor" "$SCX/base/docs/pipeline-run" # gate-isolation: 변동
+  cp "$repo_root/plugins/cc-cmds/orchestrator/successor.sh" "$repo_root/plugins/cc-cmds/orchestrator/liveness.sh" "$SCX/orch/" # gate-isolation: 변동
+  cat > "$SCX/orch/rekick.sh" <<'RK' # gate-isolation: 변동
+#!/usr/bin/env bash
+printf 'rekick %s\n' "$*" >> "$SCX_LOG"
+[ -z "${SCX_RK:-}" ] || cat "$SCX_RK"
+exit 0
+RK
+  chmod +x "$SCX/orch/rekick.sh" # gate-isolation: 변동
+  printf '2000-01-01T00:00:00Z\n' > "$SCX/pace/successor/applied-at" # gate-isolation: 변동
+  printf '판정 근거\n' > "$SCX/ground" # gate-isolation: 변동
+
+  scx() {
+    # scx <successor.sh 인자…> — the copy on this section's state roots.
+    (
+      for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
+      HOME="$SCX/home" XDG_STATE_HOME="$SCX/state" FLEET_PACE_ROOT="$SCX/pace" \
+        CC_CMDS_ATTENTION_ROOT="$SCX/no-spool" SCX_LOG="$SCX/rk.log" SCX_RK="$SCX/rk.out" \
+        bash "$SCX/orch/successor.sh" "$@"
+    )
+  }
+  scx_rk() {
+    # scx_rk <판정> [줄…] — the stub's next output.
+    printf 'cc-rekick v1\n판정\t%s\n' "$1" > "$SCX/rk.out"
+    shift
+    local l
+    for l in "$@"; do printf '%s\n' "$l" >> "$SCX/rk.out"; done
+  }
+  scx_run() {
+    # scx_run <런 id> <동의|없음> <done 줄|-> — a source run under the copy's run root.
+    local rd="$SCX/state/cc-cmds/run/$1" lg="$SCX/base/docs/pipeline-run/$1"
+    mkdir -p "$rd"
+    printf '%s\n' "$lg.md" > "$rd/ledger-path"
+    printf '# 원장\n' > "$lg.md"
+    if [ "$2" = 동의 ]; then
+      printf '# 매니페스트\n- `재킥오프` | 연쇄 상한=3\n' > "$lg.plan.md"
+    else
+      printf '# 매니페스트\n' > "$lg.plan.md"
+    fi
+    [ "$3" = "-" ] || printf '%s\n' "$3" > "$rd/done"
+  }
+  scx_field() {  # scx_field <런 id> <필드> — one field of the record
+    jq -r --arg k "$2" '.[$k] // empty | tostring' "$SCX/pace/successor/$1/record.json" 2>/dev/null
+  }
+  scx_count() {  # scx_count <런 id> <claim|commit|release> — how many such files
+    local n=0 f
+    for f in "$SCX/pace/successor/$1/$2".*; do [ -e "$f" ] && n=$((n + 1)); done
+    printf '%s' "$n"
+  }
+}
+
 # `sa` — the container of section 35: the `SA_*` state and the `sa_*`/`sag`
 # helpers every slice-A sub-block calls. Sections 36 (the deferred review),
 # 37 (the review obligation, through `pre_review`) and 38 (slice B, through
@@ -49081,7 +49143,7 @@ check "34h: 실행기 줄이 없는 옛 파일은 건드리지 않는다" \
 rm -f "$CAP_DIR/shift.live"
 
 # --- 34g. 실행기 잠금 — 겹친 기동 둘 중 하나만 교대를 띄운다 -------------------
-# --- section: 34g | group: cone | covers: act, snapshot | needs: 34e | anchors: 34g: (1) 뒤에 든 호출은 3 이고 교대를 띄우지 않는다, 34g: (5) 재진입 표지를 단 호출이 띄운 교대의 CC_PIPELINE_REENTRY 는 빈 값이다 ---
+# --- section: 34g | group: cone | covers: act, snapshot | needs: 34e | anchors: 34g: (1) 뒤에 든 호출은 3 이고 교대를 띄우지 않는다, 34g: (5) 재진입 표지를 단 호출이 띄운 교대의 CC_PIPELINE_REENTRY 는 빈 값이다, 34g: (6) 호스트가 쓴 좌석 표지만 있는 새 런의 첫 교대가 상한 사유로 뜬다 ---
 #
 # ONE LAUNCHER PER RUN. A seat call and a boot-time re-entry can reach the
 # same run at once, and before the launch lock both passed the reason check,
@@ -49185,6 +49247,24 @@ CC_PIPELINE_REENTRY="RRG1@1790000000" rl_call 상한
 rl_join
 check "34g: (5) 재진입 표지를 단 호출이 띄운 교대의 CC_PIPELINE_REENTRY 는 빈 값이다" \
   "$rc:$(rl_calls):$(cat "$RL_O/reentry.1" 2>/dev/null || printf none)" "0:1:"
+
+# (6) THE FIRST SHIFT OF A RUN THE HOST STARTED. No seat ever called the gate on
+# this run: its directory holds only the three files the host tick writes, and
+# the call carries the follow-up marker. The gate takes it as a first shift.
+RG_SAVE_NM="$CAP_NM"; RG_SAVE_GRANT="$CAP_GRANT"; RG_SAVE_LEDGER="$CAP_LEDGER"; RG_SAVE_DIR="$CAP_DIR"
+cap_fx_new RRG2
+printf '1\n' > "$CAP_DIR/host-started"
+printf '1\n' > "$CAP_DIR/ends-on-done"
+printf 'manifest=%s\ntarget=%s\ngate=%s\ncutpoint=%s\nsurface=%s\n' "$CAP_NM" infra "$GATE" 배포 워크트리쓰기 > "$CAP_DIR/seat-call"
+rg_seat=$(cat "$CAP_DIR/seat-call")
+rl_case hostfirst cap
+CC_PIPELINE_REENTRY="RRG2@successor" rl_call 상한
+rl_join
+check "34g: (6) 호스트가 쓴 좌석 표지만 있는 새 런의 첫 교대가 상한 사유로 뜬다" \
+  "$rc:$(rl_calls):$(rl_launches):$(row_field "$(cap_rows '교대 기동' | tail -1)" '사유')" "0:1:1:상한"
+check "34g: (6) 호스트가 쓴 표지는 그대로다" \
+  "$( [ -e "$CAP_DIR/host-started" ] && [ -e "$CAP_DIR/ends-on-done" ] && printf kept || printf gone):$( [ "$(cat "$CAP_DIR/seat-call" 2>/dev/null)" = "$rg_seat" ] && printf same || printf moved)" "kept:same"
+CAP_NM="$RG_SAVE_NM"; CAP_GRANT="$RG_SAVE_GRANT"; CAP_LEDGER="$RG_SAVE_LEDGER"; CAP_DIR="$RG_SAVE_DIR"
 CAP_STUB="$RG_CAP_STUB_SAVE"; RL_SEAT="$RG_RL_SEAT_SAVE"
 
 # --- 34i. 재부착 측정 — 기준 기록, 행의 네 필드, seat-call, 재진입 행 ------------
@@ -87172,6 +87252,373 @@ unset s125_sc s125_dead s125_r3 s125_r4 s125_r5 s125_t6 s125_t7 s125_ws s125_d s
 unset s125_dl0 s125_dl1 s125_rw s125_newdl
 unset -f s125_hook s125_hook_in s125_hook_at s125_relocked s125_ctl s125_has s125_gone s125_tracked s125_rewarned
 unset -f s125_warn_pending s125_cleared s125_line
+
+# ---------------------------------------------------------------------------
+# 126. 좌석이 끝낸 동의 런은 종료 호출에서 후속 안내 줄을 내고, 어느 경로로 끝났든 판정은 원천마다 기록 한 건이다
+# --- section: 126 | group: ledger_series | covers: successor, rekick, fleet, gate_successor_notice, gate_shift_return_banner, gate_end_run, gate_done_note | anchors: 126: 좌석이 끝낸 런은 종료 호출의 stderr 에 후속 안내 줄을 한 번 낸다, 126: 종료 제안의 두 갈래도 done 을 처음 쓴 호출에서 안내한다, 126: 포기·이어받음 종료에는 안내 줄이 없다, 126: 무효화 종료는 부류가 포기일 때만 안내 줄이 없다, 126: 스테이지와 교대의 호출에는 안내 줄이 없다, 126: 동의 행이 없는 런에는 안내 줄이 없다, 126: 이미 끝난 런을 다시 끝내는 호출에는 안내 줄이 없다, 126: 호스트가 시작한 런에는 안내 줄이 없다, 126: 교대 안에서 끝난 런은 교대의 반환에서 안내 줄을 한 번 낸다, 126: 포기·이어받음으로 끝난 런은 교대의 반환에도 안내 줄이 없다, 126: 게이트의 네 끝 자리가 안내를 부른다, 126: 안내를 받은 좌석이 연 후속은 열었음 기록 한 건이다, 126: 종료 제안의 두 갈래로 끝난 런의 거절은 열지 않음 기록이다, 126: 교대 안에서 끝난 런의 금지는 열지 않음 기록이다, 126: 예약 런은 run.sh 가 불릴 때 host-started 가 있고 호스트의 판정이 기록된다, 126: 정착하지 않은 끝은 대기 중 · 종료 정착이다, 126: 미룸은 대기 중 · 시작 하한이다, 126: 원천 런마다 기록은 한 건이다 ---
+#
+# The gate half calls the end functions sourced, on a fresh ledger per case, with
+# the banner, the pair cleanup and the notifier stubbed: `gate_end_run` is the
+# boundary and all-met path, `gate_done_note`, `gate_end_row` and
+# `gate_successor_notice` in that order are what both termination-proposal arms
+# call, and `gate_shift_return_banner` is the return of a shift that ended the
+# run. The notice line is counted on stderr. The successor half takes the `done`
+# the gate wrote and judges it with the successor helper as the seat does in the
+# call's return; the reserved run goes through the host tick's own
+# `fleet_run_record` with a stub driver.
+# ---------------------------------------------------------------------------
+pre_ledger_series
+pre_successor
+D126="$lsr_root/s126"; rm -rf "$D126"; mkdir -p "$D126"
+M126=$(lsr_rp_manifest "$D126/manifest.md")
+M126K="$D126/manifest-rekick.md"
+cp "$M126" "$M126K"
+printf -- '- `재킥오프` | 연쇄 상한=3 | 길이=PT8H0M0S | 사유=시험\n' >> "$M126K"
+N126='런이 끝났습니다 — 이 좌석이 이 호출의 반환에서 후속을 판정합니다(Seat re-kickoff)'
+s126_in() {  # lsr_in 안에서: <매니페스트> <좌석|스테이지|교대> <명령…>
+  MANIFEST="$1"
+  unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_REENTRY
+  if [ "$2" = 스테이지 ]; then
+    CC_PIPELINE_SEGMENT=S1; CC_PIPELINE_STAGE_ID='S1#1'; export CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID
+  fi
+  shift 2
+  gate_pair_drain() { :; }
+  cc_notify_fire() { :; }
+  cc_notify_claim_ended() { return 1; }
+  "$@" || true
+}
+s126_pd() {  # s126_pd <기준> [종료 부류] — 종료 제안의 한 갈래
+  gate_done_note "$(date -u +%Y-%m-%dT%H:%M:%SZ) 종단 — $1"
+  gate_end_row "$1" "시험 종료" 해당없음 "${2:-}" || true
+  gate_successor_notice "${2:-}"
+}
+s126_ret() {  # s126_ret [종료 부류] — 교대가 끝낸 런의 반환을 한 호출 안에서 두 번 지난다
+  gate_end_row "주 루프 종료" "시험 종료" 해당없음 "${1:-}" || true
+  gate_shift_return_banner
+  gate_shift_return_banner
+}
+s126() {  # s126 <이름> <매니페스트> <좌석|스테이지|교대> [done] [host] <명령…> — 안내 줄 수
+  local name=$1 m=$2 who=$3 l sid=-
+  shift 3
+  l=$(lsr_ledger "w126-$name")
+  if [ "$1" = done ]; then
+    printf '%s 종단 — 앞선 끝\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${l%/*}/done"
+    shift
+  fi
+  if [ "$1" = host ]; then
+    printf '1\n' > "${l%/*}/host-started"
+    shift
+  fi
+  [ "$who" != 교대 ] || sid='20991215-00000000#3'
+  lsr_in Linux "$l" "$sid" s126_in "$m" "$who" "$@" 2>&1 >/dev/null | grep -c -F "$N126" || true
+}
+s126_end() { s126 "$1" "$2" "$3" gate_end_run "주 루프 종료" "시험 종료" 해당없음 "${4:-}"; }
+
+check "126: 좌석이 끝낸 런은 종료 호출의 stderr 에 후속 안내 줄을 한 번 낸다" \
+  "$(s126_end seat "$M126K" 좌석)" "1"
+check "126: 종료 제안의 두 갈래도 done 을 처음 쓴 호출에서 안내한다" \
+  "$(s126 pd "$M126K" 좌석 s126_pd "종료 조건 성립" 완료)/$(s126 inv "$M126K" 좌석 s126_pd "무효화 종료")/$(s126 pd2 "$M126K" 좌석 done s126_pd "종료 조건 성립" 완료)" "1/1/0"
+check "126: 포기·이어받음 종료에는 안내 줄이 없다" \
+  "$(s126_end ab "$M126K" 좌석 포기)/$(s126_end tk "$M126K" 좌석 이어받음)" "0/0"
+check "126: 무효화 종료는 부류가 포기일 때만 안내 줄이 없다" \
+  "$(s126 invab "$M126K" 좌석 s126_pd "무효화 종료" 포기)/$(s126 invco "$M126K" 좌석 s126_pd "무효화 종료" 이어감)/$(grep -cE '^[[:space:]]+gate_successor_notice "\$_void_kind"$' "$GATE" || true)" "0/1/1"
+check "126: 스테이지와 교대의 호출에는 안내 줄이 없다" \
+  "$(s126_end st "$M126K" 스테이지)/$(s126_end sh "$M126K" 교대)" "0/0"
+check "126: 동의 행이 없는 런에는 안내 줄이 없다" "$(s126_end nc "$M126" 좌석)" "0"
+check "126: 이미 끝난 런을 다시 끝내는 호출에는 안내 줄이 없다" \
+  "$(s126 again "$M126K" 좌석 done gate_end_run "주 루프 종료" "시험 종료" 해당없음 "")" "0"
+check "126: 호스트가 시작한 런에는 안내 줄이 없다" \
+  "$(s126 hs "$M126K" 좌석 host gate_end_run "주 루프 종료" "시험 종료" 해당없음 "")/$(s126 hsret "$M126K" 좌석 done host s126_ret)" "0/0"
+check "126: 교대 안에서 끝난 런은 교대의 반환에서 안내 줄을 한 번 낸다" \
+  "$(s126 ret "$M126K" 좌석 done s126_ret)/$(s126 open "$M126K" 좌석 gate_shift_return_banner)" "1/0"
+check "126: 포기·이어받음으로 끝난 런은 교대의 반환에도 안내 줄이 없다" \
+  "$(s126 retab "$M126K" 좌석 done s126_ret 포기)/$(s126 rettk "$M126K" 좌석 done s126_ret 이어받음)" "0/0"
+check "126: 게이트의 네 끝 자리가 안내를 부른다" \
+  "$(grep -cE '^[[:space:]]+gate_successor_notice( |$)' "$GATE" || true)" "4"
+
+# The successor half. A is the boundary end the seat case above wrote, opened
+# by the seat; B and E ended on the two termination-proposal arms and the seat
+# declines them; C and D are the two waits; G ended inside a shift and the
+# judgment refuses it; F is a reserved run the host tick drove.
+S126A=20991215-0000126a; S126B=20991215-0000126b; S126C=20991215-0000126c; S126D=20991215-0000126d
+S126E=20991215-0000126e; S126F=20991215-0000126f; S126G=20991215-00001260
+scx_run "$S126A" 동의 "$(sed -n 1p "$lsr_root/w126-seat/done")"
+scx_run "$S126B" 동의 "$(sed -n 1p "$lsr_root/w126-pd/done")"
+scx_run "$S126C" 동의 "$(sed -n 1p "$lsr_root/w126-seat/done")"
+scx_run "$S126D" 동의 "$(sed -n 1p "$lsr_root/w126-seat/done")"
+scx_rk 허용
+CLAUDE_CODE_SESSION_ID=seat-126 scx judge --source "$S126A" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+CLAUDE_CODE_SESSION_ID=seat-126 scx commit --source "$S126A" --successor 20991216-0000126a >/dev/null 2>&1
+CLAUDE_CODE_SESSION_ID=seat-126 scx opened --source "$S126A" --ground "$SCX/ground" >/dev/null 2>&1
+check "126: 안내를 받은 좌석이 연 후속은 열었음 기록 한 건이다" \
+  "$(scx_field "$S126A" 상태)/$(scx_field "$S126A" 담당)/$(scx_field "$S126A" 후속)/$(scx_count "$S126A" commit)" \
+  "열었음/좌석/20991216-0000126a/1"
+scx_rk 허용
+CLAUDE_CODE_SESSION_ID=seat-126 scx judge --source "$S126B" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+CLAUDE_CODE_SESSION_ID=seat-126 scx decline --source "$S126B" --ground "$SCX/ground" >/dev/null 2>&1
+scx_run "$S126E" 동의 "$(sed -n 1p "$lsr_root/w126-inv/done")"
+CLAUDE_CODE_SESSION_ID=seat-126 scx judge --source "$S126E" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+CLAUDE_CODE_SESSION_ID=seat-126 scx decline --source "$S126E" --ground "$SCX/ground" >/dev/null 2>&1
+check "126: 종료 제안의 두 갈래로 끝난 런의 거절은 열지 않음 기록이다" \
+  "$(scx_field "$S126B" 상태)/$(scx_field "$S126B" 근거)/$(scx_count "$S126B" release)|$(scx_field "$S126E" 상태)/$(scx_field "$S126E" 근거)/$(scx_count "$S126E" release)" \
+  "열지 않음/판정 근거/1|열지 않음/판정 근거/1"
+scx_run "$S126G" 동의 "$(sed -n 1p "$lsr_root/w126-ret/done")"
+scx_rk 금지 "금지선	L7	동의 범위 밖"
+CLAUDE_CODE_SESSION_ID=seat-126 scx judge --source "$S126G" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+check "126: 교대 안에서 끝난 런의 금지는 열지 않음 기록이다" \
+  "$(scx_field "$S126G" 상태)/$(scx_field "$S126G" 담당)" "열지 않음/좌석"
+
+# The reserved run: `fleet.sh` without its last line, the call of `main`, beside
+# the real router and liveness and stubs of what it starts. The stub driver
+# notes whether `host-started` is there and ends the run as the gate would.
+mkdir -p "$D126/fleet"
+grep -vxF 'main "$@"' "$repo_root/plugins/cc-cmds/orchestrator/fleet.sh" > "$D126/fleet/fleet.sh"
+cp "$repo_root/plugins/cc-cmds/orchestrator/route.sh" "$repo_root/plugins/cc-cmds/orchestrator/liveness.sh" "$D126/fleet/"
+for s126_id in gate watch checks; do printf '#!/usr/bin/env bash\nexit 0\n' > "$D126/fleet/$s126_id.sh"; done
+cat > "$D126/fleet/run.sh" <<'RUNSTUB'
+#!/usr/bin/env bash
+rd="$XDG_STATE_HOME/cc-cmds/run/$S126_RID"
+if [ -e "$rd/host-started" ]; then printf 'yes\n' > "$S126_HS"; else printf 'no\n' > "$S126_HS"; fi
+printf '%s 종단 — 시험\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$rd/done"
+RUNSTUB
+scx_run "$S126F" 동의 -
+(
+  for v in $(compgen -e | grep -E '^(CC_PIPELINE_|FLEET_)' || true); do unset "$v"; done
+  HOME="$SCX/home" XDG_STATE_HOME="$SCX/state" FLEET_PACE_ROOT="$SCX/pace" S126_RID="$S126F" S126_HS="$D126/hs" \
+    bash -c 'f=$1; shift; . "$f"; fleet_run_record "$@"' _ "$D126/fleet/fleet.sh" \
+      s126 "$SCX/home" '{"id":"r126"}' '{"id":"r126","status":"dispatched"}' \
+      "$SCX/base/docs/pipeline-run/$S126F.plan.md" "$S126F" "$SCX/base" 0 no-master
+) > "$D126/fleet.log" 2>&1
+CLAUDE_CODE_SESSION_ID='' SC_HOLDER_PID=$$ SC_HOST_SESSION=host-126 scx judge --source "$S126F" --base "$SCX/base" --actor 호스트 >/dev/null 2>&1
+check "126: 예약 런은 run.sh 가 불릴 때 host-started 가 있고 호스트의 판정이 기록된다" \
+  "$(cat "$D126/hs" 2>/dev/null)/$(scx_field "$S126F" 상태)/$(scx_field "$S126F" 담당)" "yes/열지 않음/호스트"
+scx_rk 금지 "금지선	L1	원천 런은 게이트가 끝내지 않았습니다"
+CLAUDE_CODE_SESSION_ID=seat-126 scx judge --source "$S126C" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+check "126: 정착하지 않은 끝은 대기 중 · 종료 정착이다" \
+  "$(scx_field "$S126C" 상태) · $(scx_field "$S126C" '대기 종류')" "대기 중 · 종료 정착"
+scx_rk 미룸 "사실	시작 하한	2099-01-01T04:00:00Z"
+CLAUDE_CODE_SESSION_ID=seat-126 scx judge --source "$S126D" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+check "126: 미룸은 대기 중 · 시작 하한이다" \
+  "$(scx_field "$S126D" '대기 종류')/$(scx_field "$S126D" '다시 볼 시각')" "시작 하한/2099-01-01T04:00:00Z"
+s126_recs=""
+for s126_id in "$S126A" "$S126B" "$S126C" "$S126D" "$S126E" "$S126F" "$S126G"; do
+  s126_recs="$s126_recs$(find "$SCX/pace/successor/$s126_id" -name 'record.json*' | wc -l | tr -d ' ')$(find "$SCX/pace/successor/$s126_id" -name '.*' | wc -l | tr -d ' ')"
+done
+check "126: 원천 런마다 기록은 한 건이다" "$s126_recs" "10101010101010"
+
+unset D126 M126 M126K N126 S126A S126B S126C S126D S126E S126F S126G s126_recs s126_id
+unset -f s126_in s126_pd s126_ret s126 s126_end
+
+# ---------------------------------------------------------------------------
+# 127. 좌석과 호스트가 함께 든 판정·개설 표지 경쟁에서 이기는 쪽은 하나다
+# --- section: 127 | group: successor | covers: successor | anchors: 127: 동시에 든 판정 스물 중 하나만 선점하고 나머지는 3 이다, 127: 경쟁 뒤 기록은 한 건이고 선점 파일도 하나다, 127: 개설 표지 경쟁에서 commit 하나만 성공하고 개설 표지도 하나다, 127: 좌석과 호스트의 동시 개설 스무 번에서 매번 후속 매니페스트는 하나이고 기록이 그것을 가리킨다, 127: 죽은 선점을 이어받는 경쟁에서도 개설 표지는 하나다 ---
+#
+# Twenty judges start together, half as seats with sessions of their own and
+# half as hosts holding a live process, on one source run whose stub verdict
+# keeps the claim. Then twenty commits race on it, ten from the claim's own
+# session. Then twenty source runs, each opened by a seat and a host at once on
+# one start signal: each side judges, commits, and only on a commit that
+# succeeded writes its follow-up's manifest and records it, as the re-kickoff
+# does. Last, a claim whose host died is taken over by a seat while the dead
+# holder commits.
+# ---------------------------------------------------------------------------
+pre_successor
+D127="$WORK/s127"; rm -rf "$D127"; mkdir -p "$D127"
+S127=20991215-00000127
+scx_run "$S127" 동의 "$(date -u +%Y-%m-%dT%H:%M:%SZ) 종단 — 시험"
+scx_rk 허용
+wait_holder >/dev/null 2>&1 &
+P127=$!
+s127_pids=""
+for s127_i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  if [ $((s127_i % 2)) = 0 ]; then
+    ( rc=0; CLAUDE_CODE_SESSION_ID="seat-127-$s127_i" scx judge --source "$S127" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1 || rc=$?
+      printf '%s\n' "$rc" > "$D127/j.$s127_i" ) &
+  else
+    ( rc=0; CLAUDE_CODE_SESSION_ID='' SC_HOLDER_PID=$P127 SC_HOST_SESSION="host-127-$s127_i" scx judge --source "$S127" --base "$SCX/base" --actor 호스트 >/dev/null 2>&1 || rc=$?
+      printf '%s\n' "$rc" > "$D127/j.$s127_i" ) &
+  fi
+  s127_pids="$s127_pids $!"
+done
+for s127_p in $s127_pids; do wait "$s127_p" 2>/dev/null || true; done
+check "127: 동시에 든 판정 스물 중 하나만 선점하고 나머지는 3 이다" \
+  "$(cat "$D127"/j.* | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" "0:1 3:19 "
+check "127: 경쟁 뒤 기록은 한 건이고 선점 파일도 하나다" \
+  "$(find "$SCX/pace/successor/$S127" -name 'record.json' | wc -l | tr -d ' ')/$(scx_count "$S127" claim)" "1/1"
+s127_owner=$(awk -F '\t' '$1 == "세션" { print $2 }' "$SCX/pace/successor/$S127/claim.1")
+s127_pids=""
+for s127_i in 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do
+  if [ $((s127_i % 2)) = 0 ]; then s127_s=$s127_owner; else s127_s="other-127-$s127_i"; fi
+  ( rc=0; CLAUDE_CODE_SESSION_ID="$s127_s" scx commit --source "$S127" --successor "20991216-000001$s127_i" >/dev/null 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$D127/c.$s127_i" ) &
+  s127_pids="$s127_pids $!"
+done
+for s127_p in $s127_pids; do wait "$s127_p" 2>/dev/null || true; done
+check "127: 개설 표지 경쟁에서 commit 하나만 성공하고 개설 표지도 하나다" \
+  "$(cat "$D127"/c.* | grep -c '^0$' || true)/$(scx_count "$S127" commit)" "1/1"
+
+s127_open() {  # s127_open <원천 id> <좌석|호스트> <후속 id> — 시작 신호를 기다렸다가 판정부터 열었음까지
+  local sid="open-127-$2-$1"
+  : > "$D127/ready.$1.$2"
+  while [ ! -e "$D127/go" ]; do sleep 0.05; done
+  if [ "$2" = 좌석 ]; then
+    CLAUDE_CODE_SESSION_ID="$sid" scx judge --source "$1" --base "$SCX/base" --actor 좌석 || return 0
+  else
+    CLAUDE_CODE_SESSION_ID='' SC_HOLDER_PID=$P127 SC_HOST_SESSION="$sid" scx judge --source "$1" --base "$SCX/base" --actor 호스트 || return 0
+  fi
+  CLAUDE_CODE_SESSION_ID="$sid" scx commit --source "$1" --successor "$3" || return 0
+  printf '# 매니페스트\n' > "$SCX/base/docs/pipeline-run/$3.plan.md"
+  CLAUDE_CODE_SESSION_ID="$sid" scx opened --source "$1" --ground "$SCX/ground" || return 0
+}
+s127_pids=""
+for s127_i in 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do
+  scx_run "20991215-000127$s127_i" 동의 "$(date -u +%Y-%m-%dT%H:%M:%SZ) 종단 — 시험"
+  s127_open "20991215-000127$s127_i" 좌석 "20991216-0127a0$s127_i" >/dev/null 2>&1 &
+  s127_pids="$s127_pids $!"
+  s127_open "20991215-000127$s127_i" 호스트 "20991216-0127b0$s127_i" >/dev/null 2>&1 &
+  s127_pids="$s127_pids $!"
+done
+s127_ready() { [ "$(find "$D127" -name 'ready.*' | wc -l | tr -d ' ')" = 40 ]; }
+wait_until s127_ready || bad "127 동시 개설" "마흔 쪽이 모두 시작 신호 앞에 서지 못했다"
+: > "$D127/go"
+for s127_p in $s127_pids; do wait "$s127_p" 2>/dev/null || true; done
+s127_got=""
+for s127_i in 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do
+  s127_m=$(find "$SCX/base/docs/pipeline-run" -name "20991216-0127[ab]0$s127_i.plan.md")
+  if [ "$(scx_count "20991215-000127$s127_i" commit)" = 1 ] \
+    && [ "${s127_m##*/}" = "$(scx_field "20991215-000127$s127_i" 후속).plan.md" ]; then
+    s127_got="$s127_got."
+  else
+    s127_got="$s127_got[$s127_i:$s127_m]"
+  fi
+done
+check "127: 좌석과 호스트의 동시 개설 스무 번에서 매번 후속 매니페스트는 하나이고 기록이 그것을 가리킨다" \
+  "$s127_got" "...................."
+kill "$P127" 2>/dev/null || true
+wait "$P127" 2>/dev/null || true
+
+S127D=20991215-0000127d
+scx_run "$S127D" 동의 "$(date -u +%Y-%m-%dT%H:%M:%SZ) 종단 — 시험"
+true & s127_dead=$!; wait "$s127_dead" 2>/dev/null || true
+scx_rk 허용
+CLAUDE_CODE_SESSION_ID='' SC_HOLDER_PID=$s127_dead SC_HOST_SESSION=host-127-dead scx judge --source "$S127D" --base "$SCX/base" --actor 호스트 >/dev/null 2>&1
+( rc=0; CLAUDE_CODE_SESSION_ID=host-127-dead scx commit --source "$S127D" --successor 20991216-0000127e >/dev/null 2>&1 || rc=$?
+  printf '%s\n' "$rc" > "$D127/d.old" ) &
+s127_pids=$!
+( rc=0; CLAUDE_CODE_SESSION_ID=seat-127-new scx judge --source "$S127D" --base "$SCX/base" --actor 좌석 >/dev/null 2>&1
+  CLAUDE_CODE_SESSION_ID=seat-127-new scx commit --source "$S127D" --successor 20991216-0000127f >/dev/null 2>&1 || rc=$?
+  printf '%s\n' "$rc" > "$D127/d.new" ) &
+s127_pids="$s127_pids $!"
+for s127_p in $s127_pids; do wait "$s127_p" 2>/dev/null || true; done
+check "127: 죽은 선점을 이어받는 경쟁에서도 개설 표지는 하나다" \
+  "$(cat "$D127/d.old" "$D127/d.new" | grep -c '^0$')/$(scx_count "$S127D" commit)" "1/1"
+
+unset D127 S127 S127D P127 s127_pids s127_i s127_p s127_owner s127_s s127_dead s127_got s127_m
+unset -f s127_open s127_ready
+
+# ---------------------------------------------------------------------------
+# 128. 아침 보고서의 후속 판정 첫 줄은 기록과 런의 상태마다 정해진 꼴이다
+# --- section: 128 | group: successor | covers: successor | anchors: 128: 열었음, 128: 열지 않음, 128: 대기 중, 128: 대기 끊김, 128: 판정 누락, 128: 판정 전, 128: 대상 아님, 128: 회수된 런 디렉터리, 128: 적용 시각이 없는 호스트, 128: report 는 파일을 만들지 않는다 ---
+#
+# `report` prints the first line of the morning report's 후속 판정 bullet. Each
+# case writes the record (or leaves it out) and the source run's `done`, and the
+# clock is fixed. No attention spool exists here, so a run's seat reads `미상`,
+# and a run with no record is judged only when its pinned copy knows the record
+# (`s128_pin`).
+# ---------------------------------------------------------------------------
+pre_successor
+NOW128=2000000000
+s128_iso() { jq -rn --argjson e "$1" '$e | todate'; }
+s128_rec() {  # s128_rec <런 id> <JSON> — the record as given
+  mkdir -p "$SCX/pace/successor/$1"
+  printf '%s\n' "$2" > "$SCX/pace/successor/$1/record.json"
+}
+s128_pin() {  # s128_pin <런 id> — the run was started by a version that keeps the record
+  mkdir -p "$SCX/state/cc-cmds/run/$1/plugin/cc-cmds/orchestrator"
+  : > "$SCX/state/cc-cmds/run/$1/plugin/cc-cmds/orchestrator/successor.sh"
+}
+s128() {  # s128 <런 id> — the report's first line
+  SUCCESSOR_NOW_EPOCH=$NOW128 scx report "$SCX/base/docs/pipeline-run/$1.md" "$1" 2>/dev/null | sed -n 1p
+}
+s128_done="$(s128_iso $((NOW128 - 3600))) 종단 — 시험"
+
+S128=20991215-00001280; scx_run "$S128" 동의 "$s128_done"
+s128_open() {  # s128_open <기동> — the record of a follow-up the host opened
+  s128_rec "$S128" "{\"schema\":\"cc-successor v1\",\"상태\":\"열었음\",\"베이스\":\"$SCX/base\",\"후속\":\"20991216-00001280\",\"담당\":\"호스트\",\"기동\":\"$1\",\"갱신 시각\":\"$(s128_iso $((NOW128 - 60)))\"}"
+}
+s128_open 대기
+s128_a=$(s128 "$S128")
+s128_open 예
+printf 'a\t20991216-00001280\nb\t20991216-00001280\n' > "$SCX/pace/successor/$S128/start.launches"
+printf '# 원장\n' > "$SCX/base/docs/pipeline-run/20991216-00001280.md"
+s128_b=$(s128 "$S128")
+printf -- '- `교대 기동` | 교대=0 | 서수=1 | 사유=상한 | prev=x\n' >> "$SCX/base/docs/pipeline-run/20991216-00001280.md"
+check "128: 열었음 — 기동 대기, 교대 기동 없는 기동 예, 기동 예" "$s128_a|$s128_b|$(s128 "$S128")" \
+  "후속 판정: 열었음 — 후속 20991216-00001280 · 담당 호스트 · 기동 대기($(s128_iso $((NOW128 - 60)))부터)|후속 판정: 열었음 — 후속 20991216-00001280 · 담당 호스트 · 기동 예(교대 기동 없음 · 시도 2회)|후속 판정: 열었음 — 후속 20991216-00001280 · 담당 호스트 · 기동 예"
+
+S128=20991215-00001281; scx_run "$S128" 동의 "$s128_done"
+s128_rec "$S128" '{"schema":"cc-successor v1","상태":"열지 않음","사유":"금지선\tL7\t동의 없음"}'
+check "128: 열지 않음" "$(s128 "$S128")" "후속 판정: 열지 않음 — L7 동의 없음"
+
+S128=20991215-00001282; scx_run "$S128" 동의 "$s128_done"
+s128_rec "$S128" "{\"schema\":\"cc-successor v1\",\"상태\":\"대기 중\",\"대기 종류\":\"사람 답\",\"갱신 시각\":\"$(s128_iso $((NOW128 - 60)))\",\"질문\":[{\"종류\":\"원천승인\",\"키\":\"a1\",\"질문\":\"승인할까요?\"},{\"종류\":\"베이스설계\",\"키\":\"7.8\",\"질문\":\"묶을까요?\"}]}"
+check "128: 대기 중" "$(s128 "$S128")" "후속 판정: 대기 중 — 사람 답 · 승인할까요? 외 1건"
+
+S128=20991215-00001283; scx_run "$S128" 동의 "$s128_done"
+s128_rec "$S128" "{\"schema\":\"cc-successor v1\",\"상태\":\"대기 중\",\"대기 종류\":\"시작 하한\",\"갱신 시각\":\"$(s128_iso $((NOW128 - 5000)))\",\"다시 볼 시각\":\"$(s128_iso $((NOW128 - 4300)))\"}"
+S128B=20991215-00001284; scx_run "$S128B" 동의 "$s128_done"
+s128_rec "$S128B" "{\"schema\":\"cc-successor v1\",\"상태\":\"대기 중\",\"대기 종류\":\"종료 정착\",\"갱신 시각\":\"$(s128_iso $((NOW128 - 1300)))\"}"
+check "128: 대기 끊김 — 시작 하한과 종료 정착" "$(s128 "$S128")|$(s128 "$S128B")" \
+  "후속 판정: 대기 끊김 — 시작 하한 · 마지막 갱신 $(s128_iso $((NOW128 - 5000)))|후속 판정: 대기 끊김 — 종료 정착 · 마지막 갱신 $(s128_iso $((NOW128 - 1300)))"
+
+S128=20991215-00001285; scx_run "$S128" 동의 "$s128_done"
+S128B=20991215-00001286; scx_run "$S128B" 동의 "$s128_done"
+mkdir -p "$SCX/pace/successor/$S128B"; printf '선점을 만들지 못했다\n' > "$SCX/pace/successor/$S128B/error"
+S128C=20991215-00001287; scx_run "$S128C" 동의 "$s128_done"
+s128_pin "$S128"; s128_pin "$S128B"; s128_pin "$S128C"
+s128_a=$(s128 "$S128")
+printf '2033-05-18T03:00:00Z\n' > "$SCX/pace/successor/last-scan"
+s128_b=$(s128 "$S128B")
+: > "$SCX/pace/successor.off"
+s128_c=$(s128 "$S128C")
+rm -f "$SCX/pace/successor.off" "$SCX/pace/successor/last-scan"
+check "128: 판정 누락 — 기록 없음, error, 스위치 꺼짐" "$s128_a|$s128_b|$s128_c" \
+  "후속 판정: 판정 누락 — 판정 기록 없음 · 마지막 훑기 없음|후속 판정: 판정 누락 — 판정 기록 없음 · 마지막 훑기 2033-05-18T03:00:00Z · 선점을 만들지 못했다|후속 판정: 판정 누락 — 판정 기록 없음 · 마지막 훑기 2033-05-18T03:00:00Z (호스트 자동 판정 꺼짐)"
+
+S128=20991215-00001288; scx_run "$S128" 동의 "$(s128_iso $((NOW128 - 120))) 종단 — 시험"
+s128_pin "$S128"
+check "128: 판정 전" "$(s128 "$S128")" "후속 판정: 판정 전 — 종료 뒤 10분이 지나지 않음"
+
+S128=20991215-00001289; scx_run "$S128" 없음 "$s128_done"
+S128B=20991215-0000128a; scx_run "$S128B" 동의 "$(s128_iso 900000000) 종단 — 시험"
+S128C=20991215-0000128b; scx_run "$S128C" 동의 -
+S128D=20991215-0000128c; scx_run "$S128D" 동의 "$s128_done"
+check "128: 대상 아님 — 동의 없음, 적용 전 종료, done 없음, 이 판정을 모르는 버전" \
+  "$(s128 "$S128")|$(s128 "$S128B")|$(s128 "$S128C")|$(s128 "$S128D")" \
+  "후속 판정: 대상 아님 — 재킥오프 동의 없음|후속 판정: 대상 아님 — 적용 전에 끝남|후속 판정: 대상 아님 — 게이트가 끝낸 런이 아님|후속 판정: 대상 아님 — 이 판정을 모르는 버전으로 시작함"
+
+# A reclaimed run directory leaves the ledger's ending row to say the run ended;
+# without that row nothing says the gate ended it.
+S128=20991215-0000128d; scx_run "$S128" 동의 "$s128_done"
+S128B=20991215-0000128e; scx_run "$S128B" 동의 "$s128_done"
+rm -rf "${SCX:?}/state/cc-cmds/run/$S128" "${SCX:?}/state/cc-cmds/run/$S128B"
+printf -- '- `자율 승인` | 교대=0 | kind=end-run | 결정=종료 | 근거=시험 | prev=x\n' >> "$SCX/base/docs/pipeline-run/$S128.md"
+check "128: 회수된 런 디렉터리 — 원장의 끝 행이 있으면 끝난 런이고 없으면 아니다" "$(s128 "$S128")|$(s128 "$S128B")" \
+  "후속 판정: 판정 누락 — 판정 기록 없음 · 마지막 훑기 없음|후속 판정: 대상 아님 — 게이트가 끝낸 런이 아님"
+
+# A host whose application time was never written: every ended run counts as
+# older than it, and the report does not write it.
+S128=20991215-0000128f; scx_run "$S128" 동의 "$s128_done"
+s128_pin "$S128"
+mv "$SCX/pace/successor/applied-at" "$SCX/applied-at.kept"
+s128_before=$(find "$SCX/pace" "$SCX/state" "$SCX/base" | LC_ALL=C sort)
+check "128: 적용 시각이 없는 호스트 — 끝난 런은 모두 적용 전에 끝난 것이다" "$(s128 "$S128")" \
+  "후속 판정: 대상 아님 — 적용 전에 끝남"
+check "128: report 는 파일을 만들지 않는다" "$(find "$SCX/pace" "$SCX/state" "$SCX/base" | LC_ALL=C sort)" "$s128_before"
+mv "$SCX/applied-at.kept" "$SCX/pace/successor/applied-at"
+
+unset NOW128 S128 S128B S128C S128D s128_done s128_a s128_b s128_c s128_before
+unset -f s128_iso s128_rec s128_pin s128_open s128
 
 # --- epilogue-begin ---
 #

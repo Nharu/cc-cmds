@@ -116,6 +116,12 @@ EOF
 cat > "$FX/run.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'run %s CLAUDE_CONFIG_DIR=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" >> "$TEST_LOG_DIR/run.log"
+# Whether the run directory carried `host-started` when the driver was called.
+rid=$(sed -n 's/.*run-id=\([^;]*\);.*/\1/p' "${2:-/nonexistent}" 2>/dev/null | sed -n '1p')
+if [ -n "$rid" ]; then
+  if [ -e "$XDG_STATE_HOME/cc-cmds/run/$rid/host-started" ]; then hs=yes; else hs=no; fi
+  printf 'host-started %s %s\n' "$rid" "$hs" >> "$TEST_LOG_DIR/hs.log"
+fi
 # A slow driver keeps the dispatch job — and its run marker — alive. A repair
 # run (its manifest is an `rr-` one) sleeps TEST_REPAIR_RUN_SLEEP instead, so it
 # can outlive the lane's own run. With TEST_RUN_HOLD set a lane run lasts until
@@ -1351,6 +1357,355 @@ check "실제 게이트: 가드 앞뒤 공백은 둘 다 같게 읽는다" "$(t3
 t3r_run RG 1 -
 check "실제 게이트: 행이 없으면 둘 다 아니다" "$(t3r_same RG)" "no:no"
 rm -rf "$WORK"/xdg/cc-cmds/run/R?
+
+# --- the backlog run carries `host-started` before the driver -------------------
+d_fresh d-hs hs1
+fleet dispatch u1 >/dev/null 2>&1
+check "예약 런: 가짜 run.sh 가 불릴 때 host-started 가 이미 있다" "$(cat "$TEST_LOG_DIR/hs.log" 2>/dev/null)" "host-started R1 yes"
+rm -rf "$RUNDIR"
+
+# --- follow-up judgments: the scan (1d), the session and the start (2c) ---------
+# A copy of the fixture beside the follow-up helper, its own fake gate and a fake
+# re-kickoff helper. The fake gate logs every call with the re-entry marker it
+# carried; its `router-shift` calls the fake CLI as a launched shift, which
+# appends the launch row, and the run then ends with `done`. A call that carries
+# no marker is one the real gate would raise a banner on.
+SO="$WORK/sorch"; mkdir -p "$SO"
+cp "$FX"/*.sh "$FX/fleet-agent.plist.in" "$SO/"
+cp "$ORCH/successor.sh" "$SO/"
+cat > "$SO/rekick.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'rekick %s\n' "$*" >> "$TEST_LOG_DIR/rekick.log"
+printf 'cc-rekick v1\n판정\t금지\n금지선\tL5\t시험 픽스처\n'
+EOF
+cat > "$SO/claude" <<'EOF'
+#!/usr/bin/env bash
+printf 'cli %s\n' "$*" >> "$TEST_LOG_DIR/cli.log"
+printf -- '- `교대 기동` | 서수=1\n- `handoff` | 교대=1 | 사유=중단 | 대상=infra\n' >> "$TEST_S_LEDGER"
+EOF
+cat > "$SO/gate.sh" <<'EOF'
+#!/usr/bin/env bash
+verb=$1; shift
+man=""; kind=""; first=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --manifest) man=$2; shift 2 ;;
+    --kind) kind=$2; shift 2 ;;
+    --) shift; first=${1:-}; break ;;
+    *) shift ;;
+  esac
+done
+rid=$(sed -n 's/.*run-id=\([^;]*\);.*/\1/p' "$man" | sed -n '1p')
+rd="$XDG_STATE_HOME/cc-cmds/run/$rid"
+led="$TEST_S_BASE/docs/pipeline-run/$rid.md"
+files=""
+for f in host-started ends-on-done seat-call; do [ -e "$rd/$f" ] && files="${files}1" || files="${files}0"; done
+printf '%s %s %s REENTRY=%s CFG=%s FILES=%s\n' "${kind:-$verb}" "$rid" "${first:--}" "${CC_PIPELINE_REENTRY:-}" "${CLAUDE_CONFIG_DIR:-}" "$files" >> "$TEST_LOG_DIR/s.log"
+case "$verb:$kind" in
+  snapshot:)
+    mkdir -p "$rd"
+    [ -e "$rd/config-dir" ] || printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$rd/config-dir"
+    [ -e "$rd/ledger-path" ] || printf '%s\n' "$led" > "$rd/ledger-path"
+    # What happens while the host prepares the start: the file this names appears.
+    [ -z "${TEST_S_DURING:-}" ] || printf '후속\tother\n세션\tperson-1\n' > "$TEST_S_DURING"
+    # A manifest the gate refuses.
+    [ "${TEST_S_SNAPFAIL:-}" != "$rid" ] || exit 3
+    printf '{"H":"h-%s"}\n' "$rid" ;;
+  act:router-shift)
+    # A first shift the gate refuses: no launch row, no end.
+    [ "${TEST_S_REFUSE:-}" != "$rid" ] || exit 3
+    TEST_S_LEDGER="$led" "$TEST_CLI" -p "/cc-cmds:autopilot-router-shift $man"
+    date -u +%FT%TZ > "$rd/done" ;;
+esac
+exit 0
+EOF
+chmod +x "$SO"/*.sh "$SO/claude"
+export TEST_CLI="$SO/claude" TEST_S_BASE="$WT_MAIN"
+SPR="$WT_MAIN/docs/pipeline-run"; mkdir -p "$SPR"
+s_manifest() {
+  # s_manifest <run-id> — a manifest with a home target and the consent row.
+  printf '<!-- cc-run-manifest v1; run-id=%s; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n- `target` | 별칭=infra | 메인 워크트리=%s | 홈=예 | 절단점=머지\n- `재킥오프` | 동의=예\n' \
+    "$1" "$WT" "$WT" > "$SPR/$1.plan.md"
+}
+s_opened() {
+  # s_opened <source> <follow-up> <home> — a source the host judged `열었음`,
+  # its follow-up's manifest written and not started.
+  local rd="$WORK/xdg/cc-cmds/run/$1"
+  mkdir -p "$rd" "$PACE/successor/$1"
+  printf '%s\n' "$3" > "$rd/config-dir"
+  s_manifest "$2"
+  jq -n --arg s "$1" --arg f "$2" --arg b "$WT_MAIN" --arg t "$(iso $(( NOW - 600 )))" '
+    {schema: "cc-successor v1", "원천": $s, "원장": ($b + "/docs/pipeline-run/" + $s + ".md"),
+     "매니페스트": ($b + "/docs/pipeline-run/" + $s + ".plan.md"), "베이스": $b,
+     "상태": "열었음", "대기 종류": null, "다시 볼 시각": null, "담당": "호스트", "세션": "host-1",
+     "사유": null, "근거": "x", "질문": null, "후속": $f, "기동": "대기", "시도": 0,
+     "처음 시각": $t, "갱신 시각": $t}' > "$PACE/successor/$1/record.json"
+}
+s_ended() {
+  # s_ended <run-id> <home> — a run that ended with the consent row, no record.
+  local rd="$WORK/xdg/cc-cmds/run/$1"
+  mkdir -p "$rd" "$PACE/successor"; s_manifest "$1"
+  # The helper's application time, before this run ended: a run that ended
+  # before it is never a candidate.
+  [ -e "$PACE/successor/applied-at" ] || iso $(( NOW - 3600 )) > "$PACE/successor/applied-at"
+  printf '# 파이프라인 런 %s\n' "$1" > "$SPR/$1.md"
+  printf '%s\n' "$SPR/$1.md" > "$rd/ledger-path"
+  printf '%s\n' "$2" > "$rd/config-dir"
+  : > "$rd/host-started"
+  date -u +%FT%TZ > "$rd/done"
+}
+sfleet() { FLEET_UNDER_TEST="$SO/fleet.sh" FLEET_REENTRY_PAUSE_TEST_SECONDS=0 CC_CMDS_ATTENTION_ROOT="$WORK/attn" fleet dispatch "$@"; }
+mkdir -p "$WORK/attn/status"
+s_rec() { jq -r --arg k "$2" '.[$k] // ""' "$PACE/successor/$1/record.json" 2>/dev/null; }
+
+# (R2) THE HOST STARTS THE FOLLOW-UP IT OPENED, through the shift chain.
+d_fresh d-succ sb1
+s_opened SA1 SN1 "$H1"
+sfleet u1 >/dev/null 2>"$WORK/succ-1.err"; rc=$?
+check "후속 기동: 틱은 0 으로 끝난다" "$rc" "0"
+check "후속 기동: 가짜 CLI 가 교대로 한 번 이상 불린다" "$( [ "$(count_lines "$TEST_LOG_DIR/cli.log")" -ge 1 ] && printf yes || printf no)" "yes"
+check "후속 기동: 첫 교대의 사유는 상한이다" "$(grep '^router-shift SN1 ' "$TEST_LOG_DIR/s.log" | sed -n '1p' | cut -d' ' -f3)" "상한"
+check "후속 기동: 교대 호출은 재진입 표지를 단다" \
+  "$(grep '^router-shift SN1 ' "$TEST_LOG_DIR/s.log" | sed -n '1p' | sed -n 's/.* REENTRY=\([^ ]*\) .*/\1/p')" "SN1@successor"
+check "후속 기동: 표지 없는 게이트 호출(배너 호출)은 0회다" "$(grep -c '^[a-z-]* SN1 .* REENTRY= ' "$TEST_LOG_DIR/s.log" || true)" "0"
+check "후속 기동: 교대 호출 때 host-started·ends-on-done·seat-call 이 있다" \
+  "$(grep '^router-shift SN1 ' "$TEST_LOG_DIR/s.log" | sed -n '1p' | sed -n 's/.* FILES=\(.*\)$/\1/p')" "111"
+check "후속 기동: seat-call 은 게이트가 쓰는 다섯 키다" \
+  "$(cut -d= -f1 "$WORK/xdg/cc-cmds/run/SN1/seat-call" | tr '\n' ' ')" "manifest target gate cutpoint surface "
+check "후속 기동: 원천 기록의 기동은 예다" "$(s_rec SA1 기동)" "예"
+check "후속 기동: 이 틱은 백로그를 시작하지 않는다" "$(backlog_status sb1)" "pending"
+check "후속 기동: 감시자를 띄운다" "$(grep -c "^watch .*/SN1 " "$TEST_LOG_DIR/watch.log" || true)" "1"
+check "후속 기동: 원천에 기동 시각과 후속 id 한 줄을 남긴다" \
+  "$(count_lines "$PACE/successor/SA1/start.launches"):$(cut -f2 "$PACE/successor/SA1/start.launches")" "1:SN1"
+# The next tick's scan takes the follow-up that ended as a candidate of its own.
+sfleet u1 >/dev/null 2>"$WORK/succ-2.err"
+check "후속 기동: 끝난 후속은 다음 틱의 scan 이 판정해 기록이 한 건 생긴다" "$(s_rec SN1 원천)" "SN1"
+check "후속 기동: 다음 틱은 같은 후속을 다시 기동하지 않는다" "$(grep -c '^router-shift SN1 ' "$TEST_LOG_DIR/s.log" || true)" "1"
+
+# A follow-up whose run a seat already started: only the record moves.
+d_fresh d-succ2 sb2
+s_opened SA2 SN2 "$H1"
+mkdir -p "$WORK/xdg/cc-cmds/run/SN2"
+printf 'manifest=%s\ntarget=infra\ngate=%s\ncutpoint=머지\nsurface=워크트리쓰기\n' "$SPR/SN2.plan.md" "$SO/gate.sh" > "$WORK/xdg/cc-cmds/run/SN2/seat-call"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 좌석이 이미 기동한 후속은 기동 표시만 하고 호출하지 않는다" \
+  "$(s_rec SA2 기동):$(cat "$TEST_LOG_DIR/s.log" 2>/dev/null | grep -c ' SN2 ' || true)" "예:0"
+
+# The switch turns the scan, the session and the start off.
+d_fresh d-succ3 sb3
+s_opened SA3 SN3 "$H1"
+s_ended SE3 "$H1"
+: > "$PACE/successor.off"
+sfleet u1 >/dev/null 2>&1
+check "스위치: successor.off 면 기동도 판정도 없다" \
+  "$(s_rec SA3 기동):$( [ -e "$PACE/successor/SE3/record.json" ] && printf rec || printf none)" "대기:none"
+check "스위치: scan 은 로그 한 줄을 남긴다" "$(grep -c 'successor.off 가 있어 호스트 자동 판정을 하지 않는다' "$PACE/successor-scan.log" || true)" "1"
+check "스위치: 스위치만 켠 틱은 백로그로 간다" "$(backlog_status sb3)" "done"
+rm -f "$PACE/successor.off"
+
+# (1d) runs before eligibility, and on every run whichever account it ran on.
+d_fresh d-succ4 sb4
+s_ended SE4 "$H_CC"
+s_ended SF4 "$H2"
+fleet_cc() { FLEET_UNDER_TEST="$SO/fleet.sh" CC_CMDS_ATTENTION_ROOT="$WORK/attn" fleet dispatch cc; }
+fleet_cc >/dev/null 2>"$WORK/succ-4.err"
+check "scan: 부적격 레이블의 틱도 scan 을 돌린다" \
+  "$(grep -c '부적격' "$WORK/succ-4.err" || true):$(s_rec SE4 원천)" "1:SE4"
+check "scan: 다른 레이블 계정의 런도 판정한다" "$(s_rec SF4 원천)" "SF4"
+check "scan: 훑은 시각을 남긴다" "$( [ -s "$PACE/successor/last-scan" ] && printf yes || printf no)" "yes"
+check "scan: 모델 없는 판정은 재킥오프 보조를 원천 베이스에서 부른다" "$(grep -c "^rekick judge --prev SE4 --base $WT_MAIN" "$TEST_LOG_DIR/rekick.log" || true)" "1"
+
+# (2c) THE SESSION: capped at two launches, never beside a live seat, and a tick
+# that started nothing goes on to the backlog.
+s_session() {
+  # s_session <source> <home> [seat session] — a `세션 판단` record whose run
+  # has no seat (`host-started`), or a live seat when one is named.
+  local rd="$WORK/xdg/cc-cmds/run/$1"
+  mkdir -p "$rd" "$PACE/successor/$1"
+  printf '%s\n' "$2" > "$rd/config-dir"
+  if [ -n "${3:-}" ]; then
+    printf '%s\n' "$3" > "$rd/session-lineage"
+    printf '{"last_activity_ms": %s}\n' "$(( $(date -u +%s) * 1000 ))" > "$WORK/attn/status/$3.json"
+  else
+    : > "$rd/host-started"
+  fi
+  jq -n --arg s "$1" --arg b "$WT_MAIN" --arg t "$(iso $(( NOW - 600 )))" '
+    {schema: "cc-successor v1", "원천": $s, "원장": ($b + "/docs/pipeline-run/" + $s + ".md"),
+     "매니페스트": ($b + "/docs/pipeline-run/" + $s + ".plan.md"), "베이스": $b,
+     "상태": "대기 중", "대기 종류": "세션 판단", "다시 볼 시각": null, "담당": "호스트", "세션": "host-1",
+     "사유": null, "근거": null, "질문": null, "후속": null, "기동": null, "시도": 0,
+     "처음 시각": $t, "갱신 시각": $t}' > "$PACE/successor/$1/record.json"
+}
+# A judgment session that gives the claim back with the record unsettled.
+cat > "$SO/claude-release" <<EOF
+#!/usr/bin/env bash
+src=\${2##* }
+printf 'sess %s\n' "\$src" >> "\$TEST_LOG_DIR/sess.log"
+bash "$SO/successor.sh" release --source "\$src" >/dev/null 2>&1
+EOF
+chmod +x "$SO/claude-release"
+sfleet_s() { CC_CLAUDE_BIN="$SO/claude-release" sfleet "$@"; }
+d_fresh d-succ5 sb5
+s_session SB5 "$H1"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 첫 틱은 세션을 띄우고 백로그를 시작하지 않는다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || true):$(backlog_status sb5)" "1:pending"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 반납한 자식이면 다음 틱이 한 번 더 띄운다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" || true)" "2"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 두 번 띄운 기록에는 셋째 세션이 없다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" || true)" "2"
+check "판정 세션: 띄울 것이 없는 틱은 백로그로 간다" "$(backlog_status sb5)" "done"
+
+# Both sessions of an ended run were cut with their ticks: the scan settles the
+# record instead of leaving it waiting for a third.
+d_fresh d-succ5b sb5b
+s_ended SC5 "$H1"
+s_session SC5 "$H1"
+printf 'a\tx\nb\tx\n' > "$PACE/successor/SC5/session.launches"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 두 번 띄우고도 정해지지 않은 기록은 다음 scan 이 판정 누락으로 닫는다" \
+  "$(s_rec SC5 상태):$(s_rec SC5 사유):$(grep -c '^sess SC5$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || true)" "판정 누락:판정 세션 실패:"
+
+d_fresh d-succ6 sb6
+s_session SB6 "$H1" seat-sb6
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 좌석이 살아 있는 런에는 세션을 띄우지 않고 백로그로 간다" \
+  "$(grep -c '^sess SB6$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || echo 0):$(backlog_status sb6)" "0:done"
+
+# (2c) THE START: a start that started nothing goes on to the backlog.
+d_fresh d-succ7 sb7
+s_opened SA7 SN7 "$H1"
+rm -f "$SPR/SN7.plan.md"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 기동하지 못한 틱은 기동 대기를 두고 백로그로 간다" "$(s_rec SA7 기동):$(backlog_status sb7)" "대기:done"
+
+# A follow-up whose manifest the gate refuses stays waiting with nothing left
+# behind, and does not stand before the next one.
+d_fresh d-succ7b sb7b
+s_opened SA7b SN7b "$H1"
+s_opened SB7b SF7b "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7b" "$SPR/SN7b.md"
+TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 스냅샷이 거절된 후속은 기동 대기로 남고 흔적이 없다" \
+  "$(s_rec SA7b 기동):$(grep -c '^router-shift SN7b ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SN7b" && ls | tr '\n' ' '):$( [ -e "$SPR/SN7b.md" ] && printf ledger || printf none):$(count_lines "$PACE/successor/SA7b/start.launches")" \
+  "대기:0:config-dir :none:0"
+check "후속 기동: 준비가 실패한 후속 뒤의 후속은 같은 틱에 기동한다" \
+  "$(s_rec SB7b 기동):$(grep -c '^router-shift SF7b ' "$TEST_LOG_DIR/s.log" || true)" "예:1"
+printf '# 있던 원장\n' > "$SPR/SN7b.md"
+TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 스냅샷이 거절돼도 전부터 있던 원장은 지우지 않는다" "$(cat "$SPR/SN7b.md" 2>/dev/null)" "# 있던 원장"
+
+# A first shift that was refused leaves `기동=예` and no launch row: the next
+# tick starts it again, and two starts are all there are.
+d_fresh d-succ7c sb7c
+s_opened SA7c SN7c "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7c" "$SPR/SN7c.md"
+s_got=""
+for s_i in 1 2 3; do
+  TEST_S_REFUSE=SN7c sfleet u1 >/dev/null 2>&1
+  s_got="$s_got$(s_rec SA7c 기동):$(grep -c '^router-shift SN7c ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7c/start.launches") "
+done
+check "후속 기동: 첫 교대가 거절된 후속은 한 번 더 기동하고 셋째는 없다" "$s_got" "예:1:1 예:2:2 예:2:2 "
+check "후속 기동: 더 기동하지 않는 틱은 백로그로 간다" "$(backlog_status sb7c)" "done"
+d_fresh d-succ7d sb7d
+s_opened SA7d SN7d "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7d" "$SPR/SN7d.md"
+TEST_S_REFUSE=SN7d sfleet u1 >/dev/null 2>&1
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 다시 기동한 후속은 교대가 뜨고, 그 뒤로는 기동하지 않는다" \
+  "$(grep -c '^- `교대 기동` ' "$SPR/SN7d.md" || true):$(sfleet u1 >/dev/null 2>&1; count_lines "$PACE/successor/SA7d/start.launches")" "1:2"
+
+# The two starts are each follow-up's own: one opened after another that was
+# refused twice still starts.
+d_fresh d-succ7e sb7e
+s_opened SA7e SN7e "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7e" "$SPR/SN7e.md"
+printf 'x\tSN7old\ny\tSN7old\n' > "$PACE/successor/SA7e/start.launches"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 앞 후속이 두 번 거절됐어도 새로 연 후속은 기동한다" \
+  "$(s_rec SA7e 기동):$(grep -c '^router-shift SN7e ' "$TEST_LOG_DIR/s.log" || true)" "예:1"
+
+# A restart reads the claim and the marker again after it prepared, and one
+# whose first shift stopped on an account-failover wait waits for its time.
+d_fresh d-succ7f sb7f
+s_opened SA7f SN7f "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7f" "$SPR/SN7f.md"
+TEST_S_REFUSE=SN7f sfleet u1 >/dev/null 2>&1
+s_wait_row() { printf -- '- `계정 이전` | 서수=1 | 좌석 레인=cc | 증거=사용량 | 결과=대기 | 레인=- | 계정=- | 재개 시각=%s | 후보=acct-a:소진 | 기록 시각=%s\n' "$(iso "$1")" "$(iso $(( NOW - 600 )))" >> "$SPR/SN7f.md"; }
+s_wait_row $(( $(date -u +%s) + 3600 ))
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 계정 이전 대기의 재개 시각 전에는 다시 기동하지 않는다" \
+  "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "1:1"
+s_wait_row $(( $(date -u +%s) - 60 ))
+TEST_S_DURING="$PACE/successor/SA7f/commit.1" sfleet u1 >/dev/null 2>&1
+check "후속 기동: 다시 기동하려 준비하는 중에 새 개설 표지가 생기면 기동하지 않는다" \
+  "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "1:1"
+rm -f "$PACE/successor/SA7f/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 재개 시각이 지나고 새 표지가 없으면 다시 기동한다" \
+  "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "2:2"
+
+# A follow-up whose worktree was deleted is not started, and the path is not
+# made again.
+d_fresh d-succ7g sb7g
+s_opened SA7g SN7g "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7g"
+printf '<!-- cc-run-manifest v1; run-id=SN7g; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n- `target` | 별칭=infra | 메인 워크트리=%s | 홈=예 | 절단점=머지\n' \
+  "$WORK/gone-wt" "$WT" > "$SPR/SN7g.plan.md"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 워크트리가 지워진 후속은 기동하지 않고 그 경로를 만들지 않는다" \
+  "$(s_rec SA7g 기동):$( [ -e "$WORK/gone-wt" ] && printf made || printf none):$(backlog_status sb7g)" "대기:none:done"
+
+# A follow-up a person's newer commit marker replaced is not started, even while
+# the record still names it; one the newest marker names is.
+d_fresh d-succ8 sb8
+s_opened SA8 SN8 "$H1"
+s_opened SB8 SF8 "$H1"
+printf '후속\tSN8\n세션\thost-1\n' > "$PACE/successor/SA8/commit.1"
+printf '후속\tSN8b\n세션\tperson-1\n' > "$PACE/successor/SA8/commit.2"
+printf '후속\tSF8\n세션\thost-1\n' > "$PACE/successor/SB8/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 더 새 개설 표지로 대체된 후속은 건너뛰고 표지가 가리키는 후속을 기동한다" \
+  "$(s_rec SA8 기동):$(grep -c ' SN8 ' "$TEST_LOG_DIR/s.log" || true):$(s_rec SB8 기동)" "대기:0:예"
+
+# The switch made while a judgment session runs: the session finishes, and the
+# same tick starts no follow-up. Without the switch that tick starts it.
+cat > "$SO/claude-off" <<EOF
+#!/usr/bin/env bash
+[ -z "\${TEST_S_OFF:-}" ] || : > "\$TEST_S_OFF"
+exec "$SO/claude-release" "\$@"
+EOF
+chmod +x "$SO/claude-off"
+for s_off in "" on; do
+  d_fresh "d-succ9$s_off" sb9
+  s_session SB9 "$H1"
+  s_opened SA9 SN9 "$H1"
+  rm -rf "$WORK/xdg/cc-cmds/run/SN9"
+  TEST_S_OFF="${s_off:+$PACE/successor.off}" CC_CLAUDE_BIN="$SO/claude-off" sfleet u1 >/dev/null 2>&1
+  # A tick that starts nothing makes no s.log, and grep prints no count for a
+  # missing file.
+  touch "$TEST_LOG_DIR/sess.log" "$TEST_LOG_DIR/s.log"
+  s_got="$(grep -c '^sess SB9$' "$TEST_LOG_DIR/sess.log" || true):$(s_rec SA9 기동):$(grep -c ' SN9 ' "$TEST_LOG_DIR/s.log" || true):$(backlog_status sb9)"
+  if [ -z "$s_off" ]; then
+    check "판정 세션: 스위치가 없으면 같은 틱이 기동 대기인 후속을 기동한다" "$(printf '%s' "$s_got" | cut -d: -f1,2)" "1:예"
+  else
+    check "스위치: 판정 세션이 도는 중에 켜지면 세션만 끝나고 기동하지 않는다" "$s_got" "1:대기:0:pending"
+  fi
+done
+rm -f "$PACE/successor.off"
+
+# The switch, or a person's newer marker, that appears while the host prepares
+# the start: nothing starts, and no file is left that reads as a started run.
+for s_during in successor.off successor/SAa/commit.1; do
+  d_fresh "d-succ10${s_during##*.}" sba
+  s_opened SAa SNa "$H1"
+  rm -rf "$WORK/xdg/cc-cmds/run/SNa" "$SPR/SNa.md"
+  TEST_S_DURING="$PACE/$s_during" sfleet u1 >/dev/null 2>&1
+  check "후속 기동: 준비 중에 ${s_during##*/} 가 생기면 기동하지 않고 기동 흔적을 지운다" \
+    "$(s_rec SAa 기동):$(grep -c '^snapshot SNa ' "$TEST_LOG_DIR/s.log" || true):$(grep -c '^router-shift SNa ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SNa" && ls | tr '\n' ' '):$( [ -e "$SPR/SNa.md" ] && printf ledger || printf none)" \
+    "대기:1:0:config-dir :none"
+done
+rm -f "$PACE/successor.off"
+rm -rf "$WORK"/xdg/cc-cmds/run/S[ABCEFN]* "$SPR"
 
 # --- usage ----------------------------------------------------------------------
 fresh_pace d-usage
