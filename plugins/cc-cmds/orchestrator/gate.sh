@@ -56551,17 +56551,10 @@ gate_halt_record_is_push_check() {
   [ "${st%% — *}" = "$GATE_HALT_PUSH_CHECK_STEP" ]
 }
 
-gate_halt_record_detail() {
-  # gate_halt_record_detail <record> — the record's `**관측 상세**` block.
-  awk '
-    index($0, "**관측 상세**") == 1 { on = 1 }
-    on && index($0, "**") == 1 && index($0, "**관측 상세**") != 1 { exit }
-    on' "$1" 2>/dev/null || true
-}
-
 gate_halt_record_detail_commit() {
-  # gate_halt_record_detail_commit <record> — the first `커밋=<sha>` of that
-  # block when it is 40 hex digits, or nothing.
+  # gate_halt_record_detail_commit <record> — the first `커밋=<sha>` of the
+  # record's `**관측 상세**` value (gate_halt_record_detail) when it is 40 hex
+  # digits, or nothing.
   local sha
   sha=$(gate_halt_record_detail "$1" | { grep -oE '커밋=[0-9a-f]+' || true; } | sed -n '1s/^커밋=//p')
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0

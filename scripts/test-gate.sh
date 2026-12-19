@@ -20405,6 +20405,16 @@ check "15vq: 앞선 런에서 들인 승인 답이 반영을 연다" \
 rm -rf "$RD15VQC" "$LED15VQC"
 check "15vq: 반영 범위 세 낱말을 범위로 읽는다" \
   "$(vq15 'gate_halt_detail_scope "범위=승인 화면 반영 /r/halt/S2P#1.md / 사전 sha256=x"')" "승인 화면 반영 /r/halt/S2P#1.md"
+# The record's detail is read as one line, its continuation lines joined: the
+# scope on a continuation line is read, an excerpt that opens the detail hides
+# the scope inside it, and the commit of a multi-line detail is found.
+check "15vq: 여러 줄 관측 상세의 이어지는 줄 범위를 읽는다" \
+  "$(vq15 'f="$RUN_DIR/halt/ML15VQ#1.md"; printf "**관측 상세**: 재수렴이 끝났다\n범위=R3 · 사전 sha256=x\n**선택지**: (없음)\n" > "$f"; gate_halt_detail_scope "$(gate_halt_record_detail "$f")"; rm -f "$f"')" "R3"
+check "15vq: 고칠 곳 근거로 여는 관측 상세의 발췌 안 범위는 범위가 아니다" \
+  "$(vq15 'f="$RUN_DIR/halt/ML15VQ#2.md"; printf "**관측 상세**: 고칠 곳 근거=x 범위=R9\n**선택지**: (없음)\n" > "$f"; printf "[%s]" "$(gate_halt_detail_scope "$(gate_halt_record_detail "$f")")"; rm -f "$f"')" "[]"
+check "15vq: 여러 줄 관측 상세의 커밋을 읽는다" \
+  "$(vq15 'f="$RUN_DIR/halt/ML15VQ#3.md"; printf "**관측 상세**: 커밋=%s\n- 앞선 실패 — g1\n**선택지**:\n" "$(printf "a%.0s" $(seq 40))" > "$f"; gate_halt_record_detail_commit "$f"; rm -f "$f"')" \
+  "$(printf 'a%.0s' $(seq 40))"
 rm -f "$SC15VQ" "$vq15_base/docs/visual/docs-fixture-design-15vq.home.html" "$WT/$DOC15VQ"
 ( cd "$WT" && git worktree remove --force "$WT-run-R15VQ-A1" ) >/dev/null 2>&1 || true
 ( cd "$WT" && git worktree prune ) >/dev/null 2>&1 || true
