@@ -1430,7 +1430,10 @@ if machine_slept_since "$(now_epoch)"; then bad "절전 판별자" "미래 시�
 # 12. Ledger is append-only and machine-readable
 # ---------------------------------------------------------------------------
 ledger_row 'stage-result' "세그먼트=segA" "스테이지=S4" "종료 코드=0" "종단 부류=정상 완료"
-check "원장 마지막 값 조회" "$(ledger_last 'stage-result' '종단 부류')" "정상 완료"
+case "$(grep -F '`stage-result`' "$LEDGER" | tail -1)" in
+  *'| 종단 부류=정상 완료 |'*) ok "원장 마지막 행이 넘긴 필드를 싣는다" ;;
+  *) bad "원장 마지막 행이 넘긴 필드를 싣는다" "$(grep -F '`stage-result`' "$LEDGER" | tail -1)" ;;
+esac
 before=$(grep -c . "$LEDGER")
 ledger_row 'cost' "누적 usd=0.42"
 after=$(grep -c . "$LEDGER")
@@ -3948,7 +3951,8 @@ if sed -n '/^past_deadline()/,/^}/p' "$DRIVER" | grep_all_q -E 'kill|reap_orphan
 else
   ok "마감은 kill 신호가 아니다"
 fi
-if sed -n '/^segment_cycle()/,/^}/p' "$DRIVER" | grep -B8 'merge_gate "\$seg"' | grep_all_q 'past_deadline'; then
+if sed -n '/^segment_cycle()/,/^}/p' "$DRIVER" | grep -B8 'merge_gate "\$seg"' | grep_all_q 'driver_merge_fresh_loop' \
+   && sed -n '/^driver_merge_fresh_loop()/,/^}/p' "$DRIVER" | grep_all_q 'past_deadline'; then
   ok "마감 이후에는 머지하지 않는다 (인라인 실행이라 「비행 중 완주」에 덮이지 않는다)"
 else
   bad "마감" "마감 뒤에도 머지가 난다"
@@ -5610,8 +5614,8 @@ done
 LEDGER_SAVE="$LEDGER"
 LEDGER="$WORK/ledger-norm.md"; : > "$LEDGER"
 ledger_row 'segment' "id=SP" "선행=SA|SB" "사유=파이프 | 가 든 산문"
-# 행 텍스트를 직접 본다 — `ledger_last` 는 마지막 필드가 아닌 값에 후행 공백을
-# 남기므로, 그것으로 재면 정규화가 아니라 판독기의 손질을 재게 된다.
+# 행 텍스트를 직접 본다 — 필드를 떼어 읽는 판독기로 재면 정규화가 아니라 그
+# 판독기의 손질을 재게 된다.
 case "$(grep -F 'id=SP' "$LEDGER")" in
   *'| 선행=SA/SB |'*) ok "값 안의 파이프가 슬래시로 바뀐다" ;;
   *) bad "필드 정규화" "$(grep -F 'id=SP' "$LEDGER")" ;;

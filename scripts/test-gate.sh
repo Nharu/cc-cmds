@@ -71952,7 +71952,7 @@ unset -f v88s_ans v88s_cl v88s_settle v88s_kind v88s_two
 
 # ---------------------------------------------------------------------------
 # 88b. 베이스 판정과 해소 — base-check 의 세 판정, 다음 오버레이, 해소 사이클, 상한
-# --- section: 88b | group: ledger_series | covers: gate_base_check_row, gate_base_next, gate_segment_review_next, gate_base_remote_tip, gate_segment_cycle_count, gate_base_resolve_basis_row, gate_record_row | anchors: 88b: 베이스가 리뷰 HEAD 의 조상이면 일치 다, 88b: 같은 R·판정 HEAD·베이스의 둘째 판정은 행을 더 쓰지 않는다, 88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다, 88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 머지 다, 88b: 충돌한 베이스는 충돌·일반 이고 다음은 베이스 해소 다, 88b: 충돌 행이 넷이면 다음은 베이스 해소 한도 다, 88b: 라우팅 기록이 없는 런은 충돌에도 다음이 머지 다, 88b: 해소 커밋이 선 HEAD 의 다음은 해소 리뷰 다, 88b: 해소 사이클 행이 기록된다, 88b: 해소 사이클 뒤의 다음은 머지 이고 베이스 판정은 일치 다, 88b: 다음이 해소 리뷰 가 아닌 세그먼트의 해소 사이클 행은 rc 3 이다 ---
+# --- section: 88b | group: ledger_series | covers: gate_base_check_row, gate_base_next, gate_segment_review_next, gate_base_remote_tip, gate_segment_cycle_count, gate_base_resolve_basis_row, gate_record_row | anchors: 88b: 베이스가 리뷰 HEAD 의 조상이면 일치 다, 88b: 같은 R·판정 HEAD·베이스의 둘째 판정은 행을 더 쓰지 않는다, 88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다, 88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 master 재합류 다,88b: 충돌한 베이스는 충돌·일반 이고 다음은 베이스 해소 다, 88b: 충돌 행이 넷이면 다음은 베이스 해소 한도 다, 88b: 라우팅 기록이 없는 런은 충돌에도 다음이 머지 다, 88b: 해소 커밋이 선 HEAD 의 다음은 해소 리뷰 다, 88b: 해소 사이클 행이 기록된다, 88b: 해소 사이클 뒤의 다음은 머지 이고 베이스 판정은 일치 다, 88b: 다음이 해소 리뷰 가 아닌 세그먼트의 해소 사이클 행은 rc 3 이다 ---
 #
 # 리뷰를 통과한 세그먼트가 베이스와 충돌하면 머지가 거절되고 교대가 이유를 남기지 않고
 # 끝나던 결함을 막는 사슬을 잰다. 원격은 로컬 베어 저장소이고, 저장소 설정의
@@ -72011,9 +72011,11 @@ check "88b: base-check 는 -- 뒤의 인자를 받지 않는다 (rc 2)" \
 T188B=$(up88b b.txt 'b\n' up-clean)
 check "88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다" "$(c88b "$L88B")/$(nb88b "$L88B")" "3/1"
 ( cd "$G88B" && git fetch -q origin ) >/dev/null 2>&1
-check "88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 머지 다" \
-  "$(c88b "$L88B")|$(lsr_last_fields "$L88B" '베이스 판정' 베이스 판정 부류)|$(q88b "$L88B" gate_segment_review_next S)" \
-  "0|$T188B|이동|-|머지"
+# 깨끗이 합쳐져도 리뷰 HEAD 는 움직인 베이스를 품지 않는다. 그 검사는 낡은 베이스에서 돌았으므로,
+# 머지 차례를 잡은 세그먼트의 다음은 머지가 아니라 베이스를 합쳐 다시 검사받는 재합류다.
+check "88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 master 재합류 다" \
+  "$(c88b "$L88B")|$(lsr_last_fields "$L88B" '베이스 판정' 베이스 판정 부류 신선도)|$(q88b "$L88B" gate_segment_review_next S)" \
+  "0|$T188B|이동|-|낡음|master 재합류"
 
 T288B=$(up88b a.txt 'Z\nb\nc\n' up-conflict)
 ( cd "$G88B" && git fetch -q origin ) >/dev/null 2>&1
@@ -72939,10 +72941,24 @@ gj_rec() {  # gj_rec — 마지막 정지 기록의 추천·추천 근거 머리
   printf '%s|%s|%s' "$(sed -n 's/^\*\*추천\*\*: `\([^`]*\)`.*/\1/p' "$f")" \
     "$(sed -n 's/^\*\*추천 근거\*\*: \(기기 사실\):.*/\1/p' "$f")" "$o"
 }
+# 픽스처의 원격 슬러그에는 릴리스 경로 목록이 없어, 베이스가 움직이면 신선도는 늘 낡음 이고
+# 차례를 쥔 세그먼트의 다음은 낡은 베이스 재합류가 먼저 가져간다. GitHub 충돌 갈래는 베이스가
+# 릴리스 경로만 바꾼 신선한 이동에서 닿으므로, 이 절 동안만 이 슬러그의 목록을 베이스의 고침
+# fix.txt 하나로 둔다. 게이트는 같은 셸의 서브셸에서 돌므로 함수 대역이 그대로 닿는다.
+eval "gj_release_paths_orig() $(declare -f merge_fresh_release_paths | tail -n +2)"
+GJ_SLUG=$(printf 't/%s' "$SA_ID" | tr '[:upper:]' '[:lower:]')
+eval "merge_fresh_release_paths() {
+  case \"\$(printf '%s' \"\${1:-}\" | tr '[:upper:]' '[:lower:]')\" in
+    '$GJ_SLUG') printf '%s\n' fix.txt ;;
+    *) gj_release_paths_orig \"\$@\" ;;
+  esac
+}"
 
-GJ_X=$( ( cd "$SA_REPO" && git checkout -q main && printf 'fix\n' > fix.txt && git add -A && git commit -qm fix \
+# 두 커밋은 바꾼 파일 하나만 담는다 — 메인 워크트리의 매니페스트와 원장까지 담으면 베이스의
+# 고침이 위 목록 밖을 바꿔 신선도가 낡음 이 되고, gj-y 에서 main 으로 돌아갈 때 그 파일들이 지워진다.
+GJ_X=$( ( cd "$SA_REPO" && git checkout -q main && printf 'fix\n' > fix.txt && git add fix.txt && git commit -qm fix \
           && git push -q origin main && git rev-parse HEAD ) 2>/dev/null)
-GJ_Y=$( ( cd "$SA_REPO" && git checkout -q -b gj-y "$GJ_X" && printf 'other\n' > work.txt && git add -A && git commit -qm y \
+GJ_Y=$( ( cd "$SA_REPO" && git checkout -q -b gj-y "$GJ_X" && printf 'other\n' > work.txt && git add work.txt && git commit -qm y \
           && git push -q origin gj-y && git rev-parse HEAD && git checkout -q main ) 2>/dev/null)
 gj_list "$GJ_SHA"; gj_view DIRTY "$GJ_SHA"
 
@@ -73025,6 +73041,143 @@ check "88h-3: 병합한 HEAD 의 일치 판정은 DIRTY 여도 머지 이고 정
   "$gj_mb|$gj_mrow|$gj_mnext|$rc|$(gj_rec)" \
   "0|일치|$GJ_M|DIRTY|$GJ_M|머지|0|세그먼트 park|기기 사실|합쳤는데도"
 if [ -n "$GJ_PREV_GH" ]; then CC_REMOTE_GH="$GJ_PREV_GH"; export CC_REMOTE_GH; else unset CC_REMOTE_GH; fi
+eval "merge_fresh_release_paths() $(declare -f gj_release_paths_orig | tail -n +2)"
+unset -f gj_release_paths_orig
+
+# ---------------------------------------------------------------------------
+# 88fr. 머지 신선도 가드와 기계 전역 머지 차례 — 낡은 베이스의 거절, 차례 기다림, 재합류 셈
+# --- section: 88fr | group: mf | covers: act, plan, gate_check_merge_fresh, gate_merge_fresh_judge, gate_base_tip, gate_merge_turn_enter, gate_merge_turn_tally, gate_merge_unknown_streak, gate_merge_stuck_since, gate_relay_merge_segments, merge_fresh_verdict, merge_turn_join, merge_turn_try, merge_turn_release, merge_turn_state | anchors: 88fr: 예상은 낡음 을 찍고 행도 차례도 남기지 않는다, 88fr: 낡은 베이스의 머지는 rc 3 이고 park 도 blocked 행도 없다, 88fr: 거절된 머지는 원격 베이스를 옮기지 않는다, 88fr: 베이스를 합친 머리의 머지는 포함 이고 통과한다, 88fr: 이슈 코멘트는 가드에 걸리지 않는다, 88fr: 다른 런이 차례를 쥐면 새 머리의 머지는 차례 기다림 으로 거절된다, 88fr: 차례가 풀리면 같은 머지가 통과한다, 88fr: 재합류 셈은 잡음 에서 다시 시작하고 한도는 재시도 답이 지운다, 88fr: 미상 거절의 연속은 인계에서 다시 센다, 88fr: 차례 기다림 은 다시 시도할 수 있는 거절의 연속을 끊지 않는다, 88fr: 대기 인계의 머지 차례 대기 필드를 읽는다 ---
+#
+# 세그먼트의 변경은 work.txt, 베이스의 이동은 겹치지 않는 up.txt 다. 낡은 베이스의 머지는
+# 결속된 `gh api … /pulls/1/merge -f sha=…` 이고, 베이스를 담은 머지는 sa_merge 의
+# `git push origin <세그먼트>:main` 이다. 가드는 베이스를 옮기는 push 에만 선다. 차례
+# 디렉터리는 픽스처마다 다른 원격 슬러그 아래라 다른 절의 차례와 섞이지 않는다.
+# ---------------------------------------------------------------------------
+pre_sa
+sa_new "머지 신선도" 선머지후리뷰
+SA_PREAUTH_EXTRA='gh api'; sa_manifest 선머지후리뷰
+# 가드는 원격 슬러그에서 만든 https URL 로 베이스 끝을 읽는다. 저장소 설정의 insteadOf 가
+# 그 URL 을 픽스처의 베어 원격으로 돌려, 읽기가 기기를 떠나지 않는다.
+( cd "$SA_REPO" && git config "url.$SA_REMOTE.insteadOf" "https://github.com/t/$SA_ID.git" )
+FR_SHA=$(sa_commit '작업')
+sa_seg_row FR 선머지후리뷰
+fr_last() {  # fr_last <계열> <필드…> — 그 계열 마지막 행의 필드 값들을 | 로 잇는다
+  local r f out=''
+  r=$( { grep "^- \`$1\` " "$SA_LEDGER" || true; } | tail -1); shift
+  for f in "$@"; do out="$out${out:+|}$(sa_field "$r" "$f")"; done
+  printf '%s' "$out"
+}
+fr_n() { { grep -c "^- \`$1\` " "$SA_LEDGER" || true; }; }
+fr_up() {  # fr_up <줄> — 원격 베이스를 겹치지 않는 커밋 하나로 옮기고 그 sha 를 찍는다
+  ( cd "$SA_REPO" && git checkout -q main && printf '%s\n' "$1" >> up.txt && git add up.txt \
+      && git commit -qm "$1" && git push -q origin main && git rev-parse HEAD ) 2>/dev/null
+}
+fr_remote() { git --git-dir="$SA_REMOTE" rev-parse main; }
+fr_g() {
+  # fr_g [LEDGER=<원장>] <명령…> — 게이트 쪽 상태를 올린 서브셸에서 한 명령을 부른다. 차례
+  # 함수가 읽는 기본값은 게이트를 소싱할 때 정해지고 이 셸에는 복원되지 않으므로, 이
+  # 셸에서 바로 부르면 set -u 가 스위트를 끝낸다.
+  ( gate_seam_enter; set +e
+    case "${1:-}" in LEDGER=*) LEDGER=${1#LEDGER=}; shift ;; esac
+    "$@" )
+}
+FR_RD=$(fr_g merge_turn_repo_dir "t/$SA_ID" "$SA_WT")
+
+FR_X=$(fr_up 'base 1')
+fr_r0=$(fr_n '머지 신선도')
+sag plan --manifest "$SA_MANIFEST" --kind merge --target main --segment FR \
+    --cutpoint 머지 --snapshot-digest "$(SAH)" --rationale x \
+    -- gh api -X PUT "repos/t/$SA_ID/pulls/1/merge" -f "sha=$FR_SHA"
+case "$msg" in *'머지 신선도 예상: 판정=낡음'*) fr_p=낡음 ;; *) fr_p="없음:$msg" ;; esac
+check "88fr: 예상은 낡음 을 찍고 행도 차례도 남기지 않는다" \
+  "$rc|$fr_p|$(( $(fr_n '머지 신선도') - fr_r0 ))|$(fr_g merge_turn_state "$FR_RD" "$SA_ID" FR | cut -f1)" "0|낡음|0|줄 밖"
+
+# 베이스 뒤에 선 브랜치의 push 는 빨리 감기가 아니라 git 이 스스로 거절하므로, 낡은 베이스의
+# 거절은 결속된 원격 머지로 잰다. 가드는 실행 앞에서 거절하므로 gh 는 불리지 않는다.
+fr_b0=$(fr_n blocked)
+sp_act FR 머지 gh api -X PUT "repos/t/$SA_ID/pulls/1/merge" -f "sha=$FR_SHA"
+case "$msg" in *'머지 거절 — 세그먼트 FR'*) fr_m=거절문 ;; *) fr_m="없음:$msg" ;; esac
+check "88fr: 낡은 베이스의 머지는 rc 3 이고 park 도 blocked 행도 없다" \
+  "$rc|$fr_m|$(fr_last '머지 신선도' 판정 차례 결과 HEAD 베이스)|$(( $(fr_n blocked) - fr_b0 ))|$(fr_n park)" \
+  "3|거절문|낡음|쥠|거절|$FR_SHA|$FR_X|0|0"
+check "88fr: 거절된 머지는 원격 베이스를 옮기지 않는다" "$(fr_remote)" "$FR_X"
+
+FR_M=$( ( cd "$SA_SEGWT" && git merge -q --no-ff -m 'merge: base' "$FR_X" && git rev-parse HEAD ) 2>/dev/null)
+sa_merge FR
+check "88fr: 베이스를 합친 머리의 머지는 포함 이고 통과한다" \
+  "$rc|$(fr_last '머지 신선도' 판정 차례 결과 HEAD)|$(fr_remote)" "0|포함|쥠|통과|$FR_M|$FR_M"
+
+fr_r0=$(fr_n '머지 신선도')
+fr_c=0
+( unset GATE_PARK_CELL; GATE_PUSH_DONE=0 gate_check_merge_fresh act FR main gh issue comment 5 --body x ) >/dev/null 2>&1 || fr_c=$?
+check "88fr: 이슈 코멘트는 가드에 걸리지 않는다" "$fr_c|$(( $(fr_n '머지 신선도') - fr_r0 ))" "0|0"
+
+fr_g merge_turn_release "$FR_RD" "$SA_ID" FR '픽스처' >/dev/null 2>&1 || true
+
+# 차례 기다림 — 선머지후리뷰 의 머지는 리뷰 의무를 내고 다음 머지는 그 의무에 막히므로,
+# 의무가 없는 새 픽스처 런에서 잰다. 그 런의 원격 슬러그가 다르니 차례 디렉터리도 다르다.
+sa_new "머지 차례" 선머지후리뷰
+SA_PREAUTH_EXTRA='gh api'; sa_manifest 선머지후리뷰
+( cd "$SA_REPO" && git config "url.$SA_REMOTE.insteadOf" "https://github.com/t/$SA_ID.git" )
+FR_N=$(sa_commit '작업 2')
+sa_seg_row FR 선머지후리뷰
+FR_RD=$(fr_g merge_turn_repo_dir "t/$SA_ID" "$SA_WT")
+FR_B=$(fr_remote)
+fr_g merge_turn_join "$FR_RD" OTHER "$WORK/fr-other-run" X >/dev/null 2>&1 || true
+fr_g merge_turn_try "$FR_RD" OTHER "$WORK/fr-other-run" X >/dev/null 2>&1 || true
+sa_merge FR
+case "$(fr_last '머지 신선도' 사유)" in '차례 기다림 — 앞 1개;'*) fr_w=기다림사유 ;; *) fr_w="없음:$(fr_last '머지 신선도' 사유) / $msg" ;; esac
+check "88fr: 다른 런이 차례를 쥐면 새 머리의 머지는 차례 기다림 으로 거절된다" \
+  "$rc|$(fr_last '머지 신선도' 판정 차례 결과 HEAD)|$fr_w|$(fr_g merge_turn_state "$FR_RD" "$SA_ID" FR | cut -f1-2 | tr '\t' ' ')|$(fr_remote)" \
+  "3|포함|없음|거절|$FR_N|기다림사유|기다림 1|$FR_B"
+
+fr_g merge_turn_release "$FR_RD" OTHER X '픽스처' >/dev/null 2>&1 || true
+sa_merge FR
+check "88fr: 차례가 풀리면 같은 머지가 통과한다" \
+  "$rc|$(fr_last '머지 신선도' 판정 차례 결과)|$(fr_remote)" "0|포함|쥠|통과|$FR_N"
+fr_g merge_turn_release "$FR_RD" "$SA_ID" '*' '픽스처' >/dev/null 2>&1 || true
+
+# 원장 판독 — 행만 놓고 센다. 행의 꼴은 게이트가 쓰는 것과 같다.
+FR_L="$WORK/fr-ledger.md"
+fr_row() { printf -- '- `%s` | %s\n' "$1" "$2" >> "$FR_L"; }
+: > "$FR_L"
+fr_row '머지 차례' '세그먼트=S | 레포=r | 행위=잡음 | 사유=- | 상대=- | 순번=1 | 기록 시각=2026-01-01T00:00:00Z'
+fr_row '머지 차례' '세그먼트=S | 레포=r | 행위=재합류 | 사유=낡은 베이스 | 상대=- | 순번=1 | 기록 시각=2026-01-01T00:01:00Z'
+fr_row '머지 차례' '세그먼트=T | 레포=r | 행위=재합류 | 사유=낡은 베이스 | 상대=- | 순번=2 | 기록 시각=2026-01-01T00:01:00Z'
+fr_row '머지 차례' '세그먼트=S | 레포=r | 행위=재합류 | 사유=낡은 베이스 | 상대=- | 순번=1 | 기록 시각=2026-01-01T00:02:00Z'
+fr_t1=$(fr_g LEDGER="$FR_L" gate_merge_turn_tally S | tr '\t' ' ')
+fr_row '머지 차례' '세그먼트=S | 레포=r | 행위=놓음 | 사유=재합류 한도 | 상대=- | 순번=1 | 기록 시각=2026-01-01T00:03:00Z'
+fr_t2=$(fr_g LEDGER="$FR_L" gate_merge_turn_tally S | tr '\t' ' ')
+fr_row '중단 답' '세그먼트=S | 선택지=재시도 | 기록 시각=2026-01-01T00:04:00Z'
+fr_t3=$(fr_g LEDGER="$FR_L" gate_merge_turn_tally S | tr '\t' ' ')
+fr_row '머지 차례' '세그먼트=S | 레포=r | 행위=잡음 | 사유=- | 상대=- | 순번=3 | 기록 시각=2026-01-01T00:05:00Z'
+fr_t4=$(fr_g LEDGER="$FR_L" gate_merge_turn_tally S | tr '\t' ' ')
+check "88fr: 재합류 셈은 잡음 에서 다시 시작하고 한도는 재시도 답이 지운다" \
+  "$fr_t1|$fr_t2|$fr_t3|$fr_t4" "2 0|2 1|2 0|0 0"
+
+: > "$FR_L"
+fr_mf() { fr_row '머지 신선도' "세그먼트=S | 대상=t | 경로=라우터 | 베이스=b | HEAD=h | 판정=$1 | 차례=$2 | 결과=$3 | 사유=$4 | 기록 시각=$5"; }
+fr_mf 미상 쥠 거절 '베이스 끝을 읽지 못했다' 2026-01-01T00:00:00Z
+fr_mf 미상 쥠 거절 '베이스 끝을 읽지 못했다' 2026-01-01T00:01:00Z
+fr_s1=$(fr_g LEDGER="$FR_L" gate_merge_unknown_streak S)
+fr_row 'handoff' '사유=대기 | 기록 시각=2026-01-01T00:02:00Z'
+fr_mf 미상 쥠 거절 '베이스 끝을 읽지 못했다' 2026-01-01T00:03:00Z
+fr_s2=$(fr_g LEDGER="$FR_L" gate_merge_unknown_streak S)
+check "88fr: 미상 거절의 연속은 인계에서 다시 센다" "$fr_s1|$fr_s2" "2|1"
+
+fr_mf 포함 없음 거절 '차례 기다림 — 앞 1개; x' 2026-01-01T00:04:00Z
+fr_k1=$(fr_g LEDGER="$FR_L" gate_merge_stuck_since S | tr '\t' ' ')
+fr_mf 포함 쥠 통과 'x' 2026-01-01T00:05:00Z
+fr_k2=$(fr_g LEDGER="$FR_L" gate_merge_stuck_since S)
+check "88fr: 차례 기다림 은 다시 시도할 수 있는 거절의 연속을 끊지 않는다" \
+  "$fr_k1|${fr_k2:-끊김}" "2026-01-01T00:00:00Z 베이스 끝을 읽지 못했다|끊김"
+
+: > "$FR_L"
+fr_row 'handoff' '사유=대기 | 머지 차례 대기=A,B | 기록 시각=2026-01-01T00:00:00Z'
+fr_w1=$(fr_g LEDGER="$FR_L" gate_relay_merge_segments)
+fr_row 'handoff' '사유=완료 | 기록 시각=2026-01-01T00:01:00Z'
+fr_w2=$(fr_g LEDGER="$FR_L" gate_relay_merge_segments)
+check "88fr: 대기 인계의 머지 차례 대기 필드를 읽는다" "$fr_w1|${fr_w2:-없음}" "A,B|없음"
 
 # ---------------------------------------------------------------------------
 # 88c. 릴리스 메타만의 충돌 — 기대 트리, 고정 도우미, 머지 대조의 메타 해소
@@ -73282,9 +73435,11 @@ cf88c() {
 }
 
 fx88cf frag segfrag88cf up88cf
+# 충돌이 없으니 베이스 해소는 없다. 다만 상류의 기능 커밋(up.txt)은 릴리스 경로 밖이라 리뷰 HEAD 의
+# 검사는 낡은 베이스에서 돈 것이고, 차례를 잡은 세그먼트의 다음은 master 재합류다.
 check "88c: 조각만 더한 세그먼트는 봇이 릴리스한 베이스와 충돌하지 않아 판정은 이동 이고 해소가 필요 없다" \
-  "$(cf88c)|$(lsr_last_fields "$FL88C" '베이스 판정' 베이스 판정 부류)|$(qf88c gate_segment_review_next S)" \
-  "0|$FT88C|이동|-|CI 대기"
+  "$(cf88c)|$(lsr_last_fields "$FL88C" '베이스 판정' 베이스 판정 부류 신선도)|$(qf88c gate_segment_review_next S)" \
+  "0|$FT88C|이동|-|낡음|master 재합류"
 
 fx88cf old segold88cf up88cf
 check "88c: 기존 방식 세그먼트는 봇이 조립한 머리 항목의 베이스와 릴리스 메타 로 충돌한다" \

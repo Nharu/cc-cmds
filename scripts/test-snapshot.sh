@@ -824,7 +824,9 @@ check "review_next 가 세그먼트의 다음 과 마지막 사이클을 싣는�
   "$(jq -r '.review_next[] | select(.["세그먼트"]=="S8") | [.["다음"], .["사이클"], .["리뷰 HEAD"], .["리포트 경로"]] | join("|")' "$SNAP_N")" \
   "머지|11|aaa0011|/abs/s8-11.md"
 check "review_next 원소에 가드 필드가 없다" \
-  "$(jq -c '.review_next[] | select(.["세그먼트"]=="S8") | keys' "$SNAP_N")" '["다음","리뷰 HEAD","리포트 경로","사이클","세그먼트"]'
+  "$(jq -c '.review_next[] | select(.["세그먼트"]=="S8") | keys' "$SNAP_N")" '["다음","리뷰 HEAD","리포트 경로","머지 차례","사이클","세그먼트"]'
+check "줄에 서지 않은 세그먼트의 머지 차례는 줄 밖이다" \
+  "$(jq -c '.review_next[] | select(.["세그먼트"]=="S8") | .["머지 차례"]' "$SNAP_N")" '{"상태":"줄 밖","앞에 선 수":0,"잡은 시각":"","센 재합류 수":0}'
 check "segment 행이 없는 세그먼트는 review_next 에 오르지 않는다" \
   "$(jq -r '[.review_next[] | select(.["세그먼트"]=="S9")] | length' "$SNAP_N")" "0"
 check "review_carry 가 재구현 사이클 상한과 확인 리뷰 회차 상한을 싣는다" \
@@ -1074,8 +1076,8 @@ check "베이스만 앞으로 움직인 브랜치는 앞선 커밋 0 으로 읽�
 check "워크트리가 없으면 판정 불가다" "$(inx I8)" "판정 불가|A|미상|1"
 check "마지막 행이 리뷰이거나 의도된 park 인 세그먼트는 원소가 없다" \
   "$(jq -r '[.implement_next[] | select(.["세그먼트"]=="I9" or .["세그먼트"]=="I10")] | length' "$SNAP_I")" "0"
-check "implement_next 원소가 여섯 필드를 싣는다" \
-  "$(jq -c '.implement_next[] | select(.["세그먼트"]=="I1") | keys' "$SNAP_I")" '["plan_sha256","다음","단계","무커밋 구현","세그먼트","앞선 커밋"]'
+check "implement_next 원소가 일곱 필드를 싣는다" \
+  "$(jq -c '.implement_next[] | select(.["세그먼트"]=="I1") | keys' "$SNAP_I")" '["plan_sha256","다음","단계","머지 차례","무커밋 구현","세그먼트","앞선 커밋"]'
 check "implement_next 원소가 마지막 구현 행의 다이제스트를 싣는다" \
   "$(jq -r '.implement_next[] | select(.["세그먼트"]=="I5") | .plan_sha256' "$SNAP_I")" "d5b"
 check "implement_next 는 기본 --fields 투영 밖이다" \
@@ -1088,6 +1090,24 @@ hi0=$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields H 2>/
 check "세그먼트 워크트리에 커밋이 생기면 원소가 움직인다" "$(inx I2)" "리뷰|B|1|1"
 check "implement_next 의 값이 움직여도 H 는 그대로다" \
   "$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields H 2>/dev/null ) )" "$hi0"
+# THE MERGE TURN MOVES, `H` DOES NOT: another run's line is machine-wide state
+# outside this run's ledger, so a segment taking the turn changes its element's
+# `머지 차례` and leaves the digest where it was. No recorder is passed, so no
+# ledger row is written either.
+mt_rd=$(gate_merge_turn_rd_of I1 2>/dev/null || true)
+if [ -n "$mt_rd" ]; then
+  ok "I1 의 머지 차례 디렉터리를 얻는다"
+else
+  bad "I1 의 머지 차례 디렉터리" "gate_merge_turn_rd_of 가 비었다"
+fi
+merge_turn_join "$mt_rd" R1 "$RD_R1" I1 >/dev/null 2>&1 || true
+merge_turn_try "$mt_rd" R1 "$RD_R1" I1 >/dev/null 2>&1 || true
+( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" 2>/dev/null ) > "$SNAP_I"
+check "차례를 쥔 세그먼트의 머지 차례는 쥠이고 앞에 선 이가 없다" \
+  "$(jq -r '.implement_next[] | select(.["세그먼트"]=="I1") | .["머지 차례"] | [.["상태"], (.["앞에 선 수"]|tostring), (.["잡은 시각"] != "" | tostring)] | join("|")' "$SNAP_I")" "쥠|0|true"
+check "머지 차례가 움직여도 H 는 그대로다" \
+  "$( ( cd "$WT" && bash "$GATE" snapshot --manifest "$MANIFEST" --fields H 2>/dev/null ) )" "$hi0"
+merge_turn_release "$mt_rd" R1 I1 '시험 끝' >/dev/null 2>&1 || true
 
 # `refutation_next[]` sits right after `implement_next[]`, outside the default
 # projection and outside `H`. No refutation record binds here, so it is empty;
