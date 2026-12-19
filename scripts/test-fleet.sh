@@ -1408,8 +1408,12 @@ case "$verb:$kind" in
     [ -e "$rd/ledger-path" ] || printf '%s\n' "$led" > "$rd/ledger-path"
     # What happens while the host prepares the start: the file this names appears.
     [ -z "${TEST_S_DURING:-}" ] || printf '후속\tother\n세션\tperson-1\n' > "$TEST_S_DURING"
+    # A manifest the gate refuses.
+    [ "${TEST_S_SNAPFAIL:-}" != "$rid" ] || exit 3
     printf '{"H":"h-%s"}\n' "$rid" ;;
   act:router-shift)
+    # A first shift the gate refuses: no launch row, no end.
+    [ "${TEST_S_REFUSE:-}" != "$rid" ] || exit 3
     TEST_S_LEDGER="$led" "$TEST_CLI" -p "/cc-cmds:autopilot-router-shift $man"
     date -u +%FT%TZ > "$rd/done" ;;
 esac
@@ -1471,6 +1475,7 @@ check "후속 기동: seat-call 은 게이트가 쓰는 다섯 키다" \
 check "후속 기동: 원천 기록의 기동은 예다" "$(s_rec SA1 기동)" "예"
 check "후속 기동: 이 틱은 백로그를 시작하지 않는다" "$(backlog_status sb1)" "pending"
 check "후속 기동: 감시자를 띄운다" "$(grep -c "^watch .*/SN1 " "$TEST_LOG_DIR/watch.log" || true)" "1"
+check "후속 기동: 원천에 기동 시각 한 줄을 남긴다" "$(count_lines "$PACE/successor/SA1/start.launches")" "1"
 # The next tick's scan takes the follow-up that ended as a candidate of its own.
 sfleet u1 >/dev/null 2>"$WORK/succ-2.err"
 check "후속 기동: 끝난 후속은 다음 틱의 scan 이 판정해 기록이 한 건 생긴다" "$(s_rec SN1 원천)" "SN1"
@@ -1497,17 +1502,16 @@ check "스위치: scan 은 로그 한 줄을 남긴다" "$(grep -c 'successor.of
 check "스위치: 스위치만 켠 틱은 백로그로 간다" "$(backlog_status sb3)" "done"
 rm -f "$PACE/successor.off"
 
-# (1d) runs before eligibility, and a run on another label's account is that label's.
+# (1d) runs before eligibility, and on every run whichever account it ran on.
 d_fresh d-succ4 sb4
 s_ended SE4 "$H_CC"
 s_ended SF4 "$H2"
 fleet_cc() { FLEET_UNDER_TEST="$SO/fleet.sh" CC_CMDS_ATTENTION_ROOT="$WORK/attn" fleet dispatch cc; }
 fleet_cc >/dev/null 2>"$WORK/succ-4.err"
-check "scan: 부적격 레이블의 틱도 scan 을 돌리고, 어느 레이블의 것도 아닌 계정의 런은 아무 레이블이나 맡는다" \
+check "scan: 부적격 레이블의 틱도 scan 을 돌린다" \
   "$(grep -c '부적격' "$WORK/succ-4.err" || true):$(s_rec SE4 원천)" "1:SE4"
-check "scan: 다른 레이블 계정의 런은 그 레이블에 맡긴다" "$( [ -e "$PACE/successor/SF4/record.json" ] && printf rec || printf none)" "none"
-sfleet u2 >/dev/null 2>&1
-check "scan: 그 레이블의 틱이 판정한다" "$(s_rec SF4 원천)" "SF4"
+check "scan: 다른 레이블 계정의 런도 판정한다" "$(s_rec SF4 원천)" "SF4"
+check "scan: 훑은 시각을 남긴다" "$( [ -s "$PACE/successor/last-scan" ] && printf yes || printf no)" "yes"
 check "scan: 모델 없는 판정은 재킥오프 보조를 원천 베이스에서 부른다" "$(grep -c "^rekick judge --prev SE4 --base $WT_MAIN" "$TEST_LOG_DIR/rekick.log" || true)" "1"
 
 # (2c) THE SESSION: capped at two launches, never beside a live seat, and a tick
@@ -1550,6 +1554,16 @@ sfleet_s u1 >/dev/null 2>&1
 check "판정 세션: 두 번 띄운 기록에는 셋째 세션이 없다" "$(grep -c '^sess SB5$' "$TEST_LOG_DIR/sess.log" || true)" "2"
 check "판정 세션: 띄울 것이 없는 틱은 백로그로 간다" "$(backlog_status sb5)" "done"
 
+# Both sessions of an ended run were cut with their ticks: the scan settles the
+# record instead of leaving it waiting for a third.
+d_fresh d-succ5b sb5b
+s_ended SC5 "$H1"
+s_session SC5 "$H1"
+printf 'a\tx\nb\tx\n' > "$PACE/successor/SC5/session.launches"
+sfleet_s u1 >/dev/null 2>&1
+check "판정 세션: 두 번 띄우고도 정해지지 않은 기록은 다음 scan 이 판정 누락으로 닫는다" \
+  "$(s_rec SC5 상태):$(s_rec SC5 사유):$(grep -c '^sess SC5$' "$TEST_LOG_DIR/sess.log" 2>/dev/null || true)" "판정 누락:판정 세션 실패:"
+
 d_fresh d-succ6 sb6
 s_session SB6 "$H1" seat-sb6
 sfleet_s u1 >/dev/null 2>&1
@@ -1562,6 +1576,42 @@ s_opened SA7 SN7 "$H1"
 rm -f "$SPR/SN7.plan.md"
 sfleet u1 >/dev/null 2>&1
 check "후속 기동: 기동하지 못한 틱은 기동 대기를 두고 백로그로 간다" "$(s_rec SA7 기동):$(backlog_status sb7)" "대기:done"
+
+# A follow-up whose manifest the gate refuses stays waiting with nothing left
+# behind, and does not stand before the next one.
+d_fresh d-succ7b sb7b
+s_opened SA7b SN7b "$H1"
+s_opened SB7b SF7b "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7b" "$SPR/SN7b.md"
+TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 스냅샷이 거절된 후속은 기동 대기로 남고 흔적이 없다" \
+  "$(s_rec SA7b 기동):$(grep -c '^router-shift SN7b ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SN7b" && ls | tr '\n' ' '):$( [ -e "$SPR/SN7b.md" ] && printf ledger || printf none):$(count_lines "$PACE/successor/SA7b/start.launches")" \
+  "대기:0:config-dir :none:0"
+check "후속 기동: 준비가 실패한 후속 뒤의 후속은 같은 틱에 기동한다" \
+  "$(s_rec SB7b 기동):$(grep -c '^router-shift SF7b ' "$TEST_LOG_DIR/s.log" || true)" "예:1"
+printf '# 있던 원장\n' > "$SPR/SN7b.md"
+TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 스냅샷이 거절돼도 전부터 있던 원장은 지우지 않는다" "$(cat "$SPR/SN7b.md" 2>/dev/null)" "# 있던 원장"
+
+# A first shift that was refused leaves `기동=예` and no launch row: the next
+# tick starts it again, and two starts are all there are.
+d_fresh d-succ7c sb7c
+s_opened SA7c SN7c "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7c" "$SPR/SN7c.md"
+s_got=""
+for s_i in 1 2 3; do
+  TEST_S_REFUSE=SN7c sfleet u1 >/dev/null 2>&1
+  s_got="$s_got$(s_rec SA7c 기동):$(grep -c '^router-shift SN7c ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7c/start.launches") "
+done
+check "후속 기동: 첫 교대가 거절된 후속은 한 번 더 기동하고 셋째는 없다" "$s_got" "예:1:1 예:2:2 예:2:2 "
+check "후속 기동: 더 기동하지 않는 틱은 백로그로 간다" "$(backlog_status sb7c)" "done"
+d_fresh d-succ7d sb7d
+s_opened SA7d SN7d "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SN7d" "$SPR/SN7d.md"
+TEST_S_REFUSE=SN7d sfleet u1 >/dev/null 2>&1
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 다시 기동한 후속은 교대가 뜨고, 그 뒤로는 기동하지 않는다" \
+  "$(grep -c '^- `교대 기동` ' "$SPR/SN7d.md" || true):$(sfleet u1 >/dev/null 2>&1; count_lines "$PACE/successor/SA7d/start.launches")" "1:2"
 
 # A follow-up a person's newer commit marker replaced is not started, even while
 # the record still names it; one the newest marker names is.
@@ -1606,14 +1656,14 @@ rm -f "$PACE/successor.off"
 for s_during in successor.off successor/SAa/commit.1; do
   d_fresh "d-succ10${s_during##*.}" sba
   s_opened SAa SNa "$H1"
-  rm -rf "$WORK/xdg/cc-cmds/run/SNa"
+  rm -rf "$WORK/xdg/cc-cmds/run/SNa" "$SPR/SNa.md"
   TEST_S_DURING="$PACE/$s_during" sfleet u1 >/dev/null 2>&1
   check "후속 기동: 준비 중에 ${s_during##*/} 가 생기면 기동하지 않고 기동 흔적을 지운다" \
-    "$(s_rec SAa 기동):$(grep -c '^snapshot SNa ' "$TEST_LOG_DIR/s.log" || true):$(grep -c '^router-shift SNa ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SNa" && ls | tr '\n' ' ')" \
-    "대기:1:0:config-dir "
+    "$(s_rec SAa 기동):$(grep -c '^snapshot SNa ' "$TEST_LOG_DIR/s.log" || true):$(grep -c '^router-shift SNa ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SNa" && ls | tr '\n' ' '):$( [ -e "$SPR/SNa.md" ] && printf ledger || printf none)" \
+    "대기:1:0:config-dir :none"
 done
 rm -f "$PACE/successor.off"
-rm -rf "$WORK"/xdg/cc-cmds/run/S[ABEFN]* "$SPR"
+rm -rf "$WORK"/xdg/cc-cmds/run/S[ABCEFN]* "$SPR"
 
 # --- usage ----------------------------------------------------------------------
 fresh_pace d-usage

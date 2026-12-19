@@ -11,7 +11,8 @@
 # (`CC_SYSCTL_TEST_VALUES`) and the clock (`SUCCESSOR_NOW_EPOCH`).
 #
 # What is asserted, and why each is its own check:
-#   applied-at           — made once, by the first command of any kind
+#   applied-at           — made once, by the first command but `report`, which
+#                          writes nothing
 #   transition table     — every row of the table, for every actor
 #   seat liveness        — the shell reading agrees with `SeatTable` of
 #                          dashboard_read.py on one spool fixture
@@ -22,15 +23,20 @@
 #   commit               — `commit.1` only for the seat and the host, the next
 #                          number for a person when no follow-up ever started
 #   take-over            — from a source without `done`; a follow-up a newer
-#                          marker replaced is not started
-#   session              — the failure count up to `판정 누락`, a child that
+#                          marker replaced is not started; a person's
+#                          `--take-over` passes a claim that reads as alive, but
+#                          never a host's, and the replaced holder writes nothing
+#   unknown schema       — nothing is written over it
+#   session             — the failure count up to `판정 누락`, a child that
 #                          gave the claim back, CI without a CLI, one launch
 #                          line per started child
 #   started              — once: a second call, a follow-up id other than the
 #                          record's and the loser of two concurrent calls get 3
 #   scan                 — a run whose seat is alive and judged nothing is
 #                          `판정 누락 · 좌석 생존`; a seat's own `완료` judgment,
-#                          taken without --base, is not overwritten
+#                          taken without --base, is not overwritten; a run whose
+#                          version does not know the record is left alone while it
+#                          may have a seat; the two caps and the order
 #   pending              — order, the 14-day window, the cut at five
 #
 # Usage: bash scripts/test-successor.sh
@@ -39,6 +45,10 @@ set -uo pipefail
 
 for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
 unset CLAUDE_CODE_SESSION_ID CI CC_CLAUDE_BIN
+CC_CMDS_AUTOPILOT_NOTIFY=0
+export CC_CMDS_AUTOPILOT_NOTIFY
+CC_CMDS_DASHBOARD=off
+export CC_CMDS_DASHBOARD
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
@@ -46,8 +56,7 @@ ORCH="$repo_root/plugins/cc-cmds/orchestrator"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-successor-test.XXXXXX")
 WORK=$(cd "$WORK" && pwd -P)
-BG_PIDS=""
-trap 'for p in $BG_PIDS; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"' EXIT
 
 passed=0; failed=0
 ok()   { passed=$((passed + 1)); printf 'PASS: %s\n' "$1"; }
@@ -103,9 +112,15 @@ maxn() { local n=0 f m; for f in "$SROOT/$1/$2".*; do [ -e "$f" ] || continue; m
 # ---------------------------------------------------------------------------
 # applied-at — made once.
 # ---------------------------------------------------------------------------
+S0=20261201-000000a0; mkrun "$S0" $((NOW - 3600))
+out=$(sc report "$BASE/docs/pipeline-run/$S0.md" "$S0" 2>/dev/null)
+check "applied-at: report 는 아무 파일도 만들지 않고, 적용 시각이 없으면 적용 전에 끝난 런이다" \
+  "$([ -e "$SROOT" ] && echo y || echo n)/$out" "n/후속 판정: 대상 아님 — 적용 전에 끝남"
+SUCCESSOR_NOW_EPOCH=nonsense sc pending --base "$BASE" >/dev/null 2>&1
+check "applied-at: 시각을 만들지 못하면 빈 파일을 남기지 않는다" "$([ -e "$SROOT/applied-at" ] && echo y || echo n)" "n"
 sc pending --base "$BASE" >/dev/null 2>&1
 check "applied-at: 첫 명령이 적용 시각을 만든다" "$(cat "$SROOT/applied-at" 2>/dev/null)" "$(iso "$NOW")"
-SUCCESSOR_NOW_EPOCH=$((NOW + 500)) sc report "$BASE/docs/pipeline-run/x.md" 20991231-aaaaaaaa >/dev/null 2>&1
+SUCCESSOR_NOW_EPOCH=$((NOW + 500)) sc pending --base "$BASE" >/dev/null 2>&1
 check "applied-at: 다음 명령은 적용 시각을 바꾸지 않는다" "$(cat "$SROOT/applied-at")" "$(iso "$NOW")"
 # The cases below run with the application time well before their runs ended.
 printf '%s\n' "$(iso $((NOW - 100000)))" > "$SROOT/applied-at"
@@ -304,7 +319,9 @@ CLAUDE_CODE_SESSION_ID=person-10 sc judge --source "$S10" --base "$BASE" --actor
 CLAUDE_CODE_SESSION_ID=person-10 sc commit --source "$S10" --successor 20261202-000000c1 --actor 사람 >/dev/null 2>&1
 CLAUDE_CODE_SESSION_ID=person-10 sc commit --source "$S10" --successor 20261202-000000c2 --actor 사람 >/dev/null 2>&1; rc=$?
 check "commit 사람: 앞 후속 매니페스트가 없으면 다음 번호" "$rc/$(maxn "$S10" commit)" "0/2"
-printf '# m\n' > "$BASE/docs/pipeline-run/20261202-000000c2.plan.md"; mkdir -p "$RUNS/20261202-000000c2"; : > "$RUNS/20261202-000000c2/ledger-path"
+# launched <follow-up id> — its ledger holds the row of one launched shift.
+launched() { printf -- '- `교대 기동` | 서수=1\n' >> "$BASE/docs/pipeline-run/$1.md"; }
+launched 20261202-000000c2
 CLAUDE_CODE_SESSION_ID=person-10 sc commit --source "$S10" --successor 20261202-000000c3 --actor 사람 >/dev/null 2>&1; rc=$?
 check "commit 사람: 앞 후속이 기동됐으면 종료 3" "$rc/$(maxn "$S10" commit)" "3/2"
 CLAUDE_CODE_SESSION_ID=person-10 sc release --source "$S10" >/dev/null 2>&1
@@ -346,7 +363,7 @@ check "대체: 기동 대기인 앞 후속이면 사람의 다음 표지를 만�
 sc started --source "$S22" --successor 20261202-0000a221 >/dev/null 2>&1; rc=$?
 check "대체: 사람의 세션이 release 없이 사라져도 앞 후속의 started 는 3 이다" "$rc/$(field "$S22" 기동)" "3/대기"
 check "대체: 보고는 대체된 후속이 기동되지 않음을 덧붙인다" "$(sc report "$BASE/docs/pipeline-run/$S22.md" "$S22" 2>/dev/null)" \
-  "후속 판정: 열었음 — 후속 20261202-0000a221 · 담당 좌석 · 기동 대기 (더 새 개설 표지로 대체됨 — 기동하지 않음)"
+  "후속 판정: 열었음 — 후속 20261202-0000a221 · 담당 좌석 · 기동 대기($(iso "$NOW")부터) (더 새 개설 표지로 대체됨 — 기동하지 않음)"
 pn person-22b judge --source "$S22" --base "$BASE" --actor 사람
 pn person-22b commit --source "$S22" --successor 20261202-0000a223; man_of 20261202-0000a223
 pn person-22b opened --source "$S22" --ground "$G"; a=$?
@@ -361,11 +378,111 @@ check "release: 앞 후속의 열었음 위에도 열지 않음 · 동결 중단
 
 # F1 started and a newer marker whose follow-up has no manifest beside it.
 S24=20261201-00000024; opened_f1 "$S24" 20261202-0000a241
-sc started --source "$S24" --successor 20261202-0000a241 >/dev/null 2>&1
+sc started --source "$S24" --successor 20261202-0000a241 >/dev/null 2>&1; launched 20261202-0000a241
 printf '후속\t20261202-0000a242\n행위자\t사람\n세션\tperson-old\n' > "$SROOT/$S24/commit.2"
 pn person-24 judge --source "$S24" --base "$BASE" --actor 사람
 pn person-24 commit --source "$S24" --successor 20261202-0000a243; rc=$?
 check "commit 사람: 가장 새 표지가 아니어도 기동된 후속이 있으면 종료 3" "$rc/$(maxn "$S24" commit)/$(field "$S24" 후속)" "3/2/20261202-0000a241"
+
+# F1 recorded as started whose ledger shows no launched shift: a ledger that
+# cannot be read counts as started, and one without the row does not.
+S27=20261201-00000027; opened_f1 "$S27" 20261202-0000a271
+sc started --source "$S27" --successor 20261202-0000a271 >/dev/null 2>&1
+mkdir -p "$RUNS/20261202-0000a271"; : > "$RUNS/20261202-0000a271/ledger-path"
+printf '2033-05-18T03:00:00Z\n' > "$SROOT/$S27/start.launches"
+check "보고: 교대 기동 행이 없는 기동 예는 시도 횟수를 붙인다" "$(sc report "$BASE/docs/pipeline-run/$S27.md" "$S27" 2>/dev/null)" \
+  "후속 판정: 열었음 — 후속 20261202-0000a271 · 담당 좌석 · 기동 예(교대 기동 없음 · 시도 1회)"
+pn person-27 judge --source "$S27" --base "$BASE" --actor 사람
+pn person-27 decline --source "$S27" --ground "$G" --actor 사람; rc=$?
+check "decline 사람: 새 개설 표지 없이는 열었음을 바꾸지 않는다" "$rc/$(field "$S27" 상태)" "1/열었음"
+mkdir "$BASE/docs/pipeline-run/20261202-0000a271.md"
+pn person-27 judge --source "$S27" --base "$BASE" --actor 사람
+pn person-27 commit --source "$S27" --successor 20261202-0000a272; rc=$?
+check "commit 사람: 앞 후속의 원장을 읽을 수 없으면 종료 3" "$rc" "3"
+rmdir "$BASE/docs/pipeline-run/20261202-0000a271.md"
+pn person-27 commit --source "$S27" --successor 20261202-0000a272; a=$?
+pn person-27 opened --source "$S27" --ground "$G"; b=$?
+check "commit 사람: 기동 예라도 교대 기동 행이 없으면 다음 후속을 연다" "$a$b/$(field "$S27" 후속)/$(field "$S27" 기동)" "00/20261202-0000a272/대기"
+launched 20261202-0000a272
+pn person-27 judge --source "$S27" --base "$BASE" --actor 사람
+pn person-27 decline --source "$S27" --ground "$G" --actor 사람; rc=$?
+check "decline 사람: 기동된 후속의 열었음은 바꾸지 않는다" "$rc/$(field "$S27" 상태)" "1/열었음"
+
+# --take-over: the holder still reads as alive.
+claim_of() { awk -F '\t' -v k="$2" '$1 == k { print $2 }' "$SROOT/$1/claim.$(maxn "$1" claim)"; }
+for who in 좌석 사람; do
+  S28=20261201-00000028; [ "$who" = 좌석 ] || S28=20261201-00000029
+  mkrun "$S28" $((NOW - 3600)); printf 'hold-%s\n' "$S28" > "$RUNS/$S28/session-lineage"; live_session "hold-$S28"
+  rk_out 허용
+  pn "hold-$S28" judge --source "$S28" --base "$BASE" --actor "$who"
+  err=$(CLAUDE_CODE_SESSION_ID="person-$S28" sc judge --source "$S28" --base "$BASE" --actor 사람 2>&1 >/dev/null); rc=$?
+  check "넘겨받기: $who 의 선점이 살아 있으면 그냥 부른 사람은 3 이고 보유자를 본다" \
+    "$rc/$(printf '%s\n' "$err" | grep -cF "행위자 $who · 세션 hold-$S28 · 시각 $(iso "$NOW")")" "3/1"
+  pn "person-$S28" judge --source "$S28" --base "$BASE" --actor 사람 --take-over; rc=$?
+  check "넘겨받기: --take-over 는 $who 의 다음 번호를 쥔다" "$rc/$(maxn "$S28" claim)/$(claim_of "$S28" 행위자)/$(claim_of "$S28" 세션)" "0/2/사람/person-$S28"
+  live_session "person-$S28"
+  pn "hold-$S28" commit --source "$S28" --successor 20261202-0000a281; a=$?
+  pn "hold-$S28" opened --source "$S28" --ground "$G"; b=$?
+  pn "hold-$S28" decline --source "$S28" --ground "$G"; c=$?
+  check "넘겨받기: 넘겨받힌 $who 의 쓰기는 모두 거절된다" "$a$b$c/$(maxn "$S28" commit)" "333/0"
+done
+pn "person-$S28" commit --source "$S28" --successor 20261202-0000a282; a=$?
+pn "person-$S28" opened --source "$S28" --ground "$G"; b=$?
+pn "hold-$S28" started --source "$S28" --successor 20261202-0000a281; c=$?
+check "넘겨받기: 넘겨받은 사람이 연 뒤 앞 세션의 started 는 제 후속을 표시하지 못한다" "$a$b$c/$(field "$S28" 후속)/$(field "$S28" 기동)" "003/20261202-0000a282/대기"
+
+S30=20261201-00000030; mkrun "$S30" $((NOW - 3600)); : > "$RUNS/$S30/host-started"
+sc judge --source "$S30" --base "$BASE" --actor 호스트 >/dev/null 2>&1
+mkdir -p "$SROOT/$S30"
+printf '행위자\t호스트\n세션\thost-30\npid\t%s\n지문\t\n시각\t%s\n' "$$" "$(iso "$NOW")" > "$SROOT/$S30/claim.$(( $(maxn "$S30" claim) + 1 ))"
+before=$(maxn "$S30" claim)
+pn person-30 judge --source "$S30" --base "$BASE" --actor 사람 --take-over; rc=$?
+check "넘겨받기: 살아 있는 호스트의 선점은 지문이 비어도 넘겨받지 않는다" "$rc/$(maxn "$S30" claim)" "3/$before"
+sc judge --source "$S30" --base "$BASE" --actor 호스트 --take-over >/dev/null 2>&1; a=$?
+sc release --source "$S30" --take-over >/dev/null 2>&1; b=$?
+check "넘겨받기: 사람의 judge 가 아니면 --take-over 는 종료 2" "$a$b" "22"
+
+# The same session: its seat claim is kept without the flag and becomes a
+# person's with it.
+S31=20261201-00000031; mkrun "$S31" $((NOW - 3600)); printf 'both-31\n' > "$RUNS/$S31/session-lineage"; live_session both-31
+rk_out 허용
+pn both-31 judge --source "$S31" --base "$BASE" --actor 좌석
+pn both-31 judge --source "$S31" --base "$BASE" --actor 사람; a=$(claim_of "$S31" 행위자)
+pn both-31 judge --source "$S31" --base "$BASE" --actor 사람 --take-over
+check "넘겨받기: 자기 좌석 선점은 --take-over 때만 사람의 것이 된다" "$a/$(claim_of "$S31" 행위자)/$(maxn "$S31" claim)" "좌석/사람/2"
+
+# A person's answers, given by a relative path, are kept for the next judge.
+printf '원천승인 a1\t예\n' > "$WORK/answers"
+S32=20261201-00000032; mkrun "$S32" $((NOW - 3600)); rk_out 금지 "금지선${TAB}L7${TAB}x"
+( cd "$WORK" && pn person-32 judge --source "$S32" --base "$BASE" --actor 사람 --asked answers )
+check "judge 사람: --asked 사본을 남긴다" "$(cat "$SROOT/$S32/asked" 2>/dev/null)" "$(cat "$WORK/answers")"
+pn person-32 release --source "$S32"
+S33=20261201-00000033; mkrun "$S33" $((NOW - 3600))
+( cd "$WORK" && CLAUDE_CODE_SESSION_ID='' sc judge --source "$S33" --base "$BASE" --actor 호스트 --asked answers >/dev/null 2>&1 )
+check "judge: 상대 경로의 --asked 는 남긴 사본의 경로로 넘긴다" "$(grep -c -- "$S33.*--asked $SROOT/$S33/asked" "$TEST_LOG")" "1"
+
+# A record of a schema this program does not know.
+S34=20261201-00000034; mkrun "$S34" $((NOW - 3600)); mkdir -p "$SROOT/$S34"
+printf '{"schema":"cc-successor v9","상태":"대기 중","대기 종류":"세션 판단","후속":"x"}\n' > "$SROOT/$S34/record.json"
+before=$(cat "$SROOT/$S34/record.json"); rk_out 허용
+sc judge --source "$S34" --base "$BASE" --actor 호스트 >/dev/null 2>&1; a=$?
+pn seat-34 decline --source "$S34" --ground "$G"; b=$?
+check "schema: 모르는 기록에는 선점도 쓰기도 하지 않고 종료 1" "$a$b/$(maxn "$S34" claim)/$([ "$(cat "$SROOT/$S34/record.json")" = "$before" ] && echo same)" "11/0/same"
+
+# The seat's three waits.
+S35=20261201-00000035; mkrun "$S35" $((NOW - 3600)); printf 'seat-35\n' > "$RUNS/$S35/session-lineage"; live_session seat-35
+rk_out 미룸 "사실${TAB}시작 하한${TAB}2033-05-18T04:00:00Z"
+pn seat-35 judge --source "$S35" --base "$BASE" --actor 좌석
+SUCCESSOR_NOW_EPOCH=$((NOW + 60)) pn seat-35 hold --source "$S35" --base "$BASE"; rc=$?
+check "hold: 시작 하한 대기의 갱신 시각만 새로 쓰고 rekick hold 를 부른다" \
+  "$rc/$(field "$S35" '대기 종류')/$(field "$S35" '갱신 시각')/$(grep -c "^rekick hold --prev $S35 " "$TEST_LOG")" "0/시작 하한/$(iso $((NOW + 60)))/1"
+pn seat-35 await --source "$S35" --base "$BASE" --timeout 5; rc=$?
+check "await: 대기 중 · 종료 정착을 쓰고 rekick await 를 부른다" \
+  "$rc/$(field "$S35" '대기 종류')/$(grep -c "^rekick await --arg $S35 --timeout 5 " "$TEST_LOG")" "0/종료 정착/1"
+printf '대기\t채점\t조건 2\t이어서 할까요?\n' > "$WORK/q"
+pn seat-35 ask --source "$S35" --question "$WORK/q"; rc=$?
+check "ask: 대기 중 · 사람 답과 질문을 쓰고 선점을 반납한다" \
+  "$rc/$(field "$S35" '대기 종류')/$(jq -r '.["질문"][0]["질문"]' "$SROOT/$S35/record.json")/$([ -e "$SROOT/$S35/release.$(maxn "$S35" claim)" ] && echo y)" "0/사람 답/이어서 할까요?/y"
 
 # The session that opened a follow-up and takes it over again, then stops.
 S25=20261201-00000025; mkrun "$S25" $((NOW - 3600))
@@ -402,7 +519,7 @@ rk_out 허용
 sc judge --source "$S11" --base "$BASE" --actor 호스트 >/dev/null 2>&1
 cat > "$WORK/bin/claude-idle" <<'EOF'
 #!/usr/bin/env bash
-printf 'idle %s cfg=%s sid=%s pipeline=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" "${CLAUDE_CODE_SESSION_ID:-}" "${CC_PIPELINE_RUN_ID:-}" >> "$TEST_LOG"
+printf 'idle %s cfg=%s sid=%s notify=%s pipeline=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" "${CLAUDE_CODE_SESSION_ID:-}" "${CC_CMDS_SESSION_NOTIFY:-}" "${CC_PIPELINE_RUN_ID:-}" >> "$TEST_LOG"
 exit 0
 EOF
 chmod +x "$WORK/bin/claude-idle"
@@ -410,6 +527,7 @@ CC_PIPELINE_RUN_ID=leak CC_CLAUDE_BIN="$WORK/bin/claude-idle" sc session --sourc
 check "session: 결론 없이 끝나면 시도 1" "$(field "$S11" 시도)/$(field "$S11" '대기 종류')" "1/세션 판단"
 check "session: 모드 인자와 세션 id 를 넘긴다" "$(grep -c -- "idle -p /cc-cmds:autopilot --successor $S11 --session-id " "$TEST_LOG")" "1"
 check "session: 런의 config-dir 을 CLAUDE_CONFIG_DIR 로, CC_PIPELINE_* 없이" "$(grep '^idle' "$TEST_LOG" | tail -1 | sed 's/.* cfg=\([^ ]*\) .*pipeline=\(.*\)$/\1|\2/')" "$WORK/cfg-a|"
+check "session: 자식의 배너를 끈다" "$(grep '^idle' "$TEST_LOG" | tail -1 | sed 's/.* notify=\([^ ]*\) .*/\1/')" "0"
 CC_CLAUDE_BIN="$WORK/bin/claude-idle" sc session --source "$S11" >/dev/null 2>&1
 check "session: 두 번째 실패면 판정 누락 · 판정 세션 실패" "$(field "$S11" 상태)/$(field "$S11" 사유)" "판정 누락/판정 세션 실패"
 check "session: 띄운 자식마다 기동 줄 하나" "$(awk 'END { print NR }' "$SROOT/$S11/session.launches" 2>/dev/null)" "2"
@@ -461,6 +579,21 @@ check "session: 반납한 자식 — 자식이 돌았으니 종료 0" "$rc" "0"
 check "session: 반납한 자식 — 기록은 세션 판단, 시도 0 그대로" "$(field "$S17" '대기 종류')/$(field "$S17" 시도)" "세션 판단/0"
 check "session: 반납한 자식 — 기동 줄 하나" "$(awk 'END { print NR }' "$SROOT/$S17/session.launches")" "1"
 
+# A child that outlives its time, deaf to TERM: an ignored signal stays ignored
+# across exec.
+S36=20261201-00000036; mkrun "$S36" $((NOW - 3600)); : > "$RUNS/$S36/host-started"
+sc judge --source "$S36" --base "$BASE" --actor 호스트 >/dev/null 2>&1
+cat > "$WORK/bin/claude-deaf" <<EOF
+#!/usr/bin/env bash
+trap '' TERM
+printf '%s\n' "\$\$" > "$WORK/deaf.pid"
+exec sleep 60
+EOF
+chmod +x "$WORK/bin/claude-deaf"
+SUCCESSOR_SESSION_SECONDS=1 SUCCESSOR_KILL_GRACE_SECONDS=1 CC_CLAUDE_BIN="$WORK/bin/claude-deaf" sc session --source "$S36" >/dev/null 2>&1
+check "session: 시간을 넘긴 자식은 끊고 시도로 센다" \
+  "$(kill -0 "$(cat "$WORK/deaf.pid")" 2>/dev/null && echo alive || echo dead)/$(field "$S36" 시도)" "dead/1"
+
 S15=20261201-00000015; mkrun "$S15" $((NOW - 3600)); : > "$RUNS/$S15/host-started"
 CLAUDE_CODE_SESSION_ID=stranger-15 sc judge --source "$S15" --base "$BASE" --actor 호스트 >/dev/null 2>&1; rc=$?
 check "judge 호스트: 선점을 쥐지 않은 세션은 3 이고 아무것도 쓰지 않는다" "$rc/$(maxn "$S15" claim)/$([ -e "$SROOT/$S15/record.json" ] && echo y || echo n)" "3/0/n"
@@ -482,16 +615,78 @@ mkrun2() {
   printf '%s 종료\n' "$(iso $((NOW - 3600)))" > "$rd/done"
   printf '%s\n' "$2" > "$rd/session-lineage"; live_session "$2"
 }
-S18=20261201-00000018; mkrun2 "$S18" seat-18
+pinned() {
+  # pinned <id> — the run's pinned copy carries the helper.
+  mkdir -p "$RUNS2/$1/plugin/cc-cmds/orchestrator"; : > "$RUNS2/$1/plugin/cc-cmds/orchestrator/successor.sh"
+}
+wrec() {
+  # wrec <id> <wait kind> <refreshed epoch> <look-again epoch or -> — a wait.
+  mkdir -p "$SROOT/$1"
+  jq -n --arg id "$1" --arg b "$BASE" --arg wk "$2" --arg up "$(iso "$3")" --arg at "$([ "$4" = - ] || iso "$4")" '
+    {"schema": "cc-successor v1", "원천": $id, "베이스": $b, "상태": "대기 중", "대기 종류": $wk,
+     "다시 볼 시각": (if $at == "" then null else $at end), "담당": "좌석", "세션": "s", "시도": 0,
+     "처음 시각": $up, "갱신 시각": $up}' > "$SROOT/$1/record.json"
+}
+scan2() { XDG_STATE_HOME="$WORK/state2" sc scan >/dev/null 2>&1; }
+S18=20261201-00000018; mkrun2 "$S18" seat-18; pinned "$S18"
+S40=20261201-00000040; mkrun2 "$S40" seat-40
 S19=20261201-00000019; mkrun2 "$S19" seat-19
 rk_out 금지 "금지선${TAB}L2${TAB}원천 런이 완료 기준을 모두 채웠습니다"
 XDG_STATE_HOME="$WORK/state2" CLAUDE_CODE_SESSION_ID=seat-19 sc judge --source "$S19" --actor 좌석 >/dev/null 2>&1; rc=$?
 check "judge 좌석 완료: --base 없이 런의 ledger-path 로 판정해 열지 않음" "$rc/$(field "$S19" 상태)" "0/열지 않음"
 : > "$TEST_LOG"
-XDG_STATE_HOME="$WORK/state2" sc scan --home "" --homes '[]' >/dev/null 2>&1
+SUCCESSOR_SCAN_SECONDS=0 scan2
+check "scan: 시간이 다하면 새 런을 시작하지 않고, 훑은 시각은 남긴다" "$(field "$S18" 상태)/$(cat "$SROOT/last-scan")" "/$(iso "$NOW")"
+scan2
 check "scan: 좌석이 살아 있고 판정이 없으면 판정 누락 · 좌석 생존" "$(field "$S18" 상태)/$(field "$S18" 사유)" "판정 누락/좌석 생존"
 check "scan: 좌석 생존 갈래는 rekick 을 부르지 않는다" "$(grep -c "$S18" "$TEST_LOG")" "0"
 check "scan: 좌석이 기록한 열지 않음은 그대로" "$(field "$S19" 상태)/$(field "$S19" 사유 | cut -f2)" "열지 않음/L2"
+check "scan: 기록을 모르는 버전으로 시작한 런은 좌석이 살아 있으면 건드리지 않고, 보고가 그렇게 적는다" \
+  "$([ -e "$SROOT/$S40/record.json" ] && echo y || echo n)/$(XDG_STATE_HOME="$WORK/state2" sc report "$BASE/docs/pipeline-run/$S40.md" "$S40" 2>/dev/null)" \
+  "n/후속 판정: 대상 아님 — 이 판정을 모르는 버전으로 시작함"
+CC_CMDS_ATTENTION_ROOT="$WORK/no-spool" scan2
+check "scan: 그런 런은 좌석 생존을 모를 때도 건드리지 않는다" "$([ -e "$SROOT/$S40/record.json" ] && echo y || echo n)" "n"
+rm -f "$CC_CMDS_ATTENTION_ROOT/status/seat-40.json"
+scan2
+check "scan: 좌석이 사라지면 그런 런도 판정한다" "$(field "$S40" 상태)" "열지 않음"
+
+# The waits a seat left: refreshed lately, gone stale beside a live seat, and
+# with no seat at all.
+S41=20261201-00000041; mkrun2 "$S41" seat-41; pinned "$S41"; wrec "$S41" '종료 정착' $((NOW - 60)) -
+S42=20261201-00000042; mkrun2 "$S42" seat-42; pinned "$S42"; wrec "$S42" '종료 정착' $((NOW - 3000)) -
+S43=20261201-00000043; mkrun2 "$S43" gone-43; : > "$RUNS2/$S43/host-started"; wrec "$S43" '종료 정착' $((NOW - 60)) -
+S44=20261201-00000044; mkrun2 "$S44" gone-44; : > "$RUNS2/$S44/host-started"; wrec "$S44" '시작 하한' $((NOW - 60)) $((NOW + 600))
+S45=20261201-00000045; mkrun2 "$S45" gone-45; : > "$RUNS2/$S45/host-started"; wrec "$S45" '시작 하한' $((NOW - 900)) $((NOW - 1))
+S46=20261201-00000046; mkrun2 "$S46" gone-46; : > "$RUNS2/$S46/host-started"; wrec "$S46" '세션 판단' $((NOW - 60)) -
+printf 'a\t1\nb\t2\n' > "$SROOT/$S46/session.launches"
+S47=20261201-00000047; mkrun2 "$S47" gone-47; : > "$RUNS2/$S47/host-started"; wrec "$S47" '세션 판단' $((NOW - 60)) -
+printf 'a\t1\n' > "$SROOT/$S47/session.launches"
+scan2
+check "scan: 갱신 중인 좌석의 대기는 그대로 두고 끊긴 대기는 판정 누락 · 대기 끊김" \
+  "$(field "$S41" 상태)|$(field "$S42" 상태)/$(field "$S42" 사유)" "대기 중|판정 누락/대기 끊김"
+check "scan: 좌석 없는 종료 정착은 다시 판정한다" "$(field "$S43" 상태)" "열지 않음"
+check "scan: 시작 하한은 다시 볼 시각이 지나야 다시 판정한다" "$(field "$S44" 상태)/$(field "$S45" 상태)" "대기 중/열지 않음"
+check "scan: 세션을 두 번 띄우고도 세션 판단이면 판정 누락 · 판정 세션 실패, 한 번이면 그대로" \
+  "$(field "$S46" 상태)/$(field "$S46" 사유)|$(field "$S47" 상태)" "판정 누락/판정 세션 실패|대기 중"
+
+# The cap on re-kickoff judgments, and the order: the one left alone the longest
+# first. A run root of its own.
+RUNS2="$WORK/state3/cc-cmds/run"; mkdir -p "$RUNS2"
+for i in 1 2 3; do
+  mkrun2 "20261203-0000000$i" "gone-o$i"; : > "$RUNS2/20261203-0000000$i/host-started"
+  printf '%s 종료\n' "$(iso $((NOW - 3000 - i * 100)))" > "$RUNS2/20261203-0000000$i/done"
+done
+wrec 20261203-00000001 '종료 정착' $((NOW - 9000)) -
+: > "$TEST_LOG"; rm -f "$SROOT/last-scan"
+SUCCESSOR_SCAN_JUDGE_MAX=2 XDG_STATE_HOME="$WORK/state3" sc scan >/dev/null 2>&1
+check "scan: 갱신 시각(기록이 없으면 끝난 시각)이 이른 순서로 상한까지만 판정한다" \
+  "$(sed -n 's/^rekick judge --prev \([^ ]*\) .*/\1/p' "$TEST_LOG" | tr '\n' ' ')" "20261203-00000001 20261203-00000003 "
+: > "$FLEET_PACE_ROOT/successor.off"; rm -f "$SROOT/last-scan"
+XDG_STATE_HOME="$WORK/state3" sc scan >/dev/null 2>&1
+check "scan: 스위치로 꺼진 호출은 훑은 시각을 쓰지 않는다" "$([ -e "$SROOT/last-scan" ] && echo y || echo n)" "n"
+rm -f "$FLEET_PACE_ROOT/successor.off"
+XDG_STATE_HOME="$WORK/state3" sc scan >/dev/null 2>&1
+check "scan: 남은 런은 다음 scan 이 판정한다" "$(field 20261203-00000002 상태)" "열지 않음"
 
 # ---------------------------------------------------------------------------
 # pending — order and cut.

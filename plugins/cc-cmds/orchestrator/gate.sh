@@ -51002,21 +51002,35 @@ gate_done_note() {
 
 # Set to 1 by the call that writes the first line of `done`.
 GATE_DONE_CREATED=0
+# Set to 1 by the call that told the seat to judge the follow-up run.
+GATE_SUCCESSOR_NOTICED=0
 
 gate_successor_notice() {
-  # gate_successor_notice [종료 부류] — one log line, after the ending row, that
-  # tells the seat which called this gate that the run ended in its own call and
-  # that it judges the follow-up run in this call's return. Only when this call
-  # made `done`, the manifest carries a `재킥오프` consent row and the caller is
-  # the seat (`gate_may_raise_banner`). It is a log line, not a banner, and it
-  # is written whether or not the end has settled: the judgment records an
-  # unsettled end as a wait. A run a person gave up or another run took over
-  # (`포기`·`이어받음`) gets none — a person already decided what follows it.
-  # The gate never writes the judgment record itself.
-  [ "${GATE_DONE_CREATED:-0}" = "1" ] || return 0
-  case "${1:-}" in 포기|이어받음) return 0 ;; esac
+  # gate_successor_notice [종료 부류] | gate_successor_notice --returned — one log
+  # line, after the ending row, that tells the seat which called this gate that
+  # the run ended and that it judges the follow-up run in this call's return.
+  # Only when this call made `done` — or, with `--returned`, when `done` is there
+  # as a shift or a relay hands the turn back: the shift that wrote it is not the
+  # seat and told nobody — the manifest carries a `재킥오프` consent row, the
+  # caller is the seat (`gate_may_raise_banner`) and the run was not started by
+  # the host (`host-started`), whose tick judges it. Once per call. It is a log
+  # line, not a banner, and it is written whether or not the end has settled:
+  # the judgment records an unsettled end as a wait. A run a person gave up or
+  # another run took over (`포기`·`이어받음`) gets none — a person already
+  # decided what follows it. The gate never writes the judgment record itself.
+  local kind="${1:-}"
+  [ "$GATE_SUCCESSOR_NOTICED" = "0" ] || return 0
+  if [ "$kind" = "--returned" ]; then
+    [ -e "$RUN_DIR/done" ] || return 0
+    kind=$(gate_rows '자율 승인' | grep -F '| 결정=종료 |' | tail -1 | sed -n 's/.*| 종료 부류=\([^ |]*\).*/\1/p' || true)
+  else
+    [ "${GATE_DONE_CREATED:-0}" = "1" ] || return 0
+  fi
+  case "$kind" in 포기|이어받음) return 0 ;; esac
+  [ ! -e "$RUN_DIR/host-started" ] || return 0
   [ -n "$(manifest_rekick_rows)" ] || return 0
   gate_may_raise_banner || return 0
+  GATE_SUCCESSOR_NOTICED=1
   log "런이 끝났습니다 — 이 좌석이 이 호출의 반환에서 후속을 판정합니다(Seat re-kickoff)"
   return 0
 }
@@ -78557,6 +78571,9 @@ gate_shift_return_banner() {
     cc_notify_fire ended "$(cc_notify_ended_text "$RUN_DIR")" || true
     cc_notify_mark_ended_fired
   fi
+  # Outside the banner's conditions: neither the notice settings nor a banner
+  # already raised decides whether the seat judges the follow-up run.
+  gate_successor_notice --returned
   return 0
 }
 

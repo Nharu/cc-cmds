@@ -30,7 +30,9 @@
 # `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace`) — not under the run
 # directory, which is reclaimed while the judgment has to stay readable:
 #
-#   applied-at              when this program first ran (UTC ISO), made once
+#   applied-at              when this program first ran (UTC ISO), made once, by
+#                           any command but `report`
+#   last-scan               when the last `scan` ended (UTC ISO)
 #   <source>/record.json    the record (schema `cc-successor v1`)
 #   <source>/claim.<n>      the n-th claim: 행위자, 세션, pid, 지문, 시각
 #   <source>/release.<n>    the n-th claim given back
@@ -39,7 +41,9 @@
 #   <source>/session.log    the headless judgment session's output
 #   <source>/session.launches  one line per headless session started
 #                           (session id, UTC ISO); the host starts no third
-#   <source>/error          the one-line cause of a claim or marker that could
+#   <source>/start.launches  one UTC ISO line per time the host started the
+#                           follow-up run; written by `fleet.sh`
+#   <source>/error         the one-line cause of a claim or marker that could
 #                           not be made for an environment reason
 #
 # A CLAIM IS A HARD LINK THAT ONLY EVER COUNTS UP. The largest claim is free
@@ -50,6 +54,17 @@
 # removed or overwritten, so two takers that both saw a dead claim cannot both
 # win. Every record write first checks that the largest claim is still this
 # caller's and not released. `commit.<n>` is made and told apart the same way.
+#
+# A PERSON MAY TAKE OVER A CLAIM THAT READS AS ALIVE. A session's snapshot
+# outlives the session until the next boot, so a seat that is gone can still read
+# as alive. `judge --actor 사람 --take-over` links the next number over an
+# unreleased claim of a seat or a person, and the holder it replaced has every
+# later write refused. A host's claim is never taken over: its liveness is a
+# process identity, and its session ends within the hour.
+#
+# STARTED MEANS A `교대 기동` ROW. Whether a follow-up ever started is read from
+# its own ledger; `기동=예` and a `ledger-path` only show that a start was
+# prepared. A ledger that exists and cannot be read counts as started.
 #
 # LIVENESS. A host claim is alive while its pid is the process whose start
 # fingerprint it recorded (`cc_holder_is_live`); a seat's or a person's claim is
@@ -68,6 +83,7 @@
 # Usage
 #
 #   successor.sh judge   --source <id> --base <base> --actor <좌석|호스트|사람> [--asked <파일>]
+#                        [--take-over]   (--actor 사람 only)
 #   successor.sh await   --source <id> --base <base> --timeout <초>
 #   successor.sh hold    --source <id> --base <base>
 #   successor.sh decline --source <id> --ground <파일>
@@ -76,7 +92,7 @@
 #   successor.sh commit  --source <id> --successor <새 id>
 #   successor.sh opened  --source <id> --ground <파일>
 #   successor.sh started --source <id> --successor <기동한 후속 id>
-#   successor.sh scan    --home <설정 디렉터리> --homes <JSON 목록>
+#   successor.sh scan
 #   successor.sh session --source <id>
 #   successor.sh report  <원장> <런 id>
 #   successor.sh pending --base <base>
@@ -86,7 +102,8 @@
 # `CLAUDE_CODE_SESSION_ID` is set and `좌석` when one is.
 #
 # Exit codes: 0 done; 1 no judgment (the helper's output could not be read, the
-# record is in a state this actor does not move, nothing to record); 2 usage;
+# record is in a state this actor does not move or has a `schema` this program
+# does not know, nothing to record); 2 usage;
 # 3 another holder has the claim or the marker; 4 an environment error.
 
 set -uo pipefail
@@ -110,6 +127,10 @@ SC_CUT_FLOOR_SECONDS=4200    # a `시작 하한` wait, from the later of its tim
 SC_CUT_SESSION_SECONDS=86400 # a `세션 판단` wait
 SC_PENDING_DAYS=14
 SC_PENDING_MAX=5
+SC_LAUNCH_MAX=2              # headless sessions, and starts of a follow-up, per source
+SC_SCAN_JUDGE_MAX=${SUCCESSOR_SCAN_JUDGE_MAX:-8}   # `rekick.sh judge` calls in one scan
+SC_SCAN_SECONDS=${SUCCESSOR_SCAN_SECONDS:-600}     # a scan this old starts no new run
+SC_RK_CALLS=0                # `rekick.sh judge` calls this process made
 SC_SESSION_SECONDS=${SUCCESSOR_SESSION_SECONDS:-3600}
 SC_KILL_GRACE_SECONDS=${SUCCESSOR_KILL_GRACE_SECONDS:-30}
 TAB=$(printf '\t')
@@ -158,12 +179,16 @@ sc_valid_id() {
 # ---------------------------------------------------------------------------
 
 sc_applied() {
-  # sc_applied — make `applied-at` once; the first thing every command does.
-  local f="$SC_ROOT/applied-at" t
+  # sc_applied — make `applied-at` once; the first thing every command but
+  # `report` does. A time that could not be made leaves no file: an empty one
+  # would never be made again.
+  local f="$SC_ROOT/applied-at" t v
   [ -f "$f" ] && return 0
+  v=$(sc_iso "$(sc_now)" 2>/dev/null)
+  [ -n "$v" ] || return 0
   mkdir -p "$SC_ROOT" 2>/dev/null || return 0
   t="$SC_ROOT/.applied-at.$$"
-  printf '%s\n' "$(sc_iso "$(sc_now)")" > "$t" 2>/dev/null || { rm -f "$t"; return 0; }
+  printf '%s\n' "$v" > "$t" 2>/dev/null || { rm -f "$t"; return 0; }
   ln "$t" "$f" 2>/dev/null || true
   rm -f "$t"
 }
@@ -189,6 +214,49 @@ sc_done_epoch() {
 sc_consented() {
   # sc_consented <manifest> — the manifest carries a `재킥오프` consent row.
   grep -qE '^- `재킥오프`' "$1" 2>/dev/null
+}
+
+sc_knows_record() {
+  # sc_knows_record <run dir> — the run's pinned plugin copy carries this
+  # program. A run started by an older version has a seat that judges without
+  # leaving a record.
+  [ -e "$1/plugin/cc-cmds/orchestrator/successor.sh" ]
+}
+
+sc_line_count() {
+  # sc_line_count <file> — its lines, 0 without one.
+  [ -f "$1" ] || { printf '0'; return 0; }
+  awk 'END { printf "%d", NR }' "$1" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Whether a follow-up ever started.
+# ---------------------------------------------------------------------------
+
+sc_followup_ledger() {
+  # sc_followup_ledger <base> <follow-up id> — where that run's ledger is: beside
+  # the main worktree of the manifest's `origin-worktree`, else in that
+  # worktree, else under the base.
+  local base="$1" id="$2" wt lb=""
+  wt=$(sed -n 's/.*[[:space:];]origin-worktree=\([^;]*\);*.*/\1/p' \
+    "$base/docs/pipeline-run/$id.plan.md" 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
+  if [ -n "$wt" ]; then
+    lb=$( cd "$wt" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null )
+    [ -z "$lb" ] || lb=$(dirname "$lb")
+  fi
+  printf '%s/docs/pipeline-run/%s.md' "${lb:-${wt:-$base}}" "$id"
+}
+
+sc_successor_started() {
+  # sc_successor_started <base> <follow-up id> — its ledger holds a
+  # `교대 기동` row. No ledger is a run never started; one that is there and
+  # cannot be read counts as started.
+  local led rc=0
+  [ -n "$2" ] || return 1
+  led=$(sc_followup_ledger "$1" "$2")
+  [ -e "$led" ] || return 1
+  grep -q '^- `교대 기동` ' "$led" 2>/dev/null || rc=$?
+  [ "$rc" != "1" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -270,6 +338,8 @@ sc_claim_live() {
   [ -n "$a" ] || return 0
   if [ "$a" = "호스트" ]; then
     [ -n "$p" ] || return 0
+    # With no fingerprint the pid alone can only show that the holder is gone.
+    [ -n "$fp" ] || { kill -0 "$p" 2>/dev/null; return; }
     cc_holder_is_live "$p" "$fp"
     return
   fi
@@ -324,14 +394,24 @@ sc_link_next() {
 }
 
 sc_take() {
-  # sc_take <dir> <actor> <session> <pid> — reuse this session's claim or take
-  # the next one. Sets SC_CLAIM_N. 0, 3 or 4.
-  local d="$1" a="$2" s="$3" p="$4" n fp rc
+  # sc_take <dir> <actor> <session> <pid> [take-over] — reuse this session's
+  # claim or take the next one. Sets SC_CLAIM_N. 0, 3 or 4. A fifth argument of
+  # 1 is a person's take-over: a live claim of a seat or a person, this
+  # session's own seat claim included, is passed by the next number too.
+  local d="$1" a="$2" s="$3" p="$4" over="${5:-0}" n fp rc held
   mkdir -p "$d" 2>/dev/null || { printf '%s: %s 을 만들지 못했다\n' "$SC_PROG" "$d" >&2; return 4; }
-  if n=$(sc_own_claim "$d" "$s"); then SC_CLAIM_N=$n; return 0; fi
+  if n=$(sc_own_claim "$d" "$s"); then
+    held=$(sc_field "$d/claim.$n" 행위자)
+    if [ "$over" != "1" ] || [ "$held" != "좌석" ]; then
+      [ "$held" = "$a" ] || sc_log "이 세션이 $held 로 쥔 선점을 그대로 쓴다 (요청한 행위자: $a)"
+      SC_CLAIM_N=$n
+      return 0
+    fi
+  fi
   n=$(sc_max_n "$d" claim)
   if [ "$n" -gt 0 ] && [ ! -e "$d/release.$n" ] && sc_claim_live "$d/claim.$n"; then
-    return 3
+    [ "$over" = "1" ] || return 3
+    case "$(sc_field "$d/claim.$n" 행위자)" in 좌석|사람) ;; *) return 3 ;; esac
   fi
   fp=$(cc_proc_fingerprint "$p" 2>/dev/null || true)
   rc=0
@@ -339,6 +419,13 @@ sc_take() {
     "$a" "$s" "$p" "$fp" "$(sc_iso "$(sc_now)")")" || rc=$?
   [ "$rc" = "0" ] && SC_CLAIM_N=$((n + 1))
   return "$rc"
+}
+
+sc_holder_line() {
+  # sc_holder_line <dir> — who holds the largest claim, on stderr.
+  local f
+  f="$1/claim.$(sc_max_n "$1" claim)"
+  sc_log "선점 보유자 — 행위자 $(sc_field "$f" 행위자) · 세션 $(sc_field "$f" 세션) · 시각 $(sc_field "$f" 시각)"
 }
 
 sc_release() {
@@ -381,10 +468,30 @@ sc_rec_get() {
   jq -r --arg k "$2" '.[$k] // empty | tostring' "$(sc_rec "$1")" 2>/dev/null
 }
 
+sc_schema_ok() {
+  # sc_schema_ok <source> — there is no record, or one of the schema this
+  # program writes. Another schema may mean other things by the same fields.
+  [ -e "$(sc_rec "$1")" ] || return 0
+  [ "$(sc_rec_get "$1" schema)" = "$SC_SCHEMA" ] && return 0
+  sc_log "$1 의 기록은 이 버전이 모르는 schema 다 — 쓰지 않는다"
+  return 1
+}
+
+sc_replaces_opened() {
+  # sc_replaces_opened <dir> <session> — an `열었음` record may move on: this
+  # session made the largest commit marker, for another follow-up than the one
+  # the record names, and that one never started.
+  local own cur
+  own=$(sc_own_commit "$1" "$2") || return 1
+  cur=$(sc_rec_get "$SC_SRC" 후속)
+  [ "$own" != "$cur" ] && ! sc_successor_started "$SC_BASE" "$cur"
+}
+
 sc_may() {
   # sc_may <actor> <state> <wait kind> <next> <seat state> — the transition
   # table. <state> empty means no record; <next> is one of the four states or
-  # `기동` (the `기동` flag of an opened record).
+  # `기동` (the `기동` flag of an opened record). The callers that move an
+  # `열었음` record also ask `sc_replaces_opened`.
   local a="$1" st="$2" wk="$3" nx="$4" seat="$5"
   case "$st" in
     '') [ "$nx" != "기동" ] ;;
@@ -425,6 +532,7 @@ sc_put() {
   local d="$1" s="$2" f="$3" now cur t
   shift 3
   sc_own_claim "$d" "$s" >/dev/null || { sc_log "선점이 더는 이 세션의 것이 아니다 — 기록을 쓰지 않는다"; return 3; }
+  sc_schema_ok "$SC_SRC" || return 1
   now=$(sc_iso "$(sc_now)")
   cur="$d/record.json"; t="$d/.record.$$"
   { if [ -f "$cur" ]; then cat "$cur"; else printf '{}'; fi; } \
@@ -519,17 +627,31 @@ sc_wait_cut() {
 # judge
 # ---------------------------------------------------------------------------
 
+sc_keep_asked() {
+  # sc_keep_asked <dir> <file> — keep a copy of a person's answers; the next
+  # judge without `--asked` passes it.
+  cp "$2" "$1/.asked.$$" 2>/dev/null && mv -f "$1/.asked.$$" "$1/asked"
+}
+
 sc_cmd_judge() {
-  # sc_cmd_judge <actor> <asked file or empty> — SC_* paths set.
-  local a="$1" asked="$2" d="$SC_D" st wk seat rc out verdict lines settled de now
+  # sc_cmd_judge <actor> <asked file or empty> [take-over] — SC_* paths set.
+  local a="$1" asked="$2" over="${3:-0}" d="$SC_D" st wk seat rc out verdict lines settled de now
   local keep=0 claimf qj at why
+  if [ -n "$asked" ]; then
+    [ -r "$asked" ] || sc_usage "--asked 파일을 읽을 수 없다: $asked"
+    # The helper below runs from the source's base, not from here.
+    case "$asked" in /*) ;; *) asked="$PWD/$asked" ;; esac
+  fi
+  sc_schema_ok "$SC_SRC" || return 1
   sc_identity "$d" "$a"
   if [ "$a" = "사람" ]; then
     # A person takes the claim only, and records nothing. Before the `done`
     # check: the re-kickoff also carries on a run that ended without `done`
     # (invalidated by a forced surface move, or past its wall-clock deadline).
-    sc_take "$d" "$SC_ACTOR" "$SC_SESSION" "${SC_HOLDER_PID:-$$}"
-    return
+    rc=0; sc_take "$d" "$SC_ACTOR" "$SC_SESSION" "${SC_HOLDER_PID:-$$}" "$over" || rc=$?
+    [ "$rc" != "3" ] || sc_holder_line "$d"
+    [ "$rc" != "0" ] || [ -z "$asked" ] || sc_keep_asked "$d" "$asked"
+    return "$rc"
   fi
   if [ ! -e "$SC_RD/done" ]; then
     sc_log "원천 런 $SC_SRC 에 done 이 없다 — 게이트가 끝낸 런이 아니라 판정하지 않는다"
@@ -555,8 +677,7 @@ sc_cmd_judge() {
   fi
 
   if [ -n "$asked" ]; then
-    [ -r "$asked" ] || { sc_release "$d" "$SC_CLAIM_N"; sc_usage "--asked 파일을 읽을 수 없다: $asked"; }
-    cp "$asked" "$d/.asked.$$" 2>/dev/null && mv -f "$d/.asked.$$" "$d/asked"
+    ! sc_keep_asked "$d" "$asked" || asked="$d/asked"
   elif [ -f "$d/asked" ]; then
     asked="$d/asked"
   fi
@@ -567,6 +688,7 @@ sc_cmd_judge() {
   [ -z "$asked" ] || extra+=(--asked "$asked")
   [ "$SC_ACTOR" != "호스트" ] || extra+=(--claim "$claimf")
   rc=0
+  SC_RK_CALLS=$((SC_RK_CALLS + 1))
   out=$(cd "$SC_BASE" 2>/dev/null && CLAUDE_CODE_SESSION_ID="$SC_SESSION" bash "$SC_REKICK" judge \
           --prev "$SC_SRC" --base "$SC_BASE" ${extra[@]+"${extra[@]}"} 2>/dev/null) || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
@@ -615,6 +737,7 @@ sc_cmd_judge() {
 sc_writer_begin() {
   # sc_writer_begin <actor or empty> <next state> — identity, claim, transition.
   local st wk seat rc
+  sc_schema_ok "$SC_SRC" || return 1
   sc_identity "$SC_D" "$1"
   rc=0; sc_take "$SC_D" "$SC_ACTOR" "$SC_SESSION" "${SC_HOLDER_PID:-$$}" || rc=$?
   [ "$rc" = "0" ] || return "$rc"
@@ -622,6 +745,11 @@ sc_writer_begin() {
   seat=$(sc_seat_state "$SC_RD")
   if ! sc_may "$SC_ACTOR" "$st" "$wk" "$2" "$seat"; then
     sc_log "기록 상태 ${st:-없음}${wk:+ · $wk} 에서 $2 로는 $SC_ACTOR 가 옮기지 않는다"
+    sc_release "$SC_D" "$SC_CLAIM_N"
+    return 1
+  fi
+  if [ "$st" = "열었음" ] && [ "$2" != "기동" ] && ! sc_replaces_opened "$SC_D" "$SC_SESSION"; then
+    sc_log "열었음 기록은 다음 개설 표지를 만든 사람이, 앞 후속이 기동된 적이 없을 때만 옮긴다"
     sc_release "$SC_D" "$SC_CLAIM_N"
     return 1
   fi
@@ -676,23 +804,12 @@ sc_cmd_release() {
   SC_CLAIM_N=$n
   st=$(sc_rec_get "$SC_SRC" 상태)
   if succ=$(sc_own_commit "$SC_D" "$SC_SESSION") \
-    && { [ "$st" != "열었음" ] || [ "$(sc_rec_get "$SC_SRC" 후속)" != "$succ" ]; }; then
+    && { [ "$st" != "열었음" ] || sc_replaces_opened "$SC_D" "$SC_SESSION"; }; then
     sc_decide "$SC_D" "$SC_SESSION" "$SC_ACTOR" '열지 않음' '' '' '동결 중단' '' null \
       '. + {"후속": $succ}' --arg succ "$succ" || rc=$?
   fi
   sc_release "$SC_D" "$n"
   return "$rc"
-}
-
-sc_successor_started() {
-  # sc_successor_started <follow-up id> — the follow-up's manifest exists and
-  # it was ever started (its run directory has a ledger path, or the record
-  # says so).
-  local id="$1"
-  [ -n "$id" ] || return 1
-  [ -f "$SC_BASE/docs/pipeline-run/$id.plan.md" ] || return 1
-  [ "$(sc_rec_get "$SC_SRC" 후속)" = "$id" ] && [ "$(sc_rec_get "$SC_SRC" 기동)" = "예" ] && return 0
-  [ -e "$SC_RUN_ROOT/$id/ledger-path" ]
 }
 
 sc_cmd_commit() {
@@ -710,7 +827,7 @@ sc_cmd_commit() {
     for f in "$SC_D"/commit.*; do
       [ -e "$f" ] || continue
       prev=$(sc_field "$f" 후속)
-      if sc_successor_started "$prev"; then
+      if sc_successor_started "$SC_BASE" "$prev"; then
         sc_log "앞 개설 표지의 후속 $prev 이 이미 기동됐다 — 새 표지를 만들지 않는다"
         return 3
       fi
@@ -727,6 +844,10 @@ sc_cmd_opened() {
   sc_identity "$SC_D" "$SC_ARG_ACTOR"
   SC_CLAIM_N=$(sc_own_claim "$SC_D" "$SC_SESSION") || { sc_log "이 세션이 쥔 선점이 없다"; return 3; }
   succ=$(sc_own_commit "$SC_D" "$SC_SESSION") || { sc_log "이 세션이 만든 개설 표지가 없다"; return 1; }
+  if [ "$(sc_rec_get "$SC_SRC" 상태)" = "열었음" ] && ! sc_replaces_opened "$SC_D" "$SC_SESSION"; then
+    sc_log "기록은 이미 열었음이고 $succ 은 그것을 대체하지 못한다 — 기록을 바꾸지 않는다"
+    return 1
+  fi
   sc_decide "$SC_D" "$SC_SESSION" "$SC_ACTOR" '열었음' '' '' '' "$(cat "$g")" null \
     '. + {"후속": $succ, "기동": "대기"}' --arg succ "$succ" || rc=$?
   sc_release "$SC_D" "$SC_CLAIM_N"
@@ -768,18 +889,28 @@ sc_cmd_started() {
 # scan — the host tick's model-free pass.
 # ---------------------------------------------------------------------------
 
-sc_scan_one() {
-  # sc_scan_one <run dir> <now> <applied epoch>
-  local rd="$1" now="$2" ap="$3" id ledger base de st wk seat why rc at ae
+sc_scan_target() {
+  # sc_scan_target <run dir> <applied epoch> — the run ended after the
+  # application time with the consent row, and its record is not of an unknown
+  # schema. Sets the SC_* paths and SC_SCAN_DONE (when it ended).
+  local rd="$1" id base
   id=$(basename "$rd")
-  sc_valid_id "$id" || return 0
-  [ -e "$rd/done" ] || return 0
-  ledger=$(sed -n '1p' "$rd/ledger-path" 2>/dev/null)
-  base=$(sc_base_of_ledger "$ledger") || return 0
+  sc_valid_id "$id" || return 1
+  [ -e "$rd/done" ] || return 1
+  base=$(sc_base_of_ledger "$(sed -n '1p' "$rd/ledger-path" 2>/dev/null)") || return 1
   sc_paths "$id" "$base"
-  de=$(sc_done_epoch "$rd" 2>/dev/null || true)
-  [ -n "$de" ] && [ "$de" -ge "$ap" ] || return 0
-  sc_consented "$SC_MAN" || return 0
+  SC_SCAN_DONE=$(sc_done_epoch "$rd" 2>/dev/null || true)
+  [ -n "$SC_SCAN_DONE" ] && [ "$SC_SCAN_DONE" -ge "$2" ] || return 1
+  sc_consented "$SC_MAN" || return 1
+  sc_schema_ok "$id"
+}
+
+sc_scan_act() {
+  # sc_scan_act <now> — what the host does with the current target, from the
+  # record as it stands: SC_SCAN_ACT is `판정`, or the reason of the
+  # `판정 누락` to write. 1 when there is nothing to do.
+  local now="$1" id="$SC_SRC" st wk seat ae
+  SC_SCAN_ACT=""
   st=$(sc_rec_get "$id" 상태); wk=$(sc_rec_get "$id" '대기 종류')
   case "$st" in
     '') ;;
@@ -787,55 +918,92 @@ sc_scan_one() {
       case "$wk" in
         '종료 정착') ;;
         '시작 하한')
-          at=$(sc_rec_get "$id" '다시 볼 시각'); ae=$(sc_epoch "$at")
-          [ -n "$ae" ] && [ "$now" -lt "$ae" ] && ! sc_wait_cut "$id" "$now" && return 0 ;;
-        '세션 판단') sc_wait_cut "$id" "$now" || return 0 ;;
-        *) return 0 ;;
+          ae=$(sc_epoch "$(sc_rec_get "$id" '다시 볼 시각')")
+          [ -n "$ae" ] && [ "$now" -lt "$ae" ] && ! sc_wait_cut "$id" "$now" && return 1 ;;
+        '세션 판단')
+          # Every session the host may start was started and the record is still
+          # unsettled: a child that gave the claim back, or a session cut with
+          # its tick, counted no attempt.
+          if [ "$(sc_line_count "$SC_D/session.launches")" -ge "$SC_LAUNCH_MAX" ]; then
+            SC_SCAN_ACT='판정 세션 실패'
+            return 0
+          fi
+          sc_wait_cut "$id" "$now" || return 1 ;;
+        *) return 1 ;;
       esac ;;
-    *) return 0 ;;
+    *) return 1 ;;
   esac
-  sc_claim_held "$SC_D" && return 0
-  seat=$(sc_seat_state "$rd")
+  seat=$(sc_seat_state "$SC_RD")
   if [ "$seat" = "없음" ]; then
-    [ "$wk" = "세션 판단" ] && [ "$st" = "대기 중" ] && return 0
-    rc=0; SC_FROM_SCAN=1 sc_cmd_judge 호스트 "" >/dev/null || rc=$?
-    sc_log "scan: $id 판정 (종료 $rc) — $(sc_rec_get "$id" 상태) $(sc_rec_get "$id" '대기 종류')"
+    [ "$wk" != "세션 판단" ] || return 1
+    SC_SCAN_ACT='판정'
     return 0
   fi
-  [ $((now - de)) -ge "$SC_MISS_SECONDS" ] || return 0
+  [ $((now - SC_SCAN_DONE)) -ge "$SC_MISS_SECONDS" ] || return 1
+  sc_knows_record "$SC_RD" || return 1
   if [ "$st" = "대기 중" ]; then
-    sc_wait_cut "$id" "$now" || return 0
-    why='대기 끊김'
-  elif [ "$seat" = "미상" ]; then why='좌석 생존 미상'
-  else why='좌석 생존'
+    sc_wait_cut "$id" "$now" || return 1
+    SC_SCAN_ACT='대기 끊김'
+  elif [ "$seat" = "미상" ]; then SC_SCAN_ACT='좌석 생존 미상'
+  else SC_SCAN_ACT='좌석 생존'
+  fi
+  return 0
+}
+
+sc_scan_one() {
+  # sc_scan_one <run dir> <now> <applied epoch>
+  local rc
+  sc_scan_target "$1" "$3" || return 0
+  sc_claim_held "$SC_D" && return 0
+  sc_scan_act "$2" || return 0
+  if [ "$SC_SCAN_ACT" = "판정" ]; then
+    [ "$SC_RK_CALLS" -lt "$SC_SCAN_JUDGE_MAX" ] || return 0
+    rc=0; SC_FROM_SCAN=1 sc_cmd_judge 호스트 "" >/dev/null < /dev/null || rc=$?
+    sc_log "scan: $SC_SRC 판정 (종료 $rc) — $(sc_rec_get "$SC_SRC" 상태) $(sc_rec_get "$SC_SRC" '대기 종류')"
+    return 0
   fi
   SC_SESSION="${SC_HOST_SESSION:-$(sc_uuid)}"; SC_ACTOR=호스트
-  rc=0; sc_take "$SC_D" 호스트 "$SC_SESSION" "$$" || rc=$?
-  [ "$rc" = "0" ] || return 0
-  if sc_may 호스트 "$(sc_rec_get "$id" 상태)" "$(sc_rec_get "$id" '대기 종류')" '판정 누락' "$seat"; then
-    sc_decide "$SC_D" "$SC_SESSION" 호스트 '판정 누락' '' '' "$why" '' null >/dev/null || true
-    sc_log "scan: $id 판정 누락 — $why"
+  sc_take "$SC_D" 호스트 "$SC_SESSION" "$$" || return 0
+  # Read again under the claim: the seat may have refreshed its wait, or judged.
+  if sc_scan_act "$2" && [ "$SC_SCAN_ACT" != "판정" ]; then
+    sc_decide "$SC_D" "$SC_SESSION" 호스트 '판정 누락' '' '' "$SC_SCAN_ACT" '' null >/dev/null || true
+    sc_log "scan: $SC_SRC 판정 누락 — $SC_SCAN_ACT"
   fi
   sc_release "$SC_D" "$SC_CLAIM_N"
 }
 
 sc_cmd_scan() {
-  local home="${1%/}" homes="$2" now ap rd rh
+  # Every ended run, whichever account it ran on: no model is called here. The
+  # one whose record was refreshed the longest ago comes first — a run with no
+  # record by when it ended — and what the two caps leave is the next tick's.
+  local now ap rd key rows="" t0 t
   if [ -e "$SC_OFF" ]; then
     sc_log "scan: successor.off 가 있어 호스트 자동 판정을 하지 않는다"
     return 0
   fi
-  now=$(sc_now)
+  now=$(sc_now); t0=$(date -u +%s)
   ap=$(sc_applied_epoch) || { sc_log "scan: applied-at 을 읽지 못했다"; return 0; }
   for rd in "$SC_RUN_ROOT"/*; do
     [ -d "$rd" ] || continue
-    rh=$(sed -n '1p' "$rd/config-dir" 2>/dev/null); rh=${rh%/}
-    if [ -n "$home" ] && [ "$rh" != "$home" ] \
-      && printf '%s' "$homes" | jq -e --arg d "$rh" 'any(.[]; .home == $d)' >/dev/null 2>&1; then
-      continue
+    sc_scan_target "$rd" "$ap" || continue
+    sc_scan_act "$now" || continue
+    key=$(sc_epoch "$(sc_rec_get "$SC_SRC" '갱신 시각')")
+    rows="$rows${key:-$SC_SCAN_DONE}$TAB$rd
+"
+  done
+  while IFS="$TAB" read -r key rd <&3; do
+    [ -n "$rd" ] || continue
+    if [ $(( $(date -u +%s) - t0 )) -ge "$SC_SCAN_SECONDS" ]; then
+      sc_log "scan: 시작한 지 ${SC_SCAN_SECONDS}초가 지나 남은 런은 다음 틱이 잇는다"
+      break
     fi
     sc_scan_one "$rd" "$now" "$ap"
-  done
+  done 3<<EOF
+$(printf '%s' "$rows" | sort -n -k1,1)
+EOF
+  t="$SC_ROOT/.last-scan.$$"
+  { printf '%s\n' "$(sc_iso "$(sc_now)")" > "$t" && mv -f "$t" "$SC_ROOT/last-scan"; } 2>/dev/null
+  rm -f "$t" 2>/dev/null
   return 0
 }
 
@@ -858,6 +1026,11 @@ sc_cmd_session() {
   sid=$(sc_uuid)
   SC_ACTOR=호스트; SC_SESSION="$sid"
   sc_take "$SC_D" 호스트 "$sid" "$$" || return
+  if [ "$(sc_rec_get "$SC_SRC" 상태)" != "대기 중" ] || [ "$(sc_rec_get "$SC_SRC" '대기 종류')" != "세션 판단" ]; then
+    sc_log "session: 선점하는 사이 $SC_SRC 의 기록이 세션 판단이 아니게 됐다"
+    sc_release "$SC_D" "$SC_CLAIM_N"
+    return 1
+  fi
   # One line per launch, outside the record: a child that gave the claim back
   # with the record still unsettled counts no attempt, so the host reads this
   # file too and starts no third session on the source.
@@ -869,6 +1042,9 @@ sc_cmd_session() {
     for v in $(compgen -e | grep '^CC_PIPELINE_' || true); do unset "$v"; done
     [ -z "$cfg" ] || export CLAUDE_CONFIG_DIR="$cfg"
     export CLAUDE_CODE_SESSION_ID="$sid"
+    # With no pipeline variable the session's hooks read it as a seat, and a
+    # host job raises no banner.
+    export CC_CMDS_SESSION_NOTIFY=0
     exec "$bin" -p "/cc-cmds:autopilot --successor $SC_SRC" --session-id "$sid"
   ) > "$SC_D/session.log" 2>&1 < /dev/null &
   child=$!
@@ -905,8 +1081,20 @@ sc_cmd_session() {
 }
 
 # ---------------------------------------------------------------------------
-# report and pending — read only, but for `applied-at`.
+# report and pending — `report` writes nothing at all, `pending` nothing but a
+# missing `applied-at`.
 # ---------------------------------------------------------------------------
+
+sc_ledger_end_epoch() {
+  # sc_ledger_end_epoch <ledger> — when the gate ended the run, from the ledger
+  # of a run whose directory was reclaimed: its ending row's time, else the
+  # file's modification time. 1 without an ending row.
+  local row v
+  row=$(grep -E '^- `자율 승인` ' "$1" 2>/dev/null | grep -F '| 결정=종료 |' | tail -1)
+  [ -n "$row" ] || return 1
+  v=$(printf '%s' "$row" | grep -oE '\| 시각=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' | sed 's/.*시각=//')
+  if [ -n "$v" ]; then sc_epoch "$v"; else cc_mtime "$1"; fi
+}
 
 sc_reason_text() {
   # The reason as one line per item: `금지선<TAB>L7<TAB>…` reads `L7 …`.
@@ -916,7 +1104,7 @@ sc_reason_text() {
 sc_first_line() {
   # sc_first_line <source> <ledger> <run dir> <now> — the report's first line,
   # then any further reason lines. Prints nothing for a run it cannot place.
-  local id="$1" ledger="$2" rd="$3" now="$4" f st wk at q nq up why err off="" de ap man succ who go
+  local id="$1" ledger="$2" rd="$3" now="$4" f st wk q nq why err off="" de="" ap man succ who go ended=0 scan
   f=$(sc_rec "$id")
   [ -e "$SC_OFF" ] && off=" (호스트 자동 판정 꺼짐)"
   err=$(sed -n '1p' "$SC_ROOT/$id/error" 2>/dev/null)
@@ -925,7 +1113,11 @@ sc_first_line() {
     case "$st" in
       열었음)
         succ=$(sc_rec_get "$id" 후속); who=$(sc_rec_get "$id" 담당); go=$(sc_rec_get "$id" 기동)
-        printf '후속 판정: 열었음 — 후속 %s · 담당 %s · 기동 %s' "$succ" "$who" "$go"
+        if [ "$go" = "대기" ]; then why="대기($(sc_rec_get "$id" '갱신 시각')부터)"
+        elif sc_successor_started "$(sc_rec_get "$id" 베이스)" "$succ"; then why="$go"
+        else why="$go(교대 기동 없음 · 시도 $(sc_line_count "$SC_ROOT/$id/start.launches")회)"
+        fi
+        printf '후속 판정: 열었음 — 후속 %s · 담당 %s · 기동 %s' "$succ" "$who" "$why"
         # A follow-up a newer marker replaced waits for a start that never comes.
         if [ "$go" = "대기" ] && ! sc_current_successor "$SC_ROOT/$id" "$succ"; then
           printf ' (더 새 개설 표지로 대체됨 — 기동하지 않음)'
@@ -957,22 +1149,29 @@ sc_first_line() {
     esac
     return 0
   fi
-  if [ ! -e "$rd/done" ]; then
+  if [ -d "$rd" ]; then
+    [ ! -e "$rd/done" ] || { ended=1; de=$(sc_done_epoch "$rd" 2>/dev/null || true); }
+  elif de=$(sc_ledger_end_epoch "$ledger" 2>/dev/null); then ended=1
+  fi
+  if [ "$ended" = "0" ]; then
     printf '후속 판정: 대상 아님 — 게이트가 끝낸 런이 아님\n'; return 0
   fi
   man="${ledger%.md}.plan.md"
   if ! sc_consented "$man"; then
     printf '후속 판정: 대상 아님 — 재킥오프 동의 없음\n'; return 0
   fi
-  de=$(sc_done_epoch "$rd" 2>/dev/null || true)
   ap=$(sc_applied_epoch 2>/dev/null || true)
-  if [ -n "$de" ] && [ -n "$ap" ] && [ "$de" -lt "$ap" ]; then
+  if [ -z "$ap" ] || { [ -n "$de" ] && [ "$de" -lt "$ap" ]; }; then
     printf '후속 판정: 대상 아님 — 적용 전에 끝남\n'; return 0
+  fi
+  if [ -d "$rd" ] && ! sc_knows_record "$rd" && [ "$(sc_seat_state "$rd")" != "없음" ]; then
+    printf '후속 판정: 대상 아님 — 이 판정을 모르는 버전으로 시작함\n'; return 0
   fi
   if [ -n "$de" ] && [ $((now - de)) -lt "$SC_MISS_SECONDS" ]; then
     printf '후속 판정: 판정 전 — 종료 뒤 10분이 지나지 않음\n'; return 0
   fi
-  printf '후속 판정: 판정 누락 — 판정 기록 없음%s%s\n' "${err:+ · $err}" "$off"
+  scan=$(sed -n '1p' "$SC_ROOT/last-scan" 2>/dev/null)
+  printf '후속 판정: 판정 누락 — 판정 기록 없음 · 마지막 훑기 %s%s%s\n' "${scan:-없음}" "${err:+ · $err}" "$off"
 }
 
 sc_cmd_report() {
@@ -1040,16 +1239,17 @@ sc_cmd_pending() {
 [ "${SUCCESSOR_SOURCE_ONLY:-0}" = "1" ] && return 0 2>/dev/null
 
 sc_main() {
-  local cmd="${1:-}" src="" base="" actor="" asked="" timeout="" ground="" question="" succ="" home="" homes="[]"
+  local cmd="${1:-}" src="" base="" actor="" asked="" timeout="" ground="" question="" succ="" over=0
   [ -n "$cmd" ] || sc_usage "명령이 없다"
   shift
-  sc_applied
+  [ "$cmd" = "report" ] || sc_applied
   case "$cmd" in
     report)
       [ $# -eq 2 ] || sc_usage "report <원장> <런 id>"
       sc_cmd_report "$1" "$2"; return ;;
   esac
   while [ $# -gt 0 ]; do
+    if [ "$1" = "--take-over" ]; then over=1; shift; continue; fi
     [ $# -ge 2 ] || sc_usage "$1 에 값이 없다"
     case "$1" in
       --source) src="$2" ;;
@@ -1060,15 +1260,15 @@ sc_main() {
       --ground) ground="$2" ;;
       --question) question="$2" ;;
       --successor) succ="$2" ;;
-      --home) home="$2" ;;
-      --homes) homes="$2" ;;
       *) sc_usage "알 수 없는 인자: $1" ;;
     esac
     shift 2
   done
   SC_ARG_ACTOR="$actor"
+  [ "$over" = "0" ] || { [ "$cmd" = "judge" ] && [ "$actor" = "사람" ]; } \
+    || sc_usage "--take-over 는 judge --actor 사람 에만 쓴다"
   case "$cmd" in
-    scan) sc_cmd_scan "$home" "$homes"; return ;;
+    scan) sc_cmd_scan; return ;;
     pending) [ -n "$base" ] || sc_usage "pending --base <base>"; sc_cmd_pending "$base"; return ;;
   esac
   sc_valid_id "$src" || sc_usage "--source 가 런 id 가 아니다: $src"
@@ -1083,7 +1283,7 @@ sc_main() {
   case "$cmd" in
     judge)
       case "$actor" in 좌석|호스트|사람) ;; *) sc_usage "judge --actor 는 좌석·호스트·사람 중 하나다" ;; esac
-      sc_cmd_judge "$actor" "$asked" ;;
+      sc_cmd_judge "$actor" "$asked" "$over" ;;
     await)
       case "$timeout" in ''|*[!0-9]*) sc_usage "await --timeout <초>" ;; esac
       sc_cmd_await "$timeout" ;;
