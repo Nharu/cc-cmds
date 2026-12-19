@@ -294,11 +294,13 @@ act --kind judgment   -- 등급=1 '판단 부류=<열세 값>' 기준=<…> '되
 act --kind clause     -- id=<절 id> 상태=<충족|불가능|보류> 근거=<…> | 상태=이관 | 상태=충족 (근거 처분이 CI 결과인 절)
 act --kind clause-exec --segment - -- 절=<절 id> [트리=<세그먼트 id>] [분리=예] <argv…>
 act --kind blocked    -- 스코프=run  원인=해소 사유=<선행 막힘의 사유> 근거=<…>
-act --kind blocked    -- 스코프=cone 원인=막힘 사유=<…> 근거=<…> '앵커 세그먼트=<id>' ['의존 세그먼트=<CSV>']
+act --kind blocked    -- 스코프=cone 원인=막힘 사유=<…> 근거=<…> '앵커 세그먼트=<id>' ['의존 세그먼트=<CSV>'] ['미완 선행=<CSV>']
 act --kind obligation -- '의무 id=<RO-…>' 근거=<…>
 act --kind obligation-done -- 동일성=<problem 행의 동일성> 근거=<원장에서 찾을 수 있는 객체를 지목>
 act --kind obligation-drop -- 동일성=<problem 행의 동일성> 근거=<원장에서 찾을 수 있는 객체를 지목>
 ```
+
+**A cone anchored on a segment that stops only because a `선행` or `머지 순서` predecessor it names was parked carries `'미완 선행=<that predecessor id>'`; a cone whose anchor has a cause of its own carries none.** The gate refuses the row when an id is not such a predecessor of the anchor or is not parked.
 
 **A segment planned with `--from-declaration` takes no `선언 파일 집합` on any later row either.** The gate writes that set on the planning row and again on a re-declaration row after a re-convergence moves it; a value you pass anyway is replaced with the gate's and leaves a warning. A segment planned without a declaration still carries the set you pass on its planning row.
 

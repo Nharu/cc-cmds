@@ -861,6 +861,78 @@ out=$(cjdg "$CR14B")
 check "12e: 의존 park 의 선행이 park 가 아니면 원인해소 세그먼트 대기다" \
   "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
 
+# 14C–14G — a router run's dependency park. The router's cone act writes its
+# row through `gate_record_cone`, which this helper calls in the gate sourced
+# for its definitions, on the source run's files; the row names the target
+# alias in `대상`, so only the new cone reading can tell the park.
+# cr_cone <label> <anchor> [field…] — one cone row, asserted to be the only
+# row the call added and to carry the router's shape. The chain variable is
+# moved onto the gate's row so later fixture rows link to it.
+cr_cone() {
+  local label="$1" a="$2" n0 n1 rc=0 last
+  shift 2
+  n0=$(grep -c '^- `blocked` ' "$FX_LEDGER")
+  CC_GATE_SOURCE_ONLY=1 bash -c '
+    g=$1; m=$2; rid=$3; rd=$4; led=$5; gr=$6; a=$7; shift 7
+    . "$g" >/dev/null 2>&1 || exit 97
+    set +e
+    unset CC_GATE_SOURCE_ONLY
+    MANIFEST=$m; RUN_ID=$rid; RUN_DIR=$rd; LEDGER=$led; GRANT=$gr
+    gate_record_cone cc-cmds 스코프=cone 원인=막힘 "사유=선행 park" 근거=픽스처 "앵커 세그먼트=$a" "$@"
+  ' _ "$GATE_SH" "$BASE/docs/pipeline-run/$FX_RUN_ID.plan.md" "$FX_RUN_ID" "$FX_RUN_DIR" "$FX_LEDGER" \
+    "$BASE/docs/pipeline-grant/$FX_RUN_ID.md" "$a" "$@" 2>"$WORK/cr-cone.err" || rc=$?
+  n1=$(grep -c '^- `blocked` ' "$FX_LEDGER")
+  last=$(grep '^- `blocked` ' "$FX_LEDGER" | tail -n 1)
+  check "12e: $label — 기록기가 종료 0 이고 blocked 행 하나만 늘린다" "$rc/$((n1 - n0))" "0/1"
+  [ "$rc/$((n1 - n0))" = "0/1" ] || tail -3 "$WORK/cr-cone.err" >&2
+  check "12e: $label — 늘어난 행은 대상=cc-cmds 인 cone 행이다" \
+    "$(cr_has "$last" '대상=cc-cmds')/$(cr_has "$last" '스코프=cone')/$(cr_has "$last" "앵커 세그먼트=$a")" "예/예/예"
+  FX_PREV=$(tail -n 1 "$FX_LEDGER" | tr -d '\n' | shasum -a 256 | cut -d' ' -f1)
+}
+# cr_has <row> <field> — 예 when the row carries that field exactly.
+cr_has() { case " | $1 | " in *" | $2 | "*) printf '예' ;; *) printf '아니오' ;; esac; }
+# cr_seg <id> <상태> [머지 순서] — a segment row that may carry `머지 순서`.
+cr_seg() {
+  if [ -n "${3:-}" ]; then fx_row segment "id=$1" "상태=$2" "워크트리=$FX_RUN_DIR" "머지 순서=$3"
+  else fx_segment "$1" "$2"; fi
+}
+# cr_pred <run> — the run with A parked on a record whose cause has cleared.
+cr_pred() { cr_src "$1"; cr_rec 'A#1.md' "$CR_CMD" "$CR_BR"; cr_park A 'A#1.md'; }
+
+# 14C — A's cone names its merge-order successor B, parked with it.
+CR14C=20261101-ae000314
+cr_pred "$CR14C"; cr_seg B 구현 A; cr_cone 14C A; cr_seg B park A; cr_end
+out=$(cjdg "$CR14C")
+check "12e: 라우터 cone 의 머지 순서 후속은 선행의 원인 기록 하나로 판정되고 B 몫의 대기가 없다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')/$(fired "$out")" "허용/0/1/1/"
+[ "$(col "$out" 판정)" = "허용" ] || { printf '%s\n' "$out"; tail -2 "$WORK/rk.err"; } >&2
+# 14D — B also anchors a cone of its own that names no `미완 선행`.
+CR14D=20261101-ae000414
+cr_pred "$CR14D"; cr_seg B 구현 A; cr_cone 14D A; cr_cone 14D-자기 B; cr_seg B park A; cr_end
+out=$(cjdg "$CR14D")
+check "12e: 후속이 미완 선행 없는 자기 cone 을 가지면 자기 원인으로 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+# 14E — B's own cone names A in `미완 선행`.
+CR14E=20261101-ae000514
+cr_pred "$CR14E"; cr_seg B 구현 A; cr_cone 14E B '미완 선행=A'; cr_seg B park A; cr_end
+out=$(cjdg "$CR14E")
+check "12e: 미완 선행 을 실은 자기 cone 의 후속은 선행의 원인으로 판정되고 대기가 없다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)" "허용/0"
+check "12e: 그 cone 행에 미완 선행 이 그대로 남는다" \
+  "$(cr_has "$(grep '^- `blocked` ' "$FX_LEDGER" | tail -n 1)" '미완 선행=A')" "예"
+# 14F — A ran again after B parked.
+CR14F=20261101-ae000614
+cr_pred "$CR14F"; cr_seg B 구현 A; cr_cone 14F A; cr_seg B park A; fx_segment A 구현; cr_end
+out=$(cjdg "$CR14F")
+check "12e: 라우터 cone 의 선행이 park 에서 풀려 진행했으면 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+# 14G — the router declared B in A's cone, but B's `선행`/`머지 순서` does not reach A.
+CR14G=20261101-ae000714
+cr_pred "$CR14G"; cr_seg B 구현; cr_seg B park; cr_cone 14G A '의존 세그먼트=A,B'; cr_end
+out=$(cjdg "$CR14G")
+check "12e: 선언 축으로 앵커에 닿지 않는 cone 구성원은 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+
 # 15 — the record the answer names is not in the run directory.
 CR15=20261101-ae000015
 cr_src "$CR15"; cr_park B 'B#1.md'; cr_end

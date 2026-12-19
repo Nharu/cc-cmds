@@ -764,7 +764,13 @@ EOF
 #                                     아님 — `gate_segment_dep_park_unmet`:
 #                                     the keys when the segment's last
 #                                     `blocked` row is a dependency park
-#   target-of <seg>                   <target alias> | 미상 —
+#   cone-dep-park <seg>               <predecessor keys, space-joined> | 아님 |
+#                                     미상 — `gate_segment_cone_dep_park_unmet`:
+#                                     the keys when the segment's park stands
+#                                     only on a router run's cone rows for
+#                                     parked predecessors; 미상 when the gate
+#                                     could not tell
+#   target-of <seg>                  <target alias> | 미상 —
 #                                     `gate_segment_target_alias`
 #
 # The context is the caller's to choose and the gate functions trust it: for
@@ -865,6 +871,9 @@ ROWS
       dep-park)
         v=$(gate_segment_dep_park_unmet "$a1" 2>"$err") || rc=$?
         case "$rc" in 0) printf "%s" "$v" ;; 1) printf "아님" ;; *) printf "미상" ;; esac ;;
+      cone-dep-park)
+        v=$(gate_segment_cone_dep_park_unmet "$a1" 2>"$err") || rc=$?
+        case "$rc" in 0) printf "%s" "$v" ;; 1) printf "아님" ;; *) printf "미상" ;; esac ;;
       target-of)
         v=$(gate_segment_target_alias "$a1" 2>"$err")
         if [ -n "$v" ]; then printf "%s" "$v"; else printf "미상"; fi ;;
@@ -948,7 +957,7 @@ EOF
           esac ;;
         *) out='판정불가' ;;
       esac ;;
-    dep-park)
+    dep-park|cone-dep-park)
       # `아님`, or the unmet predecessors' keys joined by single spaces.
       case "$out" in
         아님) ;;
@@ -3013,6 +3022,20 @@ rk_continue_settle_records() {
   done
 }
 
+# rk_dep_preds <key> <err file> — the predecessor keys a parked segment's
+# dependency park waits on (space-joined), `아님` when its park is its own, or
+# `미상`. The driver's dependency park (`dep-park`) is asked first and answers
+# when it is not `아님`. A `세그먼트 park` answer inside the segment's last park
+# stretch is a cause of its own, so it gives `아님` before a router run's cone
+# rows are read (`cone-dep-park`).
+rk_dep_preds() {
+  local v
+  v=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1")
+  if [ "$v" != "아님" ]; then printf '%s' "$v"; return 0; fi
+  if [ -n "$(rk_park_answer_records "$1")" ]; then printf '아님'; return 0; fi
+  rk_gate cone-dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1"
+}
+
 # rk_cause_records — the causes a `종료 부류=이어감` run stopped on, one
 # `<종류><TAB><값>` line each, each value once:
 #   기록<TAB><기록 이름>     a record whose cause must be gone (`<이름>` under
@@ -3025,8 +3048,12 @@ rk_continue_settle_records() {
 #                            dependency park from another, asked of a person.
 # A parked segment is one whose last `segment` row is `park`. Its cause is the
 # record its person's `세그먼트 park` answer names (`rk_park_answer_records`);
-# a dependency park (the gate's `dep-park`) has none of its own and stands for
-# its predecessors', which are parked segments counted themselves. With no
+# a dependency park (`rk_dep_preds`) has none of its own and stands for its
+# predecessors', which are parked segments counted themselves. A dependency
+# park is the driver's (`dep-park`), or a router run's (`cone-dep-park`): the
+# segment is a member of a parked predecessor's cone and reaches it through
+# its `선행`/`머지 순서`, or its own cone names that predecessor in
+# `미완 선행`. With no
 # parked segment, the causes are the evidence-request records of the clauses
 # settled `불가능으로 정산하고 이어 가기`; with one, those records are not
 # causes.
@@ -3048,7 +3075,7 @@ EOF
     return 0
   fi
   for key in $parked; do
-    dp=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$key")
+    dp=$(rk_dep_preds "$key" "$err")
     case "$dp" in
       아님)
         got=$(rk_park_answer_records "$key")
@@ -3076,7 +3103,7 @@ EOF
             case "$seen" in *" $d "*) continue ;; esac
             seen="$seen$d "
             if [ "$(rk_seg_last_state "$d")" != "park" ]; then nonpark=1; continue; fi
-            r=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$d")
+            r=$(rk_dep_preds "$d" "$err")
             case "$r" in
               아님|미상) ;;
               *) q="$q $r" ;;

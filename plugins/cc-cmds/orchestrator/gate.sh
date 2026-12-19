@@ -41271,6 +41271,42 @@ gate_record_cone() {
     return "$GATE_EXIT_VOCAB"
   fi
 
+  # `미완 선행` SAYS THE ANCHOR STOPPED ONLY BECAUSE ITS PREDECESSORS PARKED.
+  # The router writes it on a cone it anchors on a segment that waits on a
+  # parked `선행` or `머지 순서` predecessor and has no cause of its own, and the
+  # rekick seat's `gate_segment_cone_dep_park_unmet` reads such a row as a
+  # dependency park on those predecessors instead of a cause of its own. So the
+  # claim is checked here rather than taken on trust: the anchor is a segment,
+  # and every token is one of its `선행 ∪ 머지 순서` whose last `segment` row is
+  # `park`. A value with no token is refused too, since the reader takes it as
+  # absent. The other cone callers inside the gate never pass the field.
+  local uarg uhave=0 uval="" utoks ut udeps ubad=""
+  for uarg in "$@"; do
+    case "$uarg" in '미완 선행='*) uhave=1; uval=${uarg#'미완 선행='} ;; esac
+  done
+  if [ "$uhave" = "1" ]; then
+    if [ -z "$(gate_segment_field "$anchor" '상태')" ]; then
+      warn "\`미완 선행\` needs a segment anchor — $anchor has no segment row"
+      return "$GATE_EXIT_VOCAB"
+    fi
+    gate_dep_tokens_into utoks "$uval"
+    if [ -z "$utoks" ]; then
+      warn "\`미완 선행\` names no predecessor (observed: ${uval:-(empty)}) — leave the field out when the anchor has a cause of its own"
+      return "$GATE_EXIT_VOCAB"
+    fi
+    udeps=" $(gate_chain_deps_of "$anchor") "
+    for ut in $utoks; do
+      case "$udeps" in
+        *" $ut "*) [ "$(gate_segment_field "$ut" '상태')" = "park" ] || ubad="$ubad $ut(park 아님)" ;;
+        *) ubad="$ubad $ut(선행 아님)" ;;
+      esac
+    done
+    if [ -n "$ubad" ]; then
+      warn "\`미완 선행\` has to name parked \`선행\`/\`머지 순서\` predecessors of the anchor $anchor — refused:${ubad}"
+      return "$GATE_EXIT_VOCAB"
+    fi
+  fi
+
   derived=$(gate_cone_members "$anchor" | tr '\n' ',' | sed 's/,$//')
   if [ -z "$derived" ]; then
     warn "the cone is empty — a cone that does not even contain its anchor is not recorded"
@@ -51393,6 +51429,107 @@ gate_segment_dep_park_unmet() {
   printf '%s' "$v" | tr ',' ' '
 }
 
+gate_segment_cone_dep_park_unmet() {
+  # gate_segment_cone_dep_park_unmet <segment> — the router run's dependency
+  # park. Print the predecessors the segment waits on, space-separated in
+  # ledger order, and return 0 when its current park stands only on them;
+  # return 1 when it does not, and 2 when the rows contradict the segment's
+  # declared dependencies. Reads `$LEDGER` and writes nothing.
+  #
+  # A ROUTER'S CONE ROW CARRIES THE ALIAS IN `대상`, so
+  # `gate_segment_dep_park_unmet` never sees it. The rows read here are the
+  # `blocked` rows after the segment's last `segment` row that is not `park`,
+  # the same park stretch `rk_park_answer_records` reads, in this order:
+  #   1. a row with `대상=<segment>` is a cause of its own (the driver's rows
+  #      were already read by `gate_segment_dep_park_unmet`) → 1;
+  #   2. cone rows anchored on the segment count only when every one of them
+  #      names a non-empty `미완 선행` (which `gate_record_cone` checked); the
+  #      union of those values is the candidate set, otherwise → 1;
+  #   3. with no cone of its own, the anchors of other `막힘`/`거절 소진` cone
+  #      rows whose `의존 세그먼트` names the segment are the candidates, and
+  #      none → 1;
+  #   4. every candidate has to be reached from the segment by following
+  #      `gate_chain_deps_of` repeatedly. An own-cone candidate outside that set
+  #      → 2; another cone's anchor outside it → 1, because a cone also takes
+  #      members by ancestry, defect identity or a run-scope step, and a member
+  #      held for those reasons is not released with its anchor's cause.
+  # The free sentences (`사유`, `근거`) are never read.
+  local s="${1:-}" lines line v toks t own=0 cands=" " ocands=" " reach=" " seen q nxt d
+  [ -n "$s" ] || return 1
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 1
+  lines=$(GATE_CDP_S="$s" awk '
+    function fv(k,   n, i, s, p, f, last) {
+      n = split($0, f, "|"); last = ""
+      for (i = 2; i <= n; i++) {
+        s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+        p = index(s, "=")
+        if (p > 0 && substr(s, 1, p - 1) == k) last = substr(s, p + 1)
+      }
+      return last
+    }
+    index($0, "- `segment` ") == 1 {
+      if (fv("id") != ENVIRON["GATE_CDP_S"]) next
+      st = fv("상태")
+      if (st != "park") l0 = NR
+      next
+    }
+    index($0, "- `blocked` ") == 1 { nb++; br[nb] = $0; bl[nb] = NR }
+    END {
+      S = ENVIRON["GATE_CDP_S"]
+      if (st != "park") { print "NOTPARK"; exit }
+      for (i = 1; i <= nb; i++) {
+        if (bl[i] <= l0) continue
+        $0 = br[i]
+        if (fv("대상") == S) { print "SELF"; exit }
+        if (fv("스코프") != "cone") continue
+        a = fv("앵커 세그먼트")
+        if (a == S) { print "OWN\t" fv("미완 선행"); continue }
+        c = fv("원인")
+        if (c != "막힘" && c != "거절 소진") continue
+        n = split(fv("의존 세그먼트"), tk, ",")
+        for (j = 1; j <= n; j++) if (tk[j] == S) { if (a != "") print "OTHER\t" a; break }
+      }
+    }' "$LEDGER" 2>/dev/null) || return 2
+  while IFS= read -r line; do
+    case "$line" in
+      NOTPARK|SELF) return 1 ;;
+      OWN$'\t'*)
+        v=${line#*$'\t'}
+        gate_dep_tokens_into toks "$v"
+        [ -n "$toks" ] || return 1
+        own=1
+        for t in $toks; do
+          case "$cands" in *" $t "*) ;; *) cands="$cands$t " ;; esac
+        done ;;
+      OTHER$'\t'*)
+        t=${line#*$'\t'}
+        case "$ocands" in *" $t "*) ;; *) ocands="$ocands$t " ;; esac ;;
+    esac
+  done <<EOF
+$lines
+EOF
+  [ "$own" = "1" ] || cands=$ocands
+  [ "$cands" != " " ] || return 1
+  seen=" $s "; q=$(gate_chain_deps_of "$s")
+  while [ -n "$q" ]; do
+    nxt=""
+    for d in $q; do
+      case "$seen" in *" $d "*) continue ;; esac
+      seen="$seen$d "; reach="$reach$d "
+      nxt="$nxt $(gate_chain_deps_of "$d")"
+    done
+    q=${nxt# }
+  done
+  for t in $cands; do
+    case "$reach" in
+      *" $t "*) : ;;
+      *) if [ "$own" = "1" ]; then return 2; else return 1; fi ;;
+    esac
+  done
+  v=${cands# }
+  printf '%s' "${v% }"
+}
+
 gate_rekick_p0_residual() {
   # gate_rekick_p0_residual [<ledger>] [<manifest>] — print one
   # `<segment>\t<report>` line per segment parked at the re-check cap with P0
@@ -51413,8 +51550,10 @@ gate_rekick_p0_residual() {
   #
   # DEPENDENCIES ARE COUNTED TRANSITIVELY. C waiting on B waiting on A, with A
   # the P0 park, admits B and then C; the walk repeats until nothing is added.
-  # A dependent left by a writer that names no `미완 선행` is not admitted, so
-  # the answer there is the conservative one — `해당없음` and a person.
+  # Only a `blocked` row with `대상=<segment>` is read as a dependency park
+  # here, so a router run's cone row, whose `대상` is the target alias, is not
+  # admitted even when it names `미완 선행`, and the answer there is the
+  # conservative one — `해당없음` and a person.
   local LEDGER="${1:-${LEDGER:-}}" MANIFEST="${2:-${MANIFEST:-}}"
   local segs sid rep p0lines="" acc=" " deps d changed allin st
   [ -n "$LEDGER" ] && [ -f "$LEDGER" ] || return 1
