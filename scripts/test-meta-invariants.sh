@@ -2454,7 +2454,8 @@ lead_sp=$(screen_para "$AP_ROUTER")
 shift_sp=$(screen_para "$RS_REFS/visual-dispatch.md")
 for lit in \
   '`visual-check.sh approval <스냅숏 design_doc> --screens <ids, comma-separated>`' \
-  'A failure line ends `(화면 <id>)`' \
+  'A failure line names the screen as `화면 <id>`, with or without parentheses' \
+  'the gate'"'"'s `stale-screens --manifest <매니페스트>` names a screen whose approval no answer of this run gave' \
   'whose `**대상 화면**` names that screen' \
   'with a warning containing `시각 승인 풀림`'
 do
@@ -2466,6 +2467,29 @@ for pair in "implement:$SK/implement/SKILL.md" "implement-unattended:$SK/impleme
   check "${pair%%:*} 가 슬라이스의 화면으로 승인 술어를 읽는다" \
     "$(mo_count "$(cat "${pair#*:}")" 'approval <document> --screens <the slice'"'"'s screen ids, comma-separated>`')" "1"
 done
+# Per-screen approval is written by one stage and read by three others, so the
+# sentences they share are pinned: the publish stage clears approvals this run
+# did not give before it picks a batch, re-checks the files the record's own
+# scan took and judges them screen by screen, and leaves the kept lines to the
+# attachment; the reflection reads one source per seat; the morning report reads
+# each screen's own lines.
+while IFS='|' read -r who file lit; do
+  [ -n "$file" ] || continue
+  n=$(grep -cF -- "$lit" "$SK/$file" || true)
+  check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done <<'EOF'
+다시 물을 화면|visual-publish-unattended/SKILL.md|**Before every `next-batch` call, clear the approvals that do not stand in this run**: run `<the gate's absolute path> stale-screens --manifest "$CC_PIPELINE_MANIFEST"`
+화면별 기계 검사|visual-publish-unattended/SKILL.md|**The record's machine check covers the record's target screens' files and no other**
+화면별 기계 검사|visual-publish-unattended/SKILL.md|the same files its own `scan` took, not only the approved ones
+화면별 기계 검사|visual-publish-unattended/SKILL.md|Exit 1 → judge each screen answered `승인` on its own, against the output kept when the record was written
+화면별 예외|visual-publish-unattended/SKILL.md|That write puts no `**어긋남 예외**` line: the line is the interactive approval's alone
+화면별 예외|_common/approval-reflection.md|Neither seat reads the
+화면별 예외|_common/approval-reflection.md|- **What `<k>` counts.** In a halt record
+화면별 예외|_common/approval-reflection.md|attachment that name a scope screen, and nothing else; interactive, it is
+화면별 반영 보고|autopilot/references/act3-report.md|read each screen's `**화면 반영**` line where this item says `**문서 반영**`
+화면별 반영 보고|autopilot/references/act3-report.md|With no `**문서 반영**` and no `**화면 반영**` line other than `불요`, leave the section out
+화면별 답 안내|autopilot/references/act3-report.md|When that record offers `화면별 판정` — it asks about two screens or more
+EOF
 
 # ---------------------------------------------------------------------------
 # 6e-8. Overwriting the shared runtime shows what it voids, and a person's

@@ -19065,18 +19065,70 @@ visual_publish_refused_screens() {
   visual_publish_screen_last_verdicts | awk '{ id = $1; sub(/^[^ ]+ /, "") } $0 == "거부" { print id }'
 }
 
+visual_publish_screen_refusals() {
+  # visual_publish_screen_refusals — one `<screen id>\t<중단 기록>\t<선택지>`
+  # line per screen of `visual_publish_refused_screens`, naming the answer that
+  # last refused it, in the ledger order of those answers.
+  local row f rec opt id v out=''
+  [ -n "${RUN_DIR:-}" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    case "${f##*/}" in S2P#*.md) ;; *) continue ;; esac
+    [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
+    rec="$RUN_DIR/halt/${f##*/}"
+    halt_step_has_prefix "$rec" '시각-판정' || continue
+    opt=$(visual_row_value "$row" '선택지')
+    while read -r id v; do
+      [ -n "$id" ] || continue
+      out=$(printf '%s\n' "$out" | awk -F '\t' -v s="$id" 'NF && $1 != s')
+      [ "$v" != '거부' ] || out="${out:+$out$'\n'}$id"$'\t'"$rec"$'\t'"$opt"
+    done <<EOS
+$(visual_row_screen_verdicts "$row" "$rec")
+EOS
+  done <<EOF
+$(run_section_rows '중단 답' 2>/dev/null || true)
+EOF
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+visual_publish_stale_screens() {
+  # visual_publish_stale_screens <document path> — the screens whose lines read
+  # as approved but do not stand in this run, one per line in C-locale order:
+  # `visual-check.sh screen-states` says `승인` and `visual_screen_provenance`
+  # fails — a line an earlier run or an interactive approval wrote. The
+  # selector of the next batch reads the lines alone and takes such a screen as
+  # done, so the publish stage removes these lines before it selects. A screen
+  # that waits for its reflection, or whose reflection failed, is not one: the
+  # reflection goes first. Nor is a screen a person refused in this run.
+  # Nothing in a run without the publish stage or over a document-level
+  # sidecar.
+  local id refused
+  manifest_has_visual_publish_step || return 0
+  visual_sidecar_per_screen "${1:-}" || return 0
+  refused=" $(visual_publish_refused_screens | tr '\n' ' ')"
+  for id in $( { bash "$ORCH_DIR/visual-check.sh" screen-states "$1" 2>/dev/null || true; } \
+               | awk '{ id = $1; sub(/^[^ ]+ /, "") } $0 == "승인" { print id }'); do
+    case "$refused" in *" $id "*) continue ;; esac
+    visual_screen_provenance "$id" >/dev/null || printf '%s\n' "$id"
+  done
+}
+
 visual_publish_unrefused_waiting() {
-  # visual_publish_unrefused_waiting <document path> — the first screen whose
-  # state (`visual-check.sh screen-states`) is `승인 없음` or `승인 무효` and
-  # that a person did not refuse in this run, or nothing when every such
-  # screen was refused (or there is none, or the states cannot be read).
-  local refused
+  # visual_publish_unrefused_waiting <document path> — the first screen still
+  # to be asked in this run: one whose state (`visual-check.sh screen-states`)
+  # is `승인 없음` or `승인 무효` and that a person did not refuse in this run,
+  # else one whose approval does not stand here (`visual_publish_stale_screens`).
+  # Nothing when there is none, or the states cannot be read.
+  local refused w
   refused=$(visual_publish_refused_screens)
-  bash "$ORCH_DIR/visual-check.sh" screen-states "$1" 2>/dev/null \
+  w=$( { bash "$ORCH_DIR/visual-check.sh" screen-states "$1" 2>/dev/null || true; } \
     | awk -v r="$(printf '%s' "$refused" | tr '\n' ' ')" '
         BEGIN { n = split(r, a, " "); for (i = 1; i <= n; i++) R[a[i]] = 1 }
         { id = $1; sub(/^[^ ]+ /, "") }
-        ($0 == "승인 없음" || $0 == "승인 무효") && !(id in R) { print id; exit }'
+        ($0 == "승인 없음" || $0 == "승인 무효") && !(id in R) && !hit { print id; hit = 1 }')
+  [ -n "$w" ] || w=$(visual_publish_stale_screens "$1" | sed -n 1p)
+  [ -z "$w" ] || printf '%s\n' "$w"
 }
 
 visual_publish_standing_refusal() {
@@ -19092,19 +19144,24 @@ visual_publish_standing_refusal() {
   #
   # A `시각-판정` ANSWER REFUSES BY SCREEN. Its row refuses when the verdict on
   # any screen it judged is `거부` (`visual_row_screen_verdicts`; an older row's
-  # `거부` refuses every screen of its record), and that refusal stands only
-  # while every screen still unapproved was refused in this run
-  # (`visual_publish_unrefused_waiting`): a refusal of some screens leaves the
-  # others to be asked, and the slices that wait on them go on. That narrowing
-  # holds only over a sidecar read screen by screen (`visual_sidecar_per_screen`);
-  # with no sidecar, or one still carrying the document-level line, a `거부`
-  # stands as it always did.
+  # `거부` refuses every screen of its record). Over a sidecar read screen by
+  # screen (`visual_sidecar_per_screen`) the screens are asked in batches, so
+  # an answer to a later batch says nothing of a screen an earlier one refused:
+  # each screen keeps its last verdict over all these rows, the refusal is there
+  # while any screen's is `거부`, and the record named is the one whose answer
+  # refused last. It stands only while every screen still to be asked was
+  # refused in this run (`visual_publish_unrefused_waiting`): a refusal of some
+  # screens leaves the others to be asked, and the slices that wait on them go
+  # on. An answer to a `디자인-시스템-판정` or a `발행-실패` replaces what the
+  # screen answers before it left. With no sidecar, or one still carrying the
+  # document-level line, the last row alone decides and a `거부` stands whole.
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
   # here, so none of them can see an approval the others see refused.
-  local row f by opt rec st='' out='' verdicts
+  local row f by opt rec st='' out='' verdicts per='' refs='' id v
   [ -n "${RUN_DIR:-}" ] || return 1
+  visual_sidecar_per_screen "${DOC:-}" && per=1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(visual_row_value "$row" '중단 기록')
@@ -19115,21 +19172,32 @@ visual_publish_standing_refusal() {
     opt=$(visual_row_value "$row" '선택지')
     if halt_step_has_prefix "$rec" '시각-판정'; then
       verdicts=$(visual_row_screen_verdicts "$row" "$rec")
-      if [ "$opt" = "거부" ] || printf '%s\n' "$verdicts" | grep ' 거부$' >/dev/null; then
+      if [ -n "$per" ] && [ -n "$verdicts" ]; then
+        while read -r id v; do
+          refs=$(printf '%s\n' "$refs" | awk -F '\t' -v s="$id" 'NF && $1 != s')
+          [ "$v" != '거부' ] || refs="${refs:+$refs$'\n'}$id"$'\t'"$rec"$'\t'"$opt"
+        done <<EOS
+$verdicts
+EOS
+        st=''; out=''
+        if [ -n "$refs" ]; then st='거부'; out=${refs##*$'\n'}; out=${out#*$'\t'}; fi
+      elif [ "$opt" = "거부" ] || printf '%s\n' "$verdicts" | grep ' 거부$' >/dev/null; then
         st='거부'; out="$rec"$'\t'"$opt"
       else
         st=''; out=''
       fi
     elif halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
+      refs=''
       if [ "$opt" = "거부" ]; then st='거부'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     elif halt_step_has_prefix "$rec" '발행-실패'; then
+      refs=''
       if [ "$opt" = "발행하지 않음" ]; then st='무효'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     fi
   done <<EOF
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
   [ -n "$st" ] || return 1
-  if [ "$st" = '거부' ] && visual_sidecar_per_screen "${DOC:-}" && halt_step_has_prefix "${out%%$'\t'*}" '시각-판정' \
+  if [ "$st" = '거부' ] && [ -n "$per" ] && halt_step_has_prefix "${out%%$'\t'*}" '시각-판정' \
      && [ -n "$(visual_publish_unrefused_waiting "$DOC")" ]; then
     return 1
   fi
@@ -19154,6 +19222,43 @@ visual_publish_latest_screen_record() {
   printf '%s' "$best"
 }
 
+visual_screen_provenance() {
+  # visual_screen_provenance <screen id> — 0 when the `**화면 승인**` line of
+  # that screen of the run document's sidecar stands in this run: its tail
+  # names the run's latest `시각-판정` record that asked about the screen
+  # (`visual_publish_latest_screen_record`), a person's last answer to that
+  # record judged the screen `승인` (`visual_publish_screen_answer`), and no
+  # later answer of this run judged it otherwise
+  # (`visual_publish_screen_last_verdicts`). Prints the reason on 1. The
+  # approval's inputs are the helper's to judge, and a refusal of the whole
+  # stage is `visual_approval_provenance`'s.
+  local id="$1" line src latest verdict
+  line=$(visual_screen_line "${DOC:-}" "$id" '화면 승인')
+  src=$(printf '%s\n' "$line" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
+  if [ -z "$src" ]; then
+    printf '승인 무효 — 이 런은 시각 발행 단계(S2P)를 두므로 화면 %s 의 화면 승인 줄은 사람 답 출처 꼬리를 달아야 한다' "$id"
+    return 1
+  fi
+  if ! latest=$(visual_publish_latest_screen_record "$id"); then
+    printf '승인 무효 — 화면 %s 의 출처 꼬리 %s 가 가리킬, 그 화면을 물은 S2P 의 시각-판정 중단 기록이 이 런에 없다' "$id" "$src"
+    return 1
+  fi
+  if [ "${latest##*/}" != "$src" ]; then
+    printf '승인 무효 — 화면 %s 의 출처 꼬리 %s 가 그 화면을 물은 가장 마지막 시각-판정 기록 %s 이 아니다' "$id" "$src" "${latest##*/}"
+    return 1
+  fi
+  if [ "$(visual_publish_screen_answer "$latest" "$id" || true)" != '승인' ]; then
+    printf '승인 무효 — 시각-판정 기록 %s 에 사람이 화면 %s 를 「승인」 한 중단 답 행이 없다' "$src" "$id"
+    return 1
+  fi
+  verdict=$(visual_publish_screen_last_verdicts | awk -v s="$id" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
+  if [ -n "$verdict" ] && [ "$verdict" != '승인' ]; then
+    printf '승인 무효 — 사람이 이 런에서 남긴 마지막 판정이 「%s」 이다 (화면 %s)' "$verdict" "$id"
+    return 1
+  fi
+  return 0
+}
+
 visual_approval_provenance() {
   # visual_approval_provenance <approval helper output> — 0 when the approval
   # line may stand in this run. A run whose plan holds the publish stage takes
@@ -19166,17 +19271,12 @@ visual_approval_provenance() {
   # without the publish stage takes the line as the helper read it.
   #
   # A SIDECAR OF PER-SCREEN LINES IS READ SCREEN BY SCREEN, over the screens
-  # asked (<screens>, comma-joined, or every screen when empty): each screen's
-  # `**화면 승인**` tail names the run's latest `시각-판정` record that asked
-  # about that screen (`visual_publish_latest_screen_record`), and a person's
-  # last answer to that record judged that screen `승인`
-  # (`visual_publish_screen_answer`), and no later answer of this run to
-  # another record judged that screen otherwise
-  # (`visual_publish_screen_last_verdicts`). A screen whose line does not is
-  # read as not approved. A standing `발행하지 않음` or design system refusal voids
+  # asked (<screens>, comma-joined, or every screen when empty) by
+  # `visual_screen_provenance`, and the first screen whose line does not stand
+  # gives the reason. A standing `발행하지 않음` or design system refusal voids
   # every screen; a `시각-판정` refusal is the refused screens' own, which have
   # no line to stand on. The older `**구현 승인**` line is read as before.
-  local src latest ref rec screens="${2:-}" id line verdict
+  local src latest ref rec screens="${2:-}" id
   manifest_has_visual_publish_step || return 0
   if visual_sidecar_per_screen "${DOC:-}"; then
     if ref=$(visual_publish_standing_refusal); then
@@ -19188,29 +19288,7 @@ visual_approval_provenance() {
     fi
     [ -n "$screens" ] || screens=$(visual_sidecar_screen_ids "$DOC" | paste -sd, -)
     for id in $(printf '%s' "$screens" | tr ',' ' '); do
-      line=$(visual_screen_line "$DOC" "$id" '화면 승인')
-      src=$(printf '%s\n' "$line" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
-      if [ -z "$src" ]; then
-        printf '승인 무효 — 이 런은 시각 발행 단계(S2P)를 두므로 화면 %s 의 화면 승인 줄은 사람 답 출처 꼬리를 달아야 한다' "$id"
-        return 1
-      fi
-      if ! latest=$(visual_publish_latest_screen_record "$id"); then
-        printf '승인 무효 — 화면 %s 의 출처 꼬리 %s 가 가리킬, 그 화면을 물은 S2P 의 시각-판정 중단 기록이 이 런에 없다' "$id" "$src"
-        return 1
-      fi
-      if [ "${latest##*/}" != "$src" ]; then
-        printf '승인 무효 — 화면 %s 의 출처 꼬리 %s 가 그 화면을 물은 가장 마지막 시각-판정 기록 %s 이 아니다' "$id" "$src" "${latest##*/}"
-        return 1
-      fi
-      if [ "$(visual_publish_screen_answer "$latest" "$id" || true)" != '승인' ]; then
-        printf '승인 무효 — 시각-판정 기록 %s 에 사람이 화면 %s 를 「승인」 한 중단 답 행이 없다' "$src" "$id"
-        return 1
-      fi
-      verdict=$(visual_publish_screen_last_verdicts | awk -v s="$id" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
-      if [ -n "$verdict" ] && [ "$verdict" != '승인' ]; then
-        printf '승인 무효 — 사람이 이 런에서 남긴 마지막 판정이 「%s」 이다 (화면 %s)' "$verdict" "$id"
-        return 1
-      fi
+      visual_screen_provenance "$id" || return 1
     done
     return 0
   fi
@@ -19267,8 +19345,10 @@ visual_publish_redispatch_holds() {
   #
   # A SIDECAR WITHOUT THE DOCUMENT-LEVEL LINE ASKS ITS SCREENS IN BATCHES, and
   # the stage runs again for the next batch when all four hold:
-  # (1) `visual-check.sh next-batch` excluding the screens a person refused in
-  #     this run (`visual_publish_refused_screens`) is not empty;
+  # (1) a screen is left to ask: `visual-check.sh next-batch` excluding the
+  #     screens a person refused in this run (`visual_publish_refused_screens`)
+  #     is not empty, or a screen's approval does not stand in this run
+  #     (`visual_publish_stale_screens`), which the stage asks again;
   # (2) no screen whose `**화면 승인**` carries a ` — 사람 답` tail still reads
   #     `**화면 반영**: 대기` — the reflection goes first;
   # (3) the run has a `시각-판정` record and a person answered the latest one,
@@ -19279,6 +19359,7 @@ visual_publish_redispatch_holds() {
   if visual_sidecar_per_screen "${1:-}"; then
     excl=$(visual_publish_refused_screens | paste -sd, -)
     batch=$(bash "$ORCH_DIR/visual-check.sh" next-batch "$1" --exclude "$excl" 2>/dev/null || true)
+    [ -n "$batch" ] || batch=$(visual_publish_stale_screens "$1")
     if [ -z "$batch" ]; then
       printf '%s (다음 배치에 물을 화면이 없다 — 승인되지 않은 화면이 없거나 모두 이 런에서 거부되었다)' "$VISUAL_REDISPATCH_NOT_BUNDLE"
       return 1
@@ -19345,6 +19426,33 @@ visual_publish_redispatch_holds() {
   return 0
 }
 
+visual_approval_blocked_screen() {
+  # visual_approval_blocked_screen <design document> <screens> — the screen that
+  # holds the approval back, over the screens asked (comma-joined, or every
+  # screen when empty): the first whose own `visual-check.sh approval --screens`
+  # fails, else, in a run with the publish stage, the first whose line does not
+  # stand in this run (`visual_screen_provenance`). The helper is asked screen
+  # by screen, so the id is the one asked and never read out of a sentence. Its
+  # sentence is only checked for that id: a verdict on the sidecar as a whole
+  # names no screen, or another one, and then nothing is printed.
+  local id ids v
+  ids=$(printf '%s' "${2:-}" | tr ',' ' ')
+  [ -n "$ids" ] || ids=$(visual_sidecar_screen_ids "$1")
+  for id in $ids; do
+    v=$(bash "$ORCH_DIR/visual-check.sh" approval "$1" --screens "$id" 2>/dev/null) && continue
+    case " ${v%%$'\n'*} " in
+      *[!a-z0-9-]"$id"[!a-z0-9-]*) printf '%s' "$id" ;;
+    esac
+    return 0
+  done
+  manifest_has_visual_publish_step || return 0
+  for id in $ids; do
+    visual_screen_provenance "$id" >/dev/null && continue
+    printf '%s' "$id"
+    return 0
+  done
+}
+
 visual_approval_route_hint() {
   # visual_approval_route_hint — where a person goes to approve the screens:
   # in a run with the publish stage, the stage's latest `시각-판정` record,
@@ -19384,11 +19492,13 @@ visual_approval_route_hint() {
   # the router dispatches the publish stage again, so the person is told to
   # answer the new `시각-판정` record that stage leaves, not the old one.
   #
-  # A SIDECAR OF PER-SCREEN LINES IS POINTED AT BY THE SCREEN THE VERDICT
-  # NAMES. `visual_approval_route_hint [<screens>]` reads the predicate over
-  # those screens (every screen when empty); its first line ends `(화면 <id>`,
-  # and the approval line read for the tail is that screen's `**화면 승인**`,
-  # the record read is the latest `시각-판정` that asked about that screen.
+  # A SIDECAR OF PER-SCREEN LINES IS POINTED AT BY THE SCREEN THAT HOLDS IT
+  # BACK. `visual_approval_route_hint [<screens>]` reads the predicate over
+  # those screens (every screen when empty) and takes the first that fails from
+  # `visual_approval_blocked_screen`; the approval line read for the tail is
+  # that screen's `**화면 승인**`, and the record read is the latest `시각-판정`
+  # that asked about that screen. When no single screen holds it back, the
+  # sentence names none.
   local latest pl sc dl tl screens="${1:-}" sid='' per=''
   if visual_confirm_waiting "${DOC:-}"; then
     if ! manifest_has_visual_publish_step; then
@@ -19405,7 +19515,7 @@ visual_approval_route_hint() {
   if [ -n "${DOC:-}" ]; then
     pl=$(bash "$ORCH_DIR/visual-check.sh" approval "$DOC" ${screens:+--screens "$screens"} 2>/dev/null | sed -n 1p)
   fi
-  [ -z "$per" ] || sid=$(printf '%s\n' "$pl" | sed -nE 's/.*\(화면 ([a-z0-9-]+)[,)].*/\1/p' | sed -n 1p)
+  [ -z "$per" ] || sid=$(visual_approval_blocked_screen "$DOC" "$screens")
   case "$pl" in
     '승인 보류 — 설계 문서 반영 대기'*)
       dl=''
@@ -19460,8 +19570,10 @@ visual_approval_route_hint() {
   if manifest_has_visual_publish_step && [ -n "$per" ]; then
     if [ -n "$sid" ] && latest=$(visual_publish_latest_screen_record "$sid"); then
       printf '시각 발행 단계(S2P)의 시각-판정 중단 기록 %s 에 사람이 화면 %s 를 「승인」 으로 판정해 그 단계가 출처 꼬리 달린 화면 승인 줄을 쓰게 하세요' "$latest" "$sid"
+    elif [ -n "$sid" ]; then
+      printf '시각 발행 단계(S2P)가 화면 %s 를 묻는 시각-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록에서 사람이 그 화면을 「승인」 으로 판정하세요' "$sid"
     else
-      printf '시각 발행 단계(S2P)가 화면 %s 를 묻는 시각-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록에서 사람이 그 화면을 「승인」 으로 판정하세요' "${sid:-<화면>}"
+      printf '시각 발행 단계(S2P)가 시각-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록이 묻는 화면을 사람이 「승인」 으로 판정하세요'
     fi
     return 0
   fi

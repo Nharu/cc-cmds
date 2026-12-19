@@ -257,6 +257,15 @@
 #                    manifest's design document, one per line in document
 #                    order, or `문서 판독 불가 — <reason>`; empty when none
 #                    does. Writes nothing
+#   gate.sh stale-screens --manifest <path>
+#                    prints the screens of the manifest's design document whose
+#                    sidecar lines read as approved but whose approval does not
+#                    stand in this run — written by an earlier run or at the
+#                    interactive seat — one per line
+#                    (`visual_publish_stale_screens`). A screen waiting for its
+#                    reflection and one refused in this run are not listed;
+#                    empty when there is none, the run has no publish stage or
+#                    the sidecar is approved as a whole. Writes nothing
 #   gate.sh residual-check --manifest <path> --document <design document>
 #                    prints one `<label><TAB><field><TAB><reason>` line per
 #                    violation of the machine-checkable residual-item
@@ -14289,7 +14298,8 @@ gate_visual_redispatch_why() {
   #   last answer to it is `승인` and no refusal stands. The stage then asks a
   #   new `시각-판정`, which moves the latest record, so the same line does not
   #   open this again. Over a sidecar of per-screen lines the same reader
-  #   decides the stage's next batch instead: a batch is left to ask, no
+  #   decides the stage's next batch instead: a batch is left to ask or an
+  #   approved screen's approval was given by no answer of this run, no
   #   screen a person approved still waits on the design document, the latest
   #   `시각-판정` record has a person's answer, and no `발행하지 않음` stands.
   # A step whose last row ended any other way is not this rule's to judge.
@@ -17413,19 +17423,25 @@ gate_carry_import_row() {
   # fields are listed one by one; if carrying ever widens to a seat's answer to
   # a design ladder, its `잔여 판정` stamp has to join this list.
   #
+  # THE VERDICTS BY SCREEN TRAVEL TOO. `화면 판정` is where the stage that takes
+  # the answer up, and every reader of a refusal or an approval by screen, read
+  # what the person said of each screen; without it a `화면별 판정` answer
+  # judges nothing.
+  #
   # THE ROW IS MEASURED BY `gate_carry_row_fits`, which the two callers also
   # ask before they copy anything, so a row that does not fit is refused before
   # a copy exists; the 1 here is the guard for a row that changed in between.
-  local key="$1" dst="$2" adst="$3" adig="$4" ck="${6:-}" lane at by kinds dm
+  local key="$1" dst="$2" adst="$3" adig="$4" ck="${6:-}" lane at by kinds dm sv
   gate_carry_row_fits "$@" || return 1
   lane=$(gate_row_field "$GATE_CARRY_ROW" '레인')
   at=$(gate_row_field "$GATE_CARRY_ROW" '기록 시각')
   by=$(gate_halt_answered_by "$GATE_CARRY_ROW")
   kinds=$(gate_row_field "$GATE_CARRY_ROW" '근거 종류')
   dm=$(gate_row_field "$GATE_CARRY_ROW" '초안 채택')
+  sv=$(gate_row_field "$GATE_CARRY_ROW" '화면 판정')
   gate_append '중단 답' "세그먼트=$key" "중단 기록=$dst" \
     "스킬=$(gate_row_field "$GATE_CARRY_ROW" '스킬')" "선택지=$(gate_row_field "$GATE_CARRY_ROW" '선택지')" \
-    "답한 주체=$by" "근거=$GATE_CARRY_FIT_WHY" ${kinds:+"근거 종류=$kinds"} ${dm:+"초안 채택=$dm"} \
+    "답한 주체=$by" "근거=$GATE_CARRY_FIT_WHY" ${sv:+"화면 판정=$sv"} ${kinds:+"근거 종류=$kinds"} ${dm:+"초안 채택=$dm"} \
     "기록 다이제스트=$(gate_row_field "$GATE_CARRY_ROW" '기록 다이제스트')" \
     ${adst:+"첨부=$adst"} ${adst:+"첨부 다이제스트=$adig"} \
     "출처 런=$GATE_CARRY_FIT_OSRC" "출처 기록=$GATE_CARRY_FIT_OREC" \
@@ -17452,7 +17468,7 @@ gate_carry_row_fits() {
   # older gate wrote with an absolute path is written as a tail too — and the
   # copy this answer came through, the earlier row's `중단 기록`, is
   # `경유 기록`.
-  local key="$1" dst="$2" adst="$3" adig="$4" pre="$5" ck="${6:-}" why w=300 len=0 lane at by kinds dm
+  local key="$1" dst="$2" adst="$3" adig="$4" pre="$5" ck="${6:-}" why w=300 len=0 lane at by kinds dm sv
   local osrc="$GATE_CARRY_SRC" orec via=''
   GATE_CARRY_FIT_WHY=''; GATE_CARRY_FIT_LEN=''
   orec=$(gate_carry_tail "$GATE_CARRY_REC")
@@ -17461,6 +17477,7 @@ gate_carry_row_fits() {
   by=$(gate_halt_answered_by "$GATE_CARRY_ROW")
   kinds=$(gate_row_field "$GATE_CARRY_ROW" '근거 종류')
   dm=$(gate_row_field "$GATE_CARRY_ROW" '초안 채택')
+  sv=$(gate_row_field "$GATE_CARRY_ROW" '화면 판정')
   if [ -n "$(gate_row_field "$GATE_CARRY_ROW" '출처 런')" ]; then
     osrc=$(gate_row_field "$GATE_CARRY_ROW" '출처 런')
     orec=$(gate_carry_tail "$(gate_carry_abs "$(gate_row_field "$GATE_CARRY_ROW" '출처 기록')")")
@@ -17471,7 +17488,7 @@ gate_carry_row_fits() {
     why=$(gate_row_safe "${pre}(출처 런 $GATE_CARRY_SRC 원장 ${GATE_CARRY_LINE} 번째 줄) — $(gate_row_field "$GATE_CARRY_ROW" '근거')" "$w")
     len=$(gate_row_projected_bytes '중단 답' "세그먼트=$key" "중단 기록=$dst" \
       "스킬=$(gate_row_field "$GATE_CARRY_ROW" '스킬')" "선택지=$(gate_row_field "$GATE_CARRY_ROW" '선택지')" \
-      "답한 주체=$by" "근거=$why" ${kinds:+"근거 종류=$kinds"} ${dm:+"초안 채택=$dm"} \
+      "답한 주체=$by" "근거=$why" ${sv:+"화면 판정=$sv"} ${kinds:+"근거 종류=$kinds"} ${dm:+"초안 채택=$dm"} \
       "기록 다이제스트=$(gate_row_field "$GATE_CARRY_ROW" '기록 다이제스트')" \
       ${adst:+"첨부=$adst"} ${adst:+"첨부 다이제스트=$adig"} \
       "출처 런=$osrc" "출처 기록=$orec" ${via:+"경유 기록=$via"} ${ck:+"연쇄 종류=$ck"} \
@@ -26260,7 +26277,7 @@ gate_verb_is_read() {
   # named here. `wait` is a write: it settles lost dispatches with rows.
   case "$1" in
     snapshot|grade|plan|digest-path|prompt|review-line|surface-screen|residual-check) return 0 ;;
-    reconverge-spent|unclosed-decisions|pr-links|seat-apply-preview|adopt-preview) return 0 ;;
+    reconverge-spent|unclosed-decisions|stale-screens|pr-links|seat-apply-preview|adopt-preview) return 0 ;;
     surface-approval-preview|surface-provenance|binding-digest|pair-residue|report-check|answers) return 0 ;;
   esac
   return 1
@@ -27614,6 +27631,13 @@ gate_main() {
       [ "$segment" != "-" ] && [ -n "$segment" ] \
         || { printf 'gate: unclosed-decisions requires --segment\n' >&2; exit 2; }
       unresolved_closure_pending "${DOC:-}" "$segment"
+      ;;
+    stale-screens)
+      # Reading, not acting: the driver's own `visual_publish_stale_screens` on
+      # the manifest's design document, its output verbatim, so the publish
+      # stage asks again by the reader that refuses those approvals. No ledger
+      # row.
+      visual_publish_stale_screens "${DOC:-}"
       ;;
     pr-links)
       # Reading, not acting: the lines the shift copies under `## 관련 이슈·티켓`,
@@ -42806,7 +42830,9 @@ gate_visual_halt_refusal() {
   # person wrote to a `시각-판정` or `발행-실패` record of `S2P`, when it chose
   # `거부` (state `거부`) or `발행하지 않음` (state `무효`). Nothing when the
   # last such answer was anything else, or there is none: a later `승인`
-  # supersedes an earlier refusal. The reader is the driver's
+  # supersedes an earlier refusal. Over a sidecar of per-screen lines the
+  # `시각-판정` answers are read screen by screen, so a later batch's answer
+  # supersedes only the screens it names. The reader is the driver's
   # (`visual_publish_standing_refusal`), so the approval verdict both of them
   # print fails on the same refusal this close stands on.
   visual_publish_standing_refusal
@@ -42825,43 +42851,50 @@ gate_visual_halt_linked_close() {
   # carries `처분 사유=중단 답 연동`. From there the refusal is consumed the
   # way any person's refusal of a person-set question is (`결정=거절 소비`).
   #
-  # A REFUSAL BY SCREEN CLOSES ONLY THE QUESTIONS OF SLICES THAT WAIT ON A
-  # REFUSED SCREEN. When the standing refusal is a `시각-판정` answer over a
-  # sidecar of per-screen lines, a question whose `막는 세그먼트` names a slice
-  # listing screens none of which a person refused (`visual_publish_refused_screens`)
-  # stays open: its screens are still to be asked.
-  local only="${1:-}" ref st rec opt id n=0 q refused='' bseg bscr s hit
-  ref=$(gate_visual_halt_refusal) || return 1
-  st=${ref%%$'\t'*}; ref=${ref#*$'\t'}
-  rec=${ref%%$'\t'*}; opt=${ref#*$'\t'}
-  if halt_step_has_prefix "$rec" '시각-판정' && visual_sidecar_per_screen "${DOC:-}"; then
-    refused=$(visual_publish_refused_screens | tr '\n' ' ')
+  # A REFUSAL BY SCREEN CLOSES THE QUESTIONS OF THE SLICES THAT WAIT ON A REFUSED
+  # SCREEN, AND ONLY THOSE. Over a sidecar of per-screen lines, a question whose
+  # `막는 세그먼트` names a slice listing a screen a person refused in this run
+  # (`visual_publish_screen_refusals`) closes `거부` by the answer that last
+  # refused one of them, while other screens still wait to be asked: no later
+  # batch asks a refused screen again. A slice listing only screens nobody
+  # refused stays open. A slice that lists none waits for every screen, so its
+  # question closes when the run's refusal stands. A standing `발행하지 않음` or
+  # design system refusal closes them all.
+  local only="${1:-}" ref='' st='' rec='' opt='' id n=0 q refs='' bseg bscr hit cst crec copt
+  if ref=$(gate_visual_halt_refusal); then
+    st=${ref%%$'\t'*}; ref=${ref#*$'\t'}
+    rec=${ref%%$'\t'*}; opt=${ref#*$'\t'}
   fi
+  if visual_sidecar_per_screen "${DOC:-}" \
+     && { [ -z "$st" ] || halt_step_has_prefix "$rec" '시각-판정'; }; then
+    refs=$(visual_publish_screen_refusals)
+  fi
+  [ -n "$st" ] || [ -n "$refs" ] || return 1
   for id in $( { gate_rows '승인' || true; } | { grep -F '| 판단 부류=시각-승인 |' || true; } \
                | tr '|' '\n' | sed -n 's/^ *승인 id=//p' | sed 's/[[:space:]]*$//' | sort -u); do
     [ -n "$id" ] || continue
     [ -z "$only" ] || [ "$id" = "$only" ] || continue
     [ "$(gate_approval_state "$id")" = "대기" ] || continue
-    if [ -n "$refused" ]; then
+    cst=$st; crec=$rec; copt=$opt
+    if [ -n "$refs" ]; then
       bseg=$(gate_approval_field "$id" '막는 세그먼트')
       bscr=''
       [ -z "$bseg" ] || bscr=$(visual_slice_screens "$DOC" "$bseg")
       if [ -n "$bscr" ]; then
-        hit=''
-        for s in $(printf '%s' "$bscr" | tr ',' ' '); do
-          case " $refused" in *" $s "*) hit=1 ;; esac
-        done
+        hit=$(printf '%s\n' "$refs" | awk -F '\t' -v s=",$bscr," 'index(s, "," $1 ",") { h = $2 "\t" $3 } END { print h }')
         [ -n "$hit" ] || continue
+        cst='거부'; crec=${hit%%$'\t'*}; copt=${hit#*$'\t'}
       fi
     fi
+    [ -n "$cst" ] || continue
     q=$(gate_approval_field "$id" '질문 문면')
-    gate_append '승인' --transition "$id" '대기' 0 "승인 id=$id" "상태=$st" \
+    gate_append '승인' --transition "$id" '대기' 0 "승인 id=$id" "상태=$cst" \
       "질문 문면=$(gate_row_safe "$q" 400)" \
-      "답변 문면=중단 답 연동(기록 ${rec##*/}, 선택지 $opt)" "해소 시각=$(now_iso)" \
+      "답변 문면=중단 답 연동(기록 ${crec##*/}, 선택지 $copt)" "해소 시각=$(now_iso)" \
       "응답 토큰=-" "답변 다이제스트=-" \
       "사이드카 앵커=$(gate_approval_sidecar_anchor "$id")" "처분 사유=중단 답 연동" || continue
     gate_close_settle "$id"
-    log "시각-승인 $id 을 $st 로 닫음 — 시각 발행 단계 중단 기록 ${rec##*/} 의 사람 답 「$opt」"
+    log "시각-승인 $id 을 $cst 로 닫음 — 시각 발행 단계 중단 기록 ${crec##*/} 의 사람 답 「$copt」"
     n=$((n + 1))
   done
   [ "$n" -gt 0 ]
@@ -50432,9 +50465,10 @@ EOF
       # SAME ACT: `거부` on a `시각-판정` or `디자인-시스템-판정` record closes
       # the run's open `시각-승인` as `거부`, `발행하지 않음` on a `발행-실패`
       # record closes it as `무효`. Left open, the question would wait for an
-      # answer the person has already given.
+      # answer the person has already given. An answer by screen refuses in its
+      # `화면 판정` field, whatever its option reads.
       if [ "$hby" = "사람" ] \
-         && { { [ "$hopt" = "거부" ] && halt_step_is_visual_publish_site "$hrec" '시각-판정' '디자인-시스템-판정'; } \
+         && { { [[ "$hopt" = "거부" || "$hsv" = *:거부* ]] && halt_step_is_visual_publish_site "$hrec" '시각-판정' '디자인-시스템-판정'; } \
               || { [ "$hopt" = "발행하지 않음" ] && halt_step_is_visual_publish_site "$hrec" '발행-실패'; }; }; then
         gate_visual_halt_linked_close || true
       fi

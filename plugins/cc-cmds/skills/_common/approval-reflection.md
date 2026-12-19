@@ -58,7 +58,14 @@ with the approved screens as a second truth.
   a record written before the field — even when a carried or copied row holds
   an attachment. Interactive, the list is
   the sidecar's `**어긋남 예외**` line (`sidecar.md` §2): `줄 <k>` numbers into
-  the block, or `없음`; no line means no exception.
+  the block, or `없음`; no line means no exception. Neither seat reads the
+  other's source: an unattended reflection never reads an `**어긋남 예외**`
+  line, and an interactive one never reads an answer's attachment.
+- **What `<k>` counts.** In a halt record (`**어긋남 예외 후보**`, the marker
+  lines) and in the reflection record, `<k>` is the line's number in the whole
+  drift block, counted from 1. In a screen's own `**어긋남 예외**` line it is
+  the number among that screen's drift lines alone. The attachment carries no
+  number: its lines are matched by their verbatim text.
 - **Kept-line answers.** Every surface that asks which lines stay as the
   document has them — the question form's second question, the seat's plain
   input on its fallback, and the interactive approval's step 6 — reads the
@@ -100,8 +107,9 @@ reflects per screen:
   `실패` is in scope too. No screen in scope means nothing to reflect.
 - **The lines are the scope screens' lines.** Only drift lines whose first
   field is a scope screen are reflected; another screen's line is left alone.
-  The exception list is that screen's `**어긋남 예외**`, or the answer's
-  `## 첨부 결정` lines for scope screens.
+  Unattended, the exception list is the `## 첨부 결정` lines of the answer's
+  attachment that name a scope screen, and nothing else; interactive, it is
+  each scope screen's own `**어긋남 예외**` line, and nothing else (`## 입력`).
 - **The evidence is the scope screens' lines, verbatim.** The record's
   `설계 문서 어긋남=<n>건 · sha256 <hex>` piece, left out when another screen's
   reflected line no longer stands in the document, measured the whole block, and a
