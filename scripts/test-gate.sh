@@ -12488,7 +12488,7 @@ check "닫힌 집합 밖의 수준은 무시된다" "$(lf_kind LF_KIND=design CC
 check "effort 끄기 스위치는 --effort 만 뺀다" "$(lf_kind LF_KIND=design CC_ORCH_STAGE_EFFORT=off)" "--model opus"
 check "model 끄기 스위치는 --model 만 뺀다" "$(lf_kind LF_KIND=design CC_ORCH_STAGE_MODEL=off)" "--effort high"
 check "off 가 아닌 model 값은 무시된다" "$(lf_kind LF_KIND=design CC_ORCH_STAGE_MODEL=sonnet)" "--effort high --model opus"
-lf_defs=$(grep -cE '^(stage_kind_of|stage_effort_of|stage_model_of|stage_launch_flags|stage_served_model_of|stage_cache_ttl_of|stage_cache_ttl_env)\(\)' \
+lf_defs=$(grep -cE '^(stage_kind_of|stage_effort_of|stage_model_of|stage_launch_flags|stage_served_model_of|stage_cache_ttl_of|stage_cache_ttl_env|stage_cache_keepalive_env)\(\)' \
   "$repo_root/plugins/cc-cmds/orchestrator/gate.sh" || true)
 check "게이트는 종류·effort·model 함수를 스스로 정의하지 않는다" "$lf_defs" "0"
 # The prompt cache lifetime comes from the same file: one value for every kind,
@@ -12534,13 +12534,52 @@ check "물려받은 값 위에 호스트 auto 면 판단 호출의 환경에 그
 # subshell is followed through its backslash-continued lines rather than a
 # fixed line count, so an export added between the setter and the exec keeps
 # the two in the same statement without moving the assertion.
-ct_drv=$(awk '/\( cd "\$cwd" &&/ { s = 1; t = ($0 ~ /stage_cache_ttl_env/); c = ($0 ~ /\\$/); next }
+ct_drv() {  # ct_drv <helper call> — whether that subshell makes the call
+  awk -v fn="$1" '/\( cd "\$cwd" &&/ { s = 1; t = index($0, fn); c = ($0 ~ /\\$/); next }
   s && !c { s = 0 }
-  s && /stage_cache_ttl_env/ { t = 1 }
+  s && index($0, fn) { t = 1 }
   /exec nohup bash "\$ORCH_DIR\/stage-wrapper\.sh"/ { print ((s && t) ? "부른다" : "부르지 않는다"); exit }
   s { c = ($0 ~ /\\$/) }' \
-  "$repo_root/plugins/cc-cmds/orchestrator/run.sh")
-check "드라이버 스폰 서브셸이 래퍼 exec 앞에서 캐시 수명 헬퍼를 부른다" "$ct_drv" "부른다"
+  "$repo_root/plugins/cc-cmds/orchestrator/run.sh"
+}
+check "드라이버 스폰 서브셸이 래퍼 exec 앞에서 캐시 수명 헬퍼를 부른다" "$(ct_drv stage_cache_ttl_env)" "부른다"
+# The keepalive marker and the CLI's cap on continued turns stand or fall
+# together: both for an implementation and a lead fix, neither for anything
+# else, whatever the launching process inherited.
+ka_env() {  # ka_env <kind> [VAR=value...] — marker/cap after the setter
+  local k="$1"; shift
+  cd "$WT" && CC_GATE_SOURCE_ONLY=1 env -u CC_ORCH_CACHE_KEEPALIVE -u CC_PIPELINE_CACHE_KEEPALIVE \
+    -u CLAUDE_CODE_STOP_HOOK_BLOCK_CAP KA_KIND="$k" "$@" \
+    bash -c '. "'"$GATE"'"; stage_cache_keepalive_env "$KA_KIND"
+             printf "%s/%s" "${CC_PIPELINE_CACHE_KEEPALIVE-unset}" "${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP-unset}"' _
+}
+ka_in="CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31"
+for ka_k in implement lead-fix; do
+  check "$ka_k 는 캐시 유지 표지와 상한 31 을 세운다" "$(ka_env "$ka_k")" "1/31"
+  # shellcheck disable=SC2086
+  check "$ka_k 도 스위치 off 면 물려받은 두 값을 지운다" "$(ka_env "$ka_k" $ka_in CC_ORCH_CACHE_KEEPALIVE=off)" "unset/unset"
+done
+for ka_k in design audit reconverge review shift preauth-judge; do
+  # shellcheck disable=SC2086
+  check "$ka_k 는 물려받은 캐시 유지 표지와 상한을 지운다" "$(ka_env "$ka_k" $ka_in)" "unset/unset"
+done
+check "off 가 아닌 캐시 유지 스위치 값은 무시된다" "$(ka_env implement CC_ORCH_CACHE_KEEPALIVE=no)" "1/31"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'printf "%s/%s" "${CC_PIPELINE_CACHE_KEEPALIVE-unset}" "${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP-unset}" > "$KA_OUT"' \
+  > "$WORK/ka-cli"
+chmod +x "$WORK/ka-cli"
+rm -f "$WORK/ka-jc-env.txt"
+( cd "$WT" && CC_GATE_SOURCE_ONLY=1 env -u CC_ORCH_CACHE_KEEPALIVE CC_PIPELINE_CACHE_KEEPALIVE=1 \
+    CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 CC_CLAUDE_BIN="$WORK/ka-cli" KA_OUT="$WORK/ka-jc-env.txt" \
+    bash -c '. "'"$GATE"'"; judgment_call preauth-judge "'"$WORK"'/ct-jc-in.txt" "'"$WORK"'/ka-jc-out.json"' _ ) \
+  >/dev/null 2>&1 || true
+check "게이트가 부르는 판단 호출은 구현 스테이지에서 물려받은 표지와 상한 없이 뜬다" \
+  "$(cat "$WORK/ka-jc-env.txt" 2>/dev/null)" "unset/unset"
+check "드라이버 스폰 서브셸이 래퍼 exec 앞에서 캐시 유지 헬퍼를 종류와 함께 부른다" \
+  "$(ct_drv 'stage_cache_keepalive_env "$kind"')" "부른다"
+check "게이트의 두 기동 자리가 캐시 수명 헬퍼 바로 뒤에서 캐시 유지 헬퍼를 부른다" \
+  "$(awk '/^  stage_cache_ttl_env$/ { getline; sub(/^ +/, ""); printf "%s;", $0 }' "$repo_root/plugins/cc-cmds/orchestrator/gate.sh")" \
+  'stage_cache_keepalive_env "$kind";stage_cache_keepalive_env shift;'
 check "레인 라벨은 HOME 접두를 ~ 로 바꾼다" \
   "$(cd "$WT" && CC_GATE_SOURCE_ONLY=1 HOME="$AC" CLAUDE_CONFIG_DIR="$AC/cfg" bash -c '. "'"$GATE"'"; gate_lane_label')" "~/cfg"
 check "HOME 밖의 레인은 그대로 적는다" \

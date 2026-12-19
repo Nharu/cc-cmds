@@ -10210,6 +10210,10 @@ stage_kind_of_into() {
 # The prompt cache lifetime is one value for every kind, the shift and the
 # judgment calls included: `5m`, unless `CC_ORCH_PROMPT_CACHE_TTL` names `1h`,
 # or `auto` to leave it to the CLI's own rule. Any other value is ignored.
+#
+# `CC_ORCH_CACHE_KEEPALIVE=off` drops the marker that lets an implementation or
+# lead-fix lead be woken while it waits, so that its cache stays alive
+# (`hooks/stage-cache-keepalive.sh`). Any other value leaves it on.
 stage_effort_of() {
   # stage_effort_of <kind> — the level, or nothing when the switch is off.
   local kind="$1" sw="${CC_ORCH_STAGE_EFFORT:-}" v rest item
@@ -10305,6 +10309,30 @@ stage_cache_ttl_env() {
   else
     unset CLAUDE_CODE_PROMPT_CACHE_TTL
   fi
+  return 0
+}
+
+stage_cache_keepalive_env() {
+  # stage_cache_keepalive_env <kind> — exports the marker the keepalive hook
+  # reads and the CLI's cap on turns `Stop` hooks continue in a row, for
+  # `implement` and `lead-fix`; unsets both for every other kind and under
+  # `CC_ORCH_CACHE_KEEPALIVE=off`. Always returns 0.
+  #
+  # THE CAP GOES WITH THE MARKER. The CLI ignores the ninth wake in a row by
+  # default, about 37 minutes into a wait; 31 lets the hook's own cap of 30
+  # come first. No other `Stop` hook of this plugin ends with 2 in a stage.
+  #
+  # UNSETTING MATTERS as it does above: a shift or a judgment call launched
+  # from inside an implementation stage inherits both. The same rule holds for
+  # where to call it: only inside a process that exists to launch the CLI.
+  case "${1:-}:${CC_ORCH_CACHE_KEEPALIVE:-}" in
+    implement:off|lead-fix:off)
+      unset CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ;;
+    implement:*|lead-fix:*)
+      export CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 ;;
+    *)
+      unset CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ;;
+  esac
   return 0
 }
 
@@ -10652,6 +10680,7 @@ stage_spawn() {
 
 $thp_par"
   ( cd "$cwd" && stage_cache_ttl_env \
+      && stage_cache_keepalive_env "$kind" \
       && { if [ -n "$reentry_card" ]; then export CC_PIPELINE_REENTRY_CARD="$reentry_card"; else unset CC_PIPELINE_REENTRY_CARD; fi; } \
       && CLAUDE_CONFIG_DIR="$cfg" CC_PIPELINE_STAGE_ID="$stage#$attempt" \
       CC_PIPELINE_RUN_ID="$RUN_ID" CC_PIPELINE_GRANT="$GRANT" \
@@ -15670,6 +15699,7 @@ judgment_call() {
   local effort
   effort=$(stage_effort_of "$name")
   ( stage_cache_ttl_env
+    stage_cache_keepalive_env "$name"
     "$@" "$CLI_BIN" -p "$(cat "$prompt")
 
 --- INPUT ---
