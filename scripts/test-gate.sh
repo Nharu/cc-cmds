@@ -44159,7 +44159,7 @@ if [ -n "$CX_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$CX_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CX_PREV_AR"
 
 # --- 34qg. 외부 조회·외부 쓰기·유료 호출 — 교대가 외부 상태와 지출로 종료 절을 정산한다 ---
-# --- section: 34qg | group: cone | covers: act, snapshot, clause, clause-exec, clause_disposition_check, gate_append_spend, gate_record_spend, gate_external_preconditions, gate_perform_external_read, gate_perform_external_write, gate_clause_external_evidence_check, gate_snapshot_spend_json_into, gate_evidence_anchors, gate_spend_argv_check, gate_preauth_argv, hook | anchors: 34qg: 게시된 본문 바이트가 .body.md 와 같고 그것이 argv 의 본문이다, 34qg: 원장에 본문 문자열이 없고 본문 sha256 이 있다, 34qg: 빈 본문·64 KiB 초과·두 원소·원소 없음은 2 이고 행도 요청도 없다, 34qg: 외부 조회·외부 쓰기는 --segment - 가 아니면 2 이고 행이 없다, 34qg: 65 바이트 출처는 거절된다, 34qg: 목록 없는 접두사·두 자격 형태·목록 밖 경로의 http-get 은 2 이고 행도 요청도 없다, 34qg: 저장소와 잡 경로의 . 과 .. 조각은 2 이고 행이 없다, 34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다, 34qg: 훅이 좌석의 실제 호출 형태를 허용한다, 34qg: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다, 34qg: 조회를 인용한 충족에 자체 근거=예 가 붙는다, 34qg: 다른 절의 조회를 인용한 충족은 거절된다, 34qg: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다, 34qg: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다, 34qg: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다, 34qg: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다, 34qg: 같은 절의 두 번째 external-write 는 거절된다, 34qg: 사전 인가 행 없는 쓰기는 승인 대기다, 34qg: 이 절의 답 줄을 인용한 충족이 선다, 34qg: 유료 호출 행 없음 근거는 거절된다, 34qg: 스냅숏 spend 는 마지막 유료 호출 행이다, 34qg: 스테이지 좌석의 spend 가 선다, 34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다, 34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다 ---
+# --- section: 34qg | group: cone | covers: act, snapshot, clause, clause-exec, clause_disposition_check, gate_append_spend, gate_record_spend, gate_external_preconditions, gate_perform_external_read, gate_perform_external_write, gate_clause_external_evidence_check, gate_snapshot_spend_json_into, gate_evidence_anchors, gate_spend_argv_check, gate_preauth_argv, gate_opaque_floor, hook | anchors: 34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다, 34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다, 34qg: 호출 꼴 픽스처는 네 줄이다, 34qg: 쓸 수 없는 자격은 1 이고 실패가 자격이며 행과 실패 수에 남는다, 34qg: 자격 없는 http-get 의 URL 에 ? 가 있으면 2 이고 행이 없다, 34qg: 응답이 되돌린 기준 URL 은 가려지지 않는다, 34qg: 정수부 일곱 자리의 금액은 거절된다, 34qg: 유료 호출 행의 세 필드가 필드 표에 있다, 34qg: 게시된 본문 바이트가 .body.md 와 같고 그것이 argv 의 본문이다, 34qg: 원장에 본문 문자열이 없고 본문 sha256 이 있다, 34qg: 빈 본문·64 KiB 초과·두 원소·원소 없음은 2 이고 행도 요청도 없다, 34qg: 외부 조회·외부 쓰기는 --segment - 가 아니면 2 이고 행이 없다, 34qg: 65 바이트 출처는 거절된다, 34qg: 목록 없는 접두사·두 자격 형태·목록 밖 경로의 http-get 은 2 이고 행도 요청도 없다, 34qg: 저장소와 잡 경로의 . 과 .. 조각은 2 이고 행이 없다, 34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다, 34qg: 훅이 좌석의 실제 호출 형태를 허용한다, 34qg: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다, 34qg: 조회를 인용한 충족에 자체 근거=예 가 붙는다, 34qg: 다른 절의 조회를 인용한 충족은 거절된다, 34qg: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다, 34qg: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다, 34qg: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다, 34qg: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다, 34qg: 같은 절의 두 번째 external-write 는 거절된다, 34qg: 사전 인가 행 없는 쓰기는 승인 대기다, 34qg: 이 절의 답 줄을 인용한 충족이 선다, 34qg: 유료 호출 행 없음 근거는 거절된다, 34qg: 스냅숏 spend 는 마지막 유료 호출 행이다, 34qg: 스테이지 좌석의 spend 가 선다, 34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다, 34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다 ---
 #
 # A CLAUSE WHOSE EVIDENCE IS THE STATE OF AN EXTERNAL SYSTEM IS SETTLED BY THE
 # SHIFT WITHOUT A PERSON. The gate's helper reads ClickUp, Jenkins and a plain
@@ -44185,7 +44185,10 @@ check "34qg: 픽스처 — 루프백 스텁이 떴다" "$( [ -n "$XS_PORT" ] && 
   printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_USER=fx\nJENKINS_PASS=%s\n' "$XS_PORT" "$XS_PASS" > "$XS_W/store/jenkins-fx.env"
   printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_TOKEN=%s\n' "$XS_PORT" "$XS_TOK" > "$XS_W/store/jenkins-tok.env"
   printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_TOKEN=%s\nJENKINS_USER=fx\nJENKINS_PASS=%s\n' "$XS_PORT" "$XS_TOK" "$XS_PASS" > "$XS_W/store/jenkins-both.env"
-  printf 'SVC_URL=http://127.0.0.1:%s\nSVC_TOKEN=%s\n' "$XS_PORT" "$XS_TOK" > "$XS_W/store/svc-fx.env" )
+  printf 'SVC_URL=http://127.0.0.1:%s\nSVC_TOKEN=%s\n' "$XS_PORT" "$XS_TOK" > "$XS_W/store/svc-fx.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_USER=fx\nJENKINS_PASS=\n' "$XS_PORT" > "$XS_W/store/jenkins-empty.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\n' "$XS_PORT" > "$XS_W/store/jenkins-nokey.env"
+  cp "$XS_W/store/jenkins-fx.env" "$XS_W/store/jenkins-open.env" && chmod 644 "$XS_W/store/jenkins-open.env" )
 XS_PREV_STORE="${CC_CMDS_CRED_STORE-}"; XS_HAD_STORE="${CC_CMDS_CRED_STORE+1}"
 XS_PREV_CU="${CC_SIMILAR_CLICKUP_URL-}"; XS_HAD_CU="${CC_SIMILAR_CLICKUP_URL+1}"
 export CC_CMDS_CRED_STORE="$XS_W/store"
@@ -44252,10 +44255,20 @@ xs_act external-read C2 조회 clickup-task 'T1;x'
 check "34qg: 도우미가 거절한 인자는 2 이고 행도 출력 파일도 없다" \
   "$rc|$(cx_n '외부 조회')|$(ls "$CAP_DIR/external" | grep -c '^C2#2' || true)" "2|$xs_n|0"
 
-# A credentialed read whose answer echoes the header is masked.
+# A credentialed read whose answer echoes the header is masked; the base URL
+# the same file holds is an address and stays readable.
 xs_act external-read C2 조회 http-get --cred jenkins-tok.env --prefix JENKINS /job/echo/api/json
 check "34qg: 응답이 되돌린 자격 값은 가림으로 바뀐다" \
   "$rc|$(jq -r '.body' "$CAP_OUT" 2>/dev/null | grep -c '<가림>' || true)" "0|1"
+check "34qg: 응답이 되돌린 기준 URL 은 가려지지 않는다" \
+  "$(jq -r '.body | fromjson | .url' "$CAP_OUT" 2>/dev/null)" "http://127.0.0.1:$XS_PORT"
+
+# Without a credential a `?` in the URL is refused: a query can carry a token,
+# and the argv is recorded.
+xs_n=$(cx_n '외부 조회')
+xs_act external-read C2 조회 http-get 'https://ci.example.invalid/x?key=v'; xs_ref=$rc
+xs_act external-read C2 조회 http-get 'https://ci.example.invalid/x?'; xs_ref="$xs_ref,$rc"
+check "34qg: 자격 없는 http-get 의 URL 에 ? 가 있으면 2 이고 행이 없다" "$xs_ref|$(cx_n '외부 조회')" "2,2|$xs_n"
 
 # A credentialed http-get reaches only the read-only paths its prefix lists,
 # with one form of credential; the helper refuses the rest before it sends.
@@ -44279,6 +44292,29 @@ xs_act external-read C2 조회 clickup-task BARE; xs_ref="$xs_ref$rc:$(jq -r '.f
 xs_act external-read C2 조회 clickup-comments BARE; xs_ref="$xs_ref,$rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)"
 xs_act external-read C2 조회 jenkins-build --cred jenkins-fx.env bare; xs_ref="$xs_ref,$rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)"
 check "34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다" "$xs_ref" "1:응답 꼴,1:응답 꼴,1:응답 꼴"
+
+# A credential that cannot be used is one failure kind whatever is wrong with
+# the file: absent, readable by others, a key empty, a key missing, and the
+# ClickUp token absent. Each leaves a row, counts as a failed read of the
+# clause, and sends nothing.
+xs_f0=$(printf '%s' "$xs_l" | sed 's/^.* 실패=//'); xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
+xs_ref=''; xs_want=''; xs_i=0
+xs_cred_fail() {  # xs_cred_fail <argv…> — one read on C2; adds what it left to xs_ref and the expectation to xs_want
+  xs_act external-read C2 조회 "$@"
+  xs_i=$((xs_i + 1))
+  xs_ref="$xs_ref $rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null):$(row_field "$(cap_rows '외부 조회' | tail -1)" '종료 코드'):$(printf '%s' "$xs_l" | sed 's/^.* 실패=//')"
+  xs_want="$xs_want 1:자격:1:$((xs_f0 + xs_i))"
+}
+xs_cred_fail jenkins-build --cred jenkins-none.env app/main
+xs_cred_fail jenkins-build --cred jenkins-open.env app/main
+xs_cred_fail jenkins-build --cred jenkins-empty.env app/main
+xs_cred_fail jenkins-build --cred jenkins-nokey.env app/main
+xs_cred_fail http-get --cred jenkins-nokey.env --prefix JENKINS /job/echo/api/json
+xs_cred_fail http-get --cred svc-fx.env --prefix JENKINS /job/echo/api/json
+CC_CMDS_CRED_STORE="$XS_W/store-none" xs_cred_fail clickup-task T1
+check "34qg: 쓸 수 없는 자격은 1 이고 실패가 자격이며 행과 실패 수에 남는다" "$xs_ref" "$xs_want"
+check "34qg: 쓸 수 없는 자격의 조회는 아무 요청도 보내지 않는다" "$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" "$xs_q0"
+unset -f xs_cred_fail
 
 # The two clause acts are the run's, so a segment value other than `-` is a
 # vocabulary error and leaves nothing.
@@ -44356,6 +44392,31 @@ check "34qg: 사전 인가 행 없는 쓰기는 승인 대기다" \
   "$rc|$(cx_n '외부 쓰기')|$(( $(cx_n '승인') - xs_ap0 ))|$( { grep -c '"path": "/api/v2/task/T9/comment"' "$XS_W/requests.jsonl" || true; } | tail -1)" \
   "5|$xs_wn|1|0"
 
+# The helper called directly, outside the two acts. Declared as a worktree
+# write it is refused and no request leaves: the guard over the installed
+# plugin's scripts answers first (3), with or without a python3 flag, so that
+# exit says nothing about the grade. The floor assertion in the loop is the one
+# that reads the grade: a python3 flag that changes no program source leaves
+# the helper's own row in force.
+xs_helper="$(dirname "$GATE")/external-state.py"
+xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
+xs_ref=''
+for xs_k in '' -I -u -uB '-I -u'; do
+  # shellcheck disable=SC2086
+  cap_gate "$CX_SHIFT" "$CX_RID#1" exec --manifest "$CAP_NM" --target infra --segment - --cutpoint 커밋 \
+           --surface 워크트리쓰기 --reach 런로컬 --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" --rationale '픽스처 — 도우미 직접 호출' \
+           -- python3 $xs_k "$xs_helper" write clickup-status T9 complete
+  xs_ref="$xs_ref $rc"
+  [ "$rc" = "3" ] || printf '  34qg: %s\n' "$msg"
+  # shellcheck disable=SC2086
+  opaque_is '1/외부상태변경/' "34qg: 도우미 직접 호출의 하한은 외부상태변경 이다 (python3 ${xs_k:-플래그 없음})" -- \
+    python3 $xs_k "$xs_helper" write clickup-status T9 complete
+done
+check "34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다" \
+  "$xs_ref|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" " 3 3 3 3 3|$xs_q0"
+opaque_is '1/읽기/' "34qg: 대조 — 등급이 읽기인 도우미는 python3 -I 뒤에서도 하한을 올리지 않는다" -- \
+  python3 -I "$(dirname "$GATE")/doc-tidy.py" plan x
+
 # The person's answer settles a clause the shift could not.
 cx_halt - '종료 절 근거' '절=C8' '질문=T9 코멘트를 사람이 남기는가?' '관측=사전 인가 행이 없다'
 check "34qg: 픽스처 — 종료 절 근거 정지가 선다" "$rc" "0"
@@ -44396,6 +44457,40 @@ cx_clause C4 충족 "지출 $xs_s2 누적 0.75 usd ≤ 5"
 check "34qg: 마지막 유료 호출 행을 인용한 충족이 선다" \
   "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
 
+# The integer part of an amount has at most six digits.
+xs_n=$(cx_n '유료 호출')
+xs_act spend - 1000000 x
+check "34qg: 정수부 일곱 자리의 금액은 거절된다" "$rc|$(cx_n '유료 호출')" "2|$xs_n"
+xs_n=$(cx_n '유료 호출')
+xs_act spend - 999999 x
+check "34qg: 대조 — 정수부 여섯 자리의 금액은 선다" "$rc|$(cx_n '유료 호출')" "0|$((xs_n + 1))"
+
+# A stage's policy hands it one front flag set, whatever cutpoint that names,
+# so its spend stands at every value of the vocabulary and not at any other.
+xs_cps=$(sed -n 's/^readonly CUTPOINTS="\(.*\)"$/\1/p' "$repo_root/plugins/cc-cmds/orchestrator/run.sh")
+check "34qg: 픽스처 — 절단점 어휘를 읽었다" "$(printf '%s\n' $xs_cps | sed -n 1p)" "커밋"
+xs_ref=''; xs_want=''; xs_n=$(cx_n '유료 호출')
+for xs_k in $xs_cps; do
+  cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint "$xs_k" \
+                 --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+  [ "$rc" = "0" ] || printf '  34qg: %s\n' "$(cat "$CAP_ERR")"
+  xs_n=$((xs_n + 1))
+  xs_ref="$xs_ref $xs_k:$rc:$(cx_n '유료 호출')"; xs_want="$xs_want $xs_k:0:$xs_n"
+done
+check "34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다" "$xs_ref" "$xs_want"
+xs_n=$(cx_n '유료 호출')
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 없는절단점 \
+               --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+check "34qg: 어휘 밖 절단점의 spend 는 2 이고 행이 없다" "$rc|$(cx_n '유료 호출')" "2|$xs_n"
+
+# The sidecar's field table names every field the row carries.
+xs_doc=$(grep -F '| `유료 호출` |' "$repo_root/plugins/cc-cmds/skills/_common/pipeline-sidecar.md" || true)
+xs_ref=''
+for xs_k in '금액 usd' '출처' '누적 usd'; do
+  case "$xs_doc" in *"\`$xs_k\`"*) xs_ref="$xs_ref,있음" ;; *) xs_ref="$xs_ref,없음" ;; esac
+done
+check "34qg: 유료 호출 행의 세 필드가 필드 표에 있다" "$xs_ref" ",있음,있음,있음"
+
 # A stage seat records spending and nothing else of the three.
 for xs_k in external-read external-write; do
   xs_n=$(( $(cx_n '외부 조회') + $(cx_n '외부 쓰기') ))
@@ -44410,28 +44505,58 @@ done
 check "34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다" "$xs_r1|$xs_r2" "3|3"
 
 # ---- 훅 ----
-# The seat's own call forms reach the gate through the run's Bash hook: the
-# three shift acts with `--segment -` (the write's body one single-quoted
-# element holding a newline and a `'`), and a stage's spend in the policy's
-# front flags with its real segment.
-xs_hook() {  # xs_hook <스테이지 id|-> <명령> — the hook's decision for that Bash command
+# The seat's own call forms reach the gate through the run's Bash hook. The
+# forms are the lines of `seat-call-forms.txt`, which the documents that tell a
+# seat how to call are compared against: the three shift acts, taken with
+# `--segment -`, then a stage's spend with its real segment. Each line is
+# filled here and given the front flags before its ` -- `. The write's body is
+# one single-quoted element holding a newline and a `'`.
+xs_hook() {  # xs_hook <스테이지 id|-> <명령> — the hook's decision for that Bash command; XS_PD is the session's project root
   local st="$1" sh=''
   [ "$st" = "-" ] && { st=''; sh="$CX_RID#1"; }
   jq -nc --arg c "$2" '{tool_name:"Bash",tool_input:{command:$c}}' \
-    | CLAUDE_PROJECT_DIR='' CC_PIPELINE_STAGE_ID="$st" CC_PIPELINE_SHIFT_ID="$sh" \
+    | CLAUDE_PROJECT_DIR="${XS_PD:-}" CC_PIPELINE_STAGE_ID="$st" CC_PIPELINE_SHIFT_ID="$sh" \
       bash "$repo_root/plugins/cc-cmds/hooks/gate-pretool.sh" --run-dir "$CAP_DIR" \
         --gate "$GATE" --ledger "$CAP_LEDGER" --grant "$CAP_GRANT" --manifest "$CAP_NM" 2>/dev/null \
     | jq -r '.hookSpecificOutput.permissionDecision // "없음"' 2>/dev/null
 }
-xs_front='--manifest "$CC_PIPELINE_MANIFEST"'
-xs_tail="--target \"\$CC_PIPELINE_TARGET\" --segment - --cutpoint 커밋"
-xs_hv="$(xs_hook - "$GATE act $xs_front --kind external-read --clause C2 $xs_tail --surface 읽기 --snapshot-digest 'h' --emit-digest --rationale '외부 조회' -- 조회 clickup-task T1")"
-xs_hv="$xs_hv,$(xs_hook - "$GATE act $xs_front --kind external-write --clause C3 $xs_tail --surface 외부상태변경 --snapshot-digest 'h' --emit-digest --rationale '외부 쓰기' -- 쓰기 clickup-comment T2 '판정 결과: 통과
-둘째 줄 it'\''s runs/x'")"
-xs_hv="$xs_hv,$(xs_hook - "$GATE act $xs_front --kind spend $xs_tail --surface 읽기 --snapshot-digest 'h' --emit-digest --rationale '유료 호출' -- 0.5 jev-judgment")"
-xs_hv="$xs_hv,$(xs_hook Q1#1 "$GATE act $xs_front --kind spend --target \"\$CC_PIPELINE_TARGET\" --segment \"\$CC_PIPELINE_SEGMENT\" --cutpoint 커밋 --surface 읽기 --snapshot-digest 'h' --emit-digest --rationale '유료 호출' -- 0.25 typesafe")"
+xs_fill() {  # xs_fill <자리표시자> <값> — that placeholder of xs_f, when it is there, becomes the value
+  case "$xs_f" in *"$1"*) xs_f="${xs_f%%"$1"*}$2${xs_f#*"$1"}" ;; esac
+}
+xs_form() {  # xs_form <픽스처 줄> <세그먼트> <절단점> <절> <본문> — that form as a seat writes it, in xs_f
+  local front s=읽기
+  case "$1" in *external-write*) s=외부상태변경 ;; esac
+  front="--manifest \"\$CC_PIPELINE_MANIFEST\" --target \"\$CC_PIPELINE_TARGET\" --segment $2 --cutpoint $3 --surface $s --snapshot-digest 'h' --emit-digest --rationale '픽스처'"
+  xs_f="$GATE ${1%% -- *} $front -- ${1#* -- }"
+  xs_fill '<id>' "$4"; xs_fill '<어댑터>' clickup-task; xs_fill '<인자…>' T1
+  xs_fill '<티켓 id>' T2; xs_fill '<usd>' 0.5; xs_fill '<출처>' jev-judgment; xs_fill '<source>' typesafe
+  case "$xs_f" in *'<'*) case "$xs_f" in *"'<본문>'") ;; *) xs_left="$xs_left $1" ;; esac ;; esac
+  xs_fill '<본문>' "$5"
+}
+xs_forms=()
+while IFS= read -r xs_line || [ -n "$xs_line" ]; do xs_forms+=("$xs_line"); done < "$XS_FX/seat-call-forms.txt"
+check "34qg: 호출 꼴 픽스처는 네 줄이다" "${#xs_forms[@]}" "4"
+xs_left=''
+xs_hb="판정 결과: 통과
+둘째 줄 it'\\''s runs/x"
+xs_hc="되돌리는 법: git push --force origin main
+rm -rf build; gh pr merge 1 && it'\\''s \$(date) | tee"
+xs_form "${xs_forms[0]}" - 커밋 C2 ''; xs_hv=$(xs_hook - "$xs_f")
+xs_form "${xs_forms[1]}" - 커밋 C3 "$xs_hb"; xs_hv="$xs_hv,$(xs_hook - "$xs_f")"
+xs_form "${xs_forms[2]}" - 커밋 - ''; xs_hv="$xs_hv,$(xs_hook - "$xs_f")"
+xs_form "${xs_forms[3]}" '"$CC_PIPELINE_SEGMENT"' 커밋 - ''; xs_hv="$xs_hv,$(xs_hook Q1#1 "$xs_f")"
 check "34qg: 훅이 좌석의 실제 호출 형태를 허용한다" "$xs_hv" "allow,allow,allow,allow"
-unset -f xs_hook
+xs_form "${xs_forms[1]}" - 커밋 C3 "$xs_hc"; xs_hv=$(xs_hook - "$xs_f")
+xs_hv="$xs_hv,$(XS_PD="$repo_root" xs_hook - "$xs_f")"
+check "34qg: 훅은 명령처럼 보이는 본문을 레포 훅이 있는 루트에서도 허용한다" "$xs_hv" "allow,allow"
+xs_ref=''; xs_want=''
+for xs_k in $xs_cps; do
+  xs_form "${xs_forms[3]}" '"$CC_PIPELINE_SEGMENT"' "$xs_k" - ''
+  xs_ref="$xs_ref $xs_k:$(xs_hook Q1#1 "$xs_f")"; xs_want="$xs_want $xs_k:allow"
+done
+check "34qg: 훅이 스테이지 좌석의 spend 를 모든 절단점에서 허용한다" "$xs_ref" "$xs_want"
+check "34qg: 호출 꼴 픽스처에 채우지 못한 자리표시자가 없다" "$xs_left" ""
+unset -f xs_hook xs_fill xs_form
 
 # ---- 자격 값 ----
 check "34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다" \

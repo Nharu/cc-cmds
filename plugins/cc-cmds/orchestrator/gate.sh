@@ -193,10 +193,11 @@
 #                    comment's body is the one argv element after the ticket
 #                    (not empty, at most 64 KiB), recorded only as its sha256.
 #                    One 외부 쓰기 row and `[external-write] 행 A-<8 hex>` on stderr
-#   gate.sh act --kind spend --cutpoint 커밋 ... -- <usd> <source>
+#   gate.sh act --kind spend ... -- <usd> <source>
 #                    a stage or a shift records one paid call; one 유료 호출 row
 #                    whose 누적 usd is the running total, the total on stdout and
-#                    `[spend] 행 A-<8 hex>` on stderr. `--segment` is `-` or the
+#                    `[spend] 행 A-<8 hex>` on stderr. Any --cutpoint is taken
+#                    and judged as 커밋. `--segment` is `-` or the
 #                    stage's own segment and is not carried into the row. None
 #                    of the three takes --reach or --destructive
 #   gate.sh metrics-round
@@ -10648,9 +10649,11 @@ gate_argv_opaque() {
 # `sh -c` and at most 8 were false positives.
 #
 # What it does NOT see is written down rather than implied: `eval`, a command
-# held in a variable, `source`, a function or alias, and the contents of any
-# script file. Those are the residual the design records, and the boundary that
-# holds there is the credential split and the declaration ceiling.
+# held in a variable, `source`, a function or alias, the contents of any script
+# file, and a script word standing after a python3 option other than the closed
+# flags (`-u -B -E -I -s -S -O`, alone or bundled) or after any node option.
+# Those are the residual the design records, and the boundary that holds there
+# is the credential split and the declaration ceiling.
 #
 # Output is `<하한>\t<표지>\t<트리거>`.
 # ---------------------------------------------------------------------------
@@ -10725,6 +10728,17 @@ gate_opaque_floor() {
     # that as a database client would park every container the pipeline starts.
     xargs|sudo|npx) payload="$*" ;;
     docker) payload="" ;;
+    # The flags that change no program source stand before the script word, and
+    # the scan below skips a line whose first word is an option — so
+    # `python3 -I <gate>/external-state.py write …` read `읽기` where the same
+    # call without `-I` reads the helper's own grade. The flag set is the one
+    # `gate_closed_flags_only` takes; any other option ends the strip.
+    python3)
+      while [ $# -gt 0 ]; do
+        case "$1" in -?*) case "${1#-}" in *[!uBEIsSO]*) break ;; esac ;; *) break ;; esac
+        shift
+      done
+      payload="$*" ;;
     *) payload="$*" ;;
   esac
   [ -n "$payload" ] || { printf '읽기\t\t'; return 0; }
@@ -46429,9 +46443,9 @@ gate_spend_argv_check() {
   local multi=0
   case "${1:-}${2:-}" in *$'\n'*) multi=1 ;; esac
   if [ $# -ne 2 ] || [ "$multi" = 1 ] \
-     || ! LC_ALL=C grep -Eqx '[0-9]+(\.[0-9]{1,6})?' <<< "$1" \
+     || ! LC_ALL=C grep -Eqx '[0-9]{1,6}(\.[0-9]{1,6})?' <<< "$1" \
      || ! LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' <<< "$2"; then
-    warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]+(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]{1,64}\$ (받은 낱말 $#개)"
+    warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]{1,6}(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]{1,64}\$ (받은 낱말 $#개)"
     return "$GATE_EXIT_VOCAB"
   fi
   return 0
@@ -63749,11 +63763,14 @@ gate_verb_act() {
       argv="$*"
     fi
   fi
-  # THE SPEND RECORD: `<usd> <source>`, the `커밋` rung. A paid call happens in
-  # any stage, so a stage issues it as well as a shift; the seat does not.
+  # THE SPEND RECORD: `<usd> <source>`. A paid call happens in any stage, so a
+  # stage issues it as well as a shift; the seat does not. A stage's policy
+  # hands it one front flag set for every act, whatever rung that names, so any
+  # rung is taken here and the act is judged as `커밋`: it appends one ledger
+  # row and reaches nothing a higher rung opens.
   if [ "$kind" = "spend" ]; then
     gate_spend_argv_check "$@" || exit $?
-    [ "$cutpoint" = "커밋" ] || { warn "act --kind spend 는 --cutpoint 커밋 으로만 냅니다 (받은 값: ${cutpoint})"; exit "$GATE_EXIT_VOCAB"; }
+    cutpoint="커밋"
     if ! cc_caller_is_stage && [ -z "$(gate_shift_self_ordinal)" ] && [ -z "${CC_PIPELINE_SHIFT_ID:-}" ]; then
       warn "\`spend\` 는 라우터 교대와 무인 스테이지만 냅니다 — 좌석의 유료 호출은 이 행으로 남기지 않습니다"
       exit "$GATE_EXIT_RULE"

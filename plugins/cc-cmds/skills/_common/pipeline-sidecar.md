@@ -809,16 +809,17 @@ the run, or record what a paid call cost:
   file only when the hash equals the argv's (exit 3 otherwise); the helper's
   output goes to `RUN_DIR/external/<id>#<k>.write.json`; then the
   `외부 쓰기` row, and standard error gets `[external-write] 행 A-<8 hex>`.
-- `act --kind spend -- <usd> <source>` (`<usd>` `^[0-9]+(\.[0-9]{1,6})?$`,
+- `act --kind spend -- <usd> <source>` (`<usd>` `^[0-9]{1,6}(\.[0-9]{1,6})?$`,
   `<source>` `^[A-Za-z0-9._-]{1,64}$`) appends a `유료 호출` row whose
   `누적 usd` is the previous row's plus this one, summed inside the ledger lock
   with six decimals, prints the new total, and gets `[spend] 행 A-<8 hex>` on
   standard error. The routing shift and an unattended stage may call it.
 
-The three are called with `--cutpoint 커밋`. `external-read` and
-`external-write` take `--segment -` only (any other value ends with exit 2);
-`spend` takes `-` or the calling stage's own segment and does not carry it
-into the row. None of the three takes `--reach` or `--destructive`.
+`external-read` and `external-write` are called with `--cutpoint 커밋` and
+take `--segment -` only (any other value of either ends with exit 2). `spend`
+takes any cutpoint of the vocabulary and is judged as `커밋`, and takes `-` or
+the calling stage's own segment, which it does not carry into the row. None of
+the three takes `--reach` or `--destructive`.
 
 The first two are the routing shift's alone, refused for a stage seat and for
 a call with no shift generation, and both refuse a clause that is undeclared,
