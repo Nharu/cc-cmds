@@ -18,12 +18,14 @@
 # remote clone under refs/check-push/<id>, checked out detached in a worktree
 # of its own, the base branch is fetched from the remote clone's `origin` (so
 # the worktree has a fresh FETCH_HEAD, which an unattended run reads its base
-# from), and `bash scripts/check-push.sh run` runs there with this run's
+# from), and `bash scripts/check-push.sh run` runs there with this run's TZ,
 # CC_PIPELINE_RUN_ID, CC_PIPELINE_STAGE_ID, CHECK_PUSH_SECTIONS,
 # CHECK_PUSH_GOALS, CHECK_PUSH_JOBS, CHECK_PUSH_REUSE, CHECK_PUSH_BUDGET_SECS,
 # CHECK_PUSH_FAIL_FAST, CHECK_PUSH_BASE_BRANCH, CHECK_PUSH_SATURATION_PERMILLE
-# and CC_TEST_SLOTS. Its output is passed on unchanged. The base it merges with
-# is the one the remote fetched, which may be newer than this worktree's.
+# and CC_TEST_SLOTS. TZ is the zone the Makefile pins the tests to: the named
+# test-gate sections do not go through make, so without it they would run in the
+# remote host's own zone. Its output is passed on unchanged. The base it merges
+# with is the one the remote fetched, which may be newer than this worktree's.
 #
 # THE STAMP COMES BACK ONLY FROM A RUN THAT ENDED 0 THERE. The remote stamp of
 # HEAD's tree is copied under this repository's common git directory when it
@@ -50,7 +52,7 @@
 set -uo pipefail
 
 CPR_UNAVAILABLE=75
-CPR_ENV_NAMES="CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CHECK_PUSH_SECTIONS CHECK_PUSH_GOALS CHECK_PUSH_JOBS CHECK_PUSH_REUSE CHECK_PUSH_BUDGET_SECS CHECK_PUSH_FAIL_FAST CHECK_PUSH_BASE_BRANCH CHECK_PUSH_SATURATION_PERMILLE CC_TEST_SLOTS"
+CPR_ENV_NAMES="TZ CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CHECK_PUSH_SECTIONS CHECK_PUSH_GOALS CHECK_PUSH_JOBS CHECK_PUSH_REUSE CHECK_PUSH_BUDGET_SECS CHECK_PUSH_FAIL_FAST CHECK_PUSH_BASE_BRANCH CHECK_PUSH_SATURATION_PERMILLE CC_TEST_SLOTS"
 
 cpr_say() { printf 'check-push: 원격 — %s\n' "$1" >&2; }
 
@@ -216,7 +218,9 @@ cpr_self_test() {
   sgit() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c init.defaultBranch=master "$@"; }
 
   # ssh double: `ssh [-o x]... [-i key] <host> <command>` runs the command with
-  # HOME set to the remote home; a host named `down` is not reachable.
+  # HOME set to the remote home; a host named `down` is not reachable. Like
+  # sshd, it hands over none of the caller's environment, so a variable the
+  # command line does not carry is missing there.
   cat > "$T/bin/ssh" <<EOF
 #!/usr/bin/env bash
 while [ "\$#" -gt 0 ]; do
@@ -224,7 +228,7 @@ while [ "\$#" -gt 0 ]; do
 done
 host="\$1"; shift
 [ "\$host" != down ] || exit 255
-cd "$T/rhome" && HOME="$T/rhome" GIT_CONFIG_GLOBAL=/dev/null bash -c "\$*"
+cd "$T/rhome" && env -i PATH="\$PATH" HOME="$T/rhome" GIT_CONFIG_GLOBAL=/dev/null bash -c "\$*"
 EOF
   chmod +x "$T/bin/ssh"
 
@@ -237,6 +241,7 @@ EOF
 t=$(git rev-parse 'HEAD^{tree}'); c=$(git rev-parse HEAD)
 g=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 printf 'ran: id=%s sec=%s fetch=%s\n' "${CC_PIPELINE_RUN_ID:-}" "${CHECK_PUSH_SECTIONS:-}" "$([ -f "$(git rev-parse --git-dir)/FETCH_HEAD" ] && echo 있음 || echo 없음)"
+env | sed 's/^/got: /'
 if [ -n "${CC_PIPELINE_RUN_DIR:-}" ] && [ -f verdict.txt ]; then
   mkdir -p "$CC_PIPELINE_RUN_DIR/push-check" && cp verdict.txt "$CC_PIPELINE_RUN_DIR/push-check/$CC_PIPELINE_SEGMENT.md"
 fi
@@ -281,6 +286,17 @@ EOF
   check "통과: 도장이 이 커밋의 것이고 원격 줄이 붙는다" "$(grep -c -x -e "commit=$hh" -e '원격=있음' "$(stamp_of)" 2>/dev/null)" "2"
   case "$out" in *"check-push-remote: "*) bad "표지 줄은 내보내지 않는다" "$out" ;; *) ok "표지 줄은 내보내지 않는다" ;; esac
   check "통과: 원격에 워크트리와 ref 가 남지 않는다" "$(cd "$R" && git worktree list | wc -l | tr -d ' ') $(cd "$R" && git for-each-ref refs/check-push | wc -l | tr -d ' ')" "1 0"
+
+  # --- the variables the remote run gets ------------------------------------------
+  # Written out here and not read from CPR_ENV_NAMES, so a name dropped from that
+  # list fails.
+  local -a fwd=(TZ=Asia/Seoul CC_PIPELINE_RUN_ID=r2 'CC_PIPELINE_STAGE_ID=I1#3' 'CHECK_PUSH_SECTIONS=5 7'
+    CHECK_PUSH_GOALS=run-x CHECK_PUSH_JOBS=3 CHECK_PUSH_REUSE=0 CHECK_PUSH_BUDGET_SECS=900 CHECK_PUSH_FAIL_FAST=1
+    CHECK_PUSH_BASE_BRANCH=master CHECK_PUSH_SATURATION_PERMILLE=1700 CC_TEST_SLOTS=6)
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok" "${fwd[@]}")
+  for v in "${fwd[@]}"; do
+    check "원격 실행이 받는 변수: ${v%%=*}" "$(printf '%s\n' "$out" | grep -F "got: ${v%%=*}=")" "got: $v"
+  done
 
   # --- a failure there is this run's failure --------------------------------------
   (cd "$W" && : > fail.txt && printf 'v\n' > verdict.txt); commit fail
