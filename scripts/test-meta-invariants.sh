@@ -2276,7 +2276,7 @@ while IFS='|' read -r who file lit; do
   check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
 done <<'EOF'
 대화형 승인|visual/SKILL.md|Read `${CLAUDE_SKILL_DIR}/../_common/approval-reflection.md` and edit the design document by it
-대화형 승인|visual/SKILL.md|`**문서 반영**: 대기 — 어긋남 <n>건`
+대화형 승인|visual/SKILL.md|`**화면 반영**: 대기 — 어긋남 <n>건`
 대화형 구현|implement/SKILL.md|the `중단 ← 추천` description says to run `/cc-cmds:visual <문서> 구현 승인` again
 대화형 구현|implement/SKILL.md|AskUserQuestion with options `승인 화면대로 구현 ← 추천` / `중단`
 무인 구현|implement-unattended/SKILL.md|is a **CFI-U3 BT-STOP**: halt before the plan is written
