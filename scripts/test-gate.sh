@@ -87208,7 +87208,7 @@ check "126: 예보는 rc 3 이고 행도 줄의 항목도 남기지 않는다" "
 s126_push act
 check "126: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다" "$rc|$(s126_remote)" "3|0"
 case "$msg" in
-  *"push 보류"*"표준 3/3 · macOS 0/2 (예약 제외) · 줄의 순서 1"*"한 번씩 다시 낸 뒤"*"사유=대기"*"push 필요"*"미상"*) ok "126: 거절 문면이 두 잡 수와 순서, 라우터와 스테이지의 다음 일을 말한다" ;;
+  *"push 보류"*"표준 3/3 · macOS 0/2 (예약 제외) · 줄의 순서 1"*"살아 있는 스테이지가 없는 세그먼트의 보류된 push 를 한 번씩 다시 낸 뒤"*"사유=대기"*"push 필요"*"미상"*) ok "126: 거절 문면이 두 잡 수와 순서, 라우터와 스테이지의 다음 일을 말한다" ;;
   *) bad "126 거절 문면" "$msg" ;;
 esac
 check "126: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다" \
@@ -87275,6 +87275,18 @@ check "126: 긴급 런의 push 도 붙든다" "$rc|$(s126_remote)|$(s126_states)
 
 s126_new '내려놓은 세그먼트'
 s126_jobs 3; s126_push act
+s126_members_at() {  # s126_members_at <상태> — 마지막 행이 그 상태인 원장 사본에서 읽은 「구성원|남은 항목 수」
+  local m
+  cp "$SA_LEDGER" "$D126/ledger.md"
+  printf -- '- `segment` | 교대=1 | id=S | 대상=main | 상태=%s | prev=x\n' "$1" >> "$D126/ledger.md"
+  m=$( ( gate_seam_enter; set +e; LEDGER="$D126/ledger.md"; RUN_DIR="$SA_RUN"; RUN_ID="$SA_ID"; MANIFEST="$SA_MANIFEST"
+    gate_push_hold_members "$(date -u +%s)" | cut -f1 ) 2>/dev/null )
+  printf '%s|%s' "$m" "$(s126_line)"
+}
+check "126: 머지된 세그먼트의 보류는 구성원으로 남는다" "$(s126_members_at 머지됨)" "S|1"
+cp "$D126/state/t/queue"/* "$D126/entry"
+check "126: 완료된 세그먼트의 보류는 줄에서 빠진다" "$(s126_members_at 완료)" "|0"
+cp "$D126/entry" "$D126/state/t/queue/${SA_ID}__S"
 sag act --manifest "$SA_MANIFEST" --kind segment --target main --segment S --cutpoint 커밋 \
   --snapshot-digest "$(SAH)" --rationale x -- 상태=park 워크트리="$SA_SEGWT" 선행=없음 '리뷰 정책=선머지후리뷰'
 s126_rc=$rc
@@ -87285,7 +87297,7 @@ if [ -n "$s126_gh_set" ]; then export CC_REMOTE_GH="$s126_gh"; else unset CC_REM
 unset CC_CI_BUDGET_CONFIG CC_CI_BUDGET_STATE_DIR
 rm -rf "$D126"
 unset D126 s126_gh s126_gh_set s126_from s126_f s126_ledger s126_at s126_rc
-unset -f s126_launched s126_iso s126_jobs s126_new s126_push s126_remote s126_row s126_states s126_line s126_relay_in s126_relay
+unset -f s126_members_at s126_launched s126_iso s126_jobs s126_new s126_push s126_remote s126_row s126_states s126_line s126_relay_in s126_relay
 
 # --- epilogue-begin ---
 #

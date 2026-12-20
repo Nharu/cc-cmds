@@ -61977,7 +61977,7 @@ gate_ci_budget_push_hold() {
         "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$from" "관측=$(now_iso)" "사유=-"
     fi
     warn "세그먼트 ${seg} 의 push 보류 — GitHub Actions 잡이 예산에 찼습니다: 표준 ${std}/${bs} · macOS ${mac}/${bm} (예약 제외) · 줄의 순서 ${pos} · 늦어도 ${late} 에는 나갑니다"
-    warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 보류된 push 를 세그먼트마다 한 번씩 다시 낸 뒤 「사유=대기」 로 인계합니다 — 쓰지 않아 만료된 차례가 그때 줄로 돌아옵니다. 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
+    warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 살아 있는 스테이지가 없는 세그먼트의 보류된 push 를 한 번씩 다시 낸 뒤 「사유=대기」 로 인계합니다 — 쓰지 않아 만료된 차례가 그때 줄로 돌아옵니다. 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
     warn "스테이지: 커밋을 그대로 두고 push 를 다시 시도하지 않습니다. 중단 기록을 쓰지 않고 평소대로 끝냅니다 — 「원격 단계」 가 「push 필요」 나 「미상」 으로 남고, 「미상」 이면 라우터가 원격을 다시 읽은 뒤 push 합니다"
     exit "$GATE_EXIT_RULE"
   fi
@@ -62001,7 +62001,7 @@ gate_push_hold_members() {
   # dropped. `머지됨` is not among them, since a segment merged ahead of its
   # review can still push a fix. The ledger still holds the hold's `시작` row, so
   # a push of a dropped segment a person takes up again stands in line from its
-  # first hold.
+  # first hold, and leaves at once when that is an hour ago.
   local m seg st
   while IFS= read -r m; do
     [ -n "$m" ] || continue
