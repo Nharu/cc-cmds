@@ -155,13 +155,13 @@ check "1 auq 는 선택지와 텍스트를 받음" "$(event_jq '.accepts | join(
 check "1 슬롯은 세션 그룹" "$(event_jq .slot)" "cc-cmds-session-$SID"
 check "1 첨부 파일이 남지 않음" "$(n_leftover_detail)" "0"
 
-# An approval-shaped question anywhere in the call — here the second one — keeps
-# the event from being answerable.
+# An approval-shaped question anywhere in the call — here the second one — leaves
+# the event answerable: the dialog's event is an approval's one remote route.
 spool
 APPR_SECOND=$(printf '%s' "$AUQ_TWO" | jq -c '.tool_input.questions[1].question = "승인 J-1a2b3c4d — 계속할까요?"')
 hook_run "$ASK_HOOK" "$(pay "$APPR_SECOND")" "$PATH_FULL" bash "$ASK_HOOK"
-check "1 둘째 질문이 승인 모양이면 사건은 남는다" "$(n_events)" "1"
-check "1 둘째 질문이 승인 모양이면 답할 수 없음" "$(event_jq .actionable)" "false"
+check "1 둘째 질문이 승인 모양이어도 사건은 남는다" "$(n_events)" "1"
+check "1 둘째 질문이 승인 모양이어도 답할 수 있음" "$(event_jq .actionable)" "true"
 
 # The seats that must not fire leave no event.
 spool
@@ -294,8 +294,12 @@ emit_run() {
 }
 spool
 emit_run "$PATH_FULL" cc_notify_fire focus-guide "안내" >/dev/null 2>&1
+check "4 클릭 안내는 사건 0" "$(n_events)" "0"
+# The run's one waiting banner is the run's remote entry too: it raises one
+# `run-blocked` event, which no reply can answer.
 emit_run "$PATH_FULL" cc_notify_fire answer-run "런이 사람을 기다립니다" >/dev/null 2>&1
-check "4 클릭 안내와 런 수준 요약은 사건 0" "$(n_events)" "0"
+check "4 런의 대기 배너는 run-blocked 사건 하나" \
+  "$(n_events)/$(jq -r '.kind' "$ROOT"/events/*.json 2>/dev/null | tr -d '\n')" "1/run-blocked"
 
 spool
 out=$(emit_run "$PATH_NO_NOTIFIER" cc_notify_fire session-turn "차례" 2>&1; printf 'rc=%s' "$?")
@@ -388,10 +392,19 @@ watch_pass() {
       FLEET_PACE_ROOT="$WORK/pace" XDG_STATE_HOME="$WORK/state" "$@" \
       bash "$WATCH" --run-dir "$RUN_DIR_FX" --ledger "$LEDGER_FX" --once >/dev/null 2>&1
 }
+WSLOT="cc-cmds-autopilot-$RID-답"
+# A watcher pass can raise other banners of the run as well, so the run slot's
+# events are picked by their slot.
+wait_files() {
+  local f
+  { find "$ROOT/events" -type f -name '*.json' 2>/dev/null || true; } | while IFS= read -r f; do
+    [ "$(jq -r '.slot' "$f" 2>/dev/null)" = "$WSLOT" ] && printf '%s\n' "$f"
+  done
+  return 0
+}
+wait_jq() { local f; f=$(wait_files | awk 'NR==1'); [ -n "$f" ] || { printf 'no-event'; return 0; }; jq -r "$1" "$f"; }
 appr_files() { find "$ROOT/events" -type f -name "*.appr.$RID.$AID.json" 2>/dev/null; }
-# A watcher pass can raise other banners of the run as well, so the approval's
-# own file is read by its deterministic name.
-appr_jq() { local f; f=$(appr_files | awk 'NR==1'); [ -n "$f" ] || { printf 'no-event'; return 0; }; jq -r "$1" "$f"; }
+WAIT_BODY="런이 사람을 기다립니다 — 대기 1건 · 「"
 
 # The gate's own helper derives the canonical question from the sidecar.
 spool
@@ -401,25 +414,33 @@ check "5 게이트의 정규 질문은 사이드카의 전체 문면" \
 check "5 행이 없는 승인 id 는 빈 출력과 0" \
   "$(gate_src 'gate_approval_canon_question J-ffffffff; printf "rc=%s" "$?"')" "rc=0"
 
-# The router seat's act approval: the event body is the canonical question and
-# the local banner keeps the text with alias, cut and grade.
+# The router seat's approval does not go on the run's waiting list at the gate:
+# the gate only writes its id to the terminal-line marker, because the question
+# was printed to the seat's own terminal. The watcher's next pass lists it, and
+# the run's one waiting slot raises one run-blocked event: no reply target, not
+# answerable — the approval is answered remotely through the seat's dialog once
+# it is asked. No approval event of its own is left.
 spool
 fixture_run
 : > "$NOTIFY_LOG"
 gate_src 'gate_notify_approval "$AID" "$FULLQ — alias / 커밋 / 워크트리쓰기"' >/dev/null 2>&1
-notify_settle 1
-check "5 라우터 좌석의 승인 사건 하나" "$(appr_files | grep -c . || true)" "1"
-check "5 승인 사건 본문은 정규 질문" "$(appr_jq .body)" "$CANON"
-check "5 게이트 자리 — 판단 승인은 답할 수 있음" "$(appr_jq .actionable)" "true"
-check "5 게이트 자리 — accepts" "$(appr_jq '.accepts | join(",")')" "option"
-check "5 게이트 자리 — 답 대상 표면" "$(appr_jq '.reply.surface')" "approval"
-check "5 게이트 자리 — 답 대상 런·승인" "$(appr_jq '.reply.run_id + " " + .reply.approval_id')" "$RID $AID"
-check "5 게이트 자리 — 답 대상 질문은 정규 질문" "$(appr_jq '.reply.question')" "$CANON"
-check "5 게이트 자리 — 답 대상 라벨은 프롬프트 명령의 라벨" "$(appr_jq '.reply.options | join(",")')" \
-  "$(gate_src 'gate_prompt "$AID"' | jq -r '[.options[].label] | join(",")')"
-check "5 게이트 자리 — 라벨 셋" "$(appr_jq '.reply.options | join(",")')" "승인,거부,무효"
-check "5 로컬 배너 문면은 이전과 같다" \
-  "$(grep -cF -- "-message $FULLQ — alias / 커밋 / 워크트리쓰기 -group cc-cmds-autopilot-$RID-$AID " "$NOTIFY_LOG" || true)" "1"
+sleep 0.3
+check "5 게이트 자리 — 대기 목록에 올리지 않는다" \
+  "$([ -e "$RUN_DIR_FX/notify.run-wait" ] && echo 있음 || echo 없음)" "없음"
+check "5 게이트 자리 — 사건도 로컬 배너도 없다" "$(n_events)/$(grep -c . "$NOTIFY_LOG" || true)" "0/0"
+check "5 게이트 자리 — 터미널 줄 표지에 승인 id 가 오른다" \
+  "$(cat "$RUN_DIR_FX/watch.announced-approvals" 2>/dev/null)" "$AID"
+watch_pass
+notify_settle 1 "-group $WSLOT "
+check "5 게이트가 연 승인은 감시자 패스에 런 칸 사건 하나" "$(wait_files | grep -c . || true)" "1"
+check "5 게이트가 연 승인 — 사건 종류는 run-blocked" "$(wait_jq .kind)" "run-blocked"
+check "5 게이트가 연 승인 — 답할 수 없음" "$(wait_jq .actionable)/$(wait_jq '.accepts | length')" "false/0"
+check "5 게이트가 연 승인 — 승인 id 별 사건이 없다" "$(appr_files | grep -c . || true)" "0"
+check "5 게이트가 연 승인 — 사건 본문은 사이드카의 정규 질문" "$(wait_jq .body)" "${WAIT_BODY}${CANON}」"
+check "5 게이트가 연 승인 — 로컬 배너는 런 칸에 하나" \
+  "$(grep -cF -- "-group $WSLOT " "$NOTIFY_LOG" || true)/$(grep -cF -- "-group cc-cmds-autopilot-$RID-$AID " "$NOTIFY_LOG" || true)" "1/0"
+check "5 게이트가 연 승인 — 대기 목록에 승인 id 로 오른다" \
+  "$(cut -f1,2 "$RUN_DIR_FX/notify.run-wait" 2>/dev/null | tr '\t' ' ')" "$AID 대기"
 check "5 게이트 자리의 첨부 파일이 남지 않음" "$(n_leftover_detail)" "0"
 
 spool
@@ -427,79 +448,102 @@ fixture_run
 gate_src 'gate_notify_approval "$AID" "$FULLQ"' CC_PIPELINE_STAGE_ID='A#1' >/dev/null 2>&1
 check "5 스테이지 좌석에서는 사건 0" "$(n_events)" "0"
 
-spool
-fixture_run
-gate_src 'cc_notify_clear answer "$AID"' >/dev/null 2>&1
-check "5 라우터 좌석의 승인 닫기는 approval-closed 표지" \
-  "$(find "$ROOT/handled" -type f -name '*.json' 2>/dev/null | while IFS= read -r f; do jq -r '.slot + " " + .cause' "$f"; done)" \
-  "cc-cmds-autopilot-$RID-$AID approval-closed"
-
-# The watcher: a stage opened this judgment approval, so only the watcher's
-# pass raises it, and its event carries the sidecar's full question.
+# Closing the approval takes it off the list; with nothing left the run slot's
+# event is closed by a `clear` marker.
 spool
 fixture_run
 watch_pass
-check "5 감시자의 승인 사건 하나" "$(appr_files | grep -c . || true)" "1"
-check "5 감시자 사건 본문은 사이드카의 전체 질문" "$(appr_jq .body)" "$CANON"
-check "5 감시자 자리 — 판단 승인은 답할 수 있음" "$(appr_jq .actionable)" "true"
-check "5 감시자 자리 — 답 대상 런·승인" "$(appr_jq '.reply.surface + " " + .reply.run_id + " " + .reply.approval_id')" \
-  "approval $RID $AID"
-check "5 감시자 자리 — 답 대상 질문은 정규 질문" "$(appr_jq '.reply.question')" "$CANON"
-check "5 감시자 자리 — 라벨 셋" "$(appr_jq '.reply.options | join(",")')" "승인,거부,무효"
+gate_src 'cc_notify_wait_drop "$AID"' >/dev/null 2>&1
+check "5 라우터 좌석의 승인 닫기는 런 칸 사건을 닫는다" \
+  "$(find "$ROOT/handled" -type f -name '*.json' 2>/dev/null | while IFS= read -r f; do jq -r '.slot + " " + .cause' "$f"; done | LC_ALL=C sort -u)" \
+  "$WSLOT clear"
+check "5 닫은 뒤 대기 목록이 없다" "$([ -e "$RUN_DIR_FX/notify.run-wait" ] && echo 있음 || echo 없음)" "없음"
+
+# The watcher: a stage opened this approval, so only the watcher's pass lists
+# it, and the run slot's event is the same run-blocked one, carrying the
+# sidecar's full question.
+spool
+fixture_run
+watch_pass
+check "5 감시자의 승인은 런 칸 사건 하나" "$(wait_files | grep -c . || true)" "1"
+check "5 감시자 자리 — 사건 종류는 run-blocked" "$(wait_jq .kind)" "run-blocked"
+check "5 감시자 자리 — 답할 수 없음" "$(wait_jq .actionable)" "false"
+check "5 감시자 자리 — 사건 본문은 사이드카의 정규 질문" "$(wait_jq .body)" "${WAIT_BODY}${CANON}」"
+check "5 감시자 자리 — 승인 id 별 사건이 없다" "$(appr_files | grep -c . || true)" "0"
 check "5 감시자는 게이트의 진입 기록을 남기지 않음" "$([ -e "$RUN_DIR_FX/ledger-path" ] && echo written || echo none)" "none"
 check "5 감시자 자리의 첨부 파일이 남지 않음" "$(n_leftover_detail)" "0"
 
-# A visual approval carries the same labels and no buttons; an act approval has
-# no labels. Each is seen from both sites.
+# A visual approval and an act approval are listed the same way: whatever the
+# approval, the run slot's event is not answerable. Each is seen opened by the
+# gate and by a stage, and the watcher's pass lists both.
 for site in gate watch; do
-  spool
-  fixture_run '절단점=판단 | 판단 부류=시각-승인'
-  case "$site" in
-    gate) gate_src 'gate_notify_approval "$AID" "$FULLQ"' >/dev/null 2>&1; notify_settle 1 ;;
-    watch) watch_pass ;;
-  esac
-  check "5 $site 자리 — 시각-승인은 답할 수 없음" "$(appr_jq .actionable)" "false"
-  check "5 $site 자리 — 시각-승인 accepts 비어 있음" "$(appr_jq '.accepts | length')" "0"
-  check "5 $site 자리 — 시각-승인도 라벨 셋을 실음" "$(appr_jq '.reply.options | join(",")')" "승인,거부,무효"
-
-  spool
-  fixture_run '절단점=커밋'
-  case "$site" in
-    gate) gate_src 'gate_notify_approval "$AID" "$FULLQ"' >/dev/null 2>&1; notify_settle 1 ;;
-    watch) watch_pass ;;
-  esac
-  check "5 $site 자리 — 행위 승인은 답할 수 없음" "$(appr_jq .actionable)" "false"
-  check "5 $site 자리 — 행위 승인 선택지 비어 있음" "$(appr_jq '.reply.options | length')" "0"
-  check "5 $site 자리 — 행위 승인 답 대상 질문은 정규 질문" "$(appr_jq '.reply.question')" "$CANON"
+  for fields in '절단점=판단 | 판단 부류=시각-승인' '절단점=커밋'; do
+    spool
+    fixture_run "$fields"
+    case "$site" in
+      gate) gate_src 'gate_notify_approval "$AID" "$FULLQ"' >/dev/null 2>&1; watch_pass ;;
+      watch) watch_pass ;;
+    esac
+    check "5 $site 자리 — $fields 도 런 칸의 run-blocked 하나" \
+      "$(wait_files | grep -c . || true)/$(wait_jq .kind)/$(wait_jq .actionable)" "1/run-blocked/false"
+  done
 done
 check "5 게이트 첨부 함수는 행 없는 승인에서 1" \
   "$(gate_src 'gate_approval_attach_json J-ffffffff; printf "rc=%s" "$?"')" "rc=1"
 
-# Both orders. The announcement list is cleared between the two drives so the
-# second site raises its banner too — the race the gate accepts — and the
-# deterministic id then has to keep the first event as it was.
+# Both orders. The gate puts nothing on the list whichever site comes first,
+# and the watcher lists the approval once: one banner, one event, one line.
 for order in gate-watch watch-gate; do
   spool
   fixture_run
   : > "$NOTIFY_LOG"
   case "$order" in
-    gate-watch) gate_src 'gate_notify_approval "$AID" "$FULLQ — alias / 커밋 / 워크트리쓰기"' >/dev/null 2>&1 ;;
-    watch-gate) watch_pass ;;
+    gate-watch) gate_src 'gate_notify_approval "$AID" "$FULLQ"' >/dev/null 2>&1; watch_pass ;;
+    watch-gate) watch_pass; gate_src 'gate_notify_approval "$AID" "$FULLQ"' >/dev/null 2>&1 ;;
   esac
-  first=$(appr_files | awk 'NR==1')
-  cp "$first" "$WORK/first.json" 2>/dev/null || : > "$WORK/first.json"
-  rm -f "$RUN_DIR_FX/watch.announced-approvals"
-  case "$order" in
-    gate-watch) watch_pass ;;
-    watch-gate) gate_src 'gate_notify_approval "$AID" "$FULLQ — alias / 커밋 / 워크트리쓰기"' >/dev/null 2>&1 ;;
-  esac
-  notify_settle 2 "-group cc-cmds-autopilot-$RID-$AID "
-  check "5 $order — 두 자리 모두 배너를 올렸다" "$(grep -cF -- "-group cc-cmds-autopilot-$RID-$AID " "$NOTIFY_LOG" || true)" "2"
-  check "5 $order — 승인 사건 파일은 하나" "$(appr_files | grep -c . || true)" "1"
-  check "5 $order — 본문은 정규 질문" "$(appr_jq .body)" "$CANON"
-  check "5 $order — 두 번째 구동 뒤 파일 바이트가 같다" \
-    "$(cmp -s "$WORK/first.json" "$(appr_files | awk 'NR==1')" && echo same || echo changed)" "same"
+  notify_settle 1 "-group $WSLOT "
+  sleep 0.5
+  check "5 $order — 런 칸 배너는 한 번" "$(grep -cF -- "-group $WSLOT " "$NOTIFY_LOG" || true)" "1"
+  check "5 $order — 런 칸 사건은 하나" "$(wait_files | grep -c . || true)" "1"
+  check "5 $order — 대기 목록은 한 줄" "$(grep -c . "$RUN_DIR_FX/notify.run-wait" 2>/dev/null || true)" "1"
 done
 check "5 첨부 파일이 어느 길로든 남지 않음" "$(n_leftover_detail)" "0"
+
+# The seat opens an approval and asks it in the same turn, before any watcher
+# pass. The gate's call leaves the id in the terminal-line marker and nothing on
+# the list; the question hook links the ask to the approval through that marker
+# and marks it `물음`; the next watcher pass adds no `대기` line and raises no
+# run banner over the dialog's. The run sits under the suite's state root, where
+# the session index the hook reads names it.
+spool
+fixture_run
+RUN_DIR_FX="$WORK/state/cc-cmds/run/$RID"
+rm -rf "$RUN_DIR_FX"
+mkdir -p "$RUN_DIR_FX" "$WORK/state/cc-cmds/session"
+printf '%s\n' 1577836800 > "$RUN_DIR_FX/started-at"
+printf '%s\n' "$RID" > "$WORK/state/cc-cmds/session/$SID"
+: > "$NOTIFY_LOG"
+gate_src 'gate_notify_approval "$AID" "$FULLQ"' >/dev/null 2>&1
+check "5 좌석이 먼저 묻는 승인 — 게이트 호출 뒤 터미널 줄 표지에 id" \
+  "$(cat "$RUN_DIR_FX/watch.announced-approvals" 2>/dev/null)" "$AID"
+check "5 좌석이 먼저 묻는 승인 — 게이트 호출 뒤 목록 줄이 없다" \
+  "$([ -e "$RUN_DIR_FX/notify.run-wait" ] && echo 있음 || echo 없음)" "없음"
+ASK_APPR=$(jq -cn --arg sid "$SID" --arg q "$CANON" '{hook_event_name: "PreToolUse", session_id: $sid,
+  tool_name: "AskUserQuestion", tool_use_id: "toolu_appr",
+  tool_input: {questions: [{header: "승인", question: $q, multiSelect: false,
+    options: [{label: "승인", description: "d"}, {label: "거부", description: "d"}]}]}}')
+hook_run "$ASK_HOOK" "$(pay "$ASK_APPR")" "$PATH_FULL" bash "$ASK_HOOK"
+notify_settle 1 "-group $WSLOT "
+check "5 좌석이 먼저 묻는 승인 — 질문 훅이 물음으로 올린다" \
+  "$(cut -f1,2 "$RUN_DIR_FX/notify.run-wait" 2>/dev/null | tr '\t' ' ')" "$AID 물음"
+ask_fires=$(grep -cF -- "-group $WSLOT " "$NOTIFY_LOG" || true)
+watch_pass
+sleep 0.5
+check "5 좌석이 먼저 묻는 승인 — 다음 감시자 패스는 대기를 더하지 않는다" \
+  "$(cut -f1,2 "$RUN_DIR_FX/notify.run-wait" 2>/dev/null | tr '\t' ' ')" "$AID 물음"
+check "5 좌석이 먼저 묻는 승인 — 다음 감시자 패스는 런 배너를 띄우지 않는다" \
+  "$(grep -cF -- "-group $WSLOT " "$NOTIFY_LOG" || true)" "$ask_fires"
+check "5 좌석이 먼저 묻는 승인 — 런 대기 사건이 없다" \
+  "$(wait_files | while IFS= read -r f; do jq -r .kind "$f"; done | grep -c '^run-blocked$' || true)" "0"
 
 finish

@@ -161,13 +161,26 @@ allow() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":%s}}\n' "$1"
   exit 0
 }
-jstr() {
+jstr_into() {  # jstr_into <out-var> <text> — the JSON string literal of <text>
   # Newlines collapse to spaces before the quoting runs. A denial reason quotes
   # the offending command back, a heredoc command carries newlines, and a raw
   # newline inside a JSON string is a parse error — which the harness reads as a
-  # malformed hook rather than as a denial.
-  printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$/"/'
+  # malformed hook rather than as a denial. Empty text gives an empty value.
+  # The replacement strings are quoted: bash 5 drops an unquoted backslash in
+  # them, bash 3.2 keeps it, and the quoted form gives the same bytes in both.
+  local __js_s="$2" __js_bs='\' __js_q='"'
+  if [ -z "$__js_s" ]; then printf -v "$1" '%s' ''; return 0; fi
+  __js_s=${__js_s//$'\n'/ }
+  __js_s=${__js_s//$'\r'/ }
+  __js_s=${__js_s//$'\t'/ }
+  __js_s=${__js_s//"$__js_bs"/"$__js_bs$__js_bs"}
+  __js_s=${__js_s//"$__js_q"/"$__js_bs$__js_q"}
+  printf -v "$1" '"%s"' "$__js_s"
+}
+jstr() {
+  local __jw
+  jstr_into __jw "$1"
+  printf '%s\n' "$__jw"
 }
 
 if [ -z "$RUN_DIR" ]; then
@@ -637,23 +650,24 @@ hook_lane_tail_verdict() {
 hook_visual_lane_verdict() {
   # hook_visual_lane_verdict <절대 철자> — 문서 단위 레인 기록
   # (`<base>/docs/visual-lane/<slug>.md`). 캔버스 이관이 끝난 시각 발행 스테이지의
-  # 행을 닫을 때 게이트만 쓰고, 같은 문서의 다음 런이 이 기록의 레인으로 고정한다 —
+  # 행을 닫을 때 게이트가, 문서의 계정을 옮길 때 사람이 런 밖에서 `visual-config.sh
+  # move` 로 쓰고, 같은 문서의 다음 런이 이 기록의 레인으로 고정한다 —
   # 스테이지가 쓰면 다음 런의 고정 레인을 스스로 고르는 셈이다. 대소문자를 접는
   # 파일 시스템이라 접어서 비교한다. 게이트의 `gate_visual_lane_doc_spelling` 이
   # Bash 쪽의 같은 거부다.
   #
   # 문서 계정 기록(`<base>/docs/visual-account/<slug>.md`)도 같은 자리에서 거부한다.
   # 그 기록은 발행 스테이지가 런의 설계 문서에 `visual-config.sh record` 로, 게이트가
-  # 캔버스 이관을 닫을 때, 사람이 `visual-config.sh assign` 으로만 쓴다 — 스테이지가
+  # 캔버스 이관을 닫을 때, 사람이 `visual-config.sh assign`·`move`·`moved` 로만 쓴다 — 스테이지가
   # 편집 도구로 쓰면 다음 런이 대조할 계정을 스스로 고르는 셈이다. 게이트의
   # `gate_visual_account_doc_spelling` 이 Bash 쪽의 같은 거부다.
   local lc
   lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   case "$lc" in
     */docs/visual-lane|*/docs/visual-lane/*)
-      deny "$(jstr 'gate: the document-level migration record is the gate'"'"'s to write, when it closes a visual publish stage whose canvas migration finished — a stage does not write under docs/visual-lane/')" ;;
+      deny "$(jstr 'gate: the document-level migration record is the gate'"'"'s to write, when it closes a visual publish stage whose canvas migration finished, or a person'"'"'s with `visual-config.sh move` — a stage does not write under docs/visual-lane/')" ;;
     */docs/visual-account|*/docs/visual-account/*)
-      deny "$(jstr 'gate: a document'"'"'s account record is written only by `visual-config.sh record <doc>` from the visual publish stage on the run'"'"'s own design document, by the gate when it closes a finished canvas migration, or by a person with `visual-config.sh assign` — a stage does not write under docs/visual-account/')" ;;
+      deny "$(jstr 'gate: a document'"'"'s account record is written only by `visual-config.sh record <doc>` from the visual publish stage on the run'"'"'s own design document, by the gate when it closes a finished canvas migration, or by a person with `visual-config.sh assign`, `move` or `moved` — a stage does not write under docs/visual-account/')" ;;
   esac
   return 0
 }
@@ -1797,14 +1811,18 @@ hook_unquoted_shell_op() {
 # ---------------------------------------------------------------------------
 # Tokenized rather than pattern-matched: a path is full of regex metacharacters,
 # and an escaping bug in an allow-list fails OPEN.
-first=$(printf '%s' "$cmd" | awk '{print $1; exit}')
+# `read` takes the first line only and splits it on spaces and tabs, the same
+# fields awk's default splitting gives, without starting a process.
+first="" second=""
+IFS=$' \t' read -r first second _ <<< "$cmd" || true
 case "$first" in
-  bash|sh) first=$(printf '%s' "$cmd" | awk '{print $2; exit}') ;;
+  bash|sh) first="$second" ;;
 esac
 # A quoted path is the same call. Denying `bash '/…/gate.sh' …` while allowing
 # the unquoted spelling would train the model out of quoting a path, which is
 # the opposite of what any other advice would tell it.
-first=$(printf '%s' "$first" | sed -e "s/^['\"]//" -e "s/['\"]$//")
+case "$first" in \'*|\"*) first="${first#?}" ;; esac
+case "$first" in *\'|*\") first="${first%?}" ;; esac
 if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # 게이트 뒤에는 파이프가 하나도 허용되지 않는다. 앞선 판본은 `| jq -r .H` 를
   # 명령 끝의 축자 연속 한 번에 한해 특례로 잘라 냈는데, 그 특례가 있던 이유 —
@@ -1835,7 +1853,8 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
   # the tool after, and a probe timeout, whose verdict only the real hook knows.
   if [ "$THP_OK" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "${CLAUDE_PROJECT_DIR:-}" ]; then
     h1_inner=$(thp_after_dashdash "$cmd_exact" 2>/dev/null) || h1_inner=""
-    if [ -n "$(printf '%s' "$h1_inner" | tr -d ' \t')" ]; then
+    h1_tab=$'\t'
+    if [ -n "${h1_inner//[ $h1_tab]/}" ]; then
       h1_hooks=$(thp_bash_hooks "$CLAUDE_PROJECT_DIR" 2>/dev/null); h1_rc=$?
       if [ -n "$h1_hooks" ] || [ "$h1_rc" -ne 0 ]; then
         h1_out=$(thp_probe "$CLAUDE_PROJECT_DIR" "$cmd_exact" "$pcwd" "$tuid")
@@ -1870,7 +1889,8 @@ if [ -n "$GATE" ] && [ "$first" = "$GATE" ]; then
       fi
     fi
   fi
-  allow "$(jstr 'gate: a gate call')"
+  jstr_into gate_call_reason 'gate: a gate call'
+  allow "$gate_call_reason"
 fi
 
 # THE TICKET. The gate's `admit` graded a recorded request, wrote its row and

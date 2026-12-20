@@ -5,11 +5,19 @@
 # THE METRIC IS A PROCESS COUNT, NOT A DURATION, for the reason
 # `measure-gate-cost.sh` gives: a count is a function of the input, so a slice's
 # effect is an integer rather than a percentage with an error bar. This tool
-# widens that apparatus from the gate's read paths to eight units of resident
-# work — one full watch pass, a minute of the quiet watcher with its two
-# companions, one checks pass, four feed cycles, one status-line draw, one
-# run-pane draw, one PreToolUse hook call that ends on allow, and one gate
-# `exec` from a stage.
+# widens that apparatus from the gate's read paths to the units of resident
+# work, one spec each (U1 … U22): one full watch pass, a minute of the quiet
+# watcher with its two companions, one checks pass, four feed cycles, one
+# status-line draw, one run-pane draw, one PreToolUse hook call that ends on
+# allow, one gate `exec` from a stage, the status line's and the pane's fast
+# paths, one gate `snapshot` and one gate `act --kind segment` in the `exec`
+# unit's world, the observer's fact computation of the status line and of the
+# pane, the focus helper's `exec-arg` and `prime`, the supervisor's wait loop
+# up to its first and up to its second sleep, one watch pass of a run that
+# is waiting out an account move, one detached clause execution (`gate.sh
+# clause-run`), and one turn each of the three waits that poll a live stage
+# with a sleep: the re-kickoff's `await`, the gate's `wait` and the relay's
+# wait between two shifts.
 #
 # HOW A PROCESS IS COUNTED. Two recorders write one log:
 #
@@ -79,7 +87,7 @@
 # that can fail is followed by `|| :`, because a target running under `set -e`
 # (the gate does) exits on a failing command inside its DEBUG trap.
 #
-# THE STATIC COUNT is host independent. For each of the eight target scripts it
+# THE STATIC COUNT is host independent. For each of the ten target scripts it
 # extracts every word in command position with a small shell tokenizer (quoted
 # text, comments and here-document bodies are not commands; `case` patterns,
 # arithmetic, `[[ … ]]`, `for` word lists and redirection targets are skipped;
@@ -120,10 +128,14 @@
 #   builtins: ulimit umask unalias unset wait
 #
 # UNITS ARE DRIVEN BY SPEC FILES, `tests/fixtures/measure-spawn-count/runs/spec/U1`
-# … `U10`, three tab-separated columns `kind key value`:
+# … `U22`, three tab-separated columns `kind key value`:
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
-#                            inherited `CC_PIPELINE_*` is unset first.
+#                            inherited variable but PATH, HOME, TMPDIR, USER,
+#                            LOGNAME and SHELL is unset first, and HOME is
+#                            set to the copy root's `home` before the rows
+#                            apply, so no setting file of the measuring
+#                            host's HOME reaches a count.
 #   fixture  VERB ARGS       prepares the copy root before the window opens:
 #                            `copy <dir> <dest>` copies `runs/<dir>`; `chain
 #                            <ledger> <run-id>` fills the `prev=@PREV@` chain;
@@ -136,8 +148,68 @@
 #                            <file>` asks the gate for the snapshot digest;
 #                            `gate <args>` runs one gate call as the router, to
 #                            put the ledger rows the measured call needs;
+#                            `append <ledger> <file> <run-id>` appends the rows
+#                            of `runs/<file>` to a ledger, each `prev=@PREV@`
+#                            chained from the ledger's last row (from the run's
+#                            heading when it has none);
 #                            `stdin <file>` and `cwd <dir>` set the unit's input
-#                            and working directory.
+#                            and working directory;
+#                            `clause <id> <round> <worktree>` prepares one
+#                            detached clause execution the way the gate's
+#                            dispatch half leaves it for `clause-run`: under
+#                            `clause-exec/` of the run directory of the
+#                            worktree's single ledger, the launch token
+#                            `m-<id>-<round>` in `<id>#<round>.launch`, the argv
+#                            `true` NUL-ended in `.argv` and a `.mark`; the
+#                            ledger's `종료 절 분리 시작` row carrying that token,
+#                            the argv's digest, the worktree's HEAD and the
+#                            alias whose `메인 워크트리` is the worktree in the
+#                            last `fixture manifest` file; and the execution
+#                            tree registered as a worktree at
+#                            `<worktree>-run-<run-id>-cx-<id>-<round>`. It is
+#                            made afresh for each measurement.
+#   runs-twin live RUN N     `<run-dir> <n> [index <file>]`. A unit with this
+#                            row is measured once more with <n> further runs
+#                            beside <run-dir> (`<run-dir>-x1` …), made at the
+#                            row's place in the fixture order: each a copy of
+#                            <run-dir> as it stands there, its `ledger-path`
+#                            pointed at its own copy, its stand-in stages
+#                            (`<name>.pid` with `.start`, and `S1` at least)
+#                            started afresh as `fixture live` starts them, and
+#                            a `watch.heartbeat`. With `index <file>`, each
+#                            added run's id is appended to that session index.
+#                            The row puts the runs where the unit's target
+#                            looks for runs: in the session index for the
+#                            status line and the pane, beside the run
+#                            directory it is handed for the others. Its
+#                            values are printed as `<U>.runs=` and
+#                            `<U>.runs.<key>=`. `--no-runs-twin` skips it.
+#   minus    KIND ARGS       `sleep-cycles <n> arg <v> limit <s>` or
+#                            `stub-count <name> <n>`, the forms of `stop`. A
+#                            unit with this row is measured a second time with
+#                            the row's stop in place of its own, and every
+#                            value it prints is
+#                            the first measurement less the second: a unit
+#                            stopped at its second cycle less the same unit
+#                            stopped at its first is the cost of one turn of
+#                            its loop. The two are printed as `<U>.minuend=`
+#                            and `<U>.subtrahend=` besides.
+#   twin     inflate ARGS    `<glob> <bytes> <run-id> [stage-result <kind>
+#                            <log-dir> <ms>]`. A unit with this row is measured
+#                            twice: first with the row skipped, then with every
+#                            ledger the glob names grown, at the row's place in
+#                            the fixture order, to at least <bytes> bytes by
+#                            appended rows chained as `append` chains them. The
+#                            rows are `자율 승인` rows by default. With
+#                            `stage-result`, they are `stage-result` rows of
+#                            <kind> that ended `정상 완료`, each with its own
+#                            `파견 id`, `실행 버전=1` and session id, and each
+#                            gets the stream record the expected-duration
+#                            reading joins it to: `<log-dir>/<id>#1.json`
+#                            holding one result line with that session id and
+#                            `duration_ms` <ms>. The second measurement's values
+#                            are printed as `<U>.large=` and `<U>.large.<key>=`.
+#                            `--small-only` skips it.
 #   mtime    PATH SECONDS    sets the file's mtime to the unit's start plus
 #                            SECONDS.
 #   argv     LABEL WORD      one argument of the process LABEL, in order.
@@ -171,7 +243,22 @@
 # Usage:
 #   bash scripts/measure-spawn-count.sh                 static counts and every unit
 #   bash scripts/measure-spawn-count.sh --unit U3       one unit
-#   bash scripts/measure-spawn-count.sh --static        static counts only
+#   bash scripts/measure-spawn-count.sh --unit U16 --small-only
+#                                                      one unit, without its twin
+#   bash scripts/measure-spawn-count.sh --unit U8 --no-runs-twin
+#                                                      one unit, without its
+#                                                      run-count twin
+#   bash scripts/measure-spawn-count.sh --attribute U8  one unit's count by source
+#                                                      file and innermost function
+#   bash scripts/measure-spawn-count.sh --attribute-runs U5
+#                                                      the same split of the
+#                                                      unit's run-count twin
+#                                                      measurement, the runs its
+#                                                      `runs-twin` row adds in
+#                                                      place
+#   bash scripts/measure-spawn-count.sh --attribution   rewrite attribution.tsv from
+#                                                      every unit a bound lowers
+#   bash scripts/measure-spawn-count.sh --static       static counts only
 #   bash scripts/measure-spawn-count.sh --names         every PATH name the targets run
 #   bash scripts/measure-spawn-count.sh --pipeline F    the `pipeline` count of one file
 #   bash scripts/measure-spawn-count.sh --calibrate     the six-process calibration
@@ -196,9 +283,23 @@ FIXD="$REPO/tests/fixtures/measure-spawn-count"
 RUNS="$FIXD/runs"
 SPECD="$RUNS/spec"
 BASELINE="$FIXD/baseline.tsv"
+ATTRIBUTION="$FIXD/attribution.tsv"
 ORCH="$REPO/plugins/cc-cmds/orchestrator"
 HOOKS="$REPO/plugins/cc-cmds/hooks"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22"
+# Specs measured only when `--unit` names them: no bound, no baseline row and
+# no part of the `spec` condition. `U21-fifo` is one turn of `gate.sh wait` on
+# the observer's wake FIFO, the branch U21 leaves out; it waits the FIFO's
+# timeout on the wall clock, about thirty seconds a turn. Its `ps` calls are
+# counted to find the turns: the gate's prelude makes one (the lost-dispatch
+# settle), and every turn makes one at its start, when it asks whether the
+# stage is still live; so the fourth less the third is the whole second turn,
+# one turn without the first turn's heartbeat line. `runs-control` is the run-count
+# twin's positive control: a script that runs `cat` once for each run its
+# session index lists, so its twin must count three more than its own
+# measurement — a twin that put its runs where no reader looks would count the
+# same, and the suite fails it.
+EXTRA_UNITS="U21-fifo runs-control"
 TARGETS="plugins/cc-cmds/orchestrator/watch.sh
 plugins/cc-cmds/orchestrator/checks.sh
 plugins/cc-cmds/orchestrator/feed.sh
@@ -206,7 +307,9 @@ plugins/cc-cmds/orchestrator/statusline.sh
 plugins/cc-cmds/orchestrator/run-pane.sh
 plugins/cc-cmds/orchestrator/gate.sh
 plugins/cc-cmds/hooks/gate-pretool.sh
-plugins/cc-cmds/orchestrator/liveness.sh"
+plugins/cc-cmds/orchestrator/liveness.sh
+plugins/cc-cmds/orchestrator/notify-focus.sh
+plugins/cc-cmds/orchestrator/rekick.sh"
 # The builtins of bash 3.2, read from the `builtins:` lines of the head comment
 # so the list the comment states is the list the code uses. The targets pass
 # the portability lint, so no builtin that only later versions have appears in
@@ -215,10 +318,15 @@ BUILTINS=" $(sed -n 's/^#   builtins: //p' "$0" | tr '\n' ' ')"
 case "$BUILTINS" in *" printf "*" wait "*) ;; *) die2 "머리 주석에서 빌트인 목록을 읽지 못했습니다" ;; esac
 UNIT_TIMEOUT=900
 
-MODE=all ONE=""
+MODE=all ONE="" SMALL_ONLY=0 NO_RUNS_TWIN=0 RUNS_ONLY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --unit) [ "$#" -ge 2 ] || die2 "--unit 에 단위가 없습니다"; MODE=unit; ONE=$2; shift 2 ;;
+    --attribute) [ "$#" -ge 2 ] || die2 "--attribute 에 단위가 없습니다"; MODE=attribute; ONE=$2; shift 2 ;;
+    --attribute-runs) [ "$#" -ge 2 ] || die2 "--attribute-runs 에 단위가 없습니다"; MODE=attribute; ONE=$2; RUNS_ONLY=1; shift 2 ;;
+    --attribution) MODE=attribution; shift ;;
+    --small-only) SMALL_ONLY=1; shift ;;
+    --no-runs-twin) NO_RUNS_TWIN=1; shift ;;
     --static) MODE=static; shift ;;
     --names) MODE=names; shift ;;
     --extract) [ "$#" -ge 2 ] || die2 "--extract 에 파일이 없습니다"; MODE=extract; ONE=$2; shift 2 ;;
@@ -231,8 +339,8 @@ while [ "$#" -gt 0 ]; do
     *) die2 "알 수 없는 인자: $1" ;;
   esac
 done
-if [ "$MODE" = unit ]; then
-  case " $UNITS " in *" $ONE "*) ;; *) die2 "알 수 없는 단위: $ONE" ;; esac
+if [ "$MODE" = unit ] || [ "$MODE" = attribute ]; then
+  case " $UNITS $EXTRA_UNITS " in *" $ONE "*) ;; *) die2 "알 수 없는 단위: $ONE" ;; esac
 fi
 
 REAL_BASH=$(type -P bash) || die2 "bash 를 PATH 에서 찾지 못했습니다"
@@ -539,7 +647,7 @@ static_defs() {
   local f
   [ -n "$DEFS" ] && return 0
   DEFS=" $( ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |
-    while IFS= read -r f; do awk -f "$WORK/extract.awk" "$REPO/$f"; done |
+    while IFS= read -r f; do LC_ALL=C awk -f "$WORK/extract.awk" "$REPO/$f"; done |
     awk -F'\t' '$1 == "D" { print $3 }' | LC_ALL=C sort -u | tr '\n' ' ') "
 }
 
@@ -598,13 +706,18 @@ all_names() {
 # ---------------------------------------------------------------------------
 
 ENVF="$WORK/env.sh"
+# The trap's variables carry the `__mscx_` prefix, which no target uses: the
+# trap runs inside the target's functions, so a name a target also declares
+# local is overwritten between two of its commands. `liveness.sh` keeps its
+# `ps` words in a local array `__cc_w`, and a trap writing that name made every
+# live stage read as dead.
 cat > "$ENVF" <<'ENVEOF'
 set -T
-__cc_last=0
-__cc_in=
-__cc_pid=$$
-__cc_q="'"
-trap '[ -n "$__cc_in" ] || { __cc_in=1; [ -z "$CC_SPAWN_STUBS" ] || case $PATH in "$CC_SPAWN_STUBS":*) ;; *) PATH="$CC_SPAWN_STUBS:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__cc_last" ]; then __cc_last=$BASH_SUBSHELL; __s=$(/bin/sh -c "/bin/ps -o ppid= -p \$PPID") || :; __cc_pid=${__s// /}; echo "$__cc_pid fork ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__cc_pid; fi; __cc_c=$BASH_COMMAND; __cc_w=; while [ -n "$__cc_c" ]; do __cc_w=${__cc_c%%[[:space:]]*}; case $__cc_w in [A-Za-z_]*=*\$\(*|[A-Za-z_]*=*\`*) __cc_c=; __cc_w= ;; [A-Za-z_]*=\"*\"|[A-Za-z_]*="$__cc_q"*"$__cc_q") __cc_c=${__cc_c#"$__cc_w"}; __cc_c=${__cc_c#"${__cc_c%%[![:space:]]*}"}; __cc_w= ;; [A-Za-z_]*=*\"*|[A-Za-z_]*=*"$__cc_q"*) __cc_c=; __cc_w= ;; [A-Za-z_]*=*|exec|command) __cc_c=${__cc_c#"$__cc_w"}; __cc_c=${__cc_c#"${__cc_c%%[![:space:]]*}"}; __cc_w= ;; *) break ;; esac; done; case "$__cc_w" in "") ;; *) case " $CC_SPAWN_NAMES " in *" $__cc_w "*) type -t "$__cc_w" > "$CC_SPAWN_T.$__cc_pid" 2>/dev/null || :; __cc_t=; read -r __cc_t < "$CC_SPAWN_T.$__cc_pid" || :; [ "$__cc_t" != file ] || echo "$__cc_pid call $__cc_w ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG" ;; esac ;; esac; __cc_in=; }; :' DEBUG
+__mscx_last=0
+__mscx_in=
+__mscx_pid=$$
+__mscx_q="'"
+trap '[ -n "$__mscx_in" ] || { __mscx_in=1; [ -z "$CC_SPAWN_STUBS" ] || case $PATH in "$CC_SPAWN_STUBS":*) ;; *) PATH="$CC_SPAWN_STUBS:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mscx_last" ]; then __mscx_last=$BASH_SUBSHELL; __mscx_s=$(/bin/sh -c "/bin/ps -o ppid= -p \$PPID") || :; __mscx_pid=${__mscx_s// /}; echo "$__mscx_pid fork ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__mscx_pid; fi; __mscx_c=$BASH_COMMAND; __mscx_w=; while [ -n "$__mscx_c" ]; do __mscx_w=${__mscx_c%%[[:space:]]*}; case $__mscx_w in [A-Za-z_]*=*\$\(*|[A-Za-z_]*=*\`*) __mscx_c=; __mscx_w= ;; [A-Za-z_]*=\"*\"|[A-Za-z_]*="$__mscx_q"*"$__mscx_q") __mscx_c=${__mscx_c#"$__mscx_w"}; __mscx_c=${__mscx_c#"${__mscx_c%%[![:space:]]*}"}; __mscx_w= ;; [A-Za-z_]*=*\"*|[A-Za-z_]*=*"$__mscx_q"*) __mscx_c=; __mscx_w= ;; [A-Za-z_]*=*|exec|command) __mscx_c=${__mscx_c#"$__mscx_w"}; __mscx_c=${__mscx_c#"${__mscx_c%%[![:space:]]*}"}; __mscx_w= ;; *) break ;; esac; done; case "$__mscx_w" in "") ;; *) case " $CC_SPAWN_NAMES " in *" $__mscx_w "*) type -t "$__mscx_w" > "$CC_SPAWN_T.$__mscx_pid" 2>/dev/null || :; __mscx_t=; read -r __mscx_t < "$CC_SPAWN_T.$__mscx_pid" || :; [ "$__mscx_t" != file ] || echo "$__mscx_pid call $__mscx_w ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG" ;; esac ;; esac; __mscx_in=; }; :' DEBUG
 ENVEOF
 
 # build_stubs <dir> <log> <names-file> [<gh responses dir>] — one stub per
@@ -774,6 +887,81 @@ chain() {
   mv "$out" "$f"
 }
 
+# The ledger writer of `fixture append` and `twin`, one perl process per ledger:
+# a shell loop would run `shasum` once per row, and a twin ledger holds
+# thousands of rows. The chain is the one `chain` above and `gate_chain_verify`
+# walk: the run heading's digest, then each row's, a row being a line that
+# starts with "- `" and its digest that of its bytes without the newline.
+#   ledger.pl append <ledger> <run-id> <rows-file>
+#   ledger.pl grow <ledger> <run-id> <bytes> [stage-result <kind> <log-dir> <ms>]
+cat > "$WORK/ledger.pl" <<'PERL'
+use strict; use warnings; use Digest::SHA qw(sha256_hex);
+my ($mode, $f, $rid, @a) = @ARGV;
+my $prev = sha256_hex("## 실행 $rid");
+my ($size, $endnl) = (0, 1);
+if (open my $in, '<', $f) {
+  binmode $in; local $/; my $all = <$in>; close $in;
+  $all = '' unless defined $all;
+  $size = length $all;
+  $endnl = ($all eq '' || substr($all, -1) eq "\n");
+  for my $l (split /\n/, $all) { $prev = sha256_hex($l) if index($l, "- `") == 0; }
+}
+open my $out, '>>', $f or die "$f: $!\n";
+binmode $out;
+if (!$endnl) { print $out "\n"; $size++; }
+sub emit { my ($row) = @_; $row .= $prev; print $out "$row\n"; $size += length($row) + 1; $prev = sha256_hex($row); }
+if ($mode eq 'append') {
+  open my $r, '<', $a[0] or die "$a[0]: $!\n";
+  binmode $r;
+  while (my $l = <$r>) {
+    chomp $l;
+    next if $l eq '';
+    if ($l =~ s/prev=\@PREV\@$/prev=/) { emit($l); } else { print $out "$l\n"; $size += length($l) + 1; }
+  }
+  close $r;
+} elsif ($mode eq 'grow') {
+  my ($bytes, $rk, $kind, $logdir, $ms) = @a;
+  my $pad = 'x' x 200;
+  my $n = 0;
+  while ($size < $bytes) {
+    $n++;
+    if (defined $rk && $rk eq 'stage-result') {
+      my $id = sprintf('T%05d', $n);
+      my $sid = sprintf('00000000-0000-4000-8000-%012d', $n);
+      emit("- `stage-result` | 세그먼트=$id | 종류=$kind | 파견 id=$id | 실행 버전=1 | 세션 id=$sid | 종단 부류=정상 완료 | 근거=$pad | prev=");
+      open my $lg, '>', "$logdir/$id#1.json" or die "$logdir/$id#1.json: $!\n";
+      print $lg "{\"type\":\"result\",\"session_id\":\"$sid\",\"duration_ms\":$ms}\n";
+      close $lg;
+    } else {
+      emit("- `자율 승인` | kind=measure-twin | 결정=기록 | 대상=- | 세그먼트=- | 근거=$pad | prev=");
+    }
+  }
+} else { die "ledger.pl: unknown mode $mode\n"; }
+close $out or die "$f: $!\n";
+PERL
+
+# twin_grow <args> — the `twin inflate` row applied in the copy root.
+twin_grow() {
+  local glob=$1 bytes=$2 rid=${3:-} rk=${4:-} kind=${5:-} logd=${6:-} ms=${7:-} f n=0
+  [ -n "$rid" ] || die2 "${U}: twin 행에 실행 id 가 없습니다"
+  case "$bytes" in ''|*[!0-9]*) die2 "${U}: twin 행의 바이트가 정수가 아닙니다 — $bytes" ;; esac
+  if [ -n "$rk" ]; then
+    [ "$rk" = stage-result ] && [ -n "$kind" ] && [ -n "$logd" ] && [ -n "$ms" ] \
+      || die2 "${U}: twin 행의 행 종류 꼴이 아닙니다 — $*"
+    mkdir -p "$ROOT/$logd"
+  fi
+  for f in $ROOT/$glob; do
+    [ -f "$f" ] || continue
+    n=$((n + 1))
+    if [ -n "$rk" ]; then
+      perl "$WORK/ledger.pl" grow "$f" "$rid" "$bytes" "$rk" "$kind" "$ROOT/$logd" "$ms" || die2 "${U}: 원장 키우기 실패 — $f"
+    else
+      perl "$WORK/ledger.pl" grow "$f" "$rid" "$bytes" || die2 "${U}: 원장 키우기 실패 — $f"
+    fi
+  done
+  [ "$n" -gt 0 ] || die2 "${U}: twin 글롭이 가리키는 원장이 없습니다 — $glob"
+}
+
 # manifest_fill <manifest> — the target-map, plan and binding digests a
 # kickoff writes, computed from the filled manifest.
 manifest_fill() {
@@ -802,12 +990,111 @@ kill_tree() {
   for p in "$@"; do wait "$p" 2>/dev/null; done
 }
 
+# live_start <prefix> — a stand-in stage process, its pid in `<prefix>.pid`
+# and its start time in `<prefix>.start` under the copy root, the way the
+# liveness reader compares them. The pid is left in LIVE_PID.
+live_start() {
+  sleep 600 &
+  LIVE_PID=$!
+  disown "$LIVE_PID" 2>/dev/null
+  printf '%s' "$LIVE_PID" > "$ROOT/$1.pid"
+  LC_ALL=C ps -o lstart= -p "$LIVE_PID" | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//' > "$ROOT/$1.start"
+}
+
+# runs_twin_add <run-dir> <n> [<index>] — the `runs-twin live` row applied in
+# the copy root (see the spec grammar above). Each added run `<run-dir>-x<j>`
+# is a copy of <run-dir> as it stands at the row's place, so a reader that
+# judges a run finds in it what it finds in the unit's own: the ledger, the
+# heartbeat, the `done` file. A `ledger-path` naming a file under <run-dir>
+# names the copy's file instead, so the added runs do not share one ledger.
+# Every `<name>.pid` with its `.start` becomes a fresh stand-in process, and a
+# copy with no `S1.pid` gets one. A copy with no `watch.heartbeat` gets an empty
+# one, written now: a reader that walks the run root's heartbeats (watch's
+# host-load line) counts each added run as one whose watcher beats. With an
+# index, each added run's id (the directory's name) is appended to that file,
+# created when absent: the status line and the pane pick their runs from the
+# session index only, so a run not listed there is one they never
+# look at. A <run-dir> that does not exist (a unit that has no run of its own)
+# gives copies holding only the stand-in and the heartbeat.
+runs_twin_add() {
+  local src=$1 k=$2 idx=${3:-} j d pf seg lp line out
+  for ((j = 1; j <= k; j++)); do
+    d="$src-x$j"
+    mkdir -p "$ROOT/$d" || die2 "mkdir 실패: $d"
+    if [ -d "$ROOT/$src" ]; then
+      cp -R "$ROOT/$src/." "$ROOT/$d/" || die2 "${U}: runs-twin 런 복사 실패 — $d"
+    fi
+    lp="$ROOT/$d/ledger-path"
+    if [ -f "$lp" ]; then
+      out=""
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$ROOT/$src/"*) line="$ROOT/$d/${line#"$ROOT/$src/"}" ;; esac
+        out="$out$line
+"
+      done < "$lp"
+      printf '%s' "$out" > "$lp"
+    fi
+    for pf in "$ROOT/$d"/*.pid; do
+      [ -f "$pf" ] && [ -f "${pf%.pid}.start" ] || continue
+      seg=${pf##*/}; seg=${seg%.pid}
+      live_start "$d/$seg"
+      lives="$lives $LIVE_PID"
+    done
+    if [ ! -f "$ROOT/$d/S1.pid" ]; then
+      live_start "$d/S1"
+      lives="$lives $LIVE_PID"
+    fi
+    [ -f "$ROOT/$d/watch.heartbeat" ] || : > "$ROOT/$d/watch.heartbeat"
+    if [ -n "$idx" ]; then
+      mkdir -p "$(dirname "$ROOT/$idx")" || die2 "mkdir 실패: $(dirname "$idx")"
+      printf '%s\n' "${d##*/}" >> "$ROOT/$idx"
+    fi
+  done
+}
+
+# clause_fixture <id> <round> <worktree> — the `fixture clause` verb: what the
+# gate's dispatch half leaves for `clause-run` (see the spec grammar above).
+# The worktree's ledger is its only `docs/pipeline-run/<run-id>.md`, and the
+# alias is the target row of the last filled manifest whose `메인 워크트리` is
+# the worktree.
+clause_fixture() {
+  local id=$1 k=$2 main="$ROOT/$3" led="" f rid rd b tree sha al rows
+  for f in "$main"/docs/pipeline-run/*.md; do
+    case "$f" in *.plan.md) continue ;; esac
+    [ -f "$f" ] || continue
+    [ -z "$led" ] || die2 "${U}: clause 픽스처의 원장이 하나가 아닙니다 — $3"
+    led=$f
+  done
+  [ -n "$led" ] || die2 "${U}: clause 픽스처의 원장이 없습니다 — $3/docs/pipeline-run"
+  [ -n "$FIX_MANIFEST" ] || die2 "${U}: clause 픽스처 앞에 fixture manifest 행이 없습니다"
+  al=$(awk -v m="메인 워크트리=$main" 'index($0, "- `target` ") == 1 && index($0, "| " m " |") {
+         n = split($0, f, " \\| "); for (i = 1; i <= n; i++) if (f[i] ~ /^별칭=/) { sub(/^별칭=/, "", f[i]); print f[i]; exit } }' "$FIX_MANIFEST")
+  [ -n "$al" ] || die2 "${U}: clause 픽스처의 워크트리를 메인 워크트리로 지닌 대상이 매니페스트에 없습니다 — $3"
+  rid=${led##*/}; rid=${rid%.md}
+  rd="${XDG_STATE_HOME:-}/cc-cmds/run/$rid"
+  [ -n "${XDG_STATE_HOME:-}" ] || die2 "${U}: clause 픽스처에는 env XDG_STATE_HOME 행이 필요합니다"
+  tree="${main}-run-${rid}-cx-${id}-${k}"
+  sha=$(cd "$main" && git rev-parse HEAD 2>/dev/null) || die2 "${U}: clause 픽스처의 워크트리에 커밋이 없습니다 — $3"
+  ( cd "$main" && git worktree add -q --detach "$tree" HEAD ) >/dev/null 2>&1 \
+    || die2 "${U}: clause 픽스처의 실행 트리를 만들지 못했습니다 — $tree"
+  mkdir -p "$rd/clause-exec" || die2 "mkdir 실패: $rd/clause-exec"
+  b="$rd/clause-exec/$id#$k"
+  printf 'm-%s-%s\n' "$id" "$k" > "$b.launch"
+  printf 'true\0' > "$b.argv"
+  printf 'measure\n' > "$b.mark"
+  rows="$WORK/$U.clause.$id.$k.rows"
+  printf -- '- `종료 절 분리 시작` | 절=%s | 회차=%s | 명령=true | 명령 sha256=%s | 축2=읽기 | 실효 표면=읽기 | 결속=- | 사전 인가 행=- | 커밋=%s | 트리=- | 트리 출처=- | 대상=%s | 절단점=커밋 | 유도 절단점=커밋 | 시한=600 | 시한 끝=- | 감독 토큰=m-%s-%s | prev=@PREV@\n' \
+    "$id" "$k" "$(printf 'true' | sha256)" "$sha" "$al" "$id" "$k" > "$rows"
+  perl "$WORK/ledger.pl" append "$led" "$rid" "$rows" || die2 "${U}: clause 픽스처의 시작 행을 쓰지 못했습니다"
+}
+
 # run_once <labels> — one measurement of the parsed spec (`K`, `V`, `A`, `NROWS`
 # of `measure_unit`) with only the argv labels given, from a fresh copy root.
 # Sets `R_COUNT R_FORK R_EXEC R_SELF R_UN R_BY R_DIST` from the tally and
 # `R_EL`, the seconds the measured window took.
 run_once() {
-  local want_labels=$1 i label n=$NROWS cut t0 rc p
+  local want_labels=$1 i j label n=$NROWS cut t0 rc p
+  FIX_MANIFEST=""
   ROOT=$(mktemp -d "$WORK/$U.XXXXXX") && ROOT=$(cd "$ROOT" && pwd -P) || die2 "mktemp 실패"
   EMPTY=$(mktemp -d "$WORK/$U-empty.XXXXXX") || die2 "mktemp 실패"
   NOW=$(date +%s); H=""
@@ -815,12 +1102,33 @@ run_once() {
   : > "$log"
   stubs="$log.stubs"
 
+  # HOME is the copy root's `home`, never the measuring host's: a setting file
+  # under the host's HOME (the host queue's `.config/cc-cmds/host-queue.conf`
+  # among them) moved a count between the host that set a bound and the host
+  # that judged it. A spec's own `env HOME` row still wins.
+  mkdir -p "$ROOT/home" || die2 "${U}: HOME 디렉터리를 만들지 못했습니다"
+  export HOME="$ROOT/home"
   for ((i = 0; i < n; i++)); do
     [ "${K[i]}" = env ] || continue
     if [ "${A[i]}" = @UNSET@ ]; then unset "${V[i]}"; else export "${V[i]}=$(subst "${A[i]}")"; fi
   done
 
   for ((i = 0; i < n; i++)); do
+    if [ "${K[i]}" = twin ]; then
+      [ "${V[i]}" = inflate ] || die2 "${U}: 알 수 없는 twin 동사 — ${V[i]}"
+      [ "$LARGE" = 1 ] || continue
+      twin_grow $(subst "${A[i]}")
+      continue
+    fi
+    if [ "${K[i]}" = runs-twin ]; then
+      [ "${V[i]}" = live ] || die2 "${U}: 알 수 없는 runs-twin 동사 — ${V[i]}"
+      [ "$RUNS_PASS" = 1 ] || continue
+      set -- $(subst "${A[i]}")
+      { [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = index ] && [ -n "$4" ]; }; } \
+        && [ -n "$2" ] && [ "${2//[0-9]/}" = "" ] || die2 "${U}: runs-twin 행의 꼴이 아닙니다 — ${A[i]}"
+      runs_twin_add "$1" "$2" "${4:-}"
+      continue
+    fi
     [ "${K[i]}" = fixture ] || continue
     set -- $(subst "${A[i]}")
     case "${V[i]}" in
@@ -828,20 +1136,21 @@ run_once() {
         [ -d "$RUNS/$1" ] || die2 "${U}: 픽스처 디렉터리가 없습니다 — runs/$1"
         mkdir -p "$ROOT/$2" && cp -R "$RUNS/$1/." "$ROOT/$2/" && fill_tree "$ROOT/$2" ;;
       chain) chain "$ROOT/$1" "$2" ;;
+      append)
+        [ -f "$RUNS/$2" ] || die2 "${U}: 픽스처 행 파일이 없습니다 — runs/$2"
+        [ -f "$ROOT/$1" ] || die2 "${U}: 행을 덧붙일 원장이 없습니다 — $1"
+        perl "$WORK/ledger.pl" append "$ROOT/$1" "$3" "$RUNS/$2" || die2 "${U}: 행 덧붙이기 실패 — $1" ;;
       mkdir) mkdir -p "$ROOT/$1" ;;
       chmod) chmod +x "$ROOT/$1" ;;
       live)
-        sleep 600 &
-        p=$!
-        disown "$p" 2>/dev/null
-        lives="$lives $p"
-        printf '%s' "$p" > "$ROOT/$1.pid"
-        LC_ALL=C ps -o lstart= -p "$p" | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//' > "$ROOT/$1.start" ;;
+        live_start "$1"
+        lives="$lives $LIVE_PID" ;;
+      clause) clause_fixture "$1" "$2" "$3" ;;
       git)
         ( cd "$ROOT/$1" && git init -q . && git config user.email t@example.invalid \
             && git config user.name T && git add -A && git commit -qm fixture \
             && git branch -M main ) >/dev/null 2>&1 || die2 "${U}: git 픽스처 실패" ;;
-      manifest) manifest_fill "$ROOT/$1" ;;
+      manifest) manifest_fill "$ROOT/$1"; FIX_MANIFEST="$ROOT/$1" ;;
       snapshot)
         H=$(cd "$cwd" && "$REAL_BASH" "$ORCH/gate.sh" snapshot --manifest "$ROOT/$1" --fields H 2>"$WORK/$U.snapshot.err")
         [ -n "$H" ] || { sed 's/^/  /' "$WORK/$U.snapshot.err" >&2; die2 "${U}: 스냅숏 다이제스트를 얻지 못했습니다"; } ;;
@@ -873,6 +1182,16 @@ run_once() {
         rfile="$ROOT/$1"; shift; rlabels=" $* " ;;
     esac
   done
+  # The second measurement of a `minus` unit stops where the `minus` row says.
+  if [ "$MINUS" = 1 ]; then
+    for ((i = 0; i < n; i++)); do
+      [ "${K[i]}" = minus ] || continue
+      case "${V[i]}" in
+        sleep-cycles|stub-count) stop=${V[i]}; sarg=${A[i]} ;;
+        *) die2 "${U}: minus 행은 sleep-cycles 와 stub-count 꼴만 받습니다 — ${V[i]}" ;;
+      esac
+    done
+  fi
   if [ -n "$rfile" ]; then
     rewrite=1
     if [ "$rlabels" != "  " ]; then
@@ -942,7 +1261,11 @@ run_once() {
         for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
         if [ "$alive" = 0 ]; then
           [ -f "$counter.stop" ] && break
-          for label in $labels; do tail -n 20 "$WORK/$U.err.$label" | sed 's/^/  /' >&2; done
+          for label in $labels; do
+            tail -n 20 "$WORK/$U.err.$label" | sed 's/^/  /' >&2
+            tail -n 20 "$WORK/$U.out.$label" | sed 's/^/  out: /' >&2
+          done
+          for p in $pids; do wait "$p" 2>/dev/null; printf '  종료 코드: %s\n' "$?" >&2; done
           die2 "${U}: ${labels# } 이 ${cyc_n}번째 주기 대기 전에 끝났습니다 (주기 $(cat "$counter"))"
         fi
         sleep 0.05
@@ -1009,21 +1332,29 @@ run_once() {
 
   set -- $(tally "$log" "$cut")
   R_COUNT=$1 R_FORK=$2 R_EXEC=$3 R_SELF=$4 R_UN=$5 R_BY=$6 R_DIST=$7
+  R_LOG=$log R_CUT=$cut
   [ "$1" -ge 1 ] || die2 "${U}: 센 프로세스가 없습니다 — 계수 장치가 죽었습니다"
 }
 
 # measure_unit <U> — runs in a subshell; prints the unit's key=value lines.
 # Under `stop each` every argv label is measured by its own `run_once` and the
 # unit's values are the sums, with each label's count beside them as
-# `<U>.<label>=`.
+# `<U>.<label>=`. A unit with a `twin` row is measured again with its ledgers
+# grown, unless `--small-only`, and that measurement's lines carry the prefix
+# `<U>.large`. A unit with a `runs-twin` row is measured again with its further
+# live runs, unless `--no-runs-twin`, under the prefix `<U>.runs`. Every
+# measured log goes to `ATTR_OUT`, as `<log> <cut>` lines, when that is set.
 measure_unit() {
   U=$1
-  local spec="$SPECD/$1" kind key val i n labels="" each=0 label
-  local s_count=0 s_fork=0 s_exec=0 s_self=0 s_un=0 s_by=0 s_dist=0
+  local spec="$SPECD/$1" kind key val i n twin=0
   [ -f "$spec" ] || die2 "명세가 없습니다: $spec"
 
+  # The unit sees only the host basics and its spec's `env` rows: a variable
+  # inherited from the caller (a pipeline stage, a test runner, a shell's
+  # setup) moved U11 by 5, so a count taken in one caller failed its bound in
+  # another.
   for n in $(compgen -e); do
-    case "$n" in CC_PIPELINE_*) unset "$n" ;; esac
+    case "$n" in PATH|HOME|TMPDIR|USER|LOGNAME|SHELL) ;; *) unset "$n" ;; esac
   done
   export CC_CMDS_AUTOPILOT_NOTIFY=off
 
@@ -1034,6 +1365,40 @@ measure_unit() {
   done < "$spec"
   NROWS=$i
 
+  local runs=0 minus=0
+  for ((i = 0; i < NROWS; i++)); do
+    [ "${K[i]}" = twin ] && twin=1
+    [ "${K[i]}" = runs-twin ] && runs=1
+    [ "${K[i]}" = minus ] && minus=1
+  done
+  MINUS_UNIT=$minus
+  LARGE=0 RUNS_PASS=0
+  # `--attribute-runs` splits the run-count twin measurement alone.
+  if [ "$RUNS_ONLY" = 1 ]; then
+    [ "$runs" = 1 ] || die2 "${U}: runs-twin 행이 없습니다"
+    RUNS_PASS=1
+    measure_pass "$U.runs"
+    RUNS_PASS=0
+    return 0
+  fi
+  measure_pass "$U"
+  if [ "$twin" = 1 ] && [ "$SMALL_ONLY" = 0 ]; then
+    LARGE=1
+    measure_pass "$U.large"
+    LARGE=0
+  fi
+  if [ "$runs" = 1 ] && [ "$NO_RUNS_TWIN" = 0 ]; then
+    RUNS_PASS=1
+    measure_pass "$U.runs"
+    RUNS_PASS=0
+  fi
+}
+
+# measure_values <prefix> — one measurement of the parsed spec into the `S_*`
+# values; a `stop each` unit prints each label's count under <prefix> too.
+measure_values() {
+  local p=$1 i labels="" each=0 label
+  S_COUNT=0 S_FORK=0 S_EXEC=0 S_SELF=0 S_UN=0 S_BY=0 S_DIST=0
   for ((i = 0; i < NROWS; i++)); do
     [ "${K[i]}" = stop ] && [ "${V[i]}" = each ] && each=1
     [ "${K[i]}" = argv ] || continue
@@ -1044,16 +1409,109 @@ measure_unit() {
   if [ "$each" = 1 ]; then
     for label in $labels; do
       run_once "$label"
-      printf '%s.%s=%s\n%s.%s.cycles-seconds=%s\n' "$U" "$label" "$R_COUNT" "$U" "$label" "$R_EL"
-      s_count=$((s_count + R_COUNT)) s_fork=$((s_fork + R_FORK)) s_exec=$((s_exec + R_EXEC))
-      s_self=$((s_self + R_SELF)) s_un=$((s_un + R_UN)) s_by=$((s_by + R_BY)) s_dist=$((s_dist + R_DIST))
+      [ -z "${ATTR_OUT:-}" ] || printf '%s %s\n' "$R_LOG" "$R_CUT" >> "$ATTR_OUT"
+      printf '%s.%s=%s\n%s.%s.cycles-seconds=%s\n' "$p" "$label" "$R_COUNT" "$p" "$label" "$R_EL"
+      S_COUNT=$((S_COUNT + R_COUNT)) S_FORK=$((S_FORK + R_FORK)) S_EXEC=$((S_EXEC + R_EXEC))
+      S_SELF=$((S_SELF + R_SELF)) S_UN=$((S_UN + R_UN)) S_BY=$((S_BY + R_BY)) S_DIST=$((S_DIST + R_DIST))
     done
   else
     run_once "$labels"
-    s_count=$R_COUNT s_fork=$R_FORK s_exec=$R_EXEC s_self=$R_SELF s_un=$R_UN s_by=$R_BY s_dist=$R_DIST
+    [ -z "${ATTR_OUT:-}" ] || printf '%s %s\n' "$R_LOG" "$R_CUT" >> "$ATTR_OUT"
+    S_COUNT=$R_COUNT S_FORK=$R_FORK S_EXEC=$R_EXEC S_SELF=$R_SELF S_UN=$R_UN S_BY=$R_BY S_DIST=$R_DIST
+  fi
+}
+
+# measure_pass <prefix> — one measurement of the parsed spec, its lines under
+# <prefix>. A `minus` unit is measured twice and prints the differences, but
+# for `.bypass`; the attribution of such a unit splits its first measurement
+# only.
+measure_pass() {
+  local p=$1 a
+  MINUS=0
+  measure_values "$p"
+  if [ "$MINUS_UNIT" = 1 ]; then
+    set -- "$S_COUNT" "$S_FORK" "$S_EXEC" "$S_SELF" "$S_UN" "$S_BY" "$S_DIST"
+    a=${ATTR_OUT:-}
+    ATTR_OUT="" MINUS=1
+    measure_values "$p"
+    ATTR_OUT=$a MINUS=0
+    printf '%s.minuend=%s\n%s.subtrahend=%s\n' "$p" "$1" "$p" "$S_COUNT"
+    S_COUNT=$(($1 - S_COUNT)) S_FORK=$(($2 - S_FORK)) S_EXEC=$(($3 - S_EXEC)) S_SELF=$(($4 - S_SELF))
+    # The bypass stays the first measurement's own: a missed process is a
+    # defect whether or not the shorter measurement missed it too.
+    S_UN=$(($5 - S_UN)) S_BY=$6 S_DIST=$(($7 - S_DIST))
   fi
   printf '%s=%s\n%s.fork=%s\n%s.exec=%s\n%s.self=%s\n%s.unattributed=%s\n%s.bypass=%s\n%s.distinct=%s\n' \
-    "$U" "$s_count" "$U" "$s_fork" "$U" "$s_exec" "$U" "$s_self" "$U" "$s_un" "$U" "$s_by" "$U" "$s_dist"
+    "$p" "$S_COUNT" "$p" "$S_FORK" "$p" "$S_EXEC" "$p" "$S_SELF" "$p" "$S_UN" "$p" "$S_BY" "$p" "$S_DIST"
+}
+
+# attribute <U> — the unit's count split by where each process was started:
+# `attr <U> <file> <function> <count>` lines, largest first. A subshell entry
+# line names the innermost function the trap saw; a stub line takes the
+# function of the call line it pairs with, as `tally` pairs them, and an
+# unpaired one is `(unpaired)`. A function maps to the orchestrator or hook
+# file that defines it (the tokenizer's `D` records); `main` is a script's top
+# level and a name no file defines is `(other)`. Only the unit's first
+# measurement is split, from the same log and cut as its count; under
+# `--attribute-runs` it is the run-count twin measurement instead, so the two
+# tables side by side say which file and function the added runs cost.
+attribute() {
+  local u=$1 logs
+  ATTR_OUT="$WORK/attr.$u"; : > "$ATTR_OUT"
+  SMALL_ONLY=1
+  [ "$RUNS_ONLY" = 1 ] || NO_RUNS_TWIN=1
+  ( measure_unit "$u" ) > "$WORK/attr.$u.values" || exit 2
+  ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks tests/fixtures/measure-spawn-count/runs \
+      -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |
+    while IFS= read -r f; do
+      LC_ALL=C awk -f "$WORK/extract.awk" "$REPO/$f" | awk -F'\t' -v f="$f" '$1 == "D" { print $3 "\t" f }'
+    done > "$WORK/attr.defs"
+  while read -r logs cut; do
+    head -n "$cut" "$logs"
+  done < "$ATTR_OUT" | awk -v u="$u" -v defs="$WORK/attr.defs" '
+    BEGIN { while ((getline l < defs) > 0) { split(l, a, "\t"); if (!(a[1] in file)) file[a[1]] = a[2] } }
+    function where(fn) { if (fn == "main") return "(main)"; return (fn in file) ? file[fn] : "(other)" }
+    $2 == "call" { k = $1 SUBSEP $3; q[k]++; fq[k, q[k]] = $4; hd[k]++; next }
+    $2 == "fork" { c[where($3) "\t" $3]++; next }
+    $2 == "exec" {
+      self = 0; for (i = 5; i <= NF; i++) if ($i == "self") self = 1
+      pp = $4; sub(/^ppid=/, "", pp); fn = ""
+      k = $1 SUBSEP $3; k2 = pp SUBSEP $3
+      if (q[k] > 0) { fn = fq[k, hd[k] - q[k] + 1]; q[k]-- }
+      else if (q[k2] > 0) { fn = fq[k2, hd[k2] - q[k2] + 1]; q[k2]-- }
+      if (self) next
+      if (fn == "") c["(unpaired)\t" $3]++; else c[where(fn) "\t" fn]++
+    }
+    END { for (x in c) print "attr\t" u "\t" x "\t" c[x] }' | LC_ALL=C sort -t "$(printf '\t')" -k5,5nr -k3,3 -k4,4
+}
+
+# attribution_table — rewrites attribution.tsv. For each unit whose bound is
+# lowered (every unit but U2, U4, U9 and U10), a `file` row per source file
+# with the sum of its functions, then the unit's `attr` rows. The `summary`
+# rows already in the file are kept after them: they record how each bound was
+# measured, which the tool does not know. A unit's summary row holds the slice
+# that owns the bound in the `file` column; in the `function` column its bound,
+# the tree and the host it was measured on, the three repeated counts, the
+# count with four live runs and, for a unit left out of the run-count twin,
+# why; and in the `count` column whether the run-count twin holds (`성립`) or
+# not. A row whose unit is `메모` records one measurement no bound holds: its
+# text in the `function` column and its result in the `count` column.
+attribution_table() {
+  local u tab keep
+  tab=$(printf '\t')
+  keep="$WORK/attribution.summary"
+  if [ -f "$ATTRIBUTION" ]; then grep "^summary$tab" "$ATTRIBUTION" > "$keep"; else : > "$keep"; fi
+  {
+    printf 'kind\tunit\tfile\tfunction\tcount\n'
+    for u in U1 U3 U5 U6 U7 U8 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22; do
+      ( attribute "$u" ) > "$WORK/attribution.$u" || exit 2
+      awk -F'\t' '{ s[$3] += $5 } END { for (f in s) print "file\t" $2 "\t" f "\t-\t" s[f] }' "$WORK/attribution.$u" |
+        LC_ALL=C sort -t "$tab" -k5,5nr -k3,3
+      cat "$WORK/attribution.$u"
+    done
+    cat "$keep"
+  } > "$WORK/attribution.new" || exit 2
+  mv "$WORK/attribution.new" "$ATTRIBUTION"
 }
 
 run_units() {
@@ -1063,8 +1521,12 @@ run_units() {
   done
 }
 
+# The baseline holds each unit's count on its committed fixtures; a twin's
+# and a run-count twin's measurements are asserted by the test, not recorded
+# here.
 baseline_table() {
   local units t
+  SMALL_ONLY=1 NO_RUNS_TWIN=1
   units=$(run_units $UNITS) || exit 2
   printf 'kind\tkey\tvalue\n'
   for t in $UNITS; do
@@ -1091,7 +1553,7 @@ ignored_fixtures() {
     git ls-files --others --ignored --exclude-standard --directory -- tests/fixtures/measure-spawn-count/runs )
 }
 case "$MODE" in
-  cond|unit|all|baseline|reproduce)
+  cond|unit|attribute|attribution|all|baseline|reproduce)
     IGN=$(ignored_fixtures) || die2 "무시된 픽스처를 git 으로 확인하지 못했습니다"
     [ -z "$IGN" ] || die2 "git 이 무시하는 픽스처가 있어 커밋된 트리에서 재현되지 않습니다 — $(printf '%s' "$IGN" | tr '\n' ' ')" ;;
 esac
@@ -1109,6 +1571,8 @@ case "$MODE" in
   calibrate) calibrate ;;
   cond) cond_rows ;;
   unit) run_units "$ONE" || exit 2; check_fixture ;;
+  attribute) attribute "$ONE" || exit 2; check_fixture ;;
+  attribution) attribution_table || exit 2; check_fixture ;;
   all) static_report; calibrate; run_units $UNITS || exit 2; check_fixture ;;
   baseline) baseline_table || exit 2; check_fixture ;;
   reproduce)

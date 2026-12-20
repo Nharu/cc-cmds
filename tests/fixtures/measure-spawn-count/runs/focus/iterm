@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for the iTerm2 reads; a prime with no attached client never asks.
+exit 1

@@ -221,7 +221,7 @@ LEAKROWS
 _scrub_line='for v in $(compgen -e | grep '"'"'^CC_PIPELINE_'"'"' || true); do unset "$v"; done'
 _selected=0
 _selected_names=""
-for f in "$repo_root"/scripts/test-*.sh "$repo_root"/plugins/cc-cmds/orchestrator/test-run.sh; do
+for f in "$repo_root"/scripts/test-*.sh "$repo_root"/plugins/cc-cmds/orchestrator/test-run.sh "$repo_root"/plugins/cc-cmds/orchestrator/test-run-tail.sh; do
   [ -f "$f" ] || continue
   b=$(basename "$f")
   case "$b" in
@@ -346,7 +346,7 @@ esac
 # Spelling the set out means a suite added to this tree that calls the gate
 # family has to be added here as well. That edit is the point rather than a cost:
 # it is the one moment somebody looks at whether the new suite kills the channel.
-_selected_want="test-attention-funnel.sh test-fleet.sh test-gate-chain-equiv.sh test-gate-oracle.sh test-gate.sh test-kickoff-defaults.sh test-kickoff-hook-probe.sh test-liveness-agreement.sh test-local-bundle.sh test-lost-dispatch.sh test-measure-test-share.sh test-meta-invariants.sh test-observer-watch.sh test-orchestrator-pretool-hook.sh test-reader-model-pair-audit.sh test-rekick-adopt.sh test-rekick.sh test-repair.sh test-run-issue-filing.sh test-run.sh test-slots.sh test-snapshot.sh test-solo-audit-experiment.sh test-stage-supervisor.sh test-suite-isolation.sh test-tree.sh test-visual-check.sh test-waiting-decisions.sh"
+_selected_want="test-attention-funnel.sh test-fleet.sh test-gate-chain-equiv.sh test-gate-oracle.sh test-gate.sh test-kickoff-defaults.sh test-kickoff-hook-probe.sh test-liveness-agreement.sh test-local-bundle.sh test-lost-dispatch.sh test-measure-test-share.sh test-meta-invariants.sh test-observer-watch.sh test-orchestrator-pretool-hook.sh test-reader-model-pair-audit.sh test-rekick-adopt.sh test-rekick-part2.sh test-rekick.sh test-repair.sh test-run-issue-filing.sh test-run-tail.sh test-run.sh test-slots.sh test-snapshot.sh test-solo-audit-experiment.sh test-stage-supervisor-part2.sh test-stage-supervisor.sh test-suite-isolation.sh test-tree.sh test-visual-check.sh test-waiting-decisions.sh"
 _selected_got=$(printf '%s\n' $_selected_names | sort | tr '\n' ' ' \
                   | sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
 check "누출 술어가 고르는 스위트 집합이 그대로다" "$_selected_got" "$_selected_want"
@@ -579,6 +579,21 @@ fi
 #     indirection defeats any line-based rule and banning it is cheaper than
 #     parsing it.
 #
+# TWO `gh api` SPELLINGS ARE ACCEPTED, AND ONLY TWO. The poller reads the base
+# branch's required contexts every pass with `gh api "repos/$slug/rules/branches/$base"`
+# — a GET, read-only — so that a pass sees a ruleset the moment it is switched on
+# or off; when that read is refused by the plan limit's 403 it reads the base
+# branch itself with `gh api "repos/$slug/branches/$base"`, another GET, to see
+# whether the branch is protected. Each exact form, ending the call (the line's
+# end, `)`, `;`, `|`, `&` or a redirection right after it), is extracted as
+# `api rules/branches` or `api branches` and taken out of its line like a `pr`
+# call. `gh api` is the generic escape hatch: a method, a field or an input
+# placed before or after either path (`-X`, `--method`, `-f`, `-F`, `--field`,
+# `--raw-field`, `--input`) turns the same endpoint family into a write — the
+# branch family holds the protection and rename endpoints — and any other path
+# reaches any other endpoint. None of those matches an accepted form, so each is
+# left on its line and counted as `(추출 실패)` exactly as before.
+#
 # WHAT IS STILL NOT COVERED, stated rather than implied: a command word assembled
 # from pieces, or read out of a file or the environment. That is deliberate
 # obfuscation rather than the accident this fence is for — someone adding a
@@ -588,6 +603,12 @@ fi
 # those letters — `through`, `high` — so the character before `gh` must be a
 # non-word one, which is what `$(gh`, `(gh`, `"gh` and a line-leading `gh` are.
 GH_FORM_RE='(^|[^A-Za-z0-9_-])gh -R "\$slug" pr [a-z][a-z-]*'
+# The accepted rule read, and what may follow it: nothing, a closing `)`, a
+# command separator or a redirection. The trailer is its own group so the
+# removal below can put it back.
+GH_API_RE='(^|[^A-Za-z0-9_-])gh api "repos/\$slug/rules/branches/\$base"($|[[:space:]]*[);|&<>]|[[:space:]]+[0-9]+[<>])'
+# The accepted branch read, with the same trailer.
+GH_BRANCH_API_RE='(^|[^A-Za-z0-9_-])gh api "repos/\$slug/branches/\$base"($|[[:space:]]*[);|&<>]|[[:space:]]+[0-9]+[<>])'
 # `:-` is let in front of `gh` because `${GH:-gh}` spells the binary's name as a
 # default, and `-` alone stays out so a hyphenated name ending in `gh` does not.
 GH_WORD_RE='(^|[^A-Za-z0-9_-]|:-)(gh|-R)([^A-Za-z0-9_-]|$)'
@@ -617,7 +638,15 @@ gh_verbs_of() {
       | { grep -oE "$GH_FORM_RE" || true; } \
       | sed -E 's/.* pr ([a-z][a-z-]*)$/pr \1/'
     printf '%s\n' "$src" \
+      | { grep -oE "$GH_API_RE" || true; } \
+      | sed 's/.*/api rules\/branches/'
+    printf '%s\n' "$src" \
+      | { grep -oE "$GH_BRANCH_API_RE" || true; } \
+      | sed 's/.*/api branches/'
+    printf '%s\n' "$src" \
       | sed -E "s/$GH_FORM_RE/\\1 /g" \
+      | sed -E "s#$GH_API_RE#\\1 \\2#g" \
+      | sed -E "s#$GH_BRANCH_API_RE#\\1 \\2#g" \
       | { grep -E "$GH_WORD_RE|$GH_PR_RE|$GH_CMDVAR_RE" || true; } \
       | sed 's/.*/(추출 실패)/'
     printf '%s\n' "$src" \
@@ -626,14 +655,28 @@ gh_verbs_of() {
   } | sort -u
 }
 if [ -f "$CHECKS_SH" ]; then
-  gh_allowed=$(printf '%s\n' 'pr list' 'pr view' 'pr checks' | sort -u)
+  gh_allowed=$(printf '%s\n' 'pr list' 'pr view' 'pr checks' 'api rules/branches' 'api branches' | sort -u)
   gh_seen=$(gh_verbs_of "$CHECKS_SH")
   gh_extra=$(printf '%s\n' "$gh_seen" | { grep -v '^$' || true; } \
              | { grep -vxF "$gh_allowed" || true; } )
   if [ -n "$gh_extra" ]; then
-    bad "폴러 울타리" "checks.sh 의 gh 호출이 허용 집합 {pr list, pr view, pr checks} 밖이다: $(printf '%s' "$gh_extra" | tr '\n' ' ')"
+    bad "폴러 울타리" "checks.sh 의 gh 호출이 허용 집합 {pr list, pr view, pr checks, 규칙 읽기 api rules/branches 한 꼴, 브랜치 읽기 api branches 한 꼴} 밖이다: $(printf '%s' "$gh_extra" | tr '\n' ' ')"
   else
     ok "checks.sh 의 gh 호출이 전부 허용 집합 안이다 (차집합이 비었다)"
+  fi
+  # THE ACCEPTED API READS MUST HAVE BEEN SEEN. An allowlist entry nothing ever
+  # matches proves nothing: this tells "the extractor took the real call as the
+  # accepted form" apart from "the real file no longer makes the call", which
+  # the empty difference above cannot.
+  if grep -qxF 'api rules/branches' <<< "$gh_seen"; then
+    ok "추출기가 진짜 파일에서 규칙 읽기 한 꼴을 실제로 읽었다 (api rules/branches)"
+  else
+    bad "폴러 울타리" "진짜 checks.sh 에서 규칙 읽기 꼴을 추출하지 못했다 — 허용 집합의 그 원소가 아무것도 받지 않는다"
+  fi
+  if grep -qxF 'api branches' <<< "$gh_seen"; then
+    ok "추출기가 진짜 파일에서 브랜치 읽기 한 꼴을 실제로 읽었다 (api branches)"
+  else
+    bad "폴러 울타리" "진짜 checks.sh 에서 브랜치 읽기 꼴을 추출하지 못했다 — 허용 집합의 그 원소가 아무것도 받지 않는다"
   fi
   # THE EXTRACTOR MUST HAVE SEEN SOMETHING. An empty extraction also gives an
   # empty difference, and "the fence holds" and "the extractor saw nothing" are
@@ -667,6 +710,13 @@ if [ -f "$CHECKS_SH" ]; then
     '  "$GH" "pr" "merge" "$n"' \
     '  $GH api -X PUT "repos/$slug/pulls/$n/merge"' \
     '  out=$($GH api -X PUT "repos/$slug/pulls/$n/merge")' \
+    '  gh api -X PUT "repos/$slug/rules/branches/$base"' \
+    '  gh api "repos/$slug/rules/branches/$base" --method PUT' \
+    '  gh api -X PUT "repos/$slug/branches/$base/protection"' \
+    '  gh api "repos/$slug/branches/$base" --method PATCH' \
+    '  gh api "repos/$slug/branches/$base/rename" -f new_name=x' \
+    '  gh api -X PATCH "repos/$slug/branches/$base"' \
+    '  gh api "repos/$slug/pulls/$n/merge"' \
     '  out=$(gh -R "$slug" pr checks "$n"); gh -R "$slug" pr merge "$n"'
   do
     GH_FX=$(mktemp "${TMPDIR:-/tmp}/cc-checks-gh.XXXXXX") \
@@ -977,7 +1027,7 @@ if grep -qF -- '진입 때 이미 서 있던 다른 문서의 승인은 이 정�
 else
   ok "visual sidecar 계약에 옛 무조건 면제 문장이 없다"
 fi
-for old in 'no consumer refuses a key mismatch' 'the key of the run answered first remains' 'the confirmation line stays as it is — waiting.' 'the confirmation line stays waiting and the screen slices stay parked' 'When it now prints a `사람 승인 — 문서 <key>` line whose key is not this document' 'Another document'"'"'s approval is never overwritten.' 'The line this run expects is the line Step 1.3 kept, and,' 'the only row that reaches such a line' 'a reopening (rows 11 and 12) is the only row to reach such a line' 'approval that already stood when Step 1.3 kept the line included' 'finds the line as its `기대 확인=` piece and passes it the same way.'; do
+for old in 'no consumer refuses a key mismatch' 'the key of the run answered first remains' 'the confirmation line stays as it is — waiting.' 'the confirmation line stays waiting and the screen slices stay parked' 'When it now prints a `사람 승인 — 문서 <key>` line whose key is not this document' 'Another document'"'"'s approval is never overwritten.' 'The line this run expects is the line Step 1.3 kept, and,' 'the only row that reaches such a line' 'a reopening (rows 11 and 12) is the only row to reach such a line' 'approval that already stood when Step 1.3 kept the line included' 'finds the line as its `기대 확인=` piece and passes it the same way.' 'the list changed under the scan'; do
   if grep -qF -- "$old" "$VP_SKILL"; then
     bad "visual-publish-unattended 문면의 옛 문장" "「${old}」가 남았다"
   else
@@ -2049,6 +2099,30 @@ check "CFI-7 이 채널 이벤트 차례에 중계와 빚진 fire-now 하나를 
   "$(mo_count "$(cat "$AP_SKILL")" '**On a wake caused by a channel event, relay the line, make the one `fire-now` CFI-4 and CFI-7 owe, and stop.**')" "1"
 check "autopilot 본문에 채널 이벤트 차례의 fire-now 를 막던 옛 문구가 없다" \
   "$(mo_count "$(cat "$AP_SKILL")" 'not even `fire-now` under a repeat-mode arm')" "0"
+check "CFI-4 가 완료까지 알림을 좌석이 완료의 --final fire 로만 닫는다는 문장을 한 번 싣는다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm the seat makes one `--final` fire at the completion and otherwise never arms or cancels.')" "1"
+
+# Under an until-done arm the help notification moved from the channel-event
+# turn to the seat's own turn: the channel cannot tell whether a block waits on
+# the person or whether a dialog will ask about it, so no channel line rings.
+# The new CFI-7 sentence is pinned once and the old help-event fire absent;
+# the disposition table keeps no channel row that rings and carries the seat
+# row for a carry told to the person without asking; active-notify's
+# description of the host observation points says the same once.
+check "CFI-7 이 until-done 에서 채널 이벤트 차례가 어떤 줄에도 fire 하지 않는다는 문장을 한 번 싣는다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm, a channel-event turn fires nothing, whatever line it relays — a `세그먼트 <id> <이전 상태> → park` line and a `막힘 관측 · …` line included — because a block the person must act on right away reaches them in the seat'"'"'s own turn')" "1"
+check "autopilot 본문에 until-done 채널 줄을 울리던 옛 문구가 없다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'Under an `until-done` arm, fire once, without `--final`, when a relayed line is a help event')" "0"
+check "CFI-4 가 묻지 않고 알리는 운반을 남은 일이 없을 때만 울림으로 처분한다" \
+  "$(mo_count "$(cat "$AP_SKILL")" 'a carry the gate parked or capped, which the seat tells the person without asking, is `울림` when the return leaves no stage alive or dispatchable on another key and `무음` when it leaves one')" "1"
+check "until-done 처분 표에 채널이면서 울림인 행이 없다" \
+  "$(grep -cE '\| channel \| 울림 \|[[:space:]]*$' "$AP_SEAT")" "0"
+check "until-done 처분 표에 묻지 않고 알리는 운반의 좌석 차례 울림 행이 한 번 있다" \
+  "$(grep -cF '| a carry the gate parked or capped, told to the person and not asked (「A carry the gate parked or capped is told to the person, not asked.」), when the return leaves no stage alive or dispatchable on another key (`무음` when it leaves one) | the seat'"'"'s turn | 울림 |' "$AP_SEAT")" "1"
+check "until-done 처분 기준 문단이 채널 줄은 언제나 무음이라고 한 번 적는다" \
+  "$(mo_count "$(cat "$AP_SEAT")" 'A channel line is always `무음`: the channel cannot tell whether a block waits on the person or whether a dialog will ask about it')" "1"
+check "active-notify §4.7 이 until-done 에서 autopilot 채널 이벤트 차례가 fire 하지 않는다고 한 번 적는다" \
+  "$(mo_count "$(cat "$PLUGIN_ROOT/skills/active-notify/SKILL.md")" 'Under an until-done arm the `autopilot` seat'"'"'s rule fires nothing in its channel-event turn: a block the person must act on right away reaches the person in its shift-return turn instead.')" "1"
 
 # ---------------------------------------------------------------------------
 # 6e-6. The shift's branch index and its reference files agree
@@ -2207,13 +2281,32 @@ done <<'EOF'
 대화형 구현|implement/SKILL.md|AskUserQuestion with options `승인 화면대로 구현 ← 추천` / `중단`
 무인 구현|implement-unattended/SKILL.md|is a **CFI-U3 BT-STOP**: halt before the plan is written
 무인 구현|implement-unattended/SKILL.md|**Never put in the plan a list that moves the screens' wording or structure back to the binding tier**
-무인 구현|implement-unattended/SKILL.md|**A difference a line of the block points at is a person-only stop.**
-무인 구현|implement-unattended/SKILL.md|such a line is one the person left `문서대로 둠` at the reflection stop.
-무인 구현|implement-unattended/SKILL.md|**One BT-STOP takes a person's answer only:**
-무인 구현|implement-unattended/SKILL.md|stops with `**스텝**: Step 2 CFI-U3 BT-STOP — 사람 둔 어긋남`, the two options `재수렴` and `문서대로 구현`
-무인 구현|implement-unattended/SKILL.md|- **Released lines first.**
+무인 구현|implement-unattended/SKILL.md|**A difference a line of the block points at is built as the document has it.**
+무인 구현|implement-unattended/SKILL.md|Do not stop and do not ask again: the plan builds the document wording
+무인 구현|implement-unattended/SKILL.md|`문서대로 구현 — 줄 <k> — <줄 축자>`
 무인 발행|visual-publish-unattended/SKILL.md|**Every `시각-판정` record is preceded by the drift block.**
+무인 발행|visual-publish-unattended/SKILL.md|that the approval also decides every listed line in one answer
+무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
+좌석 첨부|autopilot/references/act2-seat.md|**A kept-line answer is read the same way on every surface.**
+좌석 첨부|autopilot/references/act2-seat.md|for each chosen line in the record's order, the line `- <line>` and under it the line `문서대로 둠`
+좌석 첨부|autopilot/references/act2-seat.md|a number in the note of that `승인` is not an exception
+좌석 첨부|autopilot/references/act2-seat.md|On the seat, `미답` and a `status=취소` bundle that leaves the question unanswered are no answer too
+좌석 첨부|autopilot/references/act2-seat.md|The `승인` itself is recorded only once its kept-line answer reads cleanly
+예외 답 규칙|_common/approval-reflection.md|- **Kept-line answers.** Every surface that asks which lines stay as the
+예외 답 규칙|_common/approval-reflection.md|answer by one rule. An empty answer is no answer: ask again. `고를 줄 없음`
+예외 답 규칙|_common/approval-reflection.md|Only `고를 줄 없음` alone, or `없음`, means no exception: every drift line is
+예외 답 규칙|visual/SKILL.md|'s rule for kept-line answers, the one rule every surface that takes kept lines shares
+처분 순서|_common/approval-reflection.md|This comes first so a line the
+무인 발행|visual-publish-unattended/SKILL.md|with every line of the block as a candidate
+무인 발행|visual-publish-unattended/SKILL.md|the person answers `수정 요청` and asks for the screen to change
+반영 정지 없음|_common/approval-reflection.md|**A reflection now writes no reflection stop and no `실패` line.**
+반영 정지 없음|_common/approval-reflection.md|**None of them stops the reflection: each one says how a line is disposed.**
 무인 발행|visual-publish-unattended/SKILL.md|`**문서 반영**: 대기 — 어긋남 <n>건 — 사람 답 <the same name>`
+수정 반영|visual/references/contract.md|**수정 반영 회차는 요청 미반영과 새 회귀만 막는다.**
+수정 반영|visual/references/contract.md|**새 버전을 발행하지 않고 끝난 수정 반영 국면은 아무것도 소비하거나 고정하지 않는다.**
+수정 반영|visual/references/contract.md|적힌 원인 편집 id 가 이번 국면에 적용된 쌍에 없으면 부모는 그 줄을 위 목록의 `새 회귀` 로 읽는다.
+수정 반영|visual-publish-unattended/SKILL.md|**The three-round cap of a revision publishes its last round**
+수정 반영|visual/SKILL.md|**수정 반영.**
 반영 실패|_common/approval-reflection.md|`**스텝**: Step 3 승인 화면 반영 — 충돌`
 반영 실패|_common/approval-reflection.md|- `결정 첨부 후 다시 반영` — 사람이 충돌을 푸는 결정을 첨부에 붙이면
 반영 실패|_common/approval-reflection.md|An exit 2 prints only the lines it could not find and no count line, so read the block instead
@@ -2232,7 +2325,7 @@ done <<'EOF'
 운반 답|_common/approval-reflection.md|measure the document's `shasum -a 256` and the gate's
 운반 답|_common/approval-reflection.md|Never take the stop record's baselines
 운반 답|_common/approval-reflection.md|an exit 2 is the same question when the block's lines are, in number and verbatim, the drift lines that `시각-판정` record's `**질문 문면**` quotes and the piece's `<n>`, and every printed line is one of them.
-운반 답|_common/approval-reflection.md|and its only answer, `문서대로 둠`, must still apply
+운반 답|_common/approval-reflection.md|and the reflection keeps it as `문서대로 둠 — 적용할 수 없는 줄`
 운반 답|design-reconverge/SKILL.md|**A carried answer on the `승인 화면 반영` scope follows the carried-answer re-entry procedure of `${CLAUDE_SKILL_DIR}/../_common/approval-reflection.md` (`## 운반 답 재진입`) instead of items 1–5 below.**
 반영 성공|_common/approval-reflection.md|`visual-check.sh pin <설계 문서>` prints over the published document
 반영 성공|visual/SKILL.md|visual-check.sh pin
@@ -2244,14 +2337,19 @@ done <<'EOF'
 반영 실패|autopilot-router-shift/references/visual-dispatch.md|the seat does not ask the person to answer it, but to run `/cc-cmds:visual <설계 문서> 구현 승인` again once the run has ended
 아침 보고|autopilot/references/act3-report.md|adds its stop record but not the option `결정 첨부 후 다시 반영`
 아침 보고|autopilot/references/act3-report.md|이 기록에는 답을 받을 수 없으니 답하지 말고, 런이 끝난 뒤 `/cc-cmds:visual <설계 문서 절대 경로> 구현 승인` 을 다시 실행하면
-사람 둔 어긋남 판독|implement-unattended/SKILL.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|_common/approval-reflection.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|design-reconverge/SKILL.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|_common/pipeline-sidecar.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|autopilot-router-shift/references/halt-answer-1.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
-금지 절 표시|implement-unattended/SKILL.md|, or whose colliding binding sentence stands in one of those sections,
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
 EOF
+# The implementation builds a line the approval kept as the document has it
+# and stops for nothing: no instruction to write the kept-drift stop may come
+# back into the implement stage, whose answer only a person could give.
+for lit in 'Step 2 CFI-U3 BT-STOP — 사람 둔 어긋남' '사람이 앞서 문서대로 둠을 고른 줄이라 뒤집는 결정은 사람만 한다'; do
+  n=$(grep -cF -- "$lit" "$SK/implement-unattended/SKILL.md" || true)
+  check "무인 구현 implement-unattended/SKILL.md 에 「${lit}」 이 없다" "${n:-0}" "0"
+done
 # The kept-drift stop is read wide (whitespace removed, dashes folded), so no
 # copy may still describe it as an exact `**스텝**` value: a reader holding to
 # the exact wording leaves a slightly misspelled record to the shift.
@@ -2308,13 +2406,15 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     '-- reconverge -p "/cc-cmds:design-reconverge <스냅숏 design_doc> 승인 화면 반영 <시각-판정 기록 절대 경로>"' \
     '**The reflection'"'"'s end is not a re-plan signal.**' \
     'is the `중단 기록` of the visual publish step'"'"'s last `중단 답` row' \
+    'a later answer of the same step to another record (a `금지-후보` question asked after the approval, for instance) is skipped, as the gate'"'"'s entry predicate skips it' \
     'Dispatch it once more, with the same scope,' \
     '「반영 두 번째 시도도 <종단> 으로 끝남' \
     'carries no option: do not report it as a question for a person — this re-dispatch handles it' \
     'A `대기` with no tail is an interactive reflection that stopped between its approval write and its sidecar write: never dispatch it' \
     'for an answer of this run the tail equals the latest `시각-판정 기록` that `visual-check.sh run-state` prints' \
     'it equals the file name of that row'"'"'s `출처 기록` (`<run id>/halt/<file>.md`)' \
-    'a second `precondition-failed` stop record carries no option either'
+    'a second `precondition-failed` stop record carries no option either' \
+    'A reflection now writes no stop of its own: the person decided every line in the approval'
   do
     check "$who 사본의 반영 파견 문단이 「${lit}」 을 싣는다" "$(mo_count "$para" "$lit")" "1"
   done
@@ -2351,11 +2451,22 @@ done <<'EOF'
 목록 비교|visual-publish-unattended/SKILL.md|**and the list of documents the overwrite voids is the one that record showed**
 목록 비교|visual-publish-unattended/SKILL.md|「무효가 될 문서 목록을 읽지 못해 런타임을 덮지 않았습니다 — <the first line `runtime-users` printed>」
 목록 비교|visual-publish-unattended/SKILL.md|「목록이 읽힐 때까지 `승인` 은 런타임을 덮지 않습니다」
+런타임만 다른 답|visual-publish-unattended/SKILL.md|Every `시각-판정` record's `**관측 상세**` also carries, verbatim, the two lines `visual-check.sh runtime-repin <document> --scan <the file holding the scan output the record shows>`
+런타임만 다른 답|visual-publish-unattended/SKILL.md|run `visual-check.sh runtime-repin <document> --scan <that file> --record <the answered record>` (`--surface 읽기`)
+런타임만 다른 답|visual-publish-unattended/SKILL.md|The one exception is the 승인 branch's runtime-only answer: when `visual-check.sh runtime-repin` prints `재고정 가능`
+런타임만 다른 답|visual-publish-unattended/SKILL.md|with the runtime taken again, the same write moving this document's `**스냅숏 형태**` to the pulled-back form
 런타임 이력|visual-publish-unattended/SKILL.md|the runtime history `<base>/docs/visual/support.history` (appended to)
 런타임 이력|visual-publish-unattended/SKILL.md|The history write fails → overwrite nothing and halt at `시각-판정` again
 다시 묻는 이유|visual-publish-unattended/SKILL.md|**A record asked again over a void approval says why first.**
 다시 묻는 이유|visual-publish-unattended/SKILL.md|the order is the migration notice, this reason, then the rest of the question
-승인 줄 쓰기|visual-publish-unattended/SKILL.md|That write removes only a `**구현 승인**` and a `**문서 반영**` line already standing
+승인 줄 쓰기|visual-publish-unattended/SKILL.md|That write removes only a `**구현 승인**`, a `**문서 반영**` and an `**어긋남 예외**` line already standing
+대화형 예외|visual/SKILL.md|「문서대로 둘 줄 번호(쉼표로, 없으면 없음)」
+대화형 예외|visual/SKILL.md|`**어긋남 예외**: 줄 <k>, 줄 <k>`
+대화형 예외|visual/SKILL.md|so this step asks nothing more and writes no `실패`
+대화형 예외|visual/references/sidecar.md|- **`**어긋남 예외**`** 는 0줄 또는 1줄이고, 있으면 `**문서 반영**` 바로 아래 줄이다.
+대화형 예외|_common/approval-reflection.md|Interactive, the list is
+아침 보고|autopilot/references/act3-report.md|— 사유 기록 없음」
+아침 보고|autopilot/references/act3-report.md|— 이 런 밖의 반영 기록」
 런타임 이력|visual/references/sidecar.md|부르지 않는 문서는 고정 문자열 `runtime (부르지 않음)` 이라
 런타임 이력|visual/references/sidecar.md|**런타임 이력 `support.history`.**
 런타임 이력|visual/references/sidecar.md|**이 정의 전에 이미 덮인 base.**

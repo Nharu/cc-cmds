@@ -19,11 +19,16 @@ back to it, `session-title.sh` names a session after the slash command it is
 running, `session-permission-notify.sh` leaves a remote attention event when a
 permission dialog opens, `stage-rules-edit.sh` shows the stage rules status after an
 edit of the user-scope `CLAUDE.md`, `stage-values-sessionstart.sh` hands an
-unattended stage its pipeline values at session start, and
+unattended stage its pipeline values at session start,
 `session-status-snapshot.sh` leaves each session's state and recent output in
-the attention spool; the last six have their contracts in later sections
-of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
-module, listed under `"modules"`; its section is the last one. None of the eight
+the attention spool, `bg-reclaim-hook.sh` puts a CPU-time limit on the
+background processes a session's Bash tool started,
+`stage-foreground-wait-pretool.sh` refuses a long foreground Bash call of an
+implementation lead, and
+`stage-cache-keepalive.sh` wakes a waiting implementation lead so that its
+prompt cache stays alive; the last nine have their
+contracts in later sections of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
+module, listed under `"modules"`; its section is the last one. None of the eleven
 raises a session banner, and the
 rules below are written for the two seats alone. The question form under
 `question-form/` is a sub-mod: `autopilot-status.tsx` is the one entry listed
@@ -53,8 +58,8 @@ Seat 1 has a second caller that is not a hook entry. The question form's mod
 when it opens a new form, with a stdin it builds in the `PreToolUse` shape —
 `session_id`, `tool_name` set to `mcp__cc-cmds__question_form`, and
 `tool_input.questions[]` holding each question's `header` and `question`. The
-script never reads `tool_name`, so the body, the group and the gate are the ones
-written below. The mod sends no `agent_id`, because it registers its tool only in
+script reads `tool_name` only for the approval link below, which takes both tool
+names; the body, the group and the gate are the ones written below. The mod sends no `agent_id`, because it registers its tool only in
 the main session, and it does not register at all where a pipeline marker is set.
 
 The form passes one argument besides that stdin: a JSON object with the form's
@@ -76,41 +81,60 @@ approval question (`승인 <id> — …`), and for a form also when a question i
 single choice or is conditional. The banner itself is unchanged by the
 attachment: the terminal-notifier argv is the same with or without a spool.
 
-**Seat 1 rewrites a run approval's banner the first time the seat asks it.** An
-autopilot seat asks a pending gate approval in its own `AskUserQuestion`, and
-the run already raised an `answer` banner for that approval. Without a link the
-person would see two entries for one decision. So seat 1 links a call to an
-approval when all of these hold: the call has exactly one question; that
-question begins with the canonical prefix `승인 <id> — `, or else its `header`
-is an approval id (`<name>-<8 hex>`, at most 12 code points — the seat puts the
-id there for a visual approval's halt question with `halt-question.sh render
---approval <id>`); and exactly one run in the session index
-(`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`) has a
-directory whose `watch.announced-approvals` holds that id as a line. The link
-is `cc_notify_approval_link` in `orchestrator/notify-run.sh`, shared with the
-return hook below. When it holds, the autopilot switch is on as well, and the id
-is not yet in that run's `notify.asked-approvals`, seat 1 appends the id there
-and raises `approval-ask` instead of `session-ask`, with `RUN_DIR` and `RUN_ID`
-naming the linked run for that one call:
+**Seat 1 raises the seat's ask of a run's waiting items in the run's one
+slot.** A run keeps every item it waits on a person for — an open approval,
+keyed by its id, and a shift halt record, keyed `shift-halt-<record name>` — on
+its waiting list `notify.run-wait`, and shows them in one banner, `answer-run`,
+in the slot `cc-cmds-autopilot-<run id>-답`. An autopilot seat asks those items
+in its own `AskUserQuestion` or question form; without a link the person would
+see the run's banner and the seat's banner for the same decisions. So seat 1
+links each question of the call on its own, any number of questions:
+- an approval, when the question begins with the canonical prefix
+  `승인 <id> — `, or else its `header` is an approval id (`<name>-<8 hex>`, at
+  most 12 code points — the seat puts the id there for a visual approval's halt
+  question with `halt-question.sh render --approval <id>`, and in the input
+  `halt-question.sh form --approval <id>` builds for the question form), and the
+  run's `watch.announced-approvals` or its waiting list holds that id;
+- a shift halt record, when the question's `header` equals the first 12 code
+  points of the name of exactly one record `halt/shift/<name>.md` of the run.
+  An answer attachment `<name>.answer.md` is not a record. The records the
+  watcher listed as waiting (`watch.announced-shift-halts`, or a
+  `shift-halt-<name>` key on the waiting list) are matched first, across the
+  runs; only when none of them matches are all of a run's records matched,
+  because the seat can ask a record before the watcher lists it. Record names
+  repeat from run to run and an answered attempt stays on disk, so matching
+  every record first would find the one waiting now twice.
+
+A question nothing links is skipped. The runs are those of the session index
+(`${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/<session id>`) that have
+not ended (no `done` in the run directory), and the links must all fall in one
+run. The call is an `AskUserQuestion` or the question
+form's (`tool_name` `mcp__cc-cmds__question_form`, from the mod's stdin above);
+the conditions are the same for both. The link is `cc_notify_wait_link` in
+`orchestrator/notify-run.sh`, shared with the return hook below. When it holds
+and the autopilot switch is on as well, seat 1 marks the linked items `물음` on
+that run's waiting list (an item the watcher has not listed yet goes on it as
+`물음`) and raises `approval-ask` instead of `session-ask`, with `RUN_DIR` and
+`RUN_ID` naming the linked run for that one call (`cc_notify_wait_ask`):
 
 | Field | `approval-ask` |
 |---|---|
-| Group | the approval's own `cc-cmds-autopilot-<run id>-<id>`, so it replaces the approval's banner |
-| Sound | none when the approval's slot already rang (the line carries no `-sound`), `default` otherwise — the slot's ring mark `notify.rang/<id>` in the run directory decides |
+| Group | the run's waiting slot `cc-cmds-autopilot-<run id>-답`, so it replaces the run's banner |
+| Sound | none when the run's slot already rang (the line carries no `-sound`), `default` otherwise — the slot's one ring mark `notify.rang/답` in the run directory decides |
 | Click | this session's pane, like `session-ask` |
 | Title | `cc-cmds · <run name> · 답하세요`, or `cc-cmds · 답하세요` with no run name |
 | Body | the `session-ask` body above |
 | Switch | the session switch, and seat 1 checks the autopilot switch before choosing it |
-| Attention | `auq`, in the approval's slot, with the attachment above |
+| Attention | `auq`, or `question-form` for a form, in the run's slot, with the attachment above |
 
-An approval's slot rings once while it is held: `answer` and `approval-ask`
-share the mark, so the ask replaces a banner that already rang without a sound,
-and rings when the approval's `answer` never rang there (it was demoted to the
-overflow slot by the cap). Releasing the slot when the approval closes removes
-the mark. A second ask of the same approval, and every call with no link, raises
-`session-ask` as before. The run name is the run's `notify.label`, which the gate
-writes; the run's own `answer` banner carries it too, as `cc-cmds · <run name> ·
-답할 것이 생겼습니다`.
+The run's slot rings once until it is cleared: `answer-run` and `approval-ask`
+share the mark, so the ask replaces a banner that already rang without a sound.
+While an item is `물음` and none is waiting unasked, the run banner stays down
+and the seat's banner holds the slot; an item that starts waiting meanwhile
+raises the run banner again over it. Asking the same items again replaces the
+seat's banner in the same slot. A call with no link raises `session-ask` as
+before. The run name is the run's `notify.label`, which the gate writes; the
+run's own banner carries it too, as `cc-cmds · <run name> · 답할 것이 생겼습니다`.
 
 Seat 1 is structurally irreplaceable for `AskUserQuestion`: the hook fires at the
 moment the dialog opens and it is the only event that carries the question text.
@@ -281,16 +305,21 @@ nothing unless Apple events to iTerm2 are already allowed, so it cannot bring
 up a permission prompt. A hook whose session switch is off starts none, because
 the emitter checks the switch before it builds the value.
 
-**Twenty-six `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
+**Thirty-three `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
 return hook's three** (`UserPromptSubmit`, `PostToolUse` with the matcher
 `AskUserQuestion`, and `Stop`), **the session title hook's
 `UserPromptSubmit` entry, the permission prompt seat's nine, the session
-status snapshot hook's seven, and one each for the stage read batch hook, the
-remote reply `PreToolUse` hook, the stage values hook and the test-gate
-full-run hook**. Of the two `Bash` entries under `PreToolUse`, the active-notify
-one has no timeout and the test-gate full-run one has 5; the
+status snapshot hook's seven, the session adopt hook's two (`UserPromptSubmit`
+and `Stop`), and one each for the stage read batch hook, the witness-write
+`PreToolUse` hook, the remote reply `PreToolUse` and `PostToolUse` hooks, the
+stage values hook, the test-gate full-run hook and the host queue hook, and the
+background task reclaim hook's two (`UserPromptSubmit` and `PostToolBatch`)**. Of
+the three `Bash` entries under `PreToolUse`, the active-notify one has no
+timeout and the test-gate full-run and host queue ones have 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
-so "every entry" would be wrong. All of these events block, and the default is long, so an emitter that
+and the reclaim hook's `Stop` entry and the stage cache keepalive hook's run
+with `"asyncRewake": true` and `"timeout": 86400` and `600`, so "every entry"
+would be wrong. All of these events block, and the default is long, so an emitter that
 stalls for any reason would stall the session with it. Nothing in the design
 depends on the number: the measured worst case for a hook body is 84 ms
 synchronous and 23 ms detached, and a stubbed notifier measured 62.6 ms — five
@@ -339,6 +368,38 @@ The cost is real and reaches the user: `CC_CMDS_SESSION_NOTIFY=flase` leaves the
 banners on while the person believes they are off. The opposite polarity was
 rejected because a typo would then remove the banners silently, which is the
 worse of the two silences.
+
+## Joining a derived session to its run
+
+`session-adopt.sh`, under `UserPromptSubmit` and `Stop`, and the turn hook and
+the approval question link before they read the session index, call
+`cc_session_adopt` (`orchestrator/session-adopt.sh`). A session whose
+transcript carries a top-level `forkedFrom` in its first 200 lines — a fork, or
+a copy into another account's configuration home — is joined to every run whose
+`session-lineage` holds one of its parents: its id is appended to that lineage,
+the run id to `session/<sid>`, and its transcript path is recorded as
+`<run dir>/session-transcript/<sid>`, which the gate reads when the session's
+transcript is not in its own configuration home. A session with a
+`subprocess` derived row, a stage, a shift, a segment session and a boot-time
+re-entry are never joined. The verdict is kept as `session-adopt/<sid>` under
+the state root's `cc-cmds` directory, and a session with a marker is not
+judged again; the reaper removes an `adopted` marker once every run it names is
+gone and any other marker after a day.
+
+The switch has the same grammar as the banner switches:
+
+- 「이 머신에서 파생 세션을 런에 잇는 동작을 끄시려면 세션을 띄우기 전에 `CC_CMDS_SESSION_ADOPT=0` 을 걸어 주세요 — `off`·`false`·`no` 도 대소문자 구분 없이 같게 읽습니다.」
+
+To undo a wrong join, start the session with the switch off, then remove the
+session id from four places under `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds`:
+
+1. its line in `run/<rid>/session-lineage`;
+2. the line `<rid>` in `session/<sid>`;
+3. `run/<rid>/session-transcript/<sid>`;
+4. the marker `session-adopt/<sid>`.
+
+A session whose marker is gone is judged again at its next hook, so keep the
+switch off until the cause of the wrong join is fixed.
 
 ## Reach
 
@@ -469,6 +530,52 @@ stop the stage. A missing `jq` or an unreadable `tool_input.command` also
 prints nothing; every path exits 0. `scripts/test-test-gate-full-pretool-hook.sh`
 checks the cases.
 
+## The host queue hook
+
+`hostq-pretool.sh` is a third `PreToolUse` entry with the matcher `Bash`. It
+keeps the test and build runs of an interactive session in the host queue
+(`plugins/cc-cmds/hostq/`), which admits every test and build run of this host
+by weight.
+
+**What it reads.** `tool_input.command`, `tool_input.run_in_background`,
+`tool_input.timeout`, `cwd` and `agent_id`. The command is split into pieces
+and each piece is classified by `hostq/classify.sh`, with the repository's
+`.cc-hostq` read from the git top level of `cwd`. A piece that starts with
+`.../hostq/hostq.sh run` is wrapped; so is a gate `exec` piece whose argv after
+`--` is queued, since the gate puts that argv in the queue itself.
+
+**What it decides.**
+
+- A queued piece that is not wrapped is denied. The reason carries the whole
+  command with that piece replaced in place by
+  `bash "<plugin root>/hostq/hostq.sh" run -- <piece>`: leading `VAR=value`
+  assignments, shell keywords (`do`, `if`, `!`, `time` and the like), `command`
+  and `exec` stay in front of `bash`, and connectors, a leading `cd` piece and
+  redirections stay where they were. A piece found inside a `bash -c` string
+  is wrapped as the whole `bash -c ...` text. The reason asks for
+  `run_in_background` true and `timeout` 7200000, or, in a subagent's call
+  (`agent_id` present), for `timeout` 600000.
+- When every queued piece is wrapped and the call is not a subagent's, a call
+  whose `run_in_background` is not true or whose `timeout` is not 7200000 is
+  denied with both values in the reason. The queue waits without a limit, and
+  the Bash tool stops a foreground call after 10 minutes and a background call
+  at its `timeout`. A subagent's call is not held to this: it must have its
+  result in the same turn, and a call that waits and runs past its 10-minute
+  limit may be stopped.
+- Anything else prints nothing.
+
+**`hook.log`.** A key missing from `tool_input` skips only that key's check and
+leaves a line naming the key; a command that cannot be split (an unclosed
+quote) is let through with a line. The file lives in the queue store
+(`CC_HOSTQ_DIR`, else `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/host-queue`),
+is written only when that directory already exists, and is renamed to
+`hook.log.1` once it passes 1 MiB.
+
+**In an unattended stage.** When `CC_PIPELINE_RUN_ID` is set the hook prints
+nothing and exits 0 before reading the command: there the gate wraps a queued
+`exec` or `act` argv itself. A missing `jq` or classifier also prints nothing;
+every path exits 0. `scripts/test-host-queue.sh` checks the cases.
+
 ## The return hook
 
 `session-return-dismiss.sh` closes the banners a session raised once the person
@@ -487,19 +594,36 @@ puts in the group. The session slot is cleared first so that a question raised
 right after an answer has the shortest possible window to be erased by a late
 clear.
 
-**An answer to a linked approval also closes the approval's slot.** On a
-`PostToolUse` answer the hook computes seat 1's approval link
-(`cc_notify_approval_link`) from the same payload. When it holds and the id is
-in that run's `notify.asked-approvals` — seat 1 rewrote that approval's banner —
-the same detached job runs `cc_notify_clear approval-ask <id>` with `RUN_DIR`
-and `RUN_ID` naming that run: a handled marker with cause `return` on the
-approval's slot, and `terminal-notifier -remove` of its group. The gate still
-clears the slot when the approval closes; the two markers are idempotent. A
-`UserPromptSubmit` return has no question and closes no approval slot.
+**An answer to linked waiting items also takes them off the run's list.** On a
+`PostToolUse` answer the hook computes seat 1's link (`cc_notify_wait_link`)
+from the same payload. When it holds, the same detached job runs
+`cc_notify_wait_return <key>…` with `RUN_DIR` and `RUN_ID` naming that run: the
+linked items leave the waiting list. When one of them was `물음` and nothing is
+left, the run's slot is cleared — a handled marker with cause `return` on it,
+and `terminal-notifier -remove` of its group; when an item is still waiting, the
+seat's banner is closed as a return and the run banner goes up again in the
+same slot with a sound. The gate still takes an approval off the list when it
+closes, and the watcher's pass drops a shift halt record once it is answered;
+taking a key already gone changes nothing. A `UserPromptSubmit` return has no
+question and changes no run's list.
+
+**A delivered question form answer takes its items off the list too.** The
+question form's answer arrives as a submitted message, not as a tool result, so
+no `PostToolUse` hook fires for it. Instead the mod's `deliver`, once the engine
+took the answer bundle (`제출` or `취소` alike, never a dropped one), runs this
+script through `$.process.run` with a `PostToolUse`-shaped stdin that `returnCall`
+in `question-form/banner.ts` builds: `session_id`, `tool_name` set to
+`mcp__cc-cmds__question_form` and `tool_input.questions[]` with each question's
+`header` and `question`. With that tool name the script takes the linked items
+off the run's list only, by the same link and the same detached job; it leaves
+the session slot and active-notify alone, because the answer message's own
+`UserPromptSubmit` return closes those. The mod makes the call whatever the
+number of questions, and the link decides.
 
 **What counts as a return.** Two events close: answering an `AskUserQuestion`
 (`PostToolUse`, always a return) and submitting a message (`UserPromptSubmit`,
-after the classifier below). `Stop` closes nothing; it only keeps the record the
+after the classifier below). A delivered question form answer changes the run's
+waiting list alone, as the paragraph above says. `Stop` closes nothing; it only keeps the record the
 classifier reads. A permission prompt answer is not a return — no hook event can
 tell it apart from an ordinary tool call.
 
@@ -861,7 +985,10 @@ the matcher `Edit|Write|MultiEdit` and `"timeout": 10`. It does not raise a
 banner. It exists because the bullets of the user-scope `CLAUDE.md` tagged
 `[무인]` become, at each run's open, the `# Personal rules` block every
 unattended stage reads, and the session that just edited that file is the one
-that can show the person what the edit did to the block.
+that can show the person what the edit did to the block. A bullet with a scope
+tag (`[무인:구현,리뷰]`) goes only into the block of the stage kinds its tokens
+name. `stage-rules.sh scope-propose` writes a proposal file of such tags and
+never edits the source; inside a run it refuses.
 
 **When it acts.** Only when `.tool_input.file_path` is the user-scope
 `CLAUDE.md` (`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md`). Both sides are
@@ -876,8 +1003,9 @@ call: the stages read those through the instruction chain, not through tags.
 The context, cut at 6000 bytes, says the file is the source of the personal
 rules block and that the next run picks the edit up, tells the session to show
 the person the status and leave tagging to them, and carries the status
-itself: counts and bytes per tag, the untagged and malformed bullets, the
-24576-byte alert, the host map, and the next steps. Past the cap the status is
+itself: counts and bytes per tag, the bytes each stage kind carries, the
+untagged and malformed bullets, the 24576-byte alert on the largest of those
+blocks, the host map, and the next steps. Past the cap the status is
 cut at a line boundary and ends in
 `[truncated: run bash "<helper>" status for the full status]`.
 
@@ -942,6 +1070,35 @@ run-local proof spells it. An empty value reads `(없음)`; a routing shift has
 no stage id, so its stage key and prefix read `(없음)` too. The stage policy's
 `## Pipeline variables` section points the lead at the last block and keeps
 `printenv` for a name the block lacks.
+
+**The discuss lead's `[cc-lead-read]` block.** When the stage has a stage key
+and `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` is a directory, the hook
+reads the first line of every `*.md` directly under it except `근거.md`; the
+sibling `<stage key>.boundary/` is not read. Each such line must be a
+`<!-- cc-lead-read v2; lead=<skill>; dispatch=<d>; stage=<phase>; part=<k>/<N> -->`
+header. When every header is whole and at least one names
+`lead=design-discuss-unattended`, a second block follows the stage values
+after one newline:
+
+- the marker line `[cc-lead-read] …`;
+- one line per phase, `<phase>: <piece path>, <piece path>`, the absolute
+  paths of that phase's discuss pieces in `part` order, the phase lines in
+  `LC_ALL=C` byte order of the phase name;
+- one line `SKILL.md 섹션 줄 범위: <heading>=<start>-<end>; …`, one entry per
+  `### Step` heading of `../skills/design-discuss-unattended/SKILL.md` beside
+  this hook, from the heading line to the line before the next `## ` or `### `
+  heading, or to the end of the file;
+- one line `복구 규칙: …`, the clause of the discuss lead's compaction sentence
+  before `; when there is no`, with `this file's` read as
+  `the design-discuss-unattended SKILL.md's`.
+
+A broken or unreadable header, a SKILL.md the hook cannot read, or a bundle
+with no discuss piece (the solo or audit lead's) adds nothing, so the output
+is the stage values alone, byte for byte. When the stage values, the newline
+and the block together pass 9,000 bytes counted in `LC_ALL=C`, the block is
+replaced by the one line `[cc-lead-read] 생략 — 출력 상한`, and the stage values
+stay whole. The lead's compaction sentence falls back to re-Reading its
+`## Lead read set` when there is no block or it is that line.
 
 **What it never prints.** The names are a list in the script, never a scan of
 the environment. `CC_PIPELINE_GRANT`, the pipeline token and every other
@@ -1086,6 +1243,227 @@ Turn economy).` Nothing reaches stderr.
 **Every path exits 0.** It runs under `set -uo pipefail`, never `-e`: an exit
 2 from `PostToolBatch` stops the agent loop. It writes no ledger row, calls no
 notifier and makes no gate call.
+
+## The background task reclaim hook
+
+`bg-reclaim-hook.sh` puts a CPU-time limit on the background processes an
+interactive session's Bash tool started, warns the session when one passes it
+and terminates the process when the warning goes unanswered. The watcher, the
+control command and the functions they share are under `bg-reclaim/`
+(`watch.sh`, `ctl.sh`, `lib.sh`).
+
+**Registrations.** Three entries without a matcher, each the last of its array
+but for `Stop`, where the stage cache keepalive entry follows:
+`UserPromptSubmit` runs `bg-reclaim-hook.sh prompt` and `PostToolBatch` runs `bg-reclaim-hook.sh batch`, both with `"timeout": 5`; `Stop` runs
+`bg-reclaim-hook.sh stop-wait` with `"asyncRewake": true` and
+`"timeout": 86400`.
+
+**Every subcommand first** reads its input (only `batch` looks at it), and steps aside — exit 0,
+nothing printed — when `CC_PIPELINE_RUN_ID` is not empty: an unattended stage
+is bounded by its own budget. Then it finds the claude it runs under
+(`CC_BG_RECLAIM_CLAUDE_PID` when set, else `$PPID` and up to seven ancestors
+whose executable name is `claude`; none found ends it), records that claude
+with its start time in `claudes/<pid>`, and starts the watcher when no live one
+holds `watch.lock/`.
+
+**State directory.** `${CC_BG_RECLAIM_DIR:-${TMPDIR:-/tmp}/cc-cmds-bg-reclaim}`,
+made with umask 077. It is used only when it is a directory, not a symbolic
+link, owned by this user with mode 0700; otherwise the hook and the watcher
+step aside and `ctl.sh` refuses, because under a shared `/tmp` another account
+could make it first. The watcher skips a record whose key, pid or group field
+is not a number. Every record is written through a dot file `mktemp` makes and
+`mv -f`:
+`claudes/<pid>`, `turn/<claude>` (the epoch of its last prompt),
+`procs/<pid>` (one tracked process: pid, start time, claude, limit in seconds,
+group, deadline, job shell pid, command head), `limits/<pid>` (a raised
+limit), `events/<claude>/pending/` and `delivered/`, `waiter/<claude>` and
+`watch.lock/` (`pid` and `owner`, each a pid and its start time). The lock
+is live while the process its `pid` file names is; before that file exists,
+while the hook its `owner` file names is; with neither file, until `find -mmin +1`
+reads it as older than a minute (one to two minutes after it was made, by the
+platform's rounding). Any other lock is dead and the next hook replaces it.
+
+**What is tracked.** A direct child of a registered claude whose executable is
+`zsh`, `bash` or `sh` and whose command line holds `/shell-snapshots/snapshot-`
+after ` -c ` — the shape of a Bash tool shell — and every process whose parent
+is tracked, except one whose executable is `claude` and the watcher's own
+children. A process stays tracked while its pid and start time hold, also
+after its parent has gone and it was reparented. A process the watcher never
+saw while its parent was tracked is not tracked.
+
+**The limit.** Each job shell takes its limit from a `CC_BG_CPU_LIMIT=<n>`
+marker in its command line — `<n>` minutes, or `<n>m` / `<n>h` — and its
+descendants inherit it. No marker, `0` or a malformed value gives the default,
+`CC_BG_RECLAIM_DEFAULT_CPU_SEC` seconds (3600); more than 24 hours gives 24
+hours. The limit is CPU time, not wall time, so a `sleep` or a server waiting
+on a socket never reaches it.
+
+**One watcher cycle**, every `CC_BG_RECLAIM_POLL_SEC` seconds (15), reads `ps -A`
+three times (pid, parent, group, CPU and elapsed time and command line; the
+executable name; the start time, all under `LC_ALL=C`), drops a claude that is
+gone or whose start time changed together with its turn, waiter and events, and
+compares each tracked process's CPU time with its limit:
+
+- over it for the first time: a warning event and a deadline of now plus
+  `CC_BG_RECLAIM_GRACE_SEC` seconds (600);
+- past the deadline and still over: it checks the start time again and sends
+  `TERM`, and `KILL` 5 seconds later when the process is still there; then a
+  reclaim event;
+- under a raised limit: the warning and the deadline are cleared;
+- over a limit changed since the last cycle (a raise the process used up
+  before the watcher read it): a new warning and a new deadline.
+
+`TERM` and `KILL` go to the job shell's process group only when the job shell
+leads it, the process is still in it, and it is neither the watcher's group nor
+the claude's; otherwise to the process alone. The watcher exits when no
+registered claude is alive and nothing is tracked, after it has released the
+lock and found no claude registered meanwhile.
+
+**Delivery.** Events are claimed by moving them from `pending/` to
+`delivered/`, so each reaches the session once:
+
+- `prompt` writes `turn/<claude>` and prints the session's tracked processes
+  (at most 20 lines, highest CPU first: pid, CPU, limit, elapsed time, state,
+  command head) with its pending warning and reclaim events as
+  `UserPromptSubmit` `additionalContext`;
+- `batch` prints the pending warnings as `PostToolBatch` `additionalContext`,
+  and only when its input has no `agent_id`: a subagent's tool batch runs the
+  hook under the same claude, and a warning it claimed would reach only the
+  subagent;
+- `stop-wait` returns at once when the session tracks nothing. Otherwise it
+  writes a token to `waiter/<claude>` and polls: a pending warning goes to
+  stderr with exit 2, which wakes the idle session; it exits 0 when a newer
+  `stop-wait` replaced its token, when a prompt came after it started, when the
+  claude is gone or tracks nothing, or after 86,000 seconds.
+
+The context is cut to 9,500 characters. Every path of `prompt` and `batch`
+exits 0, as does every path of `stop-wait` but the warning.
+
+**Raising a limit.** `bash bg-reclaim/ctl.sh extend <pid> <minutes>` writes
+`limits/<pid>` for a tracked live process; `<minutes>` is the new total limit
+(at most 1440), not an addition. The watcher applies it on its next cycle and
+forgets it when the process is gone. A pid that is not tracked, minutes that
+are not a positive integer, and a limit at or below the CPU the process has
+already used (the watcher would keep its deadline) exit 1 with a reason on
+stderr. `bash bg-reclaim/ctl.sh list [<claude pid>]` prints the
+tracked processes. Every warning names both commands, and `kill <pid>`.
+
+**Not covered.** A process that left the tracked tree before the watcher saw
+it, a process another session or a terminal started, and a storm of short
+processes each below the limit.
+
+## The stage foreground wait hook
+
+`stage-foreground-wait-pretool.sh` is a `PreToolUse` entry with the matcher
+`Bash` and `"timeout": 5`, right after the host queue hook. It does not raise a
+banner. The prompt cache lives 5 minutes, and an implementation lead that holds
+its turn on one foreground call longer than that writes its whole context to
+the cache again on the next request. A foreground call ends at its declared
+`timeout` (120 seconds when none is given) or is moved to the background, so
+holding the turn that long takes a long declared `timeout`; the hook reads that
+value alone, not the shape of the command, so a wait script of any name, a
+loop, a test and a build are all caught the same way.
+
+**When it acts.** Only when `CC_PIPELINE_CACHE_KEEPALIVE` is `1`, the marker
+that also turns on the cache keepalive hook below: ending the turn to wait pays
+only while that hook keeps the cache alive, so `CC_ORCH_CACHE_KEEPALIVE=off`
+turns both off. A call with `agent_id` (a subagent's) passes.
+
+**What it decides.** A call whose `tool_input.run_in_background` is not true
+and whose `tool_input.timeout` is above 180000 ms gets one line of JSON with
+`permissionDecision: "deny"`. Its reason, starting with `[cc-foreground-wait]`,
+says how many seconds the call could hold the turn, to run the same command
+with `run_in_background: true` and end the turn when it is a test, a build or a
+wait, to run nothing and end the turn when the wait is for a task already
+running, and to run it again without `timeout` when it ends quickly. Every other
+call prints nothing: a missing `timeout`, one that is not a number, input that
+is not a JSON object, and a missing `jq` included. When another `PreToolUse`
+hook, the gate's included, allows the same call, the deny still wins. Every
+path exits 0.
+
+**Not covered.** A foreground subagent call, several calls of one response that
+together run past 5 minutes, and a short call slowed down by load.
+
+## The stage cache keepalive hook
+
+`stage-cache-keepalive.sh` is registered as the last entry of the top-level
+`Stop` array, with no matcher, `"asyncRewake": true` and `"timeout": 600`. It
+does not raise a banner. The prompt cache lives 5 minutes, and an
+implementation lead that ends its turn to wait for a background task longer
+than that writes its whole context to the cache again on the next request. This
+hook wakes the waiting lead every 240 seconds for one short turn, whose request
+reads the context from the cache and starts its lifetime again.
+
+**Exit 2 is the point here.** In a synchronous `Stop` hook an exit 2 would be a
+fault that keeps a session from stopping. Under `asyncRewake` the turn has
+already ended, and exit 2 opens a new one with the hook's stderr line, as the
+reclaim hook's warning does.
+
+**When it acts.** Only when all of these hold; otherwise it prints nothing and
+exits 0, as it does without `jq` and on input that is not a JSON object:
+
+- `CC_PIPELINE_CACHE_KEEPALIVE` is `1` and `CC_PIPELINE_STAGE_ID` and
+  `CC_PIPELINE_RUN_DIR` are set. The driver and the gate set the marker for an
+  implementation and a lead-fix stage alone (`stage_cache_keepalive_env` in
+  `orchestrator/run.sh`) and remove it from every other launch;
+  `CC_ORCH_CACHE_KEEPALIVE=off` removes it from those two as well;
+- the event is `Stop` and the input has no `agent_id`;
+- `background_tasks` holds at least one task whose `status` is `running`, of
+  any type;
+- the stage has not ended: it has no `halt/<stage id>.md`, and no line of
+  `last_assistant_message` starts with `**시험 범위**` or `**plan_sha256**`. A
+  wake after that would put an answer about waiting in the place of the stage's
+  result;
+- fewer than 30 wakes came in a row. `stop_hook_active` `false` starts the
+  count again.
+
+**How the wait ends.** It looks every 2 seconds:
+
+| End | Exit | Word in the record |
+|---|---|---|
+| A newer `Stop` of the same session started its own wait | 0 | `교체` |
+| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn, or held that task's completion notice before the hook started | 0 | `완료` |
+| 240 seconds passed | 2 | `깨움` |
+| 30 wakes in a row had already come (no wait starts) | 0 | `상한` |
+
+The stage log is read because the CLI holds a completion notice back until the
+hook ends. When the hook starts it splits the log at the end of its last
+complete line. Before that offset it looks once, for a `task_notification`
+whose `task_id` is running alone: the task ended before the hook started, and
+the wait ends at once with `완료`. After the offset a completion is a complete
+line that is a `task_notification` or a `command_lifecycle` whose `task_id` was
+running, so a completion line still being written when the hook started is
+read once it is whole.
+A completion of another task is passed over: it opens no lead turn, so ending
+there would stop the wakes with no new `Stop` to start them again. A
+`command_lifecycle` without a `task_id` belongs to a scheduled wake-up, not to
+a task. Its `started` ends the wait, because the turn it opens has a `Stop` of
+its own; any other state, `completed` included, is passed over, because the
+task still runs after that turn.
+
+**The wake's words.** The stderr line first tells the lead to handle a
+completion notice or a result it holds and has not handled, and only otherwise
+to call no tool, answer with one word and end the turn. A task that ends
+between the hook's last look and the wake can reach the lead in the same turn,
+and the lead then handles the result instead of ending the turn without it.
+
+**The cap of the CLI.** The CLI lets `Stop` hooks continue a turn 8 times in a
+row by default. The launcher sets `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31` together
+with the marker, so the hook's own cap of 30 comes first.
+
+**State and record.** `${TMPDIR:-/tmp}/cc-cmds-cache-keepalive/<safe_sid>/`
+holds `wakes`, the count in a row, and `waiter`, the token of the newest wait;
+`<safe_sid>` is spelled as the hooks above spell it. Without a writable state
+it exits 0. Each end of the table adds one line to
+`log/<stage id>.keepalive.tsv` of the run directory: the UTC time, the word and
+the wake count, tab-separated. A record that cannot be written changes nothing.
+`scripts/measure-wait-rewrite.py` reads these files. It writes no ledger row,
+calls no notifier and makes no gate call.
+
+**Test seams.** `CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS` (240),
+`CC_CMDS_CACHE_KEEPALIVE_POLL_SECS` (2) and `CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES`
+(30); a value that is not a positive integer leaves the default. A cap above 30
+also needs a higher cap of the CLI.
 
 ## The run-status pane module
 

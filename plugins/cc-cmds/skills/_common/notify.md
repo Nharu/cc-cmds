@@ -1,34 +1,43 @@
 # Active Notify (Shared Procedure)
 
 Model-invoked best-effort macOS notification helper.
-Single (mode=single) or per-turn repeat (mode=repeat) lifecycle.
+Single (mode=single), per-turn repeat (mode=repeat) or until-done
+(mode=until-done: a fire for each event the person has to act on, closed
+by the `--final` fire when the work is done) lifecycle.
 ARM → FIRE-NOW(s) → CANCEL/consume.
 
 ## §1 Preconditions (guard chain — all checked before fire)
   1. ARM flag absent → silent no-op (fire-now without prior ARM blocked).
   2. Corrupt-flag cleanup: schema≠3 strict equality (stale v1.x schema:1
      or schema:2 OR any future schema≥4 — clean break, no mid-version
-     compat) OR mode field empty/invalid (`mode` not in {single, repeat})
-     OR mode-specific field-shape mismatch (single: `fire_count` /
-     `arm_count` missing or non-numeric; repeat: `fire_count` /
-     `last_fire_at` missing or malformed) → stderr hint + flag delete +
-     exit 0. User re-arms naturally via the next first-person notification
-     request.
+     compat) OR mode field empty/invalid (`mode` not in {single, repeat,
+     until-done}) OR mode-specific field-shape mismatch (single:
+     `fire_count` / `arm_count` missing or non-numeric; repeat and
+     until-done: `fire_count` / `last_fire_at` missing or malformed) →
+     stderr hint + flag delete + exit 0. User re-arms naturally via the
+     next first-person notification request. The field-shape check stands
+     where the mode puts it: for repeat and an until-done fire without
+     `--final` it runs after guards 3 and 4, so a non-Darwin host or a
+     missing notifier leaves such a flag untouched; for the until-done
+     `--final` fire it runs before guards 3 and 4, so the flag is deleted
+     on every host with no remote attention event.
   3. Host OS ≠ Darwin → silent skip. Single armCount=1 / single final
      fire (intermediate threshold reached): consume flag (1-shot intent —
      cycle terminates even when notifier did not fire). Single
      intermediate fire (armCount>1, fire_count < arm_count): preserve
      intermediate-incremented flag so the next fire-now finds it. Repeat-
-     mode: preserve flag (user may retry from a Darwin host on a
-     subsequent turn).
+     mode, and an until-done fire without `--final`: preserve flag (user
+     may retry from a Darwin host on a subsequent turn). The until-done
+     `--final` fire: consume flag (the cycle must not outlive the work).
      Implementation: `host_os="${CC_CMDS_NOTIFY_HOST_OS:-$(uname -s)}"` —
      `CC_CMDS_NOTIFY_HOST_OS` is the test-injection seam (positive
      injection: `=Darwin` or `=Linux`); default `uname -s` covers normal
      use.
   4. `terminal-notifier` missing → once-per-TMPDIR-lifetime stderr hint
      via `${TMPDIR}/cc-cmds-notify-hint` sentinel, then silent skip.
-     Same fire-position-aware flag-handling as guard 3 (final fire
-     consumes; intermediate / repeat preserve).
+     Same fire-position-aware flag-handling as guard 3 (single final fire
+     and until-done `--final` fire consume; intermediate / repeat /
+     until-done without `--final` preserve).
      # Rationale: single's consume-on-skip asymmetry for final fire is
      # intentional — "ARM → one final FIRE → cycle ends" is the lifecycle
      # contract. On setup error the user notices via missing banner and
@@ -85,6 +94,22 @@ ARM → FIRE-NOW(s) → CANCEL/consume.
     via temp-write → mv rename; the flag is preserved until explicit
     CANCEL. `arm_count` field is stored verbatim at ARM time but
     ignored at runtime (mode-asymmetric semantics).
+  mode=until-done, fire without `--final`: exactly the repeat fire —
+    `-group "cc-cmds-active-notify-<sid>@<armed_at>.<fire_count>"`,
+    `fire_count` and `last_fire_at` updated, flag preserved, `arm_count`
+    stored and ignored.
+  mode=until-done, fire with `--final` (`notify.sh fire-now <workflow>
+    <summary> --final`; the marker is read at any position and taken out
+    before the two positional arguments are read): the last fire of the
+    cycle. Inside the lock the flag is atomically consumed via `mv -n`,
+    the same way as the single final fire, and the banner and the remote
+    attention event carry `-group
+    "cc-cmds-active-notify-<sid>@<armed_at>.<fire_count + 1>"`. The flag
+    is consumed on a non-Darwin host and without terminal-notifier too.
+    A later fire finds no flag and is a silent no-op. Two `--final`
+    fires at once raise one banner: the lock lets one consume, and the
+    other finds no flag. `--final` on a single or repeat flag is ignored
+    and the fire runs as it does without it.
 
   The `@` keeps one session's groups from being a prefix of another
   session's slot, which is what lets `notify.sh dismiss <sid>` find a
@@ -109,8 +134,10 @@ ARM → FIRE-NOW(s) → CANCEL/consume.
     never repeats for the same flag (no sentinel needed). Four mutually
     exclusive messages per the guard pipeline: `stale flag (schema=N;
     v2.0.0+ requires schema=3 — re-ARM to resume)` / `invalid mode (X)`
-    / `corrupt flag (fire_count/arm_count missing or malformed)` /
-    `corrupt flag (fire_count/last_fire_at missing or malformed)`.
+    (any mode outside single, repeat and until-done) / `corrupt flag
+    (fire_count/arm_count missing or malformed)` (single) / `corrupt flag
+    (fire_count/last_fire_at missing or malformed)` (repeat and
+    until-done, with or without `--final`).
 
   Neither stderr hint is ever surfaced to the user.
 
@@ -123,8 +150,9 @@ ARM → FIRE-NOW(s) → CANCEL/consume.
 
 ## §4 Control-Flow Invariants
   1. **Preconditions fail-open.** ARM flag absent, corrupt-flag
-     (schema≠3 strict equality / mode invalid / mode-specific field-
-     shape mismatch), Host OS ≠ Darwin, and `terminal-notifier` missing
+     (schema≠3 strict equality / mode outside {single, repeat,
+     until-done} / mode-specific field-shape mismatch), Host OS ≠ Darwin,
+     and `terminal-notifier` missing
      all silent-skip. terminal-notifier-missing emits a once-per-TMPDIR-
      lifetime stderr install hint via the TMPDIR sentinel; the path
      never transitions to silent failure. Corrupt-flag emits an stderr
@@ -207,7 +235,10 @@ ARM → FIRE-NOW(s) → CANCEL/consume.
      carries `-sound default`. Repeat is unbounded — preserves
      flag and increments `fire_count` on every fire-now, terminates
      only on user-issued CANCEL (no anti-spam guard — dynamic-trust
-     model). ARM and CANCEL are local-disk file ops only and naturally
+     model). Until-done fires as repeat does and terminates on the
+     `--final` fire, which consumes the flag via `mv -n` inside the lock
+     with group `<slot>@<armed_at>.<fire_count + 1>`, or on CANCEL. ARM
+     and CANCEL are local-disk file ops only and naturally
      non-blocking. The permission-test bypass path invokes
      `terminal-notifier` directly (not via `notify.sh`); the same
      fire-and-forget contract applies, with user-visible Korean

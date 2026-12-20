@@ -780,6 +780,21 @@ sel_ap=$(grep -oE '\[\.cycles\[\] \| select\(.*// -1\)' "$AP_ROUTER" || true)
 sel_rs=$(grep -oE '\[\.cycles\[\] \| select\(.*// -1\)' "$RS_CORPUS" || true)
 check "기반 라우터 문서에 기준 선택 식이 한 번 실린다" "$(printf '%s\n' "$sel_ap" | grep -c '^\[')" "1"
 check "라우터 두 사본의 기준 선택 식이 바이트 동일하다" "$sel_rs" "$sel_ap"
+# The foreground limit and the detached form are told to the shift in one
+# passage, carried identically in both copies.
+cx_para_ap=$(grep -oE 'Call `clause-exec` in the foreground with .*one runs at a time in a run\.' "$AP_ROUTER" || true)
+cx_para_rs=$(grep -oE 'Call `clause-exec` in the foreground with .*one runs at a time in a run\.' "$RS_CORPUS" || true)
+check "라우터 두 사본이 전경 시한과 분리 실행 문단을 한 번씩 싣는다" \
+  "$(printf '%s\n' "$cx_para_ap" | grep -c '분리=예')|$(printf '%s\n' "$cx_para_rs" | grep -c '분리=예')" "1|1"
+check "라우터 두 사본의 전경 시한과 분리 실행 문단이 바이트 동일하다" "$cx_para_rs" "$cx_para_ap"
+# A detached execution outlives the relay's hold, so the shift that starts
+# while it runs must wait again rather than ask a person for its evidence.
+check "그 문단이 진행 중인 분리 실행과 그 거절을 사유=대기 로 기다리게 한다" \
+  "$(printf '%s\n' "$cx_para_ap" | grep -c '`분리.상태` reads `진행`.*end the shift with `사유=대기`.*already has a live detached execution.*end the shift with `사유=대기`')" "1"
+check "그 문단이 확인 스크립트 해시 불일치 거절을 다시 내지 않고 종료 절 근거 자리로 넘긴다" \
+  "$(printf '%s\n' "$cx_para_ap" | grep -c 'differs from the hash frozen at kickoff` is not issued again: ask with `shift-halt` at site `종료 절 근거`')" "1"
+check "교대 사본의 경로 3 이 살아 있는 분리 실행 때문의 거절을 사람 질문에서 뺀다" \
+  "$(grep -c '^3\. \*\*Outside the authorization\*\*.*refuses a detached start because the run already has a live detached execution is not such a refusal.*the shift ends `사유=대기`' "$RS_REFS/termination.md" || true)" "1"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=9 | P0=0 | P1=1 | 리뷰 HEAD=aaa0009 | 리포트 경로=/abs/s8-9.md\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=10 | P0=0 | P1=1 | 리뷰 HEAD=aaa0010 | 리포트 경로=/abs/s8-10.md | 모드=전체\n' >> "$LEDGER"
 printf -- '- `cycle` | 세그먼트=S8 | 사이클=11 | P0=0 | P1=0 | 리뷰 HEAD=aaa0011 | 리포트 경로=/abs/s8-11.md | 모드=델타 | 기준 사이클=10\n' >> "$LEDGER"
@@ -840,6 +855,8 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     'act --kind label-ack' \
     '--kind label-ack' \
     '-- 라벨 <head sha>' \
+    'and every failing check is such a check or the rerun budget is spent' \
+    'a failure that mixes a check a `라벨 인정` row names with other checks is rerun first while the budget lasts' \
     'the fourteen CI values' \
     '**Every other exit 3 is one disposition**' \
     '**Never send `gh run rerun`, a rerun or re-request REST path, or the `rerequestCheckSuite` mutation**' \
@@ -940,22 +957,31 @@ check "라우터 두 사본의 act 필드 표 블록이 바이트 동일하다" 
 for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
   who=${pair%%:*}; f=${pair#*:}
   for lit in \
-    '**Settle the termination clauses before you propose done.** Enter this order when no unmerged, unparked segment is left to dispatch, no stage is alive, no `shift_halts[]` element holds a segment, and no segment parked by a `스코프=cone` row reading `사유=시각 승인 대기` still has its `시각-승인` approval open in `pending_approvals[]`.' \
+    '**Settle the termination clauses before you propose done.** Enter this order when no unmerged, unparked segment is left to dispatch, no stage is alive, no `clauses[]` element'"'"'s `분리.상태` reads `진행`, no `shift_halts[]` element holds a segment, and no segment parked by a `스코프=cone` row reading `사유=시각 승인 대기` still has its `시각-승인` approval open in `pending_approvals[]`.' \
     'While one is open, end with `사유=승인` as item 2 of 「Dispatching the visual stage」 says, and do not propose done.' \
-    '1. Read the snapshot'"'"'s `clauses[]` — one element per termination clause, with its `id`, `문면`, `상태` (`미정산`, `충족`, `불가능`, `보류` or `이관`), `근거`, `요청` (the evidence request still open on it), `근거 실행` (the execution shape the kickoff bound the clause to, or `null`), `근거 시점` (`"종단 뒤"` when the gate judges the clause'"'"'s evidence to exist only after the run ends, else `null` — read this key and never judge the wording yourself), `실행` (the last `종료 절 실행` row'"'"'s `앵커`, `종료 코드` and `축2`, or `null`) and `실행 이력` (every such row in order — take a write'"'"'s anchor back from here after your context was compacted).' \
+    '1. Read the snapshot'"'"'s `clauses[]` — one element per termination clause, with its `id`, `문면`, `상태` (`미정산`, `충족`, `불가능`, `보류` or `이관`), `근거`, `요청` (the evidence request still open on it), `근거 실행` (the first execution shape the kickoff bound the clause to, or `null`), `근거 실행 목록` (every shape bound, in the row'"'"'s order, or `[]`), `근거 처분` (`"사람 확인"`, `"런 안 사실"` or `"CI 결과"` when the row carries that disposition, else `null`), `근거 대상` and `근거 체크` (the target alias and the check names a `"CI 결과"` clause is bound to, else `null` and `[]`), `변경 범위` (the pathspecs whose merged files follow the bound shape in the command, or `null`), `근거 시점` (`"종단 뒤"` when the gate judges the clause'"'"'s evidence to exist only after the run ends, else `null` — read this key and never judge the wording yourself), `실행` (the last `종료 절 실행` row'"'"'s `앵커`, `종료 코드` and `축2`, or `null`), `실행 이력` (every such row in order — take a write'"'"'s anchor back from here after your context was compacted), `적용 근거` (the anchor of the target'"'"'s apply whose log can settle the clause, or `null`), `분리` (the clause'"'"'s detached execution that has no result row yet, as `앵커`, `회차`, `시작`, `시한` and `상태` — `진행` while it runs, `끊김` once it ended without one — or `null`) and `park 귀결` (`{"답 줄": <n>, "세그먼트": "<키>"}` when a person'"'"'s park answer on ledger line `<n>` agreed to settle this clause with it and that segment stays parked, else `null`).' \
     '2. For each element whose `상태` is `미정산` and whose `근거 시점` is `"종단 뒤"`, neither look for its evidence nor ask for it: settle it with `act --kind clause -- id=<id> 상태=이관`, and the gate writes the grounds. Issue that `이관` for every such element, in `clauses[]` order, before the shift ends — a refusal of an earlier clause does not keep you from issuing the later ones in this shift.' \
     'begins with `이관 판독기 실패 — `, the leftover reader failed (or the `clause-handover` place check, the write of the copy or its sha256 did): do not issue it again for that clause in this shift and write no evidence request for it (the gate refuses one).' \
     'put, for each clause refused that way and in `clauses[]` order, `이관 판독기 실패 <id> — <거부 줄>` joined with ` ; ` into the one `막힌 지점`' \
     'Every such refusal leaves one `이관 실패` row for that clause (`id`, `교대`, `거부`), written by the gate.' \
     'The gate checks this `불가능` against the clause'"'"'s `이관 실패` rows and refuses it (exit 3, pointing at `상태=이관`) when they do not show two consecutive shifts.' \
     '3. For each other element whose `상태` is `미정산`, find by gate reads the evidence its `문면` asks for' \
+    '   - **A segment a person parked.** For each element still `미정산` after that search whose `park 귀결` is not `null`, run no `clause-exec` and write no evidence request: the person was asked about this clause when they parked the segment, so settle it with `act --kind clause -- id=<id> 상태=불가능 '"'"'근거=park 귀결 — 중단 답 줄 <n>'"'"'`, `<n>` being `park 귀결.답 줄`.' \
+    'A clause whose `park 귀결` is not `null` is not such a clause: the park record already asked the person about it, and item 3 of the order above settles it `불가능` citing that answer line.' \
     '5. Once every clause is settled, check with `plan --kind propose-done` and then take `act --kind propose-done`.' \
     '- **`이관` carries no grounds from you** — write `act --kind clause -- id=<id> 상태=이관` and nothing else (passing `근거` is exit 2).' \
     'one already settled `충족`, `불가능` or `이관` or held `보류` naming its approval, one with an open evidence request, and one whose handover failed — the `clause-handover` place check, writing the copy, the reader'"'"'s exit status or the copy'"'"'s sha256. Only that last refusal begins with the fixed head `이관 판독기 실패 — ` and leaves an `이관 실패` row.' \
     '- **`충족` cites the ledger or an observable artifact** — a row anchor `A-<8 hex>`, a merge commit'"'"'s full sha, a PR number, a run-directory or document path with its line, or `중단 답 줄 <n> · 첨부 <경로>` — never prose alone. For grounds that cite no execution the gate checks only that `근거` is not empty and, when they name a posted review, that the review'"'"'s `리뷰 게시` row reads `대조=일치`; the rest of keeping to this is yours.' \
     'Grounds citing `실행 A-…` are checked by the gate: the row is this clause'"'"'s `종료 절 실행` row and exited 0' \
     'The gate adds `자체 근거=예` to a row that passed; never pass it yourself (exit 2).' \
-    '- **`불가능` cites what decided it** — a residual issue URL, a design step'"'"'s `stage-result` row and halt record path, or the `중단 답 줄 <n>` of a `불가능으로 정산` answer.' \
+    'When the element'"'"'s `적용 근거` is not `null`, settle the clause before any `clause-exec` with `act --kind clause -- id=<id> 상태=충족 '"'"'근거=적용 A-…'"'"'`, citing that anchor; when the gate refuses it, go on to `clause-exec`.' \
+    'Grounds citing `적용 A-…` are checked by the gate too: the anchor is an `적용=수렴` row of the clause'"'"'s target whose apply command joins its steps with ` && ` only' \
+    '- **`불가능` cites what decided it** — a residual issue URL, a design step'"'"'s `stage-result` row and halt record path, or the `중단 답 줄 <n>` of a `불가능으로 정산` or `불가능으로 정산하고 이어 가기` answer.' \
+    'A `"CI 결과"` clause takes no `근거` from you but the `중단 답 줄 <n>` of a `근거 제출` answer to its open request.' \
+    'A `"CI 결과"` clause whose target has a merge takes `불가능` only on the `중단 답 줄 <n>` of a `불가능으로 정산` or `불가능으로 정산하고 이어 가기` answer to its open request.' \
+    '1. Issue `act --kind clause -- id=<id> 상태=충족` with no `근거`. Exit 0 settles the clause.' \
+    'git -c core.quotePath=false diff --name-only --diff-filter=d <머지 커밋>^1 <머지 커밋> -- '"'"':(glob)<pathspec>'"'"' …' \
+    'A clause whose `park 귀결` is not `null` cites `park 귀결 — 중단 답 줄 <n>`, and the gate settles it only while that answer line still parks its segment.' \
     '- **`보류` names an open `절단점=판단` approval id**, and one approval holds one clause unless the design step opened it.'; do
     if grep -qF -- "$lit" "$f"; then
       ok "$who 사본이 종료 절 정산 문장을 싣는다: ${lit:0:60}"
@@ -970,7 +996,7 @@ done
 for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
   who=${pair%%:*}; f=${pair#*:}
   for lit in \
-    'or the `중단 답 줄 <n>` of a `불가능으로 정산` answer. An act that passed the gate and then failed cites its ledger row anchor `A-<8 hex>`; an act the gate refused cites the refusal line, the exit code and the target cutpoint.' \
+    'or the `중단 답 줄 <n>` of a `불가능으로 정산` or `불가능으로 정산하고 이어 가기` answer. An act that passed the gate and then failed cites its ledger row anchor `A-<8 hex>`; an act the gate refused cites the refusal line, the exit code and the target cutpoint.' \
     'Posting a pull request review is not such an execution:'; do
     if grep -qF -- "$lit" "$f"; then
       ok "$who 사본이 리뷰 게시 정산 문장을 싣는다: ${lit:0:60}"
@@ -980,7 +1006,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
   done
 done
 for lit in \
-  '| `종료 절 근거` | 「Settling the termination clauses and proposing done」: a termination clause whose evidence neither a read nor a `clause-exec` of this run produced. A clause whose `근거 시점` is `"종단 뒤"` does not come here: it is settled `이관`, and the gate refuses this site for it with exit 3 | `근거 제출` only; a person answers |' \
+  '| `종료 절 근거` | 「Settling the termination clauses and proposing done」: a termination clause whose evidence neither a read nor a `clause-exec` of this run produced, or a `"CI 결과"` clause whose `충족` the gate refused with a line beginning `CI 근거 `. A clause whose `근거 시점` is `"종단 뒤"` does not come here: it is settled `이관`, and the gate refuses this site for it with exit 3 | `근거 제출` only; a person answers |' \
   "--segment - \\" \
   "-- '절=<절 id>'" \
   '**Do not end on `사유=중단` with a clause unsettled unless every unsettled clause has an open evidence request.**' \
@@ -3290,7 +3316,58 @@ pt_read() {  # pt_read <jq> — gate_clauses_json on the fixture manifest, throu
 check "clauses[] 의 근거 시점: 문면 판별·표지는 종단 뒤, 보통 절과 보고서 이름만 든 절은 null" \
   "$(pt_read '[.[] | [.id, .["근거 시점"]]]')" \
   '[["C1","종단 뒤"],["C2","종단 뒤"],["C3",null],["C4",null]]'
+# The fields a CI clause and a scoped execution are bound to, and their empty
+# values on a clause that has none.
+{
+  printf -- '- `종료 절` | id=D1 | 문면=CI 가 통과한다 | 근거 처분=CI 결과 | 근거 대상=home | 근거 체크=unit (1, 2) | 근거 체크=lint · a — b\n'
+  printf -- '- `종료 절` | id=D2 | 문면=시험이 통과한다 | 근거 실행=npx jest --findRelatedTests | 변경 범위=src/**/*.ts src/**/*.tsx\n'
+  printf -- '- `종료 절` | id=D3 | 문면=시험이 통과한다\n'
+} > "$PT_MANIFEST"
+check "clauses[] 가 근거 대상·근거 체크·변경 범위를 싣고 없으면 null 과 빈 배열이다" \
+  "$(pt_read '[.[] | [.id, .["근거 처분"], .["근거 대상"], .["근거 체크"], .["변경 범위"]]]')" \
+  '[["D1","CI 결과","home",["unit (1, 2)","lint · a — b"],null],["D2",null,null,[],"src/**/*.ts src/**/*.tsx"],["D3",null,null,[],null]]'
 rm -rf "$PT_DIR"
+
+# ---------------------------------------------------------------------------
+# 15. A park the pre-apply check wrote is a settlement entry
+#
+# `park 적용=사전 실패` carrying `점검=` — the check refused the command before
+# it ran — is in `apply_unsettled` like `park 적용=불명`, and leaves it once a
+# settlement parked it with a verdict. A `사전 실패` without `점검=` (a pre-probe
+# refusal) is terminal and in neither list. A shift's stop at `적용 정산` on the
+# settled park stays in `shift_halts[]`; on a `사전 실패` without `점검=` it is
+# left out with the segment.
+# ---------------------------------------------------------------------------
+AU_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cc-snap-applycheck.XXXXXX")
+AU_LEDGER="$AU_DIR/ledger.md"
+mkdir -p "$AU_DIR/halt/shift"
+au_gate() {  # au_gate <function> — one gate function on the fixture ledger
+  CC_GATE_SOURCE_ONLY=1 bash -c '
+    . "$1" >/dev/null 2>&1; set +e +u
+    LEDGER="$2"; MANIFEST=/nonexistent; RUN_ID=R; RUN_DIR="$3"
+    "$4" 2>/dev/null' _ "$GATE" "$AU_LEDGER" "$AU_DIR" "$1"
+}
+au_unsettled() { au_gate gate_snapshot_apply_lists | awk -F'\t' '$1 == "apply_unsettled" { print $2 }'; }
+AU_M=$(printf '%040d' 1)
+{
+  printf -- '- `segment` | 교대=1 | id=A1 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=사전 실패 | 점검=실패 | prev=0\n' "$AU_M"
+  printf -- '- `segment` | 교대=1 | id=A2 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=사전 실패 | prev=0\n' "$AU_M"
+  printf -- '- `segment` | 교대=1 | id=A3 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=불명 | prev=0\n' "$AU_M"
+} > "$AU_LEDGER"
+check "적용 직전 점검의 park 는 적용=불명 처럼 apply_unsettled 에 오르고, 점검= 없는 사전 실패는 오르지 않는다" \
+  "$(au_unsettled)" "A1 A3"
+printf -- '- `segment` | 교대=2 | id=A1 | 워크트리=/x-apply.1 | 상태=park | 고정 커밋=%s | 적용=사전 실패 | 점검=실패 | 정산 판정=필요 | 정산 근거=프로브 exit 21 | prev=0\n' "$AU_M" >> "$AU_LEDGER"
+check "판정을 실은 정산 park 뒤에는 apply_unsettled 에서 빠진다" "$(au_unsettled)" "A3"
+for au_s in A1 A2; do
+  printf '%s\n' "기록 $au_s" > "$AU_DIR/halt/shift/$au_s#1.md"
+  printf -- '- `blocked` | 교대=2 | 대상=t | 스코프=cone | 원인=막힘 | 앵커 세그먼트=%s | 사유=교대 정지 — 적용 정산 | 근거=x | 중단 기록=%s | 기록 다이제스트=abc | 자리=적용 정산 | prev=0\n' \
+    "$au_s" "$AU_DIR/halt/shift/$au_s#1.md" >> "$AU_LEDGER"
+done
+check "정산된 점검 park 의 적용 정산 정지는 shift_halts 에 남고, 점검= 없는 사전 실패의 정지는 빠진다" \
+  "$(printf '[%s]' "$(au_gate gate_shift_halts_json)" | jq -c '[.[] | [.["세그먼트"], .["자리"]]]')" '[["A1","적용 정산"]]'
+rm -rf "$AU_DIR"
+unset -f au_gate au_unsettled
+unset AU_DIR AU_LEDGER AU_M au_s
 
 # ---------------------------------------------------------------------------
 # 계정 이전 대기 — 릴레이의 재개 시각 원소와 깨움 키, 게이트·워처가 함께 읽는 대기 판독.

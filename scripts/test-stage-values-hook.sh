@@ -131,6 +131,91 @@ out=$(full_env CLAUDE_PLUGIN_ROOT= bash "$HOOK" < /dev/null)
 check "S5 플러그인 루트가 없으면 (없음)" \
   "$(line_of "$(ctx_of "$out")" CLAUDE_PLUGIN_ROOT)" "CLAUDE_PLUGIN_ROOT=(없음)"
 
+# --- S7 the discuss lead's [cc-lead-read] block ------------------------------
+# A bundle directory under the run directory for stage key A-2, as the bundle
+# helper writes it: pieces opening with the v2 header, `근거.md` beside them
+# and the sibling `.boundary/` directory. The hook reads the step ranges from
+# the repository's discuss SKILL.md beside it.
+DISCUSS_SKILL="$repo_root/plugins/cc-cmds/skills/design-discuss-unattended/SKILL.md"
+bundle="$RUN_DIR/lead-read/A-2"
+# piece <file> <lead> <phase> <k> <N> — a piece with the v2 header and one row.
+piece() {
+  printf '<!-- cc-lead-read v2; lead=%s; dispatch=드라이버; stage=%s; part=%s/%s -->\nrow body\n' \
+    "$2" "$3" "$4" "$5" > "$bundle/$1"
+}
+reset_bundle() { rm -rf "$bundle" "$bundle.boundary"; mkdir -p "$bundle" "$bundle.boundary"; }
+plain=$(full_env bash "$HOOK" < /dev/null)
+plain_ctx=$(ctx_of "$plain")
+
+reset_bundle
+piece 파견전.md design-discuss-unattended 파견전 1 3
+piece 파견전-2.md design-discuss-unattended 파견전 2 3
+piece 파견전-10.md design-discuss-unattended 파견전 3 3
+piece 합성.md design-discuss-unattended 합성 1 1
+piece 트리거-정지기록.md design-discuss-unattended 트리거:정지기록 1 1
+printf '<!-- cc-lead-read-evidence v1; -->\n' > "$bundle/근거.md"
+printf 'boundary\n' > "$bundle.boundary/경계기준.md"
+out=$(printf '{"hook_event_name":"SessionStart","source":"compact"}' | full_env bash "$HOOK"); rc=$?
+ctx=$(ctx_of "$out")
+check "S7 토론 번들에서 rc 0" "$rc" "0"
+check "S7 출력이 JSON 한 개다" "$(jq -s 'length' <<< "$out" 2>/dev/null)" "1"
+check "S7 스테이지 값 블록이 그대로 앞에 있다" "${ctx:0:${#plain_ctx}}" "$plain_ctx"
+lead_part="${ctx:${#plain_ctx}}"
+check "S7 스테이지 값 블록 바로 뒤가 [cc-lead-read] 블록이다" \
+  "$(printf '%s\n' "$lead_part" | sed -n '2p' | cut -c1-14)" "[cc-lead-read]"
+check "S7 파견전 줄이 part 순서다" "$(printf '%s\n' "$lead_part" | grep -E '^파견전: ')" \
+  "파견전: $bundle/파견전.md, $bundle/파견전-2.md, $bundle/파견전-10.md"
+check "S7 단계 줄이 바이트 순이다" \
+  "$(printf '%s\n' "$lead_part" | grep -E '^[^ ]+: /' | cut -d: -f1 | tr '\n' ' ')" "트리거 파견전 합성 "
+check "S7 트리거 단계 줄" "$(printf '%s\n' "$lead_part" | grep -E '^트리거:정지기록: ')" \
+  "트리거:정지기록: $bundle/트리거-정지기록.md"
+hasnt "S7 근거.md 가 목록에 없다" "$lead_part" "근거.md"
+hasnt "S7 .boundary 가 목록에 없다" "$lead_part" ".boundary"
+has "S7 복구 규칙 줄이 있다" "$lead_part" \
+  "복구 규칙: After any compaction, Read in one response every piece of the phase you are in as the last"
+has "S7 복구 규칙은 토론 SKILL.md 의 섹션을 가리킨다" "$lead_part" "the design-discuss-unattended SKILL.md's section"
+ranges=$(printf '%s\n' "$lead_part" | grep -E '^SKILL.md 섹션 줄 범위: ' | sed 's/^SKILL.md 섹션 줄 범위: //')
+steps_in_skill=$(grep -c -E '^### Step' "$DISCUSS_SKILL" | tr -d ' ')
+steps_in_ranges=$(printf '%s' "$ranges" | awk -F '; ' '{ print NF }')
+check "S7 범위 줄이 ### Step 표제마다 하나다" "$steps_in_ranges" "$steps_in_skill"
+bad_start=""
+while IFS= read -r hl; do
+  n="${hl%%:*}"; h="${hl#*:}"
+  case "; $ranges" in
+    *"; $h=$n-"*) ;;
+    *) bad_start="$bad_start [$h@$n]" ;;
+  esac
+done < <(grep -n -E '^### Step' "$DISCUSS_SKILL")
+check "S7 범위의 시작이 표제 줄 번호와 같다" "$bad_start" ""
+
+# A bundle of the solo lead only: the output is the plain output.
+reset_bundle
+piece 파견전.md design-solo-unattended 파견전 1 1
+out=$(full_env bash "$HOOK" < /dev/null)
+check "S7 단독 번들만 있으면 출력이 번들 없는 출력과 같다" "$out" "$plain"
+
+# A discuss bundle with one broken header: the output is the plain output.
+reset_bundle
+piece 파견전.md design-discuss-unattended 파견전 1 1
+printf 'not a header\n' > "$bundle/합성.md"
+out=$(full_env bash "$HOOK" < /dev/null)
+check "S7 머리가 깨진 조각이 있으면 출력이 번들 없는 출력과 같다" "$out" "$plain"
+
+# Enough pieces to pass 9,000 bytes: the stage values whole, then one line.
+reset_bundle
+i=1
+while [ "$i" -le 120 ]; do
+  piece "합성-$i.md" design-discuss-unattended 합성 "$i" 120
+  i=$((i + 1))
+done
+out=$(full_env bash "$HOOK" < /dev/null); rc=$?
+ctx=$(ctx_of "$out")
+check "S7 상한을 넘어도 rc 0" "$rc" "0"
+check "S7 상한을 넘으면 스테이지 값 블록 뒤에 생략 한 줄만 있다" "$ctx" \
+  "$plain_ctx
+[cc-lead-read] 생략 — 출력 상한"
+rm -rf "$bundle" "$bundle.boundary"
+
 # --- S6 structure: the names are a fixed list ------------------------------
 # Comment lines are left out: the header explains what is kept out by name.
 code=$(grep -v -E '^[[:space:]]*#' "$HOOK")

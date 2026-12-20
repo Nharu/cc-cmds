@@ -31,6 +31,14 @@
 #       nothing on it — check-push already failed those items there — and runs
 #       the items on the base alone in the job pool, <n> at a time (default 4),
 #       to name each one `기존 결함` or `브랜치 결함`.
+#       With --unrelated, which check-push calls itself, it says whether the
+#       base fails each item the same way. It then also takes the failed serial
+#       steps (--steps), the directory check-push kept the failed output in
+#       (--head-logs) and an epoch second to stop at (--deadline), runs the
+#       steps on both trees, and prints tab-separated lines only:
+#         항목 <item> <같은 실패|다른 실패|통과|없음|판정 못 함> <실패|통과|안 함>
+#         명령 <step> <a command of it that failed on the tested tree>
+#       The last cell is one more run on the tested tree.
 #   bash scripts/test-tree.sh --self-test
 #
 # Nothing here writes a check-push stamp, on any path.
@@ -45,6 +53,10 @@
 #                       to cut the lanes
 #   CC_TEST_TREE_MAKE   the make for `print-rest-goals` and the goal run
 #   CC_TEST_TREE_GH     the gh of `ci-base`
+# Two doubles check-push reads in its own process also land in `대역=`:
+#   CC_CHECK_PUSH_LOAD_SAMPLE        "<load1> <ncpu>", read instead of sysctl
+#   CC_CHECK_PUSH_REQUIRED_CONTEXTS  the base branch's required checks, read
+#                                    instead of the gh rules read
 #
 # repro exit codes: 0 verdict given, 1 unknown item, 2 usage or item syntax,
 # 3 the merge conflicts, 4 an object is missing, 5 the tree is not --expect,
@@ -91,9 +103,22 @@ TT_POOL_PIDS=""
 # TT_UNFINISHED_SECTIONS and TT_UNFINISHED_GOALS name what was stopped or never
 # started, TT_CUT_GOALS the goals a deadline stopped while they ran, and
 # TT_DONE_ITEMS the sections and goals that ended, reused ones included.
+#
+# TT_NAMED, when it is set (empty counts), is the comma-joined list of the goals
+# the caller asked for by name; the pool's other goals were derived by its
+# caller, and every lane counts as asked for. Such a pool starts the asked-for
+# jobs first, and a draining one still starts those that are left: only the
+# derived goals stay unstarted after a failure. Unset, the pool makes no
+# difference between its goals.
+#
+# TT_FAIL_HOOK, when it is not empty, names a function the pool calls with the
+# comma-joined items of a failed job before it says `실패 확정`, so a caller
+# that is killed while the pool drains has already kept them.
 TT_DEADLINE=""
 TT_FAIL_FAST=0
 TT_FAIL_DRAIN=0
+TT_FAIL_HOOK=""
+unset TT_NAMED
 TT_UNFINISHED_SECTIONS=""
 TT_UNFINISHED_GOALS=""
 TT_CUT_GOALS=""
@@ -152,20 +177,31 @@ tt_is_sha() {
 # The double variables that are set, comma-joined, or 없음.
 tt_doubles() {
   local n out=""
-  for n in CC_CHECK_PUSH_MAKE CC_TEST_TREE_GATE CC_TEST_TREE_SHARD CC_TEST_TREE_MAKE CC_TEST_TREE_GH; do
+  for n in CC_CHECK_PUSH_MAKE CC_TEST_TREE_GATE CC_TEST_TREE_SHARD CC_TEST_TREE_MAKE CC_TEST_TREE_GH \
+    CC_CHECK_PUSH_LOAD_SAMPLE CC_CHECK_PUSH_REQUIRED_CONTEXTS; do
     if [ -n "${!n:-}" ]; then out="${out:+$out,}$n"; fi
   done
   tt_or_none "$out"
 }
 
+# The names the lints, the README generator and the suites take a path or a
+# ceiling from, so a fixture can point them at its own tree. A value a caller
+# happened to export would point a check of the tested tree somewhere else, and
+# CI exports none of them.
+TT_SCAN_OVERRIDES="README_PATH SKILLS_DIR FIXTURE_ROOT SCAN_ROOT ORCH_ROOT SKILLS_ROOT HOOKS_ROOT \
+LEDGER_ROOT SCENARIO_ROOT POLICY_ROOT SCRIPTS_ROOT KEEPSET_ROOT KEEPSET_WORKFLOW CI_SCOPE_ROOT \
+CI_SCOPE_WORKFLOW CM_ROOT STATUSLINE_PINS_ROOT GATE_BANNER_FIELDS_TARGET GATE_FILES HARNESS EMITTER \
+SCHEMA_DIR PROMPT_DIR ENTRY_PLAN_SCHEMA LEAD_READ_SET_CEILING BASELINE ROOT"
+
 # Removes from the current shell the variables of this run's callers:
-# check-push's own knobs, the doubles, and the pipeline and session variables
-# CI never has. Call it only in a subshell.
+# check-push's own knobs, the doubles, the pipeline and session variables CI
+# never has, and the names of TT_SCAN_OVERRIDES. Call it only in a subshell.
 tt_unset_callers() {
   local v
   for v in $(compgen -e); do
     case "$v" in
       CHECK_PUSH_*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CC_PIPELINE_*|CLAUDE*) unset "$v" ;;
+      *) case " $TT_SCAN_OVERRIDES " in *" $v "*) unset "$v" ;; esac ;;
     esac
   done
 }
@@ -308,10 +344,14 @@ tt_url_norm() {
   printf '%s' "$u"
 }
 
+# tt_base_from_fetch_head <branch> [quiet] — 0 sets TT_BASE and TT_FETCH, 2 is a
+# malformed branch name, 4 is no usable line. A 4 leaves its reason in
+# TT_FH_WHY and, with `quiet`, prints nothing; any other end empties TT_FH_WHY.
 tt_base_from_fetch_head() {
-  local b="$1" gd fh origin line sha rest nfm desc url why="" found=""
+  local b="$1" quiet="${2:-}" gd fh origin line sha rest nfm desc url why="" found=""
   TT_BASE=""
   TT_FETCH="없음"
+  TT_FH_WHY=""
   if ! git check-ref-format --branch "$b" > /dev/null 2>&1; then
     printf '%s: 베이스 브랜치 %s 는 브랜치 이름 형식이 아니다\n' "$TT_PREFIX" "$(printf %q "$b")" >&2
     return 2
@@ -345,12 +385,33 @@ tt_base_from_fetch_head() {
     done < "$fh"
   fi
   if [ -z "$found" ]; then
+    TT_FH_WHY="$why"
+    [ "$quiet" = quiet ] && return 4
     printf '%s: 베이스 %s 를 이 워크트리에서 10분 안에 받지 않았다 — 먼저 git fetch --no-tags --refmap= origin refs/heads/%s (게이트 --surface 읽기 --reach 협업)\n' "$TT_PREFIX" "$b" "$b" >&2
     printf '%s: (사유: %s)\n' "$TT_PREFIX" "$why" >&2
     return 4
   fi
   TT_BASE="$found"
   TT_FETCH=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  return 0
+}
+
+# Fetch the base branch <b> from origin into this directory's FETCH_HEAD, the
+# same fetch the refusal above asks for. --refmap= keeps every tracking ref
+# where it is: what it writes is this worktree's FETCH_HEAD and objects. No
+# prompt can block it. 0 on success, 2 for a malformed branch name, 4 with one
+# line naming git's exit code when the fetch fails.
+tt_fetch_base() {
+  local b="$1" rc=0
+  if ! git check-ref-format --branch "$b" > /dev/null 2>&1; then
+    printf '%s: 베이스 브랜치 %s 는 브랜치 이름 형식이 아니다\n' "$TT_PREFIX" "$(printf %q "$b")" >&2
+    return 2
+  fi
+  GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --refmap= origin "refs/heads/$b" < /dev/null || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s: 베이스 %s 를 다시 받지 못했다 — git fetch 종료 %s\n' "$TT_PREFIX" "$b" "$rc" >&2
+    return 4
+  fi
   return 0
 }
 
@@ -742,6 +803,44 @@ EOF
   return 0
 }
 
+# Prints the sections of $1 and the goals of $2 (comma lists) a pass record
+# would let skip their run, one per line as `절 <id>` or `목표 <goal>`, with
+# the same judgments as the lane reuse of tt_pool_run and tt_item_reuse. It
+# prints no reuse line and leaves TT_REUSED and TT_REUSED_SECTIONS alone.
+tt_reusable_items() {
+  local secs="$1" goals="$2" rest g picks ids tab
+  tt_reuse_on || return 0
+  tt_reuse_list
+  TR_OBJ_REPO="$TT_WORK"
+  tab=$(printf '\t')
+  if [ -n "$secs" ]; then
+    picks=$(tr_lane_pick "$TT_REUSE_GDIR" "$secs" "$TT_TREE" "$TT_REUSE_COMMIT" "$TT_REUSE_BASE" \
+      "$(tt_doubles)" "$TT_REUSE_LIST" tt_lane_digest)
+    while IFS="$tab" read -r ids _; do
+      [ -n "$ids" ] || continue
+      rest="$ids,"
+      while [ -n "$rest" ]; do
+        g="${rest%%,*}"
+        rest="${rest#*,}"
+        [ -z "$g" ] || printf '절 %s\n' "$g"
+      done
+    done <<EOF
+$picks
+EOF
+  fi
+  rest="${goals:+$goals,}"
+  while [ -n "$rest" ]; do
+    g="${rest%%,*}"
+    rest="${rest#*,}"
+    [ -n "$g" ] || continue
+    if tr_reuse_find "$TT_REUSE_GDIR" "make:$g" "$TT_TREE" "$TT_REUSE_COMMIT" "$TT_REUSE_BASE" \
+      "$(tt_doubles)" "$TT_REUSE_LIST" > /dev/null; then
+      printf '목표 %s\n' "$g"
+    fi
+  done
+  return 0
+}
+
 # Prepares item <id> $1 with key $2 to run in a checkout of its own. Sets
 # TT_IT_DIR to the checkout (empty: the shared clone) and TT_IT_REC to 1 when
 # the run may be recorded.
@@ -1076,6 +1175,19 @@ tt_pool_first() {
   printf 1
 }
 
+# Whether job $1 was asked for by name. Without TT_NAMED no job is.
+tt_pool_named() {
+  [ -n "${TT_NAMED+x}" ] || return 1
+  [ "${TT_PJ_KIND[$1]}" = goal ] || return 0
+  case ",$TT_NAMED," in *",${TT_PJ_ARG[$1]},"*) return 0 ;; esac
+  return 1
+}
+
+# The first sort key of job $1: 1 for a derived goal of a TT_NAMED pool, else 0.
+tt_pool_rank() {
+  if [ -z "${TT_NAMED+x}" ] || tt_pool_named "$1"; then printf 0; else printf 1; fi
+}
+
 # Judges the ended job $1: TT_PJ_BAD[$1] 1 when it failed, and TT_PJ_FIDS[$1]
 # the items it failed. A goal fails on a nonzero exit; a lane on a nonzero
 # exit, a missing total line or a total line that counts a failure — the
@@ -1227,12 +1339,13 @@ EOF
   [ "$jeff" -le "$n" ] || jeff="$n"
   TT_JOBS_USED="$jeff"
 
-  # What failed last time first, so an item that still fails says so early;
-  # then the longest estimate, then the order the jobs were put in.
+  # In a TT_NAMED pool the asked-for jobs first; then what failed last time, so
+  # an item that still fails says so early; then the longest estimate, then the
+  # order the jobs were put in.
   lfsecs=$(tt_last_failed_names 절)
   lfgoals=$(tt_last_failed_names 목표)
-  order=($(i=0; while [ "$i" -lt "$n" ]; do printf '%s\t%s\t%s\n' "$(tt_pool_first "$i" "$lfsecs" "$lfgoals")" "${TT_PJ_EST[$i]:-999999999}" "$i"; i=$((i + 1)); done \
-    | sort -t "$tab" -k1,1n -k2,2nr -k3,3n | cut -f3))
+  order=($(i=0; while [ "$i" -lt "$n" ]; do printf '%s\t%s\t%s\t%s\n' "$(tt_pool_rank "$i")" "$(tt_pool_first "$i" "$lfsecs" "$lfgoals")" "${TT_PJ_EST[$i]:-999999999}" "$i"; i=$((i + 1)); done \
+    | sort -t "$tab" -k1,1n -k2,2n -k3,3nr -k4,4n | cut -f4))
 
   # Each job starts only once it has its slots: one try per pass, and a job
   # that cannot have them yet leaves the start loop to the next second. A goal
@@ -1249,13 +1362,20 @@ EOF
     fi
     if [ "$stop" = "실패 확정" ] && [ "${TT_FAIL_DRAIN:-0}" = 1 ]; then
       # Draining: the line is said once, on entry, with the jobs running then;
-      # nothing more starts, and the running jobs are reaped below as usual
-      # until none is left. A deadline met meanwhile takes the branch below.
+      # nothing more starts but the asked-for jobs of a TT_NAMED pool, and the
+      # running jobs are reaped below as usual until none is left. A deadline
+      # met meanwhile takes the branch below.
       if [ -z "$drain" ]; then
         drain=1
-        printf '%s: 멈춤 — %s · 새 잡을 시작하지 않고 도는 잡 %d개는 끝까지 돌려 기록한다\n' "$TT_PREFIX" "$stop" "$running" >&2
+        if [ -n "${TT_NAMED+x}" ]; then
+          printf '%s: 멈춤 — %s · 유도 목표의 새 잡을 시작하지 않고 도는 잡 %d개는 끝까지 돌려 기록한다\n' "$TT_PREFIX" "$stop" "$running" >&2
+        else
+          printf '%s: 멈춤 — %s · 새 잡을 시작하지 않고 도는 잡 %d개는 끝까지 돌려 기록한다\n' "$TT_PREFIX" "$stop" "$running" >&2
+        fi
       fi
-      [ "$running" -gt 0 ] || break
+      if [ "$running" -eq 0 ]; then
+        { [ "$next" -lt "$n" ] && tt_pool_named "${order[$next]}"; } || break
+      fi
     elif [ -n "$stop" ]; then
       # The running jobs are stopped, waited for and left unrecorded; their
       # checkouts go as a failed job's do.
@@ -1289,8 +1409,9 @@ EOF
       done
       break
     fi
-    while [ -z "$drain" ] && [ "$running" -lt "$jeff" ] && [ "$next" -lt "$n" ]; do
+    while [ "$running" -lt "$jeff" ] && [ "$next" -lt "$n" ]; do
       i="${order[$next]}"
+      [ -z "$drain" ] || tt_pool_named "$i" || break
       if [ "${TT_PJ_KIND[$i]}" = goal ] && [ -z "${TT_PJ_PREP[$i]:-}" ]; then
         TT_PJ_PREP[$i]=1
         if tt_item_reuse "${TT_PJ_KEY[$i]}"; then
@@ -1332,6 +1453,7 @@ EOF
         tt_last_failed_note "$i"
         nfail=$((nfail + 1))
         TT_PJ_SHOWN[$i]=1
+        [ -z "${TT_FAIL_HOOK:-}" ] || "$TT_FAIL_HOOK" "${TT_PJ_FIDS[$i]}"
         printf '%s: 실패 확정 — %s rc=1 (시작하지 못했다)\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" >&2
         ndone=$((ndone + 1))
       fi
@@ -1356,6 +1478,7 @@ EOF
       if [ "${TT_PJ_BAD[$i]}" = 1 ]; then
         nfail=$((nfail + 1))
         TT_PJ_SHOWN[$i]=1
+        [ -z "${TT_FAIL_HOOK:-}" ] || "$TT_FAIL_HOOK" "${TT_PJ_FIDS[$i]}"
         printf '%s: 실패 확정 — %s rc=%s\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" "$rc" >&2
         printf '=== %s: 잡 %s ===\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" >&2
         cat "$TT_POOL_DIR/job-$i/out" >&2 2>/dev/null
@@ -1678,7 +1801,7 @@ tt_base_contrast_tail() {
 # --- CLI: ci-base ------------------------------------------------------------
 
 tt_cli_usage() {
-  printf '%s: 사용법 — ci-base --run <id> --repo <owner/name> [--job <id>] / repro --base <40> --head <40> --expect <40> [--sections <ids>] [--goals <goals>] / base-verdict --base <40> --head <40> --expect <40> [--sections <ids>] [--goals <goals>] [--jobs <n>] / --self-test\n' "$TT_PREFIX" >&2
+  printf '%s: 사용법 — ci-base --run <id> --repo <owner/name> [--job <id>] / repro --base <40> --head <40> --expect <40> [--sections <ids>] [--goals <goals>] / base-verdict --base <40> --head <40> --expect <40> [--sections <ids>] [--goals <goals>] [--jobs <n>] [--unrelated [--steps <steps>] [--head-logs <dir>] [--deadline <epoch>]] / --self-test\n' "$TT_PREFIX" >&2
 }
 
 tt_cli_ci_base() {
@@ -1945,54 +2068,9 @@ tt_cli_repro() {
 
 # --- CLI: base-verdict -------------------------------------------------------
 
-# THE TESTED TREE IS NOT RUN AGAIN. check-push has just failed these items on
-# it, so the one fact a verdict lacks is whether the base fails them too. The
-# tree is still built and held to --expect, which ties the cause line
-# check-push printed to that tree, and the items are still checked against its
-# lists; then only the base runs, in the job pool. No stamp line: a merged
-# check-push deletes the stamp of its tree before it starts.
-tt_cli_base_verdict() {
-  local base="" head="" expect="" secs="" goals="" jobs="4" rc
-  # The verdict needs every item's outcome: no deadline, no early stop.
-  TT_DEADLINE=""
-  TT_FAIL_FAST=0
-  TT_PREFIX="test-tree base-verdict"
-  TT_SECVAR="--sections"
-  TT_GOALVAR="--goals"
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --base) base="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
-      --head) head="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
-      --expect) expect="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
-      --sections) secs="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
-      --goals) goals="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
-      --jobs) jobs="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
-      *) tt_cli_usage; return 2 ;;
-    esac
-  done
-  if ! tt_is_sha "$base" || ! tt_is_sha "$head" || ! tt_is_sha "$expect"; then
-    printf 'test-tree base-verdict: --base·--head·--expect 는 모두 40자 hex 여야 한다\n' >&2
-    return 2
-  fi
-  if [ -z "$secs" ] && [ -z "$goals" ]; then
-    printf 'test-tree base-verdict: --sections 나 --goals 가 적어도 하나 있어야 한다\n' >&2
-    return 2
-  fi
-  case "$jobs" in
-    ''|*[!0-9]*|0*)
-      printf 'test-tree base-verdict: --jobs %s 는 양의 정수가 아니다\n' "$(printf %q "$jobs")" >&2
-      return 2
-      ;;
-  esac
-  # More than the jobs there are is cut to that count by the pool itself.
-  [ "${#jobs}" -le 4 ] || jobs=9999
-  TT_HINT=""
-  if ! tt_items_syntax "$secs" "절" || ! tt_items_syntax "$goals" "목표"; then
-    printf '%s\n' "$TT_HINT" >&2
-    return 2
-  fi
-
-  trap 'tt_cleanup' EXIT
+# Clones, builds the tree of <base> and <head> and holds it to <expect>.
+tt_verdict_tree() {
+  local base="$1" head="$2" expect="$3" rc
   tt_clone || return 2
   tt_build "$base" "$head"
   rc=$?
@@ -2009,6 +2087,451 @@ tt_cli_base_verdict() {
     printf 'test-tree base-verdict: 트리 불일치 — 만든 트리 %s 가 --expect %s 와 다르다, 아무것도 돌리지 않았다\n' "$TT_TREE" "$expect" >&2
     return 5
   fi
+  return 0
+}
+
+# Standard input with what differs from run to run taken out: a clone's
+# checkout and the clone's own directory become one token each, every run of
+# digits `N`, and a `FAIL: <name> — <detail>` line keeps no detail.
+tt_fail_norm() {
+  LC_ALL=C sed -E \
+    -e 's#[^[:space:]"=:(]*/cc-test-tree\.[A-Za-z0-9]{6}/(tree|items/[^/[:space:]":)]+)#@checkout@#g' \
+    -e 's#[^[:space:]"=:(]*/cc-test-tree\.[A-Za-z0-9]{6}#@clone@#g' \
+    -e 's/[0-9]+/N/g' \
+    | LC_ALL=C awk '{
+        i = index($0, "FAIL: ")
+        if (i > 0) { j = index(substr($0, i), " — "); if (j > 0) $0 = substr($0, 1, i + j - 2) }
+        print
+      }'
+}
+
+# The lines of file $1 that hold FAIL as a word of its own.
+tt_fail_lines() {
+  LC_ALL=C grep -aE '(^|[^A-Za-z0-9_])FAIL([^A-Za-z0-9_]|$)' "$1"
+}
+
+# Standard input with the random part of every mktemp name under a clone of this
+# library called the same: each run draws its own, and a lane of the gate suite
+# closes its output with the path of one. The part is six characters in a name
+# with a template and ten in the `tmp.` name mktemp picks without one.
+tt_rand_norm() {
+  LC_ALL=C sed -E \
+    -e ':a' \
+    -e 's#(/cc-test-tree\.[A-Za-z0-9]{6}/[^[:space:]]*\.)([A-Za-z0-9]{6}|[A-Za-z0-9]{10})([^A-Za-z0-9]|$)#\1@rand@\3#' \
+    -e 'ta'
+}
+
+# The lines of normalised standard input that a run said itself: blank lines,
+# make's own messages and what the wrappers of a `run/...` recipe add are not
+# its. scripts/suite-guard.sh closes every run with a line of its own.
+tt_own_lines() {
+  LC_ALL=C grep -a '[^[:space:]]' \
+    | LC_ALL=C grep -avE '^([^[:space:]]*make(\[N\])?: |(::error::)?suite-guard(\[[^]]*\])?: |bash scripts/(test-slots|suite-guard)\.sh )'
+}
+
+# What make said last, in file $1, of a recipe that died (`Error 1`,
+# `Killed: 9`), with its number kept.
+tt_make_end() {
+  LC_ALL=C sed -nE 's/^[^[:space:]]*make(\[[0-9]+\])?: \*\*\* .*\] +//p' "$1" | tail -n 1
+}
+
+# Whether the outputs $1 and $2 close alike, with $3.x and $3.y left holding what
+# each run said itself: the last line of either stands in both as many times.
+# The one exception is a failure line closing the tested tree's output $1, which
+# tt_same_failure compares itself; it looks only for failure lines the base
+# lacks, so a failure line closing the base's output is counted here, and a run
+# that stopped before the base's last failure does not close alike. Two runs
+# that said nothing close alike; one that did and one that did not do not.
+tt_same_last() {
+  local f last
+  tt_rand_norm < "$1" | tt_fail_norm | tt_own_lines > "$3.x"
+  tt_rand_norm < "$2" | tt_fail_norm | tt_own_lines > "$3.y"
+  [ -s "$3.x" ] || [ -s "$3.y" ] || return 0
+  for f in "$3.x" "$3.y"; do
+    last=$(tail -n 1 "$f")
+    [ -n "$last" ] || return 1
+    printf '%s\n' "$last" > "$3.z"
+    if [ "$f" = "$3.x" ] && tt_fail_lines "$3.z" > /dev/null; then continue; fi
+    [ "$(LC_ALL=C grep -acFx -e "$last" "$3.x")" = "$(LC_ALL=C grep -acFx -e "$last" "$3.y")" ] || return 1
+  done
+  return 0
+}
+
+# Whether the runs behind outputs $1 (tested tree) and $2 (base) got to the same
+# end, with $3 naming the scratch files. A run that died midway holds only
+# lines the base has too, so its lines alone would read as the base's failure.
+# Each run must say something itself, make must name the same error, and the
+# outputs must close alike.
+tt_same_end() {
+  [ "$(tt_make_end "$1")" = "$(tt_make_end "$2")" ] || return 1
+  tt_same_last "$1" "$2" "$3" && [ -s "$3.x" ]
+}
+
+# Whether one unit failed the same way on both trees: both runs got to the same
+# end, and every failure line of the tested tree's output $1 is a failure line
+# of the base's output $2, as many times. When either side has no failure line,
+# whole outputs are compared. $3 names the scratch files.
+tt_same_failure() {
+  tt_same_end "$1" "$2" "$3" || return 1
+  if tt_fail_lines "$1" > /dev/null && tt_fail_lines "$2" > /dev/null; then
+    tt_fail_lines "$1" | tt_fail_norm | LC_ALL=C sort > "$3.a"
+    tt_fail_lines "$2" | tt_fail_norm | LC_ALL=C sort > "$3.b"
+  else
+    tt_fail_norm < "$1" | LC_ALL=C sort > "$3.a" || return 1
+    tt_fail_norm < "$2" | LC_ALL=C sort > "$3.b" || return 1
+  fi
+  [ "$(LC_ALL=C comm -23 "$3.a" "$3.b" | grep -c '')" = 0 ]
+}
+
+tt_past_deadline() {
+  [ -n "${TT_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$TT_DEADLINE" ]
+}
+
+# Runs every recipe command of the make target $1 in the checked-out tree, past
+# the failed ones, and records each in $2/cmds/<n>/: cmd, out, err, rc. make
+# hands a command to its SHELL, so a SHELL of our own sees them one by one; it
+# gives the command's output and status back untouched, because the values of
+# `$(shell …)` pass through it too. The exit status of make itself goes to
+# $2/rc. 1, with nothing left in $2, when the deadline stopped it.
+tt_step_record() {
+  local step="$1" out="$2" mk="${CC_CHECK_PUSH_MAKE:-make}" got pid t0
+  rm -rf "$out"
+  mkdir -p "$out/cmds" || return 1
+  {
+    printf '#!/bin/bash\n'
+    printf 'unset MAKEFLAGS MFLAGS MAKEOVERRIDES\n'
+    if [ -n "${SHELL+x}" ]; then printf 'SHELL=%q\nexport SHELL\n' "$SHELL"; else printf 'unset SHELL\n'; fi
+    cat <<'EOF'
+n=1
+until mkdir "${0%/*}/cmds/$n" 2> /dev/null; do
+  [ -d "${0%/*}/cmds/$n" ] || exec /bin/sh "$@"
+  n=$((n + 1))
+done
+d="${0%/*}/cmds/$n"
+printf '%s' "${!#}" > "$d/cmd"
+/bin/sh "$@" > "$d/out" 2> "$d/err"
+rc=$?
+printf '%s\n' "$rc" > "$d/rc"
+cat "$d/out"
+cat "$d/err" >&2
+exit "$rc"
+EOF
+  } > "$out/sh"
+  chmod +x "$out/sh"
+  tt_slots_init
+  ts_slot_wait "단계 $step" "make:$step"
+  got="$TS_GOT"
+  t0=$(date +%s)
+  (
+    cd "$TT_WORK" || exit 2
+    unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    if [ "$TS_MODE" = held ] || [ "$TS_MODE" = free ]; then
+      CC_TEST_SLOT_HELD=1
+      export CC_TEST_SLOT_HELD
+    fi
+    tt_unset_callers
+    exec "$mk" "$step" -i "SHELL=$out/sh"
+  ) > "$out/make.out" 2>&1 < /dev/null &
+  pid=$!
+  TT_POOL_PIDS="$pid"
+  while tt_pid_alive "$pid"; do
+    if tt_past_deadline; then
+      tt_pool_stop "$(tt_stop_grace)" "$pid"
+      wait "$pid" 2>/dev/null
+      TT_POOL_PIDS=""
+      ts_release "$got"
+      rm -rf "$out"
+      printf '%s: 끊음 — 단계 %s (시간 예산 마감)\n' "$TT_PREFIX" "$step"
+      return 1
+    fi
+    sleep 1
+  done
+  wait "$pid"
+  printf '%s\n' "$?" > "$out/rc"
+  TT_POOL_PIDS=""
+  ts_release "$got"
+  printf '%s: 끝 — 단계 %s %d초\n' "$TT_PREFIX" "$step" $(($(date +%s) - t0))
+  return 0
+}
+
+# The numbers of the failed commands tt_step_record left in $1, in order.
+tt_step_failed() {
+  local n=1
+  while [ -d "$1/cmds/$n" ]; do
+    [ "$(cat "$1/cmds/$n/rc" 2>/dev/null)" = 0 ] || printf '%s\n' "$n"
+    n=$((n + 1))
+  done
+}
+
+# Sets TT_UR_BASE and TT_UR_RERUN, the two cells of the serial step $3, from
+# its records on the tested tree $1 and on the base $2. The run on the tested tree
+# is the one repeat the step gets: check-push had already failed it there.
+tt_step_cells() {
+  local h="$1" b="$2" hf bf n m same one
+  TT_UR_BASE="판정 못 함"
+  TT_UR_RERUN="안 함"
+  [ -f "$h/rc" ] || return 0
+  hf=$(tt_step_failed "$h")
+  # make itself failed before or beside its commands: it names nothing to compare.
+  if [ "$(cat "$h/rc")" != 0 ]; then
+    TT_UR_RERUN="실패"
+    return 0
+  fi
+  if [ -n "$hf" ]; then TT_UR_RERUN="실패"; else TT_UR_RERUN="통과"; fi
+  [ -f "$b/rc" ] || return 0
+  if [ "$(cat "$b/rc")" != 0 ]; then
+    # A `$(shell …)` value is recorded as a command too, so a missing target is
+    # read from make's own message and not from an empty record.
+    if LC_ALL=C grep -q "No rule to make target .$3[^A-Za-z0-9_.-]" "$b/make.out" 2>/dev/null; then TT_UR_BASE="없음"; fi
+    return 0
+  fi
+  # A make that ran no command gives nothing to judge by.
+  [ -d "$h/cmds/1" ] && [ -d "$b/cmds/1" ] || return 0
+  bf=$(tt_step_failed "$b")
+  if [ -z "$bf" ]; then
+    TT_UR_BASE="통과"
+    return 0
+  fi
+  TT_UR_BASE="다른 실패"
+  [ -n "$hf" ] || return 0
+  same=1
+  for n in $hf; do
+    cat "$h/cmds/$n/out" "$h/cmds/$n/err" > "$h/cmds/$n/all"
+    one=0
+    for m in $bf; do
+      cmp -s "$h/cmds/$n/cmd" "$b/cmds/$m/cmd" || continue
+      # Another exit status is another end of the same command.
+      cmp -s "$h/cmds/$n/rc" "$b/cmds/$m/rc" || continue
+      # Joined, the end of standard output would hide behind standard error.
+      tt_same_last "$h/cmds/$n/out" "$b/cmds/$m/out" "$h/cmp" || continue
+      tt_same_last "$h/cmds/$n/err" "$b/cmds/$m/err" "$h/cmp" || continue
+      cat "$b/cmds/$m/out" "$b/cmds/$m/err" > "$b/cmds/$m/all"
+      if tt_same_failure "$h/cmds/$n/all" "$b/cmds/$m/all" "$h/cmp"; then one=1; break; fi
+    done
+    if [ "$one" = 0 ]; then same=0; break; fi
+  done
+  if [ "$same" = 1 ]; then
+    TT_UR_BASE="같은 실패"
+    TT_UR_RERUN="안 함"
+  fi
+  return 0
+}
+
+# The output of every failed lane the pool just ran, joined, to standard output.
+tt_pool_failed_lanes() {
+  local i=0
+  while [ "$i" -lt "${#TT_PJ_KIND[@]}" ]; do
+    if [ "${TT_PJ_KIND[$i]}" = lane ] && [ "${TT_PJ_BAD[$i]:-0}" = 1 ]; then cat "$TT_POOL_DIR/job-$i/out" 2>/dev/null; fi
+    i=$((i + 1))
+  done
+}
+
+# The base cell of the item $1 that the base's pool ran or left: $2 the items
+# the base has, $3 the ones that failed there, $4 the ones left unfinished, $5
+# and $6 the tested tree's and the base's output.
+tt_item_base_cell() {
+  if ! tt_in_list "$1" "$2"; then
+    printf '없음'
+  elif tt_in_list "$1" "$4"; then
+    printf '판정 못 함'
+  elif ! tt_in_list "$1" "$3"; then
+    printf '통과'
+  elif [ ! -f "$5" ] || [ ! -f "$6" ]; then
+    printf '판정 못 함'
+  elif tt_same_failure "$5" "$6" "$TT_DIR/unrelated/cmp"; then
+    printf '같은 실패'
+  else
+    printf '다른 실패'
+  fi
+}
+
+# WHICH FAILURES THE BASE GIVES AS WELL. The failed steps $2, goals $3 and
+# sections $4 of the tested tree against the base $1. A unit is what is compared
+# at once: a command of a step, a goal, or every failed lane together — the
+# sections a lane holds cannot be told apart in its output. Steps are recorded
+# on both trees; goals and sections run on the base alone and are compared with
+# the output check-push kept in $5, one file an item (`/` as `_`). An item that
+# is not 같은 실패 runs once more on the tested tree, which is told but decides
+# nothing. The lines go to $TT_DIR/unrelated/lines.tsv; what the deadline keeps
+# from being compared is 판정 못 함. 6 when the base names nothing.
+tt_unrelated() {
+  local base="$1" steps="$2" goals="$3" secs="$4" logs="$5" d="$TT_DIR/unrelated" step g n i rc cell
+  local keeps="" keepg="" bfs="" bfg="" bun="" ran=0 rgoals="" rsecs="" rran=0 rf="" run="" seen=""
+  TT_UR_BASE=""
+  TT_UR_RERUN=""
+  mkdir -p "$d/base-logs" || return 2
+  : > "$d/lines.tsv"
+  tt_check_items "$secs" "$goals"
+  rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$TT_HINT"
+    return "$rc"
+  fi
+  secs="$TT_SECTIONS"
+  for step in $(printf '%s' "$steps" | tr ',' ' '); do
+    tt_past_deadline && break
+    tt_checkout "$TT_COMMIT" || return 2
+    tt_step_record "$step" "$d/head-$step" || break
+  done
+  for step in $(printf '%s' "$steps" | tr ',' ' '); do
+    tt_past_deadline && break
+    tt_checkout "$base" || return 6
+    tt_step_record "$step" "$d/base-$step" || break
+  done
+  if [ -n "$goals$secs" ] && ! tt_past_deadline; then
+    tt_checkout "$base" || return 6
+    tt_tree_filter "$secs" "$goals"
+    rc=$?
+    [ "$rc" != 1 ] || { printf '%s: 판정 없음 — base 트리에서 항목을 나열할 수 없다\n' "$TT_PREFIX"; return 6; }
+    keeps="$TT_KEEP_SECTIONS"
+    keepg="$TT_KEEP_GOALS"
+    ran=1
+    if [ "$rc" = 0 ]; then
+      tt_pool_run "$keeps" "$keepg"
+      bfs="$TT_FAILED_SECTIONS"
+      bfg="$TT_FAILED_GOALS"
+      bun="$TT_UNFINISHED_SECTIONS,$TT_UNFINISHED_GOALS"
+      i=0
+      while [ "$i" -lt "${#TT_PJ_KIND[@]}" ]; do
+        [ "${TT_PJ_KIND[$i]}" != goal ] || cp "$TT_POOL_DIR/job-$i/out" "$d/base-logs/${TT_PJ_ARG[$i]//\//_}" 2>/dev/null
+        i=$((i + 1))
+      done
+      tt_pool_failed_lanes > "$d/base-lanes"
+    fi
+  fi
+  # The tested tree's failed lanes: a lane stands under each section it failed.
+  if [ -n "$secs" ]; then
+    : > "$d/head-lanes"
+    for g in $(printf '%s' "$secs" | tr ',' ' '); do
+      [ -n "$logs" ] && [ -f "$logs/${g//\//_}" ] || { rm -f "$d/head-lanes"; break; }
+      n=$(cksum < "$logs/${g//\//_}")
+      case "$seen" in *"|$n|"*) continue ;; esac
+      seen="$seen|$n|"
+      cat "$logs/${g//\//_}" >> "$d/head-lanes"
+    done
+  fi
+  : > "$d/cells"
+  for g in $(printf '%s' "$goals" | tr ',' ' '); do
+    cell="판정 못 함"
+    [ "$ran" = 0 ] || cell=$(tt_item_base_cell "$g" "$keepg" "$bfg" "$bun" "$logs/${g//\//_}" "$d/base-logs/${g//\//_}")
+    printf '%s\t%s\n' "$g" "$cell" >> "$d/cells"
+    [ "$cell" = "같은 실패" ] || rgoals="${rgoals:+$rgoals,}$g"
+  done
+  for g in $(printf '%s' "$secs" | tr ',' ' '); do
+    cell="판정 못 함"
+    [ "$ran" = 0 ] || cell=$(tt_item_base_cell "$g" "$keeps" "$bfs" "$bun" "$d/head-lanes" "$d/base-lanes")
+    printf '%s\t%s\n' "$g" "$cell" >> "$d/cells"
+    [ "$cell" = "같은 실패" ] || rsecs="${rsecs:+$rsecs,}$g"
+  done
+  if [ -n "$rgoals$rsecs" ] && ! tt_past_deadline && tt_checkout "$TT_COMMIT"; then
+    tt_pool_run "$rsecs" "$rgoals"
+    rran=1
+    rf="$TT_FAILED_SECTIONS,$TT_FAILED_GOALS"
+    run="$TT_UNFINISHED_SECTIONS,$TT_UNFINISHED_GOALS"
+  fi
+  for step in $(printf '%s' "$steps" | tr ',' ' '); do
+    for n in $(tt_step_failed "$d/head-$step"); do
+      printf '명령\t%s\t%s\n' "$step" "$(tr '\n\t' '  ' < "$d/head-$step/cmds/$n/cmd")" >> "$d/lines.tsv"
+    done
+    tt_step_cells "$d/head-$step" "$d/base-$step" "$step"
+    printf '항목\t%s\t%s\t%s\n' "$step" "$TT_UR_BASE" "$TT_UR_RERUN" >> "$d/lines.tsv"
+  done
+  while IFS=$'\t' read -r g cell; do
+    [ -n "$g" ] || continue
+    TT_UR_RERUN="안 함"
+    if [ "$rran" = 1 ] && tt_in_list "$g" "$rgoals,$rsecs" && ! tt_in_list "$g" "$run"; then
+      if tt_in_list "$g" "$rf"; then TT_UR_RERUN="실패"; else TT_UR_RERUN="통과"; fi
+    fi
+    printf '항목\t%s\t%s\t%s\n' "$g" "$cell" "$TT_UR_RERUN" >> "$d/lines.tsv"
+  done < "$d/cells"
+  return 0
+}
+
+# THE TESTED TREE IS NOT RUN AGAIN. check-push has just failed these items on
+# it, so the one fact a verdict lacks is whether the base fails them too. The
+# tree is still built and held to --expect, which ties the cause line
+# check-push printed to that tree, and the items are still checked against its
+# lists; then only the base runs, in the job pool. No stamp line: a merged
+# check-push deletes the stamp of its tree before it starts.
+#
+# With --unrelated it answers another question: is each failure the one the base
+# gives as well? tt_unrelated compares what failed, line by line, and the answer
+# goes to standard output as tab-separated lines for check-push; everything else
+# it says goes to standard error.
+tt_cli_base_verdict() {
+  local base="" head="" expect="" secs="" goals="" jobs="4" rc
+  local unrel=0 only=0 steps="" logs="" dl=""
+  # The verdict needs every item's outcome: no deadline, no early stop.
+  TT_DEADLINE=""
+  TT_FAIL_FAST=0
+  TT_PREFIX="test-tree base-verdict"
+  TT_SECVAR="--sections"
+  TT_GOALVAR="--goals"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --base) base="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --head) head="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --expect) expect="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --sections) secs="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --goals) goals="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --jobs) jobs="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --unrelated) unrel=1; shift ;;
+      --steps) only=1; steps="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --head-logs) only=1; logs="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      --deadline) only=1; dl="${2:-}"; shift 2 || { tt_cli_usage; return 2; } ;;
+      *) tt_cli_usage; return 2 ;;
+    esac
+  done
+  if [ "$unrel" = 0 ] && [ "$only" = 1 ]; then
+    tt_cli_usage
+    return 2
+  fi
+  if ! tt_is_sha "$base" || ! tt_is_sha "$head" || ! tt_is_sha "$expect"; then
+    printf 'test-tree base-verdict: --base·--head·--expect 는 모두 40자 hex 여야 한다\n' >&2
+    return 2
+  fi
+  if [ "$unrel" = 1 ]; then
+    if [ -z "$steps" ] && [ -z "$secs" ] && [ -z "$goals" ]; then
+      printf 'test-tree base-verdict: --unrelated 는 --steps·--goals·--sections 가 적어도 하나 있어야 한다\n' >&2
+      return 2
+    fi
+    case "$dl" in
+      *[!0-9]*)
+        printf 'test-tree base-verdict: --deadline %s 는 epoch 초가 아니다\n' "$(printf %q "$dl")" >&2
+        return 2
+        ;;
+    esac
+  elif [ -z "$secs" ] && [ -z "$goals" ]; then
+    printf 'test-tree base-verdict: --sections 나 --goals 가 적어도 하나 있어야 한다\n' >&2
+    return 2
+  fi
+  case "$jobs" in
+    ''|*[!0-9]*|0*)
+      printf 'test-tree base-verdict: --jobs %s 는 양의 정수가 아니다\n' "$(printf %q "$jobs")" >&2
+      return 2
+      ;;
+  esac
+  # More than the jobs there are is cut to that count by the pool itself.
+  [ "${#jobs}" -le 4 ] || jobs=9999
+  TT_HINT=""
+  if ! tt_items_syntax "$secs" "절" || ! tt_items_syntax "$goals" "목표" || ! tt_items_syntax "$steps" "단계"; then
+    printf '%s\n' "$TT_HINT" >&2
+    return 2
+  fi
+
+  trap 'tt_cleanup' EXIT
+  if [ "$unrel" = 1 ]; then
+    TT_JOBS="$jobs"
+    TT_DEADLINE="$dl"
+    {
+      tt_verdict_tree "$base" "$head" "$expect" && tt_unrelated "$base" "$steps" "$goals" "$secs" "$logs"
+    } >&2
+    rc=$?
+    [ "$rc" = 0 ] || return "$rc"
+    cat "$TT_DIR/unrelated/lines.tsv"
+    return 0
+  fi
+  tt_verdict_tree "$base" "$head" "$expect" || return "$?"
   printf 'test-tree base-verdict: 시험 트리 — 합침=%s base=%s head=%s tree=%s 절=%s 목표=%s 대역=%s\n' \
     "$TT_OUTCOME" "$base" "$head" "$TT_TREE" "$(tt_or_none "$secs")" "$(tt_or_none "$goals")" "$(tt_doubles)"
   printf 'test-tree base-verdict: 시험 트리는 다시 돌리지 않는다 — check-push 가 이 트리에서 실패시킨 항목을 base 에서만 돌린다\n'
@@ -2080,7 +2603,7 @@ tt_self_test() {
 #!/usr/bin/env bash
 printf 'argv:%s\n' "$*" >> "@T@/gate.log"
 for v in $(compgen -e); do
-  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*) printf 'leak:%s\n' "$v" >> "@T@/gate.log" ;; esac
+  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*|ORCH_ROOT|ROOT) printf 'leak:%s\n' "$v" >> "@T@/gate.log" ;; esac
 done
 ids=$(sed -n 's/^# --- section: \([^ |]*\) |.*$/\1/p' scripts/test-gate.sh)
 case "$1" in
@@ -2104,6 +2627,8 @@ case "$1" in
       case "${TMPDIR:-}" in */pool/job-*) printf 'FAIL: 레인 TMPDIR 에서만 실패\n'; rc=1 ;; esac
     fi
     [ -z "$failed" ] || printf 'test-gate: 실패한 절만 다시 — bash scripts/test-gate.sh --sections %s\n' "$failed"
+    # As the suite's verdict does, a red run closes with a path mktemp drew.
+    [ "$rc" = 0 ] || printf 'test-gate: 캡처 — %s (`--oracle-judge %s`)\n' "$TMPDIR/cc-gate-oracle.aB3dEf" "$TMPDIR/cc-gate-oracle.aB3dEf"
     [ "$rc" != 0 ] || printf 'test-gate: %s passed, 0 failed\n' "$n"
     exit "$rc" ;;
 esac
@@ -2112,7 +2637,7 @@ EOF
 #!/usr/bin/env bash
 printf 'argv:%s|MAKEFLAGS=%s|MFLAGS=%s|MAKELEVEL=%s\n' "$*" "${MAKEFLAGS-unset}" "${MFLAGS-unset}" "${MAKELEVEL-unset}" >> "@T@/make.log"
 for v in $(compgen -e); do
-  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*) printf 'leak:%s\n' "$v" >> "@T@/make.log" ;; esac
+  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*|ORCH_ROOT|ROOT) printf 'leak:%s\n' "$v" >> "@T@/make.log" ;; esac
 done
 if [ "$*" = "-s --no-print-directory print-rest-goals" ]; then
   [ -f goals.txt ] || exit 2
@@ -2265,6 +2790,15 @@ EOF
   out=$( (cd "$W" && tt_base_from_fetch_head master; printf '%s' "$?") 2>&1)
   has "F5 나이를 먹은 FETCH_HEAD 는 4 이고 fetch 를 이름 댄다" "$out" "git fetch --no-tags --refmap= origin refs/heads/master"
   case "$out" in *4) ok "F5 오래됨 → 4" ;; *) bad "F5 오래됨 → 4" "$out" ;; esac
+  out=$( (cd "$W" && tt_base_from_fetch_head master quiet 2> "$T/fh-quiet.err"; printf '%s|%s|%s' "$?" "$TT_FH_WHY" "$(cat "$T/fh-quiet.err")") )
+  check "F5 조용한 호출은 오래됨에 4 이고 표준 오류가 비며 사유를 TT_FH_WHY 에 남긴다" "$out" "4|FETCH_HEAD 가 10분보다 오래됨|"
+  out=$( (cd "$W" && tt_fetch_base master; rc=$?; tt_base_from_fetch_head master; printf '%s %s %s' "$rc" "$?" "$TT_BASE") 2>&1)
+  check "F5 tt_fetch_base 는 닿는 origin 에서 0 이고 FETCH_HEAD 를 새로 쓴다" "$out" "0 0 $sm"
+  (cd "$W" && git remote set-url origin "$T/nowhere.git")
+  out=$( (cd "$W" && tt_fetch_base master; printf 'rc=%s' "$?") 2>&1)
+  (cd "$W" && git remote set-url origin "$T/origin.git")
+  has "F5 tt_fetch_base 는 닿지 않는 origin 에서 다시 받지 못했다 줄을 낸다" "$out" "test-tree: 베이스 master 를 다시 받지 못했다 — git fetch 종료 "
+  case "$out" in *rc=4) ok "F5 tt_fetch_base 실패 → 4" ;; *) bad "F5 tt_fetch_base 실패 → 4" "$out" ;; esac
   printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$sm" "$T/origin.git" > "$fh"
   out=$( (cd "$W" && tt_base_from_fetch_head master > /dev/null 2>&1; printf '%s' "$?") )
   check "F5 다른 브랜치 → 4" "$out" "4"
@@ -2752,12 +3286,14 @@ EOF
   # slow clone on a loaded host does not use it up before the first job
   # starts; the goals the deadline cut go to standard error as `sp-cut=`.
   # SPJOBS is the jobs at a time (default 2) and SPLF the TT_LAST_FAILED file.
+  # SPNM, when given, is TT_NAMED.
   sp() {
     local tag="$1" goals="$2"
     shift 2
     cd "$W" || exit 2
     exec env CC_TEST_TREE_MAKE="$T/bin/slowmake" CC_TEST_TREE_GATE="$T/bin/gate" "$@" bash -c '
       . "$1"; trap "tt_cleanup; exit 143" TERM; TT_FAIL_FAST="${SPFF:-0}" TT_FAIL_DRAIN="${SPFD:-0}" TT_LAST_FAILED="${SPLF:-}"
+      [ -z "${SPNM+x}" ] || TT_NAMED="$SPNM"
       cd "$2" && tt_clone > /dev/null && TT_JOBS="${SPJOBS:-2}" && { [ -z "${SPDL:-}" ] || TT_DEADLINE=$(( $(date +%s) + SPDL )); } && tt_pool_run "" "$3" > /dev/null; printf "rc=%s\n" "$?"; printf "sp-cut=%s\n" "$TT_CUT_GOALS" >&2; tt_cleanup' _ "$self" "$W" "$goals" > "$T/sp-$tag.out" 2> "$T/sp-$tag.err"
   }
   # Waits until the double logged line $1, or the shared ceiling.
@@ -2792,6 +3328,64 @@ EOF
   else
     bad "F38 목표 시간에 자리 대기가 빠진다" "대기=$out 끝=$line a2끝=$v 회수=$after $(cat "$T/sp-B.err")"
   fi
+
+  # The same two pools while every start-time ps of pool B fails, which is what
+  # a loaded host does to it: B's reaping must not take the slot or the ticket
+  # of the live pool A. The ps double stands on B's PATH alone and fails while
+  # $T/ps-fail exists, one log line per failure; a1 runs until $T/a1-go exists,
+  # so the order comes from these files and not from time.
+  mkdir -p "$T/psfail"
+  out=$(command -v ps)
+  sed "s|@T@|$T|g; s|@PS@|$out|g" > "$T/psfail/ps" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *lstart=*)
+    if [ -e "@T@/ps-fail" ]; then
+      printf '%s\n' "$*" >> "@T@/ps-fail.log"
+      exit 1
+    fi ;;
+esac
+exec "@PS@" "$@"
+EOF
+  sed "s|@T@|$T|g" > "$T/bin/flagmake" <<'EOF'
+#!/usr/bin/env bash
+g="${2:-}"
+printf 'S %s %s held=%s\n' "$g" "$(date +%s)" "${CC_TEST_SLOT_HELD-unset}" >> "@T@/slot.log"
+if [ "$g" = a1 ]; then
+  while [ ! -e "@T@/a1-go" ] && kill -0 "$WAIT_FIXTURE_OWNER" 2>/dev/null; do sleep 0.1; done
+fi
+printf 'E %s %s\n' "$g" "$(date +%s)" >> "@T@/slot.log"
+EOF
+  chmod +x "$T/psfail/ps" "$T/bin/flagmake"
+  tickets() { [ "$(find "$T/slots/queue" -name '[0-9]*' 2>/dev/null | wc -l | tr -d ' ')" = "$1" ]; }
+  # Two failed whole-host reads mean one reaping ran from start to end under
+  # the failure.
+  psfails() { grep -c -- '^-A ' "$T/ps-fail.log"; }
+  reaped() { [ "$(psfails)" -ge 2 ] || grep -q '^S b1 ' "$T/slot.log"; }
+  rm -rf "$T/slots" "$T/ps-fail" "$T/a1-go"
+  : > "$T/slot.log"
+  : > "$T/ps-fail.log"
+  sp A a1,a2 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/flagmake" &
+  v=$!
+  logwait "^S a1 "
+  wait_until tickets 1
+  sp B b1 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/flagmake" PATH="$T/psfail:$PATH" &
+  after=$!
+  wait_until tickets 2
+  : > "$T/ps-fail"
+  wait_until reaped
+  out=$(psfails)
+  line=$(grep -c '^S b1 ' "$T/slot.log")
+  if [ "$line" = 0 ] && [ "$out" -ge 2 ]; then
+    ok "F38 ps 가 실패해도 b1 은 a1 이 자리를 쥔 동안 시작하지 않는다"
+  else
+    bad "F38 ps 가 실패해도 b1 은 a1 이 자리를 쥔 동안 시작하지 않는다" "S b1=$line ps 실패=$out $(cat "$T/sp-B.err")"
+  fi
+  : > "$T/a1-go"
+  wait "$v" "$after"
+  check "F38 ps 가 실패해도 먼저 온 풀의 잡이 모두 먼저 돈다" "$(awk '$1 == "S" { printf "%s ", $2 }' "$T/slot.log")" "a1 a2 b1 "
+  check "F38 ps 가 실패해도 두 풀의 잡이 겹치지 않는다" "$(maxdepth)|$(cat "$T/sp-A.out" "$T/sp-B.out" | tr '\n' ' ')" "1|rc=0 rc=0 "
+  rm -rf "$T/psfail" "$T/ps-fail" "$T/ps-fail.log" "$T/a1-go"
 
   rm -rf "$T/slots"
   mkdir -p "$T/slots/weights"
@@ -2936,6 +3530,189 @@ EOF
     [ -z "$e" ] || kill -KILL "$e" 2>/dev/null
     bad "F41 TERM 을 무시하는 잡은 유예 뒤 KILL 로 내려간다" "pid=$e 상한안종료=$v"
   fi
+
+  # --- F49 지명한 목표가 있는 풀 ---------------------------------------------------
+  # The asked-for goals start first whatever the order given, the failure of
+  # one keeps only the derived goals from starting, and the pool ends once the
+  # asked-for ones have.
+  : > "$T/slot.log"
+  sp A d1,rc7,n1,n2 CC_TEST_SLOTS=0 SPFF=1 SPFD=1 SPJOBS=1 SPNM=rc7,n1,n2 &
+  wait $!
+  check "F49 지명 목표가 먼저 시작하고, 실패 뒤에도 남은 지명 목표가 시작한다" \
+    "$(cat "$T/sp-A.out")|$(awk '$1 == "S" { printf "%s ", $2 }' "$T/slot.log")" "rc=1|rc7 n1 n2 "
+  has "F49 멈춤 줄은 유도 목표의 새 잡만 막는다고 말한다" "$(cat "$T/sp-A.err")" "test-tree: 멈춤 — 실패 확정 · 유도 목표의 새 잡을 시작하지 않고 도는 잡 0개는 끝까지 돌려 기록한다"
+  has "F49 시작하지 않은 유도 목표만 끝나지 않은 항목이다" "$(cat "$T/sp-A.err")" "test-tree: 끝나지 않은 항목 — d1"
+  # A derived goal's failure does the same, and an empty list asks for none.
+  : > "$T/slot.log"
+  sp A rc7,d1 CC_TEST_SLOTS=0 SPFF=1 SPFD=1 SPJOBS=1 SPNM= &
+  wait $!
+  check "F49 지명 목표가 없으면 실패 뒤 아무 목표도 시작하지 않는다" \
+    "$(cat "$T/sp-A.out")|$(awk '$1 == "S" { printf "%s ", $2 }' "$T/slot.log")|$(grep '끝나지 않은 항목' "$T/sp-A.err")" "rc=1|rc7 |test-tree: 끝나지 않은 항목 — d1"
+  # A deadline still keeps an asked-for goal from starting.
+  : > "$T/slot.log"
+  sp A long,n1 CC_TEST_SLOTS=0 SPFF=1 SPFD=1 SPJOBS=1 SPNM=long,n1 SPDL=4 CC_CHECK_PUSH_STOP_GRACE=1 &
+  v=$!
+  if wait_pid_gone "$v"; then v=예; else kill -TERM "$v" 2>/dev/null; wait "$v" 2>/dev/null; v=아니오; fi
+  check "F49 마감은 지명 목표도 끊는다" "$(cat "$T/sp-A.out")|$v|$(grep -c '^S n1 ' "$T/slot.log")" "rc=5|예|0"
+
+  # --- F50 base-verdict --unrelated ------------------------------------------------
+  # The comparison itself, on files.
+  printf 'PASS: a\n  FAIL: 하나 — got 12\nx FAIL /v/T//cc-test-tree.Ab12Cd/tree/a.sh:10\n' > "$T/fa"
+  printf 'FAIL: 셋\nx FAIL /w/cc-test-tree.zzzzzz/items/7/a.sh:99\n  FAIL: 하나 — got 3\n' > "$T/fb"
+  v=$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" && echo 같음)
+  check "F50 경로·숫자·자세한 값만 다른 실패 줄은 같다" "$v" "같음"
+  v=$(tt_same_failure "$T/fb" "$T/fa" "$T/fc" || echo 다름)
+  check "F50 시험 트리에만 있는 실패 줄은 같지 않다" "$v" "다름"
+  printf 'FAIL: 하나\nFAIL: 하나\n' > "$T/fa"
+  printf 'FAIL: 하나\n' > "$T/fb"
+  v=$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" || echo 다름)
+  check "F50 같은 줄이 더 많이 나오면 같지 않다" "$v" "다름"
+  printf 'lint: 나쁨 3\nFAILED\n' > "$T/fa"
+  printf 'FAILED\nlint: 나쁨 4\n' > "$T/fb"
+  v=$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" && echo 같음)
+  check "F50 FAIL 낱말이 없으면 출력 전체를 비교한다" "$v" "같음"
+  printf 'FAIL: 하나\n' > "$T/fb"
+  v=$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" || echo 다름)
+  check "F50 한쪽에만 FAIL 낱말이 있어도 출력 전체를 비교한다" "$v" "다름"
+  # The ends of two runs. In a 다름 case the tested tree's failure lines are all
+  # in the base's, and yet the failure is not shown to be the base's.
+  f50_end() {  # <label> <want> <tested tree's output> <base's output>
+    printf "$3" > "$T/fa"
+    printf "$4" > "$T/fb"
+    check "F50 $1" "$(tt_same_failure "$T/fa" "$T/fb" "$T/fc" && echo 같음 || echo 다름)" "$2"
+  }
+  f50_end "두 출력이 모두 비면 같은 실패가 아니다" 다름 '' ''
+  f50_end "시험 트리의 출력만 비어도 같은 실패가 아니다" 다름 '\n' 'lint: 나쁨 3\n'
+  f50_end "make 의 줄만 있으면 같은 실패가 아니다" 다름 'make: *** [x] Error 1\n' 'make: *** [x] Error 1\n'
+  f50_end "FAIL 줄 없이 도중에 멈춘 출력은 같은 실패가 아니다" 다름 '검사 1\n검사 2\n' '검사 1\n검사 2\n나쁨 3\n'
+  f50_end "되풀이되는 줄에서 멈춘 출력은 같은 실패가 아니다" 다름 'ok 1\n' 'ok 1\nbad\nok 2\n'
+  f50_end "FAIL 줄 뒤에 조용히 멈추면 같은 실패가 아니다" 다름 'FAIL: a\nok 2\n' 'FAIL: a\nok 2\n3 passed, 1 failed\n'
+  f50_end "FAIL 줄 뒤에 다른 오류로 죽으면 같은 실패가 아니다" 다름 'FAIL: a\na.sh: line 3: x: unbound variable\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_end "make 의 오류 번호가 다르면 같은 실패가 아니다" 다름 'FAIL: a\nmake: *** [Makefile:3: x] Error 137\n' 'FAIL: a\nmake: *** [Makefile:3: x] Error 1\n'
+  f50_end "make 의 오류 번호까지 같으면 같은 실패다" 같음 'FAIL: a\n4 passed, 1 failed\nmake[1]: *** [Makefile:9: x] Error 1\n' 'FAIL: b\nFAIL: a\n3 passed, 2 failed\nmake[1]: *** [Makefile:3: x] Error 1\n'
+  f50_end "끝 줄이 mktemp 가 지은 이름만 다르면 같은 실패다" 같음 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/d.abcdef/o.Zx9kLm (보기)\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/d.123456/o.aB3dEf (보기)\n'
+  f50_end "끝 줄의 경로가 다르면 같은 실패가 아니다" 다름 'FAIL: a\n캡처 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/x.Zx9kLm\n' 'FAIL: a\n캡처 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/o.aB3dEf\n'
+  f50_end "끝 줄이 틀 없는 mktemp 의 이름만 다르면 같은 실패다" 같음 'FAIL: a\n남김 /v/cc-test-tree.Ab12Cd/pool/job-1/tmp/tmp.Zx9kLmQw3R\n' 'FAIL: a\n남김 /w/cc-test-tree.zzzzzz/pool/job-0/tmp/tmp.aB3dEf7hJk\n'
+  f50_end "베이스의 마지막 FAIL 줄 앞에서 멈추면 같은 실패가 아니다" 다름 'FAIL: a\n' 'FAIL: a\nFAIL: b\n'
+  f50_end "되풀이되는 FAIL 줄의 일부에서 멈추면 같은 실패가 아니다" 다름 'FAIL: a — 1.sh\n' 'FAIL: a — 1.sh\nFAIL: a — 2.sh\n'
+  f50_end "끝의 FAIL 줄이 같은 수로 있으면 같은 실패다" 같음 'FAIL: b\nFAIL: a\n' 'FAIL: a\nFAIL: b\n'
+  # A `run/...` goal's output as make prints it: the recipe, what the suite said
+  # ($3 here, $4 on the base), the wrapper's closing line and make's error.
+  f50_run() {  # <label> <want> <tested tree's lines> <base's lines>
+    local top='bash scripts/test-slots.sh --run make:run/a.sh x -- bash scripts/suite-guard.sh a.sh\nsuite-guard[a.sh]: MAKEFLAGS 에 jobserver 없음\n'
+    local end='make: *** [run/a.sh] Error 1\n'
+    f50_end "run 목표: $1" "$2" "$top$3suite-guard[a.sh]: 종료 rc=1 소요 2s\n$end" "$top$4suite-guard[a.sh]: 종료 rc=1 소요 31s\n$end"
+  }
+  f50_run "끝까지 돈 두 실행은 같은 실패다" 같음 'FAIL: a\n4 passed, 1 failed\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "시험 트리가 아무 말 없이 죽으면 같은 실패가 아니다" 다름 '' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "FAIL 줄 뒤에 조용히 멈추면 같은 실패가 아니다" 다름 'FAIL: a\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "FAIL 줄 뒤에 다른 오류로 죽으면 같은 실패가 아니다" 다름 'FAIL: a\na.sh: line 3: x: unbound variable\n' 'FAIL: a\n3 passed, 1 failed\n'
+  f50_run "두 묶음이 모두 아무 말도 없으면 같은 실패가 아니다" 다름 '' ''
+  f50_end "베이스의 위반 가운데 일부만 남아도 같은 실패다" 같음 '나쁨 a\n위반 1건\n' '나쁨 a\n나쁨 b\n위반 2건\n'
+
+  # UB is a base whose steps, goals and section fail in known ways, and UH on
+  # top of it differs where a cell has to. The steps go through the real make.
+  (
+    cd "$W" || exit 1
+    sgit checkout -q -b ub b1
+    cat > Makefile <<'EOF'
+V := $(shell echo 값)
+same:
+	@bash -c 'echo "FAIL: 하나 — $$PWD 11"; exit 1'
+	@bad=1; \
+	  test "$$bad" = 0 || { echo "FAIL 둘 $(V)" >&2; exit 1; }
+	@echo "뒤 $(V)" > after.txt
+diff:
+	@bash d.sh
+status:
+	@bash e.sh
+split:
+	@bash o.sh
+bpass:
+	@bash p.sh
+pass:
+	@echo "$${ORCH_ROOT-없음} $${ROOT-없음} $${MAKEFLAGS-없음}" > "$${SEEN:-/dev/null}"
+EOF
+    printf 'echo "FAIL: d"\nexit 1\n' > d.sh
+    printf 'echo "FAIL: e"\nexit 1\n' > e.sh
+    printf 'echo "FAIL: o" >&2\necho "3 passed, 1 failed"\nexit 1\n' > o.sh
+    printf 'exit 0\n' > p.sh
+    mkdir -p goals.d
+    printf 'g1\ng2\ng3\ng4\n' > goals.txt
+    printf 'echo "FAIL: g1 — 3초"\nexit 1\n' > goals.d/g1.sh
+    printf 'echo "FAIL: g2"\nexit 1\n' > goals.d/g2.sh
+    printf '#!/usr/bin/env bash\n# fixture\n# --- section: s1 | group: g | covers: x | anchors: y ---\n# --- section: s3 | group: g | covers: x | anchors: y ---\n# end\n' > scripts/test-gate.sh
+    printf 'echo "FAIL: s3 — 4"\nexit 1\n' > sections/s3.sh
+    sgit add -A && sgit commit -q -m UB
+    sgit checkout -q -b uh ub
+    printf 'echo "FAIL: d"\necho "FAIL: 새 줄"\nexit 1\n' > d.sh
+    printf 'echo "FAIL: e"\nexit 137\n' > e.sh
+    printf 'echo "FAIL: o" >&2\nexit 1\n' > o.sh
+    printf 'echo "FAIL: p"\nexit 1\n' > p.sh
+    printf 'headonly:\n\t@false\n' >> Makefile
+    printf 'g1\ng2\ng3\ng4\ng5\n' > goals.txt
+    printf 'echo "FAIL: g3"\nexit 1\n' > goals.d/g3.sh
+    sgit add -A && sgit commit -q -m UH
+    sgit checkout -q h
+  ) > /dev/null 2>&1 || bad "F50 픽스처 준비" "git 실패"
+  local sub suh tuh logs
+  sub=$(cd "$W" && git rev-parse ub)
+  suh=$(cd "$W" && git rev-parse uh)
+  tuh=$(cd "$W" && git rev-parse "uh^{tree}")
+  logs="$T/head-logs"
+  mkdir -p "$logs"
+  printf 'FAIL: g1 — 9초\n' > "$logs/g1"
+  printf 'FAIL: g2\nFAIL: g2 의 새 줄\n' > "$logs/g2"
+  printf 'FAIL: g3\n' > "$logs/g3"
+  printf 'FAIL: g4\n' > "$logs/g4"
+  printf 'FAIL: g5\n' > "$logs/g5"
+  v=/v/T/cc-test-tree.Ab12Cd/pool/job-2/tmp/cc-gate-oracle.Zx9kLm
+  printf 'FAIL: s3 — 8\ntest-gate: 캡처 — %s (`--oracle-judge %s`)\n' "$v" "$v" > "$logs/s3"
+  uv() {
+    (cd "$W" && CC_TEST_TREE_GATE="$T/bin/gate" CC_TEST_TREE_MAKE="$T/bin/make" CC_TEST_SLOTS=0 \
+      bash "$self" base-verdict --unrelated --base "$sub" --head "$suh" --expect "$tuh" "$@" 2> "$T/uv.err")
+  }
+  : > "$T/gate.log"; : > "$T/make.log"
+  out=$(SEEN="$T/seen" ORCH_ROOT=/o ROOT=/r uv --steps same,diff,status,split,bpass,pass,headonly --goals g1,g2,g3,g4,g5 --sections s3 --head-logs "$logs")
+  rc=$?
+  # Some makes hand a continued line to the shell with the backslash, some join it.
+  check "F50 종료 0, 단계의 명령 줄과 항목마다 한 줄" "$rc|$(printf '%s\n' "$out" | sed 's/; \\ /; /')" "0|명령	same	bash -c 'echo \"FAIL: 하나 — \$PWD 11\"; exit 1'
+명령	same	bad=1;   test \"\$bad\" = 0 || { echo \"FAIL 둘 값\" >&2; exit 1; }
+항목	same	같은 실패	안 함
+명령	diff	bash d.sh
+항목	diff	다른 실패	실패
+명령	status	bash e.sh
+항목	status	다른 실패	실패
+명령	split	bash o.sh
+항목	split	다른 실패	실패
+명령	bpass	bash p.sh
+항목	bpass	통과	실패
+항목	pass	통과	통과
+명령	headonly	false
+항목	headonly	없음	실패
+항목	g1	같은 실패	안 함
+항목	g2	다른 실패	실패
+항목	g3	통과	실패
+항목	g4	통과	통과
+항목	g5	없음	통과
+항목	s3	같은 실패	안 함"
+  check "F50 검사의 덮어쓰기 변수와 make 의 변수는 단계에 닿지 않는다" "$(cat "$T/seen")" "없음 없음 없음"
+  check "F50 같은 변수가 풀의 잡에도 닿지 않는다" "$(grep -cE '^leak:' "$T/gate.log")|$(grep -cE '^leak:' "$T/make.log")" "0|0"
+  rm -f "$logs/g1" "$logs/s3"
+  out=$(uv --goals g1 --sections s3 --head-logs "$logs")
+  check "F50 남긴 출력이 없는 항목은 판정하지 못한다" "$?|$out" "0|항목	g1	판정 못 함	실패
+항목	s3	판정 못 함	실패"
+  out=$(uv --steps same --goals g1 --head-logs "$logs" --deadline 1)
+  check "F50 마감을 넘기면 남은 항목은 판정하지 못한다" "$?|$out" "0|항목	same	판정 못 함	안 함
+항목	g1	판정 못 함	안 함"
+  out=$(uv)
+  check "F50 항목이 없으면 2" "$?|$out" "2|"
+  out=$(uv --goals g1 --deadline 내일)
+  check "F50 숫자가 아닌 마감은 2" "$?|$out" "2|"
+  out=$(uv --goals g9)
+  check "F50 모르는 항목은 1 이고 줄을 내지 않는다" "$?|$out" "1|"
+  out=$(cd "$W" && bash "$self" base-verdict --base "$sub" --head "$suh" --expect "$tuh" --steps same 2>/dev/null)
+  check "F50 --unrelated 없는 --steps 는 2" "$?|$out" "2|"
 
   # --- F40 항목 체크아웃과 재사용 --------------------------------------------------
   # The make double logs where each goal ran, what git PATH finds and whether
@@ -3306,8 +4083,8 @@ EOF
   rm -rf "$T"
   printf 'test-tree self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 253 ]; then
-    printf 'test-tree self-test: 통과 수 %d 가 하한 253 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 274 ]; then
+    printf 'test-tree self-test: 통과 수 %d 가 하한 274 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

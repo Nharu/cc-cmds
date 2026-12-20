@@ -420,9 +420,20 @@ live_stages() { cc_live_stages "$RUN_DIR"; }
 # holds. A reused pid only keeps a stale copy until that process is gone too.
 LEDGER_VIEW=""
 
+# THE PASS'S PARSE MEMO. The excerpt's window is also the window of the shared
+# parse memo (`cc_ledger_memo_begin`): a table or fold read of one ledger path
+# is parsed once per pass and reused by every later reader of that path in the
+# pass, a subshell reader included. The memo holds parses, never a judgment, and
+# this process never writes the ledger, so what it adds is the excerpt's own
+# property — one pass reads one moment of each file.
+WATCH_MEMO_OPEN=0
+
 ledger_view_make() {
   local v f p rc=0
   LEDGER_VIEW=""
+  if [ "$WATCH_MEMO_OPEN" = "1" ]; then cc_ledger_memo_end; fi
+  cc_ledger_memo_begin
+  WATCH_MEMO_OPEN=1
   [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ] && [ -f "$LEDGER" ] || return 0
   for f in "$RUN_DIR"/.watch.ledger-view.*; do
     [ -f "$f" ] || continue
@@ -445,6 +456,10 @@ ledger_view_make() {
 ledger_view_drop() {
   [ -n "$LEDGER_VIEW" ] && rm -f "$LEDGER_VIEW"
   LEDGER_VIEW=""
+  if [ "$WATCH_MEMO_OPEN" = "1" ]; then
+    WATCH_MEMO_OPEN=0
+    cc_ledger_memo_end
+  fi
   return 0
 }
 
@@ -516,7 +531,21 @@ watch_gate_approval_read() {
   # asked. A judgment approval's row carries only an excerpt and its full text
   # is in the sidecar, so the gate's own reader, with its proof pair, is what
   # gives the bytes the router asks with. Stdin is closed and stderr dropped.
+  #
+  # THE PERSON-WAIT VERDICT (`gate_approval_waits_on_person`) READS MORE OF THE
+  # RUN. The plan's visual publish step is read from `MANIFEST`, and the visual
+  # approval predicate does not hold while `DOC` is empty, so the child shell
+  # sets both. `MANIFEST` is the last `manifest=` line of the run's `seat-call`,
+  # as `gate_failover_inputs` reads it; with none, the verdict is not asked and
+  # prints nothing, which the caller reads as `사람`. `DOC` comes from
+  # `derive_paths_from_manifest`, called as the gate calls it: that function
+  # also rewrites `BASE`, `GRANT` and `LEDGER`, so the three are put back after
+  # it, and on its failure `DOC` stays empty. The auto-resolution switch is the
+  # run's pinned value (`auto-resolve.pin`, written when the gate opened the
+  # run), never the environment this watcher inherited; a missing or unreadable
+  # pin reads as off, so a boundary approval goes the banner's way.
   local g="$WATCH_DIR/gate.sh" base
+  local mf="" pin=0
   case "$LEDGER" in
     */docs/pipeline-run/*) base=${LEDGER%/docs/pipeline-run/*} ;;
     *) return 0 ;;
@@ -527,19 +556,87 @@ watch_gate_approval_read() {
   [ -n "$base" ] && [ -r "$g" ] || return 0
   case "$1" in
     gate_approval_canon_question|gate_approval_attach_json) ;;
+    gate_approval_waits_on_person)
+      mf=$( { sed -n 's/^manifest=//p' "$RUN_DIR/seat-call" 2>/dev/null || true; } | tail -1)
+      [ -n "$mf" ] && [ -f "$mf" ] || return 0
+      case "$(sed -n '1p' "$RUN_DIR/auto-resolve.pin" 2>/dev/null || true)" in
+        1) pin=1 ;;
+      esac ;;
     *) return 0 ;;
   esac
   CC_GATE_SOURCE_ONLY=1 bash -c '
-    g=$1; base=$2; rid=$3; rd=$4; led=$5; fn=$6; id=$7
+    g=$1; base=$2; rid=$3; rd=$4; led=$5; fn=$6; id=$7; mf=$8; pin=$9
     set --
     . "$g" >/dev/null 2>&1 || exit 0
     set +e
     unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
     BASE=$base; RUN_ID=$rid; RUN_DIR=$rd; LEDGER=$led
     GRANT="$base/docs/pipeline-grant/$rid.md"
+    if [ -n "$mf" ]; then
+      MANIFEST=$mf
+      CC_CMDS_AUTOPILOT_AUTO_RESOLVE=$pin
+      DOC=""
+      kb=$BASE; kg=$GRANT; kl=$LEDGER
+      derive_paths_from_manifest >/dev/null 2>&1 || DOC=""
+      BASE=$kb; GRANT=$kg; LEDGER=$kl
+    fi
     "$fn" "$id"
-  ' watch-canon "$g" "$base" "$RUN_ID" "$RUN_DIR" "$LEDGER" "$1" "$2" </dev/null 2>/dev/null || true
+  ' watch-canon "$g" "$base" "$RUN_ID" "$RUN_DIR" "$LEDGER" "$1" "$2" "$mf" "$pin" </dev/null 2>/dev/null || true
   return 0
+}
+
+watch_approval_waits_on_person() {
+  # watch_approval_waits_on_person <승인 id> — the gate's person-wait verdict
+  # line for one approval, or nothing when it could not be read.
+  watch_gate_approval_read gate_approval_waits_on_person "$1"
+}
+
+watch_approval_issued_epoch() {
+  # watch_approval_issued_epoch <승인 id> — the approval's age base in epoch
+  # seconds: the last `발행 시각` any of its rows carried (the value
+  # `gate_approval_field <id> '발행 시각'` gives), or nothing. Not the last
+  # `상태=대기` row's: a `대기 철회` row puts the approval back to `대기` with a
+  # `관측 시각` and no `발행 시각`.
+  local at
+  at=$( { grep -E '^- `승인`' "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true; } \
+        | { grep -F "| 승인 id=$1 |" || true; } \
+        | tr '|' '\n' | sed -n 's/^ *발행 시각=//p' | sed 's/[[:space:]]*$//' | tail -1)
+  [ -n "$at" ] || return 0
+  cc_iso_to_epoch "$at"
+}
+
+watch_approval_judge() {
+  # watch_approval_judge <승인 id> <발행 epoch, or empty> <now epoch> — one line,
+  # `사람<TAB>` or `술어<TAB><cap base epoch>` (the base empty when no cap
+  # applies): the gate's person-wait verdict with the `STALL` cap on `술어`
+  # lines applied. Output that is empty or not a `술어` line is `사람`. The two
+  # publish-wait lines take no cap. Any other `술어` line is `사람` once its base
+  # is `STALL` old or older — the ` · 상한 기점=<ISO>` it carries, `사람` when
+  # that does not parse, else the approval's `발행 시각`, and no cap when that
+  # cannot be read either.
+  local raw base ep
+  raw=$(watch_approval_waits_on_person "$1" | sed -n '1p')
+  case "$raw" in
+    '술어'*) : ;;
+    *) printf '사람\t\n'; return 0 ;;
+  esac
+  case "$raw" in
+    '술어 — 시각 발행 단계의 판정이 닫는다'|'술어 — 시각 발행 단계의 정지 기록이 사람에게 간다')
+      printf '술어\t\n'; return 0 ;;
+  esac
+  case "$raw" in
+    *' · 상한 기점='*)
+      ep=$(cc_iso_to_epoch "${raw##* · 상한 기점=}")
+      case "$ep" in ''|*[!0-9]*) printf '사람\t\n'; return 0 ;; esac
+      base=$ep ;;
+    *) base=${2:-} ;;
+  esac
+  case "$base" in ''|*[!0-9]*) printf '술어\t\n'; return 0 ;; esac
+  if [ "$base" -le $(( $3 - STALL )) ]; then
+    printf '사람\t%s\n' "$base"
+  else
+    printf '술어\t%s\n' "$base"
+  fi
 }
 
 nonterminal_segments() { cc_nonterminal_segments "${LEDGER_VIEW:-$LEDGER}"; }
@@ -969,7 +1066,16 @@ quiet_seconds() {
   # redirection before `shift.live` exists, so this is not a normal state, and
   # without the shift's own signal its silence would be measured on the two that
   # a working shift may well leave quiet.
+  local v
+  quiet_seconds_into v
+  printf '%s' "$v"
+}
+
+quiet_seconds_into() {
+  # quiet_seconds_into <var> — `quiet_seconds`, set into <var>; empty when the
+  # quiet cannot be judged.
   local now base b lg
+  printf -v "$1" '%s' ""
   watch_now_into now
   base=$((now - ${age:-0}))
   if [ -n "${gate_idle:-}" ]; then
@@ -985,7 +1091,7 @@ quiet_seconds() {
     [ "$b" -le "$base" ] || base=$b
   fi
   [ "$base" -le "$now" ] || base=$now
-  printf '%s' $((now - base))
+  printf -v "$1" '%s' $((now - base))
 }
 
 relay_seen_note() {
@@ -1080,7 +1186,15 @@ $(LC_ALL=C awk -F'|' -v w="$why" '
     }' "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true)
 EOF
   [ "$hit" = 1 ] || return 0
-  [ "$( { cc_unresolved_blocked "$LEDGER" | cut -f2 | grep -cxF "$why" || true; } )" = "0" ] || return 0
+  local rs_ub rs_l rs_f rs_tab=$'\t'
+  cc_unresolved_blocked_into rs_ub "$LEDGER"
+  while IFS= read -r rs_l; do
+    [ -n "$rs_l" ] || continue
+    rs_f=${rs_l#*"$rs_tab"}
+    [ "${rs_f%%"$rs_tab"*}" = "$why" ] && return 0
+  done <<EOF
+$rs_ub
+EOF
   rm -f "$mk"
 }
 
@@ -1103,7 +1217,7 @@ beat() {
   # publishes from (`probe_beat`).
   watch_self_marks
   ledger_idle_read
-  live=$(live_stages)
+  cc_live_stages_into live "$RUN_DIR"
   # A STAGE WAITING FOR AN ACCOUNT HAS NO PROCESS YET, so `live` does not see
   # it, and a run whose only work is that wait is not silent: its supervisor or
   # driver rewrites its marker and a `stage-wait` row on half of `STALL`.
@@ -1114,9 +1228,12 @@ beat() {
   # moves the last ledger row only when nothing else ends after it, and a
   # different stage's terminal rows can land below that wait while the router
   # sits in `gate.sh wait` for the waiter.
-  live_w=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER_VIEW:-$LEDGER}" "$STALL") ))
-  pend=$(open_approvals)
-  nonterm=$(nonterminal_segments)
+  local beat_wait
+  cc_waiting_fresh_count_into beat_wait "$RUN_DIR" "${LEDGER_VIEW:-$LEDGER}" "$STALL"
+  live_w=$(( ${live:-0} + ${beat_wait:-0} ))
+  cc_open_approvals_into pend "${LEDGER_VIEW:-$LEDGER}"
+  cc__nonterminal_segment_scan "${LEDGER_VIEW:-$LEDGER}"
+  nonterm=$CC__NTS_N
 
   # Positive heartbeat. Says the watcher is alive, which is what makes its
   # silence mean something.
@@ -1257,8 +1374,16 @@ settle_stall_arm() {
   [ ! -f "$RUN_DIR/done" ] || return 0
   [ "$live" = "0" ] && [ "$pend" = "0" ] && [ "$nonterm" = "0" ] || return 0
   [ "${shw:-0}" = "0" ] || return 0
-  [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" -ge 1 ] 2>/dev/null || return 0
-  [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" = "0" ] || return 0
+  # A LIVE DETACHED CLAUSE EXECUTION IS A SETTLEMENT THAT IS STILL RUNNING. It
+  # writes its row only when its command ends, hours later, so the ledger stays
+  # quiet meanwhile; its `cx:` key in the relay's wait set (judged by
+  # `cc_supervisor_key_is_live`) says it is alive.
+  case ",$(cc_relay_wait_stages "$RUN_DIR")," in *,cx:*) return 0 ;; esac
+  local ss_n ss_ub ss_ubn
+  cc_segment_count_into ss_n "${LEDGER_VIEW:-$LEDGER}"
+  [ "$ss_n" -ge 1 ] 2>/dev/null || return 0
+  cc_unresolved_blocked_into ss_ub "$LEDGER" ss_ubn
+  [ "$ss_ubn" = "0" ] || return 0
   [ -n "${quiet:-}" ] && [ "$quiet" -ge "$thr" ] || return 0
   [ "${relay_eff:-0}" = "0" ] || return 0
   ! failover_waiting || return 0
@@ -1280,9 +1405,10 @@ pass() {
   # watcher looks. The heartbeat is now written by `beat`, ahead of every arm,
   # so no arm can skip it; each arm still carries its own once-marker, so two
   # firing in one pass is harmless.
-  local age live live_w pend nonterm run_age gate_idle size grew silent id newly stale
+  local age live live_w pend nonterm n_seg run_age gate_idle size grew silent id newly stale
   local cause reason slug mk thr quiet relay_eff halts="" fo_wait="" ub line expiry="" now
-  local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop
+  local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep wl_before
+  local ap_ids ap_cand ap_defer ap_judged ap_now ap_person ap_young ap_iss ap_v ap_t ap_d ap_b
   # THE PASS'S OWN CLOCK, read before any arm reads one. The expiry offers at
   # the end of the pass compare against this rather than against the clock at
   # the time they are made: on a loaded host a pass takes seconds, and a
@@ -1302,6 +1428,12 @@ pass() {
   # number with one written down elsewhere (`막힌 답 줄`, the relay's reference
   # row), or when it is the gate's own reader — the run state, the halt
   # records, the relay, the quiet predicate and the approval question.
+  #
+  # THE WAITING LIST'S KEYS ARE READ BEFORE THE EXCERPT IS TAKEN. The
+  # reconciliation at the end of the pass removes only keys read here: a key the
+  # gate or the seat puts on the list after this line is missing from the
+  # excerpt because it is newer, not because it closed (`cc_notify_wait_reconcile`).
+  wl_before=$(cc_notify_wait_keys)
   ledger_view_make
   beat
   failover_clock_note
@@ -1309,7 +1441,7 @@ pass() {
   # run-open arm, and the quiet base of the general and settle-stall arms.
   gate_idle_into gate_idle
   stall_threshold_into thr
-  quiet=$(quiet_seconds)
+  quiet_seconds_into quiet
   relay_eff=0
   if relay_effective; then relay_eff=1; fi
   # The emitter's own state, once per run, into this process's file. The gate
@@ -1334,6 +1466,9 @@ pass() {
   # in between reads 종단 and wins the claim. The sentence is read from `done`
   # for that reason: a fixed clean-finish sentence here would take a boundary's
   # or an invalidation's only `ended` and say something else.
+  # The unresolved set is read here, before the run state, so the state's
+  # subshell and the arms below take the pass's one parse of it.
+  cc_unresolved_blocked_into ub "$LEDGER"
   if [ "$(cc_run_state "$RUN_DIR" "$LEDGER" "$STALL")" = "종단" ] && cc_notify_claim_ended; then
     announce "런이 종단했습니다 — 더 진행할 것이 없습니다" \
              "아침 보고서를 확인하세요 — 이 스크립트는 아무것도 재개하지 않습니다"
@@ -1547,8 +1682,9 @@ pass() {
   # the expiry offer's zero-segment yield below open again.
   release_stall_marker "$RUN_DIR/watch.announced-run-open" "세그먼트 미개시"
   run_open_into run_age
+  cc_segment_count_into n_seg "${LEDGER_VIEW:-$LEDGER}"
   if [ "$live_w" = "0" ] && [ "$pend" = "0" ] \
-     && [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" = "0" ] \
+     && [ "$n_seg" = "0" ] \
      && [ -n "$run_age" ] && [ "$run_age" -ge "$RUN_OPEN" ] \
      && [ "$age" -ge "$AFTER_STAGE" ] \
      && [ -n "$gate_idle" ] && [ "$gate_idle" -ge "$AFTER_STAGE" ] \
@@ -1616,7 +1752,12 @@ pass() {
   # without these values the stall arms read the wait as a stop and told the
   # person to resume a router that had nothing to do.
   shw_rows=$(cc_waiting_shift_halts "$RUN_DIR" "$LEDGER")
-  shw=$(printf '%s' "$shw_rows" | awk 'NF { n++ } END { printf "%d", n }')
+  shw=0
+  while IFS= read -r line; do
+    case "$line" in *[!$' \t']*) shw=$((shw + 1)) ;; esac
+  done <<EOF
+$shw_rows
+EOF
   sh_unheld=$nonterm
   if [ "$shw" -gt 0 ]; then
     sh_held=$(cc_shift_halt_held "$RUN_DIR" "$LEDGER")
@@ -1627,7 +1768,7 @@ pass() {
     [ "$sh_unheld" = "0" ] && shall=1
   fi
   if [ "$live_w" = "0" ] && [ "$sh_unheld" = "0" ]; then swait=1; fi
-  ub=$(cc_unresolved_blocked "$LEDGER")
+  cc_unresolved_blocked_into ub "$LEDGER"
   silent=0
   while IFS= read -r line; do
     case "$line" in *'라이브니스 침묵'*) silent=$((silent + 1)) ;; esac
@@ -1638,7 +1779,7 @@ EOF
      && [ -n "$quiet" ] && [ "$quiet" -ge "$thr" ] \
      && [ "$relay_eff" = "0" ] && ! failover_waiting \
      && { [ "$nonterm" -ge 1 ] \
-          || { [ "$(cc_segment_count "${LEDGER_VIEW:-$LEDGER}")" = "0" ] \
+          || { [ "$n_seg" = "0" ] \
                && [ ! -f "$RUN_DIR/watch.announced-run-open" ]; }; } \
      && done_empty \
      && ! grep -q '라이브니스 침묵' "$RUN_DIR/stall" 2>/dev/null \
@@ -1662,75 +1803,155 @@ EOF
 
   settle_stall_arm
 
-  # AN APPROVAL REACHES THE USER THE MOMENT IT IS ISSUED, whatever else is
-  # running. The condition below wants every segment settled first, which is
-  # structurally false at the instant an approval is written — the segment that
-  # triggered it is by definition still live. So the one event that exists to
-  # summon a person produced no signal on any channel, and the run waited all
-  # night for someone who had not been told.
+  # AN APPROVAL REACHES THE SEAT'S TERMINAL THE PASS IT IS FIRST SEEN, whatever
+  # else is running. The condition below wants every segment settled first,
+  # which is structurally false at the instant an approval is written — the
+  # segment that triggered it is by definition still live.
   #
   # KEYED BY THE ID SET, NOT BY THE COUNT. A count marker asks "have I announced
   # *this many* approvals", which is not the question: two approvals opening
   # while one closes leaves the count where it was, and the newly opened one
   # then reaches nobody. The ids are appended to one file, so an id already
-  # announced stays quiet even after it is resolved and reopened.
-  # ONE BANNER PER APPROVAL ID, and this used to be one aggregate notice for the
-  # whole set, raised into the run-level replace slot. Open approvals are the
-  # class with the longest delay by construction — a boundary approval is
-  # evaluated on every act, so one opened by a long stage waits out that whole
-  # stage, and one of the boundaries carries a dollar figure. Sharing a slot,
-  # they went on erasing each other, which is the measured regression this
-  # channel exists to end. This site is also the ONLY route a stage-opened
-  # approval has: the gate raises those as rows only.
+  # announced stays quiet even after it is resolved and reopened. The gate
+  # writes the id there itself when the seat opened the approval — its question
+  # was printed to the seat's own terminal by that call — so this line skips it.
   #
-  # The loud terminal line stays aggregate. It is one screen a person reads top
-  # to bottom, not a set of slots that overwrite one another.
-  #
-  # THE REMOTE COPY CARRIES THE GATE'S CANONICAL QUESTION, not this banner's
-  # text, which names the id only. Whichever of this site and the gate's own
-  # site leaves the approval's event first, the event's body is then the
-  # question the router asks. The attachment is made after the id is listed, so
-  # an id this pass skips never leaves one behind; a question that could not be
-  # read sends none, and the banner goes up as before without an event.
+  # The loud terminal line stays aggregate, and it is not held back by anything
+  # below: it is the progress line a person sees while the banner waits.
   newly=0
-  for id in $(open_approval_ids); do
+  ap_ids=$(open_approval_ids)
+  for id in $ap_ids; do
     grep -qxF "$id" "$RUN_DIR/watch.announced-approvals" 2>/dev/null && continue
     printf '%s\n' "$id" >> "$RUN_DIR/watch.announced-approvals"
     newly=$((newly + 1))
-    w_detail=
-    w_attach=$(watch_approval_attach_json "$id")
-    w_canon=$(printf '%s' "$w_attach" | jq -r '.body // empty' 2>/dev/null || true)
-    case "$w_canon" in
-      "승인 $id — "*)
-        w_detail=$(cc_attention_detail_make "$w_attach") || w_detail=
-        ;;
-    esac
-    CC_NOTIFY_ATTENTION_DETAIL="$w_detail" cc_notify_fire answer "승인 $id 이 답을 기다립니다" "$id" || true
   done
   if [ "$newly" -gt 0 ]; then
     announce "승인 대기 ${pend}건 — 런이 답을 기다립니다" \
              "세션으로 돌아가 답하면 그 자리에서 이어집니다"
   fi
 
-  # ONE BANNER PER SHIFT HALT RECORD THAT WAITS FOR A PERSON. The gate writes
+  # AN APPROVAL GOES ON THE RUN'S WAITING LIST HERE AND NOWHERE ELSE, as `대기`,
+  # and only when the run waits on a person for it now. The list draws the run's
+  # one waiting slot (`cc_notify_wait_add` in notify-run.sh); the gate's
+  # approval sites put nothing on it, and the seat's question hook marks what
+  # the seat actually asks `물음`.
+  #
+  # ONCE ON THE LIST, NEVER AGAIN. `watch.listed-approvals` holds every id that
+  # was on the list, as `대기` or `물음`: an id found on the list at the head of
+  # the pass (`wl_before`) is written there, and so is an id the seat asked
+  # (`cc_notify_wait_ask` writes it where it marks `물음`, so an ask and its
+  # answer that both fall between two passes count too). An approval the seat
+  # asked and got an answer to is not raised again while it stays open.
+  #
+  # ONLY AN APPROVAL ONLY A PERSON CLOSES GOES ON IT. The gate's
+  # `gate_approval_waits_on_person` reads `사람`, or a `술어 — …` line naming the
+  # other path that closes it — a `시각-승인` its predicate or the visual publish
+  # stage closes, a boundary approval the next act auto-resolves. A `술어` line
+  # holds at most `STALL`: counted from the line's ` · 상한 기점=<ISO>` when it
+  # carries one, else from the approval's `발행 시각`, it reads as `사람` once
+  # that old (`watch_approval_judge`). The two publish-wait lines are exempt:
+  # they stand only while that stage still has a path to the approval, and the
+  # person answers the stage's halt record then. An approval this cannot judge
+  # goes on the list, as before.
+  #
+  # HELD WHILE THE SEAT IS HELD, AS THE SHIFT HALT RECORDS BELOW ARE, BY ITS OWN
+  # COUNT. While a shift is alive or a relay is effective the seat has no turn
+  # to ask in, so `ap_defer` is 1 and nothing is listed — unless a candidate
+  # `STALL` old or older by its `발행 시각` judges `사람`, which ends the hold
+  # for every candidate of the pass. A candidate whose `발행 시각` cannot be read
+  # leaves that judgment. While the hold stands, each younger candidate offers
+  # its `발행 시각 + STALL` as this pass's expiry. Kept apart from `sh_defer`:
+  # one hold for both would let an old approval end the shift halt records'
+  # hold, whose rule is not this one's to change.
+  #
+  # A `술어` CANDIDATE IS JUDGED AGAIN WITHIN `STALL`. What turns it into `사람` —
+  # a visual verdict record, the document's sidecar — is not a ledger row and
+  # need not wake this watcher, so each such candidate offers `pass_t0 + STALL`,
+  # and a capped one also the moment its cap is reached. At most one judgment
+  # per approval per pass: a verdict read under the hold is reused below.
+  #
+  # THE ITEM'S QUESTION IS THE GATE'S CANONICAL QUESTION when it can be read
+  # (`승인 <id> — …`), else a line naming the id. No approval event leaves here:
+  # the run's slot keeps one unanswerable remote event, and an approval is
+  # answered remotely through the seat's dialog once it is asked.
+  ap_cand=""
+  for id in $ap_ids; do
+    grep -qxF "$id" "$RUN_DIR/watch.listed-approvals" 2>/dev/null && continue
+    case "
+$wl_before
+" in
+      *"
+$id
+"*)
+        printf '%s\n' "$id" >> "$RUN_DIR/watch.listed-approvals"
+        continue
+        ;;
+    esac
+    ap_cand="$ap_cand $id"
+  done
+  ap_defer=0
+  ap_judged=""
+  ap_now=${pass_t0:-}
+  case "$ap_now" in ''|*[!0-9]*) watch_now_into ap_now ;; esac
+  if [ -n "$ap_cand" ] && { cc_shift_is_live "$RUN_DIR" || [ "$relay_eff" = "1" ]; }; then
+    ap_person=0
+    ap_young=""
+    for id in $ap_cand; do
+      ap_iss=$(watch_approval_issued_epoch "$id")
+      case "$ap_iss" in ''|*[!0-9]*) continue ;; esac
+      if [ "$ap_iss" -le $((ap_now - STALL)) ]; then
+        ap_v=$(watch_approval_judge "$id" "$ap_iss" "$ap_now")
+        ap_judged="$ap_judged$id"$'\t'"$ap_v"$'\n'
+        [ "${ap_v%%$'\t'*}" != "사람" ] || ap_person=1
+      else
+        ap_young="$ap_young $((ap_iss + STALL))"
+      fi
+    done
+    if [ "$ap_person" = "0" ]; then
+      ap_defer=1
+      for ap_t in $ap_young; do watch_expiry_offer "$ap_t"; done
+    fi
+  fi
+  if [ "$ap_defer" = "0" ]; then
+    for id in $ap_cand; do
+      ap_v=$(printf '%s' "$ap_judged" | awk -F '\t' -v k="$id" '$1 == k { print $2 "\t" $3; exit }')
+      if [ -z "$ap_v" ]; then
+        ap_v=$(watch_approval_judge "$id" "$(watch_approval_issued_epoch "$id")" "$ap_now")
+        ap_judged="$ap_judged$id"$'\t'"$ap_v"$'\n'
+      fi
+      [ "${ap_v%%$'\t'*}" = "사람" ] || continue
+      w_attach=$(watch_approval_attach_json "$id")
+      w_canon=$(printf '%s' "$w_attach" | jq -r '.body // empty' 2>/dev/null || true)
+      case "$w_canon" in
+        "승인 $id — "*) : ;;
+        *) w_canon="승인 $id 이 답을 기다립니다" ;;
+      esac
+      cc_notify_wait_add "$id" "$w_canon" || true
+      printf '%s\n' "$id" >> "$RUN_DIR/watch.listed-approvals"
+    done
+  fi
+  while IFS=$'\t' read -r id ap_d ap_b; do
+    [ -n "$id" ] && [ "$ap_d" = "술어" ] || continue
+    watch_expiry_offer $((ap_now + STALL))
+    case "$ap_b" in ''|*[!0-9]*) : ;; *) watch_expiry_offer $((ap_b + STALL)) ;; esac
+  done <<EOF
+$ap_judged
+EOF
+
+  # EVERY SHIFT HALT RECORD THAT WAITS FOR A PERSON GOES ON THE RUN'S WAITING
+  # LIST, keyed `shift-halt-<record name>`, beside the approvals. The gate writes
   # these records for a routing shift, and a shift is not a seat that may raise
   # a banner (`cc_caller_is_router` is false there), so before this arm a
   # termination clause's evidence request reached nobody. The watcher wakes on
-  # `halt/shift/` and on the ledger, so the record's banner goes up within one
-  # pass of its vouching row.
+  # `halt/shift/` and on the ledger, so the record reaches the run's slot within
+  # one pass of its vouching row.
   #
-  # The slot is `answer`'s, keyed `shift-halt-<record name>`, so each record
-  # owns one slot and none overwrites another. No attention detail rides: no
-  # remote route answers a shift halt record, so an event would ask a question
-  # nobody can answer from there.
-  #
-  # TAKEN DOWN WHEN THE RECORD STOPS WAITING. A name listed in
+  # TAKEN OFF WHEN THE RECORD STOPS WAITING. A name listed in
   # `watch.announced-shift-halts` that this pass did not read as waiting was
-  # answered or closed: its slot is released and its banner cleared, and the
-  # name leaves the marker, so a returned answer — waiting again — raises the
-  # banner once more. The approval marker keeps its ids instead because a
-  # reopened approval is meant to stay quiet; a returned answer is a question
-  # the person has to see again.
+  # answered or closed: its item leaves the list, and the name leaves the
+  # marker, so a returned answer — waiting again — puts the item back. The
+  # approval marker keeps its ids instead because a reopened approval is meant
+  # to stay quiet; a returned answer is a question the person has to see again.
   #
   # RAISED ONLY ONCE NOTHING HOLDS THE SEAT. While a shift is alive
   # (`cc_shift_is_live`) or a relay is effective (`relay_eff`), the seat has no
@@ -1738,9 +1959,9 @@ EOF
   # returns, and a relay keeps its `router-shift` call waiting in the shell. A
   # banner raised then sends the person to a session with nothing to answer. So
   # `sh_defer` is 1 while either holds, and the raising loop below is skipped
-  # whole: no name is added to the marker and no line is announced, so the first
-  # pass after the hold lifts raises one banner for each record still waiting,
-  # and a record answered meanwhile never rings. The take-down loop runs every
+  # whole: no name is added to the marker or the list and no line is announced,
+  # so the first pass after the hold lifts lists each record still waiting, and
+  # a record answered meanwhile never rings. The take-down loop runs every
   # pass as before.
   #
   # THE HOLD HAS A CEILING, `STALL`. A shift that stays alive without moving
@@ -1783,7 +2004,7 @@ EOF
       printf '%s\n' "$sh_name" >> "$RUN_DIR/watch.announced-shift-halts"
       sh_q=$(cc_shift_halt_question "$sh_path")
       [ -n "$sh_q" ] || sh_q='(질문 문면 없음)'
-      CC_NOTIFY_ATTENTION_DETAIL= cc_notify_fire answer "교대 정지 ${sh_name} · ${sh_site} — 「${sh_q}」" "shift-halt-${sh_name}" || true
+      cc_notify_wait_add "shift-halt-${sh_name}" "교대 정지 ${sh_name} · ${sh_site} — ${sh_q}" || true
       announce "교대 정지 기록 ${sh_name}(${sh_site})이 사람의 답을 기다립니다 — 「${sh_q}」" \
                "세션으로 돌아가 이 기록에 답하면 런이 이어집니다"
     done <<EOF
@@ -1799,8 +2020,7 @@ EOF
         continue
       fi
       sh_drop=1
-      cc_notify_stack_release "shift-halt-$sh_name" || true
-      cc_notify_clear answer "shift-halt-$sh_name" || true
+      cc_notify_wait_drop "shift-halt-$sh_name" || true
     done < "$RUN_DIR/watch.announced-shift-halts"
     if [ "$sh_drop" = "1" ]; then
       if printf '%s' "$sh_new" > "$RUN_DIR/.watch.announced-shift-halts.$$" 2>/dev/null \
@@ -1812,21 +2032,45 @@ EOF
     fi
   fi
 
+  # THE LIST KEEPS ONLY WHAT WAITS NOW. Every open approval and every waiting
+  # shift halt record of this pass — listed or still held back by the hold
+  # above — is a key to keep; anything else that was on the list at the head of
+  # the pass (`wl_before`) was answered, closed or voided by a route that did
+  # not take it off (a stage's call to the gate, an answer the seat gave outside
+  # a linked dialog), and leaves it here. A key that reached the list during the
+  # pass stays: this pass's excerpt is older than it.
+  # The excerpt has not changed since `ap_ids` was read from it; without an
+  # excerpt the ledger itself may have, so it is read again.
+  if [ -n "$LEDGER_VIEW" ]; then
+    wl_keep=$ap_ids
+  else
+    wl_keep=$(open_approval_ids)
+  fi
+  while IFS=$'\t' read -r sh_name sh_site sh_anchor sh_path; do
+    [ -n "$sh_name" ] || continue
+    wl_keep="$wl_keep"$'\n'"shift-halt-$sh_name"
+  done <<EOF
+$shw_rows
+EOF
+  cc_notify_wait_reconcile "$wl_before" "$wl_keep" || true
+
   # THE AGGREGATE RINGS ONCE PER WAITING SPELL. The spell is the run as a whole
   # waiting on a person: `swait` is 1 (nothing runs and every segment in flight
   # is held by a waiting record), some approval or shift halt record waits, and
   # the hold above is off — while a shift or an effective relay is alive the
   # router is moving, so "the run waits on a person" is not true yet.
   #
-  # `watch.announced-waiting` marks "inside a spell whose aggregate has gone
-  # up"; its content is never read, so a marker an older copy of this file left
+  # `watch.announced-waiting` marks "inside a spell whose terminal line has gone
+  # out"; its content is never read, so a marker an older copy of this file left
   # holding record names reads as the same presence mark. Entering a spell
-  # raises the banner once with the count at that moment; a record or an
-  # approval added inside the spell rings through its own banner, not this one.
-  # Leaving the spell — an answer that starts a shift again, a stage that comes
-  # alive, the last wait answered — takes the banner down and removes the
-  # marker, so the next spell rings again. `swait` itself is unchanged: the
-  # stall arms read it as before.
+  # announces it once on the terminal with the count at that moment. Leaving the
+  # spell — an answer that starts a shift again, a stage that comes alive, the
+  # last wait answered — removes the marker, so the next spell announces again.
+  # `swait` itself is unchanged: the stall arms read it as before.
+  #
+  # NO BANNER IS RAISED HERE. The run's one waiting slot is drawn by the waiting
+  # list alone (`cc_notify_wait_add` above), so a second painter of the same
+  # slot would overwrite its count and question.
   if [ "$swait" = "1" ] && [ $((pend + shw)) -gt 0 ] && [ "$sh_defer" = "0" ]; then
     sh_spell=1
   else
@@ -1842,19 +2086,6 @@ EOF
     else
       announce "모든 세그먼트가 사람의 답을 기다리거나 종단입니다 (대기 승인 ${pend}건 · 교대 정지 기록 ${shw}건)" \
                "런은 막힌 것이 아니라 사람이 손대기 전까지 끝난 것입니다"
-    fi
-    # `answer-run` and not `status`: this is the one banner that asserts the WHOLE
-    # run is stopped waiting for a person, and what that person does is answer. It
-    # needs a per-run slot rather than a per-approval one, and it needs a slot of
-    # its own rather than the lifecycle three's — a run can hold open approvals
-    # while it is also stalled or finished, so sharing would let one of those
-    # erase this one and leave an instruction that no longer matches the state.
-    if [ "$shw" = "0" ]; then
-      cc_notify_fire answer-run "런이 사람을 기다립니다 — 대기 중 승인 ${pend}건" || true
-    elif [ "$pend" -gt 0 ]; then
-      cc_notify_fire answer-run "런이 사람을 기다립니다 — 대기 중 승인 ${pend}건 · 교대 정지 기록 ${shw}건" || true
-    else
-      cc_notify_fire answer-run "런이 사람을 기다립니다 — 교대 정지 기록 ${shw}건" || true
     fi
   fi
 
@@ -2097,15 +2328,11 @@ EOF
 }
 
 watch_answer_run_clear() {
-  # Takes the whole-run "waiting on a person" banner down when its marker says
-  # one went up: clears the run's `answer-run` group from the notification
-  # centre and removes `watch.announced-waiting`. The clear is best effort and
-  # the marker goes either way, so the next waiting spell rings again. The
-  # banner holds no stacking slot, so there is nothing to release. Called by the
-  # full pass when a waiting spell ends and by both `done` tails before the
-  # ended banner, after which no pass is left to read the spell's end.
+  # Ends a waiting spell: removes `watch.announced-waiting`, so the next spell
+  # announces again. The run's waiting slot is not touched here — the waiting
+  # list draws it. Called by the full pass when a waiting spell ends and by both
+  # `done` tails, which then purge the waiting list themselves.
   [ -f "$RUN_DIR/watch.announced-waiting" ] || return 0
-  cc_notify_clear answer-run || true
   rm -f "$RUN_DIR/watch.announced-waiting"
   return 0
 }
@@ -2139,7 +2366,7 @@ watch_next_write() {
 # `checks.sh` rewrite them every cycle. `routing-guard` and `checks.observed`
 # are not members: only a relay path reads them, and a live relay already makes
 # the run a working one.
-WATCH_PROBES='LEDGER halt/ halt/shift/ started-at done ends-on-done shift.live relay.live *.pid *.sup *.waiting *.sup.start *.pid.settling* apply/*.launch apply/*.sup apply/*.sup.start apply/*.sup.self apply/*.sup.self.start'
+WATCH_PROBES='LEDGER halt/ halt/shift/ started-at done ends-on-done shift.live relay.live *.pid *.sup *.waiting *.sup.start *.pid.settling* apply/*.launch apply/*.sup apply/*.sup.start apply/*.sup.self apply/*.sup.self.start clause-exec/*.launch clause-exec/*.sup clause-exec/*.sup.start clause-exec/*.sup.self clause-exec/*.sup.self.start'
 read -r -a WATCH_PROBE_LIST <<< "$WATCH_PROBES"
 
 watch_probe_changed() {
@@ -2266,8 +2493,10 @@ if [ "$WATCH_DELEGATED" = "1" ]; then
        || { [ -n "$done_mt" ] && [ $(( watch_now - done_mt )) -ge "$STALL" ]; }; then
       announce "런이 종단했습니다 — 감시를 멈춥니다" "$(cat "$RUN_DIR/done" 2>/dev/null || printf '종단 표시 있음')"
       watch_answer_run_clear
+      cc_notify_wait_purge || true
       cc_notify_ended_once "$(cc_notify_ended_text "$RUN_DIR")" || true
-      if [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" != "0" ] \
+      cc_unresolved_blocked_into watch_ub "$LEDGER" watch_ubn
+      if [ "$watch_ubn" != "0" ] \
          && [ ! -f "$RUN_DIR/watch.announced-loop-exit" ]; then
         if [ -d "$RUN_DIR/notify.ended" ] && [ ! -f "$RUN_DIR/notify.ended/fired" ]; then
           # The claim is a directory, which `file_mtime` does not read.
@@ -2345,9 +2574,11 @@ while :; do
       # A BACKSTOP, NOT THE OWNER. The gate's sites take the claim first in the
       # ordinary case and this raises nothing then; it speaks when no gate site
       # reached the run — a stage's boundary, or a shift still alive at `STALL`.
-      # The sentence comes from `done` as the gate's does. The whole-run waiting
-      # banner comes down first: a run that ended no longer waits on a person.
+      # The sentence comes from `done` as the gate's does. The run's waiting list
+      # is purged and its slot cleared first: a run that ended no longer waits on
+      # a person.
       watch_answer_run_clear
+      cc_notify_wait_purge || true
       cc_notify_ended_once "$(cc_notify_ended_text "$RUN_DIR")" || true
       # NARROWED TO THE CASE THE PASS-SIDE ARM CANNOT REACH, which is what earns
       # this arm its place rather than duplicating one that already exists.
@@ -2363,7 +2594,8 @@ while :; do
       # ITS OWN MARKER, never the terminal claim. Sharing would let whichever
       # fired first silence the other, and a silenced arm cannot be told apart in
       # the log from one that fired exactly once.
-      if [ "$(cc_unresolved_blocked "$LEDGER" | grep -c . || true)" != "0" ] \
+      cc_unresolved_blocked_into watch_ub "$LEDGER" watch_ubn
+      if [ "$watch_ubn" != "0" ] \
          && [ ! -f "$RUN_DIR/watch.announced-loop-exit" ]; then
         : > "$RUN_DIR/watch.announced-loop-exit"
         wait_ended_fired

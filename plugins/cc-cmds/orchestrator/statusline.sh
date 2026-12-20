@@ -933,6 +933,9 @@ if . "$CC_SL_DIR/display-tz.sh" 2>/dev/null; then
 fi
 # shellcheck source=./liveness.sh
 . "$CC_SL_DIR/liveness.sh" 2>/dev/null || sl_exit_fallback
+# One process-table read answers every pid fingerprint this invocation asks
+# for, so judging more runs costs no more `ps` calls.
+cc_proc_memo_enable
 
 sl_read_value_into() {
   # sl_read_value_into <file> <var> — sets <var> to the value `$(cat <file>)`
@@ -1077,14 +1080,15 @@ sl_grade_into() {
 }
 
 sl_mtime_into() {
-  # sl_mtime_into <path> <var> — sets <var> to `cc_mtime <path>`. A path that
-  # is not a regular file is empty without a fork, as `cc_mtime` answers it.
+  # sl_mtime_into <path> <var> — sets <var> to `cc_mtime <path>`, from the
+  # mtime memo Pass 2 loads when it holds the path. A path that is not a
+  # regular file is empty without a fork, as `cc_mtime` answers it.
   local j=0 v=""
   while [ "$j" -lt "${#sl_mk[@]}" ]; do
     if [ "${sl_mk[$j]}" = "$1" ]; then printf -v "$2" '%s' "${sl_mv[$j]}"; return 0; fi
     j=$((j + 1))
   done
-  [ -f "$1" ] && v=$(cc_mtime "$1")
+  cc_mtime_into v "$1"
   sl_mk[${#sl_mk[@]}]=$1; sl_mv[${#sl_mv[@]}]=$v
   printf -v "$2" '%s' "$v"
 }
@@ -1094,7 +1098,7 @@ sl_growth_into() {
   # `cc_ledger_growth_at` of that run, computed once per position.
   local i="$1" v
   if [ "${sl_gws[$i]-}" = 1 ]; then printf -v "$2" '%s' "${sl_gw[$i]-}"; return 0; fi
-  v=$(cc_ledger_growth_at "${sl_rd[$i]}" "${sl_led[$i]}")
+  cc_ledger_growth_at_into v "${sl_rd[$i]}" "${sl_led[$i]}"
   sl_gw[$i]=$v; sl_gws[$i]=1
   printf -v "$2" '%s' "$v"
 }
@@ -1107,7 +1111,13 @@ sl_judge() {
   local i="$1" rd rid ledger st rank hb_t g t
   rid="${sl_rid[$i]}"; rd="${sl_rd[$i]}"; ledger="${sl_led[$i]}"
   [ "$sl_trace" = 1 ] && printf 'cc-sl-derive %s\n' "$rid" >&2
-  st=$(cc_run_state "$rd" "$ledger" "$CC_SL_STALL" "$CC_SL_ABANDON" 2>/dev/null || true)
+  # The token is judged in this shell, not through `$( )`, so a run costs no
+  # fork for the substitution; `set -u` is lifted around it so an unset name
+  # inside the judgement leaves the token empty instead of ending the line.
+  st=""
+  set +u
+  cc_run_state_into st "$rd" "$ledger" "$CC_SL_STALL" "$CC_SL_ABANDON" "$now" 2>/dev/null
+  set -u
   [ -n "$st" ] || return 0
   sl_grade_into "$st" rank
   [ -n "$rank" ] || rank=9
@@ -1285,6 +1295,21 @@ if [ "$sl_screen" = 1 ] && [ "${#sl_paths[@]}" -gt 0 ]; then
   fi
 fi
 
+# The files Pass 2 and the chosen run's facts read a time from, loaded into the
+# mtime memo with one `stat`, so the number of runs judged adds no `date` per
+# file.
+sl_mpaths=()
+i=0
+while [ "$i" -lt "$sl_n" ]; do
+  if [ "${sl_dorm[$i]}" != 1 ]; then
+    for p in "${sl_led[$i]}" "${sl_hb[$i]}" "${sl_rd[$i]}/done"; do
+      [ -n "$p" ] && sl_mpaths[${#sl_mpaths[@]}]=$p
+    done
+  fi
+  i=$((i + 1))
+done
+[ "${#sl_mpaths[@]}" -gt 0 ] && cc_mtime_memo_load "${sl_mpaths[@]}"
+
 # Pass 2: every run that is not dormant, in index order.
 i=0
 while [ "$i" -lt "$sl_n" ]; do
@@ -1382,7 +1407,7 @@ case "$best_state" in
     # normal shape of a finish, not a missing watcher; the drawing drops the slot.
     ;;
   승인대기)
-    pend=$(cc_open_approvals "$best_ledger")
+    cc_open_approvals_into pend "$best_ledger"
     ;;
   정지경고)
     # The glyph and the wording stay. `CC_SL_ABANDON` is what separates this arm
@@ -1427,7 +1452,7 @@ case "$best_state" in
     # Any non-empty line of the reader's output is a standing block, which is
     # what counting them used to decide; the command substitution drops the
     # trailing empty lines, so a non-empty value holds at least one.
-    blocked_out=$(cc_unresolved_blocked "$best_ledger" 2>/dev/null || true)
+    cc_unresolved_blocked_into blocked_out "$best_ledger" 2>/dev/null || true
     if [ -n "$blocked_out" ]; then w=차단; else w=방치; fi
     ;;
   도는중)

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for the accessibility helper: Apple events allowed, trusted, and a
+# two-window element table.
+case "$1" in
+  aecheck|trusted) exit 0 ;;
+  map) printf '1\t5\n2\t9\n' ;;
+esac
+exit 0

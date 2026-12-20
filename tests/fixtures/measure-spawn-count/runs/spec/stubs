@@ -4,6 +4,7 @@ basename
 bash
 cat
 chmod
+cksum
 cmp
 comm
 cp
@@ -40,10 +41,12 @@ rm
 rmdir
 sed
 sh
+sha256sum
 shasum
 sleep
 sort
 stat
+sw_vers
 sysctl
 tail
 terminal-notifier

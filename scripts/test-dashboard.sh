@@ -233,6 +233,50 @@ printf '# 파이프라인 런 보고서 — nogit-orphan\n\n- `segment` | id=N2 
 mkdir -p "$XDG_STATE_HOME/cc-cmds/run/nogit-run"
 printf '%s\n' "$NOGIT/nogit-run.md" > "$XDG_STATE_HOME/cc-cmds/run/nogit-run/ledger-path"
 
+# T37 — two reclaimed ledgers that are not terminal: one with an open approval,
+# one with no approval whose ledger was written just now. Their last cost row
+# is old, so their period time is outside three days and the `days=3` counts
+# above do not move.
+{
+  printf '# 파이프라인 런 보고서 — recl-pend\n\n'
+  printf -- '- `segment` | id=S1 | 상태=실행중 | prev=x\n'
+  printf -- '- `승인` | 승인 id=Q1 | 상태=대기 | 대상=- | 절단점=경계 | 질문 문면=픽스처 | 답변 문면=- | 해소 시각=- | prev=x\n'
+  printf -- '- `cost` | 누적 usd=1.0 | 관측 시각=2026-09-20T00:00:00Z | prev=x\n'
+} > "$PR/recl-pend.md"
+fx_age_file "$PR/recl-pend.md" 864000
+{
+  printf '# 파이프라인 런 보고서 — recl-open\n\n'
+  printf -- '- `segment` | id=S1 | 상태=실행중 | prev=x\n'
+  printf -- '- `cost` | 누적 usd=1.0 | 관측 시각=2026-09-20T00:00:00Z | prev=x\n'
+} > "$PR/recl-open.md"
+
+# T38 — a run directory without `ledger-path` whose every entry is ten days
+# old: `started-at`, halt records (one past the cut size, an answer file and a
+# link among them), logs and a link out of the run directory.
+OLD_SHELL="$XDG_STATE_HOME/cc-cmds/run/old-shell"
+mkdir -p "$OLD_SHELL/halt/shift" "$OLD_SHELL/log"
+printf '1790812800\n' > "$OLD_SHELL/started-at"
+printf '첫 기록 본문\n' > "$OLD_SHELL/halt/A#1.md"
+pyq -c 'import sys; open(sys.argv[1], "w").write("a" * 9000)' "$OLD_SHELL/halt/B#1.md"
+printf '답\n' > "$OLD_SHELL/halt/A#1.answer.md"
+printf '교대 기록\n' > "$OLD_SHELL/halt/shift/C#1.md"
+printf '런 디렉터리 밖 비밀\n' > "$WORK/outside.md"
+ln -s "$WORK/outside.md" "$OLD_SHELL/halt/link.md"
+ln -s "$WORK/outside.md" "$OLD_SHELL/log/link.err"
+: > "$OLD_SHELL/log/A#1.err"
+printf 'x\n' > "$OLD_SHELL/log/A#1.sup.log"
+OLD_T=$(( $(date +%s) - 864000 ))
+pyq -c 'import os, sys
+t = int(sys.argv[2])
+for d, dirs, files in os.walk(sys.argv[1], topdown=False):
+    for n in files + dirs:
+        os.utime(os.path.join(d, n), (t, t), follow_symlinks=False)
+os.utime(sys.argv[1], (t, t))' "$OLD_SHELL" "$OLD_T"
+
+# T39 — a finished run with one segment merged and then marked 완료, and one
+# marked 완료 with no merge.
+fx_mkrun seg-merge; fx_ledger_path; fx_segment S1 머지됨; fx_segment S1 완료; fx_segment S2 완료; fx_done
+
 snapshot_tree() {
   pyq -c '
 import hashlib, os, sys
@@ -313,6 +357,63 @@ check "T5 .git 없는 바탕의 원장은 회수되지 않는다" \
 check "T5 .git 없는 바탕의 런도 런 디렉터리로는 보인다" \
   "$(jq_body '[r["id"] for r in d["runs"] if r["id"]=="nogit-run"]')" "['nogit-run']"
 
+# T37 — a reclaimed run that is not terminal is 버려짐 and hidden, whether it
+# holds an open approval or its ledger grew a moment ago.
+check "T37 종단이 아닌 회수 런 둘은 기본 목록에 없다" \
+  "$(jq_body '[r["id"] for r in d["runs"] if r["id"] in ("recl-pend","recl-open")]')" "[]"
+get "$P1" '/api/runs?days=all&dead=1' >/dev/null
+check "T37 dead=1 에서 그 둘은 버려짐·dead·숨김이다" \
+  "$(jq_body 'sorted((r["id"], r["state"], r["attention"], r["hidden"]) for r in d["runs"] if r["id"] in ("recl-pend","recl-open"))')" \
+  "[('recl-open', '버려짐', 'dead', True), ('recl-pend', '버려짐', 'dead', True)]"
+check "T37 열린 승인은 회수 런에서도 waiting 에 남는다" \
+  "$(jq_body '[[w["ref"] for w in r["waiting"]] for r in d["runs"] if r["id"]=="recl-pend"]')" "[['Q1']]"
+check "T37 회수된 종단 런은 그대로 종단이다" \
+  "$(jq_body '[(r["state"], r["hidden"]) for r in d["runs"] if r["id"]=="reclaimed-run"]')" "[('종단', False)]"
+
+# T38 — the hidden count and the "N of M" total are counted inside the chosen
+# period and base, with a ledger-less directory timed by its latest file.
+ids_at() {
+  # ids_at <query> — sorted ids of one list request, its `hidden` after a tab.
+  get "$P1" "/api/runs?$1" >/dev/null
+  jq_body '"%s\t%s" % (sorted(r["id"] for r in d["runs"]), d["hidden"])'
+}
+for q in "days=3" "days=30" "days=all" "days=all&base=$BASE"; do
+  shown=$(ids_at "$q"); all=$(ids_at "$q&dead=1")
+  check "T38 $q 에서 버려진 런 보기로 늘어나는 행 수가 숨긴 수와 같다" \
+    "$(pyq -c 'import ast,sys
+a, h = sys.argv[1].split("\t"); b, h1 = sys.argv[2].split("\t")
+print(len(ast.literal_eval(b)) - len(ast.literal_eval(a)) == int(h) and int(h1) == 0)' "$shown" "$all")" "True"
+done
+check "T38 열흘 전 껍데기는 days=3 에서 보기를 켜도 없다" \
+  "$(ids_at 'days=3&dead=1' | pyq -c 'import sys; print("old-shell" in sys.stdin.read())')" "False"
+check "T38 열흘 전 껍데기는 days=all 에서 보기를 켜면 있다" \
+  "$(ids_at 'days=all&dead=1' | pyq -c 'import sys; print("old-shell" in sys.stdin.read())')" "True"
+get "$P1" '/api/runs?days=all&dead=1' >/dev/null
+check "T38 껍데기 행의 시각은 가장 늦은 파일 시각이다" \
+  "$(jq_body '[(r["ended_at"], r["last_growth"]) for r in d["runs"] if r["id"]=="old-shell"]')" "[($OLD_T, $OLD_T)]"
+get "$P1" "/api/runs?days=all&dead=1&base=$BASE" >/dev/null
+check "T38 레포를 고르면 원장 없는 디렉터리는 행에도 숨긴 수에도 없다" \
+  "$(jq_body '[r["id"] for r in d["runs"] if r["base"] is None]')" "[]"
+
+# T39 — a segment that went through 머지됨 counts as merged when it ends 완료.
+get "$P1" '/api/runs?days=all' >/dev/null
+check "T39 머지 뒤 완료는 머지, 머지 없는 완료는 done 이다" \
+  "$(jq_body '[(r["seg"]["total"], r["seg"]["merged"], r["seg"]["done"]) for r in d["runs"] if r["id"]=="seg-merge"]')" "[(2, 1, 1)]"
+
+# T40 — the detail of a ledger-less directory shows what is left in it.
+check "T40 원장 없는 디렉터리의 상세는 200 이다" "$(get "$P1" '/api/runs/old-shell')" "200"
+check "T40 껍데기 상세의 표지·경로·이유·시각" \
+  "$(jq_body '(d["shell"], d["id"], d["run_dir"] == __import__("os").path.abspath("'"$OLD_SHELL"'"), d["reason"], d["started_at"], d["last_file_at"])')" \
+  "(True, 'old-shell', True, 'ledger-path 없음', 1790812800, $OLD_T)"
+check "T40 중단 기록은 답 파일과 링크를 빼고 halt/shift 까지 이름순이다" \
+  "$(jq_body '([h["name"] for h in d["halts"]], d["halts_more"])')" "(['halt/A#1.md', 'halt/B#1.md', 'halt/shift/C#1.md'], 0)"
+check "T40 중단 기록 본문은 8192 바이트에서 자른다" \
+  "$(jq_body '[len(h["text"].encode()) for h in d["halts"]]')" "[18, 8192, 14]"
+check "T40 로그는 링크를 빼고 이름순이다" "$(jq_body '(d["logs"], d["logs_more"])')" "(['A#1.err', 'A#1.sup.log'], 0)"
+check "T40 런 디렉터리 밖 파일 내용은 응답에 없다" \
+  "$(pyq -c 'import sys; print("비밀" in open(sys.argv[1], encoding="utf-8").read())' "$WORK/body")" "False"
+check "T40 원장도 디렉터리도 없는 id 는 404 다" "$(get "$P1" '/api/runs/no-such-dir')" "404"
+
 # T2
 get "$P1" '/api/runs/golden-run' >/dev/null
 check "T2 세그먼트가 기대와 같다 (되풀이 키, 펜스 값, 두 H1, 반쪽 줄 제외)" \
@@ -364,6 +465,15 @@ t7_moved() { [ "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" = "20
 wait_until t7_moved
 check "T7 파일이 그대로여도 스테이지가 죽으면 앞 ETag 에 200" "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" "200"
 check "T7 그 런의 상태가 바뀌어 있다" "$(jq_body 'd["summary"]["state"]')" "진행중"
+
+# T15 — the served screen draws the halt record's options and keeps the
+# question's line breaks.
+get "$P1" '/app.css' >/dev/null
+check "T15 받은 app.css 의 .wrest 규칙이 줄 구분을 지킨다" \
+  "$(grep -c '^\.wrest {.*white-space: pre-wrap' "$WORK/body")" "1"
+get "$P1" '/app.js' >/dev/null
+check "T15 받은 app.js 가 대기 항목의 선택지를 그린다" \
+  "$(grep -q 'w\.options' "$WORK/body" && printf 있음 || printf 없음)" "있음"
 
 # T13
 get "$P1" '/' >/dev/null; get "$P1" '/run/golden-run' >/dev/null; get "$P1" '/app.js' >/dev/null
@@ -647,6 +757,30 @@ sr '세그먼트=B' '스테이지=B' '종류=implement' '실행 버전=2' '종�
 fx_stage_live A; fx_stage_meta A review 2
 fx_stage_live B; fx_stage_meta B implement 2
 
+# Two targets whose main worktrees share a prefix, and pull requests named by
+# segment, checks and 원격 판독 rows: A's worktree is cut from /w/cc-cmds, B's
+# only pull request is in a checks row, C's two numbers are in 원격 판독 rows,
+# D's worktree is only in the manifest's adoption row, and two checks rows have
+# no segment — one a number B already holds, one a number no segment holds.
+fx_mkrun nb-multi; FX_LEDGER="$NBP/nb-multi.md"; : > "$FX_LEDGER"; fx_ledger_path; fx_heartbeat 0 5
+{
+  printf '# 파이프라인 런 매니페스트 — nb-multi\n\n## 대상\n'
+  printf -- '- `target` | 별칭=cc | 메인 워크트리=/w/cc | 원격 슬러그=Own/cc | 절단점=머지\n'
+  printf -- '- `target` | 별칭=cc-cmds | 메인 워크트리=/w/cc-cmds | 원격 슬러그=Own/cc-cmds | 절단점=머지\n\n'
+  printf -- '- `세그먼트 입양` | 세그먼트=D | 브랜치=seg/d | 워크트리=/w/cc-run-x-D\n\n## 실행 계획\n\n```json\n'
+  printf '{"steps":[{"id":"I1","skill":"implement"}]}\n```\n\n## 인가\n\n**벽시계 마감**: 없음\n'
+} > "$NBP/nb-multi.plan.md"
+fx_row 'segment' 'id=A' '상태=실행중' 'PR=31' '워크트리=/w/cc-cmds-run-x-A'
+fx_row 'segment' 'id=B' '상태=실행중'
+fx_row 'segment' 'id=C' '상태=실행중' '워크트리=/w/cc-run-x-C'
+fx_row 'segment' 'id=D' '상태=실행중' 'PR=35' '워크트리=-'
+fx_row 'checks' 'PR=Other/b#32' 'head sha=s1' '상태=진행중' '세그먼트=B'
+fx_row '원격 판독' '세그먼트=B' 'PR=32' 'PR 상태=OPEN'
+fx_row '원격 판독' '세그먼트=C' 'PR=33' 'PR 상태=CLOSED'
+fx_row '원격 판독' '세그먼트=C' 'PR=34' 'PR 상태=OPEN'
+fx_row 'checks' 'PR=Other/b#32' 'head sha=s2' '상태=통과' '세그먼트=-'
+fx_row 'checks' 'PR=Own/cc#36' 'head sha=s3' '상태=통과' '세그먼트=-'
+
 # An experiment base: under `<state home>/cc-cmds/`, as a suite's scratch tree is.
 EBP="$NX/cc-cmds/exp/repo/docs/pipeline-run"
 mkdir -p "$EBP"
@@ -699,9 +833,62 @@ NEW_KEYS="['attention', 'deadline', 'deadline_left_s', 'elapsed_s', 'ended_day',
 check "T15 답 없는 기록이 있는 두 시간 무성장 런은 버려짐·dead·숨김이다" \
   "$(row_of need-dead '(r["state"], r["attention"], r["hidden"], r["seat_active"])' 3)" "[('버려짐', 'dead', True, False)]"
 check "T15 그 런이 기본 목록에 없다" "$(nq "'need-dead' in [r['id'] for r in M.runs(now=now)['runs']]")" "False"
-check "T15 waiting 에 기록의 질문 문면이 공백을 접어 담긴다" \
+check "T15 waiting 에 기록의 질문 문면이 줄 구분과 들여쓰기를 지키고 줄 안의 공백만 접어 담긴다" \
   "$(row_of need-dead '[(w["kind"], w["text"], w["returned"], w["recommend"]) for w in r["waiting"]]' 3)" \
-  "[[('중단 기록', '어느 쪽으로 갈까요 둘째 줄입니다', False, '\`재시도\`')]]"
+  "[[('중단 기록', '어느 쪽으로 갈까요\\n  둘째 줄입니다', False, '\`재시도\`')]]"
+check "T15 상세의 중단 기록 항목에 선택지가 라벨과 설명으로 실린다" \
+  "$(nq "[w['options'] for w in M.detail('need-dead', now=now)['waiting']]")" \
+  "[[{'label': '재시도', 'text': '다시 돈다'}]]"
+check "T15 목록 행의 대기 항목에는 상세에서만 쓰는 필드가 없다" \
+  "$(row_of need-dead '[sorted(set(w) & {"options", "gist", "risk", "recommend_reason"}) for w in r["waiting"]]' 3)" \
+  "[[[]]]"
+
+# T15 — a halt record whose question carries a bulleted line, an indented line
+# and a line shaped like an option, with the three fields the run detail shows.
+# The run sits in a run root of its own, so the counts T19 asserts do not move.
+XDG_STATE_HOME="$WORK/hx"
+HXR="$XDG_STATE_HOME/cc-cmds/run"
+mkdir -p "$HXR"
+fx_mkrun halt-multi; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 7200
+mkdir -p "$FX_RUN_DIR/halt"
+cat > "$FX_RUN_DIR/halt/S1#1.md" <<'EOF'
+<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator -->
+**스킬**: implement-unattended
+**스텝**: Step 3 — 픽스처
+**분류**: gate-unanswerable
+**질문 문면**:   첫 줄   질문입니다
+- 점 목록 줄
+  들여쓴	  줄
+- `X` — 질문 안에 인용한 줄
+
+
+**판정 요지**: 요지 첫 줄
+요지 둘째 줄
+**선택지**:
+- `가` — 가 설명
+- `나` — 나 설명
+- `다`
+**추천**: `가`
+**추천 근거**: 근거입니다
+**선택지 리스크**: 가 — 위험 하나 / 나 — 위험 둘
+<!-- /cc-pipeline-halt v1 -->
+EOF
+XDG_STATE_HOME="$NX"
+hx_wait() {
+  # hx_wait <expression over w> — the expression per waiting item of halt-multi's detail, as JSON.
+  nq "json.dumps([($1) for w in m.Model(root='$HXR').detail('halt-multi', now=now)['waiting']], ensure_ascii=False)"
+}
+check "T15 여러 줄 질문이 줄 구분·들여쓰기를 지키고 블록 끝의 빈 줄은 빠진다" \
+  "$(hx_wait 'w["text"]')" '["첫 줄 질문입니다\n- 점 목록 줄\n  들여쓴 줄\n- `X` — 질문 안에 인용한 줄"]'
+check "T15 선택지는 선택지 블록의 줄만 셋이고 질문 안의 인용 줄은 들지 않는다" \
+  "$(hx_wait 'w["options"]')" \
+  '[[{"label": "가", "text": "가 설명"}, {"label": "나", "text": "나 설명"}, {"label": "다", "text": null}]]'
+check "T15 판정 요지·선택지 리스크·추천 근거가 실린다" \
+  "$(hx_wait '[w["gist"], w["risk"], w["recommend_reason"]]')" \
+  '[["요지 첫 줄\n요지 둘째 줄", "가 — 위험 하나 / 나 — 위험 둘", "근거입니다"]]'
+check "T15 목록 행의 그 항목에는 상세에서만 쓰는 필드가 없다" \
+  "$(nq "[sorted(w) for r in m.Model(root='$HXR').runs(days='all', dead=True, exp=True, now=now)['runs'] if r['id'] == 'halt-multi' for w in r['waiting']]")" \
+  "[['class', 'kind', 'recommend', 'ref', 'returned', 'since', 'skill', 'step', 'text']]"
 check "T15 활성 좌석의 기간 밖 need 런이 기본 목록에 보이고 band 는 그대로다" \
   "$(nq "[(r['attention'], r['band']) for r in M.runs(now=now)['runs'] if r['id'] == 'need-old']")" \
   "[('need', 'older')]"
@@ -725,17 +912,20 @@ check "T17 끝난 런의 남은 기록은 ended 에 두 항목이다" \
   "[('종단', 'ended', ['승인', '중단 기록'])]"
 check "T17 기간 밖의 끝난 런은 기본 목록에 없다" "$(nq "'ended-old' in [r['id'] for r in M.runs(now=now)['runs']]")" "False"
 
-# T18 — reclaimed runs follow the state rule and never need a person.
-check "T18 회수 런의 열린 승인은 승인대기·watch 이고 waiting 에 담긴다" \
+# T18 — reclaimed runs are 종단 or 버려짐 and never need a person.
+check "T18 열린 승인이 있는 회수 런은 버려짐·dead 이고 waiting 에 담긴다" \
   "$(row_of rec-pend '(r["state"], r["attention"], [w["ref"] for w in r["waiting"]], r["now"], r["result"])' all)" \
-  "[('승인대기', 'watch', ['Q1'], None, None)]"
+  "[('버려짐', 'dead', ['Q1'], None, None)]"
 check "T18 오래 자라지 않은 회수 런은 기본 목록에 없다" "$(nq "'rec-pend' in [r['id'] for r in M.runs(now=now)['runs']]")" "False"
 check "T18 모두 끝난 회수 런은 종단·ended·미상이다" \
   "$(row_of rec-done '(r["state"], r["attention"], r["result"])' all)" \
   "[('종단', 'ended', {'class': '미상', 'label': None, 'line': None})]"
 
-# T19 — the two hiding reasons and the experiment toggle.
-for t in "False False|3|2" "True False|4|0" "False True|1|2" "True True|1|0"; do
+# T19 — the two hiding reasons and the experiment toggle. Hidden with both
+# toggles off: need-dead, cache-dead, the reclaimed rec-pend and the shell
+# nx-shell; exp-dead joins them when experiments are shown. With dead=True no
+# row is hidden, the shell included.
+for t in "False False|4|2" "True False|5|0" "False True|0|2" "True True|0|0"; do
   q=${t%%|*}; e=${q% *}; d=${q#* }; rest=${t#*|}
   check "T19 exp=$e dead=$d 의 숨긴 수와 실험 숨긴 수" \
     "$(nq "(lambda R: (R['hidden'], R['hidden_experiment']))(M.runs(days='all', exp=$e, dead=$d, now=now))")" \
@@ -751,6 +941,8 @@ check "T19 실험 런의 비용은 exp=1 일 때만 합계에 든다" \
   "[0.0, 7.0]"
 check "T19 base 없는 런이 섞여도 by_base 에 열쇠 - 가 있다" \
   "$(nq "'-' in M.runs(days='all', dead=True, now=now)['totals']['by_base']")" "True"
+# The one hidden run of that base is its reclaimed rec-pend; nx-shell, outside
+# every base, is not counted.
 check "T19 고른 레포 밖의 런은 어느 숨긴 수에도 들지 않는다" \
   "$(nq "(lambda R: (R['hidden'], R['hidden_experiment']))(M.runs(days='all', base='$NB', now=now))")" "(1, 0)"
 
@@ -863,6 +1055,9 @@ check "T26 PR 주소 (레포= 우선, 단일 대상 슬러그)" "$(row_of nb-anc
   "[[{'seg': 'A', 'number': 11, 'url': 'https://github.com/Other/repo/pull/11'}, {'seg': 'B', 'number': 12, 'url': 'https://github.com/Nharu/cc-cmds/pull/12'}]]"
 check "T26 슬러그를 정할 수 없거나 꼴이 아니면 url 이 null 이다" \
   "$(row_of nb-two '[p["url"] for p in r["prs"]]' all)" "[[None, None]]"
+check "T26 PR 은 segment·checks·원격 판독 행에서 모이고 레포는 checks 슬러그·워크트리 대응·입양 워크트리로 정해진다" \
+  "$(row_of nb-multi '[(p["seg"], p["number"], p["url"]) for p in r["prs"]]' all)" \
+  "[[('A', 31, 'https://github.com/Own/cc-cmds/pull/31'), ('D', 35, 'https://github.com/Own/cc/pull/35'), ('B', 32, 'https://github.com/Other/b/pull/32'), ('C', 33, 'https://github.com/Own/cc/pull/33'), ('C', 34, 'https://github.com/Own/cc/pull/34'), ('-', 36, 'https://github.com/Own/cc/pull/36')]]"
 check "T26 링크" \
   "$(nq "(lambda L: (L['branches'], L['design_doc'], L['report'], L['review_reports'], L['ledger'] == '$NBP/nb-anchor.md', L['manifest'] == '$NBP/nb-anchor.plan.md'))(M.detail('nb-anchor', now=now)['links'])")" \
   "([{'seg': 'A', 'branch': 'seg/a'}, {'seg': 'B', 'branch': 'seg/b'}], '/d/doc.md', '/d/report.md', [{'seg': 'A', 'cycle': '1', 'path': '/r/a1.md'}], True, True)"
@@ -1110,6 +1305,14 @@ rx_run iv-ps;    fx_segment S1 실행중; fx_heartbeat 0 7200; fx_stage_dead S1
 rx_run rx-gone;  fx_segment S1 머지됨; fx_done
 mkdir -p "$RXR/rx-shell"
 mkdir -p "$RXR/rx-empty"; : > "$RXR/rx-empty/ledger-path"
+# T43 — runs of their own, since T33 has already moved the iv-* runs. qk-halt
+# has its `halt/` before the first evaluation, so a new record moves `halt/`
+# and not the run directory.
+rx_run qk-led;   fx_segment S1 실행중; fx_heartbeat 0 7200
+rx_run qk-entry; fx_segment S1 실행중; fx_heartbeat 0 5; fx_approval A1 대기
+rx_run qk-halt;  fx_segment S1 머지됨; fx_done; mkdir -p "$FX_RUN_DIR/halt"
+rx_run qk-pid;   fx_segment S1 실행중; fx_heartbeat 0 7200; fx_stage_dead S1
+LC_ALL=C ps -o lstart= -p "$RX_LIVE" 2>/dev/null | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//' > "$FX_RUN_DIR/S1.start"
 XDG_STATE_HOME="$NX"
 
 cat > "$WORK/rx.py" <<'PY'
@@ -1320,7 +1523,10 @@ say("T33 회수된 런은 ps 읽기가 실패해도 재사용된다", seen.count
 R = m.Model(root=root)
 M2 = m.Model(root=root)
 M2.lookup = lambda rid: (M2.discover(), M2.find(rid))[1]
-say("T34 껍데기 런의 상세는 둘 다 없음이다", R.detail("rx-shell", now=NOW) is None and M2.detail("rx-shell", now=NOW) is None)
+sh1, sh2 = R.detail("rx-shell", now=NOW), M2.detail("rx-shell", now=NOW)
+say("T34 껍데기 런의 상세는 둘 다 같은 껍데기 상세다",
+    sh1 is not None and sh1.get("shell") is True and js(sh1) == js(sh2), js(sh1))
+say("T34 껍데기 상세는 원천을 남기지 않는다", "rx-shell" not in R.sources, js(sorted(R.sources)))
 for rid in ("rx-empty", "rx-rec", "rx-recw", "rx-end", "no-such-run"):
     say("T34 %s 상세가 전체 탐색과 같다" % rid, js(R.detail(rid, now=NOW)) == js(M2.detail(rid, now=NOW)))
 R.detail("rx-gone", now=NOW)
@@ -1361,18 +1567,255 @@ started, release = threading.Event(), threading.Event()
 def slow():
     started.set()
     release.wait(20)
-    return {"runs": []}
+    return m.ListSnapshot(NOW, [], 0, "UTC")
 
 
-th = threading.Thread(target=lambda: st.tick(("runs", "all"), slow))
+st.list_model.snapshot = slow
+th = threading.Thread(target=lambda: st.runs_entry("all", None, False, False))
 th.start()
 started.wait(10)
 entry = st.tick(("detail", "rx-end"), lambda: st.detail_model.detail("rx-end", now=NOW))
-blocked = th.is_alive() and not release.is_set()
+blocked = th.is_alive() and st.list_lock.locked() and not release.is_set()
 release.set()
 th.join(20)
 say("T36 목록 계산이 락을 쥔 동안 상세 틱이 끝난다", blocked and entry is not None and b"rx-end" in entry[0])
-say("T36 목록 틱도 풀린 뒤 끝난다", not th.is_alive())
+say("T36 목록 요청도 계산이 풀린 뒤 끝난다", not th.is_alive())
+
+
+def counting_snapshot(st, pause, make=None):
+    """Replace the list model's snapshot with one that sleeps `pause` first and
+    counts its calls; `make` builds the snapshot instead of the real one."""
+    calls = []
+    real = st.list_model.snapshot
+
+    def wrapped(now=None):
+        calls.append(time.monotonic())
+        time.sleep(pause)
+        return make(len(calls)) if make else real(now)
+
+    st.list_model.snapshot = wrapped
+    return calls
+
+
+def timed(fn):
+    t0 = time.monotonic()
+    out = fn()
+    return out, time.monotonic() - t0
+
+
+# T41 — a computation longer than the tick is still reused, and requests with
+# different filters wait on one computation rather than queueing behind each
+# other.
+st = d.State(1, "t", "v", root, {})
+calls = counting_snapshot(st, 3.5)
+ends = {}
+
+
+def ask(days):
+    st.runs_entry(days, None, False, False)
+    ends[days] = time.monotonic()
+
+
+t0 = time.monotonic()
+ths = [threading.Thread(target=ask, args=(days,)) for days in ("3", "7", "30", "all")]
+for t in ths:
+    t.start()
+for t in ths:
+    t.join(30)
+took = [ends[k] - t0 for k in sorted(ends)]
+say("T41 서로 다른 필터 넷의 동시 요청이 계산 하나를 함께 기다린다", len(calls) == 1, "계산=%d" % len(calls))
+say("T41 네 요청이 계산 한 번 시간 안에 모두 끝난다",
+    len(ends) == 4 and max(took) < 6.0, js([round(x, 2) for x in took]))
+say("T41 네 요청이 끝난 시각의 차가 1초보다 작다",
+    len(ends) == 4 and max(ends.values()) - min(ends.values()) < 1.0, js([round(x, 2) for x in took]))
+(_e, same) = timed(lambda: st.runs_entry("3", None, False, False))
+(_e, other) = timed(lambda: st.runs_entry("all", "no-such-base", True, True))
+say("T41 계산이 3초를 넘어도 같은 필터와 새 필터가 새 계산 없이 1초 안에 돌아온다",
+    len(calls) == 1 and same < 1.0 and other < 1.0, "계산=%d 같은=%.2f 새=%.2f" % (len(calls), same, other))
+
+
+# T42 — a stale snapshot answers at once while one background computation
+# makes the next, the freshness is counted from the end of a computation, and
+# a failed computation keeps the snapshot it had.
+class Boom(Exception):
+    pass
+
+
+fail_next = []
+
+
+def marked(n):
+    if fail_next:
+        fail_next.pop()
+        raise Boom("픽스처 실패")
+    return m.ListSnapshot(NOW + n, [], 0, "UTC")
+
+
+def settle(st, limit=10.0):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        with st.cache_lock:
+            if not st.computing:
+                return True
+        time.sleep(0.02)
+    return False
+
+
+st = d.State(1, "t", "v", root, {}, tick_s=0.2)
+calls = counting_snapshot(st, 0.5, marked)
+b1 = st.runs_entry("3", None, False, False)
+b1again = st.runs_entry("3", None, False, False)
+say("T42 신선 기한 안의 요청은 계산을 시작하지 않는다",
+    len(calls) == 1 and b1again == b1 and not st.computing, "계산=%d" % len(calls))
+time.sleep(1.1)
+(b_stale, t_stale) = timed(lambda: st.runs_entry("3", None, False, False))
+(b_other, _t) = timed(lambda: st.runs_entry("3", None, False, False))
+say("T42 기한이 지난 뒤의 요청은 직전 본문을 0.3초 안에 돌려준다",
+    b_stale == b1 and b_other == b1 and t_stale < 0.3, "%.2f" % t_stale)
+say("T42 그 사이 다른 요청은 둘째 계산을 시작하지 않는다", st.attempt == 2, "시도=%d" % st.attempt)
+settle(st)
+b2 = st.runs_entry("3", None, False, False)
+say("T42 계산이 끝난 뒤의 요청은 새 본문과 다른 ETag 를 받는다",
+    len(calls) == 2 and b2[0] != b1[0] and b2[1] != b1[1], "계산=%d" % len(calls))
+time.sleep(1.1)
+fail_next.append(1)
+b_keep = st.runs_entry("3", None, False, False)
+settle(st)
+b_keep2 = st.runs_entry("3", None, False, False)
+say("T42 계산이 실패해도 직전 본문이 계속 나간다",
+    b_keep == b2 and b_keep2 == b2 and st.failure is not None and st.failure[0] == 3,
+    "실패=%r" % (st.failure,))
+say("T42 실패 뒤 기한 지난 요청이 다시 계산한다", st.attempt == 4, "시도=%d" % st.attempt)
+settle(st)
+b3 = st.runs_entry("3", None, False, False)
+say("T42 다시 한 계산의 결과가 나간다", b3[0] not in (b1[0], b2[0]))
+st = d.State(1, "t", "v", root, {}, tick_s=0.2)
+fail_next.append(1)
+counting_snapshot(st, 0.3, marked)
+got = None
+try:
+    st.runs_entry("3", None, False, False)
+except Boom as e:
+    got = e
+say("T42 스냅샷이 없을 때 계산이 실패하면 기다리던 요청이 그 예외를 받는다", isinstance(got, Boom), repr(got))
+# A later attempt that fails before the waiter wakes still ends the wait: the
+# waiter holds attempt 1 while a failure of attempt 2 is recorded.
+st = d.State(1, "t", "v", root, {}, tick_s=0.2)
+held, let_go = threading.Event(), threading.Event()
+
+
+def held_snapshot(now=None):
+    held.set()
+    let_go.wait(20)
+    return m.ListSnapshot(NOW, [], 0, "UTC")
+
+
+st.list_model.snapshot = held_snapshot
+waiter_got = []
+
+
+def waiter():
+    try:
+        st.runs_entry("3", None, False, False)
+        waiter_got.append("본문")
+    except Boom as e:
+        waiter_got.append(e)
+
+
+wt = threading.Thread(target=waiter, daemon=True)
+wt.start()
+held.wait(10)
+with st.cache_lock:
+    waiter_attempt = st.attempt
+    st.attempt = 2
+    st.failure = (2, Boom("뒤 시도 실패"))
+    st.list_ready.notify_all()
+wt.join(2)
+waiter_alive = wt.is_alive()
+let_go.set()
+wt.join(20)
+settle(st)
+say("T42 기다리는 요청 뒤의 시도가 실패해도 기다리던 요청이 그 예외를 받는다",
+    waiter_attempt == 1 and not waiter_alive and len(waiter_got) == 1 and isinstance(waiter_got[0], Boom),
+    "시도=%d 살아있음=%s 결과=%r" % (waiter_attempt, waiter_alive, waiter_got))
+
+
+# T43 — the list model with `full_every` compares the cheap key until a kept
+# run's full comparison is due.
+def qcase(label, rid, mutate, at_change):
+    Q = m.Model(root=root, full_every=30)
+    seen = counted(Q)
+    src = src_of(Q, rid)
+    tb = m.ProcTable()
+    Q.evaluate(src, tb, NOW)
+    Q.evaluate(src, tb, NOW)
+    say("T43 %s — 바뀌기 전에는 재사용된다" % label, seen.count(rid) == 1 and src.kept is not None, js(seen))
+    mutate()
+    if at_change != NOW:
+        Q.evaluate(src_of(Q, rid), tb, NOW)
+        say("T43 %s — full_due 전에는 그대로 재사용된다" % label, seen.count(rid) == 1, js(seen))
+    a = Q.evaluate(src_of(Q, rid), tb, at_change)
+    say("T43 %s — 새로 평가한다" % label, seen.count(rid) == 2, js(seen))
+    F = m.Model(root=root, reuse=False)
+    b = F.evaluate(src_of(F, rid), tb, at_change)
+    say("T43 %s — 새 평가와 같다" % label, js(a) == js(b), "%s / %s" % (a["state"], b["state"]))
+
+
+qcase("원장 행 추가", "qk-led",
+      lambda: append(ledger_of("qk-led"), "- `segment` | id=S2 | 상태=머지됨 | prev=x\n"), NOW)
+qcase("런 디렉터리 새 항목", "qk-entry", lambda: append(run_path("qk-entry", "extra"), "x\n"), NOW)
+
+
+def qk_halt():
+    with open(run_path("qk-halt", "halt", "S1#1.md"), "w") as f:
+        f.write("<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator -->\n"
+                "**스킬**: implement-unattended\n**스텝**: Step 3 — 픽스처\n**분류**: gate-unanswerable\n"
+                "**질문 문면**: 끝난 뒤 생긴 질문\n**선택지**:\n- `재시도` — 다시 돈다\n"
+                "**추천**: `재시도`\n<!-- /cc-pipeline-halt v1 -->\n")
+
+
+rd_before = os.stat(run_path("qk-halt")).st_mtime_ns
+qcase("halt/ 새 중단 기록", "qk-halt", qk_halt, NOW)
+say("T43 새 중단 기록은 런 디렉터리 mtime 을 바꾸지 않았다", os.stat(run_path("qk-halt")).st_mtime_ns == rd_before)
+qk_pid = run_path("qk-pid", "S1.pid")
+
+
+def qk_rewrite():
+    with open(qk_pid, "r+") as f:
+        f.seek(0)
+        f.truncate()
+        f.write(str(live_pid))
+
+
+qcase("pid 파일 제자리 재작성", "qk-pid", qk_rewrite, NOW + 60)
+
+Q = m.Model(root=root, full_every=30)
+Q.snapshot(NOW)
+kept_dirs = {s.run_dir for s in Q.sources.values() if s.kept is not None and s.run_dir}
+stamped = []
+real_stamp = m.dir_entries_stamp
+
+
+def counting_stamp(rd):
+    stamped.append(rd)
+    return real_stamp(rd)
+
+
+m.dir_entries_stamp = counting_stamp
+try:
+    snap = Q.snapshot(NOW)
+finally:
+    m.dir_entries_stamp = real_stamp
+say("T43 full_due 전 둘째 계산은 보관된 원천에 dir_entries_stamp 를 부르지 않는다",
+    len(kept_dirs) >= 5 and not set(stamped) & kept_dirs,
+    "보관=%d 부름=%s" % (len(kept_dirs), js(sorted(set(stamped) & kept_dirs))))
+before = js([r for r, _p in snap.pairs])
+F = m.Model(root=root, reuse=False)
+for f in (dict(days="3"), dict(days="7", dead=True), dict(days="30", exp=True),
+          dict(days="all", dead=True, exp=True)):
+    say("T43 스냅샷 하나의 %s 뷰가 새 평가의 runs() 와 같다" % js(f),
+        js(Q.view(snap, **f)) == js(F.runs(now=NOW, **f)))
+say("T43 view 뒤에도 스냅샷 행이 바뀌지 않는다", js([r for r, _p in snap.pairs]) == before)
 print("end\t-\t-")
 PY
 (cd "$ORCH" && env -u CC_CMDS_AUTOPILOT_TZ XDG_STATE_HOME="$WORK/rx" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ORCH" \
@@ -1385,7 +1828,7 @@ while IFS="$(printf '\t')" read -r kind label detail; do
     end) RX_END=yes ;;
   esac
 done < "$WORK/rx.out"
-check "T32–T36 의 파이썬 단언이 끝까지 돌았다" "$RX_END" "yes"
+check "T32–T36·T41–T43 의 파이썬 단언이 끝까지 돌았다" "$RX_END" "yes"
 [ "$RX_END" = yes ] || sed 's/^/  rx: /' "$WORK/rx.err" >&2
 
 # T28 — the HTTP layer over this root: the toggle reaches the tick cache, the
@@ -1454,6 +1897,141 @@ kill "$HOLDER_PID" 2>/dev/null; HOLDER_PID=""
 check "T29 거부된 preview 도 공용 서버의 기록을 만들지 않는다" \
   "$( [ -e "$PX/cc-cmds/dashboard" ] && printf 있음 || printf 없음 )" "없음"
 stop_in "$NX"
+XDG_STATE_HOME="$MAIN_XDG"
+
+# ---------------------------------------------------------------------------
+# T41 — A ledger with no `run` row takes its start only from rows that record
+# an event of the run itself. A `master 판독` or `pace` row records something
+# observed outside the run, so it is never a start; with nothing else the start
+# and the elapsed time stay empty; and a run-own stamp older than the run id's
+# date less fourteen hours is passed over. The runs sit in a root of their own.
+# ---------------------------------------------------------------------------
+XDG_STATE_HOME="$WORK/stx"
+STR="$XDG_STATE_HOME/cc-cmds/run"
+mkdir -p "$STR"
+fx_mkrun 20261208-5a000001; fx_ledger_path
+fx_row 'master 판독' '대상=cc-cmds' 'sha=abc' '관측=2026-11-02T12:35:21Z'
+fx_row 'pace' '관측=2026-11-02T12:40:00Z' '상태=정상'
+fx_row '교대 기동' '서수=1' '사유=킥오프' '기록 시각=2026-12-08T05:54:34Z'
+fx_row 'segment' 'id=A' '상태=실행중'
+fx_mkrun 20261208-5a000002; fx_ledger_path
+fx_row 'master 판독' '대상=cc-cmds' 'sha=abc' '관측=2026-11-02T12:35:21Z'
+fx_row 'pace' '관측=2026-11-02T12:40:00Z' '상태=정상'
+fx_row 'segment' 'id=A' '상태=실행중'
+fx_mkrun 20261208-5a000003; fx_ledger_path
+fx_row 'cost' '누적 usd=1.0' '스테이지 수=1' '관측 시각=2026-12-06T00:00:00Z'
+fx_row '승인' '승인 id=F1' '상태=승인' '대상=-' '절단점=경계' '질문 문면=q' '답변 문면=a' \
+  '발행 시각=2026-12-08T01:00:00Z' '해소 시각=2026-12-08T01:05:00Z'
+fx_row 'segment' 'id=A' '상태=실행중'
+stq() {
+  # stq <run-id> <expression over r (list row) and d (detail)> — over this root.
+  (cd "$ORCH" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, time
+import dashboard_read as m
+now = int(time.time())
+M = m.Model(root=sys.argv[1])
+r = [x for x in M.runs(days="all", dead=True, exp=True, now=now)["runs"] if x["id"] == sys.argv[2]][0]
+d = M.detail(sys.argv[2], now=now)
+print(eval(sys.argv[3]))' "$STR" "$1" "$2")
+}
+check "T41 run 행이 없으면 목록·상세의 시작은 교대 기동 시각이다" \
+  "$(stq 20261208-5a000001 '(r["started_at"], d["summary"]["started_at"], d["run_start"]) == (m.iso_epoch("2026-12-08T05:54:34Z"),) * 3')" "True"
+check "T41 경과는 master 판독 시각부터 재지 않는다" \
+  "$(stq 20261208-5a000001 'r["elapsed_s"] is not None and r["elapsed_s"] < now - m.iso_epoch("2026-11-02T12:35:21Z")')" "True"
+check "T41 런 자신의 행이 없으면 시작·경과를 비운다" \
+  "$(stq 20261208-5a000002 '(r["started_at"], r["elapsed_s"], d["summary"]["started_at"], d["run_start"])')" \
+  "(None, None, None, None)"
+check "T41 런 id 날짜의 하한보다 이른 시각은 시작이 아니다" \
+  "$(stq 20261208-5a000003 '(r["started_at"], d["run_start"]) == (m.iso_epoch("2026-12-08T01:00:00Z"),) * 2')" "True"
+XDG_STATE_HOME="$MAIN_XDG"
+
+# ---------------------------------------------------------------------------
+# T44 — a visual approval (an approval row reading `판단 부류=시각-승인`) carries
+# `visual` in the detail response only: the screens of its blocked segment's
+# slice, or every sidecar screen; the reason line when no screen has a canvas;
+# and the latest visual-judgement halt to answer. Each run has a base of its
+# own, so its design document and sidecar are its own.
+# ---------------------------------------------------------------------------
+XDG_STATE_HOME="$WORK/vix"
+VXR="$XDG_STATE_HOME/cc-cmds/run"
+mkdir -p "$VXR"
+vx_run() {
+  # vx_run <run-id> [<설계 문서 value, or - for none>] — a live run whose ledger
+  # sits in its own base, with one open visual approval blocking B and one open
+  # judgement approval of another class.
+  local doc="${2-docs/vdoc.md}"
+  VXB="$WORK/vxb/$1"; mkdir -p "$VXB/docs/pipeline-run" "$VXB/docs/visual"
+  fx_mkrun "$1"; FX_LEDGER="$VXB/docs/pipeline-run/$1.md"; : > "$FX_LEDGER"; fx_ledger_path
+  if [ "$doc" = "-" ]; then fx_row 'run' "run-id=$1"; else fx_row 'run' "run-id=$1" "설계 문서=$doc"; fi
+  fx_segment B 실행중; fx_heartbeat 0 5
+  fx_row '승인' '승인 id=V1' '상태=대기' '대상=-' '절단점=판단' '질문 문면=시각 승인 대기' '답변 문면=-' \
+    '막는 세그먼트=B' '판단 부류=시각-승인' '발행 시각=2026-12-01T00:00:00Z' '해소 시각=-'
+  fx_row '승인' '승인 id=V2' '상태=대기' '대상=-' '절단점=판단' '질문 문면=다른 판단' '답변 문면=-' \
+    '막는 세그먼트=B' '판단 부류=감사-발견' '발행 시각=2026-12-01T00:00:00Z' '해소 시각=-'
+}
+vx_doc() {
+  # vx_doc <화면 line or - for none> — the design document with a slice B.
+  { printf '# 문서\n\n## 구현 슬라이싱\n\n### 슬라이스 A — 다른 것\n**화면**: s2\n\n### 슬라이스 B — 볼 것\n**스킬**: implement\n'
+    [ "$1" = "-" ] || printf '**화면**: %s\n' "$1"
+    printf '\n## 다음 섹션\n\n### 슬라이스 B\n**화면**: s2\n'; } > "$VXB/docs/vdoc.md"
+}
+vx_side() {
+  # vx_side <id=artifact value>... — the sidecar's screen blocks in order.
+  { printf '# 시각 사이드카\n\n### 묶음\n**아티팩트**: https://example.test/not-a-screen\n'
+    local s; for s in "$@"; do printf '\n### 화면 %s\n**상태**: 초안\n**아티팩트**: %s\n**아티팩트**: https://example.test/second\n' "${s%%=*}" "${s#*=}"; done
+  } > "$VXB/docs/visual/docs-vdoc.md"
+}
+vx_halt() {
+  # vx_halt <file name> <step> [<age seconds>] — a visual publish halt record.
+  mkdir -p "$FX_RUN_DIR/halt"
+  printf '<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator -->\n**스킬**: visual-publish-unattended\n**스텝**: %s\n**분류**: gate-unanswerable\n**질문 문면**: 시각 판정\n**선택지**:\n- `채택` — 고른다\n**추천**: `채택`\n<!-- /cc-pipeline-halt v1 -->\n' \
+    "$2" > "$FX_RUN_DIR/halt/$1"
+  [ -z "${3:-}" ] || fx_age_file "$FX_RUN_DIR/halt/$1" "$3"
+}
+U1=https://example.test/a/s1
+vx_run vis-pub; vx_doc 's1, s3'; vx_side "s1=$U1" 's2=(미발행)'
+vx_halt 'S2P#1.md' '시각-판정 — 첫 판정' 600; vx_halt 'S2P#2.md' '디자인-시스템-판정'; vx_halt 'S2P#3.md' '금지-후보'
+vx_run vis-all; vx_doc -; vx_side "s1=$U1" 's2=(미발행)'
+vx_run vis-none; vx_doc 's1'
+vx_run vis-noblk; vx_doc 's1'; printf '# 시각 사이드카\n\n### 묶음\n' > "$VXB/docs/visual/docs-vdoc.md"
+vx_run vis-unpub; vx_doc 's1'; vx_side 's1=(미발행)'
+vx_run vis-fail; vx_doc 's1'; vx_side 's1=(미발행)'; vx_halt 'S2P#1.md' '발행-실패 — 업로드 거절'
+vx_run vis-nodoc -
+vx_run vis-abs "$WORK/vxb/vis-abs/docs/vdoc.md"; vx_doc 's1, s3'; vx_side "s1=$U1"
+vx_run vis-out "$WORK/elsewhere/docs/vdoc.md"; vx_doc 's1'; vx_side "s1=$U1"
+vq() {
+  # vq <run-id> <expression over v (V1's visual), d (detail) and m> — over this root.
+  (cd "$ORCH" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, time
+import dashboard_read as m
+now = int(time.time())
+M = m.Model(root=sys.argv[1])
+d = M.detail(sys.argv[2], now=now)
+v = [w for w in d["waiting"] if w.get("ref") == "V1"][0].get("visual")
+print(eval(sys.argv[3]))' "$VXR" "$1" "$2")
+}
+check "T44 슬라이스 화면 목록이 있으면 그 화면만 목록 순서로, 사이드카에 없는 id 는 주소 없음" \
+  "$(vq vis-pub '(v["segment"], v["screens"], v["missing"])')" \
+  "('B', [{'id': 's1', 'url': '$U1'}, {'id': 's3', 'url': None}], None)"
+check "T44 답할 중단 기록은 시각-판정·디자인-시스템-판정 가운데 늦은 것이다" \
+  "$(vq vis-pub 'v["answer_ref"].endswith("/halt/S2P#2.md")')" "True"
+check "T44 판단 부류가 다른 승인에는 visual 이 없다" \
+  "$(vq vis-pub '[("visual" in w) for w in d["waiting"] if w.get("ref") == "V2"]')" "[False]"
+check "T44 상세를 만든 뒤에도 summary 의 대기 항목에 visual 이 없다" \
+  "$(vq vis-pub 'any("visual" in w for w in d["summary"]["waiting"])')" "False"
+check "T44 목록 응답의 대기 항목에 visual 이 없다" \
+  "$(vq vis-pub '[any("visual" in w for w in r["waiting"]) for r in M.runs(days="all", dead=True, exp=True, now=now)["runs"] if r["id"] == "vis-pub"]')" "[False]"
+check "T44 슬라이스에 화면 줄이 없으면 사이드카의 모든 화면이다" \
+  "$(vq vis-all '([s["id"] for s in v["screens"]], v["missing"], v["answer_ref"])')" "(['s1', 's2'], None, None)"
+check "T44 사이드카가 없으면 S2V 문면이다" "$(vq vis-none 'v["missing"]')" "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
+check "T44 화면 블록이 없으면 화면 없음 문면이다" "$(vq vis-noblk 'v["missing"]')" "캔버스 아직 없음 — 시각 사이드카에 화면이 없습니다"
+check "T44 모두 미발행이면 발행 전 문면이고 화면은 그대로 싣는다" \
+  "$(vq vis-unpub '(v["missing"], v["screens"])')" "('캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다', [{'id': 's1', 'url': None}])"
+check "T44 발행 실패 중단 기록이 있으면 발행 실패 문면이다" "$(vq vis-fail 'v["missing"]')" "캔버스 아직 없음 — S2P 발행이 실패해 중단 기록이 답을 기다립니다"
+check "T44 run 행에 설계 문서가 없으면 볼 화면 없음 문면이다" "$(vq vis-nodoc 'v["missing"]')" "볼 화면 없음 — 이 런에 설계 문서가 없습니다"
+check "T44 base 밑의 절대 경로 설계 문서는 상대 경로와 같게 읽는다" \
+  "$(vq vis-abs '(v["screens"], v["missing"])')" "([{'id': 's1', 'url': '$U1'}, {'id': 's3', 'url': None}], None)"
+check "T44 base 밖의 절대 경로 설계 문서는 사이드카 없음이다" "$(vq vis-out 'v["missing"]')" "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
 XDG_STATE_HOME="$MAIN_XDG"
 
 # ---------------------------------------------------------------------------

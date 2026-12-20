@@ -1181,13 +1181,15 @@ while IFS="$TAB" read -r a_id a_cp; do
 done <<EOF
 $(cc_open_approval_rows "$ledger" 2>/dev/null || true)
 EOF
+run_blocked=""
+cc_unresolved_blocked_into run_blocked "$ledger" 2>/dev/null || true
 while IFS="$TAB" read -r b_cause b_reason; do
   [ -n "$b_reason" ] || continue
   cause_word "$b_cause"
   add_row block-heading cut - 1 1 error.b "▲ 막힘 · run · $PANE_CAUSE"
   add_row block-reason wrap - 1 1 normal "$b_reason"
 done <<EOF
-$(cc_unresolved_blocked "$ledger" 2>/dev/null || true)
+$run_blocked
 EOF
 n_unres=0
 while IFS="$TAB" read -r c_kind c_subj c_cause c_reason c_obs; do

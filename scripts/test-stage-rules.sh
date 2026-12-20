@@ -76,8 +76,12 @@ WANT_STATUS="stage rules: ok unattended=2 bytes=$BYTES tokens~$TOK interactive=1
 RD="$WORK/run/instructions/personal"
 sr extract --source "$SRC" --out-dir "$RD"
 check "extract --out-dir: rc 0" "$RC" "0"
-check "extract --out-dir: 상태 줄 하나" "$OUT" "$WANT_STATUS"
+check "extract --out-dir: 실리는 크기 줄과 상태 줄 두 줄" "$OUT" \
+  "stage rules: carried max=$BYTES kind=all alert=24576 scope-unknown=0
+$WANT_STATUS"
 BSHA=$(printf '%s' "$WANT_BLOCK" | shasum -a 256 | cut -d' ' -f1)
+check "extract --out-dir: 범위 태그가 없으면 종류별 파일이 없다" \
+  "$(ls "$RD" | grep -c '^[0-9a-f]*\..*\.md$' || true)" "0"
 check "extract --out-dir: 내용 주소 파일" "$( [ -f "$RD/$BSHA.md" ] && sha_of "$RD/$BSHA.md")" "$BSHA"
 check "extract --out-dir: 포인터는 sha 와 원천 경로" "$(cat "$RD/current")" "$BSHA $SRC"
 check "extract --out-dir: 임시 파일이 남지 않는다" "$(ls -A "$RD" | grep -c '^\.' || true)" "0"
@@ -321,6 +325,264 @@ check "migrate: 런 id 아래에서도 원천 불변" "$(sha_of "$MSRC")" "$MSRC
 
 sr migrate --source "$MSRC" --out "$WORK/p4.md"
 check "migrate: 필수 인자 없으면 rc 2" "$RC" "2"
+
+# ---------- scope tags -----------------------------------------------------------
+
+bytes_of() { printf '%s' "$1" | wc -c | tr -d ' '; }
+
+SC="$WORK/scoped.md"
+printf '%s' '- [무인] plain rule
+- [무인:리뷰,구현] both rule
+    continued both
+- [무인:설계] design rule
+- [무인: 교대 , 교대 ] shift rule
+- [무인:구현,,리뷰] empty token rule
+- [무인:bogus] unknown rule
+- [무인:] empty list rule
+- [무인:구현]glued rule
+- [무인:구현 no close rule
+- [대화형] human rule
+' > "$SC"
+SC_CANON='- plain rule
+- [무인:구현,리뷰] both rule
+    continued both
+- [무인:설계] design rule
+- [무인:교대] shift rule
+- [무인:구현,,리뷰] empty token rule
+- [무인:bogus] unknown rule
+- [무인:] empty list rule
+'
+SC_ALL='- plain rule
+- both rule
+    continued both
+- design rule
+- shift rule
+- empty token rule
+- unknown rule
+- empty list rule
+'
+SC_BAD='- empty token rule
+- unknown rule
+- empty list rule
+'
+SC_IMPL="- plain rule
+- both rule
+    continued both
+$SC_BAD"
+SC_DESIGN="- plain rule
+- design rule
+$SC_BAD"
+SC_SHIFT="- plain rule
+- shift rule
+$SC_BAD"
+SC_OTHER="- plain rule
+$SC_BAD"
+
+sr extract --source "$SC"
+check "범위 extract: rc 0" "$RC" "0"
+check "범위 extract: 정규 블록은 정규화한 범위 태그와 원문 범위 미상 태그를 남긴다" \
+  "$(sha_of "$OUTF")" "$(printf '%s' "$SC_CANON" | shasum -a 256 | cut -d' ' -f1)"
+
+SCD="$WORK/scoped-run"
+sr extract --source "$SC" --out-dir "$SCD"
+SC_SHA=$(printf '%s' "$SC_CANON" | shasum -a 256 | cut -d' ' -f1)
+SC_ALLB=$(bytes_of "$SC_ALL")
+check "범위 extract --out-dir: 두 줄 (크기 줄의 최대는 동점에서 대응표 앞 종류)" "$OUT" \
+  "stage rules: carried max=$(bytes_of "$SC_IMPL") kind=implement alert=24576 scope-unknown=3
+stage rules: ok unattended=7 bytes=$SC_ALLB tokens~$(awk -v b="$SC_ALLB" 'BEGIN { printf "%d", b * 0.460 + 0.5 }') interactive=1 untagged=1 malformed=1"
+check "범위 extract --out-dir: 포인터 sha 는 정규 블록의 sha" "$(cat "$SCD/current")" "$SC_SHA $SC"
+check "범위 extract --out-dir: <sha>.md 는 전량 블록" "$(sha_of "$SCD/$SC_SHA.md")" \
+  "$(printf '%s' "$SC_ALL" | shasum -a 256 | cut -d' ' -f1)"
+for kind in design reconverge audit split implement lead-fix review visual visual-publish shift; do
+  check "범위 extract --out-dir: 종류별 파일 $kind 가 있다" \
+    "$([ -f "$SCD/$SC_SHA.$kind.md" ] && echo yes || echo no)" "yes"
+done
+check "범위 extract --out-dir: 대응표 밖 종류(generic) 파일은 없다" \
+  "$([ -e "$SCD/$SC_SHA.generic.md" ] && echo yes || echo no)" "no"
+check "범위 extract --out-dir: implement 는 그 종류의 불릿만, 태그를 지우고 원천 순서로" \
+  "$(sha_of "$SCD/$SC_SHA.implement.md")" "$(printf '%s' "$SC_IMPL" | shasum -a 256 | cut -d' ' -f1)"
+check "범위 extract --out-dir: lead-fix 는 구현·리뷰의 합집합" \
+  "$(sha_of "$SCD/$SC_SHA.lead-fix.md")" "$(printf '%s' "$SC_IMPL" | shasum -a 256 | cut -d' ' -f1)"
+check "범위 extract --out-dir: design 은 설계 불릿과 범위 없는·범위 미상 불릿" \
+  "$(sha_of "$SCD/$SC_SHA.design.md")" "$(printf '%s' "$SC_DESIGN" | shasum -a 256 | cut -d' ' -f1)"
+check "범위 extract --out-dir: reconverge 는 design 과 같다" \
+  "$(sha_of "$SCD/$SC_SHA.reconverge.md")" "$(printf '%s' "$SC_DESIGN" | shasum -a 256 | cut -d' ' -f1)"
+check "범위 extract --out-dir: 공백 있는 중복 토큰 교대는 shift 하나" \
+  "$(sha_of "$SCD/$SC_SHA.shift.md")" "$(printf '%s' "$SC_SHIFT" | shasum -a 256 | cut -d' ' -f1)"
+check "범위 extract --out-dir: 아무 토큰도 닿지 않는 audit 은 범위 없는·범위 미상 불릿만" \
+  "$(sha_of "$SCD/$SC_SHA.audit.md")" "$(printf '%s' "$SC_OTHER" | shasum -a 256 | cut -d' ' -f1)"
+check "범위 extract --out-dir: 임시 파일이 남지 않는다" "$(ls -A "$SCD" | grep -c '^\.' || true)" "0"
+
+# the order of the tokens is not a difference
+printf -- '- [무인:구현,리뷰] same rule\n' > "$WORK/order1.md"
+printf -- '- [무인:리뷰, 구현] same rule\n' > "$WORK/order2.md"
+sr extract --source "$WORK/order1.md"
+O1=$(sha_of "$OUTF")
+sr extract --source "$WORK/order2.md"
+check "범위 정규 블록: 토큰 순서만 다른 두 원천은 같은 바이트" "$(sha_of "$OUTF")" "$O1"
+check "범위 정규 블록: 정규 형태" "$OUT" "- [무인:구현,리뷰] same rule"
+
+# a source with scope-unknown bullets alone writes no kind file
+printf -- '- [무인:bogus] only unknown\n- [무인] plain\n' > "$WORK/unknown-only.md"
+UOD="$WORK/unknown-only-run"
+sr extract --source "$WORK/unknown-only.md" --out-dir "$UOD"
+check "범위 미상만: 종류별 파일 없음" "$(ls "$UOD" | grep -c '^[0-9a-f]*\..*\.md$' || true)" "0"
+has "범위 미상만: 크기 줄은 전량과 all" "$OUT" \
+  "stage rules: carried max=$(bytes_of '- only unknown
+- plain
+') kind=all alert=24576 scope-unknown=1"
+sr extract --source "$WORK/unknown-only.md"
+check "범위 미상만: 정규 블록은 원문 태그를 남긴다" "$OUT" "- [무인:bogus] only unknown
+- plain"
+
+# the tie of the carried size line: the table order decides, not the source order
+printf -- '- [무인:교대] bbb\n- [무인:설계] aaa\n' > "$WORK/tie.md"
+sr extract --source "$WORK/tie.md" --out-dir "$WORK/tie-run"
+has "실리는 크기 줄: 같은 바이트면 대응표에 먼저 나오는 종류" "$OUT" \
+  "stage rules: carried max=6 kind=design alert=24576 scope-unknown=0"
+
+sr extract --source "$UNT" --out-dir "$WORK/untagged-run3"
+check "실리는 크기 줄: 무태그 원천은 상태 줄 하나뿐" "$OUT" "stage rules: untagged — legacy v6 policy"
+
+# the malformed and no-scope branches of the boundary inputs
+sr status --source "$SC"
+check "범위 status: rc 0" "$RC" "0"
+has "범위 status: 태그 뒤 공백 없는 범위 태그는 malformed" "$OUT" "malformed tag line 9: [무인:구현]glued rule"
+has "범위 status: 닫는 ] 없는 범위 태그는 태그 없음" "$OUT" "untagged line 10: [무인:구현 no close rule"
+has "범위 status: scoped 줄" "$OUT" "scoped: 3 bullet(s)"
+has "범위 status: carried 구현" "$OUT" "carried 구현: 5 bullet(s), $(bytes_of "$SC_IMPL") bytes"
+has "범위 status: carried 설계" "$OUT" "carried 설계: 5 bullet(s), $(bytes_of "$SC_DESIGN") bytes"
+has "범위 status: carried 감사" "$OUT" "carried 감사: 4 bullet(s), $(bytes_of "$SC_OTHER") bytes"
+has "범위 status: carried 교대" "$OUT" "carried 교대: 5 bullet(s), $(bytes_of "$SC_SHIFT") bytes"
+has "범위 status: carried lead-fix" "$OUT" "carried lead-fix: 5 bullet(s), $(bytes_of "$SC_IMPL") bytes"
+has "범위 status: carried other kinds 는 전량" "$OUT" "carried other kinds: $SC_ALLB bytes"
+hasnt "범위 status: 경고선 아래면 알림 없음" "$OUT" "alert:"
+check "범위 status: 범위 미상 나열이 출력 맨 끝, next: 뒤" \
+  "$(printf '%s\n' "$OUT" | tail -n 3)" "scope-unknown line 6: [무인:구현,,리뷰] empty token rule
+scope-unknown line 7: [무인:bogus] unknown rule
+scope-unknown line 8: [무인:] empty list rule"
+check "범위 status: next: 가 범위 미상 나열보다 앞" \
+  "$(printf '%s\n' "$OUT" | awk '/^next:$/ { n = NR } /^scope-unknown line / && !s { s = NR } END { print (n && s && n < s) ? "before" : "after" }')" "before"
+has "범위 status: 범위 미상을 고치라는 next 항목" "$OUT" "  - fix the scope of each scope-unknown bullet"
+
+# the alert of a scoped source reads the largest block of a table kind
+mkscoped() { # mkscoped <file> <block bytes>
+  awk -v n="$(( $2 - 3 ))" 'BEGIN { printf "- [무인:구현] "; for (i = 0; i < n; i++) printf "x"; printf "\n" }' > "$1"
+}
+mkscoped "$WORK/s24576.md" 24576
+sr status --source "$WORK/s24576.md"
+hasnt "범위 status 24576: 경고선과 같은 값은 알림 없음" "$OUT" "alert:"
+hasnt "범위 status 24576: 알림이 없으면 scope-propose 안내 없음" "$OUT" "scope-propose"
+mkscoped "$WORK/s24577.md" 24577
+sr status --source "$WORK/s24577.md"
+has "범위 status 24577: 종류별 최대 알림 문구" "$OUT" \
+  "alert: the largest block a stage kind carries is 24577 bytes (implement), past 24576"
+hasnt "범위 status 24577: 범위가 있으면 옛 문구가 아니다" "$OUT" "every stage carries it"
+has "범위 status 24577: next 에 scope-propose" "$OUT" "stage-rules.sh scope-propose --source $WORK/s24577.md"
+sr status --source "$WORK/b24577.md"
+has "status 24577: 범위가 없어도 알림이면 next 에 scope-propose" "$OUT" "stage-rules.sh scope-propose --source $WORK/b24577.md"
+
+# ---------- scope-propose ---------------------------------------------------------
+
+HINTS="$WORK/hints.tsv"
+printf 'pattern\ttokens\tevidence\ncommit\t구현,리뷰\tx\nbrowser\t시각\tx\nmerge\t교대, 구현\tx\n' > "$HINTS"
+PS="$WORK/propose-src.md"
+printf '%s' '# heading
+- [무인] commit and merge rule
+- [무인] browser rule
+- [무인] nothing rule
+- [무인:설계] already rule
+- [무인:bogus] unknown rule
+- [대화형] commit human
+- untagged commit
+closing line without a newline' > "$PS"
+PS_SHA=$(sha_of "$PS")
+POUT="$WORK/scope-proposed.md"
+sr scope-propose --source "$PS" --out "$POUT" --hints "$HINTS"
+check "scope-propose: rc 0" "$RC" "0"
+check "scope-propose: 제안 파일은 원천에 범위 태그만 바꾼 것" "$(cat "$POUT")" '# heading
+- [무인:구현,리뷰,교대] commit and merge rule
+- [무인:시각] browser rule
+- [무인] nothing rule
+- [무인:설계] already rule
+- [무인:bogus] unknown rule
+- [대화형] commit human
+- untagged commit
+closing line without a newline'
+check "scope-propose: 바뀐 줄은 두 불릿의 첫 줄뿐" "$(diff "$PS" "$POUT" | grep -c '^[<>]' || true)" "4"
+check "scope-propose: 원천 sha 불변" "$(sha_of "$PS")" "$PS_SHA"
+has "scope-propose: 맞은 힌트의 합집합을 대응표 순서로" "$OUT" \
+  "$(printf 'line 2\t[무인:구현,리뷰,교대]\tcommit; merge\t24 bytes')"
+has "scope-propose: 힌트 하나" "$OUT" "$(printf 'line 3\t[무인:시각]\tbrowser\t15 bytes')"
+has "scope-propose: 맞은 힌트가 없으면 그대로" "$OUT" "$(printf 'line 4\t[무인]\tno hint\t15 bytes')"
+has "scope-propose: 이미 범위가 있으면 그대로" "$OUT" "$(printf 'line 5\t[무인:설계]\talready scoped\t15 bytes')"
+has "scope-propose: 범위 미상도 그대로" "$OUT" "$(printf 'line 6\t[무인:bogus]\tscope unknown\t15 bytes')"
+hasnt "scope-propose: [대화형] 불릿은 줄이 없다" "$OUT" "$(printf 'line 7\t')"
+hasnt "scope-propose: 태그 없는 불릿은 줄이 없다" "$OUT" "$(printf 'line 8\t')"
+has "scope-propose: kind 구현" "$OUT" "kind 구현: 54 bytes"
+has "scope-propose: kind 시각" "$OUT" "kind 시각: 45 bytes"
+has "scope-propose: kind 설계" "$OUT" "kind 설계: 45 bytes"
+has "scope-propose: kind 감사" "$OUT" "kind 감사: 30 bytes"
+has "scope-propose: kind lead-fix" "$OUT" "kind lead-fix: 54 bytes"
+has "scope-propose: largest 는 동점에서 대응표 앞 종류" "$OUT" "largest: 54 bytes (implement)"
+has "scope-propose: proposal 줄" "$OUT" "proposal: $POUT (the source is unchanged)"
+sr extract --source "$POUT" --out-dir "$WORK/proposed-run"
+has "scope-propose: 제안 파일의 실리는 크기 줄이 largest 와 같다" "$OUT" "carried max=54 kind=implement"
+
+sr scope-propose --source "$PS" --out "$WORK/default-hints.md"
+check "scope-propose: 기본 힌트 파일로 rc 0" "$RC" "0"
+
+ROUT2="$WORK/run-scope.md"
+env CC_PIPELINE_RUN_ID=x HOME="$FAKE_HOME" bash "$SR" scope-propose --source "$PS" \
+  --out "$ROUT2" --hints "$HINTS" > "$OUTF" 2> "$ERRF"
+RC=$?
+check "scope-propose: 런 id 아래 rc 2" "$RC" "2"
+check "scope-propose: 런 id 아래 --out 없음" "$([ -e "$ROUT2" ] && echo written || echo none)" "none"
+has "scope-propose: 런 거부 문구" "$(cat "$ERRF")" "refusing under CC_PIPELINE_RUN_ID"
+sr scope-propose --source "$PS" --out "$PS" --hints "$HINTS"
+check "scope-propose: --out 이 원천이면 rc 2" "$RC" "2"
+check "scope-propose: 거부되면 원천 sha 불변" "$(sha_of "$PS")" "$PS_SHA"
+sr scope-propose --source "$PS" --hints "$HINTS"
+check "scope-propose: --out 없으면 rc 2" "$RC" "2"
+
+BADH="$WORK/bad-hints.tsv"
+BOUT="$WORK/bad-hints-out.md"
+printf 'pattern\ttokens\tevidence\ncommit\t구현\tx\nbrowser\t구현,배포\tx\n' > "$BADH"
+sr scope-propose --source "$PS" --out "$BOUT" --hints "$BADH"
+check "scope-propose: 대응표에 없는 토큰 행은 rc 2" "$RC" "2"
+has "scope-propose: 표준 오류에 그 행의 줄 번호" "$(cat "$ERRF")" "hints line 3"
+check "scope-propose: 나쁜 힌트면 제안을 쓰지 않는다" "$([ -e "$BOUT" ] && echo written || echo none)" "none"
+printf 'pattern\ttokens\tevidence\n\t구현\tx\n' > "$BADH"
+sr scope-propose --source "$PS" --out "$BOUT" --hints "$BADH"
+check "scope-propose: 빈 패턴 행은 rc 2" "$RC" "2"
+has "scope-propose: 빈 패턴 행의 줄 번호" "$(cat "$ERRF")" "hints line 2: empty pattern"
+check "scope-propose: 빈 패턴이면 제안을 쓰지 않는다" "$([ -e "$BOUT" ] && echo written || echo none)" "none"
+printf 'pattern\ttokens\tevidence\ncommit\t\tx\n' > "$BADH"
+sr scope-propose --source "$PS" --out "$BOUT" --hints "$BADH"
+check "scope-propose: 토큰이 빈 행은 rc 2" "$RC" "2"
+
+# the hints table the plugin ships
+PH="$repo_root/plugins/cc-cmds/orchestrator/stage-rules-scope-hints.tsv"
+check "플러그인 힌트 파일: 머리 줄" "$(head -n 1 "$PH")" "$(printf 'pattern\ttokens\tevidence')"
+PH_BAD=""
+PH_ROWS=0
+while IFS= read -r row || [ -n "$row" ]; do
+  PH_ROWS=$((PH_ROWS + 1))
+  [ "$PH_ROWS" -gt 1 ] || continue
+  IFS=$'\t' read -r p t e extra <<< "$row"
+  [ -n "$p" ] || PH_BAD="$PH_BAD empty-pattern:$PH_ROWS"
+  [ -z "${extra:-}" ] || PH_BAD="$PH_BAD extra-column:$PH_ROWS"
+  [ -n "$t" ] || PH_BAD="$PH_BAD no-token:$PH_ROWS"
+  for tok in ${t//,/ }; do
+    case " 설계 감사 분할 구현 리뷰 시각 시각발행 교대 " in
+      *" $tok "*) ;;
+      *) PH_BAD="$PH_BAD token:$PH_ROWS:$tok" ;;
+    esac
+  done
+  [ -n "$e" ] && [ -f "$repo_root/$e" ] || PH_BAD="$PH_BAD evidence:$PH_ROWS:$e"
+done < "$PH"
+check "플러그인 힌트 파일: 행이 있다" "$([ "$PH_ROWS" -gt 1 ] && echo yes || echo no)" "yes"
+check "플러그인 힌트 파일: 패턴·토큰·근거 경로가 모두 맞다" "$PH_BAD" ""
 
 # ---------- enforcement ----------------------------------------------------------
 #

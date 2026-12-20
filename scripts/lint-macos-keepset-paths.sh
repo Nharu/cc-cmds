@@ -5,7 +5,8 @@
 #
 # The leg exists only for the handful of assertions no other host checks, so
 # its filter decides whether a change to one of those suites is ever seen by
-# the host that can check it. It goes wrong in two directions, and both are
+# the host that can check it. The filter is the `notify-macos` rows of
+# scripts/ci-paths.tsv. It goes wrong in two directions, and both are
 # silent:
 #
 #   deficit  — a kept suite, or a file it sources, is matched by no glob. A PR
@@ -17,13 +18,13 @@
 #
 # Both sides are derived; nothing is listed here.
 #
-#   filter side     — the union of `paths[]` over every event of the workflow,
-#                     read after `explode(.)` so the push trigger's alias of the
-#                     pull_request anchor yields the same globs. `.["on"]`
-#                     rather than `.on`, because YAML 1.1 reads a bare `on` key
-#                     as a boolean. An event with no `paths` at all is exit 2:
-#                     the job would start on every such event and there is no
-#                     filter to compare.
+#   filter side     — the `notify-macos` patterns of scripts/ci-paths.tsv under
+#                     the analyzed root, read with `scripts/ci-paths.sh
+#                     patterns notify-macos`: the list the workflow's `changes`
+#                     job decides a pull request by. No list, or no
+#                     notify-macos rows in it, is exit 2. The workflow's push
+#                     `paths` are a copy of the same list, and
+#                     `scripts/ci-paths.sh check` holds the two equal.
 #
 #   execution side  — every `run: make …` line of the workflow names its target
 #                     as its last word, and `make -n` on those targets prints
@@ -66,7 +67,8 @@
 #   0  compared, no violation
 #   1  compared, at least one violation
 #   2  the comparison could not be carried out: yq or make missing, no
-#      workflow or Makefile, an event without `paths`, no `run: make` line, a
+#      workflow or Makefile, no notify-macos patterns in the list, no
+#      `run: make` line, a
 #      `make -n` that fails or prints a line that is not `bash <path>`, or an
 #      empty derivation on either side. An abort reached after a violation has
 #      already been printed exits 1 instead, so a caller that skips on exit 2
@@ -172,20 +174,9 @@ glob_body() {
 
 # --- filter side ------------------------------------------------------------
 
-events=$(yq -r 'explode(.) | .["on"] | keys | .[]' "$workflow" 2>/dev/null) \
-  || die2 "워크플로의 on: 블록을 파싱하지 못했다: $workflow_rel"
-[ -n "$events" ] || die2 "워크플로가 이벤트를 하나도 선언하지 않았다: $workflow_rel"
-
-all_globs=""
-for ev in $events; do
-  tag=$(yq -r "explode(.) | .[\"on\"].\"$ev\".paths | tag" "$workflow" 2>/dev/null)
-  if [ "$tag" != "!!seq" ]; then
-    die2 "이벤트 '$ev' 가 paths 를 갖지 않는다 — 그 이벤트에서는 잡이 필터 없이 뜨므로 비교할 필터가 없다"
-  fi
-  globs=$(yq -r "explode(.) | .[\"on\"].\"$ev\".paths[]" "$workflow" 2>/dev/null)
-  [ -n "$globs" ] || die2 "이벤트 '$ev' 의 paths 유도가 비었다"
-  all_globs=$(printf '%s\n%s\n' "$all_globs" "$globs")
-done
+[ -f "$script_dir/ci-paths.sh" ] || die2 "경로 목록 판정기가 없다: $script_dir/ci-paths.sh"
+all_globs=$(CI_PATHS_ROOT="$root" bash "$script_dir/ci-paths.sh" patterns notify-macos 2>"$scratch/patterns.err") \
+  || die2 "scripts/ci-paths.tsv 의 notify-macos 패턴을 읽지 못했다 — $(cat "$scratch/patterns.err")"
 
 filter_globs=$(printf '%s\n' "$all_globs" | grep -v '^$' | sort -u)
 [ -n "$filter_globs" ] || die2 "필터 변의 유도가 비었다"

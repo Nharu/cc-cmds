@@ -61,6 +61,7 @@ lint:
 	bash scripts/lint-approval-answer-provenance.sh
 	bash scripts/lint-reap-retention.sh
 	bash scripts/lint-macos-keepset-paths.sh
+	bash scripts/ci-paths.sh check
 	bash scripts/lint-recovery-interlock-pins.sh
 	bash scripts/lint-checkpoint-round-scope.sh
 	bash scripts/lint-harness-global-collisions.sh
@@ -169,7 +170,8 @@ check:
 # The repository-wide checks that read files and paths and nothing else, bundled
 # so a stage that ran only the axis it changed can still run them: the gate
 # suite's four static sections, the static invariants moved out of four large
-# suites, and the darwin leg's keepset lint. Each line is a component that must
+# suites, the darwin leg's keepset lint, and the check that the path list and
+# the workflows agree. Each line is a component that must
 # fail the target on its own defect, so no line carries a prefix or a `|| true`
 # that would swallow it — scripts/test-local-bundle.sh asserts both. Not part of
 # `check`: `check-push` runs it once on the committed tree before push.
@@ -177,6 +179,7 @@ check-cheap:
 	bash scripts/test-gate.sh --sections 0a,0b,0c,0d
 	bash scripts/test-meta-invariants.sh
 	bash scripts/lint-macos-keepset-paths.sh
+	bash scripts/ci-paths.sh check
 
 # Check the committed HEAD once in a clean clone before push, and stamp its tree
 # on a pass; `check-push-verify` answers whether HEAD's tree carries a stamp. In
@@ -184,8 +187,10 @@ check-cheap:
 # this worktree's fresh FETCH_HEAD. Variables, all optional:
 #   CHECK_PUSH_BASE         base commit to merge with (interactive use)
 #   CHECK_PUSH_BASE_BRANCH  branch whose FETCH_HEAD line is the base (master)
-#   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated
-#   CHECK_PUSH_GOALS        REST goals (`make -s print-rest-goals`), comma-separated
+#   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated; whitespace
+#                           and newlines are read as commas
+#   CHECK_PUSH_GOALS        REST goals (`make -s print-rest-goals`), separated
+#                           the same way
 #   CHECK_PUSH_JOBS         section lanes and goal jobs run at once (default 4;
 #                           1 runs them in turn, as before)
 #   CHECK_PUSH_REUSE        0 turns off the reuse of recorded passes (default 1)
@@ -199,9 +204,11 @@ check-cheap:
 #   CHECK_PUSH_FAIL_FAST    1 stops the jobs at the first failure, 0 runs them
 #                           all to their end (unset or empty: 1 in an
 #                           unattended run, else 0; check-items always 0).
-#                           An unattended run with a time budget only stops
-#                           starting jobs then: the running ones end and keep
-#                           their pass records, until the budget runs out
+#                           An unattended run only stops starting the jobs no
+#                           variable names then: the named sections and goals
+#                           still start and run to their end, and the running
+#                           ones end and keep their pass records, with the
+#                           budget off too; only the budget's end cuts them
 #   CC_TEST_SLOTS           host-wide test slots, one CPU's share each: a
 #                           positive whole number, or auto for max(4, CPUs);
 #                           0 turns them off. Unset or empty, an unattended
@@ -211,6 +218,8 @@ check-cheap:
 #   CC_TEST_SLOTS_DIR       where the slots live (default
 #                           $XDG_STATE_HOME/cc-cmds/test-slots, else
 #                           ~/.local/state/cc-cmds/test-slots)
+#   CHECK_PUSH_SATURATION_PERMILLE  saturation threshold, load1 per core in
+#                           permille (default 1500)
 # CHECK_PUSH_JOBS reaches check-push.sh the way CHECK_PUSH_SECTIONS does, as a
 # command-line variable or from the environment; the recipe stays as it is.
 # An unattended run whose head changed plugins/cc-cmds/orchestrator/gate.sh
@@ -232,15 +241,41 @@ check-cheap:
 # are not derivation input: a line of their own names them and the stamp keeps
 # them in `유도릴리스=`.
 #
-# An unattended check-push leaves the goals scripts/check-push-ci.tsv lists to
-# the pull request's rest-tests when they came in only by derivation, CI runs
-# the REST goals for the head, and the change holds neither the goal's entry
-# script nor its direct targets nor the list: each gets a `check-push: CI 몫 —
-# <goal>` line and joins `CI몫=` in the stamp. 로컬에서 돌리려면
-# `CHECK_PUSH_GOALS` 로 지명한다. check-items leaves nothing to CI.
+# An unattended check-push leaves a run/ goal that came in only by derivation to
+# the pull request's rest-tests when CI runs the REST goals for the head, the
+# change does not hold the goal's entry script, and, for a goal that
+# scripts/check-push-ci.tsv lists, neither its direct targets nor that list. A
+# suite of print-darwin-narrow-suites also needs the notify-macos workflow to
+# run for the change. Each goal left gets a `check-push: CI 몫 — <goal>` line
+# and joins `CI몫=` in the stamp; one the entry script, a direct target or the
+# macOS condition holds here gets `check-push: 로컬 유도 — <goal> (<reason>)`,
+# and `check-push: 유도 <n>개 — 위임 <m>개 · 로컬 <k>개` ends them. 로컬에서
+# 돌리려면 `CHECK_PUSH_GOALS` 로 지명한다. check-items leaves no derived goal to
+# CI; only the saturation rule below reaches it.
 #
-# The sections and goals that failed last in this worktree start first in the
+# On a saturated host (load1 per core in permille at or above
+# CHECK_PUSH_SATURATION_PERMILLE, measured once as the orchestrator's fleet
+# sample does) an unattended check-push and check-items leave the sections
+# CHECK_PUSH_SECTIONS names and the run/ goals CHECK_PUSH_GOALS names to the
+# pull request's CI when the base branch requires the check that runs them
+# (gate-required; notify-macos-required too for a section of
+# print-darwin-gate-sections; lint-required for a goal) and that CI runs them
+# for this head, judged on the merge of the head into the base as CI does; a
+# merge that conflicts has no CI run and leaves nothing. A reusable pass comes
+# first, and lint, readme and check-cheap always run here. Each such item gets a
+# `check-push: CI 몫(포화) — <item>` line; the stamp keeps `포화=` and `CI몫절=`,
+# and check-push-verify names them and passes.
+#
+# The sections and goals the two variables name start before the derived ones,
+# and within each the ones that failed last in this worktree start first in the
 # next check-push or check-items of it.
+#
+# An unattended check-push that runs jobs at once judges a failure against the
+# base before it ends: lint, readme, check-cheap and derived goals that fail with
+# the same lines on the base too, and whose check the pull request's CI runs, are
+# unrelated to the change. With no other failure the run ends 0 and the stamp
+# keeps them in `무관실패=`; a named section or goal is never unrelated. The
+# verdicts of the last judged commit stay in the run directory's push-check/.
 #
 # check-cheap, each goal and each lane of sections run in a checkout of their
 # own and leave a record of the tracked files they read (a lane also the digest
@@ -493,19 +528,26 @@ LINT_TESTS := \
 	scripts/test-lint-recovery-interlock-pins.sh \
 	scripts/test-lint-ci-scope-binding.sh \
 	scripts/test-lint-macos-keepset-paths.sh \
+	scripts/test-ci-paths.sh \
 	scripts/test-lint-harness-global-collisions.sh \
 	tests/fixtures/lint-gate-banner-fields/run.sh \
 	scripts/test-gate-oracle.sh \
 	scripts/test-measure-team-cost.sh \
 	scripts/test-measure-lead-context.sh \
+	scripts/test-measure-wait-rewrite.sh \
 	scripts/test-measure-bookkeeping.sh \
 	scripts/test-measure-read-chains.sh \
+	scripts/test-measure-check-push.sh \
+	scripts/test-replay-check-push-derive.sh \
 	scripts/test-measure-test-share.sh \
 	scripts/test-measure-test-slots.sh \
 	scripts/test-measure-discussion-passes.sh \
 	scripts/test-solo-audit-experiment.sh \
+	scripts/test-solo-audit-experiment-part2.sh \
 	scripts/test-reader-model-compare.sh \
 	scripts/test-reader-model-pair-audit.sh \
+	scripts/test-reader-model-pair-audit-part2.sh \
+	scripts/test-reader-model-pair-audit-part3.sh \
 	scripts/test-review-seat-promotion-compare.sh \
 	scripts/test-review-seat-promotion-pair.sh \
 	scripts/test-measure-audit-findings.sh \
@@ -524,12 +566,15 @@ LINT_TESTS := \
 
 ORCH_TESTS := \
 	plugins/cc-cmds/orchestrator/test-run.sh \
+	plugins/cc-cmds/orchestrator/test-run-tail.sh \
 	scripts/test-gate.sh \
 	scripts/test-suite-isolation.sh \
 	scripts/test-kickoff-defaults.sh \
 	scripts/test-kickoff-hook-probe.sh \
 	scripts/test-rekick.sh \
+	scripts/test-rekick-part2.sh \
 	scripts/test-rekick-adopt.sh \
+	scripts/test-successor.sh \
 	scripts/test-team-witness-init.sh \
 	scripts/test-team-witness-publish.sh \
 	scripts/test-witness-write-pretool-hook.sh \
@@ -538,7 +583,9 @@ ORCH_TESTS := \
 	scripts/test-base-split.sh \
 	scripts/test-gate-chain-equiv.sh \
 	scripts/test-measure-gate-cost.sh \
+	scripts/test-measure-gate-load.sh \
 	scripts/test-measure-spawn-count.sh \
+	scripts/test-measure-spawn-resume.sh \
 	scripts/test-snapshot.sh \
 	scripts/test-orchestrator-pretool-hook.sh \
 	scripts/test-test-gate-full-pretool-hook.sh \
@@ -560,7 +607,11 @@ ORCH_TESTS := \
 	scripts/test-statusline-hook.sh \
 	scripts/test-stage-values-hook.sh \
 	scripts/test-stage-read-batch-hook.sh \
+	scripts/test-stage-cache-keepalive-hook.sh \
+	scripts/test-stage-foreground-wait-pretool-hook.sh \
 	scripts/test-liveness-agreement.sh \
+	scripts/test-run-liveness.sh \
+	scripts/test-fleet-census.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \
@@ -572,6 +623,7 @@ ORCH_TESTS := \
 	scripts/test-run-stops.sh \
 	scripts/test-lost-dispatch.sh \
 	scripts/test-stage-supervisor.sh \
+	scripts/test-stage-supervisor-part2.sh \
 	scripts/test-design-brief.sh \
 	scripts/test-route.sh \
 	scripts/test-wait-fixture.sh \
@@ -586,10 +638,12 @@ ORCH_TESTS := \
 	scripts/test-visual-check.sh \
 	scripts/test-visual-asset.sh \
 	scripts/test-visual-capture.sh \
+	scripts/test-visual-tokens.sh \
 	scripts/test-meta-invariants.sh \
 	scripts/test-local-bundle.sh \
 	scripts/test-ci-signature.sh \
-	scripts/test-repair.sh
+	scripts/test-repair.sh \
+	scripts/test-host-queue.sh
 
 DARWIN_TESTS := \
 	scripts/test-notify-title-oracle.sh \
@@ -971,12 +1025,15 @@ test-darwin: test-active-notify test-orchestrator \
 #   test-run.sh                   the bash 3.2 floor actually exercised, the
 #                                 boot clock, and the data-volume spelling of
 #                                 a path, which ubuntu skips with a note. It
-#                                 runs here as its two parts (`--part 1`,
-#                                 `--part 2`) side by side: whole, it was one
-#                                 suite running alone on the runner's three
-#                                 cores for most of the job's wall clock. The
-#                                 two parts together run every assertion of the
-#                                 whole suite exactly once, so nothing is left
+#                                 runs here as three entries side by side: its
+#                                 two parts (`--part 1`, and `--part 2` for the
+#                                 T13~T16 section) and test-run-tail.sh, which
+#                                 holds the sections after T13~T16, T17 among
+#                                 them. Whole, it was one suite
+#                                 running alone on the runner's three cores for
+#                                 most of the job's wall clock. The three
+#                                 together run every assertion of the former
+#                                 single suite exactly once, so nothing is left
 #                                 out of the bash 3.2 run.
 #   test-gate-chain-equiv.sh      the enumerated divergences of the frozen
 #                                 reference, which classify differently here.
@@ -994,6 +1051,8 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 exit-code contract: a real Swift compile and
 #                                 a real binding of the AX and CGS symbols,
 #                                 neither of which ubuntu has.
+#   test-measure-spawn-resume.sh  the run count's kept rounds under bash 3.2, the
+#                                 bash every real run of them uses.
 #   test-gate.sh, section 18      the advisory-lock arm, which is darwin-only
 #                                 for real.
 #   test-gate.sh, section 31ai    the transition guard INSIDE that lock. The
@@ -1003,6 +1062,10 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 the lock but passes no transition argument, so
 #                                 it skips that body too. 31ai runs a real
 #                                 `close`, which is how the guard gets reached.
+#   test-gate.sh, section 118m    the process count of every resident unit
+#                                 against its bound. The baseline is measured
+#                                 on darwin under bash 3.2, and the count's
+#                                 suite asserts nothing on another host.
 #   test-gate.sh, section 84      gate_metrics_timed in a detached child under
 #                                 Apple make 3.81, which waits for anything
 #                                 the call leaves holding its jobserver pipe.
@@ -1013,13 +1076,19 @@ test-darwin: test-active-notify test-orchestrator \
 # checks nothing more here than there, and it is the cheapest of the three to
 # keep.
 #
-# Anything added here must also be matched by that workflow's `paths` filter,
-# together with every file it sources, and nothing may stay in the filter that
-# this list does not run, source or refer to. scripts/lint-macos-keepset-paths.sh
-# checks both directions.
-DARWIN_GATE_SECTIONS := 18,31ai,84
+# Anything added here must also be matched by the `notify-macos` patterns of
+# scripts/ci-paths.tsv, together with every file it sources, and nothing may
+# stay in those patterns that this list does not run, source or refer to.
+# scripts/lint-macos-keepset-paths.sh checks both directions, and
+# `scripts/ci-paths.sh check` holds the workflow's push paths to the same list.
+DARWIN_GATE_SECTIONS := 18,31ai,84,118m
 
-.PHONY: run-gate-darwin-sections run-test-run-part1 run-test-run-part2
+.PHONY: run-gate-darwin-sections run-test-run-part1 run-test-run-part2 print-darwin-gate-sections
+
+# The list above on one line, read by check-push to tell which sections the
+# macOS workflow runs.
+print-darwin-gate-sections:
+	@echo $(DARWIN_GATE_SECTIONS)
 
 run-gate-darwin-sections:
 	bash scripts/suite-guard.sh scripts/test-gate.sh --sections $(DARWIN_GATE_SECTIONS)
@@ -1036,23 +1105,31 @@ run-test-run-part2:
 # The macOS runner sets neither CC_PIPELINE_RUN_ID nor CC_TEST_SLOTS, so the
 # wrapper would only exec the same command there; this recipe is that command.
 DARWIN_NARROW_SUITES := $(sort $(NOTIFY_TESTS) \
+	plugins/cc-cmds/orchestrator/test-run-tail.sh \
 	scripts/test-notify-focus-ax.sh \
 	scripts/test-liveness-agreement.sh \
 	scripts/test-gate-chain-equiv.sh \
 	scripts/test-suite-guard.sh \
 	scripts/test-lint-bash-portability.sh \
+	scripts/test-measure-spawn-resume.sh \
 	$(DARWIN_TESTS))
 
-.PHONY: $(DARWIN_NARROW_SUITES:%=darwin-run/%)
+.PHONY: $(DARWIN_NARROW_SUITES:%=darwin-run/%) print-darwin-narrow-suites
+
+# The list above, one path per line, read by check-push to tell which derived
+# goals only the macOS workflow checks on macOS.
+print-darwin-narrow-suites:
+	@printf '%s\n' $(DARWIN_NARROW_SUITES)
 
 $(DARWIN_NARROW_SUITES:%=darwin-run/%): darwin-run/%:
 	bash scripts/suite-guard.sh $*
 
 # The heaviest go first, so `make -j` starts them before the short ones; the two
-# test-run.sh parts are by far the longest. `$(DARWIN_TESTS)` stays at the end so
-# a suite added to it is still run here — make runs a prerequisite named twice
-# once.
+# test-run.sh parts and test-run-tail.sh are by far the longest. `$(DARWIN_TESTS)`
+# stays at the end so a suite added to it is still run here — make runs a
+# prerequisite named twice once.
 test-darwin-narrow: run-test-run-part1 run-test-run-part2 \
+	darwin-run/plugins/cc-cmds/orchestrator/test-run-tail.sh \
 	$(NOTIFY_TESTS:%=darwin-run/%) \
 	run-gate-darwin-sections \
 	darwin-run/scripts/test-notify-focus-ax.sh \
@@ -1060,4 +1137,5 @@ test-darwin-narrow: run-test-run-part1 run-test-run-part2 \
 	darwin-run/scripts/test-gate-chain-equiv.sh \
 	darwin-run/scripts/test-suite-guard.sh \
 	darwin-run/scripts/test-lint-bash-portability.sh \
+	darwin-run/scripts/test-measure-spawn-resume.sh \
 	$(DARWIN_TESTS:%=darwin-run/%)

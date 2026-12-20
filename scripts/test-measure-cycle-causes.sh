@@ -542,5 +542,16 @@ run_json "$J" --ledger-dir t="$T/docs/pipeline-run"
 check "17 대조군 — 패치동일 행이 없는 원장의 값은 0 이고 표에 줄이 없다" \
   "$(jq -c '.repos[0].resolve_skipped_by_patch_id' "$J"):$(grep -c '^해소 리뷰 생략' "$WORK/out.txt")" '{"all":0,"merged":0}:0'
 
+# 같은 질문에 GitHub 상태만 바뀌어 base-check 가 다시 쓴 행은 판정·판정 근거를 복사한다.
+# 그 복사 행은 센 값을 늘리지 않고, 베이스가 다른 판정만 따로 센다.
+bpg() { printf -- '- `베이스 판정` | 교대=0 | 세그먼트=%s | 리뷰 HEAD=r | 판정 HEAD=%s | 베이스=%s | 판정=이동 | 충돌 파일=- | 부류=- | 판정 근거=패치동일 | GitHub 상태=%s | GitHub HEAD=%s | 기록 시각=x | prev=x\n' "$1" "$2" "$3" "$4" "$2"; }
+{
+  seg PG 머지됨; cyc PG 1 0 0; bpg PG h7 t1 UNKNOWN; bpg PG h7 t1 DIRTY; bpg PG h7 t1 CLEAN
+  seg PH 머지됨; cyc PH 1 0 0; bpg PH h8 t1 미상; bpg PH h8 t2 DIRTY
+} | mk_ledger "$WORK/pg" 20261019-abababab.md
+run_json "$WORK/pg.json" --ledger-dir pg="$WORK/pg/docs/pipeline-run"
+check "17 GitHub 상태만 바뀐 복사 행은 센 값을 늘리지 않고, 베이스가 다른 판정은 따로 센다" \
+  "$(jq -c '.repos[0].resolve_skipped_by_patch_id' "$WORK/pg.json")" '{"all":3,"merged":3}'
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

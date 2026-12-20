@@ -100,6 +100,45 @@
 **상태**: 세션에 로드됨
 **판정**: 미판정
 
+### 호스트 큐 세션 훅
+**종류**: 훅
+**위치**: `plugins/cc-cmds/hooks/hostq-pretool.sh`
+**막을 사례**: `scripts/test-host-queue.sh#run_case "감싸지 않은 make test 는 고친 명령과 함께 거부한다"` — 대화형 세션이 시험·빌드 실행을 호스트 큐를 거치지 않고 띄워 다른 세션·CI 잡의 실행과 겹치는 경우를 거부하고 감싼 명령을 안내한다
+**이웃 사례**: `scripts/test-host-queue.sh#run_case "감싼 백그라운드 호출은 들인다"` — 큐 래퍼로 감싸 백그라운드와 `timeout` 7200000 으로 부른 호출과 큐 대상이 아닌 명령에는 아무것도 내지 않는다
+**우회 경로**: 분류기의 기본 목록과 레포의 `.cc-hostq` 선언 밖의 시험·빌드 명령(이름을 바꾼 스크립트, 변수로 가린 명령)은 걸리지 않는다; 나눌 수 없는 명령(닫히지 않은 따옴표)은 `hook.log` 한 줄과 함께 들인다; 사람이 터미널에서 직접 친 명령에는 훅이 없다; 훅 입력에 `run_in_background`·`timeout` 키가 없으면 그 키의 검사는 빠진다; 무인 스테이지(`CC_PIPELINE_RUN_ID` 가 있는 환경)에서는 훅이 비키고 게이트의 감싸기가 큐를 맡는다
+**오차단**: 미측정
+**재시도**: 미측정
+**사람 개입**: 미측정
+**유지 보수**: 미측정
+**상태**: 세션에 로드됨
+**판정**: 미판정
+
+### 백그라운드 작업 회수 훅
+**종류**: 훅
+**위치**: `plugins/cc-cmds/hooks/bg-reclaim-hook.sh`
+**막을 사례**: `scripts/test-gate.sh#check "125: 한도를 넘긴 작업은 유예 뒤 회수된다"` — 대화형 세션이 Bash 도구로 띄운 백그라운드 작업이 CPU 를 끝없이 써도 아무도 거두지 않는 경우에 경고를 세션에 넣고, 유예가 지나도 그대로면 그 작업을 끝낸다
+**이웃 사례**: `scripts/test-gate.sh#check "125: CPU 를 쓰지 않는 작업은 회수되지 않는다"` — CPU 를 쓰지 않고 기다리는 작업과 한도를 올린 작업은 경고도 회수도 하지 않는다
+**우회 경로**: 감시자가 보기 전에 추적 트리를 벗어난 프로세스, 다른 세션이나 터미널이 띄운 프로세스, 한도 아래에서 끝나는 짧은 프로세스가 잇달아 뜨는 경우는 걸리지 않는다; 명령에 `CC_BG_CPU_LIMIT` 표지를 크게 적으면 한도가 그만큼(최대 24시간) 올라간다; 무인 스테이지(`CC_PIPELINE_RUN_ID` 가 있는 환경)에서는 훅이 비킨다
+**오차단**: 미측정
+**재시도**: 미측정
+**사람 개입**: 미측정
+**유지 보수**: 미측정
+**상태**: 세션에 로드됨
+**판정**: 미판정
+
+### 스테이지 포그라운드 대기 훅
+**종류**: 훅
+**위치**: `plugins/cc-cmds/hooks/stage-foreground-wait-pretool.sh`
+**막을 사례**: `scripts/test-stage-foreground-wait-pretool-hook.sh#denied "1 임시 대기 스크립트는 거부된다"` — 구현·리드 수정 스테이지의 리드가 긴 `timeout` 을 선언한 포그라운드 호출로 턴을 붙잡아 5분 캐시가 끝나고 다음 요청이 대화 전체를 다시 기록하는 경우를 거부하고, 백그라운드로 띄우고 턴을 끝내라고 안내한다
+**이웃 사례**: `scripts/test-stage-foreground-wait-pretool-hook.sh#quiet "3 180000 은 통과한다"` — `timeout` 이 없거나 180000 이하인 호출, 백그라운드 호출, 하위 에이전트의 호출에는 아무것도 내지 않는다
+**우회 경로**: 짧은 `timeout` 의 호출을 되풀이하면 걸리지 않는다(호출마다 요청이 나가 캐시는 살아 있다); 포그라운드 하위 에이전트 호출과 한 응답에 실린 여러 호출의 합이 5분을 넘는 경우는 걸리지 않는다; `CC_PIPELINE_CACHE_KEEPALIVE` 가 `1` 이 아닌 곳(다른 스테이지, 대화형 세션, `CC_ORCH_CACHE_KEEPALIVE=off`)에서는 훅이 비킨다 — 훅 본문, 시험, hooks.json 등록만 찾아보았다
+**오차단**: 미측정
+**재시도**: 미측정
+**사람 개입**: 미측정
+**유지 보수**: 미측정
+**상태**: 세션에 로드됨
+**판정**: 미판정
+
 ## 대책 아닌 감지 파일
 
 - `plugins/cc-cmds/hooks/active-notify-pretool.sh` — 알림 헬퍼의 디스패처 호출을 스스로 승인할 뿐 어떤 행위도 막지 않는다
@@ -112,3 +151,5 @@
 - `plugins/cc-cmds/hooks/statusline-sessionstart.sh` — 상태 줄을 설치하는 표시 장치일 뿐이다
 - `plugins/cc-cmds/hooks/remote-reply/posttool.sh` — 원격 텍스트 답의 표지 줄을 추가 맥락으로 낼 뿐 어떤 행위도 막지 않는다
 - `plugins/cc-cmds/hooks/witness-write-pretool.sh` — 런 밖 증인 디렉터리의 구성원 초안·체크포인트 Write 를 스스로 승인할 뿐 어떤 행위도 막지 않는다
+- `plugins/cc-cmds/hooks/session-adopt.sh` — 파생 세션을 부모 런의 계보와 색인에 이을 뿐 어떤 행위도 막지 않는다
+- `plugins/cc-cmds/hooks/stage-cache-keepalive.sh` — 기다리는 구현 리드를 깨워 프롬프트 캐시를 살려 둘 뿐 어떤 행위도 막지 않는다

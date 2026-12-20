@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Helpers shared by scripts/test-rekick.sh and scripts/test-rekick-adopt.sh:
+# Helpers shared by scripts/test-rekick.sh, scripts/test-rekick-part2.sh and
+# scripts/test-rekick-adopt.sh:
 # the pass and fail counters and the assertions, the writers of a previous
 # run's files (manifest, authorization record, ledger, run directory), the
 # helper's callers, and the seat's render-and-verify path. A suite sources this
@@ -41,7 +42,8 @@ mf_check() {
 
 # write_manifest <path> <id> — the previous run's manifest. Knobs (all optional):
 #   P_KAT P_DL P_PLAN P_DOC P_CUT P_AXES P_RULES P_EXTRA P_NOIV P_INTENT P_PROBE
-#   P_AA (the apply actor, with an apply point beside it) P_AUTOADOPT (the auto-adoption row's class)
+#   P_AA (the apply actor, with an apply point beside it; 파이프라인 adds the
+#   `적용 점검` row unless P_NOACK is set) P_AUTOADOPT (the auto-adoption row's class)
 #   P_NOROSTER (no design roster row, as a solo-audit plan has none)
 #   P_DOCSHA (the frozen document hash line, as a kickoff whose graph keeps the design writes it)
 write_manifest() {
@@ -69,7 +71,8 @@ write_manifest() {
     printf '**벽시계 마감**: %s\n**시각 정합 마커**: 없음\n' "${P_DL:-$DL0}"
     [ -z "${P_AXES:-}" ] || printf '%s\n' "$P_AXES"
     printf '**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
-    printf -- '- `종료 절` | id=C1 | 문면=픽스처 절\n'
+    # P_CLSFX set to empty leaves the clause row without a disposition.
+    printf -- '- `종료 절` | id=C1 | 문면=픽스처 절%s\n' "${P_CLSFX- | 근거 처분=런 안 사실}"
     printf -- '- `사전 인가` | 형태=git worktree | 사유=픽스처\n'
     printf -- '- `자동 채택` | 판단 부류=%s | 상한=없음 | 심각도 상한=minor | 사유=픽스처\n' "${P_AUTOADOPT:-스테이지-재시도}"
     if [ -z "${P_NOIV:-}" ]; then
@@ -77,8 +80,23 @@ write_manifest() {
     fi
     [ -n "${P_NOROSTER:-}" ] || printf -- '- `설계 로스터` | 역할=architecture | 범위=구조 | 모델=opus\n'
     [ -z "${P_EXTRA:-}" ] || printf '%s\n' "$P_EXTRA"
+    # A source whose pipeline runs the apply passed its kickoff check, so it
+    # holds the `적용 점검` row check_manifest asks for (P_NOACK leaves it out).
+    if [ "${P_AA:-}" = 파이프라인 ] && [ -z "${P_NOACK:-}" ]; then
+      ack_line "$(printf '%s' "${P_PROBE:-}" | sed 's/^`//; s/`$//')" "$(printf '%040d' 0)"
+    fi
   } > "$m"
   seal "$m"
+}
+
+# ack_line <probe> [기준 커밋] — the `적용 점검` row a `--apply-check` gives for
+# the fixture's apply point (`픽스처 배포`) and <probe>, on target rk. The
+# default base commit is 40 `1`s, so a row 5c measured again differs from the
+# source's own row.
+ack_line() {
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=rk | 기준 커밋=%s | 미룸=0\n' \
+    "$(printf '%s' '픽스처 배포' | shasum -a 256 | cut -d' ' -f1)" "$(printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1)" \
+    "$(printf '%064d' 0)" "${2:-1111111111111111111111111111111111111111}"
 }
 
 # grant_block <id> <cut> [종료 지점] [사용자 확인 문면] [설계 문서 전체 sha256]
@@ -127,6 +145,28 @@ rk() { ( cd "$WORK" && "$BASH" "$RK" "$@" 2>"$WORK/rk.err" ); }
 # col <output> <key> [n] — column n (default 2) of the first line keyed <key>.
 col() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" -v c="${3:-2}" '$1 == k { print $c; exit }'; }
 cnt() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { n++ } END { print n + 0 }'; }
+
+# vs <label> <want 통과|실패> <draft> <asked> [want check name] [--grant file]
+# — verify-subset of the draft against VS_PREV (sealed by VS_PMSHA and
+# VS_PGSHA), asserted under the `7:` label prefix. The call's standard output is
+# kept in $WORK/vs.out, so an assertion that needs the same call again — same
+# draft, same arguments, nothing changed in between — reads it with vs_again
+# instead of calling verify-subset twice.
+vs() {
+  local label="$1" want="$2" d="$3" a="$4" name="${5:-}"
+  shift 5 2>/dev/null || shift $#
+  rk verify-subset "$d" "$VS_PREV" --expect-sha256 "$VS_PMSHA" --expect-grant-sha256 "$VS_PGSHA" --asked "$a" "$@" > "$WORK/vs.out"
+  vs_again "$label" "$want" "$name"
+}
+# vs_again <label> <want 통과|실패> [want check name] — vs's assertions over the
+# output the last vs call kept.
+vs_again() {
+  local label="$1" want="$2" name="${3:-}" o
+  o=$(cat "$WORK/vs.out")
+  check "7: $label" "$(col "$o" 판정)" "$want"
+  [ "$(col "$o" 판정)" = "$want" ] || printf '%s\n' "$o" | grep -E '^(판정|불일치)' >&2
+  if [ -n "$name" ]; then has "7: $label — 실패한 검사는 $name 이다" "$(col "$o" 판정 3)" "$name"; fi
+}
 
 # src_sum <id> — one hash over everything a detection must leave alone.
 src_sum() {

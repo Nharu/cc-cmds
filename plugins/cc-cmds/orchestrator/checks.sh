@@ -28,11 +28,55 @@
 # simply not asked for. It also makes this the FIRST detached run-scope process
 # that calls the network at all, and a single `pr merge` added here would merge
 # on an unattended night with neither a record nor an approval. So the fence is
-# an ALLOWLIST OF SPELLINGS and `test-run.sh` holds it: every call below is
-# `gh -R "$slug" pr <verb> …` and the verb set is exactly {list, view, checks}.
-# A denylist would let a fourth verb through in silence, which is precisely what
-# this fence exists to stop. Keeping the calls in that one shape is what lets the
-# assertion extract the verb at all.
+# an ALLOWLIST OF SPELLINGS and `scripts/test-meta-invariants.sh` holds it: every
+# `pr` call below is `gh -R "$slug" pr <verb> …` with the verb set exactly
+# {list, view, checks}, and the two other calls are read-only GETs: the rule read
+# `gh api "repos/$slug/rules/branches/$base"`, and the branch read
+# `gh api "repos/$slug/branches/$base"` made only when the rule read answered
+# with the plan-limit 403. Each is spelled exactly that way with no argument
+# after it — a method, a field or an input added to either is a write, and
+# the fence counts any such spelling as one it cannot parse. A denylist would let
+# a fourth verb through in silence, which is precisely what this fence exists to
+# stop. Keeping the calls in those shapes is what lets the assertion extract them
+# at all.
+#
+# THE BASE BRANCH'S REQUIRED CONTEXTS ARE READ LIVE, EVERY PASS. A `통과` or a
+# `미등록` is held back as `대기` while a context the branch rules require has not
+# been reported on the PR, and a rule read that fails reads as `대기` too — the
+# gate lets a `미등록` merge after a grace period, so a required aggregate check
+# that has not been reported yet would otherwise merge unjudged. The read stays in
+# this process rather than moving to the gate or the router because a pass has to
+# see a ruleset the moment it is switched on or off; a value read once and kept
+# would go on judging by a ruleset that no longer stands. It is read once per
+# (slug, base) pair per pass, the snapshot pass included: the observer's snapshot
+# carries the checks but not the rules. The observer runs a snapshot pass only
+# when the run's share of the snapshot or its ledger moved, when the last pass
+# ended non-zero, or once a day — so a snapshot pass whose `대기` came from a base
+# it could not read or a rule read that failed ends with exit 5, and the observer
+# judges the run again on its next cycle instead of leaving that `대기` standing
+# until the CI wait cap. A ruleset switched on or off while nothing else moves is
+# seen at the next pass the observer runs, not at the next minute.
+#
+# A PRIVATE REPOSITORY ON A FREE PLAN CANNOT READ ITS RULES, AND THAT IS NOT A
+# FAILED READ WHEN THE BASE IS UNPROTECTED. There the rule API ends non-zero
+# with a 403 whose body — which `gh` prints on standard output even on an HTTP
+# error — is a JSON object carrying `"status":"403"` and the phrase `Upgrade to
+# GitHub Pro or make this repository public`. That answer, and only that one, is
+# followed by one read of the base branch itself: when it ends zero with an
+# object whose `"protected"` is `false`, no rule can require a context, so the
+# required set is empty and one line on standard error says so. A branch read
+# that fails, an answer that is not an object, or a protected base leaves the
+# rule read failed, exactly as any other failure — a 403 without that phrase, a
+# 404, the network — and the PR stays `대기`. The branch read is memoised with
+# the rule read, once per pair per pass.
+#
+# THE BASE NAME IS READ TO ITS CLOSING QUOTE AND ENCODED FOR THE PATH. Git allows
+# far more bytes in a branch name than a URL path does, so the name is taken whole
+# from the JSON string (`json_string_into`) and every byte outside
+# `[A-Za-z0-9._~/+-]` and `_` is percent-encoded before it goes into the rule
+# read's path (`url_path_encode_into`); a `#`, `?` or `%` never reaches the path
+# raw. A name whose JSON string carries an escape other than `\u00XX` for a
+# printable ASCII byte reads as a base that could not be read.
 #
 # THE BANNER FENCE, INHERITED FROM `feed.sh` WORD FOR WORD. This file does NOT
 # source `notify-run.sh` and names neither of that file's two emitter functions
@@ -103,6 +147,8 @@
 #   2 — bad arguments
 #   3 — `--from-snapshot`: the pass found the run over (the loop would break)
 #   4 — `--from-snapshot`: the snapshot is missing or its head line is wrong
+#   5 — `--from-snapshot`: the pass wrote what it observed, but a `대기` came
+#       from a base it could not read or a rule read that failed; judge again
 #
 # Compatibility: bash 3.2 (macOS) — no associative arrays, no `mapfile`.
 
@@ -364,10 +410,13 @@ tbl_put() {
 }
 
 tbl_state() {
-  # tbl_state <상태> <진행 중> — the transition value of one observation.
+  # tbl_state <상태> <진행 중> — the transition value of one observation:
+  # `<상태>/<진행 중>`, a count that is not a number reading as 0. The count is
+  # part of the key, so a pending CI whose running checks end one by one writes
+  # one line per change — the progress the CI wait's stall clock reads.
   case "$2" in
-    ''|*[!0-9]*|0) printf '%s/0' "$1" ;;
-    *) printf '%s/1' "$1" ;;
+    ''|*[!0-9]*) printf '%s/0' "$1" ;;
+    *) printf '%s/%s' "$1" "$((10#$2))" ;;
   esac
 }
 
@@ -378,14 +427,30 @@ num_or_zero() {
 tbl_state_into() {
   # tbl_state_into <var> <상태> <진행 중> — `tbl_state`, set into <var>.
   case "$3" in
-    ''|*[!0-9]*|0) printf -v "$1" '%s/0' "$2" ;;
-    *) printf -v "$1" '%s/1' "$2" ;;
+    ''|*[!0-9]*) printf -v "$1" '%s/0' "$2" ;;
+    *) printf -v "$1" '%s/%s' "$2" "$((10#$3))" ;;
   esac
 }
 
 num_or_zero_into() {
   # num_or_zero_into <var> <value> — `num_or_zero`, set into <var>.
   case "$2" in ''|*[!0-9]*) printf -v "$1" '0' ;; *) printf -v "$1" '%s' "$2" ;; esac
+}
+
+obs_line_has_round() {
+  # obs_line_has_round <line> — succeeds when the observed line has at least
+  # nine tab-separated fields and its sixth and seventh are digits, the shape
+  # that carries the round columns.
+  local t r f6 f7
+  t=${1//[!$TAB]/}
+  [ "${#t}" -ge 8 ] || return 1
+  r=${1#*"$TAB"*"$TAB"*"$TAB"*"$TAB"*"$TAB"}
+  f6=${r%%"$TAB"*}
+  r=${r#*"$TAB"}
+  f7=${r%%"$TAB"*}
+  case "$f6" in ''|*[!0-9]*) return 1 ;; esac
+  case "$f7" in ''|*[!0-9]*) return 1 ;; esac
+  return 0
 }
 
 seed_table() {
@@ -427,17 +492,24 @@ seed_table() {
     tbl_state_into cur "$st" "$pend"
     tbl_put "$pr" "$sha" "$g" "$cur"
   done <<EOF
-$( { grep '^- `checks`' "$LEDGER" 2>/dev/null || true; } )
+$CHECKS_ROWS
 EOF
   # `ls -tr` orders the temporaries by mtime, which `mv` carried across from the
   # file each was renamed from — so it is the order the lines were observed in.
+  # With no temporary on disk there is nothing to order and `ls` is not run.
+  local drains=""
+  for f in "$RUN_DIR"/checks.observed.draining.*; do
+    [ -e "$f" ] || continue
+    drains=$( { ls -tr "$RUN_DIR"/checks.observed.draining.* 2>/dev/null || true; } )
+    break
+  done
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     [ -f "$f" ] || continue
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       g=0; pend=0
-      if [ "$(printf '%s' "$line" | awk -F'\t' '{ print (NF >= 9 && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/) ? 1 : 0 }')" = "1" ]; then
+      if obs_line_has_round "$line"; then
         IFS="$TAB" read -r ts seg pr sha st g pend req fail <<LINE
 $line
 LINE
@@ -451,7 +523,7 @@ LINE
       tbl_put "$pr" "$sha" "$g" "$cur"
     done < "$f"
   done <<EOF
-$( { ls -tr "$RUN_DIR"/checks.observed.draining.* 2>/dev/null || true; } )
+$drains
 $OBSERVED
 EOF
 }
@@ -471,26 +543,59 @@ EOF
 # so the id list and each segment's last row come from one read rather than a
 # pipeline per segment.
 SEG_ROWS=""
+# The ledger's `checks` rows, read beside `SEG_ROWS` and seeded from by
+# `seed_table`.
+CHECKS_ROWS=""
+
+ledger_rows_read() {
+  # One `grep` for both row kinds, split here by their head mark.
+  local rows l nl=$'\n'
+  SEG_ROWS=""; CHECKS_ROWS=""
+  rows=$( { grep -E '^- `(segment|checks)`' "$LEDGER" 2>/dev/null || true; } )
+  while IFS= read -r l; do
+    case "$l" in
+      '- `segment`'*) SEG_ROWS="${SEG_ROWS:+$SEG_ROWS$nl}$l" ;;
+      '- `checks`'*) CHECKS_ROWS="${CHECKS_ROWS:+$CHECKS_ROWS$nl}$l" ;;
+    esac
+  done <<EOF
+$rows
+EOF
+}
 
 segment_ids() {
   # The id after the LAST `|` whose piece starts, past its spaces, with `id=`, up
   # to the next `|`, trailing whitespace off, first occurrence order — what the
   # greedy `s/^- `segment` .*| *id=\([^|]*\).*/\1/p` and `awk '!seen[$0]++'`
   # pipeline gave.
+  local ids
+  segment_ids_into ids
+  printf '%s' "$ids"
+}
+
+segment_ids_into() {
+  # segment_ids_into <var> — `segment_ids`, one id a line, set into <var>.
+  local l s t v got seen=$'\n' out=""
+  printf -v "$1" '%s' ""
   [ -n "$SEG_ROWS" ] || return 0
-  awk '
-    index($0, "- `segment` ") == 1 {
-      s = substr($0, 13); n = split(s, p, "|"); got = 0
-      for (i = n; i >= 2; i--) {
-        t = p[i]; sub(/^ */, "", t)
-        if (index(t, "id=") == 1) { v = substr(t, 4); got = 1; break }
-      }
-      if (!got) next
-      sub(/[[:space:]]*$/, "", v)
-      if (!seen[v]++) print v
-    }' <<EOF
+  while IFS= read -r l; do
+    case "$l" in '- `segment` '*) ;; *) continue ;; esac
+    s=${l#'- `segment` '}
+    got=0
+    while :; do
+      case "$s" in *'|'*) ;; *) break ;; esac
+      t=${s##*|}; s=${s%|*}
+      t=${t#"${t%%[! ]*}"}
+      case "$t" in id=*) v=${t#id=}; got=1; break ;; esac
+    done
+    [ "$got" = 1 ] || continue
+    v=${v%"${v##*[![:space:]]}"}
+    case "$seen" in *$'\n'"$v"$'\n'*) continue ;; esac
+    seen="$seen$v"$'\n'
+    out="$out$v"$'\n'
+  done <<EOF
 $SEG_ROWS
 EOF
+  printf -v "$1" '%s' "$out"
 }
 
 segment_last_row_into() {
@@ -531,6 +636,62 @@ json_first_into() {
 $2
 EOF
   return 0
+}
+
+json_string_into() {
+  # json_string_into <var> <text> <key> — the string value of `"<key>":"…"`,
+  # read to its closing quote: on the first line that carries the key, after the
+  # LAST occurrence of it, as `json_first_into` takes the number and the sha of
+  # the same list answer. A `\u00XX` escape of a printable ASCII byte is decoded
+  # (an HTML-escaping encoder writes `&`, `<` and `>` that way); any other
+  # escape, `\"` included, sets <var> empty, as does a line with no such key.
+  local __l __a __v __o="" __c
+  printf -v "$1" '%s' ""
+  while IFS= read -r __l; do
+    case "$__l" in *"\"$3\":\""*) ;; *) continue ;; esac
+    __a=${__l##*"\"$3\":\""}
+    case "$__a" in *'"'*) ;; *) return 0 ;; esac
+    __v=${__a%%'"'*}
+    while :; do
+      case "$__v" in *'\'*) ;; *) break ;; esac
+      __o=$__o${__v%%'\'*}
+      __v=${__v#*'\'}
+      case "$__v" in
+        u00[2-7][0-9A-Fa-f]*) printf -v __c "\\x${__v:3:2}"; __o=$__o$__c; __v=${__v:5} ;;
+        *) return 0 ;;
+      esac
+    done
+    printf -v "$1" '%s' "$__o$__v"
+    return 0
+  done <<EOF
+$2
+EOF
+  return 0
+}
+
+url_path_encode_into() {
+  # url_path_encode_into <var> <text> — <text> with every byte outside
+  # `[A-Za-z0-9._~/+-]` and `_` written as `%xx`. A text of those bytes alone
+  # is copied with no child process; only another byte costs one `od`. The
+  # here-document's closing newline is the one `0a` byte dropped: a branch name
+  # carries no newline, and `json_string_into` decodes no control byte.
+  local __s=$2 __o="" __h __c
+  case "$__s" in
+    *[!A-Za-z0-9._~/+_-]*) ;;
+    *) printf -v "$1" '%s' "$__s"; return 0 ;;
+  esac
+  for __h in $(LC_ALL=C od -An -v -tx1 <<EOF
+$__s
+EOF
+); do
+    case "$__h" in
+      0a) ;;
+      2b|2d|2e|2f|3[0-9]|4[1-9a-f]|5[0-9a]|5f|6[1-9a-f]|7[0-9a]|7e)
+        printf -v __c "\\x$__h"; __o=$__o$__c ;;
+      *) __o="$__o%$__h" ;;
+    esac
+  done
+  printf -v "$1" '%s' "$__o"
 }
 
 manifest_home_slug_into() {
@@ -795,33 +956,223 @@ checks_answer() {
   cc__file_bytes CK_ERR "$err"
 }
 
-poll_status() {
-  # poll_status <slug> <pr-number> <branch> — prints `<상태>\t<진행 중>\t<실패 체크>`.
+poll_status_into() {
+  # poll_status_into <var> <slug> <pr-number> <branch> — sets <var> to
+  # `<상태>\t<진행 중>\t<실패 체크>`. Run in the caller's shell, not in a command
+  # substitution, so `CK_OUT` — the checks output the required-context
+  # comparison reads the observed names from — is still there when it returns.
   #
-  # `진행 중` IS COUNTED ONLY ON THE FAILURE ANSWER. `gh pr checks` ends in
-  # failure as soon as one check failed, whatever else is still pending, so a
-  # quickly failing shard beside running ones answers rc=1 like a settled
-  # failure. The `pending` rows of that same output are what tell the two apart;
-  # every other answer carries 0.
-  local out rc fails pend msg
-  checks_answer "$1" "$2" "$3" 0
+  # `진행 중` IS COUNTED ON THE FAILURE ANSWER AND ON THE PENDING ANSWER — the
+  # output's lines whose second column is the `pending` bucket. `gh pr checks`
+  # ends in failure as soon as one check failed, whatever else is still pending,
+  # so a quickly failing shard beside running ones answers rc=1 like a settled
+  # failure; the `pending` count is what tells the two apart. On the pending
+  # answer (rc=8) the count is the CI's progress: every check that ends, or
+  # registers, changes it, and the transition key below writes a line each
+  # time, which is what the CI wait's stall clock reads from the ledger.
+  # `통과`, `미등록` and `판정 불가` carry 0.
+  local out rc fails pend msg bucket
+  checks_answer "$2" "$3" "$4" 0
   out=$CK_OUT; rc=$CK_RC
   case "$rc" in
-    0) printf '통과\t0\t-'; return 0 ;;
-    8) printf '대기\t0\t-'; return 0 ;;
+    0) printf -v "$1" '통과\t0\t-'; return 0 ;;
+    8)
+      # Counted in this shell: the pending answer comes on every pass of the
+      # CI wait, and a pipeline here would be a fork the spawn count misses.
+      pend=0
+      while IFS=$'\t' read -r _ bucket _; do
+        case "$bucket" in pending) pend=$((pend + 1)) ;; esac
+      done <<<"$out"
+      printf -v "$1" '대기\t%s\t-' "$pend"; return 0 ;;
   esac
   if [ "$rc" = "1" ]; then
     fails=$(printf '%s' "$out" | awk -F'\t' '$2 == "fail" { printf "%s%s", sep, $1; sep = ", " }')
     if [ -n "$fails" ]; then
       pend=$(printf '%s\n' "$out" | awk -F'\t' '$2 == "pending" { c++ } END { print c + 0 }')
-      printf '실패\t%s\t%s' "${pend:-0}" "$fails"; return 0
+      printf -v "$1" '실패\t%s\t%s' "${pend:-0}" "$fails"; return 0
     fi
     msg=$CK_ERR
     if no_checks_reply "$msg"; then
-      printf '미등록\t0\t-'; return 0
+      printf -v "$1" '미등록\t0\t-'; return 0
     fi
   fi
-  printf '판정 불가\t0\t-'
+  printf -v "$1" '판정 불가\t0\t-'
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# The base branch's required contexts.
+#
+# The rules memo: one line `<slug>\t<base>\t<ok|fail>[\t<context>…]` per pair
+# read this pass, emptied at the head of every pass, so a second segment on the
+# same slug and base costs no second read and the next pass reads again.
+# ---------------------------------------------------------------------------
+RULES_MEMO=""
+
+rules_contexts_into() {
+  # rules_contexts_into <var> <answer> — every `"context" : "<value>"` of the
+  # answer, the spaces around the colon spaces or tabs and the value holding no
+  # quote and no line break, as `\t<value>` each, an empty value left out and a
+  # repeated one kept at its first place.
+  local __s="$2" __t __m __out="" __sp=$' \t'
+  while :; do
+    case "$__s" in *'"context"'*) ;; *) break ;; esac
+    __s=${__s#*'"context"'}
+    __t=${__s#"${__s%%[!$__sp]*}"}
+    case "$__t" in :*) ;; *) continue ;; esac
+    __t=${__t#:}
+    __t=${__t#"${__t%%[!$__sp]*}"}
+    case "$__t" in '"'*) ;; *) continue ;; esac
+    __t=${__t#'"'}
+    case "$__t" in *'"'*) ;; *) continue ;; esac
+    __m=${__t%%'"'*}
+    case "$__m" in *$'\n'*) continue ;; esac
+    __s=${__t#*'"'}
+    [ -n "$__m" ] || continue
+    case "$__out$TAB" in *"$TAB$__m$TAB"*) continue ;; esac
+    __out="$__out$TAB$__m"
+  done
+  printf -v "$1" '%s' "$__out"
+}
+
+json_key_is() {
+  # json_key_is <answer> <key> <value> — true when some `"<key>"` of the answer
+  # is followed by a colon and then <value>, spaces or tabs allowed around the
+  # colon, and the byte after <value> is not a letter, a digit or `_`. A key
+  # spelled inside a longer one (`"protected"` against `"protection"`) does not
+  # match, because the quotes are part of what is searched for.
+  local __s="$1" __t __sp=$' \t'
+  while :; do
+    case "$__s" in *"\"$2\""*) ;; *) return 1 ;; esac
+    __s=${__s#*"\"$2\""}
+    __t=${__s#"${__s%%[!$__sp]*}"}
+    case "$__t" in :*) ;; *) continue ;; esac
+    __t=${__t#:}
+    __t=${__t#"${__t%%[!$__sp]*}"}
+    case "$__t" in "$3"*) ;; *) continue ;; esac
+    __t=${__t#"$3"}
+    case "$__t" in [A-Za-z0-9_]*) continue ;; esac
+    return 0
+  done
+}
+
+rules_plan_limited() {
+  # rules_plan_limited <exit code> <answer> — true when a rule read is the plan
+  # limit's 403: a non-zero exit, an answer that is a JSON object, its
+  # `"status"` the string `"403"`, and the upgrade phrase in it.
+  local __first=${2#"${2%%[![:space:]]*}"}
+  [ "$1" != 0 ] || return 1
+  [ "${__first:0:1}" = "{" ] || return 1
+  json_key_is "$2" status '"403"' || return 1
+  case "$2" in *'Upgrade to GitHub Pro or make this repository public'*) return 0 ;; esac
+  return 1
+}
+
+rules_read_into() {
+  # rules_read_into <var> <slug> <base> — sets <var> to `ok[\t<context>…]` or
+  # `fail`, reading `gh api` once per pair per pass (twice when the rule read is
+  # the plan limit's 403 and the branch read follows it).
+  #
+  # THE PLAN LIMIT'S 403 IS AN EMPTY SET ONLY ON AN UNPROTECTED BASE. When
+  # `rules_plan_limited` holds, the base branch is read once; an answer that ends
+  # zero, is a JSON object and carries `"protected"` as `false` reads as `ok`
+  # with no context, and one line on standard error names the slug and base.
+  # Anything else there is `fail`, as is any other failed rule read.
+  #
+  # THE CONTEXTS ARE EVERY `"context"` VALUE OF THE ANSWER. In the REST rule
+  # schema the `context` key appears only inside a `required_status_checks`
+  # rule's `parameters.required_status_checks[]` entries — no other rule type
+  # carries it — so taking every `"context":"…"` string of the answer is the
+  # set of required contexts without parsing the JSON. An answer that is not a
+  # JSON array, or a call that ends non-zero, is a failed read.
+  # `slug` and `base` are the names the fence's two accepted spellings carry;
+  # `base` is the branch name encoded for the path, the memo keeps it raw.
+  local slug="$2" base
+  local __k="$2$TAB$3$TAB" __l __v="" __out __rc __first
+  url_path_encode_into base "$3"
+  while IFS= read -r __l; do
+    case "$__l" in "$__k"*) __v=${__l#"$__k"}; break ;; esac
+  done <<EOF
+$RULES_MEMO
+EOF
+  if [ -z "$__v" ]; then
+    __out=$(gh api "repos/$slug/rules/branches/$base" 2>/dev/null); __rc=$?
+    __first=${__out#"${__out%%[![:space:]]*}"}
+    if [ "$__rc" = 0 ] && [ "${__first:0:1}" = "[" ]; then
+      rules_contexts_into __v "$__out"
+      __v=ok$__v
+    elif rules_plan_limited "$__rc" "$__out"; then
+      __out=$(gh api "repos/$slug/branches/$base" 2>/dev/null); __rc=$?
+      __first=${__out#"${__out%%[![:space:]]*}"}
+      if [ "$__rc" = 0 ] && [ "${__first:0:1}" = "{" ] \
+         && json_key_is "$__out" protected false; then
+        __v=ok
+        printf 'checks: %s 의 규칙 API 가 요금제 제한으로 닫혀 있고 베이스 브랜치 %s 가 보호되지 않아 필수 집합을 비웁니다\n' "$slug" "$3" >&2
+      else
+        __v=fail
+      fi
+    else
+      __v=fail
+    fi
+    RULES_MEMO="${RULES_MEMO}$__k$__v
+"
+  fi
+  printf -v "$1" '%s' "$__v"
+}
+
+snapshot_base_into() {
+  # snapshot_base_into <var> <slug> <pr-number> — the PR's base branch, asked of
+  # `gh` live: the snapshot's `pr` line carries no base and its shape does not
+  # change. <var> is set empty when the question breaks.
+  local slug="$2" __out
+  printf -v "$1" '%s' ""
+  __out=$(gh -R "$slug" pr view "$3" --json baseRefName 2>/dev/null) || return 0
+  json_string_into "$1" "$__out" baseRefName
+}
+
+# Set by `required_gate_into` when a `대기` came from a base that could not be
+# read or a rule read that failed; a snapshot pass then ends with exit 5.
+CHECKS_UNREAD=0
+
+required_gate_into() {
+  # required_gate_into <var> <slug> <pr-number> <base> — called only when the
+  # status answer is `통과` or `미등록`. Sets <var> to `대기` when the base is not
+  # known, the rule read failed, or a required context is not among the check
+  # rows `CK_OUT` holds (the names `names_of` reads); leaves it unset otherwise.
+  # An empty required set changes nothing.
+  local __base="$4" __r __ctx __l __seen __missing=""
+  printf -v "$1" '%s' ""
+  if [ -z "$__base" ] && [ -n "$SNAPSHOT" ]; then
+    snapshot_base_into __base "$2" "$3"
+  fi
+  if [ -z "$__base" ]; then
+    printf 'checks: %s 의 베이스 브랜치를 읽지 못해 대기로 씁니다\n' "$2#$3" >&2
+    CHECKS_UNREAD=1
+    printf -v "$1" '대기'; return 0
+  fi
+  rules_read_into __r "$2" "$__base"
+  if [ "$__r" = fail ]; then
+    printf 'checks: %s 의 베이스 브랜치 %s 규칙 읽기가 실패해 대기로 씁니다\n' "$2" "$__base" >&2
+    CHECKS_UNREAD=1
+    printf -v "$1" '대기'; return 0
+  fi
+  __r=${__r#ok}
+  while [ -n "$__r" ]; do
+    __r=${__r#"$TAB"}
+    __ctx=${__r%%"$TAB"*}
+    case "$__r" in *"$TAB"*) __r=${__r#*"$TAB"} ;; *) __r="" ;; esac
+    [ -n "$__ctx" ] || continue
+    __seen=0
+    while IFS= read -r __l; do
+      [ "${__l%%"$TAB"*}" = "$__ctx" ] && { __seen=1; break; }
+    done <<EOF
+$CK_OUT
+EOF
+    [ "$__seen" = 1 ] || __missing="$__missing${__missing:+, }$__ctx"
+  done
+  if [ -n "$__missing" ]; then
+    printf -v "$1" '대기'
+  fi
   return 0
 }
 
@@ -859,14 +1210,15 @@ TARGETS=""
 discover_targets() {
   # Which segments are asked about, and under which slug and branch. The one
   # place that decides it, so `--spec` names exactly the pairs a pass would ask.
-  local seg row st wt branch slug
+  local seg row st wt branch slug ids
   TARGETS=""
   [ -f "$LEDGER" ] || return 0
-  SEG_ROWS=$( { grep '^- `segment`' "$LEDGER" 2>/dev/null || true; } )
+  ledger_rows_read
   HOME_SLUG_READ=0
   HOME_ORIGIN=""
 
-  for seg in $(segment_ids); do
+  segment_ids_into ids
+  for seg in $ids; do
     segment_last_row_into row "$seg"
     [ -n "$row" ] || continue
     row_field_into st "$row" '상태'
@@ -901,7 +1253,7 @@ discover_targets() {
 }
 
 pass_once() {
-  local seg branch slug listed n sha status fails req prev line g pend cur
+  local seg branch slug listed n sha status fails req prev line g pend cur base held round
   # The poller's own pid, so a person can tell a live poller from a finished
   # run's. NO `.start`/`.pgid` SIBLING IS WRITTEN, and that is what exempts this
   # file from the live-stage census structurally — that predicate requires the
@@ -909,24 +1261,30 @@ pass_once() {
   # "is this pid still here", so it carries the name `checks` explicitly.
   [ -d "$RUN_DIR" ] && printf '%s' "$CHECKS_SELF_PID" > "$PIDF"
   [ -f "$LEDGER" ] || return 0
-  seed_table
+  # The discovery reads the ledger's `segment` and `checks` rows in one read,
+  # so it goes first and the seeding takes the `checks` rows from it.
   discover_targets
+  seed_table
+  RULES_MEMO=""
 
   # The list is read on fd 3, so nothing a question runs reads it as its stdin.
   while IFS="$TAB" read -r -u 3 slug seg branch; do
     [ -n "$slug" ] && [ -n "$branch" ] || continue
 
-    # ONE CALL FOR BOTH HALVES OF THE IDENTITY. An empty result is NOT an error
-    # — at kickoff no segment has a PR yet, and the healthy state then is "zero
-    # poll targets and not one line written". `미등록` is only ever written when
-    # a PR EXISTS and carries no checks.
+    # ONE CALL FOR ALL THREE: THE IDENTITY AND THE BASE. An empty result is NOT
+    # an error — at kickoff no segment has a PR yet, and the healthy state then
+    # is "zero poll targets and not one line written". `미등록` is only ever
+    # written when a PR EXISTS and carries no checks. A snapshot pass leaves the
+    # base empty and `required_gate_into` asks for it only when it is needed.
+    base=""
     if [ -n "$SNAPSHOT" ]; then
       snapshot_pr_into n sha "$slug" "$branch" || continue
     else
-      listed=$(gh -R "$slug" pr list --head "$branch" --json number,headRefOid 2>/dev/null) || continue
+      listed=$(gh -R "$slug" pr list --head "$branch" --json number,headRefOid,baseRefName 2>/dev/null) || continue
       json_first_into n "$listed" '"number":' '0123456789' ''
       [ -n "$n" ] || continue
       json_first_into sha "$listed" '"headRefOid":"' '0123456789abcdef' '"'
+      json_string_into base "$listed" baseRefName
     fi
     case "$sha" in
       ????????????????????????????????????????) : ;;
@@ -938,12 +1296,22 @@ pass_once() {
     # key must be a `gh pr checks` answer asked after that row was read. Read
     # the other way round, a pass straddling the row files the screen from
     # before the rerun — its `실패` — as round g's first line.
-    num_or_zero_into g "$(cc_ci_round_get "$(cc_ci_round "$LEDGER" "$seg" "$sha")" g)"
-    line=$(poll_status "$slug" "$n" "$branch")
+    round=$(cc_ci_round "$LEDGER" "$seg" "$sha")
+    cc_ci_round_get_into g "$round" g
+    num_or_zero_into g "$g"
+    poll_status_into line "$slug" "$n" "$branch"
     status=${line%%"$TAB"*}
     line=${line#*"$TAB"}
     num_or_zero_into pend "${line%%"$TAB"*}"
     fails=${line#*"$TAB"}
+    # A `통과` or `미등록` is held as `대기` while a required context of the base
+    # branch has not been reported. `실패`, `대기` and `판정 불가` stand as they
+    # are: a failed required context is already `실패`.
+    case "$status" in
+      통과|미등록)
+        required_gate_into held "$slug" "$n" "$base"
+        if [ -n "$held" ]; then status=$held; pend=0; fails=-; fi ;;
+    esac
 
     tbl_state_into cur "$status" "$pend"
     tbl_get_into prev "$slug#$n" "$sha" "$g"
@@ -1098,5 +1466,8 @@ if [ -n "$SNAPSHOT" ]; then
   [ -d "$RUN_DIR" ] && cc_watch_mode_quiet "$RUN_DIR" "$INTERVAL" && checks_quiet=1
   printf 'quiet=%s\n' "$checks_quiet"
   run_is_over && exit 3
+  # A `대기` the pass could not judge is not a settled answer: the observer runs
+  # the next pass only on a moved snapshot or ledger, or on a non-zero end.
+  [ "$CHECKS_UNREAD" = 1 ] && exit 5
 fi
 exit 0

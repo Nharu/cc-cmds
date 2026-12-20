@@ -63,11 +63,85 @@
 #   kickoff-defaults.sh --resolve-deadline <5e answer> [--now <epoch>]
 #   kickoff-defaults.sh --carry <previous manifest> --kickoff-at <ISO8601>
 #                       --expect-sha256 <hex> [--now <epoch>] [--auto]
-#   kickoff-defaults.sh --apply-probe-sha <manifest draft>
+#   kickoff-defaults.sh --apply-probe-sha <manifest draft> [--alias <target alias>]
 #   kickoff-defaults.sh --digests <manifest draft>
+#   kickoff-defaults.sh --apply-check <manifest draft> --worktree <main worktree>
 #   kickoff-defaults.sh --plugin-candidates [--confirmed <키>]… [--released <키>]…
 #   kickoff-defaults.sh --preauth-candidates <worktree>
+#   kickoff-defaults.sh --probe-check <manifest draft>
 #   kickoff-defaults.sh --failover-candidates
+#   kickoff-defaults.sh --deadline-notice --ledger-dir <dir> --plan-skills <skill>[,<skill>…] --deadline <5e answer> [--now <epoch>]
+#
+# `--deadline-notice` takes its three arguments and `--now` only, and each of
+# the three goes with it only. It measures, from the home target's ledgers, how
+# often runs of this plan's shape and this deadline length ran out of time, and
+# how long runs of this shape took to complete. `--ledger-dir` is the home
+# target's main worktree `docs/pipeline-run`, the only directory read;
+# `--plan-skills` is this plan's `steps[].skill` joined by commas, and only
+# whether it holds `design-audit` is read; `--deadline` is the deadline answer,
+# whose length L is resolved by `kd_deadline` (`dr_resolve`) as
+# `--resolve-deadline` does — an answer that does not resolve is a usage error
+# (2). TAB-separated, no header, exit 0 even when the ledgers do not read:
+#
+#   형태       <감사 단계가 든 계획|감사 단계가 없는 계획>
+#   고지       <fixed text with the measured figures>
+#   긴 마감    +<N>h  같은 형태로 완료한 런의 소요 상위 10%
+#
+# or `표본 부족<TAB><fixed text>` in place of `고지` and with no `긴 마감` row —
+# the text 「원장을 읽지 못해 재지 못했습니다 — <사유>」 when the directory is
+# missing, unreadable or holds no manifest. The rules: every `*.plan.md` is read
+# for `**킥오프 일시**`, `**벽시계 마감**`, a `"skill": "design-audit"` step
+# under `## 실행 계획` and the `이어받은 런` of a `사전 인가` row; only the
+# ledgers of runs kicked off within 30 days of now are opened. A run's end is
+# the row the re-kickoff's `rk_end_select` picks — `종료 부류=완료` is a completion,
+# `재킥 원인=마감` a deadline end, anything else neither — and its time is the
+# first `기록 시각` after that row. The rate counts the window's runs of the
+# same shape (by their own manifest) whose deadline length is within 0.875·L
+# to 1.125·L and that completed or ran out of time; under 20 it is `표본 부족`.
+# The time to completion of each completed window run runs from the kickoff of
+# its chain root, followed through `이어받은 런` at most 10 steps while a
+# manifest exists, and the shape is the root's; under 20 such runs the second
+# sentence says so and no `긴 마감` row is printed. The median and the top 10%
+# are nearest-rank (`ceil(0.5·n)`th and `ceil(0.9·n)`th ascending); `긴 마감`
+# is the top 10% rounded up to whole hours, printed only when longer than L.
+# No row carries a recommendation suffix.
+#
+# `--probe-check <manifest draft>` takes no other argument and asks the
+# pre-authorization rule, in its probe mode and unchanged, whether the draft's
+# rows open what the night will run, one TAB-separated line per declaration
+# and no header:
+#
+#   맞음    <종류>  <형태>
+#   어긋남  <종류>  <형태>  P=<0|1> 형태=<완전|러너|없음>
+#
+# <종류> is `준비 <별칭>` for a target's `실행 준비`, asked with the
+# preparation's own fixed declaration (no mark, not destroying, no reach);
+# `래퍼` for the form of a `사전 인가` row whose first word is bash, sh or zsh;
+# `근거 실행 <절 id>` for each `근거 실행` form of a `종료 절` row. The last two
+# are asked with no mark, the input the gate's manifest preauthorization
+# question uses, and the form itself as the argv. A declaration is `맞음` only
+# when the probe gives `P=1` and `형태=완전`. A missing or unreadable draft is
+# refused (3).
+#
+# After those, one more line for each `근거 실행` form whose first word is bash,
+# sh, zsh, python3 or node, about the script the form runs:
+#
+#   맞음    스크립트 <절 id>  <형태>
+#   어긋남  스크립트 <절 id>  <형태>  <사유>
+#
+# The script word is the first word after the interpreter that does not start
+# with `-`, every word before it being a closed flag of that interpreter. The
+# form is `맞음` when every target's base tip (`refs/remotes/origin/<베이스>`,
+# else `<베이스>`, read in the target's main worktree) tracks the script as a
+# regular file and no `실행 복사` lists it, or when a `실행 복사` lists it, a
+# `확인 스크립트` row of that target names it and the main worktree file has
+# that row's hash. Otherwise the first reason that holds, in this order:
+# `스크립트 자리 판독 불가` (a word before it is not a closed flag), `절대 경로`,
+# `베이스 끝 판독 불가` (a target has no main worktree or base branch, or its
+# `git ls-tree` fails), `이름만 — 추적되지 않음` (no slash and no base tip
+# tracks it), `추적도 복사도 아님`, `추적되는데 복사 목록에 있음`, `확인 스크립트
+# 행 없음`, `해시 불일치`. The target fields and the base branch are read by
+# the driver's own functions.
 #
 # Output (main mode) is TAB-separated, the first line `cc-kickoff-defaults v1`:
 #
@@ -92,6 +166,13 @@
 # the manifest check's `적용 프로브 코드` half, which the run's first gate call
 # would otherwise be the first to run.
 #
+# A draft whose `**적용 지점**` and `**적용 프로브**` are both `(대상별)` holds one
+# probe per target, so it takes `--alias`: the two lines are then measured on
+# that alias's `**적용 프로브@<별칭>**` and on its own `적용 프로브 코드` row.
+# Without `--alias` such a draft is refused (3) with the aliases that deploy
+# named, and so is an alias no `## 대상` row carries, in either form. `--alias`
+# goes with `--apply-probe-sha` only (2).
+#
 # `--digests` reads a complete manifest draft the kickoff wrote with its file
 # tool and prints the two digests the manifest check recomputes at entry, two
 # TAB-separated lines and no header:
@@ -106,6 +187,39 @@
 # a usage error (2); a path that is missing, unreadable or a directory, a draft
 # without the `cc-run-manifest v1` kind token, or one with no target row, is
 # refused (3) — the last so an empty input never yields the empty-input hash.
+#
+# `--apply-check <manifest draft> --worktree <main worktree>` takes no other
+# argument, and `--worktree` goes with it alone. The target is the draft's one
+# `## 대상` row whose `메인 워크트리` is --worktree (both resolved to real
+# paths); its base tip — `refs/remotes/origin/<베이스 브랜치>`, else
+# `refs/heads/<베이스 브랜치>` — is checked out in a temporary worktree, the
+# target's `확인 스크립트` files are staged into it as the night stages them,
+# and the `**적용 지점**` command is run once in its check mode and the
+# `**적용 프로브**` once, each in a new session with no terminal, stdin from
+# /dev/null and a time limit. In a draft whose two lines are `(대상별)` both are
+# read from that target's `@<별칭>` lines and the mapping from its own row, so
+# the kickoff calls this once per deploying target, each with its main
+# worktree. The temporary worktree is removed; the log
+# directory `${TMPDIR:-/tmp}/cc-apply-check.XXXXXX` is kept. TAB-separated
+# lines, no header:
+#
+#   점검        통과 | 실패 | 꼴 거부 | 표지 없음
+#   유형        <failure type>              (check failed)
+#   근거        <one masked stderr line>    (check failed)
+#   미룸        <path>                      (each path the check deferred)
+#   프로브      맞음 | 실패  <exit code | 시간 초과>
+#   프로브 유형  <failure type>              (probe failed)
+#   프로브 근거  <one masked stderr line>    (probe failed)
+#   행          <the `적용 점검` row>         (check passed and probe matched)
+#   기준        <the ref the tree was made from>
+#   로그        <check stderr file>
+#   프로브 로그  <probe stderr file>
+#
+# The probe matches when its exit code is the mapping's 불필요 or 필요 code
+# (only 0 with no `적용 프로브 코드` row). It exits 0 whenever both ran. No
+# matching target row, no base branch or neither ref, a temporary worktree
+# that could not be made or verify scripts that could not be staged are
+# refused (3) with nothing on stdout.
 #
 # `--plugin-candidates` takes no other argument than its own two and prints,
 # with no header, the plugin keys the kickoff's 5t proposes from, read from the
@@ -127,10 +241,15 @@
 # header, the `사전 인가` rows the kickoff's 5p proposes from the traces among
 # the worktree's tracked files (`git ls-files`):
 #
-#   후보  <row: 형태=… | … | 사유=…>  <the trace path>
+#   후보      <row: 형태=… | … | 사유=…>  <the trace path>
+#   준비후보  <preparation command>       <the lockfile path>
 #
 # A build wrapper (`gradlew`, `mvnw`) gives the runner row the opaque repair
-# line prints; an `.xcodeproj`/`.xcworkspace` gives `xcrun simctl` and
+# line prints, spelled `./<name>` when it sits at the root; a root lockfile
+# (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) gives a `준비후보` line
+# (`npm ci --no-audit`, `yarn install --frozen-lockfile`, `pnpm install
+# --frozen-lockfile`), which is no row: the kickoff asks it for a target's
+# `실행 준비` after 5x; an `.xcodeproj`/`.xcworkspace` gives `xcrun simctl` and
 # `xcodebuild`; a Gradle build file applying `com.android.application` gives
 # `emulator -avd`, `avdmanager` and `adb`; a `.maestro/` flow gives `maestro`.
 # Every device row reaches `기기전역`, and the rows that make or boot a device
@@ -176,17 +295,24 @@
 # cannot be judged, because an account file could not be read, is.
 # `account-failover` yields rows per account the same way, with every previous
 # `계정 이전 허용` row carried byte for byte and nothing judged again.
+# `apply-probe`, `apply-probe-codes` and `apply-check` yield run-wide rows when
+# the previous manifest holds one apply for the run. When it holds one per
+# target, the first two yield rows in the scope of each target that deploys or
+# has a probe line, compared with that target's own section of the file, and
+# `apply-check` one `다시 물음` row per target that deploys.
 # The previous manifest is copied once to a
 # private file whose whole sha256 must equal `--expect-sha256` — the hash the
 # kickoff verified — and every read after that is of the copy.
 #
-# Exit codes: 0 read (zero rows included) · 2 usage, or a `--check-deadline`
-# value that is not the absolute form · 3 refused (inside a run), the
+# Exit codes: 0 read (zero rows included) · 2 usage, a `--check-deadline`
+# value that is not the absolute form, or a `--deadline-notice` deadline that
+# does not resolve to a length · 3 refused (inside a run), the
 # vocabulary could not be read, or the `--carry` copy does not hash to
 # `--expect-sha256`. On 2 and 3 stdout is empty and stderr carries one line.
 #
 # Compatibility: bash 3.2 — no associative arrays, no `declare -A`. Time is
-# computed with jq only; `date` is not used, `%z` is not used.
+# computed with jq, and the ledger times `--deadline-notice` reads with awk
+# arithmetic; `date` is not used, `%z` is not used.
 
 set -uo pipefail
 
@@ -195,6 +321,103 @@ KD_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 
 kd_refuse() { printf '%s: %s\n' "$KD_PROG" "$1" >&2; exit 3; }
 kd_usage()  { printf '%s: %s\n' "$KD_PROG" "$1" >&2; exit 2; }
+
+# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
+# line after the name to the closing brace, is byte-identical to the rule's, and
+# a test cuts both and compares them. It assigns `i` and `w` without `local`,
+# because the rule file is plain sh; its caller here declares them local.
+# Defined before the argument handling because `--probe-check` reads the script
+# position with it and exits before the rest of this file is read.
+kd_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
+  i=0; set -f
+  for w in $2; do
+    i=$((i + 1))
+    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
+    case "$1:$w" in
+      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
+      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
+      *) set +f; return 1 ;;
+    esac
+  done
+  set +f; return 0
+}
+
+# kd_pk_script_reason <shape> — the `스크립트` line's verdict for one bound
+# shape whose first word is bash, sh, zsh, python3 or node: nothing when the
+# script word is one the night can run with the bytes frozen at kickoff, else
+# the first reason that holds, in this order — 스크립트 자리 판독 불가, 절대
+# 경로, 베이스 끝 판독 불가, 이름만 — 추적되지 않음, 추적도 복사도 아님, 추적되는데
+# 복사 목록에 있음, 확인 스크립트 행 없음, 해시 불일치. The target fields, the
+# base branch, the `실행 복사` elements and the `확인 스크립트` rows are read by
+# the driver's own functions (`target_aliases`, `target_field`, `base_branch`,
+# `gate_clause_exec_copy_list`'s field, `verify_script_pairs`), sourced by the
+# caller with MANIFEST on the draft. Paths are compared with a leading `./`
+# taken off on both sides. Every target's base tip is read: a script tracked by
+# any of them is a tracked script.
+kd_pk_script_reason() {
+  local s="$1" a0 j=1 pos='' i w op rel al main base ref ls tracked=0 incopy='' v e p h o t
+  local -a ws=()
+  read -r -a ws <<<"$s"
+  a0=${ws[0]}
+  while [ "$j" -lt "${#ws[@]}" ]; do
+    case "${ws[$j]}" in -*) j=$((j + 1)) ;; *) pos=$j; break ;; esac
+  done
+  if [ -z "$pos" ] || ! kd_closed_flags_only "$a0" "$s" "$((pos + 1))"; then
+    printf '스크립트 자리 판독 불가'; return 0
+  fi
+  op=${ws[$pos]}
+  case "$op" in /*) printf '절대 경로'; return 0 ;; esac
+  rel=${op#./}
+  for al in $(target_aliases 2>/dev/null); do
+    main=$(target_field "$al" '메인 워크트리' 2>/dev/null || true)
+    case "$main" in ''|'(없음)') printf '베이스 끝 판독 불가'; return 0 ;; esac
+    base=$(RUN_DIR='' BASE_BRANCH='' base_branch "$al" 2>/dev/null || true)
+    [ -n "$base" ] || { printf '베이스 끝 판독 불가'; return 0; }
+    ref="$base"
+    if (cd "$main" 2>/dev/null && git rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null 2>&1); then
+      ref="refs/remotes/origin/$base"
+    fi
+    ls=$(cd "$main" 2>/dev/null && git ls-tree "$ref" -- "$rel" 2>/dev/null) || { printf '베이스 끝 판독 불가'; return 0; }
+    t=$'\t'
+    case "$ls" in
+      "100644 blob "*|"100755 blob "*) [ "${ls#*"$t"}" = "$rel" ] && tracked=1 ;;
+    esac
+    v=$(target_field "$al" '실행 복사' 2>/dev/null || true)
+    [ "$v" != '(없음)' ] || v=''
+    v="$v,"
+    while [ -n "$v" ]; do
+      e=${v%%,*}; v=${v#*,}
+      e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+      [ -n "$e" ] && [ "${e#./}" = "$rel" ] && incopy="$incopy $al"
+    done
+  done
+  case "$rel" in
+    */*) ;;
+    *) [ "$tracked" = "1" ] || { printf '이름만 — 추적되지 않음'; return 0; } ;;
+  esac
+  if [ "$tracked" != "1" ] && [ -z "$incopy" ]; then printf '추적도 복사도 아님'; return 0; fi
+  if [ "$tracked" = "1" ] && [ -n "$incopy" ]; then printf '추적되는데 복사 목록에 있음'; return 0; fi
+  [ "$tracked" = "1" ] && return 0
+  for al in $incopy; do
+    h=''
+    while IFS="$(printf '\t')" read -r p o; do
+      [ -n "$p" ] && [ "$p" = "$rel" ] && h=$o
+    done <<EOF
+$(verify_script_pairs "$al")
+EOF
+    [ -n "$h" ] || { printf '확인 스크립트 행 없음'; return 0; }
+  done
+  for al in $incopy; do
+    main=$(target_field "$al" '메인 워크트리' 2>/dev/null || true)
+    while IFS="$(printf '\t')" read -r p o; do
+      [ -n "$p" ] && [ "$p" = "$rel" ] || continue
+      [ "$(verify_script_observed "${main%/}/$rel")" = "$o" ] || { printf '해시 불일치'; return 0; }
+    done <<EOF
+$(verify_script_pairs "$al")
+EOF
+  done
+  return 0
+}
 
 for kd_v in CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID; do
   eval "kd_val=\${$kd_v:-}"
@@ -253,11 +476,14 @@ KD_NOW=''
 KD_CHECK_GIVEN=0; KD_CHECK=''
 KD_RESOLVE_GIVEN=0; KD_RESOLVE=''
 KD_CARRY_GIVEN=0; KD_CARRY=''; KD_KAT=''; KD_XSHA=''; KD_AUTO=0
-KD_APS_GIVEN=0; KD_APS=''
+KD_APS_GIVEN=0; KD_APS=''; KD_ALIAS=''
 KD_DIG_GIVEN=0; KD_DIG=''
 KD_PC_GIVEN=0; KD_PC_CONFIRMED=''; KD_PC_RELEASED=''
 KD_PA_GIVEN=0; KD_PA=''
+KD_PK_GIVEN=0; KD_PK=''
 KD_FC_GIVEN=0
+KD_DN_GIVEN=0; KD_DN_LEDGER=''; KD_DN_SKILLS=''; KD_DN_DEADLINE=''; KD_DN_ARGS=0
+KD_AC_GIVEN=0; KD_AC=''; KD_WT=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --target)
@@ -301,6 +527,9 @@ while [ $# -gt 0 ]; do
     --apply-probe-sha)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--apply-probe-sha 에 값이 없습니다"
       KD_APS_GIVEN=1; KD_APS="$2"; shift 2 ;;
+    --alias)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--alias 에 대상 별칭이 없습니다"
+      KD_ALIAS="$2"; shift 2 ;;
     --digests)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--digests 에 값이 없습니다"
       KD_DIG_GIVEN=1; KD_DIG="$2"; shift 2 ;;
@@ -309,8 +538,17 @@ while [ $# -gt 0 ]; do
     --preauth-candidates)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--preauth-candidates 에 작업 트리 경로가 없습니다"
       KD_PA_GIVEN=1; KD_PA="$2"; shift 2 ;;
+    --probe-check)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--probe-check 에 매니페스트 초안 경로가 없습니다"
+      KD_PK_GIVEN=1; KD_PK="$2"; shift 2 ;;
     --failover-candidates)
       KD_FC_GIVEN=1; shift ;;
+    --apply-check)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--apply-check 에 매니페스트 초안 경로가 없습니다"
+      KD_AC_GIVEN=1; KD_AC="$2"; shift 2 ;;
+    --worktree)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--worktree 에 대상 메인 워크트리 경로가 없습니다"
+      KD_WT="$2"; shift 2 ;;
     --confirmed|--released)
       [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "$1 에 값이 없습니다"
       printf '%s\n' "$2" | grep -E '^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$' >/dev/null \
@@ -323,14 +561,142 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --auto)
       KD_AUTO=1; shift ;;
+    --deadline-notice)
+      KD_DN_GIVEN=1; shift ;;
+    --ledger-dir)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--ledger-dir 에 값이 없습니다"
+      KD_DN_ARGS=1; KD_DN_LEDGER="$2"; shift 2 ;;
+    --plan-skills)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--plan-skills 에 값이 없습니다"
+      KD_DN_ARGS=1; KD_DN_SKILLS="$2"; shift 2 ;;
+    --deadline)
+      [ $# -ge 2 ] && [ -n "$2" ] || kd_usage "--deadline 에 값이 없습니다"
+      KD_DN_ARGS=1; KD_DN_DEADLINE="$2"; shift 2 ;;
     *) kd_usage "모르는 인자: '$1'" ;;
   esac
 done
+
+# `--alias` goes with `--apply-probe-sha` only. Checked before every mode, so no
+# other mode's check has to name it.
+if [ -n "$KD_ALIAS" ] && [ "$KD_APS_GIVEN" = "0" ]; then
+  kd_usage "--alias 는 --apply-probe-sha 와 함께만 씁니다"
+fi
+
+# `--deadline-notice` takes its own three arguments and `--now`, and nothing
+# else; its three arguments go with it only. Checked before every other mode, so
+# no other mode's check has to name them.
+if [ "$KD_DN_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] \
+    && [ "$KD_PK_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
+    && [ -z "$KD_KAT$KD_XSHA$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--deadline-notice 는 --ledger-dir·--plan-skills·--deadline·--now 밖의 인자와 함께 쓰지 않습니다"
+  [ -n "$KD_DN_LEDGER" ] || kd_usage "--deadline-notice 에는 --ledger-dir 이 필요합니다"
+  [ -n "$KD_DN_SKILLS" ] || kd_usage "--deadline-notice 에는 --plan-skills 가 필요합니다"
+  [ -n "$KD_DN_DEADLINE" ] || kd_usage "--deadline-notice 에는 --deadline 이 필요합니다"
+elif [ "$KD_DN_ARGS" = "1" ]; then
+  kd_usage "--ledger-dir·--plan-skills·--deadline 은 --deadline-notice 와 함께만 씁니다"
+fi
+
+if [ "$KD_PK_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] && [ "$KD_DIG_GIVEN" = "0" ] && [ "$KD_FC_GIVEN" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
+    && [ -z "$KD_KAT$KD_XSHA$KD_NOW$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--probe-check 는 다른 인자와 함께 쓰지 않습니다"
+  { [ -f "$KD_PK" ] && [ -r "$KD_PK" ]; } || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_PK"
+  KD_PK_RULE="$KD_DIR/rules/사전-인가-대조.sh"
+  [ -r "$KD_PK_RULE" ] || kd_refuse "사전 인가 대조기를 읽을 수 없습니다: $KD_PK_RULE"
+  # One `<종류>\t<형태>` line per declaration, in the draft's order: the targets'
+  # preparations, then the wrapper rows, then every bound form of every clause.
+  KD_PK_DECL=$(awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^- `target`/ {
+      n = split($0, f, "|"); al = ""; pr = ""
+      for (i = 2; i <= n; i++) { s = trim(f[i])
+        if (s ~ /^별칭=/) al = substr(s, length("별칭=") + 1)
+        if (s ~ /^실행 준비=/) pr = trim(substr(s, length("실행 준비=") + 1)) }
+      if (pr != "") T = T "준비 " al "\t" pr "\n"
+    }
+    /^- `사전 인가`/ {
+      n = split($0, f, "|")
+      for (i = 2; i <= n; i++) { s = trim(f[i])
+        if (s ~ /^형태=(bash|sh|zsh) /) W = W "래퍼\t" substr(s, length("형태=") + 1) "\n" }
+    }
+    /^- `종료 절`/ {
+      n = split($0, f, "|"); id = ""
+      for (i = 2; i <= n; i++) { s = trim(f[i]); if (s ~ /^id=/) id = substr(s, 4) }
+      for (i = 2; i <= n; i++) { s = trim(f[i])
+        if (s ~ /^근거 실행=/) { v = trim(substr(s, length("근거 실행=") + 1))
+          if (v != "" && v != "-") C = C "근거 실행 " id "\t" v "\n" } }
+    }
+    END { printf "%s%s%s", T, W, C }' "$KD_PK")
+  printf '%s\n' "$KD_PK_DECL" | while IFS='	' read -r kd_pk_kind kd_pk_shape; do
+    [ -n "$kd_pk_kind" ] || continue
+    case "$kd_pk_kind" in
+      준비\ *) kd_pk_d=0 ;;
+      *) kd_pk_d='' ;;
+    esac
+    # The preparation is asked with its own fixed declaration; a wrapper or a
+    # bound form with no mark, as the gate's manifest question asks it.
+    if [ -n "$kd_pk_d" ]; then
+      kd_pk_out=$(GATE_PREAUTH_PROBE=1 GATE_SURFACE='워크트리쓰기' GATE_MARK='' GATE_MARK_TRIGGER='' \
+                  GATE_DESTRUCTIVE=0 GATE_REACH_EFF='-' GATE_ARGV="$kd_pk_shape" GATE_MANIFEST="$KD_PK" \
+                  /bin/sh "$KD_PK_RULE" 2>/dev/null) || kd_pk_out=''
+    else
+      kd_pk_out=$(GATE_PREAUTH_PROBE=1 GATE_MARK='' GATE_MARK_TRIGGER='' \
+                  GATE_ARGV="$kd_pk_shape" GATE_MANIFEST="$KD_PK" \
+                  /bin/sh "$KD_PK_RULE" 2>/dev/null) || kd_pk_out=''
+    fi
+    kd_pk_f=" ${kd_pk_out%% 제안=*} "
+    kd_pk_p=0; kd_pk_k='없음'
+    case "$kd_pk_f" in *" P=1 "*) kd_pk_p=1 ;; esac
+    case "$kd_pk_f" in *" 형태=완전 "*) kd_pk_k=완전 ;; *" 형태=러너 "*) kd_pk_k=러너 ;; esac
+    if [ "$kd_pk_p" = "1" ] && [ "$kd_pk_k" = "완전" ]; then
+      printf '맞음\t%s\t%s\n' "$kd_pk_kind" "$kd_pk_shape"
+    else
+      printf '어긋남\t%s\t%s\tP=%s 형태=%s\n' "$kd_pk_kind" "$kd_pk_shape" "$kd_pk_p" "$kd_pk_k"
+    fi
+  done
+  # Then one `스크립트` line per bound form whose first word is an interpreter,
+  # read by the driver's own readers of the draft. The driver is sourced only
+  # when there is such a form.
+  printf '%s\n' "$KD_PK_DECL" | {
+    kd_pk_src=0
+    while IFS='	' read -r kd_pk_kind kd_pk_shape; do
+      case "$kd_pk_kind" in '근거 실행 '*) ;; *) continue ;; esac
+      case " bash sh zsh python3 node " in *" ${kd_pk_shape%% *} "*) ;; *) continue ;; esac
+      if [ "$kd_pk_src" = "0" ]; then
+        [ -r "$KD_DIR/run.sh" ] || kd_refuse "run.sh 를 읽을 수 없습니다: $KD_DIR/run.sh"
+        # shellcheck disable=SC1091
+        CC_ORCH_SOURCE_ONLY=1 . "$KD_DIR/run.sh" >/dev/null 2>&1 || kd_refuse "run.sh 를 들여오지 못했습니다"
+        set +e +u
+        set +o pipefail
+        for kd_f in target_aliases target_field base_branch verify_script_pairs verify_script_observed; do
+          command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
+        done
+        MANIFEST="$KD_PK"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+        kd_pk_src=1
+      fi
+      kd_pk_why=$(kd_pk_script_reason "$kd_pk_shape")
+      if [ -z "$kd_pk_why" ]; then
+        printf '맞음\t스크립트 %s\t%s\n' "${kd_pk_kind#근거 실행 }" "$kd_pk_shape"
+      else
+        printf '어긋남\t스크립트 %s\t%s\t%s\n' "${kd_pk_kind#근거 실행 }" "$kd_pk_shape" "$kd_pk_why"
+      fi
+    done
+  } || exit $?
+  exit 0
+fi
 
 if [ "$KD_FC_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_PC_GIVEN" = "0" ] && [ "$KD_PA_GIVEN" = "0" ] && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW$KD_PC_CONFIRMED$KD_PC_RELEASED" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--failover-candidates 는 다른 인자와 함께 쓰지 않습니다"
   command -v jq >/dev/null 2>&1 || kd_refuse "jq 가 없어 레인 인벤토리를 읽을 수 없습니다"
   kd_fc_inv="${XDG_CONFIG_HOME:-$HOME/.config}/cc-lane/accounts.json"
@@ -357,6 +723,7 @@ if [ "$KD_PC_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--plugin-candidates 는 다른 인자와 함께 쓰지 않습니다"
   command -v jq >/dev/null 2>&1 || kd_refuse "jq 가 없어 플러그인 기록을 읽을 수 없습니다"
   [ -r "$KD_DIR/plugin-isolation.sh" ] || kd_refuse "plugin-isolation.sh 를 읽을 수 없습니다: $KD_DIR/plugin-isolation.sh"
@@ -404,6 +771,7 @@ if [ "$KD_PA_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--preauth-candidates 는 다른 인자와 함께 쓰지 않습니다"
   [ -d "$KD_PA" ] || kd_usage "--preauth-candidates 의 작업 트리가 디렉터리가 아닙니다: '$KD_PA'"
   # The tracked files of the target's worktree are the only evidence: a trace
@@ -420,10 +788,28 @@ if [ "$KD_PA_GIVEN" = "1" ]; then
   PREAUTH_DEVICE_PAIR='기기 정리'
   # Build wrappers: the runner row the opaque repair line prints for a script
   # the manifest does not name — the runner with its script operand.
+  # A wrapper at the root is spelled `./<name>`: bash looks a script word with
+  # no slash up on PATH before the working directory, and the matcher compares
+  # the operand word as written, so the row, the clause's `근거 실행` and the
+  # argv a shift runs all take this one spelling.
   for kd_pa_w in gradlew mvnw; do
     kd_pa_p=$(kd_pa_first "(^|/)$kd_pa_w\$")
     [ -n "$kd_pa_p" ] || continue
-    kd_pa_emit "형태=bash $kd_pa_p | 사유=레포에 $kd_pa_p 가 있어 빌드가 이 러너를 부른다" "$kd_pa_p"
+    case "$kd_pa_p" in */*) kd_pa_s="$kd_pa_p" ;; *) kd_pa_s="./$kd_pa_p" ;; esac
+    kd_pa_emit "형태=bash $kd_pa_s | 사유=레포에 $kd_pa_p 가 있어 빌드가 이 러너를 부른다" "$kd_pa_p"
+  done
+  # Lockfiles at the root: the preparation command each one implies. These are
+  # not `사전 인가` rows to propose at 5p; the kickoff asks them after 5x, for
+  # the targets' `실행 준비`. Each form reaches past its first non-option
+  # operand, so the matcher reads a row of it as complete.
+  for kd_pa_l in package-lock.json yarn.lock pnpm-lock.yaml; do
+    printf '%s\n' "$KD_PA_FILES" | grep -qxF -- "$kd_pa_l" || continue
+    case "$kd_pa_l" in
+      package-lock.json) kd_pa_f='npm ci --no-audit' ;;
+      yarn.lock) kd_pa_f='yarn install --frozen-lockfile' ;;
+      pnpm-lock.yaml) kd_pa_f='pnpm install --frozen-lockfile' ;;
+    esac
+    printf '준비후보\t%s\t%s\n' "$kd_pa_f" "$kd_pa_l"
   done
   # Xcode: the simulator lifecycle and the build and test of a simulator
   # destination, both under the device cleanup.
@@ -460,13 +846,24 @@ fi
 if [ "$KD_APS_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA" ] \
-    || kd_usage "--apply-probe-sha 는 다른 인자와 함께 쓰지 않습니다"
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
+    || kd_usage "--apply-probe-sha 는 --alias 말고 다른 인자와 함께 쓰지 않습니다"
 fi
 if [ "$KD_DIG_GIVEN" = "1" ]; then
   [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
     && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
     && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    && [ "$KD_AC_GIVEN" = "0" ] && [ -z "$KD_WT" ] \
     || kd_usage "--digests 는 다른 인자와 함께 쓰지 않습니다"
+fi
+if [ "$KD_AC_GIVEN" = "1" ]; then
+  [ "$KD_NT" -eq 0 ] && [ "$KD_AA_GIVEN" = "0" ] && [ "$KD_CHECK_GIVEN" = "0" ] \
+    && [ "$KD_RESOLVE_GIVEN" = "0" ] && [ "$KD_CARRY_GIVEN" = "0" ] && [ "$KD_APS_GIVEN" = "0" ] \
+    && [ "$KD_DIG_GIVEN" = "0" ] && [ -z "$KD_KAT$KD_XSHA$KD_NOW" ] && [ "$KD_AUTO" = "0" ] \
+    || kd_usage "--apply-check 는 --worktree 말고 다른 인자와 함께 쓰지 않습니다"
+  [ -n "$KD_WT" ] || kd_usage "--apply-check 에는 --worktree 가 필요합니다"
+elif [ -n "$KD_WT" ]; then
+  kd_usage "--worktree 는 --apply-check 와 함께만 씁니다"
 fi
 if [ "$KD_CHECK_GIVEN" = "1" ] && [ "$KD_RESOLVE_GIVEN" = "1" ]; then
   kd_usage "--check-deadline 과 --resolve-deadline 은 함께 쓰지 않습니다"
@@ -482,7 +879,8 @@ if [ "$KD_CARRY_GIVEN" = "1" ]; then
     || kd_usage "--carry 는 --target·--apply-actor·--check-deadline 과 함께 쓰지 않습니다 — 대상과 적용 주체는 이전 매니페스트에서 읽습니다"
   [ -n "$KD_KAT" ] || kd_usage "--carry 에는 --kickoff-at 이 필요합니다"
   [ -n "$KD_XSHA" ] || kd_usage "--carry 에는 --expect-sha256 이 필요합니다"
-elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ]; then
+elif [ "$KD_APS_GIVEN" = "1" ] || [ "$KD_DIG_GIVEN" = "1" ] || [ "$KD_DN_GIVEN" = "1" ] \
+     || [ "$KD_AC_GIVEN" = "1" ]; then
   :
 elif [ -n "$KD_KAT$KD_XSHA" ]; then
   kd_usage "--kickoff-at·--expect-sha256 은 --carry 와 함께만 씁니다"
@@ -515,6 +913,157 @@ fi
 # kd_deadline <value> — prints `ok<TAB><absolute><TAB><상대|절대><TAB><length>`
 # or `<사유 토큰><TAB><사유 문면>`; <length> is the resolved deadline minus now.
 kd_deadline() { dr_resolve "$1" "$KD_NOW"; }
+
+# ---------------------------------------------------------------------------
+# --deadline-notice — what the home target's own ledgers measured for a plan of
+# this shape and a deadline of this length. It observes and never claims a
+# cause: whether an audit stage is why a run ran out of time cannot be told from
+# the ledgers.
+# ---------------------------------------------------------------------------
+# ISO 8601 (`Z` or `±HH:MM`) to epoch seconds by days-from-civil arithmetic
+# inside awk, so no `date` process is started per file or value; -1 when the
+# text does not read. `fld` is `rk_end_field`'s reading of a ` | ` row.
+KD_DN_AWK_LIB='
+function ep(s,   y, mo, d, h, mi, se, r, off, sg, yy, era, yoe, mp, doy, doe, days) {
+  if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return -1
+  y = substr(s, 1, 4) + 0; mo = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+  h = substr(s, 12, 2) + 0; mi = substr(s, 15, 2) + 0; se = substr(s, 18, 2) + 0
+  r = substr(s, 20); off = 0
+  if (r ~ /^[+-][0-9][0-9]:[0-9][0-9]/) { sg = (substr(r, 1, 1) == "-") ? -1 : 1; off = sg * (substr(r, 2, 2) * 3600 + substr(r, 5, 2) * 60) }
+  else if (substr(r, 1, 1) != "Z") return -1
+  yy = y - (mo <= 2 ? 1 : 0); era = int(yy / 400); yoe = yy - era * 400
+  mp = (mo + 9) % 12; doy = int((153 * mp + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  days = era * 146097 + doe - 719468
+  return days * 86400 + h * 3600 + mi * 60 + se - off
+}
+function fld(line, k,   n, f, i, s) {
+  n = split(line, f, / \| /)
+  for (i = 2; i <= n; i++) { s = f[i]; sub(/[[:space:]]+$/, "", s); if (index(s, k "=") == 1) return substr(s, length(k) + 2) }
+  return ""
+}
+'
+if [ "$KD_DN_GIVEN" = "1" ]; then
+  kd_dn_r=$(kd_deadline "$KD_DN_DEADLINE")
+  kd_dn_len=''
+  if [ "$(printf '%s\n' "$kd_dn_r" | cut -f1)" = "ok" ]; then
+    kd_dn_len=$(dr_duration_seconds "$(printf '%s\n' "$kd_dn_r" | cut -f4)") || kd_dn_len=''
+  fi
+  case "$kd_dn_len" in
+    ''|*[!0-9]*|0) kd_usage "--deadline 을 마감 길이로 풀지 못했습니다: '$KD_DN_DEADLINE'" ;;
+  esac
+  # The shape is the one axis: whether the plan holds a design-audit step.
+  kd_dn_audit=$(printf '%s\n' "$KD_DN_SKILLS" | awk -F',' '
+    { for (i = 1; i <= NF; i++) { s = $i; gsub(/^[ \t]+|[ \t]+$/, "", s); if (s == "design-audit") { print 1; exit } } }')
+  if [ "$kd_dn_audit" = "1" ]; then kd_dn_shape='감사 단계가 든 계획'; else kd_dn_shape='감사 단계가 없는 계획'; kd_dn_audit=0; fi
+  printf '형태\t%s\n' "$kd_dn_shape"
+  kd_dn_why=''
+  if [ ! -d "$KD_DN_LEDGER" ]; then
+    kd_dn_why="원장 디렉터리가 없습니다: $KD_DN_LEDGER"
+  elif [ ! -r "$KD_DN_LEDGER" ] || [ ! -x "$KD_DN_LEDGER" ]; then
+    kd_dn_why="원장 디렉터리를 읽을 수 없습니다: $KD_DN_LEDGER"
+  fi
+  set --
+  if [ -z "$kd_dn_why" ]; then
+    for kd_dn_f in "${KD_DN_LEDGER%/}"/*.plan.md; do
+      [ -f "$kd_dn_f" ] && [ -r "$kd_dn_f" ] && set -- "$@" "$kd_dn_f"
+    done
+    [ $# -gt 0 ] || kd_dn_why="원장 디렉터리에 매니페스트가 없습니다: $KD_DN_LEDGER"
+  fi
+  if [ -n "$kd_dn_why" ]; then
+    printf '표본 부족\t원장을 읽지 못해 재지 못했습니다 — %s\n' "$kd_dn_why"
+    exit 0
+  fi
+  # Every manifest, one line each: <id> <kickoff epoch> <deadline epoch>
+  # <audit 0|1> <the run it carries on from>. A manifest whose kickoff or
+  # deadline does not read as a time is left out.
+  kd_dn_tab=$(LC_ALL=C awk "$KD_DN_AWK_LIB"'
+    function emit() { if (id != "" && k >= 0 && d >= 0) printf "%s\t%d\t%d\t%d\t%s\n", id, k, d, a, pv }
+    FNR == 1 { emit(); id = FILENAME; sub(/.*\//, "", id); sub(/\.plan\.md$/, "", id); k = -1; d = -1; a = 0; pv = ""; sec = "" }
+    /^## / { sec = $0; sub(/[[:space:]]+$/, "", sec); next }
+    index($0, "**킥오프 일시**: ") == 1 { if (k < 0) k = ep(substr($0, length("**킥오프 일시**: ") + 1)); next }
+    index($0, "**벽시계 마감**: ") == 1 { if (d < 0) d = ep(substr($0, length("**벽시계 마감**: ") + 1)); next }
+    index($0, "- `사전 인가` | 이어받은 런=") == 1 { if (pv == "") pv = fld($0, "이어받은 런"); next }
+    sec == "## 실행 계획" && $0 ~ /"skill": *"design-audit"/ { a = 1 }
+    END { emit() }' "$@" 2>/dev/null); kd_dn_rc=$?
+  if [ "$kd_dn_rc" -ne 0 ]; then
+    printf '표본 부족\t원장을 읽지 못해 재지 못했습니다 — 매니페스트를 집계하지 못했습니다\n'
+    exit 0
+  fi
+  # Only the ledgers of runs kicked off in the last 30 days are opened, so the
+  # cost of a call grows with the window, not with every run ever kept.
+  set -- /dev/null
+  while IFS= read -r kd_dn_id; do
+    [ -n "$kd_dn_id" ] || continue
+    kd_dn_f="${KD_DN_LEDGER%/}/$kd_dn_id.md"
+    [ -f "$kd_dn_f" ] && [ -r "$kd_dn_f" ] && set -- "$@" "$kd_dn_f"
+  done <<EOF
+$(printf '%s\n' "$kd_dn_tab" | awk -F'\t' -v now="$KD_NOW" 'NF >= 4 && $2 <= now && now - $2 <= 2592000 { print $1 }')
+EOF
+  KD_DN_TABLE="$kd_dn_tab" LC_ALL=C awk -v NOW="$KD_NOW" -v L="$kd_dn_len" -v CUR="$kd_dn_audit" \
+      -v SHAPE="$kd_dn_shape" "$KD_DN_AWK_LIB"'
+    function fmt(x,   v) { v = sprintf("%.1f", x); sub(/\.0$/, "", v); return v }
+    BEGIN {
+      nr = split(ENVIRON["KD_DN_TABLE"], R, "\n")
+      for (i = 1; i <= nr; i++) {
+        if (split(R[i], f, "\t") < 4) continue
+        K[f[1]] = f[2] + 0; D[f[1]] = f[3] + 0; A[f[1]] = f[4] + 0; P[f[1]] = f[5]
+      }
+    }
+    FNR == 1 { id = FILENAME; sub(/.*\//, "", id); sub(/\.md$/, "", id); endseen = 0 }
+    # The end row is the one rk_end_select picks: the first `자율 승인` row with
+    # 결정=종료, or `blocked` row with 스코프=run, that carries a 재킥 원인 — a
+    # `blocked` row whose cause is 대상미선언 or 슬라이싱 is passed over.
+    !endseen && ((index($0, "- `자율 승인` | ") == 1 && index($0, " | 결정=종료 | ") > 0) ||
+                 (index($0, "- `blocked` | ") == 1 && index($0, " | 스코프=run | ") > 0)) {
+      v = fld($0, "재킥 원인"); if (v == "") next
+      if (index($0, "- `blocked` | ") == 1 && (v == "대상미선언" || v == "슬라이싱")) next
+      endseen = 1; cl = fld($0, "종료 부류")
+      C[id] = (cl == "완료") ? "완료" : (v == "마감") ? "마감" : "기타"
+      next
+    }
+    # The end row has no time of its own: the first 기록 시각 after it is when
+    # the run ended.
+    endseen && !(id in E) && index($0, "기록 시각=") > 0 { t = ep(fld($0, "기록 시각")); if (t >= 0) E[id] = t }
+    END {
+      n = 0; m = 0; k = 0
+      for (id in C) {
+        if (!(id in K) || A[id] != CUR) continue
+        if (C[id] != "완료" && C[id] != "마감") continue
+        len = D[id] - K[id]
+        if (8 * len < 7 * L || 8 * len > 9 * L) continue
+        n++; if (C[id] == "마감") m++
+      }
+      # The time to completion runs from the kickoff of the chain root, found
+      # through 이어받은 런 at most ten steps back while a manifest exists, and
+      # the root manifest gives the shape.
+      for (id in C) {
+        if (C[id] != "완료" || !(id in E) || !(id in K)) continue
+        r = id
+        for (s = 0; s < 10; s++) { p = P[r]; if (p == "" || !(p in K)) break; r = p }
+        if (A[r] != CUR) continue
+        t = E[id] - K[r]; if (t < 0) continue
+        V[++k] = t
+      }
+      for (i = 2; i <= k; i++) { x = V[i]; for (j = i - 1; j >= 1 && V[j] > x; j--) V[j + 1] = V[j]; V[j + 1] = x }
+      lo = fmt(7 * L / 8 / 3600); hi = fmt(9 * L / 8 / 3600)
+      if (n < 20) {
+        printf "표본 부족\t같은 형태 런이 부족해 재지 못했습니다 — 지난 30일 %s·마감 길이 %s~%s시간으로 끝난 런 %d건(하한 20건)\n", SHAPE, lo, hi, n
+        exit
+      }
+      s1 = sprintf("지난 30일 이 레포 원장에서 %s으로 마감 길이 %s~%s시간에 킥오프해 끝난 런 %d건 중 %d건(%d%%)이 마감으로 끝났습니다.", SHAPE, lo, hi, n, m, int(100 * m / n + 0.5))
+      if (k < 20) {
+        printf "고지\t%s 같은 형태로 완료한 런이 %d건뿐이라 완료 소요는 재지 못했습니다(하한 20건)\n", s1, k
+        exit
+      }
+      h50 = V[int((k + 1) / 2)]; h90 = V[int((9 * k + 9) / 10)]
+      printf "고지\t%s 같은 형태로 완료한 런 %d건의 소요(재킥오프로 이어 간 시간 포함)는 중앙값 %.1f시간, 상위 10%% %.1f시간입니다\n", s1, k, h50 / 3600, h90 / 3600
+      nh = int((h90 + 3599) / 3600)
+      if (nh * 3600 > L) printf "긴 마감\t+%dh\t같은 형태로 완료한 런의 소요 상위 10%%\n", nh
+    }' "$@" 2>/dev/null \
+    || printf '표본 부족\t원장을 읽지 못해 재지 못했습니다 — 원장을 집계하지 못했습니다\n'
+  exit 0
+fi
 
 if [ "$KD_RESOLVE_GIVEN" = "1" ]; then
   printf '%s\n' "$(kd_deadline "$KD_RESOLVE")"
@@ -559,7 +1108,9 @@ KD_RUNNERS=$(awk -F'"' '/^runners="/ { print $2; exit }' "$KD_DIR/rules/사전-�
 # from a private copy so the hash and the check measure the same bytes.
 # ---------------------------------------------------------------------------
 if [ "$KD_APS_GIVEN" = "1" ]; then
-  for kd_f in manifest_field apply_unquote apply_probe_sha apply_code_row_check; do
+  for kd_f in target_aliases manifest_row_fields manifest_apply_code_rows apply_manifest_form \
+              apply_manifest_value apply_deploy_aliases apply_rows_of apply_unquote apply_probe_sha \
+              apply_code_row_check; do
     command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
   done
   [ -r "$KD_APS" ] && [ ! -d "$KD_APS" ] || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_APS"
@@ -567,10 +1118,35 @@ if [ "$KD_APS_GIVEN" = "1" ]; then
   trap 'rm -f "$KD_COPY"' EXIT
   cat -- "$KD_APS" > "$KD_COPY" 2>/dev/null || kd_refuse "매니페스트 초안을 개인 사본으로 옮기지 못했습니다"
   MANIFEST="$KD_COPY"
-  printf '프로브\t%s\n' "$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")"
-  if [ -z "$(manifest_apply_code_rows)" ]; then
+  if [ -n "$KD_ALIAS" ]; then
+    target_aliases | grep -qxF -- "$KD_ALIAS" \
+      || kd_refuse "--alias 가 초안 ## 대상 의 별칭이 아닙니다: $KD_ALIAS"
+  fi
+  # The alias whose code row is judged. A row that names no target belongs to no
+  # alias, so in the per-target form it is judged first, as the empty alias the
+  # manifest check refuses.
+  kd_aps_al="$KD_ALIAS"
+  case "$(apply_manifest_form)" in
+    한줄) kd_aps_al='' ;;
+    대상별)
+      if [ -z "$KD_ALIAS" ]; then
+        kd_aps_d=$(apply_deploy_aliases | paste -sd, - | sed 's/,/, /g')
+        kd_refuse "적용 프로브가 대상별입니다 — --alias <별칭> 으로 대상을 지정하십시오 (절단점이 배포인 대상: ${kd_aps_d:-없음})"
+      fi
+      apply_manifest_value "$KD_ALIAS" '적용 프로브' >/dev/null \
+        || kd_refuse "초안에 적용 프로브@$KD_ALIAS 값이 없습니다: $KD_APS"
+      while IFS= read -r kd_r; do
+        [ -z "$kd_r" ] || [ -n "$(manifest_row_fields "$kd_r" '대상' 1)" ] || kd_aps_al=''
+      done <<EOF
+$(manifest_apply_code_rows)
+EOF
+      ;;
+    *) kd_refuse "초안의 적용 지점과 적용 프로브 가운데 한 줄만 $APPLY_PER_TARGET 입니다: $KD_APS" ;;
+  esac
+  printf '프로브\t%s\n' "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$KD_ALIAS" '적용 프로브')")")"
+  if kd_rows=$(apply_rows_of manifest_apply_code_rows "$kd_aps_al") && [ -z "$kd_rows" ]; then
     printf '행\t없음\n'
-  elif kd_err=$( (apply_code_row_check) 2>&1 >/dev/null ); then
+  elif kd_err=$( (apply_code_row_check "$kd_aps_al") 2>&1 >/dev/null ); then
     printf '행\t맞음\n'
   else
     printf '행\t거부\t%s\n' "$(printf '%s' "${kd_err#*\[run\]\[stop\] }" | LC_ALL=C tr '\001-\037\177' ' ')"
@@ -608,6 +1184,135 @@ if [ "$KD_DIG_GIVEN" = "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# `--apply-check` — the apply command's check and the probe, run once each in a
+# temporary worktree of the target's base tip, by the functions the night's
+# apply uses: the same verify-script staging, the same check, the same timed
+# runner and the same exit-code mapping. The draft is read from a private copy,
+# so the hashes in the row and the strings that ran are one set of bytes. The
+# whole answer is held until the end, so a refusal prints nothing on stdout.
+# ---------------------------------------------------------------------------
+if [ "$KD_AC_GIVEN" = "1" ]; then
+  for kd_f in manifest_field manifest_targets manifest_row_fields apply_unquote apply_probe_sha \
+              apply_manifest_form apply_manifest_value apply_probe_codes apply_verify_scripts_stage apply_check apply_check_value \
+              apply_timed_run apply_failure_class; do
+    command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
+  done
+  command -v perl >/dev/null 2>&1 || kd_refuse "perl 이 없어 새 세션과 시간 제한으로 실행할 수 없습니다"
+  [ -r "$KD_AC" ] && [ ! -d "$KD_AC" ] || kd_refuse "매니페스트 초안을 읽을 수 없습니다: $KD_AC"
+  kd_ac_main=$(cd "$KD_WT" 2>/dev/null && pwd -P) || kd_refuse "--worktree 를 열 수 없습니다: $KD_WT"
+  KD_COPY=$(mktemp "${TMPDIR:-/tmp}/cc-kickoff-ac.XXXXXX" 2>/dev/null) || kd_refuse "개인 사본을 만들지 못했습니다"
+  KD_AC_TREE=''
+  # The temporary worktree goes on every way out, an interrupt included; the
+  # log directory stays, for the person to open the files the output names.
+  kd_ac_cleanup() {
+    if [ -n "$KD_AC_TREE" ]; then
+      ( cd "$kd_ac_main" && git worktree remove --force "$KD_AC_TREE" ) >/dev/null 2>&1
+      rm -rf "$KD_AC_TREE" 2>/dev/null
+      ( cd "$kd_ac_main" && git worktree prune ) >/dev/null 2>&1
+    fi
+    rm -f "$KD_COPY"
+  }
+  trap 'kd_ac_cleanup' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cat -- "$KD_AC" > "$KD_COPY" 2>/dev/null || kd_refuse "매니페스트 초안을 개인 사본으로 옮기지 못했습니다"
+  MANIFEST="$KD_COPY"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
+  # The target is the one `## 대상` row whose main worktree is --worktree, both
+  # resolved to their real paths.
+  kd_ac_al=''; kd_ac_base=''
+  while IFS= read -r kd_ac_row; do
+    [ -n "$kd_ac_row" ] || continue
+    kd_ac_w=$(manifest_row_fields "$kd_ac_row" '메인 워크트리' | head -1)
+    [ -n "$kd_ac_w" ] || continue
+    kd_ac_w=$(cd "$kd_ac_w" 2>/dev/null && pwd -P) || continue
+    [ "$kd_ac_w" = "$kd_ac_main" ] || continue
+    kd_ac_al=$(manifest_row_fields "$kd_ac_row" '별칭' | head -1)
+    kd_ac_base=$(manifest_row_fields "$kd_ac_row" '베이스 브랜치' | head -1)
+    break
+  done <<EOF
+$(manifest_targets)
+EOF
+  [ -n "$kd_ac_al" ] || kd_refuse "초안 ## 대상 에 메인 워크트리가 --worktree 인 행이 없습니다: $KD_WT"
+  # No base branch is not derived from the main worktree's HEAD, as the driver
+  # does: that would check whatever the main checkout happens to hold.
+  case "$kd_ac_base" in
+    ''|'(없음)') kd_refuse "대상 $kd_ac_al 의 베이스 브랜치가 초안에 없어 점검할 트리를 정하지 못했습니다" ;;
+  esac
+  if ( cd "$kd_ac_main" && git rev-parse --verify --quiet "refs/remotes/origin/$kd_ac_base^{commit}" ) >/dev/null 2>&1; then
+    kd_ac_ref="refs/remotes/origin/$kd_ac_base"
+  elif ( cd "$kd_ac_main" && git rev-parse --verify --quiet "refs/heads/$kd_ac_base^{commit}" ) >/dev/null 2>&1; then
+    kd_ac_ref="refs/heads/$kd_ac_base"
+  else
+    kd_refuse "대상 $kd_ac_al 에 refs/remotes/origin/$kd_ac_base 도 refs/heads/$kd_ac_base 도 없습니다"
+  fi
+  # In the per-target form the two values are the target's own lines.
+  kd_ac_at=''
+  [ "$(apply_manifest_form)" = "한줄" ] || kd_ac_at="@$kd_ac_al"
+  kd_ac_cmd=$(apply_unquote "$(apply_manifest_value "$kd_ac_al" '적용 지점')")
+  kd_ac_probe=$(apply_unquote "$(apply_manifest_value "$kd_ac_al" '적용 프로브')")
+  [ -n "$kd_ac_cmd" ] || kd_refuse "매니페스트 초안에 적용 지점${kd_ac_at}이 없습니다: $KD_AC"
+  [ -n "$kd_ac_probe" ] || kd_refuse "매니페스트 초안에 적용 프로브${kd_ac_at}가 없습니다: $KD_AC"
+  KD_AC_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check-tree.XXXXXX" 2>/dev/null) \
+    || { KD_AC_TREE=''; kd_refuse "임시 워크트리 자리를 만들지 못했습니다"; }
+  ( cd "$kd_ac_main" && git worktree add --detach "$KD_AC_TREE" "$kd_ac_ref" ) >/dev/null 2>&1 \
+    || kd_refuse "임시 워크트리를 만들지 못했습니다: $kd_ac_ref"
+  kd_ac_head=$(cd "$KD_AC_TREE" && git rev-parse --verify HEAD 2>/dev/null) || kd_ac_head=''
+  printf '%s\n' "$kd_ac_head" | grep -Eq '^[0-9a-f]{40}$' || kd_refuse "임시 워크트리의 HEAD 를 읽지 못했습니다"
+  if ! kd_ac_why=$(apply_verify_scripts_stage "$kd_ac_al" "$KD_AC_TREE" "$kd_ac_head"); then
+    kd_refuse "확인 스크립트를 임시 워크트리에 놓지 못해 점검하지 않았습니다 — $kd_ac_why"
+  fi
+  kd_ac_log=$(mktemp -d "${TMPDIR:-/tmp}/cc-apply-check.XXXXXX" 2>/dev/null) || kd_refuse "로그 디렉터리를 만들지 못했습니다"
+  : > "$kd_ac_log/check.out"; : > "$kd_ac_log/check.err"
+  kd_ac_out=$(apply_check "$KD_AC_TREE" "$kd_ac_cmd" kickoff "$kd_ac_log/check")
+  kd_ac_v=$(apply_check_value "$kd_ac_out" '점검')
+  # The probe: the caller's environment without `CC_APPLY_CHECK`, the three
+  # variables the night's probe receives, in a new session with no terminal.
+  APPLY_PROBE_ENV=("$APPLY_ENV_RUN_ID=$(manifest_field '런 정체' '런 id')" \
+                   "$APPLY_ENV_SEGMENT=kickoff" "$APPLY_ENV_MERGE=$kd_ac_head")
+  : > "$kd_ac_log/probe.out"; : > "$kd_ac_log/probe.err"
+  kd_ac_pres=$(apply_timed_run "$KD_AC_TREE" "$kd_ac_log/probe" probe-env sh -c "$kd_ac_probe")
+  kd_ac_pv='실패'; kd_ac_pc=''; kd_ac_pty=''; kd_ac_pev=''
+  case "$kd_ac_pres" in
+    'rc '*) kd_ac_pc=${kd_ac_pres#rc } ;;
+    timeout) kd_ac_pc='시간 초과'; kd_ac_pty='시간 초과'; kd_ac_pev='시간 제한에 걸렸다 — 입력을 기다렸을 수 있다' ;;
+    *) kd_refuse "적용 프로브를 새 세션으로 띄우지 못했습니다 — $kd_ac_pres" ;;
+  esac
+  if [ -z "$kd_ac_pty" ]; then
+    # A mapping row whose probe hash is not the present probe defines no code:
+    # the night refuses before its pre-probe on the same row.
+    if kd_ac_codes=$(apply_probe_codes "$kd_ac_probe" "$kd_ac_al"); then
+      kd_ac_nu=${kd_ac_codes%% *}; kd_ac_ne=${kd_ac_codes#* }
+      if [ "$kd_ac_pc" = "$kd_ac_nu" ] || { [ "$kd_ac_ne" != "-" ] && [ "$kd_ac_pc" = "$kd_ac_ne" ]; }; then
+        kd_ac_pv='맞음'
+      fi
+    else
+      kd_ac_pty='기타'; kd_ac_pev='적용 프로브 코드 행이 지금 적용 프로브에 묶여 있지 않아 대응을 정하지 못했다'
+    fi
+    if [ "$kd_ac_pv" = '실패' ] && [ -z "$kd_ac_pty" ]; then
+      kd_ac_cls=$(apply_failure_class "$kd_ac_log/probe.err" "$kd_ac_pc")
+      kd_ac_pty=${kd_ac_cls%%	*}; kd_ac_pev=${kd_ac_cls#*	}
+    fi
+  fi
+  kd_ac_txt=$(printf '%s\n' "$kd_ac_out" | grep -v '^진입	')
+  kd_ac_txt="$kd_ac_txt
+$(printf '프로브\t%s\t%s' "$kd_ac_pv" "$kd_ac_pc")"
+  if [ "$kd_ac_pv" = '실패' ]; then
+    kd_ac_txt="$kd_ac_txt
+$(printf '프로브 유형\t%s\n프로브 근거\t%s' "$kd_ac_pty" "$kd_ac_pev")"
+  fi
+  if [ "$kd_ac_v" = '통과' ] && [ "$kd_ac_pv" = '맞음' ]; then
+    kd_ac_entry=$(apply_check_value "$kd_ac_out" '진입')
+    kd_ac_nd=$(printf '%s\n' "$kd_ac_out" | grep -c '^미룸	')
+    kd_ac_txt="$kd_ac_txt
+$(printf '행\t- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=%s' \
+      "$(apply_probe_sha "$kd_ac_cmd")" "$(apply_probe_sha "$kd_ac_probe")" "$kd_ac_entry" "$kd_ac_al" "$kd_ac_head" "$kd_ac_nd")"
+  fi
+  printf '%s\n기준\t%s\n로그\t%s\n프로브 로그\t%s\n' "$kd_ac_txt" "$kd_ac_ref" "$kd_ac_log/check.err" "$kd_ac_log/probe.err"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
 # Plugins — the main mode judges each `plugin-allow` default and `--carry` each
 # previous `플러그인 허용` row with the shared judgment, so 5o's ignored rows,
 # the carried rows and the re-kickoff helper's re-derivation agree. The account
@@ -641,7 +1346,7 @@ kd_wide_instant() {
   deadline_instant "$s"
 }
 if [ "$KD_CARRY_GIVEN" = "1" ]; then
-  for kd_f in deadline_instant manifest_field target_field target_aliases manifest_preauth_rows manifest_autoadopt_rows_anywhere manifest_design_roster_rows_anywhere manifest_rekick_rows manifest_plugin_allow_rows manifest_failover_allow_rows apply_code_row_reask apply_probe_run_bound; do
+  for kd_f in deadline_instant manifest_field target_field target_aliases manifest_preauth_rows manifest_autoadopt_rows_anywhere manifest_design_roster_rows_anywhere manifest_rekick_rows manifest_plugin_allow_rows manifest_failover_allow_rows apply_code_row_reask apply_probe_run_bound apply_manifest_form apply_manifest_value apply_rows_of apply_is_deploy_alias; do
     command -v "$kd_f" >/dev/null 2>&1 || kd_refuse "run.sh 에 $kd_f 가 없습니다"
   done
   KD_KAT_E=$(kd_wide_instant "$KD_KAT")
@@ -713,24 +1418,6 @@ kd_cost_ok() {
   case "$1" in *.*.*|*.) return 1 ;; esac
   case "$1" in *[1-9]*) return 0 ;; esac
   return 2
-}
-
-# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
-# line after the name to the closing brace, is byte-identical to the rule's, and
-# a test cuts both and compares them. It assigns `i` and `w` without `local`,
-# because the rule file is plain sh; its caller here declares them local.
-kd_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
-  i=0; set -f
-  for w in $2; do
-    i=$((i + 1))
-    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
-    case "$1:$w" in
-      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
-      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
-      *) set +f; return 1 ;;
-    esac
-  done
-  set +f; return 0
 }
 
 # A `형태` is a runner form when the pre-authorization matcher would treat it as
@@ -1473,6 +2160,11 @@ KD_I_MERGE=$(kd_cut_i '머지'); KD_I_PUSH=$(kd_cut_i 'push')
 # conflict reads them.
 KD_PIPE_APPLY=0
 [ "$KD_AA" = "파이프라인" ] && KD_PIPE_APPLY=1
+# A carried manifest in the per-target form has a probe and a mapping place for
+# each target, so their count does not void the file's values. The actor is one
+# run-wide line in both forms.
+KD_APPLY_PLACES=one
+if [ "$KD_CARRY_GIVEN" = "1" ] && [ "$(apply_manifest_form)" = "대상별" ]; then KD_APPLY_PLACES=each; fi
 kd_i=0
 while [ "$kd_i" -lt "$KD_N" ]; do
   if [ "${E_ST[kd_i]}" = "ok" ]; then
@@ -1483,7 +2175,8 @@ while [ "$kd_i" -lt "$KD_N" ]; do
           kd_ign "$kd_i" '절단점 미정' '이 레포의 절단점이 기본값으로 정해질 때만 판정합니다'
         elif [ "$kd_c" != "배포" ]; then
           kd_ign "$kd_i" '불활성' "절단점이 배포가 아니면 적용이 없습니다 (절단점: $kd_c)"
-        elif [ "$KD_DEPLOY_N" -gt 1 ]; then
+        elif [ "$KD_DEPLOY_N" -gt 1 ] \
+             && { [ "$KD_APPLY_PLACES" = "one" ] || [ "${E_KEY[kd_i]}" = "apply-actor" ]; }; then
           kd_ign "$kd_i" '배포 대상 수' '절단점이 배포인 대상이 둘 이상이라 적용 필드를 채울 자리가 하나뿐입니다'
         elif [ "$KD_AA_GIVEN" = "1" ] && [ "$KD_AA" = "없음" ]; then
           kd_ign "$kd_i" '인터뷰 답과 다름' '요구사항 인터뷰가 적용이 없다고 답했습니다'
@@ -1781,8 +2474,9 @@ if [ "$KD_CARRY_GIVEN" = "1" ]; then
     kd_out_apply "$ci"
     [ -n "$auth" ] && kd_out_auth "$ci" "$pv"
     # The apply keys sit in each repository's section of the file and in one
-    # run-wide field or row of the manifest, so any section's value compares.
-    case "$k" in apply-probe|apply-probe-codes|apply-actor) xs=any ;; esac
+    # run-wide field or row of the manifest, so any section's value compares. A
+    # value of one target compares with that target's section.
+    case "$sc:$k" in run:apply-probe|run:apply-probe-codes|run:apply-actor) xs=any ;; esac
     if xi=$(kd_file_ok "$xs" "$k"); then
       [ "${E_NORM[xi]}" = "${E_NORM[ci]}" ] || kd_out_diff "$sc" "$k" "${E_NORM[ci]}" "${E_NORM[xi]}" "${E_SRC[xi]}"
     fi
@@ -2042,12 +2736,11 @@ EOF
   # are `다시 물음` and the re-kickoff asks 5c for a new probe and mapping
   # together. The file's mapping value is not offered as a `빈칸` row either —
   # it was chosen for the old probe.
-  kd_rb=$(apply_probe_run_bound) || kd_rb=''
-  if [ -n "$kd_rb" ]; then
-    kd_out_not run apply-probe '다시 물음' "이전 매니페스트의 적용 프로브가 런 id ${kd_rb} 를 담고 있어 이어받지 않습니다 — 그 런에만 맞는 프로브이므로, 5c 로 새 프로브와 대응을 함께 다시 물어야 합니다"
-  else
-    kd_carry_scalar run apply-probe "$(manifest_field '요소' '적용 프로브')"
-  fi
+  #
+  # kd_carry_apply <scope> [<alias>] — both keys' rows for one probe: the run's
+  # in the one-line form, one target's in the per-target form, where each alias
+  # is judged on its own probe and the text names the two keys to pass.
+  #
   # The mapping is a `## 인가` row, not a field, and is offered as the
   # `<불필요>/<필요>` the file spells it in. The row itself is carried byte for
   # byte by the re-kickoff renderer; this is the value the kickoff asks with.
@@ -2059,23 +2752,66 @@ EOF
   # value is the `빈칸` row offered as the proposal, and with no file value the
   # key is named `다시 물음` — the re-kickoff asks 5c on that row, and a seat
   # re-kickoff, which asks nothing, opens no successor run on it.
-  kd_ac=$(manifest_apply_code_rows | head -1)
-  if [ -n "$kd_rb" ]; then
-    kd_out_not run apply-probe-codes '다시 물음' "이전 매니페스트의 적용 프로브가 런 id ${kd_rb} 를 담고 있어 대응도 이어받지 않습니다 — 5c 로 새 프로브와 함께 대응을 다시 물어야 합니다"
-  elif apply_code_row_reask; then
-    if kd_xi=$(kd_file_ok any apply-probe-codes); then
-      kd_v="${E_NORM[kd_xi]}"
-      printf '빈칸\t런\tapply-probe-codes\t%s\t%s\t0\t%s\n' "$(kd_cell "$kd_v")" "${E_SRC[kd_xi]}" \
-        "$(kd_cell "이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 확인하면 대응(불필요=${kd_v%%/*}·필요=${kd_v#*/})을 지금 적용 프로브 바이트에 묶은 새 행으로 씁니다. 확인하지 않으면 행이 없어 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다")"
-    else
-      kd_out_not run apply-probe-codes '다시 물음' '이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않으므로, 5c 로 대응을 다시 물어야 합니다'
+  kd_carry_apply() {
+    local sc="$1" al="${2:-}" rb ac xi v xs="$1" who='' how='' howc=''
+    [ "$sc" != "run" ] || xs=any
+    if [ -n "$al" ]; then
+      who="대상 $al: "
+      how=" (--set $al:apply-probe=… 와 --set $al:apply-probe-codes=…)"
+      howc=" (--set $al:apply-probe-codes=…)"
     fi
-  elif [ -n "$kd_ac" ]; then
-    kd_carry_scalar run apply-probe-codes "$(manifest_row_fields "$kd_ac" '불필요' 1 | head -1)/$(manifest_row_fields "$kd_ac" '필요' 1 | head -1)"
+    rb=$(apply_probe_run_bound "$al") || rb=''
+    if [ -n "$rb" ]; then
+      kd_out_not "$sc" apply-probe '다시 물음' "${who}이전 매니페스트의 적용 프로브가 런 id ${rb} 를 담고 있어 이어받지 않습니다 — 그 런에만 맞는 프로브이므로, 5c 로 새 프로브와 대응을 함께 다시 물어야 합니다$how"
+    else
+      kd_carry_scalar "$sc" apply-probe "$(apply_manifest_value "$al" '적용 프로브')"
+    fi
+    ac=$(apply_rows_of manifest_apply_code_rows "$al" | head -1)
+    if [ -n "$rb" ]; then
+      kd_out_not "$sc" apply-probe-codes '다시 물음' "${who}이전 매니페스트의 적용 프로브가 런 id ${rb} 를 담고 있어 대응도 이어받지 않습니다 — 5c 로 새 프로브와 함께 대응을 다시 물어야 합니다$how"
+    elif apply_code_row_reask "$al"; then
+      if xi=$(kd_file_ok "$xs" apply-probe-codes); then
+        v="${E_NORM[xi]}"
+        printf '빈칸\t%s\tapply-probe-codes\t%s\t%s\t0\t%s\n' "$(kd_cell "$(kd_label "$sc")")" "$(kd_cell "$v")" "${E_SRC[xi]}" \
+          "$(kd_cell "${who}이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 확인하면 대응(불필요=${v%%/*}·필요=${v#*/})을 지금 적용 프로브 바이트에 묶은 새 행으로 씁니다. 확인하지 않으면 행이 없어 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다")"
+      else
+        kd_out_not "$sc" apply-probe-codes '다시 물음' "${who}이전 매니페스트의 적용 프로브 코드 행이 없거나 2 를 담아 이어받지 않습니다 — 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않으므로, 5c 로 대응을 다시 물어야 합니다$howc"
+      fi
+    elif [ -n "$ac" ]; then
+      kd_carry_scalar "$sc" apply-probe-codes "$(manifest_row_fields "$ac" '불필요' 1 | head -1)/$(manifest_row_fields "$ac" '필요' 1 | head -1)"
+    else
+      kd_out_not "$sc" apply-probe-codes '행 없음' "${who}이전 매니페스트에 적용 프로브 코드 행이 없습니다 — 파이프라인이 실행하는 적용 프로브가 없어 대응을 묻지 않습니다. 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다"
+    fi
+  }
+  kd_form=$(apply_manifest_form)
+  if [ "$kd_form" = "한줄" ]; then
+    kd_carry_apply run
   else
-    kd_out_not run apply-probe-codes '행 없음' '이전 매니페스트에 적용 프로브 코드 행이 없습니다 — 파이프라인이 실행하는 적용 프로브가 없어 대응을 묻지 않습니다. 행이 없으면 불필요=0 만 정의되고 필요 코드는 정의되지 않습니다'
+    kd_t=0
+    while [ "$kd_t" -lt "$KD_NT" ]; do
+      kd_al="${KD_TALIAS[kd_t]}"
+      if apply_is_deploy_alias "$kd_al" || apply_manifest_value "$kd_al" '적용 프로브' >/dev/null; then
+        kd_carry_apply "$kd_t" "$kd_al"
+      fi
+      kd_t=$((kd_t + 1))
+    done
   fi
   kd_carry_scalar run apply-actor "$(manifest_field '요소' '적용 주체')" auth
+  # THE APPLY CHECK ROW IS NEVER CARRIED. Its evidence was measured on the
+  # previous run's base commit; carried, it would vouch for a tree it never
+  # saw. Not a key of the key table — the defaults file holds no value for it —
+  # it is named here so the re-kickoff runs 5c's check again.
+  if [ "$kd_form" = "한줄" ]; then
+    kd_out_not run apply-check '다시 물음' '적용 점검 행은 이전 런의 기준 커밋에서 잰 증거라 이어받지 않습니다 — 적용 주체가 파이프라인이면 5c 로 새 베이스에서 --apply-check 를 다시 돌려 그 행 줄을 확인 값(--set 런:apply-check)으로 넘겨야 합니다'
+  else
+    kd_t=0
+    while [ "$kd_t" -lt "$KD_NT" ]; do
+      kd_al="${KD_TALIAS[kd_t]}"
+      ! apply_is_deploy_alias "$kd_al" \
+        || kd_out_not "$kd_t" apply-check '다시 물음' "대상 $kd_al: 적용 점검 행은 이전 런의 기준 커밋에서 잰 증거라 이어받지 않습니다 — 5c 로 이 대상의 메인 워크트리에서 --apply-check 를 다시 돌려 그 행 줄을 확인 값(--set 런:apply-check)으로 넘겨야 합니다. 대상마다 한 번씩 되풀이합니다"
+      kd_t=$((kd_t + 1))
+    done
+  fi
 
   # The deadline: the previous interval, started again from this kickoff.
   kd_pd=$(manifest_field '인가' '벽시계 마감')

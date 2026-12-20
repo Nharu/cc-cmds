@@ -762,9 +762,22 @@ write_session_env() {
 
 # ---------- instructions -----------------------------------------------------
 
+# personal_snapshot <dir> — the personal rules snapshot a review seat carries,
+# printed; nothing when the pointer names no snapshot on disk. A review seat
+# is a stage of the gate kind `review`, so it takes `<sha>.review.md` when the
+# extractor wrote one (a bullet carries a scope tag), else the whole block
+# `<sha>.md`, as the gate's synthesis does.
+personal_snapshot() {
+  local pdir="$1" pline psha
+  pline=$(head -n 1 "$pdir/current" 2>/dev/null || true); psha="${pline%% *}"
+  [[ ${#psha} == 64 && -f "$pdir/$psha.md" ]] || return 0
+  if [[ -f "$pdir/$psha.review.md" ]]; then printf '%s' "$pdir/$psha.review.md"; else printf '%s' "$pdir/$psha.md"; fi
+}
+
 # make_instructions — the lead and members files, from the sources the gate's
 # synthesis reads (policy, personal rules block, the ancestor instruction chain
-# of --repo), into <state>/instructions/. Prints `<lead>\t<members>`.
+# of --repo), into <state>/instructions/. Prints `<lead>\t<members>`. The
+# personal block is the one the gate gives a `review` stage.
 make_instructions() {
   local out="$ST/instructions" g policy rules_bin cfg src pdir pline psha psnap slug rootp
   g=$(clone_of opus)/plugins/cc-cmds/orchestrator
@@ -778,8 +791,7 @@ make_instructions() {
   rules_bin="$g/stage-rules.sh"
   psnap=""
   if [[ -f "$rules_bin" ]] && ( umask 077; bash "$rules_bin" extract --source "$src" --out-dir "$pdir" > "$pdir/extract.out" 2> "$pdir/extract.err" ); then
-    pline=$(head -n 1 "$pdir/current" 2>/dev/null || true); psha="${pline%% *}"
-    if [[ ${#psha} == 64 && -f "$pdir/$psha.md" ]]; then psnap="$pdir/$psha.md"; fi
+    psnap=$(personal_snapshot "$pdir")
   fi
   if [[ -z "$psnap" ]]; then
     policy="$g/legacy/stage-policy.v6.md"

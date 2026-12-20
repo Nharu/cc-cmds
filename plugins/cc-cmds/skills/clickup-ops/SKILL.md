@@ -37,6 +37,7 @@ Write the ticket description by the same rule as a GitHub issue body: `github-op
 - To make one ticket wait on another, run `<plugin root>/orchestrator/clickup-relate.py --task <waiting id> --depends-on <blocking id>`, with no interpreter in front. For a ticket that must wait on the new one, swap the arguments: `--task <existing id> --depends-on <new id>`. It reads both tickets first; when the edge is already there it sends nothing, prints `이미 있음` after the pair and exits 0. Inside an unattended pipeline run it refuses with exit code 5 unless the frozen `베이스 발행` row names `clickup` and both tickets sit in that row's list.
 - After creating and relating, read the new tickets back (`--list-fields <ID> --task-fields <new id>…`) and check that the assignee, priority, dates, parent and dependencies are the ones you sent. Report any difference; do not paper over it with a second write.
 - The lookup output is candidates only. Do NOT withhold, postpone, merge or rewrite the creation because of it, and do NOT close, comment on, reassign or link any candidate. Report the candidates next to the new ticket's id and URL in the same message.
+- A candidate line ending in `진행 중(<status>)` is a ticket already in progress. Keep that mark as it is when you report the candidate.
 - If the output carries a `notice:` line, relay it verbatim. `status=unavailable` means the lookup did not run: say so in one line and create the ticket anyway.
 - Creating several tickets in one pass: run the lookup for each ticket only after the previous one has been created, so that a ticket created earlier in the pass is in the next one's corpus.
 
@@ -44,9 +45,9 @@ Write the ticket description by the same rule as a GitHub issue body: `github-op
 
 `<plugin root>` below is the directory holding `orchestrator/` and `skills/` — the parent of this skill directory's parent. Substitute it yourself before the command reaches a shell: it is not a shell variable, and `${CLAUDE_SKILL_DIR}` written into a command expands to an empty prefix.
 
-- When work that starts from a ClickUp ticket does not go through `design` (whose Step 1 runs the same lookup), run `<plugin root>/orchestrator/similar-items.py clickup --task <ID|URL>` with no interpreter in front. It compares the ticket against every open ticket in its space and marks candidates in the same list.
-- Treat the list as the starting set, not the verdict. If candidates worth handling together exist, propose them via `AskUserQuestion`.
+- When work that starts from a ClickUp ticket does not go through `design` (whose Step 1 runs the same lookup), run `<plugin root>/orchestrator/similar-items.py clickup --task <ID|URL>` with no interpreter in front. It compares the ticket against every open ticket in its space and marks candidates in the same list. Tickets already in progress are left out of the candidates and named on an `excluded:` line instead.
+- Treat the list as the starting set, not the verdict. If candidates worth handling together exist, propose them via `AskUserQuestion`. When the output carries an `excluded:` line, pass it on verbatim with the proposal.
 - Link an accepted ticket in the PR body by its URL. Do NOT write it as `Closes #N` — that form closes GitHub issues only.
 - The writes that follow acceptance (assigning the ticket, moving it to IN PROGRESS, re-reading it) belong to the user's global instructions and are not repeated here.
 
-When you are running as an unattended pipeline stage (`CC_PIPELINE_RUN_ID` is set), add `--lexical-only`, do not propose the candidates or ask about them, and copy the output lines — the `similar-items:` line, any `notice:` line and the candidate lines — verbatim into the report the stage writes when it finishes. Proceed with the original ticket's scope.
+When you are running as an unattended pipeline stage (`CC_PIPELINE_RUN_ID` is set), add `--lexical-only`, do not propose the candidates or ask about them, and copy the output lines — the `similar-items:` line, any `notice:` line, any `excluded:` line and the candidate lines — verbatim into the report the stage writes when it finishes. Proceed with the original ticket's scope.

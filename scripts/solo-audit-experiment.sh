@@ -720,9 +720,10 @@ selected_row() { sample_row "선정 ${1}"; }
 # ---------- stage 2: prepare -------------------------------------------------
 
 # manifest_check <manifest> <clone> — the driver's own check, sourced from this
-# checkout's run.sh; never a stub.
+# checkout's run.sh; never a stub. The termination-clause disposition check
+# runs beside it, as it does before any manifest is frozen.
 manifest_check() {
-  ( cd "$2" && CC_ORCH_SOURCE_ONLY=1 && . "$RUN_SH" && MANIFEST="$1" && check_manifest )
+  ( cd "$2" && CC_ORCH_SOURCE_ONLY=1 && . "$RUN_SH" && MANIFEST="$1" && check_manifest && clause_disposition_check )
 }
 
 manifest_digests() {
@@ -814,7 +815,7 @@ write_run_files() {
     printf '## 실행 계획\n**승인 문면**: 고정 계획\n```json\n%s\n```\n\n' "$plan"
     printf '## 인가\n**구속 다이제스트**: @BD@\n**런 최대 절단점**: 커밋\n**종료 지점**: %s\n**벽시계 마감**: %s\n' "$goal" "$dl"
     printf '**비용 천장**: 없음\n**무진전 상한**: 없음\n**시각 정합 마커**: 없음\n**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
-    printf -- '- `종료 절` | id=C1 | 문면=%s\n' "$clause"
+    printf -- '- `종료 절` | id=C1 | 문면=%s | 근거 처분=런 안 사실\n' "$clause"
     [[ -z "$preauth" ]] || printf '%s\n' "$preauth"
   } > "$m.tmp"
   local dg tmd bd

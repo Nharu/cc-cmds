@@ -32,10 +32,24 @@
 #              per-option risks, and `기록: <absolute path>`.
 #   source   — `원문` | `요지` | `대체`.
 #   options  — `{label, description, preview}` per option line, label and
-#              description byte for byte; `preview` is the risk sentence of
-#              that label's `**선택지 리스크**` part, present only when the
-#              whole risk line splits into parts that each head with an
-#              option label.
+#              description byte for byte but for the park consequence below;
+#              `preview` is the risk sentence of that label's
+#              `**선택지 리스크**` part, present only when the whole risk line
+#              splits into parts that each head with an option label.
+#
+#   bash halt-question.sh form --record <record path> [--approval <id>]
+#
+# reads the record as `render` does, with the same checks and exit codes, and
+# prints the input of one `mcp__cc-cmds__question_form` call instead: `title`
+# `[<record name>] 승인 질문` cut at HQ_TITLE_MAX code points, and one
+# question — `id` `answer`, `render`'s `header` and `question`, `kind`
+# `single`, `render`'s options with `label` and `description` only, no
+# `recommended`, `allowOther` false and `allowNote` true. The seat asks the
+# `S2P` records only a person answers through it; the body stays the message
+# shown right before the form, and the recommendation stays in that body. A
+# record with `**어긋남 예외 후보**` lines adds a second question, `exceptions`
+# (see `hq_form`); those lines are read on their own, never as part of the
+# question block, which ends at their field line.
 #
 # THE REFUSAL PART. When the gate refuses a seat's or a stage's automatic
 # answer on the record's content it writes an `auto-refused` row. The run
@@ -47,6 +61,20 @@
 # `스테이지가 추천 `<label>` 을 스스로 답하지 못한 이유: <reason>` for a stage.
 # No `ledger-path`, an unreadable ledger or no such row adds nothing, and the
 # question, the header and the options never change.
+#
+# THE PARK CONSEQUENCE. A stage's record waiting for a person may have a
+# `park 귀결` row the routing shift wrote: the termination clauses (`절`) a park
+# answer settles `불가능`, and the one option label that parks (`park 라벨`).
+# The last such row naming the record, found as the refusal row is, adds the
+# gate's fixed sentence `이 답은 종료 절 <id>·<id> 을 이 답을 근거로 불가능으로
+# 정산하는 데까지 동의한다 — 런은 무효화로 끝난다` at the end of that one
+# option's description — after `. `, or after a space when the description
+# ends in a period — when the row's `기록 다이제스트` is the record's sha256 now,
+# measured with `shasum -a 256` as the gate measures it. No row, a digest that
+# differs, a row with no `park 라벨`, no option of that label, or a `shasum`
+# that is missing or fails adds nothing, and the output and the exit code are
+# what they were. This is the one case the description is not the record's
+# bytes; `form` takes render's options and carries the same sentence.
 #
 # READ ONLY, AND NOT THE GATE. This file never calls or sources the gate and
 # writes nothing; it reads the ledger the gate wrote, as a file. The question
@@ -65,7 +93,8 @@
 #
 # Exit codes: 0 printed; 2 usage error, the record unreadable or `jq` missing;
 # 3 not a complete halt record — its last non-empty line is not the closing
-# fence `<!-- /cc-pipeline-halt v1 -->`, or it has no `**질문 문면**` line.
+# fence `<!-- /cc-pipeline-halt v1 -->`, or it has no `**질문 문면**` line;
+# 4 (form only) the form would pass the question form's total length limit.
 #
 # Compatibility: bash 3.2.
 
@@ -79,6 +108,15 @@ HQ_MORE='…(본문에 이어짐)'
 # A question paragraph breaks after a sentence once it holds this many.
 HQ_SPLIT_AT=160
 HQ_FENCE='<!-- /cc-pipeline-halt v1 -->'
+# The question form's title holds this many code points.
+HQ_TITLE_MAX=40
+# The question form's whole input holds this many characters (`TOTAL_MAX` of
+# the form's spec); the JSON text is counted, which is never less.
+HQ_FORM_TOTAL_MAX=90000
+# The second question of a `시각-판정` record with exception candidates.
+HQ_EXCEPTION_QUESTION='문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다.'
+HQ_EXCEPTION_NONE='고를 줄 없음'
+HQ_EXCEPTION_NONE_DESC='예외 없이 모든 어긋남 줄을 화면 문면으로 설계 문서에 반영합니다'
 
 hq_die() { printf 'halt-question: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -125,7 +163,8 @@ hq_parse() {
   #   out) · G the first 판정 요지 line, whole · O an option line · R the 추천
   #   line · B the 추천 근거 line · K the 선택지 리스크 value · S 스킬 · T 스텝 ·
   #   F 금지 후보 · D the count of 「」 pairs in 미결 결정 항목 · C a `**확인**: `
-  #   line after the question block and before the option block.
+  #   line after the question block and before the option block · X one
+  #   `- 줄 <k> — <line>` item of `**어긋남 예외 후보**`, as `<k>\t<line>`.
   LC_ALL=C awk '
     function fold(x) { gsub(/[ \t\r]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x); return x }
     function val(x, h) { x = substr(x, length(h) + 1); sub(/[ \t\r]+$/, "", x); return x }
@@ -139,6 +178,16 @@ hq_parse() {
     q && (/^\*\*[^*][^*]*\*\*:/ || index($0, "<!-- /cc-pipeline-halt") == 1) { q = 0; done = 1; after = 1 }
     q && !done { s = s " " $0; chunk($0); next }
     stop { next }
+    !xc && index($0, "**어긋남 예외 후보**:") == 1 { xc = 1; inx = 1; next }
+    inx && (/^\*\*/ || index($0, "<!--") == 1) { inx = 0 }
+    inx {
+      x = $0; sub(/[ \t\r]+$/, "", x)
+      if (match(x, /^- 줄 [0-9]+ — /)) {
+        xk = x; sub(/^- 줄 /, "", xk); sub(/ .*/, "", xk)
+        X[++nx] = xk "\t" substr(x, RLENGTH + 1)
+      }
+      next
+    }
     after && !opt && index($0, "**확인**: ") == 1 { C[++nc] = $0 }
     inb && /^\*\*/ { inb = 0 }
     /^\*\*선택지\*\*:[ \t]*$/ { inb = 1; opt = 1; next }
@@ -171,6 +220,7 @@ hq_parse() {
       if (fb) printf "F\t%s\n", F
       printf "D\t%d\n", D
       for (i = 1; i <= nc; i++) printf "C\t%s\n", C[i]
+      for (i = 1; i <= nx; i++) printf "X\t%s\n", X[i]
     }' "$1"
 }
 
@@ -250,10 +300,13 @@ hq_risk_parts() {
   }'
 }
 
-hq_refusal() {
-  # hq_refusal <absolute record path> — the refusal part of the body, or
-  # nothing. Rows are split on ` | ` as the gate's row readers split them.
-  local rec="$1" dir rd tail lp ledger
+hq_ledger_tail() {
+  # hq_ledger_tail <absolute record path> — `<ledger>\t<tail>`: the ledger the
+  # record's run directory names in `ledger-path`, and the record's path from
+  # the run directory's name down, which a row's `중단 기록` ends in. Nothing
+  # when the record is not under a run's `halt/` or `halt/shift/` or the ledger
+  # cannot be read.
+  local rec="$1" dir rd lp ledger=''
   dir=$(dirname "$rec")
   case "$dir" in
     */halt) rd=$(dirname "$dir") ;;
@@ -264,7 +317,65 @@ hq_refusal() {
   [ -f "$lp" ] && [ -r "$lp" ] || return 0
   IFS= read -r ledger < "$lp" || [ -n "$ledger" ] || return 0
   [ -n "$ledger" ] && [ -f "$ledger" ] && [ -r "$ledger" ] || return 0
-  tail="/${rd##*/}/${rec#"$rd"/}"
+  printf '%s\t%s' "$ledger" "/${rd##*/}/${rec#"$rd"/}"
+}
+
+hq_park_consequence() {
+  # hq_park_consequence <absolute record path> — `<park 라벨>\t<절>` of the last
+  # `park 귀결` row naming the record, found the way `hq_refusal` finds its
+  # row, when the row carries both and its `기록 다이제스트` is the record's
+  # sha256 now (`shasum -a 256`, as the gate measures it). Nothing otherwise —
+  # no row, a digest that differs, no `park 라벨`, or no working `shasum`.
+  local rec="$1" lt ledger tail row dig lab cl now tab=$'\t'
+  lt=$(hq_ledger_tail "$rec")
+  [ -n "$lt" ] || return 0
+  ledger=${lt%%"$tab"*}; tail=${lt#*"$tab"}
+  row=$(HQ_T="$tail" LC_ALL=C awk '
+    function fld(k,   i, v) {
+      for (i = 2; i <= nf; i++) if (index(f[i], k "=") == 1) {
+        v = substr(f[i], length(k) + 2); sub(/[ \t\r]+$/, "", v); return v
+      }
+      return ""
+    }
+    BEGIN { t = ENVIRON["HQ_T"] }
+    index($0, "- `park 귀결` | ") == 1 {
+      nf = split($0, f, / \| /)
+      v = fld("중단 기록")
+      if (length(v) < length(t) || substr(v, length(v) - length(t) + 1) != t) next
+      d = fld("기록 다이제스트"); l = fld("park 라벨"); c = fld("절"); hit = 1
+    }
+    END { if (hit) printf "%s\t%s\t%s", d, l, c }' "$ledger" 2>/dev/null) || return 0
+  [ -n "$row" ] || return 0
+  dig=${row%%"$tab"*}; row=${row#*"$tab"}
+  lab=${row%%"$tab"*}; cl=${row#*"$tab"}
+  [ -n "$dig" ] && [ -n "$lab" ] && [ -n "$cl" ] || return 0
+  now=$(shasum -a 256 "$rec" 2>/dev/null) || return 0
+  now=${now%% *}
+  [ "$now" = "$dig" ] || return 0
+  printf '%s\t%s' "$lab" "$cl"
+}
+
+hq_park_desc() {
+  # hq_park_desc <설명> <절 목록> — the description with the gate's fixed
+  # consequence sentence after it, joined as the gate joins it: `<설명>. <문장>`,
+  # or `<설명> <문장>` when the description already ends in a period. The ids
+  # are joined with `·`.
+  local s
+  s="이 답은 종료 절 $(printf '%s' "$2" | sed 's/,/·/g') 을 이 답을 근거로 불가능으로 정산하는 데까지 동의한다 — 런은 무효화로 끝난다"
+  case "$1" in
+    '') printf '%s' "$s" ;;
+    *.) printf '%s %s' "$1" "$s" ;;
+    *) printf '%s. %s' "$1" "$s" ;;
+  esac
+}
+
+hq_refusal() {
+  # hq_refusal <absolute record path> — the refusal part of the body, or
+  # nothing. Rows are split on ` | ` as the gate's row readers split them.
+  local rec="$1" lt ledger tail tab=$'\t'
+  lt=$(hq_ledger_tail "$rec")
+  [ -n "$lt" ] || return 0
+  ledger=${lt%%"$tab"*}; tail=${lt#*"$tab"}
   HQ_T="$tail" LC_ALL=C awk '
     function fld(k,   i, v) {
       for (i = 2; i <= nf; i++) if (index(f[i], k "=") == 1) {
@@ -387,13 +498,19 @@ EOF
   fi
   hq_add "기록: $abs"
 
-  # The options, byte for byte, with each label's risk as its preview.
+  # The options, byte for byte, with each label's risk as its preview — but
+  # for the park consequence's sentence at the end of the one label its row
+  # names.
+  local pcl pclab='' pclist=''
+  pcl=$(hq_park_consequence "$abs")
+  if [ -n "$pcl" ]; then pclab=${pcl%%"$tab"*}; pclist=${pcl#*"$tab"}; fi
   json='[]'
   while IFS= read -r ol; do
     [ -n "$ol" ] || continue
     lab=${ol#'- `'}; lab=${lab%%\`*}
     desc=''
     case "$ol" in *'` — '*) desc=${ol#*'` — '} ;; esac
+    [ -z "$pclab" ] || [ "$lab" != "$pclab" ] || desc=$(hq_park_desc "$desc" "$pclist")
     pv=''
     [ -z "$parts" ] || pv=$(printf '%s\n' "$parts" | LC_ALL=C awk -F'\t' -v l="$lab" '$1 == l { print substr($0, length(l) + 2); exit }')
     json=$(printf '%s' "$json" | jq -c --arg l "$lab" --arg d "$desc" --arg p "$pv" \
@@ -408,11 +525,60 @@ EOF
     '{question: $question, header: $header, body: $body, source: $source, options: $options}'
 }
 
+hq_form() {
+  # hq_form <record> [<approval id>] — the question form input for the record:
+  # render's question, header and options' label and description taken from
+  # render's own output, so the two never differ by a byte.
+  #
+  # A record whose `**어긋남 예외 후보**` lists one line or more, asked with a
+  # first question that offers `승인`, gets a second question shown only when
+  # `승인` is chosen: id `exceptions`, kind `multi`, one option `줄 <k>` per
+  # candidate in the record's order with the line, uncut, as its description,
+  # and last `고를 줄 없음`; no recommendation, no other answer and no note. A
+  # form over the question form's total length limit is not printed: exit 4,
+  # and the seat asks by its fallback.
+  local rec="$1" appr="${2:-}" out name title exj json
+  out=$(hq_render "$rec" "$appr") || exit $?
+  name=$(basename "$rec"); name=${name%.md}
+  title=$(hq_cpcut "[$name] 승인 질문" "$HQ_TITLE_MAX")
+  exj=$(hq_parse "$rec" | LC_ALL=C awk 'index($0, "X\t") == 1 { print substr($0, 3) }' \
+    | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")
+        | {label: ("줄 " + .[0]), description: (.[1:] | join("\t"))})') \
+    || hq_die '예외 후보를 JSON 으로 만들지 못했습니다'
+  json=$(printf '%s' "$out" | jq --arg title "$title" --argjson ex "$exj" \
+    --arg exq "$HQ_EXCEPTION_QUESTION" --arg none "$HQ_EXCEPTION_NONE" --arg nonedesc "$HQ_EXCEPTION_NONE_DESC" '
+    [.options[] | {label: .label, description: .description}] as $o
+    | {
+    title: $title,
+    questions: ([{
+      id: "answer",
+      header: .header,
+      question: .question,
+      kind: "single",
+      options: $o,
+      allowOther: false,
+      allowNote: true
+    }] + (if ($ex | length) > 0 and any($o[]; .label == "승인") then [{
+      id: "exceptions",
+      header: "예외 줄",
+      question: $exq,
+      kind: "multi",
+      options: ($ex + [{label: $none, description: $nonedesc}]),
+      allowOther: false,
+      allowNote: false,
+      when: {id: "answer", selected: ["승인"]}
+    }] else [] end))
+  }') || hq_die '질문지 입력을 JSON 으로 만들지 못했습니다'
+  [ "$(hq_cplen "$json")" -le "$HQ_FORM_TOTAL_MAX" ] \
+    || hq_die "질문지가 명세의 글자 총량 상한(${HQ_FORM_TOTAL_MAX})을 넘습니다: $rec" 4
+  printf '%s\n' "$json"
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  if { [ "$#" -ne 3 ] && [ "$#" -ne 5 ]; } || [ "$1" != "render" ] || [ "$2" != "--record" ] \
-     || { [ "$#" -eq 5 ] && [ "$4" != "--approval" ]; }; then
-    printf 'usage: halt-question.sh render --record <record path> [--approval <id>]\n' >&2
+  if { [ "$#" -ne 3 ] && [ "$#" -ne 5 ]; } || { [ "$1" != "render" ] && [ "$1" != "form" ]; } \
+     || [ "$2" != "--record" ] || { [ "$#" -eq 5 ] && [ "$4" != "--approval" ]; }; then
+    printf 'usage: halt-question.sh render|form --record <record path> [--approval <id>]\n' >&2
     exit 2
   fi
-  hq_render "$3" "${5:-}"
+  if [ "$1" = "form" ]; then hq_form "$3" "${5:-}"; else hq_render "$3" "${5:-}"; fi
 fi

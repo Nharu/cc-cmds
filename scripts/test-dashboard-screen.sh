@@ -135,6 +135,32 @@ check "S5 결과 줄의 원장 시각을 표시 시각으로 바꾼다" "$(hits 
 check "S5 app.js 에 사용량 한도 문자열이 남지 않는다" "$(hits '사용량 한도' "$SCREEN/app.js")" "0"
 
 # ---------------------------------------------------------------------------
+# S5b — the in-sentence link: `.tlink` is inline with no touch height, the
+# screen list and the canvas link inside it use existing tokens and keywords
+# only, and every new-tab link drops the opener.
+# ---------------------------------------------------------------------------
+rule_of() {
+  # rule_of <selector> — the declarations of the one rule whose line starts with it.
+  pyq -c 'import sys
+sel=sys.argv[1]+" {"
+rows=[l for l in open(sys.argv[2],encoding="utf-8") if l.startswith(sel)]
+print(rows[0][len(sel):].rsplit("}",1)[0].strip() if len(rows)==1 else "규칙 %d개" % len(rows))' "$1" "$SCREEN/app.css"
+}
+TL=$(rule_of .tlink)
+check "S5b .tlink 가 인라인이다" "$(case "$TL" in (*"display: inline;"*) printf 예;; (*) printf '아니오 — %s' "$TL";; esac)" "예"
+check "S5b .tlink 가 긴 주소를 아무 데서나 접는다" "$(case "$TL" in (*"overflow-wrap: anywhere;"*) printf 예;; (*) printf 아니오;; esac)" "예"
+check "S5b .tlink 에 최소 높이가 없다" "$(case "$TL" in (*min-height*) printf 있음;; (*) printf 없음;; esac)" "없음"
+for sel in .tlink .scr '.kv .scr .lnk'; do
+  check "S5b '$sel' 규칙에 숫자 길이 리터럴이 없다" \
+    "$(rule_of "$sel" | pyq -c 'import re,sys; print(len(re.findall(r"(?<![\w-])\d*\.?\d+(px|rem|em|%|vh|vw)\b", sys.stdin.read())))')" "0"
+done
+check "S5b 캔버스 링크는 터치 최소 높이를 풀고 인라인이다" "$(rule_of '.kv .scr .lnk')" "display: inline; min-height: auto;"
+check "S5b app.js 의 새 탭 링크가 opener 를 끊는다" \
+  "$(pyq -c 'import sys
+t=open(sys.argv[1],encoding="utf-8").read()
+print("예" if t.count("target: \"_blank\"") == t.count("rel: \"noopener noreferrer\"") > 0 else "아니오")' "$SCREEN/app.js")" "예"
+
+# ---------------------------------------------------------------------------
 # S6 — a poll must not take away what the reader is on. The real app.js runs
 # under node against a small DOM stand-in and a server whose ETag moves on every
 # poll, the way `generated_at` and `elapsed_s` move it in production. Timers are
@@ -422,7 +448,8 @@ async function listCases() {
   report("선택 중의 일시적 서버 오류는 화면을 덮지 않는다", c.app.querySelectorAll("button").length > 1 && c.details(OLD) !== undefined, true);
   c.selection = null;
   await c.poll();
-  report("선택이 풀리면 서버 오류를 보인다", c.details(OLD) === undefined, true);
+  report("선택이 풀려도 받은 뒤의 서버 오류는 목록을 남기고 안내 줄에 보인다",
+    c.details(OLD) !== undefined && c.nodes.offline.hidden === false && c.nodes.offline.textContent.includes("500"), true);
   c.failWith = 0;
   gen++; await c.poll();
   report("오류가 지나가면 펼친 묶음이 그대로 열려 있다", c.details(OLD).open, true);
@@ -546,6 +573,48 @@ async function detailCases() {
   report("선택이 풀리면 끝난 런의 화면을 그린다", root() !== before, true);
   report("끝난 런을 그린 뒤 폴링이 멈춘다", c.timer === null, true);
   report("끝난 런을 그린 뒤 띠가 갱신 멈춤을 말한다", c.nodes.conn.textContent.includes("갱신 멈춤"), true);
+}
+
+// An ended row's segment summary names 완료 with no merge only when there is one.
+async function segSummaryCases() {
+  const run = (id, seg) => ({
+    id, goal: "목표 " + id, attention: "ended", state: "종단", ended_day: "2026-11-04", elapsed_s: 60,
+    ended_at: 1793700000, base: "/a", seg, cost_usd: 1, result: { "class": "종료 조건 성립" }, waiting: [], prs: [],
+  });
+  const c = await boot("/", () => ({
+    tz_offset_s: 32400, tz_label: "KST", generated_at: 1793700000, today: "2026-11-04",
+    runs: [run("with-done", { total: 2, merged: 1, done: 1, park: 0, open: 0 }),
+      run("no-done", { total: 1, merged: 1, done: 0, park: 0, open: 0 })],
+    totals: {}, bases: ["/a"], hidden: 0, hidden_experiment: 0,
+  }));
+  const rowText = (id) => {
+    let hit = null;
+    c.app.walk((n) => { if (!hit && n.getAttribute && n.getAttribute("id") === "run-" + id) hit = n; });
+    return hit ? hit.textContent : "";
+  };
+  report("머지 없는 완료가 있는 끝난 런은 세 칸 요약이다",
+    rowText("with-done").includes("머지 1 · 머지 없이 완료 1 · park 0"), true);
+  report("머지 없는 완료가 없는 끝난 런은 두 칸 요약이다",
+    rowText("no-done").includes("머지 1 · park 0") && !rowText("no-done").includes("머지 없이 완료"), true);
+}
+
+// The detail of a run directory with no ledger-path shows what is left in it.
+async function shellDetailCases() {
+  const c = await boot("/run/sh1", () => ({
+    shell: true, id: "sh1", run_dir: "/state/cc-cmds/run/sh1", reason: "ledger-path 없음",
+    started_at: null, last_file_at: 1793700000,
+    halts: [{ name: "halt/A#1.md", text: "남은 중단 기록 본문" }], halts_more: 0,
+    logs: ["A#1.err"], logs_more: 3, tz_offset_s: 32400, tz_label: "KST",
+  }));
+  const text = c.app.textContent;
+  report("껍데기 상세가 제목을 보인다", text.includes("원장 없이 남은 런 디렉터리"), true);
+  report("껍데기 상세가 런 디렉터리 경로를 보인다", text.includes("/state/cc-cmds/run/sh1"), true);
+  report("껍데기 상세의 시작 시각이 없으면 기록 없음이다", text.includes("기록 없음"), true);
+  report("껍데기 상세가 중단 기록 이름과 본문을 보인다",
+    text.includes("halt/A#1.md") && text.includes("남은 중단 기록 본문"), true);
+  report("껍데기 상세가 로그 이름과 남은 수를 보인다", text.includes("A#1.err") && text.includes("외 3개"), true);
+  report("껍데기 상세에 찾을 수 없다는 문구가 없다", text.includes("찾을 수 없습니다"), false);
+  report("껍데기 상세에 런 목록 링크가 있다", !!c.link("/"), true);
 }
 
 // The stub follows the read layer: `bases` is gathered after experiment hiding and
@@ -1091,7 +1160,7 @@ async function liveCases() {
 const fail = (e) => { console.error(e && e.stack || e); process.exit(1); };
 if (process.argv[3] === "timeband") timebandCases().catch(fail);
 else if (process.argv[3] === "live") liveCases().catch(fail);
-else listCases().then(detailCases).then(endedHoldCases).then(baseFilterCases).then(seatCases).then(waitCases)
+else listCases().then(detailCases).then(endedHoldCases).then(segSummaryCases).then(shellDetailCases).then(baseFilterCases).then(seatCases).then(waitCases)
   .then(addressCases).then(pendingCases).then(revertCases).then(lateAnswerCases).then(bodyAbortCases).then(storeCases).then(backLinkCases).catch(fail);
 JS
 

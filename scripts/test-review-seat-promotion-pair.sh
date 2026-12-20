@@ -565,6 +565,25 @@ else
   fail "the lead instructions miss a part"
 fi
 if grep -Fxq "$R/CLAUDE.md" "$members" && ! grep -Fxq '# fixture repo rules' "$members"; then pass "the members instructions name the root file by path"; else fail "the members instructions carry the root file's text"; fi
+# The block a review seat carries, chosen from what the real extractor writes:
+# with a scope-tagged bullet the `review` kind's snapshot (the review bullet and
+# the unscoped one, not the implement bullet), without one the whole block.
+pfun=$(awk '/^personal_snapshot\(\) \{/,/^\}/' "$pair")
+pick_snapshot() { bash -c "$pfun"$'\n''personal_snapshot "$1"' _ "$1"; }
+printf '# rules\n\n- [무인] 모든 종류 픽스처 규칙\n- [무인:리뷰] 리뷰 카나리아\n- [무인:구현] 구현 카나리아\n' > "$tmp/scoped.md"
+printf '# rules\n\n- [무인] 모든 종류 픽스처 규칙\n- [무인] 리뷰 카나리아\n' > "$tmp/unscoped.md"
+bash "$repo_root/plugins/cc-cmds/orchestrator/stage-rules.sh" extract --source "$tmp/scoped.md" --out-dir "$tmp/pscoped" > /dev/null
+bash "$repo_root/plugins/cc-cmds/orchestrator/stage-rules.sh" extract --source "$tmp/unscoped.md" --out-dir "$tmp/punscoped" > /dev/null
+ps_scoped=$(pick_snapshot "$tmp/pscoped")
+ps_unscoped=$(pick_snapshot "$tmp/punscoped")
+if [[ "$ps_scoped" == *.review.md ]] && grep -Fxq -- '- 리뷰 카나리아' "$ps_scoped" && grep -Fxq -- '- 모든 종류 픽스처 규칙' "$ps_scoped" \
+   && ! grep -Fq '구현 카나리아' "$ps_scoped"; then
+  pass "with a scope-tagged bullet the review seat carries the review kind's block"
+else
+  fail "the review seat's block from a scoped source: ${ps_scoped:-none}"
+fi
+up=$(head -n 1 "$tmp/punscoped/current"); up="${up%% *}"
+expect_eq "without a scope-tagged bullet the review seat carries the whole block" "$tmp/punscoped/$up.md" "$ps_unscoped"
 
 # ---------- the main run -----------------------------------------------------
 

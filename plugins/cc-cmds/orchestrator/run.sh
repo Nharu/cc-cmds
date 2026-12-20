@@ -82,7 +82,20 @@ fi
 # because two consumers now sit hundreds of lines apart, and a path variable
 # defined after its first use is set to the empty string on that path — which
 # resolves to the filesystem root and fails somewhere else entirely.
-ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+#
+# A source path that is already a clean absolute name — leading `/`, no empty,
+# `.` or `..` component, no trailing slash — of an existing directory is the
+# answer `cd … && pwd` would print, so it is taken as it is and the two forks of
+# the substitution are spent only on every other spelling.
+ORCH_DIR=${BASH_SOURCE[0]}
+case "$ORCH_DIR" in
+  /*/*) ORCH_DIR=${ORCH_DIR%/*} ;;
+  *) ORCH_DIR="" ;;
+esac
+case "$ORCH_DIR" in
+  ""|*//*|*/./*|*/../*|*/.|*/..|*/) ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
+  *) [ -d "$ORCH_DIR" ] || ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
+esac
 
 # The shared liveness predicates, sourced for ONE function here:
 # `cc_proc_fingerprint`. `stage_spawn` used to re-spell the fingerprint capture
@@ -191,9 +204,14 @@ ORCH_LOCALE_SOURCE=""
 # Measured: standalone the driver selected `en_US.UTF-8`; sourced into a harness
 # that had already turned on `pipefail` the same loop selected nothing, and the
 # fallback below quietly covered for it.
+#
+# The whole-line match is a `case` on the list with a newline on each side, so
+# a name is found only as a complete line, as `grep -x` found it, without a
+# pipeline per candidate.
 _locales=$(locale -a 2>/dev/null || printf '')
+_locales=$'\n'"$_locales"$'\n'
 for _loc in en_US.UTF-8 C.UTF-8 en_US.utf8 C.utf8; do
-  if printf '%s\n' "$_locales" | grep -xF "$_loc" >/dev/null; then
+  if case "$_locales" in *$'\n'"$_loc"$'\n'*) true ;; *) false ;; esac; then
     ORCH_UTF8_LOCALE="$_loc"; ORCH_LOCALE_SOURCE="선택"
     break
   fi
@@ -223,7 +241,18 @@ export LC_COLLATE
 # Darwin-vs-non-Darwin branches uniformly across CI legs (positive injection
 # rather than a negative-framed skip). Default = uname -s for normal use.
 # Same spelling convention as the notification helper's seam, deliberately.
-ORCH_HOST_OS="${CC_CMDS_ORCH_HOST_OS:-$(uname -s)}"
+# bash's own `OSTYPE` names the two hosts this driver knows (`darwin…`,
+# `linux…`) with the answer `uname -s` gives for them; any other value asks
+# `uname`.
+if [ -n "${CC_CMDS_ORCH_HOST_OS:-}" ]; then
+  ORCH_HOST_OS=$CC_CMDS_ORCH_HOST_OS
+else
+  case "${OSTYPE:-}" in
+    darwin*) ORCH_HOST_OS=Darwin ;;
+    linux*) ORCH_HOST_OS=Linux ;;
+    *) ORCH_HOST_OS=$(uname -s) ;;
+  esac
+fi
 
 set -euo pipefail
 
@@ -320,7 +349,13 @@ LOG_FILE=""
 log()  { printf '%s [run] %s\n' "$(now_iso)" "$*" >&2; }
 # The gate turns GATE_HALT_REFUSE_CAPTURE on around a content check of an
 # automatic halt answer, so the refusal's own text can go on its ledger row.
+# `WARN_COUNT` counts the warnings this shell printed, so a check can tell
+# whether a stretch of it spoke (`check_manifest` caches only a silent pass).
+# Every read defaults it to 0: a shell that holds `warn` without this
+# assignment (a test seam that clears sourced variables) runs under `set -u`.
+WARN_COUNT=0
 warn() {
+  WARN_COUNT=$(( ${WARN_COUNT:-0} + 1 ))
   printf '%s [run][warn] %s\n' "$(now_iso)" "$*" >&2
   [ "${GATE_HALT_REFUSE_CAPTURE:-0}" != 1 ] || GATE_HALT_REFUSE_WHY="$*"
   return 0
@@ -486,6 +521,7 @@ manifest_snapshot_take() {
   #   PL <row>     every `- \`선행 착지\`` row anywhere, in order
   #   RK <row>     every `- \`재킥오프\`` row anywhere, in order
   #   AC <row>     every `- \`적용 프로브 코드\`` row anywhere, in order
+  #   AK <row>     every `- \`적용 점검\`` row anywhere, in order
   #   LA <row>     every `- \`라벨 인정\`` row anywhere, in order
   #   PA <row>     every `- \`플러그인 허용\`` row anywhere, in order
   #   FA <row>     every `- \`계정 이전 허용\`` row anywhere, in order
@@ -497,15 +533,35 @@ manifest_snapshot_take() {
   #   VF <row>     every `- \`리뷰 문면\`` row anywhere, in order
   #   ST <row>     every `- \`출처 티켓\`` row anywhere, in order
   #   SA <row>     every `- \`강제 표면 승인\`` row anywhere, in order
+  #   VS <row>     every `- \`확인 스크립트\`` row anywhere, in order
+  #   J <line>     every line of the fenced JSON block under `## 실행 계획`, in
+  #                order — the lines `manifest_plan_json`'s file form prints
   #
   # Each take moves `MANIFEST_MEMO_GEN`, so a value derived from the memo and
   # kept in this process (`rule_setting_load`) knows it is stale.
   MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
   MANIFEST_MEMO_GEN=$(( ${MANIFEST_MEMO_GEN:-0} + 1 ))
+  precache_reset
   [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || return 0
+  # A caller that turned the run directory's cache on gets the memo from it when
+  # the cache was written from these same manifest bytes (`precache_load`).
+  if [ "$PRECACHE_ON" = 1 ] && precache_load; then
+    MANIFEST_MEMO_PATH="$MANIFEST"
+    return 0
+  fi
   MANIFEST_MEMO="
 $(LC_ALL=C awk '
     BEGIN { n_auth = 0; hdr = ""; cur = ""; ina = 0 }
+    # The plan block, by the rules of `manifest_plan_json`: from a
+    # `## 실행 계획` line, the lines between the first ```json fence and the
+    # next ``` fence, ending early at the next `## ` heading.
+    !jdone {
+      if ($0 == "## 실행 계획") jin = 1
+      else if (jin && /^## /) jdone = 1
+      else if (jin && !jf && /^```json/) jf = 1
+      else if (jin && jf && /^```/) jdone = 1
+      else if (jin && jf) print "J\t" $0
+    }
     index($0, "cc-run-manifest v1") > 0 { kind = 1 }
     NR >= 2 && NR <= 8 { hdr = hdr $0 " " }
     /^## / {
@@ -536,6 +592,7 @@ $(LC_ALL=C awk '
     index($0, "- `선행 착지`") == 1 { print "PL\t" $0 }
     index($0, "- `재킥오프`") == 1 { print "RK\t" $0 }
     index($0, "- `적용 프로브 코드`") == 1 { print "AC\t" $0 }
+    index($0, "- `적용 점검`") == 1 { print "AK\t" $0 }
     index($0, "- `라벨 인정`") == 1 { print "LA\t" $0 }
     index($0, "- `플러그인 허용`") == 1 { print "PA\t" $0 }
     index($0, "- `계정 이전 허용`") == 1 { print "FA\t" $0 }
@@ -547,6 +604,7 @@ $(LC_ALL=C awk '
     index($0, "- `리뷰 문면`") == 1 { print "VF\t" $0 }
     index($0, "- `출처 티켓`") == 1 { print "ST\t" $0 }
     index($0, "- `강제 표면 승인`") == 1 { print "SA\t" $0 }
+    index($0, "- `확인 스크립트`") == 1 { print "VS\t" $0 }
     END {
       if (kind) print "K\t1"
       print "N\t" n_auth
@@ -569,6 +627,227 @@ $(LC_ALL=C awk '
     }
   ' "$MANIFEST" </dev/null)"
   MANIFEST_MEMO_PATH="$MANIFEST"
+}
+
+# ---------------------------------------------------------------------------
+# The run directory's preprocessing cache, `<run-dir>/precache`. The gate turns
+# it on (`PRECACHE_ON=1`); the driver never does, and without it nothing below
+# reads or writes a file.
+#
+# WHAT IT HOLDS. The manifest bytes it was written from, the memo
+# `manifest_snapshot_take` built from those bytes, the plan memo when the call
+# that wrote it had built one, and — when `check_manifest` passed without a
+# warning — the verdict of the checks that read nothing but the manifest and
+# the files `PRECACHE_INPUTS` names, each recorded with the bytes it held.
+#
+# VALID BY BYTES, NEVER BY TIME. Each entry reads the manifest with a builtin
+# and takes the memo only when the bytes equal the cached ones, and the verdict
+# only when every input file still holds its recorded bytes. A change made in
+# the same second, or one that puts the old modification time back, is seen
+# all the same: nothing here asks the filesystem for a time.
+#
+# NOTHING GIT ANSWERS IS CACHED. The current directory's common git directory,
+# a target worktree's existence and its `git rev-parse` are asked on every call
+# in `check_manifest`, outside the cached stretches: the manifest bytes stay
+# the same when the repositories move.
+#
+# THE FIRST LINE IS THE FORMAT AND THE SECOND THIS FILE'S DIRECTORY. A cache
+# whose first two lines are not this code's is ignored and replaced. Records
+# follow as `\x1e<key>\x1f<value>`; a value holding either separator is not
+# written, and a file holding a NUL byte is not read.
+#
+# AT MOST ONE WRITE PER CALL, AND ONLY WHEN THE CACHE GAINS SOMETHING, to a
+# temp file in the same directory renamed over the old one, so a reader sees a
+# whole old cache or a whole new one. A missing or unwritable run directory
+# skips the write and changes no verdict: the call builds what it needs.
+# ---------------------------------------------------------------------------
+PRECACHE_FORMAT='cc-precache 1'
+PRECACHE_ON=0
+# The files under this directory the cached checks read besides the manifest:
+# the runner list of the pre-authorization matcher and the entry plan checker.
+PRECACHE_INPUTS='rules/사전-인가-대조.sh prompts/entry-plan.check.jq'
+
+precache_reset() {
+  PRECACHE_FILE=""; PRECACHE_RID=""; PRECACHE_MBYTES=""; PRECACHE_MOK=0
+  PRECACHE_HIT=0; PRECACHE_PLAN_HIT=0; PRECACHE_VERDICT=0; PRECACHE_VERDICT_NEW=0
+  # The grant's records: `GC_*` as the cache holds them, `GN_*` as this call
+  # read them. `PRECACHE_G_HIT` says the cached ones answer for this grant.
+  PRECACHE_GC_PATH=""; PRECACHE_GC_RUN=""; PRECACHE_GC_BYTES=""
+  PRECACHE_GC_BLOCK=""; PRECACHE_GC_OWNER=""; PRECACHE_G_HIT=0
+  PRECACHE_GN_PATH=""; PRECACHE_GN_RUN=""; PRECACHE_GN_BYTES=""
+  PRECACHE_GN_BLOCK=""; PRECACHE_GN_OWNER=""; PRECACHE_GN_HAVE_OWNER=0; PRECACHE_GN_HAVE_BLOCK=0
+}
+precache_reset
+
+precache_bytes_into() {
+  # precache_bytes_into <out-var> <file> — the file's whole bytes, read with a
+  # builtin. rc 1 when it is not a readable regular file, when the read failed,
+  # or when it holds a NUL byte (`read -d ''` answers 0 when it stops at a NUL
+  # and 1 at the end of the file).
+  local __pcb=""
+  [ -f "$2" ] && [ -r "$2" ] || return 1
+  if { IFS= read -r -d '' __pcb; } 2>/dev/null < "$2"; then return 1; fi
+  [ -n "$__pcb" ] || [ ! -s "$2" ] || return 1
+  printf -v "$1" '%s' "$__pcb"
+}
+
+precache_runid_into() {
+  # precache_runid_into <out-var> <manifest bytes> — the header's `run-id=` read
+  # from the bytes the way the memo reads it: lines 2 to 8 joined by spaces, the
+  # last `[; ]run-id=`, up to the next `;`, trailing white space cut. Empty when
+  # there is none. It only says where the cache is; the memo's own value is
+  # compared before a write.
+  local __pr_rest="$2" __pr_line __pr_hdr="" __pr_i=1 __pr_v=""
+  while [ "$__pr_i" -le 8 ] && [ -n "$__pr_rest" ]; do
+    __pr_line=${__pr_rest%%$'\n'*}
+    case "$__pr_rest" in *$'\n'*) __pr_rest=${__pr_rest#*$'\n'} ;; *) __pr_rest="" ;; esac
+    [ "$__pr_i" -lt 2 ] || __pr_hdr="$__pr_hdr$__pr_line "
+    __pr_i=$((__pr_i + 1))
+  done
+  case "$__pr_hdr" in
+    *[\;\ ]run-id=*)
+      __pr_v=${__pr_hdr##*[; ]run-id=}
+      __pr_v=${__pr_v%%;*}
+      __pr_v="${__pr_v%"${__pr_v##*[![:space:]]}"}" ;;
+  esac
+  printf -v "$1" '%s' "$__pr_v"
+}
+
+precache_load() {
+  # precache_load — fill the memo (and the plan memo, and the verdict flag) from
+  # the run directory's cache when it was written from this manifest's bytes.
+  # rc 1 leaves the memo to the caller; the bytes it read stay in
+  # `PRECACHE_MBYTES` for the write.
+  local c head rs=$'\x1e' us=$'\x1f' rec k v d f fb memo="" plan="" planok="" ver="" \
+    inputs_ok=1 have_m=0 have_memo=0 gp="" gr="" gb="" gk="" go=""
+  precache_bytes_into PRECACHE_MBYTES "$MANIFEST" </dev/null || return 1
+  PRECACHE_MOK=1
+  precache_runid_into PRECACHE_RID "$PRECACHE_MBYTES"
+  [ -n "$PRECACHE_RID" ] || return 1
+  rundir_of_run_id_into d "$PRECACHE_RID" || return 1
+  PRECACHE_FILE="$d/precache"
+  precache_bytes_into c "$PRECACHE_FILE" || return 1
+  head="$PRECACHE_FORMAT"$'\n'"$ORCH_DIR"$'\n'
+  case "$c" in "$head"*) c=${c#"$head"} ;; *) return 1 ;; esac
+  while :; do
+    case "$c" in "$rs"*) c=${c#"$rs"} ;; *) break ;; esac
+    rec=${c%%"$rs"*}; c=${c#"$rec"}
+    k=${rec%%"$us"*}; v=${rec#*"$us"}
+    case "$k" in
+      M) [ "$v" = "$PRECACHE_MBYTES" ] || return 1; have_m=1 ;;
+      MEMO) memo=$v; have_memo=1 ;;
+      PLANOK) planok=$v ;;
+      PLAN) plan=$v ;;
+      V) ver=$v ;;
+      GP) gp=$v ;;
+      GR) gr=$v ;;
+      GB) gb=$v ;;
+      GK) gk=$v ;;
+      GO) go=$v ;;
+      I:*)
+        f=${k#I:}
+        if ! precache_bytes_into fb "$ORCH_DIR/$f" || [ "$fb" != "$v" ]; then inputs_ok=0; fi ;;
+    esac
+  done
+  [ -z "$c" ] && [ "$have_m" = 1 ] && [ "$have_memo" = 1 ] || return 1
+  MANIFEST_MEMO=$memo
+  PRECACHE_HIT=1
+  if [ -n "$planok" ]; then
+    MANIFEST_PLAN_MEMO_FOR="${MANIFEST_MEMO_GEN:-0}:$MANIFEST"
+    MANIFEST_PLAN_MEMO=$plan; MANIFEST_PLAN_MEMO_OK=$planok
+    PRECACHE_PLAN_HIT=1
+  fi
+  if [ "$ver" = 1 ] && [ "$inputs_ok" = 1 ]; then PRECACHE_VERDICT=1; fi
+  PRECACHE_GC_PATH=$gp; PRECACHE_GC_RUN=$gr; PRECACHE_GC_BYTES=$gb
+  PRECACHE_GC_BLOCK=$gk; PRECACHE_GC_OWNER=$go
+  return 0
+}
+
+precache_grant_check() {
+  # precache_grant_check — set `PRECACHE_G_HIT` when the cache holds the grant
+  # at `GRANT`, for this run id, with the bytes the file holds now; otherwise
+  # note those bytes as this call's, for the write. Called by the grant block's
+  # reader before it cuts the block.
+  local gb
+  PRECACHE_G_HIT=0
+  PRECACHE_GN_PATH=""; PRECACHE_GN_RUN=""; PRECACHE_GN_BYTES=""
+  PRECACHE_GN_BLOCK=""; PRECACHE_GN_OWNER=""; PRECACHE_GN_HAVE_OWNER=0; PRECACHE_GN_HAVE_BLOCK=0
+  [ "$PRECACHE_ON" = 1 ] && [ "$PRECACHE_MOK" = 1 ] && [ -n "${GRANT:-}" ] || return 0
+  precache_bytes_into gb "$GRANT" || return 0
+  if [ "$PRECACHE_HIT" = 1 ] && [ -n "$PRECACHE_GC_PATH" ] && [ "$PRECACHE_GC_PATH" = "$GRANT" ] \
+     && [ "$PRECACHE_GC_RUN" = "${RUN_ID:-}" ] && [ "$PRECACHE_GC_BYTES" = "$gb" ]; then
+    PRECACHE_G_HIT=1
+    return 0
+  fi
+  PRECACHE_GN_PATH=$GRANT; PRECACHE_GN_RUN=${RUN_ID:-}; PRECACHE_GN_BYTES=$gb
+}
+
+precache_store() {
+  # precache_store — write what this call built into the run directory's cache
+  # when the cache did not already hold it. Never fails the caller.
+  local d tmp out v f fb now_m rid g="" rs=$'\x1e' us=$'\x1f' plan_cur=0 grant_new=0
+  [ "$PRECACHE_ON" = 1 ] && [ "$PRECACHE_MOK" = 1 ] && [ -n "$PRECACHE_FILE" ] || return 0
+  manifest_memo_on || return 0
+  [ "${MANIFEST_PLAN_MEMO_FOR:-}" != "${MANIFEST_MEMO_GEN:-0}:$MANIFEST" ] || plan_cur=1
+  if [ -n "$PRECACHE_GN_PATH" ] && [ "$PRECACHE_GN_HAVE_BLOCK" = 1 ] \
+     && [ "$PRECACHE_GN_HAVE_OWNER" = 1 ]; then
+    grant_new=1
+  fi
+  if [ "$PRECACHE_HIT" = 1 ] && [ "$PRECACHE_VERDICT_NEW" = 0 ] && [ "$grant_new" = 0 ] \
+     && { [ "$plan_cur" = 0 ] || [ "$PRECACHE_PLAN_HIT" = 1 ]; }; then
+    return 0
+  fi
+  d=${PRECACHE_FILE%/*}
+  [ -d "$d" ] && [ -w "$d" ] || return 0
+  manifest_memo_one_into rid "HF	run-id	"
+  [ "$rid" = "$PRECACHE_RID" ] || return 0
+  # A memo this call built came from a read after the one kept in
+  # `PRECACHE_MBYTES`, so the two are known to match only when the file still
+  # holds those bytes.
+  if [ "$PRECACHE_HIT" = 0 ]; then
+    precache_bytes_into now_m "$MANIFEST" </dev/null && [ "$now_m" = "$PRECACHE_MBYTES" ] || return 0
+  fi
+  out="$PRECACHE_MBYTES$MANIFEST_MEMO"
+  [ "$plan_cur" = 0 ] || out="$out${MANIFEST_PLAN_MEMO:-}"
+  case "$out" in *"$rs"*|*"$us"*) return 0 ;; esac
+  out="$PRECACHE_FORMAT"$'\n'"$ORCH_DIR"$'\n'"${rs}M${us}$PRECACHE_MBYTES${rs}MEMO${us}$MANIFEST_MEMO"
+  if [ "$plan_cur" = 1 ]; then
+    out="$out${rs}PLANOK${us}${MANIFEST_PLAN_MEMO_OK:-0}${rs}PLAN${us}${MANIFEST_PLAN_MEMO:-}"
+  fi
+  if [ "$PRECACHE_VERDICT_NEW" = 1 ] || [ "$PRECACHE_VERDICT" = 1 ]; then
+    v="${rs}V${us}1"
+    for f in $PRECACHE_INPUTS; do
+      if precache_bytes_into fb "$ORCH_DIR/$f"; then
+        case "$fb" in *"$rs"*|*"$us"*) v=""; break ;; esac
+        v="$v${rs}I:$f${us}$fb"
+      else
+        v=""; break
+      fi
+    done
+    out="$out$v"
+  fi
+  # The grant's records: the cached ones carried over when they answered this
+  # call, or the ones this call read when the grant still holds those bytes.
+  if [ "$PRECACHE_G_HIT" = 1 ]; then
+    g="${rs}GP${us}$PRECACHE_GC_PATH${rs}GR${us}$PRECACHE_GC_RUN${rs}GB${us}$PRECACHE_GC_BYTES"
+    g="$g${rs}GK${us}$PRECACHE_GC_BLOCK${rs}GO${us}$PRECACHE_GC_OWNER"
+  elif [ "$grant_new" = 1 ] && precache_bytes_into fb "$PRECACHE_GN_PATH" \
+       && [ "$fb" = "$PRECACHE_GN_BYTES" ]; then
+    case "$PRECACHE_GN_PATH$PRECACHE_GN_RUN$PRECACHE_GN_BYTES$PRECACHE_GN_BLOCK$PRECACHE_GN_OWNER" in
+      *"$rs"*|*"$us"*) ;;
+      *)
+        g="${rs}GP${us}$PRECACHE_GN_PATH${rs}GR${us}$PRECACHE_GN_RUN${rs}GB${us}$PRECACHE_GN_BYTES"
+        g="$g${rs}GK${us}$PRECACHE_GN_BLOCK${rs}GO${us}$PRECACHE_GN_OWNER" ;;
+    esac
+  fi
+  out="$out$g"
+  tmp="$PRECACHE_FILE.tmp.$$"
+  if printf '%s' "$out" 2>/dev/null > "$tmp"; then
+    mv -f "$tmp" "$PRECACHE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || :
+  else
+    rm -f "$tmp" 2>/dev/null || :
+  fi
+  return 0
 }
 
 manifest_memo_on() {
@@ -626,6 +905,78 @@ manifest_row_fields() {
   IFS="$oldifs"
 }
 
+manifest_memo_all_into() {
+  # manifest_memo_all_into <out-var> <prefix> — what `$(manifest_memo_all
+  # <prefix>)` gives (the record lines joined by newlines, trailing newlines
+  # cut), assigned to <out-var>.
+  local __mma_pre="
+$2" __mma_rest="$MANIFEST_MEMO" __mma_acc='' __mma_n=0
+  while :; do
+    case "$__mma_rest" in *"$__mma_pre"*) ;; *) break ;; esac
+    __mma_rest="${__mma_rest#*"$__mma_pre"}"
+    if [ "$__mma_n" = 1 ]; then __mma_acc="$__mma_acc
+"; fi
+    __mma_acc="$__mma_acc${__mma_rest%%
+*}"
+    __mma_n=1
+  done
+  while :; do
+    case "$__mma_acc" in *"
+") __mma_acc="${__mma_acc%
+}" ;; *) break ;; esac
+  done
+  printf -v "$1" '%s' "$__mma_acc"
+}
+
+manifest_rows_into() {
+  # manifest_rows_into <out-var> <memo-tag> <reader> — what `$(<reader>)` gives
+  # for a row reader whose memo form is `manifest_memo_all "<memo-tag><TAB>"`,
+  # assigned to <out-var>: from the memo with builtins only, else the reader.
+  if manifest_memo_on; then manifest_memo_all_into "$1" "$2	"; return 0; fi
+  printf -v "$1" '%s' "$("$3")"
+}
+
+lines_nonempty_count_into() {
+  # lines_nonempty_count_into <out-var> <text> — the number of non-empty lines
+  # of <text>, the count `printf '%s' <text> | grep -c .` gives for row text.
+  local __lnc_l __lnc_n=0
+  if [ -n "$2" ]; then
+    while IFS= read -r __lnc_l; do
+      [ -z "$__lnc_l" ] || __lnc_n=$((__lnc_n + 1))
+    done <<< "$2"
+  fi
+  printf -v "$1" '%s' "$__lnc_n"
+}
+
+manifest_row_fields_into() {
+  # manifest_row_fields_into <out-var> <row> <key> — what `$(manifest_row_fields
+  # <row> <key>)` gives (every value joined by newlines, trailing newlines cut),
+  # assigned to <out-var>.
+  local __mrf_part __mrf_v __mrf_acc='' __mrf_n=0 __mrf_key="$3"
+  local __mrf_oldifs="$IFS"
+  IFS='|'
+  set -f
+  for __mrf_part in $2; do
+    __mrf_part="${__mrf_part#"${__mrf_part%%[! ]*}"}"
+    case "$__mrf_part" in
+      "$__mrf_key="*)
+        __mrf_v="${__mrf_part#"$__mrf_key="}"; __mrf_v="${__mrf_v%"${__mrf_v##*[![:space:]]}"}"
+        if [ "$__mrf_n" = 1 ]; then __mrf_acc="$__mrf_acc
+"; fi
+        __mrf_acc="$__mrf_acc$__mrf_v"
+        __mrf_n=1 ;;
+    esac
+  done
+  set +f
+  IFS="$__mrf_oldifs"
+  while :; do
+    case "$__mrf_acc" in *"
+") __mrf_acc="${__mrf_acc%
+}" ;; *) break ;; esac
+  done
+  printf -v "$1" '%s' "$__mrf_acc"
+}
+
 # Set only by `--replan`. Default 0 so the guard below refuses by default: the
 # expensive mistake is re-planning a run that is already under way, and a
 # default that permits it makes the refusal reachable only by remembering to
@@ -647,16 +998,43 @@ manifest_header() {
   # No trailing newline in either form: `tr` turns the last newline into a
   # space, and the memo's record already carries that space.
   local h
-  if manifest_memo_on; then h=$(manifest_memo_one "H	"); printf '%s' "$h"; return 0; fi
+  if manifest_memo_on; then manifest_memo_one_into h "H	"; printf '%s' "$h"; return 0; fi
   sed -n '2,8p' "$MANIFEST" </dev/null | tr '\n' ' '
+}
+
+manifest_memo_one_into() {
+  # manifest_memo_one_into <out-var> <prefix> — `manifest_memo_one` without its
+  # newline, assigned to <out-var>; empty when there is no such record.
+  local __mmo_pre="
+$2" __mmo_rest=''
+  case "$MANIFEST_MEMO" in
+    *"$__mmo_pre"*) __mmo_rest="${MANIFEST_MEMO#*"$__mmo_pre"}"; __mmo_rest="${__mmo_rest%%
+*}" ;;
+  esac
+  printf -v "$1" '%s' "$__mmo_rest"
 }
 
 manifest_hdr_field() {
   # No trailing newline either — the file form's `sed` inherits the missing
   # newline from `manifest_header`, and callers compare the bytes.
   local v
-  if manifest_memo_on; then v=$(manifest_memo_one "HF	$1	"); printf '%s' "$v"; return 0; fi
+  if manifest_memo_on; then manifest_memo_one_into v "HF	$1	"; printf '%s' "$v"; return 0; fi
   manifest_header | sed -n "s/.*[; ]$1=\([^;]*\).*/\1/p" | sed 's/[[:space:]]*$//'
+}
+
+manifest_hdr_field_into() {
+  # manifest_hdr_field_into <out-var> <key> — `manifest_hdr_field`, assigned to
+  # <out-var>: from the memo with builtins only, else the file form.
+  if manifest_memo_on; then manifest_memo_one_into "$1" "HF	$2	"; return 0; fi
+  printf -v "$1" '%s' "$(manifest_hdr_field "$2")"
+}
+
+manifest_field_into() {
+  # manifest_field_into <out-var> <section> <key> — `manifest_field` with the
+  # trailing newline cut, assigned to <out-var>: from the memo with builtins
+  # only, else the file form.
+  if manifest_memo_on; then manifest_memo_one_into "$1" "F	$2	$3	"; return 0; fi
+  printf -v "$1" '%s' "$(manifest_field "$2" "$3")"
 }
 
 manifest_field() {
@@ -673,8 +1051,9 @@ manifest_plan_json() {
   # The kickoff freezes its step graph as ONE fenced JSON block under
   # `## 실행 계획`. The driver read none of it until the design arm needed a
   # single field; the extractor returns the whole block so the next field is a
-  # jq path and not a second scanner. Read from the file, not the memo — the
-  # memo indexes CANON field lines and rows, and a fenced block is neither.
+  # jq path and not a second scanner. The memo carries the block's lines as `J`
+  # records; without the memo the block is read from the file.
+  if manifest_memo_on; then manifest_memo_all "J	"; return 0; fi
   awk '
     $0 == "## 실행 계획" { inb=1; next }
     inb && /^## / { exit }
@@ -689,7 +1068,103 @@ manifest_plan_field() {
   # `null` for an absent key and an empty string for an absent block, so the
   # caller compares against a literal rather than testing truthiness: jq's `//`
   # treats `false` as absent, which is the one value this reader must not lose.
+  local v
+  if manifest_plan_field_memo_into v "$1"; then printf '%s\n' "$v"; return 0; fi
+  if manifest_memo_on; then
+    local j
+    manifest_memo_all_into j "J	"
+    jq -r "$1" 2>/dev/null <<< "$j" || printf 'null'
+    return 0
+  fi
   manifest_plan_json | jq -r "$1" 2>/dev/null || printf 'null'
+}
+
+manifest_plan_field_into() {
+  # manifest_plan_field_into <out-var> <jq-path> — what `$(manifest_plan_field
+  # <jq-path>)` gives, assigned to <out-var>.
+  manifest_plan_field_memo_into "$1" "$2" && return 0
+  printf -v "$1" '%s' "$(manifest_plan_field "$2")"
+}
+
+# The plan block's top-level string, boolean and null members, parsed by one
+# `jq` per manifest snapshot. Records are `E<TAB><key><TAB><value>` for a member
+# whose `jq -r .<key>` output is that value on one line, and `X<TAB><key>` for
+# a member it is not (a number, an array, an object, a string with a newline),
+# which the reader leaves to `jq`. Three `Q` records carry what the manifest
+# check asks of the step list: the number of `visual` steps, the number of
+# `visual-publish` steps, and whether a `split` step is there. The memo is kept
+# only when the block is one JSON object; anything else leaves every question
+# to `jq`.
+MANIFEST_PLAN_MEMO_FOR=""; MANIFEST_PLAN_MEMO=""; MANIFEST_PLAN_MEMO_OK=0
+manifest_plan_memo_load() {
+  local __pml_for __pml_j __pml_out
+  manifest_memo_on || return 1
+  __pml_for="${MANIFEST_MEMO_GEN:-0}:$MANIFEST"
+  if [ "$__pml_for" != "$MANIFEST_PLAN_MEMO_FOR" ]; then
+    MANIFEST_PLAN_MEMO_FOR="$__pml_for"; MANIFEST_PLAN_MEMO=""; MANIFEST_PLAN_MEMO_OK=0
+    manifest_memo_all_into __pml_j "J	"
+    __pml_out=$(jq -rs '
+      if length == 1 and (.[0] | type) == "object" then
+        "OK",
+        (.[0] | "Q\tvisual\t" + ([.steps[]? | select(type == "object" and .skill == "visual")] | length | tostring)),
+        (.[0] | "Q\tvisual-publish\t" + ([.steps[]? | select(type == "object" and .skill == "visual-publish")] | length | tostring)),
+        (.[0] | "Q\tsplit\t" + ([.steps[]? | if type == "object" then .skill else . end] | index("split") != null | tostring)),
+        (.[0] | to_entries[]
+          | if (.key | test("^[A-Za-z_][A-Za-z0-9_]*$") | not) then empty
+            elif ((.value | type) == "string" and (.value | test("\n") | not))
+              or (.value | type) == "boolean" or (.value | type) == "null"
+            then "E\t" + .key + "\t" + (if (.value | type) == "string" then .value else (.value | tojson) end)
+            else "X\t" + .key end)
+      else empty end' 2>/dev/null <<< "$__pml_j") || __pml_out=''
+    case "$__pml_out" in
+      OK|OK"
+"*) MANIFEST_PLAN_MEMO="
+$__pml_out
+"; MANIFEST_PLAN_MEMO_OK=1 ;;
+    esac
+  fi
+  [ "$MANIFEST_PLAN_MEMO_OK" = 1 ]
+}
+
+manifest_plan_q_into() {
+  # manifest_plan_q_into <out-var> <name> — a `Q` record of the memo above;
+  # non-zero when the memo does not hold one, and the caller asks `jq`.
+  local __pq_v
+  manifest_plan_memo_load || return 1
+  case "$MANIFEST_PLAN_MEMO" in
+    *"
+Q	$2	"*) ;;
+    *) return 1 ;;
+  esac
+  __pq_v="${MANIFEST_PLAN_MEMO#*"
+Q	$2	"}"
+  printf -v "$1" '%s' "${__pq_v%%
+*}"
+}
+
+manifest_plan_field_memo_into() {
+  # manifest_plan_field_memo_into <out-var> <jq-path> — the plan field from the
+  # memo above when <jq-path> is a plain `.<key>` the memo answers; non-zero
+  # otherwise, and the caller asks `jq`. An absent key reads `null`, as `jq`
+  # prints it.
+  local __pfm_k __pfm_v
+  case "$2" in .[A-Za-z_]*) ;; *) return 1 ;; esac
+  __pfm_k="${2#.}"
+  case "$__pfm_k" in *[!A-Za-z0-9_]*) return 1 ;; esac
+  manifest_plan_memo_load || return 1
+  case "$MANIFEST_PLAN_MEMO" in
+    *"
+X	$__pfm_k
+"*) return 1 ;;
+    *"
+E	${__pfm_k}	"*)
+      __pfm_v="${MANIFEST_PLAN_MEMO#*"
+E	${__pfm_k}	"}"
+      __pfm_v="${__pfm_v%%
+*}" ;;
+    *) __pfm_v='null' ;;
+  esac
+  printf -v "$1" '%s' "$__pfm_v"
 }
 
 review_expand_norm() {
@@ -803,6 +1278,14 @@ manifest_source_ticket_rows() {
   grep -E '^- `출처 티켓`' "$MANIFEST" </dev/null 2>/dev/null || true
 }
 
+manifest_verify_script_rows() {
+  # Every `확인 스크립트` row anywhere in the manifest, in order: a script the
+  # kickoff wrote for a termination clause, the target it is copied into and
+  # the sha256 its bytes had when a person saw them.
+  if manifest_memo_on; then manifest_memo_all "VS	"; return 0; fi
+  grep -E '^- `확인 스크립트`' "$MANIFEST" </dev/null 2>/dev/null || true
+}
+
 manifest_adoption_rows() {
   if manifest_memo_on; then manifest_memo_all "AD	"; return 0; fi
   grep -E '^- `세그먼트 입양`' "$MANIFEST" </dev/null 2>/dev/null || true
@@ -858,6 +1341,11 @@ manifest_rekick_rows() {
 manifest_apply_code_rows() {
   if manifest_memo_on; then manifest_memo_all "AC	"; return 0; fi
   grep -E '^- `적용 프로브 코드`' "$MANIFEST" </dev/null 2>/dev/null || true
+}
+
+manifest_apply_check_rows() {
+  if manifest_memo_on; then manifest_memo_all "AK	"; return 0; fi
+  grep -E '^- `적용 점검`' "$MANIFEST" </dev/null 2>/dev/null || true
 }
 
 manifest_label_ack_rows() {
@@ -938,38 +1426,259 @@ EOF
 }
 
 clause_binding_check() {
-  # Every `종료 절` row's optional `근거 실행`: one value, two words or more, no
-  # tab or run of spaces, and equal to a `사전 인가` row's `형태` or starting
-  # with that shape's words. A manifest without the field checks as before. The
-  # binding digest already freezes the whole row.
-  local row v n pr shape ok
+  # Every `종료 절` row's optional `근거 실행`, which may repeat — one field per
+  # command shape the clause needs. Each value: two words or more, no tab or run
+  # of spaces, equal to a `사전 인가` row's `형태` or starting with that shape's
+  # words, and not a repeat of an earlier value on the same row. A manifest
+  # without the field checks as before. The binding digest already freezes the
+  # whole row.
+  local row v vals seen n pr shape ok
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     case "$row" in *"| 근거 실행="*) ;; *) continue ;; esac
-    v=$(manifest_row_fields "$row" '근거 실행' 1)
-    [ "$(printf '%s\n' "$v" | wc -l | tr -d ' ')" = 1 ] \
-      || die "「종료 절」 행의 「근거 실행」이 둘 이상입니다: $row"
-    v="${v%"${v##*[! ]}"}"
-    case "$v" in
-      *'	'*|*'  '*|' '*|'') die "「종료 절」 행의 「근거 실행」이 비었거나 탭·연속 공백이 있습니다: $row" ;;
-    esac
-    n=$(printf '%s' "$v" | awk '{ print NF }')
-    [ "$n" -ge 2 ] || die "「종료 절」 행의 「근거 실행」은 두 낱말 이상의 형태입니다: $v"
-    ok=0
-    while IFS= read -r pr; do
-      [ -n "$pr" ] || continue
-      shape=$(manifest_row_fields "$pr" '형태' 1 | sed -n 1p)
-      shape=$(printf '%s' "$shape" | sed 's/[[:space:]]\{1,\}/ /g;s/ $//')
-      [ -n "$shape" ] || continue
-      case "$v" in "$shape"|"$shape "*) ok=1; break ;; esac
-    done <<EOF
+    vals=$(manifest_row_fields "$row" '근거 실행' 1)
+    seen="
+"
+    while IFS= read -r v; do
+      v="${v%"${v##*[! ]}"}"
+      case "$v" in
+        *'	'*|*'  '*|' '*|'') die "「종료 절」 행의 「근거 실행」이 비었거나 탭·연속 공백이 있습니다: $row" ;;
+      esac
+      case "$seen" in
+        *"
+$v
+"*) die "「종료 절」 행의 「근거 실행」이 중복됩니다: $v" ;;
+      esac
+      seen="$seen$v
+"
+      n=$(printf '%s' "$v" | awk '{ print NF }')
+      [ "$n" -ge 2 ] || die "「종료 절」 행의 「근거 실행」은 두 낱말 이상의 형태입니다: $v"
+      ok=0
+      while IFS= read -r pr; do
+        [ -n "$pr" ] || continue
+        shape=$(manifest_row_fields "$pr" '형태' 1 | sed -n 1p)
+        shape=$(printf '%s' "$shape" | sed 's/[[:space:]]\{1,\}/ /g;s/ $//')
+        [ -n "$shape" ] || continue
+        case "$v" in "$shape"|"$shape "*) ok=1; break ;; esac
+      done <<EOF
 $(manifest_preauth_rows)
 EOF
-    [ "$ok" = 1 ] || die "「종료 절」 행의 「근거 실행」을 덮는 「사전 인가」 행의 형태가 없습니다: $v"
+      [ "$ok" = 1 ] || die "「종료 절」 행의 「근거 실행」을 덮는 「사전 인가」 행의 형태가 없습니다: $v"
+    done <<EOF
+$vals
+EOF
   done <<EOF
 $(manifest_clause_rows_raw)
 EOF
   return 0
+}
+
+# The text arm of the post-run reading, shared with the gate's
+# `gate_clause_postrun_basis`: a `종료 절` row whose `문면` says the evidence is
+# read from the run report or the morning report has its evidence only after the
+# run ends. Prints the basis token, or nothing. It reads `문면` alone — the
+# callers own the `근거 시점`, `근거 실행` and `근거 처분` arms, so a row that
+# carries one of those fields is decided before this predicate is asked.
+clause_postrun_text_basis() {
+  local text
+  text=$(manifest_row_fields "$1" '문면' 1 | sed -n 1p)
+  case "$text" in
+    *'런 보고서에서 읽'*)   printf '%s' '문면 런 보고서에서 읽' ;;
+    *'아침 보고서에서 읽'*) printf '%s' '문면 아침 보고서에서 읽' ;;
+  esac
+  return 0
+}
+
+clause_raw_values() {
+  # clause_raw_values <row> <key> — every `<key>=` value of one row as its bytes
+  # stand, one per line, each behind a `v:` mark so an empty last value survives
+  # a command substitution. Only the one space the row grammar puts before the
+  # next `|` is taken off; `manifest_row_fields` trims every surrounding space,
+  # which hides a value that begins or ends with one.
+  local row="$1" key="$2" part n=0 i=0 oldifs="$IFS"
+  IFS='|'
+  set -f
+  for part in $row; do n=$((n + 1)); done
+  for part in $row; do
+    i=$((i + 1))
+    part="${part#"${part%%[! ]*}"}"
+    case "$part" in
+      "$key="*)
+        part="${part#"$key="}"
+        [ "$i" = "$n" ] || part="${part% }"
+        printf 'v:%s\n' "$part" ;;
+    esac
+  done
+  set +f
+  IFS="$oldifs"
+}
+
+clause_ci_row_check() {
+  # clause_ci_row_check <row> — a `근거 처분=CI 결과` row: exactly one `근거 대상`,
+  # a declared alias whose target row has a `원격 슬러그`, and one `근거 체크` or
+  # more, one field per check name as `gh pr checks` prints it. The binding
+  # digest folds runs of spaces and the re-kickoff reads ` ← ` as an option mark,
+  # so a name carrying either cannot be frozen; a comma can. A `|` inside a name
+  # splits it, and the piece it leaves is no ` <키>=<값>` field.
+  local row="$1" v al='' n=0 seen slug part i=0 oldifs="$IFS"
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    n=$((n + 1)); al="${v#v:}"
+  done <<EOF
+$(clause_raw_values "$row" '근거 대상')
+EOF
+  [ "$n" = 1 ] || die "「근거 처분=CI 결과」 행에는 「근거 대상」이 정확히 하나 있어야 합니다(관측 ${n}개): $row"
+  case "$al" in ''|*[[:space:]]*) die "「종료 절」 행의 「근거 대상」이 비었거나 공백이 있습니다: $row" ;; esac
+  case " $(target_aliases | tr '\n' ' ') " in
+    *" $al "*) ;;
+    *) die "「종료 절」 행의 「근거 대상」이 「## 대상」 별칭이 아닙니다: $al" ;;
+  esac
+  slug=$(target_field "$al" '원격 슬러그')
+  case "$slug" in ''|'-'|'(없음)') die "「종료 절」 행의 「근거 대상」에 「원격 슬러그」가 없습니다: $al" ;; esac
+  IFS='|'
+  set -f
+  for part in $row; do
+    i=$((i + 1))
+    [ "$i" -gt 1 ] || continue
+    case "$part" in
+      ' '[!\ =]*=*) ;;
+      *) set +f; IFS="$oldifs"
+         die "「근거 처분=CI 결과」 행에 「키=값」 꼴이 아닌 조각이 있습니다 — 체크 이름에 「|」를 쓸 수 없습니다: $row" ;;
+    esac
+  done
+  set +f
+  IFS="$oldifs"
+  n=0
+  seen="
+"
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    n=$((n + 1)); v="${v#v:}"
+    case "$v" in
+      '') die "「종료 절」 행의 「근거 체크」가 비었습니다: $row" ;;
+      [[:space:]]*|*[[:space:]]) die "「종료 절」 행의 「근거 체크」 값 앞뒤에 공백이 있습니다: $row" ;;
+      *'  '*|*[[:cntrl:]]*) die "「종료 절」 행의 「근거 체크」에 탭·연속 공백·제어 문자가 있습니다: $row" ;;
+      *' ← '*) die "「종료 절」 행의 「근거 체크」에 선택지 표지 「 ← 」가 있습니다: $row" ;;
+    esac
+    case "$seen" in
+      *"
+$v
+"*) die "「종료 절」 행의 「근거 체크」가 중복됩니다: $v" ;;
+    esac
+    seen="$seen$v
+"
+  done <<EOF
+$(clause_raw_values "$row" '근거 체크')
+EOF
+  [ "$n" -ge 1 ] || die "「근거 처분=CI 결과」 행에는 「근거 체크」가 하나 이상 있어야 합니다: $row"
+  return 0
+}
+
+clause_scope_check() {
+  # clause_scope_check <row> — the optional `변경 범위`: at most one, on a row with
+  # exactly one `근거 실행`, and not on the section-selector shape, whose scope the
+  # selector decides. Its value is git pathspecs split by single spaces; the gate
+  # passes each word behind `:(glob)`, so a word that is an option, an absolute
+  # path, its own pathspec magic or a climb out of the tree is refused.
+  local row="$1" vals v w n=0 shape
+  local -a ws=()
+  vals=$(clause_raw_values "$row" '변경 범위')
+  [ -n "$vals" ] || return 0
+  [ "$(printf '%s\n' "$vals" | wc -l | tr -d ' ')" = 1 ] || die "「종료 절」 행의 「변경 범위」가 둘 이상입니다: $row"
+  shape=$(manifest_row_fields "$row" '근거 실행' 1)
+  [ -z "$shape" ] || n=$(printf '%s\n' "$shape" | wc -l | tr -d ' ')
+  [ "$n" = 1 ] || die "「변경 범위」는 「근거 실행」이 정확히 하나인 「종료 절」 행에만 둡니다(관측 ${n}개): $row"
+  case "$shape" in
+    'bash scripts/test-gate.sh --sections'|'bash scripts/test-gate.sh --sections '*)
+      die "「근거 실행=bash scripts/test-gate.sh --sections」 행에는 「변경 범위」를 둘 수 없습니다 — 범위는 절 선택기가 정합니다: $row" ;;
+  esac
+  v="${vals#v:}"
+  case "$v" in
+    ''|' '*|*' '|*'  '*|*[[:cntrl:]]*) die "「종료 절」 행의 「변경 범위」가 비었거나 앞뒤 공백·탭·연속 공백·제어 문자가 있습니다: $row" ;;
+  esac
+  read -r -a ws <<<"$v"
+  for w in "${ws[@]}"; do
+    case "$w" in
+      -*|/*|:*) die "「종료 절」 행의 「변경 범위」 낱말은 「-」·「/」·「:」로 시작할 수 없습니다: $w" ;;
+    esac
+    case "/$w/" in */../*) die "「종료 절」 행의 「변경 범위」에 「..」 경로 조각이 있습니다: $w" ;; esac
+  done
+  return 0
+}
+
+# Every `종료 절` row carries exactly one disposition: `근거 실행` (one or more),
+# `근거 시점=종단 뒤`, or `근거 처분=` with `사람 확인`, `런 안 사실` or `CI 결과`.
+# A row with no field counts as `종단 뒤` only when `clause_postrun_text_basis`
+# reads its `문면` that way, because the gate already settles such a row after
+# the run. Which disposition a clause should have is kickoff's judgment; this
+# check only refuses a row that has none or mixes two kinds, and a `근거 대상`,
+# `근거 체크` or `변경 범위` that its row's disposition does not take.
+#
+# THIS IS NOT PART OF `check_manifest`. The gate re-enters `check_manifest` on
+# every act, and a run frozen before dispositions were required would then stop
+# at every act after a plugin update. The refusal belongs before the freeze: the
+# kickoff's pre-write check, the re-kickoff draft check, the scripts that render
+# a manifest, and the driver's start path for a run that has not started yet.
+clause_disposition_check() {
+  local row disp kinds k
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    kinds=0
+    k=''
+    case "$row" in *"| 근거 실행="*) kinds=$((kinds + 1)) ;; esac
+    case "$row" in *"| 근거 시점="*) kinds=$((kinds + 1)) ;; esac
+    case "$row" in
+      *"| 근거 처분="*)
+        kinds=$((kinds + 1))
+        disp=$(manifest_row_fields "$row" '근거 처분' 1)
+        [ "$(printf '%s\n' "$disp" | wc -l | tr -d ' ')" = 1 ] \
+          || die "「종료 절」 행의 「근거 처분」이 둘 이상입니다: $row"
+        k="${disp%"${disp##*[! ]}"}"
+        case "$k" in
+          '사람 확인'|'런 안 사실'|'CI 결과') ;;
+          *) die "「종료 절」 행의 「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다: ${k:-(빈 값)}" ;;
+        esac ;;
+    esac
+    [ "$kinds" -le 1 ] \
+      || die "「종료 절」 행이 처분 두 종류(근거 실행·근거 시점·근거 처분)를 섞었습니다 — 한 종류만 둡니다: $row"
+    if [ "$kinds" = 0 ] && [ -z "$(clause_postrun_text_basis "$row")" ]; then
+      die "「종료 절」 행에 처분이 없습니다 — 근거 실행·근거 시점=종단 뒤·근거 처분=사람 확인|런 안 사실|CI 결과 가운데 하나를 둡니다: $row"
+    fi
+    if [ "$k" = 'CI 결과' ]; then
+      clause_ci_row_check "$row"
+    elif [ -n "$(clause_raw_values "$row" '근거 대상')$(clause_raw_values "$row" '근거 체크')" ]; then
+      die "「근거 대상」·「근거 체크」는 「근거 처분=CI 결과」 행에만 둡니다: $row"
+    fi
+    clause_scope_check "$row"
+  done <<EOF
+$(manifest_clause_rows_raw)
+EOF
+  return 0
+}
+
+# Whether the driver's start path checks dispositions. `--preflight` always does,
+# and so does a `--manifest` start that names no `--run-id` and whose ledger
+# holds no row of a started run yet. A run that already started — resumed with
+# `--run-id`, or one whose ledger carries such a row — is not stopped: it may
+# already have acted, and its manifest was frozen under the rule of its own day.
+#
+# Neither the file nor the gate's `run` row says the run started. On a deferred
+# start the fleet writes a stub ledger at this same path and then takes one
+# `gate.sh snapshot`, which opens the run and appends its own `run` row
+# (`교대=` before `run-id=`), both before it calls `run.sh --manifest`. What
+# says it is a row only a walk writes: the driver's own `run` row, whose first
+# field is `run-id=` (`main_loop_body`), or a `segment`, `교대 기동`,
+# `stage-lease` or `stage-result` row, which a run routed through the gate
+# leaves. A manifest whose ledger path cannot be derived is not checked here,
+# as before.
+clause_disposition_due() {   # clause_disposition_due <preflight 0|1> <cli run id>
+  [ "$1" = 1 ] && return 0
+  [ -n "$2" ] && return 1
+  (
+    derive_paths_from_manifest >/dev/null 2>&1 && [ -n "$LEDGER" ] || exit 1
+    [ -f "$LEDGER" ] || exit 0
+    ! grep -qE "^- \`(run\` \| run-id=${RUN_ID}( \||\$)|(segment|교대 기동|stage-lease|stage-result)\` \|)" "$LEDGER" 2>/dev/null
+  )
 }
 
 clause_postrun_check() {
@@ -1165,6 +1874,258 @@ EOF
   return 0
 }
 
+# A copy of the pre-authorization rule's `closed_flags_only`: its body, from the
+# line after the name to the closing brace, is byte-identical to the rule's, and
+# a test cuts both and compares them. It assigns `i` and `w` without `local`,
+# because the rule file is plain sh; its caller here declares them local.
+run_closed_flags_only() {   # $1 interpreter, $2 shape, $3 script position: every word before it is a flag that changes no program source
+  i=0; set -f
+  for w in $2; do
+    i=$((i + 1))
+    { [ "$i" -ge 2 ] && [ "$i" -lt "$3" ]; } || continue
+    case "$1:$w" in
+      bash:-?*|sh:-?*|zsh:-?*) case "${w#-}" in *[!euvx]*) set +f; return 1 ;; esac ;;
+      python3:-?*) case "${w#-}" in *[!uBEIsSO]*) set +f; return 1 ;; esac ;;
+      *) set +f; return 1 ;;
+    esac
+  done
+  set +f; return 0
+}
+
+manifest_prep_runner_form() {
+  # manifest_prep_runner_form <shape> — 0 when the pre-authorization matcher
+  # would read the shape as a runner form, which no row opens whole. The
+  # runner list is read from the matcher itself. The script position is the
+  # first non-option word (2 when none); an interpreter form is complete only
+  # when that word is a script word and every word before it is a closed flag;
+  # any other runner is complete once it has more words than that position.
+  # Exit 2 when the runner list cannot be read.
+  local first nwords pos w2 runners i w
+  runners=$(awk -F'"' '/^runners="/ { print $2; exit }' "$ORCH_DIR/rules/사전-인가-대조.sh" 2>/dev/null)
+  [ -n "$(printf '%s' "$runners" | tr -d ' ')" ] || return 2
+  first=${1%% *}
+  case " $runners " in *" $first "*) ;; *) return 1 ;; esac
+  nwords=$(printf '%s' "$1" | awk '{ print NF }')
+  pos=$(printf '%s' "$1" | awk '{ for (i = 2; i <= NF; i++) { if ($i ~ /^-/) continue; print i; exit } }')
+  [ -n "$pos" ] || pos=2
+  case " $PREAUTH_INTERPRETERS " in *" $first "*)
+    w2=$(printf '%s' "$1" | awk -v p="$pos" '{ print $p }')
+    case "$w2" in ''|-*|+*|/dev/stdin|/dev/fd/*|/proc/*/fd/*|'<('*) return 0 ;; esac
+    run_closed_flags_only "$first" "$1" "$pos" && return 1
+    return 0 ;;
+  esac
+  [ "$nwords" -gt "$pos" ] && return 1
+  return 0
+}
+
+manifest_prep_reason() {
+  # manifest_prep_reason <value> — print why a target's `실행 준비` value is
+  # refused and return 1; return 0 for one the gate can run and open. The
+  # value is taken from the raw row, from after `실행 준비=` to the next ` | `.
+  local v="$1" first rest w row shape hit=0 rf
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  [ -n "$v" ] || { printf '값이 비었습니다'; return 1; }
+  case "$v" in
+    *'|'*) printf "'|' 가 있습니다: %s" "$v"; return 1 ;;
+    *'`'*) printf '백틱이 있습니다: %s' "$v"; return 1 ;;
+    *'	'*|*'  '*) printf '탭이나 연속 공백이 있습니다 — 게이트는 공백으로 낱말을 나눕니다: %s' "$v"; return 1 ;;
+  esac
+  if printf '%s' "$v" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    printf '제어 문자가 있습니다'; return 1
+  fi
+  first=${v%% *}
+  case "$first" in
+    */*) printf '첫 낱말 %s 에 빗금이 있습니다 — 프로그램은 PATH 의 이름으로 부릅니다' "$first"; return 1 ;;
+  esac
+  case "$v" in *' '*) rest=${v#* } ;; *) rest='' ;; esac
+  for w in $rest; do
+    case "$w" in
+      -*=*) printf "낱말 %s 가 '=' 로 값을 붙인 선택지입니다 — 값을 공백으로 떼어 씁니다" "$w"; return 1 ;;
+    esac
+  done
+  rf=0; manifest_prep_runner_form "$v" || rf=$?
+  case "$rf" in
+    0) printf '사전 인가 대조기가 러너 형태로 읽어 어떤 행도 이 명령을 완전 일치로 열지 못합니다: %s' "$v"; return 1 ;;
+    2) printf '사전 인가 대조기에서 러너 목록을 읽지 못해 형태를 판정할 수 없습니다'; return 1 ;;
+  esac
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    shape=$(manifest_row_fields "$row" '형태' 1 | sed -n '1p')
+    [ "$shape" = "$v" ] && { hit=1; break; }
+  done <<EOF
+$(manifest_preauth_rows)
+EOF
+  [ "$hit" = "1" ] || { printf "형태=%s 인 「사전 인가」 행이 없습니다 — 그 행이 있어야 게이트가 준비 명령을 엽니다" "$v"; return 1; }
+  return 0
+}
+
+manifest_copy_element_reason() {
+  # manifest_copy_element_reason <element> — print why one `실행 복사` element
+  # is refused and return 1; return 0 for a relative path the gate can copy.
+  local e="$1" seg
+  [ -n "$e" ] || { printf '빈 원소가 있습니다'; return 1; }
+  case "$e" in
+    /*) printf '절대 경로입니다: %s — 메인 워크트리 기준 상대 경로로 씁니다' "$e"; return 1 ;;
+    *'|'*|*'`'*|*,*) printf "'|'·백틱·쉼표가 있습니다: %s" "$e"; return 1 ;;
+  esac
+  if printf '%s' "$e" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    printf '제어 문자가 있습니다: %s' "$e"; return 1
+  fi
+  [ "$(printf '%s' "$e" | wc -c | tr -d ' ')" -le 240 ] || { printf '240 바이트를 넘습니다: %s' "$e"; return 1; }
+  local IFS_SAVE="$IFS"; IFS='/'
+  for seg in $e; do
+    if [ "$seg" = ".." ]; then
+      IFS="$IFS_SAVE"; printf "'..' 낱말이 있습니다: %s" "$e"; return 1
+    fi
+  done
+  IFS="$IFS_SAVE"
+  return 0
+}
+
+# THE VERIFICATION SCRIPT ROWS. A termination clause whose check is not in the
+# repository is bound to a script the kickoff wrote under the target's main
+# worktree, untracked, listed in the target's `실행 복사`, with one
+# `- \`확인 스크립트\` | 대상=<별칭> | 경로=<상대 경로> | sha256=<64 hex>` row per
+# file. The hash is the bytes a person saw at kickoff; clause-exec and both
+# apply executors refuse a copy whose bytes differ. Paths are compared with a
+# leading `./` taken off on both sides.
+verify_script_pairs() {
+  # verify_script_pairs <alias> — `<path><TAB><sha256>` for every `확인 스크립트`
+  # row of that target, the path without a leading `./`, in manifest order.
+  local row a p h
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    a=$(manifest_row_fields "$row" '대상' 1 | sed -n '1p')
+    [ "$a" = "$1" ] || continue
+    p=$(manifest_row_fields "$row" '경로' 1 | sed -n '1p'); p=${p#./}
+    h=$(manifest_row_fields "$row" 'sha256' 1 | sed -n '1p')
+    printf '%s\t%s\n' "$p" "$h"
+  done <<EOF
+$(manifest_verify_script_rows)
+EOF
+}
+
+verify_script_observed() {
+  # verify_script_observed <file> — the sha256 of a regular file that is not a
+  # link, or `없음` for anything else.
+  if [ -f "$1" ] && [ ! -L "$1" ]; then
+    shasum -a 256 <"$1" 2>/dev/null | cut -d' ' -f1
+  else
+    printf '없음'
+  fi
+}
+
+verify_script_tree_mismatch() {
+  # verify_script_tree_mismatch <alias> <tree> — 0 when every `확인 스크립트`
+  # file of the target is, under <tree>, a regular file whose sha256 is the
+  # row's; otherwise 1 and `<path><TAB><expected><TAB><observed>` for the first
+  # one that is not (`없음` when there is no such file).
+  local p h o
+  while IFS=$'\t' read -r p h; do
+    [ -n "$p" ] || continue
+    o=$(verify_script_observed "${2%/}/$p")
+    [ "$o" = "$h" ] || { printf '%s\t%s\t%s\n' "$p" "$h" "${o:-없음}"; return 1; }
+  done <<EOF
+$(verify_script_pairs "$1")
+EOF
+  return 0
+}
+
+gate_clause_exec_copy_one() {
+  # gate_clause_exec_copy_one <main worktree> <tree> <fixed commit> <relative
+  # path> — copy one declared file from the main worktree to the same relative
+  # path of the execution tree. 0 when copied; 1 with a warning naming the path
+  # (never the content) otherwise. The source is a regular file, not a link,
+  # under the main worktree by its text and by its physical path; the fixed
+  # commit does not track the path; every parent of the destination inside the
+  # tree is a directory that is not a link, or does not exist yet, so the copy
+  # lands inside the tree; and nothing is at the destination yet.
+  #
+  # Defined here and not in gate.sh because the driver's S9 apply copies the
+  # verification scripts through it too, and the gate sources this file.
+  local root="${1%/}" t="${2%/}" f="$3" rel="$4" src dst rp sp d ls part acc=''
+  local -a parts=()
+  src="$root/$rel"; dst="$t/$rel"
+  if [ ! -f "$src" ] || [ -L "$src" ]; then
+    warn "clause-exec 복사: $rel — 메인 워크트리의 원본이 링크가 아닌 일반 파일이 아닙니다"; return 1
+  fi
+  rp=$(cd -P -- "$root" 2>/dev/null && pwd -P) || rp=''
+  sp=$(cd -P -- "$(dirname -- "$src")" 2>/dev/null && pwd -P) || sp=''
+  case "$sp/" in
+    "${rp%/}/"*) ;;
+    *) warn "clause-exec 복사: $rel — 원본의 물리 경로가 메인 워크트리 밖입니다"; return 1 ;;
+  esac
+  ls=$( (cd "$t" 2>/dev/null && git ls-tree "$f" -- "$rel" 2>/dev/null) || printf 'x')
+  if [ -n "$ls" ]; then
+    warn "clause-exec 복사: $rel — 고정 커밋이 추적하는 경로라 복사하지 않습니다"; return 1
+  fi
+  d=$(dirname -- "$rel")
+  if [ "$d" != "." ]; then
+    IFS='/' read -r -a parts <<<"$d"
+    for part in "${parts[@]}"; do
+      [ -n "$part" ] || continue
+      acc="${acc:+$acc/}$part"
+      if [ -L "$t/$acc" ] || { [ -e "$t/$acc" ] && [ ! -d "$t/$acc" ]; }; then
+        warn "clause-exec 복사: $rel — 도착 경로의 상위 $acc 가 링크이거나 디렉터리가 아닙니다"; return 1
+      fi
+    done
+  fi
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    warn "clause-exec 복사: $rel — 실행 트리에 그 경로가 이미 있습니다"; return 1
+  fi
+  if ! { mkdir -p -- "$(dirname -- "$dst")" 2>/dev/null && cp -p -- "$src" "$dst" 2>/dev/null; }; then
+    warn "clause-exec 복사: $rel — 복사하지 못했습니다"; return 1
+  fi
+  log "clause-exec 복사 — $rel"
+  return 0
+}
+
+apply_verify_scripts_stage() {
+  # apply_verify_scripts_stage <alias> <apply worktree> <fixed commit> — before
+  # an apply command runs, copy every `확인 스크립트` file of the target from
+  # its main worktree to the same relative path of the apply worktree and
+  # compare each copy's sha256 with its row. The apply worktree holds only the
+  # fixed commit, so a command calling the script by its relative path would
+  # not find it otherwise. 0 when every file was copied and matches, or when
+  # the target has no such row (nothing is done); 1 with the reason on stdout
+  # otherwise, and the command is not to run. Both apply executors — the
+  # gate's supervisor and the driver's S9 — call this one function.
+  local al="$1" wt="${2%/}" m="$3" root p h o
+  [ -n "$(verify_script_pairs "$al")" ] || return 0
+  root=$(alias_root "$al" 2>/dev/null) || root=''
+  [ -n "$root" ] || { printf '대상 %s 의 메인 워크트리를 정하지 못했다' "$al"; return 1; }
+  while IFS=$'\t' read -r p h; do
+    [ -n "$p" ] || continue
+    gate_clause_exec_copy_one "$root" "$wt" "$m" "$p" \
+      || { printf '%s 를 적용 워크트리로 복사하지 못했다' "$p"; return 1; }
+    o=$(verify_script_observed "$wt/$p")
+    [ "$o" = "$h" ] || { printf '%s 의 사본 해시가 킥오프 때와 다르다 (기대 %s, 관측 %s)' "$p" "$h" "${o:-없음}"; return 1; }
+  done <<EOF
+$(verify_script_pairs "$al")
+EOF
+  return 0
+}
+
+apply_verify_scripts_fields() {
+  # apply_verify_scripts_fields <alias> <apply worktree> <stdout file> <command>
+  # — after a converged apply, the three fields its `적용=수렴` row carries when
+  # the target has `확인 스크립트` rows, one `키=값` per line: `적용 출력`,
+  # `적용 출력 sha256` and `적용 명령 sha256` (the command value's bytes with no
+  # trailing newline). Nothing when the target has no such row. When a copy in
+  # the apply worktree no longer has its row's bytes after the command, nothing
+  # is printed and the reason goes to a warning: a step before the bound one may
+  # have rewritten the script, so that apply is no evidence for a clause.
+  local al="$1" wt="${2%/}" out="$3" cmd="$4" bad
+  [ -n "$(verify_script_pairs "$al")" ] || return 0
+  if bad=$(verify_script_tree_mismatch "$al" "$wt"); then :; else
+    warn "적용 근거 필드를 쓰지 않습니다 — 명령 뒤 확인 스크립트 ${bad%%$'\t'*} 의 사본이 킥오프 해시와 다릅니다"
+    return 0
+  fi
+  printf '%s\n' "적용 출력=$out" \
+    "적용 출력 sha256=$(verify_script_observed "$out")" \
+    "적용 명령 sha256=$(printf '%s' "$cmd" | shasum -a 256 | cut -d' ' -f1)"
+}
+
 manifest_plugin_allow_rows() {
   if manifest_memo_on; then manifest_memo_all "PA	"; return 0; fi
   grep -E '^- `플러그인 허용`' "$MANIFEST" </dev/null 2>/dev/null || true
@@ -1231,15 +2192,72 @@ EOF
   done
 }
 
-target_aliases() {
-  if manifest_memo_on; then
-    local row
-    while IFS= read -r row; do
-      [ -n "$row" ] || continue
-      manifest_row_fields "$row" '별칭' 1
-    done <<EOF
+target_field_into() {
+  # target_field_into <out-var> <alias> <key> — what `$(target_field <alias>
+  # <key>)` gives, assigned to <out-var>: from the memo with builtins only,
+  # else the file form.
+  if ! manifest_memo_on; then printf -v "$1" '%s' "$(target_field "$2" "$3")"; return 0; fi
+  local __tfi_rows __tfi_row __tfi_v=''
+  manifest_memo_all_into __tfi_rows "T	"
+  while IFS= read -r __tfi_row; do
+    case "$__tfi_row" in *"별칭=$2 "*|*"별칭=$2|"*|*"별칭=$2") ;; *) continue ;; esac
+    manifest_row_fields_into __tfi_v "$__tfi_row" "$3"
+    break
+  done <<< "$__tfi_rows"
+  printf -v "$1" '%s' "$__tfi_v"
+}
+
+target_aliases_into() {
+  # target_aliases_into <out-var> — what `$(target_aliases)` gives, assigned to
+  # <out-var>: from the memo with builtins only, else the file form.
+  if ! manifest_memo_on; then printf -v "$1" '%s' "$(target_aliases)"; return 0; fi
+  local __tai_rows __tai_row __tai_v __tai_acc=''
+  manifest_memo_all_into __tai_rows "T	"
+  while IFS= read -r __tai_row; do
+    [ -n "$__tai_row" ] || continue
+    manifest_row_fields_into __tai_v "$__tai_row" '별칭'
+    [ -n "$__tai_v" ] || continue
+    if [ -n "$__tai_acc" ]; then __tai_acc="$__tai_acc
+"; fi
+    __tai_acc="$__tai_acc$__tai_v"
+  done <<< "$__tai_rows"
+  printf -v "$1" '%s' "$__tai_acc"
+}
+
+manifest_target_row_raw() {
+  # manifest_target_row_raw <alias> — the target row of that alias as it
+  # stands, for a check that must see a `|` inside a value.
+  local row
+  while IFS= read -r row; do
+    case "$row" in *"별칭=$1 "*|*"별칭=$1|"*|*"별칭=$1") ;; *) continue ;; esac
+    printf '%s' "$row"
+    return 0
+  done <<EOF
 $(manifest_targets)
 EOF
+}
+
+manifest_target_row_raw_into() {
+  # manifest_target_row_raw_into <out-var> <alias> — `manifest_target_row_raw`,
+  # assigned to <out-var>: from the memo with builtins only, else the file form.
+  if ! manifest_memo_on; then printf -v "$1" '%s' "$(manifest_target_row_raw "$2")"; return 0; fi
+  local __trr_rows __trr_row __trr_v=''
+  manifest_memo_all_into __trr_rows "T	"
+  while IFS= read -r __trr_row; do
+    case "$__trr_row" in *"별칭=$2 "*|*"별칭=$2|"*|*"별칭=$2") ;; *) continue ;; esac
+    __trr_v="$__trr_row"
+    break
+  done <<< "$__trr_rows"
+  printf -v "$1" '%s' "$__trr_v"
+}
+
+target_aliases() {
+  # With the memo on, the aliases come from `target_aliases_into`, one per
+  # line, with builtins only.
+  if manifest_memo_on; then
+    local __ta_v
+    target_aliases_into __ta_v
+    [ -z "$__ta_v" ] || printf '%s\n' "$__ta_v"
     return 0
   fi
   manifest_targets | tr '|' '\n' | sed -n 's/^ *별칭=//p' | sed 's/[[:space:]]*$//'
@@ -1253,18 +2271,60 @@ EOF
 # where the check then refuses. A target row's value is taken as declared; the
 # manifest check's fourth test compares it with the repository it names.
 manifest_allowed_common_dirs() {
-  local ow ow_cg a cg
-  {
-    ow=$(manifest_hdr_field 'origin-worktree')
-    if [ -n "$ow" ]; then
-      ow_cg=$( { cd "$ow" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
-      [ -z "$ow_cg" ] || printf '%s\n' "$ow_cg"
-    fi
-    for a in $(target_aliases); do
-      cg=$(target_field "$a" '공통 git 디렉터리')
-      [ -z "$cg" ] || printf '%s\n' "$cg"
-    done
-  } | awk 'length($0) > 0 && !seen[$0]++'
+  local dirs
+  manifest_allowed_common_dirs_into dirs
+  [ -z "$dirs" ] || printf '%s\n' "$dirs"
+}
+
+# dir_common_git_into <out-var> <dir> — the absolute common git directory of
+# the repository <dir> is in, empty when it is in none: `git rev-parse` run in
+# <dir> once per process, current directory and <dir>. The manifest check, the
+# allowed-directory list, the path derivation and the target root all ask it
+# of the same few directories within one call, and the answer is the
+# repository's, which that call does not move. A new process asks git again.
+# The memo holds one `<newline><cwd>|<dir><tab><answer><newline>` entry per
+# directory; a key or answer holding a tab or newline is not kept.
+DIR_COMMON_GIT_MEMO=""
+dir_common_git_into() {
+  local __dcg_k="$PWD|$2" __dcg_r
+  case "$DIR_COMMON_GIT_MEMO" in
+    *$'\n'"$__dcg_k"$'\t'*)
+      __dcg_r=${DIR_COMMON_GIT_MEMO#*$'\n'"$__dcg_k"$'\t'}
+      printf -v "$1" '%s' "${__dcg_r%%$'\n'*}"; return 0 ;;
+  esac
+  __dcg_r=$( { cd "$2" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+  case "$__dcg_k$__dcg_r" in
+    *$'\n'*|*$'\t'*) ;;
+    *) DIR_COMMON_GIT_MEMO="$DIR_COMMON_GIT_MEMO"$'\n'"$__dcg_k"$'\t'"$__dcg_r"$'\n' ;;
+  esac
+  printf -v "$1" '%s' "$__dcg_r"
+}
+
+# manifest_allowed_common_dirs_into <out-var> — the same list, newline-joined
+# with no trailing newline, assigned to <out-var>. Repeats are dropped in the
+# shell; only the origin-worktree's `git rev-parse` runs as a process.
+manifest_allowed_common_dirs_into() {
+  local __acd_ow __acd_ow_cg='' __acd_as __acd_a __acd_cg __acd_all='' __acd_list='' __acd_d
+  local __acd_nl='
+'
+  manifest_hdr_field_into __acd_ow 'origin-worktree'
+  if [ -n "$__acd_ow" ]; then
+    dir_common_git_into __acd_ow_cg "$__acd_ow"
+    [ -z "$__acd_ow_cg" ] || __acd_all="$__acd_ow_cg$__acd_nl"
+  fi
+  target_aliases_into __acd_as
+  for __acd_a in $__acd_as; do
+    target_field_into __acd_cg "$__acd_a" '공통 git 디렉터리'
+    [ -z "$__acd_cg" ] || __acd_all="$__acd_all$__acd_cg$__acd_nl"
+  done
+  # Line by line, empty lines and repeats dropped, first occurrence kept.
+  while IFS= read -r __acd_d; do
+    [ -n "$__acd_d" ] || continue
+    case "$__acd_nl$__acd_list$__acd_nl" in *"$__acd_nl$__acd_d$__acd_nl"*) continue ;; esac
+    if [ -n "$__acd_list" ]; then __acd_list="$__acd_list$__acd_nl"; fi
+    __acd_list="$__acd_list$__acd_d"
+  done <<< "$__acd_all"
+  printf -v "$1" '%s' "$__acd_list"
 }
 
 canonical_targets() { manifest_targets | sed 's/[[:space:]]\{1,\}/ /g' | sort; }
@@ -1274,6 +2334,7 @@ binding_set_bytes() {
   # the step graph one act at a time now, so a frozen plan would be a value that
   # is recorded and never compared, which is the exact defect class this
   # contract exists to remove.
+  if manifest_memo_on; then binding_set_bytes_memo; return; fi
   local cc sb dc
   cc=$(manifest_field '인가' '비용 천장')
   sb=$(manifest_field '인가' '무진전 상한')
@@ -1323,6 +2384,12 @@ binding_set_bytes() {
     # would let a run close an issue a person never named. Whole-file scan, zero
     # bytes when absent.
     manifest_source_ticket_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/srcticket\t/'
+    # THE `확인 스크립트` ROWS ARE IN THE FROZEN SET, on the same terms. Each
+    # freezes the bytes of a script a termination clause runs, and clause-exec
+    # and the apply refuse a copy that differs from it; a row any act could
+    # rewrite mid-run would let a stage change the evidence and its hash
+    # together. Whole-file scan, zero bytes when absent.
+    manifest_verify_script_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/verifyscript\t/'
     # THE ADOPTION ROWS ARE IN THE FROZEN SET, on the same terms. A `세그먼트
     # 입양` row lets this run plan a segment in a worktree and branch it did not
     # cut, so a row any act could append mid-run would hand the run a tree a
@@ -1362,7 +2429,19 @@ binding_set_bytes() {
     # apply. A `## 요소` field would not do, because those fields are in no
     # digest. Whole-file scan, zero bytes when absent, so a manifest written
     # before this row existed keeps its digest and reads the default 0/2.
-    manifest_apply_code_rows | sed 's/[[:space:]]\{1,\}/ /g;s/^/applycodes\t/'
+    # THE `적용 점검` ROW IS IN THE FROZEN SET, on the same terms. It records
+    # that the kickoff ran the apply command's check mode and that it passed,
+    # bound to the command, probe and entry-script bytes; the pre-apply check
+    # compares the entry script against it. A row any act could rewrite mid-run
+    # would let a stage swap the bytes the night's check compares against.
+    # Whole-file scan, zero bytes when absent, so a manifest written before
+    # this row existed keeps its digest. Both kinds go through one `sed`, which
+    # tags each row by its own label, so this serialization costs every gate
+    # entry the processes of one pipeline, not two; the output is the
+    # `applycodes` lines followed by the `applycheck` lines, as two separate
+    # pipelines wrote them.
+    { manifest_apply_code_rows; manifest_apply_check_rows; } \
+      | sed 's/[[:space:]]\{1,\}/ /g;/^- `적용 프로브 코드`/s/^/applycodes\t/;/^- `적용 점검`/s/^/applycheck\t/'
     # THE `라벨 인정` ROWS ARE IN THE FROZEN SET, on the same terms. Each is a
     # person's kickoff acknowledgement that a target's label-guarded check may be
     # passed by the run labelling the PR; the label act opens on nothing else. A
@@ -1430,6 +2509,62 @@ binding_set_bytes() {
     [ -n "$dc" ] && printf 'decisionconfirm\t%s\n' "$dc"
     printf 'deadline\t%s\n' "$(manifest_field '인가' '벽시계 마감')"
   } | sort
+}
+
+binding_set_bytes_memo() {
+  # `binding_set_bytes` over the manifest memo, by one `sed` and one `sort`.
+  # The lines are the same: each row set's records, whitespace runs folded to
+  # one space where the file form folds them, under the same prefix. The file
+  # form sorts every line at the end, so the order the lines are gathered in
+  # does not reach the output. The folding runs over all the folded sets at
+  # once because `sed` reads line by line; the prefixes are put back by count.
+  local __bsb_tags='C T P AW DR BP BD ST VS AD MD SA PL RK AC AK LA PA FA UR RE VP VG VD VF'
+  local __bsb_names='clause target preauth autoadopt roster basepub basedesign srcticket verifyscript adopt mergeadopt surfaceapproval predland rekick applycodes applycheck labelack pluginallow failoverallow urgent repair reviewpr reviewpost reviewdepth reviewformat'
+  local __bsb_raw='' __bsb_pfx='' __bsb_t __bsb_n __bsb_rest __bsb_rec __bsb_pre __bsb_out='' __bsb_v
+  local __bsb_col __bsb_line __bsb_nl=$'\n'
+  set -- $__bsb_names
+  for __bsb_t in $__bsb_tags; do
+    __bsb_pre="$__bsb_nl${__bsb_t}	"
+    __bsb_rest="$MANIFEST_MEMO"
+    while :; do
+      case "$__bsb_rest" in *"$__bsb_pre"*) ;; *) break ;; esac
+      __bsb_rest="${__bsb_rest#*"$__bsb_pre"}"
+      __bsb_rec="${__bsb_rest%%"$__bsb_nl"*}"
+      __bsb_raw="$__bsb_raw$__bsb_rec$__bsb_nl"
+      __bsb_pfx="$__bsb_pfx$1$__bsb_nl"
+    done
+    shift
+  done
+  if [ -n "$__bsb_raw" ]; then
+    __bsb_col=$(sed 's/[[:space:]]\{1,\}/ /g' <<< "${__bsb_raw%"$__bsb_nl"}")
+    while [ -n "$__bsb_pfx" ]; do
+      __bsb_pre="${__bsb_pfx%%"$__bsb_nl"*}"
+      __bsb_pfx="${__bsb_pfx#*"$__bsb_nl"}"
+      case "$__bsb_col" in
+        *"$__bsb_nl"*) __bsb_line="${__bsb_col%%"$__bsb_nl"*}"; __bsb_col="${__bsb_col#*"$__bsb_nl"}" ;;
+        *) __bsb_line="$__bsb_col"; __bsb_col='' ;;
+      esac
+      __bsb_out="$__bsb_out${__bsb_pre}	$__bsb_line$__bsb_nl"
+    done
+  fi
+  __bsb_pre="${__bsb_nl}R	"
+  __bsb_rest="$MANIFEST_MEMO"
+  while :; do
+    case "$__bsb_rest" in *"$__bsb_pre"*) ;; *) break ;; esac
+    __bsb_rest="${__bsb_rest#*"$__bsb_pre"}"
+    __bsb_out="${__bsb_out}rule	${__bsb_rest%%"$__bsb_nl"*}$__bsb_nl"
+  done
+  manifest_field_into __bsb_v '인가' '종료 지점'
+  __bsb_out="${__bsb_out}goal	$__bsb_v$__bsb_nl"
+  manifest_field_into __bsb_v '인가' '비용 천장'
+  [ -z "$__bsb_v" ] || __bsb_out="${__bsb_out}cost	$__bsb_v$__bsb_nl"
+  manifest_field_into __bsb_v '인가' '무진전 상한'
+  [ -z "$__bsb_v" ] || __bsb_out="${__bsb_out}stagnation	$__bsb_v$__bsb_nl"
+  manifest_field_into __bsb_v '인가' '결정 수거 확정'
+  [ -z "$__bsb_v" ] || __bsb_out="${__bsb_out}decisionconfirm	$__bsb_v$__bsb_nl"
+  manifest_field_into __bsb_v '인가' '벽시계 마감'
+  __bsb_out="${__bsb_out}deadline	$__bsb_v"
+  sort <<< "$__bsb_out"
 }
 
 manifest_clauses() {
@@ -1575,7 +2710,7 @@ warn_once() {
   # through to speaking: dying on this path would let a warning kill the run, and
   # the suppression directory is only a deduplication.
   d=""
-  d="$(rundir_of_run_id "${RUN_ID:-}")/warn-once" || d=""
+  if rundir_of_run_id_into d "${RUN_ID:-}"; then d="$d/warn-once"; else d=""; fi
   if [ -n "$d" ] && [ -n "${RUN_ID:-}" ] && mkdir -p "$d" 2>/dev/null; then
     mkdir "$d/$slug" 2>/dev/null || return 0
   fi
@@ -1656,9 +2791,10 @@ check_manifest() {
   [ -f "$MANIFEST" ] || die "매니페스트가 없습니다: $MANIFEST"
 
   # 1 — kind token, strict equality. One refusal site whichever reader answers.
-  local kind_ok=0
+  local kind_ok=0 kind_rec
   if manifest_memo_on; then
-    if [ -n "$(manifest_memo_one "K	")" ]; then kind_ok=1; fi
+    manifest_memo_one_into kind_rec "K	"
+    if [ -n "$kind_rec" ]; then kind_ok=1; fi
   else
     if grep -q 'cc-run-manifest v1' "$MANIFEST" </dev/null; then kind_ok=1; fi
   fi
@@ -1668,16 +2804,18 @@ check_manifest() {
   # This kind is about a RUN, not a document, so `owner-doc=` cannot be the
   # proof: a run may have no document at all. The pair below replaces it, and
   # replacing the proof is not the same as dropping it.
-  local h_run h_anchor
-  h_run=$(manifest_hdr_field 'run-id'); h_anchor=$(manifest_hdr_field 'anchor-key')
+  local h_run h_anchor b_val
+  manifest_hdr_field_into h_run 'run-id'; manifest_hdr_field_into h_anchor 'anchor-key'
   [ -n "$h_run" ]    || die "매니페스트 헤더에 run-id= 이 없습니다 — fail-closed"
   [ -n "$h_anchor" ] || die "매니페스트 헤더에 anchor-key= 가 없습니다 — fail-closed"
-  [ "$h_run" = "$(manifest_field '런 정체' '런 id')" ] \
+  manifest_field_into b_val '런 정체' '런 id'
+  [ "$h_run" = "$b_val" ] \
     || die "헤더 run-id= 와 본문 「런 id」가 다릅니다"
-  [ "$h_anchor" = "$(manifest_field '런 정체' '앵커 키')" ] \
+  manifest_field_into b_val '런 정체' '앵커 키'
+  [ "$h_anchor" = "$b_val" ] \
     || die "헤더 anchor-key= 와 본문 「앵커 키」가 다릅니다"
   RUN_ID="$h_run"; ANCHOR_KEY="$h_anchor"
-  ANCHOR_KIND=$(manifest_field '런 정체' '앵커 종류')
+  manifest_field_into ANCHOR_KIND '런 정체' '앵커 종류'
 
   # `owner-doc=` IS CHECKED HERE BECAUSE THE GATE TREATS IT AS ITS SOLE AUTHORITY.
   # The grant's ownership proof is decided by comparing the grant against this
@@ -1689,9 +2827,9 @@ check_manifest() {
   # The body's `설계 문서` is the value it must agree with, `(없음)` being the
   # explicit absence marker rather than an omission.
   local h_owner b_owner
-  h_owner=$(manifest_hdr_field 'owner-doc')
+  manifest_hdr_field_into h_owner 'owner-doc'
   [ -n "$h_owner" ] || die "매니페스트 헤더에 owner-doc= 이 없습니다 — fail-closed"
-  b_owner=$(manifest_field '요소' '설계 문서')
+  manifest_field_into b_owner '요소' '설계 문서'
   case "$b_owner" in ''|'(없음)') b_owner='(없음)' ;; esac
   [ "$h_owner" = "$b_owner" ] \
     || die "헤더 owner-doc= 와 본문 「설계 문서」가 다릅니다: '$h_owner' vs '$b_owner'"
@@ -1699,12 +2837,12 @@ check_manifest() {
   # 2 — exactly one authorization block. No append form exists, so a second is
   # not residue from a normal path; it is tampering.
   local n
-  if manifest_memo_on; then n=$(manifest_memo_one "N	"); else n=$(grep -cE '^## 인가$' "$MANIFEST" </dev/null || true); fi
+  if manifest_memo_on; then manifest_memo_one_into n "N	"; else n=$(grep -cE '^## 인가$' "$MANIFEST" </dev/null || true); fi
   [ "$n" = "1" ] || die "매니페스트에 「## 인가」 절이 ${n}개 — 정확히 하나여야 합니다"
 
   # 3 — origin-worktree tie-break, FAIL-OPEN by design (see the note above).
   local ow
-  ow=$(manifest_hdr_field 'origin-worktree')
+  manifest_hdr_field_into ow 'origin-worktree'
   # THE TIE-BREAK IS ABOUT REPOSITORIES, NOT DIRECTORIES. The current
   # directory's common git directory must be one of the run's declared
   # repositories: the origin-worktree's, or any target row's `공통 git
@@ -1723,13 +2861,19 @@ check_manifest() {
   # in. A directory of an undeclared repository, or one outside any git
   # repository, still fails, which is the case the check was written for.
   local ow_cg cur_cg
-  ow_cg=$( { cd "$ow" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+  dir_common_git_into ow_cg "$ow"
   if [ -n "$ow" ] && [ -z "$ow_cg" ]; then
     die "매니페스트 origin-worktree= 가 git 저장소가 아닙니다: $ow"
   fi
   if [ -n "$ow" ]; then
     cur_cg=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-    if [ -z "$cur_cg" ] || ! printf '%s\n' "$(manifest_allowed_common_dirs)" | grep -xF -- "$cur_cg" >/dev/null; then
+    local acd
+    manifest_allowed_common_dirs_into acd
+    if [ -z "$cur_cg" ] || ! case "
+$acd
+" in *"
+$cur_cg
+"*) true ;; *) false ;; esac; then
       # The repair belongs in the message. A session that wants to read or act
       # in another declared target does not move there — it stays where it
       # started and names the target with `--target`·`--segment`, and the gate
@@ -1740,10 +2884,11 @@ check_manifest() {
 
   # 4 — target preflight. A declared repo set with no verification leaves the
   # silent-`.` fallback alive, so this is a hard stop BEFORE the driver starts.
-  local a wt cg ewt
-  for a in $(target_aliases); do
-    wt=$(target_field "$a" '메인 워크트리')
-    cg=$(target_field "$a" '공통 git 디렉터리')
+  local a wt cg ewt t_aliases t_cut
+  target_aliases_into t_aliases
+  for a in $t_aliases; do
+    target_field_into wt "$a" '메인 워크트리'
+    target_field_into cg "$a" '공통 git 디렉터리'
     [ -d "$wt" ] || die "대상 '$a' 의 메인 워크트리가 없습니다: $wt"
     [ "$(cd "$wt" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$cg" ] \
       || die "대상 '$a' 의 공통 git 디렉터리가 선언값과 다릅니다: $cg"
@@ -1759,31 +2904,49 @@ check_manifest() {
     # Verified against the SAME common git directory: an execution worktree in a
     # different repository would be a second target wearing the first one's
     # cutpoint.
-    ewt=$(target_field "$a" '실행 워크트리')
+    target_field_into ewt "$a" '실행 워크트리'
     if [ -n "$ewt" ] && [ "$ewt" != "(없음)" ]; then
       [ -d "$ewt" ] || die "대상 '$a' 의 실행 워크트리가 없습니다: $ewt"
       [ "$(cd "$ewt" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$cg" ] \
         || die "대상 '$a' 의 실행 워크트리가 같은 레포가 아닙니다: $ewt"
     fi
     # 7 — every cutpoint token is in the vocabulary.
-    cutpoint_index "$(target_field "$a" '절단점')" >/dev/null \
+    target_field_into t_cut "$a" '절단점'
+    cutpoint_index_into t_cut "$t_cut" \
       || die "대상 '$a' 의 절단점 토큰이 어휘에 없습니다"
   done
 
+  # THE CACHED STRETCHES. From here on, the stretches between a `pc_run` test
+  # and its `fi` read nothing but the manifest bytes and the files
+  # `PRECACHE_INPUTS` names. They are skipped when the run directory's cache
+  # holds a verdict for those same bytes (`precache_load`); otherwise they run,
+  # and a pass in which none of them printed a warning is offered to the cache.
+  # The git checks above and the stretches outside them run on every call. The
+  # stretches are not indented under their test so that each check keeps the
+  # place it always had.
+  local pc_run=1 pc_quiet=1 pc_w0 pc_ap_who
+  [ "$PRECACHE_VERDICT" != 1 ] || pc_run=0
+  manifest_field_into pc_ap_who '요소' '적용 주체'
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 5·6 — the two digests that are computed, recorded, AND compared. Without
   # this the fields ship in the state the binding-surface digest was in.
-  [ "$(canonical_targets | shasum -a 256 | cut -d' ' -f1)" = "$(manifest_field '대상' '대상 맵 다이제스트')" ] \
+  local tm_have tm_want
+  tm_have=$(canonical_targets | shasum -a 256); tm_have=${tm_have%% *}
+  manifest_field_into tm_want '대상' '대상 맵 다이제스트'
+  [ "$tm_have" = "$tm_want" ] \
     || die "대상 맵 다이제스트가 대상 행과 일치하지 않습니다"
   # `구속 다이제스트` is optional ONLY while a manifest written before this field
   # existed can still be read; when present it is compared, and a present-but-
   # wrong value is a hard stop. An absent one is reported rather than passed
   # over in silence, because "not checked" and "checked and fine" must not look
   # the same in the log.
-  local bd
-  bd=$(manifest_field '인가' '구속 다이제스트')
+  local bd bd_have
+  manifest_field_into bd '인가' '구속 다이제스트'
   if [ -n "$bd" ]; then
-    [ "$(binding_set_bytes | shasum -a 256 | cut -d' ' -f1)" = "$bd" ] \
-      || die "구속 다이제스트가 얼린 집합과 일치하지 않습니다 — 목표·종료 절·대상·룰 설정·사전 인가·수리 사건·설계 로스터·베이스 발행·베이스 설계·출처 티켓·세그먼트 입양·머지 입양·강제 표면 승인·선행 착지·재킥오프·적용 프로브 코드·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"
+    bd_have=$(binding_set_bytes | shasum -a 256); bd_have=${bd_have%% *}
+    [ "$bd_have" = "$bd" ] \
+      || die "구속 다이제스트가 얼린 집합과 일치하지 않습니다 — 목표·종료 절·대상·룰 설정·사전 인가·수리 사건·설계 로스터·베이스 발행·베이스 설계·출처 티켓·확인 스크립트·세그먼트 입양·머지 입양·강제 표면 승인·선행 착지·재킥오프·적용 프로브 코드·적용 점검·라벨 인정·플러그인 허용·계정 이전 허용·급한 런·리뷰 PR·리뷰 게시·리뷰 깊이·리뷰 문면·마감 중 하나가 움직였습니다"
   else
     warn "매니페스트에 구속 다이제스트가 없습니다 — 얼린 집합을 대조하지 않고 진행합니다"
   fi
@@ -1791,7 +2954,7 @@ check_manifest() {
   # 8 — absolute deadline. `없음` is refused: a comment saying "required" means
   # nothing while a validator accepts the absent value.
   local dl
-  dl=$(manifest_field '인가' '벽시계 마감')
+  manifest_field_into dl '인가' '벽시계 마감'
   [ -n "$dl" ] && [ "$dl" != "없음" ] || die "벽시계 마감이 없습니다 — 「없음」은 받지 않습니다"
   # THE ZONE IS REQUIRED AND THE MATCH IS ANCHORED AT BOTH ENDS. Without the tail
   # this accepted `…T18:00:00` with no zone at all, and the reader takes the
@@ -1799,7 +2962,14 @@ check_manifest() {
   # deadline a person wrote in local time is then enforced hours from where they
   # meant it, in the direction nothing announces. Anchoring only the head also
   # let trailing bytes ride along into a value the comparison never sees.
-  printf '%s' "$dl" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$' >/dev/null \
+  # A one-line value is matched in the shell; a value of several lines keeps
+  # `grep`'s any-line reading.
+  local dl_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$'
+  case "$dl" in
+    *"
+"*) printf '%s' "$dl" | grep -E "$dl_re" >/dev/null ;;
+    *) [[ "$dl" =~ $dl_re ]] ;;
+  esac \
     || die "벽시계 마감이 절대 타임스탬프로 파싱되지 않습니다: $dl (받는 형태는 …T00:00:00Z 또는 …T00:00:00+09:00 입니다)"
   # THE SHAPE IS NOT THE VALUE. `T24:00:00`, month 13, `09-31` and `+99:99` all
   # match the pattern above, and the driver's reader cannot place any of them on
@@ -1809,16 +2979,36 @@ check_manifest() {
     || die "벽시계 마감이 실제 시각이 아닙니다: $dl (달력에 없는 날짜·시각이거나 오프셋이 ±14:00 을 넘습니다)"
 
   # 9 — an apply with no probe is refused at kickoff.
-  if [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
-    [ -n "$(manifest_field '요소' '적용 지점')" ] || die "적용 주체가 파이프라인인데 적용 지점이 없습니다"
-    [ -n "$(manifest_field '요소' '적용 프로브')" ] || die "적용 주체가 파이프라인인데 적용 프로브가 없습니다"
+  local ap_who ap_v
+  manifest_field_into ap_who '요소' '적용 주체'
+  if [ "$ap_who" = "파이프라인" ]; then
+    manifest_field_into ap_v '요소' '적용 지점'
+    [ -n "$ap_v" ] || die "적용 주체가 파이프라인인데 적용 지점이 없습니다"
+    manifest_field_into ap_v '요소' '적용 프로브'
+    [ -n "$ap_v" ] || die "적용 주체가 파이프라인인데 적용 프로브가 없습니다"
   fi
+  # 9 (cont.) — which of the two forms the apply fields are in, whoever the
+  # actor is. Every later reader picks its values by this answer, so a manifest
+  # that is half one form and half the other is refused here.
+  apply_manifest_form_check
   # 9 (cont.) — the probe's exit-code mapping. Absent, only 0 is defined (the
   # apply is not needed) and no code says it is needed. A present row that does
   # not parse, or carries 1 or 2, is a hard stop, never a silent default: the
   # person froze a meaning, and running another reading instead would apply on
   # a code they said meant something else.
-  apply_code_row_check
+  apply_code_rows_check
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
+  # 9 (cont.) — the kickoff's apply check. A pipeline apply freezes only with
+  # a passing `적용 점검` row bound to the present command and probe bytes: one
+  # for the manifest in the one-line form, one for every deploy target in the
+  # per-target form, whose deploy targets the design document can add to.
+  # The caller tests `적용 주체` from the value read above, so a manifest whose
+  # apply is not the pipeline's starts no process for this check at any gate
+  # entry. It reads files beyond the manifest, so it runs on every call.
+  [ "$pc_ap_who" != "파이프라인" ] || apply_check_row_check
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 9 (cont.) — the `라벨 인정` rows' shape. A row the gate cannot match exactly
   # would acknowledge nothing, or the wrong check, so it is refused at kickoff.
   label_ack_row_check
@@ -1878,9 +3068,9 @@ EOF
   # natural-looking place would freeze nothing and the tamper-evidence argument
   # for it would be false.
   local rc_tok rc_i rc_cut rc_merge rc_any_none=0
-  rc_merge=$(cutpoint_index '머지') || die "절단점 어휘에 '머지' 가 없습니다"
-  for a in $(target_aliases); do
-    rc_tok=$(target_field "$a" '리뷰 정책 상한')
+  cutpoint_index_into rc_merge '머지' || die "절단점 어휘에 '머지' 가 없습니다"
+  for a in $t_aliases; do
+    target_field_into rc_tok "$a" '리뷰 정책 상한'
     # ABSENCE IS NOT A VIOLATION. The field is optional and its absence means the
     # strictest value, which is what keeps every manifest written before this
     # field existed valid without a migration.
@@ -1894,7 +3084,8 @@ EOF
     # harmlessly inert there, so refusing would make a manifest unfit for having
     # declared something it will never use — but "not checked" and "checked and
     # inert" must not read the same in the log.
-    rc_cut=$(cutpoint_index "$(target_field "$a" '절단점')") || rc_cut=""
+    target_field_into t_cut "$a" '절단점'
+    cutpoint_index_into rc_cut "$t_cut" || rc_cut=""
     if [ -n "$rc_cut" ] && [ "$rc_cut" -lt "$rc_merge" ]; then
       warn_once 'ceiling-below-merge' \
         "대상 '$a' 의 절단점이 「머지」 미만인데 리뷰 정책 상한 '$rc_tok' 을 선언했습니다 — 그 값은 불활성입니다"
@@ -1908,16 +3099,20 @@ EOF
   # only becomes visible in the morning, which is why it is judged here, at
   # kickoff, from two frozen declarations.
   #
-  # CONSERVATIVE BY NECESSITY AND NOT BY CHOICE. All three apply declarations
-  # are run-scope and none of them carries a target alias, and no target row
-  # carries an apply field — so "which target receives the apply" is not
-  # derivable at this point. Refusing when ANY target holds the loose ceiling is
-  # the only implementable shape. The price is over-refusal: a sibling target
+  # CONSERVATIVE BY NECESSITY AND NOT BY CHOICE. In the one-line form all three
+  # apply declarations are run-scope and none of them carries a target alias,
+  # and no target row carries an apply field — so "which target receives the
+  # apply" is not derivable at this point. Refusing when ANY target holds the
+  # loose ceiling is the only implementable shape there, and the per-target form
+  # is held to the same one: its apply actor is still a single run-wide
+  # declaration. The price is over-refusal: a sibling target
   # with nothing to do with the apply can stop the run. That price is paid
   # because the error in the other direction is a run that cannot end.
-  if [ "$rc_any_none" = "1" ] && [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ]; then
+  if [ "$rc_any_none" = "1" ] && [ "$ap_who" = "파이프라인" ]; then
     die "적용 주체가 파이프라인인데 리뷰 정책 상한이 「리뷰없음」인 대상이 있습니다 — 그 조합은 끌 수 없는 룰에 막혀 적용을 수행할 수 없고 런이 종단하지 못합니다"
   fi
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
 
   # 13 — `## 룰 설정` keys naming rules that cannot be turned off.
   #
@@ -1980,6 +3175,8 @@ EOF
     done
   fi
 
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 14 — `dev 식별자` on the target rows.
   #
   # HARD STOP ON A MALFORMED ELEMENT, and the direction is what makes it one: a
@@ -1989,8 +3186,8 @@ EOF
   # open-ended, while the failure of this refusal is one line in a manifest.
   # Absence of the field is not a violation — it is the default.
   local dv al reason e
-  for al in $(target_aliases); do
-    dv=$(target_field "$al" 'dev 식별자')
+  for al in $t_aliases; do
+    target_field_into dv "$al" 'dev 식별자'
     [ -n "$dv" ] || continue
     local IFS_SAVE="$IFS"; IFS=','
     for e in $dv; do
@@ -2005,8 +3202,8 @@ EOF
   # reason; the extra arm is a WARNING rather than a refusal, because a branch
   # trigger on a target that cannot push is inert rather than wrong — and "not
   # checked" must not read the same as "checked and inert".
-  for al in $(target_aliases); do
-    dv=$(target_field "$al" '배포트리거 식별자')
+  for al in $t_aliases; do
+    target_field_into dv "$al" '배포트리거 식별자'
     [ -n "$dv" ] || continue
     local has_branch=0
     local IFS_SAVE2="$IFS"; IFS=','
@@ -2019,15 +3216,109 @@ EOF
     IFS="$IFS_SAVE2"
     if [ "$has_branch" = "1" ]; then
       local ct cti pushi
-      ct=$(target_field "$al" '절단점')
-      cti=$(cutpoint_index "$ct" 2>/dev/null) || cti=""
-      pushi=$(cutpoint_index 'push' 2>/dev/null) || pushi=""
+      target_field_into ct "$al" '절단점'
+      cutpoint_index_into cti "$ct" 2>/dev/null || cti=""
+      cutpoint_index_into pushi 'push' 2>/dev/null || pushi=""
       if [ -n "$cti" ] && [ -n "$pushi" ] && [ "$cti" -lt "$pushi" ]; then
         warn_once 'deploy-trigger-inert' \
           "대상 '$al' 의 절단점이 'push' 미만인데 branch 배포 트리거를 선언했습니다 — 그 값은 이 런에서 불활성입니다"
       fi
     fi
   done
+
+  # 15b — `실행 준비` and `실행 복사` on the target rows. The gate runs the
+  # preparation as words, with no shell, before every clause execution of the
+  # target, and opens it only through a `사전 인가` row that names it whole; a
+  # declaration no row can open, or one the matcher reads as a runner form,
+  # would only stop every execution of the night, so it stops the kickoff here.
+  local prep_raw prep why_p rel_seen
+  for al in $t_aliases; do
+    manifest_target_row_raw_into prep_raw "$al"
+    case "$prep_raw" in
+      *'| 실행 준비='*)
+        prep=${prep_raw#*'| 실행 준비='}
+        prep=${prep%%' | '*}
+        why_p=$(manifest_prep_reason "$prep") || die "대상 '$al' 의 실행 준비 — $why_p"
+        ;;
+    esac
+    case "$prep_raw" in *'| 실행 복사='*) ;; *) continue ;; esac
+    # From the raw row: a `|` inside the value would otherwise end the field
+    # where the reader splits it, and the rest would be read as nothing.
+    dv=${prep_raw#*'| 실행 복사='}
+    dv=${dv%%' | '*}
+    dv="${dv%"${dv##*[![:space:]]}"}"
+    case "$dv" in
+      *'|'*) die "대상 '$al' 의 실행 복사 — '|' 가 있습니다" ;;
+    esac
+    rel_seen=''
+    local IFS_SAVE3="$IFS"; IFS=','
+    for e in $dv; do
+      IFS="$IFS_SAVE3"
+      e="${e#"${e%%[![:space:]]*}"}"; e="${e%"${e##*[![:space:]]}"}"
+      reason=$(manifest_copy_element_reason "$e") || die "대상 '$al' 의 실행 복사 — $reason"
+      case "$rel_seen" in
+        *"
+$e
+"*) die "대상 '$al' 의 실행 복사 — 경로가 두 번 나옵니다: $e" ;;
+      esac
+      rel_seen="$rel_seen
+$e
+"
+      IFS=','
+    done
+    IFS="$IFS_SAVE3"
+  done
+
+  # 15c — `확인 스크립트` rows, FORM ONLY. A row names a target that exists, a
+  # path the target copies (one of its `실행 복사` elements, compared with a
+  # leading `./` taken off) whose last component is `<name>.sh` with a name of
+  # `A-Za-z0-9_.-` starting with a letter or digit, and a 64-hex lowercase
+  # sha256; no (target, path) pair twice. Whether the file exists or is
+  # tracked is not read here: this check runs on every gate entry, and a
+  # frozen manifest must not start failing at night on a file fact. The
+  # kickoff's `--probe-check` reads those facts.
+  local vs_rows vs_row vs_al vs_p vs_h vs_np vs_seen='' vs_cp vs_e vs_ok
+  manifest_rows_into vs_rows VS manifest_verify_script_rows
+  if [ -n "$vs_rows" ]; then
+    while IFS= read -r vs_row; do
+      [ -n "$vs_row" ] || continue
+      grep -qE '^- `확인 스크립트` \| 대상=[^ |]+ \| 경로=[^ |]+ \| sha256=[^ |]+$' <<<"$vs_row" \
+        || die "「확인 스크립트」 행의 형식이 어긋났습니다 — 받는 형태는 \`- \`확인 스크립트\` | 대상=<별칭> | 경로=<레포 기준 상대 경로> | sha256=<64자리 소문자 16진>\` 입니다: $vs_row"
+      manifest_row_fields_into vs_al "$vs_row" '대상'; vs_al=${vs_al%%
+*}
+      manifest_row_fields_into vs_p "$vs_row" '경로'; vs_p=${vs_p%%
+*}
+      manifest_row_fields_into vs_h "$vs_row" 'sha256'; vs_h=${vs_h%%
+*}
+      case " $(target_aliases | tr '\n' ' ') " in
+        *" $vs_al "*) ;;
+        *) die "「확인 스크립트」 행의 대상 '$vs_al' 은 선언된 대상이 아닙니다: $vs_row" ;;
+      esac
+      reason=$(manifest_copy_element_reason "$vs_p") || die "「확인 스크립트」 행의 경로 — $reason"
+      vs_np=${vs_p#./}
+      printf '%s' "${vs_np##*/}" | LC_ALL=C grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]*\.sh$' \
+        || die "「확인 스크립트」 행의 경로의 마지막 구성 요소는 영문자나 숫자로 시작하고 A-Za-z0-9_.- 만 쓴 <이름>.sh 입니다: $vs_p"
+      printf '%s' "$vs_h" | LC_ALL=C grep -qE '^[0-9a-f]{64}$' \
+        || die "「확인 스크립트」 행의 sha256 은 64자리 소문자 16진입니다: $vs_row"
+      vs_cp=$(target_field "$vs_al" '실행 복사' 2>/dev/null || true)
+      vs_ok=0
+      local IFS_SAVE4="$IFS"; IFS=','
+      for vs_e in $vs_cp; do
+        vs_e="${vs_e#"${vs_e%%[![:space:]]*}"}"; vs_e="${vs_e%"${vs_e##*[![:space:]]}"}"
+        [ "${vs_e#./}" = "$vs_np" ] && vs_ok=1
+      done
+      IFS="$IFS_SAVE4"
+      [ "$vs_ok" = "1" ] || die "「확인 스크립트」 행의 경로 $vs_p 가 대상 '$vs_al' 의 실행 복사 원소가 아닙니다"
+      case "$vs_seen" in
+        *"
+${vs_al}	${vs_np}
+"*) die "「확인 스크립트」 행이 같은 대상 '$vs_al' 의 경로 $vs_np 를 두 번 적었습니다" ;;
+      esac
+      vs_seen="${vs_seen}
+${vs_al}	${vs_np}
+"
+    done <<<"$vs_rows"
+  fi
 
   # 16 — the design scope and the rows only a run ending at the split may carry.
   #
@@ -2042,13 +3333,19 @@ EOF
   # neither can come into force by accident. A plan frozen before the fields
   # existed has no keys and reads `single` and `slices`.
   local bp_rows bp_n bp_trk bp_tgt bp_org_seg bp_org bp_ok sr_word
-  bp_rows=$(manifest_base_publish_rows)
-  bp_n=$(printf '%s' "$bp_rows" | grep -c . || true)
-  if [ "$(manifest_design_delivery)" = "tickets" ] && [ "$(manifest_design_scope)" = "base" ]; then
+  # The plan block's fields are parsed once here, in this shell, so the readers
+  # below and the subshells after them share the parse.
+  manifest_plan_memo_load || true
+  local m_deliv m_scope
+  manifest_rows_into bp_rows BP manifest_base_publish_rows
+  lines_nonempty_count_into bp_n "$bp_rows"
+  manifest_design_delivery_into m_deliv
+  manifest_design_scope_into m_scope
+  if [ "$m_deliv" = "tickets" ] && [ "$m_scope" = "base" ]; then
     die "design_delivery 가 tickets 인데 design_scope 가 base 입니다 — 티켓 배달의 범위는 single 입니다"
   fi
-  if manifest_split_run; then
-    if [ "$(manifest_design_scope)" = "base" ]; then
+  if [ "$m_scope" = "base" ] || [ "$m_deliv" = "tickets" ]; then
+    if [ "$m_scope" = "base" ]; then
       sr_word="design_scope 가 base"
     else
       sr_word="design_delivery 가 tickets"
@@ -2093,9 +3390,12 @@ EOF
         die "「베이스 발행」 행의 형식이 어긋났습니다 — 받는 형태는 \`- \`베이스 발행\` | 트래커=<github|clickup|없음> | 대상=<값>[ | 원 티켓=<task id>]\` 입니다 (원 티켓 은 clickup 행에만, 영문·숫자·_·- 로)" ;;
     esac
   else
-    if manifest_plan_json | jq -e '[.steps[]? | if type == "object" then .skill else . end] | index("split") != null' >/dev/null 2>&1; then
-      die "design_scope 가 base 가 아닌데 실행 계획에 split 단계가 있습니다"
-    fi
+    local has_split
+    if manifest_plan_q_into has_split split; then
+      [ "$has_split" = true ]
+    else
+      manifest_plan_json | jq -e '[.steps[]? | if type == "object" then .skill else . end] | index("split") != null' >/dev/null 2>&1
+    fi && die "design_scope 가 base 가 아닌데 실행 계획에 split 단계가 있습니다"
     [ "$bp_n" = "0" ] || die "design_scope 가 base 가 아닌데 「베이스 발행」 행이 있습니다"
   fi
   # 16b — the visual step's place in the graph. The night's screens are
@@ -2106,7 +3406,8 @@ EOF
   # step — on the design step when the plan has no audit — and an implement
   # step that does not depend on the visual step.
   local vs_n vs_why
-  vs_n=$(manifest_plan_json 2>/dev/null \
+  manifest_plan_q_into vs_n visual \
+    || vs_n=$(manifest_plan_json 2>/dev/null \
            | jq -r '[.steps[]? | select(type == "object" and .skill == "visual")] | length' 2>/dev/null || true)
   if [ "${vs_n:-0}" -gt 1 ]; then
     die "실행 계획에 skill 이 visual 인 단계가 ${vs_n}개입니다 — 시각 단계는 많아야 하나입니다"
@@ -2132,7 +3433,8 @@ EOF
   # before it existed — and no implementation waits for it: the screens a slice
   # implements wait for the approval the gate reads, not for this step.
   local vp_n vp_why
-  vp_n=$(manifest_plan_json 2>/dev/null \
+  manifest_plan_q_into vp_n visual-publish \
+    || vp_n=$(manifest_plan_json 2>/dev/null \
            | jq -r '[.steps[]? | select(type == "object" and .skill == "visual-publish")] | length' 2>/dev/null || true)
   if [ "${vp_n:-0}" -gt 1 ]; then
     die "실행 계획에 skill 이 visual-publish 인 단계가 ${vp_n}개입니다 — 시각 발행 단계는 많아야 하나입니다"
@@ -2157,8 +3459,8 @@ EOF
   # the moment its base is revised, and the design stage's own re-measurement
   # could then never be reached.
   local bd_rows bd_n
-  bd_rows=$(manifest_base_design_rows)
-  bd_n=$(printf '%s' "$bd_rows" | grep -c . || true)
+  manifest_rows_into bd_rows BD manifest_base_design_rows
+  lines_nonempty_count_into bd_n "$bd_rows"
   [ "${bd_n:-0}" -le 1 ] || die "「베이스 설계」 행이 ${bd_n}개입니다 — 많아야 하나입니다"
   # A here-string, not a pipe: `grep -q` stops at its match, and under pipefail
   # the writer's SIGPIPE would turn a well-formed row into a refusal.
@@ -2170,7 +3472,7 @@ EOF
   # makes a document and tickets, so every target stops at the commit, and a
   # `베이스 설계` row would make it a child run, which never delivers tickets of
   # its own. Only `tickets` reaches this: a base run's rows are not touched.
-  if [ "$(manifest_design_delivery)" = "tickets" ]; then
+  if [ "$m_deliv" = "tickets" ]; then
     [ "${bd_n:-0}" = "0" ] || die "design_delivery 가 tickets 인데 「베이스 설계」 행이 있습니다 — 하위 런은 티켓 배달을 고르지 않습니다"
     local td_al
     for td_al in $(target_aliases); do
@@ -2181,7 +3483,7 @@ EOF
   # 16e — `출처 티켓` rows, FORM ONLY. Each names an issue or an original ticket a
   # pull request of this run links to; a run may carry several, or none.
   local st_rows st_row
-  st_rows=$(manifest_source_ticket_rows)
+  manifest_rows_into st_rows ST manifest_source_ticket_rows
   if [ -n "$st_rows" ]; then
     while IFS= read -r st_row; do
       grep -qE '^- `출처 티켓` \| 트래커=(github \| 참조=[^ |/#]+/[^ |/#]+#[0-9]+|clickup \| 참조=https?://[^ |]+)$' <<<"$st_row" \
@@ -2203,7 +3505,8 @@ EOF
   # A run id comes in two spellings, `YYYYMMDD-xxxxxxxx` and
   # `YYYY-MM-DD-xxxxxxxx`, and the earlier run's ledger, run directory and
   # segment branch carry whichever it was given, so `출처 런` takes both.
-  local ad_row ad_seg ad_wt ad_src ad_segs=" "
+  local ad_row ad_seg ad_wt ad_src ad_segs=" " ad_rows
+  manifest_rows_into ad_rows AD manifest_adoption_rows
   while IFS= read -r ad_row; do
     [ -n "$ad_row" ] || continue
     # A here-string, not a pipe, for the reason the `베이스 설계` check gives.
@@ -2228,7 +3531,7 @@ EOF
     esac
     ad_segs="$ad_segs$ad_seg "
   done <<EOF
-$(manifest_adoption_rows)
+$ad_rows
 EOF
   # 17a — `머지 입양` rows, FORM ONLY. A row hands this run a pull request a
   # person merged outside it, for a post-merge review: the merge commit and the
@@ -2248,7 +3551,8 @@ EOF
   # request. Which target the paired adoption row's worktree belongs to is not
   # compared here: that needs the worktree's common git directory, read by the
   # planning act.
-  local md_row md_seg md_t md_src md_ceil md_cut md_segs=" "
+  local md_row md_seg md_t md_src md_ceil md_cut md_segs=" " md_rows
+  manifest_rows_into md_rows MD manifest_merge_adoption_rows
   while IFS= read -r md_row; do
     [ -n "$md_row" ] || continue
     grep -qE '^- `머지 입양` \| 세그먼트=[A-Za-z0-9_.-]+ \| 대상=[^ |]+ \| PR=[1-9][0-9]* \| 머지 커밋=[0-9a-f]{40} \| PR 헤드=[0-9a-f]{40} \| 출처 런=([0-9]{8}-[0-9a-f]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8}|-)$' <<<"$md_row" \
@@ -2275,7 +3579,7 @@ EOF
     esac
     md_segs="$md_segs$md_seg "
   done <<EOF
-$(manifest_merge_adoption_rows)
+$md_rows
 EOF
   if [ "$md_segs" != " " ]; then
     [ -z "$(manifest_review_pr_rows)" ] \
@@ -2318,6 +3622,8 @@ EOF
     [ "$impl_free" -le 1 ] \
       || die "설계 문서 없는 계획에 입양 행이 있는데 입양 행 없는 구현 단계가 ${impl_free}개입니다 — 많아야 하나입니다"
   fi
+  fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 17d — `강제 표면 승인` rows. Each is a person's approval, taken at kickoff,
   # of one enforcement-surface path's bytes on an adopted branch: the
   # merge-time provenance check lets the path through when the branch and the
@@ -2326,9 +3632,12 @@ EOF
   # newline or other control character and no leading or trailing space — the
   # gate refuses to approve such a path, and the ledger writer would rewrite
   # its `|`), the class the classifier gives the path now, one row per
-  # (segment, path), and an adoption row of the same segment and branch.
+  # (segment, path), and an adoption row of the same segment and branch. The
+  # classifier is a program outside the manifest, so this runs on every call,
+  # and a manifest that carries such a row offers no verdict to the cache.
   local sa_rows sa_row sa_seg sa_br sa_p sa_cls sa_keys=$'\n' sa_paths=() sa_out sa_rc=0
-  sa_rows=$(manifest_surface_approval_rows)
+  manifest_rows_into sa_rows SA manifest_surface_approval_rows
+  [ -z "$sa_rows" ] || pc_quiet=0
   if [ -n "$sa_rows" ]; then
     while IFS= read -r sa_row; do
       [ -n "$sa_row" ] || continue
@@ -2362,13 +3671,16 @@ EOF
         || die "「강제 표면 승인」 행의 분류 ${sa_cls} 가 경로 ${sa_p} 의 지금 분류기 판정과 다릅니다: $sa_row"
     done <<<"$sa_rows"
   fi
+  pc_w0=${WARN_COUNT:-0}
+  if [ "$pc_run" = 1 ]; then
   # 17c — the four reviewer rows. `리뷰 PR` names one pull request a reviewer
   # run reviews, on a declared target whose remote slug is the pull request's
   # repository; the row's segment ids are `P1`, `P2`, … in row order. The other
   # three are at most one each. Whether the wording file still hashes to its
   # row is the posting act's to check, not this conjunction's: the file sits
   # under `docs/`, and this runs on every gate entry.
-  local vp_row vp_k=0 vp_t vp_slug vp_n vg_n vd_n vf_n
+  local vp_row vp_k=0 vp_t vp_slug vp_n vg_n vd_n vf_n vp_rows vg_rows vd_rows vf_rows
+  manifest_rows_into vp_rows VP manifest_review_pr_rows
   while IFS= read -r vp_row; do
     [ -n "$vp_row" ] || continue
     vp_k=$((vp_k + 1))
@@ -2381,11 +3693,14 @@ EOF
     [ -n "$vp_slug" ] \
       || die "「리뷰 PR」 행의 대상 '${vp_t}' 이 원격 슬러그를 가진 대상 행이 아닙니다 — PR 의 레포가 그 대상의 원격 슬러그여야 합니다: $vp_row"
   done <<EOF
-$(manifest_review_pr_rows)
+$vp_rows
 EOF
-  vg_n=$(manifest_review_post_rows | grep -c . || true)
-  vd_n=$(manifest_review_depth_rows | grep -c . || true)
-  vf_n=$(manifest_review_format_rows | grep -c . || true)
+  manifest_rows_into vg_rows VG manifest_review_post_rows
+  manifest_rows_into vd_rows VD manifest_review_depth_rows
+  manifest_rows_into vf_rows VF manifest_review_format_rows
+  lines_nonempty_count_into vg_n "$vg_rows"
+  lines_nonempty_count_into vd_n "$vd_rows"
+  lines_nonempty_count_into vf_n "$vf_rows"
   for vp_n in "리뷰 게시:${vg_n:-0}" "리뷰 깊이:${vd_n:-0}" "리뷰 문면:${vf_n:-0}"; do
     [ "${vp_n##*:}" -le 1 ] || die "「${vp_n%%:*}」 행이 ${vp_n##*:}개입니다 — 많아야 하나입니다"
   done
@@ -2407,7 +3722,7 @@ EOF
   # `레포` and whether the commit is on that repository's base branch are the
   # planning act's to check, against the frozen document and the remote.
   local pl_rows pl_row pl_ids="" pl_id
-  pl_rows=$(manifest_predecessor_landing_rows)
+  manifest_rows_into pl_rows PL manifest_predecessor_landing_rows
   while IFS= read -r pl_row; do
     [ -n "$pl_row" ] || continue
     grep -qE '^- `선행 착지` \| 슬라이스=[A-Za-z0-9_.-]+ \| 원격 슬러그=[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ \| 머지 커밋=[0-9a-f]{40}$' <<<"$pl_row" \
@@ -2429,7 +3744,7 @@ EOF
   # most one row: two consent rows with different ceilings leave no single
   # answer to read.
   local rk_rows rk_row rk_n=0
-  rk_rows=$(manifest_rekick_rows)
+  manifest_rows_into rk_rows RK manifest_rekick_rows
   while IFS= read -r rk_row; do
     [ -n "$rk_row" ] || continue
     rk_n=$((rk_n + 1))
@@ -2451,7 +3766,7 @@ EOF
   # decision. `@inline` and `@builtin` are refused — those are the pipeline's
   # own `--plugin-dir` copy and the harness's plugins, which no row turns on.
   local pa_rows pa_row pa_key pa_keys=" "
-  pa_rows=$(manifest_plugin_allow_rows)
+  manifest_rows_into pa_rows PA manifest_plugin_allow_rows
   while IFS= read -r pa_row; do
     [ -n "$pa_row" ] || continue
     grep -qE '^- `플러그인 허용` \| 플러그인=[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+ \| 사유=[^|]*[^ |]$' <<<"$pa_row" \
@@ -2476,7 +3791,7 @@ EOF
   # snapshot at launch and records an account that no longer qualifies, so an
   # inventory change cannot block every gate call of the run.
   local fa_rows fa_row fa_key fa_keys=" "
-  fa_rows=$(manifest_failover_allow_rows)
+  manifest_rows_into fa_rows FA manifest_failover_allow_rows
   while IFS= read -r fa_row; do
     [ -n "$fa_row" ] || continue
     grep -qE '^- `계정 이전 허용` \| 계정=[a-z0-9-]+ \| 사유=[^|]*[^ |]$' <<<"$fa_row" \
@@ -2497,7 +3812,7 @@ EOF
   # space. The kickoff folds the intent's first line to that shape before it
   # freezes the row.
   local ur_rows ur_row ur_n=0
-  ur_rows=$(manifest_urgent_rows)
+  manifest_rows_into ur_rows UR manifest_urgent_rows
   while IFS= read -r ur_row; do
     [ -n "$ur_row" ] || continue
     ur_n=$((ur_n + 1))
@@ -2514,7 +3829,7 @@ EOF
   # row of another width would be skipped there and leave the run checked as
   # a person's run while this check had passed it.
   local re_rows re_row re_n=0
-  re_rows=$(manifest_repair_rows)
+  manifest_rows_into re_rows RE manifest_repair_rows
   while IFS= read -r re_row; do
     [ -n "$re_row" ] || continue
     re_n=$((re_n + 1))
@@ -2535,7 +3850,19 @@ EOF
   # and `design_delivery` existed has neither key and is not asserted at all.
   # The checker file is required once a key is there: a gate copy without it
   # cannot say whether the judgment holds, and refuses.
-  if manifest_plan_json | jq -e 'type == "object" and (has("design_tier_judged") or has("design_delivery"))' >/dev/null 2>&1; then
+  # The parsed plan answers the key test when it is one object; any other block
+  # is asked of `jq` as it stands.
+  local ep_has=0 ep_k
+  if manifest_plan_memo_load; then
+    for ep_k in design_tier_judged design_delivery; do
+      case "$MANIFEST_PLAN_MEMO" in
+        *"${nl}E${tab}${ep_k}${tab}"*|*"${nl}X${tab}${ep_k}${nl}"*) ep_has=1 ;;
+      esac
+    done
+  elif manifest_plan_json | jq -e 'type == "object" and (has("design_tier_judged") or has("design_delivery"))' >/dev/null 2>&1; then
+    ep_has=1
+  fi
+  if [ "$ep_has" = 1 ]; then
     local ep_why
     ep_why=$(manifest_plan_json | jq -f "$ORCH_DIR/prompts/entry-plan.check.jq" 2>&1 >/dev/null) \
       || die "진입 판정이 검사기를 통과하지 못했습니다 — $(printf '%s' "${ep_why:-검사기를 돌리지 못했습니다}" | tr '\n' ' ')"
@@ -2549,16 +3876,32 @@ EOF
      && [ -n "$(manifest_design_roster_rows_anywhere)" ]; then
     die "solo-audit 계획에 「설계 로스터」 행이 있습니다 — 로스터는 토론 경로(discuss-audit)에서만 승인합니다"
   fi
+  [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
+  # Every cached stretch ran and none of them spoke: the verdict is offered to
+  # the cache (`precache_store` writes it when the gate turned the cache on).
+  [ "$pc_quiet" != 1 ] || PRECACHE_VERDICT_NEW=1
+  fi
 
-  log "매니페스트 검사 통과 — run-id=$RUN_ID anchor=$ANCHOR_KIND:$ANCHOR_KEY 대상 $(target_aliases | grep -c .)개"
+  local t_count
+  lines_nonempty_count_into t_count "$t_aliases"
+  log "매니페스트 검사 통과 — run-id=$RUN_ID anchor=$ANCHOR_KIND:$ANCHOR_KEY 대상 ${t_count}개"
 }
 
 manifest_design_scope() {
   # `base` or `single`. An absent key, an unparsable plan block and a value
   # outside the two all read `single` — the shape every run had before the field.
-  case "$(manifest_plan_field '.design_scope')" in
-    base) printf 'base' ;;
-    *) printf 'single' ;;
+  local v
+  manifest_design_scope_into v
+  printf '%s' "$v"
+}
+
+manifest_design_scope_into() {
+  # manifest_design_scope_into <out-var> — `manifest_design_scope`, assigned.
+  local __mds_v
+  manifest_plan_field_into __mds_v '.design_scope'
+  case "$__mds_v" in
+    base) printf -v "$1" '%s' 'base' ;;
+    *) printf -v "$1" '%s' 'single' ;;
   esac
 }
 
@@ -2567,9 +3910,18 @@ manifest_design_delivery() {
   # `slices` — the shape every run had before the field. A value outside the two
   # reads `slices` too, and `entry-plan.check.jq` refuses it in `check_manifest`
   # first.
-  case "$(manifest_plan_field '.design_delivery')" in
-    tickets) printf 'tickets' ;;
-    *) printf 'slices' ;;
+  local v
+  manifest_design_delivery_into v
+  printf '%s' "$v"
+}
+
+manifest_design_delivery_into() {
+  # manifest_design_delivery_into <out-var> — `manifest_design_delivery`, assigned.
+  local __mdd_v
+  manifest_plan_field_into __mdd_v '.design_delivery'
+  case "$__mdd_v" in
+    tickets) printf -v "$1" '%s' 'tickets' ;;
+    *) printf -v "$1" '%s' 'slices' ;;
   esac
 }
 
@@ -2578,7 +3930,11 @@ manifest_split_run() {
   # run. Each ticket is designed and implemented by a later run, so such a run
   # plans no segment. The values that split further — the audit's `--base` and
   # the design skill — stay on `manifest_design_scope`.
-  [ "$(manifest_design_scope)" = "base" ] || [ "$(manifest_design_delivery)" = "tickets" ]
+  local sc dv
+  manifest_design_scope_into sc
+  [ "$sc" = "base" ] && return 0
+  manifest_design_delivery_into dv
+  [ "$dv" = "tickets" ]
 }
 
 manifest_design_tier() {
@@ -2588,7 +3944,7 @@ manifest_design_tier() {
   # existed carries `team-2`, `team-4`, `lead-solo` or `null`, and is printed
   # as it stands.
   local v
-  v=$(manifest_plan_field '.design_tier')
+  manifest_plan_field_into v '.design_tier'
   case "$v" in
     null) printf '' ;;
     *) printf '%s' "$v" ;;
@@ -2603,14 +3959,18 @@ manifest_design_path() {
   # single-scope plan that designs, `none` on every other plan. The absence is
   # only ever a plan frozen before the key existed, and what that plan approved
   # is the discussion.
-  local v
-  v=$(manifest_plan_field '.design_path')
+  local v sc tier req
+  manifest_plan_field_into v '.design_path'
   case "$v" in
     solo-audit|discuss-audit|none) printf '%s' "$v"; return 0 ;;
   esac
-  if [ "$(manifest_design_scope)" = "single" ] \
-     && [ "$(manifest_design_tier)" = "team-4" ] \
-     && [ "$(manifest_plan_field '.design_required')" = "true" ]; then
+  sc=''; tier=''; req=''
+  manifest_design_scope_into sc
+  [ "$sc" != "single" ] || manifest_plan_field_into tier '.design_tier'
+  [ "$tier" != "team-4" ] || manifest_plan_field_into req '.design_required'
+  if [ "$sc" = "single" ] \
+     && [ "$tier" = "team-4" ] \
+     && [ "$req" = "true" ]; then
     printf 'discuss-audit'
   else
     printf 'none'
@@ -2715,16 +4075,56 @@ rule_name_canon() {
 # `rule_name_canon`'s.
 rule_catalog() {
   local d="$1" f n decls names canon rc=0 nl='
-' tab='	' b c
-  decls=$(for f in "$d"/*.rule; do
-            [ -f "$f" ] || continue
-            # Quit AFTER a match, not on the first line: `/./q` tests the pattern
-            # space, which is never empty, so it ends the script before the
-            # address that matters is ever reached.
-            n=$(sed -n '/^순서:/{s/^순서: *\([0-9][0-9]*\).*/\1/p;q;}' "$f")
-            [ -n "$n" ] || n=999
-            printf '%s\t%s\n' "$n" "$f"
-          done | sort -n | cut -f2)
+' tab='	' b c ord='' one=1
+  local -a files=()
+  for f in "$d"/*.rule; do
+    [ -f "$f" ] || continue
+    files+=("$f")
+    case "$f" in /*) ;; *) one=0 ;; esac
+    case "$f" in *=*|*"$nl"*|*"$tab"*) one=0 ;; esac
+    [ -r "$f" ] || one=0
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  # One `awk` reads the `순서:` of every declaration when each path is absolute,
+  # readable and free of `=`, tab and newline (an `awk` operand with `=` is an
+  # assignment): the digits after the first `순서:` line's colon and spaces, or
+  # 999 when that line has none or there is no such line. Any other path takes
+  # one `sed` per declaration, which reads the same value.
+  if [ "$one" = 1 ]; then
+    ord=$(LC_ALL=C awk '
+      !(FILENAME in got) && /^순서:/ {
+        got[FILENAME] = 1
+        s = $0; sub(/^순서: */, "", s)
+        v[FILENAME] = match(s, /^[0-9]+/) ? substr(s, 1, RLENGTH) : ""
+      }
+      END {
+        for (i = 1; i < ARGC; i++) {
+          f = ARGV[i]
+          printf "%s\t%s\n", ((f in v) && v[f] != "") ? v[f] : 999, f
+        }
+      }' "${files[@]}" 2>/dev/null) || one=0
+  fi
+  if [ "$one" != 1 ]; then
+    ord=''
+    for f in "${files[@]}"; do
+      # Quit AFTER a match, not on the first line: `/./q` tests the pattern
+      # space, which is never empty, so it ends the script before the
+      # address that matters is ever reached.
+      n=$(sed -n '/^순서:/{s/^순서: *\([0-9][0-9]*\).*/\1/p;q;}' "$f")
+      [ -n "$n" ] || n=999
+      ord="$ord$n$tab$f$nl"
+    done
+    ord="${ord%"$nl"}"
+  fi
+  b=$(sort -n <<< "$ord")
+  decls=''
+  while [ -n "$b" ]; do
+    f=${b%%"$nl"*}
+    case "$b" in *"$nl"*) b=${b#*"$nl"} ;; *) b="" ;; esac
+    f=${f#*"$tab"}; f=${f%%"$tab"*}
+    decls="$decls$f$nl"
+  done
+  decls="${decls%"$nl"}"
   [ -n "$decls" ] || return 0
   names=""
   b="$decls"
@@ -2734,7 +4134,7 @@ rule_catalog() {
     f=${f##*/}
     names="$names${f%.rule}$nl"
   done
-  canon=$(printf '%s' "$names" | rule_name_canon) || rc=$?
+  canon=$(rule_name_canon <<< "${names%"$nl"}") || rc=$?
   b="$decls"; c="$canon"
   while [ -n "$b" ]; do
     f=${b%%"$nl"*}
@@ -2767,7 +4167,7 @@ rule_setting_load() {
   if manifest_memo_on; then for="memo:${MANIFEST_MEMO_GEN:-0}:$MANIFEST"; else for=""; fi
   if [ -n "$for" ] && [ "$for" = "$RULE_SETTING_FOR" ]; then return 0; fi
   if manifest_memo_on; then
-    raw=$(manifest_memo_all "F	룰 설정	")
+    manifest_memo_all_into raw "F	룰 설정	"
   else
     raw=$(awk '
       $0 == "## 룰 설정" { inb=1; next }
@@ -2931,13 +4331,34 @@ check_local_only_cutpoints() {
 # Manifest-derived paths. `BASE` from the declared worktree, everything else
 # from the run id — which is what closes the aliasing of two runs of one
 # document onto one ledger, one report, one worktree path and one session uuid.
+run_dirname_into() {
+  # run_dirname_into <out-var> <path> — what `dirname <path>` prints, without
+  # its newline, read with parameter expansion: trailing slashes are dropped,
+  # then the last component and the slashes before it; a path with no slash
+  # left gives `.`, and one that runs out of characters gives `/`.
+  local __rdn_p="$2"
+  if [ -z "$__rdn_p" ]; then printf -v "$1" '%s' '.'; return 0; fi
+  while [ "${__rdn_p%/}" != "$__rdn_p" ] && [ -n "${__rdn_p%/}" ]; do __rdn_p="${__rdn_p%/}"; done
+  if [ "$__rdn_p" = "/" ]; then printf -v "$1" '%s' '/'; return 0; fi
+  case "$__rdn_p" in
+    */*) ;;
+    *) printf -v "$1" '%s' '.'; return 0 ;;
+  esac
+  __rdn_p="${__rdn_p%/*}"
+  while [ "${__rdn_p%/}" != "$__rdn_p" ] && [ -n "${__rdn_p%/}" ]; do __rdn_p="${__rdn_p%/}"; done
+  [ -n "$__rdn_p" ] || __rdn_p=/
+  printf -v "$1" '%s' "$__rdn_p"
+}
+
 derive_paths_from_manifest() {
-  BASE=$(manifest_hdr_field 'origin-worktree')
+  local _dp_cg _dp_d
+  manifest_hdr_field_into BASE 'origin-worktree'
   [ -n "$BASE" ] || BASE=$(git rev-parse --show-toplevel)
-  BASE=$(dirname "$(cd "$BASE" && git rev-parse --path-format=absolute --git-common-dir)")
+  dir_common_git_into _dp_cg "$BASE"
+  run_dirname_into BASE "$_dp_cg"
   GRANT="$BASE/docs/pipeline-grant/$RUN_ID.md"
   LEDGER="$BASE/docs/pipeline-run/$RUN_ID.md"
-  DOC=$(manifest_field '요소' '설계 문서')
+  manifest_field_into DOC '요소' '설계 문서'
   # The document key has TWO branches and only one of them is repo-relative.
   # The shared contract defines it as the path relative to the document's own
   # repository root when one contains it, and otherwise as the ABSOLUTE path
@@ -2962,14 +4383,15 @@ derive_paths_from_manifest() {
   # before the document does, in the same order the file checks are tried, so a
   # key that resolves nowhere still ends on the fallback.
   case "$DOC" in ''|'(없음)') DOC=""; DOC_KEY="$ANCHOR_KEY"; DOC_DIR="$BASE" ;;
-    *) DOC_KEY=$(manifest_field '요소' '설계 문서')
+    *) DOC_KEY=$DOC
+       run_dirname_into _dp_d "$DOC"
        if [ -f "$BASE/$DOC" ]; then DOC="$BASE/$DOC"
        elif [ -f "/$DOC" ];   then DOC="/$DOC"
-       elif [ -d "$BASE/$(dirname "$DOC")" ]; then DOC="$BASE/$DOC"
-       elif [ -d "/$(dirname "$DOC")" ];       then DOC="/$DOC"
+       elif [ -d "$BASE/$_dp_d" ]; then DOC="$BASE/$DOC"
+       elif [ -d "/$_dp_d" ];       then DOC="/$DOC"
        else DOC="$BASE/$DOC"
        fi
-       DOC_DIR=$(dirname "$DOC") ;;
+       run_dirname_into DOC_DIR "$DOC" ;;
   esac
   # The document's OWN base, by the same rule the shared contract uses to place
   # a sidecar: its repository's main worktree root when a root contains it, and
@@ -2984,7 +4406,9 @@ derive_paths_from_manifest() {
     DOC_BASE="$DOC_DIR"
     if [ -n "$_droot" ]; then
       case "$DOC" in
-        "$_droot"/*) DOC_BASE=$(dirname "$(cd "$_droot" && git rev-parse --path-format=absolute --git-common-dir)") ;;
+        "$_droot"/*)
+          _dp_cg=$(cd "$_droot" && git rev-parse --path-format=absolute --git-common-dir) || _dp_cg=""
+          run_dirname_into DOC_BASE "$_dp_cg" ;;
       esac
     fi
   fi
@@ -2995,7 +4419,7 @@ derive_paths_from_manifest() {
   # read then, and its predicate refuses rather than globbing a bare directory.
   case "$DOC_KEY" in
     ''|'(없음)') DOC_SLUG="" ;;
-    *)           DOC_SLUG=$(printf '%s' "${DOC_KEY%.md}" | tr '/' '-') ;;
+    *)           DOC_SLUG=${DOC_KEY%.md}; DOC_SLUG=${DOC_SLUG//\//-} ;;
   esac
 }
 
@@ -4322,6 +5746,42 @@ grant_owner_doc() {
   sed -n '2p' "$GRANT" | sed -n 's/.*owner-doc=\([^;]*\).*/\1/p' | sed 's/[[:space:]]*$//'
 }
 
+grant_owner_doc_into() {
+  # grant_owner_doc_into <out-var> — `grant_owner_doc` without its newline,
+  # assigned to <out-var>: the second line read with `read`, the value after
+  # its last `owner-doc=` up to the next `;`, trailing whitespace cut. A line
+  # holding a byte outside ASCII, or a grant that is not a file, goes through
+  # the `sed` form, whose `.` does not match an invalid byte.
+  #
+  # The gate's run directory cache answers when it holds this grant's bytes
+  # (`precache_grant_check`, run by the gate before this), and is handed the
+  # value this call reads otherwise.
+  local __godc_v=''
+  if [ "${PRECACHE_G_HIT:-0}" = 1 ] && [ "$PRECACHE_GC_PATH" = "$GRANT" ]; then
+    printf -v "$1" '%s' "$PRECACHE_GC_OWNER"; return 0
+  fi
+  grant_owner_doc_read_into __godc_v
+  if [ -n "${PRECACHE_GN_PATH:-}" ] && [ "$PRECACHE_GN_PATH" = "$GRANT" ]; then
+    PRECACHE_GN_OWNER=$__godc_v; PRECACHE_GN_HAVE_OWNER=1
+  fi
+  printf -v "$1" '%s' "$__godc_v"
+}
+
+grant_owner_doc_read_into() {
+  # grant_owner_doc_read_into <out-var> — `grant_owner_doc_into` read from the
+  # grant file itself.
+  local __god_l='' __god_v=''
+  if [ ! -f "$GRANT" ]; then printf -v "$1" '%s' "$(grant_owner_doc)"; return 0; fi
+  { IFS= read -r __god_l; __god_l=''; IFS= read -r __god_l; } < "$GRANT"
+  case "$__god_l" in
+    *[![:ascii:]]*) printf -v "$1" '%s' "$(grant_owner_doc)"; return 0 ;;
+    *owner-doc=*)
+      __god_v="${__god_l##*owner-doc=}"; __god_v="${__god_v%%;*}"
+      __god_v="${__god_v%"${__god_v##*[![:space:]]}"}" ;;
+  esac
+  printf -v "$1" '%s' "$__god_v"
+}
+
 owner_doc_match() {
   # owner_doc_match <매니페스트 헤더 값> <인가 기록 값>
   #
@@ -4415,10 +5875,22 @@ cutpoint_display() {
 
 # Accepts either form and returns the stored token; non-zero on anything else.
 cutpoint_token() {
-  local want="$1" c
-  for c in $CUTPOINTS; do
-    [ "$c" = "$want" ] && { printf '%s' "$c"; return 0; }
-    [ "$(cutpoint_display "$c")" = "$want" ] && { printf '%s' "$c"; return 0; }
+  local tok
+  cutpoint_token_into tok "$1" || return 1
+  printf '%s' "$tok"
+}
+
+# cutpoint_token_into <out-var> <want> — `cutpoint_token`, assigned to
+# <out-var>. A stored token is matched first, without a subshell; only a value
+# that is no stored token is compared with each token's `cutpoint_display`
+# form, in the order of CUTPOINTS.
+cutpoint_token_into() {
+  local __ctk_c
+  for __ctk_c in $CUTPOINTS; do
+    [ "$__ctk_c" = "$2" ] && { printf -v "$1" '%s' "$__ctk_c"; return 0; }
+  done
+  for __ctk_c in $CUTPOINTS; do
+    [ "$(cutpoint_display "$__ctk_c")" = "$2" ] && { printf -v "$1" '%s' "$__ctk_c"; return 0; }
   done
   return 1
 }
@@ -4433,14 +5905,22 @@ cutpoint_token() {
 # empty string and fall straight back into the silent denial this replaces.
 # Callers turn the non-zero status into the hard stop.
 cutpoint_index() {
-  local want="$1" tok i=0 c
-  tok=$(cutpoint_token "$want") || {
-    warn "미인식 절단점 토큰: '${want}' — 허용 토큰: ${CUTPOINTS}"
+  local i
+  cutpoint_index_into i "$1" || return 1
+  printf '%s' "$i"
+}
+
+# cutpoint_index_into <out-var> <want> — `cutpoint_index`, assigned to
+# <out-var>; the same warning and the same non-zero status on an unknown token.
+cutpoint_index_into() {
+  local __cpi_tok __cpi_i=0 __cpi_c
+  cutpoint_token_into __cpi_tok "$2" || {
+    warn "미인식 절단점 토큰: '${2}' — 허용 토큰: ${CUTPOINTS}"
     return 1
   }
-  for c in $CUTPOINTS; do
-    i=$((i + 1))
-    [ "$c" = "$tok" ] && { printf '%s' "$i"; return 0; }
+  for __cpi_c in $CUTPOINTS; do
+    __cpi_i=$((__cpi_i + 1))
+    [ "$__cpi_c" = "$__cpi_tok" ] && { printf -v "$1" '%s' "$__cpi_i"; return 0; }
   done
   return 1
 }
@@ -4522,7 +6002,7 @@ ledger_scope_resolve() {
   #          given for them.
   if [ -f "$LEDGER" ] && grep -qE '^## 실행 ' "$LEDGER" 2>/dev/null; then
     LEDGER_SCOPE=블록
-  elif [ "$(basename "$LEDGER")" = "$RUN_ID.md" ]; then
+  elif [ "${LEDGER##*/}" = "$RUN_ID.md" ]; then
     LEDGER_SCOPE=파일
   elif [ -f "$LEDGER" ] && grep -qF -- '- `segment`' "$LEDGER" 2>/dev/null; then
     LEDGER_SCOPE=불명
@@ -4706,12 +6186,21 @@ run_shift_number() {
   # seat, `0`, never a count of launches. `gate_shift_number` records why each
   # of those two halves replaced an earlier expression.
   local n
+  run_shift_number_into n
+  printf '%s' "$n"
+}
+
+run_shift_number_into() {
+  # run_shift_number_into <out-var> — `run_shift_number`, assigned instead of
+  # printed.
+  local __rsn=''
+  # `__rsn` is the only local, so a caller's <out-var> named anything else is
+  # assigned in the caller's scope.
   if [ -n "${CC_PIPELINE_SHIFT_ID:-}" ]; then
-    n="${CC_PIPELINE_SHIFT_ID##*#}"
-    case "$n" in ''|*[!0-9]*) n='' ;; esac
-    if [ -n "$n" ]; then printf '%s' "$n"; return 0; fi
+    __rsn="${CC_PIPELINE_SHIFT_ID##*#}"
+    case "$__rsn" in ''|*[!0-9]*) __rsn='' ;; esac
   fi
-  printf '0'
+  printf -v "$1" '%s' "${__rsn:-0}"
 }
 
 run_row_body() {
@@ -4724,24 +6213,41 @@ run_row_body() {
   # fields the row has. Rotated through the positional parameters rather than an
   # array: the interpreter floor is bash 3.2 and the argument list is the one
   # ordered container available without one.
-  local series="$1"; shift
-  local body f k v has_shift=0
-  local n_args=$# i=0
-  while [ "$i" -lt "$n_args" ]; do
-    f="$1"; shift; i=$((i + 1))
-    case "$f" in
-      *=*) k="${f%%=*}"; v="${f#*=}"
-           k=$(printf '%s' "$k" | tr '|' '/' | tr '\n\r' '  ')
-           v=$(printf '%s' "$v" | tr '|' '/' | tr '\n\r' '  ')
-           f="$k=$v" ;;
-    esac
-    set -- "$@" "$f"
-  done
-  for f in "$@"; do case "$f" in 교대=*) has_shift=1 ;; esac; done
-  body="- \`$series\`"
-  [ "$has_shift" = "1" ] || body="$body | 교대=$(run_shift_number)"
-  for f in "$@"; do body="$body | $f"; done
+  #
+  # The separator mapping is parameter expansion, so assembling a row starts no
+  # process: `|` becomes `/`, and each newline and carriage return a space.
+  local body
+  run_row_body_into body "$@"
   printf '%s' "$body"
+}
+
+run_row_body_into() {
+  # run_row_body_into <out-var> <계열> <field=value> ... — `run_row_body`'s row
+  # text, assigned to <out-var> instead of printed, so a caller reads it
+  # without a command substitution. Its locals carry a `__rrb_` prefix so no
+  # caller's <out-var> is one of them.
+  local __rrb_out="$1"; shift
+  local __rrb_series="$1"; shift
+  local __rrb_body __rrb_f __rrb_k __rrb_v __rrb_shift=0 __rrb_sn
+  local __rrb_n=$# __rrb_i=0
+  while [ "$__rrb_i" -lt "$__rrb_n" ]; do
+    __rrb_f="$1"; shift; __rrb_i=$((__rrb_i + 1))
+    case "$__rrb_f" in
+      *=*) __rrb_k="${__rrb_f%%=*}"; __rrb_v="${__rrb_f#*=}"
+           __rrb_k="${__rrb_k//|//}"; __rrb_k="${__rrb_k//$'\n'/ }"; __rrb_k="${__rrb_k//$'\r'/ }"
+           __rrb_v="${__rrb_v//|//}"; __rrb_v="${__rrb_v//$'\n'/ }"; __rrb_v="${__rrb_v//$'\r'/ }"
+           __rrb_f="$__rrb_k=$__rrb_v" ;;
+    esac
+    set -- "$@" "$__rrb_f"
+  done
+  for __rrb_f in "$@"; do case "$__rrb_f" in 교대=*) __rrb_shift=1 ;; esac; done
+  __rrb_body="- \`$__rrb_series\`"
+  if [ "$__rrb_shift" != "1" ]; then
+    run_shift_number_into __rrb_sn
+    __rrb_body="$__rrb_body | 교대=$__rrb_sn"
+  fi
+  for __rrb_f in "$@"; do __rrb_body="$__rrb_body | $__rrb_f"; done
+  printf -v "$__rrb_out" '%s' "$__rrb_body"
 }
 
 run_row_bytes_of_body() {
@@ -4750,8 +6256,19 @@ run_row_bytes_of_body() {
   # known before its value is) and the newline. BYTES, BY `wc -c`: the rows are
   # Korean, and a character count reads three to four times under the byte
   # count the cap is about. It knows no cap; each caller compares against its own.
-  printf '%s | prev=%s\n' "$1" "0000000000000000000000000000000000000000000000000000000000000000" \
-    | wc -c | tr -d ' '
+  local n
+  run_row_bytes_of_body_into n "$1"
+  printf '%s\n' "$n"
+}
+
+run_row_bytes_of_body_into() {
+  # run_row_bytes_of_body_into <out-var> <body> — `run_row_bytes_of_body`,
+  # assigned instead of printed. The length is taken under the C locale, where
+  # `${#…}` counts bytes, so it is the same number `wc -c` gives: the body, the
+  # ` | prev=` text, 64 digest characters and the newline.
+  local LC_ALL=C
+  local __rrbb="$2"
+  printf -v "$1" '%s' "$(( ${#__rrbb} + 8 + 64 + 1 ))"
 }
 
 run_chain_tip() {
@@ -4766,11 +6283,53 @@ run_chain_tip() {
   # script in `run_chained_append` does NOT pin it, and that difference is
   # carried as it was found rather than repaired: repairing it changes the tip
   # an existing ledger computes.
-  local last
+  #
+  # The last row is cut from the `grep` output by expansion — every row starts
+  # with `` - ` `` and is never empty, so it is the text after the last newline —
+  # and the digest from the `shasum` line the same way.
+  local last __rct_h
   local LC_CTYPE=C; export LC_CTYPE
-  last=$( { grep '^- `' "$LEDGER" 2>/dev/null || true; } | tail -1)
+  last=$(grep '^- `' "$LEDGER" 2>/dev/null) || true
+  last="${last##*$'\n'}"
   [ -n "$last" ] || last="## 실행 $RUN_ID"
-  printf '%s' "$last" | shasum -a 256 | cut -d' ' -f1
+  __rct_h=$(printf '%s' "$last" | shasum -a 256)
+  printf '%s\n' "${__rct_h%% *}"
+}
+
+RUN_LEDGER_GEN_SEQ=0
+run_ledger_gen_bump() {
+  # run_ledger_gen_bump [<salt>] — after a row append, write a new value into
+  # `<run dir>/ledger-gen`, the token a gate read zone compares to decide that
+  # the rows it holds are still the ledger's. Every chained row writer calls
+  # it once its append has returned, whatever the append's status: a token that
+  # moves without a row costs a zone one re-read, a row without a moved token
+  # would leave the zone answering an older ledger. The value joins the
+  # process id, the shell's clock, a random number, a per-process counter and
+  # the caller's salt, and ends in `!`, so a reader that meets a half-written
+  # file sees no `!` and does not trust it. Builtins only: no process is
+  # started. A run directory that is unset or absent has no zone to tell.
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] || return 0
+  RUN_LEDGER_GEN_SEQ=$((RUN_LEDGER_GEN_SEQ + 1))
+  { printf '%s.%s.%s.%s.%s!\n' "$$" "$SECONDS" "$RANDOM" "$RUN_LEDGER_GEN_SEQ" "${1:-}" \
+      > "$RUN_DIR/ledger-gen"; } 2>/dev/null || :
+  return 0
+}
+
+run_ledger_gen_read_into() {
+  # run_ledger_gen_read_into <out-var> — the token `run_ledger_gen_bump` last
+  # wrote, read with the builtin `read`. A missing file reads as `none!`, the
+  # state before the run's first append. Returns 1 when the file holds no
+  # complete token (no trailing `!`): a reader must then treat what it holds as
+  # stale.
+  local __rlg_v=''
+  if [ -e "$RUN_DIR/ledger-gen" ]; then
+    { IFS= read -r __rlg_v || :; } 2>/dev/null < "$RUN_DIR/ledger-gen" || __rlg_v=''
+  else
+    __rlg_v='none!'
+  fi
+  printf -v "$1" '%s' "$__rlg_v"
+  case "$__rlg_v" in *'!') return 0 ;; esac
+  return 1
 }
 
 run_chained_append() {
@@ -4817,6 +6376,7 @@ run_chained_append() {
       printf '%s' "$prev" > "$pout" || rc=$?
     fi
   fi
+  run_ledger_gen_bump "${#body}"
   return "$rc"
 }
 
@@ -5044,11 +6604,13 @@ run_ledger_series_check() {
   # by these two series at all.
   worst="- \`$series\` | 교대=999"
   for f in "$@"; do worst="$worst | $f"; done
-  n=$(run_row_bytes_of_body "$worst")
+  run_row_bytes_of_body_into n "$worst"
   if [ $((n + 8)) -gt "$RUN_ROW_MAX" ]; then
     run_ledger_refuse "$series" '(행 전체)' "최악 틀 ${n}+8 바이트가 상한 ${RUN_ROW_MAX} 를 넘는다"; return 2
   fi
-  n=$(run_row_bytes_of_body "$(run_row_body "$series" "$@")")
+  local rb
+  run_row_body_into rb "$series" "$@"
+  run_row_bytes_of_body_into n "$rb"
   if [ "$n" -gt "$RUN_ROW_MAX" ]; then
     run_ledger_refuse "$series" '(행 전체)' "${n} 바이트가 상한 ${RUN_ROW_MAX} 를 넘는다"; return 2
   fi
@@ -5284,7 +6846,7 @@ ledger_row() {
     stage-lease|stage-wait)
       local _body _rc=0
       run_ledger_series_check "$series" "$@" || return 2
-      _body=$(run_row_body "$series" "$@")
+      run_row_body_into _body "$series" "$@"
       run_chained_append "$_body" || _rc=$?
       [ "$_rc" = "0" ] || die "원장 행을 쓰지 못했습니다 (rc=${_rc}, 계열 ${series}) — 기록 없는 행위는 수행하지 않습니다"
       return 0 ;;
@@ -5664,11 +7226,20 @@ rundir_of_run_id() {
   # would refuse those along with the attack. Rejecting `/`, `.` and `..` is
   # complete against escape on its own terms: `/` is the only component separator,
   # so an id without one names exactly one entry under the run root.
-  case "$1" in
+  local __rd
+  rundir_of_run_id_into __rd "$1" || return 2
+  printf '%s' "$__rd"
+}
+
+rundir_of_run_id_into() {
+  # rundir_of_run_id_into <out-var> <run-id> — `rundir_of_run_id`, assigned to
+  # <out-var> with builtins only; rc 2 and <out-var> untouched when the id is not
+  # a single directory name. This is where the formula is spelled.
+  case "$2" in
     ''|.|..) return 2 ;;
     */*) return 2 ;;
   esac
-  printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$1"
+  printf -v "$1" '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2"
 }
 
 run_urgent_source() {
@@ -5697,6 +7268,11 @@ run_urgent_mark() {
   # the first writer's. A failure is a warning, never a stop.
   local src tmp
   [ -n "${MANIFEST:-}" ] && [ -n "${RUN_DIR:-}" ] || return 0
+  # A memo with no `급한 런` row answers "not urgent" without the pipeline.
+  if manifest_memo_on; then
+    manifest_memo_all_into src "UR	"
+    [ -n "$src" ] || return 0
+  fi
   src=$(manifest_urgent_source 2>/dev/null) || src=""
   [ -n "$src" ] || return 0
   [ -e "$RUN_DIR/urgent" ] || [ -L "$RUN_DIR/urgent" ] && return 0
@@ -5709,7 +7285,7 @@ run_urgent_mark() {
 }
 
 rundir_init() {
-  RUN_DIR=$(rundir_of_run_id "$RUN_ID") \
+  rundir_of_run_id_into RUN_DIR "$RUN_ID" \
     || die "런 id 에 경로 성분이 있습니다 — 런 디렉터리 이름은 한 칸이어야 합니다: $RUN_ID"
   # `digest/` IS A QUARANTINE, not a tidier layout. The gate's `--emit-digest`
   # write is graded by nothing, guarded by nothing and recorded in no ledger
@@ -5734,13 +7310,16 @@ rundir_init() {
   # `halt/shift/` holds the halt records the gate writes for a routing shift
   # that stops one segment; the gate refuses to write one anywhere but a real
   # directory at that place, so the driver makes it with the rest.
-  mkdir -p "$RUN_DIR/halt" "$RUN_DIR/halt/shift" "$RUN_DIR/log" "$RUN_DIR/digest" "$RUN_DIR/shared"
+  # A run directory that already holds all five is left as it is without a fork.
+  [ -d "$RUN_DIR/halt/shift" ] && [ -d "$RUN_DIR/log" ] && [ -d "$RUN_DIR/digest" ] \
+    && [ -d "$RUN_DIR/shared" ] \
+    || mkdir -p "$RUN_DIR/halt" "$RUN_DIR/halt/shift" "$RUN_DIR/log" "$RUN_DIR/digest" "$RUN_DIR/shared"
   # The urgency marker the router reads, from the manifest's `급한 런` row, on
   # every entry and only when absent.
   run_urgent_mark
   LOG_FILE="$RUN_DIR/log/driver.log"
   spawn_drop_dead_waiters
-  printf '%s\n' "$(now_epoch)" > "$RUN_DIR/started-at"
+  date -u +%s > "$RUN_DIR/started-at"
   # The lane this run opened in, and the orchestrator directory it actually
   # loaded. `config-dir` is tier 2 of `resolve_account`, and it is written HERE
   # — before any stage exists, so the tiers below it decide the value exactly
@@ -5981,8 +7560,17 @@ run_routed() {
   # ask the build switch asks this instead; a run with no record is unrouted.
   local rec=""
   [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/routing-guard" ] || return 1
-  rec=$( { head -1 "$RUN_DIR/routing-guard" 2>/dev/null || true; } | tr -d '[:space:]')
+  run_record_flag_into rec "$RUN_DIR/routing-guard"
   [ "$rec" = "1" ]
+}
+
+run_record_flag_into() {
+  # run_record_flag_into <out-var> <file> — the file's first line with every
+  # whitespace character removed, empty when it cannot be read: what
+  # `head -1 <file> | tr -d '[:space:]'` prints, read with the builtin.
+  local __rrf_l=''
+  { IFS= read -r __rrf_l || :; } 2>/dev/null < "$2" || __rrf_l=''
+  printf -v "$1" '%s' "${__rrf_l//[[:space:]]/}"
 }
 
 run_ci_layer() {
@@ -5992,7 +7580,7 @@ run_ci_layer() {
   local rec=""
   run_routed && return 0
   [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/ci-layer" ] && [ ! -e "$RUN_DIR/fixed-graph" ] || return 1
-  rec=$( { head -1 "$RUN_DIR/ci-layer" 2>/dev/null || true; } | tr -d '[:space:]')
+  run_record_flag_into rec "$RUN_DIR/ci-layer"
   [ "$rec" = "1" ]
 }
 
@@ -6660,13 +8248,16 @@ lane_record_read() {
   # 한 함수인 이유는 두 단이 **같은** 처리를 받아야 하기 때문이다. 나란한 두 블록은
   # 한쪽만 고쳐도 통과하고, 그때 아래 주석의 진술은 절반만 참인 채로 남는다.
   #
-  # `[ -r ]` 검사와 `sed` 종료 상태 검사는 서로의 중복 커버다 — 실측으로 확인했다:
-  # 어느 한쪽을 지워도 거부는 그대로 나고 거부 사유 문면만 바뀐다. 둘 다 두는 이유는
-  # 두 실패가 같은 것이 아니기 때문이다. 「열 수 없다」는 권한이고 「읽다 실패했다」는
-  # 그 밖의 모든 것이며, 무인 런의 아침 감사에서 그 둘은 다른 행동을 부른다.
-  # `sed` 의 종료 상태는 `rc=$?` 로 따로 받지 않고 `|| rc=$?` 로 받는다. 이 파일은
-  # `set -e` 아래 돌므로 실패한 대입은 다음 줄이 실행되기 전에 셸을 끝내고, 그러면
-  # 이 함수가 존재하는 이유인 「읽기 실패」 분기가 도달 불가가 된다.
+  # `[ -r ]` 검사와 첫 줄 읽기의 종료 상태 검사는 서로의 중복 커버다 — 어느 한쪽을
+  # 지워도 거부는 그대로 나고 거부 사유 문면만 바뀐다. 둘 다 두는 이유는 두 실패가
+  # 같은 것이 아니기 때문이다. 「열 수 없다」는 권한이고 「읽다 실패했다」는 그 밖의
+  # 모든 것이며, 무인 런의 아침 감사에서 그 둘은 다른 행동을 부른다.
+  # 첫 줄은 내장 `read` 로 읽는다. 개행 없이 끝나는 마지막 줄도 `read` 가 값을 채운 뒤
+  # rc 1 을 내므로, 값이 있거나 파일이 비어 있으면 읽기 성공으로 본다. 그 밖의 rc 1 과
+  # 리다이렉션 실패는 「읽기 실패」다. 종료 상태는 `rc=$?` 로 따로 받지 않고
+  # `|| rc=$?` 로 받는다. 이 파일은 `set -e` 아래 돌므로 실패한 명령은 다음 줄이
+  # 실행되기 전에 셸을 끝내고, 그러면 이 함수가 존재하는 이유인 「읽기 실패」 분기가
+  # 도달 불가가 된다.
   local f="$1" src="$2" harm="$3" v rc
   LANE_RECORD=""
   [ -f "$f" ] || return 2
@@ -6675,7 +8266,8 @@ lane_record_read() {
     return 1
   fi
   rc=0
-  v=$(sed -n '1p' "$f" 2>/dev/null) || rc=$?
+  v=''
+  { IFS= read -r v || [ -n "$v" ] || [ ! -s "$f" ]; } 2>/dev/null < "$f" || rc=$?
   if [ "$rc" != "0" ]; then
     warn "$src 를 읽는 중 실패했습니다(rc=$rc): $f — 폴백하지 않고 정지합니다(폴백하면 $harm)"
     return 1
@@ -7175,6 +8767,11 @@ spawn_route_grant() {
   # the lease goes back and the stage parks with the lane and the cause.
   local vwhy vrc=0
   vwhy=$(run_gate_call gate_visual_lane_commit "$kind" "$env") || vrc=$?
+  # A MOVE THE DOCUMENT'S ACCOUNT RECORD WAITS FOR goes in after it. This path
+  # carries no answer card, so the answer line is empty.
+  [ "$vrc" != "0" ] \
+    || vwhy=$(run_gate_call gate_visual_move_commit "$kind" "$(printf '%s' "$env" | jq -r '.config_dir // empty' 2>/dev/null)" '' "$env") \
+    || vrc=$?
   if [ "$vrc" != "0" ]; then
     STAGE_SPAWN_PARK_REASON=${vwhy:-"이관 기록 미작성 — 게이트 호출이 rc=$vrc 로 끝났다"}
     warn "$did: $STAGE_SPAWN_PARK_REASON — 띄우지 않습니다"
@@ -7461,34 +9058,60 @@ report_visual_migration() {
   # record holds the latest lane's account only, so an earlier migration's line
   # — its new lane differs from `**레인**` — and a record with no `**계정**`
   # carry no owner rather than a wrong one.
+  #
+  # A MOVE (the cause `이동`) with the lane `-` was made with routing off and
+  # pins no lane: its line reads `이동 → <local part>` instead of `- → -`, and
+  # its owner names the account's local part with no lane. A router migration
+  # line followed by a move line, whose own migration did not finish, was
+  # replaced by the move — the move's line migrates the canvases instead — so
+  # it is reported as `이동으로 대체됨`, never as an unfinished migration.
   local rec="$RUN_DIR/visual-lane" lines line rest s pair why from to prog where
-  local cur_lane acct owner
+  local cur_lane acct owner shown i n
+  local -a all=() whys=()
   [ -f "$rec" ] || return 0
   lines=$(grep -E '^\*\*이관\*\*: [0-9]+ · ' "$rec" 2>/dev/null) || return 0
   cur_lane=$(sed -n 's/^\*\*레인\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
   acct=$(sed -n 's/^\*\*계정\*\*: //p' "$rec" 2>/dev/null | tail -n 1)
   while IFS= read -r line; do
     [ -n "$line" ] || continue
+    all+=("$line")
+    rest=${line#\*\*이관\*\*: }
+    rest=${rest#* · }; rest=${rest#* · }
+    whys+=("${rest%% · *}")
+  done <<EOF
+$lines
+EOF
+  n=${#all[@]}
+  for (( i = 0; i < n; i++ )); do
+    line=${all[$i]}
     rest=${line#\*\*이관\*\*: }
     s=${rest%% · *}; rest=${rest#* · }
     pair=${rest%% · *}; rest=${rest#* · }
     why=${rest%% · *}
     from=${pair%% → *}; to=${pair##* → }
     prog="$RUN_DIR/visual-migration/$s.md"
+    shown="$from → $to"
+    if [ "$why" = 이동 ] && [ "$from" = "-" ] && [ "$to" = "-" ]; then
+      shown="이동 → ${acct%%@*}"
+    fi
     owner=""
     if [ -n "$acct" ] && [ "$to" = "$cur_lane" ]; then
-      owner=" — 새 캔버스는 레인 $to 의 계정 $acct 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+      if [ "$to" = "-" ]; then
+        owner=" — 새 캔버스는 계정 ${acct%%@*} 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+      else
+        owner=" — 새 캔버스는 레인 $to 의 계정 $acct 소유이고 공유되지 않았습니다 — 그 계정으로 claude.ai 에 로그인해 봅니다"
+      fi
     fi
     if grep -qxF '**완료**: 예' "$prog" 2>/dev/null; then
       where=$(report_visual_latest_verdict)
       [ -n "$where" ] || where=$(visual_sidecar_path "${DOC:-}" 2>/dev/null || printf '(사이드카 경로 없음)')
-      report_append "시각 발행 이관" "계정을 이관했고 캔버스 URL 이 바뀌었습니다 — $from → $to($why), 새 URL 은 $where$owner"
+      report_append "시각 발행 이관" "계정을 이관했고 캔버스 URL 이 바뀌었습니다 — $shown($why), 새 URL 은 $where$owner"
+    elif [ "$why" != 이동 ] && [ $(( i + 1 )) -lt "$n" ] && [ "${whys[$(( i + 1 ))]}" = 이동 ]; then
+      report_append "시각 발행 이관" "이동으로 대체됨 — $shown($why) 의 캔버스 이관은 뒤이은 계정 이동이 대신했습니다"
     else
-      report_append "시각 발행 이관" "계정 이관이 정해졌으나 캔버스 이관이 끝나지 않았습니다 — $from → $to($why), 진행 파일 $prog$owner"
+      report_append "시각 발행 이관" "계정 이관이 정해졌으나 캔버스 이관이 끝나지 않았습니다 — $shown($why), 진행 파일 $prog$owner"
     fi
-  done <<EOF
-$lines
-EOF
+  done
 }
 
 report_visual_latest_verdict() {
@@ -8020,20 +9643,32 @@ home_alias() {
 }
 
 alias_root() {
-  local a="$1" wt cg
-  { [ -z "$MANIFEST" ] || [ "$a" = "." ]; } && { main_root; return 0; }
-  wt=$(target_field "$a" '메인 워크트리')
-  [ -n "$wt" ] || return 1
+  local r
+  alias_root_into r "$1" || return 1
+  printf '%s\n' "$r"
+}
+
+alias_root_into() {
+  # alias_root_into <out-var> <alias> — what `alias_root` prints, without its
+  # newline, assigned to <out-var>; rc 1 when the target row names no main
+  # worktree. The common git directory comes from `dir_common_git_into`, so a
+  # root asked again within one process asks git once.
+  local __ari_wt __ari_cg
+  if [ -z "$MANIFEST" ] || [ "$2" = "." ]; then
+    printf -v "$1" '%s' "$(main_root)"; return 0
+  fi
+  target_field_into __ari_wt "$2" '메인 워크트리'
+  [ -n "$__ari_wt" ] || return 1
   # `dirname` by parameter expansion, with its answers kept: `.` for an empty
   # value (a worktree git could not read) or one without a slash, `/` for a
   # directory right under the root. The gate resolves a root several times on
   # every act, and the external `dirname` was one process each time.
-  cg=$(cd "$wt" && git rev-parse --path-format=absolute --git-common-dir) || cg=''
-  case "$cg" in
-    */*) cg=${cg%/*}; [ -n "$cg" ] || cg=/ ;;
-    *) cg=. ;;
+  dir_common_git_into __ari_cg "$__ari_wt"
+  case "$__ari_cg" in
+    */*) __ari_cg=${__ari_cg%/*}; [ -n "$__ari_cg" ] || __ari_cg=/ ;;
+    *) __ari_cg=. ;;
   esac
-  printf '%s\n' "$cg"
+  printf -v "$1" '%s' "$__ari_cg"
 }
 
 # The `-R` argument. Deriving it from the origin URL is the fallback, not the
@@ -8514,30 +10149,40 @@ stage_config_dir_of() {
 # this function replaced, unchanged, and to `generic` when that matches nothing
 # either — so an id outside the table behaves as it did before.
 stage_kind_of() {
-  local stage="$1" head
-  head="${stage%%:*}"
-  head="${head%%.*}"
-  case "$head" in
-    S1design) printf 'design'; return 0 ;;
-    S2)       printf 'audit'; return 0 ;;
-    S2split)  printf 'split'; return 0 ;;
-    S2V)      printf 'visual'; return 0 ;;
-    S2P)      printf 'visual-publish'; return 0 ;;
-    S4)     printf 'implement'; return 0 ;;
-    S5|S5R)   printf 'review'; return 0 ;;
-    S5F)      printf 'lead-fix'; return 0 ;;
-    "S1'"|S0R|S2R) printf 'reconverge'; return 0 ;;
+  local k
+  stage_kind_of_into k "${1:-}"
+  printf '%s' "$k"
+}
+
+stage_kind_of_into() {
+  # stage_kind_of_into <out-var> <stage id> — `stage_kind_of`, assigned instead
+  # of printed.
+  local __sko_stage="$2" __sko_head __sko_k
+  __sko_head="${__sko_stage%%:*}"
+  __sko_head="${__sko_head%%.*}"
+  case "$__sko_head" in
+    S1design) __sko_k='design' ;;
+    S2)       __sko_k='audit' ;;
+    S2split)  __sko_k='split' ;;
+    S2V)      __sko_k='visual' ;;
+    S2P)      __sko_k='visual-publish' ;;
+    S4)       __sko_k='implement' ;;
+    S5|S5R)   __sko_k='review' ;;
+    S5F)      __sko_k='lead-fix' ;;
+    "S1'"|S0R|S2R) __sko_k='reconverge' ;;
+    *)
+      case "$__sko_stage" in
+        *split*)                __sko_k='split' ;;
+        *design-audit*|*audit*) __sko_k='audit' ;;
+        *reconverge*)           __sko_k='reconverge' ;;
+        *visual*)               __sko_k='visual' ;;
+        *design*)               __sko_k='design' ;;
+        *implement*)            __sko_k='implement' ;;
+        *review*)               __sko_k='review' ;;
+        *)                      __sko_k='generic' ;;
+      esac ;;
   esac
-  case "$stage" in
-    *split*)                printf 'split' ;;
-    *design-audit*|*audit*) printf 'audit' ;;
-    *reconverge*)           printf 'reconverge' ;;
-    *visual*)               printf 'visual' ;;
-    *design*)               printf 'design' ;;
-    *implement*)            printf 'implement' ;;
-    *review*)               printf 'review' ;;
-    *)                      printf 'generic' ;;
-  esac
+  printf -v "$1" '%s' "$__sko_k"
 }
 
 # --- effort and model: what every stage, shift and judgment call is launched at
@@ -8565,6 +10210,10 @@ stage_kind_of() {
 # The prompt cache lifetime is one value for every kind, the shift and the
 # judgment calls included: `5m`, unless `CC_ORCH_PROMPT_CACHE_TTL` names `1h`,
 # or `auto` to leave it to the CLI's own rule. Any other value is ignored.
+#
+# `CC_ORCH_CACHE_KEEPALIVE=off` drops the marker that lets an implementation or
+# lead-fix lead be woken while it waits, so that its cache stays alive
+# (`hooks/stage-cache-keepalive.sh`). Any other value leaves it on.
 stage_effort_of() {
   # stage_effort_of <kind> — the level, or nothing when the switch is off.
   local kind="$1" sw="${CC_ORCH_STAGE_EFFORT:-}" v rest item
@@ -8660,6 +10309,30 @@ stage_cache_ttl_env() {
   else
     unset CLAUDE_CODE_PROMPT_CACHE_TTL
   fi
+  return 0
+}
+
+stage_cache_keepalive_env() {
+  # stage_cache_keepalive_env <kind> — exports the marker the keepalive hook
+  # reads and the CLI's cap on turns `Stop` hooks continue in a row, for
+  # `implement` and `lead-fix`; unsets both for every other kind and under
+  # `CC_ORCH_CACHE_KEEPALIVE=off`. Always returns 0.
+  #
+  # THE CAP GOES WITH THE MARKER. The CLI ignores the ninth wake in a row by
+  # default, about 37 minutes into a wait; 31 lets the hook's own cap of 30
+  # come first. No other `Stop` hook of this plugin ends with 2 in a stage.
+  #
+  # UNSETTING MATTERS as it does above: a shift or a judgment call launched
+  # from inside an implementation stage inherits both. The same rule holds for
+  # where to call it: only inside a process that exists to launch the CLI.
+  case "${1:-}:${CC_ORCH_CACHE_KEEPALIVE:-}" in
+    implement:off|lead-fix:off)
+      unset CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ;;
+    implement:*|lead-fix:*)
+      export CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 ;;
+    *)
+      unset CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ;;
+  esac
   return 0
 }
 
@@ -9007,6 +10680,7 @@ stage_spawn() {
 
 $thp_par"
   ( cd "$cwd" && stage_cache_ttl_env \
+      && stage_cache_keepalive_env "$kind" \
       && { if [ -n "$reentry_card" ]; then export CC_PIPELINE_REENTRY_CARD="$reentry_card"; else unset CC_PIPELINE_REENTRY_CARD; fi; } \
       && CLAUDE_CONFIG_DIR="$cfg" CC_PIPELINE_STAGE_ID="$stage#$attempt" \
       CC_PIPELINE_RUN_ID="$RUN_ID" CC_PIPELINE_GRANT="$GRANT" \
@@ -9524,6 +11198,23 @@ visual_lane_doc_field() {
   val=$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   [ -n "$val" ] || return 1
   printf '%s\n' "$val"
+}
+
+visual_move_wait() {
+  # visual_move_wait — `<account> <earlier address>` when the document's account
+  # record waits for a move (`**이동**: 대기 · 이전 <address>`, written by
+  # `visual-config.sh move` outside a run), read with `visual-config.sh expect
+  # <doc> --move`, the helper's own rule for that record. rc 1 and nothing
+  # printed when no move waits or there is no design document; rc 2 when the
+  # record does not parse or the helper failed.
+  local out
+  [ -n "${DOC:-}" ] || return 1
+  out=$(CC_PIPELINE_RUN_DIR="${RUN_DIR:-}" bash "$ORCH_DIR/visual-config.sh" expect "$DOC" --move 2>/dev/null) || return 2
+  case "$out" in
+    없음) return 1 ;;
+    '대기 '?*' '?*) printf '%s\n' "${out#대기 }"; return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
 visual_sidecar_reviewed() {
@@ -11541,17 +13232,43 @@ deadline_instant() {
 # with no bound at all. The manifest check refuses such a value before start;
 # this branch is what is left when the read still fails during the run — jq gone
 # from PATH, say — and it must not turn into a night with no bound.
+#
+# Callers read it as `$(deadline_epoch)`, so a test can replace this one
+# function to stand in a deadline; the reading itself is `deadline_epoch_into`.
 deadline_epoch() {
-  local dl u
-  [ -n "$MANIFEST" ] || { printf ''; return 0; }
-  dl=$(manifest_field '인가' '벽시계 마감')
-  [ -n "$dl" ] && [ "$dl" != "없음" ] || { printf ''; return 0; }
-  u=$(deadline_instant "$dl")
-  if [ -z "$u" ]; then
-    warn "벽시계 마감을 시각으로 읽지 못했습니다 ($dl) — 마감이 지난 것으로 다룹니다"
-    printf '0'; return 0
-  fi
+  local u
+  deadline_epoch_into u
   printf '%s' "$u"
+}
+
+# The last `벽시계 마감` text `deadline_epoch_into` converted and its epoch.
+# Parsing memo only: the text is read from the manifest on every call, the
+# conversion of one text is the same instant whenever it is made, and a text
+# that did not convert is not kept, so it is tried again.
+DEADLINE_INSTANT_MEMO_IN=''
+DEADLINE_INSTANT_MEMO_OUT=''
+DEADLINE_INSTANT_MEMO_HAVE=0
+
+deadline_epoch_into() {
+  # deadline_epoch_into <out-var> — `deadline_epoch`, assigned instead of
+  # printed, with the same warning on an unreadable value.
+  local __dee_dl __dee_u
+  if [ -z "$MANIFEST" ]; then printf -v "$1" '%s' ''; return 0; fi
+  manifest_field_into __dee_dl '인가' '벽시계 마감'
+  if [ -z "$__dee_dl" ] || [ "$__dee_dl" = "없음" ]; then printf -v "$1" '%s' ''; return 0; fi
+  if [ "$DEADLINE_INSTANT_MEMO_HAVE" = 1 ] && [ "$DEADLINE_INSTANT_MEMO_IN" = "$__dee_dl" ]; then
+    __dee_u="$DEADLINE_INSTANT_MEMO_OUT"
+  else
+    __dee_u=$(deadline_instant "$__dee_dl")
+    if [ -n "$__dee_u" ]; then
+      DEADLINE_INSTANT_MEMO_IN="$__dee_dl"; DEADLINE_INSTANT_MEMO_OUT="$__dee_u"; DEADLINE_INSTANT_MEMO_HAVE=1
+    fi
+  fi
+  if [ -z "$__dee_u" ]; then
+    warn "벽시계 마감을 시각으로 읽지 못했습니다 ($__dee_dl) — 마감이 지난 것으로 다룹니다"
+    printf -v "$1" '%s' '0'; return 0
+  fi
+  printf -v "$1" '%s' "$__dee_u"
 }
 
 past_deadline() {
@@ -11586,72 +13303,116 @@ readonly EXPECTED_DURATION_REVIEW_S=283
 readonly EXPECTED_DURATION_RECONVERGE_S=308
 readonly EXPECTED_DURATION_GENERIC_S=364
 
-stage_duration_class() {
-  # stage_duration_class <kind> — one of the six classes above.
-  case "${1:-}" in
-    design|audit|implement|review|reconverge) printf '%s' "$1" ;;
-    *) printf 'generic' ;;
-  esac
-}
+# The jq definition that reads the samples: one sample line in, its
+# duration in whole seconds out, or nothing when the line is not a sample. A
+# line is `<session id><US><last result line of the stream>`; it counts when
+# the result line is a JSON object whose `session_id` is that id and whose
+# `duration_ms` is a number that floors to a digit string.
+readonly STAGE_SAMPLE_JQ_DEF='def stage_sample_seconds:
+  (index("\u001f")) as $i
+  | .[:$i] as $sid
+  | (.[$i + 1:] | try fromjson catch null) as $o
+  | select(($o | type) == "object")
+  | ($o.session_id // null) as $s
+  | select((($s | type) == "string" and ($s | sub("\n+$"; "")) == $sid)
+           or (($s | type) == "number" and ($s | tostring) == $sid))
+  | ($o.duration_ms // null)
+  | select(type == "number")
+  | floor
+  | select(tostring | test("^[0-9]+$"))
+  | (. / 1000 | floor);'
 
-stage_run_durations() {
-  # stage_run_durations <class> — one line per stage of this run in that class
-  # that ended `정상 완료`: its duration in whole seconds. A gate row names its
-  # kind in `종류`; a driver row names a kind code in `스테이지`, read through
-  # `stage_kind_of`. The stream is `log/<id>#<attempt>.json` with the id from
-  # `파견 id` when the row has one and from `스테이지` otherwise, and it counts
-  # only when its last result line carries the row's session id — a stream that
-  # cannot be joined to its row is not a sample.
-  local want="$1" row kind cls key att sid res rsid ms
-  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    kind=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *종류=//p' | sed 's/[[:space:]]*$//' | tail -1)
-    key=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *파견 id=//p' | sed 's/[[:space:]]*$//' | tail -1)
-    [ -n "$key" ] || key=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *스테이지=//p' | sed 's/[[:space:]]*$//' | tail -1)
-    [ -n "$kind" ] || kind=$(stage_kind_of "$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *스테이지=//p' | sed 's/[[:space:]]*$//' | tail -1)")
-    cls=$(stage_duration_class "$kind")
-    [ "$cls" = "$want" ] || continue
-    att=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *실행 버전=//p' | sed 's/[[:space:]]*$//' | tail -1)
-    sid=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *세션 id=//p' | sed 's/[[:space:]]*$//' | tail -1)
-    case "$sid" in ''|미상|-) continue ;; esac
-    [ -n "$key" ] && [ -n "$att" ] || continue
-    res=$( { grep '"type":"result"' "$RUN_DIR/log/$key#$att.json" 2>/dev/null || true; } | tail -1)
-    [ -n "$res" ] || continue
-    rsid=$(printf '%s' "$res" | jq -r '.session_id // empty' 2>/dev/null || true)
-    [ "$rsid" = "$sid" ] || continue
-    ms=$(printf '%s' "$res" | jq -r '.duration_ms // empty | if type == "number" then floor else empty end' 2>/dev/null || true)
-    case "$ms" in ''|*[!0-9]*) continue ;; esac
-    printf '%s\n' "$(( ms / 1000 ))"
-  done <<EOF
-$( { grep -E '^- `stage-result`' "$LEDGER" 2>/dev/null || true; } | { grep -F '종단 부류=정상 완료' || true; } )
-EOF
+stage_run_samples_into() {
+  # stage_run_samples_into <out-var> <class> — the duration samples of this
+  # run's stages in that class (design, audit, implement, review, reconverge,
+  # or generic for every other kind), one line per `stage-result` row that
+  # ended `정상 완료` and carries a session id and a stream: the row's session
+  # id, a unit separator, and the last result line of its stream. A gate row
+  # names its kind in `종류`; a driver row names a kind code in `스테이지`, read
+  # through `stage_kind_of`. The stream is `log/<id>#<attempt>.json` with the id
+  # from `파견 id` when the row has one and from `스테이지` otherwise; a sample
+  # counts only when that result line carries the row's session id
+  # (`stage_sample_seconds`). One `awk` reads the ledger and every row's
+  # stream. Every field is the last `<key>=` of the row with leading blanks and
+  # trailing whitespace cut.
+  local __srs_out="$1" __srs_want="$2" __srs_all __srs_acc='' __srs_kind __srs_st __srs_sid __srs_res
+  if [ -z "${LEDGER:-}" ] || [ ! -f "$LEDGER" ]; then printf -v "$__srs_out" '%s' ''; return 0; fi
+  __srs_all=$(LC_ALL=C awk -v dir="${RUN_DIR:-}/log/" '
+    function fld(k,   i, p, v, out) {
+      out = ""
+      for (i = 1; i <= n; i++) {
+        p = a[i]; sub(/^ */, "", p)
+        if (index(p, k "=") == 1) { v = substr(p, length(k) + 2); sub(/[[:space:]]+$/, "", v); out = v }
+      }
+      return out
+    }
+    index($0, "- `stage-result`") == 1 && index($0, "종단 부류=정상 완료") > 0 {
+      n = split($0, a, "|")
+      kind = fld("종류"); st = fld("스테이지"); key = fld("파견 id"); if (key == "") key = st
+      att = fld("실행 버전"); sid = fld("세션 id"); res = ""
+      if (key != "" && att != "" && sid != "" && sid != "미상" && sid != "-") {
+        f = dir key "#" att ".json"
+        while ((getline l < f) > 0) if (index(l, "\"type\":\"result\"") > 0) res = l
+        close(f)
+      }
+      if (res != "") print kind "\037" st "\037" sid "\037" res
+    }' "$LEDGER" 2>/dev/null) || __srs_all=''
+  if [ -n "$__srs_all" ]; then
+    while IFS=$'\037' read -r __srs_kind __srs_st __srs_sid __srs_res; do
+      [ -n "$__srs_kind" ] || stage_kind_of_into __srs_kind "$__srs_st"
+      case "$__srs_kind" in
+        design|audit|implement|review|reconverge) ;;
+        *) __srs_kind=generic ;;
+      esac
+      [ "$__srs_kind" = "$__srs_want" ] || continue
+      __srs_acc="$__srs_acc$__srs_sid"$'\037'"$__srs_res"$'\n'
+    done <<< "$__srs_all"
+  fi
+  printf -v "$__srs_out" '%s' "${__srs_acc%$'\n'}"
 }
 
 stage_expected_duration() {
   # stage_expected_duration <kind> — E in seconds: the median of this run's own
   # finished stages of the same class, the class constant when there are none.
   # With an even count the median is the lower middle value.
-  local cls med
-  cls=$(stage_duration_class "${1:-}")
-  med=$(stage_run_durations "$cls" | sort -n | awk '{ v[NR] = $1 } END { if (NR > 0) print v[int((NR + 1) / 2)] }')
-  if [ -n "$med" ]; then printf '%s' "$med"; return 0; fi
-  case "$cls" in
-    design)     printf '%s' "$EXPECTED_DURATION_DESIGN_S" ;;
-    audit)      printf '%s' "$EXPECTED_DURATION_AUDIT_S" ;;
-    implement)  printf '%s' "$EXPECTED_DURATION_IMPLEMENT_S" ;;
-    review)     printf '%s' "$EXPECTED_DURATION_REVIEW_S" ;;
-    reconverge) printf '%s' "$EXPECTED_DURATION_RECONVERGE_S" ;;
-    *)          printf '%s' "$EXPECTED_DURATION_GENERIC_S" ;;
+  local e
+  stage_expected_duration_into e "${1:-}"
+  printf '%s' "$e"
+}
+
+stage_expected_duration_into() {
+  # stage_expected_duration_into <out-var> <kind> — `stage_expected_duration`,
+  # assigned instead of printed. The samples and their median take one `awk`
+  # and one `jq` whatever the number of finished stages.
+  local __sed_out="$1" __sed_cls __sed_samples __sed_med=''
+  case "${2:-}" in
+    design|audit|implement|review|reconverge) __sed_cls="$2" ;;
+    *) __sed_cls=generic ;;
+  esac
+  stage_run_samples_into __sed_samples "$__sed_cls"
+  if [ -n "$__sed_samples" ]; then
+    __sed_med=$(jq -nrR "$STAGE_SAMPLE_JQ_DEF"'
+      [inputs | stage_sample_seconds] | sort
+      | if length > 0 then .[((length + 1) / 2 | floor) - 1] else empty end' 2>/dev/null <<< "$__sed_samples") || __sed_med=''
+  fi
+  if [ -n "$__sed_med" ]; then printf -v "$__sed_out" '%s' "$__sed_med"; return 0; fi
+  case "$__sed_cls" in
+    design)     printf -v "$__sed_out" '%s' "$EXPECTED_DURATION_DESIGN_S" ;;
+    audit)      printf -v "$__sed_out" '%s' "$EXPECTED_DURATION_AUDIT_S" ;;
+    implement)  printf -v "$__sed_out" '%s' "$EXPECTED_DURATION_IMPLEMENT_S" ;;
+    review)     printf -v "$__sed_out" '%s' "$EXPECTED_DURATION_REVIEW_S" ;;
+    reconverge) printf -v "$__sed_out" '%s' "$EXPECTED_DURATION_RECONVERGE_S" ;;
+    *)          printf -v "$__sed_out" '%s' "$EXPECTED_DURATION_GENERIC_S" ;;
   esac
 }
 
-wait_ready_at() {
-  # wait_ready_at <until> <now> — the release time a waiter plans on: the
-  # router's `until` when it is a number later than now, now otherwise.
-  local u="${1:-}" now="$2"
-  case "$u" in ''|*[!0-9]*) printf '%s' "$now"; return 0 ;; esac
-  if [ "$u" -gt "$now" ]; then printf '%s' "$u"; else printf '%s' "$now"; fi
+wait_ready_at_into() {
+  # wait_ready_at_into <out-var> <until> <now> — the release time a waiter
+  # plans on, assigned to <out-var>: the router's `until` when it is a number
+  # later than now, now otherwise.
+  local __wra_u="${2:-}" __wra_now="$3"
+  case "$__wra_u" in ''|*[!0-9]*) printf -v "$1" '%s' "$__wra_now"; return 0 ;; esac
+  if [ "$__wra_u" -gt "$__wra_now" ]; then printf -v "$1" '%s' "$__wra_u"; else printf -v "$1" '%s' "$__wra_now"; fi
 }
 
 wait_past_deadline() {
@@ -11669,11 +13430,19 @@ wait_request_deadline() {
   # carries, `{deadline_epoch, expected_duration_s}`, or `null` when the run has
   # no deadline. With it the router parks a wait whose release cannot finish in
   # time on the first question, not only on the waiter's own turn.
-  local d e
-  d=$(deadline_epoch)
-  [ -n "$d" ] || { printf 'null'; return 0; }
-  e=$(stage_expected_duration "${1:-}")
-  printf '{"deadline_epoch":%s,"expected_duration_s":%s}' "$d" "$e"
+  local r
+  wait_request_deadline_into r "${1:-}"
+  printf '%s' "$r"
+}
+
+wait_request_deadline_into() {
+  # wait_request_deadline_into <out-var> <kind> — `wait_request_deadline`,
+  # assigned instead of printed.
+  local __wrd_d __wrd_e
+  __wrd_d=$(deadline_epoch)
+  if [ -z "$__wrd_d" ]; then printf -v "$1" '%s' 'null'; return 0; fi
+  stage_expected_duration_into __wrd_e "${2:-}"
+  printf -v "$1" '{"deadline_epoch":%s,"expected_duration_s":%s}' "$__wrd_d" "$__wrd_e"
 }
 
 kind_pin_resolve() {
@@ -11690,14 +13459,46 @@ kind_pin_resolve() {
   # the host file. A run-local record that exists but does not parse is a
   # failure, never a fall back to the next source.
   #
+  # WHILE A MOVE WAITS, THE MOVE'S PIN COMES FIRST. A person's `move` outside
+  # the run pins the document-level record to a lane logged in as the move's
+  # account, but the run-local record may already exist — the first grant's
+  # `**승계**` line or a router migration inside the run wrote it — and the pin
+  # is not migrated while the move waits, so reading it first would keep the
+  # earlier account's lane and park every launch on the move commit's login
+  # check. So when the account record waits for a move, the run-local record's
+  # `**계정**` differs from the move's account and the document-level record's
+  # `**계정**` equals it (case-folded), the document-level `**레인**` is the
+  # pin. A move read that fails (rc 2), or a run-local record whose
+  # `**계정**` does not read, is a failure like an unreadable record.
+  #
   # `CC_PIPELINE_RUN_DIR` IS ALWAYS ASSIGNED ON THE CALL, inherited or not: this
   # runs in the driver and the gate, whose environment may lack this run's value
   # or hold one a routing shift handed down, and `visual-config.sh` finds the
   # record by that variable alone.
   [ "${1:-}" = "visual-publish" ] || return 0
-  local lane dl
+  local lane dl w wrc target racct dlane dacct
   if [ -n "${RUN_DIR:-}" ] && [ -e "$RUN_DIR/visual-lane" ]; then
     lane=$(CC_PIPELINE_RUN_DIR="$RUN_DIR" bash "$ORCH_DIR/visual-config.sh" lane 2>/dev/null) || return 1
+    wrc=0
+    w=$(visual_move_wait) || wrc=$?
+    case "$wrc" in
+      0)
+        target=$(printf '%s' "${w%% *}" | tr '[:upper:]' '[:lower:]')
+        racct=$(sed -n 's/^\*\*계정\*\*: //p' "$RUN_DIR/visual-lane" 2>/dev/null | tail -n 1 \
+                  | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+        [ -n "$racct" ] || return 1
+        if [ "$racct" != "$target" ] \
+           && dl=$(visual_lane_doc_path "${DOC:-}" 2>/dev/null) \
+           && dlane=$(visual_lane_doc_field "$dl" 레인) \
+           && dacct=$(visual_lane_doc_field "$dl" 계정) \
+           && [ "$(printf '%s' "$dacct" | tr '[:upper:]' '[:lower:]')" = "$target" ]; then
+          printf '%s run-record\n' "$dlane"
+          return 0
+        fi
+        ;;
+      1) ;;
+      *) return 1 ;;
+    esac
     printf '%s run-record\n' "$lane"
     return 0
   fi
@@ -11768,16 +13569,27 @@ kind_pin_request_json() {
   # fail on it. A visual publish request with a pin also leaves the run's
   # visual pin record for that lane (`kind_pin_note`) before the JSON is
   # printed.
-  local lane src
+  #
+  # WHILE A MOVE WAITS THE PIN IS NOT MIGRATABLE. A person's move outside the
+  # run pinned this document to a lane logged in as the move's account (on a
+  # host with a cc-lane inventory; with none it pins no lane, and the pin is
+  # whatever `kind_pin_resolve` reads), and the
+  # router picks a migration lane by usage, never by account, so a migration
+  # would publish the canvases as another account. Without `migratable` the
+  # router keeps the pinned lane and waits or parks on it instead; the move's
+  # lane check at launch and the migration grant check below it stay the
+  # backstop.
+  local lane src mig=true
   [ "${1:-}" = "visual-publish" ] || { printf '{}'; return 0; }
   lane=$(kind_pin_lane_of "$1" 2>/dev/null || true)
   src=$(kind_pin_source_of "$1" 2>/dev/null || true)
   [ -z "$lane" ] || kind_pin_note "$lane"
-  jq -cn --arg pin "$lane" --arg src "$src" \
-    '{migratable: true}
+  if visual_move_wait >/dev/null; then mig=false; fi
+  jq -cn --arg pin "$lane" --arg src "$src" --argjson mig "$mig" \
+    '(if $mig then {migratable: true} else {} end)
      + (if $pin == "" then {} else {pin_lane: $pin} end)
      + (if $pin == "" or $src == "" then {} else {pin_source: $src} end)' 2>/dev/null \
-    || printf '{"migratable":true}'
+    || if [ "$mig" = true ]; then printf '{"migratable":true}'; else printf '{}'; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -11816,10 +13628,46 @@ wait_marker_set() {
   # those keys replaced (or added), atomically. rc 1 when there is no marker: a
   # marker that is gone has been taken by settlement or removed by its writer,
   # and is not brought back.
-  local f="$1" tmp
+  #
+  # When no new value holds a line break, the keys are applied here to the
+  # marker's lines read with builtins — each key, in order, rewrites its first
+  # line, drops its later ones, or is added at the end, as the `awk` below does
+  # per key — and the result is written to the temporary file once.
+  local f="$1" tmp nl=$'\n' __wms_l __wms_k __wms_d
+  local -a __wms_lines __wms_next
   shift
   [ -f "$f" ] || return 1
   tmp=$(mktemp "${f%/*}/.waiting.XXXXXX") || return 1
+  case "$#:$*" in
+    0:*|1:*|*"$nl"*|*$'\r'*) ;;
+    *)
+      __wms_lines=()
+      { while IFS= read -r __wms_l || [ -n "$__wms_l" ]; do
+          __wms_lines+=("$__wms_l")
+        done < "$f"; } 2>/dev/null || { rm -f "$tmp"; return 1; }
+      while [ "$#" -ge 2 ]; do
+        __wms_k="$1="; __wms_d=0; __wms_next=()
+        for __wms_l in ${__wms_lines[@]+"${__wms_lines[@]}"}; do
+          case "$__wms_l" in
+            "$__wms_k"*) [ "$__wms_d" = 1 ] || __wms_next+=("$__wms_k$2"); __wms_d=1 ;;
+            *) __wms_next+=("$__wms_l") ;;
+          esac
+        done
+        [ "$__wms_d" = 1 ] || __wms_next+=("$__wms_k$2")
+        __wms_lines=(${__wms_next[@]+"${__wms_next[@]}"})
+        shift 2
+      done
+      # Written to `<tmp>.n` and moved over the temporary file, as the `awk`
+      # arm does, so the marker keeps the mode that arm gives it.
+      if ! { printf '%s\n' "${__wms_lines[@]}" > "$tmp.n"; } 2>/dev/null \
+         || ! mv -f "$tmp.n" "$tmp"; then
+        rm -f "$tmp" "$tmp.n"; return 1
+      fi
+      [ -f "$f" ] || { rm -f "$tmp"; return 1; }
+      mv -f "$tmp" "$f"
+      return
+      ;;
+  esac
   if ! cp "$f" "$tmp"; then rm -f "$tmp"; return 1; fi
   while [ "$#" -ge 2 ]; do
     if ! WK="$1" WV="$2" awk 'BEGIN { p = ENVIRON["WK"] "=" }
@@ -11879,8 +13727,11 @@ wait_fifo_follow() {
   local m="$1" lin="$2" holder="$3" grp="$4" why="$5" kind="${6:-}" urg="${7:-}" nonce rec t
   [ "$urg" = "1" ] || urg=""
   [ -f "$m" ] || return 0
+  cc_waiting_field_into nonce "$m" '논스'; nonce="${nonce//[[:space:]]/}"
+  if [ "$grp" = "-" ]; then
+    [ "$why" = "host-saturated" ] || return 0
+  fi
   t="$(run_pace_root)/leases"
-  nonce=$(cc_waiting_field "$m" '논스' | tr -d '[:space:]')
   if [ "$grp" = "-" ]; then
     [ "$why" = "host-saturated" ] || return 0
     [ -n "$nonce" ] && [ "$nonce" != "-" ] || return 0
@@ -11960,24 +13811,31 @@ stage_wait_loop() {
   # sleep (so no `stage-wait` row lands after the end), and once more on a
   # grant, whose fresh lease is then given back.
   local key="$1" kind="$2" m="$3" ev="$4" bound="$5" hb="$6" dl="$7" stopfn="$8" endedfn="${9:-}"
+  #
+  # EVERY READING OF A TURN IS TAKEN WITHOUT A SUBSHELL: the marker's fields by
+  # a builtin read, the time from the memory clock (`cc_clock_now_into`, anchored
+  # here when nothing in this process anchored it yet), and the router's answer
+  # by one `jq` that returns every cell the turn uses.
   local lin holder stall chunk now upto ready e d slp t seen req env verdict why basis rdy gnonce wgrp
+  local rdl nm dg cells wreason wurg wres_has wres
   WAIT_LOOP_ENV=""
-  lin=$(cc_waiting_field "$m" '계보')
-  holder=$(cc_waiting_field "$m" '보유자' | tr -d '[:space:]')
+  cc_waiting_field_into lin "$m" '계보'
+  cc_waiting_field_into holder "$m" '보유자'; holder="${holder//[[:space:]]/}"
+  [ -n "${CC_CLOCK_EPOCH0:-}" ] || cc_clock_start
   while :; do
     if [ ! -f "$m" ]; then
       "$stopfn" "대기 표지가 사라졌다 — $key 는 기동하지 않는다"
       wait_drop "$m"; return 3
     fi
-    if ! stall=$(cc_effective_stall "$RUN_DIR"); then
+    if ! cc_effective_stall_into stall "$RUN_DIR"; then
       "$stopfn" "실효 정지 임계를 읽지 못해 대기를 이어 갈 수 없다 — $key 는 기동하지 않는다"
       wait_drop "$m"; return 3
     fi
-    chunk=$(cc_wait_chunk "$stall")
-    now=$(now_epoch)
-    upto=$(cc_waiting_field "$m" '까지' | tr -d '[:space:]')
-    ready=$(wait_ready_at "$upto" "$now")
-    e=$(stage_expected_duration "$kind")
+    cc_wait_chunk_into chunk "$stall"
+    cc_clock_now_into now
+    cc_waiting_field_into upto "$m" '까지'; upto="${upto//[[:space:]]/}"
+    wait_ready_at_into ready "$upto" "$now"
+    stage_expected_duration_into e "$kind"
     if wait_past_deadline "$ready" "$e"; then
       d=$(deadline_epoch)
       basis="계보=$lin ready_at=$(wait_epoch_iso "$ready") 예상 소요=${e}초 마감=$(wait_epoch_iso "$d")"
@@ -12009,19 +13867,22 @@ stage_wait_loop() {
     # THE SEEN PASSES GO AS A STRING and are parsed here: a marker value that is
     # not a JSON array is sent as `[]`, so a damaged marker reads as no memory
     # instead of failing the request and ending the wait.
-    seen=$(cc_waiting_field "$m" '예비')
+    cc_waiting_field_into seen "$m" '예비'
     # THE PIN RIDES EVERY QUESTION, this one included: a wait that asked again
     # without it would let the router grant the visual publish stage a lane
     # other than the one its first question was pinned to. So do the launch's
     # constraints the marker carries — `이관금지=1` asks with `no_migrate: true`,
     # `위임=1` with `limit_delegate: true` — read on every turn, so a marker the
     # waiter sets after a grant it could not use is honoured by the next one.
+    wait_request_deadline_into rdl "$kind"
+    cc_waiting_field_into nm "$m" '이관금지'; nm="${nm//[[:space:]]/}"
+    cc_waiting_field_into dg "$m" '위임'; dg="${dg//[[:space:]]/}"
     req=$(jq -cn --arg run "$RUN_ID" --arg lin "$lin" --arg ev "$ev" --arg kind "$kind" \
             --arg bound "$bound" --argjson pid "${holder:-0}" \
-            --argjson dl "$(wait_request_deadline "$kind")" --arg seen "$seen" \
+            --argjson dl "$rdl" --arg seen "$seen" \
             --argjson pinf "$(kind_pin_request_json "$kind")" \
-            --arg nm "$(cc_waiting_field "$m" '이관금지' | tr -d '[:space:]')" \
-            --arg dg "$(cc_waiting_field "$m" '위임' | tr -d '[:space:]')" \
+            --arg nm "$nm" \
+            --arg dg "$dg" \
             '{run_id: $run, lineage: $lin, event: $ev, kind: $kind, holders: [$pid], after_wait: true,
               bound_account: (if $bound == "" then null else $bound end)}
              + (if $dl == null then {} else {deadline: $dl} end)
@@ -12043,8 +13904,34 @@ stage_wait_loop() {
       "$stopfn" "계정 해석기가 멈췄다 — $key 는 기동하지 않는다"
       wait_drop "$m"; return 3
     fi
-    verdict=$(printf '%s' "$env" | jq -r '.verdict // ""' 2>/dev/null || true)
-    why=$(wait_router_why "$env")
+    # The cells: the verdict, the park reading `wait_router_why` gives, then for
+    # a WAIT the release time, the group, the reason, the urgent mark, whether
+    # `reserve_seen` is an array and that array. An answer `jq` cannot read
+    # gives the cells of an empty answer, so it falls to the no-verdict arm.
+    cells=$(jq -j '
+      def raw: if type == "string" then . else tojson end;
+      [ (.verdict // "" | raw),
+        ("라우터 판정 \(.verdict // "-") \(.reason // "-")"
+          + (if (.recovery // "") != "" then " — \(.recovery)" else "" end)),
+        (.until_epoch | if type == "number" then floor | tostring else "-" end),
+        (.group // "-" | raw),
+        (.reason // "" | raw),
+        (if .urgent == true then "1" else "" end),
+        (if (.reserve_seen | type) == "array" then "1" else "" end),
+        (if (.reserve_seen | type) == "array" then (.reserve_seen | tojson) else "" end) ]
+      | map(sub("\n+$"; "")) | join("\u001f")' 2>/dev/null <<< "$env") || cells=''
+    case "$cells" in
+      *$'\037'*$'\037'*$'\037'*$'\037'*$'\037'*$'\037'*$'\037'*)
+        verdict="${cells%%$'\037'*}"; cells="${cells#*$'\037'}"
+        why="${cells%%$'\037'*}"; cells="${cells#*$'\037'}"
+        upto="${cells%%$'\037'*}"; cells="${cells#*$'\037'}"
+        wgrp="${cells%%$'\037'*}"; cells="${cells#*$'\037'}"
+        wreason="${cells%%$'\037'*}"; cells="${cells#*$'\037'}"
+        wurg="${cells%%$'\037'*}"; cells="${cells#*$'\037'}"
+        wres_has="${cells%%$'\037'*}"; wres="${cells#*$'\037'}" ;;
+      *)
+        verdict=''; why='라우터 판정 미상'; upto='-'; wgrp='-'; wreason=''; wurg=''; wres_has=''; wres='' ;;
+    esac
     case "$verdict" in
       GRANT)
         # The router may have granted across an end that landed while it was
@@ -12062,15 +13949,12 @@ stage_wait_loop() {
           "$stopfn" "$why (stage-wait 행 기록 거부)"
           wait_drop "$m"; return 3
         fi
-        upto=$(printf '%s' "$env" | jq -r '.until_epoch | if type == "number" then floor | tostring else "-" end' 2>/dev/null || printf '%s' '-')
-        wgrp=$(printf '%s' "$env" | jq -r '.group // "-"' 2>/dev/null || printf '%s' '-')
-        wait_marker_set "$m" '갱신' "$(now_epoch)" '까지' "$upto" '그룹' "$wgrp" || true
-        wait_fifo_follow "$m" "$lin" "$holder" "$wgrp" \
-          "$(printf '%s' "$env" | jq -r '.reason // ""' 2>/dev/null || true)" "$kind" \
-          "$(printf '%s' "$env" | jq -r 'if .urgent == true then "1" else "" end' 2>/dev/null || true)"
+        cc_clock_now_into now
+        wait_marker_set "$m" '갱신' "$now" '까지' "$upto" '그룹' "$wgrp" || true
+        wait_fifo_follow "$m" "$lin" "$holder" "$wgrp" "$wreason" "$kind" "$wurg"
         # A WAIT without `reserve_seen` keeps the memory the marker already has.
-        if printf '%s' "$env" | jq -e '(.reserve_seen | type) == "array"' >/dev/null 2>&1; then
-          wait_marker_set "$m" '예비' "$(printf '%s' "$env" | jq -c '.reserve_seen' 2>/dev/null || printf '%s' '[]')" || true
+        if [ "$wres_has" = "1" ]; then
+          wait_marker_set "$m" '예비' "$wres" || true
         fi
         ;;
       PARK)
@@ -12241,11 +14125,259 @@ EOF
 # ---------------------------------------------------------------------------
 MERGE_COMMIT=""
 
+# THE TWO FORMS OF THE MANIFEST'S APPLY FIELDS. `한줄`: the run-wide
+# `**적용 지점**` and `**적용 프로브**` lines hold the one command and probe of
+# the run. `대상별`: both lines hold exactly the marker below, and every target
+# carries its own `**적용 지점@<별칭>**` and `**적용 프로브@<별칭>**`. `섞임`,
+# one line alone holding the marker, is refused by the manifest check.
+#
+# IN THE PER-TARGET FORM A READER CALLED WITHOUT AN ALIAS ANSWERS CLOSED. The
+# marker is never handed out as a command or a probe, and an alias that could
+# not be resolved never reads as "no apply": a value reader prints nothing and
+# returns nonzero, a check fails, and a question about a run-bound probe is
+# answered yes.
+readonly APPLY_PER_TARGET='(대상별)'
+
+# apply_manifest_form — `한줄`, `대상별` or `섞임`.
+apply_manifest_form() {
+  local __amf_f
+  apply_manifest_form_into __amf_f
+  printf '%s' "$__amf_f"
+}
+
+# apply_manifest_form_into <out-var> — `apply_manifest_form`, assigned to
+# <out-var> with no subshell, for the readers a snapshot runs on every call.
+apply_manifest_form_into() {
+  local __amf_c __amf_p
+  manifest_field_into __amf_c '요소' '적용 지점'
+  manifest_field_into __amf_p '요소' '적용 프로브'
+  if [ "$__amf_c" = "$APPLY_PER_TARGET" ] && [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '대상별'
+  elif [ "$__amf_c" = "$APPLY_PER_TARGET" ] || [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '섞임'
+  else printf -v "$1" '%s' '한줄'
+  fi
+}
+
+# apply_manifest_value <alias> <적용 지점|적용 프로브> — the manifest's value as
+# written, backticks included. One-line form: the run-wide line, whatever the
+# alias. Per-target form: the alias's own line; an empty alias, a missing line
+# or an empty value prints nothing and returns 1. The alias is compared as a
+# string on both paths, never as a pattern, and reaches awk through the
+# environment because `-v` would undo backslash escapes.
+apply_manifest_value() {
+  local al="$1" key="$2" v
+  case "$(apply_manifest_form)" in
+    한줄) manifest_field '요소' "$key"; return 0 ;;
+    대상별) ;;
+    *) return 1 ;;
+  esac
+  [ -n "$al" ] || return 1
+  if manifest_memo_on; then
+    manifest_memo_one_into v "F	요소	$key@${al}	"
+  else
+    v=$(AMV_PRE="**$key@$al**: " awk '
+      $0 == "## 요소" { inb = 1; next }
+      inb && /^## / { exit }
+      inb && index($0, ENVIRON["AMV_PRE"]) == 1 { print substr($0, length(ENVIRON["AMV_PRE"]) + 1); exit }
+    ' "$MANIFEST" </dev/null)
+  fi
+  case "$(apply_unquote "$v")" in ''|'(없음)'|'없음'|"$APPLY_PER_TARGET") return 1 ;; esac
+  printf '%s\n' "$v"
+}
+
+# apply_alias_lines — `<키>@<별칭>` of every per-target apply line of `## 요소`,
+# in file order, repeats and empty values included. Read from the file: the
+# memo keeps only the first line of a key, and a repeat is what the manifest
+# check looks for.
+apply_alias_lines() {
+  awk '
+    $0 == "## 요소" { inb = 1; next }
+    inb && /^## / { exit }
+    inb && (index($0, "**적용 지점@") == 1 || index($0, "**적용 프로브@") == 1) {
+      s = substr($0, 3); i = index(s, "**:")
+      print (i > 0) ? substr(s, 1, i - 1) : s
+    }
+  ' "$MANIFEST" </dev/null
+}
+
+# apply_rows_of <row reader> [<alias>] — the reader's rows that speak for the
+# alias, one per line: every row in the one-line form, the rows whose `대상` is
+# the alias in the per-target form. Status 1 with nothing printed when the
+# per-target form is asked without an alias, or the two forms are mixed.
+apply_rows_of() {
+  local al="${2:-}" rows row
+  rows=$("$1")
+  case "$(apply_manifest_form)" in
+    한줄) [ -z "$rows" ] || printf '%s\n' "$rows"; return 0 ;;
+    대상별) [ -n "$al" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$(manifest_row_fields "$row" '대상' 1)" != "$al" ] || printf '%s\n' "$row"
+  done <<EOF
+$rows
+EOF
+  return 0
+}
+
+# manifest_doc_file — the path of the manifest's design document, or nothing
+# when the manifest names none or the file does not exist yet. The same two
+# readings in the same order as `derive_paths_from_manifest`, made here from
+# the manifest alone because the freeze check runs before any path is derived.
+manifest_doc_file() {
+  local doc base cg=""
+  manifest_field_into doc '요소' '설계 문서'
+  case "$doc" in ''|'(없음)') return 0 ;; esac
+  manifest_hdr_field_into base 'origin-worktree'
+  [ -z "$base" ] || dir_common_git_into cg "$base"
+  if [ -n "$cg" ]; then
+    run_dirname_into base "$cg"
+    if [ -f "$base/$doc" ]; then printf '%s' "$base/$doc"; return 0; fi
+  fi
+  if [ -f "/$doc" ]; then printf '%s' "/$doc"; fi
+  return 0
+}
+
+# apply_deploy_aliases [행만] — the aliases this run deploys, one per line in
+# target row order: every target row whose `절단점` is 배포, and every target a
+# slice of the design document raises to 배포. A slice without a readable
+# cutpoint raises nothing, since its segment then reads the target row, and
+# neither does a slice whose repository no target carries: it is not this run's
+# target, so it has no apply here to count. No document, or one without the
+# section, leaves the target rows alone. Status 1 with nothing printed when the
+# section cannot be read — two declarations, an unclosed fence: the caller
+# refuses instead of counting short. With `행만` the design document is not
+# read at all and only the target rows count, so the status is always 0: the
+# manifest check at every gate entry counts this way, because the document may
+# change after the freeze and a slice it raises then stops only that segment's
+# apply, not every gate verb of the run.
+apply_deploy_aliases() {
+  local doc="" rc=0 id al cut aliases raised=""
+  target_aliases_into aliases
+  [ "${1:-}" = "행만" ] || doc=$(manifest_doc_file)
+  if [ -n "$doc" ]; then
+    slicing_present "$doc" || rc=$?
+    case "$rc" in
+      0)
+        while IFS= read -r id; do
+          [ -n "$id" ] || continue
+          [ "$(apply_unquote "$(slice_field "$doc" "$id" '절단점')")" = "배포" ] || continue
+          al=$(alias_for_slug "$(slice_field "$doc" "$id" '레포' | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" 2>/dev/null) || continue
+          raised="$raised
+$al"
+        done <<EOF
+$(slice_ids "$doc")
+EOF
+        ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+  fi
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    target_field_into cut "$al" '절단점'
+    if [ "$cut" = "배포" ]; then printf '%s\n' "$al"; continue; fi
+    case "$raised
+" in *"
+$al
+"*) printf '%s\n' "$al" ;; esac
+  done <<EOF
+$aliases
+EOF
+  return 0
+}
+
+# apply_is_deploy_alias <alias> — status 0 when the alias deploys, and also
+# when the deploy targets cannot be counted: not knowing is not "no".
+apply_is_deploy_alias() {
+  local list
+  list=$(apply_deploy_aliases) || return 0
+  case "
+$list
+" in *"
+$1
+"*) return 0 ;; esac
+  return 1
+}
+
+# apply_manifest_form_check — manifest check 9's form half, run whoever the
+# actor is. It reads the manifest alone; the deploy targets' completeness is
+# `apply_deploy_complete_check`, which reads the design document only when the
+# freeze check calls it.
+apply_manifest_form_check() {
+  local form lines line al aliases seen=""
+  form=$(apply_manifest_form)
+  [ "$form" != "섞임" ] \
+    || die "적용 지점과 적용 프로브 가운데 한 줄만 ${APPLY_PER_TARGET} 입니다 — 둘 다 ${APPLY_PER_TARGET} 로 적거나 둘 다 값을 적습니다"
+  lines=$(apply_alias_lines)
+  if [ "$form" = "한줄" ]; then
+    [ -z "$lines" ] \
+      || die "적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 이 아닌데 별칭 줄이 있습니다: $(printf '%s' "$lines" | tr '\n' ',' | sed 's/,/, /g')"
+    return 0
+  fi
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] \
+    || die "적용 주체가 파이프라인이 아닌데 적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 입니다"
+  target_aliases_into aliases
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    al=${line#*@}
+    [ -n "$al" ] || die "별칭 줄에 별칭이 없습니다: $line"
+    case "
+$aliases
+" in *"
+$al
+"*) ;; *) die "별칭 줄의 별칭(${al})이 ## 대상 의 별칭이 아닙니다: $line" ;; esac
+    case "$seen
+" in *"
+$line
+"*) die "같은 별칭 줄이 둘 이상입니다 — 하나만 받습니다: $line" ;; esac
+    seen="$seen
+$line"
+  done <<EOF
+$lines
+EOF
+  return 0
+}
+
+# apply_deploy_complete_check [행만] — every deploy target has what its apply
+# reads: its own `적용 점검` row, and in the per-target form both of its value
+# lines. The freeze check calls it in both forms and counts the deploy targets
+# with the design document's slices; the manifest check calls it in the
+# per-target form only, with `행만`, so it counts the target rows alone and
+# never refuses for the document: a manifest frozen in the one-line form keeps
+# passing as it did, and a document changed after the freeze stops only the
+# apply of the segment it raised.
+apply_deploy_complete_check() {
+  local form deploys al key hint=""
+  form=$(apply_manifest_form)
+  deploys=$(apply_deploy_aliases "${1:-}") \
+    || die "설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다"
+  [ "$form" = "대상별" ] \
+    || hint=" — 배포 대상이 둘 이상이면 적용 지점과 적용 프로브를 ${APPLY_PER_TARGET} 로 적고 대상마다 적용 지점@<별칭>·적용 프로브@<별칭> 줄과 적용 점검 행을 둡니다"
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    if [ "$form" = "대상별" ]; then
+      for key in '적용 지점' '적용 프로브'; do
+        apply_manifest_value "$al" "$key" >/dev/null \
+          || die "대상 $al 의 절단점이 배포인데 $key@$al 줄이 없거나 비었습니다"
+      done
+    fi
+    [ "$(manifest_row_fields "$(apply_check_row "$al")" '대상' 1)" = "$al" ] \
+      || die "대상 $al 의 절단점이 배포인데 적용 점검 행이 없습니다$hint"
+  done <<EOF
+$deploys
+EOF
+  return 0
+}
+
 # Declaration first, manifest second. The per-slice declaration is the more
 # specific statement, and a run that has one is a run whose author already
-# answered this question per slice.
+# answered this question per slice. <alias> is the segment's target, which the
+# CALLER resolves: a router run has no `plan.tsv`, so a segment's alias cannot
+# be read here. Status 1 with nothing printed when the per-target form holds no
+# value for it.
 apply_field() {
-  local seg="$1" key="$2" v id
+  local seg="$1" key="$2" al="${3:-}" v id
   if [ -n "${DOC:-}" ] && [ -f "${DOC:-}" ]; then
     for id in $(slice_ids "$DOC" 2>/dev/null); do
       [ "$id" = "$seg" ] || continue
@@ -12254,7 +14386,8 @@ apply_field() {
   fi
   [ -n "$MANIFEST" ] || return 0
   case "$key" in
-    '적용 명령') manifest_field '요소' '적용 지점' ;;
+    '적용 명령') apply_manifest_value "$al" '적용 지점' ;;
+    '적용 프로브') apply_manifest_value "$al" '적용 프로브' ;;
     '적용 주체') manifest_field '요소' '적용 주체' ;;
     '폭발 반경') printf '레포' ;;
     *)           printf '' ;;
@@ -12264,10 +14397,10 @@ apply_field() {
 # Backticks are the declaration's rendering, not part of the command.
 apply_unquote() { printf '%s' "$1" | sed 's/^`//; s/`$//'; }
 
+# apply_probe_cmd <segment> [<alias>] — the probe the segment's apply runs.
 apply_probe_cmd() {
-  local seg="$1" v
-  v=$(apply_field "$seg" '적용 프로브')
-  [ -n "$v" ] || { [ -n "$MANIFEST" ] && v=$(manifest_field '요소' '적용 프로브'); }
+  local v
+  v=$(apply_field "$1" '적용 프로브' "${2:-}") || return 1
   apply_unquote "$v"
 }
 
@@ -12298,34 +14431,51 @@ readonly APPLY_ENV_MERGE=CC_APPLY_MERGE_COMMIT
 
 # apply_probe_head_ok <worktree> <merge commit> — prints the full name of the
 # merge commit and returns 0 when it resolves in <worktree> and equals that
-# worktree's HEAD; returns 1 with nothing printed otherwise (an empty argument,
-# a missing worktree, a commit that does not resolve, another HEAD). A probe
-# answer from a tree that is not the merge commit is no evidence about this
-# run's apply, so a caller that gets 1 does not run the probe.
+# worktree's HEAD. Otherwise it prints nothing and says which failure it was:
+#   1 — HEAD is not the merge commit: both were read and differ, git answered
+#       that the commit does not exist (status 1 under `--quiet`), or there was
+#       nothing to compare (an empty argument, a missing worktree).
+#   2 — git could not read: the commit lookup ended with any other status, the
+#       HEAD lookup failed, or either printed nothing. A host that cannot start
+#       or finish git lands here, and it says nothing about where HEAD is.
+# A probe answer from a tree that is not known to be the merge commit is no
+# evidence about this run's apply, so a caller that gets 1 or 2 does not run
+# the probe.
 apply_probe_head_ok() {
-  local wt="$1" m="$2" full head
+  local wt="$1" m="$2" full head rc=0
   [ -n "$wt" ] && [ -n "$m" ] && [ -d "$wt" ] || return 1
-  full=$(cd "$wt" && git rev-parse --verify --quiet "${m}^{commit}" 2>/dev/null) || return 1
-  head=$(cd "$wt" && git rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
-  [ -n "$full" ] && [ "$full" = "$head" ] || return 1
+  full=$(cd "$wt" && git rev-parse --verify --quiet "${m}^{commit}" 2>/dev/null) || rc=$?
+  case "$rc" in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+  head=$(cd "$wt" && git rev-parse --verify --quiet HEAD 2>/dev/null) || return 2
+  [ -n "$full" ] && [ -n "$head" ] || return 2
+  [ "$full" = "$head" ] || return 1
   printf '%s' "$full"
 }
+
+# Why the last `apply_probe` ran no probe: the status of its HEAD check, 1 or
+# 2 as `apply_probe_head_ok` gives them, and 0 when the probe ran.
+APPLY_PROBE_HEAD=0
 
 apply_probe() {
   # apply_probe <worktree> <probe> <run id> <segment> <merge commit>
   # Echoes nothing; the CALLER reads the exit status, which is the whole point
   # of `-detailed-exitcode`. Swallowing it into a string would put a parser
   # between the tool and the decision. A worktree whose HEAD is not the merge
-  # commit runs no probe and returns 1, a value no mapping accepts, so the
-  # caller's verdict is 사전 실패 or 적용 불명; the caller calls
-  # `apply_probe_head_ok` again to write 「HEAD 불일치」 into its observation.
+  # commit, or could not be read, runs no probe and returns 1, a value no
+  # mapping accepts, so the caller's verdict is 사전 실패 or 적용 불명. The
+  # reason stays in `APPLY_PROBE_HEAD`, and the caller writes 「HEAD 불일치」 or
+  # 「HEAD 판독 실패」 from it. Reading HEAD a second time instead would lose a
+  # failure that has passed by then. Call this in the caller's own shell: a
+  # subshell keeps the variable to itself.
   local wt="$1" cmd="$2" rid="${3:-}" seg="${4:-}" m="${5:-}" full
-  full=$(apply_probe_head_ok "$wt" "$m") || return 1
+  APPLY_PROBE_HEAD=0
+  full=$(apply_probe_head_ok "$wt" "$m") || { APPLY_PROBE_HEAD=$?; return 1; }
   ( cd "$wt" && env "$APPLY_ENV_RUN_ID=$rid" "$APPLY_ENV_SEGMENT=$seg" "$APPLY_ENV_MERGE=$full" sh -c "$cmd" ) >/dev/null 2>&1
 }
 
 # The probe's exit-code mapping, frozen as the `## 인가` row
-# `- \`적용 프로브 코드\` | 불필요=<n> | 필요=<n> | 프로브 sha256=<hex>`.
+# `- \`적용 프로브 코드\` | 불필요=<n> | 필요=<n> | 프로브 sha256=<hex>`, with
+# `대상=<별칭>` before `불필요` in the per-target form, at most one per alias.
 #
 # A VALUE IS 0–125, WRITTEN WITHOUT LEADING ZEROS, AND NEVER 1 OR 2. 1 is what a
 # failed `cd`, a misused builtin under macOS `/bin/sh` and an unreadable file
@@ -12345,12 +14495,13 @@ apply_code_value_ok() {
 # the manifest check and the runtime comparison all measure these bytes.
 apply_probe_sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
 
-# apply_code_row_fields — `<불필요> <필요> <프로브 sha256>` of the one row, or
-# status 1 when the row is absent, repeated or malformed. Prints nothing then.
+# apply_code_row_fields [<alias>] — `<불필요> <필요> <프로브 sha256>` of the one
+# row of the alias, or status 1 when the row is absent, repeated or malformed,
+# or the per-target form is asked without an alias. Prints nothing then.
 apply_code_row_fields() {
   local rows row nu ne hx
   [ -n "${MANIFEST:-}" ] || return 1
-  rows=$(manifest_apply_code_rows)
+  rows=$(apply_rows_of manifest_apply_code_rows "${1:-}") || return 1
   [ -n "$rows" ] || return 1
   case "$rows" in *"
 "*) return 1 ;; esac
@@ -12364,39 +14515,84 @@ apply_code_row_fields() {
   printf '%s %s %s' "$nu" "$ne" "$hx"
 }
 
-# apply_code_row_check — manifest check 9's second half. No row passes (only
-# 불필요=0 is defined, and any other pre-probe code refuses the apply); one
-# well-formed row bound to the manifest's own probe passes; anything else dies,
-# because a broken row read as no row would refuse or skip where a person froze
-# another meaning.
+# apply_code_row_check [<alias>] — manifest check 9's mapping half for one
+# alias. No row passes (only 불필요=0 is defined, and any other pre-probe code
+# refuses the apply); one well-formed row bound to that alias's own probe
+# passes; anything else dies, because a broken row read as no row would refuse
+# or skip where a person froze another meaning. The per-target form without an
+# alias dies too: a row that names no target is bound to no probe.
 apply_code_row_check() {
-  local rows f hx want
-  rows=$(manifest_apply_code_rows)
+  local al="${1:-}" rows f hx want tag=""
+  if [ "$(apply_manifest_form)" != "한줄" ]; then
+    [ -n "$al" ] || die "적용 프로브 코드 행에 대상이 없습니다 — 적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 이면 행마다 대상=<별칭> 을 적습니다"
+    tag="대상 $al: "
+  fi
+  rows=$(apply_rows_of manifest_apply_code_rows "$al") \
+    || die "${tag}적용 프로브 코드 행을 읽을 수 없습니다"
   [ -n "$rows" ] || return 0
   case "$rows" in *"
-"*) die "적용 프로브 코드 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
-  f=$(apply_code_row_fields) \
-    || die "적용 프로브 코드 행이 깨졌습니다 — 불필요·필요는 0–125 의 서로 다른 정수이고 1·2 가 아니며, 프로브 sha256 은 64자 소문자 hex 여야 합니다. 다시 킥오프로 5c 를 다시 답하십시오: $rows"
+"*) die "${tag}적용 프로브 코드 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+  f=$(apply_code_row_fields "$al") \
+    || die "${tag}적용 프로브 코드 행이 깨졌습니다 — 불필요·필요는 0–125 의 서로 다른 정수이고 1·2 가 아니며, 프로브 sha256 은 64자 소문자 hex 여야 합니다. 다시 킥오프로 5c 를 다시 답하십시오: $rows"
   hx="${f##* }"
-  want=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")
+  want=$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$al" '적용 프로브')")")
   [ "$hx" = "$want" ] \
-    || die "적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
+    || die "${tag}적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
 }
 
-# apply_probe_run_bound — status 0, printing the token, when the current
-# MANIFEST's frozen probe is bound to a run: the pipeline runs the apply, a
-# probe is frozen, and the unquoted probe string holds a run id of either
+# apply_code_rows_check — `apply_code_row_check` over the whole manifest: once
+# in the one-line form, once per row in the per-target form, where every row
+# also has to name a `## 대상` alias.
+apply_code_rows_check() {
+  local row al aliases
+  if [ "$(apply_manifest_form)" != "대상별" ]; then apply_code_row_check; return; fi
+  target_aliases_into aliases
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    al=$(manifest_row_fields "$row" '대상' 1)
+    [ -z "$al" ] || case "
+$aliases
+" in *"
+$al
+"*) ;; *) die "적용 프로브 코드 행의 대상(${al})이 ## 대상 의 별칭이 아닙니다" ;; esac
+    apply_code_row_check "$al"
+  done <<EOF
+$(manifest_apply_code_rows)
+EOF
+  return 0
+}
+
+# apply_frozen_probe [<alias>] — the probe a kickoff froze for the alias,
+# unquoted, read from the manifest alone. Status 1 with nothing printed when
+# the pipeline does not run the apply or no probe is frozen; status 2 when the
+# per-target form is asked without an alias or the two forms are mixed, which
+# the two run-bound questions below answer closed.
+apply_frozen_probe() {
+  local probe
+  [ -n "${MANIFEST:-}" ] || return 1
+  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
+  if [ "$(apply_manifest_form)" != "한줄" ] && [ -z "${1:-}" ]; then return 2; fi
+  probe=$(apply_manifest_value "${1:-}" '적용 프로브') || return 1
+  probe=$(apply_unquote "$probe")
+  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
+  printf '%s' "$probe"
+}
+
+# apply_probe_run_bound [<alias>] — status 0, printing the token, when the
+# current MANIFEST's frozen probe is bound to a run: `apply_frozen_probe`
+# prints one, and the unquoted probe string holds a run id of either
 # grammar (`<8 digits>-<8 hex>` or `<yyyy>-<mm>-<dd>-<8 hex>`) with no hex
 # character on either side. Any run's id counts. Only the manifest string is
 # read — never the script it names, and never the design document's slice
 # declaration — so every caller inside one re-kickoff gets the same answer
-# from the same source manifest. Status 1 otherwise.
+# from the same source manifest. Status 1 otherwise. The per-target form asked
+# without an alias is bound: which probe is meant is not known, so it is never
+# carried as one that names no run.
 apply_probe_run_bound() {
-  local probe tok
-  [ -n "${MANIFEST:-}" ] || return 1
-  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
-  probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
+  local probe tok prc=0
+  probe=$(apply_frozen_probe "${1:-}") || prc=$?
+  [ "$prc" != 2 ] || { printf '대상 별칭 없음'; return 0; }
+  [ "$prc" = 0 ] || return 1
   tok=$(printf '%s\n' "$probe" | LC_ALL=C awk '{
     s = $0; off = 0
     while (match(substr(s, off + 1), /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
@@ -12410,7 +14606,8 @@ apply_probe_run_bound() {
   printf '%s' "$tok"
 }
 
-# apply_code_row_reask — status 0 when the current MANIFEST's mapping cannot be
+# apply_code_row_reask [<alias>] — status 0 when the current MANIFEST's mapping
+# (that alias's, in the per-target form; asked without one, always) cannot be
 # carried into a re-kickoff and 5c has to be asked again: the pipeline runs the
 # apply, a probe is frozen, and the `적용 프로브 코드` row is absent or carries
 # 2 in either value, or the probe is bound to a run (`apply_probe_run_bound`).
@@ -12419,13 +14616,12 @@ apply_probe_run_bound() {
 # a probe naming a run's id answers for that run and not for the next one. A
 # second row is left to the manifest check's own refusal.
 apply_code_row_reask() {
-  local rows nu ne probe
-  [ -n "${MANIFEST:-}" ] || return 1
-  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
-  probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
-  apply_probe_run_bound >/dev/null && return 0
-  rows=$(manifest_apply_code_rows)
+  local rows nu ne prc=0
+  apply_frozen_probe "${1:-}" >/dev/null || prc=$?
+  [ "$prc" != 2 ] || return 0
+  [ "$prc" = 0 ] || return 1
+  apply_probe_run_bound "${1:-}" >/dev/null && return 0
+  rows=$(apply_rows_of manifest_apply_code_rows "${1:-}") || return 0
   [ -n "$rows" ] || return 0
   case "$rows" in *"
 "*) return 1 ;; esac
@@ -12434,11 +14630,14 @@ apply_code_row_reask() {
   [ "$nu" = 2 ] || [ "$ne" = 2 ]
 }
 
-# apply_probe_codes <probe> — `<불필요> <필요>` for the probe string the apply
-# will actually run. Read from the manifest only, never through `apply_field`:
-# the design document's slice declaration is written mid-run by a stage, and
-# the mapping is what a person froze at kickoff. The row applies only to the
-# probe whose bytes it was frozen against. A probe that hashes differently — a
+# apply_probe_codes <probe> [<alias>] — `<불필요> <필요>` for the probe string
+# the apply will actually run, by the alias's own row in the per-target form.
+# That form asked without an alias prints nothing and returns 1, and every
+# caller refuses on it: `0 -` would claim a row nobody looked up. Read from the
+# manifest only, never through `apply_field`: the design document's slice
+# declaration is written mid-run by a stage, and the mapping is what a person
+# froze at kickoff. The row applies only to the probe whose bytes it was frozen
+# against. A probe that hashes differently — a
 # slice declaration naming another probe — is status 2 with
 # `<행 해시> <프로브 해시>` printed, and the caller refuses before the pre-probe:
 # reading it as no row would flip the verdict of a mapping like
@@ -12447,9 +14646,11 @@ apply_code_row_reask() {
 # `apply_disposition` can only skip or refuse. A broken row is status 1, which
 # the manifest check has already turned into a stop.
 apply_probe_codes() {
-  local probe="$1" f nu ne hx want
-  if [ -z "${MANIFEST:-}" ] || [ -z "$(manifest_apply_code_rows)" ]; then printf '0 -'; return 0; fi
-  f=$(apply_code_row_fields) || return 1
+  local probe="$1" al="${2:-}" rows f nu ne hx want
+  [ -n "${MANIFEST:-}" ] || { printf '0 -'; return 0; }
+  rows=$(apply_rows_of manifest_apply_code_rows "$al") || return 1
+  [ -n "$rows" ] || { printf '0 -'; return 0; }
+  f=$(apply_code_row_fields "$al") || return 1
   nu="${f%% *}"; f="${f#* }"; ne="${f%% *}"; hx="${f#* }"
   want=$(apply_probe_sha "$probe")
   [ "$hx" = "$want" ] || { printf '%s %s' "$hx" "$want"; return 2; }
@@ -12473,6 +14674,648 @@ apply_disposition() {
     if [ "${4:-}" = "0" ] && [ "${5:-}" = "$nu" ]; then printf '수렴'; else printf '적용 불명'; fi
   else printf '사전 실패'
   fi
+}
+
+# ---------------------------------------------------------------------------
+# THE APPLY CHECK MODE (`cc-apply-check v1`). An entry script that carries the
+# line `# cc-apply-check: v1` within its first 20 lines promises a check branch:
+# with `CC_APPLY_CHECK` set to `kickoff` or `pre-apply` it only checks the
+# premises its deployment steps rest on, writes nothing to the target, and ends
+# 0 with `cc-apply-check: ok` as the last non-empty line of its standard
+# output. At `kickoff` it may postpone a repository-relative file only the
+# merge tree will hold with a `cc-apply-check: deferred <path>` line; at
+# `pre-apply` such a line is a failure. The kickoff helper, the gate's apply
+# supervisor and this driver's S9 all judge a check with `apply_check`, so the
+# three cannot read the same evidence two ways.
+# ---------------------------------------------------------------------------
+
+# THE APPLY ENVIRONMENT. The kickoff check, the pre-apply check and the apply
+# command itself (the gate's supervisor and S9) run through this one function:
+# the caller's environment minus the pipeline's own variables and credentials.
+# A check adds `CC_APPLY_CHECK=<stage>` and nothing else; the apply (`-`) adds
+# nothing. Every other variable — PATH, HOME, the locale, a person's own
+# deployment credentials — passes as the caller has it. The names removed live
+# here and nowhere else.
+# apply_env_exec <stage|-> <word>... — runs the words in that environment.
+apply_env_exec() {
+  local stage="$1" n
+  shift
+  local -a un=()
+  while IFS= read -r n; do
+    case "$n" in
+      CC_PIPELINE_*|CC_GATE_*|CC_ORCH_*|CC_APPLY_*|CC_LIVENESS_DIR|CC_DETACH_OUT|CC_DETACH_ERR|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR)
+        un+=(-u "$n") ;;
+    esac
+  done <<EOF
+$(compgen -e)
+EOF
+  if [ "$stage" = "-" ]; then
+    env ${un[@]+"${un[@]}"} "$@"
+  else
+    env ${un[@]+"${un[@]}"} "CC_APPLY_CHECK=$stage" "$@"
+  fi
+}
+
+# THE TIMED RUNNER, in perl because macOS has no `timeout`. The forked child
+# calls setsid before it execs the command, so it holds no controlling
+# terminal and leads a process group of its own; its standard input is
+# /dev/null and its two streams go to the files named. The parent, still in
+# the caller's session, waits up to the limit and then signals only the
+# child's group: TERM, and KILL 5 seconds later if any member is left. It
+# prints one line: `rc <n>`, `timeout`, or `nosession` when the child could not
+# leave the session (the command did not run).
+# Arguments: <seconds> <stdout file> <stderr file> <word>...
+APPLY_TIMED_PL='use strict; use POSIX ();
+my ($to, $out, $err, @cmd) = @ARGV;
+pipe(my $r, my $w) or do { print "rc 1\n"; exit 0 };
+my $pid = fork();
+if (!defined $pid) { print "rc 1\n"; exit 0 }
+if ($pid == 0) {
+  close $r;
+  open(STDIN, "<", "/dev/null"); open(STDOUT, ">", $out); open(STDERR, ">", $err);
+  if (!defined(POSIX::setsid())) { syswrite($w, "S"); POSIX::_exit(126) }   # lint-bash-portability: disable=setsid
+  exec { $cmd[0] } @cmd;
+  syswrite($w, "E"); POSIX::_exit(127);
+}
+close $w;
+my $m = ""; sysread($r, $m, 1); close $r;
+if ($m eq "S") { waitpid($pid, 0); print "nosession\n"; exit 0 }
+my $end = time + $to; my $st;
+while (1) {
+  my $k = waitpid($pid, POSIX::WNOHANG());
+  if ($k == $pid) { $st = $?; last }
+  last if time >= $end;
+  select(undef, undef, undef, 0.1);
+}
+if (!defined $st) {
+  kill("TERM", -$pid);
+  my $g = time + 5;
+  while (time < $g) { waitpid($pid, POSIX::WNOHANG()); last unless kill(0, -$pid); select(undef, undef, undef, 0.1) }
+  kill("KILL", -$pid) if kill(0, -$pid);
+  waitpid($pid, 0);
+  print "timeout\n"; exit 0;
+}
+my $rc = ($st & 127) ? 128 + ($st & 127) : ($st >> 8);
+print "rc $rc\n";'
+
+# apply_timed_run <dir> <prefix> <stage|-|probe-env> <word>... — the timed
+# runner in <dir>, its streams in `<prefix>.out` and `<prefix>.err`. The third
+# argument picks the environment: a check stage or `-` goes through
+# `apply_env_exec`; `probe-env` is the kickoff probe's, the caller's own
+# environment with `CC_APPLY_CHECK` removed, the three run variables given in
+# `APPLY_PROBE_ENV` (`NAME=value` words). Prints the runner's line, or
+# `perl 없음` when there is no perl: then nothing ran.
+APPLY_PROBE_ENV=()
+apply_timed_run() {
+  local dir="$1" pfx="$2" how="$3" secs
+  shift 3
+  secs="${CC_APPLY_CHECK_TIMEOUT_SECS:-120}"
+  case "$secs" in ''|*[!0-9]*|0) secs=120 ;; esac
+  command -v perl >/dev/null 2>&1 || { printf 'perl 없음\n'; return 0; }
+  if [ "$how" = "probe-env" ]; then
+    ( cd "$dir" 2>/dev/null || { printf 'rc 1\n'; exit 0; }
+      env -u CC_APPLY_CHECK ${APPLY_PROBE_ENV[@]+"${APPLY_PROBE_ENV[@]}"} \
+        perl -e "$APPLY_TIMED_PL" "$secs" "$pfx.out" "$pfx.err" "$@" )
+  else
+    ( cd "$dir" 2>/dev/null || { printf 'rc 1\n'; exit 0; }
+      apply_env_exec "$how" perl -e "$APPLY_TIMED_PL" "$secs" "$pfx.out" "$pfx.err" "$@" )
+  fi
+}
+
+# THE SECRET MASK, one copy for every line a person's script printed that a
+# record carries (the gate's clause-execution gist, an apply check's
+# evidence line). Each input line comes out masked:
+#   (가) a word holding token, secret, password, passwd, apikey, api_key,
+#        api-key, authorization, bearer or credential (any case), followed by
+#        `=`, `:` or a space: the value after it, up to the next space,
+#        quote or comma, becomes `[가림]`.
+#   (나) a run of 20 or more of A-Za-z0-9_-+/=. holding a letter and a digit
+#        becomes `[가림]` — hashes too; the whole output is in the file.
+secret_mask() {
+  LC_ALL=C awk '
+    {
+      s = $0
+      kw = "(token|secret|password|passwd|apikey|api_key|api-key|authorization|bearer|credential)"
+      out = ""
+      while (1) {
+        l = tolower(s)
+        if (!match(l, kw "[A-Za-z0-9_.-]*(=|:| )[ ]*")) break
+        pre = substr(s, 1, RSTART + RLENGTH - 1); rest = substr(s, RSTART + RLENGTH)
+        if (match(rest, /^[^ \t"'"'"',]+/)) {
+          v = substr(rest, 1, RLENGTH)
+          if (tolower(v) ~ ("^[A-Za-z0-9_.-]*" kw)) { out = out pre; s = rest; continue }
+          out = out pre "[가림]"; s = substr(rest, RLENGTH + 1)
+        } else { out = out pre; s = rest }
+      }
+      s = out s
+      out = ""
+      while (match(s, /[A-Za-z0-9_+\/=.-][A-Za-z0-9_+\/=.-]*/)) {
+        t = substr(s, RSTART, RLENGTH)
+        out = out substr(s, 1, RSTART - 1)
+        if (RLENGTH >= 20 && t ~ /[A-Za-z]/ && t ~ /[0-9]/) out = out "[가림]"; else out = out t
+        s = substr(s, RSTART + RLENGTH)
+      }
+      print out s
+    }'
+}
+
+# apply_line_clean [nomask] — one line on stdin, cleaned for a record: TAB, CR
+# and every other control character become a space, a URL's
+# `<user>:<password>@` becomes `***@`, the secret mask runs (not with
+# `nomask`, which a deferred path a person checks takes), the ends are
+# trimmed, and the line is cut inside 160 bytes on a UTF-8 character
+# boundary. The cut always comes after the mask.
+apply_line_clean() {
+  local l
+  l=$(LC_ALL=C tr '\000-\037\177' ' ' \
+      | LC_ALL=C sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@ ]*:[^/@ ]*@#\1***@#g')
+  if [ "${1:-}" != "nomask" ]; then l=$(printf '%s\n' "$l" | secret_mask); fi
+  printf '%s\n' "$l" | LC_ALL=C awk '
+    {
+      s = $0; sub(/^ +/, "", s); sub(/ +$/, "", s)
+      if (length(s) > 160) {
+        for (i = 128; i < 192; i++) cont[sprintf("%c", i)] = 1
+        n = 160
+        while (n > 0 && (substr(s, n + 1, 1) in cont)) n--
+        s = substr(s, 1, n)
+      }
+      printf "%s", s
+    }'
+}
+
+# apply_failure_class <stderr file> [<exit code>] — `<type>\t<evidence line>`.
+# The four types are the standard-error signals of a script that died on a
+# start premise before it reached the target, checked in this order, the
+# first type with a signal anywhere winning and its first matching line the
+# evidence: a line can carry the 「참조 파일 부재」 signal and the
+# 「비대화형 입력 요구」 one at once (`can't open /dev/tty`), so the latter is
+# read first. A match is a fixed substring, ASCII case ignored. No match is
+# `기타` with the last non-empty line. The evidence is cleaned by
+# `apply_line_clean`. The signal list lives here and nowhere else; the time
+# limit is not a type this function gives (`apply_check` writes it).
+apply_failure_class() {
+  local f="$1" code="${2:-}" r ty ev
+  if [ -f "$f" ]; then
+    r=$(LC_ALL=C awk -v code="$code" '
+      BEGIN {
+        T[1] = "비대화형 입력 요구"; S[1] = "/dev/tty|device not configured|no such device or address|inappropriate ioctl for device|terminal prompts disabled|eof when reading a line"
+        T[2] = "미정의 변수";       S[2] = "unbound variable|parameter not set|parameter null or not set"
+        T[3] = "모듈 부재";         S[3] = "modulenotfounderror|no module named|cannot find module|cannot load such file"
+        T[4] = "참조 파일 부재";    S[4] = "no such file or directory|can" sprintf("%c", 39) "t open"
+        for (t = 1; t <= 4; t++) { K[t] = split(S[t], G, "|"); for (j = 1; j <= K[t]; j++) SG[t, j] = G[j] }
+        last = ""
+      }
+      {
+        l = tolower($0)
+        for (t = 1; t <= 4; t++) {
+          if (t in H) continue
+          for (j = 1; j <= K[t]; j++) if (index(l, SG[t, j]) > 0) { H[t] = $0; break }
+          if (!(t in H) && t == 4 && code == "127" && index(l, "not found") > 0) H[t] = $0
+        }
+        if ($0 ~ /[^ \t\r]/) last = $0
+      }
+      END {
+        for (t = 1; t <= 4; t++) if (t in H) { print T[t]; print H[t]; exit }
+        print "기타"; print last
+      }' "$f")
+  else
+    r="기타
+"
+  fi
+  ty=$(printf '%s\n' "$r" | sed -n '1p')
+  ev=$(printf '%s\n' "$r" | sed -n '2p' | apply_line_clean)
+  printf '%s\t%s' "$ty" "$ev"
+}
+
+# apply_check_step <manifest> <command> — the one step a check runs. A command
+# that joins steps with ` && ` outside single-quoted words takes the
+# exception when one or more steps equal, word for word (count and values), a
+# `근거 실행` shape bound on one of the manifest's `종료 절` rows, and exactly
+# one step is left: that step is printed. Otherwise the command is printed as
+# it is, and a command still holding `&&` is refused by the shape check.
+apply_check_step() {
+  local mf="$1" cmd="$2" shapes row st n=0 rest='' nrest=0 bad=0 sw
+  case "$cmd" in *' && '*) ;; *) printf '%s' "$cmd"; return 0 ;; esac
+  shapes=''
+  if [ -n "$mf" ] && [ -f "$mf" ]; then
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      while IFS= read -r sw; do
+        [ -n "$sw" ] && [ "$sw" != "-" ] || continue
+        set -f; sw=$(printf '%s ' $sw); set +f
+        shapes="${shapes}${sw% }
+"
+      done <<EOF
+$(manifest_row_fields "$row" '근거 실행' 1)
+EOF
+    done <<EOF
+$(grep -E '^- `종료 절`' "$mf" </dev/null 2>/dev/null || true)
+EOF
+  fi
+  while IFS= read -r st; do
+    n=$((n + 1))
+    set -f; sw=$(printf '%s ' $st); set +f; sw="${sw% }"
+    if [ -z "$sw" ]; then bad=1; continue; fi
+    if [ -n "$shapes" ]; then
+      case "
+$shapes
+" in *"
+$sw
+"*) continue ;; esac
+    fi
+    nrest=$((nrest + 1)); rest="$st"
+  done <<EOF
+$(printf '%s\n' "$cmd" | LC_ALL=C awk '{
+    s = $0; q = 0; cur = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == sprintf("%c", 39)) q = !q
+      if (!q && substr(s, i, 4) == " && ") { print cur; cur = ""; i += 3; continue }
+      cur = cur c
+    }
+    print cur
+  }')
+EOF
+  if [ "$bad" = 0 ] && [ "$nrest" = 1 ] && [ "$n" -gt 1 ]; then
+    printf '%s' "$rest"
+  else
+    printf '%s' "$cmd"
+  fi
+}
+
+# apply_check_shape <command> — `<kind>\t<path>` of the entry script the
+# command calls, or status 1 (`꼴 거부`). The three shapes are
+# `sh <path> [args]`, `bash <path> [args]` and `<path> [args]`. <path> is
+# absolute (`abs`, the whole word), a home path behind `~/` or `$HOME/`
+# (`home`, the rest after it), or repository-relative (`rel`); after the
+# prefix it is one word of [A-Za-z0-9._/:=@%+,-], never starting with `-`,
+# and a relative one holds no `..` component. The third shape's <path> holds
+# a `/` (a bare name is looked up in PATH, so the file checked and the file
+# run could differ) and does not start like `NAME=` (an assignment). Each
+# argument is such a word, or a single-quoted word holding no `'` and joined
+# to nothing outside its quotes. Anything else outside quotes — a shell
+# operator, a redirection, `$(`, a backtick — is refused.
+apply_check_shape() {
+  local words w first path kind rest i=0 n
+  words=$(printf '%s\n' "$1" | LC_ALL=C awk '{
+      s = $0; L = length(s); q = 0; inw = 0; qw = 0; w = ""; sq = sprintf("%c", 39)
+      for (i = 1; i <= L; i++) {
+        c = substr(s, i, 1)
+        if (q) {
+          if (c == sq) { q = 0; nx = substr(s, i + 1, 1); if (nx != "" && nx != " ") exit 3; print "Q" w; w = ""; inw = 0 }
+          else w = w c
+          continue
+        }
+        if (c == " ") { if (inw) { print "U" w; w = ""; inw = 0 }; continue }
+        if (c == sq) { if (inw) exit 3; q = 1; inw = 1; continue }
+        if (c !~ /[A-Za-z0-9._\/:=@%+,~$-]/) exit 3
+        inw = 1; w = w c
+      }
+      if (q) exit 3
+      if (inw) print "U" w
+    }') || return 1
+  n=$(printf '%s\n' "$words" | grep -c . || true)
+  [ "$n" -ge 1 ] || return 1
+  first=$(printf '%s\n' "$words" | sed -n '1p')
+  case "$first" in Ush|Ubash) path=$(printf '%s\n' "$words" | sed -n '2p'); i=2 ;; *) path="$first"; i=1 ;; esac
+  case "$path" in U?*) path=${path#U} ;; *) return 1 ;; esac
+  case "$path" in -*) return 1 ;; esac
+  case "$path" in
+    '~/'*)      kind=home; rest=${path#'~/'} ;;
+    '$HOME/'*)  kind=home; rest=${path#'$HOME/'} ;;
+    /*)         kind=abs;  rest=$path ;;
+    *)          kind=rel;  rest=$path ;;
+  esac
+  [ -n "$rest" ] || return 1
+  case "$rest" in *[!A-Za-z0-9._/:=@%+,-]*) return 1 ;; esac
+  if [ "$i" = 1 ]; then
+    case "$path" in */*) ;; *) return 1 ;; esac
+    case "$path" in
+      [A-Za-z_]*=*)
+        case "${path%%=*}" in *[!A-Za-z0-9_]*) ;; *) return 1 ;; esac ;;
+    esac
+  fi
+  if [ "$kind" = rel ]; then
+    case "/$rest/" in */../*) return 1 ;; esac
+  fi
+  # Every other unquoted word is a plain word: `~` and `$` belong to the path
+  # prefix alone.
+  while IFS= read -r w; do
+    case "$w" in U*) case "${w#U}" in *'~'*|*'$'*) return 1 ;; esac ;; esac
+  done <<EOF
+$(printf '%s\n' "$words" | sed -n "$((i + 1)),\$p")
+EOF
+  [ "$i" = 1 ] || case "$first" in U*'~'*|U*'$'*) return 1 ;; esac
+  printf '%s\t%s' "$kind" "$rest"
+}
+
+# apply_check_resolve <tree> <kind> <rest> — the entry script's file path.
+apply_check_resolve() {
+  case "$2" in
+    home) printf '%s/%s' "$HOME" "$3" ;;
+    abs)  printf '%s' "$3" ;;
+    *)    printf '%s/%s' "$1" "$3" ;;
+  esac
+}
+
+# apply_check_marked <file> — the file exists and one of its first 20 lines is
+# exactly the marker.
+apply_check_marked() {
+  [ -f "$1" ] || return 1
+  [ "$(head -n 20 "$1" 2>/dev/null | grep -cFx '# cc-apply-check: v1')" -ge 1 ]
+}
+
+# apply_check <tree> <command> <kickoff|pre-apply> <prefix> [<entry sha256>]
+# — one check of the command in <tree>; of a command joining clause steps
+# with ` && `, the one step `apply_check_step` leaves against `$MANIFEST`.
+# Lines `<name>\t<value>` on stdout: `점검` (통과·실패·꼴 거부·표지 없음·진입
+# 불일치), on a failure `유형` and `근거`, `미룸` for each deferred path, and
+# `진입` with the entry script's sha256 once it was measured. Status 0 only on
+# `통과`. A refused shape or a missing marker runs nothing; at `pre-apply` an
+# entry script whose bytes differ from <entry sha256> runs nothing either.
+apply_check() {
+  local tree="$1" cmd="$2" stage="$3" pfx="$4" want="${5:-}" sh kind rest file sha res rc
+  local verdict ty='' ev='' cls last defer='' dl
+  cmd=$(apply_check_step "${MANIFEST:-}" "$cmd")
+  if ! sh=$(apply_check_shape "$cmd"); then
+    printf '점검\t꼴 거부\n'; return 1
+  fi
+  kind=${sh%%	*}; rest=${sh#*	}
+  file=$(apply_check_resolve "$tree" "$kind" "$rest")
+  if ! apply_check_marked "$file"; then
+    printf '점검\t표지 없음\n'; return 1
+  fi
+  sha=$(shasum -a 256 < "$file" | cut -d' ' -f1)
+  if [ "$stage" = "pre-apply" ] && [ "$sha" != "$want" ]; then
+    printf '점검\t진입 불일치\n진입\t%s\n' "$sha"; return 1
+  fi
+  mkdir -p "$(dirname "$pfx")" 2>/dev/null || true
+  : > "$pfx.out"; : > "$pfx.err"
+  res=$(apply_timed_run "$tree" "$pfx" "$stage" sh -c "$cmd")
+  rc=''
+  case "$res" in
+    'rc '*) rc=${res#rc } ;;
+    timeout) ty='시간 초과'; ev='120초 시간 제한에 걸렸다 — 입력을 기다렸을 수 있다' ;;
+    nosession) ty='기타'; ev='세션 분리 실패 — 제어 터미널을 떼지 못해 실행하지 않았다' ;;
+    *) ty='기타'; ev='perl 없음 — 새 세션과 시간 제한을 만들 수 없다' ;;
+  esac
+  dl=$(LC_ALL=C sed -n 's/^cc-apply-check: deferred //p' "$pfx.out" 2>/dev/null)
+  verdict='실패'
+  if [ -n "$rc" ]; then
+    last=$(LC_ALL=C awk 'NF { l = $0 } END { print l }' "$pfx.out" 2>/dev/null)
+    if [ "$rc" = 0 ] && [ "$last" = "cc-apply-check: ok" ] \
+       && { [ "$stage" != "pre-apply" ] || [ -z "$dl" ]; }; then
+      verdict='통과'
+    else
+      cls=$(apply_failure_class "$pfx.err" "$rc")
+      ty=${cls%%	*}; ev=${cls#*	}
+      if [ "$ty" = "기타" ]; then
+        if [ "$stage" = "pre-apply" ] && [ -n "$dl" ]; then
+          ev="미룸 $(printf '%s\n' "$dl" | sed -n '1p' | apply_line_clean) — 적용 직전 점검에서 미룬 파일"
+        elif ! LC_ALL=C grep -q '[^[:space:]]' "$pfx.err" 2>/dev/null; then
+          ev="표준 오류 없음 — 종료 코드 $rc"
+        fi
+      fi
+    fi
+  fi
+  printf '점검\t%s\n' "$verdict"
+  [ "$verdict" = '통과' ] || printf '유형\t%s\n근거\t%s\n' "$ty" "$ev"
+  if [ -n "$dl" ]; then
+    while IFS= read -r defer; do
+      [ -n "$defer" ] || continue
+      printf '미룸\t%s\n' "$(printf '%s\n' "$defer" | apply_line_clean nomask)"
+    done <<EOF
+$dl
+EOF
+  fi
+  printf '진입\t%s\n' "$sha"
+  [ "$verdict" = '통과' ]
+}
+
+# apply_check_value <lines> <name> — the first value of a `<name>\t<value>`
+# line of `apply_check`'s output.
+apply_check_value() {
+  printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length(k) + 2); exit }'
+}
+
+# apply_check_row [<alias>] — the `적용 점검` row that speaks for the alias, or
+# nothing: the manifest's one row in the one-line form, the row whose `대상` is
+# the alias in the per-target form. Status 1 when that form is asked without an
+# alias.
+apply_check_row() {
+  local rows
+  rows=$(apply_rows_of manifest_apply_check_rows "${1:-}") || return 1
+  [ -z "$rows" ] || printf '%s\n' "${rows%%
+*}"
+}
+
+# apply_check_row_check — manifest check 9's `적용 점검` half. A manifest whose
+# pipeline runs the apply carries exactly one row in the one-line form, and in
+# the per-target form at most one row per alias with one for every deploy
+# target, the deploy targets counted from the target rows alone: this check
+# runs at every gate entry and does not read the design document.
+# `apply_check_row_fields_check` judges each row. A manifest whose apply is
+# not the pipeline's ignores the rows.
+apply_check_row_check() {
+  local rows row al aliases seen=""
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
+  rows=$(manifest_apply_check_rows)
+  [ -n "$rows" ] || die "적용 주체가 파이프라인인데 적용 점검 행이 없습니다 — 킥오프 5c 의 적용 점검을 통과한 행이 있어야 동결합니다"
+  if [ "$(apply_manifest_form)" = "대상별" ]; then
+    target_aliases_into aliases
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      al=$(manifest_row_fields "$row" '대상' 1)
+      [ -n "$al" ] && case "
+$aliases
+" in *"
+$al
+"*) ;; *) false ;; esac || die "적용 점검 행의 대상(${al:-빈 값})이 ## 대상 의 별칭이 아닙니다"
+      case "$seen
+" in *"
+$al
+"*) die "대상 $al: 적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+      seen="$seen
+$al"
+      apply_check_row_fields_check "$row" "$al"
+    done <<EOF
+$rows
+EOF
+    apply_deploy_complete_check 행만
+    return 0
+  fi
+  case "$rows" in *"
+"*) die "적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+  apply_check_row_fields_check "$rows"
+}
+
+# apply_check_row_fields_check <row> [<alias>] — one `적용 점검` row says
+# `결과=통과`, is bound to the present 적용 지점 and 적용 프로브 bytes of the alias
+# (measured as `apply_probe_sha` does), names a `## 대상` alias, and carries a
+# 40-hex `기준 커밋`, a decimal `미룸` and a 64-hex `진입 sha256`. The entry
+# script itself is not read: this check runs again at every gate entry, and a
+# wrapper edited after the freeze stops that segment's apply at its pre-apply
+# check, not the whole run.
+apply_check_row_fields_check() {
+  local row="$1" tgt="${2:-}" v v_ok al ok=0 tag=""
+  [ -z "$tgt" ] || tag="대상 $tgt: "
+  [ "$(manifest_row_fields "$row" '결과' 1)" = "통과" ] \
+    || die "${tag}적용 점검 행의 결과가 통과가 아닙니다: $row"
+  v=$(manifest_row_fields "$row" '명령 sha256' 1)
+  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$tgt" '적용 지점')")")" ] \
+    || die "${tag}적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다 — 적용 명령이 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
+  v=$(manifest_row_fields "$row" '프로브 sha256' 1)
+  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$tgt" '적용 프로브')")")" ] \
+    || die "${tag}적용 점검 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 — 적용 프로브가 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
+  v=$(manifest_row_fields "$row" '대상' 1)
+  while IFS= read -r al; do [ -n "$al" ] && [ "$al" = "$v" ] && ok=1; done <<EOF
+$(target_aliases)
+EOF
+  [ "$ok" = 1 ] || die "적용 점검 행의 대상(${v:-빈 값})이 ## 대상 의 별칭이 아닙니다"
+  v=$(manifest_row_fields "$row" '기준 커밋' 1)
+  case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 40 ] || die "${tag}적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  v=$(manifest_row_fields "$row" '미룸' 1)
+  case "$v" in ''|*[!0-9]*) die "${tag}적용 점검 행의 미룸이 0 이상의 십진 정수가 아닙니다: ${v:-빈 값}" ;; esac
+  v=$(manifest_row_fields "$row" '진입 sha256' 1)
+  case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 64 ] || die "${tag}적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  return 0
+}
+
+# apply_check_entry_check [<manifest>] — the freeze check's two questions the
+# manifest check does not ask. Every `적용 점검` row: an entry script at a home
+# or absolute path (the shape a kickoff wrapper takes) exists and its sha256
+# equals the row's `진입 sha256`. Every deploy target: it has its own row, in
+# both forms. Called by the kickoff's check just before freezing, never by
+# `check_manifest`. A manifest whose apply is not the pipeline's passes with
+# nothing read.
+apply_check_entry_check() {
+  [ -z "${1:-}" ] || MANIFEST="$1"
+  local row
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
+  if [ "$(apply_manifest_form)" = "대상별" ]; then
+    while IFS= read -r row; do
+      [ -z "$row" ] || apply_check_entry_row_check "$row" "$(manifest_row_fields "$row" '대상' 1)"
+    done <<EOF
+$(manifest_apply_check_rows)
+EOF
+  else
+    apply_check_entry_row_check "$(apply_check_row)"
+  fi
+  apply_deploy_complete_check
+}
+
+# apply_check_entry_row_check <row> [<alias>] — the entry script of the alias's
+# 적용 지점 against one row. A repository-relative entry script passes with
+# nothing read: no tree exists to resolve it in before the merge, and the
+# pre-apply check compares it in the merge tree.
+apply_check_entry_row_check() {
+  local row="$1" al="${2:-}" cmd step sh kind rest file want have tag=""
+  [ -z "$al" ] || tag="대상 $al: "
+  cmd=$(apply_unquote "$(apply_manifest_value "$al" '적용 지점')")
+  step=$(apply_check_step "${MANIFEST:-}" "$cmd" </dev/null)
+  sh=$(apply_check_shape "$step") || die "${tag}적용 명령의 꼴이 적용 점검 계약에 맞지 않습니다 — 5c 에서 래퍼로 감싸고 점검을 다시 돌립니다: $cmd"
+  kind=${sh%%	*}; rest=${sh#*	}
+  [ "$kind" = rel ] && return 0
+  file=$(apply_check_resolve "" "$kind" "$rest")
+  [ -f "$file" ] || die "${tag}적용 명령의 진입 스크립트가 없습니다: $file — 5c 의 적용 점검을 다시 돌립니다"
+  want=$(manifest_row_fields "$row" '진입 sha256' 1)
+  have=$(shasum -a 256 < "$file" | cut -d' ' -f1)
+  [ "$have" = "$want" ] \
+    || die "${tag}적용 명령의 진입 스크립트 바이트가 적용 점검 행의 진입 sha256 과 다릅니다 (행 ${want:-없음}, 파일 $have) — 진입 스크립트를 고쳤으면 5c 의 적용 점검을 다시 돌립니다"
+  return 0
+}
+
+# apply_seg_check_refusal <segment> <command> <actor> [<target alias>] — why a
+# segment's apply is refused before its pre-probe because the kickoff never
+# checked it, or nothing (status 1). Three cases: a slice whose own apply
+# command is not the bytes the `적용 점검` row bound; a slice that makes the
+# pipeline the apply's actor when the manifest does not (no check ran); a
+# segment whose target is not the row's `대상` (the check ran in another
+# target's tree). The gate passes the act's own target alias, which its apply
+# precondition already ties to the segment row's `레포`: a router run has no
+# `plan.tsv`, so `seg_alias` there always reads the home alias. Without the
+# fourth argument the segment's target is `seg_alias` in the one-line form. In
+# the per-target form the row is the alias's own, so no alias is a refusal, and
+# so is an alias no row names: the checks ran in other targets' trees.
+apply_seg_check_refusal() {
+  local seg="$1" cmd="$2" actor="$3" tgt="${4:-}" row al want
+  [ "$actor" = "파이프라인" ] || return 1
+  if [ "$(manifest_field '요소' '적용 주체')" != "파이프라인" ]; then
+    printf '슬라이스만 적용 주체를 파이프라인으로 선언해 킥오프 적용 점검을 받지 않았다'
+    return 0
+  fi
+  if [ "$(apply_manifest_form)" != "한줄" ]; then
+    [ -n "$tgt" ] || { printf '세그먼트 대상을 정할 수 없어 어느 적용 점검 행이 그 대상의 것인지 알 수 없다'; return 0; }
+    row=$(apply_check_row "$tgt") || row=""
+    if [ -z "$row" ]; then
+      al=$(manifest_apply_check_rows | while IFS= read -r row; do manifest_row_fields "$row" '대상' 1; done \
+        | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+      [ -n "$al" ] || { printf '적용 점검 행이 없다'; return 0; }
+      printf '세그먼트 대상(%s)이 적용 점검 행의 대상(%s)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다' "$tgt" "$al"
+      return 0
+    fi
+  fi
+  row=$(apply_check_row "$tgt")
+  [ -n "$row" ] || { printf '적용 점검 행이 없다'; return 0; }
+  want=$(manifest_row_fields "$row" '명령 sha256' 1)
+  if [ "$(apply_probe_sha "$cmd")" != "$want" ]; then
+    printf '슬라이스의 적용 명령 sha256(%s)이 적용 점검 행의 명령 sha256(%s)과 다르다 — 킥오프에서 점검되지 않은 명령이다' "$(apply_probe_sha "$cmd")" "$want"
+    return 0
+  fi
+  al=$(manifest_row_fields "$row" '대상' 1)
+  [ -n "$tgt" ] || tgt=$(seg_alias "$seg" 2>/dev/null || true)
+  if [ "$tgt" != "$al" ]; then
+    printf '세그먼트 대상(%s)이 적용 점검 행의 대상(%s)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다' "${tgt:-미상}" "$al"
+    return 0
+  fi
+  return 1
+}
+
+# apply_check_park_text <lines> <prefix> — the observation a refused pre-apply
+# check writes, the same at the gate and at S9.
+apply_check_park_text() {
+  local v; v=$(apply_check_value "$1" '점검')
+  if [ "$v" = "실패" ]; then
+    printf '적용 점검 실패 — %s: 「%s」 · 로그 %s — 명령을 실행하지 않았다' \
+      "$(apply_check_value "$1" '유형')" "$(apply_check_value "$1" '근거')" "$2.err"
+  else
+    printf '적용 점검 %s — 명령을 실행하지 않았다' "$v"
+  fi
+}
+
+# apply_check_judgment <lines> <prefix> — a failed pre-apply check whose type
+# is one of the four start-premise types writes `<prefix>.judgment`, one TAB
+# line: `적용 직전 점검 실패`, type, evidence, the check's stderr path. A
+# refused shape, a missing marker, a moved entry script, `기타` and the time
+# limit write nothing: a rerun on the same merge commit cannot fix the first
+# three, `기타` carries no basis, and a time limit is not the signal of a
+# script that died on a start premise.
+apply_check_judgment() {
+  local ty
+  [ "$(apply_check_value "$1" '점검')" = "실패" ] || return 0
+  ty=$(apply_check_value "$1" '유형')
+  case "$ty" in '비대화형 입력 요구'|'미정의 변수'|'모듈 부재'|'참조 파일 부재') ;; *) return 0 ;; esac
+  printf '적용 직전 점검 실패\t%s\t%s\t%s\n' "$ty" "$(apply_check_value "$1" '근거')" "$2.err" > "$2.judgment"
+}
+
+# apply_unknown_judgment <stderr file> <command rc> <post-probe rc> <필요> —
+# an 적용 불명 whose command exited non-zero, whose post-probe still reads the
+# 「필요」 code and whose stderr names one of the four types is read as the
+# script dying on a start premise. Writes `<stderr without .err>.judgment`,
+# one TAB line (`스크립트 자체 결함`, type, evidence, command rc, post-probe rc,
+# stderr path), and prints `<type>\t<evidence>`; status 1 with nothing
+# written otherwise. The ledger's `고칠 곳` is not touched: it is a closed list
+# the target-stop predicate reads.
+apply_unknown_judgment() {
+  local err="$1" rc="$2" post="$3" ne="$4" cls ty ev
+  [ "$rc" != "0" ] && [ "$ne" != "-" ] && [ "$post" = "$ne" ] || return 1
+  cls=$(apply_failure_class "$err" "$rc")
+  ty=${cls%%	*}; ev=${cls#*	}
+  [ "$ty" != "기타" ] || return 1
+  printf '스크립트 자체 결함\t%s\t%s\t%s\t%s\t%s\n' "$ty" "$ev" "$rc" "$post" "$err" > "${err%.err}.judgment" 2>/dev/null || return 1
+  printf '%s\t%s' "$ty" "$ev"
 }
 
 # THE TARGET DEFECT JUDGMENT, shared by this driver's S9 and the gate's apply
@@ -12547,10 +15390,36 @@ apply_target_stopped() {
   bash "$d/run-stops.sh" --predicate target-stop "$LEDGER" "$1" 2>/dev/null
 }
 
+# apply_seg_below_deploy <seg> <alias> — status 0 when the segment's cutpoint
+# is known and is not exactly 배포, so the segment owes no pipeline apply,
+# whatever its target's command reads. The cutpoint is the slice
+# declaration's, else the target row's — the order the gate reads it in — and
+# the gate's apply debt reads only exactly 배포 as owing one. A value outside
+# the vocabulary, or none, decides nothing: status 1.
+apply_seg_below_deploy() {
+  local scut="" sci
+  scut=$(apply_field "$1" '절단점' "$2" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
+  [ -n "$scut" ] || [ -z "$2" ] || target_field_into scut "$2" '절단점'
+  [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null && [ "$scut" != 배포 ]
+}
+
 apply_stage() {
-  local seg="$1" cmd actor radius wt root pre post rc acct
-  cmd=$(apply_unquote "$(apply_field "$seg" '적용 명령')")
-  [ -n "$cmd" ] && [ "$cmd" != "(없음)" ] || return 0     # no apply declared
+  local seg="$1" cmd actor radius wt root pre post rc acct al
+  al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  cmd=$(apply_field "$seg" '적용 명령' "$al") || cmd=""
+  cmd=$(apply_unquote "$cmd")
+  if [ -z "$cmd" ] || [ "$cmd" = "(없음)" ]; then
+    # No apply declared — unless the manifest holds a command per target and
+    # this segment's target cannot be named or is one that deploys, and the
+    # segment's own cutpoint does not already rule the apply out. Its command
+    # then exists and was not read, and ending here would call the merge the
+    # segment's end.
+    [ -n "$MANIFEST" ] && [ "$(apply_manifest_form)" != "한줄" ] || return 0
+    if [ -n "$al" ] && ! apply_is_deploy_alias "$al"; then return 0; fi
+    ! apply_seg_below_deploy "$seg" "$al" || return 0
+    park "$seg" act 막힘 "게이트 park" "대상(${al:-미상})의 적용 명령을 매니페스트에서 읽을 수 없다 — apply 를 실행하지 않는다"
+    return 2
+  fi
 
   actor=$(apply_field "$seg" '적용 주체')
   radius=$(apply_field "$seg" '폭발 반경'); [ -n "$radius" ] || radius='레포'
@@ -12572,6 +15441,11 @@ apply_stage() {
     return 0
   fi
 
+  # A SEGMENT WHOSE CUTPOINT IS NOT 배포 HAS NO PIPELINE APPLY, whatever its
+  # target's command reads (`apply_seg_below_deploy`). It stands after the
+  # handover above, which the gate reports for any cutpoint.
+  ! apply_seg_below_deploy "$seg" "$al" || return 0
+
   if ! authorized 배포; then
     park "$seg" act 막힘 "인가 한도" "권한 절단점이 배포를 인가하지 않음 — 명령은 보고서로 인계" "$cmd"
     report_append "적용 인계" "$seg — 미인가로 실행하지 않음, 사람이 실행할 명령: $cmd"
@@ -12589,8 +15463,7 @@ apply_stage() {
   # stopping segment itself is refused here too: this driver takes no rerun
   # answer, so the gate's exception for that segment's own rerun has no path
   # into it.
-  local al held
-  al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  local held
   if [ -n "$al" ] && held=$(apply_target_stopped "$al" | sed -n '1p') && [ -n "$held" ]; then
     ledger_row 'blocked' "대상=$al" "세그먼트=$seg" "스코프=act" "원인=막힘" \
       "사유=대상 적용 정지 $al" "관측=대상 $al 의 적용이 세그먼트 $held 의 대상 결함으로 멈춰 있다 — 명령을 실행하지 않는다" \
@@ -12604,7 +15477,7 @@ apply_stage() {
   # The probe and its mapping are settled before the apply worktree and the
   # `적용 준비` row exist, the order the gate's apply act reads them in, so a
   # refusal here leaves neither behind.
-  local probe; probe=$(apply_probe_cmd "$seg")
+  local probe; probe=$(apply_probe_cmd "$seg" "$al") || probe=""
   if [ -z "$probe" ]; then
     park "$seg" act 막힘 "게이트 park" "적용 프로브가 없어 필요 여부를 판정할 수 없다 — apply 를 실행하지 않는다"
     return 2
@@ -12613,7 +15486,7 @@ apply_stage() {
   # The mapping is read once and handed to both verdicts, so the pre- and
   # post-probe are read against the same meaning.
   local codes nu ne map crc=0
-  codes=$(apply_probe_codes "$probe") || crc=$?
+  codes=$(apply_probe_codes "$probe" "$al") || crc=$?
   case "$crc" in
     0) ;;
     2) park "$seg" act 막힘 "게이트 park" "적용 프로브 코드 행의 프로브 sha256(${codes% *})이 실행할 적용 프로브의 sha256(${codes#* })과 맞지 않는다 — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
@@ -12622,6 +15495,15 @@ apply_stage() {
        return 2 ;;
   esac
   nu="${codes% *}"; ne="${codes#* }"; map="대응 불필요=${nu}·필요=${ne}"
+
+  # A COMMAND THE KICKOFF NEVER CHECKED IS REFUSED HERE, in the place and shape
+  # of the probe-hash refusal above: no worktree, no `적용 준비` row, no
+  # `점검=` field (this is not a settlement entry).
+  local ckr
+  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$actor" "$al"); then
+    park "$seg" act 막힘 "게이트 park" "적용 점검 불일치 — ${ckr} — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
+    return 2
+  fi
 
   root=$(seg_root "$seg") || return 1
   wt=$(apply_worktree "$seg") || return 1
@@ -12633,7 +15515,8 @@ apply_stage() {
 
   # A worktree left by an earlier attempt is reused without being pinned
   # again, so its HEAD may not be the merge commit: `apply_probe` runs no probe
-  # there and the verdict below is 사전 실패 with 「HEAD 불일치」.
+  # there and the verdict below is 사전 실패 with 「HEAD 불일치」, or with
+  # 「HEAD 판독 실패」 when git could not read the commit or HEAD.
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$MERGE_COMMIT"; pre=$?
   acct=$(stage_account_of "S9-$seg")
   case "$(apply_disposition "$nu" "$ne" "$pre")" in
@@ -12652,23 +15535,80 @@ apply_stage() {
        # apply leaves, so a later run reads a command that never ran as such.
        local nomap=""
        [ "$ne" = "-" ] && nomap=" — 적용 프로브 코드 행이 없어 필요 코드가 정의되지 않았다"
-       apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null \
-         || nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 머지 커밋 $MERGE_COMMIT 이 아니어서 프로브를 돌리지 않았다"
+       case "$APPLY_PROBE_HEAD" in
+         0) ;;
+         1) nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 머지 커밋 $MERGE_COMMIT 이 아니어서 프로브를 돌리지 않았다" ;;
+         *) nomap="${nomap} — HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+       esac
        ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
        park "$seg" act 막힘 "게이트 park" "사전 프로브 실패(exit $pre, $map)${nomap} — 아무것도 건드리기 전에 거부한다" "$cmd"
        return 2 ;;
   esac
 
+  # The verification scripts are copied and compared by the same function the
+  # gate's supervisor calls, so the two apply executors refuse alike.
+  local vsw
+  if [ -n "$al" ] && ! vsw=$(apply_verify_scripts_stage "$al" "$wt" "$MERGE_COMMIT"); then
+    ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
+    park "$seg" act 막힘 "게이트 park" "적용 사전 실패(확인 스크립트 해시 불일치) — $vsw — 명령을 실행하지 않았다" "$cmd"
+    apply_teardown "$seg" "$wt"
+    return 2
+  fi
+
+  # THE PRE-APPLY CHECK, when the kickoff checked the command: the command's
+  # check mode once in the merge-commit worktree, after the verification
+  # scripts are in place. Anything but 통과 runs no command; the segment row
+  # carries `점검=<결과>`, and this driver takes no settlement answer, so the
+  # park is final here.
+  local ckrow ckout ckv ckpfx="$RUN_DIR/log/S9-$seg.check"
+  ckrow=$(apply_check_row "$al") || ckrow=""
+  if [ -n "$ckrow" ]; then
+    ckout=$(apply_check "$wt" "$cmd" pre-apply "$ckpfx" "$(manifest_row_fields "$ckrow" '진입 sha256' 1)")
+    ckv=$(apply_check_value "$ckout" '점검')
+    if [ "$ckv" != "통과" ]; then
+      ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "점검=$ckv" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
+      park "$seg" act 막힘 "게이트 park" "$(apply_check_park_text "$ckout" "$ckpfx")" "$cmd"
+      report_append "보류" "$seg — 적용 직전 점검 $ckv 로 적용 명령을 실행하지 않았다"
+      apply_teardown "$seg" "$wt"
+      return 2
+    fi
+  fi
+
   log "$seg: S9 apply 실행 (재시도 없음) — $cmd"
-  ( cd "$wt" && sh -c "$cmd" ) >"$RUN_DIR/log/S9-$seg.out" 2>"$RUN_DIR/log/S9-$seg.err"; rc=$?
+  : >"$RUN_DIR/log/S9-$seg.out"; : >"$RUN_DIR/log/S9-$seg.err"
+  ( cd "$wt" && apply_env_exec - sh -c "$cmd" ) >"$RUN_DIR/log/S9-$seg.out" 2>"$RUN_DIR/log/S9-$seg.err"; rc=$?
 
   # A command that moved the worktree's HEAD leaves no tree the post-probe can
   # answer for: no probe runs, and the outcome is 적용 불명 with 「HEAD 불일치」.
+  # A HEAD git could not read ends the same way with 「HEAD 판독 실패」.
   local headx=""
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$MERGE_COMMIT"; post=$?
-  apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
+  case "$APPLY_PROBE_HEAD" in
+    0) ;;
+    1) headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다" ;;
+    *) headx=", HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 사후 프로브를 돌리지 않았다" ;;
+  esac
   acct=$(stage_account_of "S9-$seg")
   if [ "$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")" = "수렴" ]; then
+    # A target with `확인 스크립트` rows gets the converged segment row the
+    # gate's supervisor writes, with the three evidence fields when the copies
+    # still hold their kickoff bytes and the row stays under the cap.
+    if [ -n "$al" ] && [ -n "$(verify_script_pairs "$al")" ]; then
+      local -a evf=() sgf=()
+      local evl
+      while IFS= read -r evl; do
+        [ -n "$evl" ] && evf+=("$evl")
+      done <<EOF
+$(apply_verify_scripts_fields "$al" "$wt" "$RUN_DIR/log/S9-$seg.out" "$cmd")
+EOF
+      sgf=("id=$seg" "상태=완료" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT" "머지 커밋=$MERGE_COMMIT" "적용=수렴")
+      if [ "${#evf[@]}" -gt 0 ] \
+         && [ "$(run_row_bytes_of_body "$(run_row_body 'segment' "${sgf[@]}" "${evf[@]}")")" -gt "$RUN_ROW_MAX" ]; then
+        warn "적용 근거 필드를 쓰지 않습니다 — 세 필드를 더한 $seg 의 수렴 행이 행 상한 ${RUN_ROW_MAX} 바이트를 넘습니다"
+        evf=()
+      fi
+      ledger_row 'segment' "${sgf[@]}" ${evf[@]+"${evf[@]}"}
+    fi
     ledger_row 'stage-result' "세그먼트=$seg" "스테이지=S9" "종료 코드=0" \
       "압축 창=$(stage_window_of "S9-$seg")" "레인=$(stage_lane_of "S9-$seg")" ${acct:+"계정=$acct"} "기록자=드라이버" \
       "아티팩트 술어 결과=0" "종단 부류=정상 완료" "관측=사전 $pre → 사후 $post ($map), 수렴" \
@@ -12703,9 +15643,17 @@ EOF
     report_append "사람 대조 필요" "$seg — 대상 $al 의 결함으로 apply 결과 불명. 같은 대상의 적용만 멈췄고 워크트리 $wt 를 보존했다"
     return 3
   fi
+  # A command that died on a start premise before it reached the target: the
+  # judgment file is written and the same reading rides on the park
+  # observation and the report line. No recommendation — this driver takes no
+  # settlement answer.
+  local sjx="" sj
+  if sj=$(apply_unknown_judgment "$RUN_DIR/log/S9-$seg.err" "$rc" "$post" "$ne"); then
+    sjx=" · 스크립트 자체 결함 추정 — ${sj%%	*}: 「${sj#*	}」"
+  fi
   ledger_row 'segment' "id=$seg" "상태=park" "적용=불명" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
-  park "$seg" run 불명 "게이트 park" "적용 불명${headx} — 폭발 반경 '$radius' 정지, 워크트리 보존: $wt" "$cmd"
-  report_append "사람 대조 필요" "$seg — apply 결과 불명, 반경 $radius. 워크트리 $wt 를 보존했다"
+  park "$seg" run 불명 "게이트 park" "적용 불명${headx} — 폭발 반경 '$radius' 정지, 워크트리 보존: $wt${sjx}" "$cmd"
+  report_append "사람 대조 필요" "$seg — apply 결과 불명, 반경 $radius. 워크트리 $wt 를 보존했다${sjx}"
   APPLY_PARKED_RADIUS="$radius"
   return 1
 }
@@ -12776,6 +15724,7 @@ judgment_call() {
   local effort
   effort=$(stage_effort_of "$name")
   ( stage_cache_ttl_env
+    stage_cache_keepalive_env "$name"
     "$@" "$CLI_BIN" -p "$(cat "$prompt")
 
 --- INPUT ---
@@ -12908,7 +15857,11 @@ self_check() {
   local unwired=0 self_file exempt name body sib
   self_file="${BASH_SOURCE[0]}"
   # Registered exemptions. Empty is the goal state; a non-empty list is reported.
-  exempt=""
+  # `apply_check_entry_check` is called by the kickoff's freeze check alone, a
+  # command the kickoff reference runs on the draft after sourcing this file;
+  # no run path may call it, since at night the pre-apply check compares the
+  # entry script in the merge tree instead.
+  exempt="apply_check_entry_check"
   # The scan covers this file AND the siblings that SOURCE it. Once the policy
   # gate moved into its own file, a function's only call site could legitimately
   # live there — and a checker that reads one file would report it as dead and
@@ -13167,11 +16120,14 @@ BASE_BRANCH=""
 # over the answer, so a reader never sees half a line.
 target_has_origin() {
   local al="${1:-$(home_alias)}" root f v tmp
-  root=$(alias_root "$al" 2>/dev/null) || return 0
+  alias_root_into root "$al" 2>/dev/null || return 0
   [ -n "$root" ] || return 0
   f="${RUN_DIR:-}/target-origin.$al"
   if [ -n "${RUN_DIR:-}" ] && [ -f "$f" ]; then
-    v=$(cat "$f" 2>/dev/null) || v=''
+    # The whole file, read with the builtin; `read` reports end of file with
+    # rc 1 after it has filled `v`.
+    v=''
+    { IFS= read -r -d '' v; } 2>/dev/null < "$f" || :
     if [ "${v%%$'\t'*}" = "$root" ]; then
       case "${v#*$'\t'}" in
         있음) return 0 ;;
@@ -13214,7 +16170,7 @@ base_ref() {
 base_branch() {
   local al="${1:-$(home_alias)}" root f b
   if [ -n "$MANIFEST" ] && [ "$al" != "." ]; then
-    b=$(target_field "$al" '베이스 브랜치')
+    target_field_into b "$al" '베이스 브랜치'
     # `(없음)` is the explicit absence marker, not a branch name. Returned
     # verbatim it reached `base_sha` as `refs/remotes/origin/(없음)`, so the one
     # spelling the preflight exempted was exactly the one no consumer could
@@ -16009,7 +18965,10 @@ visual_publish_standing_refusal() {
   # row a person wrote to a `시각-판정`, `디자인-시스템-판정` or `발행-실패`
   # record of `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음`
   # (state `무효`). 1 when the last such answer was anything else, or there is
-  # none: a later `승인` supersedes an earlier refusal.
+  # none: a later `승인` supersedes an earlier refusal. The other answers to a
+  # `발행-실패`, `다시 발행` and `다른 계정으로 이동`, are such an answer: they
+  # are carried back to the stage like any other answer, and only the gate's
+  # launch reads the second one by name (`gate_visual_move_commit`).
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
@@ -17608,9 +20567,16 @@ if [ -n "$MANIFEST" ]; then
   # checks below are the copy's to run.
   run_hop_rid=$(manifest_hdr_field 'run-id' 2>/dev/null) || run_hop_rid=""
   [ -z "$run_hop_rid" ] || run_hop_or_die "$run_hop_rid"
+  # `check_manifest` sets `RUN_ID` from the header, so the one the caller passed
+  # is read first.
+  run_cli_rid="$RUN_ID"
   check_manifest
   # KICKOFF ONLY. The gate re-enters `check_manifest` on every act; this one runs
-  # once, where a refusal can still be acted on.
+  # once, where a refusal can still be acted on. The disposition check is not
+  # made on a resume: a run that already started may already have acted.
+  if clause_disposition_due "$PREFLIGHT" "$run_cli_rid"; then
+    clause_disposition_check
+  fi
   check_base_branches
   check_local_only_cutpoints
   [ "$PREFLIGHT" = 1 ] && exit 0

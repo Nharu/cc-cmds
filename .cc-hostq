@@ -1,0 +1,12 @@
+# Host queue declarations for this repository: commands the default list does
+# not catch, and commands it should leave alone.
+queued bash scripts/test-*.sh*
+queued make run/*
+exclude bash scripts/test-gate.sh --list*
+# These run jobs side by side. Each weight equals the script's default job
+# count: CHECK_PUSH_JOBS in scripts/check-push.sh, CC_TEST_GATE_LANES in
+# scripts/test-gate.sh.
+weight make *check-push 4
+weight make *check-push * 4
+weight make *check-items * 4
+weight bash scripts/test-gate.sh --sections 전량* 4

@@ -178,6 +178,11 @@ def ITEMS($xs): .leases.items = $xs;
 def USE($xs): .usage.accounts = $xs;
 def BRW($st; $id; $dir): {state: $st, lane_config_dir: "/seat", donor: {id: $id, config_dir: $dir}};
 def LEND($id): .borrow = BRW("borrowed"; $id; ("/h/.claude-" + $id));
+# 사용 이력 기준점 하나: 계정, 주간 사용률, 리셋까지 초, 몇 초 전 관측. org_hash 는 그 계정의
+# 사용량 행의 것이다.
+def HIST($id; $u; $s; $ago):
+  .history[$id] = {org_hash: ([.usage.accounts[] | select(.id == $id) | .org_hash][0] // null),
+                   u: $u, resets_at: ($now + $s), observed_at: ($now - $ago)};
 '
 # 거래 문맥의 차용 기록 경로. 작업 디렉터리 아래의 없는 파일이라 재판독은 부재를 본다.
 TR_NO_BORROW="$WORK/no-borrow/cc-lane/borrow.json"
@@ -1472,6 +1477,40 @@ out=$(decide "$BGRP | LEND(\"a\") | .leases = {state: \"corrupt\", items: [], co
 expect "차용 기증자에 묶인 재개라도 임대 표가 깨지면 지금처럼 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
 out=$(decide "$BGRP | .borrow = BRW(\"corrupt\"; \"a\"; \"/h/.claude-a\") | REQ({event: \"resume\", bound_account: \"a\"})")
 expect "차용 기록이 깨지면 기증자를 지명해도 묶인 재개 → PARK borrow-record-corrupt" "$out" '.verdict == "PARK" and .reason == "borrow-record-corrupt"'
+# 실제 차용 상태. 레인 행 cc 가 기증자 a 의 조직에 들어와 그룹이 차용 때문에만 예약된다.
+BREAL='.inventory.accounts = [A("a"), A("b"), A("c"), A("cc") + {interactive_reserved: true, unattended: "disabled"}]
+  | USE([UA("a"; 0.2; 0.2) + {org_hash: "h"}, UA("b"; 0.3; 0.3), UA("c"; 0.1; 0.1) + {org_hash: "h"}, UA("cc"; 0.2; 0.2) + {org_hash: "h"}])
+  | .borrow = (BRW("borrowed"; "a"; "/h/.claude-a") | .lane_config_dir = "/h/.claude-cc")'
+BREAL_A="REQ({event: \"resume\", bound_account: \"a\"})"
+expect "레인 행이 기증자 조직에 들어온 차용: 기증자의 보기는 예약 그룹이면서 차용 예약이다" "$(classify "$BREAL")" \
+  '.accounts[] | select(.id == "a") | .group_reserved == true and .reserved_by_borrow == true and .borrowed == "donor"'
+for acct in a c; do
+  out=$(decide "$BREAL | REQ({event: \"resume\", bound_account: \"$acct\"})")
+  expect "레인 행이 기증자 조직에 들어온 차용: $acct 에 묶인 재개 → 기증자 그룹을 지명한 WAIT resume-bound-borrowed" "$out" \
+    ".verdict == \"WAIT\" and .reason == \"resume-bound-borrowed\" and .group == \"org:h\" and .account == \"$acct\" and .until_epoch == null and .cost == null"
+  expect "레인 행이 기증자 조직에 들어온 차용: $acct 의 재개 대기는 임대를 쓰지 않는다" "$out" '.txn == null or .txn.op == "none"'
+done
+for st in intent returning; do
+  out=$(decide "$BREAL | .borrow.state = \"$st\" | $BREAL_A")
+  expect "레인 행이 기증자 조직에 있는 차용 상태 $st: 기증자에 묶인 재개 → WAIT resume-bound-borrowed" "$out" \
+    '.verdict == "WAIT" and .reason == "resume-bound-borrowed" and .group == "org:h" and .account == "a"'
+done
+out=$(decide "$BREAL | .inventory.accounts += [A(\"d\") + {interactive_reserved: true, unattended: \"disabled\"}]
+  | .usage.accounts += [UA(\"d\"; 0.1; 0.1) + {org_hash: \"h\"}] | $BREAL_A")
+expect "차용 중이라도 같은 조직에 레인 아닌 예약 행이 있으면 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .borrow.state = \"none\" | $BREAL_A")
+expect "차용이 없으면 레인 행과 같은 조직인 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .inventory.accounts[0].unattended = \"draining\" | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 draining 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .usage.accounts[0].config_dir = \"/elsewhere\" | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 디렉터리 불일치 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .usage.accounts[0].login = \"expired\" | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 로그인이 끊긴 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .leases = {state: \"corrupt\", items: [], corrupt: [{path: \"/t/x.lease\", key: \"r9+x\", why: \"schema\"}], stale_corrupt: []} | $BREAL_A")
+expect "레인 행이 들어온 차용이라도 임대 표가 깨지면 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+out=$(decide "$BREAL | .borrow.state = \"corrupt\" | $BREAL_A")
+expect "차용 기록이 깨지면 레인 행과 같은 조직인 계정의 재개는 PARK resume-bound-ineligible" "$out" '.verdict == "PARK" and .reason == "resume-bound-ineligible"'
+expect "레인 행이 들어온 차용 중 새 기동은 기증자 그룹을 빼고 고른다" "$(decide "$BREAL")" '.verdict == "GRANT" and .account == "b"'
 BC='.borrow = {state: "corrupt"}'
 expect "손상 차용 기록: 풀 → PARK borrow-record-corrupt" "$(decide "$BC")" '.verdict == "PARK" and .reason == "borrow-record-corrupt"'
 out=$(decide "$BC | ITEMS([LG(\"r1\"; \"S1\"; \"a\"; false)]) | REQ({event: \"crash-retry\"})")
@@ -2932,7 +2971,7 @@ expect "몰아 쓰기 GRANT 의 order 는 단계 칸과 근거 칸만 채운다"
     r7_bp: null, admitted: null, picked_by: \"spread\", load5_bp: 1000, affinity_account: null, affinity_hold_bp: null,
     ask_need_bp: null, ask_r7_bp: null, ask_fits: null, ask_avoided: null,
     pressure_bp_h: 0, five_hour_state: \"known\", five_hour_basis: null, five_hour_mismatch: null,
-    reset_loss_bp: null, reset_loss_cands: {}}"
+    reset_loss_bp: null, reset_loss_cands: {}, reset_loss_rate: {}}"
 expect "단계 기록이 없으면 쉼/absent 이고 문턱을 싣는다" "$(decide 'del(.phase)')" \
   '.order | .phase == "rest" and .phase_source == "absent" and .until_epoch == null and .burst_length_s == 28800
    and .burst_length_source == "default" and .threshold_bp == 3413 and .ratio_source == "default"'
@@ -4194,12 +4233,13 @@ tr_affinity_rec_case() {
   check "기록: 부여 기록 한 줄의 근거가 봉투의 order 와 같다" \
     "$(jq -c '[.schema, .run_id, .lineage, .event, .basis, .account, .group, .picked_by, .load5_bp, .affinity_account, .affinity_hold_bp,
               .ask_need_bp, .ask_r7_bp, .ask_fits, .ask_avoided, .pressure_bp_h, .five_hour_state, .five_hour_basis,
-              .five_hour_mismatch, .reset_loss_bp, .reset_loss_cands]' "$RUN_DIR/route-picks.jsonl")" \
+              .five_hour_mismatch, .reset_loss_bp, .reset_loss_cands, .reset_loss_rate]' "$RUN_DIR/route-picks.jsonl")" \
     "$(printf '%s' "$out" | jq -c '["cc-cmds-route-pick v1", "r1", "S1", "first", .basis, .account, .group,
        .order.picked_by, .order.load5_bp, .order.affinity_account, .order.affinity_hold_bp,
        .order.ask_need_bp, .order.ask_r7_bp, .order.ask_fits, .order.ask_avoided,
        .order.pressure_bp_h, .order.five_hour_state, .order.five_hour_basis, .order.five_hour_mismatch,
-       .order.reset_loss_bp, .order.reset_loss_cands]')"
+       .order.reset_loss_bp, .order.reset_loss_cands, .order.reset_loss_rate]')"
+  check "기록: 부여 기록이 리셋 손실 속도 칸을 싣는다" "$(jq -c 'has("reset_loss_rate")' "$RUN_DIR/route-picks.jsonl")" true
   check "기록: 부여 기록이 압력과 5시간 창 상태·근거·어긋남 칸을 싣는다" \
     "$(jq -c '[has("pressure_bp_h"), has("five_hour_state"), has("five_hour_basis"), has("five_hour_mismatch")]' "$RUN_DIR/route-picks.jsonl")" \
     '[true,true,true,true]'
@@ -4592,7 +4632,85 @@ check "리셋 손실 (라): 주간 창을 모르는 그룹은 L 0" \
   '["unknown",0]'
 expect "리셋 손실 (라): 한도 있는 그룹의 부여는 L 을 세지 않는다" \
   "$(decide "$UN_JQ ONLY([\"a\"]) | USE([UA(\"a\"; 0.1; 0.1)])")" \
-  '.verdict == "GRANT" and .order.reset_loss_bp == null and .order.reset_loss_cands == {}'
+  '.verdict == "GRANT" and .order.reset_loss_bp == null and .order.reset_loss_cands == {} and .order.reset_loss_rate == {}'
+
+# 8c. 최근 속도의 리셋 손실. 같은 함대에서 u4 가 주간 93%·리셋 61200초(17시간) 뒤이면 주 평균
+# 속도로는 L 0 이지만, 25200초 전에도 93% 였던(쉬던) 기준점이 있으면 최근 속도 0 으로 L 700 이
+# 되어 손실 계정 u4 가 붙든 u3 를 이긴다. 기준점이 없거나, 다른 주의 것이거나, 창 안의 것뿐이면
+# 주 평균 속도의 답(붙듦 u3)이다.
+UNR="${UNL/0.88; 54000/0.93; 61200}"
+for ph in burst rest; do
+  if [ "$ph" = burst ]; then pf='.'; else pf='del(.phase)'; fi
+  expect "리셋 손실 $ph (마): 쉬던 기준점이 있으면 최근 속도 0 으로 u4 가 붙든 u3 를 이긴다" \
+    "$(decide "$AF_JQ $UN_JQ $pf | $UNR | HIST(\"u4\"; 0.93; 61200; 25200)")" \
+    '.verdict == "GRANT" and .account == "u4" and .order.picked_by == "reset-loss" and .order.affinity_account == "u3"
+     and .order.reset_loss_bp == 700 and .order.reset_loss_cands == {u4: 700}
+     and .order.reset_loss_rate.u4 == {source: "recent", bp_h: 0}'
+  expect "리셋 손실 $ph (바): 이력이 없으면 주 평균 속도의 답이다" \
+    "$(decide "$AF_JQ $UN_JQ $pf | $UNR")" \
+    '.account == "u3" and .order.picked_by == "affinity" and .order.reset_loss_bp == 0 and .order.reset_loss_cands == {}
+     and .order.reset_loss_rate.u4.source == "week"'
+  expect "리셋 손실 $ph (사): 기준점이 다른 주의 것뿐이면 주 평균 속도의 답이다" \
+    "$(decide "$AF_JQ $UN_JQ $pf | $UNR | HIST(\"u4\"; 0.93; (61200 - 604800); 25200)")" \
+    '.account == "u3" and .order.picked_by == "affinity" and .order.reset_loss_bp == 0 and .order.reset_loss_cands == {}
+     and .order.reset_loss_rate.u4.source == "week"'
+  expect "리셋 손실 $ph (사): 기준점이 창 안의 것뿐이면 주 평균 속도의 답이다" \
+    "$(decide "$AF_JQ $UN_JQ $pf | $UNR | HIST(\"u4\"; 0.93; 61200; 10800)")" \
+    '.account == "u3" and .order.picked_by == "affinity" and .order.reset_loss_bp == 0 and .order.reset_loss_cands == {}
+     and .order.reset_loss_rate.u4.source == "week"'
+done
+check "리셋 손실 (사): 다른 그룹의 기준점은 쓰지 않는다" \
+  "$(un_jq "$AF_JQ $UNR | HIST(\"u4\"; 0.93; 61200; 25200) | .history.u4.org_hash = \"other\"" \
+           'rt_prep($schema) as $p | rt_rate7($p.c; $p.groups["acct:u4"]) | .source')" '"week"'
+check "리셋 손실 (사): 기준점보다 사용률이 줄었으면 속도는 0 이다" \
+  "$(un_jq "$AF_JQ $UNR | HIST(\"u4\"; 0.95; 61200; 25200)" \
+           'rt_prep($schema) as $p | rt_rate7($p.c; $p.groups["acct:u4"])')" '{"source":"recent","bp_s":0}'
+check "리셋 손실 (사): 최근 속도는 기준점부터 지금까지의 기울기다" \
+  "$(un_jq "$AF_JQ $UNR | HIST(\"u4\"; 0.86; 61200; 25200)" \
+           'rt_prep($schema) as $p | rt_rate7($p.c; $p.groups["acct:u4"]) | [.source, ((.bp_s * 3600) | round)]')" '["recent",100]'
+
+# 8d. 사용 이력 판독기. t = now - 21600 의 UTC 날짜 파일과 그 전날 파일만 읽고, 깨진 줄·다른
+# 스키마 줄·창 안 줄을 건너뛰어 계정마다 창 밖에서 가장 늦은 줄 하나를 문맥 `history` 로 싣는다.
+tr_history_case() {
+  local b="$WORK/hist-ctx" hd now t dt dp d2 got want
+  unset CLAUDE_CONFIG_DIR
+  export XDG_STATE_HOME="$b/state" RUN_DIR="$b/run" RUN_PACE_ROOT="$b/pace"
+  rm -rf "$b"; mkdir -p "$XDG_STATE_HOME" "$RUN_DIR" "$RUN_PACE_ROOT"
+  tr_write_inv valid "$RUN_DIR/inventory.json"
+  check "이력 판독: 디렉터리가 없으면 문맥 history 는 빈 객체" \
+    "$(route_gather_context "$(tr_req)" /seat 2>/dev/null | jq -c '.history')" '{}'
+  hd="$XDG_STATE_HOME/cc-lane/usage-history"
+  mkdir -p "$hd"
+  check "이력 판독: 날짜 파일이 없으면 빈 객체" "$(route_history_read "$(date -u +%s)")" '{}'
+  now=$(date -u +%s)
+  t=$((now - 21600))
+  dt=$(jq -rn --argjson t "$t" '$t | strftime("%Y-%m-%d")')
+  dp=$(jq -rn --argjson t "$t" '$t - 86400 | strftime("%Y-%m-%d")')
+  d2=$(jq -rn --argjson t "$t" '$t - 172800 | strftime("%Y-%m-%d")')
+  hl() {  # hl <계정> <u> <관측 시각> [schema] — 이력 줄 하나
+    jq -cn --arg a "$1" --argjson u "$2" --argjson o "$3" --arg s "${4:-cc-lane-usage-history v1}" --argjson r "$((now + 86400))" \
+      '{schema: $s, at: ($o | floor), account: $a, org_hash: "h", status: "allowed",
+        five_hour: null, seven_day: {u: $u, resets_at: $r, observed_at: $o}}'
+  }
+  {
+    hl a 0.10 $((t - 90000))
+    hl b 0.20 $((t - 86400 - 60))
+  } >> "$hd/$dp.jsonl"
+  {
+    hl a 0.30 $((t - 600))
+    printf '{"schema":"cc-lane-usage-hist\n'
+    hl a 0.35 $((t - 300)) 'other v9'
+    hl a 0.40 $((t + 600))
+    hl b 0.25 $((t + 60))
+  } >> "$hd/$dt.jsonl"
+  hl c 0.50 $((t - 172800)) >> "$hd/$d2.jsonl"
+  want=$(jq -cn --argjson t "$t" --argjson r "$((now + 86400))" \
+    '{a: {org_hash: "h", u: 0.30, resets_at: $r, observed_at: ($t - 600)},
+      b: {org_hash: "h", u: 0.20, resets_at: $r, observed_at: ($t - 86400 - 60)}}')
+  got=$(route_gather_context "$(tr_req)" /seat 2>/dev/null | jq -c '.history')
+  check "이력 판독: 계정마다 창 밖에서 가장 늦은 줄 하나(깨진 줄·다른 스키마·창 안·그끄저께 파일 제외)" "$got" "$want"
+}
+tr_in_run "$TR_RUN_SH" tr_history_case
 
 # 9. 기록. rt_new 밖의 부여(재부착)는 세 칸이 null 이다. 한도 있음·absent·evidence 는 위
 # 사례들의 봉투가 싣는다.
@@ -4601,8 +4719,9 @@ expect "기록: 재부착 부여는 압력과 5시간 창 칸이 null 이다" "$
   '.verdict == "GRANT" and .basis == "resume-bound"
    and .order.pressure_bp_h == null and .order.five_hour_state == null and .order.five_hour_basis == null
    and .order.five_hour_mismatch == null'
-expect "기록: 재부착 부여는 리셋 손실 두 칸이 null 이다" "$out" \
-  '.verdict == "GRANT" and .basis == "resume-bound" and .order.reset_loss_bp == null and .order.reset_loss_cands == null'
+expect "기록: 재부착 부여는 리셋 손실 세 칸이 null 이다" "$out" \
+  '.verdict == "GRANT" and .basis == "resume-bound" and .order.reset_loss_bp == null and .order.reset_loss_cands == null
+   and .order.reset_loss_rate == null'
 
 # 10. 한도 있음 쪽 증거가 이긴다. 5시간 키가 없고 표본 증거가 한도 없음이어도, 해제 시각이
 # 지금보다 뒤인 프레임의 5시간 판독이 있으면 한도 없음이 아니다.

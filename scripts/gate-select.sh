@@ -10,10 +10,10 @@
 # from `git show <commit>:<path>` or `git archive`, and nothing in the working
 # tree is looked at. The steps, in the order they are taken:
 #
-#   1. Changed files. Only paths the head commit's `gate.yml` names under
-#      `pull_request.paths` count, matched with GitHub's glob meaning (`*` stays
-#      inside one directory, `**` crosses them). The filter is read with
-#      mikefarah/yq after `explode(.)`.
+#   1. Changed files. Only paths the `gate` rows of the head commit's
+#      `scripts/ci-paths.tsv` name count — the list the gate workflow's
+#      `changes` job reads — matched with GitHub's glob meaning (`*` stays
+#      inside one directory, `**` crosses them).
 #   2. The files of the selection machinery itself mean the whole suite.
 #   3. `Makefile`: the whole suite when a changed line, or the target or
 #      variable holding it, names `gate`, `GATE` or `isolation`; when the line
@@ -83,7 +83,8 @@
 #   bash scripts/gate-select.sh --self-test
 #
 # Exit codes: 0 a verdict on stdout, 2 usage, or a change that cannot be judged
-# (an unreadable commit, no usable yq, an index that disagrees with `--list`);
+# (an unreadable commit, no list or no gate rows in it, an index that disagrees
+# with `--list`);
 # the caller reads a nonzero exit as the whole suite.
 
 set -uo pipefail
@@ -92,7 +93,8 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 
 SEL_SUITE=scripts/test-gate.sh
 SEL_ORCH=plugins/cc-cmds/orchestrator
-SEL_MECH=".github/workflows/gate.yml scripts/gate-select.sh scripts/gate-full.sh scripts/gate-shard.sh scripts/gate-timing.sh scripts/gate-isolation.sh scripts/ci-duration.sh scripts/ci-duration-budget.tsv scripts/gate-timing.tsv"
+SEL_MECH=".github/workflows/gate.yml scripts/gate-select.sh scripts/gate-full.sh scripts/gate-shard.sh scripts/gate-timing.sh scripts/gate-isolation.sh scripts/ci-duration.sh scripts/ci-duration-budget.tsv scripts/gate-timing.tsv scripts/ci-paths.tsv scripts/ci-paths.sh"
+SEL_LIST=scripts/ci-paths.tsv
 sel_q="'"
 
 sel_usage() {
@@ -848,13 +850,10 @@ sel_main() {
   # A stop from the cap still removes the scratch directory.
   trap 'exit 143' TERM
 
-  # 1. The changed paths the gate filter names.
-  git show "$HEAD:.github/workflows/gate.yml" > "$W/gate.yml" 2>/dev/null || sel_die "헤드에 .github/workflows/gate.yml 이 없습니다"
-  # shellcheck source=scripts/_yq-preflight.sh
-  . "$script_dir/_yq-preflight.sh"
-  yq_preflight 2>/dev/null || sel_die "mikefarah/yq 가 없어 경로 필터를 읽지 못합니다"
-  yq -r 'explode(.) | .["on"].pull_request.paths[]' "$W/gate.yml" > "$W/globs" 2>/dev/null || sel_die "gate.yml 의 pull_request.paths 를 읽지 못했습니다"
-  [ -s "$W/globs" ] || sel_die "gate.yml 의 pull_request.paths 가 비었습니다"
+  # 1. The changed paths the list's gate rows name.
+  git show "$HEAD:$SEL_LIST" > "$W/ci-paths.tsv" 2>/dev/null || sel_die "헤드에 $SEL_LIST 이 없습니다"
+  LC_ALL=C awk -F '\t' '$1 == "경로" && $2 == "gate" && NF == 3 { print $3 }' "$W/ci-paths.tsv" > "$W/globs"
+  [ -s "$W/globs" ] || sel_die "$SEL_LIST 에 gate 경로 행이 없습니다"
   re=""
   while IFS= read -r g; do
     [ -n "$g" ] || continue
@@ -911,27 +910,24 @@ sel_self_test() {
   local passed=0 failed=0 T R B0 self out rc s0 s1 spid
   ok()  { passed=$((passed + 1)); printf 'PASS: %s\n' "$1"; }
   bad() { failed=$((failed + 1)); printf 'FAIL: %s — %s\n' "$1" "${2:-}" >&2; }
-  if ! command -v yq >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-    bad "gate-select 자기 시험" "yq 또는 git 이 없습니다"
+  if ! command -v git >/dev/null 2>&1; then
+    bad "gate-select 자기 시험" "git 이 없습니다"
     printf 'gate-select self-test: %d passed, %d failed\n' "$passed" "$failed"
     return 1
   fi
   self="$script_dir/$(basename "$0")"
   T=$(mktemp -d "${TMPDIR:-/tmp}/gate-select-selftest.XXXXXX")
   R="$T/repo"
-  mkdir -p "$R/.github/workflows" "$R/scripts" "$R/plugins/cc-cmds/orchestrator"
+  mkdir -p "$R/scripts" "$R/plugins/cc-cmds/orchestrator"
 
-  cat > "$R/.github/workflows/gate.yml" <<'EOF'
-on:
-  pull_request:
-    paths:
-      - scripts/test-gate.sh
-      - scripts/gate-shard.sh
-      - plugins/cc-cmds/orchestrator/**
-      - Makefile
-      - .github/workflows/gate.yml
-jobs: {}
-EOF
+  {
+    printf '# gate 의 경로 행만 읽힌다\n\n'
+    printf '문맥\tgate\tgate-required\n'
+    printf '경로\tlint\tREADME.md\n'
+    for f in scripts/test-gate.sh scripts/gate-shard.sh 'plugins/cc-cmds/orchestrator/**' Makefile .github/workflows/gate.yml scripts/ci-paths.tsv; do
+      printf '경로\tgate\t%s\n' "$f"
+    done
+  } > "$R/scripts/ci-paths.tsv"
   printf 'echo shard\n' > "$R/scripts/gate-shard.sh"
   # TZ is exported and takes TEST_TZ, RUN_FLAG is read by a gate recipe, SHELL
   # is read by every recipe, and LINT_FLAG by a target that is not gate's.
@@ -1167,14 +1163,27 @@ EOF
   else
     bad "(p) 읽지 못하는 커밋이면 0 이 아닌 종료" "rc=$rc $(cat "$T/err")"
   fi
-  mkdir -p "$T/stub"
-  printf '#!/bin/sh\necho "yq 3.4.3"\n' > "$T/stub/yq"
-  chmod +x "$T/stub/yq"
-  (cd "$R" && PATH="$T/stub:$PATH" bash "$self" --base "$B0" --head HEAD) > "$T/out" 2>"$T/err"; rc=$?
-  if [ "$rc" != 0 ] && grep -q 'mikefarah/yq' "$T/err"; then
-    ok "(q) mikefarah/yq 가 아니면 0 이 아닌 종료"
+  # (q) The filter is the head's list: a head without it, or whose list has no
+  # gate rows, cannot be judged.
+  if (cd "$R" && g checkout -q --detach "$B0" && g rm -q scripts/ci-paths.tsv && g commit -q -m nolist); then
+    (cd "$R" && bash "$self" --base "$B0" --head HEAD) > "$T/out" 2>"$T/err"; rc=$?
+    if [ "$rc" != 0 ] && [ ! -s "$T/out" ] && grep -q '헤드에 scripts/ci-paths.tsv 이 없습니다' "$T/err"; then
+      ok "(q) 헤드에 경로 목록이 없으면 0 이 아닌 종료"
+    else
+      bad "(q) 헤드에 경로 목록이 없으면 0 이 아닌 종료" "rc=$rc $(cat "$T/err")"
+    fi
   else
-    bad "(q) mikefarah/yq 가 아니면 0 이 아닌 종료" "rc=$rc $(cat "$T/err")"
+    bad "(q) 헤드에 경로 목록이 없으면 0 이 아닌 종료" "픽스처 커밋을 만들지 못했습니다"
+  fi
+  if (cd "$R" && g checkout -q --detach "$B0" && printf '경로\tlint\tREADME.md\n' > scripts/ci-paths.tsv && g add -A && g commit -q -m nogate); then
+    (cd "$R" && bash "$self" --base "$B0" --head HEAD) > "$T/out" 2>"$T/err"; rc=$?
+    if [ "$rc" != 0 ] && [ ! -s "$T/out" ] && grep -q 'scripts/ci-paths.tsv 에 gate 경로 행이 없습니다' "$T/err"; then
+      ok "(q) 헤드의 경로 목록에 gate 행이 없으면 0 이 아닌 종료"
+    else
+      bad "(q) 헤드의 경로 목록에 gate 행이 없으면 0 이 아닌 종료" "rc=$rc $(cat "$T/err")"
+    fi
+  else
+    bad "(q) 헤드의 경로 목록에 gate 행이 없으면 0 이 아닌 종료" "픽스처 커밋을 만들지 못했습니다"
   fi
 
   # (r) The closure is held to the suite's own reader: a reader that drops
@@ -1198,11 +1207,12 @@ EOF
     bad "(r) --estimate 를 모르는 스위트" "픽스처 커밋을 만들지 못했습니다"
   fi
 
-  # (s) The time cap stops the call and every process it started: a yq that
+  # (s) The time cap stops the call and every process it started: a git that
   # hangs is stopped with it, and the call ends as one that cannot be judged.
+  # The cap itself starts no git, so the stub only hangs inside the call.
   mkdir -p "$T/slow"
-  printf '#!/bin/sh\necho $$ > "%s/slow/pid"\nexec sleep 30\n' "$T" > "$T/slow/yq"
-  chmod +x "$T/slow/yq"
+  printf '#!/bin/sh\necho $$ > "%s/slow/pid"\nexec sleep 30\n' "$T" > "$T/slow/git"
+  chmod +x "$T/slow/git"
   s0=$(date +%s)
   (cd "$R" && GATE_SELECT_TIMEOUT=1 PATH="$T/slow:$PATH" bash "$self" --base "$B0" --head HEAD) > "$T/out" 2>"$T/err"; rc=$?
   s1=$(date +%s)

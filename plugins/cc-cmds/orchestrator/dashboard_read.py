@@ -41,6 +41,7 @@ import re
 import stat
 import subprocess
 import time
+import zlib
 
 STALL_S = 180
 ABANDON_S = 3600
@@ -51,13 +52,32 @@ KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
      "handoff", "중단 답"]
 )
+# The row families, outside KEEP_SERIES, whose `PR` field names a pull request
+# of a segment; `Ledger.pr_refs` gathers them for `run_prs`.
+PR_REF_SERIES = frozenset(["checks", "원격 판독"])
+# The rows that record an event of the run itself, each with the field holding
+# its stamp. A run with no `run` row takes its start from the earliest of these;
+# a row family outside this map (`master 판독`, `pace` and any later one) records
+# something observed outside the run and is never a start.
+RUN_OWN_STAMPS = {
+    "교대 기동": "기록 시각", "handoff": "기록 시각", "승인": "발행 시각", "cost": "관측 시각",
+    "blocked": "관측", "문서 해시": "관측",
+}
+# A run id dated YYYYMMDD in any local time zone cannot start before that day's
+# 00:00 at UTC+14, so a start older than this is read as no start.
+RUN_DATE_SLACK_S = 14 * 3600
+_RUN_ID_DATE = re.compile(r"^(\d{8})-")
 HALT_READ_LIMIT = 16384
 WAITING_TEXT_BYTES = 400
+# Halt record fields only the run detail draws, left out of the run list.
+LIST_DROPPED_WAIT_KEYS = frozenset(["options", "gist", "risk", "recommend_reason"])
 
 _ROW_HEAD = re.compile(r"^- `([^`]*)`")
 _ISO = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))")
 _HB_GROWTH = re.compile(r".*마지막성장=([0-9][0-9]*)")
 _DIGITS = re.compile(r"[0-9]+")
+# A `PR` field of a checks or 원격 판독 row: `<owner>/<repo>#<n>` or a bare `<n>`.
+_PR_REF = re.compile(r"(?:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#)?([0-9]+)")
 
 
 def state_home():
@@ -589,34 +609,79 @@ def unanswered_halt_records(run_dir, numbered):
 
 _HALT_FIELD = re.compile(r"^\*\*[^*][^*]*\*\*:")
 _HALT_QUESTION = "**질문 문면**:"
+_HALT_BLOCKS = {"**질문 문면**:": "question", "**판정 요지**:": "gist",
+                "**선택지 리스크**:": "risk", "**추천 근거**:": "recommend_reason"}
+_HALT_INDENT = re.compile(r"^[ \t]*")
+
+
+def _halt_block_text(lines):
+    """A field block's lines as one string that keeps the record's line breaks.
+
+    Each line loses its trailing `\\r`, spaces and tabs, keeps its leading
+    indentation, and has every run of spaces and tabs after that indentation
+    folded to one space. Blank lines before and after the block are dropped
+    and a run of inner blank lines becomes one."""
+    out = []
+    for ln in lines:
+        ln = ln.rstrip(" \t\r")
+        ind = _HALT_INDENT.match(ln).group(0)
+        body = re.sub(r"[ \t]+", " ", ln[len(ind):])
+        ln = ind + body if body else ""
+        if not ln and (not out or not out[-1]):
+            continue
+        out.append(ln)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out)
 
 
 def halt_record_fields(text):
-    """The record's `**스킬**`·`**스텝**`·`**분류**`·`**추천**` lines and its
-    `**질문 문면**`, read as the gate's `gate_halt_record_question` reads it."""
+    """The record's `**스킬**`·`**스텝**`·`**분류**`·`**추천**` lines, its
+    `**질문 문면**` and its `**판정 요지**`·`**선택지 리스크**`·`**추천 근거**`
+    blocks. A block's bounds are read as the gate's `gate_halt_record_question`
+    reads the question's — it starts on its field line and ends on the next
+    field line or the closing fence — and its line breaks are kept."""
     out = {"skill": None, "step": None, "class": None, "recommend": None}
     heads = {"**스킬**:": "skill", "**스텝**:": "step", "**분류**:": "class", "**추천**:": "recommend"}
-    q = done = False
-    s = ""
+    blocks = {}
+    cur = None
     for ln in (text or "").split("\n"):
         for head, key in heads.items():
             if out[key] is None and ln.startswith(head):
                 out[key] = ln[len(head):].strip()
-        if not q and ln.startswith(_HALT_QUESTION):
-            q = True
-            s = ln[len(_HALT_QUESTION):]
+        ended = None
+        if cur is not None and (_HALT_FIELD.match(ln) or ln.startswith("<!-- /cc-pipeline-halt")):
+            ended, cur = cur, None
+        if cur is None:
+            for head, key in _HALT_BLOCKS.items():
+                if ln.startswith(head) and (key not in blocks or (key == "question" and ended != key)):
+                    # The gate restarts the question on a later question line
+                    # but takes only that line once one block has ended.
+                    first = ln[len(head):].lstrip(" \t")
+                    if key in blocks:
+                        blocks[key] = [first]
+                    else:
+                        cur = key
+                        blocks[key] = [first]
+                    break
             continue
-        if q and (_HALT_FIELD.match(ln) or ln.startswith("<!-- /cc-pipeline-halt")):
-            q = False
-            done = True
-        if q and not done:
-            s = s + " " + ln
-    s = re.sub(r"[ \t\r]+", " ", s)
-    if s.startswith(" "):
-        s = s[1:]
-    if s.endswith(" "):
-        s = s[:-1]
-    out["question"] = s
+        blocks[cur].append(ln)
+    out["question"] = _halt_block_text(blocks.get("question", []))
+    for key in ("gist", "risk", "recommend_reason"):
+        out[key] = _halt_block_text(blocks[key]) or None if key in blocks else None
+    return out
+
+
+def halt_options(text):
+    """The record's options as `{"label", "text"}`, from `halt_option_lines`
+    alone: a `` - `<label>` `` line has no text, and on a
+    `` - `<label>` — <text> `` line the text is what follows the first ` — `."""
+    out = []
+    for ln in halt_option_lines(text or ""):
+        ln = ln.rstrip("\r")
+        end = ln.index("`", 3)
+        rest = ln[end + 1:]
+        out.append({"label": ln[3:end], "text": rest[len(" — "):] if rest.startswith(" — ") else None})
     return out
 
 
@@ -1178,18 +1243,38 @@ def supervisor_is_live(run_dir, seg, procs):
     return _pair_live(os.path.join(run_dir, seg + ".sup"), os.path.join(run_dir, seg + ".sup.start"), procs)
 
 
+def _detached_records_live(d, name, procs, now):
+    """cc__detached_records_live — either pair under <d>, or a launch token at
+    most 60 seconds old."""
+    if not d or not name:
+        return False
+    if _pair_live(os.path.join(d, name + ".sup"), os.path.join(d, name + ".sup.start"), procs):
+        return True
+    if _pair_live(os.path.join(d, name + ".sup.self"), os.path.join(d, name + ".sup.self.start"), procs):
+        return True
+    mt = mtime_s(os.path.join(d, name + ".launch"))
+    return mt is not None and now - mt <= 60
+
+
 def apply_supervisor_is_live(run_dir, seg, procs, now):
     """cc_apply_supervisor_is_live — either pair, or a launch token at most 60
     seconds old."""
     if not run_dir or not seg:
         return False
-    d = os.path.join(run_dir, "apply")
-    if _pair_live(os.path.join(d, seg + ".sup"), os.path.join(d, seg + ".sup.start"), procs):
-        return True
-    if _pair_live(os.path.join(d, seg + ".sup.self"), os.path.join(d, seg + ".sup.self.start"), procs):
-        return True
-    mt = mtime_s(os.path.join(d, seg + ".launch"))
-    return mt is not None and now - mt <= 60
+    return _detached_records_live(os.path.join(run_dir, "apply"), seg, procs, now)
+
+
+def supervisor_key_is_live(run_dir, key, procs, now):
+    """cc_supervisor_key_is_live — `apply:<seg>` judged under `apply/`,
+    `cx:<clause id>#<round>` under `clause-exec/`; any other key is not a
+    supervised run."""
+    if not run_dir:
+        return False
+    if key.startswith("apply:") and len(key) > len("apply:"):
+        return _detached_records_live(os.path.join(run_dir, "apply"), key[len("apply:"):], procs, now)
+    if key.startswith("cx:") and len(key) > len("cx:"):
+        return _detached_records_live(os.path.join(run_dir, "clause-exec"), key[len("cx:"):], procs, now)
+    return False
 
 
 def shell_iso_epoch(s):
@@ -1298,8 +1383,8 @@ def relay_wake_keys(run_dir, ledger_path, procs, now):
     for k in relay_field(run_dir, "stages").replace(",", " ").split():
         if k == "-":
             continue
-        if k.startswith("apply:"):
-            if not apply_supervisor_is_live(run_dir, k[len("apply:"):], procs, now):
+        if k.startswith("apply:") or k.startswith("cx:"):
+            if not supervisor_key_is_live(run_dir, k, procs, now):
                 out.append(("st:" + k, None))
             continue
         if not stage_is_live(run_dir, k, procs) and not supervisor_is_live(run_dir, k, procs):
@@ -1450,6 +1535,17 @@ class Ledger:
     it is read. A `자율 승인` row is a judgment only when its head says so and
     its `kind` field is exactly `judgment`; those go to `judged` as (line
     number, row), and a `자율 승인` line kept for its lineage is not one.
+
+    `own_times` holds, in file order, the stamp of every row of a family in
+    `RUN_OWN_STAMPS`, read from that family's field; `run_started_at` reads it
+    when the ledger has no `run` row.
+
+    `pr_refs` holds the pull requests the `checks` and `원격 판독` rows name,
+    which are not kept families, as (line number, segment, number, slug or
+    None) in file order. The segment is the row's `세그먼트`, `-` when empty or
+    absent; the slug is the `<owner>/<repo>` of a `PR=<owner>/<repo>#<n>`, and
+    a bare `PR=<n>` has none. A (segment, number, slug) already held is not
+    added again, so the checks rows a poll rewrites do not grow it.
     """
 
     def __init__(self, path):
@@ -1470,7 +1566,9 @@ class Ledger:
         self.last_wait = {}
         self.nlines = 0
         self.first_line = None
-        self.first_time = None
+        self.own_times = []
+        self.pr_refs = []
+        self._pr_seen = set()
 
     def refresh(self):
         try:
@@ -1509,10 +1607,10 @@ class Ledger:
         if self.first_line is None:
             self.first_line = line
         m = _ROW_HEAD.match(line)
-        if m and self.first_time is None:
-            t = iso_epoch(line)
+        if m and m.group(1) in RUN_OWN_STAMPS:
+            t = iso_epoch(split_fields(line).get(RUN_OWN_STAMPS[m.group(1)]))
             if t is not None:
-                self.first_time = t
+                self.own_times.append(t)
         if (m and m.group(1) == "자율 승인" and "| kind=judgment |" in line
                 and _field_whole_is(line, "kind", "judgment")):
             self.judged.append((no, line))
@@ -1520,6 +1618,14 @@ class Ledger:
             lin = split_fields(line).get("계보", "")
             if lin:
                 self.last_wait[lin] = line
+        if m and m.group(1) in PR_REF_SERIES:
+            f = split_fields(line)
+            pm = _PR_REF.fullmatch(f.get("PR") or "")
+            if pm:
+                key = (f.get("세그먼트") or "-", pm.group(2), pm.group(1))
+                if key not in self._pr_seen:
+                    self._pr_seen.add(key)
+                    self.pr_refs.append((no,) + key)
         if m and m.group(1) in KEEP_SERIES:
             self.rows.append((m.group(1), line))
             self.linenos.append(no)
@@ -1538,6 +1644,33 @@ class Ledger:
 
     def series(self, name):
         return [ln for s, ln in self.rows if s == name]
+
+
+def run_started_at(led, run_id):
+    """A run's start as epoch seconds, or None when no record supports one.
+
+    The first `run` row's `시작`, else the first of the ledger's `own_times`.
+    When the run id begins with a date, a candidate before that date's 00:00Z
+    less `RUN_DATE_SLACK_S` is not taken.
+    """
+    if led is None:
+        return None
+    floor = None
+    m = _RUN_ID_DATE.match(run_id or "")
+    if m:
+        try:
+            floor = calendar.timegm(time.strptime(m.group(1), "%Y%m%d")) - RUN_DATE_SLACK_S
+        except ValueError:
+            floor = None
+    for ln in led.series("run"):
+        t = iso_epoch(split_fields(ln).get("시작"))
+        if t is not None and (floor is None or t >= floor):
+            return t
+        break
+    for t in led.own_times:
+        if floor is None or t >= floor:
+            return t
+    return None
 
 
 def ledger_h1(path):
@@ -1574,7 +1707,7 @@ def parse_manifest(path):
     if text is None:
         return None
     out = {"steps": [], "goal": None, "deadline": None, "ceiling": None, "clauses": [], "anchor": None,
-           "targets": []}
+           "targets": [], "adoptions": {}}
     section = None
     in_json = False
     buf = []
@@ -1616,32 +1749,100 @@ def parse_manifest(path):
                 out["clauses"].append({"id": f["id"], "text": f.get("문면", "")})
         elif ln.startswith("- `target`"):
             f = split_fields(ln)
-            out["targets"].append({"alias": f.get("별칭"), "slug": f.get("원격 슬러그")})
+            out["targets"].append({"alias": f.get("별칭"), "slug": f.get("원격 슬러그"),
+                                   "main": f.get("메인 워크트리")})
+        elif ln.startswith("- `세그먼트 입양`"):
+            f = split_fields(ln)
+            seg, wt = f.get("세그먼트"), f.get("워크트리")
+            if seg and wt and wt != "-":
+                out["adoptions"][seg] = wt
     return out
 
 
 _SLUG = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 
-def run_prs(segment_rows, manifest):
-    """`{seg, number, url}` per `PR=<n>` a `segment` row carries, in ledger order.
+def _target_slug_of_worktree(targets, worktree):
+    """The `원격 슬러그` of the target whose main worktree the worktree is or
+    was cut from as `<main>-run-…`; the longest main wins, so `/w/cc` does not
+    claim `/w/cc-cmds-run-…`. None when no target matches."""
+    best = None
+    for t in targets:
+        main = t.get("main")
+        if main and (worktree == main or worktree.startswith(main + "-run-")):
+            if best is None or len(main) > len(best.get("main")):
+                best = t
+    return best.get("slug") if best else None
 
-    The slug is the row's `레포=`, else the one target's `원격 슬러그`; one that
-    cannot be settled, or is not `<owner>/<repo>`, leaves `url` null.
+
+def run_prs(segment_rows, pr_refs, manifest):
+    """`{seg, number, url}` per pull request the ledger names for a segment.
+
+    `segment_rows` is (line number, row) per `segment` row and `pr_refs` is
+    `Ledger.pr_refs`. Every (segment, number) a `segment` row's `PR=<n>` or a
+    checks or 원격 판독 row names is listed once, in the order its first line
+    stands in the ledger. A number named under segment `-` joins the first
+    pair a real segment holds for the same number, and is listed under `-`
+    only when there is none.
+
+    The slug is the first of these that is `<owner>/<repo>`: the pair's
+    checks slug (the first one named), the segment's last `레포=`, the target
+    whose main worktree matches the segment's last `워크트리=` (else its
+    `세그먼트 입양` worktree in the manifest), and the one target's
+    `원격 슬러그` when the manifest has exactly one. None of them leaves `url`
+    null.
     """
-    targets = (manifest or {}).get("targets") or []
+    manifest = manifest or {}
+    targets = manifest.get("targets") or []
+    adoptions = manifest.get("adoptions") or {}
     single = targets[0].get("slug") if len(targets) == 1 else None
-    out = []
-    seen = set()
-    for ln in segment_rows:
+    pairs = {}
+
+    def add(seg, n, no, slug):
+        p = pairs.get((seg, n))
+        if p is None:
+            pairs[(seg, n)] = p = {"line": no, "slugs": []}
+        elif no < p["line"]:
+            p["line"] = no
+        if slug and slug not in p["slugs"]:
+            p["slugs"].append(slug)
+
+    repo, worktree = {}, {}
+    for no, ln in segment_rows:
         f = split_fields(ln)
-        sid, n = f.get("id"), f.get("PR")
-        if not sid or not n or not _DIGITS.fullmatch(n) or (sid, n) in seen:
+        sid = f.get("id")
+        if not sid:
             continue
-        seen.add((sid, n))
-        slug = f.get("레포") or single
-        url = "https://github.com/%s/pull/%s" % (slug, n) if slug and _SLUG.fullmatch(slug) else None
-        out.append({"seg": sid, "number": int(n), "url": url})
+        if f.get("레포"):
+            repo[sid] = f["레포"]
+        w = f.get("워크트리")
+        if w and w != "-":
+            worktree[sid] = w
+        n = f.get("PR")
+        if n and _DIGITS.fullmatch(n):
+            add(sid, n, no, None)
+    loose = []
+    for no, seg, n, slug in pr_refs:
+        if seg == "-":
+            loose.append((no, n, slug))
+        else:
+            add(seg, n, no, slug)
+    for no, n, slug in loose:
+        owners = [k for k in pairs if k[0] != "-" and k[1] == n]
+        if owners:
+            p = pairs[min(owners, key=lambda k: pairs[k]["line"])]
+            if slug and slug not in p["slugs"]:
+                p["slugs"].append(slug)
+        else:
+            add("-", n, no, slug)
+
+    out = []
+    for (seg, n), p in sorted(pairs.items(), key=lambda kv: kv[1]["line"]):
+        w = worktree.get(seg) or adoptions.get(seg)
+        cands = p["slugs"] + [repo.get(seg), _target_slug_of_worktree(targets, w) if w else None, single]
+        slug = next((c for c in cands if c and _SLUG.fullmatch(c)), None)
+        url = "https://github.com/%s/pull/%s" % (slug, n) if slug else None
+        out.append({"seg": seg, "number": int(n), "url": url})
     return out
 
 
@@ -1779,11 +1980,15 @@ class Reuse:
     """One evaluation kept on its source: the row before banding, the `now` it
     was taken at, its reuse key, the process questions it asked with their
     answers, whether any answer was alive, whether that `ps` reading succeeded,
-    and the heartbeat mtime the per-request `watch_age_s` is computed from."""
+    and the heartbeat mtime the per-request `watch_age_s` is computed from.
 
-    __slots__ = ("out", "now", "key", "asked", "alive", "ps_ok", "hbm")
+    A model with `full_every` set also keeps the cheap key (`quick_key`) taken
+    with the evaluation and the wall-clock second (`full_due`) before which a
+    matching cheap key stands in for the full one; both stay None otherwise."""
 
-    def __init__(self, out, now, key, asked, alive, ps_ok, hbm):
+    __slots__ = ("out", "now", "key", "asked", "alive", "ps_ok", "hbm", "quick", "full_due")
+
+    def __init__(self, out, now, key, asked, alive, ps_ok, hbm, quick=None, full_due=None):
         self.out = out
         self.now = now
         self.key = key
@@ -1791,6 +1996,8 @@ class Reuse:
         self.alive = alive
         self.ps_ok = ps_ok
         self.hbm = hbm
+        self.quick = quick
+        self.full_due = full_due
 
 
 def _stat_key(path):
@@ -1859,6 +2066,44 @@ def reuse_key(src):
     return key + (rd_mt, dir_entries_stamp(rd), halt_stamp(rd), log[2] if log else None)
 
 
+def _mtime_ns(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def quick_key(src):
+    """The cheap part of `reuse_key`, or None for a source without a run
+    directory (whose full key already lists no directory).
+
+    The ledger's size and mtime, the manifest's stat, and the mtimes of the run
+    directory, `halt/`, `halt/shift/` and `log/`: at most five stats. An entry
+    created, removed or renamed right under the run directory, or a new file in
+    `halt/` or `halt/shift/`, changes one of those mtimes; a file rewritten in
+    place does not, and only the full key sees it."""
+    rd = src.run_dir
+    if not rd:
+        return None
+    led = src.ledger
+    mp = manifest_path(src)
+    return (
+        led.size if led else None,
+        led.mtime_ns if led else None,
+        _stat_key(mp) if mp else None,
+        _mtime_ns(rd),
+        _mtime_ns(os.path.join(rd, "halt")),
+        _mtime_ns(os.path.join(rd, "halt", "shift")),
+        _mtime_ns(os.path.join(rd, "log")),
+    )
+
+
+def due_offset(name, every):
+    """A fixed second in [0, every) for a run id, the same in every process,
+    so the first full comparisons of many runs kept at once spread out."""
+    return zlib.crc32(os.fsencode(name)) % every
+
+
 def watch_age(hbm, now):
     """`watch_age_s` at `now` from the heartbeat mtime, None without one."""
     return None if hbm is None else max(0, now - hbm)
@@ -1892,6 +2137,155 @@ def approval_text(row):
         return text
     tail = ["%s %s" % (k, f[k]) for k in _ACTION_TAIL if f.get(k) and f[k] != "-"]
     return text + (" — " + " · ".join(tail) if tail else "")
+
+
+VISUAL_NO_DOC = "볼 화면 없음 — 이 런에 설계 문서가 없습니다"
+VISUAL_NO_SIDECAR = "캔버스 아직 없음 — 시각 단계(S2V)가 화면을 아직 만들지 않았습니다"
+VISUAL_NO_SCREENS = "캔버스 아직 없음 — 시각 사이드카에 화면이 없습니다"
+VISUAL_PUBLISH_FAILED = "캔버스 아직 없음 — S2P 발행이 실패해 중단 기록이 답을 기다립니다"
+VISUAL_UNPUBLISHED = "캔버스 아직 없음 — S2P 가 아직 발행하지 않았습니다"
+_SCREEN_URL = re.compile(r"https?://\S+")
+
+
+def _step_is(step, prefixes):
+    """Whether a halt step equals one of `prefixes` or starts with `<prefix> — `."""
+    s = step or ""
+    return any(s == p or s.startswith(p + " — ") for p in prefixes)
+
+
+def _visual_halts(waiting, prefixes):
+    """The visual publish stage's halt items of `waiting` whose step matches."""
+    return [w for w in waiting if w.get("kind") == "중단 기록"
+            and (w.get("skill") or "").startswith("visual-publish")
+            and _step_is(w.get("step"), prefixes)]
+
+
+def visual_answer_ref(waiting):
+    """The `ref` of the latest visual-judgement or design-system halt among
+    `waiting`, or None. An item with no `since` counts as the earliest."""
+    best = None
+    for w in _visual_halts(waiting, ("시각-판정", "디자인-시스템-판정")):
+        if best is None or (w.get("since") or 0) >= (best.get("since") or 0):
+            best = w
+    return best["ref"] if best else None
+
+
+def visual_doc_key(base, design_doc):
+    """The design document as a path relative to `base`, or None when it is
+    absolute and outside `base`."""
+    if not design_doc:
+        return None
+    if os.path.isabs(design_doc):
+        root = (base or "").rstrip("/") + "/"
+        if not base or not design_doc.startswith(root):
+            return None
+        return design_doc[len(root):]
+    return design_doc
+
+
+def sidecar_screens(text):
+    """[(screen id, canvas url or None)] in the sidecar's order. A screen's url
+    is the value of the first `**아티팩트**: ` line of its block when it is one
+    http or https address with no space."""
+    out = []
+    cur = None
+    for ln in text.split("\n"):
+        if ln.startswith("### "):
+            cur = None
+            if ln.startswith("### 화면 "):
+                cur = [ln[len("### 화면 "):].strip(), None, False]
+                out.append(cur)
+            continue
+        if cur is not None and not cur[2] and ln.startswith("**아티팩트**: "):
+            cur[2] = True
+            v = ln[len("**아티팩트**: "):].strip()
+            if _SCREEN_URL.fullmatch(v):
+                cur[1] = v
+    return [(sid, url) for sid, url, _seen in out]
+
+
+def slice_screen_ids(text, segment):
+    """The id list of the `**화면**: ` line of `### 슬라이스 <segment>` inside
+    the design document's `## 구현 슬라이싱`, or None when there is no such
+    list (no section, block or line, or the value `없음`)."""
+    if not text or not segment:
+        return None
+    in_sec = in_blk = False
+    head = "### 슬라이스 " + segment
+    for ln in text.split("\n"):
+        if ln.startswith("## "):
+            in_sec = ln == "## 구현 슬라이싱"
+            in_blk = False
+            continue
+        if not in_sec:
+            continue
+        if ln.startswith("### "):
+            in_blk = ln == head or ln.startswith(head + " — ")
+            continue
+        if in_blk and ln.startswith("**화면**: "):
+            v = ln[len("**화면**: "):].strip()
+            if not v or v == "없음":
+                return None
+            return [s.strip() for s in v.split(", ") if s.strip()]
+    return None
+
+
+def visual_info(base, design_doc, segment, waiting, docs):
+    """The `visual` of a visual approval item: the screens its blocked segment
+    builds, the reason when none has a canvas, and the halt to answer.
+
+    `docs` caches the design document and sidecar texts across the items of
+    one detail request; this reads files and writes none."""
+    info = {"segment": segment, "screens": [], "missing": None,
+            "answer_ref": visual_answer_ref(waiting)}
+    if not design_doc:
+        info["missing"] = VISUAL_NO_DOC
+        return info
+    if "sidecar" not in docs:
+        key = visual_doc_key(base, design_doc)
+        docs["sidecar"] = docs["doc"] = None
+        if key is not None and base:
+            name = (key[:-3] if key.endswith(".md") else key).replace("/", "-") + ".md"
+            docs["sidecar"] = read_text(os.path.join(base, "docs", "visual", name))
+            docs["doc"] = read_text(os.path.join(base, key))
+    if docs["sidecar"] is None:
+        info["missing"] = VISUAL_NO_SIDECAR
+        return info
+    screens = sidecar_screens(docs["sidecar"])
+    if not screens:
+        info["missing"] = VISUAL_NO_SCREENS
+        return info
+    ids = slice_screen_ids(docs["doc"], segment)
+    if ids is not None:
+        urls = dict(screens)
+        screens = [(sid, urls.get(sid)) for sid in ids]
+    info["screens"] = [{"id": sid, "url": url} for sid, url in screens]
+    if not any(url for _sid, url in screens):
+        info["missing"] = (VISUAL_PUBLISH_FAILED if _visual_halts(waiting, ("발행-실패",))
+                           else VISUAL_UNPUBLISHED)
+    return info
+
+
+def detail_waiting(waiting, lines, base, design_doc):
+    """The detail response's `waiting`: a new list in which each visual
+    approval item (an approval whose row reads `판단 부류=시각-승인`) is a copy
+    carrying `visual`. The items of `waiting` are shared with the list
+    response and are not changed."""
+    rows = None
+    docs = {}
+    out = []
+    for w in waiting:
+        if w.get("kind") == "승인":
+            if rows is None:
+                rows = dict(open_approval_rows(lines))
+            f = split_fields(rows[w["ref"]]) if w.get("ref") in rows else {}
+            if f.get("판단 부류") == "시각-승인":
+                seg = f.get("막는 세그먼트")
+                w = dict(w)
+                w["visual"] = visual_info(base, design_doc, seg if seg and seg != "-" else None,
+                                          waiting, docs)
+        out.append(w)
+    return out
 
 
 WAIT_UNKNOWN = "원인 미상"
@@ -1973,10 +2367,13 @@ def waiting_items(approvals, halts, waiters, run_dir=None, last_wait=None):
         out.append({"kind": "승인", "text": approval_text(row), "ref": aid,
                     "since": iso_epoch(split_fields(row).get("발행 시각")), "returned": False})
     for path, state in halts:
-        rec = halt_record_fields(read_text(path, HALT_READ_LIMIT))
+        body = read_text(path, HALT_READ_LIMIT)
+        rec = halt_record_fields(body)
         out.append({"kind": "중단 기록", "text": rec["question"], "ref": path, "since": mtime_s(path),
                     "returned": state == "되돌림", "skill": rec["skill"], "step": rec["step"],
-                    "class": rec["class"], "recommend": rec["recommend"]})
+                    "class": rec["class"], "recommend": rec["recommend"],
+                    "options": halt_options(body), "gist": rec["gist"], "risk": rec["risk"],
+                    "recommend_reason": rec["recommend_reason"]})
     for name, base in waiters:
         lin = waiting_field(os.path.join(run_dir, name), "계보") if run_dir else ""
         out.append(wait_item(name, base, last_wait.get(lin) if lin else None))
@@ -2069,20 +2466,51 @@ def today_share(points, midnight):
     return points[-1][1] - before
 
 
+class ListSnapshot:
+    """Every run evaluated once at one `now`, which every filter's view reads.
+
+    `pairs` holds (row, cost points) per source in key order and then
+    (row, None) per run directory without a `ledger-path`. The cost points are
+    the list the evaluation left on its source; an evaluation replaces that
+    list rather than changing it, so a later evaluation does not touch it. A
+    view never changes a row or anything inside one."""
+
+    __slots__ = ("now", "pairs", "tz_off", "tz_label")
+
+    def __init__(self, now, pairs, tz_off, tz_label):
+        self.now = now
+        self.pairs = pairs
+        self.tz_off = tz_off
+        self.tz_label = tz_label
+
+
 class Model:
     """Every run under the run root and every reclaimed ledger beside them."""
 
-    def __init__(self, root=None, stall=STALL_S, abandon=ABANDON_S, window=WINDOW_S, reuse=True):
+    def __init__(self, root=None, stall=STALL_S, abandon=ABANDON_S, window=WINDOW_S, reuse=True,
+                 full_every=0):
         """`reuse=False` evaluates every run afresh at every request and keeps
         nothing; it exists for the tests that hold reuse against a fresh
-        evaluation, and no setting outside the code turns it on."""
+        evaluation, and no setting outside the code turns it on.
+
+        `full_every=0` compares the whole `reuse_key` of a kept evaluation at
+        every request. A positive `full_every` (seconds) compares only
+        `quick_key` until the kept evaluation's `full_due`, and the whole key
+        from then on, so a file rewritten in place under a kept run is seen at
+        the latest `2 × full_every` after the first keep and `full_every` after
+        each full comparison. Run directories without a `ledger-path` keep
+        their `shell_time` the same way. Only the dashboard server's list
+        model sets it."""
         self.root = root or run_root()
         self.stall = stall
         self.abandon = abandon
         self.window = window
         self.reuse = reuse
+        self.full_every = full_every
         self.sources = {}
         self.shells = []
+        # name -> (run directory mtime_ns, shell_time, full_due), with full_every.
+        self.shell_times = {}
         self.manifests = {}
         self.dur_cache = {}
 
@@ -2143,6 +2571,9 @@ class Model:
             if key not in seen:
                 del self.sources[key]
         self.shells = shells
+        kept_shells = set(shells)
+        for name in [n for n in self.shell_times if n not in kept_shells]:
+            del self.shell_times[name]
 
     def find(self, run_id):
         src = self.sources.get(run_id)
@@ -2228,30 +2659,54 @@ class Model:
             out, _hbm = self._evaluate(src, procs, now)
             self._band(out, now, seats)
             return out
-        key = reuse_key(src)
+        every = self.full_every
+        quick = quick_key(src) if every > 0 else None
         kept = src.kept
+        if (quick is not None and kept is not None and kept.quick is not None
+                and kept.full_due is not None and now < kept.full_due and quick == kept.quick
+                and self._holds(src, kept, procs, now)):
+            return self._reused(kept, now, seats)
+        key = reuse_key(src)
         if kept is not None and self._reusable(src, kept, key, procs, now):
-            out = dict(kept.out)
-            out["watch_age_s"] = watch_age(kept.hbm, now)
-            self._band(out, now, seats)
-            return out
+            if every > 0:
+                kept.quick = quick
+                kept.full_due = now + every
+            return self._reused(kept, now, seats)
         rec = ProcRecorder(procs)
         out, hbm = self._evaluate(src, rec, now)
         if out["state"] in REUSABLE_STATES:
             src.kept = Reuse(dict(out), now, key, rec.asked, rec.alive, rec.rows is not None, hbm)
+            if every > 0:
+                src.kept.quick = quick
+                src.kept.full_due = now + every + due_offset(src.id, every)
         else:
             src.kept = None
         self._band(out, now, seats)
         return out
 
+    def _reused(self, kept, now, seats):
+        out = dict(kept.out)
+        out["watch_age_s"] = watch_age(kept.hbm, now)
+        self._band(out, now, seats)
+        return out
+
     @staticmethod
     def _reusable(src, kept, key, procs, now):
-        """Whether the kept evaluation stands at this request: its state is one
-        of the three, it read no live process fact out of a successful `ps`,
-        this request's `ps` succeeded and answers every recorded question the
-        same way, the key is the same, and the clock has not gone back. A
-        reclaimed run reads no process fact, so `ps` does not decide it."""
-        if kept.out["state"] not in REUSABLE_STATES or kept.key != key or now < kept.now:
+        """Whether the kept evaluation stands at this request: the key is the
+        same and `_holds` holds."""
+        if kept.key != key:
+            return False
+        return Model._holds(src, kept, procs, now)
+
+    @staticmethod
+    def _holds(src, kept, procs, now):
+        """Every reuse condition but the key: the kept state is one of the
+        three, it read no live process fact out of a successful `ps`, this
+        request's `ps` succeeded and answers every recorded question the same
+        way, and the clock has not gone back. A reclaimed run reads no process
+        fact, so `ps` does not decide it. The process facts are checked at
+        every request whatever `full_every` says."""
+        if kept.out["state"] not in REUSABLE_STATES or now < kept.now:
             return False
         if src.run_dir is None:
             return True
@@ -2266,7 +2721,7 @@ class Model:
         live = live_stages(src.run_dir, procs) if src.run_dir else []
         growth = self._growth(src)
         if src.run_dir is None:
-            state = run_state_reclaimed(lines, growth, now, self.stall, self.abandon)
+            state = run_state_reclaimed(lines)
         else:
             state = run_state(src.run_dir, lines, src.ledger_path, procs, self.stall, self.abandon,
                               now=now, growth=growth, live=live)
@@ -2278,14 +2733,20 @@ class Model:
                     and not os.path.isfile(os.path.join(src.run_dir, "done"))):
                 state = "버려짐"
         seg_state = {}
+        seg_merged = set()
         for ln in src.ledger.series("segment") if src.ledger else []:
             f = split_fields(ln)
             sid = f.get("id")
             if sid:
                 seg_state[sid] = f.get("상태", "")
+                if seg_state[sid] == "머지됨":
+                    seg_merged.add(sid)
+        # A segment that went through 머지됨 and ended 완료 counts as merged;
+        # `done` is a 완료 with no merge in its history. One that ended in any
+        # other state after a merge counts by that last state.
         seg = {"total": len(seg_state), "merged": 0, "done": 0, "park": 0, "open": 0}
-        for st in seg_state.values():
-            if st == "머지됨":
+        for sid, st in seg_state.items():
+            if st == "머지됨" or (st == "완료" and sid in seg_merged):
                 seg["merged"] += 1
             elif st == "완료":
                 seg["done"] += 1
@@ -2351,14 +2812,8 @@ class Model:
                                        led.last_wait if led else {})
         out["now"] = run_now(src.run_dir, lines, numbered, live, state == "종단")
         out["result"] = run_result(src.run_dir, state)
-        out["prs"] = run_prs(led.series("segment") if led else [], manifest)
-        started = None
-        for ln in led.series("run") if led else []:
-            started = iso_epoch(split_fields(ln).get("시작"))
-            break
-        if started is None and led:
-            started = led.first_time
-        out["started_at"] = started
+        out["prs"] = run_prs(led.numbered("segment") if led else [], led.pr_refs if led else [], manifest)
+        out["started_at"] = run_started_at(led, src.id)
         dl = (manifest or {}).get("deadline")
         dl_epoch = iso_epoch(dl)
         out["deadline"] = dl_epoch if dl_epoch is not None else dl
@@ -2415,36 +2870,99 @@ class Model:
 
     # -- the list ----------------------------------------------------------
 
-    def runs(self, days="3", base=None, dead=False, now=None, exp=False):
-        """The list. The base filter comes first, so a run outside the chosen
-        base is in no hidden count; then the two hiding reasons, each run
-        counted once (an experiment first); then the period, which a `need`
-        run does not get. `bases` is gathered after experiment hiding alone.
-        `hidden_no_seat` is the part of `hidden` hidden for a dead seat alone:
-        a waiting run that is not abandoned."""
+    def shell_row(self, name, now):
+        """The list row of a run directory with no `ledger-path`: abandoned and
+        hidden, its time the latest file time `shell_time` reads."""
+        t = self._shell_time(name, now)
+        return {
+            "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
+            "band": "older", "goal": None, "last_growth": t, "cost_usd": None,
+            "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
+            "live_stages": [], "watch_age_s": None,
+            "run_dir": os.path.join(self.root, name), "ended_at": t,
+            "notes": ["ledger-path 없음"], "hidden": True,
+            "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
+            "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
+            "deadline_left_s": None, "ended_day": day_key(t, display_tz()[0]) if t is not None else None,
+        }
+
+    def _shell_time(self, name, now):
+        """`shell_time` of a run directory without a `ledger-path`. With
+        `full_every` set, a value is kept per name and read again only when the
+        directory's own mtime moved or its `full_due` has come."""
+        rd = os.path.join(self.root, name)
+        every = self.full_every
+        if every <= 0:
+            return shell_time(rd)
+        try:
+            mt = os.lstat(rd).st_mtime_ns
+        except OSError:
+            self.shell_times.pop(name, None)
+            return shell_time(rd)
+        hit = self.shell_times.get(name)
+        if hit is not None and hit[0] == mt and now < hit[2]:
+            return hit[1]
+        t = shell_time(rd)
+        due = now + every + (0 if hit is not None else due_offset(name, every))
+        self.shell_times[name] = (mt, t, due)
+        return t
+
+    def snapshot(self, now=None):
+        """Every run evaluated once at `now`, before any filter: the part of
+        the list that does not depend on the request's filters."""
         if now is None:
             now = int(time.time())
         self.discover()
         procs = ProcTable()
         seats = SeatTable()
-        span = None if days == "all" else int(days) * 86400
         off, label = display_tz()
+        pairs = []
+        for key in sorted(self.sources):
+            src = self.sources[key]
+            row = self.evaluate(src, procs, now, seats)
+            pairs.append((row, src.cost_points))
+        for name in self.shells:
+            pairs.append((self.shell_row(name, now), None))
+        return ListSnapshot(now, pairs, off, label)
+
+    def runs(self, days="3", base=None, dead=False, now=None, exp=False):
+        """The list: `view` of a fresh `snapshot`."""
+        return self.view(self.snapshot(now), days=days, base=base, dead=dead, exp=exp)
+
+    def view(self, snap, days="3", base=None, dead=False, exp=False):
+        """The list of one snapshot under one set of filters. Every row, the
+        run directories without a `ledger-path` after the evaluated sources,
+        goes through one order: the base filter, then the period (which a
+        `need` or live run does not get), then experiment hiding, then
+        abandoned hiding. So a hidden count holds only rows the chosen base and
+        period keep, and turning a view switch on adds exactly as many rows as
+        its hidden count said. `bases` is gathered before any filter, after
+        experiment hiding alone. `hidden_no_seat` is the part of `hidden`
+        hidden for a dead seat alone: a waiting run that is not abandoned.
+
+        The snapshot is shared by every view, so nothing in it is changed: a
+        kept row is a shallow copy carrying its own clipped `waiting` list."""
+        now = snap.now
+        span = None if days == "all" else int(days) * 86400
+        off, label = snap.tz_off, snap.tz_label
         midnight = day_start(now, off)
         rows = []
-        hidden = len(self.shells)
+        hidden = 0
         hidden_no_seat = 0
         hidden_exp = 0
         bases = set()
         period_usd = today_usd = 0.0
         by_base = {}
-        for key in sorted(self.sources):
-            src = self.sources[key]
-            r = self.evaluate(src, procs, now, seats)
+        for r, points in snap.pairs:
             if exp or not r["experiment"]:
                 if r["base"]:
                     bases.add(r["base"])
             if base and r["base"] != base:
                 continue
+            if r["attention"] != "need" and r["band"] != "live" and span is not None:
+                t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
+                if t is None or now - t > span:
+                    continue
             if r["experiment"] and not exp:
                 hidden_exp += 1
                 continue
@@ -2453,30 +2971,15 @@ class Model:
                 if r["seat_active"] is False and r["state"] != "버려짐":
                     hidden_no_seat += 1
                 continue
-            if r["attention"] != "need" and r["band"] != "live" and span is not None:
-                t = r["ended_at"] if r["ended_at"] is not None else r["last_growth"]
-                if t is None or now - t > span:
-                    continue
-            r["waiting"] = [dict(w, text=clip_bytes(w["text"])) for w in r["waiting"]]
+            r = dict(r)
+            r["waiting"] = [{k: (clip_bytes(v) if k == "text" else v) for k, v in w.items()
+                             if k not in LIST_DROPPED_WAIT_KEYS} for w in r["waiting"]]
             rows.append(r)
             k = r["base"] or "-"
             by_base[k] = by_base.get(k, 0.0) + (r["cost_usd"] or 0.0)
             period_usd += r["cost_usd"] or 0.0
-            today_usd += today_share(src.cost_points, midnight)
-        if dead:
-            for name in self.shells:
-                rows.append({
-                    "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
-                    "band": "older", "goal": None, "last_growth": None, "cost_usd": None,
-                    "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
-                    "live_stages": [], "watch_age_s": None,
-                    "run_dir": os.path.join(self.root, name), "ended_at": None,
-                    "notes": ["ledger-path 없음"], "hidden": True,
-                    "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
-                    "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
-                    "deadline_left_s": None, "ended_day": None,
-                })
-                by_base["-"] = by_base.get("-", 0.0)
+            if points is not None:
+                today_usd += today_share(points, midnight)
         rows.sort(key=lambda r: (0 if r["band"] == "live" else 1,
                                  r["grade"] if r["band"] == "live" else 0,
                                  -(r["ended_at"] or r["last_growth"] or 0)))
@@ -2522,12 +3025,94 @@ class Model:
 
     # -- the detail --------------------------------------------------------
 
+    def shell_detail(self, run_id):
+        """The detail of a run directory with no `ledger-path`, or None.
+
+        It answers only an id that `lookup` accepts the form of and that names
+        a real directory (not a link) under the run root without a
+        `ledger-path` file. It shows what is left on disk: `started-at`, the
+        latest file time, the halt records under `halt/` and `halt/shift/`
+        chosen as `unanswered_halt_records` chooses them (each cut at
+        SHELL_HALT_BYTES, at most SHELL_HALTS of them) and the file names
+        under `log/` (at most SHELL_LOGS). A symbolic link is neither read nor
+        listed, so no file outside the run directory reaches the screen; an
+        entry that cannot be read is left out."""
+        if (not run_id or run_id.startswith(".") or "/" in run_id or "\\" in run_id
+                or "\0" in run_id):
+            return None
+        rd = os.path.join(self.root, run_id)
+        if os.path.islink(rd) or not os.path.isdir(rd):
+            return None
+        if os.path.lexists(os.path.join(rd, "ledger-path")):
+            return None
+        started = None
+        sa = os.path.join(rd, "started-at")
+        if not os.path.islink(sa):
+            try:
+                with open(sa, encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+                if first.isascii() and first.isdigit():
+                    started = int(first)
+            except OSError:
+                pass
+        halts = []
+        for sub in ("halt", "halt/shift"):
+            d = os.path.join(rd, sub)
+            if os.path.islink(d) or not os.path.isdir(d):
+                continue
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for name in names:
+                if name.startswith(".") or not name.endswith(".md") or name.endswith(".answer.md"):
+                    continue
+                f = os.path.join(d, name)
+                if os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                halts.append((sub + "/" + name, f))
+        shown = []
+        for name, f in halts[:SHELL_HALTS]:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            shown.append({"name": name, "text": clip_bytes(text, SHELL_HALT_BYTES)})
+        logs = []
+        ld = os.path.join(rd, "log")
+        if not os.path.islink(ld) and os.path.isdir(ld):
+            try:
+                names = sorted(os.listdir(ld))
+            except OSError:
+                names = []
+            for name in names:
+                f = os.path.join(ld, name)
+                if os.path.islink(f) or not os.path.isfile(f):
+                    continue
+                logs.append(name)
+        off, label = display_tz()
+        return {
+            "shell": True,
+            "id": run_id,
+            "run_dir": os.path.abspath(rd),
+            "reason": "ledger-path 없음",
+            "started_at": started,
+            "last_file_at": shell_time(rd),
+            "halts": shown,
+            "halts_more": max(0, len(halts) - SHELL_HALTS),
+            "logs": logs[:SHELL_LOGS],
+            "logs_more": max(0, len(logs) - SHELL_LOGS),
+            "tz_offset_s": off,
+            "tz_label": label,
+        }
+
     def detail(self, run_id, now=None):
         if now is None:
             now = int(time.time())
         src = self.lookup(run_id)
         if src is None:
-            return None
+            return self.shell_detail(run_id)
         procs = ProcTable()
         summary = self.evaluate(src, procs, now, SeatTable())
         manifest = self.manifest(src)
@@ -2580,12 +3165,7 @@ class Model:
             f = split_fields(ln)
             shifts.append({"ordinal": f.get("서수"), "reason": f.get("사유"), "at": iso_epoch(f.get("기록 시각"))})
 
-        run_start = None
-        for ln in led.series("run") if led else []:
-            run_start = iso_epoch(split_fields(ln).get("시작"))
-            break
-        if run_start is None and led:
-            run_start = led.first_time
+        run_start = run_started_at(led, src.id)
 
         ceiling = ceiling_usd((manifest or {}).get("ceiling"))
         cost = {
@@ -2620,7 +3200,7 @@ class Model:
         return {
             "summary": summary,
             "steps": steps,
-            "waiting": summary["waiting"],
+            "waiting": detail_waiting(summary["waiting"], lines, src.base, run_fields.get("설계 문서")),
             "judgments": run_judgments(led),
             "reviews": reviews,
             "links": {
@@ -2756,28 +3336,60 @@ class Model:
         return out
 
 
-def run_state_reclaimed(lines, growth, now, stall=STALL_S, abandon=ABANDON_S):
-    """A reclaimed run's state: `cc_run_state` with no run directory.
+SHELL_HALT_BYTES = 8192
+SHELL_HALTS = 20
+SHELL_LOGS = 200
 
-    With no directory there is no pid, heartbeat or `done` to read, so no stage
-    is live, `done` is absent and the growth clock is the ledger's mtime; the
-    same rules run, in the same order, on what is left.
+
+def shell_time(run_dir):
+    """The latest mtime, in whole seconds, among the run directory, the entries
+    right under it and the entries right inside its subdirectories; None when
+    the run directory itself cannot be read. Every entry is read with `lstat`
+    and a linked directory is not entered, so nothing outside the run
+    directory is looked at; an entry that cannot be read is skipped."""
+    try:
+        best = os.lstat(run_dir).st_mtime
+    except OSError:
+        return None
+    try:
+        names = os.listdir(run_dir)
+    except OSError:
+        names = []
+    for name in names:
+        p = os.path.join(run_dir, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        best = max(best, st.st_mtime)
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        try:
+            inner = os.listdir(p)
+        except OSError:
+            continue
+        for sub in inner:
+            try:
+                best = max(best, os.lstat(os.path.join(p, sub)).st_mtime)
+            except OSError:
+                continue
+    return int(best)
+
+
+def run_state_reclaimed(lines):
+    """A reclaimed run's state: `종단` or `버려짐`.
+
+    The terminal test is `cc_run_state`'s: no unresolved block, no open
+    approval, no non-terminal segment and at least one segment. Any other
+    reclaimed run is `버려짐`, whatever its approvals or its ledger's mtime
+    say: with the run directory gone, nothing is left to carry it on.
     """
     blocked_n = len(unresolved_blocked(lines))
     pend = open_approvals(lines)
     nonterm = len(nonterminal_segments(lines))
     if blocked_n == 0 and pend == 0 and nonterm == 0 and segment_count(lines) >= 1:
         return "종단"
-    if pend > 0:
-        return "승인대기"
-    if growth is None:
-        return "버려짐"
-    idle = max(0, now - growth)
-    if idle >= abandon:
-        return "버려짐"
-    if idle >= stall:
-        return "정지경고"
-    return "진행중"
+    return "버려짐"
 
 
 # ---------------------------------------------------------------------------

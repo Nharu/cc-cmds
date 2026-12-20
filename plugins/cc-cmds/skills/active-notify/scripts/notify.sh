@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # notify.sh {arm|fire-now|cancel|dismiss} [args]
-# arm       <request_text> <context_hint> [mode] [--count=N]   mode: "single"|"repeat" (default "single"); --count default 1, normalize to 1 if invalid or >16
-# fire-now  <workflow> <summary>                                model-driven dispatch — sub-event observation point
+# arm       <request_text> <context_hint> [mode] [--count=N]   mode: "single"|"repeat"|"until-done" (default "single"); --count default 1, normalize to 1 if invalid or >16
+# fire-now  <workflow> <summary> [--final]                      model-driven dispatch — sub-event observation point;
+#                                                               --final (read at any position) closes an until-done
+#                                                               cycle and is ignored by single and repeat
 # cancel                                                        deletes flag regardless of mode
 # dismiss   <session_id>                                        hook-only: leaves that session's handled markers (cause
 #                                                               `return`) in the attention spool when it exists, removes
@@ -177,7 +179,7 @@ repeat_unraised_exit() {
 }
 
 dispatch_fire() {
-  local workflow="$1" summary="$2" group
+  local workflow="$1" summary="$2" final="${3:-0}" group ud_final=0
 
   # === Acquire fire-branch lock (POSIX-atomic mkdir, no external dep) ===
   # Covers schema/mode check + read-modify-write + mv. Prevents chain-reaction
@@ -210,9 +212,14 @@ dispatch_fire() {
   # via the != "single" comparison (would otherwise yield unbounded fire).
   # Extraction is broad ([^"]*) so corrupt values surface in stderr audit.
   flag_mode=$(grep -oE '"mode":"[^"]*"' "$flag_file" | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)
-  if [[ "$flag_mode" != "single" && "$flag_mode" != "repeat" ]]; then
+  if [[ "$flag_mode" != "single" && "$flag_mode" != "repeat" && "$flag_mode" != "until-done" ]]; then
     printf '[cc-cmds] active-notify: cleared flag with invalid mode (%s).\n' "${flag_mode:-<missing>}" >&2
     rm -f "$flag_file"; exit 0
+  fi
+  # The closing marker means something only to an until-done flag; single and
+  # repeat fire exactly as they do without it.
+  if [[ "$flag_mode" == "until-done" && "$final" == "1" ]]; then
+    ud_final=1
   fi
 
   # === Mode-specific state mutation (lock-protected) ===
@@ -221,6 +228,11 @@ dispatch_fire() {
   #                  new_count reaches arm_count) consumes the flag (mv -n).
   # repeat contract: terminal-notifier missing → preserve flag (no mutation)
   #                  so subsequent turns can fire once binary is installed.
+  # until-done contract: a fire without --final is a repeat fire. A fire with
+  #                  --final is the last one: it consumes the flag (mv -n) on
+  #                  every host, with or without terminal-notifier, because a
+  #                  cycle left open after the work is done would ring for the
+  #                  next run's events.
   if [[ "$flag_mode" == "single" ]]; then
     raw_count=$(grep -oE '"fire_count":[0-9]+' "$flag_file" | head -1 || true)
     raw_armcount=$(grep -oE '"arm_count":[0-9]+' "$flag_file" | head -1 || true)
@@ -247,8 +259,25 @@ dispatch_fire() {
       mv "$tmp" "$flag_file"
       tmp=""
     fi
+  elif [[ "$ud_final" == "1" ]]; then
+    # until-done --final — the field check comes before the host and tool
+    # checks: the event slot "<slot>@<armed_at>.<fire_count + 1>" cannot be
+    # built without fire_count, and the cycle must not outlive the work, so a
+    # flag missing either field is cleared on every host, with no event.
+    raw_count=$(grep -oE '"fire_count":[0-9]+' "$flag_file" | head -1 || true)
+    raw_last=$(grep -oE '"last_fire_at":(null|[0-9]+)' "$flag_file" | head -1 || true)
+    if [[ -z "$raw_count" || -z "$raw_last" ]]; then
+      printf '[cc-cmds] active-notify: cleared corrupt flag (fire_count/last_fire_at missing or malformed).\n' >&2
+      rm -f "$flag_file"; exit 0
+    fi
+    fire_count=$(printf '%s' "$raw_count" | sed 's/.*:\([0-9][0-9]*\)/\1/')
+    armed_at=$(read_armed_at)
+    fire_count=$(( fire_count + 1 ))
+    consuming="${flag_file}.consuming-$$"
+    mv -n "$flag_file" "$consuming" 2>/dev/null || exit 0
   else
-    # repeat — preserves the flag indefinitely (until CANCEL). arm_count is
+    # repeat, and until-done without --final — preserves the flag indefinitely
+    # (until CANCEL, or for until-done the --final fire). arm_count is
     # stored verbatim but ignored at runtime (storage shape mode-uniform,
     # runtime semantics mode-asymmetric).
     if [[ "$host_os" != "Darwin" ]]; then
@@ -288,8 +317,10 @@ dispatch_fire() {
   # previous one and never another session's. armCount > 1 gives every
   # sub-event its own group "<slot>@<armed_at>.<n>", so the banners pile up in
   # Notification Center and the return hook can still find and remove them.
-  # repeat — a different group on every fire ("<slot>@<armed_at>.<fire_count>"),
-  # so the banners pile up (dynamic-trust anti-spam) the same way.
+  # repeat and until-done — a different group on every fire
+  # ("<slot>@<armed_at>.<fire_count>"), so the banners pile up (dynamic-trust
+  # anti-spam) the same way; the until-done --final fire takes the next number,
+  # since its fire_count was counted up above before the flag was consumed.
   if [[ "$flag_mode" == "single" ]]; then
     if [[ "$arm_count" -eq 1 ]]; then
       group="cc-cmds-active-notify-${safe_sid}"
@@ -315,7 +346,9 @@ dispatch_fire() {
   [[ "$click" == /* ]] || click=':'
 
   # === terminal-notifier dispatch ===
-  if [[ "$flag_mode" == "single" ]]; then
+  # The until-done --final fire takes the single path: it holds $consuming and
+  # removes it whether or not a banner can be raised.
+  if [[ "$flag_mode" == "single" || "$ud_final" == "1" ]]; then
     if [[ "$host_os" != "Darwin" ]]; then
       # Final-fire path has $consuming set; intermediate path has $consuming=""
       # (declared in outer case branch). `rm -f ""` is a safe no-op so the
@@ -347,8 +380,9 @@ dispatch_fire() {
     notifier_args=( -title "cc-cmds ${workflow}" -message "${summary}" -execute "$click" -group "$group" -sound default )
     dispatch_notifier "${notifier_args[@]}" || true
   else
-    # repeat — same swallowing rule and the same sound as the single-mode
-    # dispatch above; each repeat fire has its own group, so its own banner.
+    # repeat and until-done without --final — same swallowing rule and the same
+    # sound as the single-mode dispatch above; each fire has its own group, so
+    # its own banner.
     dispatch_notifier \
       -title "cc-cmds ${workflow}" \
       -message "${summary}" \
@@ -361,9 +395,10 @@ dispatch_fire() {
 case "$subcommand" in
   arm)
     request_text="${1:-}"; context_hint="${2:-}"; notify_mode="${3:-single}"
-    [[ "$notify_mode" == "single" || "$notify_mode" == "repeat" ]] || notify_mode="single"
+    [[ "$notify_mode" == "single" || "$notify_mode" == "repeat" || "$notify_mode" == "until-done" ]] || notify_mode="single"
     # --count=N — parse-anywhere flag so existing call shapes
     # (arm <r> <c>, arm <r> <c> single, arm <r> <c> repeat) stay backward compat.
+    # repeat and until-done store it and never read it.
     # Out-of-bounds normalization mirrors mode normalize-to-single: invalid
     # input → default (1), no error surfaced. >16 cap stops accidental spray.
     arm_count=1
@@ -389,7 +424,14 @@ case "$subcommand" in
     ;;
 
   fire-now)
-    workflow="${1:-notify}"; summary="${2:-완료}"
+    # --final is taken out wherever it stands, before the two positional
+    # arguments are read, so `fire-now --final <w> <s>` names the same workflow
+    # and summary as `fire-now <w> <s> --final`.
+    final=0; positional=()
+    for arg in "$@"; do
+      if [[ "$arg" == "--final" ]]; then final=1; else positional+=("$arg"); fi
+    done
+    workflow="${positional[0]:-notify}"; summary="${positional[1]:-완료}"
     # Branch-local outer scope: trap-target variables MUST stay declared here
     # (not inside dispatch_fire) — `local` inside the function would put them
     # out of scope at trap-firing time. Trap commands suffix `|| :` to swallow
@@ -400,7 +442,7 @@ case "$subcommand" in
     # early (no flag, a stage seat) still leaves no ticket behind.
     an_seat_claim
     [[ -f "$flag_file" ]] || exit 0
-    dispatch_fire "$workflow" "$summary"
+    dispatch_fire "$workflow" "$summary" "$final"
     exit 0
     ;;
 

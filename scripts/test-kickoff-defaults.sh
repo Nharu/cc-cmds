@@ -951,7 +951,7 @@ mf_write() {
     printf '**무진전 상한**: %s\n' "$A_SB"
     printf '**사다리 가용 단 수**: %s\n**미선언 상황 처분**: park\n' "$A_LAD"
     [ -n "$5" ] && printf '**구속 다이제스트**: %s\n' "$5"
-    printf -- '- `종료 절` | id=C1 | 문면=슬라이스가 전부 머지됐다\n'
+    printf -- '- `종료 절` | id=C1 | 문면=슬라이스가 전부 머지됐다 | 근거 처분=런 안 사실\n'
     [ -n "$MF_ROWS" ] && printf '%s\n' "$MF_ROWS"
   } > "$1"
 }
@@ -1259,6 +1259,258 @@ cw_write "$CW"
 check "--apply-probe-sha 도 런 안에서는 3" "$(CC_PIPELINE_RUN_ID=x "$BASH" "$HELPER" --apply-probe-sha "$CW" >/dev/null 2>&1; echo $?)" "3"
 check "--apply-probe-sha 는 --target 과 함께 쓰지 않는다" "$(kd --apply-probe-sha "$CW" $T >/dev/null 2>&1; echo $?)" "2"
 check "--apply-probe-sha 에 없는 파일 → 3" "$(kd --apply-probe-sha "$WORK/none.md" >/dev/null 2>&1; echo $?)" "3"
+
+# ---------------------------------------------------------------------------
+# --apply-check — 적용 명령의 점검 갈래와 적용 프로브를 대상 베이스 끝의 임시
+# 워크트리에서 한 번씩 돌린다. 메인 워크트리의 커밋되지 않은 변경은 점검 트리에
+# 들어가지 않고, 프로브는 CC_APPLY_CHECK 없이 세 변수를 받으며, 둘 다 통과해야
+# `행` 줄이 나온다. 대상 행·베이스를 정하지 못하면 아무것도 돌리지 않고 3 이다.
+# ---------------------------------------------------------------------------
+AK="$WORK/apply-check"; AKR="$AK/repo"; mkdir -p "$AKR/scripts"
+cat > "$AKR/scripts/deploy.sh" <<'EOF'
+#!/bin/sh
+set -eu
+# cc-apply-check: v1
+if [ -n "${CC_APPLY_CHECK:-}" ]; then
+  [ -z "${CC_PIPELINE_RUN_ID:-}" ] || { echo "pipeline variable leaked" >&2; exit 1; }
+  [ "$CC_APPLY_CHECK" = kickoff ] && echo "cc-apply-check: deferred build/out.bin"
+  echo "cc-apply-check: ok"
+  exit 0
+fi
+echo deployed
+EOF
+cat > "$AKR/scripts/unset.sh" <<'EOF'
+#!/bin/sh
+set -eu
+# cc-apply-check: v1
+if [ -n "${CC_APPLY_CHECK:-}" ]; then
+  echo "$AK_NOT_SET_ANYWHERE"
+  echo "cc-apply-check: ok"
+fi
+EOF
+printf '#!/bin/sh\necho no marker\n' > "$AKR/scripts/nomark.sh"
+( cd "$AKR" \
+  && git init -q . \
+  && git config user.email t@example.invalid \
+  && git config user.name T \
+  && git add -A \
+  && git commit -q --no-gpg-sign -m init \
+  && git branch -M main \
+  && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+AK_HEAD=$(cd "$AKR" && git rev-parse HEAD 2>/dev/null)
+AK_ENTRY=$(shasum -a 256 < "$AKR/scripts/deploy.sh" | awk '{ print $1 }')
+# ak_write <file> <적용 지점> <적용 프로브> [<베이스 브랜치>]
+ak_write() {
+  {
+    printf '<!-- cc-run-manifest v1; run-id=20261001-feedbeef; anchor-key=Nharu/cc-cmds; -->\n'
+    printf '## 런 정체\n**런 id**: 20261001-feedbeef\n\n'
+    printf -- '## 대상\n- `target` | 별칭=home | 메인 워크트리=%s | 베이스 브랜치=%s | 홈=예 | 원격 슬러그=Nharu/cc-cmds\n\n' \
+      "$AKR" "${4-main}"
+    printf '## 요소\n**적용 지점**: `%s`\n**적용 프로브**: `%s`\n**적용 주체**: 파이프라인\n' "$2" "$3"
+  } > "$1"
+}
+akv() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length(k) + 2); exit }'; }
+AKD="$AK/draft.md"
+# The main worktree drifts from the base tip: the check must not see it.
+printf '#!/bin/sh\necho drifted\n' > "$AKR/scripts/deploy.sh"
+AK_PROBE='[ -z "${CC_APPLY_CHECK:-}" ] && [ "$CC_APPLY_SEGMENT" = kickoff ] && [ "$CC_APPLY_RUN_ID" = 20261001-feedbeef ] && [ "$CC_APPLY_MERGE_COMMIT" = "$(git rev-parse HEAD)" ]'
+ak_write "$AKD" 'sh scripts/deploy.sh' "$AK_PROBE"
+out=$(CC_APPLY_CHECK=leak kd --apply-check "$AKD" --worktree "$AKR"); rc=$?
+check "--apply-check 는 0 으로 끝난다" "$rc" "0"
+check "--apply-check 베이스 끝의 표지 있는 진입 → 점검 통과" "$(akv "$out" 점검)" "통과"
+check "--apply-check 킥오프 미룸 줄을 싣는다" "$(akv "$out" 미룸)" "build/out.bin"
+check "--apply-check 프로브는 CC_APPLY_CHECK 없이 세 변수를 받는다" "$(akv "$out" 프로브)" "맞음	0"
+check "--apply-check 기준은 원격 추적 참조다" "$(akv "$out" 기준)" "refs/remotes/origin/main"
+AK_CMD_SHA=$(printf '%s' 'sh scripts/deploy.sh' | shasum -a 256 | awk '{ print $1 }')
+AK_PROBE_SHA=$(printf '%s' "$AK_PROBE" | shasum -a 256 | awk '{ print $1 }')
+check "--apply-check 행은 명령·프로브·진입 해시와 대상·기준 커밋·미룸 개수를 싣는다" "$(akv "$out" 행)" \
+  "- \`적용 점검\` | 결과=통과 | 명령 sha256=$AK_CMD_SHA | 프로브 sha256=$AK_PROBE_SHA | 진입 sha256=$AK_ENTRY | 대상=home | 기준 커밋=$AK_HEAD | 미룸=1"
+check "--apply-check 출력에 진입 줄은 따로 없다" "$(printf '%s\n' "$out" | grep -c '^진입	')" "0"
+ak_log=$(akv "$out" 로그)
+check "--apply-check 로그 디렉터리는 남는다" "$([ -f "$ak_log" ] && [ -f "$(akv "$out" '프로브 로그')" ] && echo 있음)" "있음"
+check "--apply-check 임시 워크트리는 지워진다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+( cd "$AKR" && git checkout -q -- scripts/deploy.sh ) >/dev/null 2>&1
+
+ak_write "$AKD" 'sh scripts/unset.sh' 'exit 0'
+out=$(kd --apply-check "$AKD" --worktree "$AKR")
+check "--apply-check 미정의 변수 → 점검 실패" "$(akv "$out" 점검)|$(akv "$out" 유형)" "실패|미정의 변수"
+case "$(akv "$out" 근거)" in
+  *AK_NOT_SET_ANYWHERE*) ok "--apply-check 근거는 표준 오류의 그 줄이다" ;;
+  *) bad "--apply-check 근거" "$out" ;;
+esac
+check "--apply-check 점검 실패면 행 줄이 없다" "$(printf '%s\n' "$out" | grep -c '^행	')" "0"
+
+ak_write "$AKD" 'sh scripts/deploy.sh' 'echo "probe: /no/such/file: No such file or directory" >&2; exit 5'
+out=$(kd --apply-check "$AKD" --worktree "$AKR")
+check "--apply-check 대응 밖 프로브 코드 → 프로브 실패" "$(akv "$out" 프로브)" "실패	5"
+check "--apply-check 프로브 실패면 유형이 있고 행 줄이 없다" \
+  "$([ -n "$(akv "$out" '프로브 유형')" ] && echo 있음)|$(printf '%s\n' "$out" | grep -c '^행	')" "있음|0"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'sleep 30'
+out=$(CC_APPLY_CHECK_TIMEOUT_SECS=2 kd --apply-check "$AKD" --worktree "$AKR")
+check "--apply-check 시간 제한에 걸린 프로브 → 시간 초과" "$(akv "$out" 프로브)|$(akv "$out" '프로브 유형')" "실패	시간 초과|시간 초과"
+
+ak_write "$AKD" 'deploy.sh' 'exit 0'
+check "--apply-check 이름만인 진입 → 꼴 거부" "$(akv "$(kd --apply-check "$AKD" --worktree "$AKR")" 점검)" "꼴 거부"
+ak_write "$AKD" 'sh scripts/nomark.sh' 'exit 0'
+check "--apply-check 표지 없는 진입 → 표지 없음" "$(akv "$(kd --apply-check "$AKD" --worktree "$AKR")" 점검)" "표지 없음"
+
+# 거부 — 아무것도 돌리지 않고 표준 출력이 비며 3, 쓰임 오류는 2.
+ak_refuse() {
+  local lbl="$1" want="$2"; shift 2
+  local o r
+  o=$(kd "$@" 2>/dev/null); r=$?
+  check "--apply-check $lbl → $want" "$r|$o" "$want|"
+}
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
+ak_refuse '맞는 대상 행 없음' 3 --apply-check "$AKD" --worktree "$WORK"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0' ''
+ak_refuse '베이스 브랜치 빈 값' 3 --apply-check "$AKD" --worktree "$AKR"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0' '(없음)'
+ak_refuse '베이스 브랜치 (없음)' 3 --apply-check "$AKD" --worktree "$AKR"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0' 'nosuch'
+ak_refuse '두 참조 모두 없음' 3 --apply-check "$AKD" --worktree "$AKR"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
+ak_refuse '--worktree 없음' 2 --apply-check "$AKD"
+ak_refuse '--worktree 만' 2 --worktree "$AKR"
+ak_refuse '--digests 동반' 2 --apply-check "$AKD" --worktree "$AKR" --digests "$AKD"
+ak_refuse '--apply-probe-sha 동반' 2 --apply-check "$AKD" --worktree "$AKR" --apply-probe-sha "$AKD"
+ak_refuse '--target 동반' 2 --apply-check "$AKD" --worktree "$AKR" $T
+ak_refuse '--probe-check 동반' 2 --probe-check "$AKD" --worktree "$AKR"
+ak_refuse '--plugin-candidates 동반' 2 --plugin-candidates --worktree "$AKR"
+ak_refuse '없는 초안' 3 --apply-check "$AK/none.md" --worktree "$AKR"
+check "--apply-check 도 런 안에서는 3" \
+  "$(CC_PIPELINE_RUN_ID=x "$BASH" "$HELPER" --apply-check "$AKD" --worktree "$AKR" >/dev/null 2>&1; echo $?)" "3"
+check "--apply-check 거부 뒤에도 임시 워크트리가 남지 않는다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+# 이전 런의 적용 점검 행은 이어받지 않는다 — 행이 있어도 다시 물음이다.
+CW_ROWS_SAVE="$CW_ROWS"
+CW_ROWS="$CW_ROWS
+- \`적용 점검\` | 결과=통과 | 명령 sha256=$AK_CMD_SHA | 프로브 sha256=$AK_PROBE_SHA | 진입 sha256=$AK_ENTRY | 대상=home | 기준 커밋=$AK_HEAD | 미룸=0"
+cw_write "$CW"
+out=$(kc '')
+check "--carry 는 적용 점검을 다시 물음으로 내고 적용 행으로 잇지 않는다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$3=="apply-check" { print $1"|"$4 }')" "이어받지 않음|다시 물음"
+CW_ROWS="$CW_ROWS_SAVE"
+cw_write "$CW"
+
+# ---------------------------------------------------------------------------
+# 적용 지점과 적용 프로브가 대상별인 매니페스트 — 세 모드가 값과 행을 별칭으로
+# 읽는다. 별칭을 정할 수 없으면 (대상별) 이라는 글자를 값으로 쓰지 않고 거부한다.
+# ---------------------------------------------------------------------------
+mt_sha() { printf '%s' "$1" | shasum -a 256 | awk '{ print $1 }'; }
+# mt_code <별칭> <프로브> <불필요>/<필요> — 그 대상의 적용 프로브 코드 행.
+mt_code() {
+  printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=%s | 필요=%s | 프로브 sha256=%s' "$1" "${3%%/*}" "${3#*/}" "$(mt_sha "$2")"
+}
+# cw_mt <home 프로브> <other 프로브> <행 블록> — $CW 를 배포 대상 home·other 와
+# 절단점이 머지인 대상 low 를 둔 대상별 매니페스트로 쓴다.
+cw_mt() {
+  local rows0="$CW_ROWS"
+  CW_ROWS="$rows0${3:+
+$3}"
+  CW_AP=- CW_AA=파이프라인 CW_CUT=배포 cw_write "$CW.one"
+  CW_ROWS="$rows0"
+  MT_H="$1" MT_O="$2" awk '
+    /^- `target` [|] 별칭=home [|]/ {
+      print
+      sub(/홈=예/, "홈=아니오"); r = $0
+      sub(/별칭=home/, "별칭=other", r); sub(/원격 슬러그=Nharu\/cc-cmds/, "원격 슬러그=t/other", r); print r
+      r = $0
+      sub(/별칭=home/, "별칭=low", r); sub(/원격 슬러그=Nharu\/cc-cmds/, "원격 슬러그=t/low", r); sub(/절단점=배포/, "절단점=머지", r); print r
+      next }
+    /^\*\*적용 프로브\*\*: / {
+      print "**적용 지점**: (대상별)"; print "**적용 지점@home**: `make apply-home`"; print "**적용 지점@other**: `make apply-other`"
+      print "**적용 프로브**: (대상별)"; print "**적용 프로브@home**: `" ENVIRON["MT_H"] "`"; print "**적용 프로브@other**: `" ENVIRON["MT_O"] "`"
+      next }
+    { print }' "$CW.one" > "$CW"
+}
+MT_PH='make probe-home'; MT_PO='make probe-other'
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)
+$(mt_code other "$MT_PO" 0/22)"
+out=$(kd --apply-probe-sha "$CW" 2>"$WORK/mt.err"); rc=$?
+check "대상별 초안의 --apply-probe-sha 는 --alias 없이 3 이고 출력이 없다" "$rc|$out" "3|"
+case "$(cat "$WORK/mt.err")" in
+  *"(절단점이 배포인 대상: home, other)"*) ok "그 거부 문면은 절단점이 배포인 대상만 든다" ;;
+  *) bad "그 거부 문면은 절단점이 배포인 대상만 든다" "$(cat "$WORK/mt.err")" ;;
+esac
+for mt_al in home other; do
+  mt_p="make probe-$mt_al"
+  check "대상별 초안의 --apply-probe-sha --alias $mt_al 는 그 대상의 해시와 맞음을 낸다" \
+    "$(kd --apply-probe-sha "$CW" --alias "$mt_al" | tr '\t\n' ' ;')" "프로브 $(mt_sha "$mt_p");행 맞음;"
+done
+check "대상별 초안에 값이 없는 대상의 --alias 는 3 이다" "$(kd --apply-probe-sha "$CW" --alias low 2>/dev/null; echo "$?")" "3"
+check "--alias 가 대상 별칭이 아니면 3 이다" "$(kd --apply-probe-sha "$CW" --alias nosuch 2>/dev/null; echo "$?")" "3"
+check "--alias 는 --apply-probe-sha 없이 2 다" "$(kd --digests "$CW" --alias home 2>/dev/null; echo "$?")" "2"
+check "--alias 만으로는 2 다" "$(kd --alias home 2>/dev/null; echo "$?")" "2"
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)
+$(mt_code other "$MT_PH" 0/22)"
+check "다른 대상의 프로브에 묶인 행은 그 대상에서만 거부다" \
+  "$(aps_row "$(kd --apply-probe-sha "$CW" --alias home)")|$(aps_row "$(kd --apply-probe-sha "$CW" --alias other)")" "맞음|거부"
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)"
+check "행이 없는 대상은 다른 대상의 행을 빌리지 않고 없음이다" "$(aps_row "$(kd --apply-probe-sha "$CW" --alias other)")" "없음"
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21 | sed 's/ | 대상=home//')"
+check "대상 칸이 없는 행은 어느 별칭에서도 거부다" \
+  "$(aps_row "$(kd --apply-probe-sha "$CW" --alias home)")|$(aps_row "$(kd --apply-probe-sha "$CW" --alias other)")" "거부|거부"
+CW_AP_SAVE="$CW_AP"; CW_AP="\`$MT_PH\`"
+cw_write "$CW"
+check "한 줄 초안의 --apply-probe-sha 는 --alias 가 있어도 같은 출력이다" \
+  "$(kd --apply-probe-sha "$CW" --alias home)" "$(kd --apply-probe-sha "$CW")"
+CW_AP="$CW_AP_SAVE"
+
+# --carry — 프로브와 대응은 그 대상의 범위로, 적용 점검은 배포 대상마다 한 행씩.
+mt_rows() { printf '%s\n' "$1" | awk -F'\t' '$3 == "apply-probe" || $3 == "apply-probe-codes" || $3 == "apply-check" { print $1"|"$2"|"$3 }' | LC_ALL=C sort; }
+cw_mt "$MT_PH" 'make probe RUN=20261121-4e3d8e05' "$(mt_code home "$MT_PH" 0/21)
+$(mt_code other 'make probe RUN=20261121-4e3d8e05' 0/22)"
+out=$(kc ''); rc=$?
+check "대상별 원천의 --carry 는 0 이다" "$rc" "0"
+check "대상별 원천의 --carry 는 런 id 를 담은 대상만 다시 묻고 점검은 배포 대상마다 묻는다" "$(mt_rows "$out")" \
+  "$(printf '%s\n' '적용|Nharu/cc-cmds|apply-probe' '적용|Nharu/cc-cmds|apply-probe-codes' '이어받지 않음|Nharu/cc-cmds|apply-check' \
+     '이어받지 않음|t/other|apply-probe' '이어받지 않음|t/other|apply-probe-codes' '이어받지 않음|t/other|apply-check' | LC_ALL=C sort)"
+case "$(printf '%s\n' "$out" | awk -F'\t' '$2 == "t/other" && $3 == "apply-probe" { print $5 }')" in
+  "대상 other: "*"--set other:apply-probe="*) ok "그 다시 물음은 대상과 넘길 키를 이름으로 든다" ;;
+  *) bad "그 다시 물음은 대상과 넘길 키를 이름으로 든다" "$out" ;;
+esac
+cw_mt "$MT_PH" "$MT_PO" "$(mt_code home "$MT_PH" 0/21)"
+out=$(kc '[t/other]
+apply-probe-codes = 0/22
+[Nharu/cc-cmds]
+apply-probe-codes = 0/21')
+check "대응 행이 없는 대상의 빈칸 행은 그 대상 섹션의 파일 값을 싣는다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "빈칸" && $3 == "apply-probe-codes" { print $2"|"$4 }')" "t/other|0/22"
+out=$(kc '[Nharu/cc-cmds]
+apply-probe-codes = 0/21')
+check "다른 대상 섹션의 파일 값은 그 대상의 제안이 되지 않는다" \
+  "$(cnt "$out" 빈칸 apply-probe-codes)|$(printf '%s\n' "$out" | awk -F'\t' '$1 == "이어받지 않음" && $3 == "apply-probe-codes" { print $2"|"$4 }')" \
+  "0|t/other|다시 물음"
+cw_write "$CW"
+
+# --apply-check — --worktree 로 찾은 대상의 명령·프로브·대응으로 점검한다.
+AK_OTHER="$AK/other"
+git clone -q "$AKR" "$AK_OTHER" >/dev/null 2>&1
+# ak_mt <file> <home 적용 지점 줄 둘 곳> — 두 번째 인자가 빈 값이면 home 의 줄이 없다.
+ak_mt() {
+  ak_write "$1" - -
+  MT_H="$2" MT_W="$AK_OTHER" awk '
+    /^- `target` / { print; r = $0; sub(/별칭=home/, "별칭=other", r); sub(/메인 워크트리=[^|]* [|]/, "메인 워크트리=" ENVIRON["MT_W"] " |", r)
+      sub(/홈=예/, "홈=아니오", r); sub(/원격 슬러그=[^|]*$/, "원격 슬러그=t/other", r); print r; next }
+    /^\*\*적용 지점\*\*: / { print "**적용 지점**: (대상별)"; if (ENVIRON["MT_H"] != "") print "**적용 지점@home**: `" ENVIRON["MT_H"] "`"
+      print "**적용 지점@other**: `sh scripts/deploy.sh other`"; next }
+    /^\*\*적용 프로브\*\*: / { print "**적용 프로브**: (대상별)"; print "**적용 프로브@home**: `exit 0`"; print "**적용 프로브@other**: `exit 5`"; next }
+    { print }' "$1" > "$1.t" && mv "$1.t" "$1"
+  printf '\n## 인가\n%s\n' "$(mt_code other 'exit 5' 5/6)" >> "$1"
+}
+ak_mt "$AKD" 'sh scripts/deploy.sh'
+check "대상별 초안의 --apply-check 는 home 의 명령과 프로브로 행을 낸다" "$(akv "$(kd --apply-check "$AKD" --worktree "$AKR")" 행)" \
+  "- \`적용 점검\` | 결과=통과 | 명령 sha256=$AK_CMD_SHA | 프로브 sha256=$(mt_sha 'exit 0') | 진입 sha256=$AK_ENTRY | 대상=home | 기준 커밋=$AK_HEAD | 미룸=1"
+out=$(kd --apply-check "$AKD" --worktree "$AK_OTHER")
+check "대상별 초안의 --apply-check 는 other 의 대응 행으로 프로브 코드를 읽는다" "$(akv "$out" 프로브)" "맞음	5"
+check "대상별 초안의 --apply-check 는 other 의 명령과 프로브로 행을 낸다" "$(akv "$out" 행)" \
+  "- \`적용 점검\` | 결과=통과 | 명령 sha256=$(mt_sha 'sh scripts/deploy.sh other') | 프로브 sha256=$(mt_sha 'exit 5') | 진입 sha256=$AK_ENTRY | 대상=other | 기준 커밋=$AK_HEAD | 미룸=1"
+ak_mt "$AKD" ''
+ak_refuse '대상별 초안에 그 대상의 적용 지점이 없음' 3 --apply-check "$AKD" --worktree "$AKR"
+case "$(kd --apply-check "$AKD" --worktree "$AKR" 2>&1 >/dev/null)" in
+  *'적용 지점@home'*) ok "그 거부 문면은 없는 줄의 대상을 든다" ;;
+  *) bad "그 거부 문면은 없는 줄의 대상을 든다" ;;
+esac
 
 # ---------------------------------------------------------------------------
 # --digests — 첫 킥오프가 두 다이제스트를 얻는 정해진 진입점. 드라이버는 소싱될 때
@@ -1629,8 +1881,83 @@ pac_repo() {  # pac_repo <이름> <경로=내용>... — 그 파일들을 커밋
 }
 pac() { kd --preauth-candidates "$1" | awk -F'\t' '$1=="후보" { print $2 }'; }
 PAC_W=$(pac_repo wrap 'gradlew=#!/bin/sh' 'mvnw=#!/bin/sh')
-check "--preauth-candidates: 빌드 래퍼마다 러너 행 하나" \
-  "$(pac "$PAC_W" | sed 's/ | 사유=.*//' | paste -sd'|' -)" "형태=bash gradlew|형태=bash mvnw"
+check "--preauth-candidates: 루트 빌드 래퍼마다 ./ 를 붙인 러너 행 하나" \
+  "$(pac "$PAC_W" | sed 's/ | 사유=.*//' | paste -sd'|' -)" "형태=bash ./gradlew|형태=bash ./mvnw"
+PAC_WS=$(pac_repo wrapsub 'android/gradlew=#!/bin/sh')
+check "--preauth-candidates: 하위 디렉터리의 래퍼는 경로 그대로다" \
+  "$(pac "$PAC_WS" | sed 's/ | 사유=.*//')" "형태=bash android/gradlew"
+PAC_L=$(pac_repo locks 'package-lock.json={}' 'yarn.lock=x' 'pnpm-lock.yaml=x' 'sub/package-lock.json={}')
+check "--preauth-candidates: 루트 잠금 파일마다 준비후보 줄 하나이고 사전 인가 후보는 아니다" \
+  "$(kd --preauth-candidates "$PAC_L" | awk -F'\t' '{ print $1 ":" $2 ":" $3 }' | paste -sd'|' -)" \
+  "준비후보:npm ci --no-audit:package-lock.json|준비후보:yarn install --frozen-lockfile:yarn.lock|준비후보:pnpm install --frozen-lockfile:pnpm-lock.yaml"
+
+# --probe-check — 초안의 실행 준비·래퍼 행·근거 실행을 대조기에 물어 맞음·어긋남을 낸다
+PK_D="$WORK/pk-draft.md"
+printf '%s\n' \
+  '- `target` | 별칭=app | 메인 워크트리=/x/app | 실행 준비=npm ci --no-audit' \
+  '- `target` | 별칭=web | 메인 워크트리=/x/web | 실행 준비=yarn install --frozen-lockfile' \
+  '- `사전 인가` | 형태=npm ci --no-audit | 사유=실행 준비' \
+  '- `사전 인가` | 형태=bash ./gradlew test | 사유=시험' \
+  '- `종료 절` | id=C1 | 문면=시험이 통과한다 | 근거 실행=bash ./gradlew test' \
+  '- `종료 절` | id=C2 | 문면=다른 시험 | 근거 실행=bash ./mvnw verify' > "$PK_D"
+out=$(kd --probe-check "$PK_D"); rc=$?
+check "--probe-check 는 0 으로 끝난다" "$rc" "0"
+check "--probe-check: 통째로 적은 행이 있는 준비·래퍼·근거 실행은 맞음 이다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "맞음" && $2 !~ /^스크립트 / { print $2 ":" $3 }' | paste -sd'|' -)" \
+  "준비 app:npm ci --no-audit|래퍼:bash ./gradlew test|근거 실행 C1:bash ./gradlew test"
+check "--probe-check: 행이 없는 준비와 근거 실행은 어긋남 과 대조기 판정을 싣는다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "어긋남" && $2 !~ /^스크립트 / { print $2 ":" $3 ":" $4 }' | paste -sd'|' -)" \
+  "준비 web:yarn install --frozen-lockfile:P=0 형태=없음|근거 실행 C2:bash ./mvnw verify:P=0 형태=없음"
+check "--probe-check: 메인 워크트리가 없는 대상의 인터프리터 근거 실행은 베이스 끝 판독 불가 다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^스크립트 / { print $1 ":" $2 ":" $4 }' | paste -sd'|' -)" \
+  "어긋남:스크립트 C1:베이스 끝 판독 불가|어긋남:스크립트 C2:베이스 끝 판독 불가"
+
+# --probe-check 의 스크립트 줄 — 인터프리터로 시작하는 근거 실행마다 스크립트 자리를
+# 대상의 베이스 끝·실행 복사·확인 스크립트 행·메인 워크트리 파일과 대조해, 여덟
+# 사유 가운데 첫 일치 하나 또는 맞음 을 낸다.
+PKS="$WORK/pks-repo"
+git init -q -b main "$PKS"
+mkdir -p "$PKS/scripts" "$PKS/docs/pipeline-run/R1.verify"
+printf 'echo tracked\n' > "$PKS/scripts/tracked.sh"
+printf 'echo root\n' > "$PKS/tracked-root.sh"
+(cd "$PKS" && git add scripts tracked-root.sh && git -c user.name=t -c user.email=t@t commit -q -m base)
+printf 'echo ok\n' > "$PKS/docs/pipeline-run/R1.verify/ok.sh"
+printf 'echo bad\n' > "$PKS/docs/pipeline-run/R1.verify/bad.sh"
+printf 'echo norow\n' > "$PKS/docs/pipeline-run/R1.verify/norow.sh"
+PKS_OK=$(shasum -a 256 "$PKS/docs/pipeline-run/R1.verify/ok.sh" | cut -d' ' -f1)
+PKS_V=docs/pipeline-run/R1.verify
+PKS_D="$WORK/pks-draft.md"
+printf '%s\n' \
+  "- \`target\` | 별칭=app | 메인 워크트리=$PKS | 베이스 브랜치=main | 실행 복사=$PKS_V/ok.sh,$PKS_V/bad.sh,$PKS_V/norow.sh,scripts/tracked.sh" \
+  "- \`확인 스크립트\` | 대상=app | 경로=$PKS_V/ok.sh | sha256=$PKS_OK" \
+  "- \`확인 스크립트\` | 대상=app | 경로=$PKS_V/bad.sh | sha256=$(printf '%064d' 0)" \
+  '- `종료 절` | id=S1 | 문면=a | 근거 실행=bash -c true' \
+  '- `종료 절` | id=S2 | 문면=a | 근거 실행=bash /tmp/x.sh' \
+  '- `종료 절` | id=S3 | 문면=a | 근거 실행=bash nothere.sh' \
+  '- `종료 절` | id=S4 | 문면=a | 근거 실행=bash scripts/none.sh' \
+  '- `종료 절` | id=S5 | 문면=a | 근거 실행=bash scripts/tracked.sh' \
+  "- \`종료 절\` | id=S6 | 문면=a | 근거 실행=bash $PKS_V/norow.sh" \
+  "- \`종료 절\` | id=S7 | 문면=a | 근거 실행=bash $PKS_V/bad.sh" \
+  "- \`종료 절\` | id=S8 | 문면=a | 근거 실행=bash -x ./$PKS_V/ok.sh dev" \
+  '- `종료 절` | id=S9 | 문면=a | 근거 실행=bash tracked-root.sh' \
+  '- `종료 절` | id=S10 | 문면=a | 근거 실행=make test' > "$PKS_D"
+out=$(kd --probe-check "$PKS_D"); rc=$?
+check "--probe-check: 스크립트 줄이 있는 초안도 0 으로 끝난다" "$rc" "0"
+check "--probe-check: 스크립트 줄은 일곱 사유와 맞음 을 절마다 하나씩 낸다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^스크립트 / { print $2 "=" ($1 == "맞음" ? "맞음" : $4) }' | paste -sd'|' -)" \
+  "스크립트 S1=스크립트 자리 판독 불가|스크립트 S2=절대 경로|스크립트 S3=이름만 — 추적되지 않음|스크립트 S4=추적도 복사도 아님|스크립트 S5=추적되는데 복사 목록에 있음|스크립트 S6=확인 스크립트 행 없음|스크립트 S7=해시 불일치|스크립트 S8=맞음|스크립트 S9=맞음"
+check "--probe-check: 스크립트 줄의 셋째 칸은 근거 실행 형태 그대로다" \
+  "$(printf '%s\n' "$out" | awk -F'\t' '$2 == "스크립트 S8" { print $3 }')" "bash -x ./$PKS_V/ok.sh dev"
+rm -f "$PKS/docs/pipeline-run/R1.verify/ok.sh"
+check "--probe-check: 메인 워크트리에 파일이 없는 확인 스크립트는 해시 불일치 다" \
+  "$(kd --probe-check "$PKS_D" | awk -F'\t' '$2 == "스크립트 S8" { print $1 ":" $4 }')" "어긋남:해시 불일치"
+PKS_DB="$WORK/pks-draft-base.md"
+awk '{ sub(/ 베이스 브랜치=main /, " 베이스 브랜치=nope "); print }' "$PKS_D" > "$PKS_DB"
+check "--probe-check: 베이스 끝을 읽지 못하면 베이스 끝 판독 불가 다" \
+  "$(kd --probe-check "$PKS_DB" | awk -F'\t' '$2 == "스크립트 S4" || $2 == "스크립트 S2" { print $2 "=" $4 }' | paste -sd'|' -)" \
+  "스크립트 S2=절대 경로|스크립트 S4=베이스 끝 판독 불가"
+check "--probe-check 는 다른 인자와 함께 쓰지 않는다" "$(kd --probe-check "$PK_D" $T >/dev/null 2>&1; echo $?)" "2"
+check "--probe-check 의 초안을 읽을 수 없으면 3" "$(kd --probe-check "$WORK/pk-missing.md" >/dev/null 2>&1; echo $?)" "3"
 PAC_X=$(pac_repo xcode 'App.xcodeproj/project.pbxproj=x')
 check "--preauth-candidates: Xcode 흔적은 기기 정리 짝을 단 simctl·xcodebuild 두 행" \
   "$(pac "$PAC_X" | sed 's/ | 사유=.*//' | paste -sd'|' -)" \
@@ -1950,6 +2277,130 @@ check "--failover-candidates: 읽을 수 없는 인벤토리에서 stdout 은 �
 rm -f "$FC_X/cc-lane/accounts.json"
 fc >/dev/null 2>&1; rc=$?
 check "--failover-candidates: 없는 인벤토리는 0 이 아니다" "$([ "$rc" -ne 0 ] && echo 비영)" "비영"
+
+# ---------------------------------------------------------------------------
+# --deadline-notice — 가짜 docs/pipeline-run 에서 같은 형태·같은 길이 마감의 마감 종료
+# 비율과, 재킥오프 연쇄를 포함한 완료 소요 분위를 잰다
+# ---------------------------------------------------------------------------
+DN_H=3600
+DN_KB=$((NOW - 10 * 86400))
+# dn_run <dir> <id> <kickoff epoch> <deadline length h> <audit 0|1> <완료|마감|기타|없음> <end epoch> [prev id]
+# 매니페스트의 킥오프는 Z, 마감은 +09:00 으로 적는다. 원장 머리의 blocked 슬라이싱 행은
+# 종료 행으로 고르지 않아야 하고, 그 행의 기록 시각은 완료 시각이 아니어야 한다.
+dn_run() {
+  local dir="$1" id="$2" k="$3" lh="$4" au="$5" end="$6" e="$7" pv="${8:-}" t
+  mkdir -p "$dir"
+  t=$(jq -nr --argjson k "$k" --argjson d "$((k + lh * DN_H))" --argjson e "$e" \
+    '($k | todate) + "\t" + (($d + 32400) | todate | sub("Z$"; "+09:00")) + "\t" + ($e | todate) + "\t" + (($k + 60) | todate) + "\t" + (($e + 7200) | todate)')
+  IFS='	' read -r dn_k dn_d dn_e dn_early dn_late <<EOF
+$t
+EOF
+  {
+    printf '# 런 매니페스트\n\n## 런 정체\n**킥오프 일시**: %s\n\n## 실행 계획\n\n```json\n{"steps": [\n' "$dn_k"
+    printf '    {"id": "D1", "skill": "design", "depends_on": []},\n'
+    if [ "$au" = 1 ]; then printf '    {"id": "A1", "skill":"design-audit", "depends_on": ["D1"]},\n'; fi
+    printf '    {"id": "I1", "skill": "implement", "depends_on": ["D1"]}\n]}\n```\n\n## 인가\n**벽시계 마감**: %s\n' "$dn_d"
+    if [ -n "$pv" ]; then printf -- '- `사전 인가` | 이어받은 런=%s | 매니페스트 sha256=0 | 인가 기록 sha256=0\n' "$pv"; fi
+  } > "$dir/$id.plan.md"
+  {
+    printf -- '- `blocked` | 교대=1 | 스코프=run | 재킥 원인=슬라이싱 | 기록 시각=%s | prev=0\n' "$dn_early"
+    case "$end" in
+      완료) printf -- '- `자율 승인` | 교대=9 | kind=boundary | 결정=종료 | 재킥 원인=완료 | 종료 부류=완료 | prev=0\n' ;;
+      마감) printf -- '- `자율 승인` | 교대=9 | kind=boundary | 결정=종료 | 재킥 원인=마감 | 종료 부류=마감 | prev=0\n' ;;
+      기타) printf -- '- `자율 승인` | 교대=9 | kind=boundary | 결정=종료 | 재킥 원인=사용량 한도 | 종료 부류=중단 | prev=0\n' ;;
+    esac
+    printf -- '- `handoff` | 교대=9 | 기록 시각=%s | prev=0\n' "$dn_e"
+    printf -- '- `handoff` | 교대=10 | 기록 시각=%s | prev=0\n' "$dn_late"
+  } > "$dir/$id.md"
+}
+dn() { kd --deadline-notice --now "$NOW" "$@"; }
+dn_row() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length($1) + 2); exit }'; }
+
+DNP="$WORK/dn/docs/pipeline-run"
+# 감사 형태 — 창 안·48시간 대역: 완료 15(소요 2·4·…·30시간), 마감 3, 연쇄 뿌리 마감 7.
+i=1; while [ "$i" -le 15 ]; do k=$((DN_KB - i * DN_H)); dn_run "$DNP" "ac$i" "$k" 48 1 완료 $((k + 2 * i * DN_H)); i=$((i + 1)); done
+i=1; while [ "$i" -le 3 ]; do k=$((DN_KB - (20 + i) * DN_H)); dn_run "$DNP" "am$i" "$k" 48 1 마감 $((k + 48 * DN_H)); i=$((i + 1)); done
+# 연쇄 — 감사 뿌리 r<j> 가 마감으로 끝나고, 감사 단계가 빠진 후속 s<j> 가 완료한다. 소요는
+# 뿌리 킥오프부터 50·55·60·65·70.5·80시간, r7 은 두 단계(m7 마감 → s7 완료) 뒤 100시간.
+j=1
+for d in 180000 198000 216000 234000 253800 288000; do
+  rk=$((DN_KB - (30 + j) * DN_H))
+  dn_run "$DNP" "r$j" "$rk" 48 1 마감 $((rk + 48 * DN_H))
+  dn_run "$DNP" "s$j" $((rk + 48 * DN_H)) 48 0 완료 $((rk + d)) "r$j"
+  j=$((j + 1))
+done
+rk=$((DN_KB - 37 * DN_H))
+dn_run "$DNP" r7 "$rk" 48 1 마감 $((rk + 48 * DN_H))
+dn_run "$DNP" m7 $((rk + 48 * DN_H)) 48 0 마감 $((rk + 96 * DN_H)) r7
+dn_run "$DNP" s7 $((rk + 96 * DN_H)) 48 0 완료 $((rk + 100 * DN_H)) m7
+# 대역 밖(60시간) 감사 완료 — 비율에는 들지 않고 소요(31시간)에는 든다.
+k=$((DN_KB - 50 * DN_H)); dn_run "$DNP" xb "$k" 60 1 완료 $((k + 31 * DN_H))
+# 무감사 형태 — 완료 20(소요 1…20시간), 마감 2.
+i=1; while [ "$i" -le 20 ]; do k=$((DN_KB - (60 + i) * DN_H)); dn_run "$DNP" "nc$i" "$k" 48 0 완료 $((k + i * DN_H)); i=$((i + 1)); done
+i=1; while [ "$i" -le 2 ]; do k=$((DN_KB - (90 + i) * DN_H)); dn_run "$DNP" "nm$i" "$k" 48 0 마감 $((k + 48 * DN_H)); i=$((i + 1)); done
+# 어디에도 들지 않는 감사 런 — 창 밖 마감·창 밖 완료, 60·41시간 마감, 기타 원인, 종료 행 없음.
+k=$((NOW - 40 * 86400)); dn_run "$DNP" x1 "$k" 48 1 마감 $((k + 48 * DN_H))
+k=$((NOW - 40 * 86400 - 5 * DN_H)); dn_run "$DNP" x9 "$k" 48 1 완료 $((k + 5 * DN_H))
+k=$((DN_KB - 100 * DN_H)); dn_run "$DNP" x2 "$k" 60 1 마감 $((k + 60 * DN_H))
+k=$((DN_KB - 101 * DN_H)); dn_run "$DNP" x3 "$k" 41 1 마감 $((k + 41 * DN_H))
+k=$((DN_KB - 102 * DN_H)); dn_run "$DNP" x4 "$k" 48 1 기타 $((k + 10 * DN_H))
+k=$((DN_KB - 103 * DN_H)); dn_run "$DNP" x5 "$k" 48 1 없음 $((k + 10 * DN_H))
+
+out=$(dn --ledger-dir "$DNP" --plan-skills design,design-audit,implement,review --deadline '+48h'); rc=$?
+check "--deadline-notice 는 0 으로 끝난다" "$rc" "0"
+check "감사 계획: 형태 행" "$(dn_row "$out" 형태)" "감사 단계가 든 계획"
+check "감사 계획: 고지 행의 비율·건수·중앙값·상위 10% (대역 밖·창 밖·기타·종료 행 없음 제외, 연쇄는 뿌리 킥오프부터)" \
+  "$(dn_row "$out" 고지)" \
+  "지난 30일 이 레포 원장에서 감사 단계가 든 계획으로 마감 길이 42~54시간에 킥오프해 끝난 런 25건 중 10건(40%)이 마감으로 끝났습니다. 같은 형태로 완료한 런 23건의 소요(재킥오프로 이어 간 시간 포함)는 중앙값 24.0시간, 상위 10% 70.5시간입니다"
+check "감사 계획: 상위 10% 가 L 보다 길면 긴 마감 행이 시간 올림으로 나온다" "$(dn_row "$out" '긴 마감')" "+71h	같은 형태로 완료한 런의 소요 상위 10%"
+check "감사 계획: 행은 형태·고지·긴 마감 세 줄" "$(printf '%s\n' "$out" | cut -f1 | tr '\n' '|')" "형태|고지|긴 마감|"
+out=$(dn --ledger-dir "$DNP" --plan-skills design,implement,review --deadline '+48h')
+check "무감사 계획: 형태 행" "$(dn_row "$out" 형태)" "감사 단계가 없는 계획"
+check "무감사 계획: 고지 행 (연쇄 후속은 자기 형태로 비율에, 뿌리 형태로 소요에)" "$(dn_row "$out" 고지)" \
+  "지난 30일 이 레포 원장에서 감사 단계가 없는 계획으로 마감 길이 42~54시간에 킥오프해 끝난 런 30건 중 3건(10%)이 마감으로 끝났습니다. 같은 형태로 완료한 런 20건의 소요(재킥오프로 이어 간 시간 포함)는 중앙값 10.0시간, 상위 10% 18.0시간입니다"
+check "무감사 계획: 상위 10% 가 L 이하면 긴 마감 행이 없다" "$(printf '%s\n' "$out" | grep -c '^긴 마감' || true)" "0"
+out=$(dn --ledger-dir "$DNP" --plan-skills design,design-audit --deadline '+60h')
+check "L=60h 의 대역은 52.5~67.5시간이고 분모가 20 미만이면 표본 부족" "$(dn_row "$out" '표본 부족')" \
+  "같은 형태 런이 부족해 재지 못했습니다 — 지난 30일 감사 단계가 든 계획·마감 길이 52.5~67.5시간으로 끝난 런 2건(하한 20건)"
+check "표본 부족이면 고지·긴 마감 행이 없다" "$(printf '%s\n' "$out" | cut -f1 | tr '\n' '|')" "형태|표본 부족|"
+
+DNF="$WORK/dn-few"
+i=1; while [ "$i" -le 18 ]; do k=$((DN_KB - i * DN_H)); dn_run "$DNF" "fm$i" "$k" 48 1 마감 $((k + 48 * DN_H)); i=$((i + 1)); done
+i=1; while [ "$i" -le 2 ]; do k=$((DN_KB - (20 + i) * DN_H)); dn_run "$DNF" "fc$i" "$k" 48 1 완료 $((k + 90 * DN_H)); i=$((i + 1)); done
+out=$(dn --ledger-dir "$DNF" --plan-skills design-audit --deadline '+48h')
+check "완료 소요 표본이 20 미만이면 둘째 문장이 바뀌고 긴 마감이 없다" "$out" \
+  "형태	감사 단계가 든 계획
+고지	지난 30일 이 레포 원장에서 감사 단계가 든 계획으로 마감 길이 42~54시간에 킥오프해 끝난 런 20건 중 18건(90%)이 마감으로 끝났습니다. 같은 형태로 완료한 런이 2건뿐이라 완료 소요는 재지 못했습니다(하한 20건)"
+
+out=$(dn --ledger-dir "$WORK/dn-absent" --plan-skills design --deadline '+48h'); rc=$?
+check "원장 디렉터리가 없어도 0" "$rc" "0"
+check "원장 디렉터리가 없으면 원장을 읽지 못해 문면의 표본 부족" "$(dn_row "$out" '표본 부족')" \
+  "원장을 읽지 못해 재지 못했습니다 — 원장 디렉터리가 없습니다: $WORK/dn-absent"
+mkdir -p "$WORK/dn-empty"
+out=$(dn --ledger-dir "$WORK/dn-empty" --plan-skills design --deadline '+48h')
+check "매니페스트가 없는 디렉터리도 원장을 읽지 못해" "$(dn_row "$out" '표본 부족')" \
+  "원장을 읽지 못해 재지 못했습니다 — 원장 디렉터리에 매니페스트가 없습니다: $WORK/dn-empty"
+
+dn_all=$(dn --ledger-dir "$DNP" --plan-skills design-audit --deadline '+48h'; dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h'; dn --ledger-dir "$DNF" --plan-skills design-audit --deadline '+48h')
+check "--deadline-notice 출력 어디에도 (추천) 이 없다" "$(printf '%s\n' "$dn_all" | grep -c '(추천)' || true)" "0"
+check "--deadline-notice 도 런 안에서는 3" \
+  "$(CC_PIPELINE_RUN_ID=x "$BASH" "$HELPER" --deadline-notice --ledger-dir "$DNP" --plan-skills design --deadline '+48h' >/dev/null 2>&1; echo $?)" "3"
+check "--deadline-notice: 풀리지 않는 마감은 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline 'tomorrow' >/dev/null 2>&1; echo $?)" "2"
+out=$(dn --ledger-dir "$DNP" --plan-skills design --deadline 'tomorrow' 2>/dev/null)
+check "--deadline-notice: 용법 오류일 때 stdout 은 비어 있다" "$out" ""
+check "--deadline-notice: 다른 모드 인자와 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' $T >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --resolve-deadline 과 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' --resolve-deadline '+8h' >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --apply-check 와 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' --apply-check x --worktree "$DNP" >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --worktree 와 함께면 2" "$(dn --ledger-dir "$DNP" --plan-skills design --deadline '+48h' --worktree "$DNP" >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --ledger-dir 이 없으면 2" "$(dn --plan-skills design --deadline '+48h' >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --plan-skills 가 없으면 2" "$(dn --ledger-dir "$DNP" --deadline '+48h' >/dev/null 2>&1; echo $?)" "2"
+check "--deadline-notice: --deadline 이 없으면 2" "$(dn --ledger-dir "$DNP" --plan-skills design >/dev/null 2>&1; echo $?)" "2"
+check "--ledger-dir 은 --deadline-notice 없이 쓰면 2" "$(kd --now "$NOW" $T --ledger-dir "$DNP" >/dev/null 2>&1; echo $?)" "2"
+check "--deadline 은 --deadline-notice 없이 쓰면 2" "$(kd --resolve-deadline '+8h' --deadline '+8h' >/dev/null 2>&1; echo $?)" "2"
+p5o=$(awk '/^\*\*5o — /{f=1; print; next} f&&(/^\*\*5[a-z] — /||/^#/){exit} f' "$BOUNDARIES")
+case "$p5o" in *'--deadline-notice'*) ok "5o 문단이 --deadline-notice 호출을 적는다" ;; *) bad "5o 문단" "--deadline-notice 가 없다" ;; esac
+p5e=$(awk '/^\*\*5e — /{f=1; print; next} f&&(/^\*\*5[a-z] — /||/^#/){exit} f' "$BOUNDARIES")
+case "$p5e" in *'--deadline-notice'*'긴 마감'*) ok "5e 문단이 고지 호출과 긴 마감 선택지를 적는다" ;; *) bad "5e 문단" "--deadline-notice 또는 긴 마감이 없다" ;; esac
 
 # ---------------------------------------------------------------------------
 # SKILL.md 문면 — 호출 철자와 5n 고지

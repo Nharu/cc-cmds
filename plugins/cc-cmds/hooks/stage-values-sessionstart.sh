@@ -27,6 +27,19 @@
 # drops the earlier block from the context. The block therefore says the last
 # one is the current one.
 #
+# A DISCUSS LEAD'S BUNDLE ADDS A `[cc-lead-read]` BLOCK. When the stage key's
+# bundle directory `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` holds
+# pieces whose `cc-lead-read v2` header names `design-discuss-unattended`, a
+# second block follows the stage values: one line per phase listing its piece
+# paths in `part` order (phases in `LC_ALL=C` byte order, `근거.md` and the
+# sibling `<stage key>.boundary/` left out), one line giving the line range of
+# every `### Step` section of the discuss lead's SKILL.md, and the recovery
+# rule the lead's compaction sentence follows. A broken or unreadable piece
+# header, a SKILL.md this hook cannot read, or a bundle of another lead adds
+# no block, so the output is the stage values alone. When the two blocks
+# together pass 9,000 bytes counted in `LC_ALL=C`, the second one becomes the
+# single line `[cc-lead-read] 생략 — 출력 상한`.
+#
 # STDOUT IS THE CONTEXT CHANNEL, AND ONLY FOR THE ONE JSON OBJECT. Nothing
 # reaches stderr, and every path exits 0 — a hook that failed a session start
 # would cost the stage more than the requests it saves.
@@ -81,6 +94,59 @@ block="$block
 CLAUDE_PLUGIN_ROOT=$plugin_root
 stage key=$stage_key
 working-copy prefix=$proto_prefix"
+
+# lead_read_block <bundle dir> — print the `[cc-lead-read]` block for a
+# discuss lead's bundle, or return non-zero when no block belongs here: no
+# piece names the discuss lead, a piece's header is broken or unreadable, or
+# the discuss lead's SKILL.md cannot be read for its step ranges.
+lead_read_block() {
+  local dir="$1" f name first rows="" lines ranges tab=$'\t'
+  local re='^<!-- cc-lead-read v2; lead=([^;]+); dispatch=[^;]+; stage=([^;]+); part=([0-9]+)/[0-9]+ -->$'
+  local skill="$hook_dir/../skills/design-discuss-unattended/SKILL.md"
+  [ -d "$dir" ] || return 1
+  for f in "$dir"/*.md; do
+    [ -f "$f" ] || continue
+    name="${f##*/}"
+    [ "$name" != "근거.md" ] || continue
+    first=$(head -n 1 "$f" 2>/dev/null) || return 1
+    [[ "$first" =~ $re ]] || return 1
+    [ "${BASH_REMATCH[1]}" = "design-discuss-unattended" ] || continue
+    rows="$rows${BASH_REMATCH[2]}$tab${BASH_REMATCH[3]}$tab$f
+"
+  done
+  [ -n "$rows" ] || return 1
+  lines=$(printf '%s' "$rows" | LC_ALL=C sort -t "$tab" -k1,1 -k2,2n | LC_ALL=C awk -F '\t' '
+    $1 != cur { if (cur != "") print line; cur = $1; line = $1 ": " $3; next }
+    { line = line ", " $3 }
+    END { if (cur != "") print line }') || return 1
+  [ -r "$skill" ] || return 1
+  ranges=$(LC_ALL=C awk '
+    /^(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    /^(## |### )/ { if (open) { out = out sep head "=" start "-" (NR - 1); sep = "; "; open = 0 } }
+    /^### Step/ { head = $0; start = NR; open = 1 }
+    END { if (open) out = out sep head "=" start "-" NR; if (out == "") exit 1; print out }' "$skill") || return 1
+  printf '%s\n%s\n%s\n%s' \
+    "[cc-lead-read] 토론 리드 번들 조각(단계별, part 순서) — 압축 뒤 복구에 쓴다. 블록이 여럿이면 마지막 블록을 쓴다" \
+    "$lines" \
+    "SKILL.md 섹션 줄 범위: $ranges" \
+    "복구 규칙: After any compaction, Read in one response every piece of the phase you are in as the last \`[cc-lead-read]\` block lists them, together with the design-discuss-unattended SKILL.md's section for the step you are in, read by the line range that block gives for that step's heading, and the \`재진입\` pieces as well while a member you spawned has not returned its witness."
+}
+
+# The `[cc-lead-read]` block rides after the stage values, never in place of
+# them: when the two together pass 9,000 bytes counted in `LC_ALL=C`, the
+# block shrinks to one line and the stage values stay whole.
+hook_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || hook_dir=""
+if [ -n "$stage_id" ] && [ -n "${CC_PIPELINE_RUN_DIR:-}" ] && [ -n "$hook_dir" ]; then
+  if lead_block=$(lead_read_block "$CC_PIPELINE_RUN_DIR/lead-read/$stage_key" 2>/dev/null); then
+    bytes=$(printf '%s\n%s' "$block" "$lead_block" | LC_ALL=C wc -c | tr -d ' ')
+    if [ "${bytes:-0}" -gt 9000 ] 2>/dev/null; then
+      lead_block="[cc-lead-read] 생략 — 출력 상한"
+    fi
+    block="$block
+$lead_block"
+  fi
+fi
 
 jq -cn --arg c "$block" \
   '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $c}}' 2>/dev/null
