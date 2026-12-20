@@ -2640,7 +2640,8 @@ fi
 # ---------------------------------------------------------------------------
 # 물려받은 스위치가 기댓값을 바꾸지 않게 먼저 지운다. 이 절의 스위치 값은 전부
 # 호출마다 앞에 붙여 그 호출에만 건다.
-unset CC_ORCH_STAGE_EFFORT CC_ORCH_STAGE_MODEL CC_ORCH_SHIFT_MODEL CC_ORCH_PROMPT_CACHE_TTL
+unset CC_ORCH_STAGE_EFFORT CC_ORCH_STAGE_MODEL CC_ORCH_SHIFT_MODEL CC_ORCH_PROMPT_CACHE_TTL \
+  CC_ORCH_CACHE_KEEPALIVE CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP
 while IFS='|' read -r ef_kind ef_want; do
   [ -n "$ef_kind" ] || continue
   check "stage_effort_of $ef_kind → $ef_want" "$(stage_effort_of "$ef_kind")" "$ef_want"
@@ -2706,7 +2707,9 @@ check "스트림이 없으면 (미상) 이다" "$(stage_served_model_of "$SMD/no
 SPD="$WORK/spawn-flags"; rm -rf "$SPD"; mkdir -p "$SPD/orch" "$SPD/run/settings" "$SPD/run/log" "$SPD/cfg"
 printf '{}\n' > "$SPD/run/settings/review.json"
 printf '{}\n' > "$SPD/run/settings/design.json"
+printf '{}\n' > "$SPD/run/settings/implement.json"
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" > "$SP_ARGV_OUT"' \
+  'printf "%s/%s\n" "${CC_PIPELINE_CACHE_KEEPALIVE-unset}" "${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP-unset}" > "$SP_ARGV_OUT.ka"' \
   'printf "%s\n" "${CLAUDE_CODE_PROMPT_CACHE_TTL-unset}" > "$SP_ARGV_OUT.ttl"' \
   'printf "%s\n" "${CC_PIPELINE_REENTRY_CARD-unset}" > "$SP_ARGV_OUT.card"' > "$SPD/orch/stage-wrapper.sh"
 cat > "$SPD/probe.sh" <<'SPEOF'
@@ -2746,8 +2749,9 @@ stage_collect "$sp_sid"
 SPEOF
 sp_spawn() {  # sp_spawn <stage-id> <argv-out> [VAR=value...]
   local sid="$1" argv_out="$2"; shift 2
-  rm -f "$argv_out" "$argv_out.ttl" "$argv_out.card"
+  rm -f "$argv_out" "$argv_out.ttl" "$argv_out.card" "$argv_out.ka"
   env -u CC_ORCH_STAGE_EFFORT -u CC_ORCH_STAGE_MODEL -u CC_ORCH_SHIFT_MODEL -u CC_ORCH_PROMPT_CACHE_TTL \
+    -u CC_ORCH_CACHE_KEEPALIVE -u CC_PIPELINE_CACHE_KEEPALIVE -u CLAUDE_CODE_STOP_HOOK_BLOCK_CAP \
     -u CLAUDE_CODE_PROMPT_CACHE_TTL SP_ARGV_OUT="$argv_out" "$@" \
     bash "$SPD/probe.sh" "$DRIVER" "$SPD" "$sid" >/dev/null 2>&1
   cat "$argv_out" 2>/dev/null || true
@@ -2762,6 +2766,15 @@ check "새 기동이 .window 셋째 줄에 argv 의 effort 를 남긴다" "$(sed
 check "드라이버 기동의 래퍼 환경은 기본으로 5분 캐시 수명이다" "$(cat "$SPD/fresh.txt.ttl" 2>/dev/null)" "5m"
 sp_spawn "S5:segT:1" "$SPD/ttl-auto.txt" CLAUDE_CODE_PROMPT_CACHE_TTL=1h CC_ORCH_PROMPT_CACHE_TTL=auto >/dev/null
 check "호스트 auto 는 물려받은 캐시 수명 변수를 지운다" "$(cat "$SPD/ttl-auto.txt.ttl" 2>/dev/null)" "unset"
+# 캐시 유지 표지와 CLI 상한 — 구현과 리드 수정 기동에만 함께 서고, 다른 종류의 기동은
+# 물려받은 값을 지운다.
+sp_spawn "S4:segW:1" "$SPD/ka-impl.txt" >/dev/null
+check "구현 기동의 래퍼 환경에는 캐시 유지 표지와 상한 31 이 선다" "$(cat "$SPD/ka-impl.txt.ka" 2>/dev/null)" "1/31"
+sp_spawn "S4:segW:2" "$SPD/ka-off.txt" CC_ORCH_CACHE_KEEPALIVE=off \
+  CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 >/dev/null
+check "스위치 off 면 구현 기동에도 표지와 상한이 없다" "$(cat "$SPD/ka-off.txt.ka" 2>/dev/null)" "unset/unset"
+sp_spawn "S5:segW:1" "$SPD/ka-rev.txt" CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 >/dev/null
+check "리뷰 기동은 물려받은 표지와 상한을 지운다" "$(cat "$SPD/ka-rev.txt.ka" 2>/dev/null)" "unset/unset"
 sp_resume=$(sp_spawn "S5:segF:1" "$SPD/resume.txt" SP_RESUME=12121212-3434-5656-7878-909090909090)
 case "$sp_resume" in
   *"--resume 12121212-3434-5656-7878-909090909090 --effort medium --model opus -- -p prompt"*)
@@ -2885,6 +2898,7 @@ case "$sp_lf" in
   *"settings/generic.json"*) ok "리드 수정 기동은 generic 설정을 싣는다" ;;
   *) bad "리드 수정 설정" "S5F 기동 argv 에 generic 설정이 없다: ${sp_lf:-(기동 안 됨)}" ;;
 esac
+check "리드 수정 기동의 래퍼 환경에도 캐시 유지 표지와 상한 31 이 선다" "$(cat "$SPD/leadfix.txt.ka" 2>/dev/null)" "1/31"
 # 대상 훅 문단 — 기동 디렉터리에 Bash 훅이 있을 때만 프롬프트 뒤에 붙는다. 세션의
 # 훅은 그 세션이 시작한 루트의 것이므로, 대상이 아니라 기동 디렉터리가 정한다.
 case "$sp_fresh" in
@@ -2910,15 +2924,18 @@ cat > "$JCD/cli" <<'JCEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$JC_ARGV_OUT"
 printf '%s\n' "${CLAUDE_CODE_PROMPT_CACHE_TTL-unset}" > "$JC_ARGV_OUT.ttl"
+printf '%s/%s\n' "${CC_PIPELINE_CACHE_KEEPALIVE-unset}" "${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP-unset}" > "$JC_ARGV_OUT.ka"
 printf '%s\n' '{"subtype":"success","structured_output":{},"modelUsage":{"claude-opus-5-5[1m]":{"inputTokens":1},"claude-sonnet-5":{"inputTokens":9}}}'
 JCEOF
 chmod +x "$JCD/cli"
 env -u CC_ORCH_STAGE_EFFORT -u CC_ORCH_STAGE_MODEL -u CC_ORCH_SHIFT_MODEL -u CC_ORCH_PROMPT_CACHE_TTL \
-  -u CLAUDE_CODE_PROMPT_CACHE_TTL JC_ARGV_OUT="$JCD/argv.txt" \
+  -u CLAUDE_CODE_PROMPT_CACHE_TTL -u CC_ORCH_CACHE_KEEPALIVE JC_ARGV_OUT="$JCD/argv.txt" \
+  CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 \
   bash -c 'jc_drv="$1"; jc_root="$2"; set --; . "$jc_drv"; set +e
            RUN_DIR="$jc_root/run"; CLI_BIN="$jc_root/cli"; judgment_call triage "$jc_root/input"' \
   _ "$DRIVER" "$JCD" >/dev/null 2>"$JCD/log.txt"
 check "판단 호출의 CLI 환경은 기본으로 5분 캐시 수명이다" "$(cat "$JCD/argv.txt.ttl" 2>/dev/null)" "5m"
+check "판단 호출은 물려받은 캐시 유지 표지와 상한 없이 뜬다" "$(cat "$JCD/argv.txt.ka" 2>/dev/null)" "unset/unset"
 if grep_all_q -F -- '--strict-mcp-config --disallowedTools DesignSync Artifact ArtifactComments ArtifactData --effort medium --model opus' "$JCD/argv.txt"; then
   ok "판단 호출의 CLI argv 가 --effort medium --model opus 를 싣는다"
 else

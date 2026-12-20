@@ -144,6 +144,16 @@ d=$(fresh route-names-rekick)
 printf '# a stage never runs rekick.sh mark-urgent\n' >> "$d/orchestrator/route.sh"
 case_run "route.sh 가 rekick.sh 를 적는다" "$d" 1 "$R4"
 
+# 16. the successor helper runs the re-kickoff helper's judgment
+d=$(fresh successor-names-rekick)
+printf 'bash "$SC_DIR/rekick.sh" judge --source "$1"\n' >> "$d/orchestrator/successor.sh"
+case_run "successor.sh 가 rekick.sh 를 부른다" "$d" 0
+
+# 17. the host tick reaches it through the successor helper only
+d=$(fresh fleet-names-rekick)
+printf 'bash "$FL_DIR/rekick.sh" judge --source "$1"\n' >> "$d/orchestrator/fleet.sh"
+case_run "fleet.sh 가 rekick.sh 를 부른다" "$d" 1 "$R4"
+
 echo "test-lint-kickoff-defaults: $passed passed, $failures failed"
 
 if (( failures > 0 )); then

@@ -679,6 +679,116 @@ bash "$engine" status > /dev/null
 [[ -n "$before" && "$(leases)" == 1 && "$(store_state)" == "$before" ]] \
   && ok "status: it writes nothing and reaps nothing" || bad "status: it writes nothing and reaps nothing" "$(store_state)"
 
+# --- the engine: a given arrival ------------------------------------------------------
+
+# The name of the ticket whose engine pid is $1, or nothing.
+tk_of() {
+  local f p
+  p=$(printf '%010d' "$1")
+  for f in "$CC_HOSTQ_DIR"/tickets/[ab]-*-"$p"-*; do
+    [[ -f "$f" ]] && { printf '%s' "${f##*/}"; return 0; }
+  done
+  return 0
+}
+tk_has() { [[ -n "$(tk_of "$1")" ]]; }
+tk_arrived() { sed -n 's/^arrived=//p' "$CC_HOSTQ_DIR/tickets/$(tk_of "$1")" 2>/dev/null; }
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun ar1 --kind 무인 --weight 2 -- sh -c "echo B1 >> '$work/order3'"
+b1=$bg
+wait_until is_n tickets 1
+set_now 1000200
+bgrun ar2 --kind 무인 --weight 2 --arrived 1000050 -- sh -c "echo B2 >> '$work/order3'"
+b2=$bg
+wait_until is_n tickets 2
+drop "$h1"
+set_load 0.1
+wait_until gone "$b1"
+wait_until gone "$b2"
+[[ "$(cat "$work/order3" 2>/dev/null | tr -d '\n')" == B2B1 ]] && ok "arrived: a later ticket given an earlier arrival goes first" || bad "arrived: a later ticket given an earlier arrival goes first" "$(cat "$work/order3" 2>/dev/null)"
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun ag1 --kind 무인 --weight 2 -- sh -c "echo B1 >> '$work/order4'"
+b1=$bg
+wait_until is_n tickets 1
+set_now 1000150
+bgrun ag2 --kind 대화형 --weight 2 -- sh -c "echo A >> '$work/order4'"
+a1=$bg
+wait_until is_n tickets 2
+set_now 1000200
+bgrun ag3 --kind 무인 --weight 2 --arrived 999000 -- sh -c "echo B2 >> '$work/order4'"
+b2=$bg
+wait_until is_n tickets 3
+drop "$h1"
+set_load 0.1
+wait_until gone "$b1"
+wait_until gone "$a1"
+wait_until gone "$b2"
+[[ "$(cat "$work/order4" 2>/dev/null | tr -d '\n')" == B2AB1 ]] && ok "arrived: an arrival older than the age limit goes ahead of the tickets already waiting" || bad "arrived: an arrival older than the age limit goes ahead of the tickets already waiting" "$(cat "$work/order4" 2>/dev/null)"
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun fut --kind 무인 --weight 2 --arrived 1000500 -- echo in
+x1=$bg
+bgrun env1 --kind 무인 --weight 2 -- echo in
+x2=$bg
+HQ_ARRIVED=5 bash "$engine" run --kind 무인 --weight 2 -- echo in > "$work/env2.out" 2> "$work/env2.err" &
+x3=$!
+bgrun plain --weight 2 -- echo in
+x4=$bg
+wait_until is_n tickets 4
+[[ "$(tk_of "$x1")" == "b-0001000100-$(printf '%010d' "$x1")-000001" && "$(tk_arrived "$x1")" == 1000100 ]] \
+  && ok "arrived: a time later than now is taken as now" || bad "arrived: a time later than now is taken as now" "$(tk_of "$x1") $(tk_arrived "$x1")"
+[[ "$(tk_of "$x3")" == "b-0001000100-$(printf '%010d' "$x3")-000001" && "$(tk_arrived "$x3")" == 1000100 ]] \
+  && ok "arrived: HQ_ARRIVED from the environment does not set the arrival" || bad "arrived: HQ_ARRIVED from the environment does not set the arrival" "$(tk_of "$x3") $(tk_arrived "$x3")"
+[[ "$(tk_of "$x4")" == "a-0001000100-$(printf '%010d' "$x4")-000001" && "$(tk_arrived "$x4")" == 1000100 \
+  && "$(tk_of "$x2")" == "b-0001000100-$(printf '%010d' "$x2")-000001" ]] \
+  && ok "arrived: a run without the option names its ticket by the time it is written" || bad "arrived: a run without the option names its ticket by the time it is written" "$(tk_of "$x4") $(tk_arrived "$x4") $(tk_of "$x2")"
+drop "$h1"
+set_load 0.1
+for p in "$x1" "$x2" "$x3" "$x4"; do wait_until gone "$p"; done
+
+fresh
+hold --weight 1
+h1=$holder
+set_now 1000100
+set_load 9
+wait_holder > /dev/null 2>&1 &
+h2=$!
+holders+=("$h2")
+bash "$engine" acquire --owner-pid "$h2" --kind 무인 --weight 2 > /dev/null 2>&1 &
+x5=$!
+wait_until is_n tickets 1
+[[ "$(tk_of "$x5")" == "b-0001000100-$(printf '%010d' "$x5")-000001" && "$(tk_arrived "$x5")" == 1000100 ]] \
+  && ok "arrived: an acquire without the option names its ticket by the time it is written" || bad "arrived: an acquire without the option names its ticket by the time it is written" "$(tk_of "$x5") $(tk_arrived "$x5")"
+drop "$h1"
+set_load 0.1
+wait_until gone "$x5"
+drop "$h2"
+
+fresh
+rcs=""
+for v in abc '' -5 12x; do
+  bash "$engine" run --arrived "$v" -- true > /dev/null 2>&1
+  rcs="$rcs$?,"
+done
+bash "$engine" acquire --owner-pid $$ --arrived x1 > /dev/null 2>&1
+rcs="$rcs$?,"
+bash "$engine" release --owner-pid $$ --arrived 1000000 > /dev/null 2>&1
+rcs="$rcs$?"
+[[ "$rcs" == 2,2,2,2,2,2 ]] && ok "arrived: a value that is not digits, and the option on release, end 2" || bad "arrived: a value that is not digits, and the option on release, end 2" "$rcs"
+
 # --- the engine: light runs ------------------------------------------------------------
 # A light run that must not wait is started in the background and must end
 # while the clock stays where the case put it.

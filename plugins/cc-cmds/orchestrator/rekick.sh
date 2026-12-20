@@ -107,7 +107,7 @@
 #
 #   rekick.sh detect --arg <인자>            (<인자> may end in a run id: `[다시|재개|…] <런 id>`)
 #   rekick.sh await --arg <런 id> --timeout <초>   (<초> 1 to 570)
-#   rekick.sh judge --prev <id> --base <base> [--asked <파일>]
+#   rekick.sh judge --prev <id> --base <base> [--asked <파일>] [--claim <선점 파일>]
 #   rekick.sh hold --prev <id> --base <base>
 #   rekick.sh verify --prev <id> --base <base>
 #   rekick.sh graph --prev <id> --base <base> [--expect-sha256 <hex>] [--accepted <별칭,…>]
@@ -431,7 +431,7 @@ RK_ARG=""; RK_ARG_GIVEN=0; RK_PREV=""; RK_BASE=""; RK_XSHA=""; RK_XGSHA=""
 RK_ACCEPTED=""; RK_NEWID=""; RK_KAT=""; RK_DEADLINE=""; RK_ASKED=""
 RK_VISUAL=""; RK_TARGETS=""; RK_ROWS=""; RK_RULES=""; RK_BIND=""; RK_GRANT_BLOCK=""
 RK_POS1=""; RK_POS2=""; RK_SETS=""; RK_BLANKS=""; RK_AUTO=0; RK_NOADOPT=0
-RK_MARK_RUN=""; RK_MARK_GIVEN=0; RK_TIMEOUT=""; RK_TIMEOUT_GIVEN=0
+RK_MARK_RUN=""; RK_MARK_GIVEN=0; RK_TIMEOUT=""; RK_TIMEOUT_GIVEN=0; RK_CLAIM=""
 
 rk_need() { [ $# -ge 2 ] || rk_usage "$1 에 값이 없습니다"; }
 while [ $# -gt 0 ]; do
@@ -448,6 +448,7 @@ while [ $# -gt 0 ]; do
     --kickoff-at)          rk_need "$@"; RK_KAT="$2"; shift 2 ;;
     --deadline)            rk_need "$@"; RK_DEADLINE="$2"; shift 2 ;;
     --asked)               rk_need "$@"; RK_ASKED="$2"; shift 2 ;;
+    --claim)               rk_need "$@"; RK_CLAIM="$2"; shift 2 ;;
     --visual-marker)       rk_need "$@"; RK_VISUAL="$2"; shift 2 ;;
     --targets)             rk_need "$@"; RK_TARGETS="$2"; shift 2 ;;
     --rows)                rk_need "$@"; RK_ROWS="$2"; shift 2 ;;
@@ -531,6 +532,7 @@ case "$RK_MODE" in
 esac
 [ "$RK_TIMEOUT_GIVEN" = "0" ] || [ "$RK_MODE" = "await" ] || rk_usage "--timeout 은 await 에만 씁니다"
 [ "$RK_NOADOPT" = "0" ] || [ "$RK_MODE" = "render-manifest" ] || rk_usage "--no-adopt 는 render-manifest 에만 씁니다"
+[ -z "$RK_CLAIM" ] || [ "$RK_MODE" = "judge" ] || rk_usage "--claim 은 judge 에만 씁니다"
 if [ "$RK_AUTO" = "1" ]; then
   case "$RK_MODE" in
     render-manifest|verify-subset|adopt) ;;
@@ -1084,10 +1086,12 @@ EOF
 # count that is not a number reads as alive: a run that cannot be shown idle is
 # not taken over.
 rk_is_live() {
-  local nlive nwait
-  nlive=$(cc_live_stages "$RK_PRD" 2>/dev/null)
+  local nlive="" nwait=""
+  # The counts are taken into variables, not through `$( )`: `await` asks this
+  # once per turn of its wait, and a substitution is a fork per question.
+  cc_live_stages_into nlive "$RK_PRD" 2>/dev/null
   case "$nlive" in 0) ;; *) return 0 ;; esac
-  nwait=$(cc_waiting_fresh_count "$RK_PRD" "$RK_PL" 2>/dev/null)
+  cc_waiting_fresh_count_into nwait "$RK_PRD" "$RK_PL" 2>/dev/null
   case "$nwait" in 0) ;; *) return 0 ;; esac
   if cc_shift_is_live "$RK_PRD" 2>/dev/null; then return 0; fi
   if cc_relay_is_live "$RK_PRD" 2>/dev/null; then return 0; fi
@@ -2345,24 +2349,30 @@ rk_detect_ended_wait() {
 # seconds have passed (`상한`, followed by the `남은 프로세스` lines). It writes
 # nothing and reads no network; a run it cannot pick ends as `detect` does,
 # with `지정 불가`.
+#
+# THE ELAPSED TIME IS THE SHELL'S `SECONDS`, NOT A `date` PER TURN. `SECONDS` is
+# the wall clock in whole seconds since the shell started, so the difference of
+# two readings is the difference two `date +%s` readings gave: the timeout falls
+# on the same turn and the `대기 결과` line carries the same kind of count, with
+# no fork. Nothing in this process assigns `SECONDS`, which would move its base.
 rk_await() {
-  local sid="${CLAUDE_CODE_SESSION_ID:-}" idx raw start now left nap
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" idx raw start elapsed left nap
   raw=$(rk_trim "$RK_ARG")
   rk_arg_run_id "$raw" || rk_usage "await 의 --arg 는 런 id 하나여야 합니다: '$RK_ARG'"
   [ "$raw" = "$RK_ARG_ID" ] || rk_usage "await 의 --arg 는 런 id 하나여야 합니다: '$RK_ARG'"
   case "$sid" in ''|.|..|*/*) idx="" ;; *) idx="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/$sid" ;; esac
   printf 'cc-rekick v1\n'
   rk_locate_run_id "$sid" "$idx" "$raw" || exit 0
-  start=$(date +%s)
+  start=$SECONDS
   while :; do
-    now=$(date +%s)
+    elapsed=$((SECONDS - start))
     if ! rk_await_live; then
-      printf '대기 결과\t끝남\t%s\n' "$((now - start))"
+      printf '대기 결과\t끝남\t%s\n' "$elapsed"
       exit 0
     fi
-    left=$((RK_TIMEOUT - (now - start)))
+    left=$((RK_TIMEOUT - elapsed))
     if [ "$left" -le 0 ]; then
-      printf '대기 결과\t상한\t%s\n' "$((now - start))"
+      printf '대기 결과\t상한\t%s\n' "$elapsed"
       rk_remaining_lines
       exit 0
     fi
@@ -2994,6 +3004,37 @@ rk_seat_token() {
   return 1
 }
 
+# rk_host_claim_ok <session id> — `--claim` names the host's live, unreleased,
+# largest judgment claim on the source run, and that claim is this session's.
+# The claim file is `<pace root>/successor/<source run id>/claim.<n>`, lines
+# `<key><TAB><value>`; it is only read here. The session id is the one the
+# host made and handed to its session, so a model cannot pick it.
+rk_host_claim_ok() {
+  local sid="$1" f="$RK_CLAIM" dir base n max m g a s p fp
+  [ -n "$sid" ] && [ -n "$f" ] && [ -f "$f" ] || return 1
+  dir=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || return 1
+  [ "$(basename "$dir")" = "$RK_PREV" ] || return 1
+  base=$(basename "$f")
+  n=${base#claim.}
+  case "$base" in claim.*) ;; *) return 1 ;; esac
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  max=0
+  for g in "$dir"/claim.*; do
+    [ -e "$g" ] || continue
+    m=${g##*.}
+    case "$m" in ''|*[!0-9]*) continue ;; esac
+    [ "$m" -gt "$max" ] && max=$m
+  done
+  [ "$n" = "$max" ] || return 1
+  [ ! -e "$dir/release.$n" ] || return 1
+  a=$(awk -F '\t' '$1 == "행위자" { print $2; exit }' "$f")
+  s=$(awk -F '\t' '$1 == "세션" { print $2; exit }' "$f")
+  p=$(awk -F '\t' '$1 == "pid" { print $2; exit }' "$f")
+  fp=$(awk -F '\t' '$1 == "지문" { sub(/^[^\t]*\t/, ""); print; exit }' "$f")
+  [ "$a" = "호스트" ] && [ "$s" = "$sid" ] || return 1
+  cc_holder_is_live "$p" "$fp"
+}
+
 # rk_seg_last_state <key> — the `상태` of the source ledger's last `segment`
 # row of that id, or nothing.
 rk_seg_last_state() {
@@ -3175,9 +3216,12 @@ rk_judge() {
   rk_fire() { lines="${lines}금지선${TAB}$1${TAB}$2
 "; }
 
-  # L14 — the run belongs to this session's lineage.
+  # L14 — the run belongs to this session's lineage, or this session holds the
+  # host's judgment claim on it (`--claim`, made by the successor helper).
   if [ -z "$sid" ] || [ -z "$RK_PRD" ] || ! grep -qxF -- "$sid" "$RK_PRD/session-lineage" 2>/dev/null; then
-    rk_fire L14 "이 세션은 원천 런 $RK_PREV 의 계보에 없습니다"
+    if ! rk_host_claim_ok "$sid"; then
+      rk_fire L14 "이 세션은 원천 런 $RK_PREV 의 계보에 없습니다"
+    fi
   fi
 
   # L1 — the run ended. An invalidated run is L10's, not this line's.

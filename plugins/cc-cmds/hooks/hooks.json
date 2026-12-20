@@ -32,6 +32,16 @@
         ]
       },
       {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stage-foreground-wait-pretool.sh\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Write",
         "hooks": [
           {
@@ -284,6 +294,16 @@
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/bg-reclaim-hook.sh\" stop-wait",
             "asyncRewake": true,
             "timeout": 86400
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stage-cache-keepalive.sh\"",
+            "asyncRewake": true,
+            "timeout": 600
           }
         ]
       }
