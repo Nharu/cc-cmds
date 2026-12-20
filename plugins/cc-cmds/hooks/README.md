@@ -305,17 +305,19 @@ nothing unless Apple events to iTerm2 are already allowed, so it cannot bring
 up a permission prompt. A hook whose session switch is off starts none, because
 the emitter checks the switch before it builds the value.
 
-**Thirty-three `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
+**Thirty-four `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
 return hook's three** (`UserPromptSubmit`, `PostToolUse` with the matcher
 `AskUserQuestion`, and `Stop`), **the session title hook's
 `UserPromptSubmit` entry, the permission prompt seat's nine, the session
 status snapshot hook's seven, the session adopt hook's two (`UserPromptSubmit`
 and `Stop`), and one each for the stage read batch hook, the witness-write
 `PreToolUse` hook, the remote reply `PreToolUse` and `PostToolUse` hooks, the
-stage values hook, the test-gate full-run hook and the host queue hook, and the
+stage values hook, the test-gate full-run hook, the host queue hook and the
+stage foreground wait hook (`stage-foreground-wait-pretool.sh`), and the
 background task reclaim hook's two (`UserPromptSubmit` and `PostToolBatch`)**. Of
-the three `Bash` entries under `PreToolUse`, the active-notify one has no
-timeout and the test-gate full-run and host queue ones have 5; the
+the four `Bash` entries under `PreToolUse`, the active-notify one has no
+timeout and the test-gate full-run, host queue and stage foreground wait ones
+have 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
 and the reclaim hook's `Stop` entry and the stage cache keepalive hook's run
 with `"asyncRewake": true` and `"timeout": 86400` and `600`, so "every entry"
@@ -1415,22 +1417,29 @@ exits 0, as it does without `jq` and on input that is not a JSON object:
   wake after that would put an answer about waiting in the place of the stage's
   result;
 - fewer than 30 wakes came in a row. `stop_hook_active` `false` starts the
-  count again.
+  count again. So does a woken turn that started a background task, a resumed
+  agent included: the stage log gained a `task_started` line after the wake, and
+  its `task_id` is running in this `Stop` input. A task that started and ended
+  within that turn does not count, because the lead still waits for the older
+  one.
 
 **How the wait ends.** It looks every 2 seconds:
 
 | End | Exit | Word in the record |
 |---|---|---|
 | A newer `Stop` of the same session started its own wait | 0 | `교체` |
-| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn, or held that task's completion notice before the hook started | 0 | `완료` |
+| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn, or, before the hook started, held that task's completion notice with no later start line of the same task | 0 | `완료` |
 | 240 seconds passed | 2 | `깨움` |
 | 30 wakes in a row had already come (no wait starts) | 0 | `상한` |
 
 The stage log is read because the CLI holds a completion notice back until the
 hook ends. When the hook starts it splits the log at the end of its last
-complete line. Before that offset it looks once, for a `task_notification`
-whose `task_id` is running alone: the task ended before the hook started, and
-the wait ends at once with `완료`. After the offset a completion is a complete
+complete line. Before that offset it looks once, at the last `task_started` or
+`task_notification` line of each `task_id` that is running. Where that line is
+the `task_notification`, the task ended before the hook started, and the wait
+ends at once with `완료`. Where it is the `task_started`, the task is running:
+an agent resumed after its completion notice starts again under the same id.
+After the offset a completion is a complete
 line that is a `task_notification` or a `command_lifecycle` whose `task_id` was
 running, so a completion line still being written when the hook started is
 read once it is whole.
@@ -1452,8 +1461,12 @@ row by default. The launcher sets `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31` together
 with the marker, so the hook's own cap of 30 comes first.
 
 **State and record.** `${TMPDIR:-/tmp}/cc-cmds-cache-keepalive/<safe_sid>/`
-holds `wakes`, the count in a row, and `waiter`, the token of the newest wait;
-`<safe_sid>` is spelled as the hooks above spell it. Without a writable state
+holds `wakes`, the count in a row, `waiter`, the token of the newest wait, and
+`mark`, the byte count of the log's complete lines at the last wake;
+`<safe_sid>` is spelled as the hooks above spell it. The next hook that reaches
+the state directory reads `mark` once and removes it, and looks for new start
+lines from there. With no `mark`, or one that is not a number or lies past the
+end of the log's complete lines, the count goes on. Without a writable state
 it exits 0. Each end of the table adds one line to
 `log/<stage id>.keepalive.tsv` of the run directory: the UTC time, the word and
 the wake count, tab-separated. A record that cannot be written changes nothing.
