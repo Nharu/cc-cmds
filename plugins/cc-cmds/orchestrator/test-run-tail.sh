@@ -2711,6 +2711,7 @@ printf '{}\n' > "$SPD/run/settings/implement.json"
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" > "$SP_ARGV_OUT"' \
   'printf "%s/%s\n" "${CC_PIPELINE_CACHE_KEEPALIVE-unset}" "${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP-unset}" > "$SP_ARGV_OUT.ka"' \
   'printf "%s\n" "${CLAUDE_CODE_PROMPT_CACHE_TTL-unset}" > "$SP_ARGV_OUT.ttl"' \
+  'printf "%s\n" "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" > "$SP_ARGV_OUT.bgw"' \
   'printf "%s\n" "${CC_PIPELINE_REENTRY_CARD-unset}" > "$SP_ARGV_OUT.card"' > "$SPD/orch/stage-wrapper.sh"
 cat > "$SPD/probe.sh" <<'SPEOF'
 sp_drv="$1"; SP_ROOT="$2"; sp_sid="$3"; set --
@@ -2749,10 +2750,11 @@ stage_collect "$sp_sid"
 SPEOF
 sp_spawn() {  # sp_spawn <stage-id> <argv-out> [VAR=value...]
   local sid="$1" argv_out="$2"; shift 2
-  rm -f "$argv_out" "$argv_out.ttl" "$argv_out.card" "$argv_out.ka"
+  rm -f "$argv_out" "$argv_out.ttl" "$argv_out.card" "$argv_out.ka" "$argv_out.bgw"
   env -u CC_ORCH_STAGE_EFFORT -u CC_ORCH_STAGE_MODEL -u CC_ORCH_SHIFT_MODEL -u CC_ORCH_PROMPT_CACHE_TTL \
     -u CC_ORCH_CACHE_KEEPALIVE -u CC_PIPELINE_CACHE_KEEPALIVE -u CLAUDE_CODE_STOP_HOOK_BLOCK_CAP \
-    -u CLAUDE_CODE_PROMPT_CACHE_TTL SP_ARGV_OUT="$argv_out" "$@" \
+    -u CLAUDE_CODE_PROMPT_CACHE_TTL -u CC_ORCH_BG_WAIT_CEILING_MS -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS \
+    SP_ARGV_OUT="$argv_out" "$@" \
     bash "$SPD/probe.sh" "$DRIVER" "$SPD" "$sid" >/dev/null 2>&1
   cat "$argv_out" 2>/dev/null || true
 }
@@ -2781,6 +2783,25 @@ case "$sp_resume" in
     ok "재부착의 래퍼 argv 도 effort 와 model 을 싣는다 (재개된 세션은 effort 를 잃는다)" ;;
   *) bad "재부착 argv" "재부착: $sp_resume" ;;
 esac
+# 백그라운드 대기 상한 — 드라이버 기동이 게이트 기동과 같은 값을 넘긴다. 기댓값은 gate.sh 의
+# 할당 식을 뽑아 펼친 것이라, 어느 한쪽의 기본값이나 재정의 변수만 바뀌어도 실패한다.
+sp_bgw_all=$(grep -vE '^[[:space:]]*#' "${DRIVER%/*}/gate.sh" \
+  | grep -oE 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="[^"]*"' || true)
+sp_bgw_expr=$(printf '%s\n' "$sp_bgw_all" | sort -u)
+check "게이트의 기동 두 곳이 대기 상한을 한 가지 식으로 넘긴다" \
+  "$(printf '%s\n' "$sp_bgw_all" | grep -c .)|$(printf '%s\n' "$sp_bgw_expr" | grep -c .)" "2|1"
+sp_bgw_gate() {  # sp_bgw_gate [VAR=value...] — 게이트의 식이 그 환경에서 내는 값
+  env -u CC_ORCH_BG_WAIT_CEILING_MS -u CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS "$@" \
+    bash -c "$sp_bgw_expr"'; printf "%s" "$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"' 2>/dev/null || true
+}
+check "게이트의 대기 상한 기본값은 4시간이다" "$(sp_bgw_gate)" "14400000"
+check "드라이버 새 기동의 대기 상한이 게이트와 같다" "$(cat "$SPD/fresh.txt.bgw" 2>/dev/null)" "$(sp_bgw_gate)"
+check "드라이버 재부착의 대기 상한이 게이트와 같다" "$(cat "$SPD/resume.txt.bgw" 2>/dev/null)" "$(sp_bgw_gate)"
+sp_spawn "S5:segB:1" "$SPD/bgw-set.txt" CC_ORCH_BG_WAIT_CEILING_MS=7200000 >/dev/null
+check "재정의한 대기 상한이 두 기동 경로에서 같은 값이다" \
+  "$(cat "$SPD/bgw-set.txt.bgw" 2>/dev/null)|$(sp_bgw_gate CC_ORCH_BG_WAIT_CEILING_MS=7200000)" "7200000|7200000"
+sp_spawn "S5:segB:2" "$SPD/bgw-inh.txt" CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=600000 >/dev/null
+check "드라이버 기동은 물려받은 대기 상한을 덮는다" "$(cat "$SPD/bgw-inh.txt.bgw" 2>/dev/null)" "14400000"
 # 이관 GRANT(`fresh: true`) 로 재개가 새 세션이 되면, 재부착용 프롬프트(계속·거절
 # 문장)가 아니라 호출자가 STAGE_RESUME_DISPATCH 로 넘긴 디스패치 프롬프트로 뜬다.
 sp_mig_env=$(printf '{"verdict":"GRANT","account":"u2","config_dir":"%s","basis":"resume","fresh":true,"migrated":{"from":"u1","to":"u2","why":"reserve"}}' "$SPD/cfg")

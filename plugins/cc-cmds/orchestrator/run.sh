@@ -10679,6 +10679,9 @@ stage_spawn() {
   [ -z "$thp_par" ] || prompt="$prompt
 
 $thp_par"
+  # THE BACKGROUND WAIT CEILING IS THE GATE LAUNCH'S, spelled the same way.
+  # Without it the CLI's own default applies, and a stage that ended its turn
+  # waiting on a background task is cut after 600 seconds.
   ( cd "$cwd" && stage_cache_ttl_env \
       && stage_cache_keepalive_env "$kind" \
       && { if [ -n "$reentry_card" ]; then export CC_PIPELINE_REENTRY_CARD="$reentry_card"; else unset CC_PIPELINE_REENTRY_CARD; fi; } \
@@ -10687,6 +10690,7 @@ $thp_par"
       CC_PIPELINE_LEDGER="$LEDGER" CC_PIPELINE_RUN_DIR="$RUN_DIR" \
       CC_PIPELINE_MANIFEST="$MANIFEST" CC_PIPELINE_TARGET="$(seg_alias "$stage" 2>/dev/null || home_alias)" \
       CC_PIPELINE_SEGMENT="$stage" \
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CC_ORCH_BG_WAIT_CEILING_MS:-14400000}" \
       exec nohup bash "$ORCH_DIR/stage-wrapper.sh" \
         --settings "$stage_settings" \
         --plugin-dir "$plugin_dir" \
