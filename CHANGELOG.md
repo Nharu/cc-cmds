@@ -5,6 +5,18 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.92.1] - 2026-12-21
+
+고정 그래프 드라이버가 띄운 무인 스테이지도 게이트가 띄운 스테이지와 같은 백그라운드 대기 상한을 받는다. 기본 4시간이며 `CC_ORCH_BG_WAIT_CEILING_MS` 로 함께 바뀐다.
+
+### Fixed
+
+- **드라이버가 띄운 스테이지의 백그라운드 대기 상한** — `run.sh` 의 스테이지 기동이 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` 를 넘긴다. 새 기동과 재부착 모두 게이트의 기동과 같은 값을 받고, 물려받은 값은 덮는다.
+
+### Why
+
+- 드라이버의 기동은 이 변수를 넘기지 않아 CLI 기본값인 600초가 적용됐다. 긴 검사를 백그라운드로 띄우고 턴을 끝낸 스테이지가 어느 경로로 떴는지에 따라 다르게 끝날 수 있었다.
+
 ## [3.92.0] - 2026-12-21
 
 `make check-push` 가 이 호스트에 선언된 원격 Linux 호스트에서 같은 커밋을 검사하고 도장을 가져올 수 있게 된다. 원격이 선언되지 않았거나 실행을 받지 못하면 지금까지처럼 이 호스트에서 돌되, 호스트 큐에는 `check-push` 가 스스로 선다.
