@@ -218,9 +218,10 @@ cpr_self_test() {
   sgit() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c init.defaultBranch=master "$@"; }
 
   # ssh double: `ssh [-o x]... [-i key] <host> <command>` runs the command with
-  # HOME set to the remote home; a host named `down` is not reachable. Like
-  # sshd, it hands over none of the caller's environment, so a variable the
-  # command line does not carry is missing there.
+  # HOME set to the remote home; a host named `down` is not reachable. It
+  # hands over none of the caller's environment (sshd takes at most what its
+  # AcceptEnv names), so a variable the command line does not carry is missing
+  # there.
   cat > "$T/bin/ssh" <<EOF
 #!/usr/bin/env bash
 while [ "\$#" -gt 0 ]; do

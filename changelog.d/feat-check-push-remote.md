@@ -4,7 +4,7 @@
 
 ### Added
 
-- **원격 실행** — `~/.config/cc-cmds/check-push-remote` 에 `host=<ssh 대상>`(필요하면 `key=`, `dir=`)을 적어 두면, `make check-push` 가 HEAD 를 그 호스트의 레포 사본으로 보내 이 실행의 시험 시간대(`TZ`)와 check-push 설정 변수를 그대로 넘겨 `check-push.sh run` 을 돌리고, 통과한 트리의 도장(끝에 `원격=있음` 줄)을 이 레포로 가져온다. 무인 런의 판정 파일도 함께 가져온다. 원격에서 돈 실행은 호스트 큐를 기다리지 않는다.
+- **원격 실행** — `~/.config/cc-cmds/check-push-remote` 에 `host=<ssh 대상>`(필요하면 `key=`, `dir=`)을 적어 두면, `make check-push` 가 HEAD 를 그 호스트의 레포 사본으로 보내 이 실행의 시험 시간대(`TZ`)와 `scripts/check-push-remote.sh` 머리말에 적힌 설정 변수를 넘겨 `check-push.sh run` 을 돌리고, 통과한 트리의 도장(끝에 `원격=있음` 줄)을 이 레포로 가져온다. 무인 런의 판정 파일도 함께 가져온다. 원격에서 돈 실행은 호스트 큐를 기다리지 않는다.
 
 ### Changed
 
