@@ -207,6 +207,12 @@ merge_turn_root() {
   printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/merge-turn"
 }
 
+merge_turn_root_into() {
+  # merge_turn_root_into <var> — the same root, assigned without a fork: the
+  # settle runs ahead of every act.
+  printf -v "$1" '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/merge-turn"
+}
+
 merge_turn_repo_dir() {
   # merge_turn_repo_dir <slug> <dir> — the repository's state directory. The
   # slug is lowercased with `/` as `__`; a target with no slug is named by a

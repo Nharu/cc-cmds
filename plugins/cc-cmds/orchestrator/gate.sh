@@ -38683,11 +38683,14 @@ gate_merge_turn_settle() {
   # every turn this run holds is checked against its segment, and let go when
   # `gate_merge_turn_settle_why` names a reason. Reads one `holder` file per
   # repository, so a run that holds no turn pays for a glob.
-  local h k seg why rd
+  local h k seg why rd root
   [ -n "${RUN_ID:-}" ] || return 0
-  for h in "$(merge_turn_root)"/*/holder; do
+  merge_turn_root_into root
+  for h in "$root"/*/holder; do
     [ -f "$h" ] || continue
-    k=$(head -1 "$h" 2>/dev/null | cut -f1)
+    k=""
+    IFS= read -r k < "$h" 2>/dev/null || true
+    k=${k%%$'\t'*}
     case "$k" in "$RUN_ID".*) ;; *) continue ;; esac
     seg=${k#"$RUN_ID".}
     rd=${h%/holder}
@@ -38700,11 +38703,21 @@ gate_merge_turn_settle() {
 gate_merge_turn_release_run() {
   # gate_merge_turn_release_run <사유> — leave every line and turn of this run,
   # in every repository: a hand-off that does not wait for the next shift.
-  local d
+  local d e mine holder root
   [ -n "${RUN_ID:-}" ] || return 0
-  for d in "$(merge_turn_root)"/*/; do
+  merge_turn_root_into root
+  for d in "$root"/*/; do
     [ -d "$d/q" ] || continue
-    ls "$d/q" 2>/dev/null | grep -q "^$RUN_ID\." || [ "$(head -1 "$d/holder" 2>/dev/null | cut -f1 | cut -d. -f1)" = "$RUN_ID" ] || continue
+    mine=0
+    for e in "$d/q/$RUN_ID".*; do
+      if [ -e "$e" ]; then mine=1; break; fi
+    done
+    if [ "$mine" = 0 ]; then
+      holder=""
+      [ ! -f "$d/holder" ] || IFS= read -r holder < "$d/holder" || true
+      holder=${holder%%$'\t'*}
+      [ "${holder%%.*}" = "$RUN_ID" ] || continue
+    fi
     merge_turn_release "${d%/}" "$RUN_ID" '*' "$1" gate_merge_turn_record || true
   done
   return 0
@@ -38833,7 +38846,7 @@ gate_merge_fresh_judge() {
   if [ "$turn" = '쥠' ]; then
     case "$v" in 포함|릴리스만) res='통과' ;; esac
   else
-    tline=$(printf '%s' "$tw" | head -1)
+    tline=${tw%%$'\n'*}
     case "${tline%%$'\t'*}" in
       기다림) why="차례 기다림 — 앞 $(printf '%s' "$tline" | cut -f2)개; $why" ;;
       '줄 밖') why="차례 없음 — 줄에 서지 못했다; $why" ;;
@@ -38886,7 +38899,12 @@ gate_check_merge_fresh() {
   local verb=$1 seg=$2 al=$3 bind head='' dir why='' t vr
   shift 3
   [ -z "${GATE_PARK_CELL:-}" ] || return 0
-  bind=$(gate_merge_binding_of_argv0 "$@")
+  # Only the argv0 spellings `gate_merge_binding_of_argv0` reads can be a remote
+  # merge; every other act leaves here without a fork.
+  case "${1##*/}" in
+    gh|lockf|command|find|rg|env|timeout|nice|nohup|stdbuf|time) bind=$(gate_merge_binding_of_argv0 "$@") ;;
+    *) bind='해당없음' ;;
+  esac
   if [ "$bind" = '해당없음' ]; then
     [ "${GATE_PUSH_DONE:-0}" = 1 ] && [ -n "${GATE_PUSH_UPDATES:-}" ] || return 0
   fi

@@ -4046,6 +4046,9 @@ for r35fn in classify_termination stage_attempt_pinned stage_session_id stage_pa
 done
 R35="$WORK/r35"; mkdir -p "$R35/run/log" "$R35/run/halt"
 H35=$(cd "$MF_REPO" && git rev-parse HEAD)
+# 머지 가드는 대상의 원격 슬러그 URL 로 베이스 팁을 읽는다. 그 URL 을 픽스처 레포 자신으로
+# 돌려야 팁이 네트워크가 아니라 H35 에서 나오고, 가드가 `미상` 으로 대기 예산을 다 쓰지 않는다.
+( cd "$MF_REPO" && git config "url.$MF_REPO.insteadOf" "https://github.com/Nharu/cc-cmds.git" ) >/dev/null 2>&1
 # 매니페스트는 <베이스>/docs/pipeline-run 아래에 둔다 — 게이트가 정본 리뷰 리포트 경로를
 # 그 두 단 위(여기서는 $R35)에서 풀므로, 리포트가 이 절의 작업 디렉터리 안에 남는다.
 mkdir -p "$R35/docs/pipeline-run"

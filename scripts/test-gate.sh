@@ -5904,6 +5904,13 @@ SAPEOF
     mkdir -p "$SA_RUN" && printf '0\n' > "$SA_RUN/ci-layer"
   }
 
+  sa_slug_local() {
+    # sa_slug_local — 매니페스트의 원격 슬러그 t/<런 id> 로 만든 https 주소를 픽스처의 베어
+    # 원격으로 돌린다. 게이트의 머지 가드는 그 주소에서 베이스 끝을 읽으므로, 돌리지 않으면
+    # 읽기가 기기를 떠나 한도까지 기다린 뒤 미상 으로 머지를 거절한다.
+    ( cd "$SA_REPO" && git config "url.$SA_REMOTE.insteadOf" "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+  }
+
   sa_new() {
     # sa_new <라벨> [상한] [룰설정 줄...] — 자기 저장소·베어 원격·세그먼트
     # 워크트리를 만들고 매니페스트와 인가 기록을 쓴다.
@@ -5936,6 +5943,7 @@ SAPEOF
     ( git init -q --bare "$SA_REMOTE" \
       && cd "$SA_REPO" && git remote add origin "$SA_REMOTE" \
       && git push -q origin main ) >/dev/null 2>&1
+    sa_slug_local
     # 베이스에서 끊는다. 공용 워크트리를 빌려 오면 그 팁이 베이스와 공통 조상이
     # 없어 착지가 애초에 가능하지 않은 상태에서 시작한다.
     ( cd "$SA_REPO" && git worktree add -q -b "$SA_SEGBR" "$SA_SEGWT" main ) >/dev/null 2>&1
@@ -6956,6 +6964,7 @@ pre_sb() {
     SA_LEDGER="$SA_WT/docs/pipeline-run/$SA_ID.md"
     SA_GRANT="$SA_WT/docs/pipeline-grant/$SA_ID.md"
     SA_RUN="$XDG_STATE_HOME/cc-cmds/run/$SA_ID"
+    sa_slug_local
     sa_manifest 선리뷰후머지
     sa_run_reset
   }
@@ -62556,9 +62565,9 @@ case "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" in
   "3|"*"이월 인계를 쓸 수 없습니다 — 런이 이미 끝났습니다"*) ok "95: TH1 끝난 런의 이월 인계는 exit 3 이다" ;;
   *) bad "95 TH1 끝난 런" "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" ;;
 esac
-# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
+# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기`·`머지 차례 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
 case "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" in
-  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
+  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`머지 차례 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
     ok "95: TH1 기다릴 것 없는 대기 인계는 기다릴 대상을 모두 적은 문면으로 거절된다" ;;
   *) bad "95 TH1 대기 문면" "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" ;;
 esac
@@ -64003,8 +64012,9 @@ check "61c: 프로브가 돈 예보 전후로 부모 런 디렉터리 목록이 
 
 # (3) 통과할 때 부모의 답은 프로브가 없는 머지의 것과 같다 — 로그 줄을 뺀 문면과 코드.
 # `msg` 에는 경고 줄이 남고 그 줄은 시각을 싣는다. 시각만 지워 비교한다 — 두 예보가
-# 다른 초에 불렸다는 것은 프로브가 바꾼 것이 아니다.
-c61_nots() { printf '%s' "$1" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //g'; }
+# 다른 초에 불렸다는 것은 프로브가 바꾼 것이 아니다. 머지 신선도 예상 줄의 HEAD 도 지운다 — 두
+# 예보는 주석 커밋 하나만큼 다른 HEAD 를 머지하고, 그 sha 는 프로브가 바꾼 것이 아니다.
+c61_nots() { printf '%s' "$1" | sed -E -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //g' -e 's/ HEAD=[0-9a-f]{40}/ HEAD=-/g'; }
 check "61c: 프로브가 통과한 예보의 문면과 코드가 프로브 없는 예보와 같다" \
   "$rc | $(c61_nots "$msg")" "$c61_rc0 | $(c61_nots "$c61_msg0")"
 
