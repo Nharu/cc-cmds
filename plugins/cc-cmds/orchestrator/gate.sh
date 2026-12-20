@@ -42889,7 +42889,7 @@ gate_visual_halt_linked_close() {
     if [ -n "$refs" ]; then
       bseg=$(gate_approval_field "$id" '막는 세그먼트')
       bscr=''
-      [ -z "$bseg" ] || bscr=$(visual_slice_screens "${DOC:-}" "$bseg")
+      [ -z "$bseg" ] || [ -z "${DOC:-}" ] || bscr=$(visual_slice_screens "$DOC" "$bseg")
       if [ -n "$bscr" ]; then
         hit=$(awk -F '\t' -v s=",$bscr," 'index(s, "," $1 ",") { h = $2 "\t" $3 } END { print h }' <<< "$refs")
         [ -n "$hit" ] || continue
