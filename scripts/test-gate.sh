@@ -81001,6 +81001,9 @@ rv106_new "스킬 문면 그대로" 직접 허용 "$(printf -- '- `리뷰 PR` | 
     && printf 'p13b\n' >> f.txt && git commit -qam pr13b \
     && git push -q origin HEAD:refs/heads/feat13 && git checkout -q main ) >/dev/null 2>&1
 ( cd "$SA_REPO" && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+# sa_new 이 슬러그 URL 을 베어 원격으로 돌리는 insteadOf 는 pushurl 도 다시 쓴다. 그대로 두면
+# 원격 일치가 서지 않으므로 이 절에서는 지운다 — 이 절은 머지 가드를 지나지 않는다.
+( cd "$SA_REPO" && git config --unset-all "url.$SA_REMOTE.insteadOf" ) >/dev/null 2>&1
 rv108_w1=$(rv106_wt P1); rv108_w2=$(rv106_wt P2); rv108_w3=$(rv106_wt P3)
 rv108_w4=$(rv106_wt P4); rv108_w5=$(rv106_wt P5); rv108_w6=$(rv106_wt P6)
 rv108_slug=$( ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
@@ -81210,6 +81213,7 @@ rv106_new "커밋 id 첫 고정의 재리뷰" 직접 허용 "$(printf -- '- `사
 ( cd "$SA_REPO" && git checkout -q pr7 && printf 'n1\n' >> a.txt && git commit -qam n1 \
     && git push -q origin HEAD:refs/heads/feat7 && git checkout -q main \
     && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+( cd "$SA_REPO" && git config --unset-all "url.$SA_REMOTE.insteadOf" ) >/dev/null 2>&1
 rv108_n1=$(git --git-dir="$SA_REMOTE" rev-parse refs/heads/feat7)
 rv108_pv7() {  # rv108_pv7 <헤드 sha> — gh 대역이 PR 7 에 내는 메타와 pulls API 헤드
   jq -nc --arg h "$1" '{state: "OPEN", isCrossRepository: false, headRefName: "feat7", headRefOid: $h}' \
