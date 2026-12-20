@@ -534,6 +534,7 @@ LINT_TESTS := \
 	scripts/test-gate-oracle.sh \
 	scripts/test-measure-team-cost.sh \
 	scripts/test-measure-lead-context.sh \
+	scripts/test-measure-wait-rewrite.sh \
 	scripts/test-measure-bookkeeping.sh \
 	scripts/test-measure-read-chains.sh \
 	scripts/test-measure-check-push.sh \
@@ -573,6 +574,7 @@ ORCH_TESTS := \
 	scripts/test-rekick.sh \
 	scripts/test-rekick-part2.sh \
 	scripts/test-rekick-adopt.sh \
+	scripts/test-successor.sh \
 	scripts/test-team-witness-init.sh \
 	scripts/test-team-witness-publish.sh \
 	scripts/test-witness-write-pretool-hook.sh \
@@ -605,6 +607,8 @@ ORCH_TESTS := \
 	scripts/test-statusline-hook.sh \
 	scripts/test-stage-values-hook.sh \
 	scripts/test-stage-read-batch-hook.sh \
+	scripts/test-stage-cache-keepalive-hook.sh \
+	scripts/test-stage-foreground-wait-pretool-hook.sh \
 	scripts/test-liveness-agreement.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
