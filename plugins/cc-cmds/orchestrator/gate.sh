@@ -48850,7 +48850,7 @@ EOF
       # names none of them.
       if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] \
          && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] \
-         && [ -z "$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$(date -u +%s)")" ]; then
+         && [ -z "$(gate_push_hold_members "$(date -u +%s)")" ]; then
         warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"
         return "$GATE_EXIT_RULE"
       fi
@@ -61977,8 +61977,8 @@ gate_ci_budget_push_hold() {
         "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$from" "관측=$(now_iso)" "사유=-"
     fi
     warn "세그먼트 ${seg} 의 push 보류 — GitHub Actions 잡이 예산에 찼습니다: 표준 ${std}/${bs} · macOS ${mac}/${bm} (예약 제외) · 줄의 순서 ${pos} · 늦어도 ${late} 에는 나갑니다"
-    warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 「사유=대기」 로 인계합니다 — 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
-    warn "스테이지: 커밋을 그대로 두고 push 를 다시 시도하지 않습니다. 중단 기록을 쓰지 않고 평소대로 끝냅니다 — 「원격 단계」 가 「push 필요」 로 남아 라우터가 push 합니다"
+    warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 보류된 push 를 세그먼트마다 한 번씩 다시 낸 뒤 「사유=대기」 로 인계합니다 — 쓰지 않아 만료된 차례가 그때 줄로 돌아옵니다. 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
+    warn "스테이지: 커밋을 그대로 두고 push 를 다시 시도하지 않습니다. 중단 기록을 쓰지 않고 평소대로 끝냅니다 — 「원격 단계」 가 「push 필요」 나 「미상」 으로 남고, 「미상」 이면 라우터가 원격을 다시 읽은 뒤 push 합니다"
     exit "$GATE_EXIT_RULE"
   fi
   [ "$dry" = 0 ] || return 0
@@ -61993,15 +61993,42 @@ gate_ci_budget_push_hold() {
   return 0
 }
 
+gate_push_hold_members() {
+  # gate_push_hold_members <now> — this run's held pushes, as
+  # `cc_ci_budget_run_members` prints them, without the ones whose segment reads
+  # `park` or `완료`. No shift pushes such a segment, so its push would keep the
+  # relay waiting and take turns from the pushes behind it: its entry is
+  # dropped. `머지됨` is not among them, since a segment merged ahead of its
+  # review can still push a fix. The ledger still holds the hold's `시작` row, so
+  # a push of a dropped segment a person takes up again stands in line from its
+  # first hold.
+  local m seg st
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    seg=${m%%$'\t'*}
+    st=$(gate_segment_field "$seg" '상태')
+    case "$st" in
+      park|완료) cc_ci_budget_drop "${RUN_DIR##*/}" "$seg"; continue ;;
+    esac
+    printf '%s\n' "$m"
+  done <<<"$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$1")"
+  return 0
+}
+
 gate_relay_push_ready() {
   # gate_relay_push_ready <members> <live stage keys> — succeeds when one of the
-  # held pushes may leave and its segment has no live stage. A stage still on
-  # the segment would move the HEAD under the shift that came to push it.
-  local seg st start go tab
+  # held pushes may leave, its segment has no live stage, and no shift was
+  # launched since it could leave. A stage still on the segment would move the
+  # HEAD under the shift that came to push it. A shift launched since then was
+  # there to push and did not, so the same turn does not wake another one
+  # (`cc_relay_condition_consumed`, read by time alone: the turn has no row).
+  local seg st start go since tab last
   tab=$(printf '\t')
-  while IFS="$tab" read -r seg st start go; do
+  last=$(cc_relay_last_shift_launch "$LEDGER")
+  while IFS="$tab" read -r seg st start go since; do
     [ "$go" = 1 ] || continue
     case ",$2," in *",$seg,"*) continue ;; esac
+    if cc_relay_condition_consumed "${last%%"$tab"*}" "${last#*"$tab"}" "$since" ''; then continue; fi
     return 0
   done <<<"$1"
   return 1
@@ -80044,13 +80071,15 @@ gate_relay_wait() {
   #
   # A HELD PUSH IS THE EIGHTH. The pushes of this run the CI job budget holds
   # keep the set open, read again on every poll from the budget's queue
-  # (`cc_ci_budget_run_members`) and never from the handoff row. Each poll gives
-  # out the turns there is room for (`cc_ci_budget_poll`), and the relay wakes
-  # when one of them may leave and its segment has no live stage. Counting the
-  # jobs can take half a minute, so `relay.live` is refreshed on both sides of
-  # it. A push whose turn ran out is no member: its segment is one the shift
-  # chose not to push, and it returns to the line when it is tried again. The
-  # watcher's keys do not carry this member.
+  # (`gate_push_hold_members`, which leaves out a `park` or `완료` segment) and
+  # never from the handoff row. Each poll gives out the turns there is room for
+  # (`cc_ci_budget_poll`), and the relay wakes when one of them may leave, its
+  # segment has no live stage and no shift was launched since the turn came: one
+  # turn wakes one shift. Counting the jobs can take half a minute, so
+  # `relay.live` is refreshed on both sides of it. A push whose turn ran out is
+  # no member, and it returns to the line when it is tried again: a shift tries
+  # each held push once more right before it hands off to wait. The watcher's
+  # keys do not carry this member.
   #
   # BETWEEN TWO POLLS THE RELAY SLEEPS ON THE OBSERVER'S WAKE FIFO when the
   # observer can wake this run (`gate_relay_pause`): a ledger row, a stage's or
@@ -80082,7 +80111,7 @@ gate_relay_wait() {
   hold=$(gate_relay_hold)
   pm=""
   if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
-    pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$clock0" | cut -f1 | paste -sd, -)
+    pm=$(gate_push_hold_members "$clock0" | cut -f1 | paste -sd, -)
   fi
   log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--}"
   gate_wake_open relay
@@ -80105,7 +80134,7 @@ gate_relay_wait() {
     fi
     [ -z "$cw" ] || gate_relay_confirm_set "$cw"
     pm=""
-    if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now"); fi
+    if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(gate_push_hold_members "$now"); fi
     if [ -z "$stages" ] && [ -z "$ci" ] && [ -z "$reset" ] && [ -z "$defer" ] && [ -z "$resume" ] && [ -z "$mw" ] \
        && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$pm" ]; then
       gate_wake_close
@@ -80149,7 +80178,7 @@ gate_relay_wait() {
       gate_relay_write "$stages" "$ci" "$reset"
       cc_ci_budget_poll "${RUN_DIR##*/}" "$now"
       gate_relay_write "$stages" "$ci" "$reset"
-      pm=$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now")
+      pm=$(gate_push_hold_members "$now")
       if gate_relay_push_ready "$pm" "$(cc_relay_wait_stages "$RUN_DIR")"; then
         gate_wake_close
         log "교대 대기 끝 — 보류한 push 의 차례가 왔다"

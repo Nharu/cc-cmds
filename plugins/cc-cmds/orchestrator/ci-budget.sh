@@ -567,9 +567,10 @@ cc_ci_budget_run_queued() {
 cc_ci_budget_run_members() {
   # cc_ci_budget_run_members <run> <now> — the held pushes of one run that are
   # still alive, on every account: `<segment>\t<기다림|차례>\t<hold start>\t<1 when
-  # it may leave>`. A turn that ran out is not one of them. No lock and no
-  # network: each entry file is replaced in one rename.
-  local run="$1" now="$2" f tab go
+  # it may leave>\t<the epoch it could leave from, or ->`. A turn that ran out is
+  # not one of them. No lock and no network: each entry file is replaced in one
+  # rename.
+  local run="$1" now="$2" f tab go since
   local st start head at why std mac rdir r seg slug
   tab=$(printf '\t')
   for f in "$(cc_ci_budget_root)"/*/queue/"${run//\//_}"__*; do
@@ -578,16 +579,37 @@ cc_ci_budget_run_members() {
     IFS="$tab" read -r st start head at why std mac rdir r seg slug < "$f" 2>/dev/null || true
     [ -n "$slug" ] && [ "$r" = "$run" ] || continue
     case "$start" in ''|*[!0-9]*) continue ;; esac
-    go=0
+    go=0; since=-
     case "$st" in
       차례) case "$at" in ''|*[!0-9]*) continue ;; esac
             [ $((now - at)) -lt "$CC_CI_BUDGET_TURN_SECONDS" ] || continue
-            go=1 ;;
-      기다림) [ $((now - start)) -lt "$CC_CI_PUSH_HOLD_CAP_SECONDS" ] || go=1 ;;
+            go=1; since=$at ;;
+      기다림) if [ $((now - start)) -ge "$CC_CI_PUSH_HOLD_CAP_SECONDS" ]; then
+                go=1; since=$((start + CC_CI_PUSH_HOLD_CAP_SECONDS))
+              fi ;;
       *) continue ;;
     esac
-    printf '%s\t%s\t%s\t%s\n' "$seg" "$st" "$start" "$go"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$seg" "$st" "$start" "$go" "$since"
   done
+}
+
+cc_ci_budget_drop() {
+  # cc_ci_budget_drop <run> <segment> — takes that segment's held push out of the
+  # line on every account. A push that already left keeps its entry, whose
+  # reservation still stands for jobs no count has seen. A queue that cannot be
+  # locked keeps its entry too. Always 0.
+  local d f st x tab
+  tab=$(printf '\t')
+  for d in "$(cc_ci_budget_root)"/*; do
+    f=$(cc_ci_budget_entry_path "$d/queue" "$1" "$2")
+    [ -f "$f" ] || continue
+    cc_ci_budget_queue_lock "$d" || continue
+    st=""
+    IFS="$tab" read -r st x < "$f" 2>/dev/null || true
+    [ "$st" = 통과 ] || rm -f "$f" 2>/dev/null || true
+    cc_index_unlock "$d/queue"
+  done
+  return 0
 }
 
 cc_ci_budget_poll() {

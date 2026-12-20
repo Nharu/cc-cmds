@@ -87150,7 +87150,7 @@ unset -f s125_warn_pending s125_cleared s125_line
 
 # ---------------------------------------------------------------------------
 # 126. push 보류 — 계정의 GitHub Actions 잡이 예산에 차면 세그먼트 push 를 붙든다
-# --- section: 126 | group: sa | covers: act, plan, gate_ci_budget_push_hold, gate_push_hold_open_row, gate_relay_push_ready, gate_relay_wait, gate_relay_wake_timeout, cc_ci_budget_decide, cc_ci_budget_poll, cc_ci_budget_run_members, handoff, relay | anchors: 126: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다, 126: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다, 126: 되풀이한 push 는 행을 더하지 않는다, 126: 보류한 push 만 있는 런의 대기 인계가 받아진다, 126: 자리가 나면 릴레이가 차례로 깨운다, 126: 자리가 나면 push 가 나가고 해제 행이 선다, 126: 잡 수를 읽지 못하면 push 가 나가고 미상 행 하나를 남긴다 ---
+# --- section: 126 | group: sa | covers: act, plan, gate_ci_budget_push_hold, gate_push_hold_open_row, gate_push_hold_members, gate_relay_push_ready, gate_relay_wait, gate_relay_wake_timeout, cc_ci_budget_decide, cc_ci_budget_poll, cc_ci_budget_run_members, cc_ci_budget_drop, cc_relay_condition_consumed, handoff, relay | anchors: 126: 차례 뒤에 교대가 떴으면 같은 차례로 다시 깨우지 않는다, 126: 내려놓은 세그먼트의 push 는 줄에서 빠지고 릴레이의 집합이 빈다, 126: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다, 126: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다, 126: 되풀이한 push 는 행을 더하지 않는다, 126: 보류한 push 만 있는 런의 대기 인계가 받아진다, 126: 자리가 나면 릴레이가 차례로 깨운다, 126: 자리가 나면 push 가 나가고 해제 행이 선다, 126: 잡 수를 읽지 못하면 push 가 나가고 미상 행 하나를 남긴다 ---
 #
 # 잡 수는 계정의 `count` 파일에 방금 센 값으로 써서 정하고, GitHub 는 늘 실패하는 대역이다 —
 # 파일이 없거나 낡으면 곧 판독 실패다. 원격은 픽스처의 로컬 베어 저장소라, push 가 나갔는지는
@@ -87208,7 +87208,7 @@ check "126: 예보는 rc 3 이고 행도 줄의 항목도 남기지 않는다" "
 s126_push act
 check "126: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다" "$rc|$(s126_remote)" "3|0"
 case "$msg" in
-  *"push 보류"*"표준 3/3 · macOS 0/2 (예약 제외) · 줄의 순서 1"*"사유=대기"*"push 필요"*) ok "126: 거절 문면이 두 잡 수와 순서, 라우터와 스테이지의 다음 일을 말한다" ;;
+  *"push 보류"*"표준 3/3 · macOS 0/2 (예약 제외) · 줄의 순서 1"*"한 번씩 다시 낸 뒤"*"사유=대기"*"push 필요"*"미상"*) ok "126: 거절 문면이 두 잡 수와 순서, 라우터와 스테이지의 다음 일을 말한다" ;;
   *) bad "126 거절 문면" "$msg" ;;
 esac
 check "126: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다" \
@@ -87226,7 +87226,19 @@ check "126: 예산이 찬 동안 릴레이는 붙듦 상한까지 기다린다" 
 s126_jobs 1
 check "126: 자리가 나면 릴레이가 차례로 깨운다" "$(s126_relay)" "0|차례"
 check "126: 살아 있는 스테이지가 있는 세그먼트의 차례는 깨우지 않는다" \
-  "$( ( gate_seam_enter; set +e; m=$(printf 'S\t차례\t1\t1'); gate_relay_push_ready "$m" S; a=$?; gate_relay_push_ready "$m" T; printf '%s|%s' "$a" "$?" ) 2>/dev/null)" "1|0"
+  "$( ( gate_seam_enter; set +e; LEDGER="$SA_LEDGER"; m=$(printf 'S\t차례\t1\t1\t1'); gate_relay_push_ready "$m" S; a=$?; gate_relay_push_ready "$m" T; printf '%s|%s' "$a" "$?" ) 2>/dev/null)" "1|0"
+# 같은 차례로는 한 번만 깨운다. 기동 행은 원장의 사본에 붙여, 뒤 단언이 읽는 원장을 그대로 둔다.
+s126_ledger="$SA_LEDGER"
+s126_launched() {  # s126_launched <epoch> — 그 시각의 교대 기동 행이 선 원장에서 릴레이가 끝난 까닭
+  cp "$s126_ledger" "$D126/ledger.md"
+  printf -- '- `교대 기동` | 교대=1 | 서수=1 | 사유=대기 | 대상=main | 기록 시각=%s | prev=x\n' "$(s126_iso "$1")" >> "$D126/ledger.md"
+  SA_LEDGER="$D126/ledger.md"; s126_relay; SA_LEDGER="$s126_ledger"
+}
+s126_iso() { ( gate_seam_enter; cc_epoch_to_iso "$1" ); }
+s126_at=$(cut -f4 "$D126/state/t/queue"/*)
+s126_jobs 1
+check "126: 차례보다 앞선 교대 기동은 그 차례를 쓰지 않았다" "$(s126_launched "$((s126_at - 1))")" "0|차례"
+check "126: 차례 뒤에 교대가 떴으면 같은 차례로 다시 깨우지 않는다" "$(s126_launched "$s126_at")" "1|상한"
 # 차례를 받고 열 분이 지난 push 는 릴레이의 구성원이 아니다.
 for s126_f in "$D126/state/t/queue"/*; do
   awk -F'\t' -v OFS='\t' -v t="$(($(date -u +%s) - 601))" '{ $4 = t; print }' "$s126_f" > "$D126/entry" && cat "$D126/entry" > "$s126_f"
@@ -87261,11 +87273,19 @@ S126_PLAN='{ "run_profile": "hotfix", "steps": [] }' s126_new '긴급 런'
 s126_jobs 3; s126_push act
 check "126: 긴급 런의 push 도 붙든다" "$rc|$(s126_remote)|$(s126_states)" "3|0|시작"
 
+s126_new '내려놓은 세그먼트'
+s126_jobs 3; s126_push act
+sag act --manifest "$SA_MANIFEST" --kind segment --target main --segment S --cutpoint 커밋 \
+  --snapshot-digest "$(SAH)" --rationale x -- 상태=park 워크트리="$SA_SEGWT" 선행=없음 '리뷰 정책=선머지후리뷰'
+s126_rc=$rc
+check "126: 내려놓은 세그먼트의 push 는 줄에서 빠지고 릴레이의 집합이 빈다" \
+  "$s126_rc|$(s126_line)|$(s126_relay)|$(s126_line)" "0|1|0|빈 집합|0"
+
 if [ -n "$s126_gh_set" ]; then export CC_REMOTE_GH="$s126_gh"; else unset CC_REMOTE_GH; fi
 unset CC_CI_BUDGET_CONFIG CC_CI_BUDGET_STATE_DIR
 rm -rf "$D126"
-unset D126 s126_gh s126_gh_set s126_from s126_f
-unset -f s126_jobs s126_new s126_push s126_remote s126_row s126_states s126_line s126_relay_in s126_relay
+unset D126 s126_gh s126_gh_set s126_from s126_f s126_ledger s126_at s126_rc
+unset -f s126_launched s126_iso s126_jobs s126_new s126_push s126_remote s126_row s126_states s126_line s126_relay_in s126_relay
 
 # --- epilogue-begin ---
 #

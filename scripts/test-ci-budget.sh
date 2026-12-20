@@ -212,6 +212,19 @@ check "7 만료된 push 는 다시 낼 때 제 시작으로 줄에 선다" "$(de
 check "7 차례를 받은 push 는 자리가 없어져도 나간다" "$(seed 3 0; verdict R1 B h2 "$((NOW + 604))")" "통과/자리"
 
 reset; budget 3 2; seed 3 0
+decide R1 A h1 "$NOW" >/dev/null; decide R1 B h2 "$((NOW + 1))" >/dev/null
+seed 2 0; cc_ci_budget_poll R1 "$((NOW + 5))"
+since() { cc_ci_budget_run_members "$1" "$2" | awk -F'\t' -v n="$NOW" '{ printf "%s:%s ", $1, ($5 == "-") ? "-" : $5 - n }'; }
+check "7 구성원은 나갈 수 있게 된 시각을 싣는다 — 차례는 받은 때, 상한을 넘긴 push 는 상한에 닿은 때" \
+  "$(since R1 "$((NOW + 5))")|$(since R1 "$((NOW + 3700))")" "A:5 B:- |B:3601 "
+seed 3 0
+check "7 차례가 만료된 채 한 시간이 지난 push 는 다시 내면 상한으로 나간다" \
+  "$(verdict R1 A h1 "$((NOW + 3700))")" "통과/상한"
+cc_ci_budget_drop R1 A; cc_ci_budget_drop R1 B
+check "7 줄에서 빼기는 기다리는 push 만 지우고 나간 push 의 예약은 둔다" \
+  "$(members R1 "$((NOW + 3700))")|$(entries)|$(cut -f1,10 "$ST/o/queue"/* | tr '\t' '/')" "|1|통과/A"
+
+reset; budget 3 2; seed 3 0
 decide R2 A h1 "$NOW" >/dev/null; decide R1 A h2 "$((NOW + 1))" >/dev/null
 : > "$RUNS/R2/done"
 check "7 끝난 런의 push 는 줄에서 빠진다" "$(decide R1 A h2 "$((NOW + 2))" | cut -d/ -f1,4)|$(entries)" "보류/1|1"
