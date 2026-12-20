@@ -42840,8 +42840,8 @@ gate_visual_halt_refusal() {
   # person wrote to a `시각-판정` or `발행-실패` record of `S2P`, when it chose
   # `거부` (state `거부`) or `발행하지 않음` (state `무효`). Nothing when the
   # last such answer was anything else, or there is none: a later `승인`
-  # supersedes an earlier refusal. Over a sidecar of per-screen lines the
-  # `시각-판정` answers are read screen by screen, so a later batch's answer
+  # supersedes an earlier refusal. The `시각-판정` answers are read screen by
+  # screen whatever line the sidecar carries, so a later batch's answer
   # supersedes only the screens it names. The reader is the driver's
   # (`visual_publish_standing_refusal`), so the approval verdict both of them
   # print fails on the same refusal this close stands on.
@@ -42862,8 +42862,9 @@ gate_visual_halt_linked_close() {
   # way any person's refusal of a person-set question is (`결정=거절 소비`).
   #
   # A REFUSAL BY SCREEN CLOSES THE QUESTIONS OF THE SLICES THAT WAIT ON A REFUSED
-  # SCREEN, AND ONLY THOSE. Over a sidecar of per-screen lines, a question whose
-  # `막는 세그먼트` names a slice listing a screen a person refused in this run
+  # SCREEN, AND ONLY THOSE. Whether or not the sidecar still carries a
+  # document-level `**구현 승인**` line, a question whose `막는 세그먼트` names a
+  # slice listing a screen a person refused in this run
   # (`visual_publish_screen_refusals`) closes `거부` by the answer that last
   # refused one of them, while other screens still wait to be asked: no later
   # batch asks a refused screen again. A slice listing only screens nobody
@@ -42875,8 +42876,7 @@ gate_visual_halt_linked_close() {
     st=${ref%%$'\t'*}; ref=${ref#*$'\t'}
     rec=${ref%%$'\t'*}; opt=${ref#*$'\t'}
   fi
-  if visual_sidecar_per_screen "${DOC:-}" \
-     && { [ -z "$st" ] || halt_step_has_prefix "$rec" '시각-판정'; }; then
+  if [ -z "$st" ] || halt_step_has_prefix "$rec" '시각-판정'; then
     refs=$(visual_publish_screen_refusals)
   fi
   [ -n "$st" ] || [ -n "$refs" ] || return 1
@@ -42889,7 +42889,7 @@ gate_visual_halt_linked_close() {
     if [ -n "$refs" ]; then
       bseg=$(gate_approval_field "$id" '막는 세그먼트')
       bscr=''
-      [ -z "$bseg" ] || bscr=$(visual_slice_screens "$DOC" "$bseg")
+      [ -z "$bseg" ] || bscr=$(visual_slice_screens "${DOC:-}" "$bseg")
       if [ -n "$bscr" ]; then
         hit=$(awk -F '\t' -v s=",$bscr," 'index(s, "," $1 ",") { h = $2 "\t" $3 } END { print h }' <<< "$refs")
         [ -n "$hit" ] || continue

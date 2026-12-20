@@ -18948,8 +18948,9 @@ visual_screen_line() {
 
 visual_sidecar_has_doc_approval() {
   # visual_sidecar_has_doc_approval <document path> — the sidecar still carries
-  # the older document-level `**구현 승인**` line, so every reader keeps the
-  # document-level path for it.
+  # the older document-level `**구현 승인**` line, so every reader of the
+  # approval keeps the document-level path for it. A person's refusal is read
+  # screen by screen whether or not the line is there.
   local sc
   sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 1
   grep -qE '^\*\*구현 승인\*\*:' "$sc" 2>/dev/null
@@ -18959,7 +18960,8 @@ visual_sidecar_per_screen() {
   # visual_sidecar_per_screen <document path> — the document has a sidecar and
   # it carries no document-level `**구현 승인**` line, so its approval is read
   # screen by screen. A document without a sidecar, or one whose sidecar still
-  # carries that line, keeps every reader on the document-level path.
+  # carries that line, keeps every reader of the approval on the document-level
+  # path.
   local sc
   [ -n "${1:-}" ] || return 1
   sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 1
@@ -19187,26 +19189,26 @@ visual_publish_standing_refusal() {
   #
   # A `시각-판정` ANSWER REFUSES BY SCREEN. Its row refuses when the verdict on
   # any screen it judged is `거부` (`visual_row_screen_verdicts`; an older row's
-  # `거부` refuses every screen of its record). Over a sidecar read screen by
-  # screen (`visual_sidecar_per_screen`) the screens are asked in batches, so
-  # an answer to a later batch says nothing of a screen an earlier one refused:
-  # each screen keeps its last verdict over all these rows, the refusal is there
-  # while any screen's is `거부`, and the record named is the one whose answer
-  # refused last. It stands only while every screen still to be asked was
+  # `거부` refuses every screen of its record). The screens are asked in batches,
+  # so an answer to a later batch says nothing of a screen an earlier one
+  # refused: each screen keeps its last verdict over all these rows, the refusal
+  # is there while any screen's is `거부`, and the record named is the one whose
+  # answer refused last. It stands only while every screen still to be asked was
   # refused in this run (`visual_publish_unrefused_waiting`): a refusal of some
   # screens leaves the others to be asked, and the slices that wait on them go
   # on. An answer to a `디자인-시스템-판정` or a `발행-실패` that refuses
   # nothing judges no screen, so the refusals by screen are there after it as
-  # `visual_publish_refused_screens` reads them. With no sidecar, or one still
-  # carrying the document-level line, the last row alone decides and a `거부`
-  # stands whole.
+  # `visual_publish_refused_screens` reads them. The answer alone decides this,
+  # never the shape of the sidecar: a document-level `**구현 승인**` line left
+  # there, void or not, does not widen a refusal to screens it did not name. A
+  # row that judges no screen by id — the record lists none and the sidecar has
+  # none — is read whole: its `거부` stands until a later row.
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
   # here, so none of them can see an approval the others see refused.
-  local row f by opt rec st='' out='' verdicts per='' refs='' id v
+  local row f by opt rec st='' out='' verdicts refs='' id v
   [ -n "${RUN_DIR:-}" ] || return 1
-  visual_sidecar_per_screen "${DOC:-}" && per=1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(visual_row_value "$row" '중단 기록')
@@ -19217,7 +19219,7 @@ visual_publish_standing_refusal() {
     opt=$(visual_row_value "$row" '선택지')
     if halt_step_has_prefix "$rec" '시각-판정'; then
       verdicts=$(visual_row_screen_verdicts "$row" "$rec")
-      if [ -n "$per" ] && [ -n "$verdicts" ]; then
+      if [ -n "$verdicts" ]; then
         while read -r id v; do
           refs=$(printf '%s\n' "$refs" | awk -F '\t' -v s="$id" 'NF && ($1 "") != (s "")')
           [ "$v" != '거부' ] || refs="${refs:+$refs$'\n'}$id"$'\t'"$rec"$'\t'"$opt"
@@ -19225,7 +19227,7 @@ visual_publish_standing_refusal() {
 $verdicts
 EOS
         st=''; out=''
-      elif [ "$opt" = "거부" ] || printf '%s\n' "$verdicts" | grep ' 거부$' >/dev/null; then
+      elif [ "$opt" = "거부" ]; then
         st='거부'; out="$rec"$'\t'"$opt"
       else
         st=''; out=''
@@ -19239,13 +19241,10 @@ EOS
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
   if [ -z "$st" ] && [ -n "$refs" ]; then
+    [ -z "$(visual_publish_unrefused_waiting "${DOC:-}")" ] || return 1
     st='거부'; out=${refs##*$'\n'}; out=${out#*$'\t'}
   fi
   [ -n "$st" ] || return 1
-  if [ "$st" = '거부' ] && [ -n "$per" ] && halt_step_has_prefix "${out%%$'\t'*}" '시각-판정' \
-     && [ -n "$(visual_publish_unrefused_waiting "$DOC")" ]; then
-    return 1
-  fi
   printf '%s\t%s' "$st" "$out"
 }
 
