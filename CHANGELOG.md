@@ -5,6 +5,20 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.90.0] - 2026-12-20
+
+이 호스트에서 열려 있는 autopilot 런을 한 번에 세고, 런마다 살아 있는지·무엇을 기다리는지·언제까지 돌 수 있는지·닫아도 되는지를 같은 규칙으로 판정하는 읽기 도구가 생겼습니다. 지금은 읽기만 하고, 이 판정으로 런을 열거나 닫는 동작은 아직 없습니다.
+
+### Added
+
+- **열린 런 인구 조사** — `orchestrator/fleet-census.sh` 가 레포와 계정을 가리지 않고 열린 런마다 한 줄을 냅니다. 한 줄에는 생존 판별과 근거, 유휴 초, 유효 마감, 종결 판정, 원장과 매니페스트 경로가 들어갑니다. 끝난 런은 `done` 파일만 보고 건너뜁니다.
+- **런 하나의 판정 함수** — `liveness.sh` 의 `cc_run_liveness`, `cc_run_deadline_epoch`, `cc_run_close_verdict`, `cc_relay_wait_kind` 입니다. 원장이나 매니페스트를 읽지 못한 런은 닫아도 된다고 판정하지 않습니다.
+- **기동 기록 `launch`** — 런이 기동을 기다린 시간을 마감에 더하기 위한 파일 형식입니다. 아직 이 파일을 쓰는 곳은 없고, 파일이 없는 런의 마감은 전과 같습니다.
+
+### Changed
+
+- **계정을 기다리는 스테이지의 신선함 판정** — 기준 시각을 인자로 받을 수 있습니다. 인자를 주지 않는 기존 호출의 결과는 같습니다.
+
 ## [3.89.3] - 2026-12-20
 
 무인 구현·리드 수정 스테이지의 리드가 긴 포그라운드 호출로 턴을 붙잡아 5분 프롬프트 캐시가 끝나는 일을 막고, 캐시 유지 훅이 백그라운드 작업의 완료 알림을 놓쳐 리드가 결과를 처리하지 않고 끝나는 틈을 고칩니다.
