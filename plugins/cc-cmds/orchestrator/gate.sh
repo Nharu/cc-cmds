@@ -265,9 +265,10 @@
 #                    (`visual_publish_stale_screens`). A screen whose reflection
 #                    waits or failed is listed only when an earlier run's answer
 #                    approved it and no answer of this run can open that
-#                    reflection; one refused in this run is not listed. Empty
-#                    when there is none, the run has no publish stage or the
-#                    sidecar is approved as a whole. Writes nothing
+#                    reflection; one refused in this run is not listed. A
+#                    document-level approval line that does not stand in this
+#                    run lists every screen by the same rules. Empty when there
+#                    is none or the run has no publish stage. Writes nothing
 #   gate.sh residual-check --manifest <path> --document <design document>
 #                    prints one `<label><TAB><field><TAB><reason>` line per
 #                    violation of the machine-checkable residual-item
@@ -14299,7 +14300,8 @@ gate_visual_redispatch_why() {
   #   ` — 사람 답` tail names the run's latest `시각-판정` record, a person's
   #   last answer to it is `승인` and no refusal stands. The stage then asks a
   #   new `시각-판정`, which moves the latest record, so the same line does not
-  #   open this again. Over a sidecar of per-screen lines the same reader
+  #   open this again. Over a sidecar of per-screen lines, or one whose
+  #   document-level line no answer of this run gave, the same reader
   #   decides the stage's next batch instead: a batch is left to ask or an
   #   approved screen's approval was given by no answer of this run, no other
   #   screen a person approved still waits on the design document, the latest
@@ -14343,7 +14345,7 @@ gate_visual_redispatch_why() {
         if why=$(visual_publish_redispatch_holds "${DOC:-}"); then
           return 0
         fi
-        if visual_sidecar_per_screen "${DOC:-}"; then
+        if visual_sidecar_per_screen "${DOC:-}" || [ -n "$(visual_publish_stale_screens "${DOC:-}")" ]; then
           printf '발행 단계 %s 는 정상 완료했고, 그 뒤 생성 단계%s 가 정상 완료한 행이 없습니다 — 같은 런에서 다시 띄우는 것은 생성 단계가 새 화면을 만든 뒤, 또는 다음 배치에 물을 화면이 있고, 사람 답으로 승인된 화면의 설계 문서 반영이 끝났고, 가장 마지막 시각-판정 기록에 사람이 답했고, 발행하지 않음 답이 서 있지 않을 때뿐입니다 — 서지 않은 조건: %s' \
             "$key" "${vkey:+ $vkey}" "${why#"$VISUAL_REDISPATCH_NOT_BUNDLE" }"
           return 1
@@ -16118,9 +16120,12 @@ gate_approval_reflection_entry() {
   # AN ANSWER BROUGHT IN FROM AN EARLIER RUN (`출처 런`) is read through the
   # copy the gate made under this run's `halt/` and the row's `출처 기록`: the
   # earlier run is the answering run of condition 1, its latest `시각-판정`
-  # record is read from its own directory, ledger and manifest, and the
-  # sidecar's tail names that earlier record. A `승인` answer's scope is the
-  # copy; a reflection stop's scope is the path its `범위` piece names. The
+  # record is read from its own directory, ledger and manifest. A `승인`
+  # answer's scope is the copy, and the sidecar's tail names that copy — what
+  # this run's publish stage writes when it carries the answer out — or the
+  # earlier record, what the earlier run wrote (`visual_record_has_name`). A
+  # reflection stop's scope is the path its `범위` piece names, and the tail is
+  # that record's name. The
   # approval predicate's verdict is the sidecar's own, so a tail naming an
   # earlier run's record holds the screens back in this run exactly as one
   # naming this run's record does.
@@ -16236,7 +16241,7 @@ gate_approval_reflection_entry() {
       return 1 ;;
   esac
   if visual_sidecar_per_screen "${DOC:-}"; then
-    gate_approval_reflection_screens "$pstep" "$opt" "$row" "$vrec" "$sdir" "$sledger" || return 1
+    gate_approval_reflection_screens "$pstep" "$opt" "$row" "$vrec" "$sdir" "$sledger" "$scope" || return 1
     gate_approval_reflection_count_ok "$pstep" "$ln" || return 1
     GATE_ARE_RECORD=$scope
     return 0
@@ -16255,7 +16260,7 @@ gate_approval_reflection_entry() {
   sc=$(visual_sidecar_path "${DOC:-}" 2>/dev/null || true)
   tail=$( { grep -E '^\*\*구현 승인\*\*:' "$sc" 2>/dev/null || true; } | sed -n '1p' \
           | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
-  if [ "$tail" != "$name" ]; then
+  if ! visual_record_has_name "$scope" "$tail"; then
     GATE_ARE_WHY="사이드카의 구현 승인 줄이 기록 ${name} 을 사람 답 꼬리로 달고 있지 않습니다(꼬리=${tail:-없음})"
     return 1
   fi
@@ -16291,6 +16296,7 @@ gate_approval_reflection_count_ok() {
 gate_approval_reflection_screens() {
   # gate_approval_reflection_screens <step id> <option> <answer row>
   #   <시각-판정 record> <answering run dir> <answering run ledger>
+  #   <the record the approval's tail names>
   # — conditions 1 and 3 of `gate_approval_reflection_entry` over a sidecar of
   # per-screen lines, read screen by screen. Sets GATE_ARE_SCREENS (exported)
   # to the screens the reflection writes, comma-joined in C-locale order, and
@@ -16305,10 +16311,12 @@ gate_approval_reflection_screens() {
   # second kind — are the scope, and an empty scope opens nothing. For each
   # screen of it: the record is the answering run's latest `시각-판정` record
   # whose `**대상 화면**` holds the screen, the screen's `**화면 승인**` line
-  # names it in its `사람 답` tail, and `visual-check.sh approval --screens
+  # names it in its `사람 답` tail — by its own name, or by the name of its
+  # copy in this run for an answer brought over (`visual_record_has_name`) —
+  # and `visual-check.sh approval --screens
   # <screen>` reads `승인 보류 — 설계 문서 반영 대기` (or, for the second
   # kind, also `승인 보류 — 설계 문서 반영 실패`).
-  local pstep="$1" opt="$2" row="$3" vrec="$4" sdir="$5" sledger="$6"
+  local pstep="$1" opt="$2" row="$3" vrec="$4" sdir="$5" sledger="$6" arec="$7"
   local arow r name id st scope='' latest f b n best bestn tail pred
   GATE_ARE_SCREENS=''; export GATE_ARE_SCREENS
   name=${vrec##*/}
@@ -16343,7 +16351,7 @@ EOF
     GATE_ARE_WHY="답(${name})이 승인한 화면 가운데 화면 반영을 기다리는 화면이 없습니다 — 반영 범위가 비어 반영을 열지 않습니다"
     return 1
   fi
-  for id in $(printf '%s' "$scope" | tr ',' ' '); do
+  for id in ${scope//,/ }; do
     best=''; bestn=-1
     for f in "$sdir"/halt/"$pstep"#*.md; do
       [ -f "$f" ] || continue
@@ -16360,7 +16368,7 @@ EOF
     fi
     tail=$(visual_screen_line "$DOC" "$id" '화면 승인' \
            | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
-    if [ "$tail" != "$name" ]; then
+    if ! visual_record_has_name "$arec" "$tail"; then
       GATE_ARE_WHY="화면 ${id} 의 화면 승인 줄이 기록 ${name} 을 사람 답 꼬리로 달고 있지 않습니다(꼬리=${tail:-없음})"
       return 1
     fi
@@ -42883,7 +42891,7 @@ gate_visual_halt_linked_close() {
       bscr=''
       [ -z "$bseg" ] || bscr=$(visual_slice_screens "$DOC" "$bseg")
       if [ -n "$bscr" ]; then
-        hit=$(printf '%s\n' "$refs" | awk -F '\t' -v s=",$bscr," 'index(s, "," $1 ",") { h = $2 "\t" $3 } END { print h }')
+        hit=$(awk -F '\t' -v s=",$bscr," 'index(s, "," $1 ",") { h = $2 "\t" $3 } END { print h }' <<< "$refs")
         [ -n "$hit" ] || continue
         cst='거부'; crec=${hit%%$'\t'*}; copt=${hit#*$'\t'}
       fi
@@ -50052,7 +50060,7 @@ EOF
             승인|'수정 요청'|거부|'옛 코멘트 없이 수정')
               if grep -q '^\*\*대상 화면\*\*:' "$hrec" 2>/dev/null; then
                 hsvt=$(visual_record_screens "$hrec")
-                if [ "$hopt" = '옛 코멘트 없이 수정' ] || [ "$(printf '%s\n' "$hsvt" | grep -c .)" = 1 ]; then
+                if [ "$hopt" = '옛 코멘트 없이 수정' ] || [ "$(grep -c . <<< "$hsvt")" = 1 ]; then
                   if ! hsv=$(gate_visual_single_verdict "$hrec" "$hatt" "$hopt"); then
                     warn "시각-판정 답의 첨부를 받지 않습니다 — ${hsv}: $hatt"
                     return "$GATE_EXIT_VOCAB"

@@ -20052,7 +20052,7 @@ rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close | anchors: 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance | anchors: 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -20563,8 +20563,10 @@ vq15_sn='vq15_rr() { gate_approval_reflection_retry_ok S2P "- \`stage-result\` |
 check "15vq: precondition-failed 정지는 한 번 더 들이는 종단이다" "$(vq15 "$vq15_sn")" "0101"
 
 # An answer brought over from an earlier run reads that run's records: the copy
-# under this run's `halt/` is the scope, and the earlier run's latest verdict
-# record and the sidecar's tail are compared by the earlier name.
+# under this run's `halt/` is the scope, the earlier run's latest verdict record
+# is compared by the earlier name, and the sidecar's tail is either the earlier
+# name or the copy's — the one this run's publish stage writes when it carries
+# the answer out.
 vq15_sidecar '**문서 반영**: 대기 — 어긋남 1건 — 사람 답 S2P#1.md'
 RD15VQC="$STATE_LATE/cc-cmds/run/R15VQC"
 LED15VQC="$WT/docs/pipeline-run/R15VQC.md"
@@ -20576,6 +20578,20 @@ cp "$REC15VQ" "$RD15VQC/halt/S2P#chained-R15VQ.md"
 check "15vq: 앞선 런에서 들인 승인 답이 반영을 연다" \
   "$(VQ_L="$LED15VQC" VQ_RD="$RD15VQC" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_RECORD$GATE_ARE_WHY"')" \
   "0|$RD15VQC/halt/S2P#chained-R15VQ.md"
+vq15_ctail() {  # vq15_ctail <꼬리> — the waiting document-level approval, tailed with that record name
+  printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n**구현 승인**: 2026-11-11 — 입력 묶음 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 %s\n**문서 반영**: 대기 — 어긋남 1건 — 사람 답 %s\n\n### 화면 home\n' \
+    "$DOC15VQ" "$VQ15_B" "$(printf 'bans' | shasum -a 256 | cut -d' ' -f1)" "$1" "$1" > "$SC15VQ"
+}
+vq15_ctail 'S2P#chained-R15VQ.md'
+check "15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다" \
+  "$(VQ_L="$LED15VQC" VQ_RD="$RD15VQC" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_RECORD$GATE_ARE_WHY"')" \
+  "0|$RD15VQC/halt/S2P#chained-R15VQ.md"
+vq15_ctail 'S2P#chained-OTHER.md'
+case "$(VQ_L="$LED15VQC" VQ_RD="$RD15VQC" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_WHY"')" in
+  1\|*'꼬리=S2P#chained-OTHER.md'*) ok "15vq: 이월한 기록의 이름이 아닌 꼬리는 반영을 열지 않는다" ;;
+  *) bad "15vq: 이월한 기록의 이름이 아닌 꼬리는 반영을 열지 않는다" \
+       "$(VQ_L="$LED15VQC" VQ_RD="$RD15VQC" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_WHY"')" ;;
+esac
 rm -rf "$RD15VQC" "$LED15VQC"
 check "15vq: 반영 범위 세 낱말을 범위로 읽는다" \
   "$(vq15 'gate_halt_detail_scope "범위=승인 화면 반영 /r/halt/S2P#1.md / 사전 sha256=x"')" "승인 화면 반영 /r/halt/S2P#1.md"
@@ -20758,6 +20774,84 @@ vq15_srec 4 '시각-판정' home; vq15_sans 4 승인 home:승인
 vq15_scr cart=S2P#2.md home=S2P#4.md list=S2P#2.md
 check "15vq: 거부한 화면을 뒤에 승인하면 거부가 서지 않는다" \
   "$(vq15_s "$vq15_stand")$(vq15_s 'visual_publish_screen_refusals')" ""
+
+# An answer brought over from an earlier run (R15VQE) is carried out by this
+# run's publish stage, which tails the screen with the copy's name. That name
+# and the earlier run's are one record to the reflection's entry, to the
+# approval's provenance and to the next batch.
+VQ15_ED="$STATE_LATE/cc-cmds/run/R15VQE"
+mkdir -p "$VQ15_ED/halt"
+vq15_carry() {  # vq15_carry — the earlier run's record about cart, its copy and the answer row
+  vq15_sreset
+  vq15_srec chained-R15VQE '시각-판정' cart
+  cp "$VQ15_SD/halt/S2P#chained-R15VQE.md" "$VQ15_ED/halt/S2P#1.md"
+  printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | 출처 런=R15VQE | 출처 기록=%s | 화면 판정=cart:승인\n' \
+    "$VQ15_SD/halt/S2P#chained-R15VQE.md" "$VQ15_ED/halt/S2P#1.md" >> "$VQ15_SL"
+}
+vq15_entry='gate_approval_reflection_entry S2P; printf "%s|%s|%s" "$?" "${GATE_ARE_SCREENS:-}" "${GATE_ARE_WHY:-}"'
+vq15_prov='visual_screen_provenance cart >/dev/null; printf "rc=%s" "$?"'
+vq15_next='visual_publish_redispatch_holds "$DOC"; printf " rc=%s" "$?"'
+vq15_carry
+for t in 'S2P#chained-R15VQE.md' 'S2P#1.md'; do
+  vq15_scr "cart=$t=대기 — 어긋남 1건"
+  check "15vq: 이월한 화면 승인은 꼬리 ${t} 로 반영을 연다" "$(vq15_s "$vq15_entry")" "0|cart|"
+  vq15_scr "cart=$t"
+  check "15vq: 이월한 화면 승인은 꼬리 ${t} 로 이 런에서 선다" "$(vq15_s "$vq15_prov")$(vq15_s "$vq15_stale")" "rc=0"
+  check "15vq: 이월한 화면 승인 뒤 꼬리 ${t} 로 다음 배치가 열린다" "$(vq15_s "$vq15_next")" " rc=0"
+done
+vq15_scr 'cart=S2P#9.md=대기 — 어긋남 1건'
+case "$(vq15_s "$vq15_entry")" in
+  1\|*'꼬리=S2P#9.md'*) ok "15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다" ;;
+  *) bad "15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다" "$(vq15_s "$vq15_entry")" ;;
+esac
+# This run's own later record about the screen takes the place of the copy.
+vq15_srec 1 '시각-판정' cart
+vq15_scr 'cart=S2P#chained-R15VQE.md'
+check "15vq: 이 런이 그 화면을 다시 물으면 이월한 승인은 서지 않는다" "$(vq15_s "$vq15_prov")" "rc=1"
+rm -rf "$VQ15_ED"
+
+# A document-level approval line that no answer of this run gave approves
+# nothing here, though the helper reads every screen of it as approved: its
+# screens are listed, and the stage is sent again once the run's latest record
+# is answered.
+vq15_doc() {  # vq15_doc <꼬리|-> [<문서 반영 값>] — the three screens under one document-level line
+  local t="${1#-}" b
+  vq15_scr
+  b=$(bash "$CC_ORCH/visual-check.sh" bundle "$WT/$DOC15VQ")
+  awk -v l="**구현 승인**: 2026-11-11 — 입력 묶음 $b — 금지 목록 $(printf 'bans' | shasum -a 256 | cut -d' ' -f1) — 기계 검사 수용 없음${t:+ — 사람 답 $t}" \
+      -v r="${2:+**문서 반영**: $2}" \
+      '{ print } index($0, "**상태**:") == 1 { print l; if (r != "") print r }' "$SC15VQ" > "$WORK/vq15-scr/sc"
+  cp "$WORK/vq15-scr/sc" "$SC15VQ"
+}
+vq15_sreset
+vq15_doc -
+check "15vq 픽스처: 헬퍼는 꼬리 없는 문서 수준 승인을 모든 화면의 승인으로 읽는다 (아래가 공허하지 않다)" \
+  "$(bash "$CC_ORCH/visual-check.sh" screen-states "$WT/$DOC15VQ" | tr '\n' ',')$(bash "$CC_ORCH/visual-check.sh" next-batch "$WT/$DOC15VQ")" \
+  "cart 승인,home 승인,list 승인,"
+check "15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다" "$(vq15_s "$vq15_stale")" "cart home list "
+vq15_doc S2P#9.md
+check "15vq: 앞선 런의 꼬리를 단 문서 수준 승인은 모든 화면을 다시 묻는다" "$(vq15_s "$vq15_stale")" "cart home list "
+vq15_doc S2P#9.md '대기 — 어긋남 1건'
+check "15vq: 앞선 런의 답으로 반영을 기다리는 문서 수준 승인은 모든 화면을 다시 묻는다" "$(vq15_s "$vq15_stale")" "cart home list "
+vq15_doc - '대기 — 어긋남 1건'
+check "15vq: 꼬리 없는 문서 수준 반영 대기는 다시 묻지 않는다" "$(vq15_s "$vq15_stale")" ""
+vq15_doc S2P#9.md
+vq15_srec 1 '시각-판정' home
+case "$(vq15_s "$vq15_next")" in
+  *' rc=1') ok "15vq: 가장 마지막 기록에 답이 없으면 서지 않는 문서 수준 승인도 재파견하지 않는다" ;;
+  *) bad "15vq: 가장 마지막 기록에 답이 없으면 서지 않는 문서 수준 승인도 재파견하지 않는다" "$(vq15_s "$vq15_next")" ;;
+esac
+vq15_sans 1 거부 home:거부
+check "15vq: 서지 않는 문서 수준 승인도 이 런에서 거부한 화면은 다시 묻지 않는다" "$(vq15_s "$vq15_stale")" "cart list "
+check "15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다" "$(vq15_s "$vq15_next")" " rc=0"
+case "$(vq15_s 'visual_approval_route_hint')" in
+  '교대가 시각 발행 단계(S2P)를 다시 보낸다'*) ok "15vq: 서지 않는 문서 수준 승인의 안내는 다시 묻는다고 말한다" ;;
+  *) bad "15vq: 서지 않는 문서 수준 승인의 안내는 다시 묻는다고 말한다" "$(vq15_s 'visual_approval_route_hint')" ;;
+esac
+vq15_sreset
+vq15_srec 1 '시각-판정'; vq15_sans 1 승인
+vq15_doc S2P#1.md
+check "15vq: 이 런의 답으로 선 문서 수준 승인은 다시 묻지 않는다" "$(vq15_s "$vq15_stale")" ""
 rm -rf "$VQ15_SD" "$WORK/vq15-scr"
 rm -f "$SC15VQ" "$vq15_base/docs/visual"/docs-fixture-design-15vq.*.html "$WT/$DOC15VQ"
 ( cd "$WT" && git worktree remove --force "$WT-run-R15VQ-A1" ) >/dev/null 2>&1 || true
