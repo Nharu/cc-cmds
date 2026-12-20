@@ -20,8 +20,11 @@
 #     unit that measures it or the reason none does.
 #   - With `--runs`, the RUN count. It depends on the host, so it is asserted
 #     only when the measuring conditions the baseline records equal the present
-#     ones. A different `uname -s` or bash version is another host: one line
-#     says so and the suite passes with nothing measured. A different digest of
+#     ones. A different `uname -s` or bash version is another host, and so is a
+#     different list of stub names whose real binary is a bash script (the
+#     `script-stubs` condition, which the tool's `BASH_ENV` would trace into a
+#     count): one line says so, with the names, and the suite passes with
+#     nothing measured. A different digest of
 #     the stub list, the unit specs or the fixtures, or a different U8 caller,
 #     on the same host, is a baseline that was not regenerated with the change
 #     that moved it, and fails. Then: the calibration target counts 6, the
@@ -68,7 +71,7 @@
 # (`cc-cmds-measure-spawn/<name>/<input digest>/<unit>`) as soon as it is
 # measured, and a later run of the same round measures only what is missing. A
 # kept output is used only when the measured input is the same: the working-tree
-# bytes of the plugin, of the tool and of `runs/`, the six conditions, the
+# bytes of the plugin, of the tool and of `runs/`, the seven conditions, the
 # kernel, HOME, and the binary each stub name resolves to, all in the digest,
 # and the arguments the unit was measured with, in the record. The verdict is
 # never kept. It is made again each time from the raw output and the present
@@ -253,7 +256,8 @@ finish() {
 # (`__pycache__`). What a path is made of goes in two lists in one order, the
 # paths with their executable bit and then the hashes of those that exist, so
 # shasum is started once per list and not once per file. The stub names are
-# resolved as the tool resolves them, past the `.shim` directories.
+# resolved by the rule of the tool's `stub_real`: on PATH less its `.shim` and
+# `shims` directories, else on PATH less its `.shim` directories only.
 input_digest() {
   local d="$WORK/digest" f x p n real
   rm -rf "$d" && mkdir -p "$d" || return 1
@@ -279,15 +283,16 @@ input_digest() {
   done < "$d/paths" > "$d/modes" || return 1
   : > "$d/bins"
   (
-    p="" IFS=:
+    p="" q="" IFS=:
     for n in $PATH; do
       case "$n" in *.shim|*.shim/) continue ;; esac
       p="${p:+$p:}$n"
+      case "$n" in */shims|*/shims/|shims|shims/) continue ;; esac
+      q="${q:+$q:}$n"
     done
-    PATH=$p
     while IFS= read -r n; do
       [ -n "$n" ] || continue
-      if real=$(type -P "$n"); then
+      if real=$(PATH=$q type -P "$n") || real=$(PATH=$p type -P "$n"); then
         printf '%s\0' "$real" >> "$d/bins"
       else
         real=없음
@@ -497,20 +502,50 @@ finish
 fi
 
 # ---------------------------------------------------------------------------
+# The stub names caught as bash scripts. Host independent, so these run before
+# the conditions are compared: a stub whose real binary is a bash script is
+# named in the `script-stubs` condition, and a version manager's `shims`
+# directory is skipped, so a script there is neither a stub's target nor named.
+# ---------------------------------------------------------------------------
+cond_value() { awk -F '\t' -v n="$2" '$1 == "cond" && $2 == n { print $3; exit }' "$1"; }
+mkdir -p "$WORK/wrap" "$WORK/vm/shims"
+cat > "$WORK/wrap/sed" <<EOF
+#!/usr/bin/env bash
+exec $(type -P sed) "\$@"
+EOF
+chmod +x "$WORK/wrap/sed"
+cp "$WORK/wrap/sed" "$WORK/vm/shims/sed"
+bash "$MEASURE" --cond > "$WORK/cond-plain.txt" 2>"$WORK/cond-plain.err"
+PATH="$WORK/wrap:$PATH" bash "$MEASURE" --cond > "$WORK/cond-wrap.txt" 2>"$WORK/cond-wrap.err"
+PATH="$WORK/vm/shims:$PATH" bash "$MEASURE" --cond > "$WORK/cond-vm.txt" 2>"$WORK/cond-vm.err"
+case ",$(cond_value "$WORK/cond-wrap.txt" script-stubs)," in
+  *,sed,*) ok "bash 스크립트로 잡힌 스텁 이름이 script-stubs 조건에 든다 (sed)" ;;
+  *) bad "bash 스크립트로 잡힌 스텁 이름이 script-stubs 조건에 든다" \
+       "got '$(cond_value "$WORK/cond-wrap.txt" script-stubs)', want a list holding 'sed'" ;;
+esac
+plain_ss=$(cond_value "$WORK/cond-plain.txt" script-stubs)
+if [ -n "$plain_ss" ]; then
+  check "shims 디렉터리의 bash 스크립트는 건너뛰어 script-stubs 조건이 PATH 를 바꾸지 않은 값과 같다" \
+    "$(cond_value "$WORK/cond-vm.txt" script-stubs)" "$plain_ss"
+else
+  bad "script-stubs 조건" "PATH 를 바꾸지 않은 --cond 에 script-stubs 행이 없다"
+fi
+
+# ---------------------------------------------------------------------------
 # The measuring conditions. Another host skips every run assertion; a stale
 # baseline on this host fails.
 # ---------------------------------------------------------------------------
 bash "$MEASURE" --cond > "$WORK/cond.now" 2>"$WORK/cond.err"
 check "측정 조건을 읽는다" "$?" "0"
 awk -F '\t' '$1 == "cond"' "$BASELINE" > "$WORK/cond.base"
-check "기준선에 측정 조건 행이 여섯 있다" "$(wc -l < "$WORK/cond.base" | tr -d ' ')" "6"
+check "기준선에 측정 조건 행이 일곱 있다" "$(wc -l < "$WORK/cond.base" | tr -d ' ')" "7"
 
 host=""; stale=""
 while IFS="$(printf '\t')" read -r kind key want; do
   now=$(awk -F '\t' -v n="$key" '$2 == n { print $3; exit }' "$WORK/cond.now")
   [ "$now" = "$want" ] && continue
   case "$key" in
-    os|bash) host="${host}  ${key}: 기준선 '${want}', 지금 '${now}'
+    os|bash|script-stubs) host="${host}  ${key}: 기준선 '${want}', 지금 '${now}'
 " ;;
     *) stale="${stale}  ${key}: 기준선 '${want}', 지금 '${now}'
 " ;;
@@ -556,6 +591,12 @@ chmod +x "$WORK/item.shim/sed"
 PATH="$WORK/item.shim:$PATH" bash "$MEASURE" --calibrate > "$WORK/cal-shim.txt" 2>"$WORK/cal-shim.err"
 check "감시 shim 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이 6 이다 (shim 의 하위 셸을 세지 않는다)" \
   "$(field "$WORK/cal-shim.txt" calibrate)" "6"
+# A version manager's shims (`<root>/shims/`, pyenv's `python3` among them) are
+# bash scripts that hand over to the manager; a stub resolved to one counted
+# the shim's and the manager's subshells as the unit's.
+PATH="$WORK/vm/shims:$PATH" bash "$MEASURE" --calibrate > "$WORK/cal-vm.txt" 2>"$WORK/cal-vm.err"
+check "버전 관리 도구의 shims 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이 6 이다 (shim 의 하위 셸을 세지 않는다)" \
+  "$(field "$WORK/cal-vm.txt" calibrate)" "6"
 # The positive control reads one file per run its session index lists, so the
 # run-count twin counts it three more: a twin that adds runs nothing reads
 # would leave the two counts equal and fail this, not pass every unit.
