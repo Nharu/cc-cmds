@@ -132,7 +132,10 @@
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
 #                            inherited variable but PATH, HOME, TMPDIR, USER,
-#                            LOGNAME and SHELL is unset first.
+#                            LOGNAME and SHELL is unset first, and HOME is
+#                            set to the copy root's `home` before the rows
+#                            apply, so no setting file of the measuring
+#                            host's HOME reaches a count.
 #   fixture  VERB ARGS       prepares the copy root before the window opens:
 #                            `copy <dir> <dest>` copies `runs/<dir>`; `chain
 #                            <ledger> <run-id>` fills the `prev=@PREV@` chain;
@@ -287,11 +290,11 @@ UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U2
 # Specs measured only when `--unit` names them: no bound, no baseline row and
 # no part of the `spec` condition. `U21-fifo` is one turn of `gate.sh wait` on
 # the observer's wake FIFO, the branch U21 leaves out; it waits the FIFO's
-# timeout on the wall clock, about thirty seconds a turn. Its `date` calls are
-# counted to find the turns: the gate's prelude makes four, `wait` one at its
-# start, the first turn two (its time and its heartbeat line), and every later
-# turn one, so the ninth less the eighth is the third turn's time less the
-# second's, one turn with no heartbeat line. `runs-control` is the run-count
+# timeout on the wall clock, about thirty seconds a turn. Its `ps` calls are
+# counted to find the turns: the gate's prelude makes one (the lost-dispatch
+# settle), and every turn makes one at its start, when it asks whether the
+# stage is still live; so the fourth less the third is the whole second turn,
+# one turn without the first turn's heartbeat line. `runs-control` is the run-count
 # twin's positive control: a script that runs `cat` once for each run its
 # session index lists, so its twin must count three more than its own
 # measurement — a twin that put its runs where no reader looks would count the
@@ -1099,6 +1102,12 @@ run_once() {
   : > "$log"
   stubs="$log.stubs"
 
+  # HOME is the copy root's `home`, never the measuring host's: a setting file
+  # under the host's HOME (the host queue's `.config/cc-cmds/host-queue.conf`
+  # among them) moved a count between the host that set a bound and the host
+  # that judged it. A spec's own `env HOME` row still wins.
+  mkdir -p "$ROOT/home" || die2 "${U}: HOME 디렉터리를 만들지 못했습니다"
+  export HOME="$ROOT/home"
   for ((i = 0; i < n; i++)); do
     [ "${K[i]}" = env ] || continue
     if [ "${A[i]}" = @UNSET@ ]; then unset "${V[i]}"; else export "${V[i]}=$(subst "${A[i]}")"; fi
