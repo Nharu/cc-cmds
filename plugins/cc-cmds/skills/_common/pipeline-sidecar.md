@@ -399,11 +399,12 @@ empty file and anything that is not a regular file read as not urgent.
 
 **The `재킥오프` row is the person's consent that an ending run may be followed
 by a successor**, written by the kickoff on every run, unasked and with no
-toggle; the closing read-back shows it and says what it consents to: the seat
+toggle; the closing read-back shows it and says what it consents to: the seat,
+or the host tick when the run ended with no live seat or the host started it,
 may open a successor run without a person when this run ends on its deadline,
 its cost ceiling or its stagnation bound, or ends invalid with `종료 부류=이어감`
 — a person settled its termination clauses `불가능으로 정산하고 이어 가기` and the
-seat's judge confirmed that what stopped the run has cleared. `길이` is the kickoff's resolved
+judge confirmed that what stopped the run has cleared. `길이` is the kickoff's resolved
 deadline minus the moment it was resolved. The row is not the re-kickoff of
 `autopilot` Step 1.0, where a person calls the kickoff again and its restart
 helper carries a stopped run's answers into a new run: that path is the
@@ -2621,6 +2622,7 @@ RUN_DIR = ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/<run-id>
 | `done` | gate (`gate.sh`) | written when the run proposes termination or a boundary ends it, beside the end row the same site writes; **its absence is not evidence of activity** |
 | `ends-on-done` | gate (`gate.sh`) | written once, when the seat's `router-shift` actually launches a shift; never removed. A run carrying it settles its exit clauses after the last segment and **ends on `done`, not on the ledger-derived terminal conjunction** — until `done` it reads `정산중`, and with `done` it reads `종단` once no shift is alive. A run without it keeps the derived rule |
 | `seat-call` | gate (`gate.sh`) | how the seat calls `router-shift`, so a boot-time re-entry can make the same call: one `<key>=<value>` line each for `manifest` (absolute), `target`, `gate` (the pinned gate's path), `cutpoint` and `surface`. Written beside `ends-on-done` by the seat's launch, through a temp file and a rename; a failed write leaves a warning and no file, and a run without it is never re-entered. Rewritten on every seat launch, so its mtime is evidence too: a re-entry passes over a run whose `seat-call`, `relay.live` or `shift.live` was written at or after the boot, since something drove that run after the boot |
+| `launch` | the call that first creates the run directory — nothing writes it yet | the run's launch record, created once and never rewritten: exactly five lines in this order, each ended by a newline — `schema=cc-run-launch v1`, `authorized_at=<YYYY-MM-DDTHH:MM:SSZ>`, `launched_at=<YYYY-MM-DDTHH:MM:SSZ>`, `shift_s=<seconds, a decimal of at most ten digits>` and `class=<급함 \| 사람 \| 무인>`. `shift_s` is added to the manifest's `벽시계 마감`, so the time a run waited to be launched is not taken from it. A run without the file keeps the manifest's deadline; a file not in this form makes the effective deadline unreadable, never the manifest's |
 | `shift.live` | gate (`gate.sh`) | four lines — the live shift's pid and its fingerprint, then the launcher's pid and its fingerprint. A launch claim under `shift-launch.lock` writes all four naming the launching gate, and the launch overwrites lines 1 and 2 with the successor's; a reader takes a live launcher on lines 3 and 4 as a launcher holding the run |
 | `shift-launch.lock` | gate (`gate.sh`) | `mkdir` mutex over the check of the live records and the publication of a launcher's claim in them — `relay.live` for `대기`, `shift.live` otherwise. One attempt and no waiting: a loser is refused with exit 3. An `owner` file holds `<pid> <epoch>`; a dead owner or an owner older than sixty seconds is taken over by rename, so one of two stealers wins |
 | `notify.ended` · `notify.ended/fired` | gate (`gate.sh`) or watcher (`watch.sh`), whichever claims first | the run's one `ended` banner: `mkdir` of the directory is the claim, so the gate's sites and the watcher raise it once between them; `fired` is written after the fire returns, and the watcher's loop exit waits on it, bounded by its interval, before a `rekick` that would otherwise replace `ended` in the shared slot |
@@ -2652,6 +2654,15 @@ RUN_DIR = ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/<run-id>
 | `checks.drain.lock.takeover` | gate (`gate.sh`) | a second `mkdir` mutex held only while a waiter takes over a dead holder's `checks.drain.lock`. Under it the owner line is read again and must still be the one judged dead before the lock is renamed away: two waiters that both read the dead owner otherwise act in turn, and the second renames away the FRESH lock the first has just taken, so both hold the drain. A read and a rename are all it covers, so one older than ten seconds belongs to a taker that died inside it and is removed |
 | `checks.pid` | CI poller (`checks.sh`) | the poller's own pid — **not a stage**. It writes no `.start`/`.pgid` sibling, which is what exempts it from the live-stage census structurally; the orphan detector asks a different question and exempts it by name instead |
 | `checks.log` | the kickoff's detach redirection | the poller's stdout and stderr; **no script writes this path**, exactly as with `watch.log` |
+
+**Four interfaces read a run for admission, closing and display**, so that those readers do not judge one run in different ways. Three are functions of `orchestrator/liveness.sh` and one is a script; none of them writes a file.
+
+- `cc_run_liveness <run-dir> <ledger> [<now>]` — is the run alive and what is it waiting for: one line, `<verdict>\t<basis>\t<idle seconds>`, the verdict one of `종단`, `스테이지`, `직접작업`, `할당량대기`, `CI대기`, `불명`, `사람대기`, `죽음`. `cc_relay_wait_kind <run-dir> <ledger>` beside it names what a live relay alone waits for.
+- `cc_run_deadline_epoch <run-dir> <manifest>` — the effective deadline in epoch seconds: the manifest's `벽시계 마감` plus the `shift_s` of `launch`.
+- `cc_run_close_verdict <run-dir> <ledger> <manifest> [<now>]` — may the run be closed as abandoned: one of `종단`, `판독불가`, `마감전`, `살아있음`, `승인대기`, `정지기록대기`, `닫음`. Only `닫음` permits it.
+- `orchestrator/fleet-census.sh [--run-root <dir>] [--now <epoch>]` — every open run of the host, one line each, with the three answers above and the ledger and manifest they were given.
+
+**The census takes time in proportion to the number of OPEN runs**, so it is not called while `pace/backlog.lock` is held nor inside a fleet sensor tick. That is how it meets the rule above for a reader that enumerates this root: a closed run is skipped on one test of its `done` file and its ledger is not opened, and a record it does not recognize reads as `불명` or `판독불가`, never as a run that may be closed.
 
 **A pid file is a stage only if a sibling handle sits beside it.** Both spawners write `<name>.start` and the driver writes `<name>.pgid` on top of that, so a `*.pid` glob alone over this directory counts the watcher as a stage — and the run's termination condition, which has no resolving verb, then never comes true while a watcher runs.
 

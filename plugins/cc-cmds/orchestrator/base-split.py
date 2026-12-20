@@ -10,6 +10,7 @@
     base-split.py child-doc DOC --ticket T<n> --cutpoint C --out PATH
     base-split.py fence-check CHILD
     base-split.py revise DOC --from OLD --to NEW --ticket T<n> --run RUN
+    base-split.py close DOC --ticket T<n> --item TITLE --pr URL --decision LINE
 
 A base design document is the upper design of a piece of work that is cut
 into several tickets; its grammar, the predicates below, the issue-body rules
@@ -28,7 +29,11 @@ line per declared slice file outside the ticket's owned and shared files and
 not listed with a reason under `**티켓 밖 파일**`. `revise` replaces the
 upper document with a candidate after checking that the change stays inside
 what the child run of that ticket may change, then rewrites the registry
-head sha256, all under the same lock.
+head sha256, all under the same lock. `close` closes one unresolved entry of
+a started ticket after its pull request is merged: it writes the pull request
+and the decision under the entry and into the revision history, then rewrites
+the registry head sha256, under the same lock. It is refused inside a
+pipeline run, and does not look up whether the pull request is merged.
 
 `check` prints one line `<predicate> <detail>` per violation of D0 (the
 discriminator), P1 (graph shape), P2 (edges and contracts), P3 (file
@@ -66,8 +71,9 @@ with no write command at all.
 the only writer of that file. Writing the same row twice yields the same bytes.
 
 Exit codes: 0 success, 1 check violation or internal error, 2 usage error,
-3 refused (plan or record would contradict the row, the registry or the
-document; nothing was written).
+3 refused (the call would contradict the row, the registry or the document;
+nothing was written, unless `revise` or `close` says it left the lock because
+the replacement itself failed).
 
 Run it by path, with no interpreter in front: the gate grades the basename
 and the subcommand, and an interpreter prefix is graded as an opaque write.
@@ -1046,11 +1052,23 @@ def unresolved_section(doc):
     return found
 
 
-def open_entries(doc):
-    """([(title, i, j)] of the open `###` entries, [table rows that are open])
-    of the last `## …미해결 이슈…` section, read as `unresolved-closure.md`
-    reads it: an entry is closed when its first `상태` value is `해결` or
-    `해결됨`, alone or followed by `—`, `·` or `(`."""
+def first_state(doc, i, j):
+    """(line index, value) of the first `상태` line outside fences under the
+    heading at i, or (None, None)."""
+    for k in range(i + 1, j):
+        if doc.inside[k]:
+            continue
+        m = STATE_LINE_RE.match(strip_marker(doc.lines[k]))
+        if m:
+            return k, strip_marker(m.group(1)).replace("**", "").strip()
+    return None, None
+
+
+def unresolved_entries(doc):
+    """([(title, i, j, closed)] of every `###` entry, [table rows that are
+    open]) of the last `## …미해결 이슈…` section, read as
+    `unresolved-closure.md` reads it: an entry is closed when its first `상태`
+    value is `해결` or `해결됨`, alone or followed by `—`, `·` or `(`."""
     sec = unresolved_section(doc)
     if sec is None:
         return [], []
@@ -1058,16 +1076,9 @@ def open_entries(doc):
     blocks = doc.h3_blocks(start, end)
     entries = []
     for t, i, j in blocks:
-        state = None
-        for k in range(i + 1, j):
-            if doc.inside[k]:
-                continue
-            m = STATE_LINE_RE.match(strip_marker(doc.lines[k]))
-            if m:
-                state = strip_marker(m.group(1)).replace("**", "").strip()
-                break
-        if state is None or not STATE_CLOSED_RE.match(state):
-            entries.append((t[4:], i, j))
+        _, state = first_state(doc, i, j)
+        closed = state is not None and STATE_CLOSED_RE.match(state) is not None
+        entries.append((t[4:], i, j, closed))
     first = blocks[0][1] if blocks else end
     rows = []
     for k in range(start + 1, first):
@@ -1080,6 +1091,12 @@ def open_entries(doc):
         if not any(STATE_CLOSED_RE.match(c) for c in cells[1:]):
             rows.append(cells[0])
     return entries, rows
+
+
+def open_entries(doc):
+    """([(title, i, j)] of the open entries, [table rows that are open])."""
+    entries, rows = unresolved_entries(doc)
+    return [(t, i, j) for t, i, j, closed in entries if not closed], rows
 
 
 def td_ticket_lists(doc, g):
@@ -1099,13 +1116,15 @@ def td_ticket_lists(doc, g):
     return lists, out
 
 
-def check_assignment(pred, what, owned_lists, titles, out):
+def check_assignment(pred, what, owned_lists, titles, out, closed=()):
     """Each title is named by exactly one ticket, and each named item is one
-    title."""
-    count = dict((t, 0) for t in titles)
+    title. A `closed` title may be named too, by one ticket at most, and need
+    not be."""
+    known = list(titles) + list(closed)
+    count = dict((t, 0) for t in known)
     for tid, items in owned_lists:
         for x in items:
-            n = sum(1 for t in titles if t == x)
+            n = known.count(x)
             if n == 0:
                 out.append((pred, "%s 의 %s 항목에 맞는 표제 없음 「### %s」" % (tid, what, x)))
             elif n > 1:
@@ -1116,6 +1135,9 @@ def check_assignment(pred, what, owned_lists, titles, out):
         if count[t] == 0:
             out.append((pred, "%s 배정 없음 「### %s」" % (what, t)))
         elif count[t] > 1:
+            out.append((pred, "%s 두 티켓 이상에 배정 「### %s」" % (what, t)))
+    for t in closed:
+        if count[t] > 1:
             out.append((pred, "%s 두 티켓 이상에 배정 「### %s」" % (what, t)))
 
 
@@ -1175,12 +1197,14 @@ def check_tickets_kind(doc, g):
     rtitles = [t for t, _, _, _ in residual_items(doc)]
     check_assignment("T3", "잔여 항목", [(tid, lists[tid]["잔여 항목"]) for tid in ids], rtitles, out)
 
-    # T4 — open unresolved entries.
-    entries, rows = open_entries(doc)
+    # T4 — unresolved entries: an open one is assigned, a closed one may stay
+    # in the list of the ticket that took it.
+    entries, rows = unresolved_entries(doc)
     for r in rows:
         out.append(("T4", "표 행으로 적힌 열린 미해결 항목 %s" % r))
     check_assignment("T4", "미해결 항목", [(tid, lists[tid]["미해결 항목"]) for tid in ids],
-                     [t for t, _, _ in entries], out)
+                     [t for t, _, _, closed in entries if not closed], out,
+                     [t for t, _, _, closed in entries if closed])
 
     # T5 — every `§` of a residual item names a heading of this document.
     titles = heading_titles(doc)
@@ -2749,6 +2773,110 @@ def cmd_revise(args):
 
 
 # --------------------------------------------------------------------------
+# close
+# --------------------------------------------------------------------------
+
+PR_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*")
+
+
+def one_line(value):
+    return bool(value.strip()) and "\n" not in value and "\r" not in value
+
+
+def closed_bytes(doc, title, i, j, history, ticket, pr, decision):
+    """The document bytes with the entry at i..j closed and one entry added to
+    the revision history section (start, end); every other line is kept."""
+    grounds = ["**해결 PR**: %s" % pr, "**정한 내용**: %s" % decision]
+    state, _ = first_state(doc, i, j)
+    at = i + 1 if state is None else state
+    edits = [(at, at if state is None else at + 1, ["**상태**: 해결"] + grounds)]
+
+    start, end = history
+    record = ["### 개정 %d — %s · 닫기 · 티켓 %s"
+              % (len(doc.h3_blocks(start, end)) + 1, time.strftime("%Y-%m-%d", time.gmtime()), ticket),
+              "**바꾼 절**: 미해결 이슈 / 트레이드오프 — 「### %s」" % title,
+              "**영향 티켓**: %s" % ticket,
+              "**완료 티켓 차이**: 없음"] + grounds
+    filled = [k for k in range(start + 1, end) if doc.lines[k].strip()]
+    if [doc.lines[k].strip() for k in filled] == ["없음"]:
+        edits.append((filled[0], filled[0] + 1, record))
+    else:
+        last = filled[-1] if filled else start
+        edits.append((last + 1, last + 1, [""] + record))
+
+    # The later edit goes first, so the earlier one's line numbers still hold.
+    lines = list(doc.lines)
+    for a, b, new in sorted(edits, reverse=True):
+        lines[a:b] = new
+    return ("\n".join(lines) + ("\n" if doc.raw.endswith(b"\n") else "")).encode("utf-8")
+
+
+def cmd_close(args):
+    require_doc_file(args.doc)
+    title = args.item[4:] if args.item.startswith("### ") else args.item
+    decision = args.decision.strip()
+    try:
+        # Inside a run the pull request is not merged yet, and `revise` is the
+        # one way a stage changes the upper document.
+        if os.environ.get("CC_PIPELINE_RUN_ID"):
+            raise Refused("파이프라인 런 안에서는 닫지 않음 — 티켓 PR 이 머지된 뒤 런 밖에서 부른다")
+        if not PR_URL_RE.fullmatch(args.pr):
+            raise Refused("PR 주소 꼴 어긋남")
+        if not one_line(decision):
+            raise Refused("정한 내용이 비었거나 한 줄이 아님")
+        if not one_line(title):
+            raise Refused("항목 표제가 비었거나 한 줄이 아님")
+        lock = take_lock(args.doc, "-")
+    except Refused as e:
+        return refused(e)
+    replacing = False
+    try:
+        doc = Doc(args.doc)
+        if doc.kind != "tickets":
+            raise Refused("티켓 배달 설계 문서가 아님")
+        if args.ticket not in ticket_ids(doc):
+            raise Refused("티켓 %s 없음" % args.ticket)
+        # The registry head may carry another sha256: a document closed by
+        # hand is accepted, and the head is set to the new bytes below.
+        reg = open_registry_by_head(doc)
+        if args.ticket not in set(tid for tid, _ in reg.started):
+            raise Refused("등록부에 %s 의 착수 행이 없음" % args.ticket)
+        lists, _ = td_ticket_lists(doc, Graph(doc))
+        if title not in lists[args.ticket]["미해결 항목"]:
+            raise Refused("%s 의 미해결 항목 목록에 「### %s」 없음" % (args.ticket, title))
+        found = [e for e in unresolved_entries(doc)[0] if e[0] == title]
+        if len(found) != 1:
+            raise Refused("미해결 항목 표제 「### %s」 %d개" % (title, len(found)))
+        _, i, j, closed = found[0]
+        if closed:
+            raise Refused("이미 닫힌 항목 「### %s」" % title)
+        history = doc.section(HISTORY_HEADING)
+        if history is None:
+            raise Refused("%s 표제 없음" % HISTORY_HEADING)
+        new = Doc(args.doc, raw=closed_bytes(doc, title, i, j, history, args.ticket, args.pr, decision))
+        violations, _ = run_checks(new)
+        if violations:
+            raise Refused("닫은 문서 점검 위반 %d건 — check 로 확인" % len(violations))
+        # The document first, then the registry head, as `revise` writes them.
+        replacing = True
+        write_atomic(os.path.abspath(doc.path), new.raw)
+        reg.write(None, sha=new.sha256)
+    except Refused as e:
+        drop_lock(lock)
+        return refused(e)
+    except BaseException:
+        if not replacing:
+            drop_lock(lock)
+        else:
+            say("base-split.py: 거절 교체 중 실패 — 잠금 %s 을 남김" % lock, err=True)
+            return 3
+        raise
+    drop_lock(lock)
+    say("닫기 %s 「### %s」 %s → %s" % (args.doc, title, doc.sha256, new.sha256))
+    return 0
+
+
+# --------------------------------------------------------------------------
 
 def build_parser():
     # Abbreviations are refused, as on the tracker tools: the gate reads the
@@ -2796,6 +2924,12 @@ def build_parser():
     rv.add_argument("--to", required=True)
     rv.add_argument("--ticket", required=True)
     rv.add_argument("--run", required=True)
+    cl = sub.add_parser("close", allow_abbrev=False)
+    cl.add_argument("doc")
+    cl.add_argument("--ticket", required=True)
+    cl.add_argument("--item", required=True)
+    cl.add_argument("--pr", required=True)
+    cl.add_argument("--decision", required=True)
     return parser
 
 
@@ -2820,6 +2954,8 @@ def main(argv=None):
             return cmd_fence_check(args)
         if args.command == "revise":
             return cmd_revise(args)
+        if args.command == "close":
+            return cmd_close(args)
         if args.started:
             return cmd_record_started(args)
         return cmd_record(args)

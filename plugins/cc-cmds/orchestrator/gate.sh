@@ -51332,7 +51332,43 @@ gate_done_note() {
     printf '%s\n' "$1" >> "$RUN_DIR/done"
   else
     printf '%s\n' "$1" > "$RUN_DIR/done"
+    GATE_DONE_CREATED=1
   fi
+}
+
+# Set to 1 by the call that writes the first line of `done`.
+GATE_DONE_CREATED=0
+# Set to 1 by the call that told the seat to judge the follow-up run.
+GATE_SUCCESSOR_NOTICED=0
+
+gate_successor_notice() {
+  # gate_successor_notice [종료 부류] | gate_successor_notice --returned — one log
+  # line, after the ending row, that tells the seat which called this gate that
+  # the run ended and that it judges the follow-up run in this call's return.
+  # Only when this call made `done` — or, with `--returned`, when `done` is there
+  # as a shift or a relay hands the turn back: the shift that wrote it is not the
+  # seat and told nobody — the manifest carries a `재킥오프` consent row, the
+  # caller is the seat (`gate_may_raise_banner`) and the run was not started by
+  # the host (`host-started`), whose tick judges it. Once per call. It is a log
+  # line, not a banner, and it is written whether or not the end has settled:
+  # the judgment records an unsettled end as a wait. A run a person gave up or
+  # another run took over (`포기`·`이어받음`) gets none — a person already
+  # decided what follows it. The gate never writes the judgment record itself.
+  local kind="${1:-}"
+  [ "$GATE_SUCCESSOR_NOTICED" = "0" ] || return 0
+  if [ "$kind" = "--returned" ]; then
+    [ -e "$RUN_DIR/done" ] || return 0
+    kind=$(gate_rows '자율 승인' | grep -F '| 결정=종료 |' | tail -1 | sed -n 's/.*| 종료 부류=\([^ |]*\).*/\1/p' || true)
+  else
+    [ "${GATE_DONE_CREATED:-0}" = "1" ] || return 0
+  fi
+  case "$kind" in 포기|이어받음) return 0 ;; esac
+  [ ! -e "$RUN_DIR/host-started" ] || return 0
+  [ -n "$(manifest_rekick_rows)" ] || return 0
+  gate_may_raise_banner || return 0
+  GATE_SUCCESSOR_NOTICED=1
+  log "런이 끝났습니다 — 이 좌석이 이 호출의 반환에서 후속을 판정합니다(Seat re-kickoff)"
+  return 0
 }
 
 readonly GATE_REKICK_CAUSES="마감 천장 무진전 사이클예산 표면이동 연기마감 결함 외부대기 판단정지 대상미선언 슬라이싱 시각승인대기 말단상한 P0잔존 해당없음"
@@ -51694,6 +51730,7 @@ gate_end_run() {
     return 0
   fi
   rm -f "$RUN_DIR/done.$$" 2>/dev/null || true
+  GATE_DONE_CREATED=1
   # THE RUN'S DEAD LEASES GO WITH ITS END. A run that ended no longer
   # dispatches, so a lease nobody holds any more only lengthens the scan every
   # other run's admission makes under the table lock. Only records whose holders
@@ -51708,6 +51745,7 @@ gate_end_run() {
   fi
   # The rationale is clipped to what the row has left; see `gate_free_budget`.
   gate_end_row "$name" "$why" "$cause" "$ekind" "$fp"
+  gate_successor_notice "$ekind"
   warn "boundary $name ends the run — $why"
   if cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
     # `ended` is the event kind the run's other terminal points already use. A
@@ -54107,6 +54145,8 @@ gate_apply_supervise() {
   # The probe receives the run information and runs only where HEAD is the
   # pinned commit `m`; the dispatch pinned this worktree to `m` a moment ago,
   # so a mismatch here is defensive and reads as 사전 실패 with 「HEAD 불일치」.
+  # 「HEAD 판독 실패」 is the other reason no probe ran: git could not read the
+  # commit or HEAD, which a loaded host does to a worktree that is in place.
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$m"; pre=$?
   disp=$(apply_disposition "$nu" "$ne" "$pre")
   case "$disp" in
@@ -54129,8 +54169,11 @@ gate_apply_supervise() {
       # pre-probe other than 0 could not be read as 「필요」.
       nomap=""
       [ "$ne" = "-" ] && nomap=" — 적용 프로브 코드 행이 없어 필요 코드가 정의되지 않았다"
-      apply_probe_head_ok "$wt" "$m" >/dev/null \
-        || nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 고정 커밋 $m 이 아니어서 프로브를 돌리지 않았다"
+      case "$APPLY_PROBE_HEAD" in
+        0) ;;
+        1) nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 고정 커밋 $m 이 아니어서 프로브를 돌리지 않았다" ;;
+        *) nomap="${nomap} — HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+      esac
       wrc=0
       gate_apply_supervisor_row "$alias" "$seg" "$tok" "상태=park" "워크트리=$wt" "고정 커밋=$m" "적용=사전 실패" || wrc=$?
       if [ "$wrc" != "0" ]; then
@@ -54198,10 +54241,15 @@ gate_apply_supervise() {
   rm -f "${err%.err}.judgment" 2>/dev/null || true
   ( cd "$wt" && apply_env_exec - sh -c "$cmd" ) >"$out" 2>"$err" || rc=$?
   # A command that moved HEAD off `m` gets no post-probe: 적용 불명 with
-  # 「HEAD 불일치」 in its observation.
+  # 「HEAD 불일치」 in its observation, or 「HEAD 판독 실패」 when git could not
+  # read the commit or HEAD.
   local headx=''
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$m"; post=$?
-  apply_probe_head_ok "$wt" "$m" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
+  case "$APPLY_PROBE_HEAD" in
+    0) ;;
+    1) headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다" ;;
+    *) headx=", HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 사후 프로브를 돌리지 않았다" ;;
+  esac
   disp=$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")
   if [ "$disp" = "수렴" ]; then
     # The three evidence fields ride on the row only when the target has
@@ -55037,11 +55085,17 @@ gate_perform_apply_settle() {
   # THE PROBE RUNS ONLY WHERE HEAD IS THE MERGE COMMIT, and it receives the
   # full name `apply_probe_head_ok` resolved, never the raw `m`. The worktree
   # was pinned to `m` just above, so a mismatch is defensive: no probe runs and
-  # the verdict is 측정 실패 with 「HEAD 불일치」.
-  local full
-  if ! full=$(apply_probe_head_ok "$swt" "$m"); then
+  # the verdict is 측정 실패 with 「HEAD 불일치」. A commit or HEAD git could not
+  # read gives the same verdict with 「HEAD 판독 실패」.
+  local full hrc=0 hwhy
+  full=$(apply_probe_head_ok "$swt" "$m") || hrc=$?
+  if [ "$hrc" != "0" ]; then
+    case "$hrc" in
+      1) hwhy="HEAD 불일치 — 정산 워크트리 HEAD 가 고정 커밋 ${m} 이 아니어서 프로브를 돌리지 않았다" ;;
+      *) hwhy="HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+    esac
     gate_apply_worktree_drop "$root" "$swt"
-    gate_apply_settle_park "$alias" "$seg" '측정 실패' "HEAD 불일치 — 정산 워크트리 HEAD 가 고정 커밋 ${m} 이 아니어서 프로브를 돌리지 않았다·$ent"; return $?
+    gate_apply_settle_park "$alias" "$seg" '측정 실패' "${hwhy}·$ent"; return $?
   fi
   t=${GATE_SETTLE_PROBE_TIMEOUT:-300}
   case "$t" in ''|*[!0-9]*) t=300 ;; esac
@@ -59638,25 +59692,76 @@ gate_clause_exec_acquire() {
   # wait reaches `acquire` the way it would reach the command, and `acquire`
   # removes its ticket and ends. With seconds, `acquire` runs under
   # `gate_metrics_timed`; without them it runs untimed.
-  local mode="$1" owner="$2" cap="$3" out="$4" rc=0 t1 t2 cpid n
+  #
+  # THE FIRST ARRIVAL OF A CLAUSE IS KEPT ACROSS ITS ROUNDS, so a round whose
+  # wait the limit cut does not send the next round to the back of the queue.
+  # The record is `<clause id>.arrived` beside the output file, which both
+  # callers keep in the run's `clause-exec` directory: one line holding the
+  # epoch seconds of the clause's first wait, mode 600, shared by every round
+  # of the clause (no `#<k>` in its name) and kept for this run only. Right
+  # before the engine is called, a record that is missing, empty or does not
+  # hold digits is written with the current time; a write that fails, or a
+  # record that is a link or not a regular file, passes no arrival and the
+  # engine is called as before. The record's time goes to the engine as
+  # `--arrived <epoch>`, after `--owner-pid`, and that round says
+  # `[clause-exec] 큐 차례 보존 — 첫 도착 <n>초 전` on standard error. A wait
+  # that ends `입장` or `열림` empties the record, which the next round reads
+  # as none; `한도 초과`, `소진` and `신호` leave it for the next round. A limit
+  # spent before the engine is called neither writes nor empties it, and a copy
+  # with no engine neither reads nor writes it.
+  #
+  # NO PROCESS IS ADDED FOR THE RECORD BUT ITS FIRST WRITE. One `clause-run`
+  # is a measured unit with a fixed process bound, so the record is found from
+  # the output path rather than a directory lookup, rewritten and emptied in
+  # place (it keeps the mode it was made with) rather than renamed or removed,
+  # and the wait's end time is `SECONDS` past the start rather than a second
+  # `date`; only the write that makes the file runs in a subshell, for its
+  # umask.
+  local mode="$1" owner="$2" cap="$3" out="$4" rc=0 t1 t2 s0 cpid n
+  local af="" arr=""
+  local -a arrw=()
   GATE_CLAUSE_EXEC_QWAIT='입장'
   [ "${#GATE_CLAUSE_EXEC_HQ[@]}" -gt 0 ] || return 0
   t1=$(date +%s)
+  s0=$SECONDS
+  if [ -z "$cap" ] || [ "$cap" -gt 0 ]; then
+    case "$out" in */*) [ -z "${GATE_CLAUSE_EXEC_ID:-}" ] || af="${out%/*}/$GATE_CLAUSE_EXEC_ID.arrived" ;; esac
+    if [ -L "$af" ] || { [ -e "$af" ] && [ ! -f "$af" ]; }; then
+      af=""
+    elif [ -f "$af" ]; then
+      IFS= read -r arr <"$af" 2>/dev/null || true
+    fi
+    if [ -n "$af" ]; then
+      case "$arr" in
+        ''|*[!0-9]*)
+          arr=""
+          if [ -f "$af" ]; then
+            { printf '%s\n' "$t1" >"$af"; } 2>/dev/null && arr=$t1
+          else
+            ( umask 077; printf '%s\n' "$t1" >"$af" ) 2>/dev/null && arr=$t1
+          fi ;;
+      esac
+      if [ -n "$arr" ]; then
+        arrw=(--arrived "$arr")
+        printf '[clause-exec] 큐 차례 보존 — 첫 도착 %s초 전\n' "$((t1 - arr))" >&2
+      fi
+    fi
+  fi
   if [ -n "$cap" ] && [ "$cap" -le 0 ]; then
     rc=143
   elif [ "$mode" = fg ]; then
     ( trap ':' TERM INT HUP
       if [ -n "$cap" ]; then
-        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       else
-        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       fi ) || rc=$?
   else
     ( trap ':' TERM INT HUP
       if [ -n "$cap" ]; then
-        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly gate_metrics_timed "$cap" "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       else
-        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" >&2
+        gate_run_readonly "${GATE_CLAUSE_EXEC_HQ[@]}" --owner-pid "$owner" ${arrw[@]+"${arrw[@]}"} >&2
       fi ) &
     cpid=$!
     while :; do
@@ -59665,7 +59770,7 @@ gate_clause_exec_acquire() {
       [ "${GATE_CLAUSE_EXEC_SIGS:-0}" != "$n" ] && [ "$rc" -gt 128 ] || break
     done
   fi
-  t2=$(date +%s)
+  t2=$((t1 + SECONDS - s0))
   printf '[clause-exec] 큐 대기 %s초\n' "$((t2 - t1))" >>"$out" 2>/dev/null || true
   if [ -n "${GATE_CLAUSE_EXEC_SIG:-}" ]; then
     GATE_CLAUSE_EXEC_QWAIT='신호'
@@ -59675,6 +59780,9 @@ gate_clause_exec_acquire() {
     GATE_CLAUSE_EXEC_QWAIT='열림'
     warn "clause-exec: 호스트 큐 대기가 rc=$rc 로 끝났습니다 — 리스 없이 실행을 이어 갑니다"
   fi
+  case "$GATE_CLAUSE_EXEC_QWAIT" in
+    입장|열림) [ -z "$af" ] || { : >"$af"; } 2>/dev/null || true ;;
+  esac
   return 0
 }
 
@@ -65884,6 +65992,7 @@ gate_verb_act() {
       else
         gate_end_row "무효화 종료" "$rationale" 해당없음 || true
       fi
+      gate_successor_notice "$_void_kind"
       # The itemised dispositions land beside `done`, never inside it — the file
       # is a one-line contract with four consumers. An invalidated run gets the
       # enumeration too: what it disposed of on the way to being invalidated is
@@ -65966,6 +66075,7 @@ gate_verb_act() {
     else
       gate_end_row "종료 조건 성립" "$rationale" 해당없음 완료 || true
     fi
+    gate_successor_notice
     gate_write_disposition_report
     wtc_run 라우터 || true
     # The notification seat is carried over from the other parent; its own
@@ -71274,6 +71384,7 @@ gate_verb_supervise_stage() {
   fi
   gate_launch_kind_env "$kind"
   stage_cache_ttl_env
+  stage_cache_keepalive_env "$kind"
   # THE ANSWER CARD, when the dispatch wrote one for this attempt. Its path
   # follows from `seg#attempt`, so the launch token carries nothing new; an
   # attempt with no card gets no variable, whatever this process inherited.
@@ -79017,9 +79128,11 @@ gate_launch_shift() {
   # Artifact tools and carry the helper marker.
   #
   # THE PROMPT CACHE LIFETIME is set or cleared here too, so a shift launched
-  # from inside a stage does not keep that stage's value under `auto`.
+  # from inside a stage does not keep that stage's value under `auto`. The
+  # keepalive marker and its cap are cleared with it: a shift is never woken.
   gate_launch_kind_env shift
   stage_cache_ttl_env
+  stage_cache_keepalive_env shift
   CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CC_ORCH_BG_WAIT_CEILING_MS:-14400000}" \
   CC_CLAUDE_BIN="$CLI_BIN" \
   CC_PIPELINE_RUN_ID="$RUN_ID" \
@@ -79124,6 +79237,9 @@ gate_shift_return_banner() {
     cc_notify_fire ended "$(cc_notify_ended_text "$RUN_DIR")" || true
     cc_notify_mark_ended_fired
   fi
+  # Outside the banner's conditions: neither the notice settings nor a banner
+  # already raised decides whether the seat judges the follow-up run.
+  gate_successor_notice --returned
   return 0
 }
 

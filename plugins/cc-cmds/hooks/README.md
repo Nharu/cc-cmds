@@ -21,10 +21,14 @@ permission dialog opens, `stage-rules-edit.sh` shows the stage rules status afte
 edit of the user-scope `CLAUDE.md`, `stage-values-sessionstart.sh` hands an
 unattended stage its pipeline values at session start,
 `session-status-snapshot.sh` leaves each session's state and recent output in
-the attention spool, and `bg-reclaim-hook.sh` puts a CPU-time limit on the
-background processes a session's Bash tool started; the last seven have their
+the attention spool, `bg-reclaim-hook.sh` puts a CPU-time limit on the
+background processes a session's Bash tool started,
+`stage-foreground-wait-pretool.sh` refuses a long foreground Bash call of an
+implementation lead, and
+`stage-cache-keepalive.sh` wakes a waiting implementation lead so that its
+prompt cache stays alive; the last nine have their
 contracts in later sections of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
-module, listed under `"modules"`; its section is the last one. None of the nine
+module, listed under `"modules"`; its section is the last one. None of the eleven
 raises a session banner, and the
 rules below are written for the two seats alone. The question form under
 `question-form/` is a sub-mod: `autopilot-status.tsx` is the one entry listed
@@ -313,8 +317,9 @@ background task reclaim hook's two (`UserPromptSubmit` and `PostToolBatch`)**. O
 the three `Bash` entries under `PreToolUse`, the active-notify one has no
 timeout and the test-gate full-run and host queue ones have 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
-and the reclaim hook's `Stop` entry runs with `"asyncRewake": true` and
-`"timeout": 86400`, so "every entry" would be wrong. All of these events block, and the default is long, so an emitter that
+and the reclaim hook's `Stop` entry and the stage cache keepalive hook's run
+with `"asyncRewake": true` and `"timeout": 86400` and `600`, so "every entry"
+would be wrong. All of these events block, and the default is long, so an emitter that
 stalls for any reason would stall the session with it. Nothing in the design
 depends on the number: the measured worst case for a hook body is 84 ms
 synchronous and 23 ms detached, and a stubbed notifier measured 62.6 ms — five
@@ -1247,9 +1252,9 @@ and terminates the process when the warning goes unanswered. The watcher, the
 control command and the functions they share are under `bg-reclaim/`
 (`watch.sh`, `ctl.sh`, `lib.sh`).
 
-**Registrations.** Three entries, each the last of its array and without a
-matcher: `UserPromptSubmit` runs `bg-reclaim-hook.sh prompt` and `PostToolBatch`
-runs `bg-reclaim-hook.sh batch`, both with `"timeout": 5`; `Stop` runs
+**Registrations.** Three entries without a matcher, each the last of its array
+but for `Stop`, where the stage cache keepalive entry follows:
+`UserPromptSubmit` runs `bg-reclaim-hook.sh prompt` and `PostToolBatch` runs `bg-reclaim-hook.sh batch`, both with `"timeout": 5`; `Stop` runs
 `bg-reclaim-hook.sh stop-wait` with `"asyncRewake": true` and
 `"timeout": 86400`.
 
@@ -1346,6 +1351,119 @@ tracked processes. Every warning names both commands, and `kill <pid>`.
 **Not covered.** A process that left the tracked tree before the watcher saw
 it, a process another session or a terminal started, and a storm of short
 processes each below the limit.
+
+## The stage foreground wait hook
+
+`stage-foreground-wait-pretool.sh` is a `PreToolUse` entry with the matcher
+`Bash` and `"timeout": 5`, right after the host queue hook. It does not raise a
+banner. The prompt cache lives 5 minutes, and an implementation lead that holds
+its turn on one foreground call longer than that writes its whole context to
+the cache again on the next request. A foreground call ends at its declared
+`timeout` (120 seconds when none is given) or is moved to the background, so
+holding the turn that long takes a long declared `timeout`; the hook reads that
+value alone, not the shape of the command, so a wait script of any name, a
+loop, a test and a build are all caught the same way.
+
+**When it acts.** Only when `CC_PIPELINE_CACHE_KEEPALIVE` is `1`, the marker
+that also turns on the cache keepalive hook below: ending the turn to wait pays
+only while that hook keeps the cache alive, so `CC_ORCH_CACHE_KEEPALIVE=off`
+turns both off. A call with `agent_id` (a subagent's) passes.
+
+**What it decides.** A call whose `tool_input.run_in_background` is not true
+and whose `tool_input.timeout` is above 180000 ms gets one line of JSON with
+`permissionDecision: "deny"`. Its reason, starting with `[cc-foreground-wait]`,
+says how many seconds the call could hold the turn, to run the same command
+with `run_in_background: true` and end the turn when it is a test, a build or a
+wait, to run nothing and end the turn when the wait is for a task already
+running, and to run it again without `timeout` when it ends quickly. Every other
+call prints nothing: a missing `timeout`, one that is not a number, input that
+is not a JSON object, and a missing `jq` included. When another `PreToolUse`
+hook, the gate's included, allows the same call, the deny still wins. Every
+path exits 0.
+
+**Not covered.** A foreground subagent call, several calls of one response that
+together run past 5 minutes, and a short call slowed down by load.
+
+## The stage cache keepalive hook
+
+`stage-cache-keepalive.sh` is registered as the last entry of the top-level
+`Stop` array, with no matcher, `"asyncRewake": true` and `"timeout": 600`. It
+does not raise a banner. The prompt cache lives 5 minutes, and an
+implementation lead that ends its turn to wait for a background task longer
+than that writes its whole context to the cache again on the next request. This
+hook wakes the waiting lead every 240 seconds for one short turn, whose request
+reads the context from the cache and starts its lifetime again.
+
+**Exit 2 is the point here.** In a synchronous `Stop` hook an exit 2 would be a
+fault that keeps a session from stopping. Under `asyncRewake` the turn has
+already ended, and exit 2 opens a new one with the hook's stderr line, as the
+reclaim hook's warning does.
+
+**When it acts.** Only when all of these hold; otherwise it prints nothing and
+exits 0, as it does without `jq` and on input that is not a JSON object:
+
+- `CC_PIPELINE_CACHE_KEEPALIVE` is `1` and `CC_PIPELINE_STAGE_ID` and
+  `CC_PIPELINE_RUN_DIR` are set. The driver and the gate set the marker for an
+  implementation and a lead-fix stage alone (`stage_cache_keepalive_env` in
+  `orchestrator/run.sh`) and remove it from every other launch;
+  `CC_ORCH_CACHE_KEEPALIVE=off` removes it from those two as well;
+- the event is `Stop` and the input has no `agent_id`;
+- `background_tasks` holds at least one task whose `status` is `running`, of
+  any type;
+- the stage has not ended: it has no `halt/<stage id>.md`, and no line of
+  `last_assistant_message` starts with `**시험 범위**` or `**plan_sha256**`. A
+  wake after that would put an answer about waiting in the place of the stage's
+  result;
+- fewer than 30 wakes came in a row. `stop_hook_active` `false` starts the
+  count again.
+
+**How the wait ends.** It looks every 2 seconds:
+
+| End | Exit | Word in the record |
+|---|---|---|
+| A newer `Stop` of the same session started its own wait | 0 | `교체` |
+| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn, or held that task's completion notice before the hook started | 0 | `완료` |
+| 240 seconds passed | 2 | `깨움` |
+| 30 wakes in a row had already come (no wait starts) | 0 | `상한` |
+
+The stage log is read because the CLI holds a completion notice back until the
+hook ends. When the hook starts it splits the log at the end of its last
+complete line. Before that offset it looks once, for a `task_notification`
+whose `task_id` is running alone: the task ended before the hook started, and
+the wait ends at once with `완료`. After the offset a completion is a complete
+line that is a `task_notification` or a `command_lifecycle` whose `task_id` was
+running, so a completion line still being written when the hook started is
+read once it is whole.
+A completion of another task is passed over: it opens no lead turn, so ending
+there would stop the wakes with no new `Stop` to start them again. A
+`command_lifecycle` without a `task_id` belongs to a scheduled wake-up, not to
+a task. Its `started` ends the wait, because the turn it opens has a `Stop` of
+its own; any other state, `completed` included, is passed over, because the
+task still runs after that turn.
+
+**The wake's words.** The stderr line first tells the lead to handle a
+completion notice or a result it holds and has not handled, and only otherwise
+to call no tool, answer with one word and end the turn. A task that ends
+between the hook's last look and the wake can reach the lead in the same turn,
+and the lead then handles the result instead of ending the turn without it.
+
+**The cap of the CLI.** The CLI lets `Stop` hooks continue a turn 8 times in a
+row by default. The launcher sets `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31` together
+with the marker, so the hook's own cap of 30 comes first.
+
+**State and record.** `${TMPDIR:-/tmp}/cc-cmds-cache-keepalive/<safe_sid>/`
+holds `wakes`, the count in a row, and `waiter`, the token of the newest wait;
+`<safe_sid>` is spelled as the hooks above spell it. Without a writable state
+it exits 0. Each end of the table adds one line to
+`log/<stage id>.keepalive.tsv` of the run directory: the UTC time, the word and
+the wake count, tab-separated. A record that cannot be written changes nothing.
+`scripts/measure-wait-rewrite.py` reads these files. It writes no ledger row,
+calls no notifier and makes no gate call.
+
+**Test seams.** `CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS` (240),
+`CC_CMDS_CACHE_KEEPALIVE_POLL_SECS` (2) and `CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES`
+(30); a value that is not a positive integer leaves the default. A cap above 30
+also needs a higher cap of the CLI.
 
 ## The run-status pane module
 
