@@ -1051,20 +1051,26 @@ picked() {
     printf '%s|%s' "$HQ_WEIGHT" "$(head -n 1 "$(hq_weight_file "$O_KEY")")" )
 }
 sim_fresh
-got=$(picked make check-push CHECK_PUSH_SECTIONS=1)
-[[ "$got" == "4|1" ]] && ok "declared: check-push weighs 4 whatever was measured" || bad "declared: check-push weighs 4 whatever was measured" "got [$got]"
+got=$(picked make check-items CHECK_PUSH_SECTIONS=1)
+[[ "$got" == "4|1" ]] && ok "declared: check-items weighs 4 whatever was measured" || bad "declared: check-items weighs 4 whatever was measured" "got [$got]"
 got=$(picked make test)
 [[ "$got" == "1|1" ]] && ok "declared: a command with no declared weight takes the measured one" || bad "declared: a command with no declared weight takes the measured one" "got [$got]"
-for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
+for line in "make check-items" "make -s check-items CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
   got=$(clsw "$line")
   [[ "$got" == queued\ *"|4" ]] && ok "declared: $line weighs 4" || bad "declared: $line weighs 4" "got [$got]"
+done
+# check-push takes its own place in the queue, or runs on a remote host, so the
+# classifier leaves the make target alone.
+for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-push CHECK_PUSH_SECTIONS=1 CHECK_PUSH_GOALS=x"; do
+  got=$(cls "$line")
+  [[ "$got" == "pass" ]] && ok "declared: $line is left out of the queue" || bad "declared: $line is left out of the queue" "got [$got]"
 done
 got=$(clsw "make check-push-verify")
 [[ "${got##*|}" == "" ]] && ok "declared: make check-push-verify has no declared weight" || bad "declared: make check-push-verify has no declared weight" "got [$got]"
 # The declared weights are the default job counts of the scripts they speak of.
 want=$(sed -nE 's/^CP_JOBS="\$\{CHECK_PUSH_JOBS:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/check-push.sh")
-got=$(awk '/^weight make .*check-(push|items)/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
-[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the check-push weights equal its default job count" || bad "declared: the check-push weights equal its default job count" "declared=[$got] default=[$want]"
+got=$(awk '/^weight make .*check-items/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
+[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the check-items weights equal check-push.sh's default job count" || bad "declared: the check-items weights equal check-push.sh's default job count" "declared=[$got] default=[$want]"
 want=$(sed -nE 's/^ *local l="\$\{CC_TEST_GATE_LANES:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/test-gate.sh")
 got=$(awk '/^weight bash scripts\/test-gate\.sh / { print $NF }' "$repo_root/.cc-hostq" | sort -u)
 [[ -n "$want" && "$got" == "$want" ]] && ok "declared: the test-gate weight equals its default lane count" || bad "declared: the test-gate weight equals its default lane count" "declared=[$got] default=[$want]"
