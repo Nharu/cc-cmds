@@ -20841,7 +20841,16 @@ case "$(vq15_s "$vq15_next")" in
   *' rc=1') ok "15vq: 가장 마지막 기록에 답이 없으면 서지 않는 문서 수준 승인도 재파견하지 않는다" ;;
   *) bad "15vq: 가장 마지막 기록에 답이 없으면 서지 않는 문서 수준 승인도 재파견하지 않는다" "$(vq15_s "$vq15_next")" ;;
 esac
+# The gate's own refusal and admission of the finished publish stage over the
+# same line.
+printf -- '- `stage-result` | 세그먼트=- | 스테이지=S2P | 종류=visual-publish | 종료 코드=0 | 실행 버전=1 | 세션 id=spub1 | 종단 부류=정상 완료 | 실패 서명=x\n' >> "$VQ15_SL"
+vq15_why='gate_visual_redispatch_why S2P visual-publish; printf " rc=%s" "$?"'
+case "$(vq15_s "$vq15_why")" in
+  *'다음 배치에 물을 화면이 있고'*' rc=1') ok "15vq: 서지 않는 문서 수준 승인의 재파견 거절은 다음 배치의 조건을 든다" ;;
+  *) bad "15vq: 서지 않는 문서 수준 승인의 재파견 거절은 다음 배치의 조건을 든다" "$(vq15_s "$vq15_why")" ;;
+esac
 vq15_sans 1 거부 home:거부
+check "15vq: 게이트는 서지 않는 문서 수준 승인의 답 뒤에 발행 단계를 다시 들인다" "$(vq15_s "$vq15_why")" " rc=0"
 check "15vq: 서지 않는 문서 수준 승인도 이 런에서 거부한 화면은 다시 묻지 않는다" "$(vq15_s "$vq15_stale")" "cart list "
 check "15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다" "$(vq15_s "$vq15_next")" " rc=0"
 case "$(vq15_s 'visual_approval_route_hint')" in
