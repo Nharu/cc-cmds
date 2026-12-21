@@ -57,10 +57,13 @@ with the approved screens as a second truth.
   with `결과=들임` whose `중단 기록` is that copy, and it carries the same
   `선택지`, `화면 판정`, `첨부` and `첨부 다이제스트` fields. For a record so
   named, that row is the answer row wherever this file says the answer's
-  `중단 답` row. A record with a row in neither series is a halt with
-  `분류: precondition-failed`, never an empty exception list. Each `- <line>`
-  of the file with `문서대로 둠` under it is one exception. A row with no `첨부=` means no exception, and so does a `승인`
-  row whose record carries no `**어긋남 예외 후보**` field or reads `없음` —
+  `중단 답` row. When a `승인` or `화면별 판정` answer opened the reflection, a
+  record with a row in neither series is a halt with
+  `분류: precondition-failed`, never an empty exception list; a carried
+  `결정 첨부 후 다시 반영` takes its list from the card's attachment instead
+  (`## 운반 답 재진입`). Each `- <line>` of the file with `문서대로 둠` under it
+  is one exception. A row with no `첨부=` means no exception, and so does a
+  `승인` row whose record carries no `**어긋남 예외 후보**` field or reads `없음` —
   a record written before the field — even when a carried or copied row holds
   an attachment. Interactive, the list is
   the sidecar's `**어긋남 예외**` line (`sidecar.md` §2): `줄 <k>` numbers into
