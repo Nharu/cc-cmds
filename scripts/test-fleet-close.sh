@@ -30,6 +30,40 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-fleet-close.XXXXXX")
 WORK=$(cd "$WORK" && pwd -P)
 trap 'fx_reap; rm -rf "$WORK"' EXIT
 
+# ONE CASE CLOSES A RUN THROUGH THE REAL GATE, and an ending run reaches past the
+# fixture: it starts a detached attention round that calls a model, opening the
+# run looks its credentials up in the login keychain, and the metrics and
+# halt-report rounds can file to a tracker. A suite that leaves one of these on
+# still passes, so all of them are off for the whole process, before the first
+# call. `claude` and `security` are stand-ins that write their call down, and
+# the case asserts that nobody called them.
+CC_CMDS_ATTENTION=off
+export CC_CMDS_ATTENTION
+export CC_GATE_TOKEN_RO=fleet-close-ro-fixture CC_GATE_TOKEN_RW=fleet-close-rw-fixture
+export GH_CONFIG_DIR="$WORK/gh-offline" GH_HOST=invalid.invalid GH_TOKEN='' GITHUB_TOKEN='' \
+  GH_ENTERPRISE_TOKEN='' GITHUB_ENTERPRISE_TOKEN='' GH_NO_UPDATE_NOTIFIER=1
+export XDG_CONFIG_HOME="$WORK/config" CC_GATE_PIN_SYNC_DISABLE=1
+unset CLAUDE_CODE_SESSION_ID
+export TEST_OUTSIDE_CALLS="$WORK/outside-calls"
+: > "$TEST_OUTSIDE_CALLS"
+mkdir -p "$WORK/gh-offline" "$WORK/config" "$WORK/bin"
+cat > "$WORK/bin/claude" <<'STUB'
+#!/bin/sh
+case " $* " in *' -p '*) printf 'claude -p\n' >> "$TEST_OUTSIDE_CALLS"; exit 1 ;; esac
+exit 0
+STUB
+cat > "$WORK/bin/security" <<'STUB'
+#!/bin/sh
+printf 'security %s\n' "$1" >> "$TEST_OUTSIDE_CALLS"
+exit 1
+STUB
+printf '#!/bin/sh\nprintf "%%s\\n" \x27{"fired":[],"close":[]}\x27\n' > "$WORK/bin/metrics-noop"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/halt-stops-noop"
+chmod 755 "$WORK/bin/claude" "$WORK/bin/security" "$WORK/bin/metrics-noop" "$WORK/bin/halt-stops-noop"
+export PATH="$WORK/bin:$PATH" CC_CLAUDE_BIN="$WORK/bin/claude"
+export CC_METRICS_COLLECTOR="$WORK/bin/metrics-noop" CC_METRICS_FILING_FILE="$WORK/no-such-metrics-filing"
+export CC_HALT_STOPS="$WORK/bin/halt-stops-noop" CC_HALT_BACKLOG=
+
 # shellcheck source=../plugins/cc-cmds/orchestrator/liveness.sh
 . "$ORCH/liveness.sh"
 
@@ -184,6 +218,14 @@ check '아는 사본: 진짜 게이트가 런을 닫는다' \
 [ "$(rows)" = '20260101-abcdef01 닫음 -' ] || sed 's/^/    /' "$WORK/err" "$LOG"
 check '아는 사본: 종료 행 하나가 함대의 닫음을 적는다' \
   "$(grep -F '| 결정=종료 |' "$RM_LEDGER" | grep -F '종료 부류=포기' | grep -c '근거=함대가 닫음' || true)" 1
+# The ending takes the round's lock before it returns, and a round that let go
+# has moved the record on, so an open record alone in the directory means that
+# no round was started — not that it has not called yet.
+ATTN="$XDG_STATE_HOME/cc-cmds/attention-round"
+check '아는 사본: 닫음이 주의 좌석 회차를 띄우지 않는다' \
+  "$( (cd "$ATTN" && find . -type f | LC_ALL=C sort | tr '\n' ' ') ):$(jq -r '.["상태"]' "$ATTN/runs/20260101-abcdef01.json")" \
+  './runs/20260101-abcdef01.json :열림'
+check '아는 사본: 모델도 키체인도 부르지 않는다' "$(cat "$TEST_OUTSIDE_CALLS")" ''
 
 # --- 모르는 사본 ------------------------------------------------------------
 fresh unknown
