@@ -2613,6 +2613,7 @@ pin_reader_unlisted() {
 }
 PIN_ALLOW="$WORK/pin-reader-allow.txt"
 cat > "$PIN_ALLOW" <<'EOF'
+orchestrator/fleet-close.sh|close_one|local gate="$6/plugin/cc-cmds/orchestrator/gate.sh" ledger="$4" verdict rc=0 detail
 orchestrator/fleet.sh|fleet_successor_start_locked|R_GATE="$rd/plugin/cc-cmds/orchestrator/gate.sh"
 orchestrator/gate.sh|gate_audit_version|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || { printf '미상'; return 0; }
 orchestrator/gate.sh|gate_audit_plugin_word|[ -f "$p" ] || p="$RUN_DIR/plugin-pin"
@@ -2642,6 +2643,8 @@ orchestrator/run.sh|run_copy_generation_into|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN
 orchestrator/run.sh|run_plugin_pin_id|[ -f "$f" ] || f="$RUN_DIR/plugin-pin"
 orchestrator/run.sh|run_hop_or_die|2) die "plugin-pin is present but the copy is not: $rd/plugin-pin — recovery: rm \"$rd/plugin-pin\"" ;;
 orchestrator/run.sh|run_hop_or_die|3) die "plugin-pin points at something that is not this run's copy: $rd/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
+orchestrator/stale-run-cleanup.sh|pinned_without_verb|[ -e "$1/plugin-pin" ] || return 1
+orchestrator/stale-run-cleanup.sh|pinned_without_verb|! grep -q '^gate_verb_end_abandoned()' "$1/plugin/cc-cmds/orchestrator/gate.sh" 2>/dev/null
 orchestrator/statusline.sh|-|if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
 orchestrator/successor.sh|sc_knows_record|[ -e "$1/plugin/cc-cmds/orchestrator/successor.sh" ]
 EOF
