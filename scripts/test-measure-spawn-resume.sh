@@ -8,7 +8,8 @@
 # code with a tool that answers at once. The stand-in writes each call to a
 # file, and what was measured again is read from that file, not from the
 # suite's own words. Its `--cond` prints the copied baseline's condition rows,
-# so the run assertions are reached on every host.
+# so the run assertions are reached on every host, and names a bash script
+# found as `sed` outside a `shims` directory in `script-stubs`, as the tool does.
 #
 #   1. a run killed while it measures U8 is finished by the next run of its
 #      round, which measures U8 to U22 and judges every unit;
@@ -90,8 +91,24 @@ case "$1" in
     printf 'pathrewrite.plugins/cc-cmds/orchestrator/watch.sh=none\n'
     exit 0 ;;
   --cond)
-    if [ -f "$FAKE_CTL/cond" ]; then cat "$FAKE_CTL/cond"; exit 0; fi
-    awk -F '\t' '$1 == "cond"' "$root/tests/fixtures/measure-spawn-count/baseline.tsv"
+    if [ -f "$FAKE_CTL/cond" ]; then rows=$(cat "$FAKE_CTL/cond")
+    else rows=$(awk -F '\t' '$1 == "cond"' "$root/tests/fixtures/measure-spawn-count/baseline.tsv"); fi
+    # The suite puts a bash script named sed first on PATH and expects it named
+    # in `script-stubs`, and puts the same script in a `shims` directory and
+    # expects it skipped, so the stand-in follows that one rule of the tool.
+    s=
+    IFS=: read -ra dirs <<< "$PATH"
+    for d in "${dirs[@]}"; do
+      case "$d" in */shims|*/shims/) continue ;; esac
+      [ -x "$d/sed" ] && { s="$d/sed"; break; }
+    done
+    l=
+    [ -n "$s" ] && IFS= read -r -n 256 l < "$s"
+    if [ "$l" = '#!/usr/bin/env bash' ]; then
+      rows=$(printf '%s\n' "$rows" |
+        awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "cond" && $2 == "script-stubs" { $3 = "sed" } { print }')
+    fi
+    printf '%s\n' "$rows"
     exit 0 ;;
   --calibrate)
     printf 'calibrate=6\ncalibrate.self=1\ncalibrate.unattributed=0\n'
