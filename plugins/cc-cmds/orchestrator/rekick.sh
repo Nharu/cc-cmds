@@ -2491,11 +2491,14 @@ EOF
 # (`blocked` with `사유=중단 답 이월 — …`) names or an attempt the source's end
 # stopped was carrying (`stage-result` with `런 종료 멈춤` and `답 운반`), as
 # `<record under halt/>: <option>` — the gate's `gate_halt_answer_deferred`.
-# These are answered records, so `rk_unanswered_halt_names` does not count them and the wait cause never reads them as waiting on a person: the
-# follow-up run brings each one in the first time it dispatches that step, and
-# its routing shift hands it on with a carry act instead of asking again.
+# A stopped attempt's answer is listed only while it is its key's last one: the
+# gate reads no other, and names an older one in a warning instead. These are
+# answered records, so `rk_unanswered_halt_names` does not count them and the
+# wait cause never reads them as waiting on a person: the follow-up run brings
+# each one in the first time it dispatches that step, and its routing shift
+# hands it on with a carry act instead of asking again.
 rk_deferred_halt_names() {
-  local led="$1" r ln row rec opt seen=" "
+  local led="$1" r ln row rec opt key last seen=" "
   RK_DEF_N=0; RK_DEF_LIST=""
   [ -f "$led" ] || return 0
   while IFS= read -r r; do
@@ -2506,9 +2509,15 @@ rk_deferred_halt_names() {
     esac
     rk_num "$ln" || continue
     case "$seen" in *" $ln "*) continue ;; esac
-    seen="$seen$ln "
     row=$(sed -n "${ln}p" "$led")
     case "$row" in '- `중단 답` '*) ;; *) continue ;; esac
+    case "$r" in
+      '- `stage-result` '*)
+        key=$(manifest_row_fields "$row" '세그먼트' | tail -n 1)
+        last=$( { grep -n '^- `중단 답` ' "$led" || true; } | { grep -F "| 세그먼트=$key |" || true; } | tail -n 1)
+        [ "${last%%:*}" = "$ln" ] || continue ;;
+    esac
+    seen="$seen$ln "
     rec=$(manifest_row_fields "$row" '중단 기록' | tail -n 1)
     opt=$(manifest_row_fields "$row" '선택지' | tail -n 1)
     RK_DEF_N=$((RK_DEF_N + 1))

@@ -16846,7 +16846,11 @@ gate_adoption_halt_source() {
   [ -n "$row" ] || return 1
   ln=${row%%:*}
   row=${row#*:}
-  if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then return 1; fi
+  if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then
+    gate_halt_answer_stop_behind "$sledger" "$skey" "$ln" || return 1
+    GATE_CARRY_SRC=$src
+    return 2
+  fi
   rec=$(gate_row_field "$row" '중단 기록')
   [ -n "$rec" ] || return 1
   if gate_carry_already_imported "$rec"; then return 1; fi
@@ -17439,7 +17443,11 @@ gate_chain_halt_source() {
   [ -n "$row" ] || return 1
   ln=${row%%:*}
   row=${row#*:}
-  if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then return 1; fi
+  if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then
+    gate_halt_answer_stop_behind "$sledger" "$skey" "$ln" || return 1
+    GATE_CARRY_SRC=$src
+    return 2
+  fi
   if ! gate_halt_answer_deferred "$sledger" "$ln"; then
     gate_halt_answer_stop_cut "$sledger" "$skey" "$ln" || return 1
     GATE_CARRY_SRC=$src; GATE_CARRY_LINE=$ln
@@ -30588,6 +30596,25 @@ gate_halt_answer_stop_cut() {
   { grep -n -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
     | { grep "^[0-9]*:- \`stage-result\` " || true; } \
     | awk -F: -v l="$3" '$1 > l && index($0, "| 런 종료 멈춤=") { f = 1 } END { exit !f }'
+}
+
+gate_halt_answer_stop_behind() {
+  # gate_halt_answer_stop_behind <ledger> <key> <line> — sets GATE_CARRY_LINE
+  # and GATE_CARRY_WHY, true, when the last attempt of <key> the run's end
+  # stopped carried an answer older than the `중단 답` row at <line>, the key's
+  # last one. That happens when a carry was blocked on the document's size and
+  # the size record was answered too: the next dispatch got the older card
+  # again. An importer reads the key's last answer only, so the older one does
+  # not come over and is named instead.
+  local r n
+  r=$( { grep -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
+    | { grep "^- \`stage-result\` " || true; } | { grep -F '| 런 종료 멈춤=' || true; } | tail -1)
+  n=$(gate_row_field "$r" '답 운반')
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$n" -lt "$3" ] || return 1
+  r=$(sed -n "${n}p" "$1" 2>/dev/null)
+  GATE_CARRY_LINE=$n
+  GATE_CARRY_WHY="그 답을 실은 시도를 런 종료가 멈췄는데, 그 뒤에 같은 키의 다른 답이 적혀 이 런으로 이어지지 않습니다(기록 $(gate_row_field "$r" '중단 기록'), 선택지 $(gate_row_field "$r" '선택지')) — 같은 질문에 이르면 다시 답해야 합니다"
 }
 
 gate_halt_answer_deferred() {

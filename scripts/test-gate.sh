@@ -69516,6 +69516,23 @@ case "$out" in
   *) bad "95d: 그 파견은 이어받지 못하는 답을 이름 대어 경고한다" "$out" ;;
 esac
 au15_wait R96P A1
+# 답의 운반이 문서 크기로 막혀 크기 기록에도 답이 섰고, 앞 답의 카드를 다시 받은 시도가
+# 멈췄다. 키의 마지막 답은 크기 기록의 답이라 앞 답은 들이지 않고 이름을 대어 경고한다.
+cp "$WORK/led96f.keep" "$LED96/$SRC96F.md"
+REC96Z="$STATE_LATE/cc-cmds/run/$SRC96F/halt/A1#9.md"
+printf '%s\n' "<!-- cc-pipeline-halt v1; writer=gate; reader=orchestrator; stage=A1#9; run=$SRC96F -->" \
+  '**스킬**: design-audit-unattended' '**스텝**: 파견 전 / 문서 크기' '**분류**: gate-unanswerable' \
+  '**질문 문면**: 문서를 정리할까요?' '**선택지**:' '- `정리 후 재파견` — 정리한다' '<!-- /cc-pipeline-halt v1 -->' > "$REC96Z"
+printf -- '- `중단 답` | 세그먼트=A1 | 중단 기록=%s | 스킬=design-audit-unattended | 선택지=정리 후 재파견 | 답한 주체=사람 | 근거=x | prev=x\n' "$REC96Z" >> "$LED96/$SRC96F.md"
+stop96 "$SRC96F" "$ln96f"
+run96 R96Z "$(prov96 "$SRC96F")"
+au15_dispatch R96Z "$STUB_AU_AUDIT" audit "$au96"
+case "$rc/$(carried96 R96Z)/$out" in
+  0/0/*"중단 답(그 원장 $ln96f 번째 줄)이 있지만 이 런으로 들여오지 않습니다"*"선택지 reject"*) ok "95d: 크기 기록의 답 뒤에 멈춘 앞 답은 이름 대어 경고한다" ;;
+  *) bad "95d: 크기 기록의 답 뒤에 멈춘 앞 답은 이름 대어 경고한다" "$rc/$(carried96 R96Z)/$out" ;;
+esac
+au15_wait R96Z A1
+rm -f "$REC96Z"
 cp "$WORK/led96f.keep" "$LED96/$SRC96F.md"
 stop96 "$SRC96F" "$ln96f"
 run96 R96F "$(prov96 "$SRC96F")"

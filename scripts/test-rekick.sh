@@ -565,6 +565,10 @@ fx_row 'stage-result' "세그먼트=A1" "스테이지=A1" "종류=implement" "�
 detect_case "3b 답을 실은 채 멈춘 스테이지" RKWSTOPC
 has "3b 답을 실은 채 멈춘 스테이지: 싣고 있던 답을 이월된 답으로 나열한다" "$OUT" \
   "이전 런 RKWSTOPC 의 이월된 중단 답 1건(A1#1.md: 적용)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#2.md"
+fx_row '중단 답' "세그먼트=A1" "중단 기록=$FX_RUN_DIR/halt/A1#2.md" "선택지=정리 후 재파견"
+detect_case "3b 뒤에 다른 답이 선 멈춘 답" RKWSTOPC
+hasnt "3b 뒤에 다른 답이 선 멈춘 답: 이어받지 않을 답을 이어받는다고 하지 않는다" "$OUT" "이월된 중단 답"
 
 # A record whose last answer the routing shift handed back waits on a person
 # again: the block the gate stamped with that answer's line names it, so the
