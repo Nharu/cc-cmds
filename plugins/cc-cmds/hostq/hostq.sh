@@ -119,6 +119,7 @@ HQ_TOKEN=""
 HQ_SEQ=0
 HQ_CHILD=""
 HQ_PENDING=""
+HQ_GO=0
 HQ_SIGGED=0
 
 hq_msg() {
@@ -1061,6 +1062,9 @@ hq_try_admit() {
   hq_decide "$now"
   [ "$HQ_CAND" = "$HQ_TICKET" ] || return 1
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
+  # Named before the file is placed: a signal from then on ends the wait through
+  # hq_on_wait_signal, which removes only the lease HQ_LEASE names.
+  HQ_LEASE=$HQ_TICKET
   if ! hq_put "$HQ_DIR/leases/$HQ_TICKET" "pid=$HQ_LEASE_PID
 fp=$HQ_LEASE_FP
 weight=$R_weight
@@ -1072,9 +1076,9 @@ arrived=$R_arrived
 admitted=$now
 role=${R_role:--}
 top=${R_top:--}"; then
+    HQ_LEASE=""
     return 1
   fi
-  HQ_LEASE=$HQ_TICKET
   hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   HQ_TICKET=""
   # The settle time waits for an admitted run's load to show; a light run has none.
@@ -1279,11 +1283,12 @@ hq_enqueue_wait() {
   hq_wait
 }
 
-# Passes signal $1 to the command; one that comes before the command started
-# is kept in HQ_PENDING and passed as soon as it has.
+# Passes signal $1 to the command. One that comes before the launcher was told
+# to become the command is kept in HQ_PENDING: it ends the run without starting
+# the command, or is passed once right after the launcher was told.
 hq_forward() {
   HQ_SIGGED=1
-  if [ -n "$HQ_CHILD" ]; then
+  if [ "$HQ_GO" = 1 ]; then
     kill "-$1" "$HQ_CHILD" 2>/dev/null || true
   else
     HQ_PENDING=$1
@@ -1291,7 +1296,7 @@ hq_forward() {
 }
 
 hq_cmd_run() {
-  local rc t0 t1 c0 c1 l0 w
+  local rc t0 t1 c0 c1 l0 w hs sig
   hq_parse_opts "$@"
   shift "$O_REST"
   [ "$#" -gt 0 ] || hq_usage
@@ -1328,12 +1333,50 @@ hq_cmd_run() {
   hq_child_ms
   c0=$HQ_CMS
   t0=$(hq_now)
-  if command -v perl >/dev/null 2>&1; then
-    CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$@" 0<&0 &
+  # Until it execs, a child of this shell is a copy of it with these traps still
+  # set, and a signal it gets then is lost. So the child first execs a launcher,
+  # which writes `up` and becomes the command only when it sees `go`; no signal
+  # is sent before `go` is written. The launcher ends without starting the
+  # command on `stop` (0), when this shell is gone (125) or when it cannot write
+  # `up` (126). Without a directory for the files the command starts at once,
+  # and a signal that comes in that moment can be lost. So a signal sent to the
+  # whole process group must not end the mktemp: it ignores them, and is tried
+  # once more for one that came before it did. This shell still notes the signal.
+  hs=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) \
+    || hs=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) \
+    || hs=""
+  if [ -z "$hs" ]; then
+    if command -v perl >/dev/null 2>&1; then
+      CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$@" 0<&0 &
+    else
+      CC_HOSTQ_LEASE=$HQ_LEASE "$@" 0<&0 &
+    fi
+    HQ_CHILD=$!
   else
-    CC_HOSTQ_LEASE=$HQ_LEASE "$@" 0<&0 &
+    if command -v perl >/dev/null 2>&1; then
+      CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; my $h = shift; my $pp = getppid; open(my $f, ">", "$h/up") or exit 126; close $f; until (-e "$h/go" || -e "$h/stop") { exit 125 unless kill 0, $pp; select(undef, undef, undef, 0.005); } exit 0 if -e "$h/stop"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$hs" "$@" 0<&0 &
+    else
+      CC_HOSTQ_LEASE=$HQ_LEASE sh -c 'h=$1; shift; pp=$PPID; : > "$h/up" || exit 126; while [ ! -e "$h/go" ] && [ ! -e "$h/stop" ]; do kill -0 "$pp" 2>/dev/null || exit 125; sleep 0.01; done; [ ! -e "$h/stop" ] || exit 0; exec "$@"' hq-launch "$hs" "$@" 0<&0 &
+    fi
+    HQ_CHILD=$!
+    while [ ! -e "$hs/up" ] && kill -0 "$HQ_CHILD" 2>/dev/null; do sleep 0.01; done
+    if [ -n "$HQ_PENDING" ]; then
+      : > "$hs/stop"
+      while :; do
+        HQ_SIGGED=0
+        wait "$HQ_CHILD"
+        [ "$HQ_SIGGED" = 1 ] || break
+      done
+      rm -rf "$hs"
+      trap - INT TERM HUP
+      hq_rm "$HQ_DIR/leases/$HQ_LEASE" || true
+      HQ_LEASE=""
+      case "$HQ_PENDING" in INT) sig=2 ;; HUP) sig=1 ;; *) sig=15 ;; esac
+      exit $((128 + sig))
+    fi
+    : > "$hs/go"
   fi
-  HQ_CHILD=$!
+  HQ_GO=1
   [ -z "$HQ_PENDING" ] || kill "-$HQ_PENDING" "$HQ_CHILD" 2>/dev/null || true
   while :; do
     HQ_SIGGED=0
@@ -1341,6 +1384,7 @@ hq_cmd_run() {
     rc=$?
     [ "$HQ_SIGGED" = 1 ] || break
   done
+  [ -z "$hs" ] || rm -rf "$hs"
   trap - INT TERM HUP
   t1=$(hq_now)
   hq_child_ms
