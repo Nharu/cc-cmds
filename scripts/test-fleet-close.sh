@@ -35,11 +35,19 @@ trap 'fx_reap; rm -rf "$WORK"' EXIT
 # run looks its credentials up in the login keychain, and the metrics and
 # halt-report rounds can file to a tracker. A suite that leaves one of these on
 # still passes, so all of them are off for the whole process, before the first
-# call. `claude` and `security` are stand-ins that write their call down, and
-# the case asserts that nobody called them.
+# call. `claude` is a stand-in that writes its call down, and the case asserts
+# that no round started and nobody called it. `CI` is cleared because it turns
+# the round off by itself, which would let the assertion pass without the switch.
+#
+# THE KEYCHAIN HAS NO SUCH ASSERTION: the gate puts the system directories ahead
+# of PATH, so on macOS a stand-in `security` is never the one that runs. The two
+# tokens keep the gate from asking, and the service name is one no keychain
+# holds, so a lookup that did happen would find nothing.
 CC_CMDS_ATTENTION=off
 export CC_CMDS_ATTENTION
+unset CI
 export CC_GATE_TOKEN_RO=fleet-close-ro-fixture CC_GATE_TOKEN_RW=fleet-close-rw-fixture
+export CC_GATE_KEYCHAIN=fleet-close-no-such-service
 export GH_CONFIG_DIR="$WORK/gh-offline" GH_HOST=invalid.invalid GH_TOKEN='' GITHUB_TOKEN='' \
   GH_ENTERPRISE_TOKEN='' GITHUB_ENTERPRISE_TOKEN='' GH_NO_UPDATE_NOTIFIER=1
 export XDG_CONFIG_HOME="$WORK/config" CC_GATE_PIN_SYNC_DISABLE=1
@@ -52,17 +60,16 @@ cat > "$WORK/bin/claude" <<'STUB'
 case " $* " in *' -p '*) printf 'claude -p\n' >> "$TEST_OUTSIDE_CALLS"; exit 1 ;; esac
 exit 0
 STUB
-cat > "$WORK/bin/security" <<'STUB'
-#!/bin/sh
-printf 'security %s\n' "$1" >> "$TEST_OUTSIDE_CALLS"
-exit 1
-STUB
 printf '#!/bin/sh\nprintf "%%s\\n" \x27{"fired":[],"close":[]}\x27\n' > "$WORK/bin/metrics-noop"
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/halt-stops-noop"
-chmod 755 "$WORK/bin/claude" "$WORK/bin/security" "$WORK/bin/metrics-noop" "$WORK/bin/halt-stops-noop"
+chmod 755 "$WORK/bin/claude" "$WORK/bin/metrics-noop" "$WORK/bin/halt-stops-noop"
 export PATH="$WORK/bin:$PATH" CC_CLAUDE_BIN="$WORK/bin/claude"
 export CC_METRICS_COLLECTOR="$WORK/bin/metrics-noop" CC_METRICS_FILING_FILE="$WORK/no-such-metrics-filing"
 export CC_HALT_STOPS="$WORK/bin/halt-stops-noop" CC_HALT_BACKLOG=
+# Opening a run copies the tagged rules of the developer's own CLAUDE.md, so the
+# source is a fixture with no tag.
+printf -- '- an untagged fixture rule\n' > "$WORK/personal-untagged.md"
+export CC_GATE_PERSONAL_RULES_SOURCE="$WORK/personal-untagged.md"
 
 # shellcheck source=../plugins/cc-cmds/orchestrator/liveness.sh
 . "$ORCH/liveness.sh"
@@ -225,7 +232,7 @@ ATTN="$XDG_STATE_HOME/cc-cmds/attention-round"
 check '아는 사본: 닫음이 주의 좌석 회차를 띄우지 않는다' \
   "$( (cd "$ATTN" && find . -type f | LC_ALL=C sort | tr '\n' ' ') ):$(jq -r '.["상태"]' "$ATTN/runs/20260101-abcdef01.json")" \
   './runs/20260101-abcdef01.json :열림'
-check '아는 사본: 모델도 키체인도 부르지 않는다' "$(cat "$TEST_OUTSIDE_CALLS")" ''
+check '아는 사본: 모델을 부르지 않는다' "$(cat "$TEST_OUTSIDE_CALLS")" ''
 
 # --- 모르는 사본 ------------------------------------------------------------
 fresh unknown
