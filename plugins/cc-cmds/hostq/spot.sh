@@ -530,7 +530,7 @@ sp_scan_text() {
 # shell text at depth $2 whose text as written is $1.
 sp_scan_words() {
   local raw=$1 depth=$2 piece=$3 n0 k w b str found i sub stripped
-  local -a orig
+  local -a orig own
   orig=("${HQ_W[@]}")
   for w in ${orig[@]+"${orig[@]}"}; do sp_double_word "$w"; done
   n0=${#orig[@]}
@@ -538,7 +538,9 @@ sp_scan_words() {
   k=$((n0 - ${#HQ_W[@]}))
   sp_lead_scan "$piece" ${orig[@]+"${orig[@]:0:k}"}
   if [ "$piece" = 1 ]; then
-    # A command substitution runs whatever word it sits in.
+    # A command substitution runs whatever word it sits in. Scanning its text
+    # loads other words into HQ_W, so this piece's own are put back after it.
+    own=(${HQ_W[@]+"${HQ_W[@]}"})
     for w in ${orig[@]+"${orig[@]}"}; do
       case "$w" in *'$('*) sub=${w#*'$('}; sp_scan_text "$sub" $((depth + 1)) ;; esac
       case "$w" in
@@ -549,6 +551,7 @@ sp_scan_words() {
           ;;
       esac
     done
+    HQ_W=(${own[@]+"${own[@]}"})
   fi
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   if [ "$piece" = 1 ]; then
