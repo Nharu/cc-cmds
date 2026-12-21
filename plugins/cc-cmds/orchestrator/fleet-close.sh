@@ -12,8 +12,11 @@
 # `닫음`, its deadline passed more than FLEET_CLOSE_GRACE_SECONDS ago, and its
 # deadline is not before the moment this job first ran on this host
 # (`close-armed-at`). The oldest deadlines go first, equal ones in byte order of
-# the run id, and the cycle takes the first FLEET_CLOSE_MAX_PER_CYCLE; the next
-# cycle meets the others again.
+# the run id, and the cycle stops once it has closed FLEET_CLOSE_MAX_PER_CYCLE;
+# the next cycle meets the others again. THE CAP COUNTS RUNS THAT CLOSED, not
+# runs that were tried: a run that cannot be closed keeps its deadline and is
+# met first in every cycle, so a few of those counted against the cap would keep
+# every run behind them open for good.
 #
 # WHO CLOSES. This program writes nothing in a run directory or a ledger. It
 # calls the gate copy the run itself is pinned to,
@@ -168,9 +171,11 @@ close_call_gate() {
   ) < /dev/null > /dev/null 2> "$CLOSE_LOCK/stderr"
 }
 
+CLOSE_COUNT=0
 close_one() {
   # close_one <pace-root> <now> <run id> <ledger> <manifest> <run-dir> — closes
-  # one candidate and records what came of it.
+  # one candidate and records what came of it. A run whose `done` is there after
+  # the call is one more in CLOSE_COUNT, whatever the gate's exit status.
   local gate="$6/plugin/cc-cmds/orchestrator/gate.sh" ledger="$4" verdict rc=0 detail
   if [ ! -f "$gate" ] || [ ! -x "$gate" ]; then
     close_record "$1" "$2" "$3" 닫지않음 고정사본없음 ""
@@ -185,6 +190,7 @@ close_one() {
     return 0
   fi
   close_call_gate "$gate" "$5" || rc=$?
+  [ ! -s "$6/done" ] || CLOSE_COUNT=$((CLOSE_COUNT + 1))
   detail=$(LC_ALL=C awk 'NF { l = $0 } END { print l }' "$CLOSE_LOCK/stderr")
   case "$rc" in
     0)
@@ -271,9 +277,9 @@ $census
 EOF
 
   [ -n "$candidates" ] || return "$failed"
-  candidates=$(printf '%s' "$candidates" | LC_ALL=C sort -t "$tab" -k1,1n -k2,2 \
-    | head -n "$FLEET_CLOSE_MAX_PER_CYCLE")
+  candidates=$(printf '%s' "$candidates" | LC_ALL=C sort -t "$tab" -k1,1n -k2,2)
   while IFS=$tab read -r deadline id ledger manifest dir; do
+    [ "$CLOSE_COUNT" -lt "$FLEET_CLOSE_MAX_PER_CYCLE" ] || break
     close_one "$pace" "$now" "$id" "$ledger" "$manifest" "$dir" || failed=1
   done <<EOF
 $candidates

@@ -259,7 +259,7 @@ cycle
 check '원장 없는 런: 두 번째 주기에 줄 수가 그대로다' "$(called):$(row_count)" :1
 
 # --- 게이트의 종료 코드 -----------------------------------------------------
-# The cap would hide all but three, so each run has a host of its own.
+# Each run has a host of its own, so the row read back is that run's.
 outcome() {
   # outcome <name> <want> <안다|모른다> <exit> [<done text>]
   fresh "outcome-$pass-$fail"
@@ -365,6 +365,40 @@ check '한 주기는 마감이 이른 순, 같으면 런 id 순으로 셋을 닫
 : > "$TEST_CLOSE_CALLS"
 cycle
 check '다음 주기가 남은 런을 닫는다' "$(called):$(row_count)" '20260101-000000e1 20260101-000000e5 :5'
+
+# Five runs that stay open, one per way of staying open, all with older
+# deadlines than the runs that can close.
+fresh cap-open
+mk 20260101-00000e01 "$OLD"; rm -rf "$FX_RUN_DIR/plugin"
+mk 20260101-00000e02 "$((OLD + 1))" 모른다 2
+mk 20260101-00000e03 "$((OLD + 2))" 안다 3
+mk 20260101-00000e04 "$((OLD + 3))" 안다 7
+mk 20260101-00000e05 "$((OLD + 4))" 안다 0
+mk 20260101-00000e06 "$((OLD + 5))"
+mk 20260101-00000e07 "$((OLD + 6))"
+mk 20260101-00000e08 "$((OLD + 7))"
+mk 20260101-00000e09 "$((OLD + 8))"
+cycle
+check '닫을 수 없는 런은 상한을 쓰지 않아 그 뒤의 셋이 닫힌다' "$(rows)" \
+  '20260101-00000e01 닫지않음 고정사본없음
+20260101-00000e02 닫지않음 함대호출모름
+20260101-00000e03 닫지않음 게이트거절
+20260101-00000e04 실패 게이트종료7
+20260101-00000e05 실패 done없음
+20260101-00000e06 닫음 -
+20260101-00000e07 닫음 -
+20260101-00000e08 닫음 -'
+cycle
+check '닫을 수 없는 런이 남아 있어도 다음 주기가 남은 런을 닫는다' "$(rows | sed -n '9,$p')" \
+  '20260101-00000e09 닫음 -'
+fresh cap-done
+mk 20260101-00000e11 "$OLD" 안다 7 '종단 — 대역'
+mk 20260101-00000e12 "$((OLD + 1))"
+mk 20260101-00000e13 "$((OLD + 2))"
+mk 20260101-00000e14 "$((OLD + 3))"
+cycle
+check '게이트가 실패로 끝났어도 done 을 쓴 런은 상한에 든다' "$(called)" \
+  '20260101-00000e11 20260101-00000e12 20260101-00000e13 '
 
 # --- 끄기 파일 --------------------------------------------------------------
 fresh off
