@@ -14305,7 +14305,8 @@ gate_visual_redispatch_why() {
   #   decides the stage's next batch instead: a batch is left to ask or an
   #   approved screen's approval was given by no answer of this run, no other
   #   screen a person approved still waits on the design document, the latest
-  #   `시각-판정` record has a person's answer, and no `발행하지 않음` stands.
+  #   `시각-판정` record has a person's answer, and neither a design system
+  #   refusal nor a `발행하지 않음` stands.
   # A step whose last row ended any other way is not this rule's to judge.
   local key="$1" k="$2" last vend why dep vkey='' vlast vln pln
   last=$(gate_run_scope_last_row "$key" "$k")
@@ -14346,7 +14347,7 @@ gate_visual_redispatch_why() {
           return 0
         fi
         if visual_sidecar_per_screen "${DOC:-}" || [ -n "$(visual_publish_stale_screens "${DOC:-}")" ]; then
-          printf '발행 단계 %s 는 정상 완료했고, 그 뒤 생성 단계%s 가 정상 완료한 행이 없습니다 — 같은 런에서 다시 띄우는 것은 생성 단계가 새 화면을 만든 뒤, 또는 다음 배치에 물을 화면이 있고, 사람 답으로 승인된 화면의 설계 문서 반영이 끝났고, 가장 마지막 시각-판정 기록에 사람이 답했고, 발행하지 않음 답이 서 있지 않을 때뿐입니다 — 서지 않은 조건: %s' \
+          printf '발행 단계 %s 는 정상 완료했고, 그 뒤 생성 단계%s 가 정상 완료한 행이 없습니다 — 같은 런에서 다시 띄우는 것은 생성 단계가 새 화면을 만든 뒤, 또는 다음 배치에 물을 화면이 있고, 사람 답으로 승인된 화면의 설계 문서 반영이 끝났고, 가장 마지막 시각-판정 기록에 사람이 답했고, 디자인 시스템 거부나 발행하지 않음 답이 서 있지 않을 때뿐입니다 — 서지 않은 조건: %s' \
             "$key" "${vkey:+ $vkey}" "${why#"$VISUAL_REDISPATCH_NOT_BUNDLE" }"
           return 1
         fi
@@ -42843,12 +42844,12 @@ gate_row_stamp_at_or_above() {
 gate_visual_halt_refusal() {
   # gate_visual_halt_refusal — the run's standing refusal from the visual
   # publish stage, as `<상태>\t<중단 기록>\t<선택지>`: the last `중단 답` row a
-  # person wrote to a `시각-판정` or `발행-실패` record of `S2P`, when it chose
-  # `거부` (state `거부`) or `발행하지 않음` (state `무효`). Nothing when the
-  # last such answer was anything else, or there is none: a later `승인`
-  # supersedes an earlier refusal. The `시각-판정` answers are read screen by
-  # screen whatever line the sidecar carries, so a later batch's answer
-  # supersedes only the screens it names. The reader is the driver's
+  # person wrote to a `시각-판정`, `디자인-시스템-판정` or `발행-실패` record of
+  # `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음` (state
+  # `무효`). Nothing when the last such answer was anything else, or there is
+  # none: a later `승인` supersedes an earlier refusal. The `시각-판정` answers
+  # are read screen by screen whatever line the sidecar carries, so a later
+  # batch's answer supersedes only the screens it names. The reader is the driver's
   # (`visual_publish_standing_refusal`), so the approval verdict both of them
   # print fails on the same refusal this close stands on.
   visual_publish_standing_refusal
