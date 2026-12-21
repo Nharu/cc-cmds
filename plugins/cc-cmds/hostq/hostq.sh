@@ -144,8 +144,16 @@ HQ_NOTED=""
 HQ_START_FILE=""
 HQ_START_REST=""
 
+# Called after a printf of this shell that may have failed. bash 3.2 keeps the
+# bytes a failed write left behind and puts them before the next output, that of
+# a command substitution included, so a clock read next would not be a number.
+# This sends them to /dev/null; a printf of nothing would not.
+hq_drop_unwritten() {
+  echo > /dev/null
+}
+
 hq_msg() {
-  printf 'hostq: %s\n' "$1" >&2
+  printf 'hostq: %s\n' "$1" >&2 || hq_drop_unwritten
 }
 
 # A test stand-in: the value of variable $1, or the content of the file it
@@ -309,6 +317,7 @@ hq_put() {
   local tmp
   tmp=$(mktemp "${1%/*}/.tmp.XXXXXX" 2>/dev/null) || return 1
   if printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$1"; then return 0; fi
+  hq_drop_unwritten
   rm -f "$tmp"
   return 1
 }
@@ -325,7 +334,7 @@ hq_rm() {
 hq_bypass() {
   local d=${2//[$'\t\n']/ }
   [ -d "$HQ_DIR" ] || return 0
-  printf '%s\t%s\t%s\n' "$(hq_now)" "$1" "$d" >> "$HQ_DIR/bypass.log" 2>/dev/null || true
+  printf '%s\t%s\t%s\n' "$(hq_now)" "$1" "$d" >> "$HQ_DIR/bypass.log" 2>/dev/null || hq_drop_unwritten
 }
 
 # 0 when the store is usable; else HQ_BROKEN says why. A `starts` that cannot be
@@ -599,11 +608,13 @@ hq_key_sha() {
 
 # Fills what a start record says of this request and is still empty: the time it
 # was made, its repository and the hash of its key. The time is `--arrived`, cut
-# to now, else now less the seconds this engine has run.
+# to now, else now less the seconds this engine has run. A clock that reads as no
+# number leaves everything empty for the next call.
 hq_note_fill() {
   local now
   if [ -z "$HQ_ASKED" ]; then
     now=$(hq_now)
+    case "$now" in ''|*[!0-9]*) return 0 ;; esac
     HQ_ASKED=$((now - (SECONDS - HQ_S0)))
     if [ -n "${O_ARRIVED:-}" ]; then
       HQ_ASKED=$now
@@ -621,9 +632,12 @@ hq_note_fill() {
 
 # Sets HQ_START_FILE and HQ_START_REST, the columns after the event, for event
 # $1 at $2 of a request made at $3 with weight $4, light $5, kind $6, repository
-# $7 and key hash $8.
+# $7 and key hash $8. 1 when either time is not a number: an arithmetic error
+# would end this shell, and the run with it.
 hq_start_line() {
   local tab=$'\t' place=-
+  case "$2" in ''|*[!0-9]*) return 1 ;; esac
+  case "$3" in ''|*[!0-9]*) return 1 ;; esac
   [ "$1" != 시작 ] || place=맥
   hq_ym "$2"
   HQ_START_FILE="$HQ_DIR/starts/$HQ_YM.tsv"
@@ -636,8 +650,8 @@ hq_start_line() {
 hq_note() {
   [ -z "$HQ_NOTED" ] || return 0
   hq_note_fill
-  hq_start_line "$1" "$2" "$HQ_ASKED" "${HQ_WEIGHT:-1}" "${HQ_LIGHT:-0}" "${O_KIND:--}" "$HQ_ORIGIN" "$HQ_KEY_SHA"
-  { printf 'v1\t%s\t%s\n' "${HQ_NOTED:=$1}" "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || true
+  hq_start_line "$1" "$2" "$HQ_ASKED" "${HQ_WEIGHT:-1}" "${HQ_LIGHT:-0}" "${O_KIND:--}" "$HQ_ORIGIN" "$HQ_KEY_SHA" || return 0
+  { printf 'v1\t%s\t%s\n' "${HQ_NOTED:=$1}" "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
 }
 
 # Writes the `포기` record of the reaped ticket in the R_ variables. None for a
@@ -647,8 +661,8 @@ hq_note_reaped() {
   case "$R_asked" in ''|*[!0-9]*) return 0 ;; esac
   hq_holder_gone "$R_pid" "${R_fp// /_}" || return 0
   hq_key_sha "$R_key"
-  hq_start_line 포기 "$(hq_now)" "$R_asked" "$R_weight" "$R_light" "${R_kind:--}" "${R_repo:--}" "$HQ_SHA"
-  { printf 'v1\t%s\t%s\n' 포기 "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || true
+  hq_start_line 포기 "$(hq_now)" "$R_asked" "$R_weight" "$R_light" "${R_kind:--}" "${R_repo:--}" "$HQ_SHA" || return 0
+  { printf 'v1\t%s\t%s\n' 포기 "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
 }
 
 # Removes the tickets and leases whose owners are gone, each with a

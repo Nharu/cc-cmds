@@ -1490,6 +1490,38 @@ rc=$?
 [[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s3.err" ]] \
   && ok "starts: a record that cannot be written changes nothing else" || bad "starts: a record that cannot be written changes nothing else" "rc=$rc out=[$out] $(cat "$work/s3.err")"
 
+# A write that fails after its file was opened. With a file size limit of 0 every
+# write of the engine to a file does, standard error included, so the queue is
+# broken and the run goes ahead without a lease.
+no_room() { bash -c 'trap "" XFSZ; ulimit -f 0; exec bash "$@"' _ "$engine" "$@"; }
+fresh
+out=$(no_room run -- sh -c 'echo ran; exit 3' 2> "$work/s4.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == ran ]] && ok "starts: a run whose every write fails still runs its command" || bad "starts: a run whose every write fails still runs its command" "rc=$rc out=[$out]"
+fresh
+out=$(no_room acquire --owner-pid "$$" 2> "$work/s4.err")
+rc=$?
+[[ "$rc" == 0 && -z "$out" ]] && ok "starts: an acquire whose every write fails exits 0" || bad "starts: an acquire whose every write fails exits 0" "rc=$rc out=[$out]"
+
+# Only the append of the start record fails: its file is /dev/full or, on a host
+# without one, descriptor 9, a pipe nobody reads.
+mkfifo "$work/unread"
+exec 8<> "$work/unread" 9> "$work/unread" 8>&-
+no_append() {
+  fresh
+  mkdir -p "$CC_HOSTQ_DIR/starts"
+  if [[ -e /dev/full ]]; then ln -s /dev/full "$CC_HOSTQ_DIR/starts/197001.tsv"; else ln -s /dev/fd/9 "$CC_HOSTQ_DIR/starts/197001.tsv"; fi
+  out=$(trap '' PIPE; bash "$engine" "$@" 2> "$work/s5.err")
+  rc=$?
+}
+no_append run --key k -- sh -c 'echo ran; exit 3'
+[[ "$rc" == 3 && "$out" == ran && ! -s "$work/s5.err" && "$(leases)" == 0 && -s "$CC_HOSTQ_DIR/durations/exact/k" ]] \
+  && ok "starts: a run whose record fails to append ends as its command did" || bad "starts: a run whose record fails to append ends as its command did" "rc=$rc out=[$out] $(cat "$work/s5.err")"
+no_append acquire --owner-pid "$$"
+[[ "$rc" == 0 && -z "$out" && "$(leases)" == 1 && "$(grep -vc '^hostq: ' "$work/s5.err")" == 0 ]] \
+  && ok "starts: an acquire whose record fails to append takes its lease" || bad "starts: an acquire whose record fails to append takes its lease" "rc=$rc out=[$out] $(cat "$work/s5.err")"
+exec 9>&-
+
 # repo_case <name> <want> <url>: the repository column for an origin of <url>.
 repo_case() {
   origin_repo "$work/orgc" "$3"
