@@ -16,7 +16,8 @@
 # encodes `/` when it names a file after it. The repository is the git top
 # level, and for a linked worktree the top level of its main checkout, so the
 # same command has one key in every worktree. After a queued verdict HQ_V_WEIGHT
-# holds the weight a repository declaration gave it (empty: none), and
+# holds its declared weight (empty: none): the repository's `weight` line, else
+# 1 for a package install (`npm|pnpm|yarn ci|install|i`), and
 # HQ_V_ROLE the role the command's shape gives it: `serve` for a dev server
 # (`npm|pnpm|yarn run|run-script dev*`, `pnpm|yarn dev`, `next dev` bare or
 # after `npx`/`pnpm exec`), `client` for `playwright test` (bare or after
@@ -25,10 +26,18 @@
 # `queued` line or a device); a `pass` verdict, an `exclude` included, has none.
 #
 # A whole command line or `bash -c` string with several queued pieces gets one
-# verdict: the weight key and weight of the first, and the device keys of all
-# of them, joined by commas, since the run may use any of those devices. Its
-# role is empty: a client joins a server's lease without a lease of its own, so
-# another heavy piece on the same line must not ride along.
+# verdict: the weight key of the heaviest (the first of equals), its weight, and
+# the device keys of all of them, joined by commas, since the run may use any of
+# those devices. A piece with no declared weight counts as heavier than any
+# number, and leaves the verdict's weight empty for the engine to find by that
+# piece's key; a device operation with no declared weight counts as 1. The
+# verdict's role is empty: a client joins a server's lease without a lease of
+# its own, so another heavy piece on the same line must not ride along.
+#
+# HQ_V_DEVOP is 1 when every queued piece is a device operation, else empty: an
+# `adb` piece that holds a device, or `xcrun simctl boot|install|launch`, that no
+# repository `weight` declaration matches. Such a run takes the command default
+# weight 1 in the engine until a measured weight exists.
 #
 # A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
 # newlines. Quotes are removed from the words; separators inside quotes and
@@ -45,7 +54,10 @@
 # A glob is matched as a shell `case` pattern against the whole stripped argv
 # joined by single spaces. `exclude` comes first, then the repository's
 # `queued`, then the built-in list; `weight` and `device` set the weight and
-# the device of a queued piece they match.
+# the device of a queued piece they match. A `make` piece with several targets
+# is matched once per target, against the argv without the other targets, for
+# everything but `device`: it is queued when any target is, and its weight is
+# the heaviest queued target's by the rule for several pieces.
 
 HQ_US=$'\037'
 
@@ -467,31 +479,57 @@ _hq_role_of() {
   return 0
 }
 
+# Sets HQ_MT to the indexes in HQ_W of the targets of a `make` command.
+_hq_make_targets() {
+  local w i=1
+  HQ_MT=()
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$i]}
+    i=$((i + 1))
+    case "$w" in
+      -C|-f|-I|-o|-W|--directory|--file|--makefile|--include-dir|--old-file|--what-if) i=$((i + 1)) ;;
+      -j|-l)
+        case "${HQ_W[$i]:-}" in ''|*[!0-9.]*) ;; *) i=$((i + 1)) ;; esac
+        ;;
+      -*) ;;
+      *=*) ;;
+      *) HQ_MT+=("$((i - 1))") ;;
+    esac
+  done
+}
+
+# 0 when make target $1 is on the built-in list.
+_hq_make_heavy() {
+  case "$1" in test*|check*|build*) return 0 ;; esac
+  return 1
+}
+
+# 0 when HQ_W is `npm|pnpm|yarn ci|install|i`. For these three commands it
+# leaves HQ_SUB and HQ_SUBI on the subcommand, except for `pnpm exec`, whose
+# words after `exec` name a command of its own.
+_hq_install_sub() {
+  local b=${HQ_W[0]##*/}
+  case "$b" in npm|pnpm|yarn) ;; *) return 1 ;; esac
+  if [ "$b" = pnpm ] && [ "${HQ_W[1]:-}" = exec ]; then return 1; fi
+  _hq_sub 1 "--prefix -C --dir --filter -F --workspace -w"
+  case "$HQ_SUB" in ci|install|i) return 0 ;; esac
+  return 1
+}
+
 # 0 when HQ_W is on the built-in list of test and build commands.
 hq_default_match() {
-  local b w i targets=0
+  local b w i
   b=${HQ_W[0]##*/}
   case "$b" in
     make|gmake)
-      i=1
-      while [ "$i" -lt "${#HQ_W[@]}" ]; do
-        w=${HQ_W[$i]}
+      _hq_make_targets
+      [ "${#HQ_MT[@]}" -gt 0 ] || return 0
+      i=0
+      while [ "$i" -lt "${#HQ_MT[@]}" ]; do
+        if _hq_make_heavy "${HQ_W[${HQ_MT[$i]}]}"; then return 0; fi
         i=$((i + 1))
-        case "$w" in
-          -C|-f|-I|-o|-W|--directory|--file|--makefile|--include-dir|--old-file|--what-if) i=$((i + 1)) ;;
-          -j|-l)
-            case "${HQ_W[$i]:-}" in ''|*[!0-9.]*) ;; *) i=$((i + 1)) ;; esac
-            ;;
-          -*) ;;
-          *=*) ;;
-          *)
-            targets=1
-            case "$w" in test*|check*|build*) return 0 ;; esac
-            ;;
-        esac
       done
-      [ "$targets" = 0 ]
-      return
+      return 1
       ;;
     npm|pnpm|yarn)
       if [ "$b" = pnpm ] && [ "${HQ_W[1]:-}" = exec ]; then
@@ -499,9 +537,9 @@ hq_default_match() {
         [ -n "$HQ_SUB" ] && _hq_runner_at "$HQ_SUBI" && ! _hq_watch_at "$HQ_SUBI"
         return
       fi
-      _hq_sub 1 "--prefix -C --dir --filter -F --workspace -w"
+      if _hq_install_sub; then return 0; fi
       case "$HQ_SUB" in
-        test|build|ci|install|i) return 0 ;;
+        test|build) return 0 ;;
         dev) [ "$b" != npm ]; return ;;
         run|run-script)
           _hq_sub $((HQ_SUBI + 1)) ""
@@ -804,13 +842,62 @@ hq_key() {
 
 # --- verdicts --------------------------------------------------------------------------
 
+# The rank of a queued piece with no declared weight: above every weight a
+# declaration can give, which has six digits at most.
+HQ_RANK_UNKNOWN=1000000
+
+# Sets HQ_RANK to how heavy a queued piece counts, from its declared weight $1
+# and its device-operation mark $2.
+_hq_rank() {
+  if [ -n "$1" ]; then
+    HQ_RANK=$1
+  elif [ "$2" = 1 ]; then
+    HQ_RANK=1
+  else
+    HQ_RANK=$HQ_RANK_UNKNOWN
+  fi
+}
+
+# 0 when any target of the `make` command in HQ_W, whose targets are at the
+# indexes in HQ_MT, is queued. Each target is matched against the declarations
+# and the built-in list as the argv without the other targets. HQ_V_WEIGHT gets
+# the weight of the heaviest queued target.
+_hq_make_verdict() {
+  local t i j skip words line weight best=0
+  local IFS=' '
+  for t in "${HQ_MT[@]}"; do
+    words=()
+    i=0
+    while [ "$i" -lt "${#HQ_W[@]}" ]; do
+      skip=0
+      for j in "${HQ_MT[@]}"; do
+        if [ "$j" = "$i" ] && [ "$j" != "$t" ]; then skip=1; fi
+      done
+      [ "$skip" = 1 ] || words+=("${HQ_W[$i]}")
+      i=$((i + 1))
+    done
+    line="${words[*]}"
+    if _hq_decl_match exclude "$line"; then continue; fi
+    _hq_decl_match queued "$line" || _hq_make_heavy "${HQ_W[$t]}" || continue
+    weight=""
+    if _hq_decl_match weight "$line"; then weight=${HQ_DV[$HQ_DI]}; fi
+    _hq_rank "$weight" ""
+    if [ "$HQ_RANK" -gt "$best" ]; then
+      best=$HQ_RANK
+      HQ_V_WEIGHT=$weight
+    fi
+  done
+  [ "$best" -gt 0 ]
+}
+
 # The verdict of the words in HQ_W run from directory $1, at `bash -c` depth
-# $2, in HQ_V; HQ_V_WEIGHT and HQ_V_ROLE as above.
+# $2, in HQ_V; HQ_V_WEIGHT, HQ_V_ROLE and HQ_V_DEVOP as above.
 _hq_verdict() {
-  local cwd=$1 depth=$2 w0 b i w str="" found=0 out rest joined queued=0
+  local cwd=$1 depth=$2 w0 b i w str="" found=0 out rest joined queued=0 devop="" nt=0
   HQ_V=pass
   HQ_V_WEIGHT=""
   HQ_V_ROLE=""
+  HQ_V_DEVOP=""
   hq_strip
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   w0=${HQ_W[0]}
@@ -832,13 +919,16 @@ _hq_verdict() {
       done
       if [ "$found" = 1 ]; then
         [ "$depth" -lt 1 ] || return 0
-        # The `w=` and `r=` marks keep the line breaks when the weight or the
-        # role is empty; a command substitution drops trailing ones.
-        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE")
+        # The `w=`, `r=` and `d=` marks keep the line breaks when the weight,
+        # the role or the device-operation mark is empty; a command
+        # substitution drops trailing ones.
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s\nd=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE" "$HQ_V_DEVOP")
         HQ_V=${out%%$'\n'*}
         rest=${out#*$'\n'w=}
-        HQ_V_WEIGHT=${rest%$'\n'r=*}
-        HQ_V_ROLE=${rest##*$'\n'r=}
+        HQ_V_WEIGHT=${rest%%$'\n'r=*}
+        rest=${rest#*$'\n'r=}
+        HQ_V_ROLE=${rest%%$'\n'd=*}
+        HQ_V_DEVOP=${rest##*$'\n'd=}
         return 0
       fi
       ;;
@@ -848,28 +938,50 @@ _hq_verdict() {
   unset IFS
   hq_toplevel "$cwd" || true
   hq_decl_load "$HQ_TOP"
-  if _hq_decl_match exclude "$joined"; then return 0; fi
-  if _hq_decl_match queued "$joined" || hq_default_match; then queued=1; fi
+  case "$b" in make|gmake) _hq_make_targets; nt=${#HQ_MT[@]} ;; esac
+  if [ "$nt" -gt 1 ]; then
+    _hq_make_verdict || return 0
+    queued=1
+  else
+    if _hq_decl_match exclude "$joined"; then return 0; fi
+    if _hq_decl_match queued "$joined" || hq_default_match; then queued=1; fi
+  fi
   hq_device
-  [ -z "$HQ_DEV" ] || queued=1
+  if [ -n "$HQ_DEV" ]; then
+    queued=1
+    # hq_device holds a device for `xcrun` only on simctl boot|install|launch.
+    case "$b" in adb|xcrun) devop=1 ;; esac
+  fi
   [ "$queued" = 1 ] || return 0
   if _hq_decl_match device "$joined"; then HQ_DEV=${HQ_DV[$HQ_DI]}; fi
   [ "$HQ_DEV" != - ] || HQ_DEV=""
-  if _hq_decl_match weight "$joined"; then HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}; fi
+  if [ "$nt" -gt 1 ]; then
+    :
+  elif _hq_decl_match weight "$joined"; then
+    HQ_V_WEIGHT=${HQ_DV[$HQ_DI]}
+    devop=""
+  elif _hq_install_sub; then
+    HQ_V_WEIGHT=1
+  fi
+  HQ_V_DEVOP=$devop
   hq_key "$HQ_TOP" "$joined"
   HQ_V="queued $HQ_KEY ${HQ_DEV:--}"
   _hq_role_of
   return 0
 }
 
-# The verdict of command line $1 run as one, in HQ_V: the weight key and weight
-# of its first queued piece, the devices of all its queued pieces, and the role
-# of its queued piece when it has exactly one.
+# The verdict of command line $1 run as one, in HQ_V: the weight key of its
+# heaviest queued piece (the first of equals), the devices of all its queued
+# pieces, and the role of its queued piece when it has exactly one. HQ_V_WEIGHT
+# is that piece's rank, or empty when the piece has no declared weight.
+# HQ_V_DEVOP is 1, and the weight empty, only when every queued piece is a
+# device operation.
 _hq_text_verdict() {
-  local text=$1 cwd=$2 depth=$3 i=0 key="" weight="" role="" nq=0 devs="" rest d
+  local text=$1 cwd=$2 depth=$3 i=0 key="" rank=0 role="" nq=0 devs="" rest d allop=1
   HQ_V=pass
   HQ_V_WEIGHT=""
   HQ_V_ROLE=""
+  HQ_V_DEVOP=""
   hq_split "$text" || return 0
   while [ "$i" -lt "$HQ_N" ]; do
     _hq_load_words "$i"
@@ -878,11 +990,13 @@ _hq_text_verdict() {
       queued\ *)
         rest=${HQ_V#queued }
         d=${rest#* }
-        if [ -z "$key" ]; then
+        _hq_rank "$HQ_V_WEIGHT" "$HQ_V_DEVOP"
+        if [ "$HQ_RANK" -gt "$rank" ]; then
           key=${rest%% *}
-          weight=$HQ_V_WEIGHT
+          rank=$HQ_RANK
           role=$HQ_V_ROLE
         fi
+        [ "$HQ_V_DEVOP" = 1 ] || allop=0
         nq=$((nq + 1))
         case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
         ;;
@@ -890,10 +1004,17 @@ _hq_text_verdict() {
     i=$((i + 1))
   done
   HQ_V=pass
-  HQ_V_WEIGHT=$weight
+  HQ_V_WEIGHT=""
   HQ_V_ROLE=""
   [ "$nq" != 1 ] || HQ_V_ROLE=$role
-  [ -z "$key" ] || HQ_V="queued $key ${devs:--}"
+  HQ_V_DEVOP=""
+  [ -n "$key" ] || return 0
+  HQ_V="queued $key ${devs:--}"
+  if [ "$allop" = 1 ]; then
+    HQ_V_DEVOP=1
+  elif [ "$rank" != "$HQ_RANK_UNKNOWN" ]; then
+    HQ_V_WEIGHT=$rank
+  fi
   return 0
 }
 

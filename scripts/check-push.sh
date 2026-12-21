@@ -69,6 +69,19 @@
 # failed) ends 1 before any item runs, with `check-push: 유도 실패 — <step>`
 # and no stamp.
 #
+# WHERE A RUN RUNS. `make check-push` sets CC_CHECK_PUSH_ROUTE=1, and a run with
+# it decides its place before it checks anything. It first offers the run to
+# scripts/check-push-remote.sh, which runs the same command on the same commit
+# on a remote host this host declares and copies the stamp back: any exit code
+# but 75 is the run's own and ends it here. With 75 (no remote, or the remote
+# could not take or finish the run), or without that script, the run goes
+# through the host queue itself, `bash plugins/cc-cmds/hostq/hostq.sh run
+# --kind <무인|대화형> --weight <CHECK_PUSH_JOBS> -- bash scripts/check-push.sh
+# run`, since `.cc-hostq` leaves `make check-push` out of the queue so that a
+# run the remote takes waits for nothing; without that engine it runs at once.
+# A run without CC_CHECK_PUSH_ROUTE=1, and items and verify, run where they
+# are called.
+#
 # Usage:
 #   bash scripts/check-push.sh run         check in a clean clone, stamp on pass
 #   bash scripts/check-push.sh items       run the goals, the sections and
@@ -134,6 +147,15 @@
 #                           CC_CHECK_PUSH_REQUIRED_CONTEXTS (the required
 #                           checks, comma-separated, 없음 for none, 판정불가
 #                           for a failed read, read instead of gh)
+#   CC_CHECK_PUSH_ROUTE     1 lets run choose its place (see WHERE A RUN RUNS);
+#                           the Makefile target sets it
+#   CC_CHECK_PUSH_REMOTE_CMD  the remote runner (default
+#                           scripts/check-push-remote.sh) and
+#   CC_CHECK_PUSH_HOSTQ     the queue engine (default
+#                           plugins/cc-cmds/hostq/hostq.sh); the self-test
+#                           swaps in doubles through both. An unattended run
+#                           (CC_PIPELINE_RUN_ID set) ignores both, and
+#                           CC_CHECK_PUSH_REMOTE_SSH, and says so
 #   CC_CHECK_PUSH_KEEP      0 turns the output keep below off
 #   CC_CHECK_PUSH_KEEP_DIR  the keep directory (default: cc-cmds/check-push-out
 #                           under ${XDG_STATE_HOME:-$HOME/.local/state})
@@ -2157,6 +2179,10 @@ EOF
   if [ "$rc" = "0" ] && [ "$(stamp_count)" = "1" ]; then ok "(3) 통과하면 도장이 하나 생긴다"; else bad "(3) 통과하면 도장이 하나 생긴다" "rc=$rc stamps=$(stamp_count) $out"; fi
   out=$(cvrun); rc=$?
   check "(3) 도장 뒤 verify 는 0" "$rc" "0"
+  # The line check-push-remote.sh adds to a stamp it brings back.
+  printf '원격=있음\n' >> "$stamp"
+  out=$(cvrun); rc=$?
+  check "(3) 원격=있음 줄이 붙은 도장도 verify 는 0" "$rc" "0"
   check "(3) 임시 복제본에서 lint, readme, check-cheap 을 차례로 부른다" "$(sed -n 's/^bundle:\([^|]*\)|.*$/\1/p' "$T/order.log" | tr '\n' ' ')" "lint readme check-cheap "
   check "F13 무인 런이 아니면 합침=안함 이고 head 트리를 시험한다" "$(check_push_field "$stamp" 합침) $(check_push_field "$stamp" tested_tree) $(check_push_field "$stamp" base출처)" "안함 $th 없음"
   (cd "$W" && sgit commit -q --amend -m 'H, reworded')
@@ -2408,6 +2434,10 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   hand_stamp 합침 FETCH_HEAD 없음
   out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
   check "F18 무인 런의 합침·FETCH_HEAD·대역=없음 → 0" "$rc" "0"
+  printf '원격=있음\n' >> "$stamp"
+  out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
+  check "F18 원격=있음 줄이 붙은 도장도 무인 verify 는 0" "$rc" "0"
+  hand_stamp 합침 FETCH_HEAD 없음
 
   # --- F48 무인 실행의 출력 보존 -----------------------------------------------------
   # kp <name> <verb> <env>... runs the verb with stdout and stderr in files of
@@ -3871,6 +3901,43 @@ EOF
   out=$(cvrun); rc=$?
   check "(5) 트리를 바꾼 새 커밋은 verify 실패" "$rc" "1"
 
+  # --- F52 자리 고르기 ------------------------------------------------------------------
+  # Doubles: a remote runner that ends with the code in its file, and a queue
+  # engine that records its arguments and runs what follows `--`.
+  printf '#!/usr/bin/env bash\nprintf "remote\\n" >> "%s/route.log"\nexit "$(cat "%s/remote-rc")"\n' "$T" "$T" > "$T/bin/remote"
+  printf '#!/usr/bin/env bash\nprintf "hostq %%s\\n" "$*" >> "%s/route.log"\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n' "$T" > "$T/bin/hostq"
+  chmod +x "$T/bin/remote" "$T/bin/hostq"
+  r52() { : > "$T/route.log"; : > "$T/order.log"; (cd "$W" && env CC_CHECK_PUSH_REMOTE_CMD="$T/bin/remote" CC_CHECK_PUSH_HOSTQ="$T/bin/hostq" "$@" bash "$self" run 2>&1); }
+  printf '0\n' > "$T/remote-rc"
+  out=$(r52); rc=$?
+  check "F52 CC_CHECK_PUSH_ROUTE 없이는 원격도 큐도 부르지 않는다" "$rc $(wc -l < "$T/route.log" | tr -d ' ') $(grep -c '^bundle:' "$T/order.log")" "0 0 3"
+  out=$(r52 CC_CHECK_PUSH_ROUTE=1); rc=$?
+  check "F52 원격이 0 으로 끝나면 여기서는 검사하지 않고 0" "$rc $(cat "$T/route.log") $(grep -c '^bundle:' "$T/order.log")" "0 remote 0"
+  printf '1\n' > "$T/remote-rc"
+  out=$(r52 CC_CHECK_PUSH_ROUTE=1); rc=$?
+  check "F52 원격의 실패는 그 종료 코드로 끝난다" "$rc $(grep -c '^hostq' "$T/route.log") $(grep -c '^bundle:' "$T/order.log")" "1 0 0"
+  printf '75\n' > "$T/remote-rc"
+  out=$(r52 CC_CHECK_PUSH_ROUTE=1); rc=$?
+  check "F52 원격이 75 면 큐를 지나 여기서 한 번 돈다" "$rc $(tr '\n' '|' < "$T/route.log") $(grep -c '^bundle:' "$T/order.log")" "0 remote|hostq run --kind 대화형 --weight 4 -- bash $self run| 3"
+  # An unattended run takes the runner and the engine from their default places,
+  # so its doubles stand there, beside a copy of scripts/.
+  mkdir -p "$T/cp52/scripts" "$T/cp52/plugins/cc-cmds/hostq"
+  for p in "$(dirname "$self")"/*; do [ ! -f "$p" ] || ln -s "$p" "$T/cp52/scripts/${p##*/}"; done
+  rm -f "$T/cp52/scripts/check-push-remote.sh"
+  cp "$T/bin/remote" "$T/cp52/scripts/check-push-remote.sh"
+  cp "$T/bin/hostq" "$T/cp52/plugins/cc-cmds/hostq/hostq.sh"
+  printf '#!/usr/bin/env bash\nprintf "env-double\\n" >> "%s/route.log"\nexit 0\n' "$T" > "$T/bin/env-double"
+  u52() { : > "$T/route.log"; : > "$T/order.log"; (cd "$W" && env CC_CHECK_PUSH_ROUTE=1 CC_PIPELINE_RUN_ID=t CHECK_PUSH_BASE=HEAD CHECK_PUSH_JOBS=2 "$@" bash "$T/cp52/scripts/check-push.sh" run 2>&1); }
+  w52="remote|hostq run --kind 무인 --weight 2 -- bash $T/cp52/scripts/check-push.sh run|"
+  out=$(u52); rc=$?
+  check "F52 무인 런은 무인 표로, 무게는 CHECK_PUSH_JOBS 로 선다" "$(tr '\n' '|' < "$T/route.log")" "$w52"
+  hasnt "F52 대역 변수가 없으면 무시 줄이 없다" "$out" "무인 런은 대역 변수"
+  out=$(u52 CC_CHECK_PUSH_REMOTE_CMD="$T/bin/env-double" CC_CHECK_PUSH_HOSTQ="$T/bin/env-double"); rc=$?
+  check "F52 무인 런은 환경 변수의 대역을 부르지 않는다" "$(tr '\n' '|' < "$T/route.log")" "$w52"
+  check "F52 무인 런이 대역 변수를 무시한 줄은 하나다" "$(printf '%s\n' "$out" | grep -c -x 'check-push: 무인 런은 대역 변수 CC_CHECK_PUSH_REMOTE_CMD,CC_CHECK_PUSH_HOSTQ 를 무시하고 실제 경로를 쓴다')" "1"
+  out=$(r52 CC_CHECK_PUSH_ROUTE=1 CC_CHECK_PUSH_REMOTE_CMD="$T/bin/none" CC_CHECK_PUSH_HOSTQ="$T/bin/none"); rc=$?
+  check "F52 원격 실행기도 큐 엔진도 없으면 바로 돈다" "$rc $(wc -l < "$T/route.log" | tr -d ' ') $(grep -c '^bundle:' "$T/order.log")" "0 0 3"
+
   # --- F28 임시 디렉터리 ---------------------------------------------------------------
   out=$(find "$T/tmp" -maxdepth 1 \( -name 'cc-test-tree.*' -o -name 'cc-check-push.*' \) | wc -l | tr -d ' ')
   check "F28 run(통과, 실패, 종료 4) 뒤 TMPDIR 에 cc-test-tree.* 와 cc-check-push.* 가 없다" "$out" "0"
@@ -3880,11 +3947,45 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 485 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 485 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 490 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 490 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
+}
+
+# --- routing -----------------------------------------------------------------
+
+# Chooses where a run with CC_CHECK_PUSH_ROUTE=1 runs. Returns when it runs in
+# this process; otherwise it ends the process with the routed run's exit code.
+check_push_route() {
+  local dir remote engine kind rc v ignored=""
+  [ "${CC_CHECK_PUSH_ROUTE:-}" = 1 ] || return 0
+  # The routed run and everything it starts run where they are called.
+  unset CC_CHECK_PUSH_ROUTE
+  # An unattended run's stamp is what lets its commit be pushed, so a double left
+  # in its environment must not decide where, or whether, the commit is tested.
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    for v in CC_CHECK_PUSH_REMOTE_CMD CC_CHECK_PUSH_HOSTQ CC_CHECK_PUSH_REMOTE_SSH; do
+      [ -z "${!v:-}" ] || ignored="${ignored:+$ignored,}$v"
+    done
+    [ -z "$ignored" ] || printf 'check-push: 무인 런은 대역 변수 %s 를 무시하고 실제 경로를 쓴다\n' "$ignored" >&2
+    unset CC_CHECK_PUSH_REMOTE_CMD CC_CHECK_PUSH_HOSTQ CC_CHECK_PUSH_REMOTE_SSH
+  fi
+  dir=$(cd "$(dirname "$0")" && pwd) || return 0
+  remote="${CC_CHECK_PUSH_REMOTE_CMD:-$dir/check-push-remote.sh}"
+  if [ -f "$remote" ]; then
+    bash "$remote" < /dev/null
+    rc=$?
+    [ "$rc" = 75 ] || exit "$rc"
+  fi
+  engine="${CC_CHECK_PUSH_HOSTQ:-${dir%/*}/plugins/cc-cmds/hostq/hostq.sh}"
+  [ -f "$engine" ] || return 0
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then kind="무인"; else kind="대화형"; fi
+  case "$CP_JOBS" in
+    ''|*[!0-9]*) exec bash "$engine" run --kind "$kind" -- bash "$0" run ;;
+    *)           exec bash "$engine" run --kind "$kind" --weight "$CP_JOBS" -- bash "$0" run ;;
+  esac
 }
 
 # --- main --------------------------------------------------------------------
@@ -3892,7 +3993,7 @@ EOF
 [ "$#" -eq 1 ] || check_push_usage
 check_push_keep "$1"
 case "$1" in
-  run)         check_push_run run ;;
+  run)         check_push_route; check_push_run run ;;
   items)       check_push_run items ;;
   verify)     check_push_verify ;;
   --self-test) check_push_self_test ;;

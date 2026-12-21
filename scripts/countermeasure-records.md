@@ -126,6 +126,19 @@
 **상태**: 세션에 로드됨
 **판정**: 미판정
 
+### 스테이지 포그라운드 대기 훅
+**종류**: 훅
+**위치**: `plugins/cc-cmds/hooks/stage-foreground-wait-pretool.sh`
+**막을 사례**: `scripts/test-stage-foreground-wait-pretool-hook.sh#denied "1 임시 대기 스크립트는 거부된다"` — 구현·리드 수정 스테이지의 리드가 긴 `timeout` 을 선언한 포그라운드 호출로 턴을 붙잡아 5분 캐시가 끝나고 다음 요청이 대화 전체를 다시 기록하는 경우를 거부하고, 백그라운드로 띄우고 턴을 끝내라고 안내한다
+**이웃 사례**: `scripts/test-stage-foreground-wait-pretool-hook.sh#quiet "3 180000 은 통과한다"` — `timeout` 이 없거나 180000 이하인 호출, 백그라운드 호출, 하위 에이전트의 호출에는 아무것도 내지 않는다
+**우회 경로**: 짧은 `timeout` 의 호출을 되풀이하면 걸리지 않는다(호출마다 요청이 나가 캐시는 살아 있다); 포그라운드 하위 에이전트 호출과 한 응답에 실린 여러 호출의 합이 5분을 넘는 경우는 걸리지 않는다; `CC_PIPELINE_CACHE_KEEPALIVE` 가 `1` 이 아닌 곳(다른 스테이지, 대화형 세션, `CC_ORCH_CACHE_KEEPALIVE=off`)에서는 훅이 비킨다 — 훅 본문, 시험, hooks.json 등록만 찾아보았다
+**오차단**: 미측정
+**재시도**: 미측정
+**사람 개입**: 미측정
+**유지 보수**: 미측정
+**상태**: 세션에 로드됨
+**판정**: 미판정
+
 ## 대책 아닌 감지 파일
 
 - `plugins/cc-cmds/hooks/active-notify-pretool.sh` — 알림 헬퍼의 디스패처 호출을 스스로 승인할 뿐 어떤 행위도 막지 않는다
@@ -139,3 +152,4 @@
 - `plugins/cc-cmds/hooks/remote-reply/posttool.sh` — 원격 텍스트 답의 표지 줄을 추가 맥락으로 낼 뿐 어떤 행위도 막지 않는다
 - `plugins/cc-cmds/hooks/witness-write-pretool.sh` — 런 밖 증인 디렉터리의 구성원 초안·체크포인트 Write 를 스스로 승인할 뿐 어떤 행위도 막지 않는다
 - `plugins/cc-cmds/hooks/session-adopt.sh` — 파생 세션을 부모 런의 계보와 색인에 이을 뿐 어떤 행위도 막지 않는다
+- `plugins/cc-cmds/hooks/stage-cache-keepalive.sh` — 기다리는 구현 리드를 깨워 프롬프트 캐시를 살려 둘 뿐 어떤 행위도 막지 않는다

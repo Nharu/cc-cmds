@@ -3058,6 +3058,21 @@ if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q 'GH_STDERR'; then
 else
   bad "merge_gate" "원인을 버리고 park 한다"
 fi
+# 화면 슬라이스는 머지 직전에 제 화면만의 승인 술어를 다시 읽고, 풀렸으면
+# 머지하지 않고 `시각 승인 풀림` 으로 park 한다.
+if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q -F 'visual_approval_why "$seg"' \
+   && sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q '"시각 승인 풀림"'; then
+  ok "머지 게이트가 화면 슬라이스의 승인을 다시 읽고 풀렸으면 시각 승인 풀림 으로 park 한다"
+else
+  bad "merge_gate" "화면 슬라이스의 승인을 머지 직전에 다시 읽지 않는다"
+fi
+# 착수 검사도 슬라이스 id 를 넘겨 그 슬라이스의 화면만으로 술어를 읽는다.
+if grep -qF 'visual_approval_why "$seg"' "$DRIVER" \
+   && sed -n '/^visual_approval_why()/,/^}/p' "$DRIVER" | grep_all_q 'visual_slice_screens'; then
+  ok "visual_approval_why 가 슬라이스의 화면 목록으로 술어를 읽는다"
+else
+  bad "visual_approval_why" "슬라이스의 화면 목록을 넘기지 않는다"
+fi
 # 술어는 세그먼트의 레포에서 평가돼야 한다. 홈에서 평가하면 홈이 아닌 레포의
 # 모든 세그먼트가 만들어진 적 없는 브랜치를 조회당해 공허한 성공으로 떨어진다.
 if sed -n '/^predicate_implement()/,/^}/p' "$DRIVER" | grep_all_q 'seg_root'; then
@@ -3279,6 +3294,104 @@ grep -v '^- `적용 점검`' "$MANIFEST" > "$AP_DIR/plan.tmp"; mv "$AP_DIR/plan.
 ap_check_row "" "" "other" >> "$MANIFEST"
 ap_refuse_case "대상 불일치" "킥오프가 그 대상의 트리에서 점검하지 않았다"
 ap_wt_clean
+
+# (4u) 대상별 매니페스트 — 적용 지점과 적용 프로브가 (대상별) 이고 대상마다 제 줄과 행이
+# 있다. 세그먼트는 제 레포의 명령만 돌리고, 한 대상의 진입 스크립트가 바뀌면 그 대상의
+# 적용만 멈추며, 대상을 정할 수 없는 세그먼트는 「적용 없음」이 아니라 park 다. 둘째 레포는
+# 첫 레포의 복제라 같은 머지 커밋을 지닌다.
+AP_REPO2="$AP_DIR/repo2"
+git clone -q "$AP_REPO" "$AP_REPO2" >/dev/null 2>&1
+AP_REPO2=$(cd "$AP_REPO2" && pwd -P)
+for ap_al in only two; do
+  cat > "$AP_DIR/mt-$ap_al.sh" <<EOF
+#!/bin/sh
+# cc-apply-check: v1
+if [ -n "\${CC_APPLY_CHECK:-}" ]; then echo 'cc-apply-check: ok'; exit 0; fi
+echo $ap_al >> $AP_CNT
+echo 0 > $AP_DIR/mt-$ap_al.st
+EOF
+done
+ap_mt_cmd() { printf 'sh %s/mt-%s.sh' "$AP_DIR" "$1"; }
+ap_mt_probe() { printf 'exit $(cat %s/mt-%s.st)' "$AP_DIR" "$1"; }
+ap_mt_need() { if [ "$1" = only ]; then printf 21; else printf 22; fi; }
+ap_mt_reset() {   # ap_mt_reset — 두 대상 모두 적용이 필요한 상태, 빈 원장과 실행 기록
+  : > "$LEDGER"; : > "$AP_CNT"
+  printf '21\n' > "$AP_DIR/mt-only.st"; printf '22\n' > "$AP_DIR/mt-two.st"
+}
+{
+  printf '# a\n<!-- cc-run-manifest v1; run-id=ap; anchor-key=k -->\n\n## 대상\n'
+  printf -- '- `target` | 별칭=only | 메인 워크트리=%s | 공통 git 디렉터리=%s | 베이스 브랜치=main | 홈=예 | 원격 슬러그=o/repo | 절단점=배포 | 말단 행위 상한=없음\n' "$AP_REPO" "$AP_CG"
+  printf -- '- `target` | 별칭=two | 메인 워크트리=%s | 공통 git 디렉터리=%s/.git | 베이스 브랜치=main | 홈=아니오 | 원격 슬러그=o/two | 절단점=배포 | 말단 행위 상한=없음\n\n' "$AP_REPO2" "$AP_REPO2"
+  printf '## 요소\n**적용 주체**: 파이프라인\n**적용 지점**: (대상별)\n**적용 프로브**: (대상별)\n'
+  for ap_al in only two; do
+    printf '**적용 지점@%s**: `%s`\n**적용 프로브@%s**: `%s`\n' "$ap_al" "$(ap_mt_cmd "$ap_al")" "$ap_al" "$(ap_mt_probe "$ap_al")"
+    printf -- '- `적용 프로브 코드` | 대상=%s | 불필요=0 | 필요=%s | 프로브 sha256=%s\n' "$ap_al" "$(ap_mt_need "$ap_al")" \
+      "$(apply_probe_sha "$(ap_mt_probe "$ap_al")")"
+  done
+  printf '\n## 인가\n'
+  for ap_al in only two; do
+    printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=%s | 기준 커밋=%s | 미룸=0\n' \
+      "$(apply_probe_sha "$(ap_mt_cmd "$ap_al")")" "$(apply_probe_sha "$(ap_mt_probe "$ap_al")")" \
+      "$(shasum -a 256 < "$AP_DIR/mt-$ap_al.sh" | cut -d' ' -f1)" "$ap_al" "$AP_SHA"
+  done
+} > "$AP_DIR/plan-mt.md"
+MANIFEST="$AP_DIR/plan-mt.md"
+printf 'segA\t`o/repo`\ta.txt\t없음\nsegB\t`o/two`\ta.txt\t없음\nsegC\t`o/none`\ta.txt\t없음\n' > "$RUN_DIR/plan.tsv"
+ap_mt_clean() {   # ap_mt_clean — 두 레포의 적용 워크트리를 치운다
+  local s r w
+  for s in segA segB; do
+    r="$AP_REPO"; [ "$s" = segA ] || r="$AP_REPO2"
+    w="$(apply_worktree "$s")"
+    [ ! -d "$w" ] || ( cd "$r" && git worktree remove --force "$w" && git worktree prune ) >/dev/null 2>&1
+  done
+  return 0
+}
+
+ap_mt_reset
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 첫 대상의 세그먼트는 제 명령만 한 번 돌리고 수렴한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+ap_rc=0; apply_stage segB || ap_rc=$?
+check "대상별: 둘째 대상의 세그먼트는 제 명령만 한 번 돌리고 수렴한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only two "
+ap_mt_clean
+
+ap_mt_reset
+cp "$AP_DIR/mt-two.sh" "$AP_DIR/mt-two.keep"; printf '# 고침\n' >> "$AP_DIR/mt-two.sh"
+ap_rc=0; apply_stage segB || ap_rc=$?
+if [ "$ap_rc" != 0 ] && [ ! -s "$AP_CNT" ]; then ok "대상별: 진입 스크립트가 바뀐 대상의 적용은 명령 없이 멈춘다"
+else bad "대상별 진입 불일치" "rc=$ap_rc 실행 $(tr '\n' ' ' < "$AP_CNT")"; fi
+check "대상별: 그 park 가 점검=진입 불일치 를 싣는다" \
+  "$( { grep -F '`segment`' "$LEDGER" || true; } | tail -1 | grep -c '적용=사전 실패 | 점검=진입 불일치' || true)" "1"
+RUN_HALTED=0; rm -f "$RUN_DIR/halted-repo.txt" "$RUN_DIR/halted-segments.txt"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 다른 대상의 적용은 그대로 수렴한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+mv "$AP_DIR/mt-two.keep" "$AP_DIR/mt-two.sh"
+ap_mt_clean
+
+ap_mt_reset
+ap_rc=0; apply_stage segC || ap_rc=$?
+if [ "$ap_rc" != 0 ] && [ ! -s "$AP_CNT" ]; then ok "대상별: 대상을 정할 수 없는 세그먼트는 명령 없이 멈춘다"
+else bad "대상별 대상 미상" "rc=$ap_rc 실행 $(tr '\n' ' ' < "$AP_CNT")"; fi
+case "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" in
+  *"대상(미상)의 적용 명령을 매니페스트에서 읽을 수 없다"*) ok "대상별: 그 park 사유가 명령을 읽지 못한 것을 말한다" ;;
+  *) bad "대상별 대상 미상 park" "$( { grep -F '`blocked`' "$LEDGER" || true; } | tail -1 )" ;;
+esac
+RUN_HALTED=0; rm -f "$RUN_DIR/halted-repo.txt" "$RUN_DIR/halted-segments.txt"
+
+# 슬라이스 선언이 머지에서 멈추는 세그먼트는 대상의 절단점이 배포이고 명령이 있어도
+# 적용하지 않는다 — 게이트가 그 머지를 세그먼트의 끝으로 읽는 것과 같다. 같은 문서에서
+# 절단점을 선언하지 않은 세그먼트는 대상 행의 배포를 읽어 그대로 적용한다.
+AP_MT_DOC="$AP_DIR/mt-doc.md"
+printf '# 픽스처\n\n## 구현 슬라이싱\n\n### 슬라이스 segB — 머지까지\n\n**스킬**: implement\n**레포**: o/two\n**선언 파일**: `a.txt`\n**선행**: 없음\n**절단점**: 머지\n' > "$AP_MT_DOC"
+DOC="$AP_MT_DOC"
+ap_mt_reset
+ap_rc=0; apply_stage segB || ap_rc=$?
+check "대상별: 슬라이스 절단점이 머지인 세그먼트는 대상의 명령을 돌리지 않고 끝난다" \
+  "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")|$( { grep -c . "$LEDGER" || true; } )" "0||0"
+ap_rc=0; apply_stage segA || ap_rc=$?
+check "대상별: 절단점을 선언하지 않은 세그먼트는 대상 행의 배포로 적용한다" "$ap_rc|$(tr '\n' ' ' < "$AP_CNT")" "0|only "
+DOC=""
+ap_mt_clean
+printf 'segA\t`o/repo`\ta.txt\t없음\n' > "$RUN_DIR/plan.tsv"
 
 # (5) 사전 21 → 명령 exit 1 → 사후 21 — 적용 불명. 재시도 0회, 워크트리 보존, 사람
 # 대조 표시. 명령이 실패했으니 대상 결함 신호(exit 0 인데 사후가 「필요」)가 아니고,

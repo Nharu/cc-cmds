@@ -399,13 +399,13 @@ done
 # The comparison is only worth something if the states it compares are the
 # ones named above: the expected lines, in order, without the time column.
 r1_want=$(printf '%s\n' \
-  "S1	Nharu/fx#11	$SHA_A	대기	0	0	lint	-" \
+  "S1	Nharu/fx#11	$SHA_A	대기	0	1	lint	-" \
   "S2	Nharu/fx#12	$SHA_B	통과	0	0	없음	-" \
   "S3	Nharu/fx#13	$SHA_C	실패	0	1	lint, unit	lint, unit, deploy" \
   "S4	Nharu/fx#14	$SHA_D	미등록	0	0	없음	-" \
   "S1	Nharu/fx#11	$SHA_A	통과	0	0	lint	-" \
   "S3	Nharu/fx#13	$SHA_C	실패	1	1	lint, unit	lint, unit, deploy" \
-  "S4	Nharu/fx#14	$SHA_D	대기	0	0	없음	-")
+  "S4	Nharu/fx#14	$SHA_D	대기	0	1	없음	-")
 check "R1 대조한 전이 줄이 의도한 상태들이다" "$(cat "$WORK/r1b.p4.lines")" "$r1_want"
 if grep -q '^call --from-snapshot rc=0$' "$WORK/r1b.p1.out" 2>/dev/null \
    || grep -q '^call --once rc=' "$WORK/r1b.p1.out" 2>/dev/null; then

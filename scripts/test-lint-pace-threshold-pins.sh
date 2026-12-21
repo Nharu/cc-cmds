@@ -54,6 +54,7 @@ cat > "$good/orchestrator/fleet.sh" <<'EOF'
 #!/usr/bin/env bash
 readonly FLEET_START_INTERVAL=55                # sensor period
 readonly FLEET_DISPATCH_START_INTERVAL=120      # dispatch period
+readonly FLEET_CLOSE_START_INTERVAL=3600        # close period
 readonly FLEET_TICK_BUDGET_SECONDS=5
 readonly FLEET_STATE_STALE_SECONDS=180          # 3 x (55 + 5)
 readonly FLEET_IDLE_SECONDS=1200
@@ -72,10 +73,11 @@ fleet_render_plist() {
   } > "$dst"
 }
 fleet_agent_install() {
-  for label in a.sensor a.dispatch.cc; do
+  for label in a.sensor a.close a.dispatch.cc; do
     case "$label" in
       *.sensor) fleet_render_plist "$label" sensor "" "" "$FLEET_START_INTERVAL" "$dst" ;;
       *.dispatch.*) fleet_render_plist "$label" dispatch "$lane" "$h" "$FLEET_DISPATCH_START_INTERVAL" "$dst" ;;
+      *.close) fleet_render_plist "$label" close "" "" "$FLEET_CLOSE_START_INTERVAL" "$dst" ;;
     esac
   done
 }

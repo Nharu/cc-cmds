@@ -3008,16 +3008,22 @@ $cur_cg
     manifest_field_into ap_v '요소' '적용 프로브'
     [ -n "$ap_v" ] || die "적용 주체가 파이프라인인데 적용 프로브가 없습니다"
   fi
+  # 9 (cont.) — which of the two forms the apply fields are in, whoever the
+  # actor is. Every later reader picks its values by this answer, so a manifest
+  # that is half one form and half the other is refused here.
+  apply_manifest_form_check
   # 9 (cont.) — the probe's exit-code mapping. Absent, only 0 is defined (the
   # apply is not needed) and no code says it is needed. A present row that does
   # not parse, or carries 1 or 2, is a hard stop, never a silent default: the
   # person froze a meaning, and running another reading instead would apply on
   # a code they said meant something else.
-  apply_code_row_check
+  apply_code_rows_check
   fi
   [ "${WARN_COUNT:-0}" = "$pc_w0" ] || pc_quiet=0
   # 9 (cont.) — the kickoff's apply check. A pipeline apply freezes only with
-  # one passing `적용 점검` row bound to the present command and probe bytes.
+  # a passing `적용 점검` row bound to the present command and probe bytes: one
+  # for the manifest in the one-line form, one for every deploy target in the
+  # per-target form, whose deploy targets the design document can add to.
   # The caller tests `적용 주체` from the value read above, so a manifest whose
   # apply is not the pipeline's starts no process for this check at any gate
   # entry. It reads files beyond the manifest, so it runs on every call.
@@ -3114,11 +3120,13 @@ EOF
   # only becomes visible in the morning, which is why it is judged here, at
   # kickoff, from two frozen declarations.
   #
-  # CONSERVATIVE BY NECESSITY AND NOT BY CHOICE. All three apply declarations
-  # are run-scope and none of them carries a target alias, and no target row
-  # carries an apply field — so "which target receives the apply" is not
-  # derivable at this point. Refusing when ANY target holds the loose ceiling is
-  # the only implementable shape. The price is over-refusal: a sibling target
+  # CONSERVATIVE BY NECESSITY AND NOT BY CHOICE. In the one-line form all three
+  # apply declarations are run-scope and none of them carries a target alias,
+  # and no target row carries an apply field — so "which target receives the
+  # apply" is not derivable at this point. Refusing when ANY target holds the
+  # loose ceiling is the only implementable shape there, and the per-target form
+  # is held to the same one: its apply actor is still a single run-wide
+  # declaration. The price is over-refusal: a sibling target
   # with nothing to do with the apply can stop the run. That price is paid
   # because the error in the other direction is a run that cannot end.
   if [ "$rc_any_none" = "1" ] && [ "$ap_who" = "파이프라인" ]; then
@@ -10223,6 +10231,10 @@ stage_kind_of_into() {
 # The prompt cache lifetime is one value for every kind, the shift and the
 # judgment calls included: `5m`, unless `CC_ORCH_PROMPT_CACHE_TTL` names `1h`,
 # or `auto` to leave it to the CLI's own rule. Any other value is ignored.
+#
+# `CC_ORCH_CACHE_KEEPALIVE=off` drops the marker that lets an implementation or
+# lead-fix lead be woken while it waits, so that its cache stays alive
+# (`hooks/stage-cache-keepalive.sh`). Any other value leaves it on.
 stage_effort_of() {
   # stage_effort_of <kind> — the level, or nothing when the switch is off.
   local kind="$1" sw="${CC_ORCH_STAGE_EFFORT:-}" v rest item
@@ -10318,6 +10330,30 @@ stage_cache_ttl_env() {
   else
     unset CLAUDE_CODE_PROMPT_CACHE_TTL
   fi
+  return 0
+}
+
+stage_cache_keepalive_env() {
+  # stage_cache_keepalive_env <kind> — exports the marker the keepalive hook
+  # reads and the CLI's cap on turns `Stop` hooks continue in a row, for
+  # `implement` and `lead-fix`; unsets both for every other kind and under
+  # `CC_ORCH_CACHE_KEEPALIVE=off`. Always returns 0.
+  #
+  # THE CAP GOES WITH THE MARKER. The CLI ignores the ninth wake in a row by
+  # default, about 37 minutes into a wait; 31 lets the hook's own cap of 30
+  # come first. No other `Stop` hook of this plugin ends with 2 in a stage.
+  #
+  # UNSETTING MATTERS as it does above: a shift or a judgment call launched
+  # from inside an implementation stage inherits both. The same rule holds for
+  # where to call it: only inside a process that exists to launch the CLI.
+  case "${1:-}:${CC_ORCH_CACHE_KEEPALIVE:-}" in
+    implement:off|lead-fix:off)
+      unset CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ;;
+    implement:*|lead-fix:*)
+      export CC_PIPELINE_CACHE_KEEPALIVE=1 CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31 ;;
+    *)
+      unset CC_PIPELINE_CACHE_KEEPALIVE CLAUDE_CODE_STOP_HOOK_BLOCK_CAP ;;
+  esac
   return 0
 }
 
@@ -10664,13 +10700,18 @@ stage_spawn() {
   [ -z "$thp_par" ] || prompt="$prompt
 
 $thp_par"
+  # THE BACKGROUND WAIT CEILING IS THE GATE LAUNCH'S, spelled the same way.
+  # Without it the CLI's own default applies, and a stage that ended its turn
+  # waiting on a background task is cut after 600 seconds.
   ( cd "$cwd" && stage_cache_ttl_env \
+      && stage_cache_keepalive_env "$kind" \
       && { if [ -n "$reentry_card" ]; then export CC_PIPELINE_REENTRY_CARD="$reentry_card"; else unset CC_PIPELINE_REENTRY_CARD; fi; } \
       && CLAUDE_CONFIG_DIR="$cfg" CC_PIPELINE_STAGE_ID="$stage#$attempt" \
       CC_PIPELINE_RUN_ID="$RUN_ID" CC_PIPELINE_GRANT="$GRANT" \
       CC_PIPELINE_LEDGER="$LEDGER" CC_PIPELINE_RUN_DIR="$RUN_DIR" \
       CC_PIPELINE_MANIFEST="$MANIFEST" CC_PIPELINE_TARGET="$(seg_alias "$stage" 2>/dev/null || home_alias)" \
       CC_PIPELINE_SEGMENT="$stage" \
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CC_ORCH_BG_WAIT_CEILING_MS:-14400000}" \
       exec nohup bash "$ORCH_DIR/stage-wrapper.sh" \
         --settings "$stage_settings" \
         --plugin-dir "$plugin_dir" \
@@ -13023,6 +13064,19 @@ merge_gate() {
     *) park "$seg" act 막힘 "머지 직전 다음 단언" "다음=${nx:-(읽지 못함)}" "gh -R $slug pr merge $pr"
        return 2 ;;
   esac
+  # A SCREEN SLICE MERGES ONLY WHILE ITS SCREENS STAND APPROVED. A person can
+  # take back a screen's approval after the slice was dispatched — a later
+  # `수정 요청` or `거부`, or a screen input that changed — and the slice built
+  # on it must not land on that approval.
+  if [ -n "${DOC:-}" ] && slice_is_screen "$DOC" "$seg"; then
+    local _mvwhy
+    if ! _mvwhy=$(visual_approval_why "$seg"); then
+      park "$seg" act 막힘 "시각 승인 풀림" \
+        "화면 슬라이스가 기댄 화면 승인이 머지 직전에 서 있지 않다 — $_mvwhy" \
+        "gh -R $slug pr merge $pr"
+      return 2
+    fi
+  fi
   local head_sha
   head_sha=$(gh_q "$slug" pr view "$pr" --json headRefOid --jq '.headRefOid' || printf '')
   # THE MERGED HEAD IS THE REVIEWED HEAD. `--match-head-commit` pins the head
@@ -14109,11 +14163,259 @@ EOF
 # ---------------------------------------------------------------------------
 MERGE_COMMIT=""
 
+# THE TWO FORMS OF THE MANIFEST'S APPLY FIELDS. `한줄`: the run-wide
+# `**적용 지점**` and `**적용 프로브**` lines hold the one command and probe of
+# the run. `대상별`: both lines hold exactly the marker below, and every target
+# carries its own `**적용 지점@<별칭>**` and `**적용 프로브@<별칭>**`. `섞임`,
+# one line alone holding the marker, is refused by the manifest check.
+#
+# IN THE PER-TARGET FORM A READER CALLED WITHOUT AN ALIAS ANSWERS CLOSED. The
+# marker is never handed out as a command or a probe, and an alias that could
+# not be resolved never reads as "no apply": a value reader prints nothing and
+# returns nonzero, a check fails, and a question about a run-bound probe is
+# answered yes.
+readonly APPLY_PER_TARGET='(대상별)'
+
+# apply_manifest_form — `한줄`, `대상별` or `섞임`.
+apply_manifest_form() {
+  local __amf_f
+  apply_manifest_form_into __amf_f
+  printf '%s' "$__amf_f"
+}
+
+# apply_manifest_form_into <out-var> — `apply_manifest_form`, assigned to
+# <out-var> with no subshell, for the readers a snapshot runs on every call.
+apply_manifest_form_into() {
+  local __amf_c __amf_p
+  manifest_field_into __amf_c '요소' '적용 지점'
+  manifest_field_into __amf_p '요소' '적용 프로브'
+  if [ "$__amf_c" = "$APPLY_PER_TARGET" ] && [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '대상별'
+  elif [ "$__amf_c" = "$APPLY_PER_TARGET" ] || [ "$__amf_p" = "$APPLY_PER_TARGET" ]; then printf -v "$1" '%s' '섞임'
+  else printf -v "$1" '%s' '한줄'
+  fi
+}
+
+# apply_manifest_value <alias> <적용 지점|적용 프로브> — the manifest's value as
+# written, backticks included. One-line form: the run-wide line, whatever the
+# alias. Per-target form: the alias's own line; an empty alias, a missing line
+# or an empty value prints nothing and returns 1. The alias is compared as a
+# string on both paths, never as a pattern, and reaches awk through the
+# environment because `-v` would undo backslash escapes.
+apply_manifest_value() {
+  local al="$1" key="$2" v
+  case "$(apply_manifest_form)" in
+    한줄) manifest_field '요소' "$key"; return 0 ;;
+    대상별) ;;
+    *) return 1 ;;
+  esac
+  [ -n "$al" ] || return 1
+  if manifest_memo_on; then
+    manifest_memo_one_into v "F	요소	$key@${al}	"
+  else
+    v=$(AMV_PRE="**$key@$al**: " awk '
+      $0 == "## 요소" { inb = 1; next }
+      inb && /^## / { exit }
+      inb && index($0, ENVIRON["AMV_PRE"]) == 1 { print substr($0, length(ENVIRON["AMV_PRE"]) + 1); exit }
+    ' "$MANIFEST" </dev/null)
+  fi
+  case "$(apply_unquote "$v")" in ''|'(없음)'|'없음'|"$APPLY_PER_TARGET") return 1 ;; esac
+  printf '%s\n' "$v"
+}
+
+# apply_alias_lines — `<키>@<별칭>` of every per-target apply line of `## 요소`,
+# in file order, repeats and empty values included. Read from the file: the
+# memo keeps only the first line of a key, and a repeat is what the manifest
+# check looks for.
+apply_alias_lines() {
+  awk '
+    $0 == "## 요소" { inb = 1; next }
+    inb && /^## / { exit }
+    inb && (index($0, "**적용 지점@") == 1 || index($0, "**적용 프로브@") == 1) {
+      s = substr($0, 3); i = index(s, "**:")
+      print (i > 0) ? substr(s, 1, i - 1) : s
+    }
+  ' "$MANIFEST" </dev/null
+}
+
+# apply_rows_of <row reader> [<alias>] — the reader's rows that speak for the
+# alias, one per line: every row in the one-line form, the rows whose `대상` is
+# the alias in the per-target form. Status 1 with nothing printed when the
+# per-target form is asked without an alias, or the two forms are mixed.
+apply_rows_of() {
+  local al="${2:-}" rows row
+  rows=$("$1")
+  case "$(apply_manifest_form)" in
+    한줄) [ -z "$rows" ] || printf '%s\n' "$rows"; return 0 ;;
+    대상별) [ -n "$al" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$(manifest_row_fields "$row" '대상' 1)" != "$al" ] || printf '%s\n' "$row"
+  done <<EOF
+$rows
+EOF
+  return 0
+}
+
+# manifest_doc_file — the path of the manifest's design document, or nothing
+# when the manifest names none or the file does not exist yet. The same two
+# readings in the same order as `derive_paths_from_manifest`, made here from
+# the manifest alone because the freeze check runs before any path is derived.
+manifest_doc_file() {
+  local doc base cg=""
+  manifest_field_into doc '요소' '설계 문서'
+  case "$doc" in ''|'(없음)') return 0 ;; esac
+  manifest_hdr_field_into base 'origin-worktree'
+  [ -z "$base" ] || dir_common_git_into cg "$base"
+  if [ -n "$cg" ]; then
+    run_dirname_into base "$cg"
+    if [ -f "$base/$doc" ]; then printf '%s' "$base/$doc"; return 0; fi
+  fi
+  if [ -f "/$doc" ]; then printf '%s' "/$doc"; fi
+  return 0
+}
+
+# apply_deploy_aliases [행만] — the aliases this run deploys, one per line in
+# target row order: every target row whose `절단점` is 배포, and every target a
+# slice of the design document raises to 배포. A slice without a readable
+# cutpoint raises nothing, since its segment then reads the target row, and
+# neither does a slice whose repository no target carries: it is not this run's
+# target, so it has no apply here to count. No document, or one without the
+# section, leaves the target rows alone. Status 1 with nothing printed when the
+# section cannot be read — two declarations, an unclosed fence: the caller
+# refuses instead of counting short. With `행만` the design document is not
+# read at all and only the target rows count, so the status is always 0: the
+# manifest check at every gate entry counts this way, because the document may
+# change after the freeze and a slice it raises then stops only that segment's
+# apply, not every gate verb of the run.
+apply_deploy_aliases() {
+  local doc="" rc=0 id al cut aliases raised=""
+  target_aliases_into aliases
+  [ "${1:-}" = "행만" ] || doc=$(manifest_doc_file)
+  if [ -n "$doc" ]; then
+    slicing_present "$doc" || rc=$?
+    case "$rc" in
+      0)
+        while IFS= read -r id; do
+          [ -n "$id" ] || continue
+          [ "$(apply_unquote "$(slice_field "$doc" "$id" '절단점')")" = "배포" ] || continue
+          al=$(alias_for_slug "$(slice_field "$doc" "$id" '레포' | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')" 2>/dev/null) || continue
+          raised="$raised
+$al"
+        done <<EOF
+$(slice_ids "$doc")
+EOF
+        ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+  fi
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    target_field_into cut "$al" '절단점'
+    if [ "$cut" = "배포" ]; then printf '%s\n' "$al"; continue; fi
+    case "$raised
+" in *"
+$al
+"*) printf '%s\n' "$al" ;; esac
+  done <<EOF
+$aliases
+EOF
+  return 0
+}
+
+# apply_is_deploy_alias <alias> — status 0 when the alias deploys, and also
+# when the deploy targets cannot be counted: not knowing is not "no".
+apply_is_deploy_alias() {
+  local list
+  list=$(apply_deploy_aliases) || return 0
+  case "
+$list
+" in *"
+$1
+"*) return 0 ;; esac
+  return 1
+}
+
+# apply_manifest_form_check — manifest check 9's form half, run whoever the
+# actor is. It reads the manifest alone; the deploy targets' completeness is
+# `apply_deploy_complete_check`, which reads the design document only when the
+# freeze check calls it.
+apply_manifest_form_check() {
+  local form lines line al aliases seen=""
+  form=$(apply_manifest_form)
+  [ "$form" != "섞임" ] \
+    || die "적용 지점과 적용 프로브 가운데 한 줄만 ${APPLY_PER_TARGET} 입니다 — 둘 다 ${APPLY_PER_TARGET} 로 적거나 둘 다 값을 적습니다"
+  lines=$(apply_alias_lines)
+  if [ "$form" = "한줄" ]; then
+    [ -z "$lines" ] \
+      || die "적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 이 아닌데 별칭 줄이 있습니다: $(printf '%s' "$lines" | tr '\n' ',' | sed 's/,/, /g')"
+    return 0
+  fi
+  [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] \
+    || die "적용 주체가 파이프라인이 아닌데 적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 입니다"
+  target_aliases_into aliases
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    al=${line#*@}
+    [ -n "$al" ] || die "별칭 줄에 별칭이 없습니다: $line"
+    case "
+$aliases
+" in *"
+$al
+"*) ;; *) die "별칭 줄의 별칭(${al})이 ## 대상 의 별칭이 아닙니다: $line" ;; esac
+    case "$seen
+" in *"
+$line
+"*) die "같은 별칭 줄이 둘 이상입니다 — 하나만 받습니다: $line" ;; esac
+    seen="$seen
+$line"
+  done <<EOF
+$lines
+EOF
+  return 0
+}
+
+# apply_deploy_complete_check [행만] — every deploy target has what its apply
+# reads: its own `적용 점검` row, and in the per-target form both of its value
+# lines. The freeze check calls it in both forms and counts the deploy targets
+# with the design document's slices; the manifest check calls it in the
+# per-target form only, with `행만`, so it counts the target rows alone and
+# never refuses for the document: a manifest frozen in the one-line form keeps
+# passing as it did, and a document changed after the freeze stops only the
+# apply of the segment it raised.
+apply_deploy_complete_check() {
+  local form deploys al key hint=""
+  form=$(apply_manifest_form)
+  deploys=$(apply_deploy_aliases "${1:-}") \
+    || die "설계 문서의 구현 슬라이싱 선언을 읽을 수 없어 절단점이 배포인 대상을 셀 수 없습니다"
+  [ "$form" = "대상별" ] \
+    || hint=" — 배포 대상이 둘 이상이면 적용 지점과 적용 프로브를 ${APPLY_PER_TARGET} 로 적고 대상마다 적용 지점@<별칭>·적용 프로브@<별칭> 줄과 적용 점검 행을 둡니다"
+  while IFS= read -r al; do
+    [ -n "$al" ] || continue
+    if [ "$form" = "대상별" ]; then
+      for key in '적용 지점' '적용 프로브'; do
+        apply_manifest_value "$al" "$key" >/dev/null \
+          || die "대상 $al 의 절단점이 배포인데 $key@$al 줄이 없거나 비었습니다"
+      done
+    fi
+    [ "$(manifest_row_fields "$(apply_check_row "$al")" '대상' 1)" = "$al" ] \
+      || die "대상 $al 의 절단점이 배포인데 적용 점검 행이 없습니다$hint"
+  done <<EOF
+$deploys
+EOF
+  return 0
+}
+
 # Declaration first, manifest second. The per-slice declaration is the more
 # specific statement, and a run that has one is a run whose author already
-# answered this question per slice.
+# answered this question per slice. <alias> is the segment's target, which the
+# CALLER resolves: a router run has no `plan.tsv`, so a segment's alias cannot
+# be read here. Status 1 with nothing printed when the per-target form holds no
+# value for it.
 apply_field() {
-  local seg="$1" key="$2" v id
+  local seg="$1" key="$2" al="${3:-}" v id
   if [ -n "${DOC:-}" ] && [ -f "${DOC:-}" ]; then
     for id in $(slice_ids "$DOC" 2>/dev/null); do
       [ "$id" = "$seg" ] || continue
@@ -14122,7 +14424,8 @@ apply_field() {
   fi
   [ -n "$MANIFEST" ] || return 0
   case "$key" in
-    '적용 명령') manifest_field '요소' '적용 지점' ;;
+    '적용 명령') apply_manifest_value "$al" '적용 지점' ;;
+    '적용 프로브') apply_manifest_value "$al" '적용 프로브' ;;
     '적용 주체') manifest_field '요소' '적용 주체' ;;
     '폭발 반경') printf '레포' ;;
     *)           printf '' ;;
@@ -14132,10 +14435,10 @@ apply_field() {
 # Backticks are the declaration's rendering, not part of the command.
 apply_unquote() { printf '%s' "$1" | sed 's/^`//; s/`$//'; }
 
+# apply_probe_cmd <segment> [<alias>] — the probe the segment's apply runs.
 apply_probe_cmd() {
-  local seg="$1" v
-  v=$(apply_field "$seg" '적용 프로브')
-  [ -n "$v" ] || { [ -n "$MANIFEST" ] && v=$(manifest_field '요소' '적용 프로브'); }
+  local v
+  v=$(apply_field "$1" '적용 프로브' "${2:-}") || return 1
   apply_unquote "$v"
 }
 
@@ -14166,34 +14469,51 @@ readonly APPLY_ENV_MERGE=CC_APPLY_MERGE_COMMIT
 
 # apply_probe_head_ok <worktree> <merge commit> — prints the full name of the
 # merge commit and returns 0 when it resolves in <worktree> and equals that
-# worktree's HEAD; returns 1 with nothing printed otherwise (an empty argument,
-# a missing worktree, a commit that does not resolve, another HEAD). A probe
-# answer from a tree that is not the merge commit is no evidence about this
-# run's apply, so a caller that gets 1 does not run the probe.
+# worktree's HEAD. Otherwise it prints nothing and says which failure it was:
+#   1 — HEAD is not the merge commit: both were read and differ, git answered
+#       that the commit does not exist (status 1 under `--quiet`), or there was
+#       nothing to compare (an empty argument, a missing worktree).
+#   2 — git could not read: the commit lookup ended with any other status, the
+#       HEAD lookup failed, or either printed nothing. A host that cannot start
+#       or finish git lands here, and it says nothing about where HEAD is.
+# A probe answer from a tree that is not known to be the merge commit is no
+# evidence about this run's apply, so a caller that gets 1 or 2 does not run
+# the probe.
 apply_probe_head_ok() {
-  local wt="$1" m="$2" full head
+  local wt="$1" m="$2" full head rc=0
   [ -n "$wt" ] && [ -n "$m" ] && [ -d "$wt" ] || return 1
-  full=$(cd "$wt" && git rev-parse --verify --quiet "${m}^{commit}" 2>/dev/null) || return 1
-  head=$(cd "$wt" && git rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
-  [ -n "$full" ] && [ "$full" = "$head" ] || return 1
+  full=$(cd "$wt" && git rev-parse --verify --quiet "${m}^{commit}" 2>/dev/null) || rc=$?
+  case "$rc" in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+  head=$(cd "$wt" && git rev-parse --verify --quiet HEAD 2>/dev/null) || return 2
+  [ -n "$full" ] && [ -n "$head" ] || return 2
+  [ "$full" = "$head" ] || return 1
   printf '%s' "$full"
 }
+
+# Why the last `apply_probe` ran no probe: the status of its HEAD check, 1 or
+# 2 as `apply_probe_head_ok` gives them, and 0 when the probe ran.
+APPLY_PROBE_HEAD=0
 
 apply_probe() {
   # apply_probe <worktree> <probe> <run id> <segment> <merge commit>
   # Echoes nothing; the CALLER reads the exit status, which is the whole point
   # of `-detailed-exitcode`. Swallowing it into a string would put a parser
   # between the tool and the decision. A worktree whose HEAD is not the merge
-  # commit runs no probe and returns 1, a value no mapping accepts, so the
-  # caller's verdict is 사전 실패 or 적용 불명; the caller calls
-  # `apply_probe_head_ok` again to write 「HEAD 불일치」 into its observation.
+  # commit, or could not be read, runs no probe and returns 1, a value no
+  # mapping accepts, so the caller's verdict is 사전 실패 or 적용 불명. The
+  # reason stays in `APPLY_PROBE_HEAD`, and the caller writes 「HEAD 불일치」 or
+  # 「HEAD 판독 실패」 from it. Reading HEAD a second time instead would lose a
+  # failure that has passed by then. Call this in the caller's own shell: a
+  # subshell keeps the variable to itself.
   local wt="$1" cmd="$2" rid="${3:-}" seg="${4:-}" m="${5:-}" full
-  full=$(apply_probe_head_ok "$wt" "$m") || return 1
+  APPLY_PROBE_HEAD=0
+  full=$(apply_probe_head_ok "$wt" "$m") || { APPLY_PROBE_HEAD=$?; return 1; }
   ( cd "$wt" && env "$APPLY_ENV_RUN_ID=$rid" "$APPLY_ENV_SEGMENT=$seg" "$APPLY_ENV_MERGE=$full" sh -c "$cmd" ) >/dev/null 2>&1
 }
 
 # The probe's exit-code mapping, frozen as the `## 인가` row
-# `- \`적용 프로브 코드\` | 불필요=<n> | 필요=<n> | 프로브 sha256=<hex>`.
+# `- \`적용 프로브 코드\` | 불필요=<n> | 필요=<n> | 프로브 sha256=<hex>`, with
+# `대상=<별칭>` before `불필요` in the per-target form, at most one per alias.
 #
 # A VALUE IS 0–125, WRITTEN WITHOUT LEADING ZEROS, AND NEVER 1 OR 2. 1 is what a
 # failed `cd`, a misused builtin under macOS `/bin/sh` and an unreadable file
@@ -14213,12 +14533,13 @@ apply_code_value_ok() {
 # the manifest check and the runtime comparison all measure these bytes.
 apply_probe_sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
 
-# apply_code_row_fields — `<불필요> <필요> <프로브 sha256>` of the one row, or
-# status 1 when the row is absent, repeated or malformed. Prints nothing then.
+# apply_code_row_fields [<alias>] — `<불필요> <필요> <프로브 sha256>` of the one
+# row of the alias, or status 1 when the row is absent, repeated or malformed,
+# or the per-target form is asked without an alias. Prints nothing then.
 apply_code_row_fields() {
   local rows row nu ne hx
   [ -n "${MANIFEST:-}" ] || return 1
-  rows=$(manifest_apply_code_rows)
+  rows=$(apply_rows_of manifest_apply_code_rows "${1:-}") || return 1
   [ -n "$rows" ] || return 1
   case "$rows" in *"
 "*) return 1 ;; esac
@@ -14232,39 +14553,84 @@ apply_code_row_fields() {
   printf '%s %s %s' "$nu" "$ne" "$hx"
 }
 
-# apply_code_row_check — manifest check 9's second half. No row passes (only
-# 불필요=0 is defined, and any other pre-probe code refuses the apply); one
-# well-formed row bound to the manifest's own probe passes; anything else dies,
-# because a broken row read as no row would refuse or skip where a person froze
-# another meaning.
+# apply_code_row_check [<alias>] — manifest check 9's mapping half for one
+# alias. No row passes (only 불필요=0 is defined, and any other pre-probe code
+# refuses the apply); one well-formed row bound to that alias's own probe
+# passes; anything else dies, because a broken row read as no row would refuse
+# or skip where a person froze another meaning. The per-target form without an
+# alias dies too: a row that names no target is bound to no probe.
 apply_code_row_check() {
-  local rows f hx want
-  rows=$(manifest_apply_code_rows)
+  local al="${1:-}" rows f hx want tag=""
+  if [ "$(apply_manifest_form)" != "한줄" ]; then
+    [ -n "$al" ] || die "적용 프로브 코드 행에 대상이 없습니다 — 적용 지점과 적용 프로브가 ${APPLY_PER_TARGET} 이면 행마다 대상=<별칭> 을 적습니다"
+    tag="대상 $al: "
+  fi
+  rows=$(apply_rows_of manifest_apply_code_rows "$al") \
+    || die "${tag}적용 프로브 코드 행을 읽을 수 없습니다"
   [ -n "$rows" ] || return 0
   case "$rows" in *"
-"*) die "적용 프로브 코드 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
-  f=$(apply_code_row_fields) \
-    || die "적용 프로브 코드 행이 깨졌습니다 — 불필요·필요는 0–125 의 서로 다른 정수이고 1·2 가 아니며, 프로브 sha256 은 64자 소문자 hex 여야 합니다. 다시 킥오프로 5c 를 다시 답하십시오: $rows"
+"*) die "${tag}적용 프로브 코드 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+  f=$(apply_code_row_fields "$al") \
+    || die "${tag}적용 프로브 코드 행이 깨졌습니다 — 불필요·필요는 0–125 의 서로 다른 정수이고 1·2 가 아니며, 프로브 sha256 은 64자 소문자 hex 여야 합니다. 다시 킥오프로 5c 를 다시 답하십시오: $rows"
   hx="${f##* }"
-  want=$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")
+  want=$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$al" '적용 프로브')")")
   [ "$hx" = "$want" ] \
-    || die "적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
+    || die "${tag}적용 프로브 코드 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 (행 $hx, 프로브 $want)"
 }
 
-# apply_probe_run_bound — status 0, printing the token, when the current
-# MANIFEST's frozen probe is bound to a run: the pipeline runs the apply, a
-# probe is frozen, and the unquoted probe string holds a run id of either
+# apply_code_rows_check — `apply_code_row_check` over the whole manifest: once
+# in the one-line form, once per row in the per-target form, where every row
+# also has to name a `## 대상` alias.
+apply_code_rows_check() {
+  local row al aliases
+  if [ "$(apply_manifest_form)" != "대상별" ]; then apply_code_row_check; return; fi
+  target_aliases_into aliases
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    al=$(manifest_row_fields "$row" '대상' 1)
+    [ -z "$al" ] || case "
+$aliases
+" in *"
+$al
+"*) ;; *) die "적용 프로브 코드 행의 대상(${al})이 ## 대상 의 별칭이 아닙니다" ;; esac
+    apply_code_row_check "$al"
+  done <<EOF
+$(manifest_apply_code_rows)
+EOF
+  return 0
+}
+
+# apply_frozen_probe [<alias>] — the probe a kickoff froze for the alias,
+# unquoted, read from the manifest alone. Status 1 with nothing printed when
+# the pipeline does not run the apply or no probe is frozen; status 2 when the
+# per-target form is asked without an alias or the two forms are mixed, which
+# the two run-bound questions below answer closed.
+apply_frozen_probe() {
+  local probe
+  [ -n "${MANIFEST:-}" ] || return 1
+  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
+  if [ "$(apply_manifest_form)" != "한줄" ] && [ -z "${1:-}" ]; then return 2; fi
+  probe=$(apply_manifest_value "${1:-}" '적용 프로브') || return 1
+  probe=$(apply_unquote "$probe")
+  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
+  printf '%s' "$probe"
+}
+
+# apply_probe_run_bound [<alias>] — status 0, printing the token, when the
+# current MANIFEST's frozen probe is bound to a run: `apply_frozen_probe`
+# prints one, and the unquoted probe string holds a run id of either
 # grammar (`<8 digits>-<8 hex>` or `<yyyy>-<mm>-<dd>-<8 hex>`) with no hex
 # character on either side. Any run's id counts. Only the manifest string is
 # read — never the script it names, and never the design document's slice
 # declaration — so every caller inside one re-kickoff gets the same answer
-# from the same source manifest. Status 1 otherwise.
+# from the same source manifest. Status 1 otherwise. The per-target form asked
+# without an alias is bound: which probe is meant is not known, so it is never
+# carried as one that names no run.
 apply_probe_run_bound() {
-  local probe tok
-  [ -n "${MANIFEST:-}" ] || return 1
-  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
-  probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
+  local probe tok prc=0
+  probe=$(apply_frozen_probe "${1:-}") || prc=$?
+  [ "$prc" != 2 ] || { printf '대상 별칭 없음'; return 0; }
+  [ "$prc" = 0 ] || return 1
   tok=$(printf '%s\n' "$probe" | LC_ALL=C awk '{
     s = $0; off = 0
     while (match(substr(s, off + 1), /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
@@ -14278,7 +14644,8 @@ apply_probe_run_bound() {
   printf '%s' "$tok"
 }
 
-# apply_code_row_reask — status 0 when the current MANIFEST's mapping cannot be
+# apply_code_row_reask [<alias>] — status 0 when the current MANIFEST's mapping
+# (that alias's, in the per-target form; asked without one, always) cannot be
 # carried into a re-kickoff and 5c has to be asked again: the pipeline runs the
 # apply, a probe is frozen, and the `적용 프로브 코드` row is absent or carries
 # 2 in either value, or the probe is bound to a run (`apply_probe_run_bound`).
@@ -14287,13 +14654,12 @@ apply_probe_run_bound() {
 # a probe naming a run's id answers for that run and not for the next one. A
 # second row is left to the manifest check's own refusal.
 apply_code_row_reask() {
-  local rows nu ne probe
-  [ -n "${MANIFEST:-}" ] || return 1
-  [ "$(apply_unquote "$(manifest_field '요소' '적용 주체')")" = "파이프라인" ] || return 1
-  probe=$(apply_unquote "$(manifest_field '요소' '적용 프로브')")
-  case "$probe" in ''|'(없음)'|'없음') return 1 ;; esac
-  apply_probe_run_bound >/dev/null && return 0
-  rows=$(manifest_apply_code_rows)
+  local rows nu ne prc=0
+  apply_frozen_probe "${1:-}" >/dev/null || prc=$?
+  [ "$prc" != 2 ] || return 0
+  [ "$prc" = 0 ] || return 1
+  apply_probe_run_bound "${1:-}" >/dev/null && return 0
+  rows=$(apply_rows_of manifest_apply_code_rows "${1:-}") || return 0
   [ -n "$rows" ] || return 0
   case "$rows" in *"
 "*) return 1 ;; esac
@@ -14302,11 +14668,14 @@ apply_code_row_reask() {
   [ "$nu" = 2 ] || [ "$ne" = 2 ]
 }
 
-# apply_probe_codes <probe> — `<불필요> <필요>` for the probe string the apply
-# will actually run. Read from the manifest only, never through `apply_field`:
-# the design document's slice declaration is written mid-run by a stage, and
-# the mapping is what a person froze at kickoff. The row applies only to the
-# probe whose bytes it was frozen against. A probe that hashes differently — a
+# apply_probe_codes <probe> [<alias>] — `<불필요> <필요>` for the probe string
+# the apply will actually run, by the alias's own row in the per-target form.
+# That form asked without an alias prints nothing and returns 1, and every
+# caller refuses on it: `0 -` would claim a row nobody looked up. Read from the
+# manifest only, never through `apply_field`: the design document's slice
+# declaration is written mid-run by a stage, and the mapping is what a person
+# froze at kickoff. The row applies only to the probe whose bytes it was frozen
+# against. A probe that hashes differently — a
 # slice declaration naming another probe — is status 2 with
 # `<행 해시> <프로브 해시>` printed, and the caller refuses before the pre-probe:
 # reading it as no row would flip the verdict of a mapping like
@@ -14315,9 +14684,11 @@ apply_code_row_reask() {
 # `apply_disposition` can only skip or refuse. A broken row is status 1, which
 # the manifest check has already turned into a stop.
 apply_probe_codes() {
-  local probe="$1" f nu ne hx want
-  if [ -z "${MANIFEST:-}" ] || [ -z "$(manifest_apply_code_rows)" ]; then printf '0 -'; return 0; fi
-  f=$(apply_code_row_fields) || return 1
+  local probe="$1" al="${2:-}" rows f nu ne hx want
+  [ -n "${MANIFEST:-}" ] || { printf '0 -'; return 0; }
+  rows=$(apply_rows_of manifest_apply_code_rows "$al") || return 1
+  [ -n "$rows" ] || { printf '0 -'; return 0; }
+  f=$(apply_code_row_fields "$al") || return 1
   nu="${f%% *}"; f="${f#* }"; ne="${f%% *}"; hx="${f#* }"
   want=$(apply_probe_sha "$probe")
   [ "$hx" = "$want" ] || { printf '%s %s' "$hx" "$want"; return 2; }
@@ -14765,35 +15136,75 @@ apply_check_value() {
   printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$1 == k { print substr($0, length(k) + 2); exit }'
 }
 
-# apply_check_row — the manifest's one `적용 점검` row, or nothing.
+# apply_check_row [<alias>] — the `적용 점검` row that speaks for the alias, or
+# nothing: the manifest's one row in the one-line form, the row whose `대상` is
+# the alias in the per-target form. Status 1 when that form is asked without an
+# alias.
 apply_check_row() {
-  manifest_apply_check_rows | sed -n '1p'
+  local rows
+  rows=$(apply_rows_of manifest_apply_check_rows "${1:-}") || return 1
+  [ -z "$rows" ] || printf '%s\n' "${rows%%
+*}"
 }
 
 # apply_check_row_check — manifest check 9's `적용 점검` half. A manifest whose
-# pipeline runs the apply carries exactly one row with `결과=통과`, bound to
-# the present 적용 지점 and 적용 프로브 bytes (measured as `apply_probe_sha`
-# does), naming a `## 대상` alias, with a 40-hex `기준 커밋`, a decimal `미룸`
-# and a 64-hex `진입 sha256`. The entry script itself is not read: this check
-# runs again at every gate entry, and a wrapper edited after the freeze stops
-# that segment's apply at its pre-apply check, not the whole run. A manifest
-# whose apply is not the pipeline's ignores the row.
+# pipeline runs the apply carries exactly one row in the one-line form, and in
+# the per-target form at most one row per alias with one for every deploy
+# target, the deploy targets counted from the target rows alone: this check
+# runs at every gate entry and does not read the design document.
+# `apply_check_row_fields_check` judges each row. A manifest whose apply is
+# not the pipeline's ignores the rows.
 apply_check_row_check() {
-  local rows row v v_ok al ok=0
+  local rows row al aliases seen=""
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
   rows=$(manifest_apply_check_rows)
   [ -n "$rows" ] || die "적용 주체가 파이프라인인데 적용 점검 행이 없습니다 — 킥오프 5c 의 적용 점검을 통과한 행이 있어야 동결합니다"
+  if [ "$(apply_manifest_form)" = "대상별" ]; then
+    target_aliases_into aliases
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      al=$(manifest_row_fields "$row" '대상' 1)
+      [ -n "$al" ] && case "
+$aliases
+" in *"
+$al
+"*) ;; *) false ;; esac || die "적용 점검 행의 대상(${al:-빈 값})이 ## 대상 의 별칭이 아닙니다"
+      case "$seen
+" in *"
+$al
+"*) die "대상 $al: 적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
+      seen="$seen
+$al"
+      apply_check_row_fields_check "$row" "$al"
+    done <<EOF
+$rows
+EOF
+    apply_deploy_complete_check 행만
+    return 0
+  fi
   case "$rows" in *"
 "*) die "적용 점검 행이 둘 이상입니다 — 하나만 받습니다" ;; esac
-  row="$rows"
+  apply_check_row_fields_check "$rows"
+}
+
+# apply_check_row_fields_check <row> [<alias>] — one `적용 점검` row says
+# `결과=통과`, is bound to the present 적용 지점 and 적용 프로브 bytes of the alias
+# (measured as `apply_probe_sha` does), names a `## 대상` alias, and carries a
+# 40-hex `기준 커밋`, a decimal `미룸` and a 64-hex `진입 sha256`. The entry
+# script itself is not read: this check runs again at every gate entry, and a
+# wrapper edited after the freeze stops that segment's apply at its pre-apply
+# check, not the whole run.
+apply_check_row_fields_check() {
+  local row="$1" tgt="${2:-}" v v_ok al ok=0 tag=""
+  [ -z "$tgt" ] || tag="대상 $tgt: "
   [ "$(manifest_row_fields "$row" '결과' 1)" = "통과" ] \
-    || die "적용 점검 행의 결과가 통과가 아닙니다: $row"
+    || die "${tag}적용 점검 행의 결과가 통과가 아닙니다: $row"
   v=$(manifest_row_fields "$row" '명령 sha256' 1)
-  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 지점')")")" ] \
-    || die "적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다 — 적용 명령이 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
+  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$tgt" '적용 지점')")")" ] \
+    || die "${tag}적용 점검 행의 명령 sha256 이 매니페스트의 적용 지점 바이트와 맞지 않습니다 — 적용 명령이 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
   v=$(manifest_row_fields "$row" '프로브 sha256' 1)
-  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(manifest_field '요소' '적용 프로브')")")" ] \
-    || die "적용 점검 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 — 적용 프로브가 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
+  [ "$v" = "$(apply_probe_sha "$(apply_unquote "$(apply_manifest_value "$tgt" '적용 프로브')")")" ] \
+    || die "${tag}적용 점검 행의 프로브 sha256 이 매니페스트의 적용 프로브 바이트와 맞지 않습니다 — 적용 프로브가 바뀌었으면 5c 의 적용 점검을 다시 돌립니다"
   v=$(manifest_row_fields "$row" '대상' 1)
   while IFS= read -r al; do [ -n "$al" ] && [ "$al" = "$v" ] && ok=1; done <<EOF
 $(target_aliases)
@@ -14801,39 +15212,56 @@ EOF
   [ "$ok" = 1 ] || die "적용 점검 행의 대상(${v:-빈 값})이 ## 대상 의 별칭이 아닙니다"
   v=$(manifest_row_fields "$row" '기준 커밋' 1)
   case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
-  [ "$v_ok" = 1 ] && [ "${#v}" -eq 40 ] || die "적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 40 ] || die "${tag}적용 점검 행의 기준 커밋이 40자 소문자 16진수가 아닙니다: ${v:-빈 값}"
   v=$(manifest_row_fields "$row" '미룸' 1)
-  case "$v" in ''|*[!0-9]*) die "적용 점검 행의 미룸이 0 이상의 십진 정수가 아닙니다: ${v:-빈 값}" ;; esac
+  case "$v" in ''|*[!0-9]*) die "${tag}적용 점검 행의 미룸이 0 이상의 십진 정수가 아닙니다: ${v:-빈 값}" ;; esac
   v=$(manifest_row_fields "$row" '진입 sha256' 1)
   case "$v" in ''|*[!0-9a-f]*) v_ok=0 ;; *) v_ok=1 ;; esac
-  [ "$v_ok" = 1 ] && [ "${#v}" -eq 64 ] || die "적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
+  [ "$v_ok" = 1 ] && [ "${#v}" -eq 64 ] || die "${tag}적용 점검 행의 진입 sha256 이 64자 소문자 16진수가 아닙니다: ${v:-빈 값}"
   return 0
 }
 
-# apply_check_entry_check [<manifest>] — the freeze check's byte comparison of
-# an entry script at a home or absolute path (the shape a kickoff wrapper
-# takes): the file exists and its sha256 equals the row's `진입 sha256`.
-# Called by the kickoff's check just before freezing, never by
-# `check_manifest`. A manifest whose apply is not the pipeline's, or whose
-# entry script is repository-relative, passes with nothing read: no tree
-# exists to resolve it in before the merge, and the pre-apply check compares
-# it in the merge tree.
+# apply_check_entry_check [<manifest>] — the freeze check's two questions the
+# manifest check does not ask. Every `적용 점검` row: an entry script at a home
+# or absolute path (the shape a kickoff wrapper takes) exists and its sha256
+# equals the row's `진입 sha256`. Every deploy target: it has its own row, in
+# both forms. Called by the kickoff's check just before freezing, never by
+# `check_manifest`. A manifest whose apply is not the pipeline's passes with
+# nothing read.
 apply_check_entry_check() {
   [ -z "${1:-}" ] || MANIFEST="$1"
-  local cmd step sh kind rest file row want have
+  local row
   [ "$(manifest_field '요소' '적용 주체')" = "파이프라인" ] || return 0
-  cmd=$(apply_unquote "$(manifest_field '요소' '적용 지점')")
+  if [ "$(apply_manifest_form)" = "대상별" ]; then
+    while IFS= read -r row; do
+      [ -z "$row" ] || apply_check_entry_row_check "$row" "$(manifest_row_fields "$row" '대상' 1)"
+    done <<EOF
+$(manifest_apply_check_rows)
+EOF
+  else
+    apply_check_entry_row_check "$(apply_check_row)"
+  fi
+  apply_deploy_complete_check
+}
+
+# apply_check_entry_row_check <row> [<alias>] — the entry script of the alias's
+# 적용 지점 against one row. A repository-relative entry script passes with
+# nothing read: no tree exists to resolve it in before the merge, and the
+# pre-apply check compares it in the merge tree.
+apply_check_entry_row_check() {
+  local row="$1" al="${2:-}" cmd step sh kind rest file want have tag=""
+  [ -z "$al" ] || tag="대상 $al: "
+  cmd=$(apply_unquote "$(apply_manifest_value "$al" '적용 지점')")
   step=$(apply_check_step "${MANIFEST:-}" "$cmd" </dev/null)
-  sh=$(apply_check_shape "$step") || die "적용 명령의 꼴이 적용 점검 계약에 맞지 않습니다 — 5c 에서 래퍼로 감싸고 점검을 다시 돌립니다: $cmd"
+  sh=$(apply_check_shape "$step") || die "${tag}적용 명령의 꼴이 적용 점검 계약에 맞지 않습니다 — 5c 에서 래퍼로 감싸고 점검을 다시 돌립니다: $cmd"
   kind=${sh%%	*}; rest=${sh#*	}
   [ "$kind" = rel ] && return 0
   file=$(apply_check_resolve "" "$kind" "$rest")
-  [ -f "$file" ] || die "적용 명령의 진입 스크립트가 없습니다: $file — 5c 의 적용 점검을 다시 돌립니다"
-  row=$(apply_check_row)
+  [ -f "$file" ] || die "${tag}적용 명령의 진입 스크립트가 없습니다: $file — 5c 의 적용 점검을 다시 돌립니다"
   want=$(manifest_row_fields "$row" '진입 sha256' 1)
   have=$(shasum -a 256 < "$file" | cut -d' ' -f1)
   [ "$have" = "$want" ] \
-    || die "적용 명령의 진입 스크립트 바이트가 적용 점검 행의 진입 sha256 과 다릅니다 (행 ${want:-없음}, 파일 $have) — 진입 스크립트를 고쳤으면 5c 의 적용 점검을 다시 돌립니다"
+    || die "${tag}적용 명령의 진입 스크립트 바이트가 적용 점검 행의 진입 sha256 과 다릅니다 (행 ${want:-없음}, 파일 $have) — 진입 스크립트를 고쳤으면 5c 의 적용 점검을 다시 돌립니다"
   return 0
 }
 
@@ -14846,8 +15274,9 @@ apply_check_entry_check() {
 # target's tree). The gate passes the act's own target alias, which its apply
 # precondition already ties to the segment row's `레포`: a router run has no
 # `plan.tsv`, so `seg_alias` there always reads the home alias. Without the
-# fourth argument (the driver's S9, whose plan step wrote `plan.tsv`) the
-# segment's target is `seg_alias`.
+# fourth argument the segment's target is `seg_alias` in the one-line form. In
+# the per-target form the row is the alias's own, so no alias is a refusal, and
+# so is an alias no row names: the checks ran in other targets' trees.
 apply_seg_check_refusal() {
   local seg="$1" cmd="$2" actor="$3" tgt="${4:-}" row al want
   [ "$actor" = "파이프라인" ] || return 1
@@ -14855,7 +15284,18 @@ apply_seg_check_refusal() {
     printf '슬라이스만 적용 주체를 파이프라인으로 선언해 킥오프 적용 점검을 받지 않았다'
     return 0
   fi
-  row=$(apply_check_row)
+  if [ "$(apply_manifest_form)" != "한줄" ]; then
+    [ -n "$tgt" ] || { printf '세그먼트 대상을 정할 수 없어 어느 적용 점검 행이 그 대상의 것인지 알 수 없다'; return 0; }
+    row=$(apply_check_row "$tgt") || row=""
+    if [ -z "$row" ]; then
+      al=$(manifest_apply_check_rows | while IFS= read -r row; do manifest_row_fields "$row" '대상' 1; done \
+        | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+      [ -n "$al" ] || { printf '적용 점검 행이 없다'; return 0; }
+      printf '세그먼트 대상(%s)이 적용 점검 행의 대상(%s)과 다르다 — 킥오프가 그 대상의 트리에서 점검하지 않았다' "$tgt" "$al"
+      return 0
+    fi
+  fi
+  row=$(apply_check_row "$tgt")
   [ -n "$row" ] || { printf '적용 점검 행이 없다'; return 0; }
   want=$(manifest_row_fields "$row" '명령 sha256' 1)
   if [ "$(apply_probe_sha "$cmd")" != "$want" ]; then
@@ -14988,10 +15428,36 @@ apply_target_stopped() {
   bash "$d/run-stops.sh" --predicate target-stop "$LEDGER" "$1" 2>/dev/null
 }
 
+# apply_seg_below_deploy <seg> <alias> — status 0 when the segment's cutpoint
+# is known and is not exactly 배포, so the segment owes no pipeline apply,
+# whatever its target's command reads. The cutpoint is the slice
+# declaration's, else the target row's — the order the gate reads it in — and
+# the gate's apply debt reads only exactly 배포 as owing one. A value outside
+# the vocabulary, or none, decides nothing: status 1.
+apply_seg_below_deploy() {
+  local scut="" sci
+  scut=$(apply_field "$1" '절단점' "$2" 2>/dev/null | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || scut=""
+  [ -n "$scut" ] || [ -z "$2" ] || target_field_into scut "$2" '절단점'
+  [ -n "$scut" ] && cutpoint_index_into sci "$scut" 2>/dev/null && [ "$scut" != 배포 ]
+}
+
 apply_stage() {
-  local seg="$1" cmd actor radius wt root pre post rc acct
-  cmd=$(apply_unquote "$(apply_field "$seg" '적용 명령')")
-  [ -n "$cmd" ] && [ "$cmd" != "(없음)" ] || return 0     # no apply declared
+  local seg="$1" cmd actor radius wt root pre post rc acct al
+  al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  cmd=$(apply_field "$seg" '적용 명령' "$al") || cmd=""
+  cmd=$(apply_unquote "$cmd")
+  if [ -z "$cmd" ] || [ "$cmd" = "(없음)" ]; then
+    # No apply declared — unless the manifest holds a command per target and
+    # this segment's target cannot be named or is one that deploys, and the
+    # segment's own cutpoint does not already rule the apply out. Its command
+    # then exists and was not read, and ending here would call the merge the
+    # segment's end.
+    [ -n "$MANIFEST" ] && [ "$(apply_manifest_form)" != "한줄" ] || return 0
+    if [ -n "$al" ] && ! apply_is_deploy_alias "$al"; then return 0; fi
+    ! apply_seg_below_deploy "$seg" "$al" || return 0
+    park "$seg" act 막힘 "게이트 park" "대상(${al:-미상})의 적용 명령을 매니페스트에서 읽을 수 없다 — apply 를 실행하지 않는다"
+    return 2
+  fi
 
   actor=$(apply_field "$seg" '적용 주체')
   radius=$(apply_field "$seg" '폭발 반경'); [ -n "$radius" ] || radius='레포'
@@ -15013,6 +15479,11 @@ apply_stage() {
     return 0
   fi
 
+  # A SEGMENT WHOSE CUTPOINT IS NOT 배포 HAS NO PIPELINE APPLY, whatever its
+  # target's command reads (`apply_seg_below_deploy`). It stands after the
+  # handover above, which the gate reports for any cutpoint.
+  ! apply_seg_below_deploy "$seg" "$al" || return 0
+
   if ! authorized 배포; then
     park "$seg" act 막힘 "인가 한도" "권한 절단점이 배포를 인가하지 않음 — 명령은 보고서로 인계" "$cmd"
     report_append "적용 인계" "$seg — 미인가로 실행하지 않음, 사람이 실행할 명령: $cmd"
@@ -15030,8 +15501,7 @@ apply_stage() {
   # stopping segment itself is refused here too: this driver takes no rerun
   # answer, so the gate's exception for that segment's own rerun has no path
   # into it.
-  local al held
-  al=$(seg_alias "$seg" 2>/dev/null) || al=""
+  local held
   if [ -n "$al" ] && held=$(apply_target_stopped "$al" | sed -n '1p') && [ -n "$held" ]; then
     ledger_row 'blocked' "대상=$al" "세그먼트=$seg" "스코프=act" "원인=막힘" \
       "사유=대상 적용 정지 $al" "관측=대상 $al 의 적용이 세그먼트 $held 의 대상 결함으로 멈춰 있다 — 명령을 실행하지 않는다" \
@@ -15045,7 +15515,7 @@ apply_stage() {
   # The probe and its mapping are settled before the apply worktree and the
   # `적용 준비` row exist, the order the gate's apply act reads them in, so a
   # refusal here leaves neither behind.
-  local probe; probe=$(apply_probe_cmd "$seg")
+  local probe; probe=$(apply_probe_cmd "$seg" "$al") || probe=""
   if [ -z "$probe" ]; then
     park "$seg" act 막힘 "게이트 park" "적용 프로브가 없어 필요 여부를 판정할 수 없다 — apply 를 실행하지 않는다"
     return 2
@@ -15054,7 +15524,7 @@ apply_stage() {
   # The mapping is read once and handed to both verdicts, so the pre- and
   # post-probe are read against the same meaning.
   local codes nu ne map crc=0
-  codes=$(apply_probe_codes "$probe") || crc=$?
+  codes=$(apply_probe_codes "$probe" "$al") || crc=$?
   case "$crc" in
     0) ;;
     2) park "$seg" act 막힘 "게이트 park" "적용 프로브 코드 행의 프로브 sha256(${codes% *})이 실행할 적용 프로브의 sha256(${codes#* })과 맞지 않는다 — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
@@ -15068,7 +15538,7 @@ apply_stage() {
   # of the probe-hash refusal above: no worktree, no `적용 준비` row, no
   # `점검=` field (this is not a settlement entry).
   local ckr
-  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$actor"); then
+  if ckr=$(apply_seg_check_refusal "$seg" "$cmd" "$actor" "$al"); then
     park "$seg" act 막힘 "게이트 park" "적용 점검 불일치 — ${ckr} — 사전 프로브도 apply 도 실행하지 않는다" "$cmd"
     return 2
   fi
@@ -15083,7 +15553,8 @@ apply_stage() {
 
   # A worktree left by an earlier attempt is reused without being pinned
   # again, so its HEAD may not be the merge commit: `apply_probe` runs no probe
-  # there and the verdict below is 사전 실패 with 「HEAD 불일치」.
+  # there and the verdict below is 사전 실패 with 「HEAD 불일치」, or with
+  # 「HEAD 판독 실패」 when git could not read the commit or HEAD.
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$MERGE_COMMIT"; pre=$?
   acct=$(stage_account_of "S9-$seg")
   case "$(apply_disposition "$nu" "$ne" "$pre")" in
@@ -15102,8 +15573,11 @@ apply_stage() {
        # apply leaves, so a later run reads a command that never ran as such.
        local nomap=""
        [ "$ne" = "-" ] && nomap=" — 적용 프로브 코드 행이 없어 필요 코드가 정의되지 않았다"
-       apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null \
-         || nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 머지 커밋 $MERGE_COMMIT 이 아니어서 프로브를 돌리지 않았다"
+       case "$APPLY_PROBE_HEAD" in
+         0) ;;
+         1) nomap="${nomap} — HEAD 불일치: 워크트리 HEAD 가 머지 커밋 $MERGE_COMMIT 이 아니어서 프로브를 돌리지 않았다" ;;
+         *) nomap="${nomap} — HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 프로브를 돌리지 않았다" ;;
+       esac
        ledger_row 'segment' "id=$seg" "상태=park" "적용=사전 실패" "워크트리=$wt" "고정 커밋=$MERGE_COMMIT"
        park "$seg" act 막힘 "게이트 park" "사전 프로브 실패(exit $pre, $map)${nomap} — 아무것도 건드리기 전에 거부한다" "$cmd"
        return 2 ;;
@@ -15125,7 +15599,7 @@ apply_stage() {
   # carries `점검=<결과>`, and this driver takes no settlement answer, so the
   # park is final here.
   local ckrow ckout ckv ckpfx="$RUN_DIR/log/S9-$seg.check"
-  ckrow=$(apply_check_row)
+  ckrow=$(apply_check_row "$al") || ckrow=""
   if [ -n "$ckrow" ]; then
     ckout=$(apply_check "$wt" "$cmd" pre-apply "$ckpfx" "$(manifest_row_fields "$ckrow" '진입 sha256' 1)")
     ckv=$(apply_check_value "$ckout" '점검')
@@ -15144,9 +15618,14 @@ apply_stage() {
 
   # A command that moved the worktree's HEAD leaves no tree the post-probe can
   # answer for: no probe runs, and the outcome is 적용 불명 with 「HEAD 불일치」.
+  # A HEAD git could not read ends the same way with 「HEAD 판독 실패」.
   local headx=""
   apply_probe "$wt" "$probe" "$RUN_ID" "$seg" "$MERGE_COMMIT"; post=$?
-  apply_probe_head_ok "$wt" "$MERGE_COMMIT" >/dev/null || headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다"
+  case "$APPLY_PROBE_HEAD" in
+    0) ;;
+    1) headx=", HEAD 불일치 — 사후 프로브를 돌리지 않았다" ;;
+    *) headx=", HEAD 판독 실패: git 이 고정 커밋이나 HEAD 를 읽지 못했다 — 사후 프로브를 돌리지 않았다" ;;
+  esac
   acct=$(stage_account_of "S9-$seg")
   if [ "$(apply_disposition "$nu" "$ne" "$pre" "$rc" "$post")" = "수렴" ]; then
     # A target with `확인 스크립트` rows gets the converged segment row the
@@ -15283,6 +15762,7 @@ judgment_call() {
   local effort
   effort=$(stage_effort_of "$name")
   ( stage_cache_ttl_env
+    stage_cache_keepalive_env "$name"
     "$@" "$CLI_BIN" -p "$(cat "$prompt")
 
 --- INPUT ---
@@ -18517,6 +18997,265 @@ EOF
   printf '%s' "$hit"
 }
 
+visual_row_value() {
+  # visual_row_value <ledger row> <field> — the last `<field>=` value of the
+  # row, trailing blanks dropped; nothing when the row has no such field.
+  printf '%s' "$1" | tr '|' '\n' | sed -n "s/^ *$2=//p" | sed 's/[[:space:]]*$//' | tail -1
+}
+
+visual_sidecar_screen_ids() {
+  # visual_sidecar_screen_ids <document path> — the screen ids of the
+  # document's sidecar (`### 화면 <id>` headings), one per line in C-locale
+  # order. Nothing when there is no sidecar.
+  local sc
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 0
+  [ -f "$sc" ] || return 0
+  sed -nE 's/^### 화면 ([^[:space:]]+)[[:space:]]*$/\1/p' "$sc" | LC_ALL=C sort -u
+}
+
+visual_screen_line() {
+  # visual_screen_line <document path> <screen id> <field> — the first
+  # `**<field>**:` line inside that screen's `### 화면 <id>` block of the
+  # document's sidecar, or nothing. A document-level line is never a screen's.
+  local sc
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 0
+  [ -f "$sc" ] || return 0
+  SL_HEAD="### 화면 $2" SL_KEY="**$3**:" LC_ALL=C awk '
+    /^### / { h = $0; sub(/[ \t\r]+$/, "", h); on = (h == ENVIRON["SL_HEAD"]); next }
+    on && index($0, ENVIRON["SL_KEY"]) == 1 { print; exit }
+  ' "$sc"
+}
+
+visual_sidecar_has_doc_approval() {
+  # visual_sidecar_has_doc_approval <document path> — the sidecar still carries
+  # the older document-level `**구현 승인**` line, so every reader of the
+  # approval keeps the document-level path for it. A person's refusal is read
+  # screen by screen whether or not the line is there.
+  local sc
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 1
+  grep -qE '^\*\*구현 승인\*\*:' "$sc" 2>/dev/null
+}
+
+visual_sidecar_per_screen() {
+  # visual_sidecar_per_screen <document path> — the document has a sidecar and
+  # it carries no document-level `**구현 승인**` line, so its approval is read
+  # screen by screen. A document without a sidecar, or one whose sidecar still
+  # carries that line, keeps every reader of the approval on the document-level
+  # path.
+  local sc
+  [ -n "${1:-}" ] || return 1
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 1
+  [ -f "$sc" ] || return 1
+  ! visual_sidecar_has_doc_approval "$1"
+}
+
+visual_slice_screens() {
+  # visual_slice_screens <document path> <slice id> — the screen ids the
+  # slice's `**화면**` field lists, comma-joined in C-locale order; nothing
+  # when the field is absent (the slice waits for every screen) or reads
+  # `없음`. Backticks and blanks around each id are dropped.
+  local v
+  v=$(slice_field "$1" "$2" '화면' 2>/dev/null || true)
+  case "$v" in ''|없음*) return 0 ;; esac
+  printf '%s' "$v" | tr -d '`' | tr ',' '\n' \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | { grep -E '^[a-z0-9-]+$' || true; } \
+    | LC_ALL=C sort -u | paste -sd, -
+}
+
+visual_record_screens() {
+  # visual_record_screens <시각-판정 record> — the screens the record asked
+  # about, one per line: its `**대상 화면**` list, or every screen of the
+  # run document's sidecar for an older record without that line.
+  local v
+  v=$(sed -n 's/^\*\*대상 화면\*\*:[[:space:]]*//p' "$1" 2>/dev/null | sed -n 1p)
+  if [ -n "$v" ]; then
+    printf '%s' "$v" | tr -d '`' | tr ',' '\n' \
+      | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | { grep -E '^[a-z0-9-]+$' || true; }
+    return 0
+  fi
+  visual_sidecar_screen_ids "${DOC:-}"
+}
+
+visual_row_screen_verdicts() {
+  # visual_row_screen_verdicts <중단 답 row> <시각-판정 record> — one
+  # `<screen id> <판정>` line per screen the answer judged. The row's
+  # `화면 판정=<id>:<판정>,…` field when it has one; an older row without it
+  # reads its `선택지` as the verdict on every screen the record asked about,
+  # when that option is `승인`, `수정 요청` or `거부`, and judges none
+  # otherwise. Every line ends in a newline, so the output of several rows
+  # read in one stream stays one verdict per line.
+  local v opt id
+  v=$(visual_row_value "$1" '화면 판정')
+  if [ -n "$v" ]; then
+    printf '%s\n' "$v" | tr ',' '\n' | sed -nE 's/^[[:space:]]*([a-z0-9-]+):(승인|수정 요청|거부)[[:space:]]*$/\1 \2/p'
+    return 0
+  fi
+  opt=$(visual_row_value "$1" '선택지')
+  case "$opt" in 승인|'수정 요청'|거부) ;; *) return 0 ;; esac
+  for id in $(visual_record_screens "$2"); do
+    printf '%s %s\n' "$id" "$opt"
+  done
+}
+
+visual_publish_screen_answer() {
+  # visual_publish_screen_answer <시각-판정 record> <screen id> — the verdict
+  # on that screen in the last `중단 답` row a person wrote to the record, or
+  # nothing (rc 1) when that answer judged no such screen or there is none.
+  local rec="$1" scr="$2" row f by last=''
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    [ "${f##*/}" = "${rec##*/}" ] || continue
+    by=$(visual_row_value "$row" '답한 주체')
+    [ "$by" = "사람" ] || continue
+    last=$row
+  done <<EOF
+$(run_section_rows '중단 답' 2>/dev/null || true)
+EOF
+  [ -n "$last" ] || return 1
+  last=$(visual_row_screen_verdicts "$last" "$rec" | awk -v s="$scr" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
+  [ -n "$last" ] || return 1
+  printf '%s' "$last"
+}
+
+visual_publish_screen_last_verdicts() {
+  # visual_publish_screen_last_verdicts — one `<screen id> <판정>` line per
+  # screen a person judged in this run, in C-locale order: walking the run's
+  # `중단 답` rows a person wrote to the publish stage's `시각-판정` records in
+  # ledger order, each screen keeps the verdict of the last row that judged it
+  # (`visual_row_screen_verdicts`). A verdict holds for this run only: the
+  # next run asks again.
+  local row f rec
+  [ -n "${RUN_DIR:-}" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    case "${f##*/}" in S2P#*.md) ;; *) continue ;; esac
+    [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
+    rec="$RUN_DIR/halt/${f##*/}"
+    halt_step_has_prefix "$rec" '시각-판정' || continue
+    visual_row_screen_verdicts "$row" "$rec"
+  done <<EOF | awk '{ id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 } END { for (id in v) print id " " v[id] }' | LC_ALL=C sort
+$(run_section_rows '중단 답' 2>/dev/null || true)
+EOF
+}
+
+visual_publish_refused_screens() {
+  # visual_publish_refused_screens — the screens a person refused in this run,
+  # one per line in C-locale order: those whose last verdict
+  # (`visual_publish_screen_last_verdicts`) is `거부`.
+  visual_publish_screen_last_verdicts | awk '{ id = $1; sub(/^[^ ]+ /, "") } $0 == "거부" { print id }'
+}
+
+visual_publish_screen_refusals() {
+  # visual_publish_screen_refusals — one `<screen id>\t<중단 기록>\t<선택지>`
+  # line per screen of `visual_publish_refused_screens`, naming the answer that
+  # last refused it, in the ledger order of those answers.
+  local row f rec opt id v out=''
+  [ -n "${RUN_DIR:-}" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    case "${f##*/}" in S2P#*.md) ;; *) continue ;; esac
+    [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
+    rec="$RUN_DIR/halt/${f##*/}"
+    halt_step_has_prefix "$rec" '시각-판정' || continue
+    opt=$(visual_row_value "$row" '선택지')
+    while read -r id v; do
+      [ -n "$id" ] || continue
+      out=$(printf '%s\n' "$out" | awk -F '\t' -v s="$id" 'NF && ($1 "") != (s "")')
+      [ "$v" != '거부' ] || out="${out:+$out$'\n'}$id"$'\t'"$rec"$'\t'"$opt"
+    done <<EOS
+$(visual_row_screen_verdicts "$row" "$rec")
+EOS
+  done <<EOF
+$(run_section_rows '중단 답' 2>/dev/null || true)
+EOF
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+visual_publish_stale_screens() {
+  # visual_publish_stale_screens <document path> — the screens whose lines read
+  # as approved but do not stand in this run, one per line in C-locale order:
+  # `visual-check.sh screen-states` says `승인` and `visual_screen_provenance`
+  # fails — a line an earlier run or an interactive approval wrote. The
+  # selector of the next batch reads the lines alone and takes such a screen as
+  # done, so the publish stage removes these lines before it selects. Nor does
+  # it list a screen a person refused in this run. Nothing in a run without
+  # the publish stage.
+  #
+  # A DOCUMENT-LEVEL `**구현 승인**` LINE APPROVES EVERY SCREEN AT ONCE, so when
+  # it does not stand in this run (`visual_doc_line_provenance`) every screen is
+  # listed by the same rules, its tail the line's own. A line void on its
+  # inputs is not listed: the selector already asks for its screens.
+  #
+  # A SCREEN THAT WAITS FOR ITS REFLECTION, OR WHOSE REFLECTION FAILED, IS ONE
+  # ONLY WHEN NO ANSWER OF THIS RUN CAN OPEN THAT REFLECTION. Its line carries
+  # a ` — 사람 답` tail that does not stand here, no answer row of this run —
+  # a carried one included — last judged the screen `승인`, and no carried
+  # `결정 첨부 후 다시 반영` is there, whose screens are read from the earlier
+  # run. Left out, it would hold every other screen's question back for a
+  # reflection nothing dispatches. A waiting line with no tail is an
+  # interactive reflection's, which the person resumes at the fixed seat.
+  local id st refused approved carried sc doc='' src=''
+  manifest_has_visual_publish_step || return 0
+  [ -n "${1:-}" ] || return 0
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 0
+  [ -f "$sc" ] || return 0
+  if visual_sidecar_has_doc_approval "$1"; then
+    doc=1
+    src=$(visual_doc_approval_tail "$1")
+    if visual_doc_line_provenance "$src" >/dev/null; then return 0; fi
+  fi
+  refused=" $(visual_publish_refused_screens | tr '\n' ' ')"
+  approved=" $(visual_publish_screen_last_verdicts | awk '{ id = $1; sub(/^[^ ]+ /, "") } $0 == "승인" { print id }' | tr '\n' ' ')"
+  carried=$( { run_section_rows '중단 답' 2>/dev/null || true; } \
+             | { grep -F '| 선택지=결정 첨부 후 다시 반영 |' || true; } | { grep -F '| 출처 런=' || true; })
+  while read -r id st; do
+    [ -n "$id" ] || continue
+    case "$refused" in *" $id "*) continue ;; esac
+    case "$st" in
+      승인) ;;
+      '반영 대기'|'반영 실패')
+        [ -z "$carried" ] || continue
+        case "$approved" in *" $id "*) continue ;; esac
+        if [ -n "$doc" ]; then
+          [ -n "$src" ] || continue
+        else
+          case "$(visual_screen_line "$1" "$id" '화면 승인')" in
+            *' — 사람 답 '*) ;;
+            *) continue ;;
+          esac
+        fi ;;
+      *) continue ;;
+    esac
+    if [ -n "$doc" ]; then
+      printf '%s\n' "$id"
+    else
+      visual_screen_provenance "$id" >/dev/null || printf '%s\n' "$id"
+    fi
+  done <<EOF
+$(bash "$ORCH_DIR/visual-check.sh" screen-states "$1" 2>/dev/null || true)
+EOF
+}
+
+visual_publish_unrefused_waiting() {
+  # visual_publish_unrefused_waiting <document path> — the first screen still
+  # to be asked in this run: one whose state (`visual-check.sh screen-states`)
+  # is `승인 없음` or `승인 무효` and that a person did not refuse in this run,
+  # else one whose approval does not stand here (`visual_publish_stale_screens`).
+  # Nothing when there is none, or the states cannot be read.
+  local refused w
+  refused=$(visual_publish_refused_screens)
+  w=$( { bash "$ORCH_DIR/visual-check.sh" screen-states "$1" 2>/dev/null || true; } \
+    | awk -v r="$(printf '%s' "$refused" | tr '\n' ' ')" '
+        BEGIN { n = split(r, a, " "); for (i = 1; i <= n; i++) R[a[i]] = 1 }
+        { id = $1; sub(/^[^ ]+ /, "") }
+        ($0 == "승인 없음" || $0 == "승인 무효") && !(id in R) && !hit { print id; hit = 1 }')
+  [ -n "$w" ] || w=$(visual_publish_stale_screens "$1" | sed -n 1p)
+  [ -z "$w" ] || printf '%s\n' "$w"
+}
+
 visual_publish_standing_refusal() {
   # visual_publish_standing_refusal — the run's standing refusal from the
   # visual publish stage, as `<상태>\t<중단 기록>\t<선택지>`: the last `중단 답`
@@ -18528,20 +19267,52 @@ visual_publish_standing_refusal() {
   # are carried back to the stage like any other answer, and only the gate's
   # launch reads the second one by name (`gate_visual_move_commit`).
   #
+  # A `시각-판정` ANSWER REFUSES BY SCREEN. Its row refuses when the verdict on
+  # any screen it judged is `거부` (`visual_row_screen_verdicts`; an older row's
+  # `거부` refuses every screen of its record). The screens are asked in batches,
+  # so an answer to a later batch says nothing of a screen an earlier one
+  # refused: each screen keeps its last verdict over all these rows, the refusal
+  # is there while any screen's is `거부`, and the record named is the one whose
+  # answer refused last. It stands only while every screen still to be asked was
+  # refused in this run (`visual_publish_unrefused_waiting`): a refusal of some
+  # screens leaves the others to be asked, and the slices that wait on them go
+  # on. An answer to a `디자인-시스템-판정` or a `발행-실패` that refuses
+  # nothing judges no screen, so the refusals by screen are there after it as
+  # `visual_publish_refused_screens` reads them. The answer alone decides this,
+  # never the shape of the sidecar: a document-level `**구현 승인**` line left
+  # there, void or not, does not widen a refusal to screens it did not name. A
+  # row that judges no screen by id — the record lists none and the sidecar has
+  # none — is read whole: its `거부` stands until a later row.
+  #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
   # here, so none of them can see an approval the others see refused.
-  local row f by opt rec st='' out=''
+  local row f by opt rec st='' out='' verdicts refs='' id v
   [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    f=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *중단 기록=//p' | sed 's/[[:space:]]*$//' | tail -1)
+    f=$(visual_row_value "$row" '중단 기록')
     case "${f##*/}" in S2P#*.md) ;; *) continue ;; esac
-    by=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *답한 주체=//p' | sed 's/[[:space:]]*$//' | tail -1)
+    by=$(visual_row_value "$row" '답한 주체')
     [ "$by" = "사람" ] || continue
     rec="$RUN_DIR/halt/${f##*/}"
-    opt=$(printf '%s' "$row" | tr '|' '\n' | sed -n 's/^ *선택지=//p' | sed 's/[[:space:]]*$//' | tail -1)
-    if halt_step_has_prefix "$rec" '시각-판정' || halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
+    opt=$(visual_row_value "$row" '선택지')
+    if halt_step_has_prefix "$rec" '시각-판정'; then
+      verdicts=$(visual_row_screen_verdicts "$row" "$rec")
+      if [ -n "$verdicts" ]; then
+        while read -r id v; do
+          refs=$(printf '%s\n' "$refs" | awk -F '\t' -v s="$id" 'NF && ($1 "") != (s "")')
+          [ "$v" != '거부' ] || refs="${refs:+$refs$'\n'}$id"$'\t'"$rec"$'\t'"$opt"
+        done <<EOS
+$verdicts
+EOS
+        st=''; out=''
+      elif [ "$opt" = "거부" ]; then
+        st='거부'; out="$rec"$'\t'"$opt"
+      else
+        st=''; out=''
+      fi
+    elif halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
       if [ "$opt" = "거부" ]; then st='거부'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     elif halt_step_has_prefix "$rec" '발행-실패'; then
       if [ "$opt" = "발행하지 않음" ]; then st='무효'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
@@ -18549,37 +19320,123 @@ visual_publish_standing_refusal() {
   done <<EOF
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
+  if [ -z "$st" ] && [ -n "$refs" ]; then
+    [ -z "$(visual_publish_unrefused_waiting "${DOC:-}")" ] || return 1
+    st='거부'; out=${refs##*$'\n'}; out=${out#*$'\t'}
+  fi
   [ -n "$st" ] || return 1
   printf '%s\t%s' "$st" "$out"
 }
 
-visual_approval_provenance() {
-  # visual_approval_provenance <approval helper output> — 0 when the approval
-  # line may stand in this run. A run whose plan holds the publish stage takes
-  # an approval only from a person's answer: the line carries the tail naming
-  # the run's latest `시각-판정` record, and a person answered that record
-  # `승인`. A line with no tail does not stand there, and no line stands while
-  # a person's refusal at the stage stands (`visual_publish_standing_refusal`):
-  # a `거부` to a `시각-판정` or a `발행하지 않음` to a `발행-실패` given after
-  # the `승인` is the person's later word. Prints the reason on 1. A run
-  # without the publish stage takes the line as the helper read it.
-  local src latest ref rec
-  manifest_has_visual_publish_step || return 0
-  if ref=$(visual_publish_standing_refusal); then
-    ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
-    printf '승인 무효 — 시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
-    return 1
+visual_publish_latest_screen_record() {
+  # visual_publish_latest_screen_record <screen id> — the run's latest
+  # `시각-판정` record of `S2P` that asked about that screen
+  # (`visual_record_screens`), by attempt number. 1 when there is none.
+  local f b n best='' bestn=-1
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR/halt" ] || return 1
+  for f in "$RUN_DIR"/halt/S2P#*.md; do
+    [ -f "$f" ] || continue
+    b=${f##*/}; n=${b#S2P#}; n=${n%.md}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    halt_step_has_prefix "$f" '시각-판정' || continue
+    visual_record_screens "$f" | grep -xF -- "$1" >/dev/null || continue
+    if [ "$((10#$n))" -gt "$bestn" ]; then bestn=$((10#$n)); best=$f; fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
+visual_publish_carried_record() {
+  # visual_publish_carried_record [<screen id>] — the copy under this run's
+  # `halt/` (`S2P#chained-<run>.md`) of the earlier run's `시각-판정` record
+  # whose person's answer the gate brought into this run, the last such answer
+  # row's; with a screen, only a record that asked about it. 1 when there is
+  # none.
+  local row f rec best=''
+  [ -n "${RUN_DIR:-}" ] || return 1
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    case "${f##*/}" in S2P#chained-*.md) ;; *) continue ;; esac
+    [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
+    rec="$RUN_DIR/halt/${f##*/}"
+    halt_step_has_prefix "$rec" '시각-판정' || continue
+    if [ -n "${1:-}" ]; then
+      visual_record_screens "$rec" | grep -xF -- "$1" >/dev/null || continue
+    fi
+    best=$rec
+  done <<EOF
+$(run_section_rows '중단 답' 2>/dev/null || true)
+EOF
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
+visual_publish_answer_record() {
+  # visual_publish_answer_record [<screen id>] — the `시각-판정` record an
+  # approval of this run rests on: the latest one this run's stage wrote (about
+  # that screen, when one is given), else the copy of the one whose answer was
+  # brought over from an earlier run (`visual_publish_carried_record`). The
+  # stage's own records come first because the gate brings an answer over before
+  # the stage asks anything here. 1 when there is neither.
+  if [ -n "${1:-}" ]; then
+    visual_publish_latest_screen_record "$1" && return 0
+  else
+    visual_publish_latest_verdict_record && return 0
   fi
-  src=$(printf '%s\n' "$1" | sed -n 's/^출처 사람 답 //p' | sed -n 1p)
+  visual_publish_carried_record "${1:-}"
+}
+
+visual_record_has_name() {
+  # visual_record_has_name <halt record> <tail> — 0 when an approval line's
+  # ` — 사람 답` tail names that record: its own file name, or, for the copy of
+  # an earlier run's record, the name the earlier run gave it, read from the
+  # `출처 기록` of the `중단 답` row that names the copy. The stage carrying the
+  # answer out writes the copy's name and the earlier run wrote its own, so
+  # this is the one place the two are read as one record; the gate's reflection
+  # entry reads it too.
+  local row f
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 1
+  [ "${1##*/}" != "$2" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    [ "${f##*/}" = "${1##*/}" ] || continue
+    f=$(visual_row_value "$row" '출처 기록')
+    [ "${f##*/}" != "$2" ] || return 0
+  done <<EOF
+$(run_section_rows '중단 답' 2>/dev/null || true)
+EOF
+  return 1
+}
+
+visual_doc_approval_tail() {
+  # visual_doc_approval_tail <document path> — the record name in the
+  # ` — 사람 답` tail of the sidecar's document-level `**구현 승인**` line, read
+  # from the line itself because a held or void verdict prints no provenance
+  # line. Nothing when there is no line or no tail.
+  local sc
+  sc=$(visual_sidecar_path "$1" 2>/dev/null) || return 0
+  { grep -m1 '^\*\*구현 승인\*\*: ' "$sc" 2>/dev/null || true; } \
+    | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p'
+}
+
+visual_doc_line_provenance() {
+  # visual_doc_line_provenance <tail> — 0 when a document-level `**구현 승인**`
+  # line with that tail stands in this run: the tail names the record the run's
+  # approvals rest on (`visual_publish_answer_record`,
+  # `visual_record_has_name`) and a person's last answer to it is `승인`.
+  # Prints the reason on 1. A standing refusal is the caller's to read.
+  local src="${1:-}" latest
   if [ -z "$src" ]; then
     printf '승인 무효 — 이 런은 시각 발행 단계(S2P)를 두므로 구현 승인 줄은 사람 답 출처 꼬리를 달아야 한다'
     return 1
   fi
-  if ! latest=$(visual_publish_latest_verdict_record); then
+  if ! latest=$(visual_publish_answer_record); then
     printf '승인 무효 — 출처 꼬리 %s 가 가리킬 S2P 의 시각-판정 중단 기록이 이 런에 없다' "$src"
     return 1
   fi
-  if [ "${latest##*/}" != "$src" ]; then
+  if ! visual_record_has_name "$latest" "$src"; then
     printf '승인 무효 — 출처 꼬리 %s 가 가장 마지막 시각-판정 기록 %s 이 아니다' "$src" "${latest##*/}"
     return 1
   fi
@@ -18588,6 +19445,88 @@ visual_approval_provenance() {
     return 1
   fi
   return 0
+}
+
+visual_screen_provenance() {
+  # visual_screen_provenance <screen id> — 0 when the `**화면 승인**` line of
+  # that screen of the run document's sidecar stands in this run: its tail
+  # names (`visual_record_has_name`) the run's latest `시각-판정` record that
+  # asked about the screen, or the copy of the one an earlier run's answer came
+  # with (`visual_publish_answer_record`), a person's last answer to that
+  # record judged the screen `승인` (`visual_publish_screen_answer`), and no
+  # later answer of this run judged it otherwise
+  # (`visual_publish_screen_last_verdicts`). Prints the reason on 1. The
+  # approval's inputs are the helper's to judge, and a refusal of the whole
+  # stage is `visual_approval_provenance`'s.
+  local id="$1" line src latest verdict
+  line=$(visual_screen_line "${DOC:-}" "$id" '화면 승인')
+  src=$(printf '%s\n' "$line" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
+  if [ -z "$src" ]; then
+    printf '승인 무효 — 이 런은 시각 발행 단계(S2P)를 두므로 화면 %s 의 화면 승인 줄은 사람 답 출처 꼬리를 달아야 한다' "$id"
+    return 1
+  fi
+  if ! latest=$(visual_publish_answer_record "$id"); then
+    printf '승인 무효 — 화면 %s 의 출처 꼬리 %s 가 가리킬, 그 화면을 물은 S2P 의 시각-판정 중단 기록이 이 런에 없다' "$id" "$src"
+    return 1
+  fi
+  if ! visual_record_has_name "$latest" "$src"; then
+    printf '승인 무효 — 화면 %s 의 출처 꼬리 %s 가 그 화면을 물은 가장 마지막 시각-판정 기록 %s 이 아니다' "$id" "$src" "${latest##*/}"
+    return 1
+  fi
+  if [ "$(visual_publish_screen_answer "$latest" "$id" || true)" != '승인' ]; then
+    printf '승인 무효 — 시각-판정 기록 %s 에 사람이 화면 %s 를 「승인」 한 중단 답 행이 없다' "$src" "$id"
+    return 1
+  fi
+  verdict=$(visual_publish_screen_last_verdicts | awk -v s="$id" '($1 "") == (s "") { sub(/^[^ ]+ /, ""); print; exit }')
+  if [ -n "$verdict" ] && [ "$verdict" != '승인' ]; then
+    printf '승인 무효 — 사람이 이 런에서 남긴 마지막 판정이 「%s」 이다 (화면 %s)' "$verdict" "$id"
+    return 1
+  fi
+  return 0
+}
+
+visual_approval_provenance() {
+  # visual_approval_provenance <approval helper output> — 0 when the approval
+  # line may stand in this run. A run whose plan holds the publish stage takes
+  # an approval only from a person's answer: the line carries the tail naming
+  # the run's latest `시각-판정` record — or the one an earlier run's answer was
+  # brought over with, while this run asked nothing itself — and a person
+  # answered that record `승인` (`visual_doc_line_provenance`). A line with no
+  # tail does not stand there, and no line stands while
+  # a person's refusal at the stage stands (`visual_publish_standing_refusal`):
+  # a `거부` to a `시각-판정` or a `발행하지 않음` to a `발행-실패` given after
+  # the `승인` is the person's later word. Prints the reason on 1. A run
+  # without the publish stage takes the line as the helper read it.
+  #
+  # A SIDECAR OF PER-SCREEN LINES IS READ SCREEN BY SCREEN, over the screens
+  # asked (<screens>, comma-joined, or every screen when empty) by
+  # `visual_screen_provenance`, and the first screen whose line does not stand
+  # gives the reason. A standing `발행하지 않음` or design system refusal voids
+  # every screen; a `시각-판정` refusal is the refused screens' own, which have
+  # no line to stand on. The older `**구현 승인**` line is read as before.
+  local src ref rec screens="${2:-}" id
+  manifest_has_visual_publish_step || return 0
+  if visual_sidecar_per_screen "${DOC:-}"; then
+    if ref=$(visual_publish_standing_refusal); then
+      ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
+      if ! halt_step_has_prefix "$rec" '시각-판정'; then
+        printf '승인 무효 — 시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
+        return 1
+      fi
+    fi
+    [ -n "$screens" ] || screens=$(visual_sidecar_screen_ids "$DOC" | paste -sd, -)
+    for id in $(printf '%s' "$screens" | tr ',' ' '); do
+      visual_screen_provenance "$id" || return 1
+    done
+    return 0
+  fi
+  if ref=$(visual_publish_standing_refusal); then
+    ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
+    printf '승인 무효 — 시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
+    return 1
+  fi
+  src=$(printf '%s\n' "$1" | sed -n 's/^출처 사람 답 //p' | sed -n 1p)
+  visual_doc_line_provenance "$src"
 }
 
 # The reason visual_publish_redispatch_holds prints when the approval verdict is
@@ -18603,8 +19542,9 @@ visual_publish_redispatch_holds() {
   #     `승인 무효 — 입력 묶음이 달라졌다`;
   # (2) the ` — 사람 답 <file>` tail of the sidecar's `**구현 승인**` line,
   #     read from the line itself because a void verdict prints no
-  #     provenance line, names the run's latest `시각-판정` record
-  #     (`visual_publish_latest_verdict_record`);
+  #     provenance line, names the run's latest `시각-판정` record, or the
+  #     copy an earlier run's answer came with
+  #     (`visual_publish_answer_record`, `visual_record_has_name`);
   # (3) a person's last answer to that record is `승인`
   #     (`visual_publish_person_answer`);
   # (4) no refusal a person gave at the stage stands
@@ -18615,7 +19555,68 @@ visual_publish_redispatch_holds() {
   # holds, so the rule does not repeat. Prints the first condition that fails
   # on 1. The gate's re-dispatch rule and `visual_approval_route_hint` both
   # read it, so the hint never promises a dispatch the gate refuses.
-  local pl sc line src latest ref rec
+  #
+  # A SIDECAR WITHOUT THE DOCUMENT-LEVEL LINE ASKS ITS SCREENS IN BATCHES, and
+  # so does one whose line does not stand in this run
+  # (`visual_publish_stale_screens` lists its screens), since the stage removes
+  # that line and asks them. The stage runs again for the next batch when all
+  # four hold:
+  # (1) a screen is left to ask: `visual-check.sh next-batch` excluding the
+  #     screens a person refused in this run (`visual_publish_refused_screens`)
+  #     is not empty, or a screen's approval does not stand in this run
+  #     (`visual_publish_stale_screens`), which the stage asks again;
+  # (2) no screen whose `**화면 승인**` carries a ` — 사람 답` tail still reads
+  #     `**화면 반영**: 대기` — the reflection goes first — unless
+  #     `visual_publish_stale_screens` lists it, since nothing in this run
+  #     opens that reflection;
+  # (3) the run has a `시각-판정` record, its own or the copy an earlier run's
+  #     answer came with (`visual_publish_answer_record`), and a person
+  #     answered the latest one, so a re-dispatched stage that leaves a new
+  #     record does not open this again until that record is answered;
+  # (4) no refusal a person gave to a record other than a `시각-판정` stands —
+  #     a design system `거부` or a `발행하지 않음`, which void every screen as
+  #     `visual_approval_provenance` reads them. A `시각-판정` refusal is the
+  #     refused screens' own, and (1) leaves those out of the next batch.
+  local pl src latest ref rec id excl batch stale
+  stale=$(visual_publish_stale_screens "${1:-}")
+  if [ -n "$stale" ] || visual_sidecar_per_screen "${1:-}"; then
+    excl=$(visual_publish_refused_screens | paste -sd, -)
+    batch=$(bash "$ORCH_DIR/visual-check.sh" next-batch "$1" --exclude "$excl" 2>/dev/null || true)
+    [ -n "$batch" ] || batch=$stale
+    if [ -z "$batch" ]; then
+      printf '%s (다음 배치에 물을 화면이 없다 — 승인되지 않은 화면이 없거나 모두 이 런에서 거부되었다)' "$VISUAL_REDISPATCH_NOT_BUNDLE"
+      return 1
+    fi
+    for id in $(visual_sidecar_screen_ids "$1"); do
+      case $'\n'"$stale"$'\n' in *$'\n'"$id"$'\n'*) continue ;; esac
+      case "$(visual_screen_line "$1" "$id" '화면 승인')" in
+        *' — 사람 답 '*) ;;
+        *) continue ;;
+      esac
+      case "$(visual_screen_line "$1" "$id" '화면 반영')" in
+        '**화면 반영**: 대기'*)
+          printf '화면 %s 가 사람 답으로 승인되어 설계 문서 반영을 기다린다 — 반영 재수렴이 먼저다' "$id"
+          return 1 ;;
+      esac
+    done
+    if ! latest=$(visual_publish_answer_record); then
+      printf '이 런에 S2P 의 시각-판정 기록이 없다'
+      return 1
+    fi
+    if [ -z "$( { run_section_rows '중단 답' 2>/dev/null || true; } \
+                | { grep -F "/halt/${latest##*/} |" || true; } | { grep -F '| 답한 주체=사람 |' || true; })" ]; then
+      printf '가장 마지막 시각-판정 기록 %s 에 사람의 답이 없다 — 그 기록에 답하는 것이 먼저다' "${latest##*/}"
+      return 1
+    fi
+    if ref=$(visual_publish_standing_refusal); then
+      ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
+      if ! halt_step_has_prefix "$rec" '시각-판정'; then
+        printf '시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
+        return 1
+      fi
+    fi
+    return 0
+  fi
   pl=''
   [ -z "${1:-}" ] || pl=$(bash "$ORCH_DIR/visual-check.sh" approval "$1" 2>/dev/null | sed -n 1p)
   case "$pl" in
@@ -18624,18 +19625,16 @@ visual_publish_redispatch_holds() {
       printf '%s (%s)' "$VISUAL_REDISPATCH_NOT_BUNDLE" "${pl:-판정 없음}"
       return 1 ;;
   esac
-  line=''
-  sc=$(visual_sidecar_path "$1" 2>/dev/null) && line=$(grep -m1 '^\*\*구현 승인\*\*: ' "$sc" 2>/dev/null || true)
-  src=$(printf '%s\n' "$line" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
+  src=$(visual_doc_approval_tail "$1")
   if [ -z "$src" ]; then
     printf '구현 승인 줄에 사람 답 출처 꼬리가 없다'
     return 1
   fi
-  if ! latest=$(visual_publish_latest_verdict_record); then
+  if ! latest=$(visual_publish_answer_record); then
     printf '출처 꼬리 %s 가 가리킬 S2P 의 시각-판정 기록이 이 런에 없다' "$src"
     return 1
   fi
-  if [ "${latest##*/}" != "$src" ]; then
+  if ! visual_record_has_name "$latest" "$src"; then
     printf '출처 꼬리 %s 가 가장 마지막 시각-판정 기록 %s 이 아니다' "$src" "${latest##*/}"
     return 1
   fi
@@ -18649,6 +19648,33 @@ visual_publish_redispatch_holds() {
     return 1
   fi
   return 0
+}
+
+visual_approval_blocked_screen() {
+  # visual_approval_blocked_screen <design document> <screens> — the screen that
+  # holds the approval back, over the screens asked (comma-joined, or every
+  # screen when empty): the first whose own `visual-check.sh approval --screens`
+  # fails, else, in a run with the publish stage, the first whose line does not
+  # stand in this run (`visual_screen_provenance`). The helper is asked screen
+  # by screen, so the id is the one asked and never read out of a sentence. Its
+  # sentence is only checked for that id: a verdict on the sidecar as a whole
+  # names no screen, or another one, and then nothing is printed.
+  local id ids v
+  ids=$(printf '%s' "${2:-}" | tr ',' ' ')
+  [ -n "$ids" ] || ids=$(visual_sidecar_screen_ids "$1")
+  for id in $ids; do
+    v=$(bash "$ORCH_DIR/visual-check.sh" approval "$1" --screens "$id" 2>/dev/null) && continue
+    case " ${v%%$'\n'*} " in
+      *[!a-z0-9-]"$id"[!a-z0-9-]*) printf '%s' "$id" ;;
+    esac
+    return 0
+  done
+  manifest_has_visual_publish_step || return 0
+  for id in $ids; do
+    visual_screen_provenance "$id" >/dev/null && continue
+    printf '%s' "$id"
+    return 0
+  done
 }
 
 visual_approval_route_hint() {
@@ -18689,7 +19715,18 @@ visual_approval_route_hint() {
   # a person's `승인` to the run's latest `시각-판정` with no refusal standing —
   # the router dispatches the publish stage again, so the person is told to
   # answer the new `시각-판정` record that stage leaves, not the old one.
-  local latest pl sc dl tl
+  #
+  # A SIDECAR OF PER-SCREEN LINES IS POINTED AT BY THE SCREEN THAT HOLDS IT
+  # BACK. `visual_approval_route_hint [<screens>]` reads the predicate over
+  # those screens (every screen when empty) and takes the first that fails from
+  # `visual_approval_blocked_screen`; the approval line read for the tail is
+  # that screen's `**화면 승인**`, and the record read is the latest `시각-판정`
+  # that asked about that screen. When no single screen holds it back, the
+  # sentence names none. A screen `visual_publish_stale_screens` lists is asked
+  # again whatever its reflection line reads, so its wait or failure is not
+  # what the person is told; nor is a document-level line's, when that line
+  # does not stand in this run and its screens are listed.
+  local latest pl sc dl tl screens="${1:-}" sid='' per=''
   if visual_confirm_waiting "${DOC:-}"; then
     if ! manifest_has_visual_publish_step; then
       printf '%s' "$VISUAL_DS_WAIT_REPORT"
@@ -18701,11 +19738,24 @@ visual_approval_route_hint() {
     return 0
   fi
   pl=''
-  [ -z "${DOC:-}" ] || pl=$(bash "$ORCH_DIR/visual-check.sh" approval "$DOC" 2>/dev/null | sed -n 1p)
+  visual_sidecar_per_screen "${DOC:-}" && per=1 || screens=''
+  if [ -n "${DOC:-}" ]; then
+    pl=$(bash "$ORCH_DIR/visual-check.sh" approval "$DOC" ${screens:+--screens "$screens"} 2>/dev/null | sed -n 1p)
+  fi
+  [ -z "$per" ] || sid=$(visual_approval_blocked_screen "$DOC" "$screens")
+  if [ -z "$per" ]; then
+    [ -z "$(visual_publish_stale_screens "${DOC:-}")" ] || pl=''
+  elif [ -n "$sid" ] && visual_publish_stale_screens "$DOC" | grep -xF -- "$sid" >/dev/null; then
+    pl=''
+  fi
   case "$pl" in
     '승인 보류 — 설계 문서 반영 대기'*)
       dl=''
-      sc=$(visual_sidecar_path "${DOC:-}" 2>/dev/null) && dl=$(grep -m1 '^\*\*구현 승인\*\*: ' "$sc" 2>/dev/null)
+      if [ -n "$per" ]; then
+        [ -z "$sid" ] || dl=$(visual_screen_line "$DOC" "$sid" '화면 승인')
+      else
+        sc=$(visual_sidecar_path "${DOC:-}" 2>/dev/null) && dl=$(grep -m1 '^\*\*구현 승인\*\*: ' "$sc" 2>/dev/null)
+      fi
       if manifest_has_visual_publish_step; then
         case "$dl" in
           *' — 사람 답 '*) ;;
@@ -18720,11 +19770,19 @@ visual_approval_route_hint() {
       return 0 ;;
     '승인 보류 — 설계 문서 반영 실패'*)
       dl=''
-      sc=$(visual_sidecar_path "${DOC:-}" 2>/dev/null) && dl=$(grep -m1 '^\*\*구현 승인\*\*: ' "$sc" 2>/dev/null || true)
+      if [ -n "$per" ]; then
+        [ -z "$sid" ] || dl=$(visual_screen_line "$DOC" "$sid" '화면 승인')
+      else
+        sc=$(visual_sidecar_path "${DOC:-}" 2>/dev/null) && dl=$(grep -m1 '^\*\*구현 승인\*\*: ' "$sc" 2>/dev/null || true)
+      fi
       tl=$(printf '%s\n' "$dl" | sed -nE 's/^.* — 사람 답 ([A-Za-z0-9._#-]+\.md)[[:space:]]*$/\1/p')
       latest=''
       if manifest_has_visual_publish_step; then
-        latest=$(visual_publish_latest_verdict_record) || latest=''
+        if [ -n "$per" ]; then
+          if [ -n "$sid" ]; then latest=$(visual_publish_latest_screen_record "$sid") || latest=''; fi
+        else
+          latest=$(visual_publish_latest_verdict_record) || latest=''
+        fi
       fi
       if [ -z "$tl" ] || [ -z "$latest" ] || [ "$tl" != "${latest##*/}" ]; then
         printf '승인한 화면을 설계 문서에 반영하다 멈췄고 그 중단 기록에는 답을 받을 수 없습니다 — 그 기록에 답하지 말고, 런이 끝난 뒤 고정 좌석에서 /cc-cmds:visual %s 구현 승인 을 다시 실행해 반영을 이어 가세요' "${DOC:-<문서>}"
@@ -18739,6 +19797,16 @@ visual_approval_route_hint() {
   esac
   if manifest_has_visual_publish_step && visual_publish_redispatch_holds "${DOC:-}" >/dev/null; then
     printf '교대가 시각 발행 단계(S2P)를 다시 보낸다 — 그 단계가 새 `시각-판정` 기록을 남기면 그 기록에 답하라'
+    return 0
+  fi
+  if manifest_has_visual_publish_step && [ -n "$per" ]; then
+    if [ -n "$sid" ] && latest=$(visual_publish_latest_screen_record "$sid"); then
+      printf '시각 발행 단계(S2P)의 시각-판정 중단 기록 %s 에 사람이 화면 %s 를 「승인」 으로 판정해 그 단계가 출처 꼬리 달린 화면 승인 줄을 쓰게 하세요' "$latest" "$sid"
+    elif [ -n "$sid" ]; then
+      printf '시각 발행 단계(S2P)가 화면 %s 를 묻는 시각-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록에서 사람이 그 화면을 「승인」 으로 판정하세요' "$sid"
+    else
+      printf '시각 발행 단계(S2P)가 시각-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록이 묻는 화면을 사람이 「승인」 으로 판정하세요'
+    fi
     return 0
   fi
   if manifest_has_visual_publish_step; then
@@ -18760,14 +19828,19 @@ visual_approval_verdict() {
   # the interactive seat keeps working over a waiting one — so this unattended
   # verdict reads `confirm` itself and voids a holding approval while the
   # design system waits for a person (`visual_confirm_waiting`).
-  local out rc=0 why
+  #
+  # `visual_approval_verdict <orchestrator dir> <screens>` judges only those
+  # screens (comma-joined): the helper reads them with `--screens` and the
+  # provenance is checked screen by screen. Empty judges every screen.
+  local out rc=0 why screens="${2:-}"
   [ -n "${DOC:-}" ] || { printf '승인 없음 — 이 런에 설계 문서가 없다'; return 1; }
-  out=$(bash "$1/visual-check.sh" approval "$DOC" 2>&1) || rc=$?
+  visual_sidecar_per_screen "$DOC" || screens=''
+  out=$(bash "$1/visual-check.sh" approval "$DOC" ${screens:+--screens "$screens"} 2>&1) || rc=$?
   if [ "$rc" = "0" ] && visual_confirm_waiting "$DOC"; then
     printf '승인 무효 — 디자인 시스템 확인 대기'
     return 1
   fi
-  if [ "$rc" = "0" ] && ! why=$(visual_approval_provenance "$out"); then
+  if [ "$rc" = "0" ] && ! why=$(visual_approval_provenance "$out" "$screens"); then
     printf '%s' "$why"
     return 1
   fi
@@ -18780,7 +19853,13 @@ visual_approval_why() {
   # implementation approval and, in a run with the publish stage, a person's
   # answer stands behind it. Prints the verdict line either way, so a park can
   # say why it waits.
-  visual_approval_verdict "$ORCH_DIR"
+  #
+  # `visual_approval_why <slice id>` judges only the screens that slice's
+  # `**화면**` field lists (`visual_slice_screens`); a slice that lists none,
+  # or no slice, waits on every screen.
+  local screens=''
+  [ -z "${1:-}" ] || [ -z "${DOC:-}" ] || screens=$(visual_slice_screens "$DOC" "$1")
+  visual_approval_verdict "$ORCH_DIR" "$screens"
 }
 
 # The morning report line of a fixed-graph run whose design system waits for a
@@ -18871,11 +19950,16 @@ visual_halt_is_ds_wait() {
 visual_sidecar_snapshot() {
   # visual_sidecar_snapshot <document path> — the lines of this document's
   # sidecar a regeneration may erase: its `**구현 승인**` line and each
-  # screen's `**아티팩트**` URL. Nothing when there is no sidecar.
-  local sc
+  # screen's `**아티팩트**` URL. Nothing when there is no sidecar. Each
+  # screen's own `**화면 승인**` line is kept as `화면승인 <id> <line>`.
+  local sc id line
   sc=$(visual_sidecar_path "$1") || return 0
   [ -f "$sc" ] || return 0
   grep -E '^\*\*구현 승인\*\*:' "$sc" 2>/dev/null | sed -n 1p | sed 's/^/승인 /'
+  for id in $(visual_sidecar_screen_ids "$1"); do
+    line=$(visual_screen_line "$1" "$id" '화면 승인')
+    [ -z "$line" ] || printf '화면승인 %s %s\n' "$id" "$line"
+  done
   sed -nE 's/^\*\*아티팩트\*\*:[[:space:]]*(https?:[^[:space:]]+)[[:space:]]*$/URL \1/p' "$sc" 2>/dev/null
   return 0
 }
@@ -18885,8 +19969,9 @@ visual_overwrite_report() {
   # the morning report lines for what a regeneration after a person's design
   # system approval erased from a `발행됨` sidecar: the `**구현 승인**` the
   # sidecar no longer carries, and each published screen URL it no longer
-  # names, now an orphan artifact. Nothing when nothing was erased.
-  local before="$2" after url
+  # names, now an orphan artifact. Nothing when nothing was erased. A screen
+  # whose `**화면 승인**` line is gone is named on its own line.
+  local before="$2" after url id
   [ -s "$before" ] || return 0
   after=$(visual_sidecar_snapshot "$1")
   if grep -q '^승인 ' "$before"; then
@@ -18895,6 +19980,15 @@ visual_overwrite_report() {
       *) report_append "시각" "다시 생성한 시각 단계가 발행된 사이드카를 덮어써 구현 승인 줄이 사라졌다 — 새 화면은 다시 승인을 받아야 한다" ;;
     esac
   fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    case $'\n'"$after" in
+      *$'\n'"화면승인 $id "*) continue ;;
+    esac
+    report_append "시각" "다시 생성한 시각 단계가 발행된 사이드카를 덮어써 화면 $id 의 화면 승인 줄이 사라졌다 — 그 화면은 다시 승인을 받아야 한다"
+  done <<EOF
+$(sed -nE 's/^화면승인 ([^ ]+) .*$/\1/p' "$before")
+EOF
   while IFS= read -r url; do
     [ -n "$url" ] || continue
     case $'\n'"$after"$'\n' in
@@ -19339,9 +20433,11 @@ main_loop_body() {
     # A SCREEN SLICE WAITS FOR ITS SCREENS' APPROVAL, and is parked before
     # `segment_cycle` cuts its branch: a branch cut tonight would make the
     # morning's run adopt it and open with a review instead of planning it.
+    # Only the screens the slice lists are judged, so a slice whose screens
+    # stand approved goes on while another screen still waits.
     if [ -n "$DOC" ] && slice_is_screen "$DOC" "$seg"; then
       local _vwhy
-      if ! _vwhy=$(visual_approval_why); then
+      if ! _vwhy=$(visual_approval_why "$seg"); then
         park "$seg" cone 막힘 "시각 승인 대기" \
           "화면 슬라이스의 화면이 고정 좌석에서 구현 승인되지 않았다 — $_vwhy" \
           "" "$seg" "" "" "" 시각승인대기
