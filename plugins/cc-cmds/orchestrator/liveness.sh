@@ -4624,7 +4624,7 @@ cc_run_launch_write() {
   # Returns 0 when the record is there or is not to be written, 1 when it could
   # not be written, 2 on a wrong argument.
   [ "$#" -eq 3 ] && [ -n "$1" ] && [ -d "$1" ] && [ -n "$2" ] || return 2
-  local __lw_f="$1/launch" __lw_at="" __lw_cls="" __lw_now __lw_au="" __lw_s __lw_t __lw_ia __lw_il
+  local __lw_d=$1 __lw_f="$1/launch" __lw_at="" __lw_cls="" __lw_now __lw_au="" __lw_s __lw_t __lw_ia __lw_il
   if [ -e "$__lw_f" ] || [ -L "$__lw_f" ]; then return 0; fi
   if [ "${CC_RUN_LAUNCH_RUN_ID:-}" = "$2" ]; then
     __lw_at=${CC_RUN_LAUNCH_AUTHORIZED_AT:-}
@@ -4653,7 +4653,7 @@ cc_run_launch_write() {
   cc_epoch_to_iso_into __lw_ia "$__lw_au"
   cc_epoch_to_iso_into __lw_il "$__lw_now"
   [ -n "$__lw_ia" ] && [ -n "$__lw_il" ] || return 1
-  __lw_t=$(mktemp "$1/.launch.XXXXXX" 2>/dev/null) || return 1
+  __lw_t=$(mktemp "$__lw_d/.launch.XXXXXX" 2>/dev/null) || return 1
   if printf 'schema=cc-run-launch v1\nauthorized_at=%s\nlaunched_at=%s\nshift_s=%s\nclass=%s\n' \
        "$__lw_ia" "$__lw_il" "$__lw_s" "$__lw_cls" > "$__lw_t" 2>/dev/null; then
     mv -n "$__lw_t" "$__lw_f" 2>/dev/null || :

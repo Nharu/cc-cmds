@@ -13302,9 +13302,9 @@ deadline_epoch_into() {
   __dee_k="$__dee_dl|${RUN_DIR:-}"
   if [ "$DEADLINE_INSTANT_MEMO_HAVE" = 1 ] && [ "$DEADLINE_INSTANT_MEMO_IN" = "$__dee_k" ]; then
     __dee_u="$DEADLINE_INSTANT_MEMO_OUT"
-  elif cc_run_deadline_epoch_into __dee_u "${RUN_DIR:-}" "$MANIFEST"; then
+  elif cc_run_deadline_epoch_into __dee_u "${RUN_DIR:-}" "$MANIFEST" </dev/null; then
     DEADLINE_INSTANT_MEMO_IN="$__dee_k"; DEADLINE_INSTANT_MEMO_OUT="$__dee_u"; DEADLINE_INSTANT_MEMO_HAVE=1
-  elif cc_run_deadline_none "$MANIFEST"; then
+  elif cc_run_deadline_none "$MANIFEST" </dev/null; then
     printf -v "$1" '%s' ''; return 0
   fi
   if [ -z "$__dee_u" ]; then
@@ -21268,7 +21268,7 @@ rundir_init
 # stage. A run the fleet dispatched has it already: the snapshot that prepared
 # the directory wrote it.
 if [ "$run_dir_new" = 1 ]; then
-  cc_run_launch_write "$RUN_DIR" "$RUN_ID" "$MANIFEST" \
+  cc_run_launch_write "$RUN_DIR" "$RUN_ID" "$MANIFEST" </dev/null \
     || warn "기동 기록을 쓰지 못했습니다 — 기동을 기다린 시간이 이 런의 마감에 들어갑니다"
   DEADLINE_INSTANT_MEMO_HAVE=0
 fi
