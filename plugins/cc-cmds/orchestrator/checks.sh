@@ -1429,7 +1429,16 @@ fi
 
 # The trap goes up before the pid record does, and `HUP` is on it — a terminal
 # going away is one of the ordinary ways a detached process ends.
-trap 'release_pid' EXIT HUP INT TERM
+#
+# A SIGNAL TRAP ONLY EXITS, AND THE EXIT TRAP ALONE RELEASES. A handler that
+# returned would hand control back to the loop, and the poller would go on with
+# its pid record written again. The sleep runs as a child the shell waits on,
+# because bash defers a trap until a foreground child returns, and the EXIT trap
+# kills that child. `sp` is set before the traps: the EXIT trap reads it on the
+# paths that never sleep.
+sp=""
+trap '[ -z "$sp" ] || kill "$sp" 2>/dev/null; release_pid' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 # QUIET RUNS ARE POLLED EVERY `CC_QUIET_PASS_EVERY` CYCLES. While the watcher
 # reports the run quiet (`cc_watch_mode_quiet`), nothing on the ledger is moving and a PR's checks are
@@ -1476,7 +1485,7 @@ while :; do
     [ -f "$RUN_DIR/done" ] && break
     [ -d "$RUN_DIR" ] || { run_is_over && break; }
   fi
-  sleep "$INTERVAL"
+  sleep "$INTERVAL" & sp=$!; wait "$sp"; sp=""
 done
 # THE SNAPSHOT PASS REPORTS WHAT THE LOOP WOULD HAVE DONE NEXT. The observer
 # keeps the cadence, so it is told whether the run reads quiet — the loop's own

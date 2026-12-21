@@ -2482,6 +2482,40 @@ for loop_s in watch feed checks; do
   wait "$loop_pid" 2>/dev/null || true
 done
 
+# 체크 루프는 종료 신호에 곧바로 끝난다. 폴링 간격을 공용 기다림 상한보다 훨씬 길게 두므로,
+# 신호가 잠을 끝까지 기다리거나 루프로 되돌아가면 끝나지 않은 것으로 읽힌다. 백그라운드 자식은
+# INT 를 무시한 채 시작하고 bash 는 그런 신호에 트랩을 걸지 못하므로, 무시를 풀고 띄운다.
+loop_sleeping() { pgrep -P "$loop_pid" -f "sleep $LOOP_IV" >/dev/null 2>&1; }
+LOOP_IV=4523
+for loop_sig in HUP:129 INT:130 TERM:143; do
+  LOOP_RD="$WORK/loop-sig-${loop_sig%:*}"
+  LOOP_LG="$LOOP_RD.md"
+  LOOP_LOCK="$LOOP_RD/checks.pid"
+  mkdir -p "$LOOP_RD"
+  printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LOOP_LG"
+  CC_CMDS_OBSERVER=off PATH="$WORK/loop-bin:$PATH" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+    bash "$LOOPSRC/orchestrator/checks.sh" --run-dir "$LOOP_RD" --ledger "$LOOP_LG" --manifest "$LOOP_LG" \
+      --interval "$LOOP_IV" > "$LOOP_RD/loop.out" 2>&1 &
+  loop_pid=$!
+  WAITER_PIDS="$WAITER_PIDS $loop_pid"
+  wait_until loop_sleeping || true
+  loop_sp=$(pgrep -P "$loop_pid" -f "sleep $LOOP_IV" 2>/dev/null || true)
+  check "checks 루프 — ${loop_sig%:*} 앞에서 락을 쥐고 잠들어 있다 (아래 단언이 공허하지 않다)" \
+    "$(loop_holder)/${loop_sp:+잠듦}" "$loop_pid/잠듦"
+  kill -"${loop_sig%:*}" "$loop_pid" 2>/dev/null || true
+  if wait_pid_gone "$loop_pid"; then
+    loop_rc=0; wait "$loop_pid" 2>/dev/null || loop_rc=$?
+  else
+    loop_rc="안 끝남"
+    kill -9 "$loop_pid" 2>/dev/null || true
+    wait "$loop_pid" 2>/dev/null || true
+  fi
+  loop_left=없음
+  if [ -n "$loop_sp" ] && ! wait_pid_gone "$loop_sp"; then loop_left=남음; kill "$loop_sp" 2>/dev/null || true; fi
+  check "checks 루프 — ${loop_sig%:*} 에 그 신호의 종료 코드로 끝나고 락과 잠을 남기지 않는다" \
+    "$loop_rc/$( [ -e "$LOOP_LOCK" ] && printf 남음 || printf 없음 )/$loop_left" "${loop_sig#*:}/없음/없음"
+done
+
 # ---------------------------------------------------------------------------
 # 좌석 정산 꼬리 — `ends-on-done` 표지가 있는 런은 `done` 에서 끝나고, 그 뒤에도
 # 교대가 정산을 마저 하는 동안 감시자는 말하지 않는다.
