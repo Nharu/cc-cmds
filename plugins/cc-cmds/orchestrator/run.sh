@@ -11630,8 +11630,8 @@ halt_record_settle_malformed() {
 # ---------------------------------------------------------------------------
 # A STAGE THE RUN'S OWN BOUNDARY STOPPED. Once the run has ended on a boundary
 # (`마감`, `천장`, `무진전`) the gate refuses every act of a stage still running
-# and takes its queued work back, so that stage ends without its artifact and,
-# as told, without a halt record. Nothing it did is a failure and nothing in it
+# and takes its queued work back, so that stage ends where it was cut and, as
+# told, without a halt record. Nothing it did is a failure and nothing in it
 # waits for an answer. The gate leaves a mark per stage at the moment it stops
 # one, and the settlers — the gate's and this driver's — read that mark through
 # the functions below, so every writer gives one attempt the same answer.
@@ -11664,16 +11664,16 @@ run_end_stop_mark() {
 }
 
 run_end_stop_cause() {
-  # run_end_stop_cause <stage id> <종단 부류> — the boundary that stopped this
-  # attempt, or nothing. Nothing when the stage carries no mark, when it ended
-  # `정상 완료`, and when its halt record was there by the time of the mark: a
-  # record written before the stop is a question the stage really asked. A
-  # record of the same second counts as before, since a second cannot tell the
-  # two apart and losing a question costs more than repeating one. A record
-  # already moved aside is not at its place, so a second reading answers alike.
-  # A pure reading — it is called inside command substitutions.
+  # run_end_stop_cause <stage id> — the boundary that stopped this attempt, or
+  # nothing. Nothing when the stage carries no mark, and when its halt record
+  # was there by the time of the mark: a record written before the stop is a
+  # question the stage really asked. A record of the same second counts as
+  # before, since a second cannot tell the two apart and losing a question costs
+  # more than repeating one. A record already moved aside is not at its place,
+  # so a second reading answers alike. Whether the attempt finished all the same
+  # is `run_end_stop_class`'s question. A pure reading — it is called inside
+  # command substitutions.
   local mark rec cause mt rt
-  [ "${2:-}" != "정상 완료" ] || return 0
   mark=$(run_end_stop_mark_path "${1:-}") || return 0
   [ -f "$mark" ] || return 0
   cause=$(sed -n 's/^원인=//p' "$mark" 2>/dev/null | sed -n '1p') || return 0
@@ -11685,10 +11685,32 @@ run_end_stop_cause() {
   printf '%s' "$cause"
 }
 
+run_end_stop_finished() {
+  # run_end_stop_finished <종단 부류> <종류> <stream> — 0 when an attempt that
+  # carries a stop mark had finished all the same. Only a kind whose own artifact
+  # is checked can say so, because everywhere else `정상 완료` proves no more than
+  # a clean exit after some act: an implementation or a lead fix refused halfway
+  # reads the same as one that was done.
+  [ "${1:-}" = "정상 완료" ] || return 1
+  case "${2:-}" in
+    # Both writers give these kinds `정상 완료` only once the artifact passed.
+    design|split|visual|visual-publish|audit|review) return 0 ;;
+    # The gate's chain has no artifact arm for this one, so its closing literal
+    # is read here, as `predicate_reconverge` reads it.
+    reconverge) grep -qF "$LIT_RECONVERGE_TERMINAL" "${3:-/dev/null}" 2>/dev/null; return ;;
+  esac
+  return 1
+}
+
 run_end_stop_class() {
-  # run_end_stop_class <stage id> <종단 부류> — the class to record:
-  # `의도된 park` for an attempt the run's end stopped, the given one otherwise.
-  if [ -n "$(run_end_stop_cause "$1" "$2")" ]; then printf '의도된 park'; else printf '%s' "$2"; fi
+  # run_end_stop_class <stage id> <종단 부류> <종류> <stream> — the class to
+  # record: `의도된 park` for an attempt the run's end stopped before it
+  # finished, the given one otherwise.
+  if [ -n "$(run_end_stop_cause "$1")" ] && ! run_end_stop_finished "$2" "${3:-}" "${4:-}"; then
+    printf '의도된 park'
+  else
+    printf '%s' "$2"
+  fi
 }
 
 halt_record_settle_run_ended() {
@@ -11699,7 +11721,7 @@ halt_record_settle_run_ended() {
   # attempt has no such record. IDEMPOTENT, as
   # `halt_record_settle_malformed` is.
   local p m dst k=2
-  [ -n "$(run_end_stop_cause "$1" '')" ] || return 1
+  [ -n "$(run_end_stop_cause "$1")" ] || return 1
   p="$RUN_DIR/halt/$1.md"
   if [ ! -e "$p" ]; then
     [ -f "$p.run-ended" ] || return 1
@@ -11736,7 +11758,7 @@ run_end_stop_row_fields() {
   local moved st n
   RUN_END_STOP=""; RUN_END_TREE=""; RUN_END_DIRTY=""; RUN_END_MOVED=""; RUN_END_ROW_PIECES=()
   [ "${2:-}" = "의도된 park" ] || return 0
-  RUN_END_STOP=$(run_end_stop_cause "$1" "$2")
+  RUN_END_STOP=$(run_end_stop_cause "$1")
   [ -n "$RUN_END_STOP" ] || return 0
   RUN_END_ROW_PIECES=("런 종료 멈춤=$RUN_END_STOP")
   if [ -n "${3:-}" ] && [ "$3" != "-" ] && [ -d "$3" ]; then
@@ -11765,7 +11787,7 @@ run_end_stop_row_fields() {
 stage_run_end_class() {
   # stage_run_end_class <stage> <종단 부류> — `run_end_stop_class` of the attempt.
   if [ -d "${RUN_DIR:-}/run-end-stop" ]; then
-    run_end_stop_class "$1#$(stage_attempt_pinned "$1")" "$2"
+    run_end_stop_class "$1#$(stage_attempt_pinned "$1")" "$2" "$(stage_kind_of "$1")" "$(stage_log_path "$1")"
   else
     printf '%s' "$2"
   fi
@@ -11783,7 +11805,7 @@ stage_run_end_stopped() {
   # stage_run_end_stopped <stage> <종단 부류> — 0 when that class is the run's end
   # stopping the attempt rather than a halt record the stage wrote.
   [ "$2" = "의도된 park" ] && [ -d "${RUN_DIR:-}/run-end-stop" ] \
-    && [ -n "$(run_end_stop_cause "$1#$(stage_attempt_pinned "$1")" "$2")" ]
+    && [ -n "$(run_end_stop_cause "$1#$(stage_attempt_pinned "$1")")" ]
 }
 
 park_run_end_stopped() {
@@ -11792,7 +11814,7 @@ park_run_end_stopped() {
   # question, and the reason is the same `예산·벽시계` every other boundary park
   # gives. Each scope is spelled at its own `park` call, as at every other site.
   local why
-  why="런 종료($(run_end_stop_cause "$3#$(stage_attempt_pinned "$3")" '의도된 park'))로 멈춤 — $3"
+  why="런 종료($(run_end_stop_cause "$3#$(stage_attempt_pinned "$3")"))로 멈춤 — $3"
   case "$2" in
     run)  park "$1" run 무효화 "예산·벽시계" "$why" ;;
     cone) park "$1" cone 무효화 "예산·벽시계" "$why" ;;
@@ -12219,9 +12241,10 @@ stage_parent_id() {
 classify_termination() {
   # classify_termination <stage> <exit-rc> <predicate-rc> — the class of the
   # attempt, with one answer laid over the chain below: an attempt the run's own
-  # end stopped is `의도된 park` whatever the chain read in it, unless it
-  # finished. Laid over rather than added as an arm, so no earlier return of the
-  # chain — a malformed record, a halt record — can answer before it.
+  # end stopped is `의도된 park` whatever the chain read in it, unless its kind's
+  # own artifact says it finished (`run_end_stop_finished`). Laid over rather
+  # than added as an arm, so no earlier return of the chain — a malformed
+  # record, a halt record — can answer before it.
   stage_run_end_class "$1" "$(classify_termination_chain "$@")"
 }
 
@@ -17071,9 +17094,6 @@ segment_cycle() {
       else
         uverdict=""
       fi
-      # Asked again after the two overrides above: an attempt the run's end
-      # stopped is not a hollow end to continue.
-      class=$(stage_run_end_class "$sid" "$class")
       # The signature's cause: the unmet residual headings of a hollow end, the
       # first open decision of a suppressed one, the answer this attempt was
       # re-attached with, or the halt record's id.
@@ -17848,7 +17868,6 @@ continue_attempt() {
     else
       uverdict=""
     fi
-    CONTINUE_CLASS=$(stage_run_end_class "$did" "$CONTINUE_CLASS")
   fi
   # One row per attempt. `실행 버전` is the attempt this dispatch pinned — the
   # value the gate writes for its own rows — so "one row per (segment,

@@ -46404,7 +46404,7 @@ if [ -n "$QY_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$QY_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QY_PREV_AR"
 
 # --- 34re. 경계로 끝난 런의 스테이지 — 거절 · 호스트 큐 회수 · 런 종료로 멈춤 ---
-# --- section: 34re | group: cone | covers: act, exec, snapshot, clause-exec, gate_run_ended_ok, gate_end_run, gate_run_end_boundary, gate_run_end_collect, gate_run_end_stage_refuse, gate_record_stage_outcome, gate_settle_lost_dispatches, gate_settle_dead_waiters, gate_clause_exec_taken_back, cc_relay_wait_stages | anchors: 34re: 마감이 런을 끝내고 회수까지 마친다,34re: 스테이지 자신의 호출이 천장을 확정하면 그 호출이 거절된다,34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다, 34re: 돌던 스테이지의 큐 실행이 거둬진다, 34re: 다른 런의 큐 실행은 그대로 돈다, 34re: 종료 뒤에 온 스테이지 없는 큐 실행은 이어 하는 회수에도 남는다, 34re: 기록 없이 멈춘 시도의 행, 34re: 늦은 중단 기록의 행, 34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다, 34re: 거둬진 종료 절 실행은 행을 남기지 않는다 ---
+# --- section: 34re | group: cone | covers: act, exec, snapshot, clause-exec, gate_run_ended_ok, gate_end_run, gate_run_end_boundary, gate_run_end_collect, gate_run_end_stage_refuse, gate_record_stage_outcome, gate_settle_lost_dispatches, gate_settle_dead_waiters, gate_clause_exec_taken_back, cc_relay_wait_stages, rk_await_live | anchors: 34re: 깨끗이 끝났어도 멈춘 구현은 런 종료로 멈춤이다, 34re: 깨끗이 끝났어도 멈춘 리드 수정은 런 종료로 멈춤이다, 34re: 종단 문면이 없는 재수렴은 런 종료로 멈춤이다, 34re: 재킥은 끝난 런에서 아직 도는 스테이지를 기다린다, 34re: 마감이 런을 끝내고 회수까지 마친다,34re: 스테이지 자신의 호출이 천장을 확정하면 그 호출이 거절된다,34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다, 34re: 돌던 스테이지의 큐 실행이 거둬진다, 34re: 다른 런의 큐 실행은 그대로 돈다, 34re: 종료 뒤에 온 스테이지 없는 큐 실행은 이어 하는 회수에도 남는다, 34re: 기록 없이 멈춘 시도의 행, 34re: 늦은 중단 기록의 행, 34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다, 34re: 거둬진 종료 절 실행은 행을 남기지 않는다 ---
 #
 # A BOUNDARY STOPS THE STAGES IT FINDS RUNNING. When a run ends on its deadline,
 # its cost ceiling or its no-progress streak, every act and exec of a stage is
@@ -46594,13 +46594,23 @@ check "34re: 천장을 확정한 호출은 종료 행만 남기고 실행 행은
 check "34re: 천장을 확정한 호출이 그 시도의 멈춤 표지를 남긴다" \
   "$(sed -n 's/^원인=//p' "$CAP_DIR/run-end-stop/Q1#1" 2>/dev/null)" "천장"
 
-# ---- 종료 조건 성립: 아무 스테이지도 멈추지 않는다 ----
+# ---- 경계가 아닌 종료: 아무 스테이지도 멈추지 않는다 ----
+re_unstopped() {  # re_unstopped — 끝난 런에서 스테이지의 exec 한 번: 종료|종료 코드|회수|표지
+  re_call 'Q1#1' Q1 exec -- git log -1 --format=%H
+  printf '%s|%s|%s|%s' "$( [ -s "$CAP_DIR/done" ] && printf 끝남)" "$rc" \
+    "$( [ -e "$CAP_DIR/run-end-cancel" ] && printf 회수 || printf 회수없음)" \
+    "$( [ -e "$CAP_DIR/run-end-stop/Q1#1" ] && printf 표지 || printf 표지없음)"
+}
 cx_fx RRED '- `종료 절` | id=C1 | 문면=성립한 조건'
 re_in 'gate_end_run "종료 조건 성립" "픽스처 — 모든 조건" 해당없음 완료' >/dev/null
-re_call 'Q1#1' Q1 exec -- git log -1 --format=%H
-check "34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다" \
-  "$( [ -s "$CAP_DIR/done" ] && printf 끝남)|$rc|$( [ -e "$CAP_DIR/run-end-cancel" ] && printf 회수 || printf 회수없음)|$( [ -e "$CAP_DIR/run-end-stop/Q1#1" ] && printf 표지 || printf 표지없음)" \
-  "끝남|0|회수없음|표지없음"
+check "34re: 종료 조건이 성립해 끝난 런은 스테이지의 exec 를 막지 않는다" "$(re_unstopped)" "끝남|0|회수없음|표지없음"
+cx_fx RREV '- `종료 절` | id=C1 | 문면=무효화되는 런'
+re_in 'gate_end_run "무효화 종료" "픽스처 — 무효화" 해당없음' >/dev/null
+check "34re: 무효화로 끝난 런은 스테이지의 exec 를 막지 않는다" "$(re_unstopped)" "끝남|0|회수없음|표지없음"
+# The boundary's name alone stops nobody: the ending's cause decides.
+cx_fx RREN '- `종료 절` | id=C1 | 문면=원인이 경계가 아닌 마감'
+re_in 'gate_end_run 마감 "픽스처 — 원인 없는 마감" 해당없음' >/dev/null
+check "34re: 재킥 원인이 해당없음인 마감 종료는 스테이지의 exec 를 막지 않는다" "$(re_unstopped)" "끝남|0|회수없음|표지없음"
 
 # ---- 무진전: 멈춘 시도의 행 ----
 cx_fx RREC '- `종료 절` | id=C1 | 문면=멈춘 시도의 행'
@@ -46636,8 +46646,12 @@ re_halt() {  # re_halt <세그먼트> — the halt record of its attempt 1, with
       '<!-- /cc-pipeline-halt v1 -->'
   } > "$CAP_DIR/halt/$1#1.md"
 }
-re_record() {  # re_record <세그먼트> <종료 코드> — the supervisor's record of its attempt 1
-  re_in 'gate_record_stage_outcome infra "$1" implement 1 "$2" "$(grep -c . "$LEDGER")" "$RUN_DIR/log/$1#1.json"' "$1" "$2" >/dev/null
+re_record() {  # re_record <세그먼트> <종료 코드> [<종류>] — the supervisor's record of its attempt 1, every row of that segment counted as the attempt's
+  re_in 'gate_record_stage_outcome infra "$1" "$3" 1 "$2" 0 "$RUN_DIR/log/$1#1.json"' "$1" "$2" "${3:-implement}" >/dev/null
+}
+re_acted() {  # re_acted <세그먼트> <종단 글> — an attempt that wrote one row of its own and ended with a success result
+  hw_row '자율 승인' kind=skill 결정=act 대상=infra "세그먼트=$1" 절단점=커밋 축2=읽기 자격=주변 행위자=스테이지 근거=픽스처
+  hw_stream "$CAP_DIR/log/$1#1.json" "$2"
 }
 re_cut() { printf '%s\n' '{"type":"system","subtype":"init","session_id":"5a5a5a5a-1111-2222-3333-444444444444"}' > "$CAP_DIR/log/$1#1.json"; }
 re_e0=$(re_events)
@@ -46661,8 +46675,37 @@ printf '보유자=999999\n지문=-\n기록자=게이트\n계보=B:RE#1\n그룹=-
 re_in 'GATE_SETTLED_SEGMENTS=""; gate_settle_lost_dispatches' >/dev/null
 check "34re: 잃어버린 파견의 정산 행도 런 종료로 멈춤이다" "$(re_four RD)" "의도된 park|무진전|$RE_WT|2|"
 check "34re: 스폰 전에 죽은 대기자의 정산 행도 런 종료로 멈춤이다" "$(re_four RE)" "의도된 park|무진전|$RE_WT|2|"
+
+# An attempt that ended cleanly after the stop. Its rows prove it acted, not that
+# it finished, so only a kind whose own artifact is checked keeps `정상 완료`.
+re_psha=$(printf 're-plan' | shasum -a 256 | cut -d' ' -f1)
+re_seg RI; re_mark RI; re_acted RI "plan_sha256: $re_psha"
+re_record RI 0
+check "34re: 깨끗이 끝났어도 멈춘 구현은 런 종료로 멈춤이다" "$(re_four RI)" "의도된 park|무진전|$RE_WT|2|"
+check "34re: 멈춘 구현의 행도 계획 다이제스트를 싣는다" "$(row_field "$(re_row RI)" plan_sha256)" "$re_psha"
+re_seg RF; re_mark RF; re_acted RF '고쳤습니다'
+re_record RF 0 lead-fix
+check "34re: 깨끗이 끝났어도 멈춘 리드 수정은 런 종료로 멈춤이다" "$(re_four RF)" "의도된 park|무진전|$RE_WT|2|"
+check "34re: 깨끗이 끝난 멈춘 시도는 답을 기다리는 기록이 없다" \
+  "$(row_field "$(re_row RI)" '답 대기 기록')|$(row_field "$(re_row RF)" '답 대기 기록')" "|"
+re_seg RG; re_acted RG '끝냈습니다'
+re_record RG 0
+check "34re: 멈춤 표지 없이 깨끗이 끝난 구현은 정상 완료다" "$(re_four RG)" "정상 완료||||"
+re_seg RW; re_mark RW; re_acted RW '리뷰를 마쳤습니다'
+re_rp=$(re_in 'gate_review_report_base_path "$1"' RW); mkdir -p "${re_rp%/*}"
+printf '%s\n' '- **발견 요약**: 🔴 P0 0건 | 🟠 P1 0건 | 🟡 P2 0건 | 🟢 P3 0건' > "$re_rp"
+re_record RW 0 review
+check "34re: 보고서를 낸 리뷰는 표지가 있어도 정상 완료다" "$(re_four RW)" "정상 완료||||"
+rm -f "$re_rp"
+re_seg RT; re_mark RT; re_acted RT "$(re_in 'printf %s "$LIT_RECONVERGE_TERMINAL"')"
+re_record RT 0 reconverge
+check "34re: 종단 문면을 낸 재수렴은 표지가 있어도 정상 완료다" "$(re_four RT)" "정상 완료||||"
+re_seg RU; re_mark RU; re_acted RU '재수렴 중입니다'
+re_record RU 0 reconverge
+check "34re: 종단 문면이 없는 재수렴은 런 종료로 멈춤이다" "$(re_four RU)" "의도된 park|무진전|$RE_WT|2|"
+
 check "34re: 멈춘 시도는 사람을 부르지 않고 정지 사건도 아니다" \
-  "$(ls "$CAP_DIR/notify" 2>/dev/null | grep -cE '^park-R[ABDE]$')|$(grep -cE 'R[ABDE]#1' "$CAP_DIR/re-fired" 2>/dev/null)|$(( $(re_events) - re_e0 ))" "0|0|0"
+  "$(ls "$CAP_DIR/notify" 2>/dev/null | grep -cE '^park-R[ABDEFIU]$')|$(grep -cE 'R[ABDEFIU]#1' "$CAP_DIR/re-fired" 2>/dev/null)|$(( $(re_events) - re_e0 ))" "0|0|0"
 check "34re: 멈춘 시도의 정산은 워크트리 바이트를 바꾸지 않는다" "$(re_bytes)" "$re_b0"
 
 # The control: the record was written before the stop, so it is a real question.
@@ -46674,14 +46717,24 @@ check "34re: 멈추기 전에 쓴 중단 기록은 사람의 답을 기다린다
   "의도된 park|||||halt/RC#1.md|그대로|알림"
 check "34re: 그 기록은 정지 사건이다" "$( [ "$(re_events)" -gt "$re_e0" ] && printf 사건)" "사건"
 
-# A refused stage whose process is still there is waited for, and not after.
+# A refused stage whose process is still there is waited for, and not after. The
+# re-kick asks its own predicate, which has no seam to source: its two functions
+# are lifted out by name and run over the same liveness file.
+re_await() {
+  ( . "$LIVENESS"
+    eval "$(awk '/^rk_(is|await)_live\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { on = 0 }' "$repo_root/plugins/cc-cmds/orchestrator/rekick.sh")"
+    RK_PRD="$CAP_DIR"; RK_PL="$CAP_LEDGER"
+    rk_await_live; case $? in 0) printf 기다림 ;; 1) printf 안기다림 ;; *) printf 판정실패 ;; esac )
+}
 wait_holder >/dev/null 2>&1 &
 re_lp=$!; RE_PIDS="$RE_PIDS $re_lp"
 printf '%s\n' "$re_lp" > "$CAP_DIR/RL.pid"
 ( . "$LIVENESS"; cc_proc_fingerprint "$re_lp" ) > "$CAP_DIR/RL.start"
 check "34re: 끝난 런에서 아직 도는 스테이지는 대기 집합에 든다" "$(cx_wait_set)" "RL"
+check "34re: 재킥은 끝난 런에서 아직 도는 스테이지를 기다린다" "$(re_await)" "기다림"
 kill "$re_lp" 2>/dev/null; wait "$re_lp" 2>/dev/null || true
 check "34re: 그 스테이지가 끝나면 대기 집합이 빈다" "$(cx_wait_set)" ""
+check "34re: 그 스테이지가 끝나면 재킥은 기다리지 않는다" "$(re_await)" "안기다림"
 rm -f "$CAP_DIR/RL.pid" "$CAP_DIR/RL.start"
 
 for re_p in $RE_PIDS; do kill "$re_p" 2>/dev/null; wait "$re_p" 2>/dev/null || true; done

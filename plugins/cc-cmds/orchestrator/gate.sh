@@ -71688,7 +71688,7 @@ gate_settle_lost_dispatches() {
       # Stopped by the run's end, or simply lost: the mark decides, as it does
       # for a supervisor's row.
       rowseg=$(gate_stage_row_segment "$seg" "${kind:-}")
-      klass=$(run_end_stop_class "$seg#$attempt" '외부 종료')
+      klass=$(run_end_stop_class "$seg#$attempt" '외부 종료' "${kind:-}" "$(stage_log_path "$seg")")
       run_end_stop_row_fields "$seg#$attempt" "$klass" "$(gate_segment_worktree "$rowseg" 2>/dev/null || true)"
       clue=""; [ -z "$RUN_END_STOP" ] || clue="$seg#$attempt"
       visual_row_pieces "${kind:-}" "$(stage_log_path "$seg")" \
@@ -71825,7 +71825,7 @@ gate_settle_dead_waiters() {
        && { [ -z "$lin" ] || [ -z "$( { gate_rows 'blocked' || true; } | cc_rows_naming_lineage "$lin")" ]; }; then
       hacarry=$(gate_halt_card_line "$key#$att")
       rowseg=$(gate_stage_row_segment "$key" "${kind:-}")
-      klass=$(run_end_stop_class "$key#$att" '외부 종료')
+      klass=$(run_end_stop_class "$key#$att" '외부 종료' "${kind:-}" /dev/null)
       run_end_stop_row_fields "$key#$att" "$klass" "$(gate_segment_worktree "$rowseg" 2>/dev/null || true)"
       clue=""; [ -z "$RUN_END_STOP" ] || clue="$key#$att"
       visual_row_pieces "${kind:-}" /dev/null \
@@ -74140,11 +74140,14 @@ gate_record_stage_outcome() {
       uverdict=""
     fi
   fi
-  # AN ATTEMPT THE RUN'S END STOPPED overwrites every class but `정상 완료`, and
-  # stands after the chain and the overwrite above for the same reason: whatever
-  # class the cut left behind, the stage was told to stop. Its late halt record
-  # is moved aside here, before anything below reads one.
-  klass=$(run_end_stop_class "$seg#$attempt" "$klass")
+  # AN ATTEMPT THE RUN'S END STOPPED overwrites every class, `정상 완료` included
+  # unless the kind's own artifact stands behind it (`run_end_stop_finished`): the
+  # row-count arm above gives that class to an implementation or a lead fix for
+  # one row it left before it was refused. It stands after the chain and the
+  # overwrite above, because whatever class the cut left behind, the stage was
+  # told to stop. Its late halt record is moved aside here, before anything below
+  # reads one.
+  klass=$(run_end_stop_class "$seg#$attempt" "$klass" "$kind" "$out")
   run_end_stop_row_fields "$seg#$attempt" "$klass" "$(gate_segment_worktree "$rowseg" 2>/dev/null || true)"
   # `일시 원인` ON A CRASH ROW AND ON NO OTHER. Whether the crash was a dropped
   # connection or a server error (5xx, 529) is the premise the router's `--recovery '전송 단절'` dispatch is

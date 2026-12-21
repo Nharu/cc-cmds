@@ -689,8 +689,8 @@ if halt_record_format_clue Sleg >/dev/null; then bad "옛 경로" "시도 표지
 check "형식 결함은 rc 0 에서만 공허한 성공으로 바꾼다" "$(printf '1\n' > "$RUN_DIR/Smr.attempt"; cp "$HF/inline.md" "$RUN_DIR/halt/Smr#1.md"; classify_termination Smr 1 1)" "의도된 park"
 
 # 런 종료로 멈춘 시도: 게이트가 남긴 표지가 있으면 사슬이 무엇을 읽었든 의도된 park
-# 이고, 정상 완료만 그대로다. 표지보다 먼저 쓰인 중단 기록은 스테이지가 정말 물은
-# 것이므로 남고, 뒤에 쓰인 것은 행을 쓰는 자리가 옮긴다.
+# 이고, 산출물 판정을 통과한 종류의 정상 완료만 그대로다. 표지보다 먼저 쓰인 중단
+# 기록은 스테이지가 정말 물은 것이므로 남고, 뒤에 쓰인 것은 행을 쓰는 자리가 옮긴다.
 re_mark() {  # re_mark <스테이지> — 시도 1 을 핀으로 꽂고, 2026-01-02 의 표지를 남긴다
   printf '1\n' > "$RUN_DIR/$1.attempt"
   run_end_stop_mark "$1#1" 마감
@@ -706,15 +706,43 @@ check "표지 없는 시도의 행에는 아무것도 더해지지 않는다" "$
 re_mark Sra
 check "종단: 런 종료로 멈춘 크래시는 의도된 park" "$(classify_termination Sra 1 1)" "의도된 park"
 check "종단: 런 종료로 멈춘 빈손 종료도 의도된 park" "$(classify_termination Sra 0 1)" "의도된 park"
-check "종단: 표지가 있어도 정상 완료는 정상 완료" "$(classify_termination Sra 0 0)" "정상 완료"
+# 술어까지 통과한 시도의 부류는 종류가 가른다. 종류마다 드라이버의 분류와 게이트가
+# 직접 부르는 공용 함수의 답을 나란히 적어, 두 기록자가 같은 답을 내는지 함께 본다.
+# 픽스처의 시도가 뒤 절의 시도 번호와 섞이지 않게 런 디렉터리를 따로 둔다.
+re_done() {  # re_done <스테이지> <표지|없음> [스트림 글] — 종료 코드 0, 술어 통과 시도의 `분류|공용 함수`
+  local RUN_DIR="$WORK/re-done"
+  mkdir -p "$RUN_DIR/log" "$RUN_DIR/halt" "$RUN_DIR/run-end-stop"
+  printf '1\n' > "$RUN_DIR/$1.attempt"
+  [ "$2" = "없음" ] || re_mark "$1"
+  printf '%s\n' "${3:-}" > "$(stage_log_path "$1")"
+  printf '%s|%s' "$(classify_termination "$1" 0 0)" \
+    "$(run_end_stop_class "$1#1" '정상 완료' "$(stage_kind_of "$1")" "$(stage_log_path "$1")")"
+}
+for re_id in S4:SG:1 S5F:SG:1 Szz; do
+  check "종단: 산출물 판정이 없는 종류는 술어가 통과해도 의도된 park — $re_id" \
+    "$(re_done "$re_id" 표지)" "의도된 park|의도된 park"
+done
+for re_id in S1design S2 S2split S2V S2P S5:SG:1; do
+  check "종단: 산출물 판정을 통과한 종류는 표지가 있어도 정상 완료 — $re_id" \
+    "$(re_done "$re_id" 표지)" "정상 완료|정상 완료"
+done
+check "종단: 종단 문면을 낸 재수렴은 표지가 있어도 정상 완료" \
+  "$(re_done S2R 표지 "$LIT_RECONVERGE_TERMINAL")" "정상 완료|정상 완료"
+check "종단: 종단 문면이 없는 재수렴은 의도된 park" "$(re_done S0R 표지 '재수렴 중')" "의도된 park|의도된 park"
+for re_id in S4:SN:1 S5F:SN:1 S1R:SN:1; do
+  check "종단: 표지 없는 시도의 정상 완료는 그대로 — $re_id" "$(re_done "$re_id" 없음)" "정상 완료|정상 완료"
+done
 check "기록 없이 멈춘 시도의 행은 멈춘 경계만 싣는다" "$(re_fields Sra -)" "런 종료 멈춤=마감"
 run_end_stop_mark 'Sra#1' 천장
-check "두 번째 표지는 첫 표지를 바꾸지 않는다" "$(run_end_stop_cause 'Sra#1' 크래시)" "마감"
+check "두 번째 표지는 첫 표지를 바꾸지 않는다" "$(run_end_stop_cause 'Sra#1')" "마감"
 re_mark Srb
 cp "$HF/ok.md" "$RUN_DIR/halt/Srb#1.md"; touch -t 202601010000 "$RUN_DIR/halt/Srb#1.md"
 check "종단: 멈추기 전에 쓴 중단 기록은 그 기록의 의도된 park" "$(classify_termination Srb 0 1)" "의도된 park"
 check "멈추기 전에 쓴 중단 기록은 런 종료 멈춤이 아니다" \
   "$(stage_run_end_stopped Srb '의도된 park' && printf 멈춤 || printf 물음)|$(re_fields Srb -)|$( [ -f "$RUN_DIR/halt/Srb#1.md" ] && printf 그대로)" "물음||그대로"
+touch -t 202601020000 "$RUN_DIR/halt/Srb#1.md"
+check "표지와 같은 초의 중단 기록도 런 종료 멈춤이 아니다" \
+  "$(classify_termination Srb 0 1)|$(stage_run_end_stopped Srb '의도된 park' && printf 멈춤 || printf 물음)|$(re_fields Srb -)" "의도된 park|물음|"
 re_mark Src
 cp "$HF/inline.md" "$RUN_DIR/halt/Src#1.md"
 check "종단: 멈춘 뒤의 기록은 형식이 어긋나도 의도된 park" "$(classify_termination Src 0 1)" "의도된 park"
