@@ -61986,7 +61986,11 @@ gate_ci_budget_push_hold() {
   #
   # THE GATE DOES NOT WAIT. Calls of one run queue behind each other, so waiting
   # inside one would stop its other segments too. The refusal sends the router
-  # on, and the relay wakes a shift when the turn comes.
+  # on, and the relay wakes a shift when the turn comes. It also tells the
+  # router that a hold is not a failed push: a branch that pushes and then parks
+  # (the refutation park among them) waits for the push to leave before it
+  # parks, because a parked segment's entry leaves the line and nobody sends
+  # that push again.
   #
   # ONE HOLD IS TWO ROWS, `시작` at the first refusal and `해제` when the push
   # goes; a repeated refusal adds none, and neither does a push that was never
@@ -62031,6 +62035,7 @@ gate_ci_budget_push_hold() {
         "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$from" "관측=$(now_iso)" "사유=-"
     fi
     warn "세그먼트 ${seg} 의 push 보류 — GitHub Actions 잡이 예산에 찼습니다: 표준 ${std}/${bs} · macOS ${mac}/${bm} (예약 제외) · 줄의 순서 ${pos} · 늦어도 ${late} 에는 나갑니다"
+    warn "라우터: 보류는 push 실패가 아닙니다 — 이 세그먼트를 park 하지 않습니다. push 한 뒤 park 하려던 참이었으면(반증 「파킹」 갈래 포함) 차례가 와서 push 가 나간 뒤 park 합니다. 보류된 push 만 남아도 「사유=대기」 인계는 받아집니다"
     warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 살아 있는 스테이지가 없는 세그먼트의 보류된 push 를 한 번씩 다시 낸 뒤 「사유=대기」 로 인계합니다 — 쓰지 않아 만료된 차례가 그때 줄로 돌아옵니다. 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
     warn "스테이지: 커밋을 그대로 두고 push 를 다시 시도하지 않습니다. 중단 기록을 쓰지 않고 평소대로 끝냅니다 — 「원격 단계」 가 「push 필요」 나 「미상」 으로 남고, 「미상」 이면 라우터가 원격을 다시 읽은 뒤 push 합니다"
     exit "$GATE_EXIT_RULE"
