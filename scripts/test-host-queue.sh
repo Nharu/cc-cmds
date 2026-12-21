@@ -1189,6 +1189,186 @@ rc=$?
   && ok "serve: a lease written without role and top reads as role - and top -" || bad "serve: a lease written without role and top reads as role - and top -" "out=[$out] rc=$rc"
 srv_down
 
+# --- the engine: the start records ------------------------------------------------------
+
+# starts: every start record of the case's store. nstarts: how many. scol <n>:
+# column <n> of the last one. sevents: their events joined by a space.
+starts() { cat "$CC_HOSTQ_DIR"/starts/*.tsv 2>/dev/null; }
+nstarts() { starts | grep -c .; }
+scol() { starts | tail -n 1 | cut -f "$1"; }
+sevents() { starts | cut -f 2 | tr '\n' ' '; }
+# in_range <value> <low> <high>
+in_range() { [[ "$1" =~ ^[0-9]+$ && "$1" -ge "$2" && "$1" -le "$3" ]]; }
+# origin_repo <dir> <url>: a checkout whose origin remote is <url>.
+origin_repo() {
+  mkdir -p "$1/.git"
+  printf '[core]\n\tbare = false\n[remote "up"]\n\turl = https://github.com/Other/up\n[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' "$2" > "$1/.git/config"
+}
+# A background job of a shell without job control ignores INT, and bash keeps an
+# ignored signal ignored; perl gives the engine its default back.
+bgrun_int() {
+  local tag=$1
+  shift
+  perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or exit 127;' -- bash "$engine" run "$@" > "$work/$tag.out" 2> "$work/$tag.err" &
+  bg=$!
+}
+
+org="$work/org"
+origin_repo "$org" git@github.com:Acme/app.git
+printf 'secret/key word\n' > "$work/key.raw"
+keysha=$( . "$engine"; hq_sha "$work/key.raw" )
+
+fresh
+( cd "$org" && bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' -- sh -c 'exit 3; : hidden-text' ) 2> "$work/s1.err"
+rc=$?
+want=$(printf 'v1\t시작\t1000000\tASKED\t맥\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+asked=$(scol 4)
+got=$(starts)
+[[ "$rc" == 3 && "$(nstarts)" == 1 && "${got/$'\t'$asked$'\t'맥/$'\t'ASKED$'\t'맥}" == "$want" && ! -s "$work/s1.err" ]] \
+  && ok "starts: a run leaves one line of 13 columns" || bad "starts: a run leaves one line of 13 columns" "rc=$rc [$got] want [$want]"
+[[ "$keysha" =~ ^[0-9a-f]{64}$ && "$(scol 11)" == "$keysha" ]] && ok "starts: the key is a sha256" || bad "starts: the key is a sha256" "[$(scol 11)]"
+in_range "$asked" 999900 1000000 && ok "starts: without --arrived the request time is when the engine started" || bad "starts: without --arrived the request time is when the engine started" "asked=[$asked]"
+[[ "$got" != *secret* && "$got" != *hidden-text* ]] && ok "starts: neither the weight key nor the command is in the line" || bad "starts: neither the weight key nor the command is in the line" "$got"
+[[ -s "$CC_HOSTQ_DIR/starts/197001.tsv" ]] && ok "starts: the file is named after the month" || bad "starts: the file is named after the month" "$(ls "$CC_HOSTQ_DIR/starts")"
+
+fresh
+set_now 1798761599
+bash "$engine" run -- true
+set_now 1798761600
+bash "$engine" run -- true
+[[ "$(cd "$CC_HOSTQ_DIR/starts" && echo *)" == "202612.tsv 202701.tsv" ]] && ok "starts: the month is the UTC one" || bad "starts: the month is the UTC one" "$(ls "$CC_HOSTQ_DIR/starts")"
+
+fresh
+hold --weight 1 --kind ci --key secret/hold
+[[ "$(nstarts)" == 1 && "$(starts | awk -F '\t' '{ print NF, $2, $3, $5, $7, $8, $9 }')" == "13 시작 1000000 맥 1 1 ci" && "$(scol 11)" =~ ^[0-9a-f]{64}$ ]] \
+  && ok "starts: an acquire leaves one line" || bad "starts: an acquire leaves one line" "$(starts)"
+drop "$holder"
+
+fresh
+bash "$engine" run --arrived 999000 -- true
+[[ "$(scol 3) $(scol 4)" == "1000000 999000" ]] && ok "starts: --arrived is the request time" || bad "starts: --arrived is the request time" "$(starts)"
+bash "$engine" run --arrived 1000500 -- true
+[[ "$(scol 4)" == 1000000 ]] && ok "starts: a later --arrived is cut to now" || bad "starts: a later --arrived is cut to now" "$(starts)"
+bash "$engine" run --arrived 99999999999 -- true
+[[ "$(scol 4)" == 1000000 ]] && ok "starts: an --arrived of eleven digits is cut to now" || bad "starts: an --arrived of eleven digits is cut to now" "$(starts)"
+
+fresh
+bash "$engine" run -- bash "$engine" run -- true
+bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$' _ "$engine" 2> /dev/null
+[[ "$(sevents)" == "시작 시작 " ]] && ok "starts: a nested run or acquire leaves no line" || bad "starts: a nested run or acquire leaves no line" "$(starts)"
+fresh
+srv_up "$work/proj"
+wait_until is_n nstarts 1
+cli "$work/proj" npx playwright test
+[[ "$out" == "lease=" && "$(nstarts)" == 1 ]] && ok "starts: a client that joined a server leaves no line" || bad "starts: a client that joined a server leaves no line" "out=[$out] $(starts)"
+srv_down
+fresh
+printf 'HOSTQ_DISABLE=1\n' > "$conf"
+bash "$engine" run -- true
+[[ ! -e "$CC_HOSTQ_DIR" ]] && ok "starts: a run with the queue off leaves no line" || bad "starts: a run with the queue off leaves no line" "$(starts)"
+
+# wait_signal <signal> <exit status>: a waiting run ends on the signal.
+wait_signal() {
+  fresh
+  hold --weight 2
+  set_load 9
+  set_now 1000100
+  bgrun_int ws --weight 2 --arrived 1000040 -- echo in
+  wait_until is_n tickets 1
+  set_now 1000700
+  kill "-$1" "$bg"
+  wait "$bg"
+  rc=$?
+  [[ "$rc" == "$2" && "$(sevents)" == "시작 포기 " && "$(starts | tail -n 1 | cut -f 3-10)" == $'1000700\t1000040\t-\t-\t2\t0\t대화형\t'* && "$(tickets)" == 0 && ! -s "$work/ws.out" ]] \
+    && ok "starts: $1 while waiting leaves one 포기 line and exits $2" || bad "starts: $1 while waiting leaves one 포기 line and exits $2" "rc=$rc $(starts)"
+  drop "$holder"
+}
+
+fresh
+hold --weight 2
+set_load 9
+set_now 1000100
+( cd "$org" && exec bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' --arrived 1000050 -- echo in ) > /dev/null 2>&1 &
+bg=$!
+wait_until is_n tickets 1
+[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
+kill9 "$bg"
+drop "$holder"
+set_now 1000900
+bash "$engine" run -- true
+want=$(printf 'v1\t포기\t1000900\t1000050\t-\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+[[ "$(sevents)" == "시작 포기 시작 " && "$(starts | sed -n 2p)" == "$want" && "$(tickets)" == 0 ]] \
+  && ok "starts: a waiting run killed outright gets its line from the next run" || bad "starts: a waiting run killed outright gets its line from the next run" "$(starts)"
+
+fresh
+hold --weight 2
+set_load 9
+set_now 1000100
+bgrun old --weight 2 -- echo in
+wait_until is_n tickets 1
+kill9 "$bg"
+tk=$(cd "$CC_HOSTQ_DIR/tickets" && ls)
+grep -v -e '^asked=' -e '^repo=' "$CC_HOSTQ_DIR/tickets/$tk" > "$work/old.ticket"
+cat "$work/old.ticket" > "$CC_HOSTQ_DIR/tickets/$tk"
+drop "$holder"
+bash "$engine" run -- true
+[[ "$(sevents)" == "시작 시작 " && "$(tickets)" == 0 ]] && grep -q "거둔 표"$'\t'"tickets/$tk" "$CC_HOSTQ_DIR/bypass.log" \
+  && ok "starts: a dead ticket of an older engine is reaped without a line" || bad "starts: a dead ticket of an older engine is reaped without a line" "$(starts)"
+
+wait_signal INT 130
+wait_signal TERM 143
+wait_signal HUP 129
+
+# The real clock, since the wait for the lock is measured in it.
+fresh
+lock_hold
+out=$(HOSTQ_TEST_NOW="" HOSTQ_TEST_LOCK_SECS=2 bash "$engine" run -- echo ran 2> /dev/null)
+[[ "$out" == ran && "$(sevents)" == "시작 " && $(($(scol 3) - $(scol 4))) -ge 2 ]] \
+  && ok "starts: a run that never got the lock leaves one line with that wait" || bad "starts: a run that never got the lock leaves one line with that wait" "out=[$out] $(starts)"
+HOSTQ_TEST_LOCK_SECS=1 bash "$engine" acquire --owner-pid "$$" 2> /dev/null
+rc=$?
+[[ "$rc" == 0 && "$(sevents)" == "시작 시작 " ]] && ok "starts: an acquire that never got the lock leaves one line" || bad "starts: an acquire that never got the lock leaves one line" "rc=$rc $(starts)"
+kill9 "$lp"
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR"
+: > "$CC_HOSTQ_DIR/starts"
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/s2.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s2.err" && ! -s "$CC_HOSTQ_DIR/starts" ]] \
+  && ok "starts: a file in place of the directory changes nothing else" || bad "starts: a file in place of the directory changes nothing else" "rc=$rc out=[$out] $(cat "$work/s2.err")"
+fresh
+mkdir -p "$CC_HOSTQ_DIR/starts/197001.tsv"
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/s3.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s3.err" ]] \
+  && ok "starts: a record that cannot be written changes nothing else" || bad "starts: a record that cannot be written changes nothing else" "rc=$rc out=[$out] $(cat "$work/s3.err")"
+
+# repo_case <name> <want> <url>: the repository column for an origin of <url>.
+repo_case() {
+  origin_repo "$work/orgc" "$3"
+  ( cd "$work/orgc" && bash "$engine" run -- true )
+  [[ "$(scol 10)" == "$2" ]] && ok "starts: repository, $1" || bad "starts: repository, $1" "got [$(scol 10)] want [$2]"
+}
+fresh
+repo_case "https" Acme/app https://github.com/Acme/app
+repo_case "ssh" Acme/app ssh://git@github.com/Acme/app.git
+repo_case "a local path" - /srv/git/app.git
+repo_case "a file URL" - file:///srv/git/app.git
+repo_case "a character outside the allowed ones" - 'https://github.com/Ac me/app'
+repo_case "a URL with a password" Acme/app https://someone:hunter2@github.com/Acme/app.git/
+[[ "$(starts)" != *hunter2* && "$(starts)" != *someone* ]] && ok "starts: nothing else of the URL is in the line" || bad "starts: nothing else of the URL is in the line" "$(starts)"
+mkdir -p "$work/orgw/sub"
+printf 'gitdir: %s/.git/worktrees/orgw\n' "$org" > "$work/orgw/.git"
+( cd "$work/orgw/sub" && bash "$engine" run -- true )
+[[ "$(scol 10)" == Acme/app ]] && ok "starts: repository, a linked worktree" || bad "starts: repository, a linked worktree" "$(starts)"
+( cd "$work/nogit" && bash "$engine" run -- true )
+[[ "$(scol 10)" == - ]] && ok "starts: repository, no checkout" || bad "starts: repository, no checkout" "$(starts)"
+( cd "$org" && GITHUB_REPOSITORY=Acme/ci bash "$engine" run --kind ci -- true )
+[[ "$(scol 9) $(scol 10)" == "ci Acme/ci" ]] && ok "starts: repository, GITHUB_REPOSITORY in a CI job" || bad "starts: repository, GITHUB_REPOSITORY in a CI job" "$(starts)"
+( cd "$org" && GITHUB_REPOSITORY=Acme/ci bash "$engine" run -- true )
+[[ "$(scol 10)" == Acme/app ]] && ok "starts: repository, GITHUB_REPOSITORY outside a CI job is not read" || bad "starts: repository, GITHUB_REPOSITORY outside a CI job is not read" "$(starts)"
+
 # --- the engine: the duration record ----------------------------------------------------
 
 # durf <exact|family> <key>: the record's path. drec: its lines joined by `|`.
