@@ -429,9 +429,10 @@ check '적용의 출력에 자격 증명이 없음' "$(cat "$WORK/out" "$WORK/er
 
 # --- 다시 적용 ----------------------------------------------------------------
 STUB_GATE_FAILS=none
-mkdir "$TREE/moved-home"
+git init -q "$TREE/moved-home"
 : > "$WORK/gate.log"
-PATH="$WORK/bin:$PATH" tool apply "$APPLY"
+# The state home is relative to the directory `tool` runs in.
+XDG_STATE_HOME=tree/state PATH="$WORK/bin:$PATH" tool apply "$APPLY"
 cp "$WORK/out" "$WORK/applied"
 check '다시 적용하면 남은 런만 닫고 종료 0' "$RC:$(cat "$WORK/gate.log")" \
   "0:end-abandoned --manifest $DOCS/$GATEFAIL.plan.md --cause 포기

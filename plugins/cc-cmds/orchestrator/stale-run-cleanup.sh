@@ -734,7 +734,10 @@ close_by_verb() {
   # close_by_verb <run id> <run dir> <manifest> — the gate refuses a directory
   # outside the run's repositories, and it updates the main worktree when it ends
   # a run: it is called from the run's own worktree and with the caller's umask.
-  # A header without that worktree is one the gate does not compare either.
+  # Without that worktree in the header the gate takes the current directory for
+  # the run's repository, so the call stays there: it closes the run only when
+  # `apply` was started in that repository. A relative state home is resolved
+  # before the directory changes.
   local first="" home rc=0
   IFS= read -r first < "$3" || :
   if [ "$first" != "# 파이프라인 런 매니페스트 — $1" ]; then
@@ -745,6 +748,7 @@ close_by_verb() {
     report 런 "$1" "$2" 실패 '매니페스트의 origin-worktree 로 옮기지 못함'; return 0
   fi
   ( umask "$CALLER_UMASK"
+    [ -z "${XDG_STATE_HOME:-}" ] || export XDG_STATE_HOME="${ROOT%/cc-cmds/run}"
     [ -z "$home" ] || cd -- "$home" || exit 1
     exec bash "$GATE" end-abandoned --manifest "$3" --cause 포기 ) >&2 </dev/null || rc=$?
   if [ "$rc" = 0 ] && [ -s "$2/done" ]; then report 런 "$1" "$2" 닫힘 '게이트 동사'
