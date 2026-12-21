@@ -74,7 +74,7 @@ A narrowed run that ends with `test-gate: 판정=부하통과` passed. Its `test
 
 The `**시험 범위**` line names the sections run and the regression tests question 4 answered for. When the repository's instructions name no pre-push check, run none and write `push 전 검사 없음 — 레포 지침에 없음` on that line. When they carry no section-selection rule, choose the suites that test the files the diff changed, and say on the same line why.
 
-**How the pre-push check ended.** This paragraph, the halt record and the answers below bind a fix cycle, a first implementation and a base resolution's merge alike.
+**How the pre-push check ended.** This paragraph, the halt record and the answers below bind a fix cycle, a first implementation and a base resolution's merge alike; a CI fix takes a first implementation's rules.
 
 **Read the cause first.** After every end that is not a pass, a cut run included, call the repository's cause command (cc-cmds: `make check-push-cause`) and read `마지막=` on its `원인 셈 — …` line. Its `코드=<n>/<max>` and `부하=<n>/<max>` count this commit's attempts in this run, each against its own cap, and its `원인 — <항목>: …` lines give each item's cause.
 
@@ -96,7 +96,7 @@ The `**시험 범위**` line names the sections run and the regression tests que
 
 - `**분류**: precondition-failed`; `**스텝**` is `push 전 검사 부하 대기 — <항목 또는 미완>`, beginning with that literal.
 - `**질문 문면**` says that the same commit is checked again once the host's load has fallen.
-- `**관측 상세**` is, one to a line, `커밋=<40-hex sha of HEAD>`, `이어 갈 일=<첫 구현|수정 사이클|베이스 해소|CI 수정|리드 수정>`, `절=<id,…|없음>`, `목표=<이름,…|없음>` — the sections and goals this check was handed — then the `원인 셈` line and the `원인` lines verbatim. A lead fix adds its per-item result lines (`review-unattended`, the lead fix mode). A stage dispatched with `재검사:` copies `이어 갈 일`, `절`, `목표` and the per-item lines of the record it was handed.
+- `**관측 상세**` is, one to a line, `커밋=<40-hex sha of HEAD>`, `이어 갈 일=<첫 구현|수정 사이클|베이스 해소|CI 수정|리드 수정>`, `절=<id,…|없음>`, `목표=<이름,…|없음>` — the sections and goals this check was handed — then the `원인 셈` line and the `원인` lines verbatim. A lead fix adds its per-item result lines (`review-unattended`, the lead fix mode). A stage dispatched with `재검사:` copies `이어 갈 일`, `절`, `목표` and the per-item lines of the record it was handed. It writes no plan, edits no design document and runs no start disposition or end obligation, and a halt on a HEAD, tree or record it cannot take puts what it read in `**관측 상세**`.
 - `**선택지**: (없음)` and `**추천**: (없음)`, exactly so; no `**추천 근거**`, no `**선택지 리스크**` and neither confirmation field, since the gate measures the load itself.
 
 Nobody is asked: the routing shift dispatches the check again (`recheck_next[]`). In a fixed-graph run, which has no shift, a person answers the record with `원인 해소 후 재개`, and the session it is re-attached to runs the check once on the same commit and reads its end by this section.

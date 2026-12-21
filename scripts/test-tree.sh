@@ -700,9 +700,21 @@ tt_slots_init() {
 # THE HOST'S LOAD, read once with the formula of the orchestrator's
 # fleet_host_block: one `sysctl -n vm.loadavg hw.ncpu` call, whose two non-empty
 # lines are `{ <load1> <load5> <load15> }` and the core count, gives load1 x 1000
-# rounded to an integer, divided by the cores and floored.
+# rounded to an integer, divided by the cores and floored. Where that call
+# fails — a Linux host, such as a check-push remote — /proc/loadavg and the
+# online core count give the same two lines (tt_load_proc).
 # CC_CHECK_PUSH_LOAD_SAMPLE="<load1> <ncpu>" stands in for the call. Sets
 # TT_LOAD_PERMILLE, or leaves it empty and says why in TT_LOAD_WHY.
+tt_load_proc() {
+  # tt_load_proc <loadavg file> — prints `{ <load1> 0.00 0.00 }` and the core
+  # count from a /proc/loadavg-shaped file; 1 when either cannot be read.
+  local a rest n
+  [ -r "$1" ] || return 1
+  read -r a rest < "$1" || return 1
+  n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || return 1
+  printf '{ %s 0.00 0.00 }\n%s\n' "$a" "$n"
+}
+
 tt_load_read() {
   local out="" a b rest l1="" l2="" ln int frac milli num='[0-9]+(\.[0-9]+)?'
   TT_LOAD_PERMILLE=""
@@ -712,8 +724,8 @@ tt_load_read() {
 $CC_CHECK_PUSH_LOAD_SAMPLE
 EOF
     out=$(printf '{ %s 0.00 0.00 }\n%s\n' "$a" "$b")
-  elif ! out=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null); then
-    TT_LOAD_WHY="sysctl -n vm.loadavg hw.ncpu 가 실패했다"
+  elif ! out=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null) && ! out=$(tt_load_proc /proc/loadavg); then
+    TT_LOAD_WHY="sysctl -n vm.loadavg hw.ncpu 도 /proc/loadavg 도 읽지 못했다"
     return 0
   fi
   while IFS= read -r ln; do
@@ -4317,6 +4329,15 @@ EOF
   # --- F28 repro side ---------------------------------------------------------
   out=$(find "$T/tmp" -maxdepth 1 -name 'cc-test-tree.*' | wc -l | tr -d ' ')
   check "F28 repro(판정, 5, 6)·base-verdict(판정, 3~6)와 라이브러리 뒤 TMPDIR 에 cc-test-tree.* 가 없다" "$out" "0"
+
+  # --- the load on a host without sysctl ----------------------------------------
+  # A Linux remote has no `sysctl vm.loadavg`; /proc/loadavg gives load1, and the
+  # two lines read as sysctl's do.
+  printf '3.25 2.00 1.00 4/567 8910\n' > "$T/loadavg"
+  out=$(tt_load_proc "$T/loadavg"); rc=$?
+  check "/proc/loadavg 꼴에서 load1 과 코어 수 두 줄을 낸다" "$rc $(printf '%s\n' "$out" | sed -n 1p)|$(printf '%s\n' "$out" | sed -n 2p)" "0 { 3.25 0.00 0.00 }|$(getconf _NPROCESSORS_ONLN)"
+  out=$(tt_load_proc "$T/no-loadavg"); rc=$?
+  check "/proc/loadavg 가 없으면 1 이고 아무것도 내지 않는다" "$rc|$out" "1|"
 
   rm -rf "$T"
   printf 'test-tree self-test: %d passed, %d failed\n' "$passed" "$failed"
