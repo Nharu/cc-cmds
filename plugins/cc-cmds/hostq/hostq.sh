@@ -1062,6 +1062,9 @@ hq_try_admit() {
   hq_decide "$now"
   [ "$HQ_CAND" = "$HQ_TICKET" ] || return 1
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
+  # Named before the file is placed: a signal from then on ends the wait through
+  # hq_on_wait_signal, which removes only the lease HQ_LEASE names.
+  HQ_LEASE=$HQ_TICKET
   if ! hq_put "$HQ_DIR/leases/$HQ_TICKET" "pid=$HQ_LEASE_PID
 fp=$HQ_LEASE_FP
 weight=$R_weight
@@ -1073,9 +1076,9 @@ arrived=$R_arrived
 admitted=$now
 role=${R_role:--}
 top=${R_top:--}"; then
+    HQ_LEASE=""
     return 1
   fi
-  HQ_LEASE=$HQ_TICKET
   hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   HQ_TICKET=""
   # The settle time waits for an admitted run's load to show; a light run has none.

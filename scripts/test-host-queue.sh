@@ -1070,26 +1070,42 @@ mkdir -p "$pbin"
   printf 'trap - TERM HUP INT\nexec "%s" "$@"\n' "$realperl"
 } > "$pbin/perl"
 chmod +x "$pbin/perl"
-# win_case <signal> <exit status>
+# The stub `mv` holds the moment the lease file is placed: it does the move, then
+# writes `win.up` and waits for `win.go` when the target is a lease. The move that
+# frees a lease has another target name, so it is not held.
+realmv=$(command -v mv)
+mbin="$work/mbin"
+mkdir -p "$mbin"
+{
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\n' "$realmv"
+  printf 'for a; do last=$a; done\ncase "$last" in\n  */leases/[ab]-*)\n'
+  printf '    : > "%s"\n' "$work/win.up"
+  printf '    while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf '    ;;\nesac\nexit "$rc"\n'
+} > "$mbin/mv"
+chmod +x "$mbin/mv"
+# win_case <stub directory> <signal> <exit status> <test name>
 win_case() {
-  local name="signal: $1 before the command starts ends the run without starting it" rc
+  local rc
   rm -f "$work"/win.*
   fresh
-  PATH="$pbin:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
   wait_until test -e "$work/win.up"
-  kill "-$1" "$bg"
+  kill "-$2" "$bg"
   sleep 0.3
   : > "$work/win.go"
   wait "$bg"
   rc=$?
-  if [[ "$rc" == "$2" && "$(leases)" == 0 && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
-    ok "$name"
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+    ok "$4"
   else
-    bad "$name" "rc=$rc leases=$(leases) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
   fi
 }
-win_case TERM 143
-win_case HUP 129
+win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
+win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
+win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
+win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
 
 # The command ends half a second after it was let go, so a second signal would
 # still be counted; it is let go too when no signal came.
