@@ -26778,6 +26778,15 @@ gate_repin_compare() {
     }' "$1" "$2"
 }
 
+gate_repin_fetch_failed() {
+  # gate_repin_fetch_failed <run-dir> — `pin_release_find` answered `fetch 실패`.
+  # Not a hold of a version: there is no candidate to name, nothing is written
+  # to the ledger, and the next boundary looks again. When the remote was not
+  # what failed, the warning says what was wrong.
+  pin_state_write "$1" '보류' '-' 'fetch 실패' || true
+  [ -z "$PIN_REL_DETAIL" ] || warn "새 버전을 찾지 못했습니다 — $PIN_REL_DETAIL"
+}
+
 gate_repin_try() {
   # gate_repin_try <run-dir> <verb> <kind> — move the run to its source's
   # newest release when this call is a boundary and the release reads the run
@@ -26803,14 +26812,7 @@ gate_repin_try() {
   curc=$(pin_current_read "$rd" 'commit')
   pin_release_find "$rd"
   case "$PIN_REL_STATE" in
-    'fetch 실패') pin_state_write "$rd" 'fetch 실패' '-' '-' || true; return 0 ;;
-    '출처 바뀜')
-      # Not a hold of a version: no candidate was fetched, so there is no
-      # version to name. The state file and the warning carry it; nothing is
-      # written to the ledger, and the next boundary looks again.
-      pin_state_write "$rd" '출처 바뀜' '-' "$PIN_REL_DETAIL" || true
-      warn "새 버전을 찾지 않았습니다 — 고정할 때의 origin 과 지금 origin 이 다릅니다: $PIN_REL_DETAIL"
-      return 0 ;;
+    'fetch 실패') gate_repin_fetch_failed "$rd"; return 0 ;;
     '있음') ;;
     *) return 0 ;;
   esac
@@ -26830,6 +26832,11 @@ gate_repin_try() {
      || [ ! -f "$tmpd/cc-cmds/orchestrator/gate.sh" ]; then
     rm -rf "$tmpd"
     gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "릴리스 트리 $PIN_REL_TREE 를 풀지 못했습니다"
+    return 0
+  fi
+  if ! pin__tree_matches "$PIN_REL_TOP" "$PIN_REL_TREE" "$tmpd/cc-cmds"; then
+    rm -rf "$tmpd"
+    gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "푼 사본이 릴리스 트리 $PIN_REL_TREE 와 다릅니다"
     return 0
   fi
   cand="$tmpd/cc-cmds/orchestrator/gate.sh"

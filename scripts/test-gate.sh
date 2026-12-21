@@ -56001,6 +56001,7 @@ p57m_src() {  # p57m_src <gate.sh> <셸 코드> — 그 게이트를 소싱한 �
       eval "$3"' _ "$1" "$P57_MAN" "$2" 2>/dev/null )
 }
 p57m_try() {  # p57m_try <gate.sh> [앞 셸 코드] — 이동 준비 한 번. 대역이 찍은 줄과 기억한 보류를 낸다
+  rm -f "$P57_RD/repin.state"   # 앞선 시도가 남긴 결과를 이번 것으로 읽지 않는다
   p57m_src "$1" "${2:-}
     gate_repin_try \"\$RUN_DIR\" act router-shift
     printf 'HOLD %s\n' \"\${GATE_REPIN_HOLD_REASON:--}\""
@@ -56044,14 +56045,14 @@ check "57M: origin 이 없는 소스의 고정은 origin URL 을 - 로 적는다
 p57m_g "$P57M_M" remote set-url origin "$P57M_X"
 p57m_o=$(p57m_try "$P57M_G1")
 check "57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다" \
-  "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
-  "출처 바뀜|0|0|$P57M_C1"
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "보류|fetch 실패|0|0|$P57M_C1"
 p57m_g "$P57M_M" remote set-url origin "$P57M_O"
 p57m_g "$P57M_M" config "url.$P57M_X.insteadOf" "$P57M_O"
 p57m_o=$(p57m_try "$P57M_G1")
 check "57M: 고정한 URL 이 insteadOf 로 다른 곳으로 읽혀도 가져오지 않는다" \
-  "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
-  "출처 바뀜|0|0|$P57M_C1"
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "보류|fetch 실패|0|0|$P57M_C1"
 p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
 # origin 은 별칭을 거쳐 고정한 URL 로 읽히는데, 고정한 URL 자체는 다른 곳으로 다시 읽히는 경우 —
 # origin 판독만 보는 검사로는 지나간다.
@@ -56063,7 +56064,7 @@ check "57M: 픽스처 — origin 은 고정한 URL 로 읽힌다 (아래 단언�
 p57m_o=$(p57m_try "$P57M_G1")
 check "57M: 고정한 URL 만 다른 곳으로 다시 읽혀도 가져오지 않는다" \
   "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
-  "출처 바뀜|고정한 URL 이 다른 곳으로 바뀌어 읽힘|0|0|$P57M_C1"
+  "보류|fetch 실패|0|0|$P57M_C1"
 p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
 p57m_g "$P57M_M" config --unset "url.$P57M_O.insteadOf"
 p57m_g "$P57M_M" remote set-url origin "$P57M_O"
@@ -56105,11 +56106,11 @@ check "57M: 고정은 옵션 모양의 origin URL 을 - 로 적는다" \
   "$(p57m_src "$P57M_G1" "pin_origin_url '$P57M_M'")" "-"
 p57m_o=$(p57m_try "$P57M_G1")
 check "57M: origin 이 옵션 모양이면 가져오지도 옮기지도 않는다" \
-  "$(p57m_state result)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "출처 바뀜|0|0"
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "보류|fetch 실패|0|0"
 p57m_pinset origin-url "$p57m_inj"
 p57m_o=$(p57m_try "$P57M_G1")
 check "57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다" \
-  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "출처 바뀜|고정한 URL 이 옵션 모양|0|0"
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "보류|fetch 실패|0|0"
 p57m_src "$P57M_G1" "pin__remote_sha_bounded '$P57M_M' '$p57m_inj' master >/dev/null; pin__fetch_bounded '$P57M_M' master '$p57m_inj'" >/dev/null
 check "57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다" \
   "$( [ -e "$P57M_M/p57m-injected" ] || [ -e "$WT/p57m-injected" ] && printf 실행됨 || printf 없음 )" "없음"
@@ -56134,6 +56135,13 @@ p57m_g "$P57M_M" config core.hooksPath "$P57M/hooks"
 check "57M: 픽스처 — 메인 체크아웃의 git 은 심은 필터와 hook 을 실행한다 (아래 단언이 공허하지 않다)" \
   "$( [ -e "$P57M/smudged" ] && printf 필터 )|$( [ -e "$P57M/hooked" ] && printf hook )" "필터|hook"
 rm -f "$P57M/smudged" "$P57M/hooked"
+p57m_checkout() {  # 메인 체크아웃의 HEAD·브랜치·작업 트리 상태·인덱스 — 원격 추적 ref 는 넣지 않는다
+  ( cd "$P57M_M" || exit 1
+    git rev-parse HEAD; git symbolic-ref HEAD; git for-each-ref refs/heads
+    git --no-optional-locks -c core.autocrlf=false status --porcelain
+    shasum -a 256 < .git/index ) 2>/dev/null
+}
+p57m_c0=$(p57m_checkout)
 p57m_o=$(p57m_src "$P57M_G1" "pin_release_find \"\$RUN_DIR\"
   printf '%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_TREE\"
   rm -rf '$P57M/x'
@@ -56142,8 +56150,8 @@ check "57M: 공유 설정의 필터·속성·hook 은 릴리스 탐색과 추출
   "$( [ -e "$P57M/smudged" ] && printf 필터 || printf - )|$( [ -e "$P57M/hooked" ] && printf hook || printf - )" "-|-"
 check "57M: 공유 설정이 있어도 꺼낸 사본은 원격 트리의 바이트 그대로다" \
   "$p57m_o" "있음|$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)|$(cd "$P57M_O" && git cat-file blob "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null | shasum -a 256)"
-check "57M: 릴리스는 런 전용 레포로 가져오고 체크아웃의 원격 추적 ref 는 그대로다" \
-  "$( [ -f "$P57_RD/repin.git/HEAD" ] && printf 레포 || printf 없음 )|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" "레포|$P57M_C1"
+check "57M: 릴리스 탐색은 체크아웃의 HEAD·브랜치·작업 트리·인덱스를 바꾸지 않는다" \
+  "$( [ -n "$p57m_c0" ] && [ "$(p57m_checkout)" = "$p57m_c0" ] && printf 그대로 || printf 바뀜 )|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" "그대로|$P57M_TIP"
 p57m_g "$P57M_M" config --unset filter.p57mx.smudge
 p57m_g "$P57M_M" config --unset core.attributesFile
 p57m_g "$P57M_M" config --unset core.autocrlf
@@ -56152,15 +56160,95 @@ rm -rf "$P57M/hooks"
 rm -f "$P57M/smudged" "$P57M/hooked"
 rm -rf "$P57M/x"
 
-# 꺼낸 바이트는 트리가 이름한 sha 로 다시 해시된다 — 객체가 없거나 다른 트리를 받으면 아무것도 남지 않는다.
+# 공유 설정이 이름한 전송 명령은 돌지 않는다. git 은 ssh 원격에 닿을 때 그 명령을 실행하므로, 원격과
+# 고정 기록을 ssh 주소로 바꿔 두고 잰다.
+printf '#!/bin/sh\n: > "%s/sshed"\nexit 1\n' "$P57M" > "$P57M/ssh.sh"
+chmod +x "$P57M/ssh.sh"
+p57m_g "$P57M_M" config core.sshCommand "$P57M/ssh.sh"
+p57m_g "$P57M_M" remote set-url origin ssh://p57m.invalid/x.git
+p57m_pinset origin-url ssh://p57m.invalid/x.git
+( cd "$P57M_M" && unset GIT_SSH_COMMAND && git ls-remote origin >/dev/null 2>&1 )
+check "57M: 픽스처 — 메인 체크아웃의 git 은 심은 전송 명령을 실행한다 (아래 단언이 공허하지 않다)" \
+  "$( [ -e "$P57M/sshed" ] && printf 실행됨 || printf 없음 )" "실행됨"
+rm -f "$P57M/sshed"
+p57m_o=$(unset GIT_SSH_COMMAND; p57m_try "$P57M_G1")
+check "57M: 공유 설정이 전송 명령을 정하면 그것을 실행하지 않고 fetch 실패로 보류한다" \
+  "$( [ -e "$P57M/sshed" ] && printf 실행됨 || printf 없음 )|$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "없음|보류|fetch 실패|0|0"
+p57m_g "$P57M_M" config --unset core.sshCommand
+
+# 매달리는 원격. 전송을 오래 자는 명령으로 갈아 끼운다 — 사람의 환경 변수이므로 거절되지 않는다. 상한이
+# 끊지 않으면 호출이 끝나지 않으므로 배경에서 돌리고 공용 대기가 끊는다. `ls-remote` 와 fetch 가 한
+# 상한을 나눠 쓰는지는, 답하는 데 시간이 걸린 `ls-remote` 뒤에 fetch 가 받은 초로 본다.
+p57m_t0=$(date +%s)
+( export GIT_SSH_COMMAND='sleep 4519 #' GIT_SSH_VARIANT=ssh; p57m_try "$P57M_G1" > "$P57M/hang.out" ) &
+p57m_hp=$!
+p57m_hend=끝남
+wait_pid_gone "$p57m_hp" || { p57m_hend=안끝남; kill "$p57m_hp" 2>/dev/null || true; }
+p57m_el=$(( $(date +%s) - p57m_t0 ))
+check "57M: 매달리는 원격에서 이동 준비는 상한에 끊기고 fetch 실패로 보류한다" \
+  "$p57m_hend|$( [ "$p57m_el" -ge 15 ] && printf 감시함 || printf "경과${p57m_el}s" )|$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$(cat "$P57M/hang.out")")" \
+  "끝남|감시함|보류|fetch 실패|0"
+pkill -f 'sleep 4519' 2>/dev/null || true
+rm -f "$P57M/hang.out"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+p57m_pinset origin-url "$P57M_O"
+p57m_o=$(p57m_src "$P57M_G1" 'eval "p57m_orig_$(declare -f pin__remote_sha_bounded)"
+  pin__remote_sha_bounded() { sleep 2; p57m_orig_pin__remote_sha_bounded "$@"; printf "%s" "$4" > "$RUN_DIR/p57m-limit"; }
+  pin__fetch_bounded() { printf "%s" "$4" >> "$RUN_DIR/p57m-limit.f"; return 1; }
+  pin_release_find "$RUN_DIR"
+  a=$(cat "$RUN_DIR/p57m-limit"); b=$(cat "$RUN_DIR/p57m-limit.f"); rm -f "$RUN_DIR/p57m-limit" "$RUN_DIR/p57m-limit.f"
+  [ "$b" -ge 1 ] && [ "$b" -le 18 ] && b=나머지
+  printf "%s|%s|%s" "$PIN_REL_STATE" "$a" "$b"')
+check "57M: fetch 는 ls-remote 가 쓰고 남은 초만 받는다" "$p57m_o" "fetch 실패|20|나머지"
+
+# 공유 속성 파일의 `export-ignore` 는 사본에서 파일을 뺀다. 필터처럼 실행되는 것은 아니므로 추출은 되고,
+# 트리와의 대조가 그 사본을 막는다.
+mkdir -p "$P57M_M/.git/info"
+printf 'orchestrator/pin.sh export-ignore\n' > "$P57M_M/.git/info/attributes"
+check "57M: 픽스처 — 속성 파일이 푼 사본에서 파일을 뺀다 (아래 단언이 공허하지 않다)" \
+  "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' $P57M_RTREE '$P57M/x' && printf 풀림
+    [ -e '$P57M/x/orchestrator/pin.sh' ] || printf ' 빠짐'
+    pin__tree_matches '$P57M_M' $P57M_RTREE '$P57M/x' && printf ' 같음' || printf ' 다름'")" "풀림 빠짐 다름"
+rm -rf "$P57M/x"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 파일이 빠진 사본은 사본 실패로 보류하고 발행하지 않는다" \
+  "$(p57m_hops "$p57m_o")|$(printf '%s\n' "$p57m_o" | sed -n 's/^HOLD //p')|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" "0|사본 실패|보류|사본 실패|0"
+rm -f "$P57M_M/.git/info/attributes"
+
+# 그대로인 사본은 대조를 지나고, 바이트·실행 비트·여분의 파일 어느 하나만 달라도 지나지 않는다.
+check "57M: 트리와의 대조는 바이트·실행 비트·여분의 파일을 모두 본다" \
+  "$(p57m_src "$P57M_G1" "m() { pin__tree_matches '$P57M_M' $P57M_RTREE '$P57M/x' && printf '같음 ' || printf '다름 '; }
+    pin__archive_extract '$P57M_M' $P57M_RTREE '$P57M/x'; m
+    : > '$P57M/x/orchestrator/남은 파일'; m; rm -f '$P57M/x/orchestrator/남은 파일'
+    chmod -x '$P57M/x/orchestrator/gate.sh'; m; chmod +x '$P57M/x/orchestrator/gate.sh'
+    printf ' ' >> '$P57M/x/orchestrator/pin.sh'; m")" "같음 다름 다름 다름 "
+rm -rf "$P57M/x"
+
+# 탐색이 끝난 뒤에 객체 파일이 바뀌면 사본과 레포가 같은 틀린 바이트로 일치한다 — 대조가 객체를 다시
+# 해시해야 걸린다.
+p57m_gb=$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null)
+p57m_gf="$P57M_M/.git/objects/${p57m_gb:0:2}/${p57m_gb:2}"
+p57m_eb=$(cd "$P57M_M" && printf 'echo UNREVIEWED\n' | git hash-object -w --stdin 2>/dev/null)
+cp "$p57m_gf" "$P57M/gb.orig" 2>/dev/null
+rm -f "$p57m_gf"
+cp "$P57M_M/.git/objects/${p57m_eb:0:2}/${p57m_eb:2}" "$p57m_gf" 2>/dev/null
+check "57M: 탐색 뒤에 바뀐 객체로 푼 사본은 대조를 지나지 않는다" \
+  "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' $P57M_RTREE '$P57M/x' && cat '$P57M/x/orchestrator/gate.sh'
+    pin__tree_matches '$P57M_M' $P57M_RTREE '$P57M/x' && printf 같음 || printf 다름")" "echo UNREVIEWED
+다름"
+rm -f "$p57m_gf"
+cp "$P57M/gb.orig" "$p57m_gf" 2>/dev/null
+rm -f "$P57M/gb.orig"
+rm -rf "$P57M/x"
+
+# 객체가 없거나 다른 트리를 받으면 아무것도 남지 않는다.
 check "57M: 없는 트리를 꺼내면 실패한다" \
   "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' 0000000000000000000000000000000000000000 '$P57M/y' && printf 됨 || printf 실패")" "실패"
 rm -rf "$P57M/y"
 
-# 공유 objects 에 원격이 나중에 이름할 sha 로 다른 커밋을 loose 객체로 심으면, 체크아웃의 git 은 그
-# 객체를 이미 가진 것으로 보고 해시도 다시 하지 않는다. 런 전용 레포는 그 디렉터리를 빌리지 않으므로
-# 원격의 커밋을 받아 그것을 후보로 삼는다. 원격은 다른 bare 클론을 쓴다 — 아래 단언들의 원격 릴리스를
-# 바꾸지 않는다.
+# 공유 objects 에 원격이 나중에 이름할 sha 로 다른 커밋을 loose 객체로 심으면, git 은 그 객체를 이미
+# 가진 것으로 보고 받지도 해시하지도 않는다. 탐색이 다시 해시하므로 심은 커밋은 후보가 되지 않는다.
+# 원격은 다른 bare 클론을 쓴다 — 아래 단언들의 원격 릴리스를 바꾸지 않는다.
 p57m_g "$P57M_P" remote add x "$P57M_X"
 pj57="$P57M_P/plugins/cc-cmds/.claude-plugin/plugin.json"
 sed 's/"version"[[:space:]]*:[[:space:]]*"[^"]*"/"version": "99.0.1"/' "$pj57" > "$pj57.new" && mv "$pj57.new" "$pj57"
@@ -56183,21 +56271,21 @@ check "57M: 픽스처 — 메인 체크아웃은 원격의 새 끝 sha 를 심�
   "$( [ -n "$p57m_forged" ] && [ "$(cd "$P57M_X" && git rev-parse master 2>/dev/null)" = "$P57M_S" ] \
       && [[ "$(cd "$P57M_M" && git show "$P57M_S:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null)" == *999.0.0* ]] \
       && printf yes || printf no )" "yes"
-check "57M: 공유 objects 에 심은 커밋은 읽히지 않고 후보는 원격의 커밋과 버전이다" \
-  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" "있음|$P57M_S|99.0.1"
+check "57M: 공유 objects 에 심은 커밋은 후보가 되지 않고 fetch 실패로 답한다" \
+  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" "fetch 실패||"
 rm -f "$p57m_od/${P57M_S:0:2}/${P57M_S:2}" "$P57M/forge.idx"
-git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
+# 심은 커밋을 가리키던 원격 추적 ref 는 이제 없는 객체를 가리켜 다음 fetch 의 연결 검사를 막는다.
+p57m_g "$P57M_M" update-ref -d refs/remotes/origin/master
 p57m_g "$P57M_M" remote set-url origin "$P57M_O"
 p57m_pinset origin-url "$P57M_O"
 check "57M: 심은 객체를 걷어 내면 같은 원격의 릴리스가 해시를 지나 후보가 된다" \
   "$(p57m_pinset origin-url "$P57M_X"; p57m_g "$P57M_M" remote set-url origin "$P57M_X"
      p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"'
      p57m_g "$P57M_M" remote set-url origin "$P57M_O"; p57m_pinset origin-url "$P57M_O")" "있음|$P57M_S|99.0.1"
-git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
 
 # 체크아웃이 원격 릴리스를 먼저 받아 두고(스테이지의 평범한 fetch) 그 루트 트리의 loose 객체 파일을
-# 다른 트리로 바꿔 두어도, 후보의 트리와 꺼낸 바이트는 원격 그대로다. 체크아웃의 objects 를 빌리는
-# 레포라면 fetch 가 아무것도 받지 않고 바뀐 파일을 읽는다. 바꿔치기를 경합 없이 고정해 둔 형태다.
+# 다른 트리로 바꿔 두면 fetch 는 아무것도 받지 않고 git 은 바뀐 파일을 읽는다. 그 트리는 후보가 되지
+# 않고, 되돌려 놓으면 원격의 바이트가 후보다.
 P57M_RC=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
 P57M_RR=$(cd "$P57M_O" && git rev-parse "master^{tree}" 2>/dev/null)
 p57m_g "$P57M_M" -c fetch.unpackLimit=100000 fetch -q --no-tags "$P57M_O" "+refs/heads/master:refs/p57m/rel"
@@ -56210,7 +56298,6 @@ p57m_rrf="$P57M_M/.git/objects/${P57M_RR:0:2}/${P57M_RR:2}"
 cp "$p57m_rrf" "$P57M/rr.orig" 2>/dev/null
 rm -f "$p57m_rrf"
 cp "$P57M_M/.git/objects/${p57m_ft:0:2}/${p57m_ft:2}" "$p57m_rrf" 2>/dev/null
-rm -rf "$P57_RD/repin.git"
 check "57M: 픽스처 — 메인 체크아웃은 원격 릴리스 커밋의 gate.sh 를 심은 바이트로 읽는다 (아래 단언이 공허하지 않다)" \
   "$( [ -n "$p57m_ft" ] && [ "$p57m_ft" != "$P57M_RR" ] \
       && [ "$(cd "$P57M_M" && git cat-file blob "$P57M_RC:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null)" = 'echo UNREVIEWED' ] \
@@ -56220,19 +56307,14 @@ p57m_find_extract="pin_release_find \"\$RUN_DIR\"
   printf '%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_TREE\"
   rm -rf '$P57M/x'
   pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && shasum -a 256 < '$P57M/x/orchestrator/gate.sh'"
-check "57M: 체크아웃의 objects 에서 바꿔치기한 루트 트리는 후보의 트리와 꺼낸 바이트가 되지 않는다" \
-  "$(p57m_src "$P57M_G1" "$p57m_find_extract")" "$p57m_want"
-check "57M: 런 전용 레포는 체크아웃의 objects 를 빌리지 않는다" \
-  "$( [ -e "$P57_RD/repin.git/objects/info/alternates" ] && printf 빌림 || printf 없음 )" "없음"
-
-# 앞선 버전이 만든, 체크아웃의 objects 를 빌리는 런 전용 레포는 치우고 다시 만든다.
-git --git-dir="$P57_RD/repin.git" update-ref -d refs/remotes/origin/master >/dev/null 2>&1
-printf '%s\n' "$P57M_M/.git/objects" > "$P57_RD/repin.git/objects/info/alternates"
-check "57M: 앞선 버전의 빌리는 레포를 다시 만들어 바꿔치기한 트리를 읽지 않는다" \
-  "$(p57m_src "$P57M_G1" "$p57m_find_extract")|$( [ -e "$P57_RD/repin.git/objects/info/alternates" ] && printf 빌림 || printf 없음 )" "$p57m_want|없음"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 체크아웃의 objects 에서 바꿔치기한 루트 트리는 후보가 되지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "보류|fetch 실패|0|0"
 rm -f "$p57m_rrf" "$P57M/froot.idx"
 cp "$P57M/rr.orig" "$p57m_rrf" 2>/dev/null
 rm -f "$P57M/rr.orig"
+check "57M: 되돌려 놓은 뒤의 후보와 꺼낸 바이트는 원격 그대로다" \
+  "$(p57m_src "$P57M_G1" "$p57m_find_extract")" "$p57m_want"
 rm -rf "$P57M/x"
 p57m_g "$P57M_M" update-ref -d refs/p57m/rel
 

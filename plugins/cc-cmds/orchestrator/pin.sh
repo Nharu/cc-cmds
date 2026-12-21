@@ -17,10 +17,10 @@
 # it with everything else.
 #
 # TWO WAYS TO TAKE THE COPY, AND THE CHOICE IS NOT STYLISTIC. A subtree whose
-# tracked files match HEAD is written from tree object <tree>'s stored blobs
-# (`pin__archive_extract`): a tree object is atomic, so a concurrent checkout in
-# the source cannot hand back a half-updated copy. Untracked entries do not make
-# a subtree dirty — they are in no tree. A subtree with changed tracked files has no tree
+# tracked files match HEAD is taken with `git archive <tree>`: a tree object is
+# atomic, so a concurrent checkout in the source cannot hand back a
+# half-updated copy. Untracked entries do not make a subtree dirty — they are in
+# no tree and no archive. A subtree with changed tracked files has no tree
 # object to name, so it is taken with `cp -R` inside a bracket that checks
 # `index.lock` absence and HEAD stability on both sides and throws the copy away
 # when either moved; the copy's tracked entries are then renamed to the index's
@@ -30,7 +30,8 @@
 # compares them, so a name that still arrives decomposed is not a silent
 # mismatch either; the rename keeps the two ways of taking a copy byte-equal in
 # names. `tar -c` IS NEVER USED: on this host it rewrites Korean file names into
-# NFD on its own; the tree's writer passes each name through as stored.
+# NFD on its own. `tar -x` on the receiving end of `git archive` is fine — it
+# only writes the names it was given.
 #
 # EVERY GIT READ CARRIES `--no-optional-locks`. A plain `git status` rewrites the
 # index and holds `index.lock` for a quarter of a second, and the command this
@@ -316,59 +317,8 @@ pin__git_obj() {
   # `merge-base` onto another commit. `core.commitGraph=false` reads the objects
   # themselves. Whether an object is the one its sha names is a separate
   # question git does not ask on a read: a move hashes again every object it
-  # walks or copies (`pin__release_objs_verified`, `pin__archive_extract`).
+  # walks or copies (`pin__release_objs_verified`, `pin__tree_matches`).
   GIT_GRAFT_FILE=/dev/null git --no-optional-locks --no-replace-objects -c core.commitGraph=false "$@"
-}
-
-pin__repin_repo() {
-  # pin__repin_repo <run-dir> — the run's own bare repository a move fetches
-  # into and reads from, on stdout; rc 1 when it cannot be made.
-  #
-  # THE SOURCE CHECKOUT'S CONFIGURATION, HOOKS AND ATTRIBUTES ARE SHARED with
-  # every linked worktree of it, and git runs commands they name: a
-  # `reference-transaction` hook on a fetch, `core.sshCommand` and
-  # `credential.helper` on a transport, a `filter.<name>.smudge` on a checkout.
-  # A stage can write them, and a move runs in the gate. So a move's git calls
-  # run here instead, in a repository only the gate writes: its configuration
-  # is the one below, it has no hooks, no attributes and no refs but the one a
-  # move fetches. User and system configuration still apply, as they do to the
-  # person's own git.
-  #
-  # NO ALTERNATE: IT HOLDS ONLY WHAT ITS OWN FETCHES RECEIVED. The checkout's
-  # objects directory is shared with every linked worktree too, and git reads
-  # an object it holds there without hashing it, so a stage that rewrites a
-  # loose object file between two of a move's git calls makes them read two
-  # different trees under one sha. A fetch computes each object's sha from the
-  # bytes it received, so every object here is the one its sha names, and the
-  # walk, the release choice, the subtree and the files a move unpacks are all
-  # read from them. The cost is the base branch's whole history on the run's
-  # first move (`pin_release_find` gives that fetch a longer limit). A
-  # repository an earlier version made with the checkout's objects as its
-  # alternate is set aside and made again.
-  local rd="$1" repo="$1/repin.git" tmp k old
-  if [ -e "$repo/objects/info/alternates" ]; then
-    old=$(mktemp -d "$rd/.repin.git.old.XXXXXX") || return 1
-    mv "$repo" "$old/" 2>/dev/null
-    rm -rf "$old"
-    [ ! -e "$repo/objects/info/alternates" ] || return 1
-  fi
-  if [ ! -f "$repo/HEAD" ]; then
-    tmp=$(mktemp -d "$rd/.repin.git.XXXXXX") || return 1
-    if git init -q --bare --template= "$tmp" >/dev/null 2>&1; then
-      for k in core.hooksPath=/dev/null core.commitGraph=false core.fsmonitor=false \
-               core.attributesFile=/dev/null core.autocrlf=false gc.auto=0 \
-               maintenance.auto=false fetch.writeCommitGraph=false; do
-        git config --file "$tmp/config" "${k%%=*}" "${k#*=}" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
-      done
-      # rename(2) onto a directory another call already made fails instead of
-      # nesting, so two boundaries at once leave one repository.
-      perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$repo" 2>/dev/null || rm -rf "$tmp"
-    else
-      rm -rf "$tmp"
-    fi
-    [ -f "$repo/HEAD" ] || return 1
-  fi
-  printf '%s' "$repo"
 }
 
 pin_origin_url() {
@@ -400,18 +350,43 @@ pin__origin_same() {
   return 0
 }
 
+pin__transport_key() {
+  # pin__transport_key <top> — the first configuration key of the repository at
+  # <top> itself that decides how a fetch is carried, or empty. rc 1 when the
+  # configuration cannot be read.
+  #
+  # THE REPOSITORY'S OWN FILES ONLY (`local` and `worktree` scope, with what
+  # they include). They are shared with every linked worktree of the checkout,
+  # so a stage can write them, and git runs what `core.sshCommand`,
+  # `credential.helper` or `remote.<name>.uploadpack` names; a proxy or a
+  # certificate setting decides who answers for the pinned URL. The person's
+  # user and system configuration is theirs, and applies as it does to their
+  # own git.
+  local top="$1" all
+  all=$(cd "$top" 2>/dev/null && git --no-optional-locks config --list --includes --show-scope --name-only 2>/dev/null) || return 1
+  printf '%s\n' "$all" | awk -F'\t' '
+    f || ($1 != "local" && $1 != "worktree") { next }
+    { k = substr($0, length($1) + 2) }
+    k ~ /^core\.(sshcommand|gitproxy|askpass|alternaterefscommand)$/ \
+      || k ~ /^(credential|protocol)\./ \
+      || k ~ /^remote\..*\.(uploadpack|vcs|proxy)$/ \
+      || k ~ /^http\.(.*\.)?(proxy|sslverify|sslcainfo|sslcapath)$/ { print k; f = 1 }'
+}
+
 pin_release_find() {
   # pin_release_find <run-dir> — the newest release of this run's source, read
   # from its remote base branch. Results in globals, because the caller needs
   # several of them:
   #
-  #   PIN_REL_STATE    `있음`, `fetch 실패`, `출처 바뀜` (the source's `origin`
-  #                    no longer resolves to the URL the pin recorded; nothing
-  #                    is fetched) or `없음` (no source, no base, no recorded
-  #                    origin URL, or no release commit on the remote branch)
-  #   PIN_REL_DETAIL   what differed, for `출처 바뀜`
-  #   PIN_REL_TOP      the repository the release was fetched into and is read
-  #                    from (`pin__repin_repo`), not the source checkout
+  #   PIN_REL_STATE    `있음`, `fetch 실패` (the remote could not be asked or
+  #                    fetched in time, the source's `origin` no longer resolves
+  #                    to the URL the pin recorded, its configuration names a
+  #                    transport command, or an object is not the one its sha
+  #                    names) or `없음` (no source, no base, no recorded origin
+  #                    URL, or no release commit on the remote branch)
+  #   PIN_REL_DETAIL   for a `fetch 실패` that is not the remote's: what was wrong
+  #   PIN_REL_TOP      the source repository's top level, which the release was
+  #                    fetched into and is read from
   #   PIN_REL_COMMIT   the release commit
   #   PIN_REL_TREE     that commit's plugin subtree
   #   PIN_REL_VERSION  the version that subtree's `plugin.json` declares
@@ -435,19 +410,16 @@ pin_release_find() {
   # history. So every object read here and in `pin__archive_extract` goes
   # through `pin__git_obj`, and every one the choice rests on is hashed again.
   #
-  # THE RUN'S OWN REPOSITORY, NOT THE CHECKOUT. The `ls-remote`, the fetch and
-  # every read after it run in `pin__repin_repo`, so no hook, transport command
-  # or attribute a stage wrote into the checkout's shared `.git` runs in the
-  # gate, and no object a stage wrote into its shared objects directory is
-  # read: that repository borrows none, so the walk, the release commit, its
-  # subtree, the version and the files a move unpacks are read from objects
-  # whose shas the fetch computed from the bytes it received. The checkout is
-  # asked only what its `origin` resolves to. The first fetch into it brings
-  # the base branch's whole history, so it gets 180 seconds instead of 20.
+  # TWENTY SECONDS FOR THE WHOLE SEARCH. The `ls-remote` and the fetch share the
+  # one limit, the fetch getting what is left of it (one second at least): the
+  # caller is a boundary of the run, and a remote that hangs holds it up once.
+  #
+  # NO COMMAND THE CHECKOUT'S OWN CONFIGURATION NAMES RUNS. Hooks are turned off
+  # for the fetch, and a transport command is refused (`pin__transport_key`).
   #
   # A recorded URL that starts with `-` is refused before any git call sees it
   # (see `pin_origin_url`), and every call that takes the URL puts `--` before it.
-  local rd="$1" src b top prefix pj url tip repo limit
+  local rd="$1" src b top prefix pj url tip key start limit=20
   PIN_REL_STATE='없음'; PIN_REL_DETAIL=''; PIN_REL_TOP=''; PIN_REL_COMMIT=''; PIN_REL_TREE=''; PIN_REL_VERSION=''
   src=$(pin_read "$rd" 'source')
   b=$(pin_read "$rd" 'base-branch')
@@ -455,75 +427,84 @@ pin_release_find() {
   [ -n "$src" ] && [ -n "$b" ] && [ "$b" != '-' ] || return 0
   [ -n "$url" ] && [ "$url" != '-' ] || return 0
   case "$url" in
-    -*) PIN_REL_STATE='출처 바뀜'; PIN_REL_DETAIL='고정한 URL 이 옵션 모양'; return 0 ;;
+    -*) PIN_REL_STATE='fetch 실패'; PIN_REL_DETAIL='고정한 URL 이 옵션 모양'; return 0 ;;
   esac
   command -v git >/dev/null 2>&1 || return 0
   top=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-toplevel 2>/dev/null) || top=""
   [ -n "$top" ] || return 0
   prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
   if ! pin__origin_same "$top" "$url"; then
-    PIN_REL_STATE='출처 바뀜'
+    PIN_REL_STATE='fetch 실패'
     return 0
   fi
-  repo=$(pin__repin_repo "$rd") || repo=""
-  [ -n "$repo" ] || { PIN_REL_STATE='fetch 실패'; return 0; }
-  tip=$(pin__remote_sha_bounded "$repo" "$url" "$b")
+  key=$(pin__transport_key "$top") || key='(설정을 읽지 못함)'
+  if [ -n "$key" ]; then
+    PIN_REL_STATE='fetch 실패'
+    PIN_REL_DETAIL="소스 레포의 설정이 전송 방식을 정함: $key"
+    return 0
+  fi
+  start=$SECONDS
+  tip=$(pin__remote_sha_bounded "$top" "$url" "$b" "$limit")
   case "$tip" in
     '') PIN_REL_STATE='fetch 실패'; return 0 ;;
     -) return 0 ;;
   esac
-  limit=20
-  if ! ( cd "$repo" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "refs/remotes/origin/$b^{commit}" ) >/dev/null 2>&1; then
-    limit=180
-  fi
-  if ! pin__fetch_bounded "$repo" "$b" "$url" "$limit" \
-     || ! ( cd "$repo" 2>/dev/null && pin__git_obj cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
+  limit=$((limit - (SECONDS - start)))
+  [ "$limit" -ge 1 ] || limit=1
+  if ! pin__fetch_bounded "$top" "$b" "$url" "$limit" \
+     || ! ( cd "$top" 2>/dev/null && pin__git_obj cat-file -e "$tip^{commit}" ) >/dev/null 2>&1; then
     PIN_REL_STATE='fetch 실패'
     return 0
   fi
   if ! pin__origin_same "$top" "$url"; then
-    PIN_REL_STATE='출처 바뀜'
+    PIN_REL_STATE='fetch 실패'
     return 0
   fi
   pj="${prefix}.claude-plugin/plugin.json"
   # `--grep` matches any line of a message, so the title is asked again.
-  PIN_REL_COMMIT=$(cd "$repo" 2>/dev/null && pin__git_obj log --first-parent --basic-regexp --grep='^chore(release): v' --format='%H %s' "$tip" -- "$pj" 2>/dev/null \
+  # `--no-show-signature`: `log.showSignature` in the shared configuration would
+  # run the `gpg.program` it names.
+  PIN_REL_COMMIT=$(cd "$top" 2>/dev/null && pin__git_obj log --no-show-signature --first-parent --basic-regexp --grep='^chore(release): v' --format='%H %s' "$tip" -- "$pj" 2>/dev/null \
     | awk '!d && index($0, $1 " chore(release): v") == 1 { print $1; d = 1 }') || PIN_REL_COMMIT=""
   [ -n "$PIN_REL_COMMIT" ] || return 0
   # The release commit is on the tip's own history, read from the objects.
-  if ! ( cd "$repo" 2>/dev/null && pin__git_obj merge-base --is-ancestor "$PIN_REL_COMMIT" "$tip" ) >/dev/null 2>&1; then
+  if ! ( cd "$top" 2>/dev/null && pin__git_obj merge-base --is-ancestor "$PIN_REL_COMMIT" "$tip" ) >/dev/null 2>&1; then
     PIN_REL_COMMIT=''
     return 0
   fi
   if [ -n "$prefix" ]; then
-    PIN_REL_TREE=$(cd "$repo" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT:${prefix%/}" 2>/dev/null) || PIN_REL_TREE=""
   else
-    PIN_REL_TREE=$(cd "$repo" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
+    PIN_REL_TREE=$(cd "$top" 2>/dev/null && pin__git_obj rev-parse --verify --quiet "$PIN_REL_COMMIT^{tree}" 2>/dev/null) || PIN_REL_TREE=""
   fi
   [ -n "$PIN_REL_TREE" ] || { PIN_REL_COMMIT=''; return 0; }
   # EVERY COMMIT THE WALK COULD READ, AND THE OBJECTS ON THE WAY TO THE SUBTREE
-  # AND `plugin.json`, HASHED AGAIN. The run's repository holds only what its
-  # fetches received, each object under the sha computed from its bytes, so
-  # this is a second check of a store nothing else writes: a damaged object is
+  # AND `plugin.json`, HASHED AGAIN. The objects directory is shared with the
+  # checkout's linked worktrees, and a fetch does not receive an object whose
+  # sha is already there, so another commit written under the release's sha
+  # would be read as the release. An object that does not hash to its sha is
   # `fetch 실패`, not a candidate. All of the tip's history is checked, not the
   # part since the current pin: which commits that part holds is itself read
   # from the same objects.
-  if ! pin__release_objs_verified "$repo" "$tip" "$PIN_REL_COMMIT" "$prefix" "$pj"; then
+  if ! pin__release_objs_verified "$top" "$tip" "$PIN_REL_COMMIT" "$prefix" "$pj"; then
     PIN_REL_COMMIT=''; PIN_REL_TREE=''
     PIN_REL_STATE='fetch 실패'
+    PIN_REL_DETAIL='소스 레포의 객체가 제 sha 와 다름'
     return 0
   fi
-  PIN_REL_VERSION=$(cd "$repo" 2>/dev/null && pin__git_obj show "$PIN_REL_COMMIT:$pj" 2>/dev/null \
+  # `cat-file blob` and not `show`, which runs a `diff.<name>.textconv` command.
+  PIN_REL_VERSION=$(cd "$top" 2>/dev/null && pin__git_obj cat-file blob "$PIN_REL_COMMIT:$pj" 2>/dev/null \
     | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p') || PIN_REL_VERSION=""
-  PIN_REL_TOP="$repo"
+  PIN_REL_TOP="$top"
   PIN_REL_STATE='있음'
 }
 
 pin__release_objs_verified() {
-  # pin__release_objs_verified <repo> <tip> <commit> <prefix> <plugin.json path>
+  # pin__release_objs_verified <top> <tip> <commit> <prefix> <plugin.json path>
   # — rc 0 when every commit reachable from <tip>, <commit>'s root tree, each
   # tree on <prefix>, the `.claude-plugin` tree under it and the `plugin.json`
-  # blob are present in <repo> and hash to the sha they are read under.
+  # blob are present in the repository at <top> and hash to the sha they are
+  # read under.
   local repo="$1" tip="$2" c="$3" prefix="$4" pj="$5" names out want rest p comp rc=1
   names=$(mktemp "${TMPDIR:-/tmp}/cc-pin-objs.XXXXXX") || return 1
   out=$(mktemp "${TMPDIR:-/tmp}/cc-pin-objb.XXXXXX") || { rm -f "$names"; return 1; }
@@ -592,50 +573,88 @@ pin_follow_of() {
 }
 
 pin__archive_extract() {
-  # pin__archive_extract <top> <tree> <dst> — write every file of tree object
-  # <tree> of the repository at <top> into <dst>, byte for byte as stored.
-  # Fails when an object is missing, when a file's bytes do not hash to the sha
-  # the tree names, or when nothing came out.
+  # pin__archive_extract <top> <tree> <dst> — unpack tree object <tree> of the
+  # repository at <top> into <dst> with `git archive`. Fails when either side of
+  # the pipe fails or when nothing came out.
   #
-  # THE STORED BYTES, NOT A CHECKOUT OF THEM. `git archive` and every checkout
-  # pass each file through the repository's conversions — a
-  # `filter.<name>.smudge` command, `core.autocrlf`, `export-ignore` — and those
-  # come from configuration and attribute files a stage can write in the
-  # checkout's shared `.git`. The command would run in the gate and its output
-  # would become the copy under the reviewed tree's name. `ls-tree` and
-  # `cat-file --batch` apply none of them, and each blob is hashed again here,
-  # so what lands in <dst> is the tree <tree> names or nothing. Modes are
-  # `100644` and `100755` files and `120000` links; a submodule entry is an
-  # empty directory.
+  # RUN FROM THE TOP LEVEL, NOT FROM THE SUBTREE. `git archive` applies the
+  # current directory's path prefix to whatever tree it is given, so the same
+  # command run from `plugins/cc-cmds` looks for `plugins/cc-cmds/` INSIDE that
+  # subtree's own tree object and matches nothing. The result was an empty
+  # archive, an empty copy, and a pin whose digest agreed with it — a
+  # self-consistent record of nothing, which no comparison catches. The
+  # emptiness check is the second half of that repair.
   #
-  # FROM THE TOP LEVEL, NOT FROM THE SUBTREE, with `--full-tree`: `ls-tree`
-  # applies the current directory's path prefix to whatever tree it is given,
-  # and a prefix that matches nothing gives an empty copy whose digest agrees
-  # with it. The emptiness check is the second half of that repair.
-  #
-  # `pin__git_obj`: <tree> names the bytes to unpack, and a replace ref in the
-  # checkout's shared ref space must not swap them for another tree.
-  local top="$1" tree="$2" dst="$3" lst blobs rc=1
+  # NO COMMAND THE CHECKOUT'S CONFIGURATION NAMES RUNS HERE
+  # (`pin__conversions_off`), and `pin__git_obj` keeps a replace ref in the
+  # checkout's shared ref space from swapping <tree> for another one. What a
+  # stage can still change is what comes out: `<common-dir>/info/attributes`
+  # may leave a file out or rewrite its bytes. A move compares the result with
+  # the tree (`pin__tree_matches`); a run being opened does not.
+  local top="$1" tree="$2" dst="$3" st
   case "$tree" in ''|*[!0-9a-f]*) return 1 ;; esac
   mkdir -p "$dst" || return 1
+  ( cd "$top" 2>/dev/null && pin__conversions_off && pin__git_obj archive --format=tar "$tree" ) 2>/dev/null \
+    | tar -xf - -C "$dst" 2>/dev/null && st="${PIPESTATUS[*]}" || st="${PIPESTATUS[*]}"
+  [ "$st" = '0 0' ] && [ -n "$(ls -A "$dst" 2>/dev/null)" ]
+}
+
+pin__conversions_off() {
+  # pin__conversions_off — for the subshell that is about to run `git archive`
+  # in the current repository: configuration, exported to that git alone, that
+  # turns off the conversions a checkout passes each file through.
+  #
+  # `git archive` runs a `filter.<name>.smudge` or `.process` command on every
+  # file an attribute sends it, and both the command and the attribute come from
+  # files in the checkout's shared `.git`, which a stage can write. The command
+  # would run in the gate. So every filter the configuration names gets empty
+  # commands and is not required, the attribute file it names is dropped, and
+  # no line ending is converted.
+  #
+  # THE ENVIRONMENT AND NOT `-c`: a filter's name may hold `=`, where `-c` would
+  # cut the key. The entries go after any the caller's environment already has.
+  local n="${GIT_CONFIG_COUNT:-0}" names k name rc=0
+  case "$n" in *[!0-9]*) n=0 ;; esac
+  names=$(git --no-optional-locks config --name-only --get-regexp '^filter\.' 2>/dev/null) || rc=$?
+  # 1 is git's answer for "no such key"; anything else is a failed reading.
+  [ "$rc" -le 1 ] || return 1
+  export GIT_CONFIG_KEY_$n='core.attributesFile' GIT_CONFIG_VALUE_$n='/dev/null'; n=$((n + 1))
+  export GIT_CONFIG_KEY_$n='core.autocrlf' GIT_CONFIG_VALUE_$n='false'; n=$((n + 1))
+  export GIT_CONFIG_KEY_$n='core.eol' GIT_CONFIG_VALUE_$n='lf'; n=$((n + 1))
+  while IFS= read -r k; do
+    case "$k" in filter.*.*) name="${k%.*}" ;; *) continue ;; esac
+    export "GIT_CONFIG_KEY_$n=$name.smudge" "GIT_CONFIG_VALUE_$n="; n=$((n + 1))
+    export "GIT_CONFIG_KEY_$n=$name.process" "GIT_CONFIG_VALUE_$n="; n=$((n + 1))
+    export "GIT_CONFIG_KEY_$n=$name.required" "GIT_CONFIG_VALUE_$n=false"; n=$((n + 1))
+  done <<EOF
+$names
+EOF
+  export GIT_CONFIG_COUNT="$n"
+}
+
+pin__tree_matches() {
+  # pin__tree_matches <top> <tree> <dir> — rc 0 when <dir> holds exactly tree
+  # object <tree> of the repository at <top>: the same names, each file's bytes
+  # and executable bit, each link's target, and nothing besides.
+  #
+  # EVERY TREE AND BLOB IS HASHED AGAIN FIRST, <tree> itself included. The
+  # checkout's objects directory is shared with its linked worktrees and git
+  # does not hash an object it reads, so an object file rewritten in place would
+  # otherwise agree with the copy taken from it. Modes are `100644` and
+  # `100755` files and `120000` links; a submodule entry is an empty directory.
+  local top="$1" tree="$2" dst="$3" lst blobs rc=1
+  case "$tree" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ -d "$dst" ] || return 1
   lst=$(mktemp "${TMPDIR:-/tmp}/cc-pin-tree.XXXXXX") || return 1
   blobs=$(mktemp "${TMPDIR:-/tmp}/cc-pin-blobs.XXXXXX") || { rm -f "$lst"; return 1; }
-  # The trees are hashed too, <tree> itself first: a tree object a stage wrote
-  # under the sha would list other blobs, each of which hashes to its own sha.
+  # `--full-tree`: `ls-tree` applies the current directory's path prefix too.
   if ( cd "$top" 2>/dev/null && pin__git_obj ls-tree -r -t -z --full-tree "$tree" ) >"$lst" 2>/dev/null \
      && { printf '%s\n' "$tree"; perl -0ne 'print "$1\n" if /^[0-7]+ (?:blob|tree) ([0-9a-f]+)\t/' "$lst"; } \
         | ( cd "$top" 2>/dev/null && pin__git_obj cat-file --batch ) >"$blobs" 2>/dev/null \
      && perl -e '
        use strict; use warnings; use Digest::SHA;
        my ($lst, $blobs, $dst, $root) = @ARGV;
-       sub mkp {
-         my $p = shift;
-         return 1 if -d $p && !-l $p;
-         return 0 if -e $p || -l $p;
-         (my $q = $p) =~ s{/[^/]*\z}{};
-         if ($q ne "" && $q ne $p) { mkp($q) or return 0; }
-         return mkdir($p) || (-d $p && !-l $p);
-       }
+       my %want;
        open(my $L, "<", $lst) or exit 1; binmode $L;
        my @e = do { local $/ = "\0"; <$L> }; close $L;
        open(my $B, "<", $blobs) or exit 1; binmode $B;
@@ -661,31 +680,53 @@ pin__archive_extract() {
          my ($mode, $type, $oid, $path) = ($1, $2, $3, $4);
          for my $c (split m{/}, $path, -1) { exit 1 if $c eq "" || $c eq "." || $c eq ".."; }
          my $abs = "$dst/$path";
-         (my $dir = $abs) =~ s{/[^/]*\z}{};
-         mkp($dir) or exit 1;
-         if ($type eq "commit") { mkp($abs) or exit 1; next; }
-         if ($type eq "tree") { obj($oid, "tree"); mkp($abs) or exit 1; next; }
+         $want{$path} = 1;
+         if ($type eq "commit" || $type eq "tree") {
+           obj($oid, "tree") if $type eq "tree";
+           exit 1 unless -d $abs && !-l $abs;
+           next;
+         }
          exit 1 unless $type eq "blob";
          my $body = obj($oid, "blob");
-         exit 1 if -e $abs || -l $abs;
-         if ($mode eq "120000") { symlink($body, $abs) or exit 1; next; }
+         if ($mode eq "120000") {
+           exit 1 unless -l $abs && readlink($abs) eq $body;
+           next;
+         }
          exit 1 unless $mode eq "100644" || $mode eq "100755";
-         open(my $O, ">", $abs) or exit 1; binmode $O;
-         print $O $body or exit 1;
-         close $O or exit 1;
-         chmod($mode eq "100755" ? 0755 : 0644, $abs) or exit 1;
+         exit 1 unless !-l $abs && -f $abs;
+         my @st = stat($abs) or exit 1;
+         exit 1 unless !!($st[2] & 0100) == !!($mode eq "100755");
+         open(my $F, "<", $abs) or exit 1; binmode $F;
+         my $got = do { local $/; <$F> }; close $F;
+         $got = "" unless defined $got;
+         exit 1 unless $got eq $body;
        }
        exit 1 unless eof($B);
+       my @dirs = ("");
+       while (defined(my $d = shift @dirs)) {
+         opendir(my $D, $d eq "" ? $dst : "$dst/$d") or exit 1;
+         for my $n (readdir $D) {
+           next if $n eq "." || $n eq "..";
+           my $p = $d eq "" ? $n : "$d/$n";
+           exit 1 unless $want{$p};
+           push @dirs, $p if -d "$dst/$p" && !-l "$dst/$p";
+         }
+         closedir $D;
+       }
      ' "$lst" "$blobs" "$dst" "$tree" 2>/dev/null; then
     rc=0
   fi
   rm -f "$lst" "$blobs"
-  [ "$rc" = 0 ] && [ -n "$(ls -A "$dst" 2>/dev/null)" ]
+  return "$rc"
 }
 
 pin_state_write() {
   # pin_state_write <run-dir> <result> <candidate-version> <reason> — the last
-  # outcome a boundary reached, for `pins.sh` and the morning.
+  # outcome a boundary reached, for `pins.sh` and the morning. <result> is
+  # `이동` or `보류`. <reason> is one word of the hold vocabulary and nothing
+  # else: a reason the ledger's `버전 이동` row carries, or `fetch 실패`,
+  # `산 실행` or `원장 변동`, which are written here only. What lay behind it
+  # goes to a warning.
   pin__kv_write "$1/repin.state" 'result' "$2" 'candidate-version' "${3:--}" \
     'reason' "${4:--}" 'at' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
@@ -999,9 +1040,15 @@ pin__fetch_bounded() {
   # helper or ssh a hanging remote is stuck in) and to git. A fetch that ends
   # first has its watchdog taken down with the watchdog's own sleep, so no
   # sleeper outlives the call.
+  #
+  # NO REPLACE REF AND NO GRAFT, for `pin__git_obj`'s reason: with either, git
+  # may take an object the remote offers for one it already has and never
+  # receive it. The environment and not that function, because `exec` needs the
+  # program itself.
   local top="$1" b="$2" from="${3:-origin}" fpid wpid rc limit="${4:-20}"
   ( cd "$top" 2>/dev/null || exit 1
-    GIT_TERMINAL_PROMPT=0 exec git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
+      exec git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.commitGraph=false \
       fetch --quiet --no-tags -- "$from" "+refs/heads/$b:refs/remotes/origin/$b" ) </dev/null >/dev/null 2>&1 &
   fpid=$!
   ( s=""
@@ -1021,11 +1068,12 @@ pin__fetch_bounded() {
 }
 
 pin__remote_sha_bounded() {
-  # pin__remote_sha_bounded <top> <url> <branch> — the commit <url> names for
-  # `refs/heads/<branch>`, asked of the remote itself with the same 20-second
-  # watchdog `pin__fetch_bounded` uses. Prints the sha; `-` when the remote
-  # answered and has no such branch; nothing when it could not be asked.
-  local top="$1" url="$2" b="$3" out fpid wpid rc limit=20 l sha=""
+  # pin__remote_sha_bounded <top> <url> <branch> [<seconds>] — the commit <url>
+  # names for `refs/heads/<branch>`, asked of the remote itself with the same
+  # watchdog `pin__fetch_bounded` uses (20 seconds when not given). Prints the
+  # sha; `-` when the remote answered and has no such branch; nothing when it
+  # could not be asked.
+  local top="$1" url="$2" b="$3" out fpid wpid rc limit="${4:-20}" l sha=""
   out=$(mktemp "${TMPDIR:-/tmp}/cc-pin-lsr.XXXXXX") || return 0
   ( cd "$top" 2>/dev/null || exit 1
     GIT_TERMINAL_PROMPT=0 exec git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
@@ -1249,8 +1297,8 @@ pin_take() {
   if [ -n "$top" ] && [ "$PIN_SYNC_REMOTE" = 1 ]; then
     # THE REMOTE TIP TREE, TAKEN WITHOUT TOUCHING THE CHECKOUT. The checkout could
     # not be fast-forwarded, so the pin names the remote's commit and the
-    # remote's subtree, and the bytes are exactly that tree object's stored
-    # blobs — a restore from `판본 트리` reproduces them as it does for `archive`.
+    # remote's subtree, and the bytes are exactly that tree object — the morning
+    # report's `git archive <판본 트리>` reproduces them as it does for `archive`.
     # The checkout's own HEAD went into nothing, so no key carries it;
     # `ff-refused` says why.
     prefix=$(cd "$src" 2>/dev/null && git --no-optional-locks rev-parse --show-prefix 2>/dev/null) || prefix=""
