@@ -5,6 +5,16 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.94.3] - 2026-12-21
+
+`make check-push` 가 원격 호스트에서 돌 때의 결함을 고칩니다. 대화형 원격 통과가 무인 런이 남긴 합친 트리 도장을 덮어쓰지 않고, 무인 런은 환경에 남은 대역 변수의 영향을 받지 않으며, 선언 파일의 `dir=` 을 `~/` 로 시작하게 적어도 원격 사본을 찾습니다.
+
+### Fixed
+
+- **합친 트리 도장 지키기** — 원격에서 가져온 도장이 head 모드(`합침=안함`)이고 같은 트리에 합친 트리 도장이 이미 있으면, 있던 도장을 그대로 두고 통과로 끝납니다. 이 호스트에서 도는 실행의 규칙과 같습니다.
+- **무인 런의 대역 변수 무시** — `CC_PIPELINE_RUN_ID` 가 있는 실행은 `CC_CHECK_PUSH_REMOTE_CMD`·`CC_CHECK_PUSH_HOSTQ`·`CC_CHECK_PUSH_REMOTE_SSH` 를 무시하고 실제 원격 명령·호스트 큐·ssh 를 쓰며, 무시했다는 한 줄을 찍습니다.
+- **`dir=` 의 `~/`** — 선언 파일의 `dir=` 앞에 적은 `~/` 와 `~` 를 원격 홈으로 읽습니다. 전에는 bash 버전에 따라 원격 사본을 찾지 못하고 이 호스트에서 돌았습니다.
+
 ## [3.94.2] - 2026-12-21
 
 좌석이 `종료 부류=이어감` 런의 후속 런을 열 때, 어떤 원인이 어떤 확인으로 풀렸는지를 후속 런의 리포트 파일과 아침 보고서에 남깁니다. 지금까지는 그 근거가 좌석 화면에만 나와, 좌석 세션이 끝나면 다시 볼 수 없었습니다.
