@@ -21164,10 +21164,14 @@ vs15_files() {  # vs15_files <earlier run> <대기|불일치|화면별> — syst
     printf '\n### 화면 home\n'; } > "$SC15VS"
 }
 vs15_go() {  # vs15_go <plan|act> <run> <kind> <prompt> — that dispatch over the run; sets rc, msg
-  local v="$1" r="$2" k="$3" p="$4"
+  local v="$1" r="$2" k="$3" p="$4" out
   if [ "$v" = 'act' ]; then
-    CC_CLAUDE_BIN="$STUB_AU_RECONV" gateL act --manifest "$WORK/plan-$r.md" --kind skill --target infra --segment - \
-      --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest "$(au15_H "$r")" --rationale x -- "$k" -p "$p"
+    # A stub CLI named on the call stays a forked gate: the in-process seam
+    # reads `CC_CLAUDE_BIN` once, at its initialisation.
+    out=$(cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_CLAUDE_BIN="$STUB_AU_RECONV" \
+      bash "$GATE" act --manifest "$WORK/plan-$r.md" --kind skill --target infra --segment - \
+      --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest "$(au15_H "$r")" --rationale x -- "$k" -p "$p" 2>&1); rc=$?
+    msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   else
     gateL plan --manifest "$WORK/plan-$r.md" --kind skill --target infra --segment - --cutpoint 커밋 \
       --surface 워크트리쓰기 -- "$k" -p "$p"

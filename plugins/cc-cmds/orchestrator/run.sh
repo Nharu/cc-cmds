@@ -11269,14 +11269,6 @@ visual_run_state() {
     --ledger "${LEDGER:-}" --manifest "${MANIFEST:-}" 2>/dev/null
 }
 
-visual_run_state_field() {
-  # visual_run_state_field <document path> <line label> — the value after the
-  # label on that line of `visual_run_state`, `없음` included.
-  local st
-  st=$(visual_run_state "$1") || return 1
-  printf '%s\n' "$st" | awk -v k="$2 " 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }'
-}
-
 visual_confirm_waiting() {
   # visual_confirm_waiting <document path> — 0 when the design system waits
   # for a person: the confirmation line is a waiting line, whatever document
