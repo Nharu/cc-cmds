@@ -5,6 +5,20 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.94.5] - 2026-12-22
+
+`hostq.sh run` 이 명령을 띄우는 순간에 받은 TERM·INT·HUP 를 잃던 문제를 고친다. 이제 명령이 시작되기 전에 온 신호는 명령을 띄우지 않고 실행을 끝내고, 시작된 뒤에 온 신호는 명령에 한 번 전달된다.
+
+### Fixed
+
+- **명령이 뜨는 순간의 신호** — 리스를 받은 직후에 온 신호가 아직 명령으로 바뀌지 않은 자식에 보내져 사라지고, 명령이 끝까지 돌며 리스를 쥐고 있을 수 있었다. 이제 명령이 시작되기 전에 온 신호는 명령을 띄우지 않고 리스를 지운 뒤 128+신호 번호(INT 130, TERM 143, HUP 129)로 끝난다. 이때 소요 시간과 무게는 기록하지 않는다.
+- **리스가 놓이는 순간의 신호** — 리스 파일이 놓인 직후에 온 신호로 `run` 이나 `acquire` 가 끝나면 방금 놓은 리스가 지워지지 않고 남을 수 있었다. 이제 그 순간에 온 신호로 끝나도 리스를 지운다.
+
+### Post-install notes
+
+- 명령을 띄우기 전에 짧은 확인을 거치므로 `hostq.sh run` 으로 감싼 명령의 시작이 10~20밀리초쯤 늦어진다.
+- 러너 훅이 쓰는 사본은 `install-runner-hooks.sh` 를 다시 돌려야 새 엔진으로 바뀐다.
+
 ## [3.94.4] - 2026-12-21
 
 화면을 나눠 묻는 무인 런에서 사람이 디자인 시스템을 거부한 뒤에도 시각 발행 단계가 다음 화면을 물으러 다시 떴습니다. 이제 그 거부가 서 있는 동안에는 발행 단계를 다시 띄우지 않습니다.
