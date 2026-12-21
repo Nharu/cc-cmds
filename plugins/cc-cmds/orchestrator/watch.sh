@@ -230,12 +230,17 @@ fi
 # refuses outright in that state, which is what actually halts the run; a watcher
 # that killed itself as well would take the reporting surface down with it at the
 # exact moment somebody needs to read why.
+#
+# watch_exec <watch.sh> — carry on as <watch.sh> with the same startup
+# arguments, in the bash running now. The hop below and the loop's move to
+# another copy both come here, so the watcher has one exec site by absolute
+# path, the one the spawn count's baseline holds.
+watch_exec() { exec "${BASH:-/bin/bash}" "$1" ${WATCH_ARGV[@]+"${WATCH_ARGV[@]}"}; }
 watch_hop_t=""; watch_hop_rc=0
 watch_hop_t=$(pin_hop_target "$RUN_DIR" "$WATCH_DIR") || watch_hop_rc=$?
 case "$watch_hop_rc" in
-  0) exec "${BASH:-/bin/bash}" "$watch_hop_t/watch.sh" ${WATCH_ARGV[@]+"${WATCH_ARGV[@]}"} ;;
-  2) printf 'watch: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
-  3) printf 'watch: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+  0) watch_exec "$watch_hop_t/watch.sh" ;;
+  2|3) printf '%s\n' "$(pin_hop_refusal "$RUN_DIR" "$watch_hop_rc" watch)" >&2 ;;
 esac
 
 # The run id is the run directory's own name — the driver names it that way and
@@ -2547,7 +2552,22 @@ fi
 # of a day.
 watch_cycle=0
 watch_since_full=0
+watch_follow_warned=""
 while :; do
+  # THE RUN MOVED TO ANOTHER COPY: carry on from that copy's watcher with the
+  # same startup arguments. `exec` keeps the pid, so the holder records stay
+  # this process's; the EXIT trap does not survive it, so it runs here first.
+  watch_follow_t=""; watch_follow_rc=0
+  pin_loop_target "$RUN_DIR" "$WATCH_DIR" watch.sh || watch_follow_rc=$?
+  watch_follow_t="$PIN_LOOP_TARGET"
+  case "$watch_follow_rc" in
+    0) ledger_view_drop
+       watch_exec "$watch_follow_t" ;;
+    2) if [ -z "$watch_follow_warned" ]; then
+         printf '%s [watch] 런이 옮겨 간 사본의 watch.sh 를 읽을 수 없어 지금 사본으로 계속합니다: %s\n' "$(now_iso)" "$RUN_DIR" >&2
+         watch_follow_warned=1
+       fi ;;
+  esac
   # `done` IS JUDGED FIRST, AND WHILE IT IS ON DISK NO PASS RUNS. On a run that
   # ends on `done`, a shift can still be settling after `done` is written, and
   # several arms of `pass` carry no `done` condition — a boundary's `done` can

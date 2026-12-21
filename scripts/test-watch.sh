@@ -2391,6 +2391,96 @@ check "감시자 hop — 그때도 감시자는 계속 돈다" \
 hop_foreign_hit=no
 case "$hop_foreign" in *'이 런의 사본이 아닌 곳'*) hop_foreign_hit=yes ;; esac
 check "감시자 hop — 경고가 핀이 남의 자리를 가리킨다고 적는다" "$hop_foreign_hit" "yes"
+# 첫 사본은 멀쩡하고 세대 기록만 없는 사본을 가리키면, 지워야 할 파일은 핀이 아니라 세대
+# 기록이다. 경고가 핀을 지우라고 하면 런의 고정이 통째로 풀린다.
+HOPRD4="$WORK/hop-run-generation"
+mkdir -p "$HOPRD4/plugin/cc-cmds/orchestrator"
+: > "$HOPRD4/plugin/cc-cmds/orchestrator/gate.sh"
+printf 'schema\t1\nplugin-dir\t%s\n' "$HOPRD4/plugin/cc-cmds" > "$HOPRD4/plugin-pin"
+printf 'schema\t1\ngeneration\t2\nplugin-dir\t%s\n' "$HOPRD4/plugin.g2/cc-cmds" > "$HOPRD4/plugin-generation"
+hop_gen=$(bash "$WATCH" --run-dir "$HOPRD4" --ledger "$HOPLG" --once 2>&1)
+hop_gen_hit=no
+case "$hop_gen" in
+  *"세대 2 의 사본이 없습니다"*"rm \"$HOPRD4/plugin-generation\""*) hop_gen_hit=yes ;;
+esac
+check "감시자 hop — 세대 사본이 없으면 경고가 세대와 지울 세대 기록을 적는다" "$hop_gen_hit" "yes"
+check "감시자 hop — 그때도 감시자는 계속 돈다 (세대 기록)" \
+  "$( [ -e "$HOPRD4/watch.pid" ] && printf yes || printf no )" "yes"
+
+# ---------------------------------------------------------------------------
+# 도는 루프가 새 세대로 넘어간다
+#
+# 세 루프를 첫 사본에서 띄우고, 도는 중에 세대 기록을 쓴다. 다음 회전에서 같은 pid 로
+# 둘째 사본이 이어받아야 한다. 그 순간 feed·checks 의 락은 놓여 있고 watch 의 pid 파일은
+# 같은 pid 를 담은 채 남아 있으며, 이어받은 뒤의 락 주인은 하나다. 둘째 사본은 첫 줄에 자기 pid 와 그때 남아 있던 락을 적는
+# 한 줄을 더한 같은 코드다. `observer-protocol` 은 뺀다 — 있으면 루프가 관측기에
+# 일을 넘기고 끝나서 회전할 것이 없다.
+# ---------------------------------------------------------------------------
+LOOPSRC="$WORK/loop-src"
+mkdir -p "$LOOPSRC" "$WORK/loop-bin"
+cp -R "$repo_root/plugins/cc-cmds/orchestrator" "$LOOPSRC/orchestrator"
+rm -f "$LOOPSRC/orchestrator/observer-protocol"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/loop-bin/gh"
+chmod +x "$WORK/loop-bin/gh"
+loop_holder() {  # loop_holder — 지금 루프의 락에 적힌 pid
+  sed -n '1p' "$LOOP_LOCK" 2>/dev/null | tr -dc '0-9'
+}
+loop_held() { [ "$(loop_holder)" = "$loop_pid" ]; }
+loop_moved() { [ -s "$LOOP_RD/loop.mark" ]; }
+loop_fed() { grep -q '버전 이동 보류' "$LOOP_RD/loop.out" 2>/dev/null; }
+for loop_s in watch feed checks; do
+  LOOP_RD="$WORK/loop-$loop_s"
+  LOOP_LG="$WORK/loop-$loop_s.md"
+  case "$loop_s" in
+    watch) LOOP_LOCK="$LOOP_RD/watch.pid" ;;
+    feed) LOOP_LOCK="$LOOP_RD/feed.lock.d/holder" ;;
+    checks) LOOP_LOCK="$LOOP_RD/checks.pid" ;;
+  esac
+  mkdir -p "$LOOP_RD/plugin/cc-cmds" "$LOOP_RD/plugin.g2/cc-cmds"
+  cp -R "$LOOPSRC/orchestrator" "$LOOP_RD/plugin/cc-cmds/orchestrator"
+  cp -R "$LOOPSRC/orchestrator" "$LOOP_RD/plugin.g2/cc-cmds/orchestrator"
+  { printf '#!/usr/bin/env bash\n'
+    printf 'if [ -e "%s" ]; then printf "%%s 남음\\n" "$$"; else printf "%%s 놓음\\n" "$$"; fi >> "%s/loop.mark"\n' \
+      "$LOOP_LOCK" "$LOOP_RD"
+    cat "$LOOPSRC/orchestrator/$loop_s.sh"
+  } > "$LOOP_RD/plugin.g2/cc-cmds/orchestrator/$loop_s.sh"
+  printf 'schema\t1\nplugin-dir\t%s\nversion\t1.0.0\n' "$LOOP_RD/plugin/cc-cmds" > "$LOOP_RD/plugin-pin"
+  printf 'schema\t1\ngeneration\t2\nplugin-dir\t%s\nversion\t1.1.0\n' "$LOOP_RD/plugin.g2/cc-cmds" \
+    > "$LOOP_RD/plugin.g2/generation"
+  printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LOOP_LG"
+  set -- --run-dir "$LOOP_RD" --ledger "$LOOP_LG" --interval 1
+  [ "$loop_s" != checks ] || set -- "$@" --manifest "$LOOP_LG"
+  CC_CMDS_OBSERVER=off PATH="$WORK/loop-bin:$PATH" \
+    bash "$LOOP_RD/plugin/cc-cmds/orchestrator/$loop_s.sh" "$@" > "$LOOP_RD/loop.out" 2>&1 &
+  loop_pid=$!
+  WAITER_PIDS="$WAITER_PIDS $loop_pid"
+  wait_until loop_held || true
+  check "$loop_s 루프 — 첫 사본이 락을 쥐고 돈다 (아래 단언이 공허하지 않다)" \
+    "$(loop_holder)/$( [ -e "$LOOP_RD/loop.mark" ] && printf 옮김 || printf 그대로 )" "$loop_pid/그대로"
+  cp "$LOOP_RD/plugin.g2/generation" "$LOOP_RD/plugin-generation.tmp"
+  mv -f "$LOOP_RD/plugin-generation.tmp" "$LOOP_RD/plugin-generation"
+  wait_until loop_moved || true
+  wait_until loop_held || true
+  if [ "$loop_s" = feed ]; then
+    printf -- '- `버전 이동` | 결과=이동 | 세대=2 | 앞 버전=1.0.0 | 버전=1.1.0\n' >> "$LOOP_LG"
+    printf -- '- `버전 이동` | 결과=보류 | 세대=2 | 후보 버전=1.2.0 | 사유=불수용\n' >> "$LOOP_LG"
+    wait_until loop_fed || true
+    check "feed 루프 — 옮겨 간 사본이 이동 줄과 보류 줄을 내보낸다" \
+      "$(grep -oE '버전 이동( 보류)? v.*$' "$LOOP_RD/loop.out" | tr '\n' '/')" \
+      "버전 이동 v1.0.0 → v1.1.0/버전 이동 보류 v1.1.0 → v1.2.0 · 불수용/"
+  fi
+  case "$loop_s" in
+    watch) loop_want="남음" ;;
+    *) loop_want="놓음" ;;
+  esac
+  check "$loop_s 루프 — 세대가 바뀌면 다음 회전에 같은 pid 로 새 사본이 한 번 이어받는다" \
+    "$(cat "$LOOP_RD/loop.mark" 2>/dev/null)" "$loop_pid $loop_want"
+  check "$loop_s 루프 — 이어받은 뒤 락의 주인은 그 프로세스 하나다" \
+    "$(loop_holder)/$(find "$LOOP_RD" -maxdepth 1 -name "$(basename "${LOOP_LOCK%/holder}")*" | wc -l | tr -d ' ')" \
+    "$loop_pid/1"
+  kill "$loop_pid" 2>/dev/null || true
+  wait "$loop_pid" 2>/dev/null || true
+done
 
 # ---------------------------------------------------------------------------
 # 좌석 정산 꼬리 — `ends-on-done` 표지가 있는 런은 `done` 에서 끝나고, 그 뒤에도

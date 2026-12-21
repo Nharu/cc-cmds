@@ -33,7 +33,9 @@
 # (6e-7) adds the fixed sentences of the writers and readers of the
 # approval and of the reflection's ends, the sentences of each router copy's
 # reflection paragraph, and that
-# paragraph's identity across the two copies. Every other assertion here is one
+# paragraph's identity across the two copies. The first-copy reader block
+# (6e-9) adds three: that the scan finds the sites at all, that every site is
+# listed, and that a fixture with unlisted sites is caught. Every other assertion here is one
 # a source suite used to make.
 #
 # Usage: bash scripts/test-meta-invariants.sh
@@ -2555,6 +2557,119 @@ do
 done
 check "아침 보고가 재파견 막힌 지점 문장을 축자로 싣는다" \
   "$(grep -cF -- "$redispatch_blocked" "$SK/autopilot/references/act3-report.md" || true)" "1"
+
+# ---------------------------------------------------------------------------
+# 6e-9. The first plugin copy is read directly only where the list says so
+#
+# A run that moved to a newer release runs `plugin.g<N>/cc-cmds` and records it
+# in `plugin-generation`; `plugin-pin` and `plugin/cc-cmds` stay as generation 1
+# for the whole run. Code that spells either name reads generation 1 whatever
+# the run runs now, which is right only where the value meant is the one taken
+# at run open (the hop's own checks, the `run` row's version fields, the
+# write-guard source) or where generation 1 is asked about on purpose. So every
+# code line under the orchestrator and the hooks that spells one of them is
+# listed here by file, function and text — not by line number, so an edit
+# elsewhere in the file moves nothing — and a site the list does not hold fails.
+# The function is part of the key because the same line is right in one function
+# and wrong in another: a copy of a listed line pasted into a new reader is a
+# new reader. `-` stands for a line outside every function. Test files, comments
+# and Python docstrings are left out. `orchestrator/pins.sh` is listed whole:
+# the run list reads the first pin by design.
+# ---------------------------------------------------------------------------
+pin_reader_sites() {
+  # pin_reader_sites <plugin-root> — one `<path under the root>|<function>|<line,
+  # leading blanks removed>` per code line naming `plugin-pin` or
+  # `plugin/cc-cmds`.
+  local root="$1" f rel
+  find "$root/orchestrator" "$root/hooks" -type f \( -name '*.sh' -o -name '*.py' \) \
+    ! -name 'test-*' ! -name 'test_*' 2>/dev/null | LC_ALL=C sort |
+  while IFS= read -r f; do
+    rel=${f#"$root/"}
+    awk -v rel="$rel" '
+      BEGIN { fn = "-"; py = (rel ~ /\.py$/) }
+      index($0, "\"\"\"") {
+        t = $0; n = gsub(/"""/, "", t)
+        if (n % 2 == 1) { inq = !inq; next }
+        next
+      }
+      inq { next }
+      { line = $0; sub(/^[ \t]+/, "", line) }
+      line ~ /^#/ { next }
+      py && /^[^ \t]/ && !/^[])}]/ { fn = "-" }
+      py && line ~ /^def [A-Za-z0-9_]+/ { fn = line; sub(/^def /, "", fn); sub(/[^A-Za-z0-9_].*$/, "", fn) }
+      !py && /^[A-Za-z_][A-Za-z0-9_]*\(\)/ { fn = $0; sub(/\(\).*$/, "", fn) }
+      line ~ /plugin-pin|plugin\/cc-cmds/ { print rel "|" fn "|" line }
+      !py && (/^}/ || /^[A-Za-z_][A-Za-z0-9_]*\(\).*}[ \t]*$/) { fn = "-" }
+    ' "$f"
+  done
+}
+pin_reader_unlisted() {
+  # pin_reader_unlisted <allow-list file> — the sites on stdin the list lacks.
+  local s
+  while IFS= read -r s; do
+    case "${s%%|*}" in orchestrator/pins.sh) continue ;; esac
+    grep -qxF -- "$s" "$1" || printf '%s\n' "$s"
+  done
+}
+PIN_ALLOW="$WORK/pin-reader-allow.txt"
+cat > "$PIN_ALLOW" <<'EOF'
+orchestrator/fleet.sh|fleet_successor_start_locked|R_GATE="$rd/plugin/cc-cmds/orchestrator/gate.sh"
+orchestrator/gate.sh|gate_audit_version|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || { printf '미상'; return 0; }
+orchestrator/gate.sh|gate_audit_plugin_word|[ -f "$p" ] || p="$RUN_DIR/plugin-pin"
+orchestrator/gate.sh|gate_hop_or_die|[ -f "$1/plugin-pin" ] || return 0
+orchestrator/gate.sh|gate_repin_try|[ -f "$rd/plugin-pin" ] || return 0
+orchestrator/gate.sh|gate_repin_first_hop|1) t="$rd/plugin/cc-cmds/orchestrator" ;;
+orchestrator/gate.sh|gate_run_dir_unopened|[ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$1/settings}" ] && [ ! -f "$1/plugin-pin" ]
+orchestrator/gate.sh|gate_main|if [ "$run_reaped_read" != 1 ] && [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
+orchestrator/gate.sh|gate_main|if [ "$run_reaped_read" != 1 ] && [ -f "$RUN_DIR/plugin-pin" ]; then
+orchestrator/gate.sh|gate_argv0_is_plugin_exec|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 1
+orchestrator/gate.sh|gate_argv0_is_plugin_exec|1) [ "$d" = "$p/plugin/cc-cmds/orchestrator" ] && return 0 ;;
+orchestrator/pin.sh|pin_file|printf '%s' "$1/plugin-pin"
+orchestrator/pin.sh|pin__dir_generation_set|"$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) PIN_DIR_GEN=1; return 0 ;;
+orchestrator/pin.sh|pin__own_generation_set|1) [ "$hp" != "$rdp/plugin/cc-cmds/orchestrator" ] || PIN_OWN_GEN=1 ;;
+orchestrator/pin.sh|pin_loop_target|[ -f "$rd/plugin-pin" ] || return 1
+orchestrator/pin.sh|pin__first_copy_confined|ep="$rd/plugin/cc-cmds"
+orchestrator/pin.sh|pin__first_copy_confined|[ -z "$pp" ] || [ "$pp" = "$rdp/plugin/cc-cmds" ]
+orchestrator/pin.sh|pin_hop_refusal|f="$rd/plugin-pin"
+orchestrator/pin.sh|pin_hop_refusal|:2:plugin-pin) printf 'plugin-pin is present but the copy is not: %s — recovery: rm "%s"' "$f" "$f" ;;
+orchestrator/pin.sh|pin_hop_refusal|:3:plugin-pin) printf "plugin-pin points at something that is not this run's copy: %s — it is not a pin this run published, so nothing is executed" "$f" ;;
+orchestrator/pin.sh|pin_hop_refusal|*:2:plugin-pin) printf '%s: plugin-pin 은 있는데 사본이 없습니다: %s — 설치본 코드로 계속합니다' "$who" "$f" ;;
+orchestrator/pin.sh|pin_hop_refusal|*:3:plugin-pin) printf '%s: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s — 설치본 코드로 계속합니다' "$who" "$f" ;;
+orchestrator/pin.sh|pin_take|local tmpdir="$rd/plugin.$$" tmppin="$rd/plugin-pin.$$" dst
+orchestrator/pin.sh|pin_take|printf 'plugin-dir\t%s\n' "$rd/plugin/cc-cmds"
+orchestrator/rekick.sh|rk_mark_urgent|pin="$rd/plugin/cc-cmds/orchestrator/route.sh"
+orchestrator/run.sh|run_copy_generation_into|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 0
+orchestrator/run.sh|run_plugin_pin_id|[ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+orchestrator/statusline.sh|-|if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
+orchestrator/successor.sh|sc_knows_record|[ -e "$1/plugin/cc-cmds/orchestrator/successor.sh" ]
+EOF
+pin_sites=$(pin_reader_sites "$PLUGIN_ROOT")
+pin_unl=$(printf '%s\n' "$pin_sites" | sed '/^$/d' | pin_reader_unlisted "$PIN_ALLOW")
+check "고정 사본 직접 읽기 자리를 하나 이상 찾는다" \
+  "$([ "$(printf '%s\n' "$pin_sites" | grep -c '|' || true)" -ge 10 ] && echo 예 || echo 아니오)" "예"
+check "고정 사본을 직접 읽는 코드가 모두 목록에 있다" "$pin_unl" ""
+PINFIX="$WORK/pinfix"
+mkdir -p "$PINFIX/orchestrator" "$PINFIX/hooks"
+printf '%s\n' '#!/usr/bin/env bash' '# plugin-pin is named in a comment' \
+  '  v=$(cat "$RUN_DIR/plugin-pin")' > "$PINFIX/orchestrator/new-reader.sh"
+printf '%s\n' 'cat "$RUN_DIR/plugin-pin"' > "$PINFIX/orchestrator/test-new.sh"
+printf '%s\n' 'def f():' '    """reads plugin/cc-cmds' '    plugin/cc-cmds again"""' \
+  '    return "plugin/cc-cmds"' > "$PINFIX/hooks/h.py"
+check "목록 밖의 자리를 심은 픽스처에서 그 두 줄만 실패로 잡는다" \
+  "$(pin_reader_sites "$PINFIX" | pin_reader_unlisted "$PIN_ALLOW")" \
+  'hooks/h.py|f|return "plugin/cc-cmds"
+orchestrator/new-reader.sh|-|v=$(cat "$RUN_DIR/plugin-pin")'
+# 목록에 있는 줄을 글자 그대로 다른 함수에 옮겨 심는다. 같은 파일·같은 줄이라 함수를
+# 보지 않는 대조는 이것을 통과시킨다. 원래 함수 안의 같은 줄은 잡히지 않아야 한다.
+PINFN="$WORK/pinfn"
+mkdir -p "$PINFN/orchestrator" "$PINFN/hooks"
+printf '%s\n' 'pin_loop_target() {' '  [ -f "$rd/plugin-pin" ] || return 1' '}' \
+  'other_reader() {' '  [ -f "$rd/plugin-pin" ] || return 1' '}' \
+  'one_liner() { :; }' '[ -f "$rd/plugin-pin" ] || return 1' > "$PINFN/orchestrator/pin.sh"
+check "목록의 줄을 다른 함수와 함수 밖에 심으면 그 자리만 실패로 잡는다" \
+  "$(pin_reader_sites "$PINFN" | pin_reader_unlisted "$PIN_ALLOW")" \
+  'orchestrator/pin.sh|other_reader|[ -f "$rd/plugin-pin" ] || return 1
+orchestrator/pin.sh|-|[ -f "$rd/plugin-pin" ] || return 1'
 
 printf '\n통과 %s · 실패 %s\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

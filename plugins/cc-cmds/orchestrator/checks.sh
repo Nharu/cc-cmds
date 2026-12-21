@@ -203,12 +203,17 @@ fi
 # the gate, the watcher and the feed follow, and for the same reason: `exec`
 # keeps the pid but drops EXIT traps, so a record written before it would be left
 # behind by a process nothing can trap.
+#
+# checks_exec <checks.sh> — carry on as <checks.sh> with the same startup
+# arguments, in the bash running now. The hop below and the loop's move to
+# another copy both come here, so this script has one exec site by absolute
+# path, the one the spawn count's baseline holds.
+checks_exec() { exec "${BASH:-/bin/bash}" "$1" ${CHECKS_ARGV[@]+"${CHECKS_ARGV[@]}"}; }
 checks_hop_t=""; checks_hop_rc=0
 checks_hop_t=$(pin_hop_target "$RUN_DIR" "$CHECKS_DIR") || checks_hop_rc=$?
 case "$checks_hop_rc" in
-  0) exec "${BASH:-/bin/bash}" "$checks_hop_t/checks.sh" ${CHECKS_ARGV[@]+"${CHECKS_ARGV[@]}"} ;;
-  2) printf 'checks: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
-  3) printf 'checks: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+  0) checks_exec "$checks_hop_t/checks.sh" ;;
+  2|3) printf '%s\n' "$(pin_hop_refusal "$RUN_DIR" "$checks_hop_rc" checks)" >&2 ;;
 esac
 
 # THE HAND-OVER TO THE OBSERVER, after the hop and ahead of the pid record. Only
@@ -1435,7 +1440,23 @@ trap 'release_pid' EXIT HUP INT TERM
 # judged on polling cycles.
 checks_since_poll=0
 checks_cycle=0
+checks_follow_warned=""
 while :; do
+  # THE RUN MOVED TO ANOTHER COPY: carry on from that copy's poller with the
+  # same startup arguments. The EXIT trap does not survive `exec`, so the pid
+  # record is released here and the new process writes it again.
+  checks_follow_t=""; checks_follow_rc=0
+  pin_loop_target "$RUN_DIR" "$CHECKS_DIR" checks.sh || checks_follow_rc=$?
+  checks_follow_t="$PIN_LOOP_TARGET"
+  case "$checks_follow_rc" in
+    0) release_pid
+       trap - EXIT HUP INT TERM
+       checks_exec "$checks_follow_t" ;;
+    2) if [ -z "$checks_follow_warned" ]; then
+         printf 'checks: 런이 옮겨 간 사본의 checks.sh 를 읽을 수 없어 지금 사본으로 계속합니다: %s\n' "$RUN_DIR" >&2
+         checks_follow_warned=1
+       fi ;;
+  esac
   checks_poll=1
   if [ "$checks_cycle" -gt 0 ] && [ -d "$RUN_DIR" ] && cc_watch_mode_quiet "$RUN_DIR" "$INTERVAL" \
      && [ "$checks_since_poll" -lt $(( ${CC_QUIET_PASS_EVERY:-4} - 1 )) ] \

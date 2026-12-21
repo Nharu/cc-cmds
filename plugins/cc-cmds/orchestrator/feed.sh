@@ -90,12 +90,17 @@ done
 # same ordering rule the watcher and the gate follow, and for the same reason:
 # `exec` keeps the pid and the fingerprint but drops EXIT traps, so a lock taken
 # before it would be held by a record nothing can release.
+#
+# feed_exec <feed.sh> — carry on as <feed.sh> with the same startup arguments,
+# in the bash running now. The hop below and the loop's move to another copy
+# both come here, so the feed has one exec site by absolute path, the one the
+# spawn count's baseline holds.
+feed_exec() { exec "${BASH:-/bin/bash}" "$1" ${FEED_ARGV[@]+"${FEED_ARGV[@]}"}; }
 feed_hop_t=""; feed_hop_rc=0
 feed_hop_t=$(pin_hop_target "$RUN_DIR" "$FEED_DIR") || feed_hop_rc=$?
 case "$feed_hop_rc" in
-  0) exec "${BASH:-/bin/bash}" "$feed_hop_t/feed.sh" ${FEED_ARGV[@]+"${FEED_ARGV[@]}"} ;;
-  2) printf 'feed: plugin-pin 은 있는데 사본이 없습니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
-  3) printf 'feed: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s/plugin-pin — 설치본 코드로 계속합니다\n' "$RUN_DIR" >&2 ;;
+  0) feed_exec "$feed_hop_t/feed.sh" ;;
+  2|3) printf '%s\n' "$(pin_hop_refusal "$RUN_DIR" "$feed_hop_rc" feed)" >&2 ;;
 esac
 
 CURSOR="$RUN_DIR/feed.cursor"
@@ -532,6 +537,24 @@ project_into() {
       row_field_into b "$row" '현재 단'
       printf -v "$1" '문제 %s · 현재 단 %s' "$a" "$b"
       ;;
+    '버전 이동')
+      row_field_into a "$row" '결과'
+      if [ "$a" = "이동" ]; then
+        row_field_into b "$row" '앞 버전'; row_field_into c "$row" '버전'
+        printf -v "$1" '버전 이동 v%s → v%s' "$b" "$c"
+      else
+        # A hold names the version the run stays on: the version of the
+        # generation the row names, read from that generation's record.
+        row_field_into b "$row" '후보 버전'; row_field_into c "$row" '사유'
+        row_field_into d "$row" '세대'
+        case "$d" in
+          ''|1) d=$(pin_read "$RUN_DIR" 'version') ;;
+          *[!0-9]*) d='' ;;
+          *) d=$(pin__kv_get "$RUN_DIR/plugin.g$d/generation" 'version') ;;
+        esac
+        printf -v "$1" '버전 이동 보류 v%s → v%s · %s' "${d:-?}" "$b" "$c"
+      fi
+      ;;
     '대상 추가')
       row_field_into a "$row" '별칭'; row_field_into b "$row" '원격 슬러그'
       row_field_into c "$row" '층'
@@ -788,7 +811,23 @@ feed_wake_ok() {
 # one per `CC_QUIET_PASS_EVERY` timed cycles however often the observer wakes it.
 feed_cycle=0
 feed_woke=0
+feed_follow_warned=""
 while :; do
+  # THE RUN MOVED TO ANOTHER COPY: carry on from that copy's feed with the same
+  # startup arguments. The lock and the wake FIFO are released first — `exec`
+  # keeps the pid, and the new feed takes the lock again as its own.
+  feed_follow_t=""; feed_follow_rc=0
+  pin_loop_target "$RUN_DIR" "$FEED_DIR" feed.sh || feed_follow_rc=$?
+  feed_follow_t="$PIN_LOOP_TARGET"
+  case "$feed_follow_rc" in
+    0) release_lock
+       trap - EXIT
+       feed_exec "$feed_follow_t" ;;
+    2) if [ -z "$feed_follow_warned" ]; then
+         printf '%s 런이 옮겨 간 사본의 feed.sh 를 읽을 수 없어 지금 사본으로 계속합니다\n' "$(now_stamp)" >&2
+         feed_follow_warned=1
+       fi ;;
+  esac
   feed_read=0; feed_silence=1
   if [ "$feed_woke" = "1" ]; then
     if cc_watch_mode_quiet "$RUN_DIR" "$INTERVAL"; then feed_silence=0; fi
