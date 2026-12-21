@@ -87759,7 +87759,7 @@ unset -f s128_iso s128_rec s128_pin s128_open s128
 
 # ---------------------------------------------------------------------------
 # 129. push 보류 — 계정의 GitHub Actions 잡이 예산에 차면 세그먼트 push 를 붙든다
-# --- section: 129 | group: sa | covers: act, plan, gate_ci_budget_push_hold, gate_push_hold_open_row, gate_push_hold_members, gate_relay_push_ready, gate_relay_wait, gate_relay_wake_timeout, cc_ci_budget_decide, cc_ci_budget_poll, cc_ci_budget_run_members, cc_ci_budget_drop, cc_relay_condition_consumed, handoff, relay | anchors: 129: 거절 문면이 보류를 push 실패로 읽지 않고 push 가 나간 뒤 park 하라고 말한다, 129: 차례 뒤에 교대가 떴으면 같은 차례로 다시 깨우지 않는다,129: 내려놓은 세그먼트의 push 는 줄에서 빠지고 릴레이의 집합이 빈다, 129: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다, 129: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다, 129: 되풀이한 push 는 행을 더하지 않는다, 129: 보류한 push 만 있는 런의 대기 인계가 받아진다, 129: 자리가 나면 릴레이가 차례로 깨운다, 129: 자리가 나면 push 가 나가고 해제 행이 선다, 129: 잡 수를 읽지 못하면 push 가 나가고 미상 행 하나를 남긴다 ---
+# --- section: 129 | group: sa | covers: act, plan, gate_ci_budget_push_hold, gate_push_hold_open_row, gate_push_hold_members, gate_relay_push_ready, gate_relay_wait, gate_relay_wake_timeout, cc_ci_budget_decide, cc_ci_budget_poll, cc_ci_budget_run_members, cc_ci_budget_drop, cc_relay_condition_consumed, handoff, relay | anchors: 129: 거절 문면이 보류를 push 실패로 읽지 않고 push 가 나간 뒤 park 하라고 말한다, 129: 차례 뒤에 교대가 떴으면 같은 차례로 다시 깨우지 않는다, 129: 내려놓은 세그먼트의 push 는 줄에서 빠지고 릴레이의 집합이 빈다, 129: 예산이 차면 세그먼트 push 는 rc 3 이고 원격은 그대로다, 129: 보류는 시작 행 하나를 쓰고 승인 행을 쓰지 않는다, 129: 되풀이한 push 는 행을 더하지 않는다, 129: 보류한 push 만 있는 런의 대기 인계가 받아진다, 129: 자리가 나면 릴레이가 차례로 깨운다, 129: 자리가 나면 push 가 나가고 해제 행이 선다, 129: 잡 수를 읽지 못하면 push 가 나가고 미상 행 하나를 남긴다 ---
 #
 # 잡 수는 계정의 `count` 파일에 방금 센 값으로 써서 정하고, GitHub 는 늘 실패하는 대역이다 —
 # 파일이 없거나 낡으면 곧 판독 실패다. 원격은 픽스처의 로컬 베어 저장소라, push 가 나갔는지는
