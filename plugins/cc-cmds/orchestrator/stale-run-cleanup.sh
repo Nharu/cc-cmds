@@ -49,6 +49,7 @@ RUN_ID_RE="[0-9]{8}-[$HEX]{8}"
 T=""
 DONE_TMP=""
 START_DIR=$(pwd -P 2>/dev/null) || START_DIR=""
+CALLER_UMASK=$(umask)
 
 usage_error() {
   printf 'stale-run-cleanup.sh: %s\n' "$1" >&2
@@ -722,14 +723,30 @@ report() {
   [ "$4" != 실패 ] || APPLY_RC=1
 }
 
+manifest_home() {
+  # manifest_home <manifest> — the header's `origin-worktree=`, read the way the
+  # gate reads it; empty when the header has none.
+  LC_ALL=C sed -n '2,8p' "$1" 2>/dev/null | LC_ALL=C tr '\n' ' ' \
+    | LC_ALL=C sed -n 's/.*[; ]origin-worktree=\([^;]*\).*/\1/p' | LC_ALL=C sed 's/[[:space:]]*$//'
+}
+
 close_by_verb() {
-  # close_by_verb <run id> <run dir> <manifest>
-  local first="" rc=0
+  # close_by_verb <run id> <run dir> <manifest> — the gate refuses a directory
+  # outside the run's repositories, and it updates the main worktree when it ends
+  # a run: it is called from the run's own worktree and with the caller's umask.
+  # A header without that worktree is one the gate does not compare either.
+  local first="" home rc=0
   IFS= read -r first < "$3" || :
   if [ "$first" != "# 파이프라인 런 매니페스트 — $1" ]; then
     report 런 "$1" "$2" 건너뜀 '매니페스트 머리의 런 id 가 다름'; return 0
   fi
-  bash "$GATE" end-abandoned --manifest "$3" --cause 포기 >&2 </dev/null || rc=$?
+  home=$(manifest_home "$3")
+  if [ -n "$home" ] && ! ( cd -- "$home" ) 2>/dev/null; then
+    report 런 "$1" "$2" 실패 '매니페스트의 origin-worktree 로 옮기지 못함'; return 0
+  fi
+  ( umask "$CALLER_UMASK"
+    [ -z "$home" ] || cd -- "$home" || exit 1
+    exec bash "$GATE" end-abandoned --manifest "$3" --cause 포기 ) >&2 </dev/null || rc=$?
   if [ "$rc" = 0 ] && [ -s "$2/done" ]; then report 런 "$1" "$2" 닫힘 '게이트 동사'
   elif [ "$rc" = 0 ]; then report 런 "$1" "$2" 실패 '게이트는 종료 0 이지만 done 이 없음'
   else report 런 "$1" "$2" 실패 "게이트 종료 ${rc}"; fi

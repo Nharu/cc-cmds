@@ -5,7 +5,8 @@
 # WHAT IS ASSERTED: that `list` changes nothing and sorts every run and worktree
 # into the right file, and that `apply` closes and removes exactly the lines that
 # still hold. The judgements themselves belong to `test-run-liveness.sh`. The
-# gate and `gh` are stubs; the gate stub records its arguments and writes `done`.
+# gate and `gh` are stubs; the gate stub records its arguments, its directory and
+# its umask, and writes `done`.
 #
 # Compatibility: bash 3.2.
 
@@ -65,6 +66,7 @@ mkdir -p "$ROOT" "$DOCS" "$BADREPO" "$FLEET_PACE_ROOT" "$WORK/bin"
 cat > "$WORK/gate.sh" <<'EOF'
 printf '%s\n' "$*" >> "$STUB_LOG/gate.log"
 id=${3##*/}; id=${id%.plan.md}
+printf '%s\t%s\t%s\n' "$id" "$(pwd -P)" "$(umask)" >> "$STUB_LOG/gate.env"
 [ "$id" != "$STUB_GATE_FAILS" ] || exit 5
 printf 'gate stub\n' > "$XDG_STATE_HOME/cc-cmds/run/$id/done"
 EOF
@@ -110,8 +112,12 @@ wt_detached() {
 
 # --- 런 ----------------------------------------------------------------------
 manifest() {
-  # manifest <file> <run id> <deadline>
-  { printf '# 파이프라인 런 매니페스트 — %s\n\n## 대상\n' "$2"
+  # manifest <file> <run id> <deadline> [<origin worktree, or - for none>]
+  local origin="origin-worktree=${4:-$REPO}; "
+  [ "${4:-}" != - ] || origin=""
+  { printf '# 파이프라인 런 매니페스트 — %s\n' "$2"
+    printf '<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=%s;\n' "$2"
+    printf '     owner-doc=(없음); %sNOT a design doc -->\n\n## 대상\n' "$origin"
     printf -- '- `target` | 별칭=good | 메인 워크트리=%s | 베이스 브랜치=master\n' "$REPO"
     printf -- '- `target` | 별칭=bad | 메인 워크트리=%s | 베이스 브랜치=master\n' "$BADREPO"
     printf -- '- `target` | 별칭=gone | 메인 워크트리=%s | 베이스 브랜치=master\n' "$TREE/no-such-repo"
@@ -153,6 +159,11 @@ DROPPED=20200101-0000000e; run "$DROPPED"; wt "$DROPPED" A; WT_DROPPED=$WT
 LATER=20200101-0000000f;  run "$LATER"
 LOSES=20200101-00000010;  fx_mkrun "$LOSES"; manifest "$DOCS/$LOSES.plan.md" "$LOSES" "$PAST"
 printf 'manifest=%s\n' "$DOCS/$LOSES.plan.md" > "$FX_RUN_DIR/seat-call"
+HOMELESS=20200101-00000012; run "$HOMELESS"
+# Runs of another repository, of no named one, and of one that is not there.
+manifest "$DOCS/$VERB.plan.md" "$VERB" "$PAST" "$BADREPO"
+manifest "$DOCS/$APPROVAL.plan.md" "$APPROVAL" "$PAST" -
+manifest "$DOCS/$HOMELESS.plan.md" "$HOMELESS" "$PAST" "$TREE/moved-home"
 STUB_GATE_FAILS=$GATEFAIL STUB_LN_LOSES=$LOSES
 
 # A run directory that is gone; the ledger is what is left of it.
@@ -247,7 +258,8 @@ has '목록: 회수됨, 종료 행 있음' "$(why_of "$WT_GONE_END")" '회수됨
 lines_of() { awk -F'\t' -v k="$2" '$1 == k { print (k == "런") ? $2 ":" $3 : $3 ":" $4 }' "$1" | LC_ALL=C sort; }
 sorted() { printf '%s\n' "$@" | LC_ALL=C sort; }
 check '적용 파일의 런은 동사로 닫을 수 있는 닫음뿐' "$(lines_of "$OUT/apply.tsv" 런)" \
-  "$(sorted "$CLOSE:닫음" "$VERB:닫음" "$GATEFAIL:닫음" "$CHANGED:닫음" "$DROPPED:닫음" "$LATER:닫음")"
+  "$(sorted "$CLOSE:닫음" "$VERB:닫음" "$GATEFAIL:닫음" "$CHANGED:닫음" "$DROPPED:닫음" "$LATER:닫음" \
+     "$HOMELESS:닫음")"
 check '적용 파일의 워크트리' "$(lines_of "$OUT/apply.tsv" 워크트리)" \
   "$(sorted "done:$WT_CLEAN" "done:$WT_IGNORED" "done:$WT_REACHED" "done:$WT_MOVED" "종단판정:$WT_TERM" \
      "회수:$WT_GONE" "회수:$WT_GONE_END" "닫은뒤:$WT_CLOSE" "닫은뒤:$WT_GATEFAIL" "닫은뒤:$WT_DROPPED")"
@@ -350,7 +362,10 @@ ledgers() { cksum "$DOCS"/*.md; }
 ledgers_before=$(ledgers)
 branches() { ( cd "$1" && git for-each-ref '--format=%(refname)' refs/heads ); }
 branches_before=$(branches "$REPO"; branches "$BADREPO")
+umask_before=$(umask)
+umask 027
 PATH="$WORK/bin:$PATH" tool apply "$APPLY"
+umask "$umask_before"
 cp "$WORK/out" "$WORK/applied"
 check '적용: 게이트가 실패한 런이 있으면 종료 1' "$RC" 1
 result() { P="$2" K="$1" awk -F'\t' '$1 == ENVIRON["K"] && ($2 == ENVIRON["P"] || $3 == ENVIRON["P"]) { print $4 ":" $5 }' "$WORK/applied"; }
@@ -358,6 +373,11 @@ result() { P="$2" K="$1" awk -F'\t' '$1 == ENVIRON["K"] && ($2 == ENVIRON["P"] |
 check '게이트를 부른 인자' "$(LC_ALL=C sort "$WORK/gate.log")" \
   "$(for v in "$CLOSE" "$VERB" "$APPROVAL" "$HALT" "$GATEFAIL"; do
        printf 'end-abandoned --manifest %s --cause 포기\n' "$DOCS/$v.plan.md"; done | LC_ALL=C sort)"
+check '게이트는 런의 레포에서, 부른 셸의 umask 로 돎' "$(LC_ALL=C sort "$WORK/gate.env")" \
+  "$(sorted "$CLOSE$TAB$REPO${TAB}0027" "$VERB$TAB$BADREPO${TAB}0027" "$APPROVAL$TAB$WORK${TAB}0027" \
+     "$HALT$TAB$REPO${TAB}0027" "$GATEFAIL$TAB$REPO${TAB}0027")"
+check '런의 레포로 옮길 수 없으면 게이트를 부르지 않고 실패' "$(result 런 "$HOMELESS")" \
+  '실패:매니페스트의 origin-worktree 로 옮기지 못함'
 for v in "$CLOSE" "$VERB" "$APPROVAL" "$HALT"; do
   check "게이트로 닫힘 — $v" "$(result 런 "$v")" '닫힘:게이트 동사'
 done
@@ -375,7 +395,7 @@ check '마감전 런은 닫지 않음' "$(result 런 "$BEFORE")" '건너뜀:닫�
 check '살아 있는 런은 판정을 고쳐 적어도 닫지 않음' "$(result 런 "$ALIVE")" '건너뜀:닫지 않는 판정(살아있음)'
 check '종단 런은 닫지 않음' "$(result 런 "$TERM_RUN")" '건너뜀:닫지 않는 판정(종단)'
 check '게이트가 실패한 런' "$(result 런 "$GATEFAIL")" '실패:게이트 종료 5'
-for v in "$CHANGED" "$NODL" "$BEFORE" "$ALIVE" "$TERM_RUN" "$GATEFAIL" "$DROPPED" "$LOST"; do
+for v in "$CHANGED" "$NODL" "$BEFORE" "$ALIVE" "$TERM_RUN" "$GATEFAIL" "$DROPPED" "$LOST" "$HOMELESS"; do
   if [ -e "$ROOT/$v/done" ]; then bad "done 이 생기지 않음 — $v"; else ok "done 이 생기지 않음 — $v"; fi
 done
 check '목록 뒤 끝난 런' "$(result 런 "$LATER"):$(cat "$ROOT/$LATER/done")" '건너뜀:이미 닫힘:earlier end'
@@ -409,11 +429,13 @@ check '적용의 출력에 자격 증명이 없음' "$(cat "$WORK/out" "$WORK/er
 
 # --- 다시 적용 ----------------------------------------------------------------
 STUB_GATE_FAILS=none
+mkdir "$TREE/moved-home"
 : > "$WORK/gate.log"
 PATH="$WORK/bin:$PATH" tool apply "$APPLY"
 cp "$WORK/out" "$WORK/applied"
 check '다시 적용하면 남은 런만 닫고 종료 0' "$RC:$(cat "$WORK/gate.log")" \
-  "0:end-abandoned --manifest $DOCS/$GATEFAIL.plan.md --cause 포기"
+  "0:end-abandoned --manifest $DOCS/$GATEFAIL.plan.md --cause 포기
+end-abandoned --manifest $DOCS/$HOMELESS.plan.md --cause 포기"
 check '닫힌 런은 건너뜀' "$(result 런 "$CLOSE")" '건너뜀:이미 닫힘'
 check '지운 워크트리는 건너뜀' "$(result 워크트리 "$WT_CLEAN")" '건너뜀:폴더 없음'
 has '이번에 닫은 런의 워크트리는 지움' "$(result 워크트리 "$WT_GATEFAIL")" '지움:'
