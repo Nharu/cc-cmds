@@ -19552,7 +19552,10 @@ visual_publish_redispatch_holds() {
   #     answer came with (`visual_publish_answer_record`), and a person
   #     answered the latest one, so a re-dispatched stage that leaves a new
   #     record does not open this again until that record is answered;
-  # (4) no `발행하지 않음` a person gave to a `발행-실패` record stands.
+  # (4) no refusal a person gave to a record other than a `시각-판정` stands —
+  #     a design system `거부` or a `발행하지 않음`, which void every screen as
+  #     `visual_approval_provenance` reads them. A `시각-판정` refusal is the
+  #     refused screens' own, and (1) leaves those out of the next batch.
   local pl src latest ref rec id excl batch stale
   stale=$(visual_publish_stale_screens "${1:-}")
   if [ -n "$stale" ] || visual_sidecar_per_screen "${1:-}"; then
@@ -19584,10 +19587,12 @@ visual_publish_redispatch_holds() {
       printf '가장 마지막 시각-판정 기록 %s 에 사람의 답이 없다 — 그 기록에 답하는 것이 먼저다' "${latest##*/}"
       return 1
     fi
-    if ref=$(visual_publish_standing_refusal) && [ "${ref%%$'\t'*}" = '무효' ]; then
+    if ref=$(visual_publish_standing_refusal); then
       ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
-      printf '시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
-      return 1
+      if ! halt_step_has_prefix "$rec" '시각-판정'; then
+        printf '시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
+        return 1
+      fi
     fi
     return 0
   fi

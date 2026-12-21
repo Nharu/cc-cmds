@@ -624,6 +624,7 @@ ORCH_TESTS := \
 	scripts/test-liveness-agreement.sh \
 	scripts/test-run-liveness.sh \
 	scripts/test-fleet-census.sh \
+	scripts/test-fleet-close.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \
@@ -655,7 +656,8 @@ ORCH_TESTS := \
 	scripts/test-local-bundle.sh \
 	scripts/test-ci-signature.sh \
 	scripts/test-repair.sh \
-	scripts/test-host-queue.sh
+	scripts/test-host-queue.sh \
+	scripts/test-spot.sh
 
 DARWIN_TESTS := \
 	scripts/test-notify-title-oracle.sh \

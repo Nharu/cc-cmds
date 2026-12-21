@@ -151,14 +151,21 @@ cls_case "maestro on an iOS UDID" "queued * device:ios:0A1B2C3D-0000-1111-2222-3
 cls_case "xcodebuild test with id" "queued * device:ios:ABC" "xcodebuild test -scheme S -destination 'platform=iOS Simulator,id=ABC'"
 cls_case "gradle connected" "queued * device:android:\\*" "./gradlew connectedDebugAndroidTest"
 cls_case "bash -c: a build, then a device" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'flutter build apk && adb -s emu1 install a.apk'"
-cls_case "bash -c: a device, then a build" "queued *|adb%20-s%20emu1%20install%20a.apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
+cls_case "bash -c: a device, then a build" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
 cls_case "bash -c: the same device twice" "queued *|make%20test device:android:emu1" "bash -c 'make test; adb -s emu1 install a.apk; adb -s emu1 shell x'"
 cls_case "bash -c: two devices of one platform" "queued *|make%20build device:android:emu1,device:android:emu2" "bash -c 'make build; adb -s emu1 install a.apk; adb -s emu2 install a.apk'"
 cls_case "bash -c: devices of two platforms" "queued *|make%20build device:android:\\*,device:ios:U1" "bash -c 'make build; maestro test f.yaml; xcrun simctl boot U1'"
 cls_case "command line: a build, then a device" "queued *|make%20build device:android:emu1" "make build && adb -s emu1 install a.apk"
 cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
 cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
-cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
+for line in "bash scripts/test-gate.sh --list" "bash scripts/test-gate.sh --sections 5 --list" \
+  "bash scripts/test-gate.sh --sections 5 --estimate" "bash scripts/test-gate.sh --estimate --sections 5" \
+  "bash scripts/test-gate.sh --estimate" "bash scripts/test-gate.sh --digests" \
+  "bash scripts/test-gate.sh --sections 5 --cut-digest" \
+  "make check-push-verify" "make -s check-push-verify" "make print-rest-goals" "make lint readme"; do
+  cls_case "this repository: $line is left out of the queue" "pass" "$line"
+done
+cls_case "this repository: a test-gate run of sections is queued" "queued *" "bash scripts/test-gate.sh --sections 5"
 cls_case "a subshell's last word ends at its )" "queued *|npm%20test -" "(cd web && npm test)"
 cls_case "a word that opened ( keeps its )" "pass" 'echo $(make test)'
 cls_case "adb logcat observes, holds no device" "pass" "adb -s emu1 logcat -v time"
@@ -188,7 +195,7 @@ got=$(clsw "bash -c 'make build'" "$decl")
 # shellcheck disable=SC2053
 if [[ "$got" == $want ]]; then ok "classify: declared weight through bash -c"; else bad "classify: declared weight through bash -c" "got [$got]"; fi
 got=$(clsw "bash -c 'make build && ./run-e2e smoke && cargo test'" "$decl")
-[[ "$got" == "queued $decl|make%20build device:ios:*|7" ]] && ok "classify: bash -c keeps the first piece's weight and a later piece's declared device" || bad "classify: bash -c keeps the first piece's weight and a later piece's declared device" "got [$got]"
+[[ "$got" == "queued $decl|./run-e2e%20smoke device:ios:*|" ]] && ok "classify: bash -c takes the key of the first piece with no declared weight and a later piece's declared device" || bad "classify: bash -c takes the key of the first piece with no declared weight and a later piece's declared device" "got [$got]"
 got=$(clsw "bash -c 'cargo test'" "$decl")
 [[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
@@ -277,6 +284,45 @@ mkdir -p "$excl/.git"
 printf 'exclude npm ci\nexclude npm run dev*\n' > "$excl/.cc-hostq"
 cls_case "declared exclude wins over npm ci" "pass" "npm ci" "$excl"
 cls_case "declared exclude wins over npm run dev" "pass" "npm run dev" "$excl"
+
+# weight_case <name> <want: verdict|weight> <line> [cwd]
+weight_case() {
+  local name=$1 want=$2 got
+  got=$(clsw "$3" "${4:-$plain}")
+  if [[ "$got" == "$want" ]]; then ok "weight: $name"; else bad "weight: $name" "got [$got] want [$want]"; fi
+}
+for line in "npm ci" "npm install" "npm i" "npm --prefix web ci" "pnpm install" "pnpm i" "pnpm ci" "yarn install" "yarn ci"; do
+  weight_case "$line weighs 1" "queued $plain|${line// /%20} -|1" "$line"
+done
+for line in "yarn" "pnpm add x" "yarn add x" "pnpm exec install"; do
+  weight_case "$line is not queued" "pass|" "$line"
+done
+instw="$work/instw"
+mkdir -p "$instw/.git"
+printf 'weight npm ci 3\n' > "$instw/.cc-hostq"
+weight_case "a declared weight wins over an install's 1" "queued $instw|npm%20ci -|3" "npm ci" "$instw"
+
+# A line of several pieces is as heavy as its heaviest piece, in any order.
+weight_case "an install, then a test" "queued $plain|npm%20test -|" "npm ci && npm test"
+weight_case "a test, then an install" "queued $plain|npm%20test -|" "npm test && npm ci"
+weight_case "an install and a test in bash -c" "queued $plain|npm%20test -|" "bash -c 'npm ci && npm test'"
+weight_case "two installs" "queued $plain|npm%20ci -|1" "npm ci && npm i"
+weight_case "a device operation, then an install" "queued $plain|adb%20-s%20emu1%20install%20a.apk device:android:emu1|1" "adb -s emu1 install a.apk && npm ci"
+weight_case "an install, then a declared weight" "queued $decl|make%20build -|7" "npm ci && make build" "$decl"
+weight_case "a declared weight, then none" "queued $decl|cargo%20test -|" "make build && cargo test" "$decl"
+
+# A make command of several targets is matched target by target.
+weight_case "make: an excluded target beside a declared weight" "queued $decl|make%20test-lint%20build -|7" "make test-lint build" "$decl"
+weight_case "make: a declared weight beside a target with none" "queued $decl|make%20build%20check -|" "make build check" "$decl"
+weight_case "make: excluded targets only" "pass|" "make test-lint test-lint2" "$decl"
+for line in "make check-push check" "make check check-push" "make check-push CHECK_PUSH_SECTIONS=1 check" "make check-push-verify check"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *" -|" ]] && ok "weight: $line is queued with no declared weight" || bad "weight: $line is queued with no declared weight" "got [$got]"
+done
+for line in "make check-items check-push" "make check-push check-items"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *" -|4" ]] && ok "weight: $line weighs 4" || bad "weight: $line weighs 4" "got [$got]"
+done
 
 # --- the engine: running ---------------------------------------------------------
 
@@ -807,6 +853,19 @@ drop "$h1"
 fresh
 hold --weight 2
 h1=$holder
+set_now 1000100
+set_load 9
+mkdir -p "$work/npmstub"
+printf '#!/bin/sh\necho "npm $*"\n' > "$work/npmstub/npm"
+chmod +x "$work/npmstub/npm"
+PATH="$work/npmstub:$PATH" bgrun lt1n -- npm ci
+wait_until gone "$bg" && [[ "$(cat "$work/lt1n.out")" == "npm ci" && "$(now)" == 1000100 ]] \
+  && ok "light: npm ci goes in without --weight while load1 is high" || bad "light: npm ci goes in without --weight while load1 is high" "$(cat "$work/lt1n.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
 set_now 1000005
 bgrun lt2 --weight 1 -- echo in
 wait_until gone "$bg" && [[ "$(now)" == 1000005 ]] \
@@ -1055,6 +1114,97 @@ wait "$bg"
 rc=$?
 [[ "$rc" == 143 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command and frees the lease" || bad "signal: TERM while running reaches the command and frees the lease" "rc=$rc leases=$(leases)"
 
+# The stub `perl` holds the moment between the start of the engine's child and
+# the exec of the command: it writes `win.up`, waits for `win.go` and then
+# becomes the real perl. A signal it gets while it waits is noted in `win.sig`
+# and lost, as one sent to a child that has not exec'd yet is.
+realperl=$(command -v perl)
+pbin="$work/pbin"
+mkdir -p "$pbin"
+{
+  printf '#!/bin/sh\n'
+  for s in TERM HUP INT; do printf 'trap '\''echo %s >> "%s"'\'' %s\n' "$s" "$work/win.sig" "$s"; done
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'trap - TERM HUP INT\nexec "%s" "$@"\n' "$realperl"
+} > "$pbin/perl"
+chmod +x "$pbin/perl"
+# The stub `mv` holds the moment the lease file is placed: it does the move, then
+# writes `win.up` and waits for `win.go` when the target is a lease. The move that
+# frees a lease has another target name, so it is not held.
+realmv=$(command -v mv)
+mbin="$work/mbin"
+mkdir -p "$mbin"
+{
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\n' "$realmv"
+  printf 'for a; do last=$a; done\ncase "$last" in\n  */leases/[ab]-*)\n'
+  printf '    : > "%s"\n' "$work/win.up"
+  printf '    while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf '    ;;\nesac\nexit "$rc"\n'
+} > "$mbin/mv"
+chmod +x "$mbin/mv"
+# The stub `mktemp` holds the moment the directory for the launcher's files is
+# made: it writes `win.up`, waits for `win.go`, makes the directory and notes it in
+# `win.made`. It has no traps, so a signal ends it unless the engine shields it.
+# With WIN_FAIL=1 the first such call fails after the wait, as one a signal ended.
+realmktemp=$(command -v mktemp)
+tbin="$work/tbin"
+mkdir -p "$tbin"
+{
+  printf '#!/bin/sh\ncase "$*" in\n  */cc-hostq-run.*) ;;\n  *) exec "%s" "$@" ;;\nesac\n' "$realmktemp"
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'if [ "${WIN_FAIL:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; exit 1; fi\n' "$work/win.failed" "$work/win.failed"
+  printf '"%s" "$@" || exit 1\n: > "%s"\n' "$realmktemp" "$work/win.made"
+} > "$tbin/mktemp"
+chmod +x "$tbin/mktemp"
+# win_case <stub directory> <signal> <exit status> <test name> [group]
+# With `group` the engine leads a process group of its own and the signal goes to
+# the whole group; the directory must then have been made in spite of it.
+win_case() {
+  local rc to
+  rm -f "$work"/win.*
+  fresh
+  [[ "${5:-}" != group ]] || set -m
+  PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  set +m
+  to=$bg
+  if [[ "${5:-}" == group ]]; then to="-$bg"; else : > "$work/win.made"; fi
+  wait_until test -e "$work/win.up"
+  kill "-$2" -- "$to"
+  sleep 0.3
+  : > "$work/win.go"
+  wait "$bg"
+  rc=$?
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+    ok "$4"
+  else
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+  fi
+}
+win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
+win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
+win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
+win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
+win_case "$tbin" TERM 143 "signal: TERM to the group as the launch directory is made ends the run without starting the command" group
+win_case "$tbin" HUP 129 "signal: HUP to the group as the launch directory is made ends the run without starting the command" group
+WIN_FAIL=1 win_case "$tbin" TERM 143 "signal: a launch directory that a signal kept from being made is tried once more" group
+
+# The command ends half a second after it was let go, so a second signal would
+# still be counted; it is let go too when no signal came.
+fresh
+bgrun once -- sh -c "trap 'echo TERM >> \"$work/once.sig\"' TERM; : > '$work/once.up'
+  while [ ! -e '$work/once.go' ] && kill -0 $$ 2>/dev/null; do sleep 0.1; done
+  sleep 0.5; exit 143"
+wait_until test -e "$work/once.up"
+kill -TERM "$bg"
+wait_until test -s "$work/once.sig"
+: > "$work/once.go"
+wait "$bg"
+rc=$?
+n=$(grep -c . "$work/once.sig" 2>/dev/null)
+[[ "$rc" == 143 && "$n" == 1 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command exactly once" || bad "signal: TERM while running reaches the command exactly once" "rc=$rc times=$n leases=$(leases)"
+
 fresh
 out=$(bash "$engine" run -- bash "$engine" run -- echo inner 2>&1)
 [[ "$out" == inner ]] && ok "nesting: a run inside an admitted run goes straight through" || bad "nesting: a run inside an admitted run goes straight through" "$out"
@@ -1187,18 +1337,20 @@ sim_start && set_now 1000200 && wait_until sim_is 3 0 \
 sim_stop
 
 # picked <argv...>: the weight a run of argv from this repository gets after its
-# key was measured at 1, then the measured weight.
+# key was measured at PICKED_W (1 when unset), then the measured weight.
 picked() {
   ( cd "$repo_root" && . "$engine" && hq_conf_load && hq_store_init || exit 1
     O_KEY=""; O_DEVICE=""
     hq_derive "$@"
-    hq_weight_note "$O_KEY" 1 0.1 0.1
+    hq_weight_note "$O_KEY" "${PICKED_W:-1}" 0.1 0.1
     hq_weight_pick 무인 "$O_KEY" "" "$HQ_DECL_WEIGHT"
     printf '%s|%s' "$HQ_WEIGHT" "$(head -n 1 "$(hq_weight_file "$O_KEY")")" )
 }
 sim_fresh
 got=$(picked make check-items CHECK_PUSH_SECTIONS=1)
 [[ "$got" == "4|1" ]] && ok "declared: check-items weighs 4 whatever was measured" || bad "declared: check-items weighs 4 whatever was measured" "got [$got]"
+got=$(PICKED_W=6 picked npm ci)
+[[ "$got" == "1|6" ]] && ok "declared: npm ci weighs 1 whatever was measured" || bad "declared: npm ci weighs 1 whatever was measured" "got [$got]"
 got=$(picked make test)
 [[ "$got" == "1|1" ]] && ok "declared: a command with no declared weight takes the measured one" || bad "declared: a command with no declared weight takes the measured one" "got [$got]"
 for line in "make check-items" "make -s check-items CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
@@ -1207,12 +1359,10 @@ for line in "make check-items" "make -s check-items CHECK_PUSH_SECTIONS=1" "make
 done
 # check-push takes its own place in the queue, or runs on a remote host, so the
 # classifier leaves the make target alone.
-for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-push CHECK_PUSH_SECTIONS=1 CHECK_PUSH_GOALS=x"; do
+for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-push CHECK_PUSH_SECTIONS=1 CHECK_PUSH_GOALS=x" "make check-push-verify"; do
   got=$(cls "$line")
   [[ "$got" == "pass" ]] && ok "declared: $line is left out of the queue" || bad "declared: $line is left out of the queue" "got [$got]"
 done
-got=$(clsw "make check-push-verify")
-[[ "${got##*|}" == "" ]] && ok "declared: make check-push-verify has no declared weight" || bad "declared: make check-push-verify has no declared weight" "got [$got]"
 # The declared weights are the default job counts of the scripts they speak of.
 want=$(sed -nE 's/^CP_JOBS="\$\{CHECK_PUSH_JOBS:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/check-push.sh")
 got=$(awk '/^weight make .*check-items/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
@@ -1550,6 +1700,21 @@ out=$( . "$engine"; hq_conf_load; hq_eta_text b-9 'r|one%20--a' )
 rc=$?
 [[ "$rc" != 0 && -z "$out" ]] && ok "estimate: a ticket not in the queue has none" || bad "estimate: a ticket not in the queue has none" "rc=$rc [$out]"
 
+# release_case <what the lease has> <key> <role> <admitted>: released 50 seconds
+# after an admission at 1000000, the lease leaves no duration record.
+release_case() {
+  fresh
+  set_now 1000050
+  put_rec leases a-1 "$2" "$3" "$4"
+  bash "$engine" release --owner-pid 1
+  [[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations" ]] \
+    && ok "duration: release of a lease with $1 leaves none" || bad "duration: release of a lease with $1 leaves none" "leases=$(leases)"
+}
+release_case "no key" "" - 1000000
+release_case "the serve role" 'r|rel' serve 1000000
+release_case "no admission time" 'r|rel' - ""
+release_case "an admission time that is not a number" 'r|rel' - x
+
 # The wait loop alone, its estimate failing: refused twice, 60 seconds apart.
 fresh
 out=$( . "$engine"; hq_conf_load; tries=0
@@ -1740,9 +1905,9 @@ rc=$?
 
 # --- the session hook ------------------------------------------------------------------
 # Each case feeds hooks/hostq-pretool.sh one Bash tool payload and checks its
-# exit code and output. The commands are data, never run. The payload's cwd is
-# a directory with a `.git` of its own, so no `.cc-hostq` of this repository
-# is read.
+# exit code and output. The commands are data, never run. Unless a case names
+# another, the payload's cwd is a directory with a `.git` of its own, so no
+# `.cc-hostq` of this repository is read.
 
 hook_sh="$repo_root/plugins/cc-cmds/hooks/hostq-pretool.sh"
 hroot="$repo_root/plugins/cc-cmds"
@@ -1751,10 +1916,10 @@ mkdir -p "$hrepo/.git"
 hq_w="bash \"$hroot/hostq/hostq.sh\" run --"
 hkstore="$work/hkq"
 
-# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>]: one hook
-# input; `-` leaves that key out of tool_input.
+# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>] [<cwd>]:
+# one hook input; `-` leaves that key out of tool_input.
 payload() {
-  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "$hrepo" '
+  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "${5:-$hrepo}" '
     {tool_name: "Bash", cwd: $d,
      tool_input: ({command: $c}
        + (if $bg == "-" then {} else {run_in_background: ($bg == "true")} end)
@@ -1838,6 +2003,12 @@ run_case "감싸지 않은 npm run dev 는 고친 명령과 함께 거부한다"
 run_case "감싼 npm run dev 의 백그라운드 호출은 들인다" empty "" "$(payload "$hq_w npm run dev" true 7200000)"
 run_case "감싼 npm run dev 의 전면 호출은 거부한다" deny '7200000' "$(payload "$hq_w npm run dev" false 600000)"
 run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
+for line in "make check-push-verify" "bash scripts/test-gate.sh --sections 5 --estimate"; do
+  run_case "이 레포의 $line 는 감싸지 않아도 들인다" empty "" "$(payload "$line" false 120000 "" "$repo_root")"
+done
+line="bash scripts/test-gate.sh --sections 5"
+run_case "이 레포의 test-gate 섹션 실행은 감싸지 않으면 거부한다" deny "$hq_w $line" \
+  "$(payload "$line" true 7200000 "" "$repo_root")"
 run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
 : > "$hkstore/hook.log"
 run_case "키가 없으면 그 키의 검사만 건너뛴다" empty "" "$(payload "$hq_w make test")"
