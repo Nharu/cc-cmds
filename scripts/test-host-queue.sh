@@ -534,6 +534,152 @@ drop "$h2"
 wait_until gone "$x1"
 wait_until gone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
 
+# --- the engine: the minimum share and the reason a ticket is held back -----------------
+# A capacity of 8 gives a share of 4; the load line is 1.5 x 4 CPUs = 6.
+
+# held <name> <used>/<capacity> <reason>: the summary line of status names the
+# only ticket and gives exactly this reason.
+held() {
+  local got want
+  got=$(bash "$engine" status | grep '^사용 무게 ')
+  want="사용 무게 $2 · load1 $(cat "$loadf") · 막힘 $(ls "$CC_HOSTQ_DIR/tickets") $3"
+  if [[ "$got" == "$want" ]]; then ok "$1"; else bad "$1" "got [$got] want [$want]"; fi
+}
+
+fresh
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 2
+h1=$holder
+set_now 1000005
+set_load 9
+bgrun ms1 --weight 2 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "share: a run within the share waits within the settle time"; else bad "share: a run within the share waits within the settle time"; fi
+held "reason: the settle time alone holds back a run within the share" 2/8 "안정 10초 남음"
+set_now 1000015
+wait_until gone "$bg" && [[ "$(cat "$work/ms1.out")" == in && "$(cat "$loadf")" == 9 ]] \
+  && ok "share: after it the run goes in while load1 is high" || bad "share: after it the run goes in while load1 is high" "$(cat "$work/ms1.err")"
+kill "$bg" 2>/dev/null
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 4
+h1=$holder
+set_now 1000005
+set_load 9
+bgrun ms2 --weight 2 -- echo in
+wait_until is_n tickets 1
+held "reason: the settle time and the load are both named" 4/8 "안정 10초 남음, 부하 선 6"
+set_now 1000100
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "share: a run past the share waits while load1 is high"; else bad "share: a run past the share waits while load1 is high"; fi
+held "reason: the load line" 4/8 "부하 선 6"
+set_load 0.5
+wait_until gone "$bg" && ok "share: it goes in when the load drops" || bad "share: it goes in when the load drops"
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=8\nHOSTQ_MIN_SHARE=0\n' > "$conf"
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun ms3 --weight 2 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "share: HOSTQ_MIN_SHARE=0 leaves the load check to every run"; else bad "share: HOSTQ_MIN_SHARE=0 leaves the load check to every run"; fi
+held "reason: the load line with the share off" 2/8 "부하 선 6"
+drop "$h1"
+wait_until gone "$bg"
+
+# A heavy ticket within the share whose owner checks the load all the same: an
+# older engine wrote it without `share=`, or the line does not read as a number.
+# Its owner is alive and never lets it in, so the light run must pass it.
+for line in "" "share=x"; do
+  fresh
+  printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+  hold --weight 2
+  h1=$holder
+  set_now 1000100
+  set_load 9
+  old=a-0001000050-0000000001-000001
+  printf 'pid=%s\nfp=%s\nweight=2\ndevice=-\nkind=대화형\nkey=old\ncmd=old\narrived=1000050\nlight=0\n%s\n' \
+    "$h1" "$( . "$engine"; hq_fp "$h1" )" "$line" > "$CC_HOSTQ_DIR/tickets/$old"
+  held "reason: the load line for a heavy ticket with [$line] for its share" 2/8 "부하 선 6"
+  bgrun ms7 --weight 1 -- echo in
+  wait_until gone "$bg" && [[ "$(cat "$work/ms7.out")" == in && -f "$CC_HOSTQ_DIR/tickets/$old" ]] \
+    && ok "share: a light run passes a heavy ticket with [$line] for its share" || bad "share: a light run passes a heavy ticket with [$line] for its share" "$(cat "$work/ms7.err")"
+  kill "$bg" 2>/dev/null
+  drop "$h1"
+done
+
+# share_of <settings>: the share those settings give, then the count of warnings.
+share_of() {
+  printf '%b' "$1" > "$conf"
+  ( . "$engine"; hq_conf_load; printf '%s' "$C_MIN_SHARE" ) 2> "$work/ms.err"
+  printf '|%s' "$(grep -c '경고 — 설정 .*HOSTQ_MIN_SHARE 는 0 이상의 정수여야 한다' "$work/ms.err")"
+}
+share_case() {
+  local got
+  got=$(share_of "$2")
+  if [[ "$got" == "$3" ]]; then ok "share: $1"; else bad "share: $1" "got [$got] want [$3] $(cat "$work/ms.err")"; fi
+}
+fresh
+share_case "the default is half the capacity, rounded down" 'HOSTQ_CAPACITY=9\n' "4|0"
+share_case "the default follows the CPU count when no capacity is set" '' "2|0"
+share_case "a set value is taken, whatever the order of the keys" 'HOSTQ_MIN_SHARE=3\nHOSTQ_CAPACITY=18\n' "3|0"
+for v in abc -1 1.5 10000000 ''; do
+  share_case "the value [$v] is warned about and the default is used" "HOSTQ_MIN_SHARE=$v\nHOSTQ_CAPACITY=18\n" "9|1"
+done
+rm -f "$conf"
+got=$( . "$engine"; hq_conf_load; printf '%s' "$C_MIN_SHARE" )
+[[ "$got" == 2 ]] && ok "share: the default stands without a settings file" || bad "share: the default stands without a settings file" "got [$got]"
+
+# The leases hold the whole capacity of 4.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 2
+h2=$holder
+set_now 1000105
+set_load 9
+bgrun ms4 --weight 2 -- echo in
+wait_until is_n tickets 1
+held "reason: a heavy run names every condition it fails, in order" 4/4 "무게 6/4, 안정 10초 남음, 부하 선 6"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+bgrun ms5 --weight 1 -- echo in
+wait_until is_n tickets 1
+held "reason: a light run names the capacity alone" 4/4 "무게 5/4"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$h1"
+drop "$h2"
+
+fresh
+hold --weight 1 --device device:android:emu1
+h1=$holder
+set_now 1000005
+set_load 9
+bgrun ms6 --weight 2 --device "device:android:*" -- echo in
+wait_until is_n tickets 1
+held "reason: a taken device is named alone, by the ticket's own key" 1/4 "장치 device:android:*"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+[[ "$(bash "$engine" status | grep '^사용 무게 ')" == "사용 무게 1/4 · load1 9 · 막힘 없음" ]] \
+  && ok "reason: with no ticket held back status says so" || bad "reason: with no ticket held back status says so" "$(bash "$engine" status)"
+
+# The lease of a dead owner is still there for the next engine to reap.
+drop "$h1"
+store_state() { ( cd "$CC_HOSTQ_DIR" && grep -r '' tickets leases last-admit ); }
+before=$(store_state)
+bash "$engine" status > /dev/null
+[[ -n "$before" && "$(leases)" == 1 && "$(store_state)" == "$before" ]] \
+  && ok "status: it writes nothing and reaps nothing" || bad "status: it writes nothing and reaps nothing" "$(store_state)"
+
 # --- the engine: a given arrival ------------------------------------------------------
 
 # The name of the ticket whose engine pid is $1, or nothing.
@@ -889,7 +1035,7 @@ st=$(bash "$engine" status)
 
 # 0 once the waiting run has reported; else moves the clock 70 seconds on.
 reported() {
-  grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9 · 예상 시작 최소 0분 뒤\([0-9]{2}:[0-9]{2} 이후\) · 끝 모름\(이 실행의 기록 없음\) · 근거 없는 실행 1개 · 하나씩 돌 때 기준$' "$work/wm.err" && return 0
+  grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9 · 예상 시작 최소 0분 뒤\([0-9]{2}:[0-9]{2} 이후\) · 끝 모름\(이 실행의 기록 없음\) · 근거 없는 실행 1개 · 하나씩 돌 때 기준 · 막힘 부하 선 6$' "$work/wm.err" && return 0
   set_now $(($(now) + 70))
   return 1
 }
@@ -1494,8 +1640,8 @@ same "estimate: the first line adds the lease's time left and the ticket ahead" 
 set_now 1000160
 wait_until grep -q '^hostq: 대기 ' "$work/eta2.err"
 second=$(sed -n 2p "$work/eta2.err")
-same "estimate: the 60-second line carries it at its end" "$second" \
-  "hostq: 대기 60초 — 앞 1개 · 사용 무게 2/4 · load1 9 · 예상 시작 13:54(5분 뒤) · 끝 13:55(6분 뒤) · 하나씩 돌 때 기준"
+same "estimate: the 60-second line carries it before the reason it waits" "$second" \
+  "hostq: 대기 60초 — 앞 1개 · 사용 무게 2/4 · load1 9 · 예상 시작 13:54(5분 뒤) · 끝 13:55(6분 뒤) · 하나씩 돌 때 기준 · 막힘 부하 선 6"
 ahead_of() { local v=${1#*— 앞 }; printf '%s' "${v%%개*}"; }
 same "estimate: both lines count the same runs ahead" "$(ahead_of "$first")" "$(ahead_of "$second")"
 stop_two
@@ -1599,7 +1745,7 @@ out=$( . "$engine"; hq_conf_load; tries=0
   hq_wait 2>&1
   echo "rc=$?" )
 same "estimate: one that fails is left out and the wait goes on" "$out" \
-  $'hostq: 줄에 섬 — 앞 2개\nhostq: 대기 60초 — 앞 2개 · 사용 무게 1/4 · load1 0.1\nrc=0'
+  $'hostq: 줄에 섬 — 앞 2개\nhostq: 대기 60초 — 앞 2개 · 사용 무게 1/4 · load1 0.1 · 막힘 없음\nrc=0'
 
 fresh
 mkdir -p "$CC_HOSTQ_DIR"
