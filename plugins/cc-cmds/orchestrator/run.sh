@@ -18886,6 +18886,59 @@ visual_publish_latest_verdict_record() {
   visual_publish_latest_record '시각-판정'
 }
 
+run_source_ledger() {
+  # run_source_ledger <source run id> — the path of an earlier run's ledger,
+  # the rule `gate_source_run_ledger` documents: the `ledger-path` beside this
+  # run's directory when its first line names an existing `<run id>.md`,
+  # otherwise the path beside this run's ledger, whether or not it exists.
+  # Always returns 0 and writes nothing.
+  local src="$1" lp=''
+  if [ -n "${RUN_DIR:-}" ] && [ -f "$(dirname "$RUN_DIR")/$src/ledger-path" ]; then
+    lp=$(sed -n '1p' "$(dirname "$RUN_DIR")/$src/ledger-path" 2>/dev/null || true)
+  fi
+  if [ -n "$lp" ] && [ "$(basename "$lp")" = "$src.md" ] && [ -f "$lp" ]; then
+    printf '%s' "$lp"
+  else
+    printf '%s' "$(dirname "$LEDGER")/$src.md"
+  fi
+}
+
+visual_source_run_state() {
+  # visual_source_run_state <document path> <source run id> — the lines
+  # `visual_run_state` prints, read over an earlier run's directory, ledger and
+  # manifest (the manifest sits beside the ledger). 1 when the document, the
+  # ledger or the manifest cannot be read, or `run-state` itself fails.
+  local led man
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -n "${2:-}" ] && [ -n "${RUN_DIR:-}" ] || return 1
+  led=$(run_source_ledger "$2")
+  man="$(dirname "$led")/$2.plan.md"
+  [ -r "$led" ] && [ -r "$man" ] || return 1
+  bash "$ORCH_DIR/visual-check.sh" run-state "$1" --run-dir "$(dirname "$RUN_DIR")/$2" \
+    --ledger "$led" --manifest "$man" 2>/dev/null || return 1
+}
+
+visual_ds_carried_record() {
+  # visual_ds_carried_record <source run id> <record name> — the copy in this
+  # run's `halt/` that a `승인 이월` row brought in for that run's
+  # `디자인-시스템-판정` record of that name. 1 when no such row stands.
+  local row f best=''
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${RUN_DIR:-}" ] || return 1
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$(visual_row_value "$row" '판정 부류')" = '디자인-시스템-판정' ] || continue
+    [ "$(visual_row_value "$row" '결과')" = '들임' ] || continue
+    [ "$(visual_row_value "$row" '출처 런')" = "$1" ] || continue
+    f=$(visual_row_value "$row" '출처 기록')
+    [ "${f##*/}" = "$2" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    best="$RUN_DIR/halt/${f##*/}"
+  done <<EOF
+$(run_section_rows '승인 이월' 2>/dev/null || true)
+EOF
+  [ -n "$best" ] && [ -f "$best" ] || return 1
+  printf '%s' "$best"
+}
+
 visual_ds_confirm_provenance() {
   # visual_ds_confirm_provenance <document path> — 0 when the person's
   # approval on the confirmation line stands in this run, as
@@ -18900,7 +18953,15 @@ visual_ds_confirm_provenance() {
   # stages use. A line written by hand names no such record and stands
   # nowhere. Prints the reason on 1. The driver's publish predicate and the
   # gate's re-dispatch rule both read it.
-  local sc base sys line src rec rid latest ans tok shown ref
+  #
+  # The record is this run's own,
+  # or the copy of an earlier run's approval that a `승인 이월` row of this run names
+  # (`visual_ds_carried_record`). The line's `런` is then that earlier run's id,
+  # the latest record and its answer are read over that run's files
+  # (`visual_source_run_state`), and the palette is read from the copy. The
+  # refusal stays this run's: the gate does not bring in an approval a refusal
+  # of the earlier run had already voided.
+  local sc base sys line src rec rid latest ans tok shown ref st
   sc=$(visual_sidecar_path "$1") || { printf '확인 출처 없음 — 설계 문서의 베이스를 풀 수 없다'; return 1; }
   base=${sc%/docs/visual/*}
   sys="$base/docs/visual-system/system.md"
@@ -18915,21 +18976,27 @@ visual_ds_confirm_provenance() {
     return 1 ;;
   esac
   rid=$(printf '%s\n' "$line" | sed -nE 's/^.* — 런 ([^[:space:]]+) — [0-9TZ:-]+[[:space:]]*$/\1/p')
-  if [ -z "${RUN_ID:-}" ] || [ "$rid" != "${RUN_ID:-}" ]; then
+  if [ -z "${RUN_ID:-}" ] \
+     || { [ "$rid" != "${RUN_ID:-}" ] && ! rec=$(visual_ds_carried_record "$rid" "$src"); }; then
     printf '확인 출처 없음 — 확인 줄의 런 %s 가 이 런(%s)이 아니다' "${rid:-(없음)}" "${RUN_ID:-(없음)}"
     return 1
   fi
-  rec="${RUN_DIR:-}/halt/$src"
+  if [ "$rid" = "$RUN_ID" ]; then
+    rec="${RUN_DIR:-}/halt/$src"
+    st=$(visual_run_state "$1" || true)
+  else
+    st=$(visual_source_run_state "$1" "$rid" || true)
+  fi
   if [ -z "${RUN_DIR:-}" ] || ! halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
     printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 이 런의 디자인-시스템-판정 기록이 아니다' "$src"
     return 1
   fi
-  latest=$(visual_run_state_field "$1" '디자인-시스템-판정 기록' || true)
+  latest=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 기록 //p')
   if [ "$latest" != "$src" ]; then
     printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 가장 마지막 디자인-시스템-판정 기록 %s 이 아니다' "$src" "${latest:-(없음)}"
     return 1
   fi
-  ans=$(visual_run_state_field "$1" '디자인-시스템-판정 사람 답' || true)
+  ans=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 사람 답 //p')
   if [ "$ans" != '승인' ]; then
     printf '확인 출처 없음 — 디자인-시스템-판정 기록 %s 에 대한 사람의 마지막 답이 「승인」 이 아니다 (%s)' "$src" "${ans:-없음}"
     return 1
@@ -18956,6 +19023,12 @@ visual_publish_person_answer() {
   # when the person's last answer to the record chose something else: a later
   # answer replaces an earlier one, so a `승인` followed by a `거부` reads as
   # `거부`, the way `visual_publish_standing_refusal` reads the same rows.
+  #
+  # EVERY READER OF A PERSON'S VERDICT HERE READS `승인 이월` ROWS TOO, in
+  # ledger order with the `중단 답` rows: a row that brought an earlier run's
+  # approval in carries `중단 기록`, `답한 주체`, `선택지` and `화면 판정` under
+  # the same names, and one that brought nothing in has no `중단 기록` value
+  # and so names no record.
   local rec="$1" row f by opt o hit=''
   shift
   while IFS= read -r row; do
@@ -18970,7 +19043,7 @@ visual_publish_person_answer() {
       if [ "$o" = "$opt" ]; then hit=$opt; fi
     done
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
   [ -n "$hit" ] || return 1
   printf '%s' "$hit"
@@ -19089,7 +19162,7 @@ visual_publish_screen_answer() {
     [ "$by" = "사람" ] || continue
     last=$row
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
   [ -n "$last" ] || return 1
   last=$(visual_row_screen_verdicts "$last" "$rec" | awk -v s="$scr" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
@@ -19115,7 +19188,7 @@ visual_publish_screen_last_verdicts() {
     halt_step_has_prefix "$rec" '시각-판정' || continue
     visual_row_screen_verdicts "$row" "$rec"
   done <<EOF | awk '{ id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 } END { for (id in v) print id " " v[id] }' | LC_ALL=C sort
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
 }
 
@@ -19148,7 +19221,7 @@ visual_publish_screen_refusals() {
 $(visual_row_screen_verdicts "$row" "$rec")
 EOS
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
   [ -z "$out" ] || printf '%s\n' "$out"
 }
@@ -19297,7 +19370,7 @@ EOS
       if [ "$opt" = "발행하지 않음" ]; then st='무효'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     fi
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
   if [ -z "$st" ] && [ -n "$refs" ]; then
     [ -z "$(visual_publish_unrefused_waiting "${DOC:-}")" ] || return 1
@@ -19328,15 +19401,24 @@ visual_publish_latest_screen_record() {
 visual_publish_carried_record() {
   # visual_publish_carried_record [<screen id>] — the copy under this run's
   # `halt/` (`S2P#chained-<run>.md`) of the earlier run's `시각-판정` record
-  # whose person's answer the gate brought into this run, the last such answer
-  # row's; with a screen, only a record that asked about it. 1 when there is
-  # none.
+  # whose person's answer the gate brought into this run,
+  # or the copy of an earlier run's approval that a `승인 이월` row of this run names
+  # (`S2P#approved-<run>-v.md`, a row of `판정 부류=시각-판정` and
+  # `결과=들임`) — the last such row's; with a screen, only a record that asked
+  # about it. 1 when there is none.
   local row f rec best=''
   [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(visual_row_value "$row" '중단 기록')
-    case "${f##*/}" in S2P#chained-*.md) ;; *) continue ;; esac
+    case "$row" in
+      '- `승인 이월` | '*)
+        case "${f##*/}" in S2P#approved-*.md) ;; *) continue ;; esac
+        [ "$(visual_row_value "$row" '판정 부류')" = '시각-판정' ] || continue
+        [ "$(visual_row_value "$row" '결과')" = '들임' ] || continue ;;
+      *)
+        case "${f##*/}" in S2P#chained-*.md) ;; *) continue ;; esac ;;
+    esac
     [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
     rec="$RUN_DIR/halt/${f##*/}"
     halt_step_has_prefix "$rec" '시각-판정' || continue
@@ -19345,7 +19427,7 @@ visual_publish_carried_record() {
     fi
     best=$rec
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
   [ -n "$best" ] || return 1
   printf '%s' "$best"
@@ -19370,7 +19452,7 @@ visual_record_has_name() {
   # visual_record_has_name <halt record> <tail> — 0 when an approval line's
   # ` — 사람 답` tail names that record: its own file name, or, for the copy of
   # an earlier run's record, the name the earlier run gave it, read from the
-  # `출처 기록` of the `중단 답` row that names the copy. The stage carrying the
+  # `출처 기록` of the `중단 답` or `승인 이월` row that names the copy. The stage carrying the
   # answer out writes the copy's name and the earlier run wrote its own, so
   # this is the one place the two are read as one record; the gate's reflection
   # entry reads it too.
@@ -19384,7 +19466,7 @@ visual_record_has_name() {
     f=$(visual_row_value "$row" '출처 기록')
     [ "${f##*/}" != "$2" ] || return 0
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
 EOF
   return 1
 }
@@ -19582,8 +19664,16 @@ visual_publish_redispatch_holds() {
       printf '이 런에 S2P 의 시각-판정 기록이 없다'
       return 1
     fi
-    if [ -z "$( { run_section_rows '중단 답' 2>/dev/null || true; } \
-                | { grep -F "/halt/${latest##*/} |" || true; } | { grep -F '| 답한 주체=사람 |' || true; })" ]; then
+    # The name is held to the row's own `중단 기록`: its `출처 기록` names an
+    # earlier run's record, which may carry the same file name.
+    if [ -z "$( { run_section_rows '중단 답' '승인 이월' 2>/dev/null || true; } \
+                | RH_NAME="/halt/${latest##*/}" awk '{
+                    n = split($0, f, / \| /)
+                    for (i = 2; i <= n; i++) if (index(f[i], "중단 기록=") == 1) {
+                      v = f[i]; t = ENVIRON["RH_NAME"]
+                      if (length(v) >= length(t) && substr(v, length(v) - length(t) + 1) == t) print
+                    } }' \
+                | { grep -F '| 답한 주체=사람 |' || true; })" ]; then
       printf '가장 마지막 시각-판정 기록 %s 에 사람의 답이 없다 — 그 기록에 답하는 것이 먼저다' "${latest##*/}"
       return 1
     fi

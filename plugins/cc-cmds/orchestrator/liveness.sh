@@ -3739,11 +3739,13 @@ cc__halt_auto_next() {
 
 cc__halt_answer_state_of() {
   # cc__halt_answer_state_of <ledger> <tail> — `cc__halt_answer_state` of the
-  # record <tail> names alone, with no pointer followed.
+  # record <tail> names alone, with no pointer followed. A record a `승인 이월`
+  # row with `결과=들임` names is answered too: it is the copy of an earlier
+  # run's record a person approved there, and nobody is asked about it here.
   [ -n "$1" ] && [ -f "$1" ] || { printf '없음'; return 0; }
   awk -v t="$2" '
     { nf = split($0, f, / \| /) }
-    index($0, "- `중단 답` | ") == 1 {
+    index($0, "- `중단 답` | ") == 1 || (index($0, "- `승인 이월` | ") == 1 && index($0 " ", " | 결과=들임 ")) {
       for (i = 2; i <= nf; i++) {
         if (index(f[i], "중단 기록=") != 1) continue
         v = substr(f[i], length("중단 기록=") + 1)

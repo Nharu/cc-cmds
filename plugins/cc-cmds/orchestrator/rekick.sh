@@ -693,6 +693,28 @@ rk_visual_notice() {
   printf '고지\t%s\n' "$line"
 }
 
+# rk_approval_carry_notice — one `고지` line per approval a person gave in the
+# previous run that the new run cannot bring in, with the gate's reason
+# (`gate_chain_approval_source`). An approval that comes over is not named, and
+# a gate child that could not answer prints nothing: the re-kickoff goes on
+# either way, and the new run's gate judges again.
+rk_approval_carry_notice() {
+  local key out res cls rec why
+  key=$(manifest_field '요소' '설계 문서')
+  case "$key" in ''|'(없음)') return 0 ;; esac
+  out=$(rk_gate approval-source "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/approval.err" \
+        "$RK_PREV" "$(rk_doc_path "$key")" -)
+  while IFS="$TAB" read -r res cls rec why; do
+    [ "$res" = '못 들임' ] || continue
+    rec=${rec##*/}
+    if [ "$rec" = "-" ]; then rec=''; else rec="($rec)"; fi
+    printf '고지\t이전 런 %s 의 %s 승인%s은 새 런으로 이어받지 못합니다 — %s\n' "$RK_PREV" "$cls" "$rec" "$why"
+  done <<EOF
+$out
+EOF
+  return 0
+}
+
 # rk_wide_instant <value> — epoch seconds, or nothing. A trailing `Z` and a
 # trailing `±HHMM` are rewritten to `±HH:MM` first, and the driver's own reader
 # decides the rest: it renders the value back to itself and refuses an offset
@@ -816,6 +838,17 @@ EOF
 #                                     when there is no such clause, and
 #                                     판정불가 when any line is not of that
 #                                     shape. A digest that is not 64 hex is `-`
+#   approval-source <run id> <doc> <step id|->
+#                                     per class of approval a person gave in that
+#                                     run, one line — 들임<TAB><부류><TAB>
+#                                     <출처 기록><TAB><출처 줄> or 못 들임<TAB>
+#                                     <부류><TAB><출처 기록|-><TAB><까닭>, the
+#                                     gate's `gate_chain_approval_source`;
+#                                     nothing when there is none, and 판정불가
+#                                     when any line is not of that shape. The
+#                                     manifest is that run's own, never the
+#                                     one-row copy: the check reads its design
+#                                     document field
 #
 # The context is the caller's to choose and the gate functions trust it: for
 # `adopt-check` and `halt-source` the manifest is a private copy holding only
@@ -931,6 +964,9 @@ ROWS
           fi
           printf "%s\t%s\t%s\t%s\n" "$k" "${o:--}" "${r:--}" "${d:--}"
         done ;;
+      approval-source)
+        printf "approval-source\n"
+        gate_chain_approval_source "$a1" "$a2" "$a3" 2>"$err" ;;
     esac
   ' _ "$g" "$@" 2>/dev/null)
   case "$mode" in
@@ -1048,6 +1084,28 @@ EOF
 $out
 EOF
           if [ -n "$sa_bad" ]; then out='판정불가'; else out=$sa_out; fi ;;
+        *) out='판정불가' ;;
+      esac ;;
+    approval-source)
+      # As above: the header, then lines of four cells whose first is one of
+      # the two results, or the whole answer is refused.
+      case "$out" in
+        approval-source) out='' ;;
+        approval-source$'\n'*)
+          out=${out#approval-source$'\n'}; sa_bad=''
+          while IFS= read -r sa_l; do
+            x=${sa_l//"$TAB"/}
+            [ $((${#sa_l} - ${#x})) -eq 3 ] || { sa_bad=1; break; }
+            case "$x" in *[[:cntrl:]]*) sa_bad=1; break ;; esac
+            IFS="$TAB" read -r a b c d <<EOF
+$sa_l
+EOF
+            [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] || { sa_bad=1; break; }
+            case "$a" in 들임|'못 들임') ;; *) sa_bad=1; break ;; esac
+          done <<EOF
+$out
+EOF
+          [ -z "$sa_bad" ] || out='판정불가' ;;
         *) out='판정불가' ;;
       esac ;;
     *) out='판정불가' ;;
@@ -2282,6 +2340,7 @@ EOF
     rk_deferred_halt_names "$RK_PL"
     rk_deferred_line 고지
     rk_visual_notice
+    rk_approval_carry_notice
     # An `이월` row is a block too, but what it holds comes over: it is named
     # above, never among the parks that do not.
     local parks np=0 why reasons=""
@@ -2477,6 +2536,7 @@ rk_detect_wait() {
   rk_deferred_halt_names "$RK_PL"
   rk_deferred_line 고지
   rk_visual_notice
+  rk_approval_carry_notice
   rk_clause_lines "$1"
   rk_resume_quotes
   rk_detect_tail

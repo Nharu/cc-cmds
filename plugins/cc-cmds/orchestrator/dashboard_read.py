@@ -558,11 +558,13 @@ def _halt_auto_next(numbered, tail):
 
 
 def _halt_answer_state_of(numbered, tail):
-    """The state of the record `tail` names alone."""
+    """The state of the record `tail` names alone. A record a `승인 이월` row
+    with `결과=들임` names is answered too, as liveness.sh reads it."""
     last = None
     stamped = set()
     for no, ln in numbered:
-        if ln.startswith("- `중단 답` | "):
+        if ln.startswith("- `중단 답` | ") or (
+                ln.startswith("- `승인 이월` | ") and " | 결과=들임 " in ln + " "):
             for v in _field_whole_values(ln, "중단 기록"):
                 if v.endswith(tail):
                     last = no
