@@ -5,6 +5,19 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.97.0] - 2026-12-22
+
+끝나지 않은 채 쌓인 런과 끝난 런이 남긴 워크트리를 한 번에 정리하는 도구 `stale-run-cleanup.sh` 가 생겼습니다. 목록 모드가 호스트 전체의 열린 런과 워크트리를 판정해 파일로 남기고, 사람이 그 파일에 남긴 줄만 적용 모드가 처리합니다.
+
+### Added
+
+- **목록 모드** — `stale-run-cleanup.sh list` 는 열린 런을 종결 판정별로 나누고, 워크트리마다 지울 수 있는지와 이유를 적습니다. 런, 원장, 워크트리, 레포는 바꾸지 않습니다. 결과는 상태 디렉터리의 `cc-cmds/stale-run-cleanup/<UTC 시각>/` 에 `list.txt`, `apply.tsv`, `candidates.tsv` 로 남습니다.
+- **적용 모드** — `stale-run-cleanup.sh apply <적용 파일>` 은 적힌 런 가운데 판정이 목록과 같은 것만 포기 종료로 닫고, 끝난 런의 워크트리를 강제 없이 지웁니다. 커밋되지 않은 변경이 있거나, 열린 PR 이 있거나, PR 을 확인할 수 없는 워크트리는 남깁니다. 브랜치, PR, 원장, 런 디렉터리는 지우지 않습니다. 파이프라인 안에서는 돌지 않습니다.
+
+### Why
+
+- 자동 종결은 그 장치가 켜진 뒤 마감이 지나는 런만 다루므로, 그 전에 쌓인 런과 워크트리는 정리되지 않고 남아 있었습니다.
+
 ## [3.96.0] - 2026-12-22
 
 마감이 지났는데 아무도 끝내지 않은 무인 런을 함대가 한 시간에 한 번 찾아 닫습니다. 지금까지 그런 런은 사람이 하나씩 닫을 때까지 열린 채 남았습니다. 사람을 기다리는 런(열린 승인이나 답 없는 정지 기록이 있는 런)과 무언가 살아 있는 런은 닫지 않습니다.
