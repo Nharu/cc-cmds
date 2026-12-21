@@ -19,8 +19,8 @@ named file's `JENKINS_URL`/`JENKINS_USER`/`JENKINS_PASS`, a credentialed
 `http-get` from the named file's `<PREFIX>_URL` and `<PREFIX>_TOKEN` (bearer)
 or `<PREFIX>_USER`/`<PREFIX>_PASS` (basic) - a file holding both forms is
 refused, and a prefix reaches only the read-only paths
-`CRED_READ_PATHS_BY_PREFIX` lists for it (a prefix with no list is refused).
-Only those keys are read. The
+`CRED_READ_PATHS_BY_PREFIX` lists for it. No prefix is listed there, so every
+`http-get` with `--cred` is refused. Only those keys are read. The
 argv carries a file name and a prefix, never a value, and every value read but
 the base URL (`<PREFIX>_URL`, an address and not a secret) is replaced by
 `<가림>` wherever it would appear in the output or an error line.
@@ -33,9 +33,14 @@ credential header never travels to a host other than the base URL's.
 Exit codes: 0 the remote answered (`http-get`: any status; every other
 adapter: a 2xx), 1 a remote failure (the output names the failure kind
 only; a 2xx answer of any adapter but `http-get` that lacks a value the
-adapter returns is the kind `응답 꼴`, and a credential file that is absent,
-unusable or short of a key is the kind `자격`, with nothing sent), 2 an
-argument refused - nothing was sent.
+adapter returns, or that is too large, is the kind `응답 꼴`, and a credential
+file that is absent, unusable or short of a key is the kind `자격`, with
+nothing sent), 2 an argument refused - nothing was sent.
+
+Sizes: `http-get` keeps the first 64 KiB of the masked body and marks the
+output `"truncated": true` when anything was left out. Every other read
+adapter's output is whole or a failure: over 64 KiB it is `응답 꼴`, and so is
+a JSON answer over 4 MiB, which is not parsed.
 
 Run it by path, with no interpreter in front.
 """
@@ -44,10 +49,13 @@ import sys
 sys.dont_write_bytecode = True
 
 import base64  # noqa: E402
+import codecs  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
+import select  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 import urllib.parse  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -55,7 +63,11 @@ import cc_tracker  # noqa: E402
 
 PROG = "external-state.py"
 MASK = "<가림>"
+# The most an `http-get` body value holds, and the most any other read
+# adapter's whole output may be.
 OUTPUT_CAP = cc_tracker.RESPONSE_CAP
+# The most a JSON answer may be before it is parsed.
+RAW_CAP = 4 * 1024 * 1024
 TIMEOUT = cc_tracker.EXTERNAL_TIMEOUT
 
 TICKET_RE = re.compile(r"^[A-Za-z0-9]+$")
@@ -67,26 +79,11 @@ PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 STATUS_RE = re.compile(r"^[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*$")
 
 # The read-only path forms a credentialed `http-get` may reach, per credential
-# file prefix (`--prefix`). A prefix with no list here is refused with
-# `--cred`. A GET that changes state - a build trigger, a hook driven by a
-# token in the query - is outside every one of them.
-CRED_READ_PATHS_BY_PREFIX = {
-    # Jenkins remote access API: the JSON view of the root, a job or a build.
-    "JENKINS": (
-        re.compile(r"^(/job/[A-Za-z0-9_-][A-Za-z0-9._-]*)*(/[0-9]+|/lastSuccessfulBuild|/lastBuild"
-                   r"|/lastCompletedBuild|/lastFailedBuild)?/api/json$"),
-    ),
-    # ClickUp API v2 reads of a task, its comments, a list's tasks.
-    "CLICKUP": (
-        re.compile(r"^(/api)?/v2/task/[A-Za-z0-9]+(/comment)?$"),
-        re.compile(r"^(/api)?/v2/list/[0-9]+(/task)?$"),
-    ),
-    # GitHub REST reads of an issue or a pull request and their comments.
-    "GITHUB": (
-        re.compile(r"^/repos/[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*"
-                   r"/(issues|pulls)/[0-9]+(/comments)?$"),
-    ),
-}
+# file prefix (`--prefix`): a tuple of compiled patterns. A prefix with no
+# entry is refused with `--cred`, before the credential file is read, and no
+# prefix has one, so every credentialed `http-get` is refused. A form belongs
+# here only when a GET of it cannot change state on that service.
+CRED_READ_PATHS_BY_PREFIX = {}
 QUERY_KEY_RE = re.compile(r"^[a-z_]+$")
 
 
@@ -123,29 +120,44 @@ def mask(text):
     return text
 
 
-def fit(obj):
-    """Cut the object until its JSON is at most OUTPUT_CAP bytes: the last
-    list items first, then the longest string."""
-    while True:
-        out = json.dumps(obj, ensure_ascii=False)
-        size = len(out.encode("utf-8"))
-        if size <= OUTPUT_CAP:
-            return out
-        obj["truncated"] = True
-        lists = [k for k, v in obj.items() if isinstance(v, list) and v]
-        if lists:
-            obj[lists[0]].pop()
-            continue
-        strs = [k for k, v in obj.items() if isinstance(v, str) and v]
-        if not strs:
-            return out[:OUTPUT_CAP]
-        k = max(strs, key=lambda key: len(obj[key]))
-        over = size - OUTPUT_CAP
-        obj[k] = obj[k][:max(0, len(obj[k]) - over - 16)]
+def mask_obj(value):
+    """The value with every string in it masked. This runs before the JSON is
+    made: escaping can change how a credential value is spelled."""
+    if isinstance(value, str):
+        return mask(value)
+    if isinstance(value, list):
+        return [mask_obj(v) for v in value]
+    if isinstance(value, dict):
+        return {k: mask_obj(v) for k, v in value.items()}
+    return value
+
+
+def encode(obj):
+    return json.dumps(mask_obj(obj), ensure_ascii=False).encode("utf-8", errors="replace")
+
+
+def longest_secret():
+    return max((len(v.encode("utf-8")) for v in SECRETS), default=0)
+
+
+def body_text(raw, cut):
+    """The masked text of a response body, at most OUTPUT_CAP bytes of UTF-8,
+    and whether anything was left out. `cut` says the read stopped before the
+    body's end: a credential value or a character may then be broken at the
+    end of `raw`, and that broken piece is dropped."""
+    if cut:
+        secrets = [v.encode("utf-8") for v in SECRETS]
+        for n in range(min(longest_secret() - 1, len(raw)), 0, -1):
+            if any(len(s) > n and s.startswith(raw[-n:]) for s in secrets):
+                raw = raw[:-n]
+                break
+    text = codecs.getincrementaldecoder("utf-8")("replace").decode(raw, not cut)
+    out = mask(text).encode("utf-8")
+    return out[:OUTPUT_CAP].decode("utf-8", errors="ignore"), cut or len(out) > OUTPUT_CAP
 
 
 def emit(obj):
-    sys.stdout.buffer.write((mask(fit(obj)) + "\n").encode("utf-8"))
+    sys.stdout.buffer.write(encode(obj) + b"\n")
     sys.stdout.flush()
 
 
@@ -185,9 +197,9 @@ def no_dot_pieces(pieces):
 
 def cred_path_ok(path, prefix):
     """A credentialed `http-get` target: a path under the base URL, with no
-    scheme, no `//`, no `..`, and only a read-only form listed for the
-    prefix."""
-    if not path.startswith("/") or "//" in path or ".." in path or ":" in path or "#" in path:
+    scheme, no `//`, no `..`, no `%` (an escape can spell any of these), and
+    only a read-only form listed for the prefix."""
+    if not path.startswith("/") or any(s in path for s in ("//", "..", ":", "#", "%")):
         return False
     bare, _, query = path.partition("?")
     if not no_dot_pieces(bare.split("/")[1:]):
@@ -249,11 +261,13 @@ def clickup_token():
 
 
 def get_json(url, headers):
-    status, _ctype, raw, failure = cc_tracker.http_request(url, headers=headers, timeout=TIMEOUT, cap=None)
+    status, _ctype, raw, failure = cc_tracker.http_request(url, headers=headers, timeout=TIMEOUT, cap=RAW_CAP + 1)
     if failure is not None:
         raise Remote(failure)
     if not 200 <= status < 300:
         raise Remote("http:%s" % status)
+    if len(raw) > RAW_CAP:
+        raise Remote(SHAPE)
     try:
         return json.loads(raw)
     except ValueError:
@@ -299,6 +313,12 @@ def basic(user, password):
     return "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
 
 
+def auth_header(value):
+    """The `Authorization` header, its encoded value masked from the output."""
+    remember([value, value.split(" ", 1)[1]])
+    return {"Authorization": value}
+
+
 def jenkins_commits(data):
     shas = []
 
@@ -320,17 +340,39 @@ def jenkins_commits(data):
 
 
 def gh_api(path):
+    """`gh api <path>`, decoded. The answer is read up to RAW_CAP bytes within
+    TIMEOUT seconds; past either, `gh` is ended and nothing is parsed."""
+    end = time.monotonic() + TIMEOUT
     try:
-        p = subprocess.run(["gh", "api", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           timeout=TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        raise Remote("timeout")
+        p = subprocess.Popen(["gh", "api", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         raise Remote("gh-absent")
-    if p.returncode != 0:
-        raise Remote("gh:%s" % p.returncode)
+    raw = bytearray()
     try:
-        return json.loads(p.stdout)
+        fd = p.stdout.fileno()
+        while True:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                raise Remote("timeout")
+            piece = os.read(fd, 65536)
+            if not piece:
+                break
+            raw += piece
+            if len(raw) > RAW_CAP:
+                raise Remote(SHAPE)
+        try:
+            code = p.wait(timeout=max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise Remote("timeout")
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+        p.stdout.close()
+    if code != 0:
+        raise Remote("gh:%s" % code)
+    try:
+        return json.loads(raw)
     except ValueError:
         raise Remote("json")
 
@@ -366,7 +408,7 @@ def read_adapter(adapter, args):
         out["target"] = "%s %s" % (job, build)
         url = "%s%s/%s/api/json" % (v["JENKINS_URL"].rstrip("/"),
                                     "".join("/job/" + p for p in job.split("/")), build)
-        data = get_json(url, {"Authorization": basic(v["JENKINS_USER"], v["JENKINS_PASS"])})
+        data = get_json(url, auth_header(basic(v["JENKINS_USER"], v["JENKINS_PASS"])))
         need_keys(data, ("number", "result", "timestamp"))
         commits = jenkins_commits(data)
         if not commits:
@@ -411,7 +453,8 @@ def read_adapter(adapter, args):
         else:
             need(PREFIX_RE.match(prefix), "prefix must match ^[A-Z][A-Z0-9_]*$")
             need(prefix in CRED_READ_PATHS_BY_PREFIX,
-                 "prefix %s has no read-only path list - one of %s" % (prefix, ", ".join(sorted(CRED_READ_PATHS_BY_PREFIX))))
+                 "prefix %s has no read-only path list (listed: %s)"
+                 % (prefix, ", ".join(sorted(CRED_READ_PATHS_BY_PREFIX)) or "none"))
             need(cred_path_ok(target, prefix), "the path is not a read-only path listed for prefix %s" % prefix)
             keys = tuple(prefix + s for s in ("_URL", "_TOKEN", "_USER", "_PASS"))
             v = cred_values(cred, keys)
@@ -423,19 +466,23 @@ def read_adapter(adapter, args):
                  "the credential file holds both %s_TOKEN and %s_USER/%s_PASS - which one reads is unclear"
                  % (prefix, prefix, prefix))
             if prefix + "_TOKEN" in v:
-                headers["Authorization"] = "Bearer " + v[prefix + "_TOKEN"]
+                headers = auth_header("Bearer " + v[prefix + "_TOKEN"])
             elif prefix + "_USER" in v and prefix + "_PASS" in v:
-                headers["Authorization"] = basic(v[prefix + "_USER"], v[prefix + "_PASS"])
+                headers = auth_header(basic(v[prefix + "_USER"], v[prefix + "_PASS"]))
             else:
                 raise Remote(CRED)
-            remember([headers["Authorization"], headers["Authorization"].split(" ", 1)[1]])
             url = base.rstrip("/") + target
             out["target"] = target.partition("?")[0]
-        status, ctype, raw, failure = cc_tracker.http_request(url, headers=headers, timeout=TIMEOUT)
+        # Read past the body cap by the longest credential value, so one that
+        # crosses the cap is seen whole and masked before the cut.
+        cap = OUTPUT_CAP + longest_secret() + 1
+        status, ctype, raw, failure = cc_tracker.http_request(url, headers=headers, timeout=TIMEOUT, cap=cap)
         if failure is not None:
             raise Remote(failure)
-        out.update({"status_code": status, "content_type": ctype,
-                    "body": raw.decode("utf-8", errors="replace")})
+        body, cut = body_text(raw, len(raw) >= cap)
+        out.update({"status_code": status, "content_type": ctype, "body": body})
+        if cut:
+            out["truncated"] = True
         return out
     raise Refused("unknown read adapter: %s" % adapter)
 
@@ -505,6 +552,11 @@ def main(argv=None):
     verb, adapter, args = argv[0], argv[1], argv[2:]
     try:
         out = read_adapter(adapter, args) if verb == "read" else write_adapter(adapter, args)
+        # A list cut short would read as the whole answer, so an output that
+        # does not fit is a failed read. `http-get` cuts its one body value
+        # itself; a write has happened, and its size is no reason to fail it.
+        if verb == "read" and adapter != "http-get" and len(encode(out)) > OUTPUT_CAP:
+            raise Remote(SHAPE)
     except Refused as e:
         say("refused: %s" % e)
         return 2

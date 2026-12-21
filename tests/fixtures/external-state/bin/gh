@@ -1,7 +1,11 @@
 #!/bin/sh
 # A `gh` stand-in for the github-issue adapter: answers `gh api` for one issue
-# and its comments, and records its argv in $GH_STUB_LOG when that is set.
+# and its comments, and records its argv in $GH_STUB_LOG when that is set. When
+# $GH_STUB_ENV is set it records there the last piece of GH_CONFIG_DIR and
+# whether GH_TOKEN and GITHUB_TOKEN hold anything, never a value.
 [ -n "${GH_STUB_LOG:-}" ] && printf '%s\n' "$*" >> "$GH_STUB_LOG"
+[ -n "${GH_STUB_ENV:-}" ] && printf '%s|%s|%s\n' "${GH_CONFIG_DIR##*/}" \
+  "${GH_TOKEN:+있음}" "${GITHUB_TOKEN:+있음}" >> "$GH_STUB_ENV"
 [ "$1" = "api" ] || exit 1
 case "$2" in
   repos/t/infra/issues/7)

@@ -11,15 +11,17 @@ appends one JSON line per request to `<work dir>/requests.jsonl`:
 Routes:
   GET  /api/v2/task/<id>            a task (`REDIR` answers 302 to another host,
                                     `BARE` answers 200 without a status or an
-                                    update time)
+                                    update time, `PAIR` holds each request until
+                                    a second one is there - 15 s at most - and
+                                    names the task `겹침 <0|1>`, or `혼자`)
   GET  /api/v2/task/<id>/comment    its comments (`BARE`: a comment without
-                                    its text)
+                                    its text; `BIG`: 80 KB of comments)
   POST /api/v2/task/<id>/comment    adds a comment, answers its id, and keeps
                                     the posted text as `<work dir>/posted-<id>.txt`
   PUT  /api/v2/task/<id>            sets its status
   GET  /job/<job…>/<build>/api/json a Jenkins build (`job/redir` answers 302,
                                     `job/echo` puts the Authorization header and
-                                    its own base URL in the body so the caller's
+                                    its own base URL in `result` so the caller's
                                     masking is seen,
                                     `job/bare` answers 200 with no commit)
   GET  /leak/…                      where a followed redirect would land
@@ -27,6 +29,7 @@ Routes:
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WORK = sys.argv[1]
@@ -41,9 +44,12 @@ TASKS = {
     "T4": {"name": "FE 인계", "status": "in progress",
            "comments": [{"id": "401", "comment_text": "FE 인계: API 계약 v2", "date": "2"}]},
     "T9": {"name": "인가 밖", "status": "in progress", "comments": []},
+    "BIG": {"name": "긴 코멘트", "status": "in progress",
+            "comments": [{"id": str(n), "comment_text": "a" * 2000, "date": "1"} for n in range(40)]},
 }
 NEXT = [900]
 PORT = [0]
+PAIR = threading.Barrier(2, timeout=15)
 
 
 class H(BaseHTTPRequestHandler):
@@ -91,8 +97,10 @@ class H(BaseHTTPRequestHandler):
             if self.path.startswith("/job/redir/"):
                 return self.away("jenkins")
             if self.path.startswith("/job/echo/"):
-                return self.reply(200, {"auth": self.headers.get("Authorization", ""),
-                                        "url": "http://127.0.0.1:%d" % PORT[0]})
+                return self.reply(200, {"number": 44, "timestamp": 1765500000000,
+                                        "result": [self.headers.get("Authorization", ""),
+                                                   "http://127.0.0.1:%d" % PORT[0]],
+                                        "actions": [{"lastBuiltRevision": {"SHA1": BUILD_SHA}}]})
             if self.path.startswith("/job/bare/"):
                 return self.reply(200, {"number": 43, "result": "SUCCESS", "timestamp": 1765500000000})
             return self.reply(200, {"number": 42, "result": "SUCCESS", "timestamp": 1765500000000,
@@ -104,6 +112,12 @@ class H(BaseHTTPRequestHandler):
             if sub == "comment":
                 return self.reply(200, {"comments": [{"id": "1", "date": "1"}]})
             return self.reply(200, {"name": "꼴 없음"})
+        if tid == "PAIR":
+            try:
+                name = "겹침 %d" % PAIR.wait()
+            except threading.BrokenBarrierError:
+                name = "혼자"
+            return self.reply(200, {"name": name, "status": "s", "date_updated": "3"})
         if tid not in TASKS:
             return self.reply(404, {"err": "no task"})
         t = TASKS[tid]

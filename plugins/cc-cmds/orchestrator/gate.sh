@@ -12577,8 +12577,89 @@ gate_append_spend() {
       >> "$LEDGER" || rc=$?
     out="$total $prev"
   fi
+  run_ledger_gen_bump "$usd"
   [ "$rc" = "0" ] && [ -n "$out" ] || die "could not write the ledger row (rc=$rc) — an act with no record is not performed: 유료 호출"
   printf '%s\n' "$out"
+}
+
+gate_append_external() {
+  # gate_append_external <series> <clause id> <dir> <output temp> <body temp|''>
+  # <field=value>... — one `외부 조회` or `외부 쓰기` row and the files it names,
+  # made in ONE hold of the ledger lock: the round (the clause's rows of that
+  # series plus one), the move of the temporaries to that round's names, the
+  # chain tip and the row. A round is therefore never taken without its row,
+  # and a row never names a file that is not there. A third writer beside
+  # `gate_append` and `gate_append_spend` because both the row's body and the
+  # file names depend on a count read inside the lock.
+  #
+  # The fields are the row's own after `회차`; an `외부 조회` row gets `출력` and
+  # `출력 sha256` here, after them. A name already taken in <dir> is not
+  # overwritten: that is a failure with no row.
+  #
+  # On success GATE_XS_K is the round and GATE_XS_ANCHOR the first 8 hex of the
+  # row's `prev`. On any failure it returns 1, no row is written and no file of
+  # this act is left. It does not `die`: the caller of a remote write still has
+  # an output to show.
+  local series="$1" id="$2" dir="$3" out="$4" bodyf="$5"; shift 5
+  local head rest pre="- \`$series\` | 교대=" tail='' osha n tool rc=0 got='' osfx=json
+  GATE_XS_K=''; GATE_XS_ANCHOR=''
+  run_row_body_into head "$series" "절=$id"
+  run_row_body_into rest "$series" "교대=" "$@"
+  rest=${rest#"$pre"}
+  if [ "$series" = '외부 조회' ]; then
+    osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1) || osha=''
+    if [ -z "$osha" ]; then rm -f "$out" ${bodyf:+"$bodyf"}; return 1; fi
+    tail=" | 출력 sha256=$osha"
+  else
+    osfx=write.json
+  fi
+  # Measured with a ten-digit round wherever one stands.
+  run_row_bytes_of_body_into n "$head | 회차=9999999999$rest${tail:+ | 출력=external/$id#9999999999.json$tail}"
+  if [ "$n" -gt "$GATE_ROW_MAX" ]; then
+    warn "the ledger row is over the cap (${n} > ${GATE_ROW_MAX} bytes): ${series}"
+    rm -f "$out" ${bodyf:+"$bodyf"}
+    return 1
+  fi
+  local script='
+    led=$1
+    n=$(grep -e "$2" "$led" 2>/dev/null | grep -cF -e "$3")
+    k=$(( ${n:-0} + 1 ))
+    to="$4/$5#$k.$6"; bto=""
+    [ -z "$8" ] || bto="$4/$5#$k.body.md"
+    for f in "$to" ${bto:+"$bto"}; do
+      if [ -e "$f" ] || [ -L "$f" ]; then exit 1; fi
+    done
+    mv "$7" "$to" || exit 1
+    if [ -n "$bto" ] && ! mv "$8" "$bto"; then rm -f "$to"; exit 1; fi
+    body="$9 | 회차=$k${10}"
+    [ -z "${11}" ] || body="$body | 출력=external/$5#$k.$6${11}"
+    last=$(grep -e "${12}" "$led" 2>/dev/null | tail -1)
+    [ -n "$last" ] || last=${13}
+    prev=$(printf "%s" "$last" | shasum -a 256 | cut -d" " -f1)
+    if ! printf "%s | prev=%s\n" "$body" "$prev" >> "$led"; then
+      rm -f "$to" ${bto:+"$bto"}
+      exit 1
+    fi
+    printf "%s %s\n" "$k" "$prev"'
+  set -- /bin/sh -c "$script" _ "$LEDGER" "^- \`$series\` |" "| 절=$id |" "$dir" "$id" "$osfx" \
+    "$out" "$bodyf" "$head" "$rest" "$tail" '^- `' "## 실행 $RUN_ID"
+  tool=$(lock_tool)
+  # The lock tool and the run directory are observed, not assumed, as
+  # `run_chained_append` says; without them the same script runs unlocked.
+  if [ -n "$tool" ] && [ -x "$tool" ] && [ -d "${RUN_DIR:-}" ]; then
+    set -- "$tool" -k "$RUN_DIR/ledger.lock" "$@"
+  fi
+  got=$("$@") || rc=$?
+  GATE_ROWS_MEMO_LEDGER=""
+  run_ledger_gen_bump "$id"
+  if [ "$rc" != "0" ] || [ -z "$got" ]; then
+    rm -f "$out" ${bodyf:+"$bodyf"}
+    return 1
+  fi
+  GATE_XS_K=${got%% *}
+  got=${got#* }
+  GATE_XS_ANCHOR=${got:0:8}
+  return 0
 }
 
 gate_row_body() {
@@ -26636,21 +26717,16 @@ gate_main() {
     esac
   fi
   # The external read and write and the spend record too: the gate runs its own
-  # helper or writes the row. The kind fixes the grade, so a declared surface
-  # is that grade and nothing else.
+  # helper or writes the row. The kind fixes the grade, and a declared surface
+  # meets the comparator every act meets: one below the grade is refused there,
+  # one above it is taken.
   case "$kind" in
     external-read|external-write|spend)
       case "$verb" in
         act|plan) ;;
         *) printf 'gate: --kind %s is used only with act/plan (verb received: %s)\n' "$kind" "$verb" >&2
            exit 2 ;;
-      esac
-      __xs_want=읽기
-      [ "$kind" != "external-write" ] || __xs_want=외부상태변경
-      if [ -n "$surface" ] && [ "$surface" != "$__xs_want" ]; then
-        printf 'gate: --kind %s grades %s — a declared --surface is that value (received: %s)\n' "$kind" "$__xs_want" "$surface" >&2
-        exit 2
-      fi ;;
+      esac ;;
   esac
 
   # ACCEPTED ONLY WHERE THEY DECIDE SOMETHING — the `--reach` precedent below.
@@ -46458,6 +46534,8 @@ gate_record_spend() {
   gate_spend_argv_check "$@" || return $?
   local out total prev
   out=$(gate_append_spend "$1" "$2") || return $?
+  # The writer ran in a subshell, so a warmed zone's memo is closed here.
+  GATE_ROWS_MEMO_LEDGER=""
   total=${out%% *}; prev=${out#* }
   printf '[spend] 행 A-%s\n' "${prev:0:8}" >&2
   printf '%s\n' "$total"
@@ -59011,41 +59089,6 @@ gate_external_target() {
   printf '%s' "$out"
 }
 
-gate_external_claim() {
-  # gate_external_claim <dir> <series> <clause id> <suffix> — the round of the
-  # next row of that series for the clause, counted inside the ledger lock: the
-  # number of such rows plus one, moved past any output file a round already
-  # claimed. The output file `<id>#<k>.<suffix>` is created empty in the same
-  # lock, so a second act cannot take the round. Prints the round.
-  local dir="$1" series="$2" id="$3" sfx="$4" tool rc=0 out=''
-  local script='
-    n=$(grep -F "$2" "$1" 2>/dev/null | grep -cF "$3")
-    k=$(( ${n:-0} + 1 ))
-    while [ -e "$4/$5#$k.$6" ]; do k=$((k + 1)); done
-    ( umask 077; : > "$4/$5#$k.$6" ) || exit 1
-    printf "%s\n" "$k"'
-  tool=$(lock_tool)
-  if [ -n "$tool" ] && [ -x "$tool" ] && [ -n "${RUN_DIR:-}" ]; then
-    out=$("$tool" -k "$RUN_DIR/ledger.lock" /bin/sh -c "$script" _ \
-          "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
-  else
-    out=$(sh -c "$script" _ "$LEDGER" "- \`$series\` |" "| 절=$id |" "$dir" "$id" "$sfx") || rc=$?
-  fi
-  [ "$rc" = "0" ] && [ -n "$out" ] || return 1
-  printf '%s' "$out"
-}
-
-gate_external_prev_take() {
-  # gate_external_prev_take <file> — the 8 hex of the `prev` gate_append wrote
-  # into the file named by GATE_APPEND_PREV_OUT, and the file removed. The
-  # callers name their series to gate_append as a literal so the field-table
-  # lint reads their keys.
-  local prev=''
-  [ -n "$1" ] && prev=$(cat "$1" 2>/dev/null || true)
-  [ -n "$1" ] && rm -f "$1"
-  printf '%s' "${prev:0:8}"
-}
-
 gate_external_preconditions() {
   # gate_external_preconditions <kind> <argv…> — the refusals an external read
   # or write meets before any row: exit 3 for the clause's state, its
@@ -59130,24 +59173,26 @@ EOF
 }
 
 gate_external_helper() {
-  # The gate's own helper beside this file, run by its path.
+  # The gate's own helper beside this file, run by its path through
+  # `gate_run_readonly`: `gh` in the read adapter then holds the read-scoped
+  # credential. The credential files the helper reads itself are unaffected.
   printf '%s' "$GATE_DIR/external-state.py"
 }
 
 gate_perform_external_read() {
   # gate_perform_external_read <alias> 조회 <adapter> <args…> — run the read
-  # adapter into `external/<id>#<k>.json`, then the `외부 조회` row. The output
-  # also goes to standard output; standard error gets `[external-read] 행
-  # A-<8 hex> 실패=<n>`. A helper that refuses its arguments (exit 2) leaves no
-  # file and no row, and the act ends 2.
+  # adapter into a temporary beside `external/<id>#<k>.json`, then the row and
+  # that name together (`gate_append_external`). The output also goes to
+  # standard output; standard error gets `[external-read] 행 A-<8 hex>
+  # 실패=<n>`. A helper that refuses its arguments (exit 2) leaves no file and no
+  # row, and the act ends 2.
   shift
-  local id="$GATE_REVIEW_CLAUSE" adapter="$2" dir k out rc=0 osha tgt a fails pfile arc=0
+  local id="$GATE_REVIEW_CLAUSE" adapter="$2" dir out rc=0 tgt fails
   shift 2
   dir=$(gate_external_dir) || { warn "the run's external directory is not a real directory at $RUN_DIR/external — nothing was read"; return "$GATE_EXIT_RULE"; }
-  k=$(gate_external_claim "$dir" '외부 조회' "$id" json) || { warn "could not claim the round of clause $id's 외부 조회 under the ledger lock"; return "$GATE_EXIT_RULE"; }
-  out="$dir/$id#$k.json"
+  out=$(mktemp "$dir/.tmp.XXXXXX") || { warn "could not make the output file in $dir — nothing was read"; return "$GATE_EXIT_RULE"; }
   tgt=$(gate_external_target "$adapter" "$@")
-  "$(gate_external_helper)" read "$adapter" "$@" > "$out" || rc=$?
+  gate_run_readonly "$(gate_external_helper)" read "$adapter" "$@" > "$out" || rc=$?
   if [ "$rc" = "2" ]; then
     rm -f "$out"
     warn "external-read: the helper refused the arguments of $adapter — no output file and no row"
@@ -59155,21 +59200,13 @@ gate_perform_external_read() {
   fi
   [ "$rc" = "0" ] || rc=1
   gate_external_dir >/dev/null || { warn "the run's external directory changed under the read — no row"; return "$GATE_EXIT_RULE"; }
-  osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1)
-  pfile=$(mktemp "${TMPDIR:-/tmp}/gate-xs-prev.XXXXXX") || pfile=''
-  GATE_APPEND_PREV_OUT="$pfile"
-  gate_append '외부 조회' "절=$id" "회차=$k" "어댑터=$adapter" "대상=$tgt" \
-    "종료 코드=$rc" "출력=external/$id#$k.json" "출력 sha256=${osha:--}" || arc=$?
-  GATE_APPEND_PREV_OUT=''
-  a=$(gate_external_prev_take "$pfile")
-  if [ "$arc" != "0" ] || [ -z "$a" ]; then
-    cat "$out"
-    warn "the 외부 조회 row of clause $id round $k could not be written — the read is no evidence"
-    return "$GATE_EXIT_RULE"
-  fi
-  fails=$(gate_external_rows '외부 조회' "$id" | sed '/^$/d' | { grep -vF '| 종료 코드=0 |' || true; } | wc -l | tr -d ' ')
   cat "$out"
-  printf '[external-read] 행 A-%s 실패=%s\n' "$a" "$fails" >&2
+  gate_append_external '외부 조회' "$id" "$dir" "$out" '' "어댑터=$adapter" "대상=$tgt" "종료 코드=$rc" || {
+    warn "the 외부 조회 row of clause $id could not be written — the read is no evidence"
+    return "$GATE_EXIT_RULE"
+  }
+  fails=$(gate_external_rows '외부 조회' "$id" | sed '/^$/d' | { grep -vF '| 종료 코드=0 |' || true; } | wc -l | tr -d ' ')
+  printf '[external-read] 행 A-%s 실패=%s\n' "$GATE_XS_ANCHOR" "$fails" >&2
   return "$rc"
 }
 
@@ -59177,13 +59214,14 @@ gate_perform_external_write() {
   # gate_perform_external_write <alias> 쓰기 <adapter> <ticket> <본문 sha256=<h>|<status>>
   # — the probe the 사전 인가 row has to answer `P=1` and `형태=완전` for (a
   # comment's probe reads `쓰기 clickup-comment <ticket>` alone), the comment
-  # body kept in GATE_XW_BODY written into `external/<id>#<k>.body.md` and
-  # posted only when its digest is still the one on the argv, the write adapter
-  # into `external/<id>#<k>.write.json`, then the `외부 쓰기` row. Standard
+  # body kept in GATE_XW_BODY written into a temporary and posted only when its
+  # digest is still the one on the argv, the write adapter into another, then
+  # the `외부 쓰기` row and the names `external/<id>#<k>.body.md` and
+  # `external/<id>#<k>.write.json` together (`gate_append_external`). Standard
   # error gets `[external-write] 행 A-<8 hex>`.
   local al="$1"; shift
-  local id="$GATE_REVIEW_CLAUSE" adapter="$2" ticket="$3" dir k out body='' bsha='-' rc=0
-  local probe pf pp=0 pk='없음' n='-' rid rck a pfile arc=0
+  local id="$GATE_REVIEW_CLAUSE" adapter="$2" ticket="$3" dir out body='' bsha='-' rc=0
+  local probe pf pp=0 pk='없음' n='-' rid rck
   if [ "$adapter" = "clickup-comment" ]; then
     probe=$(gate_clause_exec_probe '외부상태변경' '' '' 0 '-' "$al" "${@:1:3}")
   else
@@ -59199,20 +59237,19 @@ gate_perform_external_write() {
     return "$GATE_EXIT_RULE"
   fi
   dir=$(gate_external_dir) || { warn "the run's external directory is not a real directory at $RUN_DIR/external — nothing was written"; return "$GATE_EXIT_RULE"; }
-  k=$(gate_external_claim "$dir" '외부 쓰기' "$id" write.json) || { warn "could not claim the round of clause $id's 외부 쓰기 under the ledger lock"; return "$GATE_EXIT_RULE"; }
-  out="$dir/$id#$k.write.json"
+  out=$(mktemp "$dir/.tmp.XXXXXX") || { warn "could not make the output file in $dir — nothing was written"; return "$GATE_EXIT_RULE"; }
   if [ "$adapter" = "clickup-comment" ]; then
-    body="$dir/$id#$k.body.md"
-    ( umask 077; printf '%s' "${GATE_XW_BODY:-}" > "$body" ) || { rm -f "$out"; warn "could not write the comment body to $body — nothing was written"; return "$GATE_EXIT_RULE"; }
-    bsha=$(shasum -a 256 "$body" 2>/dev/null | cut -d' ' -f1)
+    body=$(mktemp "$dir/.tmp.XXXXXX") && printf '%s' "${GATE_XW_BODY:-}" > "$body" \
+      || { rm -f "$out" ${body:+"$body"}; warn "could not write the comment body into $dir — nothing was written"; return "$GATE_EXIT_RULE"; }
+    bsha=$(shasum -a 256 "$body" 2>/dev/null | cut -d' ' -f1) || bsha=''
     if [ -z "$bsha" ] || [ "${4:-}" != "본문 sha256=$bsha" ]; then
       rm -f "$out" "$body"
-      warn "the comment body written to $body does not hash to the ${4:-(none)} the act checked — nothing was sent"
+      warn "the comment body written into $dir does not hash to the ${4:-(none)} the act checked — nothing was sent"
       return "$GATE_EXIT_RULE"
     fi
-    "$(gate_external_helper)" write clickup-comment "$ticket" --body-file "$body" > "$out" || rc=$?
+    gate_run_readonly "$(gate_external_helper)" write clickup-comment "$ticket" --body-file "$body" > "$out" || rc=$?
   else
-    "$(gate_external_helper)" write clickup-status "$ticket" "$4" > "$out" || rc=$?
+    gate_run_readonly "$(gate_external_helper)" write clickup-status "$ticket" "$4" > "$out" || rc=$?
   fi
   if [ "$rc" = "2" ]; then
     rm -f "$out" ${body:+"$body"}
@@ -59225,18 +59262,13 @@ gate_perform_external_write() {
   rck=$(jq -r '.recheck // "실패"' "$out" 2>/dev/null) || rck='실패'
   case "$rck" in 일치|불일치) ;; *) rck='실패' ;; esac
   [ "$rc" = "0" ] || rck='실패'
-  pfile=$(mktemp "${TMPDIR:-/tmp}/gate-xs-prev.XXXXXX") || pfile=''
-  GATE_APPEND_PREV_OUT="$pfile"
-  gate_append '외부 쓰기' "절=$id" "회차=$k" "어댑터=$adapter" "대상=$ticket" \
-    "본문 sha256=${bsha:--}" "사전 인가 행=$n" "종료 코드=$rc" "응답 id=$rid" "재조회=$rck" || arc=$?
-  GATE_APPEND_PREV_OUT=''
-  a=$(gate_external_prev_take "$pfile")
   cat "$out"
-  if [ "$arc" != "0" ] || [ -z "$a" ]; then
-    warn "the 외부 쓰기 row of clause $id round $k could not be written — the remote write ran (see the output above) but is no evidence"
+  gate_append_external '외부 쓰기' "$id" "$dir" "$out" "$body" "어댑터=$adapter" "대상=$ticket" \
+    "본문 sha256=${bsha:--}" "사전 인가 행=$n" "종료 코드=$rc" "응답 id=$rid" "재조회=$rck" || {
+    warn "the 외부 쓰기 row of clause $id could not be written — the remote write ran (see the output above) but is no evidence"
     return "$GATE_EXIT_RULE"
-  fi
-  printf '[external-write] 행 A-%s\n' "$a" >&2
+  }
+  printf '[external-write] 행 A-%s\n' "$GATE_XS_ANCHOR" >&2
   return "$rc"
 }
 
