@@ -55,6 +55,7 @@ export HOSTQ_TEST_NOW="$nowf"
 export HOSTQ_TEST_LOAD1="$loadf"
 export HOSTQ_TEST_NCPU=4
 export HOSTQ_TEST_POLL=0.1
+export CC_CMDS_AUTOPILOT_TZ=UTC
 qn=0
 
 ok() { echo "PASS: $1"; passed=$((passed + 1)); }
@@ -150,14 +151,21 @@ cls_case "maestro on an iOS UDID" "queued * device:ios:0A1B2C3D-0000-1111-2222-3
 cls_case "xcodebuild test with id" "queued * device:ios:ABC" "xcodebuild test -scheme S -destination 'platform=iOS Simulator,id=ABC'"
 cls_case "gradle connected" "queued * device:android:\\*" "./gradlew connectedDebugAndroidTest"
 cls_case "bash -c: a build, then a device" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'flutter build apk && adb -s emu1 install a.apk'"
-cls_case "bash -c: a device, then a build" "queued *|adb%20-s%20emu1%20install%20a.apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
+cls_case "bash -c: a device, then a build" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
 cls_case "bash -c: the same device twice" "queued *|make%20test device:android:emu1" "bash -c 'make test; adb -s emu1 install a.apk; adb -s emu1 shell x'"
 cls_case "bash -c: two devices of one platform" "queued *|make%20build device:android:emu1,device:android:emu2" "bash -c 'make build; adb -s emu1 install a.apk; adb -s emu2 install a.apk'"
 cls_case "bash -c: devices of two platforms" "queued *|make%20build device:android:\\*,device:ios:U1" "bash -c 'make build; maestro test f.yaml; xcrun simctl boot U1'"
 cls_case "command line: a build, then a device" "queued *|make%20build device:android:emu1" "make build && adb -s emu1 install a.apk"
 cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
 cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
-cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
+for line in "bash scripts/test-gate.sh --list" "bash scripts/test-gate.sh --sections 5 --list" \
+  "bash scripts/test-gate.sh --sections 5 --estimate" "bash scripts/test-gate.sh --estimate --sections 5" \
+  "bash scripts/test-gate.sh --estimate" "bash scripts/test-gate.sh --digests" \
+  "bash scripts/test-gate.sh --sections 5 --cut-digest" \
+  "make check-push-verify" "make -s check-push-verify" "make print-rest-goals" "make lint readme"; do
+  cls_case "this repository: $line is left out of the queue" "pass" "$line"
+done
+cls_case "this repository: a test-gate run of sections is queued" "queued *" "bash scripts/test-gate.sh --sections 5"
 cls_case "a subshell's last word ends at its )" "queued *|npm%20test -" "(cd web && npm test)"
 cls_case "a word that opened ( keeps its )" "pass" 'echo $(make test)'
 cls_case "adb logcat observes, holds no device" "pass" "adb -s emu1 logcat -v time"
@@ -187,7 +195,7 @@ got=$(clsw "bash -c 'make build'" "$decl")
 # shellcheck disable=SC2053
 if [[ "$got" == $want ]]; then ok "classify: declared weight through bash -c"; else bad "classify: declared weight through bash -c" "got [$got]"; fi
 got=$(clsw "bash -c 'make build && ./run-e2e smoke && cargo test'" "$decl")
-[[ "$got" == "queued $decl|make%20build device:ios:*|7" ]] && ok "classify: bash -c keeps the first piece's weight and a later piece's declared device" || bad "classify: bash -c keeps the first piece's weight and a later piece's declared device" "got [$got]"
+[[ "$got" == "queued $decl|./run-e2e%20smoke device:ios:*|" ]] && ok "classify: bash -c takes the key of the first piece with no declared weight and a later piece's declared device" || bad "classify: bash -c takes the key of the first piece with no declared weight and a later piece's declared device" "got [$got]"
 got=$(clsw "bash -c 'cargo test'" "$decl")
 [[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
@@ -276,6 +284,45 @@ mkdir -p "$excl/.git"
 printf 'exclude npm ci\nexclude npm run dev*\n' > "$excl/.cc-hostq"
 cls_case "declared exclude wins over npm ci" "pass" "npm ci" "$excl"
 cls_case "declared exclude wins over npm run dev" "pass" "npm run dev" "$excl"
+
+# weight_case <name> <want: verdict|weight> <line> [cwd]
+weight_case() {
+  local name=$1 want=$2 got
+  got=$(clsw "$3" "${4:-$plain}")
+  if [[ "$got" == "$want" ]]; then ok "weight: $name"; else bad "weight: $name" "got [$got] want [$want]"; fi
+}
+for line in "npm ci" "npm install" "npm i" "npm --prefix web ci" "pnpm install" "pnpm i" "pnpm ci" "yarn install" "yarn ci"; do
+  weight_case "$line weighs 1" "queued $plain|${line// /%20} -|1" "$line"
+done
+for line in "yarn" "pnpm add x" "yarn add x" "pnpm exec install"; do
+  weight_case "$line is not queued" "pass|" "$line"
+done
+instw="$work/instw"
+mkdir -p "$instw/.git"
+printf 'weight npm ci 3\n' > "$instw/.cc-hostq"
+weight_case "a declared weight wins over an install's 1" "queued $instw|npm%20ci -|3" "npm ci" "$instw"
+
+# A line of several pieces is as heavy as its heaviest piece, in any order.
+weight_case "an install, then a test" "queued $plain|npm%20test -|" "npm ci && npm test"
+weight_case "a test, then an install" "queued $plain|npm%20test -|" "npm test && npm ci"
+weight_case "an install and a test in bash -c" "queued $plain|npm%20test -|" "bash -c 'npm ci && npm test'"
+weight_case "two installs" "queued $plain|npm%20ci -|1" "npm ci && npm i"
+weight_case "a device operation, then an install" "queued $plain|adb%20-s%20emu1%20install%20a.apk device:android:emu1|1" "adb -s emu1 install a.apk && npm ci"
+weight_case "an install, then a declared weight" "queued $decl|make%20build -|7" "npm ci && make build" "$decl"
+weight_case "a declared weight, then none" "queued $decl|cargo%20test -|" "make build && cargo test" "$decl"
+
+# A make command of several targets is matched target by target.
+weight_case "make: an excluded target beside a declared weight" "queued $decl|make%20test-lint%20build -|7" "make test-lint build" "$decl"
+weight_case "make: a declared weight beside a target with none" "queued $decl|make%20build%20check -|" "make build check" "$decl"
+weight_case "make: excluded targets only" "pass|" "make test-lint test-lint2" "$decl"
+for line in "make check-push check" "make check check-push" "make check-push CHECK_PUSH_SECTIONS=1 check" "make check-push-verify check"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *" -|" ]] && ok "weight: $line is queued with no declared weight" || bad "weight: $line is queued with no declared weight" "got [$got]"
+done
+for line in "make check-items check-push" "make check-push check-items"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *" -|4" ]] && ok "weight: $line weighs 4" || bad "weight: $line weighs 4" "got [$got]"
+done
 
 # --- the engine: running ---------------------------------------------------------
 
@@ -533,6 +580,152 @@ drop "$h2"
 wait_until gone "$x1"
 wait_until gone "$x2" && ok "order: both go in when room is made" || bad "order: both go in when room is made"
 
+# --- the engine: the minimum share and the reason a ticket is held back -----------------
+# A capacity of 8 gives a share of 4; the load line is 1.5 x 4 CPUs = 6.
+
+# held <name> <used>/<capacity> <reason>: the summary line of status names the
+# only ticket and gives exactly this reason.
+held() {
+  local got want
+  got=$(bash "$engine" status | grep '^사용 무게 ')
+  want="사용 무게 $2 · load1 $(cat "$loadf") · 막힘 $(ls "$CC_HOSTQ_DIR/tickets") $3"
+  if [[ "$got" == "$want" ]]; then ok "$1"; else bad "$1" "got [$got] want [$want]"; fi
+}
+
+fresh
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 2
+h1=$holder
+set_now 1000005
+set_load 9
+bgrun ms1 --weight 2 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "share: a run within the share waits within the settle time"; else bad "share: a run within the share waits within the settle time"; fi
+held "reason: the settle time alone holds back a run within the share" 2/8 "안정 10초 남음"
+set_now 1000015
+wait_until gone "$bg" && [[ "$(cat "$work/ms1.out")" == in && "$(cat "$loadf")" == 9 ]] \
+  && ok "share: after it the run goes in while load1 is high" || bad "share: after it the run goes in while load1 is high" "$(cat "$work/ms1.err")"
+kill "$bg" 2>/dev/null
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 4
+h1=$holder
+set_now 1000005
+set_load 9
+bgrun ms2 --weight 2 -- echo in
+wait_until is_n tickets 1
+held "reason: the settle time and the load are both named" 4/8 "안정 10초 남음, 부하 선 6"
+set_now 1000100
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "share: a run past the share waits while load1 is high"; else bad "share: a run past the share waits while load1 is high"; fi
+held "reason: the load line" 4/8 "부하 선 6"
+set_load 0.5
+wait_until gone "$bg" && ok "share: it goes in when the load drops" || bad "share: it goes in when the load drops"
+drop "$h1"
+
+fresh
+printf 'HOSTQ_CAPACITY=8\nHOSTQ_MIN_SHARE=0\n' > "$conf"
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+bgrun ms3 --weight 2 -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "share: HOSTQ_MIN_SHARE=0 leaves the load check to every run"; else bad "share: HOSTQ_MIN_SHARE=0 leaves the load check to every run"; fi
+held "reason: the load line with the share off" 2/8 "부하 선 6"
+drop "$h1"
+wait_until gone "$bg"
+
+# A heavy ticket within the share whose owner checks the load all the same: an
+# older engine wrote it without `share=`, or the line does not read as a number.
+# Its owner is alive and never lets it in, so the light run must pass it.
+for line in "" "share=x"; do
+  fresh
+  printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+  hold --weight 2
+  h1=$holder
+  set_now 1000100
+  set_load 9
+  old=a-0001000050-0000000001-000001
+  printf 'pid=%s\nfp=%s\nweight=2\ndevice=-\nkind=대화형\nkey=old\ncmd=old\narrived=1000050\nlight=0\n%s\n' \
+    "$h1" "$( . "$engine"; hq_fp "$h1" )" "$line" > "$CC_HOSTQ_DIR/tickets/$old"
+  held "reason: the load line for a heavy ticket with [$line] for its share" 2/8 "부하 선 6"
+  bgrun ms7 --weight 1 -- echo in
+  wait_until gone "$bg" && [[ "$(cat "$work/ms7.out")" == in && -f "$CC_HOSTQ_DIR/tickets/$old" ]] \
+    && ok "share: a light run passes a heavy ticket with [$line] for its share" || bad "share: a light run passes a heavy ticket with [$line] for its share" "$(cat "$work/ms7.err")"
+  kill "$bg" 2>/dev/null
+  drop "$h1"
+done
+
+# share_of <settings>: the share those settings give, then the count of warnings.
+share_of() {
+  printf '%b' "$1" > "$conf"
+  ( . "$engine"; hq_conf_load; printf '%s' "$C_MIN_SHARE" ) 2> "$work/ms.err"
+  printf '|%s' "$(grep -c '경고 — 설정 .*HOSTQ_MIN_SHARE 는 0 이상의 정수여야 한다' "$work/ms.err")"
+}
+share_case() {
+  local got
+  got=$(share_of "$2")
+  if [[ "$got" == "$3" ]]; then ok "share: $1"; else bad "share: $1" "got [$got] want [$3] $(cat "$work/ms.err")"; fi
+}
+fresh
+share_case "the default is half the capacity, rounded down" 'HOSTQ_CAPACITY=9\n' "4|0"
+share_case "the default follows the CPU count when no capacity is set" '' "2|0"
+share_case "a set value is taken, whatever the order of the keys" 'HOSTQ_MIN_SHARE=3\nHOSTQ_CAPACITY=18\n' "3|0"
+for v in abc -1 1.5 10000000 ''; do
+  share_case "the value [$v] is warned about and the default is used" "HOSTQ_MIN_SHARE=$v\nHOSTQ_CAPACITY=18\n" "9|1"
+done
+rm -f "$conf"
+got=$( . "$engine"; hq_conf_load; printf '%s' "$C_MIN_SHARE" )
+[[ "$got" == 2 ]] && ok "share: the default stands without a settings file" || bad "share: the default stands without a settings file" "got [$got]"
+
+# The leases hold the whole capacity of 4.
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 2
+h2=$holder
+set_now 1000105
+set_load 9
+bgrun ms4 --weight 2 -- echo in
+wait_until is_n tickets 1
+held "reason: a heavy run names every condition it fails, in order" 4/4 "무게 6/4, 안정 10초 남음, 부하 선 6"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+bgrun ms5 --weight 1 -- echo in
+wait_until is_n tickets 1
+held "reason: a light run names the capacity alone" 4/4 "무게 5/4"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$h1"
+drop "$h2"
+
+fresh
+hold --weight 1 --device device:android:emu1
+h1=$holder
+set_now 1000005
+set_load 9
+bgrun ms6 --weight 2 --device "device:android:*" -- echo in
+wait_until is_n tickets 1
+held "reason: a taken device is named alone, by the ticket's own key" 1/4 "장치 device:android:*"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+[[ "$(bash "$engine" status | grep '^사용 무게 ')" == "사용 무게 1/4 · load1 9 · 막힘 없음" ]] \
+  && ok "reason: with no ticket held back status says so" || bad "reason: with no ticket held back status says so" "$(bash "$engine" status)"
+
+# The lease of a dead owner is still there for the next engine to reap.
+drop "$h1"
+store_state() { ( cd "$CC_HOSTQ_DIR" && grep -r '' tickets leases last-admit ); }
+before=$(store_state)
+bash "$engine" status > /dev/null
+[[ -n "$before" && "$(leases)" == 1 && "$(store_state)" == "$before" ]] \
+  && ok "status: it writes nothing and reaps nothing" || bad "status: it writes nothing and reaps nothing" "$(store_state)"
+
 # --- the engine: a given arrival ------------------------------------------------------
 
 # The name of the ticket whose engine pid is $1, or nothing.
@@ -655,6 +848,19 @@ set_load 9
 bgrun lt1 --weight 1 -- echo in
 wait_until gone "$bg" && [[ "$(cat "$work/lt1.out")" == in && "$(now)" == 1000100 ]] \
   && ok "light: a light run goes in while load1 is high" || bad "light: a light run goes in while load1 is high" "$(cat "$work/lt1.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+mkdir -p "$work/npmstub"
+printf '#!/bin/sh\necho "npm $*"\n' > "$work/npmstub/npm"
+chmod +x "$work/npmstub/npm"
+PATH="$work/npmstub:$PATH" bgrun lt1n -- npm ci
+wait_until gone "$bg" && [[ "$(cat "$work/lt1n.out")" == "npm ci" && "$(now)" == 1000100 ]] \
+  && ok "light: npm ci goes in without --weight while load1 is high" || bad "light: npm ci goes in without --weight while load1 is high" "$(cat "$work/lt1n.err")"
 drop "$h1"
 
 fresh
@@ -888,7 +1094,7 @@ st=$(bash "$engine" status)
 
 # 0 once the waiting run has reported; else moves the clock 70 seconds on.
 reported() {
-  grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9$' "$work/wm.err" && return 0
+  grep -Eq '^hostq: 대기 [0-9]+초 — 앞 0개 · 사용 무게 1/4 · load1 9 · 예상 시작 최소 0분 뒤\([0-9]{2}:[0-9]{2} 이후\) · 끝 모름\(이 실행의 기록 없음\) · 근거 없는 실행 1개 · 하나씩 돌 때 기준 · 막힘 부하 선 6$' "$work/wm.err" && return 0
   set_now $(($(now) + 70))
   return 1
 }
@@ -907,6 +1113,97 @@ kill -TERM "$bg"
 wait "$bg"
 rc=$?
 [[ "$rc" == 143 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command and frees the lease" || bad "signal: TERM while running reaches the command and frees the lease" "rc=$rc leases=$(leases)"
+
+# The stub `perl` holds the moment between the start of the engine's child and
+# the exec of the command: it writes `win.up`, waits for `win.go` and then
+# becomes the real perl. A signal it gets while it waits is noted in `win.sig`
+# and lost, as one sent to a child that has not exec'd yet is.
+realperl=$(command -v perl)
+pbin="$work/pbin"
+mkdir -p "$pbin"
+{
+  printf '#!/bin/sh\n'
+  for s in TERM HUP INT; do printf 'trap '\''echo %s >> "%s"'\'' %s\n' "$s" "$work/win.sig" "$s"; done
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'trap - TERM HUP INT\nexec "%s" "$@"\n' "$realperl"
+} > "$pbin/perl"
+chmod +x "$pbin/perl"
+# The stub `mv` holds the moment the lease file is placed: it does the move, then
+# writes `win.up` and waits for `win.go` when the target is a lease. The move that
+# frees a lease has another target name, so it is not held.
+realmv=$(command -v mv)
+mbin="$work/mbin"
+mkdir -p "$mbin"
+{
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\n' "$realmv"
+  printf 'for a; do last=$a; done\ncase "$last" in\n  */leases/[ab]-*)\n'
+  printf '    : > "%s"\n' "$work/win.up"
+  printf '    while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf '    ;;\nesac\nexit "$rc"\n'
+} > "$mbin/mv"
+chmod +x "$mbin/mv"
+# The stub `mktemp` holds the moment the directory for the launcher's files is
+# made: it writes `win.up`, waits for `win.go`, makes the directory and notes it in
+# `win.made`. It has no traps, so a signal ends it unless the engine shields it.
+# With WIN_FAIL=1 the first such call fails after the wait, as one a signal ended.
+realmktemp=$(command -v mktemp)
+tbin="$work/tbin"
+mkdir -p "$tbin"
+{
+  printf '#!/bin/sh\ncase "$*" in\n  */cc-hostq-run.*) ;;\n  *) exec "%s" "$@" ;;\nesac\n' "$realmktemp"
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'if [ "${WIN_FAIL:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; exit 1; fi\n' "$work/win.failed" "$work/win.failed"
+  printf '"%s" "$@" || exit 1\n: > "%s"\n' "$realmktemp" "$work/win.made"
+} > "$tbin/mktemp"
+chmod +x "$tbin/mktemp"
+# win_case <stub directory> <signal> <exit status> <test name> [group]
+# With `group` the engine leads a process group of its own and the signal goes to
+# the whole group; the directory must then have been made in spite of it.
+win_case() {
+  local rc to
+  rm -f "$work"/win.*
+  fresh
+  [[ "${5:-}" != group ]] || set -m
+  PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  set +m
+  to=$bg
+  if [[ "${5:-}" == group ]]; then to="-$bg"; else : > "$work/win.made"; fi
+  wait_until test -e "$work/win.up"
+  kill "-$2" -- "$to"
+  sleep 0.3
+  : > "$work/win.go"
+  wait "$bg"
+  rc=$?
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+    ok "$4"
+  else
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+  fi
+}
+win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
+win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
+win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
+win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
+win_case "$tbin" TERM 143 "signal: TERM to the group as the launch directory is made ends the run without starting the command" group
+win_case "$tbin" HUP 129 "signal: HUP to the group as the launch directory is made ends the run without starting the command" group
+WIN_FAIL=1 win_case "$tbin" TERM 143 "signal: a launch directory that a signal kept from being made is tried once more" group
+
+# The command ends half a second after it was let go, so a second signal would
+# still be counted; it is let go too when no signal came.
+fresh
+bgrun once -- sh -c "trap 'echo TERM >> \"$work/once.sig\"' TERM; : > '$work/once.up'
+  while [ ! -e '$work/once.go' ] && kill -0 $$ 2>/dev/null; do sleep 0.1; done
+  sleep 0.5; exit 143"
+wait_until test -e "$work/once.up"
+kill -TERM "$bg"
+wait_until test -s "$work/once.sig"
+: > "$work/once.go"
+wait "$bg"
+rc=$?
+n=$(grep -c . "$work/once.sig" 2>/dev/null)
+[[ "$rc" == 143 && "$n" == 1 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command exactly once" || bad "signal: TERM while running reaches the command exactly once" "rc=$rc times=$n leases=$(leases)"
 
 fresh
 out=$(bash "$engine" run -- bash "$engine" run -- echo inner 2>&1)
@@ -1040,30 +1337,36 @@ sim_start && set_now 1000200 && wait_until sim_is 3 0 \
 sim_stop
 
 # picked <argv...>: the weight a run of argv from this repository gets after its
-# key was measured at 1, then the measured weight.
+# key was measured at PICKED_W (1 when unset), then the measured weight.
 picked() {
   ( cd "$repo_root" && . "$engine" && hq_conf_load && hq_store_init || exit 1
     O_KEY=""; O_DEVICE=""
     hq_derive "$@"
-    hq_weight_note "$O_KEY" 1 0.1 0.1
+    hq_weight_note "$O_KEY" "${PICKED_W:-1}" 0.1 0.1
     hq_weight_pick 무인 "$O_KEY" "" "$HQ_DECL_WEIGHT"
     printf '%s|%s' "$HQ_WEIGHT" "$(head -n 1 "$(hq_weight_file "$O_KEY")")" )
 }
 sim_fresh
-got=$(picked make check-push CHECK_PUSH_SECTIONS=1)
-[[ "$got" == "4|1" ]] && ok "declared: check-push weighs 4 whatever was measured" || bad "declared: check-push weighs 4 whatever was measured" "got [$got]"
+got=$(picked make check-items CHECK_PUSH_SECTIONS=1)
+[[ "$got" == "4|1" ]] && ok "declared: check-items weighs 4 whatever was measured" || bad "declared: check-items weighs 4 whatever was measured" "got [$got]"
+got=$(PICKED_W=6 picked npm ci)
+[[ "$got" == "1|6" ]] && ok "declared: npm ci weighs 1 whatever was measured" || bad "declared: npm ci weighs 1 whatever was measured" "got [$got]"
 got=$(picked make test)
 [[ "$got" == "1|1" ]] && ok "declared: a command with no declared weight takes the measured one" || bad "declared: a command with no declared weight takes the measured one" "got [$got]"
-for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
+for line in "make check-items" "make -s check-items CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
   got=$(clsw "$line")
   [[ "$got" == queued\ *"|4" ]] && ok "declared: $line weighs 4" || bad "declared: $line weighs 4" "got [$got]"
 done
-got=$(clsw "make check-push-verify")
-[[ "${got##*|}" == "" ]] && ok "declared: make check-push-verify has no declared weight" || bad "declared: make check-push-verify has no declared weight" "got [$got]"
+# check-push takes its own place in the queue, or runs on a remote host, so the
+# classifier leaves the make target alone.
+for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-push CHECK_PUSH_SECTIONS=1 CHECK_PUSH_GOALS=x" "make check-push-verify"; do
+  got=$(cls "$line")
+  [[ "$got" == "pass" ]] && ok "declared: $line is left out of the queue" || bad "declared: $line is left out of the queue" "got [$got]"
+done
 # The declared weights are the default job counts of the scripts they speak of.
 want=$(sed -nE 's/^CP_JOBS="\$\{CHECK_PUSH_JOBS:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/check-push.sh")
-got=$(awk '/^weight make .*check-(push|items)/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
-[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the check-push weights equal its default job count" || bad "declared: the check-push weights equal its default job count" "declared=[$got] default=[$want]"
+got=$(awk '/^weight make .*check-items/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
+[[ -n "$want" && "$got" == "$want" ]] && ok "declared: the check-items weights equal check-push.sh's default job count" || bad "declared: the check-items weights equal check-push.sh's default job count" "declared=[$got] default=[$want]"
 want=$(sed -nE 's/^ *local l="\$\{CC_TEST_GATE_LANES:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/test-gate.sh")
 got=$(awk '/^weight bash scripts\/test-gate\.sh / { print $NF }' "$repo_root/.cc-hostq" | sort -u)
 [[ -n "$want" && "$got" == "$want" ]] && ok "declared: the test-gate weight equals its default lane count" || bad "declared: the test-gate weight equals its default lane count" "declared=[$got] default=[$want]"
@@ -1181,6 +1484,267 @@ rc=$?
 [[ "$out" == lease=a-* && "$(cat "$work/cli.err")" != *"붙음"* && "$rc" == 0 ]] \
   && ok "serve: a lease written without role and top reads as role - and top -" || bad "serve: a lease written without role and top reads as role - and top -" "out=[$out] rc=$rc"
 srv_down
+
+# --- the engine: the duration record ----------------------------------------------------
+
+# durf <exact|family> <key>: the record's path. drec: its lines joined by `|`.
+# dur <exact|family> <key> <seconds>: writes a record of one sample.
+durf() { printf '%s/durations/%s/%s' "$CC_HOSTQ_DIR" "$1" "${2//\//%2F}"; }
+drec() { tr '\n' '|' < "$(durf "$1" "$2")" 2>/dev/null; }
+dur() {
+  mkdir -p "$CC_HOSTQ_DIR/durations/$1"
+  printf '%s\nsamples=%s\n' "$3" "$3" > "$(durf "$1" "$2")"
+}
+same() {
+  if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "got [$2] want [$3]"; fi
+}
+
+fresh
+dkey='/r/a|bash%20t.sh%20--sections%205'
+bash "$engine" run --key "$dkey" -- sh -c "echo 1000030 > '$nowf'" > /dev/null 2>&1
+same "duration: a run leaves its seconds" "$(drec exact "$dkey")" "30|samples=30|"
+same "duration: and leaves them for its family" "$(drec family '/r/a|bash%20t.sh')" "30|samples=30|"
+bash "$engine" run --key "$dkey" -- sh -c "echo 1000034 > '$nowf'; exit 3" > /dev/null 2>&1
+same "duration: a short or failed run is recorded too, the lower middle sample first" "$(drec exact "$dkey")" "4|samples=30 4|"
+
+fresh
+bgrun dsig --key 'r|sig' -- sleep 30
+wait_until is_n leases 1
+set_now 1000050
+kill -TERM "$bg"
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && ! -e "$CC_HOSTQ_DIR/durations" ]] && ok "duration: a run ended by a signal leaves none" || bad "duration: a run ended by a signal leaves none" "rc=$rc"
+
+# The stub `npm` moves the clock 50 seconds on and ends by itself.
+dbin="$work/dbin"
+mkdir -p "$dbin"
+printf '#!/bin/sh\necho 1000050 > "%s"\n' "$nowf" > "$dbin/npm"
+chmod +x "$dbin/npm"
+fresh
+( cd "$work/proj" && PATH="$dbin:$PATH" bash "$engine" run --key 'r|dev' -- npm run dev ) > /dev/null 2>&1
+[[ "$(now)" == 1000050 && ! -e "$CC_HOSTQ_DIR/durations" ]] && ok "duration: a dev server leaves none" || bad "duration: a dev server leaves none" "now=$(now)"
+set_now 1000000
+( cd "$work/proj" && PATH="$dbin:$PATH" bash "$engine" run --key 'r|unit' -- npm test ) > /dev/null 2>&1
+same "duration: the same stub run as a test leaves one" "$(drec exact 'r|unit')" "50|samples=50|"
+
+fresh
+hold --kind ci --key 'ci|own/app|ci|e2e'
+set_now 1000090
+bash "$engine" release --owner-pid "$holder"
+same "duration: release records the seconds since the admission" "$(drec exact 'ci|own/app|ci|e2e')" "90|samples=90|"
+[[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations/family" ]] && ok "duration: a CI job has no family" || bad "duration: a CI job has no family"
+drop "$holder"
+hold --key 'r|dead'
+set_now 1000200
+drop "$holder"
+bash "$engine" run --key 'r|next' -- true > /dev/null 2>&1
+[[ "$(leases)" == 0 && -e "$(durf exact 'r|next')" && ! -e "$(durf exact 'r|dead')" ]] \
+  && ok "duration: a reaped lease leaves none" || bad "duration: a reaped lease leaves none"
+
+fresh
+( . "$engine"; hq_store_init; for n in 50 10 40 20 30 60; do hq_dur_note k "$n"; done; hq_dur_note k -5; hq_dur_note k x )
+same "duration: the last five samples and their median" "$(drec exact k)" "30|samples=10 40 20 30 60|"
+
+# fam_case <name> <want> <key>
+fam_case() { same "family: $1" "$( . "$engine"; hq_family_key "$3"; printf '%s' "$HQ_FAMILY" )" "$2"; }
+fam_case "ends before an option" 'r|bash%20t.sh' 'r|bash%20t.sh%20--sections%205,7'
+fam_case "ends before an assignment" 'r|make%20check-push' 'r|make%20check-push%20X=1'
+fam_case "holds three words at most" 'r|a%20b%20c' 'r|a%20b%20c%20d'
+fam_case "is empty when it would be the key itself" '' 'r|npm%20test'
+fam_case "is empty with no word before the first option" '' 'r|-x%20y'
+fam_case "is empty for a CI job" '' 'ci|own/app|ci|e2e'
+fam_case "is empty for an acquire key" '' 'acquire|무인'
+fam_case "is empty for a key with no bar" '' 'gate/devop'
+long=$(printf 'x%.0s' $(seq 1 130))
+fam_case "is empty when a shortened key's last word is reached" '' "r|a%20${long:0:112}~12345"
+fam_case "holds the whole words of a shortened key" 'r|a%20b%20c' "r|a%20b%20c%20${long:0:110}~12345"
+
+# clock_case <zone> <want>: epoch 1000000 is 13:46:40 UTC.
+clock_case() { same "clock: zone [$1]" "$( . "$engine"; CC_CMDS_AUTOPILOT_TZ=$1; hq_clock 1000000 )" "$2"; }
+clock_case UTC 13:46
+clock_case z 13:46
+clock_case "" 22:46
+clock_case -08:30 05:16
+clock_case +14:00 03:46
+clock_case +15:00 22:46
+clock_case +09:60 22:46
+clock_case Asia/Seoul 22:46
+
+# --- the engine: the estimate ------------------------------------------------------------
+
+# queue_two: a lease of $lk taken at 1000000, a ticket of $tk put at 1000099 and
+# one of $mk at 1000100 (13:48:20 UTC), both held back by the load. Returns once
+# the last one has printed its first line, which goes to $first.
+queue_two() {
+  hold --weight 2 --key "$lk"
+  h1=$holder
+  set_load 9
+  set_now 1000099
+  bgrun eta1 --weight 2 --key "$tk" -- true
+  x1=$bg
+  wait_until is_n tickets 1
+  set_now 1000100
+  bgrun eta2 --weight 2 --key "$mk" -- true
+  x2=$bg
+  wait_until grep -q '줄에 섬' "$work/eta2.err"
+  first=$(head -n 1 "$work/eta2.err")
+}
+stop_two() {
+  kill -TERM "$x1" "$x2"
+  wait "$x1" "$x2" 2>/dev/null
+  drop "$h1"
+}
+lk='r|bash%20l.sh%20--a'
+tk='r|bash%20t.sh%20--a'
+mk='r|bash%20m.sh%20--a'
+
+fresh
+dur exact "$lk" 300
+dur exact "$tk" 120
+dur exact "$mk" 60
+dur family 'r|bash%20m.sh' 9999
+queue_two
+same "estimate: the first line adds the lease's time left and the ticket ahead" "$first" \
+  "hostq: 줄에 섬 — 앞 1개 · 예상 시작 13:54(6분 뒤) · 끝 13:55(7분 뒤) · 하나씩 돌 때 기준"
+set_now 1000160
+wait_until grep -q '^hostq: 대기 ' "$work/eta2.err"
+second=$(sed -n 2p "$work/eta2.err")
+same "estimate: the 60-second line carries it before the reason it waits" "$second" \
+  "hostq: 대기 60초 — 앞 1개 · 사용 무게 2/4 · load1 9 · 예상 시작 13:54(5분 뒤) · 끝 13:55(6분 뒤) · 하나씩 돌 때 기준 · 막힘 부하 선 6"
+ahead_of() { local v=${1#*— 앞 }; printf '%s' "${v%%개*}"; }
+same "estimate: both lines count the same runs ahead" "$(ahead_of "$first")" "$(ahead_of "$second")"
+stop_two
+
+fresh
+dur exact "$lk" 300
+dur exact "$mk" 60
+queue_two
+same "estimate: a ticket ahead with no record makes it a lower bound" "$first" \
+  "hostq: 줄에 섬 — 앞 1개 · 예상 시작 최소 3분 뒤(13:51 이후) · 끝 최소 4분 뒤(13:52 이후) · 근거 없는 실행 1개 · 하나씩 돌 때 기준"
+stop_two
+
+fresh
+dur exact "$lk" 50
+dur exact "$tk" 120
+dur exact "$mk" 60
+queue_two
+same "estimate: a lease past its record makes it a lower bound" "$first" \
+  "hostq: 줄에 섬 — 앞 1개 · 예상 시작 최소 2분 뒤(13:50 이후) · 끝 최소 3분 뒤(13:51 이후) · 근거 없는 실행 1개 · 하나씩 돌 때 기준"
+stop_two
+
+fresh
+dur exact "$lk" 300
+dur family 'r|bash%20t.sh' 120
+dur family 'r|bash%20m.sh' 60
+queue_two
+same "estimate: times taken from the family are counted as guesses" "$first" \
+  "hostq: 줄에 섬 — 앞 1개 · 예상 시작 13:54(6분 뒤) · 끝 13:55(7분 뒤) · 어림 2개(비슷한 명령의 기록) · 하나씩 돌 때 기준"
+stop_two
+
+fresh
+dur exact "$lk" 300
+dur exact "$tk" 120
+queue_two
+same "estimate: a run with no record of its own has no end" "$first" \
+  "hostq: 줄에 섬 — 앞 1개 · 예상 시작 13:54(6분 뒤) · 끝 모름(이 실행의 기록 없음) · 하나씩 돌 때 기준"
+stop_two
+
+fresh
+dur exact "$lk" abc
+dur exact "$tk" ""
+dur family 'r|bash%20m.sh' 60
+queue_two
+same "estimate: a record that is not a number counts as none" "$first" \
+  "hostq: 줄에 섬 — 앞 1개 · 예상 시작 최소 0분 뒤(13:48 이후) · 끝 최소 1분 뒤(13:49 이후) · 근거 없는 실행 2개 · 어림 1개(비슷한 명령의 기록) · 하나씩 돌 때 기준"
+stop_two
+
+fresh
+bash "$engine" run -- true > "$work/eta3.out" 2>&1
+[[ ! -s "$work/eta3.out" ]] && ok "estimate: a run admitted at the first try prints nothing" || bad "estimate: a run admitted at the first try prints nothing" "$(cat "$work/eta3.out")"
+
+# put_rec <leases|tickets> <name> <key> <role> <admitted>: a record by hand.
+put_rec() {
+  mkdir -p "$CC_HOSTQ_DIR/$1"
+  printf 'pid=1\nfp=x\nweight=2\ndevice=-\nkind=무인\nkey=%s\ncmd=c %s\narrived=1000040\nadmitted=%s\nrole=%s\ntop=-\n' \
+    "$3" "$2" "$5" "$4" > "$CC_HOSTQ_DIR/$1/$2"
+}
+fresh
+set_now 1000100
+put_rec leases a-1 'r|one%20--a' - 1000000
+put_rec leases a-2 'r|two%20--a' - 1000000
+put_rec leases a-3 'r|three' - 1000000
+put_rec leases a-4 'r|four' - 1000000
+put_rec leases a-5 'r|one%20--a' - ""
+put_rec leases a-6 'r|one%20--a' serve 1000000
+put_rec tickets b-1 'r|one%20--a' - ""
+dur exact 'r|one%20--a' 300
+dur family 'r|two' 300
+dur exact 'r|four' 99
+st=$(bash "$engine" status 2>&1)
+lease_line() { printf '리스 %s · 출처 무인 · 소유 pid 1 · 무게 2 · 장치 - · 입장 %s초 전 · 예상 끝 %s · c %s' "$1" "$2" "$3" "$1"; }
+line_of() { printf '%s\n' "$st" | grep "^$1 "; }
+same "status: a lease shows when it ends" "$(line_of '리스 a-1')" "$(lease_line a-1 100 '13:52(4분 뒤)')"
+same "status: an end taken from the family is marked" "$(line_of '리스 a-2')" "$(lease_line a-2 100 '13:52(4분 뒤, 어림)')"
+same "status: a lease with no record" "$(line_of '리스 a-3')" "$(lease_line a-3 100 '모름(기록 없음)')"
+same "status: a lease past its record" "$(line_of '리스 a-4')" "$(lease_line a-4 100 '모름(기록보다 오래 돎)')"
+same "status: a lease with no admission time" "$(line_of '리스 a-5')" "$(lease_line a-5 '?' '모름(입장 시각 없음)')"
+same "status: a dev server's lease" "$(line_of '리스 a-6')" "$(lease_line a-6 100 '해당 없음(서버)')"
+same "status: a ticket line has no estimate" "$(line_of '표 b-1')" "표 b-1 · 출처 무인 · 무게 2 · 장치 - · 대기 60초 · c b-1"
+# 200 seconds left of each of the two known leases; three leases tell nothing
+# and the dev server is left out.
+same "estimate: a dev server is left out, a lease with no admission time is not" \
+  "$( . "$engine"; hq_conf_load; hq_eta_text b-1 'r|one%20--a' )" \
+  "예상 시작 최소 6분 뒤(13:55 이후) · 끝 최소 11분 뒤(14:00 이후) · 근거 없는 실행 3개 · 어림 1개(비슷한 명령의 기록) · 하나씩 돌 때 기준"
+out=$( . "$engine"; hq_conf_load; hq_eta_text b-9 'r|one%20--a' )
+rc=$?
+[[ "$rc" != 0 && -z "$out" ]] && ok "estimate: a ticket not in the queue has none" || bad "estimate: a ticket not in the queue has none" "rc=$rc [$out]"
+
+# release_case <what the lease has> <key> <role> <admitted>: released 50 seconds
+# after an admission at 1000000, the lease leaves no duration record.
+release_case() {
+  fresh
+  set_now 1000050
+  put_rec leases a-1 "$2" "$3" "$4"
+  bash "$engine" release --owner-pid 1
+  [[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations" ]] \
+    && ok "duration: release of a lease with $1 leaves none" || bad "duration: release of a lease with $1 leaves none" "leases=$(leases)"
+}
+release_case "no key" "" - 1000000
+release_case "the serve role" 'r|rel' serve 1000000
+release_case "no admission time" 'r|rel' - ""
+release_case "an admission time that is not a number" 'r|rel' - x
+
+# The wait loop alone, its estimate failing: refused twice, 60 seconds apart.
+fresh
+out=$( . "$engine"; hq_conf_load; tries=0
+  hq_eta_text() { printf 'half'; return 1; }
+  hq_lock() { :; }
+  hq_unlock() { :; }
+  hq_try_admit() {
+    HQ_AHEAD=2; HQ_USED=1; tries=$((tries + 1))
+    [ "$tries" -lt 2 ] || set_now 1000060
+    [ "$tries" -ge 3 ]
+  }
+  O_KEY=k
+  hq_wait 2>&1
+  echo "rc=$?" )
+same "estimate: one that fails is left out and the wait goes on" "$out" \
+  $'hostq: 줄에 섬 — 앞 2개\nhostq: 대기 60초 — 앞 2개 · 사용 무게 1/4 · load1 0.1 · 막힘 없음\nrc=0'
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR"
+echo x > "$CC_HOSTQ_DIR/durations"
+out=$(bash "$engine" run --key wk -- sh -c "echo 1000030 > '$nowf'; exit 3" 2>&1)
+rc=$?
+[[ "$rc" == 3 && -z "$out" && "$(cat "$CC_HOSTQ_DIR/durations")" == x ]] \
+  && ok "duration: a store that cannot hold records changes neither the exit status nor the output" || bad "duration: a store that cannot hold records changes neither the exit status nor the output" "rc=$rc [$out]"
+same "duration: the weight record keeps its two lines" "$(rec wk)" "1|samples=1|"
+rm -f "$CC_HOSTQ_DIR/durations"
+dur exact wk abc
+bash "$engine" run --key wk -- sh -c "echo 1000037 > '$nowf'; exit 3" > /dev/null 2>&1
+rc=$?
+same "duration: a damaged record is written anew" "$rc $(drec exact wk)" "3 7|samples=7|"
 
 # --- status --------------------------------------------------------------------------
 
@@ -1341,9 +1905,9 @@ rc=$?
 
 # --- the session hook ------------------------------------------------------------------
 # Each case feeds hooks/hostq-pretool.sh one Bash tool payload and checks its
-# exit code and output. The commands are data, never run. The payload's cwd is
-# a directory with a `.git` of its own, so no `.cc-hostq` of this repository
-# is read.
+# exit code and output. The commands are data, never run. Unless a case names
+# another, the payload's cwd is a directory with a `.git` of its own, so no
+# `.cc-hostq` of this repository is read.
 
 hook_sh="$repo_root/plugins/cc-cmds/hooks/hostq-pretool.sh"
 hroot="$repo_root/plugins/cc-cmds"
@@ -1352,10 +1916,10 @@ mkdir -p "$hrepo/.git"
 hq_w="bash \"$hroot/hostq/hostq.sh\" run --"
 hkstore="$work/hkq"
 
-# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>]: one hook
-# input; `-` leaves that key out of tool_input.
+# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>] [<cwd>]:
+# one hook input; `-` leaves that key out of tool_input.
 payload() {
-  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "$hrepo" '
+  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "${5:-$hrepo}" '
     {tool_name: "Bash", cwd: $d,
      tool_input: ({command: $c}
        + (if $bg == "-" then {} else {run_in_background: ($bg == "true")} end)
@@ -1439,6 +2003,12 @@ run_case "감싸지 않은 npm run dev 는 고친 명령과 함께 거부한다"
 run_case "감싼 npm run dev 의 백그라운드 호출은 들인다" empty "" "$(payload "$hq_w npm run dev" true 7200000)"
 run_case "감싼 npm run dev 의 전면 호출은 거부한다" deny '7200000' "$(payload "$hq_w npm run dev" false 600000)"
 run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
+for line in "make check-push-verify" "bash scripts/test-gate.sh --sections 5 --estimate"; do
+  run_case "이 레포의 $line 는 감싸지 않아도 들인다" empty "" "$(payload "$line" false 120000 "" "$repo_root")"
+done
+line="bash scripts/test-gate.sh --sections 5"
+run_case "이 레포의 test-gate 섹션 실행은 감싸지 않으면 거부한다" deny "$hq_w $line" \
+  "$(payload "$line" true 7200000 "" "$repo_root")"
 run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
 : > "$hkstore/hook.log"
 run_case "키가 없으면 그 키의 검사만 건너뛴다" empty "" "$(payload "$hq_w make test")"
