@@ -363,6 +363,33 @@ new_run R-s6; halt_record
 STATE_AGE=0 state_is '정지 기록만 남은 런은 시간 갈래 — 막 자랐으면 진행중' 진행중 ''
 STATE_AGE=200 state_is '정지 기록만 남은 런은 시간 갈래 — stall 을 넘으면 정지경고' 정지경고 ''
 
+# --- 지문 창 ---------------------------------------------------------------
+window_reads() {
+  # window_reads <open|no> — the live count and then the verdict on the current
+  # run, with every fingerprint `ps` noted in $WORK/ps-calls.
+  : > "$WORK/ps-calls"
+  (
+    ps() { printf 'x\n' >> "$WORK/ps-calls"; command ps "$@"; }
+    [ "$1" = no ] || cc_fingerprint_window_open
+    cc_live_stages_into n "$FX_RUN_DIR"
+    cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW" > /dev/null
+    printf '%s:%s' "$n" "$CC__RL_VERDICT"
+  )
+}
+new_run R-fw; fx_stage_live S1
+check '창 밖에서는 물을 때마다 ps 를 부름' "$(window_reads no):$(grep -c x "$WORK/ps-calls")" '1:스테이지:3'
+check '창 안에서는 한 pid 의 ps 가 한 번' "$(window_reads open):$(grep -c x "$WORK/ps-calls")" '1:스테이지:1'
+wait_holder >/dev/null 2>&1 & FW_PID=$!
+printf '%s\n%s\n' "$FW_PID" "$(cc_proc_fingerprint "$FW_PID")" > "$FX_RUN_DIR/shift.live"
+rm -f "$FX_RUN_DIR"/S1.*
+cc_fingerprint_window_open
+cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW" > /dev/null; fw_first=$CC__RL_VERDICT
+kill "$FW_PID" 2>/dev/null; wait "$FW_PID" 2>/dev/null
+cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW" > /dev/null
+check '창 안에서 끝난 프로세스는 곧바로 죽음' "$fw_first:$CC__RL_VERDICT" '직접작업:죽음'
+cc_fingerprint_window_close
+check '창을 닫으면 담아 둔 지문이 없음' "$CC__FW_OPEN:${#CC__FW_PIDS[@]}" '0:0'
+
 # 살아 있는 증거가 하나라도 있으면 닫을 수 있는 판별이 나오지 않는다.
 for ev in stage waiter shift relay supervised; do
   new_run "R-live-$ev"

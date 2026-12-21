@@ -964,7 +964,7 @@ failover_clock_note() {
   if [ "${1:-}" = probe ]; then
     at=$W_FO_AT; last=$W_FO_LAST; prev_at=$W_FO_PREV; held=$W_FO_HELD
   else
-    at=$(cc_failover_wait_resume "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true)
+    cc_failover_wait_resume_into at "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true
     { IFS= read -r last; IFS= read -r prev_at; IFS= read -r held; } 2>/dev/null < "$f" || :
     # A DELEGATED PASS runs only on a change or a deadline, so the last pass can
     # lie far back while the daemon watched the run all along. `--alive-at` is
@@ -1236,8 +1236,12 @@ beat() {
   #
   # The judgment reads are also kept in `W_*`, the memory the probe cycle
   # publishes from (`probe_beat`).
+  #
+  # The fingerprint window opened here is closed by `beat_publish`, so the count
+  # below and the verdict there ask `ps` about each stage once.
   watch_self_marks
   ledger_idle_read
+  cc_fingerprint_window_open
   cc_live_stages_into live "$RUN_DIR"
   # A STAGE WAITING FOR AN ACCOUNT HAS NO PROCESS YET, so `live` does not see
   # it, and a run whose only work is that wait is not silent: its supervisor or
@@ -1267,8 +1271,12 @@ beat_publish() {
   # another. It is read from the ledger itself and not from the excerpt, because
   # it asks for the unresolved blocks and the halt records. A verdict that could
   # not be had is `불명`, and the arms then judge on their own clocks.
-  W_ALIVE=$(cc_run_liveness "$RUN_DIR" "$LEDGER" "$1" 2>/dev/null) || W_ALIVE=""
-  W_ALIVE=${W_ALIVE%%$'\t'*}
+  #
+  # ASKED IN THIS SHELL AND NOT IN A `$( )`, so that what it parses of the ledger
+  # stays in the pass's memo for the block set and the run state read after it.
+  W_ALIVE=""
+  if cc_run_liveness "$RUN_DIR" "$LEDGER" "$1" >/dev/null 2>&1; then W_ALIVE=$CC__RL_VERDICT; fi
+  cc_fingerprint_window_close
   [ -n "$W_ALIVE" ] || W_ALIVE=불명
 
   # Positive heartbeat. Says the watcher is alive, which is what makes its
@@ -1450,7 +1458,7 @@ pass() {
   # the time they are made: on a loaded host a pass takes seconds, and a
   # threshold that fell between an arm's judgment and the offer was neither
   # fired nor offered, so its banner waited for the next scheduled full pass.
-  local pass_t0 alive_skip=0
+  local pass_t0 alive_skip=0 run_st
   watch_now_into pass_t0
   # WHICH READER TAKES THE EXCERPT (`ledger_view_make`). A reader takes it when
   # it picks its rows by their head mark from kinds other than `자율 승인` and
@@ -1503,10 +1511,10 @@ pass() {
   # in between reads 종단 and wins the claim. The sentence is read from `done`
   # for that reason: a fixed clean-finish sentence here would take a boundary's
   # or an invalidation's only `ended` and say something else.
-  # The unresolved set is read here, before the run state, so the state's
-  # subshell and the arms below take the pass's one parse of it.
+  # The unresolved set and the run state take the pass's one parse of the ledger.
   cc_unresolved_blocked_into ub "$LEDGER"
-  if [ "$(cc_run_state "$RUN_DIR" "$LEDGER" "$STALL")" = "종단" ] && cc_notify_claim_ended; then
+  cc_run_state_into run_st "$RUN_DIR" "$LEDGER" "$STALL"
+  if [ "$run_st" = "종단" ] && cc_notify_claim_ended; then
     announce "런이 종단했습니다 — 더 진행할 것이 없습니다" \
              "아침 보고서를 확인하세요 — 이 스크립트는 아무것도 재개하지 않습니다"
     cc_notify_fire ended "$(cc_notify_ended_text "$RUN_DIR")" || true

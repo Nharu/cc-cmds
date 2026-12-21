@@ -1319,20 +1319,27 @@ cc_failover_wait_resume() {
   printf '%s' "$at"
 }
 
-cc_failover_wait_resume_into() {
-  # cc_failover_wait_resume_into <var> <ledger> — `cc_failover_wait_resume`,
-  # set into <var>. The file is still read by one `awk`; the `재개 시각` field
-  # of the row it finds — the last `|`-separated field after the first that
-  # starts with `재개 시각=` once its blanks and tabs are trimmed — is taken out
-  # by expansions, and the stamp is converted by `cc_iso_to_epoch_into`.
-  local __fw_r __fw_rest __fw_f __fw_at="" __fw_tab=$'\t'
-  printf -v "$1" '%s' ""
-  [ -n "${2:-}" ] && [ -f "$2" ] || return 0
-  __fw_r=$(LC_ALL=C awk '
+cc__failover_row() {
+  # cc__failover_row <ledger> — the last `계정 이전` row after the last `handoff`
+  # row, or nothing.
+  LC_ALL=C awk '
     /^- `handoff` / { r = "" }
     /^- `계정 이전` / { r = $0 }
     END { printf "%s", r }
-  ' "$2" 2>/dev/null || true)
+  ' "$1" 2>/dev/null || true
+}
+
+cc_failover_wait_resume_into() {
+  # cc_failover_wait_resume_into <var> <ledger> — `cc_failover_wait_resume`,
+  # set into <var>. The file is still read by one `awk`, once per ledger inside a
+  # parse-memo window; the `재개 시각` field of the row it finds — the last
+  # `|`-separated field after the first that starts with `재개 시각=` once its
+  # blanks and tabs are trimmed — is taken out by expansions, and the stamp is
+  # converted by `cc_iso_to_epoch_into`.
+  local __fw_r __fw_rest __fw_f __fw_at="" __fw_tab=$'\t'
+  printf -v "$1" '%s' ""
+  [ -n "${2:-}" ] && [ -f "$2" ] || return 0
+  cc__memo_capture __fw_r cc__failover_row "$2"
   case "$__fw_r" in *" | 결과=대기 | "*) : ;; *) return 0 ;; esac
   __fw_rest=${__fw_r#*|}
   while :; do
@@ -1777,8 +1784,21 @@ cc__proc_fingerprint_into() {
         __cc_hit=1
       fi ;;
   esac
+  local __cc_j=0
+  if [ "$__cc_hit" = 0 ] && [ "$CC__FW_OPEN" = 1 ]; then
+    while [ "$__cc_j" -lt "${#CC__FW_PIDS[@]}" ]; do
+      if [ "${CC__FW_PIDS[$__cc_j]}" = "${2:-}" ]; then
+        __cc_ps=${CC__FW_VALS[$__cc_j]}; __cc_hit=1; break
+      fi
+      __cc_j=$((__cc_j + 1))
+    done
+  fi
   if [ "$__cc_hit" = 0 ]; then
     __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+    if [ "$CC__FW_OPEN" = 1 ] && [ -n "$__cc_ps" ]; then
+      __cc_j=${#CC__FW_PIDS[@]}
+      CC__FW_PIDS[$__cc_j]=$2; CC__FW_VALS[$__cc_j]=$__cc_ps
+    fi
   fi
   read -r -a __cc_w <<< "$__cc_ps" || :
   if [ "${#__cc_w[@]}" -gt 0 ]; then
@@ -1787,6 +1807,22 @@ cc__proc_fingerprint_into() {
     printf -v "$1" '%s' ""
   fi
 }
+
+# THE FINGERPRINT WINDOW. The watcher counts the live stages and then asks for
+# the run's liveness verdict, and both ask `ps` about the same pids moments
+# apart. Between `cc_fingerprint_window_open` and `cc_fingerprint_window_close` a
+# pid already asked about is answered from the first `ps`. What is kept is the
+# pid's start time, which does not change while the process lives, and never a
+# verdict: every liveness test still asks `kill -0` first, so a process that
+# exits inside the window reads as dead. A long-lived reader closes the window as
+# soon as the two reads are done, because a pid can be reused later; opening one
+# starts it empty.
+CC__FW_OPEN=0
+CC__FW_PIDS=(); CC__FW_VALS=()
+
+cc_fingerprint_window_open() { CC__FW_PIDS=(); CC__FW_VALS=(); CC__FW_OPEN=1; }
+
+cc_fingerprint_window_close() { CC__FW_OPEN=0; CC__FW_PIDS=(); CC__FW_VALS=(); }
 
 # THE PROCESS-TABLE MEMO. A one-shot reader that judges every run of a session
 # index — the status line, and the pane through it — asked `ps` once per live

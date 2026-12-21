@@ -1122,7 +1122,7 @@ else
     fx_age_file "$FX_LEDGER" 5000
     ba_now=$(date -u +%s)
     ba_sh=$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | cut -f1,2 | tr '\t' ' ')
-    ba_py=$(port port liveness"$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | tr '\t' ' ')
+    ba_py=$(port port liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | tr '\t' ' ')
     ba_line=$(fx_statusline_stdin "sess-ba-$ba_i" | CC_SL_PANE_FIELDS=1 bash "$SL")
     ba_col=$(printf '%s\n' "$ba_line" | awk -F'\t' '$1 == "cc-sl" { print $10; exit }')
     ba_st=$(shell_state "$FX_RUN_DIR" "$FX_LEDGER")/$(port state "$FX_RUN_DIR" "$FX_LEDGER")/$(port model-state "$FX_RUN_DIR")
@@ -1170,7 +1170,7 @@ BASES
   fx_mkrun ba-noledger; rm -f "$FX_LEDGER"
   ba_now=$(date -u +%s)
   check "생존 근거 원장없음 — 포트가 셸과 같은 불명을 낸다" \
-    "$(port port liveness"$FX_RUN_DIR" "$FX_LEDGER" "$ba_now")" \
+    "$(port port liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now")" \
     "$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | cut -f1,2)"
   check "생존 근거 원장없음 — 그 답이 불명이다" \
     "$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | cut -f1)" "불명"
@@ -1184,7 +1184,7 @@ BASES
     # de_case <설명> <기대 상태> — the current $de_man against the current run.
     local sh rc=0 py want
     sh=$(cc_run_deadline_epoch "$FX_RUN_DIR" "$de_man") || rc=$?
-    py=$(port port deadline"$FX_RUN_DIR" "$de_man")
+    py=$(port port deadline "$FX_RUN_DIR" "$de_man")
     if [ "$2" = 있음 ]; then want="0 $sh"; else want="1 -"; fi
     check "실효 마감 $1 — 포트의 상태가 $2 다" "${py%%$'\t'*}" "$2"
     check "실효 마감 $1 — 포트의 값이 셸의 종료 코드·출력과 맞는다" "$rc ${py#*$'\t'}" "$want"

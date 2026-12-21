@@ -739,7 +739,9 @@ sl_render() {
 # observer (`observer.py`) runs this same script with `CC_SL_FACTS_OUT=1` and
 # keeps its output as `observer/sl/<sid>.facts`. That block is used only when
 # its first line is `cc-sl-facts 1`, every key it names is one this reader
-# knows, no key this reader draws from is missing, every input key — this script's path as invoked, the session id, the
+# knows, no key this reader draws from is missing (`wait` and `alive` are
+# written only when they have a value, and their absence is the empty one),
+# every input key — this script's path as invoked, the session id, the
 # transcript path and the environment values that change what the selection
 # sees — equals this call's, the observer's pid answers, and the clock is
 # before its `expires`. Anything else falls through to the direct path with the
@@ -855,7 +857,8 @@ sl_fast() {
       k=""; v=""
     done
   } 2>/dev/null < "$f" || return 1
-  [ "$seen" = 1073741823 ] || return 1
+  # Every key but `wait` and `alive`, which a block carries only with a value.
+  [ $((seen & 268435455)) = 268435455 ] || return 1
   for v in "$f_expires" "$grew" "$hb" "$f_start" "$f_breset"; do
     case "$v" in *[!0123456789]*) return 1 ;; esac
   done
@@ -1691,12 +1694,15 @@ sl_facts_emit() {
   sl_fx_add hb "$hb";           sl_fx_add wpid "$sl_wpid"
   sl_fx_add bshort "$SL_BORROW_SHORT"; sl_fx_add bdetail "$bdetail"
   sl_fx_add breset "$breset";   sl_fx_add bmdhm "$bmdhm"
-  sl_fx_add wait "$best_wait";  sl_fx_add alive "$best_alive"
+  # An absent `wait` or `alive` is the empty value.
+  t=28
+  [ -z "$best_wait" ]  || { sl_fx_add wait "$best_wait";   t=$((t + 1)); }
+  [ -z "$best_alive" ] || { sl_fx_add alive "$best_alive"; t=$((t + 1)); }
   # Every line is one key and one value: a second tab or any newline beyond the
   # ones written above would be read as something else.
   n=0; v=$out
   while [ "${v#*$'\n'}" != "$v" ]; do v=${v#*$'\n'}; n=$((n + 1)); done
-  [ "$n" = 30 ] || return 0
+  [ "$n" = "$t" ] || return 0
   v=$out
   while [ -n "$v" ]; do
     t=${v%%$'\n'*}
