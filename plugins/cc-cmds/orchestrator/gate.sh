@@ -197,12 +197,16 @@
 #                    token: `마감` while its driver is alive, `해당없음` once it
 #                    stopped or cannot be observed; nothing otherwise
 #   gate.sh end-abandoned --manifest <path> --cause <이어받음|포기>
-#                    [--successor <run id>]
+#                    [--successor <run id>] [--by-fleet]
 #                    closes a run another run took over or a person gave up:
 #                    `done` and one end row (`재킥 원인=해당없음`, `종료 부류`
 #                    the cause). The seat in the person's turn and a kickoff
 #                    taking over an earlier run call it; a stage or a shift is
-#                    refused, and so is a run with a live shift or stage
+#                    refused, and so is a run with a live shift or stage.
+#                    `--by-fleet` goes with `--cause 포기` alone and marks the
+#                    fleet's closing job as the caller: the close verdict is
+#                    judged again and anything but `닫음` is refused (3), the
+#                    row says the fleet closed the run, and no banner is raised
 #   gate.sh drain-release --manifest <path>
 #                    the seat's recovery of a blocked drain: runs no drain,
 #                    moves the unit `drain-blocked` names to
@@ -26375,6 +26379,9 @@ gate_main() {
   # router, the same way: only the argv flag sets it, and only `act --kind
   # skill --resume` takes it.
   GATE_LIMIT_DELEGATE=""
+  # The marker of a close the fleet's closing job makes, the same way: only the
+  # argv flag sets it, and only `end-abandoned --cause 포기` takes it.
+  GATE_END_BY_FLEET=""
   # The trigger a review dispatch declares and the reason a `라우터 판단` one
   # gives, the same way: only the argv flags set them, and only `act`/`plan
   # --kind skill` of a review takes them.
@@ -26491,6 +26498,9 @@ gate_main() {
       --request)         request="$2"; shift 2 ;;
       --cause)           end_cause="$2"; shift 2 ;;
       --successor)       end_successor="$2"; shift 2 ;;
+      # `fleet-close.sh` looks for this label's spelling in a run's pinned copy
+      # to tell a copy that takes the flag from one that does not.
+      --by-fleet)        GATE_END_BY_FLEET=1; shift ;;
       --record)          sa_record="$2"; shift 2 ;;
       --document)        dc_doc="$2"; shift 2 ;;
       --open)            df_open=1; df_seen=1; shift ;;
@@ -26730,6 +26740,22 @@ gate_main() {
       *) printf 'gate: --cause is used only with end-abandoned and defect-fix (verb received: %s)\n' "$verb" >&2
          exit 2 ;;
     esac
+  fi
+  # The fleet closes a run nobody works on any more. It cannot know that
+  # another run took one over, so the flag goes with `포기` alone.
+  if [ -n "$GATE_END_BY_FLEET" ]; then
+    if [ "$verb" != "end-abandoned" ]; then
+      printf 'gate: --by-fleet is used only with end-abandoned (verb received: %s)\n' "$verb" >&2
+      exit 2
+    fi
+    if [ "$end_cause" != "포기" ]; then
+      printf 'gate: --by-fleet is used only with --cause 포기 (cause received: %s)\n' "${end_cause:-(없음)}" >&2
+      exit 2
+    fi
+    if [ -n "$end_successor" ]; then
+      printf 'gate: --by-fleet is not used with --successor\n' >&2
+      exit 2
+    fi
   fi
   if [ -n "$dc_doc" ] && [ "$verb" != "decision-collect" ] && [ "$verb" != "residual-check" ]; then
     printf 'gate: --document is used only with decision-collect and residual-check (verb received: %s)\n' "$verb" >&2
@@ -27726,9 +27752,9 @@ gate_main() {
       gate_verb_end_overdue
       ;;
     end-abandoned)
-      # Writing, and the writer is the seat in the person's turn or a kickoff
-      # taking over this run: the run did not end at any boundary, so no
-      # acting path reaches an end row for it.
+      # Writing, and the writer is the seat in the person's turn, a kickoff
+      # taking over this run, or the fleet's closing job: the run did not end
+      # at any boundary, so no acting path reaches an end row for it.
       gate_verb_end_abandoned "$end_cause" "$end_successor"
       ;;
     drain-release)
@@ -51804,8 +51830,16 @@ gate_successor_notice() {
 
 readonly GATE_REKICK_CAUSES="마감 천장 무진전 사이클예산 표면이동 연기마감 결함 외부대기 판단정지 대상미선언 슬라이싱 시각승인대기 말단상한 P0잔존 해당없음"
 
+gate_rekick_cause_count() {
+  # gate_rekick_cause_count — how many tokens `GATE_REKICK_CAUSES` holds.
+  # shellcheck disable=SC2086
+  set -- $GATE_REKICK_CAUSES
+  printf '%s' "$#"
+}
+
 gate_rekick_cause_ok() {
-  # gate_rekick_cause_ok <토큰> — true when the token is one of the fifteen.
+  # gate_rekick_cause_ok <토큰> — true when the token is one of
+  # `GATE_REKICK_CAUSES`.
   # `외부대기` is the end of a run stopped on an implement stage's
   # `Step 1 외부 선행 미충족` halt, which waits on the world rather than on a
   # defect of the plugin.
@@ -52028,7 +52062,7 @@ gate_end_row() {
   # that reads the token reads the run as still going.
   local std="$1" why="$2" cause="$3" ekind="${4:-}" fp="${5:-}" _why_free _p0
   if ! gate_rekick_cause_ok "$cause"; then
-    warn "rekick cause '$cause' is not one of the fourteen closed tokens — this is a defect in the gate"
+    warn "rekick cause '$cause' is not one of the $(gate_rekick_cause_count) closed tokens — this is a defect in the gate"
     return 1
   fi
   # THE ONE SITE THAT WRITES `P0잔존`. Every ending of both executors reaches
@@ -52138,7 +52172,7 @@ gate_end_run() {
   local cause="${3:-}" ekind="${4:-}" fp="${5:-}" line="${6:-}"
   [ -n "$cause" ] || cause=$(gate_end_cause_of "$name")
   if ! gate_rekick_cause_ok "$cause"; then
-    warn "rekick cause '$cause' is not one of the fourteen closed tokens — this is a defect in the gate"
+    warn "rekick cause '$cause' is not one of the $(gate_rekick_cause_count) closed tokens — this is a defect in the gate"
     return 1
   fi
   # The `done` line says what the ending row will say. `gate_end_row` turns an
@@ -52178,7 +52212,10 @@ gate_end_run() {
   gate_end_row "$name" "$why" "$cause" "$ekind" "$fp"
   gate_successor_notice "$ekind"
   warn "boundary $name ends the run — $why"
-  if cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
+  # The fleet closes up to three runs an hour with nobody at the desk. The
+  # ending row, the close log and the night summary say it, not a banner.
+  if [ -z "${GATE_END_BY_FLEET:-}" ] \
+     && cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
     # `ended` is the event kind the run's other terminal points already use. A
     # kind outside the notifier's closed set raises nothing at all, so a banner
     # spelled for this one caller would be a banner that never arrives.
@@ -52415,15 +52452,24 @@ gate_verb_end_abandoned() {
   # `해당없음` is the token that sends a reader to a person. `종료 부류` is free
   # beside it and says which of the two this was.
   #
-  # ONLY THE SEAT IN THE PERSON'S TURN, OR A KICKOFF TAKING OVER, MAY CALL IT.
-  # Both are outside every stage and every shift, so a call carrying a stage's
-  # or a shift's marker is refused: neither of those knows that a person gave
-  # up or that another run took over, and an end they wrote would be a guess.
+  # ONLY THE SEAT IN THE PERSON'S TURN, A KICKOFF TAKING OVER, OR THE FLEET'S
+  # CLOSING JOB MAY CALL IT. All three are outside every stage and every shift,
+  # so a call carrying a stage's or a shift's marker is refused: neither of
+  # those knows that a person gave up or that another run took over, and an end
+  # they wrote would be a guess.
+  #
+  # THE FLEET'S CALL (`--by-fleet`) IS JUDGED AGAIN HERE. Nobody decided to give
+  # that run up; what allows the close is that its deadline passed, nothing is
+  # alive, no approval is open and no halt record is unanswered. So this copy
+  # reads `cc_run_close_verdict` itself, and anything but `닫음` writes nothing.
+  # The rationale opens with `함대가 닫음`, which is how a reader tells the row
+  # from a person's. An ending row already there answers 0 before the verdict is
+  # read, as it does for every other caller.
   #
   # A LIVE SHIFT OR STAGE IS REFUSED, and nothing is written. Something is
   # still working in that run, so it has not been abandoned — whoever is
   # closing it has to stop that first, or wait for it.
-  local cause="$1" succ="${2:-}" why live
+  local cause="$1" succ="${2:-}" why live verdict
   gate_end_abandoned_args_ok "$cause" "$succ" || return $?
   live=$(cc_live_stages "$RUN_DIR" 2>/dev/null || printf 0)
   live=$(( ${live:-0} + $(cc_waiting_fresh_count "$RUN_DIR" "${LEDGER:-}" 2>/dev/null || printf 0) ))
@@ -52435,6 +52481,15 @@ gate_verb_end_abandoned() {
     이어받음) why="다른 런이 이 런을 이어받았다${succ:+ — 후계 런 $succ}" ;;
     포기)     why="사람이 이 런을 포기했다" ;;
   esac
+  if [ -n "${GATE_END_BY_FLEET:-}" ]; then
+    if gate_has_row '자율 승인' '| 결정=종료 |'; then return 0; fi
+    verdict=$(cc_run_close_verdict "$RUN_DIR" "${LEDGER:-}" "$MANIFEST") || verdict=""
+    if [ "$verdict" != "닫음" ]; then
+      warn "함대 닫기 거절 — 종결 판정이 ${verdict:-판독불가} 이다"
+      return "$GATE_EXIT_RULE"
+    fi
+    why="함대가 닫음 — 마감 경과·생존 없음·열린 승인 없음·답 없는 정지 기록 없음"
+  fi
   gate_end_run_synced "$cause" "$why" 해당없음 "$cause"
 }
 

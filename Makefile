@@ -615,6 +615,7 @@ ORCH_TESTS := \
 	scripts/test-liveness-agreement.sh \
 	scripts/test-run-liveness.sh \
 	scripts/test-fleet-census.sh \
+	scripts/test-fleet-close.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \

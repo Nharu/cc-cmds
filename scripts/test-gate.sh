@@ -6741,6 +6741,18 @@ pre_sb() {
       | grep -c . || true
   }
 
+  # 종료 동사 end-abandoned 를 재는 38-5d 와 38-5e 가 함께 쓰는 넷.
+  sd_new() {  # sd_new <라벨> — 마감이 미래인 sb 픽스처를 만들고 런을 연다.
+    sb_new "$1" 선머지후리뷰
+    SAH >/dev/null
+    mkdir -p "$SA_RUN"
+  }
+  sd_end() { sag end-abandoned --manifest "$SA_MANIFEST" "$@"; }
+  sd_row() {  # sd_row — 마지막 종료 행
+    { grep -F '`자율 승인`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -F '| 결정=종료 |' || true; } | tail -1
+  }
+  sd_done() { if [ -s "$SA_RUN/done" ]; then printf 있음; else printf 없음; fi; }
+
   sb_target_field() {
     # sb_target_field <키> <값> — 대상 행의 한 필드를 바꾸고 대상 맵 다이제스트를
     # 다시 계산한다. 그 필드들은 대상 행에 살아 다이제스트와 함께 움직이므로,
@@ -51001,17 +51013,6 @@ check "5c: 표면 이동 행만 있는 런에는 아무것도 쓰지 않는다" 
 # 그 런에 done 과 종료 행 하나를 쓰고, 재킥 원인은 해당없음, 무슨 일이었는지는
 # 종료 부류가 싣는다. 부르는 것은 좌석이나 킥오프뿐이고, 무언가 아직 도는 런은
 # 버려진 런이 아니므로 아무것도 쓰지 않고 거절한다.
-sd_new() {  # sd_new <라벨> — 마감이 미래인 sb 픽스처를 만들고 런을 연다.
-  sb_new "$1" 선머지후리뷰
-  SAH >/dev/null
-  mkdir -p "$SA_RUN"
-}
-sd_end() { sag end-abandoned --manifest "$SA_MANIFEST" "$@"; }
-sd_row() {  # sd_row — 마지막 종료 행
-  { grep -F '`자율 승인`' "$SA_LEDGER" 2>/dev/null || true; } | { grep -F '| 결정=종료 |' || true; } | tail -1
-}
-sd_done() { if [ -s "$SA_RUN/done" ]; then printf 있음; else printf 없음; fi; }
-
 sd_new '5d 포기'
 sd_end --cause 포기
 check "5d: 포기는 해당없음 종료 행 하나와 done 을 쓴다" \
@@ -51069,6 +51070,149 @@ sd_end --cause 이어받음 --successor "$SA_ID"
 check "5d: 후계 런이 이 런 자신이면 거절한다" "$rc/$(sc_ends)" "2/0"
 sag end-overdue --manifest "$SA_MANIFEST" --cause 포기
 check "5d: --cause 는 다른 동사에 붙지 않는다" "$rc/$(sc_ends)" "2/0"
+
+# --- 38-5e. 함대가 닫는 런 — end-abandoned --by-fleet ----------------------------
+# --- section: 38-5e | group: sb | covers: act | anchors: 5e: 함대 닫기는 해당없음 종료 행 하나와 done 을 쓴다, 5e: 함대 닫기의 근거는 함대가 닫음 으로 시작한다, 5e: 함대 닫기는 마감 전 런을 거절하고 아무것도 쓰지 않는다, 5e: 함대 닫기는 열린 승인이 있는 런을 거절하고 아무것도 쓰지 않는다, 5e: 함대 닫기가 깨끗한 메인 워크트리를 원격 베이스로 당긴다, 5e: 함대 닫기는 추적 변경이 있는 메인 워크트리를 그대로 둔다, 5e: 함대 닫기는 배너를 울리지 않는다, 5e: 재킥 원인 집합과 문서의 목록이 같다 ---
+#
+# 아무도 끝내지 않은 런을 함대 작업이 닫는다. 사람의 판단이 없으므로 게이트가 종결
+# 판정을 직접 다시 읽고, 닫음 이 아니면 아무것도 쓰지 않는다. 메인 워크트리는 다른
+# 종료처럼 안전할 때만 당겨지고, 배너는 울리지 않는다.
+se_new() {
+  # se_new <라벨> — 마감이 지난 sb 픽스처를 만들고 런을 연다. 정산 표지를 함께 둔다:
+  # 그것이 없으면 세그먼트가 모두 끝난 원장이 스스로 종단으로 읽힌다.
+  sb_new "$1" 선머지후리뷰
+  sed 's/^\*\*벽시계 마감\*\*: .*/**벽시계 마감**: 2020-01-01T00:00:00Z/' \
+      "$SA_MANIFEST" > "$SA_MANIFEST.d" && mv "$SA_MANIFEST.d" "$SA_MANIFEST"
+  sa_bd "$SA_MANIFEST" "$SA_WT"
+  sa_run_reset
+  SAH >/dev/null
+  mkdir -p "$SA_RUN"
+  printf '1\n' > "$SA_RUN/ends-on-done"
+}
+se_state() { printf '%s/%s/%s' "$rc" "$(sc_ends)" "$(sd_done)"; }
+se_merged() {
+  # se_merged — 머지된 세그먼트 행 하나를 두고, 따로 받은 복제본으로 원격 베이스만
+  # 커밋 하나 앞세운다. SE_FROM(메인의 HEAD)과 SE_TO(원격 베이스)를 남긴다.
+  printf -- '- `segment` | id=SE | 상태=머지됨 | 워크트리=%s | 브랜치=%s | 선행=없음 | prev=x\n' \
+    "$SA_SEGWT" "$SA_SEGBR" >> "$SA_LEDGER"
+  SE_FROM=$(cd "$SA_WT" && git rev-parse HEAD)
+  ( git clone -q -b "$SA_BASE" "$SA_REMOTE" "$SA_ROOT/ahead" && cd "$SA_ROOT/ahead" \
+    && git config user.email t@example.invalid && git config user.name T \
+    && printf 'f\n' > ahead.txt && git add ahead.txt && git commit -qm ahead \
+    && git push -q origin "$SA_BASE" ) >/dev/null 2>&1
+  SE_TO=$(sp_rbase)
+}
+se_mlines() {
+  # se_mlines <고정 문자열> — 그 문자열을 담은 메인 워크트리 정리 줄의 수
+  { grep -E '^- \*\*메인 워크트리 정리\*\*' "$SA_LEDGER" 2>/dev/null || true; } | { grep -cF -- "$1" || true; }
+}
+
+se_new '5e 닫음'
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기는 해당없음 종료 행 하나와 done 을 쓴다" "$(se_state)/$(sc_ends 해당없음)" "0/1/있음/1"
+se_row=$(sd_row)
+check "5e: 함대 닫기 행의 종료 부류는 포기 다" "$(sa_field "$se_row" '종료 부류')" "포기"
+case "$(sa_field "$se_row" '근거')" in
+  '함대가 닫음'*) ok "5e: 함대 닫기의 근거는 함대가 닫음 으로 시작한다" ;;
+  *) bad "5e 함대 닫기 근거" "근거가 함대가 닫음 으로 시작하지 않는다: $se_row" ;;
+esac
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기를 다시 불러도 행은 그대로다" "$rc/$(sc_ends)/$(sd_row)" "0/1/$se_row"
+# 런 디렉터리의 done 이 없어도 원장의 종료 행이 답한다. 판정보다 먼저 보므로 0 이다.
+rm -f "$SA_RUN/done"
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기는 종료 행이 이미 있으면 0 이고 행을 더하지 않는다" "$rc/$(sc_ends)/$(sd_row)" "0/1/$se_row"
+
+sd_new '5e 마감 전'
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기는 마감 전 런을 거절하고 아무것도 쓰지 않는다" "$(se_state)" "3/0/없음"
+case "$msg" in
+  *'함대 닫기 거절'*'마감전'*) ok "5e: 함대 닫기 거절이 판정 토큰을 말한다" ;;
+  *) bad "5e 함대 닫기 거절 문면" "$msg" ;;
+esac
+
+se_new '5e 열린 승인'
+printf -- '- `승인` | 승인 id=J1 | 상태=대기 | 절단점=판단 | 막는 세그먼트=SE | prev=x\n' >> "$SA_LEDGER"
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기는 열린 승인이 있는 런을 거절하고 아무것도 쓰지 않는다" "$(se_state)" "3/0/없음"
+case "$msg" in
+  *'함대 닫기 거절'*'승인대기'*) ok "5e: 함대 닫기 거절이 열린 승인을 말한다" ;;
+  *) bad "5e 함대 닫기 승인 거절 문면" "$msg" ;;
+esac
+
+se_new '5e 인자'
+sag end-overdue --manifest "$SA_MANIFEST" --by-fleet
+check "5e: 함대 닫기 인자는 다른 동사에 붙지 않는다" "$(se_state)" "2/0/없음"
+sd_end --cause 이어받음 --by-fleet
+check "5e: 함대 닫기는 이어받음 을 받지 않는다" "$(se_state)" "2/0/없음"
+sd_end --by-fleet
+check "5e: 함대 닫기는 빈 원인을 받지 않는다" "$(se_state)" "2/0/없음"
+sd_end --cause 포기 --by-fleet --successor 20261012-abcdef01
+check "5e: 함대 닫기는 후계 런을 받지 않는다" "$(se_state)" "2/0/없음"
+# 위 넷이 거절된 까닭이 인자임을 같은 런이 닫히는 것으로 보인다.
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기는 바른 인자로 같은 런을 닫는다" "$(se_state)" "0/1/있음"
+
+se_new '5e 깨끗한 메인'
+se_merged
+check "5e: 픽스처의 원격 베이스가 메인보다 앞선다 (아래 두 단언이 공허하지 않다)" \
+  "$([ -n "$SE_TO" ] && [ "$SE_FROM" != "$SE_TO" ] && printf 앞섬 || printf 같음)" "앞섬"
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기가 깨끗한 메인 워크트리를 원격 베이스로 당긴다" \
+  "$(se_state)/$(cd "$SA_WT" && git rev-parse HEAD)/$(se_mlines '정리 · main · ')" "0/1/있음/$SE_TO/1"
+
+se_new '5e 변경 있는 메인'
+se_merged
+printf 'changed\n' > "$SA_WT/a.txt"
+sd_end --cause 포기 --by-fleet
+check "5e: 함대 닫기는 추적 변경이 있는 메인 워크트리를 그대로 둔다" \
+  "$(se_state)/$(cd "$SA_WT" && git rev-parse HEAD)/$(cat "$SA_WT/a.txt")/$(se_mlines '사유=커밋하지 않은 추적 변경')" \
+  "0/1/있음/$SE_FROM/changed/1"
+
+# 배너. 알림 프로그램의 대역은 PATH 에 두어야 하므로 게이트를 포크로 부른다. 같은
+# 모양의 런을 사람이 포기한 쪽을 함께 불러, 울리지 않음이 대역 탓이 아님을 보인다.
+SE_NBIN="$WORK/bin-5e"; mkdir -p "$SE_NBIN"
+cat > "$SE_NBIN/terminal-notifier" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CC_TEST_NOTIFY_LOG"
+STUB
+chmod +x "$SE_NBIN/terminal-notifier"
+se_banner() {
+  # se_banner <로그> [인자…] — 알림 대역을 물린 게이트로 이 런을 닫는다.
+  local log="$1"; shift
+  : > "$log"; rc=0
+  ( cd "$SA_WT" && PATH="$SE_NBIN:$PATH" CC_CMDS_AUTOPILOT_NOTIFY=1 CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1 \
+      CC_CMDS_NOTIFY_HOST_OS=Darwin CC_TEST_NOTIFY_LOG="$log" \
+      bash "$GATE" end-abandoned --manifest "$SA_MANIFEST" --cause 포기 "$@" ) >/dev/null 2>&1 || rc=$?
+}
+se_fired() { if [ -e "$SA_RUN/notify.ended" ]; then printf 점유; else printf 없음; fi; }
+se_new '5e 배너 함대'
+se_banner "$WORK/notify-5e-fleet.log" --by-fleet
+se_quiet="$(se_state)/$(se_fired)"
+se_new '5e 배너 사람'
+se_banner "$WORK/notify-5e-person.log"
+wait_until grep -qF -- '-title cc-cmds · 결과를 확인하세요' "$WORK/notify-5e-person.log" 2>/dev/null || true
+check "5e: 사람의 포기는 배너를 한 번 울린다 (아래 단언이 공허하지 않다)" \
+  "$(se_state)/$(se_fired)/$( { grep -cF -- '-title cc-cmds · 결과를 확인하세요' "$WORK/notify-5e-person.log" || true; } )" "0/1/있음/점유/1"
+check "5e: 함대 닫기는 배너를 울리지 않는다" \
+  "$se_quiet/$( { grep -c . "$WORK/notify-5e-fleet.log" || true; } )" "0/1/있음/없음/0"
+
+# 재킥 원인의 닫힌 집합은 코드의 상수와 문서의 목록 두 곳에 있다. 순서까지 같아야 하고,
+# 문서가 낱말로 적은 개수와 경고가 말하는 개수도 그 집합의 크기다.
+SE_DOC="$repo_root/plugins/cc-cmds/skills/_common/pipeline-sidecar.md"
+se_code=$(sed -n 's/^readonly GATE_REKICK_CAUSES="\(.*\)"$/\1/p' "$GATE")
+se_doc=$(awk 'index($0, "**`재킥 원인` is a closed set of ") == 1 {
+    sub(/^[^:]*: /, ""); sub(/\. A token .*/, ""); n = split($0, p, "`")
+    for (i = 2; i <= n; i += 2) out = out (out == "" ? "" : " ") p[i]
+    print out; exit }' "$SE_DOC")
+check "5e: 재킥 원인 집합과 문서의 목록이 같다" "$se_doc" "$se_code"
+check "5e: 재킥 원인은 열다섯이고 문서의 두 자리가 그 수를 적는다" \
+  "$(printf '%s\n' "$se_code" | tr ' ' '\n' | grep -c .)/$( { grep -cF 'is a closed set of fifteen tokens' "$SE_DOC" || true; } )/$( { grep -cF 'one of the fifteen tokens below' "$SE_DOC" || true; } )" "15/1/1"
+se_warn=$(bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; RUN_DIR="$2"; gate_end_run x y 없는원인' _ "$GATE" "$WORK/bin-5e" 2>&1) || true
+case "$se_warn" in
+  *"'없는원인' is not one of the 15 closed tokens"*) ok "5e: 집합 밖의 원인에 대한 경고가 집합의 크기를 말한다" ;;
+  *) bad "5e 재킥 원인 경고" "$se_warn" ;;
+esac
 
 # --- 38-6. 미선언 대상 — 등록 행이 저신고로 쓰이지 않는다 ------------------------
 # --- section: 38-6 | group: sb | covers: act | anchors: 6: 미선언 대상에 대한 저신고된 머지는 exit 8 이다 ---
