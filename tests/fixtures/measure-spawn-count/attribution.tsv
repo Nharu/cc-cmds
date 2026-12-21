@@ -672,7 +672,6 @@ attr	U19	(other)	hq_cmd_acquire	2
 attr	U19	(other)	hq_key_sha	2
 attr	U19	(other)	hq_lock	2
 attr	U19	(other)	hq_ticket_put	2
-attr	U19	(other)	hq_try_admit	2
 attr	U19	(other)	hq_wait	2
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_apply_worktree_drop	2
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_copy_list	2
@@ -686,11 +685,13 @@ attr	U19	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U19	plugins/cc-cmds/orchestrator/run.sh	secret_mask	2
 attr	U19	(other)	hq_cmd_release	1
 attr	U19	(other)	hq_conf_load	1
+attr	U19	(other)	hq_decide	1
 attr	U19	(other)	hq_dur_note	1
 attr	U19	(other)	hq_note_fill	1
 attr	U19	(other)	hq_reap	1
 attr	U19	(other)	hq_store_init	1
 attr	U19	(other)	hq_ticket_order	1
+attr	U19	(other)	hq_try_admit	1
 attr	U19	(other)	hq_weight_pick	1
 attr	U19	(unpaired)	bash	1
 attr	U19	(unpaired)	cut	1
@@ -829,7 +830,7 @@ summary	U15	A	상한=35 트리=5c47d3e6(슬라이스C, master 860c74be 와 합�
 summary	U16	A·B	상한=109 트리=85ad455e(슬라이스C, master 4b3add03 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=109,109,109 런4=109 빠짐=없음 이전=102(트리 5c47d3e6, master 의 run.sh 에 더해진 대상별 적용 매니페스트 검사 apply_rows_of·apply_manifest_form_check·apply_code_row_check·apply_code_rows_check·apply_alias_lines 가 게이트 호출 하나에 7 을 더한다) 사유=스테이지 호출의 게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 스테이지가 아닌 호출의 attention 주기(600초)는 모든 런의 기록을 돌지만 이 측정(u8-caller=stage)과 쌍둥이 범위 밖이다	구조상
 summary	U17	C	상한=53 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=53,53,53 런4=53(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
 summary	U18	A·B	상한(U18-U16)=45 트리=85ad455e(슬라이스C, master 4b3add03 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=154,154,154(U16 109,109,109) 런4=154(U16 109) 빠짐=없음 이전=147(U16 102, U16 과 같은 까닭으로 7 이 늘고 상한 45 는 그대로다) 사유=스테이지 호출의 게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 스테이지가 아닌 호출의 attention 주기(600초)는 모든 런의 기록을 돌지만 이 측정(u8-caller=stage)과 쌍둥이 범위 밖이다	구조상
-summary	U19	A·B	상한=197 트리=d54b9628+호스트 큐 시작 기록 호스트=개발(Darwin bash 3.2.57) 반복=197,197,197 런4=197 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 상한 출처=이 트리에서 잰 197. 이전 값은 귀속과 기준 181, 상한 192(866f7af2 가 상한만 올림) 늘어난 몫=16(리스를 반납할 때 소요 시간을 남기는 72a12e99 의 11, 시작 기록의 5: 요청 시각을 읽는 hq_note_fill 1·hq_now 2, 무게 키를 해시하는 hq_key_sha 2) 리스 몫=84(이 트리의 attr U19 행: hostq.sh 의 hq_* 함수 65, gate.sh 의 gate_clause_exec_acquire 3·gate_clause_exec_release 1, 리스가 들어오며 짝 없는 행에 더해진 hq_put·hq_rm·hq_store_init·hq_lock 본문의 mv 9·mkdir 4·rm 2. 짝 없는 bash 1 과 gate_hostq_prefix 1 은 넣지 않음) 목표=118+84=202 이하(197 은 목표 안) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
+summary	U19	A·B	상한=197 트리=28e94ebf+호스트 큐 시작 기록 호스트=개발(Darwin bash 3.2.57) 반복=197,197,197 런4=197 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 상한 출처=이 트리에서 잰 197. 이전 값은 귀속과 기준 181, 상한 192(866f7af2 가 상한만 올림) 늘어난 몫=16(리스를 반납할 때 소요 시간을 남기는 72a12e99 의 11, 시작 기록의 5: 요청 시각을 읽는 hq_note_fill 1·hq_now 2, 무게 키를 해시하는 hq_key_sha 2) 리스 몫=84(이 트리의 attr U19 행: hostq.sh 의 hq_* 함수 65, gate.sh 의 gate_clause_exec_acquire 3·gate_clause_exec_release 1, 리스가 들어오며 짝 없는 행에 더해진 hq_put·hq_rm·hq_store_init·hq_lock 본문의 mv 9·mkdir 4·rm 2. 짝 없는 bash 1 과 gate_hostq_prefix 1 은 넣지 않음) 목표=118+84=202 이하(197 은 목표 안) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
 summary	U20	A·C	상한=3 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=3,3,3 런4=3 빠짐=없음 이전=5(트리 6fc9f930+슬라이스A, 반복 5,5,5(54-49), 슬라이스C 의 rekick 대기 한 바퀴 줄임으로 2 작아짐) 사유=인자로 받은 런 id 하나를 세션 인덱스에서 grep 한 번으로 찾고 다른 런을 열지 않는다	구조상
 summary	U21	A·B	상한=3 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=3,3,3 런4=3 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
 summary	U22	A·B	상한=81 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=81,81,81 런4=81 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
