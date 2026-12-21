@@ -25,7 +25,7 @@ export CC_GATE_PIN_SYNC_DISABLE := 1
 TEST_TZ := Asia/Seoul
 export TZ := $(TEST_TZ)
 
-.PHONY: lint readme check check-gate-suite policy-drift rule-enforcement testtest-rest gate-shard print-gate-shards print-gate-lanes print-gate-slots print-gate-sections print-gate-digests rest-shard print-rest-shards print-rest-goals test-active-notify test-orchestrator test-darwin test-darwin-narrow run-gate-shard-selftest run-check-gate-selftest run-rest-shard-selftest print-test-tz tz-probe check-cheap check-push check-push-verify check-push-cause check-items run-check-push-selftest run-test-tree-selftest run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest print-gate-iso-extra run-gate-isolation-selftest isolation-check isolation-sweep isolation-capacity
+.PHONY: lint readme check check-gate-suite policy-drift rule-enforcement testtest-rest gate-shard print-gate-shards print-gate-lanes print-gate-slots print-gate-sections print-gate-digests rest-shard print-rest-shards print-rest-goals test-active-notify test-orchestrator test-darwin test-darwin-narrow run-gate-shard-selftest run-check-gate-selftest run-rest-shard-selftest print-test-tz tz-probe check-cheap check-push check-push-verify check-push-cause check-items run-check-push-selftest run-check-push-remote-selftest run-test-tree-selftest run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest print-gate-iso-extra run-gate-isolation-selftest isolation-check isolation-sweep isolation-capacity
 
 lint:
 	bash scripts/lint-skill-invariants.sh
@@ -184,7 +184,10 @@ check-cheap:
 # Check the committed HEAD once in a clean clone before push, and stamp its tree
 # on a pass; `check-push-verify` answers whether HEAD's tree carries a stamp. In
 # an unattended run the clone tests the merge CI tests, with the base taken from
-# this worktree's fresh FETCH_HEAD. Variables, all optional:
+# this worktree's fresh FETCH_HEAD. The target lets the run choose its place
+# (CC_CHECK_PUSH_ROUTE=1): a remote host this host declares runs it and the
+# stamp comes back, else the run takes its place in the host queue itself
+# (scripts/check-push.sh, WHERE A RUN RUNS). Variables, all optional:
 #   CHECK_PUSH_BASE         base commit to merge with (interactive use)
 #   CHECK_PUSH_BASE_BRANCH  branch whose FETCH_HEAD line is the base (master)
 #   CHECK_PUSH_SECTIONS     test-gate section ids, comma-separated; whitespace
@@ -291,7 +294,7 @@ check-cheap:
 # CHECK_PUSH_GOALS the same way only to leave those records — no lint or
 # readme, and no stamp written or removed. Not part of `check`.
 check-push:
-	bash scripts/check-push.sh run
+	CC_CHECK_PUSH_ROUTE=1 bash scripts/check-push.sh run
 
 check-push-verify:
 	bash scripts/check-push.sh verify
@@ -673,7 +676,7 @@ $(TEST_GOALS): run/%:
 
 test: $(NOTIFY_TESTS:%=run/%) $(LINT_TESTS:%=run/%) $(ORCH_TESTS:%=run/%) \
 	run-gate-shard-selftest run-check-gate-selftest \
-	run-rest-shard-selftest run-check-push-selftest run-test-tree-selftest \
+	run-rest-shard-selftest run-check-push-selftest run-check-push-remote-selftest run-test-tree-selftest \
 	run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest \
 	run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest \
 	run-gate-isolation-selftest
@@ -747,7 +750,7 @@ ORCH_TESTS_REST := $(filter-out scripts/test-gate.sh,$(ORCH_TESTS))
 
 REST_GOALS := $(NOTIFY_TESTS:%=run/%) $(LINT_TESTS:%=run/%) $(ORCH_TESTS_REST:%=run/%) \
 	run-gate-shard-selftest run-check-gate-selftest \
-	run-rest-shard-selftest run-check-push-selftest run-test-tree-selftest \
+	run-rest-shard-selftest run-check-push-selftest run-check-push-remote-selftest run-test-tree-selftest \
 	run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest \
 	run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest \
 	run-gate-isolation-selftest
@@ -960,6 +963,9 @@ run-gate-select-selftest:
 
 run-check-push-selftest:
 	bash scripts/check-push.sh --self-test
+
+run-check-push-remote-selftest:
+	bash scripts/check-push-remote.sh --self-test
 
 run-test-tree-selftest:
 	bash scripts/test-tree.sh --self-test

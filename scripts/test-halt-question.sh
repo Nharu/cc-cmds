@@ -463,5 +463,39 @@ chmod +x "$WORK/bin21/shasum"
 OUT=$(PATH="$WORK/bin21:$PATH" bash "$HQ" render --record "$F21" 2>"$WORK/err"); rc=$?
 check "21: 실패하는 shasum 이 PATH 앞에 있으면 출력과 종료 코드가 행이 없던 때와 같다" "$rc/$OUT" "$RC21/$BASE21"
 
+# --- 22. form: 여러 화면을 묻는 기록은 화면마다 질문 하나 --------------------------------
+# **대상 화면** 이 둘 이상이고 화면별 판정 을 내는 기록은 화면마다 screen-<k> 질문을 두고,
+# 그 화면의 예외 후보가 있으면 바로 뒤에 승인을 골랐을 때만 보이는 exceptions-<k> 를 둔다.
+# 기록이 추가 선택지를 내면 마지막에 answer 질문 하나가 화면별 판정대로 와 그 선택지를 낸다.
+SOPTS='- `화면별 판정` — 화면마다 승인·수정 요청·거부 를 첨부에 적어 답합니다
+- `디자인 시스템 다시 열기` — 디자인 시스템 수정 요청으로 돌아갑니다'
+SCAND="**대상 화면**: login, list-view
+**어긋남 예외 후보**:
+- 줄 1 — list-view · 목록 · 「최근 주문」 → 「최근 30일 주문」"
+mkdir -p "$WORK/c22"
+F22=$(mk 'c22/S2P#12.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" "$SOPTS" - "$SCAND")
+form "$F22"
+check "22: form 종료 코드" "$rc" "0"
+check "22: 질문 id 는 화면 차례이고 예외 질문은 후보가 있는 화면 뒤에만, 마지막이 answer" \
+  "$(jqv '[.questions[].id] | join(" ")')" "screen-1 screen-2 exceptions-2 answer"
+check "22: 화면 질문 문면에 화면 id" "$(jqv '.questions[0].question')" "화면 login 의 판정을 고르세요"
+check "22: 화면 질문 선택지" "$(jqv '[.questions[1].options[].label] | join("|")')" "승인|수정 요청|거부"
+check "22: 화면 질문은 메모를 받는다" "$(jqv '.questions[0].allowNote | tostring')" "true"
+check "22: 예외 질문은 그 화면 질문이 승인일 때만 보인다" "$(printf '%s' "$OUT" | jq -c '.questions[2].when')" '{"id":"screen-2","selected":["승인"]}'
+check "22: 예외 질문은 그 화면의 후보와 고를 줄 없음" "$(jqv '[.questions[2].options[].label] | join("|")')" "줄 1|고를 줄 없음"
+check "22: answer 질문은 화면별 판정대로 와 추가 선택지" "$(jqv '[.questions[3].options[].label] | join("|")')" "화면별 판정대로|디자인 시스템 다시 열기"
+F22b=$(mk 'c22/S2P#13.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" '- `화면별 판정` — 화면마다 답합니다' - '**대상 화면**: login, list-view')
+form "$F22b"
+check "22: 추가 선택지가 없으면 answer 질문이 없다" "$(jqv '[.questions[].id] | join(" ")')" "screen-1 screen-2"
+F22c=$(mk 'c22/S2P#14.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" "$VOPTS" "$VRISK" '**대상 화면**: login')
+form "$F22c"
+check "22: 대상 화면이 하나면 지금의 꼴 그대로" "$(jqv '[.questions[].id] | join(" ")')" "answer"
+F22d=$(mk 'c22/S2P#15.md' visual-publish-unattended '시각-판정 — 판 2' - "$SHORTQ" '- `화면별 판정` — 화면마다 답합니다' - \
+  "**대상 화면**: login, list-view
+**어긋남 예외 후보**:
+- 줄 1 — list-view · 목록 · 「$(printf '%95000s' '' | tr ' ' x)」 → 「나」")
+form "$F22d"
+check "22: 글자 총량 상한을 넘으면 종료 코드 4" "$rc" "4"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]
