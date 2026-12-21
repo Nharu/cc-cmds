@@ -69501,7 +69501,7 @@ rm -rf "$X83D"
 
 # ---------------------------------------------------------------------------
 # 83q. 호스트 큐 — 게이트가 돌리는 시험·빌드 행위는 무인 리스 안에서 돈다
-# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 같은 레포의 두 연결 워크트리는 접두의 무게 키가 같다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: npx tsc 와 npm ci 는 무인 리스 안에서 돈다, 83q: 게이트 exec 로 띄운 dev 서버는 사는 동안 serve 리스를 쥔다, 83q: 같은 최상위의 playwright test 는 새 표 없이 서버 리스에 붙는다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
+# --- section: 83q | group: reach | covers: exec, act, gate_run_device_aware, gate_hostq_prefix, gate_device_record | anchors: 83q: 큐 대상 exec 는 무인 리스 안에서 돈다, 83q: 큐 대상이 아닌 exec 에는 리스가 없다, 83q: 원장의 exec 행은 큐 접두 없이 행위를 적는다, 83q: 큐 선언이 있어도 등급은 같다, 83q: 선언의 무게와 장치가 접두에 실린다, 83q: 설치의 접두는 무게 1 을 싣는다, 83q: 설치와 테스트를 이어 쓴 줄의 접두에는 무게가 없다, 83q: 이 레포의 도장 확인에는 접두가 없다, 83q: 이 레포의 test-gate 조회에는 접두가 없고 섹션 실행에는 있다, 83q: 같은 레포의 두 연결 워크트리는 접두의 무게 키가 같다, 83q: 분류기가 없는 사본은 접두 없이 돌린다, 83q: 중첩된 큐 실행은 새 표를 내지 않는다, 83q: 감싼 만들기도 원래 argv 로 기기를 남긴다, 83q: npx tsc 와 npm ci 는 무인 리스 안에서 돈다, 83q: 게이트 exec 로 띄운 dev 서버는 사는 동안 serve 리스를 쥔다, 83q: 같은 최상위의 playwright test 는 새 표 없이 서버 리스에 붙는다, 83q: exec 와 act 기본 가지가 같은 실행 함수를 부른다, 83q: 지표 시간 재기 자리는 큐 접두를 받지 않는다 ---
 #
 # 큐 대상은 워크트리 꼭대기의 `.cc-hostq` 선언으로 정한다. 저장소는 전주가 고정한
 # CC_HOSTQ_DIR 이고, 설정 파일은 빈 HOME 아래에서 읽으므로 이 호스트의 큐 설정이 결과를
@@ -69597,6 +69597,21 @@ check "83q: 선언의 무게와 장치가 접두에 실린다" \
   "$(printf '%s' "$q83_pf" | awk '{ sub(/.*\/plugins\/cc-cmds\//, "", $2); print $1, $2, $3, $4, $5, $6 }')|$(printf '%s' "$q83_pf" | grep -o -- '--device [^ ]* --weight [^ ]* --$')" \
   "bash hostq/hostq.sh run --kind 무인 --key|--device device:ios:Q83 --weight 2 --"
 check "83q: 큐 대상이 아닌 argv 의 접두는 비어 있다" "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix sh "$Q83P")" ""
+check "83q: 설치의 접두는 무게 1 을 싣는다" \
+  "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix npm ci | grep -o -- '--weight .*$')" "--weight 1 --"
+q83_pf=$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix bash -c 'npm ci && npm test')
+check "83q: 설치와 테스트를 이어 쓴 줄의 접두에는 무게가 없다" \
+  "$(printf '%s' "$q83_pf" | grep -c -- ' run --kind 무인 --key .*npm%20test --$')|$(printf '%s' "$q83_pf" | grep -c -- '--weight')" "1|0"
+# q83_prefix_at <디렉터리> <argv…> — 행위의 작업 디렉터리를 그 디렉터리로 두고 접두를 찍는다.
+q83_prefix_at() {
+  GATE_ACT_CWD=$1
+  shift
+  q83_prefix "$@"
+}
+check "83q: 이 레포의 도장 확인에는 접두가 없다" \
+  "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix_at "$repo_root" make check-push-verify)" ""
+check "83q: 이 레포의 test-gate 조회에는 접두가 없고 섹션 실행에는 있다" \
+  "$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix_at "$repo_root" bash scripts/test-gate.sh --sections 5 --estimate)|$(q83_inproc "$repo_root/plugins/cc-cmds/orchestrator" q83_prefix_at "$repo_root" bash scripts/test-gate.sh --sections 5 | grep -c 'hostq\.sh run ')" "|1"
 # 한 레포의 연결된 워크트리 꼴 둘 — `.git` 파일이 같은 공통 디렉터리를 가리킨다.
 mkdir -p "$Q83D/repo/.git" "$Q83D/wa" "$Q83D/wb"
 printf 'gitdir: %s/repo/.git/worktrees/wa\n' "$Q83D" > "$Q83D/wa/.git"
