@@ -2338,6 +2338,9 @@ done <<'EOF'
 대화형 승인|visual/SKILL.md|The sidecar's ` — 사람 답` tail is not this test
 대화형 승인|visual/SKILL.md|leave the scope screens' lines as they stand, and go on to 9 and 10
 대화형 승인|visual/SKILL.md|After 9, whether or not 7 could reflect, go on to 2 when a screen still waits for its approval
+대화형 승인|visual/SKILL.md|Then go back to 2, not to 4, for the next batch
+대화형 승인|visual/SKILL.md|A batch left with no screen goes back to 2 for the next one
+수정 반영|visual/SKILL.md|A revision that 10 of 구현 승인 starts syncs the screens it is to revise again even when this invocation has already synced
 반영 종단|_common/approval-reflection.md|위 두 종단의 두 번째 | `대기` 그대로
 반영 종단|_common/approval-reflection.md|`대기 — 반영 재시도 소진`, 다시 실행 안내
 반영 종단|_common/approval-reflection.md|The same end the second time changes nothing this session writes
