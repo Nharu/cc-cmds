@@ -144,7 +144,7 @@ HQ_NOTED=""
 HQ_START_FILE=""
 HQ_START_REST=""
 
-# Called after a printf of this shell that may have failed. bash 3.2 keeps the
+# Called after a builtin of this shell whose output may not have been written. bash 3.2 keeps the
 # bytes a failed write left behind and puts them before the next output, that of
 # a command substitution included, so a clock read next would not be a number.
 # This sends them to /dev/null; a printf of nothing would not.
@@ -871,6 +871,7 @@ hq_child_ms() {
   HQ_CMS=""
   tf=$(mktemp "${TMPDIR:-/tmp}/cc-hostq-times.XXXXXX" 2>/dev/null) || return 0
   times > "$tf"
+  hq_drop_unwritten
   { IFS= read -r l1; IFS= read -r l2; } < "$tf"
   rm -f "$tf"
   : "$l1"

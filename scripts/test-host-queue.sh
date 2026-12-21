@@ -1491,9 +1491,14 @@ rc=$?
   && ok "starts: a record that cannot be written changes nothing else" || bad "starts: a record that cannot be written changes nothing else" "rc=$rc out=[$out] $(cat "$work/s3.err")"
 
 # A write that fails after its file was opened. With a file size limit of 0 every
-# write of the engine to a file does, standard error included, so the queue is
-# broken and the run goes ahead without a lease.
-no_room() { bash -c 'trap "" XFSZ; ulimit -f 0; exec bash "$@"' _ "$engine" "$@"; }
+# write of the engine to a file does, standard error included. The store has its
+# `format`, so the first one to fail is past the store check: the ticket cannot be
+# put, and the run goes ahead without a lease.
+no_room() {
+  mkdir -p "$CC_HOSTQ_DIR"
+  echo 'cc-hostq v1' > "$CC_HOSTQ_DIR/format"
+  bash -c 'trap "" XFSZ; ulimit -f 0; exec bash "$@"' _ "$engine" "$@"
+}
 fresh
 out=$(no_room run -- sh -c 'echo ran; exit 3' 2> "$work/s4.err")
 rc=$?
