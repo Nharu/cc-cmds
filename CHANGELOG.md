@@ -5,6 +5,17 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.95.0] - 2026-12-22
+
+호스트 큐가 명령을 원격 리눅스 실행기로 보낼 수 있게 하는 진입점 `plugins/cc-cmds/hostq/spot.sh` 를 더합니다. 이번 변경은 인터페이스만 더하고 큐는 아직 이것을 부르지 않으므로, 지금 동작은 바뀌지 않습니다.
+
+### Added
+
+- **`spot.sh class`** — 명령 하나를 `macos`·`linux`·`stay` 중 하나와 레포 이름, 사유로 분류해 탭으로 나눈 한 줄로 냅니다. 레포별 등록 파일 `${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/spot-repos.conf`(mode 600)의 `send`·`commit`·`macos`·`secret`·`local` 글롭과, 하위 디렉터리 호출·`env -C`·here-doc·대역 변수·서브모듈·LFS·커밋되지 않은 트리 같은 보내지 않는 조건을 따릅니다.
+- **`spot.sh ready`** — 등록 파일과 실행기(`spot-exec.sh`)가 원격 실행을 받을 준비가 됐는지 종료 코드와 사유 한 단어로 알립니다.
+- **`spot.sh run`** — 요청을 만들어 실행기에 넘기고, 돌아온 결과를 항목별로 확인한 뒤 결과 파일에 `돌았음`/`안돌았음` 과 종료 코드·사유를 적습니다. 표준출력에는 원격 출력만 나가고, TERM·INT 는 실행기와 import 명령에 전해진 뒤 `중단` 으로 끝납니다.
+- 회귀 스위트 `scripts/test-spot.sh` 를 `make test` 의 오케스트레이터 시험 목록에 더합니다.
+
 ## [3.94.5] - 2026-12-22
 
 `hostq.sh run` 이 명령을 띄우는 순간에 받은 TERM·INT·HUP 를 잃던 문제를 고친다. 이제 명령이 시작되기 전에 온 신호는 명령을 띄우지 않고 실행을 끝내고, 시작된 뒤에 온 신호는 명령에 한 번 전달된다.
