@@ -52,8 +52,14 @@ with the approved screens as a second truth.
   copied record's row included, the gate's copy of an earlier run's record —
   read for `첨부=` and `첨부 다이제스트=`; the file's `shasum -a 256` must equal
   the digest, and a difference is a halt with `분류: precondition-failed` naming
-  both values. Each `- <line>` of the file with `문서대로 둠` under it is one
-  exception. A row with no `첨부=` means no exception, and so does a `승인`
+  both values. The gate makes two copies. The row of `<스텝>#chained-<런>.md` is
+  a `중단 답` row; the row of `<스텝>#approved-<런>-v.md` is the `승인 이월` row
+  with `결과=들임` whose `중단 기록` is that copy, and it carries the same
+  `선택지`, `화면 판정`, `첨부` and `첨부 다이제스트` fields. For a record so
+  named, that row is the answer row wherever this file says the answer's
+  `중단 답` row. A record with a row in neither series is a halt with
+  `분류: precondition-failed`, never an empty exception list. Each `- <line>`
+  of the file with `문서대로 둠` under it is one exception. A row with no `첨부=` means no exception, and so does a `승인`
   row whose record carries no `**어긋남 예외 후보**` field or reads `없음` —
   a record written before the field — even when a carried or copied row holds
   an attachment. Interactive, the list is
