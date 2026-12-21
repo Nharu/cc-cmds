@@ -17859,7 +17859,7 @@ gate_chain_approval_source() {
              printf '%s' "$GATE_CARRY_REC"; fi)
   fi
   for cls in '시각-판정' '디자인-시스템-판정'; do
-    name=$(printf '%s\n' "$st" | sed -n "s/^$cls 기록 //p" | sed -n 1p)
+    name=$(sed -n "s/^$cls 기록 //p" <<< "$st" | sed -n 1p)
     t=$(gate_chain_approval_lost_name "$src" "$sdir" "$sledger" "$skey" "$doc" "$cls" "$name")
     [ -z "$t" ] || name=$t
     if [ -z "$name" ] || [ "$name" = '없음' ]; then
