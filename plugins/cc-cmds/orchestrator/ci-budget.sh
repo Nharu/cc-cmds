@@ -114,7 +114,7 @@ cc_ci_budget_fetch() {
   local dir="$1" deadline="$2" name path rc=0 i more=1 busy tab
   local pids=()
   tab=$(printf '\t')
-  while :; do
+  while [ "$rc" = 0 ] && [ "$SECONDS" -lt "$deadline" ]; do
     busy=0; i=0
     while [ "$i" -lt "$CC_CI_BUDGET_PARALLEL" ]; do
       if [ -n "${pids[$i]:-}" ] && ! cc_pid_exists "${pids[$i]}"; then
@@ -132,21 +132,18 @@ cc_ci_budget_fetch() {
       [ -z "${pids[$i]:-}" ] || busy=1
       i=$((i + 1))
     done
-    [ "$busy" = 1 ] || break
-    if [ "$rc" != 0 ] || [ "$SECONDS" -ge "$deadline" ]; then
-      rc=1; i=0
-      while [ "$i" -lt "$CC_CI_BUDGET_PARALLEL" ]; do
-        if [ -n "${pids[$i]:-}" ]; then
-          kill "${pids[$i]}" 2>/dev/null || true
-          wait "${pids[$i]}" 2>/dev/null || true
-        fi
-        i=$((i + 1))
-      done
-      break
-    fi
-    sleep 0.1
+    [ "$busy" = 1 ] || return "$rc"
+    [ "$rc" != 0 ] || sleep 0.1
   done
-  return "$rc"
+  i=0
+  while [ "$i" -lt "$CC_CI_BUDGET_PARALLEL" ]; do
+    if [ -n "${pids[$i]:-}" ]; then
+      kill "${pids[$i]}" 2>/dev/null || true
+      wait "${pids[$i]}" 2>/dev/null || true
+    fi
+    i=$((i + 1))
+  done
+  return 1
 }
 
 cc_ci_budget_fetch_pages() {
@@ -175,7 +172,7 @@ cc_ci_budget_repos() {
   # else the account's repositories that are not archived and were pushed to
   # within the window, kept for an hour. The list comes sorted by push time, so
   # a page whose last repository is older than the window is the last one read.
-  local owner="$1" dir="$2" w="$3" deadline="$4" list now at base login p n last
+  local owner="$1" dir="$2" w="$3" deadline="$4" list now at since base login p n last
   list=$(cc_ci_budget_config repos)
   if [ -n "$list" ]; then printf '%s\n' "$list"; return 0; fi
   now=$(date -u +%s)
@@ -194,16 +191,17 @@ cc_ci_budget_repos() {
     base="orgs/$owner/repos?sort=pushed&per_page=100"
   fi
   : > "$w/repos.new"
+  since=$((now - CC_CI_BUDGET_REPOS_WINDOW_SECONDS))
   p=1
   while :; do
     printf 'repos.%s\t%s&page=%s\n' "$p" "$base" "$p" > "$w/req.repos"
     cc_ci_budget_fetch "$w" "$deadline" < "$w/req.repos" || return 1
-    jq -r --argjson since "$((now - CC_CI_BUDGET_REPOS_WINDOW_SECONDS))" '
+    jq -r --argjson since "$since" '
       .[] | select((.archived | not) and .pushed_at != null and (.pushed_at | fromdateiso8601) >= $since)
       | .full_name' "$w/repos.$p" >> "$w/repos.new" 2>/dev/null || return 1
     n=$(jq -r 'length' "$w/repos.$p" 2>/dev/null) || return 1
     [ "$n" = 100 ] || break
-    last=$(jq -r --argjson since "$((now - CC_CI_BUDGET_REPOS_WINDOW_SECONDS))" '
+    last=$(jq -r --argjson since "$since" '
       .[-1] | if .pushed_at != null and (.pushed_at | fromdateiso8601) >= $since then "in" else "out" end' \
       "$w/repos.$p" 2>/dev/null) || return 1
     [ "$last" = in ] || break

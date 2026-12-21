@@ -61966,7 +61966,7 @@ gate_push_hold_open_row() {
   # `미상` row belongs to a push that was never held and says nothing here.
   local rows last
   gate_rows_eq_into rows 'push 보류' '세그먼트' "$1"
-  last=$(printf '%s\n' "$rows" | LC_ALL=C awk 'index($0, " | 상태=시작 | ") { l = $0 } index($0, " | 상태=해제 | ") { l = "" } END { printf "%s", l }')
+  last=$(LC_ALL=C awk 'index($0, " | 상태=시작 | ") { l = $0 } index($0, " | 상태=해제 | ") { l = "" } END { printf "%s", l }' <<<"$rows")
   printf '%s' "$last"
 }
 
