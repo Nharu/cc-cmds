@@ -338,8 +338,8 @@
 # (`원인=없음` when none), `중단기록=<기록 이름,…>` (the previous run's
 # unanswered halt records of that segment) and `이월=재수렴` (the gate would
 # carry the source's open answer into the new run — a `재수렴`, an answer an
-# `이월` row names, or a seat-run answer a later deadline row left unspent;
-# the token keeps its first name) or `이월=불가` (the source holds an
+# `이월` row names, an answer whose carrying attempt the run's end stopped, or a
+# seat-run answer a later deadline row left unspent; the token keeps its first name) or `이월=불가` (the source holds an
 # open answer the gate would not carry, which stays with the source), then `미입양=PR들여오기` — on an
 # `입양불가` line too, after its reason — when the frozen document declares the
 # slice `절단점: PR` and the latest landing any run of the document left for it
@@ -2488,9 +2488,10 @@ EOF
 
 # rk_deferred_halt_names <ledger> — sets RK_DEF_N and RK_DEF_LIST: the answers
 # the source carried over to the next run, one per `중단 답` line an `이월` row
-# (`blocked` with `사유=중단 답 이월 — …`) names, as `<record under halt/>:
-# <option>`. These are answered records, so `rk_unanswered_halt_names` does not
-# count them and the wait cause never reads them as waiting on a person: the
+# (`blocked` with `사유=중단 답 이월 — …`) names or an attempt the source's end
+# stopped was carrying (`stage-result` with `런 종료 멈춤` and `답 운반`), as
+# `<record under halt/>: <option>` — the gate's `gate_halt_answer_deferred`.
+# These are answered records, so `rk_unanswered_halt_names` does not count them and the wait cause never reads them as waiting on a person: the
 # follow-up run brings each one in the first time it dispatches that step, and
 # its routing shift hands it on with a carry act instead of asking again.
 rk_deferred_halt_names() {
@@ -2499,7 +2500,10 @@ rk_deferred_halt_names() {
   [ -f "$led" ] || return 0
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    ln=$(manifest_row_fields "$r" '중단 답 줄' | tail -n 1)
+    case "$r" in
+      '- `stage-result` '*) ln=$(manifest_row_fields "$r" '답 운반' | tail -n 1) ;;
+      *) ln=$(manifest_row_fields "$r" '중단 답 줄' | tail -n 1) ;;
+    esac
     rk_num "$ln" || continue
     case "$seen" in *" $ln "*) continue ;; esac
     seen="$seen$ln "
@@ -2510,7 +2514,8 @@ rk_deferred_halt_names() {
     RK_DEF_N=$((RK_DEF_N + 1))
     RK_DEF_LIST="${RK_DEF_LIST:+$RK_DEF_LIST, }${rec##*/halt/}: ${opt:--}"
   done <<EOF
-$( { grep '^- `blocked` ' "$led" 2>/dev/null || true; } | { grep -F '| 사유=중단 답 이월 — ' || true; })
+$( { grep '^- `blocked` ' "$led" 2>/dev/null || true; } | { grep -F '| 사유=중단 답 이월 — ' || true; }
+   { grep '^- `stage-result` ' "$led" 2>/dev/null || true; } | { grep -F '| 런 종료 멈춤=' || true; } | { grep -F '| 답 운반=' || true; })
 EOF
   return 0
 }

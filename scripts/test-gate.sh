@@ -69232,7 +69232,7 @@ rm -rf "$Q83D" "$CC_HOSTQ_DIR"
 
 # ---------------------------------------------------------------------------
 # 95d. 런을 넘는 이월 — 입양과 재킥오프 연쇄가 앞선 런의 이월된 중단 답을 들이고, 운반 act 만 그 답을 낸다
-# --- section: 95d | group: base | covers: act, plan, snapshot, halt-answer, gate_adoption_halt_source, gate_chain_halt_import, gate_key_imported_deferred_answer, gate_carry_check, gate_carry_scope_ok, gate_carry_defer_row, gate_carry_import_row, gate_chain_source_key, gate_halt_answer_route, cc_unanswered_halts, gate_carry_tail, gate_carry_abs, gate_carry_row_fits, gate_carry_fit_block, gate_adoption_carry_fits, gate_carry_already_imported, gate_carry_source_last_row, gate_carry_origin, gate_adoption_surface_approval_settled | anchors: 95d: 이월 행이 없는 답은 연쇄가 들이지 않는다, 95d: 두 번 이월된 답도 첫 감사 파견이 들이고 exit 3 이다, 95d: 두 번 이월된 답의 운반 act 가 사람이 답한 런의 원장으로 판정받아 기동한다, 95d: 두 번 이월된 답의 route 는 재부착이고 거절 사유가 없다, 95d: 연쇄로 들인 첨부 사본은 답 없는 정지 기록으로 세지 않는다, 95d: 4필드 출처 행 런의 첫 감사 파견은 사본을 들이고 exit 3 이다, 95d: 그 파견은 시동 대역을 부르지 않는다, 95d: 들인 미소비 이월 답이 있는 연쇄 키의 일반 파견은 exit 3 이다, 95d: 출처 기록 다이제스트가 다르면 연쇄 운반 act 는 exit 3 이다, 95d: 들인 재수렴 답(감사 종합 요구)의 운반 act 가 출처 원장으로 판정받아 기동한다, 95d: 7필드 좌석 연쇄 행 런의 첫 감사 파견도 사본을 들이고 exit 3 이다, 95d: 들인 감사 답의 운반 act 가 출처 원장으로 판정받아 기동한다, 95d: 출처 행이 없는 매니페스트의 첫 감사 파견은 아무것도 들이지 않고 기동한다, 95d: 이월 행이 없는 재부착 답은 입양이 들이지 않고 경고로 이름 댄다, 95d: 이월 행이 이름 짓는 답은 입양 계획 act 가 들인다, 95d: 들인 미소비 이월 답이 있는 입양 키의 일반 파견은 exit 3 이다, 95d: 들인 재수렴 답(구속 티어 이탈)의 운반 act 가 출처 원장으로 판정받아 기동한다, 95d: 교대 정지 강제 표면 승인 자리의 사람 승인 답은 이월할 것 없음(1)이다, 95d: 답한 주체가 사람이 아니면 그 승인 답은 경고(2)다, 95d: 그 승인 답의 입양 계획 act 는 사본도 들인 중단 답 행도 남기지 않는다 ---
+# --- section: 95d | group: base | covers: act, plan, snapshot, halt-answer, gate_adoption_halt_source, gate_chain_halt_import, gate_key_imported_deferred_answer, gate_carry_check, gate_carry_scope_ok, gate_carry_defer_row, gate_carry_import_row, gate_chain_source_key, gate_halt_answer_route, cc_unanswered_halts, gate_carry_tail, gate_carry_abs, gate_carry_row_fits, gate_carry_fit_block, gate_adoption_carry_fits, gate_carry_already_imported, gate_carry_source_last_row, gate_carry_origin, gate_adoption_surface_approval_settled, gate_chain_halt_source, gate_halt_answer_consumer, gate_halt_answer_deferred, gate_halt_answers_by_state | anchors: 95d: 답을 실은 채 런 종료로 멈춘 시도의 답은 연쇄가 들이고 exit 3 이다, 95d: 답을 실은 채 런 종료로 멈춘 시도의 답은 입양 계획 act 가 들인다, 95d: 같은 카드를 실은 크래시 뒤에 멈춘 시도도 답을 이월한다, 95d: 이월 행이 없는 답은 연쇄가 들이지 않는다, 95d: 두 번 이월된 답도 첫 감사 파견이 들이고 exit 3 이다, 95d: 두 번 이월된 답의 운반 act 가 사람이 답한 런의 원장으로 판정받아 기동한다, 95d: 두 번 이월된 답의 route 는 재부착이고 거절 사유가 없다, 95d: 연쇄로 들인 첨부 사본은 답 없는 정지 기록으로 세지 않는다, 95d: 4필드 출처 행 런의 첫 감사 파견은 사본을 들이고 exit 3 이다, 95d: 그 파견은 시동 대역을 부르지 않는다, 95d: 들인 미소비 이월 답이 있는 연쇄 키의 일반 파견은 exit 3 이다, 95d: 출처 기록 다이제스트가 다르면 연쇄 운반 act 는 exit 3 이다, 95d: 들인 재수렴 답(감사 종합 요구)의 운반 act 가 출처 원장으로 판정받아 기동한다, 95d: 7필드 좌석 연쇄 행 런의 첫 감사 파견도 사본을 들이고 exit 3 이다, 95d: 들인 감사 답의 운반 act 가 출처 원장으로 판정받아 기동한다, 95d: 출처 행이 없는 매니페스트의 첫 감사 파견은 아무것도 들이지 않고 기동한다, 95d: 이월 행이 없는 재부착 답은 입양이 들이지 않고 경고로 이름 댄다, 95d: 이월 행이 이름 짓는 답은 입양 계획 act 가 들인다, 95d: 들인 미소비 이월 답이 있는 입양 키의 일반 파견은 exit 3 이다, 95d: 들인 재수렴 답(구속 티어 이탈)의 운반 act 가 출처 원장으로 판정받아 기동한다, 95d: 교대 정지 강제 표면 승인 자리의 사람 승인 답은 이월할 것 없음(1)이다, 95d: 답한 주체가 사람이 아니면 그 승인 답은 경고(2)다, 95d: 그 승인 답의 입양 계획 act 는 사본도 들인 중단 답 행도 남기지 않는다 ---
 #
 # 앞선 런이 마감 안에 자리를 찾지 못해 다음 런으로 넘긴 사람의 답(`이월` 행이 이름
 # 짓는 `중단 답`)은 다음 런이 사본으로 들여 그 런의 운반 act 로 낸다. 두 길이 있다.
@@ -69491,6 +69491,42 @@ check "95d: 그 감사 행이 두 번 이월된 답의 운반 줄을 싣고 대�
   "$(au15_rows R96G '| 세그먼트=- | 스테이지=A1 | 종류=audit |' | tail -1 | tr '|' '\n' | sed -n 's/^ *답 운반=//p' | sed 's/[[:space:]]*$//')|$(called96 R96G)" \
   "$lg96|불림"
 
+# 연쇄 4 — 사람의 답을 실은 시도가 런 종료로 멈췄다. 이월 행은 없지만 그 시도의
+# stage-result 행이 `답 운반` 과 `런 종료 멈춤` 을 함께 실으므로, 후속 런이 그 답을
+# 이월된 답처럼 들인다. 답 카드 없이 돌던 시도가 멈췄으면 들이지 않고 이름을 대어 경고한다.
+stop96() {  # stop96 <run id> <답 줄|-> — 그 답 뒤에 런 종료로 멈춘 감사 시도의 행을 그 런 원장에 잇는다
+  printf -- '- `stage-result` | 교대=1 | 세그먼트=- | 스테이지=A1 | 종류=audit | 실행 버전=2 | 세션 id=s96-stop | 종단 부류=의도된 park%s | 런 종료 멈춤=마감 | prev=x\n' \
+    "$([ "$2" = - ] || printf ' | 답 운반=%s' "$2")" >> "$LED96/$1.md"
+}
+SRC96F='20260301-ffffffff'
+run96 "$SRC96F"
+src96 "$SRC96F"
+au15_dispatch "$SRC96F" "$STUB_AU_PARK" audit "$au96"
+au15_wait "$SRC96F" A1
+ans96 "$SRC96F" A1 "$STATE_LATE/cc-cmds/run/$SRC96F/halt/A1#1.md" reject
+ln96f=$(ln96 "$SRC96F")
+check "95d 픽스처: 멈춘 시도의 출처 런에 사람의 답이 서고 이월 행은 없다" "$rc/$(deferred96 "$SRC96F" "$ln96f")" "0/0"
+cp "$LED96/$SRC96F.md" "$WORK/led96f.keep"
+stop96 "$SRC96F" -
+run96 R96P "$(prov96 "$SRC96F")"
+au15_dispatch R96P "$STUB_AU_AUDIT" audit "$au96"
+check "95d: 답 카드 없이 멈춘 시도의 답은 연쇄가 들이지 않고 파견은 뜬다" "$rc/$(carried96 R96P)" "0/0"
+case "$out" in
+  *"이어받은 런 $SRC96F 의 중단 답(그 원장 $ln96f 번째 줄)이 있지만 이 런으로 들여오지 않습니다"*"선택지 reject"*) ok "95d: 그 파견은 이어받지 못하는 답을 이름 대어 경고한다" ;;
+  *) bad "95d: 그 파견은 이어받지 못하는 답을 이름 대어 경고한다" "$out" ;;
+esac
+au15_wait R96P A1
+cp "$WORK/led96f.keep" "$LED96/$SRC96F.md"
+stop96 "$SRC96F" "$ln96f"
+run96 R96F "$(prov96 "$SRC96F")"
+au15_dispatch R96F "$STUB_AU_AUDIT" audit "$au96"
+check "95d: 답을 실은 채 런 종료로 멈춘 시도의 답은 연쇄가 들이고 exit 3 이다" "$rc/$(carried96 R96F)/$(called96 R96F)" "3/1/안불림"
+lf96=$(ln96 R96F)
+au15_dispatch R96F "$STUB_AU_AUDIT" audit "$au96" --carry-answer "$lf96"
+check "95d: 그 답의 운반 act 가 기동한다" "$rc" "0"
+au15_wait R96F A1
+check "95d: 운반된 그 답은 answered_halts 에서 빠진다" "$(called96 R96F)/$(halts96 R96F)" "불림/"
+
 # 대조 — 출처 행이 없는 매니페스트는 앞선 런을 모르므로 아무것도 들이지 않는다.
 run96 R96N
 au15_dispatch R96N "$STUB_AU_AUDIT" audit "$au96"
@@ -69621,6 +69657,29 @@ case "$out" in
   *"원장 $lr96 번째 줄"*) ok "95d: 그 거절은 들인 좌석 실행 답의 줄을 이름 댄다" ;;
   *) bad "95d: 그 거절은 들인 좌석 실행 답의 줄을 이름 댄다" "$out" ;;
 esac
+
+# 같은 출처의 답을 재부착 시도가 싣고 런 종료로 멈춘 원장 — 마감 cone 행도 이월 행도
+# 없다. 카드 없이 멈춘 시도의 답은 이름을 대어 경고하고, 카드를 실은 답은 들인다.
+led96r() {  # led96r <답 운반 줄|-> — SRC96R 원장의 마감 행을 런 종료로 멈춘 시도의 행으로 바꿔 쓴다
+  { grep -v '^- `blocked` ' "$WORK/led96r.keep"
+    printf -- '- `stage-result` | 교대=1 | 세그먼트=S9 | 스테이지=S9 | 종류=implement | 실행 버전=2 | 세션 id=s-impl-2 | 종단 부류=의도된 park%s | 런 종료 멈춤=마감 | prev=x\n' \
+      "$([ "$1" = - ] || printf ' | 답 운반=%s' "$1")"; } > "$LED96/$SRC96R.md"
+}
+cp "$LED96/$SRC96R.md" "$WORK/led96r.keep"
+ln96r=$(ln96 "$SRC96R")
+led96r -
+g15_run R96Q "$DOC96A" "$plan15c" 리뷰없음
+printf '%s\n' "$ROW96R" >> "$WORK/plan-R96Q.md"
+g15_plan act R96Q SA 상태=계획됨 "워크트리=$WT96R"
+case "$rc/$(carried96 R96Q)/$msg" in
+  0/0/*"출처 런 $SRC96R 의 열린 중단 답"*"이어지지 않습니다"*) ok "95d: 답 카드 없이 멈춘 시도의 답은 입양이 이름 대어 경고한다" ;;
+  *) bad "95d: 답 카드 없이 멈춘 시도의 답은 입양이 이름 대어 경고한다" "$rc/$(carried96 R96Q)/$msg" ;;
+esac
+led96r "$ln96r"
+g15_run R96T "$DOC96A" "$plan15c" 리뷰없음
+printf '%s\n' "$ROW96R" >> "$WORK/plan-R96T.md"
+g15_plan act R96T SA 상태=계획됨 "워크트리=$WT96R"
+check "95d: 답을 실은 채 런 종료로 멈춘 시도의 답은 입양 계획 act 가 들인다" "$rc/$(carried96 R96T)" "0/1"
 ( cd "$WT" && git worktree remove --force "$WT96R" && git branch -D "seg/$SRC96R-S9" ) >/dev/null 2>&1
 
 gfn96() {  # gfn96 <run id> <셸 문면> [인자…] — 그 런의 원장과 런 디렉터리로 게이트 함수를 부른다. 문면은 인자를 "$@" 로 읽는다
@@ -69636,6 +69695,33 @@ gfn96() {  # gfn96 <run id> <셸 문면> [인자…] — 그 런의 원장과 �
       shift
       eval "$s"' _ "$GATE" "$WORK/plan-$r.md" "$r" "$STATE_LATE/cc-cmds/run/$r" "$LED96/$r.md" "$@" )
 }
+
+# 답을 쓴 행의 판정 — 답 행 뒤에 온 시도 행의 모양마다 「소비/이월/상태별 이월 키」를 읽는다.
+# 멈춘 시도에 앞서 같은 카드를 실은 크래시도 답을 쓰지 않고, 멈추지 않은 시도와
+# 스테이지가 스스로 적은 답은 전처럼 쓰인다.
+use96() {  # use96 <답한 주체> <시도 행의 꼬리>… — 답은 3번째 줄이다
+  local w="$1" t
+  shift
+  { printf '# 픽스처 소비 판정 런\n\n'
+    printf -- '- `중단 답` | 세그먼트=S9 | 중단 기록=%s/S9#1.md | 스킬=implement-unattended | 선택지=적용 | 답한 주체=%s | 근거=x | prev=x\n' "$STATE_LATE/cc-cmds/run/R96V/halt" "$w"
+    for t in "$@"; do
+      printf -- '- `stage-result` | 교대=1 | 세그먼트=S9 | 스테이지=S9 | 종류=implement | 세션 id=s-x | %s | prev=x\n' "$t"
+    done; } > "$LED96/R96V.md"
+  gfn96 R96V 'if gate_halt_answer_spent "$LEDGER" S9 3; then printf 소비; else printf 열림; fi
+    if gate_halt_answer_deferred "$LEDGER" 3; then printf /이월; else printf /-; fi
+    printf "/%s" "$(gate_halt_answers_by_state 이월 | cut -f2)"'
+}
+check "95d: 답을 실은 채 멈춘 시도는 답을 쓰지 않고 이월한다" \
+  "$(use96 사람 '종단 부류=의도된 park | 답 운반=3 | 런 종료 멈춤=마감')" "열림/이월/S9"
+check "95d: 같은 카드를 실은 크래시 뒤에 멈춘 시도도 답을 이월한다" \
+  "$(use96 사람 '종단 부류=크래시 | 답 운반=3' '종단 부류=의도된 park | 답 운반=3 | 런 종료 멈춤=천장')" "열림/이월/S9"
+check "95d: 카드 없이 멈춘 시도는 답을 쓰지도 이월하지도 않는다" \
+  "$(use96 사람 '종단 부류=의도된 park | 런 종료 멈춤=마감')" "열림/-/"
+check "95d: 다른 줄의 답을 실은 멈춘 시도는 이 답을 이월하지 않는다" \
+  "$(use96 사람 '종단 부류=의도된 park | 답 운반=33 | 런 종료 멈춤=마감')" "열림/-/"
+check "95d: 멈추지 않은 시도는 실은 답을 쓴다" "$(use96 사람 '종단 부류=의도된 park | 답 운반=3')" "소비/-/"
+check "95d: 스테이지가 스스로 적은 답은 멈춘 시도도 쓴다" \
+  "$(use96 스테이지 '종단 부류=의도된 park | 런 종료 멈춤=마감')" "소비/-/"
 
 # 옛 행 — 들인 행의 `출처 기록`·`경유 기록` 은 런 루트 아래 꼬리(`<런 id>/halt/<파일>.md`)로
 # 쓰이지만, 꼬리 형식 전의 게이트가 절대 경로로 쓴 행도 네 독자가 그대로 읽는다. 상대

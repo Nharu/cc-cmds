@@ -16809,7 +16809,9 @@ gate_adoption_halt_source() {
   # in an `이월` row (`gate_halt_answer_deferred`): a carry act there found no
   # room before the deadline and kept the answer for the next run, and only a
   # halt of the re-entry table is carried that way, so a fresh session of this
-  # run takes it up through this run's own carry act. A `좌석 실행` answer to an
+  # run takes it up through this run's own carry act. An answer whose carrying
+  # attempt the earlier run's end stopped is the same case and the same reader
+  # says so. A `좌석 실행` answer to an
   # implement stage's seat-run halt that the key's deadline park overtook with
   # no stage after it is read the same way (`gate_halt_answer_handed_on`): an
   # earlier run wrote that before the carry act took such answers, and the cone
@@ -16922,7 +16924,7 @@ gate_adoption_halt_source() {
           || { [ "${step#*CFI-U3 BT-STOP}" = "$step" ] \
                && ! halt_step_is_kept_drift "$rec"; }; } \
      && ! gate_halt_answer_handed_on "$sledger" "$ln" "$skey"; then
-    GATE_CARRY_WHY="스킬 ${skill:-미상} 의 기록(스텝 「${step}」)에 대한 답 「${opt}」 은 멈춘 세션을 다시 붙여 넘기는 답인데, 그 세션은 출처 런의 것이라 이 런에서 다시 붙일 수 없고, 출처 원장에 그 답을 다음 런으로 넘긴 이월 행도 없습니다 — implement-unattended 기록 중 스텝 문면의 첫 \` — \` 앞에 CFI-U3 BT-STOP 이 있거나 사람 둔 어긋남 판독(공백을 모두 지우고 dash 를 - 로 바꾼 스텝에 CFI-U3BT-STOP 과 그 뒤 사람둔어긋남 이 있음)이 참인 기록에 대한 「재수렴」 답, implement-unattended 의 반증 정지(스텝이 Step 1.5d, Step 3 구현 중 반증 또는 Step 1.5a 반증 대기)에 사람이 준 「재수렴」 답 가운데 재수렴 운반 파일에 그 항목의 대기 블록이 남은 답, 출처 원장의 이월 행이 이름 짓는 답, 그리고 implement-unattended 의 좌석 실행 정지(스텝이 Step 3 잔여 검증 좌석 실행 또는 Step 3 게이트 도달 좌석 실행)에 대한 「좌석 실행」 답 가운데 답 뒤에 같은 키의 마감 초과 cone 행이 있고 그 뒤 그 키의 stage-result 행이 없는 답만 이 런으로 이어집니다"
+    GATE_CARRY_WHY="스킬 ${skill:-미상} 의 기록(스텝 「${step}」)에 대한 답 「${opt}」 은 멈춘 세션을 다시 붙여 넘기는 답인데, 그 세션은 출처 런의 것이라 이 런에서 다시 붙일 수 없고, 출처 원장에 그 답을 실은 채 런 종료로 멈춘 시도도, 그 답을 다음 런으로 넘긴 이월 행도 없습니다 — implement-unattended 기록 중 스텝 문면의 첫 \` — \` 앞에 CFI-U3 BT-STOP 이 있거나 사람 둔 어긋남 판독(공백을 모두 지우고 dash 를 - 로 바꾼 스텝에 CFI-U3BT-STOP 과 그 뒤 사람둔어긋남 이 있음)이 참인 기록에 대한 「재수렴」 답, implement-unattended 의 반증 정지(스텝이 Step 1.5d, Step 3 구현 중 반증 또는 Step 1.5a 반증 대기)에 사람이 준 「재수렴」 답 가운데 재수렴 운반 파일에 그 항목의 대기 블록이 남은 답, 출처 원장의 이월 행이 이름 짓는 답, 그 답을 실은 시도를 런 종료가 멈춘 답, 그리고 implement-unattended 의 좌석 실행 정지(스텝이 Step 3 잔여 검증 좌석 실행 또는 Step 3 게이트 도달 좌석 실행)에 대한 「좌석 실행」 답 가운데 답 뒤에 같은 키의 마감 초과 cone 행이 있고 그 뒤 그 키의 stage-result 행이 없는 답만 이 런으로 이어집니다"
     return 2
   fi
   if cc_stage_is_live "$sdir" "$skey"; then
@@ -17409,18 +17411,22 @@ gate_chain_source_key() {
 gate_chain_halt_source() {
   # gate_chain_halt_source <key> <row kind> <earlier run id> — whether the
   # earlier run of a re-kickoff left an answer to a halt of the run-scope step
-  # of that kind which it carried over to the next run (an `이월` row of its
-  # ledger names it). 0 when it can be brought in, with GATE_CARRY_ROW,
-  # GATE_CARRY_LINE, GATE_CARRY_SRC, GATE_CARRY_REC and GATE_CARRY_ATT set as
-  # `gate_adoption_halt_source` sets them; 1 when there is none; 2 when there
-  # is one that cannot be brought in, with the reason in GATE_CARRY_WHY.
-  # Writes nothing.
+  # of that kind which it carried over to the next run. 0 when it can be brought
+  # in, with GATE_CARRY_ROW, GATE_CARRY_LINE, GATE_CARRY_SRC, GATE_CARRY_REC and
+  # GATE_CARRY_ATT set as `gate_adoption_halt_source` sets them; 1 when there is
+  # none; 2 when there is one that cannot be brought in, with the reason in
+  # GATE_CARRY_WHY. Writes nothing.
   #
-  # ONLY AN `이월` ANSWER. An answer the earlier run never tried to carry is
-  # left where it is, as before: the re-kickoff notice lists it and a person
-  # answers it again if it is still the question. An answer some ledger in this
-  # directory already brought in — this run's, or another follow-up's — is not
-  # brought in twice.
+  # ONLY AN ANSWER THE EARLIER RUN HANDED ON (`gate_halt_answer_deferred`): an
+  # `이월` row names it, or the run's end stopped the attempt that carried it. An
+  # answer the earlier run never tried to carry is left where it is, as before:
+  # the re-kickoff notice lists it and a person answers it again if it is still
+  # the question. An answer whose stage the run's end stopped without a card —
+  # a session re-attached with the answer, a re-convergence it opened — cannot
+  # be carried, and that is said by name (2): nothing else would say that the
+  # stage never finished applying it. An answer some ledger in this directory
+  # already brought in — this run's, or another follow-up's — is not brought in
+  # twice.
   local key="$1" rk="$2" src="$3" skey sledger sdir row ln rec
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
@@ -17434,7 +17440,12 @@ gate_chain_halt_source() {
   ln=${row%%:*}
   row=${row#*:}
   if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then return 1; fi
-  gate_halt_answer_deferred "$sledger" "$ln" || return 1
+  if ! gate_halt_answer_deferred "$sledger" "$ln"; then
+    gate_halt_answer_stop_cut "$sledger" "$skey" "$ln" || return 1
+    GATE_CARRY_SRC=$src; GATE_CARRY_LINE=$ln
+    GATE_CARRY_WHY="그 답을 적용하던 시도를 런 종료가 멈췄는데, 답 카드로 운반한 답이 아니라 이 런에서 이어 붙일 수 없습니다(기록 $(gate_row_field "$row" '중단 기록'), 선택지 $(gate_row_field "$row" '선택지')) — 같은 질문에 이르면 다시 답해야 합니다"
+    return 2
+  fi
   rec=$(gate_row_field "$row" '중단 기록')
   [ -n "$rec" ] || return 1
   if gate_carry_already_imported "$rec"; then return 1; fi
@@ -17500,7 +17511,7 @@ gate_chain_halt_import() {
   case "$rc" in
     0) ;;
     1) return 0 ;;
-    *) warn "${key} 에 이어받은 런 ${GATE_CARRY_SRC} 의 이월 중단 답(그 원장 ${GATE_CARRY_LINE} 번째 줄)이 있지만 이 런으로 들여오지 않습니다 — ${GATE_CARRY_WHY}"
+    *) warn "${key} 에 이어받은 런 ${GATE_CARRY_SRC} 의 중단 답(그 원장 ${GATE_CARRY_LINE} 번째 줄)이 있지만 이 런으로 들여오지 않습니다 — ${GATE_CARRY_WHY}"
        return 0 ;;
   esac
   dst="$RUN_DIR/halt/$key#chained-$GATE_CARRY_SRC.md"
@@ -27834,7 +27845,8 @@ gate_answered_halts_json() {
   # the later `상태=park` row of that segment, since parking dispatches nothing.
   #
   # A ROW THAT SETTLES AN ATTEMPT WHICH NEVER SPAWNED does not spend the answer:
-  # its `관측` starts `스폰 전 대기 중`, and no stage read the answer.
+  # its `관측` starts `스폰 전 대기 중`, and no stage read the answer. Nor does the
+  # row of an attempt the run's end stopped: the next run takes the answer up.
   #
   # ONE ELEMENT PER KEY, THE LAST ROW. A person who answers the same halt again
   # has changed their mind, and the later answer is the one to hand on.
@@ -27876,9 +27888,10 @@ gate_answered_halts_json() {
     # `answered_by` is `사람`, `좌석` or `교대` (`gate_halt_answered_by`; a
     # `스테이지` row never reaches here), so the shift's re-attach message can
     # say who chose the option. `state` is `이월`
-    # when an `이월` row of this run names the line — a carry found no room
-    # before the deadline and the next run takes the answer up, so this run does
-    # not carry it again — and `열림` otherwise. `route` is the
+    # when this run handed the answer on (`gate_halt_answer_deferred`) — a carry
+    # found no room before the deadline, or the run's end stopped the attempt
+    # that carried it, so this run does not carry it again — and `열림`
+    # otherwise. `route` is the
     # route id `gate_halt_answer_route` gives the answer now and
     # `route_refusal` its reason when it gives none — the same verdict
     # `halt-answer` gave when it recorded the row, read again because the
@@ -27980,7 +27993,8 @@ gate_halt_answer_spent() {
   # here.
   #
   # A row settling an attempt that never spawned (`관측=스폰 전 대기 중 …`) does
-  # not count: no stage read the answer.
+  # not count: no stage read the answer. Neither does the row of an attempt the
+  # run's end stopped (`gate_halt_answer_consumer`).
   #
   # The reader consumes its whole input, for the SIGPIPE reason
   # `gate_answered_halts_json` gives.
@@ -28029,9 +28043,26 @@ gate_halt_answer_consumer() {
   # gate hands the row's card to the key's next dispatch itself
   # (`gate_halt_card_crash_line`), which is the redispatch the size record's
   # answer asks for.
-  local sr st pk arow aopt
+  #
+  # AN ATTEMPT THE RUN'S END STOPPED (`런 종료 멈춤`) does not take it up: the
+  # boundary cut the stage before it finished, and no later attempt of that run
+  # can. The answer stays open for the run that follows. When the stopped row
+  # carried this very answer (`gate_halt_answer_stop_carried`), no earlier row
+  # spends it either: a crash that read the card, or a size block, had handed
+  # the card on to the stopped attempt. Three answers are spent by the stopped
+  # row as before, because no stage was to read them: a stage's own answer to
+  # its own record, an answer to a shift's record, which the shift carries out
+  # by the dispatch itself, and an answer to a pre-dispatch size record.
+  local sr st pk arow aopt arec stp=''
   arow=$(sed -n "${3}p" "$1" 2>/dev/null)
   aopt=$(gate_row_field "$arow" '선택지')
+  if grep -qF '| 런 종료 멈춤=' "$1" 2>/dev/null \
+     && [ "$(gate_row_field "$arow" '답한 주체')" != '스테이지' ]; then
+    stp=1
+    arec=$(gate_row_field "$arow" '중단 기록')
+    case "$arec" in */halt/shift/*) stp='' ;; esac
+    case "$(gate_halt_record_step "$arec")" in '파견 전 /'*) stp='' ;; esac
+  fi
   # Which labels a park carries out is `gate_halt_answer_is_park`'s, the one
   # judgment `park-consequence` and `halt-answer` ask too. An answer
   # `런 밖에서 처리` to a pre-dispatch size record on a run-scope key is not a
@@ -28052,7 +28083,10 @@ gate_halt_answer_consumer() {
   sr=$( { grep -n -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
     | { grep "^[0-9]*:- \`stage-result\` " || true; } \
     | { grep -vF '| 관측=스폰 전 대기 중' || true; } \
-    | awk -F: -v l="$3" '$1 > l && !p && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
+    | awk -F: -v l="$3" -v pass="$stp" '
+        pass && index($0, "| 런 종료 멈춤=") { next }
+        $1 > l && !p && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
+  if [ -n "$sr" ] && [ -n "$stp" ] && gate_halt_answer_stop_carried "$1" "$3"; then sr=''; fi
   # AN ANSWER THAT RE-READS `다음` IS NOT A STAGE'S TO TAKE UP. `CI-전체재실행`
   # and `CI-실패수용` start no stage, so the key's next `stage-result` is not
   # what they caused. The act each opens spends it, whichever way that act
@@ -30536,12 +30570,34 @@ EOF
   [ -n "$blocked" ] && [ "$GATE_SBC_DEATHS" -ge "$GATE_CARRY_DEATH_MAX" ]
 }
 
+gate_halt_answer_stop_carried() {
+  # gate_halt_answer_stop_carried <ledger> <line> — true when an attempt that
+  # carried the `중단 답` row at <line> (`답 운반`) was stopped by the run's end
+  # (`stage_row_run_end_stopped`, spelled here for the whole ledger).
+  LC_ALL=C awk -v l="$2" '
+    index($0, "- `stage-result` ") == 1 && index($0, "| 런 종료 멈춤=") \
+      && index($0 " |", "| 답 운반=" l " |") { f = 1 }
+    END { exit !f }' "$1" 2>/dev/null
+}
+
+gate_halt_answer_stop_cut() {
+  # gate_halt_answer_stop_cut <ledger> <key> <line> — true when an attempt of
+  # <key> on a line after the `중단 답` row at <line> was stopped by the run's
+  # end, whether or not its row says which answer it carried. Asked of an answer
+  # nothing has spent, it says the stage that was applying it was cut.
+  { grep -n -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
+    | { grep "^[0-9]*:- \`stage-result\` " || true; } \
+    | awk -F: -v l="$3" '$1 > l && index($0, "| 런 종료 멈춤=") { f = 1 } END { exit !f }'
+}
+
 gate_halt_answer_deferred() {
-  # gate_halt_answer_deferred <ledger> <line> — true when <ledger> holds an
-  # `이월` row naming the `중단 답` row at <line>: the answer found no room
-  # before the deadline, and the next run takes it up. Found by `사유` and
-  # `중단 답 줄`, whatever the row's scope.
+  # gate_halt_answer_deferred <ledger> <line> — true when <ledger> hands the
+  # `중단 답` row at <line> on to the next run: an `이월` row names it, because
+  # the answer found no room before the deadline, or the attempt that carried it
+  # was stopped by the run's end (`gate_halt_answer_stop_carried`). The `이월`
+  # row is found by `사유` and `중단 답 줄`, whatever the row's scope.
   local r
+  gate_halt_answer_stop_carried "$1" "$2" && return 0
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     case "$(gate_row_field "$r" '사유')" in '중단 답 이월 — '*) ;; *) continue ;; esac
@@ -30555,7 +30611,8 @@ EOF
 gate_halt_answer_handed_on() {
   # gate_halt_answer_handed_on <ledger> <line> <key> — true when the earlier
   # run whose ledger is <ledger> handed the `중단 답` row at <line> on to the
-  # next run: an `이월` row names it (`gate_halt_answer_deferred`), or it is a
+  # next run: an `이월` row names it or the run's end stopped the attempt that
+  # carried it (`gate_halt_answer_deferred`), or it is a
   # `좌석 실행` answer to an implement stage's seat-run halt that the key's
   # deadline park overtook before any stage took it up. The second form is what
   # a run wrote before the carry act took seat-run answers: the answer could
@@ -30593,14 +30650,17 @@ gate_halt_answer_handed_on() {
 gate_halt_answers_by_state() {
   # gate_halt_answers_by_state <이월|열림> — `<line>\t<key>\t<record>`, one line
   # per key, for the answers `answered_halts[]` lists with that `state`: each
-  # key's last `중단 답` row no stage has taken up, named by an `이월` row of
-  # this run (`이월`) or not (`열림`). The same selection the snapshot makes, so
-  # the hand-off checks and the snapshot never disagree on what is carried over.
+  # key's last `중단 답` row no stage has taken up, handed on to the next run
+  # (`이월`, `gate_halt_answer_deferred`) or not (`열림`). The same selection the
+  # snapshot makes, so the hand-off checks and the snapshot never disagree on
+  # what is carried over.
   local LC_CTYPE=C; export LC_CTYPE
   local want="$1" lines ln row key keys st
   # The completion conditions ask this on every snapshot; a ledger with no
-  # `이월` row has nothing carried over, and the walk below is skipped.
-  if [ "$want" = "이월" ] && ! grep -qF '| 사유=중단 답 이월 — ' "$LEDGER" 2>/dev/null; then
+  # `이월` row and no attempt the run's end stopped has nothing carried over, and
+  # the walk below is skipped.
+  if [ "$want" = "이월" ] \
+     && ! grep -qF -e '| 사유=중단 답 이월 — ' -e '| 런 종료 멈춤=' "$LEDGER" 2>/dev/null; then
     return 0
   fi
   lines=$(grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true)
@@ -30656,9 +30716,9 @@ gate_carry_source_last_row() {
 gate_key_imported_deferred_answer() {
   # gate_key_imported_deferred_answer <key> — the `중단 답` line of this run
   # holding an answer brought over from an earlier run that the earlier run
-  # carried over to the next run (an `이월` row of its ledger names it), when
-  # no stage of this run has taken it up yet; nothing otherwise. Adopted and
-  # re-kickoff copies alike: the key's last `중단 답` row carries `출처 런` and
+  # carried over to the next run (`gate_halt_answer_handed_on`), when no stage
+  # of this run has taken it up yet; nothing otherwise. Adopted and re-kickoff
+  # copies alike: the key's last `중단 답` row carries `출처 런` and
   # `출처 기록`, and the earlier ledger's row for that record is deferred there.
   local row ln src sr sled
   row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
