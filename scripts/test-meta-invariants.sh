@@ -2340,6 +2340,8 @@ done <<'EOF'
 대화형 승인|visual/SKILL.md|After 9, whether or not 7 could reflect, go on to 2 when a screen still waits for its approval
 대화형 승인|visual/SKILL.md|Then go back to 2, not to 4, for the next batch
 대화형 승인|visual/SKILL.md|A batch left with no screen goes back to 2 for the next one
+대화형 승인|visual/SKILL.md|`대상 화면: <id> <the time of that screen's **화면 승인** line>, …`
+대화형 승인|visual/SKILL.md|only when the record's `대상 화면:` line names that screen with the time its `**화면 승인**` line carries now; a record with no such line matches no screen
 수정 반영|visual/SKILL.md|A revision that 10 of 구현 승인 starts syncs the screens it is to revise again even when this invocation has already synced
 반영 종단|_common/approval-reflection.md|위 두 종단의 두 번째 | `대기` 그대로
 반영 종단|_common/approval-reflection.md|`대기 — 반영 재시도 소진`, 다시 실행 안내
