@@ -5,6 +5,24 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.94.1] - 2026-12-21
+
+호스트 큐가 가벼운 명령을 무거운 테스트 뒤에 세우지 않는다. 도장 확인과 조회는 큐에 들어가지 않고, 패키지 설치는 부하와 관계없이 무게 자리만 남아 있으면 시작한다. 이어 쓴 줄은 무거운 명령이 하나라도 있으면 순서와 관계없이 무거운 실행으로 다룬다.
+
+### Changed
+
+- **패키지 설치의 무게** — `npm`·`pnpm`·`yarn` 의 `ci`·`install`·`i` 는 선언 무게 1 로 큐에 들어간다. 잰 무게보다 앞서고, 레포의 `.cc-hostq` 가 `weight` 나 `exclude` 를 선언했으면 그 선언이 이긴다.
+- **이어 쓴 줄의 무게** — 큐 대상 명령이 여럿인 줄과 `bash -c` 문자열은 첫 명령이 아니라 가장 무거운 명령의 키와 무게를 쓴다. 선언 무게가 없는 명령을 가장 무겁게 센다.
+- **`make` 타깃이 여럿인 명령** — 타깃마다 `.cc-hostq` 선언과 대조한다. `make check-push check` 처럼 제외한 타깃과 무거운 타깃을 함께 적은 명령은 이제 큐에 들어간다.
+
+### Fixed
+
+- **이 레포의 조회 명령** — `make check-push-verify` 와, `scripts/test-gate.sh` 에 `--list`·`--estimate`·`--digests`·`--cut-digest` 를 어느 자리에든 적은 호출은 큐에 들어가지 않는다.
+
+### Why
+
+- 도장 파일만 읽는 `make check-push-verify` 가 이름 때문에 무거운 실행으로 분류되어 4837초를 기다린 적이 있다.
+
 ## [3.94.0] - 2026-12-21
 
 대화형 `visual` 도 시각 승인을 화면 단위로 받습니다. `구현 승인` 국면은 승인 대기 화면을 최대 3개씩 한 번의 질문으로 묻고, 화면마다 승인·수정 요청·거부를 따로 고릅니다. 사람이 있는 킥오프와 대화형 설계는 화면이 3개를 넘으면 기능 경계로 나누는 안을 먼저 묻습니다.
