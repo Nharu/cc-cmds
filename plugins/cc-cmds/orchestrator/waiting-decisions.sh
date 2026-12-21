@@ -30,7 +30,7 @@
 WD_SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The gate functions this file calls, and no other.
-WD_GATE_FUNCTIONS='gate_pending_approvals_json gate_prompt gate_approval_sidecar_path gate_approval_sidecar_ok gate_approval_sidecar_aid gate_returned_halts_json gate_halt_auto_answer_current gate_halt_recommendation gate_halt_option_lines gate_halt_record_no_options gate_halt_answer_labels gate_halt_confirm_record gate_halt_record_tail gate_halt_record_question gate_shift_halt_row_of gate_rows gate_row_field gate_text_names_file cc_cone_blocked cc_halt_answered cc_halt_returned halt_option_lines'
+WD_GATE_FUNCTIONS='gate_pending_approvals_json gate_prompt gate_approval_sidecar_path gate_approval_sidecar_ok gate_approval_sidecar_aid gate_returned_halts_json gate_halt_auto_answer_current gate_halt_recommendation gate_halt_option_lines gate_halt_record_no_options gate_halt_answer_labels gate_halt_confirm_record gate_halt_record_tail gate_halt_record_question gate_shift_halt_row_of gate_rows gate_row_field gate_text_names_file cc_cone_blocked cc_halt_answered cc_halt_load_wait cc_halt_returned halt_option_lines'
 
 # ---------------------------------------------------------------------------
 # Fixed sentences. Every `답하는 곳:` line comes from this one table.
@@ -328,7 +328,7 @@ wd_one_halt() {
   # wd_one_halt <record> <relative path> <pointer texts file>
   local rec="$1" rel="$2" ptrf="$3" tail returned=0 opts step skill labels t pointed=0 key='' srow auto=1 mark=0 hdr where attach='' ol lab desc rec_l basis risk fixed=0
   tail=$(gate_halt_record_tail "$rec")
-  if cc_halt_answered "$LEDGER" "$tail"; then printf '@@SKIP answered\n'; exit 0; fi
+  if cc_halt_answered "$LEDGER" "$tail" "$rec"; then printf '@@SKIP answered\n'; exit 0; fi
   grep -qxF '<!-- /cc-pipeline-halt v1 -->' "$rec" 2>/dev/null || { printf '@@SKIP nofence\n'; exit 0; }
   cc_halt_returned "$LEDGER" "$tail" && returned=1
   opts=$(gate_halt_option_lines "$rec")

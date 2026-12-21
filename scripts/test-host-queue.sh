@@ -1114,6 +1114,97 @@ wait "$bg"
 rc=$?
 [[ "$rc" == 143 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command and frees the lease" || bad "signal: TERM while running reaches the command and frees the lease" "rc=$rc leases=$(leases)"
 
+# The stub `perl` holds the moment between the start of the engine's child and
+# the exec of the command: it writes `win.up`, waits for `win.go` and then
+# becomes the real perl. A signal it gets while it waits is noted in `win.sig`
+# and lost, as one sent to a child that has not exec'd yet is.
+realperl=$(command -v perl)
+pbin="$work/pbin"
+mkdir -p "$pbin"
+{
+  printf '#!/bin/sh\n'
+  for s in TERM HUP INT; do printf 'trap '\''echo %s >> "%s"'\'' %s\n' "$s" "$work/win.sig" "$s"; done
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'trap - TERM HUP INT\nexec "%s" "$@"\n' "$realperl"
+} > "$pbin/perl"
+chmod +x "$pbin/perl"
+# The stub `mv` holds the moment the lease file is placed: it does the move, then
+# writes `win.up` and waits for `win.go` when the target is a lease. The move that
+# frees a lease has another target name, so it is not held.
+realmv=$(command -v mv)
+mbin="$work/mbin"
+mkdir -p "$mbin"
+{
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\n' "$realmv"
+  printf 'for a; do last=$a; done\ncase "$last" in\n  */leases/[ab]-*)\n'
+  printf '    : > "%s"\n' "$work/win.up"
+  printf '    while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf '    ;;\nesac\nexit "$rc"\n'
+} > "$mbin/mv"
+chmod +x "$mbin/mv"
+# The stub `mktemp` holds the moment the directory for the launcher's files is
+# made: it writes `win.up`, waits for `win.go`, makes the directory and notes it in
+# `win.made`. It has no traps, so a signal ends it unless the engine shields it.
+# With WIN_FAIL=1 the first such call fails after the wait, as one a signal ended.
+realmktemp=$(command -v mktemp)
+tbin="$work/tbin"
+mkdir -p "$tbin"
+{
+  printf '#!/bin/sh\ncase "$*" in\n  */cc-hostq-run.*) ;;\n  *) exec "%s" "$@" ;;\nesac\n' "$realmktemp"
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'if [ "${WIN_FAIL:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; exit 1; fi\n' "$work/win.failed" "$work/win.failed"
+  printf '"%s" "$@" || exit 1\n: > "%s"\n' "$realmktemp" "$work/win.made"
+} > "$tbin/mktemp"
+chmod +x "$tbin/mktemp"
+# win_case <stub directory> <signal> <exit status> <test name> [group]
+# With `group` the engine leads a process group of its own and the signal goes to
+# the whole group; the directory must then have been made in spite of it.
+win_case() {
+  local rc to
+  rm -f "$work"/win.*
+  fresh
+  [[ "${5:-}" != group ]] || set -m
+  PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  set +m
+  to=$bg
+  if [[ "${5:-}" == group ]]; then to="-$bg"; else : > "$work/win.made"; fi
+  wait_until test -e "$work/win.up"
+  kill "-$2" -- "$to"
+  sleep 0.3
+  : > "$work/win.go"
+  wait "$bg"
+  rc=$?
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+    ok "$4"
+  else
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+  fi
+}
+win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
+win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
+win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
+win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
+win_case "$tbin" TERM 143 "signal: TERM to the group as the launch directory is made ends the run without starting the command" group
+win_case "$tbin" HUP 129 "signal: HUP to the group as the launch directory is made ends the run without starting the command" group
+WIN_FAIL=1 win_case "$tbin" TERM 143 "signal: a launch directory that a signal kept from being made is tried once more" group
+
+# The command ends half a second after it was let go, so a second signal would
+# still be counted; it is let go too when no signal came.
+fresh
+bgrun once -- sh -c "trap 'echo TERM >> \"$work/once.sig\"' TERM; : > '$work/once.up'
+  while [ ! -e '$work/once.go' ] && kill -0 $$ 2>/dev/null; do sleep 0.1; done
+  sleep 0.5; exit 143"
+wait_until test -e "$work/once.up"
+kill -TERM "$bg"
+wait_until test -s "$work/once.sig"
+: > "$work/once.go"
+wait "$bg"
+rc=$?
+n=$(grep -c . "$work/once.sig" 2>/dev/null)
+[[ "$rc" == 143 && "$n" == 1 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command exactly once" || bad "signal: TERM while running reaches the command exactly once" "rc=$rc times=$n leases=$(leases)"
+
 fresh
 out=$(bash "$engine" run -- bash "$engine" run -- echo inner 2>&1)
 [[ "$out" == inner ]] && ok "nesting: a run inside an admitted run goes straight through" || bad "nesting: a run inside an admitted run goes straight through" "$out"
@@ -1825,6 +1916,21 @@ same "estimate: a dev server is left out, a lease with no admission time is not"
 out=$( . "$engine"; hq_conf_load; hq_eta_text b-9 'r|one%20--a' )
 rc=$?
 [[ "$rc" != 0 && -z "$out" ]] && ok "estimate: a ticket not in the queue has none" || bad "estimate: a ticket not in the queue has none" "rc=$rc [$out]"
+
+# release_case <what the lease has> <key> <role> <admitted>: released 50 seconds
+# after an admission at 1000000, the lease leaves no duration record.
+release_case() {
+  fresh
+  set_now 1000050
+  put_rec leases a-1 "$2" "$3" "$4"
+  bash "$engine" release --owner-pid 1
+  [[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations" ]] \
+    && ok "duration: release of a lease with $1 leaves none" || bad "duration: release of a lease with $1 leaves none" "leases=$(leases)"
+}
+release_case "no key" "" - 1000000
+release_case "the serve role" 'r|rel' serve 1000000
+release_case "no admission time" 'r|rel' - ""
+release_case "an admission time that is not a number" 'r|rel' - x
 
 # The wait loop alone, its estimate failing: refused twice, 60 seconds apart.
 fresh

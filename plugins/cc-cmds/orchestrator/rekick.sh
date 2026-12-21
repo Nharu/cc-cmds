@@ -605,7 +605,7 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             check_manifest clause_disposition_check clause_postrun_text_basis \
             rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
             judgment_class_ok judgment_class_forbidden \
-            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered \
+            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered cc_halt_load_wait \
             cc_stage_is_live cc_supervisor_is_live cc_relay_wait_stages \
             cc_unresolved_blocked cc_open_approval_rows cc_segment_states \
             dr_duration_seconds manifest_rekick_rows manifest_adoption_rows manifest_surface_approval_rows \
@@ -2539,7 +2539,7 @@ rk_unanswered_halt_names() {
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     RK_HALT_N=$((RK_HALT_N + 1))
@@ -2579,7 +2579,7 @@ EOF
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     q=$( { grep -m 1 -E '^\*\*질문 문면\*\*:' "$f" 2>/dev/null || true; } | sed -E 's/^\*\*질문 문면\*\*:[[:space:]]*//' | tr '\t' ' ')
