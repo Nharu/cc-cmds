@@ -513,6 +513,21 @@ check "seat-bindings 는 좌석당 한 레코드로 시작한다" "$(jq -r .home
 check "seat-bindings 레코드는 정확히 아홉 필드다" "$(sed -n '1p' "$PACE/seat-bindings.jsonl" | jq -r 'keys_unsorted | join(",")')" "observed_at,prev_observed_at,login_at,home,org_prev,org,label,via_cc_swap,slept"
 check "seat-bindings 의 label 은 인벤토리 id, org 는 org_hash 다" "$(jq -r --arg h "$H1" 'select(.home == $h) | "\(.label) \(.org) \(.login_at)"' "$PACE/seat-bindings.jsonl" | sed -n '1p')" "u1 org-u1 2026-09-19T00:00:00Z"
 [ -s "$PACE/night-summary.md" ] && ok "야간 요약이 쓰인다" || bad "야간 요약이 쓰인다" "absent"
+check "닫기 기록이 없으면 야간 요약이 그렇다고 적는다" "$(grep '자동 종결' "$PACE/night-summary.md" || true)" "- 자동 종결: 기록 없음"
+# only 닫음 rows of the last 24h count: one exactly 24h old does, one a second
+# older does not, and neither do the other results
+{
+  printf '# cc-fleet-close-log v1\n'
+  printf '%s\tT\tRa\t닫음\t-\t-\n' "$(( NOW - 86401 ))"
+  printf '%s\tT\tRb\t닫음\t-\t-\n' "$(( NOW - 86400 ))"
+  printf '%s\tT\tRc\t닫지않음\t원장없음\t-\n' "$(( NOW - 3600 ))"
+  printf '%s\tT\tRd\t실패\tdone없음\t닫음\n' "$(( NOW - 3600 ))"
+  printf '%s\tT\tRe\t닫음\t-\t-\n' "$(( NOW - 3600 ))"
+} > "$PACE/close-log.tsv"
+rm -f "$PACE/night-summary.md"
+fleet sensor >/dev/null 2>&1
+check "야간 요약은 지난 24시간의 닫음만 센다" "$(grep '자동 종결' "$PACE/night-summary.md" || true)" "- 자동 종결: 지난 24시간 닫음 2건"
+rm -f "$PACE/close-log.tsv"
 
 # --- the host block: saturation with hysteresis --------------------------------
 #   18 cores throughout: load1 36.00 is ratio 2000 (enter), 28.80 is 1600 and
@@ -1722,9 +1737,13 @@ L=com.nharu.cc-cmds.fleet
 fresh_pace agent; agent_reset
 fleet agent install >/dev/null 2>&1; rc=$?
 check "install 은 성공한다" "$rc" "0"
-check "레이블은 센서 + 레이블 집합 계정마다 하나다 (예약 계정 제외)" "$(sort "$TEST_LAUNCHD_STATE" | tr '\n' ' ')" "$L.dispatch.u1 $L.dispatch.u2 $L.sensor "
-check "세 plist 가 렌더된다" "$(ls "$WORK/agents" | wc -l | tr -d ' ')" "3"
+check "레이블은 센서 + 닫기 작업 + 레이블 집합 계정마다 하나다 (예약 계정 제외)" "$(sort "$TEST_LAUNCHD_STATE" | tr '\n' ' ')" "$L.close $L.dispatch.u1 $L.dispatch.u2 $L.sensor "
+check "네 plist 가 렌더된다" "$(ls "$WORK/agents" | wc -l | tr -d ' ')" "4"
 SENSOR_PLIST="$WORK/agents/$L.sensor.plist"
+CLOSE_PLIST="$WORK/agents/$L.close.plist"
+check "닫기 plist 의 StartInterval 은 닫기 선언값이다" "$(sed -n '/<key>StartInterval<\/key>/{n;s/.*<integer>\(.*\)<\/integer>.*/\1/p;}' "$CLOSE_PLIST")" "3600"
+check "닫기 plist 는 close 부속 명령을 부른다" "$(grep -c '<string>close</string>' "$CLOSE_PLIST" || true)" "1"
+check "닫기 plist 에는 레인 줄이 없다" "$(grep -c -e '@LANE@' -e 'CLAUDE_CONFIG_DIR' "$CLOSE_PLIST" || true)" "0"
 DISP_PLIST="$WORK/agents/$L.dispatch.u1.plist"
 check "센서 plist 의 StartInterval 은 fleet.sh 의 선언값이다" "$(sed -n '/<key>StartInterval<\/key>/{n;s/.*<integer>\(.*\)<\/integer>.*/\1/p;}' "$SENSOR_PLIST")" "55"
 check "파견 plist 의 StartInterval 은 파견 선언값이다" "$(sed -n '/<key>StartInterval<\/key>/{n;s/.*<integer>\(.*\)<\/integer>.*/\1/p;}' "$DISP_PLIST")" "120"
@@ -1736,8 +1755,25 @@ check "부재 키 셋은 렌더본에도 없다" "$(cat "$WORK/agents"/*.plist |
 n_before=$(count_lines "$TEST_LAUNCHD_LOG")
 fleet agent install >/dev/null 2>&1; rc=$?
 check "install 은 멱등이다 (재실행 성공)" "$rc" "0"
-check "재설치는 레이블마다 bootout 뒤 bootstrap 한다" "$(sed -n "$(( n_before + 1 )),\$p" "$TEST_LAUNCHD_LOG" | grep -c -e '^bootout' -e '^bootstrap' || true)" "6"
-# half-installed: one plist missing while all three are registered
+check "재설치는 레이블마다 bootout 뒤 bootstrap 한다" "$(sed -n "$(( n_before + 1 )),\$p" "$TEST_LAUNCHD_LOG" | grep -c -e '^bootout' -e '^bootstrap' || true)" "8"
+# an installation made before the closing job existed: neither its plist nor
+# its registration is there, and install adds both
+rm -f "$CLOSE_PLIST"
+grep -vxF "$L.close" "$TEST_LAUNCHD_STATE" > "$WORK/state.tmp"; cp "$WORK/state.tmp" "$TEST_LAUNCHD_STATE"
+fleet agent install >/dev/null 2>&1; rc=$?
+check "닫기 레이블만 없는 기존 설치는 재설치로 채워진다" "$rc:$( [ -e "$CLOSE_PLIST" ] && printf plist):$(grep -cxF "$L.close" "$TEST_LAUNCHD_STATE" || true)" "0:plist:1"
+# one half of the closing job's label is half-installed, either way round
+rm -f "$CLOSE_PLIST"
+fleet agent install >/dev/null 2>"$WORK/half.err"; rc=$?
+check "닫기 레이블이 등록만 있으면 반설치로 거부한다" "$rc:$(grep -c '반쯤 설치된 상태다 (닫기 레이블 plist 없음, 등록 있음).*uninstall' "$WORK/half.err" || true)" "1:1"
+fleet agent uninstall >/dev/null 2>&1
+fleet agent install >/dev/null 2>&1
+grep -vxF "$L.close" "$TEST_LAUNCHD_STATE" > "$WORK/state.tmp"; cp "$WORK/state.tmp" "$TEST_LAUNCHD_STATE"
+fleet agent install >/dev/null 2>"$WORK/half.err"; rc=$?
+check "닫기 레이블이 plist 만 있으면 반설치로 거부한다" "$rc:$(grep -c '반쯤 설치된 상태다 (닫기 레이블 plist 있음, 등록 없음).*uninstall' "$WORK/half.err" || true)" "1:1"
+fleet agent uninstall >/dev/null 2>&1
+fleet agent install >/dev/null 2>&1
+# half-installed: one of the other plists missing while every label is registered
 rm -f "$DISP_PLIST"
 fleet agent install >/dev/null 2>"$WORK/half.err"; rc=$?
 check "반설치(plist 2/3, 등록 3/3)는 거부한다" "$rc" "1"
@@ -1778,10 +1814,10 @@ check "고아 거부 문면은 그 id 와 uninstall 을 말한다" "$(grep -c 'u
 : > "$TEST_LAUNCHD_LOG"
 fleet agent uninstall >/dev/null 2>&1; rc=$?
 check "uninstall 은 성공한다" "$rc" "0"
-check "uninstall 은 레이블 우주(센서 + 집합 + 디스크의 plist)마다 bootout 한다" "$(grep -c '^bootout' "$TEST_LAUNCHD_LOG" || true)" "3"
+check "uninstall 은 레이블 우주(센서 + 닫기 + 집합 + 디스크의 plist)마다 bootout 한다" "$(grep -c '^bootout' "$TEST_LAUNCHD_LOG" || true)" "4"
 check "uninstall 뒤 등록이 없다" "$(count_lines "$TEST_LAUNCHD_STATE")" "0"
 check "uninstall 뒤 plist 가 없다 (고아 포함)" "$(ls "$WORK/agents" 2>/dev/null | wc -l | tr -d ' ')" "0"
-check "status 는 미등록과 하트비트 있음을 말한다" "$(fleet agent status 2>/dev/null | grep -c '미등록' || true)" "2"
+check "status 는 미등록과 하트비트 있음을 말한다" "$(fleet agent status 2>/dev/null | grep -c '미등록' || true)" "3"
 inv_write
 # a plist file name that is not an id is never handed to launchctl
 touch "$WORK/agents/$L.dispatch.Bad_Name.plist"
@@ -1842,7 +1878,7 @@ fleet agent install >/dev/null 2>&1; rc=$?
 check "대여 등록: u 레인의 상태 출력 줄은 등록 전과 같다" "$(u_status)" "$u_status_before"
 check "대여 등록: 그 비교는 공허하지 않다 (u 레인 두 줄과 상한 줄)" "$(printf '%s\n' "$u_status_before" | count_lines /dev/stdin)" "3"
 check "대여 등록: install 은 성공한다" "$rc" "0"
-check "대여 등록: 레이블 집합에 cc 가 든다" "$(sort "$TEST_LAUNCHD_STATE" | tr '\n' ' ')" "$L.dispatch.cc $L.dispatch.u1 $L.dispatch.u2 $L.sensor "
+check "대여 등록: 레이블 집합에 cc 가 든다" "$(sort "$TEST_LAUNCHD_STATE" | tr '\n' ' ')" "$L.close $L.dispatch.cc $L.dispatch.u1 $L.dispatch.u2 $L.sensor "
 check "대여 등록: cc plist 는 cc 홈을 CLAUDE_CONFIG_DIR 로 싣는다" "$(grep -c "<string>$H_CC</string>" "$WORK/agents/$L.dispatch.cc.plist" || true)" "1"
 check "대여 등록: u 레인과 센서의 plist 바이트는 그대로다" \
   "$(cd "$WORK/agents" && cat "$L.dispatch.u1.plist" "$L.dispatch.u2.plist" "$L.sensor.plist" | cksum)" "$u_plists_before"
@@ -1853,7 +1889,7 @@ check "등록 해제: u 레인은 고아가 아니다" "$(fleet agent status 2>/
 fleet agent uninstall >/dev/null 2>&1
 check "등록 해제: uninstall 은 cc 를 제거 대상으로 bootout 한다" "$(grep -c "^bootout .*$L.dispatch.cc$" "$TEST_LAUNCHD_LOG" || true)" "1"
 fleet agent install >/dev/null 2>&1
-check "등록 해제 뒤 install 은 u 레인과 센서만 깐다" "$(sort "$TEST_LAUNCHD_STATE" | tr '\n' ' ')" "$L.dispatch.u1 $L.dispatch.u2 $L.sensor "
+check "등록 해제 뒤 install 은 u 레인과 센서와 닫기 작업만 깐다" "$(sort "$TEST_LAUNCHD_STATE" | tr '\n' ' ')" "$L.close $L.dispatch.u1 $L.dispatch.u2 $L.sensor "
 fleet agent uninstall >/dev/null 2>&1; agent_reset
 
 # --- sensor: eligibility, the lending reasons, allocation -------------------------
