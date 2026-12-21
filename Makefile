@@ -550,6 +550,7 @@ LINT_TESTS := \
 	scripts/test-measure-bookkeeping.sh \
 	scripts/test-measure-read-chains.sh \
 	scripts/test-measure-check-push.sh \
+	scripts/test-measure-host-queue.sh \
 	scripts/test-replay-check-push-derive.sh \
 	scripts/test-measure-test-share.sh \
 	scripts/test-measure-test-slots.sh \
