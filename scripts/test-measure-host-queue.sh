@@ -133,6 +133,49 @@ python3 "$measure" --queue-dir "$q" --since 2026-11-30T09:00:00+09:00 --until 20
 has_line "--repo names the second row" "| Acme/app | 2 | 50% (1/2) | 22320분 5초 / 44640분 0초 | 0 | 0 |"
 has_line "a time with an offset is read in UTC" "기간: 2026-11-30T00:00:00Z ~ 2026-12-02T00:00:00Z (요청 시각 기준)"
 
+# ---- a request that queued again after giving up --------------------------------
+# trec <event> <request time> <wait> [key] [kind] [repo]
+trec() {
+  printf 'v1\t%s\t%s\t%s\t-\t-\t4\t0\t%s\t%s\t%s\t-\t-\n' "$1" "$(($2 + $3))" "$2" "${5:-무인}" "${6:-$OURS}" "${4:-k}" >> "$f"
+}
+again() {
+  mkdir -p "$tmp/$1/starts"
+  f="$tmp/$1/starts/202611.tsv"
+}
+heavy_of() {
+  python3 "$measure" --queue-dir "$tmp/$1" --since 2026-11-30T00:00:00Z --until 2026-12-02T00:00:00Z > "$tmp/out.md"
+}
+
+# Cut after 540, 1100 and 1200 seconds, started after 1300: one request, late.
+again rounds
+trec 포기 "$S" 540
+trec 포기 "$S" 1100
+trec 포기 "$S" 1200
+trec 시작 "$S" 1300
+heavy_of rounds
+has_line "rounds cut, then a start: one request" "| 전체 | 1 | 0% (0/1) | 21분 40초 / 21분 40초 | 0 | 0 |"
+# Never started: the last round alone, which a file read later may hold.
+again gaveup
+f="$tmp/gaveup/starts/202612.tsv" trec 포기 "$S" 1100
+trec 포기 "$S" 540
+heavy_of gaveup
+has_line "rounds cut and no start: the last one" "| 전체 | 1 | 0% (0/1) | 18분 20초 / 18분 20초 | 1 | 0 |"
+# Nothing is left out: another key, kind, repository or request time, a key of
+# `-`, and two starts of one request. 8 give-ups of 700 seconds and 2 starts of 10.
+again apart
+trec 포기 "$S" 700
+trec 포기 "$S" 700 other
+trec 포기 "$S" 700 k 대화형
+trec 포기 "$S" 700 k 무인 Acme/app
+trec 포기 $((S + 1)) 700
+trec 포기 $((S + 2)) 700 -
+trec 포기 $((S + 2)) 700 -
+trec 포기 $((S + 2)) 700 -
+trec 시작 $((S + 3)) 10
+trec 시작 $((S + 3)) 10
+heavy_of apart
+has_line "lines of different requests are all counted" "| 전체 | 10 | 20% (2/10) | 11분 40초 / 11분 40초 | 8 | 0 |"
+
 # ---- no records ----------------------------------------------------------------
 mkdir -p "$tmp/none" "$tmp/empty/starts"
 for d in none empty; do

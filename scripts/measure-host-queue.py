@@ -39,6 +39,13 @@ denominator: every 시작 and every 포기 after more than 600 seconds. A 포기
 600 seconds is only counted. Places and reasons are those of the 시작 lines of
 heavy runs.
 
+A request may take more than one line: a caller with a time limit gives up and
+queues again with the time of its first request, so every round it gave up
+leaves a 포기 of its own. A 포기 is therefore left out when a later line of any
+file read has the same request time, key, kind and repository; the last line
+says how the request ended. Only a 포기 is left out, never a 시작, and never a
+line whose key is `-`, which says nothing of the run.
+
 Statistics: the median of an even count is the mean of the middle two; p90 is
 the ceil(0.9 n)-th sorted value; percentages and seconds are rounded half up.
 
@@ -140,7 +147,7 @@ def read_records(starts, since, until):
     """Return (rows of the period, unknown-version lines, malformed lines)."""
     first = since.strftime("%Y%m")
     lo, hi = since.timestamp(), until.timestamp()
-    rows, unknown, malformed = [], 0, 0
+    found, last, unknown, malformed = [], {}, 0, 0
     try:
         names = sorted(os.listdir(starts))
     except (FileNotFoundError, NotADirectoryError):
@@ -161,8 +168,13 @@ def read_records(starts, since, until):
                     continue
                 at, asked = int(cols[2]), int(cols[3])
                 if lo <= asked < hi:
-                    rows.append(Row(cols[1], max(0, at - asked), cols[4], group_of(cols[8], cols[7]),
-                                    cols[9], cols[11]))
+                    request = (asked, cols[10], cols[8], cols[9])
+                    order = (at, len(found))
+                    last[request] = max(order, last.get(request, order))
+                    found.append((request, order, Row(cols[1], max(0, at - asked), cols[4],
+                                                      group_of(cols[8], cols[7]), cols[9], cols[11])))
+    rows = [row for request, order, row in found
+            if row.event == START or request[1] == "-" or order == last[request]]
     return rows, unknown, malformed
 
 
