@@ -415,8 +415,10 @@
 # `gate.sh snapshot … --fields H` when the file is absent or foreign. It
 # removes the read-back `snapshot` call, not the flag: the binding is unchanged
 # and the digest is still compared against live state. `plan` emits nothing (it
-# writes no row and performs nothing). The flag is not passed unconditionally
-# because a gate that predates it exits 2 on the unknown argument.
+# performs nothing and writes no row for the act; the one move row it can leave
+# is the landing of a new copy, which any verb finishes). The flag is not passed
+# unconditionally because a gate that predates it exits 2 on the unknown
+# argument.
 #
 # `act --kind skill` also takes `--resume <session-id>` to RE-ATTACH a stage that
 # was cut mid-flight instead of running it again. The id must appear on a
@@ -26787,6 +26789,14 @@ gate_repin_fetch_failed() {
   [ -z "$PIN_REL_DETAIL" ] || warn "새 버전을 찾지 못했습니다 — $PIN_REL_DETAIL"
 }
 
+gate_repin_step_back() {
+  # gate_repin_step_back <run-dir> <version> <reason> [<detail>] — this boundary
+  # does not move, and that is no verdict on the version: only `repin.state`
+  # says so, and the next boundary tries again. The detail goes to a warning.
+  pin_state_write "$1" '보류' "$2" "$3" || true
+  [ -z "${4:-}" ] || warn "새 버전 v$2 으로 옮기는 일을 다음 경계로 미룹니다 — $3: $4"
+}
+
 gate_repin_try() {
   # gate_repin_try <run-dir> <verb> <kind> — move the run to its source's
   # newest release when this call is a boundary and the release reads the run
@@ -26851,18 +26861,18 @@ gate_repin_try() {
   try=1
   while :; do
     if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c" "$err" accept-view; then
-      pin_state_write "$rd" '산 실행' "$ver" "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err")" || true
+      gate_repin_step_back "$rd" "$ver" '산 실행' "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err")"
       rm -rf "$tmpd"; return 0
     fi
     k=0
     gate_repin_call "$cand" "$out_n" "$err" accept-view || k=$?
     if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c2" "$err.2" accept-view; then
-      pin_state_write "$rd" '산 실행' "$ver" "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err.2")" || true
+      gate_repin_step_back "$rd" "$ver" '산 실행' "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err.2")"
       rm -rf "$tmpd"; return 0
     fi
     cmp -s "$out_c" "$out_c2" && break
     if [ "$try" -ge 3 ]; then
-      pin_state_write "$rd" '원장 변동' "$ver" '-' || true
+      gate_repin_step_back "$rd" "$ver" '원장 변동'
       rm -rf "$tmpd"; return 0
     fi
     try=$((try + 1))
@@ -26927,7 +26937,7 @@ gate_repin_publish() {
   local rd="$1" tmpd="$2" ver="$3" expg="$4" RUN_DIR="$1" n base now m prevg dirty
   local pv pc pt pd dg k
   if ! gate_shift_launch_lock; then
-    rm -rf "$tmpd"; pin_state_write "$rd" '산 실행' "$ver" '-' || true; return 0
+    rm -rf "$tmpd"; gate_repin_step_back "$rd" "$ver" '산 실행'; return 0
   fi
   local lpid lfp
   lpid=$( { sed -n '3p' "$rd/shift.live" 2>/dev/null || true; } | tr -d '[:space:]')
@@ -26935,18 +26945,18 @@ gate_repin_publish() {
   if [ -n "$(cc_relay_wait_stages "$rd")" ] || cc_shift_is_live "$rd" || cc_relay_is_live "$rd" \
      || { [ "$lpid" != "$$" ] && cc_holder_is_live "$lpid" "$lfp"; }; then
     gate_shift_launch_unlock; rm -rf "$tmpd"
-    pin_state_write "$rd" '산 실행' "$ver" '-' || true
+    gate_repin_step_back "$rd" "$ver" '산 실행'
     return 0
   fi
   case "$(gate_repin_live_state "$rd")" in
     자기|산)
       gate_shift_launch_unlock; rm -rf "$tmpd"
-      pin_state_write "$rd" '산 실행' "$ver" '다른 이동 진행 중' || true
+      gate_repin_step_back "$rd" "$ver" '산 실행' '다른 이동 진행 중'
       return 0 ;;
   esac
   if [ "$(pin_generation "$rd")" != "$expg" ]; then
     gate_shift_launch_unlock; rm -rf "$tmpd"
-    pin_state_write "$rd" '산 실행' "$ver" '세대가 그사이 바뀜' || true
+    gate_repin_step_back "$rd" "$ver" '산 실행' '세대가 그사이 바뀜'
     return 0
   fi
   gate_repin_live_write "$rd"
@@ -26970,7 +26980,7 @@ gate_repin_publish() {
   n=$(gate_repin_next_gen "$rd")
   if [ -e "$rd/plugin.g$n" ] || [ -L "$rd/plugin.g$n" ]; then
     rm -f "$rd/repin.live"; gate_shift_launch_unlock; rm -rf "$tmpd"
-    pin_state_write "$rd" '산 실행' "$ver" "plugin.g$n 이 이미 있습니다" || true
+    gate_repin_step_back "$rd" "$ver" '산 실행' "plugin.g$n 이 이미 있습니다"
     return 0
   fi
   if ! mv "$tmpd" "$rd/plugin.g$n"; then
@@ -27059,11 +27069,11 @@ gate_repin_second_hop() {
   #
   # A LOST LOCK OR A LIVE MOVER LEAVES THE CALL WHERE IT IS. Another call is
   # doing the same work, so this one neither counts nor hops and goes on in the
-  # copy before the move. A `plan` is a preview and does the same.
+  # copy before the move.
   local rd="$1" verb="$2" at="$3" RUN_DIR="$1" f
   GATE_REPIN_HOP=""; GATE_REPIN_REVERTED=""
   gate_repin_hop_exempt "$verb" && return 0
-  if [ "$verb" != plan ] && gate_repin_revert_cut "$rd"; then
+  if gate_repin_revert_cut "$rd"; then
     if gate_shift_launch_lock; then
       if gate_repin_revert_cut "$rd"; then
         gate_repin_revert_finish "$rd" "$(gate_repin_marked_gen "$rd")"
@@ -27075,12 +27085,6 @@ gate_repin_second_hop() {
   fi
   [ "$at" = 0 ] || return 0
   gate_repin_unlanded "$rd" || return 0
-  if [ "$verb" = plan ]; then
-    # The first point kept a preview on the copy before a dead move; any other
-    # unfinished move was hopped into there.
-    GATE_REPIN_HOP='남음'
-    return 0
-  fi
   case "$(gate_repin_live_state "$rd")" in
     자기|없음) return 0 ;;
     산) GATE_REPIN_HOP='남음'; return 0 ;;
@@ -27323,10 +27327,14 @@ gate_repin_lock_drop() {
 }
 
 gate_repin_may_land() {
-  # gate_repin_may_land <verb> — 0 when this call may finish a move: not a
-  # stage, not a preview, a run still open, no other live mover, and this
-  # process is the current generation's copy.
-  [ -z "${CC_PIPELINE_STAGE_ID:-}" ] && [ "$1" != plan ] || return 1
+  # gate_repin_may_land — 0 when this call may finish a move: not a stage, a run
+  # still open, no other live mover, and this process is the current
+  # generation's copy.
+  #
+  # THE VERB IS NOT ASKED. A new copy's first call can be any of them, `plan`
+  # included, and the settings it reads until the landing are another
+  # generation's.
+  [ -z "${CC_PIPELINE_STAGE_ID:-}" ] || return 1
   [ ! -e "$RUN_DIR/done" ] || return 1
   [ "$(gate_repin_live_state "$RUN_DIR")" != '산' ] || return 1
   [ "$(gate_proc_generation "$RUN_DIR")" = "$(pin_generation "$RUN_DIR")" ] || return 1
@@ -27340,7 +27348,7 @@ gate_repin_live_drop() {
 }
 
 gate_repin_land() {
-  # gate_repin_land <verb> — finish a move whose settings are another
+  # gate_repin_land — finish a move whose settings are another
   # generation's: forward, in the first non-stage call of the new copy, or
   # back, in the copy a revert or a removed `plugin-generation` returned to.
   # A `settings-journal` left behind is unfinished too when the two numbers
@@ -27351,17 +27359,17 @@ gate_repin_land() {
   # A SURFACE THIS CANNOT ACCOUNT FOR IS NOT A FAILED LANDING. The call takes its
   # own `repin.live` away and goes on: an `act` meets `gate_surface_check`
   # right after, and a read is not stopped by it.
-  local verb="$1" g sg rc=0 row lg
+  local g sg rc=0 row lg
   pin__generation_set "$RUN_DIR"
   if [ "$(gate_settings_generation "$RUN_DIR")" = "$PIN_GEN" ] && [ ! -f "$RUN_DIR/settings-journal" ]; then
     gate_repin_live_drop; return 0
   fi
-  gate_repin_may_land "$verb" || return 0
+  gate_repin_may_land || return 0
   gate_repin_lock_take || return 0
   # Read again under the lock: another call may have landed, or taken the run
   # back, while this one waited.
   g=$(pin_generation "$RUN_DIR"); sg=$(gate_settings_generation "$RUN_DIR")
-  if { [ "$sg" = "$g" ] && [ ! -f "$RUN_DIR/settings-journal" ]; } || ! gate_repin_may_land "$verb"; then
+  if { [ "$sg" = "$g" ] && [ ! -f "$RUN_DIR/settings-journal" ]; } || ! gate_repin_may_land; then
     gate_repin_live_drop
     gate_repin_lock_drop; return 0
   fi
@@ -27402,16 +27410,16 @@ gate_repin_land() {
 }
 
 gate_repin_finish_failed() {
-  # gate_repin_finish_failed <verb> — after the landing: the `착지 실패` hold of
+  # gate_repin_finish_failed — after the landing: the `착지 실패` hold of
   # every copy marked `landing-failed` whose hold is not on the ledger yet. A
   # mark on the current generation is a revert that died before its pointer;
   # the second hop point takes that one back first.
-  local verb="$1" mk fg fv fc fd cur
+  local mk fg fv fc fd cur
   set -- "$RUN_DIR"/plugin.g*/landing-failed
   [ -f "$1" ] || return 0
   cur=$(pin_generation "$RUN_DIR")
   [ "$(gate_settings_generation "$RUN_DIR")" = "$cur" ] || return 0
-  gate_repin_may_land "$verb" || return 0
+  gate_repin_may_land || return 0
   for mk in "$RUN_DIR"/plugin.g*/landing-failed; do
     [ -f "$mk" ] || continue
     fg=$(pin__kv_get "$mk" 'generation'); fv=$(pin__kv_get "$mk" 'version'); fc=$(pin__kv_get "$mk" 'commit')
@@ -27448,6 +27456,7 @@ gate_repin_relay_offer() {
   cc_shift_is_live "$RUN_DIR" && return 1
   gate_relay_reentry_allowed || return 1
   pin_release_find "$RUN_DIR"
+  if [ "$PIN_REL_STATE" = 'fetch 실패' ]; then gate_repin_fetch_failed "$RUN_DIR"; return 1; fi
   [ "$PIN_REL_STATE" = '있음' ] || return 1
   v="$PIN_REL_VERSION"
   cur=$(pin_current_read "$RUN_DIR" 'version')
@@ -28368,7 +28377,8 @@ gate_main() {
   # Emitting on a path that appended nothing is harmless: the value is the
   # current digest either way, and a caller holding a correct digest is the
   # point. `plan` is excluded because it is excluded by contract, not because
-  # it happens to write no row.
+  # it happens to write no row — the first call of a moved copy lands it, `plan`
+  # included.
   #
   # THE TRAP IS INSTALLED WHETHER OR NOT A DIGEST WAS ASKED FOR, because it
   # carries a second duty that does not depend on the flag: `gate_record_row`'s
@@ -28644,10 +28654,12 @@ gate_main() {
   # current, forward or back, renders its settings and writes its `버전 이동`
   # row, then a copy that failed to land gets its hold, and a hold the prepare
   # step kept in memory is written. After the run-open block so the ledger
-  # holds the `run` row first; before every reader of the surface below.
+  # holds the `run` row first; before every reader of the surface below. `plan`
+  # does it too: like the run-open block, it is work the run owes whatever verb
+  # arrives, and not the act `plan` was asked about.
   if [ "$run_reaped_read" != 1 ] && [ -f "$RUN_DIR/plugin-pin" ]; then
-    gate_repin_land "$verb"
-    gate_repin_finish_failed "$verb"
+    gate_repin_land
+    gate_repin_finish_failed
     gate_repin_hold_flush
   fi
 
@@ -28666,8 +28678,10 @@ gate_main() {
   # that outlived its process) is settled in the same place
   # so that a blocked run whose only activity is `snapshot` reads, or a `wait`
   # that spends its whole turn inside one call, still gets the `외부 종료` row.
-  # `plan` is excluded by CONTRACT — it is the verb that writes no row, and the
-  # dry run's meaning stands on that — not because it happens to write none.
+  # `plan` is excluded by CONTRACT — it is the verb that writes no row for the
+  # act it was asked about, and the dry run's meaning stands on that — not
+  # because it happens to write none. The `run` row and the landing of a move
+  # above are the rows it can leave.
   #
   # BEFORE THE VERB BRANCH, so a `snapshot` cannot both list a segment as an
   # orphan and report it settled: settlement finishes and removes `.pid` first,

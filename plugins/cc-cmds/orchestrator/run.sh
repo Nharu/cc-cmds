@@ -21222,7 +21222,8 @@ run_hop_or_die() {
   case "$rc" in
     0) [ -f "$t/run.sh" ] || die "the pinned copy has no run.sh: $t"
        exec "${BASH:-/bin/bash}" "$t/run.sh" ${RUN_HOP_ARGV[@]+"${RUN_HOP_ARGV[@]}"} ;;
-    2|3) die "$(pin_hop_refusal "$rd" "$rc")" ;;
+    2) die "plugin-pin is present but the copy is not: $rd/plugin-pin — recovery: rm \"$rd/plugin-pin\"" ;;
+    3) die "plugin-pin points at something that is not this run's copy: $rd/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
   esac
   return 0
 }

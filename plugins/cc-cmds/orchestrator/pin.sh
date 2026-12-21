@@ -785,8 +785,8 @@ pin__first_copy_confined() {
 pin_hop_refusal() {
   # pin_hop_refusal <run-dir> <2|3> [<speaker>] — the sentence for that answer of
   # `pin_hop_target`, naming the file that caused it and how to get past it.
-  # Without a speaker it is what the gate and the driver stop with; with one it
-  # is the warning of a loop that goes on from the installed code.
+  # Without a speaker it is what the gate stops with; with one it is the warning
+  # of a loop that goes on from the installed code.
   #
   # TWO FILES CAN CAUSE EITHER ANSWER, and the way out differs. Removing
   # `plugin-generation` puts the run back on its first copy; removing

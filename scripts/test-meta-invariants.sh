@@ -2640,6 +2640,8 @@ orchestrator/pin.sh|pin_take|printf 'plugin-dir\t%s\n' "$rd/plugin/cc-cmds"
 orchestrator/rekick.sh|rk_mark_urgent|pin="$rd/plugin/cc-cmds/orchestrator/route.sh"
 orchestrator/run.sh|run_copy_generation_into|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 0
 orchestrator/run.sh|run_plugin_pin_id|[ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+orchestrator/run.sh|run_hop_or_die|2) die "plugin-pin is present but the copy is not: $rd/plugin-pin — recovery: rm \"$rd/plugin-pin\"" ;;
+orchestrator/run.sh|run_hop_or_die|3) die "plugin-pin points at something that is not this run's copy: $rd/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
 orchestrator/statusline.sh|-|if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
 orchestrator/successor.sh|sc_knows_record|[ -e "$1/plugin/cc-cmds/orchestrator/successor.sh" ]
 EOF

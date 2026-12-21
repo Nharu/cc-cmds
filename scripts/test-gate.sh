@@ -56352,7 +56352,7 @@ p57m_moved='
 p57m_o=$(p57m_try "$P57M_G1" "p57m_max=9; $p57m_moved")
 check "57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다" \
   "$(p57m_hops "$p57m_o")|$(printf '%s\n' "$p57m_o" | sed -n 's/^HOLD //p')|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" \
-  "0|-|원장 변동|-|0"
+  "0|-|보류|원장 변동|0"
 check "57M: 움직이는 원장은 세 번까지 읽는다" "$(ls "$P57_RD"/halt/p57m-moved.*.md 2>/dev/null | grep -c . || true)" "3"
 rm -f "$P57_RD"/halt/p57m-moved.*.md
 
@@ -56367,7 +56367,7 @@ mkdir -p "$P57M/unpacked/cc-cmds"
 p57m_o=$(p57m_src "$P57M_G1" "gate_repin_publish \"\$RUN_DIR\" '$P57M/unpacked' 99.0.0 7")
 check "57M: 준비할 때의 세대가 잠금 안에서 달라져 있으면 발행하지 않는다" \
   "$(p57m_hops "$p57m_o")|$( [ -e "$P57M/unpacked" ] && printf 남음 || printf 치움 )|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" \
-  "0|치움|산 실행|세대가 그사이 바뀜|0"
+  "0|치움|보류|산 실행|0"
 
 p57m_o=$(p57m_try "$P57M_G1")
 check "57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다" \
@@ -56466,8 +56466,8 @@ fx_stage_live S57M
 FX_RUN_DIR="$p57m_fxd"
 p57m_shift
 check "57M: 산 스테이지가 있으면 경계에서도 옮기지 않는다" \
-  "$rc|$(p57m_gen generation)|$(p57m_state result)|$(p57m_state version)|$( [ -e "$P57_RD/plugin.g4" ] && printf 사본 || printf 없음 )" \
-  "4|2|산 실행|99.0.4|없음"
+  "$rc|$(p57m_gen generation)|$(p57m_state result)|$(p57m_state reason)|$(p57m_state candidate-version)|$( [ -e "$P57_RD/plugin.g4" ] && printf 사본 || printf 없음 )" \
+  "4|2|보류|산 실행|99.0.4|없음"
 kill "$FX_LAST_PID" 2>/dev/null || true
 rm -f "$P57_RD/S57M.pid" "$P57_RD/S57M.start"
 p57m_shift
@@ -56859,11 +56859,31 @@ check "57k: 이동 행은 자기 세대를 사본 세대로 싣는다" "$(p57k_c
 check "57k: 이동 행은 1024 바이트를 넘지 않는다" \
   "$(LC_ALL=C awk 'index($0, "- `버전 이동` ") == 1 && length($0) > 1024 { n++ } END { print n + 0 }' "$P57K_LEDGER")" "0"
 
+# 새 사본의 첫 호출이 무엇이든 착지를 마친다. `plan` 도 그렇고, 스테이지의 호출만 아니다.
+p57k_plan() {  # p57k_plan [<스테이지 id>] — 행위 하나를 묻기만 하는 호출
+  local out
+  out=$( cd "$WT" || exit 1
+         unset CC_GATE_PIN_DISABLE CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID
+         [ -z "${1:-}" ] || export CC_PIPELINE_STAGE_ID="$1"
+         XDG_STATE_HOME="$P57K_STATE" gate_inproc plan --manifest "$P57K_MAN" --target infra --cutpoint 커밋 \
+           --surface 읽기 --snapshot-digest 0-0 --rationale x -- ls 2>&1 )
+  printf '%s' "$out" > "$WORK/last-output.txt"
+}
+p57k_settle; p57k_load
+p57k_plan S1#1
+check "57k: 스테이지의 plan 은 끝나지 않은 착지를 마치지 않는다" \
+  "$(p57k_first settings-generation)|$(p57k_moves)|$( [ -e "$P57K_RD/repin.live" ] && printf 있음 || printf 없음 )" "||있음"
+p57k_plan
+check "57k: plan 도 끝나지 않은 착지를 마치고 이동 행을 남긴다" "$(p57k_state)" \
+  "2/2/live 없음/저널 없음/잠금 없음//2 /0/0/같음"
+p57k_plan
+check "57k: 착지한 뒤의 plan 은 이동 행을 더하지 않는다" "$(p57k_moves)" "2 "
+
 # (3) 설정 파일을 놓는 세 자리에서 죽는다. 표면 이동으로 읽히지 않고, 다음 호출이 마친다.
 p57k_cut() {  # p57k_cut <이름> <바꿔 끼울 코드> <그때 표면 검사의 종료 코드>
   local s
   p57k_settle; p57k_load
-  p57k_sh 2 "$2"'; gate_repin_land act'
+  p57k_sh 2 "$2"'; gate_repin_land'
   check "57k: 착지가 $1 죽어 저널과 잠금이 남았다 (다음 단언이 공허하지 않다)" \
     "$( [ -f "$P57K_RD/settings-journal" ] && [ -d "$P57K_RD/settings.lock" ] && printf yes || printf no )|$(p57k_first settings-generation)" "yes|"
   s=$(p57k_sh 1 'gate_surface_check act; printf "%s" "$?"')
@@ -56881,17 +56901,17 @@ check "57k: 설정 파일을 놓다 죽은 자리마다 다음 호출이 이동�
 # 파일 하나를 놓고 죽은 뒤 사람이 세대 기록을 지우면 두 세대 번호는 같아진다. 저널이 남아 있으니
 # 첫 사본이 설정을 다시 만든다.
 p57k_settle; p57k_load
-p57k_sh 2 'mv() { command mv "$@" || return 1; case "${!#}" in "$RUN_DIR"/settings/*) kill -9 $$ ;; esac; }; gate_repin_land act'
+p57k_sh 2 'mv() { command mv "$@" || return 1; case "${!#}" in "$RUN_DIR"/settings/*) kill -9 $$ ;; esac; }; gate_repin_land'
 rm -f "$P57K_RD/plugin-generation"
 p57k_snap
 check "57k: 끊긴 착지 뒤 세대 기록을 지우면 첫 사본이 설정을 되돌려 놓는다" \
   "$rc|$(p57k_state)|$(p57k_hooks plugin)" "0|1/1/live 없음/저널 없음/잠금 없음///0/0/같음|0"
 check "57k: 다른 호출이 먼저 착지했으면 자기 이동 표시를 치운다" \
-  "$(p57k_sh 1 'gate_repin_live_write "$RUN_DIR"; gate_repin_live_state "$RUN_DIR"; gate_repin_land act; [ -e "$RUN_DIR/repin.live" ] && printf " 남음" || printf " 없음"')" "자기 없음"
+  "$(p57k_sh 1 'gate_repin_live_write "$RUN_DIR"; gate_repin_live_state "$RUN_DIR"; gate_repin_land; [ -e "$RUN_DIR/repin.live" ] && printf " 남음" || printf " 없음"')" "자기 없음"
 
 # 저널이 이름하지 않은 바이트가 하나라도 있으면 착지의 흔적이 아니다.
 p57k_settle; p57k_load
-p57k_sh 2 'gate_surface_lines_capture() { kill -9 $$; }; gate_repin_land act'
+p57k_sh 2 'gate_surface_lines_capture() { kill -9 $$; }; gate_repin_land'
 printf ' \n' >> "$P57K_RD/settings/design.json"
 check "57k: 저널 밖의 바이트가 섞인 설정은 착지가 덮지 않는다" \
   "$(p57k_sh 2 'gate_repin_lock_take; gate_repin_land_settings; printf "%s" "$?"; gate_repin_lock_drop')" "1"
@@ -56910,7 +56930,7 @@ check "57k: 기준선과 다른 표면에서는 읽기가 지나가고 행위만
 
 # (4) 설정 잠금. 주인을 적은 잠금은 주인이 죽으면 곧바로 회수되고, 산 주인과 갓 만든 잠금은 남는다.
 p57k_settle; p57k_load
-p57k_sh 2 'gate_append() { exit 9; }; gate_repin_land act'
+p57k_sh 2 'gate_append() { exit 9; }; gate_repin_land'
 check "57k: 착지 중에 끝난 호출은 잠금을 남기지 않는다" \
   "$( [ -e "$P57K_RD/settings.lock" ] && printf 있음 || printf 없음 )" "없음"
 p57k_lk() {  # p57k_lk <잠금을 만드는 코드> — 잠금을 잡아 본 종료 코드와 남은 주인 수
