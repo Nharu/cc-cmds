@@ -222,7 +222,7 @@ branch_case "도는중 (스테이지 칸 없음)" s-run0 "⟳" live 도는중
 has "1 도는중 (스테이지 칸 없음) — head-detail 에 원장 칸이 있다" \
   "$(rtext "$(brow "$(pane s-run0)" head-detail)")" "원장 "
 
-fx_mkrun pr-prog; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
+fx_mkrun pr-prog; fx_ledger_path; fx_segment S1 실행중; fx_shift_live; fx_heartbeat 0 5
 fx_session_index s-prog pr-prog
 branch_case "진행중" s-prog "⟳" live 진행중
 
@@ -238,9 +238,10 @@ fx_mkrun pr-done; fx_ledger_path; fx_segment S1 머지됨; fx_heartbeat 0 5
 fx_session_index s-done pr-done
 branch_case "종단" s-done "✓" ended 종료
 
-# The same merged segment on a run that ends on `done`: the settlement window,
-# which keeps the run on the live glyph instead of the finished one.
-fx_mkrun pr-settle; fx_ledger_path; fx_segment S1 머지됨; fx_heartbeat 0 5
+# The same merged segment on a run that ends on `done`, its shift still at work:
+# the settlement window, which keeps the run on the live glyph instead of the
+# finished one.
+fx_mkrun pr-settle; fx_ledger_path; fx_segment S1 머지됨; fx_shift_live; fx_heartbeat 0 5
 printf '1\n' > "$FX_RUN_DIR/ends-on-done"
 fx_session_index s-settle pr-settle
 branch_case "정산중" s-settle "⟳" live 정산중
@@ -843,16 +844,18 @@ check "13 display-tz.sh 없음 — 이벤트 시각은 원장 그대로다" "$(b
 # ---------------------------------------------------------------------------
 fx_mkrun pr-h1; fx_ledger_path; fx_segment S1 실행중
 fx_row '교대 기동' "서수=1"; fx_row '교대 기동' "서수=2"
-fx_manifest_target cc-x 커밋
+fx_manifest_target cc-x 커밋; fx_shift_live
 fx_heartbeat 0 5; fx_session_index s-h1 pr-h1
 check "14 대상 하나와 교대 서수" "$(brow "$(pane s-h1)" head)" \
   "head${TAB}cut${TAB}accent.b${TAB}⟳ 진행중${TAB}normal${TAB}  교대 2 · cc-x · 절단점 커밋"
 fx_mkrun pr-h2; fx_ledger_path; fx_segment S1 실행중
-fx_manifest_target a1 커밋 a2 머지
+fx_manifest_target a1 커밋 a2 머지; fx_shift_live
 fx_heartbeat 0 5; fx_session_index s-h2 pr-h2
 check "14 대상 여럿은 개수와 런 최대 절단점" "$(brow "$(pane s-h2)" head)" \
   "head${TAB}cut${TAB}accent.b${TAB}⟳ 진행중${TAB}normal${TAB}  대상 2개 · 절단점 머지"
-check "14 매니페스트도 교대도 없으면 상태 단어뿐" "$(brow "$(pane s-prog)" head)" \
+fx_mkrun pr-h3; fx_ledger_path; fx_segment S1 실행중; fx_shift_live
+fx_heartbeat 0 5; fx_session_index s-h3 pr-h3
+check "14 매니페스트도 교대도 없으면 상태 단어뿐" "$(brow "$(pane s-h3)" head)" \
   "head${TAB}cut${TAB}accent.b${TAB}⟳ 진행중"
 
 check "14 워처 ok" "$(brow "$(pane s-prog)" head-detail)" \

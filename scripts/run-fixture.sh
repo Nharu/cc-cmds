@@ -163,6 +163,63 @@ fx_supervisor_live() {
   mv "$FX_RUN_DIR/$tmp.start" "$FX_RUN_DIR/$seg.sup.start"
 }
 
+# EVIDENCE THAT A RUN WITH NO STAGE IS ALIVE. Each helper below takes its
+# process and fingerprint from `fx_stage_live` under a scratch name and moves
+# them into the record it makes, for the reason `fx_supervisor_live` does, so
+# FX_LAST_PID names the process to kill when the evidence has to go away.
+
+fx_shift_live() {
+  # fx_shift_live — a routing shift that is running: `shift.live` with its pid
+  # and a matching fingerprint.
+  local tmp="fx-shift"
+  fx_stage_live "$tmp"
+  { printf '%s\n' "$FX_LAST_PID"; cat "$FX_RUN_DIR/$tmp.start"; } > "$FX_RUN_DIR/$tmp.rec"
+  rm -f "$FX_RUN_DIR/$tmp.pid" "$FX_RUN_DIR/$tmp.start"
+  mv "$FX_RUN_DIR/$tmp.rec" "$FX_RUN_DIR/shift.live"
+}
+
+fx_relay_live() {
+  # fx_relay_live <refreshed-age-sec> [<field=value>]... — a relay whose process
+  # is alive, last refreshed that long ago, carrying these wake fields. An age
+  # past the relay silence threshold makes a relay that is alive and no longer
+  # effective, which is how a quiet run waiting on it is laid down.
+  local tmp="fx-relay" now age="$1"
+  shift
+  fx_stage_live "$tmp"
+  now=$(date -u +%s)
+  { printf '%s\n' "$FX_LAST_PID"; cat "$FX_RUN_DIR/$tmp.start"
+    printf 'refreshed=%s\nstarted=%s\n' "$((now - age))" "$((now - age))"
+    [ "$#" -eq 0 ] || printf '%s\n' "$@"
+  } > "$FX_RUN_DIR/$tmp.rec"
+  rm -f "$FX_RUN_DIR/$tmp.pid" "$FX_RUN_DIR/$tmp.start"
+  mv "$FX_RUN_DIR/$tmp.rec" "$FX_RUN_DIR/relay.live"
+}
+
+fx_busy_live() {
+  # fx_busy_live — a fleet run marker for this run with a live holder, under
+  # FLEET_PACE_ROOT, which the suite must have pointed at a scratch directory.
+  # Its fingerprint is taken under UTC, as the marker's writer takes it.
+  local tmp="fx-busy"
+  : "${FLEET_PACE_ROOT:?fx_busy_live 에는 스크래치 FLEET_PACE_ROOT 가 필요합니다}"
+  mkdir -p "$FLEET_PACE_ROOT/busy"
+  TZ=UTC0 fx_stage_live "$tmp"
+  { printf '%s\n' "$FX_LAST_PID"; cat "$FX_RUN_DIR/$tmp.start"; printf '%s\n' "$FX_RUN_ID"; } \
+    > "$FLEET_PACE_ROOT/busy/$FX_RUN_ID"
+  rm -f "$FX_RUN_DIR/$tmp.pid" "$FX_RUN_DIR/$tmp.start"
+}
+
+fx_waiting_live() {
+  # fx_waiting_live <key> <refreshed-age-sec> — an account waiter whose holder is
+  # alive. A small age is a fresh waiter; a large one is a holder that stopped
+  # refreshing its record.
+  local tmp="fx-wait" fp
+  fx_stage_live "$tmp"
+  fp=$(cat "$FX_RUN_DIR/$tmp.start")
+  rm -f "$FX_RUN_DIR/$tmp.pid" "$FX_RUN_DIR/$tmp.start"
+  printf '보유자=%s\n지문=%s\n기록자=게이트\n계보=B:%s#1\n그룹=-\n까지=-\n갱신=%s\n종류=implement\n시도=1\n' \
+    "$FX_LAST_PID" "$fp" "$1" "$(( $(date -u +%s) - $2 ))" > "$FX_RUN_DIR/$1.waiting"
+}
+
 fx_stage_dead() {
   # fx_stage_dead <segment> — a pid file whose process has exited.
   #

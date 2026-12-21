@@ -95,6 +95,17 @@ fx_done
 fx_mkrun 20260102-aaaaaaaa; printf '%s\n' "$DOCS/20260101-aaaaaaaa.md" > "$FX_RUN_DIR/ledger-path"
 # `ledger-path` names a file that is gone.
 fx_mkrun 20260102-bbbbbbbb; printf '%s\n' "$DOCS/20260102-bbbbbbbb.md" > "$FX_RUN_DIR/ledger-path"
+# Two dead runs whose deadlines sit a minute on either side of --now, and one
+# whose deadline does not read. The clock of the host is far from both, so a
+# census that dropped --now or the deadline's exit status would swap or lose
+# these three answers.
+iso_at() { perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%SZ", gmtime($ARGV[0]))' "$1"; }
+run_with_ledger 20260103-aaaaaaaa
+manifest "$DOCS/20260103-aaaaaaaa.plan.md" "$(iso_at "$((NOW - 60))")"
+run_with_ledger 20260103-bbbbbbbb
+manifest "$DOCS/20260103-bbbbbbbb.plan.md" "$(iso_at "$((NOW + 60))")"
+run_with_ledger 20260103-cccccccc
+manifest "$DOCS/20260103-cccccccc.plan.md" '내일 아침'
 # Names that are not run ids, in an order a locale would change.
 mkdir "$ROOT/.hidden" "$ROOT/Zeta" "$ROOT/alpha" "$ROOT/name with space" "$ROOT/가"
 mkdir "$TREE/linked"; ln -s "$TREE/linked" "$ROOT/link"
@@ -114,6 +125,9 @@ check '실린 런과 바이트 순서' "$(awk -F'\t' 'NR > 1 { print $1 }' "$WOR
 20260101-eeeeeeee
 20260102-aaaaaaaa
 20260102-bbbbbbbb
+20260103-aaaaaaaa
+20260103-bbbbbbbb
+20260103-cccccccc
 Zeta
 alpha
 link
@@ -141,6 +155,9 @@ check '빈 done 런은 실리고 판정됨' "$(field 20260101-eeeeeeee 2)" 죽�
 check '원장이나 매니페스트가 - 인 행은 닫음이 아님' \
   "$(LC_ALL=C awk -F'\t' 'NR > 1 && ($7 == "-" || $8 == "-") && $6 == "닫음"' "$WORK/out")" ''
 check '원장이 없는 런은 불명' "$(field alpha 2)" 불명
+check '마감이 --now 보다 60초 앞이면 닫음' "$(field 20260103-aaaaaaaa 2):$(field 20260103-aaaaaaaa 6)" 죽음:닫음
+check '마감이 --now 보다 60초 뒤면 마감전' "$(field 20260103-bbbbbbbb 2):$(field 20260103-bbbbbbbb 6)" 죽음:마감전
+check '마감을 읽지 못하면 판독불가' "$(field 20260103-cccccccc 5):$(field 20260103-cccccccc 6)" -:판독불가
 
 arg() { if [ "$1" = - ]; then printf ''; else printf '%s' "$1"; fi; }
 rows=0; differ=""
@@ -153,7 +170,7 @@ while IFS="$TAB" read -r id v b idle dl close led man dir; do
   want="$want$TAB$(cc_run_close_verdict "$dir" "$led" "$man" "$NOW")"
   [ "$v$TAB$b$TAB$idle$TAB$dl$TAB$close" = "$want" ] || differ="$differ $id"
 done < "$WORK/out"
-check '행마다 공개 함수를 따로 부른 값과 같음' "$rows:$differ" 13:
+check '행마다 공개 함수를 따로 부른 값과 같음' "$rows:$differ" 16:
 
 # --- 인자 ------------------------------------------------------------------
 cp "$WORK/out" "$WORK/first"
@@ -186,6 +203,17 @@ if [ "$(id -u)" -ne 0 ]; then
   mkdir "$WORK/locked"; chmod 000 "$WORK/locked"
   refuses '읽을 수 없는 run root' 1 --run-root "$WORK/locked"
 fi
+
+# --- 시각을 읽지 못함 ------------------------------------------------------
+mkdir "$WORK/no-date"
+for body in 'exit 1' 'echo 시각'; do
+  printf '#!/bin/sh\n%s\n' "$body" > "$WORK/no-date/date"
+  chmod +x "$WORK/no-date/date"
+  RC=0
+  PATH="$WORK/no-date:$PATH" "$BASH" "$ORCH/fleet-census.sh" > "$WORK/out" 2> "$WORK/err" || RC=$?
+  check "시각을 읽지 못하면 종료 1 이고 표준 출력이 빔 ($body)" "$RC:$(cat "$WORK/out")" 1:
+  check "그 사실을 표준 오류 한 줄로 알림 ($body)" "$(grep -c . "$WORK/err")" 1
+done
 
 # --- 행을 깨는 이름 --------------------------------------------------------
 mkdir "$WORK/odd" "$WORK/odd/a${TAB}b" "$WORK/odd/plain"

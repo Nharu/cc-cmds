@@ -34,6 +34,9 @@ SPOOL="$WORK/spool"
 mkdir -p "$SPOOL/status"
 CC_CMDS_ATTENTION_ROOT="$SPOOL"
 export CC_CMDS_ATTENTION_ROOT
+# The fleet run markers the read model looks for, in place of the host's.
+FLEET_PACE_ROOT="$WORK/pace"
+export FLEET_PACE_ROOT
 
 passed=0; failed=0
 ok()   { passed=$((passed + 1)); printf 'PASS: %s\n' "$1"; }
@@ -464,7 +467,8 @@ wait_gone "$(cat "$LIVE_DIR/S1.pid")"
 t7_moved() { [ "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" = "200" ]; }
 wait_until t7_moved
 check "T7 파일이 그대로여도 스테이지가 죽으면 앞 ETag 에 200" "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" "200"
-check "T7 그 런의 상태가 바뀌어 있다" "$(jq_body 'd["summary"]["state"]')" "진행중"
+check "T7 그 런의 상태가 바뀌어 있다 (붙든 것이 없으므로 정지경고)" \
+  "$(jq_body '(d["summary"]["state"], d["summary"]["wait"])')" "('정지경고', None)"
 
 # T15 — the served screen draws the halt record's options and keeps the
 # question's line breaks.
@@ -827,7 +831,7 @@ fx_mkrun tl-run; fx_ledger_path
   printf -- '- `stage-result` | 세그먼트=A | 스테이지=A | 종류=review | 종료 코드=1 | 실행 버전=2 | 종단 부류=외부 종료\n'
 } > "$FX_LEDGER"
 
-NEW_KEYS="['attention', 'deadline', 'deadline_left_s', 'elapsed_s', 'ended_day', 'experiment', 'now', 'prs', 'result', 'seat_active', 'started_at', 'waiting']"
+NEW_KEYS="['attention', 'deadline', 'deadline_left_s', 'deadline_state', 'elapsed_s', 'ended_day', 'experiment', 'now', 'prs', 'result', 'seat_active', 'started_at', 'wait', 'waiting']"
 
 # T15 — a halt record does not make an abandoned run need a person.
 check "T15 답 없는 기록이 있는 두 시간 무성장 런은 버려짐·dead·숨김이다" \
@@ -1277,7 +1281,7 @@ rx_run rx-dead;  fx_segment S1 실행중; fx_heartbeat 0 7200
 rx_run rx-wait;  fx_segment S1 실행중; fx_heartbeat 0 5; fx_approval A1 대기
 rx_run rx-run;   fx_segment S1 실행중; fx_heartbeat 0 5; fx_stage_live S1
 rx_run rx-stall; fx_segment S1 실행중; fx_heartbeat 0 1800
-rx_run rx-go;    fx_segment S1 실행중; fx_heartbeat 0 5
+rx_run rx-go;    fx_segment S1 실행중; fx_heartbeat 0 5; fx_shift_live
 printf -- '# 파이프라인 런 보고서 — rx-rec\n\n- `segment` | id=R1 | 상태=머지됨 | prev=x\n' > "$RBP/rx-rec.md"
 {
   printf -- '# 파이프라인 런 보고서 — rx-recw\n\n- `segment` | id=S1 | 상태=실행중 | prev=x\n'
@@ -1302,6 +1306,11 @@ rx_run iv-wake;  fx_segment S1 실행중; fx_heartbeat 0 7200
 printf '보유자=4242421\n지문=FPW\n기록자=게이트\n계보=B:S1#1\n그룹=-\n까지=-\n갱신=%s\n종류=implement\n시도=1\n' \
   "$(( $(date -u +%s) - 5 ))" > "$FX_RUN_DIR/S1.waiting"
 rx_run iv-ps;    fx_segment S1 실행중; fx_heartbeat 0 7200; fx_stage_dead S1
+# The directories are there before the first evaluation, so a record written
+# into one moves that directory and not the run directory.
+rx_run iv-apply; fx_segment S1 실행중; fx_heartbeat 0 7200; mkdir -p "$FX_RUN_DIR/apply"
+rx_run iv-cx;    fx_segment S1 실행중; fx_heartbeat 0 7200; mkdir -p "$FX_RUN_DIR/clause-exec"
+rx_run iv-busy;  fx_segment S1 실행중; fx_heartbeat 0 7200; mkdir -p "$FLEET_PACE_ROOT/busy"
 rx_run rx-gone;  fx_segment S1 머지됨; fx_done
 mkdir -p "$RXR/rx-shell"
 mkdir -p "$RXR/rx-empty"; : > "$RXR/rx-empty/ledger-path"
@@ -1357,6 +1366,8 @@ class Fake:
 
     def fingerprint(self, pid):
         return (self.rows or {}).get(pid, ("", ""))[1]
+
+    fingerprint_utc = fingerprint
 
     def pgid(self, pid):
         return (self.rows or {}).get(pid, ("", ""))[0]
@@ -1488,6 +1499,76 @@ def write_man(deadline):
 
 case("매니페스트 생성", "iv-man", write_man("2099-01-01T00:00:00Z"))
 case("매니페스트 수정", "iv-man", write_man("2098-01-01T00:00:00Z, 늘림"))
+
+
+# The deadline a row shows is the one the run is closed by, and a deadline that
+# does not read is told apart from none.
+def deadline_row(rid="iv-man"):
+    F = m.Model(root=root, reuse=False)
+    r = F.evaluate(src_of(F, rid), m.ProcTable(), NOW)
+    return r["deadline_state"], r["deadline"], r["deadline_left_s"]
+
+
+D99 = 4070908800
+for label, value, want_d in (
+        ("시각은 epoch 과 남은 초로 나온다", "2099-01-01T00:00:00Z", ("있음", D99, D99 - NOW)),
+        ("오프셋은 덜어 낸다", "2099-01-01T00:00:00+09:00", ("있음", D99 - 32400, D99 - 32400 - NOW)),
+        ("없음 은 마감 없음이다", "없음", ("없음", "없음", None)),
+        ("(없음) 도 마감 없음이다", "(없음)", ("없음", "(없음)", None)),
+        ("빈 값은 마감 없음이다", "", ("없음", None, None)),
+        ("시각이 아닌 값은 판독실패다", "내일 아침", ("판독실패", "내일 아침", None)),
+        ("오프셋 꼴이 아니면 판독실패다", "2099-01-01T00:00:00+0900",
+         ("판독실패", "2099-01-01T00:00:00+0900", None))):
+    write_man(value)()
+    got = deadline_row()
+    say("T33 마감 — %s" % label, got == want_d, js(got))
+with open(man, "w") as f:
+    f.write("# 매니페스트\n\n## 인가\n\n**종료 지점**: 머지\n")
+say("T33 마감 — 마감 줄이 없으면 마감 없음이다", deadline_row() == ("없음", None, None), js(deadline_row()))
+with open(man, "w") as f:
+    f.write("# 매니페스트\n\n## 메모\n\n**벽시계 마감**: 2099-01-01T00:00:00Z\n\n## 인가\n\n**종료 지점**: 머지\n")
+say("T33 마감 — 인가 섹션 밖의 줄은 마감이 아니다", deadline_row() == ("없음", None, None), js(deadline_row()))
+write_man("2099-01-01T00:00:00Z")()
+launch = run_path("iv-man", "launch")
+LINES = ("schema=cc-run-launch v1\nauthorized_at=2026-12-01T00:00:00Z\n"
+         "launched_at=2026-12-01T01:00:00Z\nshift_s=3600\nclass=무인\n")
+with open(launch, "w") as f:
+    f.write(LINES)
+say("T33 마감 — launch 기록의 shift_s 만큼 늦춰진다",
+    deadline_row() == ("있음", D99 + 3600, D99 + 3600 - NOW), js(deadline_row()))
+with open(launch, "w") as f:
+    f.write(LINES.replace("shift_s=3600\n", ""))
+say("T33 마감 — 꼴이 다른 launch 기록은 판독실패다",
+    deadline_row() == ("판독실패", "2099-01-01T00:00:00Z", None), js(deadline_row()))
+os.remove(launch)
+os.remove(man)
+say("T33 마감 — 매니페스트가 없으면 판독실패다", deadline_row() == ("판독실패", None, None), js(deadline_row()))
+
+LIVE_FP = m.ProcTable().fingerprint(live_pid)
+
+
+def supervise(rid, sub, name):
+    def go():
+        for tail, text in ((".sup.start", LIVE_FP), (".sup", str(live_pid))):
+            with open(run_path(rid, sub, name + tail), "w") as f:
+                f.write(text + "\n")
+    return go
+
+
+def mark_busy():
+    with open(os.path.join(m.busy_dir(), "u1.%d" % live_pid), "w") as f:
+        f.write("%d\n%s\niv-busy\n" % (live_pid, m.ProcTable().fingerprint_utc(live_pid)))
+
+
+case("apply/ 의 감독자 기록", "iv-apply", supervise("iv-apply", "apply", "S1"))
+case("clause-exec/ 의 감독자 기록", "iv-cx", supervise("iv-cx", "clause-exec", "C1#1"))
+case("함대 실행 표지", "iv-busy", mark_busy)
+F = m.Model(root=root, reuse=False)
+got = {rid: (lambda r: (r["state"], r["wait"]))(F.evaluate(src_of(F, rid), m.ProcTable(), NOW))
+       for rid in ("iv-apply", "iv-cx", "iv-busy", "rx-go", "rx-run", "rx-stall", "rx-end", "rx-wait")}
+say("T33 살아 있는 근거가 있는 런의 행은 wait 를 싣고 나머지는 싣지 않는다",
+    all(got[r] == ("진행중", "직접작업") for r in ("iv-apply", "iv-cx", "iv-busy", "rx-go"))
+    and all(got[r][1] is None for r in ("rx-run", "rx-stall", "rx-end", "rx-wait")), js(got))
 case("pid 존재 변화", "iv-proc", before=Fake({}), after=Fake({4242420: ("1", "FP1")}))
 case("ps 읽기 실패", "iv-ps", before=m.ProcTable(), after=Fake(None))
 case("시계 되감기", "iv-clock", at=NOW - 100)

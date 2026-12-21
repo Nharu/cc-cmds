@@ -458,13 +458,13 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 4d. A stage waiting for an account is not silence — while its refresh goes on
+# 4d. A stage waiting for an account is not silence — while its holder lives
 #
 # A waiting stage has no process yet, so the live-stage census does not see it.
 # Its holder rewrites the marker and a `stage-wait` row on half of the stall
 # threshold; a fresh waiter quiets the arms that ask whether anything runs. A
-# waiter whose refresh stopped while its holder lives no longer does, and the
-# announcement then names that holder, because ending it is the recovery.
+# waiter whose refresh stopped still has a live holder, so the run is alive and
+# the arms stay quiet until that holder ends.
 # ---------------------------------------------------------------------------
 fresh
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
@@ -481,10 +481,17 @@ seed_idle 300 --stall 100
 seed_waiter S1 200
 out=$(run --stall 100 --after-stage 99999 --run-open 99999)
 case "$out" in
-  *"갱신이 멈춘 대기자: S1(보유자 $WAITER_PID)"*"보유자 pid 를 끝내면"*) ok "갱신이 멈춘 대기자는 정지 갈래를 울리고 보유자 pid 를 지명한다" ;;
-  *) bad "멈춘 대기자" "$(printf '%s' "$out" | tr '\n' ' ')" ;;
+  *"아무것도 쓰지 않았습니다"*) bad "멈춘 대기자" "보유자가 살아 있는 런을 정체로 판정했다" ;;
+  *) ok "갱신이 멈췄어도 보유자가 살아 있는 대기자는 정지 갈래를 울리지 않는다" ;;
 esac
+check "그 패스의 하트비트는 런을 살아 있다고 적는다" \
+  "$(sed -n 's/.* · 생존=//p' "$RD/watch.heartbeat")" "직접작업"
 kill "$WAITER_PID" 2>/dev/null; wait "$WAITER_PID" 2>/dev/null || true
+out=$(run --stall 100 --after-stage 99999 --run-open 99999)
+case "$out" in
+  *"아무것도 쓰지 않았습니다"*) ok "그 보유자가 끝나면 다음 패스가 정지 갈래를 울린다" ;;
+  *) bad "끝난 보유자" "$(printf '%s' "$out" | tr '\n' ' ')" ;;
+esac
 
 # The chunk the waiter paces on is half of the threshold: a ledger idle for
 # that long is not silent, one idle past the threshold is.
@@ -793,6 +800,8 @@ else
       ok "부하 표본: 심박 줄의 꼴은 그대로다" ;;
     *) bad "부하 표본 심박 꼴" "$(cat "$HLD/watch.heartbeat" 2>/dev/null)" ;;
   esac
+  check "심박 줄은 그 패스의 생존 판별로 끝난다 (아무것도 없는 런은 죽음)" \
+    "$(sed -n 's/.*마지막성장=[^ ]* · 생존=//p' "$HLD/watch.heartbeat")" "죽음"
   bash "$WATCH" --run-dir "$HLD" --ledger "$HLG" --once >/dev/null 2>&1
   check "부하 표본: 다음 회차는 줄을 덧붙인다" \
     "$(grep -c . "$HLD/host-load.jsonl" 2>/dev/null || true)" "2"
@@ -3038,15 +3047,33 @@ check "기본 임계: 교대 없는 런은 299초에 기록하지 않는다" "$(
 sil_case 301; sil_measure 301
 check "기본 임계: 교대 없는 런은 301초에 기록한다" "$(sil_fired)" "1"
 
-# 살아 있는 교대 — 스트림 로그·게이트 진입·원장 셋이 모두 조용할 때만.
+# 살아 있는 근거가 붙든 패스와 그 프로세스가 끝난 뒤의 패스 — 앞은 stall 관측도 안내 줄도
+# 재개 배너도 내지 않고, 뒤는 셋 다 낸다. 프로세스가 사라지는 일은 파일을 바꾸지 않으므로
+# 앞 패스의 상태를 그대로 두고 다시 부른다.
+sil_seen() {  # sil_seen — 측정 패스 한 번, "<관측>:<안내>:<재개 배너>" 를 SIL_SEEN 에
+  local out
+  : > "$NOTIFY_LOG"
+  out=$(runb)
+  [ "$1" = 0 ] || notify_settle 1
+  SIL_SEEN="$(sil_fired):$(printf '%s\n' "$out" | { grep -c '아무것도 쓰지 않았습니다' || true; }):$( [ "$(notify_lines)" != 0 ] && printf 1 || printf 0)"
+}
+sil_end() {  # sil_end — sil_live 가 띄운 프로세스를 끝낸다
+  kill "$SIL_PID" 2>/dev/null || true; wait "$SIL_PID" 2>/dev/null || true
+}
+
+# 살아 있는 교대 — 신호가 모두 조용해도 그 교대의 프로세스가 있는 동안은 기록하지 않는다.
 sil_shift() {  # sil_shift <로그 나이> <게이트 유휴> — 살아 있는 교대 하나
   sil_case "$2"
   sil_live "$RD/shift.live"
   mkdir -p "$RD/log"; printf '{}\n' > "$RD/log/shift-1.json"
   fx_age_file "$RD/log/shift-1.json" "$1"
 }
-sil_shift 301 301; sil_measure 301
-check "기본 임계: 살아 있는 교대의 세 신호가 모두 301초 조용하면 기록한다" "$(sil_fired)" "1"
+sil_shift 301 301; seed_idle 301; sil_seen 0
+check "기본 임계: 살아 있는 교대는 세 신호가 모두 301초 조용해도 관측·안내·재개 배너를 내지 않는다" "$SIL_SEEN" "0:0:0"
+check "기본 임계: 그 패스의 하트비트가 직접작업을 적는다" \
+  "$(sed -n 's/.* · 생존=//p' "$RD/watch.heartbeat")" "직접작업"
+sil_end; sil_seen 1
+check "기본 임계: 그 교대의 프로세스가 끝나면 다음 패스가 관측·안내·재개 배너를 낸다" "$SIL_SEEN" "1:1:1"
 sil_shift 5 301; sil_measure 301
 check "기본 임계: 교대의 스트림 로그가 신선하면 기록하지 않는다" "$(sil_fired)" "0"
 sil_shift 301 5; sil_measure 301
@@ -3129,7 +3156,10 @@ sil_fleet 301; sil_measure 301
 check "고정 그래프: 이 런의 살아 있는 표지가 있으면 301초에 기록하지 않는다" "$(sil_fired)" "0"
 sil_fleet_clear
 sil_fleet 1200; sil_measure 1200
-check "고정 그래프: 살아 있는 표지가 있어도 1200초에는 기록한다" "$(sil_fired)" "1"
+check "고정 그래프: 살아 있는 표지가 있으면 1200초에도 기록하지 않는다" "$(sil_fired)" "0"
+kill "$SIL_FLEET_PID" 2>/dev/null || true; wait "$SIL_FLEET_PID" 2>/dev/null || true
+run >/dev/null
+check "고정 그래프: 그 표지의 프로세스가 끝나면 다음 패스가 기록한다" "$(sil_fired)" "1"
 sil_fleet_clear
 sil_fleet 301
 kill "$SIL_FLEET_PID" 2>/dev/null || true; wait "$SIL_FLEET_PID" 2>/dev/null || true
@@ -3225,12 +3255,13 @@ sil_case 301; sil_fo_row 대기 "-$((CC_FAILOVER_WATCH_SLACK_SECONDS - 60))"; si
 check "계정 이전: 도약이 없으면 여유 안의 대기는 기록하지 않는다" "$(sil_fired)" "0"
 
 # ---------------------------------------------------------------------------
-# 릴레이 — 유효한 릴레이는 일반·정착 갈래를 멈추고, 걸린 릴레이는 그러지 못한다.
-# 처음 셋은 최신 handoff 를 대기 인계로 두고 릴레이 pid 를 살려 둔다: 살아 있는
-# 릴레이에는 좌석 턴 유예가 걸리지 않으므로 T 는 300 이다.
+# 릴레이 — 유효한 릴레이는 일반·정착 갈래를 멈춘다. 유효하지 않게 된 릴레이도 그
+# 프로세스가 있는 동안은 런이 살아 있으므로 기록하지 않고, 프로세스가 끝난 다음
+# 패스가 기록한다. 최신 handoff 는 대기 인계다. 릴레이가 죽은 뒤에는 좌석 턴 유예가
+# 걸려 T 가 1200 이므로, 그 대조는 원장 유휴 1200초로 잰다.
 # ---------------------------------------------------------------------------
-sil_relay() {  # sil_relay <refreshed 나이> <ci> <stages> — 살아 있는 릴레이와 대기 인계
-  sil_case 301
+sil_relay() {  # sil_relay <refreshed 나이> <ci> <stages> [게이트 유휴] — 살아 있는 릴레이와 대기 인계
+  sil_case "${4:-301}"
   printf -- '- `교대 기동` | 서수=1 | 사유=상한\n- `handoff` | 교대=1 | 사유=대기 | CI 대기=%s\n' "$2" >> "$LG"
   sil_live "$RD/relay.live"
   printf 'refreshed=%s\nstarted=%s\nstages=%s\nci=%s\n' "$(( $(date -u +%s) - $1 ))" \
@@ -3238,25 +3269,33 @@ sil_relay() {  # sil_relay <refreshed 나이> <ci> <stages> — 살아 있는 �
 }
 sil_relay 0 - -; sil_measure 301
 check "릴레이: 신선한 릴레이가 있으면 유휴 301초에도 기록하지 않는다" "$(sil_fired)" "0"
-sil_relay 301 - -; sil_measure 301
-check "릴레이: refreshed 가 301초 묵은 릴레이는 유효하지 않아 기록한다" "$(sil_fired)" "1"
-sil_relay 0 RLC1 -
+sil_relay 1200 - - 1200; sil_measure 1200
+check "릴레이: refreshed 가 1200초 묵어도 프로세스가 있는 릴레이 옆에서는 기록하지 않는다" "$(sil_fired)" "0"
+sil_end; run >/dev/null
+check "릴레이: 그 프로세스가 끝나면 다음 패스가 기록한다" "$(sil_fired)" "1"
+sil_relay 0 RLC1 - 1200
 printf -- '- `checks` | PR=7 | head sha=abc1234 | 상태=통과 | 관측=%s | 세그먼트=RLC1\n' \
   "$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time - 301))')" >> "$LG"
-sil_measure 301
-check "릴레이: 관측이 301초 묵은 통과 위에 앉은 릴레이는 유효하지 않아 기록한다" "$(sil_fired)" "1"
+seed_idle 1200; sil_seen 0
+check "릴레이: 관측이 301초 묵은 통과 위에 앉은 CI 릴레이는 관측·안내·재개 배너를 내지 않는다" "$SIL_SEEN" "0:0:0"
+check "릴레이: 그 패스의 하트비트가 CI대기를 적는다" \
+  "$(sed -n 's/.* · 생존=//p' "$RD/watch.heartbeat")" "CI대기"
+sil_end; sil_seen 1
+check "릴레이: 그 CI 릴레이의 프로세스가 끝나면 다음 패스가 관측·안내·재개 배너를 낸다" "$SIL_SEEN" "1:1:1"
 
 # 스테이지 깨움의 시계는 워처가 처음 본 시각이고, --once 사이에 남는다.
-sil_relay 0 - S2
+sil_relay 0 - S2 1200
 printf -- '- `stage-result` | 세그먼트=S2 | 스테이지=S2 | 종단 부류=정상 완료\n- `자율 승인` | 교대=0 | kind=x\n' >> "$LG"
-sil_measure 301
+sil_measure 1200
 check "릴레이: 스테이지 깨움을 처음 본 패스는 기록하지 않는다" "$(sil_fired)" "0"
 check "릴레이: 그 패스가 깨움 키의 첫 관측을 남긴다" \
   "$(awk -F'\t' '$2 == "sr" { n++ } END { print n + 0 }' "$RD/watch.relay-seen" 2>/dev/null)" "1"
 awk -F'\t' -v t="$(( $(date -u +%s) - 121 ))" 'BEGIN { OFS = "\t" } { $3 = t; print }' \
   "$RD/watch.relay-seen" > "$RD/watch.relay-seen.t" && mv "$RD/watch.relay-seen.t" "$RD/watch.relay-seen"
 run >/dev/null
-check "릴레이: 첫 관측이 121초 전이면 둘째 --once 가 기록한다" "$(sil_fired)" "1"
+check "릴레이: 첫 관측이 121초 전이어도 릴레이 프로세스가 있으면 둘째 --once 가 기록하지 않는다" "$(sil_fired)" "0"
+sil_end; run >/dev/null
+check "릴레이: 그 프로세스가 끝나면 다음 --once 가 기록한다" "$(sil_fired)" "1"
 
 # 리셋 깨움 — relay.live 의 reset= 줄은 rl:<key> 를 epoch+G 전에는 내지 않고 뒤에는
 # 내며, 그 키는 제 시계(epoch+G)를 싣는다. 그래서 나이는 watch.relay-seen 이 아니라
@@ -3273,10 +3312,14 @@ check "릴레이: 리셋+G 가 지나면 rl 키가 그 합을 시계로 선다" 
 sil_measure 301
 check "릴레이: 막 선 rl 키 옆에서는 기록하지 않고 relay-seen 에 그 키를 남기지 않는다" \
   "$(sil_fired):$( { cat "$RD/watch.relay-seen" 2>/dev/null | grep -c 'rl:' || true; } | tr -d ' ')" "0:0"
-sil_relay 0 - -
+sil_relay 0 - - 1200
 printf 'reset=RJ1:%s\n' "$(( $(date -u +%s) - 60 - 200 ))" >> "$RD/relay.live"
-sil_measure 301
-check "릴레이: 200초 전에 선 rl 키는 첫 패스에서도 그 시계로 늦어 기록한다" "$(sil_fired)" "1"
+sil_measure 1200
+check "릴레이: 200초 전에 선 rl 키로 늦은 릴레이도 프로세스가 있으면 기록하지 않는다" "$(sil_fired)" "0"
+check "릴레이: 그 릴레이는 유효하지 않다 (위 침묵은 프로세스가 살아 있어서다)" \
+  "$(cc_relay_is_effective "$RD" "$LG" 300 120 && printf 유효 || printf 아님)" "아님"
+sil_end; run >/dev/null
+check "릴레이: 그 프로세스가 끝나면 다음 패스가 기록한다 (rl 키)" "$(sil_fired)" "1"
 
 # 한도 해제 — 끊긴 행보다 뒤의 `한도 해제` 행만 lc:<key> 를 그 `기록 시각` 으로 낸다.
 sil_relay 0 - -
