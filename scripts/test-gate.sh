@@ -54099,7 +54099,22 @@ check "(g) 이 절의 wait 들은 경계 승인 행을 하나도 남기지 않�
 # Self-contained: a cut of this section alone must not lean on section 40's
 # definitions, so the run directory, the dead pid and the tip helper are
 # (re)declared here — every one of them is idempotent.
+#
+# THE SECTION ALSO RUNS ON A RUN OF ITS OWN, minted from the preamble's pristine
+# manifest and grant. `HL` below is taken as this run's open in `STATE_LATE`, and
+# that holds only for a run whose ledger has no `run` row yet. A section that ran
+# earlier in the same cut can leave `FX_MANIFEST` on a run it opened in another
+# state home — 33 switches it to `R2` — and the gate then reads that run here as
+# one whose directory was taken away: a read that settles nothing, so every
+# settlement below came back `0`. The previous fixture names are put back at the
+# end of the section for the sections after it.
 . "$LIVENESS"
+S41_PREV_MANIFEST=$FX_MANIFEST S41_PREV_LEDGER=$FX_LEDGER S41_PREV_GRANT=$FX_GRANT
+fx_rid_copy R1 R41 "$MBAK" "$WT/plan-R41.md"
+fx_rid_copy R1 R41 "$GBAK" "$WT/docs/pipeline-grant/R41.md"
+FX_MANIFEST="$WT/plan-R41.md"
+FX_LEDGER="$WT/docs/pipeline-run/R41.md"
+FX_GRANT="$WT/docs/pipeline-grant/R41.md"
 RD40=$(fx_late_run_dir)
 mkdir -p "$RD40/log"
 sh -c 'exit 0' & DEAD40=$!; wait "$DEAD40" 2>/dev/null || true
@@ -54229,6 +54244,7 @@ gateL plan --manifest "$FX_MANIFEST" --target infra --cutpoint 커밋 --surface 
 check "plan 의 프리루드는 정산하지 않는다" "$(rows41 S41P)" "0"
 check "plan 뒤에도 그 기록은 그대로다" "$( [ -e "$RD40/S41P.pid" ] && printf 'yes' || printf 'no' )" "yes"
 rm -f "$RD40/S41P.pid" "$RD40/S41P.start" "$RD40/S41P.attempt" "$RD40/S41P.kind"
+FX_MANIFEST=$S41_PREV_MANIFEST FX_LEDGER=$S41_PREV_LEDGER FX_GRANT=$S41_PREV_GRANT
 
 # ---------------------------------------------------------------------------
 # 42. 라우터 행만 늘어난 스테이지는 `정상 완료` 가 아니다
