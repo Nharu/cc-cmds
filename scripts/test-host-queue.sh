@@ -1900,8 +1900,9 @@ run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty
 for line in "make check-push-verify" "bash scripts/test-gate.sh --sections 5 --estimate"; do
   run_case "이 레포의 $line 는 감싸지 않아도 들인다" empty "" "$(payload "$line" false 120000 "" "$repo_root")"
 done
-run_case "이 레포의 test-gate 섹션 실행은 감싸지 않으면 거부한다" deny "$hq_w bash scripts/test-gate.sh --sections 5" \
-  "$(payload 'bash scripts/test-gate.sh --sections 5' true 7200000 "" "$repo_root")"
+line="bash scripts/test-gate.sh --sections 5"
+run_case "이 레포의 test-gate 섹션 실행은 감싸지 않으면 거부한다" deny "$hq_w $line" \
+  "$(payload "$line" true 7200000 "" "$repo_root")"
 run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
 : > "$hkstore/hook.log"
 run_case "키가 없으면 그 키의 검사만 건너뛴다" empty "" "$(payload "$hq_w make test")"
