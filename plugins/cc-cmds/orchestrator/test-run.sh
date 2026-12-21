@@ -6032,7 +6032,7 @@ fi
 # 그 두 경로 중 하나가 EXIT 경로다. 순회 꼬리 하나만 있던 동안은 die·신호·예산으로
 # 끝난 런이 `done` 파일을 쓰고도 아침 리포트에는 한 글자도 넘기지 못했다 — 무언가
 # 잘못된 밤에만 잔여가 사라졌다.
-if grep -qF "trap 'run_end_record || true; report_run_residual || true' EXIT" "$DRIVER"; then
+if grep -qF "trap 'run_end_record || true; report_run_residual || true; run_direct_unmark || true' EXIT" "$DRIVER"; then
   ok "드라이버가 종료 잔여 보고를 EXIT 경로에 건다"
 else
   bad "종료 잔여" "EXIT 경로에 보고가 걸려 있지 않다 — 순회 꼬리에 닿지 못한 런의 잔여는 아침에 도달하지 않는다"
