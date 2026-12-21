@@ -1180,6 +1180,25 @@ printf -- '- `사전 인가` | 형태=make check | 사유=5x\n- `사전 인가` 
 x5_link RKX5 "$WORK/rows-RKX5"
 check "12: 5x 에 두 형태를 고르면 종료 절 행에 근거 실행이 둘 붙는다" "$SL_RC/$SL_VS/$(x5_row)" \
   "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check | 근거 실행=make lint"
+# 「외부 조회」 needs no other row; 「외부 쓰기 — <형태>」 is covered by the
+# `사전 인가` row of that shape, and the clause row carries the disposition alone.
+printf '5x C1\t외부 조회\n' > "$WORK/asked-RKXS"
+x5_link RKXS
+check "12: 5x 답 「외부 조회」 이 종료 절 행에 근거 처분=외부 조회 를 붙여 통과한다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 처분=외부 조회"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+printf '5x C1\t외부 쓰기 — 쓰기 clickup-comment T2\n' > "$WORK/asked-RKXT"
+printf -- '- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=5x\n' > "$WORK/rows-RKXT"
+x5_link RKXT "$WORK/rows-RKXT"
+check "12: 5x 답 「외부 쓰기 — <형태>」 은 그 형태의 사전 인가 행과 함께 근거 처분=외부 쓰기 로 통과한다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 처분=외부 쓰기"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+mf_check "$SL_OUT"; rc=$?
+check "12: 그 초안이 check_manifest 를 통과한다" "$rc" "0"
+printf -- '- `사전 인가` | 형태=쓰기 clickup-status T3 complete | 사유=5x\n' > "$WORK/rows-RKXU"
+cp "$WORK/asked-RKXT" "$WORK/asked-RKXU"
+x5_link RKXU "$WORK/rows-RKXU"
+check "12: 「외부 쓰기」 답이 고른 형태와 다른 사전 인가 행은 덮이지 않는다" "$SL_VS/$SL_VSN" "실패/행"
 # The answer is recorded as the kickoff showed the label: the default option
 # carries ` ← 기본값`, the person option its 「 — 밤에 …」 tail. Both read as the
 # short label, in render and in check 7's covering read alike.
