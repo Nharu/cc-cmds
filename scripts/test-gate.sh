@@ -56019,6 +56019,10 @@ git init -q --bare "$P57M_O" >/dev/null 2>&1
 p57m_g "$P57M_O" symbolic-ref HEAD refs/heads/master
 git clone -q "$P57M_O" "$P57M_M" >/dev/null 2>&1
 p57m_g "$P57M_M" symbolic-ref HEAD refs/heads/master
+# 커밋·fetch 뒤의 자동 gc 는 떨어져 나가 돌며 loose 객체를 pack 으로 옮긴다. 객체 파일을 바꿔치는
+# 아래 단언이 그 시점에 기대지 않도록 메인 체크아웃에서 끈다.
+p57m_g "$P57M_M" config gc.auto 0
+p57m_g "$P57M_M" config maintenance.auto false
 mkdir -p "$P57M_M/plugins"
 cp -R "$P57_RD/plugin/cc-cmds" "$P57M_M/plugins/cc-cmds"
 p57m_g "$P57M_M" add -A -f .
@@ -56229,6 +56233,8 @@ rm -rf "$P57M/x"
 p57m_gb=$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null)
 p57m_gf="$P57M_M/.git/objects/${p57m_gb:0:2}/${p57m_gb:2}"
 p57m_eb=$(cd "$P57M_M" && printf 'echo UNREVIEWED\n' | git hash-object -w --stdin 2>/dev/null)
+check "57M: 픽스처 — 바꿔칠 gate.sh 객체가 loose 파일로 있다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_gb" ] && [ -f "$p57m_gf" ] && [ -f "$P57M_M/.git/objects/${p57m_eb:0:2}/${p57m_eb:2}" ] && printf 있음 || printf 없음 )" "있음"
 cp "$p57m_gf" "$P57M/gb.orig" 2>/dev/null
 rm -f "$p57m_gf"
 cp "$P57M_M/.git/objects/${p57m_eb:0:2}/${p57m_eb:2}" "$p57m_gf" 2>/dev/null
