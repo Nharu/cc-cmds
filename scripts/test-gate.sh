@@ -50909,7 +50909,7 @@ case "$msg" in
 esac
 
 # --- 38-5c. 마감이 지났는데 아무도 끝내지 않은 런 — end-overdue ----------------
-# --- section: 38-5c | group: sb | covers: act | anchors: 5c: 살아 있는 구동기가 없으면 해당없음 종료 행을 한 번 쓴다, 5c: 진전 축이 없는 살아 있는 라우터는 마감 으로 끝난다, 5c: 진전 축이 선언된 살아 있는 라우터에는 아무것도 쓰지 않는다, 5c: 표지의 pid 가 죽은 고정 그래프 런은 해당없음 이다, 5c: 살아 있는 고정 그래프 런은 마감 이다, 5c: 표면 이동 행만 있는 런에는 아무것도 쓰지 않는다 ---
+# --- section: 38-5c | group: sb | covers: act, gate_main, gate_past_deadline | anchors: 5c: 런 디렉터리를 만든 첫 호출이 기동 기록 다섯 줄을 쓴다, 5c: 기다린 시간만큼 밀린 마감이 앞에 있으면 아무것도 쓰지 않는다, 5c: 살아 있는 _direct 표지의 런은 마감 이다, 5c: 살아 있는 구동기가 없으면 해당없음 종료 행을 한 번 쓴다, 5c:진전 축이 없는 살아 있는 라우터는 마감 으로 끝난다, 5c: 진전 축이 선언된 살아 있는 라우터에는 아무것도 쓰지 않는다, 5c: 표지의 pid 가 죽은 고정 그래프 런은 해당없음 이다, 5c: 살아 있는 고정 그래프 런은 마감 이다, 5c: 표면 이동 행만 있는 런에는 아무것도 쓰지 않는다 ---
 #
 # 마감 갈래는 그 뒤에 act 나 exec 가 하나라도 와야 발화한다. 마감 직전에 구동기가
 # 멈춘 런은 그 호출이 영영 오지 않아 종료 토큰 없이 남는다 — end-overdue 는 바깥에서
@@ -50973,6 +50973,90 @@ sc_new '5c 다른 런 표지만'
 printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "다른-런" > "$SC_PACE/busy/other.$$"
 sc_overdue
 check "5c: 다른 런의 살아 있는 표지는 이 런을 살려 두지 않는다" "$(sc_ends 해당없음)" "1"
+
+# 함대가 띄우지 않은 드라이버는 표지를 `_direct` 레인 이름으로 남긴다. 읽는 쪽은 그
+# 이름을 따로 알지 않아도 같은 세 줄로 읽는다.
+sc_new '5c 산 직접 표지'
+printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$SA_ID" > "$SC_PACE/busy/_direct.$$"
+sc_overdue
+check "5c: 살아 있는 _direct 표지의 런은 마감 이다" "$rc/$(sc_ends)/$(sc_ends 마감)" "0/1/1"
+
+sc_new '5c 죽은 직접 표지'
+printf '%s\n%s\n%s\n' 99999999 'Thu Jan  1 00:00:00 1970' "$SA_ID" > "$SC_PACE/busy/_direct.99999999"
+sc_overdue
+check "5c: _direct 표지의 pid 가 죽은 런은 해당없음 이다" "$rc/$(sc_ends)/$(sc_ends 해당없음)" "0/1/1"
+
+# 집행하는 마감은 매니페스트의 마감에 기동을 기다린 시간을 더한 시각이다. 아래 두
+# 픽스처의 매니페스트 마감은 앞의 것들처럼 이미 지났다.
+sc_launch() {  # sc_launch <shift_s> — 런 디렉터리에 기동 기록을 손으로 둔다.
+  printf 'schema=cc-run-launch v1\nauthorized_at=2020-01-01T00:00:00Z\nlaunched_at=2020-01-01T00:00:00Z\nshift_s=%s\nclass=무인\n' \
+    "$1" > "$SA_RUN/launch"
+}
+sc_new '5c 기동 0초'
+sc_launch 0
+sc_overdue
+check "5c: 기다린 시간이 0 인 기동 기록은 마감을 옮기지 않는다" "$rc/$(sc_ends)" "0/1"
+
+sc_new '5c 기동 대기'
+sc_launch 9999999999
+sc_overdue
+check "5c: 기다린 시간만큼 밀린 마감이 앞에 있으면 아무것도 쓰지 않는다" "$rc/$(sc_ends)" "0/0"
+
+sc_new '5c 깨진 기동 기록'
+sc_launch 오래
+sc_overdue
+check "5c: 형식이 틀린 기동 기록에서는 마감을 집행하지 않는다" "$rc/$(sc_ends)" "0/0"
+case "$raw" in
+  *'could not read the launch record of this run'*) ok "5c: 그 까닭을 경고로 남긴다" ;;
+  *) bad "5c: 그 까닭을 경고로 남긴다" "$raw" ;;
+esac
+
+# 기동 기록은 런 디렉터리를 만든 호출만 쓴다. 이미 있던 런에 쓰면 그 런의 마감이
+# 움직인다.
+sc_lf() { sed -n "s/^$1=//p" "$SA_RUN/launch" 2>/dev/null; }
+sc_shift_ok() {  # 기다린 시간이 기록의 두 시각의 차이와 같으면 `예`
+  local a l
+  cc_iso_to_epoch_into a "$(sc_lf authorized_at)"
+  cc_iso_to_epoch_into l "$(sc_lf launched_at)"
+  [ -n "$a" ] && [ -n "$l" ] && [ "$(sc_lf shift_s)" = "$((l - a))" ] && printf 예 || printf 아니오
+}
+sb_new '5c 첫 호출'
+rm -rf "$SA_RUN"
+sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 런 디렉터리를 만든 첫 호출이 기동 기록 다섯 줄을 쓴다" \
+  "$rc/$(sc_lf schema)/$(sc_lf shift_s)/$(sc_lf class)/$(grep -c . "$SA_RUN/launch" 2>/dev/null)" \
+  "0/cc-run-launch v1/0/사람/5"
+sc_before=$(cat "$SA_RUN/launch" 2>/dev/null)
+CC_RUN_LAUNCH_RUN_ID="$SA_ID" CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 둘째 호출은 기동 기록을 고치지 않는다" \
+  "$( [ -n "$sc_before" ] && [ "$(cat "$SA_RUN/launch" 2>/dev/null)" = "$sc_before" ] && printf 예 || printf 아니오 )" "예"
+
+sb_new '5c 이미 있던 런'
+sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 디렉터리가 이미 있던 런에는 기동 기록을 쓰지 않는다" \
+  "$rc/$( [ -e "$SA_RUN/launch" ] && printf 있음 || printf 없음 )" "0/없음"
+
+sb_new '5c 넘겨받은 값'
+rm -rf "$SA_RUN"
+CC_RUN_LAUNCH_RUN_ID="$SA_ID" CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 넘겨받은 인가 시각과 부류를 기동 기록에 싣는다" \
+  "$rc/$(sc_lf authorized_at)/$(sc_lf class)/$(sc_shift_ok)" "0/2026-01-01T00:00:00Z/무인/예"
+
+sb_new '5c 다른 런의 값'
+rm -rf "$SA_RUN"
+CC_RUN_LAUNCH_RUN_ID=다른-런 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 다른 런 id 로 넘어온 값은 쓰지 않는다" "$rc/$(sc_lf shift_s)/$(sc_lf class)" "0/0/사람"
+
+sb_new '5c 부류 없음'
+rm -rf "$SA_RUN"
+CC_RUN_LAUNCH_RUN_ID="$SA_ID" CC_RUN_LAUNCH_AUTHORIZED_AT='' CC_RUN_LAUNCH_CLASS=없음 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 부류가 없음 인 런은 기동 기록을 갖지 않는다" \
+  "$rc/$( [ -d "$SA_RUN" ] && printf 런있음 || printf 런없음 )/$( [ -e "$SA_RUN/launch" ] && printf 있음 || printf 없음 )" \
+  "0/런있음/없음"
 
 # 표면 이동은 done 없이 런 범위 blocked 행으로 런을 끝내고, 그 행의 재킥 원인이
 # 종료 토큰이다. 그 런에 end-overdue 가 마감·해당없음 행을 더하면 사람이 볼 원인이
@@ -55462,6 +55546,10 @@ check "57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다"
   "$( [ -f "$P57_RD/plugin/cc-cmds/orchestrator/gate.sh" ] && [ -f "$P57_RD/plugin-pin" ] \
       && printf yes || printf no )" "yes"
 check "57: plugin-pin 의 schema 는 1 이다" "$(p57_pin "$P57_RD" schema)" "1"
+# 고정이 런 디렉터리를 먼저 만들고 남은 일은 사본이 하므로, 「새 런」이라는 답은 hop 을
+# 건너가야 한다.
+check "57: 새 런의 첫 호출은 사본으로 건너간 뒤에도 기동 기록을 쓴다" \
+  "$(sed -n '1p' "$P57_RD/launch" 2>/dev/null)" "schema=cc-run-launch v1"
 check "57: plugin-pin 의 plugin-dir 이 사본을 가리킨다" \
   "$(p57_pin "$P57_RD" 'plugin-dir')" "$P57_RD/plugin/cc-cmds"
 check "57: plugin-pin 의 다이제스트가 사본을 다시 재도 같다" \
@@ -55554,6 +55642,8 @@ p57_gate snapshot --manifest "$P57_MAN"
 check "57E: 기존 런에서도 호출은 통과한다" "$rc" "0"
 check "57E: 기존 런은 핀을 얻지 않는다" \
   "$( [ -e "$P57_RD/plugin-pin" ] && printf yes || printf no )" "no"
+check "57E: 기존 런은 기동 기록을 얻지 않는다" \
+  "$( [ -e "$P57_RD/launch" ] && printf yes || printf no )" "no"
 check "57E: 기존 런은 사본을 얻지 않는다" \
   "$( [ -e "$P57_RD/plugin" ] && printf yes || printf no )" "no"
 

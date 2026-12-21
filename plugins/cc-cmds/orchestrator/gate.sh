@@ -26910,7 +26910,13 @@ gate_main() {
   # caller-supplied bytes read before the header/body cross-check, so the one
   # helper that builds the path refuses an id carrying a path component and the
   # call dies rather than continuing with an unchecked directory.
-  local hop_rid hop_rd hop_tg hop_al
+  #
+  # `CC_GATE_RUNDIR_NEW` IS THE CALL THAT OPENED THE RUN SPEAKING TO ITS OWN COPY.
+  # Hop (B) sets it to the run id when the run directory was not there before
+  # the pin was taken, which the copy cannot see any more. It is taken out of
+  # the environment here, so no process this call starts inherits it.
+  local hop_rid hop_rd hop_tg hop_al run_dir_new=0 run_dir_new_id="${CC_GATE_RUNDIR_NEW:-}"
+  unset CC_GATE_RUNDIR_NEW
   manifest_hdr_field_into hop_rid 'run-id' 2>/dev/null || hop_rid=""
   if [ -n "$hop_rid" ]; then
     rundir_of_run_id_into hop_rd "$hop_rid" \
@@ -26979,6 +26985,12 @@ gate_main() {
     esac
   fi
 
+  # WHETHER THIS CALL MAKES THE RUN DIRECTORY is asked here, above everything
+  # that creates it: `pin_take` below makes it before `rundir_init` does.
+  if [ "$run_reaped_read" != 1 ]; then
+    if [ ! -d "$hop_rd" ] || [ "$run_dir_new_id" = "$RUN_ID" ]; then run_dir_new=1; fi
+  fi
+
   # HOP (B) — A RUN OPENING RIGHT NOW. Still above `rundir_init`, and for the
   # same reason: everything that leaves a trace in the run directory is below it.
   #
@@ -27019,7 +27031,9 @@ gate_main() {
       pin_take "$hop_rd" "$(cd "$(dirname "$GATE_DIR")" && pwd -P)" "$hop_tg" \
         || die "version pin failed — no copy could be obtained that a concurrent checkout stampede had not torn"
     fi
+    if [ "$run_dir_new" = 1 ]; then export CC_GATE_RUNDIR_NEW="$RUN_ID"; fi
     gate_hop_or_die "$hop_rd"
+    unset CC_GATE_RUNDIR_NEW
   fi
 
   # A fresh directory takes an inventory baseline, and the baseline writes a
@@ -27027,6 +27041,16 @@ gate_main() {
   # `BASE` is empty for this one call: `rundir_ledger` then finds no ledger, and
   # the trace waits in `inventory.unrecorded` for the entry that opens the run.
   if [ "$run_reaped_read" = 1 ]; then BASE='' rundir_init; else rundir_init; fi
+  # THE LAUNCH RECORD, by the call that made the run directory and before any
+  # stage or shift. A run whose directory was already there gets none, so its
+  # deadline stays where the manifest put it.
+  if [ "$run_dir_new" = 1 ]; then
+    cc_run_launch_write "$RUN_DIR" "$RUN_ID" "$MANIFEST" \
+      || warn "could not write the launch record — the time this run waited to be launched counts against its deadline"
+    GATE_DEADLINE_MEMO_KEY=''
+  fi
+  # The launcher's values are this call's alone; no act it runs inherits them.
+  unset CC_RUN_LAUNCH_RUN_ID CC_RUN_LAUNCH_AUTHORIZED_AT CC_RUN_LAUNCH_CLASS
   precache_store
 
   # THE DETACHED METRICS ROUND LEAVES HERE, before anything below writes. What
@@ -51626,55 +51650,73 @@ gate_drain_notify_state() {
   return 0
 }
 
-gate_past_deadline() {
-  # `벽시계 마감` read the way the driver reads it, for the one narrow purpose
-  # `gate_run_ended_ok` states below. True when the clock has passed it.
+GATE_DEADLINE_MEMO_KEY=''
+GATE_DEADLINE_STATE=''
+GATE_DEADLINE_EPOCH=''
+GATE_DEADLINE_FIELD=''
+gate_deadline_read() {
+  # gate_deadline_read — the run's effective deadline, by the shared reading
+  # (`cc_run_deadline_epoch_into`): GATE_DEADLINE_STATE is `시각` with the epoch
+  # in GATE_DEADLINE_EPOCH, `없음` when the manifest names no deadline, or
+  # `불가` when the manifest's deadline or the run's launch record does not read.
   #
-  # THE COMPARISON IS MADE IN THE DEADLINE'S OWN ZONE, and that is a portability
-  # fact rather than a style choice. `date -d` is GNU and `date -j -f` is BSD, so
-  # neither parses an offset-bearing stamp; what both have is `date +FMT` under a
-  # TZ. Render now there, and compare digit strings.
+  # READ ONCE PER CALL OF THE GATE. The key is what the answer depends on — the
+  # manifest, the text of its field, the run directory and whether the launch
+  # record is there — and `gate_main` clears it after it writes that record.
+  local dl key l=0
+  GATE_DEADLINE_FIELD=''
+  if [ -z "${MANIFEST:-}" ]; then
+    GATE_DEADLINE_MEMO_KEY=''; GATE_DEADLINE_STATE=없음; GATE_DEADLINE_EPOCH=''
+    return 0
+  fi
+  manifest_field_into dl '인가' '벽시계 마감'
+  GATE_DEADLINE_FIELD="$dl"
+  if [ -n "${RUN_DIR:-}" ] && { [ -e "$RUN_DIR/launch" ] || [ -L "$RUN_DIR/launch" ]; }; then l=1; fi
+  key="$l|$dl|${RUN_DIR:-}|$MANIFEST"
+  [ "$GATE_DEADLINE_MEMO_KEY" != "$key" ] || return 0
+  GATE_DEADLINE_EPOCH=''
+  if cc_run_deadline_epoch_into GATE_DEADLINE_EPOCH "${RUN_DIR:-}" "$MANIFEST"; then
+    GATE_DEADLINE_STATE=시각
+  elif cc_run_deadline_none "$MANIFEST"; then
+    GATE_DEADLINE_STATE=없음
+  else
+    GATE_DEADLINE_STATE=불가
+  fi
+  GATE_DEADLINE_MEMO_KEY="$key"
+}
+
+gate_past_deadline() {
+  # The run's effective deadline (`gate_deadline_read`), for the one narrow
+  # purpose `gate_run_ended_ok` states below. True when the clock has passed it.
   #
   # AN UNREADABLE DEADLINE WARNS AND DOES NOT ENFORCE. Discarding it in silence
   # is how a run comes to report a boundary it does not have.
   #
-  # WITH THE MEMORY CLOCK ANCHORED, now is rendered here without `date`: the
-  # anchored epoch moved by the offset, in `cc_epoch_to_iso_into`'s calendar,
-  # for an offset of the plain `±HH:MM` shape. Any other shape or an
-  # unanchored clock takes the `date` arms below. The stamp is the first 19
-  # characters with every non-digit dropped and the offset the rest, cut by
-  # parameter expansion.
-  local dl stamp off now e iso oh om
-  [ -n "${MANIFEST:-}" ] || return 1
-  manifest_field_into dl '인가' '벽시계 마감'
-  [ -n "$dl" ] && [ "$dl" != "없음" ] && [ "$dl" != "(없음)" ] || return 1
-  stamp="${dl:0:19}"; stamp="${stamp//[!0123456789]/}"; off="${dl:19}"
-  now=''
-  if [ -n "${CC_CLOCK_EPOCH0:-}" ] && declare -F cc_clock_now_into >/dev/null 2>&1; then
-    case "$off" in
-      Z|'') oh=0; om=0; e=1 ;;
-      [+-][0-9][0-9]:[0-9][0-9]) oh=$((10#${off:1:2})); om=$((10#${off:4:2})); e=1
-                                 { [ "$oh" -le 23 ] && [ "$om" -le 59 ]; } || e='' ;;
-      *) e='' ;;
-    esac
-    if [ -n "$e" ]; then
-      cc_clock_now_into e
-      case "$off" in -*) e=$(( e - oh * 3600 - om * 60 )) ;; *) e=$(( e + oh * 3600 + om * 60 )) ;; esac
-      cc_epoch_to_iso_into iso "$e"
-      now="${iso//[!0-9]/}"
-    fi
-  fi
-  case "$off" in
-    Z|'')      [ -n "$now" ] || now=$(date -u +%Y%m%d%H%M%S) ;;
-    # POSIX TZ inverts the sign: UTC+9 is written `UTC-9`.
-    +*:*)      [ -n "$now" ] || now=$(TZ="UTC-${off#+}" date +%Y%m%d%H%M%S) ;;
-    -*:*)      [ -n "$now" ] || now=$(TZ="UTC+${off#-}" date +%Y%m%d%H%M%S) ;;
+  # WITH THE MEMORY CLOCK ANCHORED, now is read from it without `date`.
+  local now e
+  gate_deadline_read
+  case "$GATE_DEADLINE_STATE" in
+    시각) ;;
+    없음) return 1 ;;
     *)
-      warn "could not read the time zone of the wall-clock deadline ($dl) — the deadline is not enforced"
+      if cc_run_deadline_epoch_into e '' "$MANIFEST"; then
+        warn "could not read the launch record of this run ($RUN_DIR/launch) — the deadline is not enforced"
+        return 1
+      fi
+      case "${GATE_DEADLINE_FIELD:19}" in
+        Z|''|+*:*|-*:*)
+          warn "could not read the format of the wall-clock deadline ($GATE_DEADLINE_FIELD) — the deadline is not enforced" ;;
+        *)
+          warn "could not read the time zone of the wall-clock deadline ($GATE_DEADLINE_FIELD) — the deadline is not enforced" ;;
+      esac
       return 1 ;;
   esac
-  [ ${#stamp} -eq 14 ] || { warn "could not read the format of the wall-clock deadline ($dl) — the deadline is not enforced"; return 1; }
-  [ "$now" -gt "$stamp" ] 2>/dev/null
+  if [ -n "${CC_CLOCK_EPOCH0:-}" ] && declare -F cc_clock_now_into >/dev/null 2>&1; then
+    cc_clock_now_into now
+  else
+    now=$(date -u +%s)
+  fi
+  [ "$now" -gt "$GATE_DEADLINE_EPOCH" ] 2>/dev/null
 }
 
 gate_unbounded_notice() {
@@ -80096,9 +80138,8 @@ gate_relay_reset_set() {
 }
 
 gate_deadline_epoch() {
-  # gate_deadline_epoch — the manifest's `벽시계 마감` as epoch seconds, or
-  # nothing when it is absent or does not read. The stamp's first 19
-  # characters are converted as UTC and its `±HH:MM` offset is taken off.
+  # gate_deadline_epoch — the run's effective deadline as epoch seconds
+  # (`gate_deadline_read`), or nothing when it is absent or does not read.
   local __gde
   gate_deadline_epoch_into __gde
   printf '%s' "$__gde"
@@ -80106,25 +80147,9 @@ gate_deadline_epoch() {
 
 gate_deadline_epoch_into() {
   # gate_deadline_epoch_into <var> — `gate_deadline_epoch`, set into <var>
-  # (empty when there is no deadline that reads), with the field read and the
-  # stamp cut by expansions rather than `cut` and `printf` pipes, so the detached
-  # clause runner, which reads it once per execution, forks for none of it.
-  local __dl __ep __off __s
-  printf -v "$1" '%s' ""
-  [ -n "${MANIFEST:-}" ] || return 0
-  manifest_field_into __dl '인가' '벽시계 마감'
-  case "$__dl" in ''|없음|'(없음)') return 0 ;; esac
-  cc_iso_to_epoch_into __ep "${__dl:0:19}Z"
-  case "$__ep" in ''|*[!0-9]*) return 0 ;; esac
-  __off="${__dl:19}"
-  case "$__off" in
-    Z|'') __s=0 ;;
-    [+-][0-9][0-9]:[0-9][0-9])
-      __s=$(( (10#${__off:1:2} * 3600) + (10#${__off:4:2} * 60) ))
-      case "$__off" in +*) __s=$((0 - __s)) ;; esac ;;
-    *) return 0 ;;
-  esac
-  printf -v "$1" '%s' "$((__ep + __s))"
+  # (empty when there is no deadline that reads).
+  gate_deadline_read
+  printf -v "$1" '%s' "$GATE_DEADLINE_EPOCH"
 }
 
 gate_relay_defer_clock() {
