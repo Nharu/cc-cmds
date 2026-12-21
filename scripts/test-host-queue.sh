@@ -1084,28 +1084,52 @@ mkdir -p "$mbin"
   printf '    ;;\nesac\nexit "$rc"\n'
 } > "$mbin/mv"
 chmod +x "$mbin/mv"
-# win_case <stub directory> <signal> <exit status> <test name>
+# The stub `mktemp` holds the moment the directory for the launcher's files is
+# made: it writes `win.up`, waits for `win.go`, makes the directory and notes it in
+# `win.made`. It has no traps, so a signal ends it unless the engine shields it.
+# With WIN_FAIL=1 the first such call fails after the wait, as one a signal ended.
+realmktemp=$(command -v mktemp)
+tbin="$work/tbin"
+mkdir -p "$tbin"
+{
+  printf '#!/bin/sh\ncase "$*" in\n  */cc-hostq-run.*) ;;\n  *) exec "%s" "$@" ;;\nesac\n' "$realmktemp"
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'if [ "${WIN_FAIL:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; exit 1; fi\n' "$work/win.failed" "$work/win.failed"
+  printf '"%s" "$@" || exit 1\n: > "%s"\n' "$realmktemp" "$work/win.made"
+} > "$tbin/mktemp"
+chmod +x "$tbin/mktemp"
+# win_case <stub directory> <signal> <exit status> <test name> [group]
+# With `group` the engine leads a process group of its own and the signal goes to
+# the whole group; the directory must then have been made in spite of it.
 win_case() {
-  local rc
+  local rc to
   rm -f "$work"/win.*
   fresh
+  [[ "${5:-}" != group ]] || set -m
   PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  set +m
+  to=$bg
+  if [[ "${5:-}" == group ]]; then to="-$bg"; else : > "$work/win.made"; fi
   wait_until test -e "$work/win.up"
-  kill "-$2" "$bg"
+  kill "-$2" -- "$to"
   sleep 0.3
   : > "$work/win.go"
   wait "$bg"
   rc=$?
-  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
     ok "$4"
   else
-    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
   fi
 }
 win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
 win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
 win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
 win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
+win_case "$tbin" TERM 143 "signal: TERM to the group as the launch directory is made ends the run without starting the command" group
+win_case "$tbin" HUP 129 "signal: HUP to the group as the launch directory is made ends the run without starting the command" group
+WIN_FAIL=1 win_case "$tbin" TERM 143 "signal: a launch directory that a signal kept from being made is tried once more" group
 
 # The command ends half a second after it was let go, so a second signal would
 # still be counted; it is let go too when no signal came.

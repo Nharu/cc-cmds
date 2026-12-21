@@ -1339,8 +1339,12 @@ hq_cmd_run() {
   # is sent before `go` is written. The launcher ends without starting the
   # command on `stop` (0), when this shell is gone (125) or when it cannot write
   # `up` (126). Without a directory for the files the command starts at once,
-  # and a signal that comes in that moment can be lost.
-  hs=$(mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) || hs=""
+  # and a signal that comes in that moment can be lost. So a signal sent to the
+  # whole process group must not end the mktemp: it ignores them, and is tried
+  # once more for one that came before it did. This shell still notes the signal.
+  hs=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) \
+    || hs=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) \
+    || hs=""
   if [ -z "$hs" ]; then
     if command -v perl >/dev/null 2>&1; then
       CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$@" 0<&0 &
