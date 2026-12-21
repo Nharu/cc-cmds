@@ -646,7 +646,8 @@ ORCH_TESTS := \
 	scripts/test-local-bundle.sh \
 	scripts/test-ci-signature.sh \
 	scripts/test-repair.sh \
-	scripts/test-host-queue.sh
+	scripts/test-host-queue.sh \
+	scripts/test-spot.sh
 
 DARWIN_TESTS := \
 	scripts/test-notify-title-oracle.sh \
