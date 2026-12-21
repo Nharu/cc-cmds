@@ -44261,12 +44261,17 @@ check "34qg: 도우미가 거절한 인자는 2 이고 행도 출력 파일도 �
 # Two reads of one clause at once: the stand-in answers neither before both are
 # there, so the two acts meet at the row. Each has a round, a file and a digest
 # of its own.
-xs_n=$(cx_nof '외부 조회' C2)
-( CAP_OUT="$XS_W/pair1.out"; CAP_ERR="$XS_W/pair1.err"; xs_act external-read C2 조회 clickup-task PAIR ) & xs_p1=$!
-( CAP_OUT="$XS_W/pair2.out"; CAP_ERR="$XS_W/pair2.err"; xs_act external-read C2 조회 clickup-task PAIR ) & xs_p2=$!
-wait "$xs_p1" || true; wait "$xs_p2" || true
-check "34qg: 픽스처 — 두 조회가 겹쳤다" \
-  "$(jq -r '.name' "$XS_W/pair1.out" "$XS_W/pair2.out" 2>/dev/null | LC_ALL=C sort | paste -s -d, -)" "겹침 0,겹침 1"
+# On a loaded machine one may come after the other's request has timed out, so
+# a pair that did not meet is tried again.
+for xs_k in 1 2 3; do
+  xs_n=$(cx_nof '외부 조회' C2)
+  ( CAP_OUT="$XS_W/pair1.out"; CAP_ERR="$XS_W/pair1.err"; xs_act external-read C2 조회 clickup-task PAIR ) & xs_p1=$!
+  ( CAP_OUT="$XS_W/pair2.out"; CAP_ERR="$XS_W/pair2.err"; xs_act external-read C2 조회 clickup-task PAIR ) & xs_p2=$!
+  wait "$xs_p1" || true; wait "$xs_p2" || true
+  xs_met=$(jq -r '.name' "$XS_W/pair1.out" "$XS_W/pair2.out" 2>/dev/null | LC_ALL=C sort | paste -s -d, -)
+  [ "$xs_met" = "겹침 0,겹침 1" ] && break
+done
+check "34qg: 픽스처 — 두 조회가 겹쳤다" "$xs_met" "겹침 0,겹침 1"
 xs_ref=''; xs_got=''
 while IFS= read -r xs_r; do
   xs_o=$(row_field "$xs_r" '출력')
@@ -44277,6 +44282,18 @@ done < <(cx_of '외부 조회' C2 | tail -n +$((xs_n + 1)))
 check "34qg: 겹친 두 external-read 가 서로 다른 회차와 파일을 갖고 sha256 이 자기 행과 같다" \
   "$xs_ref|$(printf '%s' "$xs_got" | LC_ALL=C sort -u | grep -c . || true)" \
   " $((xs_n + 1)):external/C2#$((xs_n + 1)).json:같다 $((xs_n + 2)):external/C2#$((xs_n + 2)).json:같다|2"
+
+# A file under the next round's name is what an act that ended before its row
+# left: it is kept beside, and the round is still the row's ordinal.
+xs_n=$(( $(cx_nof '외부 조회' C2) + 1 ))
+printf 'left' > "$CAP_DIR/external/C2#$xs_n.json"
+xs_act external-read C2 조회 clickup-comments PAGES
+xs_r=$(cap_rows '외부 조회' | tail -1)
+check "34qg: 행 없이 남은 출력 파일은 보존되고 다음 external-read 를 막지 않는다" \
+  "$rc|$(row_field "$xs_r" '회차')|$( [ "$(shasum -a 256 "$CAP_DIR/external/C2#$xs_n.json" | cut -d' ' -f1)" = "$(row_field "$xs_r" '출력 sha256')" ] && printf 같다 || printf 다르다)|$(cat "$CAP_DIR/external/C2#$xs_n.json.unrecorded."* 2>/dev/null)" \
+  "0|$xs_n|같다|left"
+check "34qg: 여러 페이지의 코멘트 목록을 끝까지 읽는다" \
+  "$(jq -r '"\(.comments | length)|\(.comments[-1].id)"' "$CAP_OUT" 2>/dev/null)" "30|1"
 
 # A credentialed read whose answer echoes the header is masked; the base URL
 # the same file holds is an address and stays readable.
@@ -44365,6 +44382,11 @@ xs_case multibyte 'http-get 의 자르기가 글자를 깨뜨리지 않는다'
 xs_case secret-at-cap '자르는 자리에 걸친 자격 값은 가려진 뒤 잘린다'
 xs_case secret-at-read-end '읽기가 끊긴 자리의 자격 값 조각이 남지 않는다'
 xs_case escaped-secret 'JSON 이스케이프가 붙는 자격 값도 가려진다'
+xs_case secret-key '응답 객체의 키에 든 자격 값도 가려진다'
+xs_case comment-pages '코멘트 목록은 빈 페이지까지 이어 읽는다'
+xs_case comment-pages-inclusive '다음 페이지가 마지막 코멘트를 되풀이해도 한 번만 담긴다'
+xs_case comment-pages-stuck '이어지지 않고 되풀이되는 페이지는 응답 꼴로 끝난다'
+xs_case gh-pages 'gh 의 코멘트는 100건 미만인 페이지까지 읽는다'
 xs_case cred-path '접두사에 목록이 있어도 이스케이프·조각·상위 경로·토큰 쿼리는 거절된다'
 xs_case json-over '원응답이 상한을 넘으면 해석하지 않고 응답 꼴로 끝난다'
 xs_case json-at-cap '대조 — 상한과 같은 원응답은 읽힌다'
@@ -44608,12 +44630,17 @@ xs_fields() {  # xs_fields <계열> <필드…> — the fields that series' line
   for f in "$@"; do case "$d" in *"\`$f\`"*) ;; *) out="$out $f" ;; esac; done
   printf '%s' "$out"
 }
+xs_keys() {  # xs_keys <계열> — the fields of that series' last row, one a line, without the shift and the chain every row has
+  cap_rows "$1" | tail -1 | awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { k = $i; sub(/=.*/, "", k); if (k != "교대" && k != "prev") print k } }'
+}
 check "34qg: 유료 호출 행의 세 필드가 필드 표에 있다" "$(xs_fields '유료 호출' '금액 usd' 출처 '누적 usd')" ""
-check "34qg: 외부 조회 행의 필드가 필드 표에 있다" \
-  "$(xs_fields '외부 조회' 절 회차 어댑터 대상 '종료 코드' 출력 '출력 sha256')" ""
-check "34qg: 외부 쓰기 행의 필드가 필드 표에 있다" \
-  "$(xs_fields '외부 쓰기' 절 회차 어댑터 대상 '본문 sha256' '사전 인가 행' '종료 코드' '응답 id' 재조회)" ""
-unset -f xs_fields
+for xs_k in '외부 조회:7' '외부 쓰기:9'; do
+  xs_args=()
+  while IFS= read -r xs_line; do [ -n "$xs_line" ] && xs_args+=("$xs_line"); done < <(xs_keys "${xs_k%:*}")
+  check "34qg: ${xs_k%:*} 행이 실은 필드가 모두 필드 표에 있다" \
+    "${#xs_args[@]}|$(xs_fields "${xs_k%:*}" ${xs_args[@]+"${xs_args[@]}"})" "${xs_k#*:}|"
+done
+unset -f xs_fields xs_keys
 
 # A stage seat records spending and nothing else of the three.
 for xs_k in external-read external-write; do

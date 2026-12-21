@@ -28,8 +28,9 @@ def run(argv, raw=None, secrets=()):
     """(exit code, decoded output or None) of one call of `main`."""
     m.SECRETS[:] = []
     m.remember(secrets)
+    answer = raw if callable(raw) else lambda url: raw
     m.cc_tracker.http_request = lambda url, cap=None, **kw: (
-        200, "text/plain", raw if cap is None else raw[:cap], None)
+        200, "text/plain", answer(url) if cap is None else answer(url)[:cap], None)
     m.clickup_token = lambda: ("http://127.0.0.1:1", "t")
     keep, sys.stdout = sys.stdout, io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
     try:
@@ -105,7 +106,37 @@ fails("json-over", ["read", "clickup-task", "T1"], TASK + b" " * m.RAW_CAP, m.SH
 rc, out = run(["read", "clickup-task", "T1"], TASK + b" " * (m.RAW_CAP - len(TASK)))
 say("json-at-cap", rc == 0 and out is not None and out["name"] == "n", rc, out)
 
+# A key of an object the remote sent is output too.
+rc, out = run(["read", "clickup-task", "T1"],
+              json.dumps({"name": {"k " + secret: 1}, "status": "s", "date_updated": "1"}).encode(), [secret])
+say("secret-key", rc == 0 and out is not None and out["name"] == {"k " + m.MASK: 1}, rc, out)
+
+
+# A comment list is every page of it, or a failure.
+def pages(goes_on, inclusive=False):
+    ids = [str(n) for n in range(60, 0, -1)]
+
+    def answer(url):
+        q = m.urllib.parse.parse_qs(m.urllib.parse.urlsplit(url).query)
+        at = ids.index(q["start_id"][0]) + (0 if inclusive else 1) if goes_on and "start_id" in q else 0
+        return json.dumps({"comments": [{"id": i, "date": "d" + i, "comment_text": "t"} for i in ids[at:at + 25]]}).encode()
+    return answer
+
+
+for case, inclusive in (("comment-pages", False), ("comment-pages-inclusive", True)):
+    rc, out = run(["read", "clickup-comments", "T1"], pages(True, inclusive))
+    say(case, rc == 0 and out is not None
+        and [c["id"] for c in out["comments"]] == [str(n) for n in range(60, 0, -1)], rc, out)
+fails("comment-pages-stuck", ["read", "clickup-comments", "T1"], pages(False), m.SHAPE)
+
 issue = ["read", "github-issue", "t/infra", "7"]
+gh("""case "$2" in
+  *"&page=1") n=100 ;; *"&page=2") n=100 ;; *"&page=3") n=1 ;; *) printf '%%s' '%s'; exit 0 ;;
+esac
+awk -v n="$n" -v p="${2##*=}" 'BEGIN { printf "["; for (i = 1; i <= n; i++) printf "%%s{\\"id\\":%%d,\\"created_at\\":\\"d\\",\\"body\\":\\"t\\"}", (i > 1 ? "," : ""), p * 1000 + i; print "]" }'""" % ISSUE)
+rc, out = run(issue + ["--comments"])
+say("gh-pages", rc == 0 and out is not None and len(out["comments"]) == 201
+    and out["comments"][-1]["id"] == "3001", rc, out)
 gh("printf '%%s' '%s'; head -c %d /dev/zero | tr '\\0' ' '; exec sleep 30" % (ISSUE, m.RAW_CAP + 1))
 t0 = time.monotonic()
 rc, out = run(issue)

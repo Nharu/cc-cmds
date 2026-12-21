@@ -128,7 +128,7 @@ def mask_obj(value):
     if isinstance(value, list):
         return [mask_obj(v) for v in value]
     if isinstance(value, dict):
-        return {k: mask_obj(v) for k, v in value.items()}
+        return {mask_obj(k): mask_obj(v) for k, v in value.items()}
     return value
 
 
@@ -280,6 +280,7 @@ def clickup_read(path):
 
 
 SHAPE = "응답 꼴"
+GH_PAGE = 100  # the most comments GitHub gives in one page
 
 
 def need_keys(data, keys):
@@ -307,6 +308,49 @@ def comment_list(data):
         need_keys(c, ("id", "date", "comment_text"))
         out.append({"id": str(c["id"]), "date": c["date"], "text": c["comment_text"]})
     return out
+
+
+def need_fit(comments):
+    """A list already over the output cap ends the read with no more pages."""
+    if len(encode(comments)) > OUTPUT_CAP:
+        raise Remote(SHAPE)
+
+
+def clickup_comments(tid):
+    """Every comment of a ticket. ClickUp answers newest first, one page at a
+    time, and gives the next page for the date and id of the last comment
+    held. The read ends at a page with nothing new. A page that repeats any
+    comment but that last one did not go on from it, so whether the list is
+    whole is unknown, and that is a failed read."""
+    path = "/task/%s/comment" % tid
+    found, seen, query = [], set(), ""
+    while True:
+        page = comment_list(clickup_read(path + query))
+        if any(c["id"] in seen and c["id"] != found[-1]["id"] for c in page):
+            raise Remote(SHAPE)
+        new = [c for c in page if c["id"] not in seen]
+        if not new:
+            return found
+        found += new
+        seen.update(c["id"] for c in new)
+        need_fit(found)
+        query = "?" + urllib.parse.urlencode({"start": found[-1]["date"], "start_id": found[-1]["id"]})
+
+
+def github_comments(repo, number):
+    """Every comment of an issue; a page short of GH_PAGE is the last one."""
+    found, n = [], 1
+    while True:
+        page = gh_api("repos/%s/issues/%s/comments?per_page=%d&page=%d" % (repo, number, GH_PAGE, n))
+        if not isinstance(page, list):
+            raise Remote(SHAPE)
+        for c in page:
+            need_keys(c, ("id", "created_at", "body"))
+            found.append({"id": str(c["id"]), "date": c["created_at"], "text": c["body"]})
+        need_fit(found)
+        if len(page) < GH_PAGE:
+            return found
+        n += 1
 
 
 def basic(user, password):
@@ -390,7 +434,7 @@ def read_adapter(adapter, args):
         if adapter == "clickup-task":
             out.update(task_fields(clickup_read("/task/%s" % tid)))
         else:
-            out["comments"] = comment_list(clickup_read("/task/%s/comment" % tid))
+            out["comments"] = clickup_comments(tid)
         return out
     if adapter == "jenkins-build":
         cred = take_option(args, "--cred")
@@ -432,12 +476,7 @@ def read_adapter(adapter, args):
                     "labels": [lb.get("name") if isinstance(lb, dict) else lb for lb in data["labels"]],
                     "closed_at": data["closed_at"]})
         if comments:
-            cs = gh_api("repos/%s/issues/%s/comments?per_page=100" % (args[0], args[1]))
-            if not isinstance(cs, list):
-                raise Remote(SHAPE)
-            for c in cs:
-                need_keys(c, ("id", "created_at", "body"))
-            out["comments"] = [{"id": str(c["id"]), "date": c["created_at"], "text": c["body"]} for c in cs]
+            out["comments"] = github_comments(args[0], args[1])
         return out
     if adapter == "http-get":
         cred = take_option(args, "--cred")
@@ -513,6 +552,8 @@ def write_adapter(adapter, args):
         out["response_id"] = None if rid is None else str(rid)
         out["recheck"] = "실패"
         if rid is not None:
+            # The newest comments come first, so the one just posted is on the
+            # first page.
             try:
                 comments = comment_list(clickup_read("/task/%s/comment" % tid))
             except Remote:

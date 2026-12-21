@@ -791,9 +791,11 @@ the run, or record what a paid call cost:
   A refused argument ends with exit 2 and leaves no file and no row. An
   `http-get` keeps the first 64 KiB of the body, credential values masked
   before the cut, and its output carries `truncated: true` when anything was
-  left out. Every other adapter's output is whole or a failure. A read whose
-  answer is 2xx but lacks a field the adapter's output takes, whose output is
-  over 64 KiB, or whose JSON answer is over 4 MiB is a failed read: exit 1,
+  left out. Every other adapter's output is whole or a failure, and a comment
+  list is read page by page to its end. A read whose answer is 2xx but lacks a
+  field the adapter's output takes, whose output is over 64 KiB, whose JSON
+  answer is over 4 MiB, or whose ClickUp comment page repeats the ones before
+  it instead of going on from them is a failed read: exit 1,
   its output's `failure` is `응답 꼴`, and its row's `종료 코드` is 1. So is a
   read whose credential file is absent, unusable or short of a key: nothing is
   sent, and its `failure` is `자격`.
@@ -830,8 +832,9 @@ files to the names that carry it and the append of the row are one hold of
 `ledger.lock`. Until then the output and the body sit in `RUN_DIR/external/`
 under a temporary name of mode 600, removed when the helper refuses its
 arguments or the row cannot be written, so two acts of one clause never share
-a round or a file. A name that is already taken is not overwritten: no row is
-written, and the act ends with exit 3.
+a round or a file. A file already under the name of the round about to be
+written is one no row names — an act ended between the move and its row — and
+is kept as `<name>.unrecorded.<pid>` before the act's own file takes the name.
 
 The first two are the routing shift's alone, refused for a stage seat and for
 a call with no shift generation, and both refuse a clause that is undeclared,

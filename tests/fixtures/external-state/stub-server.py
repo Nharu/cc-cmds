@@ -14,8 +14,10 @@ Routes:
                                     update time, `PAIR` holds each request until
                                     a second one is there - 15 s at most - and
                                     names the task `겹침 <0|1>`, or `혼자`)
-  GET  /api/v2/task/<id>/comment    its comments (`BARE`: a comment without
-                                    its text; `BIG`: 80 KB of comments)
+  GET  /api/v2/task/<id>/comment    its comments, 25 to a page, from the one
+                                    after `start_id` when `start` is there too
+                                    (`BARE`: a comment without its text; `BIG`:
+                                    80 KB of comments; `PAGES`: 30 comments)
   POST /api/v2/task/<id>/comment    adds a comment, answers its id, and keeps
                                     the posted text as `<work dir>/posted-<id>.txt`
   PUT  /api/v2/task/<id>            sets its status
@@ -30,6 +32,7 @@ import json
 import os
 import sys
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WORK = sys.argv[1]
@@ -46,6 +49,8 @@ TASKS = {
     "T9": {"name": "인가 밖", "status": "in progress", "comments": []},
     "BIG": {"name": "긴 코멘트", "status": "in progress",
             "comments": [{"id": str(n), "comment_text": "a" * 2000, "date": "1"} for n in range(40)]},
+    "PAGES": {"name": "두 페이지", "status": "in progress",
+              "comments": [{"id": str(n), "comment_text": "코멘트 %d" % n, "date": str(n)} for n in range(30, 0, -1)]},
 }
 NEXT = [900]
 PORT = [0]
@@ -116,13 +121,17 @@ class H(BaseHTTPRequestHandler):
             try:
                 name = "겹침 %d" % PAIR.wait()
             except threading.BrokenBarrierError:
+                PAIR.reset()
                 name = "혼자"
             return self.reply(200, {"name": name, "status": "s", "date_updated": "3"})
         if tid not in TASKS:
             return self.reply(404, {"err": "no task"})
         t = TASKS[tid]
         if sub == "comment":
-            return self.reply(200, {"comments": t["comments"]})
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            ids = [c["id"] for c in t["comments"]]
+            at = ids.index(q["start_id"][0]) + 1 if "start" in q and "start_id" in q else 0
+            return self.reply(200, {"comments": t["comments"][at:at + 25]})
         return self.reply(200, {"name": t["name"], "status": {"status": t["status"]}, "date_updated": "3"})
 
     def do_POST(self):

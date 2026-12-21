@@ -12593,8 +12593,11 @@ gate_append_external() {
   # file names depend on a count read inside the lock.
   #
   # The fields are the row's own after `회차`; an `외부 조회` row gets `출력` and
-  # `출력 sha256` here, after them. A name already taken in <dir> is not
-  # overwritten: that is a failure with no row.
+  # `출력 sha256` here, after them. The round is the row's ordinal, so a file
+  # already under that round's name in <dir> belongs to no row: it is what an
+  # act that ended between the move and its row left. It is kept under
+  # `<name>.unrecorded.<pid>`, so it neither stops the clause's later acts nor
+  # is lost.
   #
   # On success GATE_XS_K is the round and GATE_XS_ANCHOR the first 8 hex of the
   # row's `prev`. On any failure it returns 1, no row is written and no file of
@@ -12627,7 +12630,7 @@ gate_append_external() {
     to="$4/$5#$k.$6"; bto=""
     [ -z "$8" ] || bto="$4/$5#$k.body.md"
     for f in "$to" ${bto:+"$bto"}; do
-      if [ -e "$f" ] || [ -L "$f" ]; then exit 1; fi
+      if [ -e "$f" ] || [ -L "$f" ]; then mv "$f" "$f.unrecorded.$$" || exit 1; fi
     done
     mv "$7" "$to" || exit 1
     if [ -n "$bto" ] && ! mv "$8" "$bto"; then rm -f "$to"; exit 1; fi
