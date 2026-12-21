@@ -19121,17 +19121,23 @@ visual_record_screens() {
 }
 
 visual_row_screen_verdicts() {
-  # visual_row_screen_verdicts <중단 답 row> <시각-판정 record> — one
-  # `<screen id> <판정>` line per screen the answer judged. The row's
+  # visual_row_screen_verdicts <중단 답 or 승인 이월 row> <시각-판정 record> —
+  # one `<screen id> <판정>` line per screen the answer judged. The row's
   # `화면 판정=<id>:<판정>,…` field when it has one; an older row without it
   # reads its `선택지` as the verdict on every screen the record asked about,
   # when that option is `승인`, `수정 요청` or `거부`, and judges none
   # otherwise. Every line ends in a newline, so the output of several rows
   # read in one stream stays one verdict per line.
-  local v opt id
+  #
+  # A `승인 이월` ROW GIVES ITS APPROVALS ALONE. The row carries the earlier
+  # answer's field as it stood, but only an approval passes from one run to the
+  # next: a screen refused or sent back there is asked again here, so its
+  # verdict in such a row judges nothing.
+  local v opt id kinds='승인|수정 요청|거부'
+  case "$1" in '- `승인 이월` | '*) kinds='승인' ;; esac
   v=$(visual_row_value "$1" '화면 판정')
   if [ -n "$v" ]; then
-    printf '%s\n' "$v" | tr ',' '\n' | sed -nE 's/^[[:space:]]*([a-z0-9-]+):(승인|수정 요청|거부)[[:space:]]*$/\1 \2/p'
+    printf '%s\n' "$v" | tr ',' '\n' | sed -nE "s/^[[:space:]]*([a-z0-9-]+):($kinds)[[:space:]]*\$/\\1 \\2/p"
     return 0
   fi
   opt=$(visual_row_value "$1" '선택지')
@@ -19326,7 +19332,9 @@ visual_publish_standing_refusal() {
   # never the shape of the sidecar: a document-level `**구현 승인**` line left
   # there, void or not, does not widen a refusal to screens it did not name. A
   # row that judges no screen by id — the record lists none and the sidecar has
-  # none — is read whole: its `거부` stands until a later row.
+  # none — is read whole: its `거부` stands until a later row. A `승인 이월` row
+  # of a `화면별 판정` that approved no screen is passed over: it says nothing
+  # in this run, so it neither refuses nor lifts a refusal.
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
@@ -19354,6 +19362,7 @@ EOS
       elif [ "$opt" = "거부" ]; then
         st='거부'; out="$rec"$'\t'"$opt"
       else
+        case "$row" in '- `승인 이월` | '*'| 선택지=화면별 판정 |'*) continue ;; esac
         st=''; out=''
       fi
     elif halt_step_has_prefix "$rec" '디자인-시스템-판정'; then

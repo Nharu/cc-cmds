@@ -21072,7 +21072,7 @@ rm -f "$SC15VQ" "$vq15_base/docs/visual"/docs-fixture-design-15vq.*.html "$WT/$D
 
 # ---------------------------------------------------------------------------
 # 15vs. A re-kicked run rests a visual dispatch on the approval of the run before it
-# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_approval_reflection_entry, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, cc__halt_answer_state_of | anchors: 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다 ---
+# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_approval_reflection_entry, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다 ---
 #
 # The earlier run asked a person about the design system (S2P#1.md) and the
 # screens (S2P#2.md), and both were approved and spent by the stage that went
@@ -21386,6 +21386,42 @@ check "15vs: 이월한 화면별 승인도 그 화면의 반영을 연다" \
   "$rc|$(vs15_field R15VSS 시각-판정 '선택지')|$(vs15_field R15VSS 시각-판정 '화면 판정')|$(vs15_in R15VSS 'gate_approval_reflection_entry S2P; printf "%s|%s|%s" "$?" "${GATE_ARE_SCREENS:-}" "${GATE_ARE_WHY:-}"')" \
   "0|화면별 판정|home:승인|0|home|"
 
+# An answer that judged its screens apart passes on its approvals alone. The
+# sidecar shows two screens and the earlier answer refused one of them: the
+# follow-up run reads the approval, reads no refusal, and takes its own verdict
+# on the refused screen once a person gives one.
+vs15_two() {  # vs15_two <earlier run> <화면 판정> — an earlier run whose screen record asked about both screens
+  vs15_open "$1"
+  vs15_srow "$1" S2V visual 1 '정상 완료' '시각 종단=화면'
+  vs15_srow "$1" S2P visual-publish 1 '의도된 park'
+  vs15_rec "$1" 2 '시각-판정 — 화면 둘' '**대상 화면**: home, detail'
+  vs15_ans "$1" 2 '화면별 판정' "$2"
+  vs15_srow "$1" S2P visual-publish 2 '정상 완료'
+  printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n\n### 화면 home\n\n### 화면 detail\n' "$DOC15VS" > "$SC15VS"
+}
+vs15_read='printf "%s/" $(visual_publish_screen_last_verdicts | tr " " ":"); printf "|%s|%s|" "$(visual_publish_refused_screens | tr "\n" ",")" "$(visual_publish_screen_refusals | cut -f1 | tr "\n" ",")"; visual_publish_standing_refusal | cut -f1 | tr -d "\n"'
+vs15_two 20260401-dddddd02 home:승인,detail:거부
+check "15vs 픽스처: 앞선 런에서는 그 화면의 거부가 읽힌다 (아래가 공허하지 않다)" \
+  "$(vs15_in 20260401-dddddd02 "$vs15_read" 2>/dev/null)" "detail:거부/home:승인/|detail,|detail,|"
+vs15_next R15VSX 20260401-dddddd02
+vs15_refl act R15VSX 20260401-dddddd02
+check "15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다" \
+  "$(vs15_field R15VSX 시각-판정 '화면 판정')|$(vs15_in R15VSX "$vs15_read")" "home:승인,detail:거부|home:승인/|||"
+vs15_rec R15VSX 5 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+vs15_ans R15VSX 5 '화면별 판정' detail:승인
+check "15vs: 앞 런에서 거부한 화면을 이 런에서 승인하면 그 판정이 선다" \
+  "$(vs15_in R15VSX "$vs15_read")" "detail:승인/home:승인/|||"
+
+# A carried answer that approved no screen says nothing here: a refusal of this
+# run that names no screen still stands after its row.
+vs15_two 20260401-dddddd03 detail:거부
+vs15_next R15VSY 20260401-dddddd03
+vs15_rec R15VSY 1 '디자인-시스템-판정 — 팔레트'
+vs15_ans R15VSY 1 거부
+vs15_refl act R15VSY 20260401-dddddd03
+check "15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다" \
+  "$(vs15_field R15VSY 시각-판정 '화면 판정')|$(vs15_in R15VSY "$vs15_read")" "detail:거부|/|||거부"
+
 # The words the three dispatch conditions and the router's one try are written
 # in, counted where each copy stands.
 vs15_pa="or the copy of an earlier run's approval that a \`승인 이월\` row of this run names"
@@ -21403,7 +21439,7 @@ done
 rm -f "$SC15VS" "$vs15_base/docs/visual/docs-fixture-design-15vs.home.html" "$WT/$DOC15VS"
 rm -rf "$WORK/vs15"
 unset -f vs15_rd vs15_led vs15_srow vs15_rec vs15_ans vs15_open vs15_src vs15_next vs15_files vs15_go vs15_copy \
-  vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why
+  vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why vs15_two
 
 # ---------------------------------------------------------------------------
 # 15w. A screen slice is not dispatched before its screens are approved
