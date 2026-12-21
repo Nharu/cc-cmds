@@ -263,8 +263,8 @@ has '표준 출력의 적용 파일 경로' "$(cat "$WORK/out")" "적용 파일:
 # --- 거절: 아무것도 바꾸지 않음 --------------------------------------------------
 before=$(tree_list)
 head -1 "$OUT/apply.tsv" > "$WORK/head"
-run_line=$(awk -F'\t' '$1 == "런"' "$OUT/apply.tsv" | head -1)
-wt_line=$(awk -F'\t' '$1 == "워크트리"' "$OUT/apply.tsv" | head -1)
+run_line=$(awk -F'\t' '$1 == "런" { print; exit }' "$OUT/apply.tsv")
+wt_line=$(awk -F'\t' '$1 == "워크트리" { print; exit }' "$OUT/apply.tsv")
 refuses() {
   # refuses <name> <line>... — an apply file of the header and those lines.
   local name="$1"; shift
