@@ -3377,8 +3377,10 @@ unset -f sil_jump sil_held sil_const sil_open_quiet
 #
 # 판정 입력 표의 둘째 칸은 그 이름을 덮는 탐침 원소이고, `-` 는 탐침에 넣지 않는
 # 이름이다. 넣지 않는 이름은 자기 쓰기이거나, `routing-guard`·`ci-layer`·`fixed-graph`·
-# `checks.observed` 처럼 릴레이 경로만 읽어 탐침에서 뺀 이름(qp_relay_only)이다 — 살아 있는 릴레이는
-# 그것만으로 런을 일하는 런으로 만들므로 그 경로는 조용한 런의 탐침에 닿지 않는다.
+# `checks.observed` 처럼 릴레이 경로만 읽어 탐침에서 뺀 이름(qp_relay_only)이거나,
+# `launch` 처럼 유효 마감 계산만 읽는 이름(qp_deadline_only)이다 — 살아 있는 릴레이는
+# 그것만으로 런을 일하는 런으로 만들므로 그 경로는 조용한 런의 탐침에 닿지 않고,
+# 유효 마감은 런이 살아 있는지를 정하는 입력이 아니며 감시자는 그것을 계산하지 않는다.
 # 디렉터리 원소(`halt/`)는 직접 자식이 생기거나 이름이 바뀌어 들어올 때 시각이
 # 움직인다. `cone.<앵커>` 를 덮는 원소는 `LEDGER` 다 — 게이트는 그 파일을 같은
 # 행위의 cone `blocked` 행보다 먼저 쓰므로, 그 행이 원장을 키울 때 파일은 이미 있다.
@@ -3416,12 +3418,14 @@ ci-layer -
 fixed-graph -
 checks.observed -
 checks.observed.draining.* -
+launch -
 watch.heartbeat -
 watch.relay-seen -
 watch.stall -
 watch.mode -'
 qp_self='watch.pid checks.pid watch.heartbeat watch.stall .watch.stall.* watch.state host-load.jsonl watch.failover-clock watch.relay-seen watch.mode .watch.fullpass .checks.pollmark .feed.readmark feed.state feed.cursor feed.heartbeat feed.lock.d'
 qp_relay_only='routing-guard ci-layer fixed-graph checks.observed checks.observed.draining.*'
+qp_deadline_only='launch'
 qp_in() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }  # qp_in <낱말> <공백 목록>
 
 check "탐침 집합: 감시자가 탐침 집합을 한 변수(WATCH_PROBES)에 선언한다" \
@@ -3445,12 +3449,12 @@ check "탐침 집합: liveness.sh 가 런 디렉터리에서 읽는 이름은 �
 check "탐침 집합: 그 참조를 실제로 뽑았다 (전제)" \
   "$( [ "$(printf '%s\n' "$qp_refs" | grep -c .)" -ge 10 ] && printf 예 || printf 아니오 )" "예"
 
-# 2. 판정 입력에서 자기 쓰기와 릴레이 전용을 뺀 이름은 모두 탐침 집합의 원소가 덮는다.
-#    빼는 이름은 탐침 칸이 `-` 이고, `-` 인 이름은 반드시 둘 가운데 하나다.
+# 2. 판정 입력에서 자기 쓰기와 릴레이 전용과 마감 계산 전용을 뺀 이름은 모두 탐침 집합의
+#    원소가 덮는다. 빼는 이름은 탐침 칸이 `-` 이고, `-` 인 이름은 반드시 셋 가운데 하나다.
 qp_bad=""
 while read -r qp_n qp_p; do
   [ -n "$qp_n" ] || continue
-  if qp_in "$qp_n" "$qp_self" || qp_in "$qp_n" "$qp_relay_only"; then
+  if qp_in "$qp_n" "$qp_self" || qp_in "$qp_n" "$qp_relay_only" || qp_in "$qp_n" "$qp_deadline_only"; then
     [ "$qp_p" = "-" ] || qp_bad="$qp_bad $qp_n(뺄 이름에 원소 $qp_p)"
   elif [ "$qp_p" = "-" ]; then
     qp_bad="$qp_bad $qp_n(덮는 원소 없음)"
