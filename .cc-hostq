@@ -2,12 +2,19 @@
 # not catch, and commands it should leave alone.
 queued bash scripts/test-*.sh*
 queued make run/*
-exclude bash scripts/test-gate.sh --list*
+# These print and end without running a section, wherever the option stands.
+exclude bash scripts/test-gate.sh *--list*
+exclude bash scripts/test-gate.sh *--estimate*
+exclude bash scripts/test-gate.sh *--digests*
+exclude bash scripts/test-gate.sh *--cut-digest*
 # check-push chooses its own place (scripts/check-push.sh, WHERE A RUN RUNS): a
 # run a remote host takes waits for nothing here, and a run that stays takes its
 # place in the queue itself.
 exclude make *check-push
 exclude make *check-push *
+# check-push-verify only reads the stamp a passed check-push left.
+exclude make *check-push-verify
+exclude make *check-push-verify *
 # These run jobs side by side. Each weight equals the script's default job
 # count: CHECK_PUSH_JOBS in scripts/check-push.sh, CC_TEST_GATE_LANES in
 # scripts/test-gate.sh.
