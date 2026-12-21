@@ -5,11 +5,13 @@
 # WHAT IT HOLDS THE HOOK TO. Silence and exit 0 wherever it has nothing to keep
 # alive; exit 2 with one sentence on stderr when the period passes with a task
 # still running; exit 0 as soon as the stage log says a watched task ended,
-# before the hook started included, where a later start line of the same task
-# means it runs again; a cap on wakes in a row, counted from 0 again when the
-# woken turn started a task that still runs; one waiter per session; one
-# registration, the last of the `Stop` array. Every case gets its own TMPDIR and
-# run directory.
+# before the hook started included, where the last start or completion line of
+# each watched task decides and a later start line of the same task means it
+# runs again; a cap on wakes in a row, judged after the count has started from 0
+# again for a woken turn that started a task that still runs; a mark of the last
+# wake that any one turn uses up, and that says nothing when it is not a number;
+# one waiter per session; one registration, the last of the `Stop` array. Every
+# case gets its own TMPDIR and run directory.
 #
 # Usage: bash scripts/test-stage-cache-keepalive-hook.sh
 
@@ -139,6 +141,17 @@ newcase; run "$(input)"; say "$(started t2)"; say "$(notice t2)"; run "$again"
 check "3 깨운 턴에서 시작했다가 끝난 작업은 깨움 수를 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:2|2"
 newcase; say "$(started t1)"; run "$(input)"; run "$again"
 check "3 깨움 앞의 시작 줄은 깨움 수를 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:2|2"
+again_only_t2=$(input '.stop_hook_active = true | .background_tasks = [{id: "t2", type: "shell", status: "running"}]')
+newcase; run "$(input)"; say "$(started t2)"; run "$again_t2" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=1
+check "3 깨움 수가 상한이어도 깨운 턴에서 새 작업이 시작돼 돌고 있으면 되돌려 다시 깨운다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:1|1"
+newcase; run "$(input)"; run "$again" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=1
+say "$(started t2)"; run "$again_t2" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=1
+check "3 상한으로 끝난 턴 뒤의 이어진 Stop 은 앞 깨움의 표지로 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "0|깨움:1 상한:1 상한:1|1"
+newcase; run "$(input)"; say "$(notice t1)"; run "$again"
+say "$(started t2)"; run "$again_only_t2"
+check "3 완료로 끝난 턴 뒤의 이어진 Stop 은 앞 깨움의 표지로 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 완료:1 깨움:2|2"
+newcase; run "$(input)"; printf 'x\n' > "$c/tmp/cc-cmds-cache-keepalive/$SAFE/mark"; say "$(started t2)"; run "$again_t2"
+check "3 숫자가 아닌 표지는 아무것도 말하지 않아 깨움 수를 잇는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:2|2"
 
 # --- 4 completions in the stage log -------------------------------------------
 done_case() {  # done_case <label> <line> — the line ends a long wait with 0
@@ -175,6 +188,11 @@ newcase; say "$(started t1)"; say "$(notice t1)"; say "$(started t1)"; run "$(in
 check "4 시작 전 로그에서 완료 뒤에 다시 시작된 작업은 도는 것으로 본다" "$rc|$(ends)" "2|깨움:1"
 newcase; say "$(notice t2)"; run "$(input)"
 check "4 시작 전에 있던 다른 작업의 완료 줄은 지나친다" "$rc|$(ends)" "2|깨움:1"
+both=$(input '.background_tasks += [{id: "t2", type: "shell", status: "running"}]')
+newcase; say "$(notice t1)"; say "$(started t2)"; run "$both"
+check "4 시작 전 로그에서 지켜보는 두 작업 중 하나의 마지막 줄이 완료면 0 으로 끝난다" "$rc|$(ends)" "0|완료:0"
+newcase; say "$(notice t1)"; say "$(started t2)"; say "$(started t1)"; run "$both"
+check "4 시작 전 로그에서 지켜보는 두 작업의 마지막 줄이 모두 시작이면 도는 것으로 본다" "$rc|$(ends)" "2|깨움:1"
 newcase; say '{"type":"system","subtype":"command_lifecycle","task_id":"t1","state":"started"}'; run "$(input)"
 check "4 시작 전에 있던 지켜보는 작업의 started 수명 줄은 지나친다" "$rc|$(ends)" "2|깨움:1"
 newcase; say '{"type":"command_lifecycle","command_uuid":"u1","state":"started","uuid":"u2","session_id":"s"}'; run "$(input)"
