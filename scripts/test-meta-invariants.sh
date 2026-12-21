@@ -2336,6 +2336,8 @@ done <<'EOF'
 대화형 승인|visual/SKILL.md|stop before this step edits anything, with the sidecar as step 6 left it
 반영 실패|_common/approval-reflection.md|and the lines `drift` prints are lines that cannot be applied
 대화형 승인|visual/SKILL.md|The sidecar's ` — 사람 답` tail is not this test
+대화형 승인|visual/SKILL.md|leave the scope screens' lines as they stand, and go on to 9 and 10
+대화형 승인|visual/SKILL.md|After 9, whether or not 7 could reflect, go on to 2 when a screen still waits for its approval
 반영 종단|_common/approval-reflection.md|위 두 종단의 두 번째 | `대기` 그대로
 반영 종단|_common/approval-reflection.md|`대기 — 반영 재시도 소진`, 다시 실행 안내
 반영 종단|_common/approval-reflection.md|The same end the second time changes nothing this session writes
