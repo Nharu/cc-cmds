@@ -667,7 +667,7 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             check_manifest clause_disposition_check clause_postrun_text_basis \
             rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
             judgment_class_ok judgment_class_forbidden \
-            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered \
+            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered cc_halt_load_wait \
             cc_stage_is_live cc_supervisor_is_live cc_relay_wait_stages \
             cc_unresolved_blocked cc_open_approval_rows cc_segment_states \
             dr_duration_seconds manifest_rekick_rows manifest_adoption_rows manifest_surface_approval_rows \
@@ -2609,7 +2609,7 @@ rk_unanswered_halt_names() {
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     RK_HALT_N=$((RK_HALT_N + 1))
@@ -2649,7 +2649,7 @@ EOF
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     q=$( { grep -m 1 -E '^\*\*질문 문면\*\*:' "$f" 2>/dev/null || true; } | sed -E 's/^\*\*질문 문면\*\*:[[:space:]]*//' | tr '\t' ' ')
@@ -4322,7 +4322,7 @@ rk_render() {
     [ -n "$crow" ] || continue
     rk_clause_bare "$crow" || continue
     csfx=$(rk_clause_disposition_suffix "$(rk_clause_id "$crow")") \
-      || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·종단 뒤) 밖이거나 서로 맞지 않습니다:절 $(rk_clause_id "$crow")"; return 1; }
+      || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·외부 조회·외부 쓰기 — <형태>·종단 뒤) 밖이거나 서로 맞지 않습니다:절 $(rk_clause_id "$crow")"; return 1; }
     [ -n "$csfx" ] || continue
     printf '%s\t%s\n' "$(rk_clause_id "$crow")" "$csfx" >> "$RK_TMP/clause.sfx"
   done <<EOF
@@ -4650,9 +4650,12 @@ rk_clause_answer_label() {
 # 「사전 인가 행 추가 — <형태>」 → ` | 근거 실행=<형태>`, 「사람이 확인」 →
 # ` | 근거 처분=사람 확인`, 「런 안 사실」 → ` | 근거 처분=런 안 사실`, 「종단 뒤」
 # → ` | 근거 시점=종단 뒤`, 「사전 인가 행 추가 — <형태> · 변경 범위 <pathspec …>」 →
-# ` | 근거 실행=<형태> | 변경 범위=<pathspec …>`, and 「CI 결과 — <별칭> · <체크>」 →
-# ` | 근거 처분=CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크>`. Nothing when there is
-# no such answer. Exit 1 on an answer outside those six, so a draft built on it
+# ` | 근거 실행=<형태> | 변경 범위=<pathspec …>`, 「CI 결과 — <별칭> · <체크>」 →
+# ` | 근거 처분=CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크>`, 「외부 조회」 →
+# ` | 근거 처분=외부 조회`, and 「외부 쓰기 — <형태>」 → ` | 근거 처분=외부 쓰기` (the
+# shape is a `사전 인가` row's `형태`, carried by the draft check below, not a
+# field of the clause row). Nothing when there is no such answer. Exit 1 on an
+# answer outside those eight, so a draft built on it
 # is refused, not guessed at. Render and verify-subset both build the row
 # through this one function.
 #
@@ -4704,6 +4707,12 @@ rk_clause_disposition_suffix() {
         s="$s | 근거 체크=$v" ;;
       '사람이 확인'|'사람이 확인 — '?*) s="$s | 근거 처분=사람 확인" ;;
       '런 안 사실')  s="$s | 근거 처분=런 안 사실" ;;
+      '외부 조회')   s="$s | 근거 처분=외부 조회" ;;
+      '외부 쓰기 — '?*)
+        v=${a#'외부 쓰기 — '}
+        case "$v" in *' ← '*) return 1 ;; esac
+        case "$s |" in *" | 근거 처분=외부 쓰기 |"*) continue ;; esac
+        s="$s | 근거 처분=외부 쓰기" ;;
       '종단 뒤')     s="$s | 근거 시점=종단 뒤" ;;
       *) return 1 ;;
     esac
@@ -5291,7 +5300,7 @@ EOF
     [ "$cexp" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
       || why="${why:+$why; }종료 절 행이 다릅니다"
   else
-    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·종단 뒤) 밖이거나 서로 맞지 않습니다"
+    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·외부 조회·외부 쓰기 — <형태>·종단 뒤) 밖이거나 서로 맞지 않습니다"
   fi
   # The final draft carries a disposition on every `종료 절` row, on both paths
   # and whatever else was asked: the three `rk_check_manifest` calls each sit
@@ -5716,11 +5725,12 @@ EOF
   # shape it chose, read with the trailing ` ← 기본값` mark taken off as
   # `rk_clause_answer_label` takes it off and up to ` · 변경 범위 `: the changed
   # files follow the shape in the command and are no part of the row's `형태`.
+  # The 「외부 쓰기 — <형태>」 answer covers the row of that shape the same way.
   local prows a5p a5q a77 tail la_key a5x pshape
   prows=$( { MANIFEST="$prev" rk_shape_rows; MANIFEST="$prev" manifest_autoadopt_rows_anywhere; MANIFEST="$prev" manifest_label_ack_rows; } )
   a5p=$(awk -F '\t' '$1 == "5p" { print substr($0, 4) }' "$RK_ASKED")
   a5q=$(awk -F '\t' '$1 == "5q" { print substr($0, 4) }' "$RK_ASKED")
-  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) { v = substr(a, length(p) + 1); i = index(v, " · 변경 범위 "); print (i > 0 ? substr(v, 1, i - 1) : v) } }' "$RK_ASKED")
+  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) { v = substr(a, length(p) + 1); i = index(v, " · 변경 범위 "); print (i > 0 ? substr(v, 1, i - 1) : v) } q = "외부 쓰기 — "; if (index(a, q) == 1) print substr(a, length(q) + 1) }' "$RK_ASKED")
   a77=$(awk -F '\t' '$1 == "7.7 자동채택" { print substr($0, length($1) + 2) }' "$RK_ASKED")
   why=""
   while IFS= read -r row; do

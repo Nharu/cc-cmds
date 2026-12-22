@@ -1776,6 +1776,55 @@ check "게이트의 리뷰 HEAD 줄 정규식이 한 번 정의된다" "$(printf
 check "라우터의 크래시 복구 탐침이 게이트의 리뷰 HEAD 줄 정규식과 같은 바이트다" \
   "$(grep -cF -- "'$cd_ere'" "$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/review-crash.md" || true)" "1"
 unset cd_head cd_sec_ap cd_sec_rs cd_ere
+
+# push 전 검사가 부하로 끝난 커밋을 다시 검사하는 절. 두 사본이 같은 바이트이고, 게이트가
+# 기록을 알아보는 스텝 문구를 스킬 문서가 그대로 쓴다 — 한쪽만 바뀌면 부하 대기가 사람을
+# 기다리는 중단으로 세이고 아무도 다시 검사하지 않는다.
+rk_head='#### Checking a commit again after its check ended on load'
+rk_sec_ap=""; rk_sec_rs=""
+for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
+  who=${pair%%:*}; file=${pair#*:}
+  check "$who 사본에 부하 재검사 절 표제가 한 줄 있다" \
+    "$(grep -cxF -- "$rk_head" "$file" || true)" "1"
+  sec=$(router_section "$file" "$rk_head")
+  for lit in \
+    '`recheck_next[]`' \
+    '**The element comes before every other value of its segment.**' \
+    '**Never push the branch yourself, even when `원격 단계` reads `push 필요`**' \
+    '- **`재검사`** →' \
+    '- **`대기`** →' \
+    '- **`판정 불가`** →' \
+    "\`'재검사 대기=<세그먼트>[,<세그먼트>…]'\`"
+  do
+    nlit=$(printf '%s\n' "$sec" | grep -cF -- "$lit" || true)
+    if [ "${nlit:-0}" != "0" ]; then
+      ok "$who 사본의 부하 재검사 절이 「${lit}」을 싣는다"
+    else
+      bad "$who 사본의 부하 재검사 절" "「${lit}」이 없다"
+    fi
+  done
+  if [ -z "$rk_sec_ap" ]; then rk_sec_ap="$sec"; else rk_sec_rs="$sec"; fi
+done
+check "두 사본의 부하 재검사 절이 바이트 동일하다" "$rk_sec_rs" "$rk_sec_ap"
+check "리드 사본의 키 표가 recheck_next[] 행을 싣는다" \
+  "$(grep -c -- '^| `recheck_next\[\]` |' "$AP_ROUTER" || true)" "1"
+rk_step='push 전 검사 부하 대기'
+for f in orchestrator/liveness.sh skills/_common/fix-cycle.md skills/_common/pipeline-sidecar.md \
+         skills/autopilot-router-shift/references/recheck.md; do
+  if grep -qF -- "$rk_step" "$PLUGIN_ROOT/$f"; then
+    ok "부하 대기 기록의 스텝 문구가 ${f} 에 있다"
+  else
+    bad "부하 대기 기록의 스텝 문구" "「${rk_step}」이 ${f} 에 없다"
+  fi
+done
+# 부하로 실패했다가 통과한 항목은 시험 범위 줄에 남는다. 세 문서가 각자 그 옮김을 적는다.
+for f in skills/_common/fix-cycle.md skills/implement-unattended/SKILL.md \
+         skills/review-unattended/SKILL.md; do
+  n=$(grep -F -- '부하 실패 뒤 통과 — <항목>' "$PLUGIN_ROOT/$f" \
+        | grep -F -- 'verbatim onto the `**시험 범위**` line' | grep -c . || true)
+  check "${f} 가 부하 실패 뒤 통과 줄을 시험 범위로 옮긴다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done
+unset rk_head rk_sec_ap rk_sec_rs rk_step
 ha_sec=$(router_section "$RS_CORPUS" "#### Handing on a person's answer to a halt")
 for lit in \
   '| `빈-대상` | 7 |' \

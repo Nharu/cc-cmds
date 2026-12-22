@@ -1207,6 +1207,25 @@ printf -- '- `사전 인가` | 형태=make check | 사유=5x\n- `사전 인가` 
 x5_link RKX5 "$WORK/rows-RKX5"
 check "12: 5x 에 두 형태를 고르면 종료 절 행에 근거 실행이 둘 붙는다" "$SL_RC/$SL_VS/$(x5_row)" \
   "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 실행=make check | 근거 실행=make lint"
+# 「외부 조회」 needs no other row; 「외부 쓰기 — <형태>」 is covered by the
+# `사전 인가` row of that shape, and the clause row carries the disposition alone.
+printf '5x C1\t외부 조회\n' > "$WORK/asked-RKXS"
+x5_link RKXS
+check "12: 5x 답 「외부 조회」 이 종료 절 행에 근거 처분=외부 조회 를 붙여 통과한다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 처분=외부 조회"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+printf '5x C1\t외부 쓰기 — 쓰기 clickup-comment T2\n' > "$WORK/asked-RKXT"
+printf -- '- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=5x\n' > "$WORK/rows-RKXT"
+x5_link RKXT "$WORK/rows-RKXT"
+check "12: 5x 답 「외부 쓰기 — <형태>」 은 그 형태의 사전 인가 행과 함께 근거 처분=외부 쓰기 로 통과한다" "$SL_RC/$SL_VS/$(x5_row)" \
+  "0/통과/- \`종료 절\` | id=C1 | 문면=픽스처 절 | 근거 처분=외부 쓰기"
+[ "$SL_VS" = "통과" ] || tail -3 "$WORK/sl.rerr" "$WORK/sl.verr" >&2
+mf_check "$SL_OUT"; rc=$?
+check "12: 그 초안이 check_manifest 를 통과한다" "$rc" "0"
+printf -- '- `사전 인가` | 형태=쓰기 clickup-status T3 complete | 사유=5x\n' > "$WORK/rows-RKXU"
+cp "$WORK/asked-RKXT" "$WORK/asked-RKXU"
+x5_link RKXU "$WORK/rows-RKXU"
+check "12: 「외부 쓰기」 답이 고른 형태와 다른 사전 인가 행은 덮이지 않는다" "$SL_VS/$SL_VSN" "실패/행"
 # The answer is recorded as the kickoff showed the label: the default option
 # carries ` ← 기본값`, the person option its 「 — 밤에 …」 tail. Both read as the
 # short label, in render and in check 7's covering read alike.
@@ -1313,13 +1332,13 @@ for xs_bad in '런 안 사실' '사람이 확인 — 밤에 그 절에서 명령
   has "12: verify-subset --auto 도 그 답을 거부한다 ($xs_bad)" "$(rk verify-subset "$XS1_OUT" "$BASE/docs/pipeline-run/RKX0.plan.md" --expect-sha256 "$XS1_PMS" --expect-grant-sha256 "$XS1_PGS" --asked "$WORK/asked-RKXS2" --grant "$WORK/sl.block" --auto)" "좌석의 5x 답은 사람이 확인 하나뿐입니다"
 done
 # A row that already has a disposition takes no seat 5x.
-mk_seat RKXS 마감
-SL_ASKED="$WORK/asked-RKXS1"; seat_link RKXS RKXT
+mk_seat RKXV 마감
+SL_ASKED="$WORK/asked-RKXS1"; seat_link RKXV RKXW
 check "12: 처분이 있던 절에 좌석이 5x 를 쓰면 render-manifest --auto 가 3 이다" "$SL_RC" "3"
 has "12: 그 거부는 처분 없는 종료 절에만 답한다고 짚는다" "$(cat "$WORK/sl.rerr")" "좌석의 5x 는 처분 없는 종료 절에만 답합니다"
-SL_ASKED=""; seat_link RKXS RKXT
+SL_ASKED=""; seat_link RKXV RKXW
 check "12: 5x 없는 같은 좌석 링크는 통과한다 (다음 단언이 공허하지 않다)" "$SL_RC/$SL_VS" "0/통과"
-has "12: verify-subset --auto 도 처분이 있던 절의 5x 키를 거부한다" "$(rk verify-subset "$SL_OUT" "$BASE/docs/pipeline-run/RKXS.plan.md" --expect-sha256 "$SL_PMS" --expect-grant-sha256 "$SL_PGS" --asked "$WORK/asked-RKXS1" --grant "$WORK/sl.block" --auto)" "좌석의 5x 는 처분 없는 종료 절에만 답합니다"
+has "12: verify-subset --auto 도 처분이 있던 절의 5x 키를 거부한다" "$(rk verify-subset "$SL_OUT" "$BASE/docs/pipeline-run/RKXV.plan.md" --expect-sha256 "$SL_PMS" --expect-grant-sha256 "$SL_PGS" --asked "$WORK/asked-RKXS1" --grant "$WORK/sl.block" --auto)" "좌석의 5x 는 처분 없는 종료 절에만 답합니다"
 SL_ASKED=""
 unset -f x5_link x5_row
 

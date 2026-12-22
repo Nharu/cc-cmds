@@ -651,6 +651,15 @@ The router or the driver dispatches this mode once per segment, in the segment w
 
 **Re-entered on a re-entry card.** When `CC_PIPELINE_REENTRY_CARD` names a card whose `**스테이지**` equals `CC_PIPELINE_STAGE_ID` (read once, at entry; `pipeline-sidecar.md` §4.2), a cut lead fix goes on in this new session from what it left on disk. A fix record already at the rule's path means step 5 ran: stop as step 6 says, writing nothing. Otherwise read the segment branch's commits after the head the cap report's `**리뷰 대상**` line names (`git log --oneline <that head>..HEAD`; with no head readable there, the code alone) and the code they changed: an item whose cited defect no longer holds there was fixed by the cut session — it is `수정됨` and is not fixed again. At step 2 a dirty tree is the cut session's uncommitted fix, not foreign work: keep it, check each edit against the item it serves in step 3 before committing it, and undo an edit no item calls for. A branch already pushed is not pushed again unless step 4 adds a commit.
 
+**Stopped on load.** When step 4's pre-push check ends on the load wait record of `_common/fix-cycle.md`, step 5 does not run. Put the items' results into that record's `**관측 상세**` instead, one line per item of the cap report in the fix record's own form — `- P0-<k>: 수정됨` or `- P0-<k>: 수정 불가 — <사유>`, `P1-<k>` for a P1 — with `이어 갈 일=리드 수정` beside them. The stage that checks the commit again has no other place to learn them from.
+
+**Dispatched with `재검사: <sha>`.** The router adds this line when the segment's lead fix ended on that record and the load has fallen since, or two hours passed. The fixes are committed already, so steps 1 to 3, the commit and the fix check of step 4 do not run:
+
+1. `git rev-parse HEAD` equals `<sha>`, the branch is the review target's and the tree is clean; read the record the line's `기록:` piece names. Its per-item lines must number the cap report's P0 plus P1. Any of these failing is a halt (`precondition-failed`) before the check runs.
+2. Fetch the base and run the pre-push check once, with the record's `절=` and `목표=`.
+3. It passed → copy every `부하 실패 뒤 통과 — <항목>` line and every `무관 실패 — …` line verbatim onto the `**시험 범위**` line, push as step 4 says, then write the fix record of step 5 with the record's per-item lines as they stand, and stop as step 6 says.
+4. It did not pass → read its end as the fix cycle's tests say. On `마지막=부하` of a run that checked something, write the record that section names, the per-item lines copied into it. Only when the cause reads `코드` does the failure branch of those tests apply, its one revert included; an item it reverted becomes `수정 불가` in the fix record, and the other lines stay as they are.
+
 A question this mode cannot answer from the report, the code and the repository's instructions is a halt, as everywhere in this arm.
 
 ## Re-check of the cap cycle (`--recheck`)

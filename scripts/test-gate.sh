@@ -3135,18 +3135,25 @@ gate() {
 # the stale-router pattern the check exists to refuse, and tests that did so
 # were passing only because the digest could not move.
 HH()  { cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
-# open_home <state root> — open run R1 in a state root that does not hold it
-# yet, the way a first call opens a new run; a root that already holds its
-# settings is left alone.
+# open_home <state root> — open the current fixture run in a state root that
+# does not hold it yet, the way a first call opens a new run; a root that
+# already holds that run's settings is left alone.
 #
 # The shared ledger carries a `run` row from the main root, so a first call in a
 # second root reads as a run whose directory was taken away: a read opens
 # nothing there, and a write is refused once the shared ledger reads as ended,
 # which depends on the sections in the cut. So the `run` rows step aside for the
 # one opening call and come back with the rows that call wrote after them.
+#
+# The run is the one `$FX_MANIFEST` names now, read from its `**런 id**` line.
+# Section 33 moves the fixture from R1 to R2, so a root that opened R1 before
+# that still has to open R2 after it; a check on R1's settings alone left R2
+# unopened there, and every read of R2 in that root saw a swept run.
 open_home() {
-  local root="$1" keep="$WORK/open-home.ledger" n orc=0
-  [ ! -d "$root/cc-cmds/run/R1/settings" ] || return 0
+  local root="$1" keep="$WORK/open-home.ledger" n orc=0 rid
+  rid=$( { sed -n 's/^\*\*런 id\*\*: *//p' "$FX_MANIFEST" 2>/dev/null || true; } \
+           | sed -n '1p' | tr -d '[:space:]')
+  [ ! -d "$root/cc-cmds/run/${rid:-R1}/settings" ] || return 0
   cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep"
   { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER"
   n=$(awk 'END { print NR }' "$FX_LEDGER")
@@ -20744,6 +20751,16 @@ esac
 rm -rf "$RD15VQC" "$LED15VQC"
 check "15vq: 반영 범위 세 낱말을 범위로 읽는다" \
   "$(vq15 'gate_halt_detail_scope "범위=승인 화면 반영 /r/halt/S2P#1.md / 사전 sha256=x"')" "승인 화면 반영 /r/halt/S2P#1.md"
+# The record's detail is read as one line, its continuation lines joined: the
+# scope on a continuation line is read, an excerpt that opens the detail hides
+# the scope inside it, and the commit of a multi-line detail is found.
+check "15vq: 여러 줄 관측 상세의 이어지는 줄 범위를 읽는다" \
+  "$(vq15 'f="$RUN_DIR/halt/ML15VQ#1.md"; printf "**관측 상세**: 재수렴이 끝났다\n범위=R3 · 사전 sha256=x\n**선택지**: (없음)\n" > "$f"; gate_halt_detail_scope "$(gate_halt_record_detail "$f")"; rm -f "$f"')" "R3"
+check "15vq: 고칠 곳 근거로 여는 관측 상세의 발췌 안 범위는 범위가 아니다" \
+  "$(vq15 'f="$RUN_DIR/halt/ML15VQ#2.md"; printf "**관측 상세**: 고칠 곳 근거=x 범위=R9\n**선택지**: (없음)\n" > "$f"; printf "[%s]" "$(gate_halt_detail_scope "$(gate_halt_record_detail "$f")")"; rm -f "$f"')" "[]"
+check "15vq: 여러 줄 관측 상세의 커밋을 읽는다" \
+  "$(vq15 'f="$RUN_DIR/halt/ML15VQ#3.md"; printf "**관측 상세**: 커밋=%s\n- 앞선 실패 — g1\n**선택지**:\n" "$(printf "a%.0s" $(seq 40))" > "$f"; gate_halt_record_detail_commit "$f"; rm -f "$f"')" \
+  "$(printf 'a%.0s' $(seq 40))"
 
 # Screens approved one by one, in batches. These cases read a run of their own
 # (R15VQS): its records, its ledger and a sidecar of three screens whose lines
@@ -33466,9 +33483,9 @@ check "F4 — 강제 표면 이동의 무효화 쓰기가 발사한다" \
 # and it carries the paragraph explaining why it is beside that file rather than
 # inside it. The printf carries a third `%s` for the handed-over clauses, which
 # also wraps its arguments onto one more line, and the ending row is written with
-# or without an ending kind, which takes eight lines more. The notice then sits
-# twenty-four lines past the anchor and 26 leaves room for two more. The arm did
-# not move; the helper's reach had to.
+# or without an ending kind, read off the unmet text, which takes eight lines
+# more. The notice then sits twenty-four lines past the anchor and 26 leaves room
+# for two more. The arm did not move; the helper's reach had to.
 check "F4 — 무효화 종료의 done 표시가 발사한다" \
   "$(fires_at '종단 — 무효화%s%s%s · 근거' 26)" "fires"
 # The anchor is the accepted proposal's `done` write, not the literal the line
@@ -44887,12 +44904,27 @@ for cx_dv in '런 안 사실' '사람 확인'; do
   check "34qe: 근거 처분=$cx_dv 은 처분 검사를 통과한다" "$rc" "0"
   [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
 done
+cx_disp ' | 근거 처분=외부 조회'
+check "34qe: 근거 처분=외부 조회 는 처분 검사를 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+cx_disp ' | 근거 처분=외부 쓰기'
+case "$rc|$msg" in
+  *'「근거 처분=외부 쓰기」 인 「종료 절」 행이 있는데'*'「사전 인가」 행이 없습니다'*) ok "34qe: 쓰기 사전 인가 행 없는 외부 쓰기 절은 거절된다" ;;
+  *) bad "34qe: 쓰기 사전 인가 행 없는 외부 쓰기 절은 거절된다" "rc=$rc $msg" ;;
+esac
+cp "$cx_m" "$cx_m.keep"
+awk -v r='- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=판정 결과 코멘트' \
+  '{ print } !d && $0 == "## 인가" { print r; d = 1 }' "$cx_m.keep" > "$cx_m"
+cx_disp ' | 근거 처분=외부 쓰기'
+check "34qe: 쓰기 사전 인가 행이 있는 외부 쓰기 절은 처분 검사를 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
+mv "$cx_m.keep" "$cx_m"
 cx_disp ' | 근거 실행=gh api | 근거 실행=gh api -X POST'
 check "34qe: 근거 실행 둘은 한 종류의 처분이다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34qe: %s\n' "$msg"
 cx_disp ' | 근거 처분=곧'
 case "$rc|$msg" in
-  *'「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
+  *'「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」·「외부 조회」·「외부 쓰기」 가운데 하나입니다'*) ok "34qe: 어휘 밖의 근거 처분은 거절된다" ;;
   *) bad "34qe: 어휘 밖의 근거 처분은 거절된다" "rc=$rc $msg" ;;
 esac
 cx_disp ' | 근거 처분=사람 확인 | 근거 처분=런 안 사실'
@@ -44917,6 +44949,585 @@ rmdir "$CX_TWT/scripts" 2>/dev/null || true
 unset CX_MADE
 if [ -n "$CX_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$CX_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CX_PREV_AR"
+
+# --- 34qg. 외부 조회·외부 쓰기·유료 호출 — 교대가 외부 상태와 지출로 종료 절을 정산한다 ---
+# --- section: 34qg | group: cone | covers: act, snapshot, clause, clause-exec, clause_disposition_check, gate_append_spend, gate_record_spend, gate_external_preconditions, gate_perform_external_read, gate_perform_external_write, gate_clause_external_evidence_check, gate_snapshot_spend_json_into, gate_evidence_anchors, gate_spend_argv_check, gate_preauth_argv, gate_opaque_floor, hook | anchors: 34qg: 등급보다 높은 --surface 를 단 스테이지 좌석의 spend 가 선다, 34qg: 등급보다 높은 --surface 를 단 external-read 가 선다, 34qg: 등급보다 낮은 --surface 를 단 external-write 는 6 이고 행도 요청도 없다, 34qg: 64 KiB 를 넘는 코멘트 목록은 자르지 않고 1 이며 실패가 응답 꼴이다, 34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다, 34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다, 34qg: 호출 꼴 픽스처는 네 줄이다, 34qg: 쓸 수 없는 자격은 1 이고 실패가 자격이며 행과 실패 수에 남는다, 34qg: 자격 없는 http-get 의 URL 에 ? 가 있으면 2 이고 행이 없다, 34qg: 응답이 되돌린 기준 URL 은 가려지지 않는다, 34qg: 정수부 일곱 자리의 금액은 거절된다, 34qg: 유료 호출 행의 세 필드가 필드 표에 있다, 34qg: 게시된 본문 바이트가 .body.md 와 같고 그것이 argv 의 본문이다, 34qg: 원장에 본문 문자열이 없고 본문 sha256 이 있다, 34qg: 빈 본문·64 KiB 초과·두 원소·원소 없음은 2 이고 행도 요청도 없다, 34qg: 외부 조회·외부 쓰기는 --segment - 가 아니면 2 이고 행이 없다, 34qg: 65 바이트 출처는 거절된다, 34qg: 자격을 단 http-get 은 접두사·자격 형태·경로가 무엇이든 2 이고 행도 요청도 파일도 없다, 34qg: 겹친 두 external-read 가 서로 다른 회차와 파일을 갖고 sha256 이 자기 행과 같다, 34qg: 도우미가 거절한 external-write 는 2 이고 행도 임시 파일도 없다, 34qg: gh 어댑터가 읽기 전용 자격 환경에서 불린다, 34qg: 스테이지 좌석의 spend 에 단 --reach 와 --destructive 는 2 이고 행이 없다, 34qg: 저장소와 잡 경로의 . 과 .. 조각은 2 이고 행이 없다, 34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다, 34qg: 훅이 좌석의 실제 호출 형태를 허용한다, 34qg: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다, 34qg: 조회를 인용한 충족에 자체 근거=예 가 붙는다, 34qg: 다른 절의 조회를 인용한 충족은 거절된다, 34qg: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다, 34qg: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다, 34qg: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다, 34qg: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다, 34qg: 같은 절의 두 번째 external-write 는 거절된다, 34qg: 사전 인가 행 없는 쓰기는 승인 대기다, 34qg: 이 절의 답 줄을 인용한 충족이 선다, 34qg: 유료 호출 행 없음 근거는 거절된다, 34qg: 스냅숏 spend 는 마지막 유료 호출 행이다, 34qg: 스테이지 좌석의 spend 가 선다, 34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다, 34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다 ---
+#
+# A CLAUSE WHOSE EVIDENCE IS THE STATE OF AN EXTERNAL SYSTEM IS SETTLED BY THE
+# SHIFT WITHOUT A PERSON. The gate's helper reads ClickUp, Jenkins and a plain
+# HTTP service — here a loopback stand-in — with credentials read inside the
+# helper from a store of mode-600 files, keeps each answer as a run-directory
+# file whose sha256 the row carries, and the `충족` grounds cite the row. A
+# write runs only under a `사전 인가` row that names it whole and is read back
+# before it counts. A paid call leaves a `유료 호출` row whose running total the
+# snapshot carries, and a run-wide spending clause is settled from the last one.
+XS_FX="$repo_root/tests/fixtures/external-state"
+XS_W="$WORK/xs"; mkdir -p "$XS_W/store"; chmod 700 "$XS_W/store"
+XS_TOK="xs-mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+XS_PASS="xs-pass-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+XS_OUTS="$XS_W/outs"; : > "$XS_OUTS"
+python3 "$XS_FX/stub-server.py" "$XS_W" &
+XS_PID=$!; FX_PIDS="${FX_PIDS:-}$XS_PID "; export FX_PIDS
+xs_port_up() { [ -s "$XS_W/port" ] || ! kill -0 "$XS_PID" 2>/dev/null; }
+wait_until xs_port_up || true
+XS_PORT=$(cat "$XS_W/port" 2>/dev/null || true)
+check "34qg: 픽스처 — 루프백 스텁이 떴다" "$( [ -n "$XS_PORT" ] && printf 떴다 || printf 안떴다)" "떴다"
+( umask 077
+  printf 'CLICKUP_API_TOKEN=%s\n' "$XS_TOK" > "$XS_W/store/clickup.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_USER=fx\nJENKINS_PASS=%s\n' "$XS_PORT" "$XS_PASS" > "$XS_W/store/jenkins-fx.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_TOKEN=%s\n' "$XS_PORT" "$XS_TOK" > "$XS_W/store/jenkins-tok.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_TOKEN=%s\nJENKINS_USER=fx\nJENKINS_PASS=%s\n' "$XS_PORT" "$XS_TOK" "$XS_PASS" > "$XS_W/store/jenkins-both.env"
+  printf 'SVC_URL=http://127.0.0.1:%s\nSVC_TOKEN=%s\n' "$XS_PORT" "$XS_TOK" > "$XS_W/store/svc-fx.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\nJENKINS_USER=fx\nJENKINS_PASS=\n' "$XS_PORT" > "$XS_W/store/jenkins-empty.env"
+  printf 'JENKINS_URL=http://127.0.0.1:%s\n' "$XS_PORT" > "$XS_W/store/jenkins-nokey.env"
+  cp "$XS_W/store/jenkins-fx.env" "$XS_W/store/jenkins-open.env" && chmod 644 "$XS_W/store/jenkins-open.env" )
+XS_PREV_STORE="${CC_CMDS_CRED_STORE-}"; XS_HAD_STORE="${CC_CMDS_CRED_STORE+1}"
+XS_PREV_CU="${CC_SIMILAR_CLICKUP_URL-}"; XS_HAD_CU="${CC_SIMILAR_CLICKUP_URL+1}"
+export CC_CMDS_CRED_STORE="$XS_W/store"
+export CC_SIMILAR_CLICKUP_URL="http://127.0.0.1:$XS_PORT/api/v2"
+CX_SEC=34qg
+
+xs_act() {  # xs_act <kind> <절|-> <argv…> — the shift's act with `--segment ${XS_SEG:--}` and the kind's grade, or `XS_SURF`, as its surface; leaves rc, msg and the anchor line in xs_l
+  local k="$1" c="$2"; shift 2
+  local cl=() s=읽기
+  [ "$c" = "-" ] || cl=(--clause "$c")
+  [ "$k" = external-write ] && s=외부상태변경
+  s="${XS_SURF:-$s}"
+  cap_gate "$CX_SHIFT" "$CX_RID#1" act --manifest "$CAP_NM" --kind "$k" ${cl[@]+"${cl[@]}"} --target infra --segment "${XS_SEG:--}" \
+           --cutpoint 커밋 --surface "$s" --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" --rationale "픽스처 — $k" -- "$@" < /dev/null
+  cat "$CAP_OUT" "$CAP_ERR" >> "$XS_OUTS"
+  xs_l=$( { grep -E "^\[$k\] 행 A-[0-9a-f]{8}" "$CAP_ERR" || true; } | tail -1)
+  xs_a=$(printf '%s' "$xs_l" | sed -n 's/^.*행 \(A-[0-9a-f]\{8\}\).*$/\1/p')
+}
+xs_files() { ls -A "$CAP_DIR/external" | wc -l | tr -d ' '; }  # xs_files — how many files the run's external directory holds, the hidden ones too
+xs_leaks() { { grep -c '"path": "/leak/' "$XS_W/requests.jsonl" 2>/dev/null || true; } | tail -1; }
+xs_cfx=()
+while IFS= read -r xs_line; do [ -n "$xs_line" ] && xs_cfx+=("$xs_line"); done < "$XS_FX/clauses.txt"
+cx_fx_hook() { cx_target_fields '배포트리거 식별자=argv:deploy-hook-42'; }
+cx_fx RXSA "${xs_cfx[@]}"
+unset -f cx_fx_hook
+
+# ---- 외부 조회 ----
+xs_act external-read C1 조회 jenkins-build --cred jenkins-fx.env app/main
+xs_ja=$xs_a
+check "34qg: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다" "$rc|$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" "0|[external-read] 행 A-x 실패=0"
+[ "$rc" = "0" ] || printf '  34qg: %s\n' "$msg"
+check "34qg: 조회 출력이 마지막 성공 빌드의 커밋을 싣는다" \
+  "$(jq -r '.commits | join(",")' "$CAP_OUT" 2>/dev/null)|$(jq -r '.result' "$CAP_OUT" 2>/dev/null)" \
+  "3f2a9c1d4b5e6f708192a3b4c5d6e7f8091a2b3c|SUCCESS"
+xs_r=$(cap_rows '외부 조회' | tail -1)
+check "34qg: 조회 행이 절·회차·어댑터·대상·종료 코드·출력을 싣는다" \
+  "$(row_field "$xs_r" '절')|$(row_field "$xs_r" '회차')|$(row_field "$xs_r" '어댑터')|$(row_field "$xs_r" '대상')|$(row_field "$xs_r" '종료 코드')|$(row_field "$xs_r" '출력')" \
+  "C1|1|jenkins-build|--cred jenkins-fx.env app/main|0|external/C1#1.json"
+check "34qg: 출력 파일의 sha256 이 행과 같고 모드가 600·700 이다" \
+  "$(shasum -a 256 "$CAP_DIR/external/C1#1.json" | cut -d' ' -f1)|$(ls -l "$CAP_DIR/external/C1#1.json" | cut -c1-10)|$(ls -ld "$CAP_DIR/external" | cut -c1-10)" \
+  "$(row_field "$xs_r" '출력 sha256')|-rw-------|drwx------"
+check "34qg: 앵커는 행 prev 의 앞 8 hex 다" "$xs_ja" "A-$(row_field "$xs_r" 'prev' | cut -c1-8)"
+xs_act external-read C2 조회 clickup-comments T1
+xs_ca=$xs_a
+check "34qg: 티켓 코멘트 조회가 상한 코멘트를 싣는다" "$rc|$(jq -r '.comments[0].text' "$CAP_OUT" 2>/dev/null)" \
+  "0|상한: p95 300ms 이하 · 통과 규칙: 세 번 연속"
+xs_act external-read C6 조회 clickup-comments T4
+xs_fa=$xs_a
+cx_clause C6 충족 "조회 $xs_ca 의 코멘트"
+check "34qg: 다른 절의 조회를 인용한 충족은 거절된다" "$rc" "3"
+cx_clause C6 충족 "재조회 $xs_fa"
+check "34qg: 재조회 낱말은 조회 앵커로 읽히지 않아 근거가 없다" "$rc" "3"
+cx_clause C1 충족 "조회 $xs_ja 의 커밋"
+check "34qg: 조회를 인용한 충족에 자체 근거=예 가 붙는다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+cx_clause C6 충족 "조회 $xs_fa: FE 인계 코멘트"
+check "34qg: 대조 — 이 절의 조회를 인용한 충족은 선다" "$rc" "0"
+xs_act external-read C1 조회 jenkins-build --cred jenkins-fx.env app/main
+check "34qg: 정산된 절의 external-read 는 거절된다" "$rc" "3"
+xs_n=$(cx_n '외부 조회')
+xs_act external-read C7 조회 clickup-task T1
+check "34qg: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다" "$rc|$(cx_n '외부 조회')" "3|$xs_n"
+xs_act external-read C2 조회 http-get https://ci.example.invalid/x/deploy-hook-42/run
+check "34qg: 배포트리거 식별자를 담은 http-get 은 보내지 않고 거절된다" "$rc|$(cx_n '외부 조회')" "3|$xs_n"
+xs_fn=$(xs_files)
+xs_act external-read C2 조회 clickup-task 'T1;x'
+check "34qg: 도우미가 거절한 인자는 2 이고 행도 출력 파일도 없다" \
+  "$rc|$(cx_n '외부 조회')|$(xs_files)" "2|$xs_n|$xs_fn"
+
+# Two reads of one clause at once: the stand-in answers neither before both are
+# there, so the two acts meet at the row. Each has a round, a file and a digest
+# of its own.
+# On a loaded machine one may come after the other's request has timed out, so
+# a pair that did not meet is tried again.
+for xs_k in 1 2 3; do
+  xs_n=$(cx_nof '외부 조회' C2)
+  ( CAP_OUT="$XS_W/pair1.out"; CAP_ERR="$XS_W/pair1.err"; xs_act external-read C2 조회 clickup-task PAIR ) & xs_p1=$!
+  ( CAP_OUT="$XS_W/pair2.out"; CAP_ERR="$XS_W/pair2.err"; xs_act external-read C2 조회 clickup-task PAIR ) & xs_p2=$!
+  wait "$xs_p1" || true; wait "$xs_p2" || true
+  xs_met=$(jq -r '.name' "$XS_W/pair1.out" "$XS_W/pair2.out" 2>/dev/null | LC_ALL=C sort | paste -s -d, -)
+  [ "$xs_met" = "겹침 0,겹침 1" ] && break
+done
+check "34qg: 픽스처 — 두 조회가 겹쳤다" "$xs_met" "겹침 0,겹침 1"
+# The round is counted under the ledger lock, and `lock_tool` is empty off darwin:
+# there the two acts take the unlocked branch and may count the same round, so
+# the rounds are compared only on a host that has the lock.
+if [ -x /usr/bin/lockf ]; then
+  xs_ref=''; xs_got=''
+  while IFS= read -r xs_r; do
+    xs_o=$(row_field "$xs_r" '출력')
+    xs_ref="$xs_ref $(row_field "$xs_r" '회차'):$xs_o:$( [ "$(shasum -a 256 "$CAP_DIR/$xs_o" 2>/dev/null | cut -d' ' -f1)" = "$(row_field "$xs_r" '출력 sha256')" ] && printf 같다 || printf 다르다)"
+    xs_got="$xs_got$(row_field "$xs_r" '출력 sha256')
+"
+  done < <(cx_of '외부 조회' C2 | tail -n +$((xs_n + 1)))
+  check "34qg: 겹친 두 external-read 가 서로 다른 회차와 파일을 갖고 sha256 이 자기 행과 같다" \
+    "$xs_ref|$(printf '%s' "$xs_got" | LC_ALL=C sort -u | grep -c . || true)" \
+    " $((xs_n + 1)):external/C2#$((xs_n + 1)).json:같다 $((xs_n + 2)):external/C2#$((xs_n + 2)).json:같다|2"
+else
+  ok "34qg: 잠금 도구가 없는 호스트라 겹친 조회의 회차 단언을 건너뛴다"
+fi
+
+# A file under the next round's name is what an act that ended before its row
+# left: it is kept beside, and the round is still the row's ordinal.
+xs_n=$(( $(cx_nof '외부 조회' C2) + 1 ))
+printf 'left' > "$CAP_DIR/external/C2#$xs_n.json"
+xs_act external-read C2 조회 clickup-comments PAGES
+xs_r=$(cap_rows '외부 조회' | tail -1)
+check "34qg: 행 없이 남은 출력 파일은 보존되고 다음 external-read 를 막지 않는다" \
+  "$rc|$(row_field "$xs_r" '회차')|$( [ "$(shasum -a 256 "$CAP_DIR/external/C2#$xs_n.json" | cut -d' ' -f1)" = "$(row_field "$xs_r" '출력 sha256')" ] && printf 같다 || printf 다르다)|$(cat "$CAP_DIR/external/C2#$xs_n.json.unrecorded."* 2>/dev/null)" \
+  "0|$xs_n|같다|left"
+check "34qg: 여러 페이지의 코멘트 목록을 끝까지 읽는다" \
+  "$(jq -r '"\(.comments | length)|\(.comments[-1].id)"' "$CAP_OUT" 2>/dev/null)" "30|1"
+
+# A credentialed read whose answer echoes the header is masked; the base URL
+# the same file holds is an address and stays readable.
+xs_act external-read C2 조회 jenkins-build --cred jenkins-fx.env echo
+check "34qg: 응답이 되돌린 자격 값은 가림으로 바뀐다" \
+  "$rc|$(jq -r '.result[0]' "$CAP_OUT" 2>/dev/null)" "0|<가림>"
+check "34qg: 응답이 되돌린 기준 URL 은 가려지지 않는다" \
+  "$(jq -r '.result[1]' "$CAP_OUT" 2>/dev/null)" "http://127.0.0.1:$XS_PORT"
+
+# Without a credential a `?` in the URL is refused: a query can carry a token,
+# and the argv is recorded.
+xs_n=$(cx_n '외부 조회')
+xs_act external-read C2 조회 http-get 'https://ci.example.invalid/x?key=v'; xs_ref=$rc
+xs_act external-read C2 조회 http-get 'https://ci.example.invalid/x?'; xs_ref="$xs_ref,$rc"
+check "34qg: 자격 없는 http-get 의 URL 에 ? 가 있으면 2 이고 행이 없다" "$xs_ref|$(cx_n '외부 조회')" "2,2|$xs_n"
+
+# No prefix has a list of read-only paths, so a credentialed http-get is
+# refused whatever its prefix, credential form and path are.
+xs_n=$(cx_n '외부 조회'); xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' '); xs_fn=$(xs_files)
+xs_ref=''
+for xs_k in 'jenkins-fx.env --prefix JENKINS /job/echo/api/json' \
+            'jenkins-tok.env --prefix JENKINS /job/echo/api/json' \
+            'jenkins-both.env --prefix JENKINS /job/echo/api/json' \
+            'svc-fx.env --prefix CLICKUP /api/v2/task/T1' \
+            'svc-fx.env --prefix GITHUB /repos/t/infra/issues/7' \
+            'svc-fx.env --prefix SVC /job/echo/api/json' \
+            'jenkins-tok.env --prefix JENKINS /job/%2e%2e/api/json' \
+            'jenkins-tok.env --prefix JENKINS /job/echo/api/json#x'; do
+  # shellcheck disable=SC2086
+  xs_act external-read C2 조회 http-get --cred $xs_k; xs_ref="$xs_ref $rc"
+done
+check "34qg: 자격을 단 http-get 은 접두사·자격 형태·경로가 무엇이든 2 이고 행도 요청도 파일도 없다" \
+  "$xs_ref|$(cx_n '외부 조회')|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')|$(xs_files)" " 2 2 2 2 2 2 2 2|$xs_n|$xs_q0|$xs_fn"
+xs_ref=''
+xs_act external-read C2 조회 github-issue t/.. 7; xs_ref="$xs_ref$rc"
+xs_act external-read C2 조회 github-issue ./infra 7; xs_ref="$xs_ref,$rc"
+xs_act external-read C2 조회 jenkins-build --cred jenkins-fx.env app/../main; xs_ref="$xs_ref,$rc"
+xs_act external-read C2 조회 jenkins-build --cred jenkins-fx.env ./main; xs_ref="$xs_ref,$rc"
+check "34qg: 저장소와 잡 경로의 . 과 .. 조각은 2 이고 행이 없다" "$xs_ref|$(cx_n '외부 조회')" "2,2,2,2|$xs_n"
+
+# A 2xx answer without a field the adapter's table names is a failed read.
+xs_ref=''
+xs_act external-read C2 조회 clickup-task BARE; xs_ref="$xs_ref$rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)"
+xs_act external-read C2 조회 clickup-comments BARE; xs_ref="$xs_ref,$rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)"
+xs_act external-read C2 조회 jenkins-build --cred jenkins-fx.env bare; xs_ref="$xs_ref,$rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)"
+check "34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다" "$xs_ref" "1:응답 꼴,1:응답 꼴,1:응답 꼴"
+
+# A credential that cannot be used is one failure kind whatever is wrong with
+# the file: absent, readable by others, a key empty, a key missing, and the
+# ClickUp token absent. Each leaves a row, counts as a failed read of the
+# clause, and sends nothing.
+xs_f0=$(printf '%s' "$xs_l" | sed 's/^.* 실패=//'); xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
+xs_ref=''; xs_want=''; xs_i=0
+xs_cred_fail() {  # xs_cred_fail <argv…> — one read on C2; adds what it left to xs_ref and the expectation to xs_want
+  xs_act external-read C2 조회 "$@"
+  xs_i=$((xs_i + 1))
+  xs_ref="$xs_ref $rc:$(jq -r '.failure' "$CAP_OUT" 2>/dev/null):$(row_field "$(cap_rows '외부 조회' | tail -1)" '종료 코드'):$(printf '%s' "$xs_l" | sed 's/^.* 실패=//')"
+  xs_want="$xs_want 1:자격:1:$((xs_f0 + xs_i))"
+}
+xs_cred_fail jenkins-build --cred jenkins-none.env app/main
+xs_cred_fail jenkins-build --cred jenkins-open.env app/main
+xs_cred_fail jenkins-build --cred jenkins-empty.env app/main
+xs_cred_fail jenkins-build --cred jenkins-nokey.env app/main
+CC_CMDS_CRED_STORE="$XS_W/store-none" xs_cred_fail clickup-task T1
+check "34qg: 쓸 수 없는 자격은 1 이고 실패가 자격이며 행과 실패 수에 남는다" "$xs_ref" "$xs_want"
+check "34qg: 쓸 수 없는 자격의 조회는 아무 요청도 보내지 않는다" "$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" "$xs_q0"
+unset -f xs_cred_fail
+
+# An answer over 64 KiB is a failed read: a list cut short would read as the
+# whole one. The row and the file it names are left as for any failure.
+xs_n=$(cx_n '외부 조회')
+xs_act external-read C2 조회 clickup-comments BIG
+xs_r=$(cap_rows '외부 조회' | tail -1)
+check "34qg: 64 KiB 를 넘는 코멘트 목록은 자르지 않고 1 이며 실패가 응답 꼴이다" \
+  "$rc|$(jq -rc '[.failure, .comments] | map(. // "없음") | join(",")' "$CAP_OUT" 2>/dev/null)|$(row_field "$xs_r" '종료 코드')|$(cx_n '외부 조회')" \
+  "1|응답 꼴,없음|1|$((xs_n + 1))"
+
+# The size and masking rules no gated call can reach, on the helper itself.
+xs_hc=$(python3 "$XS_FX/helper-check.py" "$repo_root/plugins/cc-cmds/orchestrator/external-state.py" "$XS_W" 2>&1 || true)
+xs_case() {  # xs_case <사례> <이름> — that case's line reads ok
+  check "34qg: $2" "$(printf '%s\n' "$xs_hc" | sed -n "s/^$1=//p")" "ok"
+}
+xs_case exact '꼭 64 KiB 인 http-get 본문은 잘리지 않는다'
+xs_case over '64 KiB 를 넘는 http-get 본문은 앞 64 KiB 가 남고 출력은 완결된 JSON 이다'
+xs_case multibyte 'http-get 의 자르기가 글자를 깨뜨리지 않는다'
+xs_case secret-at-cap '자르는 자리에 걸친 자격 값은 가려진 뒤 잘린다'
+xs_case secret-at-read-end '읽기가 끊긴 자리의 자격 값 조각이 남지 않는다'
+xs_case escaped-secret 'JSON 이스케이프가 붙는 자격 값도 가려진다'
+xs_case secret-key '응답 객체의 키에 든 자격 값도 가려진다'
+xs_case comment-pages '코멘트 목록은 빈 페이지까지 이어 읽는다'
+xs_case comment-pages-inclusive '다음 페이지가 마지막 코멘트를 되풀이해도 한 번만 담긴다'
+xs_case comment-pages-stuck '이어지지 않고 되풀이되는 페이지는 응답 꼴로 끝난다'
+xs_case gh-pages 'gh 의 코멘트는 100건 미만인 페이지까지 읽는다'
+xs_case cred-path '접두사에 목록이 있어도 이스케이프·조각·상위 경로·토큰 쿼리는 거절된다'
+xs_case json-over '원응답이 상한을 넘으면 해석하지 않고 응답 꼴로 끝난다'
+xs_case json-at-cap '대조 — 상한과 같은 원응답은 읽힌다'
+xs_case gh-over 'gh 의 응답이 상한을 넘으면 gh 를 끝내고 응답 꼴로 끝난다'
+xs_case gh-exit 'gh 의 종료 코드가 실패 종류에 남는다'
+xs_case gh-timeout '시간 상한을 넘긴 gh 는 timeout 으로 끝난다'
+unset -f xs_case
+
+# The kind fixes the grade: a declared surface above it is taken, one below it
+# is the comparator's refusal.
+xs_n=$(cx_n '외부 조회')
+XS_SURF=외부상태변경 xs_act external-read C2 조회 clickup-task T1
+check "34qg: 등급보다 높은 --surface 를 단 external-read 가 선다" "$rc|$(cx_n '외부 조회')" "0|$((xs_n + 1))"
+[ "$rc" = "0" ] || printf '  34qg: %s\n' "$msg"
+xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
+XS_SURF=읽기 xs_act external-write C3 쓰기 clickup-comment T2 '낮은 선언'
+check "34qg: 등급보다 낮은 --surface 를 단 external-write 는 6 이고 행도 요청도 없다" \
+  "$rc|$(cx_n '외부 쓰기')|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" "6|0|$xs_q0"
+
+# The two clause acts are the run's, so a segment value other than `-` is a
+# vocabulary error and leaves nothing.
+xs_n=$(cx_n '외부 조회')
+XS_SEG=Q1 xs_act external-read C2 조회 clickup-task T1; xs_ref=$rc
+XS_SEG=Q1 xs_act external-write C3 쓰기 clickup-comment T2 '본문'; xs_ref="$xs_ref,$rc"
+check "34qg: 외부 조회·외부 쓰기는 --segment - 가 아니면 2 이고 행이 없다" "$xs_ref|$(cx_n '외부 조회')|$(cx_n '외부 쓰기')" "2,2|$xs_n|0"
+
+# 3xx: nothing follows the redirect, so the header never reaches another host.
+xs_act external-read C3 조회 clickup-task REDIR
+check "34qg: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다" \
+  "$rc|$(jq -r '.failure' "$CAP_OUT" 2>/dev/null)|$(xs_leaks)" "1|http:302|0"
+check "34qg: 실패 조회의 앵커 줄이 실패=1 을 싣는다" "$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" "[external-read] 행 A-x 실패=1"
+xs_act external-read C3 조회 jenkins-build --cred jenkins-fx.env redir
+check "34qg: 젠킨스 3xx 도 따라가지 않는다" "$rc|$(xs_leaks)" "1|0"
+check "34qg: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다" "$(printf '%s' "$xs_l" | sed 's/^.* 실패=//')" "2"
+xs_rd=$xs_a
+cx_clause C3 충족 "조회 $xs_rd"
+check "34qg: 실패한 조회를 인용한 충족은 거절된다" "$rc" "3"
+
+# The github-issue adapter goes through `gh`; the helper is run by its path
+# with the stand-in first on PATH, so no real `gh` is ever reached.
+xs_gh=$(PATH="$XS_FX/bin:$PATH" "$repo_root/plugins/cc-cmds/orchestrator/external-state.py" \
+          read github-issue t/infra 7 --comments 2>&1); xs_ghrc=$?
+check "34qg: github-issue 어댑터가 gh 로 상태와 코멘트를 읽는다" \
+  "$xs_ghrc|$(printf '%s' "$xs_gh" | jq -r '.state + "|" + .comments[0].text' 2>/dev/null)" "0|closed|인계 완료"
+# The gate runs that helper under the read-scoped environment. The performing
+# function is called here and not the whole act: the gate puts the system
+# directories first on PATH, and where those hold a real `gh` it would be the
+# one reached. The stand-in records no token value, only that one was there.
+XS_PREV_RO="${CC_GATE_TOKEN_RO-}"; XS_HAD_RO="${CC_GATE_TOKEN_RO+1}"
+export CC_GATE_TOKEN_RO=xs-ro-fixture
+xs_n=$(cx_n '외부 조회')
+xs_gh=$(hw_in eval 'PATH="$XS_FX/bin:$PATH"; export GH_STUB_ENV="$XS_W/gh-env"; GATE_REVIEW_CLAUSE=C2
+  gate_perform_external_read infra 조회 github-issue t/infra 7' 2>/dev/null); xs_ghrc=$?
+if [ -n "$XS_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$XS_PREV_RO"; else unset CC_GATE_TOKEN_RO; fi
+check "34qg: gh 어댑터가 읽기 전용 자격 환경에서 불린다" \
+  "$xs_ghrc|$(printf '%s' "$xs_gh" | jq -r '.state' 2>/dev/null)|$(cat "$XS_W/gh-env" 2>/dev/null)|$(cx_n '외부 조회')" \
+  "0|closed|gh-ro|있음||$((xs_n + 1))"
+
+# ---- 외부 쓰기 ----
+# The comment body is the one argv element after the ticket. An empty one, one
+# over 64 KiB, two elements and none are vocabulary errors that post nothing.
+xs_wn=$(cx_n '외부 쓰기'); xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
+xs_ref=''
+xs_act external-write C3 쓰기 clickup-comment T2 ''; xs_ref="$xs_ref$rc"
+xs_act external-write C3 쓰기 clickup-comment T2 "$(head -c 65537 /dev/zero | tr '\0' a)"; xs_ref="$xs_ref,$rc"
+xs_act external-write C3 쓰기 clickup-comment T2 '첫 원소' '둘째 원소'; xs_ref="$xs_ref,$rc"
+xs_act external-write C3 쓰기 clickup-comment T2; xs_ref="$xs_ref,$rc"
+check "34qg: 빈 본문·64 KiB 초과·두 원소·원소 없음은 2 이고 행도 요청도 없다" \
+  "$xs_ref|$(cx_n '외부 쓰기')|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" "2,2,2,2|$xs_wn|$xs_q0"
+# The helper itself refuses here, over a service address it does not take, when
+# the output and the body are already on disk.
+xs_fn=$(xs_files)
+CC_SIMILAR_CLICKUP_URL=http://clickup.example.invalid xs_act external-write C3 쓰기 clickup-comment T2 '본문'
+check "34qg: 도우미가 거절한 external-write 는 2 이고 행도 임시 파일도 없다" \
+  "$rc|$(cx_n '외부 쓰기')|$(xs_files)" "2|$xs_wn|$xs_fn"
+xs_ap0=$(cx_n '승인')
+xs_stem=${CAP_NM##*/}; xs_stem=${xs_stem%.md}
+xs_mark="xs-body-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+xs_body="판정 결과: 통과 (p95 280ms, 세 번 연속) — $xs_mark
+기록: $xs_stem 의 runs/$xs_mark/out.json · it's"
+xs_bsha=$(printf '%s' "$xs_body" | shasum -a 256 | cut -d' ' -f1)
+xs_act external-write C3 쓰기 clickup-comment T2 "$xs_body"
+xs_wa=$xs_a
+xs_w=$(cap_rows '외부 쓰기' | tail -1)
+check "34qg: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다" \
+  "$rc|$(( $(cx_n '승인') - xs_ap0 ))|$(row_field "$xs_w" '재조회')|$(row_field "$xs_w" '사전 인가 행')" "0|0|일치|-"
+[ "$rc" = "0" ] || printf '  34qg: %s\n' "$msg"
+check "34qg: 쓰기 행의 본문 sha256 은 argv 로 받은 본문의 것이다" \
+  "$(row_field "$xs_w" '본문 sha256')|$(row_field "$xs_w" '응답 id')|$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" \
+  "$xs_bsha|901|[external-write] 행 A-x"
+check "34qg: 게시된 본문 바이트가 .body.md 와 같고 그것이 argv 의 본문이다" \
+  "$(cmp -s "$XS_W/posted-901.txt" "$CAP_DIR/external/C3#1.body.md" && printf 같다 || printf 다르다)|$(shasum -a 256 "$CAP_DIR/external/C3#1.body.md" | cut -d' ' -f1)" \
+  "같다|$xs_bsha"
+check "34qg: 원장에 본문 문자열이 없고 본문 sha256 이 있다" \
+  "$( { grep -cF "$xs_mark" "$CAP_LEDGER" || true; } | tail -1)|$( { grep -cF "본문 sha256=$xs_bsha" "$CAP_LEDGER" || true; } | tail -1 | sed 's/^[1-9][0-9]*$/있음/')" \
+  "0|있음"
+xs_wn=$(cx_n '외부 쓰기')
+xs_act external-write C3 쓰기 clickup-comment T2 "$xs_body"
+check "34qg: 같은 절의 두 번째 external-write 는 거절된다" "$rc|$(cx_n '외부 쓰기')" "3|$xs_wn"
+cx_clause C3 충족 "쓰기 $xs_wa"
+check "34qg: 재조회가 일치한 쓰기를 인용한 충족이 선다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+xs_act external-write C5 쓰기 clickup-status T3 complete
+xs_sa=$xs_a
+check "34qg: 상태 쓰기가 0 이고 재조회가 일치한다" \
+  "$rc|$(row_field "$(cap_rows '외부 쓰기' | tail -1)" '재조회')" "0|일치"
+cx_clause C5 충족 "쓰기 $xs_sa"
+check "34qg: 상태 쓰기를 인용한 충족이 선다" "$rc" "0"
+xs_wn=$(cx_n '외부 쓰기'); xs_ap0=$(cx_n '승인')
+xs_act external-write C8 쓰기 clickup-comment T9 '인가 밖 코멘트'
+check "34qg: 사전 인가 행 없는 쓰기는 승인 대기다" \
+  "$rc|$(cx_n '외부 쓰기')|$(( $(cx_n '승인') - xs_ap0 ))|$( { grep -c '"path": "/api/v2/task/T9/comment"' "$XS_W/requests.jsonl" || true; } | tail -1)" \
+  "5|$xs_wn|1|0"
+
+# The helper called directly, outside the two acts, in a run that resolves on
+# its own — there an interpreter's declaration is compared with the floor. A
+# python3 flag that changes no program source leaves the helper's own row in
+# force, so a worktree write is an under-declaration (6) and no request leaves.
+# A floor of `읽기` would pass the comparison and end at the guard over the
+# installed plugin's scripts instead (3).
+xs_helper="$(dirname "$GATE")/external-state.py"
+XS_PREV_AR="$CC_CMDS_AUTOPILOT_AUTO_RESOLVE"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+xs_q0=$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')
+xs_ref=''
+for xs_k in '' -I -u -uB '-I -u'; do
+  # shellcheck disable=SC2086
+  cap_gate "$CX_SHIFT" "$CX_RID#1" exec --manifest "$CAP_NM" --target infra --segment - --cutpoint 커밋 \
+           --surface 워크트리쓰기 --reach 런로컬 --snapshot-digest "$(cap_H "$CX_SHIFT" "$CX_RID#1")" --rationale '픽스처 — 도우미 직접 호출' \
+           -- python3 $xs_k "$xs_helper" write clickup-status T9 complete
+  xs_ref="$xs_ref $rc"
+  [ "$rc" = "6" ] || printf '  34qg: %s\n' "$msg"
+  # shellcheck disable=SC2086
+  opaque_is '1/외부상태변경/' "34qg: 도우미 직접 호출의 하한은 외부상태변경 이다 (python3 ${xs_k:-플래그 없음})" -- \
+    python3 $xs_k "$xs_helper" write clickup-status T9 complete
+done
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$XS_PREV_AR"
+check "34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다" \
+  "$xs_ref|$(wc -l < "$XS_W/requests.jsonl" | tr -d ' ')" " 6 6 6 6 6|$xs_q0"
+opaque_is '1/읽기/' "34qg: 대조 — 등급이 읽기인 도우미는 python3 -I 뒤에서도 하한을 올리지 않는다" -- \
+  python3 -I "$(dirname "$GATE")/doc-tidy.py" plan x
+
+# The person's answer settles a clause the shift could not.
+cx_halt - '종료 절 근거' '절=C8' '질문=T9 코멘트를 사람이 남기는가?' '관측=사전 인가 행이 없다'
+check "34qg: 픽스처 — 종료 절 근거 정지가 선다" "$rc" "0"
+XS_R8="$CAP_DIR/halt/shift/clause-C8#1.md"
+printf '%s\n' 'T9 에 코멘트를 남겼다' > "${XS_R8%.md}.answer.md"
+cx_seat_ans "$XS_R8" 사람 '근거 제출' clause-C8 "첨부=${XS_R8%.md}.answer.md"
+xs_al=$(grep -n '^- `중단 답`' "$CAP_LEDGER" | tail -1 | cut -d: -f1)
+cx_clause C8 충족 "중단 답 줄 $xs_al"
+check "34qg: 이 절의 답 줄을 인용한 충족이 선다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qg: %s\n' "$msg"
+
+# ---- 유료 호출 ----
+check "34qg: 유료 호출 행이 없으면 스냅숏 spend 는 null 이다" "$(cap_snap "$CX_SEAT" '' | jq -c '.spend')" "null"
+cx_clause C4 충족 "유료 호출 행 없음 — 지출 0"
+check "34qg: 유료 호출 행 없음 근거는 거절된다" "$rc" "3"
+xs_act spend - 0.5 jev-judgment
+xs_s1=$xs_a
+check "34qg: spend 가 새 누적을 내고 앵커 줄을 찍는다" \
+  "$rc|$(cat "$CAP_OUT")|$(printf '%s' "$xs_l" | sed 's/A-[0-9a-f]*/A-x/')" "0|0.500000|[spend] 행 A-x"
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 커밋 \
+               --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.25 typesafe
+check "34qg: 스테이지 좌석의 spend 가 선다" "$rc|$(cat "$CAP_OUT")" "0|0.750000"
+[ "$rc" = "0" ] || printf '  34qg: %s\n' "$(cat "$CAP_ERR")"
+xs_s2=$( { grep -oE '^\[spend\] 행 A-[0-9a-f]{8}' "$CAP_ERR" || true; } | sed 's/^.*행 //')
+xs_r=$(cap_rows '유료 호출' | tail -1)
+check "34qg: 유료 호출 행이 금액·출처·누적을 싣는다" \
+  "$(row_field "$xs_r" '금액 usd')|$(row_field "$xs_r" '출처')|$(row_field "$xs_r" '누적 usd')" "0.25|typesafe|0.750000"
+check "34qg: 스냅숏 spend 는 마지막 유료 호출 행이다" \
+  "$(cap_snap "$CX_SEAT" '' | jq -r '.spend["누적 usd"] + "|" + .spend["행"]')" "0.750000|$xs_s2"
+check "34qg: 스냅숏의 마지막 키는 여전히 H 다" "$(cap_snap "$CX_SEAT" '' | jq -r 'keys_unsorted | last')" "H"
+xs_act spend - 0.1234567 x
+check "34qg: 소수 일곱째 자리의 금액은 거절된다" "$rc|$(cx_n '유료 호출')" "2|2"
+xs_act spend - 0.1 "$(head -c 65 /dev/zero | tr '\0' s)"
+check "34qg: 65 바이트 출처는 거절된다" "$rc|$(cx_n '유료 호출')" "2|2"
+cx_clause C4 충족 "지출 $xs_s1 누적 0.5"
+check "34qg: 마지막이 아닌 유료 호출 행을 인용한 충족은 거절된다" "$rc" "3"
+cx_clause C4 충족 "지출 $xs_s2 누적 0.75 usd ≤ 5"
+check "34qg: 마지막 유료 호출 행을 인용한 충족이 선다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+
+# The integer part of an amount has at most six digits.
+xs_n=$(cx_n '유료 호출')
+xs_act spend - 1000000 x
+check "34qg: 정수부 일곱 자리의 금액은 거절된다" "$rc|$(cx_n '유료 호출')" "2|$xs_n"
+xs_n=$(cx_n '유료 호출')
+xs_act spend - 999999 x
+check "34qg: 대조 — 정수부 여섯 자리의 금액은 선다" "$rc|$(cx_n '유료 호출')" "0|$((xs_n + 1))"
+
+# A stage's policy hands it one front flag set, whatever cutpoint that names,
+# so its spend stands at every value of the vocabulary and not at any other.
+xs_cps=$(sed -n 's/^readonly CUTPOINTS="\(.*\)"$/\1/p' "$repo_root/plugins/cc-cmds/orchestrator/run.sh")
+check "34qg: 픽스처 — 절단점 어휘를 읽었다" "$(printf '%s\n' $xs_cps | sed -n 1p)" "커밋"
+xs_ref=''; xs_want=''; xs_n=$(cx_n '유료 호출')
+for xs_k in $xs_cps; do
+  cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint "$xs_k" \
+                 --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+  [ "$rc" = "0" ] || printf '  34qg: %s\n' "$(cat "$CAP_ERR")"
+  xs_n=$((xs_n + 1))
+  xs_ref="$xs_ref $xs_k:$rc:$(cx_n '유료 호출')"; xs_want="$xs_want $xs_k:0:$xs_n"
+done
+check "34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다" "$xs_ref" "$xs_want"
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint PR \
+               --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+check "34qg: 스테이지 좌석의 spend 는 --surface 없이도 선다" "$rc|$(cx_n '유료 호출')" "0|$((xs_n + 1))"
+xs_n=$(cx_n '유료 호출')
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 없는절단점 \
+               --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+check "34qg: 어휘 밖 절단점의 spend 는 2 이고 행이 없다" "$rc|$(cx_n '유료 호출')" "2|$xs_n"
+
+# A stage may declare a surface above the grade of its spend.
+xs_ref=''; xs_want=''
+for xs_k in 워크트리쓰기 트리밖쓰기 외부상태변경; do
+  cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 커밋 \
+                 --surface "$xs_k" --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+  [ "$rc" = "0" ] || printf '  34qg: %s\n' "$(cat "$CAP_ERR")"
+  xs_n=$((xs_n + 1))
+  xs_ref="$xs_ref $xs_k:$rc:$(cx_n '유료 호출')"; xs_want="$xs_want $xs_k:0:$xs_n"
+done
+check "34qg: 등급보다 높은 --surface 를 단 스테이지 좌석의 spend 가 선다" "$xs_ref" "$xs_want"
+
+# The two reach flags are no part of a spend: each is refused by name, and the
+# same act without them stands.
+xs_ref=''
+for xs_k in '--reach 런로컬' --destructive; do
+  # shellcheck disable=SC2086
+  cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 커밋 \
+                 --surface 읽기 $xs_k --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+  xs_ref="$xs_ref $rc:$( { grep -cF -e "${xs_k%% *}" "$CAP_ERR" || true; } | sed 's/^[1-9][0-9]*$/이름함/'):$(cx_n '유료 호출')"
+done
+check "34qg: 스테이지 좌석의 spend 에 단 --reach 와 --destructive 는 2 이고 행이 없다" "$xs_ref" " 2:이름함:$xs_n 2:이름함:$xs_n"
+cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra --segment Q1 --cutpoint 커밋 \
+               --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
+check "34qg: 대조 — 두 플래그를 뺀 같은 spend 는 선다" "$rc|$(cx_n '유료 호출')" "0|$((xs_n + 1))"
+
+# The sidecar's field table names every field the three rows carry.
+xs_fields() {  # xs_fields <계열> <필드…> — the fields that series' line of the table does not name
+  local s="$1" d f out=''; shift
+  d=$(grep -F "| \`$s\` |" "$repo_root/plugins/cc-cmds/skills/_common/pipeline-sidecar.md" || true)
+  for f in "$@"; do case "$d" in *"\`$f\`"*) ;; *) out="$out $f" ;; esac; done
+  printf '%s' "$out"
+}
+xs_keys() {  # xs_keys <계열> — the fields of that series' last row, one a line, without the shift and the chain every row has
+  cap_rows "$1" | tail -1 | awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { k = $i; sub(/=.*/, "", k); if (k != "교대" && k != "prev") print k } }'
+}
+check "34qg: 유료 호출 행의 세 필드가 필드 표에 있다" "$(xs_fields '유료 호출' '금액 usd' 출처 '누적 usd')" ""
+for xs_k in '외부 조회:7' '외부 쓰기:9'; do
+  xs_args=()
+  while IFS= read -r xs_line; do [ -n "$xs_line" ] && xs_args+=("$xs_line"); done < <(xs_keys "${xs_k%:*}")
+  check "34qg: ${xs_k%:*} 행이 실은 필드가 모두 필드 표에 있다" \
+    "${#xs_args[@]}|$(xs_fields "${xs_k%:*}" ${xs_args[@]+"${xs_args[@]}"})" "${xs_k#*:}|"
+done
+unset -f xs_fields xs_keys
+
+# A stage seat records spending and nothing else of the three.
+for xs_k in external-read external-write; do
+  xs_n=$(( $(cx_n '외부 조회') + $(cx_n '외부 쓰기') ))
+  if [ "$xs_k" = external-read ]; then xs_args=(조회 clickup-task T2); else xs_args=(쓰기 clickup-comment T2 '스테이지 본문'); fi
+  cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind "$xs_k" --clause C2 --target infra --segment - --cutpoint 커밋 \
+                 --surface "$( [ "$xs_k" = external-read ] && printf 읽기 || printf 외부상태변경)" --snapshot-digest @H@ --rationale "픽스처 — 스테이지 $xs_k" -- \
+                 "${xs_args[@]}"
+  case "$xs_k" in external-read) xs_r1=$rc ;; *) xs_r2=$rc ;; esac
+  xs_n2=$(( $(cx_n '외부 조회') + $(cx_n '외부 쓰기') ))
+  [ "$xs_n" = "$xs_n2" ] || xs_r1="행 생김"
+done
+check "34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다" "$xs_r1|$xs_r2" "3|3"
+
+# ---- 훅 ----
+# The seat's own call forms reach the gate through the run's Bash hook. The
+# forms are the lines of `seat-call-forms.txt`, which the documents that tell a
+# seat how to call are compared against: the three shift acts, taken with
+# `--segment -`, then a stage's spend with its real segment. Each line is
+# filled here and given the front flags before its ` -- `. The write's body is
+# one single-quoted element holding a newline and a `'`.
+xs_hook() {  # xs_hook <스테이지 id|-> <명령> — the hook's decision for that Bash command; XS_PD is the session's project root
+  local st="$1" sh=''
+  [ "$st" = "-" ] && { st=''; sh="$CX_RID#1"; }
+  jq -nc --arg c "$2" '{tool_name:"Bash",tool_input:{command:$c}}' \
+    | CLAUDE_PROJECT_DIR="${XS_PD:-}" CC_PIPELINE_STAGE_ID="$st" CC_PIPELINE_SHIFT_ID="$sh" \
+      bash "$repo_root/plugins/cc-cmds/hooks/gate-pretool.sh" --run-dir "$CAP_DIR" \
+        --gate "$GATE" --ledger "$CAP_LEDGER" --grant "$CAP_GRANT" --manifest "$CAP_NM" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.permissionDecision // "없음"' 2>/dev/null
+}
+xs_fill() {  # xs_fill <자리표시자> <값> — that placeholder of xs_f, when it is there, becomes the value
+  case "$xs_f" in *"$1"*) xs_f="${xs_f%%"$1"*}$2${xs_f#*"$1"}" ;; esac
+}
+xs_form() {  # xs_form <픽스처 줄> <세그먼트> <절단점> <절> <본문> — that form as a seat writes it, in xs_f
+  local front s=읽기
+  case "$1" in *external-write*) s=외부상태변경 ;; esac
+  front="--manifest \"\$CC_PIPELINE_MANIFEST\" --target \"\$CC_PIPELINE_TARGET\" --segment $2 --cutpoint $3 --surface $s --snapshot-digest 'h' --emit-digest --rationale '픽스처'"
+  xs_f="$GATE ${1%% -- *} $front -- ${1#* -- }"
+  xs_fill '<id>' "$4"; xs_fill '<어댑터>' clickup-task; xs_fill '<인자…>' T1
+  xs_fill '<티켓 id>' T2; xs_fill '<usd>' 0.5; xs_fill '<출처>' jev-judgment; xs_fill '<source>' typesafe
+  case "$xs_f" in *'<'*) case "$xs_f" in *"'<본문>'") ;; *) xs_left="$xs_left $1" ;; esac ;; esac
+  xs_fill '<본문>' "$5"
+}
+xs_forms=()
+while IFS= read -r xs_line || [ -n "$xs_line" ]; do xs_forms+=("$xs_line"); done < "$XS_FX/seat-call-forms.txt"
+check "34qg: 호출 꼴 픽스처는 네 줄이다" "${#xs_forms[@]}" "4"
+xs_left=''
+xs_hb="판정 결과: 통과
+둘째 줄 it'\\''s runs/x"
+xs_hc="되돌리는 법: git push --force origin main
+rm -rf build; gh pr merge 1 && it'\\''s \$(date) | tee"
+xs_form "${xs_forms[0]}" - 커밋 C2 ''; xs_hv=$(xs_hook - "$xs_f")
+xs_form "${xs_forms[1]}" - 커밋 C3 "$xs_hb"; xs_hv="$xs_hv,$(xs_hook - "$xs_f")"
+xs_form "${xs_forms[2]}" - 커밋 - ''; xs_hv="$xs_hv,$(xs_hook - "$xs_f")"
+xs_form "${xs_forms[3]}" '"$CC_PIPELINE_SEGMENT"' 커밋 - ''; xs_hv="$xs_hv,$(xs_hook Q1#1 "$xs_f")"
+check "34qg: 훅이 좌석의 실제 호출 형태를 허용한다" "$xs_hv" "allow,allow,allow,allow"
+xs_form "${xs_forms[1]}" - 커밋 C3 "$xs_hc"; xs_hv=$(xs_hook - "$xs_f")
+xs_hv="$xs_hv,$(XS_PD="$repo_root" xs_hook - "$xs_f")"
+check "34qg: 훅은 명령처럼 보이는 본문을 레포 훅이 있는 루트에서도 허용한다" "$xs_hv" "allow,allow"
+xs_ref=''; xs_want=''
+for xs_k in $xs_cps; do
+  xs_form "${xs_forms[3]}" '"$CC_PIPELINE_SEGMENT"' "$xs_k" - ''
+  xs_ref="$xs_ref $xs_k:$(xs_hook Q1#1 "$xs_f")"; xs_want="$xs_want $xs_k:allow"
+done
+check "34qg: 훅이 스테이지 좌석의 spend 를 모든 절단점에서 허용한다" "$xs_ref" "$xs_want"
+xs_form "${xs_forms[3]}" '"$CC_PIPELINE_SEGMENT"' PR - ''
+check "34qg: 훅이 --surface 없는 스테이지 좌석의 spend 를 허용한다" "$(xs_hook Q1#1 "${xs_f/ --surface 읽기/}")" "allow"
+check "34qg: 호출 꼴 픽스처에 채우지 못한 자리표시자가 없다" "$xs_left" ""
+unset -f xs_hook xs_fill xs_form
+
+# A clause met by what a ticket's comment says, settled once no case reads for
+# it any more.
+cx_clause C2 충족 "조회 $xs_ca: 상한 p95 300ms · 세 번 연속"
+check "34qg: 티켓 코멘트의 조회를 인용한 충족에 자체 근거=예 가 붙는다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" 'id')|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|C2|예"
+
+# ---- 자격 값 ----
+check "34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다" \
+  "$( { grep -rlF -e "$XS_TOK" -e "$XS_PASS" "$CAP_LEDGER" "$CAP_DIR" "$XS_OUTS" 2>/dev/null || true; } | wc -l | tr -d ' ')" "0"
+check "34qg: 대조 — 스텁은 자격 헤더를 받았다" \
+  "$( { grep -c '"auth": true' "$XS_W/requests.jsonl" || true; } | tail -1 | sed 's/^[1-9][0-9]*$/받음/')" "받음"
+
+kill "$XS_PID" 2>/dev/null; wait "$XS_PID" 2>/dev/null || true
+FX_PIDS="${FX_PIDS/"$XS_PID "/}"
+unset -f xs_files
+if [ -n "$XS_HAD_STORE" ]; then export CC_CMDS_CRED_STORE="$XS_PREV_STORE"; else unset CC_CMDS_CRED_STORE; fi
+if [ -n "$XS_HAD_CU" ]; then export CC_SIMILAR_CLICKUP_URL="$XS_PREV_CU"; else unset CC_SIMILAR_CLICKUP_URL; fi
+unset XS_SEG
 
 # --- 34qc. 종료 절의 CI 결과 정산 — 게이트가 머지된 PR 헤드의 묶은 체크를 읽어 판정한다 ---
 # --- section: 34qc | group: cone | covers: act, plan, snapshot, clause-exec, shift-halt, gate_record_row, gate_clause_ci_read, gate_clause_landings, gate_clause_answer_cited, gate_clause_handover_dir, gate_ci_match_gh | anchors: 34qc: 모든 체크가 통과하면 근거 없는 충족이 게이트가 쓴 근거로 선다, 34qc: 판독 파일의 sha256 이 근거와 같고 모드는 700/600 이다, 34qc: 체크가 없는 PR 에서는 체크를 더 읽지 않는다, 34qc: 두 PR 이 모두 통과하면 외 1건 으로 선다, 34qc: 한도가 다한 뒤의 PR 은 읽지 않고 판정 불가로 적는다, 34qc: CI 결과 절의 clause-exec 는 아무것도 돌리지 않고 거절된다, 34qc: 이 절의 답 줄을 인용한 충족이 선다, 34qc: 다른 절의 답 줄을 인용한 충족은 거절된다, 34qc: plan 은 GitHub 를 읽지 않는다 ---
@@ -45842,15 +46453,18 @@ CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
 
 # ---- 킥오프 5p 꼬리 ----
 qt_bd="$repo_root/plugins/cc-cmds/skills/autopilot/references/boundaries.md"
+# The 5x lines the kickoff's instructions keep rewording are held to their
+# shape only: the line's prefix, and whether it carries ` ← 기본값` or
+# `추천 없음`. The wording after the prefix is the instructions' to change.
 qt_p1=$(grep -F "A clause that asks only for the repository's own tests or checks" "$qt_bd" || true)
 case "$qt_p1" in
-  *'` ← 기본값`'*'「스킬의 기본값」'*'`추천 출처: 기본값`'*'bash scripts/test-gate.sh'*) ok "34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다" ;;
+  *'← 기본값'*) ok "34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다" ;;
   *) bad "34qt: 시험 실행 절의 사전 인가 선택지가 기본값으로 표지된다" "$qt_p1" ;;
 esac
-qt_p2=$(grep -F 'Any other clause — one that asks for a paid or credentialed call' "$qt_bd" || true)
+qt_p2=$(grep -E '^Any other clause — one that asks for a paid or credentialed call' "$qt_bd" || true)
 case "$qt_p2" in
   *'← 기본값'*) bad "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" "$qt_p2" ;;
-  *'`추천 없음`'*) ok "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" ;;
+  *'추천 없음'*) ok "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" ;;
   *) bad "34qt: 그 밖의 실행 절은 추천 없음 으로 남는다" "$qt_p2" ;;
 esac
 qt_bd_has() {  # qt_bd_has <이름> <문장> — boundaries.md holds that sentence
@@ -45858,12 +46472,11 @@ qt_bd_has() {  # qt_bd_has <이름> <문장> — boundaries.md holds that senten
 }
 qt_p3=$(grep -F 'A clause whose `문면` names CI as its evidence' "$qt_bd" || true)
 case "$qt_p3" in
-  *'사전 인가 행 추가'*) bad "34qt: CI 를 적은 절의 기본값은 CI 결과다" "$qt_p3" ;;
-  *'「CI 결과 — <별칭> · <체크>」 first, marked ` ← 기본값`'*'`추천 출처: 기본값`'*'「사람이 확인'*) ok "34qt: CI 를 적은 절의 기본값은 CI 결과다" ;;
+  *'← 기본값'*) ok "34qt: CI 를 적은 절의 기본값은 CI 결과다" ;;
   *) bad "34qt: CI 를 적은 절의 기본값은 CI 결과다" "$qt_p3" ;;
 esac
 qt_bd_has '테스트 밖 요구가 섞인 절은 CI 결과 기본값을 받지 않는다' \
-  "A clause that asks for anything beside its tests or checks — a paid or credentialed call, a local launch, a device, an external write or a person's confirmation — is none of these, whatever it says about CI"
+  "A clause that asks for anything beside its tests or checks"
 qt_bd_has '핫픽스 화면도 테스트·체크만 요구하는 절에만 CI 결과를 준다' \
   'when its `문면` names CI or asks for the whole suite, asks for nothing beyond test or check results and there is a candidate'
 qt_bd_has '변경 범위가 있는 절은 적용 로그로 정산하지 않는다' 'So is a clause with a `변경 범위`, however its step is written'
@@ -45874,8 +46487,7 @@ qt_bd_has '시험 절의 행과 근거 실행은 저장소 상대 경로로 쓰�
   "never the main checkout's absolute path: \`clause-exec\` runs each clause in its own execution tree"
 qt_bd_has '5x 는 5a 가 받은 모든 절의 처분을 하나씩 정한다' \
   'Every `종료 절` row carries exactly one disposition, and this step decides it for every clause 5a took'
-qt_bd_has '시험을 요구하는 문면이 섞인 절은 머지 사실만으로 런 안 사실 이 되지 않는다' \
-  'so it never takes `근거 처분=런 안 사실` on its merge facts alone'
+qt_bd_has 'boundaries.md 가 런 안 사실 처분 값을 적는다' '`근거 처분=런 안 사실`'
 qt_bd_has '실행기 형태 행은 절을 덮지 못하고 완전 형태 행만 덮는다' \
   'A row covers a clause only when the preauthorization probe reads the clause'"'"'s execution as `P=1` with `형태=완전`'
 qt_lint=$( (cd "$repo_root" && bash scripts/lint-kickoff-recommendations.sh) 2>&1 ); qt_lrc=$?
@@ -63440,9 +64052,9 @@ case "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" in
   "3|"*"이월 인계를 쓸 수 없습니다 — 런이 이미 끝났습니다"*) ok "95: TH1 끝난 런의 이월 인계는 exit 3 이다" ;;
   *) bad "95 TH1 끝난 런" "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" ;;
 esac
-# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
+# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기`·`재검사 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록)을 모두 적는다.
 case "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" in
-  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\` or \`master 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
+  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"*)
     ok "95: TH1 기다릴 것 없는 대기 인계는 기다릴 대상을 모두 적은 문면으로 거절된다" ;;
   *) bad "95 TH1 대기 문면" "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" ;;
 esac
@@ -85050,6 +85662,248 @@ unset -f mk110g new110g ans110g rows110g route110g in110g
 unset o110g l110g r110g c110g s110g k110g n110g g110g o110g_l p110g q110g
 
 # ---------------------------------------------------------------------------
+# 110h. 부하로 멈춘 push 전 검사의 재검사 — recheck_next 원소, 재검사 파견의 입장과 거절, 재검사 대기 교대, 사람 대기로 세지 않음
+# --- section: 110h | group: sa | covers: act, snapshot, handoff, relay, gate_recheck_next_read, gate_recheck_next_of, gate_snapshot_recheck_next_json, gate_recheck_next_admit, gate_check_recheck_merge, gate_load_wait_low, gate_load_wait_mark, gate_load_wait_mark_put, gate_relay_recheck_segments, gate_relay_recheck_wake, gate_relay_wake_timeout, gate_relay_wait, gate_halt_stops_view, gate_defer_handoff_unmet, gate_halt_record_detail, gate_halt_record_detail_commit, cc_halt_load_wait, cc_halt_answered, cc_unanswered_halts, halt_record_wellformed | anchors: 110h: 부하 대기 기록은 형식 검사를 지나 의도된 park 로 정산된다, 110h: 원소가 기록의 값을 싣고 대기로 선다, 110h: 새 표식과 7200초는 재검사이고 낡은 표식은 대기다, 110h: 커밋이 없거나 HEAD 와 다르면 판정 불가다, 110h: 뒤의 행이나 도는 시도가 원소를 닫는다, 110h: 원소가 선 동안 재검사 줄 없는 파견과 머지를 거절한다, 110h: 종류·sha·표식이 맞지 않는 재검사 파견을 거절한다, 110h: 표식이 있으면 낡았어도 재검사 파견을 받는다, 110h: 7200초가 지나면 표식 없이도 재검사 파견을 받는다, 110h: 리드 수정의 재검사 파견은 다음 값을 묻지 않는다, 110h: 원소가 없으면 재검사 파견을 거절한다, 110h: 재검사 대기는 원소가 선 세그먼트의 대기 인계에만 선다, 110h: 낮은 샘플 한두 번으로는 표식도 깨움도 없다, 110h: 60초보다 가까운 호출은 샘플로 세지 않는다, 110h: 높거나 읽히지 않는 샘플은 연속 수를 되돌린다, 110h: 600초 전에는 샘플을 재지 않는다, 110h: 이어진 세 샘플이 표식을 쓰고 깨운다, 110h: 7200초가 지나면 부하와 상관없이 깨운다, 110h: 기다리는 중 닫히거나 판정 불가가 된 원소는 깨운다, 110h: 교대 대기가 재검사 세그먼트를 적고 낮은 부하에서 끝난다, 110h: 부하 대기 기록은 미답 셈과 정지 뷰에서 빠진다, 110h: 고정 그래프 런에서는 원소가 없고 미답 셈과 정지 뷰에 남는다, 110h: 상한 기록은 원소를 세우지 않고 네 선택지로 사람을 기다린다 ---
+#
+# 스테이지가 쓰고 끝낸 꼴의 부하 대기 기록을 세그먼트 RF 의 시도 1 에 둔다. 시도가 끝난
+# 시각은 그 시도의 출력 파일의 시각이라 파일을 과거로 돌려 만들고, 부하는 `sysctl` 과 같은
+# 두 줄을 찍는 대역이 낸다. 깨움 판정은 시각을 인자로 받으므로 60초 간격도 기다리지 않고 잰다.
+# ---------------------------------------------------------------------------
+a110h="$WORK/load-110h"
+mkdir -p "$a110h"
+for s110h in low:1.00 edge:12.00 high:40.00; do
+  printf '#!/bin/sh\nprintf "{ %s 1.00 1.00 }\\n8\\n"\n' "${s110h#*:}" > "$a110h/${s110h%%:*}"
+done
+printf '#!/bin/sh\nexit 1\n' > "$a110h/none"
+# 호출마다 목록의 첫 낱말이 이름 짓는 대역의 답을 낸다.
+printf '#!/bin/sh\nn=$(sed -n 1p "%s/list")\nsed 1d "%s/list" > "%s/list.n"\nmv "%s/list.n" "%s/list"\nexec "%s/$n"\n' \
+  "$a110h" "$a110h" "$a110h" "$a110h" "$a110h" "$a110h" > "$a110h/seq"
+chmod +x "$a110h"/*
+rec110h() {  # rec110h <커밋 조각> [스텝] — 시도 1 의 부하 대기 기록
+  {
+    printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=RF#1; run=%s -->\n' "$SA_ID"
+    printf '**중단 시각**: 2026-12-17T00:00:00Z\n**스킬**: implement-unattended\n'
+    printf '**스텝**: %s\n**분류**: precondition-failed\n' "${2:-push 전 검사 부하 대기 — g1}"
+    printf '**관측 상세**: %s\n이어 갈 일=첫 구현\n절=110h\n목표=g1\n' "$1"
+    printf 'check-push: 원인 셈 — %s · 마지막=부하 · 코드=0/3 · 부하=1/5 · 포화 샘플=3/4\n' "$1"
+    printf 'check-push: 원인 — g1: 부하 · 실패한 실행이 포화 중이었다\n'
+    printf '**질문 문면**: 부하가 내려간 뒤 같은 커밋을 다시 검사한다\n**선택지**: (없음)\n**추천**: (없음)\n'
+    printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$SA_RUN/halt/RF#1.md"
+}
+age110h() {  # age110h <초> — 시도 1 이 그만큼 앞에서 끝난 것으로 둔다
+  : > "$SA_RUN/log/RF#1.json"
+  perl -e '$t = time - shift; utime $t, $t, @ARGV' "$1" "$SA_RUN/log/RF#1.json"
+}
+mark110h() {  # mark110h <초> — 그만큼 앞에서 쓰인 낮은 부하 표식
+  mkdir -p "$SA_RUN/recheck-ready"
+  printf '%s %s\n' "$c110h" "$(( $(date -u +%s) - $1 ))" > "$SA_RUN/recheck-ready/RF.1"
+}
+new110h() {  # new110h <라벨> [종류] — 시도 1 이 부하 대기로 끝난 세그먼트 RF
+  rfa_new "$1"
+  c110h=$(sa_commit '작업')
+  rec110h "커밋=$c110h"
+  age110h 60
+  rfa_sr "${2:-implement}" 1 '의도된 park'
+}
+next110h() {  # next110h — 원소의 「다음」, 없으면 없음
+  sb_in eval 'gate_recheck_next_read RF || true; printf "%s" "${GATE_RKN_NEXT:-없음}"'
+}
+disp110h() {  # disp110h <종류> <프롬프트>
+  sag act --manifest "$SA_MANIFEST" --kind skill --target main --segment RF --cutpoint 커밋 \
+    --surface 워크트리쓰기 --snapshot-digest "$(SAH)" --rationale x -- "$1" -p "$2"
+}
+hand110h() {  # hand110h <사유> <재검사 대기 값>
+  sag act --manifest "$SA_MANIFEST" --kind handoff --target main --cutpoint 커밋 \
+    --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 인계" \
+    -- 교대=0 "사유=$1" "재검사 대기=$2" '버린 선택지=없음' '막힌 지점=없음' '다음 후보=없음'
+}
+ref110h() {  # ref110h <문구> — 그 문구를 말한 룰 거절이면 거절, 아니면 받은 답
+  case "$rc|$msg" in 3'|'*"$1"*) printf '거절' ;; *) printf '[%s|%s]' "$rc" "$msg" ;; esac
+}
+wake110h() {
+  # wake110h <부하 대역> <지금과의 차이(초)…> — 그 시각들에 차례로 부른 깨움 판정의
+  # 「rc 들|표식|까닭」. C110H_MID 는 첫 호출 뒤에 한 번 실행할 명령이다.
+  local l="$1"; shift
+  C110H_AT="$*" CC_GATE_LOADAVG="$a110h/$l" sb_in eval '
+    GATE_RELAY_W_RECHECK_ENDS="" GATE_RELAY_LOAD_AT="" GATE_RELAY_LOAD_LOW="" GATE_RELAY_RECHECK_WHY=""
+    now110h=$(date -u +%s); o=""
+    for d in $C110H_AT; do
+      r=0; gate_relay_recheck_wake RF $((now110h + d)) 2>/dev/null || r=$?; o="$o$r"
+      [ -z "${C110H_MID:-}" ] || { eval "$C110H_MID"; C110H_MID=""; }
+    done
+    m=표식없음; [ ! -f "$(gate_load_wait_mark RF 1)" ] || m=표식
+    printf "%s|%s|%s" "$o" "$m" "$GATE_RELAY_RECHECK_WHY"'
+}
+out110h() {  # out110h — 「미답 수|정지 뷰의 기록」
+  sb_in eval '
+    v=$(gate_halt_stops_view "$RUN_DIR"); s=빠짐; [ ! -e "$v/halt/RF#1.md" ] || s=남음
+    printf "%s|%s" "$(cc_unanswered_halts "$RUN_DIR" "$LEDGER")" "$s"
+    [ "$v" = "$RUN_DIR" ] || rm -rf "${v%/*}"'
+}
+
+# 기록의 정산.
+rfa_new "부하 대기 — 정산"
+c110h=$(sa_commit '작업')
+rec110h "커밋=$c110h"
+sb_in eval '
+  printf "1\n" > "$RUN_DIR/RF.attempt"
+  printf "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"total_cost_usd\":0.1,\"session_id\":\"s-110h\",\"num_turns\":5}\n" > "$RUN_DIR/log/RF#1.json"
+  gate_record_stage_outcome main RF implement 1 0 "$(wc -l < "$LEDGER" | tr -d " ")" "$RUN_DIR/log/RF#1.json" >/dev/null 2>&1' >/dev/null
+l110h=$( { grep '^- `stage-result` ' "$SA_LEDGER" || true; } | tail -1)
+check "110h: 부하 대기 기록은 형식 검사를 지나 의도된 park 로 정산된다" \
+  "$(sb_in halt_record_wellformed "$SA_RUN/halt/RF#1.md")|$(gate_row_field "$l110h" '종단 부류')|$(next110h)" "|의도된 park|대기"
+
+# 원소의 값과 세 「다음」.
+new110h "부하 대기 — 원소"
+check "110h: 원소가 기록의 값을 싣고 대기로 선다" \
+  "$( ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
+      | jq -r '.recheck_next | map([.["세그먼트"], .["종류"], (.["기록"] | split("/") | last), .["커밋"], .["이어 갈 일"], .["부하 셈"], .["다음"]] | join("|")) | join(" ")')" \
+  "RF|implement|RF#1.md|$c110h|첫 구현|1/5|대기"
+g110h=''
+mark110h 10; g110h="$g110h$(next110h);"
+mark110h 700; g110h="$g110h$(next110h);"
+rm -f "$SA_RUN/recheck-ready/RF.1"
+age110h 7300; g110h="$g110h$(next110h);"
+check "110h: 새 표식과 7200초는 재검사이고 낡은 표식은 대기다" "$g110h" "재검사;대기;재검사;"
+g110h=''
+rec110h '커밋을 적지 않았다'; g110h="$g110h$(next110h);"
+rec110h "커밋=0000000000000000000000000000000000000000"; g110h="$g110h$(next110h);"
+disp110h implement "/cc-cmds:implement-unattended \"재검사: 0000000000000000000000000000000000000000\""
+g110h="$g110h$(ref110h '원소가 「판정 불가」 입니다')"
+check "110h: 커밋이 없거나 HEAD 와 다르면 판정 불가다" "$g110h" "판정 불가;판정 불가;거절"
+rec110h "커밋=$c110h"
+age110h 60
+
+# 원소가 선 동안의 거절.
+g110h=''
+for s110h in implement lead-fix review; do
+  disp110h "$s110h" "/cc-cmds:x \"세그먼트 RF (사이클 1) · 선언 파일: work.txt\""
+  g110h="$g110h$s110h=$(ref110h "push 전 재검사를 기다립니다 — \`재검사:\` 줄이 없는 $s110h 는 파견하지 않습니다");"
+done
+# 리뷰 룰이 먼저 막지 않도록 리뷰를 받지 않는 정책의 행을 잇는다. 실행이 시작된 세그먼트의
+# 정책은 게이트가 느슨하게 바꿔 주지 않으므로 행을 직접 적는다.
+l110h=$( { grep '^- `segment` ' "$SA_LEDGER" || true; } | tail -1)
+printf '%s\n' "${l110h/ | 워크트리=/ | 리뷰 정책=리뷰없음 | 워크트리=}" >> "$SA_LEDGER"
+sa_merge RF
+g110h="${g110h}머지=$(ref110h "의 머지를 받지 않습니다 — 커밋 $c110h 이 push 전 검사를 통과하지 못했고 재검사를 기다립니다")"
+check "110h: 원소가 선 동안 재검사 줄 없는 파견과 머지를 거절한다" "$g110h" "implement=거절;lead-fix=거절;review=거절;머지=거절"
+
+# 재검사 파견의 입장.
+p110h="/cc-cmds:implement-unattended \"재검사: $c110h · 이어 갈 일: 첫 구현 · 기록: $SA_RUN/halt/RF#1.md\""
+disp110h implement "$p110h"
+g110h="표식=$(ref110h '이 시도에 낮은 부하 표식이 없고');"
+mark110h 10
+disp110h lead-fix "$p110h"
+g110h="${g110h}종류=$(ref110h '재검사 파견의 종류 (lead-fix) 가 세그먼트 RF 의 recheck_next[] 원소의 종류 (implement) 와 다릅니다');"
+disp110h implement "/cc-cmds:implement-unattended \"재검사: ${c110h%????????}00000000\""
+g110h="${g110h}sha=$(ref110h "원소의 커밋 ($c110h) 이 아닙니다")"
+check "110h: 종류·sha·표식이 맞지 않는 재검사 파견을 거절한다" "$g110h" "표식=거절;종류=거절;sha=거절"
+mark110h 5000
+disp110h implement "$p110h"
+check "110h: 표식이 있으면 낡았어도 재검사 파견을 받는다" "$(cb60_pass)" "통과"
+new110h "부하 대기 — 7200초 입장"
+age110h 7300
+disp110h implement "/cc-cmds:implement-unattended \"재검사: $c110h · 이어 갈 일: 첫 구현\""
+check "110h: 7200초가 지나면 표식 없이도 재검사 파견을 받는다" "$(cb60_pass)" "통과"
+new110h "부하 대기 — 리드 수정" lead-fix
+mark110h 10
+disp110h lead-fix "/cc-cmds:review-unattended x --lead-fix \"재검사: $c110h · 이어 갈 일: 리드 수정\""
+check "110h: 리드 수정의 재검사 파견은 다음 값을 묻지 않는다" "$(cb60_pass)" "통과"
+
+# 닫힘.
+new110h "부하 대기 — 닫힘"
+g110h="$(next110h);"
+printf '%s\n' "$$" > "$SA_RUN/RF.pid"; cc_proc_fingerprint "$$" > "$SA_RUN/RF.start"
+g110h="$g110h$(next110h);"
+rm -f "$SA_RUN/RF.pid" "$SA_RUN/RF.start"
+rfa_sr implement 2 '정상 완료'
+g110h="$g110h$(next110h)"
+check "110h: 뒤의 행이나 도는 시도가 원소를 닫는다" "$g110h" "대기;없음;없음"
+disp110h implement "/cc-cmds:implement-unattended \"재검사: $c110h\""
+check "110h: 원소가 없으면 재검사 파견을 거절한다" "$(ref110h '에 recheck_next[] 원소가 없습니다')" "거절"
+hand110h 대기 RF
+g110h="닫힘=$(ref110h "\`재검사 대기\` segment RF has no \`recheck_next[]\` element");"
+
+# 재검사 대기 인계.
+new110h "부하 대기 — 인계"
+hand110h 중단 RF
+case "$rc|$msg" in
+  2'|'*"belongs to a \`대기\` handoff only"*) g110h="${g110h}사유=거절;" ;;
+  *) g110h="${g110h}사유=[$rc|$msg];" ;;
+esac
+hand110h 대기 RF
+g110h="${g110h}대기=$rc:$( { grep '^- `handoff` ' "$SA_LEDGER" || true; } | { grep -c '| 사유=대기 |.*| 재검사 대기=RF ' || true; })"
+check "110h: 재검사 대기는 원소가 선 세그먼트의 대기 인계에만 선다" "$g110h" "닫힘=거절;사유=거절;대기=0:1"
+case "$(sb_in gate_defer_handoff_unmet)" in
+  *'push 전 검사를 다시 돌릴 세그먼트가 있습니다'*) ok "110h: 원소가 남은 런은 이월로 끝내지 못한다" ;;
+  *) bad "110h: 원소가 남은 런은 이월로 끝내지 못한다" "$(sb_in gate_defer_handoff_unmet)" ;;
+esac
+
+# 깨움 판정.
+age110h 900
+check "110h: 낮은 샘플 한두 번으로는 표식도 깨움도 없다" "$(wake110h low -60 0)" "11|표식없음|"
+g110h=''
+for s110h in 'low low high low low' 'low low none low low' 'low low edge low low'; do
+  printf '%s\n' $s110h > "$a110h/list"
+  g110h="$g110h$(wake110h seq -240 -180 -120 -60 0);"
+done
+check "110h: 높거나 읽히지 않는 샘플은 연속 수를 되돌린다" "$g110h" "11111|표식없음|;11111|표식없음|;11111|표식없음|;"
+check "110h: 60초보다 가까운 호출은 샘플로 세지 않는다" "$(wake110h low -100 -70 -41 -30 -1)" "11111|표식없음|"
+age110h 650
+check "110h: 600초 전에는 샘플을 재지 않는다" "$(wake110h low -180 -120 -60 0)" "1111|표식없음|"
+age110h 900
+check "110h: 이어진 세 샘플이 표식을 쓰고 깨운다" "$(wake110h low -120 -60 0)|$(next110h)|$(cut -d' ' -f1 "$SA_RUN/recheck-ready/RF.1")" \
+  "110|표식|낮은 부하가 3번 이어졌다 (RF)|재검사|$c110h"
+rm -f "$SA_RUN/recheck-ready/RF.1"
+age110h 7300
+check "110h: 7200초가 지나면 부하와 상관없이 깨운다" "$(wake110h high 0)" "0|표식없음|세그먼트 RF 의 시도가 끝난 지 7200초가 지났다"
+age110h 900
+g110h="$(C110H_MID='printf "%s\n" "- \`stage-result\` | 세그먼트=RF | 스테이지=RF | 종류=implement | 종료 코드=0 | 실행 버전=2 | 세션 id=s-2 | 부모=router-1 | 종단 부류=정상 완료" >> "$LEDGER"' wake110h high -60 0)"
+new110h "부하 대기 — 깨움"
+age110h 900
+c110h_mid="sed 's/커밋=/커밋 /' \"\$RUN_DIR/halt/RF#1.md\" > \"\$RUN_DIR/halt/x\"; mv \"\$RUN_DIR/halt/x\" \"\$RUN_DIR/halt/RF#1.md\""
+g110h="$g110h;$(C110H_MID="$c110h_mid" wake110h high -60 0)"
+check "110h: 기다리는 중 닫히거나 판정 불가가 된 원소는 깨운다" "$g110h" \
+  "10|표식없음|세그먼트 RF 의 재검사 원소가 닫혔다;10|표식없음|세그먼트 RF 의 재검사 원소가 판정 불가다"
+
+# 교대 대기 전체 — 세 폴링이 한 샘플씩 잰다.
+new110h "부하 대기 — 교대 대기"
+age110h 900
+printf -- '- `handoff` | 교대=1 | 사유=대기 | 재검사 대기=RF | prev=x\n' >> "$SA_LEDGER"
+o110h=$(CC_GATE_LOADAVG="$a110h/low" CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS=1 CC_GATE_RELAY_HOLD_TEST_SECONDS=90 sb_in eval '
+  GATE_RELAY_FP=fp; GATE_RELAY_STARTED=""; GATE_RELAY_SEAT_START=$(date -u +%s)
+  r=0; gate_relay_wait 2>&1 || r=$?; printf "rc=%s\n" "$r"')
+check "110h: 교대 대기가 재검사 세그먼트를 적고 낮은 부하에서 끝난다" \
+  "$(printf '%s\n' "$o110h" | { grep -c '교대 대기 — .* · 재검사 RF$' || true; })|$(printf '%s\n' "$o110h" | { grep -cF '교대 대기 끝 — 낮은 부하가 3번 이어졌다 (RF)' || true; })|$(printf '%s\n' "$o110h" | tail -1)|$(next110h)" \
+  "1|1|rc=0|재검사"
+
+# 사람 대기로 세지 않는다 — 고정 그래프 런과 상한 기록은 사람을 기다린다.
+new110h "부하 대기 — 미답 셈"
+check "110h: 부하 대기 기록은 미답 셈과 정지 뷰에서 빠진다" "$(out110h)" "0|빠짐"
+: > "$SA_RUN/fixed-graph"
+check "110h: 고정 그래프 런에서는 원소가 없고 미답 셈과 정지 뷰에 남는다" "$(next110h)|$(out110h)" "없음|1|남음"
+rm -f "$SA_RUN/fixed-graph"
+o110h=$(awk '
+  index($0, "**The halt record of a check that still fails.**") == 1 { on = 1 }
+  on && $0 == "```" { f++; if (f == 2) exit; next }
+  on && f == 1' "$repo_root/plugins/cc-cmds/skills/_common/fix-cycle.md")
+rec110h "커밋=$c110h" 'push 전 검사 실패 — g1'
+O110H="$o110h" awk '/^\*\*선택지\*\*: / { print "**선택지**:"; print ENVIRON["O110H"]; next } { print }' \
+  "$SA_RUN/halt/RF#1.md" > "$SA_RUN/halt/x" && mv "$SA_RUN/halt/x" "$SA_RUN/halt/RF#1.md"
+g110h="$(next110h)|$(out110h)|$(sb_in gate_halt_option_labels "$SA_RUN/halt/RF#1.md" | tr '\n' ';')"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 sag act --manifest "$SA_MANIFEST" --kind halt-answer --target main --segment RF --cutpoint 커밋 \
+  --surface 읽기 --snapshot-digest "$(SAH)" --rationale "픽스처 — 좌석의 답" \
+  -- "중단 기록=$SA_RUN/halt/RF#1.md" '선택지=원인 해소 후 다시 검사' '답한 주체=좌석' '근거=픽스처가 고름'
+g110h="$g110h|$([ "$rc" = 0 ] && printf 받힘 || printf 거절)"
+rfa_ans "$SA_RUN/halt/RF#1.md" '원인 해소 후 다시 검사'
+check "110h: 상한 기록은 원소를 세우지 않고 네 선택지로 사람을 기다린다" "$g110h|$rc" \
+  "없음|1|남음|원인 해소 후 다시 검사;이 세그먼트에서 고친다;무관으로 보고 push;세그먼트 park;|거절|0"
+rm -rf "$a110h"
+unset -f rec110h age110h mark110h new110h next110h disp110h hand110h ref110h wake110h out110h
+unset a110h s110h c110h l110h g110h p110h o110h c110h_mid
+
+# ---------------------------------------------------------------------------
 # 111. 스테이지의 기동 디렉터리 — 비홈 대상의 세그먼트 워크트리, 감사 워크트리, 리뷰전용의 메인 워크트리, 재부착, 소실 거절
 # --- section: 111 | group: tguard | covers: launch, gate_stage_launch_dir, gate_stage_launch_dir_record, gate_launch_stage, gate_launch_wait, gate_verb_supervise_stage | anchors: 111: 비홈 대상 스테이지는 그 대상의 세그먼트 워크트리에서 뜬다, 111: 그 스테이지의 지시 파일은 대상 훅 문단을 싣는다, 111: 홈 대상 스테이지는 파견한 디렉터리에서 뜬다, 111: 런 범위 감사 단계는 감사 워크트리에서 뜬다, 111: 리뷰전용 세그먼트 스테이지는 대상 메인 워크트리에서 뜨고 PR 헤드 트리의 훅을 따르지 않는다, 111: 재부착은 기록된 디렉터리를 쓰고 기록 없는 세션은 움직이지 않는다, 111: 체크아웃이 없으면 rc 127 이고 임대를 반납하며 시도 핀을 남기지 않는다, 111: WAIT 판정에서도 체크아웃이 없으면 rc 127 이고 대기 흔적을 남기지 않는다, 111: WAIT 갈래의 감독자는 기동 디렉터리를 받고 지시문을 그 안에서 합성한다, 111: 부여 뒤 기동 디렉터리가 사라지면 감독자는 준비 거절로 끝나고 흔적을 남기지 않는다 ---
 #
@@ -86217,6 +87071,136 @@ check "117g: 검사 스크립트가 환경에서 받는 이름은 모두 지우�
 rm -rf "$S117G"
 unset -f s117g_git s117g_at s117g_fetch s117g_run s117g_field s117g_has s117g_ran
 unset S117G s117g_n s117g_rc s117g_got s117g_names s117g_list s117g_miss s117g_v
+
+# ---------------------------------------------------------------------------
+# 117h. 무인 check-push 의 실패와 미완을 부하와 코드로 갈라 센다
+# --- section: 117h | group: static | covers: check-push, check-push-cause, tt_load_sample | anchors: 117h: 포화 중에 실패한 커밋은 부하로 세인다, 117h: 부하가 내려간 다음 실행은 앞선 실패 없이 통과해 도장을 찍는다, 117h: 낮은 부하의 실패는 코드다, 117h: 낮은 부하에서 잘린 시도는 코드로 세인다, 117h: 부하 다섯 번과 코드 세 번이 서로의 수를 바꾸지 않는다 ---
+#
+# 한 작은 레포의 목표 하나가 head 커밋에서만, 그리고 표지 파일이 있는 동안만 실패한다. 부하는
+# 대역이 낸다 — 8 코어에 20 은 포화이고 0.00 은 아니다. 상한까지의 셈은 check-push 를 여덟 번
+# 돌리지 않고, 끝 줄 없이 죽은 시도를 기록에 적은 뒤 `cause` 가 정산하게 해서 잰다.
+# ---------------------------------------------------------------------------
+S117H="$WORK/s117h"; rm -rf "$S117H"
+mkdir -p "$S117H/home" "$S117H/bin" "$S117H/run" "$S117H/work/scripts" "$S117H/work/tools" "$S117H/work/data" "$S117H/work/.github/workflows"
+S117H=$(cd -P "$S117H" && pwd)
+s117h_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR \
+    git -c user.name=test-gate -c user.email=test-gate@example.invalid -c commit.gpgsign=false \
+    -c init.defaultBranch=master "$@"
+}
+(
+  cd "$S117H/work" || exit 1
+  s117h_git init -q --bare "$S117H/origin.git"
+  s117h_git init -q
+  s117h_git remote add origin "$S117H/origin.git"
+  printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+  printf 'readme\n' > README.md
+  printf 'lint:\n\t@:\nreadme:\n\t@:\ncheck-cheap:\n\t@:\n' > Makefile
+  printf 'run/tools/a.sh\n' > goals.txt
+  printf 'jobs:\n  lint-and-readme:\n    runs-on: x\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+  cp "$repo_root/scripts/ci-paths.sh" scripts/ci-paths.sh
+  printf '경로\tlint\tdata/**\n' > scripts/ci-paths.tsv
+  printf 'a\n' > data/a.txt
+  printf 'cat data/a.txt\n[ ! -f data/head.txt ] || [ ! -e "%s/fail" ] || { echo "FAIL: a"; exit 1; }\n' "$S117H" > tools/a.sh
+  s117h_git add -A && s117h_git commit -q -m U && s117h_git branch -q u
+) > "$S117H/init.log" 2>&1
+cat > "$S117H/bin/tree-make" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do last="$a"; done
+case "$last" in
+  print-rest-goals) cat goals.txt ;;
+  run/tools/*) bash "${last#run/}" ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\n[ "$1" != --list ] || echo "s1 # t"\n' > "$S117H/bin/tree-gate"
+printf '#!/usr/bin/env bash\nexit 9\n' > "$S117H/bin/gh"
+chmod +x "$S117H/bin/tree-make" "$S117H/bin/tree-gate" "$S117H/bin/gh"
+# s117h_head <이름> — u 에서 갈라진 새 head 커밋. 체크아웃되고 s117h_sha 가 그 커밋이다.
+s117h_head() {
+  (
+    cd "$S117H/work" || exit 1
+    s117h_git checkout -q -b "$1" u
+    printf '%s\n' "$1" > data/head.txt
+    s117h_git add -A && s117h_git commit -q -m "$1"
+  ) > /dev/null 2>&1
+  s117h_sha=$(cd "$S117H/work" && s117h_git rev-parse HEAD)
+}
+# s117h_run <run|cause> [<이름>=<값>]… — 신선한 FETCH_HEAD 위의 무인 check-push. s117h_rc 와 $S117H/out.
+s117h_run() {
+  local verb="$1"
+  shift
+  s117h_rc=0
+  printf "%s\t\tbranch 'master' of %s\n" "$(cd "$S117H/work" && s117h_git rev-parse u)" \
+    "$S117H/origin.git" > "$S117H/work/.git/FETCH_HEAD"
+  (
+    for v in $(compgen -e); do
+      case "$v" in CC_PIPELINE_*|CHECK_PUSH_*|CC_CHECK_PUSH_*|CC_TEST_TREE_*|CC_TEST_SLOT*) unset "$v" ;; esac
+    done
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES ORCH_ROOT
+    cd "$S117H/work" || exit 2
+    exec env HOME="$S117H/home" CC_PIPELINE_RUN_ID=t117h CC_PIPELINE_RUN_DIR="$S117H/run" CC_PIPELINE_SEGMENT=S \
+      CHECK_PUSH_JOBS=2 CHECK_PUSH_REUSE=0 CHECK_PUSH_GOALS=run/tools/a.sh CC_TEST_SLOTS=0 \
+      CC_CHECK_PUSH_LOAD_SAMPLE="0.00 8" CC_CHECK_PUSH_REQUIRED_CONTEXTS=없음 CC_CHECK_PUSH_KEEP=0 \
+      CC_TEST_TREE_MAKE="$S117H/bin/tree-make" CC_TEST_TREE_GATE="$S117H/bin/tree-gate" CC_TEST_TREE_GH="$S117H/bin/gh" \
+      "$@" bash "$repo_root/scripts/check-push.sh" "$verb"
+  ) < /dev/null > "$S117H/out" 2>&1 || s117h_rc=$?
+}
+# s117h_count — 원인 셈 줄의 「커밋이 맞는가|마지막|코드|부하」.
+s117h_count() {
+  sed -n "s/^check-push: 원인 셈 — 커밋=$s117h_sha · 마지막=\(.*\) · 코드=\(.*\) · 부하=\(.*\) · 포화 샘플=.*/\1|\2|\3/p" "$S117H/out"
+}
+s117h_item() { sed -n "s#^check-push: 원인 — $1: \([^ ]*\) · .*#\1#p" "$S117H/out"; }
+s117h_field() {
+  local f
+  f=$(find "$S117H/work/.git/cc-cmds-check-push" -type f ! -name '.stamp.*' 2>/dev/null | sed -n '1p')
+  if [ -n "$f" ]; then sed -n "s/^$1=//p" "$f"; else printf 도장없음; fi
+}
+
+s117h_head h1
+: > "$S117H/fail"
+s117h_run run CC_CHECK_PUSH_LOAD_SAMPLE="20 8"
+check "117h: 포화 중에 실패한 커밋은 부하로 세인다" \
+  "$s117h_rc|$(s117h_count)|$(s117h_item run/tools/a.sh)|$(s117h_field 부하실패)" "1|부하|0/3|1/5|부하|도장없음"
+rm -f "$S117H/fail"
+s117h_run run
+check "117h: 부하가 내려간 다음 실행은 앞선 실패 없이 통과해 도장을 찍는다" \
+  "$s117h_rc|$(grep -c '앞선 실패' "$S117H/out" || true)|$(grep -c -x -F 'check-push: 부하 실패 뒤 통과 — run/tools/a.sh' "$S117H/out" || true)|$(s117h_field 앞선실패)|$(s117h_field 부하실패)" \
+  "0|0|1|없음|run/tools/a.sh"
+s117h_run cause
+check "117h: 통과한 커밋의 부하 셈은 그대로다" "$s117h_rc|$(s117h_count)" "0|통과|0/3|1/5"
+
+s117h_head h2
+: > "$S117H/fail"
+s117h_run run
+check "117h: 낮은 부하의 실패는 코드다" "$s117h_rc|$(s117h_count)|$(s117h_item run/tools/a.sh)" "1|코드|0/3|0/5|코드"
+rm -f "$S117H/fail"
+
+# s117h_cut <번호> <포화|비포화> — 그 부하에서 끝 줄 없이 죽은 시도 하나를 적고 정산시킨다.
+true &
+s117h_dead=$!
+wait "$s117h_dead" 2>/dev/null || true
+s117h_cut() {
+  local at f="$S117H/work/.git/cc-cmds-check-push-cause/$s117h_sha"
+  at=$(date +%s)
+  printf '시도\t%s-%s\tt117h\t%s\t%s\n샘플\t%s-%s\t%s\t진행\t1\t%s\t본실행\n' \
+    "$1" "$1" "$at" "$s117h_dead" "$1" "$1" "$at" "$2" >> "$f"
+  s117h_run cause
+}
+s117h_cut 1 비포화
+check "117h: 낮은 부하에서 잘린 시도는 코드로 세인다" "$s117h_rc|$(s117h_count)|$(s117h_item 미완)" "0|코드|1/3|0/5|코드"
+s117h_got=""; s117h_n=1
+for s117h_s in 포화 비포화 포화 포화 비포화 포화 포화; do
+  s117h_n=$((s117h_n + 1))
+  s117h_cut "$s117h_n" "$s117h_s"
+  s117h_got="$s117h_got$(s117h_count) "
+done
+check "117h: 부하 다섯 번과 코드 세 번이 서로의 수를 바꾸지 않는다" "$s117h_got" \
+  "부하|1/3|1/5 코드|2/3|1/5 부하|2/3|2/5 부하|2/3|3/5 코드|3/3|3/5 부하|3/3|4/5 부하|3/3|5/5 "
+rm -rf "$S117H"
+unset -f s117h_git s117h_head s117h_run s117h_count s117h_item s117h_field s117h_cut
+unset S117H s117h_sha s117h_rc s117h_dead s117h_got s117h_n s117h_s
 
 # ---------------------------------------------------------------------------
 # 118. 지난 다섯 세그먼트의 변경 파일에서 유도한 목표가 그들이 CI 에서 처음 실패한 목표를 담는다

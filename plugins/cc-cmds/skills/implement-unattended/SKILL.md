@@ -243,6 +243,12 @@ A conflict whose resolution would change behaviour the design document's binding
 
   **Re-attached with `선언 밖 수정 허용`**, fix only the file the record's `**원인 경로**` names, run the checks that reach that file, and commit and push the segment branch the way the inside-cause branch above does, then end. The other three answers do not re-attach this session: the gate opens the rerun round, judges the merge by the accepted checks, or parks the segment.
 
+**A `재검사: <sha>` line reruns a check, not a scope directive, and takes neither process:**
+
+1. HEAD is clean at `<sha>`, and the `기록:` record gives `이어 갈 일=`, `절=`, `목표=` (`없음` = empty) in `**관측 상세**`; else halt `precondition-failed` with what you read.
+2. Fetch the base; run the pre-push check once with only those sections and goals (`_common/fix-cycle.md`).
+3. Passed → copy every `부하 실패 뒤 통과 — <항목>` and `무관 실패 — …` line verbatim onto the `**시험 범위**` line, push, finish per `이어 갈 일`. Else read **How the pre-push check ended** there; edit only on cause `코드`.
+
 A fix that would change behaviour the design document's binding tier fixes is CFI-U3's case, not this one's.
 
 ---
