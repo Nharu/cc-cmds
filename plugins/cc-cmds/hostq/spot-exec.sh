@@ -976,7 +976,7 @@ sx_pieces() {
   done
 }
 
-# 0 when $1 is a relative path that names a file and does not climb.
+# 0 when $1 is a relative path with no `..` component and no slash at its end.
 sx_path_ok() {
   case "$1" in ''|/*|*/) return 1 ;; esac
   case "/$1/" in */../*) return 1 ;; esac
