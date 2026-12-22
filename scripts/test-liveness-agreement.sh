@@ -53,8 +53,9 @@ CHECKS="$repo_root/plugins/cc-cmds/orchestrator/checks.sh"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-liveness-agree.XXXXXX")
 XDG_STATE_HOME="$WORK/state"
-export XDG_STATE_HOME
-mkdir -p "$XDG_STATE_HOME"
+FLEET_PACE_ROOT="$WORK/pace"
+export XDG_STATE_HOME FLEET_PACE_ROOT
+mkdir -p "$XDG_STATE_HOME" "$FLEET_PACE_ROOT/busy"
 trap 'fx_reap; rm -rf "$WORK"' EXIT
 
 # The watcher's banners must not reach a person from a test run.
@@ -633,7 +634,7 @@ else
   fx_mkrun st-pend; fx_segment S1 실행중; fx_approval A1 대기; fx_heartbeat 0 5
   st_case "열린 승인" "승인대기"
   fx_mkrun st-pend-closed; fx_segment S1 실행중; fx_approval A1 대기; fx_approval A1 승인
-  fx_heartbeat 0 5
+  fx_shift_live; fx_heartbeat 0 5
   st_case "닫힌 승인은 대기로 세지 않는다" "진행중"
   fx_mkrun st-done; fx_segment S1 실행중; fx_done
   st_case "done 파일" "종단"
@@ -642,12 +643,16 @@ else
   st_case "모든 세그먼트가 종단" "종단"
   fx_mkrun st-blocked; fx_segment S1 머지됨; fx_done
   fx_blocked '강제 표면 이동' 불명; fx_heartbeat 0 5
-  st_case "미해소 런 막힘이 done 을 이긴다" "진행중"
+  st_case "미해소 런 막힘이 done 을 이긴다" "정지경고"
   fx_mkrun st-unblocked; fx_segment S1 머지됨
   fx_blocked '자동 채택 미달' 불명; fx_blocked '자동 채택 미달' 해소
   st_case "해소된 막힘은 종단을 막지 않는다" "종단"
   fx_mkrun st-going; fx_segment S1 실행중; fx_heartbeat 0 5
-  st_case "하트비트 성장 안" "진행중"
+  st_case "하트비트 성장 안이어도 산 것이 없다" "정지경고"
+  fx_shift_live
+  st_case "하트비트 성장 안이고 교대가 산다" "진행중"
+  fx_heartbeat 0 7200
+  st_case "포기 임계 너머여도 교대가 산다" "진행중"
   fx_mkrun st-stall; fx_segment S1 실행중; fx_heartbeat 0 600
   st_case "정지 임계 너머" "정지경고"
   fx_mkrun st-abandon; fx_segment S1 실행중; fx_heartbeat 0 7200
@@ -661,7 +666,7 @@ else
   fx_mkrun st-apply-wait
   fx_row 'segment' "id=S1" "상태=머지됨" "적용=대기" "워크트리=$FX_RUN_DIR"
   fx_heartbeat 0 5
-  st_case "머지됨이지만 적용=대기" "진행중"
+  st_case "머지됨이지만 적용=대기" "정지경고"
   fx_mkrun st-apply-done
   fx_row 'segment' "id=S1" "상태=머지됨" "적용=완료" "워크트리=$FX_RUN_DIR"
   fx_heartbeat 0 5
@@ -670,15 +675,19 @@ else
   # A STAGE WAITING FOR AN ACCOUNT HAS NO PID FILE, only `<key>.waiting`, and
   # `cc_run_state` folds a fresh one into its live count. Each case below sits
   # on a ledger whose growth clock is past the stall threshold, so a port that
-  # skips the waiter answers 정지경고 where the shell answers 도는중. The wake
+  # skips the waiter answers 정지경고 where the shell answers 도는중. A waiter
+  # that is not counted fresh keeps its run at 진행중 while its holder lives, and
+  # the last case takes that holder away. The wake
   # reading is taken off the host seam: on a machine that woke a minute ago the
   # stale marker would be fresh by its wake time, and the case would stop
   # testing what its name says.
   ag_waiter() {
-    # ag_waiter <key> <갱신 age> <시도> <계보> — a marker held by a live process.
+    # ag_waiter <key> <갱신 age> <시도> <계보> — a marker held by a live process,
+    # whose pid is left in AG_WAIT_PID.
     local pid fp
     wait_holder >/dev/null 2>&1 &
     pid=$!
+    AG_WAIT_PID=$pid
     FX_PIDS="${FX_PIDS:-}$pid "
     fp=$(LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//')
     printf '보유자=%s\n지문=%s\n기록자=게이트\n계보=%s\n그룹=-\n까지=-\n갱신=%s\n종류=implement\n시도=%s\n' \
@@ -691,15 +700,17 @@ else
   st_case "신선한 대기자" "도는중"
   fx_mkrun st-wait-stale; fx_segment W1 실행중; fx_heartbeat 0 600
   ag_waiter W1 100000 1 'B:W1#1'
-  st_case "갱신이 멈춘 대기자는 신선하지 않다" "정지경고"
+  st_case "갱신이 멈춘 대기자는 신선하지 않고 보유자가 산다" "진행중"
   fx_mkrun st-wait-result; fx_segment W1 실행중; fx_heartbeat 0 600
   fx_row 'stage-result' "세그먼트=W1" "스테이지=W1" "종류=implement" "종료 코드=0" "실행 버전=1"
   ag_waiter W1 5 1 'B:W1#1'
-  st_case "그 시도의 stage-result 가 있으면 대기자가 아니다" "정지경고"
+  st_case "그 시도의 stage-result 가 있으면 신선한 대기자가 아니다" "진행중"
   fx_mkrun st-wait-blocked; fx_segment W1 실행중; fx_heartbeat 0 600
   fx_row 'blocked' "대상=-" "스코프=act" "원인=불명" "사유=픽스처" "계보=B:W1#1"
   ag_waiter W1 5 1 'B:W1#1'
-  st_case "같은 계보의 blocked 행이 있으면 대기자가 아니다" "정지경고"
+  st_case "같은 계보의 blocked 행이 있으면 신선한 대기자가 아니다" "진행중"
+  kill "$AG_WAIT_PID" 2>/dev/null; wait "$AG_WAIT_PID" 2>/dev/null
+  st_case "그 보유자가 끝나면 산 것이 없다" "정지경고"
   fx_mkrun st-wait-lin-prefix; fx_segment W1 실행중; fx_heartbeat 0 600
   fx_row 'blocked' "대상=-" "스코프=act" "원인=불명" "사유=픽스처" "계보=B:W1#10"
   ag_waiter W1 5 1 'B:W1#1'
@@ -710,7 +721,9 @@ else
   # every case below sits past the abandon threshold: a port that skips the
   # relay answers 버려짐 where the shell answers 도는중. The no-clock case has
   # no heartbeat and no ledger, so the server path's post-hoc 버려짐 override is
-  # crossed too. The stopped, the dead and the overdue relay are the controls.
+  # crossed too. The stopped, the dead and the overdue relay are the controls:
+  # the stopped and the overdue one are processes that live, so their runs are
+  # 진행중 and not 도는중, and the dead one leaves nothing alive.
   ag_relay() {
     # ag_relay <refreshed age> <stages> [fingerprint override] — a relay record
     # held by a live process, in the gate's line order.
@@ -729,7 +742,7 @@ else
   st_case "신선한 릴레이" "도는중"
   fx_mkrun st-relay-stale; fx_segment S1 실행중; fx_heartbeat 0 7200
   ag_relay 1000 -
-  st_case "갱신이 멈춘 릴레이는 유효하지 않다" "버려짐"
+  st_case "갱신이 멈춘 릴레이는 유효하지 않고 프로세스가 산다" "진행중"
   fx_mkrun st-relay-dead; fx_segment S1 실행중; fx_heartbeat 0 7200
   ag_relay 5 - "Mon Jan  1 00:00:00 2001"
   st_case "지문이 어긋난 릴레이는 유효하지 않다" "버려짐"
@@ -740,7 +753,7 @@ else
   ag_relay 5 S9
   printf '%s\tst:S9\t%s\n' "$(sed -n 's/^started=//p' "$FX_RUN_DIR/relay.live")" \
     "$(( $(date -u +%s) - 1000 ))" > "$FX_RUN_DIR/watch.relay-seen"
-  st_case "후속 없이 오래 선 깨움 조건이 있으면 유효하지 않다" "버려짐"
+  st_case "후속 없이 오래 선 깨움 조건이 있으면 유효하지 않고 프로세스가 산다" "진행중"
   fx_mkrun st-relay-noclock; fx_segment S1 실행중; ag_relay 5 -
   rm -f "$FX_LEDGER"
   st_case "시계가 없어도 유효한 릴레이는 덮어쓰기를 지난다" "도는중"
@@ -767,7 +780,7 @@ else
   fx_row 'blocked' "대상=cc-cmds" "스코프=cone" "원인=불명" "사유=마감 정지" \
     "근거=계보=B:STEP1#1 마감" "앵커 세그먼트=STEP1"
   fx_heartbeat 0 5
-  st_case "스텝 앵커 cone 막힘이 종단을 막는다" "진행중"
+  st_case "스텝 앵커 cone 막힘이 종단을 막는다" "정지경고"
   fx_mkrun st-cone-released; fx_segment S1 머지됨
   fx_row 'blocked' "대상=cc-cmds" "스코프=cone" "원인=불명" "사유=마감 정지" \
     "근거=계보=B:STEP1#1 마감" "앵커 세그먼트=STEP1"
@@ -779,7 +792,7 @@ else
     "근거=계보=B:STEP1#1 마감" "앵커 세그먼트=STEP1"
   fx_row 'stage-wait' "교대=1" "계보=B:STEP1#1" "그룹=-" "근거=fifo-yield"
   fx_heartbeat 0 5
-  st_case "같은 시도는 스텝 cone 을 풀지 않는다" "진행중"
+  st_case "같은 시도는 스텝 cone 을 풀지 않는다" "정지경고"
   # A termination clause's evidence request anchors its cone on `clause-<id>`,
   # which names no segment and no step: it waits on a person for one clause,
   # and the run is held by that unsettled clause, not by the fold.
@@ -809,7 +822,7 @@ else
   fx_mkrun st-reason-prefix; fx_segment S1 머지됨
   fx_blocked '막힘' 불명; fx_blocked '막힘 추가' 해소
   fx_heartbeat 0 5
-  st_case "사유 막힘 추가의 해소가 막힘을 풀지 않는다" "진행중"
+  st_case "사유 막힘 추가의 해소가 막힘을 풀지 않는다" "정지경고"
 
   # THE GRADE TOKENS ARE READ OFF `cc_run_grade`, not listed here. A list
   # written by hand is complete on the day it is written: it missed 정산중,
@@ -906,10 +919,11 @@ ag_shift_live() {
 }
 
 # Fixture C — the settlement window: marker, one merged segment, no `done`, a
-# ledger that grew a moment ago.
+# ledger that grew a moment ago, and the shift that settles the clauses.
 fx_mkrun 20261010-0000000c; fx_ledger_path; fx_session_index sess-c 20261010-0000000c
 fx_segment S1 머지됨
 printf '1\n' > "$FX_RUN_DIR/ends-on-done"
+ag_shift_live "$FX_RUN_DIR"
 fx_heartbeat 0 5
 RD_C="$FX_RUN_DIR"; LG_C="$FX_LEDGER"
 check "C 상태 독자 — 정산 창은 정산중이다" "$(read_statusline sess-c)" "정산중"
@@ -921,6 +935,16 @@ check "C 폴러 독자 — 끝나지 않았다" "$(read_poller "$RD_C" "$LG_C")"
 if command -v python3 >/dev/null 2>&1; then
   check "C 포트 독자 — 정산중이다" "$(port state "$RD_C" "$LG_C")" "정산중"
   check "C 모델 독자 — 정산중이다" "$(port model-state "$RD_C")" "정산중"
+fi
+# The same window with nothing at work in it is a stop, not a settlement.
+kill "$AG_SHIFT_PID" 2>/dev/null; wait "$AG_SHIFT_PID" 2>/dev/null
+check "C′ 상태 독자 — 정산 창에 산 것이 없으면 스테이지 0 줄이다" "$(read_statusline sess-c)" "0"
+check "C′ 리퍼 독자 — 정지경고다" "$(read_reaper "$RD_C" "$LG_C")" "정지경고"
+check "C′ 지표 독자 — 열린 런이다" "$(read_metrics "$RD_C" "$LG_C")" "열린 런"
+check "C′ 폴러 독자 — 끝나지 않았다" "$(read_poller "$RD_C" "$LG_C")" "끝나지 않음"
+if command -v python3 >/dev/null 2>&1; then
+  check "C′ 포트 독자 — 정지경고다" "$(port state "$RD_C" "$LG_C")" "정지경고"
+  check "C′ 모델 독자 — 정지경고다" "$(port model-state "$RD_C")" "정지경고"
 fi
 
 # Fixture D — the done-tail: marker, `done`, and the shift that wrote it still
@@ -959,18 +983,18 @@ fi
 # (`--stall 1200`, default abandon).
 #
 # THE EXPECTED VALUE IS WRITTEN FROM THE RULE, not from the function. Without
-# the marker every shape reads as it did before the marker existed: the derived
-# conjunction or `done` ends the run, and otherwise the age ladder. With the
-# marker, `done` ends it only once no shift is alive, the derived conjunction
-# opens 정산중 on the same age ladder, and anything still open walks the ladder
-# as before. A run-scope block puts every shape on the ladder.
+# the marker the derived conjunction or `done` ends the run. With the marker,
+# `done` ends it only once no shift is alive, and the derived conjunction opens
+# the settlement window, whose word for a run at work is 정산중. A run-scope
+# block keeps every shape from both. What has not ended is judged on the shift
+# alone: with it the run is at work at every age, and without it nothing is
+# alive — 버려짐 past the abandon mark and 정지경고 at every age below it, the
+# caller's stall threshold included.
 # ---------------------------------------------------------------------------
 st_expect() {
-  # st_expect <marker y|n> <done y|n> <shift y|n> <nonterm 0|1> <age> <blocked y|n> <stall>
-  local ladder fresh=진행중
-  if [ "$5" -ge 3600 ]; then ladder=버려짐
-  elif [ "$5" -ge "$7" ]; then ladder=정지경고
-  else ladder=fresh; fi
+  # st_expect <marker y|n> <done y|n> <shift y|n> <nonterm 0|1> <age> <blocked y|n>
+  local quiet=정지경고 fresh=진행중
+  [ "$5" -ge 3600 ] && quiet=버려짐
   if [ "$6" = n ]; then
     if [ "$1" = n ]; then
       if [ "$2" = y ] || [ "$4" = 0 ]; then printf '종단'; return 0; fi
@@ -982,7 +1006,7 @@ st_expect() {
       [ "$4" = 0 ] && fresh=정산중
     fi
   fi
-  if [ "$ladder" = fresh ]; then printf '%s' "$fresh"; else printf '%s' "$ladder"; fi
+  if [ "$3" = y ]; then printf '%s' "$fresh"; else printf '%s' "$quiet"; fi
 }
 
 wait_holder >/dev/null 2>&1 & ST_PID=$!
@@ -1006,7 +1030,7 @@ for st_a in 0 200 4000; do for st_b in n y; do
   fx_heartbeat 0 "$st_a"
   st_case="표지=$st_m done=$st_d 교대=$st_s 비종단=$st_n 나이=$st_a 막힘=$st_b"
   st_got=$(cc_run_state "$FX_RUN_DIR" "$FX_LEDGER" 180 3600)
-  st_want=$(st_expect "$st_m" "$st_d" "$st_s" "$st_n" "$st_a" "$st_b" 180)
+  st_want=$(st_expect "$st_m" "$st_d" "$st_s" "$st_n" "$st_a" "$st_b")
   [ "$st_got" = "$st_want" ] || { st_bad=$((st_bad + 1)); bad "상태표 (180 3600) $st_case" "got '$st_got', want '$st_want'"; }
   if [ "$st_port" = yes ]; then
     st_pn=$((st_pn + 1))
@@ -1014,7 +1038,7 @@ for st_a in 0 200 4000; do for st_b in n y; do
     [ "$st_py" = "$st_got" ] || { st_pbad=$((st_pbad + 1)); bad "상태표 포트 (180 3600) $st_case" "port '$st_py', shell '$st_got'"; }
   fi
   st_got=$(cc_run_state "$FX_RUN_DIR" "$FX_LEDGER" 1200)
-  st_want=$(st_expect "$st_m" "$st_d" "$st_s" "$st_n" "$st_a" "$st_b" 1200)
+  st_want=$(st_expect "$st_m" "$st_d" "$st_s" "$st_n" "$st_a" "$st_b")
   [ "$st_got" = "$st_want" ] || { st_bad=$((st_bad + 1)); bad "상태표 (1200) $st_case" "got '$st_got', want '$st_want'"; }
   if [ "$st_port" = yes ]; then
     st_pn=$((st_pn + 1))
@@ -1027,6 +1051,168 @@ check "상태표가 실제로 96 사례를 돌았다" "$st_i" "96"
 if [ "$st_port" = yes ]; then
   check "상태표 192 판독에서 포트가 셸과 어긋난 수" "$st_pbad" "0"
   check "포트가 상태표의 판독 192 개를 실제로 돌았다" "$st_pn" "192"
+fi
+
+# ---------------------------------------------------------------------------
+# WHETHER A RUN IS ALIVE, read by the four displays that say it.
+#
+# One fixture per basis of `cc_run_liveness`, each with a ledger 5000 seconds
+# old, past every threshold a display has. The verdict is read as the function
+# prints it, as the watcher publishes it (`생존=`), as the status line's field
+# row carries it and as the dashboard's port answers, and the three state
+# readings are taken beside them.
+#
+# THE FIELD ROW'S COLUMN IS NOT ALWAYS THE VERDICT, and the table says where: a
+# token settled before liveness was asked — a live stage, a fresh waiter, an
+# ended run, an open approval — leaves `-` there.
+#
+# THE WATCHER RUNS LAST, because its heartbeat carries a growth clock that the
+# other readings would then take.
+# ---------------------------------------------------------------------------
+ba_pid() {
+  # ba_pid — a live process with no fingerprint recorded; its pid in FX_LAST_PID.
+  fx_stage_live fx-bare
+  rm -f "$FX_RUN_DIR/fx-bare.pid" "$FX_RUN_DIR/fx-bare.start"
+}
+ba_make() {
+  # ba_make <case> — the evidence of one basis on the current run.
+  case "$1" in
+    stage) fx_stage_live S1 ;;
+    supervisor) fx_supervisor_live S1 ;;
+    stage:unpaired) fx_stage_unverifiable S1; rm -f "$FX_RUN_DIR/S1.start" ;;
+    shift.live) fx_shift_live ;;
+    shift.live:unpaired) ba_pid; printf '%s\n' "$FX_LAST_PID" > "$FX_RUN_DIR/shift.live" ;;
+    shift.launcher)
+      fx_shift_live
+      { printf '\n\n'; cat "$FX_RUN_DIR/shift.live"; } > "$FX_RUN_DIR/shift.tmp"
+      mv "$FX_RUN_DIR/shift.tmp" "$FX_RUN_DIR/shift.live" ;;
+    supervised) mkdir -p "$FX_RUN_DIR/apply"; fx_supervisor_live apply/S1 ;;
+    busy) fx_busy_live ;;
+    relay:stages) fx_relay_live 5000 stages=S9 ;;
+    relay:defer) fx_relay_live 5000 defer=1 ;;
+    relay:없음) fx_relay_live 5000 stages=- ;;
+    relay:unpaired) ba_pid; printf '%s\n\nci=12\n' "$FX_LAST_PID" > "$FX_RUN_DIR/relay.live" ;;
+    waiting:holder) fx_waiting_live W1 100000 ;;
+    waiting) fx_waiting_live W1 5 ;;
+    failover) fx_row '계정 이전' "기록=픽스처" "결과=대기" "재개 시각=2099-01-01T00:00:00Z" ;;
+    relay:reset) fx_relay_live 5000 reset=4070908800 ;;
+    relay:resume) fx_relay_live 5000 resume=7 ;;
+    relay:ci) fx_relay_live 5000 ci=12 ;;
+    승인:1) fx_approval A1 대기 ;;
+    정지기록:1) mkdir -p "$FX_RUN_DIR/halt"; printf '# 중단 기록\n' > "$FX_RUN_DIR/halt/S1.md" ;;
+    없음) : ;;
+    done) fx_done ;;
+    원장종단) fx_segment S1 머지됨 ;;
+  esac
+}
+if ! command -v python3 >/dev/null 2>&1; then
+  bad "생존 근거 대조" "python3 를 찾지 못했다 — 포트를 견줄 수 없다"
+else
+  ag_host_saved=${ORCH_HOST_OS-}
+  ORCH_HOST_OS=Linux; export ORCH_HOST_OS
+  ba_i=0
+  # <근거>|<판별>|<필드 행의 칸>|<상태 토큰>
+  # The table comes in on descriptor 3, so nothing the loop starts can read it.
+  while IFS='|' read -r ba_b ba_v ba_c ba_s <&3; do
+    [ -n "$ba_b" ] || continue
+    ba_i=$((ba_i + 1))
+    fx_mkrun "ba-$ba_i"; fx_ledger_path; fx_session_index "sess-ba-$ba_i" "ba-$ba_i"
+    fx_segment S1 실행중
+    ba_make "$ba_b"
+    fx_age_file "$FX_LEDGER" 5000
+    ba_now=$(date -u +%s)
+    ba_sh=$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | cut -f1,2 | tr '\t' ' ')
+    ba_py=$(port port liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | tr '\t' ' ')
+    ba_line=$(fx_statusline_stdin "sess-ba-$ba_i" | CC_SL_PANE_FIELDS=1 bash "$SL")
+    ba_col=$(printf '%s\n' "$ba_line" | awk -F'\t' '$1 == "cc-sl" { print $10; exit }')
+    ba_st=$(shell_state "$FX_RUN_DIR" "$FX_LEDGER")/$(port state "$FX_RUN_DIR" "$FX_LEDGER")/$(port model-state "$FX_RUN_DIR")
+    bash "$WATCH" --run-dir "$FX_RUN_DIR" --ledger "$FX_LEDGER" --once >/dev/null 2>&1
+    ba_hb=$(sed -n 's/.* · 생존=\([^ ]*\)$/\1/p' "$FX_RUN_DIR/watch.heartbeat" 2>/dev/null)
+    check "생존 근거 $ba_b — 판별·포트·하트비트·필드 행·상태가 한 답이다" \
+      "$ba_sh, $ba_py, $ba_hb, $ba_col, $ba_st" "$ba_v $ba_b, $ba_v $ba_b, $ba_v, $ba_c, $ba_s/$ba_s/$ba_s"
+    case "$ba_v" in
+      스테이지|직접작업|할당량대기|CI대기)
+        case "$ba_line" in
+          "⚠"*|"⊘"*) bad "생존 근거 $ba_b — 5000초 조용해도 경고 줄이 아니다" "'${ba_line%%$'\n'*}'" ;;
+          "⟳"*) ok "생존 근거 $ba_b — 5000초 조용해도 경고 줄이 아니다" ;;
+          *) bad "생존 근거 $ba_b — 5000초 조용해도 경고 줄이 아니다" "런 줄이 아니다: '${ba_line%%$'\n'*}'" ;;
+        esac ;;
+    esac
+  done 3<<'BASES'
+stage|스테이지|-|도는중
+supervisor|스테이지|스테이지|도는중
+stage:unpaired|스테이지|스테이지|도는중
+shift.live|직접작업|직접작업|진행중
+shift.live:unpaired|직접작업|직접작업|진행중
+shift.launcher|직접작업|직접작업|진행중
+supervised|직접작업|직접작업|진행중
+busy|직접작업|직접작업|진행중
+relay:stages|직접작업|직접작업|진행중
+relay:defer|직접작업|직접작업|진행중
+relay:없음|직접작업|직접작업|진행중
+relay:unpaired|직접작업|직접작업|진행중
+waiting:holder|직접작업|직접작업|진행중
+waiting|할당량대기|-|도는중
+failover|할당량대기|할당량대기|진행중
+relay:reset|할당량대기|할당량대기|진행중
+relay:resume|할당량대기|할당량대기|진행중
+relay:ci|CI대기|CI대기|진행중
+승인:1|사람대기|-|승인대기
+정지기록:1|사람대기|사람대기|버려짐
+없음|죽음|죽음|버려짐
+done|종단|-|종단
+원장종단|종단|-|종단
+BASES
+  check "생존 근거 대조가 실제로 23 근거를 돌았다" "$ba_i" "23"
+
+  # A ledger that is gone leaves only the function and the port an answer to
+  # give; the watcher and the status line have no line for such a run.
+  fx_mkrun ba-noledger; rm -f "$FX_LEDGER"
+  ba_now=$(date -u +%s)
+  check "생존 근거 원장없음 — 포트가 셸과 같은 불명을 낸다" \
+    "$(port port liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now")" \
+    "$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | cut -f1,2)"
+  check "생존 근거 원장없음 — 그 답이 불명이다" \
+    "$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$ba_now" | cut -f1)" "불명"
+  if [ -n "$ag_host_saved" ]; then ORCH_HOST_OS=$ag_host_saved; else unset ORCH_HOST_OS; fi
+
+  # THE EFFECTIVE DEADLINE, the port's against the shell's. The port tells a
+  # manifest that states no deadline from one that does not read; the shell
+  # answers 1 for both, so that is what the pair is held to.
+  de_man="$WORK/deadline.plan.md"
+  de_case() {
+    # de_case <설명> <기대 상태> — the current $de_man against the current run.
+    local sh rc=0 py want
+    sh=$(cc_run_deadline_epoch "$FX_RUN_DIR" "$de_man") || rc=$?
+    py=$(port port deadline "$FX_RUN_DIR" "$de_man")
+    if [ "$2" = 있음 ]; then want="0 $sh"; else want="1 -"; fi
+    check "실효 마감 $1 — 포트의 상태가 $2 다" "${py%%$'\t'*}" "$2"
+    check "실효 마감 $1 — 포트의 값이 셸의 종료 코드·출력과 맞는다" "$rc ${py#*$'\t'}" "$want"
+  }
+  de_manifest() {
+    # de_manifest [<마감 값>] — a manifest whose `## 인가` states it, with other
+    # deadlines outside that section; with no argument the section has none.
+    { printf '# 매니페스트\n\n**벽시계 마감**: 1999-01-01T00:00:00Z\n\n## 인가\n'
+      [ "$#" -eq 0 ] || printf '**벽시계 마감**: %s\n' "$1"
+      printf '\n## 대상\n**벽시계 마감**: 1998-01-01T00:00:00Z\n'; } > "$de_man"
+  }
+  fx_mkrun ba-deadline
+  for de_v in 2026-12-22T09:00:00Z 2026-12-22T09:00:00+09:00 2026-12-22T09:00:00-03:30 2026-12-22T09:00:00; do
+    de_manifest "$de_v"; de_case "$de_v" 있음
+  done
+  for de_v in 없음 '(없음)'; do de_manifest "$de_v"; de_case "$de_v" 없음; done
+  de_manifest; de_case "인가 안에 마감 줄이 없음" 없음
+  for de_v in '내일 아침' 2026-12-22T09:00:00+0900 2026-13-40; do
+    de_manifest "$de_v"; de_case "$de_v" 판독실패
+  done
+  de_manifest 2026-12-22T09:00:00Z
+  de_launch='schema=cc-run-launch v1\nauthorized_at=2026-12-21T00:00:00Z\nlaunched_at=2026-12-21T00:02:00Z\nshift_s=120\nclass=무인'
+  printf "$de_launch\n" > "$FX_RUN_DIR/launch"
+  de_case "기동 기록의 이월 120초" 있음
+  check "실효 마감 — 이월이 실제로 더해진다" "$(cc_run_deadline_epoch "$FX_RUN_DIR" "$de_man")" \
+    "$(( $(cc_iso_to_epoch 2026-12-22T09:00:00Z) + 120 ))"
+  printf "$de_launch" > "$FX_RUN_DIR/launch"
+  de_case "마지막 줄바꿈이 없는 기동 기록" 판독실패
 fi
 
 # ---------------------------------------------------------------------------
@@ -1172,6 +1358,37 @@ printf '# 중단 기록\n**분류**: precondition-failed\n**관측 상세**: 게
 printf '# 중단 기록\n**분류**: precondition-failed\n**관측 상세**: 게이트 기록=%s, 그 기록에 답한다.\n' \
   "$FX_RUN_DIR/halt/shift/S1#1.md" > "$FX_RUN_DIR/halt/S1#5.md"
 ua_case "유휴 I‴ 이식 (백틱으로 감싼 포인터와 쉼표로 끝나는 포인터도 게이트 기록의 답으로 닫힘)" 1
+
+# A PUSH CHECK'S WAIT FOR THE HOST'S LOAD ASKS NO PERSON ANYTHING, in a run the
+# routing shift serves. A run the fixed-graph driver entered has no shift to
+# send the stage again, and there the same record waits for a person. Without
+# this rule in the port, a run held by nothing else would read 죽음 to the shell
+# and 사람대기 to the dashboard.
+if command -v python3 >/dev/null 2>&1; then
+  id_mkrun 20261012-00000016 90000
+  mkdir -p "$FX_RUN_DIR/halt"
+  lw_pair() {
+    # lw_pair <설명> <기대 판별과 근거> — the shell's verdict and the port's.
+    local now
+    now=$(date -u +%s)
+    check "$1 — 셸과 포트의 판별이 같다" \
+      "$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$now" | cut -f1,2 | tr '\t' ' ')/$(port port liveness "$FX_RUN_DIR" "$FX_LEDGER" "$now" | tr '\t' ' ')" \
+      "$2/$2"
+  }
+  for lw_step in 'push 전 검사 부하 대기' 'push 전 검사 부하 대기 — load1 40.2  '; do
+    printf '# 중단 기록\n**스텝**: %s\n**스텝**: 다른 스텝\n' "$lw_step" > "$FX_RUN_DIR/halt/S1#1.md"
+    ua_case "부하 대기 이식 ($lw_step)" 0
+    lw_pair "부하 대기 ($lw_step)" '죽음 없음'
+  done
+  ua_case "부하 대기 이식 (빈 원장 인자는 모든 기록을 센다)" 1 ""
+  : > "$FX_RUN_DIR/fixed-graph"
+  ua_case "부하 대기 이식 (고정 그래프 런에서는 사람을 기다린다)" 1
+  lw_pair "부하 대기 (고정 그래프 런)" '사람대기 정지기록:1'
+  rm -f "$FX_RUN_DIR/fixed-graph"
+  printf '# 중단 기록\n**스텝**: push 전 검사 부하 대기열\n' > "$FX_RUN_DIR/halt/S1#1.md"
+  ua_case "부하 대기 이식 (같은 말로 시작하는 다른 스텝)" 1
+  lw_pair "부하 대기 (같은 말로 시작하는 다른 스텝)" '사람대기 정지기록:1'
+fi
 
 # A RECORD A LATER ATTEMPT OF ITS KEY PASSED NO LONGER WAITS, AND A STALL
 # OBSERVATION PROGRESS CONTRADICTS NO LONGER HOLDS THE RUN. One ledger shaped

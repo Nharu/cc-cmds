@@ -61,6 +61,10 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-statusline-test.XXXXXX")
 XDG_STATE_HOME="$WORK/state"
 export XDG_STATE_HOME
 mkdir -p "$XDG_STATE_HOME"
+# The fleet run markers are read from here and nowhere else, whatever this
+# suite's shell inherited.
+FLEET_PACE_ROOT="$WORK/pace"
+export FLEET_PACE_ROOT
 # The session's config directory decides whose view of a borrow the line shows,
 # and a stage running this suite carries its own. Unset, every case below that
 # does not name one sees what a session with none would.
@@ -415,8 +419,38 @@ has "7a 원장 미성장 200초 — 정지 경고" "$out_7a" "⚠"
 
 fx_mkrun run-7b; fx_ledger_path; fx_session_index sess-7b run-7b
 fx_segment S1 실행중
+fx_shift_live
 fx_heartbeat 0 100
-hasnt "7b 원장 미성장 100초 — 정지 경고 아님" "$(sl sess-7b)" "⚠"
+out=$(sl sess-7b)
+hasnt "7b 살아 있는 교대 — 정지 경고 아님" "$out" "⚠"
+has "7b 스테이지 0 뒤에 무엇으로 살아 있는지 싣는다" "$out" "⟳ run-7b 스테이지 0 · 직접작업 · 원장"
+
+# The same run with the shift gone, and with a ledger written a moment ago: a
+# run nothing is alive on is a stall however fresh its ledger is.
+fx_mkrun run-7bd; fx_ledger_path; fx_session_index sess-7bd run-7bd
+fx_segment S1 실행중
+fx_shift_live
+kill "$FX_LAST_PID" 2>/dev/null; wait "$FX_LAST_PID" 2>/dev/null
+fx_heartbeat 0 5
+has "7bd 교대가 죽은 런 — 원장이 갓 자랐어도 정지 경고" "$(sl sess-7bd)" "⚠ run-7bd 스테이지 0 · 원장"
+
+# And alive with a ledger quiet past both marks.
+fx_mkrun run-7bq; fx_ledger_path; fx_session_index sess-7bq run-7bq
+fx_segment S1 실행중
+fx_shift_live
+fx_heartbeat 0 7200
+has "7bq 살아 있는 교대 — 원장이 두 시간 조용해도 진행 중" "$(sl sess-7bq)" "⟳ run-7bq 스테이지 0 · 직접작업 · 원장"
+
+fx_mkrun run-7bc; fx_ledger_path; fx_session_index sess-7bc run-7bc
+fx_segment S1 실행중
+fx_relay_live 5000 ci=12
+fx_heartbeat 0 900
+has "7bc CI 를 기다리는 릴레이 — 진행 중이고 CI대기를 싣는다" "$(sl sess-7bc)" "⟳ run-7bc 스테이지 0 · CI대기 · 원장"
+fx_mkrun run-7bw; fx_ledger_path; fx_session_index sess-7bw run-7bw
+fx_segment S1 실행중
+fx_relay_live 5000 resume=7
+fx_heartbeat 0 900
+has "7bw 계정을 기다리는 릴레이 — 진행 중이고 할당량대기를 싣는다" "$(sl sess-7bw)" "⟳ run-7bw 스테이지 0 · 할당량대기 · 원장"
 
 # The confirmed wording draws no line between a park and a stall, so the
 # implementation does not invent one.
@@ -499,30 +533,26 @@ hasnt "8g 종료한 런에는 미기동 접미사도 붙지 않는다" "$out" "�
 #
 # A LIVE SHIFT IS ITS OWN HANDLE, not a stage pid: `shift.live` carries the pid
 # and its start fingerprint, and the name is outside the `*.pid` glob.
-sl_shift_live() {
-  local pid
-  wait_holder >/dev/null 2>&1 &
-  pid=$!
-  { printf '%s\n' "$pid"
-    LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//'
-  } > "$FX_RUN_DIR/shift.live"
-  FX_PIDS="${FX_PIDS:-}$pid "
-  export FX_PIDS
-}
-
 fx_mkrun run-8h; fx_ledger_path; fx_session_index sess-8h run-8h
 printf '1\n' > "$FX_RUN_DIR/ends-on-done"
 fx_segment S1 머지됨
+fx_shift_live
 fx_heartbeat 0 5
 out=$(sl sess-8h)
-has "8h 표지·머지된 세그먼트·done 없음·갓 쓴 원장 — 정산 중" "$out" "⟳ run-8h 정산 중"
+has "8h 표지·머지된 세그먼트·done 없음·살아 있는 교대 — 정산 중" "$out" "⟳ run-8h 정산 중 · 직접작업 · 원장"
 hasnt "8h 정산 창은 종료가 아니다" "$out" "✓"
+
+fx_mkrun run-8hd; fx_ledger_path; fx_session_index sess-8hd run-8hd
+printf '1\n' > "$FX_RUN_DIR/ends-on-done"
+fx_segment S1 머지됨
+fx_heartbeat 0 5
+has "8hd 같은 정산 창에 산 것이 없으면 갓 쓴 원장이라도 정지 경고" "$(sl sess-8hd)" "⚠ run-8hd"
 
 fx_mkrun run-8i; fx_ledger_path; fx_session_index sess-8i run-8i
 printf '1\n' > "$FX_RUN_DIR/ends-on-done"
 fx_segment S1 머지됨
 fx_done
-sl_shift_live
+fx_shift_live
 fx_heartbeat 0 900
 out=$(sl sess-8i)
 has "8i 표지·done·살아 있는 교대 — 정산 중(나이 사다리 없음)" "$out" "⟳ run-8i 정산 중"
@@ -534,7 +564,7 @@ fx_mkrun run-8j; fx_ledger_path; fx_session_index sess-8j run-8j
 printf '1\n' > "$FX_RUN_DIR/ends-on-done"
 fx_segment S1 머지됨
 fx_done
-sl_shift_live
+fx_shift_live
 fx_heartbeat 300 900
 fx_watch_pid dead
 out=$(sl sess-8j)
@@ -565,6 +595,7 @@ has "8m 표지·정산 창·원장 4000초 — 방치" "$(sl sess-8m)" "⊘ run-
 # ---------------------------------------------------------------------------
 fx_mkrun run-9; fx_ledger_path; fx_session_index sess-9 run-9
 fx_segment S1 실행중
+fx_shift_live
 fx_heartbeat 300 5
 fx_watch_pid dead
 has "9 하트비트 노후 — 워처 없음" "$(sl sess-9)" "· 워처 없음"
@@ -578,6 +609,7 @@ hasnt "9b 임계 미만의 하트비트에는 접미사가 붙지 않는다" "$(
 # silence, and silence from a watcher that never started means something else.
 fx_mkrun run-9c; fx_ledger_path; fx_session_index sess-9c run-9c
 fx_segment S1 실행중
+fx_shift_live
 has "9c 하트비트도 pid 도 없음 — 미기동" "$(sl sess-9c)" "· 워처 미기동"
 
 # ---------------------------------------------------------------------------
@@ -832,12 +864,12 @@ else
   ok "A7 시계 없는 팔이 폴백으로 새지 않는다"
 fi
 
-# A8. The fifth rank's whole reason for existing. Between two stages there is no
-# live pid for an instant, and a literal four-rank grade drops that run to the
-# bottom — handing the screen to a run that finished yesterday. The signal here
-# is the LEDGER'S GROWTH, not the watcher's pulse, which is why A5 above does
-# not cover this: A5's run is the one whose ledger is stale.
-fx_mkrun run-a8-fresh; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
+# A8. The third rank's whole reason for existing. Between two stages no stage is
+# up, and a grade with no place for that drops the run to the bottom — handing
+# the screen to a run that finished yesterday. The signal is what the run is
+# alive on, here a shift at work, and not the watcher's pulse, which is why A5
+# above does not cover this: nothing is alive on A5's run.
+fx_mkrun run-a8-fresh; fx_ledger_path; fx_segment S1 실행중; fx_shift_live; fx_heartbeat 0 5
 fx_age_file "$FX_LEDGER" 7200
 fx_mkrun run-a8-term; fx_ledger_path; fx_segment S1 머지됨; fx_heartbeat 0 5
 fx_session_index sess-a8 run-a8-fresh run-a8-term
@@ -845,10 +877,27 @@ out=$(sl sess-a8)
 has "A8 신선 단이 더 최근의 종단 단을 이긴다" "$out" "run-a8-fresh"
 hasnt "A8 더 최근이어도 종단을 표시하지 않는다" "$out" "run-a8-term"
 
+# A8q. The same with a ledger quiet for two hours, past the abandon mark: what
+# the run is alive on holds the rank, and the ledger's age does not take it.
+fx_mkrun run-a8q; fx_ledger_path; fx_segment S1 실행중; fx_shift_live; fx_heartbeat 0 7200
+fx_age_file "$FX_LEDGER" 7200
+fx_session_index sess-a8q run-a8q run-a8-term
+out=$(sl sess-a8q)
+has "A8q 두 시간 조용한 산 런이 더 최근의 종단 런을 이긴다" "$out" "⟳ run-a8q"
+hasnt "A8q 더 최근이어도 종단을 표시하지 않는다" "$out" "run-a8-term"
+
+# A8d. With nothing alive a fresh ledger leaves the run a stall, which still
+# outranks a finished run and loses to a run that is alive, however quiet.
+fx_mkrun run-a8d; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
+fx_session_index sess-a8d run-a8d run-a8-term
+has "A8d 산 것이 없는 갓 자란 런은 정지 경고로 종단 런을 이긴다" "$(sl sess-a8d)" "⚠ run-a8d"
+fx_session_index sess-a8dq run-a8d run-a8q
+has "A8d 두 시간 조용한 산 런이 산 것이 없는 갓 자란 런을 이긴다" "$(sl sess-a8dq)" "⟳ run-a8q"
+
 # A9. And recency decides inside that new rank too.
-fx_mkrun run-a9-old; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
+fx_mkrun run-a9-old; fx_ledger_path; fx_segment S1 실행중; fx_shift_live; fx_heartbeat 0 5
 fx_age_file "$FX_LEDGER" 1800
-fx_mkrun run-a9-new; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
+fx_mkrun run-a9-new; fx_ledger_path; fx_segment S1 실행중; fx_shift_live; fx_heartbeat 0 5
 fx_session_index sess-a9 run-a9-old run-a9-new
 out=$(sl sess-a9)
 has "A9 신선 둘 중 더 최근" "$out" "run-a9-new"
@@ -891,8 +940,8 @@ hasnt "A10 더 최근이어도 종단을 표시하지 않는다" "$out" "run-a10
 
 # A11. Issue 825's own shape, and the rank boundary A8 cannot reach. Between two
 # stages the ledger goes quiet, and a gap longer than `CC_SL_STALL` is ordinary
-# rather than a sign the run died — A8 measures INSIDE the mark (진행중), so the
-# band this measures, past `CC_SL_STALL` and short of `CC_SL_ABANDON`, was the
+# rather than a sign the run died — A8 measures a run something is alive on, so
+# the band this measures, with nothing alive, past `CC_SL_STALL` and short of `CC_SL_ABANDON`, was the
 # one no case walked. While 정지경고 ranked below 종단 a run in that band handed
 # the line to a run that finished yesterday.
 fx_mkrun run-a11-stall; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 900
@@ -920,7 +969,7 @@ hasnt "A12 그 승인대기 런을 표시하지 않는다" "$out" "run-a12-dead"
 # well before the abandon mark — the 19-minute shape the issue measured.
 fx_mkrun run-a12-band; fx_ledger_path; fx_segment S1 실행중; fx_approval A1 대기
 fx_heartbeat 4000 1140; fx_age_file "$FX_LEDGER" 1140
-fx_mkrun run-a12-live; fx_ledger_path; fx_segment S1 실행중; fx_heartbeat 0 5
+fx_mkrun run-a12-live; fx_ledger_path; fx_segment S1 실행중; fx_shift_live; fx_heartbeat 0 5
 fx_session_index sess-a12b run-a12-band run-a12-live
 out=$(sl sess-a12b)
 has   "A12 워처 없는 승인대기 런이 원장이 움직이는 런에게 진다" "$out" "run-a12-live"
@@ -960,20 +1009,26 @@ row_of()   { printf '%s\n' "$1" | sed -n 2p; }
 fld()      { printf '%s\n' "$2" | cut -f"$1"; }
 nlines()   { printf '%s\n' "$1" | grep -c ''; }
 
-# P1. Every arm, and the watcher's four verdicts, on sessions built above.
-for p in "sess-live:도는중:도는중:ok" "sess-7b:진행중:진행중:ok" \
-         "sess-7a:정지경고:정지경고:ok" "sess-appr:승인대기:승인대기:ok" \
-         "sess-8a:종단:종료:none" "sess-a7-solo:버려짐:방치:none" \
-         "sess-a7-blocked:버려짐:차단:none" "sess-9:진행중:진행중:stale" \
-         "sess-9c:진행중:진행중:unstarted"; do
+# P1. Every arm, the watcher's four verdicts, and what the run is alive on, on
+# sessions built above. The last cell is `-` where the token was settled before
+# liveness was asked.
+for p in "sess-live:도는중:도는중:ok:-" "sess-7b:진행중:진행중:ok:직접작업" \
+         "sess-7a:정지경고:정지경고:ok:죽음" "sess-appr:승인대기:승인대기:ok:-" \
+         "sess-8a:종단:종료:none:-" "sess-a7-solo:버려짐:방치:none:죽음" \
+         "sess-a7-blocked:버려짐:차단:none:죽음" "sess-9:진행중:진행중:stale:직접작업" \
+         "sess-9c:진행중:진행중:unstarted:직접작업" "sess-7bc:진행중:진행중:ok:CI대기" \
+         "sess-7bw:진행중:진행중:ok:할당량대기" "sess-8h:정산중:정산중:ok:직접작업"; do
   s=${p%%:*}; rest=${p#*:}; tok=${rest%%:*}; rest=${rest#*:}
-  word=${rest%%:*}; verdict=${rest#*:}
+  word=${rest%%:*}; rest=${rest#*:}; verdict=${rest%%:*}; alive=${rest#*:}
   case "$s" in
     sess-live) sl_restamp run-live 0 5 S1 ;;
     sess-7b)   sl_restamp run-7b 0 100 ;;
     sess-7a)   sl_restamp run-7a 0 200 ;;
     sess-appr) sl_restamp run-appr 0 5 ;;
     sess-9)    sl_restamp run-9 300 5 ;;
+    sess-7bc)  sl_restamp run-7bc 0 900 ;;
+    sess-7bw)  sl_restamp run-7bw 0 900 ;;
+    sess-8h)   sl_restamp run-8h 0 5 ;;
   esac
   pin_pair
   plain=$(pinned sl "$s"); with=$(pinned slp "$s")
@@ -982,11 +1037,12 @@ for p in "sess-live:도는중:도는중:ok" "sess-7b:진행중:진행중:ok" \
   check "P1 $s — 변수 유무와 상관없이 첫 줄이 같다" \
     "$(first_of "$with" | strip_clock)" "$(printf '%s\n' "$plain" | strip_clock)"
   r=$(row_of "$with")
-  check "P1 $s — 필드 행은 아홉 칸" "$(printf '%s\n' "$r" | awk -F'\t' '{print NF}')" "9"
+  check "P1 $s — 필드 행은 열 칸" "$(printf '%s\n' "$r" | awk -F'\t' '{print NF}')" "10"
   check "P1 $s — 머리 두 칸" "$(fld 1 "$r") $(fld 2 "$r")" "cc-sl 1"
   check "P1 $s — 상태 토큰" "$(fld 4 "$r")" "$tok"
   check "P1 $s — 갈래 단어" "$(fld 5 "$r")" "$word"
   check "P1 $s — 워처 판정" "$(fld 9 "$r")" "$verdict"
+  check "P1 $s — 생존 판별 칸" "$(fld 10 "$r")" "$alive"
   case "$(fld 6 "$r")" in
     ''|*[!0-9]*) bad "P1 $s — <now> 는 에포크 초" "'$(fld 6 "$r")'" ;;
     *) ok "P1 $s — <now> 는 에포크 초" ;;
@@ -2587,14 +2643,14 @@ dm_run dm-b1 appr 7200; fx_heartbeat 0 7200
 dm_awake "창 밖 원장 + 신선한 심장박동 승인대기" dm-b1 "⏸ dm-b1"
 dm_run dm-b2 aband 7200; fx_stage_live S1
 dm_awake "창 밖 원장 + 응답하는 스테이지 pid" dm-b2 "⟳ dm-b2"
-dm_run dm-b3 term 7200; printf '1\n' > "$FX_RUN_DIR/ends-on-done"; sl_shift_live
+dm_run dm-b3 term 7200; printf '1\n' > "$FX_RUN_DIR/ends-on-done"; fx_shift_live
 dm_awake "done + 살아 있는 shift.live(정산중)" dm-b3 "⟳ dm-b3 정산 중"
 dm_run dm-b4 aband 0; dm_stamp -600 "$FX_LEDGER"
 dm_awake "미래 시각 원장" dm-b4 "dm-b4"
 dm_run dm-b5 aband 7200
 wait_holder >/dev/null 2>&1 & dm_b5_pid=$!; FX_PIDS="${FX_PIDS:-}$dm_b5_pid "
 printf '보유자=%s\n갱신=%s\n' "$dm_b5_pid" "$DM_NOW" > "$FX_RUN_DIR/S1.waiting"
-dm_awake "살아 있는 보유자의 *.waiting" dm-b5
+dm_awake "살아 있는 보유자의 *.waiting" dm-b5 "⟳ dm-b5 스테이지 0 · 직접작업"
 dm_run dm-b6 aband 1800
 dm_awake "원장 30분 전(정지경고)" dm-b6 "⚠ dm-b6"
 dm_run dm-b7 aband 3540
@@ -2608,6 +2664,52 @@ dm_run dm-b8 aband 1800
 mv "$FX_LEDGER" "$FX_RUN_DIR/target-ledger.md"; ln -s "$FX_RUN_DIR/target-ledger.md" "$FX_LEDGER"
 dm_stamp 1800 "$FX_RUN_DIR/target-ledger.md"
 dm_awake "링크된 원장(대상 30분 전)" dm-b8 "⚠ dm-b8"
+# What a stageless run can be alive on, each over a ledger two hours quiet: a run
+# screened out for lack of a stage pid would lose the line to dm-x.
+dm_run dm-e1 aband 7200; fx_relay_live 5000 stages=S9
+dm_awake "살아 있는 relay.live" dm-e1 "⟳ dm-e1 스테이지 0 · 직접작업"
+dm_run dm-e2 aband 7200; fx_shift_live
+{ printf '\n\n'; cat "$FX_RUN_DIR/shift.live"; } > "$FX_RUN_DIR/shift.tmp"
+mv "$FX_RUN_DIR/shift.tmp" "$FX_RUN_DIR/shift.live"
+dm_awake "shift.live 셋째 줄의 산 기동자" dm-e2 "⟳ dm-e2 스테이지 0 · 직접작업"
+dm_run dm-e3 aband 7200; fx_supervisor_live S1
+dm_awake "살아 있는 스테이지 감독자" dm-e3 "⟳ dm-e3"
+dm_run dm-e4 aband 7200; mkdir -p "$FX_RUN_DIR/apply"; fx_supervisor_live apply/S1
+dm_awake "apply/ 의 산 감독자" dm-e4 "⟳ dm-e4 스테이지 0 · 직접작업"
+dm_run dm-e5 aband 7200; mkdir -p "$FX_RUN_DIR/clause-exec"; fx_supervisor_live 'clause-exec/C1#1'
+dm_awake "clause-exec/ 의 산 감독자" dm-e5 "⟳ dm-e5 스테이지 0 · 직접작업"
+dm_run dm-e6 aband 7200; mkdir -p "$FX_RUN_DIR/apply"; : > "$FX_RUN_DIR/apply/S1.launch"
+dm_awake "갓 쓴 apply/ 기동 토큰" dm-e6
+dm_run dm-e7 aband 7200; fx_busy_live
+dm_awake "살아 있는 플릿 런 표지" dm-e7 "⟳ dm-e7 스테이지 0 · 직접작업"
+# The failover row is in the ledger, so it is asked only when no run that would
+# beat such a wait is in hand: beside dm-x, not beside dm-live.
+dm_failover() {
+  # dm_failover <run-id> <resume time> — a quiet run waiting on an account.
+  dm_run "$1" aband 7200
+  fx_row '계정 이전' "기록=픽스처" "결과=대기" "재개 시각=$2"
+  dm_stamp 7200 "$FX_LEDGER"
+  fx_session_index "sess-dm5-$1-x" dm-x "$1"
+  fx_session_index "sess-dm5-$1-live" "$1" dm-live
+}
+dm_failover dm-e8 2099-01-01T00:00:00Z
+has "DM5 재개 시각이 남은 계정 이전 — 휴면 종단 런을 이긴다" "$(dm_line sess-dm5-dm-e8-x)" "⟳ dm-e8 스테이지 0 · 할당량대기"
+hasnt "DM5 재개 시각이 남은 계정 이전 — 진행 중 런 옆에서는 묻지 않는다" "$(dm_derived sess-dm5-dm-e8-live)" "dm-e8"
+dm_failover dm-e9 "읽을 수 없는 시각"
+has "DM5 재개 시각을 읽을 수 없는 계정 이전 — 휴면이 아니다(판정된다)" "$(dm_derived sess-dm5-dm-e9-x)" "dm-e9"
+dm_failover dm-e10 2020-01-01T00:00:00Z
+hasnt "DM5 재개 시각이 지난 계정 이전 — 휴면이다(판정되지 않는다)" "$(dm_derived sess-dm5-dm-e10-x)" "dm-e10"
+
+# The screening changes no byte while that evidence is alive. DM6 below compares
+# every session, but only after the fixtures' processes are gone.
+dm_ev_bad=""
+for s in dm-b2 dm-b3 dm-b5 dm-e1 dm-e2 dm-e3 dm-e4 dm-e5 dm-e7 dm-e8 dm-e9 dm-e10; do
+  a=$(fx_statusline_stdin "sess-dm5-$s-x" | bash "$SL" 2>/dev/null | strip_clock)
+  b=$(fx_statusline_stdin "sess-dm5-$s-x" | CC_SL_SCREEN=0 bash "$SL" 2>/dev/null | strip_clock)
+  [ "$a" = "$b" ] || dm_ev_bad="$dm_ev_bad $s"
+done
+check "DM5 산 증거가 있는 세션 — 선별을 켠 출력과 끈 출력이 같다" "${dm_ev_bad:-없음}" "없음"
+
 # One minute past the dormancy window: dormant, and an abandoned run loses.
 dm_run dm-b9 aband $(( ((3600 + 59) / 60 + 1 + 1) * 60 ))
 fx_session_index sess-dm5-b9-live dm-b9 dm-live
@@ -3419,6 +3521,7 @@ XDG_STATE_HOME="$WORK/obstate"; export XDG_STATE_HOME; mkdir -p "$XDG_STATE_HOME
 OBD="$XDG_STATE_HOME/cc-cmds/observer"
 fx_mkrun run-ob; fx_ledger_path; fx_session_index sess-ob run-ob
 fx_segment S1 실행중
+fx_shift_live
 fx_heartbeat 0 5
 OB_PROTO="$FX_RUN_DIR/plugin/cc-cmds/orchestrator/observer-protocol"
 mkdir -p "${OB_PROTO%/*}"; printf '1\n' > "$OB_PROTO"

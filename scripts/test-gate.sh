@@ -32413,8 +32413,8 @@ vz_g act --manifest "$CAP_NM" --kind blocked --target infra --cutpoint 커밋 --
 check "31ba 픽스처: 시각 승인 대기 cone 행이 받힌다" "$rc" "0"
 # Before the question is raised the run reads by its `ends-on-done` marker. The
 # router path always carries it (the gate writes it when the seat launches a
-# shift), and there the derived conjunction only opens the settlement window;
-# the driver path carries none and reads 종단, which is where the driver ends
+# shift), and there the derived conjunction only opens the settlement window,
+# which reads 정산중 while that shift is alive; the driver path carries none and reads 종단, which is where the driver ends
 # the run after the park. A `done` whose shift is still alive is the done-tail.
 # The marker, `done` and `shift.live` are put back as they were afterwards.
 vba_keep=""
@@ -32424,9 +32424,9 @@ done
 rm -f "$CAP_DIR/ends-on-done" "$CAP_DIR/done" "$CAP_DIR/shift.live"
 check "31ba: 표지 없는 런은 판단 전 park 뒤 종단이다" "$(vba_state)" "종단"
 printf '1\n' > "$CAP_DIR/ends-on-done"
+printf '%s\n%s\n' "$$" "$(cc_proc_fingerprint "$$")" > "$CAP_DIR/shift.live"
 check "31ba: 표지 있는 런은 판단 전 park 뒤 종단이 아니라 정산중이다" "$(vba_state)" "정산중"
 printf '종단 — 31ba 픽스처\n' > "$CAP_DIR/done"
-printf '%s\n%s\n' "$$" "$(cc_proc_fingerprint "$$")" > "$CAP_DIR/shift.live"
 check "31ba: 표지 있는 런은 done 이 있어도 교대가 살아 있으면 정산중이다" "$(vba_state)" "정산중"
 rm -f "$CAP_DIR/ends-on-done" "$CAP_DIR/done" "$CAP_DIR/shift.live"
 for f in $vba_keep; do mv "$CAP_DIR/$f.31ba-keep" "$CAP_DIR/$f"; done
@@ -53027,7 +53027,7 @@ cp "$SA_RUN/apply/SB16.sup" "$SA_RUN/apply/SB16.sup.start" "$sb16_rd/apply/"
 sb16_settled() {
   if sb16_lv cc_run_settled_for_report "$sb16_rd" "$sb16_rd/ledger.md"; then printf 정착; else printf 미정착; fi
 }
-check "16: 감독자가 살아 있어도 런 상태 토큰은 그대로다" "$(sb16_lv cc_run_state "$sb16_rd" "$sb16_rd/ledger.md")" "버려짐"
+check "16: 감독자가 살아 있으면 오래 조용한 런의 상태 토큰은 버려짐이 아니라 진행중이다" "$(sb16_lv cc_run_state "$sb16_rd" "$sb16_rd/ledger.md")" "진행중"
 check "16: 살아 있는 분리 감독자가 있으면 원장이 오래 조용해도 중단 리포트 정착이 아니다" "$(sb16_settled)" "미정착"
 # 디스패치가 자기 쌍을 쓰기 전에 죽으면 감독자 자신의 쌍만 남는다.
 mv "$sb16_rd/apply/SB16.sup" "$sb16_rd/apply/SB16.sup.self"

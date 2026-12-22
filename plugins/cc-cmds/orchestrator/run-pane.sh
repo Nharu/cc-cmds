@@ -654,10 +654,16 @@ case "$human" in
   ""|"$esc"*) pane_none "$idx" ;;
 esac
 
+# The row's last column, the liveness verdict the token came from, is taken into
+# a variable of its own so that it does not join `f_watch`; the pane draws its
+# word from the human line and does not show it.
 f_rid=""; f_state=""; f_arm=""; f_now=""; f_grew="-"; f_hb="-"; f_watch=""
+# shellcheck disable=SC2034
+f_alive=""
 case "$fields" in
   "cc-sl${TAB}1${TAB}"*)
-    IFS="$TAB" read -r _ _ f_rid f_state f_arm f_now f_grew f_hb f_watch <<EOF
+    # shellcheck disable=SC2034
+    IFS="$TAB" read -r _ _ f_rid f_state f_arm f_now f_grew f_hb f_watch f_alive <<EOF
 $fields
 EOF
     ;;

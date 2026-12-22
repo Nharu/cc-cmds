@@ -20,8 +20,8 @@
 # `cc_run_close_verdict` again with them rather than looking for its own.
 # A changed or added field raises the version in the header line.
 #
-# EXIT: 0 the census was printed · 1 the run root cannot be read (nothing on
-# stdout) · 2 a wrong argument.
+# EXIT: 0 the census was printed · 1 the run root or the current time cannot be
+# read (nothing on stdout, one line on stderr) · 2 a wrong argument.
 #
 # THE TIME GROWS WITH THE NUMBER OF OPEN RUNS, tens of seconds for a few
 # hundred. DO NOT CALL THIS WHILE HOLDING THE BACKLOG LOCK
@@ -120,7 +120,12 @@ main() {
     printf 'fleet-census.sh: run root 를 읽을 수 없습니다\n' >&2
     exit 1
   fi
-  [ -n "$now" ] || now=$(date -u +%s)
+  [ -n "$now" ] || now=$(date -u +%s) || now=""
+  case "$now" in
+    ''|*[!0123456789]*)
+      printf 'fleet-census.sh: 지금 시각을 읽지 못했습니다\n' >&2
+      exit 1 ;;
+  esac
   root=${root%/}
 
   printf 'cc-fleet-census v1\t%s\n' "$now"
