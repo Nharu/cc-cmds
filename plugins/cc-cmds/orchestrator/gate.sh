@@ -8238,18 +8238,21 @@ gate_ban_append_line() {
 gate_ban_append_answer() {
   # gate_ban_append_answer <line> — prints the halt record (file name) whose
   # person's answer opens this `append`, or returns 1. It opens one only from
-  # the publish stage, when the last `중단 답` row of the stage's records was a
-  # person's `승인` to a `금지-후보` record, the record's `**금지 후보**` id is
-  # the line's id, and no `visual-config.sh append` row of this run has
-  # consumed that answer yet (`소비 중단 답=<file name>`). So one answer adds
-  # one line, and only the one the person saw.
+  # the publish stage, when the last `중단 답` row of the stage's `금지-후보`
+  # records was a person's `승인`, the record's `**금지 후보**` id is the
+  # line's id, and no `visual-config.sh append` row of this run has consumed
+  # that answer yet (`소비 중단 답=<file name>`). So one answer adds one line,
+  # and only the one the person saw. An answer to another record of the stage
+  # is passed over: it says nothing about the candidate.
   local line="${1:-}" row last='' f rec cand id
   gate_caller_is_visual_publish_stage || return 1
   [ -n "$line" ] && [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(gate_row_field "$row" '중단 기록')
-    case "${f##*/}" in S2P#*.md) last=$row ;; esac
+    case "${f##*/}" in
+      S2P#*.md) if halt_step_has_prefix "$RUN_DIR/halt/${f##*/}" '금지-후보'; then last=$row; fi ;;
+    esac
   done <<EOF
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
@@ -8258,7 +8261,6 @@ EOF
   [ "$(gate_row_field "$last" '선택지')" = "승인" ] || return 1
   f=$(gate_row_field "$last" '중단 기록')
   rec="$RUN_DIR/halt/${f##*/}"
-  halt_step_has_prefix "$rec" '금지-후보' || return 1
   cand=$(sed -n 's/^\*\*금지 후보\*\*: //p' "$rec" 2>/dev/null | sed -n 1p | sed 's/[[:space:]]*$//')
   id=$(gate_ban_line_id "$line")
   [ -n "$cand" ] && [ "$cand" = "$id" ] || return 1
@@ -17744,24 +17746,28 @@ gate_chain_halt_source() {
   # left where it is, as before: the re-kickoff notice lists it and a person
   # answers it again if it is still the question. An answer some ledger in this
   # directory already brought in — this run's, or another follow-up's — is not
-  # brought in twice.
-  local key="$1" rk="$2" src="$3" skey sledger sdir row ln rec
+  # brought in twice. The key's two last answers (`gate_answer_tracks`) are both
+  # asked, and the first that qualifies is the one named here; the import asks
+  # again for the other.
+  local key="$1" rk="$2" src="$3" skey sledger sdir row='' ln rec n r
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
   sdir="$(dirname "$RUN_DIR")/$src"
   [ -f "$sledger" ] || return 1
   skey=$(gate_chain_source_key "$sledger" "$rk")
   [ -n "$skey" ] || return 1
-  row=$( { grep -n "^- \`중단 답\` " "$sledger" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$skey |" || true; } | tail -1)
+  for n in $( { grep -n "^- \`중단 답\` " "$sledger" 2>/dev/null || true; } \
+              | gate_answer_tracks "$skey" | cut -d: -f1); do
+    r=$(sed -n "${n}p" "$sledger" 2>/dev/null)
+    if gate_halt_answer_spent "$sledger" "$skey" "$n"; then continue; fi
+    gate_halt_answer_deferred "$sledger" "$n" || continue
+    rec=$(gate_row_field "$r" '중단 기록')
+    [ -n "$rec" ] || continue
+    if gate_carry_already_imported "$rec"; then continue; fi
+    row=$r; ln=$n
+    break
+  done
   [ -n "$row" ] || return 1
-  ln=${row%%:*}
-  row=${row#*:}
-  if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then return 1; fi
-  gate_halt_answer_deferred "$sledger" "$ln" || return 1
-  rec=$(gate_row_field "$row" '중단 기록')
-  [ -n "$rec" ] || return 1
-  if gate_carry_already_imported "$rec"; then return 1; fi
   GATE_CARRY_SRC=$src; GATE_CARRY_LINE=$ln
   case "$rec" in
     "$sdir"/halt/*.md) ;;
@@ -17815,6 +17821,13 @@ gate_chain_halt_import() {
   # again. The refusal names the line for `--carry-answer`, and the shift
   # dispatches the carry act; this run holds no session of the key, so the carry
   # asks for a fresh one.
+  #
+  # BOTH OF THE KEY'S ANSWERS COME IN ON THAT ONE DISPATCH. The carry of the
+  # first leaves the key a `stage-result` row, after which nothing more is
+  # brought in, so a `금지-후보` answer and another record's answer
+  # (`gate_answer_tracks`) left for a later dispatch would never arrive. After
+  # an answer comes in the function asks once more; an answer already brought in
+  # is not found again, so it ends. The second copy's name ends in `-2`.
   local key="$1" verb="$2" alias="${3:-}" src rk rc=0 dst adst='' adig='' ln why had_dst=0 had_adst=0
   src=$(manifest_provenance_field '이어받은 런' 2>/dev/null) || return 0
   [ -n "$src" ] || return 0
@@ -17828,6 +17841,7 @@ gate_chain_halt_import() {
        return 0 ;;
   esac
   dst="$RUN_DIR/halt/$key#chained-$GATE_CARRY_SRC.md"
+  if grep -qF -- "| 중단 기록=$dst |" "$LEDGER" 2>/dev/null; then dst="${dst%.md}-2.md"; fi
   if [ -n "$GATE_CARRY_ATT" ]; then
     adst="${dst%.md}.answer.md"
     adig=$(gate_row_field "$GATE_CARRY_ROW" '첨부 다이제스트')
@@ -17870,6 +17884,7 @@ gate_chain_halt_import() {
         | { grep -F "| 중단 기록=$dst |" || true; } | tail -1 | cut -d: -f1)
   log "중단 답 이월 — $key ← 이어받은 런 $GATE_CARRY_SRC ($(gate_row_field "$GATE_CARRY_ROW" '선택지'))"
   warn "${key} 에 이어받은 런 ${GATE_CARRY_SRC} 의 이월 중단 답을 원장 ${ln:-?} 번째 줄로 들여왔습니다 — 이 파견은 띄우지 않습니다. 그 답은 --carry-answer ${ln:-?} 로 내세요"
+  gate_chain_halt_import "$key" "$verb" "$alias" || true
   return "$GATE_EXIT_RULE"
 }
 
@@ -28118,7 +28133,10 @@ gate_awaiting_halts_json() {
   # THE KEYS HERE ARE NOT DISPATCHED TO. The gate refuses a skill dispatch on
   # such a key (`gate_person_halt_refuse`); this array is what lets a shift see
   # that before it issues the act, route the other keys, and hand over with
-  # `사유=중단` naming these records once nothing else is left.
+  # `사유=중단` naming these records once nothing else is left. The one dispatch
+  # let through is the approved-screen reflection on the visual publish key,
+  # while every unanswered record of that key is a `금지-후보` one: such a
+  # record stays listed here, and the key's other dispatches stay refused.
   local first=1 key rec step
   [ -n "${RUN_DIR:-}" ] || return 0
   while IFS="$(printf '\t')" read -r key rec step; do
@@ -28220,6 +28238,48 @@ EOF
   [ "$first" = "1" ] || printf '\n'
 }
 
+gate_answer_tracks() {
+  # gate_answer_tracks <key> [금지-후보|그 밖] — reads `<line>:<row>` lines of
+  # `중단 답` rows and prints, unchanged, the last one of the key that answers a
+  # `금지-후보` record and the last one that answers any other record; the
+  # second argument keeps one of the two. A row whose record file is gone counts
+  # as the other kind.
+  #
+  # A `금지-후보` ANSWER AND ANOTHER ANSWER OF THE KEY STAND SIDE BY SIDE. The
+  # visual publish key also holds the approved-screen reflection, which is let
+  # in while a `금지-후보` question is open and can leave a size record of its
+  # own there. Neither answer replaces the other: a person who answers both has
+  # not changed their mind about either, so a reader that took only the key's
+  # last row would lose the earlier one.
+  #
+  # THE ORDER IS THE ORDER THEY ARE HANDED ON. The `금지-후보` answer comes first:
+  # the answer to a size record can go back to a person, and a returned record
+  # holds the key against the publish attempt that carries the `금지-후보` one.
+  # The answer to a stop the reflection itself reached comes before it: that one
+  # is carried only while the reflection's attempt is the key's last halt, which
+  # a publish attempt's row ends.
+  local want="${2:-}" l ban='' oth='' step
+  while IFS= read -r l; do
+    case "$l" in *"| 세그먼트=$1 |"*) ;; *) continue ;; esac
+    if halt_step_has_prefix "$(gate_row_field "${l#*:}" '중단 기록')" '금지-후보'; then
+      ban=$l
+    else
+      oth=$l
+    fi
+  done
+  [ "$want" != '금지-후보' ] || oth=''
+  [ "$want" != '그 밖' ] || ban=''
+  if [ -n "$ban" ] && [ -n "$oth" ] && [ "$(gate_row_field "${oth#*:}" '스킬')" = 'design-reconverge' ]; then
+    step=$(sed -n 's/^\*\*스텝\*\*: //p' "$(gate_row_field "${oth#*:}" '중단 기록')" 2>/dev/null | sed -n '1p')
+    case "$step" in
+      '파견 전 /'*) ;;
+      *) printf '%s\n' "$oth"; oth='' ;;
+    esac
+  fi
+  [ -z "$ban" ] || printf '%s\n' "$ban"
+  [ -z "$oth" ] || printf '%s\n' "$oth"
+}
+
 gate_answered_halts_json() {
   # The halt records a person has ANSWERED at the seat (`중단 답` rows) that no
   # stage has yet taken up.
@@ -28239,7 +28299,10 @@ gate_answered_halts_json() {
   # its `관측` starts `스폰 전 대기 중`, and no stage read the answer.
   #
   # ONE ELEMENT PER KEY, THE LAST ROW. A person who answers the same halt again
-  # has changed their mind, and the later answer is the one to hand on.
+  # has changed their mind, and the later answer is the one to hand on. The
+  # visual publish key can hold two: its last `금지-후보` answer is an element
+  # of its own beside its last answer to any other record, in the order the
+  # shift routes them (`gate_answer_tracks`).
   local LC_CTYPE=C; export LC_CTYPE
   # Every reader below consumes its whole input — no `exit` in awk, no `head` —
   # because an early-exiting reader kills the writer with SIGPIPE and, under
@@ -28257,11 +28320,9 @@ gate_answered_halts_json() {
   keys=$(printf '%s\n' "$lines" | while IFS= read -r row; do
            gate_row_field "${row#*:}" '세그먼트'
          done | awk 'NF && !seen[$0]++')
-  for key in $keys; do
-    row=$( { printf '%s\n' "$lines" | grep -F "| 세그먼트=$key |" || true; } | tail -1)
-    [ -n "$row" ] || continue
-    ln=${row%%:*}
-    row=${row#*:}
+  for ln in $(for key in $keys; do printf '%s\n' "$lines" | gate_answer_tracks "$key"; done | cut -d: -f1); do
+    row=$(sed -n "${ln}p" "$LEDGER")
+    key=$(gate_row_field "$row" '세그먼트')
     if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
     [ "$first" = "1" ] || printf ',\n'
     first=0
@@ -28431,7 +28492,20 @@ gate_halt_answer_consumer() {
   # gate hands the row's card to the key's next dispatch itself
   # (`gate_halt_card_crash_line`), which is the redispatch the size record's
   # answer asks for.
-  local sr st pk arow aopt
+  #
+  # A RE-CONVERGENCE DOES NOT TAKE UP THE ANSWER TO A `금지-후보` RECORD. The
+  # visual publish key also holds the approved-screen reflection's rows, and the
+  # reflection is let in while that question is still open: it never reads the
+  # answer, which only a publish attempt carries out. So for such a record a
+  # `종류=reconverge` row is no candidate. Every other record's answer keeps it
+  # as one — a `시각-판정` approval is what the reflection does take up.
+  #
+  # NOR DOES A PUBLISH ATTEMPT THAT CARRIED A `금지-후보` ANSWER TAKE UP THE ANSWER
+  # TO A RECORD OF THE REFLECTION'S DISPATCH — its size record, or a stop the
+  # reflection reached (`스킬=design-reconverge`). Its session read the
+  # `금지-후보` card alone, so for such an answer a row whose `답 운반` names a
+  # `금지-후보` answer of the key is no candidate.
+  local sr st pk arow aopt skipk='' skipc='' r
   arow=$(sed -n "${3}p" "$1" 2>/dev/null)
   aopt=$(gate_row_field "$arow" '선택지')
   # Which labels a park carries out is `gate_halt_answer_is_park`'s, the one
@@ -28451,10 +28525,26 @@ gate_halt_answer_consumer() {
             && index($0, "| 사유=크기-보류 |") && index($0, "| 앵커 세그먼트=" k " |") { print NR ":" $0; p = 1 }' "$1" 2>/dev/null) ;;
     esac
   fi
+  if halt_step_has_prefix "$(gate_row_field "$arow" '중단 기록')" '금지-후보'; then
+    skipk='| 종류=reconverge |'
+  elif [ "$(gate_row_field "$arow" '스킬')" = 'design-reconverge' ]; then
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      if halt_step_has_prefix "$(gate_row_field "${r#*:}" '중단 기록')" '금지-후보'; then skipc="$skipc ${r%%:*} "; fi
+    done <<EOF
+$( { grep -n "^- \`중단 답\` " "$1" 2>/dev/null || true; } | { grep -F "| 세그먼트=$2 |" || true; } )
+EOF
+  fi
   sr=$( { grep -n -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
     | { grep "^[0-9]*:- \`stage-result\` " || true; } \
     | { grep -vF '| 관측=스폰 전 대기 중' || true; } \
-    | awk -F: -v l="$3" '$1 > l && !p && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
+    | awk -F: -v l="$3" -v sk="$skipk" -v sc="$skipc" '
+        function ban(s,   i) {
+          if (sc == "" || !(i = index(s, "| 답 운반="))) return 0
+          s = substr(s, i + length("| 답 운반=")); sub(/[^0-9].*$/, "", s)
+          return index(sc, " " s " ") > 0
+        }
+        $1 > l && !p && !(sk != "" && index($0, sk)) && !ban($0) && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
   # AN ANSWER THAT RE-READS `다음` IS NOT A STAGE'S TO TAKE UP. `CI-전체재실행`
   # and `CI-실패수용` start no stage, so the key's next `stage-result` is not
   # what they caused. The act each opens spends it, whichever way that act
@@ -28575,17 +28665,17 @@ gate_halt_answer_is_park() {
 
 gate_open_answer_line_of() {
   # gate_open_answer_line_of <key> <record file name> — the ledger line of the
-  # key's open answer (the element `answered_halts[]` lists for it) when that
-  # answer names a record of this file name, or nothing.
+  # key's open answer (an element `answered_halts[]` lists for it) that names a
+  # record of this file name, or nothing.
   local key="$1" name="$2" row ln
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$key |" || true; } | tail -1)
-  [ -n "$row" ] || return 0
-  ln=${row%%:*}
-  gate_halt_answer_spent "$LEDGER" "$key" "$ln" && return 0
-  row=$(gate_row_field "${row#*:}" '중단 기록')
-  [ "${row##*/}" = "$name" ] || return 0
-  printf '%s' "$ln"
+  for ln in $( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
+               | gate_answer_tracks "$key" | cut -d: -f1); do
+    row=$(gate_row_field "$(sed -n "${ln}p" "$LEDGER")" '중단 기록')
+    [ "${row##*/}" = "$name" ] || continue
+    if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
+    printf '%s' "$ln"
+    return 0
+  done
 }
 
 gate_halt_answer_is_auto() {
@@ -30182,10 +30272,11 @@ gate_halt_auto_answer_admit() {
   # NEVER OVER AN ANSWER STILL WAITING — ANYONE'S, ON THE RECORD OR THE KEY.
   # The seat answers only records nobody has answered yet. A person's answer
   # no stage has taken up is the one the shift must hand on, and the snapshot
-  # lists one answer per key — the last row — so an automatic row written
-  # after it, to the same record or to another record of the same key, would
-  # hand on the recommendation instead and drop the person's choice without a
-  # trace. A person may still answer again over anything.
+  # lists one answer per key — the last row, a `금지-후보` answer apart — so an
+  # automatic row written after it, to the same record or to another record of
+  # the same key, would hand on the recommendation instead and drop the
+  # person's choice without a trace. A person may still answer again over
+  # anything.
   #
   # THE MANIFEST'S `상한` COUNTS AUTOMATIC `재수렴` ANSWERS PER KEY. `없음` is
   # unbounded and an integer N admits N; a person's `재수렴` never uses up the
@@ -30887,12 +30978,20 @@ gate_halt_record_of_last_park() {
   # which kinds a run-scope step id carries here (`gate_stage_result_rows_of`),
   # and a re-kickoff plans its step ids anew, so on another run's ledger every
   # router-shaped row of that step id is the key's, whatever its `종류`.
+  #
+  # A `금지-후보` RECORD IS JUDGED PAST THE REFLECTION'S ROWS. The approved-screen
+  # reflection runs on the visual publish key while such a question is open, so
+  # its later row is not where the key stopped on that question: for such a
+  # record, on either ledger, `종류=reconverge` rows are passed over, and
+  # GATE_LAST_PARK_ROW is the publish attempt's row a carry's re-entry reads.
   local own="${LEDGER:-}"
-  local LEDGER="$1" rd="$2" key="$3" rec="$4" row last='' ver stg hst
+  local LEDGER="$1" rd="$2" key="$3" rec="$4" row last='' ver stg hst ban=''
   GATE_LAST_PARK_CLASS=''; GATE_LAST_PARK_STAGE=''; GATE_LAST_PARK_ROW=''
+  if halt_step_has_prefix "$rec" '금지-후보'; then ban=1; fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     case "$row" in *'| 관측=스폰 전 대기 중'*) continue ;; esac
+    [ -z "$ban" ] || [ "$(gate_row_field "$row" '종류')" != "reconverge" ] || continue
     case "$(gate_row_field "$row" '종단 부류')" in
       크래시|'한도 종료'|'외부 종료') continue ;;
     esac
@@ -31155,10 +31254,12 @@ gate_halt_answer_handed_on() {
 
 gate_halt_answers_by_state() {
   # gate_halt_answers_by_state <이월|열림> — `<line>\t<key>\t<record>`, one line
-  # per key, for the answers `answered_halts[]` lists with that `state`: each
-  # key's last `중단 답` row no stage has taken up, named by an `이월` row of
-  # this run (`이월`) or not (`열림`). The same selection the snapshot makes, so
-  # the hand-off checks and the snapshot never disagree on what is carried over.
+  # per answer, for the answers `answered_halts[]` lists with that `state`: each
+  # key's last `중단 답` row no stage has taken up — on the visual publish key
+  # its last `금지-후보` answer as well (`gate_answer_tracks`) — named by an
+  # `이월` row of this run (`이월`) or not (`열림`). The same selection the
+  # snapshot makes, so the hand-off checks and the snapshot never disagree on
+  # what is carried over.
   local LC_CTYPE=C; export LC_CTYPE
   local want="$1" lines ln row key keys st
   # The completion conditions ask this on every snapshot; a ledger with no
@@ -31172,22 +31273,22 @@ gate_halt_answers_by_state() {
            gate_row_field "${row#*:}" '세그먼트'
          done | awk 'NF && !seen[$0]++')
   for key in $keys; do
-    row=$( { printf '%s\n' "$lines" | grep -F "| 세그먼트=$key |" || true; } | tail -1)
-    [ -n "$row" ] || continue
-    ln=${row%%:*}
-    row=${row#*:}
-    if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
-    if gate_halt_answer_deferred "$LEDGER" "$ln"; then st='이월'; else st='열림'; fi
-    [ "$st" = "$want" ] || continue
-    printf '%s\t%s\t%s\n' "$ln" "$key" "$(gate_row_field "$row" '중단 기록')"
+    for ln in $(printf '%s\n' "$lines" | gate_answer_tracks "$key" | cut -d: -f1); do
+      row=$(sed -n "${ln}p" "$LEDGER")
+      if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
+      if gate_halt_answer_deferred "$LEDGER" "$ln"; then st='이월'; else st='열림'; fi
+      [ "$st" = "$want" ] || continue
+      printf '%s\t%s\t%s\n' "$ln" "$key" "$(gate_row_field "$row" '중단 기록')"
+    done
   done
 }
 
 gate_key_deferred_answer() {
   # gate_key_deferred_answer <key> — the `중단 답` line of the key's answer that
   # is carried over to the next run (`gate_halt_answers_by_state 이월`), or
-  # nothing.
-  gate_halt_answers_by_state '이월' | awk -F '\t' -v k="$1" '$2 == k { print $1 }'
+  # nothing. One line at most, the first of the key's: the callers put it in a
+  # message or read it as a line number.
+  gate_halt_answers_by_state '이월' | awk -F '\t' -v k="$1" '$2 == k && !d { print $1; d = 1 }'
 }
 
 gate_carry_source_row() {
@@ -31221,22 +31322,23 @@ gate_key_imported_deferred_answer() {
   # holding an answer brought over from an earlier run that the earlier run
   # carried over to the next run (an `이월` row of its ledger names it), when
   # no stage of this run has taken it up yet; nothing otherwise. Adopted and
-  # re-kickoff copies alike: the key's last `중단 답` row carries `출처 런` and
-  # `출처 기록`, and the earlier ledger's row for that record is deferred there.
+  # re-kickoff copies alike: one of the key's last `중단 답` rows
+  # (`gate_answer_tracks`) carries `출처 런` and `출처 기록`, and the earlier
+  # ledger's row for that record is deferred there.
   local row ln src sr sled
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$1 |" || true; } | tail -1)
-  [ -n "$row" ] || return 0
-  ln=${row%%:*}
-  row=${row#*:}
-  src=$(gate_row_field "$row" '출처 런')
-  [ -n "$src" ] || return 0
-  gate_halt_answer_spent "$LEDGER" "$1" "$ln" && return 0
-  sled=$(gate_source_run_ledger "$src")
-  sr=$(gate_carry_source_row "$sled" "$(gate_carry_abs "$(gate_row_field "$row" '출처 기록')")")
-  [ -n "$sr" ] || return 0
-  gate_halt_answer_handed_on "$sled" "${sr%%:*}" "$(gate_row_field "${sr#*:}" '세그먼트')" || return 0
-  printf '%s' "$ln"
+  for ln in $( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
+               | gate_answer_tracks "$1" | cut -d: -f1); do
+    row=$(sed -n "${ln}p" "$LEDGER")
+    src=$(gate_row_field "$row" '출처 런')
+    [ -n "$src" ] || continue
+    if gate_halt_answer_spent "$LEDGER" "$1" "$ln"; then continue; fi
+    sled=$(gate_source_run_ledger "$src")
+    sr=$(gate_carry_source_row "$sled" "$(gate_carry_abs "$(gate_row_field "$row" '출처 기록')")")
+    [ -n "$sr" ] || continue
+    gate_halt_answer_handed_on "$sled" "${sr%%:*}" "$(gate_row_field "${sr#*:}" '세그먼트')" || continue
+    printf '%s' "$ln"
+    return 0
+  done
 }
 
 gate_reattach_last_row() {
@@ -32258,7 +32360,12 @@ gate_carry_check() {
   # THE RECORD IS THE KEY'S LATEST HALT, judged by the same helper the automatic
   # answers use. An answer brought over from an earlier run is judged against
   # that run's ledger, where its attempt halted.
-  local alias="$1" key="$2" skind="$3" prompt="$4" ln="$GATE_CARRY_ANSWER"
+  #
+  # A LATER ANSWER OF THE SAME TRACK STANDS IN FOR THIS ONE; an answer of the
+  # other track (`gate_answer_tracks`) does not, and a `금지-후보` answer does not
+  # wait for it: the publish attempt's row leaves the answer to a record of the
+  # reflection's dispatch open (`gate_halt_answer_consumer`).
+  local alias="$1" key="$2" skind="$3" prompt="$4" ln="$GATE_CARRY_ANSWER" trk oln
   local row rec skill opt step dig cur src lp lpl lprd lprec skey why
   local tkind frame doc head scope pm prec n r pkind frc
   GATE_HA_LINE=''; GATE_HA_BOUND=''; GATE_HA_SCOPE=''
@@ -32289,7 +32396,9 @@ gate_carry_check() {
     warn "원장 ${ln} 번째 줄의 답은 이미 스테이지가 받았습니다 — 다시 운반하지 않습니다"
     return "$GATE_EXIT_RULE"
   fi
-  if [ -n "$(LC_ALL=C awk -v l="$ln" -v k="| 세그먼트=$key |" 'NR > l && index($0, "- `중단 답` ") == 1 && index($0, k) { print NR }' "$LEDGER" 2>/dev/null)" ]; then
+  if halt_step_has_prefix "$rec" '금지-후보'; then trk='금지-후보'; else trk='그 밖'; fi
+  oln=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" "$trk" | cut -d: -f1)
+  if [ -n "$oln" ] && [ "$oln" -gt "$ln" ]; then
     warn "$key 에는 원장 ${ln} 번째 줄 뒤에 쓴 답이 있습니다 — 나중 답을 운반하세요"
     return "$GATE_EXIT_RULE"
   fi
@@ -32967,7 +33076,8 @@ gate_size_block_redispatch_row() {
   # (`gate_stage_row_before_size_block`), with 0, when the key's last settled
   # row is a re-convergence's size block before dispatch and the key's last
   # `중단 답` answers that block's record with a redispatch not yet taken up:
-  # `정리 후 재파견`, or a person's `큰 문맥으로 재파견`. 1 otherwise.
+  # `정리 후 재파견`, or a person's `큰 문맥으로 재파견`. 1 otherwise. An answer
+  # to a `금지-후보` record is passed over: it does not replace the size answer.
   #
   # THE BLOCKED DISPATCH IS ADMITTED AGAIN ON THE ROW IT WAS ADMITTED ON. A
   # size block writes the key's last row, so a test that reads that row would
@@ -32978,8 +33088,7 @@ gate_size_block_redispatch_row() {
   last=$(gate_stage_last_settled_row "$key")
   rec="$RUN_DIR/halt/$key#$(gate_row_field "$last" '실행 버전').md"
   gate_size_block_of_record "$key" "$rec" || return 1
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$key |" || true; } | tail -1)
+  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" '그 밖')
   [ -n "$row" ] || return 1
   ln=${row%%:*}; r=${row#*:}
   [ "$(gate_row_field "$r" '중단 기록')" = "$rec" ] || return 1
@@ -42661,19 +42770,33 @@ gate_segment_person_hold() {
 }
 
 gate_person_halts_of_key() {
-  # gate_person_halts_of_key <key> — the run-directory-relative paths of the
-  # unanswered halt records that put options before a person on <key>
-  # (`cc_person_halts`), comma-separated; nothing when there is none.
-  local key="${1:-}"
+  # gate_person_halts_of_key <key> [<step prefix to leave out>] — the
+  # run-directory-relative paths of the unanswered halt records that put options
+  # before a person on <key> (`cc_person_halts`), comma-separated; nothing when
+  # there is none. With a second argument, a record whose step is that prefix or
+  # starts with `<prefix> — ` is left out, the rule of `halt_step_has_prefix`.
+  local key="${1:-}" skip="${2:-}"
   [ -n "$key" ] && [ -n "${RUN_DIR:-}" ] || return 0
   gate_person_halts \
-    | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k { out = out (out == "" ? "" : ", ") $2 } END { printf "%s", out }'
+    | LC_ALL=C awk -F '\t' -v k="$key" -v p="$skip" '
+        $1 != k { next }
+        { s = $3; sub(/[ \t\r]+$/, "", s) }
+        p != "" && (s == p || index(s, p " — ") == 1) { next }
+        { out = out (out == "" ? "" : ", ") $2 }
+        END { printf "%s", out }'
 }
 
 gate_person_halt_refuse() {
-  # gate_person_halt_refuse <key> <kind> — refuses a skill dispatch on <key>
-  # with GATE_EXIT_RULE, writing no row, while a halt record of that key puts
-  # options before a person and no `중단 답` row names it; returns otherwise.
+  # gate_person_halt_refuse <key> <kind> [<step prefix to leave out>] — refuses
+  # a skill dispatch on <key> with GATE_EXIT_RULE, writing no row, while a halt
+  # record of that key puts options before a person and no `중단 답` row names
+  # it; returns otherwise. A record whose step has the third argument's prefix
+  # neither refuses the dispatch nor is named in the refusal.
+  #
+  # ONE CALLER PASSES THAT PREFIX: the approved-screen reflection, with
+  # `금지-후보`. The reflection writes screens a person already approved into the
+  # design document and does not touch the ban list, so it runs no step past
+  # that question; the question stays open, listed and answerable.
   #
   # THE NEXT ATTEMPT DOES NOT ANSWER THE QUESTION. A dispatch over such a
   # record runs the same step past a question nobody answered, and before this
@@ -42685,7 +42808,7 @@ gate_person_halt_refuse() {
   # answered. A record with no options and the three refutation stops the
   # decision function routes are not held (`cc_halt_person_held`).
   local key="${1:-}" kind="${2:-skill}" held
-  held=$(gate_person_halts_of_key "$key")
+  held=$(gate_person_halts_of_key "$key" "${3:-}")
   [ -n "$held" ] || return 0
   warn "키 ${key} 에 사람이 고를 선택지를 담은 답 없는 정지 기록이 있습니다: ${held}"
   warn "사람의 답 전에는 같은 키를 다시 파견하지 않는다; 다른 키를 라우팅하고, 남은 것이 없으면 사유=중단 으로 인계하며 막힌 지점 에 이 경로를 적는다 — 이 ${kind} 파견은 받지 않습니다"
@@ -61960,11 +62083,11 @@ gate_large_context_admit() {
   # the key's last `중단 답` row picks that option, a person wrote it, it is
   # not spent yet (the consumer passes over a pre-session death, so such a
   # death leaves it open), and it answers a `파견 전 / 문서 크기 초과` record.
+  # An answer to a `금지-후보` record is passed over when the last row is read.
   # On success the dispatch runs on the large-context model; otherwise
   # GATE_EXIT_RULE with the reason.
   local key="$1" row ln r why=''
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$key |" || true; } | tail -1)
+  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" '그 밖')
   ln=${row%%:*}; r=${row#*:}
   if [ -z "$row" ]; then
     why="$key 에 중단 답이 없습니다"
@@ -65190,8 +65313,10 @@ gate_verb_act() {
     fi
     stage_is_run_scope_step=1
     # A run-scope step's key is settled here; the segment branch takes the same
-    # check before its person-hold refusal below.
-    gate_person_halt_refuse "$stage_key" "$rs_kind"
+    # check before its person-hold refusal below. `rs_pok` still stands here only
+    # when this dispatch is the approved-screen reflection, its first attempt or
+    # a `--resume` of it, and that one is not held by a `금지-후보` question.
+    gate_person_halt_refuse "$stage_key" "$rs_kind" "${rs_pok:+금지-후보}"
 
     # NOTHING ELSE WRITES THE DOCUMENT WHILE THE REFLECTION RUNS. The
     # approved-screen reflection edits the design document and the visual
