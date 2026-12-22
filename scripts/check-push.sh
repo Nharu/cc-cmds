@@ -90,6 +90,11 @@
 #   bash scripts/check-push.sh verify      0 when HEAD's tree carries a stamp
 #   bash scripts/check-push.sh cause       say what HEAD's unattended attempts
 #                                          ended for; always 0
+#   bash scripts/check-push.sh request [<original command>…]
+#                                          fill the spot request in
+#                                          CC_SPOT_REQUEST
+#   bash scripts/check-push.sh accept      check the spot result in
+#                                          CC_SPOT_RESULT and stamp on pass
 #   bash scripts/check-push.sh --self-test
 #
 #   CHECK_PUSH_BASE         base commit to merge with (interactive use; an
@@ -151,6 +156,12 @@
 #                           for a failed read, read instead of gh)
 #   CC_CHECK_PUSH_ROUTE     1 lets run choose its place (see WHERE A RUN RUNS);
 #                           the Makefile target sets it
+#   CC_CHECK_PUSH_SPOT      1 marks a run on a spot instance: it runs where it is
+#                           called, holds its time budget to 4500 seconds,
+#                           measures no saturation and leaves
+#                           .cc-check-push-spot/{stamp,report} in the worktree.
+#                           request writes it into the request; request and
+#                           accept themselves drop it
 #   CC_CHECK_PUSH_REMOTE_CMD  the remote runner (default
 #                           scripts/check-push-remote.sh) and
 #   CC_CHECK_PUSH_HOSTQ     the queue engine (default
@@ -300,6 +311,32 @@
 # once it passes it goes into the stamp's `부하실패=` and a
 # `check-push: 부하 실패 뒤 통과 — …` line.
 #
+# A CHECK ON A SPOT INSTANCE. plugins/cc-cmds/hostq/spot.sh can send a check-push
+# to an instance; request and accept are the two commands the repository's block
+# of ${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/spot-repos.conf names for it:
+#   macos = *check-push.sh accept*
+#   request = bash scripts/check-push.sh request
+#   import = bash scripts/check-push.sh accept
+#   env = CHECK_PUSH_*
+# Without the env line request sends nothing: the front end drops a leading
+# assignment it may not send, and a command short of one tests something else.
+# request reads the CHECK_PUSH_ values from the environment, the leading
+# assignments and the make command line, takes the base from FETCH_HEAD without
+# fetching, works out what the check has to run, and writes it into the request.
+# It sends no named base and no option it cannot read. The instance runs `run`
+# with CC_CHECK_PUSH_SPOT=1 and leaves its stamp and a report, and accept checks
+# both against what it works out again here. The items that only mean something
+# on macOS (make print-darwin-gate-sections, make print-darwin-narrow-suites,
+# plugins/cc-cmds/orchestrator/test-run.sh) run once more here before the stamp.
+# A failure on the instance is recorded here as a run's own failure is.
+#
+# WHERE A STAMP WAS EARNED. `장소=` is 맥 for a stamp run wrote and 스팟 for one
+# accept wrote; `기계=` is `uname -sm` of the machine the tests ran on; a 스팟
+# stamp also has `실행id=`, `요청해시=`, `이미지=`, `도구=` (each 없음 otherwise)
+# and `맥몫=`, the items run here. verify prints the place, refuses a 맥 stamp of
+# another kind of machine and a 스팟 stamp short of one of those four, and takes
+# a stamp without `장소=` and one the remote host sent back (`원격=있음`).
+#
 # WHAT FAILED LAST STARTS FIRST. run and items keep the sections and goals that
 # failed in cc-cmds-last-failed.tsv under this worktree's own git directory,
 # and the next run's job pool starts those first (scripts/test-tree.sh).
@@ -314,7 +351,10 @@
 # what ended and what is left (a failure wins over it). items ends the same
 # way, except that it never refuses for gate.sh and ends 2 when
 # CHECK_PUSH_REUSE is 0, or when CHECK_PUSH_GOALS or CHECK_PUSH_SECTIONS is
-# given with CHECK_PUSH_JOBS 1.
+# given with CHECK_PUSH_JOBS 1. request ends 0 with the request filled, 3 with
+# nothing a Linux instance can test, 4 with no fresh base and 2 for anything
+# else it does not send; accept ends 0 stamped, 1 when a test failed on the
+# instance or here, and 3 when the result shows neither.
 
 set -uo pipefail
 
@@ -343,6 +383,13 @@ CP_SAT_THR="${CHECK_PUSH_SATURATION_PERMILLE:-1500}"
 CP_RESUME_DIR="cc-cmds-check-push-resume"
 CP_CI_LIST="scripts/check-push-ci.tsv"
 CP_LAST_FAILED="cc-cmds-last-failed.tsv"
+# The names this script reads as CHECK_PUSH_<name>. Then a run on a spot
+# instance: the directory of the worktree it leaves its stamp and its report in,
+# and the seconds its time budget is held to, 300 under the 4800 the instance
+# gives the command.
+CP_NAMES="BASE BASE_BRANCH SECTIONS GOALS JOBS REUSE BUDGET_SECS FAIL_FAST SATURATION_PERMILLE"
+CP_SPOT_DIR=".cc-check-push-spot"
+CP_SPOT_BUDGET=4500
 # The cause record: its directory, how many unfinished attempts with the cause
 # 코드 and how many attempts with the cause 부하 one commit gets in a run, and
 # the age in seconds past which an attempt without its 끝 line is over whatever
@@ -376,7 +423,7 @@ check_push_judge_reset() {
 check_push_judge_reset
 
 check_push_usage() {
-  printf 'check-push: 사용법 — run / items / verify / cause / --self-test 중 하나\n' >&2
+  printf 'check-push: 사용법 — run / items / verify / cause / request [원래 명령] / accept / --self-test 중 하나\n' >&2
   exit 2
 }
 
@@ -1594,7 +1641,7 @@ check_push_run() {
   local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
   local satf="" cis="" satg="" cand_s cand_g reus fhb
   local judge=0 ur="" urstop="" prior="" pend="" istage="" psecs pgoals pn pdone="" st
-  local loadp="" lpass="" conf="" t0 body
+  local loadp="" lpass="" conf="" t0 body unnamed=0
   start=$(date +%s)
   [ "$verb" != run ] || check_push_cause_mark "$start"
   check_push_judge_reset
@@ -1607,6 +1654,11 @@ check_push_run() {
   check_push_settings || return "$?"
   # items runs to record passes, so it runs every job to its end.
   [ "$verb" != items ] || ff=0
+  # An instance is ended a little after this budget, whatever the caller asked;
+  # it is held here because a make command line outranks the environment.
+  if [ "${CC_CHECK_PUSH_SPOT:-}" = 1 ] && { [ "$budget" = 0 ] || [ "$budget" -gt "$CP_SPOT_BUDGET" ]; }; then
+    budget="$CP_SPOT_BUDGET"
+  fi
   [ "$budget" = 0 ] || deadline=$((start + budget))
   steps="lint readme check-cheap"
   if [ "$verb" = items ]; then
@@ -1850,7 +1902,10 @@ check_push_run() {
   # check_push_sat_defers_goal). An item a pass record lets skip its run is
   # reused rather than left. A derived goal stays with the rule below. A merge
   # that conflicts has no commit for CI to judge or run, so it leaves nothing.
-  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+  # A spot instance has the host to itself, so it is not measured.
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ] && [ "${CC_CHECK_PUSH_SPOT:-}" = 1 ]; then
+    satf="판정불가"
+  elif [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
     check_push_saturation "$CP_SAT_THR"
     satf="$CP_SAT_FIELD"
     if [ "$CP_SAT" = "판정불가" ]; then
@@ -2103,6 +2158,14 @@ $reus
         fi
         break
       fi
+      # On a spot instance a pool that failed without naming an item ran none:
+      # it is neither excused nor recorded as anyone's failure, so accept reads
+      # it as no answer. Judging it would find nothing to stop at and pass.
+      if [ "${CC_CHECK_PUSH_SPOT:-}" = 1 ] && [ "$TT_JOBS" -gt 1 ] && [ -z "$TT_FAILED_SECTIONS$TT_FAILED_GOALS" ]; then
+        istage="$TT_FAILED"
+        unnamed=1
+        break
+      fi
       if [ "$judge" = 0 ]; then
         istage="$TT_FAILED"
         break
@@ -2131,7 +2194,7 @@ $reus
       pgoals="$TT_UNFINISHED_GOALS"
     done
     TT_FAIL_HOOK=""
-    if [ "$judge" = 0 ] && [ -n "$istage" ]; then
+    if [ "$judge" = 0 ] && [ -n "$istage" ] && [ "$unnamed" = 0 ]; then
       check_push_failed_parts "$istage"
       urstop=$(check_push_union "$CP_FAILED_SECTIONS" "$CP_FAILED_GOALS")
     fi
@@ -2410,6 +2473,564 @@ check_push_verify() {
       return 1
     fi
   fi
+  return 0
+}
+
+# --- a run on a spot instance ------------------------------------------------
+
+# The run of an instance (CC_CHECK_PUSH_SPOT=1): it leaves what accept reads in
+# .cc-check-push-spot of the worktree, which it empties first. `stamp` is a copy
+# of the stamp this run wrote, there after a pass only. `report` is there after
+# every run a signal did not cut, the ones refused before a check included,
+# because the exit code is taken here and not in the exit trap.
+check_push_spot_run() {
+  local top d="" rc commit tree gdir f items=""
+  if top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+    d="$top/$CP_SPOT_DIR"
+    rm -rf "$d"
+  fi
+  CP_VERDICT=""
+  check_push_run run
+  rc=$?
+  [ -n "$d" ] && mkdir -p "$d" || return "$rc"
+  if commit=$(git rev-parse --verify --quiet HEAD) && tree=$(git rev-parse --verify --quiet 'HEAD^{tree}') \
+    && gdir=$(check_push_common_dir); then
+    f="$gdir/$CP_RESUME_DIR/$commit"
+    if [ -f "$f" ]; then items=$(check_push_field "$f" 실패항목); fi
+    [ "$rc" != 0 ] || cp "$gdir/cc-cmds-check-push/$tree" "$d/stamp"
+  fi
+  printf 'v=1\n종료코드=%s\n실패항목=%s\n판정=%s\n%send=v1\n' "$rc" "$items" "$CP_VERDICT" "$CP_UR_LINES" > "$d/report"
+  return "$rc"
+}
+
+# --- request -----------------------------------------------------------------
+
+# The item list $1 as a sorted set, comma-joined; 없음 is the empty one.
+check_push_set() {
+  [ "$1" != "없음" ] || return 0
+  printf '%s\n' "$1" | tr ',' '\n' | grep . | LC_ALL=C sort -u | paste -sd, -
+}
+
+# Why nothing is sent.
+check_push_request_no() {
+  printf 'check-push: 스팟에 보내지 않는다 — %s\n' "$1" >&2
+}
+
+# 0 when `env =` globs of the block of repository $1 in the registration file
+# let every CHECK_PUSH_ name through. The front end drops a leading assignment
+# it may not send without saying so, so a command read back from the request
+# is whole only then.
+check_push_request_globs() {
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/spot-repos.conf" ln in=0 globs="" n g ok
+  { [ -f "$f" ] && [ -r "$f" ]; } || return 1
+  while IFS= read -r ln || [ -n "$ln" ]; do
+    ln="${ln#"${ln%%[![:space:]]*}"}"
+    ln="${ln%"${ln##*[![:space:]]}"}"
+    case "$ln" in
+      ''|'#'*) ;;
+      '['*']') if [ "$ln" = "[$1]" ]; then in=1; else in=0; fi ;;
+      env[[:space:]=]*)
+        [ "$in" = 1 ] || continue
+        g="${ln#*=}"
+        globs="$globs${g#"${g%%[![:space:]]*}"}"$'\n'
+        ;;
+    esac
+  done < "$f"
+  for n in $CP_NAMES; do
+    ok=0
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2254
+      case "CHECK_PUSH_$n" in $g) ok=1 ;; esac
+    done <<EOF
+$globs
+EOF
+    [ "$ok" = 1 ] || return 1
+  done
+  return 0
+}
+
+# Takes the word $1 (`CHECK_PUSH_<name>=<value>`) of the command into the
+# caller's rq_<name>. 1 with the reason said for a name check-push does not read
+# and for a value that would name the base.
+check_push_request_word() {
+  local n="${1%%=*}" v="${1#*=}"
+  case " $CP_NAMES " in
+    *" ${n#CHECK_PUSH_} "*) ;;
+    *) check_push_request_no "명령에 적힌 $(printf %q "$n") 는 check-push 가 읽는 이름이 아니다"; return 1 ;;
+  esac
+  check_push_request_value "${n#CHECK_PUSH_}" "$v" || return 1
+  printf -v "rq_${n#CHECK_PUSH_}" '%s' "$v"
+}
+
+# 0 when the value $2 of the name $1 can be written into a request.
+check_push_request_value() {
+  case "$2" in
+    *'$'*) check_push_request_no "CHECK_PUSH_$1 의 값에 \$ 가 있어 그 값을 정할 수 없다"; return 1 ;;
+  esac
+  case "$1" in
+    BASE) [ -z "$2" ] || { check_push_request_no "CHECK_PUSH_BASE 로 베이스를 지정한 실행은 보내지 않는다"; return 1; } ;;
+    SECTIONS|GOALS) ;;
+    *) case "$2" in *[[:cntrl:]]*) check_push_request_no "CHECK_PUSH_$1 의 값에 제어 문자가 있다"; return 1 ;; esac ;;
+  esac
+  return 0
+}
+
+# Fills the request the front end wrote in CC_SPOT_REQUEST with what this check
+# is to test. The arguments are the original command, when the registration
+# passes it on. 0 filled, 3 nothing a Linux instance can test, 4 no usable
+# base, 2 anything else that is not sent; the request file and the stamps
+# change only on 0. It never fetches: a stale base ends 4.
+check_push_request() {
+  local dir="${CC_SPOT_REQUEST:-}" f id repo commit tree gdir ln a n v i k rc form
+  local rq_BASE="" rq_BASE_BRANCH="" rq_SECTIONS="" rq_GOALS="" rq_JOBS="" rq_REUSE="" rq_BUDGET_SECS="" rq_FAIL_FAST="" rq_SATURATION_PERMILLE=""
+  local sent=() cmd=() nsent=0 lead slead branch base secs named goals verb=run budget ff share="없음" budout
+  local head="" art="" env="" arg="" vals="" nl=$'\n' tab=$'\t' cr=$'\r'
+  unset CC_CHECK_PUSH_SPOT
+  f="$dir/request"
+  if [ -z "$dir" ] || [ ! -f "$f" ] || [ ! -r "$f" ]; then
+    check_push_request_no "CC_SPOT_REQUEST 의 요청 파일을 읽지 못했다"
+    return 2
+  fi
+  id=$(check_push_field "$f" id)
+  repo=$(check_push_field "$f" repo)
+  commit=$(check_push_field "$f" commit)
+  tree=$(check_push_field "$f" tree)
+  if [ -z "$id" ] || [ -z "$repo" ] || ! tt_is_sha "$commit" || ! tt_is_sha "$tree"; then
+    check_push_request_no "요청 파일의 id·repo·commit·tree 를 읽지 못했다"
+    return 2
+  fi
+
+  # THE COMMAND. The request's own words are the command with the leading
+  # assignments the front end may not send left out, and nothing else.
+  while IFS= read -r ln; do
+    case "$ln" in arg=*) ;; *) continue ;; esac
+    a="${ln#arg=}"
+    a=${a//[%]20/ }
+    a=${a//[%]09/$tab}
+    a=${a//[%]0A/$nl}
+    a=${a//[%]0D/$cr}
+    sent[nsent]=${a//[%]25/%}
+    nsent=$((nsent + 1))
+  done < "$f"
+  if [ "$#" -gt 0 ]; then
+    cmd=("$@")
+    lead=0
+    while [ "$lead" -lt "$#" ] && [[ "${cmd[$lead]}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do lead=$((lead + 1)); done
+    slead=$((nsent - ($# - lead)))
+    rc=0
+    [ "$slead" -ge 0 ] || rc=1
+    i=0
+    k=0
+    while [ "$rc" = 0 ] && [ "$i" -lt "$slead" ]; do
+      while [ "$k" -lt "$lead" ] && [ "${cmd[$k]}" != "${sent[$i]}" ]; do k=$((k + 1)); done
+      [ "$k" -lt "$lead" ] || rc=1
+      k=$((k + 1))
+      i=$((i + 1))
+    done
+    k="$lead"
+    while [ "$rc" = 0 ] && [ "$k" -lt "$#" ]; do
+      [ "${cmd[$k]}" = "${sent[$((slead + k - lead))]}" ] || rc=1
+      k=$((k + 1))
+    done
+    if [ "$rc" != 0 ]; then
+      check_push_request_no "요청의 arg 줄이 받은 명령과 다르다"
+      return 2
+    fi
+  else
+    if ! check_push_request_globs "$repo"; then
+      check_push_request_no "등록 파일의 $repo 블록에 CHECK_PUSH_ 이름을 모두 덮는 env 줄(env = CHECK_PUSH_*)이 없어, 명령에서 빠진 값이 있는지 알 수 없다"
+      return 2
+    fi
+    cmd=(${sent[@]+"${sent[@]}"})
+  fi
+
+  # Precedence: the environment, over it the leading assignments, over them the
+  # make command line, as the command itself would read them.
+  for n in $CP_NAMES; do
+    k="CHECK_PUSH_$n"
+    v="${!k:-}"
+    check_push_request_value "$n" "$v" || return 2
+    printf -v "rq_$n" '%s' "$v"
+  done
+  i=0
+  n="${#cmd[@]}"
+  while [ "$i" -lt "$n" ] && [[ "${cmd[$i]}" =~ ^CHECK_PUSH_[A-Za-z0-9_]*= ]]; do
+    check_push_request_word "${cmd[$i]}" || return 2
+    i=$((i + 1))
+  done
+  form=""
+  if [ $((n - i)) -ge 2 ] && [ "${cmd[$i]}" = make ] && [ "${cmd[$((i + 1))]}" = check-push ]; then
+    form="make"
+    i=$((i + 2))
+    while [ "$i" -lt "$n" ] && [[ "${cmd[$i]}" =~ ^CHECK_PUSH_[A-Za-z0-9_]*= ]]; do
+      check_push_request_word "${cmd[$i]}" || return 2
+      i=$((i + 1))
+    done
+  elif [ $((n - i)) -ge 3 ] && [ "${cmd[$i]}" = bash ] && [ "${cmd[$((i + 1))]}" = scripts/check-push.sh ] && [ "${cmd[$((i + 2))]}" = run ]; then
+    form="bash"
+    i=$((i + 3))
+  fi
+  if [ -z "$form" ] || [ "$i" -lt "$n" ]; then
+    check_push_request_no "명령의 모양을 읽지 못했다 — [CHECK_PUSH_이름=값…] make check-push [CHECK_PUSH_이름=값…] 이나 [CHECK_PUSH_이름=값…] bash scripts/check-push.sh run 만 보낸다"
+    return 2
+  fi
+  secs=$(check_push_norm_items "$rq_SECTIONS")
+  named=$(check_push_norm_items "$rq_GOALS")
+  CP_JOBS="${rq_JOBS:-4}"
+  CP_REUSE="${rq_REUSE:-1}"
+  CP_BUDGET="$rq_BUDGET_SECS"
+  CP_FAIL_FAST="$rq_FAIL_FAST"
+  CP_SAT_THR="${rq_SATURATION_PERMILLE:-1500}"
+  check_push_settings || return 2
+  budout="$budget"
+  if [ -z "$rq_BUDGET_SECS" ] || [ "$budout" = 0 ] || [ "$budout" -gt "$CP_SPOT_BUDGET" ]; then budout="$CP_SPOT_BUDGET"; fi
+
+  branch="${rq_BASE_BRANCH:-master}"
+  tt_base_from_fetch_head "$branch"
+  rc=$?
+  case "$rc" in 0) ;; 4) return 4 ;; *) return 2 ;; esac
+  base="$TT_BASE"
+  if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    check_push_request_no "베이스 $base 가 이 저장소에 없다"
+    return 4
+  fi
+  if [ -z "$secs" ] && ! check_push_gate_unchanged "$base" "$commit"; then
+    check_push_request_no "$CP_GATE_PATH 를 바꾼 커밋은 절을 지명해야 check-push 가 테스트한다"
+    return 2
+  fi
+  gdir=$(check_push_common_dir) || { check_push_request_no "공통 git 디렉터리를 읽지 못했다"; return 2; }
+
+  trap 'check_push_exit "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  check_push_judge_reset
+  check_push_spot_items "$base" "$commit" "$secs" "$named" || { check_push_request_no "$CP_SPOT_WHY"; return 2; }
+  if [ "$CP_MAC_SECTIONS|$CP_MAC_GOALS" = "$TT_SECTIONS|$TT_GOALS" ]; then
+    check_push_request_no "macOS 밖에서 테스트할 절도 목표도 없다"
+    return 3
+  fi
+  [ -z "$CP_MAC_SECTIONS$CP_MAC_GOALS" ] || share="있음"
+
+  # What the front end fixed stays byte for byte; its CHECK_PUSH_* and
+  # CC_PIPELINE_* variables give way to the ones decided here.
+  while IFS= read -r ln || [ -n "$ln" ]; do
+    case "$ln" in
+      base=*) head="${head}base=$base"$'\n' ;;
+      base_branch=*) head="${head}base_branch=$branch"$'\n' ;;
+      budget_secs=*) head="${head}budget_secs=4800"$'\n' ;;
+      undecided_exit=*) if [ "$form" = bash ]; then head="${head}undecided_exit=5,4,2"$'\n'; else head="${head}undecided_exit=5,4"$'\n'; fi ;;
+      mac_share=*) head="${head}mac_share=$share"$'\n' ;;
+      "artifact=$CP_SPOT_DIR/stamp"|"artifact=$CP_SPOT_DIR/report") ;;
+      artifact=*) art="$art$ln"$'\n' ;;
+      env=CHECK_PUSH_*|env=CC_PIPELINE_*|env=CC_CHECK_PUSH_*) ;;
+      env=*) env="$env$ln"$'\n' ;;
+      arg=*) arg="$arg$ln"$'\n' ;;
+      hook.*|end=*) ;;
+      *) head="$head$ln"$'\n' ;;
+    esac
+  done < "$f"
+  rq_SECTIONS="$secs"
+  rq_GOALS="$named"
+  rq_BUDGET_SECS="$budout"
+  for n in $CP_NAMES; do
+    k="rq_$n"
+    [ "$n" != BASE ] && [ -n "${!k}" ] || continue
+    vals="${vals}env=CHECK_PUSH_$n=${!k}"$'\n'
+  done
+  if ! CP_TMP_STAMP=$(mktemp "$dir/.request.XXXXXX") \
+    || ! printf '%s%sartifact=%s/stamp\nartifact=%s/report\n%senv=CC_PIPELINE_RUN_ID=%s\nenv=CC_CHECK_PUSH_SPOT=1\n%s%shook.sections=%s\nhook.goals=%s\nhook.jobs=%s\nhook.reuse=%s\nhook.budget=%s\nhook.form=%s\nend=v1\n' \
+      "$head" "$art" "$CP_SPOT_DIR" "$CP_SPOT_DIR" "$env" "${CC_PIPELINE_RUN_ID:-$id}" "$vals" "$arg" \
+      "$(tt_or_none "$secs")" "$(tt_or_none "$named")" "$CP_JOBS" "$CP_REUSE" "$budout" "$form" > "$CP_TMP_STAMP" \
+    || ! mv -f "$CP_TMP_STAMP" "$f"; then
+    check_push_request_no "요청 파일을 쓰지 못했다"
+    return 2
+  fi
+  CP_TMP_STAMP=""
+  # From here a pass of the same tree has to come from this request.
+  rm -f "$gdir/cc-cmds-check-push/$tree"
+  printf 'check-push: 스팟에 보낸다 — 커밋=%s base=%s 절=%s 목표=%s 유도목표=%s macOS 항목=%s\n' "$commit" "$base" \
+    "$(tt_or_none "$secs")" "$(tt_or_none "$named")" "$(tt_or_none "$CP_DERIVED")" \
+    "$(tt_or_none "$(check_push_union "$CP_MAC_SECTIONS" "$CP_MAC_GOALS")")"
+  return 0
+}
+
+# The tree a spot check of commit $2 on base $1 tests, built here in a clone, and
+# the items it has: TT_SECTIONS and TT_GOALS hold the sections $3, the named
+# goals $4 and the derived ones, CP_DERIVED the derived ones, CP_MAC_SECTIONS and
+# CP_MAC_GOALS those only a macOS host runs in full. 1 with the reason in
+# CP_SPOT_WHY.
+check_push_spot_items() {
+  CP_SPOT_WHY="임시 복제본에서 시험할 트리를 만들지 못했다"
+  tt_clone || return 1
+  tt_build "$1" "$2" || return 1
+  if ! check_push_derive merge "$1" "$2"; then
+    CP_SPOT_WHY="목표를 유도하지 못했다 — $CP_DERIVE_STAGE"
+    return 1
+  fi
+  if [ "$CP_DERIVED" = "판정불가" ]; then
+    CP_SPOT_WHY="유도 판정불가 — $CP_DERIVE_WHY"
+    return 1
+  fi
+  if ! tt_check_items "$3" "$(check_push_union "$4" "$CP_DERIVED")"; then
+    CP_SPOT_WHY="$TT_HINT"
+    return 1
+  fi
+  if ! check_push_mac_items "$TT_SECTIONS" "$TT_GOALS"; then
+    CP_SPOT_WHY="$CP_MAC_WHY"
+    return 1
+  fi
+  return 0
+}
+
+# --- accept ------------------------------------------------------------------
+
+check_push_sha256() {
+  if command -v shasum > /dev/null 2>&1; then shasum -a 256 < "$1" | cut -d' ' -f1
+  elif command -v sha256sum > /dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
+  else openssl dgst -sha256 -r < "$1" | cut -d' ' -f1; fi
+}
+
+# Says that item $1 of a result does not hold, with what was wanted and what
+# came, and is 1.
+check_push_accept_no() {
+  printf 'check-push: 스팟 결과를 받지 않는다 — %s: 바란 값 「%s」, 온 값 「%s」\n' "$1" "$2" "$3" >&2
+  return 1
+}
+
+# 0 when the values $2 and $3 of item $1 are the same.
+check_push_accept_same() {
+  [ "$2" = "$3" ] || check_push_accept_no "$1" "$2" "$3"
+}
+
+# 0 when record file $1 is whole: its first line is v=1 and its last end=v1.
+check_push_whole() {
+  local first=""
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  IFS= read -r first < "$1"
+  [ "$first" = "v=1" ] && [ "$(tail -n 1 "$1")" = "end=v1" ]
+}
+
+# Leaves what failed on a spot instance or in the macOS part as a run on this
+# host leaves its failures: $1 where it failed (스팟 or 맥몫), $2 the commit, $3
+# its base, $4 the failed sections, $5 the failed goals, $6 the steps. The load
+# of this host cannot be the cause, so all of them are 확정실패 and, in an
+# unattended run, 코드 in the cause record.
+check_push_accept_failed() {
+  local commit="$2" gdir rs items first="" tries=1 cutl="" prior="" conf="" now it id
+  items=$(check_push_union "$6" "$(check_push_union "$4" "$5")")
+  now=$(date +%s)
+  first="$now"
+  tt_last_failed_update 절 "" "$4"
+  tt_last_failed_update 목표 "" "$5"
+  gdir=$(check_push_common_dir) || gdir=""
+  rs="$gdir/$CP_RESUME_DIR/$commit"
+  if [ -n "$gdir" ]; then
+    if [ -f "$rs" ] && [ "$(check_push_field "$rs" commit)" = "$commit" ]; then
+      first=$(check_push_field "$rs" 처음)
+      tries=$(check_push_field "$rs" 시도)
+      cutl=$(check_push_field "$rs" 잘린목표)
+      prior=$(check_push_field "$rs" 실패항목)
+      conf=$(check_push_field "$rs" 확정실패)
+    fi
+    check_push_resume_write "$rs" "$commit" "$3" "${first:-$now}" "${tries:-1}" "$cutl" \
+      "$(check_push_union "$prior" "$items")" "$(check_push_union "$conf" "$items")" \
+      || printf 'check-push: 경고 — 시도 기록 %s 에 실패한 항목을 적지 못했다\n' "$rs" >&2
+    if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+      CP_CAUSE_F="$gdir/$CP_CAUSE_DIR/$commit"
+      check_push_cause_begin "$now"
+      if [ -n "$CP_CAUSE_ID" ]; then
+        id="$CP_CAUSE_ID"
+        for it in $(printf '%s' "$items" | tr ',' ' '); do
+          printf '항목\t%s\t%s\t코드\t%s에서 실패했다\n' "$id" "$it" "$1" >> "$CP_CAUSE_F" 2>/dev/null
+        done
+        printf '끝\t%s\t%s\t1\t코드\t코드 원인 항목이 있다 — %s\n' "$id" "$(date +%s)" "${items%%,*}" >> "$CP_CAUSE_F" 2>/dev/null
+        CP_CAUSE="코드"
+      fi
+    fi
+  fi
+  check_push_verdict_file "$commit" 멈춤
+  printf 'check-push: %s 실패 — 커밋 %s 항목 %s. 도장을 찍지 않는다\n' "$1" "$commit" "$items" >&2
+}
+
+# Checks the result CC_SPOT_RESULT of the request CC_SPOT_REQUEST and, when every
+# item holds, runs the macOS part here and stamps the requested commit's tree
+# with 장소=스팟. 0 stamped; 1 a test failed, on the instance or here, and the
+# failed items are named; 3 the result does not show either, so nothing is
+# recorded. What the instance says is only what ran: the trees, the derived
+# goals and the macOS items are worked out again here.
+check_push_accept() {
+  local rq="${CC_SPOT_REQUEST:-}/request" out="${CC_SPOT_RESULT:-}" rs rep st rsha commit tree gdir ex v g
+  local secs named budget jobs reuse base derived goals ci msec mgoal mac rc real rf
+  local prior="" conf="" loadp="" lpass="" ur="" body="" ln fs="" fg="" fp="" tools="" image machine doubles
+  unset CC_SPOT_REQUEST CC_SPOT_RESULT CC_HOSTQ_PART_OF CC_CHECK_PUSH_SPOT
+  trap 'check_push_exit "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  rs="$out/result"
+  rep="$out/artifact/$CP_SPOT_DIR/report"
+  st="$out/artifact/$CP_SPOT_DIR/stamp"
+  check_push_judge_reset
+  CP_UR_LINES=""
+
+  check_push_whole "$rq" || { check_push_accept_no "요청 기록의 첫 줄과 끝 줄" "v=1 … end=v1" "$rq"; return 3; }
+  check_push_whole "$rs" || { check_push_accept_no "결과 기록의 첫 줄과 끝 줄" "v=1 … end=v1" "$rs"; return 3; }
+  v=$(check_push_field "$rq" id)
+  [ -n "$v" ] || { check_push_accept_no id "요청의 id" ""; return 3; }
+  check_push_accept_same id "$v" "$(check_push_field "$rs" id)" || return 3
+  rsha=$(check_push_sha256 "$rq")
+  [ -n "$rsha" ] || { check_push_accept_no request_sha256 "요청 파일의 sha256" ""; return 3; }
+  check_push_accept_same request_sha256 "$rsha" "$(check_push_field "$rs" request_sha256)" || return 3
+  commit=$(check_push_field "$rq" commit)
+  check_push_accept_same commit "$commit" "$(check_push_field "$rs" commit)" || return 3
+  tree=$(git rev-parse --verify --quiet "$commit^{tree}") || { check_push_accept_no tree "이 저장소의 커밋 $commit" "없음"; return 3; }
+  check_push_accept_same "tree(결과)" "$tree" "$(check_push_field "$rs" tree)" || return 3
+  check_push_accept_same "tree(요청)" "$tree" "$(check_push_field "$rq" tree)" || return 3
+  gdir=$(check_push_common_dir) || { check_push_accept_no "공통 git 디렉터리" "읽을 수 있음" "읽지 못함"; return 3; }
+  base=$(check_push_field "$rq" base)
+  check_push_last_failed_place
+
+  # THE EXIT CODE. Only a whole report that ends 1 and names what failed is a
+  # test failure; make turns every refusal and timeout into its own 2, so the
+  # report decides for both forms of the command.
+  ex=$(check_push_field "$rs" exit)
+  v=""
+  if check_push_whole "$rep" && grep -q '^종료코드=' "$rep" && grep -q '^실패항목=' "$rep" && grep -q '^판정=' "$rep"; then
+    v=$(check_push_field "$rep" 종료코드)
+    CP_UR_LINES=$(awk 'on && $0 != "end=v1" { print } /^판정=/ { on = 1 }' "$rep")
+    [ -z "$CP_UR_LINES" ] || CP_UR_LINES="$CP_UR_LINES"$'\n'
+  fi
+  if [ "$ex" != 0 ]; then
+    [ "$v" = 1 ] || { check_push_accept_no "보고의 종료코드(원격 종료 코드 $ex)" "1" "${v:-(온전한 보고 없음)}"; return 3; }
+    for g in $(check_push_field "$rep" 실패항목 | tr ',' ' '); do
+      case "$g" in
+        lint|readme|check-cheap) fp="${fp:+$fp,}$g" ;;
+        run/*|run-*) fg="${fg:+$fg,}$g" ;;
+        *) fs="${fs:+$fs,}$g" ;;
+      esac
+    done
+    [ -n "$fp$fs$fg" ] || { check_push_accept_no "보고의 실패항목" "실패한 항목의 이름" ""; return 3; }
+    check_push_accept_failed 스팟 "$commit" "$base" "$fs" "$fg" "$fp"
+    return 1
+  fi
+  [ "$v" = 0 ] || { check_push_accept_no "보고의 종료코드(원격 종료 코드 0)" "0" "${v:-(온전한 보고 없음)}"; return 3; }
+
+  [ -f "$st" ] || { check_push_accept_no "인스턴스의 도장" "있음" "없음"; return 3; }
+  check_push_accept_same "도장의 v" 2 "$(check_push_field "$st" v)" || return 3
+  check_push_accept_same "도장의 commit" "$commit" "$(check_push_field "$st" commit)" || return 3
+
+  secs=$(check_push_set "$(check_push_field "$rq" hook.sections)")
+  named=$(check_push_set "$(check_push_field "$rq" hook.goals)")
+  jobs=$(check_push_field "$rq" hook.jobs)
+  reuse=$(check_push_field "$rq" hook.reuse)
+  budget=$(check_push_field "$rq" hook.budget)
+  case "$jobs" in ''|*[!0-9]*) check_push_accept_no "요청의 hook.jobs" "숫자" "$jobs"; return 3 ;; esac
+  case "$budget" in ''|*[!0-9]*) check_push_accept_no "요청의 hook.budget" "숫자" "$budget"; return 3 ;; esac
+  check_push_spot_items "$base" "$commit" "$secs" "$named" || { check_push_accept_no "시험 트리와 항목" "다시 계산한 값" "$CP_SPOT_WHY"; return 3; }
+  derived="$CP_DERIVED"
+  check_push_accept_same "합침" "$TT_OUTCOME" "$(check_push_field "$st" 합침)" || return 3
+  check_push_accept_same "tested_tree" "$TT_TREE" "$(check_push_field "$st" tested_tree)" || return 3
+  check_push_accept_same "base" "$base" "$(check_push_field "$st" base)" || return 3
+  check_push_accept_same "base출처" "FETCH_HEAD" "$(check_push_field "$st" base출처)" || return 3
+  check_push_accept_same "sections" "$secs" "$(check_push_set "$(check_push_field "$st" sections)")" || return 3
+  check_push_accept_same "CI몫절" "없음" "$(check_push_field "$st" CI몫절)" || return 3
+  goals=$(check_push_set "$(check_push_field "$st" goals)")
+  ci=$(check_push_set "$(check_push_field "$st" CI몫)")
+  for g in $(printf '%s' "$named" | tr ',' ' '); do
+    case ",$goals," in *",$g,"*) ;; *) check_push_accept_no "지명한 목표" "$g" "goals=$(tt_or_none "$goals")"; return 3 ;; esac
+    case ",$ci," in *",$g,"*) check_push_accept_no "지명한 목표" "$g" "CI몫=$ci"; return 3 ;; esac
+  done
+  check_push_accept_same "유도목표" "$(check_push_set "$derived")" "$(check_push_set "$(check_push_field "$st" 유도목표)")" || return 3
+  for g in $(printf '%s' "$derived" | tr ',' ' '); do
+    case ",$goals,$ci," in *",$g,"*) ;; *) check_push_accept_no "유도 목표" "$g" "goals=$(tt_or_none "$goals") CI몫=$(tt_or_none "$ci")"; return 3 ;; esac
+  done
+  check_push_accept_same "대역" "없음" "$(check_push_field "$st" 대역)" || return 3
+  image=$(check_push_field "$rs" image)
+  machine=$(check_push_field "$rs" machine)
+  tools=$(sed -n 's/^tools=//p' "$rs" | paste -sd, -)
+  [ -n "$image" ] || { check_push_accept_no image "이미지 이름과 id" ""; return 3; }
+  [ -n "$machine" ] || { check_push_accept_no machine "uname -sm 값" ""; return 3; }
+  [ -n "$tools" ] || { check_push_accept_no tools "한 줄 이상" ""; return 3; }
+
+  # THE MACOS PART, in the same clone. One job at a time would run without a
+  # time limit and stop at the first failed section, and more than four would
+  # outweigh what the host queue counted this command as, so the jobs stay
+  # between the two. The pool keeps its record of what failed last in the clone
+  # until its end is known, because an undecided end records nothing.
+  msec="$CP_MAC_SECTIONS"
+  mgoal="$CP_MAC_GOALS"
+  mac=$(check_push_union "$msec" "$mgoal")
+  if [ -n "$mac" ]; then
+    check_push_accept_same "mac_share(맥에서 돌릴 항목 $mac)" "있음" "$(check_push_field "$rq" mac_share)" || return 3
+    TT_JOBS=4
+    if [ "${#jobs}" -le 4 ]; then
+      [ "$jobs" -ge 4 ] || TT_JOBS="$jobs"
+      [ "$jobs" -ge 2 ] || TT_JOBS=2
+    fi
+    if [ "$reuse" != 0 ]; then
+      TT_REUSE=1
+      TT_REUSE_GDIR="$gdir"
+      TT_REUSE_COMMIT="$commit"
+      TT_REUSE_BASE="$base"
+    fi
+    TT_RECORD="$gdir/cc-cmds-gate-timing.tsv"
+    TT_PROGRESS_SECS=60
+    TT_FAIL_FAST=0
+    TT_FAIL_DRAIN=0
+    TT_FAIL_HOOK=""
+    unset TT_NAMED
+    TT_DEADLINE=$(($(date +%s) + budget))
+    real="$TT_LAST_FAILED"
+    rf="$TT_DIR/last-failed.tsv"
+    [ -z "$real" ] || [ ! -f "$real" ] || cp "$real" "$rf"
+    TT_LAST_FAILED="$rf"
+    tt_slots_init
+    printf 'check-push: 맥몫 — %s (동시 실행 %s, 시간 예산 %s초)\n' "$mac" "$TT_JOBS" "$budget"
+    tt_run_items "$msec" "$mgoal"
+    rc=$?
+    TT_LAST_FAILED="$real"
+    if [ "$rc" != 0 ] && [ -z "$TT_FAILED_SECTIONS$TT_FAILED_GOALS" ]; then
+      check_push_accept_no "맥몫($mac)" "통과나 실패한 항목의 이름" "이름 없이 종료 코드 $rc"
+      return 3
+    fi
+    [ -z "$real" ] || [ ! -f "$rf" ] || cp "$rf" "$real" 2>/dev/null
+    if [ "$rc" != 0 ]; then
+      CP_UR_LINES=""
+      check_push_accept_failed 맥몫 "$commit" "$base" "$TT_FAILED_SECTIONS" "$TT_FAILED_GOALS" ""
+      return 1
+    fi
+  fi
+
+  # THE PASS. What ran is the instance's to say; what this host adds is what it
+  # ran, where the stamp comes from and what the commit failed on here before.
+  rf="$gdir/$CP_RESUME_DIR/$commit"
+  if [ -f "$rf" ]; then
+    [ -z "${CC_PIPELINE_RUN_ID:-}" ] || check_push_cause_settle "$gdir/$CP_CAUSE_DIR/$commit" "$rf" "$commit"
+    check_push_prior_read "$rf" "$gdir/$CP_CAUSE_DIR/$commit" "$commit"
+  fi
+  ur=$(check_push_set "$(check_push_field "$st" 무관실패)")
+  prior=$(check_push_minus "$prior" "$ur")
+  loadp=$(check_push_minus "$loadp" "$ur")
+  ci=$(check_push_minus "$ci" "$mac")
+  check_push_load_passed "lint,readme,check-cheap,$secs,$goals,$mac" "$ci"
+  doubles=$(tt_doubles)
+  while IFS= read -r ln; do
+    case "$ln" in
+      CI몫=*) ln="CI몫=$(tt_or_none "$ci")" ;;
+      대역=*) ln="대역=$doubles" ;;
+      앞선실패=*) ln="앞선실패=$(tt_or_none "$prior")" ;;
+      부하실패=*|장소=*|기계=*|실행id=*|요청해시=*|이미지=*|도구=*|맥몫=*|원격=*|'') continue ;;
+    esac
+    body="$body$ln"$'\n'
+  done < "$st"
+  [ -z "$lpass" ] || body="${body}부하실패=$lpass"$'\n'
+  body="$body$(printf '장소=스팟\n기계=%s\n실행id=%s\n요청해시=%s\n이미지=%s\n도구=%s\n맥몫=%s' \
+    "$machine" "$(check_push_field "$rq" id)" "$rsha" "$image" "$tools" "$(tt_or_none "$mac")")"
+  check_push_stamp_put "$gdir/cc-cmds-check-push/$tree" "$body" || { check_push_accept_no "도장 쓰기" "성공" "실패"; return 3; }
+  rm -f "$rf"
+  check_push_verdict_file "$commit" "$(check_push_field "$rep" 판정)"
+  printf 'check-push: 통과 — 스팟의 결과를 받아 커밋 %s (트리 %s) 에 도장을 찍었다\n' "$commit" "$tree"
+  check_push_excused_lines "$ur" "$prior" "$lpass"
   return 0
 }
 
@@ -4621,6 +5242,575 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   out=$(r52 CC_CHECK_PUSH_ROUTE=1 CC_CHECK_PUSH_REMOTE_CMD="$T/bin/none" CC_CHECK_PUSH_HOSTQ="$T/bin/none"); rc=$?
   check "F52 원격 실행기도 큐 엔진도 없으면 바로 돈다" "$rc $(wc -l < "$T/route.log" | tr -d ' ') $(grep -c '^bundle:' "$T/order.log")" "0 0 3"
 
+  # --- F54 스팟 인스턴스의 run, request, accept --------------------------------------------
+  # Branch u54 has the sections s1, s2 and zz and the goals a.sh to e.sh and
+  # m.sh; zz and m.sh are what only a macOS host runs in full. h54 changes what
+  # d.sh, e.sh and m.sh read, and only d.sh's direct target, so the other two
+  # are left to CI. b54 moved on from u54, so the tested tree is a merge. An
+  # item fails where its flag file is and the tree is h54's: on the base it passes.
+  local R54="$T/r54" I54="$T/i54" G54="$T/good54" B54="$T/bad54" id54=0123456789abcdef0123456789abcdef
+  local b54 h54 t54 st54 rs54 none54 v54 want54 p54 i54n leak54 lf54 a inst54="" conf54="$T/xdg54/cc-cmds/spot-repos.conf" f54="$T/run54/push-check/S.md"
+  local A54=run/tools/a.sh D54=run/tools/d.sh E54=run/tools/e.sh M54=run/tools/m.sh sp54=.cc-check-push-spot
+  # The make double, with a goal list that takes a while, a clone whose pool
+  # directory cannot be made and a goal a.sh that fails on h54's tree.
+  sed "s|@T@|$T|g" > "$T/bin/make54" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = "-s --no-print-directory print-rest-goals" ]; then
+  [ ! -f "@T@/pool-file" ] || : > ../pool
+  if [ -f "@T@/wait54" ]; then : > "@T@/waiting54"; sleep 2; fi
+fi
+"@T@/bin/make" "$@" || exit
+case "$*" in
+  -n*) ;;
+  *run/tools/a.sh) [ ! -f "@T@/af54" ] || ! grep -q head data/in.txt || exit 1 ;;
+esac
+EOF
+  chmod +x "$T/bin/make54"
+  mkdir -p "$T/run-run/tools" "$T/run54" "${conf54%/*}"
+  leak54="env | grep -cE '^(CC_SPOT_|CC_HOSTQ_PART_OF=|CC_CHECK_PUSH_SPOT=)' >> '$T/leak54'"
+  (
+    cd "$W" || exit 1
+    sgit checkout -q -b u54 "$sa"
+    mkdir -p tools data .github/workflows
+    printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n# --- section: s2 | group: g | covers: x | anchors: y ---\n# --- section: zz | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh
+    for s in s1 s2 zz; do printf '%s\n[ ! -f "%s/sf-%s" ] || ! grep -q head data/in.txt\n' "$leak54" "$T" "$s" > "sections/$s.sh"; done
+    printf '%s\n' "$A54" run/tools/b.sh "$D54" "$E54" "$M54" > goals.txt
+    printf 'true\n' > tools/a.sh
+    printf 'true\n' > tools/b.sh
+    printf 'cat data/in.txt data/direct.txt\n' > tools/d.sh
+    printf 'cat data/in.txt\n' > tools/e.sh
+    printf 'cat data/in.txt\n' > tools/m.sh
+    printf 'in\n' > data/in.txt
+    printf 'd\n' > data/direct.txt
+    printf '%s\tdata/direct.txt\n' "$D54" > scripts/check-push-ci.tsv
+    printf 'jobs:\n  rest-tests:\n    runs-on: x\n' > .github/workflows/lint.yml
+    cp "$(dirname "$self")/ci-paths.sh" scripts/ci-paths.sh
+    printf '경로\tlint\tdata/**\n경로\tlint\ttools/**\n경로\tnotify-macos\tdata/**\n' > scripts/ci-paths.tsv
+    sgit add -A && sgit commit -q -m U54
+    sgit checkout -q -b b54 && printf 'b\n' > data/base.txt && sgit add -A && sgit commit -q -m B54
+    sgit checkout -q -b n54 u54 && printf 'n\n' > data/none.txt && sgit add -A && sgit commit -q -m N54
+    sgit checkout -q -b g54 u54 && mkdir -p plugins/cc-cmds/orchestrator \
+      && printf 'g\n' > plugins/cc-cmds/orchestrator/gate.sh && sgit add -A && sgit commit -q -m G54
+    sgit checkout -q -b h54 u54 && printf 'head\n' > data/in.txt && printf 'd2\n' > data/direct.txt && sgit commit -q -am H54
+  ) > /dev/null 2>&1 || bad "F54 픽스처" "커밋 실패"
+  printf 'tools/m.sh\n' > "$T/narrow"
+  b54=$(cd "$W" && git rev-parse b54)
+  h54=$(cd "$W" && git rev-parse h54)
+  t54=$(cur_tree)
+  st54="$W/.git/cc-cmds-check-push/$t54"
+  rs54="$W/.git/cc-cmds-check-push-resume/$h54"
+  fh_line "$b54"
+  v54=(CC_TEST_TREE_SHARD="$T/bin/shard" CC_TEST_TREE_MAKE="$T/bin/make54" CC_CHECK_PUSH_STOP_GRACE=2)
+  # The request file as the front end leaves it for the command $@.
+  front54() {
+    rm -rf "$R54"
+    mkdir -p "$R54/request" "$R54/result"
+    {
+      printf 'v=1\nid=%s\nrepo=acme/widget\ncreated=1\ncommit=%s\ntree=%s\nbase=없음\nbase_branch=없음\nimage=linux-1\nprepare=없음\nbudget_secs=없음\nundecided_exit=없음\nmac_share=없음\nartifact=out/x.txt\n' \
+        "$id54" "$(cd "$W" && git rev-parse HEAD)" "$(cur_tree)"
+      printf 'env=KEEP=1\nenv=CHECK_PUSH_JOBS=9\nenv=CC_PIPELINE_SEGMENT=zz\nenv=CC_CHECK_PUSH_MAKE=x\n'
+      [ "$#" = 0 ] || printf 'arg=%s\n' "$@"
+    } > "$R54/request/request"
+    cp "$R54/request/request" "$R54/front"
+  }
+  # request on the file there now: <environment words> [the command's words].
+  rq54() {
+    local e="$1"
+    shift
+    # shellcheck disable=SC2086
+    (cd "$W" && env "${v54[@]}" XDG_CONFIG_HOME="$T/xdg54" CC_SPOT_REQUEST="$R54/request" $e bash "$self" request ${1+"$@"} 2>&1)
+  }
+  q54() { local e="$1"; shift; front54 "$@"; rq54 "$e" "$@"; }
+  qf54() { check_push_field "$R54/request/request" "$1"; }
+  # What the request says apart from the command's own words and form.
+  body54() { grep -vE '^(arg|hook\.form|undecided_exit)=' "$R54/request/request"; }
+  same54() { if cmp -s "$R54/front" "$R54/request/request"; then echo 그대로; else echo 바뀜; fi; }
+
+  # request: what it writes, and the three places a value can stand in.
+  mkdir -p "${st54%/*}"
+  : > "$st54"
+  out=$(q54 "" CHECK_PUSH_SECTIONS=s1,s2,zz make check-push CHECK_PUSH_GOALS="$A54"); rc=$?
+  check "F54 request 가 채운 요청" "$rc $(cat "$R54/request/request")" "0 v=1
+id=$id54
+repo=acme/widget
+created=1
+commit=$h54
+tree=$t54
+base=$b54
+base_branch=master
+image=linux-1
+prepare=없음
+budget_secs=4800
+undecided_exit=5,4
+mac_share=있음
+artifact=out/x.txt
+artifact=$sp54/stamp
+artifact=$sp54/report
+env=KEEP=1
+env=CC_PIPELINE_RUN_ID=$id54
+env=CC_CHECK_PUSH_SPOT=1
+env=CHECK_PUSH_SECTIONS=s1,s2,zz
+env=CHECK_PUSH_GOALS=$A54
+env=CHECK_PUSH_REUSE=0
+env=CHECK_PUSH_BUDGET_SECS=4500
+arg=CHECK_PUSH_SECTIONS=s1,s2,zz
+arg=make
+arg=check-push
+arg=CHECK_PUSH_GOALS=$A54
+hook.sections=s1,s2,zz
+hook.goals=$A54
+hook.jobs=4
+hook.reuse=0
+hook.budget=4500
+hook.form=make
+end=v1"
+  has "F54 보낸다는 줄이 유도 목표와 macOS 항목을 말한다" "$out" "유도목표=$D54,$E54,$M54 macOS 항목=zz,$M54"
+  check "F54 요청을 채우면 그 트리의 예전 도장을 지운다" "$([ -e "$st54" ] && echo 있음 || echo 없음)" "없음"
+  want54=$(body54)
+  out=$(q54 "CHECK_PUSH_SECTIONS=s1,s2,zz CHECK_PUSH_GOALS=$A54" bash scripts/check-push.sh run); rc=$?
+  check "F54 환경 변수로 준 값도 같은 요청이다" "$rc $(body54)" "0 $want54"
+  check "F54 bash 꼴은 2 도 미결로 적는다" "$(qf54 undecided_exit) $(qf54 hook.form)" "5,4,2 bash"
+  out=$(q54 "" CHECK_PUSH_SECTIONS=s1,s2,zz CHECK_PUSH_GOALS="$A54" make check-push); rc=$?
+  check "F54 맨 앞 변수로 준 값도 같은 요청이다" "$rc $(body54)" "0 $want54"
+  printf '[other/x]\nenv = CHECK_PUSH_*\n[acme/widget]\nenabled = 1\nenv = CHECK_PUSH_*\n' > "$conf54"
+  front54 CHECK_PUSH_SECTIONS=s1,s2,zz make check-push CHECK_PUSH_GOALS="$A54"
+  out=$(rq54 ""); rc=$?
+  check "F54 인자 없이 불려도 arg 줄에서 같은 요청을 만든다" "$rc $(body54)" "0 $want54"
+  : > "$st54"
+  printf '[other/x]\nenv = CHECK_PUSH_*\n[acme/widget]\nenv = CHECK_PUSH_S*\nenv = CHECK_PUSH_GOALS\n' > "$conf54"
+  front54 make check-push
+  out=$(rq54 ""); rc=$?
+  check "F54 등록의 env 가 이름을 다 덮지 않으면 인자 없이는 2" "$rc $(same54)" "2 그대로"
+  has "F54 그때 등록에 있어야 할 줄을 말한다" "$out" "env = CHECK_PUSH_*"
+  rm -f "$conf54"
+  out=$(rq54 ""); rc=$?
+  check "F54 등록을 읽지 못해도 2" "$rc $(same54)" "2 그대로"
+  out=$(q54 "CHECK_PUSH_JOBS=1 CHECK_PUSH_FAIL_FAST=0 CHECK_PUSH_REUSE=1 CC_PIPELINE_RUN_ID=t" CHECK_PUSH_JOBS=2 CHECK_PUSH_FAIL_FAST=1 make check-push CHECK_PUSH_JOBS=3 CHECK_PUSH_BASE_BRANCH=master CHECK_PUSH_SATURATION_PERMILLE=900); rc=$?
+  check "F54 make 명령줄이 맨 앞 변수를, 그것이 환경 변수를 이긴다" "$rc $(qf54 hook.jobs) $(sed -n 's/^env=//p' "$R54/request/request" | tr '\n' ' ')" \
+    "0 3 KEEP=1 CC_PIPELINE_RUN_ID=t CC_CHECK_PUSH_SPOT=1 CHECK_PUSH_BASE_BRANCH=master CHECK_PUSH_JOBS=3 CHECK_PUSH_REUSE=1 CHECK_PUSH_BUDGET_SECS=4500 CHECK_PUSH_FAIL_FAST=1 CHECK_PUSH_SATURATION_PERMILLE=900 "
+  # The front end leaves out a leading assignment it may not send; the command
+  # it passes on still has it.
+  front54 make check-push
+  out=$(rq54 "" CHECK_PUSH_JOBS=3 make check-push); rc=$?
+  check "F54 앞단이 뺀 맨 앞 변수는 인자에서 읽는다" "$rc $(qf54 hook.jobs)" "0 3"
+  front54 make check-push
+  : > "$st54"
+  for a in "make check-push CHECK_PUSH_JOBS=3" "make check-items" "CHECK_PUSH_JOBS=3 make"; do
+    # shellcheck disable=SC2086
+    out=$(rq54 "" $a); rc=$?
+    check "F54 arg 줄과 다른 인자(「${a}」)는 2" "$rc $(same54)" "2 그대로"
+  done
+  for a in "make check-push CHECK_PUSH_NOPE=1" "CHECK_PUSH_NOPE=1 make check-push" "make check-items" "make check-push lint" "make -j4 check-push" \
+    "make check-push -k" "make check-push CHECK_PUSH_JOBS:=2" "make check-push CHECK_PUSH_JOBS+=2" "make check-push CHECK_PUSH_JOBS?=2" \
+    "make check-push FOO=1" 'make check-push CHECK_PUSH_GOALS=$(X)' "make check-push CHECK_PUSH_JOBS=0" "make check-push CHECK_PUSH_BUDGET_SECS=x" \
+    "make check-push CHECK_PUSH_SECTIONS=nope" "make check-push CHECK_PUSH_BASE=HEAD" "CHECK_PUSH_BASE=HEAD make check-push" \
+    "bash scripts/check-push.sh run x" "bash scripts/check-push.sh items" "bash -x scripts/check-push.sh run" "make"; do
+    # shellcheck disable=SC2086
+    out=$(q54 "" $a); rc=$?
+    check "F54 보내지 않는 명령(「${a}」)은 2" "$rc $(same54) $([ -e "$st54" ] && echo 도장)" "2 그대로 도장"
+  done
+  out=$(q54 "CHECK_PUSH_BASE=HEAD" make check-push); rc=$?
+  check "F54 환경 변수의 CHECK_PUSH_BASE 도 2" "$rc $(same54)" "2 그대로"
+  cp -p "$W/.git/FETCH_HEAD" "$T/fh54"
+  touch -t 202001010000 "$W/.git/FETCH_HEAD"
+  out=$(q54 "" make check-push); rc=$?
+  check "F54 오래된 FETCH_HEAD 는 다시 받지 않고 4" "$rc $(same54) $(find "$W/.git/FETCH_HEAD" -mmin +10 | wc -l | tr -d ' ')" "4 그대로 1"
+  check "F54 보내지 않으면 도장을 지우지 않는다" "$([ -e "$st54" ] && echo 있음 || echo 없음)" "있음"
+  rm -f "$st54"
+  fh_line "$b54"
+  for a in 100:100 4500:4500 0:4500 9999:4500; do
+    out=$(q54 "" make check-push CHECK_PUSH_BUDGET_SECS="${a%:*}"); rc=$?
+    check "F54 시간 예산 ${a%:*} 은 ${a#*:} 으로 간다" "$rc $(qf54 hook.budget) $(sed -n 's/^env=CHECK_PUSH_BUDGET_SECS=//p' "$R54/request/request") $(qf54 budget_secs)" "0 ${a#*:} ${a#*:} 4800"
+  done
+  (cd "$W" && sgit checkout -q g54) > /dev/null 2>&1
+  out=$(q54 "" make check-push); rc=$?
+  check "F54 gate.sh 를 바꾼 커밋에 절이 없으면 2" "$rc $(same54)" "2 그대로"
+  (cd "$W" && sgit checkout -q n54) > /dev/null 2>&1
+  out=$(q54 "" make check-push CHECK_PUSH_SECTIONS=zz CHECK_PUSH_GOALS="$M54"); rc=$?
+  check "F54 macOS 항목만 있으면 3" "$rc $(same54)" "3 그대로"
+  : > "$T/darwin-fail"
+  out=$(q54 "" make check-push CHECK_PUSH_SECTIONS=s1); rc=$?
+  rm -f "$T/darwin-fail"
+  check "F54 macOS 절 목록을 읽지 못하면 2" "$rc $(same54)" "2 그대로"
+  out=$(q54 "" make check-push CHECK_PUSH_SECTIONS=s1); rc=$?
+  check "F54 macOS 항목이 없으면 mac_share=없음" "$rc $(qf54 mac_share)" "0 없음"
+  (cd "$W" && sgit checkout -q h54) > /dev/null 2>&1
+
+  # Waits up to 60 seconds for file $1.
+  w54() { local k=0; while [ ! -s "$1" ] && [ ! -e "$1.any" ] && [ "$k" -lt 300 ]; do [ ! -e "$1" ] || [ "${2:-}" != 빈 ] || return 0; sleep 0.2; k=$((k + 1)); done; }
+  left54() { find "$T/tmp" -maxdepth 1 \( -name 'cc-test-tree.*' -o -name 'cc-check-push.*' \) | wc -l | tr -d ' '; }
+  : > "$T/wait54"
+  front54 make check-push
+  (cd "$W" && exec env "${v54[@]}" CC_SPOT_REQUEST="$R54/request" bash "$self" request make check-push) > /dev/null 2>&1 &
+  p54=$!
+  w54 "$T/waiting54" 빈
+  kill -TERM "$p54"
+  wait "$p54"; rc=$?
+  rm -f "$T/wait54" "$T/waiting54"
+  check "F54 TERM 으로 끊긴 request 는 143 이고 요청도 임시 디렉터리도 그대로다" "$rc $(same54) $(left54)" "143 그대로 0"
+
+  # The instance: a clone of its own that runs the request's variables.
+  n54() {
+    rm -rf "$I54"
+    sgit clone -q "$W" "$I54" > /dev/null 2>&1
+    (cd "$I54" && git remote set-url origin "$T/origin.git")
+    printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$b54" "$T/origin.git" > "$I54/.git/FETCH_HEAD"
+  }
+  # It takes the place of its shell, so a signal sent to it reaches the run.
+  i54() {
+    local ln e=()
+    while IFS= read -r ln; do case "$ln" in env=*) e[${#e[@]}]="${ln#env=}" ;; esac; done < "$R54/request/request"
+    : > "$T/order.log"
+    cd "$I54" && exec env "${v54[@]}" "${e[@]}" "$@" bash "${inst54:-$self}" run 2>&1
+  }
+  rep54() { sed -n 's/^종료코드=//p; s/^실패항목=//p' "$I54/$sp54/report" 2>/dev/null | tr '\n' '|'; [ -e "$I54/$sp54/report" ] || printf '보고 없음'; [ ! -e "$I54/$sp54/stamp" ] || printf ' 도장'; }
+  ist54() { check_push_field "$I54/$sp54/stamp" "$1"; }
+  # Writes the result record of exit code $1 over the files in place.
+  seal54() {
+    printf 'v=1\nid=%s\nrequest_sha256=%s\ncommit=%s\ntree=%s\nimage=linux-1 sha256:01\nmachine=Linux x86_64\ntools=bash=5.2\ntools=git=2.43\nstarted=1\nended=2\nexit=%s\noutput_sha256=0\nend=v1\n' \
+      "$id54" "$(check_push_sha256 "$R54/request/request")" "$h54" "$t54" "$1" > "$R54/result/result"
+  }
+  # Collects what the instance left. Its stamp names no doubles, as a real one.
+  got54() {
+    rm -rf "$R54/result"
+    mkdir -p "$R54/result/artifact"
+    cp -R "$I54/$sp54" "$R54/result/artifact/$sp54"
+    if [ -f "$I54/$sp54/stamp" ]; then sed 's/^대역=.*$/대역=없음/; s/^무관실패=.*$/무관실패=lint/' "$I54/$sp54/stamp" > "$R54/result/artifact/$sp54/stamp"; fi
+    seal54 "$1"
+  }
+  out=$(q54 "" CHECK_PUSH_SECTIONS=s1,s2,zz make check-push CHECK_PUSH_GOALS="$A54"); rc=$?
+  n54
+  mkdir -p "$I54/$sp54"
+  : > "$I54/$sp54/old"
+  : > "$T/route.log"
+  : > "$T/leak54"
+  inst54="$T/cp52/scripts/check-push.sh"
+  out=$(i54 CC_CHECK_PUSH_ROUTE=1 CHECK_PUSH_BUDGET_SECS=0 CC_CHECK_PUSH_LOAD_SAMPLE="20 8" CC_PIPELINE_RUN_DIR="$T/run54i" CC_PIPELINE_SEGMENT=S); rc=$?
+  inst54=""
+  check "F54 인스턴스의 run: 통과, 보고와 도장, 예전 파일은 지운다" "$rc $(rep54) $([ -e "$I54/$sp54/old" ] && echo 남음)" "0 0|| 도장 "
+  check "F54 인스턴스는 CC_CHECK_PUSH_ROUTE=1 이어도 원격도 큐도 부르지 않는다" "$(wc -l < "$T/route.log" | tr -d ' ')" "0"
+  has "F54 인스턴스는 시간 예산을 끌 수 없다" "$(ist54 시간예산)" "4500"
+  check "F54 인스턴스는 포화를 재지 않고 모든 절을 돌린다" "$(ist54 포화) $(ist54 CI몫절) $(ist54 sections) $(grep -cE '^gate:--sections (s1|s2|zz)$' "$T/order.log")" "판정불가 없음 s1,s2,zz 3"
+  check "F54 인스턴스의 도장: 장소, 유도 목표, CI 에 맡긴 목표" "$(ist54 장소) $(ist54 유도목표) $(ist54 goals) $(ist54 CI몫)" "맥 $D54,$E54,$M54 $A54,$D54 $E54,$M54"
+  got54 0
+  cp -R "$R54" "$G54"
+
+  # Failures of the instance, by name.
+  : > "$T/sf-zz"
+  : > "$T/af54"
+  n54
+  out=$(i54 CC_PIPELINE_RUN_DIR="$T/run54f" CC_PIPELINE_SEGMENT=S); rc=$?
+  check "F54 인스턴스의 절·목표 실패는 보고에 이름이 있다" "$rc $(rep54)" "1 1|zz,$A54|"
+  got54 1
+  cp -R "$R54" "$B54"
+  n54
+  out=$(i54 CHECK_PUSH_JOBS=1 CHECK_PUSH_BUDGET_SECS=9999); rc=$?
+  # One test-gate call runs the whole list, so the list is what failed.
+  check "F54 동시 실행 수 1 의 절 실패 이름은 돌린 절 전부다" "$rc $(rep54)" "1 1|s1,s2,zz|"
+  rm -f "$T/sf-zz" "$T/af54"
+  n54
+  out=$(i54 CC_CHECK_PUSH_MAKE="$T/bin/bundle-bad"); rc=$?
+  check "F54 인스턴스의 단계 실패 이름" "$rc $(rep54)" "1 1|lint|"
+  got54 1
+  cp -R "$R54" "$T/step54"
+  n54
+  out=$(i54 TMPDIR="$T/none54"); rc=$?
+  check "F54 임시 복제에 실패하면 종료코드=1 과 빈 실패항목" "$rc $(rep54)" "1 1||"
+  : > "$I54/.git/cc-cmds-check-push"
+  out=$(i54); rc=$?
+  check "F54 도장을 쓰지 못하면 종료코드=1 과 빈 실패항목" "$rc $(rep54)" "1 1||"
+  n54
+  : > "$T/pool-file"
+  out=$(i54); rc=$?
+  rm -f "$T/pool-file"
+  check "F54 작업 풀 디렉터리를 만들지 못하면 도장 없이 빈 실패항목" "$rc $(rep54)" "1 1||"
+  out=$(i54 CHECK_PUSH_JOBS=0); rc=$?
+  check "F54 일찍 거절한 실행도 보고를 남긴다" "$rc $(rep54)" "2 2||"
+  printf 'echo "$$" > "%s/pid54"\nexec sleep 60\n' "$T" > "$T/run-$A54"
+  rm -f "$T/pid54"
+  i54 > /dev/null 2>&1 &
+  p54=$!
+  w54 "$T/pid54"
+  kill -TERM "$p54"
+  wait "$p54"; rc=$?
+  check "F54 신호로 끊긴 인스턴스는 보고를 남기지 않는다" "$rc $(rep54)" "143 보고 없음"
+  rm -f "$T/run-$A54" "$T/pid54"
+
+  # accept, on copies of the good result with one thing changed. It takes the
+  # place of its shell too.
+  a54() {
+    : > "$T/order.log"
+    cd "$W" && exec env "${v54[@]}" CC_PIPELINE_RUN_ID=t CC_PIPELINE_RUN_DIR="$T/run54" CC_PIPELINE_SEGMENT=S \
+      CC_SPOT_REQUEST="$R54/request" CC_SPOT_RESULT="$R54/result" CC_HOSTQ_PART_OF=x CC_CHECK_PUSH_SPOT=1 "$@" bash "$self" accept 2>&1
+  }
+  lf54="$W/.git/cc-cmds-last-failed.tsv"
+  # The stamp, the records of failures and the verdict file, as one word each.
+  marks54() {
+    if [ -e "$st54" ]; then printf '도장 '; else printf '없음 '; fi
+    cat "$lf54" "$rs54" "$W/.git/cc-cmds-check-push-cause/$h54" "$f54" 2>/dev/null | cksum
+  }
+  ed54() { sed "$2" "$R54/$1" > "$T/ed54" && mv -f "$T/ed54" "$R54/$1"; }
+  use54() { rm -rf "$R54"; cp -R "$1" "$R54"; }
+  # Expects 3, the item $2 and nothing recorded.
+  no54() {
+    out=$(a54); rc=$?
+    case "$out" in *"받지 않는다 — $2"*) i54n=이름 ;; *) i54n="$out" ;; esac
+    check "F54 accept — $1: 3, 항목 이름, 도장도 기록도 없다" "$rc $i54n $(marks54)" "3 이름 $none54"
+  }
+  m54() {  # <case> <item> <file> <sed script> [the request is sealed again]
+    use54 "$G54"
+    ed54 "$3" "$4"
+    [ -z "${5:-}" ] || seal54 0
+    no54 "$1" "$2"
+  }
+  rm -f "$st54" "$rs54" "$W/.git/cc-cmds-check-push-cause/$h54" "$f54"
+  printf '%s\t절\ts2\n' "$(date +%s)" > "$lf54"
+  none54=$(marks54)
+  m54 "요청의 첫 줄" "요청 기록" request/request '1s/.*/v=2/'
+  m54 "요청의 끝 줄" "요청 기록" request/request '/^end=/d'
+  m54 "결과의 첫 줄" "결과 기록" result/result '1s/.*/v=2/'
+  m54 "결과의 끝 줄" "결과 기록" result/result '/^end=/d'
+  m54 "결과의 id" "id:" result/result 's/^id=.*/id=ff/'
+  m54 "결과의 요청 해시" "request_sha256" result/result 's/^request_sha256=.*/request_sha256=00/'
+  m54 "보낸 뒤 바뀐 요청" "request_sha256" request/request 's/^prepare=.*/prepare=x/'
+  m54 "결과의 커밋" "commit:" result/result "s/^commit=.*/commit=$b54/"
+  m54 "결과의 트리" "tree(결과)" result/result "s/^tree=.*/tree=$th/"
+  m54 "요청의 트리" "tree(요청)" request/request "s/^tree=.*/tree=$th/" 다시
+  m54 "요청의 동시 실행 수" "요청의 hook.jobs" request/request 's/^hook.jobs=.*/hook.jobs=x/' 다시
+  m54 "요청의 예산" "요청의 hook.budget" request/request 's/^hook.budget=.*/hook.budget=/' 다시
+  m54 "도장의 v" "도장의 v" "result/artifact/$sp54/stamp" 's/^v=.*/v=1/'
+  m54 "도장의 커밋" "도장의 commit" "result/artifact/$sp54/stamp" "s/^commit=.*/commit=$b54/"
+  m54 "합침" "합침" "result/artifact/$sp54/stamp" 's/^합침=.*/합침=충돌/'
+  m54 "시험한 트리" "tested_tree" "result/artifact/$sp54/stamp" "s/^tested_tree=.*/tested_tree=$t54/"
+  m54 "베이스" "base:" "result/artifact/$sp54/stamp" "s/^base=.*/base=$h54/"
+  m54 "베이스 출처" "base출처" "result/artifact/$sp54/stamp" 's/^base출처=.*/base출처=지정/'
+  m54 "돌지 않은 절" "sections" "result/artifact/$sp54/stamp" 's/^sections=.*/sections=s1,zz/'
+  m54 "CI 에 맡긴 절" "CI몫절" "result/artifact/$sp54/stamp" 's/^CI몫절=.*/CI몫절=s1/'
+  m54 "돌지 않은 지명 목표" "지명한 목표" "result/artifact/$sp54/stamp" "s|^goals=.*|goals=$D54|"
+  m54 "CI 에 맡긴 지명 목표" "지명한 목표" "result/artifact/$sp54/stamp" "s|^CI몫=.*|CI몫=$A54,$E54,$M54|"
+  m54 "다른 유도 목표" "유도목표" "result/artifact/$sp54/stamp" "s|^유도목표=.*|유도목표=$D54,$E54|"
+  m54 "빠진 유도 목표" "유도 목표" "result/artifact/$sp54/stamp" "s|^goals=.*|goals=$A54|"
+  m54 "대역" "대역" "result/artifact/$sp54/stamp" 's/^대역=.*/대역=CC_TEST_TREE_MAKE/'
+  m54 "이미지" "image" result/result 's/^image=.*/image=/'
+  m54 "기계" "machine" result/result 's/^machine=.*/machine=/'
+  m54 "도구" "tools" result/result '/^tools=/d'
+  m54 "맥에서 돌릴 항목이 없다는 요청" "mac_share" request/request 's/^mac_share=.*/mac_share=없음/' 다시
+  use54 "$G54"
+  rm -f "$R54/result/artifact/$sp54/stamp"
+  no54 "도장이 없다" "인스턴스의 도장"
+  for a in "0:없음" "0:1" "1:없음" "1:잘림" "1:0" "1:143" "1:빈" "2:없음" "2:잘림" "2:0" "2:143" "2:빈" "2:5" "2:4" "2:2"; do
+    use54 "$B54"
+    seal54 "${a%:*}"
+    case "${a#*:}" in
+      없음) rm -f "$R54/result/artifact/$sp54/report" ;;
+      잘림) ed54 "result/artifact/$sp54/report" '/^end=v1$/d' ;;
+      빈) ed54 "result/artifact/$sp54/report" 's/^실패항목=.*/실패항목=/' ;;
+      *) ed54 "result/artifact/$sp54/report" "s/^종료코드=.*/종료코드=${a#*:}/" ;;
+    esac
+    no54 "종료 코드 ${a%:*} 에 보고 ${a#*:}" "보고의"
+  done
+
+  # A test failure on the instance: 1 for both forms, and the records a run on
+  # this host would leave.
+  local want54v="$T/run54f/push-check/S.md"
+  use54 "$B54"
+  out=$(a54); rc=$?
+  has "F54 스팟의 실패는 1 이고 항목을 말한다" "$rc $out" "1 check-push: 스팟 실패 — 커밋 $h54 항목 zz,$A54."
+  check "F54 스팟의 실패는 지난 실패와 시도 기록에 남고 도장은 없다" \
+    "$(lf46n "$lf54")|$(check_push_field "$rs54" 실패항목)|$(check_push_field "$rs54" 확정실패)|$(check_push_field "$rs54" 시도)|$(check_push_field "$rs54" base)|$([ -e "$st54" ] && echo 있음)" \
+    "절:s2 절:zz 목표:$A54 |zz,$A54|zz,$A54|1|$b54|"
+  has "F54 스팟의 실패는 원인 기록에서 코드다" "$(cut -f 1,3-6 "$W/.git/cc-cmds-check-push-cause/$h54" 2>/dev/null | tr '\t' ' ')" "항목 zz 코드 스팟에서 실패했다"
+  check "F54 실패의 판정 파일은 실패한 실행이 쓴 것과 같다" "$(cat "$f54")" "$(cat "$want54v")"
+  # The next runs start with what failed there.
+  printf '%s\t절\tzz\n%s\t목표\t%s\n' "$(date +%s)" "$(date +%s)" "$A54" > "$lf54"
+  cp "$lf54" "$T/lf54"
+  first54() { grep -E '^(gate:--sections (s1|s2|zz)$|make:--no-print-directory run/)' "$T/order.log" | head -n 2 | LC_ALL=C sort | tr '\n' '|'; }
+  : > "$T/order.log"
+  out=$(cprun "${v54[@]}" CC_PIPELINE_RUN_ID=t CHECK_PUSH_JOBS=2 CHECK_PUSH_SECTIONS=s1,s2,zz CHECK_PUSH_GOALS="$A54"); rc=$?
+  check "F54 다음 무인 실행은 스팟에서 실패한 것부터 돈다" "$rc $(first54)" "0 gate:--sections zz|make:--no-print-directory $A54|"
+  has "F54 그 실행은 시도 2 로 이어간다" "$out" "이어감 — 시도 2"
+  check "F54 그 도장의 앞선실패" "$(cur_field 앞선실패)" "zz,$A54"
+  cp "$T/lf54" "$lf54"
+  : > "$T/order.log"
+  out=$(cprun "${v54[@]}" CHECK_PUSH_JOBS=2 CHECK_PUSH_SECTIONS=s1,s2,zz CHECK_PUSH_GOALS="$A54"); rc=$?
+  check "F54 다음 사람의 실행도 스팟에서 실패한 것부터 돈다" "$rc $(first54)" "0 gate:--sections zz|make:--no-print-directory $A54|"
+  rm -f "$st54" "$rs54"
+  printf '%s\t절\ts2\n' "$(date +%s)" > "$lf54"
+  use54 "$T/step54"
+  seal54 2
+  out=$(a54); rc=$?
+  check "F54 make 꼴(종료 코드 2)의 단계 실패: 1, 지난 실패는 그대로, 시도 기록에 단계 이름" "$rc $(lf46n "$lf54")|$(check_push_field "$rs54" 실패항목)" "1 절:s2 |lint"
+
+  # The macOS part.
+  : > "$T/leak54"
+  use54 "$B54"
+  out=$(a54); rc=$?
+  use54 "$G54"
+  (cd "$W" && sgit checkout -q n54) > /dev/null 2>&1
+  printf '%s\n' "$leak54" > "$T/run-$M54"
+  out=$(a54); rc=$?
+  (cd "$W" && sgit checkout -q h54) > /dev/null 2>&1
+  check "F54 accept: 통과하고, HEAD 가 옮겨 갔어도 요청한 커밋에 도장을 찍는다" "$rc $(cur_field commit) $(cur_field v)" "0 $h54 2"
+  check "F54 맥에서는 macOS 항목만 돌고 새 환경 변수를 보지 못한다" "$(grep -E '^(gate:--sections [a-z0-9]*$|make:--no-print-directory run/|bundle:)' "$T/order.log" | LC_ALL=C sort | tr '\n' '|') $(LC_ALL=C sort -u "$T/leak54" | tr '\n' ' ')" \
+    "gate:--sections zz|make:--no-print-directory $M54| 0 "
+  check "F54 스팟 도장의 장소 필드" "$(for f in 장소 기계 실행id 요청해시 이미지 도구 맥몫; do printf '%s|' "$(cur_field "$f")"; done)" \
+    "스팟|Linux x86_64|$id54|$(check_push_sha256 "$R54/request/request")|linux-1 sha256:01|bash=5.2,git=2.43|zz,$M54|"
+  check "F54 스팟 도장의 실행 필드는 인스턴스의 것이고 CI몫 에서 맥몫을 뺀다" "$(cur_field tested_tree) $(cur_field sections) $(cur_field goals) $(cur_field CI몫) $(cur_field 무관실패)" \
+    "$(check_push_field "$R54/result/artifact/$sp54/stamp" tested_tree) s1,s2,zz $A54,$D54 $E54 lint"
+  check "F54 스팟 도장의 앞선실패, 통과하면 시도 기록은 없다" "$(cur_field 앞선실패) $([ -e "$rs54" ] && echo 있음 || echo 없음)" "zz,$A54 없음"
+  check "F54 통과하면 통과한 실행처럼 판정 파일을 지운다" "$(for f in "$f54" "$T/run54i/push-check/S.md"; do [ -e "$f" ] && echo 있음 || echo 없음; done | tr '\n' ' ')" "없음 없음 "
+  has "F54 verify 가 스팟 도장을 받는다" "$(cvrun; echo "rc=$?")" "rc=0"
+  rm -f "$st54" "$rs54" "$T/run-$M54"
+
+  : > "$T/sf-zz"
+  use54 "$G54"
+  ed54 request/request 's/^hook.jobs=.*/hook.jobs=1/'
+  seal54 0
+  out=$(a54); rc=$?
+  has "F54 맥몫의 실패는 1 이다" "$rc $out" "맥몫 실패 — 커밋 $h54 항목 zz."
+  check "F54 동시 실행 수 1 의 요청도 절이 실패한 뒤 목표까지 돈다" "$rc $(grep -c "^make:--no-print-directory $M54" "$T/order.log") $(check_push_field "$rs54" 실패항목) $([ -e "$st54" ] && echo 있음 || echo 없음)" "1 1 zz 없음"
+  rm -f "$T/sf-zz" "$rs54" "$W/.git/cc-cmds-check-push-cause/$h54" "$f54"
+  printf '%s\t절\ts2\n' "$(date +%s)" > "$lf54"
+  none54=$(marks54)
+  printf 'exec sleep 60\n' > "$T/run-$M54"
+  for a in 1 4; do
+    use54 "$G54"
+    ed54 request/request "s/^hook.jobs=.*/hook.jobs=$a/; s/^hook.budget=.*/hook.budget=2/"
+    seal54 0
+    no54 "동시 실행 수 $a 의 맥몫이 시간 안에 끝나지 않음" "맥몫("
+  done
+  : > "$T/pool-file"
+  use54 "$G54"
+  no54 "맥몫의 작업 풀 디렉터리를 만들지 못함" "맥몫("
+  rm -f "$T/pool-file"
+  printf 'echo "$$" > "%s/pid54"\nexec sleep 60\n' "$T" > "$T/run-$M54"
+  a54 > /dev/null 2>&1 &
+  p54=$!
+  w54 "$T/pid54"
+  kill -TERM "$p54"
+  wait "$p54"; rc=$?
+  check "F54 TERM 으로 끊긴 accept 는 143 이고 맥몫의 프로세스도 임시 디렉터리도 남지 않는다" \
+    "$rc $(tt_pid_alive "$(cat "$T/pid54")" && echo 삶 || echo 끝) $(left54) $(marks54)" "143 끝 0 $none54"
+  rm -f "$T/run-$M54" "$T/pid54" "$lf54" "$T/narrow"
+  (cd "$W" && sgit checkout -q h) > /dev/null 2>&1
+
+  # --- F55 앞단부터 도장까지 ---------------------------------------------------------------
+  # The real front end, classifier and queue engine, the real make and no double
+  # variable: `env -i` starts each case, with HOME and every state directory
+  # under $T. The executor double clones what the request names and runs the
+  # request's words with the request's variables and nothing else. A test
+  # writes its name and the HOME it ran under, so the log tells the hosts apart.
+  local E55="$T/e55" n55 t55 id55 s
+  mkdir -p "$E55/bin" "$E55/home" "$E55/config/cc-cmds" "$E55/acme" "$E55/seed/scripts" "$E55/seed/tools" "$E55/seed/data"
+  for p in "$(dirname "$self")"/../plugins/cc-cmds/hostq/*; do [ ! -f "$p" ] || cp "$p" "$E55/bin/"; done
+  sed "s|@E@|$E55|g" > "$E55/bin/spot-exec.sh" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" != ready ] || exit 0
+shift
+while [ "$#" -gt 0 ]; do
+  case "$1" in --request) rq="$2/request" ;; --result) rs="$2" ;; --verdict) vf="$2" ;; esac
+  shift 2
+done
+val() { sed -n "s/^$1=//p" "$rq"; }
+sha() { if command -v shasum > /dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1; }
+D="@E@/inst"
+rm -rf "$D"
+mkdir -p "$D/home"
+git clone -q --bare . "$D/origin.git" || exit 1
+(cd "$D/origin.git" && git update-ref "refs/heads/$(val base_branch)" "$(val base)") || exit 1
+git clone -q --no-checkout "$D/origin.git" "$D/work" || exit 1
+words=()
+while IFS= read -r ln; do case "$ln" in env=*) words[${#words[@]}]="${ln#env=}" ;; esac; done < "$rq"
+while IFS= read -r ln; do case "$ln" in arg=*) words[${#words[@]}]="${ln#arg=}" ;; esac; done < "$rq"
+(
+  cd "$D/work" && git checkout -q --detach "$(val commit)" && git fetch -q --no-tags --refmap= origin "refs/heads/$(val base_branch)" || exit 9
+  exec env -i PATH="$PATH" HOME="$D/home" TMPDIR="$TMPDIR" GIT_CONFIG_NOSYSTEM=1 "${words[@]}"
+) > "$rs/output" 2>&1 < /dev/null
+code=$?
+{
+  printf 'v=1\nid=%s\nrequest_sha256=%s\ncommit=%s\ntree=%s\nimage=%s sha256:01\nmachine=Linux x86_64\ntools=bash=5.2\nstarted=1\nended=2\nexit=%s\noutput_sha256=%s\n' \
+    "$(val id)" "$(sha "$rq")" "$(val commit)" "$(val tree)" "$(val image)" "$code" "$(sha "$rs/output")"
+  val artifact | while IFS= read -r p; do
+    [ -f "$D/work/$p" ] || continue
+    mkdir -p "$rs/artifact/${p%/*}"
+    cp "$D/work/$p" "$rs/artifact/$p"
+    printf 'artifact=%s %s\n' "$p" "$(sha "$rs/artifact/$p")"
+  done
+  printf 'end=v1\n'
+} > "$rs/result"
+cp "$rs/output" "@E@/output"
+printf 'v=1\n결과=돌았음\n종료코드=%s\n사유=-\n실행id=%s\n시작=1\n비용=-\n' "$code" "$(val id)" > "$vf"
+EOF
+  chmod +x "$E55/bin/"*.sh
+  {
+    printf '[acme/widget]\nenabled = 1\nimage = linux-1\nenv = CHECK_PUSH_*\nmacos = *check-push.sh accept*\n'
+    printf 'commit = %s\n' "make check-push" "make check-push *" "bash scripts/check-push.sh run" "bash scripts/check-push.sh run *"
+    printf 'request = bash scripts/check-push.sh request\nimport = bash scripts/check-push.sh accept\n'
+  } > "$E55/config/cc-cmds/spot-repos.conf"
+  chmod 600 "$E55/config/cc-cmds/spot-repos.conf"
+  (
+    cd "$E55/seed" || exit 1
+    sgit init -q
+    for s in check-push test-tree test-slots test-reuse rest-readers; do cp "$(dirname "$self")/$s.sh" scripts/ || exit 1; done
+    sed "s|@E@|$E55|g" > scripts/test-gate.sh <<'EOF'
+#!/usr/bin/env bash
+# --- section: s1 | group: g | covers: x | anchors: y ---
+# --- section: zz | group: g | covers: x | anchors: y ---
+case "$1" in
+  --list) printf 's1 # t\nzz # t\n' ;;
+  --sections)
+    if [ "${3:-}" = --cut-digest ]; then printf 'ab12\n'; exit 0; fi
+    for s in $(printf '%s' "$2" | tr ',' ' '); do printf '%s %s\n' "$s" "$HOME" >> "@E@/ran.log"; done
+    printf '\ntest-gate: 1 passed, 0 failed\n' ;;
+esac
+EOF
+    for s in a m; do printf 'cat data/%s.txt\nprintf "%s %%s\\n" "$HOME" >> "%s/ran.log"\n' "$s" "$s" "$E55" > "tools/$s.sh"; printf '1\n' > "data/$s.txt"; done
+    {
+      printf 'lint readme check-cheap:\n\t@printf "%%s %%s\\n" "$@" "$$HOME" >> "%s/ran.log"\n' "$E55"
+      printf 'check-push:\n\tCC_CHECK_PUSH_ROUTE=1 bash scripts/check-push.sh run\n'
+      printf "print-rest-goals:\\n\\t@printf '%%s\\\\n' run/tools/a.sh run/tools/m.sh\\n"
+      printf 'print-darwin-gate-sections:\n\t@echo zz\nprint-darwin-narrow-suites:\n\t@echo tools/m.sh\n'
+      printf 'run/%%:\n\tbash $*\n'
+    } > Makefile
+    printf 'readme\n' > README.md
+    sgit add -A && sgit commit -q -m base
+    sgit checkout -q -b h && printf '2\n' > data/a.txt && sgit commit -q -am head
+    sgit checkout -q master && printf 'x\n' > data/x.txt && sgit add -A && sgit commit -q -m moved
+    sgit clone -q --bare . "$E55/acme/widget.git"
+    sgit clone -q -b h "$E55/acme/widget.git" "$E55/mac"
+  ) > /dev/null 2>&1 || bad "F55 픽스처" "git 실패"
+  t55=$(cd "$E55/mac" && git rev-parse 'HEAD^{tree}')
+  n55="$E55/mac/.git/cc-cmds-check-push/$t55"
+  r55() {  # <id> <environment words> <command...>
+    local e="$2"
+    id55="$1"
+    shift 2
+    : > "$E55/ran.log"
+    rm -f "$n55" "$E55/verdict"
+    (
+      cd "$E55/mac" && sgit fetch -q --no-tags --refmap= origin refs/heads/master
+      # shellcheck disable=SC2086
+      exec env -i PATH="$PATH" HOME="$E55/home" TMPDIR="$T/tmp" GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$E55/config" XDG_STATE_HOME="$E55/state" XDG_DATA_HOME="$E55/data" \
+        $e bash "$E55/bin/spot.sh" run --top "$E55/mac" --id "$id55" --verdict "$E55/verdict" -- "$@"
+    ) > "$E55/log" 2>&1
+  }
+  ran55() { LC_ALL=C sort "$E55/ran.log" | sed "s|$E55/inst/home|스팟|; s|$E55/home|맥|" | tr '\n' '|'; }
+  vd55() { sed -n '/^결과=/p; /^종료코드=/p' "$E55/verdict" 2>/dev/null | tr '\n' ' '; }
+  sf55() { check_push_field "$n55" "$1"; }
+
+  r55 11111111111111111111111111111111 "" CHECK_PUSH_SECTIONS=s1 make check-push CHECK_PUSH_JOBS=2; rc=$?
+  check "F55 make 꼴: 앞단부터 도장까지 통과한다" "$rc $(vd55)$(sf55 장소) $(sf55 맥몫) $(sf55 실행id)" "0 결과=돌았음 종료코드=0 스팟 없음 $id55"
+  [ "$rc" = 0 ] || sed 's/^/  | /' "$E55/log" "$E55/output" >&2
+  check "F55 make 꼴: 테스트는 인스턴스에서 한 번씩만 돈다" "$(ran55)" "a 스팟|check-cheap 스팟|lint 스팟|readme 스팟|s1 스팟|"
+  check "F55 make 꼴: macOS 항목이 없으면 큐를 거치지 않는다" "$([ -d "$E55/state/cc-cmds/host-queue" ] && echo 있음 || echo 없음)" "없음"
+  out=$(cd "$E55/mac" && env -i PATH="$PATH" HOME="$E55/home" TMPDIR="$T/tmp" CC_CHECK_PUSH_KEEP=0 CC_PIPELINE_RUN_ID=t bash scripts/check-push.sh verify 2>&1); rc=$?
+  check "F55 무인 verify 가 그 도장을 받는다" "$rc $(sf55 대역)" "0 없음"
+  r55 22222222222222222222222222222222 "CHECK_PUSH_SECTIONS=s1,zz CHECK_PUSH_GOALS=run/tools/m.sh" bash scripts/check-push.sh run; rc=$?
+  check "F55 bash 꼴, 환경 변수로만 준 값: 통과하고 맥몫이 도장에 있다" "$rc $(vd55)$(sf55 장소) $(sf55 맥몫) $(sf55 실행id)" "0 결과=돌았음 종료코드=0 스팟 zz,run/tools/m.sh $id55"
+  [ "$rc" = 0 ] || sed 's/^/  | /' "$E55/log" "$E55/output" >&2
+  check "F55 bash 꼴: macOS 항목만 맥에서 한 번 더 돈다" "$(ran55)" "a 스팟|check-cheap 스팟|lint 스팟|m 맥|m 스팟|readme 스팟|s1 스팟|zz 맥|zz 스팟|"
+  check "F55 bash 꼴: macOS 항목은 큐를 거친다" "$([ -d "$E55/state/cc-cmds/host-queue" ] && echo 있음 || echo 없음)" "있음"
+
   # --- F28 임시 디렉터리 ---------------------------------------------------------------
   out=$(find "$T/tmp" -maxdepth 1 \( -name 'cc-test-tree.*' -o -name 'cc-check-push.*' \) | wc -l | tr -d ' ')
   check "F28 run(통과, 실패, 종료 4) 뒤 TMPDIR 에 cc-test-tree.* 와 cc-check-push.* 가 없다" "$out" "0"
@@ -4630,8 +5820,8 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 535 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 535 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 738 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 738 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
@@ -4643,6 +5833,12 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
 # this process; otherwise it ends the process with the routed run's exit code.
 check_push_route() {
   local dir remote engine kind rc v ignored=""
+  # A spot instance is already the place: it calls neither the remote host nor
+  # a queue.
+  if [ "${CC_CHECK_PUSH_SPOT:-}" = 1 ]; then
+    unset CC_CHECK_PUSH_ROUTE
+    return 0
+  fi
   [ "${CC_CHECK_PUSH_ROUTE:-}" = 1 ] || return 0
   # The routed run and everything it starts run where they are called.
   unset CC_CHECK_PUSH_ROUTE
@@ -4673,12 +5869,17 @@ check_push_route() {
 
 # --- main --------------------------------------------------------------------
 
-[ "$#" -eq 1 ] || check_push_usage
+[ "$#" -eq 1 ] || [ "${1:-}" = request ] || check_push_usage
 check_push_keep "$1"
 case "$1" in
-  run)         check_push_route; check_push_run run ;;
+  run)
+    check_push_route
+    if [ "${CC_CHECK_PUSH_SPOT:-}" = 1 ]; then check_push_spot_run; else check_push_run run; fi
+    ;;
   items)       check_push_run items ;;
   verify)     check_push_verify ;;
+  request)     shift; check_push_request "$@" ;;
+  accept)      check_push_accept ;;
   cause)       check_push_cause ;;
   --self-test) check_push_self_test ;;
   *)           check_push_usage ;;
