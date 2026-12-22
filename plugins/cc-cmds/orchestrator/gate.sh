@@ -17747,7 +17747,8 @@ gate_chain_halt_source() {
   # answers it again if it is still the question. An answer some ledger in this
   # directory already brought in — this run's, or another follow-up's — is not
   # brought in twice. The key's two last answers (`gate_answer_tracks`) are both
-  # asked, and the first that qualifies is the one brought in.
+  # asked, and the first that qualifies is the one named here; the import asks
+  # again for the other.
   local key="$1" rk="$2" src="$3" skey sledger sdir row='' ln rec n r
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
@@ -17820,6 +17821,13 @@ gate_chain_halt_import() {
   # again. The refusal names the line for `--carry-answer`, and the shift
   # dispatches the carry act; this run holds no session of the key, so the carry
   # asks for a fresh one.
+  #
+  # BOTH OF THE KEY'S ANSWERS COME IN ON THAT ONE DISPATCH. The carry of the
+  # first leaves the key a `stage-result` row, after which nothing more is
+  # brought in, so a `금지-후보` answer and another record's answer
+  # (`gate_answer_tracks`) left for a later dispatch would never arrive. After
+  # an answer comes in the function asks once more; an answer already brought in
+  # is not found again, so it ends. The second copy's name ends in `-2`.
   local key="$1" verb="$2" alias="${3:-}" src rk rc=0 dst adst='' adig='' ln why had_dst=0 had_adst=0
   src=$(manifest_provenance_field '이어받은 런' 2>/dev/null) || return 0
   [ -n "$src" ] || return 0
@@ -17833,6 +17841,7 @@ gate_chain_halt_import() {
        return 0 ;;
   esac
   dst="$RUN_DIR/halt/$key#chained-$GATE_CARRY_SRC.md"
+  if grep -qF -- "| 중단 기록=$dst |" "$LEDGER" 2>/dev/null; then dst="${dst%.md}-2.md"; fi
   if [ -n "$GATE_CARRY_ATT" ]; then
     adst="${dst%.md}.answer.md"
     adig=$(gate_row_field "$GATE_CARRY_ROW" '첨부 다이제스트')
@@ -17875,6 +17884,7 @@ gate_chain_halt_import() {
         | { grep -F "| 중단 기록=$dst |" || true; } | tail -1 | cut -d: -f1)
   log "중단 답 이월 — $key ← 이어받은 런 $GATE_CARRY_SRC ($(gate_row_field "$GATE_CARRY_ROW" '선택지'))"
   warn "${key} 에 이어받은 런 ${GATE_CARRY_SRC} 의 이월 중단 답을 원장 ${ln:-?} 번째 줄로 들여왔습니다 — 이 파견은 띄우지 않습니다. 그 답은 --carry-answer ${ln:-?} 로 내세요"
+  gate_chain_halt_import "$key" "$verb" "$alias" || true
   return "$GATE_EXIT_RULE"
 }
 
