@@ -501,15 +501,21 @@ sx_usage_room() {
   return 0
 }
 
+# Prints something and returns 0 when the reader accepts line $1.
+sx_line_check() {
+  printf '%s\n' "$1" | sx_usage_file - 2>/dev/null
+}
+
 # Adds line $2 to usage file $1 in one write. A file that does not end with a
 # newline gets nothing, so a broken line stays where a person will find it. A
 # line the reader would refuse is not written: it would stop every later run.
 sx_append() {
+  local seen
   if ! sx_ends_clean "$1"; then
     sx_msg "사용 기록이 줄바꿈 없이 끝나 줄을 덧붙이지 않는다 — $1"
     return 1
   fi
-  if ! printf '%s\n' "$2" | sx_usage_file - > /dev/null 2>&1; then
+  if ! sx_val seen sx_line_check "$2"; then
     sx_msg "꼴이 틀린 줄을 사용 기록에 쓰지 않는다 — $1"
     return 1
   fi

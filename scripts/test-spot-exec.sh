@@ -791,6 +791,16 @@ EOF
   chk "가격을 바꾸는 중의 INT 가 가격을 지우지 않는다" eq "$(ulines | cut -f 8 | tr '\n' ' ')" "0.1000 0.0821 0.0821 "
   chk "가격을 바꾸는 중의 INT 뒤에도 다음 요청을 받는다" bash "$EX" ready
 
+  sc int-line-check
+  stand_in awk <<EOF
+if [ "\${!#}" = - ] && [ -s "$E/$(rid run)/fleet" ] && mkdir "$S/hit" 2>/dev/null; then kill -INT 0; fi
+EOF
+  PATH="$S/bin:$PATH" go_bg
+  join "$PID"
+  chk "기록할 줄을 검사하는 중에 INT 가 왔다" test -d "$S/hit"
+  fin "기록할 줄을 검사하는 중에 INT 가 오면 중단" 중단 중단 0.0000
+  chk "검사하는 중의 INT 가 맞는 줄을 빠뜨리지 않는다" eq "$(ulines | cut -f 11 | tr '\n' ' ')" "예약 실행중 중단 "
+
   # A line the reader would refuse is never written, whatever made it.
   sc bad-clock
   stand_in date <<'EOF'
