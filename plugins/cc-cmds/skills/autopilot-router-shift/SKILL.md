@@ -105,7 +105,7 @@ The read answers only when its output carries `게이트 통과`. Exit 4 means r
 | `merge-record.md` | 「Merging a segment and recording it」: you issue a segment's merge; a `머지됨` row is to be written; termination condition 11 or 12 is checked |
 | `impl-redispatch.md` | 「Re-dispatching the implementation after review findings」: a `review_next[]` element reads `다음` `수정` or `CI 합류 수정`; a segment's first implementation dispatch; an `implement_next[]` element reads `구현` |
 | `segment-stop.md` | 「Stopping one segment for a person」: a site its table names arises — an exit 3 or 11 on an act of one segment its siblings do not need; `shift_halts[]` has an element, which holds dispatch, merge and apply on its `세그먼트` and `보류`; termination clause evidence is asked for at `종료 절 근거`; `awaiting_halts[]` has a key |
-| `termination.md` | 「Settling the termination clauses and proposing done」, whose head stays in this body: no unmerged, unparked segment is left to dispatch, no stage is alive, no `clauses[]` element's `분리.상태` reads `진행`, no `shift_halts[]` element holds a segment, and no segment parked by a `스코프=cone` row reading `사유=시각 승인 대기` still has its `시각-승인` approval open in `pending_approvals[]`; you read `clauses[]`; a clause asks for a pull request review (`act --kind review-post`) or for an execution (`act --kind clause-exec`) |
+| `termination.md` | 「Settling the termination clauses and proposing done」, whose head stays in this body: no unmerged, unparked segment is left to dispatch, no stage is alive, no `clauses[]` element's `분리.상태` reads `진행`, no `shift_halts[]` element holds a segment, and no segment parked by a `스코프=cone` row reading `사유=시각 승인 대기` still has its `시각-승인` approval open in `pending_approvals[]`; you read `clauses[]`; a clause asks for a pull request review (`act --kind review-post`) or for an execution (`act --kind clause-exec`), its `근거 처분` reads `외부 조회` or `외부 쓰기` (`external-read`, `external-write`), or it asks for the run's paid-call total (`spend`) |
 
 **A `stage-result` row carrying `차단=파견 전` is no stage that ended.** The gate or the driver wrote it before any session existed, when the document's size or readability blocked the dispatch (`_common/pipeline-sidecar.md` §4.3), so it has no stream and no terminal literal to read. No entry condition above that reads a key's last `stage-result` row — `종류=reconverge`, `종류=implement`, `종단 부류=의도된 park` — matches it, and no **After it ends** disposition in any file reads it as a re-convergence, an audit or an implementation that ended: its missing literal is not a failed re-convergence, so it never yields `사유=중단 답 라우팅 — 재수렴 종단 술어 거짓` or `재수렴 라우팅 — 재수렴 종단 술어 거짓`, and it never forbids a second re-convergence. The key waits on that size record's answer, which comes back through `answered_halts[]` and item 11 of 「Handing on a person's answer to a halt」; take no act on the key for the block row itself, and when nothing else is left, end with `사유=중단` naming that record in `막힌 지점`. The dispatch item 11 issues writes the key's next row, and the **After it ends** dispositions read that one.
 
@@ -286,7 +286,7 @@ A review stage that ended `정상 완료` has written its report, and nothing of
 
 ### Settling the termination clauses and proposing done
 
-The run ends only on an accepted `act --kind propose-done`, and the gate refuses it while any termination clause of the manifest is unsettled. A clause is settled by a row you write. These kinds take FIELDS after `--` rather than a command, because what they perform is the ledger row itself — they are acts, not bookkeeping. `clause-exec` alone takes a command after its `절=` field; the gate runs that command and writes its result row:
+The run ends only on an accepted `act --kind propose-done`, and the gate refuses it while any termination clause of the manifest is unsettled. A clause is settled by a row you write. These kinds take FIELDS after `--` rather than a command, because what they perform is the ledger row itself — they are acts, not bookkeeping. `clause-exec` takes a command after its `절=` field, and `external-read`, `external-write` and `spend` take positional arguments instead of fields; the gate performs each and writes its result row:
 
 ```
 act --kind segment    -- 상태=<…> 워크트리=<path> 선행=<세그먼트 id CSV>|없음 '선언 파일 집합=<CSV>' [브랜치=<세그먼트 브랜치>] ['리뷰 정책=<선리뷰후머지|선머지후리뷰|리뷰없음>']
@@ -295,6 +295,9 @@ act --kind problem    -- 동일성=<…> '현재 단=<n>' '생성 등급=<축2 �
 act --kind judgment   -- 등급=1 '판단 부류=<열세 값>' 기준=<…> '되돌리는 법=<명령>' 근거=<…>
 act --kind clause     -- id=<절 id> 상태=<충족|불가능|보류> 근거=<…> | 상태=이관 | 상태=충족 (근거 처분이 CI 결과인 절)
 act --kind clause-exec --segment - -- 절=<절 id> [트리=<세그먼트 id>] [분리=예] <argv…>
+act --kind external-read --clause <id> -- 조회 <어댑터> <인자…>
+act --kind external-write --clause <id> -- 쓰기 clickup-comment <티켓 id> '<본문>' | 쓰기 clickup-status <티켓 id> <상태>
+act --kind spend -- <usd> <출처>
 act --kind blocked    -- 스코프=run  원인=해소 사유=<선행 막힘의 사유> 근거=<…>
 act --kind blocked    -- 스코프=cone 원인=막힘 사유=<…> 근거=<…> '앵커 세그먼트=<id>' ['의존 세그먼트=<CSV>']
 act --kind obligation -- '의무 id=<RO-…>' 근거=<…>
@@ -304,9 +307,7 @@ act --kind obligation-drop -- 동일성=<problem 행의 동일성> 근거=<원�
 
 **A segment planned with `--from-declaration` takes no `선언 파일 집합` on any later row either.** The gate writes that set on the planning row and again on a re-declaration row after a re-convergence moves it; a value you pass anyway is replaced with the gate's and leaves a warning. A segment planned without a declaration still carries the set you pass on its planning row.
 
-**A `clause-exec` runs in a tree the gate checks out for it, at a commit the gate fixes from the ledger.** When the clause's `문면` points at the change a segment added, pass `트리=<that segment id>`; for the merged code or the base, pass none. A landed segment from an earlier run may be named too: the gate runs in the tree it takes with no segment named (the last merge, the execution worktree or the base) and refuses with 3 when that tree lacks the segment's merge commit. Call it in the foreground, never in the background: the gate cuts it at 540 seconds unless it carries `분리=예` (`references/termination.md`).
-
-**The rest of this section — the evidence each clause state carries, the settling order before done, posting a clause's review, a `"CI 결과"` clause, a clause that asks for an execution and the evidence request — is in `references/termination.md`**, read on its row's entry condition in 「Branch procedures read on entry」.
+**The rest of this section — the evidence each clause state carries, the settling order before done, posting a clause's review, a `"CI 결과"` clause, a clause that asks for an execution, the tree a `clause-exec` runs in, the three external and spending acts and the evidence request — is in `references/termination.md`**, read on its row's entry condition in 「Branch procedures read on entry」.
 
 ## Ending your shift
 

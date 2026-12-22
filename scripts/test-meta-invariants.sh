@@ -16,10 +16,11 @@
 #   - the router-copy sections          (from scripts/test-snapshot.sh, 6d–6e-4)
 #
 # ASSERTIONS THIS FILE ADDS ON ITS OWN: k = 14, plus the shift's branch index
-# block (6e-6), which adds 16 + 3n for the shift's n reference files: 5 + 3n
-# for the table and its files, and eleven for the body's byte bound, the eight
-# sections moved out of the body, the cited headings each index row carries and
-# the corpus's unique headings. The census selects every suite
+# block (6e-6), which adds 17 + 3n for the shift's n reference files: 5 + 3n
+# for the table and its files, and twelve for the body's byte bound, the eight
+# sections moved out of the body, the cited headings each index row carries,
+# the corpus's unique headings and the call forms of the external and spending
+# acts. The census selects every suite
 # that runs or sources the gate family and asserts two exports and the
 # pipeline-name clearing line for each, plus the line's position in a suite
 # that is also sourced as a library. This file carries its recognition corpus,
@@ -2247,6 +2248,24 @@ EOF
 check "교대 코퍼스가 꺾쇠로 인용하는 references 표제를 그 파일의 색인 행이 싣는다" "${rs_cite_miss:-없음}" "없음"
 check "교대 코퍼스에 같은 표제가 둘 없다" \
   "$(grep -E '^#+ ' "$RS_CORPUS" | sort | uniq -d | tr '\n' ' ')" ""
+
+# The external read, external write and spend acts are spelled once in a
+# fixture the gate's hook suite runs as a seat's call. A shift or a stage that
+# reads another spelling issues a call the hook was never shown to pass, so
+# each line of the fixture stands byte for byte in the file its caller reads.
+# A missing or empty fixture is a failure, not a pass over nothing.
+seat_forms="$repo_root/tests/fixtures/external-state/seat-call-forms.txt"
+seat_form_miss=""
+seat_form_n=0
+while IFS= read -r l || [ -n "$l" ]; do
+  [ -n "$l" ] || continue
+  seat_form_n=$((seat_form_n + 1))
+  grep -qF -- "$l" "$RS_REFS/termination.md" "$PLUGIN_ROOT/orchestrator/stage-policy.md" \
+    || seat_form_miss="$seat_form_miss [$l]"
+done < <(cat "$seat_forms" 2>/dev/null)
+[ "$seat_form_n" -gt 0 ] || seat_form_miss="픽스처가 없거나 비었다"
+check "외부 조회·쓰기·지출 호출 꼴이 정산 문서나 스테이지 정책에 바이트 그대로 있다" \
+  "${seat_form_miss:-없음}" "없음"
 
 # A re-convergence a halt answer sent for the design or audit step leaves that
 # step's last row reading `종류=reconverge`: the answer element has already left
