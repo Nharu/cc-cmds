@@ -20718,7 +20718,7 @@ for s in "$VQ15_BS" "$VQ15_SB"; do
     "$(VQ_L="$s" vq15 "$vq15_sn" | jq -r '[.[] | .record | split("/") | last] | join(",")')" "S2P#5.md,S2P#2.md"
   check "15vq: $t 원장에서 넘기기 검사도 두 답을 열린 답으로 읽는다" "$(VQ_L="$s" vq15 "$vq15_st")" "S2P=S2P#5.md S2P=S2P#2.md "
   case "$(VQ_L="$s" vq15 "$vq15_carried" "$(vq15_aline "$s" "$BREC15VQ")")" in
-    3/*"다른 정지 기록의 열린 답(원장 $(vq15_aline "$s" "$SREC15VQ") 번째 줄)"*) ok "15vq: $t 원장에서 크기 기록 답이 열려 있는 동안 금지-후보 답의 운반은 거절된다" ;;
+    3/*"다른 정지 기록의 아직 쓰이지 않은 답(원장 $(vq15_aline "$s" "$SREC15VQ") 번째 줄)"*) ok "15vq: $t 원장에서 크기 기록 답이 열려 있는 동안 금지-후보 답의 운반은 거절된다" ;;
     *) bad "15vq: $t 원장에서 크기 기록 답이 열려 있는 동안 금지-후보 답의 운반은 거절된다" "$(VQ_L="$s" vq15 "$vq15_carried" "$(vq15_aline "$s" "$BREC15VQ")")" ;;
   esac
   check "15vq: $t 원장에서 기록 이름마다 제 열린 답의 줄을 찾는다" \
@@ -20743,6 +20743,11 @@ esac
 vq15_def() {  # vq15_def <line> — the `이월` row of the answer at that line
   printf -- '- `blocked` | 대상=infra | 스코프=act | 원인=막힘 | 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄=%s | 세그먼트=- | 스테이지=S2P | 근거=x\n' "$1"
 }
+{ cat "$VQ15_BS"; vq15_def "${vq15_two#*/}"; } > "$VQ15_HD"
+case "$(VQ_L="$VQ15_HD" vq15 "$vq15_carried" "${vq15_two%/*}")" in
+  3/*"아직 쓰이지 않은 답(원장 ${vq15_two#*/} 번째 줄)"*) ok "15vq: 이월한 다른 답이 있는 동안에도 금지-후보 답의 운반은 거절된다" ;;
+  *) bad "15vq: 이월한 다른 답이 있는 동안에도 금지-후보 답의 운반은 거절된다" "$(VQ_L="$VQ15_HD" vq15 "$vq15_carried" "${vq15_two%/*}")" ;;
+esac
 { cat "$VQ15_BS"; vq15_def "${vq15_two%/*}"; vq15_def "${vq15_two#*/}"; } > "$VQ15_HD"
 check "15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다" "$(VQ_L="$VQ15_HD" vq15 'gate_key_deferred_answer S2P')" "${vq15_two#*/}"
 # The size hold spends the size answer and leaves the `금지-후보` one to carry.

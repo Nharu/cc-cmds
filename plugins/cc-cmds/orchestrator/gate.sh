@@ -30229,10 +30229,11 @@ gate_halt_auto_answer_admit() {
   # NEVER OVER AN ANSWER STILL WAITING — ANYONE'S, ON THE RECORD OR THE KEY.
   # The seat answers only records nobody has answered yet. A person's answer
   # no stage has taken up is the one the shift must hand on, and the snapshot
-  # lists one answer per key — the last row — so an automatic row written
-  # after it, to the same record or to another record of the same key, would
-  # hand on the recommendation instead and drop the person's choice without a
-  # trace. A person may still answer again over anything.
+  # lists one answer per key — the last row, a `금지-후보` answer apart — so an
+  # automatic row written after it, to the same record or to another record of
+  # the same key, would hand on the recommendation instead and drop the
+  # person's choice without a trace. A person may still answer again over
+  # anything.
   #
   # THE MANIFEST'S `상한` COUNTS AUTOMATIC `재수렴` ANSWERS PER KEY. `없음` is
   # unbounded and an integer N admits N; a person's `재수렴` never uses up the
@@ -32318,9 +32319,10 @@ gate_carry_check() {
   # that run's ledger, where its attempt halted.
   #
   # A LATER ANSWER OF THE SAME TRACK STANDS IN FOR THIS ONE; an answer of the
-  # other track (`gate_answer_tracks`) does not. A `금지-후보` answer waits only
-  # while the key's other answer is open in this run, since the publish
-  # attempt's row would spend that answer with nobody having acted on it.
+  # other track (`gate_answer_tracks`) does not. A `금지-후보` answer waits while
+  # the key's other answer is unspent, one carried over to the next run
+  # included, since the publish attempt's row would spend that answer with
+  # nobody having acted on it.
   local alias="$1" key="$2" skind="$3" prompt="$4" ln="$GATE_CARRY_ANSWER" trk oln
   local row rec skill opt step dig cur src lp lpl lprd lprec skey why
   local tkind frame doc head scope pm prec n r pkind frc
@@ -32360,9 +32362,8 @@ gate_carry_check() {
   fi
   if [ "$trk" = '금지-후보' ]; then
     oln=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" '그 밖' | cut -d: -f1)
-    if [ -n "$oln" ] && ! gate_halt_answer_spent "$LEDGER" "$key" "$oln" \
-       && ! gate_halt_answer_deferred "$LEDGER" "$oln"; then
-      warn "$key 에는 다른 정지 기록의 열린 답(원장 ${oln} 번째 줄)이 있습니다 — 그 답을 먼저 처리한 뒤 금지-후보 답을 운반하세요"
+    if [ -n "$oln" ] && ! gate_halt_answer_spent "$LEDGER" "$key" "$oln"; then
+      warn "$key 에는 다른 정지 기록의 아직 쓰이지 않은 답(원장 ${oln} 번째 줄)이 있습니다 — 그 답을 먼저 처리한 뒤 금지-후보 답을 운반하세요"
       return "$GATE_EXIT_RULE"
     fi
   fi
