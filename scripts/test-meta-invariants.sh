@@ -2267,6 +2267,19 @@ done < <(cat "$seat_forms" 2>/dev/null)
 check "외부 조회·쓰기·지출 호출 꼴이 정산 문서나 스테이지 정책에 바이트 그대로 있다" \
   "${seat_form_miss:-없음}" "없음"
 
+# A shift that leaves a clause to the next shift says so with a marker in its
+# handoff, and the seat starts that next shift by reading the marker. A marker
+# one copy spells and another lacks is a shift nobody starts, so each file is
+# searched on its own.
+defer_miss=""
+for f in "$RS_REFS/termination.md" "$AP_ROUTER" "$AP_SEAT"; do
+  for m in '외부 조회 재시도' '지출 재정산' '지출 대기'; do
+    grep -qF -- "$m" "$f" || defer_miss="$defer_miss [${f##*/}: $m]"
+  done
+done
+check "다음 교대로 미루는 표시 셋이 교대 지침·리드 사본·좌석 문서에 각각 있다" \
+  "${defer_miss:-없음}" "없음"
+
 # A re-convergence a halt answer sent for the design or audit step leaves that
 # step's last row reading `종류=reconverge`: the answer element has already left
 # `answered_halts[]`, the last row is no park, and the refutation row is keyed on

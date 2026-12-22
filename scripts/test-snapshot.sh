@@ -1006,7 +1006,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
   done
 done
 for lit in \
-  '| `종료 절 근거` | 「Settling the termination clauses and proposing done」: a termination clause whose evidence neither a read nor a `clause-exec` of this run produced, a `"CI 결과"` clause whose `충족` the gate refused with a line beginning `CI 근거 `, an `"외부 조회"` clause whose `external-read` failed twice, an `"외부 쓰기"` clause whose write ended `종료 코드=1` or whose `재조회` is not `일치`, or a clause on the run'"'"'s paid-call total while the snapshot'"'"'s `spend` is `null`. A clause whose `근거 시점` is `"종단 뒤"` does not come here: it is settled `이관`, and the gate refuses this site for it with exit 3 | `근거 제출` only; a person answers |' \
+  '| `종료 절 근거` | 「Settling the termination clauses and proposing done」: a termination clause whose evidence neither a read nor a `clause-exec` of this run produced, a `"CI 결과"` clause whose `충족` the gate refused with a line beginning `CI 근거 `, an `"외부 조회"` clause whose `external-read` failed twice, an `"외부 쓰기"` clause whose write ended `종료 코드=1` or whose `재조회` is not `일치`, or a clause on the run'"'"'s paid-call total while the snapshot'"'"'s `spend` is `null`, or a paid-call-total clause whose anchor the gate refused as not the last row in two consecutive shifts. A clause whose `근거 시점` is `"종단 뒤"` does not come here: it is settled `이관`, and the gate refuses this site for it with exit 3 | `근거 제출` only; a person answers |' \
   "--segment - \\" \
   "-- '절=<절 id>'" \
   '**Do not end on `사유=중단` with a clause unsettled unless every unsettled clause has an open evidence request.**' \
