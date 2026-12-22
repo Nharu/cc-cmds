@@ -1607,7 +1607,12 @@ clause_scope_check() {
 }
 
 # Every `종료 절` row carries exactly one disposition: `근거 실행` (one or more),
-# `근거 시점=종단 뒤`, or `근거 처분=` with `사람 확인`, `런 안 사실` or `CI 결과`.
+# `근거 시점=종단 뒤`, or `근거 처분=` with `사람 확인`, `런 안 사실`, `CI 결과`,
+# `외부 조회` or `외부 쓰기`. A manifest with a `외부 쓰기` row also carries at
+# least one `사전 인가` row whose `형태` is `쓰기 clickup-comment …` or
+# `쓰기 clickup-status …`: the external write act opens only on such a row. Which
+# clause pairs with which adapter is not read here — the wording does not say it
+# in a form a machine reads; the act's own probe refuses a mismatched write.
 # A row with no field counts as `종단 뒤` only when `clause_postrun_text_basis`
 # reads its `문면` that way, because the gate already settles such a row after
 # the run. Which disposition a clause should have is kickoff's judgment; this
@@ -1620,7 +1625,7 @@ clause_scope_check() {
 # kickoff's pre-write check, the re-kickoff draft check, the scripts that render
 # a manifest, and the driver's start path for a run that has not started yet.
 clause_disposition_check() {
-  local row disp kinds k
+  local row disp kinds k xw=0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     kinds=0
@@ -1635,14 +1640,15 @@ clause_disposition_check() {
           || die "「종료 절」 행의 「근거 처분」이 둘 이상입니다: $row"
         k="${disp%"${disp##*[! ]}"}"
         case "$k" in
-          '사람 확인'|'런 안 사실'|'CI 결과') ;;
-          *) die "「종료 절」 행의 「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다: ${k:-(빈 값)}" ;;
+          '사람 확인'|'런 안 사실'|'CI 결과'|'외부 조회') ;;
+          '외부 쓰기') xw=1 ;;
+          *) die "「종료 절」 행의 「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」·「외부 조회」·「외부 쓰기」 가운데 하나입니다: ${k:-(빈 값)}" ;;
         esac ;;
     esac
     [ "$kinds" -le 1 ] \
       || die "「종료 절」 행이 처분 두 종류(근거 실행·근거 시점·근거 처분)를 섞었습니다 — 한 종류만 둡니다: $row"
     if [ "$kinds" = 0 ] && [ -z "$(clause_postrun_text_basis "$row")" ]; then
-      die "「종료 절」 행에 처분이 없습니다 — 근거 실행·근거 시점=종단 뒤·근거 처분=사람 확인|런 안 사실|CI 결과 가운데 하나를 둡니다: $row"
+      die "「종료 절」 행에 처분이 없습니다 — 근거 실행·근거 시점=종단 뒤·근거 처분=사람 확인|런 안 사실|CI 결과|외부 조회|외부 쓰기 가운데 하나를 둡니다: $row"
     fi
     if [ "$k" = 'CI 결과' ]; then
       clause_ci_row_check "$row"
@@ -1653,6 +1659,21 @@ clause_disposition_check() {
   done <<EOF
 $(manifest_clause_rows_raw)
 EOF
+  if [ "$xw" = 1 ]; then
+    local prow pshape pfound=0
+    while IFS= read -r prow; do
+      [ -n "$prow" ] || continue
+      pshape=$(manifest_row_fields "$prow" '형태')
+      pshape=${pshape%%$'\n'*}
+      case "$pshape" in
+        '쓰기 clickup-comment'|'쓰기 clickup-comment '*|'쓰기 clickup-status'|'쓰기 clickup-status '*) pfound=1 ;;
+      esac
+    done <<EOF
+$(manifest_preauth_rows)
+EOF
+    [ "$pfound" = 1 ] \
+      || die "「근거 처분=외부 쓰기」 인 「종료 절」 행이 있는데 「형태=쓰기 clickup-comment …」 나 「형태=쓰기 clickup-status …」 인 「사전 인가」 행이 없습니다 — 외부 쓰기 행위는 그 행으로만 열립니다"
+  fi
   return 0
 }
 
@@ -19552,7 +19573,10 @@ visual_publish_redispatch_holds() {
   #     answer came with (`visual_publish_answer_record`), and a person
   #     answered the latest one, so a re-dispatched stage that leaves a new
   #     record does not open this again until that record is answered;
-  # (4) no `발행하지 않음` a person gave to a `발행-실패` record stands.
+  # (4) no refusal a person gave to a record other than a `시각-판정` stands —
+  #     a design system `거부` or a `발행하지 않음`, which void every screen as
+  #     `visual_approval_provenance` reads them. A `시각-판정` refusal is the
+  #     refused screens' own, and (1) leaves those out of the next batch.
   local pl src latest ref rec id excl batch stale
   stale=$(visual_publish_stale_screens "${1:-}")
   if [ -n "$stale" ] || visual_sidecar_per_screen "${1:-}"; then
@@ -19584,10 +19608,12 @@ visual_publish_redispatch_holds() {
       printf '가장 마지막 시각-판정 기록 %s 에 사람의 답이 없다 — 그 기록에 답하는 것이 먼저다' "${latest##*/}"
       return 1
     fi
-    if ref=$(visual_publish_standing_refusal) && [ "${ref%%$'\t'*}" = '무효' ]; then
+    if ref=$(visual_publish_standing_refusal); then
       ref=${ref#*$'\t'}; rec=${ref%%$'\t'*}
-      printf '시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
-      return 1
+      if ! halt_step_has_prefix "$rec" '시각-판정'; then
+        printf '시각 발행 단계 중단 기록 %s 에 사람이 남긴 「%s」 답이 서 있다' "${rec##*/}" "${ref#*$'\t'}"
+        return 1
+      fi
     fi
     return 0
   fi

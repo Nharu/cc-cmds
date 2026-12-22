@@ -1359,6 +1359,37 @@ printf '# 중단 기록\n**분류**: precondition-failed\n**관측 상세**: 게
   "$FX_RUN_DIR/halt/shift/S1#1.md" > "$FX_RUN_DIR/halt/S1#5.md"
 ua_case "유휴 I‴ 이식 (백틱으로 감싼 포인터와 쉼표로 끝나는 포인터도 게이트 기록의 답으로 닫힘)" 1
 
+# A PUSH CHECK'S WAIT FOR THE HOST'S LOAD ASKS NO PERSON ANYTHING, in a run the
+# routing shift serves. A run the fixed-graph driver entered has no shift to
+# send the stage again, and there the same record waits for a person. Without
+# this rule in the port, a run held by nothing else would read 죽음 to the shell
+# and 사람대기 to the dashboard.
+if command -v python3 >/dev/null 2>&1; then
+  id_mkrun 20261012-00000016 90000
+  mkdir -p "$FX_RUN_DIR/halt"
+  lw_pair() {
+    # lw_pair <설명> <기대 판별과 근거> — the shell's verdict and the port's.
+    local now
+    now=$(date -u +%s)
+    check "$1 — 셸과 포트의 판별이 같다" \
+      "$(cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$now" | cut -f1,2 | tr '\t' ' ')/$(port port liveness "$FX_RUN_DIR" "$FX_LEDGER" "$now" | tr '\t' ' ')" \
+      "$2/$2"
+  }
+  for lw_step in 'push 전 검사 부하 대기' 'push 전 검사 부하 대기 — load1 40.2  '; do
+    printf '# 중단 기록\n**스텝**: %s\n**스텝**: 다른 스텝\n' "$lw_step" > "$FX_RUN_DIR/halt/S1#1.md"
+    ua_case "부하 대기 이식 ($lw_step)" 0
+    lw_pair "부하 대기 ($lw_step)" '죽음 없음'
+  done
+  ua_case "부하 대기 이식 (빈 원장 인자는 모든 기록을 센다)" 1 ""
+  : > "$FX_RUN_DIR/fixed-graph"
+  ua_case "부하 대기 이식 (고정 그래프 런에서는 사람을 기다린다)" 1
+  lw_pair "부하 대기 (고정 그래프 런)" '사람대기 정지기록:1'
+  rm -f "$FX_RUN_DIR/fixed-graph"
+  printf '# 중단 기록\n**스텝**: push 전 검사 부하 대기열\n' > "$FX_RUN_DIR/halt/S1#1.md"
+  ua_case "부하 대기 이식 (같은 말로 시작하는 다른 스텝)" 1
+  lw_pair "부하 대기 (같은 말로 시작하는 다른 스텝)" '사람대기 정지기록:1'
+fi
+
 # A RECORD A LATER ATTEMPT OF ITS KEY PASSED NO LONGER WAITS, AND A STALL
 # OBSERVATION PROGRESS CONTRADICTS NO LONGER HOLDS THE RUN. One ledger shaped
 # like the run that showed both: A#6 passed by A#7's launch evidence, A#1 and

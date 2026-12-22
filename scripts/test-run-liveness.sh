@@ -390,6 +390,33 @@ check '창 안에서 끝난 프로세스는 곧바로 죽음' "$fw_first:$CC__RL
 cc_fingerprint_window_close
 check '창을 닫으면 담아 둔 지문이 없음' "$CC__FW_OPEN:${#CC__FW_PIDS[@]}" '0:0'
 
+# --- 근거끼리의 순서 -------------------------------------------------------
+# Each kind of direct work beside a fresh waiter.
+new_run R-o6; mkdir -p "$FX_RUN_DIR/apply"; fx_supervisor_live apply/S1; waiter S1
+verdict '분리 실행 감독자가 대기자를 이김' 직접작업 supervised
+new_run R-o7; busy R-o7; waiter S1
+verdict '고정 그래프 드라이버가 대기자를 이김' 직접작업 busy
+no_busy
+new_run R-o8; relay 'stages=S1'; waiter S1
+verdict 'stages 릴레이가 대기자를 이김' 직접작업 relay:stages
+new_run R-o9; relay 'defer=9'; waiter S1
+verdict 'defer 릴레이가 대기자를 이김' 직접작업 relay:defer
+new_run R-o10; relay; waiter S1
+verdict '필드가 없는 릴레이가 대기자를 이김' 직접작업 relay:없음
+
+# The three bases of 할당량대기, in pairs.
+new_run R-o11; waiter S1; failover 2099-01-01T00:00:00Z
+verdict '대기자가 계정 이전보다 먼저' 할당량대기 waiting
+new_run R-o12; waiter S1; relay 'reset=5'
+verdict '대기자가 reset 릴레이보다 먼저' 할당량대기 waiting
+new_run R-o13; failover 2099-01-01T00:00:00Z; relay 'reset=5'
+verdict '계정 이전이 reset 릴레이보다 먼저' 할당량대기 failover
+
+new_run R-o14; fx_stage_live S1; shift_live
+verdict '스테이지가 교대를 이김' 스테이지 stage
+new_run R-o15; fx_supervisor_live S1; shift_live
+verdict '감독자만 있는 스테이지도 교대를 이김' 스테이지 supervisor
+
 # 살아 있는 증거가 하나라도 있으면 닫을 수 있는 판별이 나오지 않는다.
 for ev in stage waiter shift relay supervised; do
   new_run "R-live-$ev"
@@ -441,11 +468,13 @@ kind_is() {
 }
 kind_is '릴레이가 없으면 출력이 없음' ''
 relay 'stages=S1' 'ci=12' 'reset=5'; kind_is 'stages 가 먼저' 직접작업
+verdict 'stages 릴레이의 근거' 직접작업 relay:stages
 relay 'stages=-' 'ci=12' 'reset=5' 'defer=9'; kind_is 'defer 는 직접작업' 직접작업
 verdict 'defer 릴레이의 근거' 직접작업 relay:defer
 relay 'stages=' 'ci=12' 'reset=5' 'defer=-' 'resume=-'; kind_is 'reset 은 할당량대기' 할당량대기
 verdict 'reset 릴레이의 근거' 할당량대기 relay:reset
 relay 'stages=-' 'ci=12' 'reset=-' 'defer=-' 'resume=7'; kind_is 'resume 은 할당량대기' 할당량대기
+verdict 'resume 릴레이의 근거' 할당량대기 relay:resume
 relay 'stages=-' 'ci=12' 'reset=-' 'defer=-' 'resume=-'; kind_is 'ci 만 있으면 CI대기' CI대기
 kind_is '원장을 읽지 못하는 ci 릴레이는 직접작업' 직접작업 "$TREE/no-such-ledger"
 pure cc_run_liveness "$FX_RUN_DIR" "" "$NOW"

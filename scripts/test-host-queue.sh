@@ -1114,6 +1114,97 @@ wait "$bg"
 rc=$?
 [[ "$rc" == 143 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command and frees the lease" || bad "signal: TERM while running reaches the command and frees the lease" "rc=$rc leases=$(leases)"
 
+# The stub `perl` holds the moment between the start of the engine's child and
+# the exec of the command: it writes `win.up`, waits for `win.go` and then
+# becomes the real perl. A signal it gets while it waits is noted in `win.sig`
+# and lost, as one sent to a child that has not exec'd yet is.
+realperl=$(command -v perl)
+pbin="$work/pbin"
+mkdir -p "$pbin"
+{
+  printf '#!/bin/sh\n'
+  for s in TERM HUP INT; do printf 'trap '\''echo %s >> "%s"'\'' %s\n' "$s" "$work/win.sig" "$s"; done
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'trap - TERM HUP INT\nexec "%s" "$@"\n' "$realperl"
+} > "$pbin/perl"
+chmod +x "$pbin/perl"
+# The stub `mv` holds the moment the lease file is placed: it does the move, then
+# writes `win.up` and waits for `win.go` when the target is a lease. The move that
+# frees a lease has another target name, so it is not held.
+realmv=$(command -v mv)
+mbin="$work/mbin"
+mkdir -p "$mbin"
+{
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\n' "$realmv"
+  printf 'for a; do last=$a; done\ncase "$last" in\n  */leases/[ab]-*)\n'
+  printf '    : > "%s"\n' "$work/win.up"
+  printf '    while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf '    ;;\nesac\nexit "$rc"\n'
+} > "$mbin/mv"
+chmod +x "$mbin/mv"
+# The stub `mktemp` holds the moment the directory for the launcher's files is
+# made: it writes `win.up`, waits for `win.go`, makes the directory and notes it in
+# `win.made`. It has no traps, so a signal ends it unless the engine shields it.
+# With WIN_FAIL=1 the first such call fails after the wait, as one a signal ended.
+realmktemp=$(command -v mktemp)
+tbin="$work/tbin"
+mkdir -p "$tbin"
+{
+  printf '#!/bin/sh\ncase "$*" in\n  */cc-hostq-run.*) ;;\n  *) exec "%s" "$@" ;;\nesac\n' "$realmktemp"
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'if [ "${WIN_FAIL:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; exit 1; fi\n' "$work/win.failed" "$work/win.failed"
+  printf '"%s" "$@" || exit 1\n: > "%s"\n' "$realmktemp" "$work/win.made"
+} > "$tbin/mktemp"
+chmod +x "$tbin/mktemp"
+# win_case <stub directory> <signal> <exit status> <test name> [group]
+# With `group` the engine leads a process group of its own and the signal goes to
+# the whole group; the directory must then have been made in spite of it.
+win_case() {
+  local rc to
+  rm -f "$work"/win.*
+  fresh
+  [[ "${5:-}" != group ]] || set -m
+  PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  set +m
+  to=$bg
+  if [[ "${5:-}" == group ]]; then to="-$bg"; else : > "$work/win.made"; fi
+  wait_until test -e "$work/win.up"
+  kill "-$2" -- "$to"
+  sleep 0.3
+  : > "$work/win.go"
+  wait "$bg"
+  rc=$?
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+    ok "$4"
+  else
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+  fi
+}
+win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
+win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
+win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
+win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
+win_case "$tbin" TERM 143 "signal: TERM to the group as the launch directory is made ends the run without starting the command" group
+win_case "$tbin" HUP 129 "signal: HUP to the group as the launch directory is made ends the run without starting the command" group
+WIN_FAIL=1 win_case "$tbin" TERM 143 "signal: a launch directory that a signal kept from being made is tried once more" group
+
+# The command ends half a second after it was let go, so a second signal would
+# still be counted; it is let go too when no signal came.
+fresh
+bgrun once -- sh -c "trap 'echo TERM >> \"$work/once.sig\"' TERM; : > '$work/once.up'
+  while [ ! -e '$work/once.go' ] && kill -0 $$ 2>/dev/null; do sleep 0.1; done
+  sleep 0.5; exit 143"
+wait_until test -e "$work/once.up"
+kill -TERM "$bg"
+wait_until test -s "$work/once.sig"
+: > "$work/once.go"
+wait "$bg"
+rc=$?
+n=$(grep -c . "$work/once.sig" 2>/dev/null)
+[[ "$rc" == 143 && "$n" == 1 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command exactly once" || bad "signal: TERM while running reaches the command exactly once" "rc=$rc times=$n leases=$(leases)"
+
 fresh
 out=$(bash "$engine" run -- bash "$engine" run -- echo inner 2>&1)
 [[ "$out" == inner ]] && ok "nesting: a run inside an admitted run goes straight through" || bad "nesting: a run inside an admitted run goes straight through" "$out"
@@ -1394,6 +1485,223 @@ rc=$?
   && ok "serve: a lease written without role and top reads as role - and top -" || bad "serve: a lease written without role and top reads as role - and top -" "out=[$out] rc=$rc"
 srv_down
 
+# --- the engine: the start records ------------------------------------------------------
+
+# starts: every start record of the case's store. nstarts: how many. scol <n>:
+# column <n> of the last one. sevents: their events joined by a space.
+starts() { cat "$CC_HOSTQ_DIR"/starts/*.tsv 2>/dev/null; }
+nstarts() { starts | grep -c .; }
+scol() { starts | tail -n 1 | cut -f "$1"; }
+sevents() { starts | cut -f 2 | tr '\n' ' '; }
+# in_range <value> <low> <high>
+in_range() { [[ "$1" =~ ^[0-9]+$ && "$1" -ge "$2" && "$1" -le "$3" ]]; }
+# origin_repo <dir> <url>: a checkout whose origin remote is <url>.
+origin_repo() {
+  mkdir -p "$1/.git"
+  printf '[core]\n\tbare = false\n[remote "up"]\n\turl = https://github.com/Other/up\n[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' "$2" > "$1/.git/config"
+}
+# A background job of a shell without job control ignores INT, and bash keeps an
+# ignored signal ignored; perl gives the engine its default back.
+bgrun_int() {
+  local tag=$1
+  shift
+  perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or exit 127;' -- bash "$engine" run "$@" > "$work/$tag.out" 2> "$work/$tag.err" &
+  bg=$!
+}
+
+org="$work/org"
+origin_repo "$org" git@github.com:Acme/app.git
+printf 'secret/key word\n' > "$work/key.raw"
+keysha=$( . "$engine"; hq_sha "$work/key.raw" )
+
+fresh
+( cd "$org" && bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' -- sh -c 'exit 3; : hidden-text' ) 2> "$work/s1.err"
+rc=$?
+want=$(printf 'v1\t시작\t1000000\tASKED\t맥\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+asked=$(scol 4)
+got=$(starts)
+[[ "$rc" == 3 && "$(nstarts)" == 1 && "${got/$'\t'$asked$'\t'맥/$'\t'ASKED$'\t'맥}" == "$want" && ! -s "$work/s1.err" ]] \
+  && ok "starts: a run leaves one line of 13 columns" || bad "starts: a run leaves one line of 13 columns" "rc=$rc [$got] want [$want]"
+[[ "$keysha" =~ ^[0-9a-f]{64}$ && "$(scol 11)" == "$keysha" ]] && ok "starts: the key is a sha256" || bad "starts: the key is a sha256" "[$(scol 11)]"
+in_range "$asked" 999900 1000000 && ok "starts: without --arrived the request time is when the engine started" || bad "starts: without --arrived the request time is when the engine started" "asked=[$asked]"
+[[ "$got" != *secret* && "$got" != *hidden-text* ]] && ok "starts: neither the weight key nor the command is in the line" || bad "starts: neither the weight key nor the command is in the line" "$got"
+[[ -s "$CC_HOSTQ_DIR/starts/197001.tsv" ]] && ok "starts: the file is named after the month" || bad "starts: the file is named after the month" "$(ls "$CC_HOSTQ_DIR/starts")"
+
+fresh
+set_now 1798761599
+bash "$engine" run -- true
+set_now 1798761600
+bash "$engine" run -- true
+[[ "$(cd "$CC_HOSTQ_DIR/starts" && echo *)" == "202612.tsv 202701.tsv" ]] && ok "starts: the month is the UTC one" || bad "starts: the month is the UTC one" "$(ls "$CC_HOSTQ_DIR/starts")"
+
+fresh
+hold --weight 1 --kind ci --key secret/hold
+[[ "$(nstarts)" == 1 && "$(starts | awk -F '\t' '{ print NF, $2, $3, $5, $7, $8, $9 }')" == "13 시작 1000000 맥 1 1 ci" && "$(scol 11)" =~ ^[0-9a-f]{64}$ ]] \
+  && ok "starts: an acquire leaves one line" || bad "starts: an acquire leaves one line" "$(starts)"
+drop "$holder"
+
+fresh
+bash "$engine" run --arrived 999000 -- true
+[[ "$(scol 3) $(scol 4)" == "1000000 999000" ]] && ok "starts: --arrived is the request time" || bad "starts: --arrived is the request time" "$(starts)"
+bash "$engine" run --arrived 1000500 -- true
+[[ "$(scol 4)" == 1000000 ]] && ok "starts: a later --arrived is cut to now" || bad "starts: a later --arrived is cut to now" "$(starts)"
+bash "$engine" run --arrived 99999999999 -- true
+[[ "$(scol 4)" == 1000000 ]] && ok "starts: an --arrived of eleven digits is cut to now" || bad "starts: an --arrived of eleven digits is cut to now" "$(starts)"
+
+fresh
+bash "$engine" run -- bash "$engine" run -- true
+bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$' _ "$engine" 2> /dev/null
+[[ "$(sevents)" == "시작 시작 " ]] && ok "starts: a nested run or acquire leaves no line" || bad "starts: a nested run or acquire leaves no line" "$(starts)"
+fresh
+srv_up "$work/proj"
+wait_until is_n nstarts 1
+cli "$work/proj" npx playwright test
+[[ "$out" == "lease=" && "$(nstarts)" == 1 ]] && ok "starts: a client that joined a server leaves no line" || bad "starts: a client that joined a server leaves no line" "out=[$out] $(starts)"
+srv_down
+fresh
+printf 'HOSTQ_DISABLE=1\n' > "$conf"
+bash "$engine" run -- true
+[[ ! -e "$CC_HOSTQ_DIR" ]] && ok "starts: a run with the queue off leaves no line" || bad "starts: a run with the queue off leaves no line" "$(starts)"
+
+# wait_signal <signal> <exit status>: a waiting run ends on the signal.
+wait_signal() {
+  fresh
+  hold --weight 2
+  set_load 9
+  set_now 1000100
+  bgrun_int ws --weight 2 --arrived 1000040 -- echo in
+  wait_until is_n tickets 1
+  set_now 1000700
+  kill "-$1" "$bg"
+  wait "$bg"
+  rc=$?
+  [[ "$rc" == "$2" && "$(sevents)" == "시작 포기 " && "$(starts | tail -n 1 | cut -f 3-10)" == $'1000700\t1000040\t-\t-\t2\t0\t대화형\t'* && "$(tickets)" == 0 && ! -s "$work/ws.out" ]] \
+    && ok "starts: $1 while waiting leaves one 포기 line and exits $2" || bad "starts: $1 while waiting leaves one 포기 line and exits $2" "rc=$rc $(starts)"
+  drop "$holder"
+}
+
+fresh
+hold --weight 2
+set_load 9
+set_now 1000100
+( cd "$org" && exec bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' --arrived 1000050 -- echo in ) > /dev/null 2>&1 &
+bg=$!
+wait_until is_n tickets 1
+[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
+kill9 "$bg"
+drop "$holder"
+set_now 1000900
+bash "$engine" run -- true
+want=$(printf 'v1\t포기\t1000900\t1000050\t-\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+[[ "$(sevents)" == "시작 포기 시작 " && "$(starts | sed -n 2p)" == "$want" && "$(tickets)" == 0 ]] \
+  && ok "starts: a waiting run killed outright gets its line from the next run" || bad "starts: a waiting run killed outright gets its line from the next run" "$(starts)"
+
+fresh
+hold --weight 2
+set_load 9
+set_now 1000100
+bgrun old --weight 2 -- echo in
+wait_until is_n tickets 1
+kill9 "$bg"
+tk=$(cd "$CC_HOSTQ_DIR/tickets" && ls)
+grep -v -e '^asked=' -e '^repo=' "$CC_HOSTQ_DIR/tickets/$tk" > "$work/old.ticket"
+cat "$work/old.ticket" > "$CC_HOSTQ_DIR/tickets/$tk"
+drop "$holder"
+bash "$engine" run -- true
+[[ "$(sevents)" == "시작 시작 " && "$(tickets)" == 0 ]] && grep -q "거둔 표"$'\t'"tickets/$tk" "$CC_HOSTQ_DIR/bypass.log" \
+  && ok "starts: a dead ticket of an older engine is reaped without a line" || bad "starts: a dead ticket of an older engine is reaped without a line" "$(starts)"
+
+wait_signal INT 130
+wait_signal TERM 143
+wait_signal HUP 129
+
+# The real clock, since the wait for the lock is measured in it.
+fresh
+lock_hold
+out=$(HOSTQ_TEST_NOW="" HOSTQ_TEST_LOCK_SECS=2 bash "$engine" run -- echo ran 2> /dev/null)
+[[ "$out" == ran && "$(sevents)" == "시작 " && $(($(scol 3) - $(scol 4))) -ge 2 ]] \
+  && ok "starts: a run that never got the lock leaves one line with that wait" || bad "starts: a run that never got the lock leaves one line with that wait" "out=[$out] $(starts)"
+HOSTQ_TEST_LOCK_SECS=1 bash "$engine" acquire --owner-pid "$$" 2> /dev/null
+rc=$?
+[[ "$rc" == 0 && "$(sevents)" == "시작 시작 " ]] && ok "starts: an acquire that never got the lock leaves one line" || bad "starts: an acquire that never got the lock leaves one line" "rc=$rc $(starts)"
+kill9 "$lp"
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR"
+: > "$CC_HOSTQ_DIR/starts"
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/s2.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s2.err" && ! -s "$CC_HOSTQ_DIR/starts" ]] \
+  && ok "starts: a file in place of the directory changes nothing else" || bad "starts: a file in place of the directory changes nothing else" "rc=$rc out=[$out] $(cat "$work/s2.err")"
+fresh
+mkdir -p "$CC_HOSTQ_DIR/starts/197001.tsv"
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/s3.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s3.err" ]] \
+  && ok "starts: a record that cannot be written changes nothing else" || bad "starts: a record that cannot be written changes nothing else" "rc=$rc out=[$out] $(cat "$work/s3.err")"
+
+# A write that fails after its file was opened. With a file size limit of 0 every
+# write of the engine to a file does, standard error included. The store has its
+# `format`, so the first one to fail is past the store check: the ticket cannot be
+# put, and the run goes ahead without a lease.
+no_room() {
+  mkdir -p "$CC_HOSTQ_DIR"
+  echo 'cc-hostq v1' > "$CC_HOSTQ_DIR/format"
+  bash -c 'trap "" XFSZ; ulimit -f 0; exec bash "$@"' _ "$engine" "$@"
+}
+fresh
+out=$(no_room run -- sh -c 'echo ran; exit 3' 2> "$work/s4.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == ran ]] && ok "starts: a run whose every write fails still runs its command" || bad "starts: a run whose every write fails still runs its command" "rc=$rc out=[$out]"
+fresh
+out=$(no_room acquire --owner-pid "$$" 2> "$work/s4.err")
+rc=$?
+[[ "$rc" == 0 && -z "$out" ]] && ok "starts: an acquire whose every write fails exits 0" || bad "starts: an acquire whose every write fails exits 0" "rc=$rc out=[$out]"
+
+# Only the append of the start record fails: its file is /dev/full or, on a host
+# without one, descriptor 9, a pipe nobody reads.
+mkfifo "$work/unread"
+exec 8<> "$work/unread" 9> "$work/unread" 8>&-
+no_append() {
+  fresh
+  mkdir -p "$CC_HOSTQ_DIR/starts"
+  if [[ -e /dev/full ]]; then ln -s /dev/full "$CC_HOSTQ_DIR/starts/197001.tsv"; else ln -s /dev/fd/9 "$CC_HOSTQ_DIR/starts/197001.tsv"; fi
+  out=$(trap '' PIPE; bash "$engine" "$@" 2> "$work/s5.err")
+  rc=$?
+}
+no_append run --key k -- sh -c 'echo ran; exit 3'
+[[ "$rc" == 3 && "$out" == ran && ! -s "$work/s5.err" && "$(leases)" == 0 && -s "$CC_HOSTQ_DIR/durations/exact/k" ]] \
+  && ok "starts: a run whose record fails to append ends as its command did" || bad "starts: a run whose record fails to append ends as its command did" "rc=$rc out=[$out] $(cat "$work/s5.err")"
+no_append acquire --owner-pid "$$"
+[[ "$rc" == 0 && -z "$out" && "$(leases)" == 1 && "$(grep -vc '^hostq: ' "$work/s5.err")" == 0 ]] \
+  && ok "starts: an acquire whose record fails to append takes its lease" || bad "starts: an acquire whose record fails to append takes its lease" "rc=$rc out=[$out] $(cat "$work/s5.err")"
+exec 9>&-
+
+# repo_case <name> <want> <url>: the repository column for an origin of <url>.
+repo_case() {
+  origin_repo "$work/orgc" "$3"
+  ( cd "$work/orgc" && bash "$engine" run -- true )
+  [[ "$(scol 10)" == "$2" ]] && ok "starts: repository, $1" || bad "starts: repository, $1" "got [$(scol 10)] want [$2]"
+}
+fresh
+repo_case "https" Acme/app https://github.com/Acme/app
+repo_case "ssh" Acme/app ssh://git@github.com/Acme/app.git
+repo_case "a local path" - /srv/git/app.git
+repo_case "a file URL" - file:///srv/git/app.git
+repo_case "a character outside the allowed ones" - 'https://github.com/Ac me/app'
+repo_case "a URL with a password" Acme/app https://someone:hunter2@github.com/Acme/app.git/
+[[ "$(starts)" != *hunter2* && "$(starts)" != *someone* ]] && ok "starts: nothing else of the URL is in the line" || bad "starts: nothing else of the URL is in the line" "$(starts)"
+mkdir -p "$work/orgw/sub"
+printf 'gitdir: %s/.git/worktrees/orgw\n' "$org" > "$work/orgw/.git"
+( cd "$work/orgw/sub" && bash "$engine" run -- true )
+[[ "$(scol 10)" == Acme/app ]] && ok "starts: repository, a linked worktree" || bad "starts: repository, a linked worktree" "$(starts)"
+( cd "$work/nogit" && bash "$engine" run -- true )
+[[ "$(scol 10)" == - ]] && ok "starts: repository, no checkout" || bad "starts: repository, no checkout" "$(starts)"
+( cd "$org" && GITHUB_REPOSITORY=Acme/ci bash "$engine" run --kind ci -- true )
+[[ "$(scol 9) $(scol 10)" == "ci Acme/ci" ]] && ok "starts: repository, GITHUB_REPOSITORY in a CI job" || bad "starts: repository, GITHUB_REPOSITORY in a CI job" "$(starts)"
+( cd "$org" && GITHUB_REPOSITORY=Acme/ci bash "$engine" run -- true )
+[[ "$(scol 10)" == Acme/app ]] && ok "starts: repository, GITHUB_REPOSITORY outside a CI job is not read" || bad "starts: repository, GITHUB_REPOSITORY outside a CI job is not read" "$(starts)"
+
 # --- the engine: the duration record ----------------------------------------------------
 
 # durf <exact|family> <key>: the record's path. drec: its lines joined by `|`.
@@ -1608,6 +1916,21 @@ same "estimate: a dev server is left out, a lease with no admission time is not"
 out=$( . "$engine"; hq_conf_load; hq_eta_text b-9 'r|one%20--a' )
 rc=$?
 [[ "$rc" != 0 && -z "$out" ]] && ok "estimate: a ticket not in the queue has none" || bad "estimate: a ticket not in the queue has none" "rc=$rc [$out]"
+
+# release_case <what the lease has> <key> <role> <admitted>: released 50 seconds
+# after an admission at 1000000, the lease leaves no duration record.
+release_case() {
+  fresh
+  set_now 1000050
+  put_rec leases a-1 "$2" "$3" "$4"
+  bash "$engine" release --owner-pid 1
+  [[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations" ]] \
+    && ok "duration: release of a lease with $1 leaves none" || bad "duration: release of a lease with $1 leaves none" "leases=$(leases)"
+}
+release_case "no key" "" - 1000000
+release_case "the serve role" 'r|rel' serve 1000000
+release_case "no admission time" 'r|rel' - ""
+release_case "an admission time that is not a number" 'r|rel' - x
 
 # The wait loop alone, its estimate failing: refused twice, 60 seconds apart.
 fresh

@@ -3,12 +3,14 @@
 Imported by the executables beside it, never run on its own. Standard library
 only, Python 3.9 syntax.
 
-What lives here: reading the judgment key and the ClickUp token from the
-credential store, the ClickUp GET used to fetch a corpus, the lexical
+What lives here: reading the judgment key, the ClickUp token and named keys of
+another credential file from the credential store, a request that does not
+follow redirects and returns the status code, the ClickUp GET used to fetch a
+corpus, the ClickUp write request `external-state.py` sends, the lexical
 tokenizer / IDF / overlap that picks the shortlist, the exact-title match over
-the whole corpus, building and sending one
-pair-judgment request, and replaying a recorded judgment log. No tracker write
-lives here: the one ClickUp POST is in `clickup-create.py` alone.
+the whole corpus, building and sending one pair-judgment request, and
+replaying a recorded judgment log. The write request is only a transport:
+deciding whether a write may happen belongs to its caller.
 
 The tokenizer, the IDF and the request bytes are defined to match the
 recorded measurement byte for byte. The request hash of every recorded pair
@@ -42,6 +44,10 @@ CLICKUP_VARS = ("CLICKUP_API_TOKEN", "CLICKUP_TOKEN")
 CLICKUP_LIMIT = 2000
 CLICKUP_PAGE_TIMEOUT = 15.0
 CLICKUP_TOTAL_TIMEOUT = 60.0
+
+# One request of `http_request`: the connect-and-read limit, and the body cap.
+EXTERNAL_TIMEOUT = 20.0
+RESPONSE_CAP = 64 * 1024
 
 SHORTLIST = 20
 SHOWN = 3
@@ -170,6 +176,46 @@ def read_clickup_token():
     if len(bare) == 1:
         return bare[0], None
     return None, "tracker-key"
+
+
+CRED_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.env$")
+
+
+def read_cred_keys(name, keys):
+    """(values, reason) for the named keys of one credential file.
+
+    `name` is a bare file name in the store, never a path. Only the keys in
+    `keys` are read; any other line of the file - an admin account's key in
+    the same file, say - is skipped without being kept. `values` maps each key
+    found to its value; a wanted key the file does not name is left out of it,
+    while one written with an empty value makes the whole file unusable.
+    reason is None, 'cred-name', 'cred-absent' or 'cred-invalid'. No path here
+    prints a line of the file.
+    """
+    if not isinstance(name, str) or not CRED_FILE_RE.match(name):
+        return {}, "cred-name"
+    path = os.path.join(cred_store(), name)
+    state = usable_cred_file(path)
+    if state == "absent":
+        return {}, "cred-absent"
+    if state != "ok":
+        return {}, "cred-invalid"
+    wanted = tuple(keys)
+    values = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                key, sep, value = line.partition("=")
+                key = key.strip()
+                if not sep or key not in wanted or key in values:
+                    continue
+                value = value.strip().strip('"')
+                if not value:
+                    return {}, "cred-invalid"
+                values[key] = value
+    except (OSError, UnicodeDecodeError):
+        return {}, "cred-invalid"
+    return values, None
 
 
 def loopback_override(var, default):
@@ -325,33 +371,116 @@ def _retry_after(err, cap):
         return None
 
 
+def is_loopback(url):
+    return url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:")
+
+
 def opener_for(url):
     """A loopback endpoint bypasses any proxy from the environment."""
-    if url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:"):
+    if is_loopback(url):
         return urllib.request.build_opener(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses every redirect, so a 3xx reaches the caller as its status code.
+
+    Following one would carry the request's `Authorization` header to the host
+    the `Location` names.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def no_redirect_opener(url):
+    """An opener that follows no redirect; a loopback endpoint bypasses any
+    proxy from the environment, as `opener_for` does."""
+    handlers = [_NoRedirect()]
+    if is_loopback(url):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
+def _read_capped(stream, cap):
+    if cap is None:
+        return stream.read()
+    raw = stream.read(cap + 1)
+    return raw[:cap]
+
+
+def http_request(url, method="GET", headers=None, body=None, timeout=EXTERNAL_TIMEOUT, cap=RESPONSE_CAP):
+    """Send one request without following redirects.
+
+    Returns (status, content_type, raw, failure). When the remote answered,
+    whatever its status - a 3xx and an error status included - failure is
+    None and status is the code it sent. When nothing came back, status is
+    None and failure is 'timeout' or 'net'. The body read is cut at `cap`
+    bytes (`None` reads it whole). Nothing here retries: a write is not
+    idempotent.
+    """
+    req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
+    try:
+        with no_redirect_opener(url).open(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Content-Type") or "", _read_capped(r, cap), None
+    except urllib.error.HTTPError as e:
+        try:
+            raw = _read_capped(e, cap) if e.fp is not None else b""
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        ctype = e.headers.get("Content-Type") if e.headers is not None else None
+        return e.code, ctype or "", raw, None
+    except socket.timeout:
+        return None, "", b"", "timeout"
+    except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), socket.timeout):
+            return None, "", b"", "timeout"
+        return None, "", b"", "net"
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, "", b"", "net"
 
 
 def clickup_get(path, token, timeout):
     """GET one ClickUp API path (query string included) and decode its JSON.
 
     The token goes in `Authorization` as it is, with no `Bearer` in front.
-    Every failure - an HTTP error, a network error, a timeout, a body that is
-    not JSON - is raised as one TrackerError.
+    A redirect is not followed. Every failure - an HTTP error status (a 3xx
+    included), a network error, a timeout, a body that is not JSON - is
+    raised as one TrackerError.
     """
     base = clickup_base()
-    req = urllib.request.Request(base + path, method="GET", headers={"Authorization": token})
-    try:
-        with opener_for(base).open(req, timeout=timeout) as r:
-            raw = r.read()
-    except urllib.error.HTTPError as e:
-        raise TrackerError("http:%s" % e.code)
-    except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException):
+    status, _ctype, raw, failure = http_request(base + path, headers={"Authorization": token},
+                                                timeout=timeout, cap=None)
+    if failure is not None:
         raise TrackerError("net")
+    if not 200 <= status < 300:
+        raise TrackerError("http:%s" % status)
     try:
         return json.loads(raw)
     except ValueError:
         raise TrackerError("json")
+
+
+def clickup_write(method, path, token, payload, timeout=EXTERNAL_TIMEOUT):
+    """Send one ClickUp write (`POST` a comment, `PUT` a status) once.
+
+    Returns (status, decoded, failure): failure is None when the remote
+    answered, else 'timeout' or 'net'; decoded is the JSON body of a 2xx
+    answer, or None. A redirect is not followed and nothing is retried.
+    """
+    base = clickup_base()
+    status, _ctype, raw, failure = http_request(
+        base + path, method=method, body=json.dumps(payload).encode(), timeout=timeout,
+        headers={"Authorization": token, "Content-Type": "application/json"})
+    if failure is not None:
+        return None, None, failure
+    decoded = None
+    if 200 <= status < 300:
+        try:
+            decoded = json.loads(raw)
+        except ValueError:
+            decoded = None
+    return status, decoded, None
 
 
 def _send_one(opener, url, key, body, budget, end):

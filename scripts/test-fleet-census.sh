@@ -54,6 +54,8 @@ ROOT="$XDG_STATE_HOME/cc-cmds/run"
 DOCS="$TREE/docs"
 mkdir -p "$ROOT" "$DOCS" "$FLEET_PACE_ROOT/busy"
 NOW=1797100000
+# The deadline of one run lies between these two times.
+NOW_PAST=1797200000
 TAB=$(printf '\t')
 
 manifest() { printf '## 인가\n**벽시계 마감**: %s\n' "$2" > "$1"; }
@@ -95,17 +97,26 @@ fx_done
 fx_mkrun 20260102-aaaaaaaa; printf '%s\n' "$DOCS/20260101-aaaaaaaa.md" > "$FX_RUN_DIR/ledger-path"
 # `ledger-path` names a file that is gone.
 fx_mkrun 20260102-bbbbbbbb; printf '%s\n' "$DOCS/20260102-bbbbbbbb.md" > "$FX_RUN_DIR/ledger-path"
+# A manifest that is read and whose deadline is not a time.
+run_with_ledger 20260103-aaaaaaaa
+manifest "$DOCS/20260103-aaaaaaaa.plan.md" '내일 아침'
+# A manifest that says there is no deadline.
+run_with_ledger 20260103-bbbbbbbb
+manifest "$DOCS/20260103-bbbbbbbb.plan.md" 없음
+# A dead run whose deadline, epoch 1797120000, is after NOW and before NOW_PAST.
+run_with_ledger 20260103-cccccccc
+manifest "$DOCS/20260103-cccccccc.plan.md" 2026-12-13T00:00:00Z
 # Two dead runs whose deadlines sit a minute on either side of --now, and one
 # whose deadline does not read. The clock of the host is far from both, so a
 # census that dropped --now or the deadline's exit status would swap or lose
 # these three answers.
 iso_at() { perl -MPOSIX -e 'print POSIX::strftime("%Y-%m-%dT%H:%M:%SZ", gmtime($ARGV[0]))' "$1"; }
-run_with_ledger 20260103-aaaaaaaa
-manifest "$DOCS/20260103-aaaaaaaa.plan.md" "$(iso_at "$((NOW - 60))")"
-run_with_ledger 20260103-bbbbbbbb
-manifest "$DOCS/20260103-bbbbbbbb.plan.md" "$(iso_at "$((NOW + 60))")"
-run_with_ledger 20260103-cccccccc
-manifest "$DOCS/20260103-cccccccc.plan.md" '내일 아침'
+run_with_ledger 20260104-aaaaaaaa
+manifest "$DOCS/20260104-aaaaaaaa.plan.md" "$(iso_at "$((NOW - 60))")"
+run_with_ledger 20260104-bbbbbbbb
+manifest "$DOCS/20260104-bbbbbbbb.plan.md" "$(iso_at "$((NOW + 60))")"
+run_with_ledger 20260104-cccccccc
+manifest "$DOCS/20260104-cccccccc.plan.md" '내일 아침'
 # Names that are not run ids, in an order a locale would change.
 mkdir "$ROOT/.hidden" "$ROOT/Zeta" "$ROOT/alpha" "$ROOT/name with space" "$ROOT/가"
 mkdir "$TREE/linked"; ln -s "$TREE/linked" "$ROOT/link"
@@ -128,6 +139,9 @@ check '실린 런과 바이트 순서' "$(awk -F'\t' 'NR > 1 { print $1 }' "$WOR
 20260103-aaaaaaaa
 20260103-bbbbbbbb
 20260103-cccccccc
+20260104-aaaaaaaa
+20260104-bbbbbbbb
+20260104-cccccccc
 Zeta
 alpha
 link
@@ -155,9 +169,22 @@ check '빈 done 런은 실리고 판정됨' "$(field 20260101-eeeeeeee 2)" 죽�
 check '원장이나 매니페스트가 - 인 행은 닫음이 아님' \
   "$(LC_ALL=C awk -F'\t' 'NR > 1 && ($7 == "-" || $8 == "-") && $6 == "닫음"' "$WORK/out")" ''
 check '원장이 없는 런은 불명' "$(field alpha 2)" 불명
-check '마감이 --now 보다 60초 앞이면 닫음' "$(field 20260103-aaaaaaaa 2):$(field 20260103-aaaaaaaa 6)" 죽음:닫음
-check '마감이 --now 보다 60초 뒤면 마감전' "$(field 20260103-bbbbbbbb 2):$(field 20260103-bbbbbbbb 6)" 죽음:마감전
-check '마감을 읽지 못하면 판독불가' "$(field 20260103-cccccccc 5):$(field 20260103-cccccccc 6)" -:판독불가
+check '마감이 --now 보다 60초 앞이면 닫음' "$(field 20260104-aaaaaaaa 2):$(field 20260104-aaaaaaaa 6)" 죽음:닫음
+check '마감이 --now 보다 60초 뒤면 마감전' "$(field 20260104-bbbbbbbb 2):$(field 20260104-bbbbbbbb 6)" 죽음:마감전
+check '마감을 읽지 못하면 판독불가' "$(field 20260104-cccccccc 5):$(field 20260104-cccccccc 6)" -:판독불가
+
+# These rows are compared with written-out values: the comparison below calls the
+# same functions the census calls, so an error they share would not show there.
+judged() {
+  # judged <run id> — its liveness, deadline, close verdict and manifest.
+  printf '%s %s %s %s' "$(field "$1" 2)" "$(field "$1" 5)" "$(field "$1" 6)" "$(field "$1" 8)"
+}
+check '매니페스트는 읽히고 마감이 시각이 아닌 런' "$(judged 20260103-aaaaaaaa)" \
+  "죽음 - 판독불가 $DOCS/20260103-aaaaaaaa.plan.md"
+check '매니페스트는 읽히고 마감이 없음인 런' "$(judged 20260103-bbbbbbbb)" \
+  "죽음 - 판독불가 $DOCS/20260103-bbbbbbbb.plan.md"
+check '넘긴 now 가 마감 앞이면 마감전' "$(judged 20260103-cccccccc)" \
+  "죽음 1797120000 마감전 $DOCS/20260103-cccccccc.plan.md"
 
 arg() { if [ "$1" = - ]; then printf ''; else printf '%s' "$1"; fi; }
 rows=0; differ=""
@@ -170,7 +197,7 @@ while IFS="$TAB" read -r id v b idle dl close led man dir; do
   want="$want$TAB$(cc_run_close_verdict "$dir" "$led" "$man" "$NOW")"
   [ "$v$TAB$b$TAB$idle$TAB$dl$TAB$close" = "$want" ] || differ="$differ $id"
 done < "$WORK/out"
-check '행마다 공개 함수를 따로 부른 값과 같음' "$rows:$differ" 16:
+check '행마다 공개 함수를 따로 부른 값과 같음' "$rows:$differ" 19:
 
 # --- 인자 ------------------------------------------------------------------
 cp "$WORK/out" "$WORK/first"
@@ -214,6 +241,13 @@ for body in 'exit 1' 'echo 시각'; do
   check "시각을 읽지 못하면 종료 1 이고 표준 출력이 빔 ($body)" "$RC:$(cat "$WORK/out")" 1:
   check "그 사실을 표준 오류 한 줄로 알림 ($body)" "$(grep -c . "$WORK/err")" 1
 done
+
+# --- 마감을 지난 now -------------------------------------------------------
+census --now "$NOW_PAST"
+check '넘긴 now 가 같은 마감을 지나면 닫음' "$(judged 20260103-cccccccc)" \
+  "죽음 1797120000 닫음 $DOCS/20260103-cccccccc.plan.md"
+check '마감이 시각이 아닌 런은 늦은 now 에서도 판독불가' "$(field 20260103-aaaaaaaa 6)" 판독불가
+check '마감이 없음인 런은 늦은 now 에서도 판독불가' "$(field 20260103-bbbbbbbb 6)" 판독불가
 
 # --- 행을 깨는 이름 --------------------------------------------------------
 mkdir "$WORK/odd" "$WORK/odd/a${TAB}b" "$WORK/odd/plain"

@@ -3870,11 +3870,39 @@ cc_halt_returned() {
   [ "$(cc__halt_answer_state "$1" "$2" "${3:-}")" = "되돌림" ]
 }
 
+cc_halt_load_wait() {
+  # cc_halt_load_wait <record> — succeeds when the record is a push check's
+  # wait for the host's load to fall: its `**스텝**` is the phrase below, alone
+  # or followed by ` — `, and the run directory it stands in holds no
+  # `fixed-graph`. The routing shift re-dispatches such a stage itself, so the
+  # record asks no person anything; a run the fixed-graph driver entered has no
+  # shift to do that, and there the record waits for a person like any other.
+  #
+  # THE PHRASE IS SPELLED HERE ONCE for code, and inside the function rather
+  # than beside it: the rekick helper and `waiting-decisions.sh` carry functions
+  # over by name, and a variable outside would stay behind.
+  #
+  # The first `**스텝**` line is read in this shell, its trailing whitespace
+  # dropped: the function runs once per record wherever halt records are
+  # walked, so it forks nothing.
+  local rec="${1:-}" dir st='' line
+  [ -n "$rec" ] && [ -f "$rec" ] || return 1
+  case "$rec" in */halt/*) dir=${rec%/halt/*} ;; *) return 1 ;; esac
+  [ ! -e "$dir/fixed-graph" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '**스텝**: '*) st=${line#'**스텝**: '}; break ;; esac
+  done 2>/dev/null < "$rec" || true
+  st=${st%"${st##*[![:space:]]}"}
+  [ "${st%% — *}" = 'push 전 검사 부하 대기' ]
+}
+
 cc_halt_answered() {
   # cc_halt_answered <ledger> <tail> [<record>] — succeeds when the record no
   # longer waits for a person: a `중단 답` row names it and its answer was not
   # returned (`cc_halt_returned`), the record points at a gate record that is
-  # answered so, or a later attempt of its key ran (`자동처리`).
+  # answered so, or a later attempt of its key ran (`자동처리`). A record that
+  # waits for the host's load never waited for one (`cc_halt_load_wait`), which
+  # only a caller that passes <record> learns.
   #
   # Every caller asks "is this record still waiting for a person" — the count
   # below, the waiting decisions report, rekick's carried-over list, the
@@ -3883,7 +3911,7 @@ cc_halt_answered() {
   case "$(cc__halt_answer_state "$1" "$2" "${3:-}")" in
     답함|자동처리) return 0 ;;
   esac
-  return 1
+  cc_halt_load_wait "${3:-}"
 }
 
 cc_auto_handled_halts() {

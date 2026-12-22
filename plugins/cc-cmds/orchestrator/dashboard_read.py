@@ -18,7 +18,8 @@ calls (`cc_waiting_is_member`, `cc_waiting_field`, `cc_rows_naming_lineage`,
 of `cc_relay_wake_keys` but its two CI keys), `cc_run_liveness` with the front and
 life parts it shares with `cc_run_state`, `cc_run_deadline_epoch`,
 `cc_run_ends_on_done`, `cc_run_end_settled`,
-`cc_unanswered_halts` with its `cc__halt_answer_state`, `cc_stage_kind`,
+`cc_unanswered_halts` with its `cc__halt_answer_state` and
+`cc_halt_load_wait`, `cc_stage_kind`,
 `cc_display_tz_load` (`display-tz.sh`), `cc_ledger_growth_at` and `cc_mtime`
 each have a function below that reads the
 same bytes the same way, down to the greedy `sed` captures and the word
@@ -598,12 +599,35 @@ def _halt_answer_state_of(numbered, tail):
     return "되돌림" if str(last) in stamped else "답함"
 
 
+_HALT_LOAD_WAIT_STEP = "push 전 검사 부하 대기"
+
+
+def _halt_load_wait(run_dir, record):
+    """cc_halt_load_wait — the record's first `**스텝**` is a push check's wait
+    for the host's load to fall, alone or followed by ` — `, and the run holds
+    no `fixed-graph`. The routing shift re-dispatches such a stage itself, so
+    the record asks no person anything."""
+    if os.path.exists(os.path.join(run_dir, "fixed-graph")):
+        return False
+    try:
+        # newline="\n" ends a line where the shell's `read` ends it.
+        with open(record, encoding="utf-8", errors="replace", newline="\n") as fh:
+            for line in fh:
+                if line.startswith("**스텝**: "):
+                    step = line[len("**스텝**: "):].rstrip(" \t\r\n\v\f")
+                    return step.split(" — ", 1)[0] == _HALT_LOAD_WAIT_STEP
+    except OSError:
+        pass
+    return False
+
+
 def unanswered_halt_records(run_dir, numbered):
     """cc_unanswered_halts — (path, `없음` or `되돌림`) per record still waiting.
 
     A record that reads `답함` or `자동처리` no longer waits for a person and
-    is left out. `numbered` is None for an empty ledger argument: no `중단 답`
-    is looked for and every record counts.
+    is left out, and so is one that waits for the host's load
+    (`_halt_load_wait`). `numbered` is None for an empty ledger argument: no
+    `중단 답` is looked for and every record counts.
     """
     if run_dir.endswith("/"):
         run_dir = run_dir[:-1]
@@ -626,7 +650,7 @@ def unanswered_halt_records(run_dir, numbered):
             state = "없음"
             if numbered is not None:
                 state = _halt_answer_state(numbered, "/%s/%s/%s" % (leaf, sub, name), f)
-                if state in ("답함", "자동처리"):
+                if state in ("답함", "자동처리") or _halt_load_wait(run_dir, f):
                     continue
             out.append((f, state))
     return out

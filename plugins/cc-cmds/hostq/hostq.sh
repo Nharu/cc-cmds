@@ -61,13 +61,28 @@
 # (`최소`); one known only by its family is counted as a guess (`어림`). Times
 # are in the zone of CC_CMDS_AUTOPILOT_TZ, +09:00 by default.
 #
+# Every request that queued leaves one line in `starts/<yyyymm>.tsv`, the UTC
+# month of its event: `시작` when it got to run (without a lease too, when the
+# queue broke on the way), `포기` when a signal ended its wait. The dead ticket
+# of a request killed outright gets its `포기` line from the engine that reaps
+# it, at the time of the reaping. A line has 13 tab-separated columns: `v1`,
+# the event, its time, the time of the request (both epoch seconds), the place
+# (`맥`, or - for `포기`), the class, the weight, light (1 or 0), the kind,
+# the repository (`<owner>/<name>` of the origin remote, or -), the sha256 of
+# the weight key and a newline, the reason and the run id; the class, the
+# reason and the run id read `-` here. A nested run, a client that joined a
+# server, a run with the queue turned off and one whose store could not be made
+# leave no line. A line that cannot be written is dropped without a word, and
+# no file of `starts` is ever removed here.
+#
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
 # queue, and the run goes ahead without a lease after one warning and one
-# `고장 때 열림` line in bypass.log. Every file but bypass.log is written under
-# a temporary name and moved into place; tickets, leases and a held lock are
-# removed by renaming them first.
+# `고장 때 열림` line in bypass.log. Every file but bypass.log and those of
+# `starts`, which are appended to, is written under a temporary name and moved
+# into place; tickets, leases and a held lock are removed by renaming them
+# first.
 #
 # Settings come from ~/.config/cc-cmds/host-queue.conf, read line by line and
 # never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_MIN_SHARE (half the
@@ -119,10 +134,27 @@ HQ_TOKEN=""
 HQ_SEQ=0
 HQ_CHILD=""
 HQ_PENDING=""
+HQ_GO=0
 HQ_SIGGED=0
+HQ_S0=$SECONDS
+HQ_ASKED=""
+HQ_ORIGIN=""
+HQ_KEY_SHA=""
+HQ_ADMIT_AT=""
+HQ_NOTED=""
+HQ_START_FILE=""
+HQ_START_REST=""
+
+# Called after a builtin of this shell whose output may not have been written. bash 3.2 keeps the
+# bytes a failed write left behind and puts them before the next output, that of
+# a command substitution included, so a clock read next would not be a number.
+# This sends them to /dev/null; a printf of nothing would not.
+hq_drop_unwritten() {
+  echo > /dev/null
+}
 
 hq_msg() {
-  printf 'hostq: %s\n' "$1" >&2
+  printf 'hostq: %s\n' "$1" >&2 || hq_drop_unwritten
 }
 
 # A test stand-in: the value of variable $1, or the content of the file it
@@ -286,6 +318,7 @@ hq_put() {
   local tmp
   tmp=$(mktemp "${1%/*}/.tmp.XXXXXX" 2>/dev/null) || return 1
   if printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$1"; then return 0; fi
+  hq_drop_unwritten
   rm -f "$tmp"
   return 1
 }
@@ -302,16 +335,19 @@ hq_rm() {
 hq_bypass() {
   local d=${2//[$'\t\n']/ }
   [ -d "$HQ_DIR" ] || return 0
-  printf '%s\t%s\t%s\n' "$(hq_now)" "$1" "$d" >> "$HQ_DIR/bypass.log" 2>/dev/null || true
+  printf '%s\t%s\t%s\n' "$(hq_now)" "$1" "$d" >> "$HQ_DIR/bypass.log" 2>/dev/null || hq_drop_unwritten
 }
 
-# 0 when the store is usable; else HQ_BROKEN says why.
+# 0 when the store is usable; else HQ_BROKEN says why. A `starts` that cannot be
+# made only loses the start records.
 hq_store_init() {
   local v=""
   HQ_BROKEN=""
-  if ! mkdir -p "$HQ_DIR/tickets" "$HQ_DIR/leases" "$HQ_DIR/weights" 2>/dev/null; then
-    HQ_BROKEN="저장소를 만들 수 없음(${HQ_DIR})"
-    return 1
+  if ! mkdir -p "$HQ_DIR/tickets" "$HQ_DIR/leases" "$HQ_DIR/weights" "$HQ_DIR/starts" 2>/dev/null; then
+    if [ ! -d "$HQ_DIR/tickets" ] || [ ! -d "$HQ_DIR/leases" ] || [ ! -d "$HQ_DIR/weights" ]; then
+      HQ_BROKEN="저장소를 만들 수 없음(${HQ_DIR})"
+      return 1
+    fi
   fi
   if [ ! -e "$HQ_DIR/format" ] && ! hq_put "$HQ_DIR/format" "$HQ_FORMAT"; then
     HQ_BROKEN="format 을 쓸 수 없음(${HQ_DIR})"
@@ -424,10 +460,12 @@ hq_unlock() {
 hq_rec_read() {
   local line
   R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""; R_light=""
-  R_role=""; R_top=""; R_share=""
+  R_role=""; R_top=""; R_asked=""; R_repo=""; R_share=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     case "$line" in
+      asked=*) R_asked=${line#asked=} ;;
+      repo=*) R_repo=${line#repo=} ;;
       role=*) R_role=${line#role=} ;;
       top=*) R_top=${line#top=} ;;
       pid=*) R_pid=${line#pid=} ;;
@@ -487,8 +525,149 @@ hq_dead_entries() {
   '
 }
 
+# --- start records ----------------------------------------------------------------------
+
+# Sets HQ_YM to the UTC year and month, as yyyymm, of epoch $1.
+hq_ym() {
+  local z era doe yoe doy mp y m
+  z=$(($1 / 86400 + 719468))
+  era=$((z / 146097))
+  doe=$((z - era * 146097))
+  yoe=$(((doe - doe / 1460 + doe / 36524 - doe / 146096) / 365))
+  doy=$((doe - (365 * yoe + yoe / 4 - yoe / 100)))
+  mp=$(((5 * doy + 2) / 153))
+  m=$((mp < 10 ? mp + 3 : mp - 9))
+  y=$((yoe + era * 400 + (m <= 2 ? 1 : 0)))
+  printf -v HQ_YM '%04d%02d' "$y" "$m"
+}
+
+# Sets HQ_ORIGIN to the `<owner>/<name>` this run belongs to: GITHUB_REPOSITORY
+# in a CI job, else the origin remote of the main checkout of the working
+# directory. `-` for a remote that is a local path and for a name with a
+# character GitHub does not allow. Nothing else of the URL is kept, since it may
+# hold a password.
+hq_origin_set() {
+  local HQ_TOP="" HQ_REPO="" HQ_TRIM="" conf line in=0 url="" owner name
+  HQ_ORIGIN=-
+  if [ "${O_KIND:-}" = ci ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+    case "$GITHUB_REPOSITORY" in
+      *[!A-Za-z0-9._/-]*|*/*/*|/*|*/) ;;
+      */*) HQ_ORIGIN=$GITHUB_REPOSITORY ;;
+    esac
+    return 0
+  fi
+  [ "$HQ_HAVE_CLASSIFY" = 1 ] || return 0
+  hq_toplevel "$PWD" || return 0
+  hq_repo "$HQ_TOP"
+  conf="$HQ_REPO/.git/config"
+  [ -f "$conf" ] || conf="$HQ_REPO/config"
+  [ -f "$conf" ] && [ -r "$conf" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    _hq_trim "$line"
+    line=$HQ_TRIM
+    case "$line" in
+      '['*) if [ "$line" = '[remote "origin"]' ]; then in=1; else in=0; fi ;;
+      url*=*)
+        if [ "$in" = 1 ]; then
+          _hq_trim "${line#*=}"
+          url=$HQ_TRIM
+          break
+        fi
+        ;;
+    esac
+  done 2>/dev/null < "$conf"
+  case "$url" in
+    file://*) return 0 ;;
+    *://*/*/*|*@*:*/*) ;;
+    *) return 0 ;;
+  esac
+  url=${url%/}
+  url=${url%.git}
+  name=${url##*/}
+  owner=${url%/*}
+  owner=${owner##*[/:]}
+  [ -n "$owner" ] && [ -n "$name" ] || return 0
+  case "$owner$name" in *[!A-Za-z0-9._-]*) return 0 ;; esac
+  HQ_ORIGIN="$owner/$name"
+}
+
+# Sets HQ_SHA to the sha256 of weight key $1 and a newline; `-` with no tool.
+hq_key_sha() {
+  HQ_SHA=""
+  {
+    if command -v shasum >/dev/null; then
+      HQ_SHA=$(shasum -a 256 <<< "$1")
+    elif command -v sha256sum >/dev/null; then
+      HQ_SHA=$(sha256sum <<< "$1")
+    elif command -v openssl >/dev/null; then
+      HQ_SHA=$(openssl dgst -sha256 -r <<< "$1")
+    fi
+  } 2>/dev/null
+  HQ_SHA=${HQ_SHA%%[[:space:]]*}
+  [ -n "$HQ_SHA" ] || HQ_SHA=-
+}
+
+# Fills what a start record says of this request and is still empty: the time it
+# was made, its repository and the hash of its key. The time is `--arrived`, cut
+# to now, else now less the seconds this engine has run. A clock that reads as no
+# number leaves everything empty for the next call.
+hq_note_fill() {
+  local now
+  if [ -z "$HQ_ASKED" ]; then
+    now=$(hq_now)
+    case "$now" in ''|*[!0-9]*) return 0 ;; esac
+    HQ_ASKED=$((now - (SECONDS - HQ_S0)))
+    if [ -n "${O_ARRIVED:-}" ]; then
+      HQ_ASKED=$now
+      if [ "${#O_ARRIVED}" -le 10 ] && [ "$((10#$O_ARRIVED))" -lt "$now" ]; then
+        HQ_ASKED=$((10#$O_ARRIVED))
+      fi
+    fi
+  fi
+  [ -n "$HQ_ORIGIN" ] || hq_origin_set
+  if [ -z "$HQ_KEY_SHA" ]; then
+    hq_key_sha "${O_KEY:-}"
+    HQ_KEY_SHA=$HQ_SHA
+  fi
+}
+
+# Sets HQ_START_FILE and HQ_START_REST, the columns after the event, for event
+# $1 at $2 of a request made at $3 with weight $4, light $5, kind $6, repository
+# $7 and key hash $8. 1 when either time is not a number: an arithmetic error
+# would end this shell, and the run with it.
+hq_start_line() {
+  local tab=$'\t' place=-
+  case "$2" in ''|*[!0-9]*) return 1 ;; esac
+  case "$3" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$1" != 시작 ] || place=맥
+  hq_ym "$2"
+  HQ_START_FILE="$HQ_DIR/starts/$HQ_YM.tsv"
+  HQ_START_REST="$2$tab$3$tab$place$tab-$tab$4$tab$5$tab$6$tab$7$tab$8$tab-$tab-"
+}
+
+# Writes this request's one start record: event $1 at time $2. The first call
+# wins. The mark is set by the very command that appends, so a signal handler
+# finds either no mark and no line, or both.
+hq_note() {
+  [ -z "$HQ_NOTED" ] || return 0
+  hq_note_fill
+  hq_start_line "$1" "$2" "$HQ_ASKED" "${HQ_WEIGHT:-1}" "${HQ_LIGHT:-0}" "${O_KIND:--}" "$HQ_ORIGIN" "$HQ_KEY_SHA" || return 0
+  { printf 'v1\t%s\t%s\n' "${HQ_NOTED:=$1}" "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
+}
+
+# Writes the `포기` record of the reaped ticket in the R_ variables. None for a
+# ticket of an older engine, which has no `asked=`, nor for one whose owner
+# turns out to live: that one writes its own.
+hq_note_reaped() {
+  case "$R_asked" in ''|*[!0-9]*) return 0 ;; esac
+  hq_holder_gone "$R_pid" "${R_fp// /_}" || return 0
+  hq_key_sha "$R_key"
+  hq_start_line 포기 "$(hq_now)" "$R_asked" "$R_weight" "$R_light" "${R_kind:--}" "${R_repo:--}" "$HQ_SHA" || return 0
+  { printf 'v1\t%s\t%s\n' 포기 "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
+}
+
 # Removes the tickets and leases whose owners are gone, each with a
-# `거둔 표` line in bypass.log.
+# `거둔 표` line in bypass.log, and a ticket with its start record too.
 hq_reap() {
   local f ents="" files="" dead n=0 tab=$'\t' nl=$'\n'
   for f in "$HQ_DIR"/tickets/[ab]-* "$HQ_DIR"/leases/[ab]-*; do
@@ -511,8 +690,11 @@ EOF
   fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    R_asked=""
+    case "$f" in "$HQ_DIR"/tickets/*) hq_rec_read "$f" || true ;; esac
     if hq_rm "$f"; then
       hq_bypass "거둔 표" "${f#"$HQ_DIR"/}"
+      hq_note_reaped
     fi
   done <<EOF
 $dead
@@ -690,6 +872,7 @@ hq_child_ms() {
   HQ_CMS=""
   tf=$(mktemp "${TMPDIR:-/tmp}/cc-hostq-times.XXXXXX" 2>/dev/null) || return 0
   times > "$tf"
+  hq_drop_unwritten
   { IFS= read -r l1; IFS= read -r l2; } < "$tf"
   rm -f "$tf"
   : "$l1"
@@ -838,7 +1021,9 @@ arrived=$HQ_ARRIVED
 light=${6:-0}
 share=$C_MIN_SHARE
 role=${HQ_ROLE:--}
-top=${HQ_RTOP:--}"
+top=${HQ_RTOP:--}
+asked=$HQ_ASKED
+repo=${HQ_ORIGIN:--}"
   hq_put "$HQ_DIR/tickets/$name" "$HQ_T_BODY" || return 1
   HQ_TICKET=$name
 }
@@ -1061,6 +1246,9 @@ hq_try_admit() {
   hq_decide "$now"
   [ "$HQ_CAND" = "$HQ_TICKET" ] || return 1
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
+  # Named before the file is placed: a signal from then on ends the wait through
+  # hq_on_wait_signal, which removes only the lease HQ_LEASE names.
+  HQ_LEASE=$HQ_TICKET
   if ! hq_put "$HQ_DIR/leases/$HQ_TICKET" "pid=$HQ_LEASE_PID
 fp=$HQ_LEASE_FP
 weight=$R_weight
@@ -1072,9 +1260,10 @@ arrived=$R_arrived
 admitted=$now
 role=${R_role:--}
 top=${R_top:--}"; then
+    HQ_LEASE=""
     return 1
   fi
-  HQ_LEASE=$HQ_TICKET
+  HQ_ADMIT_AT=$now
   hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   HQ_TICKET=""
   # The settle time waits for an admitted run's load to show; a light run has none.
@@ -1083,9 +1272,11 @@ top=${R_top:--}"; then
 }
 
 hq_on_wait_signal() {
+  trap '' INT TERM HUP
   hq_unlock
   [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   [ -z "$HQ_LEASE" ] || hq_rm "$HQ_DIR/leases/$HQ_LEASE" || true
+  hq_note 포기 "$(hq_now)"
   exit $((128 + $1))
 }
 
@@ -1269,6 +1460,7 @@ hq_enqueue_wait() {
   trap 'hq_on_wait_signal 2' INT
   trap 'hq_on_wait_signal 15' TERM
   trap 'hq_on_wait_signal 1' HUP
+  hq_note_fill
   if ! hq_lock; then return 2; fi
   if ! hq_ticket_put "$O_KIND" "$HQ_WEIGHT" "$O_DEVICE" "$O_KEY" "$1" "$HQ_LIGHT"; then
     hq_unlock
@@ -1279,11 +1471,12 @@ hq_enqueue_wait() {
   hq_wait
 }
 
-# Passes signal $1 to the command; one that comes before the command started
-# is kept in HQ_PENDING and passed as soon as it has.
+# Passes signal $1 to the command. One that comes before the launcher was told
+# to become the command is kept in HQ_PENDING: it ends the run without starting
+# the command, or is passed once right after the launcher was told.
 hq_forward() {
   HQ_SIGGED=1
-  if [ -n "$HQ_CHILD" ]; then
+  if [ "$HQ_GO" = 1 ]; then
     kill "-$1" "$HQ_CHILD" 2>/dev/null || true
   else
     HQ_PENDING=$1
@@ -1291,7 +1484,7 @@ hq_forward() {
 }
 
 hq_cmd_run() {
-  local rc t0 t1 c0 c1 l0 w
+  local rc t0 t1 c0 c1 l0 w hs sig
   hq_parse_opts "$@"
   shift "$O_REST"
   [ "$#" -gt 0 ] || hq_usage
@@ -1316,9 +1509,10 @@ hq_cmd_run() {
     hq_unlock
   fi
   if ! hq_enqueue_wait "$(hq_summary "$@")"; then
-    trap - INT TERM HUP
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
     hq_open_broken
+    hq_note 시작 "$(hq_now)"
+    trap - INT TERM HUP
     exec "$@"
   fi
   trap 'hq_forward INT' INT
@@ -1328,19 +1522,59 @@ hq_cmd_run() {
   hq_child_ms
   c0=$HQ_CMS
   t0=$(hq_now)
-  if command -v perl >/dev/null 2>&1; then
-    CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$@" 0<&0 &
+  # Until it execs, a child of this shell is a copy of it with these traps still
+  # set, and a signal it gets then is lost. So the child first execs a launcher,
+  # which writes `up` and becomes the command only when it sees `go`; no signal
+  # is sent before `go` is written. The launcher ends without starting the
+  # command on `stop` (0), when this shell is gone (125) or when it cannot write
+  # `up` (126). Without a directory for the files the command starts at once,
+  # and a signal that comes in that moment can be lost. So a signal sent to the
+  # whole process group must not end the mktemp: it ignores them, and is tried
+  # once more for one that came before it did. This shell still notes the signal.
+  hs=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) \
+    || hs=$(trap '' INT TERM HUP; mktemp -d "${TMPDIR:-/tmp}/cc-hostq-run.XXXXXX" 2>/dev/null) \
+    || hs=""
+  if [ -z "$hs" ]; then
+    if command -v perl >/dev/null 2>&1; then
+      CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$@" 0<&0 &
+    else
+      CC_HOSTQ_LEASE=$HQ_LEASE "$@" 0<&0 &
+    fi
+    HQ_CHILD=$!
   else
-    CC_HOSTQ_LEASE=$HQ_LEASE "$@" 0<&0 &
+    if command -v perl >/dev/null 2>&1; then
+      CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; my $h = shift; my $pp = getppid; open(my $f, ">", "$h/up") or exit 126; close $f; until (-e "$h/go" || -e "$h/stop") { exit 125 unless kill 0, $pp; select(undef, undef, undef, 0.005); } exit 0 if -e "$h/stop"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$hs" "$@" 0<&0 &
+    else
+      CC_HOSTQ_LEASE=$HQ_LEASE sh -c 'h=$1; shift; pp=$PPID; : > "$h/up" || exit 126; while [ ! -e "$h/go" ] && [ ! -e "$h/stop" ]; do kill -0 "$pp" 2>/dev/null || exit 125; sleep 0.01; done; [ ! -e "$h/stop" ] || exit 0; exec "$@"' hq-launch "$hs" "$@" 0<&0 &
+    fi
+    HQ_CHILD=$!
+    while [ ! -e "$hs/up" ] && kill -0 "$HQ_CHILD" 2>/dev/null; do sleep 0.01; done
+    if [ -n "$HQ_PENDING" ]; then
+      : > "$hs/stop"
+      while :; do
+        HQ_SIGGED=0
+        wait "$HQ_CHILD"
+        [ "$HQ_SIGGED" = 1 ] || break
+      done
+      rm -rf "$hs"
+      trap - INT TERM HUP
+      hq_rm "$HQ_DIR/leases/$HQ_LEASE" || true
+      HQ_LEASE=""
+      case "$HQ_PENDING" in INT) sig=2 ;; HUP) sig=1 ;; *) sig=15 ;; esac
+      exit $((128 + sig))
+    fi
+    : > "$hs/go"
   fi
-  HQ_CHILD=$!
+  HQ_GO=1
   [ -z "$HQ_PENDING" ] || kill "-$HQ_PENDING" "$HQ_CHILD" 2>/dev/null || true
+  hq_note 시작 "$t0"
   while :; do
     HQ_SIGGED=0
     wait "$HQ_CHILD"
     rc=$?
     [ "$HQ_SIGGED" = 1 ] || break
   done
+  [ -z "$hs" ] || rm -rf "$hs"
   trap - INT TERM HUP
   t1=$(hq_now)
   hq_child_ms
@@ -1386,11 +1620,13 @@ hq_cmd_acquire() {
   if [ "$HQ_HAVE_CLASSIFY" = 1 ] && hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi
   [ -n "$O_KEY" ] || O_KEY="acquire|$O_KIND"
   if ! hq_enqueue_wait "${O_KEY//%20/ }"; then
-    trap - INT TERM HUP
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
     hq_open_broken
+    hq_note 시작 "$(hq_now)"
+    trap - INT TERM HUP
     exit 0
   fi
+  hq_note 시작 "$HQ_ADMIT_AT"
   trap - INT TERM HUP
   hq_msg "입장 — 리스 ${HQ_LEASE} · 소유 pid ${HQ_LEASE_PID}"
   exit 0
