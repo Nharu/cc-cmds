@@ -332,6 +332,7 @@ CP_READERS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rest-readers.sh"
 CP_TEST_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-tree.sh"
 CP_UR_LINES=""
 CP_UR_STOP=""
+CP_VERDICT=""
 # Read once here: the children never see it, because tt_scrubbed drops every
 # CHECK_PUSH_* variable.
 CP_JOBS="${CHECK_PUSH_JOBS:-4}"
@@ -1414,9 +1415,12 @@ check_push_unrelated() {
 # The verdict file of the run's segment, push-check/<segment>.md in the run
 # directory: the commit $1, the outcome $2 (무관통과 or 멈춤) and the judged
 # lines, for whoever opens or comments on the pull request. With $2 empty the
-# run failed nothing and the file goes. It never changes the run's result.
+# run failed nothing and the file goes. It never changes the run's result. The
+# outcome stays in CP_VERDICT too, where a run with no run directory still says
+# it.
 check_push_verdict_file() {
   local d="${CC_PIPELINE_RUN_DIR:-}" s="${CC_PIPELINE_SEGMENT:-}" f tmp=""
+  CP_VERDICT="$2"
   [ -n "$d" ] && [ -n "$s" ] || return 0
   case "$s" in */*|.*) return 0 ;; esac
   f="$d/push-check/$s.md"
@@ -1454,24 +1458,11 @@ EOF
   printf '%s' "$out"
 }
 
-# run (the default) checks and stamps; items runs check-cheap, the sections and
-# the goals only so their passes are recorded, and touches no stamp.
-check_push_run() {
-  local verb="${1:-run}" make_bin commit tree gdir stamp_dir stamp mode src base="" fetch="없음" secs goals added="없음" doubles rc stage="" step old got how key steps it rec
-  local start budget ff deadline="" sdone="" cutstep="" left="" prc=0 unfinished=0 now
-  local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
-  local satf="" cis="" satg="" cand_s cand_g reus fhb
-  local judge=0 ur="" urstop="" prior="" pend="" istage="" psecs pgoals pn pdone="" st
-  local loadp="" lpass="" conf="" t0
-  start=$(date +%s)
-  [ "$verb" != run ] || check_push_cause_mark "$start"
-  check_push_judge_reset
-  CP_UR_LINES=""
-  unset TT_LOAD_LOG TT_LOAD_ATTEMPT TT_LOAD_PHASE
-  make_bin="${CC_CHECK_PUSH_MAKE:-make}"
-  secs=$(check_push_norm_items "${CHECK_PUSH_SECTIONS:-}")
-  goals=$(check_push_norm_items "${CHECK_PUSH_GOALS:-}")
-  named="$goals"
+# The form of the settings of a run: CP_JOBS, CP_BUDGET, CP_SAT_THR and
+# CP_FAIL_FAST. 2 with what is wrong on stderr, otherwise the caller's budget
+# (seconds, 0 for none) and ff are filled; the caller's verb is read for the
+# default of ff.
+check_push_settings() {
   case "$CP_JOBS" in
     ''|*[!0-9]*|0*)
       printf 'check-push: CHECK_PUSH_JOBS=%s 는 양의 정수가 아니다 — 비우면 4, 1 이면 직렬로 돈다\n' "$(printf %q "$CP_JOBS")" >&2
@@ -1487,9 +1478,10 @@ check_push_run() {
       ;;
     *) budget="$CP_BUDGET" ;;
   esac
+  [ "${#budget}" -le 9 ] || budget=999999999
   case "$CP_SAT_THR" in
     ''|*[!0-9]*|0*)
-      printf 'check-push: CHECK_PUSH_SATURATION_PERMILLE=%s 는 양의 정수가 아니다 — 비우면 1500\n' "$(printf %q "${CHECK_PUSH_SATURATION_PERMILLE:-}")" >&2
+      printf 'check-push: CHECK_PUSH_SATURATION_PERMILLE=%s 는 양의 정수가 아니다 — 비우면 1500\n' "$(printf %q "$CP_SAT_THR")" >&2
       return 2
       ;;
   esac
@@ -1502,9 +1494,119 @@ check_push_run() {
       return 2
       ;;
   esac
+  return 0
+}
+
+# What failed last is this worktree's own, so TT_LAST_FAILED lives under this
+# worktree's git directory and not the common one; without it the pool keeps no
+# record.
+check_push_last_failed_place() {
+  if TT_LAST_FAILED=$(git rev-parse --absolute-git-dir 2>/dev/null) && [ -n "$TT_LAST_FAILED" ]; then
+    TT_LAST_FAILED="$TT_LAST_FAILED/$CP_LAST_FAILED"
+  else
+    TT_LAST_FAILED=""
+  fi
+}
+
+# What commit $3 failed on before, read from its attempt record $1 and its cause
+# record $2 into the caller's prior, conf and loadp: it stays said, whatever
+# base comes next. Those in 확정실패 — a 코드 failure, or one no load sign ever
+# touched — stay earlier failures; the rest may still be excused by this run's
+# load (loadp).
+check_push_prior_read() {
+  if [ "$(check_push_field "$1" commit)" = "$3" ]; then
+    prior=$(check_push_field "$1" 실패항목)
+    conf=$(check_push_field "$1" 확정실패)
+  fi
+  if [ -n "$prior" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    loadp=$(check_push_cause_load_only "$2" "$(check_push_minus "$prior" "$conf")" "$CC_PIPELINE_RUN_ID")
+    prior=$(check_push_minus "$prior" "$loadp")
+  fi
+  conf=$(check_push_union "$conf" "$(check_push_cause_never_load "$2" "$prior")")
+}
+
+# Splits the caller's loadp once the checks passed: an item of the list $1 that
+# ran goes to lpass, one of the list $2 that was left to CI is neither, and one
+# no check covered goes back to prior.
+check_push_load_passed() {
+  local g
+  for g in $(printf '%s' "$loadp" | tr ',' ' '); do
+    case ",$1," in *",$g,"*) lpass="${lpass:+$lpass,}$g"; continue ;; esac
+    case ",$2," in *",$g,"*) ;; *) prior=$(check_push_union "$prior" "$g") ;; esac
+  done
+}
+
+# Writes the stamp $1 with the lines $2 in one move. CP_TMP_STAMP names the
+# temporary file while there is one, for the exit trap.
+check_push_stamp_put() {
+  mkdir -p "${1%/*}" || return 1
+  CP_TMP_STAMP=$(mktemp "${1%/*}/.stamp.XXXXXX") || return 1
+  printf '%s\n' "$2" > "$CP_TMP_STAMP" || return 1
+  mv -f "$CP_TMP_STAMP" "$1" || return 1
+  CP_TMP_STAMP=""
+}
+
+# Of the sections $1 and the goals $2, those only a macOS host runs in full, into
+# CP_MAC_SECTIONS and CP_MAC_GOALS, asked of the tested tree: the sections of
+# print-darwin-gate-sections, the suites of print-darwin-narrow-suites as run/
+# goals, and test-run.sh, which the macOS workflow runs in parts. 1 with the
+# reason in CP_MAC_WHY when either list cannot be read or is empty, because an
+# unread list would pass for "nothing here needs a macOS host".
+check_push_mac_items() {
+  local list g
+  CP_MAC_SECTIONS=""
+  CP_MAC_GOALS=""
+  CP_MAC_WHY=""
+  list=$(tt_make -s --no-print-directory print-darwin-gate-sections 2>/dev/null) || list=""
+  list="${list%%$'\n'*}"
+  list="${list//[[:space:]]/}"
+  if [ -z "$list" ]; then
+    CP_MAC_WHY="시험할 트리의 print-darwin-gate-sections 를 읽지 못했다"
+    return 1
+  fi
+  if ! check_push_narrow_suites; then
+    CP_MAC_WHY="시험할 트리의 print-darwin-narrow-suites 를 읽지 못했다"
+    return 1
+  fi
+  for g in $(printf '%s' "$1" | tr ',' ' '); do
+    case ",$list," in *",$g,"*) CP_MAC_SECTIONS="${CP_MAC_SECTIONS:+$CP_MAC_SECTIONS,}$g" ;; esac
+  done
+  for g in $(printf '%s' "$2" | tr ',' ' '); do
+    if [ "$g" = run/plugins/cc-cmds/orchestrator/test-run.sh ]; then
+      CP_MAC_GOALS="${CP_MAC_GOALS:+$CP_MAC_GOALS,}$g"
+      continue
+    fi
+    case "$g" in run/?*) ;; *) continue ;; esac
+    case "
+$CP_NARROW
+" in *"
+${g#run/}
+"*) CP_MAC_GOALS="${CP_MAC_GOALS:+$CP_MAC_GOALS,}$g" ;; esac
+  done
+  return 0
+}
+
+# run (the default) checks and stamps; items runs check-cheap, the sections and
+# the goals only so their passes are recorded, and touches no stamp.
+check_push_run() {
+  local verb="${1:-run}" make_bin commit tree gdir stamp_dir stamp mode src base="" fetch="없음" secs goals added="없음" doubles rc stage="" step old got how key steps it rec
+  local start budget ff deadline="" sdone="" cutstep="" left="" prc=0 unfinished=0 now
+  local rs="" rs_first="" tries="" cutl="" fbase="없음" ob of ot why ci="" g n keep rest named dn dm
+  local satf="" cis="" satg="" cand_s cand_g reus fhb
+  local judge=0 ur="" urstop="" prior="" pend="" istage="" psecs pgoals pn pdone="" st
+  local loadp="" lpass="" conf="" t0 body
+  start=$(date +%s)
+  [ "$verb" != run ] || check_push_cause_mark "$start"
+  check_push_judge_reset
+  CP_UR_LINES=""
+  unset TT_LOAD_LOG TT_LOAD_ATTEMPT TT_LOAD_PHASE
+  make_bin="${CC_CHECK_PUSH_MAKE:-make}"
+  secs=$(check_push_norm_items "${CHECK_PUSH_SECTIONS:-}")
+  goals=$(check_push_norm_items "${CHECK_PUSH_GOALS:-}")
+  named="$goals"
+  check_push_settings || return "$?"
   # items runs to record passes, so it runs every job to its end.
   [ "$verb" != items ] || ff=0
-  [ "${#budget}" -le 9 ] || budget=999999999
   [ "$budget" = 0 ] || deadline=$((start + budget))
   steps="lint readme check-cheap"
   if [ "$verb" = items ]; then
@@ -1546,13 +1648,7 @@ check_push_run() {
   # The lanes merge their times into this repository's record, not the clone's,
   # which is thrown away.
   TT_RECORD="$gdir/cc-cmds-gate-timing.tsv"
-  # What failed last is this worktree's own, so it lives under this worktree's
-  # git directory and not the common one; without it the pool keeps no record.
-  if TT_LAST_FAILED=$(git rev-parse --absolute-git-dir 2>/dev/null) && [ -n "$TT_LAST_FAILED" ]; then
-    TT_LAST_FAILED="$TT_LAST_FAILED/$CP_LAST_FAILED"
-  else
-    TT_LAST_FAILED=""
-  fi
+  check_push_last_failed_place
   if ! git diff --quiet HEAD -- 2>/dev/null; then
     printf 'check-push: 경고 — 작업 트리에 커밋되지 않은 추적 변경이 있다. 그 변경은 검사되지도 push 되지도 않는다\n' >&2
   fi
@@ -1618,18 +1714,7 @@ check_push_run() {
     rs_first="$now"
     tries=1
     if [ -f "$rs" ]; then
-      # What this head failed on before stays said, whatever base comes next.
-      # Those in 확정실패 — a 코드 failure, or one no load sign ever touched —
-      # stay earlier failures; the rest may still be excused by this run's load.
-      if [ "$(check_push_field "$rs" commit)" = "$commit" ]; then
-        prior=$(check_push_field "$rs" 실패항목)
-        conf=$(check_push_field "$rs" 확정실패)
-      fi
-      if [ -n "$prior" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
-        loadp=$(check_push_cause_load_only "$gdir/$CP_CAUSE_DIR/$commit" "$(check_push_minus "$prior" "$conf")" "$CC_PIPELINE_RUN_ID")
-        prior=$(check_push_minus "$prior" "$loadp")
-      fi
-      conf=$(check_push_union "$conf" "$(check_push_cause_never_load "$gdir/$CP_CAUSE_DIR/$commit" "$prior")")
+      check_push_prior_read "$rs" "$gdir/$CP_CAUSE_DIR/$commit" "$commit"
       ob=$(check_push_field "$rs" base)
       of=$(check_push_field "$rs" 처음)
       ot=$(check_push_field "$rs" 시도)
@@ -2146,7 +2231,7 @@ $reus
 
   if [ "$mode" = "head" ] && [ -f "$stamp" ]; then
     old=$(check_push_field "$stamp" "합침")
-    if [ -n "$old" ] && [ "$old" != "안함" ]; then
+    if [ -n "$old" ] && [ "$old" != "안함" ] && check_push_place_ok "$stamp"; then
       printf 'check-push: 통과 — 트리 %s 에는 합친 트리 도장(합침=%s)이 이미 있어 head 모드 도장으로 바꾸지 않는다\n' "$tree" "$old"
       return 0
     fi
@@ -2154,13 +2239,8 @@ $reus
   # The items that failed under load alone and passed now. One left to CI did
   # not run here, so it is neither; one no check of this run covers stays an
   # earlier failure.
-  for g in $(printf '%s' "$loadp" | tr ',' ' '); do
-    case ",$(printf '%s' "$steps" | tr ' ' ','),$TT_SECTIONS,$TT_GOALS," in *",$g,"*) lpass="${lpass:+$lpass,}$g"; continue ;; esac
-    case ",$ci,$cis," in *",$g,"*) ;; *) prior=$(check_push_union "$prior" "$g") ;; esac
-  done
-  mkdir -p "$stamp_dir" || return 1
-  CP_TMP_STAMP=$(mktemp "$stamp_dir/.stamp.XXXXXX") || return 1
-  {
+  check_push_load_passed "$(printf '%s' "$steps" | tr ' ' ','),$TT_SECTIONS,$TT_GOALS" "$ci,$cis"
+  body=$(
     printf 'v=2\n'
     printf 'commit=%s\n' "$commit"
     printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -2197,9 +2277,9 @@ $reus
     printf '무관실패=%s\n' "$(tt_or_none "$ur")"
     printf '앞선실패=%s\n' "$(tt_or_none "$prior")"
     [ -z "$lpass" ] || printf '부하실패=%s\n' "$lpass"
-  } > "$CP_TMP_STAMP" || return 1
-  mv -f "$CP_TMP_STAMP" "$stamp" || return 1
-  CP_TMP_STAMP=""
+    printf '장소=맥\n기계=%s\n실행id=없음\n요청해시=없음\n이미지=없음\n도구=없음\n맥몫=없음\n' "$(uname -sm)"
+  )
+  check_push_stamp_put "$stamp" "$body" || return 1
   # The head passed: its attempts are over.
   [ -z "$rs" ] || rm -f "$rs"
   check_push_verdict_file "$commit" "${ur:+무관통과}"
@@ -2215,6 +2295,54 @@ check_push_excused_lines() {
   [ -z "$1" ] || [ "$1" = "없음" ] || printf 'check-push: 무관 실패 — %s (base 에서도 같은 실패이고 PR 의 CI 가 다시 돌린다)\n' "$1"
   [ -z "$2" ] || [ "$2" = "없음" ] || printf 'check-push: 앞선 실패 — %s (같은 커밋의 앞선 시도가 여기서 실패했다)\n' "$2"
   [ -z "$3" ] || printf 'check-push: 부하 실패 뒤 통과 — %s\n' "$3"
+}
+
+# 0 when this machine takes the place stamp $1 was tested at. A stamp a remote
+# host sent back (원격=있음) and one from before the place was written are taken
+# as they are; one of this kind of machine (장소=맥) must name the machine
+# `uname -sm` answers here, and one a spot instance earned must carry what
+# identifies that instance. Anything else is refused. 1 leaves the field that
+# does not hold in CP_PLACE_WHY.
+check_push_place_ok() {
+  local place f v here
+  CP_PLACE_WHY=""
+  [ "$(check_push_field "$1" 원격)" != "있음" ] || return 0
+  grep -q '^장소=' "$1" || return 0
+  place=$(check_push_field "$1" 장소)
+  case "$place" in
+    맥)
+      here=$(uname -sm)
+      v=$(check_push_field "$1" 기계)
+      [ "$v" != "$here" ] || return 0
+      CP_PLACE_WHY="기계=${v:-(필드 없음)} 가 이 기계($here)가 아니다"
+      ;;
+    스팟)
+      for f in 실행id 요청해시 이미지 도구; do
+        v=$(check_push_field "$1" "$f")
+        if [ -z "$v" ] || [ "$v" = "없음" ]; then
+          CP_PLACE_WHY="스팟 도장에 $f 값이 없다"
+          return 1
+        fi
+      done
+      return 0
+      ;;
+    *) CP_PLACE_WHY="모르는 장소=$place" ;;
+  esac
+  return 1
+}
+
+# Where stamp $1 was tested, in one line.
+check_push_place_line() {
+  local place mach
+  place=$(check_push_field "$1" 장소)
+  mach=$(check_push_field "$1" 기계)
+  if [ "$(check_push_field "$1" 원격)" = "있음" ]; then place="원격"; fi
+  if [ "$place" = "스팟" ]; then
+    printf 'check-push: 장소 — 스팟 · 기계 %s · 실행id %s · 맥몫 %s\n' "$(tt_or_none "$mach")" \
+      "$(tt_or_none "$(check_push_field "$1" 실행id)")" "$(tt_or_none "$(check_push_field "$1" 맥몫)")"
+  else
+    printf 'check-push: 장소 — %s · 기계 %s\n' "${place:-맥}" "$(tt_or_none "$mach")"
+  fi
 }
 
 check_push_verify() {
@@ -2248,6 +2376,11 @@ check_push_verify() {
     "$(check_push_field "$stamp" commit)" "$(check_push_field "$stamp" tested_tree)" "$(check_push_field "$stamp" sections)" \
     "$(check_push_field "$stamp" goals)" "$(check_push_field "$stamp" 절+베이스)" "$(check_push_field "$stamp" fetch)" \
     "$(check_push_field "$stamp" 대역)"
+  check_push_place_line "$stamp"
+  if ! check_push_place_ok "$stamp"; then
+    printf 'check-push: 이 도장의 장소를 받지 않는다 — %s. 이 기계에서 bash scripts/check-push.sh run 을 다시 돌린다\n' "$CP_PLACE_WHY" >&2
+    return 1
+  fi
   # A goal left to CI is said, not refused: the pull request's rest-tests runs it.
   f=$(check_push_field "$stamp" CI몫)
   if [ -n "$f" ] && [ "$f" != "없음" ]; then
@@ -2507,7 +2640,8 @@ EOF
   has "F12 묶음 단계마다 자리를 잡는다" "$out" "check-push: 자리 잡음 단계 lint (0초 대기)"
   has "F12 마지막 묶음 단계도 자리를 잡는다" "$out" "check-push: 자리 잡음 단계 check-cheap (0초 대기)"
   out=$(sed -n 's/=.*$//p' "$stamp" | tr '\n' ' ')
-  check "F12 도장 v2 필드" "$out" "v commit at bash 합침 base base출처 fetch tested_tree sections goals 절+베이스 충돌경로 대역 병렬 자리대기 재사용 재사용절 시간예산 시도 CI몫 fetch베이스 유도목표 유도없음 유도릴리스 포화 CI몫절 무관실패 앞선실패 "
+  check "F12 도장 v2 필드" "$out" "v commit at bash 합침 base base출처 fetch tested_tree sections goals 절+베이스 충돌경로 대역 병렬 자리대기 재사용 재사용절 시간예산 시도 CI몫 fetch베이스 유도목표 유도없음 유도릴리스 포화 CI몫절 무관실패 앞선실패 장소 기계 실행id 요청해시 이미지 도구 맥몫 "
+  check "F12 맥에서 돈 도장의 장소" "$(for f in 장소 기계 실행id 요청해시 이미지 도구 맥몫; do printf '%s|' "$(check_push_field "$stamp" "$f")"; done)" "맥|$(uname -sm)|없음|없음|없음|없음|없음|"
   check "F12 실패가 없던 도장의 무관실패·앞선실패" "$(check_push_field "$stamp" 무관실패) $(check_push_field "$stamp" 앞선실패)" "없음 없음"
   hasnt "F12 실패가 없으면 무관 실패 줄도 앞선 실패 줄도 없다" "$out" " 실패 — "
   check "F12 무인 도장의 포화·CI몫절" "$(check_push_field "$stamp" 포화) $(check_push_field "$stamp" CI몫절)" "0/1500 없음"
@@ -2737,6 +2871,52 @@ check-push: CHECK_PUSH_JOBS=1 의 실패 단계는 목록 전체를 이름 댄�
   printf '원격=있음\n' >> "$stamp"
   out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
   check "F18 원격=있음 줄이 붙은 도장도 무인 verify 는 0" "$rc" "0"
+  hand_stamp 합침 FETCH_HEAD 없음
+
+  # --- F53 도장의 장소 ---------------------------------------------------------------
+  # Each row: the lines after a merged stamp's own, verify's exit code for a
+  # person and for an unattended run alike, and what a refusal names.
+  here53=$(uname -sm)
+  spot53=$'장소=스팟\n기계=Linux x86_64\n실행id=i-1\n요청해시=ab\n이미지=img sha256:1\n도구=bash 5\n맥몫=run/x.sh'
+  row53() {  # <name> <lines> <rc> <said>
+    local r o who
+    for who in 사람 무인; do
+      hand_stamp 합침 FETCH_HEAD 없음
+      [ -z "$2" ] || printf '%s\n' "$2" >> "$stamp"
+      if [ "$who" = 무인 ]; then o=$(cvrun CC_PIPELINE_RUN_ID=t); else o=$(cvrun); fi
+      r=$?
+      check "F53 $1 — $who verify" "$r $([ -f "$stamp" ] && echo 남음)" "$3 남음"
+      [ -z "$4" ] || has "F53 $1 — $who verify 의 말" "$o" "$4"
+    done
+  }
+  row53 "장소가 없는 도장은 맥으로 읽는다" "" 0 "check-push: 장소 — 맥 · 기계 없음"
+  row53 "이 기계의 맥 도장" "장소=맥"$'\n'"기계=$here53" 0 "check-push: 장소 — 맥 · 기계 $here53"
+  row53 "다른 기계의 맥 도장" $'장소=맥\n기계=Plan9 mips' 1 "기계=Plan9 mips 가 이 기계($here53)가 아니다. 이 기계에서 bash scripts/check-push.sh run"
+  row53 "기계가 없는 맥 도장" "장소=맥" 1 "기계=(필드 없음)"
+  row53 "스팟 도장" "$spot53" 0 "check-push: 장소 — 스팟 · 기계 Linux x86_64 · 실행id i-1 · 맥몫 run/x.sh"
+  for f53 in 실행id 요청해시 이미지 도구; do
+    row53 "$f53 가 없는 스팟 도장" "$(printf '%s\n' "$spot53" | grep -v "^$f53=")" 1 "스팟 도장에 $f53 값이 없다"
+    row53 "$f53 가 없음인 스팟 도장" "$(printf '%s\n' "$spot53" | grep -v "^$f53=")"$'\n'"$f53=없음" 1 "스팟 도장에 $f53 값이 없다"
+  done
+  row53 "모르는 장소" "장소=달" 1 "모르는 장소=달"
+  row53 "빈 장소" "장소=" 1 "모르는 장소="
+  row53 "원격이 돌려준 다른 기계의 도장" $'장소=맥\n기계=Linux x86_64\n원격=있음' 0 "check-push: 장소 — 원격 · 기계 Linux x86_64"
+  hand_stamp 합침 지정 없음
+  printf '%s\n' "$spot53" >> "$stamp"
+  out=$(cvrun CC_PIPELINE_RUN_ID=t); rc=$?
+  check "F53 베이스를 지정한 스팟 도장에 무인 verify 1" "$rc" "1"
+  has "F53 그 거부는 베이스 지정을 말한다" "$out" "CHECK_PUSH_BASE 로 base 를 지정한"
+  # A head-mode pass keeps a merged stamp only when verify would take its place.
+  hand_stamp 합침 FETCH_HEAD 없음
+  printf '%s\n' "$spot53" >> "$stamp"
+  before53=$(cksum < "$stamp")
+  out=$(cprun); rc=$?
+  check "F53 head 모드 실행이 스팟의 합친 도장을 그대로 둔다" "$rc $(cksum < "$stamp")" "0 $before53"
+  hand_stamp 합침 FETCH_HEAD 없음
+  printf '장소=맥\n기계=Plan9 mips\n' >> "$stamp"
+  out=$(cprun); rc=$?
+  check "F53 head 모드 실행이 다른 기계의 합친 도장을 이번 도장으로 바꾼다" \
+    "$rc $(check_push_field "$stamp" 합침) $(check_push_field "$stamp" 장소) $(check_push_field "$stamp" 기계)" "0 안함 맥 $here53"
   hand_stamp 합침 FETCH_HEAD 없음
 
   # --- F48 무인 실행의 출력 보존 -----------------------------------------------------
