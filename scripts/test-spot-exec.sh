@@ -717,7 +717,7 @@ g_launch() {
   chk "모든 AWS 호출에 프로필과 리전과 시간 제한이 있다" \
     eq "$(calls | grep -vc -e '--profile spot-test --region ap-northeast-2 --cli-connect-timeout 10 --cli-read-timeout 60$')" 0
   chk "사용 기록은 예약, 실행중, 완료 순서다" eq "$(states)" "예약 실행중 완료 "
-  chk "예약 줄은 첫 종류와 상한 가격을 적는다" eq "$(ulines | head -n 1 | cut -f 4-10 | tr '\t' ' ')" "- c7i.xlarge $T0 - 0.1000 0.1500 -"
+  chk "예약 줄은 첫 종류와 상한 가격을 적는다" eq "$(ulines | sed -n 1p | cut -f 4-10 | tr '\t' ' ')" "- c7i.xlarge $T0 - 0.1000 0.1500 -"
   chk "실행중 줄은 실제 종류와 최신 가격을 적는다" eq "$(ulines | sed -n 2p | cut -f 4-10 | tr '\t' ' ')" "i-0abc c6i.xlarge $T0 - 0.0821 0.1500 -"
 
   sc fleet-two
@@ -1092,7 +1092,7 @@ g_sweep() {
   echo 'printf "i-0a1\t2025-12-15T11:00:00+00:00\ni-0a2\t2025-12-15T11:50:00+00:00\ni-0a3\t2025-12-15T11:59:00+00:00\ni-0a4\tNone\ni-0a5\t2025-12-15T11:49:59Z\n"' | hook sweep
   go
   fin "남은 인스턴스를 정리하고 돈다" -:0 완료 0.0821
-  chk "10분이 지난 것만 한 번에 끝낸다" eq "$(calls | grep terminate-instances | head -n 1 | sed 's/.*--instance-ids \(.*\) --query.*/\1/')" "i-0a1 i-0a5"
+  chk "10분이 지난 것만 한 번에 끝낸다" eq "$(calls | grep terminate-instances | sed -n 1p | sed 's/.*--instance-ids \(.*\) --query.*/\1/')" "i-0a1 i-0a5"
   chk "실행 태그 값이 1 이고 꺼지지 않은 인스턴스만 찾는다" eq "$(calls | grep LaunchTime | grep -c -e \
     '--filters Name=tag:cc-spot-run,Values=1 Name=instance-state-name,Values=pending,running,stopping,stopped ')" 1
   sc sweep-fail
@@ -1387,7 +1387,7 @@ EOF
   v=$(sed 's/=.*//' "$C/outbox/result" | grep -v -e '^tools$' -e '^artifact$' | tr '\n' ' ')
   chk "컨테이너 — 결과의 키는 계약의 키뿐이다" eq "$v" \
     "v id request_sha256 commit tree image machine started ended exit output_sha256 end "
-  chk "컨테이너 — 차단 확인 요청은 테스트 사용자의 것이다" eq "$(grep '^curl ' "$C/calls" | head -n 1 | cut -d ' ' -f 1-3)" "curl uid=$n aws=0"
+  chk "컨테이너 — 차단 확인 요청은 테스트 사용자의 것이다" eq "$(grep '^curl ' "$C/calls" | sed -n 1p | cut -d ' ' -f 1-3)" "curl uid=$n aws=0"
   for v in "clone -q" "checkout -q --detach" "rev-parse HEAD^{tree}" "fetch -q origin main"; do
     chk "컨테이너 — git $v 은 테스트 사용자로 돌고 AWS_ 변수가 없다" \
       eq "$(grep -F -- " $v" "$C/calls" | grep '^git ' | cut -d ' ' -f 1-3 | sort -u)" "git uid=$n aws=0"
@@ -1397,7 +1397,7 @@ EOF
 
   C="$work/w/ct/limit"
   ct_abort "컨테이너 — 제한 시간을 넘기면 시간초과" 시간초과
-  chk "컨테이너 — 끊기 전의 출력을 올린다" eq "$(cat "$C"/outbox/out.* 2>/dev/null | head -n 1)" LONG
+  chk "컨테이너 — 끊기 전의 출력을 올린다" eq "$(cat "$C"/outbox/out.* 2>/dev/null | sed -n 1p)" LONG
   chk "컨테이너 — 제한 시간을 넘긴 뒤 테스트 사용자의 프로세스가 남지 않는다" eq "$(cat "$C/procs")/$([[ -s "$C/uid" ]] && echo y)" /y
   C="$work/w/ct/deadline"
   ct_abort "컨테이너 — 전원이 꺼지기 240초 안쪽이면 명령을 돌리지 않고 시간초과" 시간초과
