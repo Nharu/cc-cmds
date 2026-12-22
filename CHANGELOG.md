@@ -5,6 +5,31 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.100.0] - 2026-12-22
+
+`scripts/check-push.sh` 가 스팟 인스턴스에서 돈 검사의 통과를 이 레포의 도장으로 받을 수 있게 합니다. 보내기 전에 요청을 채우는 `request` 와 돌아온 결과를 확인해 도장을 쓰는 `accept` 를 더하고, 도장에 테스트한 장소와 기계를 적습니다. 등록 파일에 레포를 적지 않은 호스트에서는 검사가 도는 자리와 결과가 바뀌지 않습니다.
+
+### Added
+
+- **`check-push.sh request`** — 보낼 명령이 테스트할 커밋, 베이스, 절, 목표를 이 기계에서 정해 스팟 요청에 적습니다. 베이스는 새로 가져오지 않고 `FETCH_HEAD` 에서 읽습니다. 베이스를 직접 지정했거나 해석할 수 없는 옵션이 있는 명령, 리눅스에서 테스트할 것이 없는 명령은 보내지 않습니다.
+- **`check-push.sh accept`** — 인스턴스가 남긴 도장과 보고를 이 기계에서 다시 계산한 값과 견주고, 모두 맞을 때만 도장을 씁니다. macOS 에서만 뜻이 있는 절과 스위트는 도장을 쓰기 전에 이 기계에서 한 번 더 돌립니다. 인스턴스에서 난 실패는 이 기계에서 난 실패와 같은 기록에 남습니다.
+- **인스턴스에서의 `run`** — `CC_CHECK_PUSH_SPOT=1` 이면 부른 자리에서 그대로 돌고, 시간 예산을 4500초로 묶고, 도장과 보고를 `.cc-check-push-spot/` 에 남깁니다.
+
+### Changed
+
+- **도장의 장소와 기계** — 도장에 `장소=`, `기계=`, `실행id=`, `요청해시=`, `이미지=`, `도구=`, `맥몫=` 이 더해집니다. `verify` 는 장소를 출력하고, 다른 종류의 기계에서 얻은 도장과 실행 정보가 빠진 스팟 도장을 거부합니다. `장소=` 가 없는 도장과 원격 호스트가 돌려준 도장은 그대로 받습니다.
+
+### Post-install notes
+
+- 스팟 인스턴스로 보내려면 `${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/spot-repos.conf` 의 이 레포 블록에 다음 네 줄이 있어야 합니다. `env = CHECK_PUSH_*` 가 빠지면 `request` 가 보내기를 거부합니다.
+
+  ```
+  macos = *check-push.sh accept*
+  request = bash scripts/check-push.sh request
+  import = bash scripts/check-push.sh accept
+  env = CHECK_PUSH_*
+  ```
+
 ## [3.99.3] - 2026-12-22
 
 무인 런이 ClickUp 티켓, Jenkins 빌드, GitHub 이슈 같은 외부 시스템의 상태를 묻는 종료 절과 유료 호출 합계를 묻는 종료 절을 밤에 스스로 정산하도록, 킥오프와 라우터 교대와 스테이지의 지시문을 게이트의 외부 조회·외부 쓰기·지출 기록 행위에 맞췄습니다.
