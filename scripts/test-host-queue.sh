@@ -230,6 +230,30 @@ multi_case "a line that is not queued is not several" - "git status && ls"
 got=$( . "$src/classify.sh"; hq_classify_argv "$decl" bash -c 'make test; npm ci' > /dev/null; printf '%s' "${HQ_V_MULTI:--}" )
 [[ "$got" == 1 ]] && ok "classify: the argv form tells several pieces" || bad "classify: the argv form tells several pieces" "got [$got]"
 
+# masked_case <name> <want> <argv...>: HQ_V_MASKED of the argv, `-` when empty.
+masked_case() {
+  local name=$1 want=$2 got
+  shift 2
+  got=$( . "$src/classify.sh"; HQ_V_MASKED=x; hq_classify_argv "$decl" "$@" > /dev/null; printf '%s' "${HQ_V_MASKED:--}" )
+  if [[ "$got" == "$want" ]]; then ok "classify: $name"; else bad "classify: $name" "got [$got] want [$want]"; fi
+}
+masked_case "a plain argv masks nothing" - npm test
+masked_case "one piece in bash -c masks nothing" - bash -c 'npm test > log 2>&1'
+masked_case "pieces joined by && mask nothing" - bash -c 'cd sub && FOO=1 npm test && echo done'
+masked_case "a separator in quotes masks nothing" - bash -c 'npm test -- -t "a | b; c"'
+masked_case "a pipe masks" 1 bash -c 'npm test 2>&1 | tail -20'
+masked_case "a |& masks" 1 bash -c 'npm test |& tail -20'
+masked_case "a ; masks" 1 bash -c 'npm test; echo rc=$?'
+masked_case "a newline masks" 1 bash -c $'npm test\necho done'
+masked_case "a || masks" 1 bash -c 'true || npm test'
+masked_case "a trailing & masks" 1 bash -c 'npm test &'
+masked_case "a leading ! masks" 1 bash -c '! npm test'
+masked_case "a ! after time masks" 1 bash -c 'cd sub && time ! npm test'
+masked_case "a wrapped bash -c is read too" 1 env FOO=1 timeout 60 bash -c 'npm test | tail'
+masked_case "a bash -c inside bash -c masks" 1 bash -c 'bash -c "npm test | tail"'
+masked_case "a string that cannot be split masks" 1 bash -c 'npm test "oops'
+masked_case "a string with nothing queued masks as well" 1 bash -c './all.sh | tail'
+
 # A main checkout, three linked worktrees of it (w2's `.git` file holds a
 # relative path) and a submodule.
 main="$work/main"
@@ -1902,6 +1926,40 @@ set_now 1000014
 bash "$engine" release --owner-pid "$holder"
 same "duration: a CI job's release in under 10 seconds is recorded" "$(drec exact 'ci|own/app|ci|quick')" "5|samples=5|"
 drop "$holder"
+
+# The stub `npm` moves the clock STUB_SECS on (2 by default), ends with STUB_RC
+# (1 by default) and leaves a mark when it is done.
+mbin="$work/mbin"
+mkdir -p "$mbin"
+cat > "$mbin/npm" <<EOF
+#!/bin/sh
+echo \$((\$(cat "$nowf") + \${STUB_SECS:-2})) > "$nowf"
+: > "$work/mbin.ran"
+exit "\${STUB_RC:-1}"
+EOF
+chmod +x "$mbin/npm"
+mkey="$plain|npm%20run%20build"
+# build_run <line>: the line run under the queue as a `bash -c` string, in a
+# fresh store.
+build_run() {
+  fresh
+  rm -f "$work/mbin.ran"
+  ( cd "$plain" && PATH="$mbin:$PATH" bash "$engine" run -- bash -c "$1" ) > /dev/null 2>&1
+}
+for line in 'npm run build 2>&1 | tail -20' 'npm run build; echo rc=$?' 'true || npm run build' '! npm run build' 'npm run build &'; do
+  build_run "$line"
+  rc=$?
+  # The build in the background may end after the run did.
+  if [[ "$line" == *' &' ]]; then wait_until test -e "$work/mbin.ran"; fi
+  [[ "$rc" == 0 && ! -e "$(durf exact "$mkey")" && "$(in_dir "$plain" spick -- npm run build)" == "2|0" ]] \
+    && ok "duration: bash -c '$line' leaves no short record" || bad "duration: bash -c '$line' leaves no short record" "rc=$rc $(cat "$(durf exact "$mkey")" 2>&1)"
+done
+for line in 'npm run build' 'cd . && npm run build'; do
+  STUB_RC=0 build_run "$line"
+  same "duration: bash -c '$line' that succeeded is recorded" "$(drec exact "$mkey") $(in_dir "$plain" spick -- npm run build)" "2|samples=2| 1|1"
+done
+STUB_SECS=12 build_run 'npm run build 2>&1 | tail -20'
+same "duration: a masked bash -c string of 10 seconds or more is recorded" "$(drec exact "$mkey")" "12|samples=12|"
 
 # full: leases of 2 and 2 fill the capacity of 4, the second on device $1 when
 # given; the clock is at 1000200 and `r|s` and `r|t` are short.

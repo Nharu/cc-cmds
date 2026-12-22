@@ -55,10 +55,13 @@
 # first option or assignment. The first line is the median of the samples; the
 # second, `samples=<n> <n>...`, holds the last five, oldest first. A `serve` run
 # and a lease whose owner died leave none. Nor does a run that failed in under
-# 10 seconds, since a build broken at its start says nothing of its length, nor
-# a lease released in under 10 seconds, whose exit status is not known; a `ci`
-# lease is recorded whatever its length. The directory is made on the first
-# record, and a queue that cannot write it works as before.
+# 10 seconds, since a build broken at its start says nothing of its length; nor a
+# `bash -c` string that ended in under 10 seconds and whose status 0 may hide a
+# piece that failed or never ran (HQ_V_MASKED in classify.sh), as in
+# `npm run build | tail`; nor a lease released in under 10 seconds, whose exit
+# status is not known. A `ci` lease is recorded whatever its length. The
+# directory is made on the first record, and a queue that cannot write it works
+# as before.
 #
 # A `run` whose exact record has a median under 10 seconds is a short run: it
 # weighs 1 whatever its measured weight says, so it goes in as a light run does.
@@ -1444,6 +1447,7 @@ hq_derive() {
     HQ_V_ROLE=""
     HQ_V_DEVOP=""
     HQ_V_MULTI=""
+    HQ_V_MASKED=""
     HQ_V_WEIGHT=""
     hq_classify_argv "$PWD" "$@" > /dev/null
     # The command default weight is set whatever the options gave: the gate
@@ -1668,9 +1672,10 @@ hq_cmd_run() {
     w=$(hq_weight_calc $((c1 - c0)) $((t1 - t0)))
     [ -z "$w" ] || hq_weight_note "$O_KEY" "$w" "$l0" "$(hq_load1)" || true
   fi
-  # A run that failed at once must not make its command a short one.
+  # A run that failed at once, or may have behind a status of 0, must not make
+  # its command a short one.
   if [ -n "$O_KEY" ] && [ "$HQ_ROLE" != serve ] && [ "$rc" -lt 128 ] \
-    && { [ "$rc" -eq 0 ] || [ $((t1 - t0)) -ge "$HQ_SHORT_SECS" ]; }; then
+    && { [ $((t1 - t0)) -ge "$HQ_SHORT_SECS" ] || { [ "$rc" -eq 0 ] && [ -z "${HQ_V_MASKED:-}" ]; }; }; then
     hq_dur_note "$O_KEY" $((t1 - t0)) || true
   fi
   exit "$rc"
