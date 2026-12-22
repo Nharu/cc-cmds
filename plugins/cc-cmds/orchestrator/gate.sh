@@ -51949,7 +51949,11 @@ gate_segment_cone_dep_park_unmet() {
   # `blocked` rows after the segment's last `segment` row that is not `park`,
   # the same park stretch `rk_park_answer_records` reads, in this order:
   #   1. a row with `대상=<segment>` is a cause of its own (the driver's rows
-  #      were already read by `gate_segment_dep_park_unmet`) → 1;
+  #      were already read by `gate_segment_dep_park_unmet`) → 1. So is a row
+  #      outside the cone scope that names the segment in `세그먼트` and is not
+  #      `원인=해소`: an act-scope row carries the alias in `대상`. Its `사유` is
+  #      not consulted, since many writers use this shape, so a segment left with
+  #      only a reach park row is asked about once more;
   #   2. cone rows anchored on the segment count only when every one of them
   #      names a non-empty `미완 선행` (which `gate_record_cone` checked); the
   #      union of those values is the candidate set, otherwise → 1;
@@ -51989,7 +51993,10 @@ gate_segment_cone_dep_park_unmet() {
         if (bl[i] <= l0) continue
         $0 = br[i]
         if (fv("대상") == S) { print "SELF"; exit }
-        if (fv("스코프") != "cone") continue
+        if (fv("스코프") != "cone") {
+          if (fv("세그먼트") == S && fv("원인") != "해소") { print "SELF"; exit }
+          continue
+        }
         a = fv("앵커 세그먼트")
         if (a == S) { print "OWN\t" fv("미완 선행"); continue }
         c = fv("원인")

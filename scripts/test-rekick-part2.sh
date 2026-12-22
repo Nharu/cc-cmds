@@ -1082,6 +1082,32 @@ out=$(cjdg "$CR14H6")
 check "12e: 다시 진행하기 전의 거부와 채택된 답은 의존 park 를 막지 않는다" \
   "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')" "허용/0/1/1"
 
+# 14I — an act-scope `blocked` row names the segment in `세그먼트` and the alias
+# in `대상`. One on B inside its park stretch is B's own cause, though A's cone
+# holds B. cr_route <segment> [원인] writes the row the gate writes when it does
+# not launch a stage.
+cr_route() {
+  fx_row 'blocked' '대상=cc-cmds' '스코프=act' "원인=${2:-막힘}" '사유=라우터 판정' "세그먼트=$1" "스테이지=$1" \
+    "근거=계보=B:$1#1 픽스처" '관측=2026-11-01T00:00:00Z' '재개 명령=라우터가 부여할 때 같은 세그먼트를 다시 파견하세요'
+}
+# cr_deponly <label> <run> — B stands only on A, whose cause has cleared.
+cr_deponly() {
+  local o; o=$(cjdg "$2")
+  check "12e: $1" "$(col "$o" 판정)/$(cnt "$o" 대기)/$(fact "$o" '원인 해소')" "허용/0/1/1"
+}
+CR14I=20261101-ae001514
+cr_pred "$CR14I"; cr_seg B 구현 A; cr_route B; cr_cone 14I A; cr_seg B park A; cr_end
+cr_bwait "라우터 판정 행이 지목한 후속은 선행의 cone 이 담고 있어도 원인해소 세그먼트 대기다" "$CR14I"
+CR14I2=20261101-ae001614
+cr_pred "$CR14I2"; cr_seg B 구현 A; cr_route B; cr_seg B 구현 A; cr_cone 14I-지난구간 A; cr_seg B park A; cr_end
+cr_deponly "다시 진행하기 전의 라우터 판정 행은 의존 park 를 막지 않는다" "$CR14I2"
+CR14I3=20261101-ae001714
+cr_pred "$CR14I3"; cr_seg B 구현 A; cr_route A; cr_cone 14I-다른세그먼트 A; cr_seg B park A; cr_end
+cr_deponly "다른 세그먼트를 지목한 라우터 판정 행은 의존 park 를 막지 않는다" "$CR14I3"
+CR14I4=20261101-ae001814
+cr_pred "$CR14I4"; cr_seg B 구현 A; cr_route B 해소; cr_cone 14I-해소 A; cr_seg B park A; cr_end
+cr_deponly "원인=해소 인 행은 의존 park 를 막지 않는다" "$CR14I4"
+
 # 15 — the record the answer names is not in the run directory.
 CR15=20261101-ae000015
 cr_src "$CR15"; cr_park B 'B#1.md'; cr_end
