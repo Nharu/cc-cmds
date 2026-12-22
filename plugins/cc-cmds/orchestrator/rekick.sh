@@ -3198,6 +3198,9 @@ rk_continue_settle_records() {
 # parked it (`rk_park_person_answered`), is a cause of its own, so it gives
 # `아님` before a router run's cone rows are read (`cone-dep-park`): a
 # predecessor's cone may hold a segment whose park has nothing to do with it.
+# The cone reading itself gives `아님` for the other halt answers that park a
+# segment (`보류`, `파킹`, `런 밖에서 처리`, a `외부-보류` route) and for an
+# act-scope `blocked` row that names the segment.
 rk_dep_preds() {
   local v
   v=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1")
@@ -3226,7 +3229,7 @@ rk_dep_preds() {
 # record its person's `세그먼트 park` answer names (`rk_park_answer_records`);
 # a dependency park (`rk_dep_preds`) has none of its own and stands for its
 # predecessors', which are parked segments counted themselves. A park a
-# person's answer to a question may have caused is never one. A dependency
+# person's answer may have caused is never one. A dependency
 # park is the driver's (`dep-park`), or a router run's (`cone-dep-park`): the
 # segment is a member of a parked predecessor's cone and reaches it through
 # its `선행`/`머지 순서`, or its own cone names that predecessor in

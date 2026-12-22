@@ -28325,11 +28325,13 @@ gate_halt_answer_is_park() {
   # record's `**스킬**` line; <라우팅> is the answer row's `라우팅`, empty before
   # any answer. <원장> defaults to this run's ledger.
   #
-  # ONE JUDGMENT FOR THREE READERS. The consumer decides what spends an answer
+  # ONE JUDGMENT FOR FOUR READERS. The consumer decides what spends an answer
   # from it, `park-consequence` decides which label of a record waiting for a
-  # person a consequence row may name, and `halt-answer` decides whether the
-  # answer it writes agrees to that consequence. Three spellings could let a
-  # label count as a park for the consequence and not for the consumer.
+  # person a consequence row may name, `halt-answer` decides whether the
+  # answer it writes agrees to that consequence, and the rekick seat's
+  # `gate_segment_cone_dep_park_unmet` decides whether a park has a cause of
+  # its own. Separate spellings could let a label count as a park for the
+  # consequence and not for the consumer.
   #
   # Besides the label `세그먼트 park` itself, four answers are parks: `보류` to
   # an implement-unattended `Step 3 강제 표면 좌석 적용` record (route
@@ -51954,19 +51956,26 @@ gate_segment_cone_dep_park_unmet() {
   #      `원인=해소`: an act-scope row carries the alias in `대상`. Its `사유` is
   #      not consulted, since many writers use this shape, so a segment left with
   #      only a reach park row is asked about once more;
-  #   2. cone rows anchored on the segment count only when every one of them
+  #   2. a `중단 답` row of the segment in the same stretch, before or after its
+  #      `park` row, whose answer is carried out by parking it
+  #      (`gate_halt_answer_is_park`) is a cause of its own → 1. The router's
+  #      own cone row for such an answer may be missing, when its session ended
+  #      between the two rows. That judgment reads the halt record's step, so
+  #      when the record cannot be read the labels it would have looked the step
+  #      up for (`보류`, `파킹`, `런 밖에서 처리`) count as parks too;
+  #   3. cone rows anchored on the segment count only when every one of them
   #      names a non-empty `미완 선행` (which `gate_record_cone` checked); the
   #      union of those values is the candidate set, otherwise → 1;
-  #   3. with no cone of its own, the anchors of other `막힘`/`거절 소진` cone
+  #   4. with no cone of its own, the anchors of other `막힘`/`거절 소진` cone
   #      rows whose `의존 세그먼트` names the segment are the candidates, and
   #      none → 1;
-  #   4. every candidate has to be reached from the segment by following
+  #   5. every candidate has to be reached from the segment by following
   #      `gate_chain_deps_of` repeatedly. An own-cone candidate outside that set
   #      → 2; another cone's anchor outside it → 1, because a cone also takes
   #      members by ancestry, defect identity or a run-scope step, and a member
   #      held for those reasons is not released with its anchor's cause.
   # The free sentences (`사유`, `근거`) are never read.
-  local s="${1:-}" lines line v toks t own=0 cands=" " ocands=" " reach=" " seen q nxt d
+  local s="${1:-}" lines line v toks t own=0 cands=" " ocands=" " reach=" " seen q nxt d rec lab
   [ -n "$s" ] || return 1
   [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 1
   lines=$(GATE_CDP_S="$s" awk '
@@ -51986,9 +51995,11 @@ gate_segment_cone_dep_park_unmet() {
       next
     }
     index($0, "- `blocked` ") == 1 { nb++; br[nb] = $0; bl[nb] = NR }
+    index($0, "- `중단 답` ") == 1 && fv("세그먼트") == ENVIRON["GATE_CDP_S"] { na++; ar[na] = $0; al[na] = NR }
     END {
       S = ENVIRON["GATE_CDP_S"]
       if (st != "park") { print "NOTPARK"; exit }
+      for (i = 1; i <= na; i++) if (al[i] > l0) print "ANS\t" ar[i]
       for (i = 1; i <= nb; i++) {
         if (bl[i] <= l0) continue
         $0 = br[i]
@@ -52008,6 +52019,15 @@ gate_segment_cone_dep_park_unmet() {
   while IFS= read -r line; do
     case "$line" in
       NOTPARK|SELF) return 1 ;;
+      ANS$'\t'*)
+        v=${line#*$'\t'}
+        rec=$(gate_row_field "$v" '중단 기록'); lab=$(gate_row_field "$v" '선택지')
+        if gate_halt_answer_is_park "$s" "$rec" "$(gate_row_field "$v" '스킬')" "$lab" "$(gate_row_field "$v" '라우팅')"; then
+          return 1
+        fi
+        if [ ! -f "$rec" ] || [ ! -r "$rec" ]; then
+          case "$lab" in 보류|파킹|'런 밖에서 처리') return 1 ;; esac
+        fi ;;
       OWN$'\t'*)
         v=${line#*$'\t'}
         gate_dep_tokens_into toks "$v"

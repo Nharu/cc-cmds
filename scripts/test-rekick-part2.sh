@@ -1108,6 +1108,46 @@ CR14I4=20261101-ae001814
 cr_pred "$CR14I4"; cr_seg B 구현 A; cr_route B 해소; cr_cone 14I-해소 A; cr_seg B park A; cr_end
 cr_deponly "원인=해소 인 행은 의존 park 를 막지 않는다" "$CR14I4"
 
+# 14J — a halt answer other than `세그먼트 park` that is carried out by parking
+# B is B's own cause, though the router's own cone row for it is missing and
+# A's cone holds B. cr_step <스텝> makes B's halt record with that step line, and
+# cr_bans <선택지> [field…] is the answer row to it.
+cr_step() {
+  mkdir -p "$FX_RUN_DIR/halt"
+  printf '# 중단\n\n**스킬**: implement-unattended\n**스텝**: %s\n**분류**: gate-unanswerable\n**질문 문면**: 픽스처 물음\n' "$1" \
+    > "$FX_RUN_DIR/halt/B#1.md"
+}
+cr_bans() {
+  local opt="$1"; shift
+  fx_row '중단 답' '세그먼트=B' "중단 기록=$FX_RUN_DIR/halt/B#1.md" '스킬=implement-unattended' "선택지=$opt" '답한 주체=사람' '근거=픽스처' "$@"
+}
+CR14J=20261101-ae001914
+cr_pred "$CR14J"; cr_seg B 구현 A; cr_step '파견 전 / 문서 크기 초과'; cr_bans '런 밖에서 처리'; cr_cone 14J-크기 A; cr_seg B park A; cr_end
+cr_bwait "크기 정지에 런 밖에서 처리로 답해 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J"
+CR14J2=20261101-ae002014
+cr_pred "$CR14J2"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 보류; cr_cone 14J-적용보류 A; cr_seg B park A; cr_end
+cr_bwait "좌석 적용 기록에 보류로 답해 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J2"
+CR14J3=20261101-ae002114
+cr_pred "$CR14J3"; cr_seg B 구현 A; cr_step 'Step 3 구현 중 반증 — R2'; cr_bans 파킹; cr_cone 14J-파킹 A; cr_seg B park A; cr_end
+cr_bwait "반증 기록에 파킹으로 답해 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J3"
+CR14J4=20261101-ae002214
+cr_pred "$CR14J4"; cr_seg B 구현 A; cr_step 'Step 3 잔여 검증 좌석 실행 — R2'; cr_bans 보류 '라우팅=외부-보류'; cr_cone 14J-외부보류 A; cr_seg B park A; cr_end
+cr_bwait "라우팅이 외부-보류인 답으로 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J4"
+CR14J5=20261101-ae002314
+cr_pred "$CR14J5"; cr_seg B 구현 A; cr_bans 보류; cr_cone 14J-기록없음 A; cr_seg B park A; cr_end
+cr_bwait "보류로 답한 기록 파일이 없어도 그 후속은 원인해소 세그먼트 대기다" "$CR14J5"
+CR14J6=20261101-ae002414
+cr_pred "$CR14J6"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_cone 14J-뒤늦은답 A; cr_seg B park A; cr_bans 보류; cr_end
+cr_bwait "park 행 뒤에 선 보류 답도 후속의 제 원인이다" "$CR14J6"
+# An answer no park carries out leaves the dependency park alone, and so does a
+# park answer from before the segment ran again.
+CR14J7=20261101-ae002514
+cr_pred "$CR14J7"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 재시도; cr_cone 14J-재시도 A; cr_seg B park A; cr_end
+cr_deponly "park 가 아닌 재시도 답은 의존 park 를 막지 않는다" "$CR14J7"
+CR14J8=20261101-ae002614
+cr_pred "$CR14J8"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 보류; cr_seg B park A; cr_seg B 구현 A; cr_cone 14J-지난구간 A; cr_seg B park A; cr_end
+cr_deponly "다시 진행하기 전의 보류 답은 의존 park 를 막지 않는다" "$CR14J8"
+
 # 15 — the record the answer names is not in the run directory.
 CR15=20261101-ae000015
 cr_src "$CR15"; cr_park B 'B#1.md'; cr_end
