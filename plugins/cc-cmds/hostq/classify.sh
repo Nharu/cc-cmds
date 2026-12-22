@@ -45,8 +45,9 @@
 #
 # HQ_V_MASKED is 1 when an exit status of 0 from the line or `bash -c` string
 # does not say that every piece ran and succeeded, else empty: a separator other
-# than `&&` stands in it, a piece starts with `!`, it cannot be split, or it
-# holds a `bash -c` string too deep to be read. It is set for a `pass` verdict
+# than `&&` stands in it, a piece starts with `!`, a piece before the last holds
+# the word `exit` or `exec`, it cannot be split, or it holds a `bash -c` string
+# too deep to be read. It is set for a `pass` verdict
 # too. An argv that is not a `bash -c` string has it empty.
 #
 # A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
@@ -1016,6 +1017,12 @@ _hq_text_verdict() {
     _hq_load_words "$i"
     _hq_verdict "$cwd" "$depth"
     if [ "$HQ_NEG" = 1 ] || [ "$HQ_V_MASKED" = 1 ]; then masked=1; fi
+    # The shell runs nothing after `exit` or `exec`.
+    if [ $((i + 1)) -lt "$HQ_N" ]; then
+      case "$HQ_US${HQ_WORDS[$i]}$HQ_US" in
+        *"${HQ_US}exit$HQ_US"*|*"${HQ_US}exec$HQ_US"*) masked=1 ;;
+      esac
+    fi
     case "$HQ_V" in
       queued\ *)
         rest=${HQ_V#queued }
