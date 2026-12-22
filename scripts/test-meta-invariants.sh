@@ -2280,6 +2280,18 @@ done
 check "다음 교대로 미루는 표시 셋이 교대 지침·리드 사본·좌석 문서에 각각 있다" \
   "${defer_miss:-없음}" "없음"
 
+# The marker's name alone does not start a shift: the seat's sentence that says
+# to start one does. And a total that waits for a held clause, or for another
+# total, never settles, so both copies name the same states to wait for.
+check "좌석 문서가 미룬 두 표시로 시작하는 인계 뒤에 다음 교대를 띄우라고 적는다" \
+  "$(grep -cF 'starts with `외부 조회 재시도 <id>` or `지출 재정산 <id>` and that clause reads `미정산` in the snapshot'"'"'s `clauses[]`, start the next shift with `사유=중단` without waiting for a person' "$AP_SEAT" || true)" "1"
+total_miss=""
+for f in "$RS_REFS/termination.md" "$AP_ROUTER"; do
+  grep -qF -- 'once every other clause but paid-call totals is `충족`, `불가능`, `이관` or `보류`' "$f" \
+    || total_miss="$total_miss [${f##*/}]"
+done
+check "합계 절이 기다리는 상태를 교대 지침과 리드 사본이 같게 적는다" "${total_miss:-없음}" "없음"
+
 # A re-convergence a halt answer sent for the design or audit step leaves that
 # step's last row reading `종류=reconverge`: the answer element has already left
 # `answered_halts[]`, the last row is no park, and the refutation row is keyed on
