@@ -28118,7 +28118,10 @@ gate_awaiting_halts_json() {
   # THE KEYS HERE ARE NOT DISPATCHED TO. The gate refuses a skill dispatch on
   # such a key (`gate_person_halt_refuse`); this array is what lets a shift see
   # that before it issues the act, route the other keys, and hand over with
-  # `사유=중단` naming these records once nothing else is left.
+  # `사유=중단` naming these records once nothing else is left. The one dispatch
+  # let through is the approved-screen reflection on the visual publish key,
+  # while every unanswered record of that key is a `금지-후보` one: such a
+  # record stays listed here, and the key's other dispatches stay refused.
   local first=1 key rec step
   [ -n "${RUN_DIR:-}" ] || return 0
   while IFS="$(printf '\t')" read -r key rec step; do
@@ -28431,7 +28434,14 @@ gate_halt_answer_consumer() {
   # gate hands the row's card to the key's next dispatch itself
   # (`gate_halt_card_crash_line`), which is the redispatch the size record's
   # answer asks for.
-  local sr st pk arow aopt
+  #
+  # A RE-CONVERGENCE DOES NOT TAKE UP THE ANSWER TO A `금지-후보` RECORD. The
+  # visual publish key also holds the approved-screen reflection's rows, and the
+  # reflection is let in while that question is still open: it never reads the
+  # answer, which only a publish attempt carries out. So for such a record a
+  # `종류=reconverge` row is no candidate. Every other record's answer keeps it
+  # as one — a `시각-판정` approval is what the reflection does take up.
+  local sr st pk arow aopt skipk=''
   arow=$(sed -n "${3}p" "$1" 2>/dev/null)
   aopt=$(gate_row_field "$arow" '선택지')
   # Which labels a park carries out is `gate_halt_answer_is_park`'s, the one
@@ -28451,10 +28461,13 @@ gate_halt_answer_consumer() {
             && index($0, "| 사유=크기-보류 |") && index($0, "| 앵커 세그먼트=" k " |") { print NR ":" $0; p = 1 }' "$1" 2>/dev/null) ;;
     esac
   fi
+  if halt_step_has_prefix "$(gate_row_field "$arow" '중단 기록')" '금지-후보'; then
+    skipk='| 종류=reconverge |'
+  fi
   sr=$( { grep -n -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
     | { grep "^[0-9]*:- \`stage-result\` " || true; } \
     | { grep -vF '| 관측=스폰 전 대기 중' || true; } \
-    | awk -F: -v l="$3" '$1 > l && !p && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
+    | awk -F: -v l="$3" -v sk="$skipk" '$1 > l && !p && !(sk != "" && index($0, sk)) && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
   # AN ANSWER THAT RE-READS `다음` IS NOT A STAGE'S TO TAKE UP. `CI-전체재실행`
   # and `CI-실패수용` start no stage, so the key's next `stage-result` is not
   # what they caused. The act each opens spends it, whichever way that act
@@ -30887,12 +30900,20 @@ gate_halt_record_of_last_park() {
   # which kinds a run-scope step id carries here (`gate_stage_result_rows_of`),
   # and a re-kickoff plans its step ids anew, so on another run's ledger every
   # router-shaped row of that step id is the key's, whatever its `종류`.
+  #
+  # A `금지-후보` RECORD IS JUDGED PAST THE REFLECTION'S ROWS. The approved-screen
+  # reflection runs on the visual publish key while such a question is open, so
+  # its later row is not where the key stopped on that question: for such a
+  # record, on either ledger, `종류=reconverge` rows are passed over, and
+  # GATE_LAST_PARK_ROW is the publish attempt's row a carry's re-entry reads.
   local own="${LEDGER:-}"
-  local LEDGER="$1" rd="$2" key="$3" rec="$4" row last='' ver stg hst
+  local LEDGER="$1" rd="$2" key="$3" rec="$4" row last='' ver stg hst ban=''
   GATE_LAST_PARK_CLASS=''; GATE_LAST_PARK_STAGE=''; GATE_LAST_PARK_ROW=''
+  if halt_step_has_prefix "$rec" '금지-후보'; then ban=1; fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     case "$row" in *'| 관측=스폰 전 대기 중'*) continue ;; esac
+    [ -z "$ban" ] || [ "$(gate_row_field "$row" '종류')" != "reconverge" ] || continue
     case "$(gate_row_field "$row" '종단 부류')" in
       크래시|'한도 종료'|'외부 종료') continue ;;
     esac
@@ -42661,19 +42682,33 @@ gate_segment_person_hold() {
 }
 
 gate_person_halts_of_key() {
-  # gate_person_halts_of_key <key> — the run-directory-relative paths of the
-  # unanswered halt records that put options before a person on <key>
-  # (`cc_person_halts`), comma-separated; nothing when there is none.
-  local key="${1:-}"
+  # gate_person_halts_of_key <key> [<step prefix to leave out>] — the
+  # run-directory-relative paths of the unanswered halt records that put options
+  # before a person on <key> (`cc_person_halts`), comma-separated; nothing when
+  # there is none. With a second argument, a record whose step is that prefix or
+  # starts with `<prefix> — ` is left out, the rule of `halt_step_has_prefix`.
+  local key="${1:-}" skip="${2:-}"
   [ -n "$key" ] && [ -n "${RUN_DIR:-}" ] || return 0
   gate_person_halts \
-    | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k { out = out (out == "" ? "" : ", ") $2 } END { printf "%s", out }'
+    | LC_ALL=C awk -F '\t' -v k="$key" -v p="$skip" '
+        $1 != k { next }
+        { s = $3; sub(/[ \t\r]+$/, "", s) }
+        p != "" && (s == p || index(s, p " — ") == 1) { next }
+        { out = out (out == "" ? "" : ", ") $2 }
+        END { printf "%s", out }'
 }
 
 gate_person_halt_refuse() {
-  # gate_person_halt_refuse <key> <kind> — refuses a skill dispatch on <key>
-  # with GATE_EXIT_RULE, writing no row, while a halt record of that key puts
-  # options before a person and no `중단 답` row names it; returns otherwise.
+  # gate_person_halt_refuse <key> <kind> [<step prefix to leave out>] — refuses
+  # a skill dispatch on <key> with GATE_EXIT_RULE, writing no row, while a halt
+  # record of that key puts options before a person and no `중단 답` row names
+  # it; returns otherwise. A record whose step has the third argument's prefix
+  # neither refuses the dispatch nor is named in the refusal.
+  #
+  # ONE CALLER PASSES THAT PREFIX: the approved-screen reflection, with
+  # `금지-후보`. The reflection writes screens a person already approved into the
+  # design document and does not touch the ban list, so it runs no step past
+  # that question; the question stays open, listed and answerable.
   #
   # THE NEXT ATTEMPT DOES NOT ANSWER THE QUESTION. A dispatch over such a
   # record runs the same step past a question nobody answered, and before this
@@ -42685,7 +42720,7 @@ gate_person_halt_refuse() {
   # answered. A record with no options and the three refutation stops the
   # decision function routes are not held (`cc_halt_person_held`).
   local key="${1:-}" kind="${2:-skill}" held
-  held=$(gate_person_halts_of_key "$key")
+  held=$(gate_person_halts_of_key "$key" "${3:-}")
   [ -n "$held" ] || return 0
   warn "키 ${key} 에 사람이 고를 선택지를 담은 답 없는 정지 기록이 있습니다: ${held}"
   warn "사람의 답 전에는 같은 키를 다시 파견하지 않는다; 다른 키를 라우팅하고, 남은 것이 없으면 사유=중단 으로 인계하며 막힌 지점 에 이 경로를 적는다 — 이 ${kind} 파견은 받지 않습니다"
@@ -65190,8 +65225,10 @@ gate_verb_act() {
     fi
     stage_is_run_scope_step=1
     # A run-scope step's key is settled here; the segment branch takes the same
-    # check before its person-hold refusal below.
-    gate_person_halt_refuse "$stage_key" "$rs_kind"
+    # check before its person-hold refusal below. `rs_pok` still stands here only
+    # when this dispatch is the approved-screen reflection, its first attempt or
+    # a `--resume` of it, and that one is not held by a `금지-후보` question.
+    gate_person_halt_refuse "$stage_key" "$rs_kind" "${rs_pok:+금지-후보}"
 
     # NOTHING ELSE WRITES THE DOCUMENT WHILE THE REFLECTION RUNS. The
     # approved-screen reflection edits the design document and the visual

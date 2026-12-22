@@ -20208,7 +20208,7 @@ rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance | anchors: 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check | anchors: 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -20530,29 +20530,67 @@ esac
 kill "$FX_LAST_PID" 2>/dev/null || true
 wait "$FX_LAST_PID" 2>/dev/null || true
 rm -f "$RD15VQ/A1.pid" "$RD15VQ/A1.start"
-# After the approval the publish step asks a person a `금지-후보` question and
-# the person answers it: that answer to another record of the step is walked
-# past, so the reflection's scope stays the `시각-판정` record and the dispatch
-# below runs with that answer row at the ledger's end. Its stream pins the
-# reflection's attempt past S2P#2.md.
-vq15_brec() {  # vq15_brec <n> — a `금지-후보` record S2P#<n>.md of the publish stage
+# After the approval the publish step's second attempt halts on a `금지-후보`
+# question nobody has answered yet. Its stream pins the reflection's attempt
+# past S2P#2.md. The question holds every dispatch on the key but the
+# reflection of the screens the person already approved, and it stays listed.
+vq15_brec() {  # vq15_brec <n> [<스텝>] — a record S2P#<n>.md of the publish stage, a `금지-후보` one unless a step is given
   printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#$1; run=R15VQ -->" \
-    '**스킬**: visual-publish-unattended' '**스텝**: 금지-후보 — 화면 home 의 그림자' \
+    '**스킬**: visual-publish-unattended' "**스텝**: ${2:-금지-후보 — 화면 home 의 그림자}" \
     '**분류**: gate-unanswerable' '**질문 문면**: 픽스처' '**금지 후보**: vq15-shadow' '**선택지**:' \
     '- `승인` — 이 줄을 금지 목록에 더한다' '- `거부` — 더하지 않는다' \
     '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->' > "$RD15VQ/halt/S2P#$1.md"
 }
+vq15_nrow() { au15_rows R15VQ '| 스테이지=S2P |' | grep -c . || true; }
+vq15_wait_list() { au15_snap "$WORK/plan-R15VQ.md" | jq -r '[.awaiting_halts[]? | select(."키" == "S2P") | ."기록"] | join(",")'; }
+publish15vq="/cc-cmds:visual-publish-unattended $WT/$DOC15VQ"
+BREC15VQ="$RD15VQ/halt/S2P#2.md"
 vq15_brec 2
 printf '{}\n' > "$RD15VQ/log/S2P#2.json"
-vq15_answer "$RD15VQ/halt/S2P#2.md" 사람 승인
-if [ "$rc" = 0 ]; then ok "15vq 픽스처: 금지-후보 기록의 사람 승인 답이 기록된다 (아래가 공허하지 않다)"
-else bad "15vq 픽스처: 금지-후보 기록의 사람 승인 답이 기록된다 (아래가 공허하지 않다)" "rc=$rc $msg"; fi
-check "15vq 픽스처: 원장의 마지막 중단 답이 금지-후보 기록의 답이다 (아래가 공허하지 않다)" \
-  "$(grep '^- `중단 답` ' "$LED15VQ" | tail -1 | grep -cF "중단 기록=$RD15VQ/halt/S2P#2.md |" || true)" "1"
-check "15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다" \
-  "$(vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_RECORD$GATE_ARE_WHY"')" "0|$REC15VQ"
+vq15_row visual-publish 2 spub2 '의도된 park'
+check "15vq 픽스처: 답 없는 금지-후보 기록이 스냅숏의 답 대기 목록에 있다 (아래가 공허하지 않다)" "$(vq15_wait_list)" "halt/S2P#2.md"
+vq15_n=$(vq15_nrow)
+gateL plan --manifest "$WORK/plan-R15VQ.md" --kind skill --target infra --segment - --cutpoint 커밋 \
+     --surface 워크트리쓰기 -- visual-publish -p "$publish15vq"
+case "$rc/$msg" in
+  3/*"답 없는 정지 기록이 있습니다: halt/S2P#2.md"*) ok "15vq: 답 없는 금지-후보 동안 시각 발행 plan 은 거부된다" ;;
+  *) bad "15vq: 답 없는 금지-후보 동안 시각 발행 plan 은 거부된다" "rc=$rc $msg" ;;
+esac
+au15_dispatch R15VQ "$STUB_VQ_REFL" visual-publish "$publish15vq"
+case "$rc/$(vq15_nrow)/$out" in
+  3/"$vq15_n"/*"답 없는 정지 기록이 있습니다: halt/S2P#2.md"*) ok "15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다" ;;
+  *) bad "15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다" "rc=$rc 행 $vq15_n → $(vq15_nrow) $out" ;;
+esac
+# The same record with another step holds the reflection too. A new `시각-판정`
+# record is refused by the entry predicate before the hold is read, so the list
+# the hold reads is asked as well, with the prefix the reflection leaves out.
+for s in 시각-판정 디자인-시스템-판정 발행-실패; do
+  vq15_brec 2 "$s — 픽스처"
+  au15_dispatch R15VQ "$STUB_VQ_REFL" reconverge "$reflect15vq"
+  check "15vq: 답 없는 $s 기록은 반영을 막고 행이 없다" "$rc/$(vq15_nrow)" "3/$vq15_n"
+  check "15vq: 금지-후보 를 뺀 보류 목록은 $s 기록을 계속 낸다" \
+    "$(vq15 'gate_person_halts_of_key S2P 금지-후보')" "halt/S2P#2.md"
+done
+vq15_brec 2
+check "15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다" \
+  "$(vq15 'printf "[%s][%s]" "$(gate_person_halts_of_key S2P 금지-후보)" "$(gate_person_halts_of_key S2P)"')" "[][halt/S2P#2.md]"
+vq15_brec 9 '디자인-시스템-판정 — 픽스처'
+vq15_plan "$reflect15vq"
+case "$rc/$msg" in
+  3/*'S2P#2.md'*) bad "15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다" "rc=$rc $msg" ;;
+  3/*"답 없는 정지 기록이 있습니다: halt/S2P#9.md"*) ok "15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다" ;;
+  *) bad "15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다" "rc=$rc $msg" ;;
+esac
+rm -f "$RD15VQ/halt/S2P#9.md"
+# An answer to the `금지-후보` record is walked past, so the reflection's scope
+# stays the `시각-판정` record. Read over a copy of the ledger: in this run the
+# question is answered after the reflection.
 mkdir -p "$WORK/vq15-miss"
 cp "$LED15VQ" "$WORK/vq15-miss/R15VQ.md"
+printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | 근거=픽스처\n' \
+  "$BREC15VQ" >> "$WORK/vq15-miss/R15VQ.md"
+check "15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다" \
+  "$(VQ_L="$WORK/vq15-miss/R15VQ.md" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_RECORD$GATE_ARE_WHY"')" "0|$REC15VQ"
 printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 답한 주체=사람 | 선택지=승인 | 근거=픽스처\n' \
   "$RD15VQ/halt/S2P#8.md" >> "$WORK/vq15-miss/R15VQ.md"
 case "$(VQ_L="$WORK/vq15-miss/R15VQ.md" vq15 'gate_approval_reflection_entry S2P; printf "%s|%s" "$?" "$GATE_ARE_WHY"')" in
@@ -20571,16 +20609,7 @@ au15_wait R15VQ S2P
 check "15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다" \
   "$(au15_rows R15VQ '| 세그먼트=- | 스테이지=S2P | 종류=reconverge |' | grep -c . || true)/$(au15_class R15VQ S2P reconverge)" "1/정상 완료"
 check "15vq: 단계 id 를 세그먼트로 쓴 반영 행은 없다" "$(au15_rows R15VQ '세그먼트=S2P ' | grep -c . || true)" "0"
-# The reflection finished: with the document's line written, the screen-slice
-# predicate holds although the ledger ends on the `금지-후보` answer, since it
-# looks for a person's `승인` record by record. The sidecar goes back to the
-# waiting line the checks below read.
-vq15_sidecar "**문서 반영**: 완료 — 문서 sha256 $(shasum -a 256 "$WT/$DOC15VQ" | cut -d' ' -f1)"
-check "15vq 픽스처: 반영 완료 줄의 승인 술어가 승인 유효다 (아래가 공허하지 않다)" \
-  "$(bash "$CC_ORCH/visual-check.sh" approval "$WT/$DOC15VQ" 2>/dev/null | sed -n 1p | cut -d' ' -f1-2)" "승인 유효"
-check "15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다" \
-  "$(vq15 'gate_visual_approval_holds >/dev/null; printf "rc=%s" "$?"')" "rc=0"
-vq15_sidecar '**문서 반영**: 대기 — 어긋남 1건 — 사람 답 S2P#1.md'
+check "15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다" "$(vq15_wait_list)" "halt/S2P#2.md"
 att15vq=$(au15_rows R15VQ '| 세그먼트=- | 스테이지=S2P | 종류=reconverge |' | tail -1 | tr '|' '\n' | sed -n 's/^ *실행 버전=//p' | sed 's/[[:space:]]*$//')
 vq15_plan "$reflect15vq"
 case "$rc/$msg" in
@@ -20595,6 +20624,79 @@ case "$rc/$msg" in
   3/*"재개하는 세션(spub1)의 재수렴이 아닙니다"*) ok "15vq: 다른 세션의 --resume 은 거부된다" ;;
   *) bad "15vq: 다른 세션의 --resume 은 거부된다" "rc=$rc $msg" ;;
 esac
+
+# The person answers the `금지-후보` question after the reflection finished. The
+# reflection never read that question, so its row neither spends the answer nor
+# stands as the key's last halt: the answer stays open and is carried to a
+# publish attempt, whichever of the two rows stands first in the ledger.
+vq15_answer "$BREC15VQ" 사람 승인
+if [ "$rc" = 0 ]; then ok "15vq 픽스처: 금지-후보 기록의 사람 승인 답이 기록된다 (아래가 공허하지 않다)"
+else bad "15vq 픽스처: 금지-후보 기록의 사람 승인 답이 기록된다 (아래가 공허하지 않다)" "rc=$rc $msg"; fi
+check "15vq 픽스처: 원장의 마지막 중단 답이 금지-후보 기록의 답이다 (아래가 공허하지 않다)" \
+  "$(grep '^- `중단 답` ' "$LED15VQ" | tail -1 | grep -cF "중단 기록=$BREC15VQ |" || true)" "1"
+vq15_aline() {  # vq15_aline <ledger> <record> — the line of the last `중단 답` row naming that record
+  { grep -nF "| 중단 기록=$2 |" "$1" || true; } | { grep '^[0-9]*:- `중단 답` ' || true; } | tail -1 | cut -d: -f1
+}
+vq15_open() {  # vq15_open — how many `answered_halts[]` elements of the snapshot name S2P#2.md
+  au15_snap "$WORK/plan-R15VQ.md" | jq -r --arg r "$BREC15VQ" '[.answered_halts[]? | select(.record == $r)] | length'
+}
+# `plan` takes no `--carry-answer`, so the check a carry act passes is asked
+# itself: its status, and the session of the halted attempt it judged, or its
+# refusal.
+vq15_carried='GATE_CARRY_ANSWER=$1; r=0; p="/cc-cmds:visual-publish-unattended $DOC"
+  gate_carry_check infra S2P visual-publish "$p" >/dev/null 2>&1 || r=$?
+  if [ "$r" = 0 ]; then printf "0/%s" "$(gate_row_field "$GATE_LAST_PARK_ROW" "세션 id")"
+  else printf "%s/%s" "$r" "$(gate_carry_check infra S2P visual-publish "$p" 2>&1)"; fi'
+VQ15_AFT="$WORK/vq15-aft/R15VQ.md"
+VQ15_BEF="$WORK/vq15-bef/R15VQ.md"
+VQ15_ONE="$WORK/vq15-one/R15VQ.md"
+mkdir -p "$WORK/vq15-aft" "$WORK/vq15-bef" "$WORK/vq15-one"
+cp "$LED15VQ" "$VQ15_AFT"
+LC_ALL=C awk -v a="| 중단 기록=$BREC15VQ |" '
+  FNR == NR { if (index($0, "- `중단 답` ") == 1 && index($0, a)) ans = $0; next }
+  index($0, "- `중단 답` ") == 1 && index($0, a) { next }
+  !d && index($0, "- `stage-result` ") == 1 && index($0, "| 스테이지=S2P | 종류=reconverge |") { print ans; d = 1 }
+  { print }' "$LED15VQ" "$LED15VQ" > "$VQ15_BEF"
+vq15_rline() { grep -nF '| 스테이지=S2P | 종류=reconverge |' "$1" | tail -1 | cut -d: -f1; }
+check "15vq 픽스처: 답이 반영 행 뒤에 선 원장과 앞에 선 원장이다 (아래가 공허하지 않다)" \
+  "$([ "$(vq15_aline "$VQ15_AFT" "$BREC15VQ")" -gt "$(vq15_rline "$VQ15_AFT")" ] && printf 뒤)/$([ "$(vq15_aline "$VQ15_BEF" "$BREC15VQ")" -lt "$(vq15_rline "$VQ15_BEF")" ] && printf 앞)" "뒤/앞"
+check "15vq: 반영 행 뒤에 쓴 금지-후보 답은 열려 있다" "$(vq15_open)" "1"
+check "15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다" \
+  "$(vq15 "$vq15_carried" "$(vq15_aline "$LED15VQ" "$BREC15VQ")")" "0/spub2"
+cp "$VQ15_BEF" "$LED15VQ"
+check "15vq: 반영 행 앞에 쓴 금지-후보 답도 열려 있다" "$(vq15_open)" "1"
+check "15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다" \
+  "$(vq15 "$vq15_carried" "$(vq15_aline "$LED15VQ" "$BREC15VQ")")" "0/spub2"
+cp "$VQ15_AFT" "$LED15VQ"
+# The last halt is read the same way off another run's ledger, and only for a
+# `금지-후보` record.
+vq15_sn='gate_halt_record_of_last_park "$1" "$RUN_DIR" S2P "$2"; printf "%s/%s" "$?" "$(gate_row_field "$GATE_LAST_PARK_ROW" "세션 id")"'
+check "15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다" "$(vq15 "$vq15_sn" "$VQ15_AFT" "$BREC15VQ")" "0/spub2"
+check "15vq: 다른 종류 기록의 마지막 정지는 반영 행을 읽는다 (위가 공허하지 않다)" "$(vq15 "$vq15_sn" "$VQ15_AFT" "$REC15VQ")" "2/svq-refl"
+# The publish row that carried the answer spends it, in both orders; a
+# `시각-판정` answer is still spent by the reflection's row.
+vq15_sn='gate_row_field "$(gate_halt_answer_consumer "$LEDGER" S2P "$1")" "종류"'
+for s in "$VQ15_AFT" "$VQ15_BEF"; do
+  printf -- '- `stage-result` | 세그먼트=- | 스테이지=S2P | 종류=visual-publish | 종료 코드=0 | 실행 버전=4 | 세션 id=spub4 | 종단 부류=정상 완료 | 답 운반=%s | 실패 서명=x\n' \
+    "$(vq15_aline "$s" "$BREC15VQ")" >> "$s"
+done
+check "15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다" \
+  "$(VQ_L="$VQ15_AFT" vq15 "$vq15_sn" "$(vq15_aline "$VQ15_AFT" "$BREC15VQ")")/$(VQ_L="$VQ15_BEF" vq15 "$vq15_sn" "$(vq15_aline "$VQ15_BEF" "$BREC15VQ")")" \
+  "visual-publish/visual-publish"
+grep -vF '| 세션 id=spub2 |' "$LED15VQ" > "$VQ15_ONE"
+check "15vq: 시각-판정 답은 반영 행이 소비한다" \
+  "$(VQ_L="$VQ15_ONE" vq15 "$vq15_sn" "$(vq15_aline "$VQ15_ONE" "$REC15VQ")")" "reconverge"
+rm -rf "$WORK/vq15-aft" "$WORK/vq15-bef" "$WORK/vq15-one"
+# The reflection finished: with the document's line written, the screen-slice
+# predicate holds although the ledger ends on the `금지-후보` answer, since it
+# looks for a person's `승인` record by record. The sidecar goes back to the
+# waiting line the checks below read.
+vq15_sidecar "**문서 반영**: 완료 — 문서 sha256 $(shasum -a 256 "$WT/$DOC15VQ" | cut -d' ' -f1)"
+check "15vq 픽스처: 반영 완료 줄의 승인 술어가 승인 유효다 (아래가 공허하지 않다)" \
+  "$(bash "$CC_ORCH/visual-check.sh" approval "$WT/$DOC15VQ" 2>/dev/null | sed -n 1p | cut -d' ' -f1-2)" "승인 유효"
+check "15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다" \
+  "$(vq15 'gate_visual_approval_holds >/dev/null; printf "rc=%s" "$?"')" "rc=0"
+vq15_sidecar '**문서 반영**: 대기 — 어긋남 1건 — 사람 답 S2P#1.md'
 
 # The reflection moves no slice: its row is no re-plan's cite, and no segment is
 # re-declared after it. The replan readers are stubbed to the state in which
@@ -20660,7 +20762,7 @@ rm -f "$RD15VQ/S2P.pid" "$RD15VQ/S2P.start" "$RD15VQ/S2P.kind"
 # reflection's later row on the same key is passed over.
 vq15_sn='printf "%s/%s" "$(gate_row_field "$(gate_stage_last_settled_row S2P)" "세션 id")" \
     "$(gate_row_field "$(gate_stage_last_settled_row S2P reconverge)" "세션 id")"'
-check "15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다" "$(vq15 "$vq15_sn")" "svq-refl/spub1"
+check "15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다" "$(vq15 "$vq15_sn")" "svq-refl/spub2"
 
 # C3 — the reflection stopped on a collision, and a person attached a decision.
 r15vq=$((att15vq + 1))
