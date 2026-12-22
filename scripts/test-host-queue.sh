@@ -1964,6 +1964,50 @@ done
 STUB_SECS=12 build_run 'npm run build 2>&1 | tail -20'
 same "duration: a masked bash -c string of 10 seconds or more is recorded" "$(drec exact "$mkey")" "12|samples=12|"
 
+# This stub `npm` answers TERM with a status of 0, as `flutter build` does.
+cbin="$work/cbin"
+mkdir -p "$cbin"
+cat > "$cbin/npm" <<EOF
+#!/bin/sh
+trap 'exit 0' TERM
+: > "$work/cancel.up"
+while kill -0 $$ 2>/dev/null; do sleep 0.1; done
+exit 1
+EOF
+chmod +x "$cbin/npm"
+# cancel_run <seconds>: `npm run build` under the queue in a fresh store, passed
+# TERM once that many seconds have gone by.
+cancel_run() {
+  fresh
+  rm -f "$work/cancel.up"
+  ( cd "$plain" && PATH="$cbin:$PATH" exec bash "$engine" run -- npm run build ) > /dev/null 2>&1 &
+  bg=$!
+  wait_until test -e "$work/cancel.up"
+  set_now $((1000000 + $1))
+  kill -TERM "$bg"
+  wait "$bg"
+}
+cancel_run 4
+rc=$?
+[[ "$rc" == 0 && ! -e "$(durf exact "$mkey")" && "$(in_dir "$plain" spick -- npm run build)" == "2|0" ]] \
+  && ok "duration: a cancelled run that ends with 0 in under 10 seconds leaves none" || bad "duration: a cancelled run that ends with 0 in under 10 seconds leaves none" "rc=$rc $(cat "$(durf exact "$mkey")" 2>&1)"
+cancel_run 12
+same "duration: a cancelled run that ends with 0 after 10 seconds or more is recorded" "$? $(drec exact "$mkey")" "0 12|samples=12|"
+# The signal comes after the command was started and before the engine waits for
+# it: hq_note, called in between, sends it once the stub is up.
+fresh
+rm -f "$work/cancel.up"
+( cd "$plain" && PATH="$cbin:$PATH" exec bash -c '. "$1"
+  up=$2
+  hq_note() {
+    while [ ! -e "$up" ] && kill -0 "$HQ_CHILD" 2>/dev/null; do sleep 0.05; done
+    kill -TERM $$
+  }
+  hq_cmd_run -- npm run build' sig "$engine" "$work/cancel.up" ) > /dev/null 2>&1
+rc=$?
+[[ "$rc" == 0 && -e "$work/cancel.up" && ! -e "$(durf exact "$mkey")" ]] \
+  && ok "duration: nor does one signalled before the engine waits for it" || bad "duration: nor does one signalled before the engine waits for it" "rc=$rc $(cat "$(durf exact "$mkey")" 2>&1)"
+
 # full: leases of 2 and 2 fill the capacity of 4, the second on device $1 when
 # given; the clock is at 1000200 and `r|s` and `r|t` are short.
 full() {

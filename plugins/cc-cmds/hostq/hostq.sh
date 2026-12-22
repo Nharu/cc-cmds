@@ -58,10 +58,11 @@
 # 10 seconds, since a build broken at its start says nothing of its length; nor a
 # `bash -c` string that ended in under 10 seconds and whose status 0 may hide a
 # piece that failed or never ran (HQ_V_MASKED in classify.sh), as in
-# `npm run build | tail`; nor a lease released in under 10 seconds, whose exit
-# status is not known. A `ci` lease is recorded whatever its length. The
-# directory is made on the first record, and a queue that cannot write it works
-# as before.
+# `npm run build | tail`; nor a run that was passed a signal and ended in under
+# 10 seconds, since a command may answer the signal with 0; nor a lease released
+# in under 10 seconds, whose exit status is not known. A `ci` lease is recorded
+# whatever its length. The directory is made on the first record, and a queue
+# that cannot write it works as before.
 #
 # A `run` whose exact record has a median under 10 seconds is a short run: it
 # weighs 1 whatever its measured weight says, so it goes in as a light run does.
@@ -1570,7 +1571,7 @@ hq_forward() {
 }
 
 hq_cmd_run() {
-  local rc t0 t1 c0 c1 l0 w hs sig
+  local rc t0 t1 c0 c1 l0 w hs sig sigged=""
   hq_parse_opts "$@"
   shift "$O_REST"
   [ "$#" -gt 0 ] || hq_usage
@@ -1655,8 +1656,10 @@ hq_cmd_run() {
   HQ_GO=1
   [ -z "$HQ_PENDING" ] || kill "-$HQ_PENDING" "$HQ_CHILD" 2>/dev/null || true
   hq_note 시작 "$t0"
+  # `sigged` keeps every mark of a passed signal. The two assignments are one
+  # command, since a trap run between two commands could set a mark that is lost.
   while :; do
-    HQ_SIGGED=0
+    sigged=$sigged$HQ_SIGGED HQ_SIGGED=0
     wait "$HQ_CHILD"
     rc=$?
     [ "$HQ_SIGGED" = 1 ] || break
@@ -1672,10 +1675,11 @@ hq_cmd_run() {
     w=$(hq_weight_calc $((c1 - c0)) $((t1 - t0)))
     [ -z "$w" ] || hq_weight_note "$O_KEY" "$w" "$l0" "$(hq_load1)" || true
   fi
-  # A run that failed at once, or may have behind a status of 0, must not make
-  # its command a short one.
+  # A run that failed at once, may have behind a status of 0, or was cut by a
+  # signal its command answered with 0, must not make its command a short one.
+  case "$sigged" in *1*) sigged=1 ;; *) sigged="" ;; esac
   if [ -n "$O_KEY" ] && [ "$HQ_ROLE" != serve ] && [ "$rc" -lt 128 ] \
-    && { [ $((t1 - t0)) -ge "$HQ_SHORT_SECS" ] || { [ "$rc" -eq 0 ] && [ -z "${HQ_V_MASKED:-}" ]; }; }; then
+    && { [ $((t1 - t0)) -ge "$HQ_SHORT_SECS" ] || { [ "$rc" -eq 0 ] && [ -z "${HQ_V_MASKED:-}$sigged" ]; }; }; then
     hq_dur_note "$O_KEY" $((t1 - t0)) || true
   fi
   exit "$rc"
