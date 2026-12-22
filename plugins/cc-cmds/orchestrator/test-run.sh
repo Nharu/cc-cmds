@@ -2133,8 +2133,17 @@ pd_case "처분 — 필드 없이 문면이 런 보고서에서 읽는 행은 �
   '- `종료 절` | id=C1 | 문면=남김 목록을 런 보고서에서 읽는다'
 pd_case "처분 — 처분 없는 행은 거부된다" "행에 처분이 없습니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
-pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다" \
+pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」·「외부 조회」·「외부 쓰기」 가운데 하나입니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=나중에'
+# `외부 조회` needs nothing else; `외부 쓰기` needs a `사전 인가` row whose shape
+# names one of the two write adapters.
+pd_case "처분 — 근거 처분=외부 조회 는 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=티켓이 닫혔다 | 근거 처분=외부 조회'
+pd_case "처분 — 쓰기 사전 인가 행 없는 근거 처분=외부 쓰기 는 거부된다" "「형태=쓰기 clickup-comment …」 나 「형태=쓰기 clickup-status …」 인 「사전 인가」 행이 없습니다" \
+  '- `종료 절` | id=C1 | 문면=티켓에 인계 코멘트가 있다 | 근거 처분=외부 쓰기'
+pd_case "처분 — 쓰기 사전 인가 행이 있는 근거 처분=외부 쓰기 는 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=티켓에 인계 코멘트가 있다 | 근거 처분=외부 쓰기' \
+  '- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=인계 코멘트 게시'
 # `CI 결과` — one target with a remote slug and the check names as GitHub prints
 # them, read from the row's own bytes.
 pd_ci='- `종료 절` | id=C1 | 문면=CI 시험이 통과한다 | 근거 처분=CI 결과'
@@ -3048,6 +3057,21 @@ if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q 'GH_STDERR'; then
   ok "머지 게이트의 park 사유가 캡처한 stderr 를 싣는다"
 else
   bad "merge_gate" "원인을 버리고 park 한다"
+fi
+# 화면 슬라이스는 머지 직전에 제 화면만의 승인 술어를 다시 읽고, 풀렸으면
+# 머지하지 않고 `시각 승인 풀림` 으로 park 한다.
+if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q -F 'visual_approval_why "$seg"' \
+   && sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q '"시각 승인 풀림"'; then
+  ok "머지 게이트가 화면 슬라이스의 승인을 다시 읽고 풀렸으면 시각 승인 풀림 으로 park 한다"
+else
+  bad "merge_gate" "화면 슬라이스의 승인을 머지 직전에 다시 읽지 않는다"
+fi
+# 착수 검사도 슬라이스 id 를 넘겨 그 슬라이스의 화면만으로 술어를 읽는다.
+if grep -qF 'visual_approval_why "$seg"' "$DRIVER" \
+   && sed -n '/^visual_approval_why()/,/^}/p' "$DRIVER" | grep_all_q 'visual_slice_screens'; then
+  ok "visual_approval_why 가 슬라이스의 화면 목록으로 술어를 읽는다"
+else
+  bad "visual_approval_why" "슬라이스의 화면 목록을 넘기지 않는다"
 fi
 # 술어는 세그먼트의 레포에서 평가돼야 한다. 홈에서 평가하면 홈이 아닌 레포의
 # 모든 세그먼트가 만들어진 적 없는 브랜치를 조회당해 공허한 성공으로 떨어진다.

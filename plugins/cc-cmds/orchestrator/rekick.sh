@@ -17,10 +17,13 @@
 # not under `<base>`. The only files it makes are private copies in `TMPDIR`
 # (mode 600, removed on exit), and every read of a previous run's — or a lineage
 # ancestor's — manifest, authorization record and interview record is of such a
-# copy — so the bytes it measured are the bytes it reads. THE ONE EXCEPTION IS
-# `mark-urgent`: it writes exactly one file, the named run directory's `urgent`
-# marker, with a temp file beside it moved in without overwriting, and nothing
-# else.
+# copy — so the bytes it measured are the bytes it reads. THE EXCEPTIONS ARE
+# THREE, each writing exactly one file through a temp file beside it:
+# `mark-urgent` writes the named run directory's `urgent` marker, moved in
+# without overwriting; `judge --basis-out` writes the file the caller names,
+# never one under the source's run directory or its `docs/pipeline-run/`; and
+# `stub-basis` writes the report stub of the NEW run, before its first ledger
+# row.
 #
 # `adopt`, `render-manifest` AND `verify-subset` READ THE DISK AND THE REMOTE.
 # Whether an unlanded segment of the previous run may be adopted is read at the
@@ -108,6 +111,8 @@
 #   rekick.sh detect --arg <인자>            (<인자> may end in a run id: `[다시|재개|…] <런 id>`)
 #   rekick.sh await --arg <런 id> --timeout <초>   (<초> 1 to 570)
 #   rekick.sh judge --prev <id> --base <base> [--asked <파일>] [--claim <선점 파일>]
+#                   [--basis-out <파일>]
+#   rekick.sh stub-basis --basis <파일> --report <파일>
 #   rekick.sh hold --prev <id> --base <base>
 #   rekick.sh verify --prev <id> --base <base>
 #   rekick.sh graph --prev <id> --base <base> [--expect-sha256 <hex>] [--accepted <별칭,…>]
@@ -122,8 +127,8 @@
 #                           --expect-grant-sha256 <hex> --asked <TSV> [--grant <블록 파일>]
 #                           [--set <범위>:<키>=<값>]… [--blank-rows <파일>] [--auto]
 #
-# `judge` is the seat's verdict on a run that just ended, read-only like every
-# other mode and reading neither the terminal nor stdin. It evaluates every
+# `judge` is the seat's verdict on a run that just ended, read-only toward the
+# source and reading neither the terminal nor stdin. It evaluates every
 # prohibition line (L14 L1 L2 L3 L6 L7 L9 L15 L16 L10 L11 L12 L13 L17) and
 # prints each that fires; its waits are the two questions `verify` asks and one
 # question per record the source still waits on — each open approval
@@ -134,6 +139,23 @@
 # a deadline: that is the kickoff helper's `--carry --auto`. L13 reads only
 # the manifests under this `<base>`; a source carried on from another base is
 # not seen.
+#
+# `judge --basis-out <파일>` also leaves the `사실  원인 해소 근거` lines in that
+# file, byte for byte as they go to stdout. The file is removed first and written
+# when the judgment is done, empty when there is no such line, so it never holds
+# an earlier judgment's lines. A path that may not or cannot be written gives one
+# stderr line; stdout, the verdict and the exit code are the same with the
+# argument, without it, and when the write fails. The seat judges through
+# `successor.sh judge`, which takes no such argument and hands its environment
+# on, so `CC_REKICK_BASIS_OUT=<absolute path>` gives `judge` the same value; the
+# argument wins, and every other mode ignores the variable.
+#
+# `stub-basis` puts those lines into the new run's report stub, right below its
+# one `좌석 재킥오프 근거: ` line and in the judge's order, each as
+# `좌석 재킥오프 원인 근거: 기록=… · 확인 명령=… · 워크트리=… · 결과=…`. The stub
+# is the run's ledger and its rows are chained, so a file that already holds a
+# row is refused. An empty basis file leaves the report unopened, and a report
+# that already holds exactly these lines there is left as it is.
 #
 # `미룸` PUTS THE FOLLOW-UP RUN OFF. When the source's ending row carries a
 # `재킥 하한` (the gate writes it on a `마감` ending held by bound-resume
@@ -302,8 +324,10 @@
 #                        `해당없음` with `종료 부류=이어감`, and when a
 #                        person's last answer on a clause gave that run up)
 #                  사실  원인 해소 근거  <기록 이름>  <확인 명령|->  <워크트리|->  일치|사람 답
-#                        (one per resolved cause of such a run, for the seat's report)
+#                        (one per resolved cause of such a run, for the seat's report;
+#                        `--basis-out` leaves the same lines in a file)
 #                  사실  재킥 하한|시작 하한  <ISO 8601>   (only on `미룸`)
+#   stub-basis     근거  <줄 수>   (the cause lines the stub holds; 0 for an empty basis file)
 #   hold           보류  이어짐|도래  <시작 하한 ISO 8601|->   (`-` when it could not be read)
 #   verify        검사  다이제스트|인터뷰|인가|머리  통과|실패  <사유>
 #                  해시  매니페스트|인가 기록|인터뷰  <hex|->
@@ -390,7 +414,8 @@
 #
 # Exit codes: 0 read (a `verify` or `verify-subset` that passed) · 1 a check
 # failed (`verify`, `verify-subset`, `render-interview`, a hash that does not
-# match) · 2 usage · 3 refused (inside a run, or a `render-manifest --auto`
+# match) · 2 usage, or a `stub-basis` whose basis file or report does not have
+# the form it needs, the report left as it was · 3 refused (inside a run, or a `render-manifest --auto`
 # link the chain or the graph does not allow) or the driver's vocabulary could not be read. On 2 and 3, and on 1 from `render-manifest`, `render-interview`,
 # `graph` and `adopt`, stdout is empty and stderr carries one line. `adopt` exits
 # 0 when it lists no candidate, and `hold` exits 0 whatever it read.
@@ -432,6 +457,7 @@ RK_ACCEPTED=""; RK_NEWID=""; RK_KAT=""; RK_DEADLINE=""; RK_ASKED=""
 RK_VISUAL=""; RK_TARGETS=""; RK_ROWS=""; RK_RULES=""; RK_BIND=""; RK_GRANT_BLOCK=""
 RK_POS1=""; RK_POS2=""; RK_SETS=""; RK_BLANKS=""; RK_AUTO=0; RK_NOADOPT=0
 RK_MARK_RUN=""; RK_MARK_GIVEN=0; RK_TIMEOUT=""; RK_TIMEOUT_GIVEN=0; RK_CLAIM=""
+RK_BASIS_OUT=""; RK_BASIS=""; RK_REPORT=""
 
 rk_need() { [ $# -ge 2 ] || rk_usage "$1 에 값이 없습니다"; }
 while [ $# -gt 0 ]; do
@@ -449,6 +475,9 @@ while [ $# -gt 0 ]; do
     --deadline)            rk_need "$@"; RK_DEADLINE="$2"; shift 2 ;;
     --asked)               rk_need "$@"; RK_ASKED="$2"; shift 2 ;;
     --claim)               rk_need "$@"; RK_CLAIM="$2"; shift 2 ;;
+    --basis-out)          rk_need "$@"; [ -n "$2" ] || rk_usage "--basis-out 이 비었습니다"; RK_BASIS_OUT="$2"; shift 2 ;;
+    --basis)               rk_need "$@"; [ -n "$2" ] || rk_usage "--basis 가 비었습니다"; RK_BASIS="$2"; shift 2 ;;
+    --report)              rk_need "$@"; [ -n "$2" ] || rk_usage "--report 가 비었습니다"; RK_REPORT="$2"; shift 2 ;;
     --visual-marker)       rk_need "$@"; RK_VISUAL="$2"; shift 2 ;;
     --targets)             rk_need "$@"; RK_TARGETS="$2"; shift 2 ;;
     --rows)                rk_need "$@"; RK_ROWS="$2"; shift 2 ;;
@@ -527,9 +556,18 @@ case "$RK_MODE" in
     rk_hex64 "$RK_XSHA" || rk_usage "--expect-sha256 은 64자리 소문자 16진수입니다" ;;
   mark-urgent)
     [ "$RK_MARK_GIVEN" = "1" ] || rk_usage "mark-urgent 에는 --run <런 id> 가 필요합니다" ;;
-  '') rk_usage "모드가 없습니다 — detect | await | judge | hold | verify | graph | render-manifest | render-interview | verify-subset | adopt | mark-urgent" ;;
+  stub-basis)
+    [ -n "$RK_BASIS" ] || rk_usage "stub-basis 에는 --basis <파일> 이 필요합니다"
+    [ -n "$RK_REPORT" ] || rk_usage "stub-basis 에는 --report <파일> 이 필요합니다" ;;
+  '') rk_usage "모드가 없습니다 — detect | await | judge | stub-basis | hold | verify | graph | render-manifest | render-interview | verify-subset | adopt | mark-urgent" ;;
   *)  rk_usage "알 수 없는 모드입니다: $RK_MODE" ;;
 esac
+[ -z "$RK_BASIS_OUT" ] || [ "$RK_MODE" = "judge" ] || rk_usage "--basis-out 은 judge 에만 씁니다"
+# A caller that reaches `judge` through `successor.sh` names the file here. Unset
+# after the read, so no command the judge runs inherits it.
+[ "$RK_MODE" != "judge" ] || [ -n "$RK_BASIS_OUT" ] || RK_BASIS_OUT="${CC_REKICK_BASIS_OUT:-}"
+unset CC_REKICK_BASIS_OUT
+[ -z "$RK_BASIS$RK_REPORT" ] || [ "$RK_MODE" = "stub-basis" ] || rk_usage "--basis 와 --report 는 stub-basis 에만 씁니다"
 [ "$RK_TIMEOUT_GIVEN" = "0" ] || [ "$RK_MODE" = "await" ] || rk_usage "--timeout 은 await 에만 씁니다"
 [ "$RK_NOADOPT" = "0" ] || [ "$RK_MODE" = "render-manifest" ] || rk_usage "--no-adopt 는 render-manifest 에만 씁니다"
 [ -z "$RK_CLAIM" ] || [ "$RK_MODE" = "judge" ] || rk_usage "--claim 은 judge 에만 씁니다"
@@ -567,7 +605,7 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             check_manifest clause_disposition_check clause_postrun_text_basis \
             rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
             judgment_class_ok judgment_class_forbidden \
-            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered \
+            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered cc_halt_load_wait \
             cc_stage_is_live cc_supervisor_is_live cc_relay_wait_stages \
             cc_unresolved_blocked cc_open_approval_rows cc_segment_states \
             dr_duration_seconds manifest_rekick_rows manifest_adoption_rows manifest_surface_approval_rows \
@@ -2501,7 +2539,7 @@ rk_unanswered_halt_names() {
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     RK_HALT_N=$((RK_HALT_N + 1))
@@ -2541,7 +2579,7 @@ EOF
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     q=$( { grep -m 1 -E '^\*\*질문 문면\*\*:' "$f" 2>/dev/null || true; } | sed -E 's/^\*\*질문 문면\*\*:[[:space:]]*//' | tr '\t' ' ')
@@ -3203,14 +3241,63 @@ rk_record_confirm_field() {
 # the gate's own 60, so the last one started stays inside the call.
 RK_CAUSE_CAP=420
 
+# rk_basis_open — settles where `--basis-out` is written and removes the file an
+# earlier judgment left there. RK_BASIS_DIR stays empty when nothing is to be
+# written: no argument, a directory that cannot be entered, or a path under the
+# source's run directory or its `docs/pipeline-run/`, compared with symlinks
+# resolved. Every refusal is one stderr line and never ends the judgment.
+rk_basis_open() {
+  local d root
+  RK_BASIS_DIR=""; RK_BASIS_NAME=""
+  [ -n "$RK_BASIS_OUT" ] || return 0
+  RK_BASIS_NAME=${RK_BASIS_OUT##*/}
+  case "$RK_BASIS_OUT" in
+    /*) d=${RK_BASIS_OUT%/*}/ ;;
+    */*) d="./${RK_BASIS_OUT%/*}" ;;
+    *) d=. ;;
+  esac
+  d=$(cd "$d" 2>/dev/null && pwd -P) || d=""
+  if [ -z "$d" ] || [ -z "$RK_BASIS_NAME" ] || { [ -d "$RK_BASIS_OUT" ] && [ ! -L "$RK_BASIS_OUT" ]; }; then
+    printf '%s: 원인 해소 근거 파일을 쓸 수 없는 경로입니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+    return 0
+  fi
+  for root in "$RK_PRD" "$RK_BASE/docs/pipeline-run"; do
+    [ -n "$root" ] || continue
+    root=$(cd "$root" 2>/dev/null && pwd -P) || continue
+    case "$d/" in
+      "$root"/*)
+        printf '%s: 원천 런의 자리에는 원인 해소 근거 파일을 쓰지 않습니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+        return 0 ;;
+    esac
+  done
+  if ! rm -f "$d/$RK_BASIS_NAME" 2>/dev/null; then
+    printf '%s: 앞 판정의 원인 해소 근거 파일을 지우지 못했습니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+    return 0
+  fi
+  RK_BASIS_DIR="$d"
+}
+
+# rk_basis_write <lines> — the judge's cause lines into the `--basis-out` file.
+rk_basis_write() {
+  local tmp
+  [ -n "$RK_BASIS_DIR" ] || return 0
+  if tmp=$(mktemp "$RK_BASIS_DIR/.cc-rekick-basis.XXXXXX" 2>/dev/null); then
+    if printf '%s' "$1" 2>/dev/null > "$tmp" && mv -f "$tmp" "$RK_BASIS_DIR/$RK_BASIS_NAME" 2>/dev/null; then return 0; fi
+    rm -f "$tmp" 2>/dev/null
+  fi
+  printf '%s: 원인 해소 근거 파일을 쓰지 못했습니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+}
+
 # ---------------------------------------------------------------------------
 # judge — the seat's verdict on the run it just saw end. Every prohibition is
-# evaluated and printed; nothing is written and nothing is asked.
+# evaluated and printed; nothing is asked, and nothing is written but the
+# `--basis-out` file.
 # ---------------------------------------------------------------------------
 rk_judge() {
   local sid="${CLAUDE_CODE_SESSION_ID:-}" lines="" waits="" ub gate_tok states
   local endrow etok ekind nprog nclause=0 nmet=0 cid cst cev remain
   rk_prev_paths
+  rk_basis_open
   MANIFEST=$(rk_copy "$RK_PM" prev.plan.md) || rk_fail "원천 매니페스트를 읽을 수 없습니다: $RK_PM"
   rk_not_reviewer
   rk_fire() { lines="${lines}금지선${TAB}$1${TAB}$2
@@ -3512,6 +3599,7 @@ EOF
   rk_graph_compute
   remain=$(printf '%s' "$G_PLAN" | jq -r '[.steps[]? | select(type == "object") | .id] | join(",")' 2>/dev/null)
 
+  rk_basis_write "$cfacts"
   printf 'cc-rekick v1\n'
   if [ -n "$lines" ]; then printf '판정\t금지\n'
   elif [ -n "$waits" ]; then printf '판정\t대기\n'
@@ -3537,6 +3625,54 @@ EOF
     printf '사실\t시작 하한\t%s\n' "$defer"
   fi
   exit 0
+}
+
+# ---------------------------------------------------------------------------
+# stub-basis — the judge's cause lines into the new run's report stub.
+# ---------------------------------------------------------------------------
+rk_stub_basis() {
+  local in="$RK_TMP/stub.basis" want="$RK_TMP/stub.want" now="$RK_TMP/stub.now" n have tmp
+  { [ -f "$RK_BASIS" ] && cat -- "$RK_BASIS" > "$in"; } 2>/dev/null \
+    || rk_usage "근거 파일을 읽을 수 없습니다: $RK_BASIS"
+  if [ ! -s "$in" ]; then printf 'cc-rekick v1\n근거\t0\n'; exit 0; fi
+  LC_ALL=C awk -F '\t' '
+    NF != 6 || $1 != "사실" || $2 != "원인 해소 근거" || ($6 != "일치" && $6 != "사람 답") { bad = 1; exit }
+    { printf "좌석 재킥오프 원인 근거: 기록=%s · 확인 명령=%s · 워크트리=%s · 결과=%s\n", $3, $4, $5, $6 }
+    END { exit bad }' "$in" > "$want" \
+    || rk_usage "근거 파일의 줄이 원인 해소 근거 줄의 형식이 아닙니다: $RK_BASIS"
+  n=$(awk 'END { print NR }' "$want")
+
+  [ -f "$RK_REPORT" ] && [ -r "$RK_REPORT" ] || rk_usage "리포트를 읽을 수 없습니다: $RK_REPORT"
+  [ "$(LC_ALL=C grep -c '^좌석 재킥오프 근거: ' "$RK_REPORT")" = "1" ] \
+    || rk_usage "리포트에 좌석 재킥오프 근거 줄이 정확히 하나 있지 않습니다: $RK_REPORT"
+  ! LC_ALL=C grep -q '^- `' "$RK_REPORT" \
+    || rk_usage "리포트에 이미 원장 행이 있습니다: $RK_REPORT"
+
+  have=$(LC_ALL=C grep -c '^좌석 재킥오프 원인 근거: ' "$RK_REPORT")
+  if [ "$have" != "0" ]; then
+    LC_ALL=C awk -v n="$n" '
+      index($0, "좌석 재킥오프 근거: ") == 1 { at = NR; next }
+      at && NR <= at + n { print }' "$RK_REPORT" > "$now"
+    { [ "$have" = "$n" ] && cmp -s "$want" "$now"; } \
+      || rk_usage "리포트에 다른 좌석 재킥오프 원인 근거 줄이 이미 있습니다: $RK_REPORT"
+    printf 'cc-rekick v1\n근거\t%s\n' "$n"
+    exit 0
+  fi
+
+  # `cp -p` first, so the stub keeps its mode through the move.
+  tmp=$(mktemp "$(dirname "$RK_REPORT")/.cc-rekick-stub.XXXXXX" 2>/dev/null) \
+    || rk_usage "리포트 옆에 임시 파일을 만들지 못했습니다: $RK_REPORT"
+  if cp -p "$RK_REPORT" "$tmp" 2>/dev/null \
+     && LC_ALL=C awk '
+          NR == FNR { add = add $0 "\n"; next }
+          { print }
+          index($0, "좌석 재킥오프 근거: ") == 1 { printf "%s", add }' "$want" "$RK_REPORT" 2>/dev/null > "$tmp" \
+     && mv -f "$tmp" "$RK_REPORT" 2>/dev/null; then
+    printf 'cc-rekick v1\n근거\t%s\n' "$n"
+    exit 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  rk_usage "리포트를 쓰지 못했습니다: $RK_REPORT"
 }
 
 # rk_judge_asked <key> — the seat's `--asked` file has a line with that key.
@@ -4111,7 +4247,7 @@ rk_render() {
       [ -n "$crow" ] || continue
       rk_clause_bare "$crow" || continue
       csfx=$(rk_clause_disposition_suffix "$(rk_clause_id "$crow")") \
-        || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·종단 뒤) 밖이거나 서로 맞지 않습니다:절 $(rk_clause_id "$crow")"; return 1; }
+        || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·외부 조회·외부 쓰기 — <형태>·종단 뒤) 밖이거나 서로 맞지 않습니다:절 $(rk_clause_id "$crow")"; return 1; }
       [ -n "$csfx" ] || continue
       printf '%s\t%s\n' "$(rk_clause_id "$crow")" "$csfx" >> "$RK_TMP/clause.sfx"
     done <<EOF
@@ -4433,9 +4569,12 @@ rk_clause_answer_label() {
 # 「사전 인가 행 추가 — <형태>」 → ` | 근거 실행=<형태>`, 「사람이 확인」 →
 # ` | 근거 처분=사람 확인`, 「런 안 사실」 → ` | 근거 처분=런 안 사실`, 「종단 뒤」
 # → ` | 근거 시점=종단 뒤`, 「사전 인가 행 추가 — <형태> · 변경 범위 <pathspec …>」 →
-# ` | 근거 실행=<형태> | 변경 범위=<pathspec …>`, and 「CI 결과 — <별칭> · <체크>」 →
-# ` | 근거 처분=CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크>`. Nothing when there is
-# no such answer. Exit 1 on an answer outside those six, so a draft built on it
+# ` | 근거 실행=<형태> | 변경 범위=<pathspec …>`, 「CI 결과 — <별칭> · <체크>」 →
+# ` | 근거 처분=CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크>`, 「외부 조회」 →
+# ` | 근거 처분=외부 조회`, and 「외부 쓰기 — <형태>」 → ` | 근거 처분=외부 쓰기` (the
+# shape is a `사전 인가` row's `형태`, carried by the draft check below, not a
+# field of the clause row). Nothing when there is no such answer. Exit 1 on an
+# answer outside those eight, so a draft built on it
 # is refused, not guessed at. Render and verify-subset both build the row
 # through this one function.
 #
@@ -4487,6 +4626,12 @@ rk_clause_disposition_suffix() {
         s="$s | 근거 체크=$v" ;;
       '사람이 확인'|'사람이 확인 — '?*) s="$s | 근거 처분=사람 확인" ;;
       '런 안 사실')  s="$s | 근거 처분=런 안 사실" ;;
+      '외부 조회')   s="$s | 근거 처분=외부 조회" ;;
+      '외부 쓰기 — '?*)
+        v=${a#'외부 쓰기 — '}
+        case "$v" in *' ← '*) return 1 ;; esac
+        case "$s |" in *" | 근거 처분=외부 쓰기 |"*) continue ;; esac
+        s="$s | 근거 처분=외부 쓰기" ;;
       '종단 뒤')     s="$s | 근거 시점=종단 뒤" ;;
       *) return 1 ;;
     esac
@@ -4990,7 +5135,7 @@ EOF
     [ "$cexp" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
       || why="${why:+$why; }종료 절 행이 다릅니다"
   else
-    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·종단 뒤) 밖이거나 서로 맞지 않습니다"
+    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·외부 조회·외부 쓰기 — <형태>·종단 뒤) 밖이거나 서로 맞지 않습니다"
   fi
   # The final draft carries a disposition on every `종료 절` row, on both paths
   # and whatever else was asked: the three `rk_check_manifest` calls each sit
@@ -5328,11 +5473,12 @@ EOF
   # shape it chose, read with the trailing ` ← 기본값` mark taken off as
   # `rk_clause_answer_label` takes it off and up to ` · 변경 범위 `: the changed
   # files follow the shape in the command and are no part of the row's `형태`.
+  # The 「외부 쓰기 — <형태>」 answer covers the row of that shape the same way.
   local prows a5p a5q a77 tail la_key a5x pshape
   prows=$( { MANIFEST="$prev" rk_shape_rows; MANIFEST="$prev" manifest_autoadopt_rows_anywhere; MANIFEST="$prev" manifest_label_ack_rows; } )
   a5p=$(awk -F '\t' '$1 == "5p" { print substr($0, 4) }' "$RK_ASKED")
   a5q=$(awk -F '\t' '$1 == "5q" { print substr($0, 4) }' "$RK_ASKED")
-  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) { v = substr(a, length(p) + 1); i = index(v, " · 변경 범위 "); print (i > 0 ? substr(v, 1, i - 1) : v) } }' "$RK_ASKED")
+  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) { v = substr(a, length(p) + 1); i = index(v, " · 변경 범위 "); print (i > 0 ? substr(v, 1, i - 1) : v) } q = "외부 쓰기 — "; if (index(a, q) == 1) print substr(a, length(q) + 1) }' "$RK_ASKED")
   a77=$(awk -F '\t' '$1 == "7.7 자동채택" { print substr($0, length($1) + 2) }' "$RK_ASKED")
   why=""
   while IFS= read -r row; do
@@ -5874,7 +6020,7 @@ rk_adopt() {
 }
 
 # ---------------------------------------------------------------------------
-# mark-urgent — the one mode that writes: a run's urgency marker.
+# mark-urgent — writes a running run's urgency marker.
 # ---------------------------------------------------------------------------
 # rk_mark_say <판정> <id> [<고지>...] — the verdict line and its notice lines.
 rk_mark_say() {
@@ -5938,6 +6084,7 @@ case "$RK_MODE" in
   detect)           rk_detect ;;
   await)            rk_await ;;
   judge)            rk_judge ;;
+  stub-basis)       rk_stub_basis ;;
   hold)             rk_hold ;;
   verify)           rk_verify ;;
   graph)            rk_graph ;;
