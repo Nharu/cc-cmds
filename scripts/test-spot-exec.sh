@@ -1252,6 +1252,39 @@ done
 export PATH="/w/ctbin:$PATH" AWS_ACCESS_KEY_ID=root-only AWS_SECRET_ACCESS_KEY=root-only
 export SPOT_BUCKET=bucket-t SPOT_PREFIX=role:i-0ct SPOT_REGION=r HOSTQ_TEST_SPOT_KILL_SECS=1
 
+# Prints the pids that have the agent's FIFO open: for reading only with $1 = r,
+# in any way with $1 = any.
+fifo_pids() {
+  local f pid flags
+  for f in /proc/[0-9]*/fd/*; do
+    [ "$f" -ef /run/spot/output.fifo ] || continue
+    pid=${f#/proc/}
+    pid=${pid%%/*}
+    if [ "$1" = r ]; then
+      flags=$(sed -n 's/^flags:[[:space:]]*//p' "/proc/$pid/fdinfo/${f##*/}" 2>/dev/null)
+      [ -n "$flags" ] && [ $((8#$flags & 3)) = 0 ] || continue
+    fi
+    echo "$pid"
+  done | sort -u
+}
+
+# Kills the reader of the output once the command's first line went through.
+kill_reader() {
+  local p
+  until grep -q READER-UP /run/spot/output 2>/dev/null; do sleep 0.1; done
+  for p in $(fifo_pids r); do
+    kill -KILL "$p" && echo "$p" >> "$CT/killed"
+  done
+}
+
+# Keeps a writing end of the FIFO that is not the agent's, and says so.
+hold_fifo() {
+  until [ -p /run/spot/output.fifo ]; do sleep 0.1; done
+  exec 9> /run/spot/output.fifo
+  : > /tmp/ct.held
+  exec sleep infinity
+}
+
 for d in /w/ct/*/; do
   d=${d%/}
   export CT=$d
@@ -1263,8 +1296,25 @@ for d in /w/ct/*/; do
   mkdir -p /run/spot
   : > /tmp/calls
   export SPOT_DEADLINE=$(($(date +%s) + $(cat "$d/left")))
-  bash /w/spot-agent.sh > "$d/log" 2>&1
+  bash /w/spot-agent.sh > "$d/log" 2>&1 &
+  agent=$!
+  hook=""
+  if [ -e "$d/kill-reader" ]; then
+    kill_reader &
+    hook=$!
+  elif [ -e "$d/hold-fifo" ]; then
+    hold_fifo &
+    hook=$!
+  fi
+  wait "$agent"
   echo "$?" > "$d/rc"
+  stat -c '%n %a %U' /run/spot/output /run/spot/output.fifo > "$d/modes" 2>&1 # lint-bash-portability: disable=stat -c
+  fifo_pids any > "$d/fifo-pids"
+  if [ -n "$hook" ]; then
+    kill "$hook" 2>/dev/null
+    wait "$hook" 2>/dev/null
+  fi
+  rm -f /tmp/ct.held
   id -u cc-spot > "$d/uid" 2>/dev/null
   pgrep -u cc-spot > "$d/procs"
   iptables -L OUTPUT -v -n -x > "$d/rules"
@@ -1300,7 +1350,7 @@ ct_abort() {
 }
 
 g_container() {
-  local rc inbox out v n
+  local rc inbox out v n held="출력의 쓰기 쪽이 닫히지 않아 받기를 끊는다"
   # The inbox comes from the executor, so the agent gets the very pack it sends.
   sc ct-source
   go
@@ -1405,12 +1455,54 @@ EOF
 arg=echo
 arg=TEST-RAN
 EOF
+  ct_sc reopen
+  ct_conf 600
+  sed 's,^prepare=.*,prepare=echo p1; echo p2 > /dev/stderr; echo p3; echo p4 | tee /dev/stderr > /dev/null; echo p5,' \
+    "$inbox/request" > "$C/inbox/request"
+  ct_req <<'EOF'
+arg=bash
+arg=-c
+arg=echo%20t1;%20echo%20t2%20>%20/dev/stderr;%20echo%20t3;%20echo%20t4%20|%20tee%20/dev/stderr%20>%20/dev/null;%20echo%20t5
+EOF
+  ct_sc prep-behind
+  ct_conf 120
+  sed 's,^prepare=.*,prepare=(until [ -e go.sig ]; do sleep 0.1; done; echo behind; : > done.sig) \& echo prepared,' \
+    "$inbox/request" > "$C/inbox/request"
+  ct_req <<'EOF'
+arg=bash
+arg=-c
+arg=echo%20before;%20:%20>%20go.sig;%20until%20[%20-e%20done.sig%20];%20do%20sleep%200.1;%20done;%20echo%20after
+EOF
+  ct_sc reader-quiet
+  ct_conf 30
+  : > "$C/kill-reader"
+  ct_req <<'EOF'
+arg=bash
+arg=-c
+arg=echo%20READER-UP;%20exec%20tail%20-f%20/dev/null
+EOF
+  ct_sc reader-zero
+  ct_conf 30
+  : > "$C/kill-reader"
+  ct_req <<'EOF'
+arg=bash
+arg=-c
+arg=trap%20""%20PIPE;%20echo%20READER-UP;%20while%20echo%20x;%20do%20sleep%200.1;%20done%202>%20/dev/null;%20exit%200
+EOF
+  ct_sc writer-held
+  ct_conf 30
+  : > "$C/hold-fifo"
+  ct_req <<'EOF'
+arg=bash
+arg=-c
+arg=until%20[%20-e%20/tmp/ct.held%20];%20do%20sleep%200.1;%20done;%20echo%20w1;%20echo%20w2%20>&2;%20exit%205
+EOF
 
   timed 1800 docker run --rm --init --name "$ct_name" --cap-add NET_ADMIN -e "OWNER=$(id -u):$(id -g)" \
     -v "$work/w:/w" ubuntu:24.04 bash /w/inner.sh > "$work/ct.log" 2>&1
   rc=$?
   [[ "$rc" != 124 ]] || timed 30 docker rm -f "$ct_name" > /dev/null 2>&1
-  if [[ "$rc" != 0 && ! -e "$work/w/ct/prep-share/rc" ]]; then
+  if [[ "$rc" != 0 && ! -e "$work/w/ct/writer-held/rc" ]]; then
     bad "컨테이너 — 패키지를 설치하고 에이전트를 돌린다" "$rc $(cat "$work/w/failed" 2>/dev/null) $(tail -n 10 "$work/ct.log" "$work/w/apt.log" 2>/dev/null)"
     return
   fi
@@ -1437,6 +1529,10 @@ EOF
   chk "컨테이너 — 일반 파일만 가져온다" eq "$(rget artifact)" "made.txt $(echo made | sha)"
   chk "컨테이너 — 조각을 이으면 출력과 같다" eq "$(cat "$C"/outbox/out.* | sha)" "$(sha < "$out")"
   chk "컨테이너 — 끝난 뒤 테스트 사용자의 프로세스가 없다" test ! -s "$C/procs"
+  chk "컨테이너 — 출력 파일은 root 만 열고 FIFO 는 쓰기만 열려 있다" \
+    eq "$(cat "$C/modes")" $'/run/spot/output 600 root\n/run/spot/output.fifo 622 root'
+  chk "컨테이너 — 끝난 뒤 FIFO 를 연 프로세스가 없다" test ! -s "$C/fifo-pids"
+  chk "컨테이너 — 쓰기 쪽이 다른 프로세스에 새지 않는다" eq "$(grep -cF "$held" "$C/log")" 0
   # The front end takes no key it does not know, and every single key once.
   v=$(sed 's/=.*//' "$C/outbox/result" | grep -v -e '^tools$' -e '^artifact$' | tr '\n' ' ')
   chk "컨테이너 — 결과의 키는 계약의 키뿐이다" eq "$v" \
@@ -1464,6 +1560,25 @@ EOF
   ct_abort "컨테이너 — 도구 확인이 실패하면 도구없음" 도구없음
   C="$work/w/ct/bad-pack"
   ct_abort "컨테이너 — 깨진 팩이면 도구없음" 도구없음
+
+  C="$work/w/ct/reopen"
+  out="$C/outbox/output"
+  chk "컨테이너 — 명령이 /dev/stderr 를 다시 열어도 앞뒤 출력이 순서대로 남는다" \
+    eq "$(cat "$out" 2>/dev/null)/$(rget exit)" $'p1\np2\np3\np4\np5\nt1\nt2\nt3\nt4\nt5/0'
+  chk "컨테이너 — 다시 연 출력도 조각을 이으면 출력과 같다" eq "$(cat "$C"/outbox/out.* 2>/dev/null)" "$(cat "$out" 2>/dev/null)"
+  C="$work/w/ct/prep-behind"
+  chk "컨테이너 — 준비 명령이 남긴 프로세스의 출력이 제자리에 담긴다" \
+    eq "$(cat "$C/outbox/output" 2>/dev/null)/$(rget exit)" $'prepared\nbefore\nbehind\nafter/0'
+  for v in reader-quiet reader-zero; do
+    C="$work/w/ct/$v"
+    ct_abort "컨테이너 — 출력을 받는 프로세스가 죽으면 도구없음($v)" 도구없음
+    chk "컨테이너 — 그 프로세스를 테스트가 죽였다($v)" test -s "$C/killed"
+    chk "컨테이너 — 그 뒤 남은 프로세스가 없다($v)" eq "$(cat "$C/procs" "$C/fifo-pids")/$([[ -s "$C/uid" ]] && echo y)" /y
+  done
+  C="$work/w/ct/writer-held"
+  chk "컨테이너 — 남이 쓰기 쪽을 쥐고 있어도 결과와 출력이 올라간다" \
+    eq "$(cat "$C/outbox/output" 2>/dev/null)/$(rget exit)" $'w1\nw2/5'
+  chk "컨테이너 — 쓰기 쪽이 남아 있었다고 로그에 남긴다" grep -qF "$held" "$C/log"
 }
 
 # --- run the groups -----------------------------------------------------------------------------

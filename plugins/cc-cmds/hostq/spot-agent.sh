@@ -22,6 +22,10 @@
 # git in a repository cc-spot owns nor a file below /srv/cc-spot, and reads
 # below it only after all processes of cc-spot are gone.
 #
+# The commands write to a FIFO that a root process copies into the output file.
+# A command that opens /dev/stderr opens its own output again and truncates it
+# when that is a file; a FIFO loses nothing.
+#
 # Test stand-in: HOSTQ_TEST_SPOT_KILL_SECS (30), the seconds between TERM and
 # KILL when a time limit is reached.
 
@@ -39,7 +43,9 @@ SA_ENV=("HOME=$SA_HOME" "USER=$SA_USER" "LOGNAME=$SA_USER"
 SA_KILL=${HOSTQ_TEST_SPOT_KILL_SECS:-30}
 # What is left before the power goes off, for sending the result.
 SA_MARGIN=240
-SA_PUSHER=""
+# Seconds for the FIFO to open, and for its reader to end once it is closed.
+SA_FIFO_WAIT=10
+SA_PUSHER="" SA_READER="" SA_HOLDER=""
 
 sa_msg() { printf 'spot-agent: %s\n' "$*" >&2; }
 
@@ -96,14 +102,61 @@ sa_pusher() {
   done
 }
 
+# Opens the FIFO into the output file and starts sending pieces. 1 when it could
+# not be opened; sa_close then ends what was started.
 sa_push_start() {
+  local t
   [ -z "$SA_PUSHER" ] || return 0
-  : > output
+  : > output || return 1
   # cc-spot cannot reach this path, but a command that opens /dev/stderr opens
-  # this file again through its descriptor.
-  chmod 622 output
+  # the FIFO again through its descriptor and needs the right to write to it.
+  mkfifo -m 622 output.fifo || return 1
+  cat output.fifo >> output &
+  SA_READER=$!
+  # Keeps the reader going between the commands. A process of its own, because
+  # every child of this shell would inherit a descriptor held here.
+  (
+    exec > output.fifo || exit 1
+    : > fifo.open || exit 1
+    exec sleep infinity
+  ) &
+  SA_HOLDER=$!
+  t=$(date +%s)
+  until [ -e fifo.open ]; do
+    kill -0 "$SA_READER" 2>/dev/null && kill -0 "$SA_HOLDER" 2>/dev/null \
+      && [ $(($(date +%s) - t)) -lt "$SA_FIFO_WAIT" ] || return 1
+    sleep 0.1
+  done
   sa_pusher &
   SA_PUSHER=$!
+}
+
+# Ends the processes of cc-spot and closes the FIFO, so that the output file
+# holds everything they wrote. 1 when a process stayed or the reader failed.
+# Does nothing when the FIFO is not open.
+sa_close() {
+  local rc=0 t
+  [ -n "$SA_READER" ] || return 0
+  sa_reap || rc=1
+  if [ -n "$SA_HOLDER" ]; then
+    kill "$SA_HOLDER" 2>/dev/null
+    wait "$SA_HOLDER" 2>/dev/null
+    SA_HOLDER=""
+  fi
+  t=$(date +%s)
+  while kill -0 "$SA_READER" 2>/dev/null; do
+    if [ $(($(date +%s) - t)) -ge "$SA_FIFO_WAIT" ]; then
+      sa_msg "출력의 쓰기 쪽이 닫히지 않아 받기를 끊는다"
+      kill -KILL "$SA_READER" 2>/dev/null
+      wait "$SA_READER" 2>/dev/null
+      SA_READER=""
+      return "$rc"
+    fi
+    sleep 0.1
+  done
+  wait "$SA_READER" 2>/dev/null || rc=1
+  SA_READER=""
+  return "$rc"
 }
 
 # Stops the pusher and sends the rest of the output.
@@ -123,6 +176,7 @@ sa_push_end() {
 # Ends without a result, for reason $1.
 sa_abort() {
   sa_msg "테스트 결과 없이 끝낸다 — $1${2:+ ($2)}"
+  sa_close || sa_msg "출력을 끝까지 받지 못했다"
   sa_push_end || sa_msg "남은 출력을 올리지 못했다"
   printf 'v=1\n사유=%s\nend=v1\n' "$1" > abort
   sa_put abort abort || exit 1
@@ -153,35 +207,56 @@ sa_reap() {
   return 0
 }
 
+# Ends the command whose session leader is $1. The leader is signalled by itself
+# too: without a reader it hangs opening the FIFO, before it has a session.
+sa_cut() {
+  local n
+  kill -TERM -- "-$1" "$1" 2>/dev/null
+  n=$(date +%s)
+  while kill -0 -- "-$1" "$1" 2>/dev/null && [ $(($(date +%s) - n)) -lt "$SA_KILL" ]; do sleep 0.2; done
+  kill -KILL -- "-$1" "$1" 2>/dev/null
+  sa_reap
+  wait "$1" 2>/dev/null
+}
+
 # Runs argv as cc-spot in the clone, in a session of its own, with the fixed
-# environment and the request's variables; its output goes to the output file.
-# SA_RC is its exit status. 1 when it was ended at the limit of $1 seconds.
+# environment and the request's variables; its output goes to the FIFO.
+# SA_RC is its exit status. 1 when it was ended at the limit of $1 seconds, 2
+# when the reader of the FIFO died, which it never does while the FIFO is open.
 sa_run_limited() {
-  local limit=$1 pid start n
+  local limit=$1 pid start
   shift
   start=$(date +%s)
   (
     umask 022
     cd "$SA_WORK" || exit 126
     exec setsid runuser -u "$SA_USER" -- env -i "${SA_ENV[@]}" ${R_ENV[@]+"${R_ENV[@]}"} "$@"
-  ) < /dev/null >> output 2>&1 &
+  ) < /dev/null > output.fifo 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     if [ $(($(date +%s) - start)) -ge "$limit" ]; then
       sa_msg "제한 시간 ${limit}초를 넘겨 끝낸다"
-      kill -TERM -- "-$pid" 2>/dev/null
-      n=$(date +%s)
-      while kill -0 -- "-$pid" 2>/dev/null && [ $(($(date +%s) - n)) -lt "$SA_KILL" ]; do sleep 0.2; done
-      kill -KILL -- "-$pid" 2>/dev/null
-      sa_reap
-      wait "$pid" 2>/dev/null
+      sa_cut "$pid"
       return 1
+    fi
+    if ! kill -0 "$SA_READER" 2>/dev/null; then
+      sa_cut "$pid"
+      return 2
     fi
     sleep 0.5
   done
   wait "$pid"
   SA_RC=$?
-  return 0
+  kill -0 "$SA_READER" 2>/dev/null || return 2
+}
+
+# Gives up when sa_run_limited returned $1 other than 0 for the command named $2.
+sa_ran() {
+  case "$1" in
+    0) ;;
+    1) sa_abort 시간초과 "$2" ;;
+    *) sa_abort 도구없음 "$2 — 출력을 받는 프로세스가 죽었다" ;;
+  esac
 }
 
 # --- 1. inputs ---------------------------------------------------------------------
@@ -322,12 +397,10 @@ if [ "$R_PREPARE" != 없음 ]; then
   # It may run only as long as the test command still gets its whole limit.
   limit=$((SPOT_DEADLINE - $(date +%s) - SA_MARGIN - SA_LIMIT))
   [ "$limit" -gt 0 ] || sa_abort 시간초과 "준비 명령에 쓸 시간이 없다"
-  sa_push_start
-  sa_run_limited "$limit" bash -c "$R_PREPARE" || sa_abort 시간초과 "준비 명령"
-  if [ "$SA_RC" != 0 ]; then
-    sa_reap
-    sa_abort 도구없음 "준비 명령이 $SA_RC 로 끝났다"
-  fi
+  sa_push_start || sa_abort 도구없음 "출력을 받을 FIFO 를 열지 못했다"
+  sa_run_limited "$limit" bash -c "$R_PREPARE"
+  sa_ran "$?" "준비 명령"
+  [ "$SA_RC" = 0 ] || sa_abort 도구없음 "준비 명령이 $SA_RC 로 끝났다"
 fi
 
 # --- 8. the base branch -------------------------------------------------------------------
@@ -341,11 +414,12 @@ fi
 limit=$((SPOT_DEADLINE - $(date +%s) - SA_MARGIN))
 [ "$limit" -le "$SA_LIMIT" ] || limit=$SA_LIMIT
 [ "$limit" -gt 0 ] || sa_abort 시간초과 "테스트 명령에 쓸 시간이 없다"
-sa_push_start
+sa_push_start || sa_abort 도구없음 "출력을 받을 FIFO 를 열지 못했다"
 started=$(date +%s)
-sa_run_limited "$limit" "${R_ARGS[@]}" || sa_abort 시간초과 "테스트 명령"
+sa_run_limited "$limit" "${R_ARGS[@]}"
+sa_ran "$?" "테스트 명령"
 ended=$(date +%s)
-sa_reap || sa_abort 도구없음 "남은 프로세스를 끝내지 못했다"
+sa_close || sa_abort 도구없음 "남은 프로세스를 끝내지 못했거나 출력을 끝까지 받지 못했다"
 
 # --- 12 and 13. files and the result ------------------------------------------------------------
 
