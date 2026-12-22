@@ -15069,8 +15069,9 @@ apply_check_marked() {
 # Lines `<name>\t<value>` on stdout: `점검` (통과·실패·꼴 거부·표지 없음·진입
 # 불일치), on a failure `유형` and `근거`, `미룸` for each deferred path, and
 # `진입` with the entry script's sha256 once it was measured. Status 0 only on
-# `통과`. A refused shape or a missing marker runs nothing; at `pre-apply` an
-# entry script whose bytes differ from <entry sha256> runs nothing either.
+# `통과`. A refused shape or a missing marker runs nothing; at `pre-apply`, and
+# at `kickoff` when <entry sha256> is given, an entry script whose bytes differ
+# from <entry sha256> runs nothing either.
 apply_check() {
   local tree="$1" cmd="$2" stage="$3" pfx="$4" want="${5:-}" sh kind rest file sha res rc
   local verdict ty='' ev='' cls last defer='' dl
@@ -15084,7 +15085,7 @@ apply_check() {
     printf '점검\t표지 없음\n'; return 1
   fi
   sha=$(shasum -a 256 < "$file" | cut -d' ' -f1)
-  if [ "$stage" = "pre-apply" ] && [ "$sha" != "$want" ]; then
+  if { [ "$stage" = "pre-apply" ] || [ -n "$want" ]; } && [ "$sha" != "$want" ]; then
     printf '점검\t진입 불일치\n진입\t%s\n' "$sha"; return 1
   fi
   mkdir -p "$(dirname "$pfx")" 2>/dev/null || true

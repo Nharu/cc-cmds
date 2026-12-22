@@ -452,6 +452,19 @@ check "13 완료 런: 사유 줄은 PR기록없음 과 새 킥오프 입양을 �
   "$(printf '%s\n' "$OUT" | grep -c -x -F "고지${TAB}이전 런의 머지되지 않은 작업(I1 PR 41)은 이어받지 않습니다(PR기록없음) — 이어받으려면 의도를 적어 새 킥오프에서 입양하세요")" "1"
 check "13 완료 런: 사유 줄은 두 고정 줄 사이에 있다" \
   "$(printf '%s\n' "$OUT" | awk -F'\t' '$1 == "고지" { n++; if (index($2, "PR기록없음")) print n }')" "2"
+# Only a head that moved changes the line: the person reviews the pull request
+# or closes it and does the segment again, since a new kickoff would refuse the
+# same head.
+NH13=20261001-a00000f1
+K13_NOANCHOR=1 mk13 "$NH13"
+fx_row 'segment' "id=I1" "상태=완료" "워크트리=$S13_W" "브랜치=$S13_B" "커밋=$S13_H" "PR=41"
+fx_row '원격 판독' "세그먼트=I1" "브랜치=$S13_B" "워크트리 HEAD=$S13_H" "원격 팁=$S13_H" "PR=41" "PR 상태=OPEN" "PR HEAD=$(printf '%040d' 7)"
+fx_row '종료 절' "id=C1" "상태=충족" "근거=픽스처"
+OUT=$(rk_as "s-$NH13" detect --arg '다시')
+check "13 완료 런: PR 머리가 앵커와 다르면 판정은 완료다" "$(col "$OUT" 판정)" "완료"
+check "13 완료 런: HEAD불일치 사유 줄은 PR 을 리뷰해 머지하거나 닫고 다시 하라고 든다" \
+  "$(printf '%s\n' "$OUT" | grep -c -x -F "고지${TAB}이전 런의 머지되지 않은 작업(I1 PR 41)은 이어받지 않습니다(HEAD불일치) — 그 PR 을 직접 리뷰해 머지하거나, PR 을 닫고 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요")" "1"
+hasnt "13 완료 런: HEAD불일치 사유 줄은 새 킥오프 입양을 들지 않는다" "$OUT" "새 킥오프에서 입양하세요"
 # verify-subset: a draft of the done source that takes over nothing is refused,
 # and the same render answered `이어받기` passes (the refusal is not vacuous).
 use13 "$FW" "$FB" "$FH"
@@ -826,6 +839,17 @@ mk13n() {
   printf '[]\n' > "$GH13/list.$(printf '%s' "$b" | tr '/' '_')"
   S13_W=$w; S13_B=$b; S13_H=$h; S13_RD=$FX_RUN_DIR
 }
+# A done run whose pull-request-less segment moved on the remote has no pull
+# request to review: the line says to do the segment again.
+NX13=20261001-a000001f
+mk13n "$NX13"
+fx_row 'segment' "id=I1" "상태=완료" "워크트리=$S13_W" "브랜치=$S13_B" "커밋=$S13_H"
+fx_row '원격 판독' "세그먼트=I1" "브랜치=$S13_B" "워크트리 HEAD=$S13_H" "원격 팁=$(printf '%040d' 7)" "PR=없음" "PR 상태=없음" "PR HEAD=없음"
+fx_row '종료 절' "id=C1" "상태=충족" "근거=픽스처"
+OUT=$(rk_as "s-$NX13" detect --arg '다시')
+check "13 완료 런: PR 없는 세그먼트의 원격 팁이 다르면 판정은 완료다" "$(col "$OUT" 판정)" "완료"
+check "13 완료 런: PR 없는 HEAD불일치 사유 줄은 새 킥오프로 다시 하라고 든다" \
+  "$(printf '%s\n' "$OUT" | grep -c -x -F "고지${TAB}이전 런의 머지되지 않은 작업(I1 PR 없음)은 이어받지 않습니다(HEAD불일치) — 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요")" "1"
 NP13=20261001-a0000018
 mk13n "$NP13"; gh13
 NPW=$S13_W; NPB=$S13_B; NPH=$S13_H; NPRD=$S13_RD
@@ -1199,10 +1223,12 @@ has "13 머지 입양 사람: 입양 검사의 사유가 머지 입양 대상의
 # taken over. The draft then leaves I1 and I3 without an adoption row, which
 # the driver's manifest check refuses, so `입양` fails on both paths here,
 # before 7.8 would close the source in favour of a run the driver refuses.
+# Its manifest carries `설계 문서 전체 sha256: (해당 없음)` as a real manifest
+# with no document does, so the seat path's grant block matches the draft.
 PLAN13M_SAVE=$PLAN13M
 PLAN13M='{ "steps": [ { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "I2", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "I3", "skill": "implement", "summary": "구현", "depends_on": [] }, { "id": "R1", "skill": "review", "summary": "리뷰", "depends_on": ["I1", "I2", "I3"] } ] }'
 S13M7=20261001-a00000d7
-mk13m "$S13M7" open I1=done I2
+P_DOCSHA='(해당 없음)' mk13m "$S13M7" open I1=done I2
 PLAN13M=$PLAN13M_SAVE
 a13 "$S13M7"
 check "13 머지 입양 셋: 의무를 마친 I1 은 줄이 없고 I2 만 후보다" "$(md13m)" \
@@ -1217,6 +1243,9 @@ has "13 머지 입양 셋 사람: 입양 검사의 사유가 드라이버 매니
   "$(printf '%s\n' "$out" | awk -F'\t' '$1 == "검사" && $2 == "입양" { print $4 }')" "입양 행 없는 구현 단계가 2개입니다"
 SL_DOC='(없음)' SL_DOCSHA='(해당 없음)' SL_ASKED= seat_link "$S13M7" 20261002-b00000d5
 check "13 머지 입양 셋 좌석: 같은 초안을 좌석 경로도 verify-subset 에서 거절한다" "$SL_RC/$SL_VS" "0/실패"
+check "13 머지 입양 셋 좌석: 실패한 검사는 입양 하나다" "$SL_VSN" "입양"
+SL_DOC='(없음)' SL_DOCSHA='(해당 없음)' SL_ASKED= seat_link "$S13M7" 20261002-b00000d6 --no-adopt
+check "13 머지 입양 셋 좌석: 입양 없이 다시 그린 --no-adopt 초안은 통과한다" "$SL_RC/$SL_VS/$(grep -c -e '^- `머지 입양`' -e '^- `세그먼트 입양`' "$SL_OUT" || true)" "0/통과/0"
 rm -f "$GH13/view.7" "$GH13/view.8"
 unset -f pr13m mk13m view13m md13m
 unset PLAN13M M13M H13M F13M S13M S13M2 S13M3 S13M4 S13M5 S13M6 S13M7 S13M8 PLAN13M_SAVE
