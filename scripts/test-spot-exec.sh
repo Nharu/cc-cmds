@@ -759,6 +759,50 @@ g_launch() {
   fin "기동 요청 중 신호가 오고 응답을 읽지 못하면 중단과 확정 -" 중단 중단 -
 }
 
+# Puts a stand-in for program $1 before the real one. Standard input is its
+# body; the real program runs after it, unless the body ends the stand-in.
+stand_in() {
+  mkdir -p "$S/bin"
+  { echo '#!/usr/bin/env bash'; cat; printf 'exec "%s" "$@"\n' "$(command -v "$1")"; } > "$S/bin/$1"
+  chmod +x "$S/bin/$1"
+}
+
+# A signal from the terminal reaches the whole process group, so also the
+# subshell that is making a value for the usage record.
+g_signal() {
+  sc int-launch-time
+  stand_in date <<EOF
+if [ -s "$E/$(rid run)/fleet" ] && mkdir "$S/hit" 2>/dev/null; then kill -INT 0; fi
+EOF
+  HOSTQ_TEST_SPOT_NOW="" PATH="$S/bin:$PATH" go_bg
+  join "$PID"
+  chk "기동 시각을 읽는 중에 INT 가 왔다" test -d "$S/hit"
+  fin "기동 시각을 읽는 중에 INT 가 와도 꼴이 맞는 줄로 중단" 중단 중단 '*'
+  chk "기동 시각을 읽는 중의 INT 뒤에도 다음 요청을 받는다" env HOSTQ_TEST_SPOT_NOW= bash "$EX" ready
+
+  sc int-price
+  stand_in awk <<EOF
+case "\$*" in *p=0.082100*) if mkdir "$S/hit" 2>/dev/null; then kill -INT 0; fi ;; esac
+EOF
+  PATH="$S/bin:$PATH" go_bg
+  join "$PID"
+  chk "가격을 바꾸는 중에 INT 가 왔다" test -d "$S/hit"
+  fin "가격을 바꾸는 중에 INT 가 와도 꼴이 맞는 줄로 중단" 중단 중단 0.0000
+  chk "가격을 바꾸는 중의 INT 가 가격을 지우지 않는다" eq "$(ulines | cut -f 8 | tr '\n' ' ')" "0.1000 0.0821 0.0821 "
+  chk "가격을 바꾸는 중의 INT 뒤에도 다음 요청을 받는다" bash "$EX" ready
+
+  # A line the reader would refuse is never written, whatever made it.
+  sc bad-clock
+  stand_in date <<'EOF'
+echo x
+exit 0
+EOF
+  HOSTQ_TEST_SPOT_NOW="" PATH="$S/bin:$PATH" go
+  fin "읽는 쪽이 거절할 줄은 쓰지 않고 상한" 상한 none -
+  chk "읽는 쪽이 거절할 줄은 어느 파일에도 남지 않는다" eq "$(cat "$U"/*.tsv 2>/dev/null)" ""
+  chk "줄을 쓰지 못하면 AWS 를 부르지 않는다" no_calls
+}
+
 g_send() {
   local v min want
   sc order
@@ -1414,7 +1458,7 @@ EOF
 
 # --- run the groups -----------------------------------------------------------------------------
 
-all_groups="container settings request record lock fleet_auth fleet_conf launch send result ends deadline sweep"
+all_groups="container settings request record lock fleet_auth fleet_conf launch signal send result ends deadline sweep"
 groups=${CC_SPOT_EXEC_GROUPS:-$all_groups}
 par=5
 

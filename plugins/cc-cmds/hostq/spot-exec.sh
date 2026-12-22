@@ -133,6 +133,26 @@ sx_on_signal() {
   [ -n "$SX_SIG" ] || SX_SIG=$1
 }
 
+# Puts the output of command $2... into variable $1; 1 when there is none. A
+# signal this process only notes would end the subshell of a plain $(...) and
+# leave the value empty, so the subshell ignores it; one that comes before the
+# subshell does so is answered by running the command again.
+sx_val() {
+  local sx_name=$1 sx_out="" sx_n
+  shift
+  for sx_n in 1 2 3; do
+    if sx_out=$(trap '' INT TERM HUP; "$@") && [ -n "$sx_out" ]; then break; fi
+    sx_out=""
+  done
+  printf -v "$sx_name" '%s' "$sx_out"
+  [ -n "$sx_out" ]
+}
+
+# USD $1 with four decimals.
+sx_usd4() {
+  LC_ALL=C awk -v p="$1" 'BEGIN { printf "%.4f", p }'
+}
+
 # --- this Mac ------------------------------------------------------------------
 
 sx_tools_ok() {
@@ -221,7 +241,7 @@ sx_conf_load() {
     u = p * m / 60 * 10000; r = int(u); if (u - r > 0.000001) r++
     printf "%.4f", r / 10000
   }')
-  C_PRICE4=$(LC_ALL=C awk -v p="$C_PRICE" 'BEGIN { printf "%.4f", p }')
+  C_PRICE4=$(sx_usd4 "$C_PRICE")
   return 0
 }
 
@@ -336,12 +356,19 @@ sx_unlock() {
 
 # --- the usage record --------------------------------------------------------------
 
-# 0 when file $1 is empty, absent or ends with a newline.
-sx_ends_clean() {
-  [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1" 2>/dev/null)" ]
+# The last byte of file $1 with an x after it, which keeps a newline.
+sx_last_byte() {
+  tail -c 1 "$1" 2>/dev/null && printf x
 }
 
-# Checks usage file $1 and prints `S<TAB><sum in 1/10000 USD>` and, for every
+# 0 when file $1 is empty, absent or ends with a newline.
+sx_ends_clean() {
+  local last
+  [ -s "$1" ] || return 0
+  sx_val last sx_last_byte "$1" && [ "$last" = "${NL}x" ]
+}
+
+# Checks usage file $1 (- for standard input) and prints `S<TAB><sum in 1/10000 USD>` and, for every
 # run whose last state is open, `O<TAB><line>`. 1 when a line is malformed.
 sx_usage_file() {
   LC_ALL=C awk -F '\t' '
@@ -401,12 +428,14 @@ sx_usage_load() {
   local m prev f out line y mm
   SX_SUM=0
   SX_OPEN=""
-  SX_READ_AT=$(sx_now)
-  m=$(sx_utc "$SX_READ_AT")
+  if ! sx_val SX_READ_AT sx_now || ! sx_val m sx_utc "$SX_READ_AT"; then
+    sx_msg "지금 시각을 읽지 못했다"
+    return 1
+  fi
   m=${m%% *}
   y=${m%??}
   mm=$((10#${m#????}))
-  if [ "$mm" = 1 ]; then prev="$((10#$y - 1))12"; else prev=$(printf '%s%02d' "$y" "$((mm - 1))"); fi
+  if [ "$mm" = 1 ]; then prev="$((10#$y - 1))12"; else printf -v prev '%s%02d' "$y" "$((mm - 1))"; fi
   SX_MONTH=$m
   if [ -e "$SX_USAGE" ] && { [ ! -d "$SX_USAGE" ] || [ ! -r "$SX_USAGE" ] || [ ! -x "$SX_USAGE" ]; }; then
     sx_msg "사용 기록 디렉터리를 읽을 수 없다 — $SX_USAGE"
@@ -436,13 +465,12 @@ EOF
   return 0
 }
 
-# Counts the open runs into SX_COUNT: those whose executor lives or whose
-# instance may still. The others go to SX_LOST.
+# Counts the open runs of the reading above into SX_COUNT: those whose executor
+# lives or whose instance may still. The others go to SX_LOST.
 sx_usage_count() {
-  local now line m v id repo iid kind start rest
+  local now=$SX_READ_AT line m v id repo iid kind start rest
   SX_COUNT=0
   SX_LOST=""
-  now=$(sx_now)
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     IFS=$T read -r m v id repo iid kind start rest <<EOF
@@ -474,10 +502,15 @@ sx_usage_room() {
 }
 
 # Adds line $2 to usage file $1 in one write. A file that does not end with a
-# newline gets nothing, so a broken line stays where a person will find it.
+# newline gets nothing, so a broken line stays where a person will find it. A
+# line the reader would refuse is not written: it would stop every later run.
 sx_append() {
   if ! sx_ends_clean "$1"; then
     sx_msg "사용 기록이 줄바꿈 없이 끝나 줄을 덧붙이지 않는다 — $1"
+    return 1
+  fi
+  if ! printf '%s\n' "$2" | sx_usage_file - > /dev/null 2>&1; then
+    sx_msg "꼴이 틀린 줄을 사용 기록에 쓰지 않는다 — $1"
     return 1
   fi
   if ! { printf '%s\n' "$2" >> "$1"; } 2>/dev/null; then
@@ -486,17 +519,18 @@ sx_append() {
   fi
 }
 
-# This run's line: end time $1, settled USD $2, state $3.
+# Puts this run's line into SX_ROW: end time $1, settled USD $2, state $3.
 sx_row() {
-  printf 'v1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
+  printf -v SX_ROW 'v1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
     "$SX_ID" "$R_REPO" "${SX_IID:--}" "$SX_KIND" "$SX_START" "$1" "$SX_HOURLY" "$C_RESERVE" "$2" "$3"
 }
 
 # Records a later line of this run under the lock. A failure is reported and
 # nothing more: the open line left behind is closed by a later run.
 sx_record() {
+  sx_row "$1" "$2" "$3"
   if sx_lock; then
-    sx_append "$SX_FILE" "$(sx_row "$1" "$2" "$3")" && { sx_unlock; return 0; }
+    sx_append "$SX_FILE" "$SX_ROW" && { sx_unlock; return 0; }
     sx_unlock
   fi
   sx_msg "사용 기록에 $3 줄을 남기지 못했다"
@@ -684,17 +718,17 @@ sx_request_load() {
 
 # Reserves this run in the usage record. 1 with SX_REASON when it may not run.
 sx_reserve() {
-  local line m rest row
+  local line m v id repo iid kind start end hourly reserved rest
   SX_REASON=상한
   sx_lock || return 1
   sx_usage_load 0 || return 1
   sx_usage_count
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    m=${line%%"$T"*}
-    rest=${line#*"$T"}
-    row=$(printf '%s\n' "$rest" | LC_ALL=C awk 'BEGIN { FS = OFS = "\t" } { $7 = "-"; $10 = "-"; $11 = "유실"; print }')
-    sx_append "$SX_USAGE/$m.tsv" "$row" || return 1
+    IFS=$T read -r m v id repo iid kind start end hourly reserved rest <<EOF
+$line
+EOF
+    sx_append "$SX_USAGE/$m.tsv" "$v$T$id$T$repo$T$iid$T$kind$T$start$T-$T$hourly$T$reserved$T-${T}유실" || return 1
   done <<EOF
 $SX_LOST
 EOF
@@ -704,9 +738,9 @@ EOF
   # to name the same month.
   SX_START=$SX_READ_AT
   SX_FILE="$SX_USAGE/$SX_MONTH.tsv"
-  row=$(sx_row - - 예약)
-  sx_put "$SX_DIR/month" "$SX_MONTH$NL$row$NL" || return 1
-  sx_append "$SX_FILE" "$row" || return 1
+  sx_row - - 예약
+  sx_put "$SX_DIR/month" "$SX_MONTH$NL$SX_ROW$NL" || return 1
+  sx_append "$SX_FILE" "$SX_ROW" || return 1
   SX_RESERVED=1
   sx_unlock
 }
@@ -804,7 +838,7 @@ sx_launch() {
     --launch-template-configs "[{\"LaunchTemplateSpecification\":{\"LaunchTemplateId\":\"$C_TEMPLATE\",\"Version\":\"\$Default\"},\"Overrides\":[$over]}]" \
     --query "[['fleet',FleetId],Instances[].['instance',InstanceType,join(' ',InstanceIds)],Errors[].['error',ErrorCode]]" \
     --output text; then
-    SX_LAUNCHED=$(sx_now)
+    sx_val SX_LAUNCHED sx_now || SX_LAUNCHED=$SX_START
     while IFS=$T read -r kind a b; do
       case "$kind" in
         fleet) got=1 ;;
@@ -870,8 +904,8 @@ sx_record_launch() {
       done < "$SX_DIR/aws.out"
     fi
   fi
-  if [ -n "$usd" ]; then
-    SX_HOURLY=$(LC_ALL=C awk -v p="$usd" 'BEGIN { printf "%.4f", p }')
+  if [ -n "$usd" ] && sx_val usd sx_usd4 "$usd"; then
+    SX_HOURLY=$usd
   else
     sx_msg "스팟 가격을 읽지 못해 상한 가격으로 센다"
   fi
