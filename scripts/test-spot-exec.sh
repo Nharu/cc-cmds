@@ -932,6 +932,17 @@ EOF
   fin "가져올 파일이 있는 결과를 받는다" -:0 완료 0.0000
   chk "가져온 파일이 결과 디렉터리에 있다" eq "$(cat "$S/run/result/artifact/dir/f.txt" 2>/dev/null)" art
 
+  sc artifact-dot
+  mkreq run
+  agent <<'EOF'
+mkdir -p "$OUT/artifact/dir"
+echo art > "$OUT/artifact/dir/f.txt"
+RES_ARTIFACT="./dir//f.txt $(sha < "$OUT/artifact/dir/f.txt")" result 0
+EOF
+  go
+  fin "./ 와 // 가 든 경로의 결과를 받는다" -:0 완료 0.0000
+  chk "그 파일이 결과 디렉터리에 있다" eq "$(cat "$S/run/result/artifact/./dir//f.txt" 2>/dev/null)" art
+
   while IFS='|' read -r n v; do
     sc "refuse-$n"
     echo "$v" | agent
@@ -949,6 +960,7 @@ EOF
 8|RES_ARTIFACT="/etc/x 00" result 0
 9|RES_ARTIFACT="a/../b 00" result 0
 10|RES_ARTIFACT=" 00" result 0
+11|RES_ARTIFACT="dir/ 00" result 0
 EOF
 
   sc get-fail
@@ -1360,7 +1372,7 @@ g_container() {
     return
   fi
 
-  if ! command -v docker > /dev/null 2>&1 || ! HOME="$real_home" timed 60 docker info > /dev/null 2>&1; then
+  if ! command -v docker > /dev/null 2>&1 || ! HOME="$real_home" timed 30 docker info > /dev/null 2>&1; then
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
       bad "컨테이너 — CI 에서는 Docker 가 돌아야 한다"
     else
@@ -1407,8 +1419,12 @@ EOF
   ct_req <<'EOF'
 env=FOO=a b
 artifact=made.txt
+artifact=./made.txt
+artifact=.//made.txt
+artifact=./link.txt
 artifact=link.txt
 artifact=ldir/b.txt
+artifact=ldir//b.txt
 artifact=missing.txt
 arg=bash
 arg=-c
@@ -1526,7 +1542,9 @@ EOF
   chk "컨테이너 — 결과의 이미지와 도구 줄이 맞다" eq "$(rget image)/$(rget tools | tr '\n' ',')" \
     "ubuntu2404 $AMI/bash=GNU bash, version 5.2,docker daemon=running,"
   chk "컨테이너 — 요청과 출력의 sha256 이 맞다" eq "$(rget request_sha256) $(rget output_sha256)" "$(sha < "$C/inbox/request") $(sha < "$out")"
-  chk "컨테이너 — 일반 파일만 가져온다" eq "$(rget artifact)" "made.txt $(echo made | sha)"
+  v=$(echo made | sha)
+  chk "컨테이너 — 일반 파일만 가져오고 ./ 와 // 가 든 경로도 받는다" eq "$(rget artifact)" \
+    "made.txt $v"$'\n'"./made.txt $v"$'\n'".//made.txt $v"
   chk "컨테이너 — 조각을 이으면 출력과 같다" eq "$(cat "$C"/outbox/out.* | sha)" "$(sha < "$out")"
   chk "컨테이너 — 끝난 뒤 테스트 사용자의 프로세스가 없다" test ! -s "$C/procs"
   chk "컨테이너 — 출력 파일은 root 만 열고 FIFO 는 쓰기만 열려 있다" \

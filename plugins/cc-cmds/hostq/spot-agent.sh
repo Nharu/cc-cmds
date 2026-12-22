@@ -424,14 +424,16 @@ sa_close || sa_abort 도구없음 "남은 프로세스를 끝내지 못했거나
 # --- 12 and 13. files and the result ------------------------------------------------------------
 
 # 0 when path $2 under directory $1 is a regular file reached through no
-# symbolic link.
+# symbolic link. Empty and `.` components are passed over, as the front end does.
 sa_plain_under() {
   local p=$1 rest=$2 comp
-  case "/$rest/" in *//*|*/../*|*/./*) return 1 ;; esac
+  case "$rest" in ''|/*|*/) return 1 ;; esac
+  case "/$rest/" in */../*) return 1 ;; esac
   [ -d "$p" ] && [ ! -L "$p" ] || return 1
   while [ -n "$rest" ]; do
     comp=${rest%%/*}
     if [ "$comp" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi
+    [ -n "$comp" ] || continue
     p="$p/$comp"
     [ ! -L "$p" ] || return 1
   done
