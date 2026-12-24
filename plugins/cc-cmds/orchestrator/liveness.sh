@@ -4516,12 +4516,20 @@ cc_run_liveness() {
 cc__manifest_deadline_into() {
   # cc__manifest_deadline_into <var> <manifest> — the value of the first
   # `**벽시계 마감**: ` line of the manifest's `## 인가` section, or empty: the
-  # rule of `manifest_field` in `run.sh`, which this file does not source.
-  printf -v "$1" '%s' "$(LC_ALL=C awk -v p='**벽시계 마감**: ' '
-    $0 == "## 인가" { inb = 1; next }
-    inb && /^## / { exit }
-    inb && index($0, p) == 1 { print substr($0, length(p) + 1); exit }
-  ' 2>/dev/null < "$2" || true)"
+  # rule of `manifest_field` in `run.sh`, which this file does not source. The
+  # lines are read by the shell itself: the gate asks this on every call, and it
+  # forks nothing.
+  local __md_l="" __md_in=0 __md_v=""
+  while IFS= read -r __md_l || [ -n "$__md_l" ]; do
+    case "$__md_l" in
+      '## 인가') __md_in=1 ;;
+      '## '*) [ "$__md_in" = 0 ] || break ;;
+      '**벽시계 마감**: '*)
+        [ "$__md_in" = 1 ] || continue
+        __md_v=${__md_l#'**벽시계 마감**: '}; break ;;
+    esac
+  done 2>/dev/null < "$2"
+  printf -v "$1" '%s' "$__md_v"
 }
 
 cc__launch_shift_into() {
