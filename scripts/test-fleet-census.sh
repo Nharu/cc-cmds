@@ -196,6 +196,20 @@ case "$(cat "$WORK/out")" in
   "cc-fleet-census v1$TAB"[1-9]*) ok '--now 가 없으면 지금 시각' ;;
   *) bad '--now 가 없으면 지금 시각' "관측 '$(cat "$WORK/out")'" ;;
 esac
+# A `date` that gives no time: there is no census, whatever it printed.
+mkdir "$WORK/baddate"
+no_date() {
+  # no_date <name> <body of the date stub>
+  printf '#!/bin/sh\n%s\n' "$2" > "$WORK/baddate/date"; chmod +x "$WORK/baddate/date"
+  PATH="$WORK/baddate:$PATH" census
+  check "$1 — 종료 1 이고 표준 출력이 빔" "$RC:$(cat "$WORK/out")" 1:
+  check "$1 — 표준 오류 한 줄" "$(grep -c . "$WORK/err")" 1
+}
+no_date 'date 실패' 'exit 1'
+no_date 'date 가 정수가 아닌 값을 냄' 'echo soon'
+no_date 'date 가 빈 값을 냄' 'exit 0'
+PATH="$WORK/baddate:$PATH" census --now "$NOW"
+check '--now 를 넘기면 지금 시각을 읽지 않음' "$RC:$(head -1 "$WORK/out")" "0:cc-fleet-census v1${TAB}$NOW"
 refuses() {
   # refuses <name> <want rc> <arg>...
   local name="$1" want="$2"; shift 2
@@ -220,6 +234,15 @@ check '넘긴 now 가 같은 마감을 지나면 닫음' "$(judged 20260103-cccc
   "죽음 1797120000 닫음 $DOCS/20260103-cccccccc.plan.md"
 check '마감이 시각이 아닌 런은 늦은 now 에서도 판독불가' "$(field 20260103-aaaaaaaa 6)" 판독불가
 check '마감이 없음인 런은 늦은 now 에서도 판독불가' "$(field 20260103-bbbbbbbb 6)" 판독불가
+
+# The same dead run a minute on either side of its deadline, so a census that
+# dropped `--now` or the deadline's exit code could not pass both.
+census --now $((1797120000 - 60))
+check '마감 60초 전의 now 는 마감전' "$(field 20260103-cccccccc 6)" 마감전
+check '마감 60초 전에도 마감을 읽지 못한 런은 판독불가' "$(field 20260103-aaaaaaaa 6)" 판독불가
+census --now $((1797120000 + 60))
+check '마감 60초 뒤의 now 는 닫음' "$(field 20260103-cccccccc 6)" 닫음
+check '마감 60초 뒤에도 마감을 읽지 못한 런은 판독불가' "$(field 20260103-aaaaaaaa 6)" 판독불가
 
 # --- 행을 깨는 이름 --------------------------------------------------------
 mkdir "$WORK/odd" "$WORK/odd/a${TAB}b" "$WORK/odd/plain"
