@@ -46785,6 +46785,7 @@ cx_fx RQXA '- `종료 절` | id=D1 | 문면=분리 실행이 끝까지 돈다' \
            '- `종료 절` | id=D8 | 문면=실행기가 신호를 받는다' \
            '- `종료 절` | id=D9 | 문면=거두기를 부르는 읽기' \
            '- `종료 절` | id=D12 | 문면=큐 대기 뒤의 분리 실행' \
+           '- `종료 절` | id=D13 | 문면=기동을 기다린 런의 분리 시한' \
            '- `사전 인가` | 형태=sh scripts/qx-run.sh | 사유=분리 실행 확인' \
            '- `사전 인가` | 형태=sh scripts/qx-q.sh | 사유=큐 대기 뒤 명령' \
            '- `사전 인가` | 형태=sh scripts/qx-w.sh | 사유=쓰기 표면의 분리 거절'
@@ -46907,6 +46908,27 @@ case "$rc|$(cx_nof '종료 절 분리 시작' D5)|$(cx_nof '종료 절 실행' D
   "3|0|0|"*"a detached execution buys nothing"*) ok "34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다" ;;
   *) bad "34qx: 마감에 깎인 시한이 전경 시한 이하면 분리 실행은 3 이고 행이 없다" "rc=$rc $msg" ;;
 esac
+# The same near deadline on a run that waited 10000 seconds to be launched: the
+# launch record moves the deadline by that much, and the limit is cut to it.
+qx_dl=$(( $(date +%s) + 700 ))
+qx_deadline "$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime($ARGV[0]))' "$qx_dl")"
+printf 'schema=cc-run-launch v1\nauthorized_at=2026-01-01T00:00:00Z\nlaunched_at=2026-01-01T02:46:40Z\nshift_s=10000\nclass=무인\n' \
+  > "$CAP_DIR/launch"
+check "34qx: 유효 마감은 매니페스트 마감에 기동을 기다린 시간을 더한 값이다" \
+  "$( cd "$WT" && CC_GATE_SOURCE_ONLY=1 bash -c '. "$1" </dev/null >/dev/null 2>&1; RUN_DIR=$2; MANIFEST=$3; gate_deadline_epoch_into e; printf "%s" "$e"' _ "$GATE" "$CAP_DIR" "$CAP_NM" )" \
+  "$((qx_dl + 10000))"
+: > "$QX_STORE/release-D13"
+cx_exec D13 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D13
+qx_lim=$(row_field "$(cx_of '종료 절 분리 시작' D13 | tail -1)" '시한')
+case "$rc|$qx_lim" in
+  "0|"|"0|"*[!0-9]*) qx_lim_ok=아니오 ;;
+  "0|"*) if [ "$qx_lim" -le 10400 ] && [ "$qx_lim" -gt 9000 ]; then qx_lim_ok=예; else qx_lim_ok=아니오; fi ;;
+  *) qx_lim_ok=아니오 ;;
+esac
+check "34qx: 기동을 기다린 런의 분리 시한은 밀린 마감에서 300 초를 뺀 만큼이다" "$qx_lim_ok" "예"
+[ "$qx_lim_ok" = 예 ] || printf '  34qx: rc=%s 시한=%s %s\n' "$rc" "$qx_lim" "$msg"
+wait_until qx_settled D13 1 || bad "34qx: 기동을 기다린 런의 분리 실행의 끝" "공용 상한 안에 결과 행이 서지 않았다"
+rm -f "$CAP_DIR/launch"
 qx_deadline "$QX_DL0"
 : > "$QX_STORE/release-D5"
 cx_exec D5 워크트리쓰기 -- 분리=예 sh scripts/qx-run.sh D5
@@ -51021,7 +51043,7 @@ CAP_STUB="$RJ_CAP_STUB_SAVE"; RL_SEAT="$RJ_RL_SEAT_SAVE"
 rm -rf "$RJ_F"
 
 # --- 34w. 계정 이전 — 좌석 레인이 한도에 닿은 런에서 좌석의 실제 router-shift ---------
-# --- section: 34w | group: cone | covers: act, gate_launch_shift, gate_failover_judge, gate_failover_moved_shift, gate_relay_reentry_allowed, gate_relay_reset_set, route_gather_context, route_classify, run_failover_allowed | needs: 34e | anchors: 34w: 계정 이전 픽스처의 세그먼트 행이 기록된다, 34w: 좌석 레인이 한도인 런의 router-shift 는 여유 계정의 설정 디렉터리에서 교대를 띄운다, 34w: 계정 이전 행이 교대 기동 앞에 이전 으로 서고 소진 계정을 후보에 싣는다, 34w: 교대 기동 행의 레인은 고른 계정의 레인이고 한도 해제 행은 없다 ---
+# --- section: 34w | group: cone | covers: act, gate_launch_shift, gate_failover_judge, gate_failover_moved_shift, gate_relay_reentry_allowed, gate_relay_reset_set, route_gather_context, route_classify, run_failover_allowed | needs: 34e | anchors: 34w: 계정 이전 픽스처의 세그먼트 행이 기록된다, 34w: 좌석 레인이 한도인 런의 router-shift 는 여유 계정의 설정 디렉터리에서 교대를 띄운다, 34w: 계정 이전 행이 교대 기동 앞에 이전 으로 서고 소진 계정을 후보에 싣는다, 34w: 교대 기동 행의 레인은 고른 계정의 레인이고 한도 해제 행은 없다, 34w: 새 런의 첫 호출은 고정 사본으로 넘어간 뒤 기동 기록을 쓴다 ---
 #
 # 좌석 레인이 다섯 시간 한도에 닿고, 사람이 허용한 두 계정 가운데 하나는 주간 한도에,
 # 다른 하나는 여유가 있는 런이다. 판정은 손으로 쓴 문맥이 아니라 실제 라우터가 런
@@ -51081,6 +51103,16 @@ fk_launches() { { cap_rows '교대 기동' | grep -c . || true; } | tr -d ' '; }
 fk_deadline() {  # fk_deadline <마감 값> — 매니페스트의 벽시계 마감을 바꾼다
   sed "s/^\*\*벽시계 마감\*\*: .*/**벽시계 마감**: $1/" "$CAP_NM" > "$CAP_NM.new" && mv "$CAP_NM.new" "$CAP_NM"
 }
+# 새 런의 첫 호출. 고정이 런 디렉터리를 먼저 만들고 남은 일은 사본이 하므로, 「새 런」이라는
+# 답은 사본으로 넘어가는 호출이 넘겨준다. 이 스위트가 꺼 둔 고정을 이 호출에서만 켠다.
+cap_fx_new RFOPIN
+rm -rf "$CAP_DIR"
+( unset CC_GATE_PIN_DISABLE
+  cap_snap "$FK_SEAT" '' >/dev/null )
+check "34w: 새 런의 첫 호출은 고정 사본으로 넘어간 뒤 기동 기록을 쓴다" \
+  "$( [ -f "$CAP_DIR/plugin-pin" ] && [ -f "$CAP_DIR/plugin/cc-cmds/orchestrator/gate.sh" ] && printf 고정됨 || printf 고정없음 )|$(sed -n '1p' "$CAP_DIR/launch" 2>/dev/null)" \
+  "고정됨|schema=cc-run-launch v1"
+
 fk_new RFO1 u-a u-b
 check "34w: 계정 이전 픽스처의 세그먼트 행이 기록된다" "$rc" "0"
 fk_usage
@@ -51782,7 +51814,7 @@ case "$msg" in
 esac
 
 # --- 38-5c. 마감이 지났는데 아무도 끝내지 않은 런 — end-overdue ----------------
-# --- section: 38-5c | group: sb | covers: act | anchors: 5c: 살아 있는 구동기가 없으면 해당없음 종료 행을 한 번 쓴다, 5c: 진전 축이 없는 살아 있는 라우터는 마감 으로 끝난다, 5c: 진전 축이 선언된 살아 있는 라우터에는 아무것도 쓰지 않는다, 5c: 표지의 pid 가 죽은 고정 그래프 런은 해당없음 이다, 5c: 살아 있는 고정 그래프 런은 마감 이다, 5c: 표면 이동 행만 있는 런에는 아무것도 쓰지 않는다 ---
+# --- section: 38-5c | group: sb | covers: act, gate_main, gate_past_deadline | anchors: 5c: 런 디렉터리를 만든 첫 호출이 기동 기록 다섯 줄을 쓴다, 5c: 기다린 시간만큼 밀린 마감이 앞에 있으면 아무것도 쓰지 않는다, 5c: 살아 있는 _direct 표지의 런은 마감 이다, 5c: 살아 있는 구동기가 없으면 해당없음 종료 행을 한 번 쓴다, 5c: 진전 축이 없는 살아 있는 라우터는 마감 으로 끝난다, 5c: 진전 축이 선언된 살아 있는 라우터에는 아무것도 쓰지 않는다, 5c: 표지의 pid 가 죽은 고정 그래프 런은 해당없음 이다, 5c: 살아 있는 고정 그래프 런은 마감 이다, 5c: 표면 이동 행만 있는 런에는 아무것도 쓰지 않는다 ---
 #
 # 마감 갈래는 그 뒤에 act 나 exec 가 하나라도 와야 발화한다. 마감 직전에 구동기가
 # 멈춘 런은 그 호출이 영영 오지 않아 종료 토큰 없이 남는다 — end-overdue 는 바깥에서
@@ -51846,6 +51878,114 @@ sc_new '5c 다른 런 표지만'
 printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "다른-런" > "$SC_PACE/busy/other.$$"
 sc_overdue
 check "5c: 다른 런의 살아 있는 표지는 이 런을 살려 두지 않는다" "$(sc_ends 해당없음)" "1"
+
+# 함대가 띄우지 않은 드라이버는 표지를 `_direct` 레인 이름으로 남긴다. 읽는 쪽은 그
+# 이름을 따로 알지 않아도 같은 세 줄로 읽는다.
+sc_new '5c 산 직접 표지'
+printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$SA_ID" > "$SC_PACE/busy/_direct.$$"
+sc_overdue
+check "5c: 살아 있는 _direct 표지의 런은 마감 이다" "$rc/$(sc_ends)/$(sc_ends 마감)" "0/1/1"
+
+sc_new '5c 죽은 직접 표지'
+printf '%s\n%s\n%s\n' 99999999 'Thu Jan  1 00:00:00 1970' "$SA_ID" > "$SC_PACE/busy/_direct.99999999"
+sc_overdue
+check "5c: _direct 표지의 pid 가 죽은 런은 해당없음 이다" "$rc/$(sc_ends)/$(sc_ends 해당없음)" "0/1/1"
+
+# 집행하는 마감은 매니페스트의 마감에 기동을 기다린 시간을 더한 시각이다. 아래 두
+# 픽스처의 매니페스트 마감은 앞의 것들처럼 이미 지났다.
+sc_launch() {  # sc_launch <shift_s> — 런 디렉터리에 기동 기록을 손으로 둔다.
+  printf 'schema=cc-run-launch v1\nauthorized_at=2020-01-01T00:00:00Z\nlaunched_at=2020-01-01T00:00:00Z\nshift_s=%s\nclass=무인\n' \
+    "$1" > "$SA_RUN/launch"
+}
+sc_new '5c 기동 0초'
+sc_launch 0
+sc_overdue
+check "5c: 기다린 시간이 0 인 기동 기록은 마감을 옮기지 않는다" "$rc/$(sc_ends)" "0/1"
+
+sc_new '5c 기동 대기'
+sc_launch 9999999999
+sc_overdue
+check "5c: 기다린 시간만큼 밀린 마감이 앞에 있으면 아무것도 쓰지 않는다" "$rc/$(sc_ends)" "0/0"
+# 마감을 읽지 못해도 아무것도 쓰지 않으므로, 읽고 나서 쓰지 않은 것인지를 따로 본다.
+case "$raw" in
+  *'could not read'*) bad "5c: 밀린 마감은 판독 경고 없이 읽힌다" "$raw" ;;
+  *) ok "5c: 밀린 마감은 판독 경고 없이 읽힌다" ;;
+esac
+
+sc_new '5c 깨진 기동 기록'
+sc_launch 오래
+sc_overdue
+check "5c: 형식이 틀린 기동 기록에서는 마감을 집행하지 않는다" "$rc/$(sc_ends)" "0/0"
+case "$raw" in
+  *'could not read the launch record of this run'*) ok "5c: 그 까닭을 경고로 남긴다" ;;
+  *) bad "5c: 그 까닭을 경고로 남긴다" "$raw" ;;
+esac
+
+# 기동 기록은 런 디렉터리를 만든 호출만 쓴다. 이미 있던 런에 쓰면 그 런의 마감이
+# 움직인다.
+sc_lf() { sed -n "s/^$1=//p" "$SA_RUN/launch" 2>/dev/null; }
+sc_shift_ok() {  # 기다린 시간이 기록의 두 시각의 차이와 같으면 `예`
+  local a l
+  cc_iso_to_epoch_into a "$(sc_lf authorized_at)"
+  cc_iso_to_epoch_into l "$(sc_lf launched_at)"
+  [ -n "$a" ] && [ -n "$l" ] && [ "$(sc_lf shift_s)" = "$((l - a))" ] && printf 예 || printf 아니오
+}
+sb_new '5c 첫 호출'
+rm -rf "$SA_RUN"
+sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 런 디렉터리를 만든 첫 호출이 기동 기록 다섯 줄을 쓴다" \
+  "$rc/$(sc_lf schema)/$(sc_lf shift_s)/$(sc_lf class)/$(grep -c . "$SA_RUN/launch" 2>/dev/null)" \
+  "0/cc-run-launch v1/0/사람/5"
+sc_before=$(cat "$SA_RUN/launch" 2>/dev/null)
+CC_RUN_LAUNCH_RUN_ID="$SA_ID" CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 둘째 호출은 기동 기록을 고치지 않는다" \
+  "$( [ -n "$sc_before" ] && [ "$(cat "$SA_RUN/launch" 2>/dev/null)" = "$sc_before" ] && printf 예 || printf 아니오 )" "예"
+
+sb_new '5c 이미 있던 런'
+sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 디렉터리가 이미 있던 런에는 기동 기록을 쓰지 않는다" \
+  "$rc/$( [ -e "$SA_RUN/launch" ] && printf 있음 || printf 없음 )" "0/없음"
+
+sb_new '5c 넘겨받은 값'
+rm -rf "$SA_RUN"
+CC_RUN_LAUNCH_RUN_ID="$SA_ID" CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 넘겨받은 인가 시각과 부류를 기동 기록에 싣는다" \
+  "$rc/$(sc_lf authorized_at)/$(sc_lf class)/$(sc_shift_ok)" "0/2026-01-01T00:00:00Z/무인/예"
+
+sb_new '5c 다른 런의 값'
+rm -rf "$SA_RUN"
+CC_RUN_LAUNCH_RUN_ID=다른-런 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 다른 런 id 로 넘어온 값은 쓰지 않는다" "$rc/$(sc_lf shift_s)/$(sc_lf class)" "0/0/사람"
+
+sb_new '5c 부류 없음'
+rm -rf "$SA_RUN"
+CC_RUN_LAUNCH_RUN_ID="$SA_ID" CC_RUN_LAUNCH_AUTHORIZED_AT='' CC_RUN_LAUNCH_CLASS=없음 \
+  sag snapshot --manifest "$SA_MANIFEST"
+check "5c: 부류가 없음 인 런은 기동 기록을 갖지 않는다" \
+  "$rc/$( [ -d "$SA_RUN" ] && printf 런있음 || printf 런없음 )/$( [ -e "$SA_RUN/launch" ] && printf 있음 || printf 없음 )" \
+  "0/런있음/없음"
+
+# 넘겨받은 값은 이 호출만의 것이다. 게이트가 실행한 명령이 물려받으면 그 명령이 여는 다른
+# 런에 샌다. printenv 는 이름이 환경에 없으면 1 로 끝난다.
+sb_new '5c 자식 환경' 선머지후리뷰
+SAH >/dev/null
+sc_child_env() {  # sc_child_env <이름> — 기동 값을 받은 게이트가 실행한 printenv 의 종료 코드
+  local dg
+  dg=$(SAH)
+  SC_PROBE=1 CC_RUN_LAUNCH_FRESH="$SA_ID" CC_RUN_LAUNCH_RUN_ID="$SA_ID" \
+    CC_RUN_LAUNCH_AUTHORIZED_AT=2026-01-01T00:00:00Z CC_RUN_LAUNCH_CLASS=무인 \
+    sag exec --manifest "$SA_MANIFEST" --target main --segment SC6 --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$dg" --rationale x -- printenv "$1"
+}
+sc_child_env SC_PROBE
+check "5c: 게이트가 실행한 명령은 다른 환경 변수를 물려받는다 (아래 단언이 공허하지 않다)" "$rc" "0"
+for sc_name in CC_RUN_LAUNCH_FRESH CC_RUN_LAUNCH_RUN_ID CC_RUN_LAUNCH_AUTHORIZED_AT CC_RUN_LAUNCH_CLASS; do
+  sc_child_env "$sc_name"
+  check "5c: 게이트가 실행한 명령은 $sc_name 을 물려받지 않는다" "$rc" "1"
+done
 
 # 표면 이동은 done 없이 런 범위 blocked 행으로 런을 끝내고, 그 행의 재킥 원인이
 # 종료 토큰이다. 그 런에 end-overdue 가 마감·해당없음 행을 더하면 사람이 볼 원인이
@@ -56559,6 +56699,8 @@ p57_gate snapshot --manifest "$P57_MAN"
 check "57E: 기존 런에서도 호출은 통과한다" "$rc" "0"
 check "57E: 기존 런은 핀을 얻지 않는다" \
   "$( [ -e "$P57_RD/plugin-pin" ] && printf yes || printf no )" "no"
+check "57E: 기존 런은 기동 기록을 얻지 않는다" \
+  "$( [ -e "$P57_RD/launch" ] && printf yes || printf no )" "no"
 check "57E: 기존 런은 사본을 얻지 않는다" \
   "$( [ -e "$P57_RD/plugin" ] && printf yes || printf no )" "no"
 
