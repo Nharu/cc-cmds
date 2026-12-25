@@ -763,7 +763,7 @@ EOF
 # says.
 sx_git() {
   (
-    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_LITERAL_PATHSPECS
     GIT_OPTIONAL_LOCKS=0 exec git "$@"
   )
 }
@@ -772,7 +772,7 @@ sx_git() {
 # the contents of neither.
 sx_whole() {
   local tree
-  if ! tree=$(sx_git ls-tree -r "$R_COMMIT" 2>/dev/null); then
+  if ! tree=$(sx_git ls-tree -r --full-tree "$R_COMMIT" 2>/dev/null); then
     sx_msg "커밋의 서브모듈 검사가 실패했다"
     return 1
   fi

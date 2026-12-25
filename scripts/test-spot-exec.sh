@@ -324,10 +324,11 @@ EOF
 hook() { cat > "$S/mock/on.$1"; }
 agent() { cat > "$S/mock/${1:-agent}"; }
 
-# Runs the executor for run $1; RC is its exit status.
+# Runs the executor for run $1 in $GO_DIR, by default the top of the repository;
+# RC is its exit status.
 go() {
   local r=${1:-run}
-  (cd "$repo" && MOCK_RUN=$r exec bash "$EX" run --request "$S/$r/request" --result "$S/$r/result" --verdict "$S/$r/verdict") \
+  (cd "${GO_DIR:-$repo}" && MOCK_RUN=$r exec bash "$EX" run --request "$S/$r/request" --result "$S/$r/result" --verdict "$S/$r/verdict") \
     > "$S/$r.out" 2> "$S/$r.err"
   RC=$?
 }
@@ -912,6 +913,19 @@ sub $SUB_COMMIT 서브모듈이 있다
 lfs $LFS_COMMIT LFS 선언이 있다
 lfs-deep $LFS_DEEP_COMMIT LFS 선언이 있다
 EOF
+  sc whole-subdir
+  mkdir "$repo/elsewhere"
+  mkreq run "commit=$SUB_COMMIT"
+  GO_DIR="$repo/elsewhere" go
+  fin "다른 하위 디렉터리에서 불러도 커밋의 서브모듈을 찾아 요청거부" 요청거부 기동실패 0.0000
+  chk "하위 디렉터리에서 서브모듈을 찾으면 AWS 를 부르지 않고 까닭을 적는다" \
+    eq "$(no_calls && echo y) $(grep -c '커밋에 서브모듈이 있다' "$S/run.err")" "y 1"
+  sc whole-literal
+  mkreq run "commit=$LFS_DEEP_COMMIT"
+  GIT_LITERAL_PATHSPECS=1 go
+  fin "GIT_LITERAL_PATHSPECS 가 켜져 있어도 커밋의 LFS 선언을 찾아 요청거부" 요청거부 기동실패 0.0000
+  chk "그 변수가 켜진 채 LFS 선언을 찾으면 AWS 를 부르지 않고 까닭을 적는다" \
+    eq "$(no_calls && echo y) $(grep -c '커밋에 LFS 선언이 있다' "$S/run.err")" "y 1"
   sc whole-attr
   mkreq run "commit=$ATTR_COMMIT" "tree=$(cd "$repo" && git rev-parse "$ATTR_COMMIT^{tree}")"
   go
