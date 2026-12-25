@@ -66401,10 +66401,27 @@ gate_verb_act() {
     # first dispatch of a run-scope step brings such an answer in and is
     # refused here; a later dispatch, and an adopted segment's first one, finds
     # it already in and is refused the same way.
-    local ci_rc=0 ci_ln
+    #
+    # AN ANSWER THE CARRY CHECK ROUTES ELSEWHERE IS NOT SENT TO IT. A person's
+    # `재수렴` to a binding-tier stop, an adopted audit requirement and the
+    # other answers `gate_carry_routed_elsewhere` names go on through their own
+    # dispatch — a re-convergence, a park, a shift's own branch — and the carry
+    # act refuses them. Refusing that dispatch here as well left the answer
+    # with no admitted form, so such an answer is held to the same admissions
+    # as one this run's own ledger recorded.
+    local ci_rc=0 ci_ln ci_row ci_rec
     gate_chain_halt_import "$stage_key" "$verb" "$alias" || ci_rc=$?
     [ "$ci_rc" = "0" ] || exit "$ci_rc"
     ci_ln=$(gate_key_imported_deferred_answer "$stage_key")
+    if [ -n "$ci_ln" ]; then
+      ci_row=$(sed -n "${ci_ln}p" "$LEDGER" 2>/dev/null)
+      ci_rec=$(gate_carry_abs "$(gate_row_field "$ci_row" '중단 기록')")
+      if [ -n "$ci_rec" ] && [ -f "$ci_rec" ] \
+         && [ -n "$(gate_carry_routed_elsewhere "$ci_rec" "$(gate_row_field "$ci_row" '스킬')" \
+                      "$(gate_halt_record_step "$ci_rec")" "$(gate_row_field "$ci_row" '선택지')")" ]; then
+        ci_ln=''
+      fi
+    fi
     if [ -n "$ci_ln" ]; then
       warn "${stage_key} 에는 앞선 런이 다음 런으로 넘긴 중단 답(원장 ${ci_ln} 번째 줄)이 아직 쓰이지 않고 있습니다 — 이 파견은 띄우지 않습니다. 그 답은 --carry-answer ${ci_ln} 로 내세요"
       exit "$GATE_EXIT_RULE"
