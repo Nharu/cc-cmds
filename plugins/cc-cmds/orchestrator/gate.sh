@@ -697,6 +697,11 @@ die() { GATE_DIE_TEXT="$*"; printf '%s [run][stop] %s\n' "$(now_iso)" "$*" >&2; 
 # emitter because the join requires the emitter's seat guard.
 # shellcheck source=/dev/null
 . "$GATE_DIR/session-adopt.sh"
+# The account's CI job budget and the queue of segment pushes held under it.
+# Sourced after the two files above because it takes the shared per-file lock
+# and the repository's one reading of whether a pid exists from them.
+# shellcheck source=/dev/null
+. "$GATE_DIR/ci-budget.sh"
 # The lineage cutter. A dispatched stage's supervisor must outlive the routing
 # session that dispatched it, and the harness reaps a session's background work
 # by walking `ppid` — so the supervisor is started by a double fork that leaves
@@ -49684,14 +49689,16 @@ EOF
       done
       # `대기` HANDS THE WAIT TO THE SEAT CALL'S RELAY, SO IT NEEDS SOMETHING TO
       # WAIT ON. Without a live stage or supervisor, without a `CI 대기`,
-      # `master 대기` or `재검사 대기` segment, without a `리셋 대기` key and
-      # without a `확인 대기` record the relay would wake at once and the
-      # successor would find the same nothing — a shift turn spent to learn it.
-      # Refused without a row; a shift with nothing to wait on hands off with
-      # another reason.
+      # `master 대기` or `재검사 대기` segment, without a `리셋 대기` key,
+      # without a `확인 대기` record and without a held push the relay would
+      # wake at once and the successor would find the same nothing — a shift
+      # turn spent to learn it. Refused without a row; a shift with nothing to
+      # wait on hands off with another reason. The held pushes are read from the
+      # job budget's queue, so the handoff names none of them.
       if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] && [ -z "$hrw" ] \
-         && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ]; then
-        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"
+         && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] \
+         && [ -z "$(gate_push_hold_members "$(date -u +%s)")" ]; then
+        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"
         return "$GATE_EXIT_RULE"
       fi
       # `종단` SAYS THE RUN HAS ENDED, SO IT IS TAKEN ONLY FROM A RUN THAT HAS.
@@ -63267,6 +63274,139 @@ gate_remote_tip_of() {
   esac
 }
 
+gate_push_hold_open_row() {
+  # gate_push_hold_open_row <segment> — the `push 보류` row that opened the hold
+  # still standing on the segment, or empty when its last hold was closed. A
+  # `미상` row belongs to a push that was never held and says nothing here.
+  local rows last
+  gate_rows_eq_into rows 'push 보류' '세그먼트' "$1"
+  last=$(LC_ALL=C awk 'index($0, " | 상태=시작 | ") { l = $0 } index($0, " | 상태=해제 | ") { l = "" } END { printf "%s", l }' <<<"$rows")
+  printf '%s' "$last"
+}
+
+gate_ci_budget_push_hold() {
+  # gate_ci_budget_push_hold <verb> <kind> <alias> <segment> <argv…> — holds a
+  # push that sends new commits to a segment branch while the account's GitHub
+  # Actions jobs are at the budget (`ci-budget.sh`). Returns 0 to let the act go
+  # on, and exits GATE_EXIT_RULE when the push has to wait.
+  #
+  # WHICH PUSHES. Only on a run the CI layer stands on (`run_ci_layer`): a
+  # fixed-graph run has no router to push again, and its driver reads a missing
+  # remote branch as a failed stage. Only a push git itself says updates no base
+  # (`GATE_PUSH_KIND` = `없음`); one it could not ask about keeps the treatment
+  # it has. Only when the worktree's HEAD is not already the remote branch's
+  # tip, since a push with nothing to send starts no job. A target with no slug
+  # has no account to count.
+  #
+  # THE GATE DOES NOT WAIT. Calls of one run queue behind each other, so waiting
+  # inside one would stop its other segments too. The refusal sends the router
+  # on, and the relay wakes a shift when the turn comes. It also tells the
+  # router that a hold is not a failed push: a branch that pushes and then parks
+  # (the refutation park among them) waits for the push to leave before it
+  # parks, because a parked segment's entry leaves the line and nobody sends
+  # that push again.
+  #
+  # ONE HOLD IS TWO ROWS, `시작` at the first refusal and `해제` when the push
+  # goes; a repeated refusal adds none, and neither does a push that was never
+  # held. A push whose jobs could not be counted leaves at once, with a `미상`
+  # row, or with `해제` and the reason `판독 실패` when it was held. `plan`
+  # foretells the answer and writes neither a row nor a queue entry.
+  local verb="$1" kind="$2" al="$3" seg="$4"; shift 4
+  local wt head br slug row start=- dry=0 ans tab v std mac bs bm pos from why late
+  [ -n "$seg" ] && [ "$seg" != '-' ] || return 0
+  if [ -n "$kind" ] && gate_kind_is_bookkeeping "$kind"; then return 0; fi
+  case "$kind" in
+    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) return 0 ;;
+  esac
+  # An act already read as no segment push ends here, before any process starts:
+  # this runs on every act of a segment.
+  if [ "${GATE_PUSH_DONE:-0}" = 1 ] && [ "${GATE_PUSH_KIND:-}" != '없음' ]; then return 0; fi
+  run_ci_layer || return 0
+  gate_segment_field_into v "$seg" '상태' || return 0
+  [ -n "$v" ] || return 0
+  [ "${GATE_PUSH_DONE:-0}" = 1 ] || gate_push_base_updates "$al" "$@"
+  [ "${GATE_PUSH_KIND:-}" = '없음' ] || return 0
+  slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
+  case "$slug" in ?*/?*) ;; *) return 0 ;; esac
+  wt=$(gate_segment_worktree "$seg")
+  head=$(gate_worktree_tip "$wt") || return 0
+  br=$(gate_segment_branch "$seg")
+  [ -n "$br" ] || return 0
+  if [ "$head" = "$( { cd "$wt" 2>/dev/null && git rev-parse --verify --quiet "refs/remotes/origin/$br^{commit}" 2>/dev/null; } || true)" ]; then
+    return 0
+  fi
+  row=$(gate_push_hold_open_row "$seg")
+  [ -z "$row" ] || start=$(cc_iso_to_epoch "$(gate_row_field "$row" '보류 시작')")
+  [ "$verb" != "plan" ] || dry=1
+  ans=$(cc_ci_budget_decide "${slug%%/*}" "${RUN_DIR##*/}" "$seg" "$head" "$(date -u +%s)" \
+          "$slug" "$RUN_DIR" "${start:--}" "$dry")
+  tab=$(printf '\t')
+  IFS="$tab" read -r v std mac bs bm pos from why late <<<"$ans"
+  from=$(cc_epoch_to_iso "$from"); late=$(cc_epoch_to_iso "$late")
+  if [ "$v" = '보류' ]; then
+    if [ -z "$row" ] && [ "$dry" = 0 ]; then
+      gate_append 'push 보류' "상태=시작" "세그먼트=$seg" "HEAD=$head" "표준=$std" "macOS=$mac" \
+        "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$from" "관측=$(now_iso)" "사유=-"
+    fi
+    warn "세그먼트 ${seg} 의 push 보류 — GitHub Actions 잡이 예산에 찼습니다: 표준 ${std}/${bs} · macOS ${mac}/${bm} (예약 제외) · 줄의 순서 ${pos} · 늦어도 ${late} 에는 나갑니다"
+    warn "라우터: 보류는 push 실패가 아닙니다 — 이 세그먼트를 park 하지 않습니다. push 한 뒤 park 하려던 참이었으면(반증 「파킹」 갈래 포함) 차례가 와서 push 가 나간 뒤 park 합니다. 보류된 push 만 남아도 「사유=대기」 인계는 받아집니다"
+    warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 살아 있는 스테이지가 없는 세그먼트의 보류된 push 를 한 번씩 다시 낸 뒤 「사유=대기」 로 인계합니다 — 쓰지 않아 만료된 차례가 그때 줄로 돌아옵니다. 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
+    warn "스테이지: 커밋을 그대로 두고 push 를 다시 시도하지 않습니다. 중단 기록을 쓰지 않고 평소대로 끝냅니다 — 「원격 단계」 가 「push 필요」 나 「미상」 으로 남고, 「미상」 이면 라우터가 원격을 다시 읽은 뒤 push 합니다"
+    exit "$GATE_EXIT_RULE"
+  fi
+  [ "$dry" = 0 ] || return 0
+  if [ -n "$row" ]; then
+    gate_append 'push 보류' "상태=해제" "세그먼트=$seg" "HEAD=$head" "표준=$std" "macOS=$mac" \
+      "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$(gate_row_field "$row" '보류 시작')" "관측=$(now_iso)" "사유=$why"
+  elif [ "$v" = '미상' ]; then
+    gate_append 'push 보류' "상태=미상" "세그먼트=$seg" "HEAD=$head" "표준=$std" "macOS=$mac" \
+      "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=-" "관측=$(now_iso)" "사유=$why"
+    warn "GitHub Actions 잡 수를 읽지 못해 세그먼트 ${seg} 의 push 를 보류하지 않고 보냅니다 — 원장에 「push 보류 상태=미상」 한 줄을 남겼습니다"
+  fi
+  return 0
+}
+
+gate_push_hold_members() {
+  # gate_push_hold_members <now> — this run's held pushes, as
+  # `cc_ci_budget_run_members` prints them, without the ones whose segment reads
+  # `park` or `완료`. No shift pushes such a segment, so its push would keep the
+  # relay waiting and take turns from the pushes behind it: its entry is
+  # dropped. `머지됨` is not among them, since a segment merged ahead of its
+  # review can still push a fix. The ledger still holds the hold's `시작` row, so
+  # a push of a dropped segment a person takes up again stands in line from its
+  # first hold, and leaves at once when that is an hour ago.
+  local m seg st
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    seg=${m%%$'\t'*}
+    st=$(gate_segment_field "$seg" '상태')
+    case "$st" in
+      park|완료) cc_ci_budget_drop "${RUN_DIR##*/}" "$seg"; continue ;;
+    esac
+    printf '%s\n' "$m"
+  done <<<"$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$1")"
+  return 0
+}
+
+gate_relay_push_ready() {
+  # gate_relay_push_ready <members> <live stage keys> — succeeds when one of the
+  # held pushes may leave, its segment has no live stage, and no shift was
+  # launched since it could leave. A stage still on the segment would move the
+  # HEAD under the shift that came to push it. A shift launched since then was
+  # there to push and did not, so the same turn does not wake another one
+  # (`cc_relay_condition_consumed`, read by time alone: the turn has no row).
+  local seg st start go since tab last
+  tab=$(printf '\t')
+  last=$(cc_relay_last_shift_launch "$LEDGER")
+  while IFS="$tab" read -r seg st start go since; do
+    [ "$go" = 1 ] || continue
+    case ",$2," in *",$seg,"*) continue ;; esac
+    if cc_relay_condition_consumed "${last%%"$tab"*}" "${last#*"$tab"}" "$since" ''; then continue; fi
+    return 0
+  done <<<"$1"
+  return 1
+}
+
 gate_remote_gh() {
   # The `gh` program the pull-request read runs, resolved at call time. A stub
   # ahead on the caller's PATH cannot stand in for it, for the reason
@@ -66873,6 +67013,11 @@ gate_verb_act() {
       done
     fi
   fi
+
+  # THE SEGMENT PUSH WAITS FOR CI ROOM, judged here for the same reasons the
+  # merge order is: the refusal is a wait, it comes before any approval row, and
+  # no rule a manifest may switch off reaches it.
+  gate_ci_budget_push_hold "$verb" "$kind" "$alias" "$segment" "$@"
 
   # THE MERGE ARGV IS BOUND TO THE HEAD THE RULE READS. The review rule compares
   # the review against the segment worktree's HEAD; a remote merge merges the
@@ -81651,10 +81796,11 @@ gate_relay_wake_timeout() {
   # ones no file change announces — the seat call's hold, each reset clock plus
   # the grace, the `이월` clock, a failover wait's resume time, each confirmation
   # record's next run, each `master 대기` reading going stale, each CI wait's
-  # time arms, and for each `재검사 대기` segment its first sample, its forced
-  # re-check and the load's next sample. A deadline already past is not
-  # counted: a missed wake is caught by the next round, and counting it would
-  # turn the sleep into a busy loop.
+  # time arms, for each `재검사 대기` segment its first sample, its forced
+  # re-check and the load's next sample, and each held push's next job count
+  # and its cap. A deadline already past is not counted: a missed wake is
+  # caught by the next round, and counting it would turn the sleep into a busy
+  # loop.
   local now="$1" best="$GATE_WAKE_MAX_SECONDS" d e k n c poll s al slug br st ob
   local ds=""
   ds="$((GATE_RELAY_SEAT_START + $(gate_relay_hold)))"
@@ -81693,6 +81839,12 @@ gate_relay_wake_timeout() {
   if [ -n "${GATE_RELAY_W_RECHECK_ENDS:-}" ] && [ -n "${GATE_RELAY_LOAD_AT:-}" ]; then
     poll=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
     ds="$ds $((GATE_RELAY_LOAD_AT + poll))"
+  fi
+  # A held push: the next count of the account's jobs, and the hold's cap.
+  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
+    for d in $(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now" | cut -f3); do
+      ds="$ds $((now + CC_CI_BUDGET_CACHE_SECONDS)) $((d + CC_CI_PUSH_HOLD_CAP_SECONDS))"
+    done
   fi
   for d in $ds; do
     case "$d" in ''|*[!0-9]*) continue ;; esac
@@ -81765,6 +81917,19 @@ gate_relay_wait() {
   # stage and no router session is kept while it waits. The watcher's keys do
   # not carry this member.
   #
+  # A HELD PUSH IS THE NINTH. The pushes of this run the CI job budget holds
+  # keep the set open, read again on every poll from the budget's queue
+  # (`gate_push_hold_members`, which leaves out a `park` or `완료` segment) and
+  # never from the handoff row. Each poll gives out the turns there is room for
+  # (`cc_ci_budget_poll`), and the relay wakes when one of them may leave, its
+  # segment has no live stage and no shift was launched since the turn came: one
+  # turn wakes one shift. Counting the jobs can take half a minute, so
+  # `relay.live` is refreshed on both sides of it, and it comes after the load
+  # wait, whose samples take this poll's time. A push whose turn ran out is no
+  # member, and it returns to the line when it is tried again: a shift tries
+  # each held push once more right before it hands off to wait. The watcher's
+  # keys do not carry this member.
+  #
   # BETWEEN TWO POLLS THE RELAY SLEEPS ON THE OBSERVER'S WAKE FIFO when the
   # observer can wake this run (`gate_relay_pause`): a ledger row, a stage's or
   # supervisor's end, a `checks` file or a reading file that changes wakes the
@@ -81773,7 +81938,7 @@ gate_relay_wait() {
   # every GATE_WAIT_POLL_SECONDS as before. The order of the checks and the
   # refresh of `relay.live` on every round do not change, and every return
   # closes the FIFO first.
-  local stages ci reset defer resume hold now mw cw rw ws clock0 clock0_s
+  local stages ci reset defer resume hold now mw cw rw pm ws clock0 clock0_s
   # A detached clause execution whose runner is gone is settled before the
   # wait set is read, so its dead `cx:` key does not hold the relay, and again
   # on every poll while the set holds one.
@@ -81795,7 +81960,11 @@ gate_relay_wait() {
   [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$clock0
   gate_relay_write "$stages" "$ci" "$reset"
   hold=$(gate_relay_hold)
-  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · 재검사 ${rw:--}"
+  pm=""
+  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
+    pm=$(gate_push_hold_members "$clock0" | cut -f1 | paste -sd, -)
+  fi
+  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--} · 재검사 ${rw:--}"
   gate_wake_open relay
   while :; do
     ws=$SECONDS; now=$((clock0 + ws - clock0_s))
@@ -81815,8 +81984,10 @@ gate_relay_wait() {
       return 1
     fi
     [ -z "$cw" ] || gate_relay_confirm_set "$cw"
+    pm=""
+    if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(gate_push_hold_members "$now"); fi
     if [ -z "$stages" ] && [ -z "$ci" ] && [ -z "$reset" ] && [ -z "$defer" ] && [ -z "$resume" ] && [ -z "$mw" ] \
-       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ]; then
+       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ] && [ -z "$pm" ]; then
       gate_wake_close
       if [ "$GATE_RELAY_CONFIRM_SPENT" = "1" ]; then
         gate_relay_hand_back "$stages" "$ci" "$reset" "확인 소진"
@@ -81858,6 +82029,17 @@ gate_relay_wait() {
       gate_wake_close
       log "교대 대기 끝 — $GATE_RELAY_RECHECK_WHY"
       return 0
+    fi
+    if [ -n "$pm" ]; then
+      gate_relay_write "$stages" "$ci" "$reset"
+      cc_ci_budget_poll "${RUN_DIR##*/}" "$now"
+      gate_relay_write "$stages" "$ci" "$reset"
+      pm=$(gate_push_hold_members "$now")
+      if gate_relay_push_ready "$pm" "$(cc_relay_wait_stages "$RUN_DIR")"; then
+        gate_wake_close
+        log "교대 대기 끝 — 보류한 push 의 차례가 왔다"
+        return 0
+      fi
     fi
     gate_relay_pause "$((now + SECONDS - ws))"
     gate_relay_write "$stages" "$ci" "$reset"
