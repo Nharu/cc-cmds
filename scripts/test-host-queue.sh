@@ -1796,7 +1796,7 @@ set_now 1000100
 ( cd "$org" && exec bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' --arrived 1000050 -- echo in ) > /dev/null 2>&1 &
 bg=$!
 wait_until is_n tickets 1
-[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
+[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app\nrun=-\nstage=-' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
 kill9 "$bg"
 drop "$holder"
 set_now 1000900
@@ -2434,7 +2434,7 @@ dur exact 'r|one%20--a' 300
 dur family 'r|two' 300
 dur exact 'r|four' 99
 st=$(bash "$engine" status 2>&1)
-lease_line() { printf '리스 %s · 출처 무인 · 소유 pid 1 · 무게 2 · 장치 - · 입장 %s초 전 · 예상 끝 %s · c %s' "$1" "$2" "$3" "$1"; }
+lease_line() { printf '리스 %s · 출처 무인 · 소유 pid 1 · 무게 2 · 장치 - · 런 - · 스테이지 - · 입장 %s초 전 · 예상 끝 %s · c %s' "$1" "$2" "$3" "$1"; }
 line_of() { printf '%s\n' "$st" | grep "^$1 "; }
 same "status: a lease shows when it ends" "$(line_of '리스 a-1')" "$(lease_line a-1 100 '13:52(4분 뒤)')"
 same "status: an end taken from the family is marked" "$(line_of '리스 a-2')" "$(lease_line a-2 100 '13:52(4분 뒤, 어림)')"
@@ -2442,7 +2442,7 @@ same "status: a lease with no record" "$(line_of '리스 a-3')" "$(lease_line a-
 same "status: a lease past its record" "$(line_of '리스 a-4')" "$(lease_line a-4 100 '모름(기록보다 오래 돎)')"
 same "status: a lease with no admission time" "$(line_of '리스 a-5')" "$(lease_line a-5 '?' '모름(입장 시각 없음)')"
 same "status: a dev server's lease" "$(line_of '리스 a-6')" "$(lease_line a-6 100 '해당 없음(서버)')"
-same "status: a ticket line has no estimate" "$(line_of '표 b-1')" "표 b-1 · 출처 무인 · 무게 2 · 장치 - · 대기 60초 · c b-1"
+same "status: a ticket line has no estimate" "$(line_of '표 b-1')" "표 b-1 · 출처 무인 · 무게 2 · 장치 - · 런 - · 스테이지 - · 대기 60초 · c b-1"
 # 200 seconds left of each of the two known leases; three leases tell nothing
 # and the dev server is left out.
 same "estimate: a dev server is left out, a lease with no admission time is not" \
