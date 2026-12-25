@@ -55,6 +55,8 @@
 #   2 — invalid invocation, including a run id the ledger already planned
 #       without `--replan`
 #   3 — interpreter floor not met
+#   76 — the host has no place for a new run: nothing of the run was made, and
+#       the launch was not queued (`ADMIT_REFUSED_EXIT`)
 
 # ---------------------------------------------------------------------------
 # Interpreter floor. This block is deliberately the first executable code and
@@ -21251,6 +21253,40 @@ run_dir_new_probe() {
   if [ ! -d "$rd" ] || [ "$run_dir_new_id" = "$1" ]; then run_dir_new=1; fi
 }
 
+# A NEW RUN STARTED BY HAND ASKS THE HOST FOR A PLACE before anything of it
+# exists. A refusal ends here and queues nothing: this driver answers a person at
+# a terminal, and a queued launch would start later with nobody told. Only a
+# judgment refuses — when `fleet.sh admit` cannot judge, the run goes on.
+readonly ADMIT_REFUSED_EXIT=76
+run_admit_direct() {
+  # run_admit_direct <run-id> — returns, or exits ADMIT_REFUSED_EXIT.
+  local class="" deadline="" sha out="" rc=0
+  [ "$run_dir_new" = 1 ] && [ "$run_dir_new_id" != "$1" ] && [ "$PREFLIGHT" != 1 ] || return 0
+  # A launcher that names this run was admitted already.
+  [ "${CC_RUN_LAUNCH_RUN_ID:-}" != "$1" ] || return 0
+  set -- "$1" --origin 직접 --run-id "$1" --home "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -n "$MANIFEST" ]; then
+    cc__launch_class_into class "$MANIFEST"
+    cc__manifest_deadline_into deadline "$MANIFEST"
+    case "$deadline" in '(없음)') deadline=없음 ;; esac
+    sha=$(sed -n 's/^\*\*설계 문서 전체 sha256\*\*: *//p' "$MANIFEST" 2>/dev/null | sed -n '1p')
+    set -- "$@" --manifest "$MANIFEST"
+    [ -z "$deadline" ] || set -- "$@" --deadline "$deadline"
+    [ -z "$sha" ] || set -- "$@" --doc-sha256 "$sha"
+  fi
+  [ -n "$class" ] || class=사람
+  out=$(bash "$ORCH_DIR/fleet.sh" admit "${@:2}" --class "$class" </dev/null) || rc=$?
+  case "$rc:$out" in
+    0:허락*) return 0 ;;
+    0:대기*)
+      out=${out#*$'\t'}
+      printf 'run.sh: 이 기계에 새 런을 시작할 자리가 없습니다 (대기열에 앞선 기록 %s건) — 런 %s 을 시작하지 않았고 대기열에도 세우지 않았습니다. 자리가 나면 다시 실행하세요.\n' \
+        "${out%%$'\t'*}" "$1" >&2
+      exit "$ADMIT_REFUSED_EXIT" ;;
+  esac
+  warn "입장 판정을 받지 못했습니다 (rc=$rc) — 판정 없이 런 $1 을 진행합니다"
+}
+
 # A run is about a MANIFEST. `--doc` remains accepted as the degenerate case —
 # one document, one target — because absorbing it costs one branch here and
 # keeps a document-only invocation working without a second schema anywhere
@@ -21273,6 +21309,7 @@ if [ -n "$MANIFEST" ]; then
   run_hop_rid=$(manifest_hdr_field 'run-id' 2>/dev/null) || run_hop_rid=""
   if [ -n "$run_hop_rid" ]; then
     run_dir_new_probe "$run_hop_rid"
+    run_admit_direct "$run_hop_rid"
     run_hop_or_die "$run_hop_rid"
   fi
   # `check_manifest` sets `RUN_ID` from the header, so the one the caller passed
@@ -21295,6 +21332,7 @@ elif [ -n "$DOC" ]; then
   [ -n "$RUN_ID" ] || RUN_ID=$(grant_blocks | tail -1)
   [ -n "$RUN_ID" ] || { echo "run.sh: --run-id is required when the grant has no block" >&2; exit 2; }
   run_dir_new_probe "$RUN_ID"
+  run_admit_direct "$RUN_ID"
   run_hop_or_die "$RUN_ID"
 else
   echo "run.sh: --manifest <abs-path> (or --doc <abs-path> for the degenerate case) is required" >&2
