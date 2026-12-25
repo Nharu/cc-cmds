@@ -33538,6 +33538,58 @@ for seat_var in CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID; d
     "$(seat_pred "$seat_var")" "not-router"
 done
 
+# THE BANNER QUESTION IS WIDER THAN THE SEAT BY ONE CALLER: the fleet's launch
+# executor, for a run a person queued. Every row pins the re-entry marker, the
+# run directory's `launch` record and the three stage markers, and prints both
+# answers, so a row that opened the seat itself would show in the second half.
+BANNER_RUNS="$WORK/banner-runs"
+banner_pred() {  # banner_pred <재진입 표지> <launch 의 class, 없으면 -> [교대 id] — <배너>/<좌석>
+  local rd="$BANNER_RUNS/RBAN"
+  rm -rf "$rd"; mkdir -p "$rd"
+  [ "$2" = - ] || printf 'class=%s\n' "$2" > "$rd/launch"
+  ( RUN_DIR="$rd" CC_PIPELINE_REENTRY="$1" CC_PIPELINE_SEGMENT='' CC_PIPELINE_STAGE_ID='' \
+    CC_PIPELINE_SHIFT_ID="${3:-}" \
+    bash -c '. "$0"; RUN_DIR=$1
+             if cc_caller_may_banner; then printf 예; else printf 아니오; fi
+             if cc_caller_is_router; then printf /예; else printf /아니오; fi' \
+      "$SEAT_EMITTER" "$rd" ) 2>/dev/null
+}
+check "표지 없는 좌석은 배너를 올릴 수 있다" "$(banner_pred '' -)" "예/예"
+check "대기열이 기동한 사람 런의 재진입은 배너를 올리되 좌석은 아니다" \
+  "$(banner_pred 'RBAN@admitted' 사람)" "예/아니오"
+check "대기열이 기동한 급함 런의 재진입은 배너를 올리되 좌석은 아니다" \
+  "$(banner_pred 'RBAN@admitted' 급함)" "예/아니오"
+check "대기열이 기동한 무인 런의 재진입은 배너를 올리지 못한다" \
+  "$(banner_pred 'RBAN@admitted' 무인)" "아니오/아니오"
+check "launch 기록이 없는 런의 재진입은 배너를 올리지 못한다" \
+  "$(banner_pred 'RBAN@admitted' -)" "아니오/아니오"
+check "다른 런의 이름을 단 재진입은 배너를 올리지 못한다" \
+  "$(banner_pred 'ROTHER@admitted' 사람)" "아니오/아니오"
+check "후속 런 표지와 부팅 재진입 표지는 배너를 올리지 못한다" \
+  "$(banner_pred 'RBAN@successor' 사람) $(banner_pred 'RBAN@1790000000' 사람)" \
+  "아니오/아니오 아니오/아니오"
+check "교대 표지가 서 있으면 대기열 재진입 표지도 배너를 열지 않는다" \
+  "$(banner_pred 'RBAN@admitted' 사람 'RBAN#1')" "아니오/아니오"
+
+# WHERE THE ANSWER GOES. A run started from the queue holds the session that
+# asked for it, and its waiting banner begins with that session and the run.
+banner_body() {  # banner_body <세션 id, 없으면 -> — 대기 배너의 본문
+  local rd="$BANNER_RUNS/RBODY"
+  rm -rf "$rd"; mkdir -p "$rd"
+  [ "$1" = - ] || printf '%s\n' "$1" > "$rd/seat-session"
+  printf 'J-1\t대기\t합칠까요\n' > "$rd/notify.run-wait"
+  ( bash -c '. "$0"; RUN_DIR=$1
+             cc_notify_wait__tick() { printf 1; }
+             cc_notify_wait__mark() { :; }
+             cc_notify_fire() { printf "%s" "$2"; }
+             cc_notify_wait__draw' "$SEAT_EMITTER" "$rd" ) 2>/dev/null
+}
+check "세션 기록이 없는 런의 대기 배너 본문은 질문만 싣는다" \
+  "$(banner_body -)" "런이 사람을 기다립니다 — 대기 1건 · 「합칠까요」"
+check "대기열에서 시작한 런의 대기 배너 본문은 세션과 런으로 시작한다" \
+  "$(banner_body seat-b12)" "세션 seat-b12 · 런 RBODY — 런이 사람을 기다립니다 — 대기 1건 · 「합칠까요」"
+rm -rf "$BANNER_RUNS"
+
 # THE SOURCE AXIS, AND IT IS THE REGRESSION FENCE. The behavioural pair above
 # passes again the moment a shard test is re-added to the gate's wrapper — the
 # seat would be answered correctly in both directions and owned by two files
@@ -50819,6 +50871,19 @@ CC_PIPELINE_REENTRY="RRI1@1790000000" rl_call 상한
 rl_join
 check "34i: (5) 재진입 표지를 단 호출은 교대를 띄우되 seat-call 을 쓰지 않는다" \
   "$rc:$(rl_calls):$( [ -e "$CAP_DIR/seat-call" ] && printf written || printf none)" "0:1:none"
+# The fleet's executor may raise this run's banners, and is still not the seat:
+# the two records only a seat writes stay unwritten under its marker.
+ri_eod=$( [ -e "$CAP_DIR/ends-on-done" ] && printf had || printf none)
+rm -f "$CAP_DIR/ends-on-done"
+printf 'class=사람\n' > "$CAP_DIR/launch"
+rl_case admittedcall cap
+CC_PIPELINE_REENTRY="RRI1@admitted" rl_call 상한
+rl_join
+check "34i: (5) 대기열 기동 표지를 단 호출은 교대를 띄우되 좌석 기록 둘을 쓰지 않는다" \
+  "$rc:$(rl_calls):$( [ -e "$CAP_DIR/seat-call" ] && printf written || printf none):$( [ -e "$CAP_DIR/ends-on-done" ] && printf written || printf none)" \
+  "0:1:none:none"
+rm -f "$CAP_DIR/launch"
+[ "$ri_eod" = none ] || printf '1\n' > "$CAP_DIR/ends-on-done"
 rl_case stagecall cap
 # The stub CLI is named on each call, not inside the wrapper, so the seam
 # census reads both calls as the forks they are.
@@ -80281,13 +80346,16 @@ P96_BACKLOG="$P96ROOT/backlog.jsonl"
   printf '{"schema":"cc-pace-backlog v1","id":"b1","status":"parked","park_reason":"doc-changed"}\n'
   printf '{"schema":"cc-pace-backlog v1","id":"b2","status":"parked","park_reason":"base-moved"}\n'
   printf '{"schema":"cc-pace-backlog v1","id":"b3","status":"queued"}\n'
+  printf '{"schema":"cc-pace-backlog v2","id":"b4","status":"parked","park_reason":"wait-expired"}\n'
+  printf '{"schema":"cc-pace-backlog v2","id":"b5","status":"pending"}\n'
+  printf '{"schema":"cc-pace-backlog v9","id":"b6","status":"parked","park_reason":"wait-expired"}\n'
 } > "$P96_BACKLOG"
 rm -f "$P96_HROOT/fleet.seen" "$P96_HROOT/fleet.pending"
 p96_old_stamp
 ( export CC_HALT_BACKLOG="$P96_BACKLOG"; p96_gate snapshot --manifest "$P96_MAN" )
 p96_wait_round
 check "96: fleet.seen 이 없으면 기준선만 쓴다" \
-  "$(sort "$P96_HROOT/fleet.seen" 2>/dev/null | tr '\n' ' ')" "b1 b2 "
+  "$(sort "$P96_HROOT/fleet.seen" 2>/dev/null | tr '\n' ' ')" "b1 b2 b4 "
 check "96: 기준선 회차는 미결 사건을 남기지 않는다" \
   "$([ -e "$P96_HROOT/fleet.pending" ] && printf 있음 || printf 없음)" "없음"
 
@@ -80317,11 +80385,17 @@ check "96: FLEET_PACE_ROOT 와 GATE_PACE_ROOT 를 같게 두면 백로그 경로
 check "96: 백로그 스키마 토큰이 fleet.sh 와 같다" \
   "$(sed -n "s/^readonly GATE_HALT_BACKLOG_SCHEMA='\(.*\)'\$/\1/p" "$GATE")" \
   "$(sed -n "s/^readonly FLEET_BACKLOG_SCHEMA='\(.*\)'\$/\1/p" "$P96_FLEET")"
+check "96: 백로그 v2 스키마 토큰이 fleet.sh 와 같다" \
+  "$(sed -n "s/^readonly GATE_HALT_BACKLOG_SCHEMA_V2='\(.*\)'\$/\1/p" "$GATE")" \
+  "$(sed -n "s/^readonly FLEET_BACKLOG_SCHEMA_V2='\(.*\)'\$/\1/p" "$P96_FLEET")"
 p96_gate_reasons=$(sed -n "s/^readonly GATE_HALT_BACKLOG_REASONS='\(.*\)'\$/\1/p" "$GATE" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort)
+# 여섯은 기동 전 검사 함수가 찍고, 둘은 그 함수 밖에서 보류를 쓰는 자리가 넘긴다.
 p96_fleet_reasons=$(sed -n '/^fleet_dispatch_park_reason() {$/,/^}$/p' "$P96_FLEET" \
   | grep -o "printf '[a-z-]*'" | sed "s/^printf '//; s/'\$//" | LC_ALL=C sort -u)
-check "96: (선행) fleet.sh 의 park 사유를 다섯 읽었다" "$(printf '%s\n' "$p96_fleet_reasons" | grep -c .)" "5"
-check "96: 게이트의 park 사유 다섯이 fleet.sh 의 문면과 같다" \
+check "96: (선행) fleet.sh 의 기동 전 park 사유를 여섯 읽었다" "$(printf '%s\n' "$p96_fleet_reasons" | grep -c .)" "6"
+p96_fleet_reasons=$( { printf '%s\n' "$p96_fleet_reasons"
+  { grep -oE 'launch-failed|successor-replaced' "$P96_FLEET" || true; }; } | LC_ALL=C sort -u)
+check "96: 게이트의 park 사유가 fleet.sh 의 문면과 같다" \
   "$(printf '%s' "$p96_gate_reasons" | tr '\n' ' ')" "$(printf '%s' "$p96_fleet_reasons" | tr '\n' ' ')"
 
 # K — 분류기의 런 막힘 사유 표는 사이드카 계약의 `blocked.사유` 닫힌 어휘 안에 있다.
@@ -90700,11 +90774,13 @@ check "126: 교대 안에서 끝난 런의 금지는 열지 않음 기록이다"
   "$(scx_field "$S126G" 상태)/$(scx_field "$S126G" 담당)" "열지 않음/좌석"
 
 # The reserved run: `fleet.sh` without its last line, the call of `main`, beside
-# the real router and liveness and stubs of what it starts. The stub driver
+# the real files it sources and stubs of what it starts. The stub driver
 # notes whether `host-started` is there and ends the run as the gate would.
 mkdir -p "$D126/fleet"
 grep -vxF 'main "$@"' "$repo_root/plugins/cc-cmds/orchestrator/fleet.sh" > "$D126/fleet/fleet.sh"
-cp "$repo_root/plugins/cc-cmds/orchestrator/route.sh" "$repo_root/plugins/cc-cmds/orchestrator/liveness.sh" "$D126/fleet/"
+for s126_id in route liveness fleet-census detach; do
+  cp "$repo_root/plugins/cc-cmds/orchestrator/$s126_id.sh" "$D126/fleet/"
+done
 for s126_id in gate watch checks; do printf '#!/usr/bin/env bash\nexit 0\n' > "$D126/fleet/$s126_id.sh"; done
 cat > "$D126/fleet/run.sh" <<'RUNSTUB'
 #!/usr/bin/env bash
@@ -90718,7 +90794,7 @@ scx_run "$S126F" 동의 -
   HOME="$SCX/home" XDG_STATE_HOME="$SCX/state" FLEET_PACE_ROOT="$SCX/pace" S126_RID="$S126F" S126_HS="$D126/hs" \
     bash -c 'f=$1; shift; . "$f"; fleet_run_record "$@"' _ "$D126/fleet/fleet.sh" \
       s126 "$SCX/home" '{"id":"r126"}' '{"id":"r126","status":"dispatched"}' \
-      "$SCX/base/docs/pipeline-run/$S126F.plan.md" "$S126F" "$SCX/base" 0 no-master
+      "$SCX/base/docs/pipeline-run/$S126F.plan.md" "$S126F" "$SCX/base" 0
 ) > "$D126/fleet.log" 2>&1
 CLAUDE_CODE_SESSION_ID='' SC_HOLDER_PID=$$ SC_HOST_SESSION=host-126 scx judge --source "$S126F" --base "$SCX/base" --actor 호스트 >/dev/null 2>&1
 check "126: 예약 런은 run.sh 가 불릴 때 host-started 가 있고 호스트의 판정이 기록된다" \

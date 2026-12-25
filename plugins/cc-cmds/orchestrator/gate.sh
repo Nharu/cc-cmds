@@ -810,9 +810,13 @@ gate_attention_root() {  # gate_attention_root — print the spool root, or noth
 # ended banner in `gate_shift_return_banner` — called by a shift's return and by
 # a relay's hand-back of a run that closed while it waited — was added later and
 # still reaches the one predicate its siblings already use.
+#
+# THE ALIAS ANSWERS THE BANNER QUESTION AND NO OTHER. `cc_caller_may_banner` also
+# passes the fleet's executor for a run a person queued. A record only the seat
+# may write asks `cc_caller_is_router` itself.
 # ---------------------------------------------------------------------------
 gate_may_raise_banner() {
-  cc_caller_is_router
+  cc_caller_may_banner
 }
 
 # ---------------------------------------------------------------------------
@@ -23873,11 +23877,12 @@ readonly GATE_HALT_WRITES_MAX=8
 # A failed lookup and a failed Project add are each tried this many rounds.
 readonly GATE_HALT_RETRIES=3
 readonly GATE_HALT_SCHEMA='cc-halt-report-run v1'
-# The fleet's backlog schema and park reasons, declared again here because the
+# The fleet's backlog schemas and park reasons, declared again here because the
 # gate does not source `fleet.sh` (its `main` runs unguarded under errexit).
 # The gate suite holds these against the fleet's own spelling.
 readonly GATE_HALT_BACKLOG_SCHEMA='cc-pace-backlog v1'
-readonly GATE_HALT_BACKLOG_REASONS='manifest-missing clock-incoherent deadline-passed doc-changed base-moved'
+readonly GATE_HALT_BACKLOG_SCHEMA_V2='cc-pace-backlog v2'
+readonly GATE_HALT_BACKLOG_REASONS='manifest-missing clock-incoherent deadline-passed doc-changed base-moved wait-expired launch-failed successor-replaced'
 # The run-end attention round: its own stamp, lock and records beside the two
 # rounds above, under `attention-round/` of the same state root. The sweep is a
 # fallback for a run whose own last process did not start the round, so ten
@@ -53991,7 +53996,7 @@ gate_end_run() {
   # The fleet closes up to three runs an hour with nobody at the desk. The
   # ending row, the close log and the night summary say it, not a banner.
   if [ -z "${GATE_END_BY_FLEET:-}" ] \
-     && cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
+     && cc_caller_may_banner && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
     # `ended` is the event kind the run's other terminal points already use. A
     # kind outside the notifier's closed set raises nothing at all, so a banner
     # spelled for this one caller would be a banner that never arrives.
@@ -76171,8 +76176,8 @@ gate_halt_backlog_round() {
   pend="$root/fleet.pending"
   parked=""
   if [ -f "$bl" ]; then
-    parked=$(jq -R -r --arg s "$GATE_HALT_BACKLOG_SCHEMA" \
-               'fromjson? | select(type == "object" and .schema == $s and .status == "parked")
+    parked=$(jq -R -r --arg s "$GATE_HALT_BACKLOG_SCHEMA" --arg s2 "$GATE_HALT_BACKLOG_SCHEMA_V2" \
+               'fromjson? | select(type == "object" and (.schema == $s or .schema == $s2) and .status == "parked")
                 | [(.id | tostring), ((.park_reason // "") | tostring)] | @tsv' "$bl" 2>/dev/null || true)
   fi
   if [ ! -f "$seen" ]; then
@@ -82128,14 +82133,14 @@ gate_launch_shift() {
   # launched nothing leaves no marker; and only for the seat, because a stage or a
   # shift reaches this arm too, and a marker on a driver run would keep a run that
   # finished from ever reading 종단.
-  gate_may_raise_banner && { [ -e "$RUN_DIR/ends-on-done" ] || printf '1\n' > "$RUN_DIR/ends-on-done"; }
+  cc_caller_is_router && { [ -e "$RUN_DIR/ends-on-done" ] || printf '1\n' > "$RUN_DIR/ends-on-done"; }
   # `seat-call` — HOW THE SEAT CALLS, so a boot-time re-entry can call the same
   # way without parsing prose: the manifest's absolute path, the alias, this
   # run's pinned gate, and the `--cutpoint` and `--surface` this `router-shift`
   # carried. Under the same seat predicate as the marker above, and atomic, so a
   # reader sees no record or a whole one. `cutpoint` and `surface` are the act's
   # own argv, in scope here from `gate_verb_act`.
-  gate_may_raise_banner && gate_seat_call_write "$alias" "${cutpoint:-}" "${surface:-}"
+  cc_caller_is_router && gate_seat_call_write "$alias" "${cutpoint:-}" "${surface:-}"
   log "교대 $n 시작 — 사유 $reason"
   # THE SUCCESSOR'S SEAT IS THIS LAUNCHER'S PROPERTY, NOT ITS CALLER'S AMBIENT
   # ENVIRONMENT. A prefix assignment adds and overwrites; it never unsets. So a
