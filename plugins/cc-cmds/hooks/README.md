@@ -1110,7 +1110,10 @@ first piece in name order, and the other lead's pieces are left out:
 - one line `복구 규칙: …`, the lead's compaction sentence up to where it says
   what to do with no block (`; when there is no` for the discuss lead,
   ` When there is no` for the review lead), with `this file's` read as
-  `the <lead> SKILL.md's`.
+  `the <lead> SKILL.md's`; for the review lead the SKILL.md paragraph on the
+  dispatches that spawn no review team (`--lead-fix`, `--recover`) follows
+  after one space, verbatim, so they do not wait for a round 1 that never
+  comes and read the `파견전` pieces again.
 
 A broken or unreadable header, a SKILL.md the hook cannot read, or a bundle
 with no piece of either lead (the solo or audit lead's) adds nothing, so the output

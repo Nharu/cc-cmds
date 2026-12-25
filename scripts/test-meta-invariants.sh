@@ -2124,6 +2124,37 @@ done
 check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "$rr_same" "예"
 
 # ---------------------------------------------------------------------------
+# 6e-5d. A review lead that compacted between rounds gets the round rules back
+#
+# The round budget, the Quality Gate, the cross-validation request and the seat
+# class table are `파견전` rows. A lead compacted after round 1 went out Reads
+# the `재진입` and `라운드2+` pieces and the Step 4 section, so each of those
+# parts must come back through one of the two: a row of those phases, or a Read
+# instruction in Step 4. Each part also resolves to one heading of its source.
+# ---------------------------------------------------------------------------
+ru_step4=$(awk '/^### Step 4: /{ p = 1; print; next } p && /^##(#)? /{ exit } p' "$RU_SKILL")
+for spec in \
+  "_common/agent-team-protocol.md|### Round budget" \
+  "review/references/01-reviewer-context-package.md|## Review Protocol (rounds per the shared Round budget)" \
+  "review/references/01-reviewer-context-package.md|## Review-specific Facilitator Additions" \
+  "_common/team-model-tier.md|"; do
+  rb_file=${spec%%|*}; rb_head=${spec#*|}
+  if [ -n "$rb_head" ]; then
+    rb_read="Read \`$rb_head\` of \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
+    rb_row="\`$rb_file\` | \`$rb_head\` |"
+    check "$rb_file 에 「${rb_head}」 표제가 하나다" \
+      "$(grep -c -x -F -- "$rb_head" "$PLUGIN_ROOT/skills/$rb_file" | tr -d ' ')" "1"
+  else
+    rb_read="Read \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
+    rb_row="\`$rb_file\` | — | 전체 |"
+  fi
+  rb_got=아니오
+  [ "$(mo_count "$ru_step4" "$rb_read")" -ge 1 ] && rb_got=예
+  grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL" | grep -q -F -- "$rb_row" && rb_got=예
+  check "라운드 중 압축한 리뷰 리드가 다시 읽는다 — $rb_file ${rb_head:-전체}" "$rb_got" "예"
+done
+
+# ---------------------------------------------------------------------------
 # CFI-11 — a re-kickoff carries no ledger row as a permission, with one
 # re-derived exception
 #

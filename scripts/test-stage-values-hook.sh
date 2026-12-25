@@ -267,12 +267,21 @@ check "S8 스텝 밖 세 섹션이 범위 줄에 있다" \
 check "S8 범위 수가 표제 수와 같다" \
   "$(printf '%s' "$ranges" | awk '{ print gsub(/=[0-9]+-[0-9]+(; |$)/, "") }')" "$nheads"
 # The rule is the SKILL.md's own pointer sentence up to its no-block clause,
-# with `this file's` spelled as that SKILL.md.
+# with `this file's` spelled as that SKILL.md, then the paragraph on the
+# dispatches that spawn no review team. Without that paragraph a lead fix or a
+# recovery, whose round 1 never comes, would read the `파견전` pieces again
+# after every compaction.
 ptr=$(grep -E '^After any compaction, ' "$REVIEW_SKILL")
 ptr="${ptr%% When there is no \`\[cc-lead-read\]\`*}"
 ptr="${ptr%%"this file's"*}the review-unattended SKILL.md's${ptr#*"this file's"}"
-check "S8 복구 규칙이 SKILL.md 의 포인터 문장과 같다" \
-  "$(printf '%s\n' "$lead_part" | grep -E '^복구 규칙: ')" "복구 규칙: $ptr"
+noteam=$(grep -E '^\*\*A dispatch that spawns no review team has no round 1, ' "$REVIEW_SKILL")
+check "S8 팀 없는 디스패치 단락이 SKILL.md 에 한 줄 있다" \
+  "$(printf '%s\n' "$noteam" | grep -c . | tr -d ' ')" "1"
+for m in --lead-fix --recover; do
+  has "S8 그 단락이 $m 을 이름한다" "$noteam" "Under \`$m\`"
+done
+check "S8 복구 규칙이 SKILL.md 의 포인터 문장과 팀 없는 디스패치 단락이다" \
+  "$(printf '%s\n' "$lead_part" | grep -E '^복구 규칙: ')" "복구 규칙: $ptr $noteam"
 
 # Pieces of both leads: the lead of the first piece in name order is kept.
 piece 가.md design-discuss-unattended 파견전 1 1
