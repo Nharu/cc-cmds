@@ -964,7 +964,8 @@ failover_clock_note() {
   if [ "${1:-}" = probe ]; then
     at=$W_FO_AT; last=$W_FO_LAST; prev_at=$W_FO_PREV; held=$W_FO_HELD
   else
-    at=$(cc_failover_wait_resume "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true)
+    # In this shell, so the pass's parse memo keeps the row for `failover_waiting`.
+    cc_failover_wait_resume_into at "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true
     { IFS= read -r last; IFS= read -r prev_at; IFS= read -r held; } 2>/dev/null < "$f" || :
     # A DELEGATED PASS runs only on a change or a deadline, so the last pass can
     # lie far back while the daemon watched the run all along. `--alive-at` is
@@ -1215,11 +1216,14 @@ watch_verdict_read() {
   # watch_verdict_read — the shared liveness verdict (`cc_run_liveness`), once,
   # into the caller's `alive` and into `W_ALIVE` for the probe cycle. The full
   # pass and the `done` tail both call it between `beat` and `watch_publish`, so
-  # the heartbeat carries the verdict its own cycle judged on.
+  # the heartbeat carries the verdict its own cycle judged on. It closes the
+  # fingerprint window `beat` opened, so the two ask `ps` once per pid between
+  # them, and it leaves out the idle seconds, which nothing here reads.
   local now
   watch_now_into now
   alive="-"
-  if cc_run_liveness "$RUN_DIR" "$LEDGER" "$now" > /dev/null; then alive=$CC__RL_VERDICT; fi
+  if CC_RL_NO_IDLE=1 cc_run_liveness "$RUN_DIR" "$LEDGER" "$now" > /dev/null; then alive=$CC__RL_VERDICT; fi
+  cc_proc_window_end
   W_ALIVE=$alive
 }
 
@@ -1243,6 +1247,7 @@ beat() {
   # publishes from (`probe_beat`).
   watch_self_marks
   ledger_idle_read
+  cc_proc_window_begin
   cc_live_stages_into live "$RUN_DIR"
   # A STAGE WAITING FOR AN ACCOUNT HAS NO PROCESS YET, so `live` does not see
   # it, and a run whose only work is that wait is not silent: its supervisor or

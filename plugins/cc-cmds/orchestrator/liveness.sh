@@ -334,7 +334,16 @@ cc_supervised_keys() {
   # runs, comma-joined in a fixed order (applies, then clause executions), or
   # empty. Each record file names one key; a key is printed once and only when
   # `cc_supervisor_key_is_live` holds for it.
+  cc__supervised_keys_scan "$1"
+  printf '%s' "$CC__SK_KEYS"
+}
+
+cc__supervised_keys_scan() {
+  # cc__supervised_keys_scan <run-dir> — sets CC__SK_KEYS to what
+  # `cc_supervised_keys` prints, so a caller in this shell forks nothing when
+  # the run has no record.
   local run_dir="$1" f k keys="" seen=" "
+  CC__SK_KEYS=""
   [ -n "$run_dir" ] || return 0
   for f in "$run_dir"/apply/*.sup "$run_dir"/apply/*.sup.self "$run_dir"/apply/*.launch \
            "$run_dir"/clause-exec/*.sup "$run_dir"/clause-exec/*.sup.self "$run_dir"/clause-exec/*.launch; do
@@ -349,13 +358,14 @@ cc_supervised_keys() {
       keys="${keys:+$keys,}$k"
     fi
   done
-  printf '%s' "$keys"
+  CC__SK_KEYS=$keys
 }
 
 cc_supervised_run_is_live() {
   # cc_supervised_run_is_live <run-dir> — succeeds while any detached
   # supervised run (`apply:` or `cx:`) of the run is live.
-  [ -n "$(cc_supervised_keys "$1")" ]
+  cc__supervised_keys_scan "$1"
+  [ -n "$CC__SK_KEYS" ]
 }
 
 cc_segment_apply_phase() {
@@ -1319,20 +1329,27 @@ cc_failover_wait_resume() {
   printf '%s' "$at"
 }
 
+cc__failover_row() {
+  # cc__failover_row <ledger> — the latest `계정 이전` row after the latest
+  # `handoff`, or nothing.
+  LC_ALL=C awk '
+    /^- `handoff` / { r = "" }
+    /^- `계정 이전` / { r = $0 }
+    END { printf "%s", r }
+  ' "$1" 2>/dev/null || true
+}
+
 cc_failover_wait_resume_into() {
   # cc_failover_wait_resume_into <var> <ledger> — `cc_failover_wait_resume`,
-  # set into <var>. The file is still read by one `awk`; the `재개 시각` field
+  # set into <var>. The file is read by one `awk`, through the parse memo, so
+  # only a caller that opened a memo window reuses the row; the `재개 시각` field
   # of the row it finds — the last `|`-separated field after the first that
   # starts with `재개 시각=` once its blanks and tabs are trimmed — is taken out
   # by expansions, and the stamp is converted by `cc_iso_to_epoch_into`.
   local __fw_r __fw_rest __fw_f __fw_at="" __fw_tab=$'\t'
   printf -v "$1" '%s' ""
   [ -n "${2:-}" ] && [ -f "$2" ] || return 0
-  __fw_r=$(LC_ALL=C awk '
-    /^- `handoff` / { r = "" }
-    /^- `계정 이전` / { r = $0 }
-    END { printf "%s", r }
-  ' "$2" 2>/dev/null || true)
+  cc__memo_capture __fw_r cc__failover_row "$2"
   case "$__fw_r" in *" | 결과=대기 | "*) : ;; *) return 0 ;; esac
   __fw_rest=${__fw_r#*|}
   while :; do
@@ -1760,7 +1777,9 @@ cc__proc_fingerprint_into() {
   # trimmed, by word splitting rather than a `sed`, so a probe pays for `ps`
   # alone. <var> is empty for a dead pid, and this always succeeds. With the
   # process-table memo on (`cc_proc_memo_enable`), a pid the table holds is
-  # answered from it, and only a pid it lacks costs its own `ps`.
+  # answered from it, and only a pid it lacks costs its own `ps`. Inside a
+  # fingerprint window (`cc_proc_window_begin`), a pid already asked about is
+  # answered from that window.
   local __cc_ps="" __cc_hit=0 IFS=$' \t\n'
   local -a __cc_w=()
   if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" != 1 ]; then
@@ -1778,7 +1797,17 @@ cc__proc_fingerprint_into() {
       fi ;;
   esac
   if [ "$__cc_hit" = 0 ]; then
-    __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+    case "${CC__FP_WIN:-0}:${2:-}" in
+      1:*[!0123456789]*|1:|1:0*|1:??????????*|0:*)
+        __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps="" ;;
+      *)
+        if [ -n "${CC__FP_LS[$2]+x}" ]; then
+          __cc_ps=${CC__FP_LS[$2]}
+        else
+          __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+          [ -z "$__cc_ps" ] || CC__FP_LS[$2]=$__cc_ps
+        fi ;;
+    esac
   fi
   read -r -a __cc_w <<< "$__cc_ps" || :
   if [ "${#__cc_w[@]}" -gt 0 ]; then
@@ -1818,6 +1847,27 @@ CC__PS_LS=()
 cc_proc_memo_enable() {
   # cc_proc_memo_enable — turns the process-table memo on for this process.
   CC__PS_MEMO=1
+}
+
+# THE FINGERPRINT WINDOW is the memo a long-lived reader may use. Between
+# `cc_proc_window_begin` and `cc_proc_window_end` a pid costs one `ps`, however
+# many judgements ask about it, and the end forgets every answer, so nothing is
+# carried from one cycle to the next. The caller keeps it to one run of reads
+# with no wait inside. `kill -0` still reads the kernel each time, and a pid
+# that had no process is not remembered.
+CC__FP_WIN=0
+CC__FP_LS=()
+
+cc_proc_window_begin() {
+  # cc_proc_window_begin — opens an empty window; one already open is emptied.
+  CC__FP_WIN=1
+  CC__FP_LS=()
+}
+
+cc_proc_window_end() {
+  # cc_proc_window_end — closes the window and forgets its answers.
+  CC__FP_WIN=0
+  CC__FP_LS=()
 }
 
 cc__proc_memo_load() {
@@ -4265,7 +4315,8 @@ cc_fleet_busy_is_live() {
   #
   # THE DIRECTORY IS RESOLVED AS THE WRITER (`fleet.sh`) RESOLVES IT, and the
   # fingerprint is taken under `TZ=UTC0` as the writer took it. The process-table
-  # memo is off for that one question: its text is in the caller's zone.
+  # memo and the fingerprint window are off for that one question: their text is
+  # in the caller's zone.
   local run_dir="${1%/}" name f pid fp run
   name=${run_dir##*/}
   [ -n "$name" ] || return 1
@@ -4276,7 +4327,7 @@ cc_fleet_busy_is_live() {
     run=${run//[[:space:]]/}
     [ "$run" = "$name" ] || continue
     pid=${pid//[[:space:]]/}
-    if TZ=UTC0 CC__PS_MEMO=0 cc_holder_is_live "$pid" "$fp"; then return 0; fi
+    if TZ=UTC0 CC__PS_MEMO=0 CC__FP_WIN=0 cc_holder_is_live "$pid" "$fp"; then return 0; fi
   done
   return 1
 }
@@ -4456,7 +4507,7 @@ cc__run_alive_judge() {
   # Nothing is alive from here on, and only the ledger can say whether the run
   # waits for a person.
   if [ -z "$__rl_led" ]; then cc__rl_set 불명 원장없음; return 0; fi
-  __rl_v=$(cc_open_approvals "$__rl_led")
+  cc_open_approvals_into __rl_v "$__rl_led"
   if [ "${__rl_v:-0}" -gt 0 ]; then cc__rl_set 사람대기 "승인:$__rl_v"; return 0; fi
   __rl_v=$(cc_unanswered_halts "$__rl_dir" "$__rl_led")
   if [ "${__rl_v:-0}" -gt 0 ]; then cc__rl_set 사람대기 "정지기록:$__rl_v"; return 0; fi
@@ -4485,6 +4536,8 @@ cc__run_liveness_eval() {
   local __re_led="" __re_idle=""
   if cc__readable_file "$2"; then __re_led=$2; fi
   cc__run_liveness_judge "$1" "$__re_led" "$3"
+  CC__RL_IDLE="-"
+  [ "${CC_RL_NO_IDLE:-0}" != 1 ] || return 0
   # A finished run's ledger is not opened; its age is the file's own.
   cc_run_idle_seconds_into __re_idle "$1" "$__re_led" "$3"
   CC__RL_IDLE=${__re_idle:--}
@@ -4527,7 +4580,9 @@ cc_run_liveness() {
   #   죽음        none of these
   #
   # The basis is one word naming the evidence. The idle seconds are how long ago
-  # the ledger last grew, or `-`; they are shown and never judged on.
+  # the ledger last grew, or `-`; they are shown and never judged on. A caller
+  # that reads the verdict alone sets `CC_RL_NO_IDLE=1` for the call, and that
+  # field is then `-` without a read of the file's time.
   [ "$#" -ge 2 ] && [ "$#" -le 3 ] || return 2
   local __lv_dir="$1" __lv_led="$2" __lv_now
   [ -n "$__lv_dir" ] && [ -d "$__lv_dir" ] || return 2

@@ -624,6 +624,41 @@ for fn in cc_run_liveness cc_run_close_verdict; do
   else bad "$fn: done 을 지운 대조에서는 부름" '기록된 호출이 없음'; fi
 done
 
+# --- 지문 창과 유휴 초 생략 ------------------------------------------------
+# `ps` is a function here that notes each call and runs the real one, so the
+# count is of the questions asked.
+ps_calls() {
+  # ps_calls <command>... — how many times `ps` ran under it.
+  : > "$WORK/ps-calls"
+  ( ps() { printf 'x\n' >> "$WORK/ps-calls"; command ps "$@"; }
+    "$@" ) > /dev/null 2>&1
+  awk 'END { print NR }' "$WORK/ps-calls"
+}
+two_verdicts() {
+  cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+  cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+}
+windowed() { cc_proc_window_begin; "$@"; cc_proc_window_end; }
+window_then() { windowed "$@"; "$@"; }
+new_run R-win; fx_stage_live S1
+check '지문 창 안에서는 같은 pid 를 ps 로 한 번만 물음' "$(ps_calls windowed two_verdicts)" 1
+n=$(ps_calls two_verdicts)
+if [ "$n" -gt 1 ]; then ok '창 밖에서는 판별마다 다시 물음'; else bad '창 밖에서는 판별마다 다시 물음' "$n"; fi
+check '창을 닫으면 답을 잊고 다시 물음' "$(ps_calls window_then two_verdicts)" "$((n + 1))"
+printf 'Mon Jan  1 00:00:00 2001\n' > "$FX_RUN_DIR/S1.start"
+cc_proc_window_begin
+verdict '창 안에서도 지문이 다른 pid 는 스테이지가 아님' 죽음 없음
+cc_proc_window_end
+new_run R-winbusy; busy R-winbusy
+cc_proc_window_begin
+cc__proc_fingerprint_into n "$HOLDER"
+verdict '창이 기억한 지문이 있어도 표지는 UTC 지문으로 대조함' 직접작업 busy
+cc_proc_window_end
+no_busy
+new_run R-noidle
+check '유휴 초를 뺀 호출은 셋째 필드가 - 이고 판별은 같음' \
+  "$(CC_RL_NO_IDLE=1 cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW")" "죽음${TAB}없음${TAB}-"
+
 # --- 일반 파일이 아닌 원장 -------------------------------------------------
 new_run R-fifo
 rm -f "$FX_LEDGER"
