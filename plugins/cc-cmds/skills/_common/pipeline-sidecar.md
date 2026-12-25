@@ -1571,11 +1571,12 @@ and never a value; `이어받기 고지` carries run ids, hashes and counts only
 **The stage vocabulary is closed**: `대상 확인` · `대상 변경` · `계획 제시` ·
 `요구사항 인터뷰` · `규약 읽기` · `요구 확인` · `기본값 고지` · `기본값 확정` · `경계 질문` ·
 `로스터` · `승인` · `인터뷰 동결` · `매니페스트 기록` · `문답(텍스트)` ·
-`문답(질문지)` · `이어받기 고지` · `기동 직전` · `연기` · `중단`. `기본값 고지`, `기본값 확정`,
-`규약 읽기` and `이어받기 고지` are not terminal.
+`문답(질문지)` · `이어받기 고지` · `기동 직전` · `입장대기` · `연기` · `중단`. `기본값 고지`,
+`기본값 확정`, `규약 읽기` and `이어받기 고지` are not terminal. `입장대기` is an
+immediate run the admission put in the fleet backlog.
 
 **When a trace is finished — one test for every reader.** A trace is finished when
-its last stage is `연기` or `중단`, when it is a `대상 변경` carrying `새 base=`, or
+its last stage is `연기`, `입장대기` or `중단`, when it is a `대상 변경` carrying `새 base=`, or
 when it is `기동 직전` and `<base>/docs/pipeline-run/<run-id>.md` holds a line
 beginning `` - `run` | ``. Anything else is "stopped or still in progress".
 
@@ -2721,8 +2722,9 @@ RUN_DIR = ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/<run-id>
 | `act-budget-base` · `act-budget-digest` | gate (`gate.sh`) | the terminal-act budget's baseline and its input digest |
 | `cost-resolved-pct` | gate (`gate.sh`) | the cost share a B4 approval was closed at; B4 stays quiet until spending climbs ten points past it |
 | `done` | gate (`gate.sh`) | written when the run proposes termination or a boundary ends it, beside the end row the same site writes; **its absence is not evidence of activity** |
-| `ends-on-done` | gate (`gate.sh`) | written once, when the seat's `router-shift` actually launches a shift; never removed. A run carrying it settles its exit clauses after the last segment and **ends on `done`, not on the ledger-derived terminal conjunction** — until `done` it reads `정산중`, and with `done` it reads `종단` once no shift is alive. A run without it keeps the derived rule |
-| `seat-call` | gate (`gate.sh`) | how the seat calls `router-shift`, so a boot-time re-entry can make the same call: one `<key>=<value>` line each for `manifest` (absolute), `target`, `gate` (the pinned gate's path), `cutpoint` and `surface`. Written beside `ends-on-done` by the seat's launch, through a temp file and a rename; a failed write leaves a warning and no file, and a run without it is never re-entered. Rewritten on every seat launch, so its mtime is evidence too: a re-entry passes over a run whose `seat-call`, `relay.live` or `shift.live` was written at or after the boot, since something drove that run after the boot |
+| `ends-on-done` | gate (`gate.sh`) · the fleet's launch executor (`fleet.sh`), for a routed run it starts | written once, when the seat's `router-shift` actually launches a shift, or by the executor before its first one; never removed. A run carrying it settles its exit clauses after the last segment and **ends on `done`, not on the ledger-derived terminal conjunction** — until `done` it reads `정산중`, and with `done` it reads `종단` once no shift is alive. A run without it keeps the derived rule |
+| `seat-session` | the fleet's launch executor (`fleet.sh`) | one line, the id of the session that kicked the run off and is its seat, written right after the first `snapshot` of a run started from the queue; not written when the record holds `-`. The approval banner (`notify-run.sh`) puts it with the run id before the question, and a run without the file has the question alone |
+| `seat-call` | gate (`gate.sh`) · the fleet's launch executor (`fleet.sh`), for a routed run it starts | how the seat calls `router-shift`, so a boot-time re-entry can make the same call: one `<key>=<value>` line each for `manifest` (absolute), `target`, `gate` (the pinned gate's path), `cutpoint` and `surface`. Written beside `ends-on-done` by the seat's launch, through a temp file and a rename; a failed write leaves a warning and no file, and a run without it is never re-entered. Rewritten on every seat launch, so its mtime is evidence too: a re-entry passes over a run whose `seat-call`, `relay.live` or `shift.live` was written at or after the boot, since something drove that run after the boot |
 | `launch` | the call that first creates the run directory: gate (`gate.sh`) or driver (`run.sh`), through `cc_run_launch_write` | the run's launch record, written right after the directory and before any stage or shift, created once and never rewritten; a call that finds the directory already there writes none, and neither does a repair run. The launcher hands the authorization time and the class over in `CC_RUN_LAUNCH_AUTHORIZED_AT` and `CC_RUN_LAUNCH_CLASS`, read only when `CC_RUN_LAUNCH_RUN_ID` is this run's id; without them the authorization time is the launch time (`shift_s=0`) and the class is `급함` when the manifest's `## 인가` carries a `급한 런` row, else `사람`. A failed write warns and the run goes on. Exactly five lines in this order, each ended by a newline — `schema=cc-run-launch v1`, `authorized_at=<YYYY-MM-DDTHH:MM:SSZ>`, `launched_at=<YYYY-MM-DDTHH:MM:SSZ>`, `shift_s=<seconds, a decimal of at most ten digits>` and `class=<급함 \| 사람 \| 무인>`. `shift_s` is added to the manifest's `벽시계 마감`, so the time a run waited to be launched is not taken from it, and the gate and the driver judge the deadline by that sum. A run without the file keeps the manifest's deadline; a file not in this form makes the effective deadline unreadable, never the manifest's — the gate then warns and does not enforce it, and the driver takes it as passed |
 | `shift.live` | gate (`gate.sh`) | four lines — the live shift's pid and its fingerprint, then the launcher's pid and its fingerprint. A launch claim under `shift-launch.lock` writes all four naming the launching gate, and the launch overwrites lines 1 and 2 with the successor's; a reader takes a live launcher on lines 3 and 4 as a launcher holding the run |
 | `shift-launch.lock` | gate (`gate.sh`) | `mkdir` mutex over the check of the live records and the publication of a launcher's claim in them — `relay.live` for `대기`, `shift.live` otherwise. One attempt and no waiting: a loser is refused with exit 3. An `owner` file holds `<pid> <epoch>`; a dead owner or an owner older than sixty seconds is taken over by rename, so one of two stealers wins |
@@ -2762,6 +2764,16 @@ RUN_DIR = ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/<run-id>
 - `cc_run_deadline_epoch <run-dir> <manifest>` — the effective deadline in epoch seconds: the manifest's `벽시계 마감` plus the `shift_s` of `launch`. It returns 1 when that does not read, and `cc_run_deadline_none <manifest>` tells a manifest that names no deadline from one whose deadline does not read.
 - `cc_run_close_verdict <run-dir> <ledger> <manifest> [<now>]` — may the run be closed as abandoned: one of `종단`, `판독불가`, `마감전`, `살아있음`, `승인대기`, `정지기록대기`, `닫음`. Only `닫음` permits it.
 - `orchestrator/fleet-census.sh [--run-root <dir>] [--now <epoch>]` — every open run of the host, one line each, with the three answers above and the ledger and manifest they were given.
+
+**The admission of every new run stands on five files of the pace directory**, four written by `fleet.sh` alone and one a person's switch:
+
+- `admission.tsv` — one row per judgment, permits and refusals alike, under the header line `cc-fleet-admission v1`, twelve tab-separated fields: time, verdict (`허락`, `면제허락`, `대기`), run id, class, origin, places taken, the limit applied, the census age in seconds, the host ratio, the quota signal (`압력`, `정상`, `-`), the switch (`켜짐`, `꺼짐`) and a one-word reason. A permit holds a place until the census shows its run. The previous file is `admission.tsv.1`.
+- `admission.json` (`cc-admission-state v1`) — the cap in force and its current period.
+- `census.tsv` — the cached output of `fleet-census.sh`, refreshed by one process at a time under `census.lock`.
+- `dispatch.mark` — the epoch of the last dispatch tick, and `v2` when that tick's copy starts `v2` records. Without a recent one an immediate run is admitted whatever the count.
+- `admission.off` — made by a person: while it exists every launch is admitted, and the judgment is still made and recorded, its switch field reading `꺼짐`.
+
+A launch that has to wait is a `cc-pace-backlog v2` record of `backlog.jsonl`; it starts as a routed run (`mode: router`) from the config directory in its `home`, and the dispatcher never starts it from a plugin copy too old to count a deadline from the launch.
 
 **The census takes time in proportion to the number of OPEN runs**, so it is not called while `pace/backlog.lock` is held nor inside a fleet sensor tick. That is how it meets the rule above for a reader that enumerates this root: a closed run is skipped on one test of its `done` file and its ledger is not opened, and a record it does not recognize never reads as a run that may be closed: one whose pid is alive reads as `스테이지` or `직접작업`, and so as `살아있음`, and any other reads as `불명` or `판독불가`.
 
