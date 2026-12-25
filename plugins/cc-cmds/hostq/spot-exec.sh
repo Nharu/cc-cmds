@@ -153,6 +153,19 @@ sx_usd4() {
   LC_ALL=C awk -v p="$1" 'BEGIN { printf "%.4f", p }'
 }
 
+# USD of $2 minutes at $1 per hour, rounded up to four decimals.
+sx_cost_cap() {
+  LC_ALL=C awk -v p="$1" -v m="$2" 'BEGIN {
+    u = p * m / 60 * 10000; r = int(u); if (u - r > 0.000001) r++
+    printf "%.4f", r / 10000
+  }'
+}
+
+# Run id $1 in lower case.
+sx_lower() {
+  printf '%s' "$1" | LC_ALL=C tr A-F a-f
+}
+
 # --- this Mac ------------------------------------------------------------------
 
 sx_tools_ok() {
@@ -237,12 +250,7 @@ sx_conf_load() {
   if [ "$C_IMAGES" = " " ]; then sx_msg "기기 설정에 쓸 수 있는 image.<이름> 이 없다"; return 1; fi
   # The most a run can cost, rounded up to four decimals, and the hourly cap in
   # the form the usage lines use.
-  C_RESERVE=$(LC_ALL=C awk -v p="$C_PRICE" -v m="$C_MINUTES" 'BEGIN {
-    u = p * m / 60 * 10000; r = int(u); if (u - r > 0.000001) r++
-    printf "%.4f", r / 10000
-  }')
-  C_PRICE4=$(sx_usd4 "$C_PRICE")
-  return 0
+  sx_val C_RESERVE sx_cost_cap "$C_PRICE" "$C_MINUTES" && sx_val C_PRICE4 sx_usd4 "$C_PRICE"
 }
 
 # --- owners and the lock ---------------------------------------------------------
@@ -751,17 +759,43 @@ EOF
   sx_unlock
 }
 
-# Packs the objects reachable from the requested commits. The working directory
-# names the repository, whatever the environment says.
+# git on the repository the working directory names, whatever the environment
+# says.
+sx_git() {
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    GIT_OPTIONAL_LOCKS=0 exec git "$@"
+  )
+}
+
+# 0 when the requested commit has neither submodules nor LFS files: a pack holds
+# the contents of neither.
+sx_whole() {
+  local tree
+  if ! tree=$(sx_git ls-tree -r "$R_COMMIT" 2>/dev/null); then
+    sx_msg "커밋의 서브모듈 검사가 실패했다"
+    return 1
+  fi
+  case "$tree" in
+    160000\ *|*"$NL"160000\ *) sx_msg "커밋에 서브모듈이 있다"; return 1 ;;
+  esac
+  sx_git grep -q -E '(^|[[:space:]])filter=lfs([[:space:]]|$)' "$R_COMMIT" -- ':(top,glob)**/.gitattributes' > /dev/null 2>&1
+  case "$?" in
+    1) return 0 ;;
+    0) sx_msg "커밋에 LFS 선언이 있다" ;;
+    *) sx_msg "커밋의 LFS 검사가 실패했다" ;;
+  esac
+  return 1
+}
+
+# Packs the objects reachable from the requested commits.
 sx_pack() {
   local size
+  sx_whole || return 1
   {
     printf '%s\n' "$R_COMMIT"
     [ "$R_BASE" = 없음 ] || printf '%s\n' "$R_BASE"
-  } | (
-    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-    GIT_OPTIONAL_LOCKS=0 exec git pack-objects -q --revs --stdout
-  ) > "$SX_DIR/objects.pack" || return 1
+  } | sx_git pack-objects -q --revs --stdout > "$SX_DIR/objects.pack" || return 1
   size=$(wc -c < "$SX_DIR/objects.pack")
   sx_msg "팩 크기 $((size)) 바이트"
 }
@@ -1148,7 +1182,7 @@ sx_run() {
     *" $R_IMAGE="*) SX_AMI=${C_IMAGES#*" $R_IMAGE="}; SX_AMI=${SX_AMI%% *} ;;
     *) sx_msg "요청의 이미지 $R_IMAGE 가 기기 설정에 없다"; sx_end 설정없음 - - ;;
   esac
-  SX_ID=$(printf '%s' "$R_ID" | LC_ALL=C tr A-F a-f)
+  sx_val SX_ID sx_lower "$R_ID" || sx_end 요청거부 - -
   SX_KIND=${C_TYPES%%,*}
   SX_HOURLY=$C_PRICE4
   SX_PRINTED=0

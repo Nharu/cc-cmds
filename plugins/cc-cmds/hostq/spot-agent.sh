@@ -207,20 +207,22 @@ sa_reap() {
   return 0
 }
 
-# Ends the command whose session leader is $1. The leader is signalled by itself
-# too: without a reader it hangs opening the FIFO, before it has a session.
+# Ends the command whose session leader is $1. TERM goes to the processes of
+# cc-spot only: the leader is root's runuser, which on TERM kills its child two
+# seconds later, whatever time that still needs. KILL goes to the leader by
+# itself too: without a reader it hangs opening the FIFO, before it has a session.
 sa_cut() {
   local n
-  kill -TERM -- "-$1" "$1" 2>/dev/null
+  pkill -TERM -u "$SA_USER"
   n=$(date +%s)
-  while kill -0 -- "-$1" "$1" 2>/dev/null && [ $(($(date +%s) - n)) -lt "$SA_KILL" ]; do sleep 0.2; done
+  while pkill -0 -u "$SA_USER" && [ $(($(date +%s) - n)) -lt "$SA_KILL" ]; do sleep 0.2; done
   kill -KILL -- "-$1" "$1" 2>/dev/null
   sa_reap
   wait "$1" 2>/dev/null
 }
 
 # Runs argv as cc-spot in the clone, in a session of its own, with the fixed
-# environment and the request's variables; its output goes to the FIFO.
+# environment and then the request's variables; its output goes to the FIFO.
 # SA_RC is its exit status. 1 when it was ended at the limit of $1 seconds, 2
 # when the reader of the FIFO died, which it never does while the FIFO is open.
 sa_run_limited() {
@@ -297,7 +299,14 @@ sa_read_request() {
       base_branch) R_BRANCH=$val ;;
       image) R_IMAGE=$val ;;
       prepare) R_PREPARE=$val ;;
-      env) [[ "$val" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || return 1; R_ENV+=("$val") ;;
+      env)
+        [[ "$val" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || return 1
+        # These describe the sender's own user and paths, which do not exist here.
+        case "${val%%=*}" in
+          HOME|USER|LOGNAME|SHELL|PATH|PWD|TMPDIR) sa_msg "요청의 환경 변수 ${val%%=*} 은 넘기지 않는다" ;;
+          *) R_ENV+=("$val") ;;
+        esac
+        ;;
       arg) sa_dec "$val" || return 1; R_ARGS+=("$SA_DEC") ;;
       artifact) R_ARTIFACTS+=("$val") ;;
     esac

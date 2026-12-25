@@ -223,6 +223,25 @@ git init -q -b main "$repo"
 COMMIT=$(cd "$repo" && git rev-parse topic)
 TREE=$(cd "$repo" && git rev-parse 'topic^{tree}')
 BASE=$(cd "$repo" && git rev-parse main)
+# Prints a commit on top of topic that also holds path $1 with mode $2 and object
+# $3, without touching the index or the working tree.
+commit_with() {
+  (
+    cd "$repo" || exit 1
+    export GIT_INDEX_FILE="$work/index.tmp"
+    rm -f "$GIT_INDEX_FILE"
+    git read-tree topic && git update-index --add --cacheinfo "$2,$3,$1" \
+      && tree=$(git write-tree) && git commit-tree -m "$1" -p topic "$tree"
+  )
+}
+blob() { (cd "$repo" && git hash-object -w --stdin); }
+SUB_COMMIT=$(commit_with d/sub 160000 "$BASE")
+LFS_COMMIT=$(commit_with .gitattributes 100644 "$(printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' | blob)")
+LFS_DEEP_COMMIT=$(commit_with d/.gitattributes 100644 "$(printf '*.txt text\n*.bin\tfilter=lfs\n' | blob)")
+ATTR_COMMIT=$(commit_with .gitattributes 100644 "$(printf '*.txt text\n*.bin filter=lfsx\n' | blob)")
+for nm in "$SUB_COMMIT" "$LFS_COMMIT" "$LFS_DEEP_COMMIT" "$ATTR_COMMIT"; do
+  [[ "$nm" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL: 고정 커밋을 만들지 못했다"; exit 1; }
+done
 git init -q -b main "$work/other"
 (cd "$work/other" && echo other > o.txt && git add -A && git commit -qm other)
 
@@ -801,6 +820,16 @@ EOF
   fin "기록할 줄을 검사하는 중에 INT 가 오면 중단" 중단 중단 0.0000
   chk "검사하는 중의 INT 가 맞는 줄을 빠뜨리지 않는다" eq "$(ulines | cut -f 11 | tr '\n' ' ')" "예약 실행중 중단 "
 
+  sc int-id
+  stand_in tr <<EOF
+if [ "\$*" = "A-F a-f" ] && mkdir "$S/hit" 2>/dev/null; then kill -INT 0; fi
+EOF
+  PATH="$S/bin:$PATH" go_bg
+  join "$PID"
+  chk "실행 id 를 소문자로 바꾸는 중에 INT 가 왔다" test -d "$S/hit"
+  fin "실행 id 를 소문자로 바꾸는 중에 INT 가 오면 줄 없이 중단" 중단 none -
+  chk "실행 id 를 바꾸는 중의 INT 로 끝나면 AWS 를 부르지 않고 종료 코드가 130 이다" eq "$(no_calls && echo y) $RC" "y 130"
+
   # A line the reader would refuse is never written, whatever made it.
   sc bad-clock
   stand_in date <<'EOF'
@@ -871,20 +900,48 @@ g_send() {
 90 600 600
 EOF
 
-  sc pack-fail
+  while read -r v want min; do
+    sc "whole-$v"
+    mkreq run "commit=$want"
+    go
+    fin "커밋에 원격으로 가지 않는 내용이 있으면 띄우지 않고 요청거부($v)" 요청거부 기동실패 0.0000
+    chk "그런 커밋이면 AWS 를 부르지 않는다($v)" no_calls
+    chk "그 까닭을 표준오류에 적는다($v)" grep -qF "커밋에 $min" "$S/run.err"
+  done <<EOF
+sub $SUB_COMMIT 서브모듈이 있다
+lfs $LFS_COMMIT LFS 선언이 있다
+lfs-deep $LFS_DEEP_COMMIT LFS 선언이 있다
+EOF
+  sc whole-attr
+  mkreq run "commit=$ATTR_COMMIT" "tree=$(cd "$repo" && git rev-parse "$ATTR_COMMIT^{tree}")"
+  go
+  fin "LFS 가 아닌 .gitattributes 만 있는 커밋은 돈다" -:0 완료 0.0821
+  sc whole-tree
   mkreq run "commit=$(printf '%040d' 1)"
   go
-  fin "[행 run 4 팩 실패] 커밋이 없으면 띄우지 않고 요청거부" 요청거부 기동실패 0.0000
+  fin "[행 run 4 서브모듈과 LFS] 커밋의 트리를 읽지 못하면 띄우지 않고 요청거부" 요청거부 기동실패 0.0000
+  chk "트리를 읽지 못하면 AWS 를 부르지 않고 까닭을 적는다" \
+    eq "$(no_calls && echo y) $(grep -c '서브모듈 검사가 실패했다' "$S/run.err")" "y 1"
+  sc whole-grep
+  echo '[ "$1" != grep ] || exit 128' | stand_in git
+  PATH="$S/bin:$PATH" go
+  fin "[행 run 4 서브모듈과 LFS] LFS 선언을 찾지 못하고 실패하면 띄우지 않고 요청거부" 요청거부 기동실패 0.0000
+  chk "LFS 검사가 실패하면 AWS 를 부르지 않고 까닭을 적는다" \
+    eq "$(no_calls && echo y) $(grep -c 'LFS 검사가 실패했다' "$S/run.err")" "y 1"
+
+  sc pack-fail
+  mkreq run "base=$(printf '%040d' 1)"
+  go
+  fin "[행 run 4 팩 실패] 묶을 커밋이 없으면 띄우지 않고 요청거부" 요청거부 기동실패 0.0000
   chk "팩을 만들지 못하면 AWS 를 부르지 않는다" no_calls
   sc pack-signal
-  mkdir "$S/bin"
-  cat > "$S/bin/git" <<EOF
-#!/usr/bin/env bash
-while [ ! -s "$S/run.pid" ]; do sleep 0.1; done
-kill -TERM "\$(cat "$S/run.pid")"
-exit 143
+  stand_in git <<EOF
+if [ "\$1" = pack-objects ]; then
+  while [ ! -s "$S/run.pid" ]; do sleep 0.1; done
+  kill -TERM "\$(cat "$S/run.pid")"
+  exit 143
+fi
 EOF
-  chmod +x "$S/bin/git"
   PATH="$S/bin:$PATH" go_bg
   join "$PID"
   fin "[행 run 4 팩 신호] 묶는 중 신호가 오면 띄우지 않고 중단" 중단 중단 0.0000
@@ -1262,7 +1319,7 @@ for t in curl git; do
   chmod 755 "/usr/bin/$t"
 done
 export PATH="/w/ctbin:$PATH" AWS_ACCESS_KEY_ID=root-only AWS_SECRET_ACCESS_KEY=root-only
-export SPOT_BUCKET=bucket-t SPOT_PREFIX=role:i-0ct SPOT_REGION=r HOSTQ_TEST_SPOT_KILL_SECS=1
+export SPOT_BUCKET=bucket-t SPOT_PREFIX=role:i-0ct SPOT_REGION=r
 
 # Prints the pids that have the agent's FIFO open: for reading only with $1 = r,
 # in any way with $1 = any.
@@ -1308,6 +1365,7 @@ for d in /w/ct/*/; do
   mkdir -p /run/spot
   : > /tmp/calls
   export SPOT_DEADLINE=$(($(date +%s) + $(cat "$d/left")))
+  export HOSTQ_TEST_SPOT_KILL_SECS=$(cat "$d/kill-secs" 2>/dev/null || echo 1)
   bash /w/spot-agent.sh > "$d/log" 2>&1 &
   agent=$!
   hook=""
@@ -1439,6 +1497,33 @@ arg=bash
 arg=-c
 arg=echo%20LONG;%20tail%20-f%20/dev/null%20&%20setsid%20tail%20-f%20/dev/null%20&%20tail%20-f%20/dev/null
 EOF
+  # Cleans up for longer than the two seconds runuser gives its child after TERM.
+  ct_sc term-slow
+  ct_conf 5
+  echo 60 > "$C/kill-secs"
+  ct_req <<'EOF'
+arg=bash
+arg=-c
+arg=finish()%20{%20sleep%203;%20echo%20LAST-LINE;%20exit%200;%20};%20trap%20finish%20TERM;%20echo%20UP;%20while%20:;%20do%20sleep%200.1;%20done
+EOF
+  ct_sc env-names
+  ct_conf 600
+  sed 's#^prepare=.*#prepare=echo prep=$(umask),$HOME,$USER,$LOGNAME,$PATH,$LANG,$OTHER,$(env | grep -c from-mac)#' \
+    "$inbox/request" > "$C/inbox/request"
+  ct_req <<'EOF'
+env=HOME=/from-mac/home
+env=USER=from-mac
+env=LOGNAME=from-mac
+env=SHELL=/from-mac/sh
+env=PATH=/from-mac/bin
+env=PWD=/from-mac/pwd
+env=TMPDIR=/from-mac/tmp
+env=LANG=C
+env=OTHER=kept
+arg=bash
+arg=-c
+arg=echo%20test=$(umask),$HOME,$USER,$LOGNAME,$PATH,$LANG,$OTHER,$(env%20|%20grep%20-c%20from-mac)%0Aecho%20files=$(find%20.%20-path%20./.git%20-prune%20-o%20-type%20f%20!%20-perm%20-004%20-print%20|%20wc%20-l)/$(find%20.%20-path%20./.git%20-prune%20-o%20-type%20f%20-perm%20-004%20-print%20|%20wc%20-l)
+EOF
   ct_sc deadline 200
   ct_conf 600
   ct_req <<'EOF'
@@ -1567,6 +1652,19 @@ EOF
   ct_abort "컨테이너 — 제한 시간을 넘기면 시간초과" 시간초과
   chk "컨테이너 — 끊기 전의 출력을 올린다" eq "$(cat "$C"/outbox/out.* 2>/dev/null | sed -n 1p)" LONG
   chk "컨테이너 — 제한 시간을 넘긴 뒤 테스트 사용자의 프로세스가 남지 않는다" eq "$(cat "$C/procs")/$([[ -s "$C/uid" ]] && echo y)" /y
+  C="$work/w/ct/term-slow"
+  ct_abort "컨테이너 — TERM 뒤에 정리하는 명령도 제한 시간을 넘기면 시간초과" 시간초과
+  chk "컨테이너 — TERM 뒤 2초 넘게 정리하고 쓴 마지막 줄을 올린다" eq "$(cat "$C"/outbox/out.* 2>/dev/null | tail -n 1)" LAST-LINE
+  chk "컨테이너 — 정리가 끝난 뒤 테스트 사용자의 프로세스가 남지 않는다" eq "$(cat "$C/procs")/$([[ -s "$C/uid" ]] && echo y)" /y
+  C="$work/w/ct/env-names"
+  out="$C/outbox/output"
+  v="0022,/srv/cc-spot,cc-spot,cc-spot,/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin,C,kept,0"
+  chk "컨테이너 — 준비 명령은 umask 0022 이고 요청의 사용자·경로 변수를 받지 않고 다른 변수는 받는다" eq "$(grep '^prep=' "$out")" "prep=$v"
+  chk "컨테이너 — 테스트 명령은 umask 0022 이고 요청의 사용자·경로 변수를 받지 않고 다른 변수는 받는다" eq "$(grep '^test=' "$out")" "test=$v"
+  chk "컨테이너 — 복제본의 파일을 다른 사용자도 읽을 수 있다" eq "$(grep '^files=' "$out")" files=0/3
+  chk "컨테이너 — 빠뜨린 변수의 이름만 표준오류에 적는다" \
+    eq "$(sed -n 's/^spot-agent: 요청의 환경 변수 \([A-Z]*\) 은 넘기지 않는다$/\1/p' "$C/log" | tr '\n' ' ')$(grep -c from-mac "$C/log")" \
+    "HOME USER LOGNAME SHELL PATH PWD TMPDIR 0"
   C="$work/w/ct/deadline"
   ct_abort "컨테이너 — 전원이 꺼지기 240초 안쪽이면 명령을 돌리지 않고 시간초과" 시간초과
   C="$work/w/ct/prep-share"
@@ -1643,6 +1741,7 @@ if [[ "$groups" == "$all_groups" ]]; then
   done <<'EOF'
 run 3 기록 읽기와 잠금
 run 3 줄 덧붙이기
+run 4 서브모듈과 LFS
 run 4 팩 실패
 run 4 팩 신호
 run 5 describe-instances
