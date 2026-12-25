@@ -1085,29 +1085,35 @@ no stage id, so its stage key and prefix read `(없음)` too. The stage policy's
 `## Pipeline variables` section points the lead at the last block and keeps
 `printenv` for a name the block lacks.
 
-**The discuss lead's `[cc-lead-read]` block.** When the stage has a stage key
+**The discuss and review leads' `[cc-lead-read]` block.** When the stage has a stage key
 and `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` is a directory, the hook
 reads the first line of every `*.md` directly under it except `근거.md`; the
 sibling `<stage key>.boundary/` is not read. Each such line must be a
 `<!-- cc-lead-read v2; lead=<skill>; dispatch=<d>; stage=<phase>; part=<k>/<N> -->`
 header. When every header is whole and at least one names
-`lead=design-discuss-unattended`, a second block follows the stage values
-after one newline:
+`lead=design-discuss-unattended` or `lead=review-unattended`, a second block
+follows the stage values after one newline. A stage has one lead, so a bundle
+holds one lead's pieces; should both names be there, the block is that of the
+first piece in name order, and the other lead's pieces are left out:
 
-- the marker line `[cc-lead-read] …`;
+- the marker line `[cc-lead-read] …`, naming the lead as `토론` or `리뷰`;
 - one line per phase, `<phase>: <piece path>, <piece path>`, the absolute
-  paths of that phase's discuss pieces in `part` order, the phase lines in
-  `LC_ALL=C` byte order of the phase name;
+  paths of that phase's pieces in `part` order, the phase lines in `LC_ALL=C`
+  byte order of the phase name — the review lead's `구성원공용` line among
+  them, whose path the lead hands to members and does not Read;
 - one line `SKILL.md 섹션 줄 범위: <heading>=<start>-<end>; …`, one entry per
-  `### Step` heading of `../skills/design-discuss-unattended/SKILL.md` beside
-  this hook, from the heading line to the line before the next `## ` or `### `
-  heading, or to the end of the file;
-- one line `복구 규칙: …`, the clause of the discuss lead's compaction sentence
-  before `; when there is no`, with `this file's` read as
-  `the design-discuss-unattended SKILL.md's`.
+  `### Step` heading of `../skills/<lead>/SKILL.md` beside this hook, from the
+  heading line to the line before the next `## ` or `### ` heading, or to the
+  end of the file; for the review lead also one per heading that starts with
+  `## The fix record and its path`, `## Lead-fix mode` or
+  `## Re-check of the cap cycle`;
+- one line `복구 규칙: …`, the lead's compaction sentence up to where it says
+  what to do with no block (`; when there is no` for the discuss lead,
+  ` When there is no` for the review lead), with `this file's` read as
+  `the <lead> SKILL.md's`.
 
 A broken or unreadable header, a SKILL.md the hook cannot read, or a bundle
-with no discuss piece (the solo or audit lead's) adds nothing, so the output
+with no piece of either lead (the solo or audit lead's) adds nothing, so the output
 is the stage values alone, byte for byte. When the stage values, the newline
 and the block together pass 9,000 bytes counted in `LC_ALL=C`, the block is
 replaced by the one line `[cc-lead-read] 생략 — 출력 상한`, and the stage values

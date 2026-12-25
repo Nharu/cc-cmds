@@ -6,7 +6,7 @@ A returning task delivers its round product two ways at once: a **durable witnes
 
 ## Spawn
 
-Spawn each member as a nameless background task: `Agent({ subagent_type: "claude", run_in_background: true, prompt: <self-contained assignment> })`. A task does **not** share the lead's conversation — embed everything load-bearing into the prompt (role, round, all inputs the member must act on, plus the witness parameters below). Record the returned `agentId`, the member's `scratchDir`, **its `outputFile`** (the `output_file` path the spawn envelope exposes), the team's **`epoch`**, and the member's **round-1 `witnessNonce`** in the ledger immediately, with the same immediacy (see **Role↔agentId ledger v3**). Spawns are synchronous calls: a spawn error is returned inline and handled inline (no dispatch-failure bound needed).
+Spawn each member as a nameless background task: `Agent({ subagent_type: "claude", run_in_background: true, prompt: <self-contained assignment> })`. A task does **not** share the lead's conversation — embed everything load-bearing into the prompt (role, round, all inputs the member must act on, plus the witness parameters below). Opted-in `shared member files` stand in for verbatim paragraphs. Record the returned `agentId`, the member's `scratchDir`, **its `outputFile`** (the `output_file` path the spawn envelope exposes), the team's **`epoch`**, and the member's **round-1 `witnessNonce`** in the ledger immediately, with the same immediacy (see **Role↔agentId ledger v3**). Spawns are synchronous calls: a spawn error is returned inline and handled inline (no dispatch-failure bound needed).
 
 **Role brief file — written once, at the round-1 dispatch.** Every later dispatch of a role is a fresh `Agent` (`## Multi-round`), so at the role's round-1 dispatch the lead also writes its brief, once, to `${scratchDir}/prompt/{role-slug}.md`: the **role body only** (role, scope, role-specific instructions), never the task-assignment header, a witness path, a nonce or a sentinel line — a second header would hand a later member two witness paths and two nonces. `prompt/` sits outside the witness key namespace, like the checkpoint's `partial/`. Inside a gated run, declare the write as `--surface 트리밖쓰기 --reach 런로컬`.
 
@@ -116,7 +116,7 @@ What makes this a _team_ is **cross-review and convergence through the witnesses
 3. the key paths of **every** witness this role has published so far (`{role-slug}.{round/phase}.md`, the last revision where a key was revised), in a slot of their own apart from the peers' — no `peer-read:` receipt is asked for them, and neither the lead's receipt check nor a Case 3 re-assignment applies to them;
 4. the peer witnesses' key paths, by the by-path rule below and with its receipts;
 5. this round's task, and on a convergence dispatch the lead's current consensus and open conflicts;
-6. every paragraph the calling skill requires verbatim in every member prompt (an unattended skill's question-surface invariant and its attached sentences, its research paragraph, the interview record's path with the sentence to read it whole), restated verbatim in **every** boundary dispatch as in round 1. The role brief file does not stand in for them: a paragraph present only in that file is one a later round's member was never handed as an instruction.
+6. every paragraph the calling skill requires verbatim in every member prompt (an unattended skill's question-surface invariant and its attached sentences, its research paragraph, the interview record's path with the sentence to read it whole), restated verbatim in **every** boundary dispatch as in round 1. The role brief file does not stand in for them: a paragraph present only in that file is one a later round's member was never handed as an instruction. In a skill that opts in to `### Parameter — shared member files (opt-in)`, the shared files' paths together with that section's clause stand in for these verbatim paragraphs: the clause is what makes a file's text an instruction to the member.
 
 The member Reads 2, 3 and 4 whole before it writes, and starts its re-exploration from the `## Re-entry notes` section of its own previous witness when the skill opts in to `### Parameter — re-entry notes (opt-in)`.
 
@@ -375,4 +375,21 @@ Clause text, appended verbatim after the task-assignment header by an opted-in s
 
 ```
 **Re-entry notes (MUST)**: directly above your `peer-read:` lines (directly above your sentinel when you have none), put a section that starts with the heading `## Re-entry notes`, at most 20 lines and 2,000 bytes, one entry per line — `path:line — why` for a place you would open first if you came back to this work, or one command you would re-run. No findings and no verdicts in it. The next dispatch of your role reads it as the starting point of its re-exploration.
+```
+
+### Parameter — shared member files (opt-in)
+
+What every member of a team needs alike — the rules it is bound by, the change under work, the report form — costs the lead its full length once per member and per round when it is restated in each prompt. A skill that opts in writes that text to files once and hands every member the paths, with a clause that gives the files the force of the prompt.
+
+**Opted in by `review-unattended` only.** For a skill that has not opted in nothing changes: its prompts carry their verbatim paragraphs as `## Multi-round` item 6 says. An opted-in skill carries the clause below verbatim in the dispatch prompt of **every** round, and its SKILL.md names the files and who writes them.
+
+- **What `{SHARED_FILES}` lists** — the absolute paths of the shared files this dispatch needs, and the role's brief file `${scratchDir}/prompt/{role-slug}.md` as well, so the brief gets the same force and the same receipt.
+- **When** — every listed file is complete on disk before the response that dispatches.
+- **Names** — a file the lead writes for all members sits in `${scratchDir}/prompt/` under a name that starts with `shared-`. No role-slug starts with `shared-`, so a shared file and a role brief never share a name.
+- **Receipt** — one line `shared-read: <path>` per file, directly above the witness's `## Re-entry notes` heading. The lead reads the receipts as present or absent only. A missing one is a Case 3 non-conforming witness, re-assigned once.
+
+Clause text, carried verbatim by an opted-in skill, the lead substituting `{SHARED_FILES}`:
+
+```
+**Shared files (MUST, read first)**: before anything else, Read each of these files whole, all in one response: {SHARED_FILES}. What they say binds you exactly as if it were written in this prompt. They already hold what you need from the review report template and from the skill's own rules, so do not open those files yourself. Directly above your `## Re-entry notes` heading put one line `shared-read: <path>` per file you read. When one of them cannot be read, say so in your witness and leave out its line.
 ```

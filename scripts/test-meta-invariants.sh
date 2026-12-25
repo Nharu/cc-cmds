@@ -34,7 +34,9 @@
 # (6e-7) adds the fixed sentences of the writers and readers of the
 # approval and of the reflection's ends, the sentences of each router copy's
 # reflection paragraph, and that
-# paragraph's identity across the two copies. Every other assertion here is one
+# paragraph's identity across the two copies. The read rule block (6e-5c) adds
+# seven: two for each review skill and one for the identity of the paragraph
+# across the three. Every other assertion here is one
 # a source suite used to make.
 #
 # Usage: bash scripts/test-meta-invariants.sh
@@ -2098,6 +2100,28 @@ do
   who=${spec%%:*}; rest=${spec#*:}; file=${rest%%:*}; lit=${rest#*:}
   check "$who 에 P0 재현 근거 문장이 한 번 실린다 — 「${lit:0:50}」" "$(mo_count "$(cat "$file")" "$lit")" "1"
 done
+
+# ---------------------------------------------------------------------------
+# 6e-5c. The three review arms carry one read rule, byte for byte
+#
+# When a source file may be read again is stated in one paragraph that the
+# interactive, the light and the unattended review share. Two arms write it as
+# a list item, so the leading `- ` is dropped before comparing. The last
+# assertion keeps a second, differently worded copy out: the paragraph is the
+# only line of each file that speaks of an invalidation point.
+# ---------------------------------------------------------------------------
+rr_first=""; rr_same=예
+for arm in review review-lite review-unattended; do
+  rr_file="$PLUGIN_ROOT/skills/$arm/SKILL.md"
+  rr_lines=$(sed 's/^- //' "$rr_file" | grep -E '^\*\*Source files are read once per review stage\.\*\*' || true)
+  check "$arm 에 읽기 규칙 문단이 정확히 한 줄 있다" \
+    "$(printf '%s\n' "$rr_lines" | grep -c . | tr -d ' ')" "1"
+  check "$arm 에서 invalidation point 를 말하는 줄은 그 문단뿐이다" \
+    "$(sed 's/^- //' "$rr_file" | grep -i 'invalidation point' || true)" "$rr_lines"
+  [ -n "$rr_first" ] || rr_first="$rr_lines"
+  { [ -n "$rr_lines" ] && [ "$rr_lines" = "$rr_first" ]; } || rr_same=아니오
+done
+check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "$rr_same" "예"
 
 # ---------------------------------------------------------------------------
 # CFI-11 — a re-kickoff carries no ledger row as a permission, with one

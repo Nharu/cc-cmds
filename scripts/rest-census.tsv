@@ -42,7 +42,7 @@ run/scripts/test-lint-interview-verification.sh	1	0
 run/scripts/test-lint-judgment-grade.sh	1	0
 run/scripts/test-lint-kickoff-defaults.sh	2	0
 run/scripts/test-lint-kickoff-recommendations.sh	2	0
-run/scripts/test-lint-lead-read-set.sh	39	0
+run/scripts/test-lint-lead-read-set.sh	49	0
 run/scripts/test-lint-ledger-provenance.sh	0	0
 run/scripts/test-lint-ledger-row-length.sh	1	0
 run/scripts/test-lint-macos-keepset-paths.sh	2	0
@@ -85,7 +85,7 @@ run/scripts/test-measure-spawn-count.sh	98	0
 run/scripts/test-measure-team-cost.sh	0	0
 run/scripts/test-measure-test-share.sh	7	0
 run/scripts/test-measure-test-slots.sh	6	0
-run/scripts/test-meta-invariants.sh	14	0
+run/scripts/test-meta-invariants.sh	13	0
 run/scripts/test-notify-focus.sh	41	0
 run/scripts/test-observer-checks.sh	22	0
 run/scripts/test-observer-watch.sh	48	0

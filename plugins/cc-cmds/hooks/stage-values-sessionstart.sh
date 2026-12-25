@@ -27,14 +27,17 @@
 # drops the earlier block from the context. The block therefore says the last
 # one is the current one.
 #
-# A DISCUSS LEAD'S BUNDLE ADDS A `[cc-lead-read]` BLOCK. When the stage key's
-# bundle directory `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/` holds
-# pieces whose `cc-lead-read v2` header names `design-discuss-unattended`, a
-# second block follows the stage values: one line per phase listing its piece
-# paths in `part` order (phases in `LC_ALL=C` byte order, `근거.md` and the
-# sibling `<stage key>.boundary/` left out), one line giving the line range of
-# every `### Step` section of the discuss lead's SKILL.md, and the recovery
-# rule the lead's compaction sentence follows. A broken or unreadable piece
+# A DISCUSS OR REVIEW LEAD'S BUNDLE ADDS A `[cc-lead-read]` BLOCK. When the
+# stage key's bundle directory `${CC_PIPELINE_RUN_DIR}/lead-read/<stage key>/`
+# holds pieces whose `cc-lead-read v2` header names `design-discuss-unattended`
+# or `review-unattended`, a second block follows the stage values: one line per
+# phase listing its piece paths in `part` order (phases in `LC_ALL=C` byte
+# order, `근거.md` and the sibling `<stage key>.boundary/` left out), one line
+# giving the line range of every `### Step` section of that lead's SKILL.md
+# (for the review lead also its fix record, lead-fix and re-check sections),
+# and the recovery rule the lead's compaction sentence follows. A stage has one
+# lead; should pieces of both be there, the lead of the first piece in name
+# order is the one the block describes. A broken or unreadable piece
 # header, a SKILL.md this hook cannot read, or a bundle of another lead adds
 # no block, so the output is the stage values alone. When the two blocks
 # together pass 9,000 bytes counted in `LC_ALL=C`, the second one becomes the
@@ -96,13 +99,12 @@ stage key=$stage_key
 working-copy prefix=$proto_prefix"
 
 # lead_read_block <bundle dir> — print the `[cc-lead-read]` block for a
-# discuss lead's bundle, or return non-zero when no block belongs here: no
-# piece names the discuss lead, a piece's header is broken or unreadable, or
-# the discuss lead's SKILL.md cannot be read for its step ranges.
+# discuss or review lead's bundle, or return non-zero when no block belongs
+# here: no piece names either lead, a piece's header is broken or unreadable,
+# or that lead's SKILL.md cannot be read for its section ranges.
 lead_read_block() {
-  local dir="$1" f name first rows="" lines ranges tab=$'\t'
+  local dir="$1" f name first lead="" skill who rule rows="" lines ranges tab=$'\t'
   local re='^<!-- cc-lead-read v2; lead=([^;]+); dispatch=[^;]+; stage=([^;]+); part=([0-9]+)/[0-9]+ -->$'
-  local skill="$hook_dir/../skills/design-discuss-unattended/SKILL.md"
   [ -d "$dir" ] || return 1
   for f in "$dir"/*.md; do
     [ -f "$f" ] || continue
@@ -110,7 +112,12 @@ lead_read_block() {
     [ "$name" != "근거.md" ] || continue
     first=$(head -n 1 "$f" 2>/dev/null) || return 1
     [[ "$first" =~ $re ]] || return 1
-    [ "${BASH_REMATCH[1]}" = "design-discuss-unattended" ] || continue
+    case "${BASH_REMATCH[1]}" in
+      design-discuss-unattended|review-unattended) ;;
+      *) continue ;;
+    esac
+    [ -n "$lead" ] || lead="${BASH_REMATCH[1]}"
+    [ "${BASH_REMATCH[1]}" = "$lead" ] || continue
     rows="$rows${BASH_REMATCH[2]}$tab${BASH_REMATCH[3]}$tab$f
 "
   done
@@ -119,18 +126,27 @@ lead_read_block() {
     $1 != cur { if (cur != "") print line; cur = $1; line = $1 ": " $3; next }
     { line = line ", " $3 }
     END { if (cur != "") print line }') || return 1
+  skill="$hook_dir/../skills/$lead/SKILL.md"
   [ -r "$skill" ] || return 1
-  ranges=$(LC_ALL=C awk '
+  ranges=$(LC_ALL=C awk -v lead="$lead" '
     /^(```|~~~)/ { fence = !fence; next }
     fence { next }
     /^(## |### )/ { if (open) { out = out sep head "=" start "-" (NR - 1); sep = "; "; open = 0 } }
-    /^### Step/ { head = $0; start = NR; open = 1 }
+    /^### Step/ || (lead == "review-unattended" && /^## (The fix record and its path|Lead-fix mode|Re-check of the cap cycle)/) { head = $0; start = NR; open = 1 }
     END { if (open) out = out sep head "=" start "-" NR; if (out == "") exit 1; print out }' "$skill") || return 1
+  case "$lead" in
+    review-unattended)
+      who="리뷰"
+      rule="After any compaction, Read in one response what the last \`[cc-lead-read]\` block lists for where you are: before round 1 is dispatched, the \`파견전\` pieces; from then until synthesis, the \`재진입\` pieces, and the \`라운드2+\` pieces as well when a later round is about to be dispatched or is out; in synthesis, the \`합성\` pieces, and the \`재진입\` pieces as well while a member you spawned has not returned its witness; at any point, the pieces of a trigger that has fired and is still in use. Read with them the review-unattended SKILL.md's section for the step you are in, by the line range that block gives, and no other part of this skill's own files; the \`구성원공용\` piece is for members and you do not Read it." ;;
+    *)
+      who="토론"
+      rule="After any compaction, Read in one response every piece of the phase you are in as the last \`[cc-lead-read]\` block lists them, together with the design-discuss-unattended SKILL.md's section for the step you are in, read by the line range that block gives for that step's heading, and the \`재진입\` pieces as well while a member you spawned has not returned its witness." ;;
+  esac
   printf '%s\n%s\n%s\n%s' \
-    "[cc-lead-read] 토론 리드 번들 조각(단계별, part 순서) — 압축 뒤 복구에 쓴다. 블록이 여럿이면 마지막 블록을 쓴다" \
+    "[cc-lead-read] $who 리드 번들 조각(단계별, part 순서) — 압축 뒤 복구에 쓴다. 블록이 여럿이면 마지막 블록을 쓴다" \
     "$lines" \
     "SKILL.md 섹션 줄 범위: $ranges" \
-    "복구 규칙: After any compaction, Read in one response every piece of the phase you are in as the last \`[cc-lead-read]\` block lists them, together with the design-discuss-unattended SKILL.md's section for the step you are in, read by the line range that block gives for that step's heading, and the \`재진입\` pieces as well while a member you spawned has not returned its witness."
+    "복구 규칙: $rule"
 }
 
 # The `[cc-lead-read]` block rides after the stage values, never in place of
