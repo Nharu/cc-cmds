@@ -108,7 +108,7 @@ bash <plugin root>/orchestrator/fleet.sh admit --origin 즉시 --class <급함|�
 
    **Over 4 KiB, refuse at enqueue rather than park at dispatch.** The two failures are not equivalent even though both stop the record: a refusal lands here, where a person is sitting and can shorten it, and a park lands at three in the morning where nobody is.
 
-   **A parked record is never re-planned.** Re-planning would need the user's authorization again and there is nobody to give it. The eight park causes are a closed vocabulary the dispatcher and its launch executor write — `base-moved`, `doc-changed`, `deadline-passed`, `clock-incoherent`, `manifest-missing`, `wait-expired` (72 hours in the queue), `launch-failed` (the launch failed twice) and `successor-replaced` (the source run's successor record names another run) — so the morning report counts causes instead of reading prose.
+   **A parked record is never re-planned.** Re-planning would need the user's authorization again and there is nobody to give it. The eight park causes are a closed vocabulary the dispatcher and its launch executor write — `base-moved`, `doc-changed`, `deadline-passed`, `clock-incoherent`, `manifest-missing`, `wait-expired` (72 hours in the queue), `launch-failed` (the launch failed twice) and `successor-replaced` (the source run's successor record names another run, or cannot be read) — so the morning report counts causes instead of reading prose.
 
    **Depth, as guidance and not as a gate:** a backlog shallower than about **8** does not carry the fleet through a night — the fleet goes idle for want of work, not capacity.
 
