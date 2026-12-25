@@ -627,6 +627,7 @@ ORCH_TESTS := \
 	scripts/test-fleet-census.sh \
 	scripts/test-fleet-close.sh \
 	scripts/test-stale-run-cleanup.sh \
+	scripts/test-pins.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \
