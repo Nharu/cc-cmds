@@ -1487,7 +1487,7 @@ rm -rf "$RUNDIR"
 # no marker is one the real gate would raise a banner on.
 SO="$WORK/sorch"; mkdir -p "$SO"
 cp "$FX"/*.sh "$FX/fleet-agent.plist.in" "$SO/"
-cp "$ORCH/successor.sh" "$SO/"
+cp "$ORCH/successor.sh" "$ORCH/pin.sh" "$SO/"
 cat > "$SO/rekick.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'rekick %s\n' "$*" >> "$TEST_LOG_DIR/rekick.log"
@@ -1524,6 +1524,16 @@ case "$verb:$kind" in
     [ -e "$rd/ledger-path" ] || printf '%s\n' "$led" > "$rd/ledger-path"
     # A manifest the gate refuses.
     [ "${TEST_S_SNAPFAIL:-}" != "$rid" ] || exit 3
+    # A run that opens with its own copy, and with TEST_S_GEN=2 one the opening
+    # call already moved to a second copy.
+    if [ "${TEST_S_PIN:-}" = "$rid" ]; then
+      for d in plugin ${TEST_S_GEN:+"plugin.g$TEST_S_GEN"}; do
+        mkdir -p "$rd/$d/cc-cmds/orchestrator"
+        cp "$(dirname "$0")"/*.sh "$rd/$d/cc-cmds/orchestrator/"
+      done
+      printf 'plugin-dir\t%s\n' "$rd/plugin/cc-cmds" > "$rd/plugin-pin"
+      [ -z "${TEST_S_GEN:-}" ] || printf 'generation\t%s\nplugin-dir\t%s\n' "$TEST_S_GEN" "$rd/plugin.g$TEST_S_GEN/cc-cmds" > "$rd/plugin-generation"
+    fi
     printf '{"H":"h-%s"}\n' "$rid" ;;
   act:router-shift)
     # A first shift the gate refuses: no launch row, no end, and in the ledger
@@ -1621,6 +1631,21 @@ printf 'manifest=%s\ntarget=infra\ngate=%s\ncutpoint=머지\nsurface=워크트�
 sfleet u1 >/dev/null 2>&1
 check "후속 기동: 좌석이 이미 기동한 후속은 기동 표시만 하고 호출하지 않는다" \
   "$(s_rec SA2 기동):$(cat "$TEST_LOG_DIR/s.log" 2>/dev/null | grep -c ' SN2 ' || true)" "예:0"
+
+# `seat-call` names the copy the run runs now.
+d_fresh d-succ-pin1 sb2p
+s_opened SA2P SN2P "$H1"
+TEST_S_PIN=SN2P sfleet u1 >/dev/null 2>&1
+check "후속 기동: 사본이 하나인 런의 seat-call 은 그 사본의 게이트를 적는다" \
+  "$(sed -n 's/^gate=//p' "$WORK/xdg/cc-cmds/run/SN2P/seat-call" 2>/dev/null)" \
+  "$WORK/xdg/cc-cmds/run/SN2P/plugin/cc-cmds/orchestrator/gate.sh"
+d_fresh d-succ-pin2 sb2g
+s_opened SA2G SN2G "$H1"
+TEST_S_PIN=SN2G TEST_S_GEN=2 sfleet u1 >/dev/null 2>&1
+check "후속 기동: 여는 호출이 새 사본으로 옮긴 런의 seat-call 은 새 사본의 게이트를 적는다" \
+  "$(sed -n 's/^gate=//p' "$WORK/xdg/cc-cmds/run/SN2G/seat-call" 2>/dev/null)" \
+  "$WORK/xdg/cc-cmds/run/SN2G/plugin.g2/cc-cmds/orchestrator/gate.sh"
+check "후속 기동: 새 사본의 게이트로 교대를 부른다" "$(grep -c '^router-shift SN2G ' "$TEST_LOG_DIR/s.log" || true)" "1"
 
 # The switch turns the scan, the session and the start off.
 d_fresh d-succ3 sb3

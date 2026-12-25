@@ -4242,8 +4242,12 @@ fleet_launch_router_prepare() {
   fi
   if [ ! -f "$S_RD/seat-call" ]; then
     S_FRESH=1
-    R_GATE="$S_RD/plugin/cc-cmds/orchestrator/gate.sh"
-    [ -f "$R_GATE" ] || R_GATE="$FLEET_DIR/gate.sh"
+    # The copy the run runs now, asked of the pin's own reader: the call that
+    # opened the run may already have moved it to a newer release. A run with no
+    # copy of its own is called through this one.
+    # shellcheck source=/dev/null
+    R_GATE=$( . "$FLEET_DIR/pin.sh" 2>/dev/null && pin_hop_target "$S_RD" "$FLEET_DIR" ) || R_GATE="$FLEET_DIR"
+    R_GATE="$R_GATE/gate.sh"
     tr=$(fleet_successor_target_row "$R_MAN")
     R_TGT=${tr%%"$tab"*}; R_CP=${tr#*"$tab"}
     [ -n "$R_CP" ] && [ "$R_CP" != "$tr" ] || R_CP=머지
