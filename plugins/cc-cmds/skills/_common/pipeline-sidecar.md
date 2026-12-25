@@ -1576,9 +1576,18 @@ and never a value; `이어받기 고지` carries run ids, hashes and counts only
 immediate run the admission put in the fleet backlog.
 
 **When a trace is finished — one test for every reader.** A trace is finished when
-its last stage is `연기`, `입장대기` or `중단`, when it is a `대상 변경` carrying `새 base=`, or
-when it is `기동 직전` and `<base>/docs/pipeline-run/<run-id>.md` holds a line
-beginning `` - `run` | ``. Anything else is "stopped or still in progress".
+its last stage is `연기`, `입장대기` or `중단`, when it is a `대상 변경` carrying `새 base=`,
+when it is `기동 직전` or `매니페스트 기록` and `<base>/docs/pipeline-run/<run-id>.md`
+holds a line beginning `` - `run` | ``, or when it is `매니페스트 기록` and the run
+stands in the queue. Anything else is "stopped or still in progress".
+
+**A run stands in the queue** when `${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace/backlog.jsonl`
+holds a record whose `schema` is `cc-pace-backlog v2`, whose `id` is the run id
+and whose `status` is not `done`. A follow-up run the host opened has no seat to
+write a stage after `매니페스트 기록`: the fleet starts it or puts it in the queue
+and writes nothing here, so its trace ends at the same stage as a kickoff that
+stopped there, and only that record tells the two apart. With no file or no such
+record, the run is not in the queue.
 
 **A line carries progress only** — the stage token, and a count, a path or a hash
 where the stage has a field. The person's words are never written here; they
