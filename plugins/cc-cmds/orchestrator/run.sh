@@ -7305,6 +7305,26 @@ run_urgent_mark() {
   return 0
 }
 
+RUN_DIRECT_MARK=''
+run_direct_mark() {
+  # run_direct_mark — while no live fleet run marker names this run, put this
+  # driver's own down as `busy/_direct.<pid>`. A driver holds no other record
+  # between two stages, so without it the run reads as dead there. A run the
+  # fleet started is already named by its dispatch job's marker.
+  if cc_fleet_busy_is_live "$RUN_DIR"; then return 0; fi
+  if cc_fleet_busy_write_self _direct "$RUN_ID"; then
+    cc__fleet_busy_dir_into RUN_DIRECT_MARK
+    RUN_DIRECT_MARK="$RUN_DIRECT_MARK/_direct.$$"
+  else
+    warn "실행 표지를 쓰지 못했습니다 — 스테이지 사이에서 이 런이 살아 있지 않은 것으로 읽힐 수 있습니다"
+  fi
+}
+run_direct_unmark() {
+  # The exit path's half: this process's own marker and nothing else.
+  if [ -n "$RUN_DIRECT_MARK" ]; then rm -f "$RUN_DIRECT_MARK"; fi
+  RUN_DIRECT_MARK=''
+}
+
 rundir_init() {
   rundir_of_run_id_into RUN_DIR "$RUN_ID" \
     || die "런 id 에 경로 성분이 있습니다 — 런 디렉터리 이름은 한 칸이어야 합니다: $RUN_ID"
@@ -13246,8 +13266,10 @@ pr_cutpoint_terminal_row() {
 # through `T24:00:00`, month 13 and `09-31`, which a parser either refuses or
 # silently rolls into the next day; rendering the parsed wall-clock part again
 # and comparing it with the input refuses both outcomes alike. An offset beyond
-# ±14:00 names no zone on Earth and is refused with them. The manifest check
-# calls this same function, so a value it admits is one this reader can read.
+# ±14:00 names no zone on Earth and is refused with them. This is the manifest
+# check's reading; `cc_run_deadline_epoch` in `liveness.sh`, which every judge of
+# a running deadline reads through, keeps the same rule, so a value the check
+# admits is one they can read.
 deadline_instant() {
   # deadline_instant <iso> — epoch seconds, or empty when the value is not a
   # real instant in one of the three spellings.
@@ -13268,8 +13290,9 @@ deadline_instant() {
 # passed: the deadline is the outermost bound of the night, and a run that
 # cannot tell where it is must stop dispatching and merging rather than carry on
 # with no bound at all. The manifest check refuses such a value before start;
-# this branch is what is left when the read still fails during the run — jq gone
-# from PATH, say — and it must not turn into a night with no bound.
+# this branch is what is left when the read still fails during the run — a
+# launch record that is not in its form, say — and it must not turn into a night
+# with no bound.
 #
 # Callers read it as `$(deadline_epoch)`, so a test can replace this one
 # function to stand in a deadline; the reading itself is `deadline_epoch_into`.
@@ -13279,31 +13302,39 @@ deadline_epoch() {
   printf '%s' "$u"
 }
 
-# The last `벽시계 마감` text `deadline_epoch_into` converted and its epoch.
-# Parsing memo only: the text is read from the manifest on every call, the
-# conversion of one text is the same instant whenever it is made, and a text
-# that did not convert is not kept, so it is tried again.
+# The last `벽시계 마감` text `deadline_epoch_into` converted, with the run
+# directory it was read for, and the epoch. The text is read from the manifest on
+# every call. A run's launch record is written once, before the walk, and the
+# main path clears the memo after it; a value that did not convert is not kept,
+# so it is tried again.
 DEADLINE_INSTANT_MEMO_IN=''
 DEADLINE_INSTANT_MEMO_OUT=''
 DEADLINE_INSTANT_MEMO_HAVE=0
 
 deadline_epoch_into() {
   # deadline_epoch_into <out-var> — `deadline_epoch`, assigned instead of
-  # printed, with the same warning on an unreadable value.
-  local __dee_dl __dee_u
+  # printed, with the same warning on an unreadable value. The value is the
+  # run's effective deadline (`cc_run_deadline_epoch`); a call with no run
+  # directory reads the manifest's alone.
+  local __dee_dl __dee_u='' __dee_k __dee_m
   if [ -z "$MANIFEST" ]; then printf -v "$1" '%s' ''; return 0; fi
   manifest_field_into __dee_dl '인가' '벽시계 마감'
   if [ -z "$__dee_dl" ] || [ "$__dee_dl" = "없음" ]; then printf -v "$1" '%s' ''; return 0; fi
-  if [ "$DEADLINE_INSTANT_MEMO_HAVE" = 1 ] && [ "$DEADLINE_INSTANT_MEMO_IN" = "$__dee_dl" ]; then
+  __dee_k="$__dee_dl|${RUN_DIR:-}"
+  if [ "$DEADLINE_INSTANT_MEMO_HAVE" = 1 ] && [ "$DEADLINE_INSTANT_MEMO_IN" = "$__dee_k" ]; then
     __dee_u="$DEADLINE_INSTANT_MEMO_OUT"
-  else
-    __dee_u=$(deadline_instant "$__dee_dl")
-    if [ -n "$__dee_u" ]; then
-      DEADLINE_INSTANT_MEMO_IN="$__dee_dl"; DEADLINE_INSTANT_MEMO_OUT="$__dee_u"; DEADLINE_INSTANT_MEMO_HAVE=1
-    fi
+  elif cc_run_deadline_epoch_into __dee_u "${RUN_DIR:-}" "$MANIFEST" </dev/null; then
+    DEADLINE_INSTANT_MEMO_IN="$__dee_k"; DEADLINE_INSTANT_MEMO_OUT="$__dee_u"; DEADLINE_INSTANT_MEMO_HAVE=1
+  elif cc_run_deadline_none "$MANIFEST" </dev/null; then
+    printf -v "$1" '%s' ''; return 0
   fi
   if [ -z "$__dee_u" ]; then
-    warn "벽시계 마감을 시각으로 읽지 못했습니다 ($__dee_dl) — 마감이 지난 것으로 다룹니다"
+    # The manifest's deadline alone says which of the two did not read.
+    if cc_run_deadline_epoch_into __dee_m '' "$MANIFEST" </dev/null; then
+      warn "이 런의 기동 기록을 읽지 못했습니다 ($RUN_DIR/launch) — 마감이 지난 것으로 다룹니다"
+    else
+      warn "벽시계 마감을 시각으로 읽지 못했습니다 ($__dee_dl) — 마감이 지난 것으로 다룹니다"
+    fi
     printf -v "$1" '%s' '0'; return 0
   fi
   printf -v "$1" '%s' "$__dee_u"
@@ -21161,6 +21192,9 @@ run_hop_or_die() {
   # `ORCH_DIR` is the copy, and every file the driver starts comes with it.
   #
   # The refusals are `pin_hop_target`'s and mean what they mean for the gate.
+  #
+  # A call that opens the run says so to the copy in `CC_RUN_LAUNCH_FRESH`, set
+  # at the `exec` alone, so the copy writes the launch record.
   local rd t rc=0
   rd=$(rundir_of_run_id "$1") || die "the run id carries a path component: $1"
   # shellcheck source=/dev/null
@@ -21168,6 +21202,7 @@ run_hop_or_die() {
   t=$(pin_hop_target "$rd" "$ORCH_DIR") || rc=$?
   case "$rc" in
     0) [ -f "$t/run.sh" ] || die "the pinned copy has no run.sh: $t"
+       if [ "$run_dir_new" = 1 ]; then export CC_RUN_LAUNCH_FRESH="$1"; fi
        exec "${BASH:-/bin/bash}" "$t/run.sh" ${RUN_HOP_ARGV[@]+"${RUN_HOP_ARGV[@]}"} ;;
     2) die "plugin-pin is present but the copy is not: $rd/plugin-pin — recovery: rm \"$rd/plugin-pin\"" ;;
     3) die "plugin-pin points at something that is not this run's copy: $rd/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
@@ -21201,6 +21236,21 @@ if [ "$PREFLIGHT" = 1 ] && [ -z "$MANIFEST" ]; then
   exit 2
 fi
 
+# WHETHER THIS CALL MAKES THE RUN DIRECTORY is asked before the hop and the
+# manifest check. `CC_RUN_LAUNCH_FRESH` carries a yes across the hop: its value
+# is the id of the run the hopping call opened, and the pinned copy cannot see
+# that any more once the directory is there. It is taken out of the environment
+# here, so no process this driver starts inherits it.
+run_dir_new=0
+run_dir_new_id="${CC_RUN_LAUNCH_FRESH:-}"
+unset CC_RUN_LAUNCH_FRESH
+run_dir_new_probe() {
+  # run_dir_new_probe <run-id>
+  local rd
+  rundir_of_run_id_into rd "$1" || return 0
+  if [ ! -d "$rd" ] || [ "$run_dir_new_id" = "$1" ]; then run_dir_new=1; fi
+}
+
 # A run is about a MANIFEST. `--doc` remains accepted as the degenerate case —
 # one document, one target — because absorbing it costs one branch here and
 # keeps a document-only invocation working without a second schema anywhere
@@ -21221,7 +21271,10 @@ if [ -n "$MANIFEST" ]; then
   # Before anything else reads the manifest, as the gate's own hop is: the
   # checks below are the copy's to run.
   run_hop_rid=$(manifest_hdr_field 'run-id' 2>/dev/null) || run_hop_rid=""
-  [ -z "$run_hop_rid" ] || run_hop_or_die "$run_hop_rid"
+  if [ -n "$run_hop_rid" ]; then
+    run_dir_new_probe "$run_hop_rid"
+    run_hop_or_die "$run_hop_rid"
+  fi
   # `check_manifest` sets `RUN_ID` from the header, so the one the caller passed
   # is read first.
   run_cli_rid="$RUN_ID"
@@ -21241,6 +21294,7 @@ elif [ -n "$DOC" ]; then
   derive_paths
   [ -n "$RUN_ID" ] || RUN_ID=$(grant_blocks | tail -1)
   [ -n "$RUN_ID" ] || { echo "run.sh: --run-id is required when the grant has no block" >&2; exit 2; }
+  run_dir_new_probe "$RUN_ID"
   run_hop_or_die "$RUN_ID"
 else
   echo "run.sh: --manifest <abs-path> (or --doc <abs-path> for the degenerate case) is required" >&2
@@ -21248,6 +21302,22 @@ else
 fi
 
 rundir_init
+
+# THE LAUNCH RECORD, by the call that made the run directory and before the first
+# stage. A run the fleet dispatched has it already: the snapshot that prepared
+# the directory wrote it.
+if [ "$run_dir_new" = 1 ]; then
+  cc_run_launch_write "$RUN_DIR" "$RUN_ID" "$MANIFEST" </dev/null \
+    || warn "기동 기록을 쓰지 못했습니다 — 기동을 기다린 시간이 이 런의 마감에 들어갑니다"
+  DEADLINE_INSTANT_MEMO_HAVE=0
+elif [ "${CC_RUN_LAUNCH_RUN_ID:-}" = "$RUN_ID" ] && [ "${CC_RUN_LAUNCH_CLASS:-}" != 없음 ] \
+     && [ ! -e "$RUN_DIR/launch" ] && [ ! -L "$RUN_DIR/launch" ]; then
+  # A launcher handed this run its values and no call left the record: the
+  # directory was there before the launch, or the write failed.
+  warn "기동 값을 넘겨받았는데 이 런에 기동 기록이 없습니다 — 기동을 기다린 시간이 이 런의 마감에 들어갑니다"
+fi
+# The launcher's values are this call's alone; no stage inherits them.
+unset CC_RUN_LAUNCH_RUN_ID CC_RUN_LAUNCH_AUTHORIZED_AT CC_RUN_LAUNCH_CLASS
 
 # The fixed-graph mark. This driver has no path for the CI values of `다음`: its
 # merge step parks a failed check and asserts `머지` right before the merge, so
@@ -21271,7 +21341,11 @@ hotfix_refusal=$(hotfix_routing_check) || die "$hotfix_refusal"
 # THE END ROW GOES FIRST, so the `done` it writes is there for the residual line
 # to forward. It is armed only once the walk starts: a run refused before its
 # ledger exists has nothing to end.
-trap 'run_end_record || true; report_run_residual || true' EXIT
+#
+# THIS DRIVER'S RUN MARKER GOES LAST, after the two, and is written only once the
+# trap that takes it away is set.
+trap 'run_end_record || true; report_run_residual || true; run_direct_unmark || true' EXIT
+run_direct_mark
 
 check_grant
 # BEFORE `ledger_init`, because that call is what makes this run's heading exist

@@ -1466,8 +1466,8 @@ def ledger_readable(path):
 
 
 def _pid_word(text):
-    """cc__pid_word_into — the pid a record's line spells, or None when it is not
-    a positive decimal."""
+    """The pid a record's line spells, as `cc__pid_alive` takes it, or None when it
+    is not a positive decimal."""
     v = _strip_blanks(text or "")
     return int(v) if re.fullmatch(r"[1-9][0-9]*", v) else None
 
@@ -1610,7 +1610,7 @@ def run_alive_judge(run_dir, lines, ledger_path, procs, now, numbered=None):
         if shift_is_live(run_dir, procs):
             return "직접작업", "shift.live"
         pid_text, rec, l_pid, l_rec = _record_lines(os.path.join(run_dir, "shift.live"), 4)
-        if not rec and _pid_word_exists(pid_text, procs):
+        if not _strip_blanks(rec) and _pid_word_exists(pid_text, procs):
             return "직접작업", "shift.live:unpaired"
         if holder_is_live(_strip_blanks(l_pid), l_rec, procs):
             return "직접작업", "shift.launcher"
@@ -1623,7 +1623,7 @@ def run_alive_judge(run_dir, lines, ledger_path, procs, now, numbered=None):
         if kind == "직접작업":
             return kind, "relay:" + field
         pid_text, rec = _record_lines(os.path.join(run_dir, "relay.live"), 2)
-        if not rec and _pid_word_exists(pid_text, procs):
+        if not _strip_blanks(rec) and _pid_word_exists(pid_text, procs):
             return "직접작업", "relay:unpaired"
         if not again:
             held = any(not is_fresh for _n, _base, is_fresh in waits)
@@ -2025,7 +2025,23 @@ def parse_manifest(path):
 _LAUNCH_STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 _LAUNCH = re.compile(r"schema=cc-run-launch v1\nauthorized_at=(" + _LAUNCH_STAMP + r")\nlaunched_at=("
                      + _LAUNCH_STAMP + r")\nshift_s=(0|[1-9][0-9]{0,9})\nclass=(?:급함|사람|무인)\n")
-_OFFSET = re.compile(r"([+-])([0-9]{2}):([0-9]{2})")
+_INSTANT = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
+
+
+def iso_instant(s):
+    """cc__iso_instant_into — epoch seconds of a stamp ending in `Z` or `±HH:MM`,
+    or None. The wall-clock part must render back to itself, and an offset has at
+    most 59 minutes and lies within ±14:00."""
+    m = _INSTANT.fullmatch(s)
+    ep = shell_iso_epoch(m.group(1)) if m else None
+    if ep is None or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ep)) != m.group(1):
+        return None
+    if m.group(2):
+        off = int(m.group(3)) * 3600 + int(m.group(4)) * 60
+        if int(m.group(4)) > 59 or off > 50400:
+            return None
+        ep += -off if m.group(2) == "+" else off
+    return ep
 
 
 def manifest_deadline(text):
@@ -2064,14 +2080,9 @@ def effective_deadline(run_dir, manifest_path):
     raw = manifest_deadline(text)
     if raw in ("", "없음", "(없음)"):
         return "없음", raw or None
-    ep = shell_iso_epoch(raw[:19])
-    rest = raw[19:]
-    m = _OFFSET.fullmatch(rest)
-    if ep is None or not (rest in ("", "Z") or m):
+    ep = iso_instant(raw)
+    if ep is None:
         return "판독실패", raw
-    if m:
-        off = int(m.group(2)) * 3600 + int(m.group(3)) * 60
-        ep += -off if m.group(1) == "+" else off
     launch = os.path.join(run_dir, "launch") if run_dir else ""
     if launch and os.path.lexists(launch):
         shift = launch_shift(launch)

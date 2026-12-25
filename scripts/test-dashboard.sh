@@ -1109,6 +1109,8 @@ for name, got in (
         ("outside", dl("", before="## 앞\n\n**벽시계 마감**: 2099-01-01T00:00:00Z\n\n")),
         ("garbage", dl(line % "내일 아침")),
         ("bad-offset", dl(line % "2099-01-01T00:00:00+0900")),
+        ("no-offset", dl(line % "2099-01-01T00:00:00")),
+        ("no-such-day", dl(line % "2099-02-30T00:00:00Z")),
         ("no-manifest", m.effective_deadline(work, os.path.join(work, "no-such.md")))):
     print(name, got[0], got[1])
 PY
@@ -1125,6 +1127,8 @@ no-line 없음 None
 outside 없음 None
 garbage 판독실패 내일 아침
 bad-offset 판독실패 2099-01-01T00:00:00+0900
+no-offset 판독실패 2099-01-01T00:00:00
+no-such-day 판독실패 2099-02-30T00:00:00Z
 no-manifest 판독실패 None"
 
 # T27 — line numbers.

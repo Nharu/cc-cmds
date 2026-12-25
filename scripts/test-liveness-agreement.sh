@@ -1179,6 +1179,17 @@ if command -v python3 >/dev/null 2>&1; then
     "$(( $(cc_run_deadline_epoch "$FX_RUN_DIR" "$dl_m") - dl_plain ))" "3600"
   dl_launch 한시간; dl_case "읽을 수 없는 기동 기록" '답 없음'
   rm -f "$FX_RUN_DIR/launch"
+  # dl_text <deadline text> <있음|답 없음> — one spelling of the manifest's deadline.
+  dl_text() { printf '# 매니페스트\n\n## 인가\n**벽시계 마감**: %s\n' "$1" > "$dl_m"; dl_case "$1" "$2"; }
+  dl_text 2026-10-14T09:00:00+09:00 있음
+  dl_text 2026-10-13T19:30:00-04:30 있음
+  dl_text 2026-10-14T00:00:00+14:00 있음
+  dl_text 2026-10-14T00:00:00+14:30 '답 없음'
+  dl_text 2026-10-14T00:00:00+09:60 '답 없음'
+  dl_text 2026-10-14T00:00:00+0900 '답 없음'
+  dl_text 2026-10-14T00:00:00 '답 없음'
+  dl_text 2026-09-31T00:00:00Z '답 없음'
+  dl_text 2026-10-14T24:00:00Z '답 없음'
   printf '# 매니페스트\n\n## 인가\n**벽시계 마감**: 내일\n' > "$dl_m"
   dl_case "읽을 수 없는 매니페스트 마감" '답 없음'
   printf '# 매니페스트\n\n## 인가\n' > "$dl_m"
