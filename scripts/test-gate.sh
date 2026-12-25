@@ -3149,18 +3149,22 @@ HH()  { cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null |
 # Section 33 moves the fixture from R1 to R2, so a root that opened R1 before
 # that still has to open R2 after it; a check on R1's settings alone left R2
 # unopened there, and every read of R2 in that root saw a swept run.
+#
+# The body after that check runs only for the first section in a cut that needs
+# the root, so its lines carry the isolation mark: which section opens it is the
+# cut's order, not a difference in the section.
 open_home() {
   local root="$1" keep="$WORK/open-home.ledger" n orc=0 rid
   rid=$( { sed -n 's/^\*\*런 id\*\*: *//p' "$FX_MANIFEST" 2>/dev/null || true; } \
            | sed -n '1p' | tr -d '[:space:]')
   [ ! -d "$root/cc-cmds/run/${rid:-R1}/settings" ] || return 0
-  cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep"
-  { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER"
-  n=$(awk 'END { print NR }' "$FX_LEDGER")
-  ( cd "$WT" && XDG_STATE_HOME="$root" gate_inproc snapshot --manifest "$FX_MANIFEST" ) || orc=$?
-  awk -v n="$n" 'NR > n' "$FX_LEDGER" >> "$keep"
-  cat "$keep" > "$FX_LEDGER"
-  return "$orc"
+  cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep" # gate-isolation: 변동
+  { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER" # gate-isolation: 변동
+  n=$(awk 'END { print NR }' "$FX_LEDGER") # gate-isolation: 변동
+  ( cd "$WT" && XDG_STATE_HOME="$root" gate_inproc snapshot --manifest "$FX_MANIFEST" ) || orc=$? # gate-isolation: 변동
+  awk -v n="$n" 'NR > n' "$FX_LEDGER" >> "$keep" # gate-isolation: 변동
+  cat "$keep" > "$FX_LEDGER" # gate-isolation: 변동
+  return "$orc" # gate-isolation: 변동
 }
 HH7() { open_home "$STATE7" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
 # The PROGRESS digest, which is a different value from the snapshot's H and must
