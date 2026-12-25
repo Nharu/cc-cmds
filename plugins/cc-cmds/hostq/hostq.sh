@@ -8,12 +8,16 @@
 #                [--device ...] [--arrived <epoch>]
 #   hostq.sh release --owner-pid <pid>
 #   hostq.sh status
+#   hostq.sh short [the options of run] -- <argv...>
 #
 # `run` waits in the queue, runs argv under a lease with CC_HOSTQ_LEASE set to
 # the lease name, and ends with argv's exit status. `acquire` waits the same
 # way, writes a lease owned by the given pid and ends with 0; `release` removes
 # that pid's leases. `status` prints the leases, the tickets and the bypass
-# counts of the last 24 hours.
+# counts of the last 24 hours. `short` ends with 0 when a `run` of the same
+# options and argv in the same directory would be a short run (see below), else
+# with 1, a usage error and a queue turned off included; it prints nothing,
+# writes nothing to the store and takes no lock.
 #
 # `--arrived` gives the ticket's arrival time (epoch seconds, digits only) in
 # place of the time it is written, so a caller whose earlier wait was cut keeps
@@ -50,24 +54,55 @@
 # repository and up to three leading words of the command, ending before the
 # first option or assignment. The first line is the median of the samples; the
 # second, `samples=<n> <n>...`, holds the last five, oldest first. A `serve` run
-# and a lease whose owner died leave none. The directory is made on the first
-# record, and a queue that cannot write it works as before.
+# and a lease whose owner died leave none. Nor does a run that failed in under
+# 10 seconds, since a build broken at its start says nothing of its length; nor a
+# `bash -c` string that ended in under 10 seconds and whose status 0 may hide a
+# piece that failed or never ran (HQ_V_MASKED in classify.sh), as in
+# `npm run build | tail`; nor a run that was passed a signal and ended in under
+# 10 seconds, since a command may answer the signal with 0; nor a lease released
+# in under 10 seconds, whose exit status is not known. A `ci` lease is recorded
+# whatever its length. The directory is made on the first record, and a queue
+# that cannot write it works as before.
+#
+# A `run` whose exact record has a median under 10 seconds is a short run: it
+# weighs 1 whatever its measured weight says, so it goes in as a light run does.
+# The median is over the samples there are, one at least. A weight given by
+# `--weight`, by the repository or for a CI job comes before the record. A
+# `serve` run, a `bash -c` line with several queued pieces (HQ_V_MULTI in
+# classify.sh) and an `acquire` are never short: the key names only a part of
+# what they run, or says nothing of its length. The family record is not read
+# for this, since it mixes in commands with other arguments.
 #
 # The wait lines and the lease lines of `status` carry an estimate made from
 # those records: the time left of every live lease plus the time of every
-# ticket ahead, as if they ran one after another. It is for display only and
-# decides no admission. A run with no record, or one past its record, adds
-# nothing but is counted, and the estimate then reads as a lower bound
+# ticket ahead, as if they ran one after another. The estimate is for display
+# only and decides no admission. A run with no record, or one past its record,
+# adds nothing but is counted, and the estimate then reads as a lower bound
 # (`최소`); one known only by its family is counted as a guess (`어림`). Times
 # are in the zone of CC_CMDS_AUTOPILOT_TZ, +09:00 by default.
+#
+# Every request that queued leaves one line in `starts/<yyyymm>.tsv`, the UTC
+# month of its event: `시작` when it got to run (without a lease too, when the
+# queue broke on the way), `포기` when a signal ended its wait. The dead ticket
+# of a request killed outright gets its `포기` line from the engine that reaps
+# it, at the time of the reaping. A line has 13 tab-separated columns: `v1`,
+# the event, its time, the time of the request (both epoch seconds), the place
+# (`맥`, or - for `포기`), the class, the weight, light (1 or 0), the kind,
+# the repository (`<owner>/<name>` of the origin remote, or -), the sha256 of
+# the weight key and a newline, the reason and the run id; the class, the
+# reason and the run id read `-` here. A nested run, a client that joined a
+# server, a run with the queue turned off and one whose store could not be made
+# leave no line. A line that cannot be written is dropped without a word, and
+# no file of `starts` is ever removed here.
 #
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
 # store that cannot be made, or a lock not taken within 120 seconds is a broken
 # queue, and the run goes ahead without a lease after one warning and one
-# `고장 때 열림` line in bypass.log. Every file but bypass.log is written under
-# a temporary name and moved into place; tickets, leases and a held lock are
-# removed by renaming them first.
+# `고장 때 열림` line in bypass.log. Every file but bypass.log and those of
+# `starts`, which are appended to, is written under a temporary name and moved
+# into place; tickets, leases and a held lock are removed by renaming them
+# first.
 #
 # Settings come from ~/.config/cc-cmds/host-queue.conf, read line by line and
 # never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_MIN_SHARE (half the
@@ -97,12 +132,25 @@
 # more than HOSTQ_AGE_SECS; then it waits behind it. Its admission does not
 # write `last-admit`, so the settle time counts heavy admissions only.
 #
+# A short run that capacity, or a heavy ticket waiting on capacity, still holds
+# back 30 seconds after it arrived goes into the one extra place of the host,
+# as long as its device is free. Its lease reads `weight=0`, which no other
+# lease does, and counts neither toward the used weight nor as a running lease;
+# the next short run waits until that lease is gone. A ticket says it is short
+# with `short=1`; one without the line, written by an older engine, is not.
+#
 # The variables HOSTQ_TEST_NOW, HOSTQ_TEST_LOAD1 and HOSTQ_TEST_NCPU (a value,
 # or a file holding one), HOSTQ_TEST_POLL and HOSTQ_TEST_LOCK_SECS stand in for
 # the clock, the load, the CPU count, the 2-second poll and the 120-second lock
 # limit; only the test suite sets them.
 
 HQ_FORMAT="cc-hostq v1"
+# The seconds from which a run has a measured weight and under which its record
+# makes it short, and the seconds a short run waits for the extra place.
+HQ_SHORT_SECS=10
+HQ_SHORT_WAIT_SECS=30
+HQ_SHORT=0
+HQ_SHORT_OK=""
 HQ_SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 HQ_HAVE_CLASSIFY=0
 if [ -r "$HQ_SELF_DIR/classify.sh" ]; then
@@ -121,9 +169,25 @@ HQ_CHILD=""
 HQ_PENDING=""
 HQ_GO=0
 HQ_SIGGED=0
+HQ_S0=$SECONDS
+HQ_ASKED=""
+HQ_ORIGIN=""
+HQ_KEY_SHA=""
+HQ_ADMIT_AT=""
+HQ_NOTED=""
+HQ_START_FILE=""
+HQ_START_REST=""
+
+# Called after a builtin of this shell whose output may not have been written. bash 3.2 keeps the
+# bytes a failed write left behind and puts them before the next output, that of
+# a command substitution included, so a clock read next would not be a number.
+# This sends them to /dev/null; a printf of nothing would not.
+hq_drop_unwritten() {
+  echo > /dev/null
+}
 
 hq_msg() {
-  printf 'hostq: %s\n' "$1" >&2
+  printf 'hostq: %s\n' "$1" >&2 || hq_drop_unwritten
 }
 
 # A test stand-in: the value of variable $1, or the content of the file it
@@ -287,6 +351,7 @@ hq_put() {
   local tmp
   tmp=$(mktemp "${1%/*}/.tmp.XXXXXX" 2>/dev/null) || return 1
   if printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$1"; then return 0; fi
+  hq_drop_unwritten
   rm -f "$tmp"
   return 1
 }
@@ -303,16 +368,19 @@ hq_rm() {
 hq_bypass() {
   local d=${2//[$'\t\n']/ }
   [ -d "$HQ_DIR" ] || return 0
-  printf '%s\t%s\t%s\n' "$(hq_now)" "$1" "$d" >> "$HQ_DIR/bypass.log" 2>/dev/null || true
+  printf '%s\t%s\t%s\n' "$(hq_now)" "$1" "$d" >> "$HQ_DIR/bypass.log" 2>/dev/null || hq_drop_unwritten
 }
 
-# 0 when the store is usable; else HQ_BROKEN says why.
+# 0 when the store is usable; else HQ_BROKEN says why. A `starts` that cannot be
+# made only loses the start records.
 hq_store_init() {
   local v=""
   HQ_BROKEN=""
-  if ! mkdir -p "$HQ_DIR/tickets" "$HQ_DIR/leases" "$HQ_DIR/weights" 2>/dev/null; then
-    HQ_BROKEN="저장소를 만들 수 없음(${HQ_DIR})"
-    return 1
+  if ! mkdir -p "$HQ_DIR/tickets" "$HQ_DIR/leases" "$HQ_DIR/weights" "$HQ_DIR/starts" 2>/dev/null; then
+    if [ ! -d "$HQ_DIR/tickets" ] || [ ! -d "$HQ_DIR/leases" ] || [ ! -d "$HQ_DIR/weights" ]; then
+      HQ_BROKEN="저장소를 만들 수 없음(${HQ_DIR})"
+      return 1
+    fi
   fi
   if [ ! -e "$HQ_DIR/format" ] && ! hq_put "$HQ_DIR/format" "$HQ_FORMAT"; then
     HQ_BROKEN="format 을 쓸 수 없음(${HQ_DIR})"
@@ -425,14 +493,17 @@ hq_unlock() {
 hq_rec_read() {
   local line
   R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""; R_light=""
-  R_role=""; R_top=""; R_share=""
+  R_role=""; R_top=""; R_asked=""; R_repo=""; R_share=""; R_short=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     case "$line" in
+      asked=*) R_asked=${line#asked=} ;;
+      repo=*) R_repo=${line#repo=} ;;
       role=*) R_role=${line#role=} ;;
       top=*) R_top=${line#top=} ;;
       pid=*) R_pid=${line#pid=} ;;
       light=*) R_light=${line#light=} ;;
+      short=*) R_short=${line#short=} ;;
       share=*) R_share=${line#share=} ;;
       fp=*) R_fp=${line#fp=} ;;
       weight=*) R_weight=${line#weight=} ;;
@@ -448,6 +519,7 @@ hq_rec_read() {
   case "$R_arrived" in ''|*[!0-9]*) R_arrived=0 ;; esac
   # A ticket without the line, written by an older engine, is heavy.
   [ "$R_light" = 1 ] || R_light=0
+  [ "$R_short" = 1 ] || R_short=0
   # Its owner also checks the load whatever the used weight: a share of 0.
   case "$R_share" in ''|*[!0-9]*) R_share=0 ;; esac
   [ "${#R_share}" -le 7 ] || R_share=0
@@ -488,8 +560,149 @@ hq_dead_entries() {
   '
 }
 
+# --- start records ----------------------------------------------------------------------
+
+# Sets HQ_YM to the UTC year and month, as yyyymm, of epoch $1.
+hq_ym() {
+  local z era doe yoe doy mp y m
+  z=$(($1 / 86400 + 719468))
+  era=$((z / 146097))
+  doe=$((z - era * 146097))
+  yoe=$(((doe - doe / 1460 + doe / 36524 - doe / 146096) / 365))
+  doy=$((doe - (365 * yoe + yoe / 4 - yoe / 100)))
+  mp=$(((5 * doy + 2) / 153))
+  m=$((mp < 10 ? mp + 3 : mp - 9))
+  y=$((yoe + era * 400 + (m <= 2 ? 1 : 0)))
+  printf -v HQ_YM '%04d%02d' "$y" "$m"
+}
+
+# Sets HQ_ORIGIN to the `<owner>/<name>` this run belongs to: GITHUB_REPOSITORY
+# in a CI job, else the origin remote of the main checkout of the working
+# directory. `-` for a remote that is a local path and for a name with a
+# character GitHub does not allow. Nothing else of the URL is kept, since it may
+# hold a password.
+hq_origin_set() {
+  local HQ_TOP="" HQ_REPO="" HQ_TRIM="" conf line in=0 url="" owner name
+  HQ_ORIGIN=-
+  if [ "${O_KIND:-}" = ci ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+    case "$GITHUB_REPOSITORY" in
+      *[!A-Za-z0-9._/-]*|*/*/*|/*|*/) ;;
+      */*) HQ_ORIGIN=$GITHUB_REPOSITORY ;;
+    esac
+    return 0
+  fi
+  [ "$HQ_HAVE_CLASSIFY" = 1 ] || return 0
+  hq_toplevel "$PWD" || return 0
+  hq_repo "$HQ_TOP"
+  conf="$HQ_REPO/.git/config"
+  [ -f "$conf" ] || conf="$HQ_REPO/config"
+  [ -f "$conf" ] && [ -r "$conf" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    _hq_trim "$line"
+    line=$HQ_TRIM
+    case "$line" in
+      '['*) if [ "$line" = '[remote "origin"]' ]; then in=1; else in=0; fi ;;
+      url*=*)
+        if [ "$in" = 1 ]; then
+          _hq_trim "${line#*=}"
+          url=$HQ_TRIM
+          break
+        fi
+        ;;
+    esac
+  done 2>/dev/null < "$conf"
+  case "$url" in
+    file://*) return 0 ;;
+    *://*/*/*|*@*:*/*) ;;
+    *) return 0 ;;
+  esac
+  url=${url%/}
+  url=${url%.git}
+  name=${url##*/}
+  owner=${url%/*}
+  owner=${owner##*[/:]}
+  [ -n "$owner" ] && [ -n "$name" ] || return 0
+  case "$owner$name" in *[!A-Za-z0-9._-]*) return 0 ;; esac
+  HQ_ORIGIN="$owner/$name"
+}
+
+# Sets HQ_SHA to the sha256 of weight key $1 and a newline; `-` with no tool.
+hq_key_sha() {
+  HQ_SHA=""
+  {
+    if command -v shasum >/dev/null; then
+      HQ_SHA=$(shasum -a 256 <<< "$1")
+    elif command -v sha256sum >/dev/null; then
+      HQ_SHA=$(sha256sum <<< "$1")
+    elif command -v openssl >/dev/null; then
+      HQ_SHA=$(openssl dgst -sha256 -r <<< "$1")
+    fi
+  } 2>/dev/null
+  HQ_SHA=${HQ_SHA%%[[:space:]]*}
+  [ -n "$HQ_SHA" ] || HQ_SHA=-
+}
+
+# Fills what a start record says of this request and is still empty: the time it
+# was made, its repository and the hash of its key. The time is `--arrived`, cut
+# to now, else now less the seconds this engine has run. A clock that reads as no
+# number leaves everything empty for the next call.
+hq_note_fill() {
+  local now
+  if [ -z "$HQ_ASKED" ]; then
+    now=$(hq_now)
+    case "$now" in ''|*[!0-9]*) return 0 ;; esac
+    HQ_ASKED=$((now - (SECONDS - HQ_S0)))
+    if [ -n "${O_ARRIVED:-}" ]; then
+      HQ_ASKED=$now
+      if [ "${#O_ARRIVED}" -le 10 ] && [ "$((10#$O_ARRIVED))" -lt "$now" ]; then
+        HQ_ASKED=$((10#$O_ARRIVED))
+      fi
+    fi
+  fi
+  [ -n "$HQ_ORIGIN" ] || hq_origin_set
+  if [ -z "$HQ_KEY_SHA" ]; then
+    hq_key_sha "${O_KEY:-}"
+    HQ_KEY_SHA=$HQ_SHA
+  fi
+}
+
+# Sets HQ_START_FILE and HQ_START_REST, the columns after the event, for event
+# $1 at $2 of a request made at $3 with weight $4, light $5, kind $6, repository
+# $7 and key hash $8. 1 when either time is not a number: an arithmetic error
+# would end this shell, and the run with it.
+hq_start_line() {
+  local tab=$'\t' place=-
+  case "$2" in ''|*[!0-9]*) return 1 ;; esac
+  case "$3" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$1" != 시작 ] || place=맥
+  hq_ym "$2"
+  HQ_START_FILE="$HQ_DIR/starts/$HQ_YM.tsv"
+  HQ_START_REST="$2$tab$3$tab$place$tab-$tab$4$tab$5$tab$6$tab$7$tab$8$tab-$tab-"
+}
+
+# Writes this request's one start record: event $1 at time $2. The first call
+# wins. The mark is set by the very command that appends, so a signal handler
+# finds either no mark and no line, or both.
+hq_note() {
+  [ -z "$HQ_NOTED" ] || return 0
+  hq_note_fill
+  hq_start_line "$1" "$2" "$HQ_ASKED" "${HQ_WEIGHT:-1}" "${HQ_LIGHT:-0}" "${O_KIND:--}" "$HQ_ORIGIN" "$HQ_KEY_SHA" || return 0
+  { printf 'v1\t%s\t%s\n' "${HQ_NOTED:=$1}" "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
+}
+
+# Writes the `포기` record of the reaped ticket in the R_ variables. None for a
+# ticket of an older engine, which has no `asked=`, nor for one whose owner
+# turns out to live: that one writes its own.
+hq_note_reaped() {
+  case "$R_asked" in ''|*[!0-9]*) return 0 ;; esac
+  hq_holder_gone "$R_pid" "${R_fp// /_}" || return 0
+  hq_key_sha "$R_key"
+  hq_start_line 포기 "$(hq_now)" "$R_asked" "$R_weight" "$R_light" "${R_kind:--}" "${R_repo:--}" "$HQ_SHA" || return 0
+  { printf 'v1\t%s\t%s\n' 포기 "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
+}
+
 # Removes the tickets and leases whose owners are gone, each with a
-# `거둔 표` line in bypass.log.
+# `거둔 표` line in bypass.log, and a ticket with its start record too.
 hq_reap() {
   local f ents="" files="" dead n=0 tab=$'\t' nl=$'\n'
   for f in "$HQ_DIR"/tickets/[ab]-* "$HQ_DIR"/leases/[ab]-*; do
@@ -512,8 +725,11 @@ EOF
   fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    R_asked=""
+    case "$f" in "$HQ_DIR"/tickets/*) hq_rec_read "$f" || true ;; esac
     if hq_rm "$f"; then
       hq_bypass "거둔 표" "${f#"$HQ_DIR"/}"
+      hq_note_reaped
     fi
   done <<EOF
 $dead
@@ -573,19 +789,47 @@ hq_weight_file() {
   printf '%s/weights/%s' "$HQ_DIR" "${1//\//%2F}"
 }
 
+# 0 when the exact duration record of weight key $1 has a median under
+# HQ_SHORT_SECS.
+hq_short_rec() {
+  local f v=""
+  f=$(hq_dur_file exact "$1")
+  [ -f "$f" ] || return 1
+  { IFS= read -r v; } 2>/dev/null < "$f" || true
+  case "$v" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#v}" -le 9 ] && [ "$((10#$v))" -lt "$HQ_SHORT_SECS" ]
+}
+
+# Sets HQ_SHORT_OK to 1 when a duration record may make this run short, else to
+# nothing. Called after hq_derive, for the `run` it describes. A declared weight
+# is looked at here too: hq_derive leaves it out of HQ_DECL_WEIGHT when the
+# options gave both the key and the device.
+hq_short_ok() {
+  HQ_SHORT_OK=""
+  [ "$O_KIND" != ci ] && [ "$HQ_HAVE_CLASSIFY" = 1 ] && [ "$HQ_ROLE" != serve ] || return 0
+  [ -z "${HQ_V_MULTI:-}" ] && [ -z "${HQ_V_WEIGHT:-}" ] || return 0
+  HQ_SHORT_OK=1
+}
+
 # Sets HQ_WEIGHT for kind $1, weight key $2, given weight $3, declared weight
-# $4 and command default weight $5: the given weight, the CI weight for a CI
-# job, the declared weight, the measured weight, the command default, else the
-# default; capped at half the capacity, rounded up. HQ_LIGHT is 1 when the
-# weight before the cap is at most C_LIGHT_WEIGHT, else 0.
+# $4, command default weight $5 and the mark $6 that a duration record counts
+# (1, see hq_short_ok): the given weight, the CI weight for a CI job, the
+# declared weight, 1 for a short record, the measured weight, the command
+# default, else the default; capped at half the capacity, rounded up. HQ_LIGHT
+# is 1 when the weight before the cap is at most C_LIGHT_WEIGHT, else 0.
+# HQ_SHORT is 1 when a short record gave the weight and the run is light, else 0.
 hq_weight_pick() {
   local w="" f half
+  HQ_SHORT=0
   if [ -n "$3" ]; then
     w=$3
   elif [ "$1" = ci ]; then
     w=$C_CI_WEIGHT
   elif [ -n "$4" ]; then
     w=$4
+  elif [ "${6:-}" = 1 ] && [ -n "$2" ] && hq_short_rec "$2"; then
+    w=1
+    HQ_SHORT=1
   elif [ -n "$2" ]; then
     f=$(hq_weight_file "$2")
     if [ -r "$f" ]; then IFS= read -r w < "$f" 2>/dev/null || true; fi
@@ -594,6 +838,7 @@ hq_weight_pick() {
   case "$w" in ''|*[!0-9]*) w=$C_DEFAULT_WEIGHT ;; esac
   HQ_LIGHT=0
   if [ "${#w}" -le 6 ] && [ "$((10#$w))" -le "$C_LIGHT_WEIGHT" ]; then HQ_LIGHT=1; fi
+  [ "$HQ_LIGHT" = 1 ] || HQ_SHORT=0
   [ "${#w}" -le 6 ] || w=$C_CAPACITY
   w=$((10#$w))
   half=$(((C_CAPACITY + 1) / 2))
@@ -624,11 +869,11 @@ hq_times_ms() {
 }
 
 # The weight of a run that used $1 CPU milliseconds over $2 wall seconds:
-# max(1, ceil(CPU / wall - 0.25)). Nothing under 10 wall seconds.
+# max(1, ceil(CPU / wall - 0.25)). Nothing under HQ_SHORT_SECS wall seconds.
 hq_weight_calc() {
   local x d w
   case "$2" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$2" -ge 10 ] || return 0
+  [ "$2" -ge "$HQ_SHORT_SECS" ] || return 0
   x=$((4 * $1 - 1000 * $2))
   d=$((4000 * $2))
   if [ "$x" -le 0 ]; then
@@ -691,6 +936,7 @@ hq_child_ms() {
   HQ_CMS=""
   tf=$(mktemp "${TMPDIR:-/tmp}/cc-hostq-times.XXXXXX" 2>/dev/null) || return 0
   times > "$tf"
+  hq_drop_unwritten
   { IFS= read -r l1; IFS= read -r l2; } < "$tf"
   rm -f "$tf"
   : "$l1"
@@ -814,8 +1060,9 @@ hq_clock() {
 # --- admission ----------------------------------------------------------------------------
 
 # Puts this engine's ticket: kind $1, weight $2, device $3, weight key $4,
-# command summary $5, light $6 (1 or 0), the share C_MIN_SHARE, role HQ_ROLE and
-# top level HQ_RTOP. The ticket's owner is this engine.
+# command summary $5, light $6 (1 or 0), short $7 (1 or 0), the share
+# C_MIN_SHARE, role HQ_ROLE and top level HQ_RTOP. The ticket's owner is this
+# engine.
 hq_ticket_put() {
   local now grade name
   now=$(hq_now)
@@ -837,9 +1084,12 @@ key=$4
 cmd=$5
 arrived=$HQ_ARRIVED
 light=${6:-0}
+short=${7:-0}
 share=$C_MIN_SHARE
 role=${HQ_ROLE:--}
-top=${HQ_RTOP:--}"
+top=${HQ_RTOP:--}
+asked=$HQ_ASKED
+repo=${HQ_ORIGIN:--}"
   hq_put "$HQ_DIR/tickets/$name" "$HQ_T_BODY" || return 1
   HQ_TICKET=$name
 }
@@ -868,8 +1118,9 @@ hq_settle_left() {
 }
 
 # The tickets in admission order at time $1, one
-# `<grade> <arrived> <name> <weight> <light> <share> <device>` line each; an
-# unattended ticket older than C_AGE_SECS ranks with the interactive ones.
+# `<grade> <arrived> <name> <weight> <light> <share> <short> <device>` line
+# each; an unattended ticket older than C_AGE_SECS ranks with the interactive
+# ones.
 hq_ticket_order() {
   local f nl=$'\n' lines="" name eg
   for f in "$HQ_DIR"/tickets/[ab]-*; do
@@ -880,7 +1131,7 @@ hq_ticket_order() {
     if [ "$eg" = b ] && [ $(($1 - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=a; fi
     # The device is the last field: `read` hands it the rest of the line, so a
     # device key with a space (a simulator name) stays whole.
-    lines="$lines$eg $R_arrived $name $R_weight $R_light $R_share ${R_device:--}$nl"
+    lines="$lines$eg $R_arrived $name $R_weight $R_light $R_share $R_short ${R_device:--}$nl"
   done
   printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3
 }
@@ -987,10 +1238,16 @@ hq_lease_end() {
 # that waits only for the one before it gives no reason of its own. Only its
 # owner lets a ticket in, so a heavy one is held to the share its owner wrote:
 # a ticket picked here that its owner keeps out would hold back all the others.
+#
+# HQ_CAND_EXTRA is 1 when HQ_CAND goes into the extra place, else 0: a short
+# ticket held back by capacity, or by a heavy one waiting on capacity, for
+# HQ_SHORT_WAIT_SECS since it arrived, while no lease of weight 0 is there. Such
+# a lease keeps its device and counts for nothing else.
 hq_decide() {
   local now=$1 f nl=$'\n' used=0 nlease=0 ldevs="" sorted eg arr name w d lt ahead=0 mine_seen=0 o
-  local blocked=0 guard=0 fits left why share
+  local blocked=0 guard=0 fits left why share st taken=0 extra
   HQ_CAND=""
+  HQ_CAND_EXTRA=0
   HQ_WHY=""
   HQ_WHY_NAME=""
   for f in "$HQ_DIR"/leases/[ab]-*; do
@@ -998,12 +1255,13 @@ hq_decide() {
     hq_rec_read "$f" || continue
     ldevs="$ldevs$R_device$nl"
     [ "$R_role" != serve ] || continue
+    if [ "$((10#$R_weight))" -eq 0 ]; then taken=1; continue; fi
     used=$((used + R_weight))
     nlease=$((nlease + 1))
   done
   sorted=$(hq_ticket_order "$now")
   HQ_USED=$used
-  while read -r eg arr name w lt share d; do
+  while read -r eg arr name w lt share st d; do
     [ -n "$name" ] || continue
     if [ "$name" = "$HQ_TICKET" ]; then mine_seen=1; fi
     [ "$mine_seen" = 1 ] || ahead=$((ahead + 1))
@@ -1024,6 +1282,13 @@ EOF
       fits=0
       [ $((used + w)) -gt "$C_CAPACITY" ] || fits=1
       if [ "$lt" = 1 ]; then
+        extra=0
+        if [ "$st" = 1 ] && [ "$taken" = 0 ] && [ $((now - arr)) -ge "$HQ_SHORT_WAIT_SECS" ]; then extra=1; fi
+        if [ "$extra" = 1 ] && { [ "$guard" = 1 ] || [ "$fits" = 0 ]; }; then
+          HQ_CAND=$name
+          HQ_CAND_EXTRA=1
+          continue
+        fi
         [ "$guard" = 0 ] || continue
       else
         [ "$blocked" = 0 ] || continue
@@ -1051,9 +1316,10 @@ EOF
 
 # One admission decision, under the lock. 0 when this engine's ticket was
 # admitted: the lease is written (owner HQ_LEASE_PID) and the ticket removed.
-# Leaves what hq_decide set for the progress line.
+# A lease in the extra place has weight 0. Leaves what hq_decide set for the
+# progress line.
 hq_try_admit() {
-  local now
+  local now w
   now=$(hq_now)
   hq_reap
   if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
@@ -1062,12 +1328,14 @@ hq_try_admit() {
   hq_decide "$now"
   [ "$HQ_CAND" = "$HQ_TICKET" ] || return 1
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
+  w=$R_weight
+  [ "$HQ_CAND_EXTRA" != 1 ] || w=0
   # Named before the file is placed: a signal from then on ends the wait through
   # hq_on_wait_signal, which removes only the lease HQ_LEASE names.
   HQ_LEASE=$HQ_TICKET
   if ! hq_put "$HQ_DIR/leases/$HQ_TICKET" "pid=$HQ_LEASE_PID
 fp=$HQ_LEASE_FP
-weight=$R_weight
+weight=$w
 device=${R_device:--}
 kind=$R_kind
 key=$R_key
@@ -1079,6 +1347,7 @@ top=${R_top:--}"; then
     HQ_LEASE=""
     return 1
   fi
+  HQ_ADMIT_AT=$now
   hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   HQ_TICKET=""
   # The settle time waits for an admitted run's load to show; a light run has none.
@@ -1087,9 +1356,11 @@ top=${R_top:--}"; then
 }
 
 hq_on_wait_signal() {
+  trap '' INT TERM HUP
   hq_unlock
   [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   [ -z "$HQ_LEASE" ] || hq_rm "$HQ_DIR/leases/$HQ_LEASE" || true
+  hq_note 포기 "$(hq_now)"
   exit $((128 + $1))
 }
 
@@ -1126,7 +1397,7 @@ hq_wait() {
 # --- subcommands ---------------------------------------------------------------------------
 
 hq_usage() {
-  hq_msg "사용법 — hostq.sh run [--kind 대화형|무인|ci] [--key <키>] [--weight <n>] [--device <장치 키>] [--arrived <epoch>] -- <명령…> | acquire --owner-pid <pid> [같은 선택] | release --owner-pid <pid> | status"
+  hq_msg "사용법 — hostq.sh run [--kind 대화형|무인|ci] [--key <키>] [--weight <n>] [--device <장치 키>] [--arrived <epoch>] -- <명령…> | acquire --owner-pid <pid> [같은 선택] | release --owner-pid <pid> | status | short [run 과 같은 선택] -- <명령…>"
   exit 2
 }
 
@@ -1176,6 +1447,9 @@ hq_derive() {
     HQ_V=pass
     HQ_V_ROLE=""
     HQ_V_DEVOP=""
+    HQ_V_MULTI=""
+    HQ_V_MASKED=""
+    HQ_V_WEIGHT=""
     hq_classify_argv "$PWD" "$@" > /dev/null
     # The command default weight is set whatever the options gave: the gate
     # always passes --key, and --device whenever the act has a device.
@@ -1268,13 +1542,14 @@ hq_arrived_set() {
 
 # Enqueues and waits; 0 admitted, 2 broken (the caller runs without a lease).
 hq_enqueue_wait() {
-  hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT" "${HQ_CMD_WEIGHT:-}"
+  hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT" "${HQ_CMD_WEIGHT:-}" "$HQ_SHORT_OK"
   hq_arrived_set
   trap 'hq_on_wait_signal 2' INT
   trap 'hq_on_wait_signal 15' TERM
   trap 'hq_on_wait_signal 1' HUP
+  hq_note_fill
   if ! hq_lock; then return 2; fi
-  if ! hq_ticket_put "$O_KIND" "$HQ_WEIGHT" "$O_DEVICE" "$O_KEY" "$1" "$HQ_LIGHT"; then
+  if ! hq_ticket_put "$O_KIND" "$HQ_WEIGHT" "$O_DEVICE" "$O_KEY" "$1" "$HQ_LIGHT" "$HQ_SHORT"; then
     hq_unlock
     HQ_BROKEN="표를 쓸 수 없음(${HQ_DIR})"
     return 2
@@ -1296,7 +1571,7 @@ hq_forward() {
 }
 
 hq_cmd_run() {
-  local rc t0 t1 c0 c1 l0 w hs sig
+  local rc t0 t1 c0 c1 l0 w hs sig sigged=""
   hq_parse_opts "$@"
   shift "$O_REST"
   [ "$#" -gt 0 ] || hq_usage
@@ -1312,6 +1587,7 @@ hq_cmd_run() {
   HQ_LEASE_PID=$$
   HQ_LEASE_FP=$HQ_MY_FP
   hq_derive "$@"
+  hq_short_ok
   if [ "$HQ_ROLE" = client ] && hq_lock; then
     if hq_serve_lease; then
       hq_unlock
@@ -1321,9 +1597,10 @@ hq_cmd_run() {
     hq_unlock
   fi
   if ! hq_enqueue_wait "$(hq_summary "$@")"; then
-    trap - INT TERM HUP
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
     hq_open_broken
+    hq_note 시작 "$(hq_now)"
+    trap - INT TERM HUP
     exec "$@"
   fi
   trap 'hq_forward INT' INT
@@ -1378,8 +1655,11 @@ hq_cmd_run() {
   fi
   HQ_GO=1
   [ -z "$HQ_PENDING" ] || kill "-$HQ_PENDING" "$HQ_CHILD" 2>/dev/null || true
+  hq_note 시작 "$t0"
+  # `sigged` keeps every mark of a passed signal. The two assignments are one
+  # command, since a trap run between two commands could set a mark that is lost.
   while :; do
-    HQ_SIGGED=0
+    sigged=$sigged$HQ_SIGGED HQ_SIGGED=0
     wait "$HQ_CHILD"
     rc=$?
     [ "$HQ_SIGGED" = 1 ] || break
@@ -1395,7 +1675,11 @@ hq_cmd_run() {
     w=$(hq_weight_calc $((c1 - c0)) $((t1 - t0)))
     [ -z "$w" ] || hq_weight_note "$O_KEY" "$w" "$l0" "$(hq_load1)" || true
   fi
-  if [ -n "$O_KEY" ] && [ "$HQ_ROLE" != serve ] && [ "$rc" -lt 128 ]; then
+  # A run that failed at once, may have behind a status of 0, or was cut by a
+  # signal its command answered with 0, must not make its command a short one.
+  case "$sigged" in *1*) sigged=1 ;; *) sigged="" ;; esac
+  if [ -n "$O_KEY" ] && [ "$HQ_ROLE" != serve ] && [ "$rc" -lt 128 ] \
+    && { [ $((t1 - t0)) -ge "$HQ_SHORT_SECS" ] || { [ "$rc" -eq 0 ] && [ -z "${HQ_V_MASKED:-}$sigged" ]; }; }; then
     hq_dur_note "$O_KEY" $((t1 - t0)) || true
   fi
   exit "$rc"
@@ -1430,18 +1714,22 @@ hq_cmd_acquire() {
   if [ "$HQ_HAVE_CLASSIFY" = 1 ] && hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi
   [ -n "$O_KEY" ] || O_KEY="acquire|$O_KIND"
   if ! hq_enqueue_wait "${O_KEY//%20/ }"; then
-    trap - INT TERM HUP
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
     hq_open_broken
+    hq_note 시작 "$(hq_now)"
+    trap - INT TERM HUP
     exit 0
   fi
+  hq_note 시작 "$HQ_ADMIT_AT"
   trap - INT TERM HUP
   hq_msg "입장 — 리스 ${HQ_LEASE} · 소유 pid ${HQ_LEASE_PID}"
   exit 0
 }
 
+# Whether the owner's work succeeded is not known here, so a lease held for less
+# than HQ_SHORT_SECS leaves no duration unless it is a CI job's.
 hq_cmd_release() {
-  local f
+  local f s
   hq_parse_opts "$@"
   [ "$O_REST" -eq "$#" ] || hq_usage
   [ -z "$O_ARRIVED" ] || hq_usage
@@ -1454,9 +1742,31 @@ hq_cmd_release() {
     hq_rm "$f" || continue
     [ -n "$R_key" ] && [ "$R_role" != serve ] || continue
     case "$R_admitted" in ''|*[!0-9]*) continue ;; esac
-    hq_dur_note "$R_key" $(($(hq_now) - 10#$R_admitted)) || true
+    s=$(($(hq_now) - 10#$R_admitted))
+    [ "$R_kind" = ci ] || [ "$s" -ge "$HQ_SHORT_SECS" ] || continue
+    hq_dur_note "$R_key" "$s" || true
   done
   exit 0
+}
+
+# Ends with 0 when a `run` of the same options and argv here would be a short
+# run, else with 1. The subshell keeps a usage error's exit 2 from the caller.
+hq_cmd_short() {
+  if (
+    hq_parse_opts "$@"
+    shift "$O_REST"
+    [ "$#" -gt 0 ] || exit 1
+    hq_check_opts
+    hq_conf_load
+    [ "$C_DISABLE" != 1 ] || exit 1
+    hq_derive "$@"
+    hq_short_ok
+    hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT" "${HQ_CMD_WEIGHT:-}" "$HQ_SHORT_OK"
+    [ "$HQ_SHORT" = 1 ]
+  ) > /dev/null 2>&1; then
+    exit 0
+  fi
+  exit 1
 }
 
 # 0 when this is the plugin's engine and the host's runner hook copy differs
@@ -1530,6 +1840,7 @@ hq_main() {
     acquire) hq_cmd_acquire "$@" ;;
     release) hq_cmd_release "$@" ;;
     status) hq_cmd_status "$@" ;;
+    short) hq_cmd_short "$@" ;;
     *) hq_usage ;;
   esac
 }

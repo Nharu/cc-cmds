@@ -464,7 +464,7 @@ wait_gone "$(cat "$LIVE_DIR/S1.pid")"
 t7_moved() { [ "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" = "200" ]; }
 wait_until t7_moved
 check "T7 파일이 그대로여도 스테이지가 죽으면 앞 ETag 에 200" "$(get "$P1" '/api/runs/live-run' -H "If-None-Match: $E1")" "200"
-check "T7 그 런의 상태가 바뀌어 있다" "$(jq_body 'd["summary"]["state"]')" "진행중"
+check "T7 그 런의 상태가 바뀌어 있다" "$(jq_body 'd["summary"]["state"]')" "정지경고"
 
 # T15 — the served screen draws the halt record's options and keeps the
 # question's line breaks.
@@ -474,6 +474,10 @@ check "T15 받은 app.css 의 .wrest 규칙이 줄 구분을 지킨다" \
 get "$P1" '/app.js' >/dev/null
 check "T15 받은 app.js 가 대기 항목의 선택지를 그린다" \
   "$(grep -q 'w\.options' "$WORK/body" && printf 있음 || printf 없음)" "있음"
+check "T15 받은 app.js 가 마감이 없는 런과 마감을 읽지 못한 런을 가른다" \
+  "$(grep -c 'deadline_state === "판독실패" ? "마감 판독 실패" : "마감 없음"' "$WORK/body")" "1"
+check "T15 받은 app.js 가 상태 뒤에 생존 판별을 붙인다" \
+  "$(grep -c 'r\.wait ? text + " · " + r\.wait : text' "$WORK/body")" "1"
 
 # T13
 get "$P1" '/' >/dev/null; get "$P1" '/run/golden-run' >/dev/null; get "$P1" '/app.js' >/dev/null
@@ -827,7 +831,7 @@ fx_mkrun tl-run; fx_ledger_path
   printf -- '- `stage-result` | 세그먼트=A | 스테이지=A | 종류=review | 종료 코드=1 | 실행 버전=2 | 종단 부류=외부 종료\n'
 } > "$FX_LEDGER"
 
-NEW_KEYS="['attention', 'deadline', 'deadline_left_s', 'elapsed_s', 'ended_day', 'experiment', 'now', 'prs', 'result', 'seat_active', 'started_at', 'waiting']"
+NEW_KEYS="['attention', 'deadline', 'deadline_left_s', 'deadline_state', 'elapsed_s', 'ended_day', 'experiment', 'now', 'prs', 'result', 'seat_active', 'started_at', 'wait', 'waiting']"
 
 # T15 — a halt record does not make an abandoned run need a person.
 check "T15 답 없는 기록이 있는 두 시간 무성장 런은 버려짐·dead·숨김이다" \
@@ -1066,6 +1070,66 @@ check "T26 마감이 시각이면 epoch 이고 남은 초가 있다" \
   "[(4070908800, True, 1790812800, True)]"
 check "T26 마감이 시각이 아니면 원문이고 남은 초는 null 이다" \
   "$(row_of nb-two '(r["deadline"], r["deadline_left_s"])' all)" "[('없음', None)]"
+check "T26 마감 상태가 있음과 없음을 가르고, 매니페스트가 없으면 판독실패다" \
+  "$(row_of nb-anchor 'r["deadline_state"]' all) $(row_of nb-two 'r["deadline_state"]' all) $(row_of need-dead '(r["deadline_state"], r["deadline"])' all)" \
+  "['있음'] ['없음'] [('판독실패', None)]"
+
+# T26b — the effective deadline: the manifest's `## 인가` line, its offset and
+# the launch record's shift; a run with no deadline is told apart from one whose
+# deadline does not read.
+cat > "$WORK/dl.py" <<'PY'
+import os, sys
+import dashboard_read as m
+
+work = sys.argv[1]
+man, launch = os.path.join(work, "dl.plan.md"), os.path.join(work, "launch")
+GOOD = "schema=cc-run-launch v1\nauthorized_at=2026-10-01T00:00:00Z\nlaunched_at=2026-10-01T00:10:00Z\nshift_s=600\nclass=사람\n"
+
+
+def dl(auth, before="", rec=None):
+    with open(man, "w", encoding="utf-8") as f:
+        f.write("# 파이프라인 런 매니페스트 — dl\n\n%s## 인가\n\n%s\n## 뒤\n\n**벽시계 마감**: 2001-01-01T00:00:00Z\n" % (before, auth))
+    if os.path.lexists(launch):
+        os.remove(launch)
+    if rec is not None:
+        with open(launch, "w", encoding="utf-8") as f:
+            f.write(rec)
+    return m.effective_deadline(work, man)
+
+
+line = "**벽시계 마감**: %s\n"
+for name, got in (
+        ("zulu", dl(line % "2099-01-01T00:00:00Z")),
+        ("offset", dl(line % "2099-01-01T09:00:00+09:00")),
+        ("launch", dl(line % "2099-01-01T00:00:00Z", rec=GOOD)),
+        ("launch-bad", dl(line % "2099-01-01T00:00:00Z", rec=GOOD.replace("shift_s=600", "shift_s=-1"))),
+        ("none", dl(line % "없음")),
+        ("none-paren", dl(line % "(없음)")),
+        ("no-line", dl("")),
+        ("outside", dl("", before="## 앞\n\n**벽시계 마감**: 2099-01-01T00:00:00Z\n\n")),
+        ("garbage", dl(line % "내일 아침")),
+        ("bad-offset", dl(line % "2099-01-01T00:00:00+0900")),
+        ("no-offset", dl(line % "2099-01-01T00:00:00")),
+        ("no-such-day", dl(line % "2099-02-30T00:00:00Z")),
+        ("no-manifest", m.effective_deadline(work, os.path.join(work, "no-such.md")))):
+    print(name, got[0], got[1])
+PY
+mkdir -p "$WORK/dl"
+check "T26b 유효 마감 — 오프셋·개시 이동은 더하고, 없음과 판독실패를 가른다" \
+  "$(cd "$ORCH" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ORCH" python3 "$WORK/dl.py" "$WORK/dl" 2>&1)" \
+"zulu 있음 4070908800
+offset 있음 4070908800
+launch 있음 4070909400
+launch-bad 판독실패 2099-01-01T00:00:00Z
+none 없음 없음
+none-paren 없음 (없음)
+no-line 없음 None
+outside 없음 None
+garbage 판독실패 내일 아침
+bad-offset 판독실패 2099-01-01T00:00:00+0900
+no-offset 판독실패 2099-01-01T00:00:00
+no-such-day 판독실패 2099-02-30T00:00:00Z
+no-manifest 판독실패 None"
 
 # T27 — line numbers.
 check "T27 계보=B: 자율 승인 행이 섞여도 상태 토큰이 같다" \
@@ -1277,7 +1341,7 @@ rx_run rx-dead;  fx_segment S1 실행중; fx_heartbeat 0 7200
 rx_run rx-wait;  fx_segment S1 실행중; fx_heartbeat 0 5; fx_approval A1 대기
 rx_run rx-run;   fx_segment S1 실행중; fx_heartbeat 0 5; fx_stage_live S1
 rx_run rx-stall; fx_segment S1 실행중; fx_heartbeat 0 1800
-rx_run rx-go;    fx_segment S1 실행중; fx_heartbeat 0 5
+rx_run rx-go;    fx_segment S1 실행중; fx_heartbeat 0 5; fx_shift_live
 printf -- '# 파이프라인 런 보고서 — rx-rec\n\n- `segment` | id=R1 | 상태=머지됨 | prev=x\n' > "$RBP/rx-rec.md"
 {
   printf -- '# 파이프라인 런 보고서 — rx-recw\n\n- `segment` | id=S1 | 상태=실행중 | prev=x\n'
@@ -1302,6 +1366,11 @@ rx_run iv-wake;  fx_segment S1 실행중; fx_heartbeat 0 7200
 printf '보유자=4242421\n지문=FPW\n기록자=게이트\n계보=B:S1#1\n그룹=-\n까지=-\n갱신=%s\n종류=implement\n시도=1\n' \
   "$(( $(date -u +%s) - 5 ))" > "$FX_RUN_DIR/S1.waiting"
 rx_run iv-ps;    fx_segment S1 실행중; fx_heartbeat 0 7200; fx_stage_dead S1
+# Abandoned runs a detached apply or a fleet marker brings back. Their `apply/`
+# stands before the first evaluation, so a new record moves `apply/` alone.
+for id in iv-sup iv-busy qk-sup qk-busy; do
+  rx_run "$id"; fx_segment S1 실행중; fx_heartbeat 0 7200; mkdir -p "$FX_RUN_DIR/apply"
+done
 rx_run rx-gone;  fx_segment S1 머지됨; fx_done
 mkdir -p "$RXR/rx-shell"
 mkdir -p "$RXR/rx-empty"; : > "$RXR/rx-empty/ledger-path"
@@ -1358,6 +1427,8 @@ class Fake:
     def fingerprint(self, pid):
         return (self.rows or {}).get(pid, ("", ""))[1]
 
+    fingerprint_utc = fingerprint
+
     def pgid(self, pid):
         return (self.rows or {}).get(pid, ("", ""))[0]
 
@@ -1385,6 +1456,10 @@ say("T32 픽스처가 일곱 갈래 상태를 낸다",
 keep = sorted(k for k, s in states.items() if s in m.REUSABLE_STATES)
 del seen[:]
 second = R.runs(now=NOW, **ALL)
+waits = {r["id"]: r["wait"] for r in first["runs"]}
+say("T32 살아 있는 교대로 진행중인 런만 wait 에 판별을 싣는다",
+    waits["rx-go"] == "직접작업" and all(waits[k] is None for k in ("rx-end", "rx-dead", "rx-wait", "rx-run", "rx-stall")),
+    js(waits))
 say("T32 둘째 목록 호출은 세 상태의 런을 다시 평가하지 않는다",
     not set(seen) & set(keep) and {"rx-end", "rx-dead", "rx-wait", "rx-rec", "rx-recw"} <= set(keep),
     "다시 평가=%s 재사용 대상=%s" % (sorted(seen), keep))
@@ -1491,6 +1566,41 @@ case("매니페스트 수정", "iv-man", write_man("2098-01-01T00:00:00Z, 늘림
 case("pid 존재 변화", "iv-proc", before=Fake({}), after=Fake({4242420: ("1", "FP1")}))
 case("ps 읽기 실패", "iv-ps", before=m.ProcTable(), after=Fake(None))
 case("시계 되감기", "iv-clock", at=NOW - 100)
+
+
+os.environ["FLEET_PACE_ROOT"] = os.path.join(root, "..", "rx-pace")
+
+
+def add_sup(rid):
+    def go():
+        for name, text in (("S1.sup", str(live_pid)), ("S1.sup.start", m.ProcTable().fingerprint(live_pid))):
+            with open(run_path(rid, "apply", name), "w") as f:
+                f.write(text + "\n")
+    return go
+
+
+def add_busy(rid):
+    def go():
+        d = os.path.join(os.environ["FLEET_PACE_ROOT"], "busy")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "u1." + rid), "w") as f:
+            f.write("%d\n%s\n%s\n" % (live_pid, m.ProcTable().fingerprint_utc(live_pid), rid))
+    return go
+
+
+def state_now(rid):
+    F = m.Model(root=root, reuse=False)
+    r = F.evaluate(src_of(F, rid), m.ProcTable(), NOW)
+    return r["state"], r["wait"]
+
+
+say("T33 살릴 것이 생기기 전의 런은 버려짐이다",
+    [state_now(r) for r in ("iv-sup", "iv-busy")] == [("버려짐", None)] * 2)
+case("apply/ 의 살아 있는 감독자", "iv-sup", add_sup("iv-sup"))
+case("이 런의 살아 있는 fleet 표지", "iv-busy", add_busy("iv-busy"))
+say("T33 감독자나 표지가 살린 런은 진행중이고 직접작업이다",
+    [state_now(r) for r in ("iv-sup", "iv-busy")] == [("진행중", "직접작업")] * 2,
+    js([state_now(r) for r in ("iv-sup", "iv-busy")]))
 
 
 def chain(label, rid, tables):
@@ -1777,6 +1887,10 @@ def qk_halt():
 rd_before = os.stat(run_path("qk-halt")).st_mtime_ns
 qcase("halt/ 새 중단 기록", "qk-halt", qk_halt, NOW)
 say("T43 새 중단 기록은 런 디렉터리 mtime 을 바꾸지 않았다", os.stat(run_path("qk-halt")).st_mtime_ns == rd_before)
+rd_before = os.stat(run_path("qk-sup")).st_mtime_ns
+qcase("apply/ 의 살아 있는 감독자", "qk-sup", add_sup("qk-sup"), NOW)
+say("T43 새 감독자 기록은 런 디렉터리 mtime 을 바꾸지 않았다", os.stat(run_path("qk-sup")).st_mtime_ns == rd_before)
+qcase("이 런의 살아 있는 fleet 표지", "qk-busy", add_busy("qk-busy"), NOW)
 qk_pid = run_path("qk-pid", "S1.pid")
 
 

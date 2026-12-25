@@ -39,6 +39,17 @@
 # repository `weight` declaration matches. Such a run takes the command default
 # weight 1 in the engine until a measured weight exists.
 #
+# HQ_V_MULTI is 1 when a whole command line or `bash -c` string holds two or
+# more queued pieces, else empty. The key of such a run names only one of its
+# pieces, so the engine does not take the run for a short one by that key.
+#
+# HQ_V_MASKED is 1 when an exit status of 0 from the line or `bash -c` string
+# does not say that every piece ran and succeeded, else empty: a separator other
+# than `&&` stands in it, a piece starts with `!`, a piece before the last holds
+# the word `exit` or `exec`, it cannot be split, or it holds a `bash -c` string
+# too deep to be read. It is set for a `pass` verdict
+# too. An argv that is not a `bash -c` string has it empty.
+#
 # A command line is split at unquoted `&&`, `||`, `;`, `|`, `&`, `(`, `)` and
 # newlines. Quotes are removed from the words; separators inside quotes and
 # here-doc bodies do not split, here-doc bodies are not classified, and a line
@@ -82,6 +93,7 @@ _hq_endword() {
 # Ends the piece at offset $1 whose separator is $2 characters long.
 _hq_endpiece() {
   local raw
+  case "${_hq_s:$1:$2}" in ''|'&&') ;; *) HQ_OTHERSEP=1 ;; esac
   raw=${_hq_s:_hq_ps:$1-_hq_ps}
   raw="${raw#"${raw%%[![:space:]]*}"}"
   raw="${raw%"${raw##*[![:space:]]}"}"
@@ -121,13 +133,15 @@ _hq_skip_heredocs() {
 
 # hq_split <text>: splits a command line into pieces. Sets HQ_N, HQ_RAW (each
 # piece's text as written) and HQ_WORDS (each piece's words, unquoted, joined
-# by HQ_US). 1 when the line cannot be split.
+# by HQ_US), and HQ_OTHERSEP to 1 when a separator is not `&&`, else to 0. 1 when
+# the line cannot be split.
 hq_split() {
   local LC_ALL=C
   local _hq_s="$1" _hq_n _hq_i=0 _hq_q="" _hq_word="" _hq_inword=0 _hq_cur="" _hq_ps=0
   local _hq_drop=0 _hq_hdnext=0 _hq_hdstrip=0 _hq_hds="" c nx j depth rest com
   _hq_n=${#_hq_s}
   HQ_N=0
+  HQ_OTHERSEP=0
   HQ_RAW=()
   HQ_WORDS=()
   while [ "$_hq_i" -lt "$_hq_n" ]; do
@@ -303,10 +317,12 @@ _hq_shift() {
 }
 
 # Strips what runs the command rather than being it from HQ_W. An
-# ANDROID_SERIAL assignment is kept in HQ_SERIAL.
+# ANDROID_SERIAL assignment is kept in HQ_SERIAL, and HQ_NEG is 1 when a `!` was
+# stripped, else 0.
 hq_strip() {
   local w
   HQ_SERIAL=""
+  HQ_NEG=0
   while [ "${#HQ_W[@]}" -gt 0 ]; do
     w=${HQ_W[0]}
     case "$w" in
@@ -316,7 +332,8 @@ hq_strip() {
         _hq_shift 1
         continue
         ;;
-      '!'|if|then|else|elif|do|while|until|'{') _hq_shift 1; continue ;;
+      '!') HQ_NEG=1; _hq_shift 1; continue ;;
+      if|then|else|elif|do|while|until|'{') _hq_shift 1; continue ;;
     esac
     case "${w##*/}" in
       env)
@@ -891,13 +908,16 @@ _hq_make_verdict() {
 }
 
 # The verdict of the words in HQ_W run from directory $1, at `bash -c` depth
-# $2, in HQ_V; HQ_V_WEIGHT, HQ_V_ROLE and HQ_V_DEVOP as above.
+# $2, in HQ_V; HQ_V_WEIGHT, HQ_V_ROLE, HQ_V_DEVOP, HQ_V_MULTI and HQ_V_MASKED as
+# above.
 _hq_verdict() {
   local cwd=$1 depth=$2 w0 b i w str="" found=0 out rest joined queued=0 devop="" nt=0
   HQ_V=pass
   HQ_V_WEIGHT=""
   HQ_V_ROLE=""
   HQ_V_DEVOP=""
+  HQ_V_MULTI=""
+  HQ_V_MASKED=""
   hq_strip
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   w0=${HQ_W[0]}
@@ -918,17 +938,22 @@ _hq_verdict() {
         esac
       done
       if [ "$found" = 1 ]; then
-        [ "$depth" -lt 1 ] || return 0
-        # The `w=`, `r=` and `d=` marks keep the line breaks when the weight,
-        # the role or the device-operation mark is empty; a command
-        # substitution drops trailing ones.
-        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s\nd=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE" "$HQ_V_DEVOP")
+        if [ "$depth" -ge 1 ]; then HQ_V_MASKED=1; return 0; fi
+        # The `w=`, `r=`, `d=`, `m=` and `k=` marks keep the line breaks when
+        # the weight, the role, the device-operation mark, the several-pieces
+        # mark or the masked mark is empty; a command substitution drops
+        # trailing ones.
+        out=$(_hq_text_verdict "$str" "$cwd" $((depth + 1)); printf '%s\nw=%s\nr=%s\nd=%s\nm=%s\nk=%s' "$HQ_V" "$HQ_V_WEIGHT" "$HQ_V_ROLE" "$HQ_V_DEVOP" "$HQ_V_MULTI" "$HQ_V_MASKED")
         HQ_V=${out%%$'\n'*}
         rest=${out#*$'\n'w=}
         HQ_V_WEIGHT=${rest%%$'\n'r=*}
         rest=${rest#*$'\n'r=}
         HQ_V_ROLE=${rest%%$'\n'd=*}
-        HQ_V_DEVOP=${rest##*$'\n'd=}
+        rest=${rest#*$'\n'd=}
+        HQ_V_DEVOP=${rest%%$'\n'm=*}
+        rest=${rest#*$'\n'm=}
+        HQ_V_MULTI=${rest%%$'\n'k=*}
+        HQ_V_MASKED=${rest##*$'\n'k=}
         return 0
       fi
       ;;
@@ -975,17 +1000,29 @@ _hq_verdict() {
 # pieces, and the role of its queued piece when it has exactly one. HQ_V_WEIGHT
 # is that piece's rank, or empty when the piece has no declared weight.
 # HQ_V_DEVOP is 1, and the weight empty, only when every queued piece is a
-# device operation.
+# device operation. HQ_V_MULTI is 1 when two or more pieces are queued, or when
+# one of them is a `bash -c` string that holds as many. HQ_V_MASKED is 1 when a
+# status of 0 does not say that every piece, queued or not, ran and succeeded.
 _hq_text_verdict() {
-  local text=$1 cwd=$2 depth=$3 i=0 key="" rank=0 role="" nq=0 devs="" rest d allop=1
+  local text=$1 cwd=$2 depth=$3 i=0 key="" rank=0 role="" nq=0 devs="" rest d allop=1 multi="" masked=""
   HQ_V=pass
   HQ_V_WEIGHT=""
   HQ_V_ROLE=""
   HQ_V_DEVOP=""
+  HQ_V_MULTI=""
+  HQ_V_MASKED=1
   hq_split "$text" || return 0
+  [ "$HQ_OTHERSEP" = 0 ] || masked=1
   while [ "$i" -lt "$HQ_N" ]; do
     _hq_load_words "$i"
     _hq_verdict "$cwd" "$depth"
+    if [ "$HQ_NEG" = 1 ] || [ "$HQ_V_MASKED" = 1 ]; then masked=1; fi
+    # The shell runs nothing after `exit` or `exec`.
+    if [ $((i + 1)) -lt "$HQ_N" ]; then
+      case "$HQ_US${HQ_WORDS[$i]}$HQ_US" in
+        *"${HQ_US}exit$HQ_US"*|*"${HQ_US}exec$HQ_US"*) masked=1 ;;
+      esac
+    fi
     case "$HQ_V" in
       queued\ *)
         rest=${HQ_V#queued }
@@ -998,6 +1035,7 @@ _hq_text_verdict() {
         fi
         [ "$HQ_V_DEVOP" = 1 ] || allop=0
         nq=$((nq + 1))
+        if [ "$nq" -gt 1 ] || [ "$HQ_V_MULTI" = 1 ]; then multi=1; fi
         case ",$devs,-," in *",$d,"*) ;; *) devs="${devs:+$devs,}$d" ;; esac
         ;;
     esac
@@ -1008,8 +1046,11 @@ _hq_text_verdict() {
   HQ_V_ROLE=""
   [ "$nq" != 1 ] || HQ_V_ROLE=$role
   HQ_V_DEVOP=""
+  HQ_V_MULTI=""
+  HQ_V_MASKED=$masked
   [ -n "$key" ] || return 0
   HQ_V="queued $key ${devs:--}"
+  HQ_V_MULTI=$multi
   if [ "$allop" = 1 ]; then
     HQ_V_DEVOP=1
   elif [ "$rank" != "$HQ_RANK_UNKNOWN" ]; then
