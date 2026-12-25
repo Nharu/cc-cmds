@@ -2108,6 +2108,23 @@ a_fresh a-rk6; s_opened RS6 other6 "$H1"; rk_rec RK6 RS6
 sfleet u1 >/dev/null 2>&1
 check "재킥 대기열: 원천 기록이 다른 런을 가리키면 보류한다" "$(rk_got RK6 RS6)" "parked/successor-replaced::열었음/대기:0"
 rm -f "$PACE/successor.off"
+a_fresh a-rk7; rk_rec RK7 RS7; mkdir -p "$PACE/successor/RS7"
+printf '{"schema":"cc-successor' > "$PACE/successor/RS7/record.json"
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 원천 기록을 읽지 못하면 기동하지 않고 보류한다" "$(rk_got RK7 RS7)" "parked/successor-replaced::/:0"
+a_fresh a-rk8; rk_rec RK8 RS8; mkdir -p "$PACE/successor/RS8"
+printf '행위자\t호스트\n세션\tjudge-1\npid\t%s\n' "$$" > "$PACE/successor/RS8/claim.1"
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 다른 주체가 원천을 쥐고 있으면 기록을 pending 으로 두고 넘긴다" "$(rk_got RK8 RS8)" "pending/-::/:0"
+rm -f "$PACE/successor/RS8/claim.1"
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 원천이 풀리면 다음 틱이 기동한다" "$(rk_got RK8 RS8)" "done/-:RK8:/:0"
+a_fresh a-rk9; rk_rec RK9 RS9
+TEST_S_REFUSE=RK9 sfleet u1 >/dev/null 2>&1
+rk9=$(v2_of RK9 '.status + "/" + (.launch_attempts | tostring)')
+TEST_S_REFUSE=RK9 sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 원천에 표시하지 않은 재킥도 두 번 기동에 실패하면 보류 launch-failed 다" \
+  "$rk9 $(v2_of RK9 '.status + "/" + .park_reason') $(count_lines "$PACE/successor/RS9/start.launches")" "pending/1 parked/launch-failed 0"
 
 # --- a launcher that died ----------------------------------------------------------------------------------
 a_fresh a-reclaim; seats_set XA XB

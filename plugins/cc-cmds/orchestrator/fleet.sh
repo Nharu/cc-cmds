@@ -2660,9 +2660,11 @@ fleet_successor_unopened() {
   # through the source's record: no commit marker, and no follow-up named. A
   # re-kickoff that takes over a source which had not ended leaves neither. The
   # record itself may be there: that re-kickoff closes the source, and the host
-  # scan then judges it like any ended run.
+  # scan then judges it like any ended run. A record that cannot be read, or of
+  # another schema, does not show that nobody opened one.
   ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" || exit 1
-    [ "$(sc_max_n "$SC_ROOT/$1" commit)" = 0 ] && [ -z "$(sc_rec_get "$1" 후속)" ] ) >/dev/null 2>&1
+    sc_schema_ok "$1" && [ "$(sc_max_n "$SC_ROOT/$1" commit)" = 0 ] \
+      && [ -z "$(sc_rec_get "$1" 후속)" ] ) >/dev/null 2>&1
 }
 
 fleet_successor_launches() {
