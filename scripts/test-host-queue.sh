@@ -47,7 +47,7 @@ export XDG_STATE_HOME="$work/state"
 export XDG_DATA_HOME="$work/data"
 export XDG_CONFIG_HOME="$work/config"
 mkdir -p "$HOME/.config/cc-cmds" "$XDG_DATA_HOME"
-unset CC_HOSTQ_LEASE CC_PIPELINE_RUN_ID GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_JOB
+unset CC_HOSTQ_LEASE CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CC_PIPELINE_RUN_DIR GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_JOB
 conf="$HOME/.config/cc-cmds/host-queue.conf"
 nowf="$work/now"
 loadf="$work/load1"
@@ -1268,6 +1268,173 @@ hold --weight 1
 grep -qx 'role=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "acquire: the lease reads role=-" || bad "acquire: the lease reads role=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
 drop "$holder"
 
+# --- the engine: a run that has ended --------------------------------------------------
+
+# as <run> <stage> <command…>: the command with the pipeline values of a stage,
+# an empty one left out.
+as() {
+  local run=$1 stage=$2
+  shift 2
+  if [[ -n "$stage" ]]; then
+    CC_PIPELINE_RUN_ID=$run CC_PIPELINE_STAGE_ID=$stage "$@"
+  else
+    CC_PIPELINE_RUN_ID=$run "$@"
+  fi
+}
+cancel() { bash "$engine" cancel "$@"; }
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+as R1 A#1 bgrun cn1 --weight 2 -- true
+c1=$bg
+wait_until is_n tickets 1
+got=$(grep -hE '^(run|stage)=' "$CC_HOSTQ_DIR"/tickets/* | tr '\n' ' ')
+[[ "$got" == "run=R1 stage=A#1 " ]] && ok "cancel: a ticket names its run and stage" || bad "cancel: a ticket names its run and stage" "$got"
+got=$(grep -hE '^(run|stage)=' "$CC_HOSTQ_DIR"/leases/* | tr '\n' ' ')
+[[ "$got" == "run=- stage=- " ]] && ok "cancel: an entry from outside a run reads run=- and stage=-" || bad "cancel: an entry from outside a run reads run=- and stage=-" "$got"
+st=$(bash "$engine" status)
+[[ "$st" == *"런 R1 · 스테이지 A#1 · 대기 "* && "$st" == *"런 - · 스테이지 - · 입장 "* ]] \
+  && ok "status: each line names the run and the stage" || bad "status: each line names the run and the stage" "$st"
+
+as R2 A#1 bgrun cn2 --weight 2 -- true
+c2=$bg
+as R1 "" bgrun cn3 --weight 2 -- true
+c3=$bg
+wait_until is_n tickets 3
+set_now 1000300
+as R1 "" bgrun cn4 --weight 2 -- true
+c4=$bg
+wait_until is_n tickets 4
+got=$(cancel --run R1 --ended 1000200 2> "$work/cn.err")
+rc=$?
+[[ "$rc" == 0 && "$got" == "stage=A#1" ]] && ok "cancel: it names the stage of an entry it stops" || bad "cancel: it names the stage of an entry it stops" "rc=$rc [$got] $(cat "$work/cn.err")"
+wait "$c1"
+rc=$?
+[[ "$rc" == 143 ]] && ok "cancel: a waiting stage run ends with 143" || bad "cancel: a waiting stage run ends with 143" "rc=$rc"
+wait "$c3"
+rc=$?
+[[ "$rc" == 143 ]] && ok "cancel: an entry without a stage that arrived before the end is stopped" || bad "cancel: an entry without a stage that arrived before the end is stopped" "rc=$rc"
+sleep 0.5
+if kill -0 "$c2" 2>/dev/null; then ok "cancel: another run's ticket stays"; else bad "cancel: another run's ticket stays"; fi
+if kill -0 "$c4" 2>/dev/null; then ok "cancel: an entry without a stage that arrived after the end stays"; else bad "cancel: an entry without a stage that arrived after the end stays"; fi
+check "cancel: only the stopped tickets are gone" is_n tickets 2
+got=$(cancel --run R1 --ended 1000200 2>&1)
+[[ -z "$got" ]] && is_n tickets 2 && ok "cancel: a second call changes nothing" || bad "cancel: a second call changes nothing" "$got"
+kill -TERM "$c2" "$c4"
+wait "$c2" "$c4" 2>/dev/null
+drop "$h1"
+
+# An admitted run: everything below the engine goes, the engine then frees the
+# lease itself. Another run's admitted work goes on.
+fresh
+rm -f "$work/cg1" "$work/cg2"
+as R1 A#1 bgrun cl1 --weight 1 -- bash -c 'sleep 60 & echo $! > "$1.n"; mv "$1.n" "$1"; wait' _ "$work/cg1"
+c1=$bg
+set_now 1000100
+as R2 B#1 bgrun cl2 --weight 1 -- bash -c 'sleep 60 & echo $! > "$1.n"; mv "$1.n" "$1"; wait' _ "$work/cg2"
+c2=$bg
+wait_until test -e "$work/cg1" && wait_until test -e "$work/cg2" || bad "cancel: the fixture runs start"
+got=$(cancel --run R1 --ended 1000200 2>&1)
+[[ "$got" == "stage=A#1" ]] && gone "$(cat "$work/cg1")" && ok "cancel: an admitted run's grandchild is stopped" || bad "cancel: an admitted run's grandchild is stopped" "$got"
+wait "$c1"
+rc=$?
+[[ "$rc" == 143 ]] && is_n leases 1 && ok "cancel: its engine ends with 143 and frees the lease" || bad "cancel: its engine ends with 143 and frees the lease" "rc=$rc leases=$(leases)"
+if kill -0 "$c2" 2>/dev/null && kill -0 "$(cat "$work/cg2")" 2>/dev/null; then ok "cancel: another run's command goes on"; else bad "cancel: another run's command goes on"; fi
+kill -TERM "$c2"
+wait "$c2" 2>/dev/null
+
+# A lease taken by `acquire` belongs to the shell that asked: what it started
+# is stopped, the shell itself lives.
+fresh
+rm -f "$work/cs1" "$work/cs2"
+bash -c 'sleep 60 & echo $! > "$1.n"; mv "$1.n" "$1"; wait; : > "$2"; while kill -0 "$3" 2>/dev/null; do sleep 0.2; done' \
+  _ "$work/cs1" "$work/cs2" "$$" > /dev/null 2>&1 &
+osh=$!
+holders+=("$osh")
+wait_until test -e "$work/cs1" || bad "cancel: the fixture shell starts"
+as R1 A#1 bash "$engine" acquire --owner-pid "$osh" > /dev/null 2>&1
+got=$(cancel --run R1 --ended 1000200 2>&1)
+[[ "$got" == "stage=A#1" ]] && wait_until test -e "$work/cs2" && gone "$(cat "$work/cs1")" && kill -0 "$osh" 2>/dev/null \
+  && ok "cancel: what is below an acquiring shell stops and the shell lives" || bad "cancel: what is below an acquiring shell stops and the shell lives" "$got"
+check "cancel: the shell's lease is left to its release" is_n leases 1
+drop "$osh"
+
+fresh
+rm -f "$work/ck"
+as R1 A#1 bgrun ck -- bash -c 'trap "" TERM; echo $$ > "$1.n"; mv "$1.n" "$1"; for i in $(seq 1 300); do sleep 0.2; done' _ "$work/ck"
+wait_until test -e "$work/ck" || bad "cancel: the fixture run starts"
+t0=$(date +%s)
+cancel --run R1 --ended 1000200 > /dev/null 2>&1
+took=$(($(date +%s) - t0))
+wait_until gone "$(cat "$work/ck")" && [[ "$took" -ge 9 ]] \
+  && ok "cancel: what ignores TERM gets KILL after the grace" || bad "cancel: what ignores TERM gets KILL after the grace" "took=$took"
+wait "$bg" 2>/dev/null
+
+# A pid that was reused: the record's start time is not the process's.
+fresh
+hold --weight 1
+bash "$engine" release --owner-pid "$holder" > /dev/null 2>&1
+printf 'pid=%s\nfp=Thu Jan 1 00:00:00 1970\nweight=1\nkind=무인\narrived=1000000\nrun=R1\nstage=A#1\n' "$holder" > "$CC_HOSTQ_DIR/tickets/b-reused"
+got=$(cancel --run R1 --ended 1000200 2>&1)
+[[ -z "$got" ]] && kill -0 "$holder" 2>/dev/null && ok "cancel: a process with another start time is not signalled" || bad "cancel: a process with another start time is not signalled" "$got"
+drop "$holder"
+
+fresh
+got=$(as R1 A#1 bash "$engine" run -- bash -c 'bash "$1" cancel --run R1 --ended 1000200; echo "rc=$?"' _ "$engine" 2>&1)
+[[ "$got" == "rc=0" ]] && ok "cancel: it leaves itself and its ancestors alone" || bad "cancel: it leaves itself and its ancestors alone" "$got"
+
+fresh
+cancel --run R1 --ended 1000200 > "$work/cu.out" 2>&1
+rc=$?
+[[ "$rc" == 0 && ! -s "$work/cu.out" && ! -e "$CC_HOSTQ_DIR" ]] && ok "cancel: with no store there is nothing to do" || bad "cancel: with no store there is nothing to do" "rc=$rc $(cat "$work/cu.out")"
+got=""
+cancel --ended 1 > /dev/null 2>&1; got="$got$? "
+cancel --run R1 > /dev/null 2>&1; got="$got$? "
+cancel --run - --ended 1 > /dev/null 2>&1; got="$got$? "
+cancel --run R1 --ended 1x > /dev/null 2>&1; got="$got$? "
+cancel --run R1 --ended > /dev/null 2>&1; got="$got$?"
+[[ "$got" == "2 2 2 2 2" ]] && ok "cancel: a missing or malformed option is a usage error" || bad "cancel: a missing or malformed option is a usage error" "$got"
+bash "$engine" run -- true > /dev/null 2>&1
+mkdir -p "$work/nops"
+printf '#!/bin/sh\nexit 1\n' > "$work/nops/ps"
+chmod +x "$work/nops/ps"
+got=$(PATH="$work/nops:$PATH" bash "$engine" cancel --run R1 --ended 1000200 2>&1)
+rc=$?
+[[ "$rc" == 1 && "$got" == *"프로세스 목록을 읽을 수 없음"* ]] && ok "cancel: an unreadable process list is reported with 1" || bad "cancel: an unreadable process list is reported with 1" "rc=$rc $got"
+echo "cc-hostq v0" > "$CC_HOSTQ_DIR/format"
+got=$(cancel --run R1 --ended 1000200 2>&1)
+rc=$?
+[[ "$rc" == 1 && "$got" == *"거두지 못함"* ]] && ok "cancel: a foreign format is reported with 1" || bad "cancel: a foreign format is reported with 1" "rc=$rc $got"
+
+# The mark the gate leaves in the run directory before it scans.
+fresh
+rd="$work/rundir"
+mkdir -p "$rd"
+: > "$rd/run-end-cancel"
+got=$(CC_PIPELINE_RUN_DIR=$rd as R1 A#1 bash "$engine" run -- echo ran 2> "$work/cm.err")
+rc=$?
+[[ "$rc" == 143 && -z "$got" ]] && is_n tickets 0 && is_n leases 0 && grep -q '런이 끝나 실행하지 않는다' "$work/cm.err" \
+  && ok "cancel mark: a stage's run ends with 143 before its command starts" || bad "cancel mark: a stage's run ends with 143 before its command starts" "rc=$rc [$got] $(cat "$work/cm.err")"
+got=$(CC_PIPELINE_RUN_DIR=$rd as R1 "" bash "$engine" run -- echo ran 2>&1)
+[[ "$got" == ran ]] && ok "cancel mark: a run without a stage goes on" || bad "cancel mark: a run without a stage goes on" "$got"
+rm -f "$rd/run-end-cancel"
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+CC_PIPELINE_RUN_DIR=$rd as R1 A#1 bgrun cm2 --weight 2 -- echo ran
+wait_until is_n tickets 1
+: > "$rd/run-end-cancel"
+set_load 0.1
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && ! -s "$work/cm2.out" ]] && is_n leases 1 \
+  && ok "cancel mark: a run admitted after the mark does not start" || bad "cancel mark: a run admitted after the mark does not start" "rc=$rc $(cat "$work/cm2.out") leases=$(leases)"
+drop "$h1"
+
 # --- the engine: the weight record ---------------------------------------------------
 
 # note <key> <weight> <load1 at the start> <load1 at the end>: records one
@@ -1629,7 +1796,7 @@ set_now 1000100
 ( cd "$org" && exec bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' --arrived 1000050 -- echo in ) > /dev/null 2>&1 &
 bg=$!
 wait_until is_n tickets 1
-[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
+[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app\nrun=-\nstage=-' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
 kill9 "$bg"
 drop "$holder"
 set_now 1000900
@@ -2267,7 +2434,7 @@ dur exact 'r|one%20--a' 300
 dur family 'r|two' 300
 dur exact 'r|four' 99
 st=$(bash "$engine" status 2>&1)
-lease_line() { printf '리스 %s · 출처 무인 · 소유 pid 1 · 무게 2 · 장치 - · 입장 %s초 전 · 예상 끝 %s · c %s' "$1" "$2" "$3" "$1"; }
+lease_line() { printf '리스 %s · 출처 무인 · 소유 pid 1 · 무게 2 · 장치 - · 런 - · 스테이지 - · 입장 %s초 전 · 예상 끝 %s · c %s' "$1" "$2" "$3" "$1"; }
 line_of() { printf '%s\n' "$st" | grep "^$1 "; }
 same "status: a lease shows when it ends" "$(line_of '리스 a-1')" "$(lease_line a-1 100 '13:52(4분 뒤)')"
 same "status: an end taken from the family is marked" "$(line_of '리스 a-2')" "$(lease_line a-2 100 '13:52(4분 뒤, 어림)')"
@@ -2275,7 +2442,7 @@ same "status: a lease with no record" "$(line_of '리스 a-3')" "$(lease_line a-
 same "status: a lease past its record" "$(line_of '리스 a-4')" "$(lease_line a-4 100 '모름(기록보다 오래 돎)')"
 same "status: a lease with no admission time" "$(line_of '리스 a-5')" "$(lease_line a-5 '?' '모름(입장 시각 없음)')"
 same "status: a dev server's lease" "$(line_of '리스 a-6')" "$(lease_line a-6 100 '해당 없음(서버)')"
-same "status: a ticket line has no estimate" "$(line_of '표 b-1')" "표 b-1 · 출처 무인 · 무게 2 · 장치 - · 대기 60초 · c b-1"
+same "status: a ticket line has no estimate" "$(line_of '표 b-1')" "표 b-1 · 출처 무인 · 무게 2 · 장치 - · 런 - · 스테이지 - · 대기 60초 · c b-1"
 # 200 seconds left of each of the two known leases; three leases tell nothing
 # and the dev server is left out.
 same "estimate: a dev server is left out, a lease with no admission time is not" \

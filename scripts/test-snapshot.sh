@@ -2444,12 +2444,13 @@ gate_done_note "$(printf '%s 종단 — 종료 조건 성립 · 근거 시험' "
 check "종료 제안이 경계의 사유를 지우지 않는다" "$(head -1 "$RUN_DIR/done")" "$end_mark_first"
 check "그 제안도 함께 남는다" "$( { grep -cF '종료 조건 성립' "$RUN_DIR/done" || true; } )" "1"
 
-# WHAT THE ENDING GATES. Dispatch and merge and nothing else — a stage in
-# flight runs to completion and is classified normally, and the run may still
-# record rows, close approvals and propose that it is done. An ending that
-# stopped everything would strand the run instead of ending it, and the run
-# could not record that it had ended: the snapshot would render it in flight
-# forever and the watcher would never reap itself.
+# WHAT THE ENDING GATES. For the router and the seat, dispatch and merge and
+# nothing else: the run may still record rows, close approvals and propose that
+# it is done. An ending that stopped everything would strand the run instead of
+# ending it, and the run could not record that it had ended: the snapshot would
+# render it in flight forever and the watcher would never reap itself. A stage
+# still in flight is another matter: this run ended on a boundary (`천장`), so
+# every `act` and `exec` it calls is refused, whatever the kind.
 er_rc=0; gate_run_ended_ok skill 커밋 >/dev/null 2>&1 || er_rc=$?
 check "종단한 런은 새 스테이지 파견을 거절한다" "$er_rc" "$GATE_EXIT_RULE"
 er_rc=0; gate_run_ended_ok act 머지 >/dev/null 2>&1 || er_rc=$?
@@ -2458,6 +2459,16 @@ er_rc=0; gate_run_ended_ok act 커밋 >/dev/null 2>&1 || er_rc=$?
 check "종단한 런도 머지 아래 행위는 지나간다" "$er_rc" "0"
 er_rc=0; gate_run_ended_ok propose-done 머지 >/dev/null 2>&1 || er_rc=$?
 check "종단한 런도 종료 제안은 지나간다 (제안 뒤에 행위가 없다)" "$er_rc" "0"
+er_stage() {  # er_stage <kind> <절단점> <verb> — the same call made by a stage in flight; its status
+  local r=0
+  ( CC_PIPELINE_STAGE_ID='ER#1'; CC_PIPELINE_SEGMENT=ER; gate_run_ended_ok "$1" "$2" "$3" ) >/dev/null 2>&1 || r=$?
+  printf '%s' "$r"
+}
+check "경계로 끝난 런은 돌던 스테이지의 머지 아래 행위를 거절한다" "$(er_stage act 커밋 act)" "$GATE_EXIT_RULE"
+check "경계로 끝난 런은 돌던 스테이지의 exec 를 거절한다" "$(er_stage exec 커밋 exec)" "$GATE_EXIT_RULE"
+check "경계로 끝난 런은 스테이지의 종료 제안도 거절한다" "$(er_stage propose-done 커밋 act)" "$GATE_EXIT_RULE"
+check "경계로 끝난 런에서도 스테이지의 plan 은 지나간다" "$(er_stage act 커밋 plan)" "0"
+check "거절은 그 스테이지의 멈춤 표지를 남긴다" "$(sed -n 's/^원인=//p' "$RUN_DIR/run-end-stop/ER#1" 2>/dev/null)" "천장"
 # THE MARK IS A CACHE AND THE LEDGER ROW IS THE AUTHORITY. The run directory is
 # volatile — a reaper, a temp sweep or a hand `rm -rf` takes it — so a predicate
 # that read only the mark would answer "not ended" for a run that had ended, and

@@ -1347,7 +1347,7 @@ ua_case "유휴 I‴ 이식 (백틱으로 감싼 포인터와 쉼표로 끝나�
 # like the run that showed both: A#6 passed by A#7's launch evidence, A#1 and
 # A#10 answered, B#2 followed only by rows that are not evidence (a lease, a
 # wait, a death before the session, a row with no session, a crash, an external
-# end), a colon key `S4:A:0#1` passed by its next attempt, and `S5.md` with no
+# end, an attempt the run's own end stopped), a colon key `S4:A:0#1` passed by its next attempt, and `S5.md` with no
 # attempt number, which nothing passes. On the block side, a `라이브니스 침묵`
 # released by the progress after it, and three that progress does not release:
 # a `원인=막힘` row, a `원인=불명` row that names its target, and a stall
@@ -1370,6 +1370,7 @@ fx_row 'stage-result' "스테이지=B" "실행 버전=4" "세션 id=-" "차단=�
 fx_row 'stage-result' "스테이지=B" "실행 버전=5" "세션 id=sess-b5" "관측=스폰 전 대기 중 — 픽스처" "종단 부류=정상 완료"
 fx_row 'stage-result' "스테이지=B" "실행 버전=6" "세션 id=sess-b6" "종단 부류=크래시"
 fx_row 'stage-result' "스테이지=B" "실행 버전=7" "세션 id=sess-b7" "종단 부류=외부 종료"
+fx_row 'stage-result' "스테이지=B" "실행 버전=8" "세션 id=sess-b8" "종단 부류=의도된 park" "런 종료 멈춤=마감"
 fx_row 'stage-result' "스테이지=S4:A:0" "실행 버전=2" "세션 id=sess-s4" "종단 부류=의도된 park"
 fx_row 'stage-result' "스테이지=S5" "실행 버전=2" "세션 id=sess-s5" "종단 부류=정상 완료"
 fx_blocked '세그먼트 미개시' 불명

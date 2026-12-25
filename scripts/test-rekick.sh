@@ -537,6 +537,39 @@ has "TP6 끝난 원천의 이월 답: 이월된 답을 나열한다" "$OUT" \
   "이전 런 RKWCEND 의 이월된 중단 답 1건(A1#2.md: adopt as a requirement)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다"
 hasnt "TP6 끝난 원천의 이월 답: 이월 행은 넘어오지 않는 정박에 들지 않는다" "$OUT" "중단 답 이월 — A1#2.md"
 
+# A source the deadline ended while a stage was running: that stage's row carries
+# the park's class, and the record it wrote after the stop was moved aside. It
+# asked nothing, so nothing of it comes over and nothing waits on a person.
+mk_prev RKWSTOP; fx_done
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=벽시계 마감" "재킥 원인=마감" "근거=마감 도달"
+fx_row 'stage-result' "세그먼트=A1" "스테이지=A1" "종류=implement" "실행 버전=2" "세션 id=s-a1" \
+  "종단 부류=의도된 park" "런 종료 멈춤=마감" "옮긴 중단 기록=halt/A1#2.md.run-ended"
+mkdir -p "$FX_RUN_DIR/halt"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#2.md.run-ended"
+detect_case "3b 런 종료로 멈춘 스테이지" RKWSTOP
+check "3b 런 종료로 멈춘 스테이지: 게이트 종료 재킥오프다" "$(col "$OUT" 판정)/$(col "$OUT" 갈래)" "재킥오프/게이트 종료"
+hasnt "3b 런 종료로 멈춘 스테이지: 이월할 답으로 나열하지 않는다" "$OUT" "이월된 중단 답"
+hasnt "3b 런 종료로 멈춘 스테이지: 답 없는 정지 기록으로 나열하지 않는다" "$OUT" "답 없는 정지 기록"
+check "3b 런 종료로 멈춘 스테이지: cc_unanswered_halts 도 세지 않는다" "$(unanswered RKWSTOP)" "0"
+
+# The stopped attempt was carrying a person's answer: its row names the answer in
+# `답 운반`, so the answer comes over like one an `이월` row names.
+mk_prev RKWSTOPC; fx_done
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=벽시계 마감" "재킥 원인=마감" "근거=마감 도달"
+mkdir -p "$FX_RUN_DIR/halt"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#1.md"
+fx_row '중단 답' "세그먼트=A1" "중단 기록=$FX_RUN_DIR/halt/A1#1.md" "선택지=적용"
+rk_def_ln=$(grep -n '^- `중단 답` ' "$FX_LEDGER" | tail -1 | cut -d: -f1)
+fx_row 'stage-result' "세그먼트=A1" "스테이지=A1" "종류=implement" "실행 버전=2" "세션 id=s-a1" \
+  "종단 부류=의도된 park" "답 운반=$rk_def_ln" "런 종료 멈춤=마감"
+detect_case "3b 답을 실은 채 멈춘 스테이지" RKWSTOPC
+has "3b 답을 실은 채 멈춘 스테이지: 싣고 있던 답을 이월된 답으로 나열한다" "$OUT" \
+  "이전 런 RKWSTOPC 의 이월된 중단 답 1건(A1#1.md: 적용)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#2.md"
+fx_row '중단 답' "세그먼트=A1" "중단 기록=$FX_RUN_DIR/halt/A1#2.md" "선택지=정리 후 재파견"
+detect_case "3b 뒤에 다른 답이 선 멈춘 답" RKWSTOPC
+hasnt "3b 뒤에 다른 답이 선 멈춘 답: 이어받지 않을 답을 이어받는다고 하지 않는다" "$OUT" "이월된 중단 답"
+
 # A record whose last answer the routing shift handed back waits on a person
 # again: the block the gate stamped with that answer's line names it, so the
 # record is listed though a `중단 답` row names it. A person's new answer ends it.

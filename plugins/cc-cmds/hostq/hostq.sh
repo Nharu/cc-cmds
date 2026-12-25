@@ -7,6 +7,7 @@
 #   hostq.sh acquire --owner-pid <pid> [--kind ...] [--key ...] [--weight ...]
 #                [--device ...] [--arrived <epoch>]
 #   hostq.sh release --owner-pid <pid>
+#   hostq.sh cancel --run <run id> --ended <epoch seconds>
 #   hostq.sh status
 #   hostq.sh short [the options of run] -- <argv...>
 #
@@ -25,6 +26,23 @@
 # moves a waiting `b` ticket up to `a` counts from it. A time later than now is
 # taken as now. Without it the arrival is the time the ticket is first written;
 # HQ_ARRIVED from the environment is never read.
+#
+# Tickets and leases also carry `run=` and `stage=`, the pipeline run and stage
+# (CC_PIPELINE_RUN_ID, CC_PIPELINE_STAGE_ID) that asked for them, or `-`.
+# `cancel` stops what one run has in the queue when that run has ended: a
+# waiting engine gets TERM and removes its own ticket; an admitted run's
+# processes below the lease owner get TERM and, 10 seconds later, KILL. The
+# owner itself is never signalled and no ticket or lease file is removed here:
+# the engine, `release` or the reaping of dead owners does that. An entry
+# without a stage is taken only when it arrived by the given end time, so what
+# the run's router or seat queues after the end goes on. One `stage=<stage>`
+# line goes to standard output right before the first signal of each entry that
+# has a stage. The caller and its ancestors are left alone.
+#
+# An engine started by a stage also looks for `run-end-cancel` in
+# CC_PIPELINE_RUN_DIR, which the gate writes before it calls `cancel`: after
+# queueing, right before its command starts and right after, so an entry that
+# slips past the scan does not run. It then ends with 143.
 #
 # A run nested in a live lease (its owner is this engine's ancestor) runs at
 # once without a ticket; `acquire` nested so ends with 0 and writes no lease,
@@ -493,7 +511,7 @@ hq_unlock() {
 hq_rec_read() {
   local line
   R_pid=""; R_fp=""; R_weight=""; R_device=""; R_kind=""; R_key=""; R_cmd=""; R_arrived=""; R_admitted=""; R_light=""
-  R_role=""; R_top=""; R_asked=""; R_repo=""; R_share=""; R_short=""
+  R_role=""; R_top=""; R_asked=""; R_repo=""; R_share=""; R_short=""; R_run=""; R_stage=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     case "$line" in
@@ -501,6 +519,8 @@ hq_rec_read() {
       repo=*) R_repo=${line#repo=} ;;
       role=*) R_role=${line#role=} ;;
       top=*) R_top=${line#top=} ;;
+      run=*) R_run=${line#run=} ;;
+      stage=*) R_stage=${line#stage=} ;;
       pid=*) R_pid=${line#pid=} ;;
       light=*) R_light=${line#light=} ;;
       short=*) R_short=${line#short=} ;;
@@ -523,6 +543,8 @@ hq_rec_read() {
   # Its owner also checks the load whatever the used weight: a share of 0.
   case "$R_share" in ''|*[!0-9]*) R_share=0 ;; esac
   [ "${#R_share}" -le 7 ] || R_share=0
+  [ -n "$R_run" ] || R_run=-
+  [ -n "$R_stage" ] || R_stage=-
   return 0
 }
 
@@ -1061,8 +1083,8 @@ hq_clock() {
 
 # Puts this engine's ticket: kind $1, weight $2, device $3, weight key $4,
 # command summary $5, light $6 (1 or 0), short $7 (1 or 0), the share
-# C_MIN_SHARE, role HQ_ROLE and top level HQ_RTOP. The ticket's owner is this
-# engine.
+# C_MIN_SHARE, role HQ_ROLE, top level HQ_RTOP and the pipeline run and stage
+# of the environment. The ticket's owner is this engine.
 hq_ticket_put() {
   local now grade name
   now=$(hq_now)
@@ -1089,7 +1111,9 @@ share=$C_MIN_SHARE
 role=${HQ_ROLE:--}
 top=${HQ_RTOP:--}
 asked=$HQ_ASKED
-repo=${HQ_ORIGIN:--}"
+repo=${HQ_ORIGIN:--}
+run=${CC_PIPELINE_RUN_ID:--}
+stage=${CC_PIPELINE_STAGE_ID:--}"
   hq_put "$HQ_DIR/tickets/$name" "$HQ_T_BODY" || return 1
   HQ_TICKET=$name
 }
@@ -1343,7 +1367,9 @@ cmd=$R_cmd
 arrived=$R_arrived
 admitted=$now
 role=${R_role:--}
-top=${R_top:--}"; then
+top=${R_top:--}
+run=$R_run
+stage=$R_stage"; then
     HQ_LEASE=""
     return 1
   fi
@@ -1397,7 +1423,7 @@ hq_wait() {
 # --- subcommands ---------------------------------------------------------------------------
 
 hq_usage() {
-  hq_msg "사용법 — hostq.sh run [--kind 대화형|무인|ci] [--key <키>] [--weight <n>] [--device <장치 키>] [--arrived <epoch>] -- <명령…> | acquire --owner-pid <pid> [같은 선택] | release --owner-pid <pid> | status | short [run 과 같은 선택] -- <명령…>"
+  hq_msg "사용법 — hostq.sh run [--kind 대화형|무인|ci] [--key <키>] [--weight <n>] [--device <장치 키>] [--arrived <epoch>] -- <명령…> | acquire --owner-pid <pid> [같은 선택] | release --owner-pid <pid> | cancel --run <런 id> --ended <epoch 초> | status | short [run 과 같은 선택] -- <명령…>"
   exit 2
 }
 
@@ -1527,6 +1553,21 @@ hq_summary() {
   printf '%s' "${s:0:200}"
 }
 
+# 0 when a stage started this engine and its run has been ended and is being
+# cleared from the queue. An engine without a stage never asks: the router's and
+# the seat's work after the end goes on.
+hq_run_cancelled() {
+  [ -n "${CC_PIPELINE_STAGE_ID:-}" ] && [ -n "${CC_PIPELINE_RUN_DIR:-}" ] || return 1
+  [ -e "$CC_PIPELINE_RUN_DIR/run-end-cancel" ]
+}
+
+# Ends with 143, as a waiting engine does on TERM, when hq_run_cancelled.
+hq_stop_if_cancelled() {
+  hq_run_cancelled || return 0
+  hq_msg "런이 끝나 실행하지 않는다 — ${CC_PIPELINE_RUN_ID:--}"
+  hq_on_wait_signal 15
+}
+
 # Sets HQ_ARRIVED from `--arrived`. Nothing without the option, and the ticket
 # then takes the time it is written. A time later than now is cut to now where
 # the ticket is written, which reads the clock already; a value longer than
@@ -1555,6 +1596,7 @@ hq_enqueue_wait() {
     return 2
   fi
   hq_unlock
+  hq_stop_if_cancelled
   hq_wait
 }
 
@@ -1597,6 +1639,7 @@ hq_cmd_run() {
     hq_unlock
   fi
   if ! hq_enqueue_wait "$(hq_summary "$@")"; then
+    hq_stop_if_cancelled
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
     hq_open_broken
     hq_note 시작 "$(hq_now)"
@@ -1610,6 +1653,7 @@ hq_cmd_run() {
   hq_child_ms
   c0=$HQ_CMS
   t0=$(hq_now)
+  hq_stop_if_cancelled
   # Until it execs, a child of this shell is a copy of it with these traps still
   # set, and a signal it gets then is lost. So the child first execs a launcher,
   # which writes `up` and becomes the command only when it sees `go`; no signal
@@ -1629,6 +1673,9 @@ hq_cmd_run() {
       CC_HOSTQ_LEASE=$HQ_LEASE "$@" 0<&0 &
     fi
     HQ_CHILD=$!
+    # The run may have ended between the look above and the start, when the scan
+    # of `cancel` found no process to signal yet.
+    if hq_run_cancelled; then HQ_PENDING=TERM; fi
   else
     if command -v perl >/dev/null 2>&1; then
       CC_HOSTQ_LEASE=$HQ_LEASE perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; my $h = shift; my $pp = getppid; open(my $f, ">", "$h/up") or exit 126; close $f; until (-e "$h/go" || -e "$h/stop") { exit 125 unless kill 0, $pp; select(undef, undef, undef, 0.005); } exit 0 if -e "$h/stop"; exec { $ARGV[0] } @ARGV or exit 127;' -- "$hs" "$@" 0<&0 &
@@ -1637,6 +1684,9 @@ hq_cmd_run() {
     fi
     HQ_CHILD=$!
     while [ ! -e "$hs/up" ] && kill -0 "$HQ_CHILD" 2>/dev/null; do sleep 0.01; done
+    # The run may have ended between the look above and the start, when the scan
+    # of `cancel` found no process to signal yet.
+    if hq_run_cancelled; then HQ_PENDING=TERM; fi
     if [ -n "$HQ_PENDING" ]; then
       : > "$hs/stop"
       while :; do
@@ -1714,12 +1764,14 @@ hq_cmd_acquire() {
   if [ "$HQ_HAVE_CLASSIFY" = 1 ] && hq_toplevel "$PWD"; then HQ_RTOP=${HQ_TOP//$'\n'/%0A}; fi
   [ -n "$O_KEY" ] || O_KEY="acquire|$O_KIND"
   if ! hq_enqueue_wait "${O_KEY//%20/ }"; then
+    hq_stop_if_cancelled
     [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
     hq_open_broken
     hq_note 시작 "$(hq_now)"
     trap - INT TERM HUP
     exit 0
   fi
+  hq_stop_if_cancelled
   hq_note 시작 "$HQ_ADMIT_AT"
   trap - INT TERM HUP
   hq_msg "입장 — 리스 ${HQ_LEASE} · 소유 pid ${HQ_LEASE_PID}"
@@ -1746,6 +1798,120 @@ hq_cmd_release() {
     [ "$R_kind" = ci ] || [ "$s" -ge "$HQ_SHORT_SECS" ] || continue
     hq_dur_note "$R_key" "$s" || true
   done
+  exit 0
+}
+
+# Every process of the host as `<pid> <ppid> <state> <start time>` lines.
+hq_ps_table() {
+  LC_ALL=C ps -A -o pid=,ppid=,stat=,lstart= 2>/dev/null
+}
+
+# 0 when table $1 has pid $2 alive with start time $3 and it is neither this
+# engine nor one of its ancestors.
+hq_cancel_target() {
+  printf '%s\n' "$1" | awk -v me="$$" -v want="$2" -v fp="$3" '
+    { pp[$1] = $2; st[$1] = $3; v = $4; for (i = 5; i <= NF; i++) v = v " " $i; s[$1] = v }
+    END {
+      x = me
+      for (n = 0; (x in pp) && n < 2000; n++) { if (x == want) exit 1; x = pp[x] }
+      exit !((want in pp) && st[want] !~ /^Z/ && s[want] == fp)
+    }'
+}
+
+# The processes below pid $2 in table $1, as `<pid><TAB><start time>` lines,
+# without this engine, what is below it, its ancestors and the dead.
+hq_descendants() {
+  printf '%s\n' "$1" | awk -v me="$$" -v owner="$2" '
+    { pp[$1] = $2; st[$1] = $3; v = $4; for (i = 5; i <= NF; i++) v = v " " $i; s[$1] = v }
+    END {
+      x = me
+      for (n = 0; (x in pp) && n < 2000; n++) { anc[x] = 1; x = pp[x] }
+      for (p in pp) {
+        if (p == owner || (p in anc) || st[p] ~ /^Z/) continue
+        y = p
+        for (n = 0; (y in pp) && y != me && y != owner && n < 2000; n++) y = pp[y]
+        if (y == owner) printf "%s\t%s\n", p, s[p]
+      }
+    }'
+}
+
+# The lines of $2 (`<pid><TAB><start time>`) that table $1 still has alive.
+hq_still_alive() {
+  printf '%s\n--\n%s\n' "$1" "$2" | awk '
+    !sep && $0 == "--" { sep = 1; next }
+    !sep { if ($3 !~ /^Z/) { v = $4; for (i = 5; i <= NF; i++) v = v " " $i; s[$1] = v } next }
+    NF { p = $0; sub(/\t.*$/, "", p); q = $0; sub(/^[^\t]*\t/, "", q); if ((p in s) && s[p] == q) print }'
+}
+
+# 0 when record $1 belongs to run $2, whose end is $3, and names its owner.
+# Leaves the record in R_.
+hq_cancel_pick() {
+  hq_rec_read "$1" || return 1
+  [ "$R_run" = "$2" ] || return 1
+  [ "$R_stage" != - ] || [ "$R_arrived" -le "$3" ] || return 1
+  [ -n "$R_pid" ] && [ -n "$R_fp" ]
+}
+
+hq_cmd_cancel() {
+  local run="" ended="" v="" f table sub pid fp left noted="" start nl=$'\n' tab=$'\t'
+  while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || hq_usage
+    case "$1" in
+      --run) run=$2 ;;
+      --ended) ended=$2 ;;
+      *) hq_usage ;;
+    esac
+    shift 2
+  done
+  case "$run" in ''|-) hq_usage ;; esac
+  case "$ended" in ''|*[!0-9]*) hq_usage ;; esac
+  [ -e "$HQ_DIR/format" ] || exit 0
+  IFS= read -r v < "$HQ_DIR/format" 2>/dev/null || true
+  if [ "$v" != "$HQ_FORMAT" ]; then
+    hq_msg "경고 — 거두지 못함: format 이 ${HQ_FORMAT} 가 아님(${v:-빈 값})"
+    exit 1
+  fi
+  # Tickets first: one admitted meanwhile is then found among the leases.
+  table=$(hq_ps_table)
+  if [ -z "$table" ]; then hq_msg "경고 — 거두지 못함: 프로세스 목록을 읽을 수 없음"; exit 1; fi
+  for f in "$HQ_DIR"/tickets/[ab]-*; do
+    hq_cancel_pick "$f" "$run" "$ended" || continue
+    hq_cancel_target "$table" "$R_pid" "$R_fp" || continue
+    [ "$R_stage" = - ] || printf 'stage=%s\n' "$R_stage"
+    kill -TERM "$R_pid" 2>/dev/null || true
+  done
+  table=$(hq_ps_table)
+  if [ -z "$table" ]; then hq_msg "경고 — 거두지 못함: 프로세스 목록을 읽을 수 없음"; exit 1; fi
+  for f in "$HQ_DIR"/leases/[ab]-*; do
+    hq_cancel_pick "$f" "$run" "$ended" || continue
+    # The owner may be the caller's own shell (`acquire`): only its identity is
+    # checked here, and only what is below it is signalled.
+    [ -n "$(hq_still_alive "$table" "$R_pid$tab$R_fp")" ] || continue
+    sub=$(hq_descendants "$table" "$R_pid")
+    [ -n "$sub" ] || continue
+    [ "$R_stage" = - ] || printf 'stage=%s\n' "$R_stage"
+    while IFS=$tab read -r pid fp; do
+      kill -TERM "$pid" 2>/dev/null || true
+    done <<EOF
+$sub
+EOF
+    noted="$noted$sub$nl"
+  done
+  [ -n "$noted" ] || exit 0
+  start=$(date +%s)
+  while :; do
+    table=$(hq_ps_table)
+    if [ -z "$table" ]; then hq_msg "경고 — 거두지 못함: 프로세스 목록을 읽을 수 없음"; exit 1; fi
+    left=$(hq_still_alive "$table" "$noted")
+    [ -n "$left" ] || exit 0
+    [ $(($(date +%s) - start)) -lt 10 ] || break
+    sleep 0.2
+  done
+  while IFS=$tab read -r pid fp; do
+    kill -KILL "$pid" 2>/dev/null || true
+  done <<EOF
+$left
+EOF
   exit 0
 }
 
@@ -1802,8 +1968,8 @@ hq_cmd_status() {
     hq_rec_read "$f" || continue
     case "$R_admitted" in ''|*[!0-9]*) since=? ;; *) since=$((now - R_admitted)) ;; esac
     eta=$(hq_lease_end "$now" 2>/dev/null) || eta=""
-    printf '리스 %s · 출처 %s · 소유 pid %s · 무게 %s · 장치 %s · 입장 %s초 전%s · %s\n' \
-      "${f##*/}" "$R_kind" "$R_pid" "$R_weight" "${R_device:--}" "$since" "${eta:+ · 예상 끝 $eta}" "$R_cmd"
+    printf '리스 %s · 출처 %s · 소유 pid %s · 무게 %s · 장치 %s · 런 %s · 스테이지 %s · 입장 %s초 전%s · %s\n' \
+      "${f##*/}" "$R_kind" "$R_pid" "$R_weight" "${R_device:--}" "$R_run" "$R_stage" "$since" "${eta:+ · 예상 끝 $eta}" "$R_cmd"
     used=$((used + R_weight))
     n=$((n + 1))
   done
@@ -1812,8 +1978,8 @@ hq_cmd_status() {
   for f in "$HQ_DIR"/tickets/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
-    printf '표 %s · 출처 %s · 무게 %s · 장치 %s · 대기 %s초 · %s\n' \
-      "${f##*/}" "$R_kind" "$R_weight" "${R_device:--}" "$((now - R_arrived))" "$R_cmd"
+    printf '표 %s · 출처 %s · 무게 %s · 장치 %s · 런 %s · 스테이지 %s · 대기 %s초 · %s\n' \
+      "${f##*/}" "$R_kind" "$R_weight" "${R_device:--}" "$R_run" "$R_stage" "$((now - R_arrived))" "$R_cmd"
     n=$((n + 1))
   done
   [ "$n" -gt 0 ] || printf '표 없음\n'
@@ -1839,6 +2005,7 @@ hq_main() {
     run) hq_cmd_run "$@" ;;
     acquire) hq_cmd_acquire "$@" ;;
     release) hq_cmd_release "$@" ;;
+    cancel) hq_cmd_cancel "$@" ;;
     status) hq_cmd_status "$@" ;;
     short) hq_cmd_short "$@" ;;
     *) hq_usage ;;
