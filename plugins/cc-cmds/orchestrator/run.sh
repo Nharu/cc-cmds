@@ -6270,7 +6270,81 @@ run_row_body_into() {
     __rrb_body="$__rrb_body | 교대=$__rrb_sn"
   fi
   for __rrb_f in "$@"; do __rrb_body="$__rrb_body | $__rrb_f"; done
+  run_copy_generation_into __rrb_sn
+  [ -z "$__rrb_sn" ] || __rrb_body="$__rrb_body | 사본 세대=$__rrb_sn"
   printf -v "$__rrb_out" '%s' "$__rrb_body"
+}
+
+run_copy_generation_into() {
+  # run_copy_generation_into <out-var> — the `사본 세대` value a row written by
+  # this process carries, or empty.
+  #
+  # A RUN THAT MOVED TO A NEWER RELEASE IS JUDGED BY ONE COPY PER STRETCH of
+  # its ledger: the `run` row's pin up to the first `버전 이동` row with
+  # `결과=이동`, then each such row's `세대` up to the next. A process that was
+  # already running when the move happened (a watcher between two cycles, a
+  # call that entered just before) writes from the old copy after that row, so
+  # its rows name their own generation here and every other row stays as it was.
+  #
+  # TWO RECORDS SAY WHICH COPY IS EXPECTED, and a row names its generation when
+  # its process is not the one BOTH say. The ledger's last move row is what a
+  # reader goes by; `plugin-generation` is what the run hops into. They differ
+  # between a move and its row, and after a run directory is lost: the run then
+  # opens again on its first copy while the ledger still ends at a later one.
+  #
+  # Empty for a process that is not one of this run's copies, and in a run that
+  # never moved. The process's generation comes from where its `run.sh` sits:
+  # the gate sources it from its own directory, so this is the gate's copy too.
+  local __rcg_g
+  printf -v "$1" '%s' ''
+  [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 0
+  if ! command -v pin__own_generation_set >/dev/null 2>&1; then
+    [ -r "$ORCH_DIR/pin.sh" ] || return 0
+    # shellcheck source=/dev/null
+    . "$ORCH_DIR/pin.sh"
+  fi
+  pin__own_generation_set "$RUN_DIR" "$ORCH_DIR"
+  __rcg_g="$PIN_OWN_GEN"
+  [ -n "$__rcg_g" ] || return 0
+  pin__generation_set "$RUN_DIR"
+  if [ "$__rcg_g" = "$PIN_GEN" ]; then
+    run_ledger_move_gen_read
+    [ "$__rcg_g" != "$RUN_LEDGER_MOVE_GEN" ] || return 0
+  fi
+  printf -v "$1" '%s' "$__rcg_g"
+}
+
+RUN_LEDGER_MOVE_OF=""
+RUN_LEDGER_MOVE_AT=0
+RUN_LEDGER_MOVE_GEN=1
+run_ledger_move_gen_read() {
+  # run_ledger_move_gen_read — RUN_LEDGER_MOVE_GEN gets the `세대` of the
+  # ledger's last `버전 이동` row with `결과=이동`, or 1 when there is none.
+  #
+  # A LONG-RUNNING WRITER READS ONLY WHAT WAS ADDED. The ledger is append-only,
+  # so the reading goes on from the end of the last whole line it saw; a line
+  # still being written is left for the next call. Another ledger, or one
+  # shorter than what was read, is read from the start.
+  local out
+  if [ -z "${LEDGER:-}" ] || [ ! -f "$LEDGER" ]; then RUN_LEDGER_MOVE_OF=""; RUN_LEDGER_MOVE_GEN=1; return 0; fi
+  if [ "$RUN_LEDGER_MOVE_OF" != "$LEDGER" ]; then
+    RUN_LEDGER_MOVE_OF="$LEDGER"; RUN_LEDGER_MOVE_AT=0; RUN_LEDGER_MOVE_GEN=1
+  fi
+  out=$(perl -e '
+    my ($f, $at, $gen) = @ARGV;
+    open(my $h, "<", $f) or exit 1; binmode $h;
+    if ((-s $h) < $at) { $at = 0; $gen = 1; }
+    seek($h, $at, 0) or exit 1;
+    while (defined(my $l = <$h>)) {
+      last unless $l =~ /\n\z/;
+      $at += length $l;
+      next unless index($l, "- `버전 이동` | ") == 0 && index($l, " | 결과=이동 | ") > 0;
+      $gen = $1 if $l =~ / \| 세대=([0-9]+)(?: \||\n)/;
+    }
+    print "$at $gen";' "$LEDGER" "$RUN_LEDGER_MOVE_AT" "$RUN_LEDGER_MOVE_GEN" 2>/dev/null) || return 0
+  case "$out" in
+    [0-9]*' '[0-9]*) RUN_LEDGER_MOVE_AT="${out% *}"; RUN_LEDGER_MOVE_GEN="${out#* }" ;;
+  esac
 }
 
 run_row_bytes_of_body() {
@@ -20655,10 +20729,16 @@ RUN_END_LOOP_DONE=""
 RUN_DEADLINE_ENDED=""
 
 run_plugin_pin_id() {
-  # The pinned copy's content digest — the "which code" half of a defect's
-  # fingerprint. A run with no pin says so rather than leaving the field empty.
-  local v=""
-  [ -n "${RUN_DIR:-}" ] && v=$(awk -F'\t' '$1 == "digest" { print $2; exit }' "$RUN_DIR/plugin-pin" 2>/dev/null)
+  # The content digest of the copy that judges the run now — the "which code"
+  # half of a defect's fingerprint: the generation record's when the run moved
+  # to a newer release, else the pin's. A run with neither says so rather than
+  # leaving the field empty.
+  local v="" f
+  if [ -n "${RUN_DIR:-}" ]; then
+    f="$RUN_DIR/plugin-generation"
+    [ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+    v=$(awk -F'\t' '$1 == "digest" { print $2; exit }' "$f" 2>/dev/null)
+  fi
   printf '%s' "${v:-(미상)}"
 }
 

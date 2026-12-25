@@ -559,5 +559,53 @@ PY
 check "15 바퀴가 기다리는 동안 사실 계산 슬롯 하나가 입력이 바뀌는 등록들을 돌아가며 준다" \
   "$(printf '%s\n' "$out" | sed -n 's/^started=//p')" "rot1,rot2,rot3,rot1,rot2,rot3"
 
+# 16 — 런이 새 버전으로 옮겨 가면 루프는 `plugin.g<N>/cc-cmds` 아래의 사본에서 돈다.
+# 관측기가 그 경로를 런의 사본으로 받지 않으면 옮겨 간 루프의 등록을 버린다. 세대는
+# 2 부터이고 앞자리 0 은 없으므로, `plugin.g1`·`plugin.g02` 는 런의 사본이 아니다.
+GR="$WORK/gen-root"
+for gd in plugin plugin.g2 plugin.g12 plugin.g1 plugin.g02 plugin.gx; do
+  mkdir -p "$GR/cc-cmds/run/rg/$gd/cc-cmds/orchestrator"
+  printf '#!/bin/sh\n' > "$GR/cc-cmds/run/rg/$gd/cc-cmds/orchestrator/watch.sh"
+done
+out=$(XDG_STATE_HOME="$GR" python3 - "$ORCH" "$GR/cc-cmds/run/rg" <<'PY'
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import observer
+
+rd = sys.argv[2]
+res = []
+for gd in ("plugin", "plugin.g2", "plugin.g12", "plugin.g1", "plugin.g02", "plugin.gx"):
+    p = os.path.join(rd, gd, "cc-cmds", "orchestrator", "watch.sh")
+    res.append("%s=%s" % (gd, "예" if observer.script_ok(p, "watch.sh") else "아니오"))
+print(" ".join(res))
+PY
+)
+check "16 세대 사본의 스크립트를 런의 사본으로 받고 철자가 다른 세대 디렉터리는 받지 않는다" \
+  "$out" "plugin=예 plugin.g2=예 plugin.g12=예 plugin.g1=아니오 plugin.g02=아니오 plugin.gx=아니오"
+
+# 17 — 관측기 자신이 세대 사본에서 돌면 그 런에 `observer.code-inuse` 를 남긴다. 이
+# 표지가 없으면 런 디렉터리가 도는 코드째로 회수된다.
+out=$(XDG_STATE_HOME="$GR" python3 - "$ORCH" "$GR/cc-cmds/run/rg" <<'PY'
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import observer
+
+rd = sys.argv[2]
+mark = os.path.join(rd, "observer.code-inuse")
+res = []
+for gd in ("plugin", "plugin.g2", "plugin.g02"):
+    if os.path.exists(mark):
+        os.unlink(mark)
+    observer.CODE_ROOT = os.path.join(rd, gd, "cc-cmds")
+    observer.Daemon().write_inuse()
+    res.append("%s=%s" % (gd, "예" if os.path.exists(mark) else "아니오"))
+print(" ".join(res))
+PY
+)
+check "17 세대 사본에서 도는 관측기가 그 런에 사용 중 표지를 남긴다" \
+  "$out" "plugin=예 plugin.g2=예 plugin.g02=아니오"
+
 printf '\ntest-observer: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

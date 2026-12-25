@@ -463,8 +463,8 @@ fi
 # A waiting stage has no process yet, so the live-stage census does not see it.
 # Its holder rewrites the marker and a `stage-wait` row on half of the stall
 # threshold; a fresh waiter quiets the arms that ask whether anything runs. A
-# waiter whose refresh stopped while its holder lives no longer does, and the
-# announcement then names that holder, because ending it is the recovery.
+# waiter whose refresh stopped quiets the recording arms too for as long as its
+# holder lives, and once the holder is gone the stall arm speaks.
 # ---------------------------------------------------------------------------
 fresh
 printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LG"
@@ -481,10 +481,15 @@ seed_idle 300 --stall 100
 seed_waiter S1 200
 out=$(run --stall 100 --after-stage 99999 --run-open 99999)
 case "$out" in
-  *"갱신이 멈춘 대기자: S1(보유자 $WAITER_PID)"*"보유자 pid 를 끝내면"*) ok "갱신이 멈춘 대기자는 정지 갈래를 울리고 보유자 pid 를 지명한다" ;;
-  *) bad "멈춘 대기자" "$(printf '%s' "$out" | tr '\n' ' ')" ;;
+  *"아무것도 쓰지 않았습니다"*) bad "멈춘 대기자" "$(printf '%s' "$out" | tr '\n' ' ')" ;;
+  *) ok "갱신이 멈춘 대기자도 보유자가 살아 있으면 정지 갈래를 울리지 않는다" ;;
 esac
 kill "$WAITER_PID" 2>/dev/null; wait "$WAITER_PID" 2>/dev/null || true
+out=$(run --stall 100 --after-stage 99999 --run-open 99999)
+case "$out" in
+  *"아무것도 쓰지 않았습니다"*) ok "그 보유자가 사라지면 정지 갈래가 울린다" ;;
+  *) bad "보유자 없는 대기자" "$(printf '%s' "$out" | tr '\n' ' ')" ;;
+esac
 
 # The chunk the waiter paces on is half of the threshold: a ledger idle for
 # that long is not silent, one idle past the threshold is.
@@ -789,7 +794,7 @@ else
     "$(jq -r '"\(.runs >= 1) \(.stages)"' "$HLD/host-load.jsonl" 2>/dev/null)" \
     "true $(sed -n 's/.*스테이지 \([0-9][0-9]*\)개.*/\1/p' "$HLD/watch.heartbeat")"
   case "$(cat "$HLD/watch.heartbeat" 2>/dev/null)" in
-    *" 원장 "*"초 전 갱신 · 스테이지 "*"개 · 대기 승인 "*"건 · 비종단 세그먼트 "*"개 · 원장크기="*" · 마지막성장="*) \
+    *" 원장 "*"초 전 갱신 · 스테이지 "*"개 · 대기 승인 "*"건 · 비종단 세그먼트 "*"개 · 생존="*" · 원장크기="*" · 마지막성장="*) \
       ok "부하 표본: 심박 줄의 꼴은 그대로다" ;;
     *) bad "부하 표본 심박 꼴" "$(cat "$HLD/watch.heartbeat" 2>/dev/null)" ;;
   esac
@@ -2391,6 +2396,130 @@ check "감시자 hop — 그때도 감시자는 계속 돈다" \
 hop_foreign_hit=no
 case "$hop_foreign" in *'이 런의 사본이 아닌 곳'*) hop_foreign_hit=yes ;; esac
 check "감시자 hop — 경고가 핀이 남의 자리를 가리킨다고 적는다" "$hop_foreign_hit" "yes"
+# 첫 사본은 멀쩡하고 세대 기록만 없는 사본을 가리키면, 지워야 할 파일은 핀이 아니라 세대
+# 기록이다. 경고가 핀을 지우라고 하면 런의 고정이 통째로 풀린다.
+HOPRD4="$WORK/hop-run-generation"
+mkdir -p "$HOPRD4/plugin/cc-cmds/orchestrator"
+: > "$HOPRD4/plugin/cc-cmds/orchestrator/gate.sh"
+printf 'schema\t1\nplugin-dir\t%s\n' "$HOPRD4/plugin/cc-cmds" > "$HOPRD4/plugin-pin"
+printf 'schema\t1\ngeneration\t2\nplugin-dir\t%s\n' "$HOPRD4/plugin.g2/cc-cmds" > "$HOPRD4/plugin-generation"
+hop_gen=$(bash "$WATCH" --run-dir "$HOPRD4" --ledger "$HOPLG" --once 2>&1)
+hop_gen_hit=no
+case "$hop_gen" in
+  *"세대 2 의 사본이 없습니다"*"rm \"$HOPRD4/plugin-generation\""*) hop_gen_hit=yes ;;
+esac
+check "감시자 hop — 세대 사본이 없으면 경고가 세대와 지울 세대 기록을 적는다" "$hop_gen_hit" "yes"
+check "감시자 hop — 그때도 감시자는 계속 돈다 (세대 기록)" \
+  "$( [ -e "$HOPRD4/watch.pid" ] && printf yes || printf no )" "yes"
+
+# ---------------------------------------------------------------------------
+# 도는 루프가 새 세대로 넘어간다
+#
+# 세 루프를 첫 사본에서 띄우고, 도는 중에 세대 기록을 쓴다. 다음 회전에서 같은 pid 로
+# 둘째 사본이 이어받아야 한다. 그 순간 feed·checks 의 락은 놓여 있고 watch 의 pid 파일은
+# 같은 pid 를 담은 채 남아 있으며, 이어받은 뒤의 락 주인은 하나다. 둘째 사본은 첫 줄에 자기 pid 와 그때 남아 있던 락을 적는
+# 한 줄을 더한 같은 코드다. `observer-protocol` 은 뺀다 — 있으면 루프가 관측기에
+# 일을 넘기고 끝나서 회전할 것이 없다.
+# ---------------------------------------------------------------------------
+LOOPSRC="$WORK/loop-src"
+mkdir -p "$LOOPSRC" "$WORK/loop-bin"
+cp -R "$repo_root/plugins/cc-cmds/orchestrator" "$LOOPSRC/orchestrator"
+rm -f "$LOOPSRC/orchestrator/observer-protocol"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/loop-bin/gh"
+chmod +x "$WORK/loop-bin/gh"
+loop_holder() {  # loop_holder — 지금 루프의 락에 적힌 pid
+  sed -n '1p' "$LOOP_LOCK" 2>/dev/null | tr -dc '0-9'
+}
+loop_held() { [ "$(loop_holder)" = "$loop_pid" ]; }
+loop_moved() { [ -s "$LOOP_RD/loop.mark" ]; }
+loop_fed() { grep -q '버전 이동 보류' "$LOOP_RD/loop.out" 2>/dev/null; }
+for loop_s in watch feed checks; do
+  LOOP_RD="$WORK/loop-$loop_s"
+  LOOP_LG="$WORK/loop-$loop_s.md"
+  case "$loop_s" in
+    watch) LOOP_LOCK="$LOOP_RD/watch.pid" ;;
+    feed) LOOP_LOCK="$LOOP_RD/feed.lock.d/holder" ;;
+    checks) LOOP_LOCK="$LOOP_RD/checks.pid" ;;
+  esac
+  mkdir -p "$LOOP_RD/plugin/cc-cmds" "$LOOP_RD/plugin.g2/cc-cmds"
+  cp -R "$LOOPSRC/orchestrator" "$LOOP_RD/plugin/cc-cmds/orchestrator"
+  cp -R "$LOOPSRC/orchestrator" "$LOOP_RD/plugin.g2/cc-cmds/orchestrator"
+  { printf '#!/usr/bin/env bash\n'
+    printf 'if [ -e "%s" ]; then printf "%%s 남음\\n" "$$"; else printf "%%s 놓음\\n" "$$"; fi >> "%s/loop.mark"\n' \
+      "$LOOP_LOCK" "$LOOP_RD"
+    cat "$LOOPSRC/orchestrator/$loop_s.sh"
+  } > "$LOOP_RD/plugin.g2/cc-cmds/orchestrator/$loop_s.sh"
+  printf 'schema\t1\nplugin-dir\t%s\nversion\t1.0.0\n' "$LOOP_RD/plugin/cc-cmds" > "$LOOP_RD/plugin-pin"
+  printf 'schema\t1\ngeneration\t2\nplugin-dir\t%s\nversion\t1.1.0\n' "$LOOP_RD/plugin.g2/cc-cmds" \
+    > "$LOOP_RD/plugin.g2/generation"
+  printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LOOP_LG"
+  set -- --run-dir "$LOOP_RD" --ledger "$LOOP_LG" --interval 1
+  [ "$loop_s" != checks ] || set -- "$@" --manifest "$LOOP_LG"
+  CC_CMDS_OBSERVER=off PATH="$WORK/loop-bin:$PATH" \
+    bash "$LOOP_RD/plugin/cc-cmds/orchestrator/$loop_s.sh" "$@" > "$LOOP_RD/loop.out" 2>&1 &
+  loop_pid=$!
+  WAITER_PIDS="$WAITER_PIDS $loop_pid"
+  wait_until loop_held || true
+  check "$loop_s 루프 — 첫 사본이 락을 쥐고 돈다 (아래 단언이 공허하지 않다)" \
+    "$(loop_holder)/$( [ -e "$LOOP_RD/loop.mark" ] && printf 옮김 || printf 그대로 )" "$loop_pid/그대로"
+  cp "$LOOP_RD/plugin.g2/generation" "$LOOP_RD/plugin-generation.tmp"
+  mv -f "$LOOP_RD/plugin-generation.tmp" "$LOOP_RD/plugin-generation"
+  wait_until loop_moved || true
+  wait_until loop_held || true
+  if [ "$loop_s" = feed ]; then
+    printf -- '- `버전 이동` | 결과=이동 | 세대=2 | 앞 버전=1.0.0 | 버전=1.1.0\n' >> "$LOOP_LG"
+    printf -- '- `버전 이동` | 결과=보류 | 세대=2 | 후보 버전=1.2.0 | 사유=불수용\n' >> "$LOOP_LG"
+    wait_until loop_fed || true
+    check "feed 루프 — 옮겨 간 사본이 이동 줄과 보류 줄을 내보낸다" \
+      "$(grep -oE '버전 이동( 보류)? v.*$' "$LOOP_RD/loop.out" | tr '\n' '/')" \
+      "버전 이동 v1.0.0 → v1.1.0/버전 이동 보류 v1.1.0 → v1.2.0 · 불수용/"
+  fi
+  case "$loop_s" in
+    watch) loop_want="남음" ;;
+    *) loop_want="놓음" ;;
+  esac
+  check "$loop_s 루프 — 세대가 바뀌면 다음 회전에 같은 pid 로 새 사본이 한 번 이어받는다" \
+    "$(cat "$LOOP_RD/loop.mark" 2>/dev/null)" "$loop_pid $loop_want"
+  check "$loop_s 루프 — 이어받은 뒤 락의 주인은 그 프로세스 하나다" \
+    "$(loop_holder)/$(find "$LOOP_RD" -maxdepth 1 -name "$(basename "${LOOP_LOCK%/holder}")*" | wc -l | tr -d ' ')" \
+    "$loop_pid/1"
+  kill "$loop_pid" 2>/dev/null || true
+  wait "$loop_pid" 2>/dev/null || true
+done
+
+# 체크 루프는 종료 신호에 곧바로 끝난다. 폴링 간격을 공용 기다림 상한보다 훨씬 길게 두므로,
+# 신호가 잠을 끝까지 기다리거나 루프로 되돌아가면 끝나지 않은 것으로 읽힌다. 백그라운드 자식은
+# INT 를 무시한 채 시작하고 bash 는 그런 신호에 트랩을 걸지 못하므로, 무시를 풀고 띄운다.
+loop_sleeping() { pgrep -P "$loop_pid" -f "sleep $LOOP_IV" >/dev/null 2>&1; }
+LOOP_IV=4523
+for loop_sig in HUP:129 INT:130 TERM:143; do
+  LOOP_RD="$WORK/loop-sig-${loop_sig%:*}"
+  LOOP_LG="$LOOP_RD.md"
+  LOOP_LOCK="$LOOP_RD/checks.pid"
+  mkdir -p "$LOOP_RD"
+  printf -- '- `segment` | id=S1 | 상태=실행중\n' > "$LOOP_LG"
+  CC_CMDS_OBSERVER=off PATH="$WORK/loop-bin:$PATH" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+    bash "$LOOPSRC/orchestrator/checks.sh" --run-dir "$LOOP_RD" --ledger "$LOOP_LG" --manifest "$LOOP_LG" \
+      --interval "$LOOP_IV" > "$LOOP_RD/loop.out" 2>&1 &
+  loop_pid=$!
+  WAITER_PIDS="$WAITER_PIDS $loop_pid"
+  wait_until loop_sleeping || true
+  loop_sp=$(pgrep -P "$loop_pid" -f "sleep $LOOP_IV" 2>/dev/null || true)
+  check "checks 루프 — ${loop_sig%:*} 앞에서 락을 쥐고 잠들어 있다 (아래 단언이 공허하지 않다)" \
+    "$(loop_holder)/${loop_sp:+잠듦}" "$loop_pid/잠듦"
+  kill -"${loop_sig%:*}" "$loop_pid" 2>/dev/null || true
+  if wait_pid_gone "$loop_pid"; then
+    loop_rc=0; wait "$loop_pid" 2>/dev/null || loop_rc=$?
+  else
+    loop_rc="안 끝남"
+    kill -9 "$loop_pid" 2>/dev/null || true
+    wait "$loop_pid" 2>/dev/null || true
+  fi
+  loop_left=없음
+  if [ -n "$loop_sp" ] && ! wait_pid_gone "$loop_sp"; then loop_left=남음; kill "$loop_sp" 2>/dev/null || true; fi
+  check "checks 루프 — ${loop_sig%:*} 에 그 신호의 종료 코드로 끝나고 락과 잠을 남기지 않는다" \
+    "$loop_rc/$( [ -e "$LOOP_LOCK" ] && printf 남음 || printf 없음 )/$loop_left" "${loop_sig#*:}/없음/없음"
+done
 
 # ---------------------------------------------------------------------------
 # 좌석 정산 꼬리 — `ends-on-done` 표지가 있는 런은 `done` 에서 끝나고, 그 뒤에도
@@ -2942,7 +3071,7 @@ esac
 # 넘게 묵었고 원장도 그만큼 조용하다. 판정식의 다른 조건은 모두 유휴 쪽이므로, 루프가
 # 도는 것은 기동 시각 기준 하나 때문이다.
 idle_fixture
-printf '픽스처 원장 90000초 전 갱신 · 스테이지 0개 · 대기 승인 0건 · 비종단 세그먼트 1개 · 원장크기=1 · 마지막성장=%s\n' \
+printf '픽스처 원장 90000초 전 갱신 · 스테이지 0개 · 대기 승인 0건 · 비종단 세그먼트 1개 · 생존=죽음 · 원장크기=1 · 마지막성장=%s\n' \
   "$(( $(date -u +%s) - 90000 ))" > "$RD/watch.heartbeat"
 idle_stale=$(cat "$RD/watch.heartbeat")
 # 시간이 아니라 반복 수로 잰다. 새로 뜬 감시자의 첫 반복은 조용한 런에서도 전체 반복이고,
@@ -2986,6 +3115,10 @@ esac
 # ---------------------------------------------------------------------------
 # 기본 임계(플래그 없음)에서 일반 갈래가 기록하는 때.
 #
+# 런이 살아 있으면(공용 판별이 스테이지·직접작업·할당량대기·CI대기) 일반 갈래는 얼마나
+# 조용하든 기록하지 않는다. 정착 갈래는 생존을 묻지 않으므로, 살아 있는 교대·릴레이
+# 곁에서 조용함과 릴레이 유효성을 재는 사례는 정산 중인 런의 정착 갈래로 판정한다.
+#
 # 임계 T 는 좌석 턴이 열려 있거나 답 없는 중단 기록이 있거나 이 런의 살아 있는 fleet
 # 실행 표지가 있으면 STALL(1200), 아니면
 # min(STALL, SILENCE) = 300 이다. 조용함은 원장 성장·게이트 진입·릴레이 handback·
@@ -2999,6 +3132,13 @@ esac
 # 그 값인 패스만 판정에 쓰고, 아니면 준비부터 다시 한다.
 # ---------------------------------------------------------------------------
 sil_fired() { if grep -q '라이브니스 침묵' "$RD/stall" 2>/dev/null; then printf 1; else printf 0; fi; }
+sil_settling() {  # 그 사례의 런을 정산 중으로 — 세그먼트는 모두 끝났고 ends-on-done 이 선다
+  printf -- '- `segment` | id=S1 | 상태=머지됨\n' >> "$LG"
+  printf '1\n' > "$RD/ends-on-done"
+}
+sil_settle_fired() {
+  if [ -z "$(ls "$RD"/watch.announced-settle-stall-* 2>/dev/null || true)" ]; then printf 0; else printf 1; fi
+}
 sil_case() {
   # sil_case <게이트 유휴 초> — 비종단 세그먼트 하나, 게이트 마지막 진입을 그만큼 전으로.
   fresh
@@ -3045,18 +3185,40 @@ sil_shift() {  # sil_shift <로그 나이> <게이트 유휴> — 살아 있는 
   mkdir -p "$RD/log"; printf '{}\n' > "$RD/log/shift-1.json"
   fx_age_file "$RD/log/shift-1.json" "$1"
 }
-sil_shift 301 301; sil_measure 301
-check "기본 임계: 살아 있는 교대의 세 신호가 모두 301초 조용하면 기록한다" "$(sil_fired)" "1"
-sil_shift 5 301; sil_measure 301
-check "기본 임계: 교대의 스트림 로그가 신선하면 기록하지 않는다" "$(sil_fired)" "0"
-sil_shift 301 5; sil_measure 301
-check "기본 임계: 게이트 진입이 신선하면 기록하지 않는다" "$(sil_fired)" "0"
-sil_shift 301 301; sil_measure 5
-check "기본 임계: 원장이 신선하면 기록하지 않는다" "$(sil_fired)" "0"
+sil_shift 301 301; sil_settling; sil_measure 301
+check "기본 임계: 살아 있는 교대의 세 신호가 모두 301초 조용하면 정착 갈래가 기록한다" "$(sil_settle_fired)" "1"
+sil_shift 5 301; sil_settling; sil_measure 301
+check "기본 임계: 교대의 스트림 로그가 신선하면 기록하지 않는다" "$(sil_settle_fired)" "0"
+sil_shift 301 5; sil_settling; sil_measure 301
+check "기본 임계: 게이트 진입이 신선하면 기록하지 않는다" "$(sil_settle_fired)" "0"
+sil_shift 301 301; sil_settling; sil_measure 5
+check "기본 임계: 원장이 신선하면 기록하지 않는다" "$(sil_settle_fired)" "0"
 sil_case 301
 sil_live "$RD/shift.live"
-sil_measure 301
-check "기본 임계: 스트림 로그 없이 shift.live 만 있는 교대는 판정하지 않는다" "$(sil_fired)" "0"
+sil_settling; sil_measure 301
+check "기본 임계: 스트림 로그 없이 shift.live 만 있는 교대는 판정하지 않는다" "$(sil_settle_fired)" "0"
+
+# 살아 있는 런은 STALL 을 넘게 조용해도 일반 갈래가 기록도 차단 행도 재개 배너도 남기지
+# 않고, 그 프로세스가 끝나면 같은 조용함이 기록된다. 배너는 떨어져 나간 프로세스가 쓰므로
+# 앞 패스의 배너 수는 뒤 패스의 하나를 기다린 다음 함께 센다.
+sil_alive_quiet() {
+  printf '%s:%s' "$( { cat "$RD/stall" 2>/dev/null || true; } | { grep -c . || true; })" \
+    "$( { grep -c '^- `blocked`' "$LG" || true; } | tr -d ' ')"
+}
+sil_alive_case() {  # sil_alive_case <이름> — 준비된 런을 1300초 조용하게 두고, 산 채로 한 번 죽인 뒤 한 번 잰다
+  printf '%s\n' "$(( $(date -u +%s) - 1300 ))" > "$RD/started-at"
+  seed_idle 1300
+  : > "$NOTIFY_LOG"
+  runb >/dev/null
+  check "살아 있는 런: $1 있으면 1300초 조용해도 기록과 차단 행이 없다" "$(sil_alive_quiet)" "0:0"
+  kill "$SIL_PID" 2>/dev/null || true; wait "$SIL_PID" 2>/dev/null || true
+  runb >/dev/null
+  check "살아 있는 런: 그 프로세스가 끝나면 같은 조용함을 기록한다 ($1)" "$(sil_fired)" "1"
+  notify_settle 1
+  check "살아 있는 런: 재개 배너는 끝난 뒤의 하나뿐이다 ($1)" "$(notify_lines)" "1"
+}
+sil_shift 1300 1300
+sil_alive_case "조용한 교대가"
 
 # 인수인계 뒤의 좌석 턴 — 최신 handoff 가 최신 교대 기동보다 뒤이고 살아 있는 릴레이가
 # 없으면 T 는 STALL 이다. 두 사유 모두.
@@ -3129,7 +3291,10 @@ sil_fleet 301; sil_measure 301
 check "고정 그래프: 이 런의 살아 있는 표지가 있으면 301초에 기록하지 않는다" "$(sil_fired)" "0"
 sil_fleet_clear
 sil_fleet 1200; sil_measure 1200
-check "고정 그래프: 살아 있는 표지가 있어도 1200초에는 기록한다" "$(sil_fired)" "1"
+check "고정 그래프: 살아 있는 표지가 있으면 1200초에도 일반 갈래는 기록하지 않는다" "$(sil_fired)" "0"
+sil_fleet_clear
+sil_fleet 1200; sil_settling; sil_measure 1200
+check "고정 그래프: 살아 있는 표지가 있어도 1200초에는 정착 갈래가 기록한다" "$(sil_settle_fired)" "1"
 sil_fleet_clear
 sil_fleet 301
 kill "$SIL_FLEET_PID" 2>/dev/null || true; wait "$SIL_FLEET_PID" 2>/dev/null || true
@@ -3225,7 +3390,8 @@ sil_case 301; sil_fo_row 대기 "-$((CC_FAILOVER_WATCH_SLACK_SECONDS - 60))"; si
 check "계정 이전: 도약이 없으면 여유 안의 대기는 기록하지 않는다" "$(sil_fired)" "0"
 
 # ---------------------------------------------------------------------------
-# 릴레이 — 유효한 릴레이는 일반·정착 갈래를 멈추고, 걸린 릴레이는 그러지 못한다.
+# 릴레이 — 유효한 릴레이는 정착 갈래를 멈추고, 걸린 릴레이는 그러지 못한다. 일반 갈래는
+# 릴레이가 살아 있는 동안 걸렸든 아니든 멈춰 있으므로 유효성은 정착 갈래로 잰다.
 # 처음 셋은 최신 handoff 를 대기 인계로 두고 릴레이 pid 를 살려 둔다: 살아 있는
 # 릴레이에는 좌석 턴 유예가 걸리지 않으므로 T 는 300 이다.
 # ---------------------------------------------------------------------------
@@ -3236,27 +3402,29 @@ sil_relay() {  # sil_relay <refreshed 나이> <ci> <stages> — 살아 있는 �
   printf 'refreshed=%s\nstarted=%s\nstages=%s\nci=%s\n' "$(( $(date -u +%s) - $1 ))" \
     "$(( $(date -u +%s) - 400 ))" "$3" "$2" >> "$RD/relay.live"
 }
-sil_relay 0 - -; sil_measure 301
-check "릴레이: 신선한 릴레이가 있으면 유휴 301초에도 기록하지 않는다" "$(sil_fired)" "0"
-sil_relay 301 - -; sil_measure 301
-check "릴레이: refreshed 가 301초 묵은 릴레이는 유효하지 않아 기록한다" "$(sil_fired)" "1"
-sil_relay 0 RLC1 -
+sil_relay 0 - -; sil_settling; sil_measure 301
+check "릴레이: 신선한 릴레이가 있으면 유휴 301초에도 기록하지 않는다" "$(sil_settle_fired)" "0"
+sil_relay 301 - -; sil_settling; sil_measure 301
+check "릴레이: refreshed 가 301초 묵은 릴레이는 유효하지 않아 기록한다" "$(sil_settle_fired)" "1"
+sil_relay 0 RLC1 -; sil_settling
 printf -- '- `checks` | PR=7 | head sha=abc1234 | 상태=통과 | 관측=%s | 세그먼트=RLC1\n' \
   "$(perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time - 301))')" >> "$LG"
 sil_measure 301
-check "릴레이: 관측이 301초 묵은 통과 위에 앉은 릴레이는 유효하지 않아 기록한다" "$(sil_fired)" "1"
+check "릴레이: 관측이 301초 묵은 통과 위에 앉은 릴레이는 유효하지 않아 기록한다" "$(sil_settle_fired)" "1"
+sil_relay 0 RLC1 -
+sil_alive_case "CI 를 기다리는 릴레이가"
 
 # 스테이지 깨움의 시계는 워처가 처음 본 시각이고, --once 사이에 남는다.
-sil_relay 0 - S2
+sil_relay 0 - S2; sil_settling
 printf -- '- `stage-result` | 세그먼트=S2 | 스테이지=S2 | 종단 부류=정상 완료\n- `자율 승인` | 교대=0 | kind=x\n' >> "$LG"
 sil_measure 301
-check "릴레이: 스테이지 깨움을 처음 본 패스는 기록하지 않는다" "$(sil_fired)" "0"
+check "릴레이: 스테이지 깨움을 처음 본 패스는 기록하지 않는다" "$(sil_settle_fired)" "0"
 check "릴레이: 그 패스가 깨움 키의 첫 관측을 남긴다" \
   "$(awk -F'\t' '$2 == "sr" { n++ } END { print n + 0 }' "$RD/watch.relay-seen" 2>/dev/null)" "1"
 awk -F'\t' -v t="$(( $(date -u +%s) - 121 ))" 'BEGIN { OFS = "\t" } { $3 = t; print }' \
   "$RD/watch.relay-seen" > "$RD/watch.relay-seen.t" && mv "$RD/watch.relay-seen.t" "$RD/watch.relay-seen"
 run >/dev/null
-check "릴레이: 첫 관측이 121초 전이면 둘째 --once 가 기록한다" "$(sil_fired)" "1"
+check "릴레이: 첫 관측이 121초 전이면 둘째 --once 가 기록한다" "$(sil_settle_fired)" "1"
 
 # 리셋 깨움 — relay.live 의 reset= 줄은 rl:<key> 를 epoch+G 전에는 내지 않고 뒤에는
 # 내며, 그 키는 제 시계(epoch+G)를 싣는다. 그래서 나이는 watch.relay-seen 이 아니라
@@ -3270,13 +3438,13 @@ sil_rl=$(( $(date -u +%s) - 61 ))
 printf 'reset=RJ1:%s\n' "$sil_rl" >> "$RD/relay.live"
 check "릴레이: 리셋+G 가 지나면 rl 키가 그 합을 시계로 선다" \
   "$(cc_relay_wake_keys "$RD" "$LG" | grep '^rl:')" "$(printf 'rl:RJ1\t%s' "$((sil_rl + 60))")"
-sil_measure 301
+sil_settling; sil_measure 301
 check "릴레이: 막 선 rl 키 옆에서는 기록하지 않고 relay-seen 에 그 키를 남기지 않는다" \
-  "$(sil_fired):$( { cat "$RD/watch.relay-seen" 2>/dev/null | grep -c 'rl:' || true; } | tr -d ' ')" "0:0"
+  "$(sil_settle_fired):$( { cat "$RD/watch.relay-seen" 2>/dev/null | grep -c 'rl:' || true; } | tr -d ' ')" "0:0"
 sil_relay 0 - -
 printf 'reset=RJ1:%s\n' "$(( $(date -u +%s) - 60 - 200 ))" >> "$RD/relay.live"
-sil_measure 301
-check "릴레이: 200초 전에 선 rl 키는 첫 패스에서도 그 시계로 늦어 기록한다" "$(sil_fired)" "1"
+sil_settling; sil_measure 301
+check "릴레이: 200초 전에 선 rl 키는 첫 패스에서도 그 시계로 늦어 기록한다" "$(sil_settle_fired)" "1"
 
 # 한도 해제 — 끊긴 행보다 뒤의 `한도 해제` 행만 lc:<key> 를 그 `기록 시각` 으로 낸다.
 sil_relay 0 - -
