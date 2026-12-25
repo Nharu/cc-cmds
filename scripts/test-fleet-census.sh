@@ -214,6 +214,16 @@ if [ "$(id -u)" -ne 0 ]; then
   refuses '읽을 수 없는 run root' 1 --run-root "$WORK/locked"
 fi
 
+# --- 정수를 내지 않는 시계 --------------------------------------------------
+mkdir "$WORK/stub"
+printf '#!/bin/sh\nprintf "now\\n"\n' > "$WORK/stub/date"; chmod +x "$WORK/stub/date"
+REAL_PATH=$PATH; PATH="$WORK/stub:$PATH"
+refuses '시계가 정수를 내지 않으면 2' 2 --run-root "$WORK/empty"
+check '시계 오류는 표준 오류 한 줄' "$(grep -c . "$WORK/err")" 1
+census --run-root "$WORK/empty" --now 12
+check '--now 를 주면 시계를 보지 않음' "$RC:$(cat "$WORK/out")" "0:cc-fleet-census v1${TAB}12"
+PATH=$REAL_PATH
+
 # --- 마감을 지난 now -------------------------------------------------------
 census --now "$NOW_PAST"
 check '넘긴 now 가 같은 마감을 지나면 닫음' "$(judged 20260103-cccccccc)" \

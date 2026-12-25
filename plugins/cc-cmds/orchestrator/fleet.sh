@@ -145,7 +145,9 @@
 #   lanes-streak           start tick of the current unavailable-census streak
 #   busy/<id>.<pid>        one run marker per dispatch job that claimed a head:
 #                          pid, its start fingerprint, run id; a repair run's
-#                          marker adds `master-repair` and the waiting job's pid
+#                          marker adds `master-repair` and the waiting job's pid.
+#                          A driver no dispatch job started writes its own as
+#                          `busy/_direct.<pid>`, with the same three lines
 #   master/<o>__<n>__<b>.json
 #                          one base-branch reading per watched (repository,
 #                          base branch) pair (`cc-master-state v1`), the three
@@ -1290,7 +1292,10 @@ fleet_dispatch_park_reason() {
 # in the window the probe cannot see — between the lock's release and the run
 # directory's first stage — and the run id line keeps a run counted when only
 # its dispatcher died. One marker per PROCESS, not per lane: a second dispatch
-# on the same lane by hand writes its own and overwrites nothing.
+# on the same lane by hand writes its own and overwrites nothing. A driver that
+# no dispatch job started writes the same three lines as `busy/_direct.<pid>`
+# (`run_direct_mark` in `run.sh`); it counts toward the ceiling and holds no
+# account's lane.
 # ---------------------------------------------------------------------------
 FLEET_BUSY_MARK=""
 fleet_busy_drop() {
@@ -1363,16 +1368,14 @@ fleet_busy_write() {
   # fleet_busy_write <lane> <run-id> [<job pid>] — this process's marker, by
   # temp file and rename so a reader never sees a partial one. With a job pid
   # it is a repair run's marker: `master-repair` on line four and the pid of the
-  # dispatch job that waits on it on line five.
-  local f="$PACE_ROOT/busy/$1.$$"
-  mkdir -p "$PACE_ROOT/busy"
+  # dispatch job that waits on it on line five. The format is the shared
+  # writer's, which the driver uses for its own `_direct` marker too.
   if [ -n "${3:-}" ]; then
-    printf '%s\n%s\n%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$2" "$FLEET_REPAIR_KIND" "$3" \
-      | fleet_write_atomic "$f" || return 1
+    FLEET_PACE_ROOT="$PACE_ROOT" cc_fleet_busy_write_self "$1" "$2" "$FLEET_REPAIR_KIND" "$3" || return 1
   else
-    printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$2" | fleet_write_atomic "$f" || return 1
+    FLEET_PACE_ROOT="$PACE_ROOT" cc_fleet_busy_write_self "$1" "$2" || return 1
   fi
-  FLEET_BUSY_MARK="$f"
+  FLEET_BUSY_MARK="$PACE_ROOT/busy/$1.$$"
 }
 
 fleet_label_homes_json() {
@@ -1416,6 +1419,10 @@ fleet_start_watch() {
   # the child inherits this environment, so both sides read one clock zone.
   local home="$1" pdir="$2" manifest="$3" run_dir="$4" ledger="$5" mark="${6:-}" only="${7:-}"
   if [ "$only" != "poller" ] && [ "$only" != "master" ]; then
+    # The three launch values are `fleet_run_record`'s own and empty for every
+    # other caller: this snapshot is the call that makes a dispatched run's
+    # directory, and the gate writes the run's launch record from them.
+    CC_RUN_LAUNCH_RUN_ID="${FLEET_LAUNCH_RUN_ID:-}" CC_RUN_LAUNCH_AUTHORIZED_AT="${FLEET_LAUNCH_AT:-}" CC_RUN_LAUNCH_CLASS="${FLEET_LAUNCH_CLASS:-}" \
     CLAUDE_CONFIG_DIR="$home" CC_PIPELINE_REENTRY="$mark" bash "$pdir/gate.sh" snapshot --manifest "$manifest" >/dev/null || true
     mkdir -p "$run_dir"
     bash "$pdir/watch.sh" --run-dir "$run_dir" --ledger "$ledger" --stall 1200 --interval 60 --after-stage 120 --run-open 300 --silence 300 > "$run_dir/watch.log" 2>&1 < /dev/null &
@@ -3210,6 +3217,15 @@ fleet_run_record() {
   # is not a git worktree keeps the worktree-relative ledger.
   local lane="$1" home="$2" orig="$3" line="$4" manifest="$5" run_id="$6" wt="$7" lend="$8" only="${9:-}"
   local run_dir lbase="" ledger rc=0 line2 id iso
+  # THE LAUNCH VALUES of this run alone, for the snapshot and for `run.sh`: a
+  # backlog run is `무인` and waited since its record was authorized; a repair run
+  # carries no launch record, so its deadline is the one its manifest names.
+  local FLEET_LAUNCH_RUN_ID="$run_id" FLEET_LAUNCH_AT="" FLEET_LAUNCH_CLASS=무인
+  if printf '%s' "$orig" | jq -e --arg k "$FLEET_REPAIR_KIND" '.kind == $k' >/dev/null 2>&1; then
+    FLEET_LAUNCH_CLASS=없음
+  else
+    FLEET_LAUNCH_AT=$(printf '%s' "$orig" | jq -r '.authorized_at // empty' 2>/dev/null) || FLEET_LAUNCH_AT=""
+  fi
   run_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$run_id"
   id=$(printf '%s' "$orig" | jq -r '.id // "?"')
   iso=$(fleet_iso "$(fleet_now)")
@@ -3239,6 +3255,7 @@ fleet_run_record() {
     return 0
   fi
   fleet_log "run $lane: $id 기동 — run $run_id (매니페스트 $manifest)"
+  CC_RUN_LAUNCH_RUN_ID="$FLEET_LAUNCH_RUN_ID" CC_RUN_LAUNCH_AUTHORIZED_AT="$FLEET_LAUNCH_AT" CC_RUN_LAUNCH_CLASS="$FLEET_LAUNCH_CLASS" \
   CLAUDE_CONFIG_DIR="$home" bash "$FLEET_DIR/run.sh" --manifest "$manifest" || rc=$?
   line2=$(printf '%s' "$line" | jq -c '.status = "done"')
   fleet_backlog_rewrite_locked "$line" "$line2" || fleet_log "run $lane: $id 의 done 재작성이 실패했다 (rc=$?) — 레코드는 dispatched 로 남는다"

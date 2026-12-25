@@ -101,6 +101,7 @@ FLEET="$FX/fleet.sh"
 cat > "$FX/gate.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'gate %s CLAUDE_CONFIG_DIR=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" >> "$TEST_LOG_DIR/gate.log"
+printf 'gate %s|%s|%s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "${CC_RUN_LAUNCH_AUTHORIZED_AT:-}" "${CC_RUN_LAUNCH_CLASS:-}" >> "$TEST_LOG_DIR/launch.log"
 exit 0
 EOF
 cat > "$FX/watch.sh" <<'EOF'
@@ -116,6 +117,16 @@ EOF
 cat > "$FX/run.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'run %s CLAUDE_CONFIG_DIR=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" >> "$TEST_LOG_DIR/run.log"
+printf 'run %s|%s|%s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "${CC_RUN_LAUNCH_AUTHORIZED_AT:-}" "${CC_RUN_LAUNCH_CLASS:-}" >> "$TEST_LOG_DIR/launch.log"
+# The run markers as they stand while the driver is going, one line per marker:
+# its name, whether its first two lines name a live process, then lines 3 to 5.
+for f in "$FLEET_PACE_ROOT/busy"/*; do
+  [ -f "$f" ] || continue
+  { IFS= read -r m1; IFS= read -r m2; } < "$f"
+  live=no
+  if ( . "$(dirname "$0")/liveness.sh"; TZ=UTC0 cc_holder_is_live "$m1" "$m2" ); then live=yes; fi
+  printf '%s %s %s\n' "${f##*/}" "$live" "$(tail -n +3 "$f" | tr '\n' ' ')" >> "$TEST_LOG_DIR/marks.log"
+done
 # Whether the run directory carried `host-started` when the driver was called.
 rid=$(sed -n 's/.*run-id=\([^;]*\);.*/\1/p' "${2:-/nonexistent}" 2>/dev/null | sed -n '1p')
 if [ -n "$rid" ]; then
@@ -755,7 +766,23 @@ printf 'RB\t도는중\t1\t%s\n' "$H2" > "$TEST_PROBE_OUT"
 fleet dispatch u1 >/dev/null 2>&1
 check "pid 가 죽어도 프로브가 그 런을 도는중으로 보이면 표지는 산다 — 둘이면 lane/ceiling" \
   "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tceiling')"
-kill "$MP" 2>/dev/null; wait "$MP" 2>/dev/null
+
+# A driver no dispatch job started marks itself in the lane `_direct`: it takes a
+# place under the ceiling and holds no account's lane.
+d_fresh d-direct dr1
+mkdir -p "$PACE/busy"
+printf '%s\n%s\n%s\n' "$MP" "$(fp_of "$MP")" "RD" > "$PACE/busy/_direct.$MP"
+check "직접 띄운 드라이버의 표지는 상태 출력에서 상한에 세어지고 이름으로 보인다" \
+  "$(fleet agent status 2>/dev/null | grep -c -e '^살아 있는 실행 표지: 1 / 상한 2$' -e "^실행 표지: _direct.$MP (런 RD)$" || true)" "2"
+fleet dispatch u1 >/dev/null 2>&1
+check "직접 띄운 드라이버의 표지 하나는 어느 계정 레인도 점유하지 않는다" "$(backlog_status dr1)" "done"
+check "파견은 직접 띄운 드라이버의 표지를 지우지 않는다" "$(ls "$PACE/busy" | tr '\n' ' ')" "_direct.$MP "
+set_backlog "$(backlog_record dr2)"; rm -rf "$RUNDIR"
+wait_holder >/dev/null 2>&1 & MPD=$!; BG_PIDS="$BG_PIDS $MPD"
+printf '%s\n%s\n%s\n' "$MPD" "$(fp_of "$MPD")" "RE" > "$PACE/busy/u2.$MPD"
+fleet dispatch u1 >/dev/null 2>&1
+check "직접 띄운 드라이버의 표지와 다른 레인의 표지 하나면 lane/ceiling" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tceiling')"
+kill "$MP" "$MPD" 2>/dev/null; wait "$MP" "$MPD" 2>/dev/null
 
 # --- clause window: the input, stage by stage ------------------------------------
 w_case() {
@@ -860,6 +887,10 @@ check "워처는 정확히 한 번 기동된다" "$(count_lines "$TEST_LOG_DIR/w
 check "워처 인자는 autopilot 의 기동 줄과 같은 임계를 싣는다 (--silence 300 포함)" "$(sed -n '1p' "$TEST_LOG_DIR/watch.log")" "watch --run-dir $RUNDIR --ledger $WT_MAIN/docs/pipeline-run/R1.md --stall 1200 --interval 60 --after-stage 120 --run-open 300 --silence 300"
 check "run.sh 는 앞단에서 그 계정의 홈으로 돈다" "$(sed -n '1p' "$TEST_LOG_DIR/run.log")" "run --manifest $MANIFEST CLAUDE_CONFIG_DIR=$H1"
 check "집은 레인(인벤토리 id)이 레코드에 적힌다" "$(backlog_field a1 .dispatched_lane)" "u1"
+check "기동 값: 백로그 런의 snapshot 과 run.sh 는 런 id·레코드의 인가 시각·무인 을 받는다" \
+  "$(cat "$TEST_LOG_DIR/launch.log")" "$(printf 'gate R1|%s|무인\nrun R1|%s|무인' "$(iso $(( NOW - 7200 )))" "$(iso $(( NOW - 7200 )))")"
+check "런이 도는 동안의 표지는 산 pid·지문·런 id 세 줄이다" \
+  "$(sed 's/^u1\.[0-9][0-9]* /u1.<pid> /' "$TEST_LOG_DIR/marks.log")" "u1.<pid> yes R1 "
 [ -s "$WT_MAIN/docs/pipeline-run/R1.md" ] && ok "보고서 스텁이 없으면 만든다" || bad "보고서 스텁이 없으면 만든다" "absent"
 check "기동이 끝나면 실행 표지가 남지 않는다" "$(ls "$PACE/busy" 2>/dev/null | count_lines /dev/stdin)" "0"
 
@@ -1416,6 +1447,7 @@ led="$TEST_S_BASE/docs/pipeline-run/$rid.md"
 files=""
 for f in host-started ends-on-done seat-call; do [ -e "$rd/$f" ] && files="${files}1" || files="${files}0"; done
 printf '%s %s %s REENTRY=%s CFG=%s FILES=%s\n' "${kind:-$verb}" "$rid" "${first:--}" "${CC_PIPELINE_REENTRY:-}" "${CLAUDE_CONFIG_DIR:-}" "$files" >> "$TEST_LOG_DIR/s.log"
+printf '%s|%s|%s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "${CC_RUN_LAUNCH_AUTHORIZED_AT:-}" "${CC_RUN_LAUNCH_CLASS:-}" >> "$TEST_LOG_DIR/s-launch.log"
 case "$verb:$kind" in
   snapshot:)
     mkdir -p "$rd"
@@ -1488,6 +1520,7 @@ check "후속 기동: 교대 호출 때 host-started·ends-on-done·seat-call �
 check "후속 기동: seat-call 은 게이트가 쓰는 다섯 키다" \
   "$(cut -d= -f1 "$WORK/xdg/cc-cmds/run/SN1/seat-call" | tr '\n' ' ')" "manifest target gate cutpoint surface "
 check "후속 기동: 원천 기록의 기동은 예다" "$(s_rec SA1 기동)" "예"
+check "후속 기동: 백로그를 거치지 않은 런에는 기동 값을 넘기지 않는다" "$(sort -u "$TEST_LOG_DIR/s-launch.log")" "||"
 check "후속 기동: 이 틱은 백로그를 시작하지 않는다" "$(backlog_status sb1)" "pending"
 check "후속 기동: 감시자를 띄운다" "$(grep -c "^watch .*/SN1 " "$TEST_LOG_DIR/watch.log" || true)" "1"
 check "후속 기동: 원천에 기동 시각과 후속 id 한 줄을 남긴다" \
@@ -2309,6 +2342,13 @@ check "상한이 찬 함대에서도 수리 레코드는 자기 자리로 기동
 check "기동한 것은 수리 매니페스트의 런 하나다" \
   "$(grep -c "run --manifest $TEST_REPAIR_DIR/rr-$E1.plan.md" "$TEST_LOG_DIR/run.log" || true)/$(count_lines "$TEST_LOG_DIR/run.log")" "1/1"
 check "그 틱은 보통 머리를 기동하지 않는다" "$(backlog_status m1)" "pending"
+check "기동 값: 수리 런은 기동 기록이 없는 런으로 넘겨진다" \
+  "$(grep '^run ' "$TEST_LOG_DIR/launch.log")" "run rr-$E1||없음"
+check "기동 값: 수리 런을 준비하는 게이트 호출도 기동 기록이 없는 런으로 넘겨받는다" \
+  "$(grep '^gate ' "$TEST_LOG_DIR/launch.log" | LC_ALL=C sort -u)" "gate rr-$E1||없음"
+check "수리 런의 표지는 넷째·다섯째 줄에 종류와 기다리는 잡의 pid 를 싣는다" \
+  "$(grep " rr-$E1 " "$TEST_LOG_DIR/marks.log" | sed 's/^u1\.[0-9][0-9]* /u1.<pid> /; s/ [0-9][0-9]* $/ <job> /')" \
+  "u1.<pid> yes rr-$E1 master-repair <job> "
 check "끝나면 수리 표지가 남지 않는다" "$(ls "$PACE/busy" | tr '\n' ' ')" "u1.$RP1 u2.$RP2 "
 kill "$RP1" "$RP2" 2>/dev/null; wait "$RP1" "$RP2" 2>/dev/null
 
