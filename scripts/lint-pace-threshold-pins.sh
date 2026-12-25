@@ -36,6 +36,13 @@
 #      fresh, and FLEET_MASTER_SKIP_SECONDS x 2 <= FLEET_MASTER_INTERVAL_SECONDS,
 #      so a pair is never skipped for a whole period                       [fail]
 #      (fleet.sh not declaring one of the three FLEET_MASTER_* is exit 2)
+#   7  the admission thresholds hold the values the admission rule was
+#      decided with: each `<NAME>=<n>` of ADMIT_PINS below is declared by
+#      fleet.sh with exactly that number                                   [fail]
+#
+# Rule 1 collects integers only. FLEET_BURN_PP_PER_MWT (a decimal) and
+# FLEET_LAUNCH_MIN_VERSION (X.Y.Z) are declared beside the thresholds and are
+# held by no rule here.
 #
 # Rule 4 is a FAIL and not a skip, unlike the watcher lint. The watcher lint
 # skips an absent consumer because its consumers arrived one at a time; here
@@ -216,6 +223,31 @@ if (( m_skip * 2 > m_interval )); then
   fail=1
 fi
 
+# --- Rule 7: the admission thresholds ----------------------------------------
+# These have no restatement to be compared with, so a changed number would pass
+# every rule above. The list is the second place that has to move with it.
+ADMIT_PINS=(
+  FLEET_ADMIT_CAP_START=2
+  FLEET_ADMIT_CAP_FLOOR=2
+  FLEET_ADMIT_CAP_MAX=8
+  FLEET_ADMIT_PERIOD_SECONDS=3600
+  FLEET_ADMIT_HOLD_SECONDS=900
+  FLEET_ADMIT_CENSUS_REFRESH_SECONDS=120
+  FLEET_ADMIT_CENSUS_FRESH_SECONDS=300
+  FLEET_ADMIT_CENSUS_WINDOW_SECONDS=86400
+  FLEET_BACKLOG_WAIT_MAX_SECONDS=259200
+  FLEET_ADMIT_LOG_MAX_BYTES=8388608
+  FLEET_LAUNCH_MARKER_WAIT_SECONDS=10
+  FLEET_DISPATCH_MARK_FRESH_SECONDS=900
+)
+for pin in "${ADMIT_PINS[@]}"; do
+  got=$(value_of "${pin%%=*}")
+  if [[ "$got" != "${pin#*=}" ]]; then
+    echo "FAIL: fleet.sh — ${pin%%=*} 이 ${got:-선언 없음} 인데 입장 판정의 고정 값은 ${pin#*=} 이다" >&2
+    fail=1
+  fi
+done
+
 # --- Rule 3: every mention in every consumer agrees --------------------------
 # Two spellings are bound to a name: `NAME=<n>` and `NAME` followed on the same
 # line by `(<n>s)` / `(<n>)`. A bare number in prose (`3 x (55 + 5) = 180s`) is
@@ -261,5 +293,5 @@ if [[ "$fail" != "0" ]]; then
   exit 1
 fi
 
-echo "OK:   pace threshold pins — 선언 ${ndecl}개, 거울 3개, 소비 문서 기재 ${mentions_total}건이 fleet.sh 선언과 축자로 일치, 이름 핀 2개와 master 주기 관계 2개 통과"
+echo "OK:   pace threshold pins — 선언 ${ndecl}개, 거울 3개, 소비 문서 기재 ${mentions_total}건이 fleet.sh 선언과 축자로 일치, 이름 핀 2개, 입장 임계 핀 ${#ADMIT_PINS[@]}개와 master 주기 관계 2개 통과"
 exit 0

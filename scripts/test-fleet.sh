@@ -38,8 +38,15 @@
 #   dispatch: id and eligibility, brake / host / brake-host / lane / window /
 #             burn clauses with
 #             their six-column refusal rows, the window input stage by stage,
-#             run markers and the fleet ceiling (three heads, three lanes,
+#             run markers and the admission cap (three heads, three lanes,
 #             two started), lane mismatch, parks, launch shape, the claim race
+#   admission: the cap state over its periods, the seats a census and the
+#             admissions make together, the order of the queue, the switch, the
+#             dispatcher's mark, the answers and exit codes of `admit`, a slow
+#             census that holds nobody up, the log's rotation
+#   queue: a person's record from dispatch to done, its failures, a launcher
+#             that died, an old copy, a host that cannot detach, and the
+#             launcher outliving the job's process group
 #   agent: label set from the inventory, refused installs (violation, empty
 #          set, orphan, half-installed, running), uninstall over the universe,
 #          status with eligibility, orphans and live markers
@@ -50,11 +57,11 @@
 #           one repair record per event; the repair state recomputed from the
 #           record; the switch; a sticky render failure; the fix-PR hold and
 #           its 7200 s; master.lock live, stale and dead
-#   repair admission: its own seat beside the ceiling, the repair-seat,
+#   repair admission: its own seat beside the cap, the repair-seat,
 #           window and switch refusals, an unrecognized record parked, the
-#           observer child's launch while the lane's run goes on, the job's
-#           wait, one run under a claim race, and the reading kept fresh
-#   source greps              — no detach helper, no notifier, one watcher line,
+#           observer child's launch while the lane's run goes on, one run under
+#           a claim race, and the reading kept fresh
+#   source greps              — one detach call, no notifier, one watcher line,
 #                               one run.sh / repair-run / master-watch launch,
 #                               no write credential, none of the removed seat names
 #
@@ -95,8 +102,25 @@ count_lines() { local n; n=$(grep -c '' "$1" 2>/dev/null || true); printf '%s' "
 # stub siblings, stub tools, and seats under one fixture HOME.
 # ---------------------------------------------------------------------------
 FX="$WORK/orch"; mkdir -p "$FX" "$WORK/bin" "$WORK/xdg" "$WORK/cfg" "$WORK/agents"
-cp "$ORCH/fleet.sh" "$ORCH/fleet-agent.plist.in" "$ORCH/route.sh" "$ORCH/liveness.sh" "$FX/"
+cp "$ORCH/fleet.sh" "$ORCH/fleet-agent.plist.in" "$ORCH/route.sh" "$ORCH/liveness.sh" \
+   "$ORCH/fleet-census.sh" "$ORCH/detach.sh" "$FX/"
+mkdir -p "$WORK/.claude-plugin"; cp "$ORCH/../.claude-plugin/plugin.json" "$WORK/.claude-plugin/"
 FLEET="$FX/fleet.sh"
+# The census the admission judgment reads: the header line and the rows of
+# $TEST_CENSUS, so no scenario counts this host's real runs. TEST_CENSUS_RC
+# makes it fail, and with TEST_CENSUS_HOLD set it sleeps until that file exists.
+cat > "$WORK/bin/census.sh" <<'EOF'
+#!/usr/bin/env bash
+now=""
+while [ $# -gt 0 ]; do case "$1" in --now) now="$2"; shift ;; esac; shift; done
+printf 'census %s\n' "$now" >> "$TEST_LOG_DIR/census.log"
+if [ -n "${TEST_CENSUS_HOLD:-}" ]; then
+  while [ ! -e "$TEST_CENSUS_HOLD" ] && kill -0 "$WAIT_FIXTURE_OWNER" 2>/dev/null; do sleep 0.1; done
+fi
+[ "${TEST_CENSUS_RC:-0}" = 0 ] || exit "$TEST_CENSUS_RC"
+printf 'cc-fleet-census v1\t%s\n' "$now"
+[ ! -r "${TEST_CENSUS:-/nonexistent}" ] || cat "$TEST_CENSUS"
+EOF
 
 cat > "$FX/gate.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -279,6 +303,7 @@ export TEST_LOG_DIR="$WORK/logs"; mkdir -p "$TEST_LOG_DIR"
 export TEST_LAUNCHD_LOG="$WORK/launchctl.log" TEST_LAUNCHD_STATE="$WORK/launchd.state" TEST_LAUNCHD_RUNNING="$WORK/launchd.running"
 export TEST_PROBE_OUT="$WORK/probe.out" TEST_PROBE_RC=0 TEST_PROBE_SLEEP=""
 : > "$WORK/probe.out"
+export TEST_CENSUS="$WORK/census.rows"; : > "$TEST_CENSUS"
 export TEST_GH="$WORK/gh" TEST_REPAIR_DIR="$WORK/repair" TEST_NOW="$NOW"
 mkdir -p "$TEST_GH"
 
@@ -310,17 +335,52 @@ fresh_pace() {
   # not leak. The inventory and usage file go back to their defaults.
   PACE="$WORK/pace-$1"; rm -rf "$PACE"; mkdir -p "$PACE"
   inv_write; usage_write; rm -f "$BORROW"
-  : > "$TEST_PROBE_OUT"
+  : > "$TEST_PROBE_OUT"; : > "$TEST_CENSUS"
+}
+fleet_settle() {
+  # fleet_settle <dispatch stderr file> — wait until every launcher that
+  # dispatch detached has ended, and print each one's log to standard error. A
+  # launcher's observer child may have started a repair run of its own, whose
+  # launch line is in that child's log; it is followed the same way.
+  local line pid log sub
+  { grep '실행기 pid ' "$1" || true; } > "$1.launch"
+  while IFS= read -r line; do
+    pid=${line##*실행기 pid }; pid=${pid%% *}
+    log=${line##*로그 }
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    wait_until _wait_fixture_gone "$pid" || true
+    if [ -r "$log" ]; then cat "$log" >&2; : > "$log"; fi
+    # Its observer child ends by itself within a second of it.
+    wait_until [ ! -d "$PACE/master/watch.$pid" ] || true
+    sub="$PACE/master/repair-run.$pid.log"
+    if [ -s "$sub" ]; then cat "$sub" >&2; fleet_settle "$sub"; fi
+  done < "$1.launch"
+  rm -f "$1.launch"
 }
 fleet() {
-  # fleet <args...> — the actor under the fixture's environment. The remote is
-  # always the stub; FLEET_NOW_PIN set and empty runs on the real clock.
-  FLEET_PACE_ROOT="$PACE" FLEET_PLUTIL="$WORK/bin/plutil" FLEET_LAUNCHCTL="$WORK/bin/launchctl" \
+  # fleet <args...> — `fleet_bare`, except that a dispatch returns only after the
+  # runs it detached have ended, with their logs on its standard error, so a
+  # scenario reads the settled files. FLEET_NO_SETTLE=1 returns at once. The
+  # exit code is the dispatch job's own.
+  if [ "${1:-}" != dispatch ] || [ -n "${FLEET_NO_SETTLE:-}" ]; then fleet_bare "$@"; return $?; fi
+  local err rc=0
+  err=$(mktemp "$WORK/dispatch.XXXXXX")
+  fleet_bare "$@" 2>"$err" || rc=$?
+  cat "$err" >&2
+  fleet_settle "$err"; rm -f "$err"
+  return "$rc"
+}
+fleet_bare() {
+  # fleet_bare <args...> — the actor under the fixture's environment. The remote
+  # is always the stub; FLEET_NOW_PIN set and empty runs on the real clock.
+  FLEET_PACE_ROOT="$PACE" FLEET_CENSUS="$WORK/bin/census.sh" FLEET_PLUTIL="$WORK/bin/plutil" FLEET_LAUNCHCTL="$WORK/bin/launchctl" \
   FLEET_LAUNCH_AGENTS_DIR="$WORK/agents" FLEET_LANE_PROBE="$WORK/bin/lane-probe.sh" FLEET_NOW_EPOCH="${FLEET_NOW_PIN-$NOW}" \
   FLEET_GH="$WORK/bin/gh" FLEET_SYSCTL="$WORK/bin/sysctl" \
   HOME="$HOMEX" XDG_CONFIG_HOME="$WORK/cfg" XDG_STATE_HOME="$WORK/xdg" \
-  bash "${FLEET_UNDER_TEST:-$FLEET}" "$@"
+  "${FLEET_BASH[@]}" "${FLEET_UNDER_TEST:-$FLEET}" "$@"
 }
+# What runs the actor; a scenario puts it in a process group of its own.
+FLEET_BASH=(bash)
 burn_heavy() {
   # burn_heavy [<home>] [<output-tokens>] — one transcript under <home> ten
   # minutes ago. The default 5M output tokens: 25 Mwt x 0.104 / 4 = 0.65 %p/h,
@@ -339,7 +399,7 @@ fp_of() { { TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; } | sed 
 # ===========================================================================
 fresh_pace src
 NR="$WORK/orch-noroute"; mkdir -p "$NR"
-cp "$FX/fleet.sh" "$FX/fleet-agent.plist.in" "$FX/liveness.sh" "$FX/gate.sh" "$FX/watch.sh" "$FX/run.sh" "$NR/"
+cp "$FX/fleet.sh" "$FX/fleet-agent.plist.in" "$FX/liveness.sh" "$FX/fleet-census.sh" "$FX/detach.sh" "$FX/gate.sh" "$FX/watch.sh" "$FX/run.sh" "$NR/"
 printf '%s\n' "$(jq -cn --arg m "$WORK/none.md" '{schema:"cc-pace-backlog v1",id:"n1",status:"pending",manifest_path:$m}')" > "$PACE/backlog.jsonl"
 rm -f "$TEST_LOG_DIR"/*.log
 FLEET_UNDER_TEST="$NR/fleet.sh" fleet dispatch u1 >/dev/null 2>"$WORK/noroute.err"; rc=$?
@@ -677,6 +737,23 @@ d_fresh() {
   fresh_pace "$1"; write_state 가속 null null true; set_backlog "$(backlog_record "$2")"; clear_logs
   rm -rf "$RUNDIR"
 }
+run_manifest() {
+  # run_manifest <run id> — a fixed-graph run's manifest; prints its path.
+  printf '<!-- cc-run-manifest v1; run-id=%s; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n**설계 문서 전체 sha256**: %s\n' "$1" "$WT" "$DOC_SHA" > "$WORK/$1.plan.md"
+  rm -rf "$WORK/xdg/cc-cmds/run/$1"
+  printf '%s' "$WORK/$1.plan.md"
+}
+mark() { mkdir -p "$PACE/busy"; printf '%s\n%s\n%s\n' "$2" "$(fp_of "$2")" "$3" > "$PACE/busy/$1.$2"; }
+seats_set() {
+  # seats_set [<run id>…] — the census reads exactly these runs as working, from
+  # the next judgment on.
+  local r
+  : > "$TEST_CENSUS"
+  for r in "$@"; do printf '%s\t스테이지\t-\t-\t-\t-\t-\t-\t-\n' "$r" >> "$TEST_CENSUS"; done
+  rm -f "$PACE/census.tsv"
+}
+v2_of() { jq -r --arg id "$1" "select(.schema == \"cc-pace-backlog v2\" and .id == \$id) | $2" "$PACE/backlog.jsonl"; }
+fn_body() { awk -v fn="$2" '$0 ~ "^" fn "\\(\\) *\\{" { on = 1 } on { print } on && /^}/ { exit }' "$1"; }
 
 # --- id format and eligibility -------------------------------------------------
 d_fresh d-id i1
@@ -745,30 +822,26 @@ d_fresh d-lane3 l3
 TEST_PROBE_RC=3 fleet dispatch u1 >/dev/null 2>&1
 check "프로브 열거 실패는 닫힌다 (lane/probe-failed)" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tprobe-failed')"
 
-# --- run markers and the fleet ceiling ---------------------------------------------
+# --- run markers: no count of them refuses a launch ---------------------------------
 d_fresh d-mark m1
 wait_holder >/dev/null 2>&1 & MP=$!; BG_PIDS="$BG_PIDS $MP"
 mkdir -p "$PACE/busy"
 printf '%s\n%s\n%s\n' "$MP" "$(fp_of "$MP")" "RX" > "$PACE/busy/u1.$MP"
-fleet dispatch u1 >/dev/null 2>&1
-check "같은 레인의 살아 있는 표지는 lane/occupied" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\toccupied')"
-mv "$PACE/busy/u1.$MP" "$PACE/busy/u2.$MP"
 printf '999999\nMon Jan 1 00:00:00 2001\nRDEAD\n' > "$PACE/busy/u2.999999"
 fleet dispatch u1 >/dev/null 2>&1
-check "다른 레인의 표지 하나는 상한(2) 아래라 기동한다" "$(backlog_status m1)" "done"
+check "같은 레인의 살아 있는 표지는 기동을 막지 않는다" "$(backlog_status m1)" "done"
 [ ! -e "$PACE/busy/u2.999999" ] && ok "죽은 표지는 잠금 안에서 지워진다" || bad "죽은 표지는 잠금 안에서 지워진다" "still there"
-check "자기 표지는 파견이 끝나면 지워진다" "$(ls "$PACE/busy" | tr '\n' ' ')" "u2.$MP "
-d_fresh d-ceil c1
+check "실행기의 표지는 런이 끝나면 지워지고 남의 산 표지는 남는다" "$(ls "$PACE/busy" | tr '\n' ' ')" "u1.$MP "
+d_fresh d-keep c1
 mkdir -p "$PACE/busy"
-printf '%s\n%s\n%s\n' "$MP" "$(fp_of "$MP")" "RA" > "$PACE/busy/u2.$MP"
 printf '999998\nMon Jan 1 00:00:00 2001\nRB\n' > "$PACE/busy/u2.999998"
 printf 'RB\t도는중\t1\t%s\n' "$H2" > "$TEST_PROBE_OUT"
 fleet dispatch u1 >/dev/null 2>&1
-check "pid 가 죽어도 프로브가 그 런을 도는중으로 보이면 표지는 산다 — 둘이면 lane/ceiling" \
-  "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tceiling')"
+check "pid 가 죽어도 프로브가 그 런을 도는중으로 보이면 표지는 산다" \
+  "$(backlog_status c1)/$(ls "$PACE/busy" | tr '\n' ' ')" "done/u2.999998 "
 
-# A driver no dispatch job started marks itself in the lane `_direct`: it takes a
-# place under the ceiling and holds no account's lane.
+# A driver no launcher started marks itself in the lane `_direct` and holds no
+# account's lane.
 d_fresh d-direct dr1
 mkdir -p "$PACE/busy"
 printf '%s\n%s\n%s\n' "$MP" "$(fp_of "$MP")" "RD" > "$PACE/busy/_direct.$MP"
@@ -777,12 +850,7 @@ check "직접 띄운 드라이버의 표지는 상태 출력에서 상한에 세
 fleet dispatch u1 >/dev/null 2>&1
 check "직접 띄운 드라이버의 표지 하나는 어느 계정 레인도 점유하지 않는다" "$(backlog_status dr1)" "done"
 check "파견은 직접 띄운 드라이버의 표지를 지우지 않는다" "$(ls "$PACE/busy" | tr '\n' ' ')" "_direct.$MP "
-set_backlog "$(backlog_record dr2)"; rm -rf "$RUNDIR"
-wait_holder >/dev/null 2>&1 & MPD=$!; BG_PIDS="$BG_PIDS $MPD"
-printf '%s\n%s\n%s\n' "$MPD" "$(fp_of "$MPD")" "RE" > "$PACE/busy/u2.$MPD"
-fleet dispatch u1 >/dev/null 2>&1
-check "직접 띄운 드라이버의 표지와 다른 레인의 표지 하나면 lane/ceiling" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tceiling')"
-kill "$MP" "$MPD" 2>/dev/null; wait "$MP" "$MPD" 2>/dev/null
+kill "$MP" 2>/dev/null; wait "$MP" 2>/dev/null
 
 # --- clause window: the input, stage by stage ------------------------------------
 w_case() {
@@ -918,34 +986,33 @@ rm -rf "$WORK/xdg/cc-cmds/run/R2"
 
 # --- two lanes, one head: the claim is locked and the flip is a CAS -----------
 d_fresh d-race r1
-TEST_PROBE_SLEEP=1 fleet dispatch u1 >/dev/null 2>"$WORK/race-u1.err" &
-race_pid=$!
-# The first lane holds the claim lock through its slow probe; the second starts
-# only once that lock is there.
-wait_until [ -d "$PACE/backlog.lock" ]
-fleet dispatch u2 >/dev/null 2>"$WORK/race-u2.err"
-wait "$race_pid" || true
+for l in u1 u2; do
+  TEST_PROBE_SLEEP=1 fleet dispatch "$l" >/dev/null 2>"$WORK/race-$l.err" &
+  eval "race_$l=\$!"
+done
+wait "$race_u1" "$race_u2" 2>/dev/null
+won=$(backlog_field r1 .dispatched_lane); lost=u1; [ "$won" != u1 ] || lost=u2
 check "같은 pending 을 두 레인이 동시에 집어도 run.sh 는 한 번만 돈다" "$(count_lines "$TEST_LOG_DIR/run.log")" "1"
-check "기동한 쪽은 먼저 잠금을 잡은 레인이다" "$(sed -n '1p' "$TEST_LOG_DIR/run.log")" "run --manifest $MANIFEST CLAUDE_CONFIG_DIR=$H1"
+check "기동한 쪽은 레코드에 적힌 레인이다" "$(sed -n '1p' "$TEST_LOG_DIR/run.log")" "run --manifest $MANIFEST CLAUDE_CONFIG_DIR=$HOMEX/.claude-$won"
 check "레코드는 하나이고 done 이다" "$(backlog_status r1 | tr '\n' ' ')" "done "
 check "집은 시각이 레코드에 적힌다" "$(backlog_field r1 .dispatched_at)" "$(iso "$NOW")"
-check "둘째 레인은 pending 이 없다고 끝난다" "$(grep -c 'pending 레코드가 없다' "$WORK/race-u2.err" || true)" "1"
+check "다른 레인은 pending 이 없다고 끝난다" "$(grep -c 'pending 레코드가 없다' "$WORK/race-$lost.err" || true)" "1"
 [ -d "$PACE/backlog.lock" ] && bad "잠금은 파견 뒤 풀려 있다" "backlog.lock 이 남아 있다" || ok "잠금은 파견 뒤 풀려 있다"
 
-# --- Three heads, three lanes at once, the fleet ceiling at two -------------------
+# --- Three heads, three lanes at once, the admission cap at two -------------------
 d_fresh d-ceil q1
 inv_write "$(acct_add_u3)"; usage_write "$(usage_u3)"
-set_backlog "$(backlog_record q1 ".enqueued_at = \"$(iso $(( NOW - 3700 )))\"")" \
-            "$(backlog_record q2 ".enqueued_at = \"$(iso $(( NOW - 3650 )))\"")" \
-            "$(backlog_record q3)"
+set_backlog "$(backlog_record q1 ".enqueued_at = \"$(iso $(( NOW - 3700 )))\" | .manifest_path = \"$(run_manifest Q1)\"")" \
+            "$(backlog_record q2 ".enqueued_at = \"$(iso $(( NOW - 3650 )))\" | .manifest_path = \"$(run_manifest Q2)\"")" \
+            "$(backlog_record q3 ".manifest_path = \"$(run_manifest Q3)\"")"
 for l in u1 u2 u3; do
-  TEST_RUN_SLEEP=12 fleet dispatch "$l" >/dev/null 2>"$WORK/ceil-$l.err" &
+  fleet dispatch "$l" >/dev/null 2>"$WORK/ceil-$l.err" &
   eval "ceil_$l=\$!"
 done
 wait "$ceil_u1" "$ceil_u2" "$ceil_u3" 2>/dev/null
 check "상한: 세 레인이 동시에 파견해도 기동은 둘이다" "$(count_lines "$TEST_LOG_DIR/run.log")" "2"
-check "상한: 레코드 둘이 done, 하나가 pending" "$(jq -r .status "$PACE/backlog.jsonl" | sort | tr '\n' ' ')" "done done pending "
-check "상한: 거부 행은 lane/ceiling 하나다" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tceiling')"
+check "상한: 먼저 선 레코드 둘이 done, 마지막이 pending" "$(backlog_status q1) $(backlog_status q2) $(backlog_status q3)" "done done pending"
+check "상한: 거부 행은 admission/상한 하나다" "$(cut -f3,5,6 "$PACE/refusals.tsv")" "$(printf 'admission\tq3\t상한')"
 check "상한: 끝난 뒤 실행 표지가 남지 않는다" "$(ls "$PACE/busy" 2>/dev/null | count_lines /dev/stdin)" "0"
 
 # A stale lock is a dead holder's: it is broken, not waited on.
@@ -972,9 +1039,9 @@ check "run-id 가 없는 매니페스트 → park manifest-missing" "$(backlog_f
 set_backlog "$(backlog_record p-clock ".authorized_at = \"$(iso $(( NOW - 60 )))\"")"
 fleet dispatch u1 >/dev/null 2>&1
 check "인가가 인큐보다 늦으면 → park clock-incoherent" "$(backlog_field p-clock .park_reason)" "clock-incoherent"
-set_backlog "$(backlog_record p-deadline ".deadline = \"$(iso $(( NOW - 60 )))\"")"
+set_backlog "$(backlog_record p-deadline ".deadline = \"$(iso $(( NOW - 7201 )))\"")"
 fleet dispatch u1 >/dev/null 2>&1
-check "마감이 지났으면 → park deadline-passed" "$(backlog_field p-deadline .park_reason)" "deadline-passed"
+check "인가 때 이미 마감이 지났으면 → park deadline-passed" "$(backlog_field p-deadline .park_reason)" "deadline-passed"
 set_backlog "$(backlog_record p-doc '.doc_sha256 = "0000"')"
 fleet dispatch u1 >/dev/null 2>&1
 check "설계 문서 해시가 다르면 → park doc-changed" "$(backlog_field p-doc .park_reason)" "doc-changed"
@@ -1453,26 +1520,35 @@ case "$verb:$kind" in
     mkdir -p "$rd"
     [ -e "$rd/config-dir" ] || printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$rd/config-dir"
     [ -e "$rd/ledger-path" ] || printf '%s\n' "$led" > "$rd/ledger-path"
-    # What happens while the host prepares the start: the file this names appears.
-    [ -z "${TEST_S_DURING:-}" ] || printf '후속\tother\n세션\tperson-1\n' > "$TEST_S_DURING"
     # A manifest the gate refuses.
     [ "${TEST_S_SNAPFAIL:-}" != "$rid" ] || exit 3
     printf '{"H":"h-%s"}\n' "$rid" ;;
   act:router-shift)
-    # A first shift the gate refuses: no launch row, no end.
-    [ "${TEST_S_REFUSE:-}" != "$rid" ] || exit 3
+    # A first shift the gate refuses: no launch row, no end, and in the ledger
+    # the one row TEST_S_ROW names.
+    if [ "${TEST_S_REFUSE:-}" = "$rid" ]; then
+      [ -z "${TEST_S_ROW:-}" ] || printf '%s\n' "$TEST_S_ROW" >> "$led"
+      exit 3
+    fi
     TEST_S_LEDGER="$led" "$TEST_CLI" -p "/cc-cmds:autopilot-router-shift $man"
     date -u +%FT%TZ > "$rd/done" ;;
 esac
 exit 0
+EOF
+# The watcher of a run the host starts: it also logs the re-entry marker it
+# inherited, which must be none.
+cat > "$SO/watch.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'watch %s\n' "$*" >> "$TEST_LOG_DIR/watch.log"
+printf 'watch REENTRY=%s\n' "${CC_PIPELINE_REENTRY:-}" >> "$TEST_LOG_DIR/watch-env.log"
 EOF
 chmod +x "$SO"/*.sh "$SO/claude"
 export TEST_CLI="$SO/claude" TEST_S_BASE="$WT_MAIN"
 SPR="$WT_MAIN/docs/pipeline-run"; mkdir -p "$SPR"
 s_manifest() {
   # s_manifest <run-id> — a manifest with a home target and the consent row.
-  printf '<!-- cc-run-manifest v1; run-id=%s; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n- `target` | 별칭=infra | 메인 워크트리=%s | 홈=예 | 절단점=머지\n- `재킥오프` | 동의=예\n' \
-    "$1" "$WT" "$WT" > "$SPR/$1.plan.md"
+  printf '<!-- cc-run-manifest v1; run-id=%s; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n**설계 문서 전체 sha256**: %s\n\n- `target` | 별칭=infra | 메인 워크트리=%s | 홈=예 | 절단점=머지\n- `재킥오프` | 동의=예\n' \
+    "$1" "$WT" "$DOC_SHA" "$WT" > "$SPR/$1.plan.md"
 }
 s_opened() {
   # s_opened <source> <follow-up> <home> — a source the host judged `열었음`,
@@ -1520,7 +1596,12 @@ check "후속 기동: 교대 호출 때 host-started·ends-on-done·seat-call �
 check "후속 기동: seat-call 은 게이트가 쓰는 다섯 키다" \
   "$(cut -d= -f1 "$WORK/xdg/cc-cmds/run/SN1/seat-call" | tr '\n' ' ')" "manifest target gate cutpoint surface "
 check "후속 기동: 원천 기록의 기동은 예다" "$(s_rec SA1 기동)" "예"
-check "후속 기동: 백로그를 거치지 않은 런에는 기동 값을 넘기지 않는다" "$(sort -u "$TEST_LOG_DIR/s-launch.log")" "||"
+check "후속 기동: 스냅샷만 기동 값 셋을 받고 교대 호출은 받지 않는다" \
+  "$(LC_ALL=C sort -u "$TEST_LOG_DIR/s-launch.log")" "$(printf 'SN1|%s|사람\n||' "$(iso "$NOW")")"
+check "후속 기동: 기동한 런의 v2 기록은 후속·사람 이고 done 이다" \
+  "$(v2_of SN1 '[.origin, .class, .mode, .source, .status, .dispatched_lane] | join("/")')" "후속/사람/router/SA1/done/u1"
+check "후속 기동: 입장 판정의 허락 행을 남긴다" \
+  "$(awk -F'\t' '$3 == "SN1" { print $2 "/" $4 "/" $5 }' "$PACE/admission.tsv")" "허락/사람/후속"
 check "후속 기동: 이 틱은 백로그를 시작하지 않는다" "$(backlog_status sb1)" "pending"
 check "후속 기동: 감시자를 띄운다" "$(grep -c "^watch .*/SN1 " "$TEST_LOG_DIR/watch.log" || true)" "1"
 check "후속 기동: 원천에 기동 시각과 후속 id 한 줄을 남긴다" \
@@ -1626,21 +1707,27 @@ rm -f "$SPR/SN7.plan.md"
 sfleet u1 >/dev/null 2>&1
 check "후속 기동: 기동하지 못한 틱은 기동 대기를 두고 백로그로 간다" "$(s_rec SA7 기동):$(backlog_status sb7)" "대기:done"
 
-# A follow-up whose manifest the gate refuses stays waiting with nothing left
-# behind, and does not stand before the next one.
+# A follow-up whose manifest the gate refuses goes back to the queue once with
+# nothing left behind, is parked at the second failure, and the follow-up behind
+# it starts in its turn.
 d_fresh d-succ7b sb7b
 s_opened SA7b SN7b "$H1"
 s_opened SB7b SF7b "$H1"
 rm -rf "$WORK/xdg/cc-cmds/run/SN7b" "$SPR/SN7b.md"
 TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
-check "후속 기동: 스냅샷이 거절된 후속은 기동 대기로 남고 흔적이 없다" \
-  "$(s_rec SA7b 기동):$(grep -c '^router-shift SN7b ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SN7b" && ls | tr '\n' ' '):$( [ -e "$SPR/SN7b.md" ] && printf ledger || printf none):$(count_lines "$PACE/successor/SA7b/start.launches")" \
-  "대기:0:config-dir :none:0"
-check "후속 기동: 준비가 실패한 후속 뒤의 후속은 같은 틱에 기동한다" \
-  "$(s_rec SB7b 기동):$(grep -c '^router-shift SF7b ' "$TEST_LOG_DIR/s.log" || true)" "예:1"
+check "후속 기동: 스냅샷이 거절된 후속은 교대도 흔적도 없이 대기열로 돌아간다" \
+  "$(v2_of SN7b '.status + "/" + (.launch_attempts | tostring)'):$(grep -c '^router-shift SN7b ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SN7b" && ls | tr '\n' ' '):$( [ -e "$SPR/SN7b.md" ] && printf ledger || printf none):$(count_lines "$PACE/successor/SA7b/start.launches")" \
+  "pending/1:0:config-dir :none:1"
 printf '# 있던 원장\n' > "$SPR/SN7b.md"
 TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 앞선 기록이 있으면 뒤의 후속은 대기열에 선다" \
+  "$(v2_of SF7b .status):$(s_rec SB7b 기동):$(awk -F'\t' '$3 == "SF7b" { print $2 "/" $12 }' "$PACE/admission.tsv")" "pending:대기:대기/앞선기록"
+TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 두 번째 실패는 보류 launch-failed 다" "$(v2_of SN7b '.status + " " + .park_reason')" "parked launch-failed"
 check "후속 기동: 스냅샷이 거절돼도 전부터 있던 원장은 지우지 않는다" "$(cat "$SPR/SN7b.md" 2>/dev/null)" "# 있던 원장"
+TEST_S_SNAPFAIL=SN7b sfleet u1 >/dev/null 2>&1
+check "후속 기동: 그 뒤의 후속은 대기열에서 차례가 되어 기동한다" \
+  "$(v2_of SF7b .status):$(s_rec SB7b 기동):$(grep -c '^router-shift SF7b ' "$TEST_LOG_DIR/s.log" || true)" "done:예:1"
 
 # A first shift that was refused leaves `기동=예` and no launch row: the next
 # tick starts it again, and two starts are all there are.
@@ -1672,20 +1759,22 @@ sfleet u1 >/dev/null 2>&1
 check "후속 기동: 앞 후속이 두 번 거절됐어도 새로 연 후속은 기동한다" \
   "$(s_rec SA7e 기동):$(grep -c '^router-shift SN7e ' "$TEST_LOG_DIR/s.log" || true)" "예:1"
 
-# A restart reads the claim and the marker again after it prepared, and one
-# whose first shift stopped on an account-failover wait waits for its time.
+# A first shift that stopped on an account-failover wait is a start that stood:
+# its record is done, and the restart waits for the row's time.
 d_fresh d-succ7f sb7f
 s_opened SA7f SN7f "$H1"
 rm -rf "$WORK/xdg/cc-cmds/run/SN7f" "$SPR/SN7f.md"
-TEST_S_REFUSE=SN7f sfleet u1 >/dev/null 2>&1
-s_wait_row() { printf -- '- `계정 이전` | 서수=1 | 좌석 레인=cc | 증거=사용량 | 결과=대기 | 레인=- | 계정=- | 재개 시각=%s | 후보=acct-a:소진 | 기록 시각=%s\n' "$(iso "$1")" "$(iso $(( NOW - 600 )))" >> "$SPR/SN7f.md"; }
-s_wait_row $(( $(date -u +%s) + 3600 ))
+s_wait_row() { printf -- '- `계정 이전` | 서수=1 | 좌석 레인=cc | 증거=사용량 | 결과=대기 | 레인=- | 계정=- | 재개 시각=%s | 후보=acct-a:소진 | 기록 시각=%s\n' "$(iso "$1")" "$(iso $(( NOW - 600 )))"; }
+TEST_S_REFUSE=SN7f TEST_S_ROW=$(s_wait_row $(( $(date -u +%s) + 3600 ))) sfleet u1 >/dev/null 2>&1
+check "후속 기동: 첫 교대가 계정 이전 대기로 멈춘 기록은 done 이고 원장이 남는다" \
+  "$(v2_of SN7f .status):$( [ -e "$SPR/SN7f.md" ] && printf ledger || printf none)" "done:ledger"
 sfleet u1 >/dev/null 2>&1
 check "후속 기동: 계정 이전 대기의 재개 시각 전에는 다시 기동하지 않는다" \
   "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "1:1"
-s_wait_row $(( $(date -u +%s) - 60 ))
-TEST_S_DURING="$PACE/successor/SA7f/commit.1" sfleet u1 >/dev/null 2>&1
-check "후속 기동: 다시 기동하려 준비하는 중에 새 개설 표지가 생기면 기동하지 않는다" \
+s_wait_row $(( $(date -u +%s) - 60 )) >> "$SPR/SN7f.md"
+printf '후속\tother\n세션\tperson-1\n' > "$PACE/successor/SA7f/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "후속 기동: 재개 시각이 지나도 새 개설 표지가 있으면 다시 기동하지 않는다" \
   "$(grep -c '^router-shift SN7f ' "$TEST_LOG_DIR/s.log" || true):$(count_lines "$PACE/successor/SA7f/start.launches")" "1:1"
 rm -f "$PACE/successor/SA7f/commit.1"
 sfleet u1 >/dev/null 2>&1
@@ -1741,19 +1830,310 @@ for s_off in "" on; do
 done
 rm -f "$PACE/successor.off"
 
-# The switch, or a person's newer marker, that appears while the host prepares
-# the start: nothing starts, and no file is left that reads as a started run.
-for s_during in successor.off successor/SAa/commit.1; do
-  d_fresh "d-succ10${s_during##*.}" sba
-  s_opened SAa SNa "$H1"
-  rm -rf "$WORK/xdg/cc-cmds/run/SNa" "$SPR/SNa.md"
-  TEST_S_DURING="$PACE/$s_during" sfleet u1 >/dev/null 2>&1
-  check "후속 기동: 준비 중에 ${s_during##*/} 가 생기면 기동하지 않고 기동 흔적을 지운다" \
-    "$(s_rec SAa 기동):$(grep -c '^snapshot SNa ' "$TEST_LOG_DIR/s.log" || true):$(grep -c '^router-shift SNa ' "$TEST_LOG_DIR/s.log" || true):$(cd "$WORK/xdg/cc-cmds/run/SNa" && ls | tr '\n' ' '):$( [ -e "$SPR/SNa.md" ] && printf ledger || printf none)" \
-    "대기:1:0:config-dir :none"
-done
+# A follow-up the admission refuses stands in the queue. The switch passes it
+# over there, and a person's newer marker parks it; neither starts a run or
+# leaves a run directory.
+d_fresh d-succ10 sba
+s_opened SAa SNa "$H1"
+rm -rf "$WORK/xdg/cc-cmds/run/SNa" "$SPR/SNa.md"
+seats_set XA XB
+sfleet u1 >/dev/null 2>&1
+check "후속 대기열: 자리가 없으면 v2 기록으로 서고 기동 표시는 하지 않는다" \
+  "$(v2_of SNa '.status + "/" + .origin'):$(s_rec SAa 기동):$(backlog_status sba)" "pending/후속:대기:pending"
+seats_set; : > "$PACE/successor.off"
+sfleet u1 >/dev/null 2>"$WORK/succ-10.err"
+check "후속 대기열: successor.off 면 그 기록을 넘기고 다음 머리를 본다" \
+  "$(v2_of SNa .status):$(grep -c '후속 SNa 는 넘긴다' "$WORK/succ-10.err" || true):$(backlog_status sba)" "pending:1:done"
 rm -f "$PACE/successor.off"
+printf '후속\tother\n세션\tperson-1\n' > "$PACE/successor/SAa/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "후속 대기열: 더 새 개설 표지로 대체된 후속은 보류 successor-replaced 다" \
+  "$(v2_of SNa '.status + " " + .park_reason'):$(s_rec SAa 기동):$( [ -e "$WORK/xdg/cc-cmds/run/SNa" ] && printf dir || printf none)" \
+  "parked successor-replaced:대기:none"
 rm -rf "$WORK"/xdg/cc-cmds/run/S[ABCEFN]* "$SPR"
+
+# ===========================================================================
+# ADMISSION — `fleet.sh admit`, the cap state, the seats
+# ===========================================================================
+mkdir -p "$SPR"
+NOW_ADM=$NOW
+measured() { write_state "${1:-유지}" "${2:-1}" "${3:-0.5}" true ${4:+"$4"}; }
+a_fresh() {
+  # a_fresh <name> — every signal measured and normal, an empty queue, free
+  # seats, and a dispatcher that ran a moment ago.
+  NOW=$NOW_ADM
+  fresh_pace "$1"; measured; : > "$PACE/backlog.jsonl"; clear_logs
+  d_mark
+}
+d_mark() { printf '%s\t%s\n' "${1:-$NOW}" "${2:-v2}" > "$PACE/dispatch.mark"; }
+cap_set() {
+  # cap_set <cap> [<seconds since the period began> [<pressure> [<binding>]]]
+  printf '{"schema":"cc-admission-state v1","cap":%s,"period_start":%s,"period_pressure":%s,"period_binding":%s}\n' \
+    "$1" "$(( NOW - ${2:-0} ))" "${3:-false}" "${4:-false}" > "$PACE/admission.json"
+}
+ask() {
+  # ask <run id> [<class> [<origin> [<args>…]]] — one request; a manifest a
+  # dispatcher can start is written for it first.
+  local id="$1" class="${2:-사람}" origin="${3:-즉시}"
+  shift; [ "$#" -eq 0 ] || shift; [ "$#" -eq 0 ] || shift
+  [ -e "$SPR/$id.plan.md" ] || s_manifest "$id"
+  if [ "$origin" = 직접 ]; then
+    fleet admit --origin 직접 --class "$class" --run-id "$id" --home "$H1" 2>>"$WORK/ask.err"
+  else
+    fleet admit --origin "$origin" --class "$class" --run-id "$id" --manifest "$SPR/$id.plan.md" --home "$H1" \
+      --base-commit "$BASE" --doc-sha256 "$DOC_SHA" --deadline 없음 "$@" 2>>"$WORK/ask.err"
+  fi
+}
+a_row() { awk -F'\t' -v r="$1" '$3 == r { l = $2 "/S" $6 "/C" $7 "/" $12 } END { print l }' "$PACE/admission.tsv"; }
+a_put() {
+  # a_put <seconds ago> <run id> — an admission row of that age.
+  [ -s "$PACE/admission.tsv" ] || printf 'cc-fleet-admission v1\n' > "$PACE/admission.tsv"
+  printf '%s\t허락\t%s\t사람\t즉시\t0\t2\t0\t55\t정상\t켜짐\t자리남음\n' "$(iso $(( NOW - $1 )))" "$2" >> "$PACE/admission.tsv"
+}
+cap_of() { jq -r '[.cap, .period_pressure, .period_binding] | map(tostring) | join("/")' "$PACE/admission.json"; }
+T=$(printf '\t')
+
+# --- the cap: two at the start, and its answers ---------------------------------
+a_fresh a-cap
+check "입장: 첫 요청은 허락이고 사유는 상태초기화, 상한은 2 에서 시작한다" \
+  "$(ask A1):$(a_row A1):$(cap_of)" "허락:허락/S0/C2/상태초기화:2/false/false"
+check "입장: 둘째도 허락이다" "$(ask A2):$(a_row A2)" "허락:허락/S1/C2/자리남음"
+check "입장: 셋째는 대기이고 앞선 수와 기록 id 를 답한다" "$(ask A3):$(a_row A3)" "대기${T}0${T}A3:대기/S2/C2/상한"
+check "입장: 대기는 v2 pending 기록 하나로 남는다" \
+  "$(v2_of A3 '[.status, .class, .origin, .mode, .home, .lane, .deadline, .seat_session, (.launch_attempts | tostring)] | join("|")')" \
+  "pending|사람|즉시|router|$H1|-|없음|-|0"
+a_rows=$(count_lines "$PACE/admission.tsv")
+check "입장: 같은 런 id 의 재질문은 같은 답을 주고 기록도 판정 행도 더하지 않는다" \
+  "$(ask A3)|$(ask A1)|$(count_lines "$PACE/backlog.jsonl")|$(count_lines "$PACE/admission.tsv")" "대기${T}0${T}A3|허락|1|$a_rows"
+check "입장: 판정 행은 열두 필드이고 머리줄이 있다" \
+  "$(sed -n '1p' "$PACE/admission.tsv"):$(awk -F'\t' 'NR > 1 { print NF }' "$PACE/admission.tsv" | sort -u)" "cc-fleet-admission v1:12"
+
+# --- the cap over its periods -----------------------------------------------------
+check "상한: 상한 때문에 생긴 대기는 주기에 남는다" "$(cap_of)" "2/false/true"
+NOW=$(( NOW_ADM + 3599 )); measured; d_mark; ask A4 >/dev/null
+check "상한: 주기 안에서는 오르지 않는다" "$(cap_of)" "2/false/true"
+NOW=$(( NOW_ADM + 3600 )); measured; d_mark; ask A5 >/dev/null
+check "상한: 묶였고 압력이 없던 주기가 끝나면 1 오른다" "$(cap_of | cut -d/ -f1,2)" "3/false"
+cap_case() {
+  # cap_case <name> <cap> <pressure> <binding> <want cap> — one judgment after
+  # a period that ended so.
+  a_fresh a-period; cap_set "$2" 3600 "$3" "$4"; ask P1 >/dev/null
+  check "상한: $1" "$(cap_of | cut -d/ -f1)" "$5"
+}
+cap_case "압력이 있던 주기는 절반으로 내린다" 8 true false 4
+cap_case "압력과 묶임이 함께면 오르지 않고 내린다" 6 true true 3
+cap_case "하한 2 아래로 내리지 않는다" 3 true false 2
+cap_case "묶이지 않은 주기는 그대로다" 5 false false 5
+cap_case "상한 8 을 넘지 않는다" 8 false true 8
+cap_case "범위를 벗어난 상태 파일은 2 로 초기화한다" 9 false false 2
+
+# --- signals: pressure and what cannot be measured both hold the limit at two ------
+a_fresh a-press; cap_set 5; measured 제동 1 0.5 brake; ask P2 >/dev/null
+check "신호: 제동 사유 brake 는 압력이고 이번 판정의 상한은 2 다" "$(a_row P2):$(cap_of)" "허락/S0/C2/자리남음:5/true/false"
+a_fresh a-press2; cap_set 5; measured 유지 0.5 0.7; ask P3 >/dev/null
+check "신호: 용량이 소진보다 작으면 압력이다" "$(a_row P3):$(cap_of)" "허락/S0/C2/자리남음:5/true/false"
+a_fresh a-press3; cap_set 5; TEST_SYSCTL_OUT='{ 36.00 30.00 20.00 }
+18' ask P4 >/dev/null
+check "신호: 호스트 부하 비율이 문턱이면 압력이다" "$(a_row P4):$(cap_of)" "허락/S0/C2/자리남음:5/true/false"
+a_fresh a-unk; cap_set 5; rm -f "$PACE/state.json"; ask P5 >/dev/null
+check "신호: 할당량을 재지 못하면 상한 2 로 판정하되 압력은 아니다" "$(a_row P5):$(cap_of)" "허락/S0/C2/자리남음:5/false/false"
+a_fresh a-unk2; cap_set 5; TEST_SYSCTL_RC=1 ask P6 >/dev/null
+check "신호: 호스트 부하를 재지 못해도 상한 2 로 판정한다" "$(a_row P6):$(cap_of)" "허락/S0/C2/자리남음:5/false/false"
+a_fresh a-unk3; cap_set 5; TEST_CENSUS_RC=1 ask P7 >/dev/null
+check "신호: 인구 조사가 없으면 상한 2 로 판정한다" "$(a_row P7):$(cap_of)" "허락/S0/C2/자리남음:5/false/false"
+a_fresh a-meas; cap_set 5; ask P8 >/dev/null
+check "신호: 모두 재면 상태의 상한으로 판정한다" "$(a_row P8)" "허락/S0/C5/자리남음"
+
+# --- seats: the census and the admissions together ---------------------------------
+a_fresh a-seats; cap_set 8
+seats_set W1
+printf '%s\t%s\t-\t-\t-\t-\t-\t-\t-\n' W2 직접작업 W3 할당량대기 W4 CI대기 W5 죽음 >> "$TEST_CENSUS"
+a_put 10 W1; a_put 10 W4; a_put 10 W5; a_put 900 W6; a_put 901 W7
+ask B1 >/dev/null
+check "자리: 일하거나 할당량을 기다리는 런과, 조사에 없거나 죽음으로 읽힌 900초 안의 허락의 합집합이다" "$(a_row B1)" "허락/S5/C8/자리남음"
+# A census older than the hold counts every admission after it, except the
+# asking run's own.
+a_fresh a-self; cap_set 8
+printf 'cc-fleet-census v1\t%s\n' "$(( NOW - 2000 ))" > "$PACE/census.tsv"
+a_put 1000 Y1; a_put 1000 Y2; a_put 2001 Y3
+TEST_CENSUS_RC=1 ask Y1 >/dev/null
+check "자리: 묵은 조사 뒤의 허락은 모두 세되 묻는 런 자신의 허락은 세지 않는다" "$(a_row Y1)" "허락/S1/C2/자리남음"
+
+# --- the switch ----------------------------------------------------------------------
+a_fresh a-off; seats_set XA XB; : > "$PACE/admission.off"
+check "스위치: admission.off 면 자리가 없어도 허락하고 판정 행을 남긴다" \
+  "$(ask F1):$(a_row F1):$(awk -F'\t' '$3 == "F1" { print $11 }' "$PACE/admission.tsv")" "허락:허락/S2/C2/스위치:꺼짐"
+
+# --- the dispatcher's mark -------------------------------------------------------------
+a_fresh a-mark; seats_set XA XB
+rm -f "$PACE/dispatch.mark"
+check "디스패처: 표시가 없으면 즉시는 디스패처없음 으로 허락한다" "$(ask D1):$(a_row D1)" "허락${T}디스패처없음:허락/S2/C2/디스패처없음"
+d_mark $(( NOW - 901 ))
+check "디스패처: 900초보다 낡은 표시도 없는 것과 같다" "$(ask D2)" "허락${T}디스패처없음"
+d_mark "$NOW" -
+check "디스패처: v2 를 띄우지 못하는 사본의 표시도 없는 것과 같다" "$(ask D3)" "허락${T}디스패처없음"
+check "디스패처: 재킥도 같다" "$(ask D4 사람 재킥 --source S0 --successor-base "$WT")" "허락${T}디스패처없음"
+check "디스패처: 후속은 표시가 없어도 기다린다" "$(ask D5 사람 후속 --source S0 --successor-base "$WT")" "대기${T}0${T}D5"
+check "디스패처: 직접은 기다리라는 답만 받고 기록을 남기지 않는다" "$(ask D6 사람 직접):$(v2_of D6 .status)" "대기${T}1${T}-:"
+d_mark $(( NOW - 900 ))
+check "디스패처: 900초 된 표시는 아직 새것이라 대기열에 선다" "$(ask D7)" "대기${T}1${T}D7"
+rm -f "$PACE/dispatch.mark"
+check "디스패처: 선 뒤에 디스패처가 사라지면 재질문이 기록을 거두고 허락한다" "$(ask D7):$(v2_of D7 .status)" "허락${T}디스패처없음:done"
+
+# --- arguments and exit codes ------------------------------------------------------------
+a_fresh a-args
+rc_of() { "$@" >/dev/null 2>&1; printf '%s' "$?"; }
+check "인자: 등급·출처·홈·재킥의 원천이 틀리면 2 다" \
+  "$(rc_of ask E1 무인) $(rc_of ask E1 사람 아무 ) $(rc_of ask E1 사람 재킥) $(rc_of ask E1 사람 후속 --source a --successor-base b --seat-session c) $(rc_of ask E1 사람 즉시 --deadline 내일) $(rc_of fleet admit --origin 직접 --class 사람 --run-id E1 --home rel) $(rc_of fleet admit --origin)" \
+  "2 2 2 2 2 2 2"
+check "인자: 거절된 요청은 아무것도 쓰지 않는다" "$( [ -e "$PACE/admission.tsv" ] && printf 있다 || printf 없다)" "없다"
+seats_set XA XB; ask E2 >/dev/null
+jq -c '.status = "parked" | .park_reason = "wait-expired"' "$PACE/backlog.jsonl" > "$PACE/b.new" && mv "$PACE/b.new" "$PACE/backlog.jsonl"
+check "종료 코드: 보류된 기록의 런은 2 다" "$(rc_of ask E2)" "2"
+a_fresh a-wfail; mkdir "$PACE/admission.tsv"
+check "종료 코드: 판정을 기록하지 못하면 1 이고 허락하지 않는다" "$(ask E3; printf '%s' "$?")" "1"
+a_fresh a-lock; mkdir "$PACE/backlog.lock"
+printf '%s\n' "$$" > "$PACE/backlog.lock/pid"
+check "종료 코드: 대기열 락을 잡지 못하면 3 이다" "$(rc_of ask E4)" "3"
+rm -rf "$PACE/backlog.lock"
+
+# --- the log moves aside once --------------------------------------------------------------
+a_fresh a-rot; a_put 10 G1
+awk 'BEGIN { p = sprintf("%220s", ""); for (i = 0; i < 40000; i++) print "x\tx\tx\tx\tx\tx\tx\tx\tx\tx\tx\tx" p }' >> "$PACE/admission.tsv"
+ask G2 >/dev/null
+check "판정 기록: 커진 파일은 .1 로 옮기고 새 파일은 머리줄부터 시작한다" \
+  "$( [ -s "$PACE/admission.tsv.1" ] && printf 있다 || printf 없다):$(count_lines "$PACE/admission.tsv"):$(sed -n '1p' "$PACE/admission.tsv")" \
+  "있다:2:cc-fleet-admission v1"
+check "판정 기록: 옮긴 파일의 허락도 자리로 센다" "$(ask G3 >/dev/null; a_row G3)" "대기/S2/C2/상한"
+
+# --- a slow census holds nobody up -----------------------------------------------------------
+a_fresh a-slow; cap_set 5
+printf 'cc-fleet-census v1\t%s\n' "$(( NOW - 400 ))" > "$PACE/census.tsv"
+s_manifest H1
+TEST_CENSUS_HOLD="$WORK/census.release" ask H1 > "$WORK/slow-1.out" & SLOWP=$!; BG_PIDS="$BG_PIDS $SLOWP"
+census_begun() { [ -s "$TEST_LOG_DIR/census.log" ]; }
+wait_until census_begun
+slow_2=$(ask H2)
+check "느린 조사: 다른 프로세스가 조사하는 동안 둘째 요청은 기다리지 않고 묵은 캐시로 상한 2 판정을 받는다" \
+  "$slow_2:$(a_row H2):$(count_lines "$WORK/slow-1.out"):$(count_lines "$TEST_LOG_DIR/census.log")" "허락:허락/S0/C2/자리남음:0:1"
+: > "$WORK/census.release"; wait "$SLOWP"
+check "느린 조사: 조사하던 요청은 새 캐시로 판정한다" "$(cat "$WORK/slow-1.out"):$(a_row H1)" "허락:허락/S1/C5/자리남음"
+
+# ===========================================================================
+# QUEUE — a person's record from the queue to its end
+# ===========================================================================
+q_shifts() { { grep '^router-shift ' "$TEST_LOG_DIR/s.log" 2>/dev/null || true; } | cut -d' ' -f2 | tr '\n' ' '; }
+q_rec() {
+  # q_rec <run id> [<jq>] — a pending v2 record a seat queued, written as it
+  # stands in the file.
+  s_manifest "$1"
+  jq -nc --arg id "$1" --arg at "$(iso $(( NOW - 60 )))" --arg b "$BASE" --arg d "$DOC_SHA" --arg m "$SPR/$1.plan.md" --arg h "$H1" '
+    {schema: "cc-pace-backlog v2", id: $id, enqueued_at: $at, authorized_at: $at, deadline: "없음", base_commit: $b,
+     doc_sha256: $d, manifest_path: $m, mode: "router", class: "사람", origin: "즉시", home: $h, lane: "-", source: "-",
+     successor_base: "-", seat_session: "-", launch_attempts: 0, status: "pending", park_reason: null}'"${2:+ | $2}" >> "$PACE/backlog.jsonl"
+}
+
+# --- the order: class, then the time it was queued ------------------------------------------------
+a_fresh a-order; seats_set XA XB
+set_backlog "$(backlog_record v1first)"
+q_ans="$(ask O1)"
+NOW=$(( NOW_ADM + 10 )); q_ans="$q_ans|$(ask O2)"
+NOW=$(( NOW_ADM + 20 )); q_ans="$q_ans|$(ask O3 급함 즉시 --seat-session seat-o3)"; measured
+check "대기열: 급함은 사람보다 앞, 같은 등급은 온 차례이고 무인은 뒤다" "$q_ans" "대기${T}0${T}O1|대기${T}1${T}O2|대기${T}0${T}O3"
+seats_set
+sfleet u1 >/dev/null 2>"$WORK/q-1.err"
+sfleet cc >/dev/null 2>"$WORK/q-2.err"
+check "대기열: 틱마다 머리 하나를 기동하고, 부적격 레인의 틱도 사람의 기록은 기동한다" "$(q_shifts)" "O3 O1 "
+check "대기열: 기동한 기록은 done 이고 남은 것은 pending 이다" "$(v2_of O3 .status) $(v2_of O1 .status) $(v2_of O2 .status) $(backlog_status v1first)" "done done pending pending"
+sfleet u1 >/dev/null 2>&1
+check "대기열: 자리가 다시 차면 다음 머리는 admission/상한 으로 남는다" \
+  "$(v2_of O2 '.status + "/" + .last_refusal_clause'):$(cut -f3,5,6 "$PACE/refusals.tsv")" "pending/admission:$(printf 'admission\tO2\t상한')"
+check "대기열: 스냅샷이 인가 시각과 등급을 받는다" "$(sed -n '1p' "$TEST_LOG_DIR/s-launch.log")" "O3|$(iso $(( NOW_ADM + 20 )))|급함"
+check "대기열: 게이트 호출은 모두 @admitted 표지를 단다" \
+  "$(sed -n 's/^[a-z-]* O3 .* REENTRY=\([^ ]*\) .*/\1/p' "$TEST_LOG_DIR/s.log" | sort -u)" "O3@admitted"
+check "대기열: 좌석 세션이 있으면 런 디렉터리에 적고, 없으면 적지 않는다" \
+  "$(cat "$WORK/xdg/cc-cmds/run/O3/seat-session" 2>/dev/null):$( [ -e "$WORK/xdg/cc-cmds/run/O1/seat-session" ] && printf 있다 || printf 없다)" "seat-o3:없다"
+check "대기열: 실행기가 띄운 감시자는 재진입 표지를 물려받지 않는다" "$(sort -u "$TEST_LOG_DIR/watch-env.log")" "watch REENTRY="
+check "대기열: 끝난 기록의 재진입 잠금이 남지 않는다" "$(ls "$PACE/reentry" 2>/dev/null | count_lines /dev/stdin)" "0"
+
+# --- failures ----------------------------------------------------------------------------------------
+a_fresh a-fail; q_rec J1
+TEST_S_REFUSE=J1 sfleet u1 >/dev/null 2>&1
+check "대기열: 교대가 뜨지 않은 첫 실패는 pending 으로 돌아가고 기동 흔적을 지운다" \
+  "$(v2_of J1 '.status + "/" + (.launch_attempts | tostring)'):$(cd "$WORK/xdg/cc-cmds/run/J1" && ls | grep -c -e host-started -e ends-on-done -e seat-call -e ledger-path || true)" "pending/1:0"
+TEST_S_REFUSE=J1 sfleet u1 >/dev/null 2>&1
+check "대기열: 두 번째 실패는 보류 launch-failed 다" "$(v2_of J1 '.status + " " + .park_reason')" "parked launch-failed"
+a_fresh a-park
+q_rec K1 ".enqueued_at = \"$(iso $(( NOW - 259201 )))\" | .authorized_at = .enqueued_at"
+sfleet u1 >/dev/null 2>&1
+check "대기열: 72시간을 넘긴 기록은 보류 wait-expired 다" "$(v2_of K1 '.status + " " + .park_reason')" "parked wait-expired"
+q_rec K2 ".authorized_at = \"$(iso $(( NOW - 7200 )))\" | .deadline = \"$(iso $(( NOW - 7201 )))\""
+sfleet u1 >/dev/null 2>&1
+check "대기열: 인가 때 이미 지난 마감은 보류 deadline-passed 다" "$(v2_of K2 '.status + " " + .park_reason')" "parked deadline-passed"
+q_rec K3 ".authorized_at = \"$(iso $(( NOW - 7200 )))\" | .deadline = \"$(iso $(( NOW - 3600 )))\""
+sfleet u1 >/dev/null 2>&1
+check "대기열: 기다리는 동안 지난 마감은 보류하지 않고 기동한다" "$(v2_of K3 .status)" "done"
+
+# --- a launcher that died ----------------------------------------------------------------------------------
+a_fresh a-reclaim; seats_set XA XB
+q_rec L1 ".status = \"dispatched\" | .dispatched_lane = \"u1\" | .dispatched_at = \"$(iso $(( NOW - 901 )))\""
+q_rec L2 ".status = \"dispatched\" | .dispatched_lane = \"u1\" | .dispatched_at = \"$(iso $(( NOW - 900 )))\""
+q_rec L3 ".status = \"dispatched\" | .dispatched_lane = \"u1\" | .dispatched_at = \"$(iso $(( NOW - 901 )))\""
+mkdir -p "$WORK/xdg/cc-cmds/run/L3"; printf '%s\n' "$SPR/L3.md" > "$WORK/xdg/cc-cmds/run/L3/ledger-path"
+printf -- '- `교대 기동` | 서수=1\n' > "$SPR/L3.md"
+sfleet u1 >/dev/null 2>&1
+check "되돌림: 900초를 넘긴 dispatched 는 실패 하나를 더해 pending 이 되고, 900초는 그대로이며, 교대가 떴던 것은 done 이다" \
+  "$(v2_of L1 '.status + "/" + (.launch_attempts | tostring)') $(v2_of L2 .status) $(v2_of L3 .status)" "pending/1 dispatched done"
+
+# --- an old copy, and a host that cannot detach ----------------------------------------------------------------
+a_fresh a-old; q_rec N1
+printf '{"version":"3.0.0"}\n' > "$WORK/old-plugin.json"
+FLEET_PLUGIN_JSON="$WORK/old-plugin.json" sfleet u1 >/dev/null 2>&1
+check "옛 사본: 마감을 기동부터 세지 못하는 사본은 기동하지 않고 표시도 - 로 남긴다" \
+  "$(v2_of N1 .status):$(a_row N1):$(cut -f2 "$PACE/dispatch.mark")" "pending:대기/S0/C2/옛사본:-"
+NB="$WORK/bin-nodetach"; mkdir -p "$NB"
+( IFS=:; for d in $PATH; do case "$d" in /*) ln -s "$d"/* "$NB/" 2>/dev/null ;; esac; done )
+rm -f "$NB"/perl* "$NB"/python*
+a_fresh a-attached; q_rec N2
+PATH="$NB" sfleet u1 >/dev/null 2>"$WORK/attached.err"
+check "전경 기동: 떼어 낼 도구가 없으면 그 작업의 전경에서 돌리고 판정 행에 남긴다" \
+  "$(v2_of N2 .status):$(a_row N2 | sed 's|.*/||'):$(q_shifts)" "done:전경기동:N2 "
+
+# --- the launcher outlives the job's process group -----------------------------------------------------------------
+a_fresh a-group; set_backlog "$(backlog_record z1 ".manifest_path = \"$(run_manifest Z1)\"")"
+cat > "$WORK/group.sh" <<'EOF'
+#!/usr/bin/env bash
+# Runs its arguments as the leader of a new process group and prints its pid.
+exec perl -e 'setpgrp(0, 0); open(F, ">", shift) or die; print F "$$\n"; close F; exec @ARGV or die' "$@"
+EOF
+FLEET_BASH=("$WORK/group.sh" "$WORK/group.pid" bash)
+chmod +x "$WORK/group.sh"
+TEST_RUN_HOLD="$WORK/group.release" FLEET_NO_SETTLE=1 fleet dispatch u1 >/dev/null 2>"$WORK/group.err"
+FLEET_BASH=(bash)
+z_begun() { [ -s "$TEST_LOG_DIR/run.log" ]; }
+wait_until z_begun
+# What launchd does when a job ends: everything left in its group is ended.
+kill -TERM -- "-$(cat "$WORK/group.pid")" 2>/dev/null
+z_mark=$(ls "$PACE/busy" 2>/dev/null); z_pid=${z_mark##*.}
+check "떼어 내기: 작업의 프로세스 그룹을 정리해도 실행기와 그 표지가 남는다" \
+  "$(kill -0 "$z_pid" 2>/dev/null && printf 산다):$(sed -n '1p' "$PACE/busy/$z_mark" 2>/dev/null):$(sed -n '3p' "$PACE/busy/$z_mark" 2>/dev/null):$(backlog_status z1)" "산다:$z_pid:Z1:dispatched"
+: > "$WORK/group.release"
+fleet_settle "$WORK/group.err" 2>/dev/null
+check "떼어 내기: 그 실행기가 런을 끝까지 돌리고 표지를 지운다" "$(backlog_status z1):$(ls "$PACE/busy" | tr '\n' ' ')" "done:"
+
+# --- throughput ------------------------------------------------------------------------------------------------------
+t_run() {
+  # t_run <run id> <done stamp> <end class>
+  local rd="$WORK/xdg/cc-cmds/run/$1"
+  mkdir -p "$rd"; printf '%s\n' "$2" > "$rd/done"; printf '%s\n' "$SPR/$1.md" > "$rd/ledger-path"
+  printf -- '- `자율 승인` | 스코프=run | 결정=종료 | 재킥 원인=- | 종료 부류=%s\n' "$3" > "$SPR/$1.md"
+}
+t_run T1 2020-01-01T00:00:00Z 완료; t_run T2 2020-01-01T01:00:00Z 중단; t_run T3 2020-01-01T02:00:00Z 완료
+check "처리량: 구간 안에서 완료로 끝난 런만 세고 시간당 수를 낸다" \
+  "$(fleet throughput --since 1577836800 --until 1577844000)" "1${T}2.00${T}0.5000"
+check "처리량: 구간이 뒤집히면 2 다" "$(rc_of fleet throughput --since 2 --until 1)" "2"
+NOW=$NOW_ADM
+rm -rf "$WORK"/xdg/cc-cmds/run/[A-Z][0-9] "$SPR"
 
 # --- usage ----------------------------------------------------------------------
 fresh_pace d-usage
@@ -1897,7 +2277,6 @@ l_fresh() {
   # l_fresh <name> <head-id> [<usage-filter>] — d_fresh 에 대여 등록 인벤토리, 열린 결정, 차용 없음.
   d_fresh "$1" "$2"; inv_write "$LEND_INV"; lend_use "${3:-}"; borrow_none
 }
-mark() { mkdir -p "$PACE/busy"; printf '%s\n%s\n%s\n' "$2" "$(fp_of "$2")" "$3" > "$PACE/busy/$1.$2"; }
 
 # --- labels: install and the end of enrolment -----------------------------------
 fresh_pace l-agent; agent_reset
@@ -2044,25 +2423,32 @@ l_fresh d-l-driver2 ld2 '.accounts[0].windows.five_hour.utilization = 0.19'
 fleet dispatch cc >/dev/null 2>&1
 check "(ii) 드라이버 예약을 세고도 5000 아래면 기동한다" "$(backlog_status ld2)" "done"
 
-# --- markers: the ceiling is the u lanes', the lending lane holds one run ----------------
+# --- the cap is not the lending lane's; that lane holds one run --------------------------
 l_fresh d-l-ceil lc1
-wait_holder >/dev/null 2>&1 & MP1=$!; wait_holder >/dev/null 2>&1 & MP2=$!; BG_PIDS="$BG_PIDS $MP1 $MP2"
-mark u1 "$MP1" RA; mark u2 "$MP2" RB
+seats_set RA RB
 fleet dispatch cc >/dev/null 2>&1
-check "상한 면제: u 레인 둘이 살아 있어도 열린 cc 레인은 기동한다" "$(backlog_status lc1)" "done"
+check "상한 면제: 자리가 다 차도 열린 cc 레인은 기동한다" "$(backlog_status lc1)" "done"
+check "상한 면제: 그 기동은 면제허락 행으로 남는다" \
+  "$(awk -F'\t' '$3 == "R1" { print $2 "/" $4 "/" $5 "/" $12 }' "$PACE/admission.tsv")" "면제허락/무인/대여/대여면제"
 inv_write "$LEND_INV | $(acct_add_u3)"; lend_use "$(usage_u3)"
-set_backlog "$(backlog_record lc2)"
+set_backlog "$(backlog_record lc2 ".manifest_path = \"$(run_manifest Q4)\"")"
 fleet dispatch u3 >/dev/null 2>&1
-check "상한 면제: 같은 때 u 셋째는 lane/ceiling" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\tceiling')"
-rm -f "$PACE/busy/u2.$MP2"; mark cc "$MP2" RC
-: > "$PACE/refusals.tsv"
+check "상한 면제: 같은 때 u 레인의 런은 admission/상한" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'admission\t상한')"
+seats_set RA
 fleet dispatch u3 >/dev/null 2>&1
-check "E1: cc 표지는 u 레인의 상한에 세지 않는다 (u 하나 + cc 하나 → 기동)" "$(backlog_status lc2)" "done"
-set_backlog "$(backlog_record lc3)"; rm -rf "$RUNDIR"
+check "상한 면제: 면제로 뜬 런도 자리로 세어 둘이면 다음 런은 기다린다" "$(backlog_status lc2)" "pending"
+seats_set
+fleet dispatch u3 >/dev/null 2>&1
+check "상한 면제: 면제로 뜬 런 하나뿐이면 u 레인의 런은 기동한다" "$(backlog_status lc2)" "done"
+set_backlog "$(backlog_record lc3)"; rm -rf "$RUNDIR"; : > "$PACE/refusals.tsv"
+printf 'RC\t도는중\t1\t%s\n' "$H_CC" > "$TEST_PROBE_OUT"
 fleet dispatch cc >/dev/null 2>&1
-check "E1: 자기 표지만 있는 cc 레인은 같은 레인 둘째 런을 lane/occupied 로 거부한다" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\toccupied')"
+check "cc 레인에 도는 런이 있으면 같은 레인 둘째 런은 lane/occupied 로 거부한다" "$(cut -f3,6 "$PACE/refusals.tsv")" "$(printf 'lane\toccupied')"
+: > "$TEST_PROBE_OUT"
 
 # --- E4: status splits the lending lane's markers ------------------------------------------
+wait_holder >/dev/null 2>&1 & MP1=$!; wait_holder >/dev/null 2>&1 & MP2=$!; BG_PIDS="$BG_PIDS $MP1 $MP2"
+mark u1 "$MP1" RA; mark cc "$MP2" RC
 fleet agent status > "$WORK/l-status.out" 2>/dev/null
 check "E4: 상한 줄은 대여 레인을 뺀 수다" "$(grep -c '^살아 있는 실행 표지: 1 / 상한 2$' "$WORK/l-status.out" || true)" "1"
 check "E4: cc 레인 줄이 따로 찍힌다" "$(grep -c '^cc 레인 살아 있는 실행 표지: 1 / 점유 상한 1$' "$WORK/l-status.out" || true)" "1"
@@ -2093,11 +2479,10 @@ check "기록 없는 새 머리는 cc 레인이 받고 fleet-lane 을 남긴다"
 rm -rf "$RUNDIR"
 
 # --- (iii) the pin is written on the dispatch path only -------------------------------------
-fn_body() { awk -v fn="$2" '$0 ~ "^" fn "\\(\\) *\\{" { on = 1 } on { print } on && /^}/ { exit }' "$1"; }
 check "(iii) fleet-lane 을 쓰는 자리는 하나다" "$(grep -c 'fleet_write_atomic "\$run_dir/fleet-lane"' "$ORCH/fleet.sh" || true)" "1"
 check "(iii) 그 자리는 공유 실행 함수 fleet_run_record 안이다" "$(fn_body "$ORCH/fleet.sh" fleet_run_record | grep -c 'fleet_write_atomic "\$run_dir/fleet-lane"' || true)" "1"
-check "(iii) fleet_dispatch 와 repair-run 은 그 함수로 런을 돌린다" \
-  "$(fn_body "$ORCH/fleet.sh" fleet_dispatch | grep -c '^ *fleet_run_record ' || true)/$(fn_body "$ORCH/fleet.sh" fleet_repair_run | grep -c '^ *fleet_run_record ' || true)" "2/1"
+check "(iii) 그 함수를 부르는 자리는 실행기 하나다" \
+  "$(grep -c '^ *fleet_run_record ' "$ORCH/fleet.sh" || true)/$(fn_body "$ORCH/fleet.sh" fleet_launch_fixed | grep -c '^ *fleet_run_record ' || true)" "1/1"
 check "(iii) fleet_start_watch 는 fleet-lane 을 쓰지 않는다" "$(fn_body "$ORCH/fleet.sh" fleet_start_watch | grep -c 'fleet-lane' || true)" "0"
 check "(iii) 부팅 재진입 경로는 fleet-lane 을 쓰지 않는다" \
   "$(for f in $(grep -oE '^fleet_reentry_[a-z_]+' "$ORCH/fleet.sh" | sort -u); do fn_body "$ORCH/fleet.sh" "$f"; done | grep -c 'fleet-lane' || true)" "0"
@@ -2324,7 +2709,7 @@ check "죽은 pid 의 master.lock 은 그 라운드에 깨지고 판독이 다�
 [ -d "$PACE/master.lock" ] && bad "라운드가 끝나면 master.lock 이 남지 않는다" "남아 있다" || ok "라운드가 끝나면 master.lock 이 남지 않는다"
 
 # ===========================================================================
-# REPAIR ADMISSION — the repair run's own seat, beside the ceiling
+# REPAIR ADMISSION — the repair run's own seat, beside the admission cap
 # ===========================================================================
 r_fresh() {
   # r_fresh <name> [only] — one rendered pending repair record for E1; with
@@ -2335,8 +2720,7 @@ r_fresh() {
   fi
 }
 r_fresh r-ceil
-wait_holder >/dev/null 2>&1 & RP1=$!; wait_holder >/dev/null 2>&1 & RP2=$!; BG_PIDS="$BG_PIDS $RP1 $RP2"
-mark u1 "$RP1" X1; mark u2 "$RP2" X2
+seats_set X1 X2
 fleet dispatch u1 >/dev/null 2>&1
 check "상한이 찬 함대에서도 수리 레코드는 자기 자리로 기동한다" "$(backlog_field "mr-$E1" '.status + "/" + .dispatched_lane')" "done/u1"
 check "기동한 것은 수리 매니페스트의 런 하나다" \
@@ -2346,11 +2730,12 @@ check "기동 값: 수리 런은 기동 기록이 없는 런으로 넘겨진다"
   "$(grep '^run ' "$TEST_LOG_DIR/launch.log")" "run rr-$E1||없음"
 check "기동 값: 수리 런을 준비하는 게이트 호출도 기동 기록이 없는 런으로 넘겨받는다" \
   "$(grep '^gate ' "$TEST_LOG_DIR/launch.log" | LC_ALL=C sort -u)" "gate rr-$E1||없음"
-check "수리 런의 표지는 넷째·다섯째 줄에 종류와 기다리는 잡의 pid 를 싣는다" \
-  "$(grep " rr-$E1 " "$TEST_LOG_DIR/marks.log" | sed 's/^u1\.[0-9][0-9]* /u1.<pid> /; s/ [0-9][0-9]* $/ <job> /')" \
-  "u1.<pid> yes rr-$E1 master-repair <job> "
-check "끝나면 수리 표지가 남지 않는다" "$(ls "$PACE/busy" | tr '\n' ' ')" "u1.$RP1 u2.$RP2 "
-kill "$RP1" "$RP2" 2>/dev/null; wait "$RP1" "$RP2" 2>/dev/null
+check "수리 런의 표지는 넷째·다섯째 줄에 종류와 실행기 자신의 pid 를 싣는다" \
+  "$(grep " rr-$E1 " "$TEST_LOG_DIR/marks.log" | awk '{ split($1, a, "."); print a[1], $2, $3, $4, ($5 == a[2]) ? "자기" : "남" }' | tail -1)" \
+  "u1 yes rr-$E1 master-repair 자기"
+check "수리 런도 면제허락 행으로 자리를 남긴다" \
+  "$(awk -F'\t' -v r="rr-$E1" '$3 == r { print $2 "/" $5 "/" $12 }' "$PACE/admission.tsv")" "면제허락/복구/복구자리"
+check "끝나면 수리 표지가 남지 않는다" "$(ls "$PACE/busy" | tr '\n' ' ')" ""
 
 r_fresh r-seat only
 wait_holder >/dev/null 2>&1 & RP3=$!; BG_PIDS="$BG_PIDS $RP3"
@@ -2382,26 +2767,24 @@ backlog_lock_take() { mkdir "$PACE/backlog.lock" 2>/dev/null; }
 EA=aaaaaaaaaaa1; EB=bbbbbbbbbbb2; EX=ccccccccccc3
 run_started() { [ "$(count_lines "$TEST_LOG_DIR/run.log")" != 0 ]; }
 rec_there() { [ -n "$(backlog_field "mr-$E1" .status 2>/dev/null)" ]; }
-fx_procs() { pgrep -f "$FX/fleet.sh (master-watch|repair-run)" | count_lines /dev/stdin; }
+fx_procs() { pgrep -f "$FX/fleet.sh (master-watch|repair-run|launch-exec)" | count_lines /dev/stdin; }
+fx_quiet() { [ "$(fx_procs)" = 0 ]; }
 r_dispatched() { [ "$(backlog_status "mr-$1")" = dispatched ] || [ "$(backlog_status "mr-$1")" = done ]; }
 
-# Two live runs fill the ceiling; two repair records: the first takes the
-# repair seat, the second is refused while the first runs.
-m_fresh r-two; set_backlog
-wait_holder >/dev/null 2>&1 & RP4=$!; wait_holder >/dev/null 2>&1 & RP5=$!; BG_PIDS="$BG_PIDS $RP4 $RP5"
-mark u1 "$RP4" X1; mark u2 "$RP5" X2
+# Two live runs fill the cap; two repair records: the first takes the repair
+# seat, the second is refused while the first runs.
+m_fresh r-two; set_backlog; seats_set X1 X2
 repair_append "$EA"; repair_append "$EB"
 TEST_REPAIR_RUN_SLEEP=4 fleet dispatch u1 >/dev/null 2>"$WORK/r-two-u1.err" &
 r2_u1=$!; BG_PIDS="$BG_PIDS $r2_u1"
 wait_until r_dispatched "$EA"
-fleet dispatch u2 >/dev/null 2>"$WORK/r-two-u2.err"
+FLEET_NO_SETTLE=1 fleet dispatch u2 >/dev/null 2>"$WORK/r-two-u2.err"
 check "상한이 찬 함대에서 첫 수리 레코드는 dispatched" "$(backlog_field "mr-$EA" '.status + "/" + .dispatched_lane')" "dispatched/u1"
 check "같은 때 둘째 수리 레코드는 repair-seat 거부 행을 남기고 pending 이다" \
   "$(awk -F'\t' -v id="mr-$EB" '$3 == "repair-seat" && $5 == id { n++ } END { print (n > 0) ? "있다" : "없다" }' "$PACE/refusals.tsv")/$(backlog_status "mr-$EB")" "있다/pending"
 wait "$r2_u1"
 check "첫 수리 런은 끝나 done 이고 둘째는 그동안 뜨지 않았다" \
   "$(backlog_status "mr-$EA")/$(grep -c "rr-$EB" "$TEST_LOG_DIR/run.log" || true)" "done/0"
-kill "$RP4" "$RP5" 2>/dev/null; wait "$RP4" "$RP5" 2>/dev/null
 
 r_fresh r-window only; usage_write '.accounts[1].windows.five_hour.utilization = 0.80'
 fleet dispatch u1 >/dev/null 2>&1
@@ -2438,7 +2821,8 @@ check "수리 사건 행이 없는 매니페스트의 수리 레코드는 park r
 
 # --- the observer child: a repair run while every lane's own run is going ---------
 # Both lanes hold a run; a repair record appended meanwhile is taken by one of
-# their observer children, and the repair run outlives both lane runs.
+# their observer children, and the repair run outlives both lane runs and the
+# launchers that held them.
 m_fresh r-both; gh_green "$TIP1"; m_manifest "$WORK/M2.plan.md" M2
 set_backlog "$(backlog_record m1 ".manifest_path = \"$MMAN\"")" "$(backlog_record m2 ".manifest_path = \"$WORK/M2.plan.md\"")"
 for l in u1 u2; do
@@ -2450,16 +2834,12 @@ wait_until runs_two
 repair_append "$EX"
 wait_until r_dispatched "$EX"
 check "두 레인이 모두 런을 쥔 동안 덧붙인 수리 레코드는 몇 회차 안에 dispatched 다" "$(r_dispatched "$EX" && echo 예 || echo 아니오)" "예"
-rl=$(backlog_field "mr-$EX" .dispatched_lane)
-other=u1; [ "$rl" != u1 ] || other=u2
-eval "wait \"\$rb_$rl\""
-check "수리 런을 띄운 잡은 자기 런이 끝난 뒤에도 수리 런이 끝날 때까지 남는다 — 그 잡이 끝난 때 레코드는 done" \
-  "$(backlog_status "mr-$EX")" "done"
-eval "wait \"\$rb_$other\""
-check "두 레인의 런과 수리 런이 한 번씩 돈다" \
-  "$(backlog_status m1)/$(backlog_status m2)/$(grep -c "run --manifest $TEST_REPAIR_DIR/rr-$EX.plan.md" "$TEST_LOG_DIR/run.log" || true)" "done/done/1"
-check "잡이 끝나면 master-watch·repair-run 프로세스가 남지 않는다" "$(fx_procs)" "0"
-check "잡이 끝나면 실행 표지와 관측 자식의 자리가 남지 않는다" "$(ls "$PACE/busy" 2>/dev/null | count_lines /dev/stdin)/$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0/0"
+wait "$rb_u1" "$rb_u2"
+wait_until fx_quiet
+check "두 레인의 런과 수리 런이 한 번씩 끝까지 돈다" \
+  "$(backlog_status m1)/$(backlog_status m2)/$(backlog_status "mr-$EX")/$(grep -c "run --manifest $TEST_REPAIR_DIR/rr-$EX.plan.md" "$TEST_LOG_DIR/run.log" || true)" "done/done/done/1"
+check "런이 끝나면 master-watch·repair-run·실행기 프로세스가 남지 않는다" "$(fx_procs)" "0"
+check "런이 끝나면 실행 표지와 관측 자식의 자리가 남지 않는다" "$(ls "$PACE/busy" 2>/dev/null | count_lines /dev/stdin)/$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0/0"
 
 # The base breaking while one lane runs: the observer child's own reading
 # enqueues the record, and an idle lane's tick races the child for it.
@@ -2472,6 +2852,7 @@ wait_until rec_there
 TEST_RUN_SLEEP=5 fleet dispatch u2 >/dev/null 2>"$WORK/r-race-u2.err" &
 rr_u2=$!; BG_PIDS="$BG_PIDS $rr_u2"
 wait "$rr_u1" "$rr_u2"
+wait_until fx_quiet
 check "쉬는 레인의 틱과 관측 자식이 함께 집어도 수리 런은 한 번 돈다" \
   "$(grep -c "run --manifest $TEST_REPAIR_DIR/rr-$E1.plan.md" "$TEST_LOG_DIR/run.log" || true)/$(backlog_status "mr-$E1")" "1/done"
 check "경합 뒤에도 프로세스가 남지 않는다" "$(fx_procs)" "0"
@@ -2503,6 +2884,7 @@ r5_sample() {
 wait_until r5_sample
 : > "$WORK/r5.release"
 wait "$r5_u1" "$r5_u2"
+wait_until fx_quiet
 [ "$n_seen" -ge 3 ] && ok "관측 자식이 도는 동안 observed_at 이 두 번 이상 바뀐다 ($n_seen 가지)" \
   || bad "관측 자식이 도는 동안 observed_at 이 두 번 이상 바뀐다" "값 $n_seen 가지"
 [ "$holders" -le 1 ] && ok "master.lock 의 보유자는 언제나 하나 이하다" || bad "master.lock 의 보유자는 언제나 하나 이하다" "$holders"
@@ -2512,7 +2894,8 @@ check "런이 끝나면 master-watch 프로세스가 남지 않는다" "$(fx_pro
 # ===========================================================================
 # SOURCE GREPS
 # ===========================================================================
-check "fleet.sh 는 드라이버의 분리 실행 헬퍼를 부르지 않는다" "$(grep -c 'cc_detach_exec' "$ORCH/fleet.sh" || true)" "0"
+check "분리 실행 헬퍼를 부르는 자리는 fleet_launch_spawn 하나다" \
+  "$(grep -c '^ *cc_detach_exec ' "$ORCH/fleet.sh" || true)/$(fn_body "$ORCH/fleet.sh" fleet_launch_spawn | grep -c '^ *cc_detach_exec ' || true)" "1/1"
 check "fleet.sh 는 알림기를 부르지 않는다" "$(grep -c -i -e 'notify' -e 'terminal-notifier' "$ORCH/fleet.sh" || true)" "0"
 check "fleet.sh 는 nohup 을 쓰지 않는다" "$(grep -c 'nohup' "$ORCH/fleet.sh" || true)" "0"
 check "워처 기동 줄은 정확히 하나다" "$(grep -c 'watch\.sh" --run-dir' "$ORCH/fleet.sh" || true)" "1"

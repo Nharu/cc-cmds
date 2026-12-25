@@ -30,6 +30,9 @@
 #   OK-16-master-stale-edge       the master horizon equals 3 x (interval + budget)
 #   FAIL-17-skip-over-half        the skip threshold is one second over half the interval
 #   EXIT2-18-no-master-interval   fleet.sh does not declare FLEET_MASTER_INTERVAL_SECONDS
+#   FAIL-19-admit-value-moved     an admission threshold's number moved on its own
+#   FAIL-20-admit-absent          an admission threshold is not declared
+#   OK-21-version-not-collected   the X.Y.Z launch floor is no integer threshold
 #
 # Fleet-agent lint branches:
 #   OK-1-agree                    template and renderer agree
@@ -62,7 +65,20 @@ readonly FLEET_SESSION_WINDOW_PCT_MAX=80        # 5h session window ceiling
 readonly FLEET_MASTER_INTERVAL_SECONDS=120
 readonly FLEET_MASTER_BUDGET_SECONDS=60
 readonly FLEET_MASTER_SKIP_SECONDS=60
+readonly FLEET_ADMIT_CAP_START=2
+readonly FLEET_ADMIT_CAP_FLOOR=2
+readonly FLEET_ADMIT_CAP_MAX=8
+readonly FLEET_ADMIT_PERIOD_SECONDS=3600
+readonly FLEET_ADMIT_HOLD_SECONDS=900
+readonly FLEET_ADMIT_CENSUS_REFRESH_SECONDS=120
+readonly FLEET_ADMIT_CENSUS_FRESH_SECONDS=300
+readonly FLEET_ADMIT_CENSUS_WINDOW_SECONDS=86400
+readonly FLEET_BACKLOG_WAIT_MAX_SECONDS=259200
+readonly FLEET_ADMIT_LOG_MAX_BYTES=8388608
+readonly FLEET_LAUNCH_MARKER_WAIT_SECONDS=10
+readonly FLEET_DISPATCH_MARK_FRESH_SECONDS=900
 readonly FLEET_BURN_PP_PER_MWT=0.104
+readonly FLEET_LAUNCH_MIN_VERSION=3.101.0
 fleet_render_plist() {
   local label="$1" sub="$2" lane="$3" cfg="$4" interval="$5" dst="$6" tpl="$FLEET_DIR/fleet-agent.plist.in"
   {
@@ -244,6 +260,18 @@ run_case lint-pace-threshold-pins.sh FAIL-17-skip-over-half
 clone EXIT2-18-no-master-interval
 sed -e '/^readonly FLEET_MASTER_INTERVAL_SECONDS=/d' "$good/orchestrator/fleet.sh" > "$work/EXIT2-18-no-master-interval/orchestrator/fleet.sh"
 run_case lint-pace-threshold-pins.sh EXIT2-18-no-master-interval
+
+clone FAIL-19-admit-value-moved
+sed -e 's/^readonly FLEET_ADMIT_CAP_MAX=8$/readonly FLEET_ADMIT_CAP_MAX=9/' "$good/orchestrator/fleet.sh" > "$work/FAIL-19-admit-value-moved/orchestrator/fleet.sh"
+run_case lint-pace-threshold-pins.sh FAIL-19-admit-value-moved
+
+clone FAIL-20-admit-absent
+sed -e '/^readonly FLEET_BACKLOG_WAIT_MAX_SECONDS=/d' "$good/orchestrator/fleet.sh" > "$work/FAIL-20-admit-absent/orchestrator/fleet.sh"
+run_case lint-pace-threshold-pins.sh FAIL-20-admit-absent
+
+clone OK-21-version-not-collected
+sed -e 's/^readonly FLEET_LAUNCH_MIN_VERSION=3.101.0$/readonly FLEET_LAUNCH_MIN_VERSION=4.0.0/' "$good/orchestrator/fleet.sh" > "$work/OK-21-version-not-collected/orchestrator/fleet.sh"
+run_case lint-pace-threshold-pins.sh OK-21-version-not-collected
 
 # --- fleet agent pins --------------------------------------------------------
 clone OK-1-agree
