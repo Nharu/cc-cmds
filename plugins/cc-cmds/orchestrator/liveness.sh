@@ -1780,7 +1780,7 @@ cc__proc_fingerprint_into() {
   # answered from it, and only a pid it lacks costs its own `ps`. Inside a
   # fingerprint window (`cc_proc_window_begin`), a pid already asked about is
   # answered from that window.
-  local __cc_ps="" __cc_hit=0 IFS=$' \t\n'
+  local __cc_ps="" __cc_hit=0 __cc_win=0 IFS=$' \t\n'
   local -a __cc_w=()
   if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" != 1 ]; then
     cc__proc_memo_load
@@ -1796,18 +1796,18 @@ cc__proc_fingerprint_into() {
         __cc_hit=1
       fi ;;
   esac
-  if [ "$__cc_hit" = 0 ]; then
-    case "${CC__FP_WIN:-0}:${2:-}" in
-      1:*[!0123456789]*|1:|1:0*|1:??????????*|0:*)
-        __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps="" ;;
+  # The window is asked only for a plain pid, which is a safe array subscript.
+  if [ "$__cc_hit" = 0 ] && [ "${CC__FP_WIN:-0}" = 1 ]; then
+    case "${2:-}" in
+      ''|0*|*[!0123456789]*|??????????*) ;;
       *)
-        if [ -n "${CC__FP_LS[$2]+x}" ]; then
-          __cc_ps=${CC__FP_LS[$2]}
-        else
-          __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
-          [ -z "$__cc_ps" ] || CC__FP_LS[$2]=$__cc_ps
-        fi ;;
+        __cc_win=1
+        if [ -n "${CC__FP_LS[$2]+x}" ]; then __cc_ps=${CC__FP_LS[$2]}; __cc_hit=1; fi ;;
     esac
+  fi
+  if [ "$__cc_hit" = 0 ]; then
+    __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+    if [ "$__cc_win" = 1 ] && [ -n "$__cc_ps" ]; then CC__FP_LS[$2]=$__cc_ps; fi
   fi
   read -r -a __cc_w <<< "$__cc_ps" || :
   if [ "${#__cc_w[@]}" -gt 0 ]; then
