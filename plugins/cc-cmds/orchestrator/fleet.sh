@@ -2655,6 +2655,16 @@ fleet_successor_current() {
   ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" && sc_current_successor "$SC_ROOT/$1" "$2" ) >/dev/null 2>&1
 }
 
+fleet_successor_unopened() {
+  # fleet_successor_unopened <source id> — rc 0 when nobody opened a follow-up
+  # through the source's record: no commit marker, and no follow-up named. A
+  # re-kickoff that takes over a source which had not ended leaves neither. The
+  # record itself may be there: that re-kickoff closes the source, and the host
+  # scan then judges it like any ended run.
+  ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" || exit 1
+    [ "$(sc_max_n "$SC_ROOT/$1" commit)" = 0 ] && [ -z "$(sc_rec_get "$1" 후속)" ] ) >/dev/null 2>&1
+}
+
 fleet_successor_launches() {
   # fleet_successor_launches <source id> <follow-up id> — how many times the
   # host started that follow-up of the source, by the helper's own count.
@@ -4317,7 +4327,9 @@ fleet_dispatch_router() {
   #
   # A FOLLOW-UP IS CLAIMED FROM ITS SOURCE'S RECORD before it starts, as the
   # host claims one it starts itself: `successor.sh started` once, and one line
-  # in the source's `start.launches` for every start.
+  # in the source's `start.launches` for every start. A re-kickoff that took over
+  # a source which had not ended has nothing to claim there, and goes straight
+  # to the admission.
   local lane="$1" head="$2" id man origin class park src sbase rec up="" lk line n rc=0
   id=$(printf '%s' "$head" | jq -r '.id | tostring')
   man=$(printf '%s' "$head" | jq -r '.manifest_path // empty')
@@ -4351,7 +4363,8 @@ fleet_dispatch_router() {
         fleet_log "dispatch $lane: successor.off 가 있다 — 후속 $id 는 넘긴다"
         return 1
       fi
-      if [ "$(jq -r '[.["상태"] // "", .["후속"] // ""] | join("/")' "$rec" 2>/dev/null || true)" != "열었음/$id" ] \
+      if [ "$origin" = "재킥" ] && fleet_successor_unopened "$src"; then :
+      elif [ "$(jq -r '[.["상태"] // "", .["후속"] // ""] | join("/")' "$rec" 2>/dev/null || true)" != "열었음/$id" ] \
         || ! fleet_successor_current "$src" "$id"; then
         fleet_backlog_park "$lane" "$id" "$head" successor-replaced
         fleet_reentry_unlock "$lk"; fleet_backlog_unlock

@@ -2076,6 +2076,39 @@ q_rec K3 ".authorized_at = \"$(iso $(( NOW - 7200 )))\" | .deadline = \"$(iso $(
 sfleet u1 >/dev/null 2>&1
 check "대기열: 기다리는 동안 지난 마감은 보류하지 않고 기동한다" "$(v2_of K3 .status)" "done"
 
+# --- a re-kickoff in the queue ------------------------------------------------------------------------------
+# rk_rec <run id> <source id> — a queued re-kickoff of that source.
+rk_rec() { q_rec "$1" ".origin = \"재킥\" | .source = \"$2\" | .successor_base = \"$WT_MAIN\""; }
+# rk_got <run id> <source id> — the queue record, the shifts launched, the
+# source record's state and start flag, the start lines of the source.
+rk_got() {
+  printf '%s:%s:%s/%s:%s' "$(v2_of "$1" '.status + "/" + (.park_reason // "-")')" "$(q_shifts | tr -d ' ')" \
+    "$(s_rec "$2" 상태)" "$(s_rec "$2" 기동)" "$(count_lines "$PACE/successor/$2/start.launches")"
+}
+a_fresh a-rk1; s_opened RS1 RK1 "$H1"; rk_rec RK1 RS1
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 원천 기록이 이 런을 가리키면 기동하고 원천에 표시한다" "$(rk_got RK1 RS1)" "done/-:RK1:열었음/예:1"
+a_fresh a-rk2; rk_rec RK2 RS2
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 원천에 기록도 개설 표지도 없으면 기동한다" "$(rk_got RK2 RS2)" "done/-:RK2:/:0"
+# The source the re-kickoff closed: the same tick's scan judges it first.
+a_fresh a-rk3; s_ended RS3 "$H1"; rk_rec RK3 RS3
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 닫힌 원천에 scan 이 후속 없는 기록을 만들어도 기동한다" "$(rk_got RK3 RS3)" "done/-:RK3:열지 않음/:0"
+a_fresh a-rk4; s_opened RS4 RK4 "$H1"; rk_rec RK4 RS4
+printf '후속\tother\n세션\tperson-1\n' > "$PACE/successor/RS4/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 더 새 개설 표지로 대체되면 보류 successor-replaced 다" "$(rk_got RK4 RS4)" "parked/successor-replaced::열었음/대기:0"
+a_fresh a-rk5; rk_rec RK5 RS5; mkdir -p "$PACE/successor/RS5"
+printf '후속\tother\n세션\tperson-1\n' > "$PACE/successor/RS5/commit.1"
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 기록이 없어도 다른 런의 개설 표지가 있으면 보류한다" "$(rk_got RK5 RS5)" "parked/successor-replaced::/:0"
+a_fresh a-rk6; s_opened RS6 other6 "$H1"; rk_rec RK6 RS6
+: > "$PACE/successor.off"
+sfleet u1 >/dev/null 2>&1
+check "재킥 대기열: 원천 기록이 다른 런을 가리키면 보류한다" "$(rk_got RK6 RS6)" "parked/successor-replaced::열었음/대기:0"
+rm -f "$PACE/successor.off"
+
 # --- a launcher that died ----------------------------------------------------------------------------------
 a_fresh a-reclaim; seats_set XA XB
 q_rec L1 ".status = \"dispatched\" | .dispatched_lane = \"u1\" | .dispatched_at = \"$(iso $(( NOW - 901 )))\""
