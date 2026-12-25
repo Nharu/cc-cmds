@@ -3,7 +3,7 @@
 #
 # `fleet-agent.plist.in` is rendered by `fleet.sh agent install` with a fixed
 # set of `@PLACEHOLDER@` substitutions, and the numbers a launchd job runs on —
-# the two StartIntervals — live in `fleet.sh` as `readonly` thresholds and reach
+# the three StartIntervals — live in `fleet.sh` as `readonly` thresholds and reach
 # the plist only through `@START_INTERVAL@`. Two ways that agreement rots, and
 # each has a rule:
 #
@@ -20,10 +20,12 @@
 #   3  `KeepAlive`, `AbandonProcessGroup` and `ProcessType` are absent      [fail]
 #      Each absence is a decision the template's own header explains; a key
 #      added back silently reverses it.
-#   4  the substituted StartInterval values are the two fleet.sh thresholds [fail]
+#   4  the substituted StartInterval values are the three fleet.sh
+#      thresholds                                                          [fail]
 #      `fleet_render_plist` is called with `$FLEET_START_INTERVAL` for the
-#      sensor and `$FLEET_DISPATCH_START_INTERVAL` for a dispatch label, by
-#      name — a literal at either call site is rule 2 one file over.
+#      sensor, `$FLEET_DISPATCH_START_INTERVAL` for a dispatch label and
+#      `$FLEET_CLOSE_START_INTERVAL` for the closing job, by name — a literal
+#      at any of the call sites is rule 2 one file over.
 #
 # Usage:
 #   bash scripts/lint-fleet-agent-pins.sh
@@ -113,7 +115,8 @@ for k in KeepAlive AbandonProcessGroup ProcessType; do
 done
 
 # --- Rule 4: the render call sites pass the thresholds by name ---------------
-for pair in "sensor|FLEET_START_INTERVAL" "dispatch|FLEET_DISPATCH_START_INTERVAL"; do
+for pair in "sensor|FLEET_START_INTERVAL" "dispatch|FLEET_DISPATCH_START_INTERVAL" \
+            "close|FLEET_CLOSE_START_INTERVAL"; do
   sub="${pair%%|*}"; var="${pair##*|}"
   calls=$(LC_ALL=C grep -E "fleet_render_plist \"\\\$label\" $sub " "$FLEET" || true)
   ncall=0
@@ -141,5 +144,5 @@ if [[ "$fail" != "0" ]]; then
 fi
 
 ntpl=$(printf '%s\n' "$tpl_set" | grep -c '' || true)
-echo "OK:   fleet agent pins — 자리표시자 ${ntpl}개가 양방향 일치, StartInterval 은 자리표시자, 부재 키 3개 부재, 렌더 호출 2개가 선언을 이름으로 넘긴다"
+echo "OK:   fleet agent pins — 자리표시자 ${ntpl}개가 양방향 일치, StartInterval 은 자리표시자, 부재 키 3개 부재, 렌더 호출 3개가 선언을 이름으로 넘긴다"
 exit 0

@@ -11,7 +11,8 @@
 #   key=<private key file>   optional; passed to ssh as -i
 #   dir=<path on the remote> optional; a clone of this repository whose
 #                            `origin` the remote can fetch (default
-#                            cc-cmds-check-push, relative to the remote home)
+#                            cc-cmds-check-push, relative to the remote home);
+#                            a leading `~/`, or `~` alone, is the remote home
 # Without the file, or without `host=`, there is no remote.
 #
 # WHAT RUNS THERE IS THE SAME COMMAND ON THE SAME COMMIT. HEAD is pushed to the
@@ -29,11 +30,26 @@
 #
 # THE STAMP COMES BACK ONLY FROM A RUN THAT ENDED 0 THERE. The remote stamp of
 # HEAD's tree is copied under this repository's common git directory when it
-# names v=2 and this commit, with one more line, `원격=있음`. An unattended run
+# names v=2 and this commit, with one more line, `원격=있음`. A head-mode stamp
+# (합침=안함) does not replace a merged tree's stamp that is already here, the
+# rule a run on this host follows. An unattended run
 # deletes this repository's stamp of the tree before the remote run starts, as
 # a merged run here does. With CC_PIPELINE_RUN_DIR and CC_PIPELINE_SEGMENT set
 # the remote run's verdict file is copied to push-check/<segment>.md of the run
 # directory, and a remote run that left none removes it.
+#
+# THE CAUSE AND RESUME RECORDS TRAVEL WITH AN UNATTENDED RUN. check-push.sh
+# keeps, per commit, a cause record (cc-cmds-check-push-cause/<commit>) that
+# `check-push.sh cause` counts load and code failures from, and a resume record
+# (cc-cmds-check-push-resume/<commit>), both under the common git directory.
+# With CC_PIPELINE_RUN_ID set, this repository's two records of HEAD replace the
+# remote's before the run (one missing here removes the remote's, so an older
+# remote run's is never read), and a record that cannot be sent leaves the run
+# here. After a run that reached its end, the remote settles its cause record
+# with `check-push.sh cause`, so an attempt cut without its end line is settled
+# by the host its pid lived on, and both records come back over this
+# repository's (one missing there removes this one). One that cannot be brought
+# back is said in a warning, and the cause count then misses that attempt.
 #
 # WHAT THE REMOTE DOES NOT TAKE. A run with CHECK_PUSH_BASE (the base may not
 # be on the remote), and a run that names a section of
@@ -46,12 +62,15 @@
 # passed run could not be brought back). 2 usage.
 #
 #   CC_CHECK_PUSH_REMOTE_SSH  the ssh command (default ssh); the self-test
-#                             swaps in a double
+#                             swaps in a double. An unattended run
+#                             (CC_PIPELINE_RUN_ID set) ignores it and says so
 #   bash scripts/check-push-remote.sh --self-test
 
 set -uo pipefail
 
 CPR_UNAVAILABLE=75
+CPR_CAUSE_DIR="cc-cmds-check-push-cause"
+CPR_RESUME_DIR="cc-cmds-check-push-resume"
 CPR_ENV_NAMES="TZ CC_PIPELINE_RUN_ID CC_PIPELINE_STAGE_ID CHECK_PUSH_SECTIONS CHECK_PUSH_GOALS CHECK_PUSH_JOBS CHECK_PUSH_REUSE CHECK_PUSH_BUDGET_SECS CHECK_PUSH_FAIL_FAST CHECK_PUSH_BASE_BRANCH CHECK_PUSH_SATURATION_PERMILLE CC_TEST_SLOTS"
 
 cpr_say() { printf 'check-push: 원격 — %s\n' "$1" >&2; }
@@ -59,6 +78,20 @@ cpr_say() { printf 'check-push: 원격 — %s\n' "$1" >&2; }
 # The value of <name> in the declaration file $1, or nothing.
 cpr_conf() {
   awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$1" 2>/dev/null
+}
+
+# <dir> as a path relative to the remote home when it is written with a leading
+# `~`: bash versions differ in whether `printf %q` escapes that character, and
+# an escaped one is not the home. `~user` is another home and stays as written.
+cpr_home_dir() {
+  local d="$1"
+  case "$d" in
+    '~'|'~/'*)
+      d="${d:1}"
+      while [ "${d:0:1}" = "/" ]; do d="${d:1}"; done
+      d="${d:-.}" ;;
+  esac
+  printf '%s\n' "$d"
 }
 
 # 0 when a section CHECK_PUSH_SECTIONS names is one macOS alone can run.
@@ -76,7 +109,7 @@ cpr_names_darwin_section() {
 }
 
 cpr_run() {
-  local conf host key dir ssh_bin head tree gdir id q n v envs="" out rc mark stamp tmp seg="" vdir=""
+  local conf host key dir ssh_bin head tree gdir id q n v envs="" out rc mark stamp tmp old got="" seg="" vdir="" settle="" rel
   local -a so
   conf="${CC_CHECK_PUSH_REMOTE_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/cc-cmds/check-push-remote}"
   [ -f "$conf" ] || return "$CPR_UNAVAILABLE"
@@ -84,8 +117,12 @@ cpr_run() {
   [ -n "$host" ] || return "$CPR_UNAVAILABLE"
   key=$(cpr_conf "$conf" key)
   dir=$(cpr_conf "$conf" dir)
-  dir="${dir:-cc-cmds-check-push}"
+  dir=$(cpr_home_dir "${dir:-cc-cmds-check-push}")
   ssh_bin="${CC_CHECK_PUSH_REMOTE_SSH:-ssh}"
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    ssh_bin="ssh"
+    [ -z "${CC_CHECK_PUSH_REMOTE_SSH:-}" ] || cpr_say "무인 런은 CC_CHECK_PUSH_REMOTE_SSH 를 무시하고 ssh 를 쓴다"
+  fi
 
   if [ -n "${CHECK_PUSH_BASE:-}" ]; then
     cpr_say "CHECK_PUSH_BASE 로 base 를 지정한 실행은 보내지 않는다 · 여기서 돈다"
@@ -116,6 +153,17 @@ cpr_run() {
     return "$CPR_UNAVAILABLE"
   fi
 
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    for rel in "$CPR_CAUSE_DIR/$head" "$CPR_RESUME_DIR/$head"; do
+      if ! cpr_put_record "$ssh_bin" "$host" "$q" "$rel" "$gdir/$rel" "${so[@]}"; then
+        cpr_clean "$ssh_bin" "$host" "$q" "$id" "" "${so[@]}"
+        cpr_say "기록 ${rel%%/*} 을 보내지 못했다 · 여기서 돈다"
+        return "$CPR_UNAVAILABLE"
+      fi
+    done
+    settle="env CC_CHECK_PUSH_KEEP=0 CC_PIPELINE_RUN_ID=$(printf '%q' "$CC_PIPELINE_RUN_ID") bash scripts/check-push.sh cause > /dev/null 2>&1"
+  fi
+
   for n in $CPR_ENV_NAMES; do
     v="${!n:-}"
     [ -z "$v" ] || envs="$envs $n=$(printf '%q' "$v")"
@@ -144,6 +192,7 @@ cpr_run() {
     printf 'check-push-remote: 시작 %s\n' $id
     env CC_CHECK_PUSH_KEEP=0$envs bash scripts/check-push.sh run
     rc=\$?
+    $settle
     printf 'check-push-remote: 끝 %s rc=%s\n' $id \"\$rc\"
   " < /dev/null 2>&1 | tee "$out" | grep -v '^check-push-remote: '
   mark=$(grep "^check-push-remote: 끝 $id rc=" "$out" | tail -n 1)
@@ -155,6 +204,13 @@ cpr_run() {
       cpr_say "실행이 끝까지 가지 못했다 · 여기서 돈다"
       return "$CPR_UNAVAILABLE" ;;
   esac
+
+  if [ -n "$settle" ]; then
+    for rel in "$CPR_CAUSE_DIR/$head" "$CPR_RESUME_DIR/$head"; do
+      cpr_get_record "$ssh_bin" "$host" "$q" "$rel" "$gdir/$rel" "${so[@]}" \
+        || cpr_say "경고 — 기록 ${rel%%/*} 을 가져오지 못했다 · 원인 셈이 이번 원격 시도를 세지 않는다"
+    done
+  fi
 
   if [ -n "$vdir" ]; then
     mkdir -p "$CC_PIPELINE_RUN_DIR/push-check" 2>/dev/null
@@ -172,9 +228,19 @@ cpr_run() {
     tmp="$gdir/cc-cmds-check-push/.stamp.remote.$$"
     if "$ssh_bin" "${so[@]}" "$host" "cd $q && cat \"\$(git rev-parse --git-common-dir)/cc-cmds-check-push/$tree\"" > "$tmp" 2>/dev/null \
       && grep -qx 'v=2' "$tmp" && grep -qx "commit=$head" "$tmp" \
-      && printf '원격=있음\n' >> "$tmp" && mv -f "$tmp" "$stamp"; then
-      cpr_say "통과 — 트리 $tree 의 도장을 가져왔다"
-    else
+      && printf '원격=있음\n' >> "$tmp"; then
+      old=""
+      [ ! -f "$stamp" ] || old=$(cpr_conf "$stamp" 합침)
+      if [ "$(cpr_conf "$tmp" 합침)" = "안함" ] && [ -n "$old" ] && [ "$old" != "안함" ]; then
+        rm -f "$tmp"
+        got=1
+        cpr_say "통과 — 트리 $tree 에는 합친 트리 도장(합침=$old)이 이미 있어 가져온 head 모드 도장으로 바꾸지 않는다"
+      elif mv -f "$tmp" "$stamp"; then
+        got=1
+        cpr_say "통과 — 트리 $tree 의 도장을 가져왔다"
+      fi
+    fi
+    if [ -z "$got" ]; then
       rm -f "$tmp"
       cpr_clean "$ssh_bin" "$host" "$q" "$id" "$vdir" "${so[@]}"
       cpr_say "통과했으나 도장을 가져오지 못했다 · 여기서 돈다"
@@ -183,6 +249,39 @@ cpr_run() {
   fi
   cpr_clean "$ssh_bin" "$host" "$q" "$id" "$vdir" "${so[@]}"
   return "$rc"
+}
+
+# Puts this repository's record $5 on the remote as <its common git
+# directory>/$4, or removes the remote's when there is none here. 1 when the
+# remote did not take it.
+cpr_put_record() {
+  local ssh_bin="$1" host="$2" q="$3" rel="$4" f="$5"
+  shift 5
+  if [ -f "$f" ]; then
+    "$ssh_bin" "$@" "$host" "cd $q && g=\$(git rev-parse --git-common-dir) && mkdir -p \"\$g/${rel%/*}\" && cat > \"\$g/$rel\"" < "$f" > /dev/null 2>&1
+  else
+    "$ssh_bin" "$@" "$host" "cd $q && rm -f \"\$(git rev-parse --git-common-dir)/$rel\"" < /dev/null > /dev/null 2>&1
+  fi
+}
+
+# Brings the remote's record <its common git directory>/$4 back over this
+# repository's $5, or removes $5 when the remote has none. 1 when it could not
+# be read, and $5 is then left as it was.
+cpr_get_record() {
+  local ssh_bin="$1" host="$2" q="$3" rel="$4" f="$5" tmp
+  shift 5
+  mkdir -p "${f%/*}" 2>/dev/null || return 1
+  tmp="${f%/*}/.${f##*/}.remote.$$"
+  if ! "$ssh_bin" "$@" "$host" "cd $q && r=\"\$(git rev-parse --git-common-dir)/$rel\" && if [ -f \"\$r\" ]; then echo 있음; cat \"\$r\"; else echo 없음; fi" < /dev/null > "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  case "$(head -n 1 "$tmp")" in
+    있음) tail -n +2 "$tmp" > "$tmp.body" && mv -f "$tmp.body" "$f" || { rm -f "$tmp" "$tmp.body"; return 1; } ;;
+    없음) rm -f "$f" ;;
+    *)    rm -f "$tmp"; return 1 ;;
+  esac
+  rm -f "$tmp"
 }
 
 # Removes what one run left on the remote: its worktree, its ref and its
@@ -233,14 +332,24 @@ cd "$T/rhome" && env -i PATH="\$PATH" HOME="$T/rhome" GIT_CONFIG_GLOBAL=/dev/nul
 EOF
   chmod +x "$T/bin/ssh"
 
-  # The repository: a check-push.sh double that stamps like the real one, and a
-  # Makefile that names one macOS section.
+  # The repository: a check-push.sh double that stamps like the real one (합침
+  # is 안함 unless the run is unattended; badv.txt and badcommit.txt each break
+  # one line of the stamp), and a Makefile that names one macOS section.
   W="$T/w"; R="$T/rhome/cc-cmds-check-push"
   mkdir -p "$W/scripts"
   cat > "$W/scripts/check-push.sh" <<'EOF'
 #!/usr/bin/env bash
 t=$(git rev-parse 'HEAD^{tree}'); c=$(git rev-parse HEAD)
 g=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+if [ "${1:-}" = cause ]; then
+  mkdir -p "$g/cc-cmds-check-push-cause" && printf '정리\t%s\n' "${CC_PIPELINE_RUN_ID:-}" >> "$g/cc-cmds-check-push-cause/$c"
+  exit 0
+fi
+if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+  mkdir -p "$g/cc-cmds-check-push-cause" "$g/cc-cmds-check-push-resume"
+  printf '원격\t%s\n' "$CC_PIPELINE_RUN_ID" >> "$g/cc-cmds-check-push-cause/$c"
+  printf '시도\n' >> "$g/cc-cmds-check-push-resume/$c"
+fi
 printf 'ran: id=%s sec=%s fetch=%s\n' "${CC_PIPELINE_RUN_ID:-}" "${CHECK_PUSH_SECTIONS:-}" "$([ -f "$(git rev-parse --git-dir)/FETCH_HEAD" ] && echo 있음 || echo 없음)"
 env | sed 's/^/got: /'
 if [ -n "${CC_PIPELINE_RUN_DIR:-}" ] && [ -f verdict.txt ]; then
@@ -250,7 +359,11 @@ fi
 [ "${CHECK_PUSH_GOALS:-}" != fail ] || exit 1
 [ ! -f drop.txt ] || kill -9 $PPID
 mkdir -p "$g/cc-cmds-check-push"
-[ -f nostamp.txt ] || printf 'v=2\ncommit=%s\n합침=합침\n' "$c" > "$g/cc-cmds-check-push/$t"
+rm -f "$g/cc-cmds-check-push-resume/$c"
+ver=2; [ ! -f badv.txt ] || ver=1
+[ ! -f badcommit.txt ] || c=0000000000000000000000000000000000000000
+m=안함; [ -z "${CC_PIPELINE_RUN_ID:-}" ] || m=합침
+[ -f nostamp.txt ] || printf 'v=%s\ncommit=%s\n합침=%s\n' "$ver" "$c" "$m" > "$g/cc-cmds-check-push/$t"
 EOF
   printf 'print-darwin-gate-sections:\n\t@echo 18,84\n' > "$W/Makefile"
   (cd "$W" && sgit init -q . && sgit add -A && sgit commit -q -m one) || { bad "준비" "레포"; return 1; }
@@ -263,6 +376,7 @@ EOF
   crun() { (cd "$W" && env PATH="$T/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null CC_CHECK_PUSH_REMOTE_SSH="$T/bin/ssh" "$@" bash "$self" 2>&1); }
   stamp_of() { printf '%s/.git/cc-cmds-check-push/%s' "$W" "$(cd "$W" && git rev-parse 'HEAD^{tree}')"; }
   commit() { (cd "$W" && sgit add -A && sgit commit -q -m "$1"); }
+  left_of() { find "$W/.git/cc-cmds-check-push" -name '.stamp.remote.*' | wc -l | tr -d ' '; }
 
   # --- no remote -------------------------------------------------------------
   out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/none"); rc=$?
@@ -323,11 +437,77 @@ EOF
   check "통과했으나 도장이 없으면 75" "$rc" "75"
   has "도장을 못 가져온 줄" "$out" "check-push: 원격 — 통과했으나 도장을 가져오지 못했다"
 
+  # --- a stamp that breaks one condition is not taken --------------------------------
+  (cd "$W" && sgit rm -q nostamp.txt); commit stamps-again
+  for v in badv badcommit; do
+    (cd "$W" && : > "$v.txt"); commit "$v"
+    out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok"); rc=$?
+    check "어긋난 도장($v): 75, 도장도 임시 파일도 없다" "$rc $([ -f "$(stamp_of)" ] && echo 있음 || echo 없음) $(left_of)" "75 없음 0"
+    has "어긋난 도장($v)의 줄" "$out" "check-push: 원격 — 통과했으나 도장을 가져오지 못했다"
+    (cd "$W" && sgit rm -q "$v.txt"); commit "no-$v"
+  done
+
+  # --- a head-mode stamp does not replace a merged tree's ------------------------------
+  hh=$(cd "$W" && git rev-parse HEAD)
+  printf 'v=2\ncommit=old\n합침=합침\n' > "$(stamp_of)"
+  th=$(cksum < "$(stamp_of)")
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok"); rc=$?
+  check "합친 트리 도장이 있으면 대화형 통과는 0 이고 도장이 그대로다" "$rc $(cksum < "$(stamp_of)") $(left_of)" "0 $th 0"
+  has "합친 트리 도장을 지킨 줄" "$out" "check-push: 원격 — 통과 — 트리 $(cd "$W" && git rev-parse 'HEAD^{tree}') 에는 합친 트리 도장(합침=합침)이 이미 있어 가져온 head 모드 도장으로 바꾸지 않는다"
+  check "도장을 지킨 실행도 원격에 워크트리를 남기지 않는다" "$(cd "$R" && git worktree list | wc -l | tr -d ' ')" "1"
+  printf 'v=2\ncommit=old\n합침=안함\n' > "$(stamp_of)"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok"); rc=$?
+  check "head 모드 도장은 가져온 도장으로 바뀐다" "$rc $(grep -c -x -e "commit=$hh" -e '합침=안함' -e '원격=있음' "$(stamp_of)")" "0 3"
+
+  # --- an unattended run takes no ssh double from its environment ----------------------
+  printf '#!/usr/bin/env bash\necho called >> "%s/ssh-rec.log"\nexec "%s/bin/ssh" "$@"\n' "$T" "$T" > "$T/bin/ssh-rec"
+  chmod +x "$T/bin/ssh-rec"
+  : > "$T/ssh-rec.log"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok" CC_CHECK_PUSH_REMOTE_SSH="$T/bin/ssh-rec" CC_PIPELINE_RUN_ID=r1); rc=$?
+  check "무인 런은 CC_CHECK_PUSH_REMOTE_SSH 를 부르지 않고 ssh 로 통과한다" "$rc $(wc -l < "$T/ssh-rec.log" | tr -d ' ') $(grep -c -x -e "commit=$hh" -e '합침=합침' -e '원격=있음' "$(stamp_of)")" "0 0 3"
+  check "무인 런이 무시한 줄은 하나다" "$(printf '%s\n' "$out" | grep -c -x 'check-push: 원격 — 무인 런은 CC_CHECK_PUSH_REMOTE_SSH 를 무시하고 ssh 를 쓴다')" "1"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok" CC_CHECK_PUSH_REMOTE_SSH="$T/bin/ssh-rec"); rc=$?
+  check "대화형은 CC_CHECK_PUSH_REMOTE_SSH 를 따르고 무시 줄이 없다" "$rc $([ -s "$T/ssh-rec.log" ] && echo 불림) $(printf '%s\n' "$out" | grep -c '무시하고')" "0 불림 0"
+
+  # --- dir= written with a tilde ----------------------------------------------------
+  local -a dirs=('~/a' a '~//a' a '~' . '~/' . a a /abs/a /abs/a '~u/a' '~u/a')
+  for ((v = 0; v < ${#dirs[@]}; v += 2)); do
+    check "dir=${dirs[v]}" "$(cpr_home_dir "${dirs[v]}")" "${dirs[v + 1]}"
+  done
+  printf 'host=spot\ndir=%s\n' '~/cc-cmds-check-push' > "$T/conf/tilde"
+  rm -f "$(stamp_of)"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/tilde"); rc=$?
+  check "dir=~/ 로 적은 사본에서 통과해 도장을 가져온다" "$rc $(grep -c -x "commit=$hh" "$(stamp_of)" 2>/dev/null)" "0 1"
+
   # --- a run that never reached its end ---------------------------------------------
-  (cd "$W" && sgit rm -q nostamp.txt && : > drop.txt); commit drop
+  (cd "$W" && : > drop.txt); commit drop
   out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok"); rc=$?
   check "끝 줄 없이 끊긴 실행은 75" "$rc" "75"
   has "끊긴 줄" "$out" "check-push: 원격 — 실행이 끝까지 가지 못했다"
+
+  # --- the cause and resume records travel with an unattended run ---------------
+  local lc lr
+  (cd "$W" && sgit rm -q drop.txt && : > fail.txt); commit records
+  hh=$(cd "$W" && git rev-parse HEAD)
+  lc="$W/.git/cc-cmds-check-push-cause/$hh"; lr="$W/.git/cc-cmds-check-push-resume/$hh"
+  mkdir -p "${lc%/*}" "${lr%/*}"
+  printf '앞\n' > "$lc"; printf 'v=1\n' > "$lr"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok" CC_PIPELINE_RUN_ID=r3); rc=$?
+  check "기록: 실패한 원격 시도가 이 레포의 원인 기록에 이어지고 원격에서 정리된 뒤 돌아온다" "$rc $(tr '\n\t' '| ' < "$lc")" "1 앞|원격 r3|정리 r3|"
+  check "기록: 재개 기록도 원격 시도를 담아 돌아온다" "$(tr '\n' '|' < "$lr")" "v=1|시도|"
+  rm -f "$lc" "$lr"
+  printf '낡음\n' > "$R/.git/cc-cmds-check-push-cause/$hh"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok" CC_PIPELINE_RUN_ID=r4); rc=$?
+  check "기록: 이 레포에 없는 기록은 원격의 앞선 것을 지운 뒤 돈다" "$rc $(tr '\n\t' '| ' < "$lc")" "1 원격 r4|정리 r4|"
+  (cd "$W" && sgit rm -q fail.txt); commit records-pass
+  hh=$(cd "$W" && git rev-parse HEAD)
+  lc="$W/.git/cc-cmds-check-push-cause/$hh"; lr="$W/.git/cc-cmds-check-push-resume/$hh"
+  printf 'v=1\n' > "$lr"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok" CC_PIPELINE_RUN_ID=r5); rc=$?
+  check "기록: 원격 통과가 지운 재개 기록은 여기서도 지워진다" "$rc $([ -f "$lr" ] && echo 있음 || echo 없음) $(tr '\n\t' '| ' < "$lc")" "0 없음 원격 r5|정리 r5|"
+  printf '그대로\n' > "$lc"
+  out=$(crun CC_CHECK_PUSH_REMOTE_CONF="$T/conf/ok"); rc=$?
+  check "기록: 무인이 아닌 실행은 기록을 오가게 하지 않는다" "$rc $(cat "$lc")" "0 그대로"
 
   rm -rf "$T"
   printf 'check-push-remote self-test: %d passed, %d failed\n' "$passed" "$failed"

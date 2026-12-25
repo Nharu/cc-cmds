@@ -99,12 +99,19 @@
 # window, whose input — cc-lane's `usage.json` — blocks when it is absent,
 # stale or unreadable rather than passing.
 #
+# ABANDONED RUNS ARE CLOSED BY A JOB OF ITS OWN. The label
+# `<prefix>.close` runs `fleet.sh close` every FLEET_CLOSE_START_INTERVAL
+# seconds, and that is `fleet-close.sh`: it lists every open run of the host,
+# which takes tens of seconds, so it is no part of the sensor's tick. It closes
+# a run only through the gate copy the run is pinned to.
+#
 # Subcommands:
 #   fleet.sh sensor                     # one tick: publish state, heartbeat, history
 #   fleet.sh dispatch <id>              # start the backlog head on account <id>, blocking
 #   fleet.sh master-watch <id> <job pid> <job fingerprint>
 #                                       # the master observer child of a waiting job
 #   fleet.sh repair-run <id> <job pid>  # claim one repair record and run it, blocking
+#   fleet.sh close                      # one cycle of the closing job (fleet-close.sh)
 #   fleet.sh agent install|uninstall|status
 #
 # Files (all under PACE_ROOT = ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace):
@@ -138,7 +145,9 @@
 #   lanes-streak           start tick of the current unavailable-census streak
 #   busy/<id>.<pid>        one run marker per dispatch job that claimed a head:
 #                          pid, its start fingerprint, run id; a repair run's
-#                          marker adds `master-repair` and the waiting job's pid
+#                          marker adds `master-repair` and the waiting job's pid.
+#                          A driver no dispatch job started writes its own as
+#                          `busy/_direct.<pid>`, with the same three lines
 #   master/<o>__<n>__<b>.json
 #                          one base-branch reading per watched (repository,
 #                          base branch) pair (`cc-master-state v1`), the three
@@ -156,6 +165,13 @@
 #   successor.off          present: the tick neither scans for nor judges nor
 #                          starts follow-up runs
 #   successor-scan.log     the follow-up helper's log lines from the tick
+#   close.off              present, even empty: the closing job does nothing;
+#                          remove it to switch the job on again
+#   close-armed-at         the epoch of the closing job's first cycle; a run whose
+#                          deadline passed before it is never closed by the job
+#   close-log.tsv          one row per result of the closing job, whose only writer
+#                          is `fleet-close.sh`; the night summary counts it
+#   close.lock/            the closing job's lock (mkdir), holding its pid
 #
 # Files this program writes in a run directory it starts:
 #   host-started           the run was started here, so its follow-up judgment
@@ -201,6 +217,7 @@ FLEET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 # ---------------------------------------------------------------------------
 readonly FLEET_START_INTERVAL=55                # launchd StartInterval of the sensor label
 readonly FLEET_DISPATCH_START_INTERVAL=120      # launchd StartInterval of each dispatch label
+readonly FLEET_CLOSE_START_INTERVAL=3600        # launchd StartInterval of the closing job's label
 readonly FLEET_TICK_BUDGET_SECONDS=5            # the tick's own ceiling
 readonly FLEET_STATE_STALE_SECONDS=180          # 3 x (55 + 5): state.json / heartbeat staleness
 readonly FLEET_BURN_WINDOW_SECONDS=14400        # 4h burn window
@@ -1100,8 +1117,9 @@ EOF
 
 fleet_night_summary() {
   # Rewritten once per (UTC) day: the tick_seq growth, the degraded-census
-  # intervals and the refusal counts by clause over the last 24h. The refusal
-  # log is the dispatcher's; the sensor reads it here and nowhere touches the
+  # intervals, the runs the closing job closed and the refusal counts by clause
+  # over the last 24h. The refusal log is the dispatcher's and the closing log
+  # is the closing job's; the sensor reads them here and nowhere touches the
   # backlog.
   local now="$1" today f="$PACE_ROOT/night-summary.md" have since
   today=$(fleet_iso "$now" | cut -c1-10)
@@ -1121,6 +1139,12 @@ fleet_night_summary() {
         "$PACE_ROOT/verdict-history.jsonl" 2>/dev/null || printf -- '- 판정 이력을 읽지 못했다\n'
     else
       printf -- '- 판정 이력 없음\n'
+    fi
+    if [ -r "$PACE_ROOT/close-log.tsv" ]; then
+      printf -- '- 자동 종결: 지난 24시간 닫음 %s건\n' "$(awk -F '\t' -v since="$since" \
+        '$1 ~ /^[0-9]+$/ && $1 >= since && $4 == "닫음" { n++ } END { print n + 0 }' "$PACE_ROOT/close-log.tsv")"
+    else
+      printf -- '- 자동 종결: 기록 없음\n'
     fi
     if [ -r "$PACE_ROOT/refusals.tsv" ]; then
       printf -- '- 거부 절별: %s\n' "$(cut -f3 "$PACE_ROOT/refusals.tsv" | sort | uniq -c | awk '{printf "%s%s=%s", (NR>1?", ":""), $2, $1}')"
@@ -1268,7 +1292,10 @@ fleet_dispatch_park_reason() {
 # in the window the probe cannot see — between the lock's release and the run
 # directory's first stage — and the run id line keeps a run counted when only
 # its dispatcher died. One marker per PROCESS, not per lane: a second dispatch
-# on the same lane by hand writes its own and overwrites nothing.
+# on the same lane by hand writes its own and overwrites nothing. A driver that
+# no dispatch job started writes the same three lines as `busy/_direct.<pid>`
+# (`run_direct_mark` in `run.sh`); it counts toward the ceiling and holds no
+# account's lane.
 # ---------------------------------------------------------------------------
 FLEET_BUSY_MARK=""
 fleet_busy_drop() {
@@ -1341,16 +1368,14 @@ fleet_busy_write() {
   # fleet_busy_write <lane> <run-id> [<job pid>] — this process's marker, by
   # temp file and rename so a reader never sees a partial one. With a job pid
   # it is a repair run's marker: `master-repair` on line four and the pid of the
-  # dispatch job that waits on it on line five.
-  local f="$PACE_ROOT/busy/$1.$$"
-  mkdir -p "$PACE_ROOT/busy"
+  # dispatch job that waits on it on line five. The format is the shared
+  # writer's, which the driver uses for its own `_direct` marker too.
   if [ -n "${3:-}" ]; then
-    printf '%s\n%s\n%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$2" "$FLEET_REPAIR_KIND" "$3" \
-      | fleet_write_atomic "$f" || return 1
+    FLEET_PACE_ROOT="$PACE_ROOT" cc_fleet_busy_write_self "$1" "$2" "$FLEET_REPAIR_KIND" "$3" || return 1
   else
-    printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$2" | fleet_write_atomic "$f" || return 1
+    FLEET_PACE_ROOT="$PACE_ROOT" cc_fleet_busy_write_self "$1" "$2" || return 1
   fi
-  FLEET_BUSY_MARK="$f"
+  FLEET_BUSY_MARK="$PACE_ROOT/busy/$1.$$"
 }
 
 fleet_label_homes_json() {
@@ -1394,6 +1419,10 @@ fleet_start_watch() {
   # the child inherits this environment, so both sides read one clock zone.
   local home="$1" pdir="$2" manifest="$3" run_dir="$4" ledger="$5" mark="${6:-}" only="${7:-}"
   if [ "$only" != "poller" ] && [ "$only" != "master" ]; then
+    # The three launch values are `fleet_run_record`'s own and empty for every
+    # other caller: this snapshot is the call that makes a dispatched run's
+    # directory, and the gate writes the run's launch record from them.
+    CC_RUN_LAUNCH_RUN_ID="${FLEET_LAUNCH_RUN_ID:-}" CC_RUN_LAUNCH_AUTHORIZED_AT="${FLEET_LAUNCH_AT:-}" CC_RUN_LAUNCH_CLASS="${FLEET_LAUNCH_CLASS:-}" \
     CLAUDE_CONFIG_DIR="$home" CC_PIPELINE_REENTRY="$mark" bash "$pdir/gate.sh" snapshot --manifest "$manifest" >/dev/null || true
     mkdir -p "$run_dir"
     bash "$pdir/watch.sh" --run-dir "$run_dir" --ledger "$ledger" --stall 1200 --interval 60 --after-stage 120 --run-open 300 --silence 300 > "$run_dir/watch.log" 2>&1 < /dev/null &
@@ -3188,6 +3217,15 @@ fleet_run_record() {
   # is not a git worktree keeps the worktree-relative ledger.
   local lane="$1" home="$2" orig="$3" line="$4" manifest="$5" run_id="$6" wt="$7" lend="$8" only="${9:-}"
   local run_dir lbase="" ledger rc=0 line2 id iso
+  # THE LAUNCH VALUES of this run alone, for the snapshot and for `run.sh`: a
+  # backlog run is `무인` and waited since its record was authorized; a repair run
+  # carries no launch record, so its deadline is the one its manifest names.
+  local FLEET_LAUNCH_RUN_ID="$run_id" FLEET_LAUNCH_AT="" FLEET_LAUNCH_CLASS=무인
+  if printf '%s' "$orig" | jq -e --arg k "$FLEET_REPAIR_KIND" '.kind == $k' >/dev/null 2>&1; then
+    FLEET_LAUNCH_CLASS=없음
+  else
+    FLEET_LAUNCH_AT=$(printf '%s' "$orig" | jq -r '.authorized_at // empty' 2>/dev/null) || FLEET_LAUNCH_AT=""
+  fi
   run_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$run_id"
   id=$(printf '%s' "$orig" | jq -r '.id // "?"')
   iso=$(fleet_iso "$(fleet_now)")
@@ -3217,6 +3255,7 @@ fleet_run_record() {
     return 0
   fi
   fleet_log "run $lane: $id 기동 — run $run_id (매니페스트 $manifest)"
+  CC_RUN_LAUNCH_RUN_ID="$FLEET_LAUNCH_RUN_ID" CC_RUN_LAUNCH_AUTHORIZED_AT="$FLEET_LAUNCH_AT" CC_RUN_LAUNCH_CLASS="$FLEET_LAUNCH_CLASS" \
   CLAUDE_CONFIG_DIR="$home" bash "$FLEET_DIR/run.sh" --manifest "$manifest" || rc=$?
   line2=$(printf '%s' "$line" | jq -c '.status = "done"')
   fleet_backlog_rewrite_locked "$line" "$line2" || fleet_log "run $lane: $id 의 done 재작성이 실패했다 (rc=$?) — 레코드는 dispatched 로 남는다"
@@ -3638,10 +3677,11 @@ EOF
 # ===========================================================================
 
 fleet_labels() {
-  # fleet_labels <inventory-json> — sensor first, then one dispatch label per
-  # account in the label set, in inventory order.
+  # fleet_labels <inventory-json> — sensor first, then the closing job, then one
+  # dispatch label per account in the label set, in inventory order.
   local inv="$1" id
   printf '%s.sensor\n' "$FLEET_LABEL_PREFIX"
+  printf '%s.close\n' "$FLEET_LABEL_PREFIX"
   fleet_label_ids "$inv" "$(fleet_dirs_json "$inv")" | while IFS= read -r id; do
     printf '%s.dispatch.%s\n' "$FLEET_LABEL_PREFIX" "$id"
   done
@@ -3670,8 +3710,9 @@ fleet_orphan_ids() {
   done
 }
 fleet_label_universe() {
-  # fleet_label_universe <inventory-json> — the sensor, the current label set
-  # and every dispatch plist on disk, without repeats. Uninstall acts on this:
+  # fleet_label_universe <inventory-json> — the sensor, the closing job, the
+  # current label set and every dispatch plist on disk, without repeats.
+  # Uninstall acts on this:
   # an account dropped from the inventory still has a plist that wakes.
   local inv="$1" id
   {
@@ -3701,7 +3742,7 @@ fleet_render_plist() {
   if [ -n "$PLUTIL" ]; then "$PLUTIL" -lint -s "$dst" >/dev/null || fleet_die "렌더된 plist 가 lint 를 통과하지 못했다: $dst"; fi
 }
 fleet_agent_install() {
-  local label n_files=0 n_loaded=0 n=0 h lane dst inv bad orphans labels
+  local label n_files=0 n_loaded=0 n=0 h lane dst inv bad orphans labels close_file close_loaded
   [ -n "$LAUNCHCTL" ] || fleet_die "launchctl 을 찾을 수 없다 (FLEET_LAUNCHCTL 로 지정할 수 있다)"
   inv=$(fleet_inventory_json)
   [ "$(printf '%s' "$inv" | jq -r '.state')" = "valid" ] \
@@ -3719,7 +3760,16 @@ fleet_agent_install() {
   if [ -n "$orphans" ]; then
     fleet_die "레이블 집합에 없는 파견 plist 가 있다: $(printf '%s' "$orphans" | tr '\n' ' ') — fleet.sh agent uninstall 로 지운 뒤 다시 설치한다"
   fi
+  # The closing job's label is judged on its own: an installation made before
+  # that job existed has neither its plist nor its registration, and it is
+  # upgraded by this command rather than refused as half-installed.
+  close_file=없음; close_loaded=없음
   for label in $labels; do
+    if [ "$label" = "$FLEET_LABEL_PREFIX.close" ]; then
+      [ -e "$LAUNCH_AGENTS_DIR/$label.plist" ] && close_file=있음
+      fleet_label_loaded "$label" && close_loaded=있음
+      continue
+    fi
     n=$(( n + 1 ))
     [ -e "$LAUNCH_AGENTS_DIR/$label.plist" ] && n_files=$(( n_files + 1 ))
     fleet_label_loaded "$label" && n_loaded=$(( n_loaded + 1 ))
@@ -3733,18 +3783,23 @@ fleet_agent_install() {
      || { [ "$n_files" -eq "$n" ] && [ "$n_loaded" -eq 0 ]; } || { [ "$n_loaded" -eq "$n" ] && [ "$n_files" -eq 0 ]; }; then
     fleet_die "반쯤 설치된 상태다 (plist $n_files/$n, 등록 $n_loaded/$n) — fleet.sh agent uninstall 로 지운 뒤 다시 설치한다"
   fi
+  if [ "$close_file" != "$close_loaded" ]; then
+    fleet_die "반쯤 설치된 상태다 (닫기 레이블 plist $close_file, 등록 $close_loaded) — fleet.sh agent uninstall 로 지운 뒤 다시 설치한다"
+  fi
   mkdir -p "$LAUNCH_AGENTS_DIR"
   for label in $labels; do
     dst="$LAUNCH_AGENTS_DIR/$label.plist"
     fleet_label_loaded "$label" && { "$LAUNCHCTL" bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true; }
     # One render call per subcommand, whatever the number of labels: the pin
-    # lint counts these two call sites.
+    # lint counts these three call sites. An account may be called `close`, so
+    # its dispatch label is matched before the closing job's.
     case "$label" in
       *.sensor) fleet_render_plist "$label" sensor "" "" "$FLEET_START_INTERVAL" "$dst" ;;
       *.dispatch.*)
         lane=${label##*.dispatch.}
         h=$(printf '%s' "$inv" | jq -r --arg i "$lane" '.accounts[] | select(.id == $i) | .config_dir')
         fleet_render_plist "$label" dispatch "$lane" "$h" "$FLEET_DISPATCH_START_INTERVAL" "$dst" ;;
+      *.close) fleet_render_plist "$label" close "" "" "$FLEET_CLOSE_START_INTERVAL" "$dst" ;;
     esac
     "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$dst" || fleet_die "등록 실패: $label"
     fleet_log "등록 $label"
@@ -3859,6 +3914,7 @@ main() {
     dispatch) [ -n "${2:-}" ] || fleet_usage "dispatch <id> — 레인(인벤토리 id)이 필요하다"; fleet_dispatch "$2" ;;
     master-watch) fleet_master_watch "${2:-}" "${3:-}" "${4:-}" ;;
     repair-run)   fleet_repair_run "${2:-}" "${3:-}" ;;
+    close)    "$FLEET_DIR/fleet-close.sh" --pace-root "$PACE_ROOT" ;;
     agent)
       case "${2:-}" in
         install)   fleet_agent_install ;;
@@ -3866,7 +3922,7 @@ main() {
         status)    fleet_agent_status ;;
         *) fleet_usage "agent install|uninstall|status" ;;
       esac ;;
-    *) fleet_usage "sensor | dispatch <id> | master-watch <id> <잡 pid> <잡 지문> | repair-run <id> <잡 pid> | agent install|uninstall|status" ;;
+    *) fleet_usage "sensor | dispatch <id> | master-watch <id> <잡 pid> <잡 지문> | repair-run <id> <잡 pid> | close | agent install|uninstall|status" ;;
   esac
 }
 

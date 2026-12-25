@@ -151,14 +151,21 @@ cls_case "maestro on an iOS UDID" "queued * device:ios:0A1B2C3D-0000-1111-2222-3
 cls_case "xcodebuild test with id" "queued * device:ios:ABC" "xcodebuild test -scheme S -destination 'platform=iOS Simulator,id=ABC'"
 cls_case "gradle connected" "queued * device:android:\\*" "./gradlew connectedDebugAndroidTest"
 cls_case "bash -c: a build, then a device" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'flutter build apk && adb -s emu1 install a.apk'"
-cls_case "bash -c: a device, then a build" "queued *|adb%20-s%20emu1%20install%20a.apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
+cls_case "bash -c: a device, then a build" "queued *|flutter%20build%20apk device:android:emu1" "bash -c 'adb -s emu1 install a.apk && flutter build apk'"
 cls_case "bash -c: the same device twice" "queued *|make%20test device:android:emu1" "bash -c 'make test; adb -s emu1 install a.apk; adb -s emu1 shell x'"
 cls_case "bash -c: two devices of one platform" "queued *|make%20build device:android:emu1,device:android:emu2" "bash -c 'make build; adb -s emu1 install a.apk; adb -s emu2 install a.apk'"
 cls_case "bash -c: devices of two platforms" "queued *|make%20build device:android:\\*,device:ios:U1" "bash -c 'make build; maestro test f.yaml; xcrun simctl boot U1'"
 cls_case "command line: a build, then a device" "queued *|make%20build device:android:emu1" "make build && adb -s emu1 install a.apk"
 cls_case "this repository: test script" "queued *|bash%20scripts/test-slots.sh -" "bash scripts/test-slots.sh"
 cls_case "this repository: make run/" "queued *" "make run/scripts/test-slots.sh"
-cls_case "this repository: test-gate --list" "pass" "bash scripts/test-gate.sh --list"
+for line in "bash scripts/test-gate.sh --list" "bash scripts/test-gate.sh --sections 5 --list" \
+  "bash scripts/test-gate.sh --sections 5 --estimate" "bash scripts/test-gate.sh --estimate --sections 5" \
+  "bash scripts/test-gate.sh --estimate" "bash scripts/test-gate.sh --digests" \
+  "bash scripts/test-gate.sh --sections 5 --cut-digest" \
+  "make check-push-verify" "make -s check-push-verify" "make print-rest-goals" "make lint readme"; do
+  cls_case "this repository: $line is left out of the queue" "pass" "$line"
+done
+cls_case "this repository: a test-gate run of sections is queued" "queued *" "bash scripts/test-gate.sh --sections 5"
 cls_case "a subshell's last word ends at its )" "queued *|npm%20test -" "(cd web && npm test)"
 cls_case "a word that opened ( keeps its )" "pass" 'echo $(make test)'
 cls_case "adb logcat observes, holds no device" "pass" "adb -s emu1 logcat -v time"
@@ -188,7 +195,7 @@ got=$(clsw "bash -c 'make build'" "$decl")
 # shellcheck disable=SC2053
 if [[ "$got" == $want ]]; then ok "classify: declared weight through bash -c"; else bad "classify: declared weight through bash -c" "got [$got]"; fi
 got=$(clsw "bash -c 'make build && ./run-e2e smoke && cargo test'" "$decl")
-[[ "$got" == "queued $decl|make%20build device:ios:*|7" ]] && ok "classify: bash -c keeps the first piece's weight and a later piece's declared device" || bad "classify: bash -c keeps the first piece's weight and a later piece's declared device" "got [$got]"
+[[ "$got" == "queued $decl|./run-e2e%20smoke device:ios:*|" ]] && ok "classify: bash -c takes the key of the first piece with no declared weight and a later piece's declared device" || bad "classify: bash -c takes the key of the first piece with no declared weight and a later piece's declared device" "got [$got]"
 got=$(clsw "bash -c 'cargo test'" "$decl")
 [[ "$got" == "queued $decl|cargo%20test -|" ]] && ok "classify: bash -c with no declared weight leaves it empty" || bad "classify: bash -c with no declared weight leaves it empty" "got [$got]"
 got=$(cls "make test" "$decl")
@@ -207,6 +214,48 @@ devop_case "simctl boot is a device operation" 1 "xcrun simctl boot U1"
 devop_case "a declared weight takes the mark away" - "adb -s emu7 shell input tap 1 2"
 devop_case "an adb command that holds no device is not queued" - "adb devices"
 devop_case "a device test run is not a device operation" - "maestro test flow.yaml"
+
+# multi_case <name> <want> <line>: HQ_V_MULTI of the line, `-` when empty. The
+# value set beforehand must not come through.
+multi_case() {
+  local name=$1 want=$2 got
+  got=$( . "$src/classify.sh"; HQ_V_MULTI=1; _hq_text_verdict "$3" "$decl" 0; printf '%s' "${HQ_V_MULTI:--}" )
+  if [[ "$got" == "$want" ]]; then ok "classify: $name"; else bad "classify: $name" "got [$got] want [$want]"; fi
+}
+multi_case "one queued piece is not several" - "cd sub && make test"
+multi_case "two queued pieces are several" 1 "make test && npm test"
+multi_case "two queued pieces inside bash -c are several" 1 "bash -c 'make test && npm test'"
+multi_case "one queued piece inside bash -c is not several" - "bash -c 'cd sub; make test'"
+multi_case "a line that is not queued is not several" - "git status && ls"
+got=$( . "$src/classify.sh"; hq_classify_argv "$decl" bash -c 'make test; npm ci' > /dev/null; printf '%s' "${HQ_V_MULTI:--}" )
+[[ "$got" == 1 ]] && ok "classify: the argv form tells several pieces" || bad "classify: the argv form tells several pieces" "got [$got]"
+
+# masked_case <name> <want> <argv...>: HQ_V_MASKED of the argv, `-` when empty.
+masked_case() {
+  local name=$1 want=$2 got
+  shift 2
+  got=$( . "$src/classify.sh"; HQ_V_MASKED=x; hq_classify_argv "$decl" "$@" > /dev/null; printf '%s' "${HQ_V_MASKED:--}" )
+  if [[ "$got" == "$want" ]]; then ok "classify: $name"; else bad "classify: $name" "got [$got] want [$want]"; fi
+}
+masked_case "a plain argv masks nothing" - npm test
+masked_case "one piece in bash -c masks nothing" - bash -c 'npm test > log 2>&1'
+masked_case "pieces joined by && mask nothing" - bash -c 'cd sub && FOO=1 npm test && echo done'
+masked_case "a separator in quotes masks nothing" - bash -c 'npm test -- -t "a | b; c"'
+masked_case "a pipe masks" 1 bash -c 'npm test 2>&1 | tail -20'
+masked_case "a |& masks" 1 bash -c 'npm test |& tail -20'
+masked_case "a ; masks" 1 bash -c 'npm test; echo rc=$?'
+masked_case "a newline masks" 1 bash -c $'npm test\necho done'
+masked_case "a || masks" 1 bash -c 'true || npm test'
+masked_case "a trailing & masks" 1 bash -c 'npm test &'
+masked_case "a leading ! masks" 1 bash -c '! npm test'
+masked_case "a ! after time masks" 1 bash -c 'cd sub && time ! npm test'
+masked_case "an exit before the last piece masks" 1 bash -c 'exit 0 && npm test'
+masked_case "an exec before the last piece masks" 1 bash -c 'cd sub && exec true && npm test'
+masked_case "an exec of the last piece masks nothing" - bash -c 'cd sub && exec npm test'
+masked_case "a wrapped bash -c is read too" 1 env FOO=1 timeout 60 bash -c 'npm test | tail'
+masked_case "a bash -c inside bash -c masks" 1 bash -c 'bash -c "npm test | tail"'
+masked_case "a string that cannot be split masks" 1 bash -c 'npm test "oops'
+masked_case "a string with nothing queued masks as well" 1 bash -c './all.sh | tail'
 
 # A main checkout, three linked worktrees of it (w2's `.git` file holds a
 # relative path) and a submodule.
@@ -277,6 +326,45 @@ mkdir -p "$excl/.git"
 printf 'exclude npm ci\nexclude npm run dev*\n' > "$excl/.cc-hostq"
 cls_case "declared exclude wins over npm ci" "pass" "npm ci" "$excl"
 cls_case "declared exclude wins over npm run dev" "pass" "npm run dev" "$excl"
+
+# weight_case <name> <want: verdict|weight> <line> [cwd]
+weight_case() {
+  local name=$1 want=$2 got
+  got=$(clsw "$3" "${4:-$plain}")
+  if [[ "$got" == "$want" ]]; then ok "weight: $name"; else bad "weight: $name" "got [$got] want [$want]"; fi
+}
+for line in "npm ci" "npm install" "npm i" "npm --prefix web ci" "pnpm install" "pnpm i" "pnpm ci" "yarn install" "yarn ci"; do
+  weight_case "$line weighs 1" "queued $plain|${line// /%20} -|1" "$line"
+done
+for line in "yarn" "pnpm add x" "yarn add x" "pnpm exec install"; do
+  weight_case "$line is not queued" "pass|" "$line"
+done
+instw="$work/instw"
+mkdir -p "$instw/.git"
+printf 'weight npm ci 3\n' > "$instw/.cc-hostq"
+weight_case "a declared weight wins over an install's 1" "queued $instw|npm%20ci -|3" "npm ci" "$instw"
+
+# A line of several pieces is as heavy as its heaviest piece, in any order.
+weight_case "an install, then a test" "queued $plain|npm%20test -|" "npm ci && npm test"
+weight_case "a test, then an install" "queued $plain|npm%20test -|" "npm test && npm ci"
+weight_case "an install and a test in bash -c" "queued $plain|npm%20test -|" "bash -c 'npm ci && npm test'"
+weight_case "two installs" "queued $plain|npm%20ci -|1" "npm ci && npm i"
+weight_case "a device operation, then an install" "queued $plain|adb%20-s%20emu1%20install%20a.apk device:android:emu1|1" "adb -s emu1 install a.apk && npm ci"
+weight_case "an install, then a declared weight" "queued $decl|make%20build -|7" "npm ci && make build" "$decl"
+weight_case "a declared weight, then none" "queued $decl|cargo%20test -|" "make build && cargo test" "$decl"
+
+# A make command of several targets is matched target by target.
+weight_case "make: an excluded target beside a declared weight" "queued $decl|make%20test-lint%20build -|7" "make test-lint build" "$decl"
+weight_case "make: a declared weight beside a target with none" "queued $decl|make%20build%20check -|" "make build check" "$decl"
+weight_case "make: excluded targets only" "pass|" "make test-lint test-lint2" "$decl"
+for line in "make check-push check" "make check check-push" "make check-push CHECK_PUSH_SECTIONS=1 check" "make check-push-verify check"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *" -|" ]] && ok "weight: $line is queued with no declared weight" || bad "weight: $line is queued with no declared weight" "got [$got]"
+done
+for line in "make check-items check-push" "make check-push check-items"; do
+  got=$(clsw "$line")
+  [[ "$got" == queued\ *" -|4" ]] && ok "weight: $line weighs 4" || bad "weight: $line weighs 4" "got [$got]"
+done
 
 # --- the engine: running ---------------------------------------------------------
 
@@ -807,6 +895,19 @@ drop "$h1"
 fresh
 hold --weight 2
 h1=$holder
+set_now 1000100
+set_load 9
+mkdir -p "$work/npmstub"
+printf '#!/bin/sh\necho "npm $*"\n' > "$work/npmstub/npm"
+chmod +x "$work/npmstub/npm"
+PATH="$work/npmstub:$PATH" bgrun lt1n -- npm ci
+wait_until gone "$bg" && [[ "$(cat "$work/lt1n.out")" == "npm ci" && "$(now)" == 1000100 ]] \
+  && ok "light: npm ci goes in without --weight while load1 is high" || bad "light: npm ci goes in without --weight while load1 is high" "$(cat "$work/lt1n.err")"
+drop "$h1"
+
+fresh
+hold --weight 2
+h1=$holder
 set_now 1000005
 bgrun lt2 --weight 1 -- echo in
 wait_until gone "$bg" && [[ "$(now)" == 1000005 ]] \
@@ -952,8 +1053,8 @@ bgrun lt10g --kind 무인 --key gate/devop --device device:android:emu1 -- bash 
 wait_until gone "$bg" && [[ "$(cat "$work/lt10g.out")" == in ]] \
   && ok "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" || bad "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" "$(cat "$work/lt10g.err")"
 mkdir -p "$CC_HOSTQ_DIR/weights"
-echo 3 > "$CC_HOSTQ_DIR/weights/gate%2Fdevop"
-bgrun lt10m --kind 무인 --key gate/devop --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
+echo 3 > "$CC_HOSTQ_DIR/weights/gate%2Fdevop-heavy"
+bgrun lt10m --kind 무인 --key gate/devop-heavy --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
 wait_until is_n tickets 1
 sleep 0.5
 if kill -0 "$bg" 2>/dev/null; then ok "light: a measured weight above 1 comes before the device operation default"; else bad "light: a measured weight above 1 comes before the device operation default"; fi
@@ -1054,6 +1155,97 @@ kill -TERM "$bg"
 wait "$bg"
 rc=$?
 [[ "$rc" == 143 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command and frees the lease" || bad "signal: TERM while running reaches the command and frees the lease" "rc=$rc leases=$(leases)"
+
+# The stub `perl` holds the moment between the start of the engine's child and
+# the exec of the command: it writes `win.up`, waits for `win.go` and then
+# becomes the real perl. A signal it gets while it waits is noted in `win.sig`
+# and lost, as one sent to a child that has not exec'd yet is.
+realperl=$(command -v perl)
+pbin="$work/pbin"
+mkdir -p "$pbin"
+{
+  printf '#!/bin/sh\n'
+  for s in TERM HUP INT; do printf 'trap '\''echo %s >> "%s"'\'' %s\n' "$s" "$work/win.sig" "$s"; done
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'trap - TERM HUP INT\nexec "%s" "$@"\n' "$realperl"
+} > "$pbin/perl"
+chmod +x "$pbin/perl"
+# The stub `mv` holds the moment the lease file is placed: it does the move, then
+# writes `win.up` and waits for `win.go` when the target is a lease. The move that
+# frees a lease has another target name, so it is not held.
+realmv=$(command -v mv)
+mbin="$work/mbin"
+mkdir -p "$mbin"
+{
+  printf '#!/bin/sh\n"%s" "$@"\nrc=$?\n' "$realmv"
+  printf 'for a; do last=$a; done\ncase "$last" in\n  */leases/[ab]-*)\n'
+  printf '    : > "%s"\n' "$work/win.up"
+  printf '    while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf '    ;;\nesac\nexit "$rc"\n'
+} > "$mbin/mv"
+chmod +x "$mbin/mv"
+# The stub `mktemp` holds the moment the directory for the launcher's files is
+# made: it writes `win.up`, waits for `win.go`, makes the directory and notes it in
+# `win.made`. It has no traps, so a signal ends it unless the engine shields it.
+# With WIN_FAIL=1 the first such call fails after the wait, as one a signal ended.
+realmktemp=$(command -v mktemp)
+tbin="$work/tbin"
+mkdir -p "$tbin"
+{
+  printf '#!/bin/sh\ncase "$*" in\n  */cc-hostq-run.*) ;;\n  *) exec "%s" "$@" ;;\nesac\n' "$realmktemp"
+  printf ': > "%s"\n' "$work/win.up"
+  printf 'while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'if [ "${WIN_FAIL:-}" = 1 ] && [ ! -e "%s" ]; then : > "%s"; exit 1; fi\n' "$work/win.failed" "$work/win.failed"
+  printf '"%s" "$@" || exit 1\n: > "%s"\n' "$realmktemp" "$work/win.made"
+} > "$tbin/mktemp"
+chmod +x "$tbin/mktemp"
+# win_case <stub directory> <signal> <exit status> <test name> [group]
+# With `group` the engine leads a process group of its own and the signal goes to
+# the whole group; the directory must then have been made in spite of it.
+win_case() {
+  local rc to
+  rm -f "$work"/win.*
+  fresh
+  [[ "${5:-}" != group ]] || set -m
+  PATH="$1:$PATH" bgrun win -- sh -c ": > '$work/win.started'; sleep 5"
+  set +m
+  to=$bg
+  if [[ "${5:-}" == group ]]; then to="-$bg"; else : > "$work/win.made"; fi
+  wait_until test -e "$work/win.up"
+  kill "-$2" -- "$to"
+  sleep 0.3
+  : > "$work/win.go"
+  wait "$bg"
+  rc=$?
+  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+    ok "$4"
+  else
+    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+  fi
+}
+win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
+win_case "$mbin" HUP 129 "signal: HUP as the lease is placed frees it without starting the command"
+win_case "$pbin" TERM 143 "signal: TERM before the command starts ends the run without starting it"
+win_case "$pbin" HUP 129 "signal: HUP before the command starts ends the run without starting it"
+win_case "$tbin" TERM 143 "signal: TERM to the group as the launch directory is made ends the run without starting the command" group
+win_case "$tbin" HUP 129 "signal: HUP to the group as the launch directory is made ends the run without starting the command" group
+WIN_FAIL=1 win_case "$tbin" TERM 143 "signal: a launch directory that a signal kept from being made is tried once more" group
+
+# The command ends half a second after it was let go, so a second signal would
+# still be counted; it is let go too when no signal came.
+fresh
+bgrun once -- sh -c "trap 'echo TERM >> \"$work/once.sig\"' TERM; : > '$work/once.up'
+  while [ ! -e '$work/once.go' ] && kill -0 $$ 2>/dev/null; do sleep 0.1; done
+  sleep 0.5; exit 143"
+wait_until test -e "$work/once.up"
+kill -TERM "$bg"
+wait_until test -s "$work/once.sig"
+: > "$work/once.go"
+wait "$bg"
+rc=$?
+n=$(grep -c . "$work/once.sig" 2>/dev/null)
+[[ "$rc" == 143 && "$n" == 1 && "$(leases)" == 0 ]] && ok "signal: TERM while running reaches the command exactly once" || bad "signal: TERM while running reaches the command exactly once" "rc=$rc times=$n leases=$(leases)"
 
 fresh
 out=$(bash "$engine" run -- bash "$engine" run -- echo inner 2>&1)
@@ -1187,18 +1379,20 @@ sim_start && set_now 1000200 && wait_until sim_is 3 0 \
 sim_stop
 
 # picked <argv...>: the weight a run of argv from this repository gets after its
-# key was measured at 1, then the measured weight.
+# key was measured at PICKED_W (1 when unset), then the measured weight.
 picked() {
   ( cd "$repo_root" && . "$engine" && hq_conf_load && hq_store_init || exit 1
     O_KEY=""; O_DEVICE=""
     hq_derive "$@"
-    hq_weight_note "$O_KEY" 1 0.1 0.1
+    hq_weight_note "$O_KEY" "${PICKED_W:-1}" 0.1 0.1
     hq_weight_pick 무인 "$O_KEY" "" "$HQ_DECL_WEIGHT"
     printf '%s|%s' "$HQ_WEIGHT" "$(head -n 1 "$(hq_weight_file "$O_KEY")")" )
 }
 sim_fresh
 got=$(picked make check-items CHECK_PUSH_SECTIONS=1)
 [[ "$got" == "4|1" ]] && ok "declared: check-items weighs 4 whatever was measured" || bad "declared: check-items weighs 4 whatever was measured" "got [$got]"
+got=$(PICKED_W=6 picked npm ci)
+[[ "$got" == "1|6" ]] && ok "declared: npm ci weighs 1 whatever was measured" || bad "declared: npm ci weighs 1 whatever was measured" "got [$got]"
 got=$(picked make test)
 [[ "$got" == "1|1" ]] && ok "declared: a command with no declared weight takes the measured one" || bad "declared: a command with no declared weight takes the measured one" "got [$got]"
 for line in "make check-items" "make -s check-items CHECK_PUSH_SECTIONS=1" "make check-items CHECK_PUSH_GOALS=x" "bash scripts/test-gate.sh --sections 전량"; do
@@ -1207,12 +1401,10 @@ for line in "make check-items" "make -s check-items CHECK_PUSH_SECTIONS=1" "make
 done
 # check-push takes its own place in the queue, or runs on a remote host, so the
 # classifier leaves the make target alone.
-for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-push CHECK_PUSH_SECTIONS=1 CHECK_PUSH_GOALS=x"; do
+for line in "make check-push" "make -s check-push CHECK_PUSH_SECTIONS=1" "make check-push CHECK_PUSH_SECTIONS=1 CHECK_PUSH_GOALS=x" "make check-push-verify"; do
   got=$(cls "$line")
   [[ "$got" == "pass" ]] && ok "declared: $line is left out of the queue" || bad "declared: $line is left out of the queue" "got [$got]"
 done
-got=$(clsw "make check-push-verify")
-[[ "${got##*|}" == "" ]] && ok "declared: make check-push-verify has no declared weight" || bad "declared: make check-push-verify has no declared weight" "got [$got]"
 # The declared weights are the default job counts of the scripts they speak of.
 want=$(sed -nE 's/^CP_JOBS="\$\{CHECK_PUSH_JOBS:-([0-9]+)\}"$/\1/p' "$repo_root/scripts/check-push.sh")
 got=$(awk '/^weight make .*check-items/ { print $NF }' "$repo_root/.cc-hostq" | sort -u)
@@ -1335,6 +1527,223 @@ rc=$?
   && ok "serve: a lease written without role and top reads as role - and top -" || bad "serve: a lease written without role and top reads as role - and top -" "out=[$out] rc=$rc"
 srv_down
 
+# --- the engine: the start records ------------------------------------------------------
+
+# starts: every start record of the case's store. nstarts: how many. scol <n>:
+# column <n> of the last one. sevents: their events joined by a space.
+starts() { cat "$CC_HOSTQ_DIR"/starts/*.tsv 2>/dev/null; }
+nstarts() { starts | grep -c .; }
+scol() { starts | tail -n 1 | cut -f "$1"; }
+sevents() { starts | cut -f 2 | tr '\n' ' '; }
+# in_range <value> <low> <high>
+in_range() { [[ "$1" =~ ^[0-9]+$ && "$1" -ge "$2" && "$1" -le "$3" ]]; }
+# origin_repo <dir> <url>: a checkout whose origin remote is <url>.
+origin_repo() {
+  mkdir -p "$1/.git"
+  printf '[core]\n\tbare = false\n[remote "up"]\n\turl = https://github.com/Other/up\n[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' "$2" > "$1/.git/config"
+}
+# A background job of a shell without job control ignores INT, and bash keeps an
+# ignored signal ignored; perl gives the engine its default back.
+bgrun_int() {
+  local tag=$1
+  shift
+  perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or exit 127;' -- bash "$engine" run "$@" > "$work/$tag.out" 2> "$work/$tag.err" &
+  bg=$!
+}
+
+org="$work/org"
+origin_repo "$org" git@github.com:Acme/app.git
+printf 'secret/key word\n' > "$work/key.raw"
+keysha=$( . "$engine"; hq_sha "$work/key.raw" )
+
+fresh
+( cd "$org" && bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' -- sh -c 'exit 3; : hidden-text' ) 2> "$work/s1.err"
+rc=$?
+want=$(printf 'v1\t시작\t1000000\tASKED\t맥\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+asked=$(scol 4)
+got=$(starts)
+[[ "$rc" == 3 && "$(nstarts)" == 1 && "${got/$'\t'$asked$'\t'맥/$'\t'ASKED$'\t'맥}" == "$want" && ! -s "$work/s1.err" ]] \
+  && ok "starts: a run leaves one line of 13 columns" || bad "starts: a run leaves one line of 13 columns" "rc=$rc [$got] want [$want]"
+[[ "$keysha" =~ ^[0-9a-f]{64}$ && "$(scol 11)" == "$keysha" ]] && ok "starts: the key is a sha256" || bad "starts: the key is a sha256" "[$(scol 11)]"
+in_range "$asked" 999900 1000000 && ok "starts: without --arrived the request time is when the engine started" || bad "starts: without --arrived the request time is when the engine started" "asked=[$asked]"
+[[ "$got" != *secret* && "$got" != *hidden-text* ]] && ok "starts: neither the weight key nor the command is in the line" || bad "starts: neither the weight key nor the command is in the line" "$got"
+[[ -s "$CC_HOSTQ_DIR/starts/197001.tsv" ]] && ok "starts: the file is named after the month" || bad "starts: the file is named after the month" "$(ls "$CC_HOSTQ_DIR/starts")"
+
+fresh
+set_now 1798761599
+bash "$engine" run -- true
+set_now 1798761600
+bash "$engine" run -- true
+[[ "$(cd "$CC_HOSTQ_DIR/starts" && echo *)" == "202612.tsv 202701.tsv" ]] && ok "starts: the month is the UTC one" || bad "starts: the month is the UTC one" "$(ls "$CC_HOSTQ_DIR/starts")"
+
+fresh
+hold --weight 1 --kind ci --key secret/hold
+[[ "$(nstarts)" == 1 && "$(starts | awk -F '\t' '{ print NF, $2, $3, $5, $7, $8, $9 }')" == "13 시작 1000000 맥 1 1 ci" && "$(scol 11)" =~ ^[0-9a-f]{64}$ ]] \
+  && ok "starts: an acquire leaves one line" || bad "starts: an acquire leaves one line" "$(starts)"
+drop "$holder"
+
+fresh
+bash "$engine" run --arrived 999000 -- true
+[[ "$(scol 3) $(scol 4)" == "1000000 999000" ]] && ok "starts: --arrived is the request time" || bad "starts: --arrived is the request time" "$(starts)"
+bash "$engine" run --arrived 1000500 -- true
+[[ "$(scol 4)" == 1000000 ]] && ok "starts: a later --arrived is cut to now" || bad "starts: a later --arrived is cut to now" "$(starts)"
+bash "$engine" run --arrived 99999999999 -- true
+[[ "$(scol 4)" == 1000000 ]] && ok "starts: an --arrived of eleven digits is cut to now" || bad "starts: an --arrived of eleven digits is cut to now" "$(starts)"
+
+fresh
+bash "$engine" run -- bash "$engine" run -- true
+bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$' _ "$engine" 2> /dev/null
+[[ "$(sevents)" == "시작 시작 " ]] && ok "starts: a nested run or acquire leaves no line" || bad "starts: a nested run or acquire leaves no line" "$(starts)"
+fresh
+srv_up "$work/proj"
+wait_until is_n nstarts 1
+cli "$work/proj" npx playwright test
+[[ "$out" == "lease=" && "$(nstarts)" == 1 ]] && ok "starts: a client that joined a server leaves no line" || bad "starts: a client that joined a server leaves no line" "out=[$out] $(starts)"
+srv_down
+fresh
+printf 'HOSTQ_DISABLE=1\n' > "$conf"
+bash "$engine" run -- true
+[[ ! -e "$CC_HOSTQ_DIR" ]] && ok "starts: a run with the queue off leaves no line" || bad "starts: a run with the queue off leaves no line" "$(starts)"
+
+# wait_signal <signal> <exit status>: a waiting run ends on the signal.
+wait_signal() {
+  fresh
+  hold --weight 2
+  set_load 9
+  set_now 1000100
+  bgrun_int ws --weight 2 --arrived 1000040 -- echo in
+  wait_until is_n tickets 1
+  set_now 1000700
+  kill "-$1" "$bg"
+  wait "$bg"
+  rc=$?
+  [[ "$rc" == "$2" && "$(sevents)" == "시작 포기 " && "$(starts | tail -n 1 | cut -f 3-10)" == $'1000700\t1000040\t-\t-\t2\t0\t대화형\t'* && "$(tickets)" == 0 && ! -s "$work/ws.out" ]] \
+    && ok "starts: $1 while waiting leaves one 포기 line and exits $2" || bad "starts: $1 while waiting leaves one 포기 line and exits $2" "rc=$rc $(starts)"
+  drop "$holder"
+}
+
+fresh
+hold --weight 2
+set_load 9
+set_now 1000100
+( cd "$org" && exec bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' --arrived 1000050 -- echo in ) > /dev/null 2>&1 &
+bg=$!
+wait_until is_n tickets 1
+[[ "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)" == *$'\nasked=1000050\nrepo=Acme/app' ]] && ok "starts: the ticket carries the request time and the repository" || bad "starts: the ticket carries the request time and the repository" "$(cat "$CC_HOSTQ_DIR"/tickets/b-*)"
+kill9 "$bg"
+drop "$holder"
+set_now 1000900
+bash "$engine" run -- true
+want=$(printf 'v1\t포기\t1000900\t1000050\t-\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+[[ "$(sevents)" == "시작 포기 시작 " && "$(starts | sed -n 2p)" == "$want" && "$(tickets)" == 0 ]] \
+  && ok "starts: a waiting run killed outright gets its line from the next run" || bad "starts: a waiting run killed outright gets its line from the next run" "$(starts)"
+
+fresh
+hold --weight 2
+set_load 9
+set_now 1000100
+bgrun old --weight 2 -- echo in
+wait_until is_n tickets 1
+kill9 "$bg"
+tk=$(cd "$CC_HOSTQ_DIR/tickets" && ls)
+grep -v -e '^asked=' -e '^repo=' "$CC_HOSTQ_DIR/tickets/$tk" > "$work/old.ticket"
+cat "$work/old.ticket" > "$CC_HOSTQ_DIR/tickets/$tk"
+drop "$holder"
+bash "$engine" run -- true
+[[ "$(sevents)" == "시작 시작 " && "$(tickets)" == 0 ]] && grep -q "거둔 표"$'\t'"tickets/$tk" "$CC_HOSTQ_DIR/bypass.log" \
+  && ok "starts: a dead ticket of an older engine is reaped without a line" || bad "starts: a dead ticket of an older engine is reaped without a line" "$(starts)"
+
+wait_signal INT 130
+wait_signal TERM 143
+wait_signal HUP 129
+
+# The real clock, since the wait for the lock is measured in it.
+fresh
+lock_hold
+out=$(HOSTQ_TEST_NOW="" HOSTQ_TEST_LOCK_SECS=2 bash "$engine" run -- echo ran 2> /dev/null)
+[[ "$out" == ran && "$(sevents)" == "시작 " && $(($(scol 3) - $(scol 4))) -ge 2 ]] \
+  && ok "starts: a run that never got the lock leaves one line with that wait" || bad "starts: a run that never got the lock leaves one line with that wait" "out=[$out] $(starts)"
+HOSTQ_TEST_LOCK_SECS=1 bash "$engine" acquire --owner-pid "$$" 2> /dev/null
+rc=$?
+[[ "$rc" == 0 && "$(sevents)" == "시작 시작 " ]] && ok "starts: an acquire that never got the lock leaves one line" || bad "starts: an acquire that never got the lock leaves one line" "rc=$rc $(starts)"
+kill9 "$lp"
+
+fresh
+mkdir -p "$CC_HOSTQ_DIR"
+: > "$CC_HOSTQ_DIR/starts"
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/s2.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s2.err" && ! -s "$CC_HOSTQ_DIR/starts" ]] \
+  && ok "starts: a file in place of the directory changes nothing else" || bad "starts: a file in place of the directory changes nothing else" "rc=$rc out=[$out] $(cat "$work/s2.err")"
+fresh
+mkdir -p "$CC_HOSTQ_DIR/starts/197001.tsv"
+out=$(bash "$engine" run -- sh -c 'echo "$CC_HOSTQ_LEASE"; exit 3' 2> "$work/s3.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == a-* && ! -s "$work/s3.err" ]] \
+  && ok "starts: a record that cannot be written changes nothing else" || bad "starts: a record that cannot be written changes nothing else" "rc=$rc out=[$out] $(cat "$work/s3.err")"
+
+# A write that fails after its file was opened. With a file size limit of 0 every
+# write of the engine to a file does, standard error included. The store has its
+# `format`, so the first one to fail is past the store check: the ticket cannot be
+# put, and the run goes ahead without a lease.
+no_room() {
+  mkdir -p "$CC_HOSTQ_DIR"
+  echo 'cc-hostq v1' > "$CC_HOSTQ_DIR/format"
+  bash -c 'trap "" XFSZ; ulimit -f 0; exec bash "$@"' _ "$engine" "$@"
+}
+fresh
+out=$(no_room run -- sh -c 'echo ran; exit 3' 2> "$work/s4.err")
+rc=$?
+[[ "$rc" == 3 && "$out" == ran ]] && ok "starts: a run whose every write fails still runs its command" || bad "starts: a run whose every write fails still runs its command" "rc=$rc out=[$out]"
+fresh
+out=$(no_room acquire --owner-pid "$$" 2> "$work/s4.err")
+rc=$?
+[[ "$rc" == 0 && -z "$out" ]] && ok "starts: an acquire whose every write fails exits 0" || bad "starts: an acquire whose every write fails exits 0" "rc=$rc out=[$out]"
+
+# Only the append of the start record fails: its file is /dev/full or, on a host
+# without one, descriptor 9, a pipe nobody reads.
+mkfifo "$work/unread"
+exec 8<> "$work/unread" 9> "$work/unread" 8>&-
+no_append() {
+  fresh
+  mkdir -p "$CC_HOSTQ_DIR/starts"
+  if [[ -e /dev/full ]]; then ln -s /dev/full "$CC_HOSTQ_DIR/starts/197001.tsv"; else ln -s /dev/fd/9 "$CC_HOSTQ_DIR/starts/197001.tsv"; fi
+  out=$(trap '' PIPE; bash "$engine" "$@" 2> "$work/s5.err")
+  rc=$?
+}
+no_append run --key k -- sh -c "echo 1000010 > '$nowf'; echo ran; exit 3"
+[[ "$rc" == 3 && "$out" == ran && ! -s "$work/s5.err" && "$(leases)" == 0 && -s "$CC_HOSTQ_DIR/durations/exact/k" ]] \
+  && ok "starts: a run whose record fails to append ends as its command did" || bad "starts: a run whose record fails to append ends as its command did" "rc=$rc out=[$out] $(cat "$work/s5.err")"
+no_append acquire --owner-pid "$$"
+[[ "$rc" == 0 && -z "$out" && "$(leases)" == 1 && "$(grep -vc '^hostq: ' "$work/s5.err")" == 0 ]] \
+  && ok "starts: an acquire whose record fails to append takes its lease" || bad "starts: an acquire whose record fails to append takes its lease" "rc=$rc out=[$out] $(cat "$work/s5.err")"
+exec 9>&-
+
+# repo_case <name> <want> <url>: the repository column for an origin of <url>.
+repo_case() {
+  origin_repo "$work/orgc" "$3"
+  ( cd "$work/orgc" && bash "$engine" run -- true )
+  [[ "$(scol 10)" == "$2" ]] && ok "starts: repository, $1" || bad "starts: repository, $1" "got [$(scol 10)] want [$2]"
+}
+fresh
+repo_case "https" Acme/app https://github.com/Acme/app
+repo_case "ssh" Acme/app ssh://git@github.com/Acme/app.git
+repo_case "a local path" - /srv/git/app.git
+repo_case "a file URL" - file:///srv/git/app.git
+repo_case "a character outside the allowed ones" - 'https://github.com/Ac me/app'
+repo_case "a URL with a password" Acme/app https://someone:hunter2@github.com/Acme/app.git/
+[[ "$(starts)" != *hunter2* && "$(starts)" != *someone* ]] && ok "starts: nothing else of the URL is in the line" || bad "starts: nothing else of the URL is in the line" "$(starts)"
+mkdir -p "$work/orgw/sub"
+printf 'gitdir: %s/.git/worktrees/orgw\n' "$org" > "$work/orgw/.git"
+( cd "$work/orgw/sub" && bash "$engine" run -- true )
+[[ "$(scol 10)" == Acme/app ]] && ok "starts: repository, a linked worktree" || bad "starts: repository, a linked worktree" "$(starts)"
+( cd "$work/nogit" && bash "$engine" run -- true )
+[[ "$(scol 10)" == - ]] && ok "starts: repository, no checkout" || bad "starts: repository, no checkout" "$(starts)"
+( cd "$org" && GITHUB_REPOSITORY=Acme/ci bash "$engine" run --kind ci -- true )
+[[ "$(scol 9) $(scol 10)" == "ci Acme/ci" ]] && ok "starts: repository, GITHUB_REPOSITORY in a CI job" || bad "starts: repository, GITHUB_REPOSITORY in a CI job" "$(starts)"
+( cd "$org" && GITHUB_REPOSITORY=Acme/ci bash "$engine" run -- true )
+[[ "$(scol 10)" == Acme/app ]] && ok "starts: repository, GITHUB_REPOSITORY outside a CI job is not read" || bad "starts: repository, GITHUB_REPOSITORY outside a CI job is not read" "$(starts)"
+
 # --- the engine: the duration record ----------------------------------------------------
 
 # durf <exact|family> <key>: the record's path. drec: its lines joined by `|`.
@@ -1354,8 +1763,12 @@ dkey='/r/a|bash%20t.sh%20--sections%205'
 bash "$engine" run --key "$dkey" -- sh -c "echo 1000030 > '$nowf'" > /dev/null 2>&1
 same "duration: a run leaves its seconds" "$(drec exact "$dkey")" "30|samples=30|"
 same "duration: and leaves them for its family" "$(drec family '/r/a|bash%20t.sh')" "30|samples=30|"
-bash "$engine" run --key "$dkey" -- sh -c "echo 1000034 > '$nowf'; exit 3" > /dev/null 2>&1
-same "duration: a short or failed run is recorded too, the lower middle sample first" "$(drec exact "$dkey")" "4|samples=30 4|"
+bash "$engine" run --key "$dkey" -- sh -c "echo 1000034 > '$nowf'" > /dev/null 2>&1
+same "duration: a short run is recorded too, the lower middle sample first" "$(drec exact "$dkey")" "4|samples=30 4|"
+bash "$engine" run --key "$dkey" -- sh -c "echo 1000043 > '$nowf'; exit 3" > /dev/null 2>&1
+same "duration: a run that failed in under 10 seconds adds nothing" "$(drec exact "$dkey") $(drec family '/r/a|bash%20t.sh')" "4|samples=30 4| 4|samples=30 4|"
+bash "$engine" run --key "$dkey" -- sh -c "echo 1000053 > '$nowf'; exit 3" > /dev/null 2>&1
+same "duration: a run that failed after 10 seconds is recorded" "$(drec exact "$dkey") $(drec family '/r/a|bash%20t.sh')" "10|samples=30 4 10| 10|samples=30 4 10|"
 
 fresh
 bgrun dsig --key 'r|sig' -- sleep 30
@@ -1420,6 +1833,328 @@ clock_case +14:00 03:46
 clock_case +15:00 22:46
 clock_case +09:60 22:46
 clock_case Asia/Seoul 22:46
+
+# --- the engine: short runs --------------------------------------------------------------
+# A run whose exact record has a median under 10 seconds is short: weight 1 and,
+# after 30 seconds behind a full queue, the one extra place.
+
+# spick <run's options> -- <argv...>: the weight and the short mark a run gets,
+# as `<weight>|<short>`. SP_LIGHT stands in for the light weight setting.
+spick() {
+  ( . "$engine"
+    hq_parse_opts "$@"
+    shift "$O_REST"
+    hq_check_opts
+    hq_conf_load
+    [ -z "${SP_LIGHT:-}" ] || C_LIGHT_WEIGHT=$SP_LIGHT
+    hq_derive "$@"
+    hq_short_ok
+    hq_weight_pick "$O_KIND" "$O_KEY" "$O_WEIGHT" "$HQ_DECL_WEIGHT" "${HQ_CMD_WEIGHT:-}" "$HQ_SHORT_OK"
+    printf '%s|%s' "$HQ_WEIGHT" "$HQ_SHORT" )
+}
+# in_dir <dir> <command...>: the command run from <dir>.
+in_dir() { ( cd "$1" && shift && "$@" ); }
+
+fresh
+printf 'HOSTQ_CAPACITY=20\n' > "$conf"
+dur exact 'r|nine' 9
+dur exact 'r|ten' 10
+dur exact 'r|both' 3
+dur exact 'r|text' abc
+dur exact 'r|empty' ""
+dur exact 'r|zeros' 009
+dur family 'r|fam' 3
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 9 > "$CC_HOSTQ_DIR/weights/r|both"
+echo 9 > "$CC_HOSTQ_DIR/weights/r|ten"
+same "short: a median of 9 seconds weighs 1" "$(spick --key 'r|nine' -- true)" "1|1"
+same "short: a median of 10 seconds leaves the measured weight" "$(spick --key 'r|ten' -- true)" "9|0"
+same "short: a short record comes before a measured weight" "$(spick --key 'r|both' -- true)" "1|1"
+same "short: a median with leading zeros is read in base ten" "$(spick --key 'r|zeros' -- true)" "1|1"
+same "short: a record that is not a number counts as none" "$(spick --key 'r|text' -- true) $(spick --key 'r|empty' -- true)" "4|0 4|0"
+same "short: a family record alone does not count" "$(spick --key 'r|fam%20--a' -- true)" "4|0"
+same "short: no record weighs the default" "$(spick --key 'r|none' -- true)" "4|0"
+same "short: a given weight comes first" "$(spick --key 'r|nine' --weight 5 -- true)" "5|0"
+got=$(spick --kind ci --key 'r|nine' -- true)
+[[ "$got" == *"|0" ]] && ok "short: a CI job's weight comes first" || bad "short: a CI job's weight comes first" "got [$got]"
+dur exact "$decl|make%20build" 3
+same "short: a declared weight comes first" "$(in_dir "$decl" spick -- make build)" "7|0"
+got=$(in_dir "$decl" spick --key 'r|nine' --device - -- make build)
+[[ "$got" == *"|0" ]] && ok "short: a declared weight keeps a run with --key and --device from being short" || bad "short: a declared weight keeps a run with --key and --device from being short" "got [$got]"
+got=$(SP_LIGHT=0 spick --key 'r|nine' -- true)
+same "short: with no light runs there is no short one" "${got#*|}" 0
+got=$(in_dir "$plain" spick --key 'r|nine' -- npm run dev)
+same "short: a dev server is never short" "${got#*|}" 0
+same "short: a bash -c line of several queued pieces is never short" "$(in_dir "$plain" spick --key 'r|nine' -- bash -c 'make test && npm test')" "4|0"
+same "short: a bash -c line of one queued piece is" "$(in_dir "$plain" spick --key 'r|nine' -- bash -c 'make test')" "1|1"
+hold --key 'r|nine'
+same "short: an acquire is never short" "$(sed -n 's/^weight=//p' "$CC_HOSTQ_DIR"/leases/*)" 4
+drop "$holder"
+
+fresh
+hold --weight 2
+h1=$holder
+set_now 1000005
+set_load 9
+dur exact 'r|s' 3
+bgrun sr1 --key 'r|s' -- echo in
+wait_until gone "$bg" && [[ "$(cat "$work/sr1.out")" == in && "$(now)" == 1000005 && "$(cat "$CC_HOSTQ_DIR/last-admit")" == 1000000 ]] \
+  && ok "short: a short run goes in within the settle time and under a high load" || bad "short: a short run goes in within the settle time and under a high load" "$(cat "$work/sr1.err")"
+bgrun sr2 --key 'r|first' -- echo in
+wait_until is_n tickets 1
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "short: a first run with no record waits"; else bad "short: a first run with no record waits"; fi
+grep -qx 'short=0' "$CC_HOSTQ_DIR"/tickets/* && ok "short: its ticket says it is not short" || bad "short: its ticket says it is not short"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$h1"
+
+fresh
+dur exact 'r|g' 3
+mkdir -p "$CC_HOSTQ_DIR/weights"
+echo 3 > "$CC_HOSTQ_DIR/weights/r|g"
+bash "$engine" run --key 'r|g' -- sh -c "echo 1000030 > '$nowf'" > /dev/null 2>&1
+same "short: one long run among the samples leaves it short" "$(drec exact 'r|g') $(spick --key 'r|g' -- true)" "3|samples=3 30| 1|1"
+bash "$engine" run --key 'r|g' -- sh -c "echo 1000060 > '$nowf'" > /dev/null 2>&1
+same "short: once the median is long the measured weight is back" "$(drec exact 'r|g') $(spick --key 'r|g' -- true)" "30|samples=3 30 30| 2|0"
+
+fresh
+hold --key 'r|rel%20--a'
+set_now 1000009
+bash "$engine" release --owner-pid "$holder"
+[[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations" ]] && ok "duration: a release in under 10 seconds leaves none" || bad "duration: a release in under 10 seconds leaves none"
+drop "$holder"
+hold --kind ci --key 'ci|own/app|ci|quick'
+set_now 1000014
+bash "$engine" release --owner-pid "$holder"
+same "duration: a CI job's release in under 10 seconds is recorded" "$(drec exact 'ci|own/app|ci|quick')" "5|samples=5|"
+drop "$holder"
+
+# The stub `npm` moves the clock STUB_SECS on (2 by default), ends with STUB_RC
+# (1 by default) and leaves a mark when it is done.
+mbin="$work/mbin"
+mkdir -p "$mbin"
+cat > "$mbin/npm" <<EOF
+#!/bin/sh
+echo \$((\$(cat "$nowf") + \${STUB_SECS:-2})) > "$nowf"
+: > "$work/mbin.ran"
+exit "\${STUB_RC:-1}"
+EOF
+chmod +x "$mbin/npm"
+mkey="$plain|npm%20run%20build"
+# build_run <line>: the line run under the queue as a `bash -c` string, in a
+# fresh store.
+build_run() {
+  fresh
+  rm -f "$work/mbin.ran"
+  ( cd "$plain" && PATH="$mbin:$PATH" bash "$engine" run -- bash -c "$1" ) > /dev/null 2>&1
+}
+for line in 'npm run build 2>&1 | tail -20' 'npm run build; echo rc=$?' 'true || npm run build' '! npm run build' 'npm run build &'; do
+  build_run "$line"
+  rc=$?
+  # The build in the background may end after the run did.
+  if [[ "$line" == *' &' ]]; then wait_until test -e "$work/mbin.ran"; fi
+  [[ "$rc" == 0 && ! -e "$(durf exact "$mkey")" && "$(in_dir "$plain" spick -- npm run build)" == "2|0" ]] \
+    && ok "duration: bash -c '$line' leaves no short record" || bad "duration: bash -c '$line' leaves no short record" "rc=$rc $(cat "$(durf exact "$mkey")" 2>&1)"
+done
+for line in 'npm run build' 'cd . && npm run build'; do
+  STUB_RC=0 build_run "$line"
+  same "duration: bash -c '$line' that succeeded is recorded" "$(drec exact "$mkey") $(in_dir "$plain" spick -- npm run build)" "2|samples=2| 1|1"
+done
+STUB_SECS=12 build_run 'npm run build 2>&1 | tail -20'
+same "duration: a masked bash -c string of 10 seconds or more is recorded" "$(drec exact "$mkey")" "12|samples=12|"
+
+# This stub `npm` answers TERM with a status of 0, as `flutter build` does.
+cbin="$work/cbin"
+mkdir -p "$cbin"
+cat > "$cbin/npm" <<EOF
+#!/bin/sh
+trap 'exit 0' TERM
+: > "$work/cancel.up"
+while kill -0 $$ 2>/dev/null; do sleep 0.1; done
+exit 1
+EOF
+chmod +x "$cbin/npm"
+# cancel_run <seconds>: `npm run build` under the queue in a fresh store, passed
+# TERM once that many seconds have gone by.
+cancel_run() {
+  fresh
+  rm -f "$work/cancel.up"
+  ( cd "$plain" && PATH="$cbin:$PATH" exec bash "$engine" run -- npm run build ) > /dev/null 2>&1 &
+  bg=$!
+  wait_until test -e "$work/cancel.up"
+  set_now $((1000000 + $1))
+  kill -TERM "$bg"
+  wait "$bg"
+}
+cancel_run 4
+rc=$?
+[[ "$rc" == 0 && ! -e "$(durf exact "$mkey")" && "$(in_dir "$plain" spick -- npm run build)" == "2|0" ]] \
+  && ok "duration: a cancelled run that ends with 0 in under 10 seconds leaves none" || bad "duration: a cancelled run that ends with 0 in under 10 seconds leaves none" "rc=$rc $(cat "$(durf exact "$mkey")" 2>&1)"
+cancel_run 12
+same "duration: a cancelled run that ends with 0 after 10 seconds or more is recorded" "$? $(drec exact "$mkey")" "0 12|samples=12|"
+# The signal comes after the command was started and before the engine waits for
+# it: hq_note, called in between, sends it once the stub is up.
+fresh
+rm -f "$work/cancel.up"
+( cd "$plain" && PATH="$cbin:$PATH" exec bash -c '. "$1"
+  up=$2
+  hq_note() {
+    while [ ! -e "$up" ] && kill -0 "$HQ_CHILD" 2>/dev/null; do sleep 0.05; done
+    kill -TERM $$
+  }
+  hq_cmd_run -- npm run build' sig "$engine" "$work/cancel.up" ) > /dev/null 2>&1
+rc=$?
+[[ "$rc" == 0 && -e "$work/cancel.up" && ! -e "$(durf exact "$mkey")" ]] \
+  && ok "duration: nor does one signalled before the engine waits for it" || bad "duration: nor does one signalled before the engine waits for it" "rc=$rc $(cat "$(durf exact "$mkey")" 2>&1)"
+
+# full: leases of 2 and 2 fill the capacity of 4, the second on device $1 when
+# given; the clock is at 1000200 and `r|s` and `r|t` are short.
+full() {
+  fresh
+  dur exact 'r|s' 3
+  dur exact 'r|t' 3
+  hold --weight 2
+  h1=$holder
+  set_now 1000100
+  hold --weight 2 --device "${1:--}"
+  h2=$holder
+  set_now 1000200
+}
+until_rel() { printf "while [ ! -e '%s/%s' ]; do sleep 0.1; done" "$work" "$1"; }
+full
+bgrun ep1 --key 'r|s' -- sh -c "$(until_rel ep.rel)"
+x1=$bg
+wait_until is_n tickets 1
+held "extra: a short run names the capacity while it waits" 4/4 "무게 5/4"
+set_now 1000229
+sleep 0.5
+[[ "$(tickets) $(leases)" == "1 2" ]] && ok "extra: a short run waits 29 seconds behind a full queue" || bad "extra: a short run waits 29 seconds behind a full queue" "$(tickets) $(leases)"
+set_now 1000230
+wait_until is_n leases 3 && grep -lqx 'weight=0' "$CC_HOSTQ_DIR"/leases/* \
+  && ok "extra: at 30 seconds it goes in with a lease of weight 0" || bad "extra: at 30 seconds it goes in with a lease of weight 0" "$(cat "$work/ep1.err")"
+[[ "$(bash "$engine" status)" == *"사용 무게 4/4 "* ]] && ok "extra: its lease adds nothing to the used weight" || bad "extra: its lease adds nothing to the used weight" "$(bash "$engine" status)"
+bgrun ep2 --key 'r|t' -- echo in
+x2=$bg
+wait_until is_n tickets 1
+set_now 1000300
+sleep 0.5
+if kill -0 "$x2" 2>/dev/null; then ok "extra: the next short run waits while the place is taken"; else bad "extra: the next short run waits while the place is taken"; fi
+touch "$work/ep.rel"
+wait_until gone "$x1"
+wait_until gone "$x2" && ok "extra: it goes in once the place is free" || bad "extra: it goes in once the place is free"
+bgrun ep3 --weight 1 -- echo in
+wait_until is_n tickets 1
+set_now 1000400
+sleep 0.5
+if kill -0 "$bg" 2>/dev/null; then ok "extra: a light run that is not short gets no extra place"; else bad "extra: a light run that is not short gets no extra place"; fi
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$h1"
+drop "$h2"
+
+full "$sdev"
+bgrun ed1 --key 'r|s' --device "$sdev" -- echo in
+x1=$bg
+wait_until is_n tickets 1
+set_now 1000300
+sleep 0.5
+if kill -0 "$x1" 2>/dev/null; then ok "extra: a short run still waits for its device"; else bad "extra: a short run still waits for its device"; fi
+bgrun ed2 --key 'r|t' --device 'device:ios:iPhone 16' -- echo in
+x2=$bg
+wait_until is_n tickets 2
+set_now 1000330
+wait_until gone "$x2" && kill -0 "$x1" 2>/dev/null \
+  && ok "extra: one on another device key with a space goes in" || bad "extra: one on another device key with a space goes in" "$(cat "$work/ed2.err")"
+drop "$h1"
+drop "$h2"
+wait_until gone "$x1"
+
+# Leases 2 and 1 of 4 leave room for a light run, but a heavy ticket has waited
+# on capacity past HOSTQ_AGE_SECS.
+fresh
+dur exact 'r|s' 3
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 1
+h2=$holder
+set_now 1000200
+bgrun eg1 --weight 2 -- echo big
+x1=$bg
+wait_until is_n tickets 1
+set_now 1000801
+bgrun eg2 --key 'r|s' -- sh -c 'cat "$CC_HOSTQ_DIR/leases/$CC_HOSTQ_LEASE"'
+x2=$bg
+wait_until is_n tickets 2
+set_now 1000830
+sleep 0.5
+if kill -0 "$x2" 2>/dev/null; then ok "extra: a short run waits behind an aged heavy ticket for 29 seconds"; else bad "extra: a short run waits behind an aged heavy ticket for 29 seconds"; fi
+set_now 1000831
+wait_until gone "$x2" && kill -0 "$x1" 2>/dev/null && grep -qx 'weight=0' "$work/eg2.out" \
+  && ok "extra: at 30 seconds it passes that ticket in the extra place" || bad "extra: at 30 seconds it passes that ticket in the extra place" "$(cat "$work/eg2.out" "$work/eg2.err")"
+drop "$h1"
+drop "$h2"
+wait_until gone "$x1"
+
+# A lease in the extra place written by hand. Its owner, in $h3, is a process
+# beside the runs: a run under the owner would count as nested and never queue.
+extra_lease() {
+  wait_holder > /dev/null 2>&1 &
+  h3=$!
+  holders+=("$h3")
+  mkdir -p "$CC_HOSTQ_DIR/leases"
+  printf 'pid=%s\nfp=%s\nweight=0\ndevice=-\nkind=대화형\nkey=x\ncmd=x\narrived=1000000\nadmitted=1000000\nrole=-\ntop=-\n' \
+    "$h3" "$( . "$engine"; hq_fp "$h3" )" > "$CC_HOSTQ_DIR/leases/a-0001000000-0000000001-000001"
+}
+full
+extra_lease
+bgrun ew1 --weight 2 -- echo in
+wait_until is_n tickets 1
+held "extra: a heavy ticket's reason leaves the extra place out" 4/4 "무게 6/4"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$h1"
+drop "$h2"
+drop "$h3"
+fresh
+bash "$engine" run -- true > /dev/null 2>&1
+extra_lease
+set_load 99
+bgrun ew2 --weight 2 -- echo in
+wait_until gone "$bg" && [[ "$(leases)" == 1 && "$(now)" == 1000000 ]] \
+  && ok "extra: beside a lease in the extra place alone a heavy run goes in as the first" || bad "extra: beside a lease in the extra place alone a heavy run goes in as the first" "$(cat "$work/ew2.err")"
+kill "$bg" 2>/dev/null
+drop "$h3"
+
+printf 'pid=1\nfp=x\nweight=1\nlight=1\n' > "$work/oldticket"
+got=$( . "$engine"; hq_rec_read "$work/oldticket"; printf '%s' "$R_short" )
+same "extra: a ticket with no short line is not short" "$got" 0
+
+# short_rc <short's arguments...>: its exit status, then whatever it printed.
+short_rc() {
+  local out rc
+  out=$(bash "$engine" short "$@" 2>&1)
+  rc=$?
+  printf '%s[%s]' "$rc" "$out"
+}
+fresh
+same "short command: with no store it says no" "$(short_rc --key 'r|s' -- true)" "1[]"
+[[ ! -e "$CC_HOSTQ_DIR" ]] && ok "short command: it makes no store" || bad "short command: it makes no store"
+dur exact 'r|s' 3
+dur exact 'r|l' 30
+dur exact "$plain|make%20test" 3
+store_sum() { ( cd "$CC_HOSTQ_DIR" && find . -type f -exec cksum {} + | sort; find . | sort ); }
+before=$(store_sum)
+same "short command: a short run is 0" "$(short_rc --key 'r|s' -- true)" "0[]"
+same "short command: a long one is 1" "$(short_rc --key 'r|l' -- true)" "1[]"
+same "short command: the key is made from the directory" "$(in_dir "$plain" short_rc -- make test) $(in_dir "$decl" short_rc -- make test)" "0[] 1[]"
+same "short command: a given weight is 1" "$(short_rc --key 'r|s' --weight 1 -- true)" "1[]"
+same "short command: a bad option is 1" "$(short_rc --nope -- true) $(short_rc --key 'r|s' --weight x -- true)" "1[] 1[]"
+same "short command: no command is 1" "$(short_rc --key 'r|s' --) $(short_rc)" "1[] 1[]"
+printf 'HOSTQ_DISABLE=1\n' > "$conf"
+same "short command: a queue turned off is 1" "$(short_rc --key 'r|s' -- true)" "1[]"
+[[ "$(store_sum)" == "$before" ]] && ok "short command: it changes nothing in the store" || bad "short command: it changes nothing in the store" "$(store_sum)"
 
 # --- the engine: the estimate ------------------------------------------------------------
 
@@ -1550,6 +2285,21 @@ out=$( . "$engine"; hq_conf_load; hq_eta_text b-9 'r|one%20--a' )
 rc=$?
 [[ "$rc" != 0 && -z "$out" ]] && ok "estimate: a ticket not in the queue has none" || bad "estimate: a ticket not in the queue has none" "rc=$rc [$out]"
 
+# release_case <what the lease has> <key> <role> <admitted>: released 50 seconds
+# after an admission at 1000000, the lease leaves no duration record.
+release_case() {
+  fresh
+  set_now 1000050
+  put_rec leases a-1 "$2" "$3" "$4"
+  bash "$engine" release --owner-pid 1
+  [[ "$(leases)" == 0 && ! -e "$CC_HOSTQ_DIR/durations" ]] \
+    && ok "duration: release of a lease with $1 leaves none" || bad "duration: release of a lease with $1 leaves none" "leases=$(leases)"
+}
+release_case "no key" "" - 1000000
+release_case "the serve role" 'r|rel' serve 1000000
+release_case "no admission time" 'r|rel' - ""
+release_case "an admission time that is not a number" 'r|rel' - x
+
 # The wait loop alone, its estimate failing: refused twice, 60 seconds apart.
 fresh
 out=$( . "$engine"; hq_conf_load; tries=0
@@ -1577,9 +2327,9 @@ rc=$?
 same "duration: the weight record keeps its two lines" "$(rec wk)" "1|samples=1|"
 rm -f "$CC_HOSTQ_DIR/durations"
 dur exact wk abc
-bash "$engine" run --key wk -- sh -c "echo 1000037 > '$nowf'; exit 3" > /dev/null 2>&1
+bash "$engine" run --key wk -- sh -c "echo 1000037 > '$nowf'" > /dev/null 2>&1
 rc=$?
-same "duration: a damaged record is written anew" "$rc $(drec exact wk)" "3 7|samples=7|"
+same "duration: a damaged record is written anew" "$rc $(drec exact wk)" "0 7|samples=7|"
 
 # --- status --------------------------------------------------------------------------
 
@@ -1740,9 +2490,9 @@ rc=$?
 
 # --- the session hook ------------------------------------------------------------------
 # Each case feeds hooks/hostq-pretool.sh one Bash tool payload and checks its
-# exit code and output. The commands are data, never run. The payload's cwd is
-# a directory with a `.git` of its own, so no `.cc-hostq` of this repository
-# is read.
+# exit code and output. The commands are data, never run. Unless a case names
+# another, the payload's cwd is a directory with a `.git` of its own, so no
+# `.cc-hostq` of this repository is read.
 
 hook_sh="$repo_root/plugins/cc-cmds/hooks/hostq-pretool.sh"
 hroot="$repo_root/plugins/cc-cmds"
@@ -1751,10 +2501,10 @@ mkdir -p "$hrepo/.git"
 hq_w="bash \"$hroot/hostq/hostq.sh\" run --"
 hkstore="$work/hkq"
 
-# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>]: one hook
-# input; `-` leaves that key out of tool_input.
+# payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>] [<cwd>]:
+# one hook input; `-` leaves that key out of tool_input.
 payload() {
-  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "$hrepo" '
+  jq -nc --arg c "$1" --arg bg "${2:--}" --arg t "${3:--}" --arg a "${4:-}" --arg d "${5:-$hrepo}" '
     {tool_name: "Bash", cwd: $d,
      tool_input: ({command: $c}
        + (if $bg == "-" then {} else {run_in_background: ($bg == "true")} end)
@@ -1838,6 +2588,12 @@ run_case "감싸지 않은 npm run dev 는 고친 명령과 함께 거부한다"
 run_case "감싼 npm run dev 의 백그라운드 호출은 들인다" empty "" "$(payload "$hq_w npm run dev" true 7200000)"
 run_case "감싼 npm run dev 의 전면 호출은 거부한다" deny '7200000' "$(payload "$hq_w npm run dev" false 600000)"
 run_case "큐 대상이 아닌 명령에는 아무것도 내지 않는다" empty "" "$(payload 'ls -la && git status' false 120000)"
+for line in "make check-push-verify" "bash scripts/test-gate.sh --sections 5 --estimate"; do
+  run_case "이 레포의 $line 는 감싸지 않아도 들인다" empty "" "$(payload "$line" false 120000 "" "$repo_root")"
+done
+line="bash scripts/test-gate.sh --sections 5"
+run_case "이 레포의 test-gate 섹션 실행은 감싸지 않으면 거부한다" deny "$hq_w $line" \
+  "$(payload "$line" true 7200000 "" "$repo_root")"
 run_case "무인 스테이지에서는 비켜선다" empty "" "$(payload 'make test' false 120000)" run-1
 : > "$hkstore/hook.log"
 run_case "키가 없으면 그 키의 검사만 건너뛴다" empty "" "$(payload "$hq_w make test")"
@@ -1847,6 +2603,47 @@ run_case "timeout 키만 있어도 그 값은 검사한다" deny '7200000' "$(pa
 : > "$hkstore/hook.log"
 run_case "나눌 수 없는 명령은 들인다" empty "" "$(payload 'make test "x' false 120000)"
 [[ "$(hklog)" == *"나눌 수 없는 명령"* ]] && ok "hook: 나눌 수 없는 명령은 hook.log 에 남는다" || bad "hook: 나눌 수 없는 명령은 hook.log 에 남는다" "$(hklog)"
+# Short runs. `make test` and `npm test` are short in both directories, `go test`
+# in the nested one alone, and `cargo test` nowhere.
+mkdir -p "$hrepo/nested/.git"
+for d in "$hrepo" "$hrepo/nested"; do
+  for k in make%20test npm%20test; do CC_HOSTQ_DIR="$hkstore" dur exact "$d|$k" 3; done
+done
+CC_HOSTQ_DIR="$hkstore" dur exact "$hrepo/nested|go%20test%20./..." 3
+CC_HOSTQ_DIR="$hkstore" dur exact 'r|given' 3
+hq_o="bash \"$hroot/hostq/hostq.sh\" run"
+fgsay="짧게 끝난 기록이 있는 명령이라 포그라운드로 불러도 됩니다."
+short_pass() { run_case "$1" empty "" "$(payload "$2" false 600000)"; }
+short_deny() { run_case "$1" deny '7200000' "$(payload "$2" false 600000)"; }
+short_pass "감싼 짧은 명령은 전면 호출도 들인다" "$hq_w make test"
+short_pass "감싼 조각이 모두 짧으면 들인다" "FOO=1 $hq_w make test > log 2>&1; $hq_w npm test | tail"
+short_deny "하나라도 짧지 않으면 거부한다" "$hq_w make test && $hq_w cargo test"
+short_deny "기록이 없는 명령은 거부한다" "$hq_w cargo test"
+short_pass "감싼 호출의 선택도 엔진에 넘긴다" "$hq_o --key 'r|given' -- cargo test"
+short_deny "선택이 짧지 않다고 정하면 거부한다" "$hq_o --weight 4 -- make test"
+short_deny "게이트 exec 는 기록이 짧아도 거부한다" "bash /p/orchestrator/gate.sh exec --manifest m -- make test"
+short_deny "기록은 도는 디렉터리의 것이어야 한다" "$hq_w go test ./..."
+short_pass "앞의 cd 를 따라간다" "cd nested && $hq_w go test ./..."
+short_pass "세미콜론과 줄바꿈으로 이은 cd 도 따라간다" $'cd nested;\n'"ls"$'\n'"$hq_w go test ./..."
+short_pass "절대 경로의 cd 도 따라간다" "cd '$hrepo/nested' && $hq_w go test ./..."
+short_pass "&& 로만 이어진 뒤쪽 cd 는 따라간다" "ls && cd nested && $hq_w go test ./..."
+short_deny "&& 뒤의 cd 는 건너뛰었을 수 있다" "ls && cd nested; $hq_w make test"
+short_deny "|| 로 이은 cd 는 알 수 없다" "cd nested || $hq_w make test"
+short_deny "& 로 이은 cd 는 알 수 없다" "cd nested & $hq_w make test"
+short_deny "파이프의 cd 는 알 수 없다" "cd nested | $hq_w make test"
+short_deny "괄호 안의 cd 는 알 수 없다" "(cd nested && $hq_w make test)"
+short_deny "조건문 안의 cd 는 알 수 없다" "if true; then ls; cd nested; $hq_w make test; fi"
+short_deny "없는 경로의 cd 는 알 수 없다" "cd none; $hq_w make test"
+short_deny "cd - 는 알 수 없다" "cd - && $hq_w make test"
+short_deny "선택이 붙은 cd 는 알 수 없다" "cd -P nested && $hq_w make test"
+short_deny "대입이 붙은 cd 는 알 수 없다" "A=1 cd nested && $hq_w make test"
+short_deny "pushd 는 알 수 없다" "pushd nested && $hq_w make test"
+short_deny "env -C 로 옮긴 실행은 알 수 없다" "env -C nested $hq_w make test"
+run_case "감싸지 않은 짧은 명령은 포그라운드로 불러도 된다고 안내한다" deny \
+  "다시 부르십시오: cd nested && FOO=1 $hq_w go test ./... — $fgsay" "$(payload 'cd nested && FOO=1 go test ./...' false 600000)"
+[[ "$(cat "$work/hk-out")" != *run_in_background* ]] && ok "hook: 그 안내에는 백그라운드 요구가 없다" || bad "hook: 그 안내에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"
+run_case "감싼 조각이 짧지 않으면 백그라운드를 안내한다" deny '`timeout` 을 7200000 으로' "$(payload "make test; $hq_w cargo test" false 600000)"
+run_case "하위 에이전트의 안내는 짧은 명령에도 그대로다" deny '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
 [[ ! -e "$hkstore/bypass.log" ]] && ok "hook: 훅은 bypass.log 에 쓰지 않는다" || bad "hook: 훅은 bypass.log 에 쓰지 않는다"
 head -c 1048577 /dev/zero | tr '\0' 'x' > "$hkstore/hook.log"
 run_case "1 MiB 를 넘은 hook.log 는 돌린 뒤 덧붙인다" empty "" "$(payload "$hq_w make test")"

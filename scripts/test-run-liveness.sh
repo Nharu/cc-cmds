@@ -207,6 +207,32 @@ verdict '승인이 정지 기록보다 먼저' 사람대기 승인:1
 fx_done
 verdict '종단이 모두를 이김' 종단 'done'
 
+# Each kind of direct work beside a fresh waiter.
+new_run R-o6; mkdir -p "$FX_RUN_DIR/apply"; fx_supervisor_live apply/S1; waiter S1
+verdict '분리 실행 감독자가 대기자를 이김' 직접작업 supervised
+new_run R-o7; busy R-o7; waiter S1
+verdict '고정 그래프 드라이버가 대기자를 이김' 직접작업 busy
+no_busy
+new_run R-o8; relay 'stages=S1'; waiter S1
+verdict 'stages 릴레이가 대기자를 이김' 직접작업 relay:stages
+new_run R-o9; relay 'defer=9'; waiter S1
+verdict 'defer 릴레이가 대기자를 이김' 직접작업 relay:defer
+new_run R-o10; relay; waiter S1
+verdict '필드가 없는 릴레이가 대기자를 이김' 직접작업 relay:없음
+
+# The three bases of 할당량대기, in pairs.
+new_run R-o11; waiter S1; failover 2099-01-01T00:00:00Z
+verdict '대기자가 계정 이전보다 먼저' 할당량대기 waiting
+new_run R-o12; waiter S1; relay 'reset=5'
+verdict '대기자가 reset 릴레이보다 먼저' 할당량대기 waiting
+new_run R-o13; failover 2099-01-01T00:00:00Z; relay 'reset=5'
+verdict '계정 이전이 reset 릴레이보다 먼저' 할당량대기 failover
+
+new_run R-o14; fx_stage_live S1; shift_live
+verdict '스테이지가 교대를 이김' 스테이지 stage
+new_run R-o15; fx_supervisor_live S1; shift_live
+verdict '감독자만 있는 스테이지도 교대를 이김' 스테이지 supervisor
+
 # 살아 있는 증거가 하나라도 있으면 닫을 수 있는 판별이 나오지 않는다.
 for ev in stage waiter shift relay supervised; do
   new_run "R-live-$ev"
@@ -237,6 +263,79 @@ verdict '스테이지 키가 앞설 때 근거는 stage' 스테이지 stage
 new_run R-mix2; fx_supervisor_live a; fx_stage_live b
 verdict '감독자 키가 앞설 때도 근거는 stage' 스테이지 stage
 
+# --- 지문이 없는 기록 ------------------------------------------------------
+# A pid that lives with nothing to identify it by keeps the run from reading as
+# dead, and one that is gone does not.
+( : ) & GONE=$!
+wait "$GONE" 2>/dev/null
+OTHER_FP='Mon Jan 1 00:00:00 2001'
+new_run R-unpaired; printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid"
+verdict '짝 없는 산 스테이지 pid' 스테이지 stage-unpaired
+close_is '짝 없는 산 스테이지 pid 가 있으면 닫지 않음' 살아있음
+check '짝 없는 산 pid 는 스테이지 수에 들지 않음' "$(cc_live_stages "$FX_RUN_DIR")" 0
+printf '%s\n' "$(cc_proc_pgid "$HOLDER")" > "$FX_RUN_DIR/S1.pgid"
+verdict '.pgid 만 있는 산 pid 는 짝 없는 pid 가 아니라 스테이지' 스테이지 stage
+check '.pgid 만 있는 산 pid 는 스테이지 수에 듦' "$(cc_live_stages "$FX_RUN_DIR")" 1
+printf '1\n' > "$FX_RUN_DIR/S1.pgid"
+verdict '.pgid 가 어긋난 산 pid 는 증거가 아님' 죽음 없음
+rm -f "$FX_RUN_DIR/S1.pgid"
+printf '%s\n' "$GONE" > "$FX_RUN_DIR/S1.pid"
+verdict '짝 없는 죽은 스테이지 pid 는 증거가 아님' 죽음 없음
+printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid"; printf '%s\n' "$OTHER_FP" > "$FX_RUN_DIR/S1.start"
+verdict '지문이 어긋난 스테이지 pid 는 짝 없는 pid 가 아님' 죽음 없음
+rm -f "$FX_RUN_DIR/S1.pid" "$FX_RUN_DIR/S1.start"
+printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/watch.pid"
+verdict '짝 없는 감시자 pid 는 스테이지가 아님' 죽음 없음
+
+new_run R-launcher
+printf '%s\n%s\n%s\n%s\n' "$GONE" "$OTHER_FP" "$HOLDER" "$FP" > "$FX_RUN_DIR/shift.live"
+verdict '교대가 끝나도 기동자가 살아 있으면 직접작업' 직접작업 shift.live
+printf '%s\n%s\n%s\n%s\n' "$GONE" "$OTHER_FP" "$HOLDER" "$OTHER_FP" > "$FX_RUN_DIR/shift.live"
+verdict '교대와 기동자가 모두 끝났으면 증거가 아님' 죽음 없음
+printf '%s\n%s\n' "$GONE" "$OTHER_FP" > "$FX_RUN_DIR/shift.live"
+verdict '기동자 줄이 없는 끝난 교대는 증거가 아님' 죽음 없음
+printf '%s\n\n' "$HOLDER" > "$FX_RUN_DIR/shift.live"
+verdict '지문이 없는 산 교대 기록' 직접작업 shift.live-nofp
+printf '%s\n\n' "$GONE" > "$FX_RUN_DIR/shift.live"
+verdict '지문이 없는 죽은 교대 기록은 증거가 아님' 죽음 없음
+rm -f "$FX_RUN_DIR/shift.live"
+printf '%s\n\nci=12\n' "$HOLDER" > "$FX_RUN_DIR/relay.live"
+verdict '지문이 없는 산 릴레이 기록' 직접작업 relay-nofp
+close_is '지문이 없는 산 릴레이 기록이 있으면 닫지 않음' 살아있음
+printf '%s\n\nci=12\n' "$GONE" > "$FX_RUN_DIR/relay.live"
+verdict '지문이 없는 죽은 릴레이 기록은 증거가 아님' 죽음 없음
+
+# --- 판독 사이에 릴레이가 교대로 넘어간다 -----------------------------------
+# A relay that ends writes the shift record and removes its own. The stand-in
+# makes both changes after the shift was read and before the relay is.
+new_run R-handover; relay 'ci=12'
+OUT=$(
+  cc_fleet_busy_is_live() { shift_live; rm -f "$FX_RUN_DIR/relay.live"; return 1; }
+  cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+)
+check '판독 사이에 릴레이가 교대로 바뀐 런도 직접작업' "${OUT%"$TAB"*}" "직접작업${TAB}shift.live"
+
+# --- 드라이버 자신의 실행 표지 ---------------------------------------------
+new_run R-direct
+MARK="$FLEET_PACE_ROOT/busy/_direct.$$"
+rc=0; cc_fleet_busy_write_self _direct R-direct || rc=$?
+check '실행 표지는 pid·지문·런 id 세 줄' "$rc:$(cat "$MARK")" "0:$$
+$(TZ=UTC0 cc_proc_fingerprint "$$")
+R-direct"
+check '표지 디렉터리에 임시 파일이 남지 않음' "$(find "$FLEET_PACE_ROOT/busy" -name '.tmp.*')" ''
+verdict '산 _direct 표지는 직접작업' 직접작업 busy
+{ printf '%s\n' "$GONE"; tail -n +2 "$MARK"; } > "$WORK/mark"; cp "$WORK/mark" "$MARK"
+verdict '죽은 _direct 표지는 증거가 아님' 죽음 없음
+rm -f "$MARK"
+rc=0; cc_fleet_busy_write_self u1 R-direct master-repair 77 || rc=$?
+check '더한 인자는 한 줄씩 이어짐' "$rc:$(tail -n +3 "$FLEET_PACE_ROOT/busy/u1.$$")" "0:R-direct
+master-repair
+77"
+rm -f "$FLEET_PACE_ROOT/busy/u1.$$"
+: > "$WORK/a-file"
+rc=0; FLEET_PACE_ROOT="$WORK/a-file" cc_fleet_busy_write_self _direct R-direct || rc=$?
+check '표지를 쓸 수 없으면 1' "$rc" 1
+
 # --- 같은 now 는 같은 줄 ---------------------------------------------------
 new_run R-same; waiter S1
 fx_age_file "$FX_LEDGER" 100000
@@ -258,11 +357,13 @@ kind_is() {
 }
 kind_is '릴레이가 없으면 출력이 없음' ''
 relay 'stages=S1' 'ci=12' 'reset=5'; kind_is 'stages 가 먼저' 직접작업
+verdict 'stages 릴레이의 근거' 직접작업 relay:stages
 relay 'stages=-' 'ci=12' 'reset=5' 'defer=9'; kind_is 'defer 는 직접작업' 직접작업
 verdict 'defer 릴레이의 근거' 직접작업 relay:defer
 relay 'stages=' 'ci=12' 'reset=5' 'defer=-' 'resume=-'; kind_is 'reset 은 할당량대기' 할당량대기
 verdict 'reset 릴레이의 근거' 할당량대기 relay:reset
 relay 'stages=-' 'ci=12' 'reset=-' 'defer=-' 'resume=7'; kind_is 'resume 은 할당량대기' 할당량대기
+verdict 'resume 릴레이의 근거' 할당량대기 relay:resume
 relay 'stages=-' 'ci=12' 'reset=-' 'defer=-' 'resume=-'; kind_is 'ci 만 있으면 CI대기' CI대기
 kind_is '원장을 읽지 못하는 ci 릴레이는 직접작업' 직접작업 "$TREE/no-such-ledger"
 pure cc_run_liveness "$FX_RUN_DIR" "" "$NOW"
@@ -287,7 +388,12 @@ deadline_is() {
 manifest 2026-12-20T00:00:00Z;      deadline_is 'Z 마감' "0:$EPOCH"
 manifest 2026-12-20T09:00:00+09:00; deadline_is '+09:00 마감' "0:$EPOCH"
 manifest 2026-12-19T19:00:00-05:00; deadline_is '-05:00 마감' "0:$EPOCH"
-manifest 2026-12-20T00:00:00;       deadline_is '오프셋이 없는 마감은 UTC' "0:$EPOCH"
+manifest 2026-12-20T00:00:00;       deadline_is '오프셋이 없는 마감은 1' 1:
+manifest 2026-09-31T00:00:00Z;      deadline_is '달력에 없는 날은 1' 1:
+manifest 2026-12-20T24:00:00Z;      deadline_is '24시는 1' 1:
+manifest 2026-12-20T00:00:00+14:30; deadline_is '14시간을 넘는 오프셋은 1' 1:
+manifest 2026-12-20T00:00:00+09:60; deadline_is '60분 오프셋은 1' 1:
+manifest 2026-12-20T00:00:00+0900;  deadline_is '콜론이 없는 오프셋은 1' 1:
 manifest 없음;                      deadline_is '없음 마감은 1' 1:
 manifest '(없음)';                  deadline_is '(없음) 마감은 1' 1:
 manifest '';                        deadline_is '빈 마감은 1' 1:
@@ -326,6 +432,94 @@ close_is '어긋난 기동 기록은 판독불가' 판독불가 "$((EPOCH + 9999
 rm -f "$FX_RUN_DIR/launch"; ln -s "$TREE/no-such-launch" "$FX_RUN_DIR/launch"
 deadline_is '끊어진 심볼릭 링크인 기동 기록' 1:
 rm -f "$FX_RUN_DIR/launch"
+
+# 마감이 없다는 답과 마감을 읽지 못했다는 답을 가른다.
+none_is() {
+  # none_is <name> <want rc>
+  pure cc_run_deadline_none "$MANIFEST"
+  check "$1" "$RC:$OUT" "$2:"
+}
+manifest 없음;                 none_is '없음은 마감 없음' 0
+manifest '(없음)';             none_is '(없음)도 마감 없음' 0
+manifest '';                   none_is '빈 값도 마감 없음' 0
+printf '## 인가\n' > "$MANIFEST"; none_is '줄이 없어도 마감 없음' 0
+manifest 2026-12-20T00:00:00Z; none_is '시각이 있으면 1' 1
+manifest '내일 아침';          none_is '읽히지 않는 마감은 1' 1
+pure cc_run_deadline_none "$TREE/no-such-manifest"
+check '읽지 못하는 매니페스트는 마감 없음이 아님' "$RC" 1
+
+# 값을 변수에 받는 꼴은 런 디렉터리가 없는 호출도 받는다.
+manifest 2026-12-20T00:00:00Z
+into_is() {
+  # into_is <name> <want rc:value> <run dir>
+  local v=이전값 rc=0
+  cc_run_deadline_epoch_into v "$3" "$MANIFEST" || rc=$?
+  check "$1" "$rc:$v" "$2"
+}
+into_is '빈 런 디렉터리는 기동 기록 없음' "0:$EPOCH" ''
+into_is '아직 없는 런 디렉터리는 기동 기록 없음' "0:$EPOCH" "$TREE/not-yet"
+launch "$L1" "$L2" "$L3" "$L4" "$L5"
+into_is '기동 기록이 있으면 이동 초를 더함' "0:$((EPOCH + 3600))" "$FX_RUN_DIR"
+rm -f "$FX_RUN_DIR/launch"
+
+# --- 기동 기록 쓰기 --------------------------------------------------------
+launch_write() {
+  # launch_write <run id> <now> [<VAR=value>...] — `cc_run_launch_write` on a
+  # fixture run with that clock and those launcher values, its status in RC and
+  # the record in OUT.
+  local id="$1" at="$2" a; shift 2
+  RC=0
+  ( unset CC_RUN_LAUNCH_RUN_ID CC_RUN_LAUNCH_AUTHORIZED_AT CC_RUN_LAUNCH_CLASS
+    for a in "$@"; do export "${a?}"; done
+    date() { printf '%s\n' "$at"; }
+    cc_run_launch_write "$FX_RUN_DIR" "$id" "$MANIFEST" ) || RC=$?
+  OUT=$(cat "$FX_RUN_DIR/launch" 2>/dev/null)
+}
+record() { printf 'schema=cc-run-launch v1\nauthorized_at=%s\nlaunched_at=%s\nshift_s=%s\nclass=%s' "$@"; }
+AT=$((EPOCH - 3600))
+AT_ISO=2026-12-19T23:00:00Z
+
+new_run R-lw1
+launch_write R-lw1 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw1 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-12-19T21:30:00Z CC_RUN_LAUNCH_CLASS=무인
+check '기동 기록 다섯 줄' "$RC:$OUT" "0:$(record 2026-12-19T21:30:00Z "$AT_ISO" 5400 무인)"
+deadline_is '쓴 기록을 마감 판독이 읽음' "0:$((EPOCH + 5400))"
+check '임시 파일이 남지 않음' "$(find "$FX_RUN_DIR" -name '.launch.*')" ''
+launch_write R-lw1 "$EPOCH" CC_RUN_LAUNCH_RUN_ID=R-lw1 CC_RUN_LAUNCH_CLASS=사람
+check '있는 기록은 덮어쓰지 않음' "$RC:$OUT" "0:$(record 2026-12-19T21:30:00Z "$AT_ISO" 5400 무인)"
+
+new_run R-lw2
+launch_write R-lw2 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw1 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-12-19T21:30:00Z CC_RUN_LAUNCH_CLASS=무인
+check '다른 런의 변수는 무시함' "$RC:$OUT" "0:$(record "$AT_ISO" "$AT_ISO" 0 사람)"
+new_run R-lw3
+launch_write R-lw3 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw3 CC_RUN_LAUNCH_CLASS=없음
+check 'class 없음은 기록을 쓰지 않음' "$RC:$(ls "$FX_RUN_DIR/launch" 2>/dev/null)" 0:
+new_run R-lw4
+launch_write R-lw4 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw4 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-12-20T07:30:00+09:00 CC_RUN_LAUNCH_CLASS=무인
+check '오프셋이 붙은 인가 시각은 UTC 로 적음' "$OUT" "$(record 2026-12-19T22:30:00Z "$AT_ISO" 1800 무인)"
+new_run R-lw5
+launch_write R-lw5 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw5 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-12-20T07:30:00.123+0900 CC_RUN_LAUNCH_CLASS=무인
+check '소수 초와 콜론 없는 오프셋도 읽음' "$OUT" "$(record 2026-12-19T22:30:00Z "$AT_ISO" 1800 무인)"
+new_run R-lw6
+launch_write R-lw6 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw6 CC_RUN_LAUNCH_AUTHORIZED_AT=2026-12-20T00:00:00Z CC_RUN_LAUNCH_CLASS=무인
+check '기동보다 늦은 인가 시각은 이동 초 0' "$OUT" "$(record 2026-12-20T00:00:00Z "$AT_ISO" 0 무인)"
+new_run R-lw7
+launch_write R-lw7 "$AT" CC_RUN_LAUNCH_RUN_ID=R-lw7 CC_RUN_LAUNCH_AUTHORIZED_AT=어제 CC_RUN_LAUNCH_CLASS=무인
+check '읽히지 않는 인가 시각은 기동 시각' "$OUT" "$(record "$AT_ISO" "$AT_ISO" 0 무인)"
+new_run R-lw8
+printf -- '- `급한 런` | 출처=사용자\n\n## 대상\n' >> "$MANIFEST"
+launch_write R-lw8 "$AT"
+check '인가 섹션 밖의 급한 런 행은 급함이 아님' "$OUT" "$(record "$AT_ISO" "$AT_ISO" 0 사람)"
+printf '## 인가\n**벽시계 마감**: 2026-12-20T00:00:00Z\n- `급한 런` | 출처=사용자\n' > "$MANIFEST"
+new_run R-lw9
+launch_write R-lw9 "$AT"
+check '인가 섹션의 급한 런 행은 급함' "$OUT" "$(record "$AT_ISO" "$AT_ISO" 0 급함)"
+new_run R-lw10
+launch_write R-lw10 'now'
+check '시계가 정수를 내지 않으면 쓰지 않고 1' "$RC:$OUT" 1:
+rc=0; cc_run_launch_write "$TREE/none" R-none "$MANIFEST" || rc=$?
+check 'cc_run_launch_write 없는 런 디렉터리는 2' "$rc" 2
+new_run R-deadline
+manifest 2026-12-20T00:00:00Z
 
 # --- 종결 판정 -------------------------------------------------------------
 close_is '마감 시각까지는 마감전' 마감전 "$EPOCH"
@@ -377,6 +571,11 @@ bad_args 'cc_run_close_verdict 정수가 아닌 now' cc_run_close_verdict "$FX_R
 bad_args 'cc_run_close_verdict 없는 런 디렉터리' cc_run_close_verdict "$TREE/none" "$FX_LEDGER" "$MANIFEST"
 bad_args 'cc_run_deadline_epoch 인자 하나' cc_run_deadline_epoch "$FX_RUN_DIR"
 bad_args 'cc_run_deadline_epoch 없는 런 디렉터리' cc_run_deadline_epoch "$TREE/none" "$MANIFEST"
+bad_args 'cc_run_deadline_none 인자 없음' cc_run_deadline_none
+date() { printf 'now\n'; }
+bad_args '시계가 정수를 내지 않으면 cc_run_liveness 는 2' cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER"
+bad_args '시계가 정수를 내지 않으면 cc_run_close_verdict 는 2' cc_run_close_verdict "$FX_RUN_DIR" "$FX_LEDGER" "$MANIFEST"
+unset -f date
 
 # A caller may run under `set -e`, where a test that fails outside an `if` would
 # end it before the verdict.
