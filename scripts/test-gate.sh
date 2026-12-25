@@ -71209,6 +71209,58 @@ check "95d: 그 재수렴 행이 답 운반 줄을 싣는다" \
       | tr '|' '\n' | sed -n 's/^ *답 운반=//p' | sed 's/[[:space:]]*$//')" "$la96"
 check "95d: 운반된 입양 답은 answered_halts 에서 빠진다" "$(halts96 R96A)" ""
 
+# 이월된 답이 구속 티어 이탈 정지에 사람이 준 「재수렴」 그 자체다. 그 답은 운반이
+# 아니라 재수렴으로 가므로 운반 act 는 거절하고, 들인 답이 쓰이지 않은 키라도 그
+# 기록을 범위로 든 재수렴 파견은 막지 않는다 — 막으면 두 거절이 서로를 가리켜 답이
+# 갈 곳이 없다.
+SRC96T='20260301-0d0d0d0d'
+RDS96T="$STATE_LATE/cc-cmds/run/$SRC96T"
+WT96T="$(dirname "$WT")/$(basename "$WT")-run-$SRC96T-S9"
+( cd "$WT" && git worktree add -q -b "seg/$SRC96T-S9" "$WT96T" HEAD ) >/dev/null 2>&1
+g15_run "$SRC96T" "$DOC96A" "$plan15c" 리뷰없음
+src96 "$SRC96T"
+mkdir -p "$RDS96T/halt"
+REC96T="$RDS96T/halt/S9#4.md"
+printf '%s\n' "<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=S9#4; run=$SRC96T -->" \
+  '**스킬**: implement-unattended' '**스텝**: Step 3 CFI-U3 BT-STOP — 구현이 구속 티어와 충돌' \
+  '**분류**: gate-unanswerable' '**질문 문면**: 구속 티어를 옮길 것인가?' '**선택지**:' \
+  '- `재수렴` — 같은 런의 라우팅 교대가 재수렴한다' '<!-- /cc-pipeline-halt v1 -->' > "$REC96T"
+{ printf '# 픽스처 출처 런\n\n- `segment` | id=S9 | 상태=구현중 | 워크트리=%s | 선행=없음\n' "$WT96T"
+  printf -- '- `stage-result` | 교대=0 | 세그먼트=S9 | 스테이지=S9 | 종류=implement | 실행 버전=4 | 세션 id=s-impl-4 | 종단 부류=의도된 park | prev=x\n'
+  printf -- '- `중단 답` | 세그먼트=S9 | 중단 기록=%s | 스킬=implement-unattended | 선택지=재수렴 | 답한 주체=사람 | 근거=사람이 재수렴을 골랐다 | 기록 다이제스트=%s | 레인=좌석 | 기록 시각=2026-03-01T01:00:00Z\n' \
+    "$REC96T" "$(shasum -a 256 "$REC96T" | cut -d' ' -f1)"; } > "$LED96/$SRC96T.md"
+ln96t=$(ln96 "$SRC96T")
+defer96 "$SRC96T" S9 S9 "$ln96t" '마감 경과' >/dev/null
+g15_run R96T "$DOC96A" "$plan15c" 리뷰없음
+printf -- '- `세그먼트 입양` | 세그먼트=SA | 브랜치=seg/%s-S9 | 워크트리=%s | 출처 런=%s | PR=96\n' \
+  "$SRC96T" "$WT96T" "$SRC96T" >> "$WORK/plan-R96T.md"
+g15_plan act R96T SA 상태=계획됨 "워크트리=$WT96T"
+check "95d: 이월된 구속 티어 이탈 재수렴 답도 입양 계획 act 가 들인다" "$rc/$(carried96 R96T)" "0/1"
+check "95d: 들인 구속 티어 이탈 재수렴 답의 route 는 구속-재수렴이고 거절 사유가 없다" "$(route96 R96T)" "구속-재수렴|"
+lt96=$(ln96 R96T)
+rcp96t="/cc-cmds:design-reconverge $WT/$DOC96A 구속 티어 이탈 $STATE_LATE/cc-cmds/run/R96T/halt/SA#adopted-$SRC96T.md"
+disp96t() {  # disp96t <stub> <stage kind> <prompt> [act flags…] — R96T 의 SA 파견. rc, out 을 둔다
+  local s="$1" k="$2" p="$3"
+  shift 3
+  out=$(cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_CLAUDE_BIN="$s" \
+    bash "$GATE" act --manifest "$WORK/plan-R96T.md" --kind skill --target infra --segment SA --cutpoint 커밋 \
+    --surface 워크트리쓰기 --snapshot-digest "$(au15_H R96T)" --rationale x "$@" -- "$k" -p "$p" 2>&1); rc=$?
+}
+disp96t "$STUB_AU_RECONV" reconverge "$rcp96t" --carry-answer "$lt96"
+check "95d: 들인 구속 티어 이탈 재수렴 답의 운반 act 는 exit 3 이다" "$rc/$(carried96 R96T)" "3/1"
+case "$out" in
+  *"구속 티어 이탈 정지의 재수렴 답은 재수렴으로 갑니다"*) ok "95d: 그 운반 거절은 답이 재수렴으로 간다고 이름 댄다" ;;
+  *) bad "95d: 그 운반 거절은 답이 재수렴으로 간다고 이름 댄다" "$out" ;;
+esac
+disp96t "$STUB_AU_RECONV" reconverge "$rcp96t"
+check "95d: 들인 구속 티어 이탈 재수렴 답의 재수렴 파견은 들인 답이 쓰이지 않은 키에서도 기동한다" "$rc" "0"
+case "$out" in
+  *"앞선 런이 다음 런으로 넘긴 중단 답"*) bad "95d: 그 재수렴 파견은 운반 act 로 가라는 거절을 내지 않는다" "$out" ;;
+  *) ok "95d: 그 재수렴 파견은 운반 act 로 가라는 거절을 내지 않는다" ;;
+esac
+au15_wait R96T SA
+check "95d: 그 재수렴 뒤 들인 구속 티어 이탈 답은 answered_halts 에서 빠진다" "$(halts96 R96T)" ""
+
 # 마감에 걸린 좌석 실행 답 — 앞선 런의 구현이 좌석 실행 정지에서 멈추고 좌석이
 # `좌석 실행` 으로 답했지만, 그 재부착을 마감이 막아 같은 키의 마감 초과 cone 행이
 # 섰고 그 뒤 그 키의 stage-result 행은 없다. 이월 행이 없어도 입양 계획 act 가 그
