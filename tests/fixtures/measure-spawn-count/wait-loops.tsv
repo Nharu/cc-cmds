@@ -8,6 +8,7 @@ plugins/cc-cmds/orchestrator/gate.sh	gate_verb_wait	U21	게이트 wait 의 한 �
 plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	U22	교대 대기의 한 바퀴
 plugins/cc-cmds/orchestrator/gate.sh	gate_pair_drain	제외	살아 있는 스테이지를 기다리지 않는다 — 열린 짝 정리를 하나씩 부르는 반복이고, 스테이지 생존 판정은 후보를 거르는 데만 쓰며 GATE_PAIR_RUN_CAP_S 초가 지나면 새 정리를 시작하지 않는다
 plugins/cc-cmds/orchestrator/gate.sh	gate_base_guard_marker_wait	제외	살아 있는 스테이지를 기다리지 않는다 — 베이스 가드 표지가 기록을 가리키거나 사라질 때까지 1초마다 다시 읽고 60초 안에 끝난다
+plugins/cc-cmds/orchestrator/gate.sh	gate_settings_lock	제외	살아 있는 스테이지를 기다리지 않는다 — 설정 잠금을 0.05초 간격, 200회 상한(약 10초) 안에서 다시 시도한다
 plugins/cc-cmds/orchestrator/route.sh	route__lock_acquire	제외	살아 있는 스테이지를 기다리지 않는다 — 라우팅 표의 락을 대기 예산 안에서 다시 시도한다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_shift_chain	제외	폴링 대기가 아니다 — 교대 호출을 전경에서 다시 부르는 반복이고, 한 바퀴는 교대 하나가 끝난 뒤에 돈다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_job_wait_repairs	제외	살아 있는 스테이지를 기다리지 않는다 — 잡 끝에서 수리 런이 끝나기를 FLEET_REPAIR_WAIT_MAX_SECONDS 안에서 1초마다 본다

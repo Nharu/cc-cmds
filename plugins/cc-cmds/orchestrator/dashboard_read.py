@@ -51,7 +51,7 @@ TERMINAL_SEGMENT_STATES = "머지됨 완료 park"
 LEDGER_H1 = ("# 파이프라인 런 보고서", "# 아침 보고서")
 KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
-     "handoff", "중단 답", "계정 이전"]
+     "handoff", "중단 답", "계정 이전", "버전 이동"]
 )
 # The row families, outside KEEP_SERIES, whose `PR` field names a pull request
 # of a segment; `Ledger.pr_refs` gathers them for `run_prs`.
