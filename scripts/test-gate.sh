@@ -17964,11 +17964,13 @@ dl15_tail() {  # dl15_tail <run id> <설계 문서> — classes of the design ke
 }
 
 # Case 1 — the row stood and the call's end read as non-zero: the same session
-# finds the row by item 6 and freezes, so the attempt is `정상 완료`.
+# finds the row by item 6 and freezes, so the attempt is `정상 완료`. Its run id
+# is its own: section 15e's run R15EA leaves a design row in the same worktree,
+# and a shard that runs 15e before this section would read that row too.
 DOC15EA='docs/fixture-design-15e3-actfail.md'
-dl15_case R15EA "$DOC15EA" actfail
+dl15_case R15EW "$DOC15EA" actfail
 check "15e-3: 행이 섰는데 act 가 0 이 아닌 끝으로 읽힌 시도는 원장 확인으로 동결해 정상 완료다" \
-  "$(dl15_tail R15EA "$DOC15EA")" "정상 완료|0|1|2"
+  "$(dl15_tail R15EW "$DOC15EA")" "정상 완료|0|1|2"
 rm -f "$WT/$DOC15EA"
 
 # Case 2 — the row stood and the session died before the freeze: the attempt is
