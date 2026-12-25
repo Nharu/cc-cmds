@@ -35,7 +35,8 @@
 # order, `근거.md` and the sibling `<stage key>.boundary/` left out), one line
 # giving the line range of every `### Step` section of that lead's SKILL.md
 # (for the review lead also its fix record, lead-fix and re-check sections),
-# and the recovery rule the lead's compaction sentence follows. A stage has one
+# and the recovery rule the lead's compaction sentence follows (for the review
+# lead also what a dispatch that spawns no review team reads). A stage has one
 # lead; should pieces of both be there, the lead of the first piece in name
 # order is the one the block describes. A broken or unreadable piece
 # header, a SKILL.md this hook cannot read, or a bundle of another lead adds
