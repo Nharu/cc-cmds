@@ -2,7 +2,7 @@
 # Test the base design split tool (`plugins/cc-cmds/orchestrator/base-split.py`)
 # offline: its predicates (`check`), its publication plan (`plan`), its
 # registry writer (`record`, `record --started`) and the ticket delivery
-# commands (`child-doc`, `fence-check`, `revise`).
+# commands (`child-doc`, `fence-check`, `revise`, `close`).
 #
 # Fixture documents are generated into one `mktemp -d` directory, under a
 # `docs/` path component that exists only there. No tracker is reached — `plan`
@@ -1063,6 +1063,11 @@ elif variant == "t4unassigned":
     t2["open"] = []
 elif variant == "t4closed":
     t2["open"].append("닫힌 항목")
+elif variant == "t4closedtwice":
+    t1["open"].append("닫힌 항목")
+    t2["open"].append("닫힌 항목")
+elif variant == "t4missing":
+    t2["open"].append("없는 항목")
 elif variant == "t4twice":
     t2["open"].append("열린 항목 하나")
 elif variant == "t4row":
@@ -1165,13 +1170,17 @@ expect_td t3unassigned "T3 잔여 항목 배정 없음 「### R3. 화면 확인�
 expect_td t3twice     "T3 잔여 항목 두 티켓 이상에 배정 「### R1. 형식 확인」"
 expect_td t3missing   "T3 T2 의 잔여 항목 항목에 맞는 표제 없음 「### R9. 없는 항목」"
 expect_td t4unassigned "T4 미해결 항목 배정 없음 「### 열린 항목 둘」"
-expect_td t4closed    "T4 T2 의 미해결 항목 항목에 맞는 표제 없음 「### 닫힌 항목」"
+expect_td t4closedtwice "T4 미해결 항목 두 티켓 이상에 배정 「### 닫힌 항목」"
+expect_td t4missing   "T4 T2 의 미해결 항목 항목에 맞는 표제 없음 「### 없는 항목」"
 expect_td t4twice     "T4 미해결 항목 두 티켓 이상에 배정 「### 열린 항목 하나」"
 expect_td t4row       "T4 표 행으로 적힌 열린 미해결 항목 표로 적은 항목"
 expect_td t5          "T5 R3 의 § 참조에 맞는 표제 없음 §없는 절"
 tdgen t2n20
 run_bs check "$DOCS/td-t2n20.md"
 check "td check t2n20: twenty files pass" "$rc:$out" "0:"
+tdgen t4closed
+run_bs check "$DOCS/td-t4closed.md"
+check "td check t4closed: a ticket list naming a closed entry passes" "$rc:$out" "0:"
 
 
 # ---------------------------------------------------------------------------
@@ -1264,6 +1273,32 @@ has "child-doc labels: upper labels in a moved open entry body gain the document
 check "child-doc labels: the moved open entry heading stays byte for byte" \
   "$(grep -c '^### 열린 항목 하나 T2$' "$CHILD/labels.md"):$(grep -c '상위 문서의 T2$' "$CHILD/labels.md")" "1:0"
 has "child-doc labels: the ticket block inside 베이스 제약 keeps its labels" "$CLDOC" "**제공 계약**: C1"
+
+# An entry closed by hand: only its state line changed, its ticket's list still
+# names it.
+edited() {  # <source> <destination> <old> <new> ...: each pair replaced once
+  python3 - "$@" <<'PYEOF'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+pairs = sys.argv[3:]
+for old, new in zip(pairs[::2], pairs[1::2]):
+    assert old in t, old
+    t = t.replace(old, new, 1)
+open(sys.argv[2], "w", encoding="utf-8").write(t)
+PYEOF
+}
+edited "$DOCS/td-ok.md" "$DOCS/td-hand2.md" '**상태**: 구현 재량' '**상태**: 해결'
+run_bs check "$DOCS/td-hand2.md"
+check "closed by hand: the check passes" "$rc:$out" "0:"
+run_bs child-doc "$DOCS/td-hand2.md" --ticket T1 --cutpoint 머지 --out "$CHILD/hand2.md"
+check "closed by hand: child-doc of another ticket exits 0" "$rc" "0"
+check "closed by hand: the closed entry is not copied, the open one is" \
+  "$(grep -E '^### (열린|닫힌) 항목' "$CHILD/hand2.md" | tr '\n' '|')" "### 열린 항목 하나|"
+edited "$DOCS/td-ok.md" "$DOCS/td-hand1.md" '**상태**: 보류' '**상태**: 해결'
+run_bs child-doc "$DOCS/td-hand1.md" --ticket T1 --cutpoint 머지 --out "$CHILD/hand1.md"
+check "closed by hand: child-doc of the entry's own ticket exits 0" "$rc" "0"
+check "closed by hand: child-doc writes 없음 when every assigned entry is closed" \
+  "$(grep -A2 '^## 미해결 이슈 / 트레이드오프$' "$CHILD/hand1.md" | sed -n 3p):$(grep -cE '^### (열린|닫힌) 항목' "$CHILD/hand1.md" || true)" "없음:0"
 
 # ---------------------------------------------------------------------------
 # fence-check
@@ -1471,6 +1506,9 @@ cand openentry --changed '미해결 이슈 / 트레이드오프' '**구현 처�
 **사유**: 형식이 아직 둘이다.'
 revise_ok "an open entry assigned to P" openentry --run r1
 reg_with T1:r1 T2:r0
+cand closekept --changed '미해결 이슈 / 트레이드오프' '**상태**: 보류' '**상태**: 해결 — 형식 하나로 정함'
+revise_ok "an entry closed and kept in the ticket list" closekept --run r1
+reg_with T1:r1 T2:r0
 cand residual --changed 'R2. 경로 확인' '아래를 본다.' '아래를 다시 본다.'
 revise_ok "a residual item assigned to P" residual --run r1
 reg_with T1:r1 T1:r2 T2:r0
@@ -1611,6 +1649,182 @@ check "revise: a document in a missing directory is a usage error" "$rc" "2"
 run_bs record --started "$RV/docs/missing.md" --ticket T1 --run r1
 check "record --started: a missing document is a usage error and takes no lock" \
   "$rc:$([ -e "$RV/docs/missing.md.revise.lock" ] && echo y || echo n)" "2:n"
+
+# ---------------------------------------------------------------------------
+# close
+# ---------------------------------------------------------------------------
+PR=https://github.com/o/r/pull/7
+CLOSED="**상태**: 해결
+**해결 PR**: $PR
+**정한 내용**: 목록은 하나로 둔다"
+# up_is <document> <started rows...>: up.md holds <document>, and its registry
+# the rows, recorded against the pristine copy.
+up_is() {
+  reg_with "${@:2}"
+  cp "$1" "$RVDOC"
+  cp "$1" "$RV/close.before"
+}
+sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+head_sha() { head -1 "$RVREG" | sed -E 's/.*doc-sha256=([0-9a-f]+);.*/\1/'; }
+locked() { [ -e "$RVDOC.revise.lock" ] && echo y || echo n; }
+run_close() {  # <ticket> <item> [pr] [decision]
+  run_bs close "$RVDOC" --ticket "$1" --item "$2" --pr "${3-$PR}" --decision "${4-목록은 하나로 둔다}"
+}
+# entry_of <n> <ticket> <item>: the revision entry close writes, dated as the
+# document dates it (the date itself is matched as a pattern).
+entry_of() {
+  local day
+  day=$(sed -nE "s/^### 개정 $1 — ([0-9]{4}-[0-9]{2}-[0-9]{2}) · 닫기 · 티켓 $2\$/\\1/p" "$RVDOC")
+  printf '%s\n' "### 개정 $1 — $day · 닫기 · 티켓 $2" "**바꾼 절**: 미해결 이슈 / 트레이드오프 — 「### $3」" \
+    "**영향 티켓**: $2" "**완료 티켓 차이**: 없음" "**해결 PR**: $PR" "**정한 내용**: 목록은 하나로 둔다"
+}
+# close_ok <case> <expected document>: after a close that should have passed
+close_ok() {
+  check "close $1: exits 0" "$rc" "0"
+  check "close $1: the document is the expected bytes" "$(cmp -s "$RVDOC" "$2" && echo same || echo differs)" "same"
+  check "close $1: the registry head carries the new sha256" "$(head_sha)" "$(sha_of "$RVDOC")"
+  check "close $1: the lock is gone" "$(locked)" "n"
+  check "close $1: prints one line" "$out" \
+    "닫기 $RVDOC 「### $3」 $(sha_of "$RV/close.before") → $(sha_of "$RVDOC")"
+  run_bs check "$RVDOC"
+  check "close $1: the check passes afterwards" "$rc:$out" "0:"
+}
+# close_no <case> <needle>: after a close that should have been refused
+close_no() {
+  check "close $1: refused" "$rc" "3"
+  has "close $1: says why" "$(cat "$WORK/stderr")" "$2"
+  check "close $1: the document and the registry are unchanged" \
+    "$(cmp -s "$RVDOC" "$RV/close.before" && cmp -s "$RVREG" "$RV/reg.before" && echo same || echo differs)" "same"
+  check "close $1: no lock is left" "$(locked)" "n"
+}
+
+up_is "$RV/pristine.md" T1:r1 T2:r0
+run_close T2 '열린 항목 둘'
+edited "$RV/pristine.md" "$RV/want.md" '**상태**: 구현 재량' "$CLOSED" \
+  "## 개정 이력
+없음" "## 개정 이력
+$(entry_of 1 T2 '열린 항목 둘')"
+close_ok "an entry of a started ticket" "$RV/want.md" '열린 항목 둘'
+check "close: the started rows stay" "$(grep '착수' "$RVREG" | tr '\n' '|')" \
+  '- `착수` | id=T1 | 런=r1|- `착수` | id=T2 | 런=r0|'
+run_bs child-doc "$RVDOC" --ticket T1 --cutpoint 머지 --out "$CHILD/after-close.md"
+check "close: child-doc of another ticket passes afterwards" "$rc" "0"
+run_close T2 '열린 항목 둘'
+check "close: a second close of the same entry is refused" "$rc" "3"
+has "close: says the entry is closed already" "$(cat "$WORK/stderr")" "이미 닫힌 항목 「### 열린 항목 둘」"
+
+# A revision after a close takes the next number.
+cp "$RVDOC" "$RV/closed.md"
+edited "$RV/closed.md" "$RV/second.md" "$T1D" '**설계 절**: 「### 저장 형식」'
+printf '%s\n' "" "### 개정 2 — 2026-11-03 · 런 r1 · 티켓 T1" "**바꾼 절**: 설계 절" "**영향 티켓**: T1" \
+  "**완료 티켓 차이**: 없음" >> "$RV/second.md"
+run_rv revise "$RVDOC" --from "$RV/closed.md" --to "$RV/second.md" --ticket T1 --run r1
+check "close: a later revise takes the next revision number" \
+  "$rc:$(cmp -s "$RVDOC" "$RV/second.md" && echo same || echo differs)" "0:same"
+
+# A second close appends under the first one.
+up_is "$RV/closed.md" T1:r1 T2:r0
+run_close T1 '### 열린 항목 하나'
+edited "$RV/closed.md" "$RV/want.md" '**상태**: 보류' "$CLOSED"
+{ printf '\n'; entry_of 2 T1 '열린 항목 하나'; } >> "$RV/want.md"
+close_ok "a second entry, its heading given with ###" "$RV/want.md" '열린 항목 하나'
+
+edited "$RV/pristine.md" "$RV/nostate.md" '**상태**: 구현 재량
+' ''
+up_is "$RV/nostate.md" T2:r0
+run_close T2 '열린 항목 둘'
+edited "$RV/nostate.md" "$RV/want.md" '### 열린 항목 둘
+' "### 열린 항목 둘
+$CLOSED
+" "## 개정 이력
+없음" "## 개정 이력
+$(entry_of 1 T2 '열린 항목 둘')"
+close_ok "an entry without a state line" "$RV/want.md" '열린 항목 둘'
+
+# The registry head still carries the sha256 from before the hand edit.
+up_is "$DOCS/td-hand1.md" T2:r0
+check "close: the hand-edited document differs from the registry head" \
+  "$([ "$(head_sha)" = "$(sha_of "$RVDOC")" ] && echo same || echo differs)" "differs"
+run_close T2 '열린 항목 둘'
+edited "$DOCS/td-hand1.md" "$RV/want.md" '**상태**: 구현 재량' "$CLOSED" \
+  "## 개정 이력
+없음" "## 개정 이력
+$(entry_of 1 T2 '열린 항목 둘')"
+close_ok "a document edited by hand" "$RV/want.md" '열린 항목 둘'
+
+edited "$RV/pristine.md" "$RV/histfirst.md" '## 개정 이력
+없음
+' '' '## 미해결 이슈' '## 개정 이력
+없음
+
+## 미해결 이슈'
+up_is "$RV/histfirst.md" T2:r0
+run_close T2 '열린 항목 둘'
+edited "$RV/histfirst.md" "$RV/want.md" '**상태**: 구현 재량' "$CLOSED" \
+  "## 개정 이력
+없음" "## 개정 이력
+$(entry_of 1 T2 '열린 항목 둘')"
+close_ok "a history section above the entries" "$RV/want.md" '열린 항목 둘'
+
+up_is "$RV/pristine.md" T1:r1
+run_close T2 '열린 항목 둘'
+close_no "an entry of a ticket that has not started" "등록부에 T2 의 착수 행이 없음"
+up_is "$RV/pristine.md" T1:r1 T2:r0
+run_close T9 '열린 항목 둘'
+close_no "a ticket the document lacks" "티켓 T9 없음"
+run_close T1 '열린 항목 둘'
+close_no "an entry the ticket does not list" "T1 의 미해결 항목 목록에 「### 열린 항목 둘」 없음"
+run_close T2 '열린 항목 둘' https://github.com/o/r/issues/7
+close_no "an address that is not a pull request" "PR 주소 꼴 어긋남"
+run_close T2 '열린 항목 둘' ''
+close_no "an empty pull request address" "PR 주소 꼴 어긋남"
+run_close T2 '열린 항목 둘' "$PR"$'\n'
+close_no "a pull request address ending in a newline" "PR 주소 꼴 어긋남"
+run_close T2 '열린 항목 둘' "$PR" ' '
+close_no "an empty decision" "정한 내용이 비었거나 한 줄이 아님"
+run_close T2 '열린 항목 둘' "$PR" $'첫 줄\n둘째 줄'
+close_no "a decision of two lines" "정한 내용이 비었거나 한 줄이 아님"
+run_close T2 '### '
+close_no "an empty entry heading" "항목 표제가 비었거나 한 줄이 아님"
+rc=0
+out=$(CC_PIPELINE_RUN_ID=r0 "$BS" close "$RVDOC" --ticket T2 --item '열린 항목 둘' --pr "$PR" \
+  --decision '목록은 하나로 둔다' 2>"$WORK/stderr") || rc=$?
+close_no "a call inside a pipeline run" "파이프라인 런 안에서는 닫지 않음"
+up_is "$DOCS/td-t4closed.md" T2:r0
+run_close T2 '닫힌 항목'
+close_no "an entry that is closed already" "이미 닫힌 항목 「### 닫힌 항목」"
+up_is "$DOCS/td-t5.md" T2:r0
+run_close T2 '열린 항목 둘'
+close_no "a document that still fails the check" "닫은 문서 점검 위반 1건"
+
+up_is "$RV/pristine.md" T2:r0
+run_bs close "$RVDOC" --ticket T2 --item '열린 항목 둘' --decision '목록은 하나로 둔다'
+check "close: a missing --pr is a usage error" \
+  "$rc:$(cmp -s "$RVDOC" "$RV/close.before" && echo same || echo differs)" "2:same"
+run_bs close "$RVDOC" --ticket T2 --item '열린 항목 둘' --pr "$PR"
+check "close: a missing --decision is a usage error" \
+  "$rc:$(cmp -s "$RVDOC" "$RV/close.before" && echo same || echo differs)" "2:same"
+mkdir "$RVDOC.revise.lock"
+run_close T2 '열린 항목 둘'
+check "close: refused while another call holds the lock, which stays" \
+  "$rc:$(locked):$(cmp -s "$RVDOC" "$RV/close.before" && echo same || echo differs)" "3:y:same"
+rmdir "$RVDOC.revise.lock"
+
+# The registry write fails after the document was replaced.
+rc=0
+python3 - "$BS" close "$RVDOC" --ticket T2 --item '열린 항목 둘' --pr "$PR" --decision '목록은 하나로 둔다' \
+  >/dev/null 2>"$WORK/stderr" <<'PYEOF' || rc=$?
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("base_split", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+def failing(self, g, sha=None):
+    raise OSError("no space")
+m.Registry.write = failing
+sys.exit(m.main(sys.argv[2:]))
+PYEOF
+check "close: a failed replacement leaves the lock" "$rc:$(locked)" "3:y"
+has "close: a failed replacement names the lock" "$(cat "$WORK/stderr")" "교체 중 실패 — 잠금"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

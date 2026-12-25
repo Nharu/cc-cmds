@@ -129,6 +129,18 @@ TT_DONE_ITEMS=""
 # written. It only moves the order: nothing is skipped, retried or passed by it.
 TT_LAST_FAILED=""
 TT_LAST_FAILED_MAX_AGE=86400
+# The load record. check-push's unattended run exports TT_LOAD_LOG, the cause
+# record of the commit it checks, and TT_LOAD_ATTEMPT, the id of its attempt;
+# tt_load_sample writes a line only when both are set. TT_LOAD_PHASE is the
+# phase the line carries: 본실행 (the value when it is empty), 베이스 for a run
+# on the base's tree, 재실행 for a second run on the tested tree. The child
+# check-push starts for `base-verdict --unrelated` inherits all three; the
+# tested suites get none of them.
+#
+# TT_HOLD_ITEMS is the comma-joined list of items whose failure a saturated host
+# caused, which the base contrast holds back instead of calling a branch defect.
+# Only a base-verdict called by hand fills it.
+TT_HOLD_ITEMS=""
 
 # The host-wide test slots every job of the pool, and each of the two calls of
 # the TT_JOBS 1 path, waits for before it starts (scripts/test-slots.sh).
@@ -201,6 +213,7 @@ tt_unset_callers() {
   for v in $(compgen -e); do
     case "$v" in
       CHECK_PUSH_*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CC_PIPELINE_*|CLAUDE*) unset "$v" ;;
+      TT_LOAD_LOG|TT_LOAD_ATTEMPT|TT_LOAD_PHASE) unset "$v" ;;
       *) case " $TT_SCAN_OVERRIDES " in *" $v "*) unset "$v" ;; esac ;;
     esac
   done
@@ -684,6 +697,130 @@ tt_slots_init() {
   ts_init "$priv"
 }
 
+# THE HOST'S LOAD, read once with the formula of the orchestrator's
+# fleet_host_block: one `sysctl -n vm.loadavg hw.ncpu` call, whose two non-empty
+# lines are `{ <load1> <load5> <load15> }` and the core count, gives load1 x 1000
+# rounded to an integer, divided by the cores and floored. Where that call
+# fails — a Linux host, such as a check-push remote — /proc/loadavg and the
+# online core count give the same two lines (tt_load_proc).
+# CC_CHECK_PUSH_LOAD_SAMPLE="<load1> <ncpu>" stands in for the call. Sets
+# TT_LOAD_PERMILLE, or leaves it empty and says why in TT_LOAD_WHY.
+tt_load_proc() {
+  # tt_load_proc <loadavg file> — prints `{ <load1> 0.00 0.00 }` and the core
+  # count from a /proc/loadavg-shaped file; 1 when either cannot be read.
+  local a rest n
+  [ -r "$1" ] || return 1
+  read -r a rest < "$1" || return 1
+  n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || return 1
+  printf '{ %s 0.00 0.00 }\n%s\n' "$a" "$n"
+}
+
+tt_load_read() {
+  local out="" a b rest l1="" l2="" ln int frac milli num='[0-9]+(\.[0-9]+)?'
+  TT_LOAD_PERMILLE=""
+  TT_LOAD_WHY=""
+  if [ -n "${CC_CHECK_PUSH_LOAD_SAMPLE:-}" ]; then
+    read -r a b rest <<EOF
+$CC_CHECK_PUSH_LOAD_SAMPLE
+EOF
+    out=$(printf '{ %s 0.00 0.00 }\n%s\n' "$a" "$b")
+  elif ! out=$(sysctl -n vm.loadavg hw.ncpu 2>/dev/null) && ! out=$(tt_load_proc /proc/loadavg); then
+    TT_LOAD_WHY="sysctl -n vm.loadavg hw.ncpu 도 /proc/loadavg 도 읽지 못했다"
+    return 0
+  fi
+  while IFS= read -r ln; do
+    case "$ln" in *[![:space:]]*) ;; *) continue ;; esac
+    if [ -z "$l1" ]; then l1="$ln"; elif [ -z "$l2" ]; then l2="$ln"; else l1=""; break; fi
+  done <<EOF
+$out
+EOF
+  if [ -z "$l1" ] || [ -z "$l2" ] \
+    || ! [[ "$l1" =~ ^[[:space:]]*\{[[:space:]]*($num)[[:space:]]+$num[[:space:]]+$num[[:space:]]*\}[[:space:]]*$ ]]; then
+    TT_LOAD_WHY="부하 표본이 두 줄 { <load1> <load5> <load15> } 와 코어 수의 꼴이 아니다"
+    return 0
+  fi
+  a="${BASH_REMATCH[1]}"
+  l2="${l2//[[:space:]]/}"
+  case "$l2" in ''|*[!0-9]*) TT_LOAD_WHY="코어 수가 정수가 아니다"; return 0 ;; esac
+  int="${a%%.*}"
+  frac=""
+  [ "$int" = "$a" ] || frac="${a#*.}"
+  if [ "${#int}" -gt 9 ] || [ "${#l2}" -gt 9 ] || [ "$((10#$l2))" = 0 ]; then
+    TT_LOAD_WHY="코어 수가 0 이거나 표본 값이 너무 크다"
+    return 0
+  fi
+  # load1 x 1000 rounded half up from the fourth decimal on, as jq's round does
+  # for a non-negative number.
+  milli=$((10#$int * 1000))
+  if [ "${#frac}" -le 3 ]; then
+    frac="${frac}000"
+    milli=$((milli + 10#${frac:0:3}))
+  else
+    milli=$((milli + 10#${frac:0:3}))
+    [ "${frac:3:1}" -lt 5 ] || milli=$((milli + 1))
+  fi
+  TT_LOAD_PERMILLE=$((milli / 10#$l2))
+}
+
+# Reads the load once and judges it against CHECK_PUSH_SATURATION_PERMILLE
+# (1500 when unset or not a number): sets TT_LOAD_PERMILLE, TT_LOAD_WHY and
+# TT_LOAD_STATE, one of 포화, 자리부족, 비포화 and 미상 (a load that could not be
+# read). With TT_LOAD_LOG and TT_LOAD_ATTEMPT set it also appends to the record:
+#   tt_load_sample 시작             before a step that runs outside the pool
+#   tt_load_sample 진행 [1]         from the pool; 1 says it waits for a test
+#                                   slot and runs no job, so a host that is not
+#                                   saturated reads 자리부족
+#   tt_load_sample 실패 <items> <t0>
+#                                   right after a failure: one 실패 line for each
+#                                   of the comma-joined items, which ran from t0
+# Every line is one write, so the lines of two processes never mix.
+tt_load_sample() {
+  local at="$1" thr="${CHECK_PUSH_SATURATION_PERMILLE:-1500}" now items it val
+  case "$thr" in ''|*[!0-9]*) thr=1500 ;; esac
+  [ "${#thr}" -le 9 ] || thr=999999999
+  tt_load_read
+  if [ -z "$TT_LOAD_PERMILLE" ]; then
+    TT_LOAD_STATE="미상"
+  elif [ "$TT_LOAD_PERMILLE" -ge "$((10#$thr))" ]; then
+    TT_LOAD_STATE="포화"
+  elif [ "$at" = 진행 ] && [ "${2:-0}" = 1 ]; then
+    TT_LOAD_STATE="자리부족"
+  else
+    TT_LOAD_STATE="비포화"
+  fi
+  [ -n "${TT_LOAD_LOG:-}" ] && [ -n "${TT_LOAD_ATTEMPT:-}" ] || return 0
+  now=$(date +%s)
+  val="${TT_LOAD_PERMILLE:--}"
+  if [ "$at" != 실패 ]; then
+    printf '샘플\t%s\t%s\t%s\t%s\t%s\t%s\n' "$TT_LOAD_ATTEMPT" "$now" "$at" "$val" "$TT_LOAD_STATE" \
+      "${TT_LOAD_PHASE:-본실행}" >>"$TT_LOAD_LOG" 2>/dev/null
+    return 0
+  fi
+  items="$2,"
+  while [ -n "$items" ]; do
+    it="${items%%,*}"
+    items="${items#*,}"
+    [ -n "$it" ] || continue
+    printf '실패\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$TT_LOAD_ATTEMPT" "$now" "$it" "$3" "$val" "$TT_LOAD_STATE" \
+      "${TT_LOAD_PHASE:-본실행}" >>"$TT_LOAD_LOG" 2>/dev/null
+  done
+  return 0
+}
+
+# One call of the TT_JOBS 1 path, made once it has its slot: samples the load,
+# runs the rest of the arguments, and on a failure writes a 실패 line for every
+# item of $1, since the call does not say which of them failed or when.
+tt_items_call() {
+  local items="$1" t0 rc
+  shift
+  tt_load_sample 시작
+  t0=$(date +%s)
+  "$@"
+  rc=$?
+  [ "$rc" = 0 ] || tt_load_sample 실패 "$items" "$t0"
+  return "$rc"
+}
+
 # Runs "$@" in a slot of weight 1 named $1, unmeasured. Holding a slot, or
 # started without one at the wait cap, the command runs in a subshell that
 # passes CC_TEST_SLOT_HELD=1 on; with slots off or nested it runs as it did
@@ -725,7 +862,7 @@ tt_run_items() {
     return $?
   fi
   if [ -n "$secs" ]; then
-    tt_slot_run "절 $secs" tt_gate --sections "$secs"
+    tt_slot_run "절 $secs" tt_items_call "$secs" tt_gate --sections "$secs"
     rc=$?
     if [ "$rc" != 0 ]; then
       TT_FAILED="절=$secs"
@@ -738,7 +875,7 @@ tt_run_items() {
       words+=("${rest%%,*}")
       rest="${rest#*,}"
     done
-    tt_slot_run "목표 $goals" tt_make --no-print-directory "${words[@]}"
+    tt_slot_run "목표 $goals" tt_items_call "$goals" tt_make --no-print-directory "${words[@]}"
     rc=$?
     if [ "$rc" != 0 ]; then
       TT_FAILED="목표=$goals"
@@ -1224,7 +1361,7 @@ tt_pool_judge() {
 tt_pool_run() {
   local secs="$1" goals="$2" est lanes n=0 i k load ids rest g e h jeff tab
   local t0 now lastp next=0 ndone=0 running=0 rc old oi fsecs="" fgoals="" picks took shards
-  local stop="" nfail=0 pids usecs="" ugoals="" lfsecs lfgoals drain=""
+  local stop="" nfail=0 pids usecs="" ugoals="" lfsecs lfgoals drain="" noslot=0
   local order=()
   tab=$(printf '\t')
   TT_PJ_KIND=(); TT_PJ_ARG=(); TT_PJ_NAME=(); TT_PJ_EST=(); TT_PJ_PID=(); TT_PJ_T0=()
@@ -1354,6 +1491,7 @@ EOF
   tt_slots_init
   t0=$(date +%s)
   lastp="$t0"
+  tt_load_sample 진행
   while [ "$ndone" -lt "$n" ]; do
     if [ -n "${TT_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$TT_DEADLINE" ]; then
       stop="시간 예산 마감"
@@ -1409,6 +1547,7 @@ EOF
       done
       break
     fi
+    noslot=0
     while [ "$running" -lt "$jeff" ] && [ "$next" -lt "$n" ]; do
       i="${order[$next]}"
       [ -z "$drain" ] || tt_pool_named "$i" || break
@@ -1436,7 +1575,7 @@ EOF
         TT_PJ_DIG[$i]="$TT_LN_DIG"
         TT_PJ_REC[$i]="$TT_IT_REC"
       fi
-      ts_slot_take "${TT_PJ_NAME[$i]}" "${TT_PJ_KEY[$i]}" || break
+      ts_slot_take "${TT_PJ_NAME[$i]}" "${TT_PJ_KEY[$i]}" || { noslot=1; break; }
       TT_PJ_SLOTS[$i]="$TS_GOT"
       next=$((next + 1))
       if tt_pool_start "$i"; then
@@ -1454,6 +1593,7 @@ EOF
         nfail=$((nfail + 1))
         TT_PJ_SHOWN[$i]=1
         [ -z "${TT_FAIL_HOOK:-}" ] || "$TT_FAIL_HOOK" "${TT_PJ_FIDS[$i]}"
+        tt_load_sample 실패 "${TT_PJ_FIDS[$i]}" "${TT_PJ_T0[$i]}"
         printf '%s: 실패 확정 — %s rc=1 (시작하지 못했다)\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" >&2
         ndone=$((ndone + 1))
       fi
@@ -1479,6 +1619,7 @@ EOF
         nfail=$((nfail + 1))
         TT_PJ_SHOWN[$i]=1
         [ -z "${TT_FAIL_HOOK:-}" ] || "$TT_FAIL_HOOK" "${TT_PJ_FIDS[$i]}"
+        tt_load_sample 실패 "${TT_PJ_FIDS[$i]}" "${TT_PJ_T0[$i]}"
         printf '%s: 실패 확정 — %s rc=%s\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" "$rc" >&2
         printf '=== %s: 잡 %s ===\n' "$TT_PREFIX" "${TT_PJ_NAME[$i]}" >&2
         cat "$TT_POOL_DIR/job-$i/out" >&2 2>/dev/null
@@ -1500,6 +1641,7 @@ EOF
         printf '%s: 진행 — 끝난 잡 %d/%d · 가장 오래 도는 잡 %s %d초째(예상 %s) · 전체 %d초\n' "$TT_PREFIX" \
           "$ndone" "$n" "${TT_PJ_NAME[$oi]}" $((now - old)) "$(tt_pool_secs "${TT_PJ_EST[$oi]}")" $((now - t0)) >&2
       fi
+      if [ "$noslot" = 1 ] && [ "$running" -eq 0 ]; then tt_load_sample 진행 1; else tt_load_sample 진행; fi
       lastp="$now"
     fi
   done
@@ -1714,15 +1856,16 @@ tt_items_cell() {
 # checks <base> out in the clone, keeps the items the base can name and runs
 # them with tt_pool_run at the caller's TT_JOBS, so every item gets its own
 # result even with one slot. An item the base fails too is 기존 결함; one the
-# base passes or does not have is 브랜치 결함. A failed section the base's
-# rerun line names outside <sections> (a `needs:` closure) is not counted.
-# Prints the three item lines and sets TT_PRE_ITEMS, TT_BRANCH_ITEMS,
+# base passes or does not have is 브랜치 결함, unless the base passes it and
+# TT_HOLD_ITEMS names it: that one is held back, on a line of its own. A failed
+# section the base's rerun line names outside <sections> (a `needs:` closure) is
+# not counted. Prints the item lines and sets TT_PRE_ITEMS, TT_BRANCH_ITEMS,
 # TT_BASE_DROPPED (item cells, empty for none) and TT_BASE_VERDICT; the caller
 # prints the verdict line and then tt_base_contrast_tail. 6 with TT_BASE_WHY
 # when the base side gives no verdict.
 tt_base_contrast() {
   local base="$1" secs="$2" goals="$3" rc rest it fs="" fg=""
-  local psecs="" pgoals="" bsecs="" bgoals="" dsecs="" dgoals=""
+  local psecs="" pgoals="" bsecs="" bgoals="" dsecs="" dgoals="" hsecs="" hgoals="" held=""
   # The base is run to tell a defect apart, so nothing is reused or recorded,
   # and every item runs to its end whatever stop conditions the caller had. The
   # base's failures are not the caller's, so they stay out of its record too.
@@ -1757,6 +1900,8 @@ tt_base_contrast() {
       bsecs="${bsecs:+$bsecs,}$it"
     elif tt_in_list "$it" "$fs"; then
       psecs="${psecs:+$psecs,}$it"
+    elif tt_in_list "$it" "$TT_HOLD_ITEMS"; then
+      hsecs="${hsecs:+$hsecs,}$it"
     else
       bsecs="${bsecs:+$bsecs,}$it"
     fi
@@ -1770,6 +1915,8 @@ tt_base_contrast() {
       bgoals="${bgoals:+$bgoals,}$it"
     elif tt_in_list "$it" "$fg"; then
       pgoals="${pgoals:+$pgoals,}$it"
+    elif tt_in_list "$it" "$TT_HOLD_ITEMS"; then
+      hgoals="${hgoals:+$hgoals,}$it"
     else
       bgoals="${bgoals:+$bgoals,}$it"
     fi
@@ -1781,12 +1928,17 @@ tt_base_contrast() {
     TT_BASE_VERDICT="브랜치 결함·기존 결함"
   elif [ -n "$TT_PRE_ITEMS" ]; then
     TT_BASE_VERDICT="기존 결함"
-  else
+  elif [ -n "$TT_BRANCH_ITEMS" ] || [ -z "$hsecs$hgoals" ]; then
     TT_BASE_VERDICT="브랜치 결함"
+  fi
+  if [ -n "$hsecs$hgoals" ]; then
+    held=$(tt_items_cell "$hsecs" "$hgoals")
+    TT_BASE_VERDICT="${TT_BASE_VERDICT:+${TT_BASE_VERDICT}·}보류"
   fi
   printf '%s: base 에 없는 항목=%s\n' "$TT_PREFIX" "$(tt_or_none "$TT_BASE_DROPPED")"
   printf '%s: 기존 결함 항목=%s\n' "$TT_PREFIX" "$(tt_or_none "$TT_PRE_ITEMS")"
   printf '%s: 브랜치 결함 항목=%s\n' "$TT_PREFIX" "$(tt_or_none "$TT_BRANCH_ITEMS")"
+  [ -z "$held" ] || printf '%s: 판정 보류 항목=%s (실패한 실행은 포화 중이었다)\n' "$TT_PREFIX" "$held"
   return 0
 }
 
@@ -2221,6 +2373,7 @@ EOF
   tt_slots_init
   ts_slot_wait "단계 $step" "make:$step"
   got="$TS_GOT"
+  tt_load_sample 시작
   t0=$(date +%s)
   (
     cd "$TT_WORK" || exit 2
@@ -2248,6 +2401,7 @@ EOF
   done
   wait "$pid"
   printf '%s\n' "$?" > "$out/rc"
+  if [ "$(cat "$out/rc")" != 0 ] || [ -n "$(tt_step_failed "$out")" ]; then tt_load_sample 실패 "$step" "$t0"; fi
   TT_POOL_PIDS=""
   ts_release "$got"
   printf '%s: 끝 — 단계 %s %d초\n' "$TT_PREFIX" "$step" $(($(date +%s) - t0))
@@ -2357,6 +2511,9 @@ tt_item_base_cell() {
 tt_unrelated() {
   local base="$1" steps="$2" goals="$3" secs="$4" logs="$5" d="$TT_DIR/unrelated" step g n i rc cell
   local keeps="" keepg="" bfs="" bfg="" bun="" ran=0 rgoals="" rsecs="" rran=0 rf="" run="" seen=""
+  # The phase of the load samples: the tested tree runs again here, the base's
+  # tree runs for the comparison.
+  local TT_LOAD_PHASE="재실행"
   TT_UR_BASE=""
   TT_UR_RERUN=""
   mkdir -p "$d/base-logs" || return 2
@@ -2373,6 +2530,7 @@ tt_unrelated() {
     tt_checkout "$TT_COMMIT" || return 2
     tt_step_record "$step" "$d/head-$step" || break
   done
+  TT_LOAD_PHASE="베이스"
   for step in $(printf '%s' "$steps" | tr ',' ' '); do
     tt_past_deadline && break
     tt_checkout "$base" || return 6
@@ -2399,6 +2557,7 @@ tt_unrelated() {
       tt_pool_failed_lanes > "$d/base-lanes"
     fi
   fi
+  TT_LOAD_PHASE="재실행"
   # The tested tree's failed lanes: a lane stands under each section it failed.
   if [ -n "$secs" ]; then
     : > "$d/head-lanes"
@@ -2447,6 +2606,28 @@ tt_unrelated() {
   return 0
 }
 
+# The items of commit $1 whose last recorded cause is 부하, comma-joined, from
+# the cause record check-push keeps in the common git directory. An attempt's
+# first line for an item is the one that counts, and the latest attempt's cause
+# wins. Nothing without a record.
+tt_held_items() {
+  local gd f
+  gd=$(git rev-parse --git-common-dir 2>/dev/null) && gd=$(cd "$gd" 2>/dev/null && pwd) || return 0
+  f="$gd/cc-cmds-check-push-cause/$1"
+  [ -f "$f" ] || return 0
+  LC_ALL=C awk -F '\t' '
+    $1 == "항목" && !(($2, $3) in seen) {
+      seen[$2, $3] = 1
+      at = $2
+      sub(/-.*/, "", at)
+      if (!($3 in when)) names[++n] = $3
+      if (!($3 in when) || at + 0 >= when[$3]) { when[$3] = at + 0; cause[$3] = $4 }
+    }
+    END {
+      for (i = 1; i <= n; i++) if (cause[names[i]] == "부하") { printf "%s%s", sep, names[i]; sep = "," }
+    }' "$f" 2>/dev/null
+}
+
 # THE TESTED TREE IS NOT RUN AGAIN. check-push has just failed these items on
 # it, so the one fact a verdict lacks is whether the base fails them too. The
 # tree is still built and held to --expect, which ties the cause line
@@ -2458,6 +2639,10 @@ tt_unrelated() {
 # gives as well? tt_unrelated compares what failed, line by line, and the answer
 # goes to standard output as tab-separated lines for check-push; everything else
 # it says goes to standard error.
+#
+# Without it, the failed run is not repeated, so whether the host was saturated
+# then comes from check-push's cause record of --head: an item whose cause there
+# is 부하 and which the base passes is 판정 보류, not a branch defect.
 tt_cli_base_verdict() {
   local base="" head="" expect="" secs="" goals="" jobs="4" rc
   local unrel=0 only=0 steps="" logs="" dl=""
@@ -2531,6 +2716,8 @@ tt_cli_base_verdict() {
     cat "$TT_DIR/unrelated/lines.tsv"
     return 0
   fi
+  # A base-verdict called by hand is no part of an attempt's load record.
+  unset TT_LOAD_LOG TT_LOAD_ATTEMPT TT_LOAD_PHASE
   tt_verdict_tree "$base" "$head" "$expect" || return "$?"
   printf 'test-tree base-verdict: 시험 트리 — 합침=%s base=%s head=%s tree=%s 절=%s 목표=%s 대역=%s\n' \
     "$TT_OUTCOME" "$base" "$head" "$TT_TREE" "$(tt_or_none "$secs")" "$(tt_or_none "$goals")" "$(tt_doubles)"
@@ -2543,6 +2730,7 @@ tt_cli_base_verdict() {
     return "$rc"
   fi
   TT_JOBS="$jobs"
+  TT_HOLD_ITEMS=$(tt_held_items "$head")
   if ! tt_base_contrast "$base" "$TT_SECTIONS" "$TT_GOALS"; then
     printf 'test-tree base-verdict: 판정 없음 — %s\n' "$TT_BASE_WHY"
     return 6
@@ -2560,7 +2748,7 @@ tt_st_scrub() {
   local v
   for v in $(compgen -e); do
     case "$v" in
-      GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|CC_PIPELINE_*|CHECK_PUSH_*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CC_TEST_SLOT*|MAKEFLAGS|MFLAGS|MAKELEVEL) unset "$v" ;;
+      GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|CC_PIPELINE_*|CHECK_PUSH_*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CC_TEST_SLOT*|TT_LOAD_LOG|TT_LOAD_ATTEMPT|TT_LOAD_PHASE|MAKEFLAGS|MFLAGS|MAKELEVEL) unset "$v" ;;
     esac
   done
   GIT_CONFIG_GLOBAL=/dev/null
@@ -2603,7 +2791,7 @@ tt_self_test() {
 #!/usr/bin/env bash
 printf 'argv:%s\n' "$*" >> "@T@/gate.log"
 for v in $(compgen -e); do
-  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*|ORCH_ROOT|ROOT) printf 'leak:%s\n' "$v" >> "@T@/gate.log" ;; esac
+  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*|TT_LOAD_*|ORCH_ROOT|ROOT) printf 'leak:%s\n' "$v" >> "@T@/gate.log" ;; esac
 done
 ids=$(sed -n 's/^# --- section: \([^ |]*\) |.*$/\1/p' scripts/test-gate.sh)
 case "$1" in
@@ -2637,7 +2825,7 @@ EOF
 #!/usr/bin/env bash
 printf 'argv:%s|MAKEFLAGS=%s|MFLAGS=%s|MAKELEVEL=%s\n' "$*" "${MAKEFLAGS-unset}" "${MFLAGS-unset}" "${MAKELEVEL-unset}" >> "@T@/make.log"
 for v in $(compgen -e); do
-  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*|ORCH_ROOT|ROOT) printf 'leak:%s\n' "$v" >> "@T@/make.log" ;; esac
+  case "$v" in CC_PIPELINE_*|CLAUDE*|CC_TEST_TREE_*|CC_CHECK_PUSH_*|CHECK_PUSH_*|TT_LOAD_*|ORCH_ROOT|ROOT) printf 'leak:%s\n' "$v" >> "@T@/make.log" ;; esac
 done
 if [ "$*" = "-s --no-print-directory print-rest-goals" ]; then
   [ -f goals.txt ] || exit 2
@@ -3015,6 +3203,26 @@ test-tree base-verdict: 브랜치 결함 항목=s1"
   out=$(bv --base "$sbf" --head "$shn" --expect "$tbfhn" --sections s1,s3 --goals g1,g2 --jobs 2)
   has "F37 절과 목표가 섞이면 단계 표기로 이름 댄다" "$out" "test-tree base-verdict: 기존 결함 항목=절=s3 목표=g2
 test-tree base-verdict: 브랜치 결함 항목=절=s1 목표=g1"
+  # An item whose last recorded cause is 부하 and which the base passes is held
+  # back. The first line of an attempt counts, and the latest attempt.
+  mkdir -p "$W/.git/cc-cmds-check-push-cause"
+  printf '항목\t%s\t%s\t%s\tx\n' 200-1 s1 부하 200-1 s1 코드 100-9 s1 코드 200-1 s3 부하 200-1 g1 부하 300-1 g1 코드 \
+    > "$W/.git/cc-cmds-check-push-cause/$shn"
+  out=$(bv --base "$sbf" --head "$shn" --expect "$tbfhn" --sections s1,s3 --goals g1,g2 --jobs 2)
+  has "F37 부하로 실패하고 base 가 통과한 항목은 판정 보류다" "$? $out" "test-tree base-verdict: 기존 결함 항목=절=s3 목표=g2
+test-tree base-verdict: 브랜치 결함 항목=g1
+test-tree base-verdict: 판정 보류 항목=s1 (실패한 실행은 포화 중이었다)
+test-tree base-verdict: 판정=브랜치 결함·기존 결함·보류"
+  printf '항목\t200-1\t%s\t부하\tx\n' g1 h3 > "$W/.git/cc-cmds-check-push-cause/$shf"
+  out=$(bv --base "$sbf" --head "$shf" --expect "$thf" --goals g1)
+  has "F37 보류 항목만 있으면 판정=보류" "$? $out" "0 "
+  has "F37 보류 항목만 있을 때의 판정 줄" "$out" "test-tree base-verdict: 브랜치 결함 항목=없음
+test-tree base-verdict: 판정 보류 항목=g1 (실패한 실행은 포화 중이었다)
+test-tree base-verdict: 판정=보류"
+  out=$(bv --base "$sbf" --head "$shf" --expect "$thf" --sections h3)
+  has "F37 base 에 없는 항목은 부하로 실패했어도 브랜치 결함이다" "$out" "test-tree base-verdict: 판정=브랜치 결함"
+  hasnt "F37 base 에 없는 항목은 보류하지 않는다" "$out" "보류"
+  rm -rf "$W/.git/cc-cmds-check-push-cause"
   # check-push's stop conditions do not reach the base verdict: the same
   # mixed case under a one-second budget and an early stop names the same
   # items and leaves nothing unfinished.
@@ -3286,7 +3494,7 @@ EOF
   # slow clone on a loaded host does not use it up before the first job
   # starts; the goals the deadline cut go to standard error as `sp-cut=`.
   # SPJOBS is the jobs at a time (default 2) and SPLF the TT_LAST_FAILED file.
-  # SPNM, when given, is TT_NAMED.
+  # SPNM, when given, is TT_NAMED, and SPPS the progress interval.
   sp() {
     local tag="$1" goals="$2"
     shift 2
@@ -3294,6 +3502,7 @@ EOF
     exec env CC_TEST_TREE_MAKE="$T/bin/slowmake" CC_TEST_TREE_GATE="$T/bin/gate" "$@" bash -c '
       . "$1"; trap "tt_cleanup; exit 143" TERM; TT_FAIL_FAST="${SPFF:-0}" TT_FAIL_DRAIN="${SPFD:-0}" TT_LAST_FAILED="${SPLF:-}"
       [ -z "${SPNM+x}" ] || TT_NAMED="$SPNM"
+      TT_PROGRESS_SECS="${SPPS:-60}"
       cd "$2" && tt_clone > /dev/null && TT_JOBS="${SPJOBS:-2}" && { [ -z "${SPDL:-}" ] || TT_DEADLINE=$(( $(date +%s) + SPDL )); } && tt_pool_run "" "$3" > /dev/null; printf "rc=%s\n" "$?"; printf "sp-cut=%s\n" "$TT_CUT_GOALS" >&2; tt_cleanup' _ "$self" "$W" "$goals" > "$T/sp-$tag.out" 2> "$T/sp-$tag.err"
   }
   # Waits until the double logged line $1, or the shared ceiling.
@@ -3328,6 +3537,97 @@ EOF
   else
     bad "F38 목표 시간에 자리 대기가 빠진다" "대기=$out 끝=$line a2끝=$v 회수=$after $(cat "$T/sp-B.err")"
   fi
+
+  # The same two pools while every start-time ps of pool B fails, which is what
+  # a loaded host does to it: B's reaping must not take the slot or the ticket
+  # of the live pool A. The ps double stands on B's PATH alone and fails while
+  # $T/ps-fail exists, one log line per failure; a1 runs until $T/a1-go exists,
+  # so the order comes from these files and not from time.
+  mkdir -p "$T/psfail"
+  out=$(command -v ps)
+  sed "s|@T@|$T|g; s|@PS@|$out|g" > "$T/psfail/ps" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *lstart=*)
+    if [ -e "@T@/ps-fail" ]; then
+      printf '%s\n' "$*" >> "@T@/ps-fail.log"
+      exit 1
+    fi ;;
+esac
+exec "@PS@" "$@"
+EOF
+  sed "s|@T@|$T|g" > "$T/bin/flagmake" <<'EOF'
+#!/usr/bin/env bash
+g="${2:-}"
+printf 'S %s %s held=%s\n' "$g" "$(date +%s)" "${CC_TEST_SLOT_HELD-unset}" >> "@T@/slot.log"
+if [ "$g" = a1 ]; then
+  while [ ! -e "@T@/a1-go" ] && kill -0 "$WAIT_FIXTURE_OWNER" 2>/dev/null; do sleep 0.1; done
+fi
+printf 'E %s %s\n' "$g" "$(date +%s)" >> "@T@/slot.log"
+EOF
+  chmod +x "$T/psfail/ps" "$T/bin/flagmake"
+  tickets() { [ "$(find "$T/slots/queue" -name '[0-9]*' 2>/dev/null | wc -l | tr -d ' ')" = "$1" ]; }
+  # Two failed whole-host reads mean one reaping ran from start to end under
+  # the failure.
+  psfails() { grep -c -- '^-A ' "$T/ps-fail.log"; }
+  reaped() { [ "$(psfails)" -ge 2 ] || grep -q '^S b1 ' "$T/slot.log"; }
+  rm -rf "$T/slots" "$T/ps-fail" "$T/a1-go"
+  : > "$T/slot.log"
+  : > "$T/ps-fail.log"
+  sp A a1,a2 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/flagmake" &
+  v=$!
+  logwait "^S a1 "
+  wait_until tickets 1
+  sp B b1 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/flagmake" PATH="$T/psfail:$PATH" &
+  after=$!
+  wait_until tickets 2
+  : > "$T/ps-fail"
+  wait_until reaped
+  out=$(psfails)
+  line=$(grep -c '^S b1 ' "$T/slot.log")
+  if [ "$line" = 0 ] && [ "$out" -ge 2 ]; then
+    ok "F38 ps 가 실패해도 b1 은 a1 이 자리를 쥔 동안 시작하지 않는다"
+  else
+    bad "F38 ps 가 실패해도 b1 은 a1 이 자리를 쥔 동안 시작하지 않는다" "S b1=$line ps 실패=$out $(cat "$T/sp-B.err")"
+  fi
+  : > "$T/a1-go"
+  wait "$v" "$after"
+  check "F38 ps 가 실패해도 먼저 온 풀의 잡이 모두 먼저 돈다" "$(awk '$1 == "S" { printf "%s ", $2 }' "$T/slot.log")" "a1 a2 b1 "
+  check "F38 ps 가 실패해도 두 풀의 잡이 겹치지 않는다" "$(maxdepth)|$(cat "$T/sp-A.out" "$T/sp-B.out" | tr '\n' ' ')" "1|rc=0 rc=0 "
+  rm -rf "$T/psfail" "$T/ps-fail" "$T/ps-fail.log" "$T/a1-go"
+
+  # --- F52 부하 샘플 -------------------------------------------------------------
+  # A pool with a load record: it samples as it starts, says 자리부족 while
+  # another pool holds the only slot and it runs nothing, and writes the failed
+  # goal with the time its job started.
+  rm -rf "$T/slots" "$T/load52"
+  : > "$T/slot.log"
+  sp A a1 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" SLOW_SECS=5 &
+  v=$!
+  logwait "^S a1 "
+  sp B rc7 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" SPPS=1 TT_LOAD_LOG="$T/load52" TT_LOAD_ATTEMPT=7-7 CC_CHECK_PUSH_LOAD_SAMPLE="4 8" &
+  wait "$v" $!
+  check "F52 풀은 시작할 때와 자리를 기다리는 동안 잰다" "$(awk -F '\t' '$1 == "샘플" { print $2, $4, $5, $6, $7 }' "$T/load52" | uniq | sed -n '1,2p')" "7-7 진행 500 비포화 본실행
+7-7 진행 500 자리부족 본실행"
+  check "F52 실패 줄은 항목과 잡의 시작 시각을 싣는다" "$(awk -F '\t' '$1 == "실패" { print $2, $4, $5, $6, $7, $8 }' "$T/load52")" "7-7 rc7 $(logat S rc7) 500 비포화 본실행"
+  ls52() {  # <load double> <threshold> <tt_load_sample arguments…> → state, what was written
+    local d="$1" t="$2"
+    shift 2
+    rm -f "$T/load52"
+    (
+      TT_LOAD_LOG="$T/load52" TT_LOAD_ATTEMPT=1-1 TT_LOAD_PHASE="" CC_CHECK_PUSH_LOAD_SAMPLE="$d" CHECK_PUSH_SATURATION_PERMILLE="$t"
+      tt_load_sample "$@"
+      printf '%s|' "$TT_LOAD_STATE"
+    )
+    cut -f 5- "$T/load52" | tr '\t\n' ' ;'
+  }
+  check "F52 문턱에 닿으면 포화" "$(ls52 "12 8" 1500 시작)" "포화|1500 포화 본실행;"
+  check "F52 문턱 아래는 비포화" "$(ls52 "11.99 8" "" 시작)" "비포화|1498 비포화 본실행;"
+  check "F52 숫자가 아닌 문턱은 1500" "$(ls52 "12 8" x 시작)" "포화|1500 포화 본실행;"
+  check "F52 포화면 자리를 기다려도 포화" "$(ls52 "12 8" 1500 진행 1)" "포화|1500 포화 본실행;"
+  check "F52 읽지 못한 부하는 미상" "$(ls52 "x 8" 1500 진행 1)" "미상|- 미상 본실행;"
+  check "F52 실패는 항목마다 한 줄" "$(ls52 "12 8" 1500 실패 a,b 5)" "포화|5 1500 포화 본실행;5 1500 포화 본실행;"
+  check "F52 시도 id 가 없으면 적지 않는다" "$(rm -f "$T/load52"; TT_LOAD_LOG="$T/load52" tt_load_sample 시작; [ -e "$T/load52" ] && echo 있음 || echo 없음)" "없음"
 
   rm -rf "$T/slots"
   mkdir -p "$T/slots/weights"
@@ -3640,6 +3940,14 @@ EOF
 항목	s3	같은 실패	안 함"
   check "F50 검사의 덮어쓰기 변수와 make 의 변수는 단계에 닿지 않는다" "$(cat "$T/seen")" "없음 없음 없음"
   check "F50 같은 변수가 풀의 잡에도 닿지 않는다" "$(grep -cE '^leak:' "$T/gate.log")|$(grep -cE '^leak:' "$T/make.log")" "0|0"
+  # Under a load record the runs on the base's tree and the second runs on the
+  # tested tree carry their own phase, and the names stay out of the items.
+  rm -f "$T/load50"
+  : > "$T/gate.log"; : > "$T/make.log"
+  TT_LOAD_LOG="$T/load50" TT_LOAD_ATTEMPT=5-5 CC_CHECK_PUSH_LOAD_SAMPLE="20 8" uv --steps diff --goals g3 --head-logs "$logs" > /dev/null
+  check "F50 부하 기록의 실패 줄은 단계 표지를 단다" "$(awk -F '\t' '$1 == "실패" { printf "%s %s %s;", $4, $7, $8 }' "$T/load50")" "diff 포화 재실행;diff 포화 베이스;g3 포화 재실행;"
+  check "F50 부하 기록의 샘플 줄은 단계 표지를 단다" "$(awk -F '\t' '$1 == "샘플" { print $4, $7 }' "$T/load50" | uniq | tr '\n' ';')" "시작 재실행;시작 베이스;진행 베이스;진행 재실행;"
+  check "F50 부하 기록의 이름이 항목에 닿지 않는다" "$(cat "$T/gate.log" "$T/make.log" | grep -cE '^leak:')" "0"
   rm -f "$logs/g1" "$logs/s3"
   out=$(uv --goals g1 --sections s3 --head-logs "$logs")
   check "F50 남긴 출력이 없는 항목은 판정하지 못한다" "$?|$out" "0|항목	g1	판정 못 함	실패
@@ -4022,11 +4330,20 @@ EOF
   out=$(find "$T/tmp" -maxdepth 1 -name 'cc-test-tree.*' | wc -l | tr -d ' ')
   check "F28 repro(판정, 5, 6)·base-verdict(판정, 3~6)와 라이브러리 뒤 TMPDIR 에 cc-test-tree.* 가 없다" "$out" "0"
 
+  # --- the load on a host without sysctl ----------------------------------------
+  # A Linux remote has no `sysctl vm.loadavg`; /proc/loadavg gives load1, and the
+  # two lines read as sysctl's do.
+  printf '3.25 2.00 1.00 4/567 8910\n' > "$T/loadavg"
+  out=$(tt_load_proc "$T/loadavg"); rc=$?
+  check "/proc/loadavg 꼴에서 load1 과 코어 수 두 줄을 낸다" "$rc $(printf '%s\n' "$out" | sed -n 1p)|$(printf '%s\n' "$out" | sed -n 2p)" "0 { 3.25 0.00 0.00 }|$(getconf _NPROCESSORS_ONLN)"
+  out=$(tt_load_proc "$T/no-loadavg"); rc=$?
+  check "/proc/loadavg 가 없으면 1 이고 아무것도 내지 않는다" "$rc|$out" "1|"
+
   rm -rf "$T"
   printf 'test-tree self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 271 ]; then
-    printf 'test-tree self-test: 통과 수 %d 가 하한 271 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 291 ]; then
+    printf 'test-tree self-test: 통과 수 %d 가 하한 291 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

@@ -16,10 +16,11 @@
 #   - the router-copy sections          (from scripts/test-snapshot.sh, 6d–6e-4)
 #
 # ASSERTIONS THIS FILE ADDS ON ITS OWN: k = 14, plus the shift's branch index
-# block (6e-6), which adds 16 + 3n for the shift's n reference files: 5 + 3n
-# for the table and its files, and eleven for the body's byte bound, the eight
-# sections moved out of the body, the cited headings each index row carries and
-# the corpus's unique headings. The census selects every suite
+# block (6e-6), which adds 17 + 3n for the shift's n reference files: 5 + 3n
+# for the table and its files, and twelve for the body's byte bound, the eight
+# sections moved out of the body, the cited headings each index row carries,
+# the corpus's unique headings and the call forms of the external and spending
+# acts. The census selects every suite
 # that runs or sources the gate family and asserts two exports and the
 # pipeline-name clearing line for each, plus the line's position in a suite
 # that is also sourced as a library. This file carries its recognition corpus,
@@ -1776,6 +1777,55 @@ check "게이트의 리뷰 HEAD 줄 정규식이 한 번 정의된다" "$(printf
 check "라우터의 크래시 복구 탐침이 게이트의 리뷰 HEAD 줄 정규식과 같은 바이트다" \
   "$(grep -cF -- "'$cd_ere'" "$repo_root/plugins/cc-cmds/skills/autopilot-router-shift/references/review-crash.md" || true)" "1"
 unset cd_head cd_sec_ap cd_sec_rs cd_ere
+
+# push 전 검사가 부하로 끝난 커밋을 다시 검사하는 절. 두 사본이 같은 바이트이고, 게이트가
+# 기록을 알아보는 스텝 문구를 스킬 문서가 그대로 쓴다 — 한쪽만 바뀌면 부하 대기가 사람을
+# 기다리는 중단으로 세이고 아무도 다시 검사하지 않는다.
+rk_head='#### Checking a commit again after its check ended on load'
+rk_sec_ap=""; rk_sec_rs=""
+for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
+  who=${pair%%:*}; file=${pair#*:}
+  check "$who 사본에 부하 재검사 절 표제가 한 줄 있다" \
+    "$(grep -cxF -- "$rk_head" "$file" || true)" "1"
+  sec=$(router_section "$file" "$rk_head")
+  for lit in \
+    '`recheck_next[]`' \
+    '**The element comes before every other value of its segment.**' \
+    '**Never push the branch yourself, even when `원격 단계` reads `push 필요`**' \
+    '- **`재검사`** →' \
+    '- **`대기`** →' \
+    '- **`판정 불가`** →' \
+    "\`'재검사 대기=<세그먼트>[,<세그먼트>…]'\`"
+  do
+    nlit=$(printf '%s\n' "$sec" | grep -cF -- "$lit" || true)
+    if [ "${nlit:-0}" != "0" ]; then
+      ok "$who 사본의 부하 재검사 절이 「${lit}」을 싣는다"
+    else
+      bad "$who 사본의 부하 재검사 절" "「${lit}」이 없다"
+    fi
+  done
+  if [ -z "$rk_sec_ap" ]; then rk_sec_ap="$sec"; else rk_sec_rs="$sec"; fi
+done
+check "두 사본의 부하 재검사 절이 바이트 동일하다" "$rk_sec_rs" "$rk_sec_ap"
+check "리드 사본의 키 표가 recheck_next[] 행을 싣는다" \
+  "$(grep -c -- '^| `recheck_next\[\]` |' "$AP_ROUTER" || true)" "1"
+rk_step='push 전 검사 부하 대기'
+for f in orchestrator/liveness.sh skills/_common/fix-cycle.md skills/_common/pipeline-sidecar.md \
+         skills/autopilot-router-shift/references/recheck.md; do
+  if grep -qF -- "$rk_step" "$PLUGIN_ROOT/$f"; then
+    ok "부하 대기 기록의 스텝 문구가 ${f} 에 있다"
+  else
+    bad "부하 대기 기록의 스텝 문구" "「${rk_step}」이 ${f} 에 없다"
+  fi
+done
+# 부하로 실패했다가 통과한 항목은 시험 범위 줄에 남는다. 세 문서가 각자 그 옮김을 적는다.
+for f in skills/_common/fix-cycle.md skills/implement-unattended/SKILL.md \
+         skills/review-unattended/SKILL.md; do
+  n=$(grep -F -- '부하 실패 뒤 통과 — <항목>' "$PLUGIN_ROOT/$f" \
+        | grep -F -- 'verbatim onto the `**시험 범위**` line' | grep -c . || true)
+  check "${f} 가 부하 실패 뒤 통과 줄을 시험 범위로 옮긴다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done
+unset rk_head rk_sec_ap rk_sec_rs rk_step
 ha_sec=$(router_section "$RS_CORPUS" "#### Handing on a person's answer to a halt")
 for lit in \
   '| `빈-대상` | 7 |' \
@@ -2070,6 +2120,28 @@ do
 done
 
 # ---------------------------------------------------------------------------
+# The seat re-kickoff's own questions — CFI-10 and CFI-11 name the three
+# `--set` keys the seat carries and the entry-measuring mode it reads the
+# source with, and the seat's procedure asks the apply-probe mapping on a
+# `빈칸` row as well as on `다시 물음`, takes the person's typed value only
+# through a shape check, and asks the apply-check approval again when the
+# entry moved. A rewording that drops one of these leaves the seat carrying a
+# default nobody confirmed or a value nobody typed, so each is pinned once.
+# ---------------------------------------------------------------------------
+for spec in \
+  "CFI-10:$AP_SKILL:it passes \`--set\` only for the three keys it asked or checked this time" \
+  "CFI-11:$AP_SKILL:\`<plugin root>/orchestrator/kickoff-defaults.sh\` in its \`--carry\` and \`--measure-entry\` modes" \
+  "좌석 절차:$AP_SEAT:when \`--carry\`'s \`apply-probe-codes\` row is \`다시 물음\` or \`빈칸\`" \
+  "좌석 절차:$AP_SEAT:a \`빈칸\` row's value is shown in the question only as a proposal" \
+  "좌석 절차:$AP_SEAT:**\`5c\` and \`5c 프로브\` are the exception, because the person types the value**" \
+  "좌석 절차:$AP_SEAT:The same rule holds for a value the person types to the printed question below." \
+  "좌석 절차:$AP_SEAT:except \`5c 점검 승인\`, which binds only the entry value the person saw"
+do
+  who=${spec%%:*}; rest=${spec#*:}; file=${rest%%:*}; lit=${rest#*:}
+  check "$who 이 「${lit:0:50}」 을 싣는다" "$(mo_count "$(cat "$file")" "$lit")" "1"
+done
+
+# ---------------------------------------------------------------------------
 # CFI-7 — a channel-event turn fires a person's notification on a state-change
 # line only
 #
@@ -2199,6 +2271,49 @@ check "교대 코퍼스가 꺾쇠로 인용하는 references 표제를 그 파�
 check "교대 코퍼스에 같은 표제가 둘 없다" \
   "$(grep -E '^#+ ' "$RS_CORPUS" | sort | uniq -d | tr '\n' ' ')" ""
 
+# The external read, external write and spend acts are spelled once in a
+# fixture the gate's hook suite runs as a seat's call. A shift or a stage that
+# reads another spelling issues a call the hook was never shown to pass, so
+# each line of the fixture stands byte for byte in the file its caller reads.
+# A missing or empty fixture is a failure, not a pass over nothing.
+seat_forms="$repo_root/tests/fixtures/external-state/seat-call-forms.txt"
+seat_form_miss=""
+seat_form_n=0
+while IFS= read -r l || [ -n "$l" ]; do
+  [ -n "$l" ] || continue
+  seat_form_n=$((seat_form_n + 1))
+  grep -qF -- "$l" "$RS_REFS/termination.md" "$PLUGIN_ROOT/orchestrator/stage-policy.md" \
+    || seat_form_miss="$seat_form_miss [$l]"
+done < <(cat "$seat_forms" 2>/dev/null)
+[ "$seat_form_n" -gt 0 ] || seat_form_miss="픽스처가 없거나 비었다"
+check "외부 조회·쓰기·지출 호출 꼴이 정산 문서나 스테이지 정책에 바이트 그대로 있다" \
+  "${seat_form_miss:-없음}" "없음"
+
+# A shift that leaves a clause to the next shift says so with a marker in its
+# handoff, and the seat starts that next shift by reading the marker. A marker
+# one copy spells and another lacks is a shift nobody starts, so each file is
+# searched on its own.
+defer_miss=""
+for f in "$RS_REFS/termination.md" "$AP_ROUTER" "$AP_SEAT"; do
+  for m in '외부 조회 재시도' '지출 재정산' '지출 대기'; do
+    grep -qF -- "$m" "$f" || defer_miss="$defer_miss [${f##*/}: $m]"
+  done
+done
+check "다음 교대로 미루는 표시 셋이 교대 지침·리드 사본·좌석 문서에 각각 있다" \
+  "${defer_miss:-없음}" "없음"
+
+# The marker's name alone does not start a shift: the seat's sentence that says
+# to start one does. And a total that waits for a held clause, or for another
+# total, never settles, so both copies name the same states to wait for.
+check "좌석 문서가 미룬 두 표시로 시작하는 인계 뒤에 다음 교대를 띄우라고 적는다" \
+  "$(grep -cF 'starts with `외부 조회 재시도 <id>` or `지출 재정산 <id>` and that clause reads `미정산` in the snapshot'"'"'s `clauses[]`, start the next shift with `사유=중단` without waiting for a person' "$AP_SEAT" || true)" "1"
+total_miss=""
+for f in "$RS_REFS/termination.md" "$AP_ROUTER"; do
+  grep -qF -- 'once every other clause but paid-call totals is `충족`, `불가능`, `이관` or `보류`' "$f" \
+    || total_miss="$total_miss [${f##*/}]"
+done
+check "합계 절이 기다리는 상태를 교대 지침과 리드 사본이 같게 적는다" "${total_miss:-없음}" "없음"
+
 # A re-convergence a halt answer sent for the design or audit step leaves that
 # step's last row reading `종류=reconverge`: the answer element has already left
 # `answered_halts[]`, the last row is no park, and the refutation row is keyed on
@@ -2276,7 +2391,7 @@ while IFS='|' read -r who file lit; do
   check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
 done <<'EOF'
 대화형 승인|visual/SKILL.md|Read `${CLAUDE_SKILL_DIR}/../_common/approval-reflection.md` and edit the design document by it
-대화형 승인|visual/SKILL.md|`**문서 반영**: 대기 — 어긋남 <n>건`
+대화형 승인|visual/SKILL.md|`**화면 반영**: 대기 — 어긋남 <n>건`
 대화형 구현|implement/SKILL.md|the `중단 ← 추천` description says to run `/cc-cmds:visual <문서> 구현 승인` again
 대화형 구현|implement/SKILL.md|AskUserQuestion with options `승인 화면대로 구현 ← 추천` / `중단`
 무인 구현|implement-unattended/SKILL.md|is a **CFI-U3 BT-STOP**: halt before the plan is written
@@ -2287,6 +2402,24 @@ done <<'EOF'
 무인 발행|visual-publish-unattended/SKILL.md|**Every `시각-판정` record is preceded by the drift block.**
 무인 발행|visual-publish-unattended/SKILL.md|that the approval also decides every listed line in one answer
 무인 발행|visual-publish-unattended/SKILL.md|**When the record offers `승인` and the block has lines**, write `**어긋남 예외 후보**`
+무인 발행|visual-publish-unattended/SKILL.md|**No `시각-판정` record is written while an approved screen waits for its reflection.**
+무인 발행|visual-publish-unattended/SKILL.md|**A screen whose re-check differs never ends this list.**
+무인 발행|visual-publish-unattended/SKILL.md|then go on with the next screen answered `승인` and with items 3 to 6
+무인 발행|visual-publish-unattended/SKILL.md|**Read the owed-record file before judging each screen.**
+무인 발행|visual-publish-unattended/SKILL.md|this answer writes no approval line for it, however the comparison reads now
+무인 발행|visual-publish-unattended/SKILL.md|lines when they belong to this answered record, keep the entry, and go on with the next screen
+무인 발행|visual-publish-unattended/SKILL.md|K1 + K3 for each of its screens this invocation has not read yet
+무인 발행|visual-publish-unattended/SKILL.md|measure `bundle` one screen at a time with `--screen <id>`
+무인 발행|visual-publish-unattended/SKILL.md|**The entry is therefore written before the screen file is overwritten**
+무인 발행|visual-publish-unattended/SKILL.md|read and overwrite the canvas of those screens alone
+무인 발행|visual-publish-unattended/SKILL.md|on a sidecar approved per screen, the judged screen's URL alone. When the bytes read differ from the screen files, write that screen's owed entry first
+무인 발행|visual-publish-unattended/SKILL.md|writes the owed-record file instead and goes on with what is left of the list above
+무인 발행|visual-publish-unattended/SKILL.md|under `공통` a piece replaces only an earlier piece of its own kind
+무인 발행|visual-publish-unattended/SKILL.md|A re-check of the `승인` branch that differs writes the file whether or not such a screen stands (item 2).
+무인 발행|visual-publish-unattended/SKILL.md|halts at `시각-판정` again, write nothing more for that screen and take item 2's course for a re-check that differs
+무인 발행|visual-publish-unattended/SKILL.md|**On a sidecar approved per screen the check is the target screens' alone**
+무인 발행|visual-publish-unattended/SKILL.md|On a sidecar approved per screen the piece is not compared
+좌석 첨부|autopilot/references/act2-seat.md|**A `화면 <id>:` line in the note of an answer to a one-screen record goes into the attachment too.**
 좌석 첨부|autopilot/references/act2-seat.md|**A kept-line answer is read the same way on every surface.**
 좌석 첨부|autopilot/references/act2-seat.md|for each chosen line in the record's order, the line `- <line>` and under it the line `문서대로 둠`
 좌석 첨부|autopilot/references/act2-seat.md|a number in the note of that `승인` is not an exception
@@ -2318,6 +2451,13 @@ done <<'EOF'
 대화형 승인|visual/SKILL.md|stop before this step edits anything, with the sidecar as step 6 left it
 반영 실패|_common/approval-reflection.md|and the lines `drift` prints are lines that cannot be applied
 대화형 승인|visual/SKILL.md|The sidecar's ` — 사람 답` tail is not this test
+대화형 승인|visual/SKILL.md|leave the scope screens' lines as they stand, and go on to 9 and 10
+대화형 승인|visual/SKILL.md|After 9, whether or not 7 could reflect, go on to 2 when a screen still waits for its approval
+대화형 승인|visual/SKILL.md|Then go back to 2, not to 4, for the next batch
+대화형 승인|visual/SKILL.md|A batch left with no screen goes back to 2 for the next one
+대화형 승인|visual/SKILL.md|`대상 화면: <id> <the time of that screen's **화면 승인** line>, …`
+대화형 승인|visual/SKILL.md|only when the record's `대상 화면:` line names that screen with the time its `**화면 승인**` line carries now; a record with no such line matches no screen
+수정 반영|visual/SKILL.md|A revision that 10 of 구현 승인 starts syncs the screens it is to revise again even when this invocation has already synced
 반영 종단|_common/approval-reflection.md|위 두 종단의 두 번째 | `대기` 그대로
 반영 종단|_common/approval-reflection.md|`대기 — 반영 재시도 소진`, 다시 실행 안내
 반영 종단|_common/approval-reflection.md|The same end the second time changes nothing this session writes
@@ -2414,7 +2554,9 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_REFS/visual-dispatch.md"; do
     'for an answer of this run the tail equals the latest `시각-판정 기록` that `visual-check.sh run-state` prints' \
     'it equals the file name of that row'"'"'s `출처 기록` (`<run id>/halt/<file>.md`)' \
     'a second `precondition-failed` stop record carries no option either' \
-    'A reflection now writes no stop of its own: the person decided every line in the approval'
+    'A reflection now writes no stop of its own: the person decided every line in the approval' \
+    'Per screen — no `**구현 승인**` line — read the tail from the held screen'"'"'s `**화면 승인**` line' \
+    'dispatch the reflection of an approved screen still at `대기`'
   do
     check "$who 사본의 반영 파견 문단이 「${lit}」 을 싣는다" "$(mo_count "$para" "$lit")" "1"
   done
@@ -2423,6 +2565,53 @@ lead_para=$(reflect_para "$AP_ROUTER")
 shift_para=$(reflect_para "$RS_REFS/visual-dispatch.md")
 check "반영 파견 문단이 리드·교대 사본에서 바이트까지 같다" \
   "$([ -n "$lead_para" ] && [ "$lead_para" = "$shift_para" ] && echo 예 || echo 아니오)" "예"
+# The per-screen approval paragraph: both router copies read a slice's own
+# screens, ask the screen's latest record, and park a slice whose approval
+# broke before the merge, in the same words.
+screen_para() {
+  # screen_para <file> — the paragraph that begins with the per-screen head.
+  awk '/^\*\*Approval per screen\.\*\*/ { print; exit }' "$1"
+}
+lead_sp=$(screen_para "$AP_ROUTER")
+shift_sp=$(screen_para "$RS_REFS/visual-dispatch.md")
+for lit in \
+  '`visual-check.sh approval <스냅숏 design_doc> --screens <ids, comma-separated>`' \
+  'A failure line names the screen as `화면 <id>`, with or without parentheses' \
+  'the gate'"'"'s `stale-screens --manifest <매니페스트>` names a screen whose approval no answer of this run gave' \
+  'whose `**대상 화면**` names that screen' \
+  'with a warning containing `시각 승인 풀림`'
+do
+  check "교대 사본의 화면별 승인 문단이 「${lit}」 을 싣는다" "$(mo_count "$shift_sp" "$lit")" "1"
+done
+check "화면별 승인 문단이 리드·교대 사본에서 바이트까지 같다" \
+  "$([ -n "$lead_sp" ] && [ "$lead_sp" = "$shift_sp" ] && echo 예 || echo 아니오)" "예"
+for pair in "implement:$SK/implement/SKILL.md" "implement-unattended:$SK/implement-unattended/SKILL.md"; do
+  check "${pair%%:*} 가 슬라이스의 화면으로 승인 술어를 읽는다" \
+    "$(mo_count "$(cat "${pair#*:}")" 'approval <document> --screens <the slice'"'"'s screen ids, comma-separated>`')" "1"
+done
+# Per-screen approval is written by one stage and read by three others, so the
+# sentences they share are pinned: the publish stage clears approvals this run
+# did not give before it picks a batch, re-checks the files the record's own
+# scan took and judges them screen by screen, and leaves the kept lines to the
+# attachment; the reflection reads one source per seat; the morning report reads
+# each screen's own lines.
+while IFS='|' read -r who file lit; do
+  [ -n "$file" ] || continue
+  n=$(grep -cF -- "$lit" "$SK/$file" || true)
+  check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done <<'EOF'
+다시 물을 화면|visual-publish-unattended/SKILL.md|**Before every `next-batch` call, clear the approvals that do not stand in this run**: run `<the gate's absolute path> stale-screens --manifest "$CC_PIPELINE_MANIFEST"`
+화면별 기계 검사|visual-publish-unattended/SKILL.md|**The record's machine check covers the record's target screens' files and no other**
+화면별 기계 검사|visual-publish-unattended/SKILL.md|the same files its own `scan` took, not only the approved ones
+화면별 기계 검사|visual-publish-unattended/SKILL.md|Exit 1 → judge each screen answered `승인` on its own, against the output kept when the record was written
+화면별 예외|visual-publish-unattended/SKILL.md|That write puts no `**어긋남 예외**` line: the line is the interactive approval's alone
+화면별 예외|_common/approval-reflection.md|Neither seat reads the
+화면별 예외|_common/approval-reflection.md|- **What `<k>` counts.** In a halt record
+화면별 예외|_common/approval-reflection.md|attachment that name a scope screen, and nothing else; interactive, it is
+화면별 반영 보고|autopilot/references/act3-report.md|read each screen's `**화면 반영**` line where this item says `**문서 반영**`
+화면별 반영 보고|autopilot/references/act3-report.md|With no `**문서 반영**` and no `**화면 반영**` line other than `불요`, leave the section out
+화면별 답 안내|autopilot/references/act3-report.md|When that record offers `화면별 판정` — it asks about two screens or more
+EOF
 
 # ---------------------------------------------------------------------------
 # 6e-8. Overwriting the shared runtime shows what it voids, and a person's

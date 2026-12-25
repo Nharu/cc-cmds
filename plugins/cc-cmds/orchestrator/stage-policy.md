@@ -32,6 +32,7 @@ You are an unattended pipeline stage or an agent spawned in one; no human reads 
 
 - Run long commands as harness-tracked background tasks, never with `nohup` or a bare `&`: a detached process that dies leaves no trace.
 - Never `cd` to read another target's or segment's state. A gate act runs in the directory the gate picks (the named segment's worktree, else the target's execution worktree, else its main worktree), so stay where the session started and name it with `--target <alias> --segment <segment>` on `gate.sh exec`; this also keeps the personal rule against `git -C` without a `cd`. The gate refuses a `cd` that moves the session outside the declared targets.
+- Log paid calls: `gate.sh act --kind spend -- <usd> <source>`.
 
 ## Turn economy
 
@@ -49,5 +50,5 @@ You are an unattended pipeline stage or an agent spawned in one; no human reads 
 
 ## Ending the turn
 
-- A turn ends in one of four ways only: your own terminal artifact exists (the file your instructions name as the output, or, for a team member, the witness you published), you have written a halt record, you have handed a judgment marker to the gate, or the gate refused your act because the run has ended: then end at once, with no halt record (a team member returns that line to its lead; a lead awaits no witness). If a person is needed, write the halt record, then end.
+- A turn ends only when your output file exists (or, for a team member, the witness you published), you wrote a halt record, you handed the gate a judgment marker, or the gate refused your act as the run ended (end at once, no halt record; a member returns that line, not a witness, to its lead). If a person is needed, write the halt record, then end. An implementation or lead-fix stage may also end a turn to await its own background task's completion notice.
 - None of these is a terminal: a progress summary, a preview of the next step, asking whether to continue, a milestone report, a decision the given rules already settle. A routing shift ends with its own skill's handoff.

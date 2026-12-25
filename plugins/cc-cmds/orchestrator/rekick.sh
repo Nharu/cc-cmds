@@ -17,10 +17,13 @@
 # not under `<base>`. The only files it makes are private copies in `TMPDIR`
 # (mode 600, removed on exit), and every read of a previous run's — or a lineage
 # ancestor's — manifest, authorization record and interview record is of such a
-# copy — so the bytes it measured are the bytes it reads. THE ONE EXCEPTION IS
-# `mark-urgent`: it writes exactly one file, the named run directory's `urgent`
-# marker, with a temp file beside it moved in without overwriting, and nothing
-# else.
+# copy — so the bytes it measured are the bytes it reads. THE EXCEPTIONS ARE
+# THREE, each writing exactly one file through a temp file beside it:
+# `mark-urgent` writes the named run directory's `urgent` marker, moved in
+# without overwriting; `judge --basis-out` writes the file the caller names,
+# never one under the source's run directory or its `docs/pipeline-run/`; and
+# `stub-basis` writes the report stub of the NEW run, before its first ledger
+# row.
 #
 # `adopt`, `render-manifest` AND `verify-subset` READ THE DISK AND THE REMOTE.
 # Whether an unlanded segment of the previous run may be adopted is read at the
@@ -107,7 +110,9 @@
 #
 #   rekick.sh detect --arg <인자>            (<인자> may end in a run id: `[다시|재개|…] <런 id>`)
 #   rekick.sh await --arg <런 id> --timeout <초>   (<초> 1 to 570)
-#   rekick.sh judge --prev <id> --base <base> [--asked <파일>]
+#   rekick.sh judge --prev <id> --base <base> [--asked <파일>] [--claim <선점 파일>]
+#                   [--basis-out <파일>]
+#   rekick.sh stub-basis --basis <파일> --report <파일>
 #   rekick.sh hold --prev <id> --base <base>
 #   rekick.sh verify --prev <id> --base <base>
 #   rekick.sh graph --prev <id> --base <base> [--expect-sha256 <hex>] [--accepted <별칭,…>]
@@ -115,25 +120,44 @@
 #                             --deadline <ISO8601> --expect-sha256 <hex> --expect-grant-sha256 <hex>
 #                             [--arg <인자>] [--asked <TSV>] [--visual-marker <값>]
 #                             [--targets <파일>] [--rows <파일>] [--rule <키>=<켬|끔>]…
-#                             [--bind-base <hex>] [--set <범위>:<키>=<값>]… [--auto] [--no-adopt]
+#                             [--bind-base <hex>] [--set <범위>:<키>=<값>]… [--auto [--check-draft]] [--no-adopt]
 #   rekick.sh adopt --prev <id> --base <base> --expect-sha256 <hex> [--targets <파일>] [--auto]
 #   rekick.sh render-interview --prev <id> --base <base> [--expect-sha256 <hex>]
 #   rekick.sh verify-subset <초안> <이전 매니페스트> --expect-sha256 <hex>
 #                           --expect-grant-sha256 <hex> --asked <TSV> [--grant <블록 파일>]
 #                           [--set <범위>:<키>=<값>]… [--blank-rows <파일>] [--auto]
 #
-# `judge` is the seat's verdict on a run that just ended, read-only like every
-# other mode and reading neither the terminal nor stdin. It evaluates every
-# prohibition line (L14 L1 L2 L3 L6 L7 L9 L15 L16 L10 L11 L12 L13 L17) and
+# `judge` is the seat's verdict on a run that just ended, read-only toward the
+# source and reading neither the terminal nor stdin. It evaluates every
+# prohibition line (L14 L1 L2 L3 L6 L7 L15 L16 L10 L11 L12 L13 L17) and
 # prints each that fires; its waits are the two questions `verify` asks and one
 # question per record the source still waits on — each open approval
 # (`원천승인 <승인 id>`) and each unanswered halt record (`원천중단 <기록 이름>`),
 # carrying that record's own question text — and a wait whose key the
 # `--asked` file already holds is not printed — the answer
-# is not read here, `verify-subset` measures what it allows. It never decides
+# is not read here, `verify-subset` measures what it allows. A budget end with
+# nothing moved is such a wait too (`진전없음`, key `진전 없음`): whether to
+# spend again is a person's call, so it no longer fires a prohibition. It never decides
 # a deadline: that is the kickoff helper's `--carry --auto`. L13 reads only
 # the manifests under this `<base>`; a source carried on from another base is
 # not seen.
+#
+# `judge --basis-out <파일>` also leaves the `사실  원인 해소 근거` lines in that
+# file, byte for byte as they go to stdout. The file is removed first and written
+# when the judgment is done, empty when there is no such line, so it never holds
+# an earlier judgment's lines. A path that may not or cannot be written gives one
+# stderr line; stdout, the verdict and the exit code are the same with the
+# argument, without it, and when the write fails. The seat judges through
+# `successor.sh judge`, which takes no such argument and hands its environment
+# on, so `CC_REKICK_BASIS_OUT=<absolute path>` gives `judge` the same value; the
+# argument wins, and every other mode ignores the variable.
+#
+# `stub-basis` puts those lines into the new run's report stub, right below its
+# one `좌석 재킥오프 근거: ` line and in the judge's order, each as
+# `좌석 재킥오프 원인 근거: 기록=… · 확인 명령=… · 워크트리=… · 결과=…`. The stub
+# is the run's ledger and its rows are chained, so a file that already holds a
+# row is refused. An empty basis file leaves the report unopened, and a report
+# that already holds exactly these lines there is left as it is.
 #
 # `미룸` PUTS THE FOLLOW-UP RUN OFF. When the source's ending row carries a
 # `재킥 하한` (the gate writes it on a `마감` ending held by bound-resume
@@ -154,13 +178,40 @@
 # again when it ends.
 #
 # `--auto` is the seat's link. `render-manifest --auto` fixes the approval text
-# to `좌석 재킥오프` and the confirmation text to `좌석 재킥오프 <원천 id>` and
-# each answer, takes no `--set` or `--accepted`, and adds `좌석 연쇄=<k> |
-# 뿌리 런=<id> | 원인=<종료 토큰>` to the provenance row; a k past the consent
-# row's `연쇄 상한`, and a graph `graph` would call changed, are refused with 3. `verify-subset --auto` wants that seven-field row exactly,
-# the previous `재킥오프` row byte for byte, and a deadline that keeps either
-# the previous interval or the consent row's `길이` from the draft's kickoff.
-# Without `--auto` nothing of this changes: the four-field row only.
+# to `좌석 재킥오프` and the confirmation text to `좌석 재킥오프 <원천 id>`, each
+# answer and each `--set` entry, takes no `--accepted` and no `--set` key but
+# `런:apply-check`, `런:apply-probe-codes` and `런:apply-probe`, and adds
+# `좌석 연쇄=<k> | 뿌리 런=<id> | 원인=<종료 토큰>` to the provenance row; a k
+# past the consent row's `연쇄 상한`, and a graph `graph` would call changed,
+# are refused with 3. A `종료 절` row with no disposition field and no post-run
+# text reading is carried only on the seat's `5x <절 id>` answer `사람이 확인`,
+# which appends `근거 처분=사람 확인`; each such row with no answer is printed as
+# `처분 없는 절<TAB><절 id>` on stderr, nothing is drawn on stdout, and the exit
+# is 3 — after the shape, chain and `강제 표면` refusals, which win.
+# `--check-draft` (with `--auto` only, never with `--set 런:apply-check`) draws
+# the draft the seat measures its apply check on: it skips only the refusal of
+# a pipeline-run draft with no check row and the removal's manifest check, and
+# prints `점검 대상<TAB><별칭><TAB><메인 워크트리>` on stderr — the alias is the
+# source `적용 점검` row's `대상`, else the source's home target (rk_check_alias,
+# the one choice verify-subset compares with), and the worktree is that alias's
+# row in the draft; a draft without it is refused with 3. A source with one
+# apply per target has no one target to check on, so the seat checks none:
+# `--check-draft` refuses it as the plain render does, naming the targets that
+# lack a check row, and `verify-subset --auto` refuses any `런:apply-check` there.
+# `verify-subset --auto` wants that seven-field row exactly, the previous
+# `재킥오프` row byte for byte, a deadline that keeps either the previous
+# interval or the consent row's `길이` from the draft's kickoff, the two fixed
+# texts built again here, a plan that passes the shape check and, when the
+# draft adopts nothing, a draft that passes the driver's manifest check (an
+# adopting draft is put through it by the `입양` check). Its
+# `--set 런:apply-probe-codes` and `런:apply-probe` stand on this call's `5c` and
+# `5c 프로브` answers, and its `--set 런:apply-check` on a `결과=통과` row whose
+# command and probe hashes are the source row's — or, with no source row, the
+# source's `적용 지점` and `적용 프로브` measured — with the probe the
+# `런:apply-probe` value when there is one, whose entry hash is the source row's
+# or the one `5c 점검 승인 진입` recorded under the answer `점검 다시 돌려 넘기기`,
+# and whose `대상` is rk_check_alias. Without `--auto` nothing of this changes:
+# the four-field row only.
 #
 # `adopt` lists, for each segment of the previous run the gate's landing walk
 # finds unlanded, whether this re-kickoff may adopt it: `입양후보` with the
@@ -222,7 +273,12 @@
 # that has no such value is refused — by `render-manifest --auto` and
 # `verify-subset` before either runs the manifest check — with 「원천의 적용
 # 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이
-# 필요합니다」, so a seat's link stops there and opens no successor run.
+# 필요합니다」 (not under `--check-draft`). The seat gets that value from its own
+# check: on the `--check-draft` draft it measures the entry script on the new
+# base (`kickoff-defaults.sh --measure-entry`, on the worktree the `점검 대상`
+# line names) and runs `--apply-check --expect-entry <measured>` only when the
+# measured hash equals the source's entry, or the one a person approved under
+# `5c 점검 승인`.
 # `graph`'s judgment copy keeps the source row.
 #
 # A SOURCE WITH ONE APPLY PER TARGET — its `**적용 지점**` and `**적용 프로브**`
@@ -240,7 +296,9 @@
 # required with `--set` in `verify-subset`: each entry must equal one of its
 # `빈칸` rows in scope, key and value, so a value moved to another target or
 # typed differently from the row the person confirmed does not pass. A row's
-# scope is resolved against the previous manifest by the rule `--set` uses. It
+# scope is resolved against the previous manifest by the rule `--set` uses.
+# `verify-subset --auto` whose `--set` keys are all among the seat's three
+# needs none: each of those stands on this call's own answers. It
 # is required too when the draft holds a `플러그인 허용` row the previous run
 # does not carry.
 #
@@ -296,13 +354,16 @@
 #                  고지  <한 줄>          굵게  <굵게 보일 한 줄>
 #   judge          판정  허용|대기|금지|미룸
 #                  금지선  <L>  <사유>
-#                  대기  베이스설계|어휘|원천승인|원천중단|원인해소  <--asked 키>  <질문 문면>
+#                  대기  베이스설계|어휘|원천승인|원천중단|원인해소|진전없음  <--asked 키>  <질문 문면>
 #                  사실  종료 토큰|연쇄|진전|열린 승인|미답 중단|종료 절|남은 단계  <값>
 #                  사실  원인 해소  <풀린 수>/<원인 수>|-   (`-` unless the end is
-#                        `해당없음` with `종료 부류=이어감`)
+#                        `해당없음` with `종료 부류=이어감`, and when a
+#                        person's last answer on a clause gave that run up)
 #                  사실  원인 해소 근거  <기록 이름>  <확인 명령|->  <워크트리|->  일치|사람 답
-#                        (one per resolved cause of such a run, for the seat's report)
+#                        (one per resolved cause of such a run, for the seat's report;
+#                        `--basis-out` leaves the same lines in a file)
 #                  사실  재킥 하한|시작 하한  <ISO 8601>   (only on `미룸`)
+#   stub-basis     근거  <줄 수>   (the cause lines the stub holds; 0 for an empty basis file)
 #   hold           보류  이어짐|도래  <시작 하한 ISO 8601|->   (`-` when it could not be read)
 #   verify        검사  다이제스트|인터뷰|인가|머리  통과|실패  <사유>
 #                  해시  매니페스트|인가 기록|인터뷰  <hex|->
@@ -372,9 +433,13 @@
 # `대상추가 <별칭>`, `5p`, `5q`, `5u <별칭> <체크>`, `5x <절 id>`, `5e`, `5e 값`, `5l`,
 # `5o <범위>:<키>`, `7.7 절단점 <별칭>`, `7.7 룰 <키>`, `7.7 자동채택`, `7.8`,
 # `입양 <세그먼트>`, `원천승인 <승인 id>`, `원천중단 <기록 이름>` (these two
-# pass only when their answer is 「원천에 두고 새 런 열기」), `원인해소 <기록 이름>`
-# and `원인해소 세그먼트 <키>` (these two pass only when their answer is
-# 「원인이 풀렸음 — 새 런 열기」). `5x <절 id>` is the
+# pass only when their answer is 「원천에 두고 새 런 열기」), `원인해소 <기록 이름>`,
+# `원인해소 세그먼트 <키>` and `원인해소 원인 미상` (these three pass only when
+# their answer is 「원인이 풀렸음 — 새 런 열기」), `진전 없음` (passes
+# only on 「후속 런 열기」), and on the seat's link `5c`, `5c 프로브` and
+# `5c 점검`, each the source of one `--set` key, and `5c 점검 승인` (passes only
+# on 「점검 다시 돌려 넘기기」) with `5c 점검 승인 진입`, the entry hash that
+# answer lets through. `5x <절 id>` is the
 # disposition of a carried `종료 절` row that has none, one line per option the
 # person chose — a multiple choice repeats the key, and so does a 「CI 결과」
 # choice of several checks, one line per check — and its answers map to the
@@ -389,7 +454,8 @@
 #
 # Exit codes: 0 read (a `verify` or `verify-subset` that passed) · 1 a check
 # failed (`verify`, `verify-subset`, `render-interview`, a hash that does not
-# match) · 2 usage · 3 refused (inside a run, or a `render-manifest --auto`
+# match) · 2 usage, or a `stub-basis` whose basis file or report does not have
+# the form it needs, the report left as it was · 3 refused (inside a run, or a `render-manifest --auto`
 # link the chain or the graph does not allow) or the driver's vocabulary could not be read. On 2 and 3, and on 1 from `render-manifest`, `render-interview`,
 # `graph` and `adopt`, stdout is empty and stderr carries one line. `adopt` exits
 # 0 when it lists no candidate, and `hold` exits 0 whatever it read.
@@ -429,8 +495,9 @@ RK_MODE="${1:-}"
 RK_ARG=""; RK_ARG_GIVEN=0; RK_PREV=""; RK_BASE=""; RK_XSHA=""; RK_XGSHA=""
 RK_ACCEPTED=""; RK_NEWID=""; RK_KAT=""; RK_DEADLINE=""; RK_ASKED=""
 RK_VISUAL=""; RK_TARGETS=""; RK_ROWS=""; RK_RULES=""; RK_BIND=""; RK_GRANT_BLOCK=""
-RK_POS1=""; RK_POS2=""; RK_SETS=""; RK_BLANKS=""; RK_AUTO=0; RK_NOADOPT=0
-RK_MARK_RUN=""; RK_MARK_GIVEN=0; RK_TIMEOUT=""; RK_TIMEOUT_GIVEN=0
+RK_POS1=""; RK_POS2=""; RK_SETS=""; RK_BLANKS=""; RK_AUTO=0; RK_NOADOPT=0; RK_CHECKDRAFT=0
+RK_MARK_RUN=""; RK_MARK_GIVEN=0; RK_TIMEOUT=""; RK_TIMEOUT_GIVEN=0; RK_CLAIM=""
+RK_BASIS_OUT=""; RK_BASIS=""; RK_REPORT=""
 
 rk_need() { [ $# -ge 2 ] || rk_usage "$1 에 값이 없습니다"; }
 while [ $# -gt 0 ]; do
@@ -447,6 +514,10 @@ while [ $# -gt 0 ]; do
     --kickoff-at)          rk_need "$@"; RK_KAT="$2"; shift 2 ;;
     --deadline)            rk_need "$@"; RK_DEADLINE="$2"; shift 2 ;;
     --asked)               rk_need "$@"; RK_ASKED="$2"; shift 2 ;;
+    --claim)               rk_need "$@"; RK_CLAIM="$2"; shift 2 ;;
+    --basis-out)          rk_need "$@"; [ -n "$2" ] || rk_usage "--basis-out 이 비었습니다"; RK_BASIS_OUT="$2"; shift 2 ;;
+    --basis)               rk_need "$@"; [ -n "$2" ] || rk_usage "--basis 가 비었습니다"; RK_BASIS="$2"; shift 2 ;;
+    --report)              rk_need "$@"; [ -n "$2" ] || rk_usage "--report 가 비었습니다"; RK_REPORT="$2"; shift 2 ;;
     --visual-marker)       rk_need "$@"; RK_VISUAL="$2"; shift 2 ;;
     --targets)             rk_need "$@"; RK_TARGETS="$2"; shift 2 ;;
     --rows)                rk_need "$@"; RK_ROWS="$2"; shift 2 ;;
@@ -462,6 +533,7 @@ while [ $# -gt 0 ]; do
     --blank-rows)          rk_need "$@"; RK_BLANKS="$2"; shift 2 ;;
     --auto)                RK_AUTO=1; shift ;;
     --no-adopt)            RK_NOADOPT=1; shift ;;
+    --check-draft)         RK_CHECKDRAFT=1; shift ;;
     --set)               rk_need "$@"
                            case "$2" in
                              *"$(printf '\t')"*|*'
@@ -525,18 +597,49 @@ case "$RK_MODE" in
     rk_hex64 "$RK_XSHA" || rk_usage "--expect-sha256 은 64자리 소문자 16진수입니다" ;;
   mark-urgent)
     [ "$RK_MARK_GIVEN" = "1" ] || rk_usage "mark-urgent 에는 --run <런 id> 가 필요합니다" ;;
-  '') rk_usage "모드가 없습니다 — detect | await | judge | hold | verify | graph | render-manifest | render-interview | verify-subset | adopt | mark-urgent" ;;
+  stub-basis)
+    [ -n "$RK_BASIS" ] || rk_usage "stub-basis 에는 --basis <파일> 이 필요합니다"
+    [ -n "$RK_REPORT" ] || rk_usage "stub-basis 에는 --report <파일> 이 필요합니다" ;;
+  '') rk_usage "모드가 없습니다 — detect | await | judge | stub-basis | hold | verify | graph | render-manifest | render-interview | verify-subset | adopt | mark-urgent" ;;
   *)  rk_usage "알 수 없는 모드입니다: $RK_MODE" ;;
 esac
+[ -z "$RK_BASIS_OUT" ] || [ "$RK_MODE" = "judge" ] || rk_usage "--basis-out 은 judge 에만 씁니다"
+# A caller that reaches `judge` through `successor.sh` names the file here. Unset
+# after the read, so no command the judge runs inherits it.
+[ "$RK_MODE" != "judge" ] || [ -n "$RK_BASIS_OUT" ] || RK_BASIS_OUT="${CC_REKICK_BASIS_OUT:-}"
+unset CC_REKICK_BASIS_OUT
+[ -z "$RK_BASIS$RK_REPORT" ] || [ "$RK_MODE" = "stub-basis" ] || rk_usage "--basis 와 --report 는 stub-basis 에만 씁니다"
 [ "$RK_TIMEOUT_GIVEN" = "0" ] || [ "$RK_MODE" = "await" ] || rk_usage "--timeout 은 await 에만 씁니다"
 [ "$RK_NOADOPT" = "0" ] || [ "$RK_MODE" = "render-manifest" ] || rk_usage "--no-adopt 는 render-manifest 에만 씁니다"
+[ -z "$RK_CLAIM" ] || [ "$RK_MODE" = "judge" ] || rk_usage "--claim 은 judge 에만 씁니다"
 if [ "$RK_AUTO" = "1" ]; then
   case "$RK_MODE" in
     render-manifest|verify-subset|adopt) ;;
     *) rk_usage "--auto 는 render-manifest·verify-subset·adopt 에만 씁니다" ;;
   esac
-  [ -z "$RK_SETS" ] || rk_usage "--auto 에는 --set 을 넘기지 않습니다 — 좌석은 빈칸을 이전 값 그대로 둡니다"
+  # The seat carries only the three run-scope keys its own questions and its
+  # own apply check give; every other blank keeps the previous value.
+  while IFS= read -r rk_se; do
+    [ -n "$rk_se" ] || continue
+    case "$rk_se" in
+      런:apply-check=*|런:apply-probe-codes=*|런:apply-probe=*) ;;
+      *) rk_usage "--auto 의 --set 은 런:apply-check·런:apply-probe-codes·런:apply-probe 만 받습니다" ;;
+    esac
+  done <<EOF
+$RK_SETS
+EOF
   [ -z "$RK_ACCEPTED" ] || rk_usage "--auto 에는 --accepted 를 넘기지 않습니다 — 좌석은 대상을 더하지 않습니다"
+fi
+# `--check-draft` is the draft the seat measures and checks against before it
+# has a check row, so it goes with the seat's render only and never with one.
+if [ "$RK_CHECKDRAFT" = "1" ]; then
+  [ "$RK_MODE" = "render-manifest" ] && [ "$RK_AUTO" = "1" ] \
+    || rk_usage "--check-draft 는 render-manifest --auto 에만 씁니다"
+  case "
+$RK_SETS" in
+    *"
+런:apply-check="*) rk_usage "--check-draft 는 --set 런:apply-check 와 함께 쓰지 않습니다" ;;
+  esac
 fi
 [ -z "$RK_ASKED" ] || [ -r "$RK_ASKED" ] || rk_usage "--asked 파일을 읽을 수 없습니다: $RK_ASKED"
 [ -z "$RK_TARGETS" ] || [ -r "$RK_TARGETS" ] || rk_usage "--targets 파일을 읽을 수 없습니다: $RK_TARGETS"
@@ -557,14 +660,14 @@ for rk_f in manifest_field manifest_hdr_field manifest_row_fields manifest_plan_
             manifest_design_roster_rows_anywhere manifest_clause_rows_raw manifest_base_design_rows \
             manifest_design_scope manifest_split_run manifest_design_delivery manifest_source_ticket_rows \
             manifest_apply_code_rows manifest_apply_check_rows apply_probe_sha apply_unquote \
+            target_field target_aliases home_alias canonical_targets binding_set_bytes \
             apply_manifest_form apply_manifest_value apply_alias_lines apply_rows_of apply_check_row \
             apply_deploy_aliases apply_is_deploy_alias apply_code_value_ok apply_code_row_reask apply_probe_run_bound \
-            target_field target_aliases canonical_targets binding_set_bytes \
             doc_size_verdict doc_size_threshold \
             check_manifest clause_disposition_check clause_postrun_text_basis \
             rundir_of_run_id deadline_instant cutpoint_index cutpoint_token \
             judgment_class_ok judgment_class_forbidden \
-            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered \
+            cc_live_stages cc_shift_is_live cc_relay_is_live cc_waiting_fresh_count cc_unanswered_halts cc_halt_answered cc_halt_load_wait \
             cc_stage_is_live cc_supervisor_is_live cc_relay_wait_stages \
             cc_unresolved_blocked cc_open_approval_rows cc_segment_states \
             dr_duration_seconds manifest_rekick_rows manifest_adoption_rows manifest_surface_approval_rows \
@@ -766,6 +869,15 @@ EOF
 #                                     `blocked` row is a dependency park
 #   target-of <seg>                   <target alias> | 미상 —
 #                                     `gate_segment_target_alias`
+#   settle-answers                    per clause whose last `종료 절` row is
+#                                     `불가능`, one line
+#                                     <절 id><TAB><선택지|-><TAB><shift/기록 이름|-><TAB><기록 다이제스트|->
+#                                     — the person's last answer on that
+#                                     clause, the gate's
+#                                     `gate_clause_settle_answer_row`; nothing
+#                                     when there is no such clause, and
+#                                     판정불가 when any line is not of that
+#                                     shape. A digest that is not 64 hex is `-`
 #
 # The context is the caller's to choose and the gate functions trust it: for
 # `adopt-check` and `halt-source` the manifest is a private copy holding only
@@ -775,7 +887,7 @@ EOF
 # that writes a ledger row.
 # ---------------------------------------------------------------------------
 rk_gate() {
-  local g="$RK_DIR/gate.sh" out='' mode="$1" a b c d x sa_seg="${8:-}" sa_l sa_bad
+  local g="$RK_DIR/gate.sh" out='' mode="$1" a b c d x sa_seg="${8:-}" sa_l sa_bad sa_out
   [ -r "$g" ] && out=$(CC_GATE_SOURCE_ONLY=1 bash -c '
     g=$1; mode=$2; mf=$3; rid=$4; rd=$5; led=$6; gr=$7; err=$8
     shift 8
@@ -868,6 +980,19 @@ ROWS
       target-of)
         v=$(gate_segment_target_alias "$a1" 2>"$err")
         if [ -n "$v" ]; then printf "%s" "$v"; else printf "미상"; fi ;;
+      settle-answers)
+        printf "settle-answers\n"
+        [ -f "$led" ] || exit 0
+        for k in $(gate_impossible_clause_ids 2>"$err"); do
+          o=""; r=""; d=""
+          v=$(gate_clause_settle_answer_row "$k" 2>"$err")
+          if [ -n "$v" ]; then
+            o=$(gate_row_field "$v" "선택지")
+            r=$(gate_row_field "$v" "중단 기록"); r="shift/${r##*/}"
+            d=$(gate_row_field "$v" "기록 다이제스트")
+          fi
+          printf "%s\t%s\t%s\t%s\n" "$k" "${o:--}" "${r:--}" "${d:--}"
+        done ;;
     esac
   ' _ "$g" "$@" 2>/dev/null)
   case "$mode" in
@@ -956,6 +1081,37 @@ EOF
       esac ;;
     target-of)
       case "$out" in ''|*[!A-Za-z0-9._-]*) out='미상' ;; esac ;;
+    settle-answers)
+      # The header proves the child ran to the reader. Every line after it is
+      # one clause's four cells, or the whole answer is refused.
+      case "$out" in
+        settle-answers) out='' ;;
+        settle-answers$'\n'*)
+          out=${out#settle-answers$'\n'}; sa_out=''; sa_bad=''
+          while IFS= read -r sa_l; do
+            x=${sa_l//"$TAB"/}
+            [ $((${#sa_l} - ${#x})) -eq 3 ] || { sa_bad=1; break; }
+            case "$x" in *[[:cntrl:]]*) sa_bad=1; break ;; esac
+            IFS="$TAB" read -r a b c d <<EOF
+$sa_l
+EOF
+            [ -n "$a" ] && [ -n "$b" ] && [ -n "$d" ] || { sa_bad=1; break; }
+            case "$c" in
+              -) ;;
+              shift/*/*) sa_bad=1; break ;;
+              "shift/clause-$a#"*) ;;
+              *) sa_bad=1; break ;;
+            esac
+            case "$d" in *[!0-9a-f]*) d='-' ;; esac
+            [ "${#d}" -eq 64 ] || d='-'
+            sa_out="${sa_out}${a}${TAB}${b}${TAB}${c}${TAB}${d}
+"
+          done <<EOF
+$out
+EOF
+          if [ -n "$sa_bad" ]; then out='판정불가'; else out=$sa_out; fi ;;
+        *) out='판정불가' ;;
+      esac ;;
     *) out='판정불가' ;;
   esac
   printf '%s' "$out"
@@ -1030,10 +1186,12 @@ EOF
 # count that is not a number reads as alive: a run that cannot be shown idle is
 # not taken over.
 rk_is_live() {
-  local nlive nwait
-  nlive=$(cc_live_stages "$RK_PRD" 2>/dev/null)
+  local nlive="" nwait=""
+  # The counts are taken into variables, not through `$( )`: `await` asks this
+  # once per turn of its wait, and a substitution is a fork per question.
+  cc_live_stages_into nlive "$RK_PRD" 2>/dev/null
   case "$nlive" in 0) ;; *) return 0 ;; esac
-  nwait=$(cc_waiting_fresh_count "$RK_PRD" "$RK_PL" 2>/dev/null)
+  cc_waiting_fresh_count_into nwait "$RK_PRD" "$RK_PL" 2>/dev/null
   case "$nwait" in 0) ;; *) return 0 ;; esac
   if cc_shift_is_live "$RK_PRD" 2>/dev/null; then return 0; fi
   if cc_relay_is_live "$RK_PRD" 2>/dev/null; then return 0; fi
@@ -2122,7 +2280,15 @@ EOF
       while IFS="$TAB" read -r dkind dseg df3 df4 _; do
         [ "$dkind" = "입양불가" ] || continue
         dn=$df3; [ "$dn" != "-" ] || dn='없음'
-        printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 이어받으려면 의도를 적어 새 킥오프에서 입양하세요\n' "$dseg" "$dn" "$df4"
+        # Only a head that moved leaves the person something to do with the
+        # request itself; every other reason keeps the adoption line.
+        if [ "$df4" != 'HEAD불일치' ]; then
+          printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 이어받으려면 의도를 적어 새 킥오프에서 입양하세요\n' "$dseg" "$dn" "$df4"
+        elif [ "$dn" = '없음' ]; then
+          printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요\n' "$dseg" "$dn" "$df4"
+        else
+          printf '고지\t이전 런의 머지되지 않은 작업(%s PR %s)은 이어받지 않습니다(%s) — 그 PR 을 직접 리뷰해 머지하거나, PR 을 닫고 의도를 적어 새 킥오프로 그 세그먼트를 다시 하세요\n' "$dseg" "$dn" "$df4"
+        fi
       done <<EOF
 $dcands
 EOF
@@ -2291,24 +2457,30 @@ rk_detect_ended_wait() {
 # seconds have passed (`상한`, followed by the `남은 프로세스` lines). It writes
 # nothing and reads no network; a run it cannot pick ends as `detect` does,
 # with `지정 불가`.
+#
+# THE ELAPSED TIME IS THE SHELL'S `SECONDS`, NOT A `date` PER TURN. `SECONDS` is
+# the wall clock in whole seconds since the shell started, so the difference of
+# two readings is the difference two `date +%s` readings gave: the timeout falls
+# on the same turn and the `대기 결과` line carries the same kind of count, with
+# no fork. Nothing in this process assigns `SECONDS`, which would move its base.
 rk_await() {
-  local sid="${CLAUDE_CODE_SESSION_ID:-}" idx raw start now left nap
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" idx raw start elapsed left nap
   raw=$(rk_trim "$RK_ARG")
   rk_arg_run_id "$raw" || rk_usage "await 의 --arg 는 런 id 하나여야 합니다: '$RK_ARG'"
   [ "$raw" = "$RK_ARG_ID" ] || rk_usage "await 의 --arg 는 런 id 하나여야 합니다: '$RK_ARG'"
   case "$sid" in ''|.|..|*/*) idx="" ;; *) idx="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/$sid" ;; esac
   printf 'cc-rekick v1\n'
   rk_locate_run_id "$sid" "$idx" "$raw" || exit 0
-  start=$(date +%s)
+  start=$SECONDS
   while :; do
-    now=$(date +%s)
+    elapsed=$((SECONDS - start))
     if ! rk_await_live; then
-      printf '대기 결과\t끝남\t%s\n' "$((now - start))"
+      printf '대기 결과\t끝남\t%s\n' "$elapsed"
       exit 0
     fi
-    left=$((RK_TIMEOUT - (now - start)))
+    left=$((RK_TIMEOUT - elapsed))
     if [ "$left" -le 0 ]; then
-      printf '대기 결과\t상한\t%s\n' "$((now - start))"
+      printf '대기 결과\t상한\t%s\n' "$elapsed"
       rk_remaining_lines
       exit 0
     fi
@@ -2437,7 +2609,7 @@ rk_unanswered_halt_names() {
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     RK_HALT_N=$((RK_HALT_N + 1))
@@ -2477,7 +2649,7 @@ EOF
       *) rel="$name" ;;
     esac
     tail="/${rd##*/}/halt/$rel"
-    if [ -n "$led" ] && cc_halt_answered "$led" "$tail"; then
+    if [ -n "$led" ] && cc_halt_answered "$led" "$tail" "$f"; then
       continue
     fi
     q=$( { grep -m 1 -E '^\*\*질문 문면\*\*:' "$f" 2>/dev/null || true; } | sed -E 's/^\*\*질문 문면\*\*:[[:space:]]*//' | tr '\t' ' ')
@@ -2954,6 +3126,37 @@ rk_seat_token() {
   return 1
 }
 
+# rk_host_claim_ok <session id> — `--claim` names the host's live, unreleased,
+# largest judgment claim on the source run, and that claim is this session's.
+# The claim file is `<pace root>/successor/<source run id>/claim.<n>`, lines
+# `<key><TAB><value>`; it is only read here. The session id is the one the
+# host made and handed to its session, so a model cannot pick it.
+rk_host_claim_ok() {
+  local sid="$1" f="$RK_CLAIM" dir base n max m g a s p fp
+  [ -n "$sid" ] && [ -n "$f" ] && [ -f "$f" ] || return 1
+  dir=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || return 1
+  [ "$(basename "$dir")" = "$RK_PREV" ] || return 1
+  base=$(basename "$f")
+  n=${base#claim.}
+  case "$base" in claim.*) ;; *) return 1 ;; esac
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  max=0
+  for g in "$dir"/claim.*; do
+    [ -e "$g" ] || continue
+    m=${g##*.}
+    case "$m" in ''|*[!0-9]*) continue ;; esac
+    [ "$m" -gt "$max" ] && max=$m
+  done
+  [ "$n" = "$max" ] || return 1
+  [ ! -e "$dir/release.$n" ] || return 1
+  a=$(awk -F '\t' '$1 == "행위자" { print $2; exit }' "$f")
+  s=$(awk -F '\t' '$1 == "세션" { print $2; exit }' "$f")
+  p=$(awk -F '\t' '$1 == "pid" { print $2; exit }' "$f")
+  fp=$(awk -F '\t' '$1 == "지문" { sub(/^[^\t]*\t/, ""); print; exit }' "$f")
+  [ "$a" = "호스트" ] && [ "$s" = "$sid" ] || return 1
+  cc_holder_is_live "$p" "$fp"
+}
+
 # rk_seg_last_state <key> — the `상태` of the source ledger's last `segment`
 # row of that id, or nothing.
 rk_seg_last_state() {
@@ -2961,8 +3164,10 @@ rk_seg_last_state() {
 }
 
 # rk_park_answer_records <key> — the records the person's `세그먼트 park`
-# answers of a parked segment name, one name under `halt/` per line (`<이름>`,
-# or `shift/<이름>` for a record under `halt/shift/`), in ledger order. Only an
+# answers of a parked segment name, one `<이름><TAB><기록 다이제스트|->` per
+# line in ledger order: the name under `halt/` (`<이름>`, or `shift/<이름>` for
+# a record under `halt/shift/`), and the sha256 the last such answer on that
+# record was given to, `-` when its row carries none. Only an
 # answer standing inside the segment's last park stretch counts: after its
 # last `segment` row that is not `park`, and before the first `park` row
 # after that one. An answer from an earlier park the person lifted, or a
@@ -2986,7 +3191,8 @@ rk_park_answer_records() {
       next
     }
     index($0, "- `중단 답` | ") == 1 && fld("세그먼트=" ENVIRON["RC_K"]) && fld("선택지=세그먼트 park") {
-      na++; at[na] = NR; rec[na] = val("중단 기록")
+      na++; at[na] = NR; rec[na] = val("중단 기록"); dg[na] = val("기록 다이제스트")
+      if (length(dg[na]) != 64 || dg[na] ~ /[^0-9a-f]/) dg[na] = "-"
     }
     END {
       if (!inpark) exit
@@ -2994,47 +3200,34 @@ rk_park_answer_records() {
         if (at[i] <= np || at[i] >= tr) continue
         r = rec[i]; p = index(r, "/halt/")
         while (p > 0) { r = substr(r, p + 6); p = index(r, "/halt/") }
-        if (r != "" && !seen[r]++) print r
+        if (r == "") continue
+        if (!(r in last)) ord[++no] = r
+        last[r] = dg[i]
       }
+      for (i = 1; i <= no; i++) printf "%s\t%s\n", ord[i], last[ord[i]]
     }' "$RK_PL" 2>/dev/null || true
 }
 
-# rk_continue_settle_records — the evidence-request records of the clauses a
-# person settled `불가능으로 정산하고 이어 가기`, one `shift/<이름>` per line:
-# for each clause whose last `종료 절` row is `불가능`, the one `중단 답 줄 <n>`
-# its grounds cite, when ledger line <n> is a person's `중단 답` choosing that
-# label on a record under `halt/shift/` named `clause-<id>#…` — the reading the
-# gate's `gate_clause_settle_answer` makes.
+# rk_continue_settle_records <settle-answers output> — the evidence-request
+# records of the clauses whose last answer by a person is `불가능으로 정산하고
+# 이어 가기`, one `shift/<이름><TAB><기록 다이제스트|->` per line.
 rk_continue_settle_records() {
-  local ids cid last why n row rec base
-  ids=$( { grep -E '^- `종료 절` ' "$RK_PL" 2>/dev/null || true; } \
-    | while IFS= read -r row; do manifest_row_fields "$row" 'id' | head -n 1; printf '\n'; done | awk 'NF && !s[$0]++')
-  for cid in $ids; do
-    last=$( { grep -E '^- `종료 절` ' "$RK_PL" 2>/dev/null || true; } | { grep -F "| id=$cid |" || true; } | tail -n 1)
-    [ "$(manifest_row_fields "$last" '상태' | head -n 1)" = "불가능" ] || continue
-    why=$(manifest_row_fields "$last" '근거' | head -n 1)
-    case "$why" in 'park 귀결 — '*) continue ;; esac
-    n=$(grep -oE '중단 답 줄 [0-9]+' <<<"$why" | sed 's/^.* //' | LC_ALL=C sort -u)
-    case "$n" in ''|*[!0-9]*|0*) continue ;; esac
-    row=$(sed -n "${n}p" "$RK_PL" 2>/dev/null)
-    case "$row" in '- `중단 답` | '*) ;; *) continue ;; esac
-    [ "$(manifest_row_fields "$row" '답한 주체' | head -n 1)" = "사람" ] || continue
-    [ "$(manifest_row_fields "$row" '선택지' | head -n 1)" = "불가능으로 정산하고 이어 가기" ] || continue
-    rec=$(manifest_row_fields "$row" '중단 기록' | head -n 1)
-    base=${rec##*/}
-    case "${rec%/*}" in */halt/shift|halt/shift) ;; *) continue ;; esac
-    case "$base" in "clause-$cid#"*) printf 'shift/%s\n' "$base" ;; esac
-  done
+  awk -F '\t' '$2 == "불가능으로 정산하고 이어 가기" && $3 != "-" { printf "%s\t%s\n", $3, $4 }' <<<"$1"
 }
 
-# rk_cause_records — the causes a `종료 부류=이어감` run stopped on, one
-# `<종류><TAB><값>` line each, each value once:
+# rk_cause_records <settle-answers output> — the causes a `종료 부류=이어감`
+# run stopped on, one `<종류><TAB><값><TAB><다이제스트|->` line each, each value
+# once. The digest is the sha256 a record had when the person answered it; `-`
+# on every other kind, on an answer that carries none, and on a record whose
+# answers carry different ones:
 #   기록<TAB><기록 이름>     a record whose cause must be gone (`<이름>` under
 #                            `halt/`, `shift/<이름>` under `halt/shift/`);
 #   세그먼트<TAB><키>        a parked segment with no such record, asked of a
 #                            person: no `세그먼트 park` answer inside its last
 #                            park stretch, or a dependency park one of whose
-#                            predecessors (followed back) is not parked;
+#                            predecessors (followed back) is not parked, or
+#                            none of whose predecessors gives a cause of its
+#                            own — parks that wait on each other;
 #   미상<TAB><키>            a parked segment the gate could not tell a
 #                            dependency park from another, asked of a person.
 # A parked segment is one whose last `segment` row is `park`. Its cause is the
@@ -3042,10 +3235,11 @@ rk_continue_settle_records() {
 # a dependency park (the gate's `dep-park`) has none of its own and stands for
 # its predecessors', which are parked segments counted themselves. With no
 # parked segment, the causes are the evidence-request records of the clauses
-# settled `불가능으로 정산하고 이어 가기`; with one, those records are not
-# causes.
+# a person last answered `불가능으로 정산하고 이어 가기`; with one, those
+# records are not causes. Nothing printed means the ledger shows no cause, and
+# the caller asks a person about that.
 rk_cause_records() {
-  local keys key parked="" err="$RK_TMP/cause.err" dp q d seen walk nonpark r got out=""
+  local keys key parked="" err="$RK_TMP/cause.err" dp q d seen walk nonpark given r got out=""
   keys=$( { grep -E '^- `segment` ' "$RK_PL" 2>/dev/null || true; } \
     | while IFS= read -r r; do manifest_row_fields "$r" 'id' | head -n 1; printf '\n'; done | awk 'NF && !s[$0]++')
   for key in $keys; do
@@ -3056,9 +3250,9 @@ rk_cause_records() {
       [ -n "$r" ] && out="${out}기록${TAB}${r}
 "
     done <<EOF
-$(rk_continue_settle_records)
+$(rk_continue_settle_records "$1")
 EOF
-    awk 'NF && !s[$0]++' <<<"$out"
+    rk_cause_uniq "$out"
     return 0
   fi
   for key in $parked; do
@@ -3074,16 +3268,18 @@ EOF
 $got
 EOF
         else
-          out="${out}세그먼트${TAB}${key}
+          out="${out}세그먼트${TAB}${key}${TAB}-
 "
         fi ;;
       미상)
-        out="${out}미상${TAB}${key}
+        out="${out}미상${TAB}${key}${TAB}-
 " ;;
       *)
         # Follow the predecessors back. A predecessor that is not parked is a
-        # cause nobody recorded; parked ones are causes counted on their own.
-        q=$dp; seen=" $key "; nonpark=""
+        # cause nobody recorded. One parked for its own reason is a cause
+        # counted on its own; when the walk meets neither, the parks wait on
+        # each other and no line would stand for this one.
+        q=$dp; seen=" $key "; nonpark=""; given=""
         while [ -n "$q" ]; do
           walk=$q; q=""
           for d in $walk; do
@@ -3092,17 +3288,30 @@ EOF
             if [ "$(rk_seg_last_state "$d")" != "park" ]; then nonpark=1; continue; fi
             r=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$d")
             case "$r" in
-              아님|미상) ;;
+              아님|미상) given=1 ;;
               *) q="$q $r" ;;
             esac
           done
           q=${q# }
         done
-        [ -z "$nonpark" ] || out="${out}세그먼트${TAB}${key}
-" ;;
+        if [ -n "$nonpark" ] || [ -z "$given" ]; then
+          out="${out}세그먼트${TAB}${key}${TAB}-
+"
+        fi ;;
     esac
   done
-  awk 'NF && !s[$0]++' <<<"$out"
+  rk_cause_uniq "$out"
+}
+
+# rk_cause_uniq <lines> — one line per kind and value, in first-seen order; a
+# value whose lines carry different digests gets `-`.
+rk_cause_uniq() {
+  awk -F '\t' '
+    !NF { next }
+    { k = $1 "\t" $2 }
+    !(k in dg) { ord[++n] = k; dg[k] = $3; next }
+    dg[k] != $3 { dg[k] = "-" }
+    END { for (i = 1; i <= n; i++) printf "%s\t%s\n", ord[i], dg[ord[i]] }' <<<"$1"
 }
 
 # rk_record_confirm_field <record> <field> — the backquoted value of the
@@ -3116,22 +3325,74 @@ rk_record_confirm_field() {
 # the gate's own 60, so the last one started stays inside the call.
 RK_CAUSE_CAP=420
 
+# rk_basis_open — settles where `--basis-out` is written and removes the file an
+# earlier judgment left there. RK_BASIS_DIR stays empty when nothing is to be
+# written: no argument, a directory that cannot be entered, or a path under the
+# source's run directory or its `docs/pipeline-run/`, compared with symlinks
+# resolved. Every refusal is one stderr line and never ends the judgment.
+rk_basis_open() {
+  local d root
+  RK_BASIS_DIR=""; RK_BASIS_NAME=""
+  [ -n "$RK_BASIS_OUT" ] || return 0
+  RK_BASIS_NAME=${RK_BASIS_OUT##*/}
+  case "$RK_BASIS_OUT" in
+    /*) d=${RK_BASIS_OUT%/*}/ ;;
+    */*) d="./${RK_BASIS_OUT%/*}" ;;
+    *) d=. ;;
+  esac
+  d=$(cd "$d" 2>/dev/null && pwd -P) || d=""
+  if [ -z "$d" ] || [ -z "$RK_BASIS_NAME" ] || { [ -d "$RK_BASIS_OUT" ] && [ ! -L "$RK_BASIS_OUT" ]; }; then
+    printf '%s: 원인 해소 근거 파일을 쓸 수 없는 경로입니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+    return 0
+  fi
+  for root in "$RK_PRD" "$RK_BASE/docs/pipeline-run"; do
+    [ -n "$root" ] || continue
+    root=$(cd "$root" 2>/dev/null && pwd -P) || continue
+    case "$d/" in
+      "$root"/*)
+        printf '%s: 원천 런의 자리에는 원인 해소 근거 파일을 쓰지 않습니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+        return 0 ;;
+    esac
+  done
+  if ! rm -f "$d/$RK_BASIS_NAME" 2>/dev/null; then
+    printf '%s: 앞 판정의 원인 해소 근거 파일을 지우지 못했습니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+    return 0
+  fi
+  RK_BASIS_DIR="$d"
+}
+
+# rk_basis_write <lines> — the judge's cause lines into the `--basis-out` file.
+rk_basis_write() {
+  local tmp
+  [ -n "$RK_BASIS_DIR" ] || return 0
+  if tmp=$(mktemp "$RK_BASIS_DIR/.cc-rekick-basis.XXXXXX" 2>/dev/null); then
+    if printf '%s' "$1" 2>/dev/null > "$tmp" && mv -f "$tmp" "$RK_BASIS_DIR/$RK_BASIS_NAME" 2>/dev/null; then return 0; fi
+    rm -f "$tmp" 2>/dev/null
+  fi
+  printf '%s: 원인 해소 근거 파일을 쓰지 못했습니다: %s\n' "$RK_PROG" "$RK_BASIS_OUT" >&2
+}
+
 # ---------------------------------------------------------------------------
 # judge — the seat's verdict on the run it just saw end. Every prohibition is
-# evaluated and printed; nothing is written and nothing is asked.
+# evaluated and printed; nothing is asked, and nothing is written but the
+# `--basis-out` file.
 # ---------------------------------------------------------------------------
 rk_judge() {
   local sid="${CLAUDE_CODE_SESSION_ID:-}" lines="" waits="" ub gate_tok states
   local endrow etok ekind nprog nclause=0 nmet=0 cid cst cev remain
   rk_prev_paths
+  rk_basis_open
   MANIFEST=$(rk_copy "$RK_PM" prev.plan.md) || rk_fail "원천 매니페스트를 읽을 수 없습니다: $RK_PM"
   rk_not_reviewer
   rk_fire() { lines="${lines}금지선${TAB}$1${TAB}$2
 "; }
 
-  # L14 — the run belongs to this session's lineage.
+  # L14 — the run belongs to this session's lineage, or this session holds the
+  # host's judgment claim on it (`--claim`, made by the successor helper).
   if [ -z "$sid" ] || [ -z "$RK_PRD" ] || ! grep -qxF -- "$sid" "$RK_PRD/session-lineage" 2>/dev/null; then
-    rk_fire L14 "이 세션은 원천 런 $RK_PREV 의 계보에 없습니다"
+    if ! rk_host_claim_ok "$sid"; then
+      rk_fire L14 "이 세션은 원천 런 $RK_PREV 의 계보에 없습니다"
+    fi
   fi
 
   # L1 — the run ended. An invalidated run is L10's, not this line's.
@@ -3165,7 +3426,8 @@ EOF
     rk_fire L2 "원천 런 $RK_PREV 은 정상 완료로 끝났습니다"
   fi
 
-  # L3 — a person gave it up, or another run took it over.
+  # L3 — a person gave it up, or another run took it over. The cause block
+  # below fires it too, on a clause whose last answer gives the run up.
   case "$ekind" in
     포기|이어받음) rk_fire L3 "원천 런 $RK_PREV 의 종료 부류가 $ekind 입니다" ;;
   esac
@@ -3190,19 +3452,52 @@ EOF
   # `종료 부류=이어감` reaches here; each cause either has its record's
   # confirmation command match now, or is a wait a person answers. Nothing is
   # written to the source: the probe keeps no count, no match file and no log.
-  local ncause=0 nres=0 cfacts="" ck cv ckey cf cq csent cpr ccmd cwant cal cwd cstart ccap
+  #
+  # The person's last answer on each impossible clause is read first. One that
+  # reads `불가능으로 정산` closed the run's goal after the choice to go on, so
+  # L3 stands whatever the ending row says and no command is run. Answers that
+  # could not be read, an answer that is neither settle option, and a ledger
+  # that shows no cause at all each leave the cause unknown, which is one wait
+  # of its own: a run with nothing to check is not a run whose causes are gone.
+  local ncause=0 nres=0 cfacts="" ck cv cdig cnow ckey cf cq csent cpr ccmd cwant cal cwd cstart ccap
+  local csettle="" cgave="" ccont="" cunknown="" ccauses
   if [ "$etok" = "해당없음" ] && [ "$ekind" = "이어감" ]; then
+    ccont=1
+    csettle=$(rk_gate settle-answers "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/cause.err")
+    if [ "$csettle" = "판정불가" ]; then
+      cunknown=1; csettle=""
+    else
+      while IFS="$TAB" read -r cid cv ck cdig; do
+        [ -n "$cid" ] || continue
+        case "$cv" in
+          '불가능으로 정산')
+            cgave=1
+            rk_fire L3 "원천 런 $RK_PREV 의 종료 절 $cid 에 사람이 마지막으로 준 답이 \`불가능으로 정산\` 입니다" ;;
+          '불가능으로 정산하고 이어 가기') ;;
+          *) cunknown=1 ;;
+        esac
+      done <<EOF
+$csettle
+EOF
+    fi
+  fi
+  if [ -n "$ccont" ] && [ -z "$cgave" ]; then
+    ccauses=$(rk_cause_records "$csettle")
+    if [ -n "$cunknown" ] || [ -z "$ccauses" ]; then
+      ccauses="${ccauses:+$ccauses
+}원인미상${TAB}원인 미상${TAB}-"
+    fi
     ccap=$RK_CAUSE_CAP
     case "${CC_REKICK_CAUSE_CAP_TEST_SECONDS:-}" in
       ''|*[!0-9]*) ;;
       *) [ "$CC_REKICK_CAUSE_CAP_TEST_SECONDS" -lt "$ccap" ] && ccap=$CC_REKICK_CAUSE_CAP_TEST_SECONDS ;;
     esac
     cstart=$(date -u +%s)
-    while IFS="$TAB" read -r ck cv; do
+    while IFS="$TAB" read -r ck cv cdig; do
       [ -n "$ck" ] || continue
       ncause=$((ncause + 1))
       case "$ck" in
-        기록) ckey="원인해소 $cv" ;;
+        기록|원인미상) ckey="원인해소 $cv" ;;
         *) ckey="원인해소 세그먼트 $cv" ;;
       esac
       if rk_judge_asked "$ckey"; then
@@ -3220,11 +3515,22 @@ EOF
           waits="${waits}대기${TAB}원인해소${TAB}${ckey}${TAB}세그먼트 \`$cv\` 가 의존 park 인지 판별하지 못했습니다 — 원인이 풀렸는지 확인해 주세요
 "
           continue ;;
+        원인미상)
+          waits="${waits}대기${TAB}원인해소${TAB}${ckey}${TAB}이 런이 멈춘 원인을 원장에서 확인하지 못했습니다 — 원인이 풀렸는지 확인해 주세요
+"
+          continue ;;
       esac
       cf="$RK_PRD/halt/$cv"
       cq=""; csent=""
+      cnow=$(rk_sha "$cf" 2>/dev/null) || cnow=""
       if [ ! -f "$cf" ] || [ ! -r "$cf" ]; then
         csent='해소 확인 명령을 실행할 수 없습니다(기록을 읽지 못함)'
+      elif [ "$cdig" = "-" ]; then
+        # Neither the command nor the question of a record that may have
+        # changed since the answer is used: both are the new text's.
+        csent='답한 뒤 기록이 바뀌었습니다(답 행에 기록 다이제스트가 없어 같은 기록인지 확인하지 못함) — 원인이 풀렸는지 확인해 주세요'
+      elif [ "$cnow" != "$cdig" ]; then
+        csent="답한 뒤 기록이 바뀌었습니다(답한 때 $(printf '%.12s' "$cdig"), 지금 $(printf '%.12s' "$cnow")) — 원인이 풀렸는지 확인해 주세요"
       else
         cq=$( { grep -m 1 -E '^\*\*질문 문면\*\*:' "$cf" 2>/dev/null || true; } | sed -E 's/^\*\*질문 문면\*\*:[[:space:]]*//' | tr '\t' ' ')
         if [ $(( $(date -u +%s) - cstart )) -ge "$ccap" ]; then
@@ -3257,7 +3563,7 @@ EOF
       waits="${waits}대기${TAB}원인해소${TAB}${ckey}${TAB}${cq:+$cq — }${csent}
 "
     done <<EOF
-$(rk_cause_records)
+$ccauses
 EOF
   fi
 
@@ -3270,10 +3576,13 @@ EOF
   fi
   [ -n "$(manifest_rekick_rows)" ] || rk_fire L7 "원천 매니페스트에 재킥오프 동의 행이 없습니다"
 
-  # L9 — a budget end with nothing moved.
+  # L9 — a budget end with nothing moved. Whether to spend again is a person's
+  # call, so it is a wait under the key `진전 없음`, not a prohibition; its kind
+  # is given apart from the key, whose first word is not the kind.
   nprog=$(rk_progress_rows "$RK_PL" | grep -c . || true)
-  if rk_seat_token "$etok" && [ "${nprog:-0}" = "0" ]; then
-    rk_fire L9 "원천 런 $RK_PREV 은 $etok 로 끝났지만 진전 행이 없습니다"
+  if rk_seat_token "$etok" && [ "${nprog:-0}" = "0" ] && ! rk_judge_asked '진전 없음'; then
+    waits="${waits}대기${TAB}진전없음${TAB}진전 없음${TAB}원천 런 $RK_PREV 은 진전 없이 $etok 로 끝났습니다. 후속 런을 열까요?
+"
   fi
 
   # L15 — no progress twice in a row inside the seat chain.
@@ -3377,6 +3686,7 @@ EOF
   rk_graph_compute
   remain=$(printf '%s' "$G_PLAN" | jq -r '[.steps[]? | select(type == "object") | .id] | join(",")' 2>/dev/null)
 
+  rk_basis_write "$cfacts"
   printf 'cc-rekick v1\n'
   if [ -n "$lines" ]; then printf '판정\t금지\n'
   elif [ -n "$waits" ]; then printf '판정\t대기\n'
@@ -3391,7 +3701,7 @@ EOF
   printf '사실\t미답 중단\t%s\n' "$RK_HALT_N"
   printf '사실\t종료 절\t%s/%s\n' "$nmet" "$nclause"
   printf '사실\t남은 단계\t%s\n' "${remain:--}"
-  if [ "$etok" = "해당없음" ] && [ "$ekind" = "이어감" ]; then
+  if [ -n "$ccont" ] && [ -z "$cgave" ]; then
     printf '사실\t원인 해소\t%s/%s\n' "$nres" "$ncause"
     printf '%s' "$cfacts"
   else
@@ -3404,12 +3714,62 @@ EOF
   exit 0
 }
 
+# ---------------------------------------------------------------------------
+# stub-basis — the judge's cause lines into the new run's report stub.
+# ---------------------------------------------------------------------------
+rk_stub_basis() {
+  local in="$RK_TMP/stub.basis" want="$RK_TMP/stub.want" now="$RK_TMP/stub.now" n have tmp
+  { [ -f "$RK_BASIS" ] && cat -- "$RK_BASIS" > "$in"; } 2>/dev/null \
+    || rk_usage "근거 파일을 읽을 수 없습니다: $RK_BASIS"
+  if [ ! -s "$in" ]; then printf 'cc-rekick v1\n근거\t0\n'; exit 0; fi
+  LC_ALL=C awk -F '\t' '
+    NF != 6 || $1 != "사실" || $2 != "원인 해소 근거" || ($6 != "일치" && $6 != "사람 답") { bad = 1; exit }
+    { printf "좌석 재킥오프 원인 근거: 기록=%s · 확인 명령=%s · 워크트리=%s · 결과=%s\n", $3, $4, $5, $6 }
+    END { exit bad }' "$in" > "$want" \
+    || rk_usage "근거 파일의 줄이 원인 해소 근거 줄의 형식이 아닙니다: $RK_BASIS"
+  n=$(awk 'END { print NR }' "$want")
+
+  [ -f "$RK_REPORT" ] && [ -r "$RK_REPORT" ] || rk_usage "리포트를 읽을 수 없습니다: $RK_REPORT"
+  [ "$(LC_ALL=C grep -c '^좌석 재킥오프 근거: ' "$RK_REPORT")" = "1" ] \
+    || rk_usage "리포트에 좌석 재킥오프 근거 줄이 정확히 하나 있지 않습니다: $RK_REPORT"
+  ! LC_ALL=C grep -q '^- `' "$RK_REPORT" \
+    || rk_usage "리포트에 이미 원장 행이 있습니다: $RK_REPORT"
+
+  have=$(LC_ALL=C grep -c '^좌석 재킥오프 원인 근거: ' "$RK_REPORT")
+  if [ "$have" != "0" ]; then
+    LC_ALL=C awk -v n="$n" '
+      index($0, "좌석 재킥오프 근거: ") == 1 { at = NR; next }
+      at && NR <= at + n { print }' "$RK_REPORT" > "$now"
+    { [ "$have" = "$n" ] && cmp -s "$want" "$now"; } \
+      || rk_usage "리포트에 다른 좌석 재킥오프 원인 근거 줄이 이미 있습니다: $RK_REPORT"
+    printf 'cc-rekick v1\n근거\t%s\n' "$n"
+    exit 0
+  fi
+
+  # `cp -p` first, so the stub keeps its mode through the move.
+  tmp=$(mktemp "$(dirname "$RK_REPORT")/.cc-rekick-stub.XXXXXX" 2>/dev/null) \
+    || rk_usage "리포트 옆에 임시 파일을 만들지 못했습니다: $RK_REPORT"
+  if cp -p "$RK_REPORT" "$tmp" 2>/dev/null \
+     && LC_ALL=C awk '
+          NR == FNR { add = add $0 "\n"; next }
+          { print }
+          index($0, "좌석 재킥오프 근거: ") == 1 { printf "%s", add }' "$want" "$RK_REPORT" 2>/dev/null > "$tmp" \
+     && mv -f "$tmp" "$RK_REPORT" 2>/dev/null; then
+    printf 'cc-rekick v1\n근거\t%s\n' "$n"
+    exit 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  rk_usage "리포트를 쓰지 못했습니다: $RK_REPORT"
+}
+
 # rk_judge_asked <key> — the seat's `--asked` file has a line with that key.
 # The answer itself is not read: verify-subset reads it again — `7.8` and
 # `7.7 자동채택` in the rows they cover, and the source record keys
 # (`원천승인`, `원천중단`) in its `원천기록` check, which passes only
-# 「원천에 두고 새 런 열기」, and the cause keys (`원인해소 …`) in its `원인해소`
-# check, which passes only 「원인이 풀렸음 — 새 런 열기」.
+# 「원천에 두고 새 런 열기」, `진전 없음` there too, which passes only
+# 「후속 런 열기」, `5c 점검 승인` there too, which passes only 「점검 다시 돌려
+# 넘기기」, and the cause keys (`원인해소 …`) in its `원인해소` check, which
+# passes only 「원인이 풀렸음 — 새 런 열기」.
 rk_judge_asked() {
   [ -n "$RK_ASKED" ] || return 1
   awk -F '\t' -v k="$1" '$1 == k { f = 1 } END { exit !f }' "$RK_ASKED"
@@ -3966,23 +4326,22 @@ rk_render() {
   RK_RENDER_WHY=$(rk_failover_rows "$RK_TMP/failover.rows") || return 1
   printf '%s' "$RK_RULES" > "$RK_TMP/rules.kv"
   [ -f "$RK_TMP/sets.tsv" ] || : > "$RK_TMP/sets.tsv"
-  # The disposition a person gave in 5x to a carried `종료 절` row that has
-  # none: `<id><TAB><appended fields>`, one line per such row. The seat asks no
-  # 5x, so its link appends nothing and verify-subset refuses the bare row.
+  # The disposition given in 5x to a carried `종료 절` row that has none:
+  # `<id><TAB><appended fields>`, one line per such row. On the seat's link
+  # render-manifest has already held every 5x answer to `사람이 확인` on a row
+  # rk_seat_bare_clauses names, so the same mapping appends `근거 처분=사람 확인`.
   local crow csfx
   : > "$RK_TMP/clause.sfx"
-  if [ "$RK_AUTO" != "1" ]; then
-    while IFS= read -r crow; do
-      [ -n "$crow" ] || continue
-      rk_clause_bare "$crow" || continue
-      csfx=$(rk_clause_disposition_suffix "$(rk_clause_id "$crow")") \
-        || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·종단 뒤) 밖이거나 서로 맞지 않습니다:절 $(rk_clause_id "$crow")"; return 1; }
-      [ -n "$csfx" ] || continue
-      printf '%s\t%s\n' "$(rk_clause_id "$crow")" "$csfx" >> "$RK_TMP/clause.sfx"
-    done <<EOF
+  while IFS= read -r crow; do
+    [ -n "$crow" ] || continue
+    rk_clause_bare "$crow" || continue
+    csfx=$(rk_clause_disposition_suffix "$(rk_clause_id "$crow")") \
+      || { RK_RENDER_WHY="5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·외부 조회·외부 쓰기 — <형태>·종단 뒤) 밖이거나 서로 맞지 않습니다:절 $(rk_clause_id "$crow")"; return 1; }
+    [ -n "$csfx" ] || continue
+    printf '%s\t%s\n' "$(rk_clause_id "$crow")" "$csfx" >> "$RK_TMP/clause.sfx"
+  done <<EOF
 $(manifest_clause_rows_raw)
 EOF
-  fi
   # Urgency. A previous `급한 런` row carries in place, byte for byte. A previous
   # run a person marked urgent mid-run (its run directory's marker says
   # `출처=사람`) and whose manifest holds no row gives the successor one row
@@ -4242,7 +4601,7 @@ rk_confirm_text() {
   local s k a e
   s=$(rk_trim "$RK_ARG"); [ -n "$s" ] || s='/cc-cmds:autopilot'
   if [ -n "$RK_ASKED" ]; then
-    while IFS="$TAB" read -r k a; do
+    while IFS="$TAB" read -r k a || [ -n "$k" ]; do
       [ -n "$k" ] || continue
       s="$s / $a"
     done < "$RK_ASKED"
@@ -4258,15 +4617,22 @@ EOF
 
 # rk_seat_confirm_text <source id> — the seat link's `사용자 확인 문면`:
 # `좌석 재킥오프 <source id>`, then each answer the seat asked, joined with
-# ` / `. The seat's own words never stand where a person's approval would.
+# ` / `, then each `--set` entry the same way. The seat's own words never
+# stand where a person's approval would.
 rk_seat_confirm_text() {
-  local s="좌석 재킥오프 $1" k a
+  local s="좌석 재킥오프 $1" k a e
   if [ -n "$RK_ASKED" ]; then
-    while IFS="$TAB" read -r k a; do
+    while IFS="$TAB" read -r k a || [ -n "$k" ]; do
       [ -n "$k" ] || continue
       s="$s / $a"
     done < "$RK_ASKED"
   fi
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    s="$s / $e"
+  done <<EOF
+$RK_SETS
+EOF
   printf '%s' "$s"
 }
 
@@ -4298,9 +4664,12 @@ rk_clause_answer_label() {
 # 「사전 인가 행 추가 — <형태>」 → ` | 근거 실행=<형태>`, 「사람이 확인」 →
 # ` | 근거 처분=사람 확인`, 「런 안 사실」 → ` | 근거 처분=런 안 사실`, 「종단 뒤」
 # → ` | 근거 시점=종단 뒤`, 「사전 인가 행 추가 — <형태> · 변경 범위 <pathspec …>」 →
-# ` | 근거 실행=<형태> | 변경 범위=<pathspec …>`, and 「CI 결과 — <별칭> · <체크>」 →
-# ` | 근거 처분=CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크>`. Nothing when there is
-# no such answer. Exit 1 on an answer outside those six, so a draft built on it
+# ` | 근거 실행=<형태> | 변경 범위=<pathspec …>`, 「CI 결과 — <별칭> · <체크>」 →
+# ` | 근거 처분=CI 결과 | 근거 대상=<별칭> | 근거 체크=<체크>`, 「외부 조회」 →
+# ` | 근거 처분=외부 조회`, and 「외부 쓰기 — <형태>」 → ` | 근거 처분=외부 쓰기` (the
+# shape is a `사전 인가` row's `형태`, carried by the draft check below, not a
+# field of the clause row). Nothing when there is no such answer. Exit 1 on an
+# answer outside those eight, so a draft built on it
 # is refused, not guessed at. Render and verify-subset both build the row
 # through this one function.
 #
@@ -4352,6 +4721,12 @@ rk_clause_disposition_suffix() {
         s="$s | 근거 체크=$v" ;;
       '사람이 확인'|'사람이 확인 — '?*) s="$s | 근거 처분=사람 확인" ;;
       '런 안 사실')  s="$s | 근거 처분=런 안 사실" ;;
+      '외부 조회')   s="$s | 근거 처분=외부 조회" ;;
+      '외부 쓰기 — '?*)
+        v=${a#'외부 쓰기 — '}
+        case "$v" in *' ← '*) return 1 ;; esac
+        case "$s |" in *" | 근거 처분=외부 쓰기 |"*) continue ;; esac
+        s="$s | 근거 처분=외부 쓰기" ;;
       '종단 뒤')     s="$s | 근거 시점=종단 뒤" ;;
       *) return 1 ;;
     esac
@@ -4361,6 +4736,44 @@ rk_clause_disposition_suffix() {
 
 # rk_clause_id <종료 절 row> — the row's `id`.
 rk_clause_id() { manifest_row_fields "$1" 'id' | head -n 1; }
+
+# rk_seat_bare_clauses — the ids, one per line, of the current MANIFEST's
+# `종료 절` rows that carry no disposition field and that no post-run text
+# reading counts: the rows a seat carries only with a `5x <id>` answer of
+# exactly `사람이 확인`. Render and verify-subset both read this one predicate.
+rk_seat_bare_clauses() {
+  local crow
+  while IFS= read -r crow; do
+    [ -n "$crow" ] || continue
+    rk_clause_bare "$crow" || continue
+    [ -z "$(clause_postrun_text_basis "$crow")" ] || continue
+    rk_clause_id "$crow"
+  done <<EOF
+$(manifest_clause_rows_raw)
+EOF
+}
+
+# rk_seat_clause_why — the first reason the seat's `5x` answers do not fit the
+# current MANIFEST: a key for a row rk_seat_bare_clauses does not name, a key
+# recorded twice, or an answer other than `사람이 확인`. Prints nothing when
+# they fit.
+rk_seat_clause_why() {
+  [ -n "$RK_ASKED" ] || return 0
+  local bare k a id seen=""
+  bare=$(rk_seat_bare_clauses)
+  while IFS="$TAB" read -r k a || [ -n "$k" ]; do
+    case "$k" in '5x '*) ;; *) continue ;; esac
+    id=${k#'5x '}
+    if ! vs_in "$id" "$bare"; then
+      printf '%s' "좌석의 5x 는 처분 없는 종료 절에만 답합니다 — 절 $id"; return 0
+    fi
+    case "$seen" in *"$TAB$id$TAB"*) printf '%s' "좌석의 5x 답이 절 $id 에 둘 이상입니다"; return 0 ;; esac
+    seen="$seen$TAB$id$TAB"
+    if [ "$a" != '사람이 확인' ]; then
+      printf '%s' "좌석의 5x 답은 사람이 확인 하나뿐입니다 — 절 $id: $a"; return 0
+    fi
+  done < "$RK_ASKED"
+}
 
 # rk_clause_expected <prev manifest> — the `종료 절` rows a person's draft must
 # carry: each source row, with the fields its `5x` answers map to appended when
@@ -4556,6 +4969,20 @@ EOF
   return 0
 }
 
+# rk_check_alias <source manifest> — the target the seat's apply check runs on:
+# the source's first `적용 점검` row's `대상`, else the source's home target. The
+# seat's render names it on its `점검 대상` line and verify-subset holds the
+# check row's `대상` to it, so the seat never picks the target itself.
+rk_check_alias() {
+  local r
+  r=$(MANIFEST="$1" manifest_apply_check_rows | head -n 1)
+  if [ -n "$r" ]; then
+    manifest_row_fields "$r" '대상' | head -n 1
+  else
+    MANIFEST="$1" home_alias
+  fi
+}
+
 rk_render_manifest() {
   rk_prev_paths
   MANIFEST=$(rk_copy "$RK_PM" prev.plan.md) || rk_fail "원천 매니페스트를 읽을 수 없습니다: $RK_PM"
@@ -4591,6 +5018,9 @@ rk_render_manifest() {
     # check is after the draft is drawn.
     rk_plan_shape "$G_PLAN" "$G_SPLIT" || rk_refuse "빼고 난 그래프가 모양 검사를 통과하지 않습니다 — 좌석은 바뀐 그래프를 승인하지 않습니다"
     RK_PROV_SEAT=" | 좌석 연쇄=$RK_CH_K | 뿌리 런=$RK_CH_ROOT | 원인=$RK_CH_CAUSE"
+    local sw
+    sw=$(rk_seat_clause_why)
+    [ -z "$sw" ] || rk_refuse "$sw"
     confirm=$(rk_seat_confirm_text "$RK_PREV")
     approval='좌석 재킥오프'
   else
@@ -4598,9 +5028,25 @@ rk_render_manifest() {
     approval=$(rk_asked_answer '5l')
     if [ -z "$approval" ]; then approval=$(rk_trim "$RK_ARG"); [ -n "$approval" ] || approval='/cc-cmds:autopilot'; fi
   fi
-  # The seat asks nothing, so an approval answer on its link is one nobody gave.
+  # The seat never asks the enforcement-surface approval, so such an answer on
+  # its link is one nobody gave.
   if [ "$RK_AUTO" = "1" ] && [ -n "$RK_ASKED" ] && awk -F '\t' '$1 ~ /^강제 표면 / { f = 1 } END { exit !f }' "$RK_ASKED"; then
     rk_refuse "좌석은 강제 표면 승인을 묻지 않습니다 — --asked 에 강제 표면 키가 있습니다"
+  fi
+  # A `종료 절` row with no disposition is carried only on the seat's own
+  # `5x <id>` answer `사람이 확인`. Each such row with no answer yet is named on
+  # a `처분 없는 절` line on stderr and nothing is drawn, so the seat asks, records
+  # the answer and renders again; the refusals above come first.
+  if [ "$RK_AUTO" = "1" ]; then
+    local sid smiss=""
+    while IFS= read -r sid; do
+      [ -n "$sid" ] || continue
+      [ -n "$(rk_asked_answer "5x $sid")" ] || smiss="${smiss}처분 없는 절${TAB}${sid}
+"
+    done <<EOF
+$(rk_seat_bare_clauses)
+EOF
+    if [ -n "$smiss" ]; then printf '%s' "$smiss" >&2; exit 3; fi
   fi
   # The adoption rows, derived again here over the targets the draft carries:
   # every candidate on the seat's link, and each candidate a person answered
@@ -4648,13 +5094,26 @@ EOF
   RK_RENDER_WHY=''
   rk_render "$RK_TMP/draft.md" "$RK_NEWID" "$RK_KAT" "$RK_DEADLINE" "$confirm" "$approval" "$RK_XSHA" "$RK_XGSHA" \
     || rk_fail "${RK_RENDER_WHY:-매니페스트 초안을 그리지 못했습니다}"
-  # A seat's link asks nothing, so it has no check 5c ran again; it stops here,
-  # before the manifest check, so this reason and not a generic one is shown.
+  # Without a check draft, a seat's link has no check row only when it skipped
+  # the check; it stops here, before the manifest check, so this reason and not
+  # a generic one is shown. A source with one apply per target has no one target
+  # the seat may check on, so its check draft stops here too.
   local ackneed
-  if [ "$RK_AUTO" = "1" ] && ackneed=$(rk_check_need "$RK_TMP/draft.md" "$RK_TMP/sets.tsv"); then
+  if [ "$RK_AUTO" = "1" ] && { [ "$RK_CHECKDRAFT" != "1" ] || [ "$(apply_manifest_form)" != "한줄" ]; } \
+     && ackneed=$(rk_check_need "$RK_TMP/draft.md" "$RK_TMP/sets.tsv"); then
     rk_fail "원천의 적용 점검 행을 이어받을 수 없어 5c 로 다시 돌린 점검(--set 런:apply-check)이 필요합니다$ackneed"
+  # The check draft is what the seat measures and checks on, so it carries no
+  # check row yet: it names the target the check runs on and is not refused for
+  # the missing row nor put through the manifest check that row would fail.
+  elif [ "$RK_CHECKDRAFT" = "1" ]; then
+    local cal cwt
+    cal=$(rk_check_alias "$MANIFEST")
+    cwt=''
+    [ -z "$cal" ] || cwt=$(MANIFEST="$RK_TMP/draft.md" target_field "$cal" '메인 워크트리' | head -n 1)
+    [ -n "$cwt" ] || rk_refuse "점검할 대상 ${cal:-(없음)} 이 초안의 ## 대상 에 없습니다"
+    printf '점검 대상\t%s\t%s\n' "$cal" "$cwt" >&2
   fi
-  if [ "$RK_AUTO" = "1" ] && [ -n "$G_REMOVED" ]; then
+  if [ "$RK_AUTO" = "1" ] && [ "$RK_CHECKDRAFT" != "1" ] && [ -n "$G_REMOVED" ]; then
     rk_check_manifest "$RK_TMP/draft.md" \
       || rk_refuse "빼고 난 매니페스트가 매니페스트 검사를 통과하지 않습니다 — 좌석은 바뀐 그래프를 승인하지 않습니다"
   fi
@@ -4834,28 +5293,28 @@ EOF
   [ "$(MANIFEST="$prev" manifest_field '인가' '종료 지점')" = "$(MANIFEST="$draft" manifest_field '인가' '종료 지점')" ] \
     || why="${why:+$why; }종료 지점이 다릅니다"
   # A source row with no disposition may differ only by the fields its 5x
-  # answers map to; every other row is byte for byte. The seat asks no 5x, so a
-  # bare source row stops its link here: the successor would carry a clause no
-  # one gave a disposition.
-  local cexp crow
+  # answers map to; every other row is byte for byte. The seat answers 5x only
+  # with `사람이 확인`, and only for a row rk_seat_bare_clauses names; such a row
+  # with no answer stops its link here, since the successor would carry a
+  # clause no one gave a disposition.
+  local cexp crow sw
   if [ "$RK_AUTO" = "1" ]; then
-    [ -n "$RK_ASKED" ] && awk -F '\t' '$1 ~ /^5x / { f = 1 } END { exit !f }' "$RK_ASKED" \
-      && why="${why:+$why; }좌석은 5x 를 묻지 않습니다 — --asked 에 5x 키가 있습니다"
+    sw=$(MANIFEST="$prev" rk_seat_clause_why)
+    [ -z "$sw" ] || why="${why:+$why; }$sw"
     while IFS= read -r crow; do
       [ -n "$crow" ] || continue
-      if rk_clause_bare "$crow" && [ -z "$(clause_postrun_text_basis "$crow")" ]; then
-        why="${why:+$why; }좌석은 처분 없는 종료 절을 이어받지 않습니다 — 사람의 재킥오프가 5x 로 처분을 정합니다: 절 $(rk_clause_id "$crow")"
-      fi
+      [ -n "$(rk_asked_answer "5x $crow")" ] \
+        || why="${why:+$why; }좌석은 처분 없는 종료 절을 이어받지 않습니다 — 사람의 재킥오프가 5x 로 처분을 정합니다: 절 $crow"
     done <<EOF
-$(MANIFEST="$prev" manifest_clause_rows_raw)
+$(MANIFEST="$prev" rk_seat_bare_clauses)
 EOF
-    [ "$(MANIFEST="$prev" manifest_clause_rows_raw)" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
-      || why="${why:+$why; }종료 절 행이 다릅니다"
+  fi
+  if [ "$RK_AUTO" = "1" ] && [ -n "$sw" ]; then :
   elif cexp=$(rk_clause_expected "$prev"); then
     [ "$cexp" = "$(MANIFEST="$draft" manifest_clause_rows_raw)" ] \
       || why="${why:+$why; }종료 절 행이 다릅니다"
   else
-    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·종단 뒤) 밖이거나 서로 맞지 않습니다"
+    why="${why:+$why; }5x 답이 처분 선택지(사전 인가 행 추가 — <형태>[ · 변경 범위 <pathspec …>]·CI 결과 — <별칭> · <체크>·사람이 확인·런 안 사실·외부 조회·외부 쓰기 — <형태>·종단 뒤) 밖이거나 서로 맞지 않습니다"
   fi
   # The final draft carries a disposition on every `종료 절` row, on both paths
   # and whatever else was asked: the three `rk_check_manifest` calls each sit
@@ -4926,8 +5385,7 @@ EOF
     dac=$(MANIFEST="$draft" apply_rows_of manifest_apply_code_rows "$aal")
     if MANIFEST="$prev" apply_code_row_reask "$aal"; then
       # A probe bound to a run needs the new probe 5c was asked again for, not
-      # only a new mapping: a seat re-kickoff, which asks nothing, stops here and
-      # opens no successor run.
+      # only a new mapping, whether a person or the seat asked it.
       pbound=$(MANIFEST="$prev" apply_probe_run_bound "$aal") || pbound=''
       if [ -n "$pbound" ] && [ -z "$(rk_set_of "$VS_SETS" "$asc" apply-probe)" ]; then
         why="${why:+$why; }${aat}원천의 적용 프로브가 런 id $pbound 를 담고 있어 5c 로 다시 물은 새 프로브(--set $asc:apply-probe)가 필요합니다"
@@ -5000,10 +5458,20 @@ EOF
   # and carried by the draft where the previous run had none.
   local ssc ssec sf sv sk sdv srsc sal sq
   why="$setwhy"
-  if [ -z "$why" ] && [ -s "$VS_SETS" ]; then
+  # The seat's three run-scope keys each have their source in its own asked
+  # answers or its own apply check, so a seat list holding only those keys
+  # needs no `빈칸` rows.
+  local vs_seat_only=0
+  if [ "$RK_AUTO" = "1" ] && ! awk -F '\t' '$5 != "apply-check" && $5 != "apply-probe-codes" && $5 != "apply-probe" { o = 1 } END { exit !o }' "$VS_SETS"; then
+    vs_seat_only=1
+  fi
+  if [ -z "$why" ] && [ -s "$VS_SETS" ] && [ "$vs_seat_only" = "0" ]; then
     why=$(vs_load_blanks '--set') || :
     [ -n "$why" ] || VS_BLANKS="$RK_TMP/blanks.tsv"
   fi
+  local ackform pack ack_cmd ack_probe ack_entry ack_np ack_got ack_appr
+  ackform=$(MANIFEST="$prev" apply_manifest_form)
+  pack=$(MANIFEST="$prev" manifest_apply_check_rows | head -n 1)
   if [ -z "$why" ]; then
     while IFS="$TAB" read -r ssc ssec sf sv sk srsc; do
       [ -n "$ssc" ] || continue
@@ -5016,11 +5484,55 @@ EOF
       # per-target form 5c is asked per target and each key ends in its alias:
       # `5c 대응 <별칭>`, `5c 프로브 <별칭>`, `5c 점검 <별칭>`.
       sal=$(rk_scope_alias "$ssc")
-      if [ "$sk" = "apply-check" ] && [ "$(MANIFEST="$prev" apply_manifest_form)" != "한줄" ]; then
+      if [ "$sk" = "apply-check" ] && [ "$ackform" != "한줄" ]; then
         sal=$(manifest_row_fields "$sv" '대상' 1)
       fi
       sq='5c'; [ -z "$sal" ] || sq="5c 대응 $sal"
-      if [ "$sk" = "apply-check" ]; then
+      # The seat has no 5o, so its mapping and its probe stand only on the
+      # answer it asked this time.
+      if [ "$RK_AUTO" = "1" ] && [ "$sk" = "apply-probe-codes" ] && [ -z "$(rk_asked_answer "$sq")" ]; then
+        why="${why:+$why; }좌석의 --set 런:$sk 는 이번에 물은 5c 답이 있어야 합니다"
+      elif [ "$RK_AUTO" = "1" ] && [ "$sk" = "apply-probe" ] && [ -z "$(rk_asked_answer "5c 프로브${sal:+ $sal}")" ]; then
+        why="${why:+$why; }좌석의 --set 런:$sk 는 이번에 물은 5c 프로브 답이 있어야 합니다"
+      elif [ "$sk" = "apply-check" ]; then
+        # The seat runs the check on the source's own command and probe — the
+        # source row's hashes, or with no row the source's lines measured —
+        # with the new probe 5c was asked for in place of a bound one, on the
+        # target rk_check_alias names, and carries the row only when it passed.
+        # Its entry is the source row's, or the one a person let through under
+        # `5c 점검 승인`; an unmeasured or empty value equals nothing. A source
+        # with one apply per target has no such one target, so the seat's row
+        # is refused whatever it holds.
+        if [ "$RK_AUTO" = "1" ] && [ "$ackform" != "한줄" ]; then
+          why="${why:+$why; }좌석은 적용이 대상별인 원천을 점검하지 않아 --set 런:$sk 를 싣지 못합니다${sal:+ (대상 $sal)}"
+        elif [ "$RK_AUTO" = "1" ]; then
+          [ "$(manifest_row_fields "$sv" '결과' | head -n 1)" = "통과" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 결과가 통과가 아닙니다"
+          if [ -n "$pack" ]; then
+            ack_cmd=$(manifest_row_fields "$pack" '명령 sha256' | head -n 1)
+            ack_probe=$(manifest_row_fields "$pack" '프로브 sha256' | head -n 1)
+            ack_entry=$(manifest_row_fields "$pack" '진입 sha256' | head -n 1)
+          else
+            ack_cmd=$(apply_probe_sha "$(apply_unquote "$(MANIFEST="$prev" manifest_field '요소' '적용 지점')")")
+            ack_probe=$(apply_probe_sha "$(apply_unquote "$(MANIFEST="$prev" manifest_field '요소' '적용 프로브')")")
+            ack_entry=''
+          fi
+          ack_np=$(awk -F '\t' '$5 == "apply-probe" { print $4 }' "$VS_SETS")
+          [ -z "$ack_np" ] || ack_probe=$(apply_probe_sha "$ack_np")
+          [ "$(manifest_row_fields "$sv" '명령 sha256' | head -n 1)" = "$ack_cmd" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 명령 sha256 이 원천의 적용 지점과 다릅니다"
+          [ "$(manifest_row_fields "$sv" '프로브 sha256' | head -n 1)" = "$ack_probe" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 프로브 sha256 이 점검해야 할 프로브와 다릅니다"
+          ack_got=$(manifest_row_fields "$sv" '진입 sha256' | head -n 1)
+          ack_appr=$(rk_asked_answer '5c 점검 승인 진입')
+          if [ -n "$ack_entry" ] && [ "$ack_got" = "$ack_entry" ]; then :
+          elif [ "$(rk_asked_answer '5c 점검 승인')" = '점검 다시 돌려 넘기기' ] && rk_hex64 "$ack_appr" && [ "$ack_got" = "$ack_appr" ]; then :
+          else
+            why="${why:+$why; }좌석의 --set 런:$sk 의 진입 sha256 이 원천의 진입도 5c 점검 승인으로 넘긴 진입도 아닙니다"
+          fi
+          [ "$(manifest_row_fields "$sv" '대상' | head -n 1)" = "$(rk_check_alias "$prev")" ] \
+            || why="${why:+$why; }좌석의 --set 런:$sk 의 대상이 점검할 대상 $(rk_check_alias "$prev") 이 아닙니다"
+        fi
         sq="5c 점검${sal:+ $sal}"
         [ "$(rk_asked_answer "$sq")" = "$sv" ] || why="${why:+$why; }$srsc:$sk 의 확정값이 $sq 답과 다릅니다"
       elif [ "$sk" = "apply-probe-codes" ] && [ -n "$(rk_asked_answer "$sq")" ]; then
@@ -5075,6 +5587,28 @@ EOF
     [ "$(MANIFEST="$prev" manifest_rekick_rows)" = "$(MANIFEST="$draft" manifest_rekick_rows)" ] \
       || why="재킥오프 동의 행이 원천과 다릅니다"
     vs_check 동의 "$why"
+
+    # 3c — the texts render-manifest fixes on the seat's link, built again here
+    # by the same function, and the draft put through the plan's shape check
+    # always and the driver's manifest check when it adopts nothing, so a seat
+    # draft that did not come from render-manifest is not taken. An adopting
+    # draft goes through that same manifest check in the adoption check (13),
+    # so a failure there is reported once, as `입양`, and a `--no-adopt` draft
+    # is still the way out.
+    local dplan dsplit
+    why=""
+    [ "$(MANIFEST="$draft" manifest_field '실행 계획' '승인 문면')" = "좌석 재킥오프" ] \
+      || why="${why:+$why; }승인 문면이 좌석 재킥오프 가 아닙니다"
+    [ "$D_CONFIRM" = "$(rk_seat_confirm_text "$pid")" ] \
+      || why="${why:+$why; }사용자 확인 문면이 좌석의 고정 문면과 다릅니다"
+    dplan=$(MANIFEST="$draft" manifest_plan_json)
+    if MANIFEST="$draft" manifest_split_run; then dsplit=true; else dsplit=false; fi
+    rk_plan_shape "$dplan" "$dsplit" || why="${why:+$why; }초안의 실행 계획이 모양 검사를 통과하지 않습니다"
+    if [ -z "$(MANIFEST="$draft" manifest_adoption_rows)$(MANIFEST="$draft" manifest_merge_adoption_rows)" ]; then
+      rk_check_manifest "$draft" \
+        || why="${why:+$why; }초안이 드라이버의 매니페스트 검사를 통과하지 않습니다 — $(sed -n 's/^.*\[run\]\[stop\] //p' "$RK_TMP/check.err" | tail -n 1)"
+    fi
+    vs_check 좌석고정 "$why"
   fi
 
   # 4 — the base binding.
@@ -5147,10 +5681,22 @@ EOF
   done <<EOF
 $(awk -F '\t' '(index($1, "원천승인 ") == 1 || index($1, "원천중단 ") == 1) && !s[$1]++ { print $1 }' "$RK_ASKED")
 EOF
+  # The budget end with nothing moved (judge's `진전없음` wait, key
+  # `진전 없음`) opens the successor only on 「후속 런 열기」.
+  if rk_judge_asked '진전 없음'; then
+    [ "$(rk_asked_answer '진전 없음')" = "후속 런 열기" ] \
+      || why="${why:+$why; }진전 없음 의 답이 「후속 런 열기」 가 아닙니다"
+  fi
+  # A check whose entry script moved runs on the new entry only on a person's
+  # 「점검 다시 돌려 넘기기」 under `5c 점검 승인`.
+  if rk_judge_asked '5c 점검 승인'; then
+    [ "$(rk_asked_answer '5c 점검 승인')" = "점검 다시 돌려 넘기기" ] \
+      || why="${why:+$why; }5c 점검 승인 의 답이 「점검 다시 돌려 넘기기」 가 아닙니다"
+  fi
   vs_check 원천기록 "$why"
 
   # 4d — a cause wait of a continued void run (`원인해소 <기록 이름>`,
-  # `원인해소 세그먼트 <키>`) lets the successor run open only on
+  # `원인해소 세그먼트 <키>`, `원인해소 원인 미상`) lets the successor run open only on
   # 「원인이 풀렸음 — 새 런 열기」: judge counts the key as resolved whatever
   # its answer, so 「후속 런을 열지 않음」, or any other answer, is refused here.
   why=""
@@ -5167,7 +5713,7 @@ EOF
   # 5 — every answer stands verbatim in the confirmation text.
   local qk qa
   why=""
-  while IFS="$TAB" read -r qk qa; do
+  while IFS="$TAB" read -r qk qa || [ -n "$qk" ]; do
     [ -n "$qk" ] || continue
     case "$D_CONFIRM" in *"$qa"*) ;; *) why="${why:+$why; }$qk 의 답이 사용자 확인 문면에 없습니다" ;; esac
   done < "$RK_ASKED"
@@ -5193,11 +5739,12 @@ EOF
   # shape it chose, read with the trailing ` ← 기본값` mark taken off as
   # `rk_clause_answer_label` takes it off and up to ` · 변경 범위 `: the changed
   # files follow the shape in the command and are no part of the row's `형태`.
+  # The 「외부 쓰기 — <형태>」 answer covers the row of that shape the same way.
   local prows a5p a5q a77 tail la_key a5x pshape
   prows=$( { MANIFEST="$prev" rk_shape_rows; MANIFEST="$prev" manifest_autoadopt_rows_anywhere; MANIFEST="$prev" manifest_label_ack_rows; } )
   a5p=$(awk -F '\t' '$1 == "5p" { print substr($0, 4) }' "$RK_ASKED")
   a5q=$(awk -F '\t' '$1 == "5q" { print substr($0, 4) }' "$RK_ASKED")
-  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) { v = substr(a, length(p) + 1); i = index(v, " · 변경 범위 "); print (i > 0 ? substr(v, 1, i - 1) : v) } }' "$RK_ASKED")
+  a5x=$(awk -F '\t' 'index($1, "5x ") == 1 { a = substr($0, length($1) + 2); m = " ← 기본값"; if (length(a) > length(m) && substr(a, length(a) - length(m) + 1) == m) a = substr(a, 1, length(a) - length(m)); p = "사전 인가 행 추가 — "; if (index(a, p) == 1) { v = substr(a, length(p) + 1); i = index(v, " · 변경 범위 "); print (i > 0 ? substr(v, 1, i - 1) : v) } q = "외부 쓰기 — "; if (index(a, q) == 1) print substr(a, length(q) + 1) }' "$RK_ASKED")
   a77=$(awk -F '\t' '$1 == "7.7 자동채택" { print substr($0, length($1) + 2) }' "$RK_ASKED")
   why=""
   while IFS= read -r row; do
@@ -5494,7 +6041,8 @@ EOF
   # candidate with one of its two labels and the row stands exactly where the
   # answer took it — `이어받기 — …` and `다시 하기 — …`, or for a candidate
   # carrying `미입양=PR들여오기` `이어받기 — …` and `그대로 두기 — …`, a redo
-  # answer refused; the seat asked nothing and wrote a subset of the candidates.
+  # answer refused; the seat asked no adoption question and wrote a subset of
+  # the candidates.
   local arows ain aout cands akey arow cline cb cw cn ch aans take redo
   why=""
   arows=$(MANIFEST="$draft" manifest_adoption_rows)
@@ -5739,7 +6287,7 @@ rk_adopt() {
 }
 
 # ---------------------------------------------------------------------------
-# mark-urgent — the one mode that writes: a run's urgency marker.
+# mark-urgent — writes a running run's urgency marker.
 # ---------------------------------------------------------------------------
 # rk_mark_say <판정> <id> [<고지>...] — the verdict line and its notice lines.
 rk_mark_say() {
@@ -5803,6 +6351,7 @@ case "$RK_MODE" in
   detect)           rk_detect ;;
   await)            rk_await ;;
   judge)            rk_judge ;;
+  stub-basis)       rk_stub_basis ;;
   hold)             rk_hold ;;
   verify)           rk_verify ;;
   graph)            rk_graph ;;

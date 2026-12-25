@@ -2208,8 +2208,17 @@ pd_case "처분 — 필드 없이 문면이 런 보고서에서 읽는 행은 �
   '- `종료 절` | id=C1 | 문면=남김 목록을 런 보고서에서 읽는다'
 pd_case "처분 — 처분 없는 행은 거부된다" "행에 처분이 없습니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다'
-pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」 가운데 하나입니다" \
+pd_case "처분 — 어휘 밖의 근거 처분은 거부된다" "「근거 처분」 값은 「사람 확인」·「런 안 사실」·「CI 결과」·「외부 조회」·「외부 쓰기」 가운데 하나입니다" \
   '- `종료 절` | id=C1 | 문면=PR 이 열렸다 | 근거 처분=나중에'
+# `외부 조회` needs nothing else; `외부 쓰기` needs a `사전 인가` row whose shape
+# names one of the two write adapters.
+pd_case "처분 — 근거 처분=외부 조회 는 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=티켓이 닫혔다 | 근거 처분=외부 조회'
+pd_case "처분 — 쓰기 사전 인가 행 없는 근거 처분=외부 쓰기 는 거부된다" "「형태=쓰기 clickup-comment …」 나 「형태=쓰기 clickup-status …」 인 「사전 인가」 행이 없습니다" \
+  '- `종료 절` | id=C1 | 문면=티켓에 인계 코멘트가 있다 | 근거 처분=외부 쓰기'
+pd_case "처분 — 쓰기 사전 인가 행이 있는 근거 처분=외부 쓰기 는 통과한다" 통과 \
+  '- `종료 절` | id=C1 | 문면=티켓에 인계 코멘트가 있다 | 근거 처분=외부 쓰기' \
+  '- `사전 인가` | 형태=쓰기 clickup-comment T2 | 사유=인계 코멘트 게시'
 # `CI 결과` — one target with a remote slug and the check names as GitHub prints
 # them, read from the row's own bytes.
 pd_ci='- `종료 절` | id=C1 | 문면=CI 시험이 통과한다 | 근거 처분=CI 결과'
@@ -2768,6 +2777,35 @@ done
 check "형식이 틀린 마감에서 past_deadline 은 참이다 (닫힌 쪽으로 실패)" "$(dl_pd 2026-10-02T09:00:00 $((DL_TRUE - 3600)) UTC)" "지남"
 check "모양만 맞는 마감에서 past_deadline 은 참이다 (닫힌 쪽으로 실패)" "$(dl_pd 2026-10-02T24:00:00+09:00 $((DL_TRUE - 3600)) UTC)" "지남"
 check "「없음」 마감에서 past_deadline 은 거짓이다" "$(dl_pd 없음 $((DL_TRUE + 3600)) UTC)" "남음"
+
+# 집행하는 마감은 매니페스트의 마감에 기동을 기다린 시간을 더한 시각이고, 그 시간은 런
+# 디렉터리의 기동 기록이 싣는다. 기록이 있는데 읽히지 않으면 마감이 깨진 것과 같이
+# 다룬다.
+DL_RD="$WORK/dl-launch-run"; mkdir -p "$DL_RD"
+dl_rd_save="${RUN_DIR:-}"
+dl_launch() {   # dl_launch <shift_s>
+  printf 'schema=cc-run-launch v1\nauthorized_at=2026-10-02T00:00:00Z\nlaunched_at=2026-10-02T01:00:00Z\nshift_s=%s\nclass=무인\n' \
+    "$1" > "$DL_RD/launch"
+}
+RUN_DIR="$DL_RD"
+dl_set 2026-10-02T18:00:00+09:00
+check "기동 기록이 없는 런의 마감은 매니페스트의 마감이다" "$(deadline_epoch 2>/dev/null)" "$DL_TRUE"
+dl_launch 3600
+check "기동 기록이 있으면 기다린 시간만큼 마감이 밀린다" "$(deadline_epoch 2>/dev/null)" "$((DL_TRUE + 3600))"
+check "past_deadline 은 밀린 마감의 1초 전에 거짓이다" "$(dl_pd 2026-10-02T09:00:00Z $((DL_TRUE + 3599)) UTC)" "남음"
+check "past_deadline 은 밀린 마감에 참이다" "$(dl_pd 2026-10-02T09:00:00Z $((DL_TRUE + 3600)) UTC)" "지남"
+dl_launch 오래
+check "기동 기록이 읽히지 않으면 epoch 0 이다" "$(deadline_epoch 2>/dev/null)" "0"
+dl_warn=$(deadline_epoch 2>&1 >/dev/null)
+case "$dl_warn" in
+  *'벽시계 마감을 시각으로 읽지 못했습니다'*) bad "벽시계 마감" "읽히지 않는 기동 기록을 매니페스트의 마감 탓으로 경고했다: $dl_warn" ;;
+  *"기동 기록을 읽지 못했습니다 ($DL_RD/launch)"*) ok "기동 기록이 읽히지 않으면 그 파일을 대는 경고를 남긴다" ;;
+  *) bad "벽시계 마감" "읽히지 않는 기동 기록을 경고 없이 넘겼다: $dl_warn" ;;
+esac
+dl_launch 3600
+dl_set 없음
+check "「없음」 마감은 기동 기록이 있어도 빈 값이다" "$(deadline_epoch 2>/dev/null)" ""
+RUN_DIR="$dl_rd_save"
 write_manifest "$MF"; MANIFEST_MEMO_PATH=""; MANIFEST_MEMO=""
 
 # 2 — append 형식이 없으므로 둘째 인가 블록은 잔재가 아니라 변조다.
@@ -3123,6 +3161,21 @@ if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q 'GH_STDERR'; then
   ok "머지 게이트의 park 사유가 캡처한 stderr 를 싣는다"
 else
   bad "merge_gate" "원인을 버리고 park 한다"
+fi
+# 화면 슬라이스는 머지 직전에 제 화면만의 승인 술어를 다시 읽고, 풀렸으면
+# 머지하지 않고 `시각 승인 풀림` 으로 park 한다.
+if sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q -F 'visual_approval_why "$seg"' \
+   && sed -n '/^merge_gate()/,/^}/p' "$DRIVER" | grep_all_q '"시각 승인 풀림"'; then
+  ok "머지 게이트가 화면 슬라이스의 승인을 다시 읽고 풀렸으면 시각 승인 풀림 으로 park 한다"
+else
+  bad "merge_gate" "화면 슬라이스의 승인을 머지 직전에 다시 읽지 않는다"
+fi
+# 착수 검사도 슬라이스 id 를 넘겨 그 슬라이스의 화면만으로 술어를 읽는다.
+if grep -qF 'visual_approval_why "$seg"' "$DRIVER" \
+   && sed -n '/^visual_approval_why()/,/^}/p' "$DRIVER" | grep_all_q 'visual_slice_screens'; then
+  ok "visual_approval_why 가 슬라이스의 화면 목록으로 술어를 읽는다"
+else
+  bad "visual_approval_why" "슬라이스의 화면 목록을 넘기지 않는다"
 fi
 # 술어는 세그먼트의 레포에서 평가돼야 한다. 홈에서 평가하면 홈이 아닌 레포의
 # 모든 세그먼트가 만들어진 적 없는 브랜치를 조회당해 공허한 성공으로 떨어진다.
@@ -6064,7 +6117,7 @@ fi
 # 그 두 경로 중 하나가 EXIT 경로다. 순회 꼬리 하나만 있던 동안은 die·신호·예산으로
 # 끝난 런이 `done` 파일을 쓰고도 아침 리포트에는 한 글자도 넘기지 못했다 — 무언가
 # 잘못된 밤에만 잔여가 사라졌다.
-if grep -qF "trap 'run_end_record || true; report_run_residual || true' EXIT" "$DRIVER"; then
+if grep -qF "trap 'run_end_record || true; report_run_residual || true; run_direct_unmark || true' EXIT" "$DRIVER"; then
   ok "드라이버가 종료 잔여 보고를 EXIT 경로에 건다"
 else
   bad "종료 잔여" "EXIT 경로에 보고가 걸려 있지 않다 — 순회 꼬리에 닿지 못한 런의 잔여는 아침에 도달하지 않는다"
@@ -6725,6 +6778,81 @@ case "$pf_rc:$pf_last" in
   *) bad "사전 점검 (처분)" "거부는 됐으나 다른 이유였다 (rc=$pf_rc): $pf_last" ;;
 esac
 check "사전 점검 — 처분 거부가 실행 디렉터리와 원장을 만들지 않는다" "$(pf_nothing_made)" "없음"
+# 기동 기록과 드라이버 자신의 실행 표지. 앞은 런 디렉터리를 만든 호출만 쓰고, 뒤는 도는
+# 동안만 있다. 드라이버를 인가 기록이 없는 픽스처 레포에서 돌린다 — 두 자리를 모두 지난
+# 뒤 인가 검사에서 멈추므로 스테이지는 하나도 뜨지 않는다.
+DM_ST="$WORK/direct-state"; DM_PACE="$WORK/direct-pace"; DM_ERR="$WORK/direct.err"
+DM_MF="$WORK/direct.plan.md"; DM_RID=20260825-deadbeef
+( MF_REPO="$NRPF"; MF_CG="$NRPF_CG"; HERE="$NRPF"; write_manifest "$DM_MF" "" "" "main" "" "" "커밋" )
+dm_run() {   # dm_run [이름=값…] — 그 환경을 더해 드라이버를 돌리고 멈춘 까닭을 찍는다
+  ( cd "$NRPF" && env -i PATH="$SANITIZED_PATH" HOME="$PF_HOME" XDG_STATE_HOME="$DM_ST" FLEET_PACE_ROOT="$DM_PACE" \
+      CC_CMDS_ORCH_HOST_OS=Darwin CC_CMDS_DASHBOARD=off CC_CMDS_ATTENTION=off CC_CMDS_AUTOPILOT_NOTIFY=0 "$@" \
+      /usr/bin/env bash "$DRIVER" --manifest "$DM_MF" ) >/dev/null 2>"$DM_ERR"
+  if grep -qF '인가 기록이 없습니다' "$DM_ERR"; then printf 인가없음; else tail -1 "$DM_ERR"; fi
+}
+dm_busy() { ls "$DM_PACE/busy" 2>/dev/null | paste -sd' ' -; }
+dm_why=$(dm_run)
+check "기동 기록 — 런 디렉터리를 만든 드라이버가 기록을 쓴다" \
+  "$dm_why/$(sed -n '1p;4p;5p' "$DM_ST/cc-cmds/run/$DM_RID/launch" 2>/dev/null | paste -sd'|' -)" \
+  "인가없음/schema=cc-run-launch v1|shift_s=0|class=사람"
+check "실행 표지 — 드라이버가 끝나면 자기 표지를 남기지 않는다" \
+  "$( [ -d "$DM_PACE/busy" ] && printf 자리있음 || printf 자리없음 )/$(dm_busy)" "자리있음/"
+rm -rf "$DM_ST"; mkdir -p "$DM_ST/cc-cmds/run/$DM_RID"
+dm_why=$(dm_run)
+check "기동 기록 — 이미 있던 런 디렉터리에는 쓰지 않는다" \
+  "$dm_why/$( [ -e "$DM_ST/cc-cmds/run/$DM_RID/launch" ] && printf 있음 || printf 없음 )" "인가없음/없음"
+# 기동 값을 넘겨받았는데 기록이 없는 런은 그 사실을 경고로 남긴다. 부류가 `없음` 이거나 다른
+# 런의 값이면 기록이 없는 것이 맞으므로 경고하지 않는다.
+dm_warned() { grep -qF '기동 값을 넘겨받았는데 이 런에 기동 기록이 없습니다' "$DM_ERR" && printf 경고 || printf 조용; }
+dm_why=$(dm_run CC_RUN_LAUNCH_RUN_ID="$DM_RID" CC_RUN_LAUNCH_CLASS=무인)
+check "기동 기록 — 기동 값을 넘겨받은 런에 기록이 없으면 경고한다" "$dm_why/$(dm_warned)" "인가없음/경고"
+dm_why=$(dm_run CC_RUN_LAUNCH_RUN_ID="$DM_RID" CC_RUN_LAUNCH_CLASS=없음)
+check "기동 기록 — 부류가 없음 인 런은 경고하지 않는다" "$dm_why/$(dm_warned)" "인가없음/조용"
+dm_why=$(dm_run CC_RUN_LAUNCH_RUN_ID=다른-런 CC_RUN_LAUNCH_CLASS=무인)
+check "기동 기록 — 다른 런의 기동 값은 경고하지 않는다" "$dm_why/$(dm_warned)" "인가없음/조용"
+# 고정 사본으로 넘어가는 드라이버. 런 디렉터리가 이미 있으므로 새 런이라는 답은 넘겨받은
+# 런 id 에서만 온다. 사본이 돈 것은 런 디렉터리에 남은 오케스트레이터 경로로 본다.
+dm_pinned() {   # 고정 사본이 있는 런 디렉터리를 새로 만든다
+  local rd="$DM_ST/cc-cmds/run/$DM_RID"
+  rm -rf "$DM_ST"; mkdir -p "$rd/plugin"
+  cp -R "$script_dir/.." "$rd/plugin/cc-cmds"
+  printf 'schema\t1\nplugin-dir\t%s\n' "$rd/plugin/cc-cmds" > "$rd/plugin-pin"
+}
+dm_copy_ran() {
+  case "$(sed -n '1p' "$DM_ST/cc-cmds/run/$DM_RID/orchestrator-dir" 2>/dev/null)" in
+    */"$DM_RID"/plugin/cc-cmds/orchestrator) printf 사본 ;;
+    *) printf 체크아웃 ;;
+  esac
+}
+dm_launch1() { sed -n '1p' "$DM_ST/cc-cmds/run/$DM_RID/launch" 2>/dev/null; }
+dm_pinned
+dm_why=$(dm_run CC_RUN_LAUNCH_FRESH="$DM_RID")
+check "기동 기록 — 새 런의 드라이버는 고정 사본으로 넘어간 뒤에도 기록을 쓴다" \
+  "$dm_why/$(dm_copy_ran)/$(dm_launch1)" "인가없음/사본/schema=cc-run-launch v1"
+dm_pinned
+dm_why=$(dm_run CC_RUN_LAUNCH_FRESH=다른-런)
+check "기동 기록 — 다른 런 id 로 넘어온 답으로는 고정 사본도 기록을 쓰지 않는다" \
+  "$dm_why/$(dm_copy_ran)/$(dm_launch1)" "인가없음/사본/"
+rm -rf "$DM_ST"
+# 표지를 쓰고 걷는 두 함수. 이 프로세스가 살아 있으므로 표지도 살아 있는 것으로 읽힌다.
+rm -rf "$DM_PACE"
+dm_unit() {   # dm_unit <함께 할 일> — 서브셸에서 표지를 쓰고, 그때의 자리를 본다
+  ( FLEET_PACE_ROOT="$DM_PACE"; RUN_ID="$DM_RID"; RUN_DIR="$DM_ST/cc-cmds/run/$DM_RID"; RUN_DIRECT_MARK=''
+    run_direct_mark
+    case "$1" in
+      셋째줄) sed -n '3p' "$DM_PACE/busy/_direct.$$" ;;
+      산것) cc_fleet_busy_is_live "$RUN_DIR" && printf 산다 || printf 죽었다 ;;
+      걷기) run_direct_unmark; dm_busy ;;
+    esac )
+}
+check "실행 표지 — _direct 표지의 셋째 줄은 런 id 다" "$(dm_unit 셋째줄)" "$DM_RID"
+check "실행 표지 — 그 런은 살아 있는 것으로 읽힌다" "$(dm_unit 산것)" "산다"
+rm -rf "$DM_PACE"
+mkdir -p "$DM_PACE/busy"; printf '다른 레인의 것\n' > "$DM_PACE/busy/main.1"
+check "실행 표지 — 걷을 때 자기 것만 지운다" "$(dm_unit 걷기)" "main.1"
+printf '%s\n%s\n%s\n' "$$" "$(TZ=UTC0 cc_proc_fingerprint "$$")" "$DM_RID" > "$DM_PACE/busy/main.1"
+check "실행 표지 — 함대의 산 표지가 이 런을 가리키면 하나 더 쓰지 않는다" \
+  "$(dm_unit 산것)/$(dm_busy)" "산다/main.1"
 # 소비 집합은 fetch **이후**의 원격 추적 ref 집합이다 — 소비 지점이 `base_fetch` 를
 # 먼저 부르고 그다음 `base_sha` 를 부른다. 킥오프가 fetch 이전의 것을 보면 수용 집합이
 # 진부분집합이 되어, 서버에는 있는데 이 클론이 아직 가져오지 않은 베이스 브랜치가

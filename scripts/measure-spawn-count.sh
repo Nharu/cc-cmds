@@ -132,7 +132,10 @@
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
 #                            inherited variable but PATH, HOME, TMPDIR, USER,
-#                            LOGNAME and SHELL is unset first.
+#                            LOGNAME and SHELL is unset first, and HOME is
+#                            set to the copy root's `home` before the rows
+#                            apply, so no setting file of the measuring
+#                            host's HOME reaches a count.
 #   fixture  VERB ARGS       prepares the copy root before the window opens:
 #                            `copy <dir> <dest>` copies `runs/<dir>`; `chain
 #                            <ledger> <run-id>` fills the `prev=@PREV@` chain;
@@ -260,7 +263,7 @@
 #   bash scripts/measure-spawn-count.sh --pipeline F    the `pipeline` count of one file
 #   bash scripts/measure-spawn-count.sh --calibrate     the six-process calibration
 #                                                      and the two pipeline lines
-#   bash scripts/measure-spawn-count.sh --cond          the six measuring conditions
+#   bash scripts/measure-spawn-count.sh --cond          the seven measuring conditions
 #   bash scripts/measure-spawn-count.sh --baseline      the baseline table on stdout
 #   bash scripts/measure-spawn-count.sh --reproduce     re-measure and compare with
 #                                                      baseline.tsv byte for byte
@@ -287,11 +290,11 @@ UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U2
 # Specs measured only when `--unit` names them: no bound, no baseline row and
 # no part of the `spec` condition. `U21-fifo` is one turn of `gate.sh wait` on
 # the observer's wake FIFO, the branch U21 leaves out; it waits the FIFO's
-# timeout on the wall clock, about thirty seconds a turn. Its `date` calls are
-# counted to find the turns: the gate's prelude makes four, `wait` one at its
-# start, the first turn two (its time and its heartbeat line), and every later
-# turn one, so the ninth less the eighth is the third turn's time less the
-# second's, one turn with no heartbeat line. `runs-control` is the run-count
+# timeout on the wall clock, about thirty seconds a turn. Its `ps` calls are
+# counted to find the turns: the gate's prelude makes one (the lost-dispatch
+# settle), and every turn makes one at its start, when it asks whether the
+# stage is still live; so the fourth less the third is the whole second turn,
+# one turn without the first turn's heartbeat line. `runs-control` is the run-count
 # twin's positive control: a script that runs `cat` once for each run its
 # session index lists, so its twin must count three more than its own
 # measurement — a twin that put its runs where no reader looks would count the
@@ -352,13 +355,33 @@ ORIG_PATH=$PATH
 # unit runs, and the watch loses nothing it needs: a stub runs in the unit's
 # scratch copy, never in the checkout. Everything else this tool runs, and the
 # unit's own PATH, keeps ORIG_PATH.
-STUB_REAL_PATH=""
+#
+# A VERSION MANAGER'S SHIMS ARE SKIPPED FIRST, by the directory name `shims`:
+# pyenv and goenv keep theirs in `<root>/shims`, asdf names its directory
+# `shims` too, and rbenv and jenv do the same. A shim such as pyenv's
+# `python3` is a bash script that hands over to the manager's `exec`, so a stub
+# that resolved to it counted the shim's and the manager's subshells as the
+# unit's: measured, U2 read more than its bound with pyenv's shims on PATH.
+# The name, not the manager or the shim's bytes,
+# decides, so every manager laid out this way is covered. STUB_FIRST_PATH
+# leaves out both kinds of directory and is asked first; a name found only
+# behind a shim falls back to STUB_REAL_PATH, so the stub still exists and the
+# unit still measures, and `script_stubs` below reports it as a condition.
+STUB_REAL_PATH="" STUB_FIRST_PATH=""
 _ifs=$IFS; IFS=:
 for _p in $ORIG_PATH; do
   case "$_p" in *.shim|*.shim/) continue ;; esac
   STUB_REAL_PATH="${STUB_REAL_PATH:+$STUB_REAL_PATH:}$_p"
+  case "$_p" in */shims|*/shims/|shims|shims/) continue ;; esac
+  STUB_FIRST_PATH="${STUB_FIRST_PATH:+$STUB_FIRST_PATH:}$_p"
 done
 IFS=$_ifs; unset _ifs _p
+
+# stub_real <name> — the absolute path a stub of <name> execs: found on
+# STUB_FIRST_PATH, else on STUB_REAL_PATH; fails when neither has it.
+stub_real() {
+  PATH=$STUB_FIRST_PATH type -P "$1" || PATH=$STUB_REAL_PATH type -P "$1"
+}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-measure-spawn.XXXXXX") || die2 "mktemp 실패"
 WORK=$(cd "$WORK" && pwd -P)
 # `CC_MEASURE_SPAWN_KEEP` keeps the scratch directory (copies, logs, outputs)
@@ -391,8 +414,57 @@ fixture_bytes() {
     done
 }
 
+# shebang_is_bash <first line> — whether a file whose first line this is runs
+# under bash: it starts with `#!`, and the interpreter's last path element is
+# `bash`, the interpreter being the first word, or, when that word's last path
+# element is `env`, the next word that does not start with `-`. Only bash reads
+# the `BASH_ENV` the units run with, so only a bash script is traced and adds
+# its own subshells to a count; a `sh` or `zsh` script does not.
+shebang_is_bash() {
+  local IFS=' 	' w
+  case "$1" in '#!'*) ;; *) return 1 ;; esac
+  set -f
+  set -- ${1#??}
+  set +f
+  [ "$#" -gt 0 ] || return 1
+  w=${1##*/}
+  if [ "$w" = env ]; then
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in -*) shift ;; *) break ;; esac
+    done
+    [ "$#" -gt 0 ] || return 1
+    w=${1##*/}
+  fi
+  [ "$w" = bash ]
+}
+
+# script_stubs — one `<name>=<path>` line for each name of `runs/spec/stubs`
+# whose `stub_real` path is a bash script (`shebang_is_bash`), sorted by name
+# in the C locale. The notifiers and `gh` are left out: `build_stubs` gives
+# them stubs that never exec a real binary, so what the host has under those
+# names cannot reach a count. The first line is read with the `read` builtin.
+# It runs outside every unit, so nothing it starts is counted.
+script_stubs() {
+  local n real line
+  while IFS= read -r n; do
+    case "$n" in ''|terminal-notifier|osascript|gh) continue ;; esac
+    real=$(stub_real "$n") || continue
+    line=
+    IFS= read -r -n 256 line < "$real" 2>/dev/null || [ -n "$line" ] || continue
+    shebang_is_bash "$line" || continue
+    printf '%s=%s\n' "$n" "$real"
+  done < "$SPECD/stubs" | LC_ALL=C sort -t= -k1,1
+}
+
+# THE SEVEN MEASURING CONDITIONS, one `cond <key> <value>` row each: `os` and
+# `bash`, the host; `stubs`, `spec` and `fixture`, digests of the stub list,
+# the unit specs and the fixtures; `u8-caller`, who U8's gate call runs as; and
+# `script-stubs`, the stub names whose real binary is a bash script (`script_stubs`,
+# comma-separated, `없음` when there is none), which the units' `BASH_ENV`
+# traces into the count.
 cond_rows() {
-  local u s bashv caller
+  local u s bashv caller l names=
   bashv=$("$REAL_BASH" -c 'printf %s "$BASH_VERSION"')
   s=$(for u in $UNITS; do cat "$SPECD/$u"; done | sha256)
   caller=dashboard
@@ -405,6 +477,28 @@ cond_rows() {
   printf 'cond\tspec\t%s\n' "$s"
   printf 'cond\tfixture\t%s\n' "$(fixture_bytes | sha256)"
   printf 'cond\tu8-caller\t%s\n' "$caller"
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    names="${names:+$names,}${l%%=*}"
+  done <<EOF
+$(script_stubs)
+EOF
+  printf 'cond\tscript-stubs\t%s\n' "${names:-없음}"
+}
+
+# warn_script_stubs — before a measurement, one stderr line naming each stub
+# whose real binary is a bash script, with its path: its count may differ from
+# the baseline's for that reason alone, not for a regression.
+warn_script_stubs() {
+  local l list=
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    list="${list:+$list, }$l"
+  done <<EOF
+$(script_stubs)
+EOF
+  [ -z "$list" ] ||
+    printf 'measure-spawn-count: 셸 스크립트로 잡힌 스텁 — %s — 셈이 기준선과 다를 수 있습니다\n' "$list" >&2
 }
 
 # ---------------------------------------------------------------------------
@@ -718,8 +812,9 @@ trap '[ -n "$__mscx_in" ] || { __mscx_in=1; [ -z "$CC_SPAWN_STUBS" ] || case $PA
 ENVEOF
 
 # build_stubs <dir> <log> <names-file> [<gh responses dir>] — one stub per
-# name that resolves on the original PATH less its `.shim` directories
-# (STUB_REAL_PATH, above). The notifiers always get a stub that
+# name that `stub_real` resolves: on the original PATH less its `.shim` and
+# `shims` directories, else less its `.shim` directories only (above). The
+# notifiers always get a stub that
 # does nothing, and `gh` a stub that answers from the fixture's responses; a
 # name the host does not have gets no stub, so `command -v` still says so.
 # Every stub begins with the same two lines: the ` self` mark when its pid is
@@ -740,7 +835,7 @@ build_stubs() {
       terminal-notifier|osascript)
         printf "$head"'echo "$$ exec %s ppid=$PPID$s" >> "%s"\nexit 0\n' "$n" "$log" > "$dir/$n" ;;
       sleep)
-        real=$(PATH=$STUB_REAL_PATH type -P sleep) || continue
+        real=$(stub_real sleep) || continue
         {
           printf "$head"
           printf 'if [ -n "${CC_SPAWN_SLEEP_CYCLE:-}" ] && [ "$*" = "$CC_SPAWN_SLEEP_CYCLE" ]; then\n'
@@ -760,13 +855,13 @@ build_stubs() {
           printf 'if [ -f "%s/gh.tsv" ]; then\n' "$resp"
           printf '  while IFS="\t" read -r k rc out; do\n'
           printf '    if [ "$k" = "$key" ]; then\n'
-          printf '      if [ -n "$out" ] && [ "$out" != - ]; then %s "%s/$out"; fi\n' "$(PATH=$STUB_REAL_PATH type -P cat)" "$resp"
+          printf '      if [ -n "$out" ] && [ "$out" != - ]; then %s "%s/$out"; fi\n' "$(stub_real cat)" "$resp"
           printf '      exit "$rc"\n    fi\n  done < "%s/gh.tsv"\nfi\n' "$resp"
           printf 'echo "$key" >> "%s.gh-miss"\n' "$log"
           printf 'echo "gh stub: no fixture response for: $key" >&2\nexit 1\n'
         } > "$dir/gh" ;;
       *)
-        real=$(PATH=$STUB_REAL_PATH type -P "$n") || continue
+        real=$(stub_real "$n") || continue
         printf "$head"'echo "$$ exec %s ppid=$PPID$s" >> "%s"\nCC_SPAWN_SELF=$$; export CC_SPAWN_SELF\nexec "%s" "$@"\n' \
           "$n" "$log" "$real" > "$dir/$n" ;;
     esac
@@ -1099,6 +1194,12 @@ run_once() {
   : > "$log"
   stubs="$log.stubs"
 
+  # HOME is the copy root's `home`, never the measuring host's: a setting file
+  # under the host's HOME (the host queue's `.config/cc-cmds/host-queue.conf`
+  # among them) moved a count between the host that set a bound and the host
+  # that judged it. A spec's own `env HOME` row still wins.
+  mkdir -p "$ROOT/home" || die2 "${U}: HOME 디렉터리를 만들지 못했습니다"
+  export HOME="$ROOT/home"
   for ((i = 0; i < n; i++)); do
     [ "${K[i]}" = env ] || continue
     if [ "${A[i]}" = @UNSET@ ]; then unset "${V[i]}"; else export "${V[i]}=$(subst "${A[i]}")"; fi
@@ -1553,6 +1654,10 @@ FP0=$(fixture_bytes all | sha256)
 check_fixture() {
   [ "$(fixture_bytes all | sha256)" = "$FP0" ] || die2 "측정 뒤 커밋된 픽스처가 바뀌었습니다"
 }
+
+case "$MODE" in
+  unit|attribute|attribution|calibrate|all|baseline|reproduce) warn_script_stubs ;;
+esac
 
 case "$MODE" in
   static) static_report ;;

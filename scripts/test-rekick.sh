@@ -777,6 +777,54 @@ check "3c: 완료 판정에는 승인 고지가 없다" "$(col "$OUT" 판정)/$(
 rm -f "$VSC"
 
 # ---------------------------------------------------------------------------
+# 3d. 호스트 선점 — 계보 밖 세션의 judge 는 --claim 이 맞을 때만 L14 를 비킨다
+# ---------------------------------------------------------------------------
+# The host's judgment session is not in the source's lineage: it passes L14 only
+# with the largest, unreleased claim on that source, written by the host for
+# that very session and held by a live process.
+mk_prev RKCL; fx_done
+CLD="$WORK/pace/successor/RKCL"; mkdir -p "$CLD"
+wait_holder >/dev/null 2>&1 & clpid=$!; FX_PIDS="$FX_PIDS$clpid "
+CLFP=$(LC_ALL=C ps -o lstart= -p "$clpid" | sed 's/[[:space:]]\{1,\}/ /g;s/^ //;s/ $//')
+# claim_file <n> <actor> <session> <pid> <fingerprint>
+claim_file() {
+  printf '행위자\t%s\n세션\t%s\npid\t%s\n지문\t%s\n시각\t2026-12-01T00:00:00Z\n' "$2" "$3" "$4" "$5" > "$CLD/claim.$1"
+}
+l14() { printf '%s\n' "$1" | awk -F'\t' '$1 == "금지선" && $2 == "L14" { n++ } END { print n + 0 }'; }
+claim_file 1 호스트 s-HOST "$clpid" "$CLFP"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE")
+check "3d: 계보 밖 세션은 --claim 없이 L14 다" "$(l14 "$out")" "1"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 맞는 호스트 선점이면 L14 가 없다" "$(l14 "$out")" "0"
+out=$(rk_as s-OTHER judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 선점의 세션이 이 세션이 아니면 L14 다" "$(l14 "$out")" "1"
+claim_file 1 좌석 s-HOST "$clpid" "$CLFP"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 행위자가 좌석인 선점은 L14 를 비키지 못한다" "$(l14 "$out")" "1"
+claim_file 1 호스트 s-HOST 999999 "$CLFP"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 보유 프로세스가 죽은 선점은 L14 다" "$(l14 "$out")" "1"
+claim_file 1 호스트 s-HOST "$clpid" "다른 지문"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 지문이 다른 선점(재사용된 pid)은 L14 다" "$(l14 "$out")" "1"
+claim_file 1 호스트 s-HOST "$clpid" "$CLFP"
+: > "$CLD/release.1"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 반납한 선점은 L14 다" "$(l14 "$out")" "1"
+rm -f "$CLD/release.1"
+claim_file 2 호스트 s-NEXT "$clpid" "$CLFP"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$CLD/claim.1")
+check "3d: 가장 큰 번호가 아닌 선점은 L14 다" "$(l14 "$out")" "1"
+rm -f "$CLD/claim.2"
+mkdir -p "$WORK/pace/successor/RKOTHER"; cp "$CLD/claim.1" "$WORK/pace/successor/RKOTHER/claim.1"
+out=$(rk_as s-HOST judge --prev RKCL --base "$BASE" --claim "$WORK/pace/successor/RKOTHER/claim.1")
+check "3d: 다른 원천 런 디렉터리의 선점은 L14 다" "$(l14 "$out")" "1"
+out=$(rk_as s-HOST detect --arg '' --claim "$CLD/claim.1"); rc=$?
+check "3d: --claim 은 judge 에만 쓴다 — 다른 모드는 2" "$rc/$out" "2/"
+has "3d: 그 거부 문면" "$(cat "$WORK/rk.err")" "--claim 은 judge 에만 씁니다"
+kill "$clpid" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
 # 4. 완료와 종료 절
 # ---------------------------------------------------------------------------
 P_EXTRA='- `종료 절` | id=C2 | 문면=둘째 절 | 근거 처분=런 안 사실' mk_prev RKC2; fx_done
@@ -1478,7 +1526,7 @@ for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
     "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-ar.md")" "0"
   # With no defaults file the real `--carry` offers no `빈칸` row and names the
   # key `다시 물음`; a draft frozen without 5c's answer would define only
-  # 불필요=0, so it is refused, as the seat's draft — which passes no `--set` — is.
+  # 불필요=0, so it is refused, as a seat's draft with no `--set 런:apply-probe-codes` is.
   "$BASH" "$KD" --carry "$VS_PREV" --kickoff-at "$KAT1" --expect-sha256 "$PMA" > "$WORK/carry-ar" 2>/dev/null
   check "7: 대응 행 $ac_v 원천의 실제 --carry 는 기본값 파일 없이 다시 물음을 낸다" \
     "$(awk -F'\t' '$3 == "apply-probe-codes" { print $1"|"$2"|"$4 }' "$WORK/carry-ar")" "이어받지 않음|런|다시 물음"
@@ -1799,6 +1847,10 @@ seat_end 마감
 P_GCUT=배포 seat_link RKMS RKMS1
 check "7: 적용이 대상별인 좌석 원천도 render-manifest --auto 가 1 이다" "$SL_RC/$SL_VS" "1/"
 has "7: 그 거절은 점검이 없는 대상을 모두 든다" "$(cat "$WORK/sl.rerr")" "필요합니다 — 행이 없는 대상: rk, web"
+P_GCUT=배포 seat_link RKMS RKMS2 --check-draft
+check "7: 적용이 대상별인 좌석 원천은 --check-draft 도 1 이다" "$SL_RC/$SL_VS" "1/"
+has "7: 그 --check-draft 거절도 점검이 없는 대상을 모두 든다" "$(cat "$WORK/sl.rerr")" "필요합니다 — 행이 없는 대상: rk, web"
+hasnt "7: 그 --check-draft 거절은 점검 대상을 내지 않는다" "$(cat "$WORK/sl.rerr")" "점검 대상"
 VS_PREV="$PM"; VS_PMSHA="$PMSHA"; VS_PGSHA="$PGSHA"
 
 # (h) The label acknowledgement rows are carried in the place the shape rows
