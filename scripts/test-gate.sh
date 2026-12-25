@@ -52147,7 +52147,7 @@ case "$msg" in
 esac
 
 se_new '5e 열린 승인'
-printf -- '- `승인` | 승인 id=J1 | 상태=대기 | 절단점=판단 | 막는 세그먼트=SE | prev=x\n' >> "$SA_LEDGER"
+printf -- '- `승인` | 승인 id=J1 | 상태=대기 | 절단점=판단 | 유도 절단점=- | 막는 세그먼트=SE | prev=x\n' >> "$SA_LEDGER"
 sd_end --cause 포기 --by-fleet
 check "5e: 함대 닫기는 열린 승인이 있는 런을 거절하고 아무것도 쓰지 않는다" "$(se_state)" "3/0/없음"
 case "$msg" in
