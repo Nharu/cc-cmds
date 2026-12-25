@@ -56516,7 +56516,7 @@ check "56: 프레임 종류 — id 를 담은 줄이 없으면 none 이다" "$(b
 
 # ---------------------------------------------------------------------------
 # 57. 판본 고정 — 새 런은 사본으로 hop 한다
-# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다, 57M: 고정은 소스의 origin URL 을 적는다, 57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다, 57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다, 57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다, 57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다, 57M: 공유 설정이 전송 명령을 정하면 그것을 실행하지 않고 fetch 실패로 보류한다, 57M: 파일이 빠진 사본은 사본 실패로 보류하고 발행하지 않는다, 57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다, 57M: 이미 무언가 있는 번호는 건너뛰고 그것을 건드리지 않는다, 57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다, 57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다, 57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다, 57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다 ---
+# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다, 57A: accept-view 의 집행 마감은 기동 기록이 적은 대기만큼 늦다, 57M: 집행 마감을 다르게 읽는 후보는 해석 달라짐으로 보류한다, 57M: 런을 연 호출이 새 세대로 이동해도 기동 기록이 남는다, 57M: 고정은 소스의 origin URL 을 적는다, 57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다, 57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다, 57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다, 57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다, 57M: 공유 설정이 전송 명령을 정하면 그것을 실행하지 않고 fetch 실패로 보류한다, 57M: 파일이 빠진 사본은 사본 실패로 보류하고 발행하지 않는다, 57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다, 57M: 이미 무언가 있는 번호는 건너뛰고 그것을 건드리지 않는다, 57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다, 57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다, 57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다, 57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다 ---
 #
 # 고정은 프리앰블의 씨앗 `CC_GATE_PIN_DISABLE=1` 로 이 스위트 전체에서 꺼져 있고,
 # 이 절만 그것을 벗긴다. 그래서 여기의 게이트 호출은 전부 자기 헬퍼를 지나며,
@@ -57107,6 +57107,17 @@ check "57A: accept-view 의 몸 줄이 정렬되어 있다" \
   "$(printf '%s\n' "$p57a_out" | sed '1d' | LC_ALL=C sort -c 2>/dev/null && printf yes || printf no)" "yes"
 check "57A: accept-view 는 원장을 바꾸지 않는다" "$(shasum -a 256 < "$P57_LEDGER")" "$p57a_bytes"
 check "57A: accept-view 는 런 디렉터리를 바꾸지 않는다" "$( cd "$P57_RD" && find . | LC_ALL=C sort )" "$p57a_ls"
+# 집행 마감은 매니페스트의 마감에 기동 기록이 적은 대기를 더한 시각이다. 필드 문면만 비교하면
+# 기동 기록을 다르게 읽는 두 사본이 같게 보인다.
+p57a_end() {  # p57a_end <shift_s> — 그 대기를 적은 기동 기록 아래의 집행 마감
+  printf 'schema=cc-run-launch v1\nauthorized_at=2026-01-01T00:00:00Z\nlaunched_at=2026-01-01T00:00:00Z\nshift_s=%s\nclass=무인\n' \
+    "$1" > "$P57_RD/launch"
+  p57_gate accept-view --manifest "$P57_MAN"
+  sed -n "s/^런\.집행 마감$(printf '\t')시각 \([0-9][0-9]*\)$/\1/p" "$WORK/last-output.txt"
+}
+p57a_e0=$(p57a_end 0); p57a_e1=$(p57a_end 10000)
+check "57A: accept-view 의 집행 마감은 기동 기록이 적은 대기만큼 늦다" \
+  "$( [ -n "$p57a_e0" ] && [ -n "$p57a_e1" ] && printf '%s' "$((p57a_e1 - p57a_e0))" || printf 없음 )" "10000"
 
 # (18) 버전 이동 종단 — 릴리스 탐색, 수용, 발행, 착지, 되돌림 ---------------------------------
 # 픽스처 원격(bare)과 그것을 origin 으로 둔 메인 체크아웃, 릴리스를 올리는 두 번째 클론을
@@ -57580,6 +57591,10 @@ p57m_bump 99.0.3
 p57m_o=$(p57m_held 'printf "새 키\t값\n" >> "$2"')
 check "57M: 런을 다르게 읽는 후보는 해석 달라짐 행 하나를 남기고 옮기지 않는다" \
   "$(p57m_hops "$p57m_o")|$(p57m_rows 99.0.3)|$(p57m_gen generation)" "0|1|해석 달라짐|새 키|2"
+p57m_bump 99.0.4
+p57m_o=$(p57m_held 'sed "s/^런\.집행 마감.*/런.집행 마감$(printf "\t")시각 1/" "$2" > "$2.n" && mv "$2.n" "$2"')
+check "57M: 집행 마감을 다르게 읽는 후보는 해석 달라짐으로 보류한다" \
+  "$(p57m_hops "$p57m_o")|$(p57m_rows 99.0.4)|$(p57m_gen generation)" "0|1|해석 달라짐|런.집행 마감|2"
 
 # 릴리스 커밋이 아닌 커밋이 plugin.json 의 버전을 올려도 후보는 마지막 릴리스 커밋이다.
 P57M_R3=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
@@ -57588,17 +57603,18 @@ p57m_g "$P57M_P" commit -qam "fix: 버전을 손으로 올린다" -m "chore(rele
 p57m_g "$P57M_P" push -q origin master
 check "57M: 릴리스 제목이 아닌 커밋이 바꾼 버전은 후보가 되지 않는다" \
   "$( [ "$(cd "$P57M_O" && git rev-parse master 2>/dev/null)" != "$P57M_R3" ] && printf 앞섬 || printf 같음 )|$(p57m_src "$P57M_G2" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" \
-  "앞섬|있음|$P57M_R3|99.0.3"
+  "앞섬|있음|$P57M_R3|99.0.4"
 
 # 진짜 게이트 호출로 경계를 지난다 — 대역 없이 옮겨 타고, 다음 호출이 새 사본에서 돈다. 새 릴리스의
-# gate.sh 는 첫머리에서 자기 경로를 적는다. 교대 행위는 낡은 다이제스트로 불러, 옮기고 난 뒤
+# gate.sh 는 첫머리에서 자기 경로와, 동사와 함께 받은 「런을 연 호출」 표시를 적는다. 교대 행위는 낡은 다이제스트로 불러, 옮기고 난 뒤
 # 다이제스트 검사에서 멈추므로 교대 세션은 뜨지 않는다.
 p57m_mark="$P57M/mark"
 p57m_gs="$P57M_P/plugins/cc-cmds/orchestrator/gate.sh"
 { sed -n '1p' "$p57m_gs"
-  printf '%s\n' '[ -z "${P57M_MARK:-}" ] || printf "%s\n" "$0" >> "$P57M_MARK"'
+  printf '%s\n' '[ -z "${P57M_MARK:-}" ] || printf "%s\n" "$0" >> "$P57M_MARK"' \
+    '[ -z "${P57M_MARK:-}" ] || printf "%s %s\n" "${1:--}" "${CC_RUN_LAUNCH_FRESH:--}" >> "$P57M_MARK.fresh"'
   sed '1d' "$p57m_gs"; } > "$p57m_gs.new" && cat "$p57m_gs.new" > "$p57m_gs" && rm -f "$p57m_gs.new"
-p57m_bump 99.0.4
+p57m_bump 99.0.5
 p57m_gate() {  # p57m_gate <게이트 인자…> — 고정도 릴리스 탐색도 켠 호출
   local out
   out=$( cd "$WT" || exit 1
@@ -57620,17 +57636,35 @@ FX_RUN_DIR="$p57m_fxd"
 p57m_shift
 check "57M: 산 스테이지가 있으면 경계에서도 옮기지 않는다" \
   "$rc|$(p57m_gen generation)|$(p57m_state result)|$(p57m_state reason)|$(p57m_state candidate-version)|$( [ -e "$P57_RD/plugin.g4" ] && printf 사본 || printf 없음 )" \
-  "4|2|보류|산 실행|99.0.4|없음"
+  "4|2|보류|산 실행|99.0.5|없음"
 kill "$FX_LAST_PID" 2>/dev/null || true
 rm -f "$P57_RD/S57M.pid" "$P57_RD/S57M.start"
 p57m_shift
 check "57M: 스테이지가 끝난 다음 경계의 교대 행위가 새 세대로 옮긴다" \
-  "$rc|$(p57m_gen generation)|$(p57m_gen version)" "4|4|99.0.4"
+  "$rc|$(p57m_gen generation)|$(p57m_gen version)" "4|4|99.0.5"
 rm -f "$p57m_mark"
 p57m_gate snapshot --manifest "$P57_MAN"
 check "57M: 옮긴 뒤의 snapshot 은 새 사본에서 돌고 착지해 있다" \
   "$rc|$(p57_fold "$(tail -n 1 "$p57m_mark" 2>/dev/null)")|$(cat "$P57_RD/settings-generation" 2>/dev/null)|$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -F '결과=이동' | grep -c -F '세대=4 ' || true)" \
   "0|$(p57_fold "$P57_RD/plugin.g4/cc-cmds/orchestrator/gate.sh")|4|1"
+
+# 런을 연 호출이 고정 사본으로 옮겨 탄 뒤 곧바로 새 세대로 이동하는 경우. 여는 호출은 자기 표시를
+# 환경으로 사본에 넘기므로, 지금 세대의 게이트를 그 표시와 함께 직접 부른다. 이동한 사본이 기동
+# 기록을 쓰고, 두 사본의 판독과 설정 시험은 그 표시를 받지 않는다.
+p57m_bump 99.0.6
+rm -f "$P57_RD/launch" "$p57m_mark.fresh"
+p57m_o=$( cd "$WT" || exit 1
+          unset CC_GATE_PIN_DISABLE CC_GATE_PIN_SYNC_DISABLE
+          unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID
+          export P57M_MARK="$p57m_mark" CC_RUN_LAUNCH_FRESH=R57M XDG_STATE_HOME="$P57_STATE"
+          bash "$P57_RD/plugin.g4/cc-cmds/orchestrator/gate.sh" act --manifest "$P57_MAN" --kind router-shift \
+            --target infra --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest 0-0 --rationale x \
+            -- 상한 -p "/cc-cmds:autopilot-router-shift $P57_MAN" 2>&1 ); rc=$?
+printf '%s' "$p57m_o" > "$WORK/last-output.txt"
+check "57M: 런을 연 호출이 새 세대로 이동해도 기동 기록이 남는다" \
+  "$rc|$(p57m_gen generation)|$(sed -n '1p' "$P57_RD/launch" 2>/dev/null)" "4|5|schema=cc-run-launch v1"
+check "57M: 런을 연 호출이라는 표시는 이동한 사본까지만 가고 판독과 설정 시험에는 가지 않는다" \
+  "$(LC_ALL=C sort "$p57m_mark.fresh" 2>/dev/null | uniq | tr '\n' '|')" "accept-view -|act R57M|settings-trial -|"
 
 # ---------------------------------------------------------------------------
 # 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다

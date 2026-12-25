@@ -26872,6 +26872,10 @@ gate_accept_view_lines() {
     manifest_field_into v '인가' "$k"
     gate_av_line "매니페스트.$k" "${v:--}"
   done
+  # The deadline the run is held to is the manifest's plus the wait its launch
+  # record names, so the text of the field alone does not say when it ends.
+  gate_deadline_read
+  gate_av_line '런.집행 마감' "$GATE_DEADLINE_STATE${GATE_DEADLINE_EPOCH:+ $GATE_DEADLINE_EPOCH}"
   gate_av_line '인가.블록' '통과'
   for k in '권한 절단점' '종료 지점' '말단 행위 상한'; do
     gate_grant_field_into v "$k"
