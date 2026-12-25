@@ -969,7 +969,8 @@ failover_clock_note() {
   if [ "${1:-}" = probe ]; then
     at=$W_FO_AT; last=$W_FO_LAST; prev_at=$W_FO_PREV; held=$W_FO_HELD
   else
-    at=$(cc_failover_wait_resume "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true)
+    # In this shell, so the pass's parse memo keeps the row for `failover_waiting`.
+    cc_failover_wait_resume_into at "${LEDGER_VIEW:-$LEDGER}" 2>/dev/null || true
     { IFS= read -r last; IFS= read -r prev_at; IFS= read -r held; } 2>/dev/null < "$f" || :
     # A DELEGATED PASS runs only on a change or a deadline, so the last pass can
     # lie far back while the daemon watched the run all along. `--alive-at` is
@@ -1146,7 +1147,11 @@ record_blocked() {
   # into a properly chained row on its next invocation. If the router never
   # calls the gate again — which is the very condition this detector reports —
   # the file is still on disk for the render and for the morning.
+  #
+  # NOTHING IS RECORDED WHILE THE RUN IS ALIVE (`run_is_alive`). The arms ask the
+  # same question before they speak; this is the last check before the file.
   local at
+  ! run_is_alive || return 0
   watch_iso_into at
   printf '%s\t%s\t%s\n' "$at" "$1" "$2" >> "$RUN_DIR/stall"
 }
@@ -1203,16 +1208,41 @@ EOF
   rm -f "$mk"
 }
 
+run_is_alive() {
+  # run_is_alive — the verdict `watch_verdict_read` left in the caller's `alive`
+  # says something is working on this run or waiting on its behalf: a stage,
+  # direct work, a quota wait or a CI wait. A verdict that could not be read is
+  # `-`, which is not alive.
+  case "${alive:-}" in 스테이지|직접작업|할당량대기|CI대기) return 0 ;; esac
+  return 1
+}
+
+watch_verdict_read() {
+  # watch_verdict_read — the shared liveness verdict (`cc_run_liveness`), once,
+  # into the caller's `alive` and into `W_ALIVE` for the probe cycle. The full
+  # pass and the `done` tail both call it between `beat` and `watch_publish`, so
+  # the heartbeat carries the verdict its own cycle judged on. It closes the
+  # fingerprint window `beat` opened, so the two ask `ps` once per pid between
+  # them, and it leaves out the idle seconds, which nothing here reads.
+  local now
+  watch_now_into now
+  alive="-"
+  if CC_RL_NO_IDLE=1 cc_run_liveness "$RUN_DIR" "$LEDGER" "$now" > /dev/null; then alive=$CC__RL_VERDICT; fi
+  cc_proc_window_end
+  W_ALIVE=$alive
+}
+
 beat() {
   # beat — the watcher's own liveness, apart from every arm: the reads the arms
-  # judge on and the heartbeat that publishes them.
+  # judge on. The caller then reads the verdict (`watch_verdict_read`) and
+  # publishes both in the heartbeat (`watch_publish`).
   #
   # SPLIT OUT OF `pass` FOR THE `done` TAIL. While `done` is on disk and a shift
   # is still settling, the loop runs no arm at all, but the watcher is alive and
   # has to look it — the status line reads a heartbeat older than two minutes as
   # "no watcher", and the gate's report and the ledger-growth clock read their
-  # age fields from this file. So the tail calls this alone, and `pass` calls it
-  # first and then judges.
+  # age fields from this file. So the tail makes these three calls alone, and
+  # `pass` makes them first and then judges.
   #
   # The variables are the caller's: `pass` declares them local and the arms read
   # what this assigned. Called from the loop they are plain globals nothing else
@@ -1222,14 +1252,16 @@ beat() {
   # publishes from (`probe_beat`).
   watch_self_marks
   ledger_idle_read
+  cc_proc_window_begin
   cc_live_stages_into live "$RUN_DIR"
   # A STAGE WAITING FOR AN ACCOUNT HAS NO PROCESS YET, so `live` does not see
   # it, and a run whose only work is that wait is not silent: its supervisor or
   # driver rewrites its marker and a `stage-wait` row on half of `STALL`.
   # `live_w` counts the fresh ones beside the live stages, and the arms that ask
   # "is anything running" read it. A waiter whose refresh has stopped is no
-  # longer fresh, so it stops quieting them — that is how a hung waiter is
-  # still heard. The after-stage arm reads it too: a wait's own first row
+  # longer fresh and leaves this count; while its holder lives it is still an
+  # alive verdict, which the recording arms read apart from this count. The
+  # after-stage arm reads it too: a wait's own first row
   # moves the last ledger row only when nothing else ends after it, and a
   # different stage's terminal rows can land below that wait while the router
   # sits in `gate.sh wait` for the waiter.
@@ -1256,6 +1288,10 @@ beat() {
   # nothing changed, which is exactly the case `watch.state` cannot cover: that
   # file only moves when the ledger's size moves.
   #
+  # `생존=` IS THE SHARED VERDICT'S FIRST FIELD, one of the tokens
+  # `cc_run_liveness` prints, or `-` when it could not be read. It says what the
+  # recording arms of this cycle judged on.
+  #
   # THE LAST TWO FIELDS ARE FOR A READER THAT IS NOT THIS PROCESS. The status
   # line has to judge whether the ledger is stale, and it may not write — so it
   # cannot own an elapsed-since-last-growth clock of its own. This file is where
@@ -1267,7 +1303,6 @@ beat() {
   # The four existing fields keep their positions and their wording verbatim —
   # they are read from this file by name.
   W_AGE=$age; W_LIVE=$live; W_PEND=$pend; W_NONTERM=$nonterm; W_SIZE=$size; W_GREW=$grew
-  watch_publish
 }
 
 watch_self_marks() {
@@ -1306,16 +1341,16 @@ watch_self_marks() {
 
 watch_publish() {
   # Writes the heartbeat line, the host-load sample and the alive line from the
-  # caller's `age`, `live`, `pend`, `nonterm`, `size` and `grew`, stamped by the
-  # memory clock. The full pass and the probe cycle both end their beat here, so
-  # the two lines keep one field order whichever cycle wrote them.
+  # caller's `age`, `live`, `pend`, `nonterm`, `alive`, `size` and `grew`, stamped
+  # by the memory clock. The full pass and the probe cycle both end their beat
+  # here, so the two lines keep one field order whichever cycle wrote them.
   local at
   watch_iso_into at
-  printf '%s 원장 %s초 전 갱신 · 스테이지 %s개 · 대기 승인 %s건 · 비종단 세그먼트 %s개 · 원장크기=%s · 마지막성장=%s\n' \
-    "$at" "$age" "$live" "$pend" "$nonterm" "$size" "$grew" > "$RUN_DIR/watch.heartbeat"
+  printf '%s 원장 %s초 전 갱신 · 스테이지 %s개 · 대기 승인 %s건 · 비종단 세그먼트 %s개 · 생존=%s · 원장크기=%s · 마지막성장=%s\n' \
+    "$at" "$age" "$live" "$pend" "$nonterm" "${alive:--}" "$size" "$grew" > "$RUN_DIR/watch.heartbeat"
   # The host-load sample rides the same cadence, after the heartbeat so its own
-  # file already counts toward `runs`. `beat` also runs in the `done` tail, so the
-  # last heartbeat leaves a sample too.
+  # file already counts toward `runs`. The `done` tail publishes too, so the last
+  # heartbeat leaves a sample as well.
   [ -d "$RUN_DIR" ] && host_load_sample "$live"
   printf '%s [watch] 살아 있음 — 원장 %s초 전 갱신, 스테이지 %s개, 대기 승인 %s건, 비종단 세그먼트 %s개\n' \
     "$at" "$age" "$live" "$pend" "$nonterm"
@@ -1325,11 +1360,12 @@ probe_beat() {
   # The probe cycle's beat: the watcher's own marks, then the heartbeat and the
   # alive line from the values the last full pass read (`W_*`), with the ledger
   # age carried forward on the memory clock. Nothing the arms judge on is read
-  # here — a probe cycle runs only when the probe saw nothing new.
-  local age live pend nonterm size grew now
+  # here, the verdict included — a probe cycle runs only when the probe saw
+  # nothing new.
+  local age live pend nonterm alive size grew now
   watch_self_marks
   watch_now_into now
-  live=$W_LIVE; pend=$W_PEND; nonterm=$W_NONTERM; size=$W_SIZE; grew=$W_GREW
+  live=$W_LIVE; pend=$W_PEND; nonterm=$W_NONTERM; alive=$W_ALIVE; size=$W_SIZE; grew=$W_GREW
   case "$grew" in
     ''|*[!0-9]*) age=$W_AGE ;;
     *) age=$((now - grew)) ;;
@@ -1407,10 +1443,10 @@ pass() {
   # NO ARM RETURNS BEFORE THE HEARTBEAT. Every arm below used to `return 0` on
   # firing, so a run in a condition that keeps re-arming stopped rewriting
   # `watch.heartbeat` entirely — and a stale heartbeat is exactly how a dead
-  # watcher looks. The heartbeat is now written by `beat`, ahead of every arm,
+  # watcher looks. The heartbeat is now written by `watch_publish`, ahead of every arm,
   # so no arm can skip it; each arm still carries its own once-marker, so two
   # firing in one pass is harmless.
-  local age live live_w pend nonterm n_seg run_age gate_idle size grew silent id newly stale
+  local age live live_w pend nonterm alive n_seg run_age gate_idle size grew silent id newly stale
   local cause reason slug mk thr quiet relay_eff halts="" fo_wait="" ub line expiry="" now
   local shw_rows="" shw=0 shall=0 swait=0 sh_held sh_unheld sh_name sh_site sh_anchor sh_path sh_q sh_new sh_drop wl_keep wl_before
   local ap_ids ap_cand ap_defer ap_judged ap_now ap_person ap_young ap_iss ap_v ap_t ap_d ap_b
@@ -1441,6 +1477,8 @@ pass() {
   wl_before=$(cc_notify_wait_keys)
   ledger_view_make
   beat
+  watch_verdict_read
+  watch_publish
   failover_clock_note
   # THE GATE'S IDLE TIME SITS BESIDE `age` because two arms read it: the
   # run-open arm, and the quiet base of the general and settle-stall arms.
@@ -1536,10 +1574,18 @@ pass() {
   # stranding, and it is read as an EXPIRY rather than as a flag; see
   # `shift_active`.
   #
+  # AND NOT WHILE THE RUN IS ALIVE, on this arm and on the two others that write
+  # a block row: the run-open arm and the general stall arm. A block row stands up
+  # a termination condition and asks a person to resume the router, and neither
+  # is right while a stage, a shift, a detached run or a wait still holds the run,
+  # however long its ledger has been quiet. The arm is skipped whole, its
+  # once-marker included, so it can still fire once the process is gone.
+  #
   # THE MARKER IS RELEASED WITH ITS BLOCK (`release_stall_marker`): once a
   # progress row has released the copied block, the arm can fire again.
   release_stall_marker "$RUN_DIR/watch.announced-after-stage" "스테이지 종단 후 라우터 무응답"
-  if [ "$live_w" = "0" ] && [ "$pend" = "0" ] && [ "$age" -ge "$AFTER_STAGE" ] \
+  if ! run_is_alive \
+     && [ "$live_w" = "0" ] && [ "$pend" = "0" ] && [ "$age" -ge "$AFTER_STAGE" ] \
      && [ "$nonterm" -ge 1 ] && ! shift_active && ! failover_waiting \
      && done_empty \
      && [ "$( { grep -E '^- `' "$LEDGER" 2>/dev/null || true; } | tail -1 \
@@ -1688,7 +1734,7 @@ pass() {
   release_stall_marker "$RUN_DIR/watch.announced-run-open" "세그먼트 미개시"
   run_open_into run_age
   cc_segment_count_into n_seg "${LEDGER_VIEW:-$LEDGER}"
-  if [ "$live_w" = "0" ] && [ "$pend" = "0" ] \
+  if ! run_is_alive && [ "$live_w" = "0" ] && [ "$pend" = "0" ] \
      && [ "$n_seg" = "0" ] \
      && [ -n "$run_age" ] && [ "$run_age" -ge "$RUN_OPEN" ] \
      && [ "$age" -ge "$AFTER_STAGE" ] \
@@ -1732,8 +1778,11 @@ pass() {
   # `quiet_seconds`): `min(STALL, SILENCE)` measured from the latest activity on
   # any signal, `STALL` while a seat turn is open or a halt record is unanswered.
   # An empty quiet reading — a live shift with no stream log — does not fire. An
-  # effective relay holds the arm off as its own conjunct. In the zero-segment
-  # window the arm yields once the run-age arm above has recorded.
+  # effective relay holds the arm off as its own conjunct, and an alive verdict
+  # holds it off whatever the clocks say: a relay that stopped refreshing or a
+  # waiter that stopped rewriting its marker still has a process, and the arm
+  # speaks once that process is gone. In the zero-segment window the arm yields
+  # once the run-age arm above has recorded.
   #
   # AND NOT AFTER `done`, as the run-open and feed-silence arms already hold.
   # The loop runs no pass while `done` is on disk, but a `done` written during
@@ -1780,7 +1829,8 @@ EOF
   done <<EOF
 $ub
 EOF
-  if [ "$live_w" = "0" ] && [ "$pend" = "0" ] && [ "${shall:-0}" = "0" ] \
+  if ! run_is_alive \
+     && [ "$live_w" = "0" ] && [ "$pend" = "0" ] && [ "${shall:-0}" = "0" ] \
      && [ -n "$quiet" ] && [ "$quiet" -ge "$thr" ] \
      && [ "$relay_eff" = "0" ] && ! failover_waiting \
      && { [ "$nonterm" -ge 1 ] \
@@ -1789,19 +1839,8 @@ EOF
      && done_empty \
      && ! grep -q '라이브니스 침묵' "$RUN_DIR/stall" 2>/dev/null \
      && [ "${silent:-0}" = "0" ]; then
-    # A waiter whose refresh stopped while its holder lives is never dispatched
-    # again — the key is still a member — so the only recovery is to end that
-    # holder, after which settlement closes the attempt. Say so by pid, or the
-    # person resumes a router that will refuse to dispatch the key.
-    stale=$(cc_waiting_records "$RUN_DIR" "${LEDGER_VIEW:-$LEDGER}" "$STALL" \
-            | awk -F'\t' '$8 == "false" { printf "%s%s(보유자 %s)", (n++ ? ", " : ""), $1, $6 }')
-    if [ -n "$stale" ]; then
-      announce "런이 ${age}초 동안 아무것도 쓰지 않았습니다 (살아 있는 스테이지 0, 갱신이 멈춘 대기자: ${stale})" \
-               "갱신이 멈춘 대기자의 보유자 pid 를 끝내면 정산이 그 시도를 닫고 다시 파견할 수 있습니다 — 이 스크립트는 아무것도 재개하지 않습니다"
-    else
-      announce "런이 ${age}초 동안 아무것도 쓰지 않았습니다 (살아 있는 스테이지 0, 대기 승인 0)" \
-               "라우터가 턴을 잡지 않고 있을 수 있습니다 — 이 스크립트는 아무것도 재개하지 않습니다"
-    fi
+    announce "런이 ${age}초 동안 아무것도 쓰지 않았습니다 (살아 있는 스테이지 0, 대기 승인 0)" \
+             "라우터가 턴을 잡지 않고 있을 수 있습니다 — 이 스크립트는 아무것도 재개하지 않습니다"
     cc_notify_fire resume "라우터가 ${age}초 동안 멈춰 있습니다 — 세션을 resume 하고 재개를 지시하세요" || true
     record_blocked "라이브니스 침묵" "메인 세션에서 이어서 진행하도록 지시"
   fi
@@ -2456,7 +2495,7 @@ run_is_over() {
 # The memory a probe cycle publishes from and the main loop decides on, filled
 # by each full pass. The first cycle is always a full pass, so none of these is
 # read before a pass has written it.
-W_AGE=0; W_LIVE=0; W_PEND=0; W_NONTERM=0; W_SIZE=0; W_GREW=""
+W_AGE=0; W_LIVE=0; W_PEND=0; W_NONTERM=0; W_ALIVE="-"; W_SIZE=0; W_GREW=""
 W_FO_AT=""; W_FO_LAST=""; W_FO_PREV=""; W_FO_HELD=""
 W_QUIET=0; WATCH_EXPIRY=""; WATCH_STALL_LAST=""
 trap ledger_view_drop EXIT
@@ -2522,6 +2561,8 @@ if [ "$WATCH_DELEGATED" = "1" ]; then
       exit 3
     fi
     beat
+    watch_verdict_read
+    watch_publish
     watch_mode_write
     case "$done_mt" in
       ''|*[!0-9]*) watch_next_write "" ;;
@@ -2625,6 +2666,8 @@ while :; do
       exit 0
     fi
     beat
+    watch_verdict_read
+    watch_publish
     watch_mode_write
     sleep "$INTERVAL"
     continue

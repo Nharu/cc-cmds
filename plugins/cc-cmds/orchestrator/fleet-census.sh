@@ -20,9 +20,9 @@
 # `cc_run_close_verdict` again with them rather than looking for its own.
 # A changed or added field raises the version in the header line.
 #
-# EXIT: 0 the census was printed · 1 the run root cannot be read (nothing on
-# stdout) · 2 a wrong argument, or no --now and a clock that does not print a
-# decimal integer (nothing on stdout, one line on stderr).
+# EXIT: 0 the census was printed · 1 the run root cannot be read, or no --now and
+# a clock that does not print a decimal integer (nothing on stdout, one line on
+# stderr) · 2 a wrong argument.
 #
 # THE TIME GROWS WITH THE NUMBER OF OPEN RUNS, tens of seconds for a few
 # hundred. DO NOT CALL THIS WHILE HOLDING THE BACKLOG LOCK
@@ -123,7 +123,7 @@ main() {
   fi
   if [ -z "$now" ] && ! cc__fleet_now_into now; then
     printf 'fleet-census.sh: 시계가 10진 정수를 내지 않습니다\n' >&2
-    exit 2
+    exit 1
   fi
   root=${root%/}
 
