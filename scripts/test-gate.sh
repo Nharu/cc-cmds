@@ -89624,11 +89624,13 @@ check "126: 교대 안에서 끝난 런의 금지는 열지 않음 기록이다"
   "$(scx_field "$S126G" 상태)/$(scx_field "$S126G" 담당)" "열지 않음/좌석"
 
 # The reserved run: `fleet.sh` without its last line, the call of `main`, beside
-# the real router and liveness and stubs of what it starts. The stub driver
+# the real files it sources and stubs of what it starts. The stub driver
 # notes whether `host-started` is there and ends the run as the gate would.
 mkdir -p "$D126/fleet"
 grep -vxF 'main "$@"' "$repo_root/plugins/cc-cmds/orchestrator/fleet.sh" > "$D126/fleet/fleet.sh"
-cp "$repo_root/plugins/cc-cmds/orchestrator/route.sh" "$repo_root/plugins/cc-cmds/orchestrator/liveness.sh" "$D126/fleet/"
+for s126_id in route liveness fleet-census detach; do
+  cp "$repo_root/plugins/cc-cmds/orchestrator/$s126_id.sh" "$D126/fleet/"
+done
 for s126_id in gate watch checks; do printf '#!/usr/bin/env bash\nexit 0\n' > "$D126/fleet/$s126_id.sh"; done
 cat > "$D126/fleet/run.sh" <<'RUNSTUB'
 #!/usr/bin/env bash

@@ -21266,16 +21266,15 @@ run_admit_direct() {
   [ "${CC_RUN_LAUNCH_RUN_ID:-}" != "$1" ] || return 0
   set -- "$1" --origin 직접 --run-id "$1" --home "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   if [ -n "$MANIFEST" ]; then
-    cc__launch_class_into class "$MANIFEST"
-    cc__manifest_deadline_into deadline "$MANIFEST"
+    cc__launch_class_into class "$MANIFEST" </dev/null
+    cc__manifest_deadline_into deadline "$MANIFEST" </dev/null
     case "$deadline" in '(없음)') deadline=없음 ;; esac
-    sha=$(sed -n 's/^\*\*설계 문서 전체 sha256\*\*: *//p' "$MANIFEST" 2>/dev/null | sed -n '1p')
-    set -- "$@" --manifest "$MANIFEST"
+    sha=$(sed -n 's/^\*\*설계 문서 전체 sha256\*\*: *//p' "$MANIFEST" </dev/null 2>/dev/null | sed -n '1p')
     [ -z "$deadline" ] || set -- "$@" --deadline "$deadline"
     [ -z "$sha" ] || set -- "$@" --doc-sha256 "$sha"
   fi
   [ -n "$class" ] || class=사람
-  out=$(bash "$ORCH_DIR/fleet.sh" admit "${@:2}" --class "$class" </dev/null) || rc=$?
+  out=$(bash "$ORCH_DIR/fleet.sh" admit "${@:2}" --class "$class" --manifest "$MANIFEST" </dev/null) || rc=$?
   case "$rc:$out" in
     0:허락*) return 0 ;;
     0:대기*)

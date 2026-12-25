@@ -957,8 +957,10 @@ check "run.sh 는 앞단에서 그 계정의 홈으로 돈다" "$(sed -n '1p' "$
 check "집은 레인(인벤토리 id)이 레코드에 적힌다" "$(backlog_field a1 .dispatched_lane)" "u1"
 check "기동 값: 백로그 런의 snapshot 과 run.sh 는 런 id·레코드의 인가 시각·무인 을 받는다" \
   "$(cat "$TEST_LOG_DIR/launch.log")" "$(printf 'gate R1|%s|무인\nrun R1|%s|무인' "$(iso $(( NOW - 7200 )))" "$(iso $(( NOW - 7200 )))")"
-check "런이 도는 동안의 표지는 산 pid·지문·런 id 세 줄이다" \
-  "$(sed 's/^u1\.[0-9][0-9]* /u1.<pid> /' "$TEST_LOG_DIR/marks.log")" "u1.<pid> yes R1 "
+# The dispatch job drops its own marker only after the executor's appeared, so the
+# stub may see both; each one must be live and name the run.
+check "런이 도는 동안의 표지는 모두 산 pid·지문·런 id 세 줄이다" \
+  "$(sed 's/^u1\.[0-9][0-9]* /u1.<pid> /' "$TEST_LOG_DIR/marks.log" | sort -u)" "u1.<pid> yes R1 "
 [ -s "$WT_MAIN/docs/pipeline-run/R1.md" ] && ok "보고서 스텁이 없으면 만든다" || bad "보고서 스텁이 없으면 만든다" "absent"
 check "기동이 끝나면 실행 표지가 남지 않는다" "$(ls "$PACE/busy" 2>/dev/null | count_lines /dev/stdin)" "0"
 
