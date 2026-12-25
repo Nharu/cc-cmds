@@ -26912,7 +26912,7 @@ gate_accept_view_lines() {
   gate_av_line '원장.답 없는 중단 기록' "$unanswered"
   end=$(gate_end_token 2>/dev/null) || end=""
   gate_av_line '원장.런 종료' "${end:-아니오}"
-  printf '%s' "$GATE_AV_OUT" | LC_ALL=C sort
+  LC_ALL=C sort <<< "${GATE_AV_OUT%$'\n'}"
 }
 
 gate_verb_accept_view() {
@@ -27411,7 +27411,7 @@ gate_repin_target_lines() {
   # surface reading: every line whose path is not under the run's settings.
   local sd
   sd="$(gate_settings_dir)/"
-  printf '%s' "$1" | awk -v sd="$sd" 'NF { if (index(substr($0, 67), sd) != 1) print }'
+  awk -v sd="$sd" 'NF { if (index(substr($0, 67), sd) != 1) print }' <<< "$1"
 }
 
 gate_repin_tree_lines() {
