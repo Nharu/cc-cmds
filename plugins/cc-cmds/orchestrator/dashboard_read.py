@@ -51,7 +51,7 @@ TERMINAL_SEGMENT_STATES = "머지됨 완료 park"
 LEDGER_H1 = ("# 파이프라인 런 보고서", "# 아침 보고서")
 KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
-     "handoff", "중단 답", "계정 이전", "버전 이동"]
+     "handoff", "중단 답", "승인 이월", "계정 이전", "버전 이동"]
 )
 # The row families, outside KEEP_SERIES, whose `PR` field names a pull request
 # of a segment; `Ledger.pr_refs` gathers them for `run_prs`.
@@ -579,11 +579,13 @@ def _halt_auto_next(numbered, tail):
 
 
 def _halt_answer_state_of(numbered, tail):
-    """The state of the record `tail` names alone."""
+    """The state of the record `tail` names alone. A record a `승인 이월` row
+    with `결과=들임` names is answered too, as liveness.sh reads it."""
     last = None
     stamped = set()
     for no, ln in numbered:
-        if ln.startswith("- `중단 답` | "):
+        if ln.startswith("- `중단 답` | ") or (
+                ln.startswith("- `승인 이월` | ") and " | 결과=들임 " in ln + " "):
             for v in _field_whole_values(ln, "중단 기록"):
                 if v.endswith(tail):
                     last = no

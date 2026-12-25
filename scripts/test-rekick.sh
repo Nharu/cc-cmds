@@ -741,6 +741,34 @@ mk_prev RKVC; fx_done
 fx_row '종료 절' "id=C1" "상태=충족" "근거=픽스처"
 detect_case "3c 완료" RKVC
 check "3c: 완료 판정에는 승인 고지가 없다" "$(col "$OUT" 판정)/$(vnote "$OUT")" "완료/"
+
+# A person's screen approval the next run cannot bring in is one more line, and
+# one it can is none. The record that approved is named by the sidecar's line.
+anote() { printf '%s\n' "$1" | awk -F'\t' '$1 == "고지" && index($2, "승인(") { print $2 }'; }
+av_src() {  # av_src <id> — an ended source whose publish step's 시각-판정 a person approved
+  local r
+  P_PLAN='{ "design_required": true, "entry_skill": "design", "steps": [ { "id": "D1", "skill": "design", "summary": "설계", "depends_on": [] }, { "id": "A1", "skill": "design-audit", "summary": "감사", "depends_on": ["D1"] }, { "id": "S2V", "skill": "visual", "summary": "시각", "depends_on": ["A1"] }, { "id": "S2P", "skill": "visual-publish", "summary": "시각 발행", "depends_on": ["S2V"] }, { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": ["A1", "S2V"] } ] }' \
+    mk_prev "$1"
+  fx_done
+  fx_blocked '세그먼트 정박' 막힘
+  mkdir -p "$FX_RUN_DIR/halt"
+  r="$FX_RUN_DIR/halt/S2P#1.md"
+  printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#1; run=$1 -->" \
+    '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정 — 화면 하나' '**분류**: gate-unanswerable' \
+    '**질문 문면**: 픽스처' '**선택지**:' '- `승인` — 이 화면으로 구현한다' '- `거부` — 화면을 만들지 않는다' \
+    '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->' > "$r"
+  fx_row 'stage-result' "세그먼트=-" "스테이지=S2P" "종류=visual-publish" "종료 코드=0" "실행 버전=1" "세션 id=sp1" "종단 부류=의도된 park"
+  fx_row '중단 답' "세그먼트=S2P" "중단 기록=$r" "선택지=승인" "답한 주체=사람" "근거=픽스처" "기록 다이제스트=$(sha "$r")"
+  fx_row 'stage-result' "세그먼트=-" "스테이지=S2P" "종류=visual-publish" "종료 코드=0" "실행 버전=2" "세션 id=sp2" "종단 부류=정상 완료"
+}
+printf '# 시각 사이드카\n\n**구현 승인**: 2026-10-01 — 입력 묶음 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#1.md\n' "$Z64" "$Z64" > "$VSC"
+av_src RKAVK
+detect_case "3c 이월할 수 있는 승인" RKAVK
+check "3c: 새 런이 들일 수 있는 승인만 있으면 승인 이월 고지가 없다" "$(col "$OUT" 판정)/$(anote "$OUT")" "재킥오프/"
+av_src RKAVL; rm -f "$FX_RUN_DIR/halt/S2P#1.md"
+detect_case "3c 원본 파일이 없는 승인" RKAVL
+check "3c: 원본 파일이 없는 승인은 이어받지 못한다고 한 줄로 알린다" "$(col "$OUT" 판정)/$(anote "$OUT")" \
+  "재킥오프/이전 런 RKAVL 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음"
 rm -f "$VSC"
 
 # ---------------------------------------------------------------------------
