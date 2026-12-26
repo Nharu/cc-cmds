@@ -102,13 +102,15 @@ act --kind external-read --clause <id> -- 조회 <어댑터> <인자…>
 act --kind external-write --clause <id> -- 쓰기 clickup-comment <티켓 id> '<본문>' | 쓰기 clickup-status <티켓 id> <상태>
 act --kind spend -- <usd> <출처>
 act --kind blocked    -- 스코프=run  원인=해소 사유=<선행 막힘의 사유> 근거=<…>
-act --kind blocked    -- 스코프=cone 원인=막힘 사유=<…> 근거=<…> '앵커 세그먼트=<id>' ['의존 세그먼트=<CSV>']
+act --kind blocked    -- 스코프=cone 원인=막힘 사유=<…> 근거=<…> '앵커 세그먼트=<id>' ['의존 세그먼트=<CSV>'] ['미완 선행=<CSV>']
 act --kind obligation -- '의무 id=<RO-…>' 근거=<…>
 act --kind obligation-done -- 동일성=<problem 행의 동일성> 근거=<원장에서 찾을 수 있는 객체를 지목>
 act --kind obligation-drop -- 동일성=<problem 행의 동일성> 근거=<원장에서 찾을 수 있는 객체를 지목>
 ```
 
-**A segment planned with `--from-declaration` takes no `선언 파일 집합` on any later row either.** The gate writes that set on the planning row and again on a re-declaration row after a re-convergence moves it; a value you pass anyway is replaced with the gate's and leaves a warning. A segment planned without a declaration still carries the set you pass on its planning row.
+**`미완 선행`: the parked `선행`/`머지 순서` predecessors, only when they alone stop the anchor.**
+
+**A segment planned with `--from-declaration` takes no `선언 파일 집합` on any later row either.** The gate writes it on the planning row and on a re-declaration row after a re-convergence moves it; a value you pass is replaced with the gate's, with a warning. Without a declaration, the set you pass on the planning row stands.
 
 **`obligation` and the two `obligation-*` kinds are different series and are not interchangeable.** `obligation` fulfils a deferred REVIEW obligation and takes an `RO-` id. The other two dispose of an obligation a `problem` row opened, and they are what makes condition 3 satisfiable.
 

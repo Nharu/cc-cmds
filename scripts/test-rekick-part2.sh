@@ -989,6 +989,191 @@ out=$(cjdg "$CR14B")
 check "12e: 의존 park 의 선행이 park 가 아니면 원인해소 세그먼트 대기다" \
   "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
 
+# 14C–14G — a router run's dependency park. The router's cone act writes its
+# row through `gate_record_cone`, which this helper calls in the gate sourced
+# for its definitions, on the source run's files; the row names the target
+# alias in `대상`, so only the new cone reading can tell the park.
+# cr_cone <label> <anchor> [field…] — one cone row, asserted to be the only
+# row the call added and to carry the router's shape. The chain variable is
+# moved onto the gate's row so later fixture rows link to it.
+cr_cone() {
+  local label="$1" a="$2" n0 n1 rc=0 last
+  shift 2
+  n0=$(grep -c '^- `blocked` ' "$FX_LEDGER")
+  CC_GATE_SOURCE_ONLY=1 bash -c '
+    g=$1; m=$2; rid=$3; rd=$4; led=$5; gr=$6; a=$7; shift 7
+    . "$g" >/dev/null 2>&1 || exit 97
+    set +e
+    unset CC_GATE_SOURCE_ONLY
+    MANIFEST=$m; RUN_ID=$rid; RUN_DIR=$rd; LEDGER=$led; GRANT=$gr
+    gate_record_cone cc-cmds 스코프=cone 원인=막힘 "사유=선행 park" 근거=픽스처 "앵커 세그먼트=$a" "$@"
+  ' _ "$GATE_SH" "$BASE/docs/pipeline-run/$FX_RUN_ID.plan.md" "$FX_RUN_ID" "$FX_RUN_DIR" "$FX_LEDGER" \
+    "$BASE/docs/pipeline-grant/$FX_RUN_ID.md" "$a" "$@" 2>"$WORK/cr-cone.err" || rc=$?
+  n1=$(grep -c '^- `blocked` ' "$FX_LEDGER")
+  last=$(grep '^- `blocked` ' "$FX_LEDGER" | tail -n 1)
+  check "12e: $label — 기록기가 종료 0 이고 blocked 행 하나만 늘린다" "$rc/$((n1 - n0))" "0/1"
+  [ "$rc/$((n1 - n0))" = "0/1" ] || tail -3 "$WORK/cr-cone.err" >&2
+  check "12e: $label — 늘어난 행은 대상=cc-cmds 인 cone 행이다" \
+    "$(cr_has "$last" '대상=cc-cmds')/$(cr_has "$last" '스코프=cone')/$(cr_has "$last" "앵커 세그먼트=$a")" "예/예/예"
+  FX_PREV=$(tail -n 1 "$FX_LEDGER" | tr -d '\n' | shasum -a 256 | cut -d' ' -f1)
+}
+# cr_has <row> <field> — 예 when the row carries that field exactly.
+cr_has() { case " | $1 | " in *" | $2 | "*) printf '예' ;; *) printf '아니오' ;; esac; }
+# cr_seg <id> <상태> [머지 순서] — a segment row that may carry `머지 순서`.
+cr_seg() {
+  if [ -n "${3:-}" ]; then fx_row segment "id=$1" "상태=$2" "워크트리=$FX_RUN_DIR" "머지 순서=$3"
+  else fx_segment "$1" "$2"; fi
+}
+# cr_pred <run> — the run with A parked on a record whose cause has cleared.
+cr_pred() { cr_src "$1"; cr_rec 'A#1.md' "$CR_CMD" "$CR_BR"; cr_park A 'A#1.md'; }
+
+# 14C — A's cone names its merge-order successor B, parked with it.
+CR14C=20261101-ae000314
+cr_pred "$CR14C"; cr_seg B 구현 A; cr_cone 14C A; cr_seg B park A; cr_end
+out=$(cjdg "$CR14C")
+check "12e: 라우터 cone 의 머지 순서 후속은 선행의 원인 기록 하나로 판정되고 B 몫의 대기가 없다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')/$(fired "$out")" "허용/0/1/1/"
+[ "$(col "$out" 판정)" = "허용" ] || { printf '%s\n' "$out"; tail -2 "$WORK/rk.err"; } >&2
+# 14D — B also anchors a cone of its own that names no `미완 선행`.
+CR14D=20261101-ae000414
+cr_pred "$CR14D"; cr_seg B 구현 A; cr_cone 14D A; cr_cone 14D-자기 B; cr_seg B park A; cr_end
+out=$(cjdg "$CR14D")
+check "12e: 후속이 미완 선행 없는 자기 cone 을 가지면 자기 원인으로 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+# 14E — B's own cone names A in `미완 선행`.
+CR14E=20261101-ae000514
+cr_pred "$CR14E"; cr_seg B 구현 A; cr_cone 14E B '미완 선행=A'; cr_seg B park A; cr_end
+out=$(cjdg "$CR14E")
+check "12e: 미완 선행 을 실은 자기 cone 의 후속은 선행의 원인으로 판정되고 대기가 없다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)" "허용/0"
+check "12e: 그 cone 행에 미완 선행 이 그대로 남는다" \
+  "$(cr_has "$(grep '^- `blocked` ' "$FX_LEDGER" | tail -n 1)" '미완 선행=A')" "예"
+# 14F — A ran again after B parked.
+CR14F=20261101-ae000614
+cr_pred "$CR14F"; cr_seg B 구현 A; cr_cone 14F A; cr_seg B park A; fx_segment A 구현; cr_end
+out=$(cjdg "$CR14F")
+check "12e: 라우터 cone 의 선행이 park 에서 풀려 진행했으면 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+# 14G — the router declared B in A's cone, but B's `선행`/`머지 순서` does not reach A.
+CR14G=20261101-ae000714
+cr_pred "$CR14G"; cr_seg B 구현; cr_seg B park; cr_cone 14G A '의존 세그먼트=A,B'; cr_end
+out=$(cjdg "$CR14G")
+check "12e: 선언 축으로 앵커에 닿지 않는 cone 구성원은 원인해소 세그먼트 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
+
+# 14H — a person's answer to a question on B parked it while A's cone held B,
+# so B's park is its own. cr_ask issues the question on B, cr_ans closes it the
+# way the gate does (the closing row names neither the class nor the segment),
+# and cr_spend is the router's row that spends the answer after the park.
+cr_ask() {
+  fx_row '승인' "승인 id=$1" '상태=대기' '대상=cc-cmds' '절단점=판단' '막는 세그먼트=B' '질문 문면=픽스처 물음' "판단 부류=${2:-사람-결정}"
+}
+cr_ans() { fx_row '승인' "승인 id=$1" "상태=$2" '질문 문면=픽스처 물음' "처분 사유=${3:--}"; }
+cr_spend() { fx_row '자율 승인' 'kind=judgment' "결정=$2" '세그먼트=B' "해소 승인=$1" '등급=2' '판단 부류=사람-결정' '근거=픽스처'; }
+# cr_bwait <label> <run> — B's own question stays and A's cause is the one met.
+cr_bwait() {
+  local o; o=$(cjdg "$2")
+  check "12e: $1" \
+    "$(col "$o" 판정)/$(cnt "$o" 대기)/$(cwait "$o" '원인해소 세그먼트 B')/$(fact "$o" '원인 해소')" \
+    "대기/1/세그먼트 \`B\` 는 \`세그먼트 park\` 답 없이 park 되었습니다 — 원인이 풀렸는지 확인해 주세요/1/2"
+}
+CR14H=20261101-ae000814
+cr_pred "$CR14H"; cr_seg B 구현 A; cr_ask ap-h1; cr_cone 14H A; cr_ans ap-h1 거부; cr_seg B park A; cr_spend ap-h1 '거절 소비'; cr_end
+cr_bwait "사람이 거부해 park 된 후속은 선행의 cone 이 담고 있어도 원인해소 세그먼트 대기다" "$CR14H"
+CR14H2=20261101-ae000914
+cr_pred "$CR14H2"; cr_seg B 구현 A; cr_ask ap-h2; cr_ans ap-h2 거부; cr_seg B park A; cr_spend ap-h2 '거절 소비'; cr_end
+cr_bwait "사람이 거부해 park 된 후속은 선행의 cone 이 담지 않아도 같은 대기다" "$CR14H2"
+CR14H3=20261101-ae001014
+cr_pred "$CR14H3"; cr_seg B 구현 A; cr_ask ap-h3; cr_cone 14H-자유입력 A; cr_ans ap-h3 승인 '자유 입력'; cr_seg B park A; cr_spend ap-h3 '자유 입력 소비'; cr_end
+cr_bwait "자유 입력 답을 소비한 park 도 원인해소 세그먼트 대기다" "$CR14H3"
+# The run ended between the park and the row that spends the answer.
+CR14H4=20261101-ae001114
+cr_pred "$CR14H4"; cr_seg B 구현 A; cr_ask ap-h4 시각-승인; cr_cone 14H-미소비 A; cr_ans ap-h4 무효; cr_seg B park A; cr_end
+cr_bwait "소비되지 않은 무효 답을 가진 후속은 원인해소 세그먼트 대기다" "$CR14H4"
+CR14H5=20261101-ae001214
+cr_pred "$CR14H5"; cr_seg B 구현 A; cr_ask ap-h5; cr_cone 14H-미소비-자유입력 A; cr_ans ap-h5 승인 '자유 입력'; cr_seg B park A; cr_end
+cr_bwait "소비되지 않은 자유 입력 답을 가진 후속도 원인해소 세그먼트 대기다" "$CR14H5"
+# An act's approval carries no `판단 부류`, and no row spends its refusal.
+cr_act() { fx_row '승인' "승인 id=$1" '상태=대기' '대상=cc-cmds' '절단점=PR' '막는 세그먼트=B' '질문 문면=사전 인가 밖 행위를 수행할까요'; }
+CR14H7=20261101-ae001414
+cr_pred "$CR14H7"; cr_seg B 구현 A; cr_act ap-h8; cr_cone 14H-행위거부 A; cr_ans ap-h8 거부; cr_seg B park A; cr_end
+cr_bwait "행위 승인이 거부된 뒤 park 된 후속도 원인해소 세그먼트 대기다" "$CR14H7"
+# An answer that cannot be this park's cause leaves the dependency park alone:
+# a refusal spent before the segment ran again, an act refused before it, and
+# an adopted recommendation.
+CR14H6=20261101-ae001314
+cr_pred "$CR14H6"; cr_seg B 구현 A; cr_ask ap-h6; cr_ans ap-h6 거부; cr_seg B park A; cr_spend ap-h6 '거절 소비'
+cr_act ap-h9; cr_ans ap-h9 거부; cr_seg B 구현 A; cr_ask ap-h7; cr_ans ap-h7 승인; cr_spend ap-h7 채택; cr_cone 14H-옛거부 A; cr_seg B park A; cr_end
+out=$(cjdg "$CR14H6")
+check "12e: 다시 진행하기 전의 거부와 채택된 답은 의존 park 를 막지 않는다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')" "허용/0/1/1"
+
+# 14I — an act-scope `blocked` row names the segment in `세그먼트` and the alias
+# in `대상`. One on B inside its park stretch is B's own cause, though A's cone
+# holds B. cr_route <segment> [원인] writes the row the gate writes when it does
+# not launch a stage.
+cr_route() {
+  fx_row 'blocked' '대상=cc-cmds' '스코프=act' "원인=${2:-막힘}" '사유=라우터 판정' "세그먼트=$1" "스테이지=$1" \
+    "근거=계보=B:$1#1 픽스처" '관측=2026-11-01T00:00:00Z' '재개 명령=라우터가 부여할 때 같은 세그먼트를 다시 파견하세요'
+}
+# cr_deponly <label> <run> — B stands only on A, whose cause has cleared.
+cr_deponly() {
+  local o; o=$(cjdg "$2")
+  check "12e: $1" "$(col "$o" 판정)/$(cnt "$o" 대기)/$(fact "$o" '원인 해소')" "허용/0/1/1"
+}
+CR14I=20261101-ae001514
+cr_pred "$CR14I"; cr_seg B 구현 A; cr_route B; cr_cone 14I A; cr_seg B park A; cr_end
+cr_bwait "라우터 판정 행이 지목한 후속은 선행의 cone 이 담고 있어도 원인해소 세그먼트 대기다" "$CR14I"
+CR14I2=20261101-ae001614
+cr_pred "$CR14I2"; cr_seg B 구현 A; cr_route B; cr_seg B 구현 A; cr_cone 14I-지난구간 A; cr_seg B park A; cr_end
+cr_deponly "다시 진행하기 전의 라우터 판정 행은 의존 park 를 막지 않는다" "$CR14I2"
+CR14I3=20261101-ae001714
+cr_pred "$CR14I3"; cr_seg B 구현 A; cr_route A; cr_cone 14I-다른세그먼트 A; cr_seg B park A; cr_end
+cr_deponly "다른 세그먼트를 지목한 라우터 판정 행은 의존 park 를 막지 않는다" "$CR14I3"
+CR14I4=20261101-ae001814
+cr_pred "$CR14I4"; cr_seg B 구현 A; cr_route B 해소; cr_cone 14I-해소 A; cr_seg B park A; cr_end
+cr_deponly "원인=해소 인 행은 의존 park 를 막지 않는다" "$CR14I4"
+
+# 14J — a halt answer other than `세그먼트 park` that is carried out by parking
+# B is B's own cause, though the router's own cone row for it is missing and
+# A's cone holds B. cr_step <스텝> makes B's halt record with that step line, and
+# cr_bans <선택지> [field…] is the answer row to it.
+cr_step() {
+  mkdir -p "$FX_RUN_DIR/halt"
+  printf '# 중단\n\n**스킬**: implement-unattended\n**스텝**: %s\n**분류**: gate-unanswerable\n**질문 문면**: 픽스처 물음\n' "$1" \
+    > "$FX_RUN_DIR/halt/B#1.md"
+}
+cr_bans() {
+  local opt="$1"; shift
+  fx_row '중단 답' '세그먼트=B' "중단 기록=$FX_RUN_DIR/halt/B#1.md" '스킬=implement-unattended' "선택지=$opt" '답한 주체=사람' '근거=픽스처' "$@"
+}
+CR14J=20261101-ae001914
+cr_pred "$CR14J"; cr_seg B 구현 A; cr_step '파견 전 / 문서 크기 초과'; cr_bans '런 밖에서 처리'; cr_cone 14J-크기 A; cr_seg B park A; cr_end
+cr_bwait "크기 정지에 런 밖에서 처리로 답해 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J"
+CR14J2=20261101-ae002014
+cr_pred "$CR14J2"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 보류; cr_cone 14J-적용보류 A; cr_seg B park A; cr_end
+cr_bwait "좌석 적용 기록에 보류로 답해 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J2"
+CR14J3=20261101-ae002114
+cr_pred "$CR14J3"; cr_seg B 구현 A; cr_step 'Step 3 구현 중 반증 — R2'; cr_bans 파킹; cr_cone 14J-파킹 A; cr_seg B park A; cr_end
+cr_bwait "반증 기록에 파킹으로 답해 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J3"
+CR14J4=20261101-ae002214
+cr_pred "$CR14J4"; cr_seg B 구현 A; cr_step 'Step 3 잔여 검증 좌석 실행 — R2'; cr_bans 보류 '라우팅=외부-보류'; cr_cone 14J-외부보류 A; cr_seg B park A; cr_end
+cr_bwait "라우팅이 외부-보류인 답으로 park 된 후속은 원인해소 세그먼트 대기다" "$CR14J4"
+CR14J5=20261101-ae002314
+cr_pred "$CR14J5"; cr_seg B 구현 A; cr_bans 보류; cr_cone 14J-기록없음 A; cr_seg B park A; cr_end
+cr_bwait "보류로 답한 기록 파일이 없어도 그 후속은 원인해소 세그먼트 대기다" "$CR14J5"
+CR14J6=20261101-ae002414
+cr_pred "$CR14J6"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_cone 14J-뒤늦은답 A; cr_seg B park A; cr_bans 보류; cr_end
+cr_bwait "park 행 뒤에 선 보류 답도 후속의 제 원인이다" "$CR14J6"
+# An answer no park carries out leaves the dependency park alone, and so does a
+# park answer from before the segment ran again.
+CR14J7=20261101-ae002514
+cr_pred "$CR14J7"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 재시도; cr_cone 14J-재시도 A; cr_seg B park A; cr_end
+cr_deponly "park 가 아닌 재시도 답은 의존 park 를 막지 않는다" "$CR14J7"
+CR14J8=20261101-ae002614
+cr_pred "$CR14J8"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 보류; cr_seg B park A; cr_seg B 구현 A; cr_cone 14J-지난구간 A; cr_seg B park A; cr_end
+cr_deponly "다시 진행하기 전의 보류 답은 의존 park 를 막지 않는다" "$CR14J8"
+
 # 15 — the record the answer names is not in the run directory.
 CR15=20261101-ae000015
 cr_src "$CR15"; cr_park B 'B#1.md'; cr_end

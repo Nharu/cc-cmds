@@ -43989,7 +43989,7 @@ shh_refused "좌석 실행이 아닌 답의 고칠 곳" 3 '중단 답' "$shh_h0"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SHH_PREV_AR"
 
 # --- 34q. 종료 절 근거 요청 — 절 키 원뿔은 세그먼트를 잡지 않는다 ---
-# --- section: 34q | group: cone | covers: act, snapshot, shift-halt, gate_record_cone, gate_cone_members, gate_done_conditions | anchors: 34q: 종료 절 근거 기록이 halt/shift/clause-C2#1.md 에 선다, 34q: 절 키 원뿔의 의존 세그먼트에 세그먼트가 없다, 34q: 절 키 원소의 보류는 비어 있다, 34q: 절 키 원뿔은 종료 조건 5 에 세지 않고 10 은 남는다 ---
+# --- section: 34q | group: cone | covers: act, snapshot, shift-halt, gate_record_cone, gate_cone_members, gate_done_conditions | anchors: 34q: 앵커의 선행이 아닌 미완 선행은 거절되고 행이 서지 않는다, 34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다, 34q: 종료 절 근거 기록이 halt/shift/clause-C2#1.md 에 선다,34q: 절 키 원뿔의 의존 세그먼트에 세그먼트가 없다, 34q: 절 키 원소의 보류는 비어 있다, 34q: 절 키 원뿔은 종료 조건 5 에 세지 않고 10 은 남는다 ---
 #
 # A CLAUSE NO READ OF THE RUN CAN SETTLE IS ASKED OF A PERSON, NOT HELD. The
 # shift stops at `종료 절 근거` with `--segment -` and `절=<id>`; the gate makes
@@ -44140,6 +44140,60 @@ cap_gate "$CLQ_SHIFT" "$CLQ_RID#1" act --manifest "$CAP_NM" --kind propose-done 
          --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$CLQ_SHIFT" "$CLQ_RID#1")" \
          --rationale "픽스처 — 종료 제안" -- 절=C1,C2,C3 "근거=$CAP_LEDGER"
 check "34q: 모든 절이 정산된 뒤 propose-done 이 받아들여진다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+
+# A CONE ANCHORED ON A SEGMENT THAT STOPS ONLY FOR A PARKED PREDECESSOR NAMES
+# THAT PREDECESSOR in `미완 선행`, and the gate checks the name: it has to be a
+# `선행` or `머지 순서` predecessor of the anchor, and parked. A wrong name
+# would let the re-kick read a successor with a cause of its own as one that
+# only waits, so the row is refused and nothing is written. M2 waits on M1
+# (parked) and M4 (running); M3 is parked but no predecessor of M2.
+cap_fx_new RMDP1
+mkdir -p "$CAP_DIR/halt/shift"
+sed -i.bak '/^\*\*구속 다이제스트\*\*/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+MDP_SEAT="6e6e6e6e-5555-2222-3333-444444444455"
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$MDP_SEAT.jsonl"
+for mdp_s in M1 M3 M4; do
+  cap_gate "$MDP_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment "$mdp_s" \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$MDP_SEAT" '')" \
+           --rationale x -- 워크트리="$CONE_C" 상태=실행중 선행=없음
+done
+cap_gate "$MDP_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment M2 \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$MDP_SEAT" '')" \
+         --rationale x -- 워크트리="$CONE_C" 상태=실행중 선행=M1,M4
+check "34q: 미완 선행 픽스처의 세그먼트가 선다" "$rc" "0"
+cap_gate "$MDP_SEAT" '' act --manifest "$CAP_NM" --kind router-shift --target infra \
+         --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest "$(cap_H "$MDP_SEAT" '')" \
+         --rationale "픽스처 — 교대 기동" \
+         -- 상한 -p "/cc-cmds:autopilot-router-shift $CAP_NM"
+check "34q: 미완 선행 픽스처의 교대 기동이 섰다" "$rc" "0"
+MDP_SHIFT=$(row_field "$(cap_rows '교대 기동' | tail -1)" '세션 id')
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$MDP_SHIFT.jsonl"
+hw_row segment 교대=0 id=M1 "워크트리=$CONE_C" 상태=park 선행=없음
+hw_row segment 교대=0 id=M3 "워크트리=$CONE_C" 상태=park 선행=없음
+mdp_cone() {  # mdp_cone <미완 선행> — the shift's cone row anchored on M2
+  cap_gate "$MDP_SHIFT" "RMDP1#1" act --manifest "$CAP_NM" --kind blocked --target infra \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$MDP_SHIFT" "RMDP1#1")" \
+           --rationale "픽스처 — 선행 park 로 멈춘 원뿔" \
+           -- 스코프=cone 원인=막힘 '앵커 세그먼트=M2' '사유=선행 M1 이 park 되었다' '근거=픽스처' "미완 선행=$1"
+}
+mdp_nblk() { cap_rows 'blocked' | grep -c . || true; }
+mdp_b0=$(mdp_nblk)
+mdp_cone M3
+check "34q: 앵커의 선행이 아닌 미완 선행은 거절되고 행이 서지 않는다" "$rc/$(mdp_nblk)" "2/$mdp_b0"
+case "$msg" in
+  *'M3(선행 아님)'*) ok "34q: 그 거절은 선행이 아닌 id 를 이름 댄다" ;;
+  *) bad "34q: 그 거절은 선행이 아닌 id 를 이름 댄다" "$msg" ;;
+esac
+mdp_cone M4
+check "34q: park 되지 않은 선행을 든 미완 선행은 거절되고 행이 서지 않는다" "$rc/$(mdp_nblk)" "2/$mdp_b0"
+case "$msg" in
+  *'M4(park 아님)'*) ok "34q: 그 거절은 park 되지 않은 선행을 이름 댄다" ;;
+  *) bad "34q: 그 거절은 park 되지 않은 선행을 이름 댄다" "$msg" ;;
+esac
+mdp_cone M1
+check "34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다" \
+  "$rc/$(mdp_nblk)/$(row_field "$(cap_rows 'blocked' | tail -1)" '미완 선행')" "0/$((mdp_b0 + 1))/M1"
 [ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
 
 # --- 34qp. park 귀결 — 사람이 고른 park 가 질문이 이름 댄 종료 절을 정산한다 ---
@@ -55710,7 +55764,22 @@ check "(g) 이 절의 wait 들은 경계 승인 행을 하나도 남기지 않�
 # Self-contained: a cut of this section alone must not lean on section 40's
 # definitions, so the run directory, the dead pid and the tip helper are
 # (re)declared here — every one of them is idempotent.
+#
+# THE SECTION ALSO RUNS ON A RUN OF ITS OWN, minted from the preamble's pristine
+# manifest and grant. `HL` below is taken as this run's open in `STATE_LATE`, and
+# that holds only for a run whose ledger has no `run` row yet. A section that ran
+# earlier in the same cut can leave `FX_MANIFEST` on a run it opened in another
+# state home — 33 switches it to `R2` — and the gate then reads that run here as
+# one whose directory was taken away: a read that settles nothing, so every
+# settlement below came back `0`. The previous fixture names are put back at the
+# end of the section for the sections after it.
 . "$LIVENESS"
+S41_PREV_MANIFEST=$FX_MANIFEST S41_PREV_LEDGER=$FX_LEDGER S41_PREV_GRANT=$FX_GRANT
+fx_rid_copy R1 R41 "$MBAK" "$WT/plan-R41.md"
+fx_rid_copy R1 R41 "$GBAK" "$WT/docs/pipeline-grant/R41.md"
+FX_MANIFEST="$WT/plan-R41.md"
+FX_LEDGER="$WT/docs/pipeline-run/R41.md"
+FX_GRANT="$WT/docs/pipeline-grant/R41.md"
 RD40=$(fx_late_run_dir)
 mkdir -p "$RD40/log"
 sh -c 'exit 0' & DEAD40=$!; wait "$DEAD40" 2>/dev/null || true
@@ -55840,6 +55909,7 @@ gateL plan --manifest "$FX_MANIFEST" --target infra --cutpoint 커밋 --surface 
 check "plan 의 프리루드는 정산하지 않는다" "$(rows41 S41P)" "0"
 check "plan 뒤에도 그 기록은 그대로다" "$( [ -e "$RD40/S41P.pid" ] && printf 'yes' || printf 'no' )" "yes"
 rm -f "$RD40/S41P.pid" "$RD40/S41P.start" "$RD40/S41P.attempt" "$RD40/S41P.kind"
+FX_MANIFEST=$S41_PREV_MANIFEST FX_LEDGER=$S41_PREV_LEDGER FX_GRANT=$S41_PREV_GRANT
 
 # ---------------------------------------------------------------------------
 # 42. 라우터 행만 늘어난 스테이지는 `정상 완료` 가 아니다
