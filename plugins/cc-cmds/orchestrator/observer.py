@@ -359,8 +359,15 @@ def protocol_ok(rd):
     return t is not None and t.split("\n", 1)[0] == PROTOCOL
 
 
+# The directory of a run's copy under its run directory: `plugin` for the
+# pinned first generation, `plugin.g<N>` for each later one.
+COPY_DIR_RE = r"plugin(?:\.g(?:[2-9]|[1-9][0-9]+))?"
+
+
 def script_ok(path, name):
-    """`<name>` in this observer's own `orchestrator/`, or in a run's pinned copy."""
+    """`<name>` in this observer's own `orchestrator/`, or in one of a run's
+    copies: the pinned `plugin/cc-cmds` or a later generation's
+    `plugin.g<N>/cc-cmds` (N from 2, no leading zero)."""
     if not path or not os.path.isabs(path) or os.path.basename(path) != name:
         return False
     real = os.path.realpath(path)
@@ -370,7 +377,7 @@ def script_ok(path, name):
     if d == os.path.realpath(HERE):
         return True
     rr = os.path.realpath(run_root())
-    m = re.match(re.escape(rr) + r"/([^/]+)/plugin/cc-cmds/orchestrator$", d)
+    m = re.match(re.escape(rr) + r"/([^/]+)/" + COPY_DIR_RE + r"/cc-cmds/orchestrator$", d)
     return bool(m) and m.group(1) not in (".", "..")
 
 
@@ -1062,7 +1069,7 @@ class Daemon:
     def write_inuse(self):
         cr = os.path.realpath(CODE_ROOT)
         rr = os.path.realpath(run_root())
-        m = re.match(re.escape(rr) + r"/([^/]+)/plugin/cc-cmds$", cr)
+        m = re.match(re.escape(rr) + r"/([^/]+)/" + COPY_DIR_RE + r"/cc-cmds$", cr)
         if not m or m.group(1) in (".", ".."):
             return
         path = os.path.join(rr, m.group(1), "observer.code-inuse")

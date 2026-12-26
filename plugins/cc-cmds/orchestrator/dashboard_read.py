@@ -17,6 +17,7 @@ calls (`cc_waiting_is_member`, `cc_waiting_field`, `cc_rows_naming_lineage`,
 `cc_shift_is_live`, `cc_relay_is_effective` with the relay chain it calls (all
 of `cc_relay_wake_keys` but its two CI keys), `cc_run_ends_on_done`, `cc_run_end_settled`,
 `cc_unanswered_halts` with its `cc__halt_answer_state`, `cc_stage_kind`,
+`cc_run_liveness` with its `cc__run_alive_judge`, `cc_run_deadline_epoch`,
 `cc_display_tz_load` (`display-tz.sh`), `cc_ledger_growth_at` and `cc_mtime`
 each have a function below that reads the
 same bytes the same way, down to the greedy `sed` captures and the word
@@ -50,7 +51,7 @@ TERMINAL_SEGMENT_STATES = "머지됨 완료 park"
 LEDGER_H1 = ("# 파이프라인 런 보고서", "# 아침 보고서")
 KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
-     "handoff", "중단 답"]
+     "handoff", "중단 답", "계정 이전", "버전 이동"]
 )
 # The row families, outside KEEP_SERIES, whose `PR` field names a pull request
 # of a segment; `Ledger.pr_refs` gathers them for `run_prs`.
@@ -125,6 +126,13 @@ def cmd_subst(path):
 # Processes
 # ---------------------------------------------------------------------------
 
+def _ps_env(**extra):
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    env.update(extra)
+    return env
+
+
 class ProcTable:
     """One `ps` reading, answering `kill -0` and the fingerprint for every pid.
 
@@ -136,8 +144,7 @@ class ProcTable:
     def __init__(self):
         self.rows = None
         self._wake = None
-        env = dict(os.environ)
-        env["LC_ALL"] = "C"
+        env = _ps_env()
         for argv in (["ps", "-axo", "pid=,pgid=,lstart="], ["ps", "-A", "-o", "pid=,pgid=,lstart="]):
             try:
                 r = subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -169,6 +176,17 @@ class ProcTable:
             return ""
         row = self.rows.get(pid)
         return row[1] if row else ""
+
+    def fingerprint_utc(self, pid):
+        """The start time in UTC, as `fleet.sh` writes it into a run marker. The
+        table's text is in this process's zone, so the pid is asked on its own."""
+        try:
+            r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env=_ps_env(TZ="UTC0"),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               stdin=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return " ".join(r.stdout.decode("utf-8", "replace").split())
 
     def pgid(self, pid):
         if self.rows is None:
@@ -213,6 +231,9 @@ class ProcRecorder:
 
     def fingerprint(self, pid):
         return self._ask("fingerprint", pid, self.table.fingerprint(pid))
+
+    def fingerprint_utc(self, pid):
+        return self._ask("fingerprint_utc", pid, self.table.fingerprint_utc(pid))
 
     def pgid(self, pid):
         return self._ask("pgid", pid, self.table.pgid(pid))
@@ -1158,6 +1179,13 @@ def waiting_fresh_count(run_dir, lines, ledger_path, procs, now=None, stall=None
 def waiting_fresh(run_dir, lines, ledger_path, procs, now=None, stall=None):
     """The fresh members `waiting_fresh_count` counts, as (file name, the later
     of refresh and wake) in name order."""
+    return [(name, base) for name, base, fresh
+            in waiting_records(run_dir, lines, ledger_path, procs, now=now, stall=stall) if fresh]
+
+
+def waiting_records(run_dir, lines, ledger_path, procs, now=None, stall=None):
+    """cc_waiting_records — every member as (file name, the later of refresh and
+    wake, whether it is fresh) in name order."""
     if not run_dir:
         return []
     try:
@@ -1184,8 +1212,7 @@ def waiting_fresh(run_dir, lines, ledger_path, procs, now=None, stall=None):
             if stall is None:
                 stall = effective_stall(run_dir, procs)
         base = waiting_age_base(_strip_blanks(waiting_field(f, "갱신")), wake)
-        if stall is not None and base > 0 and now - base < stall:
-            out.append((name, base))
+        out.append((name, base, stall is not None and base > 0 and now - base < stall))
     return out
 
 
@@ -1429,9 +1456,218 @@ def relay_is_effective(run_dir, ledger_path, procs, now=None):
     return True
 
 
-def run_state(run_dir, lines, ledger_path, procs, stall=STALL_S, abandon=ABANDON_S,
-              now=None, growth=None, live=None):
-    """cc_run_state over a ledger already read into `lines`."""
+# ---------------------------------------------------------------------------
+# What is alive (liveness.sh, `cc_run_liveness` and what it calls)
+# ---------------------------------------------------------------------------
+
+def ledger_readable(path):
+    """cc__readable_file — a regular file that can be read."""
+    return bool(path) and os.path.isfile(path) and os.access(path, os.R_OK)
+
+
+def _pid_word(text):
+    """The pid a record's line spells, as `cc__pid_alive` takes it, or None when it
+    is not a positive decimal."""
+    v = _strip_blanks(text or "")
+    return int(v) if re.fullmatch(r"[1-9][0-9]*", v) else None
+
+
+def _pid_word_exists(text, procs):
+    pid = _pid_word(text)
+    return pid is not None and procs.exists(pid)
+
+
+def holder_is_live(pid_text, rec, procs):
+    """cc_holder_is_live."""
+    if not _DIGITS.fullmatch(pid_text) or not rec:
+        return False
+    pid = int(pid_text)
+    return procs.exists(pid) and procs.fingerprint(pid) == rec
+
+
+def _plain_files(d, suffix):
+    """The names a shell glob `<d>/*<suffix>` gives, regular files only, sorted."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    return sorted(n for n in names if n.endswith(suffix) and not n.startswith(".")
+                  and os.path.isfile(os.path.join(d, n)))
+
+
+def supervised_run_is_live(run_dir, procs, now):
+    """cc_supervised_run_is_live — any detached apply or clause execution whose
+    records `cc_supervisor_key_is_live` accepts."""
+    for sub in ("apply", "clause-exec"):
+        d = os.path.join(run_dir, sub)
+        names = set()
+        for suffix in (".sup", ".sup.self", ".launch"):
+            names.update(n[:-len(suffix)] for n in _plain_files(d, suffix))
+        for name in sorted(names):
+            if _detached_records_live(d, name, procs, now):
+                return True
+    return False
+
+
+def busy_dir():
+    """The fleet run markers' directory, resolved as `fleet.sh` resolves it."""
+    return os.path.join(os.environ.get("FLEET_PACE_ROOT") or os.path.join(state_home(), "cc-cmds", "pace"),
+                        "busy")
+
+
+def busy_markers(run_dir):
+    """(pid text, fingerprint) of every fleet run marker carrying this run's id."""
+    name = os.path.basename(run_dir.rstrip("/"))
+    out = []
+    if not name:
+        return out
+    d = busy_dir()
+    for n in _plain_files(d, ""):
+        rows = ((read_text(os.path.join(d, n)) or "") + "\n\n\n").split("\n")
+        if _strip_blanks(rows[2]) == name:
+            out.append((_strip_blanks(rows[0]), rows[1]))
+    return out
+
+
+def fleet_busy_is_live(run_dir, procs):
+    """cc_fleet_busy_is_live — a marker of this run names a live holder."""
+    for pid_text, rec in busy_markers(run_dir):
+        if _DIGITS.fullmatch(pid_text) and rec and procs.exists(int(pid_text)) \
+                and procs.fingerprint_utc(int(pid_text)) == rec:
+            return True
+    return False
+
+
+def relay_wait_kind(run_dir, readable, procs):
+    """cc__relay_wait_kind_into — (what a live relay waits for, the field that
+    says so), or (None, None) when no relay is live. `readable` says whether
+    the ledger can be read."""
+    if not relay_is_live(run_dir, procs):
+        return None, None
+    for field, kind in (("stages", "직접작업"), ("defer", "직접작업"), ("reset", "할당량대기"),
+                        ("resume", "할당량대기"), ("ci", "CI대기")):
+        if relay_field(run_dir, field) in ("", "-") or (field == "ci" and not readable):
+            continue
+        return kind, field
+    return "직접작업", "없음"
+
+
+def failover_waiting_now(lines, now):
+    """cc_failover_waiting_now with no slack — the latest `계정 이전` row after
+    the latest `handoff` waits, and its resume time is ahead."""
+    row = ""
+    for ln in lines:
+        if ln.startswith("- `handoff` "):
+            row = ""
+        elif ln.startswith("- `계정 이전` "):
+            row = ln
+    if " | 결과=대기 | " not in row:
+        return False
+    at = ""
+    for f in _bar_fields(row):
+        if f.startswith("재개 시각="):
+            at = f[len("재개 시각="):]
+    if at in ("", "-"):
+        return False
+    ep = shell_iso_epoch(at)
+    return ep is not None and now < ep
+
+
+def _record_lines(path, n):
+    """The first `n` lines of a record, each \"\" when the file does not have it."""
+    t = read_text(path) if os.path.isfile(path) else None
+    return ((t or "").split("\n") + [""] * n)[:n]
+
+
+def run_alive_judge(run_dir, lines, ledger_path, procs, now, numbered=None):
+    """cc__run_alive_judge — (verdict, basis): the first clause that holds, from
+    `스테이지` to `죽음`. `numbered` is the ledger as (line number, row) pairs,
+    taken from `lines` when it is not given."""
+    readable = ledger_readable(ledger_path)
+    led = ledger_path if readable else ""
+    if not readable:
+        lines = []
+    keys = [n[:-4] for n in pid_files(run_dir) if n[:-4] not in ("watch", "checks")]
+    for k in keys:
+        if stage_is_live(run_dir, k, procs):
+            return "스테이지", "stage"
+    waits = waiting_records(run_dir, lines, led, procs, now=now)
+    fresh = set(n[:-len(".waiting")] for n, _base, is_fresh in waits if is_fresh)
+    for n in _plain_files(run_dir, ".sup"):
+        k = n[:-len(".sup")]
+        if k not in ("watch", "checks") and k not in fresh and supervisor_is_live(run_dir, k, procs):
+            return "스테이지", "supervisor"
+    for k in keys:
+        p = os.path.join(run_dir, k)
+        if _strip_blanks(cmd_subst(p + ".start") + cmd_subst(p + ".pgid")):
+            continue
+        if _pid_word_exists(cmd_subst(p + ".pid"), procs):
+            return "스테이지", "stage:unpaired"
+
+    # The shift and the relay hand the run to each other, so they are read a
+    # second time from their files when the first reading found neither.
+    for again in (False, True):
+        if shift_is_live(run_dir, procs):
+            return "직접작업", "shift.live"
+        pid_text, rec, l_pid, l_rec = _record_lines(os.path.join(run_dir, "shift.live"), 4)
+        if not _strip_blanks(rec) and _pid_word_exists(pid_text, procs):
+            return "직접작업", "shift.live:unpaired"
+        if holder_is_live(_strip_blanks(l_pid), l_rec, procs):
+            return "직접작업", "shift.launcher"
+        if not again:
+            if supervised_run_is_live(run_dir, procs, now):
+                return "직접작업", "supervised"
+            if fleet_busy_is_live(run_dir, procs):
+                return "직접작업", "busy"
+        kind, field = relay_wait_kind(run_dir, readable, procs)
+        if kind == "직접작업":
+            return kind, "relay:" + field
+        pid_text, rec = _record_lines(os.path.join(run_dir, "relay.live"), 2)
+        if not _strip_blanks(rec) and _pid_word_exists(pid_text, procs):
+            return "직접작업", "relay:unpaired"
+        if not again:
+            held = any(not is_fresh for _n, _base, is_fresh in waits)
+            for n in _plain_files(run_dir, ".waiting"):
+                f = os.path.join(run_dir, n)
+                if not held and not waiting_field(f, "지문"):
+                    held = _pid_word_exists(waiting_field(f, "보유자"), procs)
+            if held:
+                return "직접작업", "waiting:holder"
+            if fresh:
+                return "할당량대기", "waiting"
+            if failover_waiting_now(lines, now):
+                return "할당량대기", "failover"
+        if kind:
+            return kind, "relay:" + field
+
+    if not readable:
+        return "불명", "원장없음"
+    n = open_approvals(lines)
+    if n > 0:
+        return "사람대기", "승인:%d" % n
+    n = len(unanswered_halt_records(run_dir, list(enumerate(lines, 1)) if numbered is None else numbered))
+    if n > 0:
+        return "사람대기", "정지기록:%d" % n
+    return "죽음", "없음"
+
+
+def run_liveness(run_dir, lines, ledger_path, procs, now, numbered=None):
+    """cc_run_liveness's verdict and basis: `종단` first, then what is alive."""
+    done = os.path.join(run_dir, "done")
+    try:
+        if os.stat(done).st_size > 0:
+            return "종단", "done"
+    except OSError:
+        pass
+    if ledger_readable(ledger_path) and not os.path.exists(done) and not run_ends_on_done(run_dir):
+        if _run_state_front(run_dir, lines, ledger_path, procs, now)[0] == "종단":
+            return "종단", "원장종단"
+    return run_alive_judge(run_dir, lines, ledger_path, procs, now, numbered=numbered)
+
+
+def _run_state_front(run_dir, lines, ledger_path, procs, now, live=None):
+    """cc__run_state_front — (도는중, 종단, 정산중, 승인대기 or None, whether the
+    run sits in the settlement window)."""
     if live is None:
         live = live_stages(run_dir, procs)
     # A fresh waiter and an effective relay are folded into the live count, as
@@ -1439,7 +1675,7 @@ def run_state(run_dir, lines, ledger_path, procs, stall=STALL_S, abandon=ABANDON
     # what the detail shows.
     if (len(live) > 0 or waiting_fresh_count(run_dir, lines, ledger_path, procs, now=now) > 0
             or relay_is_effective(run_dir, ledger_path, procs, now=now)):
-        return "도는중"
+        return "도는중", False
     blocked_n = len(unresolved_blocked(lines))
     pend = open_approvals(lines)
     nonterm = len(nonterminal_segments(lines))
@@ -1447,25 +1683,52 @@ def run_state(run_dir, lines, ledger_path, procs, stall=STALL_S, abandon=ABANDON
     settle = False
     if blocked_n == 0:
         if os.path.isfile(os.path.join(run_dir, "done")):
-            return "종단" if run_end_settled(run_dir, procs) else "정산중"
+            return ("종단" if run_end_settled(run_dir, procs) else "정산중"), False
         if pend == 0 and nonterm == 0 and n_seg >= 1:
             if run_ends_on_done(run_dir):
                 settle = True
             else:
-                return "종단"
+                return "종단", False
     if pend > 0:
-        return "승인대기"
+        return "승인대기", settle
+    return None, settle
+
+
+def run_state(run_dir, lines, ledger_path, procs, stall=STALL_S, abandon=ABANDON_S,
+              now=None, growth=None, live=None):
+    """cc_run_state over a ledger already read into `lines`."""
+    return run_state_wait(run_dir, lines, ledger_path, procs, stall, abandon,
+                          now=now, growth=growth, live=live)[0]
+
+
+def run_state_wait(run_dir, lines, ledger_path, procs, stall=STALL_S, abandon=ABANDON_S,
+                   now=None, growth=None, live=None, numbered=None):
+    """cc_run_state's token and its `CC_RUN_STATE_WAIT`: the verdict a 진행중 or
+    정산중 came from, else None."""
+    if now is None:
+        now = int(time.time())
+    token, settle = _run_state_front(run_dir, lines, ledger_path, procs, now, live=live)
+    if token:
+        return token, None
+    verdict, _basis = run_alive_judge(run_dir, lines, ledger_path, procs, now, numbered=numbered)
+    if verdict == "스테이지":
+        return "도는중", None
+    if verdict in ("직접작업", "할당량대기", "CI대기"):
+        return ("정산중" if settle else "진행중"), verdict
+    return _run_state_idle(run_dir, ledger_path, verdict, settle, stall, abandon, now, growth), None
+
+
+def _run_state_idle(run_dir, ledger_path, verdict, settle, stall, abandon, now, growth):
+    """The rest of `cc_run_state`: a run with nothing alive, by its ledger's age."""
     grew = growth if growth is not None else ledger_growth_at(run_dir, ledger_path)
     if grew is None:
         return "버려짐"
-    if now is None:
-        now = int(time.time())
     idle = now - grew
     if idle < 0:
         idle = 0
     if idle >= abandon:
         return "버려짐"
-    if idle >= stall:
+    if verdict == "죽음" or idle >= stall:
         return "정지경고"
     if settle:
         return "정산중"
@@ -1759,6 +2022,76 @@ def parse_manifest(path):
     return out
 
 
+_LAUNCH_STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+_LAUNCH = re.compile(r"schema=cc-run-launch v1\nauthorized_at=(" + _LAUNCH_STAMP + r")\nlaunched_at=("
+                     + _LAUNCH_STAMP + r")\nshift_s=(0|[1-9][0-9]{0,9})\nclass=(?:급함|사람|무인)\n")
+_INSTANT = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
+
+
+def iso_instant(s):
+    """cc__iso_instant_into — epoch seconds of a stamp ending in `Z` or `±HH:MM`,
+    or None. The wall-clock part must render back to itself, and an offset has at
+    most 59 minutes and lies within ±14:00."""
+    m = _INSTANT.fullmatch(s)
+    ep = shell_iso_epoch(m.group(1)) if m else None
+    if ep is None or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ep)) != m.group(1):
+        return None
+    if m.group(2):
+        off = int(m.group(3)) * 3600 + int(m.group(4)) * 60
+        if int(m.group(4)) > 59 or off > 50400:
+            return None
+        ep += -off if m.group(2) == "+" else off
+    return ep
+
+
+def manifest_deadline(text):
+    """cc__manifest_deadline_into — the value of the first `**벽시계 마감**: ` line
+    of the `## 인가` section, or \"\"."""
+    head = "**벽시계 마감**: "
+    inb = False
+    for ln in text.split("\n"):
+        if ln == "## 인가":
+            inb = True
+        elif inb and ln.startswith("## "):
+            break
+        elif inb and ln.startswith(head):
+            return ln[len(head):]
+    return ""
+
+
+def launch_shift(path):
+    """cc__launch_shift_into — the `shift_s` of a launch record, or None when the
+    file is not exactly its five lines."""
+    m = _LAUNCH.fullmatch(read_text(path) or "") if os.path.isfile(path) else None
+    if not m or shell_iso_epoch(m.group(1)) is None or shell_iso_epoch(m.group(2)) is None:
+        return None
+    return int(m.group(3))
+
+
+def effective_deadline(run_dir, manifest_path):
+    """cc_run_deadline_epoch, telling apart the two cases the shell answers with
+    one status: (`있음`, epoch), (`없음`, the manifest's text or None) when the
+    manifest sets no deadline, and (`판독실패`, that text or None) when the
+    manifest, the deadline or the `launch` record does not read. `run_dir` is
+    None for a run whose directory is gone."""
+    text = read_text(manifest_path) if manifest_path and os.path.isfile(manifest_path) else None
+    if text is None:
+        return "판독실패", None
+    raw = manifest_deadline(text)
+    if raw in ("", "없음", "(없음)"):
+        return "없음", raw or None
+    ep = iso_instant(raw)
+    if ep is None:
+        return "판독실패", raw
+    launch = os.path.join(run_dir, "launch") if run_dir else ""
+    if launch and os.path.lexists(launch):
+        shift = launch_shift(launch)
+        if shift is None:
+            return "판독실패", raw
+        ep += shift
+    return "있음", ep
+
+
 _SLUG = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 
@@ -2045,9 +2378,10 @@ def reuse_key(src):
 
     Every source: the ledger's size and mtime and the manifest's stat. A source
     with a run directory adds the directory's own mtime, every entry right
-    under it, the `halt/` and `halt/shift/` listings with their mtimes and the
-    mtime of `log/`. Evaluation reads nothing under `log/`, so its entries are
-    not part of the key."""
+    under it, the `halt/` and `halt/shift/` listings with their mtimes, the
+    mtime of `log/`, every entry of `apply/` and `clause-exec/`, and the fleet
+    run markers that carry this run's id. Evaluation reads nothing under
+    `log/`, so its entries are not part of the key."""
     led = src.ledger
     mp = manifest_path(src)
     key = (
@@ -2063,7 +2397,9 @@ def reuse_key(src):
     except OSError:
         rd_mt = None
     log = _stat_key(os.path.join(rd, "log"))
-    return key + (rd_mt, dir_entries_stamp(rd), halt_stamp(rd), log[2] if log else None)
+    return key + (rd_mt, dir_entries_stamp(rd), halt_stamp(rd), log[2] if log else None,
+                  dir_entries_stamp(os.path.join(rd, "apply")),
+                  dir_entries_stamp(os.path.join(rd, "clause-exec")), tuple(busy_markers(rd)))
 
 
 def _mtime_ns(path):
@@ -2078,10 +2414,11 @@ def quick_key(src):
     directory (whose full key already lists no directory).
 
     The ledger's size and mtime, the manifest's stat, and the mtimes of the run
-    directory, `halt/`, `halt/shift/` and `log/`: at most five stats. An entry
-    created, removed or renamed right under the run directory, or a new file in
-    `halt/` or `halt/shift/`, changes one of those mtimes; a file rewritten in
-    place does not, and only the full key sees it."""
+    directory, `halt/`, `halt/shift/`, `log/`, `apply/`, `clause-exec/` and the
+    fleet run markers' directory: one stat each. An entry created, removed or
+    renamed right under the run directory, or a new file in one of the others,
+    changes one of those mtimes; a file rewritten in place does not, and only
+    the full key sees it."""
     rd = src.run_dir
     if not rd:
         return None
@@ -2095,6 +2432,9 @@ def quick_key(src):
         _mtime_ns(os.path.join(rd, "halt")),
         _mtime_ns(os.path.join(rd, "halt", "shift")),
         _mtime_ns(os.path.join(rd, "log")),
+        _mtime_ns(os.path.join(rd, "apply")),
+        _mtime_ns(os.path.join(rd, "clause-exec")),
+        _mtime_ns(busy_dir()),
     )
 
 
@@ -2720,16 +3060,20 @@ class Model:
         lines = src.ledger.lines() if src.ledger else []
         live = live_stages(src.run_dir, procs) if src.run_dir else []
         growth = self._growth(src)
+        numbered = src.ledger.numbered() if src.ledger else []
+        wait = None
         if src.run_dir is None:
             state = run_state_reclaimed(lines)
         else:
-            state = run_state(src.run_dir, lines, src.ledger_path, procs, self.stall, self.abandon,
-                              now=now, growth=growth, live=live)
+            state, wait = run_state_wait(src.run_dir, lines, src.ledger_path, procs, self.stall,
+                                         self.abandon, now=now, growth=growth, live=live,
+                                         numbered=numbered)
             # The shell answers a `done` run before it reads any growth clock,
             # so the done-tail's 정산중 is not the age ladder's and stays. A run
-            # held by an effective relay already reads 도는중 and is left alone
-            # here, whatever its growth clock says.
-            if (growth is None and state not in ("도는중", "종단", "승인대기")
+            # with something alive reads 도는중, or carries the verdict it came
+            # from in `wait`, and is left alone here, whatever its growth clock
+            # says.
+            if (growth is None and wait is None and state not in ("도는중", "종단", "승인대기")
                     and not os.path.isfile(os.path.join(src.run_dir, "done"))):
                 state = "버려짐"
         seg_state = {}
@@ -2792,6 +3136,7 @@ class Model:
             "base": src.base,
             "slug": (manifest or {}).get("anchor"),
             "state": state,
+            "wait": wait,
             "grade": run_grade(state),
             "goal": (manifest or {}).get("goal"),
             "last_growth": growth,
@@ -2804,7 +3149,6 @@ class Model:
             "notes": notes,
         }
         led = src.ledger
-        numbered = led.numbered() if led else []
         halts = unanswered_halt_records(src.run_dir, numbered) if src.run_dir else []
         waiters = (waiting_fresh(src.run_dir, lines, src.ledger_path, procs, now=now)
                    if src.run_dir else [])
@@ -2814,9 +3158,7 @@ class Model:
         out["result"] = run_result(src.run_dir, state)
         out["prs"] = run_prs(led.numbered("segment") if led else [], led.pr_refs if led else [], manifest)
         out["started_at"] = run_started_at(led, src.id)
-        dl = (manifest or {}).get("deadline")
-        dl_epoch = iso_epoch(dl)
-        out["deadline"] = dl_epoch if dl_epoch is not None else dl
+        out["deadline_state"], out["deadline"] = effective_deadline(src.run_dir, manifest_path(src))
         out["experiment"] = is_experiment(src.base)
         return out, hbm
 
@@ -2863,8 +3205,7 @@ class Model:
             out["elapsed_s"] = out["ended_at"] - s if out["ended_at"] is not None else None
         else:
             out["elapsed_s"] = now - s
-        dl = out["deadline"]
-        out["deadline_left_s"] = dl - now if isinstance(dl, int) else None
+        out["deadline_left_s"] = out["deadline"] - now if out["deadline_state"] == "있음" else None
         e = out["ended_at"]
         out["ended_day"] = day_key(e, display_tz()[0]) if e is not None else None
 
@@ -2872,10 +3213,11 @@ class Model:
 
     def shell_row(self, name, now):
         """The list row of a run directory with no `ledger-path`: abandoned and
-        hidden, its time the latest file time `shell_time` reads."""
+        hidden, its time the latest file time `shell_time` reads. No manifest can
+        be found from it, so its deadline is one that did not read."""
         t = self._shell_time(name, now)
         return {
-            "id": name, "base": None, "slug": None, "state": "버려짐", "grade": 6,
+            "id": name, "base": None, "slug": None, "state": "버려짐", "wait": None, "grade": 6,
             "band": "older", "goal": None, "last_growth": t, "cost_usd": None,
             "seg": {"total": 0, "merged": 0, "done": 0, "park": 0, "open": 0},
             "live_stages": [], "watch_age_s": None,
@@ -2883,7 +3225,8 @@ class Model:
             "notes": ["ledger-path 없음"], "hidden": True,
             "attention": "dead", "seat_active": None, "waiting": [], "now": None, "result": None, "prs": [],
             "experiment": False, "started_at": None, "elapsed_s": None, "deadline": None,
-            "deadline_left_s": None, "ended_day": day_key(t, display_tz()[0]) if t is not None else None,
+            "deadline_state": "판독실패", "deadline_left_s": None,
+            "ended_day": day_key(t, display_tz()[0]) if t is not None else None,
         }
 
     def _shell_time(self, name, now):
@@ -3737,6 +4080,14 @@ def _main(argv):
             return 1
         print(m.evaluate(src, ProcTable(), int(time.time()))["state"])
         return 0
+    if len(argv) == 5 and argv[:2] == ["port", "liveness"]:
+        lines = read_ledger_lines(argv[3])
+        print("%s\t%s" % run_liveness(argv[2], lines, argv[3], ProcTable(), int(argv[4])))
+        return 0
+    if len(argv) == 4 and argv[:2] == ["port", "deadline"]:
+        state, value = effective_deadline(argv[2], argv[3])
+        print("%s\t%s" % (state, "-" if value is None else value))
+        return 0
     if len(argv) >= 2 and argv[0] == "grade":
         print(run_grade(argv[1]))
         return 0
@@ -3770,7 +4121,7 @@ def _main(argv):
         return 0
     print("usage: dashboard_read.py live-stages|live-names <run-dir> | state <run-dir> <ledger> [stall abandon]"
           " | model-state <run-dir> [stall abandon] | grade <token> | unanswered-halts <run-dir> <ledger>"
-          " | display-tz [value]")
+          " | display-tz [value] | port liveness <run-dir> <ledger> <now> | port deadline <run-dir> <manifest>")
     return 2
 
 

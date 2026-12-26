@@ -654,10 +654,10 @@ case "$human" in
   ""|"$esc"*) pane_none "$idx" ;;
 esac
 
-f_rid=""; f_state=""; f_arm=""; f_now=""; f_grew="-"; f_hb="-"; f_watch=""
+f_rid=""; f_state=""; f_arm=""; f_now=""; f_grew="-"; f_hb="-"; f_watch=""; f_live=""
 case "$fields" in
   "cc-sl${TAB}1${TAB}"*)
-    IFS="$TAB" read -r _ _ f_rid f_state f_arm f_now f_grew f_hb f_watch <<EOF
+    IFS="$TAB" read -r _ _ f_rid f_state f_arm f_now f_grew f_hb f_watch f_live <<EOF
 $fields
 EOF
     ;;

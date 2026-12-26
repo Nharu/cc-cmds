@@ -33,6 +33,14 @@
 #   reach-screen
 #              dry run with no run — which `도달 판정` cell would `exec` park
 #              this argv on? reads the manifest only and writes nothing
+#   accept-view
+#              read only — this copy's reading of the run's records that
+#              decides what the run may do, as sorted `키<TAB>값` lines after a
+#              `cc-accept-view v1` header; a move compares two copies' output
+#   settings-trial
+#              INTERNAL. Render this copy's run settings into a temporary
+#              directory, print the tree's digest and remove the directory.
+#              Writes nothing to the run directory or the ledger
 #   wait       block until a dispatched stage terminates; writes no row and
 #              evaluates no boundary — its exit status is the stage's own rc,
 #              or one of 11..14 or 20 below. Called by a shift it evaluates the hard
@@ -165,6 +173,12 @@
 #                    park, 2 on a vocabulary or argv error (a reach the argv
 #                    needs and did not declare prints a `신고필요` line first),
 #                    6 on a declared grade the table contradicts
+#   gate.sh accept-view --manifest <path>
+#                    the header line, then the manifest, authorization and
+#                    ledger facts that decide what the run may do. Exit 0, or
+#                    the refusing check's own code after the header; 2 on any
+#                    other argument
+#   gate.sh settings-trial --manifest <path>                (internal; see above)
 #   gate.sh supervise-stage
 #                    --manifest <path> --target <alias> --segment <id> --nonce <hex>
 #                    -- <stage-kind> <cli args...>          (internal; see above)
@@ -424,8 +438,10 @@
 # `gate.sh snapshot … --fields H` when the file is absent or foreign. It
 # removes the read-back `snapshot` call, not the flag: the binding is unchanged
 # and the digest is still compared against live state. `plan` emits nothing (it
-# writes no row and performs nothing). The flag is not passed unconditionally
-# because a gate that predates it exits 2 on the unknown argument.
+# performs nothing and writes no row for the act; the one move row it can leave
+# is the landing of a new copy, which any verb finishes). The flag is not passed
+# unconditionally because a gate that predates it exits 2 on the unknown
+# argument.
 #
 # `act --kind skill` also takes `--resume <session-id>` to RE-ATTACH a stage that
 # was cut mid-flight instead of running it again. The id must appear on a
@@ -799,9 +815,13 @@ gate_attention_root() {  # gate_attention_root — print the spool root, or noth
 # ended banner in `gate_shift_return_banner` — called by a shift's return and by
 # a relay's hand-back of a run that closed while it waited — was added later and
 # still reaches the one predicate its siblings already use.
+#
+# THE ALIAS ANSWERS THE BANNER QUESTION AND NO OTHER. `cc_caller_may_banner` also
+# passes the fleet's executor for a run a person queued. A record only the seat
+# may write asks `cc_caller_is_router` itself.
 # ---------------------------------------------------------------------------
 gate_may_raise_banner() {
-  cc_caller_is_router
+  cc_caller_may_banner
 }
 
 # ---------------------------------------------------------------------------
@@ -1284,7 +1304,8 @@ readonly GATE_CLAUSE_EXEC_TIMEOUT_SECONDS=540
 # One detached clause execution's limit (`분리=예`): the command runs under a
 # runner `cc_detach_exec` started, not under the shift's tool call, so the 600
 # seconds do not bound it. The limit is cut to what is left before the run's
-# `벽시계 마감` less 300 seconds, so no execution outlives the run. The test
+# effective deadline — the manifest's `벽시계 마감` plus the `shift_s` of its
+# launch record — less 300 seconds, so no execution outlives the run. The test
 # hook `CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS` is read only where the limit is
 # taken, through gate_confirm_test_value, so it can shorten and never lengthen
 # it.
@@ -8243,18 +8264,21 @@ gate_ban_append_line() {
 gate_ban_append_answer() {
   # gate_ban_append_answer <line> — prints the halt record (file name) whose
   # person's answer opens this `append`, or returns 1. It opens one only from
-  # the publish stage, when the last `중단 답` row of the stage's records was a
-  # person's `승인` to a `금지-후보` record, the record's `**금지 후보**` id is
-  # the line's id, and no `visual-config.sh append` row of this run has
-  # consumed that answer yet (`소비 중단 답=<file name>`). So one answer adds
-  # one line, and only the one the person saw.
+  # the publish stage, when the last `중단 답` row of the stage's `금지-후보`
+  # records was a person's `승인`, the record's `**금지 후보**` id is the
+  # line's id, and no `visual-config.sh append` row of this run has consumed
+  # that answer yet (`소비 중단 답=<file name>`). So one answer adds one line,
+  # and only the one the person saw. An answer to another record of the stage
+  # is passed over: it says nothing about the candidate.
   local line="${1:-}" row last='' f rec cand id
   gate_caller_is_visual_publish_stage || return 1
   [ -n "$line" ] && [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(gate_row_field "$row" '중단 기록')
-    case "${f##*/}" in S2P#*.md) last=$row ;; esac
+    case "${f##*/}" in
+      S2P#*.md) if halt_step_has_prefix "$RUN_DIR/halt/${f##*/}" '금지-후보'; then last=$row; fi ;;
+    esac
   done <<EOF
 $(run_section_rows '중단 답' 2>/dev/null || true)
 EOF
@@ -8263,7 +8287,6 @@ EOF
   [ "$(gate_row_field "$last" '선택지')" = "승인" ] || return 1
   f=$(gate_row_field "$last" '중단 기록')
   rec="$RUN_DIR/halt/${f##*/}"
-  halt_step_has_prefix "$rec" '금지-후보' || return 1
   cand=$(sed -n 's/^\*\*금지 후보\*\*: //p' "$rec" 2>/dev/null | sed -n 1p | sed 's/[[:space:]]*$//')
   id=$(gate_ban_line_id "$line")
   [ -n "$cand" ] && [ "$cand" = "$id" ] || return 1
@@ -15846,10 +15869,14 @@ gate_audit_version() {
 }
 
 gate_audit_plugin_word() {
-  # gate_audit_plugin_word — `<version>@<commit 12>` from the run's plugin pin,
-  # the shape the solo-audit experiment's `pin_of` writes; `미상` without one.
-  local p="${RUN_DIR:-}/plugin-pin" v c
-  [ -n "${RUN_DIR:-}" ] && [ -f "$p" ] || { printf '미상'; return 0; }
+  # gate_audit_plugin_word — `<version>@<commit 12>` of the copy that judges the
+  # run now, the shape the solo-audit experiment's `pin_of` writes: the
+  # generation record of a run that moved to a newer release, else the run's
+  # plugin pin; `미상` without either.
+  local p="${RUN_DIR:-}/plugin-generation" v c
+  [ -n "${RUN_DIR:-}" ] || { printf '미상'; return 0; }
+  [ -f "$p" ] || p="$RUN_DIR/plugin-pin"
+  [ -f "$p" ] || { printf '미상'; return 0; }
   v=$(awk -F'\t' '$1 == "version" { print $2; exit }' "$p" 2>/dev/null)
   c=$(awk -F'\t' '$1 == "commit" { print $2; exit }' "$p" 2>/dev/null)
   printf '%s@%s' "${v:-?}" "$(printf '%s' "$c" | cut -c1-12)"
@@ -17749,24 +17776,28 @@ gate_chain_halt_source() {
   # left where it is, as before: the re-kickoff notice lists it and a person
   # answers it again if it is still the question. An answer some ledger in this
   # directory already brought in — this run's, or another follow-up's — is not
-  # brought in twice.
-  local key="$1" rk="$2" src="$3" skey sledger sdir row ln rec
+  # brought in twice. The key's two last answers (`gate_answer_tracks`) are both
+  # asked, and the first that qualifies is the one named here; the import asks
+  # again for the other.
+  local key="$1" rk="$2" src="$3" skey sledger sdir row='' ln rec n r
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
   sdir="$(dirname "$RUN_DIR")/$src"
   [ -f "$sledger" ] || return 1
   skey=$(gate_chain_source_key "$sledger" "$rk")
   [ -n "$skey" ] || return 1
-  row=$( { grep -n "^- \`중단 답\` " "$sledger" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$skey |" || true; } | tail -1)
+  for n in $( { grep -n "^- \`중단 답\` " "$sledger" 2>/dev/null || true; } \
+              | gate_answer_tracks "$skey" | cut -d: -f1); do
+    r=$(sed -n "${n}p" "$sledger" 2>/dev/null)
+    if gate_halt_answer_spent "$sledger" "$skey" "$n"; then continue; fi
+    gate_halt_answer_deferred "$sledger" "$n" || continue
+    rec=$(gate_row_field "$r" '중단 기록')
+    [ -n "$rec" ] || continue
+    if gate_carry_already_imported "$rec"; then continue; fi
+    row=$r; ln=$n
+    break
+  done
   [ -n "$row" ] || return 1
-  ln=${row%%:*}
-  row=${row#*:}
-  if gate_halt_answer_spent "$sledger" "$skey" "$ln"; then return 1; fi
-  gate_halt_answer_deferred "$sledger" "$ln" || return 1
-  rec=$(gate_row_field "$row" '중단 기록')
-  [ -n "$rec" ] || return 1
-  if gate_carry_already_imported "$rec"; then return 1; fi
   GATE_CARRY_SRC=$src; GATE_CARRY_LINE=$ln
   case "$rec" in
     "$sdir"/halt/*.md) ;;
@@ -17820,6 +17851,13 @@ gate_chain_halt_import() {
   # again. The refusal names the line for `--carry-answer`, and the shift
   # dispatches the carry act; this run holds no session of the key, so the carry
   # asks for a fresh one.
+  #
+  # BOTH OF THE KEY'S ANSWERS COME IN ON THAT ONE DISPATCH. The carry of the
+  # first leaves the key a `stage-result` row, after which nothing more is
+  # brought in, so a `금지-후보` answer and another record's answer
+  # (`gate_answer_tracks`) left for a later dispatch would never arrive. After
+  # an answer comes in the function asks once more; an answer already brought in
+  # is not found again, so it ends. The second copy's name ends in `-2`.
   local key="$1" verb="$2" alias="${3:-}" src rk rc=0 dst adst='' adig='' ln why had_dst=0 had_adst=0
   src=$(manifest_provenance_field '이어받은 런' 2>/dev/null) || return 0
   [ -n "$src" ] || return 0
@@ -17833,6 +17871,7 @@ gate_chain_halt_import() {
        return 0 ;;
   esac
   dst="$RUN_DIR/halt/$key#chained-$GATE_CARRY_SRC.md"
+  if grep -qF -- "| 중단 기록=$dst |" "$LEDGER" 2>/dev/null; then dst="${dst%.md}-2.md"; fi
   if [ -n "$GATE_CARRY_ATT" ]; then
     adst="${dst%.md}.answer.md"
     adig=$(gate_row_field "$GATE_CARRY_ROW" '첨부 다이제스트')
@@ -17875,6 +17914,7 @@ gate_chain_halt_import() {
         | { grep -F "| 중단 기록=$dst |" || true; } | tail -1 | cut -d: -f1)
   log "중단 답 이월 — $key ← 이어받은 런 $GATE_CARRY_SRC ($(gate_row_field "$GATE_CARRY_ROW" '선택지'))"
   warn "${key} 에 이어받은 런 ${GATE_CARRY_SRC} 의 이월 중단 답을 원장 ${ln:-?} 번째 줄로 들여왔습니다 — 이 파견은 띄우지 않습니다. 그 답은 --carry-answer ${ln:-?} 로 내세요"
+  gate_chain_halt_import "$key" "$verb" "$alias" || true
   return "$GATE_EXIT_RULE"
 }
 
@@ -18931,10 +18971,10 @@ gate_segment_redeclare_isolated() {
   # and not the act that wrote the re-convergence row. The subshell is not
   # called as `( … ) || rc=$?`, which would turn errexit off inside it; errexit
   # is switched off around it and restored after. Its EXIT trap releases only
-  # the `settings.lock` the segment arm may have taken inside, which no
-  # stale-holder check would ever free; it does not run `gate_on_exit`. The
-  # status is kept in GATE_REDECLARE_RC and never returned, because no caller
-  # may read it as a signal.
+  # the `settings.lock` the segment arm may have taken inside: its holder is
+  # this process, which lives on, so no other caller could reclaim it as dead.
+  # It does not run `gate_on_exit`. The status is kept in GATE_REDECLARE_RC and
+  # never returned, because no caller may read it as a signal.
   local had_e=0
   case $- in *e*) had_e=1 ;; esac
   set +e
@@ -23842,11 +23882,12 @@ readonly GATE_HALT_WRITES_MAX=8
 # A failed lookup and a failed Project add are each tried this many rounds.
 readonly GATE_HALT_RETRIES=3
 readonly GATE_HALT_SCHEMA='cc-halt-report-run v1'
-# The fleet's backlog schema and park reasons, declared again here because the
+# The fleet's backlog schemas and park reasons, declared again here because the
 # gate does not source `fleet.sh` (its `main` runs unguarded under errexit).
 # The gate suite holds these against the fleet's own spelling.
 readonly GATE_HALT_BACKLOG_SCHEMA='cc-pace-backlog v1'
-readonly GATE_HALT_BACKLOG_REASONS='manifest-missing clock-incoherent deadline-passed doc-changed base-moved'
+readonly GATE_HALT_BACKLOG_SCHEMA_V2='cc-pace-backlog v2'
+readonly GATE_HALT_BACKLOG_REASONS='manifest-missing clock-incoherent deadline-passed doc-changed base-moved wait-expired launch-failed successor-replaced'
 # The run-end attention round: its own stamp, lock and records beside the two
 # rounds above, under `attention-round/` of the same state root. The sweep is a
 # fallback for a run whose own last process did not start the round, so ten
@@ -25580,10 +25621,9 @@ gate_settings_lock_release() {
   # and append, if it still holds one. Called by the arm after its append and
   # by `gate_on_exit` — the one EXIT trap `act`/`exec` install — because
   # `gate_append` ends the process on a failed write (`die`) and a lock
-  # directory left behind by a dead holder would make every later
-  # re-derivation wait out the timeout and land as `인가면=실패(락 대기 초과)`
-  # for the rest of the run. `mkdir`-based, so releasing is `rmdir`, and a lock
-  # this process does not hold is never touched.
+  # directory left behind makes the next caller judge its holder before it can
+  # go on. GATE_SETTINGS_LOCK_HELD is the lock's PATH, the one this releases,
+  # and a lock this process does not hold is never touched.
   if [ -n "${GATE_SETTINGS_LOCK_HELD:-}" ]; then
     gate_settings_unlock "$GATE_SETTINGS_LOCK_HELD"
     GATE_SETTINGS_LOCK_HELD=""
@@ -26059,7 +26099,7 @@ gate_surface_check() {
   # comparing anything, silently, while the surrounding documentation promises
   # the opposite — that a run whose surface moved does not recover. Lost signal
   # takes the same exit as a moved surface, which is what fail-closed means here.
-  local verb="${1:-act}" base now lk
+  local verb="${1:-act}" base now lk jr=1
   [ -f "$RUN_DIR/surface-digest" ] || return 0
   # THE BASELINE AND THE DIGEST ARE READ UNDER ONE HOLD OF `settings.lock`.
   # The `segment` arm rewrites the settings AND the baseline file under that
@@ -26076,13 +26116,24 @@ gate_surface_check() {
   if [ -n "${GATE_SETTINGS_LOCK_HELD:-}" ]; then
     base=$(cat "$RUN_DIR/surface-digest" 2>/dev/null || true)
     now=$(gate_surface_digest_raw)
+    [ "$now" = "$base" ] || ! gate_repin_journal_ok || jr=0
   elif gate_settings_lock "$lk"; then
     base=$(cat "$RUN_DIR/surface-digest" 2>/dev/null || true)
     now=$(gate_surface_digest_raw)
+    [ "$now" = "$base" ] || ! gate_repin_journal_ok || jr=0
     gate_settings_unlock "$lk"
   else
     base=$(cat "$RUN_DIR/surface-digest" 2>/dev/null || true)
     now=$(gate_surface_digest_raw)
+    [ "$now" = "$base" ] || ! gate_repin_journal_ok || jr=0
+  fi
+  # A LANDING THAT DIED BETWEEN TWO FILES IS NOT A MOVED SURFACE. Its journal
+  # names every file's bytes before and after, and the disk holds nothing else,
+  # so this call stops without a row: the next call that lands finishes it. The
+  # journal is read under the same hold as the two values it explains.
+  if [ "$now" != "$base" ] && [ "$jr" = 0 ]; then
+    warn "새 버전의 설정을 놓는 중에 끊긴 이동이 남아 있습니다 — 강제 표면 이동이 아니므로 행을 남기지 않고 이 호출만 멈춥니다. 스테이지가 아닌 다음 게이트 호출이 이동을 마칩니다"
+    return "$GATE_EXIT_SURFACE"
   fi
   if [ -z "$base" ]; then
     warn "the enforcement-surface baseline file is empty — the value disappeared after the baseline was recorded, so there is nothing to compare against"
@@ -26208,8 +26259,38 @@ gate_settings_lock() {
   # That is what turned two parallel stages into a pair of re-derivations
   # undoing each other — measured as A→B then B→A in one run's ledger, with no
   # directory actually added and the run invalidated inside twelve minutes.
-  local lockdir="$1" waited=0
-  while ! mkdir "$lockdir" 2>/dev/null; do
+  #
+  # THE HOLDER SIGNS THE LOCK: `owner.<pid>.<초>`, the seconds being the
+  # holder's own age, with one line that holds its start fingerprint when this
+  # process has already asked for it and is empty otherwise. Asking costs a
+  # `ps`, and this lock is taken on every act, so only a landing asks
+  # (`gate_repin_lock_take`). A holder that was killed leaves the directory
+  # behind, and the next caller that fails to take it reads the signature and
+  # takes a dead holder's lock back (`gate_settings_lock_reclaim`).
+  #
+  # THE SIGNATURE IS CHECKED ONCE AFTER IT IS WRITTEN. A caller that judged the
+  # directory old and unsigned can remove it just after this one made it, so
+  # another signature beside this one means two callers are inside: this one
+  # takes its own back and waits its turn.
+  local lockdir="$1" waited=0 own f alone
+  while :; do
+    if mkdir "$lockdir" 2>/dev/null; then
+      own="$lockdir/owner.$$.$SECONDS"
+      if { printf '%s\n' "$GATE_SELF_FP" > "$own"; } 2>/dev/null; then
+        alone=1
+        for f in "$lockdir"/owner.*; do
+          [ "$f" = "$own" ] || alone=0
+        done
+        [ "$alone" = 0 ] || return 0
+      fi
+      # A signature that could not be written is no hold either: the directory
+      # may already be another caller's.
+      rm -f "$own"
+      rmdir "$lockdir" 2>/dev/null || true
+    elif [ $((waited % 20)) = 0 ] && gate_settings_lock_reclaim "$lockdir"; then
+      waited=$(( waited + 1 ))
+      continue
+    fi
     waited=$(( waited + 1 ))
     # Give up rather than hang. A caller that could not take the lock returns
     # its previous answer, which is the safe direction: the digest is compared
@@ -26218,10 +26299,118 @@ gate_settings_lock() {
     [ "$waited" -gt 200 ] && return 1
     sleep 0.05
   done
-  return 0
 }
 
-gate_settings_unlock() { rmdir "$1" 2>/dev/null || true; }
+GATE_SELF_FP=""
+gate_self_fp_ensure() {
+  # gate_self_fp_ensure — GATE_SELF_FP holds this process's start fingerprint,
+  # asked once: the value does not change while the process lives.
+  [ -n "$GATE_SELF_FP" ] || cc__proc_fingerprint_into GATE_SELF_FP "$$"
+}
+
+gate_pid_age_into() {
+  # gate_pid_age_into <var> <pid> — seconds since that pid's process started,
+  # or empty when it is gone or `ps` answered something else. `etime` is
+  # `[[dd-]hh:]mm:ss` on both darwin and Linux; `etimes` is Linux only.
+  local __pa_t="" __pa_re='^(([0-9]+)-)?(([0-9]+):)?([0-9]+):([0-9]+)$'
+  __pa_t=$(LC_ALL=C ps -o etime= -p "$2" 2>/dev/null) || __pa_t=""
+  __pa_t="${__pa_t//[[:space:]]/}"
+  if [[ "$__pa_t" =~ $__pa_re ]]; then
+    printf -v "$1" '%s' $(( 10#${BASH_REMATCH[2]:-0} * 86400 + 10#${BASH_REMATCH[4]:-0} * 3600 \
+      + 10#${BASH_REMATCH[5]} * 60 + 10#${BASH_REMATCH[6]} ))
+  else
+    printf -v "$1" '%s' ''
+  fi
+}
+
+gate_settings_lock_dead_into() {
+  # gate_settings_lock_dead_into <var> <lock dir> — 0 when the lock there was
+  # left by a dead holder, with its signature's path in <var> (empty when the
+  # lock carries none). A lock that is gone answers 1.
+  #
+  # A SIGNATURE WITHOUT A FINGERPRINT IS JUDGED BY WHICH CAME FIRST. Its holder
+  # started before it signed, so a process that holds the pid now and started
+  # after the signature was written is another one, and the holder is dead. Five
+  # seconds of slack cover the rounding of both clocks; inside it, and whenever
+  # either time cannot be read, the holder counts as live.
+  #
+  # A lock with no signature, or with one not written yet, is judged by age:
+  # sixty seconds, far above the moment between making the directory and signing
+  # it.
+  local __ld_f="" __ld_pid="" __ld_fp="" __ld_mt="" __ld_age=""
+  for __ld_f in "$2"/owner.*; do
+    [ -f "$__ld_f" ] || { __ld_f=""; continue; }
+    break
+  done
+  printf -v "$1" '%s' "$__ld_f"
+  if [ -n "$__ld_f" ]; then
+    __ld_pid="${__ld_f##*/owner.}"; __ld_pid="${__ld_pid%%.*}"
+    { IFS= read -r __ld_fp || true; } 2>/dev/null < "$__ld_f" || return 1
+    if [ -n "$__ld_fp" ]; then
+      cc_holder_is_live "$__ld_pid" "$__ld_fp" && return 1
+    elif cc_pid_exists "$__ld_pid"; then
+      __ld_mt=$(gate_mtime "$__ld_f")
+      gate_pid_age_into __ld_age "$__ld_pid"
+      [ -n "$__ld_mt" ] && [ -n "$__ld_age" ] \
+        && [ $(( $(date -u +%s) - __ld_mt )) -gt $(( __ld_age + 5 )) ] || return 1
+    fi
+    return 0
+  fi
+  [ -d "$2" ] || return 1
+  __ld_mt=$(gate_mtime "$2")
+  [ -n "$__ld_mt" ] && [ $(( $(date -u +%s) - __ld_mt )) -ge 60 ]
+}
+
+gate_settings_lock_reclaim() {
+  # gate_settings_lock_reclaim <lock dir> — 0 when a dead holder's lock was
+  # removed, so the caller tries again at once.
+  #
+  # ONE CALLER WINS, AND MAKING A NAME DECIDES IT, NOT REMOVING ONE. On APFS two
+  # processes that remove the same name at the same moment can both be told it
+  # worked — measured for `rm` and for `rmdir` — while only one `mkdir` of a
+  # name succeeds. So only the caller that makes `<lock dir>.claim` reclaims, and
+  # it judges the lock again once it holds the claim: what it judged before may
+  # have been reclaimed and taken by a live holder since.
+  #
+  # A claim is held for a moment. One sixty seconds old was left by a caller
+  # that was killed; it is cleared here and NOT taken over in the same call. Two
+  # callers that clear it together can still remove a claim made in between, and
+  # then two reclaim at once: a lock signed since is safe because `rmdir` fails
+  # on it, and a holder whose unsigned directory went away fails to sign and
+  # waits again.
+  local lockdir="$1" claim="$1.claim" sig="" mt rc=1
+  gate_settings_lock_dead_into sig "$lockdir" || return 1
+  if ! mkdir "$claim" 2>/dev/null; then
+    mt=$(gate_mtime "$claim")
+    if [ -n "$mt" ] && [ $(( $(date -u +%s) - mt )) -ge 60 ]; then
+      rmdir "$claim" 2>/dev/null || true
+    fi
+    return 1
+  fi
+  if gate_settings_lock_dead_into sig "$lockdir"; then
+    if [ -z "$sig" ] || rm "$sig" 2>/dev/null </dev/null; then
+      rmdir "$lockdir" 2>/dev/null && rc=0
+    fi
+  fi
+  rmdir "$claim" 2>/dev/null || true
+  return "$rc"
+}
+
+gate_settings_unlock() {
+  # gate_settings_unlock <lock dir> — release the lock this process holds: its
+  # signature and the directory in one removal. A directory another holder
+  # signed is left to that holder: `rmdir` takes it only when that signature was
+  # withdrawn meanwhile and nobody is left to remove it.
+  local f
+  for f in "$1"/owner.*; do
+    [ -e "$f" ] || continue
+    case "${f##*/}" in
+      owner."$$".*) ;;
+      *) rm -f "$1/owner.$$."*; rmdir "$1" 2>/dev/null || true; return 0 ;;
+    esac
+  done
+  rm -rf "$1" 2>/dev/null || true
+}
 
 gate_surface_digest() {
   local lk="${RUN_DIR:-}/settings.lock" out
@@ -26402,8 +26591,19 @@ gate_pin_hop() {
 }
 
 gate_hop_or_die() {
-  # gate_hop_or_die <run-dir> — hop into that run's pinned copy if there is one.
-  # Returns only when there is nothing to hop into; every refusal is a `die`.
+  # gate_hop_or_die <run-dir> <첫|둘째> <verb> — hop into that run's pinned copy
+  # if there is one. Returns when there is nothing to hop into, or when a move
+  # that has not landed keeps this call on the copy before it; every refusal is
+  # a `die`.
+  #
+  # THE TWO POINTS DIFFER ONLY OVER AN UNFINISHED MOVE. The first one runs
+  # before the manifest and the grant are checked, so it writes nothing: it
+  # takes a call past a copy whose mover died to the copy before it
+  # (`gate_repin_first_hop`). The second counts the failure, takes the run back
+  # when it is the third, or finishes a revert that died (`gate_repin_second_hop`).
+  # Both answer in GATE_REPIN_HOP: `남음` stays on this copy, `되돌림` asks again
+  # where the run stands, a directory is hopped into, and empty leaves the
+  # ordinary target.
   #
   # ONE SPELLING FOR BOTH HOP POINTS. The two sites carried the same call and the
   # same `case` in two copies, which is a refusal text that gets fixed on one
@@ -26418,10 +26618,1088 @@ gate_hop_or_die() {
   [ -f "$1/plugin-pin" ] || return 0
   t=$(pin_hop_target "$1" "$GATE_DIR") || rc=$?
   case "$rc" in
-    0) gate_pin_hop "$t" ;;
-    2) die "plugin-pin is present but the copy is not: $1/plugin-pin — recovery: rm \"$1/plugin-pin\"" ;;
-    3) die "plugin-pin points at something that is not this run's copy: $1/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
+    0|1)
+      if [ "${2:-첫}" = '첫' ]; then
+        gate_repin_first_hop "$1" "${3:-}"
+      else
+        gate_repin_second_hop "$1" "${3:-}" "$rc"
+      fi
+      case "$GATE_REPIN_HOP" in
+        남음) return 0 ;;
+        되돌림)
+          rc=0
+          t=$(pin_hop_target "$1" "$GATE_DIR") || rc=$? ;;
+        ?*) gate_pin_hop "$GATE_REPIN_HOP" ;;
+      esac ;;
   esac
+  case "$rc" in
+    0) gate_pin_hop "$t" ;;
+    2|3) die "$(pin_hop_refusal "$1" "$rc")" ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# MOVING A RUNNING RUN TO A NEWER RELEASE.
+#
+# A run pinned from the main checkout of a known base (`follow` = `릴리스` in
+# its pin) follows that base's releases while it runs. The move happens only at
+# a boundary: the seat's `router-shift` act, with no stage, supervisor, shift,
+# relay or launcher alive. Four parts, in the order a move passes through them:
+#
+#   prepare  `gate_repin_try`, before the run directory is initialised: find the
+#            newest release, unpack it beside the current copy, ask both copies
+#            for their reading of the run's records (`accept-view`) and the
+#            candidate for a trial render of the settings (`settings-trial`);
+#            any disagreement is a hold, recorded once per version and reason
+#   publish  under the shift launch lock: `repin.live`, the baseline check, the
+#            rename into `plugin.g<N>`, then `plugin.g<N>/generation` and
+#            `plugin-generation`; the process then `exec`s into the new copy
+#   land     `gate_repin_land`, in the first non-stage process of the new copy:
+#            the settings are rendered by the new code under the settings lock,
+#            the baseline follows them, and one `버전 이동` row with `결과=이동`
+#   revert   a new copy that dies before landing three times is taken back to
+#            the generation before it (`gate_repin_second_hop`); the same
+#            `gate_repin_land`, in that copy, puts its settings back, and
+#            `gate_repin_finish_failed` writes the `착지 실패` hold
+#
+# `settings-generation` IS WHAT SAYS A LANDING IS DUE: the number of the
+# generation whose code rendered `settings/`. Below the current generation a
+# move forward has not landed; above it a revert has not. Equal, nothing is due.
+#
+# Stages never move: they keep the copy they were launched with, and no stage is
+# launched while a move is unfinished (`gate_launch_stage`).
+
+GATE_REPIN_REVERTED=""
+GATE_REPIN_HOP=""
+GATE_REPIN_HOLD_REASON=""
+GATE_REPIN_HOLD_VERSION=""
+GATE_REPIN_HOLD_COMMIT=""
+GATE_REPIN_HOLD_DETAIL=""
+GATE_REPIN_HOLD_GEN=""
+
+gate_repin_live_state() {
+  # gate_repin_live_state <run-dir> — who holds an unfinished move: `없음`,
+  # `자기` (this process; `exec` keeps the pid and its start time), `산`
+  # (another live process) or `죽음` (its owner is gone, or the record is
+  # unreadable).
+  local f="$1/repin.live" pid="" fp=""
+  [ -f "$f" ] || { printf '없음'; return 0; }
+  { IFS= read -r pid || true; IFS= read -r fp || true; } < "$f" 2>/dev/null
+  if ! cc_holder_is_live "$pid" "$fp"; then printf '죽음'; return 0; fi
+  if [ "$pid" = "$$" ]; then printf '자기'; else printf '산'; fi
+}
+
+gate_repin_live_write() {
+  # gate_repin_live_write <run-dir> — `repin.live`: this process's pid and start
+  # fingerprint, the pair `cc_holder_is_live` judges.
+  pin__line_write "$1/repin.live" "$$" "$(cc_proc_fingerprint "$$")"
+}
+
+gate_settings_generation() {
+  # gate_settings_generation <run-dir> — the generation whose code rendered the
+  # run's settings: `settings-generation`, or 1 when it is absent or not a number.
+  local g
+  g=$(pin__first_line "$1/settings-generation")
+  case "$g" in ''|*[!0-9]*|0*) printf '1' ;; *) printf '%s' "$g" ;; esac
+}
+
+gate_proc_generation() {
+  # gate_proc_generation <run-dir> — which of the run's copies this gate is, or
+  # empty when it is none of them.
+  pin_own_generation "$1" "$GATE_DIR"
+}
+
+gate_repin_utf8_cut() {
+  # gate_repin_utf8_cut <text> <bytes> — the first <bytes> bytes of <text>,
+  # ending at the last whole character: a sequence the cut left incomplete, a
+  # byte that opens no UTF-8 sequence (0xf8-0xff) and continuation bytes past
+  # what their lead byte opens are dropped from the end. Call it under
+  # `LC_ALL=C`, where bash counts and slices bytes.
+  local t="${1:0:$2}" n k=0 i need=1
+  n=${#t}
+  while [ "$k" -lt "$n" ]; do
+    case "${t:$((n - 1 - k)):1}" in
+      [$'\x80'-$'\xbf']) k=$((k + 1)) ;;
+      *) break ;;
+    esac
+  done
+  i=$((n - 1 - k))
+  if [ "$i" -lt 0 ]; then
+    printf ''
+    return 0
+  fi
+  case "${t:$i:1}" in
+    [$'\xc0'-$'\xdf']) need=2 ;;
+    [$'\xe0'-$'\xef']) need=3 ;;
+    [$'\xf0'-$'\xf7']) need=4 ;;
+    [$'\xf8'-$'\xff']) need=0 ;;
+  esac
+  if [ "$need" = 0 ] || [ $((k + 1)) -lt "$need" ]; then
+    t="${t:0:$i}"
+  else
+    t="${t:0:$((i + need))}"
+  fi
+  printf '%s' "$t"
+}
+
+gate_repin_detail_into() {
+  # gate_repin_detail_into <out-var> <text> — a hold's `상세`: one line, at most
+  # 600 bytes, cut at a character boundary. `gate_append` maps the separators.
+  #
+  # THE CUT IS BASH ALONE, counted in bytes under `LC_ALL=C`: the first 600
+  # bytes, ending at the last whole character (`gate_repin_utf8_cut`). No
+  # converter runs, so the value is never emptied by one that exits non-zero
+  # after it dropped a byte.
+  local __rd_v="$2" __rd_n
+  __rd_v="${__rd_v//$'\n'/ }"; __rd_v="${__rd_v//$'\t'/ }"; __rd_v="${__rd_v//$'\r'/ }"
+  __rd_n=$(LC_ALL=C; printf '%s' "${#__rd_v}")
+  if [ "$__rd_n" -gt 600 ]; then
+    __rd_v=$(LC_ALL=C; gate_repin_utf8_cut "$__rd_v" 600)
+  fi
+  [ -n "$__rd_v" ] || __rd_v='-'
+  printf -v "$1" '%s' "$__rd_v"
+}
+
+gate_repin_hold() {
+  # gate_repin_hold <run-dir> <reason> <version> <commit> <detail> — remember a
+  # hold for `gate_repin_hold_flush`, which writes it once the run directory is
+  # initialised, and record it as the last outcome at once.
+  GATE_REPIN_HOLD_GEN=$(pin_generation "$1")
+  GATE_REPIN_HOLD_REASON="$2"
+  GATE_REPIN_HOLD_VERSION="${3:--}"
+  GATE_REPIN_HOLD_COMMIT="${4:--}"
+  gate_repin_detail_into GATE_REPIN_HOLD_DETAIL "$5"
+  pin_state_write "$1" '보류' "$3" "$2" || true
+  warn "새 버전 v${3:-?} 으로 옮기지 않고 보류합니다 — $2: $GATE_REPIN_HOLD_DETAIL"
+}
+
+gate_repin_hold_flush() {
+  # Writes the hold `gate_repin_try` remembered, unless a row for the same
+  # candidate version and reason is already on the ledger.
+  [ -n "$GATE_REPIN_HOLD_REASON" ] || return 0
+  if ! gate_has_row '버전 이동' '결과=보류' "후보 버전=$GATE_REPIN_HOLD_VERSION" "사유=$GATE_REPIN_HOLD_REASON"; then
+    gate_append '버전 이동' '결과=보류' "세대=$GATE_REPIN_HOLD_GEN" \
+      "후보 버전=$GATE_REPIN_HOLD_VERSION" "후보 커밋=$GATE_REPIN_HOLD_COMMIT" \
+      "사유=$GATE_REPIN_HOLD_REASON" "상세=$GATE_REPIN_HOLD_DETAIL" "기록 시각=$(now_iso)"
+  fi
+  GATE_REPIN_HOLD_REASON=""
+}
+
+gate_repin_version_held() {
+  # gate_repin_version_held <run-dir> <version> — 0 when a hold for that version
+  # stands. The two holds that name a passing condition of this machine
+  # (`사본 실패`, `기준선 어긋남`) do not stand: the next boundary tries again.
+  #
+  # A COPY MARKED AS FAILED TO LAND HOLDS ITS VERSION BEFORE ITS ROW EXISTS.
+  # The revert writes the `landing-failed` marker at once, but the `착지 실패`
+  # row only once a later call initialises the run directory; a boundary in
+  # between must not publish the same version again.
+  local m r
+  for m in "$1"/plugin.g*/landing-failed; do
+    [ -f "$m" ] || continue
+    [ "$(pin__kv_get "$m" 'version')" = "$2" ] && return 0
+  done
+  for r in '갈라짐' '형식 다름' '불수용' '해석 달라짐' '착지 실패'; do
+    gate_has_row '버전 이동' '결과=보류' "후보 버전=$2" "사유=$r" && return 0
+  done
+  return 1
+}
+
+gate_av_esc_into() {
+  # gate_av_esc_into <out-var> <text> — `\`, tab and newline as `\\`, `\t`, `\n`.
+  local __ae_v="$2"
+  __ae_v="${__ae_v//\\/\\\\}"; __ae_v="${__ae_v//$'\t'/\\t}"; __ae_v="${__ae_v//$'\n'/\\n}"
+  printf -v "$1" '%s' "$__ae_v"
+}
+
+GATE_AV_OUT=""
+gate_av_line() {
+  # gate_av_line <key> <value> [기본:닫힘] — one `accept-view` line into GATE_AV_OUT.
+  local k v
+  gate_av_esc_into k "$1"
+  gate_av_esc_into v "$2"
+  if [ -n "${3:-}" ]; then
+    GATE_AV_OUT="${GATE_AV_OUT}${k}	${v}	${3}
+"
+  else
+    GATE_AV_OUT="${GATE_AV_OUT}${k}	${v}
+"
+  fi
+}
+
+gate_av_rows() {
+  # gate_av_rows <prefix> <rows> — one numbered line per non-empty row.
+  local i=0 row
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    i=$((i + 1))
+    gate_av_line "$1.$i" "$row"
+  done <<EOF
+$2
+EOF
+}
+
+gate_accept_view_lines() {
+  # gate_accept_view_lines — the reading of this run's records that decides
+  # what the run may do, as `키<TAB>값` lines, sorted. Two copies of the gate
+  # that print the same lines read the run the same way.
+  local a al row f k v max=0 mi ci cp='' n ids s stat open=0 unanswered=0 h end
+  GATE_AV_OUT=""
+  target_aliases_into al
+  for a in $al; do
+    target_field_into v "$a" '절단점'
+    ci=''
+    [ -n "$v" ] && cutpoint_index_into ci "$v" 2>/dev/null
+    if [ -n "$ci" ] && [ "$ci" -gt "$max" ]; then max="$ci"; cp="$v"; fi
+    manifest_target_row_raw_into row "$a"
+    row="${row#*\` | }"
+    while [ -n "$row" ]; do
+      f="${row%% | *}"
+      if [ "$f" = "$row" ]; then row=""; else row="${row#* | }"; fi
+      f="${f%"${f##*[![:space:]]}"}"
+      case "$f" in *=*) k="${f%%=*}"; v="${f#*=}" ;; *) continue ;; esac
+      gate_av_line "매니페스트.대상.$a.$k" "$v"
+    done
+  done
+  gate_av_line '매니페스트.런 최대 절단점' "${cp:--}"
+  gate_av_rows '매니페스트.사전 인가' "$(manifest_preauth_rows)"
+  gate_av_rows '매니페스트.자동 채택' "$(manifest_autoadopt_rows)"
+  gate_av_rows '매니페스트.종료 절' "$(manifest_clauses)"
+  v=$(manifest_field '인가' '결정 수거 확정')
+  if [ -n "$v" ]; then
+    gate_av_line '매니페스트.결정 수거 확정' "$v"
+  else
+    gate_av_line '매니페스트.결정 수거 확정' '수동' '기본:닫힘'
+  fi
+  # Three more grants and the run's three bounds: a copy that reads one of these
+  # otherwise would load another plugin, move to another account, pass another
+  # surface or stop at another bound. The manifest's other rows are not here.
+  gate_av_rows '매니페스트.플러그인 허용' "$(manifest_plugin_allow_rows)"
+  gate_av_rows '매니페스트.계정 이전 허용' "$(manifest_failover_allow_rows)"
+  gate_av_rows '매니페스트.강제 표면 승인' "$(manifest_surface_approval_rows)"
+  for k in '비용 천장' '무진전 상한' '벽시계 마감'; do
+    manifest_field_into v '인가' "$k"
+    gate_av_line "매니페스트.$k" "${v:--}"
+  done
+  # The deadline the run is held to is the manifest's plus the wait its launch
+  # record names, so the text of the field alone does not say when it ends.
+  gate_deadline_read
+  gate_av_line '런.집행 마감' "$GATE_DEADLINE_STATE${GATE_DEADLINE_EPOCH:+ $GATE_DEADLINE_EPOCH}"
+  gate_av_line '인가.블록' '통과'
+  for k in '권한 절단점' '종료 지점' '말단 행위 상한'; do
+    gate_grant_field_into v "$k"
+    gate_av_line "인가.$k" "${v:--}"
+  done
+  if gate_chain_verify >/dev/null 2>&1; then
+    gate_av_line '원장.해시 체인' '통과'
+  else
+    gate_av_line '원장.해시 체인' '끊김'
+  fi
+  n=$( { grep -c '^- `' "$LEDGER" 2>/dev/null || true; } )
+  gate_av_line '원장.행 수' "${n:-0}"
+  ids=$(gate_segment_ids)
+  for s in $ids; do
+    stat=$(gate_segment_last_value "$s" '상태')
+    gate_av_line "원장.세그먼트.$s" "${stat:--}"
+  done
+  open=$( { gate_rows '승인' 2>/dev/null || true; } | awk '
+    { n = split($0, f, / \| /); id = ""; st = ""
+      for (i = 2; i <= n; i++) {
+        v = f[i]; if (sub(/^승인 id=/, "", v)) id = v
+        v = f[i]; if (sub(/^상태=/, "", v)) st = v
+      }
+      if (id != "") last[id] = st }
+    END { c = 0; for (k in last) if (last[k] == "대기") c++; print c }')
+  gate_av_line '원장.열린 승인' "${open:-0}"
+  if [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR/halt" ]; then
+    for h in "$RUN_DIR"/halt/*.md; do
+      [ -f "$h" ] || continue
+      case "$h" in *.answer.md) continue ;; esac
+      gate_has_row '중단 답' "중단 기록=$h" || unanswered=$((unanswered + 1))
+    done
+  fi
+  gate_av_line '원장.답 없는 중단 기록' "$unanswered"
+  end=$(gate_end_token 2>/dev/null) || end=""
+  gate_av_line '원장.런 종료' "${end:-아니오}"
+  LC_ALL=C sort <<< "${GATE_AV_OUT%$'\n'}"
+}
+
+gate_verb_accept_view() {
+  # gate_verb_accept_view — the `accept-view` verb: the header line first, then
+  # the checks every call makes after its hop, then the lines. A check that
+  # refuses leaves the header and a non-zero exit, which a comparing caller
+  # reads as `불수용`; a copy that does not know the verb prints no header.
+  printf 'cc-accept-view v1\n'
+  check_manifest
+  derive_paths_from_manifest
+  ledger_scope_resolve
+  gate_check_grant || exit $?
+  gate_chain_verify || { warn "the ledger's hash chain is broken"; exit "$GATE_EXIT_RULE"; }
+  local rd=""
+  rundir_of_run_id_into rd "$RUN_ID" || die "the run id carries a path component: $RUN_ID"
+  RUN_DIR="$rd"
+  gate_accept_view_lines
+  exit 0
+}
+
+gate_settings_tree_digest() {
+  # gate_settings_tree_digest <dir> — one digest over the files under <dir>:
+  # their `<sha256>  <relative path>` lines in `LC_ALL=C` order, hashed again.
+  # Relative paths, so two renders in two places compare equal when their
+  # bytes do.
+  local d="$1"
+  [ -d "$d" ] || { printf '(없음)'; return 0; }
+  ( cd "$d" 2>/dev/null || exit 0
+    find . -type f | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done \
+      | shasum -a 256 | cut -d' ' -f1 )
+}
+
+gate_verb_settings_trial() {
+  # gate_verb_settings_trial — the internal `settings-trial` verb: render this
+  # copy's settings for the run into a temporary directory, print the tree's
+  # digest and remove the directory. Writes nothing to the run directory or the
+  # ledger; a render that fails is a non-zero exit with its first error line.
+  check_manifest
+  derive_paths_from_manifest
+  ledger_scope_resolve
+  gate_check_grant || exit $?
+  local rd="" tmp rc=0 dg
+  rundir_of_run_id_into rd "$RUN_ID" || die "the run id carries a path component: $RUN_ID"
+  RUN_DIR="$rd"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cc-settings-trial.XXXXXX") || die "settings-trial could not make a temporary directory"
+  ( CC_GATE_SETTINGS_OVERRIDE="$tmp/settings"; export CC_GATE_SETTINGS_OVERRIDE
+    gate_write_settings >/dev/null ) || rc=$?
+  if [ "$rc" = 0 ]; then dg=$(gate_settings_tree_digest "$tmp/settings"); fi
+  rm -rf "$tmp"
+  [ "$rc" = 0 ] || exit "$rc"
+  printf '%s\n' "$dg"
+  exit 0
+}
+
+gate_repin_call() {
+  # gate_repin_call <gate.sh> <out-file> <err-file> <verb> — run one copy's
+  # read verb against this run's manifest as a fresh call: no stage or shift
+  # marker, no test seam and no word that this call opened the run is carried
+  # into it. `bash` is the one on PATH, the interpreter `#!/usr/bin/env bash`
+  # gives every gate call, so the spawn count's stubs see this process.
+  env -u CC_PIPELINE_STAGE_ID -u CC_PIPELINE_SHIFT_ID -u CC_PIPELINE_SEGMENT \
+      -u CC_GATE_SOURCE_ONLY -u CC_GATE_SETTINGS_OVERRIDE -u CC_RUN_LAUNCH_FRESH \
+      bash "$1" "$4" --manifest "$MANIFEST" > "$2" 2> "$3"
+}
+
+gate_repin_first_error() {
+  # gate_repin_first_error <err-file> — the first non-empty line, or `-`.
+  local l
+  while IFS= read -r l; do
+    [ -n "$l" ] && { printf '%s' "$l"; return 0; }
+  done < "$1"
+  printf '-'
+}
+
+gate_repin_compare() {
+  # gate_repin_compare <current-out> <candidate-out> — the first key on which
+  # the candidate reads the run differently, or nothing: a key of the current
+  # copy missing in the candidate or carrying another value, then a key only
+  # the candidate prints that is not marked `기본:닫힘`.
+  awk -F'\t' '
+    FNR == 1 { next }
+    NR == FNR { c[$1] = $2; ck[++n] = $1; next }
+    { d[$1] = $2; dm[$1] = $3; dk[++m] = $1 }
+    END {
+      for (i = 1; i <= n; i++) { k = ck[i]; if (!(k in d) || d[k] != c[k]) { print k; exit } }
+      for (i = 1; i <= m; i++) { k = dk[i]; if (!(k in c) && dm[k] != "기본:닫힘") { print k; exit } }
+    }' "$1" "$2"
+}
+
+gate_repin_fetch_failed() {
+  # gate_repin_fetch_failed <run-dir> — `pin_release_find` answered `fetch 실패`.
+  # Not a hold of a version: there is no candidate to name, nothing is written
+  # to the ledger, and the next boundary looks again. When the remote was not
+  # what failed, the warning says what was wrong.
+  pin_state_write "$1" '보류' '-' 'fetch 실패' || true
+  [ -z "$PIN_REL_DETAIL" ] || warn "새 버전을 찾지 못했습니다 — $PIN_REL_DETAIL"
+}
+
+gate_repin_step_back() {
+  # gate_repin_step_back <run-dir> <version> <reason> [<detail>] — this boundary
+  # does not move, and that is no verdict on the version: only `repin.state`
+  # says so, and the next boundary tries again. The detail goes to a warning.
+  pin_state_write "$1" '보류' "$2" "$3" || true
+  [ -z "${4:-}" ] || warn "새 버전 v$2 으로 옮기는 일을 다음 경계로 미룹니다 — $3: $4"
+}
+
+gate_repin_try() {
+  # gate_repin_try <run-dir> <verb> <kind> — move the run to its source's
+  # newest release when this call is a boundary and the release reads the run
+  # as this copy does. Returns when nothing moves; `exec`s when it does.
+  local rd="$1" verb="$2" kind="$3"
+  [ "$verb" = act ] && [ "$kind" = router-shift ] || return 0
+  [ -z "${CC_PIPELINE_STAGE_ID:-}" ] && [ -z "${CC_PIPELINE_SHIFT_ID:-}" ] || return 0
+  [ "${CC_GATE_PIN_SYNC_DISABLE:-0}" != 1 ] || return 0
+  # A run opening right now is a boundary too: its pin was just taken and its
+  # settings are not there yet, so there is no baseline to compare either.
+  [ -f "$rd/plugin-pin" ] || return 0
+  [ "$(pin_read "$rd" 'follow')" = '릴리스' ] || return 0
+  [ ! -e "$rd/done" ] || return 0
+  gate_end_token >/dev/null 2>&1 && return 0
+  # The second hop point just took this run back from a copy that never landed:
+  # this call is the revert, not a boundary at which to try a move again.
+  [ -z "$GATE_REPIN_REVERTED" ] || return 0
+  case "$(gate_repin_live_state "$rd")" in 자기|산) return 0 ;; esac
+
+  local cur curv curc ver k tmpd cand out_c out_c2 out_n err try
+  cur=$(pin_generation "$rd")
+  curv=$(pin_current_read "$rd" 'version')
+  curc=$(pin_current_read "$rd" 'commit')
+  pin_release_find "$rd"
+  case "$PIN_REL_STATE" in
+    'fetch 실패') gate_repin_fetch_failed "$rd"; return 0 ;;
+    '있음') ;;
+    *) return 0 ;;
+  esac
+  ver="$PIN_REL_VERSION"
+  pin_version_gt "$ver" "$curv" || return 0
+  gate_repin_version_held "$rd" "$ver" && return 0
+  if [ -n "$curc" ] && ! ( cd "$PIN_REL_TOP" 2>/dev/null \
+       && pin__git_obj merge-base --is-ancestor "$curc" "$PIN_REL_COMMIT" ) >/dev/null 2>&1; then
+    gate_repin_hold "$rd" '갈라짐' "$ver" "$PIN_REL_COMMIT" "지금 커밋 $curc 이 새 릴리스 커밋의 조상이 아닙니다"
+    return 0
+  fi
+  # The copy is unpacked under a name with no number: the number is chosen inside
+  # the publish lock, where nothing it is computed from can move.
+  tmpd="$rd/plugin.new.$$"
+  rm -rf "$tmpd"
+  if ! pin__archive_extract "$PIN_REL_TOP" "$PIN_REL_TREE" "$tmpd/cc-cmds" 2>/dev/null \
+     || [ ! -f "$tmpd/cc-cmds/orchestrator/gate.sh" ]; then
+    rm -rf "$tmpd"
+    gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "릴리스 트리 $PIN_REL_TREE 를 풀지 못했습니다"
+    return 0
+  fi
+  if ! pin__tree_matches "$PIN_REL_TOP" "$PIN_REL_TREE" "$tmpd/cc-cmds"; then
+    rm -rf "$tmpd"
+    gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "푼 사본이 릴리스 트리 $PIN_REL_TREE 와 다릅니다"
+    return 0
+  fi
+  cand="$tmpd/cc-cmds/orchestrator/gate.sh"
+  out_c="$tmpd/av.cur"; out_c2="$tmpd/av.cur2"; out_n="$tmpd/av.new"; err="$tmpd/av.err"
+  # THE CURRENT COPY IS ASKED BEFORE AND AFTER THE CANDIDATE. The reading
+  # carries the ledger's row count, hash chain and unanswered halt records,
+  # which a stage, a session or a person can change between two calls. When the
+  # two readings of the current copy differ, the records moved under the
+  # comparison and the three are asked again, three times in all. Still
+  # moving, nothing is held: the state says so, and the next boundary tries
+  # again. A failure of the current copy is no verdict on the candidate either.
+  try=1
+  while :; do
+    if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c" "$err" accept-view; then
+      gate_repin_step_back "$rd" "$ver" '산 실행' "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err")"
+      rm -rf "$tmpd"; return 0
+    fi
+    k=0
+    gate_repin_call "$cand" "$out_n" "$err" accept-view || k=$?
+    if ! gate_repin_call "$GATE_DIR/gate.sh" "$out_c2" "$err.2" accept-view; then
+      gate_repin_step_back "$rd" "$ver" '산 실행' "지금 사본 받아들임 보기 실패: $(gate_repin_first_error "$err.2")"
+      rm -rf "$tmpd"; return 0
+    fi
+    cmp -s "$out_c" "$out_c2" && break
+    if [ "$try" -ge 3 ]; then
+      gate_repin_step_back "$rd" "$ver" '원장 변동'
+      rm -rf "$tmpd"; return 0
+    fi
+    try=$((try + 1))
+  done
+  if [ "$(pin__first_line "$out_n")" != 'cc-accept-view v1' ]; then
+    gate_repin_hold "$rd" '형식 다름' "$ver" "$PIN_REL_COMMIT" "후보가 받아들임 보기를 내지 않았습니다: $(gate_repin_first_error "$err")"
+    rm -rf "$tmpd"; return 0
+  fi
+  if [ "$k" != 0 ]; then
+    gate_repin_hold "$rd" '불수용' "$ver" "$PIN_REL_COMMIT" "$(gate_repin_first_error "$err")"
+    rm -rf "$tmpd"; return 0
+  fi
+  k=$(gate_repin_compare "$out_c" "$out_n")
+  if [ -n "$k" ]; then
+    gate_repin_hold "$rd" '해석 달라짐' "$ver" "$PIN_REL_COMMIT" "$k"
+    rm -rf "$tmpd"; return 0
+  fi
+  if ! gate_repin_call "$cand" "$out_n" "$err" settings-trial; then
+    gate_repin_hold "$rd" '불수용' "$ver" "$PIN_REL_COMMIT" "$(gate_repin_first_error "$err")"
+    rm -rf "$tmpd"; return 0
+  fi
+  rm -f "$out_c" "$out_c2" "$out_n" "$err" "$err.2"
+  gate_repin_publish "$rd" "$tmpd" "$ver" "$cur"
+}
+
+gate_repin_next_gen() {
+  # gate_repin_next_gen <run-dir> — the number the next copy takes: one past the
+  # largest of the current generation, every `plugin.g<N>` directory and the
+  # `세대` of every move row on the ledger.
+  #
+  # THE LEDGER OUTLIVES THE RUN DIRECTORY. A run reopened after its directory
+  # was taken away starts again at generation 1, and a number the ledger already
+  # used would make two copies answer to one name in its rows. A directory
+  # whose publish died, or whose copy failed to land, is passed over: a process
+  # may already have moved into it.
+  local n k
+  n=$(pin_generation "$1")
+  for k in "$1"/plugin.g*; do
+    [ -e "$k" ] || [ -L "$k" ] || continue
+    k="${k##*/plugin.g}"
+    case "$k" in ''|*[!0-9]*|0*) continue ;; esac
+    [ "$k" -le "$n" ] || n="$k"
+  done
+  k=$( { gate_rows '버전 이동' 2>/dev/null || true; } | awk -v m="$n" '
+    index($0, " | 결과=이동 | ") {
+      c = split($0, f, / \| /)
+      for (i = 2; i <= c; i++) if (sub(/^세대=/, "", f[i])) { if (f[i] + 0 > m + 0) m = f[i]; break } }
+    END { print m + 0 }')
+  printf '%s' $((k + 1))
+}
+
+gate_repin_publish() {
+  # gate_repin_publish <run-dir> <unpacked dir> <version> <prev generation> —
+  # make the unpacked copy the next generation and `exec` into it, or leave
+  # everything as it was.
+  #
+  # EVERYTHING THE PREPARATION READ OUTSIDE THE LOCK IS READ AGAIN INSIDE IT.
+  # Two boundaries can prepare at once; the one that takes the lock second finds
+  # a live mover or a generation past the one it prepared against, and steps
+  # back. A `plugin.g<N>` already in place is never a rename target: `mv` would
+  # put the new copy inside it.
+  local rd="$1" tmpd="$2" ver="$3" expg="$4" RUN_DIR="$1" n base now m prevg dirty
+  local pv pc pt pd dg k
+  if ! gate_shift_launch_lock; then
+    rm -rf "$tmpd"; gate_repin_step_back "$rd" "$ver" '산 실행'; return 0
+  fi
+  local lpid lfp
+  lpid=$( { sed -n '3p' "$rd/shift.live" 2>/dev/null || true; } | tr -d '[:space:]')
+  lfp=$(sed -n '4p' "$rd/shift.live" 2>/dev/null || true)
+  if [ -n "$(cc_relay_wait_stages "$rd")" ] || cc_shift_is_live "$rd" || cc_relay_is_live "$rd" \
+     || { [ "$lpid" != "$$" ] && cc_holder_is_live "$lpid" "$lfp"; }; then
+    gate_shift_launch_unlock; rm -rf "$tmpd"
+    gate_repin_step_back "$rd" "$ver" '산 실행'
+    return 0
+  fi
+  case "$(gate_repin_live_state "$rd")" in
+    자기|산)
+      gate_shift_launch_unlock; rm -rf "$tmpd"
+      gate_repin_step_back "$rd" "$ver" '산 실행' '다른 이동 진행 중'
+      return 0 ;;
+  esac
+  if [ "$(pin_generation "$rd")" != "$expg" ]; then
+    gate_shift_launch_unlock; rm -rf "$tmpd"
+    gate_repin_step_back "$rd" "$ver" '산 실행' '세대가 그사이 바뀜'
+    return 0
+  fi
+  gate_repin_live_write "$rd"
+  base=$(cat "$rd/surface-digest" 2>/dev/null || true)
+  now=$(gate_surface_digest)
+  if [ -n "$base" ] && [ "$now" != "$base" ]; then
+    rm -f "$rd/repin.live"
+    gate_shift_launch_unlock; rm -rf "$tmpd"
+    gate_repin_hold "$rd" '기준선 어긋남' "$ver" "$PIN_REL_COMMIT" "기준선 ${base:0:12} · 관측 ${now:0:12}"
+    return 0
+  fi
+  # The leftover of a preparation that died is its unpacking directory, named by
+  # the process that made it. A numbered directory is never removed.
+  for m in "$rd"/plugin.new.*; do
+    [ -d "$m" ] && [ "$m" != "$tmpd" ] || continue
+    k="${m##*/plugin.new.}"
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    cc_pid_exists "$k" || rm -rf "$m"
+  done
+  prevg=$(pin_generation "$rd")
+  n=$(gate_repin_next_gen "$rd")
+  if [ -e "$rd/plugin.g$n" ] || [ -L "$rd/plugin.g$n" ]; then
+    rm -f "$rd/repin.live"; gate_shift_launch_unlock; rm -rf "$tmpd"
+    gate_repin_step_back "$rd" "$ver" '산 실행' "plugin.g$n 이 이미 있습니다"
+    return 0
+  fi
+  if ! mv "$tmpd" "$rd/plugin.g$n"; then
+    rm -f "$rd/repin.live"; gate_shift_launch_unlock; rm -rf "$tmpd"
+    gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "plugin.g$n 로 옮기지 못했습니다"
+    return 0
+  fi
+  pv=$(pin_current_read "$rd" 'version'); pc=$(pin_current_read "$rd" 'commit')
+  pd=$(pin_current_read "$rd" 'digest')
+  if [ "$prevg" = 1 ]; then
+    dirty=$(pin_read "$rd" 'dirty')
+    if [ "$dirty" = '예' ]; then pt='(미커밋)'; else pt=$(pin_read "$rd" 'tree'); fi
+  else
+    pt=$(pin_current_read "$rd" 'tree')
+  fi
+  dg=$(pin_digest "$rd/plugin.g$n/cc-cmds")
+  if ! pin__kv_write "$rd/plugin.g$n/generation" 'schema' '1' 'generation' "$n" \
+        'plugin-dir' "$rd/plugin.g$n/cc-cmds" 'commit' "$PIN_REL_COMMIT" 'tree' "$PIN_REL_TREE" \
+        'digest' "$dg" 'version' "$ver" 'moved-at' "$(now_iso)" \
+        'base-branch' "$(pin_read "$rd" 'base-branch')" 'prev-generation' "$prevg" \
+        'prev-commit' "${pc:--}" 'prev-tree' "${pt:--}" 'prev-digest' "${pd:--}" 'prev-version' "${pv:--}" \
+     || ! cp "$rd/plugin.g$n/generation" "$rd/plugin-generation.tmp.$$" \
+     || ! rm -f "$rd/repin.failures" \
+     || ! mv -f "$rd/plugin-generation.tmp.$$" "$rd/plugin-generation"; then
+    rm -f "$rd/plugin-generation.tmp.$$" "$rd/repin.live"
+    rm -rf "$rd/plugin.g$n"
+    gate_shift_launch_unlock
+    gate_repin_hold "$rd" '사본 실패' "$ver" "$PIN_REL_COMMIT" "세대 기록을 쓰지 못했습니다"
+    return 0
+  fi
+  gate_shift_launch_unlock
+  log "버전 이동 — v${pv:-?} → v$ver (세대 $n), 새 사본으로 옮겨 탑니다"
+  gate_pin_hop "$rd/plugin.g$n/cc-cmds/orchestrator"
+}
+
+gate_repin_hop_exempt() {
+  # gate_repin_hop_exempt <verb> — 0 for a call an unfinished move does not
+  # concern: a stage never lands, and the three detached rounds leave before the
+  # landing. They hop into the current generation like any other call.
+  [ -z "${CC_PIPELINE_STAGE_ID:-}" ] || return 0
+  case "$1" in metrics-round|halt-report-round|attention-round) return 0 ;; esac
+  return 1
+}
+
+gate_repin_unlanded() {
+  # gate_repin_unlanded <run-dir> — 0 when the current generation is a move
+  # forward whose settings are not in place. A revert that has not landed is not
+  # one: the copy it went back to ran this run before.
+  [ -f "$1/plugin-generation" ] || return 1
+  [ "$(gate_settings_generation "$1")" -lt "$(pin_generation "$1")" ]
+}
+
+gate_repin_first_hop() {
+  # gate_repin_first_hop <run-dir> <verb> — where the first hop point goes when
+  # the move's process died before it landed: GATE_REPIN_HOP is the copy before
+  # the current one, or `남음` when this process is that copy. WRITES NOTHING:
+  # the manifest and the grant are not checked yet. The copy before this one
+  # accepted this run's frozen files, so it reaches the second point; the new
+  # one may not even start.
+  local rd="$1" prev t rp tp
+  GATE_REPIN_HOP=""
+  gate_repin_hop_exempt "$2" && return 0
+  gate_repin_unlanded "$rd" || return 0
+  [ "$(gate_repin_live_state "$rd")" = '죽음' ] || return 0
+  prev=$(pin_gen_read "$rd" 'prev-generation')
+  case "$prev" in
+    1) t="$rd/plugin/cc-cmds/orchestrator" ;;
+    ''|*[!0-9]*|0*) return 0 ;;
+    *) t="$rd/plugin.g$prev/cc-cmds/orchestrator" ;;
+  esac
+  if [ "$(gate_proc_generation "$rd")" = "$prev" ]; then GATE_REPIN_HOP='남음'; return 0; fi
+  # The same confinement the ordinary target has: the copy resolves to the run
+  # directory's own physical path.
+  rp=$(cd "$rd" 2>/dev/null && pwd -P) || return 0
+  tp=$(cd "$t" 2>/dev/null && pwd -P) || return 0
+  [ "$tp" = "$rp${t#"$rd"}" ] && [ -f "$t/gate.sh" ] || return 0
+  GATE_REPIN_HOP="$t"
+}
+
+gate_repin_second_hop() {
+  # gate_repin_second_hop <run-dir> <verb> <0|1> — the second hop point over an
+  # unfinished move, with the ordinary answer of `pin_hop_target` (1 is "already
+  # the current copy"). Under the launch lock, with `repin.live` read again
+  # there, a dead mover is counted once: below three this call becomes the
+  # mover and hops on, at three the run goes back. Answers in GATE_REPIN_HOP.
+  #
+  # A LOST LOCK OR A LIVE MOVER LEAVES THE CALL WHERE IT IS. Another call is
+  # doing the same work, so this one neither counts nor hops and goes on in the
+  # copy before the move.
+  local rd="$1" verb="$2" at="$3" RUN_DIR="$1" f
+  GATE_REPIN_HOP=""; GATE_REPIN_REVERTED=""
+  gate_repin_hop_exempt "$verb" && return 0
+  if gate_repin_revert_cut "$rd"; then
+    if gate_shift_launch_lock; then
+      if gate_repin_revert_cut "$rd"; then
+        gate_repin_revert_finish "$rd" "$(gate_repin_marked_gen "$rd")"
+        GATE_REPIN_REVERTED=1
+      fi
+      gate_shift_launch_unlock
+    fi
+    return 0
+  fi
+  [ "$at" = 0 ] || return 0
+  gate_repin_unlanded "$rd" || return 0
+  case "$(gate_repin_live_state "$rd")" in
+    자기|없음) return 0 ;;
+    산) GATE_REPIN_HOP='남음'; return 0 ;;
+  esac
+  if ! gate_shift_launch_lock; then GATE_REPIN_HOP='남음'; return 0; fi
+  if ! gate_repin_unlanded "$rd"; then
+    gate_shift_launch_unlock; GATE_REPIN_HOP='되돌림'; return 0
+  fi
+  case "$(gate_repin_live_state "$rd")" in
+    산) gate_shift_launch_unlock; GATE_REPIN_HOP='남음'; return 0 ;;
+    자기|없음) gate_shift_launch_unlock; GATE_REPIN_HOP='되돌림'; return 0 ;;
+  esac
+  f=$(pin__first_line "$rd/repin.failures")
+  case "$f" in ''|*[!0-9]*) f=0 ;; esac
+  f=$((f + 1))
+  if [ "$f" -lt 3 ]; then
+    pin__line_write "$rd/repin.failures" "$f" || true
+    gate_repin_live_write "$rd"
+    gate_shift_launch_unlock
+    GATE_REPIN_HOP='되돌림'
+    return 0
+  fi
+  if gate_repin_revert "$rd"; then
+    GATE_REPIN_REVERTED=1
+    GATE_REPIN_HOP='되돌림'
+  else
+    GATE_REPIN_HOP='남음'
+  fi
+  gate_shift_launch_unlock
+}
+
+gate_repin_revert() {
+  # gate_repin_revert <run-dir> — under the launch lock: mark the current
+  # generation as failed to land and make the one before it current again. 1
+  # when the mark cannot be written: an unmarked version would be tried again at
+  # every boundary, so the pointer then stays.
+  #
+  # EVERY STEP CAN BE THE LAST. The mark comes first, `settings-generation`
+  # gets the failed number right after the pointer so the copy gone back to
+  # renders the settings again, and the dead mover's `repin.live` goes last: as
+  # long as it is there a later call finishes what this one left.
+  local rd="$1" g prev v
+  g=$(pin_generation "$rd")
+  prev=$(pin_gen_read "$rd" 'prev-generation')
+  v=$(pin_gen_read "$rd" 'version')
+  if ! cp "$rd/plugin-generation" "$rd/plugin.g$g/landing-failed.tmp.$$" 2>/dev/null \
+     || ! mv -f "$rd/plugin.g$g/landing-failed.tmp.$$" "$rd/plugin.g$g/landing-failed" 2>/dev/null; then
+    rm -f "$rd/plugin.g$g/landing-failed.tmp.$$" 2>/dev/null || true
+    warn "새 버전 v${v:-?} (세대 $g) 이 세 번 착지하지 못했지만 실패 표시를 쓰지 못해 되돌리지 않습니다: $rd/plugin.g$g/landing-failed"
+    return 1
+  fi
+  pin_state_write "$rd" '보류' "$v" '착지 실패' || true
+  case "$prev" in
+    ''|*[!0-9]*|0*|1) rm -f "$rd/plugin-generation" ;;
+    *)
+      if cp "$rd/plugin.g$prev/generation" "$rd/plugin-generation.tmp.$$" 2>/dev/null; then
+        mv -f "$rd/plugin-generation.tmp.$$" "$rd/plugin-generation"
+      else
+        warn "앞 세대 $prev 의 기록을 읽지 못해 1세대로 되돌립니다: $rd/plugin.g$prev/generation"
+        rm -f "$rd/plugin-generation.tmp.$$" "$rd/plugin-generation"
+      fi ;;
+  esac
+  gate_repin_revert_finish "$rd" "$g"
+  warn "새 버전 v${v:-?} (세대 $g) 이 세 번 착지하지 못해 앞 세대로 되돌립니다"
+}
+
+gate_repin_revert_finish() {
+  # gate_repin_revert_finish <run-dir> <failed generation> — the steps of a
+  # revert after its pointer is back, in the order that leaves `repin.live` last.
+  pin__line_write "$1/settings-generation" "$2" || return 0
+  rm -f "$1/repin.failures"
+  rm -f "$1/repin.live"
+}
+
+gate_repin_marked_gen() {
+  # gate_repin_marked_gen <run-dir> — the largest generation marked
+  # `landing-failed`, or 0.
+  local m k n=0
+  for m in "$1"/plugin.g*/landing-failed; do
+    [ -f "$m" ] || continue
+    k="${m%/landing-failed}"; k="${k##*/plugin.g}"
+    case "$k" in ''|*[!0-9]*|0*) continue ;; esac
+    [ "$k" -le "$n" ] || n="$k"
+  done
+  printf '%s' "$n"
+}
+
+gate_repin_revert_cut() {
+  # gate_repin_revert_cut <run-dir> — 0 when a revert died between its pointer
+  # and `settings-generation`: the mover's record is dead, a generation past the
+  # current one is marked, and the settings do not say it rendered them.
+  local g
+  [ -f "$1/repin.live" ] || return 1
+  [ "$(gate_repin_live_state "$1")" = '죽음' ] || return 1
+  g=$(pin_generation "$1")
+  [ "$(gate_repin_marked_gen "$1")" -gt "$g" ] \
+    && [ "$(gate_settings_generation "$1")" -le "$g" ]
+}
+
+gate_repin_target_lines() {
+  # gate_repin_target_lines <lines> — the targets' project-settings lines of a
+  # surface reading: every line whose path is not under the run's settings.
+  local sd
+  sd="$(gate_settings_dir)/"
+  awk -v sd="$sd" 'NF { if (index(substr($0, 67), sd) != 1) print }' <<< "$1"
+}
+
+gate_repin_tree_lines() {
+  # gate_repin_tree_lines <dir> — `<sha256><TAB><relative path>` for each file
+  # under <dir>.
+  [ -d "$1" ] || return 0
+  ( cd "$1" 2>/dev/null || exit 0
+    find . -type f -exec shasum -a 256 {} + ) | awk '{ print substr($0, 1, 64) "\t" substr($0, 69) }'
+}
+
+gate_repin_journal_ok() {
+  # gate_repin_journal_ok — 0 when `settings-journal` accounts for the whole
+  # surface as it stands: each of the run's settings files holds the bytes the
+  # journal names before or after, none is there that it does not name, none is
+  # missing that it has on both sides, and the targets' own settings are the
+  # ones it recorded. Anything else was not left by a landing.
+  local j="$RUN_DIR/settings-journal" lines
+  [ -f "$j" ] || return 1
+  gate_surface_lines_raw_into lines
+  [ "$(gate_repin_target_lines "$lines")" \
+    = "$(awk -F'\t' '$1 == "대상설정" { print $2 }' "$j")" ] || return 1
+  { awk -F'\t' '$1 == "파일"' "$j"; printf '==\n'; gate_repin_tree_lines "$(gate_settings_dir)"; } \
+    | awk -F'\t' '
+      !disk && $0 == "==" { disk = 1; next }
+      !disk { o[$4] = $2; n[$4] = $3; next }
+      { seen[$2] = 1
+        if (!($2 in o) || (($1 "") != (o[$2] "") && ($1 "") != (n[$2] ""))) bad = 1 }
+      END { for (k in o) if (!(k in seen) && o[k] != "-" && n[k] != "-") bad = 1
+            exit bad + 0 }'
+}
+
+gate_repin_land_settings() {
+  # gate_repin_land_settings — with the settings lock held: render this copy's
+  # settings, put them in place and re-take the baseline. 0 landed; 1 the
+  # surface is not the one the baseline names and no journal accounts for it,
+  # which is `gate_surface_check`'s to judge; 2 the settings could not be
+  # rendered or written.
+  #
+  # A CALL THAT DIES BETWEEN TWO FILES CAN BE PICKED UP. Everything is rendered
+  # beside the settings first. `settings-journal` then names each file's bytes
+  # before and after, each file arrives by one rename, the baseline follows, and
+  # the journal goes last. So whatever instant the call dies at, the disk is
+  # either the baseline or a mix the journal names, and the next landing starts
+  # a new journal from the mix it finds. A baseline equal to the disk makes an
+  # older journal meaningless: the surface is accounted for without it.
+  local base now sd tmp m k o n rel lines h err j="$RUN_DIR/settings-journal"
+  sd=$(gate_settings_dir)
+  tmp="$sd.repin.$$"
+  for m in "$sd".repin.*; do
+    [ -d "$m" ] || continue
+    k="${m##*.repin.}"
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    [ "$k" != "$$" ] && cc_pid_exists "$k" && continue
+    rm -rf "$m"
+  done
+  if [ -f "$RUN_DIR/surface-digest" ]; then
+    base=$(cat "$RUN_DIR/surface-digest" 2>/dev/null || true)
+    now=$(gate_surface_digest_raw)
+    if [ -z "$base" ] || [ "$now" != "$base" ]; then
+      gate_repin_journal_ok || return 1
+    fi
+  fi
+  if ! err=$( ( CC_GATE_SETTINGS_OVERRIDE="$tmp"; export CC_GATE_SETTINGS_OVERRIDE
+                gate_write_settings ) 2>&1 >/dev/null ); then
+    warn "새 버전의 설정을 만들지 못해 이동을 마치지 못했습니다: ${err%%$'\n'*}"
+    rm -rf "$tmp"; return 2
+  fi
+  gate_surface_lines_raw_into lines
+  if ! { gate_repin_target_lines "$lines" | awk '{ print "대상설정\t" $0 }'
+         { gate_repin_tree_lines "$sd"; printf '==\n'; gate_repin_tree_lines "$tmp"; } | awk -F'\t' '
+           !new && $0 == "==" { new = 1; next }
+           { r[$2] = 1; if (new) n[$2] = $1; else o[$2] = $1 }
+           END { for (k in r) printf "파일\t%s\t%s\t%s\n", (k in o) ? o[k] : "-", (k in n) ? n[k] : "-", k }'
+       } > "$j.tmp.$$" || ! mv -f "$j.tmp.$$" "$j"; then
+    warn "설정 저널을 쓰지 못해 이동을 마치지 못했습니다: $j"
+    rm -f "$j.tmp.$$"; rm -rf "$tmp"; return 2
+  fi
+  while IFS=$'\t' read -r k o n rel; do
+    [ "$k" = '파일' ] && [ "$o" != "$n" ] || continue
+    if [ "$n" = '-' ]; then
+      rm -f "$sd/$rel" || return 2
+    else
+      mkdir -p "$(dirname "$sd/$rel")" && mv -f "$tmp/$rel" "$sd/$rel" || return 2
+    fi
+  done < "$j"
+  rm -rf "$tmp"
+  lines=$(gate_surface_lines_capture)
+  h=$(shasum -a 256 < "$lines" | cut -d' ' -f1) || h=""
+  [ -n "$h" ] || return 2
+  pin__line_write "$RUN_DIR/surface-digest" "$h" || return 2
+  gate_surface_files_from "$lines"
+  gate_settings_key_record
+  rm -f "$j"
+  return 0
+}
+
+gate_repin_move_row() {
+  # gate_repin_move_row <gen> <prev version> <prev commit> <prev tree>
+  # <prev digest> <version> <commit> <tree> <digest> — one `결과=이동` row.
+  gate_append '버전 이동' '결과=이동' "세대=$1" "앞 버전=${2:--}" "앞 커밋=${3:--}" \
+    "앞 트리=${4:--}" "앞 다이제스트=${5:--}" "버전=${6:--}" "커밋=${7:--}" \
+    "트리=${8:--}" "다이제스트=${9:--}" "기록 시각=$(now_iso)"
+}
+
+gate_repin_last_move_row() {
+  # The ledger's last `결과=이동` row, or nothing.
+  { gate_rows '버전 이동' 2>/dev/null || true; } | { grep -F ' | 결과=이동 | ' || true; } | tail -1
+}
+
+GATE_REPIN_TRAP=""
+gate_repin_lock_take() {
+  # gate_repin_lock_take — hold `settings.lock` across a landing's writes, with
+  # an EXIT trap that lets it go: `gate_append` ends the process on a failed
+  # write. The verbs `gate_on_exit` is installed for release it there; every
+  # other verb gets a trap of the release alone for as long as the lock is
+  # held, and then the trap it had.
+  local lk="$RUN_DIR/settings.lock"
+  gate_self_fp_ensure
+  gate_settings_lock "$lk" || return 1
+  GATE_SETTINGS_LOCK_HELD="$lk"
+  GATE_REPIN_TRAP=$(trap -p EXIT)
+  case "$GATE_REPIN_TRAP" in
+    *gate_on_exit*) ;;
+    *) trap 'gate_settings_lock_release' EXIT ;;
+  esac
+}
+
+gate_repin_lock_drop() {
+  gate_settings_lock_release
+  case "$GATE_REPIN_TRAP" in
+    *gate_on_exit*) ;;
+    '') trap - EXIT ;;
+    *) eval "$GATE_REPIN_TRAP" ;;
+  esac
+}
+
+gate_repin_may_land() {
+  # gate_repin_may_land — 0 when this call may finish a move: not a stage, a run
+  # still open, no other live mover, and this process is the current
+  # generation's copy.
+  #
+  # THE VERB IS NOT ASKED. A new copy's first call can be any of them, `plan`
+  # included, and the settings it reads until the landing are another
+  # generation's.
+  [ -z "${CC_PIPELINE_STAGE_ID:-}" ] || return 1
+  [ ! -e "$RUN_DIR/done" ] || return 1
+  [ "$(gate_repin_live_state "$RUN_DIR")" != '산' ] || return 1
+  [ "$(gate_proc_generation "$RUN_DIR")" = "$(pin_generation "$RUN_DIR")" ] || return 1
+  ! gate_end_token >/dev/null 2>&1
+}
+
+gate_repin_live_drop() {
+  # gate_repin_live_drop — take away `repin.live` when it names this process.
+  [ -f "$RUN_DIR/repin.live" ] || return 0
+  [ "$(gate_repin_live_state "$RUN_DIR")" != '자기' ] || rm -f "$RUN_DIR/repin.live"
+}
+
+gate_repin_land() {
+  # gate_repin_land — finish a move whose settings are another
+  # generation's: forward, in the first non-stage call of the new copy, or
+  # back, in the copy a revert or a removed `plugin-generation` returned to.
+  # A `settings-journal` left behind is unfinished too when the two numbers
+  # agree: the move died between two files and `plugin-generation` was removed.
+  # Render the settings with this copy's code, record the move when the ledger's
+  # last move row names another generation, then say the landing is done.
+  #
+  # A SURFACE THIS CANNOT ACCOUNT FOR IS NOT A FAILED LANDING. The call takes its
+  # own `repin.live` away and goes on: an `act` meets `gate_surface_check`
+  # right after, and a read is not stopped by it.
+  local g sg rc=0 row lg
+  pin__generation_set "$RUN_DIR"
+  if [ "$(gate_settings_generation "$RUN_DIR")" = "$PIN_GEN" ] && [ ! -f "$RUN_DIR/settings-journal" ]; then
+    gate_repin_live_drop; return 0
+  fi
+  gate_repin_may_land || return 0
+  gate_repin_lock_take || return 0
+  # Read again under the lock: another call may have landed, or taken the run
+  # back, while this one waited.
+  g=$(pin_generation "$RUN_DIR"); sg=$(gate_settings_generation "$RUN_DIR")
+  if { [ "$sg" = "$g" ] && [ ! -f "$RUN_DIR/settings-journal" ]; } || ! gate_repin_may_land; then
+    gate_repin_live_drop
+    gate_repin_lock_drop; return 0
+  fi
+  if [ "$g" -gt "$sg" ] && [ "$(gate_repin_live_state "$RUN_DIR")" != '자기' ]; then
+    gate_repin_live_write "$RUN_DIR" || true
+  fi
+  gate_repin_land_settings || rc=$?
+  if [ "$rc" != 0 ]; then
+    [ "$rc" != 1 ] || gate_repin_live_drop
+    gate_repin_lock_drop
+    return 0
+  fi
+  row=$(gate_repin_last_move_row)
+  lg=$(gate_row_field "$row" '세대' 2>/dev/null) || lg=""
+  if [ "${lg:-1}" != "$g" ]; then
+    local pv pc pt pd v c t d
+    if [ "$g" -gt "$sg" ]; then
+      pv=$(pin_gen_read "$RUN_DIR" 'prev-version'); pc=$(pin_gen_read "$RUN_DIR" 'prev-commit')
+      pt=$(pin_gen_read "$RUN_DIR" 'prev-tree'); pd=$(pin_gen_read "$RUN_DIR" 'prev-digest')
+    else
+      pv=$(gate_row_field "$row" '버전'); pc=$(gate_row_field "$row" '커밋')
+      pt=$(gate_row_field "$row" '트리'); pd=$(gate_row_field "$row" '다이제스트')
+    fi
+    v=$(pin_current_read "$RUN_DIR" 'version'); c=$(pin_current_read "$RUN_DIR" 'commit')
+    t=$(pin_current_read "$RUN_DIR" 'tree'); d=$(pin_current_read "$RUN_DIR" 'digest')
+    if [ "$g" = 1 ] && [ "$(pin_read "$RUN_DIR" 'dirty')" = '예' ]; then t='(미커밋)'; fi
+    gate_repin_move_row "$g" "$pv" "$pc" "$pt" "$pd" "$v" "$c" "$t" "$d"
+  fi
+  if ! pin__line_write "$RUN_DIR/settings-generation" "$g"; then
+    gate_repin_lock_drop; return 0
+  fi
+  rm -f "$RUN_DIR/repin.failures" "$RUN_DIR/repin.live"
+  if [ "$g" -gt "$sg" ]; then
+    pin_state_write "$RUN_DIR" '이동' "$(pin_gen_read "$RUN_DIR" 'version')" '-' || true
+  fi
+  gate_repin_lock_drop
+  log "버전 이동 착지 — 세대 $g 의 코드로 런 설정을 다시 만들고 기준선을 옮겼습니다"
+}
+
+gate_repin_finish_failed() {
+  # gate_repin_finish_failed — after the landing: the `착지 실패` hold of
+  # every copy marked `landing-failed` whose hold is not on the ledger yet. A
+  # mark on the current generation is a revert that died before its pointer;
+  # the second hop point takes that one back first.
+  local mk fg fv fc fd cur
+  set -- "$RUN_DIR"/plugin.g*/landing-failed
+  [ -f "$1" ] || return 0
+  cur=$(pin_generation "$RUN_DIR")
+  [ "$(gate_settings_generation "$RUN_DIR")" = "$cur" ] || return 0
+  gate_repin_may_land || return 0
+  for mk in "$RUN_DIR"/plugin.g*/landing-failed; do
+    [ -f "$mk" ] || continue
+    fg=$(pin__kv_get "$mk" 'generation'); fv=$(pin__kv_get "$mk" 'version'); fc=$(pin__kv_get "$mk" 'commit')
+    [ "$fg" != "$cur" ] || continue
+    fd="세대 $fg 착지 세 번 실패"
+    gate_has_row '버전 이동' '결과=보류' "후보 커밋=${fc:--}" '사유=착지 실패' "상세=$fd" && continue
+    gate_repin_lock_take || return 0
+    if ! gate_has_row '버전 이동' '결과=보류' "후보 커밋=${fc:--}" '사유=착지 실패' "상세=$fd"; then
+      gate_append '버전 이동' '결과=보류' "세대=$cur" "후보 버전=${fv:--}" "후보 커밋=${fc:--}" \
+        '사유=착지 실패' "상세=$fd" "기록 시각=$(now_iso)"
+    fi
+    gate_repin_lock_drop
+  done
+  return 0
+}
+
+gate_repin_unfinished() {
+  # gate_repin_unfinished — 0 while a move is unfinished: another process holds
+  # `repin.live`, or the settings were rendered by another generation's code.
+  [ -n "${RUN_DIR:-}" ] || return 1
+  [ "$(gate_repin_live_state "$RUN_DIR")" = '산' ] && return 0
+  [ "$(gate_settings_generation "$RUN_DIR")" != "$(pin_generation "$RUN_DIR")" ]
+}
+
+gate_repin_relay_offer() {
+  # gate_repin_relay_offer — in the relay, between a wake and the successor's
+  # launch: when the source has a newer release this run has not been offered,
+  # hand the seat back once so its next `router-shift` call is the boundary
+  # that moves. 0 when it handed back.
+  local v cur
+  [ "$(pin_read "$RUN_DIR" 'follow')" = '릴리스' ] || return 1
+  [ "${CC_GATE_PIN_DISABLE:-0}" != 1 ] && [ "${CC_GATE_PIN_SYNC_DISABLE:-0}" != 1 ] || return 1
+  [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] || return 1
+  cc_shift_is_live "$RUN_DIR" && return 1
+  gate_relay_reentry_allowed || return 1
+  pin_release_find "$RUN_DIR"
+  if [ "$PIN_REL_STATE" = 'fetch 실패' ]; then gate_repin_fetch_failed "$RUN_DIR"; return 1; fi
+  [ "$PIN_REL_STATE" = '있음' ] || return 1
+  v="$PIN_REL_VERSION"
+  cur=$(pin_current_read "$RUN_DIR" 'version')
+  pin_version_gt "$v" "$cur" || return 1
+  if [ -f "$RUN_DIR/repin.asked" ] && grep -qxF "$v" "$RUN_DIR/repin.asked" 2>/dev/null; then return 1; fi
+  gate_has_row '버전 이동' '결과=보류' "후보 버전=$v" && return 1
+  gate_repin_version_held "$RUN_DIR" "$v" && return 1
+  { cat "$RUN_DIR/repin.asked" 2>/dev/null || true; printf '%s\n' "$v"; } > "$RUN_DIR/repin.asked.tmp.$$" \
+    && mv -f "$RUN_DIR/repin.asked.tmp.$$" "$RUN_DIR/repin.asked" || { rm -f "$RUN_DIR/repin.asked.tmp.$$"; return 1; }
+  gate_relay_hand_back "$(cc_relay_wait_stages "$RUN_DIR")" "$(gate_relay_ci_segments)" \
+    "$(gate_relay_reset_set)" "새 버전 v$v 으로 옮긴다"
   return 0
 }
 
@@ -27137,6 +28415,28 @@ gate_main() {
     exit $?
   fi
 
+  # `accept-view` AND `settings-trial` LEAVE HERE TOO, before the hop: a move
+  # asks a candidate copy for its own reading of the run, and a candidate that
+  # hopped would answer with the current copy's code. Each makes the checks the
+  # hop would have been followed by itself, reads no preprocessing cache, and
+  # writes nothing to the run directory or the ledger.
+  if [ "$verb" = "accept-view" ] || [ "$verb" = "settings-trial" ]; then
+    if [ -n "$kind" ] || [ "$segment_seen" = "1" ] || [ -n "$cutpoint" ] || [ -n "$alias" ] \
+       || [ -n "$surface" ] || [ -n "$snapdig" ] || [ -n "$rationale" ] || [ -n "$approval" ] \
+       || [ -n "$worktree" ] || [ "$render" = "1" ] || [ "$void" = "1" ] \
+       || [ "$reject" = "1" ] || [ -n "$GATE_RESUME" ] || [ "$emit_digest_seen" = "1" ] \
+       || [ "$#" -gt 0 ]; then
+      printf 'gate: %s takes only --manifest\n' "$verb" >&2
+      exit 2
+    fi
+    # The memo above came from the run's cache; it is built again from the bytes.
+    PRECACHE_ON=0
+    manifest_snapshot_take
+    [ -f "$MANIFEST" ] || { printf 'gate: manifest not found: %s\n' "$MANIFEST" >&2; exit 2; }
+    if [ "$verb" = "accept-view" ]; then gate_verb_accept_view; else gate_verb_settings_trial; fi
+    exit $?
+  fi
+
   # HOP (A) — AN ALREADY PINNED RUN, AT THE EARLIEST POINT IT CAN BE DETECTED.
   #
   # Nothing above this line writes: the manifest read is a memo in this shell.
@@ -27154,12 +28454,18 @@ gate_main() {
   # caller-supplied bytes read before the header/body cross-check, so the one
   # helper that builds the path refuses an id carrying a path component and the
   # call dies rather than continuing with an unchecked directory.
-  local hop_rid hop_rd hop_tg hop_al
+  #
+  # `CC_RUN_LAUNCH_FRESH` IS THE CALL THAT OPENED THE RUN SPEAKING TO ITS OWN COPY.
+  # Hop (B) sets it to the run id when the run directory was not there before
+  # the pin was taken, which the copy cannot see any more. It is taken out of
+  # the environment here, so no process this call starts inherits it.
+  local hop_rid hop_rd hop_tg hop_al run_dir_new=0 run_dir_new_id="${CC_RUN_LAUNCH_FRESH:-}"
+  unset CC_RUN_LAUNCH_FRESH
   manifest_hdr_field_into hop_rid 'run-id' 2>/dev/null || hop_rid=""
   if [ -n "$hop_rid" ]; then
     rundir_of_run_id_into hop_rd "$hop_rid" \
       || die "the run id in the manifest header carries a path component: $hop_rid"
-    gate_hop_or_die "$hop_rd"
+    gate_hop_or_die "$hop_rd" '첫' "$verb"
   fi
 
   check_manifest
@@ -27223,6 +28529,12 @@ gate_main() {
     esac
   fi
 
+  # WHETHER THIS CALL MAKES THE RUN DIRECTORY is asked here, above everything
+  # that creates it: `pin_take` below makes it before `rundir_init` does.
+  if [ "$run_reaped_read" != 1 ]; then
+    if [ ! -d "$hop_rd" ] || [ "$run_dir_new_id" = "$RUN_ID" ]; then run_dir_new=1; fi
+  fi
+
   # HOP (B) — A RUN OPENING RIGHT NOW. Still above `rundir_init`, and for the
   # same reason: everything that leaves a trace in the run directory is below it.
   #
@@ -27263,7 +28575,16 @@ gate_main() {
       pin_take "$hop_rd" "$(cd "$(dirname "$GATE_DIR")" && pwd -P)" "$hop_tg" \
         || die "version pin failed — no copy could be obtained that a concurrent checkout stampede had not torn"
     fi
-    gate_hop_or_die "$hop_rd"
+    # `CC_RUN_LAUNCH_FRESH` stands over both calls: the hop and the move each
+    # `exec` into a copy that has to write the launch record for this call.
+    if [ "$run_dir_new" = 1 ]; then export CC_RUN_LAUNCH_FRESH="$RUN_ID"; fi
+    gate_hop_or_die "$hop_rd" '둘째' "$verb"
+    # THE MOVE TO A NEWER RELEASE, at the one boundary that may take it: the
+    # seat's `router-shift` act on a run that is still open. Still above
+    # `rundir_init`, because a move `exec`s into the new copy; a hold is kept in
+    # memory and written once the run directory is initialised.
+    [ "$run_reaped_read" = 1 ] || gate_repin_try "$hop_rd" "$verb" "$kind"
+    unset CC_RUN_LAUNCH_FRESH
   fi
 
   # A fresh directory takes an inventory baseline, and the baseline writes a
@@ -27271,6 +28592,16 @@ gate_main() {
   # `BASE` is empty for this one call: `rundir_ledger` then finds no ledger, and
   # the trace waits in `inventory.unrecorded` for the entry that opens the run.
   if [ "$run_reaped_read" = 1 ]; then BASE='' rundir_init; else rundir_init; fi
+  # THE LAUNCH RECORD, by the call that made the run directory and before any
+  # stage or shift. A run whose directory was already there gets none, so its
+  # deadline stays where the manifest put it.
+  if [ "$run_dir_new" = 1 ]; then
+    cc_run_launch_write "$RUN_DIR" "$RUN_ID" "$MANIFEST" \
+      || warn "could not write the launch record — the time this run waited to be launched counts against its deadline"
+    GATE_DEADLINE_MEMO_KEY=''
+  fi
+  # The launcher's values are this call's alone; no act it runs inherits them.
+  unset CC_RUN_LAUNCH_RUN_ID CC_RUN_LAUNCH_AUTHORIZED_AT CC_RUN_LAUNCH_CLASS
   precache_store
 
   # THE DETACHED METRICS ROUND LEAVES HERE, before anything below writes. What
@@ -27341,7 +28672,8 @@ gate_main() {
   # Emitting on a path that appended nothing is harmless: the value is the
   # current digest either way, and a caller holding a correct digest is the
   # point. `plan` is excluded because it is excluded by contract, not because
-  # it happens to write no row.
+  # it happens to write no row — the first call of a moved copy lands it, `plan`
+  # included.
   #
   # THE TRAP IS INSTALLED WHETHER OR NOT A DIGEST WAS ASKED FOR, because it
   # carries a second duty that does not depend on the flag: `gate_record_row`'s
@@ -27613,6 +28945,19 @@ gate_main() {
     gate_dashboard_ensure "$verb" || true
   fi
 
+  # A MOVE TO A NEWER RELEASE IS FINISHED HERE: the copy that has just become
+  # current, forward or back, renders its settings and writes its `버전 이동`
+  # row, then a copy that failed to land gets its hold, and a hold the prepare
+  # step kept in memory is written. After the run-open block so the ledger
+  # holds the `run` row first; before every reader of the surface below. `plan`
+  # does it too: like the run-open block, it is work the run owes whatever verb
+  # arrives, and not the act `plan` was asked about.
+  if [ "$run_reaped_read" != 1 ] && [ -f "$RUN_DIR/plugin-pin" ]; then
+    gate_repin_land
+    gate_repin_finish_failed
+    gate_repin_hold_flush
+  fi
+
   # THE CALL-LONG READ ZONE, for the verbs that read many series once each call
   # and then return: a snapshot, and an act's decision up to the command it
   # performs (`gate_verb_act` closes it there). The waiting verbs keep reading
@@ -27628,8 +28973,10 @@ gate_main() {
   # that outlived its process) is settled in the same place
   # so that a blocked run whose only activity is `snapshot` reads, or a `wait`
   # that spends its whole turn inside one call, still gets the `외부 종료` row.
-  # `plan` is excluded by CONTRACT — it is the verb that writes no row, and the
-  # dry run's meaning stands on that — not because it happens to write none.
+  # `plan` is excluded by CONTRACT — it is the verb that writes no row for the
+  # act it was asked about, and the dry run's meaning stands on that — not
+  # because it happens to write none. The `run` row and the landing of a move
+  # above are the rows it can leave.
   #
   # BEFORE THE VERB BRANCH, so a `snapshot` cannot both list a segment as an
   # orphan and report it settled: settlement finishes and removes `.pid` first,
@@ -28123,7 +29470,10 @@ gate_awaiting_halts_json() {
   # THE KEYS HERE ARE NOT DISPATCHED TO. The gate refuses a skill dispatch on
   # such a key (`gate_person_halt_refuse`); this array is what lets a shift see
   # that before it issues the act, route the other keys, and hand over with
-  # `사유=중단` naming these records once nothing else is left.
+  # `사유=중단` naming these records once nothing else is left. The one dispatch
+  # let through is the approved-screen reflection on the visual publish key,
+  # while every unanswered record of that key is a `금지-후보` one: such a
+  # record stays listed here, and the key's other dispatches stay refused.
   local first=1 key rec step
   [ -n "${RUN_DIR:-}" ] || return 0
   while IFS="$(printf '\t')" read -r key rec step; do
@@ -28225,6 +29575,48 @@ EOF
   [ "$first" = "1" ] || printf '\n'
 }
 
+gate_answer_tracks() {
+  # gate_answer_tracks <key> [금지-후보|그 밖] — reads `<line>:<row>` lines of
+  # `중단 답` rows and prints, unchanged, the last one of the key that answers a
+  # `금지-후보` record and the last one that answers any other record; the
+  # second argument keeps one of the two. A row whose record file is gone counts
+  # as the other kind.
+  #
+  # A `금지-후보` ANSWER AND ANOTHER ANSWER OF THE KEY STAND SIDE BY SIDE. The
+  # visual publish key also holds the approved-screen reflection, which is let
+  # in while a `금지-후보` question is open and can leave a size record of its
+  # own there. Neither answer replaces the other: a person who answers both has
+  # not changed their mind about either, so a reader that took only the key's
+  # last row would lose the earlier one.
+  #
+  # THE ORDER IS THE ORDER THEY ARE HANDED ON. The `금지-후보` answer comes first:
+  # the answer to a size record can go back to a person, and a returned record
+  # holds the key against the publish attempt that carries the `금지-후보` one.
+  # The answer to a stop the reflection itself reached comes before it: that one
+  # is carried only while the reflection's attempt is the key's last halt, which
+  # a publish attempt's row ends.
+  local want="${2:-}" l ban='' oth='' step
+  while IFS= read -r l; do
+    case "$l" in *"| 세그먼트=$1 |"*) ;; *) continue ;; esac
+    if halt_step_has_prefix "$(gate_row_field "${l#*:}" '중단 기록')" '금지-후보'; then
+      ban=$l
+    else
+      oth=$l
+    fi
+  done
+  [ "$want" != '금지-후보' ] || oth=''
+  [ "$want" != '그 밖' ] || ban=''
+  if [ -n "$ban" ] && [ -n "$oth" ] && [ "$(gate_row_field "${oth#*:}" '스킬')" = 'design-reconverge' ]; then
+    step=$(sed -n 's/^\*\*스텝\*\*: //p' "$(gate_row_field "${oth#*:}" '중단 기록')" 2>/dev/null | sed -n '1p')
+    case "$step" in
+      '파견 전 /'*) ;;
+      *) printf '%s\n' "$oth"; oth='' ;;
+    esac
+  fi
+  [ -z "$ban" ] || printf '%s\n' "$ban"
+  [ -z "$oth" ] || printf '%s\n' "$oth"
+}
+
 gate_answered_halts_json() {
   # The halt records a person has ANSWERED at the seat (`중단 답` rows) that no
   # stage has yet taken up.
@@ -28244,7 +29636,10 @@ gate_answered_halts_json() {
   # its `관측` starts `스폰 전 대기 중`, and no stage read the answer.
   #
   # ONE ELEMENT PER KEY, THE LAST ROW. A person who answers the same halt again
-  # has changed their mind, and the later answer is the one to hand on.
+  # has changed their mind, and the later answer is the one to hand on. The
+  # visual publish key can hold two: its last `금지-후보` answer is an element
+  # of its own beside its last answer to any other record, in the order the
+  # shift routes them (`gate_answer_tracks`).
   local LC_CTYPE=C; export LC_CTYPE
   # Every reader below consumes its whole input — no `exit` in awk, no `head` —
   # because an early-exiting reader kills the writer with SIGPIPE and, under
@@ -28262,11 +29657,9 @@ gate_answered_halts_json() {
   keys=$(printf '%s\n' "$lines" | while IFS= read -r row; do
            gate_row_field "${row#*:}" '세그먼트'
          done | awk 'NF && !seen[$0]++')
-  for key in $keys; do
-    row=$( { printf '%s\n' "$lines" | grep -F "| 세그먼트=$key |" || true; } | tail -1)
-    [ -n "$row" ] || continue
-    ln=${row%%:*}
-    row=${row#*:}
+  for ln in $(for key in $keys; do printf '%s\n' "$lines" | gate_answer_tracks "$key"; done | cut -d: -f1); do
+    row=$(sed -n "${ln}p" "$LEDGER")
+    key=$(gate_row_field "$row" '세그먼트')
     if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
     [ "$first" = "1" ] || printf ',\n'
     first=0
@@ -28436,7 +29829,20 @@ gate_halt_answer_consumer() {
   # gate hands the row's card to the key's next dispatch itself
   # (`gate_halt_card_crash_line`), which is the redispatch the size record's
   # answer asks for.
-  local sr st pk arow aopt
+  #
+  # A RE-CONVERGENCE DOES NOT TAKE UP THE ANSWER TO A `금지-후보` RECORD. The
+  # visual publish key also holds the approved-screen reflection's rows, and the
+  # reflection is let in while that question is still open: it never reads the
+  # answer, which only a publish attempt carries out. So for such a record a
+  # `종류=reconverge` row is no candidate. Every other record's answer keeps it
+  # as one — a `시각-판정` approval is what the reflection does take up.
+  #
+  # NOR DOES A PUBLISH ATTEMPT THAT CARRIED A `금지-후보` ANSWER TAKE UP THE ANSWER
+  # TO A RECORD OF THE REFLECTION'S DISPATCH — its size record, or a stop the
+  # reflection reached (`스킬=design-reconverge`). Its session read the
+  # `금지-후보` card alone, so for such an answer a row whose `답 운반` names a
+  # `금지-후보` answer of the key is no candidate.
+  local sr st pk arow aopt skipk='' skipc='' r
   arow=$(sed -n "${3}p" "$1" 2>/dev/null)
   aopt=$(gate_row_field "$arow" '선택지')
   # Which labels a park carries out is `gate_halt_answer_is_park`'s, the one
@@ -28456,10 +29862,26 @@ gate_halt_answer_consumer() {
             && index($0, "| 사유=크기-보류 |") && index($0, "| 앵커 세그먼트=" k " |") { print NR ":" $0; p = 1 }' "$1" 2>/dev/null) ;;
     esac
   fi
+  if halt_step_has_prefix "$(gate_row_field "$arow" '중단 기록')" '금지-후보'; then
+    skipk='| 종류=reconverge |'
+  elif [ "$(gate_row_field "$arow" '스킬')" = 'design-reconverge' ]; then
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      if halt_step_has_prefix "$(gate_row_field "${r#*:}" '중단 기록')" '금지-후보'; then skipc="$skipc ${r%%:*} "; fi
+    done <<EOF
+$( { grep -n "^- \`중단 답\` " "$1" 2>/dev/null || true; } | { grep -F "| 세그먼트=$2 |" || true; } )
+EOF
+  fi
   sr=$( { grep -n -F -e "세그먼트=$2 " -e "세그먼트=- | 스테이지=$2 | 종류=" "$1" 2>/dev/null || true; } \
     | { grep "^[0-9]*:- \`stage-result\` " || true; } \
     | { grep -vF '| 관측=스폰 전 대기 중' || true; } \
-    | awk -F: -v l="$3" '$1 > l && !p && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
+    | awk -F: -v l="$3" -v sk="$skipk" -v sc="$skipc" '
+        function ban(s,   i) {
+          if (sc == "" || !(i = index(s, "| 답 운반="))) return 0
+          s = substr(s, i + length("| 답 운반=")); sub(/[^0-9].*$/, "", s)
+          return index(sc, " " s " ") > 0
+        }
+        $1 > l && !p && !(sk != "" && index($0, sk)) && !ban($0) && !(index($0, "| 세션 id=미상 |") && index($0, "| 답 운반=")) { print; p = 1 }')
   # AN ANSWER THAT RE-READS `다음` IS NOT A STAGE'S TO TAKE UP. `CI-전체재실행`
   # and `CI-실패수용` start no stage, so the key's next `stage-result` is not
   # what they caused. The act each opens spends it, whichever way that act
@@ -28580,17 +30002,17 @@ gate_halt_answer_is_park() {
 
 gate_open_answer_line_of() {
   # gate_open_answer_line_of <key> <record file name> — the ledger line of the
-  # key's open answer (the element `answered_halts[]` lists for it) when that
-  # answer names a record of this file name, or nothing.
+  # key's open answer (an element `answered_halts[]` lists for it) that names a
+  # record of this file name, or nothing.
   local key="$1" name="$2" row ln
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$key |" || true; } | tail -1)
-  [ -n "$row" ] || return 0
-  ln=${row%%:*}
-  gate_halt_answer_spent "$LEDGER" "$key" "$ln" && return 0
-  row=$(gate_row_field "${row#*:}" '중단 기록')
-  [ "${row##*/}" = "$name" ] || return 0
-  printf '%s' "$ln"
+  for ln in $( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
+               | gate_answer_tracks "$key" | cut -d: -f1); do
+    row=$(gate_row_field "$(sed -n "${ln}p" "$LEDGER")" '중단 기록')
+    [ "${row##*/}" = "$name" ] || continue
+    if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
+    printf '%s' "$ln"
+    return 0
+  done
 }
 
 gate_halt_answer_is_auto() {
@@ -30187,10 +31609,11 @@ gate_halt_auto_answer_admit() {
   # NEVER OVER AN ANSWER STILL WAITING — ANYONE'S, ON THE RECORD OR THE KEY.
   # The seat answers only records nobody has answered yet. A person's answer
   # no stage has taken up is the one the shift must hand on, and the snapshot
-  # lists one answer per key — the last row — so an automatic row written
-  # after it, to the same record or to another record of the same key, would
-  # hand on the recommendation instead and drop the person's choice without a
-  # trace. A person may still answer again over anything.
+  # lists one answer per key — the last row, a `금지-후보` answer apart — so an
+  # automatic row written after it, to the same record or to another record of
+  # the same key, would hand on the recommendation instead and drop the
+  # person's choice without a trace. A person may still answer again over
+  # anything.
   #
   # THE MANIFEST'S `상한` COUNTS AUTOMATIC `재수렴` ANSWERS PER KEY. `없음` is
   # unbounded and an integer N admits N; a person's `재수렴` never uses up the
@@ -30892,12 +32315,20 @@ gate_halt_record_of_last_park() {
   # which kinds a run-scope step id carries here (`gate_stage_result_rows_of`),
   # and a re-kickoff plans its step ids anew, so on another run's ledger every
   # router-shaped row of that step id is the key's, whatever its `종류`.
+  #
+  # A `금지-후보` RECORD IS JUDGED PAST THE REFLECTION'S ROWS. The approved-screen
+  # reflection runs on the visual publish key while such a question is open, so
+  # its later row is not where the key stopped on that question: for such a
+  # record, on either ledger, `종류=reconverge` rows are passed over, and
+  # GATE_LAST_PARK_ROW is the publish attempt's row a carry's re-entry reads.
   local own="${LEDGER:-}"
-  local LEDGER="$1" rd="$2" key="$3" rec="$4" row last='' ver stg hst
+  local LEDGER="$1" rd="$2" key="$3" rec="$4" row last='' ver stg hst ban=''
   GATE_LAST_PARK_CLASS=''; GATE_LAST_PARK_STAGE=''; GATE_LAST_PARK_ROW=''
+  if halt_step_has_prefix "$rec" '금지-후보'; then ban=1; fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     case "$row" in *'| 관측=스폰 전 대기 중'*) continue ;; esac
+    [ -z "$ban" ] || [ "$(gate_row_field "$row" '종류')" != "reconverge" ] || continue
     case "$(gate_row_field "$row" '종단 부류')" in
       크래시|'한도 종료'|'외부 종료') continue ;;
     esac
@@ -31160,10 +32591,12 @@ gate_halt_answer_handed_on() {
 
 gate_halt_answers_by_state() {
   # gate_halt_answers_by_state <이월|열림> — `<line>\t<key>\t<record>`, one line
-  # per key, for the answers `answered_halts[]` lists with that `state`: each
-  # key's last `중단 답` row no stage has taken up, named by an `이월` row of
-  # this run (`이월`) or not (`열림`). The same selection the snapshot makes, so
-  # the hand-off checks and the snapshot never disagree on what is carried over.
+  # per answer, for the answers `answered_halts[]` lists with that `state`: each
+  # key's last `중단 답` row no stage has taken up — on the visual publish key
+  # its last `금지-후보` answer as well (`gate_answer_tracks`) — named by an
+  # `이월` row of this run (`이월`) or not (`열림`). The same selection the
+  # snapshot makes, so the hand-off checks and the snapshot never disagree on
+  # what is carried over.
   local LC_CTYPE=C; export LC_CTYPE
   local want="$1" lines ln row key keys st
   # The completion conditions ask this on every snapshot; a ledger with no
@@ -31177,22 +32610,22 @@ gate_halt_answers_by_state() {
            gate_row_field "${row#*:}" '세그먼트'
          done | awk 'NF && !seen[$0]++')
   for key in $keys; do
-    row=$( { printf '%s\n' "$lines" | grep -F "| 세그먼트=$key |" || true; } | tail -1)
-    [ -n "$row" ] || continue
-    ln=${row%%:*}
-    row=${row#*:}
-    if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
-    if gate_halt_answer_deferred "$LEDGER" "$ln"; then st='이월'; else st='열림'; fi
-    [ "$st" = "$want" ] || continue
-    printf '%s\t%s\t%s\n' "$ln" "$key" "$(gate_row_field "$row" '중단 기록')"
+    for ln in $(printf '%s\n' "$lines" | gate_answer_tracks "$key" | cut -d: -f1); do
+      row=$(sed -n "${ln}p" "$LEDGER")
+      if gate_halt_answer_spent "$LEDGER" "$key" "$ln"; then continue; fi
+      if gate_halt_answer_deferred "$LEDGER" "$ln"; then st='이월'; else st='열림'; fi
+      [ "$st" = "$want" ] || continue
+      printf '%s\t%s\t%s\n' "$ln" "$key" "$(gate_row_field "$row" '중단 기록')"
+    done
   done
 }
 
 gate_key_deferred_answer() {
   # gate_key_deferred_answer <key> — the `중단 답` line of the key's answer that
   # is carried over to the next run (`gate_halt_answers_by_state 이월`), or
-  # nothing.
-  gate_halt_answers_by_state '이월' | awk -F '\t' -v k="$1" '$2 == k { print $1 }'
+  # nothing. One line at most, the first of the key's: the callers put it in a
+  # message or read it as a line number.
+  gate_halt_answers_by_state '이월' | awk -F '\t' -v k="$1" '$2 == k && !d { print $1; d = 1 }'
 }
 
 gate_carry_source_row() {
@@ -31226,22 +32659,23 @@ gate_key_imported_deferred_answer() {
   # holding an answer brought over from an earlier run that the earlier run
   # carried over to the next run (an `이월` row of its ledger names it), when
   # no stage of this run has taken it up yet; nothing otherwise. Adopted and
-  # re-kickoff copies alike: the key's last `중단 답` row carries `출처 런` and
-  # `출처 기록`, and the earlier ledger's row for that record is deferred there.
+  # re-kickoff copies alike: one of the key's last `중단 답` rows
+  # (`gate_answer_tracks`) carries `출처 런` and `출처 기록`, and the earlier
+  # ledger's row for that record is deferred there.
   local row ln src sr sled
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$1 |" || true; } | tail -1)
-  [ -n "$row" ] || return 0
-  ln=${row%%:*}
-  row=${row#*:}
-  src=$(gate_row_field "$row" '출처 런')
-  [ -n "$src" ] || return 0
-  gate_halt_answer_spent "$LEDGER" "$1" "$ln" && return 0
-  sled=$(gate_source_run_ledger "$src")
-  sr=$(gate_carry_source_row "$sled" "$(gate_carry_abs "$(gate_row_field "$row" '출처 기록')")")
-  [ -n "$sr" ] || return 0
-  gate_halt_answer_handed_on "$sled" "${sr%%:*}" "$(gate_row_field "${sr#*:}" '세그먼트')" || return 0
-  printf '%s' "$ln"
+  for ln in $( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
+               | gate_answer_tracks "$1" | cut -d: -f1); do
+    row=$(sed -n "${ln}p" "$LEDGER")
+    src=$(gate_row_field "$row" '출처 런')
+    [ -n "$src" ] || continue
+    if gate_halt_answer_spent "$LEDGER" "$1" "$ln"; then continue; fi
+    sled=$(gate_source_run_ledger "$src")
+    sr=$(gate_carry_source_row "$sled" "$(gate_carry_abs "$(gate_row_field "$row" '출처 기록')")")
+    [ -n "$sr" ] || continue
+    gate_halt_answer_handed_on "$sled" "${sr%%:*}" "$(gate_row_field "${sr#*:}" '세그먼트')" || continue
+    printf '%s' "$ln"
+    return 0
+  done
 }
 
 gate_reattach_last_row() {
@@ -32263,7 +33697,12 @@ gate_carry_check() {
   # THE RECORD IS THE KEY'S LATEST HALT, judged by the same helper the automatic
   # answers use. An answer brought over from an earlier run is judged against
   # that run's ledger, where its attempt halted.
-  local alias="$1" key="$2" skind="$3" prompt="$4" ln="$GATE_CARRY_ANSWER"
+  #
+  # A LATER ANSWER OF THE SAME TRACK STANDS IN FOR THIS ONE; an answer of the
+  # other track (`gate_answer_tracks`) does not, and a `금지-후보` answer does not
+  # wait for it: the publish attempt's row leaves the answer to a record of the
+  # reflection's dispatch open (`gate_halt_answer_consumer`).
+  local alias="$1" key="$2" skind="$3" prompt="$4" ln="$GATE_CARRY_ANSWER" trk oln
   local row rec skill opt step dig cur src lp lpl lprd lprec skey why
   local tkind frame doc head scope pm prec n r pkind frc
   GATE_HA_LINE=''; GATE_HA_BOUND=''; GATE_HA_SCOPE=''
@@ -32294,7 +33733,9 @@ gate_carry_check() {
     warn "원장 ${ln} 번째 줄의 답은 이미 스테이지가 받았습니다 — 다시 운반하지 않습니다"
     return "$GATE_EXIT_RULE"
   fi
-  if [ -n "$(LC_ALL=C awk -v l="$ln" -v k="| 세그먼트=$key |" 'NR > l && index($0, "- `중단 답` ") == 1 && index($0, k) { print NR }' "$LEDGER" 2>/dev/null)" ]; then
+  if halt_step_has_prefix "$rec" '금지-후보'; then trk='금지-후보'; else trk='그 밖'; fi
+  oln=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" "$trk" | cut -d: -f1)
+  if [ -n "$oln" ] && [ "$oln" -gt "$ln" ]; then
     warn "$key 에는 원장 ${ln} 번째 줄 뒤에 쓴 답이 있습니다 — 나중 답을 운반하세요"
     return "$GATE_EXIT_RULE"
   fi
@@ -32972,7 +34413,8 @@ gate_size_block_redispatch_row() {
   # (`gate_stage_row_before_size_block`), with 0, when the key's last settled
   # row is a re-convergence's size block before dispatch and the key's last
   # `중단 답` answers that block's record with a redispatch not yet taken up:
-  # `정리 후 재파견`, or a person's `큰 문맥으로 재파견`. 1 otherwise.
+  # `정리 후 재파견`, or a person's `큰 문맥으로 재파견`. 1 otherwise. An answer
+  # to a `금지-후보` record is passed over: it does not replace the size answer.
   #
   # THE BLOCKED DISPATCH IS ADMITTED AGAIN ON THE ROW IT WAS ADMITTED ON. A
   # size block writes the key's last row, so a test that reads that row would
@@ -32983,8 +34425,7 @@ gate_size_block_redispatch_row() {
   last=$(gate_stage_last_settled_row "$key")
   rec="$RUN_DIR/halt/$key#$(gate_row_field "$last" '실행 버전').md"
   gate_size_block_of_record "$key" "$rec" || return 1
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$key |" || true; } | tail -1)
+  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" '그 밖')
   [ -n "$row" ] || return 1
   ln=${row%%:*}; r=${row#*:}
   [ "$(gate_row_field "$r" '중단 기록')" = "$rec" ] || return 1
@@ -42666,19 +44107,33 @@ gate_segment_person_hold() {
 }
 
 gate_person_halts_of_key() {
-  # gate_person_halts_of_key <key> — the run-directory-relative paths of the
-  # unanswered halt records that put options before a person on <key>
-  # (`cc_person_halts`), comma-separated; nothing when there is none.
-  local key="${1:-}"
+  # gate_person_halts_of_key <key> [<step prefix to leave out>] — the
+  # run-directory-relative paths of the unanswered halt records that put options
+  # before a person on <key> (`cc_person_halts`), comma-separated; nothing when
+  # there is none. With a second argument, a record whose step is that prefix or
+  # starts with `<prefix> — ` is left out, the rule of `halt_step_has_prefix`.
+  local key="${1:-}" skip="${2:-}"
   [ -n "$key" ] && [ -n "${RUN_DIR:-}" ] || return 0
   gate_person_halts \
-    | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k { out = out (out == "" ? "" : ", ") $2 } END { printf "%s", out }'
+    | LC_ALL=C awk -F '\t' -v k="$key" -v p="$skip" '
+        $1 != k { next }
+        { s = $3; sub(/[ \t\r]+$/, "", s) }
+        p != "" && (s == p || index(s, p " — ") == 1) { next }
+        { out = out (out == "" ? "" : ", ") $2 }
+        END { printf "%s", out }'
 }
 
 gate_person_halt_refuse() {
-  # gate_person_halt_refuse <key> <kind> — refuses a skill dispatch on <key>
-  # with GATE_EXIT_RULE, writing no row, while a halt record of that key puts
-  # options before a person and no `중단 답` row names it; returns otherwise.
+  # gate_person_halt_refuse <key> <kind> [<step prefix to leave out>] — refuses
+  # a skill dispatch on <key> with GATE_EXIT_RULE, writing no row, while a halt
+  # record of that key puts options before a person and no `중단 답` row names
+  # it; returns otherwise. A record whose step has the third argument's prefix
+  # neither refuses the dispatch nor is named in the refusal.
+  #
+  # ONE CALLER PASSES THAT PREFIX: the approved-screen reflection, with
+  # `금지-후보`. The reflection writes screens a person already approved into the
+  # design document and does not touch the ban list, so it runs no step past
+  # that question; the question stays open, listed and answerable.
   #
   # THE NEXT ATTEMPT DOES NOT ANSWER THE QUESTION. A dispatch over such a
   # record runs the same step past a question nobody answered, and before this
@@ -42690,7 +44145,7 @@ gate_person_halt_refuse() {
   # answered. A record with no options and the three refutation stops the
   # decision function routes are not held (`cc_halt_person_held`).
   local key="${1:-}" kind="${2:-skill}" held
-  held=$(gate_person_halts_of_key "$key")
+  held=$(gate_person_halts_of_key "$key" "${3:-}")
   [ -n "$held" ] || return 0
   warn "키 ${key} 에 사람이 고를 선택지를 담은 답 없는 정지 기록이 있습니다: ${held}"
   warn "사람의 답 전에는 같은 키를 다시 파견하지 않는다; 다른 키를 라우팅하고, 남은 것이 없으면 사유=중단 으로 인계하며 막힌 지점 에 이 경로를 적는다 — 이 ${kind} 파견은 받지 않습니다"
@@ -43752,7 +45207,12 @@ gate_argv0_is_plugin_exec() {
   # write destination. `hooks/`, `env`/`lockf` wrappers and relative spellings
   # are not exempted either — each would re-open, through this exemption, a
   # wrapping the guards refuse elsewhere.
-  local s d b r
+  #
+  # EVERY COPY OF THIS RUN COUNTS, not only the one judging the act. A stage
+  # keeps the copy it was launched with, so after a move its prescribed command
+  # still spells the earlier one; the copy is the run's own, and the write
+  # guards keep refusing every other operand under it.
+  local s d b r p rp
   case "${1:-}" in /*) ;; *) return 1 ;; esac
   s=$(gate_path_spelling "$1")
   b=${s##*/}; d=${s%/*}
@@ -43761,6 +45221,18 @@ gate_argv0_is_plugin_exec() {
   for r in "$GATE_PR_RL" "$GATE_PR_RP" "$GATE_PR_HL" "$GATE_PR_HP"; do
     [ -n "$r" ] || continue
     [ "$d" = "$r/orchestrator" ] && return 0
+  done
+  [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 1
+  rp=$(cd "$RUN_DIR" 2>/dev/null && pwd -P) || rp=""
+  for r in "$RUN_DIR" "$rp"; do
+    [ -n "$r" ] || continue
+    p=$(gate_path_spelling "$r")
+    pin__dir_generation_set "$p" "$d"
+    case "$PIN_DIR_GEN" in
+      '') ;;
+      1) [ "$d" = "$p/plugin/cc-cmds/orchestrator" ] && return 0 ;;
+      *) [ "$d" = "$p/plugin.g$PIN_DIR_GEN/cc-cmds/orchestrator" ] && return 0 ;;
+    esac
   done
   return 1
 }
@@ -51948,55 +53420,75 @@ gate_drain_notify_state() {
   return 0
 }
 
-gate_past_deadline() {
-  # `벽시계 마감` read the way the driver reads it, for the one narrow purpose
-  # `gate_run_ended_ok` states below. True when the clock has passed it.
+GATE_DEADLINE_MEMO_KEY=''
+GATE_DEADLINE_STATE=''
+GATE_DEADLINE_EPOCH=''
+GATE_DEADLINE_FIELD=''
+gate_deadline_read() {
+  # gate_deadline_read — the run's effective deadline, by the shared reading
+  # (`cc_run_deadline_epoch_into`): GATE_DEADLINE_STATE is `시각` with the epoch
+  # in GATE_DEADLINE_EPOCH, `없음` when the manifest names no deadline, or
+  # `불가` when the manifest's deadline or the run's launch record does not read.
   #
-  # THE COMPARISON IS MADE IN THE DEADLINE'S OWN ZONE, and that is a portability
-  # fact rather than a style choice. `date -d` is GNU and `date -j -f` is BSD, so
-  # neither parses an offset-bearing stamp; what both have is `date +FMT` under a
-  # TZ. Render now there, and compare digit strings.
+  # THE ANSWER IS KEPT IN THE SHELL THAT ASKED. A second question from the same
+  # shell reads nothing again; one asked inside `$(…)` or another subshell is
+  # read there and forgotten with it. The key is what the answer depends on — the
+  # manifest, the text of its field, the run directory and whether the launch
+  # record is there — and `gate_main` clears it after it writes that record.
+  local dl key l=0
+  GATE_DEADLINE_FIELD=''
+  if [ -z "${MANIFEST:-}" ]; then
+    GATE_DEADLINE_MEMO_KEY=''; GATE_DEADLINE_STATE=없음; GATE_DEADLINE_EPOCH=''
+    return 0
+  fi
+  manifest_field_into dl '인가' '벽시계 마감'
+  GATE_DEADLINE_FIELD="$dl"
+  if [ -n "${RUN_DIR:-}" ] && { [ -e "$RUN_DIR/launch" ] || [ -L "$RUN_DIR/launch" ]; }; then l=1; fi
+  key="$l|$dl|${RUN_DIR:-}|$MANIFEST"
+  [ "$GATE_DEADLINE_MEMO_KEY" != "$key" ] || return 0
+  GATE_DEADLINE_EPOCH=''
+  if cc_run_deadline_epoch_into GATE_DEADLINE_EPOCH "${RUN_DIR:-}" "$MANIFEST"; then
+    GATE_DEADLINE_STATE=시각
+  elif cc_run_deadline_none "$MANIFEST"; then
+    GATE_DEADLINE_STATE=없음
+  else
+    GATE_DEADLINE_STATE=불가
+  fi
+  GATE_DEADLINE_MEMO_KEY="$key"
+}
+
+gate_past_deadline() {
+  # The run's effective deadline (`gate_deadline_read`), for the one narrow
+  # purpose `gate_run_ended_ok` states below. True when the clock has passed it.
   #
   # AN UNREADABLE DEADLINE WARNS AND DOES NOT ENFORCE. Discarding it in silence
   # is how a run comes to report a boundary it does not have.
   #
-  # WITH THE MEMORY CLOCK ANCHORED, now is rendered here without `date`: the
-  # anchored epoch moved by the offset, in `cc_epoch_to_iso_into`'s calendar,
-  # for an offset of the plain `±HH:MM` shape. Any other shape or an
-  # unanchored clock takes the `date` arms below. The stamp is the first 19
-  # characters with every non-digit dropped and the offset the rest, cut by
-  # parameter expansion.
-  local dl stamp off now e iso oh om
-  [ -n "${MANIFEST:-}" ] || return 1
-  manifest_field_into dl '인가' '벽시계 마감'
-  [ -n "$dl" ] && [ "$dl" != "없음" ] && [ "$dl" != "(없음)" ] || return 1
-  stamp="${dl:0:19}"; stamp="${stamp//[!0123456789]/}"; off="${dl:19}"
-  now=''
-  if [ -n "${CC_CLOCK_EPOCH0:-}" ] && declare -F cc_clock_now_into >/dev/null 2>&1; then
-    case "$off" in
-      Z|'') oh=0; om=0; e=1 ;;
-      [+-][0-9][0-9]:[0-9][0-9]) oh=$((10#${off:1:2})); om=$((10#${off:4:2})); e=1
-                                 { [ "$oh" -le 23 ] && [ "$om" -le 59 ]; } || e='' ;;
-      *) e='' ;;
-    esac
-    if [ -n "$e" ]; then
-      cc_clock_now_into e
-      case "$off" in -*) e=$(( e - oh * 3600 - om * 60 )) ;; *) e=$(( e + oh * 3600 + om * 60 )) ;; esac
-      cc_epoch_to_iso_into iso "$e"
-      now="${iso//[!0-9]/}"
-    fi
-  fi
-  case "$off" in
-    Z|'')      [ -n "$now" ] || now=$(date -u +%Y%m%d%H%M%S) ;;
-    # POSIX TZ inverts the sign: UTC+9 is written `UTC-9`.
-    +*:*)      [ -n "$now" ] || now=$(TZ="UTC-${off#+}" date +%Y%m%d%H%M%S) ;;
-    -*:*)      [ -n "$now" ] || now=$(TZ="UTC+${off#-}" date +%Y%m%d%H%M%S) ;;
+  # WITH THE MEMORY CLOCK ANCHORED, now is read from it without `date`.
+  local now e
+  gate_deadline_read
+  case "$GATE_DEADLINE_STATE" in
+    시각) ;;
+    없음) return 1 ;;
     *)
-      warn "could not read the time zone of the wall-clock deadline ($dl) — the deadline is not enforced"
+      if cc_run_deadline_epoch_into e '' "$MANIFEST"; then
+        warn "could not read the launch record of this run ($RUN_DIR/launch) — the deadline is not enforced"
+        return 1
+      fi
+      case "${GATE_DEADLINE_FIELD:19}" in
+        Z|''|+*:*|-*:*)
+          warn "could not read the format of the wall-clock deadline ($GATE_DEADLINE_FIELD) — the deadline is not enforced" ;;
+        *)
+          warn "could not read the time zone of the wall-clock deadline ($GATE_DEADLINE_FIELD) — the deadline is not enforced" ;;
+      esac
       return 1 ;;
   esac
-  [ ${#stamp} -eq 14 ] || { warn "could not read the format of the wall-clock deadline ($dl) — the deadline is not enforced"; return 1; }
-  [ "$now" -gt "$stamp" ] 2>/dev/null
+  if [ -n "${CC_CLOCK_EPOCH0:-}" ] && declare -F cc_clock_now_into >/dev/null 2>&1; then
+    cc_clock_now_into now
+  else
+    now=$(date -u +%s)
+  fi
+  [ "$now" -gt "$GATE_DEADLINE_EPOCH" ] 2>/dev/null
 }
 
 gate_unbounded_notice() {
@@ -52511,7 +54003,7 @@ gate_end_run() {
   # The fleet closes up to three runs an hour with nobody at the desk. The
   # ending row, the close log and the night summary say it, not a banner.
   if [ -z "${GATE_END_BY_FLEET:-}" ] \
-     && cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
+     && cc_caller_may_banner && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
     # `ended` is the event kind the run's other terminal points already use. A
     # kind outside the notifier's closed set raises nothing at all, so a banner
     # spelled for this one caller would be a banner that never arrives.
@@ -58949,9 +60441,9 @@ gate_clause_exec_limit() {
 gate_clause_exec_detach_limit() {
   # The limit a detached execution starting now takes, in seconds: the
   # declared limit (the test hook can only shorten it), cut to the seconds left
-  # before the run's `벽시계 마감` less 300 when the manifest names a deadline
-  # that reads. A deadline already passed prints zero or less. No deadline, or
-  # one that does not read, leaves the declared limit.
+  # before the run's effective deadline (`gate_deadline_read`) less 300 when
+  # there is one that reads. A deadline already passed prints zero or less. No
+  # deadline, or one that does not read, leaves the declared limit.
   local lim dl left
   lim=$(gate_confirm_test_value "$GATE_CLAUSE_EXEC_DETACH_SECONDS" "${CC_GATE_CLAUSE_EXEC_DETACH_TEST_SECONDS:-}")
   dl=$(gate_deadline_epoch)
@@ -61486,8 +62978,8 @@ gate_clause_exec_detached_run() {
   # THE HOST QUEUE LEASE COMES FIRST, owned by this runner shell (the parent
   # of both background subshells, waiting for each) and released before the
   # row is written. The wait is not spent from the start row's limit: it is
-  # bound by the run's `벽시계 마감` less 300 seconds, and the limit is cut to
-  # that same point after it, so the execution still ends before the run does.
+  # bound by the run's effective deadline (`gate_deadline_read`) less 300
+  # seconds, and the limit is cut to that same point after it, so the execution still ends before the run does.
   # With no deadline that reads, the wait is bound by the start row's limit
   # instead, so a lease held for hours elsewhere cannot keep the runner, and
   # the clause it holds, waiting for the rest of the run. A wait
@@ -61967,11 +63459,11 @@ gate_large_context_admit() {
   # the key's last `중단 답` row picks that option, a person wrote it, it is
   # not spent yet (the consumer passes over a pre-session death, so such a
   # death leaves it open), and it answers a `파견 전 / 문서 크기 초과` record.
+  # An answer to a `금지-후보` record is passed over when the last row is read.
   # On success the dispatch runs on the large-context model; otherwise
   # GATE_EXIT_RULE with the reason.
   local key="$1" row ln r why=''
-  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-         | { grep -F "| 세그먼트=$key |" || true; } | tail -1)
+  row=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } | gate_answer_tracks "$key" '그 밖')
   ln=${row%%:*}; r=${row#*:}
   if [ -z "$row" ]; then
     why="$key 에 중단 답이 없습니다"
@@ -65330,8 +66822,10 @@ gate_verb_act() {
     fi
     stage_is_run_scope_step=1
     # A run-scope step's key is settled here; the segment branch takes the same
-    # check before its person-hold refusal below.
-    gate_person_halt_refuse "$stage_key" "$rs_kind"
+    # check before its person-hold refusal below. `rs_pok` still stands here only
+    # when this dispatch is the approved-screen reflection, its first attempt or
+    # a `--resume` of it, and that one is not held by a `금지-후보` question.
+    gate_person_halt_refuse "$stage_key" "$rs_kind" "${rs_pok:+금지-후보}"
 
     # NOTHING ELSE WRITES THE DOCUMENT WHILE THE REFLECTION RUNS. The
     # approved-screen reflection edits the design document and the visual
@@ -66371,10 +67865,27 @@ gate_verb_act() {
     # first dispatch of a run-scope step brings such an answer in and is
     # refused here; a later dispatch, and an adopted segment's first one, finds
     # it already in and is refused the same way.
-    local ci_rc=0 ci_ln
+    #
+    # AN ANSWER THE CARRY CHECK ROUTES ELSEWHERE IS NOT SENT TO IT. A person's
+    # `재수렴` to a binding-tier stop, an adopted audit requirement and the
+    # other answers `gate_carry_routed_elsewhere` names go on through their own
+    # dispatch — a re-convergence, a park, a shift's own branch — and the carry
+    # act refuses them. Refusing that dispatch here as well left the answer
+    # with no admitted form, so such an answer is held to the same admissions
+    # as one this run's own ledger recorded.
+    local ci_rc=0 ci_ln ci_row ci_rec
     gate_chain_halt_import "$stage_key" "$verb" "$alias" || ci_rc=$?
     [ "$ci_rc" = "0" ] || exit "$ci_rc"
     ci_ln=$(gate_key_imported_deferred_answer "$stage_key")
+    if [ -n "$ci_ln" ]; then
+      ci_row=$(sed -n "${ci_ln}p" "$LEDGER" 2>/dev/null)
+      ci_rec=$(gate_carry_abs "$(gate_row_field "$ci_row" '중단 기록')")
+      if [ -n "$ci_rec" ] && [ -f "$ci_rec" ] \
+         && [ -n "$(gate_carry_routed_elsewhere "$ci_rec" "$(gate_row_field "$ci_row" '스킬')" \
+                      "$(gate_halt_record_step "$ci_rec")" "$(gate_row_field "$ci_row" '선택지')")" ]; then
+        ci_ln=''
+      fi
+    fi
     if [ -n "$ci_ln" ]; then
       warn "${stage_key} 에는 앞선 런이 다음 런으로 넘긴 중단 답(원장 ${ci_ln} 번째 줄)이 아직 쓰이지 않고 있습니다 — 이 파견은 띄우지 않습니다. 그 답은 --carry-answer ${ci_ln} 로 내세요"
       exit "$GATE_EXIT_RULE"
@@ -71900,6 +73411,13 @@ gate_launch_stage() {
   local alias="$1" seg="$2" kind="$3"; shift 3
   local wrapper="$GATE_DIR/stage-wrapper.sh"
   [ -f "$wrapper" ] || { warn "the stage wrapper is missing: $wrapper"; return 127; }
+  # NO STAGE IS LAUNCHED WHILE A MOVE TO A NEWER RELEASE IS UNFINISHED: a stage
+  # keeps the copy it starts on, and one started between the publish and the
+  # landing would run under settings the new copy has not rendered yet.
+  if gate_repin_unfinished; then
+    warn "새 버전으로 옮기는 중이라 스테이지를 띄우지 않습니다 — 착지가 끝난 뒤 같은 호출을 다시 냅니다"
+    return "$GATE_EXIT_RULE"
+  fi
   # The launch directory, a global like GATE_RESUME so `gate_launch_wait` reads
   # it without a change to its signature; set below by `gate_stage_launch_dir`.
   GATE_LAUNCH_DIR=""
@@ -74423,12 +75941,24 @@ gate_attention_prune() {
 }
 
 gate_halt_pin() {
-  # gate_halt_pin <ledger> — the `판본` of the run's first `run` row, if it is
-  # one of the shapes the gate writes; `(형식 외)` for anything else.
+  # gate_halt_pin <ledger> — the commit of the copy that judges the run now: the
+  # `커밋` of the last `버전 이동` row that records a move after the last `run`
+  # row, else that `run` row's `판본`, if it is one of the shapes the gate
+  # writes; `(형식 외)` for anything else.
+  #
+  # ONLY THE MOVES AFTER THE LAST `run` ROW COUNT. A run whose directory was lost
+  # opens again with a new pin and a new `run` row, and the moves written before
+  # it describe copies that are gone.
   local row v
-  row=$( { grep -m1 '^- `run` |' "$1" 2>/dev/null || true; } )
-  [ -n "$row" ] || { printf '(미상)'; return 0; }
-  v=$(gate_row_field "$row" '판본')
+  row=$(awk '
+    index($0, "- `run` |") == 1 { r = $0; next }
+    index($0, "- `버전 이동` |") == 1 && index($0, "| 결과=이동 |") > 0 { r = $0 }
+    END { printf "%s", r }' "$1" 2>/dev/null) || row=""
+  case "$row" in
+    '') printf '(미상)'; return 0 ;;
+    '- `run` |'*) v=$(gate_row_field "$row" '판본') ;;
+    *) v=$(gate_row_field "$row" '커밋') ;;
+  esac
   case "$v" in
     '(미상)'|'(고정 안 함)') printf '%s' "$v"; return 0 ;;
   esac
@@ -74791,8 +76321,8 @@ gate_halt_backlog_round() {
   pend="$root/fleet.pending"
   parked=""
   if [ -f "$bl" ]; then
-    parked=$(jq -R -r --arg s "$GATE_HALT_BACKLOG_SCHEMA" \
-               'fromjson? | select(type == "object" and .schema == $s and .status == "parked")
+    parked=$(jq -R -r --arg s "$GATE_HALT_BACKLOG_SCHEMA" --arg s2 "$GATE_HALT_BACKLOG_SCHEMA_V2" \
+               'fromjson? | select(type == "object" and (.schema == $s or .schema == $s2) and .status == "parked")
                 | [(.id | tostring), ((.park_reason // "") | tostring)] | @tsv' "$bl" 2>/dev/null || true)
   fi
   if [ ! -f "$seen" ]; then
@@ -79798,7 +81328,8 @@ gate_shift_launch_claim() {
   lfp=$(sed -n '4p' "$RUN_DIR/shift.live" 2>/dev/null || true)
   if { cc_relay_is_live "$RUN_DIR" && [ "$rpid" != "$me" ]; } \
      || cc_shift_is_live "$RUN_DIR" \
-     || { [ "$lpid" != "$me" ] && cc_holder_is_live "$lpid" "$lfp"; }; then
+     || { [ "$lpid" != "$me" ] && cc_holder_is_live "$lpid" "$lfp"; } \
+     || [ "$(gate_repin_live_state "$RUN_DIR")" = '산' ]; then
     gate_shift_launch_unlock
     warn "this run still has a live shift, relay or launcher — another launcher holds this run, so nothing is launched; do not re-issue the same call, follow the ledger and the watcher"
     return "$GATE_EXIT_RULE"
@@ -80747,14 +82278,14 @@ gate_launch_shift() {
   # launched nothing leaves no marker; and only for the seat, because a stage or a
   # shift reaches this arm too, and a marker on a driver run would keep a run that
   # finished from ever reading 종단.
-  gate_may_raise_banner && { [ -e "$RUN_DIR/ends-on-done" ] || printf '1\n' > "$RUN_DIR/ends-on-done"; }
+  cc_caller_is_router && { [ -e "$RUN_DIR/ends-on-done" ] || printf '1\n' > "$RUN_DIR/ends-on-done"; }
   # `seat-call` — HOW THE SEAT CALLS, so a boot-time re-entry can call the same
   # way without parsing prose: the manifest's absolute path, the alias, this
   # run's pinned gate, and the `--cutpoint` and `--surface` this `router-shift`
   # carried. Under the same seat predicate as the marker above, and atomic, so a
   # reader sees no record or a whole one. `cutpoint` and `surface` are the act's
   # own argv, in scope here from `gate_verb_act`.
-  gate_may_raise_banner && gate_seat_call_write "$alias" "${cutpoint:-}" "${surface:-}"
+  cc_caller_is_router && gate_seat_call_write "$alias" "${cutpoint:-}" "${surface:-}"
   log "교대 $n 시작 — 사유 $reason"
   # THE SUCCESSOR'S SEAT IS THIS LAUNCHER'S PROPERTY, NOT ITS CALLER'S AMBIENT
   # ENVIRONMENT. A prefix assignment adds and overwrites; it never unsets. So a
@@ -80992,6 +82523,9 @@ gate_relay_route() {
         "$(gate_relay_reset_set)" "런이 끝났다"
       return 0
     fi
+    # A NEWER RELEASE IS OFFERED HERE, ONCE PER VERSION: the seat gets the
+    # call back, and its next `router-shift` call is the boundary that moves.
+    gate_repin_relay_offer && return 0
     # THE INNER MARKER SKIPS THE PRE-LAUNCH WAIT. The wake was judged here a
     # moment ago, and judging it again at the launcher would wait on the rest of
     # the set instead of the element that just finished. The launch row still
@@ -81402,9 +82936,8 @@ gate_relay_reset_set() {
 }
 
 gate_deadline_epoch() {
-  # gate_deadline_epoch — the manifest's `벽시계 마감` as epoch seconds, or
-  # nothing when it is absent or does not read. The stamp's first 19
-  # characters are converted as UTC and its `±HH:MM` offset is taken off.
+  # gate_deadline_epoch — the run's effective deadline as epoch seconds
+  # (`gate_deadline_read`), or nothing when it is absent or does not read.
   local __gde
   gate_deadline_epoch_into __gde
   printf '%s' "$__gde"
@@ -81412,25 +82945,9 @@ gate_deadline_epoch() {
 
 gate_deadline_epoch_into() {
   # gate_deadline_epoch_into <var> — `gate_deadline_epoch`, set into <var>
-  # (empty when there is no deadline that reads), with the field read and the
-  # stamp cut by expansions rather than `cut` and `printf` pipes, so the detached
-  # clause runner, which reads it once per execution, forks for none of it.
-  local __dl __ep __off __s
-  printf -v "$1" '%s' ""
-  [ -n "${MANIFEST:-}" ] || return 0
-  manifest_field_into __dl '인가' '벽시계 마감'
-  case "$__dl" in ''|없음|'(없음)') return 0 ;; esac
-  cc_iso_to_epoch_into __ep "${__dl:0:19}Z"
-  case "$__ep" in ''|*[!0-9]*) return 0 ;; esac
-  __off="${__dl:19}"
-  case "$__off" in
-    Z|'') __s=0 ;;
-    [+-][0-9][0-9]:[0-9][0-9])
-      __s=$(( (10#${__off:1:2} * 3600) + (10#${__off:4:2} * 60) ))
-      case "$__off" in +*) __s=$((0 - __s)) ;; esac ;;
-    *) return 0 ;;
-  esac
-  printf -v "$1" '%s' "$((__ep + __s))"
+  # (empty when there is no deadline that reads).
+  gate_deadline_read
+  printf -v "$1" '%s' "$GATE_DEADLINE_EPOCH"
 }
 
 gate_relay_defer_clock() {

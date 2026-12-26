@@ -854,6 +854,9 @@
       sub ? span("sub", sub) : null, span("c num", String(count)));
   }
 
+  // 상태 토큰 뒤에 그 상태가 나온 생존 판별을 붙인다
+  function withWait(text, r) { return r.wait ? text + " · " + r.wait : text; }
+
   function goalCell(r) {
     var meta = el("div", { cls: "meta num" },
       el("span", { text: r.id }), el("span", { cls: "dotsep" }), span(null, repoName(r.base), r.base || null));
@@ -914,9 +917,11 @@
     return c;
   }
 
+  function noDeadlineText(r) { return r.deadline_state === "판독실패" ? "마감 판독 실패" : "마감 없음"; }
+
   function deadlineText(r) {
     if (r.deadline_left_s != null) return r.deadline_left_s >= 0 ? "마감까지 " + dur(r.deadline_left_s) : "마감 지남";
-    return "마감 없음";
+    return noDeadlineText(r);
   }
 
   function elapsedCell(r, ended) {
@@ -937,7 +942,7 @@
   function rowRun(r, now) {
     var status = r.state === "정지경고"
       ? tag("stall", "정지경고 · 성장 없음 " + (r.last_growth != null ? dur(now - r.last_growth) : "미상"), "i-warn", "num")
-      : tag("run", r.state === "정산중" ? "정산 중" : "진행", "i-play");
+      : tag("run", withWait(r.state === "정산중" ? "정산 중" : "진행", r), "i-play");
     return el("div", { cls: "row", id: "run-" + r.id },
       goalCell(r), el("div", { cls: "cell" }, nowLine(r.now), status), waitCell(r, now), prCell(r.prs), elapsedCell(r, false), costCell(r));
   }
@@ -1058,11 +1063,12 @@
 
   // ---------------------------------------------------------------- detail
 
-  function stateTag(state) {
+  function stateTag(s) {
+    var state = s.state;
     if (state === "정지경고") return tag("stall", "상태 " + state, "i-warn");
     if (state === "승인대기") return tag("need", "상태 " + state, "i-clock");
     if (state === "종단" || state === "버려짐") return tag("neutral", "상태 " + state);
-    return tag("run", "상태 " + state, "i-play");
+    return tag("run", withWait("상태 " + state, s), "i-play");
   }
 
   function statusTag(status, merged) {
@@ -1109,7 +1115,7 @@
       el("span", { cls: "k" }, "레포 ", s.base ? copyText(s.base) : span("sub", "없음")));
     var tags = el("span", { cls: "tags" });
     if (s.attention === "need") tags.appendChild(tag("need-solid", "내 손 필요 " + askN, "i-hand"));
-    tags.appendChild(stateTag(s.state));
+    tags.appendChild(stateTag(s));
     if (ended) {
       tags.appendChild(resultTag(s.result));
       if (waiting.length) tags.appendChild(tag("neutral", "남은 기록 " + waiting.length));
@@ -1143,7 +1149,7 @@
     if (s.deadline_left_s != null && !ended) {
       dl.appendChild(el("span", { cls: "v num", text: s.deadline_left_s >= 0 ? dur(s.deadline_left_s) : "지남 " + dur(-s.deadline_left_s) }));
     } else {
-      dl.appendChild(el("span", { cls: "v num", text: s.deadline != null ? (typeof s.deadline === "number" ? fmtMDHM(s.deadline) : String(s.deadline)) : "마감 없음" }));
+      dl.appendChild(el("span", { cls: "v num", text: typeof s.deadline === "number" ? fmtMDHM(s.deadline) : noDeadlineText(s) }));
     }
     if (typeof s.deadline === "number") dl.appendChild(span("sub small num", "벽시계 마감 " + fmtMDHM(s.deadline) + " " + tzName));
 

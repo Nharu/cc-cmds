@@ -1381,6 +1381,88 @@ ak_refuse '없는 초안' 3 --apply-check "$AK/none.md" --worktree "$AKR"
 check "--apply-check 도 런 안에서는 3" \
   "$(CC_PIPELINE_RUN_ID=x "$BASH" "$HELPER" --apply-check "$AKD" --worktree "$AKR" >/dev/null 2>&1; echo $?)" "3"
 check "--apply-check 거부 뒤에도 임시 워크트리가 남지 않는다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+
+# ---------------------------------------------------------------------------
+# --measure-entry — 아무것도 실행하지 않고 점검이 돌 트리의 진입 스크립트 바이트를
+# 원천 적용 점검 행의 두 값과 함께 세 줄로 낸다. 결과는 `없음`·`잴수없음` 이어도
+# 0 이고, 초안·원천을 읽지 못하면 표준 출력 없이 3 이다.
+# ---------------------------------------------------------------------------
+AKS="$AK/source.md"; AKS0="$AK/source-norow.md"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
+cp "$AKD" "$AKS0"
+{ cat "$AKD"
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%s | 프로브 sha256=%s | 진입 sha256=%s | 대상=home | 기준 커밋=%s | 미룸=0\n' \
+    "$AK_CMD_SHA" "$AK_PROBE_SHA" "$AK_ENTRY" "$AK_HEAD"; } > "$AKS"
+printf '#!/bin/sh\necho drifted\n' > "$AKR/scripts/deploy.sh"
+out=$(kd --measure-entry "$AKD" --source "$AKS" --worktree "$AKR"); rc=$?
+( cd "$AKR" && git checkout -q -- scripts/deploy.sh ) >/dev/null 2>&1
+check "--measure-entry 는 0 으로 끝나고 세 줄을 낸다" "$rc|$(printf '%s\n' "$out" | grep -c .)" "0|3"
+check "--measure-entry 원천 진입·원천 명령은 원천 행의 값이다" "$(akv "$out" '원천 진입')|$(akv "$out" '원천 명령')" "$AK_ENTRY|$AK_CMD_SHA"
+check "--measure-entry 진입은 메인 워크트리가 아니라 베이스 끝의 파일을 잰다" "$(akv "$out" 진입)" "$AK_ENTRY"
+check "--measure-entry 임시 워크트리는 지워진다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+out=$(kd --measure-entry "$AKD" --source "$AKS0" --worktree "$AKR")
+check "--measure-entry 원천에 적용 점검 행이 없으면 없음" "$(akv "$out" '원천 진입')|$(akv "$out" '원천 명령')|$(akv "$out" 진입)" "없음|없음|$AK_ENTRY"
+ak_write "$AKD" 'deploy.sh' 'exit 0'
+check "--measure-entry 이름만인 진입 → 잴수없음 꼴 거부" "$(akv "$(kd --measure-entry "$AKD" --source "$AKS" --worktree "$AKR")" 진입)" "잴수없음	꼴 거부"
+ak_write "$AKD" 'sh scripts/nomark.sh' 'exit 0'
+check "--measure-entry 표지 없는 진입 → 잴수없음 표지 없음" "$(akv "$(kd --measure-entry "$AKD" --source "$AKS" --worktree "$AKR")" 진입)" "잴수없음	표지 없음"
+ak_write "$AKD" 'sh scripts/missing.sh' 'exit 0'
+check "--measure-entry 없는 진입 파일 → 잴수없음 표지 없음" "$(akv "$(kd --measure-entry "$AKD" --source "$AKS" --worktree "$AKR")" 진입)" "잴수없음	표지 없음"
+ak_write "$AKD" 'sh scripts/deploy.sh && sh scripts/nomark.sh' 'exit 0'
+check "--measure-entry 한 단계로 고르지 못한 명령 → 잴수없음" "$(akv "$(kd --measure-entry "$AKD" --source "$AKS" --worktree "$AKR")" 진입)" "잴수없음	단계를 하나로 고르지 못함"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
+me_refuse() {
+  local lbl="$1" want="$2"; shift 2
+  local o r
+  o=$(kd "$@" 2>/dev/null); r=$?
+  check "--measure-entry $lbl → $want" "$r|$o" "$want|"
+}
+me_refuse '없는 초안' 3 --measure-entry "$AK/none.md" --source "$AKS" --worktree "$AKR"
+me_refuse '없는 원천' 3 --measure-entry "$AKD" --source "$AK/none.md" --worktree "$AKR"
+me_refuse '맞는 대상 행 없음' 3 --measure-entry "$AKD" --source "$AKS" --worktree "$WORK"
+me_refuse '--source 없음' 2 --measure-entry "$AKD" --worktree "$AKR"
+me_refuse '--worktree 없음' 2 --measure-entry "$AKD" --source "$AKS"
+me_refuse '--source 만' 2 --source "$AKS"
+me_refuse '--apply-check 동반' 2 --measure-entry "$AKD" --source "$AKS" --worktree "$AKR" --apply-check "$AKD"
+me_refuse '--now 동반' 2 --measure-entry "$AKD" --source "$AKS" --worktree "$AKR" --now 1
+me_refuse '--expect-entry 동반' 2 --measure-entry "$AKD" --source "$AKS" --worktree "$AKR" --expect-entry "$AK_ENTRY"
+check "--measure-entry 거부 뒤에도 임시 워크트리가 남지 않는다" "$(cd "$AKR" && git worktree list | grep -c .)" "1"
+
+# --apply-check --expect-entry — 같으면 지금처럼 돌고, 다르면 점검도 프로브도
+# 돌리지 않고 `진입 불일치` 와 잰 바이트를 내며 `행` 줄이 없다.
+AK_MARK="$AK/probe-ran"; rm -f "$AK_MARK"
+ak_write "$AKD" 'sh scripts/deploy.sh' "touch '$AK_MARK'"
+out=$(kd --apply-check "$AKD" --worktree "$AKR" --expect-entry "$AK_ENTRY"); rc=$?
+check "--apply-check --expect-entry 같으면 점검·프로브가 돌고 행이 나온다" \
+  "$rc|$(akv "$out" 점검)|$([ -f "$AK_MARK" ] && echo 돌았음)|$(printf '%s\n' "$out" | grep -c '^행	')" "0|통과|돌았음|1"
+rm -f "$AK_MARK"
+AK_OTHER=$(printf '%064d' 0)
+out=$(kd --apply-check "$AKD" --worktree "$AKR" --expect-entry "$AK_OTHER"); rc=$?
+check "--apply-check --expect-entry 다르면 진입 불일치와 잰 바이트" "$rc|$(akv "$out" 점검)|$(akv "$out" 진입)" "0|진입 불일치|$AK_ENTRY"
+check "--apply-check 진입 불일치면 점검도 프로브도 돌지 않고 행이 없다" \
+  "$([ -f "$AK_MARK" ] && echo 돌았음)|$(printf '%s\n' "$out" | grep -c -e '^행	' -e '^미룸	' -e '^프로브 유형	' -e '^프로브 근거	')" "|0"
+check "--apply-check 진입 불일치면 프로브 줄은 실행 안 함 하나다" \
+  "$(printf '%s\n' "$out" | grep '^프로브	')" "프로브	실행 안 함	-"
+check "--apply-check 진입 불일치에도 기준·로그 줄이 있다" \
+  "$(akv "$out" 기준)|$([ -f "$(akv "$out" 로그)" ] && [ -f "$(akv "$out" '프로브 로그')" ] && echo 있음)" "refs/remotes/origin/main|있음"
+# 꼴 거부·표지 없음 도 --expect-entry 아래에서는 프로브를 돌리지 않는다.
+for ak_nr in "deploy.sh|꼴 거부" "sh scripts/nomark.sh|표지 없음"; do
+  rm -f "$AK_MARK"
+  ak_write "$AKD" "${ak_nr%%|*}" "touch '$AK_MARK'"
+  out=$(kd --apply-check "$AKD" --worktree "$AKR" --expect-entry "$AK_ENTRY"); rc=$?
+  check "--apply-check --expect-entry ${ak_nr#*|} 면 점검 값과 프로브 실행 안 함을 내고 0 이다" \
+    "$rc|$(akv "$out" 점검)|$(printf '%s\n' "$out" | grep '^프로브	')" "0|${ak_nr#*|}|프로브	실행 안 함	-"
+  check "--apply-check --expect-entry ${ak_nr#*|} 면 프로브가 돌지 않고 행·프로브 유형 줄이 없다" \
+    "$([ -f "$AK_MARK" ] && echo 돌았음)|$(printf '%s\n' "$out" | grep -c -e '^행	' -e '^프로브 유형	' -e '^프로브 근거	')" "|0"
+  rm -f "$AK_MARK"
+  out=$(kd --apply-check "$AKD" --worktree "$AKR")
+  check "--expect-entry 없는 ${ak_nr#*|} 점검은 지금처럼 프로브를 돌린다" \
+    "$(akv "$out" 점검)|$([ -f "$AK_MARK" ] && echo 돌았음)" "${ak_nr#*|}|돌았음"
+done
+rm -f "$AK_MARK"
+ak_refuse '--expect-entry 형식 오류' 2 --apply-check "$AKD" --worktree "$AKR" --expect-entry 'ABC'
+ak_refuse '--expect-entry 만' 2 --expect-entry "$AK_ENTRY"
+ak_write "$AKD" 'sh scripts/deploy.sh' 'exit 0'
 # 이전 런의 적용 점검 행은 이어받지 않는다 — 행이 있어도 다시 물음이다.
 CW_ROWS_SAVE="$CW_ROWS"
 CW_ROWS="$CW_ROWS
@@ -1505,7 +1587,16 @@ out=$(kd --apply-check "$AKD" --worktree "$AK_OTHER")
 check "대상별 초안의 --apply-check 는 other 의 대응 행으로 프로브 코드를 읽는다" "$(akv "$out" 프로브)" "맞음	5"
 check "대상별 초안의 --apply-check 는 other 의 명령과 프로브로 행을 낸다" "$(akv "$out" 행)" \
   "- \`적용 점검\` | 결과=통과 | 명령 sha256=$(mt_sha 'sh scripts/deploy.sh other') | 프로브 sha256=$(mt_sha 'exit 5') | 진입 sha256=$AK_ENTRY | 대상=other | 기준 커밋=$AK_HEAD | 미룸=1"
+# --measure-entry 도 같은 대상의 줄과 행을 읽는다 — 원천의 두 행은 값이 서로 다르다.
+AKSM="$AK/source-mt.md"
+{ cat "$AKD"
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%064d | 프로브 sha256=%064d | 진입 sha256=%064d | 대상=home | 기준 커밋=%s | 미룸=0\n' 1 1 1 "$AK_HEAD"
+  printf -- '- `적용 점검` | 결과=통과 | 명령 sha256=%064d | 프로브 sha256=%064d | 진입 sha256=%064d | 대상=other | 기준 커밋=%s | 미룸=0\n' 2 2 2 "$AK_HEAD"; } > "$AKSM"
+out=$(kd --measure-entry "$AKD" --source "$AKSM" --worktree "$AK_OTHER")
+check "대상별 초안의 --measure-entry 는 other 의 원천 행과 진입을 낸다" "$(akv "$out" '원천 진입')|$(akv "$out" '원천 명령')|$(akv "$out" 진입)" \
+  "$(printf '%064d|%064d' 2 2)|$AK_ENTRY"
 ak_mt "$AKD" ''
+me_refuse '대상별 초안에 그 대상의 적용 지점이 없음' 3 --measure-entry "$AKD" --source "$AKSM" --worktree "$AKR"
 ak_refuse '대상별 초안에 그 대상의 적용 지점이 없음' 3 --apply-check "$AKD" --worktree "$AKR"
 case "$(kd --apply-check "$AKD" --worktree "$AKR" 2>&1 >/dev/null)" in
   *'적용 지점@home'*) ok "그 거부 문면은 없는 줄의 대상을 든다" ;;

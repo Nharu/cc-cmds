@@ -660,7 +660,8 @@ ORCH_TESTS := \
 	scripts/test-ci-budget.sh \
 	scripts/test-repair.sh \
 	scripts/test-host-queue.sh \
-	scripts/test-spot.sh
+	scripts/test-spot.sh \
+	scripts/test-spot-exec.sh
 
 DARWIN_TESTS := \
 	scripts/test-notify-title-oracle.sh \

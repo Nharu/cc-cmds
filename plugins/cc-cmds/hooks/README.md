@@ -556,15 +556,27 @@ and each piece is classified by `hostq/classify.sh`, with the repository's
   redirections stay where they were. A piece found inside a `bash -c` string
   is wrapped as the whole `bash -c ...` text. The reason asks for
   `run_in_background` true and `timeout` 7200000, or, in a subagent's call
-  (`agent_id` present), for `timeout` 600000.
+  (`agent_id` present), for `timeout` 600000. When every queued piece is a
+  short run (below), a call that is not a subagent's is told instead that a
+  foreground call will do.
 - When every queued piece is wrapped and the call is not a subagent's, a call
   whose `run_in_background` is not true or whose `timeout` is not 7200000 is
   denied with both values in the reason. The queue waits without a limit, and
   the Bash tool stops a foreground call after 10 minutes and a background call
   at its `timeout`. A subagent's call is not held to this: it must have its
   result in the same turn, and a call that waits and runs past its 10-minute
-  limit may be stopped.
+  limit may be stopped. Nor is a call whose queued pieces are all short runs.
 - Anything else prints nothing.
+
+**Short runs.** A command whose last five recorded runs have a median under 10
+seconds is a short run: the queue admits it as a light run and it seldom waits
+long. The hook asks the engine about each queued piece (`hostq.sh short`, with
+the piece's own options and argv) and takes every answer but 0 as no. The
+answer depends on the directory, so it is asked in `cwd` moved by the plain
+`cd <directory>` pieces before the piece. A `cd` of another form (`cd -`, an
+option, a directory that is not there, `pushd`), or one joined by anything but
+`&&`, `;` or a newline, makes the piece not short. A gate `exec` piece is never
+short.
 
 **`hook.log`.** A key missing from `tool_input` skips only that key's check and
 leaves a line naming the key; a command that cannot be split (an unclosed

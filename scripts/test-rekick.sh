@@ -1493,7 +1493,7 @@ for ac_case in RKAR0:없음 RKAR2:0/2 RKAR3:2/0; do
     "$(grep -c '^- `적용 프로브 코드`' "$WORK/v-ar.md")" "0"
   # With no defaults file the real `--carry` offers no `빈칸` row and names the
   # key `다시 물음`; a draft frozen without 5c's answer would define only
-  # 불필요=0, so it is refused, as the seat's draft — which passes no `--set` — is.
+  # 불필요=0, so it is refused, as a seat's draft with no `--set 런:apply-probe-codes` is.
   "$BASH" "$KD" --carry "$VS_PREV" --kickoff-at "$KAT1" --expect-sha256 "$PMA" > "$WORK/carry-ar" 2>/dev/null
   check "7: 대응 행 $ac_v 원천의 실제 --carry 는 기본값 파일 없이 다시 물음을 낸다" \
     "$(awk -F'\t' '$3 == "apply-probe-codes" { print $1"|"$2"|"$4 }' "$WORK/carry-ar")" "이어받지 않음|런|다시 물음"
@@ -1814,6 +1814,10 @@ seat_end 마감
 P_GCUT=배포 seat_link RKMS RKMS1
 check "7: 적용이 대상별인 좌석 원천도 render-manifest --auto 가 1 이다" "$SL_RC/$SL_VS" "1/"
 has "7: 그 거절은 점검이 없는 대상을 모두 든다" "$(cat "$WORK/sl.rerr")" "필요합니다 — 행이 없는 대상: rk, web"
+P_GCUT=배포 seat_link RKMS RKMS2 --check-draft
+check "7: 적용이 대상별인 좌석 원천은 --check-draft 도 1 이다" "$SL_RC/$SL_VS" "1/"
+has "7: 그 --check-draft 거절도 점검이 없는 대상을 모두 든다" "$(cat "$WORK/sl.rerr")" "필요합니다 — 행이 없는 대상: rk, web"
+hasnt "7: 그 --check-draft 거절은 점검 대상을 내지 않는다" "$(cat "$WORK/sl.rerr")" "점검 대상"
 VS_PREV="$PM"; VS_PMSHA="$PMSHA"; VS_PGSHA="$PGSHA"
 
 # (h) The label acknowledgement rows are carried in the place the shape rows
