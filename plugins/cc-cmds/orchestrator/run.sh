@@ -106,11 +106,6 @@ esac
 # shellcheck source=/dev/null
 . "$ORCH_DIR/liveness.sh"
 
-# The merge freshness verdict and the per-repository merge turn. Both merge
-# paths read them: the driver here, and the gate, which sources this file.
-# shellcheck source=/dev/null
-. "$ORCH_DIR/merge-fresh.sh"
-
 # The run-complete cleanup routine and the gate's ledger readers it shares
 # (`gate_rows`, `gate_row_field`, `gate_pending_approval_ids`). Defined there
 # once for both processes: the gate sources this file, so it gets them here.
@@ -7025,10 +7020,21 @@ run_row_sidecar() {
   printf '%s' "$side"
 }
 
+ledger_last() {
+  # ledger_last <계열> <key> — last value for a key in the newest matching row.
+  #
+  # The trailing blanks are the ` | ` separator's, not the value's: every row
+  # ends in a `prev=` field, so no key read here is the last field of its row.
+  local series="$1" key="$2"
+  grep -E "^- \`$series\`" "$LEDGER" 2>/dev/null | tail -1 \
+    | tr '|' '\n' | sed -n "s/^ *$key=//p" | sed 's/ *$//' | tail -1
+}
+
 # ---------------------------------------------------------------------------
 # Reading THIS run's rows back.
 #
-# The questions below are about one run id, and
+# `ledger_last` above is unscoped on purpose — it answers about the newest row
+# of a series whoever wrote it. The questions below are about one run id, and
 # the ledger is keyed by DOCUMENT: every run of that document appends to the
 # same file under its own `## 실행` heading. An unscoped read of `segment`
 # therefore answers with a different night's segments, and a guard built on one
@@ -13078,28 +13084,6 @@ merge_gate() {
     fi
     return 2
   fi
-  # THE MERGE GUARD, THE GATE'S OWN FUNCTION, right before the merge: the turn
-  # and the base tip are read again, since the base may have moved while the
-  # checks ran. A refusal is never a park. `미상` is tried again within the
-  # checks budget, and its exhaustion is 5; any other refusal is 3, and the
-  # caller goes back round its freshness loop.
-  local fz_rc fz_start fz_v
-  fz_start=$(date -u +%s)
-  while :; do
-    fz_rc=0
-    MERGE_FRESH_PATH=드라이버 run_gate_call gate_merge_fresh_judge "$seg" "$al" "$(wt_path "$seg" 2>/dev/null || seg_root "$seg")" "$head_sha" >&2 || fz_rc=$?
-    [ "$fz_rc" != 0 ] || break
-    fz_v=$(run_gate_call eval "gate_row_field \"\$(gate_merge_fresh_last $(printf '%q' "$seg"))\" '판정'" 2>/dev/null || true)
-    if [ "$fz_v" != '미상' ]; then
-      case "$fz_v" in 낡음) : ;; *) sleep "$(checks_poll_sec)" ;; esac
-      return 3
-    fi
-    if [ $(( $(date -u +%s) - fz_start )) -ge "$(checks_wait_max)" ]; then
-      warn "$seg: 머지 신선도가 검사 대기 예산 안에 미상에서 풀리지 않았습니다 — 머지하지 않고 런을 계속합니다"
-      return 5
-    fi
-    sleep "$(checks_poll_sec)"
-  done
   gh_q "$slug" pr merge "$pr" --merge --match-head-commit "$head_sha" --delete-branch >/dev/null || {
     park "$seg" act 막힘 "게이트 park" "머지 실패(보호 규칙 가능성) — --admin 은 사용하지 않음${GH_STDERR:+ — $GH_STDERR}" "gh -R $slug pr merge $pr"
     return 2
@@ -16286,6 +16270,21 @@ base_sha() {
   ( cd "$(alias_root "$al")" && git rev-parse "$(base_ref "$al")" )
 }
 
+# Rebase onto the segment's own base after external drift. There is exactly one
+# kind of conflict left to handle: SOMEONE ELSE moved the base. The sibling arm
+# that used to sit here answered a conflict between two segments of one parallel
+# wave, and there are no parallel waves — `segment_cycle` has one call site and no
+# `&`, so that arm was unreachable and the flag it set could never be read true.
+rebase_onto_base() {
+  local seg="$1" wt="$2" al="${3:-}"
+  ( cd "$wt" && git rebase "$(base_branch "${al:-$(seg_alias "$seg")}")" >/dev/null 2>&1 ) && return 0
+  ( cd "$wt" && git rebase --abort >/dev/null 2>&1 || true )
+  # Never auto-resolve and never wake anyone: route this one segment up the
+  # ladder and let the rest of the run keep going.
+  warn "$seg: 외부 드리프트와 충돌 — 이 세그먼트만 사다리로"
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # Review crash recovery — dispatched BEFORE the park, and only for a crash.
 #
@@ -16598,199 +16597,7 @@ merge_head_is_reviewed() {
   root=$(seg_root "$seg") || return 1
   ht=$(git -C "$root" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || return 1
   rt=$(git -C "$root" rev-parse --verify -q "$rv^{tree}" 2>/dev/null) || return 1
-  [ -n "$ht" ] && [ "$ht" = "$rt" ] && return 0
-  # A rejoined HEAD carries the reviewed change onto the base the latest
-  # `베이스 판정` row names: the gate's own patch proof decides, against that
-  # row's base. A merged base change that touches the reviewed change's context
-  # lines reads as a different patch, and the merge stops here.
-  local t
-  t=$(run_gate_call eval "gate_row_field \"\$(gate_base_last_row $(printf '%q' "$seg"))\" '베이스'" 2>/dev/null || true)
-  [ -n "$t" ] || return 1
-  run_gate_call gate_patch_same "$root" "$rv" "$head" "$t" >/dev/null 2>&1
-}
-
-# ---------------------------------------------------------------------------
-# THE DRIVER'S MERGE TURN AND FRESHNESS LOOP.
-#
-# A merge lands only on a base the checks ran on. Before `merge_gate`, the
-# driver stands in the repository's machine-wide merge line (`merge-fresh.sh`),
-# writes the same `베이스 판정` row the router's base-check writes, and, while
-# it holds the turn on a stale base, merges the base tip into the segment
-# branch, pushes it normally and waits for the new head's checks. The gate's
-# overlays do not stand on a driver run, so the loop reads the row's `판정`
-# and `신선도` and the turn state itself instead of `다음`.
-#
-# The entries the driver puts in line carry its own pid and fingerprint, never
-# a child shell's: a child is gone as soon as the call returns, and the sweep
-# would read the entry as dead. The driver lets its own entry go itself — on a
-# merge, a park, a conflict, the deadline and an exhausted `미상` budget.
-# ---------------------------------------------------------------------------
-MERGE_TURN_REMOTE_SECS=60      # one remote read or fetch while the turn is held
-MERGE_TURN_PUSH_WAIT_SECS=600  # a pushed head's checks to register
-MERGE_TURN_REJOIN_MAX=3        # rejoins inside one turn
-
-driver_merge_turn_record() {
-  # driver_merge_turn_record <segment> <repo> <행위> <사유> <상대> <순번> — the
-  # recorder `merge-fresh.sh` calls on the driver's side: one `머지 차례` row in
-  # this run's ledger, the fields the gate's recorder writes.
-  ledger_row '머지 차례' "세그먼트=${1:--}" "레포=${2:--}" "행위=${3:--}" "사유=${4:--}" \
-    "상대=${5:--}" "순번=${6:--}" "기록 시각=$(now_iso)"
-}
-
-driver_merge_turn_env() {
-  # Exports the driver's pid and fingerprint for `merge_turn_join`, here and in
-  # every `run_gate_call` child, once per run.
-  if [ -z "${MERGE_TURN_DRIVER_PID:-}" ]; then
-    MERGE_TURN_DRIVER_PID=$$
-    MERGE_TURN_DRIVER_FP=$(cc_proc_fingerprint "$$" 2>/dev/null || true)
-    export MERGE_TURN_DRIVER_PID MERGE_TURN_DRIVER_FP
-  fi
-  MERGE_FRESH_PATH=드라이버; export MERGE_FRESH_PATH
-}
-
-driver_merge_turn_rd() {
-  # driver_merge_turn_rd <alias> <worktree> — the repository's merge-turn
-  # directory, named the way the gate names it.
-  run_gate_call gate_merge_turn_rd "$1" "$2" 2>/dev/null
-}
-
-driver_merge_turn_release() {
-  # driver_merge_turn_release <segment> <repo dir> <사유> — leave the line and
-  # the turn; never fatal.
-  [ -n "$2" ] || return 0
-  merge_turn_release "$2" "$RUN_ID" "$1" "$3" driver_merge_turn_record >/dev/null 2>&1 || true
-}
-
-driver_base_fetch_timed() {
-  # driver_base_fetch_timed <alias> — `base_fetch_ref` bounded by
-  # MERGE_TURN_REMOTE_SECS; past it, 1.
-  local al=$1 root br
-  root=$(alias_root "$al") || return 1
-  br=$(base_branch "$al") || return 1
-  run_gate_call gate_metrics_timed "$MERGE_TURN_REMOTE_SECS" env GIT_TERMINAL_PROMPT=0 \
-    git -C "$root" fetch --quiet --no-tags origin "+refs/heads/${br}:refs/remotes/origin/${br}" >/dev/null 2>&1
-}
-
-driver_rejoins_this_turn() {
-  # driver_rejoins_this_turn <segment> — the `재합류` rows since the segment's
-  # last `잡음` row, the gate's own count.
-  local t
-  t=$(run_gate_call gate_merge_turn_tally "$1" 2>/dev/null || printf '0\t0')
-  printf '%s' "${t%%$'\t'*}"
-}
-
-driver_wait_pushed_head() {
-  # driver_wait_pushed_head <slug> <branch> <sha> — 0 once the branch's pull
-  # request reads <sha> as its head and at least one check is registered for
-  # it, 1 past MERGE_TURN_PUSH_WAIT_SECS. A check of the previous head is never
-  # read as the new head's.
-  local slug=$1 branch=$2 sha=$3 poll start pr head n
-  poll=$(checks_poll_sec); start=$(date -u +%s)
-  while :; do
-    pr=$(gh_q "$slug" pr list --head "$branch" --json number --jq '.[0].number' 2>/dev/null || printf '')
-    if [ -n "$pr" ]; then
-      head=$(gh_q "$slug" pr view "$pr" --json headRefOid --jq '.headRefOid' 2>/dev/null || printf '')
-      if [ "$head" = "$sha" ]; then
-        n=$(gh_q "$slug" api "repos/$slug/commits/$sha/check-runs" --jq '.total_count' 2>/dev/null || printf '0')
-        case "$n" in ''|*[!0-9]*) n=0 ;; esac
-        [ "$n" -gt 0 ] && return 0
-      fi
-    fi
-    [ $(( $(date -u +%s) - start )) -lt "$MERGE_TURN_PUSH_WAIT_SECS" ] || return 1
-    sleep "$poll"
-  done
-}
-
-driver_merge_fresh_loop() {
-  # driver_merge_fresh_loop <segment> <worktree> <alias> <branch> — 0 when this
-  # run holds the repository's merge turn and the segment's base reads fresh
-  # (`포함` or `릴리스만`), the turn left held for `merge_gate`. 1 after a park
-  # (a conflict, the rejoin cap, a HEAD that moved past the review), the turn let
-  # go. 4 when the deadline passed, the turn let go and the caller's deadline
-  # arm still to run. 6 when `미상` outlasted the checks budget: the turn let
-  # go, no park, and the segment is not merged.
-  local seg=$1 wt=$2 al=$3 branch=$4 slug rd rc out row v fr t st n poll start sha
-  driver_merge_turn_env
-  slug=$(alias_slug "$al")
-  rd=$(driver_merge_turn_rd "$al" "$wt") || rd=''
-  poll=$(checks_poll_sec); start=$(date -u +%s)
-  while :; do
-    if past_deadline; then
-      driver_merge_turn_release "$seg" "$rd" '마감'
-      return 4
-    fi
-    driver_base_fetch_timed "$al" || warn "$seg: 베이스 fetch 가 ${MERGE_TURN_REMOTE_SECS}초 안에 끝나지 않았습니다"
-    rc=0
-    out=$(run_gate_call gate_base_check_row "$seg" "$al" 2>&1) || rc=$?
-    if [ "$rc" != 0 ]; then
-      case "$out" in
-        *'moved past the reviewed'*)
-          driver_merge_turn_release "$seg" "$rd" '리뷰 HEAD 이동'
-          park "$seg" act 막힘 "머지 직전 리뷰 HEAD 대조" \
-            "HEAD 가 리뷰한 커밋을 지나 바뀌었고 같은 변경으로 증명되지 않는다" "gh -R $slug pr merge $branch"
-          return 1 ;;
-      esac
-      v='미상'
-    else
-      row=$(run_gate_call gate_base_last_row "$seg" 2>/dev/null || true)
-      v=$(run_gate_call gate_row_field "$row" '판정' 2>/dev/null || true)
-      fr=$(run_gate_call gate_row_field "$row" '신선도' 2>/dev/null || true)
-      t=$(run_gate_call gate_row_field "$row" '베이스' 2>/dev/null || true)
-      # A freshness the row does not carry, or one outside the three known values,
-      # waits as `미상` does: within the checks budget, without a turn. A conflict
-      # parks whatever its freshness reads.
-      if [ "$v" != '충돌' ]; then
-        case "$fr" in 포함|릴리스만|낡음) ;; *) v='미상' ;; esac
-      fi
-    fi
-    if [ "$v" = '충돌' ]; then
-      driver_merge_turn_release "$seg" "$rd" '충돌'
-      park "$seg" cone 무효화 "게이트 park" "베이스와 충돌 — 머지하지 않는다"
-      return 1
-    fi
-    if [ "$v" = '미상' ] || [ -z "$rd" ]; then
-      if [ $(( $(date -u +%s) - start )) -ge "$(checks_wait_max)" ]; then
-        driver_merge_turn_release "$seg" "$rd" '미상 예산 소진'
-        warn "$seg: 베이스 판정을 검사 대기 예산 안에 얻지 못했습니다 — 머지하지 않고 런을 계속합니다"
-        return 6
-      fi
-      sleep "$poll"; continue
-    fi
-    merge_turn_join "$rd" "$RUN_ID" "$RUN_DIR" "$seg" driver_merge_turn_record >/dev/null 2>&1 || true
-    if ! merge_turn_try "$rd" "$RUN_ID" "$RUN_DIR" "$seg" driver_merge_turn_record >/dev/null 2>&1; then
-      st=$(merge_turn_state "$rd" "$RUN_ID" "$seg"); st=${st%%$'\t'*}
-      log "$seg: 머지 차례를 기다립니다 (${st:-상태 미상})"
-      sleep "$poll"; continue
-    fi
-    case "$fr" in 포함|릴리스만) return 0 ;; esac
-    n=$(driver_rejoins_this_turn "$seg")
-    if [ "${n:-0}" -ge "$MERGE_TURN_REJOIN_MAX" ]; then
-      merge_turn_release "$rd" "$RUN_ID" "$seg" '재합류 한도' driver_merge_turn_record >/dev/null 2>&1 || true
-      park "$seg" act 막힘 "재합류 한도" \
-        "한 차례 안에서 베이스가 ${MERGE_TURN_REJOIN_MAX}번 움직여 재합류를 멈췄다" "gh -R $slug pr merge $branch"
-      return 1
-    fi
-    if ! ( cd "$wt" && git merge --no-edit "$t" >/dev/null 2>&1 ); then
-      ( cd "$wt" && git merge --abort >/dev/null 2>&1 || true )
-      driver_merge_turn_release "$seg" "$rd" '충돌'
-      park "$seg" cone 무효화 "게이트 park" "재합류 병합이 충돌 — 머지하지 않는다"
-      return 1
-    fi
-    sha=$(cd "$wt" && git rev-parse HEAD)
-    if ! ( cd "$wt" && GIT_TERMINAL_PROMPT=0 git push --quiet origin "HEAD:refs/heads/$branch" >/dev/null 2>&1 ); then
-      driver_merge_turn_release "$seg" "$rd" '재합류 push 실패'
-      park "$seg" act 막힘 "게이트 park" "재합류한 브랜치를 push 하지 못했다" "git push origin $branch"
-      return 1
-    fi
-    if [ "${n:-0}" -eq 0 ]; then
-      driver_merge_turn_record "$seg" "$(basename "$rd")" 재합류 '대기 중 낡음' - -
-    else
-      driver_merge_turn_record "$seg" "$(basename "$rd")" 재합류 '줄 밖 머지' - -
-    fi
-    log "$seg: 낡은 베이스를 합쳐 push 했습니다 ($sha) — 새 HEAD 의 검사를 기다립니다"
-    driver_wait_pushed_head "$slug" "$branch" "$sha" \
-      || warn "$seg: push 한 HEAD 의 검사가 ${MERGE_TURN_PUSH_WAIT_SECS}초 안에 등록되지 않았습니다"
-  done
+  [ -n "$ht" ] && [ "$ht" = "$rt" ]
 }
 
 dispatch_surface_note() {
@@ -17573,34 +17380,19 @@ EOF
   fi
 
   # --- S8 MERGE GATE -------------------------------------------------------
-  # The turn and the base's freshness first; a refusal of the merge guard in
-  # `merge_gate` (3) is not a park and goes round this loop again.
-  local mrc=0 frc mturn_rd
-  mturn_rd=$(driver_merge_turn_rd "$al" "$wt") || mturn_rd=''
-  while :; do
-    frc=0; driver_merge_fresh_loop "$seg" "$wt" "$al" "$branch" || frc=$?
-    case "$frc" in
-      0) ;;
-      4) break ;;
-      6) pr_cutpoint_terminal_row "$seg" "$branch"; return 4 ;;
-      *) return 1 ;;
-    esac
-    mrc=0; merge_gate "$seg" "$branch" || mrc=$?
-    case "$mrc" in
-      3) continue ;;
-      5) driver_merge_turn_release "$seg" "$mturn_rd" '미상 예산 소진'
-         pr_cutpoint_terminal_row "$seg" "$branch"; return 4 ;;
-      0) driver_merge_turn_release "$seg" "$mturn_rd" '머지 뒤'; break ;;
-      *) driver_merge_turn_release "$seg" "$mturn_rd" "머지 실패 rc=$mrc"; break ;;
-    esac
-  done
-  if [ "$frc" = 4 ]; then
+  local recorded_base; recorded_base=$(ledger_last 'segment' '베이스 sha')
+  if [ -n "$recorded_base" ] && [ "$recorded_base" != "$(base_sha "$al")" ]; then
+    log "$seg: 외부 드리프트 감지 — 충돌 탐지용 로컬 리베이스"
+    rebase_onto_base "$seg" "$wt" "$al" || { park "$seg" cone 무효화 "게이트 park" "외부 드리프트 rebase 충돌"; return 1; }
+  fi
+  if past_deadline; then
     park "$seg" act 막힘 "예산·벽시계" "벽시계 마감 경과 — 머지하지 않는다. 세그먼트는 완성-미착지" \
       "gh -R $(seg_slug "$seg") pr merge $branch"
     run_deadline_end "벽시계 마감 경과 — $seg 를 머지하지 않는다"
     pr_cutpoint_terminal_row "$seg" "$branch"
     return 4
   fi
+  local mrc=0; merge_gate "$seg" "$branch" || mrc=$?
   # 2 is the ACT arm: the merge is blocked, everything the segment produced
   # survives, and the run keeps going. Collapsing it into 1 is the eight-site
   # defect this slice exists to fix — one cutpoint typo used to park every
@@ -20016,9 +19808,8 @@ main_loop_body() {
   # appended across attempts carries several. The ledger's running `누적 usd` is
   # the most durable of the three sources, so it is read rather than rebuilt.
   #
-  # SCOPED TO THIS RUN'S BLOCK, NOT THE WHOLE FILE. An unscoped read answers
-  # about the newest row whoever wrote it, and this is exactly the case where
-  # that matters: a run whose only
+  # SCOPED TO THIS RUN'S BLOCK, NOT `ledger_last`. That helper is deliberately
+  # unscoped, and this is exactly the case where that matters: a run whose only
   # terminations were settlements (`외부 종료` carries no envelope, so no `cost`
   # row is written for it) has zero `cost` rows, and an unscoped read would
   # report LAST NIGHT'S total for it. With no row in this run the figure is
@@ -20057,14 +19848,6 @@ main_loop_body() {
   if [ "${total:-0}" -gt 0 ] 2>/dev/null && [ $((merged + imported_landed)) -eq "$total" ]; then RUN_END_ALL_LANDED=1; fi
   run_end_record || true
   report_run_residual
-  # A segment whose retryable merge refusals lasted an hour and still go on at
-  # the run's end gets one line, the gate's own reading of the ledger.
-  local msl mline
-  msl=$(run_gate_call gate_merge_stuck_report_lines 2>/dev/null || true)
-  while IFS= read -r mline; do
-    [ -n "$mline" ] || continue
-    report_append "머지 거절 지속" "${mline#머지 거절 지속 | }"
-  done <<< "$msl"
   # `park` AND NOT `보류`. The two words were one: this counter holds segments the
   # driver parked, while `보류` is the disposition of a termination clause waiting
   # on a person's answer — and both appear in the same report, so the reader had

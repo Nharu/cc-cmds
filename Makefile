@@ -608,7 +608,6 @@ ORCH_TESTS := \
 	scripts/test-stage-read-batch-hook.sh \
 	scripts/test-stage-cache-keepalive-hook.sh \
 	scripts/test-liveness-agreement.sh \
-	scripts/test-merge-fresh.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \

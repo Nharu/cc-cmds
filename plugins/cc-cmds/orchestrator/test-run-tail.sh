@@ -3798,13 +3798,12 @@ check "34: 이전 런의 PR 이 머지돼 머지 커밋이 베이스에 있으�
 check "34: 머지된 PR 로 들인 SA 와 이번 런의 SB 로 끝난 런은 종료 행에 종료 부류=완료 를 쓴다" \
   "$(sed -n 's/^all=//p' "$r34m/out")/$( { grep -F '종료 부류=완료' "$r34m/ledgers/r34merged.md" 2>/dev/null || true; } | grep -c . || true)" "1/1"
 
-# 부르는 자리는 넷이다 — 마감 경과(신선도 루프의 4), 신선도 루프가 미상 예산을
-# 다 쓴 6, 머지 가드가 미상 예산을 다 쓴 5, 머지 게이트의 2. 적용 거부의 4 는
-# 부르지 않는다 — 그때의 마지막 행은 이미 `머지됨` 이다.
+# 부르는 자리는 마감 경과와 머지 게이트의 2 둘이고, 적용 거부의 4 는 부르지 않는다
+# — 그때의 마지막 행은 이미 `머지됨` 이다.
 r34_sc=$(sed -n '/^segment_cycle()/,/^}/p' "$DRIVER")
-check "34: segment_cycle 은 마감 경과·미상 예산 소진 둘·머지 게이트 2 의 반환 4 앞에서만 종단 행을 쓴다" \
-  "$(printf '%s\n' "$r34_sc" | grep -c 'pr_cutpoint_terminal_row "\$seg" "\$branch"' || true)/$(printf '%s\n' "$r34_sc" | grep -A1 'pr_cutpoint_terminal_row "\$seg"' | grep -c 'return 4' || true)/$(printf '%s\n' "$r34_sc" | grep -B4 'pr_cutpoint_terminal_row "\$seg"' | grep -cE 'if \[ "\$frc" = 4 \]; then|if \[ "\$mrc" = "2" \]; then|^ *6\) pr_cutpoint_terminal_row|^ *5\) driver_merge_turn_release' || true)/$(printf '%s\n' "$r34_sc" | grep -c '\[ "\$arc" = "2" \] && return 4' || true)" \
-  "4/4/4/1"
+check "34: segment_cycle 은 마감 경과와 머지 게이트 2 의 반환 4 앞에서만 종단 행을 쓴다" \
+  "$(printf '%s\n' "$r34_sc" | grep -c 'pr_cutpoint_terminal_row "\$seg" "\$branch"' || true)/$(printf '%s\n' "$r34_sc" | grep -A1 'pr_cutpoint_terminal_row "\$seg"' | grep -c 'return 4' || true)/$(printf '%s\n' "$r34_sc" | grep -B4 'pr_cutpoint_terminal_row "\$seg"' | grep -cE 'if past_deadline; then|if \[ "\$mrc" = "2" \]; then' || true)/$(printf '%s\n' "$r34_sc" | grep -c '\[ "\$arc" = "2" \] && return 4' || true)" \
+  "2/2/2/1"
 
 # ---------------------------------------------------------------------------
 # 34m. 머지 순서 — 두 번째 의존 종류는 드라이버에서 선언 순서 머지로 읽힌다
@@ -4046,9 +4045,6 @@ for r35fn in classify_termination stage_attempt_pinned stage_session_id stage_pa
 done
 R35="$WORK/r35"; mkdir -p "$R35/run/log" "$R35/run/halt"
 H35=$(cd "$MF_REPO" && git rev-parse HEAD)
-# 머지 가드는 대상의 원격 슬러그 URL 로 베이스 팁을 읽는다. 그 URL 을 픽스처 레포 자신으로
-# 돌려야 팁이 네트워크가 아니라 H35 에서 나오고, 가드가 `미상` 으로 대기 예산을 다 쓰지 않는다.
-( cd "$MF_REPO" && git config "url.$MF_REPO.insteadOf" "https://github.com/Nharu/cc-cmds.git" ) >/dev/null 2>&1
 # 매니페스트는 <베이스>/docs/pipeline-run 아래에 둔다 — 게이트가 정본 리뷰 리포트 경로를
 # 그 두 단 위(여기서는 $R35)에서 풀므로, 리포트가 이 절의 작업 디렉터리 안에 남는다.
 mkdir -p "$R35/docs/pipeline-run"
@@ -4506,8 +4502,6 @@ r35_merge_in() {
   r35_stubs; R35GH=ok
   seg_alias() { printf 'home'; }; authorized() { return 0; }; pr_checks_settle() { printf '0'; }
   base_fetch() { :; }; base_sha() { printf '%s' "$H35"; }; wt_path() { printf '%s' "$MF_REPO"; }
-  # 머지 가드가 서는 머지 차례 상태는 이 절의 임시 디렉터리에 둔다.
-  XDG_STATE_HOME="$R35/state"; export XDG_STATE_HOME
   local rc=0
   merge_gate S2 seg/r35-S2 >/dev/null 2>&1 || rc=$?
   printf '%s' "$rc"
@@ -4550,7 +4544,6 @@ r35_landed_in() {  # r35_landed_in [거절] — 동결 문서 문맥으로 merge
   seg_alias() { printf 'home'; }; authorized() { return 0; }; pr_checks_settle() { printf '0'; }
   base_fetch() { :; }; base_sha() { printf '%s' "$H35"; }; wt_path() { printf '%s' "$MF_REPO"; }
   if [ "${1:-}" = 거절 ]; then plan_deps() { printf 'SZ'; }; fi
-  XDG_STATE_HOME="$R35/state"; export XDG_STATE_HOME
   local rc=0
   merge_gate S2 seg/r35-S2 >/dev/null 2>"$R35/landed-$1.err" || rc=$?
   printf '%s' "$rc"
@@ -4726,10 +4719,8 @@ r35_loop_in() {
     local d; d=$(printf '%s\n' $R35_DISPO | sed -n "${7}p")
     return "${d:-1}"
   }
-  apply_stage() { return 0; }
+  ledger_last() { :; }; apply_stage() { return 0; }
   merge_gate() { printf 'merge %s\n' "$1" >> "$R35/spawn.log"; return 0; }
-  # 머지 직전의 차례와 신선도 루프는 37 이 잰다. 여기서는 곧바로 차례를 쥔 것으로 둔다.
-  driver_merge_turn_rd() { :; }; driver_merge_fresh_loop() { return 0; }; driver_merge_turn_release() { :; }
   segment_cycle S2 a.txt >/dev/null 2>&1 || rc=$?
   printf '%s' "$rc"
 }
@@ -5228,123 +5219,5 @@ check "아침 보고: 이동 줄에 덮인 앞 라우터 이관 줄은 이동으
 시각 발행 이관 | 계정 이관이 정해졌으나 캔버스 이관이 끝나지 않았습니다 — new-lane → new-lane(이동), 진행 파일 $VP/run/visual-migration/4.md$VP_OWNER"
 check "아침 보고: 런 끝 꼬리가 이관 절을 종료 줄 앞에서 부른다" \
   "$(grep -A1 -x '  report_visual_migration || true' "$DRIVER" | sed -n 2p | grep -c '^  report_append "종료" ' || true)" "1"
-
-# ---------------------------------------------------------------------------
-# 37. 머지 직전의 차례와 신선도 루프 — 낡은 베이스는 합쳐 push 하고, 충돌과 한도는 그 세그먼트만 park 한다
-#
-# driver_merge_fresh_loop 와 그 도우미를 원문에서 다시 읽어 서브셸에서 돌린다. 게이트 호출은
-# 베이스 판정 행의 판정·신선도·베이스를 픽스처 파일에서 읽는 스텁이고, 머지 차례 함수와 git 은
-# 진짜다. 신선도는 부를 때마다 한 줄씩 꺼내고 마지막 줄은 그대로 남는다.
-# ---------------------------------------------------------------------------
-for r37fn in driver_merge_turn_record driver_merge_turn_env driver_merge_turn_rd driver_merge_turn_release \
-             driver_rejoins_this_turn driver_merge_fresh_loop; do
-  eval "$(awk -v h="${r37fn}() {" 'index($0, h) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$DRIVER")"
-done
-. "$script_dir/merge-fresh.sh"
-R37="$WORK/r37"; rm -rf "$R37"; mkdir -p "$R37"
-r37_repo() {  # r37_repo <이름> [충돌] — 베어 원격과 세그먼트 브랜치의 워크트리, 그 뒤 베이스를 옮긴 커밋 T
-  local d="$R37/$1" c=${2:-}
-  mkdir -p "$d"
-  ( git init -q --bare "$d/origin.git" && git init -q "$d/wt" && cd "$d/wt" \
-    && git config user.email t@example.invalid && git config user.name T \
-    && echo one > a.txt && git add -A && git commit -qm one && git branch -M main \
-    && git remote add origin "$d/origin.git" && git push -q origin main \
-    && git checkout -q -b seg && echo s > s.txt && { [ -z "$c" ] || echo mine > u.txt; } \
-    && git add -A && git commit -qm seg && git push -q origin seg \
-    && git checkout -q main && echo up > u.txt && git add -A && git commit -qm up && git push -q origin main \
-    && git rev-parse HEAD > "$d/t" && git checkout -q seg ) >/dev/null 2>&1
-}
-r37_loop() {  # r37_loop <이름> <판정> <신선도…> — 종료 코드
-  local d="$R37/$1" v=$2; shift 2
-  printf '%s\n' "$@" > "$d/fresh"; : > "$d/parks"; : > "$d/ledger.md"
-  # 스텁은 루프의 지역 변수(v, d 등)와 겹치지 않는 이름만 읽는다 — bash 의 동적 스코프에서
-  # 스텁이 읽는 v 는 루프의 v 다.
-  (
-    R37D=$d; R37V=$v
-    XDG_STATE_HOME="$d/state"; export XDG_STATE_HOME
-    RUN_ID=r37; RUN_DIR="$d/run"; mkdir -p "$RUN_DIR"; LEDGER="$d/ledger.md"
-    unset MERGE_TURN_DRIVER_PID MERGE_TURN_DRIVER_FP
-    ledger_row() { local s=$1 f out=''; shift; for f in "$@"; do out="$out | $f"; done; printf -- '- `%s`%s\n' "$s" "$out" >> "$LEDGER"; }
-    park() { printf '%s\n' "$*" >> "$R37D/parks"; }
-    past_deadline() { return 1; }; checks_poll_sec() { printf 0; }; checks_wait_max() { printf 0; }
-    alias_slug() { printf 'o/r'; }; sleep() { :; }; log() { :; }; warn() { :; }
-    driver_base_fetch_timed() { return 0; }; driver_wait_pushed_head() { return 0; }
-    run_gate_call() {
-      case "$1" in
-        gate_merge_turn_rd) printf '%s' "$R37D/state/cc-cmds/merge-turn/o-r" ;;
-        gate_base_check_row)
-          case "$R37V" in
-            이동함) printf 'HEAD has moved past the reviewed commit'; return 3 ;;
-            미상) return 3 ;;
-          esac ;;
-        gate_base_last_row) printf 'row' ;;
-        gate_row_field)
-          case "$3" in
-            판정) printf '%s' "$R37V" ;;
-            신선도)
-              sed -n 1p "$R37D/fresh"
-              if [ "$(grep -c '' "$R37D/fresh")" -gt 1 ]; then sed 1d "$R37D/fresh" > "$R37D/fresh.n" && mv "$R37D/fresh.n" "$R37D/fresh"; fi ;;
-            베이스) cat "$R37D/t" ;;
-          esac ;;
-        gate_merge_turn_tally)
-          awk 'index($0, "- `머지 차례` ") == 1 && index($0, " | 세그먼트=S ") > 0 {
-                 if (index($0, " | 행위=잡음 ")) r = 0; else if (index($0, " | 행위=재합류 ")) r++
-               } END { printf "%d\t0", r }' "$LEDGER" ;;
-      esac
-    }
-    rc=0; driver_merge_fresh_loop S "$d/wt" home seg >/dev/null 2>&1 || rc=$?
-    printf '%s' "$rc"
-  )
-}
-r37_acts() {  # r37_acts <이름> — 원장의 머지 차례 행위를 차례대로
-  awk -F' [|] ' 'index($0, "- `머지 차례` ") == 1 { for (i = 2; i <= NF; i++) if (index($i, "행위=") == 1) { a = $i; sub(/^행위=/, "", a); printf "%s%s", s, a; s = "," } }' \
-    "$R37/$1/ledger.md"
-}
-r37_state() { merge_turn_state "$R37/$1/state/cc-cmds/merge-turn/o-r" r37 S | cut -f1; }
-r37_park() { { grep -c -F "$2" "$R37/$1/parks" || true; }; }
-
-r37_repo fresh
-r37_rc=$(r37_loop fresh 이동 낡음 포함)
-check "37: 낡은 베이스는 합쳐 push 하고 새 신선도가 포함 이면 차례를 쥔 채 0 이다" \
-  "$r37_rc|$(r37_acts fresh)|$(r37_state fresh)|$(grep -c '' "$R37/fresh/parks")|$(git --git-dir="$R37/fresh/origin.git" merge-base --is-ancestor "$(cat "$R37/fresh/t")" seg && printf 합침 || printf 안합침)" \
-  "0|줄섬,잡음,재합류|쥠|0|합침"
-
-r37_repo conflict
-r37_rc=$(r37_loop conflict 충돌 낡음)
-check "37: 충돌 판정은 그 세그먼트만 park 하고 차례에 서지 않는다" \
-  "$r37_rc|$(r37_park conflict '베이스와 충돌')|$(r37_state conflict)" "1|1|줄 밖"
-
-r37_repo cap
-r37_rc=$(r37_loop cap 이동 낡음)
-check "37: 한 차례 안의 재합류가 한도에 닿으면 차례를 놓고 재합류 한도 로 park 한다" \
-  "$r37_rc|$(r37_acts cap)|$(r37_park cap '재합류 한도')|$(r37_state cap)" \
-  "1|줄섬,잡음,재합류,재합류,재합류,놓음|1|줄 밖"
-
-r37_repo mconf 충돌
-r37_rc=$(r37_loop mconf 이동 낡음)
-check "37: 재합류 병합이 충돌하면 병합을 거두고 그 세그먼트만 park 한다" \
-  "$r37_rc|$(r37_park mconf '재합류 병합이 충돌')|$(r37_state mconf)|$(cd "$R37/mconf/wt" && git status --porcelain | grep -c '' || true)" \
-  "1|1|줄 밖|0"
-
-r37_repo unknown
-r37_rc=$(r37_loop unknown 미상 포함)
-check "37: 미상 이 검사 대기 예산을 넘으면 park 없이 6 이다" \
-  "$r37_rc|$(grep -c '' "$R37/unknown/parks")|$(r37_state unknown)" "6|0|줄 밖"
-
-r37_repo blank
-r37_rc=$(r37_loop blank 이동 '')
-check "37: 신선도가 비면 미상 처럼 차례에 서지 않고 예산 뒤 park 없이 6 이다" \
-  "$r37_rc|$(grep -c '' "$R37/blank/parks")|$(r37_state blank)" "6|0|줄 밖"
-
-r37_repo moved
-r37_rc=$(r37_loop moved 이동함 포함)
-check "37: HEAD 가 리뷰를 지나 바뀌었으면 차례를 놓고 park 한다" \
-  "$r37_rc|$(r37_park moved '머지 직전 리뷰 HEAD 대조')|$(r37_state moved)" "1|1|줄 밖"
-
-r37_s8=$(sed -n '/^segment_cycle()/,/^}/p' "$DRIVER")
-check "37: S8 은 머지 가드의 거절(3)을 park 하지 않고 차례와 신선도 루프로 돌아간다" \
-  "$(printf '%s\n' "$r37_s8" | grep -c -x '      3) continue ;;' || true)|$(printf '%s\n' "$r37_s8" | grep -c 'driver_merge_fresh_loop "$seg" "$wt" "$al" "$branch"' || true)" "1|1"
-check "37: 머지가 끝나면 차례를 놓는다" \
-  "$(printf '%s\n' "$r37_s8" | grep -c -F "0) driver_merge_turn_release \"\$seg\" \"\$mturn_rd\" '머지 뒤'; break ;;" || true)" "1"
 
 tr_summary
