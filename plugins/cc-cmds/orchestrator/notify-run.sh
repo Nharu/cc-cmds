@@ -280,6 +280,27 @@ cc_caller_is_router() {
   return 0
 }
 
+cc_caller_may_banner() {
+  # May this caller put a banner of the run up, or take one down. The router
+  # may, and so may the fleet's launch executor for a run a person asked for:
+  # that run waited in the queue and started with nobody at a terminal, so its
+  # banners are the only thing that reaches the person. The executor marks its
+  # gate calls `CC_PIPELINE_REENTRY=<run id>@admitted`, and the run's `launch`
+  # record says whose run it is; an unattended run and a run with no record stay
+  # silent.
+  #
+  # ONLY THE SITES THAT RAISE OR CLEAR A BANNER ASK THIS. Everything else that
+  # asks for the seat — the run's waiting list, the records only a seat writes —
+  # asks `cc_caller_is_router`, which this marker does not pass.
+  cc_caller_is_router && return 0
+  if [ -n "${CC_PIPELINE_SEGMENT:-}${CC_PIPELINE_STAGE_ID:-}${CC_PIPELINE_SHIFT_ID:-}" ]; then return 1; fi
+  if [ -z "${RUN_DIR:-}" ] || [ "${CC_PIPELINE_REENTRY:-}" != "${RUN_DIR##*/}@admitted" ]; then return 1; fi
+  case "$(sed -n 's/^class=//p' "$RUN_DIR/launch" 2>/dev/null | sed -n '1p')" in
+    사람|급함) return 0 ;;
+  esac
+  return 1
+}
+
 cc_caller_is_stage() {
   # A STAGE, and only a stage. `cc_caller_is_router` answers the banner question
   # — may a banner reach the user — and refuses a routing shard along with a
@@ -612,12 +633,16 @@ cc_notify_wait__draw() {
   # the lock. The one rule:
   #   1. a `대기` line exists: raise `answer-run`, body
   #      `런이 사람을 기다립니다 — 대기 <N>건 · 「<question>」`, N counting `대기`
-  #      and `물음` lines, the question the last `대기` line's;
+  #      and `물음` lines, the question the last `대기` line's. A run that started
+  #      from the queue holds `seat-session`, the session that asked for it, and
+  #      its body begins `세션 <session id> · 런 <run id> — `: that session is
+  #      where the answer goes. It stands before the question because a long body
+  #      is cut at the end;
   #   2. no `대기` line and a `물음` line: leave the slot — the seat's dialog
   #      banner holds it;
   #   3. neither: clear the slot, and release its ring mark so the next banner
   #      rings.
-  local f="$RUN_DIR/notify.run-wait" w=0 a=0 rep='' k s q t
+  local f="$RUN_DIR/notify.run-wait" w=0 a=0 rep='' k s q t seat=''
   local CC_ATTENTION_MS CC_NOTIFY_WAIT_SOUND="${1:-quiet}"
   if [ -f "$f" ]; then
     while IFS=$'\t' read -r k s q; do
@@ -632,7 +657,11 @@ cc_notify_wait__draw() {
     t=$(cc_notify_wait__tick)
     CC_ATTENTION_MS="$t"
     cc_notify_wait__mark answer-run clear
-    CC_NOTIFY_ATTENTION_DETAIL= cc_notify_fire answer-run "런이 사람을 기다립니다 — 대기 $((w + a))건 · 「${rep}」" || true
+    if [ -f "$RUN_DIR/seat-session" ]; then
+      IFS= read -r seat < "$RUN_DIR/seat-session" 2>/dev/null || true
+    fi
+    [ -z "$seat" ] || seat="세션 $seat · 런 ${RUN_DIR##*/} — "
+    CC_NOTIFY_ATTENTION_DETAIL= cc_notify_fire answer-run "${seat}런이 사람을 기다립니다 — 대기 $((w + a))건 · 「${rep}」" || true
   elif [ "$a" -eq 0 ]; then
     t=$(cc_notify_wait__tick)
     CC_ATTENTION_MS="$t"
@@ -1747,7 +1776,7 @@ cc_notify_clear() {
       printf 'notify: 알 수 없는 부류 토큰 「%s」 — 배너를 지우지 않습니다\n' "$token" >&2
       return 0 ;;
   esac
-  if ! cc_caller_is_router; then return 0; fi
+  if ! cc_caller_may_banner; then return 0; fi
   if ! cc_notify_scope_enabled "$token"; then return 0; fi
   if [ "$(cc_notify_host_os)" != "Darwin" ]; then return 0; fi
 

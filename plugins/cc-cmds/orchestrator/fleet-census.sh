@@ -36,15 +36,19 @@
 #
 # NOTHING HERE WRITES, not even a temporary file.
 #
+# SOURCED, THIS FILE ONLY DEFINES ITS FUNCTIONS: `fleet.sh` reads a run's ledger
+# through `census_ledger_into`, so both find the same one. The census runs and
+# the shell options are set only when the file is executed.
+#
 # Compatibility: bash 3.2.
 
-set -uo pipefail
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then set -uo pipefail; fi
 
 census_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
 # shellcheck source=liveness.sh
 . "$census_dir/liveness.sh"
 
-usage_error() {
+census_usage_error() {
   printf 'fleet-census.sh: %s\n' "$1" >&2
   printf 'usage: fleet-census.sh [--run-root <dir>] [--now <epoch>]\n' >&2
   exit 2
@@ -101,19 +105,19 @@ census_manifest_into() {
   if is_readable_file "$__cm_p"; then printf -v "$1" '%s' "$__cm_p"; fi
 }
 
-main() {
+census_main() {
   local root="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run" now=""
   local entry name ledger manifest deadline rc close
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --run-root)
-        [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "--run-root 에 값이 없습니다"
+        [ "$#" -ge 2 ] && [ -n "$2" ] || census_usage_error "--run-root 에 값이 없습니다"
         root=$2; shift 2 ;;
       --now)
-        [ "$#" -ge 2 ] || usage_error "--now 에 값이 없습니다"
-        case "$2" in ''|*[!0123456789]*) usage_error "--now 가 10진 정수가 아닙니다 — $2" ;; esac
+        [ "$#" -ge 2 ] || census_usage_error "--now 에 값이 없습니다"
+        case "$2" in ''|*[!0123456789]*) census_usage_error "--now 가 10진 정수가 아닙니다 — $2" ;; esac
         now=$((10#$2)); shift 2 ;;
-      *) usage_error "알 수 없는 인자입니다 — $1" ;;
+      *) census_usage_error "알 수 없는 인자입니다 — $1" ;;
     esac
   done
   if ! { [ -d "$root" ] && [ -r "$root" ] && [ -x "$root" ]; } \
@@ -152,4 +156,4 @@ main() {
   return 0
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then census_main "$@"; fi
