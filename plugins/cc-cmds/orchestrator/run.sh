@@ -55,6 +55,8 @@
 #   2 — invalid invocation, including a run id the ledger already planned
 #       without `--replan`
 #   3 — interpreter floor not met
+#   76 — the host has no place for a new run: nothing of the run was made, and
+#       the launch was not queued (`ADMIT_REFUSED_EXIT`)
 
 # ---------------------------------------------------------------------------
 # Interpreter floor. This block is deliberately the first executable code and
@@ -6268,7 +6270,81 @@ run_row_body_into() {
     __rrb_body="$__rrb_body | 교대=$__rrb_sn"
   fi
   for __rrb_f in "$@"; do __rrb_body="$__rrb_body | $__rrb_f"; done
+  run_copy_generation_into __rrb_sn
+  [ -z "$__rrb_sn" ] || __rrb_body="$__rrb_body | 사본 세대=$__rrb_sn"
   printf -v "$__rrb_out" '%s' "$__rrb_body"
+}
+
+run_copy_generation_into() {
+  # run_copy_generation_into <out-var> — the `사본 세대` value a row written by
+  # this process carries, or empty.
+  #
+  # A RUN THAT MOVED TO A NEWER RELEASE IS JUDGED BY ONE COPY PER STRETCH of
+  # its ledger: the `run` row's pin up to the first `버전 이동` row with
+  # `결과=이동`, then each such row's `세대` up to the next. A process that was
+  # already running when the move happened (a watcher between two cycles, a
+  # call that entered just before) writes from the old copy after that row, so
+  # its rows name their own generation here and every other row stays as it was.
+  #
+  # TWO RECORDS SAY WHICH COPY IS EXPECTED, and a row names its generation when
+  # its process is not the one BOTH say. The ledger's last move row is what a
+  # reader goes by; `plugin-generation` is what the run hops into. They differ
+  # between a move and its row, and after a run directory is lost: the run then
+  # opens again on its first copy while the ledger still ends at a later one.
+  #
+  # Empty for a process that is not one of this run's copies, and in a run that
+  # never moved. The process's generation comes from where its `run.sh` sits:
+  # the gate sources it from its own directory, so this is the gate's copy too.
+  local __rcg_g
+  printf -v "$1" '%s' ''
+  [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 0
+  if ! command -v pin__own_generation_set >/dev/null 2>&1; then
+    [ -r "$ORCH_DIR/pin.sh" ] || return 0
+    # shellcheck source=/dev/null
+    . "$ORCH_DIR/pin.sh"
+  fi
+  pin__own_generation_set "$RUN_DIR" "$ORCH_DIR"
+  __rcg_g="$PIN_OWN_GEN"
+  [ -n "$__rcg_g" ] || return 0
+  pin__generation_set "$RUN_DIR"
+  if [ "$__rcg_g" = "$PIN_GEN" ]; then
+    run_ledger_move_gen_read
+    [ "$__rcg_g" != "$RUN_LEDGER_MOVE_GEN" ] || return 0
+  fi
+  printf -v "$1" '%s' "$__rcg_g"
+}
+
+RUN_LEDGER_MOVE_OF=""
+RUN_LEDGER_MOVE_AT=0
+RUN_LEDGER_MOVE_GEN=1
+run_ledger_move_gen_read() {
+  # run_ledger_move_gen_read — RUN_LEDGER_MOVE_GEN gets the `세대` of the
+  # ledger's last `버전 이동` row with `결과=이동`, or 1 when there is none.
+  #
+  # A LONG-RUNNING WRITER READS ONLY WHAT WAS ADDED. The ledger is append-only,
+  # so the reading goes on from the end of the last whole line it saw; a line
+  # still being written is left for the next call. Another ledger, or one
+  # shorter than what was read, is read from the start.
+  local out
+  if [ -z "${LEDGER:-}" ] || [ ! -f "$LEDGER" ]; then RUN_LEDGER_MOVE_OF=""; RUN_LEDGER_MOVE_GEN=1; return 0; fi
+  if [ "$RUN_LEDGER_MOVE_OF" != "$LEDGER" ]; then
+    RUN_LEDGER_MOVE_OF="$LEDGER"; RUN_LEDGER_MOVE_AT=0; RUN_LEDGER_MOVE_GEN=1
+  fi
+  out=$(perl -e '
+    my ($f, $at, $gen) = @ARGV;
+    open(my $h, "<", $f) or exit 1; binmode $h;
+    if ((-s $h) < $at) { $at = 0; $gen = 1; }
+    seek($h, $at, 0) or exit 1;
+    while (defined(my $l = <$h>)) {
+      last unless $l =~ /\n\z/;
+      $at += length $l;
+      next unless index($l, "- `버전 이동` | ") == 0 && index($l, " | 결과=이동 | ") > 0;
+      $gen = $1 if $l =~ / \| 세대=([0-9]+)(?: \||\n)/;
+    }
+    print "$at $gen";' "$LEDGER" "$RUN_LEDGER_MOVE_AT" "$RUN_LEDGER_MOVE_GEN" 2>/dev/null) || return 0
+  case "$out" in
+    [0-9]*' '[0-9]*) RUN_LEDGER_MOVE_AT="${out% *}"; RUN_LEDGER_MOVE_GEN="${out#* }" ;;
+  esac
 }
 
 run_row_bytes_of_body() {
@@ -20653,10 +20729,16 @@ RUN_END_LOOP_DONE=""
 RUN_DEADLINE_ENDED=""
 
 run_plugin_pin_id() {
-  # The pinned copy's content digest — the "which code" half of a defect's
-  # fingerprint. A run with no pin says so rather than leaving the field empty.
-  local v=""
-  [ -n "${RUN_DIR:-}" ] && v=$(awk -F'\t' '$1 == "digest" { print $2; exit }' "$RUN_DIR/plugin-pin" 2>/dev/null)
+  # The content digest of the copy that judges the run now — the "which code"
+  # half of a defect's fingerprint: the generation record's when the run moved
+  # to a newer release, else the pin's. A run with neither says so rather than
+  # leaving the field empty.
+  local v="" f
+  if [ -n "${RUN_DIR:-}" ]; then
+    f="$RUN_DIR/plugin-generation"
+    [ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+    v=$(awk -F'\t' '$1 == "digest" { print $2; exit }' "$f" 2>/dev/null)
+  fi
   printf '%s' "${v:-(미상)}"
 }
 
@@ -21251,6 +21333,39 @@ run_dir_new_probe() {
   if [ ! -d "$rd" ] || [ "$run_dir_new_id" = "$1" ]; then run_dir_new=1; fi
 }
 
+# A NEW RUN STARTED BY HAND ASKS THE HOST FOR A PLACE before anything of it
+# exists. A refusal ends here and queues nothing: this driver answers a person at
+# a terminal, and a queued launch would start later with nobody told. Only a
+# judgment refuses — when `fleet.sh admit` cannot judge, the run goes on.
+readonly ADMIT_REFUSED_EXIT=76
+run_admit_direct() {
+  # run_admit_direct <run-id> — returns, or exits ADMIT_REFUSED_EXIT.
+  local class="" deadline="" sha out="" rc=0
+  [ "$run_dir_new" = 1 ] && [ "$run_dir_new_id" != "$1" ] && [ "$PREFLIGHT" != 1 ] || return 0
+  # A launcher that names this run was admitted already.
+  [ "${CC_RUN_LAUNCH_RUN_ID:-}" != "$1" ] || return 0
+  set -- "$1" --origin 직접 --run-id "$1" --home "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if [ -n "$MANIFEST" ]; then
+    cc__launch_class_into class "$MANIFEST" </dev/null
+    cc__manifest_deadline_into deadline "$MANIFEST" </dev/null
+    case "$deadline" in '(없음)') deadline=없음 ;; esac
+    sha=$(sed -n 's/^\*\*설계 문서 전체 sha256\*\*: *//p' "$MANIFEST" </dev/null 2>/dev/null | sed -n '1p')
+    [ -z "$deadline" ] || set -- "$@" --deadline "$deadline"
+    [ -z "$sha" ] || set -- "$@" --doc-sha256 "$sha"
+  fi
+  [ -n "$class" ] || class=사람
+  out=$(bash "$ORCH_DIR/fleet.sh" admit "${@:2}" --class "$class" --manifest "$MANIFEST" </dev/null) || rc=$?
+  case "$rc:$out" in
+    0:허락*) return 0 ;;
+    0:대기*)
+      out=${out#*$'\t'}
+      printf 'run.sh: 이 기계에 새 런을 시작할 자리가 없습니다 (대기열에 앞선 기록 %s건) — 런 %s 을 시작하지 않았고 대기열에도 세우지 않았습니다. 자리가 나면 다시 실행하세요.\n' \
+        "${out%%$'\t'*}" "$1" >&2
+      exit "$ADMIT_REFUSED_EXIT" ;;
+  esac
+  warn "입장 판정을 받지 못했습니다 (rc=$rc) — 판정 없이 런 $1 을 진행합니다"
+}
+
 # A run is about a MANIFEST. `--doc` remains accepted as the degenerate case —
 # one document, one target — because absorbing it costs one branch here and
 # keeps a document-only invocation working without a second schema anywhere
@@ -21273,6 +21388,7 @@ if [ -n "$MANIFEST" ]; then
   run_hop_rid=$(manifest_hdr_field 'run-id' 2>/dev/null) || run_hop_rid=""
   if [ -n "$run_hop_rid" ]; then
     run_dir_new_probe "$run_hop_rid"
+    run_admit_direct "$run_hop_rid"
     run_hop_or_die "$run_hop_rid"
   fi
   # `check_manifest` sets `RUN_ID` from the header, so the one the caller passed
@@ -21295,6 +21411,7 @@ elif [ -n "$DOC" ]; then
   [ -n "$RUN_ID" ] || RUN_ID=$(grant_blocks | tail -1)
   [ -n "$RUN_ID" ] || { echo "run.sh: --run-id is required when the grant has no block" >&2; exit 2; }
   run_dir_new_probe "$RUN_ID"
+  run_admit_direct "$RUN_ID"
   run_hop_or_die "$RUN_ID"
 else
   echo "run.sh: --manifest <abs-path> (or --doc <abs-path> for the degenerate case) is required" >&2
