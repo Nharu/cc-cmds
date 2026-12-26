@@ -2133,6 +2133,7 @@ check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "
 # instruction in Step 4. Each part also resolves to one heading of its source.
 # ---------------------------------------------------------------------------
 ru_step4=$(awk '/^### Step 4: /{ p = 1; print; next } p && /^##(#)? /{ exit } p' "$RU_SKILL")
+ru_rows=$(grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL")
 for spec in \
   "_common/agent-team-protocol.md|### Round budget" \
   "review/references/01-reviewer-context-package.md|## Review Protocol (rounds per the shared Round budget)" \
@@ -2150,7 +2151,7 @@ for spec in \
   fi
   rb_got=아니오
   [ "$(mo_count "$ru_step4" "$rb_read")" -ge 1 ] && rb_got=예
-  grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL" | grep -q -F -- "$rb_row" && rb_got=예
+  case "$ru_rows" in *"$rb_row"*) rb_got=예 ;; esac
   check "라운드 중 압축한 리뷰 리드가 다시 읽는다 — $rb_file ${rb_head:-전체}" "$rb_got" "예"
 done
 
