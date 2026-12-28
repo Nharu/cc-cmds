@@ -21313,7 +21313,7 @@ rm -f "$SC15VQ" "$vq15_base/docs/visual"/docs-fixture-design-15vq.*.html "$WT/$D
 
 # ---------------------------------------------------------------------------
 # 15vs. A re-kicked run rests a visual dispatch on the approval of the run before it
-# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_approval_reflection_entry, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다 ---
+# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_verdicts, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다 ---
 #
 # The earlier run asked a person about the design system (S2P#1.md) and the
 # screens (S2P#2.md), and both were approved and spent by the stage that went
@@ -21353,11 +21353,12 @@ vs15_rec() {  # vs15_rec <run> <n> <스텝> [<더할 줄>] — a complete halt r
       '- `발행하지 않음` — 발행을 멈춘다' '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->'
   } > "$(vs15_rd "$1")/halt/S2P#$2.md"
 }
-vs15_ans() {  # vs15_ans <run> <n> <선택지> [<화면 판정>] — a person's answer row to that record
-  local r
+vs15_ans() {  # vs15_ans <run> <n> <선택지> [<화면 판정>] [<첨부>] — a person's answer row to that record
+  local r a=''
   r="$(vs15_rd "$1")/halt/S2P#$2.md"
-  printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 스킬=visual-publish-unattended | 선택지=%s | 답한 주체=사람 | 근거=픽스처%s | 기록 다이제스트=%s | 레인=좌석 | 기록 시각=2026-11-04T09:00:00Z\n' \
-    "$r" "$3" "${4:+ | 화면 판정=$4}" "$(shasum -a 256 "$r" | cut -d' ' -f1)" >> "$(vs15_led "$1")"
+  [ -z "${5:-}" ] || a=" | 첨부=$5 | 첨부 다이제스트=$(shasum -a 256 "$5" | cut -d' ' -f1)"
+  printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 스킬=visual-publish-unattended | 선택지=%s | 답한 주체=사람 | 근거=픽스처%s%s | 기록 다이제스트=%s | 레인=좌석 | 기록 시각=2026-11-04T09:00:00Z\n' \
+    "$r" "$3" "${4:+ | 화면 판정=$4}" "$a" "$(shasum -a 256 "$r" | cut -d' ' -f1)" >> "$(vs15_led "$1")"
 }
 vs15_open() {  # vs15_open <run> — an earlier run with its frozen manifest, grant, run directory and an empty ledger
   au15_run "$1" "$DOC15VS" "$plan15vs"
@@ -21617,6 +21618,24 @@ check "15vs: 답한 뒤 바뀐 기록의 승인은 다이제스트 다름 으로
 vs15_open 20260401-c0000007
 check "15vs: 시각 발행을 한 적 없는 출처에서는 없음 행 하나만 남는다" "$(vs15_why R15VSN 20260401-c0000007)" "없음:없음,"
 
+# The attachment carried is the one the person's answer row names. A file left
+# beside the record by a refused attempt is no part of the answer.
+vs15_src 20260401-e0000001
+printf '## 첨부 결정\n\n- home / 제목\n문서대로 둠\n' > "$(vs15_rd 20260401-e0000001)/halt/S2P#2.answer.md"
+vs15_w=$(vs15_why R15VSE1 20260401-e0000001)
+check "15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다" \
+  "$vs15_w$(vs15_field R15VSE1 시각-판정 '첨부')|$(vs15_field R15VSE1 시각-판정 '첨부 다이제스트')|$( { ls "$(vs15_rd R15VSE1)/halt" || true; } | grep -c '\.answer\.md$' || true)" \
+  "$vs15_both||0"
+vs15_src 20260401-e0000002
+vs15_att="$(vs15_rd 20260401-e0000002)/halt/S2P#2.answer.md"
+printf '## 첨부 결정\n\n- home / 제목\n문서대로 둠\n' > "$vs15_att"
+vs15_ans 20260401-e0000002 2 승인 '' "$vs15_att"
+vs15_w=$(vs15_why R15VSE2 20260401-e0000002)
+vs15_adst=$(vs15_copy R15VSE2 20260401-e0000002 v); vs15_adst="${vs15_adst%.md}.answer.md"
+check "15vs: 답 행이 이름 댄 첨부는 사본과 그 다이제스트로 이월한다" \
+  "$vs15_w$(vs15_field R15VSE2 시각-판정 '첨부')|$(vs15_field R15VSE2 시각-판정 '첨부 다이제스트')|$(cmp -s "$vs15_att" "$vs15_adst" && printf 같음)" \
+  "$vs15_both$vs15_adst|$(shasum -a 256 "$vs15_att" | cut -d' ' -f1)|같음"
+
 # A sidecar of per-screen lines is read by screen, through the row's verdicts.
 vs15_src 20260401-dddddddd home:승인
 vs15_files 20260401-dddddddd 화면별
@@ -21648,20 +21667,175 @@ vs15_next R15VSX 20260401-dddddd02
 vs15_refl act R15VSX 20260401-dddddd02
 check "15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다" \
   "$(vs15_field R15VSX 시각-판정 '화면 판정')|$(vs15_in R15VSX "$vs15_read")" "home:승인,detail:거부|home:승인/|||"
+check "15vs: 이 런의 답이 없으면 이월한 승인으로 다음 배치의 재파견 조건이 선다" "$(vs15_in R15VSX "$vs15_hold")" " rc=0"
 vs15_rec R15VSX 5 '시각-판정 — 화면 하나' '**대상 화면**: detail'
 vs15_ans R15VSX 5 '화면별 판정' detail:승인
 check "15vs: 앞 런에서 거부한 화면을 이 런에서 승인하면 그 판정이 선다" \
   "$(vs15_in R15VSX "$vs15_read")" "detail:승인/home:승인/|||"
 
-# A carried answer that approved no screen says nothing here: a refusal of this
-# run that names no screen still stands after its row.
+# The approval was given before anything this run asked, wherever its row
+# stands: a run that took this carry in after a person had answered here holds
+# the row behind their answers, and it lifts none of them.
+vs15_next R15VSG1 20260401-dddddd02
+vs15_rec R15VSG1 5 '발행-실패 — 픽스처'
+vs15_ans R15VSG1 5 '발행하지 않음'
+vs15_refl act R15VSG1 20260401-dddddd02
+case "$(vs15_in R15VSG1 "$vs15_read")|$(vs15_in R15VSG1 "$vs15_hold")" in
+  'home:승인/|||무효|'*'「발행하지 않음」 답이 서 있다 rc=1') ok "15vs: 이 런에서 발행하지 않기로 한 뒤에 들어온 이월 승인은 그 답을 거두지 않는다" ;;
+  *) bad "15vs: 이 런에서 발행하지 않기로 한 뒤에 들어온 이월 승인은 그 답을 거두지 않는다" \
+       "$(vs15_in R15VSG1 "$vs15_read")|$(vs15_in R15VSG1 "$vs15_hold")" ;;
+esac
+vs15_next R15VSG2 20260401-dddddd02
+vs15_rec R15VSG2 5 '시각-판정 — 화면 하나' '**대상 화면**: home'
+vs15_ans R15VSG2 5 '화면별 판정' home:거부
+vs15_refl act R15VSG2 20260401-dddddd02
+check "15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다" \
+  "$(vs15_field R15VSG2 시각-판정 '화면 판정')|$(vs15_in R15VSG2 "$vs15_read")" "home:승인,detail:거부|home:거부/|home,|home,|"
+
+# An answer that approved no screen brings nothing in. A ledger may still hold
+# such a row, and a refusal of this run that names no screen stands over it.
 vs15_two 20260401-dddddd03 detail:거부
 vs15_next R15VSY 20260401-dddddd03
 vs15_rec R15VSY 1 '디자인-시스템-판정 — 팔레트'
 vs15_ans R15VSY 1 거부
 vs15_refl act R15VSY 20260401-dddddd03
+check "15vs: 승인한 화면이 없는 답은 들이지 않는다" "$(vs15_rows R15VSY)" "없음:없음,"
+cp "$(vs15_rd 20260401-dddddd03)/halt/S2P#2.md" "$(vs15_copy R15VSY 20260401-dddddd03 v)"
+printf -- '- `승인 이월` | 세그먼트=- | 스테이지=S2P | 판정 부류=시각-판정 | 결과=들임 | 중단 기록=%s | 기록 다이제스트=x | 선택지=화면별 판정 | 화면 판정=detail:거부 | 답한 주체=사람 | 출처 런=20260401-dddddd03 | 출처 기록=20260401-dddddd03/halt/S2P#2.md | 출처 줄=4\n' \
+  "$(vs15_copy R15VSY 20260401-dddddd03 v)" >> "$(vs15_led R15VSY)"
 check "15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다" \
   "$(vs15_field R15VSY 시각-판정 '화면 판정')|$(vs15_in R15VSY "$vs15_read")" "detail:거부|/|||거부"
+
+# The earlier run asked its screens in two batches: S2P#2.md about both and
+# S2P#4.md about detail again. Each screen's approval is carried from the latest
+# record that asked about it, and from nowhere else.
+printf '<div>detail</div>\n' > "$vs15_base/docs/visual/docs-fixture-design-15vs.detail.html"
+vs15_batches() {  # vs15_batches <earlier run> <첫 기록의 선택지> <그 화면 판정> <둘째 기록의 화면 판정, 또는 미답>
+  vs15_open "$1"
+  vs15_srow "$1" S2V visual 1 '정상 완료' '시각 종단=화면'
+  vs15_srow "$1" S2P visual-publish 1 '의도된 park'
+  vs15_rec "$1" 2 '시각-판정 — 화면 둘' '**대상 화면**: home, detail'
+  vs15_ans "$1" 2 "$2" "$3"
+  vs15_srow "$1" S2P visual-publish 2 '의도된 park'
+  vs15_rec "$1" 4 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+  [ "$4" = '미답' ] || vs15_ans "$1" 4 '화면별 판정' "$4"
+  vs15_srow "$1" S2P visual-publish 3 '정상 완료'
+}
+vs15_lines() {  # vs15_lines <home 의 사람 답> <home 의 화면 반영> <detail 의 사람 답> <detail 의 화면 반영> — the sidecar; `-` leaves a screen without its lines
+  local s t r
+  printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n' "$DOC15VS" > "$SC15VS"
+  for s in home detail; do
+    if [ "$s" = home ]; then t=$1; r=$2; else t=$3; r=$4; fi
+    printf '\n### 화면 %s\n' "$s" >> "$SC15VS"
+    [ "$t" != '-' ] || continue
+    printf '**화면 승인**: 2026-11-11T00:00:00Z — 화면 입력 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 %s\n**화면 반영**: %s\n' \
+      "$(bash "$CC_ORCH/visual-check.sh" bundle "$WT/$DOC15VS" --screen "$s")" "$vs15_bans" "$t" "$r" >> "$SC15VS"
+  done
+}
+vs15_col() {  # vs15_col <run> <키> — that field of each of the run's `승인 이월` rows, in order, `;` after each; a path as its file name
+  { grep '^- `승인 이월` ' "$(vs15_led "$1")" 2>/dev/null || true; } | while IFS= read -r r; do
+    r=$(printf '%s' "$r" | tr '|' '\n' | sed -n "s/^ *$2=//p" | sed 's/[[:space:]]*$//' | tail -1)
+    printf '%s;' "${r##*/}"
+  done
+}
+vs15_entry='gate_approval_reflection_entry S2P; printf "%s|%s|%s|%s" "$?" "${GATE_ARE_RECORD##*/}" "${GATE_ARE_SCREENS:-}" "$GATE_ARE_WHY"'
+vs15_wait='대기 — 어긋남 1건'
+vs15_done="완료 — 문서 sha256 $vs15_bans"
+vs15_m='20260401-f0000001'
+vs15_batches "$vs15_m" '화면별 판정' 'home:승인,detail:수정 요청' detail:승인
+vs15_lines S2P#2.md "$vs15_wait" S2P#4.md "$vs15_wait"
+vs15_next R15VSH1 "$vs15_m"
+vs15_refl act R15VSH1 "$vs15_m"
+check "15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다" \
+  "$rc/$(vs15_rows R15VSH1)$(vs15_col R15VSH1 '중단 기록')$(vs15_col R15VSH1 '화면 판정')" \
+  "3/시각-판정:들임,시각-판정:들임,S2P#approved-$vs15_m-v-2.md;S2P#approved-$vs15_m-v.md;home:승인,detail:수정 요청;detail:승인;"
+check "15vs: 나눠 들인 승인은 두 화면 모두 이 런의 승인으로 읽힌다" \
+  "$(vs15_in R15VSH1 "$vs15_read")$(vs15_in R15VSH1 'for s in home detail; do visual_screen_provenance "$s"; printf "%s" "$?"; done')" "detail:승인/home:승인/|||00"
+
+# Each of the two opens its own reflection, the latest record's first.
+check "15vs: 두 이월 기록이 모두 기다리면 최신 기록의 반영이 먼저 열린다" "$(vs15_in R15VSH1 "$vs15_entry")" \
+  "0|S2P#approved-$vs15_m-v.md|detail|"
+vs15_lines S2P#2.md "$vs15_wait" S2P#4.md "$vs15_done"
+vs15_srow R15VSH1 S2P reconverge 1 '정상 완료'
+check "15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다" "$(vs15_in R15VSH1 "$vs15_entry")" \
+  "0|S2P#approved-$vs15_m-v-2.md|home|"
+vs15_refl plan R15VSH1 "$vs15_m"
+case "$rc/$msg" in
+  3/*"승인 화면 반영 $(vs15_copy R15VSH1 "$vs15_m" v-2)」 가 아닙니다"*) ok "15vs: 범위가 다른 반영의 거절은 지금 열리는 이월 기록을 이름 댄다" ;;
+  *) bad "15vs: 범위가 다른 반영의 거절은 지금 열리는 이월 기록을 이름 댄다" "rc=$rc $msg" ;;
+esac
+vs15_go plan R15VSH1 reconverge "/cc-cmds:design-reconverge $WT/$DOC15VS 승인 화면 반영 $(vs15_copy R15VSH1 "$vs15_m" v-2)"
+if [ "$rc" = 0 ]; then ok "15vs: 그 이름으로 다시 낸 반영 plan 이 통과한다"
+else bad "15vs: 그 이름으로 다시 낸 반영 plan 이 통과한다" "rc=$rc $msg"; fi
+vs15_srow R15VSH1 S2P reconverge 2 '정상 완료'
+case "$(vs15_in R15VSH1 "$vs15_entry")" in
+  '1|||'*'이미 1번 들였습니다'*) ok "15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다" ;;
+  *) bad "15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다" "$(vs15_in R15VSH1 "$vs15_entry")" ;;
+esac
+
+# An act cut off after its first row: the next dispatch writes the missing one.
+vs15_lines S2P#2.md "$vs15_wait" S2P#4.md "$vs15_wait"
+vs15_next R15VSH2 "$vs15_m"
+vs15_refl act R15VSH2 "$vs15_m"
+{ grep -vF "#approved-$vs15_m-v.md |" "$(vs15_led R15VSH2)" || true; } > "$WORK/vs15/led"
+cp "$WORK/vs15/led" "$(vs15_led R15VSH2)"
+check "15vs 픽스처: 한 행만 남은 원장이다 (아래가 공허하지 않다)" \
+  "$(vs15_col R15VSH2 '중단 기록')$(vs15_unans R15VSH2)" "S2P#approved-$vs15_m-v-2.md;1"
+vs15_refl act R15VSH2 "$vs15_m"
+check "15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다" \
+  "$rc/$(vs15_col R15VSH2 '중단 기록')$(vs15_unans R15VSH2)" "3/S2P#approved-$vs15_m-v-2.md;S2P#approved-$vs15_m-v.md;0"
+
+# Stops of the other record's reflection are not this one's attempts.
+vs15_lines S2P#2.md "$vs15_wait" S2P#4.md '실패 — 픽스처'
+for f in 1 2; do
+  vs15_srow R15VSH2 S2P reconverge "$f" '의도된 park'
+  vs15_rec R15VSH2 "$f" 'Step 3 승인 화면 반영 — 픽스처' "**관측 상세**: 범위=승인 화면 반영 $(vs15_copy R15VSH2 "$vs15_m" v)"
+done
+check "15vs: 다른 이월 기록의 반영 정지는 이 기록의 횟수로 세지 않는다" "$(vs15_in R15VSH2 "$vs15_entry")" \
+  "0|S2P#approved-$vs15_m-v-2.md|home|"
+
+# This run approved a screen of its own and that screen is reflected: the carried
+# screen that still waits is reached past that answer.
+vs15_next R15VSH3 "$vs15_m"
+vs15_refl act R15VSH3 "$vs15_m"
+vs15_rec R15VSH3 5 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+vs15_ans R15VSH3 5 '화면별 판정' detail:승인
+vs15_lines S2P#2.md "$vs15_wait" S2P#5.md "$vs15_done"
+check "15vs: 이 런의 승인에 기다리는 화면이 없으면 이월한 화면의 반영이 열린다" "$(vs15_in R15VSH3 "$vs15_entry")" \
+  "0|S2P#approved-$vs15_m-v-2.md|home|"
+vs15_rec R15VSH3 2 '시각-판정 — 화면 하나' '**대상 화면**: home'
+case "$(vs15_in R15VSH3 "$vs15_entry")" in
+  '1|||'*) ok "15vs: 이 런이 다시 물은 화면의 이월 승인은 기록 이름이 같아도 반영을 열지 않는다" ;;
+  *) bad "15vs: 이 런이 다시 물은 화면의 이월 승인은 기록 이름이 같아도 반영을 열지 않는다" "$(vs15_in R15VSH3 "$vs15_entry")" ;;
+esac
+
+# A screen asked again has the later record's answer or none.
+vs15_again() {  # vs15_again <follow-up> <earlier run> <detail 의 사람 답> — what the follow-up's first reflection brings in
+  vs15_lines S2P#2.md "$vs15_wait" "$3" "$vs15_wait"
+  vs15_next "$1" "$2"
+  vs15_refl act "$1" "$2"
+  printf '%s%s%s|%s' "$(vs15_rows "$1")" "$(vs15_col "$1" '중단 기록')" "$(vs15_col "$1" '화면 판정')" "$(vs15_in "$1" "$vs15_read")"
+}
+vs15_batches 20260401-f0000002 '화면별 판정' 'home:승인,detail:수정 요청' 미답
+check "15vs: 뒤 배치가 답을 받지 못해도 앞 배치에서 승인한 화면은 들인다" "$(vs15_again R15VSH4 20260401-f0000002 -)" \
+  "시각-판정:들임,S2P#approved-20260401-f0000002-v.md;home:승인,detail:수정 요청;|home:승인/|||"
+vs15_batches 20260401-f0000003 승인 '' detail:거부
+check "15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다" "$(vs15_again R15VSH5 20260401-f0000003 -)" \
+  "시각-판정:들임,S2P#approved-20260401-f0000003-v.md;home:승인;|home:승인/|||"
+vs15_batches 20260401-f0000004 '화면별 판정' home:승인,detail:승인 미답
+check "15vs: 뒤 배치가 다시 물은 채 답이 없는 화면의 옛 승인은 되살아나지 않는다" "$(vs15_again R15VSH6 20260401-f0000004 -)" \
+  "시각-판정:들임,S2P#approved-20260401-f0000004-v.md;home:승인;|home:승인/|||"
+
+# One record's missing file holds back its own screens alone.
+vs15_batches 20260401-f0000005 '화면별 판정' 'home:승인,detail:수정 요청' detail:승인
+rm -f "$(vs15_rd 20260401-f0000005)/halt/S2P#2.md"
+check "15vs: 옛 기록의 파일만 없으면 그 기록만 들이지 못한다" "$(vs15_again R15VSH7 20260401-f0000005 S2P#4.md)" \
+  "시각-판정:못 들임:기록 파일 없음,시각-판정:들임,;S2P#approved-20260401-f0000005-v.md;;detail:승인;|detail:승인/|||"
+vs15_batches 20260401-f0000006 승인 '' detail:승인
+rm -f "$(vs15_rd 20260401-f0000006)/halt/S2P#4.md"
+check "15vs: 최신 기록의 파일이 없으면 그 화면의 옛 승인도 들이지 않는다" "$(vs15_again R15VSH8 20260401-f0000006 S2P#4.md)" \
+  "시각-판정:들임,시각-판정:못 들임:기록 파일 없음,S2P#approved-20260401-f0000006-v.md;;home:승인;;|home:승인/|||"
+rm -f "$vs15_base/docs/visual/docs-fixture-design-15vs.detail.html"
 
 # The words the three dispatch conditions and the router's one try are written
 # in, counted where each copy stands.
@@ -21673,6 +21847,11 @@ for t in skills/autopilot-router-shift/references/visual-dispatch.md=3/1 skills/
   check "15vs: 이월한 승인의 고정 구절이 ${t%=*} 에 정한 수만큼 있다" \
     "$( { grep -oF -- "$vs15_pa" "$f" || true; } | grep -c . || true)/$( { grep -oF -- "$vs15_pb" "$f" || true; } | grep -c . || true)" "${t##*=}"
 done
+vs15_pc="Screens approved in several records come in as one copy per record (\`-v.md\` the latest, \`-v-<n>.md\` an older one), and each copy opens a reflection of its own while a screen of it reads \`대기\`: refused because the scope names another record, issue the reflection once more with the record the refusal names."
+for t in skills/autopilot-router-shift/references/visual-dispatch.md skills/autopilot/references/router-lead-copy.md; do
+  check "15vs: 여러 기록의 승인은 기록마다 반영을 연다는 문장이 ${t} 에 하나 있다" \
+    "$( { grep -oF -- "$vs15_pc" "$repo_root/plugins/cc-cmds/$t" || true; } | grep -c . || true)" "1"
+done
 
 for f in "$SYS15VS" "$TOK15VS"; do
   if [ -f "$WORK/vs15/${f##*/}.bak" ]; then cp "$WORK/vs15/${f##*/}.bak" "$f"; else rm -f "$f"; fi
@@ -21680,7 +21859,7 @@ done
 rm -f "$SC15VS" "$vs15_base/docs/visual/docs-fixture-design-15vs.home.html" "$WT/$DOC15VS"
 rm -rf "$WORK/vs15"
 unset -f vs15_rd vs15_led vs15_srow vs15_rec vs15_ans vs15_open vs15_src vs15_next vs15_files vs15_go vs15_copy \
-  vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why vs15_two
+  vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why vs15_two vs15_batches vs15_lines vs15_col vs15_again
 
 # ---------------------------------------------------------------------------
 # 15w. A screen slice is not dispatched before its screens are approved

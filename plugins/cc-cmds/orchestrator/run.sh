@@ -19134,6 +19134,24 @@ visual_ds_confirm_provenance() {
   return 0
 }
 
+visual_person_answer_rows() {
+  # visual_person_answer_rows — the rows a person's verdict at the visual
+  # publish stage is read from: this run's `승인 이월` rows, then its `중단 답`
+  # rows, each series in ledger order. Always returns 0.
+  #
+  # A CARRIED APPROVAL COMES BEFORE EVERY ANSWER OF THIS RUN. The person gave it
+  # in the earlier run; where its row stands says only when the gate brought it
+  # in, and a run can bring it in after a person has already answered here. A
+  # reader that lets the last row win would then lift this run's refusal on an
+  # approval older than it.
+  #
+  # A row that brought an approval in carries `중단 기록`, `답한 주체`, `선택지`
+  # and `화면 판정` under the names a `중단 답` row does, and one that brought
+  # nothing in has no `중단 기록` value and so names no record.
+  run_section_rows '승인 이월' 2>/dev/null || true
+  run_section_rows '중단 답' 2>/dev/null || true
+}
+
 visual_publish_person_answer() {
   # visual_publish_person_answer <halt record> <option>... — prints the option
   # of the last `중단 답` row of this run that answers the record (its `중단
@@ -19141,13 +19159,8 @@ visual_publish_person_answer() {
   # person, when that option is one of the options. 1 when there is none, or
   # when the person's last answer to the record chose something else: a later
   # answer replaces an earlier one, so a `승인` followed by a `거부` reads as
-  # `거부`, the way `visual_publish_standing_refusal` reads the same rows.
-  #
-  # EVERY READER OF A PERSON'S VERDICT HERE READS `승인 이월` ROWS TOO, in
-  # ledger order with the `중단 답` rows: a row that brought an earlier run's
-  # approval in carries `중단 기록`, `답한 주체`, `선택지` and `화면 판정` under
-  # the same names, and one that brought nothing in has no `중단 기록` value
-  # and so names no record.
+  # `거부`, the way `visual_publish_standing_refusal` reads the same rows
+  # (`visual_person_answer_rows`, a carried approval's among them).
   local rec="$1" row f by opt o hit=''
   shift
   while IFS= read -r row; do
@@ -19162,7 +19175,7 @@ visual_publish_person_answer() {
       if [ "$o" = "$opt" ]; then hit=$opt; fi
     done
   done <<EOF
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -n "$hit" ] || return 1
   printf '%s' "$hit"
@@ -19287,7 +19300,7 @@ visual_publish_screen_answer() {
     [ "$by" = "사람" ] || continue
     last=$row
   done <<EOF
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -n "$last" ] || return 1
   last=$(visual_row_screen_verdicts "$last" "$rec" | awk -v s="$scr" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
@@ -19298,8 +19311,8 @@ EOF
 visual_publish_screen_last_verdicts() {
   # visual_publish_screen_last_verdicts — one `<screen id> <판정>` line per
   # screen a person judged in this run, in C-locale order: walking the run's
-  # `중단 답` rows a person wrote to the publish stage's `시각-판정` records in
-  # ledger order, each screen keeps the verdict of the last row that judged it
+  # rows of a person's answers to the publish stage's `시각-판정` records in the
+  # order `visual_person_answer_rows` gives them, each screen keeps the verdict of the last row that judged it
   # (`visual_row_screen_verdicts`). A verdict holds for this run only: the
   # next run asks again.
   local row f rec
@@ -19313,7 +19326,7 @@ visual_publish_screen_last_verdicts() {
     halt_step_has_prefix "$rec" '시각-판정' || continue
     visual_row_screen_verdicts "$row" "$rec"
   done <<EOF | awk '{ id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 } END { for (id in v) print id " " v[id] }' | LC_ALL=C sort
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
 }
 
@@ -19327,7 +19340,7 @@ visual_publish_refused_screens() {
 visual_publish_screen_refusals() {
   # visual_publish_screen_refusals — one `<screen id>\t<중단 기록>\t<선택지>`
   # line per screen of `visual_publish_refused_screens`, naming the answer that
-  # last refused it, in the ledger order of those answers.
+  # last refused it, in the order `visual_person_answer_rows` gives them.
   local row f rec opt id v out=''
   [ -n "${RUN_DIR:-}" ] || return 0
   while IFS= read -r row; do
@@ -19346,7 +19359,7 @@ visual_publish_screen_refusals() {
 $(visual_row_screen_verdicts "$row" "$rec")
 EOS
   done <<EOF
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -z "$out" ] || printf '%s\n' "$out"
 }
@@ -19459,9 +19472,9 @@ visual_publish_standing_refusal() {
   # never the shape of the sidecar: a document-level `**구현 승인**` line left
   # there, void or not, does not widen a refusal to screens it did not name. A
   # row that judges no screen by id — the record lists none and the sidecar has
-  # none — is read whole: its `거부` stands until a later row. A `승인 이월` row
-  # of a `화면별 판정` that approved no screen is passed over: it says nothing
-  # in this run, so it neither refuses nor lifts a refusal.
+  # none — is read whole: its `거부` stands until a later row. A carried approval
+  # lifts no refusal of this run, since its row is read before every answer
+  # given here (`visual_person_answer_rows`).
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
@@ -19489,7 +19502,6 @@ EOS
       elif [ "$opt" = "거부" ]; then
         st='거부'; out="$rec"$'\t'"$opt"
       else
-        case "$row" in '- `승인 이월` | '*'| 선택지=화면별 판정 |'*) continue ;; esac
         st=''; out=''
       fi
     elif halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
@@ -19498,7 +19510,7 @@ EOS
       if [ "$opt" = "발행하지 않음" ]; then st='무효'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     fi
   done <<EOF
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   if [ -z "$st" ] && [ -n "$refs" ]; then
     [ -z "$(visual_publish_unrefused_waiting "${DOC:-}")" ] || return 1
@@ -19531,9 +19543,11 @@ visual_publish_carried_record() {
   # `halt/` (`S2P#chained-<run>.md`) of the earlier run's `시각-판정` record
   # whose person's answer the gate brought into this run,
   # or the copy of an earlier run's approval that a `승인 이월` row of this run names
-  # (`S2P#approved-<run>-v.md`, a row of `판정 부류=시각-판정` and
-  # `결과=들임`) — the last such row's; with a screen, only a record that asked
-  # about it. 1 when there is none.
+  # (`S2P#approved-<run>-v.md`, or `S2P#approved-<run>-v-<n>.md` for an older
+  # record whose approval still held; a row of `판정 부류=시각-판정` and
+  # `결과=들임`) — the last such row's in the order `visual_person_answer_rows`
+  # gives them; with a screen, only a record that asked about it. 1 when there
+  # is none.
   local row f rec best=''
   [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
@@ -19555,7 +19569,7 @@ visual_publish_carried_record() {
     fi
     best=$rec
   done <<EOF
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -n "$best" ] || return 1
   printf '%s' "$best"
@@ -19594,7 +19608,7 @@ visual_record_has_name() {
     f=$(visual_row_value "$row" '출처 기록')
     [ "${f##*/}" != "$2" ] || return 0
   done <<EOF
-$(run_section_rows '중단 답' '승인 이월' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   return 1
 }
@@ -19794,7 +19808,7 @@ visual_publish_redispatch_holds() {
     fi
     # The name is held to the row's own `중단 기록`: its `출처 기록` names an
     # earlier run's record, which may carry the same file name.
-    if [ -z "$( { run_section_rows '중단 답' '승인 이월' 2>/dev/null || true; } \
+    if [ -z "$(visual_person_answer_rows \
                 | RH_NAME="/halt/${latest##*/}" awk '{
                     n = split($0, f, / \| /)
                     for (i = 2; i <= n; i++) if (index(f[i], "중단 기록=") == 1) {

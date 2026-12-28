@@ -769,6 +769,19 @@ av_src RKAVL; rm -f "$FX_RUN_DIR/halt/S2P#1.md"
 detect_case "3c 원본 파일이 없는 승인" RKAVL
 check "3c: 원본 파일이 없는 승인은 이어받지 못한다고 한 줄로 알린다" "$(col "$OUT" 판정)/$(anote "$OUT")" \
   "재킥오프/이전 런 RKAVL 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음"
+# Over a sidecar of per-screen lines each screen's record is asked on its own: a
+# later record that can be brought in does not hide an older one that cannot.
+printf '# 시각 사이드카\n\n### 화면 home\n**화면 승인**: 2026-10-01T00:00:00Z — 화면 입력 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#1.md\n\n### 화면 detail\n**화면 승인**: 2026-10-01T00:00:00Z — 화면 입력 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#3.md\n' \
+  "$Z64" "$Z64" "$Z64" "$Z64" > "$VSC"
+av_src RKAVM
+sed -e 's/S2P#1/S2P#3/' -e 's/^\*\*스텝\*\*:.*$/&\
+**대상 화면**: detail/' "$FX_RUN_DIR/halt/S2P#1.md" > "$FX_RUN_DIR/halt/S2P#3.md"
+fx_row '중단 답' "세그먼트=S2P" "중단 기록=$FX_RUN_DIR/halt/S2P#3.md" "선택지=승인" "답한 주체=사람" "근거=픽스처" \
+  "기록 다이제스트=$(sha "$FX_RUN_DIR/halt/S2P#3.md")"
+rm -f "$FX_RUN_DIR/halt/S2P#1.md"
+detect_case "3c 옛 화면 승인 기록만 없음" RKAVM
+check "3c: 여러 번 나눠 물은 승인은 원본 파일이 없는 기록만 한 줄로 알린다" "$(col "$OUT" 판정)/$(anote "$OUT")" \
+  "재킥오프/이전 런 RKAVM 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음"
 rm -f "$VSC"
 
 # ---------------------------------------------------------------------------
