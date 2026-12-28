@@ -597,6 +597,7 @@ ORCH_TESTS := \
 	scripts/test-gate-chain-equiv.sh \
 	scripts/test-measure-gate-cost.sh \
 	scripts/test-measure-gate-load.sh \
+	scripts/test-measure-run-load.sh \
 	scripts/test-measure-spawn-count.sh \
 	scripts/test-measure-spawn-resume.sh \
 	scripts/test-snapshot.sh \

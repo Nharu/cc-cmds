@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# Self-test for scripts/measure-run-load.sh.
+#
+#   1. counting — on a fake plugin tree whose processes can be counted by hand,
+#      every axis gives that number, and `--compare` gives the ratio, a `-` for
+#      a row the earlier output lacks;
+#   2. dividing — with `--runs 1,2` what the runs share is in the total once
+#      and divided by the number of runs;
+#   3. `--rev` — two commits give two values, and the caller's checkout and
+#      worktree list stay as they were;
+#   4. refusals — an unknown commit, a comparison across event scripts, bad
+#      arguments: exit 2 and no table;
+#   5. a round in which a run did not finish is thrown away and played once
+#      more, and a second time in a row ends without a value;
+#   6. isolation — nothing under the caller's home changes, no command that
+#      reaches outside is called, no process and no scratch directory stays;
+#   7. the repository's own plugin tree plays the short script to the end.
+#
+# The groups share nothing, so they run side by side. Naming groups as arguments
+# (count, divide, rev, again, never, real) runs only those.
+
+set -uo pipefail
+
+script_dir=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$script_dir/.." && pwd)
+MEASURE="$script_dir/measure-run-load.sh"
+FIXTURES="$REPO/tests/fixtures/measure-run-load"
+SHORT="$FIXTURES/short.tsv"
+
+ok()   { printf 'PASS: %s\n' "$1"; }
+bad()  { printf 'FAIL: %s — %s\n' "$1" "${2:-}"; }
+check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got '$2', want '$3'"; fi; }
+# cell <output> <runs> <axis> <column> — one cell of the table.
+cell() { awk -F'\t' -v n="$2" -v a="$3" -v c="$4" '$1 == n && $2 == a { print $c }' "$1"; }
+# factor <output> <runs> — `<what the watched window was multiplied by> <the laps
+# it held>`; a lap of the fake watcher is one heartbeat.
+factor() {
+  sed -n 's/^# 창	//p' "$1" | tr '/' '\n' \
+    | sed -n "s/^ *$2개 프로세스 수 .*×\([0-9.]*\) · 심박 \([0-9]*\)번.*/\1 \2/p"
+}
+# near <name> <got> <fixed part> <per lap> <factor and laps> — got = fixed +
+# per lap × laps × factor, as far as the one printed decimal of the factor can tell.
+near() {
+  if awk -v g="$2" -v f="$3" -v p="$4" -v k="$5" \
+    'BEGIN { split(k, w, " "); p *= w[2]; d = g - f - p * w[1]; if (d < 0) d = -d
+             exit !(g != "" && p > 0 && w[1] > 0 && d <= p * 0.05 + 0.1) }'; then
+    ok "$1"
+  else
+    bad "$1" "got '$2', want $3 + $4 × ($5)"
+  fi
+}
+# show <rc> <standard error> — why a call that should have passed did not.
+show() { [ "$1" = 0 ] || tail -n 20 "$2" >&2; }
+
+# A short name: the real gate writes paths below it into rows of a capped length.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-mrlt.XXXXXX")
+WORK=$(cd "$WORK" && pwd -P)
+trap 'rm -rf "$WORK"' EXIT
+
+# make_tree <dir> — a plugin tree that keeps the few promises the measurer
+# relies on. Apart from builtins it runs only what the numbers below count.
+make_tree() {
+  local t=$1
+  mkdir -p "$t/orchestrator" "$t/hooks" "$t/hostq"
+  cat > "$t/orchestrator/run.sh" <<'EOF'
+binding_set_bytes() { echo fixture; }
+EOF
+  cat > "$t/orchestrator/gate.sh" <<'EOF'
+#!/usr/bin/env bash
+here=${BASH_SOURCE[0]%/*} src=${BASH_SOURCE[0]%/*/*}
+verb=$1; shift
+manifest="" kind="" id=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --manifest) manifest=$2; shift 2 ;;
+    --kind) kind=$2; shift 2 ;;
+    --emit-digest) shift ;;
+    --) shift; break ;;
+    *) shift 2 ;;
+  esac
+done
+while IFS= read -r line; do
+  case "$line" in '**런 id**: '*) id=${line#*: } ;; esac
+done < "$manifest"
+rd="$XDG_STATE_HOME/cc-cmds/run/$id" ledger="${manifest%/*}/docs/pipeline-run/$id.md"
+H=0000000000000000000000000000000000000000000000000000000000000000
+case "$verb.$kind" in
+  snapshot.)
+    case "$here" in
+      "$rd"/*) cat /dev/null; cat /dev/null ;;
+      *)
+        if [ -e "$src/fail-once" ]; then rm "$src/fail-once"; exit 1; fi
+        mkdir -p "$rd/plugin"
+        cp -R "$src" "$rd/plugin/cc-cmds"
+        printf 'plugin-dir\t%s\n' "$rd/plugin/cc-cmds" > "$rd/plugin-pin"
+        printf -- '- `런 시작` | x\n' >> "$ledger" ;;
+    esac
+    if [ -e "$src/load-set" ]; then echo ': loaded' > "$rd/set.sh"; . "$rd/set.sh"; fi
+    echo "$H"; exit 0 ;;
+  exec.)
+    # The first digest of a stage is stale, as after another writer's row.
+    [ -e "$rd/stale" ] || { : > "$rd/stale"; exit 4; }
+    if [ -e "$src/calls-to" ]; then read -r calls < "$src/calls-to"; echo "$id" >> "$calls"; fi
+    ( : )
+    cat /dev/null
+    [ ! -e "$src/one-more" ] || cat /dev/null
+    "$@" ;;
+  act.router-shift)
+    "$CC_CLAUDE_BIN" -p shift > /dev/null
+    printf -- '- `교대 기동` | x\n' >> "$ledger" ;;
+  act.segment)
+    ( : )
+    cat /dev/null
+    case "$id" in *02) [ ! -e "$src/drop-row" ] || kind="" ;; esac
+    [ -z "$kind" ] || printf -- '- `자율 승인` | kind=segment | 결정=act\n' >> "$ledger" ;;
+  *) exit 2 ;;
+esac
+echo "[gate-digest] H=$H actor=fixture" >&2
+EOF
+  cat > "$t/hooks/gate-pretool.sh" <<'EOF'
+#!/usr/bin/env bash
+cat > /dev/null
+echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'
+EOF
+  cat > "$t/orchestrator/fleet.sh" <<'EOF'
+#!/usr/bin/env bash
+cat /dev/null
+case "$1" in
+  dispatch) bash "${0%/*}/successor.sh" scan ;;
+  sensor) launchctl list; gh api rate_limit 2> /dev/null || : ;;
+esac
+EOF
+  cat > "$t/orchestrator/successor.sh" <<'EOF'
+#!/usr/bin/env bash
+i=0; while [ "$i" -lt 30000 ]; do i=$((i + 1)); done
+cat /dev/null
+EOF
+  # A lap does its work a second away from the beat that opens and closes the
+  # measurer's window, and the first run's next beat waits for the observer to
+  # have done its share of this one, so that no lap spills into another however
+  # slow the host is.
+  cat > "$t/orchestrator/watch.sh" <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do case "$1" in --run-dir) rd=$2 ;; esac; shift 2; done
+mkfifo "$rd/watch.fifo"; exec 9<> "$rd/watch.fifo"
+python3 "${0%/*}/observer.py" start
+n=0
+while :; do
+  # Appended, so that a beat is one change of the file and not two.
+  n=$((n + 1)); echo "$n" >> "$rd/watch.heartbeat"
+  read -r -t 1 _ <&9
+  cat /dev/null; cat /dev/null; cat /dev/null
+  while read -r -t 1 _ <&9
+    seen=$n
+    case "$rd" in *01) seen=""; [ ! -e "$rd/watch.done" ] || read -r seen < "$rd/watch.done" ;; esac
+    [ "$seen" != "$n" ]
+  do :; done
+done
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$t/orchestrator/checks.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$t/orchestrator/feed.sh"
+  cat > "$t/orchestrator/observer.py" <<'EOF'
+import glob, os, signal, subprocess, sys, time
+state = os.environ["XDG_STATE_HOME"] + "/cc-cmds"
+home, pidfile = state + "/observer", state + "/observer/observer.pid"
+
+
+def beat():
+    """(the first run's directory, the number of its last beat)"""
+    for path in sorted(glob.glob(state + "/run/*01/watch.heartbeat")):
+        with open(path) as f:
+            return os.path.dirname(path), (f.read().split() or [""])[-1]
+    return "", ""
+
+
+if sys.argv[1] == "start":
+    os.makedirs(home, exist_ok=True)
+    try:
+        os.mkdir(home + "/lock")
+        subprocess.Popen([sys.executable, __file__, "serve"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except FileExistsError:
+        pass
+    while not os.path.exists(pidfile):
+        time.sleep(0.05)
+elif sys.argv[1] == "serve":
+    with open(pidfile + ".tmp", "w") as f:
+        f.write("%d\n" % os.getpid())
+    os.rename(pidfile + ".tmp", pidfile)
+    env, last = dict(os.environ, CC_OBSERVER_PID=str(os.getpid())), ""
+    while os.path.isdir(home):
+        time.sleep(0.05)
+        run, now = beat()
+        if now and now != last:
+            last = now
+            time.sleep(0.8)
+            for _ in range(2):
+                subprocess.run(["cat", "/dev/null"], env=env)
+            with open(run + "/watch.tmp", "w") as f:
+                f.write(now + "\n")
+            os.rename(run + "/watch.tmp", run + "/watch.done")
+elif os.path.exists(pidfile):
+    with open(pidfile) as f:
+        os.kill(int(f.read()), signal.SIGKILL)
+    os.unlink(pidfile)
+    os.rmdir(home + "/lock")
+EOF
+  cat > "$t/hostq/hostq.sh" <<'EOF'
+#!/usr/bin/env bash
+lease="$CC_HOSTQ_DIR/lease"
+case "$1" in
+  acquire) echo held > "$lease" ;;
+  release) echo free > "$lease" ;;
+  run)
+    while [ "$1" != -- ]; do shift; done; shift
+    mkfifo "$CC_HOSTQ_DIR/$$"; exec 9<> "$CC_HOSTQ_DIR/$$"
+    while read -r held < "$lease"; [ "$held" = held ]; do read -r -t 1 _ <&9; done
+    "$@" ;;
+esac
+EOF
+}
+
+# measure <name> <argument…> — one call with a scratch home of its own.
+measure() {
+  local d="$WORK/$1"; shift
+  mkdir -p "$d/tmp"
+  TMPDIR="$d/tmp" bash "$MEASURE" --script "$SHORT" "$@" > "$d/out" 2> "$d/err"
+}
+
+# ---------------------------------------------------------------------------
+# 1. counting, 6. isolation
+# ---------------------------------------------------------------------------
+group_count() {
+  local d="$WORK/count" k rc before n
+  mkdir -p "$d/trap" "$d/home/.local/state/cc-cmds/run/20000101-00000001" "$d/home/.claude-x" "$d/tmp"
+  make_tree "$d/tree"; echo "$d/calls" > "$d/tree/calls-to"
+  echo kept > "$d/home/.local/state/cc-cmds/run/20000101-00000001/state"
+  echo kept > "$d/home/.claude-x/settings.json"
+  for n in gh launchctl osascript terminal-notifier security curl; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s/outside"\nexit 1\n' "$n" "$d" > "$d/trap/$n"
+  done
+  chmod +x "$d/trap"/*
+  # An earlier output: the hook at 8 processes, and no row for `act`.
+  { printf '# 대본 sha256\t%s\n' "$(shasum -a 256 < "$SHORT" | cut -d' ' -f1)"
+    printf '1\t훅\t8\t8\t10\t10\n'; } > "$d/earlier.tsv"
+  before=$(cd "$d/home" && find . | sort; cd "$d/home" && find . -type f -exec cksum {} + | sort)
+  env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$d/home" PATH="$d/trap:$PATH" TMPDIR="$d/tmp" \
+    bash "$MEASURE" "$d/tree" --script "$SHORT" --compare "$d/earlier.tsv" > "$d/out" 2> "$d/err"
+  rc=$?
+  check "계수 — 종료 0" "$rc" 0
+  show "$rc" "$d/err"
+  # Two Bash calls: the shell and the `cat` that drains the payload, each time.
+  check "계수 — 훅" "$(cell "$d/out" 1 훅 3)" 4
+  # The copying call: shell, mkdir, cp. The stale call: shell. Two calls that
+  # pass: shell, subshell, cat.
+  check "계수 — 게이트 exec" "$(cell "$d/out" 1 '게이트 exec' 3)" 10
+  check "계수 — act" "$(cell "$d/out" 1 act 3)" 3
+  # Three readings of the shell and two `cat`s: the shift's, the stage's first
+  # and the one after the stale call.
+  check "계수 — snapshot" "$(cell "$d/out" 1 snapshot 3)" 9
+  check "계수 — 교대" "$(cell "$d/out" 1 교대 3)" 2
+  # The dispatch: shell, cat. The sensor: shell, cat, launchctl, gh.
+  check "계수 — 파견은 스캔을 뺀 값" "$(cell "$d/out" 1 파견 3)" 6
+  check "계수 — 스캔" "$(cell "$d/out" 1 스캔 3)" 2
+  check "계수 — 대기는 한 번 재어 횟수를 곱한 값" "$(cell "$d/out" 1 대기 3)" 4
+  check "계수 — 미분류" "$(cell "$d/out" 1 미분류 3)" 0
+  # Two rounds of two counted calls. Any more were made while the run was
+  # watched, and the figures above do not hold them.
+  n=$(wc -l < "$d/calls")
+  check "계수 — 감시하는 동안에도 런의 사건이 이어진다" "$([ "$n" -ge 8 ] && echo 예 || echo "$n")" 예
+  # The window is as long as the script says however often the heart beats.
+  check "계수 — 창은 대본의 길이보다 짧지 않다" \
+    "$(factor "$d/out" 1 | awk '{ print ($1 > 0 && $1 <= 720 && $2 >= 2) }')" 1
+  k=$(factor "$d/out" 1)
+  # Once: three shells, mkfifo, the observer's start. Every lap: three `cat`s.
+  near "계수 — 감시는 시작 비용 한 번과 바퀴 비용" "$(cell "$d/out" 1 감시 3)" 5 3 "$k"
+  near "계수 — 공용 데몬" "$(cell "$d/out" 1 '공용 데몬' 3)" 0 2 "$k"
+  near "계수 — 합계는 모든 축의 합" "$(cell "$d/out" 1 합계 3)" 45 5 "$k"
+  check "계수 — 머리의 사본 비용" "$(grep -c '^# 사본 비용	1개 프로세스 3 · CPU ' "$d/out")" 1
+  check "계수 — 떨어진 프로세스 없음" "$(sed -n 's/^# 떨어진 프로세스	//p' "$d/out")" "1개 0"
+  check "계수 — 적재 경로는 원본" "$(sed -n 's/^# 적재 경로	//p' "$d/out")" 원본
+  check "계수 — CPU 가 0 인 축은 미분류뿐" \
+    "$(awk -F'\t' '$1 == 1 && $5 <= 0 { printf "%s ", $2 }' "$d/out")" "미분류 "
+  check "견주기 — 비율" "$(cell "$d/out" 1 훅 7)" 0.500
+  check "견주기 — 상대 파일에 없는 행" "$(cell "$d/out" 1 act 7)$(cell "$d/out" 1 act 8)" "--"
+
+  check "격리 — 부른 쪽 홈이 그대로다" \
+    "$(cd "$d/home" && find . | sort; cd "$d/home" && find . -type f -exec cksum {} + | sort)" "$before"
+  check "격리 — 밖에 닿는 명령을 부르지 않는다" "$(cat "$d/outside" 2>/dev/null)" ""
+  check "격리 — 작업 디렉터리가 남지 않는다" "$(ls -A "$d/tmp")" ""
+  # shellcheck disable=SC2009 # the whole command line is what is searched
+  check "격리 — 프로세스가 남지 않는다" "$(ps -axo command= | grep -F "$d/tmp/" | grep -vF 'grep -F')" ""
+}
+
+# ---------------------------------------------------------------------------
+# 2. dividing
+# ---------------------------------------------------------------------------
+group_divide() {
+  local d="$WORK/divide" rc a
+  make_tree "$d/tree"
+  measure divide "$d/tree" --runs 1,2; rc=$?
+  check "나눗셈 — 종료 0" "$rc" 0
+  show "$rc" "$d/err"
+  check "나눗셈 — 비교가 없으면 여섯 칸" "$(awk -F'\t' '$1 == 1 { print NF }' "$d/out" | sort -u)" 6
+  for a in 파견 스캔; do
+    check "나눗셈 — $a 총합은 런 수와 무관하다" "$(cell "$d/out" 2 "$a" 3)" "$(cell "$d/out" 1 "$a" 3)"
+  done
+  check "나눗셈 — 파견 런당 값은 절반" "$(cell "$d/out" 2 파견 4)" 3
+  near "나눗셈 — 공용 데몬은 하나" "$(cell "$d/out" 2 '공용 데몬' 3)" 0 2 "$(factor "$d/out" 2)"
+  near "나눗셈 — 공용 데몬 런당 값은 절반" "$(cell "$d/out" 2 '공용 데몬' 4)" 0 1 "$(factor "$d/out" 2)"
+  check "나눗셈 — 런마다 드는 축은 총합이 두 배" "$(cell "$d/out" 2 훅 3)" 8
+  check "나눗셈 — 런마다 드는 축은 런당 값이 같다" "$(cell "$d/out" 2 훅 4)" "$(cell "$d/out" 1 훅 4)"
+}
+
+# ---------------------------------------------------------------------------
+# 3. --rev, 4. refusals
+# ---------------------------------------------------------------------------
+group_rev() {
+  local d="$WORK/rev" r="$WORK/rev/repo" before a b rc
+  mkdir -p "$r/scripts" "$r/tests/fixtures" "$d/tmp1" "$d/tmp2"
+  cp "$script_dir/measure-run-load.sh" "$script_dir/measure-run-load.py" "$r/scripts/"
+  cp -R "$FIXTURES" "$r/tests/fixtures/"
+  make_tree "$r/plugins/cc-cmds"
+  ( cd "$r" && git init -q . && git config user.email test@example.invalid && git config user.name test \
+    && git add -A && git commit -qm one \
+    && touch plugins/cc-cmds/one-more plugins/cc-cmds/load-set && git add -A && git commit -qm two \
+    && echo open > untracked ) > /dev/null 2>&1
+  before=$(cd "$r" && git status --porcelain && git worktree list && git rev-parse HEAD)
+  ( cd "$r" && TMPDIR="$d/tmp1" bash scripts/measure-run-load.sh --rev HEAD~1 --script tests/fixtures/measure-run-load/short.tsv ) \
+    > "$d/1.out" 2> "$d/1.err" &
+  a=$!
+  ( cd "$r" && TMPDIR="$d/tmp2" bash scripts/measure-run-load.sh --rev HEAD --script tests/fixtures/measure-run-load/short.tsv ) \
+    > "$d/2.out" 2> "$d/2.err" &
+  b=$!
+  wait "$a"; rc=$?; check "--rev — 앞 커밋 종료 0" "$rc" 0; show "$rc" "$d/1.err"
+  wait "$b"; rc=$?; check "--rev — 뒤 커밋 종료 0" "$rc" 0; show "$rc" "$d/2.err"
+  check "--rev — 앞 커밋의 값" "$(cell "$d/1.out" 1 '게이트 exec' 3)" 10
+  check "--rev — 뒤 커밋의 값" "$(cell "$d/2.out" 1 '게이트 exec' 3)" 12
+  check "--rev — 머리의 커밋" "$(sed -n 's/^# 커밋	//p' "$d/1.out")" "$(cd "$r" && git rev-parse HEAD~1)"
+  check "--rev — 사본이 적재 세트를 읽으면 그렇게 적는다" "$(sed -n 's/^# 적재 경로	//p' "$d/2.out")" 세트
+  check "--rev — 부른 쪽 레포가 그대로다" \
+    "$(cd "$r" && git status --porcelain && git worktree list && git rev-parse HEAD)" "$before"
+
+  measure refuse --rev no-such-commit; check "거절 — 없는 커밋은 종료 2" "$?" 2
+  printf '# 대본 sha256\t%064d\n1\t훅\t8\t8\t10\t10\n' 0 > "$d/other.tsv"
+  measure refuse "$r/plugins/cc-cmds" --compare "$d/other.tsv"; check "거절 — 대본이 다른 비교는 종료 2" "$?" 2
+  check "거절 — 대본이 다르다고 적는다" "$(grep -c '대본이 다릅니다' "$WORK/refuse/err")" 1
+  check "거절 — 표를 내지 않는다" "$(cat "$WORK/refuse/out")" ""
+  measure refuse "$r/plugins/cc-cmds" --rev HEAD; check "거절 — 트리와 --rev 를 함께 쓰면 종료 2" "$?" 2
+  measure refuse "$r/plugins/cc-cmds" --runs 0; check "거절 — --runs 0 은 종료 2" "$?" 2
+  printf 'Bash\t1\t런\t-\n' > "$d/part.tsv"
+  measure refuse "$r/plugins/cc-cmds" --script "$d/part.tsv"; check "거절 — 사건이 빠진 대본은 종료 2" "$?" 2
+}
+
+# ---------------------------------------------------------------------------
+# 5. rounds that do not stand
+# ---------------------------------------------------------------------------
+group_again() {
+  local d="$WORK/again" rc
+  make_tree "$d/tree"; : > "$d/tree/fail-once"
+  measure again "$d/tree"; rc=$?
+  check "버린 회차 — 다시 돌아 종료 0" "$rc" 0
+  show "$rc" "$d/err"
+  check "버린 회차 — 머리에 수를 적는다" "$(sed -n 's/^# 버린 회차	//p' "$d/out")" 1
+  check "버린 회차 — 값은 온전한 회차의 것" "$(cell "$d/out" 1 '게이트 exec' 3)" 10
+}
+group_never() {
+  local d="$WORK/never"
+  make_tree "$d/tree"; : > "$d/tree/drop-row"
+  measure never "$d/tree" --runs 2; check "거듭 어긋난 회차 — 종료 1" "$?" 1
+  check "거듭 어긋난 회차 — 값을 내지 않는다" "$(cat "$d/out")" ""
+  check "거듭 어긋난 회차 — 까닭을 두 번 적는다" "$(grep -c '마친 런이 1개로 2개와 다릅니다' "$d/err")" 2
+  check "거듭 어긋난 회차 — 작업 디렉터리가 남지 않는다" "$(ls -A "$d/tmp")" ""
+}
+
+# ---------------------------------------------------------------------------
+# 7. the repository's own tree
+# ---------------------------------------------------------------------------
+group_real() {
+  local d="$WORK/r" rc
+  mkdir "$d"
+  TMPDIR="$d" bash "$MEASURE" --script "$SHORT" > "$d/out" 2> "$d/err"; rc=$?
+  check "실제 트리 — 종료 0" "$rc" 0
+  show "$rc" "$d/err"
+  check "실제 트리 — 열 축과 미분류, 합계" "$(awk -F'\t' '$1 == 1 { printf "%s/", $2 }' "$d/out")" \
+    "훅/게이트 exec/act/snapshot/교대/감시/파견/스캔/대기/공용 데몬/미분류/합계/"
+  check "실제 트리 — 사본 게이트를 지났다" "$(grep -cE '^# 적재 경로	(세트|원본)$' "$d/out")" 1
+  check "실제 트리 — 사본을 만든 비용이 있다" "$(grep -cE '^# 사본 비용	1개 프로세스 [1-9]' "$d/out")" 1
+}
+
+GROUPS_ALL="${*:-count divide rev again never real}"
+for g in $GROUPS_ALL; do "group_$g" > "$WORK/$g.result" & done
+wait
+for g in $GROUPS_ALL; do cat "$WORK/$g.result"; done > "$WORK/result"
+grep '^PASS: ' "$WORK/result"
+grep -v '^PASS: ' "$WORK/result" >&2
+passed=$(grep -c '^PASS: ' "$WORK/result"); failed=$(grep -c '^FAIL: ' "$WORK/result")
+# A group that died before its first check would otherwise pass unseen.
+for g in $GROUPS_ALL; do
+  [ -s "$WORK/$g.result" ] || { printf 'FAIL: %s 묶음이 아무것도 내지 않았다\n' "$g" >&2; failed=$((failed + 1)); }
+done
+printf 'test-measure-run-load: %d passed, %d failed\n' "$passed" "$failed"
+[ "$failed" = 0 ] || exit 1
