@@ -5,6 +5,34 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.104.3] - 2026-12-29
+
+앞 런에서 화면을 승인한 답이 있는데도 무인 화면 생성이 「승인이 없다」고 알리며 다시 생성을 묻던 문제를 고칩니다. 이제 생성 단계는 사이드카와 이어받을 수 있는 앞 런의 답을 함께 읽어 승인이 서 있는지 말하고, 승인이 없는 화면은 묻지 않고 다시 만듭니다. 화면을 다시 만들 때는 사람이 앞서 남긴 수정 요청을 새 화면의 입력으로 넣습니다.
+
+무인 런이 실패한 CI 를 재실행하기 전에 워크플로 파일을 읽는 판정이, 스텝 `run` 블록 본문에 든 `environment` 글자를 더는 배포로 보지 않습니다. 대신 GitHub 배포 API 를 부르는 글자가 보이는 줄은 `environment` 가 있든 없든 사람에게 넘깁니다. 라벨 부착 전의 판정도 똑같이 바뀝니다.
+
+### Added
+
+- **`visual-check.sh approval-standing`** — 발행된 화면에 사람의 승인이 서 있는지를 사이드카, 이 런의 답, 이어받는 앞 런의 답에서 읽어 판정 한 줄과 근거를 냅니다. 새 화면에 넣을 앞선 수정 요청도 함께 냅니다. 아무것도 쓰지 않습니다.
+- **이어받은 수정 요청** — 무인 화면 생성과, 디자인 시스템 승인 뒤의 처음부터 다시 생성이 앞선 수정 요청을 사이드카의 `### 이어받은 수정 요청` 블록에 적고 화면 저자와 검토자에게 줍니다. 넣지 못한 요청은 까닭과 함께 알립니다. 캔버스를 옮긴 뒤 화면까지 바뀌어 지금 시안의 답인지 가릴 수 없는 요청도 여기에 듭니다.
+
+### Changed
+
+- **다시 생성을 묻는 조건** — 승인이 없거나 무효인 발행 화면은 묻지 않고 다시 생성합니다. 승인이 있거나 읽지 못했을 때만 멈추고, 질문은 어느 화면의 어떤 승인이 걸려 있는지와 고르면 그 승인이 어떻게 되는지를 적습니다.
+- **재사용 불가의 까닭** — `visual-check.sh reuse` 가 설계 문서의 구속 문면에서 바뀐 줄을 함께 보여 줍니다.
+
+- **배포 API 를 부르는 글자** — 주석이 아닌 줄에 `/deployments`, `deployments_url`, `createDeployment`, `create_deployment`, `.Deployment.Create` 가 있으면 재실행과 라벨 부착을 멈춥니다. 배포 목록을 읽기만 하는 호출이나 `k8s/deployments/` 같은 경로도 멈출 수 있습니다.
+- **다른 워크플로를 시작하는 메서드** — `createWorkflowDispatch`, `createDispatchEvent`, `create_dispatch`, `create_repository_dispatch`, `dispatch_event`, `.dispatch(`, 메서드로 부른 `workflow_dispatch` 도 `/dispatches` 와 같이 멈춥니다.
+
+### Fixed
+
+- **옛 시안의 답** — 다음 런이 지금 캔버스와 다른 옛 시안에 대한 화면 판정 답을 이어받지 않습니다. 건너뛴 답은 경고 한 줄로 알립니다.
+- **이월 안내** — 답이 다음 런으로 넘어갈 때의 안내가, 그 전에 시안이 새로 만들어지면 화면 판정을 다시 묻는다고 적습니다.
+
+- **`run` 본문의 `environment` 줄** — heredoc 으로 쓰는 JSON 의 `"environment": "dev"` 나 `echo "environment: dev"` 같은 줄 때문에 재실행이 `재실행배포트리거` 로 멈추지 않습니다. 잡과 스텝의 `environment` 키, 한 줄 `run:`, `with` 의 블록 본문, 워크플로 파일 경로가 함께 있는 줄은 지금처럼 멈춥니다.
+- **배포 API 호출** — `gh api repos/<소유자>/<레포>/deployments -f environment=prod` 처럼 `environment:` 꼴이 없어 지나가던 호출을 막습니다.
+- **문자열 안의 ` #` 뒤에 있는 호출** — `DESC="PR #1"; gh api …/deployments` 처럼 문자열 안에 ` #` 이 있으면 그 뒤를 주석으로 읽어 호출을 놓치던 것을 고쳤습니다. 뒤에 따옴표가 있는 ` #` 은 주석으로 보지 않으므로, 따옴표와 호출 글자가 함께 든 꼬리 주석도 멈출 수 있습니다.
+
 ## [3.104.2] - 2026-12-28
 
 무인 시각 발행이 읽을 수 있는 캔버스 코멘트는 사람이 Claude 에게 보낸 것뿐인데, 답을 고르는 화면은 그 사실을 알리지 않았고 보내지 않은 코멘트만 있는 옛 캔버스를 「코멘트 없음」으로 적었습니다. 이제 수정을 요청하는 선택지마다 보낸 코멘트만 읽는다고 알리고, 읽은 코멘트가 없으면 「보낸 것 없음」으로 적어 다음 수정에서 다시 읽습니다.
