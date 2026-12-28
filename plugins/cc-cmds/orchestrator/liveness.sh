@@ -957,6 +957,53 @@ CC_CI_WAIT_CAP_SECONDS=14400
 # A constant, never read from the environment: the wait is what keeps the same
 # shift from confirming again seconds later.
 CC_CI_RERUN_RECHECK_SECONDS=120
+# The longest the job budget holds one segment push: past it the push leaves
+# with no room for its jobs. `cc_ci_wait_clock` leaves out no more than this per
+# hold, so a hold whose closing row is missing cannot push a wait limit back for
+# ever. A constant, never read from the environment.
+CC_CI_PUSH_HOLD_CAP_SECONDS=3600
+
+cc_ci_push_hold_seconds() {
+  # cc_ci_push_hold_seconds <ledger> <segment> <from epoch> <to epoch> — the
+  # seconds between the two times the job budget held that segment's push. A hold
+  # runs from the `보류 시작` of a `push 보류` row reading `상태=시작` to the `관측`
+  # of the `해제` row after it, or to <to> while none follows, and counts at most
+  # CC_CI_PUSH_HOLD_CAP_SECONDS. A `시작` row met while another hold is open ends
+  # that one, so no second is counted twice. Rows pair by segment, not by head:
+  # a commit made during a hold does not end it.
+  local ledger="$1" seg="$2" from="$3" to="$4" s e a b sum=0 tab
+  [ -n "$ledger" ] && [ -f "$ledger" ] || { printf '0'; return 0; }
+  tab=$(printf '\t')
+  while IFS="$tab" read -r s e; do
+    [ -n "$s" ] || continue
+    a=$(cc_iso_to_epoch "$s")
+    [ -n "$a" ] || continue
+    if [ "$e" = "-" ]; then b=$to; else b=$(cc_iso_to_epoch "$e"); fi
+    [ -n "$b" ] || b=$to
+    [ $((b - a)) -le "$CC_CI_PUSH_HOLD_CAP_SECONDS" ] || b=$((a + CC_CI_PUSH_HOLD_CAP_SECONDS))
+    [ "$a" -ge "$from" ] || a=$from
+    [ "$b" -le "$to" ] || b=$to
+    [ "$b" -le "$a" ] || sum=$((sum + b - a))
+  done <<EOF
+$(LC_ALL=C awk -F'|' -v seg="$seg" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function val(n,   i, f) {
+      for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, n "=") == 1) return substr(f, length(n) + 2) }
+      return ""
+    }
+    /^- `push 보류` / {
+      if (val("세그먼트") != seg) next
+      st = val("상태")
+      if (st == "시작") {
+        if (open != "") print open "\t" val("보류 시작")
+        open = val("보류 시작")
+      } else if (st == "해제" && open != "") { print open "\t" val("관측"); open = "" }
+    }
+    END { if (open != "") print open "\t-" }
+  ' "$ledger" 2>/dev/null || true)
+EOF
+  printf '%s' "$sum"
+}
 
 cc_ci_segment_row_field() {
   # cc_ci_segment_row_field <ledger> <segment> <key> — <key> of the segment's
@@ -1018,8 +1065,15 @@ cc_ci_wait_clock() {
   # written row cannot make the cap disappear. The commit time is read with
   # `format-local` under `TZ=UTC`: `cc_iso_to_epoch` drops any offset, and a
   # `%cI` of `+09:00` would shift the clock by nine hours.
+  #
+  # THE TIME THE JOB BUDGET HELD THE PUSH IS ADDED LAST, whichever source set the
+  # clock: the seconds `cc_ci_push_hold_seconds` counts between the clock and
+  # now. No check can run for a head that has not been pushed, so a hold spends
+  # neither the stall limit nor the absolute cap; both start from this clock, so
+  # one addition moves both. The evidence line stays the row the clock was read
+  # from.
   local run_dir="$1" ledger="$2" seg="$3" sha="$4" g="${5:-0}" wt="$6" r ob
-  local res="" tab t ln ep bep="" best="" bestln="" cur
+  local res="" tab t ln ep bep="" best="" bestln="" cur held
   [ -n "$seg" ] && [ -n "$sha" ] || return 0
   tab=$(printf '\t')
   r=$(cc_ci_records "$run_dir" "$ledger" "$seg" \
@@ -1080,6 +1134,11 @@ EOF
     if [ -n "$bep" ]; then
       cur=$(cc_iso_to_epoch "${res%%"$tab"*}")
       if [ -z "$cur" ] || [ "$bep" -gt "$cur" ]; then res="$best$tab$bestln"; fi
+    fi
+    if LC_ALL=C grep -qF -e '- `push 보류` ' "$ledger" 2>/dev/null; then
+      cur=$(cc_iso_to_epoch "${res%%"$tab"*}")
+      held=$(cc_ci_push_hold_seconds "$ledger" "$seg" "$cur" "$(date -u +%s)")
+      [ "$held" -eq 0 ] || res="$(cc_epoch_to_iso $((cur + held)))$tab${res#*"$tab"}"
     fi
   fi
   printf '%s' "$res"
