@@ -14,10 +14,14 @@
 #      more, and a second time in a row ends without a value;
 #   6. isolation — nothing under the caller's home changes, no command that
 #      reaches outside is called, no process and no scratch directory stays;
-#   7. the repository's own plugin tree plays the short script to the end.
+#   7. the repository's own plugin tree plays the short script to the end;
+#   8. sampling — where every call of an event costs the same, playing some of
+#      them gives the figures of playing all;
+#   9. a call cut after its first round is taken up by the same call and by no
+#      other, and nothing is left to take up once the table is out.
 #
 # The groups share nothing, so they run side by side. Naming groups as arguments
-# (count, divide, rev, again, never, real) runs only those.
+# (count, divide, rev, again, never, real, sample, resume) runs only those.
 
 set -uo pipefail
 
@@ -125,6 +129,12 @@ EOF
   cat > "$t/orchestrator/fleet.sh" <<'EOF'
 #!/usr/bin/env bash
 cat /dev/null
+src=${0%/*/*}
+if [ -e "$src/ticks-to" ]; then
+  read -r ticks < "$src/ticks-to"; echo "$*" >> "$ticks"
+  # The first tick of a lane, and the first sensor's, finds nothing to reuse.
+  [ -e "$FLEET_PACE_ROOT/warm.$*" ] || { : > "$FLEET_PACE_ROOT/warm.$*"; cat /dev/null; cat /dev/null; }
+fi
 case "$1" in
   dispatch) bash "${0%/*}/successor.sh" scan ;;
   sensor) launchctl list; gh api rate_limit 2> /dev/null || : ;;
@@ -350,6 +360,21 @@ group_rev() {
   measure refuse "$r/plugins/cc-cmds" --runs 0; check "거절 — --runs 0 은 종료 2" "$?" 2
   printf 'Bash\t1\t런\t-\n' > "$d/part.tsv"
   measure refuse "$r/plugins/cc-cmds" --script "$d/part.tsv"; check "거절 — 사건이 빠진 대본은 종료 2" "$?" 2
+  # <what is wrong> <event> <times> <argument>, the other events as they are.
+  while read -r what name count arg; do
+    awk -F'\t' -v OFS='\t' -v n="${name//_/ }" -v c="$count" -v a="$arg" \
+      '$1 == n { $2 = c; $4 = a } $1 == "교대" { $2 = 2 } { print }' "$SHORT" > "$d/bad.tsv"
+    measure refuse "$r/plugins/cc-cmds" --script "$d/bad.tsv"
+    check "거절 — ${what//_/ } 대본은 종료 2" "$?" 2
+  done <<'EOF'
+샘플_수가_0_인 Bash 4 0
+샘플_수가_횟수보다_큰 Bash 4 5
+샘플_수가_없는 Bash 4 -
+샘플이_교대_구간보다_적은 Bash 4 1
+횟수가_0_인데_샘플이_있는 센서_틱 0 55/1
+첫_틱만_부르는 파견_틱 4 1/1
+부를_수가_횟수보다_큰 센서_틱 4 55/5
+EOF
 }
 
 # ---------------------------------------------------------------------------
@@ -388,7 +413,89 @@ group_real() {
   check "실제 트리 — 사본을 만든 비용이 있다" "$(grep -cE '^# 사본 비용	1개 프로세스 [1-9]' "$d/out")" 1
 }
 
-GROUPS_ALL="${*:-count divide rev again never real}"
+# ---------------------------------------------------------------------------
+# 8. sampling
+# ---------------------------------------------------------------------------
+group_sample() {
+  local d="$WORK/sample" k a rc
+  mkdir -p "$d"
+  for k in all some; do
+    make_tree "$d/tree.$k"; echo "$d/ticks.$k" > "$d/tree.$k/ticks-to"
+  done
+  # <Bash> <dispatch> <sensor>: how many calls of each are played.
+  script() { printf 'Bash\t6\t런\t%s\n원장 행\t2\t런\t12\n교대\t2\t런\t-\n큐 대기\t1\t런\t3\n흐른 시간\t1\t런\t1/5\n파견 틱\t5\t호스트\t2/%s\n센서 틱\t7\t호스트\t55/%s\n' "$@"; }
+  script 6 5 7 > "$d/all.tsv"
+  script 2 3 3 > "$d/some.tsv"
+  measure sample-all "$d/tree.all" --script "$d/all.tsv" & a=$!
+  measure sample-some "$d/tree.some" --script "$d/some.tsv"; rc=$?
+  check "샘플 — 종료 0" "$rc" 0; show "$rc" "$WORK/sample-some/err"
+  wait "$a"; rc=$?
+  check "샘플 — 전부 부른 쪽 종료 0" "$rc" 0; show "$rc" "$WORK/sample-all/err"
+  # The copying call and one stale call, then six that pass.
+  check "샘플 — 거절된 호출과 첫 호출은 곱하지 않는다" "$(cell "$WORK/sample-some/out" 1 '게이트 exec' 3)" 22
+  # Ten dispatches and seven sensors, and two more processes on the first of
+  # each lane and of the sensor.
+  check "샘플 — 첫 틱은 한 번만 센다" "$(cell "$WORK/sample-some/out" 1 파견 3)" 54
+  for k in 훅 '게이트 exec' act snapshot 교대 파견 스캔 대기; do
+    check "샘플 — $k 값이 전부 부른 값과 같다" \
+      "$(cell "$WORK/sample-some/out" 1 "$k" 3)" "$(cell "$WORK/sample-all/out" 1 "$k" 3)"
+  done
+  check "샘플 — 틱을 그만큼 덜 부른다" "$(wc -l < "$d/ticks.some" | tr -d ' ')/$(wc -l < "$d/ticks.all" | tr -d ' ')" 18/34
+  check "샘플 — 머리에 부른 수와 횟수를 적는다" "$(sed -n 's/^# 샘플	//p' "$WORK/sample-some/out")" \
+    "런마다 Bash 2/6 · 레인마다 파견 틱 3/5 · 센서 틱 3/7"
+}
+
+# ---------------------------------------------------------------------------
+# 9. taking up a cut call
+# ---------------------------------------------------------------------------
+group_resume() {
+  local d="$WORK/resume" m p i a b c
+  m="$d/other/scripts"
+  mkdir -p "$d/tmp" "$m" "$d/other/tests/fixtures"
+  make_tree "$d/tree"
+  cp "$script_dir/measure-run-load.sh" "$script_dir/measure-run-load.py" "$m/"
+  cp -R "$FIXTURES" "$d/other/tests/fixtures/"
+  echo '# another tool' >> "$m/measure-run-load.py"
+  { cat "$SHORT"; echo '# another script'; } > "$d/other.tsv"
+  # call <name> <tool directory> <event script>
+  call() { TMPDIR="$d/tmp" bash "$2/measure-run-load.sh" "$d/tree" --script "$3" > "$d/$1.out" 2> "$d/$1.err"; }
+  taken() { sed -n 's/^# 이어받은 회차	//p' "$d/$1.out"; }
+
+  TMPDIR="$d/tmp" bash "$MEASURE" "$d/tree" --script "$SHORT" > "$d/cut.out" 2> "$d/cut.err" &
+  p=$!
+  # A call that ends by itself ends the wait too, and fails the check below.
+  while kill -0 "$p" 2> /dev/null && ! ls "$d/tmp"/cc-mrl-kept.*/1.count.1.json > /dev/null 2>&1; do sleep 0.1; done
+  kill -TERM "$p"; wait "$p"
+  check "이어받기 — 끊긴 호출은 종료 143" "$?" 143
+  check "이어받기 — 끊긴 호출은 표를 내지 않는다" "$(cat "$d/cut.out")" ""
+  check "이어받기 — 끝난 회차만 남는다" "$(cd "$d/tmp" && find . -type f | sed 's|.*/||')" 1.count.1.json
+
+  call same "$script_dir" "$SHORT" & a=$!
+  call script "$script_dir" "$d/other.tsv" & b=$!
+  call tool "$m" "$SHORT" & c=$!
+  wait "$a"; i=$?; check "이어받기 — 같은 호출 종료 0" "$i" 0; show "$i" "$d/same.err"
+  wait "$b"; i=$?; check "이어받기 — 다른 대본 종료 0" "$i" 0; show "$i" "$d/script.err"
+  wait "$c"; i=$?; check "이어받기 — 다른 도구 종료 0" "$i" 0; show "$i" "$d/tool.err"
+  check "이어받기 — 같은 호출은 끝난 회차를 이어받는다" "$(taken same)" 1
+  check "이어받기 — 이어받은 회차는 다시 돌지 않는다" "$(grep -c '프로세스 수 회차' "$d/same.err")" 0
+  check "이어받기 — 이어받은 값도 온전하다" "$(cell "$d/same.out" 1 '게이트 exec' 3)" 10
+  check "이어받기 — 대본이 다르면 이어받지 않는다" "$(taken script)" 0
+  check "이어받기 — 도구가 다르면 이어받지 않는다" "$(taken tool)" 0
+  check "이어받기 — 표를 낸 뒤에는 아무것도 남지 않는다" "$(ls -A "$d/tmp")" ""
+
+  # Two of the same call at once: neither has anything to take up, and only one
+  # of them keeps its rounds.
+  call again1 "$script_dir" "$SHORT" & a=$!
+  call again2 "$script_dir" "$SHORT" & b=$!
+  wait "$a"; i=$?; check "이어받기 — 다음 호출 종료 0" "$i" 0; show "$i" "$d/again1.err"
+  wait "$b"; i=$?; check "이어받기 — 함께 부른 호출 종료 0" "$i" 0; show "$i" "$d/again2.err"
+  check "이어받기 — 다음 호출은 처음부터 잰다" "$(taken again1)$(taken again2)" 00
+  check "이어받기 — 함께 도는 같은 호출은 남긴 회차를 쓰지 않는다" \
+    "$(cat "$d/again1.err" "$d/again2.err" | grep -c '이어받지 않습니다')" 1
+  check "이어받기 — 함께 돌아도 아무것도 남지 않는다" "$(ls -A "$d/tmp")" ""
+}
+
+GROUPS_ALL="${*:-count divide rev again never real sample resume}"
 for g in $GROUPS_ALL; do "group_$g" > "$WORK/$g.result" & done
 wait
 for g in $GROUPS_ALL; do cat "$WORK/$g.result"; done > "$WORK/result"
