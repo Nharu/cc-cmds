@@ -108,6 +108,11 @@ esac
 # shellcheck source=/dev/null
 . "$ORCH_DIR/liveness.sh"
 
+# The merge freshness verdict and the per-repository merge turn. The driver and
+# the gate, which sources this file, judge a merge by the same functions.
+# shellcheck source=/dev/null
+. "$ORCH_DIR/merge-fresh.sh"
+
 # The run-complete cleanup routine and the gate's ledger readers it shares
 # (`gate_rows`, `gate_row_field`, `gate_pending_approval_ids`). Defined there
 # once for both processes: the gate sources this file, so it gets them here.
