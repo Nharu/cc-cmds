@@ -2245,6 +2245,14 @@ printf -- '- `교대 기동` | 서수=1\n' > "$SPR/L3.md"
 TEST_PRESSURE=4 sfleet u1 >/dev/null 2>&1
 check "되돌림: 900초를 넘긴 dispatched 는 실패 하나를 더해 pending 이 되고, 900초는 그대로이며, 교대가 떴던 것은 done 이다" \
   "$(v2_of L1 '.status + "/" + (.launch_attempts | tostring)') $(v2_of L2 .status) $(v2_of L3 .status)" "pending/1 dispatched done"
+# The record put back is the only one, so nothing was pending when the tick
+# read the accounts.
+a_fresh a-reclaim2; usage_write "$W5_FULL"
+q_rec L4 ".status = \"dispatched\" | .dispatched_lane = \"u1\" | .dispatched_at = \"$(iso $(( NOW - 901 )))\""
+sfleet u1 >/dev/null 2>&1
+check "되돌림: 모든 계정이 막혔으면 되돌린 기록은 같은 틱에 기동하지 않고 계정없음 으로 기다린다" \
+  "$(v2_of L4 '.status + "/" + (.launch_attempts | tostring) + "/" + (.last_refusal_clause // "-")'):$(a_row L4):$(q_shifts)" \
+  "pending/1/admission:대기/S0/C-/계정없음:"
 
 # --- an old copy, and a host that cannot detach ----------------------------------------------------------------
 a_fresh a-old; q_rec N1

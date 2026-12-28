@@ -3711,7 +3711,9 @@ fleet_repair_claim() {
   local lane="$1" jpid="$2" inv="$3" dirs="$4" home="$5" head rec id park clause detail
   local manifest run_id run_dir rec_dir slug n lend=0 leases="" ctx res now iso line skip=""
   now=$(fleet_now); iso=$(fleet_iso "$now")
-  [ -z "$(fleet_backlog_head repair)" ] || fleet_admit_signals
+  # Read even when no repair record is pending yet: one can be added while the
+  # lock is waited for.
+  fleet_admit_signals
   fleet_backlog_lock || return 1
   while :; do
     park=""; clause=""; detail="-"; manifest=""; run_id=""
@@ -4573,8 +4575,10 @@ fleet_dispatch() {
       return 0
     fi
   fi
+  # Read whatever the queue shows now: a record can become pending after this
+  # point, put back by the reclaim below or added while the lock is waited for.
   fleet_admit_signals
-  [ -z "$(fleet_backlog_head)" ] || fleet_admit_context "$inv" "$dirs"
+  fleet_admit_context "$inv" "$dirs"
   if ! fleet_backlog_lock; then
     fleet_log "dispatch $lane: backlog.lock 을 ${FLEET_BACKLOG_LOCK_WAIT_SECONDS}초 안에 잡지 못했다 — 다른 레인이 집는 중이므로 이번 틱은 시작하지 않는다"
     return 0
