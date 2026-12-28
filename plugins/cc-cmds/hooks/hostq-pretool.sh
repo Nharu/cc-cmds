@@ -19,7 +19,19 @@
 #    `timeout` 7200000, or, in a call of a subagent (`agent_id` in the input),
 #    for `timeout` 600000. When every queued piece is a short run, a call that
 #    is not a subagent's is told that a foreground call will do instead.
-# 2. When every queued piece is wrapped and the call is not a subagent's, a
+#    The names of the assignments left in front go between `run` and `--`, one
+#    `--front <name>` each: the queue sees only the words after `--`, and a
+#    variable it does not know of must keep the run on this host.
+# 2. A wrapped piece of this plugin's own engine with an assignment in front
+#    that no `--front` names is denied too, in the same reason, with the missing
+#    `--front <name>` put in right after `run`. Every assignment the classifier
+#    strips counts, those of an `env` in front included. A gate `exec` of a
+#    queued argv with an assignment in front of the gate is denied with the
+#    advice to write it as `env <name>=<value>` after `--`; CC_PIPELINE_* and
+#    CC_CMDS_* are the gate's own there. CC_HOSTQ_* and HOSTQ_* are the queue's
+#    own and count in none of these cases. All of this holds for a subagent's
+#    call as well.
+# 3. When every queued piece is wrapped and the call is not a subagent's, a
 #    call whose `run_in_background` is not true or whose `timeout` is not
 #    7200000 is denied with both values in the reason: the queue waits without
 #    a limit, and the Bash tool stops a foreground call after 10 minutes and a
@@ -209,14 +221,13 @@ hqh_body_at() {
   done
 }
 
-# Sets HQH_FIXED to the command with the queue wrapper put in at each place
-# given as a byte offset and its HQH_GAP, in ascending order; every other byte
-# stays as it was.
-hqh_wrap_at() {
+# Sets HQH_FIXED to the command with a text put in at each byte offset, given as
+# pairs of the two in ascending order; every other byte stays as it was.
+hqh_insert() {
   local LC_ALL=C p=0
   HQH_FIXED=""
   while [ "$#" -gt 0 ]; do
-    HQH_FIXED="$HQH_FIXED${cmd:p:$1-p}$2bash \"$HQH_ENGINE\" run -- "
+    HQH_FIXED="$HQH_FIXED${cmd:p:$1-p}$2"
     p=$1
     shift 2
   done
@@ -265,6 +276,67 @@ hqh_cwd_of() {
   [ "$moved" = 0 ] || [ "$plain" = 1 ]
 }
 
+# Sets HQH_NAMES to the names of the assignments among the given words, each
+# once and with a space before it, without the queue's own variables.
+hqh_names() {
+  local w nm
+  HQH_NAMES=""
+  for w in "$@"; do
+    case "$w" in [A-Za-z_]*=*) ;; *) continue ;; esac
+    nm=${w%%=*}
+    case "$nm" in *[!A-Za-z0-9_]*|CC_HOSTQ_*|HOSTQ_*) continue ;; esac
+    case "$HQH_NAMES " in *" $nm "*) continue ;; esac
+    HQH_NAMES="$HQH_NAMES $nm"
+  done
+}
+
+# Sets HQH_OPTS to the `--front` options for the names in $1, each with a space
+# before it.
+hqh_front_opts() {
+  local nm
+  HQH_OPTS=""
+  for nm in $1; do HQH_OPTS="$HQH_OPTS --front $nm"; done
+}
+
+# Sets HQH_UNSEEN to the names in front of wrapped piece $1 that the queue does
+# not get to know, as HQH_NAMES is. HQH_AT is then the byte offset right after
+# the `run` of a queue run, and empty for a gate piece. A queue run of another
+# engine has none.
+hqh_unseen() {
+  local total e i nm given=" " all ends
+  HQH_UNSEEN=""
+  HQH_AT=""
+  hqh_cwd_of "$1" || HQH_CWD=$cwd
+  hqh_load "$1"
+  total=${#HQ_W[@]}
+  all=("${HQ_W[@]}")
+  hq_strip
+  total=$((total - ${#HQ_W[@]}))
+  hqh_names "${all[@]:0:total}"
+  [ -n "$HQH_NAMES" ] || return 0
+  hqh_wrapped
+  if [ -z "$HQH_RUN_AT" ]; then
+    for nm in $HQH_NAMES; do
+      case "$nm" in CC_PIPELINE_*|CC_CMDS_*) ;; *) HQH_UNSEEN="$HQH_UNSEEN $nm" ;; esac
+    done
+    return 0
+  fi
+  e=${HQ_W[HQH_RUN_AT - 2]}
+  case "$e" in /*) ;; *) e="$HQH_CWD/$e" ;; esac
+  [ "$e" -ef "$HQH_ENGINE" ] || return 0
+  i=$HQH_RUN_AT
+  while [ "$i" -lt "${#HQ_W[@]}" ] && [ "${HQ_W[$i]}" != -- ]; do
+    [ "${HQ_W[$i]}" != --front ] || given="$given${HQ_W[$((i + 1))]:-} "
+    i=$((i + 2))
+  done
+  for nm in $HQH_NAMES; do
+    case "$given" in *" $nm "*) ;; *) HQH_UNSEEN="$HQH_UNSEEN $nm" ;; esac
+  done
+  # shellcheck disable=SC2206
+  ends=(${HQH_ENDS[$1]})
+  HQH_AT=${ends[total + HQH_RUN_AT - 1]}
+}
+
 # 0 when the engine takes queued piece $1 for a short run. $2 is `wrapped` for
 # a wrapped piece, whose own options are passed on.
 hqh_short() {
@@ -310,18 +382,40 @@ n=$HQ_N
 words=("${HQ_WORDS[@]}")
 unwrapped=()
 wrapped=()
+# What to put in and where, in the order of the pieces, and the names in front
+# of a gate call.
+puts=()
+gatenames=""
 i=0
 while [ "$i" -lt "$n" ]; do
   hqh_load "$i"
   hq_strip
   hqh_wrapped
   case "$HQH_KIND" in
-    wrapped) wrapped+=("$i") ;;
+    wrapped)
+      wrapped+=("$i")
+      hqh_unseen "$i"
+      if [ -n "$HQH_UNSEEN" ] && [ -n "$HQH_AT" ]; then
+        hqh_front_opts "$HQH_UNSEEN"
+        puts+=("$HQH_AT" "$HQH_OPTS")
+      elif [ -n "$HQH_UNSEEN" ]; then
+        gatenames="$gatenames$HQH_UNSEEN"
+      fi
+      ;;
     gate) ;;
     *)
       hqh_load "$i"
       _hq_verdict "$cwd" 0
-      case "$HQ_V" in queued\ *) unwrapped+=("$i") ;; esac
+      case "$HQ_V" in
+        queued\ *)
+          unwrapped+=("$i")
+          hqh_load "$i"
+          hqh_body_at "$i"
+          hqh_names "${HQ_W[@]:0:HQH_BODY_K}"
+          hqh_front_opts "$HQH_NAMES"
+          puts+=("$HQH_AT" "${HQH_GAP}bash \"$HQH_ENGINE\" run$HQH_OPTS -- ")
+          ;;
+      esac
       ;;
   esac
   i=$((i + 1))
@@ -333,18 +427,27 @@ else
   how="Bash 도구의 \`run_in_background\` 를 참으로, \`timeout\` 을 7200000 으로 부르십시오."
 fi
 
-if [ "${#unwrapped[@]}" -gt 0 ]; then
-  ats=()
-  for i in "${unwrapped[@]}"; do
-    hqh_load "$i"
-    hqh_body_at "$i"
-    ats+=("$HQH_AT" "$HQH_GAP")
-  done
-  hqh_wrap_at "${ats[@]}"
+if [ "${#puts[@]}" -gt 0 ] || [ -n "$gatenames" ]; then
+  why=""
+  if [ -n "$gatenames" ]; then
+    # shellcheck disable=SC2046,SC2086
+    hqh_names $(printf '%s= ' $gatenames)
+    nm=${HQH_NAMES# }
+    why="게이트 앞에 붙은 변수는 큐가 보지 못합니다(${nm// /, }). 게이트 앞에서 빼고 \`--\` 뒤에 \`env ${nm%% *}=<값> <명령>\` 처럼 적으십시오. "
+  fi
+  if [ "${#puts[@]}" -gt 0 ]; then
+    hqh_insert "${puts[@]}"
+    if [ "${#unwrapped[@]}" -gt 0 ]; then
+      why="${why}시험·빌드 실행은 호스트 큐를 거쳐야 합니다."
+    else
+      why="${why}큐 호출 앞에 붙은 변수는 \`--front <이름>\` 으로 큐에 알려야 합니다."
+    fi
+    why="$why 다음 명령으로 다시 부르십시오: $HQH_FIXED — "
+  fi
   if [ -z "$agent" ] && hqh_all_short; then
     how="짧게 끝난 기록이 있는 명령이라 포그라운드로 불러도 됩니다."
   fi
-  deny "시험·빌드 실행은 호스트 큐를 거쳐야 합니다. 다음 명령으로 다시 부르십시오: $HQH_FIXED — $how"
+  deny "$why$how"
 fi
 
 [ "${#wrapped[@]}" -gt 0 ] || exit 0
