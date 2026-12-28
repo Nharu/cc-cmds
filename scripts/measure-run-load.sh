@@ -214,7 +214,7 @@ __mrlx_last=0 __mrlx_in= __mrlx_pid=
 if [ -n "${BASHPID:-}" ]; then
   trap '[ -n "$__mrlx_in" ] || { __mrlx_in=1; case $PATH in "$__mrlx_stubs":*) ;; *) PATH="$__mrlx_stubs:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mrlx_last" ]; then __mrlx_last=$BASH_SUBSHELL; echo "$BASHPID fork" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$BASHPID; fi; __mrlx_in=; }; :' DEBUG
 else
-  trap '[ -n "$__mrlx_in" ] || { __mrlx_in=1; case $PATH in "$__mrlx_stubs":*) ;; *) PATH="$__mrlx_stubs:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mrlx_last" ]; then __mrlx_last=$BASH_SUBSHELL; __mrlx_pid=$(/bin/sh -c "/bin/ps -o ppid= -p \$PPID") || :; __mrlx_pid=${__mrlx_pid// /}; echo "$__mrlx_pid fork" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__mrlx_pid; fi; __mrlx_in=; }; :' DEBUG
+  trap '[ -n "$__mrlx_in" ] || { __mrlx_in=1; case $PATH in "$__mrlx_stubs":*) ;; *) PATH="$__mrlx_stubs:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mrlx_last" ]; then __mrlx_last=$BASH_SUBSHELL; __mrlx_pid=$(exec /bin/sh -c "echo \$PPID") || :; echo "$__mrlx_pid fork" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__mrlx_pid; fi; __mrlx_in=; }; :' DEBUG
 fi
 EOF
   # `$0` is the script's name only once the script itself runs, so the question
