@@ -1185,6 +1185,32 @@ print(" ".join(sorted(os.path.basename(r[0] if isinstance(r, tuple) else r) for 
 check "T27b 그 수가 셸과 같다" \
   "$(bash -c '. "$1"; cc_unanswered_halts "$2" "$2/L.md"' _ "$LIVENESS" "$LA")" "2"
 
+# T27c — an evidence request about a parked segment's clauses leaves the list
+# when the segment resumes, and a ledger read in parts says so on the pass that
+# brings the resuming row.
+LW="$WORK/lw/lw-run"; mkdir -p "$LW"; halt_rec "$LW/halt/shift/clause-C1#1.md" "묶은 근거 요청" ""
+check "T27c 재개 행이 붙으면 묶은 근거 요청이 빠지고 나눠 읽어도 같다" \
+  "$(cd "$ORCH" && pyq -c '
+import os, sys
+import dashboard_read as m
+rd = sys.argv[1]; lp = os.path.join(rd, "L.md")
+with open(lp, "w") as f:
+    f.write("# 파이프라인 런 보고서\n\n- `segment` | id=S1 | 상태=park\n"
+            "- `blocked` | 스코프=cone | 원인=막힘 | 앵커 세그먼트=clause-C1 | 중단 기록=%s/halt/shift/clause-C1#1.md | 기록 다이제스트=abc | 묶인 절=C1,C2 | park 세그먼트=S1 | prev=0\n" % rd)
+led = m.Ledger(lp); led.refresh()
+n = lambda L: len(m.unanswered_halt_records(rd, L.numbered()))
+a = n(led)
+with open(lp, "a") as f:
+    f.write("- `segment` | id=S1 | PR=7\n")
+led.refresh(); b = n(led)
+with open(lp, "a") as f:
+    f.write("- `segment` | id=S1 | 상태=실행중\n- `segment` | id=S1 | 상태=park\n")
+led.refresh(); c = n(led)
+whole = m.Ledger(lp); whole.refresh()
+print(a, b, c, n(whole))' "$LW")" "1 1 0 0"
+check "T27c 그 판정이 셸과 같다" \
+  "$(bash -c '. "$1"; cc_unanswered_halts "$2" "$2/L.md"' _ "$LIVENESS" "$LW")" "0"
+
 # T30 — the seat: a waiting run needs a person only while a session its lineage
 # names has a live snapshot. These runs sit in a run root of their own, so the
 # counts T19 asserts do not move.

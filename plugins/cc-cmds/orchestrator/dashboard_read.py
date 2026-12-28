@@ -436,7 +436,9 @@ def _halt_answer_state(numbered, tail, record=None):
     ran (`_halt_auto_next`, on the original record's tail) and the record
     does not put options before a person (`_halt_person_held`); `답함` and
     `되돌림` always come first. The person-held test reads `record`, or when
-    none is given the tail resolved as liveness.sh resolves it.
+    none is given the tail resolved as liveness.sh resolves it. A shift's
+    evidence request about a parked segment's clauses reads `거둠` in place of
+    `없음` or `되돌림` once the segment resumed (`_halt_withdrawn_line`).
     """
     st = _halt_answer_state_of(numbered, tail)
     if st == "없음" and record:
@@ -589,16 +591,42 @@ def _halt_answer_state_of(numbered, tail):
                     last = no
         if ln.startswith("- `blocked` | "):
             stamped.update(_field_whole_values(ln, "막힌 답 줄"))
-    if last is None:
-        return "없음"
-    return "되돌림" if str(last) in stamped else "답함"
+    if last is not None and str(last) not in stamped:
+        return "답함"
+    if "/halt/shift/" in tail and _halt_withdrawn_line(numbered, tail) is not None:
+        return "거둠"
+    return "없음" if last is None else "되돌림"
+
+
+def _halt_withdrawn_line(numbered, tail):
+    """liveness.sh's `cc_halt_withdrawn_line` — the line that withdrew the
+    evidence request whose record path ends in `tail`, or None: the first
+    `segment` row, after the last cone row vouching for the record, that gives
+    the row's `park 세그먼트` a `상태` other than `park`."""
+    seg = ""
+    line = None
+
+    def last_of(ln, key):
+        vals = _field_whole_values(ln, key)
+        return vals[-1] if vals else ""
+
+    for no, ln in numbered:
+        if ln.startswith("- `blocked` | "):
+            if (last_of(ln, "중단 기록").endswith(tail) and last_of(ln, "스코프") == "cone"
+                    and last_of(ln, "기록 다이제스트")):
+                seg = last_of(ln, "park 세그먼트")
+                line = None
+        elif seg and line is None and ln.startswith("- `segment` | "):
+            if last_of(ln, "id") == seg and last_of(ln, "상태") not in ("", "park"):
+                line = no
+    return line
 
 
 def unanswered_halt_records(run_dir, numbered):
     """cc_unanswered_halts — (path, `없음` or `되돌림`) per record still waiting.
 
-    A record that reads `답함` or `자동처리` no longer waits for a person and
-    is left out. `numbered` is None for an empty ledger argument: no `중단 답`
+    A record that reads `답함`, `자동처리` or `거둠` no longer waits for a person
+    and is left out. `numbered` is None for an empty ledger argument: no `중단 답`
     is looked for and every record counts.
     """
     if run_dir.endswith("/"):
@@ -622,7 +650,7 @@ def unanswered_halt_records(run_dir, numbered):
             state = "없음"
             if numbered is not None:
                 state = _halt_answer_state(numbered, "/%s/%s/%s" % (leaf, sub, name), f)
-                if state in ("답함", "자동처리"):
+                if state in ("답함", "자동처리", "거둠"):
                     continue
             out.append((f, state))
     return out

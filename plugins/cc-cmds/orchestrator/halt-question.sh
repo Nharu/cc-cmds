@@ -28,6 +28,8 @@
 #              refused an automatic answer to this record, when the run's
 #              ledger holds one (below), the 판정 요지 line, the 추천 and
 #              추천 근거 lines, the question split into paragraphs, the
+#              termination clauses a request asks about together
+#              (`**묶인 절**`, each with its id and whole text), the
 #              `**확인**: ` lines quoted after the question block, the
 #              per-option risks, and `기록: <absolute path>`.
 #   source   — `원문` | `요지` | `대체`.
@@ -175,7 +177,9 @@ hq_parse() {
   #   F 금지 후보 · D the count of 「」 pairs in 미결 결정 항목 · C a `**확인**: `
   #   line after the question block and before the option block · X one
   #   `- 줄 <k> — <line>` item of `**어긋남 예외 후보**`, as `<k>\t<line>` ·
-  #   V one screen id of `**대상 화면**`, in the record's order.
+  #   V one screen id of `**대상 화면**`, in the record's order · P the
+  #   `**park 세그먼트**` value · M one `- <id> — <text>` item of `**묶인 절**`,
+  #   whole.
   LC_ALL=C awk '
     function fold(x) { gsub(/[ \t\r]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x); return x }
     function val(x, h) { x = substr(x, length(h) + 1); sub(/[ \t\r]+$/, "", x); return x }
@@ -191,6 +195,10 @@ hq_parse() {
     stop { next }
     !xc && index($0, "**어긋남 예외 후보**:") == 1 { xc = 1; inx = 1; next }
     inx && (/^\*\*/ || index($0, "<!--") == 1) { inx = 0 }
+    !ps && index($0, "**park 세그먼트**: ") == 1 { ps = 1; P = val($0, "**park 세그먼트**: "); next }
+    !mc && index($0, "**묶인 절**:") == 1 { mc = 1; inm = 1; next }
+    inm && (/^\*\*/ || index($0, "<!--") == 1) { inm = 0 }
+    inm { x = $0; sub(/[ \t\r]+$/, "", x); if (index(x, "- ") == 1) M[++nm] = x; next }
     !vs && index($0, "**대상 화면**:") == 1 {
       vs = 1; x = substr($0, length("**대상 화면**:") + 1); gsub(/`/, "", x)
       nv0 = split(x, va, ",")
@@ -239,6 +247,8 @@ hq_parse() {
       for (i = 1; i <= nc; i++) printf "C\t%s\n", C[i]
       for (i = 1; i <= nx; i++) printf "X\t%s\n", X[i]
       for (i = 1; i <= nv; i++) printf "V\t%s\n", V[i]
+      if (ps) printf "P\t%s\n", P
+      for (i = 1; i <= nm; i++) printf "M\t%s\n", M[i]
     }' "$1"
 }
 
@@ -422,7 +432,7 @@ hq_refusal() {
 hq_render() {
   # hq_render <record> [<approval id>]
   local rec="$1" appr="${2:-}" hdr abs name last tag v line nl=$'\n' tab=$'\t'
-  local q='' chunks='' nchunks=0 gist_line='' gist='' opts='' rec_l='' basis='' risk='' skill='' step='' ban='' ndec=0 confirms=''
+  local q='' chunks='' nchunks=0 gist_line='' gist='' opts='' rec_l='' basis='' risk='' skill='' step='' ban='' ndec=0 confirms='' pseg='' bound=''
   local question source fb url body part labels parts ol lab desc pv json
   [ -f "$rec" ] && [ -r "$rec" ] || hq_die "기록을 읽지 못했습니다: $rec"
   command -v jq >/dev/null 2>&1 || hq_die 'jq 가 없어 출력을 만들지 못합니다'
@@ -447,6 +457,8 @@ hq_render() {
       F) ban=$v ;;
       D) ndec=$v ;;
       C) confirms="$confirms$v$nl" ;;
+      P) pseg=$v ;;
+      M) bound="$bound$nl$v" ;;
     esac
   done <<EOF
 $(hq_parse "$rec")
@@ -492,6 +504,7 @@ EOF
     hq_add "**질문 원문**"
     hq_add "$(hq_paragraphs "$chunks")"
   fi
+  [ -z "$bound" ] || hq_add "**묶인 절**${pseg:+(park 된 세그먼트 $pseg)} — 답 하나가 모두에 적용됩니다$bound"
   if [ -n "$confirms" ]; then
     hq_add "**질문 뒤 인용 줄**"
     while IFS= read -r line; do hq_add "$line"; done <<EOF

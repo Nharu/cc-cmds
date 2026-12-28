@@ -497,5 +497,30 @@ F22d=$(mk 'c22/S2P#15.md' visual-publish-unattended '시각-판정 — 판 2' - 
 form "$F22d"
 check "22: 글자 총량 상한을 넘으면 종료 코드 4" "$rc" "4"
 
+# --- 23. 묶은 근거 요청: 묶인 절 전부의 문면을 본문에 싣는다 ----------------------------
+# 한 기록이 park 된 세그먼트에 걸린 종료 절 여럿을 묻는다. 절의 문면은 질문 칸이 아니라 본문에
+# 절마다 한 줄로 실리고, 목록이 없는 기록의 출력은 그대로다.
+BOPTS='- `불가능으로 정산하고 이어 가기` — 묶인 절 전부를 불가능으로 정산합니다
+- `근거 제출` — 첨부의 근거로 정산합니다'
+F23p=$(mk 'clause-C1#1.md' autopilot-router-shift '교대 정지 — 종료 절 근거' - "$SHORTQ" "$BOPTS" -)
+render "$F23p"
+PLAIN23=$OUT
+F23=$(mk 'clause-C1#1.md' autopilot-router-shift '교대 정지 — 종료 절 근거' - "$SHORTQ" "$BOPTS" - '**park 세그먼트**: A
+**묶인 절**:
+- C1 — 첫 화면의 실측을 남긴다
+- C2 — `make check` 가 통과한다')
+render "$F23"
+assert_shape "23" "$F23"
+check "23: 본문이 park 세그먼트와 묶인 절 전부를 한 부분으로 싣는다" \
+  "$(jqv .body | awk 'index($0, "**묶인 절**") == 1 { on = 1 } on && $0 == "" { exit } on { print }')" \
+  '**묶인 절**(park 된 세그먼트 A) — 답 하나가 모두에 적용됩니다
+- C1 — 첫 화면의 실측을 남긴다
+- C2 — `make check` 가 통과한다'
+check "23: 묶인 절은 질문 칸에 섞이지 않는다" "$(jqv .question)" "$SHORTQ"
+check "23: 본문 밖의 출력은 묶인 절이 없는 기록과 같다" \
+  "$(printf '%s' "$OUT" | jq -cS 'del(.body)')" "$(printf '%s' "$PLAIN23" | jq -cS 'del(.body)')"
+check "23: 묶인 절이 없는 기록의 본문에는 그 부분이 없다" \
+  "$(has '묶인 절**' "$(printf '%s' "$PLAIN23" | jq -r .body)")" "0"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]
