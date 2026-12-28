@@ -5347,7 +5347,7 @@ gate_park_repair_line() {
     # start a deploy, or whether the run is this head's, is a fact of the
     # repository and of GitHub, and a `사전 인가` row would only hide it.
     재실행배포트리거/*)
-      msg="repair: a rerun of this run may start a deploy (a deploy-trigger identifier, a base-branch workflow triggered by workflow_run/check_suite/check_run/status, or an environment or reusable workflow in the run's file) — a person reruns it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next rerun act records it as this head's round — or a new commit moves the head" ;;
+      msg="repair: a rerun of this run may start a deploy (a deploy-trigger identifier, a base-branch workflow triggered by workflow_run/check_suite/check_run/status, or an environment, a reusable workflow or a deployment API call in the run's file) — a person reruns it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next rerun act records it as this head's round — or a new commit moves the head" ;;
     재실행대상미상/no-fail)
       msg="repair: an answer asked for this head's whole failing run again, but the pull request shows no failing check now, so nothing was rerun and the answer is spent — a person reads the checks screen on GitHub: once the poller records a pass on this head the segment moves on, unless a label round of this head is still open, where the label act asks again; otherwise move the head with a new commit or put the segment down" ;;
     재실행대상미상/*)
@@ -5364,7 +5364,7 @@ gate_park_repair_line() {
     라벨새실행없음/*)
       msg="repair: the failing check's workflow does not start on a \`labeled\` event (or its trigger could not be read), so a label would start no new run — a person labels and reruns it on GitHub, or the target's workflow is changed to run on labeled events first — or a person labels it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨배포트리거/*)
-      msg="repair: a label on this pull request may wake a workflow that deploys (a deploy-trigger identifier, a workflow file with an environment or a reusable workflow that a label event starts, or a base-branch workflow triggered by workflow_run/check_suite/check_run/status) — a person labels it on GitHub, or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
+      msg="repair: a label on this pull request may wake a workflow that deploys (a deploy-trigger identifier, a workflow file with an environment, a reusable workflow or a deployment API call that a label event starts, or a base-branch workflow triggered by workflow_run/check_suite/check_run/status) — a person labels it on GitHub, or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨이미있음/*)
       msg="repair: the acknowledged label is already on the pull request and the check still fails, so labelling again starts nothing — a person reads the check's output; the failure is not the one the label answers — or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨요청실패/open)
@@ -8570,7 +8570,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|screen-states|next-batch) printf '읽기' ;;
+        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|approval-standing|answer-current|screen-states|next-batch) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -17757,6 +17757,23 @@ gate_chain_source_key() {
   [ -z "$k" ] || printf '%s\n' "$k"
 }
 
+gate_chain_answer_outdated() {
+  # gate_chain_answer_outdated <row kind> <earlier record> <선택지> — whether the
+  # answer is a screen verdict on canvases that are no longer the document's:
+  # the visual publish step's `시각-판정` record, answered with an option that
+  # judges or revises screens, whose canvas URLs and screen bundle both differ
+  # from the sidecar's now (`visual-check.sh answer-current` exits 1). Such an
+  # answer would approve, refuse or revise a design the person never saw. An
+  # answer that cannot be told apart is not outdated, and neither is
+  # `디자인 시스템 다시 열기`, which judges no screen. Writes nothing.
+  local rc=0
+  [ "$1" = "visual-publish" ] || return 1
+  case "$3" in 승인|'수정 요청'|거부|'화면별 판정'|'옛 코멘트 없이 수정') ;; *) return 1 ;; esac
+  halt_step_has_prefix "$2" '시각-판정' || return 1
+  bash "$GATE_DIR/visual-check.sh" answer-current "${DOC:-}" --record "$2" >/dev/null 2>&1 </dev/null || rc=$?
+  [ "$rc" = "1" ]
+}
+
 gate_chain_halt_source() {
   # gate_chain_halt_source <key> <row kind> <earlier run id> — whether the
   # earlier run of a re-kickoff left an answer to a halt of the run-scope step
@@ -17771,9 +17788,10 @@ gate_chain_halt_source() {
   # left where it is, as before: the re-kickoff notice lists it and a person
   # answers it again if it is still the question. An answer some ledger in this
   # directory already brought in — this run's, or another follow-up's — is not
-  # brought in twice. The key's two last answers (`gate_answer_tracks`) are both
-  # asked, and the first that qualifies is the one named here; the import asks
-  # again for the other.
+  # brought in twice. A screen verdict on an earlier design is passed over with
+  # a warning (`gate_chain_answer_outdated`), and the step asks again. The
+  # key's two last answers (`gate_answer_tracks`) are both asked, and the first
+  # that qualifies is the one named here; the import asks again for the other.
   local key="$1" rk="$2" src="$3" skey sledger sdir row='' ln rec n r
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
@@ -17789,6 +17807,10 @@ gate_chain_halt_source() {
     rec=$(gate_row_field "$r" '중단 기록')
     [ -n "$rec" ] || continue
     if gate_carry_already_imported "$rec"; then continue; fi
+    if gate_chain_answer_outdated "$rk" "$rec" "$(gate_row_field "$r" '선택지')"; then
+      warn "앞 런의 화면 판정 답을 들이지 않습니다 — 지금 시안의 답이 아니어서 새 시안을 발행한 뒤 다시 묻습니다: $rec"
+      continue
+    fi
     row=$r; ln=$n
     break
   done
@@ -33106,7 +33128,7 @@ gate_carry_defer_row() {
   # that stands in for a refused cone never carries them.
   local alias="$1" rowseg="$2" key="$3" lin="$4" ln="$5" obs="$6" rc=0
   local why='중단 답 이월 — 마감 안에 자리 없음'
-  local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다'
+  local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다'
   local mark=()
   [ $# -le 6 ] || mark=("${@:7}")
   gate_record_cone "$alias" "스코프=cone" "원인=막힘" "사유=$why" "중단 답 줄=$ln" \
@@ -57761,12 +57783,12 @@ gate_ci_rerun_x5_hit() {
   # deployment or another workflow, 1 when it is clean; any other status is "not
   # judged" and the caller parks on it.
   #
-  # THE FLOOR IS THE LINE GREP, AND THE READER ONLY LIFTS THREE SHAPES OFF IT. The
+  # THE FLOOR IS THE LINE GREP, AND THE READER ONLY LIFTS FOUR SHAPES OFF IT. The
   # file is first matched with `grep -E "$GATE_X5_FLOOR_RE"` — an `environment`
   # key spelled with `:` on the same line, or the text `.github/workflows/`,
   # anywhere, comments included. A clean grep leaves the reader's own verdict.
   # A matching line (a floor line) is lifted only when the reader below proves
-  # it one of three shapes, judged on the line with one trailing CR removed:
+  # it one of four shapes, judged on the line with one trailing CR removed:
   #   - E1, a trigger filter item: the whole line is `- ` and one workflow file
   #     `.github/workflows/<name>.yml` or `.yaml` (no `/` in the name), bare or
   #     in one pair of quotes, then blanks only; the reader read it as an item of
@@ -57805,7 +57827,13 @@ gate_ci_rerun_x5_hit() {
   #     reader's key pattern does not read, or a plain value ending in ` |`.
   #     There the lines YAML takes as a body can be ones the reader reads as
   #     comments outside one.
-  # A floor line on the `environment` branch is never lifted. No line is lifted
+  #   - E4, an `environment` line in a step's `run` body: the reader read the
+  #     line as the same body E2 names, under the same anchor condition, and the
+  #     line does not hold `.github/workflows/`. The body is shell text and not a
+  #     key of the workflow, so a heredoc, an `echo` and a shell comment are
+  #     lifted alike. A line that also holds the path is lifted only as E2.
+  # Outside such a body a floor line on the `environment` branch is never
+  # lifted, a whole-line comment included. No line is lifted
   # when the file holds a CR before a line's end, a NEL, LS or PS byte
   # sequence, a flow collection left open at a line's end, or a block-context
   # line ending inside an open quote. The file parks too when it matches the
@@ -57841,8 +57869,19 @@ gate_ci_rerun_x5_hit() {
   #     end of the file (a quoted string in a flow is one value); an alias in
   #     key position; a `? ` complex key.
   #   - Every line, body included, with `\` continuations joined, matches on
-  #     `workflow run` (whatever options stand before it), `/dispatches`, or a
-  #     path token under .github/workflows/ that does not end in .yml/.yaml.
+  #     `workflow run` (whatever options stand before it), `/dispatches`, a
+  #     client method that starts a workflow (`createWorkflowDispatch`,
+  #     `createDispatchEvent`, `create_dispatch`, `create_repository_dispatch`,
+  #     `dispatch_event`, `.dispatch(`, `workflow_dispatch(` or
+  #     `.workflow_dispatch <arg>,`), a deployment API call (`/deployments`,
+  #     `deployments_url`, `createDeployment`, `create_deployment`,
+  #     `.Deployment.Create`), or a path token under .github/workflows/ that
+  #     does not end in .yml/.yaml. A body line is read up to its ` #` tail; a
+  #     ` #` with a quote character after it may stand in a string, so it is no
+  #     tail. The method names and `deployments_url` are matched in any letter
+  #     case. Only `workflow run` needs a word boundary around it; the other
+  #     call texts match anywhere, so a path such as `k8s/deployments/` matches
+  #     too and stays on the park side.
   # A glob (`.github/workflows/**`) or directory token is such a token and
   # matches: the form this reader cannot judge stays on the park side. Anchors
   # and merge keys are not followed: the anchored original is read where it
@@ -57927,14 +57966,15 @@ gate_ci_rerun_x5_read() {
       # tail cut off. Leaves the quote state at the end in sq and the flow
       # depth change of the scanned part in sd; qend starts over only when
       # the scan starts at 1. A block scalar body is not YAML, so there a
-      # quote after a blank or `:,[{-` still opens a string.
+      # quote after a blank or `:,[{-` still opens a string (body 1), or
+      # every quote outside a string does (body 2).
       sd = 0
       if (from == 1) qend = 0
       for (i = from; i <= length(s); i++) {
         c = substr(s, i, 1)
         if (inq == "") {
           if (c == "\"" || c == q) {
-            if (body) o = i == 1 || index(" \t:,[{-", substr(s, i - 1, 1)) > 0
+            if (body) o = body == 2 || i == 1 || index(" \t:,[{-", substr(s, i - 1, 1)) > 0
             else o = opens(s, i)
             if (o) inq = c
           } else if (c == "#" && i > 1 && index(" \t", substr(s, i - 1, 1)) > 0) { s = substr(s, 1, i - 1); break }
@@ -57947,12 +57987,31 @@ gate_ci_rerun_x5_read() {
       sub(/[ \t]+$/, "", s)
       return s
     }
-    function stripc(s, body,   a, b) {
+    function tailc(s,   i) {
+      # s cut at the first ` #` with no quote character after it. A ` #` inside
+      # a string that closes on the line has the closing quote after it, however
+      # the string was opened or nested (`X="$(f "PR #1")"; …`), so only text
+      # after the last quote is ever cut.
+      for (i = 2; i <= length(s); i++)
+        if (substr(s, i, 1) == "#" && index(" \t", substr(s, i - 1, 1)) > 0 && substr(s, i) !~ quo) break
+      s = substr(s, 1, i - 1)
+      sub(/[ \t]+$/, "", s)
+      return s
+    }
+    function stripc(s, body,   a, b, m, e) {
       # A body line is read both with and without escapes, since a shell may
-      # or may not take a backslash as one, and the longer text is kept.
+      # or may not take a backslash as one, with either rule for where a quote
+      # opens a string, since code opens one after `=` or `(` too
+      # (`DESC="PR #1"; …`), and by tailc(), since scan() follows no nested
+      # quotes and no backtick strings. Each reading is a prefix of the line,
+      # so the longest one, which is kept, hides nothing another reading shows.
       if (!body) return scan(s, 0, 1, 1, "")
-      a = scan(s, 1, 1, 1, ""); b = scan(s, 1, 0, 1, "")
-      return length(a) >= length(b) ? a : b
+      a = tailc(s)
+      for (m = 1; m <= 2; m++) for (e = 0; e <= 1; e++) {
+        b = scan(s, m, e, 1, "")
+        if (length(b) > length(a)) a = b
+      }
+      return a
     }
     function pathhit(s,   i, t, j) {
       while ((i = index(s, ".github/workflows/")) > 0) {
@@ -57964,8 +58023,18 @@ gate_ci_rerun_x5_read() {
       }
       return 0
     }
-    function texthit(s) {
-      return s ~ /(^|[^A-Za-z0-9_])workflow[ \t]+run([^A-Za-z0-9_-]|$)/ || index(s, "/dispatches") > 0 || pathhit(s)
+    function texthit(s,   l) {
+      # The client method names are read in lower case, so `createDeployment`,
+      # `CreateDeployment` and `create_deployment` are one name. A bare
+      # `workflow_dispatch` is an `on` key or an event name; it is a call with a
+      # `(` after it, or as a method with a comma after its first argument, the
+      # Ruby form without parentheses.
+      l = tolower(s)
+      return s ~ /(^|[^A-Za-z0-9_])workflow[ \t]+run([^A-Za-z0-9_-]|$)/ || index(s, "/dispatches") > 0 || \
+        index(s, "/deployments") > 0 || index(l, "deployments_url") > 0 || l ~ /create_?deployment/ || \
+        l ~ /create_?(workflow_?|repository_?)?dispatch/ || l ~ /workflow_dispatch[ \t]*\(/ || \
+        l ~ /\.workflow_dispatch[ \t]+[^ \t,]+[ \t]*,/ || index(l, "dispatch_event") > 0 || \
+        l ~ /\.dispatch[ \t]*\(/ || l ~ /\.deployment\.create/ || pathhit(s)
     }
     function text(s) {
       if (s ~ /\\$/) { cont = cont substr(s, 1, length(s) - 1) " "; return }
@@ -58110,6 +58179,7 @@ gate_ci_rerun_x5_read() {
       e1re = "^[ \t]*-[ \t]+(" wf "|" q wf q "|\"" wf "\")[ \t]*$"
       e2wf = "^[A-Za-z0-9_.-]+[.]ya?ml([ \t" q "\")|;]|$)"
       bnd = "|;&(`"
+      quo = "[\"`" q "]"
       delim = " \t" q "\",)]};`"
       keyre = "^(\"[^\"]*\"|" q "[^" q "]*" q "|[^ \t\"" q "{[][^:]*)[ \t]*:([ \t]|$)"
       flowkey = "(^|[{,[ \t])[\"" q "]?(environment|uses)[\"" q "]?[ \t]*:"
@@ -58130,7 +58200,7 @@ gate_ci_rerun_x5_read() {
       if (inbody) {
         if (ind < 0) { bbs = 0; next }
         if (ind > bcol) {
-          if (isf && !ise && e2ok && yqread($0)) ex[NR] = "r" banc
+          if (isf && e2ok && (index($0, ".github/workflows/") == 0 || yqread($0))) ex[NR] = "r" banc
           bbs = $0 ~ /\\$/
           if (substr($0, ind + 1, 1) != "#") text(stripc($0, 1)); next
         }

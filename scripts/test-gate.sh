@@ -18879,6 +18879,10 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+for vp15_v in approval-standing answer-current; do
+  check "15vp: $vp15_v 는 다른 스테이지에서도 읽기다" \
+    "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" "$3" "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc" "$vp15_v")" "읽기"
+done
 # The per-screen helpers: the two that read are reads everywhere, and the move
 # of a document-level approval into per-screen lines writes the sidecar, so it
 # opens only for the publish stage on the run's own document.
@@ -20212,8 +20216,67 @@ unset vn15_r vn15_b vn15_long vn15_m vn15_acct vn15_side
 rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
+# 15vc. The visual publish stage reads only the comments sent to Claude
+# --- section: 15vc | group: base | covers: - | anchors: 15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다, 15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다 ---
+#
+# The unattended publish stage cannot see a canvas comment that was not sent to
+# Claude. So the form a person answers must say so wherever an answer has the
+# comments read, and an earlier canvas that gave no comment must be recorded as
+# having none SENT, with a marker that lets the next revision read it again.
+# ---------------------------------------------------------------------------
+VC15=$(mktemp -d "$WORK/vc15.XXXXXX")
+vc15_note='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다. 보내지 않은 코멘트는 읽지 못하므로, 답하기 전에 Claude 에게 보내거나 고칠 내용을 메모에 적습니다'
+vc15_form() {  # vc15_form <step> <options> [extra line] — the form of a publish stage record, as the seat asks it
+  { printf '<!-- cc-pipeline-halt v1; writer=stage; reader=orchestrator; stage=S2P#1; run=R15VC -->\n'
+    printf '**중단 시각**: 2026-11-04T00:00:00Z\n**스킬**: visual-publish-unattended\n**스텝**: %s\n' "$1"
+    printf '**분류**: gate-unanswerable\n**질문 문면**: 캔버스를 승인할까요?\n'
+    [ -z "${3:-}" ] || printf '%s\n' "$3"
+    printf '**선택지**:\n%s\n**추천**: (없음) — 사람만 판정한다\n' "$2"
+    printf '**하네스 오류**: (없음)\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$VC15/S2P#1.md"
+  bash "$CC_ORCH/halt-question.sh" form --record "$VC15/S2P#1.md" 2>/dev/null || true
+}
+vc15_ends() {  # vc15_ends — of the form on stdin, `<수정 요청 options>/<those whose description ends with the sentence>`
+  jq -r --arg n "$vc15_note" \
+    '[.questions[].options[] | select(.label == "수정 요청") | .description | endswith($n)] | "\(length)/\(map(select(.)) | length)"'
+}
+vc15_opts='- `승인` — 그대로 받아들입니다
+- `수정 요청` — 요청한 곳만 고칩니다
+- `거부` — 멈춥니다'
+check "15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '시각-판정' "$vc15_opts" '**대상 화면**: home' | vc15_ends)" "1/1"
+check "15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '시각-판정' '- `화면별 판정` — 화면마다 답합니다' '**대상 화면**: home, list' | vc15_ends)" "2/2"
+check "15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '디자인-시스템-판정' "$vc15_opts" | vc15_ends)" "1/1"
+# The progress line's grammar and the sub-step that writes it.
+vc15_skill="$repo_root/plugins/cc-cmds/skills/visual-publish-unattended/SKILL.md"
+vc15_n=$({ grep -cF '코멘트 <n>건|보낸 것 없음|못 읽음 ·' "$vc15_skill" || true; })
+vc15_s=$({ grep -F 'read the earlier canvas** — a screen line' "$vc15_skill" || true; } | { grep -cF '`· 코멘트 보낸 것 없음`' || true; })
+vc15_o=$({ grep -cE '코멘트 없음|코멘트 <n>건\|없음' "$vc15_skill" || true; })
+check "15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다" \
+  "$vc15_n/$vc15_s/$vc15_o" "1/1/0"
+# The close of a person's move keeps the marker of a screen with none sent.
+mkdir -p "$VC15/repo/docs/visual-account" "$VC15/repo/docs/visual-move"
+( cd "$VC15/repo" && git init -q )
+printf '# 설계\n' > "$VC15/repo/docs/d.md"
+printf '%s\n' '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=docs/d.md -->' \
+  '**계정**: new@example.com' '**출처**: 지정 · 2026-11-04T00:00:00Z' '**이동**: 대기 · 이전 old@example.com' > "$VC15/repo/docs/visual-account/docs-d.md"
+printf '%s\n' '<!-- cc-visual-migration v1 -->' \
+  '- home · 이전 https://claude.ai/design/p/a · 이전 sha256 aa · 새 https://claude.ai/design/p/b · 코멘트 보낸 것 없음 · 직접 편집 없음' \
+  '**완료**: 예' > "$VC15/repo/docs/visual-move/docs-d.md"
+env -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_RUN_DIR -u CC_PIPELINE_GATE -u CC_PIPELINE_MANIFEST -u CC_PIPELINE_VISUAL_PUBLISH \
+  XDG_CONFIG_HOME="$VC15/cfg" XDG_STATE_HOME="$VC15/state" \
+  bash "$CC_ORCH/visual-config.sh" moved "$VC15/repo/docs/d.md" >/dev/null 2>&1 && vc15_rc=0 || vc15_rc=$?
+check "15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다" \
+  "$vc15_rc/$({ grep -cF '· 코멘트 보낸 것 없음' "$VC15/repo/docs/visual-move/docs-d.못읽음.home.txt" 2>/dev/null || true; })" "0/1"
+unset -f vc15_form vc15_ends
+unset vc15_note vc15_opts vc15_skill vc15_n vc15_s vc15_o vc15_rc
+rm -rf "$VC15"
+
+# ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_answer_outdated, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 옛 시안의 승인 답은 들이지 않고 건너뛴다, 15vq: 답한 뒤 바뀐 기록은 게이트가 들이지 않고 판정기는 모름이다,15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -20805,6 +20868,57 @@ check "15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들�
 check "15vq: 들인 두 사본은 저마다 출처 기록과 같다" \
   "$(cmp -s "$(dirname "$RD15VQ")/R15VQI/halt/S2P#chained-R15VQ.md" "$SREC15VQ" && printf 같음)/$(cmp -s "$(dirname "$RD15VQ")/R15VQI/halt/S2P#chained-R15VQ-2.md" "$BREC15VQ" && printf 같음)" "같음/같음"
 rm -rf "$(dirname "$RD15VQ")/R15VQI"
+# A screen verdict on an earlier design is not brought into the next run: the
+# sidecar's canvas is $vq15_url, and a record that names another canvas and
+# shows another screen bundle is passed over. A broken record of the canvas as
+# it stands is refused by the gate and unknown to `approval-standing`.
+vq15_url='https://claude.ai/artifact/VQhomeaaaaaaaaaaaaaa1'
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n\n### 화면 home\n**아티팩트**: %s\n' "$DOC15VQ" "$vq15_url" > "$SC15VQ"
+: > "$WORK/vq15.scan"
+vq15_sb=$(bash "$CC_ORCH/visual-check.sh" runtime-repin "$WT/$DOC15VQ" --scan "$WORK/vq15.scan" | sed -n 's/^화면 묶음 sha256=//p')
+check "15vq 픽스처: 지금 시안의 화면 묶음 값이 있다 (아래가 공허하지 않다)" "${#vq15_sb}" "64"
+mkdir -p "$WORK/vq15-cur"
+vq15_cur() {  # vq15_cur <url> <bundle> <선택지> — S2P#5.md on that canvas, its carried-over answer in $WORK/vq15-cur/R15VQ.md
+  local led="$WORK/vq15-cur/R15VQ.md"
+  printf '%s\n' '<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#5; run=R15VQ -->' \
+    '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정 — 화면 하나' '**분류**: gate-unanswerable' \
+    "**질문 문면**: 화면 home 의 캔버스 $1" '**선택지**:' \
+    '- `승인` — 이 화면으로 구현한다' '- `디자인 시스템 다시 열기` — 팔레트를 다시 정한다' \
+    '**선택지 리스크**: 픽스처' "**관측 상세**: 화면 묶음 sha256=$2 / 화면 수=1" \
+    '<!-- /cc-pipeline-halt v1 -->' > "$SREC15VQ"
+  { grep -vF "| 중단 기록=$SREC15VQ |" "$VQ15_BS"
+    printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 스킬=visual-publish-unattended | 답한 주체=사람 | 선택지=%s | 기록 다이제스트=%s | 근거=픽스처\n' \
+      "$SREC15VQ" "$3" "$(shasum -a 256 "$SREC15VQ" | cut -d' ' -f1)"
+  } > "$led"
+  vq15_def "$(vq15_aline "$led" "$SREC15VQ")" >> "$led"
+}
+vq15_src() { VQ_L="$WORK/vq15-cur/R15VQ.md" vq15 "$1"; }
+vq15_sn='gate_source_run_ledger() { printf "%s" "$LEDGER"; }; gate_carry_source_doc_same() { return 0; }
+  gate_chain_halt_source S2P visual-publish R15VQ; printf "%s/%s" "$?" "${GATE_CARRY_REC##*/}"'
+vq15_wn='gate_source_run_ledger() { printf "%s" "$LEDGER"; }; gate_carry_source_doc_same() { return 0; }
+  gate_chain_halt_source S2P visual-publish R15VQ 2>&1 | grep -c "지금 시안의 답이 아니어서"'
+vq15_old=$(printf 'old' | shasum -a 256 | cut -d' ' -f1)
+vq15_cur "$vq15_url" "$vq15_sb" 승인
+check "15vq: 지금 시안의 승인 답은 다음 런이 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+check "15vq: 지금 시안의 답에는 옛 시안 경고가 없다" "$(vq15_src "$vq15_wn")" "0"
+vq15_cur "${vq15_url%1}2" "$vq15_old" 승인
+vq15_two=$(shasum -a 256 "$WORK/vq15-cur/R15VQ.md")
+check "15vq: 옛 시안의 승인 답은 들이지 않고 건너뛴다" "$(vq15_src "$vq15_sn")" "1/"
+check "15vq: 옛 시안의 답을 건너뛰면 경고 한 줄을 낸다" "$(vq15_src "$vq15_wn")" "1"
+check "15vq: 옛 시안의 답을 건너뛰어도 앞 런 원장은 그대로다" "$(shasum -a 256 "$WORK/vq15-cur/R15VQ.md")" "$vq15_two"
+vq15_cur "${vq15_url%1}2" "$vq15_old" '디자인 시스템 다시 열기'
+check "15vq: 옛 시안 기록의 디자인 시스템 다시 열기 답은 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+vq15_cur "${vq15_url%1}2" - 승인
+check "15vq: 화면 묶음 값이 없는 기록의 답은 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+vq15_stand() {
+  bash "$CC_ORCH/visual-check.sh" approval-standing "$WT/$DOC15VQ" --run-dir "$RD15VQ" \
+    --ledger "$WORK/vq15-cur/R15VQ.md" --manifest "$WORK/plan-R15VQ.md" 2>/dev/null | sed -n 1p
+}
+vq15_cur "$vq15_url" "$vq15_sb" 승인
+check "15vq: 게이트가 들이는 기록의 승인을 판정기도 이월 승인으로 읽는다" "$(vq15_stand)" "판정 이월 승인"
+printf '답한 뒤 붙은 줄\n' >> "$SREC15VQ"
+check "15vq: 답한 뒤 바뀐 기록은 게이트가 들이지 않고 판정기는 모름이다" "$(vq15_src "$vq15_sn")|$(vq15_stand)" "2/|판정 모름"
+rm -rf "$WORK/vq15-cur" "$WORK/vq15.scan"
 rm -rf "$WORK/vq15-bs" "$WORK/vq15-sb" "$WORK/vq15-hd" "$WORK/vq15-im"
 rm -f "$SREC15VQ"
 # The reflection finished: with the document's line written, the screen-slice
@@ -42569,7 +42683,7 @@ CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$HD_PREV_AR"
 if [ "$HD_PREV_AD" = "__unset__" ]; then unset CC_CMDS_AUTOPILOT_AUTO_DRAFT; else export CC_CMDS_AUTOPILOT_AUTO_DRAFT="$HD_PREV_AD"; fi
 
 # --- 34p. 설계 사다리 정지의 좌석 답 — 기록을 설계 문서와 대조한다 ---------------
-# --- section: 34p | group: cone | covers: act, snapshot | anchors: 34p: Step 7U / ladder-unsettled 의 코드-부재 기록에 좌석이 답한다, 34p: 사람-환경 항목이 구현 후를 적지 않은 기록은 거부된다, 34p: W3 표지 없는 항목을 뺀 기록은 거부된다, 34p: 네 양성이 행 넷을 남긴다, 34p: 100 항목 도장 행은 행 없이 거부된다, 34p: 내용 검사의 거부는 auto-refused 행 하나를 남기고 중단 답 행은 남기지 않는다, 34p: residual-check 가 세 항목마다 검증 등급 누락 줄을 낸다, 34p: 수리한 문서에서 같은 기록에 좌석 답이 선다, 34p: 같은 거부를 두 번 만나도 auto-refused 행은 하나다, 34p: 스테이지 답의 내용 거부도 auto-refused 행을 남긴다, 34p: 술어가 그 열다섯 줄 밖에는 내지 않는다, 34p: 위반 없는 CANON 문서에 residual-check 는 0 이고 출력이 없다, 34p: 글머리표·굵은 글씨 없는 렌더링 문서에 residual-check 는 0 이다 ---
+# --- section: 34p | group: cone | covers: act, snapshot | anchors: 34p: Step 7U / ladder-unsettled 의 코드-부재 기록에 좌석이 답한다, 34p: 사람-환경 항목이 구현 후를 적지 않은 기록은 거부된다, 34p: W3 표지 없는 항목을 뺀 기록은 거부된다, 34p: 네 양성이 행 넷을 남긴다, 34p: 100 항목 도장 행은 행 없이 거부된다, 34p: 내용 검사의 거부는 auto-refused 행 하나를 남기고 중단 답 행은 남기지 않는다, 34p: residual-check 가 세 항목마다 검증 등급 누락 줄을 낸다, 34p: 수리한 문서에서 같은 기록에 좌석 답이 선다, 34p: 같은 거부를 두 번 만나도 auto-refused 행은 하나다, 34p: 스테이지 답의 내용 거부도 auto-refused 행을 남긴다, 34p: 술어가 그 열아홉 줄 밖에는 내지 않는다,34p: 위반 없는 CANON 문서에 residual-check 는 0 이고 출력이 없다, 34p: 글머리표·굵은 글씨 없는 렌더링 문서에 residual-check 는 0 이다 ---
 #
 # THE LADDER'S FREEZE IS A RULE THE SEAT APPLIES, AND THE GATE CHECKS THE RULE
 # AGAINST THE DESIGN DOCUMENT. A `/ ladder-unsettled` record says in
@@ -43212,6 +43326,9 @@ SLN_PBAD="$WORK/34p-residual-bad.md"
   sln_pitem '### R10. 끝 등급' '검증 등급=검증됨(통과)'
   sln_pitem '### R11. 임시 경로' '검증 레시피=cat /tmp/x'
   sln_pitem '### R12. 앵커' '실패 시 영향=§없는 절'
+  sln_pitem '### R13. 선언 없는 전량 반복' '검증 레시피=npx playwright test --repeat-each=3 --retries=0 --workers=2' \
+    '+**실행 주의**: 장시간(>10분)' '+**예상 소요**: 60분'
+  sln_pitem '### R14. 선언 값 밖' '+**실행 범위**: 일부' '+**CI 대안**: 없음'
   printf '#### 잘못된 표제\n\n'
   sln_pitem '### R2. 다시'
 } > "$SLN_PBAD"
@@ -43230,20 +43347,28 @@ for sln_pat in \
   '^R10	검증 등급	끝 등급 「검증됨\(통과\)」 바로 뒤에 `구현 시 검증 기록` 줄이 없음$' \
   '^R11	본문	`/tmp` 글자가 있음 \([0-9]+ 행\)$' \
   '^R12	실패 시 영향	앵커 「§없는 절」 가 문서의 표제로 풀리지 않음$' \
+  '^R13	실행 범위	필수 필드 없음$' \
+  '^R13	CI 대안	필수 필드 없음$' \
+  '^R14	실행 범위	닫힌 어휘 밖의 값 「일부」$' \
+  '^R14	CI 대안	닫힌 어휘 밖의 값 「없음」$' \
   '^문서	표제	「#### 잘못된 표제」 이 `### R<n>.` 꼴이 아님$' \
   '^R2	표제	라벨이 겹침$' \
   '^문서	검증 등급	저장 금지 토큰 `미검증` \([0-9]+ 행\)$'; do
   check "34p: 술어가 「${sln_pat}」 를 한 번 낸다" \
     "$( { grep -cE -- "$sln_pat" "$CAP_OUT" || true; } | tr -d ' ')" "1"
 done
-check "34p: 술어가 그 열다섯 줄 밖에는 내지 않는다" "$(grep -c . "$CAP_OUT" | tr -d ' ')" "15"
+check "34p: 술어가 그 열아홉 줄 밖에는 내지 않는다" "$(grep -c . "$CAP_OUT" | tr -d ' ')" "19"
+# The two declaration fields are owed only by an open item flagged
+# `장시간(>10분)`: R1 carries another flag and R3 a terminal grade, and neither
+# declares them.
 SLN_PCANON="$WORK/34p-residual-canon.md"
 { printf '# 술어 픽스처\n\n**상태**: 초안\n\n## 주요 결정사항과 근거\n\n### 1. 첫 결정\n\n본문\n\n## 구현 시 검증 항목\n\n'
-  sln_pitem '### R1. 코드 부재' '실패 시 영향=§주요 결정사항과 근거 1, §구현 시 검증 항목 R2'
+  sln_pitem '### R1. 코드 부재' '실패 시 영향=§주요 결정사항과 근거 1, §구현 시 검증 항목 R2' \
+    '+**실행 주의**: 머신 상태 변이'
   sln_pitem '### R2. 사람 환경' '잔여 사유=검증 차단' '분류=외부 환경' '+**차단 부류**: 사람-환경' '+**검증 시점**: 구현 후' \
-    '+**실행 주의**: 장시간(>10분)' '+**반증 시 처리**: 파킹'
+    '+**실행 주의**: 장시간(>10분)' '+**실행 범위**: 전량' '+**CI 대안**: 없음 — 워크플로 목록을 확인함' '+**반증 시 처리**: 파킹'
   sln_pitem '### R3. 끝난 항목' '검증 등급=검증됨(통과)' '검증 레시피=' \
-    '+**구현 시 검증 기록**: 2026-11-21 픽스처' '+```' '+bash scripts/fixture.sh' '+```'
+    '+**구현 시 검증 기록**: 2026-11-21 픽스처' '+**실행 주의**: 장시간(>10분)' '+```' '+bash scripts/fixture.sh' '+```'
   printf '## 참고\n\n```\n### 펜스 안 표제는 읽지 않는다\n**검증 등급**: 미검증\n```\n'
 } > "$SLN_PCANON"
 sln_rck "$SLN_PCANON"
@@ -61007,7 +61132,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 60b-2. 리뷰가 깨끗한 세그먼트의 CI 실패 — 부적격 실행의 park
-# --- section: 60b-2 | group: sa | covers: act, plan, snapshot | anchors: 60b: 부적격 실행은 POST 없이 park 한다, 60b: CRLF tip 워크플로는 커밋 뒤에도 줄 끝 CR 을 담는다, 60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다, 60b: 레포의 실제 워크플로 셋과 그 CRLF 사본은 X5 판독기에서 깨끗하다, 60b: X5 판독기의 어휘 경계가 모양마다 답한다, 60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다, 60b: X5 는 CRLF 줄 끝과 검증 태그 뒤에 가린 환경·uses 키를 배포 자리로 읽는다, 60b: X5 는 바닥 grep 이 맞고 면제 모양이 아닌 줄을 배포 자리로 읽는다, 60b: X5 는 트리거 paths 항목과 step run 본문의 yq 읽기 줄을 바닥에서 면제한다, 60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다,60b: X5 판독기는 앵커·태그가 붙은 키와 문서 표지 줄의 flow 문서를 배포 자리로 읽는다, 60b: X5 판독기는 run 이 아닌 키의 flow·다음 줄 값의 워크플로 경로를 배포 자리로 읽는다, 60b: X5 판독기는 flow 의 평문 값 안 따옴표를 글자로 읽는다, 60b: X5 판독기는 flow 의 따옴표 문자열을 escape 와 여러 줄에 걸쳐 한 값으로 읽는다 ---
+# --- section: 60b-2 | group: sa | covers: act, plan, snapshot | anchors: 60b: 부적격 실행은 POST 없이 park 한다, 60b: CRLF tip 워크플로는 커밋 뒤에도 줄 끝 CR 을 담는다, 60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다, 60b: 레포의 실제 워크플로 셋과 그 CRLF 사본은 X5 판독기에서 깨끗하다, 60b: X5 판독기의 어휘 경계가 모양마다 답한다, 60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다, 60b: X5 는 CRLF 줄 끝과 검증 태그 뒤에 가린 환경·uses 키를 배포 자리로 읽는다, 60b: X5 는 바닥 grep 이 맞고 면제 모양이 아닌 줄을 배포 자리로 읽는다, 60b: X5 는 트리거 paths 항목과 step run 본문의 yq 읽기 줄을 바닥에서 면제한다, 60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다, 60b: run 본문 heredoc 의 environment 줄은 park 하지 않고 수락된다, 60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다, 60b: X5 판독기는 배포 API 호출을 배포 자리로 읽는다, 60b: X5 판독기는 앵커·태그가 붙은 키와 문서 표지 줄의 flow 문서를 배포 자리로 읽는다, 60b: X5 판독기는 run 이 아닌 키의 flow·다음 줄 값의 워크플로 경로를 배포 자리로 읽는다, 60b: X5 판독기는 flow 의 평문 값 안 따옴표를 글자로 읽는다, 60b: X5 판독기는 flow 의 따옴표 문자열을 escape 와 여러 줄에 걸쳐 한 값으로 읽는다 ---
 #
 # 60b 의 둘째 조각. 픽스처는 `cb60_head` 로 새로 세운다. 같은 argv 의 둘째 park 가 행을
 # 더 쓰지 않는지는 칸과 종류마다 처음 사례에서 `cb60_park` 이 모으고 그 단언은 60b-3
@@ -61046,6 +61171,7 @@ for cb60_tipwf in "$CB60_WF"$'\n    environment: prod' "$CB60_WF"$'\n  u:\n    u
                   "$CB60_WF"$'\n      - run: gh workflow run deploy.yml' \
                   "$CB60_WF"$'\n      - run: gh -R o/r workflow run deploy.yml' \
                   "$CB60_WF"$'\n      - run: bash .github/workflows/deploy.sh' \
+                  "$CB60_WF"$'\n      - run: |\n          gh api repos/o/r/deployments -f ref=main -f environment=prod' \
                   "$CB60_WF"$'\n      - {environment: prod}' \
                   '{"name": "gate", "on": {"pull_request": {"branches": ["main"]}}, "jobs": {"t": {"runs-on": "ubuntu-latest", "environment": "prod", "steps": [{"run": "true"}]}}}' \
                   $'name: gate\non:\n  pull_request:\n    branches: [main]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          true\n        environment: prod' \
@@ -61070,9 +61196,16 @@ cb60_np=$(cb60_posts); cb60_nb=$(cb60_n blocked)
 cb60_act
 check "60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다" \
   "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(cb60_posts) - cb60_np ))|$(( $(cb60_n blocked) - cb60_nb ))" "0|수락|1|0"
+# step `run` 본문의 heredoc 이 쓰는 JSON 의 environment 키 — 워크플로의 키가 아니라 셸 글자라 수락까지 간다.
+cb60_new "CI 재실행 — run 본문의 environment 줄"
+cb60_again "$CB60_WF"$'\n      - run: |\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF'
+cb60_np=$(cb60_posts); cb60_nb=$(cb60_n blocked)
+cb60_act
+check "60b: run 본문 heredoc 의 environment 줄은 park 하지 않고 수락된다" \
+  "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(cb60_posts) - cb60_np ))|$(( $(cb60_n blocked) - cb60_nb ))" "0|수락|1|0"
 # 판독기 함수 — 기대가 1 인 픽스처는 바닥 grep 에도 깨끗해야 한다. 바닥이 맞는데 1 인 것은
-# 트리거 paths 항목, step `run` 본문의 `yq` 읽기 줄, 블록 스칼라 본문·flow 밖의 줄 전체 주석, 세 면제
-# 모양뿐이라 그것만 `cb60_x5e` 로 부른다.
+# 트리거 paths 항목, step `run` 본문의 `yq` 읽기 줄, 블록 스칼라 본문·flow 밖의 줄 전체 주석, step `run`
+# 본문의 environment 줄, 네 면제 모양뿐이라 그것만 `cb60_x5e` 로 부른다.
 cb60_x5at() {
   # cb60_x5at <기대 rc> <파일> <라벨> [e] — 파일 하나에 판독기 함수를 부른다. 넷째 인자 e 가
   # 없으면 기대 1 인 파일이 바닥 grep 에도 깨끗한지 함께 본다.
@@ -61110,7 +61243,7 @@ cb60_x5e 1 $'on:\n  pull_request:\n    paths:\n      - \'.github/workflows/gate.
 cb60_x5 1 $'jobs:\n  t:\n    steps:\n      - run: echo workflow running'
 cb60_x5 0 $'on:\n  pull_request:\n    paths:\n      - \'.github/workflows/**\''
 cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: cmd |\n          environment: prod'
-cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          environment: prod'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          environment: prod'
 check "60b: X5 판독기의 어휘 경계가 모양마다 답한다" "$cb60_x5fail" ""
 # 바닥 정규식 — master 의 X5 grep 과 바이트로 같다.
 check "60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다" \
@@ -61217,6 +61350,69 @@ cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run:\n          |\n            # .g
 cb60_x5 0 $'on: push\n# .github/workflows/x.yml\njobs:\n  t:\n    steps:\n      - run: cmd |'
 cb60_x5 0 $'name: \'a\n  b\'\n# .github/workflows/x.yml\non: push\njobs: {}'
 check "60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다" "$cb60_x5fail" ""
+# step `run` 블록 본문의 environment 줄 — 셸 글자라 heredoc·echo·셸 주석을 가리지 않고 풀린다. 본문의
+# 앵커를 부르는 별칭, 본문 밖의 키, 한 줄 `run:`, `with` 의 블록 본문, 워크플로 경로가 함께 있는 줄, 줄
+# 끝에서 열린 flow 가 있는 파일은 그대로 0 이다.
+cb60_x5fail=""
+cb60_l=$'jobs:\n  t:\n    steps:\n      - run: |\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF'
+cb60_x5e 1 "$cb60_l"
+cb60_x5cr 1 "$cb60_l" e
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: >-\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - name: x\n        run: |\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          # environment: dev\n          true'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          echo "environment: dev"\n      - uses: a/b@v1\n        with:\n          script: *a'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"\n    environment: prod'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"\n        environment: prod'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n        with:\n          script: |\n            echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n        with:\n          run: |\n            echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev" > .github/workflows/x.yml'
+cb60_x5 0 $'env: {a: 1,\n  b: 2}\njobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
+check "60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다" "$cb60_x5fail" ""
+# 배포 API 호출 — `/deployments` 와 `createDeployment` 는 environment 줄이 있든 없든, 읽기만 하든 맞고, 주석
+# 줄과 ` #` 꼬리는 호출이 아니라 맞지 않는다. 문자열 안의 ` #` 는 꼬리가 아니라서 그 뒤의 호출도 보인다 —
+# `=` 나 `(` 뒤에서 열린 문자열, 역슬래시가 든 문자열, 명령 치환 안에 겹친 문자열, 백틱 문자열이 그렇다.
+# 배포를 만들거나 워크플로를 시작하는 클라이언트 메서드와 `deployments_url` 도 호출이고, 맨
+# `workflow_dispatch` 는 이벤트 이름이다.
+cb60_x5fail=""
+for cb60_l in 'gh api repos/o/r/deployments -f ref=main -f environment=prod' \
+              $'curl -X POST "$API/repos/o/r/deployments" -d \'{"ref": "main", "environment": "prod"}\'' \
+              'gh api repos/o/r/deployments --jq ".[0].id"' \
+              'gh api repos/o/r/deployments/1/statuses -f state=success' \
+              $'gh api -X POST \\\n            repos/o/r/deployments -f ref=main' \
+              $'gh api graphql -f query=\'mutation { createDeployment(input: {environment: "prod"}) { clientMutationId } }\'' \
+              $'DESC="PR #$N"; curl -X POST "$API/repos/o/r/deployments" -d \'{"ref": "main", "environment": "prod"}\'' \
+              'gh api -f description="Deploy #12" repos/o/r/deployments -f environment=prod' \
+              'gh.log("PR #1"); gh.post("/repos/o/r/deployments")' \
+              'DESC="5\" #1"; gh api repos/o/r/deployments' \
+              '$d="C:\"; Log("PR #1"); Post("/repos/o/r/deployments")' \
+              $'ruby -roctokit -e \'Octokit::Client.new.create_deployment("o/r", "main", environment: "prod")\'' \
+              $'curl -d \'{"environment": "prod"}\' "${{ github.event.repository.deployments_url }}"' \
+              'client.Repositories.CreateDeployment(ctx, "o", "r", req)' \
+              'octokit.rest.actions.createWorkflowDispatch({environment: "prod"})' \
+              'octokit.rest.repos.createDispatchEvent({event_type: "x"})' \
+              'repo.get_workflow("d.yml").create_dispatch("main", {"environment": "prod"})' \
+              'repo.create_repository_dispatch("x", {"environment": "prod"})' \
+              'client.workflow_dispatch("o/r", "d.yml", "main")' \
+              'client.dispatch_event("o/r", "x")' \
+              $'X="$(gh pr create --title="PR #$N")"; gh api repos/o/r/deployments -d \'{"environment": "prod"}\'' \
+              'X="PR #1 $(gh api repos/o/r/deployments -f environment=prod)' \
+              'const d = `PR #${n}`; await octokit.rest.repos.createDeployment({environment: "prod"})' \
+              'client.workflow_dispatch "o/r", "d.yml", "main", inputs: {environment: "prod"}' \
+              'client.Repositories.Dispatch(ctx, "o", "r", opts)' \
+              'client.Repository.Deployment.Create("o", "r", d)'; do
+  cb60_x5 0 "$(printf 'jobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
+done
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            await github.rest.actions.createWorkflowDispatch({ref: "main"})'
+for cb60_l in 'echo ok # see /deployments' 'echo "$X" # see /deployments' 'X="a"; f("b") # create_deployment' \
+              '[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || exit 0' \
+              $'jq \'if .on.workflow_dispatch then 1 else 0 end\' x.json'; do
+  cb60_x5 1 "$(printf 'on:\n  workflow_dispatch:\njobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
+done
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: gh api repos/o/r/deployments -f ref=main -f environment=prod'
+cb60_x5 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          # gh api repos/o/r/deployments\n          true'
+check "60b: X5 판독기는 배포 API 호출을 배포 자리로 읽는다" "$cb60_x5fail" ""
 # 키 노드 속성과 문서 표지 — 앵커·태그가 붙은 키도 그 이름으로 읽고, `---` 줄의 flow 문서도 읽는다.
 cb60_x5fail=""
 cb60_x5 0 $'jobs:\n  d:\n    &e environment: prod'
@@ -62817,6 +63013,8 @@ la61_again "$LA61_WF"$'\n      - uses: a/b@v1\n        with: {workflow: .github/
 la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 flow 값 워크플로 경로"
 la61_again "$LA61_WF"$'\n    # environment: prod'
 la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 주석 줄 환경 키"
+la61_again "$LA61_WF"$'\n      - run: |\n          gh api repos/o/r/deployments -f ref=main -f environment=prod'
+la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 배포 API 호출"
 la61_again
 cb60_tgt "배포트리거 식별자=branch:$SA_SEGBR"
 la61_park 라벨배포트리거 "branch:$SA_SEGBR" "식별자 branch"
@@ -62867,11 +63065,12 @@ la61_again "${LA61_WF/labeled]/labeled]$'\n'    branches: [x]}"
 la61_park 라벨배포트리거 "합친 결과 충돌 gate.yml" "합친 결과에서 워크플로가 충돌"
 check "60e: 부적격 라벨 행위는 POST 없이 그 칸으로 park 한다" "$la61_fail" ""
 # 배포 자리가 아닌 글자 — 트리거 필터의 블록 시퀀스 paths 항목이 이름 짓는 자기 워크플로 파일,
-# step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 잡 사이의 앵커·별칭은
-# 라벨배포트리거 로 park 하지 않는다. 앵커는 `jobs` 쪽에 둔다: `on` 블록 안의 앵커는 types
-# 판독기가 읽지 못함 으로 읽어 라벨새실행없음 으로 park 한다.
+# step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 같은 본문의 heredoc 이 쓰는
+# JSON 의 environment 줄, 잡 사이의 앵커·별칭은 라벨배포트리거 로 park 하지 않는다. 앵커는
+# `jobs` 쪽에 둔다: `on` 블록 안의 앵커는 types 판독기가 읽지 못함 으로 읽어 라벨새실행없음 으로
+# park 한다.
 la61_new "라벨 인정 — 배포 자리가 아닌 글자"
-la61_again $'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\n    paths:\n      - \'.github/workflows/gate.yml\'\n      - \'a.txt\'\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env: &e\n      A: x\n    steps:\n      - run: |\n          yq \'.on\' .github/workflows/x.yml\n          true\n  u:\n    runs-on: ubuntu-latest\n    env: *e\n    steps:\n      - run: true'
+la61_again $'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\n    paths:\n      - \'.github/workflows/gate.yml\'\n      - \'a.txt\'\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env: &e\n      A: x\n    steps:\n      - run: |\n          yq \'.on\' .github/workflows/x.yml\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF\n          true\n  u:\n    runs-on: ubuntu-latest\n    env: *e\n    steps:\n      - run: true'
 la61_np=$(cb60_posts); la61_nb=$(cb60_n blocked)
 la61_act
 check "60e: paths 필터·run 본문·별칭의 워크플로 글자는 라벨 행위를 park 하지 않는다" \
@@ -64005,7 +64204,7 @@ check "67b: 두 부류만 적은 줄을 사본에서 잡는다" \
 
 # ---------------------------------------------------------------------------
 # 67c. 잔여 사다리 동결과 골격 재검토 경로의 문면 고정
-# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
+# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다, 67c: 구현·리뷰·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다, 67c: 좌석이 거절된 항목을 측정 등급에 넣지 않는다, 67c: 좌석이 로컬 전량 질문을 미루고 정해진 항목을 다시 돌리지 않는다, 67c: 네 단계의 첫 단계가 질문을 남기고 넷째 단계가 그것을 먼저 묻는다, 67c: 구현 스킬이 앞서 거절된 항목과 명령을 다시 넘기지 않는다, 67c: 머지 뒤 재검증이 로컬 전량 레시피를 표시와 상관없이 돌리지 않는다, 67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다, 67c: 아침 보고서가 판정하지 않은 전량을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
 #
 # The gate enforces the re-convergence entry; the routing shift, the design
 # skills, the seat and the morning report only describe it, and nothing runs
@@ -64125,6 +64324,54 @@ check "67c: solo 팔이 문서 없는 두 정지 자리는 검사하지 않는�
   "$(fc67c_lits "$fc67c_sk/design-solo-unattended/SKILL.md" '`document-present` and `ledger-missing` do not check')" "1"
 check "67c: 검증 계약이 기계 검사 하위 절을 싣는다" \
   "$( { grep -cxF '### 5.3 기계 검사' "$fc67c_sk/_common/verification.md" || true; } | tr -d ' ')" "1"
+
+# The rule on local whole-suite runs is written once, in the verification
+# contract; every other text points at its heading. The two option labels are
+# what a person's consent or refusal is read from.
+check "67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다" \
+  "$( { grep -cxF '### 5.4 로컬 전량 실행' "$fc67c_sk/_common/verification.md" || true; } | tr -d ' ')" "1"
+fc67c_ls='`_common/verification.md` `### 5.4 로컬 전량 실행`'
+check "67c: 구현·리뷰·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다" \
+  "$(fc67c_lits "$fc67c_sk/implement-unattended/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/review-unattended/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" "$fc67c_ls")" "1/1/1/1/1"
+# What a refusal does afterwards is held where it acts: each literal is looked
+# for inside the one step or paragraph that carries it, so the same words
+# standing elsewhere in the file do not satisfy it.
+fc67c_seat="$fc67c_sk/autopilot/references/act2-seat.md"
+fc67c_in() {  # fc67c_in <text> <literal>... — how many of the literals the text carries
+  local t="$1" n=0 lit; shift
+  for lit in "$@"; do case "$t" in *"$lit"*) n=$((n + 1)) ;; esac; done
+  printf '%s' "$n"
+}
+fc67c_b1=$(fc67c_item "$fc67c_seat" '2. Check the bound before running anything: every act of every recipe')
+check "67c: 좌석이 거절된 항목을 측정 등급에 넣지 않는다" \
+  "$(fc67c_in "$fc67c_b1" \
+      'Only `근거` gives it, as `구현 시 검증`; `측정 등급` lists only the items actually measured, and the key is left out when none was.')" "1"
+check "67c: 좌석이 로컬 전량 질문을 미루고 정해진 항목을 다시 돌리지 않는다" \
+  "$(fc67c_in "$fc67c_b1" \
+      'do not ask about it here: its question waits for step 4 of the four steps below' \
+      'Run the other recipes by steps 3 and 4 now.' \
+      'an item this file already gives a grade or `거절` is settled: do not run it or ask about it again')/$(fc67c_in "$(fc67c_item "$fc67c_seat" '2. Check the bound before running anything, as in step 2 above')" \
+      'put off a covered one as step 2 above does, to the same step 4' \
+      'Run the other commands now, except one that needs what the put-off command produces: that one waits with it')/$(fc67c_in "$(fc67c_item "$fc67c_seat" '4. Write `<run dir>/halt/<record file name without .md>.answer.md` with each command')" \
+      'a command this file already gives an exit status or `거절`, or says did not run because an earlier one failed, is settled and is neither run nor asked about again')" "3/2/1"
+check "67c: 네 단계의 첫 단계가 질문을 남기고 넷째 단계가 그것을 먼저 묻는다" \
+  "$(fc67c_in "$(fc67c_item "$fc67c_seat" '1. Run the `좌석 실행` halts as the paragraphs above do')" \
+      'all but the local whole-suite runs a person has to agree to; a record left with one stays unanswered and goes to step 4.')/$(fc67c_in "$(fc67c_item "$fc67c_seat" '4. Only when no such work is left')" \
+      '**A local whole-suite question step 1 put off is asked here first**')" "1/1"
+check "67c: 구현 스킬이 앞서 거절된 항목과 명령을 다시 넘기지 않는다" \
+  "$(fc67c_in "$(grep -F '**A residual recipe this stage cannot run is the seat'"'"'s to run.**' "$fc67c_sk/implement-unattended/SKILL.md")" \
+      '**Leave out of this halt, and of the command halt below, what a person already declined**' \
+      '(`$CC_PIPELINE_RUN_DIR/halt/<segment>#*.answer.md`) marks `거절`' \
+      'with nothing left to list, do not halt')/$(fc67c_in "$(fc67c_item "$fc67c_sk/implement-unattended/SKILL.md" '5. **A `좌석 실행` card is applied before anything else the process does.**')" \
+      'An item or command the attachment marks `거절` is no reason to halt: go on, and process A plans.')" "3/1"
+check "67c: 머지 뒤 재검증이 로컬 전량 레시피를 표시와 상관없이 돌리지 않는다" \
+  "$(fc67c_in "$(grep -F '2. **Re-run the design'"'"'s checks on that commit.**' "$fc67c_sk/review-unattended/SKILL.md")" \
+      "Nor is a recipe or a reproduction step that $fc67c_ls covers, with or without \`실행 주의\`" \
+      'do not look up an earlier consent or refusal, and list it there as `미실행` with the reason')" "2"
+check "67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다" \
+  "$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" '`동의 — 로컬 전량 실행`' '`돌리지 않음 — 전량은 미판정`')/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" '`동의 — 로컬 전량 실행`' '`돌리지 않음 — 전량은 미판정`')" "2/2"
+check "67c: 아침 보고서가 판정하지 않은 전량을 싣는다" \
+  "$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" '- **판정하지 않은 전량** — ')" "1"
 check "67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다" \
   "$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" \
       'leaves one `auto-refused` row in the ledger with the refusal'"'"'s own text, and the helper'"'"'s `body` already puts that reason first' \
@@ -64901,7 +65148,7 @@ check "95: 둘 다 마감 PARK 면 이월 행 하나와 exit 16 이다" \
   "$(lsr93_row t12 "$lsr93_PD" "$lsr93_PD")" "16|PARK|first||-||resume,first|1|0|1|-"
 lsr93_t12=$( { grep '^- `blocked` ' "$lsr_root/t12/ledger.md" || true; } )
 case "$lsr93_t12" in
-  *"| 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄="[0-9]*" | 스테이지=S9 | 근거=계보=B:S9#2 | 관측=묶인 판정: PARK deadline "*"새 판정: PARK deadline ready_at "*"| 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다"*)
+  *"| 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄="[0-9]*" | 스테이지=S9 | 근거=계보=B:S9#2 | 관측=묶인 판정: PARK deadline "*"새 판정: PARK deadline ready_at "*"| 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다"*)
     ok "95: 이월 행이 답 줄·계보·두 판정을 싣는다" ;;
   *) bad "95 이월 행" "$lsr93_t12" ;;
 esac
@@ -65447,7 +65694,7 @@ check "95: TN1 긴 계정의 묶인 대기와 새 마감 PARK 면 이월 행 하
   "$(lsr93_row t12l "$lsr93_BWL" "$lsr93_PD")" "16|PARK|first||-||resume,first|1|0|1|-"
 lsr93_t12l=$( { grep -F '| 사유=중단 답 이월 — ' "$lsr_root/t12l/ledger.md" || true; } )
 case "$lsr93_t12l" in
-  *"| 관측=묶인 판정: WAIT resume-bound-exhausted ("*") · 새 판정: PARK deadline ready_at "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z" | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 | "*)
+  *"| 관측=묶인 판정: WAIT resume-bound-exhausted ("*") · 새 판정: PARK deadline ready_at "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z" | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다 | "*)
     ok "95: TN1 긴 계정 id 의 조합에서도 이월 행의 관측과 재개 명령이 잘리지 않는다" ;;
   *) bad "95 TN1 이월 행 잘림" "$lsr93_t12l" ;;
 esac
@@ -65511,7 +65758,7 @@ check "95: TN5 진전 축 없는 런의 마감 뒤 운반 act 는 exit 16 이다
 check "95: TN5 그 act 는 이월 행 하나와 마감 종료 행을 남기고, 종료 행이 먼저이며 라우터도 시동도 부르지 않는다" \
   "$(lsr93_tn5 "$lsr93_l")" "1|1|앞|0|-|-"
 case "$( { grep -F '| 사유=중단 답 이월 — ' "$lsr93_l" || true; } )" in
-  *"| 중단 답 줄=$lsr93_ln | "*"| 스테이지=S3 | "*"| 관측=마감 경과 | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다"*)
+  *"| 중단 답 줄=$lsr93_ln | "*"| 스테이지=S3 | "*"| 관측=마감 경과 | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다"*)
     ok "95: TN5 그 이월 행이 답 줄과 관측 마감 경과 를 싣는다" ;;
   *) bad "95 TN5 이월 행" "$(grep -F '| 사유=중단 답 이월 — ' "$lsr93_l"; cat "$lsr_root/tn5p/act.err")" ;;
 esac
@@ -67587,7 +67834,7 @@ graded_as '읽기'         '79v:visual-config.sh snapshot 은 읽기다'        
 for w79v in account models bans seed append; do
   graded_as '등급 미상'  "79v:visual-config.sh $w79v 는 등급 미상이다"        -- "$CC_ORCH/visual-config.sh" "$w79v"
 done
-for w79v in scan size approval bundle binding system reuse since-approval; do
+for w79v in scan size approval bundle binding system reuse since-approval approval-standing answer-current; do
   graded_as '읽기'       "79v:visual-check.sh $w79v 은 읽기다"                -- "$CC_ORCH/visual-check.sh" "$w79v" docs/x.md
 done
 graded_as '읽기'         '79v:visual-check.sh scan-new 는 읽기다'             -- "$CC_ORCH/visual-check.sh" scan-new /tmp/x/base.scan /tmp/x/cand.scan /tmp/x/base /tmp/x/cand
@@ -87708,7 +87955,7 @@ unset S111 r111 a111 d111 g111 s111_rb s111_rh s111_aw s111_im s111_ip s111_GRAN
 #
 # 크기 차단은 세션 없이 기록 하나와 행 하나로 끝나고, 그 기록의 답은 게이트가 경로 셋으로
 # 가른다. 이 절은 게이트를 소싱한 자식에서 그 함수들을 직접 부른다: 원장은 빈 파일에서
-# 시작하고, 설계 문서는 재수렴 문턱 289000 을 넘고 감사 경고 문턱 299000 도 넘는 픽스처(고정 키
+# 시작하고, 설계 문서는 재수렴 문턱 285000 을 넘고 감사 경고 문턱 295000 도 넘는 픽스처(고정 키
 # docs/doc-tidy-fixture.md)로, 대체 괄호 하나를 옮기면 재수렴 문턱 아래로 내려가게 만든다. 파견 행위 전체(인가·임대·감독자)는
 # 다른 절이 재고, 여기서는 크기 판정과 답 경로와 정리 도구만 본다.
 # ---------------------------------------------------------------------------
@@ -87717,7 +87964,7 @@ S113=$(cd -P "$S113" && pwd)
 s113_doc="$S113/repo/docs/doc-tidy-fixture.md"
 awk 'BEGIN {
   print "# 크기 시험 문서"; print ""; print "## 합의된 아키텍처"; print ""
-  l = sprintf("%0199d", 0); for (i = 0; i < 1425; i++) print "- " l
+  l = sprintf("%0199d", 0); for (i = 0; i < 1405; i++) print "- " l
   p = sprintf("%012000d", 0); printf "결정 문장입니다. (대체된 문장: \"%s\")\n", p
 }' > "$s113_doc"
 cp "$s113_doc" "$S113/pre.md"
@@ -87741,7 +87988,7 @@ s113_route() {
 s113_r=$(s113_call "$S113/ledger.md" "$s113_doc" '
   printf "%s|%s|%s|%s|%s" "$(doc_size_threshold audit | tr "\t" /)" "$(doc_size_threshold reconverge | tr "\t" /)" \
     "$(doc_size_threshold implement | tr "\t" /)" "$(doc_size_min_threshold 1)" "$(doc_size_min_threshold 2)"' 2>/dev/null)
-check "113b: 크기 표가 세 종류의 문턱과 경고 문턱을 낸다" "$s113_r" "323000/299000|289000/265000|305000/281000|289000|265000"
+check "113b: 크기 표가 세 종류의 문턱과 경고 문턱을 낸다" "$s113_r" "319000/295000|285000/261000|299000/275000|285000|261000"
 s113_r=$(s113_call "$S113/ledger.md" "$s113_doc" '
   printf "%s|%s" "$(doc_size_verdict reconverge "$DOC" | cut -f1)" "$(doc_size_verdict audit "$DOC" | cut -f1)"' 2>/dev/null)
 check "113b: 문턱 위 문서는 재수렴에 초과이고 감사에 경고다" "$s113_r" "초과|경고"
@@ -87799,10 +88046,10 @@ s113_arch="$S113/repo/docs/design-archive/docs-doc-tidy-fixture.md"
 mkdir -p "${s113_arch%/*}"
 s113_rc=0
 "$repo_root/plugins/cc-cmds/orchestrator/doc-tidy.py" tidy "$s113_doc" --archive "$s113_arch" \
-  --doc-key docs/doc-tidy-fixture.md --writer 게이트 --below 289000 >/dev/null 2>&1 || s113_rc=$?
+  --doc-key docs/doc-tidy-fixture.md --writer 게이트 --below 285000 >/dev/null 2>&1 || s113_rc=$?
 s113_sz=$(wc -c < "$s113_doc" | tr -d ' ')
 check "113b: tidy 가 문서를 문턱 아래로 정리하고 보관 파일을 쓴다" \
-  "$s113_rc|$([ "$s113_sz" -lt 289000 ] && echo 아래)|$(grep -c -F ' (보관 A1)' "$s113_doc" || true)|$(sed -n '2p' "$s113_arch" 2>/dev/null)" \
+  "$s113_rc|$([ "$s113_sz" -lt 285000 ] && echo 아래)|$(grep -c -F ' (보관 A1)' "$s113_doc" || true)|$(sed -n '2p' "$s113_arch" 2>/dev/null)" \
   "0|아래|1|<!-- cc-design-archive v1; writer=doc-tidy; owner-doc=docs/doc-tidy-fixture.md -->"
 s113_rc=0
 "$repo_root/plugins/cc-cmds/orchestrator/doc-tidy.py" check "$S113/pre.md" "$s113_doc" "$s113_arch" >/dev/null 2>&1 || s113_rc=$?

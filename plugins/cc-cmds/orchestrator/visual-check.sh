@@ -323,6 +323,31 @@
 #       count, and the `confirm` line (see `cmd_run_state`). The generation and
 #       publish stages and the gate read the phase state here and nowhere
 #       else. Exits 0.
+#   approval-standing <design doc> --run-dir <dir> --ledger <file> --manifest <file>
+#       Print whether a person's screen approval still stands on the canvases
+#       of the sidecar. The answers are the sidecar's own approval lines and the
+#       person's `시각-판정` answers in the ledger of the given run and of every
+#       run it follows, through the manifest's `이어받은 런=` row; a run whose
+#       manifest names another design document is passed over. The lines are
+#       `판정 <verdict>` — `승인 있음`, `승인 보류`, `이월 승인`, `모름`, `승인 무효`
+#       or `승인 없음`, the first that holds in this order — `화면 <ids>`,
+#       `근거 <sources>`, a `까닭 <reasons>` line when something could not be
+#       read or a revision request was left out because its record shares no
+#       canvas URL and shows another screen bundle (a request the sidecar's
+#       `### 이어받은 수정 요청` block already holds is not named),
+#       `구속 문면 <같음 | 옮겨 적기 n | 바뀜 +a -d | 비교 기준 없음 — …>`,
+#       and one line per revision request on those canvases, the oldest first:
+#       `요청 <screen> · 런 <id> · <record file> · <text>` or
+#       `요청 <screen> · 옛 코멘트 · <copy file> · <text>`. An answer belongs to
+#       those canvases when its record shows the same screen bundle or names
+#       one of their URLs. A sidecar that is not `발행됨` is `승인 없음` and no
+#       answer is read. Exits 0, or 2 on a usage error or an unreadable
+#       document. Writes nothing.
+#   answer-current <design doc> --record <halt record>
+#       Print whether an answer to that record is about the canvases the
+#       sidecar holds now: `지금 시안`, `가릴 수 없음 — <reason>` (no bundle value
+#       in the record, or no sidecar of this document) or `옛 시안 — <reason>`
+#       (no URL in common and another bundle). Exits 0, and 1 for `옛 시안`.
 #   drift-disposition <design doc> [--run-dir <dir> --ledger <file> --manifest <file>]
 #       Print one line `<k><TAB><disposition><TAB><line>` per line of the
 #       sidecar's `### 설계 문서 어긋남` block: `수정가능`,
@@ -346,14 +371,15 @@
 #       screen block's `**대상 경로**` file exists with the block's
 #       `**sha256**`. Print `재사용 <상태>` and exit 0 when all hold, otherwise
 #       `재사용 불가 — <reason>` for the first that fails and exit 1. Writes
-#       nothing. A binding digest that differs still passes when the sidecar
-#       carries a `**화면 승인**` or `**구현 승인**` line, the binding copy's sha256 is the
-#       sidecar's digest, and `transcript_verdict` reads the change as blank
-#       lines only or as lines that carry approved screen text; the line after
-#       `재사용 <상태>` is then
-#       `다시 고정 구속 다이제스트 <hex> — 승인 화면 문면 옮김 <n>줄`. Any other
-#       difference prints, after the `재사용 불가` line, `바뀐 줄 +<a>줄 -<d>줄`
-#       and the lines themselves, or `바뀐 줄 비교 기준 없음 — <사유>`.
+#       nothing. A binding digest that differs still passes when the binding
+#       copy's sha256 is the sidecar's digest and `transcript_verdict` reads
+#       the change as blank lines only or as lines that carry the sidecar's
+#       screen text; the line after `재사용 <상태>` is then
+#       `다시 고정 구속 다이제스트 <hex> — 승인 화면 문면 옮김 <n>줄`. A failure of
+#       the record, the binding digest or the design system digest is followed
+#       by how the binding text changed: `바뀐 줄 없음`,
+#       `바뀐 줄 옮겨 적기 <n>줄`, `바뀐 줄 +<a>줄 -<d>줄` and the lines
+#       themselves, or `바뀐 줄 비교 기준 없음 — <사유>`.
 #   pin <design doc>
 #       Write the binding text to the binding copy
 #       `<base>/docs/visual/binding/<slug>.txt` (a mktemp file renamed onto it)
@@ -412,7 +438,8 @@
 #       such screen; screen-states, next-batch: no sidecar with a screen of this
 #       document; runtime-users: the list is unknown;
 #       runtime-repin --record: ask again; approval-rescan: ask again;
-#       reuse: not reusable; system --owner: not this document's; system
+#       reuse: not reusable; answer-current: an answer to an earlier design;
+#       system --owner: not this document's; system
 #       --form: `사이드카 없음` or `형식 어긋남 <screen file>`; stopped:
 #       the block cannot be read
 #   2 — usage error, an unreadable file, a malformed ban list or pattern, a
@@ -436,7 +463,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | approval-rescan <화면>... --bans <파일> --record <기록> [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | approval-rescan <화면>... --bans <파일> --record <기록> [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | approval-standing <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | answer-current <설계 문서> --record <중단 기록> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -2524,7 +2551,7 @@ cmd_runtime_repin() {
   fi
   locate_sidecar "$doc" >/dev/null
   [ -f "$SIDECAR" ] || { echo "visual-check.sh runtime-repin: 사이드카 없음 (${SIDECAR})" >&2; exit 2; }
-  screens=$(bundle_text | { grep -v '^runtime ' || true; } | sha256_stdin)
+  screens=$(screen_bundle_sha)
   scansha=$(scan_sha "$scan")
   if [ -z "$rec" ]; then
     echo "화면 묶음 sha256=${screens}"
@@ -2802,6 +2829,518 @@ cmd_run_state() {
   echo "확인 $(confirm_state "$BASE/docs/visual-system/system.md")"
 }
 
+# --- the answers of a chain of runs -------------------------------------------
+
+# screen_bundle_sha — the `화면 묶음 sha256` value: the sha256 of the bundle text
+# without its `runtime ` line, so replacing the runtime leaves it as it was.
+screen_bundle_sha() {
+  bundle_text | { grep -v '^runtime ' || true; } | sha256_stdin
+}
+
+# record_urls_meet <halt record> — the record names the canvas URL of at least one
+# screen of the sidecar. A URL counts only whole: one that goes on in the
+# record is another canvas. Screens that are all `(미발행)` meet nothing.
+record_urls_meet() {
+  local id u urls=''
+  for id in $(screen_ids); do
+    u=$(screen_field_lines "$id" '아티팩트' | sed -n '1p' | sed -e 's/^\*\*아티팩트\*\*:[[:space:]]*//' -e 's/[[:space:]]*$//')
+    case "$u" in https://*|http://*) urls="${urls}${u}"$'\n' ;; esac
+  done
+  [ -n "$urls" ] || return 1
+  RU_URLS=$urls LC_ALL=C awk '
+    BEGIN { n = split(ENVIRON["RU_URLS"], u, "\n") }
+    {
+      for (i = 1; i <= n; i++) {
+        if (u[i] == "") continue
+        s = $0
+        while ((p = index(s, u[i])) > 0) {
+          s = substr(s, p + length(u[i]))
+          if (s !~ /^[A-Za-z0-9_-]/) { hit = 1; exit }
+        }
+      }
+    }
+    END { exit (hit ? 0 : 1) }
+  ' "$1"
+}
+
+# record_relation <halt record> <screen bundle now> — how the canvases the record
+# showed stand to the sidecar's, as two words: `겹침` or `다름` for the canvas
+# URLs, then `같음`, `다름` or `없음` for the record's screen bundle piece
+# against the bundle now. Only `다름 다름` is a record of an earlier design.
+record_relation() {
+  local want url=다름 b
+  if record_urls_meet "$1"; then url=겹침; fi
+  want=$(detail_hex "$(record_detail "$1")" '화면 묶음 sha256')
+  if [ -z "$want" ]; then b=없음; elif [ "$want" = "$2" ]; then b=같음; else b=다름; fi
+  echo "$url $b"
+}
+
+# record_whole <run dir> <halt record> <answer row> — the record that row answered is
+# still the record the person answered: a complete halt record under the run's
+# `halt/` that lists the row's option verbatim and hashes to the row's
+# `기록 다이제스트`. 1 with the reason in WHOLE_WHY otherwise. With
+# attachment_whole this is the check the gate's `gate_carry_record_whole` makes
+# before it brings an answer into another run.
+record_whole() {
+  local sdir=$1 rec=$2 row=$3 first='' opt dig
+  WHOLE_WHY=''
+  case "$rec" in
+    */../*|*/./*) WHOLE_WHY="기록 경로에 상대 구간이 있다"; return 1 ;;
+    "$sdir"/halt/*.md) ;;
+    *) WHOLE_WHY="기록이 그 런의 halt 디렉터리 밖에 있다"; return 1 ;;
+  esac
+  opt=$(row_field "$row" '선택지')
+  dig=$(row_field "$row" '기록 다이제스트')
+  IFS= read -r first < "$rec" || true
+  if [ "${first#<!-- cc-pipeline-halt v1;}" = "$first" ] \
+     || ! grep -qxF '<!-- /cc-pipeline-halt v1 -->' "$rec" \
+     || ! grep -qF -- "- \`$opt\`" "$rec"; then
+    WHOLE_WHY="완결된 기록이 아니거나 그 선택지를 싣지 않는다"; return 1
+  fi
+  case "$dig" in ''|-) WHOLE_WHY="답 행에 기록 다이제스트가 없다"; return 1 ;; esac
+  [ "$(sha256_of "$rec")" = "$dig" ] || { WHOLE_WHY="답한 뒤 기록이 바뀌었다"; return 1; }
+}
+
+# attachment_whole <run dir> <answer row> — the attachment that row names, when it
+# names one, is still the one the person gave. 1 with the reason in WHOLE_WHY.
+attachment_whole() {
+  local sdir=$1 att
+  WHOLE_WHY=''
+  att=$(row_field "$2" '첨부')
+  [ -n "$att" ] || return 0
+  case "$att" in
+    */../*|*/./*) WHOLE_WHY="첨부 경로에 상대 구간이 있다"; return 1 ;;
+    "$sdir"/halt/*.md) ;;
+    *) WHOLE_WHY="첨부가 그 런의 halt 디렉터리 밖에 있다"; return 1 ;;
+  esac
+  if [ ! -s "$att" ] || [ "$(sha256_of "$att")" != "$(row_field "$2" '첨부 다이제스트')" ]; then
+    WHOLE_WHY="첨부가 없거나 비었거나 답한 뒤 바뀌었다"; return 1
+  fi
+  if grep -q '^<!-- cc-pipeline-halt v1' "$att"; then
+    WHOLE_WHY="첨부가 중단 기록 머리를 싣고 있다"; return 1
+  fi
+}
+
+# record_targets <halt record> — the screen ids of its `**대상 화면**` line, one per
+# line, or every screen of the sidecar when it has none.
+record_targets() {
+  local v
+  v=$(sed -n 's/^\*\*대상 화면\*\*:[[:space:]]*//p' "$1" | sed -n '1p' | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | { grep . || true; })
+  if [ -n "$v" ]; then printf '%s\n' "$v"; else screen_ids; fi
+}
+
+# request_items <file> <form> <screen> <general> <named> — the request items of one
+# screen in an attachment or an old-comment copy, each folded to one line. A
+# line that starts with `- ` begins an item, and a blank line ends one. The form
+# `화면별` takes the indented lines under `- 화면 <screen> — …` of
+# `## 화면 판정`; `전체` takes the whole file; `일반` takes the file before
+# `## 첨부 결정`, where a `화면 <id>: <request>` line whose id is in <named> (a
+# blank-separated list) is that screen's item alone and every other line belongs
+# to the screen when <general> is 1.
+request_items() {
+  RI_FORM=$2 RI_ID=$3 RI_GEN=$4 RI_NAMED=" $5 " LC_ALL=C awk '
+    function flush() { if (buf != "") print buf; buf = "" }
+    function take(s) {
+      sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s)
+      if (s == "") { flush(); return }
+      if (substr(s, 1, 2) == "- ") { flush(); s = substr(s, 3); sub(/^[ \t]+/, "", s) }
+      buf = (buf == "" ? s : buf " " s)
+    }
+    BEGIN { form = ENVIRON["RI_FORM"]; id = ENVIRON["RI_ID"]; gen = ENVIRON["RI_GEN"]; named = ENVIRON["RI_NAMED"] }
+    { x = $0; sub(/[ \t\r]+$/, "", x) }
+    form == "전체" { take(x); next }
+    form == "화면별" {
+      if (x ~ /^## /) { flush(); sec = (x == "## 화면 판정"); cur = ""; next }
+      if (!sec) next
+      if (x ~ /^- 화면 [a-z0-9-]+ — /) { flush(); cur = x; sub(/^- 화면 /, "", cur); sub(/ .*$/, "", cur); next }
+      if (cur == id && (x == "" || x ~ /^[ \t]/)) take(x)
+      next
+    }
+    x == "## 첨부 결정" { exit }
+    x ~ /^[ \t]*(- )?화면 [a-z0-9-]+[ \t]*:/ {
+      who = x; sub(/^[ \t]*(- )?화면 /, "", who); sub(/[ \t]*:.*$/, "", who)
+      if (index(named, " " who " ") > 0) {
+        flush()
+        if (who == id) { s = x; sub(/^[^:]*:[ \t]*/, "", s); if (s != "") print s }
+        next
+      }
+    }
+    gen == 1 { take(x) }
+    END { flush() }
+  ' "$1"
+}
+
+# request_carried <screen> <run id> <record file> — the sidecar's `### 이어받은 수정 요청`
+# block already holds a line of that screen from that record. The text is not
+# compared: a line the block never takes would be named again at every call.
+request_carried() {
+  RC_HEAD="- $1 · 런 $2 · $3 · " LC_ALL=C awk '
+    /^##/ { on = ($0 ~ /^### 이어받은 수정 요청[ \t\r]*$/); next }
+    on && index($0, ENVIRON["RC_HEAD"]) == 1 { hit = 1; exit }
+    END { exit (hit ? 0 : 1) }
+  ' "$SIDECAR"
+}
+
+# The state of one approval-standing run. ST_SCREENS the sidecar's screens,
+# ST_BUNDLE their bundle now, ST_DECIDED the screens whose answer is settled,
+# ST_APPROVED, ST_UNKNOWN and ST_VOID one `<screen><TAB><source>` line each,
+# ST_REQ the request lines, ST_WHY the reasons, one per line.
+
+# st_why <reason> — keep a reason, each once.
+st_why() {
+  in_list "$1" "$ST_WHY" || ST_WHY="${ST_WHY}$1"$'\n'
+}
+
+# st_settle <kind> <screens> <source> — the first answer met for a screen settles it:
+# `승인`, `모름`, `승인 무효`, or anything else for a screen that is not approved.
+st_settle() {
+  local id
+  for id in $2; do
+    in_list "$id" "$ST_SCREENS" || continue
+    if in_list "$id" "$ST_DECIDED"; then continue; fi
+    ST_DECIDED="${ST_DECIDED}${id}"$'\n'
+    case "$1" in
+      승인) ST_APPROVED="${ST_APPROVED}${id}"$'\t'"$3"$'\n' ;;
+      모름) ST_UNKNOWN="${ST_UNKNOWN}${id}"$'\t'"$3"$'\n' ;;
+      '승인 무효') ST_VOID="${ST_VOID}${id}"$'\t'"$3"$'\n' ;;
+    esac
+  done
+}
+
+# st_unread <screens> <reason> — something that could not be read: always a reason,
+# and an unknown answer for those of the screens not settled yet.
+st_unread() {
+  st_why "$2"
+  st_settle 모름 "$1" ''
+}
+
+# st_answer <run dir> <run id> <answer row> — read one person's answer: settle its
+# screens and put its request lines before the ones gathered so far.
+st_answer() {
+  local sdir=$1 rid=$2 row=$3 rec file opt field src srcfile targets='' pairs='' p id v rel url b
+  local asked='' att form gen items item block=''
+  rec=$(row_field "$row" '중단 기록'); file=${rec##*/}
+  opt=$(row_field "$row" '선택지')
+  field=$(row_field "$row" '화면 판정')
+  src=$(row_field "$row" '출처 런'); srcfile=$(row_field "$row" '출처 기록'); srcfile=${srcfile##*/}
+  [ -n "$src" ] || src=$rid
+  [ -n "$srcfile" ] || srcfile=$file
+  if [ -f "$rec" ]; then
+    halt_step_has_prefix "$rec" '시각-판정' || return 0
+    targets=$(record_targets "$rec")
+  else
+    # Without the record the step is unknown, so only an answer that can only
+    # be a screen verdict counts.
+    if [ -z "$field" ]; then
+      case "$opt" in 승인|'수정 요청'|거부|'화면별 판정'|'옛 코멘트 없이 수정') ;; *) return 0 ;; esac
+    fi
+    targets=$ST_SCREENS
+  fi
+  # <screen><TAB><verdict> lines.
+  case "$opt" in '디자인 시스템 다시 열기') return 0 ;; esac
+  if [ "$opt" = '옛 코멘트 없이 수정' ]; then
+    for id in $targets; do pairs="${pairs}${id}"$'\t'"수정 요청"$'\n'; done
+  fi
+  if [ -n "$field" ]; then
+    while IFS= read -r p; do
+      case "$p" in *:*) ;; *) continue ;; esac
+      id=$(printf '%s' "${p%%:*}" | tr -d '[:space:]')
+      in_list "${id}"$'\t'"${p#*:}" "$pairs" || pairs="${pairs}${id}"$'\t'"${p#*:}"$'\n'
+    done <<EOF
+$(printf '%s\n' "$field" | tr ',' '\n')
+EOF
+  elif [ "$opt" != '옛 코멘트 없이 수정' ]; then
+    case "$opt" in
+      승인|'수정 요청'|거부) for id in $targets; do pairs="${pairs}${id}"$'\t'"${opt}"$'\n'; done ;;
+      '화면별 판정')
+        st_unread "$targets" "런 ${rid} 의 기록 ${file} 에 답한 행이 화면별 판정을 싣지 않는다"; return 0 ;;
+      *) return 0 ;;
+    esac
+  fi
+  p=$(printf '%s' "$pairs" | cut -f1)
+  if [ ! -f "$rec" ]; then
+    st_unread "$p" "런 ${rid} 의 중단 기록이 없다 (${file:-이름 없음})"; return 0
+  fi
+  if ! record_whole "$sdir" "$rec" "$row"; then
+    st_unread "$p" "런 ${rid} 의 중단 기록 ${file} 을 믿을 수 없다 — ${WHOLE_WHY}"; return 0
+  fi
+  rel=$(record_relation "$rec" "$ST_BUNDLE"); url=${rel%% *}; b=${rel#* }
+  if [ "$rel" = '다름 다름' ]; then
+    # An answer to other canvases settles nothing, but a canvas move followed by
+    # a screen change looks the same, so a revision request left out is named.
+    while IFS=$'\t' read -r id v; do
+      [ "$v" = '수정 요청' ] || continue
+      request_carried "$id" "$src" "$srcfile" || asked="${asked}${asked:+, }${id}"
+    done <<EOF
+$pairs
+EOF
+    [ -z "$asked" ] || st_why "런 ${src} 의 기록 ${srcfile} 이 화면 ${asked} 에 남긴 수정 요청은 이어받지 못했다 — 기록의 캔버스 URL 과 화면 묶음 값이 지금 시안과 다르다"
+    return 0
+  fi
+  if ! attachment_whole "$sdir" "$row"; then
+    st_unread "$p" "런 ${rid} 의 기록 ${file} 에 딸린 첨부를 믿을 수 없다 — ${WHOLE_WHY}"; return 0
+  fi
+  while IFS=$'\t' read -r id v; do
+    [ -n "$id" ] || continue
+    case "$v" in
+      승인)
+        case "$b" in
+          같음) st_settle 승인 "$id" "런 ${src} 기록 ${srcfile}" ;;
+          다름) st_settle '승인 무효' "$id" "런 ${src} 기록 ${srcfile}" ;;
+          *)
+            in_list "$id" "$ST_DECIDED" || st_why "런 ${src} 의 기록 ${srcfile} 에 화면 묶음 값이 없어 지금 시안의 승인인지 가릴 수 없다"
+            st_settle 모름 "$id" "런 ${src} 기록 ${srcfile}" ;;
+        esac ;;
+      거부|'수정 요청')
+        if [ "$b" = 같음 ] || [ "$url" = 겹침 ]; then st_settle '승인 아님' "$id" ''; fi
+        [ "$v" != '수정 요청' ] || asked="${asked}${id} " ;;
+    esac
+  done <<EOF
+$pairs
+EOF
+  [ -n "$asked" ] || return 0
+  att=$(row_field "$row" '첨부')
+  for id in $asked; do
+    items=''
+    if [ -n "$att" ]; then
+      form=일반; gen=0
+      case "$opt" in
+        '화면별 판정') form='화면별' ;;
+        '수정 요청'|'옛 코멘트 없이 수정') if in_list "$id" "$targets"; then gen=1; fi ;;
+      esac
+      items=$(request_items "$att" "$form" "$id" "$gen" "$asked")
+    fi
+    while IFS= read -r item; do
+      block="${block}요청 ${id} · 런 ${src} · ${srcfile} · ${item}"$'\n'
+    done <<EOF
+${items:-첨부 없음}
+EOF
+  done
+  ST_REQ="${block}${ST_REQ}"
+}
+
+# st_run_answers <run dir> <run id> <ledger> — read one run's screen verdicts from its
+# last answer row back. Of the rows that answer the same record only the last
+# is read.
+st_run_answers() {
+  local row f i seen='' rows=()
+  while IFS= read -r row; do
+    [ "$(row_field "$row" '답한 주체')" = 사람 ] || continue
+    rows+=("$row")
+  done < <(run_answer_rows "$3" "$2" | { grep -F '답한 주체=사람' || true; })
+  i=${#rows[@]}
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    f=$(row_field "${rows[$i]}" '중단 기록'); f=${f##*/}
+    if [ -n "$f" ] && in_list "$f" "$seen"; then continue; fi
+    seen="${seen}${f}"$'\n'
+    st_answer "$1" "$2" "${rows[$i]}"
+  done
+}
+
+# manifest_doc <manifest> — the `**설계 문서**` value of its `## 요소` section.
+manifest_doc() {
+  awk '$0 == "## 요소" { inb = 1; next } inb && /^## / { exit }
+    inb && sub(/^\*\*설계 문서\*\*: /, "") { print; exit }' "$1"
+}
+
+# manifest_source_run <manifest> — the run it follows: the id of the first `사전 인가`
+# row whose first field is `이어받은 런=<id>`, or nothing.
+manifest_source_run() {
+  LC_ALL=C awk -F'|' 'index($0, "- `사전 인가`") == 1 {
+      v = $2; gsub(/^[ \t]+|[ \t\r]+$/, "", v)
+      if (index(v, "이어받은 런=") == 1) { print substr(v, length("이어받은 런=") + 1); exit }
+    }' "$1"
+}
+
+# st_walk <run dir> <ledger> <manifest> — read the answers of that run and of every run
+# before it, nearest first. A run whose manifest names another design document
+# is passed over and the walk goes on. A file of the chain that is missing and
+# a chain that comes back on itself are unread for every screen still open.
+st_walk() {
+  local rdir=${1%/} ledger=$2 man=$3 rid parent first doc prev seen=''
+  rid=$(basename "$rdir"); parent=$(dirname "$rdir")
+  first=''
+  while :; do
+    if in_list "$rid" "$seen"; then
+      st_unread "$ST_SCREENS" "런 연쇄가 순환한다 (런 ${rid})"; return 0
+    fi
+    if [ ! -f "$man" ]; then
+      st_unread "$ST_SCREENS" "런 ${rid} 의 매니페스트가 없다"; return 0
+    fi
+    doc=$(manifest_doc "$man")
+    if [ -z "$doc" ]; then
+      st_unread "$ST_SCREENS" "런 ${rid} 의 매니페스트에 설계 문서 값이 없다"
+      [ -n "$seen" ] || return 0
+    else
+      [ -n "$seen" ] || first=$doc
+      if [ "$doc" = "$first" ]; then
+        if [ -f "$ledger" ]; then
+          st_run_answers "$rdir" "$rid" "$ledger"
+        else
+          st_unread "$ST_SCREENS" "런 ${rid} 의 원장이 없다"
+        fi
+      fi
+    fi
+    seen="${seen}${rid}"$'\n'
+    prev=$(manifest_source_run "$man")
+    [ -n "$prev" ] || return 0
+    case "$prev" in
+      .|..|*/*) st_unread "$ST_SCREENS" "런 ${rid} 의 매니페스트가 가리키는 앞 런 이름이 틀렸다"; return 0 ;;
+    esac
+    rid=$prev; rdir="$parent/$rid"
+    prev=''
+    if [ -f "$rdir/ledger-path" ]; then IFS= read -r prev < "$rdir/ledger-path" || true; fi
+    if [ "$(basename "${prev:-x}")" = "${rid}.md" ] && [ -f "$prev" ]; then
+      ledger=$prev
+    else
+      ledger="$(dirname "$ledger")/${rid}.md"
+    fi
+    man="$(dirname "$ledger")/${rid}.plan.md"
+  done
+}
+
+# st_old_comments — one request line per item of the comment copies a canvas move
+# left for this document's screens, and one `읽지 못함` line per screen whose
+# comments could not be read.
+st_old_comments() {
+  local id f item dir="$BASE/docs/visual-move"
+  for id in $ST_SCREENS; do
+    f="${SLUG}.코멘트.${id}.txt"
+    if [ -f "$dir/$f" ]; then
+      while IFS= read -r item; do
+        [ -z "$item" ] || printf '요청 %s · 옛 코멘트 · %s · %s\n' "$id" "$f" "$item"
+      done < <(request_items "$dir/$f" 전체 "$id" 1 '')
+    fi
+    f="${SLUG}.못읽음.${id}.txt"
+    [ ! -f "$dir/$f" ] || printf '요청 %s · 옛 코멘트 · %s · 읽지 못함\n' "$id" "$f"
+  done
+}
+
+# binding_change <design doc> — the binding text against the sidecar's digest: `같음`
+# when the digest holds, whether or not the copy is there, and otherwise what
+# `transcript_verdict` prints. Needs locate_sidecar and $WORK.
+binding_change() {
+  if [ "$(sidecar_field '설계 문서 구속 다이제스트')" = "$(binding_text "$1" | sha256_stdin)" ]; then
+    echo 같음
+  else
+    transcript_verdict "$1"
+  fi
+}
+
+# join_lines — the input lines on one line, `, ` between them.
+join_lines() { awk 'NF { printf "%s%s", (n++ ? ", " : ""), $0 }'; }
+
+# cmd_approval_standing <design doc> --run-dir <dir> --ledger <file> --manifest <file>
+# — whether a person's approval still stands on the canvases of the sidecar,
+# in the sidecar itself or in the answers of the given run and of the runs it
+# follows, and the revision requests that belong to those canvases. Writes
+# nothing. Exits 0 with a verdict, 2 on a usage error or an unreadable
+# document.
+cmd_approval_standing() {
+  local doc='' rdir='' ledger='' manifest='' why id s state head verdict='승인 없음' ids='' basis=없음 appr='' held='' void=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --run-dir) [ $# -ge 2 ] || usage; rdir=$2; shift 2 ;;
+      --ledger) [ $# -ge 2 ] || usage; ledger=$2; shift 2 ;;
+      --manifest) [ $# -ge 2 ] || usage; manifest=$2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] && [ -n "$rdir" ] && [ -n "$ledger" ] && [ -n "$manifest" ] || usage
+  [ -f "$doc" ] && [ -r "$doc" ] || { echo "visual-check.sh approval-standing: 설계 문서를 읽을 수 없다: $doc" >&2; exit 2; }
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "visual-check.sh approval-standing: ${why}" >&2; exit 2
+  fi
+  locate_sidecar "$doc" >/dev/null
+  ST_SCREENS=''; ST_BUNDLE=''; ST_DECIDED=''; ST_APPROVED=''; ST_UNKNOWN=''; ST_VOID=''; ST_REQ=''; ST_WHY=''
+  if [ ! -f "$SIDECAR" ] || [ "$(sidecar_owner)" != "$DOC_KEY" ]; then
+    echo "판정 승인 없음"; echo "화면 없음"; echo "근거 없음"
+    if [ -f "$SIDECAR" ]; then why='사이드카의 owner-doc 이 이 문서가 아니다'; else why='사이드카 없음'; fi
+    echo "까닭 ${why}"; echo "구속 문면 비교 기준 없음 — ${why}"
+    return 0
+  fi
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT
+  state=$(sidecar_field '상태')
+  if [ "$state" = 발행됨 ]; then
+    ST_SCREENS=$(screen_ids)
+    ST_BUNDLE=$(screen_bundle_sha)
+    for id in $ST_SCREENS; do
+      s=$(screen_state "$id")
+      case "$s" in
+        승인) appr="${appr}${id}"$'\n' ;;
+        '반영 대기'|'반영 실패') held="${held}${id}"$'\n' ;;
+        '승인 무효') void="${void}${id}"$'\n' ;;
+      esac
+    done
+    st_walk "$rdir" "$ledger" "$manifest"
+    ST_REQ="$(st_old_comments)"$'\n'"${ST_REQ}"
+    if [ -n "$appr" ]; then
+      verdict='승인 있음'; ids=$appr; basis=사이드카
+    elif [ -n "$held" ]; then
+      verdict='승인 보류'; ids=$held; basis=사이드카
+    elif [ -n "$ST_APPROVED" ]; then
+      verdict='이월 승인'; ids=$ST_APPROVED
+    elif [ -n "$ST_UNKNOWN" ]; then
+      verdict=모름; ids=$ST_UNKNOWN
+    elif [ -n "$void" ]; then
+      verdict='승인 무효'; ids=$void; basis=사이드카
+    elif [ -n "$ST_VOID" ]; then
+      verdict='승인 무효'; ids=$ST_VOID
+    fi
+    case "$ids" in
+      *$'\t'*)
+        basis=$(printf '%s' "$ids" | cut -f2 | awk 'NF && !seen[$0]++' | join_lines)
+        ids=$(printf '%s' "$ids" | cut -f1 | LC_ALL=C sort) ;;
+    esac
+  fi
+  head=$(binding_change "$doc")
+  head=${head%%$'\n'*}
+  case "$head" in
+    '다른 편집 '*) set -- ${head#'다른 편집 '}; head="바뀜 +$1 -$2" ;;
+  esac
+  ids=$(printf '%s\n' "$ids" | join_lines)
+  echo "판정 ${verdict}"
+  echo "화면 ${ids:-없음}"
+  echo "근거 ${basis:-없음}"
+  [ -z "$ST_WHY" ] || echo "까닭 $(printf '%s' "$ST_WHY" | awk '{ printf "%s%s", (NR > 1 ? " / " : ""), $0 }')"
+  echo "구속 문면 ${head}"
+  printf '%s\n' "$ST_REQ" | awk 'NF && !seen[$0]++'
+}
+
+# cmd_answer_current <design doc> --record <halt record> — whether an answer to that
+# record is about the canvases the sidecar holds now, by the comparison
+# approval-standing makes: `지금 시안` or `가릴 수 없음 — <reason>` exits 0, and
+# `옛 시안 — <reason>`, a record that shares no canvas URL and shows another
+# screen bundle, exits 1. A usage error and a missing file exit 2. Writes
+# nothing.
+cmd_answer_current() {
+  local doc='' rec='' why
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --record) [ $# -ge 2 ] || usage; rec=$2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] && [ -n "$rec" ] || usage
+  [ -f "$doc" ] || { echo "visual-check.sh answer-current: 설계 문서가 없다: $doc" >&2; exit 2; }
+  [ -f "$rec" ] || { echo "visual-check.sh answer-current: 기록 파일이 없다: $rec" >&2; exit 2; }
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "가릴 수 없음 — ${why}"; return 0
+  fi
+  locate_sidecar "$doc" >/dev/null
+  [ -f "$SIDECAR" ] || { echo "가릴 수 없음 — 사이드카 없음"; return 0; }
+  [ "$(sidecar_owner)" = "$DOC_KEY" ] || { echo "가릴 수 없음 — 사이드카의 owner-doc 이 이 문서가 아니다"; return 0; }
+  case "$(record_relation "$rec" "$(screen_bundle_sha)")" in
+    *' 없음') echo "가릴 수 없음 — 기록에 화면 묶음 값이 없다" ;;
+    '다름 다름') echo "옛 시안 — 기록의 캔버스 URL 과 화면 묶음 값이 지금 시안과 다르다"; exit 1 ;;
+    *) echo "지금 시안" ;;
+  esac
+}
+
 # run_scope_rows <ledger> <run id> — every line of this run's part of the
 # ledger, scoped as `run_answer_rows` scopes it.
 run_scope_rows() {
@@ -2986,6 +3525,21 @@ $body
 EOF
 }
 
+# changed_lines <verdict> — the `바뀐 줄 …` lines of a `binding_change` verdict: the
+# counts and the lines themselves for another edit, and one line otherwise.
+changed_lines() {
+  local head=${1%%$'\n'*}
+  case "$head" in
+    같음) echo "바뀐 줄 없음" ;;
+    '옮겨 적기 '*) echo "바뀐 줄 ${head}줄" ;;
+    '다른 편집 '*)
+      set -- ${head#'다른 편집 '} "$1"
+      echo "바뀐 줄 +${1}줄 -${2}줄"
+      case "$3" in *$'\n'*) printf '%s\n' "${3#*$'\n'}" ;; esac ;;
+    *) echo "바뀐 줄 비교 기준 없음 — ${head#'비교 기준 없음 — '}" ;;
+  esac
+}
+
 cmd_reuse() {
   local doc='' rec='' why owner state recf recsha want now full sys blocks id path bsha fp bnow verdict head repin=''
   while [ $# -gt 0 ]; do
@@ -3013,40 +3567,32 @@ cmd_reuse() {
     '검토 통과'|발행됨) ;;
     *) echo "재사용 불가 — 상태가 검토 통과·발행됨이 아니다 (${state:-없음})"; exit 1 ;;
   esac
+  # The binding text against the sidecar's digest, which every failure a pin can
+  # settle prints after its reason.
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT
+  verdict=$(binding_change "$doc")
   # 3 — the record's hash; its path is not compared.
   recf=$(sidecar_field '기록')
   recsha=$(printf '%s\n' "$recf" | sed -nE 's/^.*\(sha256 ([0-9a-f]{64})\)$/\1/p')
   now=$(sha256_of "$rec")
-  [ -n "$recsha" ] || { echo "재사용 불가 — 사이드카의 기록 필드에 sha256 이 없다 (${recf:-없음})"; exit 1; }
-  [ "$recsha" = "$now" ] || { echo "재사용 불가 — 기록의 sha256 이 다르다 (사이드카 ${recsha:0:12}, 기록 ${now:0:12})"; exit 1; }
+  [ -n "$recsha" ] || { echo "재사용 불가 — 사이드카의 기록 필드에 sha256 이 없다 (${recf:-없음})"; changed_lines "$verdict"; exit 1; }
+  [ "$recsha" = "$now" ] || { echo "재사용 불가 — 기록의 sha256 이 다르다 (사이드카 ${recsha:0:12}, 기록 ${now:0:12})"; changed_lines "$verdict"; exit 1; }
   # 4 — the design document's binding digest. A different digest still passes
-  # when the binding copy, checked against the sidecar's digest on an approved
-  # sidecar, says the lines are the same but for blank lines or the document
-  # took on only lines that carry approved screen text; the run then pins the
-  # digest again from the second output line.
+  # when the binding copy, checked against the sidecar's digest, says the lines
+  # are the same but for blank lines or the document took on only lines that
+  # carry the sidecar's screen text; the run then pins the digest again from
+  # the second output line.
   want=$(sidecar_field '설계 문서 구속 다이제스트')
   bnow=$(binding_text "$doc" | sha256_stdin)
   if [ "$want" != "$bnow" ]; then
-    WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
-    trap 'rm -rf "$WORK"' EXIT
-    if has_approval_line; then
-      verdict=$(transcript_verdict "$doc")
-    else
-      verdict='비교 기준 없음 — 구현 승인 줄 없음'
-    fi
     head=${verdict%%$'\n'*}
     case "$head" in
       같음) repin=0 ;;
       '옮겨 적기 '*) repin=${head#'옮겨 적기 '} ;;
-      '다른 편집 '*)
-        echo "재사용 불가 — 설계 문서 구속 다이제스트가 다르다 (사이드카 ${want:0:12}, 지금 ${bnow:0:12})"
-        set -- ${head#'다른 편집 '}
-        echo "바뀐 줄 +${1}줄 -${2}줄"
-        case "$verdict" in *$'\n'*) printf '%s\n' "${verdict#*$'\n'}" ;; esac
-        exit 1 ;;
       *)
         echo "재사용 불가 — 설계 문서 구속 다이제스트가 다르다 (사이드카 ${want:0:12}, 지금 ${bnow:0:12})"
-        echo "바뀐 줄 비교 기준 없음 — ${head#'비교 기준 없음 — '}"
+        changed_lines "$verdict"
         exit 1 ;;
     esac
   fi
@@ -3060,7 +3606,7 @@ cmd_reuse() {
     now='(없음)'; full='(없음)'
   fi
   [ "$want" = "$now" ] || [ "$want" = "$full" ] \
-    || { echo "재사용 불가 — 디자인 시스템 sha256 이 다르다 (사이드카 ${want:0:12}, 지금 ${now:0:12})"; exit 1; }
+    || { echo "재사용 불가 — 디자인 시스템 sha256 이 다르다 (사이드카 ${want:0:12}, 지금 ${now:0:12})"; changed_lines "$verdict"; exit 1; }
   # 5b — the tokens line of an existing system.md names the tokens file as it is.
   if [ -f "$sys" ] && ! system_tokens_match; then
     echo "재사용 불가 — tokens.css 가 system.md 의 tokens.css sha256 줄과 다르다 (줄 ${TOK_LINE:0:12}, 파일 ${TOK_FILE:0:12})"; exit 1
@@ -3155,6 +3701,8 @@ case "$sub" in
   runtime-repin) cmd_runtime_repin "$@" ;;
   approval-rescan) cmd_approval_rescan "$@" ;;
   run-state) cmd_run_state "$@" ;;
+  approval-standing) cmd_approval_standing "$@" ;;
+  answer-current) cmd_answer_current "$@" ;;
   drift-disposition) cmd_drift_disposition "$@" ;;
   reuse) cmd_reuse "$@" ;;
   pin) cmd_pin "$@" ;;
