@@ -33,6 +33,7 @@ Issue nothing when no clause leans on it, or when the record file cannot be read
 | `push원격불일치` | exit 11 on a push of the segment's branch whose remote disagrees with the worktree | never |
 | `도달 거부` | exit 11 on any other act of the segment the segment cannot do without; exit 11 on `act --kind ci-rerun` or `act --kind label-ack` — never a dispatch whose `11` left a `차단=파견 전` row | never |
 | `베이스 해소 한도` | the segment's base cannot be resolved within its bound | never |
+| `재합류 한도` | `다음` reads `재합류 한도`: merges from outside the merge line moved the base under the segment's checks three times, and the gate gave the turn back. Put its `머지 차례` rows reading `행위=재합류` and the last `베이스 판정` row in `관측`. The options are `재시도` and `세그먼트 park`, with no recommendation | never |
 | `워크트리 기록 없음` | 「Merging a segment and recording it」: no recorded worktree, or one the segment did not work in | allowed |
 | `종료 조건 11 판독 불가` | termination condition 11 with the merged tip unreadable, or with a covering review the gate cannot build (`review-line` exit 3). Refused with exit 3 and nothing written once a person's `세그먼트 park` answer and its `park` row stand — condition 11 no longer holds the segment, so go on to the rest of the end procedure | never; a person answers `세그먼트 park` |
 | `대상 훅 거절` | 「Pushing and opening a pull request」: the target's own Bash hook refuses an act the segment cannot do without, and the refusal is not one a commit, a remote read or another spelling moves | never |
