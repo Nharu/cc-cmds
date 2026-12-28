@@ -21350,14 +21350,25 @@ run_dir_new_probe() {
   if [ ! -d "$rd" ] || [ "$run_dir_new_id" = "$1" ]; then run_dir_new=1; fi
 }
 
-# A NEW RUN STARTED BY HAND ASKS THE HOST FOR A PLACE before anything of it
+# A NEW RUN STARTED BY HAND PASSES THE HOST'S ADMISSION before anything of it
 # exists. A refusal ends here and queues nothing: this driver answers a person at
 # a terminal, and a queued launch would start later with nobody told. Only a
 # judgment refuses — when `fleet.sh admit` cannot judge, the run goes on.
 readonly ADMIT_REFUSED_EXIT=76
+run_admit_reason_into() {
+  # run_admit_reason_into <var> <run-id> — the reason of that run's last row in
+  # the admission record, or empty when there is none to read.
+  local __ar_f __ar_dir="${FLEET_PACE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace}" __ar_r=""
+  for __ar_f in "$__ar_dir/admission.tsv" "$__ar_dir/admission.tsv.1"; do
+    [ -r "$__ar_f" ] || continue
+    __ar_r=$(LC_ALL=C awk -F'\t' -v id="$2" 'NF == 12 && $3 == id { r = $12 } END { print r }' "$__ar_f" </dev/null 2>/dev/null) || __ar_r=""
+    [ -z "$__ar_r" ] || break
+  done
+  printf -v "$1" '%s' "$__ar_r"
+}
 run_admit_direct() {
   # run_admit_direct <run-id> — returns, or exits ADMIT_REFUSED_EXIT.
-  local class="" deadline="" sha out="" rc=0
+  local class="" deadline="" sha out="" rc=0 reason="" next=""
   [ "$run_dir_new" = 1 ] && [ "$run_dir_new_id" != "$1" ] && [ "$PREFLIGHT" != 1 ] || return 0
   # A launcher that names this run was admitted already.
   [ "${CC_RUN_LAUNCH_RUN_ID:-}" != "$1" ] || return 0
@@ -21375,9 +21386,14 @@ run_admit_direct() {
   case "$rc:$out" in
     0:허락*) return 0 ;;
     0:대기*)
-      out=${out#*$'\t'}
-      printf 'run.sh: 이 기계에 새 런을 시작할 자리가 없습니다 (대기열에 앞선 기록 %s건) — 런 %s 을 시작하지 않았고 대기열에도 세우지 않았습니다. 자리가 나면 다시 실행하세요.\n' \
-        "${out%%$'\t'*}" "$1" >&2
+      run_admit_reason_into reason "$1"
+      case "$reason" in
+        메모리위급) reason='이 기계의 메모리 압력이 위급 단계라 새 런을 시작할 수 없습니다'; next='메모리 압력이 내려가면' ;;
+        계정없음) reason='지금 쓸 수 있는 계정이 하나도 없어 새 런을 시작할 수 없습니다'; next='쓸 수 있는 계정이 생기면' ;;
+        *) reason='이 기계에서 지금 새 런을 시작할 수 없습니다'; next='잠시 뒤' ;;
+      esac
+      printf 'run.sh: %s — 런 %s 을 시작하지 않았고 대기열에도 세우지 않았습니다. %s 다시 실행하세요.\n' \
+        "$reason" "$1" "$next" >&2
       exit "$ADMIT_REFUSED_EXIT" ;;
   esac
   warn "입장 판정을 받지 못했습니다 (rc=$rc) — 판정 없이 런 $1 을 진행합니다"
