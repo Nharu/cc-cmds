@@ -1061,16 +1061,26 @@ function row(   p, l) {
   sub(/^ *[0-9]+ +[0-9]+ /, "", l)
   PP[p] = $2 + 0; CMD[p] = l
 }
-function kind(p,   a, m, k, f, b, s, x, t) {
+function kind(p,   a, m, k, f, b, s, x, t, o) {
   if (p in KD) return KD[p]
   m = split(CMD[p], a, / +/)
   f = a[1]; b = base(f); sub(/^-/, "", b); s = ""; x = ""
   if (b ~ /^(bash|sh|zsh|dash|ksh|node|bun|deno|perl|ruby|[Pp]ython[0-9.]*)$/) {
     for (k = 2; k <= m; k++) {
       if (a[k] ~ /^[-+]/) {
-        if (b ~ /sh$/ && a[k] ~ /^-[a-z]*c/) break
-        # The option takes the next word: `bash -euo pipefail <script>`.
-        if (b ~ /sh$/ && a[k] ~ /^([-+][A-Za-z]*[oO]|--(rcfile|init-file|emulate))$/) k++
+        # The options as pk_shell_string reads them: `bash -euo pipefail <script>`.
+        if (b ~ /sh$/) {
+          if (a[k] ~ /^(--?(rcfile|init-file)|--emulate)$/) { k++; continue }
+          if (a[k] ~ /^(--.*|-(debug|debugger|dump-po-strings|dump-strings|help|login|noediting|noprofile|norc|posix|protected|restricted|verbose|version))$/) continue
+          o = a[k]
+          if (b !~ /^[zk]/) k += gsub(/[oO]/, "", o)
+          else if (t = index(o, "o")) {
+            if (t == length(o)) k++
+            o = substr(o, 1, t - 1)
+          }
+          if (o ~ /c/) break
+          continue
+        }
         if (b ~ /ython/ && a[k] ~ /^-[a-zA-Z]*[cm]$/) break
         if (b ~ /^(node|bun|perl|ruby)$/ && a[k] ~ /^-(e|p|pe|-eval|-print)$/) break
         continue

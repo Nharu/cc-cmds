@@ -101,6 +101,9 @@ cat > "$d/table" <<'EOF'
   400     1 @SHELL@ /p/orchestrator/gate.sh supervise-stage --manifest m
   410     1 @SHELL@ /r/orchestrator/test-run.sh
   420     1 @SHELL@ -euo pipefail /p/orchestrator/run.sh --manifest m
+  430     1 @SHELL@ -oe pipefail /p/orchestrator/run.sh --manifest m
+  440     1 @SHELL@ -norc /p/orchestrator/run.sh --manifest m
+  450     1 @SHELL@ -euo pipefail -c /p/orchestrator/run.sh
   500     1 /opt/agent/bin/agentd
   510   500 /bin/sleep 5
   600     1 /Applications/Safari.app/Contents/MacOS/Safari
@@ -206,6 +209,7 @@ quiet "2 게이트로 띄운 자기 서버와 그 래퍼는 통과한다"
 cmd 'pkill -f sleep' ST_PIDS='610 620';        quiet "2 주인을 모르는 프로세스만 걸리면 통과한다"
 cmd 'pkill Safari' ST_PIDS=600;                quiet "2 화면에서 연 앱은 통과한다"
 cmd 'pkill -f test-run' ST_PIDS=410;           quiet "2 test- 스크립트는 런 감독자가 아니다"
+cmd 'pkill -f run.sh' ST_PIDS=450;             quiet "2 -c 문자열에 적힌 경로는 런 감독자가 아니다"
 cmd 'pkill -f foo';                            quiet "2 걸리는 것이 없으면 통과한다"
 
 kind() {  # kind <label> <pid> <kind text>
@@ -219,6 +223,8 @@ kind "npm 으로 설치한 claude" 360 '다른 Claude 세션 pid 360 (node)'
 kind "Claude 앱" 370 '다른 Claude 세션 pid 370 (Claude)'
 kind "런 감독자" 400 '무인 런 pid 400 (bash)'
 kind "옵션을 붙여 띄운 런 감독자" 420 '무인 런 pid 420 (bash)'
+kind "묶음 앞쪽의 -o 로 띄운 런 감독자" 430 '무인 런 pid 430 (bash)'
+kind "한 대시 긴 옵션으로 띄운 런 감독자" 440 '무인 런 pid 440 (bash)'
 kind "다른 세션 id" 330 '다른 세션 pid 330 (node)'
 kind "런의 프로세스" 340 '무인 런 pid 340 (node)'
 kind "다른 세션의 자손" 320 '다른 세션 pid 320 (cat)'
