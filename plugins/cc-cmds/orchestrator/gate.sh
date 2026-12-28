@@ -16494,6 +16494,14 @@ gate_approval_reflection_answer() {
       scope=$vrec ;;
     *)
       GATE_ARE_WHY="시각 발행 단계(${pstep})의 마지막 중단 답(원장 ${ln}번째 줄)이 사람의 「승인」 이나 「결정 첨부 후 다시 반영」 이 아닙니다(선택지=${opt})"
+      # Over a sidecar of per-screen lines these are verdicts on screens as
+      # well, and none of them an approval that waits.
+      case "$opt" in
+        거부|'수정 요청')
+          if halt_step_has_prefix "$rec" '시각-판정' && visual_sidecar_per_screen "${DOC:-}"; then
+            GATE_ARE_EMPTY=1
+          fi ;;
+      esac
       return 1 ;;
   esac
   name=${vrec##*/}
@@ -18129,6 +18137,37 @@ EOF
   printf '%s' "$row"
 }
 
+gate_chain_approval_lost_verdict() {
+  # gate_chain_approval_lost_verdict <ledger> <run dir> <publish step id>
+  # <screen id> <record name> — 0 when a later record of the step whose file is
+  # gone was answered about that screen, or may have been. The verdict readers
+  # open the record and so pass such a row over, and an older approval would
+  # stand on what it does not say. The row's `화면 판정` field tells which
+  # screens it judged; without one its record cannot be asked which they were,
+  # so a verdict there counts as one on every screen.
+  local row f n best sv
+  best=${5#"$3#"}; best=${best%.md}
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(gate_row_field "$row" '중단 기록'); f=${f##*/}
+    case "$f" in "$3#"*.md) ;; *) continue ;; esac
+    n=${f#"$3#"}; n=${n%.md}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    [ "$((10#$n))" -gt "$((10#$best))" ] && [ ! -f "$2/halt/$f" ] || continue
+    sv=$(gate_row_field "$row" '화면 판정' | tr -d ' \t')
+    if [ -n "$sv" ]; then
+      case ",$sv" in *",$4:"*) return 0 ;; esac
+      continue
+    fi
+    case "$(gate_row_field "$row" '선택지')" in
+      승인|'화면별 판정'|'수정 요청'|거부) return 0 ;;
+    esac
+  done <<EOF
+$( { grep '^- `중단 답` ' "$1" 2>/dev/null || true; })
+EOF
+  return 1
+}
+
 gate_chain_approval_screen_records() {
   # gate_chain_approval_screen_records <earlier run id> <its dir> <its ledger>
   # <its manifest> <its publish step id> <design document> — over a sidecar of
@@ -18143,9 +18182,11 @@ gate_chain_approval_screen_records() {
   # the screen's approval line still names. The approval rests there only when
   # the last answer to that record is a person's and judged the screen `승인`,
   # and the last verdict the earlier run reads for the screen
-  # (`visual_publish_screen_last_verdicts`) is no other. A screen asked again
-  # with no answer, or then refused or sent back, so has no approval, whatever
-  # an older record says.
+  # (`visual_publish_screen_last_verdicts`) is no other, and no answer to a
+  # later record whose file is gone can have judged it
+  # (`gate_chain_approval_lost_verdict`). A screen asked again with no answer,
+  # or then refused or sent back, so has no approval, whatever an older record
+  # says.
   (
     src=$1; skey=$5
     RUN_ID=$1; RUN_DIR=$2; LEDGER=$3; MANIFEST=$4; DOC=$6; LEDGER_SCOPE=''
@@ -18164,6 +18205,7 @@ gate_chain_approval_screen_records() {
       [ "$v" = '승인' ] || continue
       v=$(printf '%s\n' "$last" | awk -v s="$id" '($1 "") == (s "") { sub(/^[^ ]+ /, ""); print }')
       [ -z "$v" ] || [ "$v" = '승인' ] || continue
+      if gate_chain_approval_lost_verdict "$LEDGER" "$RUN_DIR" "$skey" "$id" "$name"; then continue; fi
       n=${name#"$skey#"}
       printf '%s\t%s\t%s\n' "${n%.md}" "$name" "$id"
     done
@@ -18358,8 +18400,9 @@ gate_chain_approval_import() {
   # MEASURED, COPIED, THEN WRITTEN. A row over GATE_ROW_MAX is `행 상한 초과`
   # before a copy exists, and a copy that fails is `복사 실패`. An act cut off
   # between the copies and the rows leaves a copy no row names; the next
-  # dispatch runs this again, keeps the rows there are, writes the missing
-  # ones, and removes a copy that no row came to name.
+  # dispatch runs this again, removes that copy first — the record that takes
+  # its name now may be another one — keeps the rows there are and writes the
+  # missing ones.
   #
   # THE OLDEST `시각-판정` ROW FIRST, so a reader that takes the last row gets
   # the latest record. A row over a sidecar of per-screen lines carries the
@@ -18377,6 +18420,14 @@ gate_chain_approval_import() {
   fi
   lines=$(gate_chain_approval_source "$src" "${DOC:-}" "$key")
   sled=$(gate_source_run_ledger "$src")
+  if [ "$verb" = "act" ]; then
+    while IFS= read -r dst; do
+      [ -n "$dst" ] || continue
+      rm -f "$dst" "${dst%.md}.answer.md"
+    done <<EOF
+$(gate_chain_approval_orphans "$key")
+EOF
+  fi
   # The plain name goes to the latest record brought in, and to one row only.
   if { grep '^- `승인 이월` ' "$LEDGER" 2>/dev/null || true; } \
        | grep -F "| 중단 기록=$RUN_DIR/halt/$key#approved-$src-v.md |" >/dev/null; then
@@ -18464,12 +18515,6 @@ EOF
   if [ "$verb" = "act" ]; then
     grep -q '^- `승인 이월` ' "$LEDGER" 2>/dev/null \
       || gate_append '승인 이월' "세그먼트=-" "스테이지=$key" "판정 부류=없음" "결과=없음" "출처 런=$src"
-    while IFS= read -r dst; do
-      [ -n "$dst" ] || continue
-      rm -f "$dst" "${dst%.md}.answer.md"
-    done <<EOF
-$(gate_chain_approval_orphans "$key")
-EOF
   fi
   [ -n "$new" ] || return 0
   warn "승인 근거를 들였습니다 — 같은 파견을 다시 내세요"

@@ -21313,7 +21313,7 @@ rm -f "$SC15VQ" "$vq15_base/docs/visual"/docs-fixture-design-15vq.*.html "$WT/$D
 
 # ---------------------------------------------------------------------------
 # 15vs. A re-kicked run rests a visual dispatch on the approval of the run before it
-# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_verdicts, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다 ---
+# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_lost_verdict, gate_chain_approval_verdicts, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다 ---
 #
 # The earlier run asked a person about the design system (S2P#1.md) and the
 # screens (S2P#2.md), and both were approved and spent by the stage that went
@@ -21835,6 +21835,29 @@ vs15_batches 20260401-f0000006 승인 '' detail:승인
 rm -f "$(vs15_rd 20260401-f0000006)/halt/S2P#4.md"
 check "15vs: 최신 기록의 파일이 없으면 그 화면의 옛 승인도 들이지 않는다" "$(vs15_again R15VSH8 20260401-f0000006 S2P#4.md)" \
   "시각-판정:들임,시각-판정:못 들임:기록 파일 없음,S2P#approved-20260401-f0000006-v.md;;home:승인;;|home:승인/|||"
+vs15_batches 20260401-f0000007 승인 '' detail:거부
+rm -f "$(vs15_rd 20260401-f0000007)/halt/S2P#4.md"
+check "15vs: 거부한 기록의 파일이 없어져도 그 화면의 옛 승인은 되살아나지 않는다" "$(vs15_again R15VSH9 20260401-f0000007 -)" \
+  "시각-판정:들임,S2P#approved-20260401-f0000007-v.md;home:승인;|home:승인/|||"
+
+# This run refused one screen with the record's own option: the carried screen
+# that waits is still reached, and the refused one is not.
+vs15_next R15VSH10 "$vs15_m"
+vs15_lines S2P#2.md "$vs15_wait" S2P#4.md "$vs15_wait"
+vs15_refl act R15VSH10 "$vs15_m"
+vs15_rec R15VSH10 5 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+vs15_ans R15VSH10 5 거부
+check "15vs: 이 런이 한 화면을 거부해도 이월한 다른 화면의 반영은 열리고 거부한 화면은 열리지 않는다" \
+  "$(vs15_in R15VSH10 "$vs15_entry")" "0|S2P#approved-$vs15_m-v-2.md|home|"
+
+# A copy no row names may hold another record than the one that takes its name.
+vs15_next R15VSH11 "$vs15_m"
+mkdir -p "$(vs15_rd R15VSH11)/halt"
+printf '다른 기록\n' > "$(vs15_copy R15VSH11 "$vs15_m" v)"
+vs15_refl act R15VSH11 "$vs15_m"
+check "15vs: 행이 이름 대지 않은 사본이 같은 이름을 쥐고 있어도 승인을 들인다" \
+  "$(vs15_rows R15VSH11)$(vs15_col R15VSH11 '중단 기록')" \
+  "시각-판정:들임,시각-판정:들임,S2P#approved-$vs15_m-v-2.md;S2P#approved-$vs15_m-v.md;"
 rm -f "$vs15_base/docs/visual/docs-fixture-design-15vs.detail.html"
 
 # The words the three dispatch conditions and the router's one try are written
