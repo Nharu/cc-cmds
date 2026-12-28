@@ -21345,12 +21345,14 @@ vs15_srow() {  # vs15_srow <run> <스테이지> <종류> <실행 버전> <종단
   printf -- '- `stage-result` | 세그먼트=- | 스테이지=%s | 종류=%s | 종료 코드=0 | 실행 버전=%s | 세션 id=s-%s-%s | 종단 부류=%s%s | 실패 서명=x\n' \
     "$2" "$3" "$4" "$2" "$4" "$5" "${6:+ | $6}" >> "$(vs15_led "$1")"
 }
-vs15_rec() {  # vs15_rec <run> <n> <스텝> [<더할 줄>] — a complete halt record S2P#<n>.md
+vs15_rec() {  # vs15_rec <run> <n> <스텝> [<더할 줄>] [<더할 선택지>] — a complete halt record S2P#<n>.md
   { printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#$2; run=$1 -->" \
       '**스킬**: visual-publish-unattended' "**스텝**: $3" '**분류**: gate-unanswerable' '**질문 문면**: 픽스처'
     [ -z "${4:-}" ] || printf '%s\n' "$4"
     printf '%s\n' '**선택지**:' '- `승인` — 이대로 간다' '- `화면별 판정` — 화면마다 고른다' '- `거부` — 만들지 않는다' \
-      '- `발행하지 않음` — 발행을 멈춘다' '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->'
+      '- `발행하지 않음` — 발행을 멈춘다'
+    [ -z "${5:-}" ] || printf -- '- `%s` — 픽스처\n' "$5"
+    printf '%s\n' '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->'
   } > "$(vs15_rd "$1")/halt/S2P#$2.md"
 }
 vs15_ans() {  # vs15_ans <run> <n> <선택지> [<화면 판정>] [<첨부>] — a person's answer row to that record
@@ -21867,7 +21869,7 @@ check "15vs: 행이 이름 대지 않은 사본이 같은 이름을 쥐고 있�
 vs15_reopened() {  # vs15_reopened <earlier run> [<home 의 화면 판정>] — both approvals given, then the design system reopened on S2P#3.md
   vs15_src "$1" "${2:-}"
   vs15_srow "$1" S2P visual-publish 4 '의도된 park'
-  vs15_rec "$1" 3 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+  vs15_rec "$1" 3 '시각-판정 — 화면 하나' '**대상 화면**: detail' '디자인 시스템 다시 열기'
   vs15_ans "$1" 3 '디자인 시스템 다시 열기'
 }
 vs15_ro() {  # vs15_ro <follow-up> <earlier run> [<home 의 사람 답>] — the rows its first reflection leaves and how many copies it made; without the answer the sidecar stands as it is
@@ -21918,7 +21920,7 @@ check "15vs: 다시 연 디자인 시스템을 다시 승인해도 그 전의 �
 # An answer that came before the approvals voids neither.
 vs15_open 20260401-ab000006
 vs15_srow 20260401-ab000006 S2P visual-publish 1 '의도된 park'
-vs15_rec 20260401-ab000006 1 '시각-판정 — 화면 하나' '**대상 화면**: home'
+vs15_rec 20260401-ab000006 1 '시각-판정 — 화면 하나' '**대상 화면**: home' '디자인 시스템 다시 열기'
 vs15_ans 20260401-ab000006 1 '디자인 시스템 다시 열기'
 vs15_rec 20260401-ab000006 2 '디자인-시스템-판정 — 팔레트'
 vs15_ans 20260401-ab000006 2 승인
@@ -21934,7 +21936,8 @@ vs15_ans 20260401-ab000007 3 '수정 요청'
 check "15vs: 같은 기록에 다시 답해 다시 열기를 거뒀으면 그 전의 두 승인을 들인다" \
   "$(vs15_ro R15VSO7 20260401-ab000007 S2P#2.md)" "${vs15_both}2"
 vs15_src 20260401-ab000008 home:승인
-vs15_rec 20260401-ab000008 chained-20260301-ab000009 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+vs15_rec 20260401-ab000008 chained-20260301-ab000009 '시각-판정 — 화면 하나' '**대상 화면**: detail' \
+  '디자인 시스템 다시 열기'
 vs15_ans 20260401-ab000008 chained-20260301-ab000009 '디자인 시스템 다시 열기'
 check "15vs: 앞 런이 그 앞 런에서 이월해 온 기록의 다시 열기도 그 전의 두 승인을 막는다" \
   "$(vs15_ro R15VSO8 20260401-ab000008 S2P#2.md)" "시각-판정:못 들임:$vs15_rw,디자인-시스템-판정:못 들임:$vs15_rw,0"
