@@ -553,12 +553,37 @@ and each piece is classified by `hostq/classify.sh`, with the repository's
   `bash "<plugin root>/hostq/hostq.sh" run -- <piece>`: leading `VAR=value`
   assignments, shell keywords (`do`, `if`, `!`, `time` and the like), `command`
   and `exec` stay in front of `bash`, and connectors, a leading `cd` piece and
-  redirections stay where they were. A piece found inside a `bash -c` string
+  redirections stay where they were. The name of each assignment left in front
+  goes into the wrapper, so `FOO=1 npm test` becomes
+  `FOO=1 bash "<plugin root>/hostq/hostq.sh" run --front FOO -- npm test`: the
+  queue sees only the words after `--`, and a run with a variable it cannot
+  hand on has to stay on this host. A piece found inside a `bash -c` string
   is wrapped as the whole `bash -c ...` text. The reason asks for
   `run_in_background` true and `timeout` 7200000, or, in a subagent's call
   (`agent_id` present), for `timeout` 600000. When every queued piece is a
   short run (below), a call that is not a subagent's is told instead that a
   foreground call will do.
+- A wrapped piece with an assignment in front that no `--front` names is
+  denied, with the missing `--front <name>` put in right after `run`. The
+  assignments of an `env` in front count too. A command with both this and an
+  unwrapped piece gets one corrected command for all of it. Any engine whose
+  file knows `--front` is held to this, whatever its path, and the corrected
+  command keeps the path as called. An engine the hook cannot find from the
+  command is let through: a path with a shell variable, a relative path after a
+  `cd` that cannot be followed or behind `env -C`, and a file that is not there.
+- A gate `exec` or `act` of a queued argv with an assignment in front of the
+  gate is denied; the reason names every variable and says to write
+  `env <name>=<value> ... <command>` after `--`. When one of the names looks
+  like it holds a secret (the patterns of `spot.sh`: `TOKEN`, `SECRET`, `KEY`
+  and the like), the reason says instead to call the queue directly, without the
+  gate, with the assignments in front and one `--front` each. The values are
+  never printed; a command that also has a piece to correct gets no corrected
+  command until the gate call is changed. `CC_PIPELINE_*` and `CC_CMDS_*` are
+  the gate's own and are left alone. A gate call whose argv is not queued is not
+  looked at, nor is an `act --kind clause-exec`, which the gate does not queue.
+  An `act` is not held to the background and `timeout` values below.
+- The queue's own `CC_HOSTQ_*` and `HOSTQ_*` count in none of these cases. All
+  of the denials above hold for a subagent's call as well.
 - When every queued piece is wrapped and the call is not a subagent's, a call
   whose `run_in_background` is not true or whose `timeout` is not 7200000 is
   denied with both values in the reason. The queue waits without a limit, and

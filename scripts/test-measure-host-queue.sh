@@ -175,6 +175,28 @@ trec 시작 $((S + 3)) 10
 trec 시작 $((S + 3)) 10
 heavy_of apart
 has_line "lines of different requests are all counted" "| 전체 | 10 | 20% (2/10) | 11분 40초 / 11분 40초 | 8 | 0 |"
+# Two lines of one request at one time: the later line says how it ended.
+again givefirst
+trec 포기 "$S" 700
+trec 시작 "$S" 700
+heavy_of givefirst
+has_line "at one time, a give-up before the start is left out" "| 전체 | 1 | 0% (0/1) | 11분 40초 / 11분 40초 | 0 | 0 |"
+again startfirst
+trec 시작 "$S" 700
+trec 포기 "$S" 700
+heavy_of startfirst
+has_line "at one time, a give-up after the start is counted" "| 전체 | 2 | 0% (0/2) | 11분 40초 / 11분 40초 | 1 | 0 |"
+
+# ---- the 90th percentile is not the longest wait ---------------------------------
+# 20 starts after 10, 20 ... 200 seconds: median 105, p90 = 18th of 20 = 180.
+again spread
+i=1
+while [ "$i" -le 20 ]; do
+  trec 시작 $((S + i)) $((i * 10)) "k$i"
+  i=$((i + 1))
+done
+heavy_of spread
+has_line "p90 of 20 waits is the 18th" "| 전체 | 20 | 100% (20/20) | 1분 45초 / 3분 0초 | 0 | 0 |"
 
 # ---- no records ----------------------------------------------------------------
 mkdir -p "$tmp/none" "$tmp/empty/starts"
