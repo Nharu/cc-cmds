@@ -34,7 +34,9 @@
 # (6e-7) adds the fixed sentences of the writers and readers of the
 # approval and of the reflection's ends, the sentences of each router copy's
 # reflection paragraph, and that
-# paragraph's identity across the two copies. The first-copy reader block
+# paragraph's identity across the two copies. The read rule block (6e-5c) adds
+# seven: two for each review skill and one for the identity of the paragraph
+# across the three. The first-copy reader block
 # (6e-9) adds three: that the scan finds the sites at all, that every site is
 # listed, and that a fixture with unlisted sites is caught. Every other assertion here is one
 # a source suite used to make.
@@ -2224,6 +2226,60 @@ for spec in \
 do
   who=${spec%%:*}; rest=${spec#*:}; file=${rest%%:*}; lit=${rest#*:}
   check "$who 에 P0 재현 근거 문장이 한 번 실린다 — 「${lit:0:50}」" "$(mo_count "$(cat "$file")" "$lit")" "1"
+done
+
+# ---------------------------------------------------------------------------
+# 6e-5c. The three review arms carry one read rule, byte for byte
+#
+# When a source file may be read again is stated in one paragraph that the
+# interactive, the light and the unattended review share. Two arms write it as
+# a list item, so the leading `- ` is dropped before comparing. The last
+# assertion keeps a second, differently worded copy out: the paragraph is the
+# only line of each file that speaks of an invalidation point.
+# ---------------------------------------------------------------------------
+rr_first=""; rr_same=예
+for arm in review review-lite review-unattended; do
+  rr_file="$PLUGIN_ROOT/skills/$arm/SKILL.md"
+  rr_lines=$(sed 's/^- //' "$rr_file" | grep -E '^\*\*Source files are read once per review stage\.\*\*' || true)
+  check "$arm 에 읽기 규칙 문단이 정확히 한 줄 있다" \
+    "$(printf '%s\n' "$rr_lines" | grep -c . | tr -d ' ')" "1"
+  check "$arm 에서 invalidation point 를 말하는 줄은 그 문단뿐이다" \
+    "$(sed 's/^- //' "$rr_file" | grep -i 'invalidation point' || true)" "$rr_lines"
+  [ -n "$rr_first" ] || rr_first="$rr_lines"
+  { [ -n "$rr_lines" ] && [ "$rr_lines" = "$rr_first" ]; } || rr_same=아니오
+done
+check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "$rr_same" "예"
+
+# ---------------------------------------------------------------------------
+# 6e-5d. A review lead that compacted between rounds gets the round rules back
+#
+# The round budget, the Quality Gate, the cross-validation request and the seat
+# class table are `파견전` rows. A lead compacted after round 1 went out Reads
+# the `재진입` and `라운드2+` pieces and the Step 4 section, so each of those
+# parts must come back through one of the two: a row of those phases, or a Read
+# instruction in Step 4. Each part also resolves to one heading of its source.
+# ---------------------------------------------------------------------------
+ru_step4=$(awk '/^### Step 4: /{ p = 1; print; next } p && /^##(#)? /{ exit } p' "$RU_SKILL")
+ru_rows=$(grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL")
+for spec in \
+  "_common/agent-team-protocol.md|### Round budget" \
+  "review/references/01-reviewer-context-package.md|## Review Protocol (rounds per the shared Round budget)" \
+  "review/references/01-reviewer-context-package.md|## Review-specific Facilitator Additions" \
+  "_common/team-model-tier.md|"; do
+  rb_file=${spec%%|*}; rb_head=${spec#*|}
+  if [ -n "$rb_head" ]; then
+    rb_read="Read \`$rb_head\` of \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
+    rb_row="\`$rb_file\` | \`$rb_head\` |"
+    check "$rb_file 에 「${rb_head}」 표제가 하나다" \
+      "$(grep -c -x -F -- "$rb_head" "$PLUGIN_ROOT/skills/$rb_file" | tr -d ' ')" "1"
+  else
+    rb_read="Read \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
+    rb_row="\`$rb_file\` | — | 전체 |"
+  fi
+  rb_got=아니오
+  [ "$(mo_count "$ru_step4" "$rb_read")" -ge 1 ] && rb_got=예
+  case "$ru_rows" in *"$rb_row"*) rb_got=예 ;; esac
+  check "라운드 중 압축한 리뷰 리드가 다시 읽는다 — $rb_file ${rb_head:-전체}" "$rb_got" "예"
 done
 
 # ---------------------------------------------------------------------------
