@@ -57848,10 +57848,15 @@ gate_ci_rerun_x5_hit() {
   #     key position; a `? ` complex key.
   #   - Every line, body included, with `\` continuations joined, matches on
   #     `workflow run` (whatever options stand before it), `/dispatches`, a
-  #     deployment API call (`/deployments` or `createDeployment`), or a
-  #     path token under .github/workflows/ that does not end in .yml/.yaml.
-  #     The call texts are matched with no boundary around them, so a path such
-  #     as `k8s/deployments/` matches too and stays on the park side.
+  #     client method that starts a workflow (`createWorkflowDispatch`,
+  #     `createDispatchEvent`, `create_dispatch`, `create_repository_dispatch`,
+  #     `dispatch_event`, `workflow_dispatch(`), a deployment API call
+  #     (`/deployments`, `deployments_url`, `createDeployment`,
+  #     `create_deployment`), or a path token under .github/workflows/ that
+  #     does not end in .yml/.yaml. The method names and `deployments_url` are
+  #     matched in any letter case. Only `workflow run` needs a word boundary
+  #     around it; the other call texts match anywhere, so a path such as
+  #     `k8s/deployments/` matches too and stays on the park side.
   # A glob (`.github/workflows/**`) or directory token is such a token and
   # matches: the form this reader cannot judge stays on the park side. Anchors
   # and merge keys are not followed: the anchored original is read where it
@@ -57936,14 +57941,15 @@ gate_ci_rerun_x5_read() {
       # tail cut off. Leaves the quote state at the end in sq and the flow
       # depth change of the scanned part in sd; qend starts over only when
       # the scan starts at 1. A block scalar body is not YAML, so there a
-      # quote after a blank or `:,[{-` still opens a string.
+      # quote after a blank or `:,[{-` still opens a string (body 1), or
+      # every quote outside a string does (body 2).
       sd = 0
       if (from == 1) qend = 0
       for (i = from; i <= length(s); i++) {
         c = substr(s, i, 1)
         if (inq == "") {
           if (c == "\"" || c == q) {
-            if (body) o = i == 1 || index(" \t:,[{-", substr(s, i - 1, 1)) > 0
+            if (body) o = body == 2 || i == 1 || index(" \t:,[{-", substr(s, i - 1, 1)) > 0
             else o = opens(s, i)
             if (o) inq = c
           } else if (c == "#" && i > 1 && index(" \t", substr(s, i - 1, 1)) > 0) { s = substr(s, 1, i - 1); break }
@@ -57956,12 +57962,19 @@ gate_ci_rerun_x5_read() {
       sub(/[ \t]+$/, "", s)
       return s
     }
-    function stripc(s, body,   a, b) {
+    function stripc(s, body,   a, b, m, e) {
       # A body line is read both with and without escapes, since a shell may
-      # or may not take a backslash as one, and the longer text is kept.
+      # or may not take a backslash as one, and with either rule for where a
+      # quote opens a string, since code opens one after `=` or `(` too
+      # (`DESC="PR #1"; …`). Each reading is a prefix of the line, so the
+      # longest one, which is kept, hides nothing another reading shows.
       if (!body) return scan(s, 0, 1, 1, "")
-      a = scan(s, 1, 1, 1, ""); b = scan(s, 1, 0, 1, "")
-      return length(a) >= length(b) ? a : b
+      a = ""
+      for (m = 1; m <= 2; m++) for (e = 0; e <= 1; e++) {
+        b = scan(s, m, e, 1, "")
+        if (length(b) > length(a)) a = b
+      }
+      return a
     }
     function pathhit(s,   i, t, j) {
       while ((i = index(s, ".github/workflows/")) > 0) {
@@ -57973,9 +57986,15 @@ gate_ci_rerun_x5_read() {
       }
       return 0
     }
-    function texthit(s) {
+    function texthit(s,   l) {
+      # The client method names are read in lower case, so `createDeployment`,
+      # `CreateDeployment` and `create_deployment` are one name. A bare
+      # `workflow_dispatch` is an `on` key or an event name, never a call.
+      l = tolower(s)
       return s ~ /(^|[^A-Za-z0-9_])workflow[ \t]+run([^A-Za-z0-9_-]|$)/ || index(s, "/dispatches") > 0 || \
-        index(s, "/deployments") > 0 || index(s, "createDeployment") > 0 || pathhit(s)
+        index(s, "/deployments") > 0 || index(l, "deployments_url") > 0 || l ~ /create_?deployment/ || \
+        l ~ /create_?(workflow_?|repository_?)?dispatch/ || l ~ /workflow_dispatch[ \t]*\(/ || \
+        index(l, "dispatch_event") > 0 || pathhit(s)
     }
     function text(s) {
       if (s ~ /\\$/) { cont = cont substr(s, 1, length(s) - 1) " "; return }
