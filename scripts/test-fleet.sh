@@ -2143,7 +2143,7 @@ check "대기열: 압력이 내려간 다음 틱이 기다리던 머리를 기�
 # --- a head no account serves holds back only runs of its kind ---------------------------------------
 a_fresh a-kind; usage_write "$W5_FULL | .accounts[0].windows.five_hour.utilization = 0.10"
 s_opened RSM M1 "$H1"
-q_rec M1 ".enqueued_at = \"$(iso $(( NOW - 120 )))\" | .origin = \"후속\" | .source = \"RSM\" | .successor_base = \"$WT_MAIN\""
+q_rec M1 ".enqueued_at = \"$(iso $(( NOW - 120 )))\" | .authorized_at = .enqueued_at | .origin = \"후속\" | .source = \"RSM\" | .successor_base = \"$WT_MAIN\""
 q_rec M2
 sfleet cc >/dev/null 2>&1
 check "대기열: 무인이 쓸 계정이 없는 후속은 남고, 뒤에 선 사람의 기록은 같은 틱에 기동한다" \
