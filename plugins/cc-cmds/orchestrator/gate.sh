@@ -18203,7 +18203,7 @@ gate_chain_approval_screen_records() {
       v=$(visual_row_screen_verdicts "$row" "$RUN_DIR/halt/$name" \
           | awk -v s="$id" '($1 "") == (s "") { sub(/^[^ ]+ /, ""); print }' | tail -1)
       [ "$v" = '승인' ] || continue
-      v=$(printf '%s\n' "$last" | awk -v s="$id" '($1 "") == (s "") { sub(/^[^ ]+ /, ""); print }')
+      v=$(awk -v s="$id" '($1 "") == (s "") { sub(/^[^ ]+ /, ""); print }' <<< "$last")
       [ -z "$v" ] || [ "$v" = '승인' ] || continue
       if gate_chain_approval_lost_verdict "$LEDGER" "$RUN_DIR" "$skey" "$id" "$name"; then continue; fi
       n=${name#"$skey#"}
@@ -18347,7 +18347,7 @@ gate_chain_approval_verdicts() {
   local sv id
   sv=$(gate_row_field "$1" '화면 판정')
   if [ -n "$sv" ]; then
-    printf '%s\n' "$sv" | tr ',' '\n' | AV_OK=",$3," LC_ALL=C awk '
+    tr ',' '\n' <<< "$sv" | AV_OK=",$3," LC_ALL=C awk '
       { t = $0; gsub(/^[ \t]+|[ \t]+$/, "", t)
         k = index(t, ":")
         if (k && substr(t, k + 1) == "승인" && !index(ENVIRON["AV_OK"], "," substr(t, 1, k - 1) ",")) next
