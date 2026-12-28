@@ -3443,13 +3443,70 @@ fix_case "감싼 호출과 감싸지 않은 명령을 한 번에 고친다" \
 run_case "하위 에이전트의 감싸지 않은 명령에도 이름을 붙인다" deny "FOO=1 $(hq_f FOO) make test — " "$(payload 'FOO=1 make test' - - agent-1)"
 run_case "하위 에이전트의 감싼 호출에도 이름을 붙인다" deny "FOO=1 $(hq_f FOO) make test — " "$(payload "FOO=1 $hq_w make test" - - agent-1)"
 run_case "감싼 호출 앞에 큐 자신의 변수만 있으면 들인다" empty "" "$(payload "CC_HOSTQ_DIR=/x HOSTQ_Y=1 $hq_w make test" true 7200000)"
-run_case "다른 엔진을 부르는 호출은 보지 않는다" empty "" "$(payload "FOO=1 bash /p/hostq/hostq.sh run -- make test" true 7200000)"
+run_case "없는 경로의 엔진을 부르는 호출은 들인다" empty "" "$(payload "FOO=1 bash /p/hostq/hostq.sh run -- make test" true 7200000)"
+# Copies of the engine at other paths, and one of an engine without `--front`.
+mkdir -p "$work/eng/hostq" "$work/oldeng/hostq" "$hrepo/hostq" "$hrepo/nested/hostq"
+for d in "$work/eng" "$hrepo" "$hrepo/nested"; do cp "$src/hostq.sh" "$d/hostq/hostq.sh"; done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$work/oldeng/hostq/hostq.sh"
+fix_case "다른 절대 경로의 새 엔진에도 이름을 붙인다" \
+  "FOO=1 bash \"$work/eng/hostq/hostq.sh\" run -- make test" "FOO=1 bash \"$work/eng/hostq/hostq.sh\" run --front FOO -- make test"
+fix_case "상대 경로의 새 엔진도 같다" "FOO=1 bash hostq/hostq.sh run -- make test" "FOO=1 bash hostq/hostq.sh run --front FOO -- make test"
+rm -rf "$hrepo/hostq"
+fix_case "앞의 cd 로 옮긴 디렉터리에서 상대 경로를 찾는다" \
+  "cd nested && FOO=1 bash hostq/hostq.sh run -- make test" "cd nested && FOO=1 bash hostq/hostq.sh run --front FOO -- make test"
+HOME="$work" fix_case "홈으로 시작하는 경로도 찾는다" \
+  "FOO=1 bash ~/eng/hostq/hostq.sh run -- make test" "FOO=1 bash ~/eng/hostq/hostq.sh run --front FOO -- make test"
+run_case "하위 에이전트가 부른 다른 경로의 엔진도 같다" deny "run --front FOO -- make test — " \
+  "$(payload "FOO=1 bash \"$work/eng/hostq/hostq.sh\" run -- make test" - - agent-1)"
+run_case "이름을 모르는 옛 엔진은 들인다" empty "" "$(payload "FOO=1 bash \"$work/oldeng/hostq/hostq.sh\" run -- make test" true 7200000)"
+run_case "셸 변수가 든 경로의 엔진은 들인다" empty "" "$(payload "FOO=1 bash \"\$E/hostq/hostq.sh\" run -- make test" true 7200000)"
+cp -R "$hrepo/nested/hostq" "$hrepo/hostq"
+run_case "디렉터리를 알 수 없는 상대 경로의 엔진은 들인다" empty "" "$(payload "cd nested || FOO=1 bash hostq/hostq.sh run -- make test" true 7200000)"
+run_case "env -C 로 옮긴 상대 경로의 엔진은 들인다" empty "" "$(payload "env -C nested FOO=1 bash hostq/hostq.sh run -- make test" true 7200000)"
+rm -rf "$hrepo/hostq" "$hrepo/nested/hostq"
 gx="bash /p/orchestrator/gate.sh exec --manifest m --"
 run_case "큐 대상 게이트 exec 앞의 변수는 -- 뒤로 옮기라고 거부한다" deny '`env FOO=<값> <명령>`' "$(payload "FOO=1 $gx make test" true 7200000)"
 run_case "그 앞의 env 도 같다" deny '`env FOO=<값> <명령>`' "$(payload "env FOO=1 $gx make test" true 7200000)"
 run_case "하위 에이전트의 게이트 exec 도 같다" deny '`env FOO=<값> <명령>`' "$(payload "FOO=1 $gx make test" - - agent-1)"
 run_case "게이트와 큐의 변수는 그 앞에 둘 수 있다" empty "" "$(payload "CC_PIPELINE_A=1 CC_CMDS_B=1 CC_HOSTQ_DIR=/x HOSTQ_Y=1 $gx make test" true 7200000)"
 run_case "큐 대상이 아닌 게이트 exec 는 보지 않는다" empty "" "$(payload "FOO=1 $gx git status" false 120000)"
+ga="bash /p/orchestrator/gate.sh act --manifest m --kind"
+# lacks <name> <text...>: the output of the last case holds none of the texts.
+lacks() {
+  local name=$1 t hit=""
+  shift
+  for t in "$@"; do [[ "$(cat "$work/hk-out")" != *"$t"* ]] || hit="$hit [$t]"; done
+  if [[ -z "$hit" ]]; then ok "hook: $name"; else bad "hook: $name" "found$hit in $(cat "$work/hk-out")"; fi
+}
+run_case "큐 대상 게이트 act 앞의 변수도 -- 뒤로 옮기라고 거부한다" deny '`env FOO=<값> BAR=<값> <명령>`' \
+  "$(payload "FOO=zz9 BAR=zz9 $ga cut -- make test" false 120000)"
+lacks "그 안내에는 값도 백그라운드 요구도 짧은 기록도 없다" zz9 run_in_background 7200000 "짧게 끝난 기록"
+run_case "게이트 exec 앞의 변수가 여럿이면 모두 적는다" deny '`env FOO=<값> BAR=<값> <명령>`' "$(payload "FOO=zz9 BAR=zz9 $gx make test" true 7200000)"
+lacks "그 안내에는 값이 없다" zz9 export
+for g in "$gx" "$ga cut --"; do
+  v=${g#*gate.sh }
+  v=${v%% *}
+  for a in "" agent-1; do
+    [[ -z "$a" ]] && t='`timeout` 을 7200000 으로' || t='`timeout` 을 600000 으로'
+    run_case "게이트 $v 앞에 비밀로 보이는 이름이 있으면 큐를 직접 부르라고 한다${a:+(하위 에이전트)}" deny \
+      "\`API_TOKEN=<값> $(hq_f API_TOKEN) <명령>\`" "$(payload "API_TOKEN=hunter2 $g make test" - - "$a")"
+    lacks "그 안내에는 값도 export 도 없다($v${a:+, 하위 에이전트})" hunter2 export '`env '
+    run_case "게이트 $v 앞에 비밀과 다른 이름이 섞이면 모두 --front 로 적는다${a:+(하위 에이전트)}" deny \
+      "\`FOO=<값> db_password=<값> $(hq_f FOO db_password) <명령>\`" "$(payload "FOO=zz9 db_password=hunter2 $g make test" - - "$a")"
+    lacks "섞인 안내에도 값과 export 가 없다($v${a:+, 하위 에이전트})" hunter2 zz9 export '`env '
+    run_case "그 안내는 직접 부를 때의 timeout 을 적는다($v${a:+, 하위 에이전트})" deny "$t" "$(payload "FOO=zz9 db_password=hunter2 $g make test" - - "$a")"
+  done
+done
+run_case "안내한 직접 큐 호출은 들인다" empty "" "$(payload "FOO=1 db_password=hunter2 $(hq_f FOO db_password) make test" true 7200000)"
+run_case "고칠 조각이 함께 있으면 게이트 호출을 먼저 고치라고 한다" deny '게이트 호출을 먼저 고쳐' \
+  "$(payload "API_TOKEN=hunter2 $gx make test; BAR=zz9 $hq_w npm test; make build" true 7200000)"
+lacks "그 안내에는 고친 명령도 값도 없다" hunter2 zz9 "다음 명령으로"
+run_case "큐 대상이 아닌 게이트 act 는 보지 않는다" empty "" "$(payload "FOO=1 $ga cut -- git status" false 120000)"
+run_case "clause-exec 게이트 act 는 보지 않는다" empty "" "$(payload "FOO=1 $ga clause-exec --clause c1 -- make test" false 120000)"
+run_case "앞에 변수가 없는 게이트 act 는 전면 호출도 들인다" empty "" "$(payload "$ga cut -- make test" false 120000)"
+run_case "앞선 export 는 보지 못한다" empty "" "$(payload "export FOO=1; $gx make test" true 7200000)"
+same "hook: 비밀로 보는 이름의 목록이 spot.sh 와 같다" "$(grep -F '*TOKEN*|' "$hook_sh")" "$(grep -F '*TOKEN*|' "$src/spot.sh")"
+[[ "$(grep -cF '*TOKEN*|' "$hook_sh")" == 1 ]] && ok "hook: 그 목록은 한 줄이다" || bad "hook: 그 목록은 한 줄이다"
 run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
   '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
 if [[ "$(cat "$work/hk-out")" != *run_in_background* ]]; then ok "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다"; else bad "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"; fi

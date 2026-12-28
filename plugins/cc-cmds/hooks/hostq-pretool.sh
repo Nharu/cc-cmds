@@ -22,15 +22,26 @@
 #    The names of the assignments left in front go between `run` and `--`, one
 #    `--front <name>` each: the queue sees only the words after `--`, and a
 #    variable it does not know of must keep the run on this host.
-# 2. A wrapped piece of this plugin's own engine with an assignment in front
-#    that no `--front` names is denied too, in the same reason, with the missing
-#    `--front <name>` put in right after `run`. Every assignment the classifier
-#    strips counts, those of an `env` in front included. A gate `exec` of a
-#    queued argv with an assignment in front of the gate is denied with the
-#    advice to write it as `env <name>=<value>` after `--`; CC_PIPELINE_* and
-#    CC_CMDS_* are the gate's own there. CC_HOSTQ_* and HOSTQ_* are the queue's
-#    own and count in none of these cases. All of this holds for a subagent's
-#    call as well.
+# 2. A wrapped piece with an assignment in front that no `--front` names is
+#    denied too, in the same reason, with the missing `--front <name>` put in
+#    right after `run`. Every assignment the classifier strips counts, those of
+#    an `env` in front included. This holds for every engine that knows
+#    `--front`, whatever its path; the corrected command keeps that path. An
+#    engine that cannot be found from the command (a path with a shell variable,
+#    a relative one after a `cd` that cannot be followed, a missing file) is let
+#    through.
+#    A gate `exec` or `act` of a queued argv with an assignment in front of the
+#    gate is denied with the advice to write every one as `env <name>=<value>`
+#    after `--`, but an `act --kind clause-exec`, whose argv the gate does not
+#    queue, is not looked at. When a name looks like it holds a secret, the
+#    advice is a direct call of the queue instead, with the assignments in front
+#    and a `--front` for each: a value after `--` is an argument, which the
+#    process table shows. The reason for a gate call never gives a value, so a
+#    command that also has a piece to correct gets no corrected command until
+#    the gate call is changed.
+#    CC_PIPELINE_* and CC_CMDS_* are the gate's own there. CC_HOSTQ_* and HOSTQ_*
+#    are the queue's own and count in none of these cases. All of this holds for
+#    a subagent's call as well.
 # 3. When every queued piece is wrapped and the call is not a subagent's, a
 #    call whose `run_in_background` is not true or whose `timeout` is not
 #    7200000 is denied with both values in the reason: the queue waits without
@@ -38,7 +49,7 @@
 #    background call at its `timeout`. A call whose queued pieces are all short
 #    runs is let through whatever the two values are. A key missing from
 #    `tool_input` skips only that key's check and leaves a `hook.log` line
-#    naming the key.
+#    naming the key. A gate `act` is not held to the two values.
 #
 # Whether a piece is a short run is the engine's answer (`hostq.sh short`, by
 # the duration record), asked in the directory the piece runs in: `cwd`, moved
@@ -109,11 +120,14 @@ hqh_is_gate() { case "$1" in */orchestrator/gate.sh|orchestrator/gate.sh) return
 # Sets HQH_KIND for the stripped words in HQ_W: `wrapped` (a queue run, or a
 # gate exec of a queued argv), `gate` (any other gate or engine call) or empty.
 # HQH_RUN_AT is the index in HQ_W of the word after a queue run's `run`, or
-# empty for every other piece.
+# empty for every other piece. HQH_ACT is 1 for a gate act of a queued argv,
+# else 0. An act of kind clause-exec, whose argv the gate does not put in the
+# queue, is none.
 hqh_wrapped() {
-  local i=0 w0 rest
+  local i=0 w0 rest verb
   HQH_KIND=""
   HQH_RUN_AT=""
+  HQH_ACT=0
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   w0=${HQ_W[0]}
   case "${w0##*/}" in bash|sh|zsh|dash|ksh) i=1; w0=${HQ_W[1]:-} ;; esac
@@ -127,15 +141,19 @@ hqh_wrapped() {
   fi
   hqh_is_gate "$w0" || return 0
   HQH_KIND=gate
-  [ "${HQ_W[$((i + 1))]:-}" = exec ] || return 0
+  verb=${HQ_W[$((i + 1))]:-}
+  case "$verb" in exec|act) ;; *) return 0 ;; esac
   i=$((i + 2))
   while [ "$i" -lt "${#HQ_W[@]}" ]; do
     if [ "${HQ_W[$i]}" = -- ]; then
       rest=("${HQ_W[@]:$((i + 1))}")
       [ "${#rest[@]}" -gt 0 ] || return 0
-      case "$(hq_classify_argv "$cwd" "${rest[@]}")" in queued\ *) HQH_KIND=wrapped ;; esac
+      case "$(hq_classify_argv "$cwd" "${rest[@]}")" in
+        queued\ *) if [ "$verb" = act ]; then HQH_ACT=1; else HQH_KIND=wrapped; fi ;;
+      esac
       return 0
     fi
+    if [ "$verb" = act ] && [ "${HQ_W[$i]}" = --kind ] && [ "${HQ_W[$((i + 1))]:-}" = clause-exec ]; then return 0; fi
     i=$((i + 1))
   done
 }
@@ -298,15 +316,44 @@ hqh_front_opts() {
   for nm in $1; do HQH_OPTS="$HQH_OPTS --front $nm"; done
 }
 
-# Sets HQH_UNSEEN to the names in front of wrapped piece $1 that the queue does
-# not get to know, as HQH_NAMES is. HQH_AT is then the byte offset right after
-# the `run` of a queue run, and empty for a gate piece. A queue run of another
-# engine has none.
+# 0 when the name $1 looks like it holds a secret. The patterns are those of
+# sp_secretish in hostq/spot.sh.
+hqh_secretish() {
+  local u
+  u=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  case "$u" in
+    *TOKEN*|*SECRET*|*PASS*|*KEY*|*CRED*|*AUTH*|*COOKIE*|*PRIVATE*|*DSN*|*DATABASE_URL*) return 0 ;;
+  esac
+  return 1
+}
+
+# 0 when the engine called as word $1 can be read and knows `--front`. $2 is the
+# directory a relative path starts from, or empty when it cannot be told. A path
+# only the shell can work out cannot be read.
+hqh_knows_front() {
+  local e=$1
+  case "$e" in
+    *'$'*|*'`'*) return 1 ;;
+    /*) ;;
+    '~/'*) e="${HOME:-}/${e#??}" ;;
+    *)
+      [ -n "$2" ] || return 1
+      e="$2/$e"
+      ;;
+  esac
+  [ -f "$e" ] && grep -q -F -e --front -- "$e" 2>/dev/null
+}
+
+# Sets HQH_UNSEEN to the names in front of wrapped piece $1, or of a gate act of
+# a queued argv, that the queue does not get to know, as HQH_NAMES is. HQH_AT is
+# then the byte offset right after the `run` of a queue run, and empty for a gate
+# piece. A queue run of an engine that cannot be read or does not know `--front`
+# has none.
 hqh_unseen() {
-  local total e i nm given=" " all ends
+  local total dir="" i nm w given=" " all ends
   HQH_UNSEEN=""
   HQH_AT=""
-  hqh_cwd_of "$1" || HQH_CWD=$cwd
+  if hqh_cwd_of "$1"; then dir=$HQH_CWD; fi
   hqh_load "$1"
   total=${#HQ_W[@]}
   all=("${HQ_W[@]}")
@@ -321,9 +368,11 @@ hqh_unseen() {
     done
     return 0
   fi
-  e=${HQ_W[HQH_RUN_AT - 2]}
-  case "$e" in /*) ;; *) e="$HQH_CWD/$e" ;; esac
-  [ "$e" -ef "$HQH_ENGINE" ] || return 0
+  # `env -C <dir>` in front of the wrapper moves the run.
+  for w in "${all[@]:0:total}"; do
+    case "$w" in -C*|--chdir*) dir="" ;; esac
+  done
+  hqh_knows_front "${HQ_W[HQH_RUN_AT - 2]}" "$dir" || return 0
   i=$HQH_RUN_AT
   while [ "$i" -lt "${#HQ_W[@]}" ] && [ "${HQ_W[$i]}" != -- ]; do
     [ "${HQ_W[$i]}" != --front ] || given="$given${HQ_W[$((i + 1))]:-} "
@@ -402,7 +451,12 @@ while [ "$i" -lt "$n" ]; do
         gatenames="$gatenames$HQH_UNSEEN"
       fi
       ;;
-    gate) ;;
+    gate)
+      if [ "$HQH_ACT" = 1 ]; then
+        hqh_unseen "$i"
+        gatenames="$gatenames$HQH_UNSEEN"
+      fi
+      ;;
     *)
       hqh_load "$i"
       _hq_verdict "$cwd" 0
@@ -429,13 +483,28 @@ fi
 
 if [ "${#puts[@]}" -gt 0 ] || [ -n "$gatenames" ]; then
   why=""
+  secret=0
   if [ -n "$gatenames" ]; then
     # shellcheck disable=SC2046,SC2086
     hqh_names $(printf '%s= ' $gatenames)
+    vals=""
+    for nm in $HQH_NAMES; do
+      vals="$vals$nm=<값> "
+      if hqh_secretish "$nm"; then secret=1; fi
+    done
     nm=${HQH_NAMES# }
-    why="게이트 앞에 붙은 변수는 큐가 보지 못합니다(${nm// /, }). 게이트 앞에서 빼고 \`--\` 뒤에 \`env ${nm%% *}=<값> <명령>\` 처럼 적으십시오. "
+    why="게이트 앞에 붙은 변수는 큐가 보지 못합니다(${nm// /, }). "
+    if [ "$secret" = 1 ]; then
+      hqh_front_opts "$HQH_NAMES"
+      why="${why}비밀로 보이는 이름이 있으니 게이트를 거치지 말고 큐를 직접 부르십시오: \`${vals}bash \"$HQH_ENGINE\" run$HQH_OPTS -- <명령>\`. "
+    else
+      why="${why}게이트 앞에서 빼고 \`--\` 뒤에 \`env ${vals}<명령>\` 처럼 적으십시오. "
+    fi
   fi
-  if [ "${#puts[@]}" -gt 0 ]; then
+  if [ "${#puts[@]}" -gt 0 ] && [ -n "$gatenames" ]; then
+    # The whole command would carry the values in front of the gate.
+    why="${why}같은 명령에 큐를 거쳐야 하거나 \`--front\` 가 빠진 조각도 있습니다. 게이트 호출을 먼저 고쳐 다시 부르면 그 조각을 고친 명령을 안내합니다. "
+  elif [ "${#puts[@]}" -gt 0 ]; then
     hqh_insert "${puts[@]}"
     if [ "${#unwrapped[@]}" -gt 0 ]; then
       why="${why}시험·빌드 실행은 호스트 큐를 거쳐야 합니다."
@@ -444,8 +513,13 @@ if [ "${#puts[@]}" -gt 0 ] || [ -n "$gatenames" ]; then
     fi
     why="$why 다음 명령으로 다시 부르십시오: $HQH_FIXED — "
   fi
-  if [ -z "$agent" ] && hqh_all_short; then
-    how="짧게 끝난 기록이 있는 명령이라 포그라운드로 불러도 됩니다."
+  # The direct queue call that takes the place of a gate call waits as any other.
+  if [ "$secret" = 0 ]; then
+    if [ $((${#wrapped[@]} + ${#unwrapped[@]})) -eq 0 ]; then
+      deny "${why% }"
+    elif [ -z "$agent" ] && hqh_all_short; then
+      how="짧게 끝난 기록이 있는 명령이라 포그라운드로 불러도 됩니다."
+    fi
   fi
   deny "$why$how"
 fi
