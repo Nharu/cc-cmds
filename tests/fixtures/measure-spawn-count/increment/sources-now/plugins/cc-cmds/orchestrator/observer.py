@@ -1,0 +1,1 @@
+FACTS_EXPIRE_S = 60.0

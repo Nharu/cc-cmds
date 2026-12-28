@@ -136,7 +136,7 @@
 #   builtins: ulimit umask unalias unset wait
 #
 # UNITS ARE DRIVEN BY SPEC FILES, `tests/fixtures/measure-spawn-count/runs/spec/U1`
-# … `U22`, three tab-separated columns `kind key value`:
+# … `U62`, three tab-separated columns `kind key value`:
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
 #                            inherited variable but PATH, HOME, TMPDIR, USER,
@@ -286,6 +286,9 @@
 #   bash scripts/measure-spawn-count.sh --static       static counts only
 #   bash scripts/measure-spawn-count.sh --names         every PATH name the targets run
 #   bash scripts/measure-spawn-count.sh --pipeline F    the `pipeline` count of one file
+#   bash scripts/measure-spawn-count.sh --loops F…      the `while` and `until` loops
+#                                                      of the files that pause, as
+#                                                      `<file> <function>` lines
 #   bash scripts/measure-spawn-count.sh --calibrate     the six-process calibration
 #                                                      and the two pipeline lines
 #   bash scripts/measure-spawn-count.sh --cond          the seven measuring conditions
@@ -344,9 +347,11 @@
 #      every judged state within its cap)
 #   1  --reproduce measured something different from baseline.tsv, or
 #      --increment a state over its cap
-#   2  usage error, an --increment host or interval that cannot be used, a unit that did not run as its spec says, a measurement
-#      longer than its spec's wall-clock limit, a fixture changed by measuring,
-#      or a fixture file git ignores (one no commit carries)
+#   2  usage error, an --increment host, count or interval that cannot be used,
+#      a unit that did not run as its spec says, a measurement longer than its
+#      spec's wall-clock limit, a fixture changed by measuring, a fixture file
+#      git ignores (one no commit carries), or a file --loops cannot read
+#      through
 set -uo pipefail
 
 die2() { printf 'measure-spawn-count: %s\n' "$1" >&2; exit 2; }
@@ -415,6 +420,7 @@ while [ "$#" -gt 0 ]; do
     --names) MODE=names; shift ;;
     --extract) [ "$#" -ge 2 ] || die2 "--extract 에 파일이 없습니다"; MODE=extract; ONE=$2; shift 2 ;;
     --pipeline) [ "$#" -ge 2 ] || die2 "--pipeline 에 파일이 없습니다"; MODE=pipeline; ONE=$2; shift 2 ;;
+    --loops) [ "$#" -ge 2 ] || die2 "--loops 에 파일이 없습니다"; MODE=loops; shift; LOOP_FILES=("$@"); shift "$#" ;;
     --calibrate) MODE=calibrate; shift ;;
     --cond) MODE=cond; shift ;;
     --baseline) MODE=baseline; shift ;;
@@ -612,6 +618,9 @@ EOF
 #   P <line> <word>            an assignment to PATH, in any position
 #   E <line> <word> <quoted>   a simple command element of a pipeline of two or
 #                              more elements, with its first word
+#   K <line> <word>            a word that opens or closes a loop or a brace
+#                              group: while, until, for, select, done, { or }
+#   T <line>                   the last command is a `read` and has a `-t` option
 #
 # A pipeline is followed per frame: `PL` counts the elements a `|` or `|&` has
 # closed, and the open element keeps its first word (`EH`, `EW`) or a mark that
@@ -627,7 +636,7 @@ cat > "$WORK/extract.awk" <<'AWK'
 function push(m) {
   sp++; M[sp] = m; AD[sp] = 0; BD[sp] = 0; KT[sp] = 0
   W[sp] = ""; IW[sp] = 0; Q[sp] = 0; QS[sp] = -1; CP[sp] = 1; RD[sp] = 0; FOR[sp] = 0
-  PAT[sp] = 0; CD[sp] = 0; CW[sp] = 0; XB[sp] = 0; FN[sp] = 0; CO[sp] = 0
+  PAT[sp] = 0; PB[sp] = 0; CD[sp] = 0; CW[sp] = 0; XB[sp] = 0; FN[sp] = 0; CO[sp] = 0
   WR[sp] = ""; WA[sp] = 0; TD[sp] = 0; ARR[sp] = 0; LW[sp] = ""; LL[sp] = 0
   PL[sp] = 0; PJ[sp] = 0; pelem(sp)
 }
@@ -654,6 +663,7 @@ function cmdword(k, w, q, pre) {
     # holds no simple command of its own; the commands inside it start afresh,
     # so a pipeline inside it is counted as any other.
     if (PL[k] > 0 && !EH[k] && w ~ /^(while|until|if|\{|case|for|select|\[\[)$/) { pelem(k); PL[k] = 0; PJ[k] = 0 }
+    if (w ~ /^(while|until|for|select|done|\{|\})$/) print "K\t" NR "\t" w
     if (w ~ /^(if|then|else|elif|do|while|until|!|\{|time)$/) return
     if (w ~ /^(fi|done|\}|esac)$/) { EC[k] = 1; CP[k] = 0; CO[k] = 0; return }
     if (w == "case") { CW[k] = 1; CP[k] = 0; return }
@@ -678,9 +688,10 @@ function fin(k,   w, q, pre) {
   if (FOR[k]) { if (!q && w == "do") { FOR[k] = 0; CP[k] = 1 } return }
   if (CW[k] == 1) { CW[k] = 2; return }
   if (CW[k] == 2) { if (!q && w == "in") { CW[k] = 0; PAT[k] = 1; CD[k]++ } return }
-  if (PAT[k]) { if (!q && w == "esac") { CD[k]--; PAT[k] = 0; CP[k] = 0; EC[k] = 1 } return }
+  # After a `|` inside a pattern, `esac` is a pattern word and not the end.
+  if (PAT[k]) { if (!q && w == "esac" && !PB[k]) { CD[k]--; PAT[k] = 0; CP[k] = 0; EC[k] = 1 } return }
   if (XB[k]) { if (!q && w == "]]") XB[k] = 0; return }
-  if (!CP[k]) return
+  if (!CP[k]) { if (LW[k] == "read" && pre ~ /^-[A-Za-z]*t/) print "T\t" NR; return }
   if (WR[k] != "") {
     if (WA[k] > 0) { WA[k]--; return }
     if (w ~ /^-/) {
@@ -782,7 +793,7 @@ BEGIN { sp = 0; push("c"); HN = 0; HI = 0; INHD = 0 }
       addc(ch); j++; continue
     }
     if (ch == ")") {
-      if (PAT[i]) { fin(i); PAT[i] = 0; CP[i] = 1; pelem(i); j++; continue }
+      if (PAT[i]) { fin(i); PAT[i] = 0; PB[i] = 0; CP[i] = 1; pelem(i); j++; continue }
       pop(); j++; continue
     }
     if (ch == ";") {
@@ -797,7 +808,7 @@ BEGIN { sp = 0; push("c"); HN = 0; HI = 0; INHD = 0 }
       sep(i); pend(i); j += (nx == "&") ? 2 : 1; continue
     }
     if (ch == "|") {
-      if (PAT[i]) { fin(i); j++; continue }
+      if (PAT[i]) { fin(i); PB[i] = 1; j++; continue }
       if (nx == "|") { sep(i); pend(i); j += 2; continue }
       sep(i); ppipe(i); j += (nx == "&") ? 2 : 1; continue
     }
@@ -821,12 +832,17 @@ BEGIN { sp = 0; push("c"); HN = 0; HI = 0; INHD = 0 }
 AWK
 
 # extract <file> — the tokenizer's records, prefixed with the file. A relative
-# path is read from the repository root, an absolute one as it is.
+# path is read from the repository root, an absolute one as it is. It reads bytes:
+# in a UTF-8 locale the macOS awk stops at a character it cannot convert, and
+# the records after that line would be missing from every count. The records are
+# kept in the scratch directory, so a file asked for again is not read again.
 extract() {
-  local p=$REPO/$1
+  local p=$REPO/$1 kept="$WORK/records.${1//\//%}"
   case "$1" in /*) p=$1 ;; esac
-  awk -v f="$1" -F'\t' 'BEGIN { OFS = "\t" } { print f, $0 }' \
-    <(awk -f "$WORK/extract.awk" "$p")
+  if [ ! -f "$kept" ]; then
+    LC_ALL=C awk -f "$WORK/extract.awk" "$p" > "$kept.part" && mv "$kept.part" "$kept" || return 1
+  fi
+  LC_ALL=C awk -v f="$1" -F'\t' 'BEGIN { OFS = "\t" } { print f, $0 }' "$kept"
 }
 
 # The function names every orchestrator and hook file defines: a word that is
@@ -838,8 +854,8 @@ static_defs() {
   local f
   [ -n "$DEFS" ] && return 0
   DEFS=" $( ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks plugins/cc-cmds/hostq -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |
-    while IFS= read -r f; do LC_ALL=C awk -f "$WORK/extract.awk" "$REPO/$f"; done |
-    awk -F'\t' '$1 == "D" { print $3 }' | LC_ALL=C sort -u | tr '\n' ' ') "
+    while IFS= read -r f; do extract "$f"; done |
+    LC_ALL=C awk -F'\t' '$2 == "D" { print $4 }' | LC_ALL=C sort -u | tr '\n' ' ') "
 }
 
 # commands <file> — the file's C records with the undone ones removed, as
@@ -870,8 +886,57 @@ pipeline_count() {
   extract "$1" | awk -F'\t' -v b="$BUILTINS" '$2 == "E" && index(b, " " $4 " ") > 0 { n++ } END { print n + 0 }'
 }
 
+# wait_loops <file>... — each `while` or `until` loop that pauses, as a `<file>
+# <function>` line, once for each function. A pause is a `sleep` or a `read`
+# with `-t`, and belongs to the innermost `while` or `until` around it, a `for`
+# between the two passed through. A loop that calls a function of its own file
+# pauses too when that function pauses outside any loop of its own. The function
+# is the outermost one around the loop, `(main)` when there is none. A file
+# whose loops and braces do not pair is an error, not an empty answer.
+wait_loops() {
+  local f p
+  for f in "$@"; do
+    p=$REPO/$f
+    case "$f" in /*) p=$f ;; esac
+    [ -f "$p" ] || die2 "--loops 의 파일이 없습니다 — $f"
+    extract "$f" | LC_ALL=C awk -F'\t' -v f="$f" '
+      function loop(   k) { for (k = sp; k > 0; k--) { if (S[k] == "loop") return I[k]; if (S[k] == "fn") return 0 } return 0 }
+      function inner(   k) { for (k = sp; k > 0; k--) if (S[k] == "fn") return I[k]; return "" }
+      function outer(   k) { for (k = 1; k <= sp; k++) if (S[k] == "fn") return I[k]; return "(main)" }
+      function pause(   l) { l = loop(); if (l) hit[l] = 1; else if (inner() != "") pauses[inner()] = 1 }
+      function shut(kind) {
+        if (sp == 0 || (kind == "brace") != (S[sp] == "fn" || S[sp] == "brace")) { broken = $3; exit }
+        sp--
+      }
+      $2 == "D" { name = $4; next }
+      $2 == "K" {
+        if ($4 == "{") { sp++; S[sp] = (name != "") ? "fn" : "brace"; I[sp] = name }
+        else if ($4 == "}") shut("brace")
+        else if ($4 == "done") shut("loop")
+        else if ($4 == "for" || $4 == "select") { sp++; S[sp] = "for" }
+        else { sp++; S[sp] = "loop"; I[sp] = ++loops; at[loops] = outer() }
+        name = ""; next
+      }
+      $2 == "T" { pause(); next }
+      $2 == "C" {
+        name = ""
+        if ($4 ~ /^(\/.*\/)?sleep$/) pause()
+        else if (loop()) { calls++; from[calls] = loop(); to[calls] = $4 }
+      }
+      END {
+        if (!broken && sp > 0) broken = "끝"
+        if (broken) { print f ": 짝이 맞지 않는 루프나 중괄호 — 줄 " broken > "/dev/stderr"; exit 1 }
+        for (k = 1; k <= calls; k++) if (to[k] in pauses) hit[from[k]] = 1
+        for (k = 1; k <= loops; k++) if ((k in hit) && !(at[k] in seen)) { seen[at[k]] = 1; print f "\t" at[k] }
+      }' || die2 "$f 의 루프를 읽지 못했습니다"
+  done
+}
+
 static_report() {
   local t out lines
+  # Asked for here, because `path_names` runs in a subshell and what it sets there
+  # is gone for the next target.
+  static_defs
   for t in $TARGETS; do
     printf 'abspath.%s=%s\n' "$t" "$(abspath_count "$t")"
     printf 'pipeline.%s=%s\n' "$t" "$(pipeline_count "$t")"
@@ -1203,6 +1268,14 @@ kill_tree() {
   for p in "$@"; do wait "$p" 2>/dev/null; done
 }
 
+# mode_rewrite <file> — the `rewrite` row's fresh `quiet <epoch>` line, renamed
+# into place. A write in place empties the file first, and a target that reads
+# it in that moment takes the run for a working one and makes one more full
+# pass, so a busy host would read a larger count.
+mode_rewrite() {
+  printf 'quiet %s\n' "$(date +%s)" > "$WORK/$U.mode" && mv -f "$WORK/$U.mode" "$1"
+}
+
 # live_start <prefix> — a stand-in stage process, its pid in `<prefix>.pid`
 # and its start time in `<prefix>.start` under the copy root, the way the
 # liveness reader compares them. The pid is left in LIVE_PID.
@@ -1478,7 +1551,7 @@ run_once() {
       while [ ! -f "$counter.stop" ]; do
         if [ "$rewrite" = 1 ] && [ "$SECONDS" -ne "$tick" ]; then
           tick=$SECONDS
-          printf 'quiet %s\n' "$(date +%s)" > "$rfile"
+          mode_rewrite "$rfile"
         fi
         if [ $((SECONDS - t0)) -gt "$cyc_limit" ]; then
           kill_tree $pids
@@ -1509,7 +1582,7 @@ run_once() {
         [ "$n" -ge "$want" ] && break
         if [ "$rewrite" = 1 ] && [ "$SECONDS" -ne "$tick" ]; then
           tick=$SECONDS
-          printf 'quiet %s\n' "$(date +%s)" > "$rfile"
+          mode_rewrite "$rfile"
         fi
         [ $((SECONDS - t0)) -lt "$UNIT_TIMEOUT" ] || { kill_tree $pids; die2 "${U}: 스텁 기록이 ${want}번에 이르지 않았습니다"; }
         sleep 0.05
@@ -1930,7 +2003,7 @@ session_parts() { # session_parts <state>
     live) part "$fast" "$I_DRAW"; part "$((U59 + 2))" "$facts" ;;
     live.observer-off) part "$((U5 + 1 + U6 + 1))" "$I_DRAW" ;;
     ended|idle)
-      set -- "$U60"; [ "$1" = ended ] || set -- "$U61"
+      if [ "$1" = ended ]; then set -- "$U60"; else set -- "$U61"; fi
       if [ -z "$I_FACTS" ]; then part "$(($1 + 2))" "$I_DRAW"
       else part "$fast" "$I_DRAW"; part "$(($1 + 2))" "$facts"; fi ;;
     account)
@@ -2044,6 +2117,7 @@ case "$MODE" in
   names) all_names ;;
   extract) extract "$ONE" ;;
   pipeline) pipeline_count "$ONE" ;;
+  loops) wait_loops "${LOOP_FILES[@]}" ;;
   calibrate) calibrate ;;
   cond) cond_rows ;;
   unit) run_units "$ONE" || exit 2; check_fixture ;;
