@@ -2615,10 +2615,13 @@ set_load 9
 echo 999999 > "$CC_HOSTQ_DIR/last-admit"
 pick "beside a stay run heavier than the reserve leaves the first macos ticket goes in" b-1
 
-# The reasons as a reader gets them. Every owner lives, so nothing is reaped.
+# The reasons as a reader gets them. The owner lives, so nothing is reaped, and
+# is no ancestor of the run below, which would else count as nested in its lease.
 room
-OPID=$$
-OFP=$( . "$engine"; hq_fp "$$" )
+wait_holder > /dev/null 2>&1 &
+OPID=$!
+holders+=("$OPID")
+OFP=$( . "$engine"; hq_fp "$OPID" )
 lse a-1 stay 4
 lse a-2 macos 1
 tkt a-0000999990-1 999990 linux 1 4 0
@@ -2627,15 +2630,13 @@ want="막힘 a-0000999990-1 macOS 몫 5/4, 맥의 Linux 0/0, macOS 실행 먼저
 st=$(bash "$engine" status | grep '^사용 무게 ')
 [[ "$st" == *"$want" ]] && ok "place: status names every reason" || bad "place: status names every reason" "$st"
 bgrun prog --weight 2 -- true
-wait_until is_n tickets 3
-progress_why() {
-  grep -q "^hostq: 대기 .* · ${want/a-0000999990-1 /}\$" "$work/prog.err" && return 0
-  set_now $(($(now) + 70))
-  return 1
-}
-wait_until progress_why && ok "place: so does the progress line" || bad "place: so does the progress line" "$(cat "$work/prog.err")"
+# The wait has begun once this line is out: the clock moves only then.
+wait_until grep -q '^hostq: 줄에 섬' "$work/prog.err"
+set_now 1000070
+wait_until grep -q "^hostq: 대기 .* · ${want/a-0000999990-1 /}\$" "$work/prog.err" && ok "place: so does the progress line" || bad "place: so does the progress line" "$(cat "$work/prog.err")"
 kill -TERM "$bg"
 wait "$bg" 2>/dev/null
+drop "$OPID"
 unset OPID OFP
 
 room
