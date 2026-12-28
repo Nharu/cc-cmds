@@ -6,7 +6,7 @@
 # `measure-gate-cost.sh` gives: a count is a function of the input, so a slice's
 # effect is an integer rather than a percentage with an error bar. This tool
 # widens that apparatus from the gate's read paths to the units of resident
-# work, one spec each (U1 … U22): one full watch pass, a minute of the quiet
+# work, one spec each (U1 … U62): one full watch pass, a minute of the quiet
 # watcher with its two companions, one checks pass, four feed cycles, one
 # status-line draw, one run-pane draw, one PreToolUse hook call that ends on
 # allow, one gate `exec` from a stage, the status line's and the pane's fast
@@ -17,7 +17,15 @@
 # is waiting out an account move, one detached clause execution (`gate.sh
 # clause-run`), and one turn each of the three waits that poll a live stage
 # with a sleep: the re-kickoff's `await`, the gate's `wait` and the relay's
-# wait between two shifts.
+# wait between two shifts. U23 on measure what an idle run or session costs,
+# each spec's first line saying which part: a turn of the host queue's wait
+# held by the slots, by the load and past its minute (U23–U25), of the cache
+# keepalive hook (U26) and of the fleet's observer child (U27), one base-branch
+# check by runs, check runs, colour and pairs (U28–U32), a quiet turn of the
+# relay's wait on each kind of member without and with the observer's FIFO
+# (U33–U47), a turn that derives its wait set again (U48–U55), one that samples
+# the load (U56) and one that runs a confirmation command (U57), and the two
+# screens of a session in each of its states (U58–U62).
 #
 # HOW A PROCESS IS COUNTED. Two recorders write one log:
 #
@@ -184,7 +192,8 @@
 #                            directory it is handed for the others. Its
 #                            values are printed as `<U>.runs=` and
 #                            `<U>.runs.<key>=`. `--no-runs-twin` skips it.
-#   minus    KIND ARGS       `sleep-cycles <n> arg <v> limit <s>` or
+#   minus    KIND ARGS       `sleep-cycles <n> arg <v> limit <s>`,
+#                            `pause-cycles <n> [arg <v>] limit <s>` or
 #                            `stub-count <name> <n>`, the forms of `stop`. A
 #                            unit with this row is measured a second time with
 #                            the row's stop in place of its own, and every
@@ -193,7 +202,14 @@
 #                            stopped at its second cycle less the same unit
 #                            stopped at its first is the cost of one turn of
 #                            its loop. The two are printed as `<U>.minuend=`
-#                            and `<U>.subtrahend=` besides.
+#                            and `<U>.subtrahend=` besides. When both rows are
+#                            `pause-cycles` and differ in <n> alone, the unit
+#                            runs once and the two counts are cut from that one
+#                            log, each at its own pause.
+#   include  PATH            the rows of `runs/<PATH>`, in this row's place: the
+#                            part several units share. An included file holds no
+#                            `include` row, and a `twin`, `runs-twin` or
+#                            `minus` row stays in the unit's own file.
 #   twin     inflate ARGS    `<glob> <bytes> <run-id> [stage-result <kind>
 #                            <log-dir> <ms>]`. A unit with this row is measured
 #                            twice: first with the row skipped, then with every
@@ -217,7 +233,13 @@
 #                            arg <v> limit <s>`, which ends the measurement on
 #                            the stub `sleep`'s <n>th call whose arguments are
 #                            exactly <v> and fails it when it takes longer than
-#                            <s> seconds. `each` measures every argv label on
+#                            <s> seconds. `pause-cycles <n> [arg <v>] limit <s>`
+#                            is the same with a pause as the cycle: a `sleep`
+#                            call, or a `read` given `-t`, whose value is
+#                            exactly <v>, any value when `arg` is left out. The
+#                            loop stops at the same turn whichever of the two it
+#                            pauses with, and a turn that starts no process
+#                            measures 0. `each` measures every argv label on
 #                            its own, from a fresh copy root, and sums them.
 #                            `rewrite <path> [<label>…]` rewrites the file as a
 #                            fresh `quiet <epoch>` line every second, only while
@@ -248,6 +270,9 @@
 #   bash scripts/measure-spawn-count.sh --unit U8 --no-runs-twin
 #                                                      one unit, without its
 #                                                      run-count twin
+#   bash scripts/measure-spawn-count.sh --jobs 1        with any mode that measures
+#                                                      several units: how many are
+#                                                      measured side by side (3)
 #   bash scripts/measure-spawn-count.sh --attribute U8  one unit's count by source
 #                                                      file and innermost function
 #   bash scripts/measure-spawn-count.sh --attribute-runs U5
@@ -267,11 +292,59 @@
 #   bash scripts/measure-spawn-count.sh --baseline      the baseline table on stdout
 #   bash scripts/measure-spawn-count.sh --reproduce     re-measure and compare with
 #                                                      baseline.tsv byte for byte
+#   bash scripts/measure-spawn-count.sh --increment     what one more idle session
+#                                                      and one more idle run add,
+#                                                      in processes a second, one
+#                                                      line for each state
+#   bash scripts/measure-spawn-count.sh --increment --counts F
+#                                                      the same sums over the counts
+#                                                      of F (`U<n> <count>` lines),
+#                                                      nothing measured
+#   bash scripts/measure-spawn-count.sh --increment --sources D
+#                                                      the intervals read from the
+#                                                      scripts under D
+#
+# THE INCREMENT of a state is the sum, over what the state keeps running, of a
+# unit's count divided by the seconds between two such turns. The line is
+# `increment.<state>=<per second> cap=<1|5>`: one session may add 1 a second and
+# one run 5, and a sum equal to its cap holds. A line whose cap is `-` is
+# printed and not judged. The sums are whole numbers of processes in 1000
+# seconds, each part rounded up. A unit's main shell is not in its count, so a
+# part that starts a script each turn adds one for each script.
+#
+# The states of a run are what it waits for, whether the observer's FIFO wakes
+# its relay (`fifo`, `no-fifo`) and who started it (`seat`, `fleet`). The parts:
+#
+#   watchers   the watch, checks and feed scripts, 36 a turn of their INTERVAL
+#   relay      a quiet turn each poll, or each longest FIFO wait, and the wait set
+#              derived again each GATE_RELAY_DERIVE_MAX_SECONDS; a push check held
+#              for the load adds its samples, a confirmation its command and
+#              three derivations each poll in place of the timed one
+#   queue      one load reading each poll, the minute's line, and the keepalive
+#              hook of the stage that waits
+#   supervisor 0.18 a second for a live stage
+#   fleet      one base-branch check each FLEET_MASTER_INTERVAL_SECONDS and the
+#              observer child's own turns
+#
+# A session's are the two screens drawn each refresh and the observer's facts
+# computed again. Intervals are read from the scripts that hold them, and one
+# that cannot be read is exit 2. Three constants may be absent, and the sum
+# then uses what the scripts do without them: FACTS_RECOMPUTE_MAX_S (facts
+# computed each 60 seconds, a finished or long-idle run's screens drawn without
+# them), GATE_RELAY_DERIVE_MAX_SECONDS (derived every turn) and
+# FLEET_MASTER_WATCH_TICK_SECONDS (1 second). A misspelt name therefore reads
+# high, never low.
+#
+# `--increment` puts `/bin` first on PATH and starts itself again under
+# `/bin/bash`, the bash the sessions run; any other bash than 3.2, or a system
+# that is not Darwin, is exit 2.
 #
 # Exit codes:
-#   0  measured (for --reproduce: identical to baseline.tsv)
-#   1  --reproduce measured something different from baseline.tsv
-#   2  usage error, a unit that did not run as its spec says, a measurement
+#   0  measured (for --reproduce: identical to baseline.tsv; for --increment:
+#      every judged state within its cap)
+#   1  --reproduce measured something different from baseline.tsv, or
+#      --increment a state over its cap
+#   2  usage error, an --increment host or interval that cannot be used, a unit that did not run as its spec says, a measurement
 #      longer than its spec's wall-clock limit, a fixture changed by measuring,
 #      or a fixture file git ignores (one no commit carries)
 set -uo pipefail
@@ -286,7 +359,7 @@ BASELINE="$FIXD/baseline.tsv"
 ATTRIBUTION="$FIXD/attribution.tsv"
 ORCH="$REPO/plugins/cc-cmds/orchestrator"
 HOOKS="$REPO/plugins/cc-cmds/hooks"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62"
 # Specs measured only when `--unit` names them: no bound, no baseline row and
 # no part of the `spec` condition. `U21-fifo` is one turn of `gate.sh wait` on
 # the observer's wake FIFO, the branch U21 leaves out; it waits the FIFO's
@@ -298,8 +371,14 @@ UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U2
 # twin's positive control: a script that runs `cat` once for each run its
 # session index lists, so its twin must count three more than its own
 # measurement — a twin that put its runs where no reader looks would count the
-# same, and the suite fails it.
-EXTRA_UNITS="U21-fifo runs-control"
+# same, and the suite fails it. The four `pause-*` specs are the positive
+# control of `pause-cycles`, all of one loop (`runs/pause-control/loop.sh`)
+# measured from its first pause to its third: `pause-sleep` and `pause-read`
+# pause with `sleep 1` and with `read -t 1` on an unlinked FIFO and do nothing
+# else, so they count 2 and 0; the `-work` two run `cat` twice a turn besides
+# and count 6 and 4. A stop that ended the two forms at different turns, or
+# counted one pause twice, gives other numbers.
+EXTRA_UNITS="U21-fifo runs-control pause-sleep pause-read pause-sleep-work pause-read-work"
 TARGETS="plugins/cc-cmds/orchestrator/watch.sh
 plugins/cc-cmds/orchestrator/checks.sh
 plugins/cc-cmds/orchestrator/feed.sh
@@ -318,7 +397,9 @@ BUILTINS=" $(sed -n 's/^#   builtins: //p' "$0" | tr '\n' ' ')"
 case "$BUILTINS" in *" printf "*" wait "*) ;; *) die2 "머리 주석에서 빌트인 목록을 읽지 못했습니다" ;; esac
 UNIT_TIMEOUT=900
 
-MODE=all ONE="" SMALL_ONLY=0 NO_RUNS_TWIN=0 RUNS_ONLY=0
+MODE=all ONE="" SMALL_ONLY=0 NO_RUNS_TWIN=0 RUNS_ONLY=0 JOBS=3
+INC_COUNTS="" INC_SOURCES=""
+ARGS=("$@")
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --unit) [ "$#" -ge 2 ] || die2 "--unit 에 단위가 없습니다"; MODE=unit; ONE=$2; shift 2 ;;
@@ -327,6 +408,9 @@ while [ "$#" -gt 0 ]; do
     --attribution) MODE=attribution; shift ;;
     --small-only) SMALL_ONLY=1; shift ;;
     --no-runs-twin) NO_RUNS_TWIN=1; shift ;;
+    --jobs)
+      case "${2:-}" in ''|0*|*[!0-9]*) die2 "--jobs 에 1 이상의 정수가 없습니다" ;; esac
+      JOBS=$2; shift 2 ;;
     --static) MODE=static; shift ;;
     --names) MODE=names; shift ;;
     --extract) [ "$#" -ge 2 ] || die2 "--extract 에 파일이 없습니다"; MODE=extract; ONE=$2; shift 2 ;;
@@ -335,12 +419,28 @@ while [ "$#" -gt 0 ]; do
     --cond) MODE=cond; shift ;;
     --baseline) MODE=baseline; shift ;;
     --reproduce) MODE=reproduce; shift ;;
+    --increment) MODE=increment; shift ;;
+    --counts) [ "$#" -ge 2 ] && [ -f "$2" ] || die2 "--counts 에 셈 파일이 없습니다"; INC_COUNTS=$2; shift 2 ;;
+    --sources) [ "$#" -ge 2 ] && [ -d "$2" ] || die2 "--sources 에 디렉터리가 없습니다"; INC_SOURCES=$2; shift 2 ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0 ;;
     *) die2 "알 수 없는 인자: $1" ;;
   esac
 done
 if [ "$MODE" = unit ] || [ "$MODE" = attribute ]; then
   case " $UNITS $EXTRA_UNITS " in *" $ONE "*) ;; *) die2 "알 수 없는 단위: $ONE" ;; esac
+fi
+[ "$MODE" = increment ] || [ -z "$INC_COUNTS$INC_SOURCES" ] || die2 "--counts 와 --sources 는 --increment 와만 씁니다"
+
+# The increment is a number about sessions, and theirs is the system bash. The
+# mark in the environment keeps a host whose `/bin/bash` is another version from
+# starting itself again for ever; it is dropped before anything is measured.
+if [ "$MODE" = increment ]; then
+  if [ -z "${CC_MEASURE_INCREMENT_AGAIN:-}" ] && [ -x /bin/bash ]; then
+    PATH="/bin:$PATH" CC_MEASURE_INCREMENT_AGAIN=1 exec /bin/bash "$0" "${ARGS[@]}"
+  fi
+  unset CC_MEASURE_INCREMENT_AGAIN
+  [ "$(uname -s)" = Darwin ] || die2 "증가분은 Darwin 에서만 셉니다 — 지금 $(uname -s)"
+  case "$BASH_VERSION" in 3.2.*) ;; *) die2 "증가분은 bash 3.2 로만 셉니다 — 지금 $BASH_VERSION" ;; esac
 fi
 
 REAL_BASH=$(type -P bash) || die2 "bash 를 PATH 에서 찾지 못했습니다"
@@ -737,7 +837,7 @@ DEFS=""
 static_defs() {
   local f
   [ -n "$DEFS" ] && return 0
-  DEFS=" $( ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |
+  DEFS=" $( ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks plugins/cc-cmds/hostq -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |
     while IFS= read -r f; do LC_ALL=C awk -f "$WORK/extract.awk" "$REPO/$f"; done |
     awk -F'\t' '$1 == "D" { print $3 }' | LC_ALL=C sort -u | tr '\n' ' ') "
 }
@@ -808,8 +908,21 @@ __mscx_last=0
 __mscx_in=
 __mscx_pid=$$
 __mscx_q="'"
-trap '[ -n "$__mscx_in" ] || { __mscx_in=1; [ -z "$CC_SPAWN_STUBS" ] || case $PATH in "$CC_SPAWN_STUBS":*) ;; *) PATH="$CC_SPAWN_STUBS:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mscx_last" ]; then __mscx_last=$BASH_SUBSHELL; __mscx_s=$(/bin/sh -c "/bin/ps -o ppid= -p \$PPID") || :; __mscx_pid=${__mscx_s// /}; echo "$__mscx_pid fork ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__mscx_pid; fi; __mscx_c=$BASH_COMMAND; __mscx_w=; while [ -n "$__mscx_c" ]; do __mscx_w=${__mscx_c%%[[:space:]]*}; case $__mscx_w in [A-Za-z_]*=*\$\(*|[A-Za-z_]*=*\`*) __mscx_c=; __mscx_w= ;; [A-Za-z_]*=\"*\"|[A-Za-z_]*="$__mscx_q"*"$__mscx_q") __mscx_c=${__mscx_c#"$__mscx_w"}; __mscx_c=${__mscx_c#"${__mscx_c%%[![:space:]]*}"}; __mscx_w= ;; [A-Za-z_]*=*\"*|[A-Za-z_]*=*"$__mscx_q"*) __mscx_c=; __mscx_w= ;; [A-Za-z_]*=*|exec|command) __mscx_c=${__mscx_c#"$__mscx_w"}; __mscx_c=${__mscx_c#"${__mscx_c%%[![:space:]]*}"}; __mscx_w= ;; *) break ;; esac; done; case "$__mscx_w" in "") ;; *) case " $CC_SPAWN_NAMES " in *" $__mscx_w "*) type -t "$__mscx_w" > "$CC_SPAWN_T.$__mscx_pid" 2>/dev/null || :; __mscx_t=; read -r __mscx_t < "$CC_SPAWN_T.$__mscx_pid" || :; [ "$__mscx_t" != file ] || echo "$__mscx_pid call $__mscx_w ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG" ;; esac ;; esac; __mscx_in=; }; :' DEBUG
+trap '[ -n "$__mscx_in" ] || { __mscx_in=1; [ -z "$CC_SPAWN_STUBS" ] || case $PATH in "$CC_SPAWN_STUBS":*) ;; *) PATH="$CC_SPAWN_STUBS:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mscx_last" ]; then __mscx_last=$BASH_SUBSHELL; __mscx_s=$(/bin/sh -c "/bin/ps -o ppid= -p \$PPID") || :; __mscx_pid=${__mscx_s// /}; echo "$__mscx_pid fork ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__mscx_pid; fi; __mscx_c=$BASH_COMMAND; __mscx_w=; while [ -n "$__mscx_c" ]; do __mscx_w=${__mscx_c%%[[:space:]]*}; case $__mscx_w in [A-Za-z_]*=*\$\(*|[A-Za-z_]*=*\`*) __mscx_c=; __mscx_w= ;; [A-Za-z_]*=\"*\"|[A-Za-z_]*="$__mscx_q"*"$__mscx_q") __mscx_c=${__mscx_c#"$__mscx_w"}; __mscx_c=${__mscx_c#"${__mscx_c%%[![:space:]]*}"}; __mscx_w= ;; [A-Za-z_]*=*\"*|[A-Za-z_]*=*"$__mscx_q"*) __mscx_c=; __mscx_w= ;; [A-Za-z_]*=*|exec|command) __mscx_c=${__mscx_c#"$__mscx_w"}; __mscx_c=${__mscx_c#"${__mscx_c%%[![:space:]]*}"}; __mscx_w= ;; *) break ;; esac; done; case "$__mscx_w" in "") ;; *) case " $CC_SPAWN_NAMES " in *" $__mscx_w "*) type -t "$__mscx_w" > "$CC_SPAWN_T.$__mscx_pid" 2>/dev/null || :; __mscx_t=; read -r __mscx_t < "$CC_SPAWN_T.$__mscx_pid" || :; [ "$__mscx_t" != file ] || echo "$__mscx_pid call $__mscx_w ${FUNCNAME[*]:-main}" >> "$CC_SPAWN_LOG" ;; esac ;; esac; [ -z "${CC_SPAWN_PAUSE:-}" ] || { [ -z "${__mscx_r:-}" ] || [ "${FUNCNAME[0]:-}" = read ] || { unset -f read; __mscx_r=; }; __mscx_v=; [ "$__mscx_w" != read ] || [ "${FUNCNAME[0]:-}" = read ] || case " $__mscx_c " in *" -t "*) __mscx_v=${__mscx_c#* -t }; __mscx_v=${__mscx_v#"${__mscx_v%%[![:space:]]*}"} ;; *" -t"*) __mscx_v=${__mscx_c#* -t} ;; *" -"[ers]"t "*|*" -"[ers][ers]"t "*) __mscx_v=${__mscx_c#* -*t } ;; esac; __mscx_v=${__mscx_v%%[[:space:]]*}; case "$__mscx_v" in ""|*\`*|*\$\(*) ;; *) eval "__mscx_v=$__mscx_v" || :; if [ -z "$CC_SPAWN_SLEEP_CYCLE" ] || [ "$__mscx_v" = "$CC_SPAWN_SLEEP_CYCLE" ]; then __mscx_k=0; builtin read -r __mscx_k < "$CC_SPAWN_SLEEP_COUNTER" || :; __mscx_k=$((__mscx_k + 1)); echo "$__mscx_k" > "$CC_SPAWN_SLEEP_COUNTER"; echo "$__mscx_pid pause read arg=$__mscx_v cycle=$__mscx_k" >> "$CC_SPAWN_LOG"; __mscx_r=1; if [ "$__mscx_k" -ge "$CC_SPAWN_SLEEP_STOP" ]; then : > "$CC_SPAWN_SLEEP_COUNTER.stop"; read() { /bin/sleep 86400; }; else read() { return 1; }; fi; fi ;; esac; }; __mscx_in=; }; :' DEBUG
 ENVEOF
+# THE LAST PART OF THE TRAP COUNTS A `read` GIVEN `-t` AS A PAUSE, only while
+# `CC_SPAWN_PAUSE` is set (a `pause-cycles` stop). It takes the timeout's value
+# from the command's text, evaluated in the target's own scope so `-t "$1"`
+# reads as the target will read it, bumps the counter the `sleep` stub bumps
+# and writes a `pause` line, which is no process and which no tally counts. The
+# read itself is answered by a function of the same name the trap defines for
+# that one command: status 1, a timeout's status on bash 3.2, at once; on the
+# last cycle it blocks. Bash runs the trap again on entering that function, with
+# the same command text, and that second run counts nothing. The next command's
+# trap removes the function. All of it
+# is builtins, so a loop that pauses on `read -t` alone counts 0. A `read` run
+# through `builtin` or `command`, or whose timeout holds a command
+# substitution, is not answered and waits its own time.
 
 # build_stubs <dir> <log> <names-file> [<gh responses dir>] — one stub per
 # name that `stub_real` resolves: on the original PATH less its `.shim` and
@@ -825,6 +938,8 @@ ENVEOF
 # and logs ` arg=<v> cycle=<k>`; it returns 0 at once until the count reaches
 # `CC_SPAWN_SLEEP_STOP`, and then touches `<counter>.stop` and sleeps for a day
 # instead of returning, until the tool kills the unit. Any other call sleeps.
+# With `CC_SPAWN_PAUSE` set and `CC_SPAWN_SLEEP_CYCLE` empty, every call is a
+# cycle whatever its arguments are.
 build_stubs() {
   local dir=$1 log=$2 names=$3 resp=${4:-} n real head
   mkdir -p "$dir"
@@ -838,7 +953,8 @@ build_stubs() {
         real=$(stub_real sleep) || continue
         {
           printf "$head"
-          printf 'if [ -n "${CC_SPAWN_SLEEP_CYCLE:-}" ] && [ "$*" = "$CC_SPAWN_SLEEP_CYCLE" ]; then\n'
+          printf 'c=${CC_SPAWN_SLEEP_CYCLE:-}; [ -n "$c" ] || [ -z "${CC_SPAWN_PAUSE:-}" ] || c=$*\n'
+          printf 'if [ -n "$c" ] && [ "$*" = "$c" ]; then\n'
           printf '  k=0; read -r k < "$CC_SPAWN_SLEEP_COUNTER" || :; k=$((k + 1))\n'
           printf '  printf "%%s\\n" "$k" > "$CC_SPAWN_SLEEP_COUNTER"\n'
           printf '  echo "$$ exec sleep ppid=$PPID$s arg=$* cycle=$k" >> "%s"\n' "$log"
@@ -895,12 +1011,17 @@ tally() {
 
 lines_of() { awk 'END { print NR }' "$1" 2>/dev/null || echo 0; }
 
+# cycle_line <log> <n> — the number of the line the <n>th cycle's pause wrote.
+cycle_line() {
+  awk -v w="cycle=$2" '(($2 == "exec" && $3 == "sleep") || $2 == "pause") && $NF == w { print NR; exit }' "$1"
+}
+
 # calibrate_run <dir> <script> — one traced run of a calibration script with
 # the stubs of <dir>, into a log emptied first: the stubs write `<dir>/log`.
 calibrate_run() {
   local d=$1 log="$1/log"
   : > "$log"
-  ( unset CC_SPAWN_SELF CC_SPAWN_SLEEP_CYCLE
+  ( unset CC_SPAWN_SELF CC_SPAWN_SLEEP_CYCLE CC_SPAWN_PAUSE
     export BASH_ENV="$ENVF" CC_SPAWN_LOG="$log" CC_SPAWN_T="$d/t" CC_SPAWN_NAMES="grep sed tr" \
       CC_SPAWN_STUBS="$d/stubs"
     PATH="$d/stubs:$ORIG_PATH"; exec "$REAL_BASH" "$2" )
@@ -1268,7 +1389,7 @@ run_once() {
   for ((i = 0; i < n; i++)); do
     [ "${K[i]}" = stop ] || continue
     case "${V[i]}" in
-      exit|stub-count|sleep-cycles) stop=${V[i]}; sarg=${A[i]} ;;
+      exit|stub-count|sleep-cycles|pause-cycles) stop=${V[i]}; sarg=${A[i]} ;;
       rewrite)
         set -- ${A[i]}
         rfile="$ROOT/$1"; shift; rlabels=" $* " ;;
@@ -1279,8 +1400,8 @@ run_once() {
     for ((i = 0; i < n; i++)); do
       [ "${K[i]}" = minus ] || continue
       case "${V[i]}" in
-        sleep-cycles|stub-count) stop=${V[i]}; sarg=${A[i]} ;;
-        *) die2 "${U}: minus 행은 sleep-cycles 와 stub-count 꼴만 받습니다 — ${V[i]}" ;;
+        sleep-cycles|pause-cycles|stub-count) stop=${V[i]}; sarg=${A[i]} ;;
+        *) die2 "${U}: minus 행은 sleep-cycles, pause-cycles, stub-count 꼴만 받습니다 — ${V[i]}" ;;
       esac
     done
   fi
@@ -1293,13 +1414,25 @@ run_once() {
       done
     fi
   fi
-  local cyc_n="" cyc_arg="" cyc_limit="" counter="$log.sleepn"
-  if [ "$stop" = sleep-cycles ]; then
-    set -- $sarg
-    [ "$#" -eq 5 ] && [ "$2" = arg ] && [ "$4" = limit ] || die2 "${U}: sleep-cycles 꼴이 아닙니다 — $sarg"
-    cyc_n=$1 cyc_arg=$3 cyc_limit=$5
-    printf '0\n' > "$counter"
-  fi
+  local cyc_n="" cyc_arg="" cyc_limit="" counter="$log.sleepn" pause=""
+  case "$stop" in
+    sleep-cycles)
+      set -- $sarg
+      [ "$#" -eq 5 ] && [ "$2" = arg ] && [ "$4" = limit ] || die2 "${U}: sleep-cycles 꼴이 아닙니다 — $sarg"
+      cyc_n=$1 cyc_arg=$3 cyc_limit=$5
+      printf '0\n' > "$counter" ;;
+    pause-cycles)
+      set -- $sarg
+      if [ "$#" -eq 5 ] && [ "$2" = arg ] && [ "$4" = limit ]; then
+        cyc_arg=$3 cyc_limit=$5
+      elif [ "$#" -eq 3 ] && [ "$2" = limit ]; then
+        cyc_limit=$3
+      else
+        die2 "${U}: pause-cycles 꼴이 아닙니다 — $sarg"
+      fi
+      cyc_n=$1 pause=1
+      printf '0\n' > "$counter" ;;
+  esac
 
   build_stubs "$stubs" "$log" "$SPECD/stubs" "$ROOT/gh"
   local names pids="" p
@@ -1311,12 +1444,13 @@ run_once() {
       [ "${K[i]}" = argv ] && [ "${V[i]}" = "$label" ] && args[${#args[@]}]=$(subst "${A[i]}")
     done
     ( cd "$cwd" || exit 97
-      unset CC_SPAWN_SELF CC_SPAWN_SLEEP_CYCLE CC_SPAWN_SLEEP_STOP CC_SPAWN_SLEEP_COUNTER
+      unset CC_SPAWN_SELF CC_SPAWN_SLEEP_CYCLE CC_SPAWN_SLEEP_STOP CC_SPAWN_SLEEP_COUNTER CC_SPAWN_PAUSE
       export BASH_ENV="$ENVF" CC_SPAWN_LOG="$log" CC_SPAWN_T="$log.t" CC_SPAWN_NAMES="$names" \
         CC_SPAWN_STUBS="$stubs"
       if [ -n "$cyc_n" ]; then
         export CC_SPAWN_SLEEP_CYCLE="$cyc_arg" CC_SPAWN_SLEEP_STOP="$cyc_n" CC_SPAWN_SLEEP_COUNTER="$counter"
       fi
+      [ -z "$pause" ] || export CC_SPAWN_PAUSE=1
       PATH="$stubs:$PATH"
       exec "$REAL_BASH" "${args[@]}" ) < "$in" > "$WORK/$U.out.$label" 2> "$WORK/$U.err.$label" &
     pids="$pids $!"
@@ -1335,8 +1469,9 @@ run_once() {
         [ "$p" -eq 0 ] || rc=$p
       done
       cut=$(lines_of "$log") ;;
-    sleep-cycles)
-      # The stub touches `<counter>.stop` on the last cycle's sleep; a target
+    sleep-cycles|pause-cycles)
+      # The stub touches `<counter>.stop` on the last cycle's sleep (the trap
+      # does, for the last cycle's `read -t`); a target
       # that exits first, or a window longer than the spec's limit, fails the
       # measurement rather than yielding a count.
       local tick=$SECONDS alive
@@ -1362,7 +1497,7 @@ run_once() {
         fi
         sleep 0.05
       done
-      cut=$(awk -v w="cycle=$cyc_n" '$2 == "exec" && $3 == "sleep" && $NF == w { print NR; exit }' "$log")
+      cut=$(cycle_line "$log" "$cyc_n")
       kill_tree $pids
       [ -n "$cut" ] || die2 "${U}: ${cyc_n}번째 주기 대기 줄이 기록에 없습니다"
       [ $((SECONDS - t0)) -le "$cyc_limit" ] || die2 "${U}: ${labels# } 측정이 벽시계 상한 ${cyc_limit}초를 넘었습니다" ;;
@@ -1425,7 +1560,33 @@ run_once() {
   set -- $(tally "$log" "$cut")
   R_COUNT=$1 R_FORK=$2 R_EXEC=$3 R_SELF=$4 R_UN=$5 R_BY=$6 R_DIST=$7
   R_LOG=$log R_CUT=$cut
-  [ "$1" -ge 1 ] || die2 "${U}: 센 프로세스가 없습니다 — 계수 장치가 죽었습니다"
+  if [ -n "$ONE_LOG" ]; then
+    cut=$(cycle_line "$log" "$ONE_LOG")
+    [ -n "$cut" ] || die2 "${U}: ${ONE_LOG}번째 주기 대기 줄이 기록에 없습니다"
+    L_VALUES=$(tally "$log" "$cut")
+  fi
+  set -- "$R_COUNT"
+  # A `pause-cycles` measurement may hold no process at all: its own cut line,
+  # found above, is the evidence that the apparatus was alive.
+  [ "$1" -ge 1 ] || [ "$stop" = pause-cycles ] || die2 "${U}: 센 프로세스가 없습니다 — 계수 장치가 죽었습니다"
+}
+
+# spec_rows <file> <includes allowed> — the rows of a spec file appended to `K`,
+# `V` and `A`, `NROWS` of them, an `include` row replaced by the rows it names.
+spec_rows() {
+  local file=$1 allow=$2 kind key val
+  [ -f "$file" ] || die2 "${U}: 명세 파일이 없습니다 — $file"
+  while IFS=$'\t' read -r kind key val <&3 || [ -n "$kind" ]; do
+    case "$kind" in
+      ''|'#'*) continue ;;
+      include)
+        [ "$allow" = 1 ] || die2 "${U}: include 한 파일은 다시 include 할 수 없습니다 — $file"
+        case "$key" in ''|/*|*..*|spec/*) die2 "${U}: include 경로의 꼴이 아닙니다 — $key" ;; esac
+        spec_rows "$RUNS/$key" 0 3<&-
+        continue ;;
+    esac
+    K[NROWS]="$kind"; V[NROWS]="$key"; A[NROWS]="$val"; NROWS=$((NROWS + 1))
+  done 3< "$file"
 }
 
 # measure_unit <U> — runs in a subshell; prints the unit's key=value lines.
@@ -1450,20 +1611,25 @@ measure_unit() {
   done
   export CC_CMDS_AUTOPILOT_NOTIFY=off
 
-  i=0
-  while IFS=$'\t' read -r kind key val || [ -n "$kind" ]; do
-    case "$kind" in ''|'#'*) continue ;; esac
-    K[i]="$kind"; V[i]="$key"; A[i]="$val"; i=$((i + 1))
-  done < "$spec"
-  NROWS=$i
+  NROWS=0
+  spec_rows "$spec" 1
 
-  local runs=0 minus=0
+  local runs=0 minus=0 more="" less=""
   for ((i = 0; i < NROWS; i++)); do
     [ "${K[i]}" = twin ] && twin=1
     [ "${K[i]}" = runs-twin ] && runs=1
-    [ "${K[i]}" = minus ] && minus=1
+    [ "${K[i]}" = minus ] && { minus=1; [ "${V[i]}" != pause-cycles ] || less=${A[i]}; }
+    [ "${K[i]}" = stop ] && [ "${V[i]}" = pause-cycles ] && more=${A[i]}
   done
   MINUS_UNIT=$minus
+  # The two `pause-cycles` of a unit that differ in the cycle alone are cut from
+  # one log (see `minus` above). ONE_LOG is the earlier cycle.
+  ONE_LOG=""
+  if [ -n "$more" ] && [ -n "$less" ] && [ "${more#* }" = "${less#* }" ]; then
+    ONE_LOG=${less%% *}
+    case "$ONE_LOG" in ''|*[!0-9]*) die2 "${U}: minus 의 주기가 정수가 아닙니다 — $less" ;; esac
+    [ "$ONE_LOG" -lt "${more%% *}" ] 2>/dev/null || die2 "${U}: minus 의 주기가 stop 의 주기보다 앞이 아닙니다 — $less"
+  fi
   LARGE=0 RUNS_PASS=0
   # `--attribute-runs` splits the run-count twin measurement alone.
   if [ "$RUNS_ONLY" = 1 ]; then
@@ -1498,7 +1664,9 @@ measure_values() {
   done
   [ -n "$labels" ] || die2 "${U}: argv 행이 없습니다"
 
+  S_LESS="" L_VALUES=""
   if [ "$each" = 1 ]; then
+    [ -z "$ONE_LOG" ] || die2 "${U}: stop each 와 minus pause-cycles 는 함께 쓰지 못합니다"
     for label in $labels; do
       run_once "$label"
       [ -z "${ATTR_OUT:-}" ] || printf '%s %s\n' "$R_LOG" "$R_CUT" >> "$ATTR_OUT"
@@ -1508,6 +1676,7 @@ measure_values() {
     done
   else
     run_once "$labels"
+    S_LESS=$L_VALUES
     [ -z "${ATTR_OUT:-}" ] || printf '%s %s\n' "$R_LOG" "$R_CUT" >> "$ATTR_OUT"
     S_COUNT=$R_COUNT S_FORK=$R_FORK S_EXEC=$R_EXEC S_SELF=$R_SELF S_UN=$R_UN S_BY=$R_BY S_DIST=$R_DIST
   fi
@@ -1523,10 +1692,16 @@ measure_pass() {
   measure_values "$p"
   if [ "$MINUS_UNIT" = 1 ]; then
     set -- "$S_COUNT" "$S_FORK" "$S_EXEC" "$S_SELF" "$S_UN" "$S_BY" "$S_DIST"
-    a=${ATTR_OUT:-}
-    ATTR_OUT="" MINUS=1
-    measure_values "$p"
-    ATTR_OUT=$a MINUS=0
+    if [ -n "$ONE_LOG" ]; then
+      read -r S_COUNT S_FORK S_EXEC S_SELF S_UN S_BY S_DIST <<EOF
+$S_LESS
+EOF
+    else
+      a=${ATTR_OUT:-}
+      ATTR_OUT="" MINUS=1
+      measure_values "$p"
+      ATTR_OUT=$a MINUS=0
+    fi
     printf '%s.minuend=%s\n%s.subtrahend=%s\n' "$p" "$1" "$p" "$S_COUNT"
     S_COUNT=$(($1 - S_COUNT)) S_FORK=$(($2 - S_FORK)) S_EXEC=$(($3 - S_EXEC)) S_SELF=$(($4 - S_SELF))
     # The bypass stays the first measurement's own: a missed process is a
@@ -1553,14 +1728,14 @@ attribute() {
   SMALL_ONLY=1
   [ "$RUNS_ONLY" = 1 ] || NO_RUNS_TWIN=1
   ( measure_unit "$u" ) > "$WORK/attr.$u.values" || exit 2
-  ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks tests/fixtures/measure-spawn-count/runs \
+  ( cd "$REPO" && find plugins/cc-cmds/orchestrator plugins/cc-cmds/hooks plugins/cc-cmds/hostq tests/fixtures/measure-spawn-count/runs \
       -type f -name '*.sh' ! -name 'test-*' ) | LC_ALL=C sort |
     while IFS= read -r f; do
       LC_ALL=C awk -f "$WORK/extract.awk" "$REPO/$f" | awk -F'\t' -v f="$f" '$1 == "D" { print $3 "\t" f }'
-    done > "$WORK/attr.defs"
+    done > "$WORK/attr.$u.defs"
   while read -r logs cut; do
     head -n "$cut" "$logs"
-  done < "$ATTR_OUT" | awk -v u="$u" -v defs="$WORK/attr.defs" '
+  done < "$ATTR_OUT" | awk -v u="$u" -v defs="$WORK/attr.$u.defs" '
     BEGIN { while ((getline l < defs) > 0) { split(l, a, "\t"); if (!(a[1] in file)) file[a[1]] = a[2] } }
     function where(fn) { if (fn == "main") return "(main)"; return (fn in file) ? file[fn] : "(other)" }
     $2 == "call" { k = $1 SUBSEP $3; q[k]++; fq[k, q[k]] = $4; hd[k]++; next }
@@ -1588,6 +1763,7 @@ attribute() {
 # why; and in the `count` column whether the run-count twin holds (`성립`) or
 # not. A row whose unit is `메모` records one measurement no bound holds: its
 # text in the `function` column and its result in the `count` column.
+attribute_to_file() { attribute "$1" > "$WORK/attribution.$1"; }
 attribution_table() {
   local u tab keep
   tab=$(printf '\t')
@@ -1595,8 +1771,10 @@ attribution_table() {
   if [ -f "$ATTRIBUTION" ]; then grep "^summary$tab" "$ATTRIBUTION" > "$keep"; else : > "$keep"; fi
   {
     printf 'kind\tunit\tfile\tfunction\tcount\n'
-    for u in U1 U3 U5 U6 U7 U8 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22; do
-      ( attribute "$u" ) > "$WORK/attribution.$u" || exit 2
+    set --
+    for u in $UNITS; do case "$u" in U2|U4|U9|U10) ;; *) set -- "$@" "$u" ;; esac; done
+    each_unit attribute_to_file "$@" || exit 2
+    for u in "$@"; do
       awk -F'\t' '{ s[$3] += $5 } END { for (f in s) print "file\t" $2 "\t" f "\t-\t" s[f] }' "$WORK/attribution.$u" |
         LC_ALL=C sort -t "$tab" -k5,5nr -k3,3
       cat "$WORK/attribution.$u"
@@ -1606,12 +1784,28 @@ attribution_table() {
   mv "$WORK/attribution.new" "$ATTRIBUTION"
 }
 
-run_units() {
-  local u
-  for u in "$@"; do
-    ( measure_unit "$u" ) || exit 2
+# each_unit <command> <unit…> — runs `<command> <unit>` for every unit, JOBS at a
+# time, and prints their outputs in the units' order. A unit has its own copy
+# root, log and stubs, so units measured side by side count what they count
+# alone. A unit that fails stops the units not yet started, and the status is 2.
+each_unit() {
+  local cmd=$1 j u d pids="" p
+  shift
+  d=$(mktemp -d "$WORK/units.XXXXXX") || die2 "mktemp 실패"
+  for ((j = 0; j < JOBS; j++)); do
+    ( for u in "$@"; do
+        [ ! -e "$d/failed" ] || exit 0
+        mkdir "$d/$u.taken" 2>/dev/null || continue
+        ( "$cmd" "$u" ) > "$d/$u.out" || : > "$d/failed"
+      done ) &
+    pids="$pids $!"
   done
+  for p in $pids; do wait "$p" || : > "$d/failed"; done
+  for u in "$@"; do [ ! -f "$d/$u.out" ] || cat "$d/$u.out"; done
+  [ ! -e "$d/failed" ] || exit 2
 }
+
+run_units() { each_unit measure_unit "$@"; }
 
 # The baseline holds each unit's count on its committed fixtures; a twin's
 # and a run-count twin's measurements are asserted by the test, not recorded
@@ -1633,6 +1827,192 @@ baseline_table() {
   cond_rows
 }
 
+# ---------------------------------------------------------------------------
+# The increment of one idle session and one idle run, state by state.
+# ---------------------------------------------------------------------------
+INC_SESSION_CAP=1 INC_RUN_CAP=5
+# The parts no unit measures, in processes: a turn of the watch, checks and
+# feed scripts together, and the supervisor of a live stage in 1000 seconds.
+INC_WATCHERS=36 INC_SUPERVISOR=180
+# A session whose run waits for an account has its facts computed four times
+# in ten minutes: the wait's row, the growth the watcher writes, the stall mark
+# after it, and the timed one.
+INC_ACCOUNT_FACTS=4 INC_ACCOUNT_SECONDS=600
+# Seconds between two facts computations of a tree without the constant.
+INC_FACTS_NOW=60
+
+# source_number <var> <file> <sed script> [<value when absent>] — the one whole
+# number above 0 the script prints from the file.
+source_number() {
+  local v
+  [ -f "$INC_SOURCES/$2" ] || die2 "간격을 읽을 파일이 없습니다 — $2"
+  v=$(sed -n "$3" "$INC_SOURCES/$2" | LC_ALL=C sort -u)
+  [ -n "$v" ] || v=${4:-}
+  case "$v" in ''|0*|*[!0-9]*) die2 "$2 에서 $1 간격을 읽지 못했습니다" ;; esac
+  printf -v "$1" '%s' "$v"
+}
+# constant <var> <file> <name> [<value when absent>] — a `NAME=<n>` line.
+constant() {
+  source_number "$1" "$2" "s/^\\(readonly \\)\\{0,1\\}$3 *= *\\([0-9][0-9]*\\)\\(\\.0\\)\\{0,1\\}\\([^0-9.].*\\)\\{0,1\\}\$/\\2/p" "${4:-}"
+}
+
+# part <count> <seconds> — adds a part to SUM, rounded up.
+part() { SUM=$((SUM + ($1 * 1000 + $2 - 1) / $2)); }
+
+# state <name> <cap, or `-` for a state only printed> — SUM as the state's line.
+state() {
+  printf 'increment.%s=%d.%03d cap=%s' "$1" "$((SUM / 1000))" "$((SUM % 1000))" "$2"
+  if [ "$2" = - ]; then printf ' (출력만)\n'; return 0; fi
+  if [ "$SUM" -gt "$(($2 * 1000))" ]; then INC_OVER=1; printf ' 넘음\n'; else printf '\n'; fi
+}
+
+# relay <member> <fifo|no-fifo> [growing] — the relay's part on that member.
+# Q, F and D are the counts of its quiet turn without and with the FIFO and of a
+# turn that derives, which is measured with the FIFO.
+relay() {
+  local q f d turn quiet derive
+  case "$1" in
+    stage)    q=$U22 f=$U47 d=$U55 ;;
+    ci)       q=$U33 f=$U34 d=$U48 ;;
+    stage-ci) q=$U35 f=$U36 d=$U49 ;;
+    reset)    q=$U37 f=$U38 d=$U50 ;;
+    account)  q=$U39 f=$U40 d=$U51 ;;
+    base)     q=$U41 f=$U42 d=$U52 ;;
+    recheck)  q=$U43 f=$U44 d=$U53 ;;
+    confirm)  q=$U45 f=$U46 d=$U54 ;;
+  esac
+  if [ "$2" = fifo ]; then turn=$I_WAKE quiet=$f derive=$d
+  else turn=$I_WAIT quiet=$q derive=$((d - f + q)); fi
+  [ "$derive" -ge "$quiet" ] || derive=$quiet
+  if [ "$I_DERIVE" = 0 ] || [ "${3:-}" = growing ]; then
+    part "$derive" "$turn"
+  else
+    part "$quiet" "$turn"
+    if [ "$1" = confirm ]; then part "$((3 * d))" "$I_CONFIRM"; else part "$d" "$I_DERIVE"; fi
+  fi
+  case "$1" in
+    recheck) part "$((U56 > U43 ? U56 - U43 : 0))" "$I_SAMPLE" ;;
+    confirm) part "$((U57 > U45 ? U57 - U45 : 0))" "$I_CONFIRM" ;;
+  esac
+}
+
+# run_parts <state> <fifo|no-fifo> <seat|fleet> [<count of the fleet's check>]
+run_parts() {
+  local check
+  SUM=0
+  part "$INC_WATCHERS" "$I_WATCH"
+  case "$1" in
+    approval) ;;
+    queue|queue-two)
+      relay stage "$2"; SUM=$((SUM + INC_SUPERVISOR))
+      part "$U24" "$I_QUEUE"; part "$U25" "$I_MINUTE"; part "$U26" "$I_KEEPALIVE"
+      # A second command waits behind the first one's ticket, on the slots.
+      if [ "$1" = queue-two ]; then
+        SUM=$((SUM + INC_SUPERVISOR))
+        part "$U23" "$I_QUEUE"; part "$U25" "$I_MINUTE"; part "$U26" "$I_KEEPALIVE"
+      fi ;;
+    stage-growing) relay stage "$2" growing; SUM=$((SUM + INC_SUPERVISOR)) ;;
+    stage|stage-ci) relay "$1" "$2"; SUM=$((SUM + INC_SUPERVISOR)) ;;
+    *) relay "$1" "$2" ;;
+  esac
+  [ "$3" = fleet ] || return 0
+  # A run that waits for its base branch waits because it is red.
+  if [ "$1" = base ]; then check=$U31; else check=$U28; fi
+  part "${4:-$check}" "$I_CHECK"
+  part "$U27" "$I_TICK"
+}
+
+session_parts() { # session_parts <state>
+  local facts=${I_FACTS:-$INC_FACTS_NOW} fast=$((U9 + 1 + U10 + 1))
+  SUM=0
+  case "$1" in
+    none) part "$((U58 + 2))" "$I_DRAW" ;;
+    live) part "$fast" "$I_DRAW"; part "$((U59 + 2))" "$facts" ;;
+    live.observer-off) part "$((U5 + 1 + U6 + 1))" "$I_DRAW" ;;
+    ended|idle)
+      set -- "$U60"; [ "$1" = ended ] || set -- "$U61"
+      if [ -z "$I_FACTS" ]; then part "$(($1 + 2))" "$I_DRAW"
+      else part "$fast" "$I_DRAW"; part "$(($1 + 2))" "$facts"; fi ;;
+    account)
+      # Its computation is held at no less than a live run's, whose session
+      # index lists more runs.
+      set -- "$U62"; [ "$U59" -le "$1" ] || set -- "$U59"
+      part "$fast" "$I_DRAW"
+      if [ -z "$I_FACTS" ]; then part "$(($1 + 2))" "$facts"
+      else part "$((INC_ACCOUNT_FACTS * ($1 + 2)))" "$INC_ACCOUNT_SECONDS"; fi ;;
+  esac
+}
+
+increment() {
+  local u v s w by over
+  local I_DRAW I_WATCH I_CHECKS I_FEED I_WAIT I_WAKE I_CONFIRM I_SAMPLE I_CHECK I_TICK I_QUEUE I_MINUTE
+  local I_KEEPALIVE I_DERIVE I_FACTS SUM INC_OVER=0
+  local orch=plugins/cc-cmds/orchestrator hq=plugins/cc-cmds/hostq/hostq.sh
+  [ -z "$INC_SOURCES" ] || printf 'increment-sources=%s\n' "$INC_SOURCES"
+  INC_SOURCES=${INC_SOURCES:-$REPO}
+  source_number I_DRAW $orch/statusline-command.sh 's/.*\.statusLine\.refreshInterval = \([0-9][0-9]*\).*/\1/p'
+  source_number I_WATCH $orch/watch.sh 's/^RUN_DIR=.* INTERVAL=\([0-9][0-9]*\);.*/\1/p'
+  source_number I_CHECKS $orch/checks.sh 's/^RUN_DIR=.* INTERVAL=\([0-9][0-9]*\);.*/\1/p'
+  source_number I_FEED $orch/feed.sh 's/^RUN_DIR=.* INTERVAL=\([0-9][0-9]*\);.*/\1/p'
+  # The three share one count, so the shortest interval stands for all.
+  [ "$I_CHECKS" -ge "$I_WATCH" ] || I_WATCH=$I_CHECKS
+  [ "$I_FEED" -ge "$I_WATCH" ] || I_WATCH=$I_FEED
+  constant I_WAIT $orch/gate.sh GATE_WAIT_POLL_SECONDS
+  constant I_WAKE $orch/gate.sh GATE_WAKE_MAX_SECONDS
+  constant I_CONFIRM $orch/gate.sh GATE_CONFIRM_POLL_SECONDS
+  constant I_SAMPLE $orch/gate.sh GATE_LOAD_WAIT_SAMPLE_SECONDS
+  constant I_CHECK $orch/fleet.sh FLEET_MASTER_INTERVAL_SECONDS
+  source_number I_QUEUE $hq '/^hq_poll()/,/^}/s/.*) v=\([0-9][0-9]*\) ;;.*/\1/p'
+  source_number I_MINUTE $hq '/^hq_wait()/,/^}/s/.*now - last)) -ge \([0-9][0-9]*\) .*/\1/p'
+  source_number I_KEEPALIVE plugins/cc-cmds/hooks/stage-cache-keepalive.sh \
+    's/^poll=$(positive_or "${CC_CMDS_CACHE_KEEPALIVE_POLL_SECS:-}" \([0-9][0-9]*\))$/\1/p'
+  constant I_TICK $orch/fleet.sh FLEET_MASTER_WATCH_TICK_SECONDS 1
+  # 999999 stands for the two whose absence changes the sum and not only a number.
+  constant I_DERIVE $orch/gate.sh GATE_RELAY_DERIVE_MAX_SECONDS 999999
+  [ "$I_DERIVE" != 999999 ] || I_DERIVE=0
+  constant I_FACTS $orch/observer.py FACTS_RECOMPUTE_MAX_S 999999
+  [ "$I_FACTS" != 999999 ] || I_FACTS=""
+
+  set -- U5 U6 U9 U10 U22
+  # U29 and U30 are one more check with another number of runs and check runs:
+  # their bounds hold them, and no state adds them.
+  for u in $UNITS; do case "$u" in U29|U30) ;; U2[3-9]|U[3-6][0-9]) set -- "$@" "$u" ;; esac; done
+  if [ -n "$INC_COUNTS" ]; then
+    printf 'increment-counts=%s (재지 않고 받은 셈)\n' "$INC_COUNTS"
+  else
+    INC_COUNTS="$WORK/increment.counts"
+    SMALL_ONLY=1 NO_RUNS_TWIN=1
+    run_units "$@" > "$WORK/increment.units" || exit 2
+    for u in "$@"; do printf '%s %s\n' "$u" "$(sed -n "s/^$u=//p" "$WORK/increment.units")"; done > "$INC_COUNTS"
+  fi
+  for u in "$@"; do
+    v=$(awk -v u="$u" '$1 == u { print $2; exit }' "$INC_COUNTS")
+    case "$v" in ''|*[!0-9]*) die2 "$u 의 셈이 없습니다" ;; esac
+    local "$u=$v"
+    printf '%s=%s\n' "$u" "$v"
+  done
+
+  for s in none live ended idle account; do
+    session_parts "$s"; state "session.$s" "$INC_SESSION_CAP"
+  done
+  session_parts live.observer-off; state session.live.observer-off -
+  for s in approval stage ci reset account base recheck confirm queue; do
+    for w in no-fifo fifo; do
+      for by in seat fleet; do
+        run_parts "$s" "$w" "$by"; state "run.$s.$w.$by" "$INC_RUN_CAP"
+      done
+      [ "$s" = base ] || { run_parts "$s" "$w" fleet "$U31"; state "run.$s.$w.fleet.red-base" -; }
+    done
+  done
+  for s in stage-ci stage-growing queue-two; do
+    for w in no-fifo fifo; do
+      run_parts "$s" "$w" seat; state "run.$s.$w.seat" -
+    done
+  done
+  run_parts approval no-fifo fleet "$U32"; state run.approval.no-fifo.fleet.two-pairs -
+  return "$INC_OVER"
+}
+
 # A fixture file git ignores is hashed into `fixture` and copied by a spec
 # here, but never reaches a commit: every other tree then measures without it
 # and its test skips every run assertion. Refuse such a file wherever the
@@ -1645,7 +2025,7 @@ ignored_fixtures() {
     git ls-files --others --ignored --exclude-standard --directory -- tests/fixtures/measure-spawn-count/runs )
 }
 case "$MODE" in
-  cond|unit|attribute|attribution|all|baseline|reproduce)
+  cond|unit|attribute|attribution|all|baseline|reproduce|increment)
     IGN=$(ignored_fixtures) || die2 "무시된 픽스처를 git 으로 확인하지 못했습니다"
     [ -z "$IGN" ] || die2 "git 이 무시하는 픽스처가 있어 커밋된 트리에서 재현되지 않습니다 — $(printf '%s' "$IGN" | tr '\n' ' ')" ;;
 esac
@@ -1656,7 +2036,7 @@ check_fixture() {
 }
 
 case "$MODE" in
-  unit|attribute|attribution|calibrate|all|baseline|reproduce) warn_script_stubs ;;
+  unit|attribute|attribution|calibrate|all|baseline|reproduce|increment) warn_script_stubs ;;
 esac
 
 case "$MODE" in
@@ -1671,6 +2051,7 @@ case "$MODE" in
   attribution) attribution_table || exit 2; check_fixture ;;
   all) static_report; calibrate; run_units $UNITS || exit 2; check_fixture ;;
   baseline) baseline_table || exit 2; check_fixture ;;
+  increment) increment; INC_RC=$?; check_fixture; exit "$INC_RC" ;;
   reproduce)
     baseline_table > "$WORK/baseline.now" || exit 2
     check_fixture

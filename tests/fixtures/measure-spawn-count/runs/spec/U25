@@ -1,0 +1,6 @@
+# One turn of the host queue's wait that also prints the progress line.
+include	spec-part/queue
+argv	main	minute
+argv	main	@REPO@/plugins/cc-cmds/hostq/hostq.sh
+stop	pause-cycles	3 arg 2 limit 120
+minus	pause-cycles	2 arg 2 limit 120
