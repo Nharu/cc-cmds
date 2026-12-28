@@ -48,10 +48,15 @@ mk() { { printf '#!/bin/bash\n'; cat; } > "$stub/$1"; chmod +x "$stub/$1"; }
 mk uname <<'EOF'
 echo "${ST_OS:-Darwin}"
 EOF
-# Records its words, one `<…>` each, and prints the pids the case set.
+# Records its words, one `<…>` each, and prints the pids the case set. Like the
+# real one it ends 2 on a signal, on an option only `pkill` has and on `-f` alone.
 mk pgrep <<'EOF'
 { for a in "$@"; do printf '<%s>' "$a"; done; printf ' in %s\n' "$(pwd -P)"; } >> "$ST_DIR/pgrep.log"
 [ -z "${ST_PGREP_RC:-}" ] || exit "$ST_PGREP_RC"
+[ "$*" != -f ] || exit 2
+for a in "$@"; do
+  case "$a" in --) break ;; -[0-9]*|-m|-S|-SEGV|-KILL|-kill|-TRAP|-RTMIN*) exit 2 ;; esac
+done
 [ -n "${ST_PIDS:-}" ] || exit 1
 for p in $ST_PIDS; do echo "$p"; done
 EOF
@@ -95,6 +100,7 @@ cat > "$d/table" <<'EOF'
   370   100 /Applications/Claude.app/Contents/MacOS/Claude
   400     1 @SHELL@ /p/orchestrator/gate.sh supervise-stage --manifest m
   410     1 @SHELL@ /r/orchestrator/test-run.sh
+  420     1 @SHELL@ -euo pipefail /p/orchestrator/run.sh --manifest m
   500     1 /opt/agent/bin/agentd
   510   500 /bin/sleep 5
   600     1 /Applications/Safari.app/Contents/MacOS/Safari
@@ -175,6 +181,13 @@ cmd 'P=$(pgrep -f foo -u ian); kill $P';       denied "1 변수로 넘기는 pgr
 cmd 'p=($(pgrep -f foo -u ian)); kill "${p[@]}"'; denied "1 배열로 넘기는 pgrep 은 거부된다"
 cmd 'pgrep -f foo -u ian | while read -r p; do kill "$p"; done'; denied "1 while read 로 넘기는 pgrep 은 거부된다"
 cmd "bash -c 'pkill -f foo -n'";               denied "1 bash -c 문자열도 읽는다"
+for c in 'bash -euo pipefail -c' 'bash -eo pipefail -c' 'bash -eu -o pipefail -c' 'bash -co pipefail' \
+  'bash -oc pipefail' 'bash -c -e' 'bash -c --' 'bash -eO extglob -c' 'bash +O extglob -c' \
+  'bash --rcfile /dev/null -c' 'bash -norc -noprofile -c' 'sh -euo pipefail -c' 'zsh -euo pipefail -c' \
+  'zsh -oerrexit -c' 'zsh --emulate sh -c'; do
+  cmd "$c 'pkill -f foo -n'";                  denied "1 셸 옵션 뒤의 문자열도 읽는다: $c"
+done
+cmd "bash -euo pipefail run.sh -c 'pkill -f foo -n'"; quiet "1 스크립트에 넘기는 -c 는 문자열이 아니다"
 cmd 'x=$(pkill -f foo -n)';                    denied "1 치환 안의 pkill 도 읽는다"
 cmd 'cd /x && sudo -u root /usr/bin/pkill -f foo -n'; denied "1 sudo 와 경로가 붙어도 읽는다"
 cmd 'pkill -fu ian foo -n';                    denied "1 묶은 옵션 뒤의 패턴 다음 옵션은 거부된다"
@@ -205,6 +218,7 @@ kind "데스크톱 앱의 claude" 350 '다른 Claude 세션 pid 350 (claude)'
 kind "npm 으로 설치한 claude" 360 '다른 Claude 세션 pid 360 (node)'
 kind "Claude 앱" 370 '다른 Claude 세션 pid 370 (Claude)'
 kind "런 감독자" 400 '무인 런 pid 400 (bash)'
+kind "옵션을 붙여 띄운 런 감독자" 420 '무인 런 pid 420 (bash)'
 kind "다른 세션 id" 330 '다른 세션 pid 330 (node)'
 kind "런의 프로세스" 340 '무인 런 pid 340 (node)'
 kind "다른 세션의 자손" 320 '다른 세션 pid 320 (cat)'
@@ -244,6 +258,24 @@ cmd 'killall -m "py.*"';                       asked "3 macOS 의 killall -m 은
 cmd 'killall -r "py.*"' ST_OS=Linux;           asked "3 Linux 의 killall -r 은 정규식이다" '<--><py.*>'
 cmd 'killall -u ian' ST_PIDS=300;              denied "3 이름 없는 killall -u 는 그 사용자 전체다"
 asked "3 그 조회는 사용자만 넘긴다" '<-u><ian>'
+late() {  # late <os> <command> <the pgrep words> — the lookup leaves the signal out and finds the match
+  cmd "$2" ST_OS="$1" ST_PIDS=300;             denied "3 $1 에서 보호 대상을 찾는다: $2"
+  asked "3 $1 의 조회: $2" "$3"
+}
+late Linux 'pkill -f -9 foo'                   '<-f><--><foo>'
+late Linux 'pkill -f -TRAP foo'                '<-f><--><foo>'
+late Linux 'pkill -u ian -KILL -f foo'         '<-u><ian><-f><--><foo>'
+late Linux 'pkill -f -RTMIN+1 foo'             '<-f><--><foo>'
+late Linux 'pkill -f -- -9 foo'                '<-f><--><foo>'
+late Linux 'pkill -f -$SIG foo'                '<-f><--><foo>'
+late Linux 'pkill -m -f foo'                   '<-f><--><foo>'
+late Linux 'killall -q -SEGV foo'              '<-x><--><foo>'
+late Linux 'killall -io 5m foo'                '<-x><--><foo>'
+late Darwin 'killall -q -SEGV foo'             '<-x><--><foo>'
+late Darwin 'killall -q -kill foo'             '<-x><--><foo>'
+late Darwin 'killall -u ian -int foo'          '<-u><ian><-x><--><foo>'
+cmd 'pkill -f -9 foo' ST_OS=Linux ST_PIDS='220 300'; says "3 자리가 뒤인 신호도 안내에 쓴다" 'kill -9 220'
+cmd 'pkill -f -0 foo' ST_OS=Linux ST_PIDS=300; quiet "3 자리가 뒤인 신호 0 도 아무것도 끝내지 않는다"
 cmd 'pkill -P 4242';                           asked "3 부모 pid 로 좁힌 것은 그대로 넘긴다" '<-P><4242>'
 
 # --- 4 variables ---------------------------------------------------------------------------
@@ -257,6 +289,26 @@ cmd "pkill -f 'a\$X'";                         asked "4 작은따옴표 안의 �
 cmd 'pkill -P "$PP" -f foo' ST_PIDS=300;       quiet "4 모르는 값으로 좁힌 것은 통과한다"
 cmd 'pkill -u "$WHO" -f foo' ST_PIDS=300;      denied "4 모르는 사용자는 빼고 넓게 찾는다"
 asked "4 그 조회에는 사용자가 없다" '<-f><--><foo>'
+wide() {  # wide <command> <the pgrep words> [VAR=value...] — an unknown value is looked up without its limit
+  local c="$1" w="$2"; shift 2
+  cmd "$c" ST_PIDS=300 "$@";                   denied "4 모르는 값이면 넓게 찾는다: $c"
+  asked "4 넓힌 조회: $c" "$w"
+}
+wide 'pkill -u $(id -u)'                       '<-f><--><.>'
+wide 'pkill -9 -u "$(id -un)"'                 '<-f><--><.>'
+wide 'pkill -U$(id -u)'                        '<-f><--><.>'
+wide 'pkill -f -u $(id -u)'                    '<-f><-f><--><.>'
+wide 'pkill -n -x -u $(id -u)'                 '<-f><--><.>'
+wide 'pkill -P 42 -u $(id -u)'                 '<-P><42><-f><--><.>'
+wide 'kill $(pgrep -u $(id -u))'               '<-f><--><.>'
+wide 'killall -u $(whoami)'                    '<-f><--><.>'
+wide 'killall -9 -u "$(id -un)"'               '<-f><--><.>'
+wide 'pkill --newest --euid=$(id -u)'          '<-f><--><.>' ST_OS=Linux
+wide 'killall --user $(whoami)'                '<-f><--><.>' ST_OS=Linux
+wide 'pkill -n -f "srv $X"'                    '<-f><--><srv .*>'
+wide 'pkill -o -u $(id -u) -f foo'             '<-f><--><foo>'
+cmd 'pkill -u $(id -u)' ST_PIDS=610;           quiet "4 넓혀도 보호 대상이 없으면 통과한다"
+cmd 'pkill -n -f srv';                         asked "4 모르는 값이 없으면 -n 은 남는다" '<-n><-f><--><srv>'
 cmd 'pkill -v -f "$X"';                        denied "4 -v 와 모르는 변수는 거부된다"
 cmd 'pkill -f "a[$X"' ST_PGREP_RC=2;           denied "4 넓힌 패턴이 해석되지 않으면 거부된다"
 cmd 'pkill -f "a["' ST_PGREP_RC=2;             quiet "4 글자 그대로인 패턴의 오류는 통과한다"

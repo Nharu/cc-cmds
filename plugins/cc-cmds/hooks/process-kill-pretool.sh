@@ -565,6 +565,39 @@ pk_pipe_kills() {
   return 1
 }
 
+# Sets PK_OUT to the command string of the shell call in HQ_W, whose program is
+# PK_B. 1 when it has none. The string is the first word after all options, not
+# the word after `-c`, and an `o` or `O` anywhere in a cluster takes a word of its
+# own (`-euo pipefail -c`); zsh and ksh read what follows the `o` as its value.
+pk_shell_string() {
+  local k=1 j w want=0
+  while [ "$k" -lt "${#HQ_W[@]}" ]; do
+    w=${HQ_W[$k]}
+    k=$((k + 1))
+    case "$w" in
+      --|-) break ;;
+      --rcfile|--init-file|--emulate|-rcfile|-init-file) k=$((k + 1)) ;;
+      # bash takes its long options with one dash too.
+      --*|-debug|-debugger|-dump-po-strings|-dump-strings|-help|-login|-noediting|-noprofile|-norc|-posix|-protected|-restricted|-verbose|-version) ;;
+      [-+]*'$'*|[-+]*"$PK_MS"*) ;;
+      [-+]*)
+        j=1
+        while [ "$j" -lt "${#w}" ]; do
+          case "$PK_B:${w:$j:1}" in
+            *:c) want=1 ;;
+            zsh:o|ksh:o) [ "$((j + 1))" -lt "${#w}" ] || k=$((k + 1)); break ;;
+            *:o|bash:O|sh:O) k=$((k + 1)) ;;
+          esac
+          j=$((j + 1))
+        done
+        ;;
+      *) k=$((k - 1)); break ;;
+    esac
+  done
+  [ "$want" = 1 ] && [ "$k" -lt "${#HQ_W[@]}" ] || return 1
+  pk_unmark "${HQ_W[$k]}"
+}
+
 # Reads the piece in HQ_W, piece $i of the caller's pk_walk, whose locals (mode,
 # sig, src, ws, raws, seps, n, i) it uses.
 pk_piece() {
@@ -643,20 +676,7 @@ pk_piece() {
         fi
         ;;
       bash|sh|zsh|dash|ksh)
-        k=1
-        while [ "$k" -lt "${#HQ_W[@]}" ]; do
-          case "${HQ_W[$k]}" in
-            --*) k=$((k + 1)) ;;
-            -o|+o|-O|+O) k=$((k + 2)) ;;
-            -*c*)
-              pk_unmark "${HQ_W[$((k + 1))]:-}"
-              if pk_names_tool "$PK_OUT"; then pk_walk "$PK_OUT" "$mode" "$sig"; fi
-              break
-              ;;
-            -*) k=$((k + 1)) ;;
-            *) break ;;
-          esac
-        done
+        if pk_shell_string && pk_names_tool "$PK_OUT"; then pk_walk "$PK_OUT" "$mode" "$sig"; fi
         ;;
     esac
   fi
@@ -749,13 +769,29 @@ pk_is_sig() {
   case "$w" in ''|-*) return 1 ;; *[!0-9]*) ;; *) return 0 ;; esac
   shopt -s nocasematch
   case "${w#[Ss][Ii][Gg]}" in
-    HUP|INT|QUIT|ILL|TRAP|ABRT|EMT|FPE|KILL|BUS|SEGV|SYS|PIPE|ALRM|TERM|URG|STOP|TSTP|CONT|CHLD|TTIN|TTOU|IO|XCPU|XFSZ|VTALRM|PROF|WINCH|INFO|USR1|USR2|POLL|PWR|STKFLT) rc=0 ;;
+    HUP|INT|QUIT|ILL|TRAP|ABRT|EMT|FPE|KILL|BUS|SEGV|SYS|PIPE|ALRM|TERM|URG|STOP|TSTP|CONT|CHLD|TTIN|TTOU|IO|XCPU|XFSZ|VTALRM|PROF|WINCH|INFO|USR1|USR2|POLL|PWR|STKFLT|IOT|CLD) rc=0 ;;
+    RTMIN|RTMIN+[0-9]*|RTMAX|RTMAX-[0-9]*) rc=0 ;;
   esac
   shopt -u nocasematch
   return "$rc"
 }
 
+# 0 when option word $1 is a signal to PK_PROG although it is not the first word.
+# macOS `pkill` takes none there. Linux `pkill` takes the first one of its whole
+# command line; `killall` takes every one, on Linux in capitals only.
+pk_late_sig() {
+  case "$PK_PROG:$PK_OS" in
+    pgrep:*|pkill:Darwin) return 1 ;;
+    pkill:*) [ -z "$PK_SIG$PK_SIGW" ] || return 1 ;;
+    killall:Darwin) ;;
+    *) case "$1" in -[A-Z0-9]*|"-$PK_UNK") ;; *) return 1 ;; esac ;;
+  esac
+  [ "$1" = "-$PK_UNK" ] || pk_is_sig "$1"
+}
+
 # Reads command $1. PK_PROG is its program, PK_SIG its signal word as written,
+# PK_SIGW a signal word standing among the options, which stays in PK_EM and is
+# left out of PK_ER because `pgrep` refuses it,
 # PK_DD 1 when a `--` stands before the patterns. The options come in two
 # lists, before the first pattern (PK_EM as written, PK_ER resolved) and after it
 # (PK_LM, PK_LR), each value following its option; PK_PM and PK_PR are the
@@ -764,7 +800,7 @@ pk_parse() {
   local k=0 w rest seen=0
   local -a am ar
   PK_PROG=${PK_TP[$1]}
-  PK_SIG="" PK_DD=0 PK_BADW=""
+  PK_SIG="" PK_SIGW="" PK_DD=0 PK_BADW=""
   PK_EM=() PK_ER=() PK_LM=() PK_LR=() PK_PM=() PK_PR=()
   am=() ar=()
   rest=${PK_TM[$1]}
@@ -781,6 +817,7 @@ pk_parse() {
           if [ "$k" = 0 ] && [ "$PK_PROG" != pgrep ]; then
             if pk_is_sig "$w" || [ "$w" = "-$PK_UNK" ]; then PK_SIG=${am[$k]}; k=1; continue; fi
           fi
+          if pk_late_sig "$w"; then PK_SIGW=${am[$k]}; PK_EM+=("$PK_SIGW"); k=$((k + 1)); continue; fi
           PK_EM+=("${am[$k]}"); PK_ER+=("$w")
           k=$((k + 1))
           if pk_takes_next "$w" && [ "$k" -lt "${#ar[@]}" ]; then
@@ -880,11 +917,19 @@ pk_pgrep() {
 # value of an option.
 pk_query() {
   local k=0 l v unknown="" inverse=0 regex=0 icase=0 e c
-  local -a q
+  local -a q kept
   q=()
   PK_PIDS="" PK_WIDE=0 PK_STOP="" PK_SIGO=""
   pk_letters
-  case "$PK_SIG" in -0) return 0 ;; esac
+  if [ "$PK_PROG" = pkill ] && [ "$PK_DD" = 1 ]; then
+    # Linux `pkill` takes its signal from behind the `--` too.
+    kept=()
+    for v in ${PK_PR[@]+"${PK_PR[@]}"}; do
+      if [ "$v" != "-$PK_UNK" ] && pk_late_sig "$v"; then PK_SIGW=$v; else kept+=("$v"); fi
+    done
+    PK_PR=(${kept[@]+"${kept[@]}"})
+  fi
+  case "${PK_SIGW:-$PK_SIG}" in -0) return 0 ;; esac
   for v in ${PK_PR[@]+"${PK_PR[@]}"} ${PK_OV[@]+"${PK_OV[@]}"}; do
     case "$v" in *"$PK_UNK"*) unknown=1 ;; esac
   done
@@ -910,6 +955,8 @@ pk_query() {
     case "$l" in
       --signal) case "$v" in 0) return 0 ;; esac; PK_SIGO=$v ;;
       -I|-q|-d|-l|--queue|--delimiter|--echo|--list-name|--list-full|--count|--lightweight) ;;
+      # `pkill` alone knows the first two, and `--quiet` would hide the pids.
+      -m|--mrelease|--quiet) [ "$PK_OS" != Darwin ] || q+=("$l") ;;
       -a) [ "$PK_OS" != Darwin ] || q+=("$l") ;;
       -e|-c|-w) [ "$PK_OS" != Darwin ] || q+=("$l") ;;
       -v|--inverse) inverse=1; q+=("$l") ;;
@@ -930,6 +977,24 @@ pk_query() {
   if [ "$PK_PROG" != killall ] && [ "$inverse" = 1 ] && [ -n "$unknown" ]; then PK_STOP=inverse; return 0; fi
   # A target narrowed by a value that cannot be told: let through.
   if [ "$PK_STOP" = narrow ]; then PK_STOP=""; return 0; fi
+
+  for v in ${PK_PR[@]+"${PK_PR[@]}"}; do
+    case "$v" in *"$PK_UNK"*) PK_WIDE=1 ;; esac
+  done
+  if [ "$PK_WIDE" = 1 ]; then
+    # The newest or oldest of a widened set need not be the one the command
+    # picks. Without a pattern the set is every process the other options leave.
+    kept=()
+    for v in ${q[@]+"${q[@]}"}; do
+      case "$v" in
+        -n|-o|--newest|--oldest) continue ;;
+        -x|--exact) [ "${#PK_PR[@]}" -gt 0 ] || continue ;;
+      esac
+      kept+=("$v")
+    done
+    q=(${kept[@]+"${kept[@]}"})
+    [ "${#PK_PR[@]}" -gt 0 ] || q+=(-f -- .)
+  fi
 
   if [ "$PK_PROG" = killall ]; then
     [ "$icase" = 0 ] || q+=(-i)
@@ -967,8 +1032,7 @@ pk_query() {
   local -a pats
   pats=()
   for v in "${PK_PR[@]}"; do
-    case "$v" in *"$PK_UNK"*) PK_WIDE=1; v=${v//$PK_UNK/.*} ;; esac
-    pats+=("$v")
+    pats+=("${v//$PK_UNK/.*}")
   done
   pk_pgrep ${q[@]+"${q[@]}"} -- "${pats[@]}"
   if [ "$PK_RC" = 2 ] && [ "$unknown" = 1 ]; then PK_STOP=regex; fi
@@ -978,7 +1042,7 @@ pk_query() {
 pk_look_pattern() {
   local v=$1 wide=0
   shift
-  case "$v" in *"$PK_UNK"*) wide=1; PK_WIDE=1; v=${v//$PK_UNK/.*} ;; esac
+  case "$v" in *"$PK_UNK"*) wide=1; v=${v//$PK_UNK/.*} ;; esac
   pk_pgrep "$@" -- "$v"
   if [ "$PK_RC" = 2 ] && [ "$wide" = 1 ]; then PK_STOP=regex; fi
 }
@@ -1003,8 +1067,10 @@ function kind(p,   a, m, k, f, b, s, x, t) {
   f = a[1]; b = base(f); sub(/^-/, "", b); s = ""; x = ""
   if (b ~ /^(bash|sh|zsh|dash|ksh|node|bun|deno|perl|ruby|[Pp]ython[0-9.]*)$/) {
     for (k = 2; k <= m; k++) {
-      if (a[k] ~ /^-/) {
+      if (a[k] ~ /^[-+]/) {
         if (b ~ /sh$/ && a[k] ~ /^-[a-z]*c/) break
+        # The option takes the next word: `bash -euo pipefail <script>`.
+        if (b ~ /sh$/ && a[k] ~ /^([-+][A-Za-z]*[oO]|--(rcfile|init-file|emulate))$/) k++
         if (b ~ /ython/ && a[k] ~ /^-[a-zA-Z]*[cm]$/) break
         if (b ~ /^(node|bun|perl|ruby)$/ && a[k] ~ /^-(e|p|pe|-eval|-print)$/) break
         continue
@@ -1141,14 +1207,14 @@ PK_TAG='[cc-process-kill]'
 # Sets PK_HELP to what to run instead when protected processes are among the
 # matches of command $1.
 pk_help() {
-  local s=${PK_TS[$1]}
+  local s=${PK_TS[$1]} w=${PK_SIGW:-$PK_SIG}
   if [ "$PK_WIDE" = 1 ]; then
     PK_HELP="값을 알 수 없는 변수는 가장 넓은 경우로 조회했습니다. 변수 대신 값을 직접 쓰거나, \`pgrep -fl <패턴>\` 으로 대상을 확인한 뒤 \`kill <pid>\` 로 끄십시오."
   elif [ -n "$PK_OWN" ]; then
     if [ "$PK_PROG" != pgrep ]; then
       s=""
-      if [ -n "$PK_SIG" ]; then
-        pk_quote "$PK_SIG"
+      if [ -n "$w" ]; then
+        pk_quote "$w"
         s=$PK_OUT
       elif [ -n "$PK_SIGO" ]; then
         case "$PK_SIGO" in *"$PK_UNK"*) ;; *) pk_line -s "$PK_SIGO"; s=$PK_LINE ;; esac
