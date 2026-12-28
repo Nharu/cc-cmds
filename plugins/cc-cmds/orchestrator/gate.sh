@@ -35976,6 +35976,30 @@ gate_clause_answer_cited() {
   [ "$(gate_row_field "$row" '중단 기록')" = "$req" ] && [ "$(gate_row_field "$row" '선택지')" = "$3" ]
 }
 
+gate_clause_answer_withdrawn() {
+  # gate_clause_answer_withdrawn <id> <근거> — exit 0, printing `<n>`, when the
+  # grounds cite a `중단 답 줄 <n>` whose row answers an evidence request that
+  # asked about this clause and that its parked segment's resume withdrew.
+  local n row grp
+  while IFS= read -r n; do
+    n=${n##* }
+    case "$n" in ''|0*) continue ;; esac
+    [ "${#n}" -le 9 ] || continue
+    row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
+    case "$row" in '- `중단 답`'*) ;; *) continue ;; esac
+    grp=$(gate_shift_halt_group "$(gate_row_field "$row" '중단 기록')")
+    [ -n "$grp" ] || continue
+    if printf '%s\n' "$grp" | GATE_CAW_ID="$1" LC_ALL=C awk -F '\t' '
+         NR == 1 { wd = $2 + 0; next }
+         $1 == ENVIRON["GATE_CAW_ID"] { hit = 1 }
+         END { exit !(hit && wd) }'; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done < <(grep -oE '중단 답 줄 [0-9]+' <<<"$2" || true)
+  return 1
+}
+
 gate_clause_ci_checks_state() {
   # gate_clause_ci_checks_state <PR number> <head sha> [<slug>] — the `상태` of
   # the verdict V of that PR at that head, or nothing. A row's `PR` matches when
@@ -50558,6 +50582,16 @@ EOF
       case " $(gate_clause_ids | tr '\n' ' ') " in
         *" $cid "*) : ;;
         *) warn "this termination clause is not in the manifest: ${cid}"; return "$GATE_EXIT_VOCAB" ;;
+      esac
+      # AN ANSWER THE SEGMENT'S RESUME OVERTOOK SETTLES NOTHING. The request
+      # asked what to do without the parked segment; once that segment runs
+      # again its own result decides the clause, whatever the answer said.
+      local _wdn
+      case "$cst" in 충족|불가능)
+        if _wdn=$(gate_clause_answer_withdrawn "$cid" "$(gate_field_of '근거' "$@")"); then
+          warn "termination clause $cid is not settled on 중단 답 줄 ${_wdn}: the parked segment that request asked about resumed, so the request was withdrawn — leave the clause \`미정산\`, and ask again if the segment is parked again"
+          return "$GATE_EXIT_RULE"
+        fi ;;
       esac
       case "$cst" in
         충족)
