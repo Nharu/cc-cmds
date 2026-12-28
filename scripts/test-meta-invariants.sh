@@ -962,6 +962,84 @@ for lit in \
   fi
 done
 VP_SKILL="$PLUGIN_ROOT/skills/visual-publish-unattended/SKILL.md"
+# Whether the generation stage halts before it overwrites a sidecar is a table
+# from the approval verdict to an act, and the person reads one fixed sentence
+# per verdict. The verdict names are the ones the helper prints.
+VC_SH="$PLUGIN_ROOT/orchestrator/visual-check.sh"
+while IFS= read -r lit; do
+  [ -n "$lit" ] || continue
+  if grep -qF -- "$lit" "$VU_SKILL"; then
+    ok "visual-unattended 문면이 승인 판정에 따른 처분을 고정한다 — 「${lit}」"
+  else
+    bad "visual-unattended 문면의 승인 판정 처분" "「${lit}」가 없다"
+  fi
+done <<'EOF'
+| `검토 통과` | 부르지 않음 | `재고정 가능` — 두 답 | 묻지 않고 다시 생성 |
+| `발행됨` | `승인 있음`·`이월 승인`·`승인 보류`·`모름` | `재고정 가능` — 두 답 | `다시 생성만` — 한 답 |
+| `발행됨` | `승인 무효`·`승인 없음` | 묻지 않고 다시 생성 | 묻지 않고 다시 생성 |
+| `승인 있음` | 화면 <id> 의 승인이 사이드카에 있습니다. `재사용으로 진행` 을 골라도 이 런의 답으로 세운 승인이 아니면 발행 단계가 그 화면을 다시 묻습니다. `다시 생성` 을 고르면 그 승인은 사라집니다. |
+| `이월 승인` | 앞 런 <id> 에서 화면 <id> 을 승인한 답이 있습니다. `재사용으로 진행` 을 고르면 발행 단계가 그 승인을 이어받아 캔버스와 다시 대조하고, 이어받지 못하면 다시 묻습니다. `다시 생성` 을 고르면 그 승인은 쓰이지 않습니다. |
+| `승인 보류` | 화면 <id> 은 승인됐고 설계 문서 반영이 남아 있습니다. `재사용으로 진행` 을 골라도 이 런의 답으로 세운 승인이 아니면 발행 단계가 그 화면을 다시 묻습니다. `다시 생성` 을 고르면 그 승인은 사라집니다. |
+| `모름` | 앞 런의 승인 여부를 읽지 못했습니다 — <까닭>. 승인이 있었다면 `다시 생성` 으로 그 승인을 잃습니다. |
+When it does not exit 0, read the verdict as `모름`
+이며, `reuse` 의 첫 줄이 `재사용 불가 — 디자인 시스템 sha256 이 다르다` 다 | 없음
+and the first line of `reuse` begins `재사용 불가 — 디자인 시스템 sha256 이 다르다`, the person's approval of the new palette
+The first: the first line of `reuse` begins `재사용 불가 — 디자인 시스템 sha256 이 다르다` while
+do not regenerate: the person chose to reuse these screens
+EOF
+for v in '승인 있음' '이월 승인' '승인 보류' '모름' '승인 무효' '승인 없음'; do
+  if grep -qE "(verdict=|판정 )'?${v}" "$VC_SH" && grep -qF -- "\`${v}\`" "$VU_SKILL"; then
+    ok "판정 이름 「${v}」 이 visual-check.sh 와 visual-unattended 에서 같다"
+  else
+    bad "판정 이름 「${v}」" "visual-check.sh 나 visual-unattended 한쪽에 없다"
+  fi
+done
+for old in '사유가 `재사용 불가 — 디자인 시스템 sha256 이 다르다` 뿐이다' 'whose only reuse failure is the design system digest' 'every other reason is `다시 생성만`'; do
+  if grep -qF -- "$old" "$VU_SKILL"; then
+    bad "visual-unattended 문면의 옛 문장" "「${old}」가 남았다"
+  else
+    ok "visual-unattended 문면에 옛 문장 「${old}」가 없다"
+  fi
+done
+# The block of earlier revision requests is written by two stages and read by
+# the authors, the reviewers and the person, so its name and the rules for what
+# goes into it are the same in the two skills and the two references.
+for f in "$VU_SKILL" "$VP_SKILL" "$PLUGIN_ROOT/skills/visual/references/sidecar.md" "$PLUGIN_ROOT/skills/visual/references/contract.md"; do
+  if grep -qF -- '### 이어받은 수정 요청' "$f"; then
+    ok "${f#"$PLUGIN_ROOT/skills/"} 가 요청 블록 이름을 쓴다"
+  else
+    bad "${f#"$PLUGIN_ROOT/skills/"} 의 요청 블록 이름" "「### 이어받은 수정 요청」이 없다"
+  fi
+done
+while IFS='|' read -r file lit; do
+  [ -n "$file" ] || continue
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/$file"; then
+    ok "${file} 가 이어받은 수정 요청의 규칙을 싣는다 — 「${lit}」"
+  else
+    bad "${file} 의 이어받은 수정 요청 규칙" "「${lit}」가 없다"
+  fi
+done <<'EOF'
+visual-unattended/SKILL.md|- `검토 통과` → do not call `approval-standing`; take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte.
+visual-unattended/SKILL.md|- `발행됨` → take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte first, then the `요청 ` lines `approval-standing` prints
+visual-unattended/SKILL.md|a line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block
+visual-unattended/SKILL.md|「이 캔버스의 코멘트와 직접 편집은 옮기지 못했습니다」
+visual-unattended/SKILL.md|A reason in the `까닭` line that says 「수정 요청은 이어받지 못했다」 names requests the helper printed no `요청 ` line for
+visual-publish-unattended/SKILL.md|A reason in the helper's `까닭` line that says 「수정 요청은 이어받지 못했다」 names requests it printed no `요청 ` line for
+visual-publish-unattended/SKILL.md|**Requests carried into a regeneration.** Row 4 makes the screens again from the start
+visual-publish-unattended/SKILL.md|A line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block
+visual-publish-unattended/SKILL.md|replace the block — in the same write that removes the approval lines — with the collected lines
+visual-publish-unattended/SKILL.md|quotes its lines of the batch's screens, screen by screen
+visual/references/sidecar.md|문면이 `첨부 없음` 이나 `읽지 못함` 인 줄과 새 화면 목록에 없는 화면의 줄은 싣지 않는다.
+visual/references/sidecar.md|그 밖의 자리에서 사이드카를 통째로 새로 쓰면, 대화형 `visual` 을 포함해 이 블록을 바이트 그대로 옮긴다.
+visual/references/contract.md|`### 이어받은 수정 요청` 의 줄이 화면에 이행되지 않았으면 `주요`. 같은 화면의 아래 줄이 뒤집은 줄은 뺀다.
+visual/references/contract.md|이 항목은 검토 입력으로 그 블록(`sidecar.md` §2)을 받은 때만 적용한다.
+EOF
+# The two skills find a request that was left out by this text of the helper.
+if grep -qF -- '수정 요청은 이어받지 못했다' "$VC_SH"; then
+  ok "visual-check.sh 가 두 스킬이 찾는 「수정 요청은 이어받지 못했다」를 낸다"
+else
+  bad "visual-check.sh 의 이어받지 못한 요청 문면" "「수정 요청은 이어받지 못했다」가 없다"
+fi
 if grep -qF -- '정지 자리는 닫힌 다섯이다.' "$VP_SKILL"; then
   ok "visual-publish-unattended 문면이 정지 자리를 닫힌 다섯으로 적는다"
 else
