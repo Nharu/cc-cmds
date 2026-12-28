@@ -31,19 +31,21 @@
 # claim, from head selection to the `dispatched` flip, runs under
 # `backlog.lock` (a `mkdir`, the one atomic primitive bash 3.2 has), and the
 # rewrite is a compare-and-swap that fails when the line it was asked to replace
-# is gone. A seat's `admit` judges under the same lock, so two launches asked
-# for at the same moment never both take the last place. The lock is held for
+# is gone. A seat's `admit` judges under the same lock, so a launch and its
+# record are never written half beside another's. The lock is held for
 # the admission block only — never while a run starts or runs — so a lane that
 # cannot take it within the wait simply ends this tick with nothing started; a
 # lock older than the stale ceiling is a dead holder's and is broken.
 #
 # EVERY LAUNCH ON THE HOST PASSES ONE ADMISSION. A seat, a direct `run.sh`, the
-# dispatcher, a repair and a follow-up all ask the same judgment: how many runs
-# hold a place now (`fleet-census.sh`, plus the launches admitted since that
-# census), against a ceiling the host load can lower. A refused launch waits in
-# `backlog.jsonl` as a `v2` record, and the dispatch ticks start it when a place
-# opens. While `admission.off` exists the judgment is still made and recorded,
-# and every launch is admitted.
+# dispatcher, a repair and a follow-up all ask the same judgment, and no number
+# of live runs refuses one. Two readings make a launch wait: the kernel's memory
+# pressure at its critical level, and a usage file that shows every account
+# unusable for that kind of run. A reading that cannot be taken refuses nothing.
+# The runs alive now, the host load and the quota signal are measured and
+# recorded beside the verdict. A refused launch waits in `backlog.jsonl` as a
+# `v2` record, and the dispatch ticks start it once the reason is gone. While
+# `admission.off` exists the row is still written, and every launch is admitted.
 #
 # THE TICK'S OWN CEILING IS DEGRADATION, NOT ABORT. A tick that reaches its
 # budget drops ONLY the lane census and still publishes, marked `tick_overrun`
@@ -63,15 +65,15 @@
 # THE SENSOR CAN AT MOST DECLINE TO START NEW WORK. It kills nothing but itself,
 # it never reads or writes the backlog, and it raises no banner: it writes files,
 # and whoever reports in the morning reads them. The dispatcher reads the
-# verdict, the fleet capacity and the burn from `state.json` and recomputes none
-# of them — the seat/allowance join the sensor made in one tick is not torn at
+# verdict, the fleet capacity and the burn from `state.json` for its log and
+# recomputes none of them — the seat/allowance join the sensor made in one tick is not torn at
 # dispatch time. What it does NOT take from `state.json` is the 5h window of its
 # own account: that is judged on the spot from cc-lane's `usage.json`, because a
 # stale `state.json` reads as no verdict, and a window figure carried through
 # that path would come back as a pass exactly when it is oldest.
 #
 # THE DISPATCH TICK DOES NOT WAIT FOR THE RUN IT STARTS. A tick that holds its
-# lane for a whole run cannot start the next one when a place opens, so the tick
+# lane for a whole run cannot start the next record beside it, so the tick
 # claims a record, starts the launch executor (`fleet.sh launch-exec <id>`)
 # through `cc_detach_exec` and ends. The executor runs in a session of its own,
 # because launchd tears down a job's process group when its main process exits.
@@ -94,12 +96,13 @@
 #
 # THE PACING SENSOR CAN NEVER STOP DISPATCH BY BEING ABSENT. `state.json` that
 # is missing, stale, or of an unknown schema is read as no verdict at all, which
-# is `유지`. Two clauses fail CLOSED for a `v1` record, and neither is read from
-# the sensor, so a dead sensor can open neither: lane occupancy, measured live
-# by `lane-probe.sh`, and the 5h window, whose input — cc-lane's `usage.json` —
-# blocks when it is absent, stale or unreadable rather than passing. A `v2`
-# record names its own account and passes neither; how many runs the host holds
-# at once is the admission's to judge for both.
+# is `유지`, and its brake is recorded rather than enforced: no verdict of its
+# refuses a launch. On a lane enrolled for lending two clauses fail CLOSED for a
+# `v1` record, and neither is read from the sensor: lane occupancy, measured
+# live by `lane-probe.sh`, and the 5h window, whose input — cc-lane's
+# `usage.json` — blocks there when it is absent, stale or unreadable. On every
+# other lane occupancy is not asked, and the window refuses only on a reading
+# over the ceiling. A `v2` record names its own account and passes neither.
 #
 # ABANDONED RUNS ARE CLOSED BY A JOB OF ITS OWN. The label
 # `<prefix>.close` runs `fleet.sh close` every FLEET_CLOSE_START_INTERVAL
@@ -145,13 +148,12 @@
 #   backlog.lock/          the claim lock (mkdir), held for an `admit`, from head
 #                          selection to the `dispatched` flip and around every
 #                          later status rewrite; contains the holder's pid
-#   admission.json         the cap in force and its current period, with whether
-#                          the period saw pressure or a refusal the cap caused
 #   admission.tsv          one row per judgment, permits and refusals alike; a
-#                          recent permit counts as a place until the census sees
-#                          its run. `admission.tsv.1` is the previous file
-#   admission.off          present: every launch is admitted; the judgment is still
-#                          made, and its row says the switch is `꺼짐`
+#                          recent permit counts as a live run until the census
+#                          sees its run. The limit column is always `-`.
+#                          `admission.tsv.1` is the previous file
+#   admission.off          present: every launch is admitted, and its row says the
+#                          switch is `꺼짐`
 #   census.tsv             the cached output of `fleet-census.sh`
 #   census.lock/           held by the one process refreshing that cache
 #   dispatch.mark          the epoch of the last dispatch tick, and `v2` when its
@@ -163,8 +165,8 @@
 #   burn.cache             the per-home 4h burn scan, reused for FLEET_BURN_CACHE_TTL_SECONDS
 #   refusals.tsv           dispatcher-written refusal log the night summary counts:
 #                          iso, lane, clause, verdict, id, detail (six columns);
-#                          a host clause (`host`, `brake-host`) carries
-#                          `ratio=<ratio_permille> ncpu=<ncpu>` as its detail
+#                          the clauses are `admission`, `lane`, `window`, and a
+#                          repair record's `switch` and `repair-seat`
 #   night-summary.md       rewritten once a day from the files above
 #   lanes-streak           start tick of the current unavailable-census streak
 #   busy/<id>.<pid>        one run marker per launcher of an unattended or repair
@@ -217,8 +219,9 @@
 #   FLEET_CENSUS           fleet-census.sh path
 #   FLEET_PLUGIN_JSON      the plugin.json a launch copy's version is read from
 #   FLEET_LAUNCHCTL / FLEET_PLUTIL   command paths (default: found on PATH)
-#   FLEET_SYSCTL           the `sysctl` the sensor reads the host load with
-#                          (default: found on PATH, else /usr/sbin/sysctl)
+#   FLEET_SYSCTL           the `sysctl` the sensor reads the host load with, and
+#                          the admission the memory pressure too (default: found
+#                          on PATH, else /usr/sbin/sysctl)
 #   FLEET_LAUNCH_AGENTS_DIR          ~/Library/LaunchAgents
 #   FLEET_NOW_EPOCH        fixed "now" in epoch seconds
 #   FLEET_CC_SWAP_MARK     file whose first line is the epoch of the last cc-swap
@@ -262,9 +265,9 @@ readonly FLEET_BACKLOG_LOCK_WAIT_SECONDS=10     # a lane waits this long for bac
 readonly FLEET_BACKLOG_LOCK_STALE_SECONDS=60    # a backlog.lock older than this is a dead holder's and is broken
 readonly FLEET_SESSION_WINDOW_PCT_MAX=80        # 5h session window ceiling, admission and reseat alike
 readonly FLEET_IDLE_SECONDS=1200                # fleet idle for 20 min -> 가속 rung
-readonly FLEET_TARGET_CONCURRENCY=2             # live runs the sensor's lane rung aims for; admission has a cap of its own
+readonly FLEET_TARGET_CONCURRENCY=2             # live runs the sensor's lane rung aims for; it refuses no launch
 readonly FLEET_TARGET_CONCURRENCY_DEGRADED=1    # the lane rung's target while usage.json is unusable this tick
-readonly FLEET_LANE_OCCUPANCY_MAX=1             # K: a lane admits a launch below this occupancy
+readonly FLEET_LANE_OCCUPANCY_MAX=1             # K: a lending lane admits a launch below this occupancy
 readonly FLEET_SCAN_FILES_MAX=1000              # transcript scan caps, per home; over either -> that home is truncated
 readonly FLEET_SCAN_BYTES_MAX=2147483648
 readonly FLEET_REENTRY_CALLS_MAX=12             # router-shift calls that launched no shift, at most, in one boot-time re-entry chain
@@ -278,17 +281,13 @@ readonly FLEET_MASTER_FIX_PR_HOLD_SECONDS=7200  # a person's fix PR holds an eve
 readonly FLEET_MASTER_LOG_MAX_BYTES=8388608     # one job log is cut here (the gate's match act holds the same)
 readonly FLEET_MASTER_GH_SECONDS=20             # one `gh api` read is abandoned after this long
 readonly FLEET_MASTER_SETTLED_MAX_SECONDS=3600  # no settled reading for this long -> the reading stops being rewritten
-readonly FLEET_REPAIR_SEATS=1                   # repair runs alive at once, beside the ceiling and lane occupancy
+readonly FLEET_REPAIR_SEATS=1                   # repair runs alive at once
 readonly FLEET_REPAIR_WAIT_MAX_SECONDS=22200    # a job waits on its repair run at most this long (the run's deadline + 600)
 readonly FLEET_HOST_ENTER_PERMILLE=2000         # load1 per core x 1000 at or above this -> the host is saturated
 readonly FLEET_HOST_LEAVE_PERMILLE=1500         # a saturated host is released only below this
-readonly FLEET_ADMIT_CAP_START=2                # the cap a missing or unreadable admission.json starts from
-readonly FLEET_ADMIT_CAP_FLOOR=2                # halving stops here, and it is the cap in force under pressure or an unmeasurable signal
-readonly FLEET_ADMIT_CAP_MAX=8                  # the cap never rises above this
-readonly FLEET_ADMIT_PERIOD_SECONDS=3600        # the cap moves at most once per period
-readonly FLEET_ADMIT_HOLD_SECONDS=900           # an admitted run the census does not show alive holds its seat this long
+readonly FLEET_MEMORY_CRITICAL_LEVEL=4          # kern.memorystatus_vm_pressure_level at which new launches wait
+readonly FLEET_ADMIT_HOLD_SECONDS=900           # an admitted run the census does not show alive is counted this long
 readonly FLEET_ADMIT_CENSUS_REFRESH_SECONDS=120 # a cached census older than this is taken again
-readonly FLEET_ADMIT_CENSUS_FRESH_SECONDS=300   # a cached census older than this is unmeasurable
 readonly FLEET_ADMIT_CENSUS_WINDOW_SECONDS=86400  # a cached census older than this is not read, and admissions are counted this far back
 readonly FLEET_BACKLOG_WAIT_MAX_SECONDS=259200  # a record waits at most this long, then parks as wait-expired
 readonly FLEET_ADMIT_LOG_MAX_BYTES=8388608      # admission.tsv is moved to admission.tsv.1 above this
@@ -1345,7 +1344,7 @@ fleet_backlog_head() {
   # A REPAIR RECORD IS NEVER THIS HEAD. With a first argument `repair` the
   # head is the oldest pending `kind: master-repair` record instead; without
   # one, those records are skipped, so a repair run is admitted only through
-  # the repair admission and never takes an ordinary seat. A second argument
+  # the repair admission and never by an ordinary tick. A second argument
   # lists record ids, one a line, that are passed over: the repair admission
   # names the records it refused for their repository alone, and the dispatcher
   # the follow-ups it could not claim this tick.
@@ -1447,17 +1446,20 @@ fleet_dispatch_park_reason() {
 # ===========================================================================
 # ADMISSION — one judgement for every new run of this host
 #
-# Every launch passes the same comparison under `backlog.lock`: S, the seats
-# taken, against C, the cap in force. S is read from a cached census of the
-# host's runs and from the admissions the census has not shown yet, so an
-# admitted run holds its seat before it has a run directory. The census takes
-# tens of seconds and is therefore taken outside the lock, by one process at a
-# time; every other caller judges on the cache it finds, and a cache too old to
-# trust lowers C instead of stopping the launch.
+# Every launch passes the same judgement under `backlog.lock`. Two readings make
+# it wait: the memory pressure level at FLEET_MEMORY_CRITICAL_LEVEL, and a usage
+# file that shows every account unusable for that kind of run. Everything else
+# admits, a reading that cannot be taken included: a launch held back on a
+# missing reading waits for something nobody is going to report.
 #
-# THE FA_* VARIABLES ARE ONE JUDGEMENT. The signals are read outside the lock,
-# the rest under it, and `fleet_admit_row` writes the judgement and the cap
-# state together.
+# WHAT IS MEASURED BESIDE THEM DECIDES NOTHING. The runs alive are counted from
+# a cached census of the host's runs and from the admissions the census has not
+# shown yet, and go into the row with the census's age, the host ratio and the
+# quota signal. The census takes tens of seconds and is therefore taken outside
+# the lock, by one process at a time; every other caller uses the cache it finds.
+#
+# THE FA_* VARIABLES ARE ONE JUDGEMENT. The signals and the account context are
+# read outside the lock, the rest under it, and `fleet_admit_row` writes them.
 # ===========================================================================
 CENSUS_BIN="${FLEET_CENSUS:-$FLEET_DIR/fleet-census.sh}"
 PLUGIN_JSON="${FLEET_PLUGIN_JSON:-$FLEET_DIR/../.claude-plugin/plugin.json}"
@@ -1524,16 +1526,20 @@ fleet_census_refresh() {
   fleet_reentry_unlock "$lk"
 }
 
-FA_NOW="" FA_HOST="" FA_QUOTA="" FA_AGE="" FA_SEATS=0 FA_LIMIT=0 FA_SWITCH="켜짐"
-FA_CAP="" FA_START="" FA_PRESSURE=false FA_BINDING=false FA_RESET=""
+FA_NOW="" FA_HOST="" FA_QUOTA="" FA_MEM="" FA_AGE="" FA_SEATS=0 FA_SWITCH="켜짐"
+FA_CTX="" FA_DIRS="[]"
 FA_VERDICT="" FA_REASON=""
 fleet_admit_signals() {
-  # The host ratio and the quota signal, read outside the lock. Empty is
-  # unmeasurable. `host-brake.off` is not looked at: it switches the sensor's
-  # brake, not admission. CI is no signal here.
+  # The host ratio, the memory pressure level and the quota signal, read outside
+  # the lock. Empty is unmeasurable. `host-brake.off` is not looked at: it
+  # switches the sensor's brake, not admission. CI is no signal here.
   local s
-  FA_HOST=""; FA_QUOTA=""
+  FA_HOST=""; FA_QUOTA=""; FA_MEM=""
   fleet_host_ratio_into FA_HOST || FA_HOST=""
+  if [ -n "$SYSCTL" ]; then
+    FA_MEM=$("$SYSCTL" -n kern.memorystatus_vm_pressure_level 2>/dev/null) || FA_MEM=""
+    [[ "$FA_MEM" =~ ^[0-9]+$ ]] || FA_MEM=""
+  fi
   s=$(fleet_state_read "$FLEET_STATE_STALE_SECONDS" || true)
   [ -n "$s" ] || return 0
   FA_QUOTA=$(printf '%s' "$s" | jq -r '
@@ -1542,32 +1548,46 @@ fleet_admit_signals() {
     elif .fleet_capacity < .burn_4h then "압력" else "정상" end' 2>/dev/null || true)
 }
 
-fleet_admit_state_load() {
-  # The cap state at FA_NOW, its period closed when it is over: pressure in the
-  # period halves the cap, else a refusal the cap caused raises it by one.
-  local v
-  FA_RESET=""
-  v=$(jq -r --argjson lo "$FLEET_ADMIT_CAP_FLOOR" --argjson hi "$FLEET_ADMIT_CAP_MAX" '
-    select(.schema == "cc-admission-state v1"
-      and (.cap | type) == "number" and .cap == (.cap | floor) and .cap >= $lo and .cap <= $hi
-      and (.period_start | type) == "number" and .period_start == (.period_start | floor) and .period_start >= 0
-      and (.period_pressure | type) == "boolean" and (.period_binding | type) == "boolean")
-    | "\(.cap) \(.period_start) \(.period_pressure) \(.period_binding)"' "$PACE_ROOT/admission.json" 2>/dev/null || true)
-  if [ -z "$v" ]; then
-    FA_CAP=$FLEET_ADMIT_CAP_START FA_START=$FA_NOW FA_PRESSURE=false FA_BINDING=false FA_RESET=1
-    return 0
-  fi
-  read -r FA_CAP FA_START FA_PRESSURE FA_BINDING <<EOF
-$v
-EOF
-  [ "$FA_NOW" -ge $(( FA_START + FLEET_ADMIT_PERIOD_SECONDS )) ] || return 0
-  if [ "$FA_PRESSURE" = true ]; then
-    FA_CAP=$(( FA_CAP / 2 ))
-    [ "$FA_CAP" -ge "$FLEET_ADMIT_CAP_FLOOR" ] || FA_CAP=$FLEET_ADMIT_CAP_FLOOR
-  elif [ "$FA_BINDING" = true ] && [ "$FA_CAP" -lt "$FLEET_ADMIT_CAP_MAX" ]; then
-    FA_CAP=$(( FA_CAP + 1 ))
-  fi
-  FA_START=$FA_NOW FA_PRESSURE=false FA_BINDING=false
+fleet_admit_context() {
+  # fleet_admit_context [<inventory-json> <dirs-json>] — the accounts and their
+  # usage for `fleet_admit_accounts_blocked`, in FA_CTX and FA_DIRS, read
+  # outside the lock. The lease table is the empty one: what is asked is whether
+  # an account can be used at all, not what live runs reserve on it. An empty
+  # FA_CTX is unmeasurable.
+  local inv="${1:-}"
+  FA_CTX=""; FA_DIRS="${2:-}"
+  [ -n "$inv" ] || inv=$(fleet_inventory_json 2>/dev/null) || return 0
+  [ -n "$FA_DIRS" ] || FA_DIRS=$(fleet_dirs_json "$inv") || return 0
+  FA_CTX=$(fleet_context "$(fleet_now)" "$inv") || FA_CTX=""
+}
+fleet_admit_accounts_blocked() {
+  # fleet_admit_accounts_blocked <사람|무인> — rc 0 when the usage file, read
+  # now, shows every inventory account unusable for that kind of run. A usage
+  # file that is absent, stale or unreadable, an inventory that is not valid or
+  # names nobody, and a judgement that fails all read as not blocked, and an
+  # account whose window is unknown counts as usable.
+  #
+  # A PERSON'S RUN is bound to no label, so being reserved or not enrolled says
+  # nothing about it: only an exhausted account, a full 5h window or a bad login
+  # counts. `fl_reason` names the first reason alone, and exhaustion can stand
+  # behind a reservation, so the router's class is asked beside it. AN
+  # UNATTENDED RUN can use only an account the dispatcher may start on.
+  local r
+  [ -n "$FA_CTX" ] || return 1
+  r=$(fleet_jq "$FA_CTX" "$FA_DIRS" '
+    fl_file($c; $imax; $skew) as $f
+    | if $f != "ok" or $c.inventory.state != "valid" or (($c.inventory.accounts // []) | length) == 0 then false
+      else ($c | rt_prep($lschema)) as $p
+        | all($c.inventory.accounts[]; . as $a
+            | (fl_win($c; $f; $a.id; "five_hour"; $skew; $pct) | .result) as $w5
+            | fl_reason($p; $a; $dirs; $re) as $why
+            | ($w5 == "over" or $w5 == "login")
+              or (if $kind == "사람" then
+                    $why == "exhausted" or $why == "login"
+                    or (rt_av($p; $a.id) | . != null and (.mismatch | not) and .class == "X")
+                  else $why != null and $why != "inventory-broken" and $why != "lending-closed" end))
+      end' --arg kind "$1" 2>/dev/null) || return 1
+  [ "$r" = true ]
 }
 
 fleet_admit_logs_awk() {
@@ -1594,15 +1614,15 @@ fleet_admit_recent() {
 }
 
 fleet_admit_measure() {
-  # fleet_admit_measure <run id> — S, C and the cap state for a judgement on
-  # that run, whose own admissions hold no seat against it. Under the lock.
+  # fleet_admit_measure <run id> — the runs alive beside that run, the census's
+  # age and the switch, for its admission row. Under the lock.
   #
-  # S is the union of two sets of run ids: the census rows that read as working
-  # or waiting on quota, and the admissions later than the census or, within
-  # the hold, of a run the census does not list or reads as `죽음` or `불명`.
+  # The runs alive are the union of two sets of run ids: the census rows that
+  # read as working or waiting on quota, and the admissions later than the
+  # census or, within the hold, of a run the census does not list or reads as
+  # `죽음` or `불명`.
   local at census_iso hold_iso census=/dev/null
   FA_NOW=$(fleet_now)
-  fleet_admit_state_load
   fleet_census_epoch_into at
   FA_AGE=""
   if [ -n "$at" ]; then
@@ -1618,47 +1638,50 @@ fleet_admit_measure() {
       $1 == "c" { st[$2] = $3; if ($3 == "스테이지" || $3 == "직접작업" || $3 == "할당량대기") seat[$2] = 1; next }
       $2 != me && ($3 > census || ($3 >= hold && (!($2 in st) || st[$2] == "죽음" || st[$2] == "불명"))) { seat[$2] = 1 }
       END { n = 0; for (k in seat) n++; print n }')
-  FA_LIMIT=$FA_CAP
-  if { [ -n "$FA_HOST" ] && [ "$FA_HOST" -ge "$FLEET_HOST_ENTER_PERMILLE" ]; } || [ "$FA_QUOTA" = "압력" ]; then
-    FA_PRESSURE=true
-    FA_LIMIT=$FLEET_ADMIT_CAP_FLOOR
-  elif [ -z "$FA_HOST" ] || [ -z "$FA_QUOTA" ] || [ -z "$FA_AGE" ] || [ "$FA_AGE" -gt "$FLEET_ADMIT_CENSUS_FRESH_SECONDS" ]; then
-    FA_LIMIT=$FLEET_ADMIT_CAP_FLOOR
-  fi
   FA_SWITCH="켜짐"
   if [ -e "$PACE_ROOT/admission.off" ]; then FA_SWITCH="꺼짐"; fi
 }
 
+fleet_admit_kind_into() {
+  # fleet_admit_kind_into <var> <origin a request or its record names> — which
+  # accounts the run can use: `무인` for a follow-up the host starts, `사람` for
+  # a run a person started.
+  case "$2" in
+    후속) printf -v "$1" '%s' 무인 ;;
+    *) printf -v "$1" '%s' 사람 ;;
+  esac
+}
+
+fleet_admit_critical() {
+  # rc 0 when the memory pressure of the last reading holds launches back.
+  [ "$FA_MEM" = "$FLEET_MEMORY_CRITICAL_LEVEL" ]
+}
+
 fleet_admit_decide() {
-  # fleet_admit_decide <origin> <records ahead> — FA_VERDICT and FA_REASON from
-  # the last measurement. Only a run a seat starts passes on a missing
-  # dispatcher: no dispatch job would ever start its record.
+  # fleet_admit_decide <origin> <사람|무인> — FA_VERDICT and FA_REASON from the
+  # last readings. Only a run a seat starts passes on a missing dispatcher: no
+  # dispatch job would ever start its record.
   if [ "$FA_SWITCH" = "꺼짐" ]; then FA_VERDICT="허락" FA_REASON="스위치"; return 0; fi
-  if [ "$FA_SEATS" -lt "$FA_LIMIT" ] && [ "$2" -eq 0 ]; then
-    FA_VERDICT="허락" FA_REASON="자리남음"
-  else
-    case "$1" in
-      즉시|재킥)
-        if ! fleet_dispatch_mark_fresh "$FA_NOW"; then FA_VERDICT="허락" FA_REASON="디스패처없음"; return 0; fi ;;
-    esac
-    FA_VERDICT="대기" FA_REASON="앞선기록"
-    if [ "$FA_SEATS" -ge "$FA_LIMIT" ]; then FA_REASON="상한" FA_BINDING=true; fi
-  fi
-  if [ -n "$FA_RESET" ]; then FA_REASON="상태초기화"; fi
+  if fleet_admit_critical; then FA_VERDICT="대기" FA_REASON="메모리위급"
+  elif fleet_admit_accounts_blocked "$2"; then FA_VERDICT="대기" FA_REASON="계정없음"
+  else FA_VERDICT="허락" FA_REASON="자리남음"; return 0; fi
+  case "$1" in
+    즉시|재킥)
+      if ! fleet_dispatch_mark_fresh "$FA_NOW"; then FA_VERDICT="허락" FA_REASON="디스패처없음"; fi ;;
+  esac
 }
 
 fleet_admit_row() {
   # fleet_admit_row <verdict> <run id> <class> <origin> <reason> — one line of
-  # `admission.tsv`, and the cap state beside it. Under the lock.
+  # `admission.tsv`. The seventh field is the limit, and there is none. Under
+  # the lock.
   local f="$PACE_ROOT/admission.tsv" iso size=0
   cc_epoch_to_iso_into iso "$FA_NOW"
   [ ! -e "$f" ] || size=$(LC_ALL=C wc -c < "$f" | tr -d ' ')
   if [ "$size" -gt "$FLEET_ADMIT_LOG_MAX_BYTES" ]; then mv -f "$f" "$f.1"; fi
   [ -s "$f" ] || printf 'cc-fleet-admission v1\n' >> "$f" || return 1
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$iso" "$1" "$2" "$3" "$4" "$FA_SEATS" "$FA_LIMIT" \
-    "${FA_AGE:--}" "${FA_HOST:--}" "${FA_QUOTA:--}" "$FA_SWITCH" "$5" >> "$f" || return 1
-  printf '{"schema":"cc-admission-state v1","cap":%s,"period_start":%s,"period_pressure":%s,"period_binding":%s}\n' \
-    "$FA_CAP" "$FA_START" "$FA_PRESSURE" "$FA_BINDING" | fleet_write_atomic "$PACE_ROOT/admission.json"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t-\t%s\t%s\t%s\t%s\t%s\n' "$iso" "$1" "$2" "$3" "$4" "$FA_SEATS" \
+    "${FA_AGE:--}" "${FA_HOST:--}" "${FA_QUOTA:--}" "$FA_SWITCH" "$5" >> "$f"
 }
 
 FQ_ORIGIN="" FQ_CLASS="" FQ_ID="" FQ_MANIFEST="" FQ_HOME="" FQ_AUTH="" FQ_DEADLINE="" FQ_BASE="" FQ_DOC=""
@@ -1680,7 +1703,7 @@ fleet_admit_locked() {
   # The judgement on the request in FQ_*, under the lock; the answer line is
   # left in FA_ANSWER. rc 1 when it could not be recorded, 2 when the run's
   # record is parked.
-  local own st new ahead
+  local own st new ahead kind
   FA_ANSWER=""
   fleet_admit_measure "$FQ_ID"
   own=$(fleet_backlog_v2_of "$FQ_ID")
@@ -1710,9 +1733,10 @@ fleet_admit_locked() {
       return 2
     fi
   fi
-  ahead=$(fleet_backlog_ahead "$FQ_CLASS" "$FA_NOW" "$FQ_ID")
-  fleet_admit_decide "$FQ_ORIGIN" "$ahead"
+  fleet_admit_kind_into kind "$FQ_ORIGIN"
+  fleet_admit_decide "$FQ_ORIGIN" "$kind"
   if [ "$FA_VERDICT" = "대기" ]; then
+    ahead=$(fleet_backlog_ahead "$FQ_CLASS" "$FA_NOW" "$FQ_ID")
     FA_ANSWER=$(printf '대기\t%s\t-' "$ahead")
     if [ "$FQ_ORIGIN" != "직접" ]; then
       new=$(fleet_admit_record) || return 1
@@ -1776,6 +1800,7 @@ fleet_admit() {
   mkdir -p "$PACE_ROOT" 2>/dev/null || fleet_die "admit: $PACE_ROOT 를 만들지 못했다"
   fleet_census_refresh
   fleet_admit_signals
+  fleet_admit_context
   trap 'fleet_backlog_unlock' EXIT
   fleet_backlog_lock || { fleet_log "admit: 대기열 락을 잡지 못했다"; exit 3; }
   fleet_admit_locked || rc=$?
@@ -1851,8 +1876,8 @@ fleet_throughput() {
 # launcher writes its own when it starts, and the job removes its own once the
 # launcher's is there — so from the claim to the end of the run some marker
 # names a live process. It is the liveness reading's evidence that the run's
-# driver is alive; the admission counts seats from the census and its own rows,
-# not from these. One marker per PROCESS, not per lane. A driver that no
+# driver is alive; the admission counts the runs alive from the census and its
+# own rows, not from these. One marker per PROCESS, not per lane. A driver that no
 # launcher started writes the same three lines as `busy/_direct.<pid>`
 # (`run_direct_mark` in `run.sh`). A person's run started from the queue has no
 # marker: its shift and its stages are the evidence.
@@ -2780,7 +2805,7 @@ fleet_successor_start() {
   #      person holds the claim, the record no longer names this follow-up as
   #      waiting, a newer commit marker replaced it, or the environment failed);
   #   2. one line in the source's `start.launches`;
-  #   3. a `dispatched` v2 record and the admission row, which hold the seat;
+  #   3. a `dispatched` v2 record and the admission row;
   #
   # and then the launcher, which starts the run the way a seat does, through the
   # `router-shift` chain and not `run.sh`: a manifest with an adoption row is
@@ -2841,7 +2866,7 @@ fleet_successor_undo() {
 fleet_successor_start_locked() {
   # fleet_successor_start_locked <lane> <home> <source id> <follow-up id>
   # <lock dir> — the body of fleet_successor_start, run under that lock.
-  local lane="$1" home="$2" src="$3" succ="$4" lk="$5" rec base man rd wt up own ahead line new rc=0
+  local lane="$1" home="$2" src="$3" succ="$4" lk="$5" rec base man rd wt up own ahead kind line new rc=0
   rec="$PACE_ROOT/successor/$src/record.json"
   base=$(jq -r '.["베이스"] // empty' "$rec" 2>/dev/null || true)
   if [ -z "$base" ]; then
@@ -2882,6 +2907,7 @@ fleet_successor_start_locked() {
   FQ_DOC=$(sed -n 's/^\*\*설계 문서 전체 sha256\*\*: *//p' "$man" | sed -n '1p')
   FQ_BASE=$( { cd "${wt:-$base}" 2>/dev/null && git rev-parse HEAD 2>/dev/null; } || true)
   fleet_admit_signals
+  fleet_admit_context
   if ! fleet_backlog_lock; then
     fleet_log "후속 $lane: backlog.lock 을 잡지 못했다 — $succ 를 기동하지 않는다"
     return 1
@@ -2893,9 +2919,10 @@ fleet_successor_start_locked() {
     return 1
   fi
   fleet_admit_measure "$succ"
-  ahead=$(fleet_backlog_ahead "$FQ_CLASS" "$FA_NOW" "$succ")
-  fleet_admit_decide 후속 "$ahead"
+  fleet_admit_kind_into kind 후속
+  fleet_admit_decide 후속 "$kind"
   if [ "$FA_VERDICT" = "대기" ]; then
+    ahead=$(fleet_backlog_ahead "$FQ_CLASS" "$FA_NOW" "$succ")
     if [ -z "$own" ]; then
       { new=$(fleet_admit_record) && fleet_backlog_append "$new"; } || rc=1
     fi
@@ -2942,7 +2969,7 @@ fleet_successor_start_locked() {
     return 1
   fi
   fleet_admit_row 허락 "$succ" "$FQ_CLASS" 후속 "$FA_REASON" \
-    || fleet_log "후속 $lane: $succ 의 허락 행을 쓰지 못했다 — 인구 조사가 이 런을 볼 때까지 자리로 세어지지 않는다"
+    || fleet_log "후속 $lane: $succ 의 허락 행을 쓰지 못했다 — 인구 조사가 이 런을 볼 때까지 도는 런으로 세어지지 않는다"
   fleet_backlog_unlock
   fleet_log "후속 $lane: $src 의 후속 $succ 기동 — 실행기를 띄운다 (레인 $home)"
   fleet_launch_spawn "$succ" "$succ" v2 "$lk" "$FQ_CLASS" 후속
@@ -3670,18 +3697,19 @@ fleet_repair_claim() {
   # rc 0 with FLEET_CLAIM_* set and this process's repair marker written; rc 1
   # when nothing was claimed. THE REPAIR ADMISSION: the record is a repair run
   # by its manifest's row, passes the park checks, is not recorded on another
-  # account, its repository's switch is not off, fewer than
-  # FLEET_REPAIR_SEATS repair runs are alive, and this account's 5h window
-  # passes. The fleet ceiling and lane occupancy are not asked: the repair run
-  # has its own seat.
+  # account, its repository's switch is not off, the memory pressure is not
+  # critical (unless `admission.off` stands), fewer than FLEET_REPAIR_SEATS
+  # repair runs are alive, and this account's 5h window does not read as over
+  # its ceiling. A window that cannot be read refuses on a lending lane alone.
+  # Lane occupancy is not asked: the repair run has its own seat.
   #
   # A REFUSAL THAT BELONGS TO ONE RECORD DOES NOT HOLD THE QUEUE. A record
   # whose repository the switch turns off, or whose run is recorded on
   # another account, is refused, left pending and passed over, and the next
-  # oldest pending repair record is weighed in the same claim; the seat and
-  # window refusals hold for every record alike and end the claim.
+  # oldest pending repair record is weighed in the same claim; the pressure,
+  # seat and window refusals hold for every record alike and end the claim.
   local lane="$1" jpid="$2" inv="$3" dirs="$4" home="$5" head rec id park clause detail
-  local manifest run_id run_dir rec_dir slug n leases="" ctx res now iso line skip=""
+  local manifest run_id run_dir rec_dir slug n lend=0 leases="" ctx res now iso line skip=""
   now=$(fleet_now); iso=$(fleet_iso "$now")
   [ -z "$(fleet_backlog_head repair)" ] || fleet_admit_signals
   fleet_backlog_lock || return 1
@@ -3726,18 +3754,26 @@ fleet_repair_claim() {
     skip="${skip:+$skip
 }$id"
   done
+  if [ -z "$clause" ] && fleet_admit_critical && [ ! -e "$PACE_ROOT/admission.off" ]; then
+    clause=admission; detail=메모리위급
+  fi
   if [ -z "$clause" ]; then
     n=$(fleet_busy_repair_live | grep -c . || true)
     [ "${n:-0}" -lt "$FLEET_REPAIR_SEATS" ] || clause=repair-seat
   fi
   if [ -z "$clause" ]; then
     if fleet_lend_ids "$inv" | jq -e --arg l "$lane" 'any(.[]; . == $l)' >/dev/null 2>&1; then
+      lend=1
       leases=$(fleet_lend_leases) || { clause=window; detail=lending-unrouted; }
     fi
     if [ -z "$clause" ]; then
       ctx=$(fleet_context "$now" "$inv" "$leases")
-      res=$(fleet_cap_eval "$ctx" "$dirs" "$lane" | jq -r '.result')
-      [ "$res" = pass ] || { clause=window; detail="${res:-unknown}"; }
+      res=$(fleet_cap_eval "$ctx" "$dirs" "$lane" | jq -r '.result') || res=""
+      case "$res" in
+        pass) ;;
+        unknown-*|'') [ "$lend" = 0 ] || { clause=window; detail="${res:-unknown}"; } ;;
+        *) clause=window; detail="$res" ;;
+      esac
     fi
   fi
   if [ -n "$clause" ]; then
@@ -3756,7 +3792,7 @@ fleet_repair_claim() {
     fleet_log "repair $lane: $id 는 이미 다른 쪽이 집었다 — 기동하지 않는다"
     return 1
   fi
-  # The repair seat is outside the cap, but the run it holds is counted.
+  # The repair run is counted among the runs alive like any other.
   { fleet_admit_measure "$run_id" && fleet_admit_row 면제허락 "$run_id" 무인 복구 복구자리; } \
     || fleet_log "repair $lane: $id 의 허락 행을 쓰지 못했다"
   fleet_busy_write "$lane" "$run_id" "$jpid" || fleet_log "repair $lane: 수리 표지를 쓰지 못했다"
@@ -4336,7 +4372,11 @@ fleet_dispatch_router() {
   # in the source's `start.launches` for every start. A re-kickoff that took over
   # a source which had not ended has nothing to claim there, and goes straight
   # to the admission.
-  local lane="$1" head="$2" id man origin class park src sbase rec up="" lk line n rc=0
+  #
+  # `계정없음` IS A REASON OF THE RECORD'S OWN: which accounts count depends on
+  # who started the run, so the next head may still start. The memory pressure
+  # and an old copy hold for every head alike and end the tick.
+  local lane="$1" head="$2" id man origin class kind park src sbase rec up="" lk line n rc=0
   id=$(printf '%s' "$head" | jq -r '.id | tostring')
   man=$(printf '%s' "$head" | jq -r '.manifest_path // empty')
   origin=$(printf '%s' "$head" | jq -r '.origin // empty')
@@ -4384,16 +4424,19 @@ fleet_dispatch_router() {
       up=$(jq -r '.["기동"] // empty' "$rec" 2>/dev/null || true) ;;
   esac
   fleet_admit_measure "$id"
+  fleet_admit_kind_into kind "$origin"
   if ! fleet_launch_copy_ok; then FA_VERDICT="대기"; FA_REASON=옛사본
-  else fleet_admit_decide 대기열 0; fi
+  else fleet_admit_decide 대기열 "$kind"; fi
   if [ "$FA_VERDICT" = "대기" ]; then
     fleet_admit_row 대기 "$id" "$class" 대기열 "$FA_REASON" || fleet_log "dispatch $lane: $id 의 판정 행을 쓰지 못했다"
     line=$(printf '%s' "$head" | jq -c --arg at "$(fleet_iso "$FA_NOW")" \
             '.last_refusal_at = $at | .last_refusal_verdict = "-" | .last_refusal_clause = "admission"')
     fleet_backlog_rewrite "$head" "$line" || fleet_log "dispatch $lane: $id 의 거부 재작성이 원본 줄을 찾지 못했다 (rc=$?)"
-    fleet_reentry_unlock "$lk"; fleet_backlog_unlock
+    fleet_reentry_unlock "$lk"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(fleet_iso "$FA_NOW")" "$lane" admission "-" "$id" "$FA_REASON" >> "$PACE_ROOT/refusals.tsv"
     fleet_log "dispatch $lane: $id 거부 — 절 admission/$FA_REASON"
+    [ "$FA_REASON" != "계정없음" ] || return 1
+    fleet_backlog_unlock
     return 0
   fi
   if [ -n "$up" ]; then
@@ -4427,7 +4470,7 @@ fleet_dispatch_router() {
     return 0
   fi
   fleet_admit_row 허락 "$id" "$class" 대기열 "$FA_REASON" \
-    || fleet_log "dispatch $lane: $id 의 허락 행을 쓰지 못했다 — 인구 조사가 이 런을 볼 때까지 자리로 세어지지 않는다"
+    || fleet_log "dispatch $lane: $id 의 허락 행을 쓰지 못했다 — 인구 조사가 이 런을 볼 때까지 도는 런으로 세어지지 않는다"
   fleet_backlog_unlock
   fleet_launch_spawn "$id" "$id" v2 "$lk" "$class" 대기열
   return 0
@@ -4436,7 +4479,7 @@ fleet_dispatch_router() {
 fleet_dispatch() {
   local lane="$1" home state verdict head rec id line clause="" detail="-" park probe rc=0 occ
   local manifest run_id run_dir now iso inv dirs ctx why rec_dir other census res skip
-  local lend_ids lend leases origin="" verdict_row="" reason=""
+  local lend_ids lend leases seen origin="" verdict_row="" reason=""
   command -v jq >/dev/null 2>&1 || fleet_die "jq 가 없습니다"
   # (1) THE ID. A malformed id is a usage error, not a lane: it can never have
   #     been rendered into a label.
@@ -4499,8 +4542,9 @@ fleet_dispatch() {
   home=$(printf '%s' "$inv" | jq -r --arg i "$lane" '.accounts[]? | select(.id == $i) | .config_dir' 2>/dev/null || true)
 
   # The verdict, the capacity and the burn come from the sensor. Missing,
-  # stale or foreign-schema state is no verdict, which is 유지 — the sensor's
-  # absence never closes dispatch. The 5h window does NOT come from here.
+  # stale or foreign-schema state is no verdict, which is 유지. They are said in
+  # the log and in a refusal row, and refuse nothing. The 5h window does NOT
+  # come from here.
   state=$(fleet_state_read "$FLEET_STATE_STALE_SECONDS" || true)
   [ -n "$state" ] || state='null'
   verdict=$(printf '%s' "$state" | jq -r '.verdict // "유지"')
@@ -4508,7 +4552,7 @@ fleet_dispatch() {
   # (3) THE CLAIM IS ONE CRITICAL SECTION: head selection, the park and
   # refusal rewrites, the admission, the run markers and the `dispatched` flip
   # all happen under `backlog.lock`, so no other process can pick the same
-  # head, or count the same free seat, between this lane's read and its flip.
+  # head between this lane's read and its flip.
   # Every exit from the section releases the lock, and the EXIT trap covers a
   # `fleet_die` inside it; the same trap removes this process's own marker,
   # whichever way the job ends. The lock is released before the launcher
@@ -4530,6 +4574,7 @@ fleet_dispatch() {
     fi
   fi
   fleet_admit_signals
+  [ -z "$(fleet_backlog_head)" ] || fleet_admit_context "$inv" "$dirs"
   if ! fleet_backlog_lock; then
     fleet_log "dispatch $lane: backlog.lock 을 ${FLEET_BACKLOG_LOCK_WAIT_SECONDS}초 안에 잡지 못했다 — 다른 레인이 집는 중이므로 이번 틱은 시작하지 않는다"
     return 0
@@ -4607,59 +4652,66 @@ fleet_dispatch() {
   fi
 
   # THE CLAUSES OF AN UNATTENDED RECORD, then the admission every new run
-  # passes. Lane occupancy and the 5h window fail closed, because neither may
-  # open on a machine whose state cannot be read; the admission does not close
-  # on a missing reading, it lowers the cap in force.
-  # (5) the sensor's brake. Its reason names the clause: a host brake records
-  #     the host reading it braked on in the detail column.
-  if [ -z "$clause" ] && [ "$verdict" = "제동" ]; then
-    case "$(printf '%s' "$state" | jq -r '.verdict_reason // ""')" in
-      host) clause=host ;;
-      brake-host) clause=brake-host ;;
-      *) clause=brake ;;
-    esac
-    if [ "$clause" != brake ]; then
-      detail=$(printf '%s' "$state" | jq -r '"ratio=\(.host.ratio_permille // "-") ncpu=\(.host.ncpu // "-")"')
-    fi
+  # passes. On a lending lane occupancy and the 5h window fail closed, because
+  # what is spent there is a person's; on every other lane a reading that cannot
+  # be taken refuses nothing.
+  # (5) what the sensor says, for the log: its brake with the host reading, and
+  #     a capacity below the burn with no candidate left.
+  if [ -z "$clause" ]; then
+    seen=$(printf '%s' "$state" | jq -r '
+      [(if .verdict == "제동" then "제동 \(.verdict_reason // "-") ratio=\(.host.ratio_permille // "-") ncpu=\(.host.ncpu // "-")" else empty end),
+       (if .fleet_capacity != null and .burn_4h != null and .fleet_capacity < .burn_4h and .candidates_empty == true
+        then "용량 \(.fleet_capacity) < 소진 \(.burn_4h)" else empty end)] | join(", ")' 2>/dev/null) || seen=""
+    [ -z "$seen" ] || fleet_log "dispatch $lane: $id 는 센서 판독으로 막지 않는다 — $seen"
   fi
   if [ -z "$clause" ]; then
-    # (6) ONE probe for this dispatch; an enumeration failure closes the lane.
-    #     The markers of dead launchers are removed on its output.
+    # (6) ONE probe for this dispatch. The markers of dead launchers are removed
+    #     on its output, and only then: an enumeration that failed names nobody
+    #     dead. It closes a lending lane.
     probe=$(LANE_PROBE_HORIZON_SECONDS="$FLEET_LANE_HORIZON_SECONDS" bash "$LANE_PROBE" 2>/dev/null) || rc=$?
     if [ "$rc" != "0" ]; then
-      clause=lane; detail=probe-failed
+      if [ "$lend" = 1 ]; then clause=lane; detail=probe-failed
+      else fleet_log "dispatch $lane: 레인 탐침이 실패했다 (rc=$rc) — 실행 표지 정리만 건너뛴다"; fi
+      rc=0
     else
       census=$(printf '%s\n' "$probe" | fleet_census_parse "$inv")
       [ -n "$census" ] || census='[]'
       fleet_busy_sweep "$census"
-      # (7) the same probe output: this lane's own rows, plus every row no
-      #     account can be attributed to.
-      occ=$(printf '%s' "$census" \
-            | jq --arg l "$lane" 'map(select((.status == "도는중" or .status == "판정 불가") and (.lane == $l or .lane == "unknown"))) | length')
-      [ "${occ:-0}" -lt "$FLEET_LANE_OCCUPANCY_MAX" ] || { clause=lane; detail=occupied; }
+      # (7) the same probe output, for a lending lane: its own rows, plus every
+      #     row no account can be attributed to.
+      if [ "$lend" = 1 ]; then
+        occ=$(printf '%s' "$census" \
+              | jq --arg l "$lane" 'map(select((.status == "도는중" or .status == "판정 불가") and (.lane == $l or .lane == "unknown"))) | length')
+        [ "${occ:-0}" -lt "$FLEET_LANE_OCCUPANCY_MAX" ] || { clause=lane; detail=occupied; }
+      fi
     fi
   fi
   if [ -z "$clause" ]; then
     # (8) the 5h window of this account's group, judged now from usage.json.
-    #     Absent, stale or unreadable input blocks. A mismatch or a bad login
-    #     here means the file was republished since step 2: the same answer as
-    #     an ineligible lane, reached inside the lock. A lending lane reads the
-    #     lease table again here, and then asks the router's lending admission
-    #     once more with the run's driver reservation counted: a refusal there
-    #     is the same answer as an ineligible lane too.
+    #     Over the ceiling refuses this lane and leaves the head to another.
+    #     Absent, stale or unreadable input blocks a lending lane alone. A
+    #     mismatch or a bad login here means the file was republished since
+    #     step 2: the same answer as an ineligible lane, reached inside the
+    #     lock. A lending lane reads the lease table again here, and then asks
+    #     the router's lending admission once more with the run's driver
+    #     reservation counted: a refusal there is the same answer as an
+    #     ineligible lane too.
     if [ "$lend" = 1 ] && ! leases=$(fleet_lend_leases); then
       fleet_backlog_unlock
       fleet_log "dispatch $lane: 부적격 — lending-unrouted (임대 표를 읽을 수 없다; 아무것도 띄우지 않는다)"
       return 0
     fi
     ctx=$(fleet_context "$(fleet_now)" "$inv" "$leases")
-    res=$(fleet_cap_eval "$ctx" "$dirs" "$lane" | jq -r '.result')
+    res=$(fleet_cap_eval "$ctx" "$dirs" "$lane" | jq -r '.result') || res=""
     case "$res" in
       pass) ;;
       mismatch|login)
         fleet_backlog_unlock
         fleet_log "dispatch $lane: 부적격 — $res (사용량 파일이 다시 발행됐다; 아무것도 띄우지 않는다)"
         return 0 ;;
+      unknown-*|'')
+        if [ "$lend" = 1 ]; then clause=window; detail="${res:-unknown}"
+        else fleet_log "dispatch $lane: 5시간 창을 읽지 못했다 (${res:-unknown}) — $id 를 막지 않는다"; fi ;;
       *) clause=window; detail="$res" ;;
     esac
     if [ -z "$clause" ] && [ "$lend" = 1 ]; then
@@ -4675,33 +4727,25 @@ fleet_dispatch() {
     fi
   fi
   if [ -z "$clause" ]; then
-    # (9) the fleet arm is not braking: capacity >= burn OR candidates exist;
-    #     unknown capacity passes. Same conjunction as the ladder's rung 2,
-    #     over the same eligible accounts.
-    if jq -en --argjson s "$state" '$s != null and $s.fleet_capacity != null and $s.burn_4h != null
-                                      and $s.fleet_capacity < $s.burn_4h and $s.candidates_empty == true' >/dev/null 2>&1; then
-      clause=burn
-    fi
-  fi
-  if [ -z "$clause" ]; then
-    # THE ADMISSION, LAST. A head another clause refused is not judged and
-    # writes no admission row, so it never counts as a refusal of the cap. A
-    # lending lane is not held to the cap: its occupancy above holds it to one
-    # run, and what it may spend is bounded by the router's lending checks.
+    # (9) THE ADMISSION, LAST. A head another clause refused is not judged and
+    # writes no admission row. A lending lane is asked for the memory pressure
+    # and nothing else: its occupancy above holds it to one run, and what it
+    # may spend is bounded by the router's lending checks.
     origin=대기열; [ "$lend" != 1 ] || origin=대여
     fleet_admit_measure "$run_id"
     if ! fleet_launch_copy_ok; then
-      clause=admission; detail=옛사본
-      fleet_admit_row 대기 "$run_id" 무인 "$origin" 옛사본 || fleet_log "dispatch $lane: $id 의 판정 행을 쓰지 못했다"
-    elif [ "$lend" = 1 ]; then
-      verdict_row=면제허락; reason=대여면제
+      FA_VERDICT="대기" FA_REASON=옛사본
+    elif [ "$lend" != 1 ]; then
+      fleet_admit_decide 대기열 무인
+    elif [ "$FA_SWITCH" != "꺼짐" ] && fleet_admit_critical; then
+      FA_VERDICT="대기" FA_REASON="메모리위급"
     else
-      fleet_admit_decide 대기열 0
-      verdict_row="$FA_VERDICT"; reason="$FA_REASON"
-      if [ "$FA_VERDICT" = "대기" ]; then
-        clause=admission; detail="$FA_REASON"
-        fleet_admit_row 대기 "$run_id" 무인 "$origin" "$FA_REASON" || fleet_log "dispatch $lane: $id 의 판정 행을 쓰지 못했다"
-      fi
+      FA_VERDICT=면제허락 FA_REASON=대여면제
+    fi
+    verdict_row="$FA_VERDICT"; reason="$FA_REASON"
+    if [ "$FA_VERDICT" = "대기" ]; then
+      clause=admission; detail="$FA_REASON"
+      fleet_admit_row 대기 "$run_id" 무인 "$origin" "$FA_REASON" || fleet_log "dispatch $lane: $id 의 판정 행을 쓰지 못했다"
     fi
   fi
   if [ -n "$clause" ]; then
@@ -4718,7 +4762,7 @@ fleet_dispatch() {
   # so a `dispatched` record can be told apart from another lane's, and a
   # failed swap means the head was taken between this lane's read and now —
   # nothing is started on it. The marker goes down before the lock is released,
-  # so the next lane to take the lock counts this run.
+  # so from the claim on some marker names a live process.
   line=$(printf '%s' "$rec" | jq -c --arg l "$lane" --arg at "$(fleet_iso "$(fleet_now)")" \
           '.status = "dispatched" | .dispatched_lane = $l | .dispatched_at = $at')
   if ! fleet_backlog_rewrite "$head" "$line"; then
@@ -4727,7 +4771,7 @@ fleet_dispatch() {
     return 0
   fi
   fleet_admit_row "$verdict_row" "$run_id" 무인 "$origin" "$reason" \
-    || fleet_log "dispatch $lane: $id 의 허락 행을 쓰지 못했다 — 인구 조사가 이 런을 볼 때까지 자리로 세어지지 않는다"
+    || fleet_log "dispatch $lane: $id 의 허락 행을 쓰지 못했다 — 인구 조사가 이 런을 볼 때까지 도는 런으로 세어지지 않는다"
   fleet_busy_write "$lane" "$run_id" || fleet_log "dispatch $lane: 실행 표지를 쓰지 못했다"
   fleet_backlog_unlock
 
@@ -4932,8 +4976,8 @@ fleet_agent_status() {
   if [ -n "$st" ] && [ "$(printf '%s' "$st" | jq -r '[(.seats // [])[] | select(.eligible == true)] | length')" = "0" ]; then
     printf '경고: 적격 레인이 없다 — 이 틱에는 아무 레인도 띄우지 않는다\n'
   fi
-  # The ceiling line counts the lanes it binds. A lane enrolled for lending
-  # runs beside it, bounded by its occupancy instead, and gets its own line.
+  # The markers beside the number the sensor's lane rung aims for. A lane
+  # enrolled for lending is bounded by its occupancy and gets its own line.
   lend_ids=$(fleet_lend_ids "$inv")
   for f in "$PACE_ROOT/busy"/*; do
     [ -f "$f" ] || continue
@@ -4944,7 +4988,7 @@ fleet_agent_status() {
       printf '실행 표지: %s (런 %s)\n' "${f##*/}" "$(sed -n '3p' "$f")"
     fi
   done
-  printf '살아 있는 실행 표지: %s / 상한 %s\n' "$n_live" "$FLEET_TARGET_CONCURRENCY"
+  printf '살아 있는 실행 표지: %s / 센서 목표 %s\n' "$n_live" "$FLEET_TARGET_CONCURRENCY"
   for id in $(printf '%s' "$lend_ids" | jq -r '.[]'); do
     n_lend=0
     for f in "$PACE_ROOT/busy/$id".*; do
@@ -4954,8 +4998,7 @@ fleet_agent_status() {
     done
     printf '%s 레인 살아 있는 실행 표지: %s / 점유 상한 %s\n' "$id" "$n_lend" "$FLEET_LANE_OCCUPANCY_MAX"
   done
-  # The repair switch and the repair seat: one line, beside the ceiling it
-  # does not count against.
+  # The repair switch and the repair seat, in one line.
   # It reads the file the way fleet_master_switch_off does, so what it shows
   # off is what the admission keeps off.
   local sw="꺼짐 없음" n_rep sw_lines sw_bad
