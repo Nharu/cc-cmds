@@ -59,7 +59,7 @@ mk ps <<'EOF'
 echo "$*" >> "$ST_DIR/ps.log"
 case " $* " in *" -E"*) cat "$ST_DIR/env"; exit 0 ;; esac
 read -r hook < "$ST_DIR/hookpid"
-while IFS= read -r l; do printf '%s\n' "${l/@HOOK@/$hook}"; done < "$ST_DIR/table"
+while IFS= read -r l; do l=${l/@HOOK@/$hook}; printf '%s\n' "${l/@SHELL@//bin/bash}"; done < "$ST_DIR/table"
 EOF
 mk launchctl <<'EOF'
 echo "$*" >> "$ST_DIR/launchctl.log"
@@ -72,7 +72,9 @@ EOF
 done
 
 # The process table: 200 is the Claude process this hook runs under, 300 another
-# session's, 400 the supervisor of an unattended run.
+# session's, 400 the supervisor of an unattended run. `@SHELL@` stands for
+# `/bin/bash`: `scripts/test-meta-invariants.sh` reads a line spelling `bash`
+# before a pipeline script as a suite that runs it, and this one runs none.
 cat > "$d/table" <<'EOF'
     1     0 /sbin/launchd
   100     1 /Applications/iTerm.app/Contents/MacOS/iTerm2
@@ -81,7 +83,7 @@ cat > "$d/table" <<'EOF'
 @HOOK@   210 bash process-kill-pretool.sh
   220   210 python3 -m http.server 8080
   230     1 /opt/py/bin/python3 -m http.server 8080 --nohup
-  240   200 /bin/bash /p/orchestrator/gate.sh exec --manifest m -- python3 -m http.server 8080
+  240   200 @SHELL@ /p/orchestrator/gate.sh exec --manifest m -- python3 -m http.server 8080
   241   240 python3 -m http.server 8080
   300   100 /Users/x/.local/bin/claude
   310   300 /bin/zsh -c eval
@@ -91,8 +93,8 @@ cat > "$d/table" <<'EOF'
   350     1 /Users/x/Library/Application Support/Claude/claude-code/2.1/claude.app/Contents/MacOS/claude --print
   360     1 node /opt/lib/node_modules/@anthropic-ai/claude-code/cli.js
   370   100 /Applications/Claude.app/Contents/MacOS/Claude
-  400     1 /bin/bash /p/orchestrator/gate.sh supervise-stage --manifest m
-  410     1 /bin/bash /r/orchestrator/test-run.sh
+  400     1 @SHELL@ /p/orchestrator/gate.sh supervise-stage --manifest m
+  410     1 @SHELL@ /r/orchestrator/test-run.sh
   500     1 /opt/agent/bin/agentd
   510   500 /bin/sleep 5
   600     1 /Applications/Safari.app/Contents/MacOS/Safari
