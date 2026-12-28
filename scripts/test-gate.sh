@@ -42628,7 +42628,7 @@ CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$HD_PREV_AR"
 if [ "$HD_PREV_AD" = "__unset__" ]; then unset CC_CMDS_AUTOPILOT_AUTO_DRAFT; else export CC_CMDS_AUTOPILOT_AUTO_DRAFT="$HD_PREV_AD"; fi
 
 # --- 34p. 설계 사다리 정지의 좌석 답 — 기록을 설계 문서와 대조한다 ---------------
-# --- section: 34p | group: cone | covers: act, snapshot | anchors: 34p: Step 7U / ladder-unsettled 의 코드-부재 기록에 좌석이 답한다, 34p: 사람-환경 항목이 구현 후를 적지 않은 기록은 거부된다, 34p: W3 표지 없는 항목을 뺀 기록은 거부된다, 34p: 네 양성이 행 넷을 남긴다, 34p: 100 항목 도장 행은 행 없이 거부된다, 34p: 내용 검사의 거부는 auto-refused 행 하나를 남기고 중단 답 행은 남기지 않는다, 34p: residual-check 가 세 항목마다 검증 등급 누락 줄을 낸다, 34p: 수리한 문서에서 같은 기록에 좌석 답이 선다, 34p: 같은 거부를 두 번 만나도 auto-refused 행은 하나다, 34p: 스테이지 답의 내용 거부도 auto-refused 행을 남긴다, 34p: 술어가 그 열다섯 줄 밖에는 내지 않는다, 34p: 위반 없는 CANON 문서에 residual-check 는 0 이고 출력이 없다, 34p: 글머리표·굵은 글씨 없는 렌더링 문서에 residual-check 는 0 이다 ---
+# --- section: 34p | group: cone | covers: act, snapshot | anchors: 34p: Step 7U / ladder-unsettled 의 코드-부재 기록에 좌석이 답한다, 34p: 사람-환경 항목이 구현 후를 적지 않은 기록은 거부된다, 34p: W3 표지 없는 항목을 뺀 기록은 거부된다, 34p: 네 양성이 행 넷을 남긴다, 34p: 100 항목 도장 행은 행 없이 거부된다, 34p: 내용 검사의 거부는 auto-refused 행 하나를 남기고 중단 답 행은 남기지 않는다, 34p: residual-check 가 세 항목마다 검증 등급 누락 줄을 낸다, 34p: 수리한 문서에서 같은 기록에 좌석 답이 선다, 34p: 같은 거부를 두 번 만나도 auto-refused 행은 하나다, 34p: 스테이지 답의 내용 거부도 auto-refused 행을 남긴다, 34p: 술어가 그 열아홉 줄 밖에는 내지 않는다,34p: 위반 없는 CANON 문서에 residual-check 는 0 이고 출력이 없다, 34p: 글머리표·굵은 글씨 없는 렌더링 문서에 residual-check 는 0 이다 ---
 #
 # THE LADDER'S FREEZE IS A RULE THE SEAT APPLIES, AND THE GATE CHECKS THE RULE
 # AGAINST THE DESIGN DOCUMENT. A `/ ladder-unsettled` record says in
@@ -43271,6 +43271,9 @@ SLN_PBAD="$WORK/34p-residual-bad.md"
   sln_pitem '### R10. 끝 등급' '검증 등급=검증됨(통과)'
   sln_pitem '### R11. 임시 경로' '검증 레시피=cat /tmp/x'
   sln_pitem '### R12. 앵커' '실패 시 영향=§없는 절'
+  sln_pitem '### R13. 선언 없는 전량 반복' '검증 레시피=npx playwright test --repeat-each=3 --retries=0 --workers=2' \
+    '+**실행 주의**: 장시간(>10분)' '+**예상 소요**: 60분'
+  sln_pitem '### R14. 선언 값 밖' '+**실행 범위**: 일부' '+**CI 대안**: 없음'
   printf '#### 잘못된 표제\n\n'
   sln_pitem '### R2. 다시'
 } > "$SLN_PBAD"
@@ -43289,20 +43292,28 @@ for sln_pat in \
   '^R10	검증 등급	끝 등급 「검증됨\(통과\)」 바로 뒤에 `구현 시 검증 기록` 줄이 없음$' \
   '^R11	본문	`/tmp` 글자가 있음 \([0-9]+ 행\)$' \
   '^R12	실패 시 영향	앵커 「§없는 절」 가 문서의 표제로 풀리지 않음$' \
+  '^R13	실행 범위	필수 필드 없음$' \
+  '^R13	CI 대안	필수 필드 없음$' \
+  '^R14	실행 범위	닫힌 어휘 밖의 값 「일부」$' \
+  '^R14	CI 대안	닫힌 어휘 밖의 값 「없음」$' \
   '^문서	표제	「#### 잘못된 표제」 이 `### R<n>.` 꼴이 아님$' \
   '^R2	표제	라벨이 겹침$' \
   '^문서	검증 등급	저장 금지 토큰 `미검증` \([0-9]+ 행\)$'; do
   check "34p: 술어가 「${sln_pat}」 를 한 번 낸다" \
     "$( { grep -cE -- "$sln_pat" "$CAP_OUT" || true; } | tr -d ' ')" "1"
 done
-check "34p: 술어가 그 열다섯 줄 밖에는 내지 않는다" "$(grep -c . "$CAP_OUT" | tr -d ' ')" "15"
+check "34p: 술어가 그 열아홉 줄 밖에는 내지 않는다" "$(grep -c . "$CAP_OUT" | tr -d ' ')" "19"
+# The two declaration fields are owed only by an open item flagged
+# `장시간(>10분)`: R1 carries another flag and R3 a terminal grade, and neither
+# declares them.
 SLN_PCANON="$WORK/34p-residual-canon.md"
 { printf '# 술어 픽스처\n\n**상태**: 초안\n\n## 주요 결정사항과 근거\n\n### 1. 첫 결정\n\n본문\n\n## 구현 시 검증 항목\n\n'
-  sln_pitem '### R1. 코드 부재' '실패 시 영향=§주요 결정사항과 근거 1, §구현 시 검증 항목 R2'
+  sln_pitem '### R1. 코드 부재' '실패 시 영향=§주요 결정사항과 근거 1, §구현 시 검증 항목 R2' \
+    '+**실행 주의**: 머신 상태 변이'
   sln_pitem '### R2. 사람 환경' '잔여 사유=검증 차단' '분류=외부 환경' '+**차단 부류**: 사람-환경' '+**검증 시점**: 구현 후' \
-    '+**실행 주의**: 장시간(>10분)' '+**반증 시 처리**: 파킹'
+    '+**실행 주의**: 장시간(>10분)' '+**실행 범위**: 전량' '+**CI 대안**: 없음 — 워크플로 목록을 확인함' '+**반증 시 처리**: 파킹'
   sln_pitem '### R3. 끝난 항목' '검증 등급=검증됨(통과)' '검증 레시피=' \
-    '+**구현 시 검증 기록**: 2026-11-21 픽스처' '+```' '+bash scripts/fixture.sh' '+```'
+    '+**구현 시 검증 기록**: 2026-11-21 픽스처' '+**실행 주의**: 장시간(>10분)' '+```' '+bash scripts/fixture.sh' '+```'
   printf '## 참고\n\n```\n### 펜스 안 표제는 읽지 않는다\n**검증 등급**: 미검증\n```\n'
 } > "$SLN_PCANON"
 sln_rck "$SLN_PCANON"
@@ -64064,7 +64075,7 @@ check "67b: 두 부류만 적은 줄을 사본에서 잡는다" \
 
 # ---------------------------------------------------------------------------
 # 67c. 잔여 사다리 동결과 골격 재검토 경로의 문면 고정
-# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
+# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다, 67c: 구현·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다, 67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다, 67c: 아침 보고서가 판정하지 않은 전량을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
 #
 # The gate enforces the re-convergence entry; the routing shift, the design
 # skills, the seat and the morning report only describe it, and nothing runs
@@ -64184,6 +64195,19 @@ check "67c: solo 팔이 문서 없는 두 정지 자리는 검사하지 않는�
   "$(fc67c_lits "$fc67c_sk/design-solo-unattended/SKILL.md" '`document-present` and `ledger-missing` do not check')" "1"
 check "67c: 검증 계약이 기계 검사 하위 절을 싣는다" \
   "$( { grep -cxF '### 5.3 기계 검사' "$fc67c_sk/_common/verification.md" || true; } | tr -d ' ')" "1"
+
+# The rule on local whole-suite runs is written once, in the verification
+# contract; every other text points at its heading. The two option labels are
+# what a person's consent or refusal is read from.
+check "67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다" \
+  "$( { grep -cxF '### 5.4 로컬 전량 실행' "$fc67c_sk/_common/verification.md" || true; } | tr -d ' ')" "1"
+fc67c_ls='`_common/verification.md` `### 5.4 로컬 전량 실행`'
+check "67c: 구현·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다" \
+  "$(fc67c_lits "$fc67c_sk/implement-unattended/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" "$fc67c_ls")" "1/1/1/1"
+check "67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다" \
+  "$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" '`동의 — 로컬 전량 실행`' '`돌리지 않음 — 전량은 미판정`')/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" '`동의 — 로컬 전량 실행`' '`돌리지 않음 — 전량은 미판정`')" "2/2"
+check "67c: 아침 보고서가 판정하지 않은 전량을 싣는다" \
+  "$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" '- **판정하지 않은 전량** — ')" "1"
 check "67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다" \
   "$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" \
       'leaves one `auto-refused` row in the ledger with the refusal'"'"'s own text, and the helper'"'"'s `body` already puts that reason first' \
@@ -87767,7 +87791,7 @@ unset S111 r111 a111 d111 g111 s111_rb s111_rh s111_aw s111_im s111_ip s111_GRAN
 #
 # 크기 차단은 세션 없이 기록 하나와 행 하나로 끝나고, 그 기록의 답은 게이트가 경로 셋으로
 # 가른다. 이 절은 게이트를 소싱한 자식에서 그 함수들을 직접 부른다: 원장은 빈 파일에서
-# 시작하고, 설계 문서는 재수렴 문턱 289000 을 넘고 감사 경고 문턱 299000 도 넘는 픽스처(고정 키
+# 시작하고, 설계 문서는 재수렴 문턱 285000 을 넘고 감사 경고 문턱 295000 도 넘는 픽스처(고정 키
 # docs/doc-tidy-fixture.md)로, 대체 괄호 하나를 옮기면 재수렴 문턱 아래로 내려가게 만든다. 파견 행위 전체(인가·임대·감독자)는
 # 다른 절이 재고, 여기서는 크기 판정과 답 경로와 정리 도구만 본다.
 # ---------------------------------------------------------------------------
@@ -87776,7 +87800,7 @@ S113=$(cd -P "$S113" && pwd)
 s113_doc="$S113/repo/docs/doc-tidy-fixture.md"
 awk 'BEGIN {
   print "# 크기 시험 문서"; print ""; print "## 합의된 아키텍처"; print ""
-  l = sprintf("%0199d", 0); for (i = 0; i < 1425; i++) print "- " l
+  l = sprintf("%0199d", 0); for (i = 0; i < 1405; i++) print "- " l
   p = sprintf("%012000d", 0); printf "결정 문장입니다. (대체된 문장: \"%s\")\n", p
 }' > "$s113_doc"
 cp "$s113_doc" "$S113/pre.md"
@@ -87800,7 +87824,7 @@ s113_route() {
 s113_r=$(s113_call "$S113/ledger.md" "$s113_doc" '
   printf "%s|%s|%s|%s|%s" "$(doc_size_threshold audit | tr "\t" /)" "$(doc_size_threshold reconverge | tr "\t" /)" \
     "$(doc_size_threshold implement | tr "\t" /)" "$(doc_size_min_threshold 1)" "$(doc_size_min_threshold 2)"' 2>/dev/null)
-check "113b: 크기 표가 세 종류의 문턱과 경고 문턱을 낸다" "$s113_r" "323000/299000|289000/265000|305000/281000|289000|265000"
+check "113b: 크기 표가 세 종류의 문턱과 경고 문턱을 낸다" "$s113_r" "319000/295000|285000/261000|299000/275000|285000|261000"
 s113_r=$(s113_call "$S113/ledger.md" "$s113_doc" '
   printf "%s|%s" "$(doc_size_verdict reconverge "$DOC" | cut -f1)" "$(doc_size_verdict audit "$DOC" | cut -f1)"' 2>/dev/null)
 check "113b: 문턱 위 문서는 재수렴에 초과이고 감사에 경고다" "$s113_r" "초과|경고"
@@ -87858,10 +87882,10 @@ s113_arch="$S113/repo/docs/design-archive/docs-doc-tidy-fixture.md"
 mkdir -p "${s113_arch%/*}"
 s113_rc=0
 "$repo_root/plugins/cc-cmds/orchestrator/doc-tidy.py" tidy "$s113_doc" --archive "$s113_arch" \
-  --doc-key docs/doc-tidy-fixture.md --writer 게이트 --below 289000 >/dev/null 2>&1 || s113_rc=$?
+  --doc-key docs/doc-tidy-fixture.md --writer 게이트 --below 285000 >/dev/null 2>&1 || s113_rc=$?
 s113_sz=$(wc -c < "$s113_doc" | tr -d ' ')
 check "113b: tidy 가 문서를 문턱 아래로 정리하고 보관 파일을 쓴다" \
-  "$s113_rc|$([ "$s113_sz" -lt 289000 ] && echo 아래)|$(grep -c -F ' (보관 A1)' "$s113_doc" || true)|$(sed -n '2p' "$s113_arch" 2>/dev/null)" \
+  "$s113_rc|$([ "$s113_sz" -lt 285000 ] && echo 아래)|$(grep -c -F ' (보관 A1)' "$s113_doc" || true)|$(sed -n '2p' "$s113_arch" 2>/dev/null)" \
   "0|아래|1|<!-- cc-design-archive v1; writer=doc-tidy; owner-doc=docs/doc-tidy-fixture.md -->"
 s113_rc=0
 "$repo_root/plugins/cc-cmds/orchestrator/doc-tidy.py" check "$S113/pre.md" "$s113_doc" "$s113_arch" >/dev/null 2>&1 || s113_rc=$?
