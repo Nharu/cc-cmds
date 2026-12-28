@@ -743,16 +743,41 @@ rk_doc_path() {
 # since its screens were approved, from the sibling visual-check.sh. A document
 # without a visual sidecar or an approval line (`해당 없음`), a missing document
 # and a failing check print nothing: the notice only speaks about an approval.
+# On `해당 없음` the approval may still stand in an answer of the previous run or
+# of a run it follows, so `approval-standing` is asked from the previous run:
+# a carried approval under a document that changed beyond blank lines and
+# transcribed screen text gives the line, and every other verdict is silent.
 rk_visual_notice() {
-  local key doc line
+  local key doc line out chg base ids
   key=$(manifest_field '요소' '설계 문서')
   case "$key" in ''|'(없음)') return 0 ;; esac
   doc=$(rk_doc_path "$key")
   [ -f "$doc" ] && [ -r "$RK_DIR/visual-check.sh" ] || return 0
   line=$(bash "$RK_DIR/visual-check.sh" since-approval "$doc" < /dev/null 2>/dev/null) || return 0
   line=$(printf '%s\n' "$line" | head -n 1)
-  case "$line" in ''|'해당 없음'*) return 0 ;; esac
-  printf '고지\t%s\n' "$line"
+  case "$line" in
+    '') return 0 ;;
+    '해당 없음'*) ;;
+    *) printf '고지\t%s\n' "$line"; return 0 ;;
+  esac
+  [ -n "${RK_PRD:-}" ] || return 0
+  out=$(bash "$RK_DIR/visual-check.sh" approval-standing "$doc" --run-dir "$RK_PRD" \
+    --ledger "$RK_PL" --manifest "$RK_PM" < /dev/null 2>/dev/null) || return 0
+  [ "$(printf '%s\n' "$out" | head -n 1)" = '판정 이월 승인' ] || return 0
+  chg=$(printf '%s\n' "$out" | sed -n 's/^구속 문면 //p')
+  case "$chg" in
+    '바뀜 '*) chg=${chg#'바뀜 '}; chg="${chg%% *}줄 ${chg#* }줄" ;;
+    '비교 기준 없음'*) chg='비교 기준 없음' ;;
+    *) return 0 ;;
+  esac
+  ids=$(printf '%s\n' "$out" | sed -n 's/^화면 //p')
+  # The run ids of `근거 런 <id> 기록 <file>[, 런 <id> 기록 <file>]`, each once.
+  base=$(printf '%s\n' "$out" | sed -n 's/^근거 //p' | awk '{
+    n = split($0, p, ", ")
+    for (i = 1; i <= n; i++) { split(p[i], w, " "); if (!seen[w[2]]++) printf "%s%s", (k++ ? ", " : ""), w[2] }
+  }')
+  printf '고지\t이전 런 %s 의 화면 승인(%s) 뒤 설계 문서가 바뀌었습니다 (%s) — 다음 시각 생성 단계가 재사용과 다시 생성을 묻습니다\n' \
+    "$base" "$ids" "$chg"
 }
 
 # rk_wide_instant <value> — epoch seconds, or nothing. A trailing `Z` and a
@@ -2690,7 +2715,7 @@ EOF
 # rk_deferred_line <kind> — the line naming the source's carried-over answers,
 # after `rk_deferred_halt_names`; nothing when there are none.
 rk_deferred_line() {
-  [ "$RK_DEF_N" -eq 0 ] || printf '%s\t이전 런 %s 의 이월된 중단 답 %s건(%s)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다 — 다시 묻지 않습니다\n' \
+  [ "$RK_DEF_N" -eq 0 ] || printf '%s\t이전 런 %s 의 이월된 중단 답 %s건(%s)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다 — 다시 묻지 않습니다. 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻습니다\n' \
     "$1" "$RK_PREV" "$RK_DEF_N" "$RK_DEF_LIST"
 }
 
