@@ -64075,7 +64075,7 @@ check "67b: 두 부류만 적은 줄을 사본에서 잡는다" \
 
 # ---------------------------------------------------------------------------
 # 67c. 잔여 사다리 동결과 골격 재검토 경로의 문면 고정
-# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다, 67c: 구현·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다, 67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다, 67c: 아침 보고서가 판정하지 않은 전량을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
+# --- section: 67c | group: static | covers: - | anchors: 67c: 라우터 항목 2 의 경로 표가 설계-재수렴 을 항목 9 로 보낸다, 67c: 라우터 항목 5 가 골격 재검토 표지를 항목 9 로 보낸다, 67c: 라우터 항목 9 가 파견 모양을 싣는다, 67c: 범위 문자열이 사이드카 정의와 바이트로 같다, 67c: 설계 스킬들이 사다리 정지 문면을 싣는다, 67c: 두 설계 스킬이 스테이지의 halt-answer 계약을 싣는다, 67c: 좌석 문면이 동결 뒤 골격 재검토를 싣는다, 67c: 네 무인 설계 스킬이 잔여 항목 검사 동사를 부른다, 67c: 검증 계약이 기계 검사 하위 절을 싣는다, 67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다, 67c: 구현·리뷰·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다, 67c: 좌석이 거절된 항목을 측정 등급에 넣지 않는다, 67c: 좌석이 로컬 전량 질문을 미루고 정해진 항목을 다시 돌리지 않는다, 67c: 네 단계의 첫 단계가 질문을 남기고 넷째 단계가 그것을 먼저 묻는다, 67c: 구현 스킬이 앞서 거절된 항목과 명령을 다시 넘기지 않는다, 67c: 머지 뒤 재검증이 로컬 전량 레시피를 표시와 상관없이 돌리지 않는다,67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다, 67c: 아침 보고서가 판정하지 않은 전량을 싣는다, 67c: 좌석 문면이 auto-refused 행과 도우미 body 의 사유를 싣는다, 67c: 구현 스킬이 머지 뒤 사람 확인 꼬리표와 W3 시점 짝을 싣는다, 67c: 재수렴 스킬이 구현 전 문장을 싣는다, 67c: 아침 보고서가 동결 잔여 목록을 싣는다 ---
 #
 # The gate enforces the re-convergence entry; the routing shift, the design
 # skills, the seat and the morning report only describe it, and nothing runs
@@ -64202,8 +64202,43 @@ check "67c: 검증 계약이 기계 검사 하위 절을 싣는다" \
 check "67c: 검증 계약이 로컬 전량 실행 하위 절을 한 번 싣는다" \
   "$( { grep -cxF '### 5.4 로컬 전량 실행' "$fc67c_sk/_common/verification.md" || true; } | tr -d ' ')" "1"
 fc67c_ls='`_common/verification.md` `### 5.4 로컬 전량 실행`'
-check "67c: 구현·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다" \
-  "$(fc67c_lits "$fc67c_sk/implement-unattended/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" "$fc67c_ls")" "1/1/1/1"
+check "67c: 구현·리뷰·좌석·보고 문면이 로컬 전량 실행 하위 절을 가리킨다" \
+  "$(fc67c_lits "$fc67c_sk/implement-unattended/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/review-unattended/SKILL.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" "$fc67c_ls")/$(fc67c_lits "$fc67c_sk/autopilot/references/act3-report.md" "$fc67c_ls")" "1/1/1/1/1"
+# What a refusal does afterwards is held where it acts: each literal is looked
+# for inside the one step or paragraph that carries it, so the same words
+# standing elsewhere in the file do not satisfy it.
+fc67c_seat="$fc67c_sk/autopilot/references/act2-seat.md"
+fc67c_in() {  # fc67c_in <text> <literal>... — how many of the literals the text carries
+  local t="$1" n=0 lit; shift
+  for lit in "$@"; do case "$t" in *"$lit"*) n=$((n + 1)) ;; esac; done
+  printf '%s' "$n"
+}
+fc67c_b1=$(fc67c_item "$fc67c_seat" '2. Check the bound before running anything: every act of every recipe')
+check "67c: 좌석이 거절된 항목을 측정 등급에 넣지 않는다" \
+  "$(fc67c_in "$fc67c_b1" \
+      'Only `근거` gives it, as `구현 시 검증`; `측정 등급` lists only the items actually measured, and the key is left out when none was.')" "1"
+check "67c: 좌석이 로컬 전량 질문을 미루고 정해진 항목을 다시 돌리지 않는다" \
+  "$(fc67c_in "$fc67c_b1" \
+      'do not ask about it here: its question waits for step 4 of the four steps below' \
+      'Run the other recipes by steps 3 and 4 now.' \
+      'an item this file already gives a grade or `거절` is settled: do not run it or ask about it again')/$(fc67c_in "$(fc67c_item "$fc67c_seat" '2. Check the bound before running anything, as in step 2 above')" \
+      'put off a covered one as step 2 above does, to the same step 4' \
+      'Run the other commands now, except one that needs what the put-off command produces.')/$(fc67c_in "$(fc67c_item "$fc67c_seat" '4. Write `<run dir>/halt/<record file name without .md>.answer.md` with each command')" \
+      'a command this file already gives an exit status or `거절` is settled and is neither run nor asked about again')" "3/2/1"
+check "67c: 네 단계의 첫 단계가 질문을 남기고 넷째 단계가 그것을 먼저 묻는다" \
+  "$(fc67c_in "$(fc67c_item "$fc67c_seat" '1. Run the `좌석 실행` halts as the paragraphs above do')" \
+      'all but the local whole-suite runs a person has to agree to; a record left with one stays unanswered and goes to step 4.')/$(fc67c_in "$(fc67c_item "$fc67c_seat" '4. Only when no such work is left')" \
+      '**A local whole-suite question step 1 put off is asked here first**')" "1/1"
+check "67c: 구현 스킬이 앞서 거절된 항목과 명령을 다시 넘기지 않는다" \
+  "$(fc67c_in "$(grep -F '**A residual recipe this stage cannot run is the seat'"'"'s to run.**' "$fc67c_sk/implement-unattended/SKILL.md")" \
+      '**Leave out of this halt, and of the command halt below, what a person already declined**' \
+      '(`$CC_PIPELINE_RUN_DIR/halt/<segment>#*.answer.md`) marks `거절`' \
+      'with nothing left to list, do not halt')/$(fc67c_in "$(fc67c_item "$fc67c_sk/implement-unattended/SKILL.md" '5. **A `좌석 실행` card is applied before anything else the process does.**')" \
+      'An item or command the attachment marks `거절` is no reason to halt: go on, and process A plans.')" "3/1"
+check "67c: 머지 뒤 재검증이 로컬 전량 레시피를 표시와 상관없이 돌리지 않는다" \
+  "$(fc67c_in "$(grep -F '2. **Re-run the design'"'"'s checks on that commit.**' "$fc67c_sk/review-unattended/SKILL.md")" \
+      "Nor is a recipe or a reproduction step that $fc67c_ls covers, with or without \`실행 주의\`" \
+      'do not look up an earlier consent or refusal, and list it there as `미실행` with the reason')" "2"
 check "67c: 좌석과 대화형 구현이 로컬 전량 동의 선택지를 싣는다" \
   "$(fc67c_lits "$fc67c_sk/autopilot/references/act2-seat.md" '`동의 — 로컬 전량 실행`' '`돌리지 않음 — 전량은 미판정`')/$(fc67c_lits "$fc67c_sk/implement/SKILL.md" '`동의 — 로컬 전량 실행`' '`돌리지 않음 — 전량은 미판정`')" "2/2"
 check "67c: 아침 보고서가 판정하지 않은 전량을 싣는다" \
