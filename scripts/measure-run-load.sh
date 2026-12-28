@@ -29,17 +29,26 @@
 # and a DEBUG trap, which cost CPU of their own, so CPU is read in a second
 # round without them.
 #
-# THE HOUR IS NOT WAITED OUT. Counted events are played as often as the script
-# says. The watcher is read over a window and multiplied to an hour, while its
-# run goes on writing ledger rows at the hour's pace; the event script gives the
-# window's length, and the window, the factor and the heartbeats seen are in the
-# header.
+# A REPEATED EVENT IS SAMPLED. The event script gives how often an event happens
+# in the hour and how many of those are played; the figure of a played call is
+# multiplied by what it stands for. The `샘플` line has both numbers.
+#
+# THE HOUR IS NOT WAITED OUT. The ticks are played back to back and the wait in
+# the queue goes on beside them. The watcher is read over a window and
+# multiplied to an hour, while its run goes on writing ledger rows at the hour's
+# pace; the event script gives the window's length, and the window, the factor
+# and the heartbeats seen are in the header.
+#
+# A CUT CALL IS TAKEN UP AGAIN. Finished rounds are kept under TMPDIR until the
+# table is out, and the same call (tree, event script, tool, --runs, --rounds)
+# within a day plays only the rest. Once the table is out nothing is kept, so
+# the next call measures anew. The `이어받은 회차` line says how many were taken up.
 #
 # NOTHING OF A REAL RUN IS TOUCHED. Every round lives in its own `mktemp -d`
 # root and starts from `env -i`: home, state, config, pace, queue and account
 # directories are all below that root, `gh` answers from a double that knows no
-# network, and `launchctl` and the notifiers are doubles that do nothing. At the
-# end the real state root is searched for the fixture's run ids.
+# network, and `launchctl` and the notifiers are doubles that do nothing. After
+# every round the real state root is searched for the fixture's run ids.
 #
 # The table goes to standard output, progress to standard error. Exit codes:
 # 0 measured, 1 could not measure, 2 usage.
@@ -107,7 +116,7 @@ TOKEN=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-mrl.XXXXXX") || die1 "mktemp 실패"
 WORK=$(cd "$WORK" && pwd -P)
 
-DRIVER_PID=""
+DRIVER_PID="" KEPT=""
 # leftovers — `<pid> <command>` of every process that names the scratch root.
 leftovers() {
   # shellcheck disable=SC2009 # the whole command line is what is searched
@@ -121,6 +130,10 @@ cleanup() {
   fi
   # The scratch root's name is this call's own, so what still names it is too.
   leftovers | while read -r p _; do kill -KILL "$p" 2>/dev/null; done
+  if [ -n "$KEPT" ]; then
+    # Rounds that finished stay for the next call; without any, nothing does.
+    if ls "$KEPT"/*.json >/dev/null 2>&1; then rm -rf "$KEPT/lock"; else rm -rf "$KEPT"; fi
+  fi
   # `CC_MEASURE_RUN_LOAD_KEEP` keeps the scratch root for reading a failure.
   if [ -n "${CC_MEASURE_RUN_LOAD_KEEP:-}" ]; then say "작업 디렉터리를 남깁니다 — $WORK"; else rm -rf "$WORK"; fi
 }
@@ -187,7 +200,7 @@ write_stubs() {
       # shellcheck disable=SC2016
       printf '[ -z "${CC_OBSERVER_PID:-}" ] || CC_SPAWN_LOG="%s/log/daemon.log"\n' "$root"
       # shellcheck disable=SC2016
-      [ "$n" != bash ] || printf 'case "${1:-}" in */successor.sh) CC_SPAWN_LOG="%s/log/scan.log" ;; esac\n' "$root"
+      [ "$n" != bash ] || printf 'case "${1:-}" in */successor.sh) CC_SPAWN_LOG="${CC_MEASURE_SCAN_LOG:-%s/log/scan.log}" ;; esac\n' "$root"
       # shellcheck disable=SC2016
       printf 'echo "$$ exec %s ppid=$PPID$s" >> "$CC_SPAWN_LOG"\nCC_SPAWN_SELF=$$; export CC_SPAWN_SELF CC_SPAWN_LOG\nexec "%s" "$@"\n' "$n" "$cmd"
     } > "$d/$n"
@@ -338,17 +351,66 @@ write_root() {
 }
 
 # ---------------------------------------------------------------------------
+# Taking up a cut call
+# ---------------------------------------------------------------------------
+
+started() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null; }
+
+# what_is_measured — everything the figures follow from.
+what_is_measured() {
+  if [ -n "$REV" ]; then
+    printf 'commit %s\n' "$COMMIT"
+  else
+    (cd "$PLUGIN" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256)
+  fi
+  sha256 < "$SCRIPT"
+  cat "$script_dir/measure-run-load.sh" "$DRIVER" | sha256
+  printf 'runs %s\nrounds %s\n' "$RUNS" "$ROUNDS"
+}
+
+# take_up — sets KEPT to the directory of this very call's finished rounds and
+# brings those less than a day old into the output directory. KEPT stays empty
+# while another live call has the directory: that one then plays every round.
+take_up() {
+  local d pid start
+  d="$(dirname "$WORK")/cc-mrl-kept.$(what_is_measured | sha256 | cut -c1-24)"
+  mkdir -p "$d" || return 0
+  if ! mkdir "$d/lock" 2>/dev/null; then
+    { read -r pid; read -r start; } 2>/dev/null < "$d/lock/owner" || :
+    if [ -z "${pid:-}" ] || [ "$(started "$pid" | xargs)" = "${start:-}" ]; then
+      say "같은 측정이 돌고 있어 이어받지 않습니다 — $d"
+      return 0
+    fi
+    rm -rf "$d/lock"
+    mkdir "$d/lock" 2>/dev/null || return 0
+  fi
+  KEPT=$d
+  printf '%s\n%s\n' "$$" "$(started "$$" | xargs)" > "$d/lock/owner"
+  find "$d" -name '*.json' -type f -mmin +1440 -exec rm -f {} +
+  cp "$d"/*.json "$WORK/out/" 2>/dev/null || :
+}
+
+# ---------------------------------------------------------------------------
 # The rounds
 # ---------------------------------------------------------------------------
 
-LANES=$(awk -F'\t' '$1 == "파견 틱" { print $4 }' "$SCRIPT")
+LANES=$(awk -F'\t' '$1 == "파견 틱" { split($4, a, "/"); print a[1] }' "$SCRIPT")
 [ "$LANES" -ge 1 ] || LANES=1
-DISCARDED=0
 mkdir "$WORK/out"
+
+# no_strays — the fixture's run ids carry this call's token; none may be outside
+# the scratch root.
+no_strays() {
+  local strays
+  strays=$(find "$REAL_STATE" -maxdepth 3 -name "*20000101-$TOKEN*" 2>/dev/null | head -n 5)
+  [ -n "$strays" ] || strays=$(grep -rl "20000101-$TOKEN" "$REAL_STATE/host-queue" "$REAL_STATE/observer" "$REAL_STATE/pace" 2>/dev/null | head -n 5)
+  [ -z "$strays" ] || die1 "실제 상태 루트에 픽스처 런이 남았습니다 — $strays"
+}
 
 # play <runs> <count|cpu> <round> — one round, played once more when discarded.
 play() {
-  local n=$1 mode=$2 r=$3 try root rc acc=$1 left
+  local n=$1 mode=$2 r=$3 try root rc acc=$1 left name="$1.$2.$3.json"
+  if [ -s "$WORK/out/$name" ]; then RESUMED=$((RESUMED + 1)); return 0; fi
   [ "$acc" -ge "$LANES" ] || acc=$LANES
   for try in 1 2; do
     root="$WORK/$n${mode:0:2}$r.$try"
@@ -357,7 +419,7 @@ play() {
     [ "$mode" != count ] || write_stubs "$root"
     env -i "${MEAS_ENV[@]}" "$PY" -I "$DRIVER" drive "root=$root" "plugin=$PLUGIN" "runs=$n" "token=$TOKEN" \
       "mode=$mode" "script=$SCRIPT" "bash=$BASH_BIN" "trace=$([ "$mode.$r" = count.1 ] && echo 1)" \
-      "out=$WORK/out/$n.$mode.$r.json" &
+      "discarded=$((try - 1))" "out=$WORK/out/$name" &
     DRIVER_PID=$!
     wait "$DRIVER_PID"; rc=$?
     DRIVER_PID=""
@@ -368,9 +430,14 @@ play() {
     done
     [ -z "$left" ] || die1 "끝난 회차의 프로세스가 남아 있습니다 — $left"
     [ -n "${CC_MEASURE_RUN_LOAD_KEEP:-}" ] || rm -rf "$root"
+    no_strays
     case "$rc" in
-      0) return 0 ;;
-      3) DISCARDED=$((DISCARDED + 1)) ;;
+      0)
+        # Renamed into place, so that a cut call leaves whole rounds only.
+        [ -z "$KEPT" ] || { cp "$WORK/out/$name" "$KEPT/part" && mv "$KEPT/part" "$KEPT/$name"; } \
+          || say "끝난 회차를 남기지 못했습니다 — $name"
+        return 0 ;;
+      3) ;;
       *) die1 "구동기가 종료 $rc 로 끝났습니다" ;;
     esac
   done
@@ -379,6 +446,8 @@ play() {
 
 load_avg() { uptime | sed 's/.*load average[s]*: *//'; }
 LOAD_START=$(load_avg)
+RESUMED=0
+take_up
 for n in ${RUNS//,/ }; do
   for ((r = 1; r <= ROUNDS; r++)); do
     play "$n" count "$r"
@@ -386,13 +455,9 @@ for n in ${RUNS//,/ }; do
   done
 done
 
-# The fixture's run ids carry this call's token; none may be outside the root.
-strays=$(find "$REAL_STATE" -maxdepth 3 -name "*20000101-$TOKEN*" 2>/dev/null | head -n 5)
-[ -n "$strays" ] || strays=$(grep -rl "20000101-$TOKEN" "$REAL_STATE/host-queue" "$REAL_STATE/observer" "$REAL_STATE/pace" 2>/dev/null | head -n 5)
-[ -z "$strays" ] || die1 "실제 상태 루트에 픽스처 런이 남았습니다 — $strays"
-
 # shellcheck disable=SC2016 # expanded by the measured bash
 "$PY" -I "$DRIVER" report "dir=$WORK/out" "runs=$RUNS" "compare=$COMPARE" "commit=$COMMIT" \
-  "script_sha=$(sha256 < "$SCRIPT")" "rounds=$ROUNDS" "discarded=$DISCARDED" \
+  "script=$SCRIPT" "script_sha=$(sha256 < "$SCRIPT")" "rounds=$ROUNDS" "resumed=$RESUMED" \
   "load_start=$LOAD_START" "load_end=$(load_avg)" \
-  "bash_version=$("$BASH_BIN" -c 'printf %s "$BASH_VERSION"')"
+  "bash_version=$("$BASH_BIN" -c 'printf %s "$BASH_VERSION"')" || die1 "표를 내지 못했습니다"
+[ -z "$KEPT" ] || rm -f "$KEPT"/*.json

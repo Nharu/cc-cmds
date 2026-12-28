@@ -17,6 +17,11 @@ of processes: subshell entries plus external commands, a process that goes on to
 exec another command counted once. A `cpu` round runs without either and reads
 CPU only.
 
+A REPEATED EVENT IS SAMPLED. The script says how often an event happens in the
+hour and how many of those are played. A played call's figure is multiplied by
+what it stands for; what happens once however often the event repeats (a
+refused call, a digest read again, a lane's first tick) is not.
+
 Exit codes of `drive`: 0 measured, 3 the round is to be discarded (the reason is
 on standard error), 1 anything else.
 """
@@ -64,7 +69,17 @@ def options(argv):
 # The event script
 # ---------------------------------------------------------------------------
 
+# How many numbers the argument cell of each event holds, divided by `/`.
+ARGS = {"Bash": 1, "원장 행": 1, "교대": 0, "큐 대기": 1, "흐른 시간": 2, "파견 틱": 2, "센서 틱": 2}
+
+
+def share(total, parts, k):
+    """What falls in part `k` when `total` is spread over `parts`."""
+    return total * (k + 1) // parts - total * k // parts
+
+
 def read_script(path):
+    """{event: (times in an hour, [the numbers of its argument])}."""
     ev = {}
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
@@ -81,15 +96,33 @@ def read_script(path):
                 raise ValueError("사건이 두 번 나옵니다 — %s" % name)
             if not re.match(r"^[0-9]+(\.[0-9]+)?$" if name == "큐 대기" else r"^[0-9]+$", count):
                 raise ValueError("%d번째 줄의 횟수를 읽을 수 없습니다 — %s" % (n, count))
-            ev[name] = (float(count) if name == "큐 대기" else int(count), arg)
+            numbers = [] if arg == "-" else arg.split("/")
+            if len(numbers) != ARGS[name] or not all(re.match(r"^[0-9]+$", x) for x in numbers):
+                raise ValueError("%d번째 줄의 인자를 읽을 수 없습니다 — %s" % (n, arg))
+            ev[name] = (float(count) if name == "큐 대기" else int(count), [int(x) for x in numbers])
     missing = [k for k in EVENTS if k not in ev]
     if missing:
         raise ValueError("빠진 사건이 있습니다 — %s" % ", ".join(missing))
-    laps, _, interval = ev["흐른 시간"][1].partition("/")
-    numbers = [ev["원장 행"][1], ev["큐 대기"][1], ev["파견 틱"][1], ev["센서 틱"][1], laps, interval]
-    if not all(re.match(r"^[0-9]+$", x) for x in numbers) or int(laps) < 1 or int(interval) < 1:
-        raise ValueError("인자를 읽을 수 없습니다 — %s" % ", ".join(numbers))
+    if min(ev["흐른 시간"][1]) < 1:
+        raise ValueError("흐른 시간의 인자는 1 이상입니다")
+    for name in ("Bash", "파견 틱", "센서 틱"):
+        count, played = ev[name][0], ev[name][1][-1]
+        if played > count or (count and not played):
+            raise ValueError("%s 의 샘플 수가 횟수와 맞지 않습니다 — %d/%d" % (name, played, count))
+        # The first tick stands for itself alone, so the rest need one of their own.
+        if name != "Bash" and played == 1 < count:
+            raise ValueError("%s 은 첫 틱 말고도 하나 이상 불러야 합니다 — %d/%d" % (name, played, count))
+    count, (played,) = ev["Bash"]
+    parts = max(1, ev["교대"][0])
+    if any(share(count, parts, k) and not share(played, parts, k) for k in range(parts)):
+        raise ValueError("Bash 샘플이 교대로 나뉜 구간마다 하나씩 돌아가지 않습니다 — %d/%d" % (played, count))
     return ev
+
+
+def sample_line(ev):
+    """How many calls of each sampled event were played, out of how many."""
+    return " · ".join("%s %d/%d" % (title, ev[name][1][-1], ev[name][0]) for name, title in (
+        ("Bash", "런마다 Bash"), ("파견 틱", "레인마다 파견 틱"), ("센서 틱", "센서 틱")))
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +249,7 @@ class Round:
         self.bash = o["bash"]
         self.trace = o.get("trace") == "1"
         self.ev = read_script(o["script"])
-        self.lanes = max(1, int(self.ev["파견 틱"][1]))
+        self.lanes = max(1, self.ev["파견 틱"][1][0])
         self.lock = threading.Lock()
         self.seq = 0
         self.live = {}
@@ -262,8 +295,10 @@ class Round:
             base = "%s/log/%s.%05d" % (self.root, axis, self.seq)
             c = {"axis": axis, "log": base + ".log", "out": base + ".out", "err": base + ".err"}
             e = dict(env, CC_SPAWN_LOG=c["log"])
-            if axis == "dispatch" and not self.count:
-                e["CC_MEASURE_TIMES"] = base + ".times"
+            if axis == "dispatch":
+                # The tick's follow-up scan is told apart from the tick itself.
+                c["scan"] = base + ".scan"
+                e["CC_MEASURE_SCAN_LOG" if self.count else "CC_MEASURE_TIMES"] = c["scan"]
             open(c["log"], "w").close()
             with open(c["out"], "wb") as so, open(c["err"], "wb") as se, \
                     open(stdin or os.devnull, "rb") as si:
@@ -315,8 +350,11 @@ class Round:
         r["H"][who] = m[-1]
         return c
 
-    def gate(self, r, axis, who, verb, middle, tail):
-        """One gate call with the digest of `who`, read again when it was stale."""
+    def gate(self, r, axis, who, verb, middle, tail, weight=1.0):
+        """One gate call with the digest of `who`, read again when it was stale.
+
+        Only the call that passes stands for `weight` calls: how often a digest
+        goes stale follows the ledger's other writers, not this event."""
         for _ in range(4):
             if who not in r["H"]:
                 self.snapshot(r, who, axis="seat" if axis == "seat" else "snapshot")
@@ -330,6 +368,7 @@ class Round:
                 continue
             if rc != 0:
                 raise self.fail("런 %d 의 %s" % (r["i"], axis), rc, c)
+            c["weight"] = weight
             self.keep_digest(r, who, c)
             return
         raise Discard("런 %d 의 %s 다이제스트가 거듭 낡았습니다" % (r["i"], axis))
@@ -345,7 +384,7 @@ class Round:
         if not named or not os.path.isfile(r["copy"] + "/orchestrator/gate.sh") \
                 or os.path.realpath(named[0]) != os.path.realpath(r["copy"]):
             raise Discard("런 %d 의 첫 게이트 호출이 플러그인 사본을 남기지 않았습니다" % r["i"])
-        fill(r["ledger"], r["id"], int(self.ev["원장 행"][1]))
+        fill(r["ledger"], r["id"], self.ev["원장 행"][1][0])
         r["H"] = {}
         p, _ = self.spawn("seat", ["/bin/sleep", "86400"], {}, "/")
         for name, v in (("pid", str(p.pid)), ("start", self.live[p.pid] + "\n")):
@@ -358,8 +397,8 @@ class Round:
         return (ledger_count(r["ledger"], "결정=act", "kind=segment"),
                 ledger_count(r["ledger"], "`교대 기동`"))
 
-    def bash_event(self, r, hook="hook", entry="exec"):
-        gate =r["copy"] + "/orchestrator/gate.sh"
+    def bash_event(self, r, hook="hook", entry="exec", weight=1.0):
+        gate = r["copy"] + "/orchestrator/gate.sh"
         payload = "%s/tmp/payload.%d" % (self.root, r["i"])
         with open(payload, "w", encoding="utf-8") as f:
             json.dump({"tool_name": "Bash", "tool_use_id": "measure", "cwd": r["wt"],
@@ -367,14 +406,14 @@ class Round:
                                       % (gate, r["manifest"])}}, f)
         rc, c = self.call(hook, ["bash", r["copy"] + "/hooks/gate-pretool.sh", "--run-dir", r["dir"],
                                    "--gate", gate, "--ledger", r["ledger"], "--grant", r["grant"],
-                                   "--manifest", r["manifest"]], r["stage"], r["wt"], payload)
+                                   "--manifest", r["manifest"]], r["stage"], r["wt"], payload, weight)
         if rc != 0 or '"allow"' not in self.text(c["out"]):
             raise self.fail("런 %d 의 훅" % r["i"], rc, c)
         self.gate(r, entry, "stage", "exec",
-                  ["--segment", "S1", "--cutpoint", "커밋", "--surface", "읽기"], ["true"])
+                  ["--segment", "S1", "--cutpoint", "커밋", "--surface", "읽기"], ["true"], weight)
 
     def play_run(self, r):
-        shifts, acts, bashes = self.ev["교대"][0], self.ev["원장 행"][0], self.ev["Bash"][0]
+        shifts, acts, (bashes, (played,)) = self.ev["교대"][0], self.ev["원장 행"][0], self.ev["Bash"]
         part = max(1, shifts)
         for k in range(part):
             if shifts:
@@ -382,12 +421,12 @@ class Round:
                 self.gate(r, "shift", "router", "act",
                           ["--kind", "router-shift", "--cutpoint", "커밋", "--surface", "워크트리쓰기"],
                           ["상한", "-p", "/cc-cmds:autopilot-router-shift " + r["manifest"]])
-            for _ in range(acts * (k + 1) // part - acts * k // part):
+            for _ in range(share(acts, part, k)):
                 self.gate(r, "act", "router", "act",
                           ["--kind", "segment", "--segment", "S1", "--cutpoint", "커밋", "--surface", "읽기"],
                           ["워크트리=" + r["wt"], "상태=실행중", "선행=없음"])
-            for _ in range(bashes * (k + 1) // part - bashes * k // part):
-                self.bash_event(r)
+            for _ in range(share(played, part, k)):
+                self.bash_event(r, weight=bashes / played)
 
     def each_run(self, fn):
         """fn(run) in one thread per run, all at once; the first refusal wins."""
@@ -466,30 +505,36 @@ class Round:
                     pass
 
     def play_host(self):
-        per_lane, every = self.ev["파견 틱"][0], int(self.ev["센서 틱"][1])
-        ticks = [(k * every, "sensor", "") for k in range(self.ev["센서 틱"][0])]
+        """The ticks from the hour's start on, without a gap: a sample taken
+        here and there would find every cache out of date. The first tick finds
+        them empty, so it stands for itself alone."""
+        per_lane, (_, played) = self.ev["파견 틱"]
+        sensors, (every, seen) = self.ev["센서 틱"]
+        ticks = [(k * every, "sensor", "", (sensors - 1) / (seen - 1) if k else 1.0) for k in range(seen)]
         for lane in range(self.lanes):
-            for k in range(per_lane):
+            for k in range(played):
                 gap = HOUR / per_lane
-                ticks.append((k * gap + lane * gap / self.lanes, "dispatch", "a%d" % (lane + 1)))
+                ticks.append((k * gap + lane * gap / self.lanes, "dispatch", "a%d" % (lane + 1),
+                              (per_lane - 1) / (played - 1) if k else 1.0))
         ticks.sort()
         at, real = 0.0, time.time()
         fleet = self.plugin + "/orchestrator/fleet.sh"
-        for due, verb, lane in ticks:
+        for due, verb, lane, weight in ticks:
             gap = int(due - at - (time.time() - real))
             if gap > 0:
                 self.age_state(gap)
             at, real = due, time.time()
             self.write_usage()
             rc, c = self.call("dispatch", ["bash", fleet, verb] + ([lane] if lane else []),
-                              self.env, self.root + "/home")
+                              self.env, self.root + "/home", weight=weight)
+            c["what"] = " ".join(x for x in (verb, lane) if x)
             if rc != 0:
                 raise self.fail("fleet.sh %s %s" % (verb, lane), rc, c)
 
     # -- the queue -----------------------------------------------------------
 
     def play_wait(self):
-        times, secs = self.ev["큐 대기"][0], int(self.ev["큐 대기"][1])
+        times, (secs,) = self.ev["큐 대기"]
         if not times:
             return
         hostq = self.plugin + "/hostq/hostq.sh"
@@ -523,6 +568,25 @@ class Round:
         if gone != [0]:
             raise Discard("앞 리스를 놓지 못했습니다")
 
+    def play_shared(self):
+        """The host's ticks, with the wait in the queue going on beside them.
+
+        A wait is mostly elapsed time, and every call keeps a log and a CPU
+        figure of its own, so neither is in the other's."""
+        bad = []
+
+        def wait():
+            try:
+                self.play_wait()
+            except Exception as e:  # noqa: BLE001 — every failure ends the round
+                bad.append(e if isinstance(e, Discard) else Discard("%s: %s" % (type(e).__name__, e)))
+        t = threading.Thread(target=wait, daemon=True)
+        t.start()
+        self.play_host()
+        t.join()
+        if bad:
+            raise bad[0]
+
     # -- elapsed time --------------------------------------------------------
 
     def observer(self, r, verb):
@@ -548,7 +612,7 @@ class Round:
             return None
 
     def play_time(self):
-        laps, interval = (int(x) for x in self.ev["흐른 시간"][1].split("/"))
+        laps, interval = self.ev["흐른 시간"][1]
         # What an earlier event left running is not part of this window.
         self.observer(self.runs[0], "stop")
         for r in self.runs:
@@ -708,21 +772,27 @@ class Round:
             self.kill(p)
 
     def add_up(self):
+        """Every call into its axis; what each one was goes to `played`."""
+        self.played = []
         for c in self.calls:
             if c["axis"] in ("seat", "watch") or "weight" not in c:
                 continue
-            w = c["weight"]
+            w, scan = c["weight"], 0.0
             if self.count:
                 lines = read_lines(c["log"])
-                v = tally(lines)[0] * w
+                v = tally(lines)[0]
                 self.late.update((c["log"], x.split()[0]) for x in lines[c["size"]:] if x.split())
+                if "scan" in c:
+                    scan = tally(read_lines(c["scan"]))[0]
             else:
-                v = c["cpu"] * w
-                if c["axis"] == "dispatch":
-                    scan = self.scan_times(c["log"][:-4] + ".times")
-                    self.cost["scan"] += scan
+                v = c["cpu"]
+                if "scan" in c:
+                    scan = self.scan_times(c["scan"])
                     v = max(0.0, v - scan)
-            self.cost[c["axis"]] += v
+            self.cost[c["axis"]] += v * w
+            self.cost["scan"] += scan * w
+            self.played.append({"axis": c["axis"], "what": c.get("what", ""), "weight": w,
+                                "value": v, "scan": scan})
             if c.get("copy"):
                 self.copy_cost += v
         if self.count:
@@ -772,8 +842,7 @@ class Round:
     def play(self):
         self.each_run(self.open_run)
         self.each_run(self.play_run)
-        self.play_host()
-        self.play_wait()
+        self.play_shared()
         done = self.finished_runs()
         if done != self.n:
             raise Discard("대본을 끝까지 마친 런이 %d개로 %d개와 다릅니다" % (done, self.n))
@@ -783,7 +852,8 @@ class Round:
         if misses:
             say("응답이 없는 gh 호출 %d번" % misses)
         return {"runs": self.n, "cost": self.cost, "copy": self.copy_cost, "late": len(self.late),
-                "window": self.window, "beats": self.beats, "load": self.load_path() if self.trace else ""}
+                "window": self.window, "beats": self.beats, "load": self.load_path() if self.trace else "",
+                "played": self.played}
 
 
 def drive(argv):
@@ -803,6 +873,7 @@ def drive(argv):
         return 3
     finally:
         r.close()
+    res["discarded"] = int(o["discarded"])
     with open(o["out"], "w") as f:
         json.dump(res, f)
     return 0
@@ -838,7 +909,7 @@ def report(argv):
     old = None
     if o.get("compare"):
         old = read_result(o["compare"])[1]
-    table, windows, copies, late, load = [], [], [], [], ""
+    table, windows, copies, late, load, discarded = [], [], [], [], "", 0
     for n in o["runs"].split(","):
         got = {}
         for mode in ("count", "cpu"):
@@ -847,6 +918,7 @@ def report(argv):
                 with open(p) as f:
                     got[mode].append(json.load(f))
         load = load or "".join(x["load"] for x in got["count"][:1])
+        discarded += sum(x["discarded"] for m in got for x in got[m])
         med = {m: {a: statistics.median(x["cost"][a] for x in got[m]) for a, _ in AXES} for m in got}
         rows = [(name, med["count"][a], med["cpu"][a]) for a, name in AXES]
         rows.append(("합계", sum(x[1] for x in rows), sum(x[2] for x in rows)))
@@ -868,7 +940,9 @@ def report(argv):
     print("# 커밋\t" + o["commit"])
     print("# 대본 sha256\t" + o["script_sha"])
     print("# 회차 수\t" + o["rounds"])
-    print("# 버린 회차\t" + o["discarded"])
+    print("# 버린 회차\t%d" % discarded)
+    print("# 이어받은 회차\t" + o["resumed"])
+    print("# 샘플\t" + sample_line(read_script(o["script"])))
     print("# 로드 평균\t시작 %s · 끝 %s" % (o["load_start"], o["load_end"]))
     print("# bash 버전\t" + o["bash_version"])
     print("# 적재 경로\t" + load)
