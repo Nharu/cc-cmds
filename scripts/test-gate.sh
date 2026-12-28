@@ -20222,6 +20222,65 @@ unset vn15_r vn15_b vn15_long vn15_m vn15_acct vn15_side
 rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
+# 15vc. The visual publish stage reads only the comments sent to Claude
+# --- section: 15vc | group: base | covers: - | anchors: 15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다, 15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다 ---
+#
+# The unattended publish stage cannot see a canvas comment that was not sent to
+# Claude. So the form a person answers must say so wherever an answer has the
+# comments read, and an earlier canvas that gave no comment must be recorded as
+# having none SENT, with a marker that lets the next revision read it again.
+# ---------------------------------------------------------------------------
+VC15=$(mktemp -d "$WORK/vc15.XXXXXX")
+vc15_note='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다. 보내지 않은 코멘트는 읽지 못하므로, 답하기 전에 Claude 에게 보내거나 고칠 내용을 메모에 적습니다'
+vc15_form() {  # vc15_form <step> <options> [extra line] — the form of a publish stage record, as the seat asks it
+  { printf '<!-- cc-pipeline-halt v1; writer=stage; reader=orchestrator; stage=S2P#1; run=R15VC -->\n'
+    printf '**중단 시각**: 2026-11-04T00:00:00Z\n**스킬**: visual-publish-unattended\n**스텝**: %s\n' "$1"
+    printf '**분류**: gate-unanswerable\n**질문 문면**: 캔버스를 승인할까요?\n'
+    [ -z "${3:-}" ] || printf '%s\n' "$3"
+    printf '**선택지**:\n%s\n**추천**: (없음) — 사람만 판정한다\n' "$2"
+    printf '**하네스 오류**: (없음)\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$VC15/S2P#1.md"
+  bash "$CC_ORCH/halt-question.sh" form --record "$VC15/S2P#1.md" 2>/dev/null || true
+}
+vc15_ends() {  # vc15_ends — of the form on stdin, `<수정 요청 options>/<those whose description ends with the sentence>`
+  jq -r --arg n "$vc15_note" \
+    '[.questions[].options[] | select(.label == "수정 요청") | .description | endswith($n)] | "\(length)/\(map(select(.)) | length)"'
+}
+vc15_opts='- `승인` — 그대로 받아들입니다
+- `수정 요청` — 요청한 곳만 고칩니다
+- `거부` — 멈춥니다'
+check "15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '시각-판정' "$vc15_opts" '**대상 화면**: home' | vc15_ends)" "1/1"
+check "15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '시각-판정' '- `화면별 판정` — 화면마다 답합니다' '**대상 화면**: home, list' | vc15_ends)" "2/2"
+check "15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '디자인-시스템-판정' "$vc15_opts" | vc15_ends)" "1/1"
+# The progress line's grammar and the sub-step that writes it.
+vc15_skill="$repo_root/plugins/cc-cmds/skills/visual-publish-unattended/SKILL.md"
+vc15_n=$({ grep -cF '코멘트 <n>건|보낸 것 없음|못 읽음 ·' "$vc15_skill" || true; })
+vc15_s=$({ grep -F 'read the earlier canvas** — a screen line' "$vc15_skill" || true; } | { grep -cF '`· 코멘트 보낸 것 없음`' || true; })
+vc15_o=$({ grep -cE '코멘트 없음|코멘트 <n>건\|없음' "$vc15_skill" || true; })
+check "15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다" \
+  "$vc15_n/$vc15_s/$vc15_o" "1/1/0"
+# The close of a person's move keeps the marker of a screen with none sent.
+mkdir -p "$VC15/repo/docs/visual-account" "$VC15/repo/docs/visual-move"
+( cd "$VC15/repo" && git init -q )
+printf '# 설계\n' > "$VC15/repo/docs/d.md"
+printf '%s\n' '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=docs/d.md -->' \
+  '**계정**: new@example.com' '**출처**: 지정 · 2026-11-04T00:00:00Z' '**이동**: 대기 · 이전 old@example.com' > "$VC15/repo/docs/visual-account/docs-d.md"
+printf '%s\n' '<!-- cc-visual-migration v1 -->' \
+  '- home · 이전 https://claude.ai/design/p/a · 이전 sha256 aa · 새 https://claude.ai/design/p/b · 코멘트 보낸 것 없음 · 직접 편집 없음' \
+  '**완료**: 예' > "$VC15/repo/docs/visual-move/docs-d.md"
+env -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_RUN_DIR -u CC_PIPELINE_GATE -u CC_PIPELINE_MANIFEST -u CC_PIPELINE_VISUAL_PUBLISH \
+  XDG_CONFIG_HOME="$VC15/cfg" XDG_STATE_HOME="$VC15/state" \
+  bash "$CC_ORCH/visual-config.sh" moved "$VC15/repo/docs/d.md" >/dev/null 2>&1 && vc15_rc=0 || vc15_rc=$?
+check "15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다" \
+  "$vc15_rc/$({ grep -cF '· 코멘트 보낸 것 없음' "$VC15/repo/docs/visual-move/docs-d.못읽음.home.txt" 2>/dev/null || true; })" "0/1"
+unset -f vc15_form vc15_ends
+unset vc15_note vc15_opts vc15_skill vc15_n vc15_s vc15_o vc15_rc
+rm -rf "$VC15"
+
+# ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
 # --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
