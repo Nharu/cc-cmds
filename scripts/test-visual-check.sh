@@ -1655,7 +1655,7 @@ st_ans r1 'S2P#1.md' '화면별 판정' '## 화면 판정
 st_go r1; st_is "화면별 판정에서는 수정 요청을 받은 화면만 적는다" "까닭 런 r1 의 기록 S2P#1.md 이 화면 list ${LOST}"
 printf '\n### 이어받은 수정 요청\n- list · 런 r1 · S2P#1.md · 간격을 넓힌다\n' >> "$RSC"
 st_go r1; st_not "블록에 이미 있는 요청은 빠졌다고 하지 않는다" '까닭'
-st_ans r1 'S2P#1.md' '옛 코멘트 없이 수정' '머리를 줄인다'
+st_ans r1 'S2P#1.md' '옛 코멘트 없이 수정' '간격을 넓힌다'
 st_go r1; st_is "블록에 없는 화면의 요청만 적는다" "까닭 런 r1 의 기록 S2P#1.md 이 화면 home ${LOST}"
 st_sidecar 발행됨
 st_tab - - '수정 요청'; st_reqs "대조할 값이 없는 요청은 서고 첨부가 없으면 첨부 없음" "요청 home · 런 r1 · S2P#1.md · 첨부 없음

@@ -70,7 +70,7 @@ The `output-present` case is read from the first line the reuse helper prints. A
 
 `묻지 않고 다시 생성` goes on as a first attempt from Step 2: no person's approval stands on those screens, so there is nothing to ask. Before the sidecar is overwritten, keep for the terminal message the approval lines about to disappear, every screen's URL and the output of `approval-standing` (Step 5). A turn answering `재사용으로 진행` never regenerates this way (`## Resumed turns`, item 3).
 
-**What the two cases' records say.** `**관측 상세**` carries, beside its other pieces, every line `approval-standing` printed, verbatim. `**질문 문면**` carries the `바뀐 줄 …` lines `reuse` printed and the one sentence of this table that fits the verdict, `<id>` in `앞 런 <id>` the run id of the `근거` line, the screen ids those of the `화면` line and `<까닭>` the `까닭` line's text; a `검토 통과` sidecar has no verdict and no such sentence.
+**What the two cases' records say.** `**관측 상세**` carries, beside its other pieces, every line `approval-standing` printed, verbatim. `**질문 문면**` carries the `바뀐 줄 …` lines `reuse` printed and the one sentence of this table that fits the verdict, `<id>` in `앞 런 <id>` the run id of the `근거` line, the screen ids those of the `화면` line and `<까닭>` the `까닭` line's text without the reasons that say 「수정 요청은 이어받지 못했다」, which do not explain the verdict and follow the sentence as one of their own; a `검토 통과` sidecar has no verdict and no such sentence.
 
 | 판정 | 문장 |
 | --- | --- |

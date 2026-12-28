@@ -2971,7 +2971,8 @@ request_items() {
 }
 
 # request_carried <screen> <run id> <record file> — the sidecar's `### 이어받은 수정 요청`
-# block already holds a line of that screen from that record.
+# block already holds a line of that screen from that record. The text is not
+# compared: a line the block never takes would be named again at every call.
 request_carried() {
   RC_HEAD="- $1 · 런 $2 · $3 · " LC_ALL=C awk '
     /^##/ { on = ($0 ~ /^### 이어받은 수정 요청[ \t\r]*$/); next }
