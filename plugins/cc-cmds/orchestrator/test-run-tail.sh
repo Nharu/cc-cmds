@@ -479,6 +479,16 @@ check "형제 런의 고정 사본 안 룰 파일도 거부" \
   "$(hook_decide_rr "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/rules/x.rule")" "deny"
 check "형제 런의 핀도 거부" \
   "$(hook_decide_rr "$RR/cc-cmds/run/victim/plugin-pin")" "deny"
+# 런이 새 버전으로 옮겨 가면 실행되는 코드는 세대 사본이고, 어느 사본을 실행할지와
+# 이동이 끝났는지는 그 옆의 기록이 정한다. 하나라도 스테이지가 쓸 수 있으면 스테이지가
+# 자기 런을 강제하는 코드를 고르거나 끊긴 설정을 이동의 흔적으로 꾸밀 수 있다.
+rr_moved=""
+for rr_f in plugin.g2/cc-cmds/orchestrator/gate.sh plugin.g2/landing-failed plugin-generation \
+            settings-generation settings-journal repin.live repin.failures repin.asked repin.state; do
+  rr_d=$(hook_decide_rr "$MYRUN/$rr_f")
+  [ "$rr_d" = deny ] || rr_moved="$rr_moved$rr_f=$rr_d "
+done
+check "자기 런의 세대 사본과 이동 기록은 모두 거부" "$rr_moved" ""
 # 아직 열리지 않은 런. 글롭도 아이노드도 없는 자리이고, 그 창이야말로 이 결정이
 # 덮겠다고 선언한 것이다 — 열리지 않은 런에 기록을 심어 두면 그 런의 초기화가
 # 그것을 보존한 채 시작한다.
@@ -537,6 +547,13 @@ rr_guard() {
 }
 rr_guard 워크트리쓰기 cp x "$MYRUN/plugin/cc-cmds/orchestrator/gate.sh"
 check "배시 가드: 자기 런의 고정 사본 쓰기는 rc 3" "$rr_guard_rc" "3"
+rr_moved=""
+for rr_f in plugin.g2/cc-cmds/orchestrator/gate.sh plugin.g2/landing-failed plugin-generation \
+            settings-generation settings-journal repin.live repin.failures repin.asked repin.state; do
+  rr_guard 워크트리쓰기 cp x "$MYRUN/$rr_f"
+  [ "$rr_guard_rc" = 3 ] || rr_moved="$rr_moved$rr_f=$rr_guard_rc "
+done
+check "배시 가드: 자기 런의 세대 사본과 이동 기록 쓰기도 모두 rc 3" "$rr_moved" ""
 rr_guard 워크트리쓰기 cp x "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/gate.sh"
 check "배시 가드: 형제 런의 고정 사본 쓰기도 rc 3" "$rr_guard_rc" "3"
 case "$rr_guard_msg" in
@@ -682,7 +699,19 @@ rr_guard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init
 check "배시 가드: 고정 런 사본의 스크립트를 argv0 로 직접 실행하면 rc 0" "$rr_guard_rc" "0"
 rr_guard 워크트리쓰기 cp x "$PRUN/plugin/cc-cmds/orchestrator/gate.sh"
 check "배시 가드: 같은 사본을 쓰기 피연산자로 지명하면 rc 3" "$rr_guard_rc" "3"
-unset RR_G_RUN RR_G_GATEDIR
+# 옮겨 간 런의 게이트는 2세대 사본에서 돌지만, 이동 전에 뜬 스테이지는 첫 사본의 경로를
+# 그대로 부른다. 그 실행은 두 가드가 모두 통과시키고, 그 경로에 쓰는 것은 계속 막는다.
+mkdir -p "$PRUN/plugin.g2/cc-cmds/orchestrator"
+RR_G_GATEDIR="$PRUN/plugin.g2/cc-cmds/orchestrator"
+RR_P_RUNDIR="$PRUN"; RR_P_GATEDIR="$RR_G_GATEDIR"
+rr_guard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" review-x
+rr_pguard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" review-x
+check "두 가드: 2세대에서 도는 게이트도 1세대 사본의 직접 실행을 통과시킨다" "$rr_guard_rc|$rr_pguard_rc" "0|0"
+rr_guard 워크트리쓰기 cp x "$PRUN/plugin/cc-cmds/orchestrator/gate.sh"
+check "배시 가드: 2세대에서 도는 게이트도 1세대 사본 쓰기는 rc 3" "$rr_guard_rc" "3"
+rr_pguard 트리밖쓰기 "$PRUN/plugin.g2/cc-cmds/hooks/x.sh" review-x
+check "설치본 가드: 세대 사본에서 orchestrator 밖의 실행은 면제되지 않는다 (rc 3)" "$rr_pguard_rc" "3"
+unset RR_G_RUN RR_G_GATEDIR RR_P_RUNDIR RR_P_GATEDIR
 rr_pguard 트리밖쓰기 bash "$RRP_INST/orchestrator/cc-team-witness-init.sh" review-x
 check "설치본 가드: 인터프리터로 감싼 실행은 면제되지 않는다 (rc 3)" "$rr_pguard_rc" "3"
 rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-init.sh" "$RRP_INST/orchestrator/gate.sh"

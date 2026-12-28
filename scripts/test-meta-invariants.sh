@@ -34,7 +34,11 @@
 # (6e-7) adds the fixed sentences of the writers and readers of the
 # approval and of the reflection's ends, the sentences of each router copy's
 # reflection paragraph, and that
-# paragraph's identity across the two copies. Every other assertion here is one
+# paragraph's identity across the two copies. The read rule block (6e-5c) adds
+# seven: two for each review skill and one for the identity of the paragraph
+# across the three. The first-copy reader block
+# (6e-9) adds three: that the scan finds the sites at all, that every site is
+# listed, and that a fixture with unlisted sites is caught. Every other assertion here is one
 # a source suite used to make.
 #
 # Usage: bash scripts/test-meta-invariants.sh
@@ -960,6 +964,84 @@ for lit in \
   fi
 done
 VP_SKILL="$PLUGIN_ROOT/skills/visual-publish-unattended/SKILL.md"
+# Whether the generation stage halts before it overwrites a sidecar is a table
+# from the approval verdict to an act, and the person reads one fixed sentence
+# per verdict. The verdict names are the ones the helper prints.
+VC_SH="$PLUGIN_ROOT/orchestrator/visual-check.sh"
+while IFS= read -r lit; do
+  [ -n "$lit" ] || continue
+  if grep -qF -- "$lit" "$VU_SKILL"; then
+    ok "visual-unattended 문면이 승인 판정에 따른 처분을 고정한다 — 「${lit}」"
+  else
+    bad "visual-unattended 문면의 승인 판정 처분" "「${lit}」가 없다"
+  fi
+done <<'EOF'
+| `검토 통과` | 부르지 않음 | `재고정 가능` — 두 답 | 묻지 않고 다시 생성 |
+| `발행됨` | `승인 있음`·`이월 승인`·`승인 보류`·`모름` | `재고정 가능` — 두 답 | `다시 생성만` — 한 답 |
+| `발행됨` | `승인 무효`·`승인 없음` | 묻지 않고 다시 생성 | 묻지 않고 다시 생성 |
+| `승인 있음` | 화면 <id> 의 승인이 사이드카에 있습니다. `재사용으로 진행` 을 골라도 이 런의 답으로 세운 승인이 아니면 발행 단계가 그 화면을 다시 묻습니다. `다시 생성` 을 고르면 그 승인은 사라집니다. |
+| `이월 승인` | 앞 런 <id> 에서 화면 <id> 을 승인한 답이 있습니다. `재사용으로 진행` 을 고르면 발행 단계가 그 승인을 이어받아 캔버스와 다시 대조하고, 이어받지 못하면 다시 묻습니다. `다시 생성` 을 고르면 그 승인은 쓰이지 않습니다. |
+| `승인 보류` | 화면 <id> 은 승인됐고 설계 문서 반영이 남아 있습니다. `재사용으로 진행` 을 골라도 이 런의 답으로 세운 승인이 아니면 발행 단계가 그 화면을 다시 묻습니다. `다시 생성` 을 고르면 그 승인은 사라집니다. |
+| `모름` | 앞 런의 승인 여부를 읽지 못했습니다 — <까닭>. 승인이 있었다면 `다시 생성` 으로 그 승인을 잃습니다. |
+When it does not exit 0, read the verdict as `모름`
+이며, `reuse` 의 첫 줄이 `재사용 불가 — 디자인 시스템 sha256 이 다르다` 다 | 없음
+and the first line of `reuse` begins `재사용 불가 — 디자인 시스템 sha256 이 다르다`, the person's approval of the new palette
+The first: the first line of `reuse` begins `재사용 불가 — 디자인 시스템 sha256 이 다르다` while
+do not regenerate: the person chose to reuse these screens
+EOF
+for v in '승인 있음' '이월 승인' '승인 보류' '모름' '승인 무효' '승인 없음'; do
+  if grep -qE "(verdict=|판정 )'?${v}" "$VC_SH" && grep -qF -- "\`${v}\`" "$VU_SKILL"; then
+    ok "판정 이름 「${v}」 이 visual-check.sh 와 visual-unattended 에서 같다"
+  else
+    bad "판정 이름 「${v}」" "visual-check.sh 나 visual-unattended 한쪽에 없다"
+  fi
+done
+for old in '사유가 `재사용 불가 — 디자인 시스템 sha256 이 다르다` 뿐이다' 'whose only reuse failure is the design system digest' 'every other reason is `다시 생성만`'; do
+  if grep -qF -- "$old" "$VU_SKILL"; then
+    bad "visual-unattended 문면의 옛 문장" "「${old}」가 남았다"
+  else
+    ok "visual-unattended 문면에 옛 문장 「${old}」가 없다"
+  fi
+done
+# The block of earlier revision requests is written by two stages and read by
+# the authors, the reviewers and the person, so its name and the rules for what
+# goes into it are the same in the two skills and the two references.
+for f in "$VU_SKILL" "$VP_SKILL" "$PLUGIN_ROOT/skills/visual/references/sidecar.md" "$PLUGIN_ROOT/skills/visual/references/contract.md"; do
+  if grep -qF -- '### 이어받은 수정 요청' "$f"; then
+    ok "${f#"$PLUGIN_ROOT/skills/"} 가 요청 블록 이름을 쓴다"
+  else
+    bad "${f#"$PLUGIN_ROOT/skills/"} 의 요청 블록 이름" "「### 이어받은 수정 요청」이 없다"
+  fi
+done
+while IFS='|' read -r file lit; do
+  [ -n "$file" ] || continue
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/$file"; then
+    ok "${file} 가 이어받은 수정 요청의 규칙을 싣는다 — 「${lit}」"
+  else
+    bad "${file} 의 이어받은 수정 요청 규칙" "「${lit}」가 없다"
+  fi
+done <<'EOF'
+visual-unattended/SKILL.md|- `검토 통과` → do not call `approval-standing`; take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte.
+visual-unattended/SKILL.md|- `발행됨` → take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte first, then the `요청 ` lines `approval-standing` prints
+visual-unattended/SKILL.md|a line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block
+visual-unattended/SKILL.md|「이 캔버스의 코멘트와 직접 편집은 옮기지 못했습니다」
+visual-unattended/SKILL.md|A reason in the `까닭` line that says 「수정 요청은 이어받지 못했다」 names requests the helper printed no `요청 ` line for
+visual-publish-unattended/SKILL.md|A reason in the helper's `까닭` line that says 「수정 요청은 이어받지 못했다」 names requests it printed no `요청 ` line for
+visual-publish-unattended/SKILL.md|**Requests carried into a regeneration.** Row 4 makes the screens again from the start
+visual-publish-unattended/SKILL.md|A line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block
+visual-publish-unattended/SKILL.md|replace the block — in the same write that removes the approval lines — with the collected lines
+visual-publish-unattended/SKILL.md|quotes its lines of the batch's screens, screen by screen
+visual/references/sidecar.md|문면이 `첨부 없음` 이나 `읽지 못함` 인 줄과 새 화면 목록에 없는 화면의 줄은 싣지 않는다.
+visual/references/sidecar.md|그 밖의 자리에서 사이드카를 통째로 새로 쓰면, 대화형 `visual` 을 포함해 이 블록을 바이트 그대로 옮긴다.
+visual/references/contract.md|`### 이어받은 수정 요청` 의 줄이 화면에 이행되지 않았으면 `주요`. 같은 화면의 아래 줄이 뒤집은 줄은 뺀다.
+visual/references/contract.md|이 항목은 검토 입력으로 그 블록(`sidecar.md` §2)을 받은 때만 적용한다.
+EOF
+# The two skills find a request that was left out by this text of the helper.
+if grep -qF -- '수정 요청은 이어받지 못했다' "$VC_SH"; then
+  ok "visual-check.sh 가 두 스킬이 찾는 「수정 요청은 이어받지 못했다」를 낸다"
+else
+  bad "visual-check.sh 의 이어받지 못한 요청 문면" "「수정 요청은 이어받지 못했다」가 없다"
+fi
 if grep -qF -- '정지 자리는 닫힌 다섯이다.' "$VP_SKILL"; then
   ok "visual-publish-unattended 문면이 정지 자리를 닫힌 다섯으로 적는다"
 else
@@ -996,6 +1078,53 @@ for lit in \
     ok "visual-publish-unattended 문면이 다른 문서의 승인 줄을 덮지 않는다 — 「${lit}」"
   else
     bad "visual-publish-unattended 문면의 다른 문서 승인 줄" "「${lit}」가 없다"
+  fi
+done
+# The unattended publish stage reads only the canvas comments a person sent to
+# Claude. The person is told so by one sentence, the same bytes in the question
+# helper and in the stage's skill, and a canvas whose unsent comments could not
+# be seen is never recorded as having none.
+vp_note=$(awk -F"'" '/^HQ_COMMENT_NOTE=/ { print $2; exit }' "$PLUGIN_ROOT/orchestrator/halt-question.sh")
+if [ -n "$vp_note" ] && grep -qF -- "「${vp_note}」" "$VP_SKILL"; then
+  ok "visual-publish-unattended 문면과 질문 도우미의 코멘트 고정 문장이 같은 바이트다"
+else
+  bad "visual-publish-unattended 문면의 코멘트 고정 문장" "질문 도우미의 「${vp_note}」가 스킬에 없다"
+fi
+for lit in \
+  'Of `ArtifactComments` this stage calls `read_comments` alone' \
+  '`read_all_comments`, which the attended phases call first, needs a person'"'"'s permission, so this stage never calls it.' \
+  '`읽은 코멘트 · <화면 id> · Claude 에게 보낸 <n>건`, `읽은 코멘트 · <화면 id> · 보낸 것 없음`, or `읽은 코멘트 · <화면 id> · 못 읽음`' \
+  '**A comment read that fails does not stop the branch**' \
+  '「입력(Claude 에게 보낸 코멘트·첨부·직접 편집값)이 없어 바뀌지 않았다」' \
+  '보내지 않은 코멘트는 옮겨지지 않는다」' \
+  '[ · 코멘트 <n>건|보낸 것 없음|못 읽음 · 직접 편집' \
+  '「보낸 코멘트 <n>건 옮김. 보내지 않은 코멘트는 옮기지 못했습니다」' \
+  '「옛 캔버스에 Claude 에게 보낸 코멘트가 없습니다.' \
+  '**A `코멘트 보낸 것 없음` marker is removed only when both hold**'; do
+  if grep -qF -- "$lit" "$VP_SKILL"; then
+    ok "visual-publish-unattended 문면이 보낸 코멘트만 읽는다고 적는다 — 「${lit}」"
+  else
+    bad "visual-publish-unattended 문면의 코멘트 읽는 범위" "「${lit}」가 없다"
+  fi
+done
+for lit in \
+  'call `read_all_comments` first, the person deciding the permission it asks for; when it is refused, call `read_comments`' \
+  'the line'"'"'s piece is `· 코멘트 없음`, with no marker; only this phase writes that value.' \
+  'a screen whose comments read `못 읽음` or `보낸 것 없음` → do not run `moved`'; do
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/SKILL.md"; then
+    ok "visual 문면이 모든 코멘트를 먼저 읽고 읽은 범위를 가린다 — 「${lit}」"
+  else
+    bad "visual 문면의 코멘트 읽는 범위" "「${lit}」가 없다"
+  fi
+done
+for lit in \
+  '무인의 열린 코멘트는 사람이 Claude 에게 보낸 스레드다.' \
+  '고칠 내용 없이 코멘트를 가리키기만 하는 첨부(「캔버스 코멘트」 등)는 항목이 아니다.' \
+  '코멘트를 읽은 범위(모든 스레드, Claude 에게 보낸 스레드만, 읽지 못함)를 적는다.'; do
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/references/contract.md"; then
+    ok "visual 계약이 읽은 코멘트의 범위를 적는다 — 「${lit}」"
+  else
+    bad "visual 계약의 코멘트 읽는 범위" "「${lit}」가 없다"
   fi
 done
 if grep -qF -- '그 런이 기대하는 줄(진입 때 읽은 줄 — 디자인 시스템 국면의 `발행-실패` 에 대한 `다시 발행` 이면 실패 기록의 `기대 확인=` 조각, 그 조각이 없거나 `없음` 이면 다른 문서 키의 `사람 승인` 은 모두 다른 줄 — 또는 그 런이 스스로 고쳐 쓴 줄)과 다르고 다른 문서 키의 `사람 승인` 이면 줄을 지우지도 쓰지도 않고 멈춘다' "$VP_SIDECAR"; then
@@ -2102,6 +2231,60 @@ do
 done
 
 # ---------------------------------------------------------------------------
+# 6e-5c. The three review arms carry one read rule, byte for byte
+#
+# When a source file may be read again is stated in one paragraph that the
+# interactive, the light and the unattended review share. Two arms write it as
+# a list item, so the leading `- ` is dropped before comparing. The last
+# assertion keeps a second, differently worded copy out: the paragraph is the
+# only line of each file that speaks of an invalidation point.
+# ---------------------------------------------------------------------------
+rr_first=""; rr_same=예
+for arm in review review-lite review-unattended; do
+  rr_file="$PLUGIN_ROOT/skills/$arm/SKILL.md"
+  rr_lines=$(sed 's/^- //' "$rr_file" | grep -E '^\*\*Source files are read once per review stage\.\*\*' || true)
+  check "$arm 에 읽기 규칙 문단이 정확히 한 줄 있다" \
+    "$(printf '%s\n' "$rr_lines" | grep -c . | tr -d ' ')" "1"
+  check "$arm 에서 invalidation point 를 말하는 줄은 그 문단뿐이다" \
+    "$(sed 's/^- //' "$rr_file" | grep -i 'invalidation point' || true)" "$rr_lines"
+  [ -n "$rr_first" ] || rr_first="$rr_lines"
+  { [ -n "$rr_lines" ] && [ "$rr_lines" = "$rr_first" ]; } || rr_same=아니오
+done
+check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "$rr_same" "예"
+
+# ---------------------------------------------------------------------------
+# 6e-5d. A review lead that compacted between rounds gets the round rules back
+#
+# The round budget, the Quality Gate, the cross-validation request and the seat
+# class table are `파견전` rows. A lead compacted after round 1 went out Reads
+# the `재진입` and `라운드2+` pieces and the Step 4 section, so each of those
+# parts must come back through one of the two: a row of those phases, or a Read
+# instruction in Step 4. Each part also resolves to one heading of its source.
+# ---------------------------------------------------------------------------
+ru_step4=$(awk '/^### Step 4: /{ p = 1; print; next } p && /^##(#)? /{ exit } p' "$RU_SKILL")
+ru_rows=$(grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL")
+for spec in \
+  "_common/agent-team-protocol.md|### Round budget" \
+  "review/references/01-reviewer-context-package.md|## Review Protocol (rounds per the shared Round budget)" \
+  "review/references/01-reviewer-context-package.md|## Review-specific Facilitator Additions" \
+  "_common/team-model-tier.md|"; do
+  rb_file=${spec%%|*}; rb_head=${spec#*|}
+  if [ -n "$rb_head" ]; then
+    rb_read="Read \`$rb_head\` of \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
+    rb_row="\`$rb_file\` | \`$rb_head\` |"
+    check "$rb_file 에 「${rb_head}」 표제가 하나다" \
+      "$(grep -c -x -F -- "$rb_head" "$PLUGIN_ROOT/skills/$rb_file" | tr -d ' ')" "1"
+  else
+    rb_read="Read \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
+    rb_row="\`$rb_file\` | — | 전체 |"
+  fi
+  rb_got=아니오
+  [ "$(mo_count "$ru_step4" "$rb_read")" -ge 1 ] && rb_got=예
+  case "$ru_rows" in *"$rb_row"*) rb_got=예 ;; esac
+  check "라운드 중 압축한 리뷰 리드가 다시 읽는다 — $rb_file ${rb_head:-전체}" "$rb_got" "예"
+done
+
+# ---------------------------------------------------------------------------
 # CFI-11 — a re-kickoff carries no ledger row as a permission, with one
 # re-derived exception
 #
@@ -2679,6 +2862,124 @@ do
 done
 check "아침 보고가 재파견 막힌 지점 문장을 축자로 싣는다" \
   "$(grep -cF -- "$redispatch_blocked" "$SK/autopilot/references/act3-report.md" || true)" "1"
+
+# ---------------------------------------------------------------------------
+# 6e-9. The first plugin copy is read directly only where the list says so
+#
+# A run that moved to a newer release runs `plugin.g<N>/cc-cmds` and records it
+# in `plugin-generation`; `plugin-pin` and `plugin/cc-cmds` stay as generation 1
+# for the whole run. Code that spells either name reads generation 1 whatever
+# the run runs now, which is right only where the value meant is the one taken
+# at run open (the hop's own checks, the `run` row's version fields, the
+# write-guard source) or where generation 1 is asked about on purpose. So every
+# code line under the orchestrator and the hooks that spells one of them is
+# listed here by file, function and text — not by line number, so an edit
+# elsewhere in the file moves nothing — and a site the list does not hold fails.
+# The function is part of the key because the same line is right in one function
+# and wrong in another: a copy of a listed line pasted into a new reader is a
+# new reader. `-` stands for a line outside every function. Test files, comments
+# and Python docstrings are left out. `orchestrator/pins.sh` is listed whole:
+# the run list reads the first pin by design.
+# ---------------------------------------------------------------------------
+pin_reader_sites() {
+  # pin_reader_sites <plugin-root> — one `<path under the root>|<function>|<line,
+  # leading blanks removed>` per code line naming `plugin-pin` or
+  # `plugin/cc-cmds`.
+  local root="$1" f rel
+  find "$root/orchestrator" "$root/hooks" -type f \( -name '*.sh' -o -name '*.py' \) \
+    ! -name 'test-*' ! -name 'test_*' 2>/dev/null | LC_ALL=C sort |
+  while IFS= read -r f; do
+    rel=${f#"$root/"}
+    awk -v rel="$rel" '
+      BEGIN { fn = "-"; py = (rel ~ /\.py$/) }
+      index($0, "\"\"\"") {
+        t = $0; n = gsub(/"""/, "", t)
+        if (n % 2 == 1) { inq = !inq; next }
+        next
+      }
+      inq { next }
+      { line = $0; sub(/^[ \t]+/, "", line) }
+      line ~ /^#/ { next }
+      py && /^[^ \t]/ && !/^[])}]/ { fn = "-" }
+      py && line ~ /^def [A-Za-z0-9_]+/ { fn = line; sub(/^def /, "", fn); sub(/[^A-Za-z0-9_].*$/, "", fn) }
+      !py && /^[A-Za-z_][A-Za-z0-9_]*\(\)/ { fn = $0; sub(/\(\).*$/, "", fn) }
+      line ~ /plugin-pin|plugin\/cc-cmds/ { print rel "|" fn "|" line }
+      !py && (/^}/ || /^[A-Za-z_][A-Za-z0-9_]*\(\).*}[ \t]*$/) { fn = "-" }
+    ' "$f"
+  done
+}
+pin_reader_unlisted() {
+  # pin_reader_unlisted <allow-list file> — the sites on stdin the list lacks.
+  local s
+  while IFS= read -r s; do
+    case "${s%%|*}" in orchestrator/pins.sh) continue ;; esac
+    grep -qxF -- "$s" "$1" || printf '%s\n' "$s"
+  done
+}
+PIN_ALLOW="$WORK/pin-reader-allow.txt"
+cat > "$PIN_ALLOW" <<'EOF'
+orchestrator/fleet-close.sh|close_one|local gate="$6/plugin/cc-cmds/orchestrator/gate.sh" ledger="$4" verdict rc=0 detail
+orchestrator/fleet.sh|fleet_successor_start_locked|R_GATE="$rd/plugin/cc-cmds/orchestrator/gate.sh"
+orchestrator/gate.sh|gate_audit_version|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || { printf '미상'; return 0; }
+orchestrator/gate.sh|gate_audit_plugin_word|[ -f "$p" ] || p="$RUN_DIR/plugin-pin"
+orchestrator/gate.sh|gate_hop_or_die|[ -f "$1/plugin-pin" ] || return 0
+orchestrator/gate.sh|gate_repin_try|[ -f "$rd/plugin-pin" ] || return 0
+orchestrator/gate.sh|gate_repin_first_hop|1) t="$rd/plugin/cc-cmds/orchestrator" ;;
+orchestrator/gate.sh|gate_run_dir_unopened|[ ! -d "${CC_GATE_SETTINGS_OVERRIDE:-$1/settings}" ] && [ ! -f "$1/plugin-pin" ]
+orchestrator/gate.sh|gate_main|if [ "$run_reaped_read" != 1 ] && [ ! -d "$hop_rd/settings" ] && [ ! -f "$hop_rd/plugin-pin" ]; then
+orchestrator/gate.sh|gate_main|if [ "$run_reaped_read" != 1 ] && [ -f "$RUN_DIR/plugin-pin" ]; then
+orchestrator/gate.sh|gate_argv0_is_plugin_exec|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 1
+orchestrator/gate.sh|gate_argv0_is_plugin_exec|1) [ "$d" = "$p/plugin/cc-cmds/orchestrator" ] && return 0 ;;
+orchestrator/pin.sh|pin_file|printf '%s' "$1/plugin-pin"
+orchestrator/pin.sh|pin__dir_generation_set|"$rd/plugin/cc-cmds"|"$rd/plugin/cc-cmds/"*) PIN_DIR_GEN=1; return 0 ;;
+orchestrator/pin.sh|pin__own_generation_set|1) [ "$hp" != "$rdp/plugin/cc-cmds/orchestrator" ] || PIN_OWN_GEN=1 ;;
+orchestrator/pin.sh|pin_loop_target|[ -f "$rd/plugin-pin" ] || return 1
+orchestrator/pin.sh|pin__first_copy_confined|ep="$rd/plugin/cc-cmds"
+orchestrator/pin.sh|pin__first_copy_confined|[ -z "$pp" ] || [ "$pp" = "$rdp/plugin/cc-cmds" ]
+orchestrator/pin.sh|pin_hop_refusal|f="$rd/plugin-pin"
+orchestrator/pin.sh|pin_hop_refusal|:2:plugin-pin) printf 'plugin-pin is present but the copy is not: %s — recovery: rm "%s"' "$f" "$f" ;;
+orchestrator/pin.sh|pin_hop_refusal|:3:plugin-pin) printf "plugin-pin points at something that is not this run's copy: %s — it is not a pin this run published, so nothing is executed" "$f" ;;
+orchestrator/pin.sh|pin_hop_refusal|*:2:plugin-pin) printf '%s: plugin-pin 은 있는데 사본이 없습니다: %s — 설치본 코드로 계속합니다' "$who" "$f" ;;
+orchestrator/pin.sh|pin_hop_refusal|*:3:plugin-pin) printf '%s: plugin-pin 이 이 런의 사본이 아닌 곳을 가리킵니다: %s — 설치본 코드로 계속합니다' "$who" "$f" ;;
+orchestrator/pin.sh|pin_take|local tmpdir="$rd/plugin.$$" tmppin="$rd/plugin-pin.$$" dst
+orchestrator/pin.sh|pin_take|printf 'plugin-dir\t%s\n' "$rd/plugin/cc-cmds"
+orchestrator/rekick.sh|rk_mark_urgent|pin="$rd/plugin/cc-cmds/orchestrator/route.sh"
+orchestrator/run.sh|run_copy_generation_into|[ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/plugin-pin" ] || return 0
+orchestrator/run.sh|run_plugin_pin_id|[ -f "$f" ] || f="$RUN_DIR/plugin-pin"
+orchestrator/run.sh|run_hop_or_die|2) die "plugin-pin is present but the copy is not: $rd/plugin-pin — recovery: rm \"$rd/plugin-pin\"" ;;
+orchestrator/run.sh|run_hop_or_die|3) die "plugin-pin points at something that is not this run's copy: $rd/plugin-pin — it is not a pin this run published, so nothing is executed" ;;
+orchestrator/stale-run-cleanup.sh|pinned_without_verb|[ -e "$1/plugin-pin" ] || return 1
+orchestrator/stale-run-cleanup.sh|pinned_without_verb|! grep -q '^gate_verb_end_abandoned()' "$1/plugin/cc-cmds/orchestrator/gate.sh" 2>/dev/null
+orchestrator/statusline.sh|-|if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
+orchestrator/successor.sh|sc_knows_record|[ -e "$1/plugin/cc-cmds/orchestrator/successor.sh" ]
+EOF
+pin_sites=$(pin_reader_sites "$PLUGIN_ROOT")
+pin_unl=$(printf '%s\n' "$pin_sites" | sed '/^$/d' | pin_reader_unlisted "$PIN_ALLOW")
+check "고정 사본 직접 읽기 자리를 하나 이상 찾는다" \
+  "$([ "$(printf '%s\n' "$pin_sites" | grep -c '|' || true)" -ge 10 ] && echo 예 || echo 아니오)" "예"
+check "고정 사본을 직접 읽는 코드가 모두 목록에 있다" "$pin_unl" ""
+PINFIX="$WORK/pinfix"
+mkdir -p "$PINFIX/orchestrator" "$PINFIX/hooks"
+printf '%s\n' '#!/usr/bin/env bash' '# plugin-pin is named in a comment' \
+  '  v=$(cat "$RUN_DIR/plugin-pin")' > "$PINFIX/orchestrator/new-reader.sh"
+printf '%s\n' 'cat "$RUN_DIR/plugin-pin"' > "$PINFIX/orchestrator/test-new.sh"
+printf '%s\n' 'def f():' '    """reads plugin/cc-cmds' '    plugin/cc-cmds again"""' \
+  '    return "plugin/cc-cmds"' > "$PINFIX/hooks/h.py"
+check "목록 밖의 자리를 심은 픽스처에서 그 두 줄만 실패로 잡는다" \
+  "$(pin_reader_sites "$PINFIX" | pin_reader_unlisted "$PIN_ALLOW")" \
+  'hooks/h.py|f|return "plugin/cc-cmds"
+orchestrator/new-reader.sh|-|v=$(cat "$RUN_DIR/plugin-pin")'
+# 목록에 있는 줄을 글자 그대로 다른 함수에 옮겨 심는다. 같은 파일·같은 줄이라 함수를
+# 보지 않는 대조는 이것을 통과시킨다. 원래 함수 안의 같은 줄은 잡히지 않아야 한다.
+PINFN="$WORK/pinfn"
+mkdir -p "$PINFN/orchestrator" "$PINFN/hooks"
+printf '%s\n' 'pin_loop_target() {' '  [ -f "$rd/plugin-pin" ] || return 1' '}' \
+  'other_reader() {' '  [ -f "$rd/plugin-pin" ] || return 1' '}' \
+  'one_liner() { :; }' '[ -f "$rd/plugin-pin" ] || return 1' > "$PINFN/orchestrator/pin.sh"
+check "목록의 줄을 다른 함수와 함수 밖에 심으면 그 자리만 실패로 잡는다" \
+  "$(pin_reader_sites "$PINFN" | pin_reader_unlisted "$PIN_ALLOW")" \
+  'orchestrator/pin.sh|other_reader|[ -f "$rd/plugin-pin" ] || return 1
+orchestrator/pin.sh|-|[ -f "$rd/plugin-pin" ] || return 1'
 
 printf '\n통과 %s · 실패 %s\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

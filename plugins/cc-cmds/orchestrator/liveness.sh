@@ -334,7 +334,16 @@ cc_supervised_keys() {
   # runs, comma-joined in a fixed order (applies, then clause executions), or
   # empty. Each record file names one key; a key is printed once and only when
   # `cc_supervisor_key_is_live` holds for it.
+  cc__supervised_keys_scan "$1"
+  printf '%s' "$CC__SK_KEYS"
+}
+
+cc__supervised_keys_scan() {
+  # cc__supervised_keys_scan <run-dir> — sets CC__SK_KEYS to what
+  # `cc_supervised_keys` prints, so a caller in this shell forks nothing when
+  # the run has no record.
   local run_dir="$1" f k keys="" seen=" "
+  CC__SK_KEYS=""
   [ -n "$run_dir" ] || return 0
   for f in "$run_dir"/apply/*.sup "$run_dir"/apply/*.sup.self "$run_dir"/apply/*.launch \
            "$run_dir"/clause-exec/*.sup "$run_dir"/clause-exec/*.sup.self "$run_dir"/clause-exec/*.launch; do
@@ -349,13 +358,14 @@ cc_supervised_keys() {
       keys="${keys:+$keys,}$k"
     fi
   done
-  printf '%s' "$keys"
+  CC__SK_KEYS=$keys
 }
 
 cc_supervised_run_is_live() {
   # cc_supervised_run_is_live <run-dir> — succeeds while any detached
   # supervised run (`apply:` or `cx:`) of the run is live.
-  [ -n "$(cc_supervised_keys "$1")" ]
+  cc__supervised_keys_scan "$1"
+  [ -n "$CC__SK_KEYS" ]
 }
 
 cc_segment_apply_phase() {
@@ -1334,20 +1344,27 @@ cc_failover_wait_resume() {
   printf '%s' "$at"
 }
 
+cc__failover_row() {
+  # cc__failover_row <ledger> — the latest `계정 이전` row after the latest
+  # `handoff`, or nothing.
+  LC_ALL=C awk '
+    /^- `handoff` / { r = "" }
+    /^- `계정 이전` / { r = $0 }
+    END { printf "%s", r }
+  ' "$1" 2>/dev/null || true
+}
+
 cc_failover_wait_resume_into() {
   # cc_failover_wait_resume_into <var> <ledger> — `cc_failover_wait_resume`,
-  # set into <var>. The file is still read by one `awk`; the `재개 시각` field
+  # set into <var>. The file is read by one `awk`, through the parse memo, so
+  # only a caller that opened a memo window reuses the row; the `재개 시각` field
   # of the row it finds — the last `|`-separated field after the first that
   # starts with `재개 시각=` once its blanks and tabs are trimmed — is taken out
   # by expansions, and the stamp is converted by `cc_iso_to_epoch_into`.
   local __fw_r __fw_rest __fw_f __fw_at="" __fw_tab=$'\t'
   printf -v "$1" '%s' ""
   [ -n "${2:-}" ] && [ -f "$2" ] || return 0
-  __fw_r=$(LC_ALL=C awk '
-    /^- `handoff` / { r = "" }
-    /^- `계정 이전` / { r = $0 }
-    END { printf "%s", r }
-  ' "$2" 2>/dev/null || true)
+  cc__memo_capture __fw_r cc__failover_row "$2"
   case "$__fw_r" in *" | 결과=대기 | "*) : ;; *) return 0 ;; esac
   __fw_rest=${__fw_r#*|}
   while :; do
@@ -1775,8 +1792,10 @@ cc__proc_fingerprint_into() {
   # trimmed, by word splitting rather than a `sed`, so a probe pays for `ps`
   # alone. <var> is empty for a dead pid, and this always succeeds. With the
   # process-table memo on (`cc_proc_memo_enable`), a pid the table holds is
-  # answered from it, and only a pid it lacks costs its own `ps`.
-  local __cc_ps="" __cc_hit=0 IFS=$' \t\n'
+  # answered from it, and only a pid it lacks costs its own `ps`. Inside a
+  # fingerprint window (`cc_proc_window_begin`), a pid already asked about is
+  # answered from that window.
+  local __cc_ps="" __cc_hit=0 __cc_win=0 IFS=$' \t\n'
   local -a __cc_w=()
   if [ "${CC__PS_MEMO:-0}" = 1 ] && [ "${CC__PS_LOADED:-0}" != 1 ]; then
     cc__proc_memo_load
@@ -1792,8 +1811,18 @@ cc__proc_fingerprint_into() {
         __cc_hit=1
       fi ;;
   esac
+  # The window is asked only for a plain pid, which is a safe array subscript.
+  if [ "$__cc_hit" = 0 ] && [ "${CC__FP_WIN:-0}" = 1 ]; then
+    case "${2:-}" in
+      ''|0*|*[!0123456789]*|??????????*) ;;
+      *)
+        __cc_win=1
+        if [ -n "${CC__FP_LS[$2]+x}" ]; then __cc_ps=${CC__FP_LS[$2]}; __cc_hit=1; fi ;;
+    esac
+  fi
   if [ "$__cc_hit" = 0 ]; then
     __cc_ps=$(LC_ALL=C ps -o lstart= -p "$2" 2>/dev/null) || __cc_ps=""
+    if [ "$__cc_win" = 1 ] && [ -n "$__cc_ps" ]; then CC__FP_LS[$2]=$__cc_ps; fi
   fi
   read -r -a __cc_w <<< "$__cc_ps" || :
   if [ "${#__cc_w[@]}" -gt 0 ]; then
@@ -1833,6 +1862,27 @@ CC__PS_LS=()
 cc_proc_memo_enable() {
   # cc_proc_memo_enable — turns the process-table memo on for this process.
   CC__PS_MEMO=1
+}
+
+# THE FINGERPRINT WINDOW is the memo a long-lived reader may use. Between
+# `cc_proc_window_begin` and `cc_proc_window_end` a pid costs one `ps`, however
+# many judgements ask about it, and the end forgets every answer, so nothing is
+# carried from one cycle to the next. The caller keeps it to one run of reads
+# with no wait inside. `kill -0` still reads the kernel each time, and a pid
+# that had no process is not remembered.
+CC__FP_WIN=0
+CC__FP_LS=()
+
+cc_proc_window_begin() {
+  # cc_proc_window_begin — opens an empty window; one already open is emptied.
+  CC__FP_WIN=1
+  CC__FP_LS=()
+}
+
+cc_proc_window_end() {
+  # cc_proc_window_end — closes the window and forgets its answers.
+  CC__FP_WIN=0
+  CC__FP_LS=()
 }
 
 cc__proc_memo_load() {
@@ -3336,14 +3386,12 @@ cc_run_settled_for_report() {
   # for a while after `done` and a report taken inside that window reads a
   # ledger that is about to change.
   #
-  # A LIVE DETACHED APPLY IS NEVER SETTLED, whatever the state says. Its records
-  # sit under `apply/`, which `cc_run_state` does not read, and the supervisor
-  # writes nothing until its command ends — an apply that runs for hours leaves
-  # the ledger quiet past `abandon` and reads 버려짐 there, while the row it is
-  # about to write (`park 적용=불명` and its run-scope block) is exactly what a
-  # report taken now would miss for good. The keys come from
-  # `cc_relay_wait_stages`, the one enumeration of `apply/` records; it is read
-  # here and not in `cc_run_state`, so the status line's tokens stay as they are.
+  # A LIVE DETACHED APPLY IS NEVER SETTLED, whatever the state says. The
+  # supervisor writes nothing until its command ends, and the row it is about to
+  # write (`park 적용=불명` and its run-scope block) is exactly what a report
+  # taken now would miss for good. `cc_run_state` reads such a run as 진행중 only
+  # past its 종단 and 승인대기 arms, and both of those can settle, so the
+  # supervisor is asked first here.
   # A supervisor that died leaves no live key, and its run settles as before.
   # A live detached clause execution (`cx:`) holds the run open the same way.
   local run_dir="$1" ledger="$2" abandon="${3:-}" s idle
@@ -3432,13 +3480,84 @@ cc_run_state_into() {
   # this shell. A reader that judges every run of an index calls this rather
   # than `$(cc_run_state …)`, so a run costs no fork for the substitution.
   # <var> must not be one of the names `cc_run_state` declares local
-  # (`run_dir`, `ledger`, `stall`, `abandon`, `now`, `live`, `wait_n`, `pend`,
-  # `nonterm`, `n_seg`, `blocked_n`, `blocked_out`, `idle`, `settle`), which
+  # (`run_dir`, `ledger`, `stall`, `abandon`, `now`, `idle`, `readable`), which
   # would set the local.
   local CC__RS_INTO="$1"
   shift
   printf -v "$CC__RS_INTO" '%s' ""
   cc_run_state "$@"
+}
+
+cc__run_state_front() {
+  # cc__run_state_front <run-dir> <ledger> — the part of `cc_run_state` that
+  # comes before the question of what is alive. Sets CC__RSF_TOKEN to 도는중,
+  # 종단, 정산중 or 승인대기, or to empty when none of them holds, and
+  # CC__RSF_SETTLE to 1 when the run sits in the settlement window, else 0.
+  # `cc_run_liveness` reads the ledger-derived 종단 from here too.
+  #
+  # Every count is taken into a variable rather than through `$( )`, and the
+  # ledger's tables and fold are parsed once, inside one parse-memo window that
+  # this call opens and closes.
+  local run_dir="$1" ledger="$2"
+  local live wait_n pend nonterm n_seg blocked_n blocked_out
+  CC__RSF_TOKEN=""; CC__RSF_SETTLE=0
+
+  # A FRESH WAITER IS FOLDED INTO THE LIVE COUNT, never given a token of its
+  # own: every token this function can return needs an arm in the status line,
+  # and a stage waiting for an account is, to a reader of the run, a run that
+  # is still going. Its freshness is judged on the watcher's effective
+  # threshold, not on `stall` above, because the waiter paces its refresh on
+  # that one.
+  cc_live_stages_into live "$run_dir"
+  cc_waiting_fresh_count_into wait_n "$run_dir" "$ledger"
+  live=$(( ${live:-0} + ${wait_n:-0} ))
+  # AN EFFECTIVE RELAY IS FOLDED IN THE SAME WAY. A run whose relay waits on a
+  # halt record's confirmation runs no stage and grows no ledger for hours, and
+  # it is not abandoned while that relay refreshes `relay.live` and has no
+  # overdue wake. Judged before the idle tests, so the window between the stall
+  # and the abandon thresholds reads 도는중 too; a stopped relay (a stale
+  # `refreshed`) is not effective, and its run falls to the idle tests as before.
+  if cc_relay_is_effective "$run_dir" "$ledger" "$CC_RELAY_SILENCE_SECONDS" "$CC_RELAY_AFTER_STAGE_SECONDS"; then
+    live=$((live + 1))
+  fi
+  [ "$live" -gt 0 ] 2>/dev/null && { CC__RSF_TOKEN=도는중; return 0; }
+
+  cc_ledger_memo_begin
+  cc_unresolved_blocked_into blocked_out "$ledger" blocked_n
+  cc_open_approvals_into pend "$ledger"
+  cc__nonterminal_segment_scan "$ledger"
+  nonterm=$CC__NTS_N
+  cc_segment_count_into n_seg "$ledger"
+  cc_ledger_memo_end
+
+  # terminal ⟺ no unresolved run-scope block ∧ ( settled done ∨ ( no
+  # `ends-on-done` marker ∧ live = 0 ∧ pend = 0 ∧ nonterm = 0 ∧ n_seg ≥ 1 ) )
+  #
+  # A RUN CARRYING THE MARKER ENDS ON `done` AND ON NOTHING ELSE. Its seat
+  # settles the exit clauses after the last segment, so the ledger-derived
+  # conjunction only opens the settlement window (`CC__RSF_SETTLE=1`), which
+  # `cc_run_state` judges as it judges a run in progress, printing 정산중 where
+  # that run would print 진행중. A `done` whose shift is still alive is the
+  # done-tail: 정산중 with no age ladder, because the shift has not handed the
+  # seat its turn yet.
+  if [ "${blocked_n:-0}" -eq 0 ] 2>/dev/null; then
+    if [ -f "$run_dir/done" ]; then
+      if cc_run_end_settled "$run_dir"; then
+        CC__RSF_TOKEN=종단
+      else
+        CC__RSF_TOKEN=정산중
+      fi
+      return 0
+    fi
+    if [ "${pend:-0}" -eq 0 ] 2>/dev/null \
+       && [ "${nonterm:-0}" -eq 0 ] 2>/dev/null \
+       && [ "${n_seg:-0}" -ge 1 ] 2>/dev/null; then
+      if cc_run_ends_on_done "$run_dir"; then CC__RSF_SETTLE=1; else CC__RSF_TOKEN=종단; return 0; fi
+    fi
+  fi
+
+  [ "${pend:-0}" -gt 0 ] 2>/dev/null && { CC__RSF_TOKEN=승인대기; return 0; }
+  return 0
 }
 
 cc_run_state() {
@@ -3465,9 +3584,10 @@ cc_run_state() {
   # the watcher's loop exit on `done`, neither of which reads this token. An
   # idle arm placed before the terminal block would turn finished runs into
   # 버려짐 and silence the pass-side announcement. So the two arms that can
-  # return 버려짐 both sit BELOW the terminal block and the 승인대기 test, and the
-  # token is only ever carved out of 진행중, 정산중 and 정지경고. That is what
-  # keeps the `종단` set byte-identical without opening `watch.sh` to check.
+  # return 버려짐 both sit BELOW the terminal block and the 승인대기 test, which
+  # `cc__run_state_front` holds, and the token is only ever given to a run that
+  # is neither finished nor waiting for an approval. That is what keeps the
+  # `종단` set byte-identical without opening `watch.sh` to check.
   #
   # `abandon` is declared here, once, and every consumer passes it explicitly or
   # inherits this default. Two consumers reading one run with two thresholds
@@ -3482,67 +3602,38 @@ cc_run_state() {
   # the definition, and the ledger-derived conjunction reads as 정산중.
   #
   # A fifth argument, <now>, is the time the idle tests measure against; a
-  # caller that already holds the time passes it instead of a `date`. Every
-  # count is taken into a variable rather than through `$( )`, and the ledger's
-  # tables and fold are parsed once, inside one parse-memo window that this
-  # call opens and closes.
-  local run_dir="$1" ledger="$2" stall="${3:-180}" abandon="${4:-3600}" now="${5:-}"
-  local live wait_n pend nonterm n_seg blocked_n blocked_out idle settle=0
-
-  # A FRESH WAITER IS FOLDED INTO THE LIVE COUNT, never given a token of its
-  # own: every token this function can return needs an arm in the status line,
-  # and a stage waiting for an account is, to a reader of the run, a run that
-  # is still going. Its freshness is judged on the watcher's effective
-  # threshold, not on `stall` above, because the waiter paces its refresh on
-  # that one.
-  cc_live_stages_into live "$run_dir"
-  cc_waiting_fresh_count_into wait_n "$run_dir" "$ledger"
-  live=$(( ${live:-0} + ${wait_n:-0} ))
-  # AN EFFECTIVE RELAY IS FOLDED IN THE SAME WAY. A run whose relay waits on a
-  # halt record's confirmation runs no stage and grows no ledger for hours, and
-  # it is not abandoned while that relay refreshes `relay.live` and has no
-  # overdue wake. Judged before the idle tests, so the window between the stall
-  # and the abandon thresholds reads 도는중 too; a stopped relay (a stale
-  # `refreshed`) is not effective, and its run falls to the idle tests as before.
-  if cc_relay_is_effective "$run_dir" "$ledger" "$CC_RELAY_SILENCE_SECONDS" "$CC_RELAY_AFTER_STAGE_SECONDS"; then
-    live=$((live + 1))
-  fi
-  [ "$live" -gt 0 ] 2>/dev/null && { cc__rs_put 도는중 || printf '도는중'; return 0; }
-
-  cc_ledger_memo_begin
-  cc_unresolved_blocked_into blocked_out "$ledger" blocked_n
-  cc_open_approvals_into pend "$ledger"
-  cc__nonterminal_segment_scan "$ledger"
-  nonterm=$CC__NTS_N
-  cc_segment_count_into n_seg "$ledger"
-  cc_ledger_memo_end
-
-  # terminal ⟺ no unresolved run-scope block ∧ ( settled done ∨ ( no
-  # `ends-on-done` marker ∧ live = 0 ∧ pend = 0 ∧ nonterm = 0 ∧ n_seg ≥ 1 ) )
+  # caller that already holds the time passes it instead of a `date`.
   #
-  # A RUN CARRYING THE MARKER ENDS ON `done` AND ON NOTHING ELSE. Its seat
-  # settles the exit clauses after the last segment, so the ledger-derived
-  # conjunction only opens the settlement window (`settle=1`), which walks the
-  # same age ladder as a run in progress and prints 정산중 where that run would
-  # print 진행중. A `done` whose shift is still alive is the done-tail: 정산중
-  # with no age ladder, because the shift has not handed the seat its turn yet.
-  if [ "${blocked_n:-0}" -eq 0 ] 2>/dev/null; then
-    if [ -f "$run_dir/done" ]; then
-      if cc_run_end_settled "$run_dir"; then
-        cc__rs_put 종단 || printf '종단'
-      else
-        cc__rs_put 정산중 || printf '정산중'
-      fi
-      return 0
-    fi
-    if [ "${pend:-0}" -eq 0 ] 2>/dev/null \
-       && [ "${nonterm:-0}" -eq 0 ] 2>/dev/null \
-       && [ "${n_seg:-0}" -ge 1 ] 2>/dev/null; then
-      if cc_run_ends_on_done "$run_dir"; then settle=1; else cc__rs_put 종단 || printf '종단'; return 0; fi
-    fi
-  fi
+  # WHAT IS ALIVE IS NOT JUDGED HERE. Past the front part, `cc__run_alive_judge`
+  # answers, and its verdict picks the token: a live run is never 정지경고 or
+  # 버려짐 however quiet its ledger is, and a dead one is 정지경고 at once however
+  # lately its ledger grew. Only 불명 and 사람대기 go by the age of the ledger.
+  #
+  # TWO GLOBALS FOR A CALLER IN THIS SHELL. `CC_RUN_STATE_WAIT` is the verdict
+  # (직접작업, 할당량대기 or CI대기) a 진행중 or 정산중 came from, and empty for
+  # every other token. `CC__RL_VERDICT` is the verdict of `cc__run_alive_judge`,
+  # and empty when the front part gave the token and that judge was not asked.
+  local run_dir="$1" ledger="$2" stall="${3:-180}" abandon="${4:-3600}" now="${5:-}"
+  local idle readable=""
+  CC_RUN_STATE_WAIT=""; CC__RL_VERDICT=""; CC__RL_BASIS=""
 
-  [ "${pend:-0}" -gt 0 ] 2>/dev/null && { cc__rs_put 승인대기 || printf '승인대기'; return 0; }
+  cc__run_state_front "$run_dir" "$ledger"
+  case "$CC__RSF_TOKEN" in
+    도는중)   cc__rs_put 도는중 || printf '도는중'; return 0 ;;
+    종단)     cc__rs_put 종단 || printf '종단'; return 0 ;;
+    정산중)   cc__rs_put 정산중 || printf '정산중'; return 0 ;;
+    승인대기) cc__rs_put 승인대기 || printf '승인대기'; return 0 ;;
+  esac
+
+  if cc__readable_file "$ledger"; then readable=$ledger; fi
+  cc__run_alive_judge "$run_dir" "$readable" "$now"
+  case "$CC__RL_VERDICT" in
+    스테이지) cc__rs_put 도는중 || printf '도는중'; return 0 ;;
+    직접작업|할당량대기|CI대기)
+      CC_RUN_STATE_WAIT=$CC__RL_VERDICT
+      [ "$CC__RSF_SETTLE" = 1 ] && { cc__rs_put 정산중 || printf '정산중'; return 0; }
+      cc__rs_put 진행중 || printf '진행중'; return 0 ;;
+  esac
 
   cc_run_idle_seconds_into idle "$run_dir" "$ledger" "$now"
   # NO CLOCK AT ALL IS THE STRONGEST IDLE SIGNAL, not the weakest. Neither the
@@ -3550,9 +3641,10 @@ cc_run_state() {
   # this run, and the honest reading of that is 버려짐 rather than 진행중.
   [ -n "$idle" ] || { cc__rs_put 버려짐 || printf '버려짐'; return 0; }
   [ "$idle" -ge "$abandon" ] 2>/dev/null && { cc__rs_put 버려짐 || printf '버려짐'; return 0; }
+  [ "$CC__RL_VERDICT" = 죽음 ] && { cc__rs_put 정지경고 || printf '정지경고'; return 0; }
   [ "$idle" -ge "$stall" ] 2>/dev/null && { cc__rs_put 정지경고 || printf '정지경고'; return 0; }
 
-  [ "$settle" = 1 ] && { cc__rs_put 정산중 || printf '정산중'; return 0; }
+  [ "$CC__RSF_SETTLE" = 1 ] && { cc__rs_put 정산중 || printf '정산중'; return 0; }
   cc__rs_put 진행중 || printf '진행중'
 }
 
@@ -4217,6 +4309,10 @@ cc_run_quiet() {
 # no threshold and never reads the ledger's idle time as evidence, so a quiet run
 # with a live process is never dead here.
 #
+# WHAT IS ALIVE IS JUDGED ONCE, in `cc__run_alive_judge`, which both call; and
+# whether a run ended is judged once, in `cc__run_state_front`, which both call
+# too. Neither part calls either caller.
+#
 # THE LEDGER'S CONTENT IS READ ONLY THROUGH THE PREDICATES ABOVE. The functions
 # here test that the file is there and readable and pass its path on; none of
 # them opens it. `scripts/test-run-liveness.sh` records the predicate calls to
@@ -4246,7 +4342,7 @@ cc_fleet_busy_write_self() {
   local d tmp fp
   [ "$#" -ge 2 ] && [ -n "$1" ] && [ -n "$2" ] || return 1
   cc__fleet_busy_dir_into d
-  fp=$(TZ=UTC0 CC__PS_MEMO=0 cc_proc_fingerprint "$$")
+  fp=$(TZ=UTC0 CC__PS_MEMO=0 CC__FP_WIN=0 cc_proc_fingerprint "$$")
   [ -n "$fp" ] || return 1
   mkdir -p "$d" 2>/dev/null || return 1
   tmp=$(mktemp "$d/.tmp.XXXXXX" 2>/dev/null) || return 1
@@ -4263,8 +4359,8 @@ cc_fleet_busy_is_live() {
   # fingerprint and the run id (`cc_fleet_busy_write_self`).
   #
   # The fingerprint is taken under `TZ=UTC0` as the writer took it. The
-  # process-table memo is off for that one question: its text is in the caller's
-  # zone.
+  # process-table memo and the fingerprint window are off for that one question:
+  # their text is in the caller's zone.
   local run_dir="${1%/}" name d f pid fp run
   name=${run_dir##*/}
   [ -n "$name" ] || return 1
@@ -4276,7 +4372,7 @@ cc_fleet_busy_is_live() {
     run=${run//[[:space:]]/}
     [ "$run" = "$name" ] || continue
     pid=${pid//[[:space:]]/}
-    if TZ=UTC0 CC__PS_MEMO=0 cc_holder_is_live "$pid" "$fp"; then return 0; fi
+    if TZ=UTC0 CC__PS_MEMO=0 CC__FP_WIN=0 cc_holder_is_live "$pid" "$fp"; then return 0; fi
   done
   return 1
 }
@@ -4324,9 +4420,11 @@ cc_relay_wait_kind() {
 cc__rl_set() { CC__RL_VERDICT=$1; CC__RL_BASIS=$2; }
 
 cc__pid_alive() {
-  # cc__pid_alive <text> — succeeds when <text> is a pid some process holds.
+  # cc__pid_alive <text> — succeeds when <text>, blanks taken out, is a pid some
+  # process holds. Only a positive decimal is one: `kill -0 0` and a negative pid
+  # ask about process groups.
   local p="${1//[[:space:]]/}"
-  case "$p" in ''|*[!0123456789]*) return 1 ;; esac
+  case "$p" in ''|0*|*[!0123456789]*) return 1 ;; esac
   cc_pid_exists "$p"
 }
 
@@ -4354,60 +4452,56 @@ cc__record_nofp_live() {
   cc__pid_alive "$p"
 }
 
-cc__shift_record_live() {
-  # cc__shift_record_live <run-dir> — succeeds, with the verdict set, when
-  # `shift.live` names a live shift, a live launcher, or a live pid with no
-  # fingerprint.
-  if cc_shift_is_live "$1" || cc_shift_launcher_is_live "$1"; then
-    cc__rl_set 직접작업 shift.live; return 0
-  fi
-  if cc__record_nofp_live "$1/shift.live"; then cc__rl_set 직접작업 shift.live-nofp; return 0; fi
-  return 1
-}
-
-cc__run_liveness_judge() {
-  # cc__run_liveness_judge <run-dir> <ledger or empty> <now> — the verdict and
-  # its basis: the first clause that holds, in the order of the tokens. <ledger>
-  # is empty when it cannot be read.
+cc__run_alive_judge() {
+  # cc__run_alive_judge <run-dir> <ledger or empty> <now or empty> — the part of
+  # the verdict that asks what is alive, into CC__RL_VERDICT and CC__RL_BASIS:
+  # the first clause that holds, from 스테이지 to 죽음. <ledger> is empty when it
+  # cannot be read; an empty <now> is read from `date` by the predicates that
+  # need a time.
+  #
+  # SHARED BY `cc_run_state` AND `cc_run_liveness`, SO IT CALLS NEITHER, nor the
+  # state's front part: that is what keeps the two from calling each other in a
+  # loop. `scripts/test-run-liveness.sh` records the calls.
+  #
+  # A RECORD THAT CANNOT BE JUDGED KEEPS THE RUN'S PLACE. A pid with nothing
+  # beside it to check its identity against (`:unpaired`) is alive for as long
+  # as a process holds that pid. The ledger's idle time is no evidence here.
   local __rl_dir="$1" __rl_led="$2" __rl_now="$3"
   local __rl_f __rl_k __rl_v="" __rl_recs="" __rl_line __rl_fresh=$'\n' __rl_wait="" __rl_kind __rl_field
+  local __rl_held=0 __rl_pass
 
-  # 종단. An empty `done` ends nothing, and `cc_run_state` takes its `done`
-  # branch for it, so the ledger-derived end is asked only with no `done` at all.
-  if [ -s "$__rl_dir/done" ]; then cc__rl_set 종단 'done'; return 0; fi
-  if [ -n "$__rl_led" ] && [ ! -e "$__rl_dir/done" ] && ! cc_run_ends_on_done "$__rl_dir"; then
-    cc_run_state_into __rl_v "$__rl_dir" "$__rl_led" 180 3600 "$__rl_now"
-    if [ "$__rl_v" = 종단 ]; then cc__rl_set 종단 원장종단; return 0; fi
-  fi
-
-  # 스테이지. Two passes, so that the basis does not depend on which key sorts
-  # first. A supervisor whose key is a fresh waiter is waiting for an account
-  # and is left to 할당량대기; a waiter that stopped refreshing still has a live
-  # process behind it and counts here.
+  # 스테이지. One pass per basis, so that the basis does not depend on which key
+  # sorts first. A supervisor whose key is a fresh waiter is waiting for an
+  # account and is left to 할당량대기; a waiter that stopped refreshing still has
+  # a live process behind it and counts here.
   for __rl_f in "$__rl_dir"/*.pid; do
     [ -f "$__rl_f" ] || continue
     __rl_k=${__rl_f##*/}; __rl_k=${__rl_k%.pid}
     case "$__rl_k" in ''|watch|checks) continue ;; esac
     if cc_stage_is_live "$__rl_dir" "$__rl_k"; then cc__rl_set 스테이지 stage; return 0; fi
   done
+  # One read of the waiting records: the fresh members answer 할당량대기 and the
+  # supervisor test below, and a member that is not fresh has a live holder,
+  # which membership already checked by pid and fingerprint.
+  for __rl_f in "$__rl_dir"/*.waiting; do
+    [ -f "$__rl_f" ] || continue
+    __rl_recs=$(cc_waiting_records "$__rl_dir" "$__rl_led" '' "$__rl_now")
+    break
+  done
+  __rl_wait=0
+  while [ -n "$__rl_recs" ]; do
+    __rl_line=${__rl_recs%%$'\n'*}
+    case "$__rl_recs" in *$'\n'*) __rl_recs=${__rl_recs#*$'\n'} ;; *) __rl_recs="" ;; esac
+    case "$__rl_line" in
+      *$'\t'true) __rl_wait=$((__rl_wait + 1)); __rl_fresh="$__rl_fresh${__rl_line%%$'\t'*}"$'\n' ;;
+      *$'\t'false) __rl_held=1 ;;
+    esac
+  done
   for __rl_f in "$__rl_dir"/*.sup; do
     [ -f "$__rl_f" ] || continue
     __rl_k=${__rl_f##*/}; __rl_k=${__rl_k%.sup}
     case "$__rl_k" in ''|watch|checks) continue ;; esac
     cc_supervisor_is_live "$__rl_dir" "$__rl_k" || continue
-    if [ -z "$__rl_wait" ]; then
-      # One read of the waiting records, whose fresh members also answer
-      # 할당량대기 below.
-      __rl_wait=0
-      __rl_recs=$(cc_waiting_records "$__rl_dir" "$__rl_led" '' "$__rl_now")
-      while [ -n "$__rl_recs" ]; do
-        __rl_line=${__rl_recs%%$'\n'*}
-        case "$__rl_recs" in *$'\n'*) __rl_recs=${__rl_recs#*$'\n'} ;; *) __rl_recs="" ;; esac
-        case "$__rl_line" in
-          *$'\t'true) __rl_wait=$((__rl_wait + 1)); __rl_fresh="$__rl_fresh${__rl_line%%$'\t'*}"$'\n' ;;
-        esac
-      done
-    fi
     case "$__rl_fresh" in *$'\n'"$__rl_k"$'\n'*) continue ;; esac
     cc__rl_set 스테이지 supervisor; return 0
   done
@@ -4418,40 +4512,75 @@ cc__run_liveness_judge() {
     [ -f "$__rl_f" ] || continue
     __rl_k=${__rl_f##*/}; __rl_k=${__rl_k%.pid}
     case "$__rl_k" in ''|watch|checks) continue ;; esac
-    if cc__stage_unpaired_live "$__rl_dir" "$__rl_k"; then cc__rl_set 스테이지 stage-unpaired; return 0; fi
+    if cc__stage_unpaired_live "$__rl_dir" "$__rl_k"; then cc__rl_set 스테이지 stage:unpaired; return 0; fi
   done
 
-  # 직접작업. THE SHIFT IS READ BEFORE THE RELAY: a launcher whose shift ended
-  # writes `relay.live` first and removes `shift.live` after, so in this order one
-  # of the two records is there at every moment of that hand-over.
-  if cc__shift_record_live "$__rl_dir"; then return 0; fi
-  if cc_supervised_run_is_live "$__rl_dir"; then cc__rl_set 직접작업 supervised; return 0; fi
-  if cc_fleet_busy_is_live "$__rl_dir"; then cc__rl_set 직접작업 busy; return 0; fi
-  cc__relay_wait_kind_into __rl_kind __rl_field "$__rl_dir" "$__rl_led"
-  if [ "$__rl_kind" = 직접작업 ]; then cc__rl_set 직접작업 "relay:$__rl_field"; return 0; fi
-  if cc__record_nofp_live "$__rl_dir/relay.live"; then cc__rl_set 직접작업 relay-nofp; return 0; fi
-  # THE SHIFT IS READ ONCE MORE WHEN NO RELAY WAS FOUND. A relay that ends hands
-  # the run over the other way: a shift record is written and `relay.live` goes.
-  # Both changes can fall between the two reads above, which then find neither.
-  if [ -z "$__rl_kind" ] && cc__shift_record_live "$__rl_dir"; then return 0; fi
-
-  # 할당량대기.
-  [ -n "$__rl_wait" ] || cc_waiting_fresh_count_into __rl_wait "$__rl_dir" "$__rl_led" '' "$__rl_now"
-  if [ "$__rl_wait" -gt 0 ]; then cc__rl_set 할당량대기 waiting; return 0; fi
-  if cc_failover_waiting_now "$__rl_led" "$__rl_now"; then cc__rl_set 할당량대기 failover; return 0; fi
-  if [ "$__rl_kind" = 할당량대기 ]; then cc__rl_set 할당량대기 "relay:$__rl_field"; return 0; fi
-
-  # CI대기.
-  if [ "$__rl_kind" = CI대기 ]; then cc__rl_set CI대기 "relay:$__rl_field"; return 0; fi
+  # 직접작업 · 할당량대기 · CI대기.
+  #
+  # THE SHIFT IS READ BEFORE THE RELAY: a launcher whose shift ended writes
+  # `relay.live` first and removes `shift.live` after, so in this order one of the
+  # two records is there at every moment of that hand-over.
+  #
+  # BOTH ARE READ TWICE when the first reading finds nothing. A relay that ends
+  # hands the run over the other way, so a reading that looked at the shift before
+  # the relay launched it, and at the relay after that relay had ended, saw
+  # neither. The second pass reads only those two records.
+  for __rl_pass in 1 2; do
+    if cc_shift_is_live "$__rl_dir"; then cc__rl_set 직접작업 shift.live; return 0; fi
+    if cc__record_nofp_live "$__rl_dir/shift.live"; then cc__rl_set 직접작업 shift.live:unpaired; return 0; fi
+    # The launcher on lines 3 and 4 holds the run before its shift is up and
+    # after it is gone, the reading the gate's launch claim makes.
+    if cc_shift_launcher_is_live "$__rl_dir"; then cc__rl_set 직접작업 shift.launcher; return 0; fi
+    if [ "$__rl_pass" = 1 ]; then
+      if cc_supervised_run_is_live "$__rl_dir"; then cc__rl_set 직접작업 supervised; return 0; fi
+      if cc_fleet_busy_is_live "$__rl_dir"; then cc__rl_set 직접작업 busy; return 0; fi
+    fi
+    cc__relay_wait_kind_into __rl_kind __rl_field "$__rl_dir" "$__rl_led"
+    if [ "$__rl_kind" = 직접작업 ]; then cc__rl_set 직접작업 "relay:$__rl_field"; return 0; fi
+    if cc__record_nofp_live "$__rl_dir/relay.live"; then cc__rl_set 직접작업 relay:unpaired; return 0; fi
+    if [ "$__rl_pass" = 1 ]; then
+      # A waiter that stopped refreshing while its holder lives. The records
+      # above leave out a marker with no fingerprint, which is read here.
+      if [ "$__rl_held" = 0 ]; then
+        for __rl_f in "$__rl_dir"/*.waiting; do
+          [ -f "$__rl_f" ] || continue
+          cc_waiting_field_into __rl_v "$__rl_f" '지문'
+          [ -z "$__rl_v" ] || continue
+          cc_waiting_field_into __rl_v "$__rl_f" '보유자'
+          if cc__pid_alive "$__rl_v"; then __rl_held=1; break; fi
+        done
+      fi
+      if [ "$__rl_held" = 1 ]; then cc__rl_set 직접작업 waiting:holder; return 0; fi
+      if [ "$__rl_wait" -gt 0 ]; then cc__rl_set 할당량대기 waiting; return 0; fi
+      if cc_failover_waiting_now "$__rl_led" "$__rl_now"; then cc__rl_set 할당량대기 failover; return 0; fi
+    fi
+    if [ -n "$__rl_kind" ]; then cc__rl_set "$__rl_kind" "relay:$__rl_field"; return 0; fi
+  done
 
   # Nothing is alive from here on, and only the ledger can say whether the run
   # waits for a person.
   if [ -z "$__rl_led" ]; then cc__rl_set 불명 원장없음; return 0; fi
-  __rl_v=$(cc_open_approvals "$__rl_led")
+  cc_open_approvals_into __rl_v "$__rl_led"
   if [ "${__rl_v:-0}" -gt 0 ]; then cc__rl_set 사람대기 "승인:$__rl_v"; return 0; fi
   __rl_v=$(cc_unanswered_halts "$__rl_dir" "$__rl_led")
   if [ "${__rl_v:-0}" -gt 0 ]; then cc__rl_set 사람대기 "정지기록:$__rl_v"; return 0; fi
   cc__rl_set 죽음 없음
+}
+
+cc__run_liveness_judge() {
+  # cc__run_liveness_judge <run-dir> <ledger or empty> <now> — the verdict and
+  # its basis: 종단 first, then `cc__run_alive_judge`. <ledger> is empty when it
+  # cannot be read.
+  local __rl_dir="$1" __rl_led="$2" __rl_now="$3"
+
+  # An empty `done` ends nothing, and the state's front part takes its `done`
+  # branch for it, so the ledger-derived end is asked only with no `done` at all.
+  if [ -s "$__rl_dir/done" ]; then cc__rl_set 종단 'done'; return 0; fi
+  if [ -n "$__rl_led" ] && [ ! -e "$__rl_dir/done" ] && ! cc_run_ends_on_done "$__rl_dir"; then
+    cc__run_state_front "$__rl_dir" "$__rl_led"
+    if [ "$CC__RSF_TOKEN" = 종단 ]; then cc__rl_set 종단 원장종단; return 0; fi
+  fi
+  cc__run_alive_judge "$__rl_dir" "$__rl_led" "$__rl_now"
 }
 
 cc__run_liveness_eval() {
@@ -4460,6 +4589,8 @@ cc__run_liveness_eval() {
   local __re_led="" __re_idle=""
   if cc__readable_file "$2"; then __re_led=$2; fi
   cc__run_liveness_judge "$1" "$__re_led" "$3"
+  CC__RL_IDLE="-"
+  [ "${CC_RL_NO_IDLE:-0}" != 1 ] || return 0
   # A finished run's ledger is not opened; its age is the file's own.
   cc_run_idle_seconds_into __re_idle "$1" "$__re_led" "$3"
   CC__RL_IDLE=${__re_idle:--}
@@ -4490,11 +4621,13 @@ cc_run_liveness() {
   #               ledger says it ended
   #   스테이지    a live stage, a live stage supervisor that is not waiting for
   #               an account, or a live stage pid with no record to identify it
-  #               by (`stage-unpaired`)
-  #   직접작업    a routing shift or its launcher, a detached supervised run, a
-  #               fixed-graph driver, a relay that waits for work, or a live pid
-  #               in a shift or relay record without a fingerprint
-  #               (`shift.live-nofp`, `relay-nofp`)
+  #               by (`stage:unpaired`)
+  #   직접작업    a routing shift or its launcher (`shift.launcher`), a detached
+  #               supervised run, a fixed-graph driver, a relay that waits for
+  #               work, a live pid in a shift or relay record without a
+  #               fingerprint (`shift.live:unpaired`, `relay:unpaired`), or an
+  #               account waiter that stopped refreshing while its holder lives
+  #               (`waiting:holder`)
   #   할당량대기  a fresh account waiter, an account failover whose resume time
   #               is ahead, or a relay that waits for a reset
   #   CI대기      a relay that waits for CI
@@ -4503,7 +4636,9 @@ cc_run_liveness() {
   #   죽음        none of these
   #
   # The basis is one word naming the evidence. The idle seconds are how long ago
-  # the ledger last grew, or `-`; they are shown and never judged on.
+  # the ledger last grew, or `-`; they are shown and never judged on. A caller
+  # that reads the verdict alone sets `CC_RL_NO_IDLE=1` for the call, and that
+  # field is then `-` without a read of the file's time.
   [ "$#" -ge 2 ] && [ "$#" -le 3 ] || return 2
   local __lv_dir="$1" __lv_led="$2" __lv_now
   [ -n "$__lv_dir" ] && [ -d "$__lv_dir" ] || return 2
@@ -4725,6 +4860,9 @@ cc__close_verdict_from() {
   if ! cc__readable_file "$5" || [ "$7" != 0 ] || [ "$__cv_v" = 불명 ]; then
     printf '판독불가\n'; return 0
   fi
+  # Closing is hard to take back, so a time that is not a number closes nothing.
+  case "$6" in ''|*[!0123456789]*) printf '판독불가\n'; return 0 ;; esac
+  case "$8" in ''|*[!0123456789]*) printf '판독불가\n'; return 0 ;; esac
   if [ "$6" -le "$8" ]; then printf '마감전\n'; return 0; fi
   case "$__cv_v" in 스테이지|직접작업|할당량대기|CI대기) printf '살아있음\n'; return 0 ;; esac
   __cv_n=$(cc_open_approvals "$4")
@@ -4744,8 +4882,8 @@ cc_run_close_verdict() {
   # closed as abandoned. One token, the first that holds:
   #
   #   종단          the liveness verdict is 종단
-  #   판독불가      the manifest or its deadline does not read, or the liveness
-  #                 verdict is 불명
+  #   판독불가      the manifest or its deadline does not read, a time is not a
+  #                 number, or the liveness verdict is 불명
   #   마감전        <now> is not past the effective deadline
   #   살아있음      a stage, work, or a wait for an account or CI is alive
   #   승인대기      an approval is open

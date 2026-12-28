@@ -3149,18 +3149,22 @@ HH()  { cd "$WT" && gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null |
 # Section 33 moves the fixture from R1 to R2, so a root that opened R1 before
 # that still has to open R2 after it; a check on R1's settings alone left R2
 # unopened there, and every read of R2 in that root saw a swept run.
+#
+# The body after that check runs only for the first section in a cut that needs
+# the root, so its lines carry the isolation mark: which section opens it is the
+# cut's order, not a difference in the section.
 open_home() {
   local root="$1" keep="$WORK/open-home.ledger" n orc=0 rid
   rid=$( { sed -n 's/^\*\*런 id\*\*: *//p' "$FX_MANIFEST" 2>/dev/null || true; } \
            | sed -n '1p' | tr -d '[:space:]')
   [ ! -d "$root/cc-cmds/run/${rid:-R1}/settings" ] || return 0
-  cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep"
-  { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER"
-  n=$(awk 'END { print NR }' "$FX_LEDGER")
-  ( cd "$WT" && XDG_STATE_HOME="$root" gate_inproc snapshot --manifest "$FX_MANIFEST" ) || orc=$?
-  awk -v n="$n" 'NR > n' "$FX_LEDGER" >> "$keep"
-  cat "$keep" > "$FX_LEDGER"
-  return "$orc"
+  cat "$FX_LEDGER" > "$keep" 2>/dev/null || : > "$keep" # gate-isolation: 변동
+  { grep -v '^- `run` ' "$keep" || true; } > "$FX_LEDGER" # gate-isolation: 변동
+  n=$(awk 'END { print NR }' "$FX_LEDGER") # gate-isolation: 변동
+  ( cd "$WT" && XDG_STATE_HOME="$root" gate_inproc snapshot --manifest "$FX_MANIFEST" ) || orc=$? # gate-isolation: 변동
+  awk -v n="$n" 'NR > n' "$FX_LEDGER" >> "$keep" # gate-isolation: 변동
+  cat "$keep" > "$FX_LEDGER" # gate-isolation: 변동
+  return "$orc" # gate-isolation: 변동
 }
 HH7() { open_home "$STATE7" >/dev/null 2>&1; cd "$WT" && XDG_STATE_HOME="$STATE7" gate_inproc snapshot --manifest "$FX_MANIFEST" 2>/dev/null | jq -r .H; }
 # The PROGRESS digest, which is a different value from the snapshot's H and must
@@ -15391,7 +15395,8 @@ if [ -d "$LKA" ] && [ -d "$LKB" ] && [ -d "$LKC" ] && [ -d "$LKD" ] && [ -d "$LK
 
   # (1) THE LOCK IS HELD BY SOMEONE ELSE. Slow by construction — the writer
   # waits out the lock's full timeout before it gives up — and the lock is a
-  # bare `mkdir` here because that is what a dead holder leaves behind.
+  # bare `mkdir` here, a fresh one with no signature: it may belong to a holder
+  # about to sign it, so a waiter never takes it back.
   mkdir "$RD_SEG/settings.lock"
   n_seg=$(seg_count)
   d_lk=$(cat "$RD_SEG/surface-digest")
@@ -18874,6 +18879,10 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+for vp15_v in approval-standing answer-current; do
+  check "15vp: $vp15_v 는 다른 스테이지에서도 읽기다" \
+    "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" "$3" "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc" "$vp15_v")" "읽기"
+done
 # The per-screen helpers: the two that read are reads everywhere, and the move
 # of a document-level approval into per-screen lines writes the sidecar, so it
 # opens only for the publish stage on the run's own document.
@@ -20207,8 +20216,67 @@ unset vn15_r vn15_b vn15_long vn15_m vn15_acct vn15_side
 rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
+# 15vc. The visual publish stage reads only the comments sent to Claude
+# --- section: 15vc | group: base | covers: - | anchors: 15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다, 15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다 ---
+#
+# The unattended publish stage cannot see a canvas comment that was not sent to
+# Claude. So the form a person answers must say so wherever an answer has the
+# comments read, and an earlier canvas that gave no comment must be recorded as
+# having none SENT, with a marker that lets the next revision read it again.
+# ---------------------------------------------------------------------------
+VC15=$(mktemp -d "$WORK/vc15.XXXXXX")
+vc15_note='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다. 보내지 않은 코멘트는 읽지 못하므로, 답하기 전에 Claude 에게 보내거나 고칠 내용을 메모에 적습니다'
+vc15_form() {  # vc15_form <step> <options> [extra line] — the form of a publish stage record, as the seat asks it
+  { printf '<!-- cc-pipeline-halt v1; writer=stage; reader=orchestrator; stage=S2P#1; run=R15VC -->\n'
+    printf '**중단 시각**: 2026-11-04T00:00:00Z\n**스킬**: visual-publish-unattended\n**스텝**: %s\n' "$1"
+    printf '**분류**: gate-unanswerable\n**질문 문면**: 캔버스를 승인할까요?\n'
+    [ -z "${3:-}" ] || printf '%s\n' "$3"
+    printf '**선택지**:\n%s\n**추천**: (없음) — 사람만 판정한다\n' "$2"
+    printf '**하네스 오류**: (없음)\n<!-- /cc-pipeline-halt v1 -->\n'
+  } > "$VC15/S2P#1.md"
+  bash "$CC_ORCH/halt-question.sh" form --record "$VC15/S2P#1.md" 2>/dev/null || true
+}
+vc15_ends() {  # vc15_ends — of the form on stdin, `<수정 요청 options>/<those whose description ends with the sentence>`
+  jq -r --arg n "$vc15_note" \
+    '[.questions[].options[] | select(.label == "수정 요청") | .description | endswith($n)] | "\(length)/\(map(select(.)) | length)"'
+}
+vc15_opts='- `승인` — 그대로 받아들입니다
+- `수정 요청` — 요청한 곳만 고칩니다
+- `거부` — 멈춥니다'
+check "15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '시각-판정' "$vc15_opts" '**대상 화면**: home' | vc15_ends)" "1/1"
+check "15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '시각-판정' '- `화면별 판정` — 화면마다 답합니다' '**대상 화면**: home, list' | vc15_ends)" "2/2"
+check "15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(vc15_form '디자인-시스템-판정' "$vc15_opts" | vc15_ends)" "1/1"
+# The progress line's grammar and the sub-step that writes it.
+vc15_skill="$repo_root/plugins/cc-cmds/skills/visual-publish-unattended/SKILL.md"
+vc15_n=$({ grep -cF '코멘트 <n>건|보낸 것 없음|못 읽음 ·' "$vc15_skill" || true; })
+vc15_s=$({ grep -F 'read the earlier canvas** — a screen line' "$vc15_skill" || true; } | { grep -cF '`· 코멘트 보낸 것 없음`' || true; })
+vc15_o=$({ grep -cE '코멘트 없음|코멘트 <n>건\|없음' "$vc15_skill" || true; })
+check "15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다" \
+  "$vc15_n/$vc15_s/$vc15_o" "1/1/0"
+# The close of a person's move keeps the marker of a screen with none sent.
+mkdir -p "$VC15/repo/docs/visual-account" "$VC15/repo/docs/visual-move"
+( cd "$VC15/repo" && git init -q )
+printf '# 설계\n' > "$VC15/repo/docs/d.md"
+printf '%s\n' '<!-- cc-visual-account v1; writer=visual-config.sh|gate; reader=visual-config.sh,gate.sh,visual,visual-publish-unattended; owner-doc=docs/d.md -->' \
+  '**계정**: new@example.com' '**출처**: 지정 · 2026-11-04T00:00:00Z' '**이동**: 대기 · 이전 old@example.com' > "$VC15/repo/docs/visual-account/docs-d.md"
+printf '%s\n' '<!-- cc-visual-migration v1 -->' \
+  '- home · 이전 https://claude.ai/design/p/a · 이전 sha256 aa · 새 https://claude.ai/design/p/b · 코멘트 보낸 것 없음 · 직접 편집 없음' \
+  '**완료**: 예' > "$VC15/repo/docs/visual-move/docs-d.md"
+env -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_RUN_DIR -u CC_PIPELINE_GATE -u CC_PIPELINE_MANIFEST -u CC_PIPELINE_VISUAL_PUBLISH \
+  XDG_CONFIG_HOME="$VC15/cfg" XDG_STATE_HOME="$VC15/state" \
+  bash "$CC_ORCH/visual-config.sh" moved "$VC15/repo/docs/d.md" >/dev/null 2>&1 && vc15_rc=0 || vc15_rc=$?
+check "15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다" \
+  "$vc15_rc/$({ grep -cF '· 코멘트 보낸 것 없음' "$VC15/repo/docs/visual-move/docs-d.못읽음.home.txt" 2>/dev/null || true; })" "0/1"
+unset -f vc15_form vc15_ends
+unset vc15_note vc15_opts vc15_skill vc15_n vc15_s vc15_o vc15_rc
+rm -rf "$VC15"
+
+# ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_answer_outdated, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 옛 시안의 승인 답은 들이지 않고 건너뛴다, 15vq: 답한 뒤 바뀐 기록은 게이트가 들이지 않고 판정기는 모름이다,15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -20800,6 +20868,57 @@ check "15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들�
 check "15vq: 들인 두 사본은 저마다 출처 기록과 같다" \
   "$(cmp -s "$(dirname "$RD15VQ")/R15VQI/halt/S2P#chained-R15VQ.md" "$SREC15VQ" && printf 같음)/$(cmp -s "$(dirname "$RD15VQ")/R15VQI/halt/S2P#chained-R15VQ-2.md" "$BREC15VQ" && printf 같음)" "같음/같음"
 rm -rf "$(dirname "$RD15VQ")/R15VQI"
+# A screen verdict on an earlier design is not brought into the next run: the
+# sidecar's canvas is $vq15_url, and a record that names another canvas and
+# shows another screen bundle is passed over. A broken record of the canvas as
+# it stands is refused by the gate and unknown to `approval-standing`.
+vq15_url='https://claude.ai/artifact/VQhomeaaaaaaaaaaaaaa1'
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n\n### 화면 home\n**아티팩트**: %s\n' "$DOC15VQ" "$vq15_url" > "$SC15VQ"
+: > "$WORK/vq15.scan"
+vq15_sb=$(bash "$CC_ORCH/visual-check.sh" runtime-repin "$WT/$DOC15VQ" --scan "$WORK/vq15.scan" | sed -n 's/^화면 묶음 sha256=//p')
+check "15vq 픽스처: 지금 시안의 화면 묶음 값이 있다 (아래가 공허하지 않다)" "${#vq15_sb}" "64"
+mkdir -p "$WORK/vq15-cur"
+vq15_cur() {  # vq15_cur <url> <bundle> <선택지> — S2P#5.md on that canvas, its carried-over answer in $WORK/vq15-cur/R15VQ.md
+  local led="$WORK/vq15-cur/R15VQ.md"
+  printf '%s\n' '<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#5; run=R15VQ -->' \
+    '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정 — 화면 하나' '**분류**: gate-unanswerable' \
+    "**질문 문면**: 화면 home 의 캔버스 $1" '**선택지**:' \
+    '- `승인` — 이 화면으로 구현한다' '- `디자인 시스템 다시 열기` — 팔레트를 다시 정한다' \
+    '**선택지 리스크**: 픽스처' "**관측 상세**: 화면 묶음 sha256=$2 / 화면 수=1" \
+    '<!-- /cc-pipeline-halt v1 -->' > "$SREC15VQ"
+  { grep -vF "| 중단 기록=$SREC15VQ |" "$VQ15_BS"
+    printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 스킬=visual-publish-unattended | 답한 주체=사람 | 선택지=%s | 기록 다이제스트=%s | 근거=픽스처\n' \
+      "$SREC15VQ" "$3" "$(shasum -a 256 "$SREC15VQ" | cut -d' ' -f1)"
+  } > "$led"
+  vq15_def "$(vq15_aline "$led" "$SREC15VQ")" >> "$led"
+}
+vq15_src() { VQ_L="$WORK/vq15-cur/R15VQ.md" vq15 "$1"; }
+vq15_sn='gate_source_run_ledger() { printf "%s" "$LEDGER"; }; gate_carry_source_doc_same() { return 0; }
+  gate_chain_halt_source S2P visual-publish R15VQ; printf "%s/%s" "$?" "${GATE_CARRY_REC##*/}"'
+vq15_wn='gate_source_run_ledger() { printf "%s" "$LEDGER"; }; gate_carry_source_doc_same() { return 0; }
+  gate_chain_halt_source S2P visual-publish R15VQ 2>&1 | grep -c "지금 시안의 답이 아니어서"'
+vq15_old=$(printf 'old' | shasum -a 256 | cut -d' ' -f1)
+vq15_cur "$vq15_url" "$vq15_sb" 승인
+check "15vq: 지금 시안의 승인 답은 다음 런이 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+check "15vq: 지금 시안의 답에는 옛 시안 경고가 없다" "$(vq15_src "$vq15_wn")" "0"
+vq15_cur "${vq15_url%1}2" "$vq15_old" 승인
+vq15_two=$(shasum -a 256 "$WORK/vq15-cur/R15VQ.md")
+check "15vq: 옛 시안의 승인 답은 들이지 않고 건너뛴다" "$(vq15_src "$vq15_sn")" "1/"
+check "15vq: 옛 시안의 답을 건너뛰면 경고 한 줄을 낸다" "$(vq15_src "$vq15_wn")" "1"
+check "15vq: 옛 시안의 답을 건너뛰어도 앞 런 원장은 그대로다" "$(shasum -a 256 "$WORK/vq15-cur/R15VQ.md")" "$vq15_two"
+vq15_cur "${vq15_url%1}2" "$vq15_old" '디자인 시스템 다시 열기'
+check "15vq: 옛 시안 기록의 디자인 시스템 다시 열기 답은 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+vq15_cur "${vq15_url%1}2" - 승인
+check "15vq: 화면 묶음 값이 없는 기록의 답은 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+vq15_stand() {
+  bash "$CC_ORCH/visual-check.sh" approval-standing "$WT/$DOC15VQ" --run-dir "$RD15VQ" \
+    --ledger "$WORK/vq15-cur/R15VQ.md" --manifest "$WORK/plan-R15VQ.md" 2>/dev/null | sed -n 1p
+}
+vq15_cur "$vq15_url" "$vq15_sb" 승인
+check "15vq: 게이트가 들이는 기록의 승인을 판정기도 이월 승인으로 읽는다" "$(vq15_stand)" "판정 이월 승인"
+printf '답한 뒤 붙은 줄\n' >> "$SREC15VQ"
+check "15vq: 답한 뒤 바뀐 기록은 게이트가 들이지 않고 판정기는 모름이다" "$(vq15_src "$vq15_sn")|$(vq15_stand)" "2/|판정 모름"
+rm -rf "$WORK/vq15-cur" "$WORK/vq15.scan"
 rm -rf "$WORK/vq15-bs" "$WORK/vq15-sb" "$WORK/vq15-hd" "$WORK/vq15-im"
 rm -f "$SREC15VQ"
 # The reflection finished: with the document's line written, the screen-slice
@@ -32630,9 +32749,10 @@ vz_g act --manifest "$CAP_NM" --kind blocked --target infra --cutpoint 커밋 --
 check "31ba 픽스처: 시각 승인 대기 cone 행이 받힌다" "$rc" "0"
 # Before the question is raised the run reads by its `ends-on-done` marker. The
 # router path always carries it (the gate writes it when the seat launches a
-# shift), and there the derived conjunction only opens the settlement window;
-# the driver path carries none and reads 종단, which is where the driver ends
-# the run after the park. A `done` whose shift is still alive is the done-tail.
+# shift), and there the derived conjunction only opens the settlement window,
+# which reads 정산중 while the shift that settles it is alive; the driver path
+# carries none and reads 종단, which is where the driver ends the run after the
+# park. A `done` whose shift is still alive is the done-tail.
 # The marker, `done` and `shift.live` are put back as they were afterwards.
 vba_keep=""
 for f in ends-on-done done shift.live; do
@@ -32641,9 +32761,9 @@ done
 rm -f "$CAP_DIR/ends-on-done" "$CAP_DIR/done" "$CAP_DIR/shift.live"
 check "31ba: 표지 없는 런은 판단 전 park 뒤 종단이다" "$(vba_state)" "종단"
 printf '1\n' > "$CAP_DIR/ends-on-done"
+printf '%s\n%s\n' "$$" "$(cc_proc_fingerprint "$$")" > "$CAP_DIR/shift.live"
 check "31ba: 표지 있는 런은 판단 전 park 뒤 종단이 아니라 정산중이다" "$(vba_state)" "정산중"
 printf '종단 — 31ba 픽스처\n' > "$CAP_DIR/done"
-printf '%s\n%s\n' "$$" "$(cc_proc_fingerprint "$$")" > "$CAP_DIR/shift.live"
 check "31ba: 표지 있는 런은 done 이 있어도 교대가 살아 있으면 정산중이다" "$(vba_state)" "정산중"
 rm -f "$CAP_DIR/ends-on-done" "$CAP_DIR/done" "$CAP_DIR/shift.live"
 for f in $vba_keep; do mv "$CAP_DIR/$f.31ba-keep" "$CAP_DIR/$f"; done
@@ -33531,6 +33651,58 @@ for seat_var in CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID; d
   check "$seat_var 가 서 있으면 좌석 술어는 라우터라 답하지 않는다" \
     "$(seat_pred "$seat_var")" "not-router"
 done
+
+# THE BANNER QUESTION IS WIDER THAN THE SEAT BY ONE CALLER: the fleet's launch
+# executor, for a run a person queued. Every row pins the re-entry marker, the
+# run directory's `launch` record and the three stage markers, and prints both
+# answers, so a row that opened the seat itself would show in the second half.
+BANNER_RUNS="$WORK/banner-runs"
+banner_pred() {  # banner_pred <재진입 표지> <launch 의 class, 없으면 -> [교대 id] — <배너>/<좌석>
+  local rd="$BANNER_RUNS/RBAN"
+  rm -rf "$rd"; mkdir -p "$rd"
+  [ "$2" = - ] || printf 'class=%s\n' "$2" > "$rd/launch"
+  ( RUN_DIR="$rd" CC_PIPELINE_REENTRY="$1" CC_PIPELINE_SEGMENT='' CC_PIPELINE_STAGE_ID='' \
+    CC_PIPELINE_SHIFT_ID="${3:-}" \
+    bash -c '. "$0"; RUN_DIR=$1
+             if cc_caller_may_banner; then printf 예; else printf 아니오; fi
+             if cc_caller_is_router; then printf /예; else printf /아니오; fi' \
+      "$SEAT_EMITTER" "$rd" ) 2>/dev/null
+}
+check "표지 없는 좌석은 배너를 올릴 수 있다" "$(banner_pred '' -)" "예/예"
+check "대기열이 기동한 사람 런의 재진입은 배너를 올리되 좌석은 아니다" \
+  "$(banner_pred 'RBAN@admitted' 사람)" "예/아니오"
+check "대기열이 기동한 급함 런의 재진입은 배너를 올리되 좌석은 아니다" \
+  "$(banner_pred 'RBAN@admitted' 급함)" "예/아니오"
+check "대기열이 기동한 무인 런의 재진입은 배너를 올리지 못한다" \
+  "$(banner_pred 'RBAN@admitted' 무인)" "아니오/아니오"
+check "launch 기록이 없는 런의 재진입은 배너를 올리지 못한다" \
+  "$(banner_pred 'RBAN@admitted' -)" "아니오/아니오"
+check "다른 런의 이름을 단 재진입은 배너를 올리지 못한다" \
+  "$(banner_pred 'ROTHER@admitted' 사람)" "아니오/아니오"
+check "후속 런 표지와 부팅 재진입 표지는 배너를 올리지 못한다" \
+  "$(banner_pred 'RBAN@successor' 사람) $(banner_pred 'RBAN@1790000000' 사람)" \
+  "아니오/아니오 아니오/아니오"
+check "교대 표지가 서 있으면 대기열 재진입 표지도 배너를 열지 않는다" \
+  "$(banner_pred 'RBAN@admitted' 사람 'RBAN#1')" "아니오/아니오"
+
+# WHERE THE ANSWER GOES. A run started from the queue holds the session that
+# asked for it, and its waiting banner begins with that session and the run.
+banner_body() {  # banner_body <세션 id, 없으면 -> — 대기 배너의 본문
+  local rd="$BANNER_RUNS/RBODY"
+  rm -rf "$rd"; mkdir -p "$rd"
+  [ "$1" = - ] || printf '%s\n' "$1" > "$rd/seat-session"
+  printf 'J-1\t대기\t합칠까요\n' > "$rd/notify.run-wait"
+  ( bash -c '. "$0"; RUN_DIR=$1
+             cc_notify_wait__tick() { printf 1; }
+             cc_notify_wait__mark() { :; }
+             cc_notify_fire() { printf "%s" "$2"; }
+             cc_notify_wait__draw' "$SEAT_EMITTER" "$rd" ) 2>/dev/null
+}
+check "세션 기록이 없는 런의 대기 배너 본문은 질문만 싣는다" \
+  "$(banner_body -)" "런이 사람을 기다립니다 — 대기 1건 · 「합칠까요」"
+check "대기열에서 시작한 런의 대기 배너 본문은 세션과 런으로 시작한다" \
+  "$(banner_body seat-b12)" "세션 seat-b12 · 런 RBODY — 런이 사람을 기다립니다 — 대기 1건 · 「합칠까요」"
+rm -rf "$BANNER_RUNS"
 
 # THE SOURCE AXIS, AND IT IS THE REGRESSION FENCE. The behavioural pair above
 # passes again the moment a shard test is re-added to the gate's wrapper — the
@@ -50867,6 +51039,19 @@ CC_PIPELINE_REENTRY="RRI1@1790000000" rl_call 상한
 rl_join
 check "34i: (5) 재진입 표지를 단 호출은 교대를 띄우되 seat-call 을 쓰지 않는다" \
   "$rc:$(rl_calls):$( [ -e "$CAP_DIR/seat-call" ] && printf written || printf none)" "0:1:none"
+# The fleet's executor may raise this run's banners, and is still not the seat:
+# the two records only a seat writes stay unwritten under its marker.
+ri_eod=$( [ -e "$CAP_DIR/ends-on-done" ] && printf had || printf none)
+rm -f "$CAP_DIR/ends-on-done"
+printf 'class=사람\n' > "$CAP_DIR/launch"
+rl_case admittedcall cap
+CC_PIPELINE_REENTRY="RRI1@admitted" rl_call 상한
+rl_join
+check "34i: (5) 대기열 기동 표지를 단 호출은 교대를 띄우되 좌석 기록 둘을 쓰지 않는다" \
+  "$rc:$(rl_calls):$( [ -e "$CAP_DIR/seat-call" ] && printf written || printf none):$( [ -e "$CAP_DIR/ends-on-done" ] && printf written || printf none)" \
+  "0:1:none:none"
+rm -f "$CAP_DIR/launch"
+[ "$ri_eod" = none ] || printf '1\n' > "$CAP_DIR/ends-on-done"
 rl_case stagecall cap
 # The stub CLI is named on each call, not inside the wrapper, so the seam
 # census reads both calls as the forks they are.
@@ -53438,7 +53623,7 @@ cp "$SA_RUN/apply/SB16.sup" "$SA_RUN/apply/SB16.sup.start" "$sb16_rd/apply/"
 sb16_settled() {
   if sb16_lv cc_run_settled_for_report "$sb16_rd" "$sb16_rd/ledger.md"; then printf 정착; else printf 미정착; fi
 }
-check "16: 감독자가 살아 있어도 런 상태 토큰은 그대로다" "$(sb16_lv cc_run_state "$sb16_rd" "$sb16_rd/ledger.md")" "버려짐"
+check "16: 살아 있는 감독자가 있는 조용한 런의 상태 토큰은 진행중이다" "$(sb16_lv cc_run_state "$sb16_rd" "$sb16_rd/ledger.md")" "진행중"
 check "16: 살아 있는 분리 감독자가 있으면 원장이 오래 조용해도 중단 리포트 정착이 아니다" "$(sb16_settled)" "미정착"
 # 디스패치가 자기 쌍을 쓰기 전에 죽으면 감독자 자신의 쌍만 남는다.
 mv "$sb16_rd/apply/SB16.sup" "$sb16_rd/apply/SB16.sup.self"
@@ -56585,7 +56770,7 @@ check "56: 프레임 종류 — id 를 담은 줄이 없으면 none 이다" "$(b
 
 # ---------------------------------------------------------------------------
 # 57. 판본 고정 — 새 런은 사본으로 hop 한다
-# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다 ---
+# --- section: 57 | group: base | covers: gate_main, pin | anchors: 57: 새 런의 첫 호출이 plugin/cc-cmds 와 plugin-pin 을 만든다, 57: 동시 첫 진입 두 개 → 핀 1개·사본 1개, 57: 핀은 있는데 사본이 없으면 exit 1 이고 원장은 그대로다, 57: 외부로 내보낸 GATE_ACT_CWD 가 다른 저장소를 움직이지 않는다, 57X: 런 디렉터리 밖을 가리키는 핀으로는 hop 하지 않는다, 57Y: 상위 참조를 담은 런 id 는 비정상 종료한다, 57H: 고정을 수행하지 않은 호출도 사본으로 hop 한다, 57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다, 57V: 옛 사본에 고정된 런의 end-abandoned 는 exit 2 다, 57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다, 57A: accept-view 는 원장을 바꾸지 않는다, 57A: accept-view 는 런 디렉터리를 바꾸지 않는다, 57A: accept-view 의 집행 마감은 기동 기록이 적은 대기만큼 늦다, 57M: 집행 마감을 다르게 읽는 후보는 해석 달라짐으로 보류한다, 57M: 런을 연 호출이 새 세대로 이동해도 기동 기록이 남는다, 57M: 고정은 소스의 origin URL 을 적는다, 57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다, 57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다, 57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다, 57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다, 57M: 공유 설정이 전송 명령을 정하면 그것을 실행하지 않고 fetch 실패로 보류한다, 57M: 파일이 빠진 사본은 사본 실패로 보류하고 발행하지 않는다, 57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다, 57M: 이미 무언가 있는 번호는 건너뛰고 그것을 건드리지 않는다, 57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다, 57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다, 57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다, 57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다 ---
 #
 # 고정은 프리앰블의 씨앗 `CC_GATE_PIN_DISABLE=1` 로 이 스위트 전체에서 꺼져 있고,
 # 이 절만 그것을 벗긴다. 그래서 여기의 게이트 호출은 전부 자기 헬퍼를 지나며,
@@ -57043,7 +57228,7 @@ esac
 # 본문은 여섯 칸이다.
 check "57H2: hop (B) 의 hop 호출이 새 런 판정 if 바깥에 있다" \
   "$(sed -n '/CC_GATE_PIN_DISABLE:-0/,/^  fi$/p' "$repo_root/plugins/cc-cmds/orchestrator/gate.sh" \
-     | grep -c '^    gate_hop_or_die "\$hop_rd"$' || true)" "1"
+     | grep -c "^    gate_hop_or_die \"\\\$hop_rd\" '둘째' \"\\\$verb\"\$" || true)" "1"
 check "57H2: 그 호출이 새 런 판정 if 안에는 없다" \
   "$(sed -n '/CC_GATE_PIN_DISABLE:-0/,/^  fi$/p' "$repo_root/plugins/cc-cmds/orchestrator/gate.sh" \
      | grep -c '^      gate_hop_or_die' || true)" "0"
@@ -57151,6 +57336,589 @@ p57d_out=$( cd "$WT" || exit 1
 check "57D: 체크아웃의 드라이버가 고정 사본의 run.sh 로 넘어간다" \
   "$rc:$(tr '\n' ' ' < "$P57D_LOG" 2>/dev/null)" "0:--manifest $P57_MAN "
 [ "$rc" = 0 ] || printf '%s\n' "$p57d_out" > "$WORK/last-output.txt"
+
+# (17) accept-view 는 읽기다 --------------------------------------------------------
+# 버전 이동은 두 사본의 accept-view 출력을 비교한다. 이 동사가 런 디렉터리나 원장에
+# 한 바이트라도 쓰면 비교 자체가 런을 바꾼다. 이 픽스처의 원천은 링크된 워크트리이거나
+# 베이스를 모르는 고정이라 follow 가 고정이고, 그래서 이 호출은 이동을 시도하지 않는다.
+p57_fixture R57A
+p57_gate snapshot --manifest "$P57_MAN"
+check "57A: 고정이 섰다" "$rc" "0"
+check "57A: 이 픽스처의 고정은 릴리스를 따라가지 않는다" "$(p57_pin "$P57_RD" follow)" "고정"
+check "57A: 고정에 머무는 까닭이 적혀 있다" \
+  "$( [ -n "$(p57_pin "$P57_RD" 'follow-reason')" ] && printf yes || printf no )" "yes"
+p57a_bytes=$(shasum -a 256 < "$P57_LEDGER")
+p57a_ls=$( cd "$P57_RD" && find . | LC_ALL=C sort )
+p57_gate accept-view --manifest "$P57_MAN"
+check "57A: accept-view 가 통과한다" "$rc" "0"
+p57a_out=$(grep -v '\[run\] ' "$WORK/last-output.txt")
+check "57A: accept-view 의 첫 줄이 머리 줄이다" "$(printf '%s\n' "$p57a_out" | sed -n '1p')" "cc-accept-view v1"
+check "57A: accept-view 가 인가 블록 통과를 싣는다" \
+  "$(printf '%s\n' "$p57a_out" | grep -c "^인가\.블록$(printf '\t')통과$" || true)" "1"
+check "57A: accept-view 가 런 종료 아니오를 싣는다" \
+  "$(printf '%s\n' "$p57a_out" | grep -c "^원장\.런 종료$(printf '\t')아니오$" || true)" "1"
+check "57A: accept-view 의 몸 줄이 정렬되어 있다" \
+  "$(printf '%s\n' "$p57a_out" | sed '1d' | LC_ALL=C sort -c 2>/dev/null && printf yes || printf no)" "yes"
+check "57A: accept-view 는 원장을 바꾸지 않는다" "$(shasum -a 256 < "$P57_LEDGER")" "$p57a_bytes"
+check "57A: accept-view 는 런 디렉터리를 바꾸지 않는다" "$( cd "$P57_RD" && find . | LC_ALL=C sort )" "$p57a_ls"
+# 집행 마감은 매니페스트의 마감에 기동 기록이 적은 대기를 더한 시각이다. 필드 문면만 비교하면
+# 기동 기록을 다르게 읽는 두 사본이 같게 보인다.
+p57a_end() {  # p57a_end <shift_s> — 그 대기를 적은 기동 기록 아래의 집행 마감
+  printf 'schema=cc-run-launch v1\nauthorized_at=2026-01-01T00:00:00Z\nlaunched_at=2026-01-01T00:00:00Z\nshift_s=%s\nclass=무인\n' \
+    "$1" > "$P57_RD/launch"
+  p57_gate accept-view --manifest "$P57_MAN"
+  sed -n "s/^런\.집행 마감$(printf '\t')시각 \([0-9][0-9]*\)$/\1/p" "$WORK/last-output.txt"
+}
+p57a_e0=$(p57a_end 0); p57a_e1=$(p57a_end 10000)
+check "57A: accept-view 의 집행 마감은 기동 기록이 적은 대기만큼 늦다" \
+  "$( [ -n "$p57a_e0" ] && [ -n "$p57a_e1" ] && printf '%s' "$((p57a_e1 - p57a_e0))" || printf 없음 )" "10000"
+
+# (18) 버전 이동 종단 — 릴리스 탐색, 수용, 발행, 착지, 되돌림 ---------------------------------
+# 픽스처 원격(bare)과 그것을 origin 으로 둔 메인 체크아웃, 릴리스를 올리는 두 번째 클론을
+# 만든다. 런은 이 절의 픽스처로 열고, 고정 기록을 그 메인 체크아웃에서 릴리스를 따라가는
+# 고정으로 고쳐 쓴다. 이동 준비(`gate_repin_try`)는 런 사본의 게이트를 소싱한 새 bash 에서
+# 부르고, 그 셸의 `gate_pin_hop` 은 옮겨 탈 경로를 찍고 끝나는 대역이다 — 실제 옮겨 타기와
+# 착지는 뒤이은 게이트 호출이 한다. 셸마다 새 프로세스라, 한 셸이 `repin.live` 에 남긴
+# 주인은 다음 셸에서 죽은 프로세스다.
+p57_fixture R57M
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 런이 열렸다" "$rc" "0"
+P57M=$(mktemp -d "$WORK/pin57m.XXXXXX"); P57M=$(cd "$P57M" && pwd -P)
+P57M_O="$P57M/origin.git"; P57M_M="$P57M/main"; P57M_P="$P57M/pub"; P57M_X="$P57M/other.git"
+P57M_G1="$P57_RD/plugin/cc-cmds/orchestrator/gate.sh"
+P57M_G2="$P57_RD/plugin.g2/cc-cmds/orchestrator/gate.sh"
+p57m_g() {  # p57m_g <dir> <git 인자…> — 사용자 설정의 서명·훅에 기대지 않는 git
+  local d="$1"; shift
+  ( cd "$d" && GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+      GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+      git -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@" ) >/dev/null 2>&1
+}
+p57m_bump() {  # p57m_bump <버전> — 두 번째 클론에서 plugin.json 의 버전을 올려 원격에 올린다
+  local pj="$P57M_P/plugins/cc-cmds/.claude-plugin/plugin.json"
+  sed "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$1\"/" "$pj" > "$pj.new" && mv "$pj.new" "$pj"
+  p57m_g "$P57M_P" commit -qam "chore(release): v$1"
+  p57m_g "$P57M_P" push -q origin master
+}
+p57m_pinset() {  # p57m_pinset <키> <값> — 고정 기록의 한 키를 바꾸거나 더한다
+  awk -F'\t' -v k="$1" -v v="$2" 'BEGIN { OFS = "\t" } $1 == k { print k, v; f = 1; next } { print } END { if (!f) print k, v }' \
+    "$P57_RD/plugin-pin" > "$P57M/pin.new" && mv "$P57M/pin.new" "$P57_RD/plugin-pin"
+}
+p57m_src() {  # p57m_src <gate.sh> <셸 코드> — 그 게이트를 소싱한 새 bash 에서 셸 코드를 돈다
+  ( cd "$WT" || exit 1
+    unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID CC_GATE_PIN_SYNC_DISABLE
+    export XDG_STATE_HOME="$P57_STATE"
+    bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; unset CC_GATE_SOURCE_ONLY; MANIFEST=$2
+      check_manifest >/dev/null 2>&1; derive_paths_from_manifest; rundir_of_run_id_into RUN_DIR "$RUN_ID"
+      gate_pin_hop() { printf "HOP %s\n" "$1"; exit 0; }
+      eval "$3"' _ "$1" "$P57_MAN" "$2" 2>/dev/null )
+}
+p57m_try() {  # p57m_try <gate.sh> [앞 셸 코드] — 이동 준비 한 번. 대역이 찍은 줄과 기억한 보류를 낸다
+  rm -f "$P57_RD/repin.state"   # 앞선 시도가 남긴 결과를 이번 것으로 읽지 않는다
+  p57m_src "$1" "${2:-}
+    gate_repin_try \"\$RUN_DIR\" act router-shift
+    printf 'HOLD %s\n' \"\${GATE_REPIN_HOLD_REASON:--}\""
+}
+p57m_state() {  # p57m_state <키> — repin.state 의 값
+  awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$P57_RD/repin.state" 2>/dev/null
+}
+p57m_gen() {  # p57m_gen <키> — plugin-generation 의 값
+  awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$P57_RD/plugin-generation" 2>/dev/null
+}
+p57m_hops() { printf '%s\n' "$1" | grep -c '^HOP ' || true; }
+p57m_copies() { ls -d "$P57_RD"/plugin.g* 2>/dev/null | grep -c . || true; }
+
+git init -q --bare "$P57M_O" >/dev/null 2>&1
+p57m_g "$P57M_O" symbolic-ref HEAD refs/heads/master
+git clone -q "$P57M_O" "$P57M_M" >/dev/null 2>&1
+p57m_g "$P57M_M" symbolic-ref HEAD refs/heads/master
+# 커밋·fetch 뒤의 자동 gc 는 떨어져 나가 돌며 loose 객체를 pack 으로 옮긴다. 객체 파일을 바꿔치는
+# 아래 단언이 그 시점에 기대지 않도록 메인 체크아웃에서 끈다.
+p57m_g "$P57M_M" config gc.auto 0
+p57m_g "$P57M_M" config maintenance.auto false
+mkdir -p "$P57M_M/plugins"
+cp -R "$P57_RD/plugin/cc-cmds" "$P57M_M/plugins/cc-cmds"
+p57m_g "$P57M_M" add -A -f .
+p57m_g "$P57M_M" commit -qm C1
+p57m_g "$P57M_M" push -q origin master
+P57M_C1=$(cd "$P57M_M" && git rev-parse HEAD 2>/dev/null)
+git clone -q "$P57M_O" "$P57M_P" >/dev/null 2>&1
+p57m_bump 99.0.0
+git clone -q --bare "$P57M_O" "$P57M_X" >/dev/null 2>&1
+check "57M: 픽스처 — 원격에 메인 체크아웃보다 앞선 릴리스가 있다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$P57M_C1" ] && [ "$(cd "$P57M_O" && git rev-parse master 2>/dev/null)" != "$P57M_C1" ] \
+      && [ -f "$P57M_M/plugins/cc-cmds/orchestrator/gate.sh" ] && printf yes || printf no )" "yes"
+p57m_pinset source "$P57M_M/plugins/cc-cmds"
+p57m_pinset base-branch master
+p57m_pinset follow 릴리스
+p57m_pinset commit "$P57M_C1"
+p57m_pinset origin-url "$P57M_O"
+
+p57_take "$P57ROOT/take-url" "$P57M_M/plugins/cc-cmds"
+check "57M: 고정은 소스의 origin URL 을 적는다" "$(p57_pin "$P57ROOT/take-url" origin-url)" "$P57M_O"
+check "57M: origin 이 없는 소스의 고정은 origin URL 을 - 로 적는다" "$(p57_pin "$P57T1" origin-url)" "-"
+
+# origin 이 고정 때와 다른 곳을 가리키면 아무것도 가져오지 않는다 — 원격 추적 ref 가 그대로다.
+p57m_g "$P57M_M" remote set-url origin "$P57M_X"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: origin 이 다른 곳을 가리키면 가져오지도 옮기지도 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "보류|fetch 실패|0|0|$P57M_C1"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+p57m_g "$P57M_M" config "url.$P57M_X.insteadOf" "$P57M_O"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 고정한 URL 이 insteadOf 로 다른 곳으로 읽혀도 가져오지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "보류|fetch 실패|0|0|$P57M_C1"
+p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
+# origin 은 별칭을 거쳐 고정한 URL 로 읽히는데, 고정한 URL 자체는 다른 곳으로 다시 읽히는 경우 —
+# origin 판독만 보는 검사로는 지나간다.
+p57m_g "$P57M_M" config "url.$P57M_O.insteadOf" "$P57M/alias.git"
+p57m_g "$P57M_M" remote set-url origin "$P57M/alias.git"
+p57m_g "$P57M_M" config --add "url.$P57M_X.insteadOf" "$P57M_O"
+check "57M: 픽스처 — origin 은 고정한 URL 로 읽힌다 (아래 단언이 origin 판독에서 걸리지 않는다)" \
+  "$(cd "$P57M_M" && git ls-remote --get-url origin 2>/dev/null)" "$P57M_O"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 고정한 URL 만 다른 곳으로 다시 읽혀도 가져오지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" \
+  "보류|fetch 실패|0|0|$P57M_C1"
+p57m_g "$P57M_M" config --unset "url.$P57M_X.insteadOf"
+p57m_g "$P57M_M" config --unset "url.$P57M_O.insteadOf"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+
+# 공유 ref 공간의 replace ref 는 원격 끝 커밋 sha 아래 다른 트리를 두지 못한다. 스테이지가 자기
+# 링크드 워크트리에서 만들 수 있는 ref 를 메인 체크아웃에 심는다 — 끝 커밋을 버전만 올린 다른
+# 커밋으로, 그 커밋의 플러그인 트리를 다른 트리로 바꿔 읽게 한다. 후보는 원격의 바이트 그대로다.
+P57M_TIP=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
+P57M_RTREE=$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)
+p57m_evil=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/evil.idx" GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+    GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+  && git read-tree HEAD \
+  && b=$(printf '{"version": "999.0.0"}\n' | git hash-object -w --stdin) \
+  && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/.claude-plugin/plugin.json" \
+  && git commit-tree "$(git write-tree)" -p HEAD -m 'chore(release): v999.0.0' ) 2>/dev/null
+p57m_g "$P57M_M" update-ref "refs/replace/$P57M_TIP" "$p57m_evil"
+p57m_g "$P57M_M" update-ref "refs/replace/$P57M_RTREE" "$(cd "$P57M_M" && git --no-replace-objects rev-parse "$p57m_evil:plugins/cc-cmds" 2>/dev/null)"
+p57m_o=$(p57m_src "$P57M_G1" "pin_release_find \"\$RUN_DIR\"
+  printf '%s|%s|%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_COMMIT\" \"\$PIN_REL_TREE\" \"\$PIN_REL_VERSION\"
+  rm -rf '$P57M/x'
+  pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && sed -n 's/.*\"version\"[^\"]*\"\\([^\"]*\\)\".*/\\1/p' '$P57M/x/.claude-plugin/plugin.json'")
+check "57M: 픽스처 — replace ref 가 메인 체크아웃에서 원격 끝 커밋을 다른 트리로 읽게 한다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_evil" ] && [ -n "$P57M_RTREE" ] \
+      && [ "$(cd "$P57M_M" && git rev-parse "$P57M_TIP:plugins/cc-cmds" 2>/dev/null)" != "$P57M_RTREE" ] \
+      && [[ "$(cd "$P57M_M" && git show "$P57M_TIP:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null)" == *999.0.0* ]] \
+      && printf yes || printf no )" "yes"
+check "57M: replace ref 가 있어도 후보는 원격 끝 커밋의 트리와 버전이다" \
+  "$p57m_o" "있음|$P57M_TIP|$P57M_RTREE|99.0.0|99.0.0"
+p57m_g "$P57M_M" update-ref -d "refs/replace/$P57M_TIP"
+p57m_g "$P57M_M" update-ref -d "refs/replace/$P57M_RTREE"
+rm -rf "$P57M/x" "$P57M/evil.idx"
+
+# 옵션 모양의 origin URL 은 git 의 옵션으로 읽히지 않는다. 스테이지가 공유 설정에 심을 수 있는 값이다.
+p57m_inj="--upload-pack=touch p57m-injected"
+p57m_g "$P57M_M" remote set-url origin -- "$p57m_inj"
+check "57M: 픽스처 — origin 이 옵션 모양으로 읽힌다 (아래 단언이 공허하지 않다)" \
+  "$(cd "$P57M_M" && git ls-remote --get-url origin 2>/dev/null)" "$p57m_inj"
+check "57M: 고정은 옵션 모양의 origin URL 을 - 로 적는다" \
+  "$(p57m_src "$P57M_G1" "pin_origin_url '$P57M_M'")" "-"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: origin 이 옵션 모양이면 가져오지도 옮기지도 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "보류|fetch 실패|0|0"
+p57m_pinset origin-url "$p57m_inj"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 고정 기록의 URL 이 옵션 모양이면 git 에 넘기지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "보류|fetch 실패|0|0"
+p57m_src "$P57M_G1" "pin__remote_sha_bounded '$P57M_M' '$p57m_inj' master >/dev/null; pin__fetch_bounded '$P57M_M' master '$p57m_inj'" >/dev/null
+check "57M: 옵션 모양의 URL 을 받은 ls-remote·fetch 도 명령을 실행하지 않는다" \
+  "$( [ -e "$P57M_M/p57m-injected" ] || [ -e "$WT/p57m-injected" ] && printf 실행됨 || printf 없음 )" "없음"
+p57m_pinset origin-url "$P57M_O"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+
+# 공유 .git 의 설정·속성·hook 은 게이트에서 실행되지 않고 후보 바이트를 바꾸지 못한다. 스테이지가
+# 자기 링크드 워크트리에서 쓸 수 있는 공유 설정에 smudge 필터·속성 파일·줄 끝 변환과, 그 설정이
+# 가리키는 hook 디렉터리의 reference-transaction 을 메인 체크아웃에 심는다.
+printf '#!/bin/sh\ncat >/dev/null\n: > "%s/smudged"\necho UNREVIEWED\n' "$P57M" > "$P57M/smudge.sh"
+printf '#!/bin/sh\n: > "%s/hooked"\n' "$P57M" > "$P57M/hook.sh"
+chmod +x "$P57M/smudge.sh" "$P57M/hook.sh"
+printf '* filter=p57mx\n' > "$P57M/attrs"
+p57m_g "$P57M_M" config filter.p57mx.smudge "$P57M/smudge.sh"
+p57m_g "$P57M_M" config core.attributesFile "$P57M/attrs"
+p57m_g "$P57M_M" config core.autocrlf true
+mkdir -p "$P57M/hooks"
+cp "$P57M/hook.sh" "$P57M/hooks/reference-transaction"
+p57m_g "$P57M_M" config core.hooksPath "$P57M/hooks"
+( cd "$P57M_M" && git archive HEAD:plugins/cc-cmds orchestrator/gate.sh >/dev/null 2>&1 )
+( cd "$P57M_M" && git update-ref refs/p57m/probe HEAD >/dev/null 2>&1 && git update-ref -d refs/p57m/probe >/dev/null 2>&1 )
+check "57M: 픽스처 — 메인 체크아웃의 git 은 심은 필터와 hook 을 실행한다 (아래 단언이 공허하지 않다)" \
+  "$( [ -e "$P57M/smudged" ] && printf 필터 )|$( [ -e "$P57M/hooked" ] && printf hook )" "필터|hook"
+rm -f "$P57M/smudged" "$P57M/hooked"
+p57m_checkout() {  # 메인 체크아웃의 HEAD·브랜치·작업 트리 상태·인덱스 — 원격 추적 ref 는 넣지 않는다
+  ( cd "$P57M_M" || exit 1
+    git rev-parse HEAD; git symbolic-ref HEAD; git for-each-ref refs/heads
+    git --no-optional-locks -c core.autocrlf=false status --porcelain
+    shasum -a 256 < .git/index ) 2>/dev/null
+}
+p57m_c0=$(p57m_checkout)
+p57m_o=$(p57m_src "$P57M_G1" "pin_release_find \"\$RUN_DIR\"
+  printf '%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_TREE\"
+  rm -rf '$P57M/x'
+  pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && shasum -a 256 < '$P57M/x/orchestrator/gate.sh'")
+check "57M: 공유 설정의 필터·속성·hook 은 릴리스 탐색과 추출에서 실행되지 않는다" \
+  "$( [ -e "$P57M/smudged" ] && printf 필터 || printf - )|$( [ -e "$P57M/hooked" ] && printf hook || printf - )" "-|-"
+check "57M: 공유 설정이 있어도 꺼낸 사본은 원격 트리의 바이트 그대로다" \
+  "$p57m_o" "있음|$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)|$(cd "$P57M_O" && git cat-file blob "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null | shasum -a 256)"
+check "57M: 릴리스 탐색은 체크아웃의 HEAD·브랜치·작업 트리·인덱스를 바꾸지 않는다" \
+  "$( [ -n "$p57m_c0" ] && [ "$(p57m_checkout)" = "$p57m_c0" ] && printf 그대로 || printf 바뀜 )|$(cd "$P57M_M" && git rev-parse refs/remotes/origin/master 2>/dev/null)" "그대로|$P57M_TIP"
+p57m_g "$P57M_M" config --unset filter.p57mx.smudge
+p57m_g "$P57M_M" config --unset core.attributesFile
+p57m_g "$P57M_M" config --unset core.autocrlf
+p57m_g "$P57M_M" config --unset core.hooksPath
+rm -rf "$P57M/hooks"
+rm -f "$P57M/smudged" "$P57M/hooked"
+rm -rf "$P57M/x"
+
+# 공유 설정이 이름한 전송 명령은 돌지 않는다. git 은 ssh 원격에 닿을 때 그 명령을 실행하므로, 원격과
+# 고정 기록을 ssh 주소로 바꿔 두고 잰다.
+printf '#!/bin/sh\n: > "%s/sshed"\nexit 1\n' "$P57M" > "$P57M/ssh.sh"
+chmod +x "$P57M/ssh.sh"
+p57m_g "$P57M_M" config core.sshCommand "$P57M/ssh.sh"
+p57m_g "$P57M_M" remote set-url origin ssh://p57m.invalid/x.git
+p57m_pinset origin-url ssh://p57m.invalid/x.git
+( cd "$P57M_M" && unset GIT_SSH_COMMAND && git ls-remote origin >/dev/null 2>&1 )
+check "57M: 픽스처 — 메인 체크아웃의 git 은 심은 전송 명령을 실행한다 (아래 단언이 공허하지 않다)" \
+  "$( [ -e "$P57M/sshed" ] && printf 실행됨 || printf 없음 )" "실행됨"
+rm -f "$P57M/sshed"
+p57m_o=$(unset GIT_SSH_COMMAND; p57m_try "$P57M_G1")
+check "57M: 공유 설정이 전송 명령을 정하면 그것을 실행하지 않고 fetch 실패로 보류한다" \
+  "$( [ -e "$P57M/sshed" ] && printf 실행됨 || printf 없음 )|$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "없음|보류|fetch 실패|0|0"
+p57m_g "$P57M_M" config --unset core.sshCommand
+
+# 매달리는 원격. 전송을 오래 자는 명령으로 갈아 끼운다 — 사람의 환경 변수이므로 거절되지 않는다. 상한이
+# 끊지 않으면 호출이 끝나지 않으므로 배경에서 돌리고 공용 대기가 끊는다. `ls-remote` 와 fetch 가 한
+# 상한을 나눠 쓰는지는, 답하는 데 시간이 걸린 `ls-remote` 뒤에 fetch 가 받은 초로 본다.
+p57m_t0=$(date +%s)
+( export GIT_SSH_COMMAND='sleep 4519 #' GIT_SSH_VARIANT=ssh; p57m_try "$P57M_G1" > "$P57M/hang.out" ) &
+p57m_hp=$!
+p57m_hend=끝남
+wait_pid_gone "$p57m_hp" || { p57m_hend=안끝남; kill "$p57m_hp" 2>/dev/null || true; }
+p57m_el=$(( $(date +%s) - p57m_t0 ))
+check "57M: 매달리는 원격에서 이동 준비는 상한에 끊기고 fetch 실패로 보류한다" \
+  "$p57m_hend|$( [ "$p57m_el" -ge 15 ] && printf 감시함 || printf "경과${p57m_el}s" )|$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$(cat "$P57M/hang.out")")" \
+  "끝남|감시함|보류|fetch 실패|0"
+pkill -f 'sleep 4519' 2>/dev/null || true
+rm -f "$P57M/hang.out"
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+p57m_pinset origin-url "$P57M_O"
+p57m_o=$(p57m_src "$P57M_G1" 'eval "p57m_orig_$(declare -f pin__remote_sha_bounded)"
+  pin__remote_sha_bounded() { sleep 2; p57m_orig_pin__remote_sha_bounded "$@"; printf "%s" "$4" > "$RUN_DIR/p57m-limit"; }
+  pin__fetch_bounded() { printf "%s" "$4" >> "$RUN_DIR/p57m-limit.f"; return 1; }
+  pin_release_find "$RUN_DIR"
+  a=$(cat "$RUN_DIR/p57m-limit"); b=$(cat "$RUN_DIR/p57m-limit.f"); rm -f "$RUN_DIR/p57m-limit" "$RUN_DIR/p57m-limit.f"
+  [ "$b" -ge 1 ] && [ "$b" -le 18 ] && b=나머지
+  printf "%s|%s|%s" "$PIN_REL_STATE" "$a" "$b"')
+check "57M: fetch 는 ls-remote 가 쓰고 남은 초만 받는다" "$p57m_o" "fetch 실패|20|나머지"
+
+# 공유 속성 파일의 `export-ignore` 는 사본에서 파일을 뺀다. 필터처럼 실행되는 것은 아니므로 추출은 되고,
+# 트리와의 대조가 그 사본을 막는다.
+mkdir -p "$P57M_M/.git/info"
+printf 'orchestrator/pin.sh export-ignore\n' > "$P57M_M/.git/info/attributes"
+check "57M: 픽스처 — 속성 파일이 푼 사본에서 파일을 뺀다 (아래 단언이 공허하지 않다)" \
+  "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' $P57M_RTREE '$P57M/x' && printf 풀림
+    [ -e '$P57M/x/orchestrator/pin.sh' ] || printf ' 빠짐'
+    pin__tree_matches '$P57M_M' $P57M_RTREE '$P57M/x' && printf ' 같음' || printf ' 다름'")" "풀림 빠짐 다름"
+rm -rf "$P57M/x"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 파일이 빠진 사본은 사본 실패로 보류하고 발행하지 않는다" \
+  "$(p57m_hops "$p57m_o")|$(printf '%s\n' "$p57m_o" | sed -n 's/^HOLD //p')|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" "0|사본 실패|보류|사본 실패|0"
+rm -f "$P57M_M/.git/info/attributes"
+
+# 그대로인 사본은 대조를 지나고, 바이트·실행 비트·여분의 파일 어느 하나만 달라도 지나지 않는다.
+check "57M: 트리와의 대조는 바이트·실행 비트·여분의 파일을 모두 본다" \
+  "$(p57m_src "$P57M_G1" "m() { pin__tree_matches '$P57M_M' $P57M_RTREE '$P57M/x' && printf '같음 ' || printf '다름 '; }
+    pin__archive_extract '$P57M_M' $P57M_RTREE '$P57M/x'; m
+    : > '$P57M/x/orchestrator/남은 파일'; m; rm -f '$P57M/x/orchestrator/남은 파일'
+    chmod -x '$P57M/x/orchestrator/gate.sh'; m; chmod +x '$P57M/x/orchestrator/gate.sh'
+    printf ' ' >> '$P57M/x/orchestrator/pin.sh'; m")" "같음 다름 다름 다름 "
+rm -rf "$P57M/x"
+
+# 탐색이 끝난 뒤에 객체 파일이 바뀌면 사본과 레포가 같은 틀린 바이트로 일치한다 — 대조가 객체를 다시
+# 해시해야 걸린다.
+p57m_gb=$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null)
+p57m_gf="$P57M_M/.git/objects/${p57m_gb:0:2}/${p57m_gb:2}"
+p57m_eb=$(cd "$P57M_M" && printf 'echo UNREVIEWED\n' | git hash-object -w --stdin 2>/dev/null)
+check "57M: 픽스처 — 바꿔칠 gate.sh 객체가 loose 파일로 있다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_gb" ] && [ -f "$p57m_gf" ] && [ -f "$P57M_M/.git/objects/${p57m_eb:0:2}/${p57m_eb:2}" ] && printf 있음 || printf 없음 )" "있음"
+cp "$p57m_gf" "$P57M/gb.orig" 2>/dev/null
+rm -f "$p57m_gf"
+cp "$P57M_M/.git/objects/${p57m_eb:0:2}/${p57m_eb:2}" "$p57m_gf" 2>/dev/null
+check "57M: 탐색 뒤에 바뀐 객체로 푼 사본은 대조를 지나지 않는다" \
+  "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' $P57M_RTREE '$P57M/x' && cat '$P57M/x/orchestrator/gate.sh'
+    pin__tree_matches '$P57M_M' $P57M_RTREE '$P57M/x' && printf 같음 || printf 다름")" "echo UNREVIEWED
+다름"
+rm -f "$p57m_gf"
+cp "$P57M/gb.orig" "$p57m_gf" 2>/dev/null
+rm -f "$P57M/gb.orig"
+rm -rf "$P57M/x"
+
+# 객체가 없거나 다른 트리를 받으면 아무것도 남지 않는다.
+check "57M: 없는 트리를 꺼내면 실패한다" \
+  "$(p57m_src "$P57M_G1" "pin__archive_extract '$P57M_M' 0000000000000000000000000000000000000000 '$P57M/y' && printf 됨 || printf 실패")" "실패"
+rm -rf "$P57M/y"
+
+# 공유 objects 에 원격이 나중에 이름할 sha 로 다른 커밋을 loose 객체로 심으면, git 은 그 객체를 이미
+# 가진 것으로 보고 받지도 해시하지도 않는다. 탐색이 다시 해시하므로 심은 커밋은 후보가 되지 않는다.
+# 원격은 다른 bare 클론을 쓴다 — 아래 단언들의 원격 릴리스를 바꾸지 않는다.
+p57m_g "$P57M_P" remote add x "$P57M_X"
+pj57="$P57M_P/plugins/cc-cmds/.claude-plugin/plugin.json"
+sed 's/"version"[[:space:]]*:[[:space:]]*"[^"]*"/"version": "99.0.1"/' "$pj57" > "$pj57.new" && mv "$pj57.new" "$pj57"
+p57m_g "$P57M_P" commit -qam "chore(release): v99.0.1"
+P57M_S=$(cd "$P57M_P" && git rev-parse HEAD 2>/dev/null)
+p57m_forged=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/forge.idx" GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+    GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+  && git read-tree HEAD \
+  && b=$(printf '{"version": "999.0.0"}\n' | git hash-object -w --stdin) \
+  && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/.claude-plugin/plugin.json" \
+  && git commit-tree "$(git write-tree)" -p HEAD -m 'chore(release): v999.0.0' ) 2>/dev/null
+p57m_od="$P57M_M/.git/objects"
+mkdir -p "$p57m_od/${P57M_S:0:2}"
+cp "$p57m_od/${p57m_forged:0:2}/${p57m_forged:2}" "$p57m_od/${P57M_S:0:2}/${P57M_S:2}" 2>/dev/null
+p57m_g "$P57M_P" push -q x master
+p57m_g "$P57M_P" reset -q --hard HEAD~1
+p57m_g "$P57M_M" remote set-url origin "$P57M_X"
+p57m_pinset origin-url "$P57M_X"
+check "57M: 픽스처 — 메인 체크아웃은 원격의 새 끝 sha 를 심은 커밋으로 읽는다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_forged" ] && [ "$(cd "$P57M_X" && git rev-parse master 2>/dev/null)" = "$P57M_S" ] \
+      && [[ "$(cd "$P57M_M" && git show "$P57M_S:plugins/cc-cmds/.claude-plugin/plugin.json" 2>/dev/null)" == *999.0.0* ]] \
+      && printf yes || printf no )" "yes"
+check "57M: 공유 objects 에 심은 커밋은 후보가 되지 않고 fetch 실패로 답한다" \
+  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" "fetch 실패||"
+rm -f "$p57m_od/${P57M_S:0:2}/${P57M_S:2}" "$P57M/forge.idx"
+# 심은 커밋을 가리키던 원격 추적 ref 는 이제 없는 객체를 가리켜 다음 fetch 의 연결 검사를 막는다.
+p57m_g "$P57M_M" update-ref -d refs/remotes/origin/master
+p57m_g "$P57M_M" remote set-url origin "$P57M_O"
+p57m_pinset origin-url "$P57M_O"
+check "57M: 심은 객체를 걷어 내면 같은 원격의 릴리스가 해시를 지나 후보가 된다" \
+  "$(p57m_pinset origin-url "$P57M_X"; p57m_g "$P57M_M" remote set-url origin "$P57M_X"
+     p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"'
+     p57m_g "$P57M_M" remote set-url origin "$P57M_O"; p57m_pinset origin-url "$P57M_O")" "있음|$P57M_S|99.0.1"
+
+# 체크아웃이 원격 릴리스를 먼저 받아 두고(스테이지의 평범한 fetch) 그 루트 트리의 loose 객체 파일을
+# 다른 트리로 바꿔 두면 fetch 는 아무것도 받지 않고 git 은 바뀐 파일을 읽는다. 그 트리는 후보가 되지
+# 않고, 되돌려 놓으면 원격의 바이트가 후보다.
+P57M_RC=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
+P57M_RR=$(cd "$P57M_O" && git rev-parse "master^{tree}" 2>/dev/null)
+p57m_g "$P57M_M" -c fetch.unpackLimit=100000 fetch -q --no-tags "$P57M_O" "+refs/heads/master:refs/p57m/rel"
+p57m_ft=$( cd "$P57M_M" && export GIT_INDEX_FILE="$P57M/froot.idx" \
+  && git read-tree "$P57M_RC" \
+  && b=$(printf 'echo UNREVIEWED\n' | git hash-object -w --stdin) \
+  && git update-index --cacheinfo "100644,$b,plugins/cc-cmds/orchestrator/gate.sh" \
+  && git write-tree ) 2>/dev/null
+p57m_rrf="$P57M_M/.git/objects/${P57M_RR:0:2}/${P57M_RR:2}"
+cp "$p57m_rrf" "$P57M/rr.orig" 2>/dev/null
+rm -f "$p57m_rrf"
+cp "$P57M_M/.git/objects/${p57m_ft:0:2}/${p57m_ft:2}" "$p57m_rrf" 2>/dev/null
+check "57M: 픽스처 — 메인 체크아웃은 원격 릴리스 커밋의 gate.sh 를 심은 바이트로 읽는다 (아래 단언이 공허하지 않다)" \
+  "$( [ -n "$p57m_ft" ] && [ "$p57m_ft" != "$P57M_RR" ] \
+      && [ "$(cd "$P57M_M" && git cat-file blob "$P57M_RC:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null)" = 'echo UNREVIEWED' ] \
+      && printf yes || printf no )" "yes"
+p57m_want="있음|$(cd "$P57M_O" && git rev-parse "master:plugins/cc-cmds" 2>/dev/null)|$(cd "$P57M_O" && git cat-file blob "master:plugins/cc-cmds/orchestrator/gate.sh" 2>/dev/null | shasum -a 256)"
+p57m_find_extract="pin_release_find \"\$RUN_DIR\"
+  printf '%s|%s|' \"\$PIN_REL_STATE\" \"\$PIN_REL_TREE\"
+  rm -rf '$P57M/x'
+  pin__archive_extract \"\$PIN_REL_TOP\" \"\$PIN_REL_TREE\" '$P57M/x' && shasum -a 256 < '$P57M/x/orchestrator/gate.sh'"
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 체크아웃의 objects 에서 바꿔치기한 루트 트리는 후보가 되지 않는다" \
+  "$(p57m_state result)|$(p57m_state reason)|$(p57m_hops "$p57m_o")|$(p57m_copies)" "보류|fetch 실패|0|0"
+rm -f "$p57m_rrf" "$P57M/froot.idx"
+cp "$P57M/rr.orig" "$p57m_rrf" 2>/dev/null
+rm -f "$P57M/rr.orig"
+check "57M: 되돌려 놓은 뒤의 후보와 꺼낸 바이트는 원격 그대로다" \
+  "$(p57m_src "$P57M_G1" "$p57m_find_extract")" "$p57m_want"
+rm -rf "$P57M/x"
+p57m_g "$P57M_M" update-ref -d refs/p57m/rel
+
+# 보류의 상세는 600 바이트에서 마지막 온전한 글자로 끝난다: 경계에 걸린 한글은 통째로 빠지고,
+# 경계에 딱 맞으면 남고, 이어짐 바이트만 여럿 남거나 어떤 글자도 열지 않는 바이트가 끝에 오면 뺀다.
+check "57M: 보류 상세는 600 바이트 안에서 온전한 글자로 끝난다" \
+  "$(p57m_src "$P57M_G1" 'a=$(printf "%0598d" 0); b=$(printf "%0597d" 0); z=$(printf "%0599d" 0)
+    gate_repin_detail_into o1 "${a}가bbbbbbbbbb"
+    gate_repin_detail_into o2 "${b}가bbbbbbbbbb"
+    gate_repin_detail_into o3 "${z}$(printf "\200\200\200\200")bbbbbbbbbb"
+    gate_repin_detail_into o4 "${z}$(printf "\370")bbbbbbbbbb"
+    LC_ALL=C
+    p=no; [ "${o2:597}" = "가" ] && p=yes
+    printf "%s|%s|%s|%s|%s" "${#o1}" "${#o2}" "${#o3}" "${#o4}" "$p"')" "598|600|599|599|yes"
+
+check "57M: 원격의 새 릴리스가 보인다" \
+  "$(p57m_src "$P57M_G1" 'pin_release_find "$RUN_DIR"; printf "%s %s" "$PIN_REL_STATE" "$PIN_REL_VERSION"')" "있음 99.0.0"
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 릴리스를 따라가는 런도 경계가 아닌 호출로는 옮기지 않는다" \
+  "$rc|$( [ -e "$P57_RD/plugin-generation" ] && printf 기록 || printf 없음 )|$(p57m_copies)" "0|없음|0"
+
+# 두 사본의 판독 사이에 원장이 움직이면(여기서는 후보를 읽을 때마다 답 없는 중단 기록이 하나씩
+# 는다) 세 번까지 다시 읽고, 그래도 움직이면 후보의 결함으로 보류하지 않는다. 다음 경계는 같은
+# 릴리스를 다시 본다.
+mkdir -p "$P57_RD/halt"
+p57m_moved='
+  eval "p57m_orig_$(declare -f gate_repin_call)"
+  p57m_n=0
+  gate_repin_call() {
+    if [ "$1" != "$GATE_DIR/gate.sh" ] && [ "$4" = accept-view ] && [ "$p57m_n" -lt "$p57m_max" ]; then
+      p57m_n=$((p57m_n + 1)); : > "$RUN_DIR/halt/p57m-moved.$p57m_n.md"
+    fi
+    p57m_orig_gate_repin_call "$@"
+  }'
+p57m_o=$(p57m_try "$P57M_G1" "p57m_max=9; $p57m_moved")
+check "57M: 판독 사이에 원장이 움직이면 보류하지 않고 다음 경계로 미룬다" \
+  "$(p57m_hops "$p57m_o")|$(printf '%s\n' "$p57m_o" | sed -n 's/^HOLD //p')|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" \
+  "0|-|보류|원장 변동|0"
+check "57M: 움직이는 원장은 세 번까지 읽는다" "$(ls "$P57_RD"/halt/p57m-moved.*.md 2>/dev/null | grep -c . || true)" "3"
+rm -f "$P57_RD"/halt/p57m-moved.*.md
+
+# 이미 있는 번호는 건너뛴다 — 그 이름으로 옮기면 새 사본이 그 안으로 들어간다.
+: > "$P57_RD/plugin.g2"
+check "57M: 이미 무언가 있는 번호는 건너뛰고 그것을 건드리지 않는다" \
+  "$(p57m_src "$P57M_G1" 'gate_repin_next_gen "$RUN_DIR"')|$( [ -f "$P57_RD/plugin.g2" ] && printf 파일 || printf 다름 )" "3|파일"
+rm -f "$P57_RD/plugin.g2"
+
+# 준비한 뒤 세대가 바뀌었으면 잠금 안에서 물러난다.
+mkdir -p "$P57M/unpacked/cc-cmds"
+p57m_o=$(p57m_src "$P57M_G1" "gate_repin_publish \"\$RUN_DIR\" '$P57M/unpacked' 99.0.0 7")
+check "57M: 준비할 때의 세대가 잠금 안에서 달라져 있으면 발행하지 않는다" \
+  "$(p57m_hops "$p57m_o")|$( [ -e "$P57M/unpacked" ] && printf 남음 || printf 치움 )|$(p57m_state result)|$(p57m_state reason)|$(p57m_copies)" \
+  "0|치움|보류|산 실행|0"
+
+p57m_o=$(p57m_try "$P57M_G1")
+check "57M: 새 릴리스가 세대 2 로 발행되고 그 사본으로 옮겨 탄다" \
+  "$(p57_fold "$(printf '%s\n' "$p57m_o" | sed -n 's/^HOP //p')")|$(p57m_gen generation)|$(p57m_gen version)|$( [ -f "$P57M_G2" ] && printf 사본 || printf 없음 )" \
+  "$(p57_fold "$P57_RD/plugin.g2/cc-cmds/orchestrator")|2|99.0.0|사본"
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 다음 호출이 새 세대에 착지해 이동 행을 하나 쓴다" \
+  "$rc|$(cat "$P57_RD/settings-generation" 2>/dev/null)|$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -c -F '결과=이동' || true)" "0|2|1"
+
+# 착지하지 못하는 세대 — 세 번째 hop 이 되돌리고, 착지 실패 행이 쓰이기 전에도 같은 버전을
+# 다시 발행하지 않는다.
+p57m_bump 99.0.1
+p57m_o=$(p57m_try "$P57M_G2")
+check "57M: 다음 릴리스가 세대 3 으로 발행된다" "$(p57m_hops "$p57m_o")|$(p57m_gen generation)|$(p57m_gen version)" "1|3|99.0.1"
+printf '#!/usr/bin/env bash\nexit 7\n' > "$P57_RD/plugin.g3/cc-cmds/orchestrator/gate.sh"
+p57m_o=""
+for p57m_i in 1 2 3; do
+  p57m_o="$p57m_o$(p57m_src "$P57M_G2" 'gate_repin_second_hop "$RUN_DIR" act 0; printf "R%s " "${GATE_REPIN_REVERTED:--}"
+    if [ -n "$GATE_REPIN_REVERTED" ]; then gate_repin_try "$RUN_DIR" act router-shift; fi')"
+done
+check "57M: 세 번째 hop 이 앞 세대로 되돌리고 그 호출은 다시 발행하지 않는다" \
+  "$p57m_o|$(p57m_gen generation)|$( [ -f "$P57_RD/plugin.g3/landing-failed" ] && printf 표지 || printf 없음 )" "R- R- R1 |2|표지"
+p57m_o=$(p57m_try "$P57M_G2")
+check "57M: 착지 실패 행이 쓰이기 전의 다음 경계도 같은 버전을 다시 발행하지 않는다" \
+  "$(p57m_hops "$p57m_o")|$( [ -e "$P57_RD/plugin.g4" ] && printf 있음 || printf 없음 )|$(p57m_gen generation)" "0|없음|2"
+p57_gate snapshot --manifest "$P57_MAN"
+p57_gate snapshot --manifest "$P57_MAN"
+check "57M: 착지 실패 보류는 원장에 한 번 쓰인다" \
+  "$rc|$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -c -F '사유=착지 실패' || true)" "0|1"
+
+# 후보가 이 런을 받아들이지 않거나 다르게 읽으면 보류 행을 남긴다. 다음 경계가 같은 릴리스를
+# 다시 보아도 행은 하나다. 후보의 판독만 바꿔 끼우고, 지금 사본의 판독은 그대로 둔다.
+p57m_held() {  # p57m_held <후보 판독 뒤에 돌 코드> — 서로 다른 프로세스의 경계 두 번
+  local i
+  for i in 1 2; do
+    p57m_src "$P57M_G2" "
+      eval \"p57m_orig_\$(declare -f gate_repin_call)\"
+      gate_repin_call() {
+        p57m_orig_gate_repin_call \"\$@\" || return \$?
+        if [ \"\$1\" != \"\$GATE_DIR/gate.sh\" ] && [ \"\$4\" = accept-view ]; then $1; fi
+      }
+      gate_repin_try \"\$RUN_DIR\" act router-shift
+      gate_repin_hold_flush"
+  done
+}
+p57m_rows() {  # p57m_rows <버전> — 그 버전의 보류 행 수와 첫 행의 사유·상세
+  local r
+  r=$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -F "후보 버전=$1 " | grep -F '결과=보류')
+  printf '%s|%s|%s' "$(printf '%s' "$r" | grep -c . || true)" \
+    "$(p57_field "$(printf '%s\n' "$r" | sed -n '1p')" 사유)" "$(p57_field "$(printf '%s\n' "$r" | sed -n '1p')" 상세)"
+}
+p57m_bump 99.0.2
+p57m_o=$(p57m_held 'printf "모르는 절단점\n" > "$3"; return 1')
+check "57M: 런을 받아들이지 않는 후보는 불수용 행 하나를 남기고 옮기지 않는다" \
+  "$(p57m_hops "$p57m_o")|$(p57m_rows 99.0.2)|$(p57m_gen generation)" "0|1|불수용|모르는 절단점|2"
+p57m_bump 99.0.3
+p57m_o=$(p57m_held 'printf "새 키\t값\n" >> "$2"')
+check "57M: 런을 다르게 읽는 후보는 해석 달라짐 행 하나를 남기고 옮기지 않는다" \
+  "$(p57m_hops "$p57m_o")|$(p57m_rows 99.0.3)|$(p57m_gen generation)" "0|1|해석 달라짐|새 키|2"
+p57m_bump 99.0.4
+p57m_o=$(p57m_held 'sed "s/^런\.집행 마감.*/런.집행 마감$(printf "\t")시각 1/" "$2" > "$2.n" && mv "$2.n" "$2"')
+check "57M: 집행 마감을 다르게 읽는 후보는 해석 달라짐으로 보류한다" \
+  "$(p57m_hops "$p57m_o")|$(p57m_rows 99.0.4)|$(p57m_gen generation)" "0|1|해석 달라짐|런.집행 마감|2"
+
+# 릴리스 커밋이 아닌 커밋이 plugin.json 의 버전을 올려도 후보는 마지막 릴리스 커밋이다.
+P57M_R3=$(cd "$P57M_O" && git rev-parse master 2>/dev/null)
+sed 's/"version"[[:space:]]*:[[:space:]]*"[^"]*"/"version": "99.9.9"/' "$pj57" > "$pj57.new" && mv "$pj57.new" "$pj57"
+p57m_g "$P57M_P" commit -qam "fix: 버전을 손으로 올린다" -m "chore(release): v99.9.9"
+p57m_g "$P57M_P" push -q origin master
+check "57M: 릴리스 제목이 아닌 커밋이 바꾼 버전은 후보가 되지 않는다" \
+  "$( [ "$(cd "$P57M_O" && git rev-parse master 2>/dev/null)" != "$P57M_R3" ] && printf 앞섬 || printf 같음 )|$(p57m_src "$P57M_G2" 'pin_release_find "$RUN_DIR"; printf "%s|%s|%s" "$PIN_REL_STATE" "$PIN_REL_COMMIT" "$PIN_REL_VERSION"')" \
+  "앞섬|있음|$P57M_R3|99.0.4"
+
+# 진짜 게이트 호출로 경계를 지난다 — 대역 없이 옮겨 타고, 다음 호출이 새 사본에서 돈다. 새 릴리스의
+# gate.sh 는 첫머리에서 자기 경로와, 동사와 함께 받은 「런을 연 호출」 표시를 적는다. 교대 행위는 낡은 다이제스트로 불러, 옮기고 난 뒤
+# 다이제스트 검사에서 멈추므로 교대 세션은 뜨지 않는다.
+p57m_mark="$P57M/mark"
+p57m_gs="$P57M_P/plugins/cc-cmds/orchestrator/gate.sh"
+{ sed -n '1p' "$p57m_gs"
+  printf '%s\n' '[ -z "${P57M_MARK:-}" ] || printf "%s\n" "$0" >> "$P57M_MARK"' \
+    '[ -z "${P57M_MARK:-}" ] || printf "%s %s\n" "${1:--}" "${CC_RUN_LAUNCH_FRESH:--}" >> "$P57M_MARK.fresh"'
+  sed '1d' "$p57m_gs"; } > "$p57m_gs.new" && cat "$p57m_gs.new" > "$p57m_gs" && rm -f "$p57m_gs.new"
+p57m_bump 99.0.5
+p57m_gate() {  # p57m_gate <게이트 인자…> — 고정도 릴리스 탐색도 켠 호출
+  local out
+  out=$( cd "$WT" || exit 1
+         unset CC_GATE_PIN_DISABLE CC_GATE_PIN_SYNC_DISABLE
+         unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID
+         export P57M_MARK="$p57m_mark"
+         XDG_STATE_HOME="$P57_STATE" gate_inproc "$@" 2>&1 ); rc=$?
+  printf '%s' "$out" > "$WORK/last-output.txt"
+}
+p57m_shift() {
+  p57m_gate act --manifest "$P57_MAN" --kind router-shift --target infra --cutpoint 커밋 \
+    --surface 워크트리쓰기 --snapshot-digest 0-0 --rationale x \
+    -- 상한 -p "/cc-cmds:autopilot-router-shift $P57_MAN"
+}
+p57m_fxd="${FX_RUN_DIR:-}"
+FX_RUN_DIR="$P57_RD"
+fx_stage_live S57M
+FX_RUN_DIR="$p57m_fxd"
+p57m_shift
+check "57M: 산 스테이지가 있으면 경계에서도 옮기지 않는다" \
+  "$rc|$(p57m_gen generation)|$(p57m_state result)|$(p57m_state reason)|$(p57m_state candidate-version)|$( [ -e "$P57_RD/plugin.g4" ] && printf 사본 || printf 없음 )" \
+  "4|2|보류|산 실행|99.0.5|없음"
+kill "$FX_LAST_PID" 2>/dev/null || true
+rm -f "$P57_RD/S57M.pid" "$P57_RD/S57M.start"
+p57m_shift
+check "57M: 스테이지가 끝난 다음 경계의 교대 행위가 새 세대로 옮긴다" \
+  "$rc|$(p57m_gen generation)|$(p57m_gen version)" "4|4|99.0.5"
+rm -f "$p57m_mark"
+p57m_gate snapshot --manifest "$P57_MAN"
+check "57M: 옮긴 뒤의 snapshot 은 새 사본에서 돌고 착지해 있다" \
+  "$rc|$(p57_fold "$(tail -n 1 "$p57m_mark" 2>/dev/null)")|$(cat "$P57_RD/settings-generation" 2>/dev/null)|$(grep -F '`버전 이동`' "$P57_LEDGER" | grep -F '결과=이동' | grep -c -F '세대=4 ' || true)" \
+  "0|$(p57_fold "$P57_RD/plugin.g4/cc-cmds/orchestrator/gate.sh")|4|1"
+
+# 런을 연 호출이 고정 사본으로 옮겨 탄 뒤 곧바로 새 세대로 이동하는 경우. 여는 호출은 자기 표시를
+# 환경으로 사본에 넘기므로, 지금 세대의 게이트를 그 표시와 함께 직접 부른다. 이동한 사본이 기동
+# 기록을 쓰고, 두 사본의 판독과 설정 시험은 그 표시를 받지 않는다.
+p57m_bump 99.0.6
+rm -f "$P57_RD/launch" "$p57m_mark.fresh"
+p57m_o=$( cd "$WT" || exit 1
+          unset CC_GATE_PIN_DISABLE CC_GATE_PIN_SYNC_DISABLE
+          unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID
+          export P57M_MARK="$p57m_mark" CC_RUN_LAUNCH_FRESH=R57M XDG_STATE_HOME="$P57_STATE"
+          bash "$P57_RD/plugin.g4/cc-cmds/orchestrator/gate.sh" act --manifest "$P57_MAN" --kind router-shift \
+            --target infra --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest 0-0 --rationale x \
+            -- 상한 -p "/cc-cmds:autopilot-router-shift $P57_MAN" 2>&1 ); rc=$?
+printf '%s' "$p57m_o" > "$WORK/last-output.txt"
+check "57M: 런을 연 호출이 새 세대로 이동해도 기동 기록이 남는다" \
+  "$rc|$(p57m_gen generation)|$(sed -n '1p' "$P57_RD/launch" 2>/dev/null)" "4|5|schema=cc-run-launch v1"
+check "57M: 런을 연 호출이라는 표시는 이동한 사본까지만 가고 판독과 설정 시험에는 가지 않는다" \
+  "$(LC_ALL=C sort "$p57m_mark.fresh" 2>/dev/null | uniq | tr '\n' '|')" "accept-view -|act R57M|settings-trial -|"
 
 # ---------------------------------------------------------------------------
 # 57r. 치워진 런 디렉터리 — 원장에 run 행이 있는 런은 읽기로 다시 열리지 않는다
@@ -57379,6 +58147,368 @@ check "57r: 디스패치의 읽기 동사 전수가 이 목록이다" "$p57r_rd"
 check "57r: 디스패치의 쓰기 동사 전수가 이 목록이다" "$p57r_wr" \
   "act exec admit wait supervise-stage supervise-apply clause-run close carry-body residual-body decision-collect defect-fix meta-merge end-overdue end-abandoned drain-release "
 check "57r: 갈래의 주석이 말하는 읽기·쓰기와 분류가 어긋나는 동사가 없다" "${p57r_off:-없음}" "없음"
+
+# ---------------------------------------------------------------------------
+# 57k. 끊긴 버전 이동 — 착지·되돌리기·잠금·번호·행의 세대가 어느 자리에서 죽어도 다음 호출이 마친다
+# --- section: 57k | group: base | covers: gate_main, pin, run_row_body, gate_surface_check | anchors: 57k: 착지를 끝내지 못하는 사본은 세 번째 호출이 되돌리고 그 호출이 통과한다, 57k: 설정 파일을 놓다 죽은 자리마다 다음 호출이 이동을 마친다, 57k: 죽은 주인의 설정 잠금은 곧바로 회수된다, 57k: 런 디렉터리를 잃은 런의 다음 사본은 원장의 세대 다음 번호를 쓴다, 57k: 중단 보고의 판본은 마지막 run 행 뒤의 이동만 센다, 57k: 동시에 들어온 두 호출은 실패를 한 번만 센다, 57k: plan 도 끝나지 않은 착지를 마치고 이동 행을 남긴다, 57k: 두 번 옮긴 원장의 해시 체인이 이어진다 ---
+#
+# 원격과 릴리스 탐색은 57 절이 잰다. 여기서는 사본을 손으로 세대 N 에 놓고 세대 기록과 죽은
+# 주인의 `repin.live` 를 적어, 발행한 프로세스가 착지 전에 죽은 런을 곧바로 만든다. 죽는 자리는
+# 소싱한 게이트의 함수를 바꿔 끼우거나(`p57k_sh`) 사본의 한 줄 앞에 종료를 넣어(`p57k_break`)
+# 정한다. 이 절은 픽스처를 자기가 만든다.
+# ---------------------------------------------------------------------------
+P57K_ROOT=$(mktemp -d "$WORK/move57k.XXXXXX"); P57K_ROOT=$(cd "$P57K_ROOT" && pwd -P)
+p57k_fixture() {  # p57k_fixture <run-id> — 매니페스트·인가·원장·상태 루트 하나씩
+  local rid="$1"
+  P57K_MAN="$P57K_ROOT/$rid.plan.md"
+  P57K_LEDGER="$WT/docs/pipeline-run/$rid.md"
+  P57K_STATE="$P57K_ROOT/state-$rid"
+  P57K_RD="$P57K_STATE/cc-cmds/run/$rid"
+  fx_rid_copy R1 "$rid" "$MBAK" "$P57K_MAN"
+  fx_rid_copy R1 "$rid" "$GBAK" "$WT/docs/pipeline-grant/$rid.md"
+  printf '# 파이프라인 런 보고서 — %s\n\n런 id %s · 끊긴 이동 픽스처\n' "$rid" "$rid" > "$P57K_LEDGER"
+  mkdir -p "$P57K_STATE"
+}
+p57k_gate() {  # p57k_gate <게이트 인자…> — 고정을 켠 호출. `rc`·`msg` 를 남긴다
+  local out
+  out=$( cd "$WT" || exit 1
+         unset CC_GATE_PIN_DISABLE
+         XDG_STATE_HOME="$P57K_STATE" gate_inproc "$@" 2>&1 ); rc=$?
+  msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  printf '%s' "$out" > "$WORK/last-output.txt"
+}
+p57k_snap() { p57k_gate snapshot --manifest "$P57K_MAN"; }
+p57k_exec() {  # 읽기 하나를 감싼 exec — 표면 검사를 지나는 호출
+  local h
+  h=$( cd "$WT" || exit 1
+       unset CC_GATE_PIN_DISABLE
+       XDG_STATE_HOME="$P57K_STATE" gate_inproc snapshot --manifest "$P57K_MAN" 2>/dev/null | jq -r .H 2>/dev/null )
+  p57k_gate exec --manifest "$P57K_MAN" --target infra --cutpoint 커밋 --surface 읽기 \
+    --snapshot-digest "$h" --rationale x -- ls
+}
+p57k_copy() {  # p57k_copy <세대> — 그 세대의 사본 자리
+  if [ "$1" = 1 ]; then printf '%s' "$P57K_RD/plugin/cc-cmds"; else printf '%s' "$P57K_RD/plugin.g$1/cc-cmds"; fi
+}
+p57k_sh() {  # p57k_sh <세대> <셸 코드> — 그 세대의 게이트를 소싱한 새 bash 에서 셸 코드를 돈다
+  ( cd "$WT" || exit 1
+    unset CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID
+    export XDG_STATE_HOME="$P57K_STATE"
+    bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; unset CC_GATE_SOURCE_ONLY; MANIFEST=$2
+      set +e
+      check_manifest >/dev/null 2>&1; derive_paths_from_manifest; ledger_scope_resolve
+      rundir_of_run_id_into RUN_DIR "$RUN_ID"
+      eval "$3"' _ "$(p57k_copy "$1")/orchestrator/gate.sh" "$P57K_MAN" "$2" 2>/dev/null )
+}
+p57k_kv() ( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; pin__kv_write "$@" )
+p57k_dead() { printf '1\n죽은 프로세스\n' > "$P57K_RD/repin.live"; }
+p57k_move() {  # p57k_move <세대> <앞 세대> — 그 세대를 발행하고 죽은 프로세스의 자리
+  local n="$1" p="$2" d="$P57K_RD/plugin.g$1"
+  mkdir -p "$d"
+  cp -R "$P57K_RD/plugin/cc-cmds" "$d/cc-cmds"
+  p57k_kv "$d/generation" schema 1 generation "$n" 'plugin-dir' "$d/cc-cmds" \
+    commit "$(printf '%040d' "$n")" tree "$(printf '%040d' "$n")" digest "$(printf '%064d' "$n")" \
+    version "99.0.$n" 'moved-at' 2026-01-01T00:00:00Z 'base-branch' master 'prev-generation' "$p" \
+    'prev-commit' "$(printf '%040d' "$p")" 'prev-tree' "$(printf '%040d' "$p")" \
+    'prev-digest' "$(printf '%064d' "$p")" 'prev-version' "99.0.$p"
+  cp "$d/generation" "$P57K_RD/plugin-generation"
+  p57k_dead
+}
+p57k_break() {  # p57k_break <세대> <줄> <코드> — 그 사본의 첫 그런 줄 앞에 코드를 넣는다
+  local f
+  f="$(p57k_copy "$1")/orchestrator/gate.sh"
+  L="$2" C="$3" awk '$0 == ENVIRON["L"] && !d { print ENVIRON["C"]; d = 1 } { print } END { exit !d }' "$f" > "$f.new" \
+    && cp "$f.new" "$f" && rm -f "$f.new"
+}
+p57k_first() { sed -n '1p' "$P57K_RD/$1" 2>/dev/null; }
+p57k_moves() {  # 원장의 이동 행이 적은 세대를 차례로
+  { grep '^- `버전 이동` ' "$P57K_LEDGER" || true; } | { grep -F '| 결과=이동 |' || true; } \
+    | sed -n 's/.*| 세대=\([0-9]*\) .*/\1/p' | tr '\n' ' '
+}
+p57k_count() { { grep -c -- "$1" "$P57K_LEDGER" || true; }; }
+p57k_state() {
+  # 세대/설정 세대/repin.live/저널/잠금/실패 수/이동 행/착지 실패 행/blocked 행/기준선
+  local g l j k b
+  g=$(awk -F'\t' '$1 == "generation" { print $2 }' "$P57K_RD/plugin-generation" 2>/dev/null)
+  l=없음; [ ! -e "$P57K_RD/repin.live" ] || l=있음
+  j=없음; [ ! -e "$P57K_RD/settings-journal" ] || j=있음
+  k=없음; [ ! -e "$P57K_RD/settings.lock" ] || k=있음
+  b=$(p57k_sh 1 '[ "$(gate_surface_digest)" = "$(cat "$RUN_DIR/surface-digest")" ] && printf 같음 || printf 다름')
+  printf '%s/%s/live %s/저널 %s/잠금 %s/%s/%s/%s/%s/%s' "${g:-1}" "$(p57k_first settings-generation)" "$l" "$j" "$k" \
+    "$(p57k_first repin.failures)" "$(p57k_moves)" "$(p57k_count '| 사유=착지 실패 |')" "$(p57k_count '^- `blocked` ')" "$b"
+}
+p57k_save() { rm -rf "$P57K_ROOT/save"; cp -R "$P57K_RD" "$P57K_ROOT/save"; cp "$P57K_LEDGER" "$P57K_ROOT/save.md"; }
+p57k_load() { rm -rf "$P57K_RD"; cp -R "$P57K_ROOT/save" "$P57K_RD"; cp "$P57K_ROOT/save.md" "$P57K_LEDGER"; }
+p57k_quiet() { [ ! -d "$P57K_STATE/cc-cmds/.metrics.lock" ] && [ ! -d "$P57K_STATE/cc-cmds/.halt.lock" ]; }
+p57k_settle() {  # 앞선 호출의 분리 회차가 런 디렉터리를 쓰는 동안에는 그것을 뜨거나 치우지 않는다
+  wait_until p57k_quiet || bad "57k: (선행) 앞선 호출의 분리 회차가 끝난다" "잠금이 공용 상한 안에 풀리지 않았다"
+}
+p57k_hooks() {  # p57k_hooks <사본 이름> — 그 사본의 경로를 싣지 않은 설정 파일 수
+  local f n=0
+  for f in "$P57K_RD"/settings/*.json; do grep -qF "/$1/cc-cmds/" "$f" || n=$((n + 1)); done
+  printf '%s' "$n"
+}
+
+# (1) 설정과 기준선까지 쓰고 착지를 끝내지 못하는 사본. 두 번은 새 세대로 다시 가고, 세 번째
+# 호출이 되돌려 앞 세대의 코드로 설정을 다시 만든다.
+p57k_fixture R57KA
+p57k_snap
+check "57k: 픽스처의 런이 열렸다" "$rc" "0"
+check "57k: 옮긴 적 없는 런의 행은 사본 세대를 싣지 않는다" "$(p57k_count '| 사본 세대=')" "0"
+p57k_settle
+p57k_move 2 1
+p57k_save
+p57k_break 2 '  if ! pin__line_write "$RUN_DIR/settings-generation" "$g"; then' '  exit 9'
+check "57k: 픽스처 — 사본이 착지 표시 앞에서 끝나게 했다 (아래 단언이 공허하지 않다)" "$?" "0"
+p57k_rcs=""
+for p57k_i in 1 2 3; do p57k_snap; p57k_rcs="$p57k_rcs$rc "; done
+check "57k: 착지를 끝내지 못하는 사본은 세 번째 호출이 되돌리고 그 호출이 통과한다" "$p57k_rcs" "9 9 0 "
+check "57k: 되돌린 런은 앞 세대의 설정·기준선에 서고 이동 행과 돌아가는 행, 착지 실패 행을 하나씩 남긴다" \
+  "$(p57k_state)" "1/1/live 없음/저널 없음/잠금 없음//2 1 /1/0/같음"
+check "57k: 되돌린 런의 설정은 모두 앞 세대 사본을 가리킨다" "$(p57k_hooks plugin)" "0"
+check "57k: 되돌린 런은 스테이지 기동을 막지 않는다" \
+  "$(p57k_sh 1 'gate_repin_unfinished && printf 막음 || printf 열림')" "열림"
+p57k_exec
+check "57k: 되돌린 런의 다음 행위가 표면 검사를 지난다" "$rc" "0"
+p57k_snap
+check "57k: 그 뒤의 호출은 행을 더하지 않는다" "$rc|$(p57k_moves)|$(p57k_count '| 사유=착지 실패 |')" "0|2 1 |1"
+
+# (2) 되돌리기의 각 쓰기 사이에서 죽는다. 다음 호출들이 같은 자리에 이른다.
+p57k_rv() {  # p57k_rv <이름> <바꿔 끼울 코드> — 세 번째 실패에서 되돌리다 죽고, 이어서 두 번 부른다
+  p57k_settle; p57k_load
+  printf '2\n' > "$P57K_RD/repin.failures"
+  p57k_sh 1 "$2"'; gate_repin_second_hop "$RUN_DIR" act 0'
+  check "57k: 되돌리기가 $1 죽었다 (다음 단언이 공허하지 않다)" \
+    "$( [ -f "$P57K_RD/plugin.g2/landing-failed" ] && [ -e "$P57K_RD/repin.live" ] && printf yes || printf no )" "yes"
+  p57k_snap; p57k_rcs="$rc"; p57k_snap
+  check "57k: 되돌리기가 $1 죽어도 다음 호출이 마친다" "$p57k_rcs$rc|$(p57k_state)" \
+    "00|1/1/live 없음/저널 없음/잠금 없음///1/0/같음"
+}
+p57k_rv '표지만 쓰고' 'pin_state_write() { kill -9 $$; }'
+p57k_rv '세대 기록을 되돌린 뒤' 'gate_repin_revert_finish() { kill -9 $$; }'
+p57k_rv '설정 세대를 쓴 뒤' 'eval "p57k_o_$(declare -f gate_repin_revert_finish)"
+  gate_repin_revert_finish() { rm() { kill -9 $$; }; p57k_o_gate_repin_revert_finish "$@"; }'
+
+# 한 번 실패한 사본이 다음 호출에서 착지하면 되돌리지 않는다.
+p57k_settle; p57k_load
+p57k_sh 1 'gate_repin_second_hop "$RUN_DIR" act 0'
+check "57k: 죽은 이동은 실패로 한 번 세어진다" "$(p57k_first repin.failures)" "1"
+p57k_snap
+check "57k: 실패한 뒤의 착지가 새 세대에 선다" "$rc|$(p57k_state)" \
+  "0|2/2/live 없음/저널 없음/잠금 없음//2 /0/0/같음"
+check "57k: 착지한 런의 설정은 모두 새 세대 사본을 가리킨다" "$(p57k_hooks plugin.g2)" "0"
+check "57k: 이동 행은 자기 세대를 사본 세대로 싣는다" "$(p57k_count '| 세대=2 .*| 사본 세대=2 ')" "1"
+check "57k: 이동 행은 1024 바이트를 넘지 않는다" \
+  "$(LC_ALL=C awk 'index($0, "- `버전 이동` ") == 1 && length($0) > 1024 { n++ } END { print n + 0 }' "$P57K_LEDGER")" "0"
+
+# 새 사본의 첫 호출이 무엇이든 착지를 마친다. `plan` 도 그렇고, 스테이지의 호출만 아니다.
+p57k_plan() {  # p57k_plan [<스테이지 id>] — 행위 하나를 묻기만 하는 호출
+  local out
+  out=$( cd "$WT" || exit 1
+         unset CC_GATE_PIN_DISABLE CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID
+         [ -z "${1:-}" ] || export CC_PIPELINE_STAGE_ID="$1"
+         XDG_STATE_HOME="$P57K_STATE" gate_inproc plan --manifest "$P57K_MAN" --target infra --cutpoint 커밋 \
+           --surface 읽기 --snapshot-digest 0-0 --rationale x -- ls 2>&1 )
+  printf '%s' "$out" > "$WORK/last-output.txt"
+}
+p57k_settle; p57k_load
+p57k_plan S1#1
+check "57k: 스테이지의 plan 은 끝나지 않은 착지를 마치지 않는다" \
+  "$(p57k_first settings-generation)|$(p57k_moves)|$( [ -e "$P57K_RD/repin.live" ] && printf 있음 || printf 없음 )" "||있음"
+p57k_plan
+check "57k: plan 도 끝나지 않은 착지를 마치고 이동 행을 남긴다" "$(p57k_state)" \
+  "2/2/live 없음/저널 없음/잠금 없음//2 /0/0/같음"
+p57k_plan
+check "57k: 착지한 뒤의 plan 은 이동 행을 더하지 않는다" "$(p57k_moves)" "2 "
+
+# (3) 설정 파일을 놓는 세 자리에서 죽는다. 표면 이동으로 읽히지 않고, 다음 호출이 마친다.
+p57k_cut() {  # p57k_cut <이름> <바꿔 끼울 코드> <그때 표면 검사의 종료 코드>
+  local s
+  p57k_settle; p57k_load
+  p57k_sh 2 "$2"'; gate_repin_land'
+  check "57k: 착지가 $1 죽어 저널과 잠금이 남았다 (다음 단언이 공허하지 않다)" \
+    "$( [ -f "$P57K_RD/settings-journal" ] && [ -d "$P57K_RD/settings.lock" ] && printf yes || printf no )|$(p57k_first settings-generation)" "yes|"
+  s=$(p57k_sh 1 'gate_surface_check act; printf "%s" "$?"')
+  check "57k: 착지가 $1 죽은 표면은 표면 이동으로 기록되지 않는다" "$s|$(p57k_count '^- `blocked` ')" "$3|0"
+  p57k_snap
+  p57k_cuts="$p57k_cuts$rc|$(p57k_state);"
+}
+p57k_cuts=""
+p57k_cut '파일 하나를 놓고' 'mv() { command mv "$@" || return 1; case "${!#}" in "$RUN_DIR"/settings/*) kill -9 $$ ;; esac; }' 7
+p57k_cut '파일을 다 놓고' 'gate_surface_lines_capture() { kill -9 $$; }' 7
+p57k_cut '기준선까지 쓰고' 'gate_settings_key_record() { kill -9 $$; }' 0
+p57k_w="0|2/2/live 없음/저널 없음/잠금 없음//2 /0/0/같음;"
+check "57k: 설정 파일을 놓다 죽은 자리마다 다음 호출이 이동을 마친다" "$p57k_cuts" "$p57k_w$p57k_w$p57k_w"
+
+# 파일 하나를 놓고 죽은 뒤 사람이 세대 기록을 지우면 두 세대 번호는 같아진다. 저널이 남아 있으니
+# 첫 사본이 설정을 다시 만든다.
+p57k_settle; p57k_load
+p57k_sh 2 'mv() { command mv "$@" || return 1; case "${!#}" in "$RUN_DIR"/settings/*) kill -9 $$ ;; esac; }; gate_repin_land'
+rm -f "$P57K_RD/plugin-generation"
+p57k_snap
+check "57k: 끊긴 착지 뒤 세대 기록을 지우면 첫 사본이 설정을 되돌려 놓는다" \
+  "$rc|$(p57k_state)|$(p57k_hooks plugin)" "0|1/1/live 없음/저널 없음/잠금 없음///0/0/같음|0"
+check "57k: 다른 호출이 먼저 착지했으면 자기 이동 표시를 치운다" \
+  "$(p57k_sh 1 'gate_repin_live_write "$RUN_DIR"; gate_repin_live_state "$RUN_DIR"; gate_repin_land; [ -e "$RUN_DIR/repin.live" ] && printf " 남음" || printf " 없음"')" "자기 없음"
+
+# 저널이 이름하지 않은 바이트가 하나라도 있으면 착지의 흔적이 아니다.
+p57k_settle; p57k_load
+p57k_sh 2 'gate_surface_lines_capture() { kill -9 $$; }; gate_repin_land'
+printf ' \n' >> "$P57K_RD/settings/design.json"
+check "57k: 저널 밖의 바이트가 섞인 설정은 착지가 덮지 않는다" \
+  "$(p57k_sh 2 'gate_repin_lock_take; gate_repin_land_settings; printf "%s" "$?"; gate_repin_lock_drop')" "1"
+check "57k: 저널 밖의 바이트가 섞인 설정은 표면 이동으로 멈추고 blocked 행을 남긴다" \
+  "$(p57k_sh 1 'gate_surface_check act; printf "%s" "$?"')|$(p57k_count '^- `blocked` .*강제 표면 이동')" "7|1"
+
+# 기준선과 다른 표면의 런은 착지하지 못하지만 읽기는 지나가고, 그것을 실패로 세지 않는다.
+p57k_settle; p57k_load
+rm -f "$P57K_RD/repin.live"
+printf ' \n' >> "$P57K_RD/settings/design.json"
+p57k_snap; p57k_rcs="$rc"
+p57k_exec; p57k_rcs="$p57k_rcs $rc"
+p57k_snap; p57k_rcs="$p57k_rcs $rc"
+check "57k: 기준선과 다른 표면에서는 읽기가 지나가고 행위만 7 로 멈추며 실패 수가 늘지 않는다" \
+  "$p57k_rcs|$(p57k_first repin.failures)|$( [ -e "$P57K_RD/plugin.g2/landing-failed" ] && printf 표지 || printf 없음 )" "0 7 0||없음"
+
+# (4) 설정 잠금. 주인을 적은 잠금은 주인이 죽으면 곧바로 회수되고, 산 주인과 갓 만든 잠금은 남는다.
+p57k_settle; p57k_load
+p57k_sh 2 'gate_append() { exit 9; }; gate_repin_land'
+check "57k: 착지 중에 끝난 호출은 잠금을 남기지 않는다" \
+  "$( [ -e "$P57K_RD/settings.lock" ] && printf 있음 || printf 없음 )" "없음"
+p57k_lk() {  # p57k_lk <잠금을 만드는 코드> — 잠금을 잡아 본 종료 코드와 남은 주인 수
+  p57k_sh 1 'sleep() { :; }; L="$RUN_DIR/lk"; command rm -rf "$L"; mkdir "$L"; '"$1"'
+    gate_settings_lock "$L"; printf "%s" "$?"'
+}
+check "57k: 죽은 주인의 설정 잠금은 곧바로 회수된다" \
+  "$(p57k_lk 'printf "죽은 프로세스\n" > "$L/owner.1.5"; sleep() { printf 기다림; }')" "0"
+check "57k: 산 주인의 설정 잠금은 빼앗지 않는다" \
+  "$(p57k_lk 'gate_self_fp_ensure; printf "%s\n" "$GATE_SELF_FP" > "$L/owner.$$.5"')" "1"
+check "57k: 지문 없이 서명한 산 주인의 설정 잠금은 빼앗지 않는다" \
+  "$(p57k_lk 'printf "\n" > "$L/owner.$$.5"')" "1"
+check "57k: 지문 없이 서명한 죽은 주인의 설정 잠금은 곧바로 회수된다" \
+  "$(p57k_lk '( : ) & d=$!; wait "$d"; printf "\n" > "$L/owner.$d.5"; sleep() { printf 기다림; }')" "0"
+check "57k: 서명보다 늦게 시작한 프로세스가 그 pid 를 쥐고 있으면 주인은 죽은 것이다" \
+  "$(p57k_lk 'printf "\n" > "$L/owner.$$.5"; touch -t 202601010000 "$L/owner.$$.5"; sleep() { printf 기다림; }')" "0"
+check "57k: 평소의 설정 잠금은 지문을 구하지 않고 착지의 잠금만 구한다" \
+  "$(p57k_sh 1 'cc__proc_fingerprint_into() { printf -v "$1" "%s" 지문; printf 조회; }
+    lk() { gate_settings_lock "$RUN_DIR/lk" && cat "$RUN_DIR"/lk/owner.*; gate_settings_unlock "$RUN_DIR/lk"; }
+    lk | tr "\n" "|"; gate_surface_check act; printf "%s|" "$?"; gate_repin_lock_take; cat "$RUN_DIR"/settings.lock/owner.*; gate_repin_lock_drop')" \
+  "|0|조회지문"
+check "57k: 주인을 아직 적지 않은 새 잠금은 빼앗지 않는다" "$(p57k_lk ':')" "1"
+check "57k: 주인 없이 오래된 잠금은 회수된다" "$(p57k_lk 'touch -t 202601010000 "$L"')" "0"
+p57k_won=$(p57k_sh 1 'L="$RUN_DIR/lk"; command rm -rf "$L"; n=0
+  for i in 1 2 3 4 5 6 7 8; do
+    mkdir "$L"; printf "죽은 프로세스\n" > "$L/owner.1.5"
+    ( gate_settings_lock_reclaim "$L" && : > "$RUN_DIR/lk.a" ) & ( gate_settings_lock_reclaim "$L" && : > "$RUN_DIR/lk.b" ) &
+    wait
+    for w in a b; do [ ! -e "$RUN_DIR/lk.$w" ] || n=$((n + 1)); command rm -f "$RUN_DIR/lk.$w"; done
+    [ ! -e "$L" ] || printf 남음
+  done
+  printf "%s" "$n"')
+check "57k: 죽은 주인의 잠금을 둘이 회수하면 한쪽만 이긴다 (여덟 번)" "$p57k_won" "8"
+# 같은 이름을 함께 지운 두 쪽이 모두 성공을 받는 파일시스템을 흉내 낸다. 둘 다 주인이 죽었다고
+# 판정한 뒤에야 다음으로 가므로, 지운 결과로 승자를 가리면 늘 둘이 이긴다.
+p57k_won=$(p57k_sh 1 '. "'"$repo_root"'/scripts/wait-fixture.sh"
+  L="$RUN_DIR/lk"; command rm -rf "$L" "$L.claim"; mkdir "$L"; printf "죽은 프로세스\n" > "$L/owner.1.5"
+  rm() { command rm "$@" 2>/dev/null; return 0; }; rmdir() { command rmdir "$@" 2>/dev/null; return 0; }
+  both() { [ -e "$RUN_DIR/lk.ja" ] && [ -e "$RUN_DIR/lk.jb" ]; }
+  cc_holder_is_live() { [ ! -e "$RUN_DIR/lk.j$W" ] || return 1; : > "$RUN_DIR/lk.j$W"; wait_until both; return 1; }
+  ( W=a; gate_settings_lock_reclaim "$L" && : > "$RUN_DIR/lk.a" ) & ( W=b; gate_settings_lock_reclaim "$L" && : > "$RUN_DIR/lk.b" ) &
+  wait
+  n=0; for w in a b; do [ ! -e "$RUN_DIR/lk.$w" ] || n=$((n + 1)); done
+  both && printf "둘 다 판정 "; [ ! -e "$L" ] || printf "잠금 남음 "; [ ! -e "$L.claim" ] || printf "표지 남음 "
+  command rm -f "$RUN_DIR"/lk.a "$RUN_DIR"/lk.b "$RUN_DIR"/lk.ja "$RUN_DIR"/lk.jb
+  printf "%s" "$n"')
+check "57k: 함께 지운 둘이 모두 성공을 받아도 회수는 한쪽만 이긴다" "$p57k_won" "둘 다 판정 1"
+check "57k: 첫 판정 뒤에 새로 잡힌 잠금은 아직 서명이 없어도 회수하지 않는다" \
+  "$(p57k_sh 1 'L="$RUN_DIR/lk"; command rm -rf "$L" "$L.claim"; mkdir "$L"; touch -t 202601010000 "$L"
+    mkdir() { case "$1" in *.claim) command rmdir "$L"; command mkdir "$L"; printf "바뀜 " ;; esac; command mkdir "$@"; }
+    gate_settings_lock_reclaim "$L" && printf "회수 " || printf "물러남 "
+    [ -d "$L" ] && printf "잠금 남음"; [ ! -e "$L.claim" ] || printf " 표지 남음"; command rm -rf "$L" "$L.claim"')" "바뀜 물러남 잠금 남음"
+check "57k: 다른 서명이 있는 잠금의 해제는 그 서명을 남기고, 그 서명이 사라졌으면 디렉터리도 치운다" \
+  "$(p57k_sh 1 'L="$RUN_DIR/lk"; command rm -rf "$L"; mkdir "$L"; : > "$L/owner.$$.5"; : > "$L/owner.1.5"
+    gate_settings_unlock "$L"; ls "$L" | tr "\n" " "
+    : > "$L/owner.$$.5"; rm() { command rm "$@"; command rm -f "$L/owner.1.5"; }
+    gate_settings_unlock "$L"; [ -e "$L" ] && printf 남음 || printf 없음')" "owner.1.5 없음"
+check "57k: 회수 표지를 쥔 호출이 있으면 죽은 주인의 잠금도 건드리지 않는다" \
+  "$(p57k_lk 'command rm -rf "$L.claim"; mkdir "$L.claim"; printf "죽은 프로세스\n" > "$L/owner.1.5"')|$(p57k_sh 1 'L="$RUN_DIR/lk"
+    [ -e "$L/owner.1.5" ] && [ -d "$L.claim" ] && printf 그대로; command rm -rf "$L" "$L.claim"')" "1|그대로"
+check "57k: 죽은 회수자가 남긴 오래된 표지는 치워지고 잠금이 회수된다" \
+  "$(p57k_lk 'mkdir "$L.claim"; touch -t 202601010000 "$L.claim"; printf "죽은 프로세스\n" > "$L/owner.1.5"')|$(p57k_sh 1 'L="$RUN_DIR/lk"
+    [ ! -e "$L.claim" ] && printf 없음; command rm -rf "$L" "$L.claim"')" "0|없음"
+
+# (5) 끊긴 이동 위의 두 hop 지점. 첫 지점은 아무것도 쓰지 않고, 둘째 지점은 동시에 들어와도
+# 실패를 한 번만 센다. 먼저 센 쪽은 상대가 답할 때까지 살아 있다.
+p57k_settle; p57k_load
+p57k_tree() { ( cd "$P57K_RD" && find . -type f -not -path './plugin*/cc-cmds/*' -exec shasum -a 256 {} + | LC_ALL=C sort -k2 ); }
+p57k_t0=$(p57k_tree)
+check "57k: 첫 hop 지점은 새 사본에서 앞 세대로 보내고 아무것도 쓰지 않는다" \
+  "$(p57k_sh 2 'gate_repin_first_hop "$RUN_DIR" act; printf "%s" "${GATE_REPIN_HOP#"$RUN_DIR/"}"')|$( [ "$(p57k_tree)" = "$p57k_t0" ] && printf 그대로 || printf 바뀜 )" \
+  "plugin/cc-cmds/orchestrator|그대로"
+p57k_two='gate_repin_second_hop "$RUN_DIR" act 0; printf "%s" "$GATE_REPIN_HOP" > "$RUN_DIR/../hop.$W"
+  . "'"$repo_root"'/scripts/wait-fixture.sh"
+  both() { [ -e "$RUN_DIR/../hop.a" ] && [ -e "$RUN_DIR/../hop.b" ]; }
+  wait_until both'
+p57k_sh 1 "W=a; $p57k_two" & p57k_pa=$!
+p57k_sh 1 "W=b; $p57k_two" & p57k_pb=$!
+wait "$p57k_pa" "$p57k_pb"
+check "57k: 동시에 들어온 두 호출은 실패를 한 번만 센다" \
+  "$(p57k_first repin.failures)|$(cat "$P57K_RD/../hop.a")$(printf ' ')$(cat "$P57K_RD/../hop.b")" \
+  "1|$( [ "$(cat "$P57K_RD/../hop.a")" = 되돌림 ] && printf '되돌림 남음' || printf '남음 되돌림' )"
+rm -f "$P57K_RD/../hop.a" "$P57K_RD/../hop.b"
+
+# (6) 두 번 옮긴 런이 디렉터리를 잃고 다시 열린다. 다음 사본의 번호는 원장이 쓴 번호를 넘고, 행의
+# 세대와 중단 보고의 판본은 다시 연 뒤의 자리를 말한다.
+p57k_runpin() { grep '^- `run` ' "$P57K_LEDGER" | tail -1 | sed -n 's/.*| 판본=\([^|]*\) | .*/\1/p'; }
+p57k_hpin() { p57k_sh 1 'gate_halt_pin "$LEDGER"'; }
+p57k_fixture R57KB
+p57k_snap
+p57k_pins="$( [ -n "$(p57k_runpin)" ] && [ "$(p57k_hpin)" = "$(p57k_runpin)" ] && printf run || printf 다름 ) "
+p57k_move 2 1; p57k_snap
+p57k_move 3 2; p57k_snap
+check "57k: 두 번 옮긴 런이 세대 3 에 선다" "$rc|$(p57k_first settings-generation)|$(p57k_moves)" "0|3|2 3 "
+check "57k: 두 번 옮긴 원장의 이동 행이 세 구간의 버전을 이어서 싣는다" \
+  "$(grep '^- `버전 이동` ' "$P57K_LEDGER" | sed -n 's/.*| 앞 버전=\([^ |]*\) .*| 버전=\([^ |]*\) .*/\1→\2/p' | tr '\n' ' ')" \
+  "99.0.1→99.0.2 99.0.2→99.0.3 "
+check "57k: 두 번 옮긴 원장의 해시 체인이 이어진다" \
+  "$(p57k_sh 1 'gate_chain_verify && printf 이어짐 || printf 끊김')" "이어짐"
+[ "$(p57k_hpin)" = "$(printf '%040d' 3)" ] && p57k_pins="${p57k_pins}3 " || p57k_pins="${p57k_pins}다름 "
+p57k_settle
+rm -rf "$P57K_RD"
+p57k_exec
+check "57k: 디렉터리를 잃은 런의 첫 쓰기가 1세대로 다시 연다" \
+  "$rc|$(p57k_count '^- `run` ')|$( [ -e "$P57K_RD/plugin-generation" ] && printf 기록 || printf 없음 )" "0|2|없음"
+check "57k: 다시 연 런의 행은 사본 세대=1 을 싣는다" \
+  "$(tail -1 "$P57K_LEDGER" | grep -c '| 사본 세대=1 | prev=' || true)" "1"
+[ "$(p57k_hpin)" = "$(p57k_runpin)" ] && p57k_pins="${p57k_pins}run " || p57k_pins="${p57k_pins}다름 "
+check "57k: 런 디렉터리를 잃은 런의 다음 사본은 원장의 세대 다음 번호를 쓴다" \
+  "$(p57k_sh 1 'gate_repin_next_gen "$RUN_DIR"')" "4"
+mkdir -p "$P57K_RD/plugin.g9"; : > "$P57K_RD/plugin.g9/주인 없음"
+mkdir -p "$P57K_RD/plugin.new.1" "$P57K_ROOT/unp"
+cp -R "$P57K_RD/plugin/cc-cmds" "$P57K_ROOT/unp/cc-cmds"
+p57k_sh 1 'gate_pin_hop() { exit 0; }; PIN_REL_COMMIT='"$(printf '%040d' 10)"'; PIN_REL_TREE=$PIN_REL_COMMIT
+  gate_repin_publish "$RUN_DIR" "'"$P57K_ROOT"'/unp" 99.0.10 1'
+p57k_snap
+check "57k: 남은 번호의 디렉터리는 건너뛰고 지우지 않으며 이동 행을 남긴다" \
+  "$rc|$(p57k_first settings-generation)|$(p57k_moves)|$( [ -e "$P57K_RD/plugin.g9/주인 없음" ] && printf 남음 || printf 지움 )" "0|10|2 3 10 |남음"
+[ "$(p57k_hpin)" = "$(printf '%040d' 10)" ] && p57k_pins="${p57k_pins}10" || p57k_pins="${p57k_pins}다름"
+check "57k: 중단 보고의 판본은 마지막 run 행 뒤의 이동만 센다" "$p57k_pins" "run 3 run 10"
+
+# 오래 도는 기록자는 도는 동안 원장에 더해진 이동 행도 센다.
+p57k_fixture R57KC
+p57k_snap
+check "57k: 같은 프로세스가 도는 동안 더해진 이동 행 뒤의 행은 사본 세대를 싣는다" \
+  "$(p57k_sh 1 'run_copy_generation_into a; printf -- "- \`버전 이동\` | 결과=이동 | 세대=2 | prev=x" >> "$LEDGER"
+      run_copy_generation_into b; printf "\n" >> "$LEDGER"; run_copy_generation_into c; printf "%s|%s|%s" "$a" "$b" "$c"')" "||1"
+
+# (7) 설정이 아직 없는 새 런에서 이동이 발행된 경우 — 첫 착지가 런을 새 세대의 코드로 연다.
+p57k_fixture R57KD
+mkdir -p "$P57K_RD"
+( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; pin_take "$P57K_RD" "$repo_root/plugins/cc-cmds" ) >/dev/null 2>&1
+p57k_move 2 1
+rm -f "$P57K_RD/repin.live"
+p57k_exec
+check "57k: 여는 중에 옮긴 새 런은 새 세대의 설정으로 열리고 행위가 지난다" \
+  "$rc|$(p57k_count '^- `run` ')|$(p57k_state)|$(p57k_hooks plugin.g2)" "0|1|2/2/live 없음/저널 없음/잠금 없음//2 /0/0/같음|0"
 
 # ---------------------------------------------------------------------------
 # 57p. 고정 전 fetch 와 빨리감기 — 원천이 원격보다 뒤처지면 앞당기거나 원격 끝을 고정한다
@@ -57962,6 +59092,153 @@ for p9n_val in "끔" "$(p9n_nfd 끔)"; do
   p9n_v="$p9n_v$(p9n_src 'gate_rule_enabled 리뷰-후-머지 && printf 켬 || printf 끔' 2>/dev/null)/"
 done
 check "9n: 메모가 꺼진 읽기에서도 조합형 값만 리뷰-후-머지를 끈다" "$p9n_v" "끔/켬/"
+
+# ---------------------------------------------------------------------------
+# 57g. 세대 — 버전 비교, 따라가기 판정, 세대 사본으로의 hop, 두 판독의 대조
+# --- section: 57g | group: base | covers: pin | anchors: 57g: 3.86.16 은 3.86.9 보다 높고 모양이 다른 값은 어느 쪽에서도 높지 않다, 57g: 메인 워크트리의 브랜치만 릴리스를 따라간다, 57g: 첫 세대 프로세스는 현재 세대 사본으로 hop 한다, 57g: 현재 세대 사본은 다시 hop 하지 않는다, 57g: 런 밖을 가리키는 세대 기록으로는 hop 하지 않는다, 57g: 루프는 현재 세대의 같은 스크립트로 넘어간다, 57g: 대조는 처음 달라진 키를 낸다, 57g: 후보에만 있는 기본 닫힘 키는 달라진 것이 아니다 ---
+#
+# pin.sh 와 gate.sh 를 소싱해 함수를 직접 부른다. 게이트 런 픽스처를 쓰지 않으므로
+# `--sections 57g` 로 홀로 돌 수 있다. 런 디렉터리는 이 절이 만든 디렉터리 안의 가짜이고,
+# 물리 경로로 잡아 `/var` 같은 심볼릭 링크 철자가 비교를 가르지 않게 한다.
+# ---------------------------------------------------------------------------
+P57G=$(mktemp -d "$WORK/pin57g.XXXXXX")
+P57G=$(cd "$P57G" && pwd -P)
+p57g_pin() {  # p57g_pin <함수> <인자…> — pin.sh 를 소싱한 서브셸에서 부른다
+  ( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; "$@" ) 2>/dev/null
+}
+p57g_rc() {  # p57g_rc <함수> <인자…> — `rc:출력`
+  local o r
+  o=$(p57g_pin "$@"); r=$?
+  printf '%s:%s' "$r" "$o"
+}
+p57g_loop() {  # p57g_loop <run-dir> <dir> <script> — `rc:PIN_LOOP_TARGET`
+  ( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"
+    pin_loop_target "$@"; r=$?
+    printf '%s:%s' "$r" "$PIN_LOOP_TARGET" ) 2>/dev/null
+}
+p57g_g() {  # p57g_g <dir> <git 인자…> — 사용자 설정의 서명·훅에 기대지 않는 git
+  local d="$1"; shift
+  ( cd "$d" && GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid \
+      GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid \
+      git -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@" ) >/dev/null 2>&1
+}
+
+# (1) 버전 비교 ---------------------------------------------------------------------
+p57g_v=""
+for p57g_pair in '3.86.16 3.86.9' '3.86.9 3.86.16' '4.0.0 3.99.99' '3.86.9 3.86.9' \
+                 '3.86.010 3.86.9' '3.86 3.85.0' '3.86.9-rc 3.86.8' '3.86.9 x'; do
+  # shellcheck disable=SC2086
+  if p57g_pin pin_version_gt $p57g_pair; then p57g_v="${p57g_v}예 "; else p57g_v="${p57g_v}아니오 "; fi
+done
+check "57g: 3.86.16 은 3.86.9 보다 높고 모양이 다른 값은 어느 쪽에서도 높지 않다" \
+  "$p57g_v" "예 아니오 예 아니오 예 아니오 아니오 아니오 "
+
+# (2) 따라가기 판정 -------------------------------------------------------------------
+P57G_MAIN="$P57G/main"
+mkdir -p "$P57G_MAIN/plugins/cc-cmds"
+printf 'x\n' > "$P57G_MAIN/plugins/cc-cmds/f"
+p57g_g "$P57G_MAIN" init -q .
+p57g_g "$P57G_MAIN" symbolic-ref HEAD refs/heads/master
+p57g_g "$P57G_MAIN" add -A
+p57g_g "$P57G_MAIN" commit -qm C1
+P57G_LINK="$P57G/linked"
+p57g_g "$P57G_MAIN" worktree add -q -b feat "$P57G_LINK"
+P57G_DET="$P57G/detached"
+git clone -q "$P57G_MAIN" "$P57G_DET" >/dev/null 2>&1
+p57g_g "$P57G_DET" checkout -q --detach
+P57G_NOGIT="$P57G/nogit"
+mkdir -p "$P57G_NOGIT/plugins/cc-cmds"
+check "57g: 픽스처 — 링크된 워크트리와 떨어진 HEAD 가 섰다 (아래 단언이 공허하지 않다)" \
+  "$( [ -f "$P57G_LINK/plugins/cc-cmds/f" ] && [ -f "$P57G_DET/plugins/cc-cmds/f" ] && printf yes || printf no )" "yes"
+p57g_f=""
+for p57g_case in "$P57G_MAIN|master" "$P57G_MAIN|-" "$P57G_LINK|feat" "$P57G_DET|master" "$P57G_NOGIT|master"; do
+  p57g_f="$p57g_f$(p57g_pin pin_follow_of "${p57g_case%|*}/plugins/cc-cmds" "${p57g_case#*|}" | tr '\t' '/')|"
+done
+check "57g: 메인 워크트리의 브랜치만 릴리스를 따라간다" "$p57g_f" \
+  "릴리스/메인 워크트리|고정/베이스 미상|고정/링크된 워크트리|고정/떨어진 HEAD|고정/비git|"
+
+# (3) 세대 사본으로의 hop ----------------------------------------------------------------
+P57G_RD="$P57G/rd"
+mkdir -p "$P57G_RD/plugin/cc-cmds/orchestrator" "$P57G_RD/plugin.g2/cc-cmds/orchestrator"
+printf '#!/usr/bin/env bash\n' > "$P57G_RD/plugin/cc-cmds/orchestrator/gate.sh"
+printf '#!/usr/bin/env bash\n' > "$P57G_RD/plugin.g2/cc-cmds/orchestrator/gate.sh"
+printf '#!/usr/bin/env bash\n' > "$P57G_RD/plugin.g2/cc-cmds/orchestrator/watch.sh"
+p57g_pin pin__kv_write "$P57G_RD/plugin-pin" schema 1 'plugin-dir' "$P57G_RD/plugin/cc-cmds"
+P57G_O1="$P57G_RD/plugin/cc-cmds/orchestrator"
+P57G_O2="$P57G_RD/plugin.g2/cc-cmds/orchestrator"
+check "57g: 세대 기록이 없으면 첫 세대 사본은 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1")" "1:"
+check "57g: 세대 기록이 없으면 현재 세대는 1 이다" "$(p57g_pin pin_generation "$P57G_RD")" "1"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugin-dir' "$P57G_RD/plugin.g2/cc-cmds"
+check "57g: 현재 세대는 기록의 generation 이다" "$(p57g_pin pin_generation "$P57G_RD")" "2"
+check "57g: 첫 세대 프로세스는 현재 세대 사본으로 hop 한다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1")" "0:$P57G_O2"
+check "57g: 현재 세대 사본은 다시 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O2")" "1:"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugin-dir' "$P57G/elsewhere/cc-cmds"
+mkdir -p "$P57G/elsewhere/cc-cmds/orchestrator"
+check "57g: 런 밖을 가리키는 세대 기록으로는 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1" | cut -d: -f1)" "3"
+# 거부 문면은 원인이 된 파일과 그것만 치우는 길을 적는다. 세대 기록이 원인인데 plugin-pin 을
+# 지우라고 하면 고정 전체가 사라진다.
+p57g_f="$P57G_RD/plugin-generation"
+check "57g: 세대 기록이 원인인 거부는 그 파일을 지우라고 안내한다" \
+  "$(p57g_pin pin_hop_refusal "$P57G_RD" 2)|$(p57g_pin pin_hop_refusal "$P57G_RD" 3)" \
+  "plugin-generation names generation 2 but that copy is not there: $p57g_f — recovery: rm \"$p57g_f\" (the run goes back to its first copy)|plugin-generation names generation 2, which is not this run's copy of it: $p57g_f — nothing is executed; recovery: rm \"$p57g_f\" (the run goes back to its first copy)"
+mv "$p57g_f" "$p57g_f.off"
+check "57g: 세대 기록이 없는 거부는 plugin-pin 을 원인으로 든다" \
+  "$(p57g_pin pin_hop_refusal "$P57G_RD" 2)" \
+  "plugin-pin is present but the copy is not: $P57G_RD/plugin-pin — recovery: rm \"$P57G_RD/plugin-pin\""
+mv "$p57g_f.off" "$p57g_f"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 1 'plugin-dir' "$P57G_RD/plugin/cc-cmds"
+check "57g: generation 1 을 적은 세대 기록으로는 hop 하지 않는다" \
+  "$(p57g_rc pin_hop_target "$P57G_RD" "$P57G_O1" | cut -d: -f1)" "3"
+p57g_pin pin__kv_write "$P57G_RD/plugin-generation" schema 1 generation 2 'plugin-dir' "$P57G_RD/plugin.g2/cc-cmds"
+
+# (4) 루프의 회전 첫머리 판정 -------------------------------------------------------------
+check "57g: 루프는 현재 세대의 같은 스크립트로 넘어간다" \
+  "$(p57g_loop "$P57G_RD" "$P57G_O1" watch.sh)" "0:$P57G_O2/watch.sh"
+check "57g: 현재 세대의 루프는 그대로 돈다" \
+  "$(p57g_loop "$P57G_RD" "$P57G_O2" watch.sh)" "1:"
+check "57g: 런의 사본이 아닌 루프는 그대로 돈다" \
+  "$(p57g_loop "$P57G_RD" "$repo_root/plugins/cc-cmds/orchestrator" watch.sh)" "1:"
+check "57g: 현재 세대 사본에 그 스크립트가 없으면 rc 2 다" \
+  "$(p57g_loop "$P57G_RD" "$P57G_O1" absent.sh)" "2:"
+# 루프는 이 판정을 매 회전 부르므로, 세대가 같은 평상시 갈래가 프로세스를 띄우면
+# 회전마다 하나씩 쌓인다. 평상시 갈래가 출력도 하위 셸도 쓰지 않는지 본문으로 확인한다.
+# 먼저 세 파일이 그 판정을 부르는지 본다 — 부르지 않는 파일이면 아래 부정 grep 은 늘 0 이다.
+check "57g: 세 루프가 회전 첫머리 판정을 부른다 (아래 부정 grep 이 공허하지 않다)" \
+  "$(for p57g_lf in watch feed checks; do
+       p57g_ln=$(grep -cE '^[[:space:]]*pin_loop_target "\$RUN_DIR" ' "$repo_root/plugins/cc-cmds/orchestrator/$p57g_lf.sh" || true)
+       [ "${p57g_ln:-0}" -ge 1 ] && printf 'yes ' || printf 'no '
+     done)" "yes yes yes "
+check "57g: 루프의 회전 첫머리 판정은 명령 치환 안에서 불리지 않는다" \
+  "$(grep -hcE '=\$\(pin_loop_target ' "$repo_root/plugins/cc-cmds/orchestrator/watch.sh" \
+      "$repo_root/plugins/cc-cmds/orchestrator/feed.sh" "$repo_root/plugins/cc-cmds/orchestrator/checks.sh" | tr '\n' ' ')" "0 0 0 "
+p57g_d=""
+for p57g_dir in "$P57G_RD/plugin/cc-cmds" "$P57G_RD/plugin.g3/cc-cmds/orchestrator" \
+                "$P57G_RD/plugin.g1/cc-cmds" "$P57G_RD/plugin.g02/cc-cmds" "$P57G_RD/plugin.g2/other"; do
+  p57g_d="$p57g_d$(p57g_pin pin_dir_generation "$P57G_RD" "$p57g_dir")|"
+done
+check "57g: 사본 디렉터리의 세대는 철자로만 정해진다" "$p57g_d" "1|3||||"
+
+# (5) 두 판독의 대조 ------------------------------------------------------------------
+p57g_cmp() {  # p57g_cmp <현재> <후보> — 두 출력은 printf 형식 문자열이다
+  # 게이트는 새 bash 에서 소싱한다. 이 셸의 `set -u` 와 앞 절들이 남긴 변수·함수에
+  # 대조 결과가 기대지 않게 한다.
+  # shellcheck disable=SC2059
+  printf "cc-accept-view v1\n$1" > "$P57G/cur.txt"
+  # shellcheck disable=SC2059
+  printf "cc-accept-view v1\n$2" > "$P57G/cand.txt"
+  bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null >/dev/null 2>&1; shift; gate_repin_compare "$@"' \
+    _ "$GATE" "$P57G/cur.txt" "$P57G/cand.txt"
+}
+p57g_c="$(p57g_cmp 'a\t1\nb\t2\n' 'a\t1\nb\t2\n')|$(p57g_cmp 'a\t1\nb\t2\n' 'a\t1\nb\t3\n')|$(p57g_cmp 'a\t1\nb\t2\n' 'b\t2\n')|$(p57g_cmp 'a\t1\n' 'a\t1\nd\t9\n')"
+check "57g: 대조는 처음 달라진 키를 낸다" "$p57g_c" "|b|a|d"
+check "57g: 후보에만 있는 기본 닫힘 키는 달라진 것이 아니다" \
+  "$(p57g_cmp 'a\t1\n' 'a\t1\nc\t수동\t기본:닫힘\n')" ""
+check "57g: 현재 사본의 기본 닫힘 키도 값이 다르면 달라진 것이다" \
+  "$(p57g_cmp 'a\t1\nc\t수동\t기본:닫힘\n' 'a\t1\nc\t자동\n')" "c"
 
 # ---------------------------------------------------------------------------
 # 58. argv 정규 파싱 층 — 한 번 파싱하고, 실제 도구의 문법대로 읽는다
@@ -59914,7 +61191,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 60b-2. 리뷰가 깨끗한 세그먼트의 CI 실패 — 부적격 실행의 park
-# --- section: 60b-2 | group: sa | covers: act, plan, snapshot | anchors: 60b: 부적격 실행은 POST 없이 park 한다, 60b: CRLF tip 워크플로는 커밋 뒤에도 줄 끝 CR 을 담는다, 60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다, 60b: 레포의 실제 워크플로 셋과 그 CRLF 사본은 X5 판독기에서 깨끗하다, 60b: X5 판독기의 어휘 경계가 모양마다 답한다, 60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다, 60b: X5 는 CRLF 줄 끝과 검증 태그 뒤에 가린 환경·uses 키를 배포 자리로 읽는다, 60b: X5 는 바닥 grep 이 맞고 면제 모양이 아닌 줄을 배포 자리로 읽는다, 60b: X5 는 트리거 paths 항목과 step run 본문의 yq 읽기 줄을 바닥에서 면제한다, 60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다,60b: X5 판독기는 앵커·태그가 붙은 키와 문서 표지 줄의 flow 문서를 배포 자리로 읽는다, 60b: X5 판독기는 run 이 아닌 키의 flow·다음 줄 값의 워크플로 경로를 배포 자리로 읽는다, 60b: X5 판독기는 flow 의 평문 값 안 따옴표를 글자로 읽는다, 60b: X5 판독기는 flow 의 따옴표 문자열을 escape 와 여러 줄에 걸쳐 한 값으로 읽는다 ---
+# --- section: 60b-2 | group: sa | covers: act, plan, snapshot | anchors: 60b: 부적격 실행은 POST 없이 park 한다, 60b: CRLF tip 워크플로는 커밋 뒤에도 줄 끝 CR 을 담는다, 60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다, 60b: 레포의 실제 워크플로 셋과 그 CRLF 사본은 X5 판독기에서 깨끗하다, 60b: X5 판독기의 어휘 경계가 모양마다 답한다, 60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다, 60b: X5 는 CRLF 줄 끝과 검증 태그 뒤에 가린 환경·uses 키를 배포 자리로 읽는다, 60b: X5 는 바닥 grep 이 맞고 면제 모양이 아닌 줄을 배포 자리로 읽는다, 60b: X5 는 트리거 paths 항목과 step run 본문의 yq 읽기 줄을 바닥에서 면제한다, 60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다, 60b: run 본문 heredoc 의 environment 줄은 park 하지 않고 수락된다, 60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다, 60b: X5 판독기는 배포 API 호출을 배포 자리로 읽는다, 60b: X5 판독기는 앵커·태그가 붙은 키와 문서 표지 줄의 flow 문서를 배포 자리로 읽는다, 60b: X5 판독기는 run 이 아닌 키의 flow·다음 줄 값의 워크플로 경로를 배포 자리로 읽는다, 60b: X5 판독기는 flow 의 평문 값 안 따옴표를 글자로 읽는다, 60b: X5 판독기는 flow 의 따옴표 문자열을 escape 와 여러 줄에 걸쳐 한 값으로 읽는다 ---
 #
 # 60b 의 둘째 조각. 픽스처는 `cb60_head` 로 새로 세운다. 같은 argv 의 둘째 park 가 행을
 # 더 쓰지 않는지는 칸과 종류마다 처음 사례에서 `cb60_park` 이 모으고 그 단언은 60b-3
@@ -59953,6 +61230,7 @@ for cb60_tipwf in "$CB60_WF"$'\n    environment: prod' "$CB60_WF"$'\n  u:\n    u
                   "$CB60_WF"$'\n      - run: gh workflow run deploy.yml' \
                   "$CB60_WF"$'\n      - run: gh -R o/r workflow run deploy.yml' \
                   "$CB60_WF"$'\n      - run: bash .github/workflows/deploy.sh' \
+                  "$CB60_WF"$'\n      - run: |\n          gh api repos/o/r/deployments -f ref=main -f environment=prod' \
                   "$CB60_WF"$'\n      - {environment: prod}' \
                   '{"name": "gate", "on": {"pull_request": {"branches": ["main"]}}, "jobs": {"t": {"runs-on": "ubuntu-latest", "environment": "prod", "steps": [{"run": "true"}]}}}' \
                   $'name: gate\non:\n  pull_request:\n    branches: [main]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          true\n        environment: prod' \
@@ -59977,9 +61255,16 @@ cb60_np=$(cb60_posts); cb60_nb=$(cb60_n blocked)
 cb60_act
 check "60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다" \
   "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(cb60_posts) - cb60_np ))|$(( $(cb60_n blocked) - cb60_nb ))" "0|수락|1|0"
+# step `run` 본문의 heredoc 이 쓰는 JSON 의 environment 키 — 워크플로의 키가 아니라 셸 글자라 수락까지 간다.
+cb60_new "CI 재실행 — run 본문의 environment 줄"
+cb60_again "$CB60_WF"$'\n      - run: |\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF'
+cb60_np=$(cb60_posts); cb60_nb=$(cb60_n blocked)
+cb60_act
+check "60b: run 본문 heredoc 의 environment 줄은 park 하지 않고 수락된다" \
+  "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(cb60_posts) - cb60_np ))|$(( $(cb60_n blocked) - cb60_nb ))" "0|수락|1|0"
 # 판독기 함수 — 기대가 1 인 픽스처는 바닥 grep 에도 깨끗해야 한다. 바닥이 맞는데 1 인 것은
-# 트리거 paths 항목, step `run` 본문의 `yq` 읽기 줄, 블록 스칼라 본문·flow 밖의 줄 전체 주석, 세 면제
-# 모양뿐이라 그것만 `cb60_x5e` 로 부른다.
+# 트리거 paths 항목, step `run` 본문의 `yq` 읽기 줄, 블록 스칼라 본문·flow 밖의 줄 전체 주석, step `run`
+# 본문의 environment 줄, 네 면제 모양뿐이라 그것만 `cb60_x5e` 로 부른다.
 cb60_x5at() {
   # cb60_x5at <기대 rc> <파일> <라벨> [e] — 파일 하나에 판독기 함수를 부른다. 넷째 인자 e 가
   # 없으면 기대 1 인 파일이 바닥 grep 에도 깨끗한지 함께 본다.
@@ -60017,7 +61302,7 @@ cb60_x5e 1 $'on:\n  pull_request:\n    paths:\n      - \'.github/workflows/gate.
 cb60_x5 1 $'jobs:\n  t:\n    steps:\n      - run: echo workflow running'
 cb60_x5 0 $'on:\n  pull_request:\n    paths:\n      - \'.github/workflows/**\''
 cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: cmd |\n          environment: prod'
-cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          environment: prod'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          environment: prod'
 check "60b: X5 판독기의 어휘 경계가 모양마다 답한다" "$cb60_x5fail" ""
 # 바닥 정규식 — master 의 X5 grep 과 바이트로 같다.
 check "60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다" \
@@ -60124,6 +61409,69 @@ cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run:\n          |\n            # .g
 cb60_x5 0 $'on: push\n# .github/workflows/x.yml\njobs:\n  t:\n    steps:\n      - run: cmd |'
 cb60_x5 0 $'name: \'a\n  b\'\n# .github/workflows/x.yml\non: push\njobs: {}'
 check "60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다" "$cb60_x5fail" ""
+# step `run` 블록 본문의 environment 줄 — 셸 글자라 heredoc·echo·셸 주석을 가리지 않고 풀린다. 본문의
+# 앵커를 부르는 별칭, 본문 밖의 키, 한 줄 `run:`, `with` 의 블록 본문, 워크플로 경로가 함께 있는 줄, 줄
+# 끝에서 열린 flow 가 있는 파일은 그대로 0 이다.
+cb60_x5fail=""
+cb60_l=$'jobs:\n  t:\n    steps:\n      - run: |\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF'
+cb60_x5e 1 "$cb60_l"
+cb60_x5cr 1 "$cb60_l" e
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: >-\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - name: x\n        run: |\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          # environment: dev\n          true'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          echo "environment: dev"\n      - uses: a/b@v1\n        with:\n          script: *a'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"\n    environment: prod'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"\n        environment: prod'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n        with:\n          script: |\n            echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n        with:\n          run: |\n            echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev" > .github/workflows/x.yml'
+cb60_x5 0 $'env: {a: 1,\n  b: 2}\njobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
+check "60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다" "$cb60_x5fail" ""
+# 배포 API 호출 — `/deployments` 와 `createDeployment` 는 environment 줄이 있든 없든, 읽기만 하든 맞고, 주석
+# 줄과 ` #` 꼬리는 호출이 아니라 맞지 않는다. 문자열 안의 ` #` 는 꼬리가 아니라서 그 뒤의 호출도 보인다 —
+# `=` 나 `(` 뒤에서 열린 문자열, 역슬래시가 든 문자열, 명령 치환 안에 겹친 문자열, 백틱 문자열이 그렇다.
+# 배포를 만들거나 워크플로를 시작하는 클라이언트 메서드와 `deployments_url` 도 호출이고, 맨
+# `workflow_dispatch` 는 이벤트 이름이다.
+cb60_x5fail=""
+for cb60_l in 'gh api repos/o/r/deployments -f ref=main -f environment=prod' \
+              $'curl -X POST "$API/repos/o/r/deployments" -d \'{"ref": "main", "environment": "prod"}\'' \
+              'gh api repos/o/r/deployments --jq ".[0].id"' \
+              'gh api repos/o/r/deployments/1/statuses -f state=success' \
+              $'gh api -X POST \\\n            repos/o/r/deployments -f ref=main' \
+              $'gh api graphql -f query=\'mutation { createDeployment(input: {environment: "prod"}) { clientMutationId } }\'' \
+              $'DESC="PR #$N"; curl -X POST "$API/repos/o/r/deployments" -d \'{"ref": "main", "environment": "prod"}\'' \
+              'gh api -f description="Deploy #12" repos/o/r/deployments -f environment=prod' \
+              'gh.log("PR #1"); gh.post("/repos/o/r/deployments")' \
+              'DESC="5\" #1"; gh api repos/o/r/deployments' \
+              '$d="C:\"; Log("PR #1"); Post("/repos/o/r/deployments")' \
+              $'ruby -roctokit -e \'Octokit::Client.new.create_deployment("o/r", "main", environment: "prod")\'' \
+              $'curl -d \'{"environment": "prod"}\' "${{ github.event.repository.deployments_url }}"' \
+              'client.Repositories.CreateDeployment(ctx, "o", "r", req)' \
+              'octokit.rest.actions.createWorkflowDispatch({environment: "prod"})' \
+              'octokit.rest.repos.createDispatchEvent({event_type: "x"})' \
+              'repo.get_workflow("d.yml").create_dispatch("main", {"environment": "prod"})' \
+              'repo.create_repository_dispatch("x", {"environment": "prod"})' \
+              'client.workflow_dispatch("o/r", "d.yml", "main")' \
+              'client.dispatch_event("o/r", "x")' \
+              $'X="$(gh pr create --title="PR #$N")"; gh api repos/o/r/deployments -d \'{"environment": "prod"}\'' \
+              'X="PR #1 $(gh api repos/o/r/deployments -f environment=prod)' \
+              'const d = `PR #${n}`; await octokit.rest.repos.createDeployment({environment: "prod"})' \
+              'client.workflow_dispatch "o/r", "d.yml", "main", inputs: {environment: "prod"}' \
+              'client.Repositories.Dispatch(ctx, "o", "r", opts)' \
+              'client.Repository.Deployment.Create("o", "r", d)'; do
+  cb60_x5 0 "$(printf 'jobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
+done
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            await github.rest.actions.createWorkflowDispatch({ref: "main"})'
+for cb60_l in 'echo ok # see /deployments' 'echo "$X" # see /deployments' 'X="a"; f("b") # create_deployment' \
+              '[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || exit 0' \
+              $'jq \'if .on.workflow_dispatch then 1 else 0 end\' x.json'; do
+  cb60_x5 1 "$(printf 'on:\n  workflow_dispatch:\njobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
+done
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: gh api repos/o/r/deployments -f ref=main -f environment=prod'
+cb60_x5 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          # gh api repos/o/r/deployments\n          true'
+check "60b: X5 판독기는 배포 API 호출을 배포 자리로 읽는다" "$cb60_x5fail" ""
 # 키 노드 속성과 문서 표지 — 앵커·태그가 붙은 키도 그 이름으로 읽고, `---` 줄의 flow 문서도 읽는다.
 cb60_x5fail=""
 cb60_x5 0 $'jobs:\n  d:\n    &e environment: prod'
@@ -61724,6 +63072,8 @@ la61_again "$LA61_WF"$'\n      - uses: a/b@v1\n        with: {workflow: .github/
 la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 flow 값 워크플로 경로"
 la61_again "$LA61_WF"$'\n    # environment: prod'
 la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 주석 줄 환경 키"
+la61_again "$LA61_WF"$'\n      - run: |\n          gh api repos/o/r/deployments -f ref=main -f environment=prod'
+la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 배포 API 호출"
 la61_again
 cb60_tgt "배포트리거 식별자=branch:$SA_SEGBR"
 la61_park 라벨배포트리거 "branch:$SA_SEGBR" "식별자 branch"
@@ -61774,11 +63124,12 @@ la61_again "${LA61_WF/labeled]/labeled]$'\n'    branches: [x]}"
 la61_park 라벨배포트리거 "합친 결과 충돌 gate.yml" "합친 결과에서 워크플로가 충돌"
 check "60e: 부적격 라벨 행위는 POST 없이 그 칸으로 park 한다" "$la61_fail" ""
 # 배포 자리가 아닌 글자 — 트리거 필터의 블록 시퀀스 paths 항목이 이름 짓는 자기 워크플로 파일,
-# step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 잡 사이의 앵커·별칭은
-# 라벨배포트리거 로 park 하지 않는다. 앵커는 `jobs` 쪽에 둔다: `on` 블록 안의 앵커는 types
-# 판독기가 읽지 못함 으로 읽어 라벨새실행없음 으로 park 한다.
+# step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 같은 본문의 heredoc 이 쓰는
+# JSON 의 environment 줄, 잡 사이의 앵커·별칭은 라벨배포트리거 로 park 하지 않는다. 앵커는
+# `jobs` 쪽에 둔다: `on` 블록 안의 앵커는 types 판독기가 읽지 못함 으로 읽어 라벨새실행없음 으로
+# park 한다.
 la61_new "라벨 인정 — 배포 자리가 아닌 글자"
-la61_again $'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\n    paths:\n      - \'.github/workflows/gate.yml\'\n      - \'a.txt\'\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env: &e\n      A: x\n    steps:\n      - run: |\n          yq \'.on\' .github/workflows/x.yml\n          true\n  u:\n    runs-on: ubuntu-latest\n    env: *e\n    steps:\n      - run: true'
+la61_again $'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\n    paths:\n      - \'.github/workflows/gate.yml\'\n      - \'a.txt\'\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env: &e\n      A: x\n    steps:\n      - run: |\n          yq \'.on\' .github/workflows/x.yml\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF\n          true\n  u:\n    runs-on: ubuntu-latest\n    env: *e\n    steps:\n      - run: true'
 la61_np=$(cb60_posts); la61_nb=$(cb60_n blocked)
 la61_act
 check "60e: paths 필터·run 본문·별칭의 워크플로 글자는 라벨 행위를 park 하지 않는다" \
@@ -63808,7 +65159,7 @@ check "95: 둘 다 마감 PARK 면 이월 행 하나와 exit 16 이다" \
   "$(lsr93_row t12 "$lsr93_PD" "$lsr93_PD")" "16|PARK|first||-||resume,first|1|0|1|-"
 lsr93_t12=$( { grep '^- `blocked` ' "$lsr_root/t12/ledger.md" || true; } )
 case "$lsr93_t12" in
-  *"| 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄="[0-9]*" | 스테이지=S9 | 근거=계보=B:S9#2 | 관측=묶인 판정: PARK deadline "*"새 판정: PARK deadline ready_at "*"| 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다"*)
+  *"| 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄="[0-9]*" | 스테이지=S9 | 근거=계보=B:S9#2 | 관측=묶인 판정: PARK deadline "*"새 판정: PARK deadline ready_at "*"| 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다"*)
     ok "95: 이월 행이 답 줄·계보·두 판정을 싣는다" ;;
   *) bad "95 이월 행" "$lsr93_t12" ;;
 esac
@@ -64354,7 +65705,7 @@ check "95: TN1 긴 계정의 묶인 대기와 새 마감 PARK 면 이월 행 하
   "$(lsr93_row t12l "$lsr93_BWL" "$lsr93_PD")" "16|PARK|first||-||resume,first|1|0|1|-"
 lsr93_t12l=$( { grep -F '| 사유=중단 답 이월 — ' "$lsr_root/t12l/ledger.md" || true; } )
 case "$lsr93_t12l" in
-  *"| 관측=묶인 판정: WAIT resume-bound-exhausted ("*") · 새 판정: PARK deadline ready_at "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z" | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 | "*)
+  *"| 관측=묶인 판정: WAIT resume-bound-exhausted ("*") · 새 판정: PARK deadline ready_at "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z" | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다 | "*)
     ok "95: TN1 긴 계정 id 의 조합에서도 이월 행의 관측과 재개 명령이 잘리지 않는다" ;;
   *) bad "95 TN1 이월 행 잘림" "$lsr93_t12l" ;;
 esac
@@ -64418,7 +65769,7 @@ check "95: TN5 진전 축 없는 런의 마감 뒤 운반 act 는 exit 16 이다
 check "95: TN5 그 act 는 이월 행 하나와 마감 종료 행을 남기고, 종료 행이 먼저이며 라우터도 시동도 부르지 않는다" \
   "$(lsr93_tn5 "$lsr93_l")" "1|1|앞|0|-|-"
 case "$( { grep -F '| 사유=중단 답 이월 — ' "$lsr93_l" || true; } )" in
-  *"| 중단 답 줄=$lsr93_ln | "*"| 스테이지=S3 | "*"| 관측=마감 경과 | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다"*)
+  *"| 중단 답 줄=$lsr93_ln | "*"| 스테이지=S3 | "*"| 관측=마감 경과 | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다"*)
     ok "95: TN5 그 이월 행이 답 줄과 관측 마감 경과 를 싣는다" ;;
   *) bad "95 TN5 이월 행" "$(grep -F '| 사유=중단 답 이월 — ' "$lsr93_l"; cat "$lsr_root/tn5p/act.err")" ;;
 esac
@@ -66494,7 +67845,7 @@ graded_as '읽기'         '79v:visual-config.sh snapshot 은 읽기다'        
 for w79v in account models bans seed append; do
   graded_as '등급 미상'  "79v:visual-config.sh $w79v 는 등급 미상이다"        -- "$CC_ORCH/visual-config.sh" "$w79v"
 done
-for w79v in scan size approval bundle binding system reuse since-approval; do
+for w79v in scan size approval bundle binding system reuse since-approval approval-standing answer-current; do
   graded_as '읽기'       "79v:visual-check.sh $w79v 은 읽기다"                -- "$CC_ORCH/visual-check.sh" "$w79v" docs/x.md
 done
 graded_as '읽기'         '79v:visual-check.sh scan-new 는 읽기다'             -- "$CC_ORCH/visual-check.sh" scan-new /tmp/x/base.scan /tmp/x/cand.scan /tmp/x/base /tmp/x/cand
@@ -71278,6 +72629,58 @@ check "95d: 그 재수렴 행이 답 운반 줄을 싣는다" \
   "$( { grep -F '`stage-result`' "$LED96/R96A.md" 2>/dev/null || true; } | { grep -F '| 세그먼트=SA |' || true; } | tail -1 \
       | tr '|' '\n' | sed -n 's/^ *답 운반=//p' | sed 's/[[:space:]]*$//')" "$la96"
 check "95d: 운반된 입양 답은 answered_halts 에서 빠진다" "$(halts96 R96A)" ""
+
+# 이월된 답이 구속 티어 이탈 정지에 사람이 준 「재수렴」 그 자체다. 그 답은 운반이
+# 아니라 재수렴으로 가므로 운반 act 는 거절하고, 들인 답이 쓰이지 않은 키라도 그
+# 기록을 범위로 든 재수렴 파견은 막지 않는다 — 막으면 두 거절이 서로를 가리켜 답이
+# 갈 곳이 없다.
+SRC96T='20260301-0d0d0d0d'
+RDS96T="$STATE_LATE/cc-cmds/run/$SRC96T"
+WT96T="$(dirname "$WT")/$(basename "$WT")-run-$SRC96T-S9"
+( cd "$WT" && git worktree add -q -b "seg/$SRC96T-S9" "$WT96T" HEAD ) >/dev/null 2>&1
+g15_run "$SRC96T" "$DOC96A" "$plan15c" 리뷰없음
+src96 "$SRC96T"
+mkdir -p "$RDS96T/halt"
+REC96T="$RDS96T/halt/S9#4.md"
+printf '%s\n' "<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=S9#4; run=$SRC96T -->" \
+  '**스킬**: implement-unattended' '**스텝**: Step 3 CFI-U3 BT-STOP — 구현이 구속 티어와 충돌' \
+  '**분류**: gate-unanswerable' '**질문 문면**: 구속 티어를 옮길 것인가?' '**선택지**:' \
+  '- `재수렴` — 같은 런의 라우팅 교대가 재수렴한다' '<!-- /cc-pipeline-halt v1 -->' > "$REC96T"
+{ printf '# 픽스처 출처 런\n\n- `segment` | id=S9 | 상태=구현중 | 워크트리=%s | 선행=없음\n' "$WT96T"
+  printf -- '- `stage-result` | 교대=0 | 세그먼트=S9 | 스테이지=S9 | 종류=implement | 실행 버전=4 | 세션 id=s-impl-4 | 종단 부류=의도된 park | prev=x\n'
+  printf -- '- `중단 답` | 세그먼트=S9 | 중단 기록=%s | 스킬=implement-unattended | 선택지=재수렴 | 답한 주체=사람 | 근거=사람이 재수렴을 골랐다 | 기록 다이제스트=%s | 레인=좌석 | 기록 시각=2026-03-01T01:00:00Z\n' \
+    "$REC96T" "$(shasum -a 256 "$REC96T" | cut -d' ' -f1)"; } > "$LED96/$SRC96T.md"
+ln96t=$(ln96 "$SRC96T")
+defer96 "$SRC96T" S9 S9 "$ln96t" '마감 경과' >/dev/null
+g15_run R96T "$DOC96A" "$plan15c" 리뷰없음
+printf -- '- `세그먼트 입양` | 세그먼트=SA | 브랜치=seg/%s-S9 | 워크트리=%s | 출처 런=%s | PR=96\n' \
+  "$SRC96T" "$WT96T" "$SRC96T" >> "$WORK/plan-R96T.md"
+g15_plan act R96T SA 상태=계획됨 "워크트리=$WT96T"
+check "95d: 이월된 구속 티어 이탈 재수렴 답도 입양 계획 act 가 들인다" "$rc/$(carried96 R96T)" "0/1"
+check "95d: 들인 구속 티어 이탈 재수렴 답의 route 는 구속-재수렴이고 거절 사유가 없다" "$(route96 R96T)" "구속-재수렴|"
+lt96=$(ln96 R96T)
+rcp96t="/cc-cmds:design-reconverge $WT/$DOC96A 구속 티어 이탈 $STATE_LATE/cc-cmds/run/R96T/halt/SA#adopted-$SRC96T.md"
+disp96t() {  # disp96t <stub> <stage kind> <prompt> [act flags…] — R96T 의 SA 파견. rc, out 을 둔다
+  local s="$1" k="$2" p="$3"
+  shift 3
+  out=$(cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_CLAUDE_BIN="$s" \
+    bash "$GATE" act --manifest "$WORK/plan-R96T.md" --kind skill --target infra --segment SA --cutpoint 커밋 \
+    --surface 워크트리쓰기 --snapshot-digest "$(au15_H R96T)" --rationale x "$@" -- "$k" -p "$p" 2>&1); rc=$?
+}
+disp96t "$STUB_AU_RECONV" reconverge "$rcp96t" --carry-answer "$lt96"
+check "95d: 들인 구속 티어 이탈 재수렴 답의 운반 act 는 exit 3 이다" "$rc/$(carried96 R96T)" "3/1"
+case "$out" in
+  *"구속 티어 이탈 정지의 재수렴 답은 재수렴으로 갑니다"*) ok "95d: 그 운반 거절은 답이 재수렴으로 간다고 이름 댄다" ;;
+  *) bad "95d: 그 운반 거절은 답이 재수렴으로 간다고 이름 댄다" "$out" ;;
+esac
+disp96t "$STUB_AU_RECONV" reconverge "$rcp96t"
+check "95d: 들인 구속 티어 이탈 재수렴 답의 재수렴 파견은 들인 답이 쓰이지 않은 키에서도 기동한다" "$rc" "0"
+case "$out" in
+  *"앞선 런이 다음 런으로 넘긴 중단 답"*) bad "95d: 그 재수렴 파견은 운반 act 로 가라는 거절을 내지 않는다" "$out" ;;
+  *) ok "95d: 그 재수렴 파견은 운반 act 로 가라는 거절을 내지 않는다" ;;
+esac
+au15_wait R96T SA
+check "95d: 그 재수렴 뒤 들인 구속 티어 이탈 답은 answered_halts 에서 빠진다" "$(halts96 R96T)" ""
 
 # 마감에 걸린 좌석 실행 답 — 앞선 런의 구현이 좌석 실행 정지에서 멈추고 좌석이
 # `좌석 실행` 으로 답했지만, 그 재부착을 마감이 막아 같은 키의 마감 초과 cone 행이
@@ -79201,13 +80604,16 @@ P96_BACKLOG="$P96ROOT/backlog.jsonl"
   printf '{"schema":"cc-pace-backlog v1","id":"b1","status":"parked","park_reason":"doc-changed"}\n'
   printf '{"schema":"cc-pace-backlog v1","id":"b2","status":"parked","park_reason":"base-moved"}\n'
   printf '{"schema":"cc-pace-backlog v1","id":"b3","status":"queued"}\n'
+  printf '{"schema":"cc-pace-backlog v2","id":"b4","status":"parked","park_reason":"wait-expired"}\n'
+  printf '{"schema":"cc-pace-backlog v2","id":"b5","status":"pending"}\n'
+  printf '{"schema":"cc-pace-backlog v9","id":"b6","status":"parked","park_reason":"wait-expired"}\n'
 } > "$P96_BACKLOG"
 rm -f "$P96_HROOT/fleet.seen" "$P96_HROOT/fleet.pending"
 p96_old_stamp
 ( export CC_HALT_BACKLOG="$P96_BACKLOG"; p96_gate snapshot --manifest "$P96_MAN" )
 p96_wait_round
 check "96: fleet.seen 이 없으면 기준선만 쓴다" \
-  "$(sort "$P96_HROOT/fleet.seen" 2>/dev/null | tr '\n' ' ')" "b1 b2 "
+  "$(sort "$P96_HROOT/fleet.seen" 2>/dev/null | tr '\n' ' ')" "b1 b2 b4 "
 check "96: 기준선 회차는 미결 사건을 남기지 않는다" \
   "$([ -e "$P96_HROOT/fleet.pending" ] && printf 있음 || printf 없음)" "없음"
 
@@ -79237,11 +80643,17 @@ check "96: FLEET_PACE_ROOT 와 GATE_PACE_ROOT 를 같게 두면 백로그 경로
 check "96: 백로그 스키마 토큰이 fleet.sh 와 같다" \
   "$(sed -n "s/^readonly GATE_HALT_BACKLOG_SCHEMA='\(.*\)'\$/\1/p" "$GATE")" \
   "$(sed -n "s/^readonly FLEET_BACKLOG_SCHEMA='\(.*\)'\$/\1/p" "$P96_FLEET")"
+check "96: 백로그 v2 스키마 토큰이 fleet.sh 와 같다" \
+  "$(sed -n "s/^readonly GATE_HALT_BACKLOG_SCHEMA_V2='\(.*\)'\$/\1/p" "$GATE")" \
+  "$(sed -n "s/^readonly FLEET_BACKLOG_SCHEMA_V2='\(.*\)'\$/\1/p" "$P96_FLEET")"
 p96_gate_reasons=$(sed -n "s/^readonly GATE_HALT_BACKLOG_REASONS='\(.*\)'\$/\1/p" "$GATE" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort)
+# 여섯은 기동 전 검사 함수가 찍고, 둘은 그 함수 밖에서 보류를 쓰는 자리가 넘긴다.
 p96_fleet_reasons=$(sed -n '/^fleet_dispatch_park_reason() {$/,/^}$/p' "$P96_FLEET" \
   | grep -o "printf '[a-z-]*'" | sed "s/^printf '//; s/'\$//" | LC_ALL=C sort -u)
-check "96: (선행) fleet.sh 의 park 사유를 다섯 읽었다" "$(printf '%s\n' "$p96_fleet_reasons" | grep -c .)" "5"
-check "96: 게이트의 park 사유 다섯이 fleet.sh 의 문면과 같다" \
+check "96: (선행) fleet.sh 의 기동 전 park 사유를 여섯 읽었다" "$(printf '%s\n' "$p96_fleet_reasons" | grep -c .)" "6"
+p96_fleet_reasons=$( { printf '%s\n' "$p96_fleet_reasons"
+  { grep -oE 'launch-failed|successor-replaced' "$P96_FLEET" || true; }; } | LC_ALL=C sort -u)
+check "96: 게이트의 park 사유가 fleet.sh 의 문면과 같다" \
   "$(printf '%s' "$p96_gate_reasons" | tr '\n' ' ')" "$(printf '%s' "$p96_fleet_reasons" | tr '\n' ' ')"
 
 # K — 분류기의 런 막힘 사유 표는 사이드카 계약의 `blocked.사유` 닫힌 어휘 안에 있다.
@@ -89620,11 +91032,13 @@ check "126: 교대 안에서 끝난 런의 금지는 열지 않음 기록이다"
   "$(scx_field "$S126G" 상태)/$(scx_field "$S126G" 담당)" "열지 않음/좌석"
 
 # The reserved run: `fleet.sh` without its last line, the call of `main`, beside
-# the real router and liveness and stubs of what it starts. The stub driver
+# the real files it sources and stubs of what it starts. The stub driver
 # notes whether `host-started` is there and ends the run as the gate would.
 mkdir -p "$D126/fleet"
 grep -vxF 'main "$@"' "$repo_root/plugins/cc-cmds/orchestrator/fleet.sh" > "$D126/fleet/fleet.sh"
-cp "$repo_root/plugins/cc-cmds/orchestrator/route.sh" "$repo_root/plugins/cc-cmds/orchestrator/liveness.sh" "$D126/fleet/"
+for s126_id in route liveness fleet-census detach; do
+  cp "$repo_root/plugins/cc-cmds/orchestrator/$s126_id.sh" "$D126/fleet/"
+done
 for s126_id in gate watch checks; do printf '#!/usr/bin/env bash\nexit 0\n' > "$D126/fleet/$s126_id.sh"; done
 cat > "$D126/fleet/run.sh" <<'RUNSTUB'
 #!/usr/bin/env bash
@@ -89638,7 +91052,7 @@ scx_run "$S126F" 동의 -
   HOME="$SCX/home" XDG_STATE_HOME="$SCX/state" FLEET_PACE_ROOT="$SCX/pace" S126_RID="$S126F" S126_HS="$D126/hs" \
     bash -c 'f=$1; shift; . "$f"; fleet_run_record "$@"' _ "$D126/fleet/fleet.sh" \
       s126 "$SCX/home" '{"id":"r126"}' '{"id":"r126","status":"dispatched"}' \
-      "$SCX/base/docs/pipeline-run/$S126F.plan.md" "$S126F" "$SCX/base" 0 no-master
+      "$SCX/base/docs/pipeline-run/$S126F.plan.md" "$S126F" "$SCX/base" 0
 ) > "$D126/fleet.log" 2>&1
 CLAUDE_CODE_SESSION_ID='' SC_HOLDER_PID=$$ SC_HOST_SESSION=host-126 scx judge --source "$S126F" --base "$SCX/base" --actor 호스트 >/dev/null 2>&1
 check "126: 예약 런은 run.sh 가 불릴 때 host-started 가 있고 호스트의 판정이 기록된다" \

@@ -6709,7 +6709,9 @@ check "사전 점검 — 처분 거부가 실행 디렉터리와 원장을 만�
 DM_ST="$WORK/direct-state"; DM_PACE="$WORK/direct-pace"; DM_ERR="$WORK/direct.err"
 DM_MF="$WORK/direct.plan.md"; DM_RID=20260825-deadbeef
 ( MF_REPO="$NRPF"; MF_CG="$NRPF_CG"; HERE="$NRPF"; write_manifest "$DM_MF" "" "" "main" "" "" "커밋" )
+DM_ADMIT=꺼짐   # `꺼짐` 이면 admission.off 를 두어 다른 경우가 자리 수에 걸리지 않는다
 dm_run() {   # dm_run [이름=값…] — 그 환경을 더해 드라이버를 돌리고 멈춘 까닭을 찍는다
+  if [ "$DM_ADMIT" = 꺼짐 ]; then mkdir -p "$DM_PACE"; : > "$DM_PACE/admission.off"; fi
   ( cd "$NRPF" && env -i PATH="$SANITIZED_PATH" HOME="$PF_HOME" XDG_STATE_HOME="$DM_ST" FLEET_PACE_ROOT="$DM_PACE" \
       CC_CMDS_ORCH_HOST_OS=Darwin CC_CMDS_DASHBOARD=off CC_CMDS_ATTENTION=off CC_CMDS_AUTOPILOT_NOTIFY=0 "$@" \
       /usr/bin/env bash "$DRIVER" --manifest "$DM_MF" ) >/dev/null 2>"$DM_ERR"
@@ -6759,6 +6761,53 @@ dm_why=$(dm_run CC_RUN_LAUNCH_FRESH=다른-런)
 check "기동 기록 — 다른 런 id 로 넘어온 답으로는 고정 사본도 기록을 쓰지 않는다" \
   "$dm_why/$(dm_copy_ran)/$(dm_launch1)" "인가없음/사본/"
 rm -rf "$DM_ST"
+# 직접 실행의 입장 판정. 자리는 방금 허락된 두 런의 행으로 채운다 — 상한은 2 에서 시작한다.
+DM_ADMIT=켜짐
+dm_seats() {   # dm_seats <차지한 자리 수> — 그만큼의 허락 행만 있는 pace 디렉터리를 만든다
+  local n=0 now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  rm -rf "$DM_ST" "$DM_PACE"; mkdir -p "$DM_PACE"
+  printf 'cc-fleet-admission v1\n' > "$DM_PACE/admission.tsv"
+  while [ "$n" -lt "$1" ]; do
+    n=$(( n + 1 ))
+    printf '%s\t허락\t다른-런-%s\t사람\t즉시\t0\t2\t-\t-\t-\t켜짐\t자리남음\n' "$now" "$n" >> "$DM_PACE/admission.tsv"
+  done
+}
+dm_dir() { [ -d "$DM_ST/cc-cmds/run/$DM_RID" ] && printf 있음 || printf 없음; }
+dm_row() { awk -F'\t' -v id="$DM_RID" '$3 == id { print $2 "," $4 "," $5 "," $12 }' "$DM_PACE/admission.tsv" 2>/dev/null | paste -sd' ' -; }
+dm_code() {   # dm_code <드라이버 인자…> — 드라이버의 종료 코드
+  local rc=0
+  ( cd "$NRPF" && env -i PATH="$SANITIZED_PATH" HOME="$PF_HOME" XDG_STATE_HOME="$DM_ST" FLEET_PACE_ROOT="$DM_PACE" \
+      CC_CMDS_ORCH_HOST_OS=Darwin CC_CMDS_DASHBOARD=off CC_CMDS_ATTENTION=off CC_CMDS_AUTOPILOT_NOTIFY=0 \
+      /usr/bin/env bash "$DRIVER" "$@" ) >/dev/null 2>"$DM_ERR" || rc=$?
+  printf '%s' "$rc"
+}
+dm_seats 1
+dm_why=$(dm_run)
+check "직접 실행 판정 — 자리가 있으면 허락 행을 남기고 진행한다" "$dm_why/$(dm_dir)/$(dm_row)" \
+  "인가없음/있음/허락,사람,직접,상태초기화"
+dm_seats 2
+check "직접 실행 판정 — 자리가 없으면 76 으로 끝나고 런 디렉터리를 만들지 않는다" \
+  "$(dm_code --manifest "$DM_MF")/$(dm_dir)/$(dm_row)" "76/없음/대기,사람,직접,상태초기화"
+check "직접 실행 판정 — 거절은 자리가 없다고 알리고 대기열에 세우지 않는다" \
+  "$(grep -c '새 런을 시작할 자리가 없습니다' "$DM_ERR")/$( [ -s "$DM_PACE/backlog.jsonl" ] && printf 있음 || printf 없음 )" "1/없음"
+check "직접 실행 판정 — preflight 는 자리가 없어도 통과한다" "$(dm_code --manifest "$DM_MF" --preflight)" "0"
+dm_why=$(dm_run CC_RUN_LAUNCH_RUN_ID="$DM_RID" CC_RUN_LAUNCH_CLASS=무인)
+check "직접 실행 판정 — 이미 허락받은 기동은 다시 판정하지 않는다" "$dm_why/$(dm_row)" \
+  "인가없음/대기,사람,직접,상태초기화"
+dm_seats 2
+dm_why=$(dm_run CC_RUN_LAUNCH_RUN_ID=다른-런 CC_RUN_LAUNCH_CLASS=무인)
+check "직접 실행 판정 — 다른 런의 기동 값으로는 판정을 건너뛰지 않는다" "$(dm_dir)/$(dm_row)" "없음/대기,사람,직접,상태초기화"
+dm_seats 2
+mkdir -p "$NRPF/docs"; printf '# 직접 실행\n' > "$NRPF/docs/direct-doc.md"
+check "직접 실행 판정 — --doc 실행도 자리가 없으면 76 으로 끝난다" \
+  "$(dm_code --doc "$NRPF/docs/direct-doc.md" --run-id "$DM_RID")/$(dm_dir)" "76/없음"
+rm -rf "$DM_ST" "$DM_PACE"; printf '디렉터리가 아니다\n' > "$DM_PACE"
+dm_why=$(dm_run)
+check "직접 실행 판정 — 판정하지 못하면 경고하고 진행한다" \
+  "$dm_why/$(dm_dir)/$(grep -c '입장 판정을 받지 못했습니다' "$DM_ERR")" "인가없음/있음/1"
+rm -rf "$DM_ST" "$DM_PACE"
+DM_ADMIT=꺼짐
 # 표지를 쓰고 걷는 두 함수. 이 프로세스가 살아 있으므로 표지도 살아 있는 것으로 읽힌다.
 rm -rf "$DM_PACE"
 dm_unit() {   # dm_unit <함께 할 일> — 서브셸에서 표지를 쓰고, 그때의 자리를 본다

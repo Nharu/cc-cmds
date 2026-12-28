@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Pin what the unattended discuss, audit and solo design leads Read before
-# they dispatch.
+# Pin what the unattended discuss, audit and solo design leads and the
+# unattended review lead Read before they dispatch.
 #
-# Both leads used to Read whole shared contracts (`design/SKILL.md`'s Step 3
-# and Step 4 span, `_common/agent-team-protocol.md`, `_common/verification.md`,
-# and for the audit lead the audited document itself) before their first
-# spawn, and Read them again after every compaction. Each lead now declares,
+# A lead that Reads whole shared contracts (`design/SKILL.md`'s Step 3 and
+# Step 4 span, `_common/agent-team-protocol.md`, `_common/verification.md`, the
+# review report template) before its first spawn Reads them again after every
+# compaction. Each lead therefore declares,
 # in one `## Lead read set` table, the parts it Reads and the phase it Reads
 # them in. The source files are not edited: a row names a verbatim heading or
 # line start in its source, so a retitle or duplicate there fails here
@@ -22,15 +22,17 @@
 #     heading part equals exactly one whole line outside fences, any other part
 #     starts exactly one line outside fences (leading whitespace ignored); an
 #     `끝:` marker resolves to exactly one line after the part; no row names the
-#     declaring lead's own files.
+#     declaring lead's own files, except in the `구성원공용` phase, whose piece
+#     hands members the lead's own rules verbatim.
 #   Rule 4 (spans) — each row's span is measured in `LC_ALL=C` bytes.
 #   Rule 5 (direct coverage) — every Read directive in the lead naming
 #     `${CLAUDE_SKILL_DIR}/../<file>.md` has a row for that file; one inside
 #     `## Workflow` above the lead's boundary heading needs a `파견전` row.
 #     A path mentioned with no Read verb, a path outside the skills root and a
-#     non-`.md` path are not directives.
-#   Rule 6 (transitive coverage) — a Read directive line inside a declared
-#     span (prefixed or bare `_common/…`, `references/…`) names a file that has
+#     non-`.md` path are not directives. A `팀원:` or `구성원공용` row covers no
+#     directive: the lead does not Read it.
+#   Rule 6 (transitive coverage) — a Read directive line inside a span the lead
+#     itself Reads (prefixed or bare `_common/…`, `references/…`) names a file that has
 #     a row; when that file has no `전체` row, the (span file, named file) pair
 #     is one of the lead's override pairs and its override sentence is in the
 #     lead verbatim. Only directive lines count: a path mentioned in prose
@@ -65,6 +67,9 @@
 #     `part=` digits bounded by the lead's total span bytes), less the row's
 #     continuation header, less two newlines; so the helper's split never meets
 #     a line it cannot place.
+#   Rule 15 (member piece) — the `구성원공용` rows, with the piece header and
+#     their row headers, fit in one piece of `LEAD_READ_PIECE_BYTES`: a member
+#     is handed that one path.
 #
 # Text that carries backslashes (parts, fixed sentences) reaches awk through
 # ENVIRON, never `-v`: `-v` expands escape sequences and would compare a
@@ -99,7 +104,7 @@ done
 
 export LC_ALL=C
 
-LEADS=(design-discuss-unattended design-audit-unattended design-solo-unattended)
+LEADS=(design-discuss-unattended design-audit-unattended design-solo-unattended review-unattended)
 
 # --- constants ---------------------------------------------------------------
 
@@ -131,6 +136,7 @@ lead_ceiling() {
     design-discuss-unattended) echo 199000 ;;
     design-audit-unattended)   size_field audit 2 ;;
     design-solo-unattended)    echo 118000 ;;
+    review-unattended)         echo 281000 ;;
   esac
 }
 
@@ -145,6 +151,7 @@ lead_boundary() {
     design-discuss-unattended) echo '### Step 5: `presentation.md` (seat dispatch only)' ;;
     design-audit-unattended)   echo '### Step 4: Witness collection (no resume)' ;;
     design-solo-unattended)    echo '### Step 7U: Re-read, slicing self-check, requirement list, residual ladder, freeze' ;;
+    review-unattended)         echo '### Step 5: Result Synthesis & Documentation (Korean) — the terminal step' ;;
   esac
 }
 
@@ -153,6 +160,7 @@ lead_dispatchers() {
     design-discuss-unattended) echo '드라이버 시트' ;;
     design-audit-unattended)   echo '공통' ;;
     design-solo-unattended)    echo '드라이버' ;;
+    review-unattended)         echo '드라이버' ;;
   esac
 }
 
@@ -161,6 +169,7 @@ lead_dispatch_set() {
     design-discuss-unattended) echo '공통 드라이버 시트' ;;
     design-audit-unattended)   echo '공통' ;;
     design-solo-unattended)    echo '드라이버' ;;
+    review-unattended)         echo '드라이버' ;;
   esac
 }
 
@@ -193,6 +202,7 @@ FORBIDDEN_WHOLE=(
   "_common/verification.md"
   "_common/sidecar.md"
   "_common/pipeline-sidecar.md"
+  "review/references/02-review-report-template.md"
 )
 
 # Literal text is read from a quoted heredoc with `read`, never `$(cat <<…)`:
@@ -211,13 +221,18 @@ literal POINTER_BLOCK <<'EOF'
 After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 EOF
 
+literal POINTER_REVIEW <<'EOF'
+After any compaction, Read in one response what the last `[cc-lead-read]` block lists for where you are: before round 1 is dispatched, the `파견전` pieces; from then until synthesis, the `재진입` pieces, and the `라운드2+` pieces as well when a later round is about to be dispatched or is out; in synthesis, the `합성` pieces, and the `재진입` pieces as well while a member you spawned has not returned its witness; at any point, the pieces of a trigger that has fired and is still in use. Read with them this file's section for the step you are in, by the line range that block gives, and no other part of this skill's own files; the `구성원공용` piece is for members and you do not Read it. When there is no `[cc-lead-read]` block or it is the `생략` line, find the same rows in `## Lead read set` and Read them one by one.
+EOF
+
 # The compaction pointer sentence each lead carries in its CFI section. The
-# discuss lead recovers from the `[cc-lead-read]` block the stage values hook
-# appends, and falls back to the table only without it; the audit and solo
-# leads re-Read the table.
+# discuss and review leads recover from the `[cc-lead-read]` block the stage
+# values hook appends, and fall back to the table only without it; the audit
+# and solo leads re-Read the table.
 lead_pointer() {
   case "$1" in
     design-discuss-unattended) printf '%s' "$POINTER_BLOCK" ;;
+    review-unattended)         printf '%s' "$POINTER_REVIEW" ;;
     *)                         printf '%s' "$POINTER_TABLE" ;;
   esac
 }
@@ -234,6 +249,7 @@ design-solo-unattended|design-discuss-unattended/SKILL.md|_common/base-linkage.m
 design-solo-unattended|design-discuss-unattended/SKILL.md|_common/sidecar.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/sidecar.md` is served by the parts of `_common/sidecar.md` in `## Lead read set`; do not Read `_common/sidecar.md` whole.
 design-solo-unattended|design-discuss-unattended/SKILL.md|_common/ticket-delivery.md|`design-discuss-unattended/SKILL.md`'s instruction to Read `_common/ticket-delivery.md` is served by the parts of `_common/ticket-delivery.md` in `## Lead read set`; do not Read `_common/ticket-delivery.md` whole.
 design-audit-unattended|design-audit/references/02-deterministic-checks.md|_common/verification.md|`02-deterministic-checks.md`'s instruction to Read `_common/verification.md` is served by the rows of `## Lead read set`; that file is not Read whole.
+review-unattended|review/references/01-reviewer-context-package.md|_common/agent-team-protocol.md|`01-reviewer-context-package.md`'s instruction to Read `_common/agent-team-protocol.md` is served by the parts of `_common/agent-team-protocol.md` in `## Lead read set`; do not Read `_common/agent-team-protocol.md` whole.
 EOF
 
 AUDIT_LEAD='design-audit-unattended'
@@ -398,8 +414,10 @@ for lead in "${LEADS[@]}"; do
     rows_total=$((rows_total + 1))
     case "$file" in
       "$lead"/*)
-        echo "FAIL: $lead — :$ln 행이 선언하는 갈래 자신의 파일을 이름한다: $file" >&2
-        lead_fail=1; continue ;;
+        if [[ "$stage" != 구성원공용 ]]; then
+          echo "FAIL: $lead — :$ln 행이 선언하는 갈래 자신의 파일을 이름한다: $file" >&2
+          lead_fail=1; continue
+        fi ;;
       입력:*)
         # Rule 8: the grammar already refused an `입력:` row that is not `전체`.
         inputs="$inputs $file($stage/$disp/$kind)"
@@ -426,10 +444,10 @@ for lead in "${LEADS[@]}"; do
 
   has_row() {
     # A lead row (not a member row) for file $1; with $2, only that stage.
-    awk -F '\t' -v f="$1" -v s="${2:-}" '$4 == f && $2 !~ /^팀원:/ && (s == "" || $2 == s) { c++ } END { exit !(c > 0) }' "$tmp/resolved"
+    awk -F '\t' -v f="$1" -v s="${2:-}" '$4 == f && $2 !~ /^팀원:/ && $2 != "구성원공용" && (s == "" || $2 == s) { c++ } END { exit !(c > 0) }' "$tmp/resolved"
   }
   has_whole() {
-    awk -F '\t' -v f="$1" '$4 == f && $6 == "전체" && $2 !~ /^팀원:/ { c++ } END { exit !(c > 0) }' "$tmp/resolved"
+    awk -F '\t' -v f="$1" '$4 == f && $6 == "전체" && $2 !~ /^팀원:/ && $2 != "구성원공용" { c++ } END { exit !(c > 0) }' "$tmp/resolved"
   }
 
   # Rules 5 and 8 — directives in the lead itself.
@@ -465,7 +483,7 @@ for lead in "${LEADS[@]}"; do
   # Rule 6 — directives inside declared spans.
   : > "$tmp/seen"
   while IFS=$'\t' read -r ln stage disp file part kind bytes span _endp; do
-    case "$stage" in 팀원:*) continue ;; esac
+    case "$stage" in 팀원:*|구성원공용) continue ;; esac
     st="${span% *}"; en="${span#* }"
     sb=$(blanked "$file")
     sed -n "${st},${en}p" "$sb" | grep -o -E "$TRANSITIVE_RE" > "$tmp/thits" || true
@@ -569,6 +587,9 @@ for lead in "${LEADS[@]}"; do
     (( ${#d} > maxd )) && maxd=${#d}
   done
   maxs=$(awk -F '\t' '$2 !~ /^팀원:/ && $2 != "호출출력" { if (length($2) > m) m = length($2) } END { print m + 0 }' "$tmp/resolved")
+  member_stage=구성원공용
+  member_rows=0
+  member_bytes=$(( ${#PIECE_HEAD_PRE} + ${#lead} + ${#PIECE_HEAD_DISP} + maxd + ${#PIECE_HEAD_STAGE} + ${#member_stage} + ${#PIECE_HEAD_PART} + 3 + ${#PIECE_HEAD_END} + 1 ))
   hlen=$(( ${#PIECE_HEAD_PRE} + ${#lead} + ${#PIECE_HEAD_DISP} + maxd + ${#PIECE_HEAD_STAGE} + maxs + ${#PIECE_HEAD_PART} + 2 * pdig + 1 + ${#PIECE_HEAD_END} ))
   while IFS=$'\t' read -r ln stage disp file part kind bytes span endp; do
     case "$stage" in 팀원:*|호출출력) continue ;; esac
@@ -579,6 +600,10 @@ for lead in "${LEADS[@]}"; do
     fields="$file | $part | $rng | 줄 $st-$en | $bytes 바이트 | sha256="
     clen=$(( ${#CONT_HEAD_PRE} + ${#fields} + 64 + ${#CONT_HEAD_PART} + pdig + ${#PIECE_HEAD_END} ))
     [[ "$kind" == 끝 ]] && clen=$(( clen + $(LRS_E="$endp" awk 'BEGIN { print length(ENVIRON["LRS_E"]) }') - 1 ))
+    if [[ "$stage" == "$member_stage" ]]; then
+      member_rows=$((member_rows + 1))
+      member_bytes=$(( member_bytes + ${#ROW_HEAD_PRE} + ${#fields} + 64 + ${#PIECE_HEAD_END} + 1 + bytes ))
+    fi
     room=$(( LEAD_READ_PIECE_BYTES - hlen - clen - 2 ))
     longest=$(awk -v s="$st" -v e="$en" 'NR >= s && NR <= e { l = length($0) + 1; if (l > m) { m = l; at = NR } } NR > e { exit } END { print m + 0, at + 0 }' "$skills_root/$file")
     if (( ${longest% *} > room )); then
@@ -586,6 +611,12 @@ for lead in "${LEADS[@]}"; do
       lead_fail=1
     fi
   done < "$tmp/resolved"
+
+  # Rule 15 — the member phase is one piece.
+  if (( member_rows > 0 && member_bytes > LEAD_READ_PIECE_BYTES )); then
+    echo "FAIL: $lead — 구성원공용 조각 $member_bytes 바이트가 조각 하나의 상한 $LEAD_READ_PIECE_BYTES 을 넘는다" >&2
+    lead_fail=1
+  fi
 
   # Rule 7 — ceiling per dispatcher.
   skill_bytes=$(wc -c < "$lf" | tr -d ' ')

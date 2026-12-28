@@ -627,6 +627,7 @@ ORCH_TESTS := \
 	scripts/test-fleet-census.sh \
 	scripts/test-fleet-close.sh \
 	scripts/test-stale-run-cleanup.sh \
+	scripts/test-pins.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \
@@ -659,7 +660,8 @@ ORCH_TESTS := \
 	scripts/test-ci-signature.sh \
 	scripts/test-repair.sh \
 	scripts/test-host-queue.sh \
-	scripts/test-spot.sh
+	scripts/test-spot.sh \
+	scripts/test-spot-exec.sh
 
 DARWIN_TESTS := \
 	scripts/test-notify-title-oracle.sh \
