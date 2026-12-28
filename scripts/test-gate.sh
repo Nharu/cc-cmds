@@ -25331,6 +25331,11 @@ NOCL="$WORK/no-clause-plan.md"
 grep -v '^- `종료 절`' "$FX_MANIFEST" > "$NOCL"
 ( cd "$WT" && gate_inproc snapshot --manifest "$NOCL" >/dev/null 2>&1 )
 check "절이 없는 매니페스트도 진입은 통과한다 (진행 중인 런을 비적합으로 만들지 않는다)" "$?" "0"
+# The proposal acts against `STATE_LATE`, and a cut may hold no earlier section
+# that opened this run there. An unopened home reads as a run that ended and was
+# swept once the shared ledger holds only terminal segments, and the proposal is
+# then refused before its clauses are read. A home already open is left alone.
+open_home "$STATE_LATE" >/dev/null 2>&1 || true
 gateL act --manifest "$NOCL" --kind propose-done --target infra --segment SFRESH \
       --cutpoint 커밋 --snapshot-digest "$( cd "$WT" && XDG_STATE_HOME="$STATE_LATE" gate_inproc snapshot --manifest "$NOCL" 2>/dev/null | jq -r .H )" \
       --rationale "절이 없는 매니페스트" -- 절=x 근거=y
