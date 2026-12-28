@@ -21912,6 +21912,18 @@ vs15_ans 20260401-ab000006 2 승인
 vs15_rec 20260401-ab000006 3 '시각-판정 — 화면 하나' '**대상 화면**: home'
 vs15_ans 20260401-ab000006 3 '화면별 판정' home:승인
 check "15vs: 다시 열기 뒤에 새로 준 두 승인은 들인다" "$(vs15_ro R15VSO6 20260401-ab000006 S2P#3.md)" "${vs15_both}2"
+
+# The last answer to a record is the one that counts, and a record that run
+# itself carried in from the one before it has no attempt number in its name.
+vs15_reopened 20260401-ab000007 home:승인
+vs15_ans 20260401-ab000007 3 '수정 요청'
+check "15vs: 같은 기록에 다시 답해 다시 열기를 거뒀으면 그 전의 두 승인을 들인다" \
+  "$(vs15_ro R15VSO7 20260401-ab000007 S2P#2.md)" "${vs15_both}2"
+vs15_src 20260401-ab000008 home:승인
+vs15_rec 20260401-ab000008 chained-20260301-ab000009 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+vs15_ans 20260401-ab000008 chained-20260301-ab000009 '디자인 시스템 다시 열기'
+check "15vs: 앞 런이 그 앞 런에서 이월해 온 기록의 다시 열기도 그 전의 두 승인을 막는다" \
+  "$(vs15_ro R15VSO8 20260401-ab000008 S2P#2.md)" "시각-판정:못 들임:$vs15_rw,디자인-시스템-판정:못 들임:$vs15_rw,0"
 rm -f "$vs15_base/docs/visual/docs-fixture-design-15vs.detail.html"
 
 # The words the three dispatch conditions and the router's one try are written
