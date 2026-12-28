@@ -332,7 +332,10 @@
 #       `판정 <verdict>` — `승인 있음`, `승인 보류`, `이월 승인`, `모름`, `승인 무효`
 #       or `승인 없음`, the first that holds in this order — `화면 <ids>`,
 #       `근거 <sources>`, a `까닭 <reasons>` line when something could not be
-#       read, `구속 문면 <같음 | 옮겨 적기 n | 바뀜 +a -d | 비교 기준 없음 — …>`,
+#       read or a revision request was left out because its record shares no
+#       canvas URL and shows another screen bundle (a request the sidecar's
+#       `### 이어받은 수정 요청` block already holds is not named),
+#       `구속 문면 <같음 | 옮겨 적기 n | 바뀜 +a -d | 비교 기준 없음 — …>`,
 #       and one line per revision request on those canvases, the oldest first:
 #       `요청 <screen> · 런 <id> · <record file> · <text>` or
 #       `요청 <screen> · 옛 코멘트 · <copy file> · <text>`. An answer belongs to
@@ -2967,6 +2970,16 @@ request_items() {
   ' "$1"
 }
 
+# request_carried <screen> <run id> <record file> — the sidecar's `### 이어받은 수정 요청`
+# block already holds a line of that screen from that record.
+request_carried() {
+  RC_HEAD="- $1 · 런 $2 · $3 · " LC_ALL=C awk '
+    /^##/ { on = ($0 ~ /^### 이어받은 수정 요청[ \t\r]*$/); next }
+    on && index($0, ENVIRON["RC_HEAD"]) == 1 { hit = 1; exit }
+    END { exit (hit ? 0 : 1) }
+  ' "$SIDECAR"
+}
+
 # The state of one approval-standing run. ST_SCREENS the sidecar's screens,
 # ST_BUNDLE their bundle now, ST_DECIDED the screens whose answer is settled,
 # ST_APPROVED, ST_UNKNOWN and ST_VOID one `<screen><TAB><source>` line each,
@@ -3051,7 +3064,18 @@ EOF
     st_unread "$p" "런 ${rid} 의 중단 기록 ${file} 을 믿을 수 없다 — ${WHOLE_WHY}"; return 0
   fi
   rel=$(record_relation "$rec" "$ST_BUNDLE"); url=${rel%% *}; b=${rel#* }
-  [ "$rel" != '다름 다름' ] || return 0
+  if [ "$rel" = '다름 다름' ]; then
+    # An answer to other canvases settles nothing, but a canvas move followed by
+    # a screen change looks the same, so a revision request left out is named.
+    while IFS=$'\t' read -r id v; do
+      [ "$v" = '수정 요청' ] || continue
+      request_carried "$id" "$src" "$srcfile" || asked="${asked}${asked:+, }${id}"
+    done <<EOF
+$pairs
+EOF
+    [ -z "$asked" ] || st_why "런 ${src} 의 기록 ${srcfile} 이 화면 ${asked} 에 남긴 수정 요청은 이어받지 못했다 — 기록의 캔버스 URL 과 화면 묶음 값이 지금 시안과 다르다"
+    return 0
+  fi
   if ! attachment_whole "$sdir" "$row"; then
     st_unread "$p" "런 ${rid} 의 기록 ${file} 에 딸린 첨부를 믿을 수 없다 — ${WHOLE_WHY}"; return 0
   fi

@@ -1637,7 +1637,27 @@ st_tab "$UH" - 승인; st_is "묶음 값이 없으면 모름" "판정 모름" "�
 st_tab - - 승인; st_is "URL 과 묶음 값이 모두 없으면 모름" "판정 모름"
 st_tab "$UH" "$SO" '수정 요청' '색을 바꾼다'; st_reqs "묶음이 달라도 URL 이 겹치면 요청이 선다" "요청 home · 런 r1 · S2P#1.md · 색을 바꾼다
 요청 list · 런 r1 · S2P#1.md · 색을 바꾼다"
+st_tab "$UX" "$SB" '수정 요청' '색을 바꾼다'; st_reqs "캔버스만 옮긴 시안의 요청은 선다" "요청 home · 런 r1 · S2P#1.md · 색을 바꾼다
+요청 list · 런 r1 · S2P#1.md · 색을 바꾼다"
+st_not "선 요청은 이어받지 못했다고 하지 않는다" '이어받지 못했다'
+# A canvas move and a screen change after the answer leave a record like one of
+# an earlier design: no request line, but the reason names what was left out.
+LOST='에 남긴 수정 요청은 이어받지 못했다 — 기록의 캔버스 URL 과 화면 묶음 값이 지금 시안과 다르다'
 st_tab "$UX" "$SO" '수정 요청' '색을 바꾼다'; st_reqs "옛 시안의 요청은 내지 않는다" ''
+st_is "URL 과 묶음이 모두 바뀌어 빠진 요청을 까닭이 적는다" "판정 승인 없음" "까닭 런 r1 의 기록 S2P#1.md 이 화면 home, list ${LOST}"
+st_tab "$UX" "$SO" 승인; st_not "옛 시안의 승인은 빠진 요청이 아니다" '까닭'
+st_tab "$UX" "$SO" 거부; st_not "옛 시안의 거부는 빠진 요청이 아니다" '까닭'
+st_reset; st_run r1; st_rec r1 'S2P#1.md' "$UX" "$SO"
+st_ans r1 'S2P#1.md' '화면별 판정' '## 화면 판정
+- 화면 home — 승인
+- 화면 list — 수정 요청
+  - 간격을 넓힌다' 'home:승인,list:수정 요청'
+st_go r1; st_is "화면별 판정에서는 수정 요청을 받은 화면만 적는다" "까닭 런 r1 의 기록 S2P#1.md 이 화면 list ${LOST}"
+printf '\n### 이어받은 수정 요청\n- list · 런 r1 · S2P#1.md · 간격을 넓힌다\n' >> "$RSC"
+st_go r1; st_not "블록에 이미 있는 요청은 빠졌다고 하지 않는다" '까닭'
+st_ans r1 'S2P#1.md' '옛 코멘트 없이 수정' '머리를 줄인다'
+st_go r1; st_is "블록에 없는 화면의 요청만 적는다" "까닭 런 r1 의 기록 S2P#1.md 이 화면 home ${LOST}"
+st_sidecar 발행됨
 st_tab - - '수정 요청'; st_reqs "대조할 값이 없는 요청은 서고 첨부가 없으면 첨부 없음" "요청 home · 런 r1 · S2P#1.md · 첨부 없음
 요청 list · 런 r1 · S2P#1.md · 첨부 없음"
 st_sidecar 발행됨 '(미발행)' '(미발행)'

@@ -1023,6 +1023,8 @@ visual-unattended/SKILL.md|- `검토 통과` → do not call `approval-standing`
 visual-unattended/SKILL.md|- `발행됨` → take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte first, then the `요청 ` lines `approval-standing` prints
 visual-unattended/SKILL.md|a line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block
 visual-unattended/SKILL.md|「이 캔버스의 코멘트와 직접 편집은 옮기지 못했습니다」
+visual-unattended/SKILL.md|A reason in the `까닭` line that says 「수정 요청은 이어받지 못했다」 names requests the helper printed no `요청 ` line for
+visual-publish-unattended/SKILL.md|A reason in the helper's `까닭` line that says 「수정 요청은 이어받지 못했다」 names requests it printed no `요청 ` line for
 visual-publish-unattended/SKILL.md|**Requests carried into a regeneration.** Row 4 makes the screens again from the start
 visual-publish-unattended/SKILL.md|A line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block
 visual-publish-unattended/SKILL.md|replace the block — in the same write that removes the approval lines — with the collected lines
@@ -1032,6 +1034,12 @@ visual/references/sidecar.md|그 밖의 자리에서 사이드카를 통째로 �
 visual/references/contract.md|`### 이어받은 수정 요청` 의 줄이 화면에 이행되지 않았으면 `주요`. 같은 화면의 아래 줄이 뒤집은 줄은 뺀다.
 visual/references/contract.md|이 항목은 검토 입력으로 그 블록(`sidecar.md` §2)을 받은 때만 적용한다.
 EOF
+# The two skills find a request that was left out by this text of the helper.
+if grep -qF -- '수정 요청은 이어받지 못했다' "$VC_SH"; then
+  ok "visual-check.sh 가 두 스킬이 찾는 「수정 요청은 이어받지 못했다」를 낸다"
+else
+  bad "visual-check.sh 의 이어받지 못한 요청 문면" "「수정 요청은 이어받지 못했다」가 없다"
+fi
 if grep -qF -- '정지 자리는 닫힌 다섯이다.' "$VP_SKILL"; then
   ok "visual-publish-unattended 문면이 정지 자리를 닫힌 다섯으로 적는다"
 else
