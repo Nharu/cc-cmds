@@ -21313,7 +21313,7 @@ rm -f "$SC15VQ" "$vq15_base/docs/visual"/docs-fixture-design-15vq.*.html "$WT/$D
 
 # ---------------------------------------------------------------------------
 # 15vs. A re-kicked run rests a visual dispatch on the approval of the run before it
-# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_lost_verdict, gate_chain_approval_verdicts, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다 ---
+# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_lost_verdict, gate_chain_approval_reopened, gate_chain_approval_verdicts, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다, 15vs: 디자인 시스템을 다시 열기로 한 뒤에는 그 전의 두 승인을 들이지 않는다, 15vs: 다시 연 디자인 시스템을 다시 승인해도 그 전의 화면 승인은 되살아나지 않는다 ---
 #
 # The earlier run asked a person about the design system (S2P#1.md) and the
 # screens (S2P#2.md), and both were approved and spent by the stage that went
@@ -21538,14 +21538,16 @@ vs15_files "$SRC15VSA" 대기
 vs15_srow "$SRC15VSA" S2P visual-publish 4 '의도된 park'
 vs15_rec "$SRC15VSA" 3 '금지-후보 — 화면 home 의 그림자' '**금지 후보**: vs15-shadow'
 vs15_ans "$SRC15VSA" 3 승인
-vs15_ln=$(grep -c '' "$(vs15_led "$SRC15VSA")")
-( cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_GATE_SOURCE_ONLY=1 bash -c '
-    . "$1" >/dev/null 2>&1 || exit 9
-    set +e
-    unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
-    MANIFEST=$2; RUN_ID=$3; RUN_DIR=$4; LEDGER=$5; GRANT=""
-    gate_carry_defer_row infra - S2P "B:S2P#9" "$6" "마감 경과"' _ "$GATE" "$WORK/plan-$SRC15VSA.md" "$SRC15VSA" \
-    "$(vs15_rd "$SRC15VSA")" "$(vs15_led "$SRC15VSA")" "$vs15_ln" ) >/dev/null 2>&1
+vs15_defer() {  # vs15_defer <run> <줄> — the `이월` row of the answer on that line of its ledger
+  ( cd "$WT" && XDG_STATE_HOME="$STATE_LATE" CC_GATE_SOURCE_ONLY=1 bash -c '
+      . "$1" >/dev/null 2>&1 || exit 9
+      set +e
+      unset CC_GATE_SOURCE_ONLY CC_ORCH_SOURCE_ONLY
+      MANIFEST=$2; RUN_ID=$3; RUN_DIR=$4; LEDGER=$5; GRANT=""
+      gate_carry_defer_row infra - S2P "B:S2P#9" "$6" "마감 경과"' _ "$GATE" "$WORK/plan-$1.md" "$1" \
+      "$(vs15_rd "$1")" "$(vs15_led "$1")" "$2" ) >/dev/null 2>&1
+}
+vs15_defer "$SRC15VSA" "$(grep -c '' "$(vs15_led "$SRC15VSA")")"
 vs15_next R15VSA "$SRC15VSA"
 vs15_refl act R15VSA "$SRC15VSA"
 check "15vs: 금지-후보 답이 뒤에 이월된 출처에서도 두 승인을 들인다" "$rc/$(vs15_rows R15VSA)" "3/$vs15_both"
@@ -21858,6 +21860,58 @@ vs15_refl act R15VSH11 "$vs15_m"
 check "15vs: 행이 이름 대지 않은 사본이 같은 이름을 쥐고 있어도 승인을 들인다" \
   "$(vs15_rows R15VSH11)$(vs15_col R15VSH11 '중단 기록')" \
   "시각-판정:들임,시각-판정:들임,S2P#approved-$vs15_m-v-2.md;S2P#approved-$vs15_m-v.md;"
+
+# A person who reopened the design system took back every approval given before
+# it. The earlier run stopped before it acted on that answer, so its sidecar
+# still carries the approval lines: the ledger alone says they are void.
+vs15_reopened() {  # vs15_reopened <earlier run> [<home 의 화면 판정>] — both approvals given, then the design system reopened on S2P#3.md
+  vs15_src "$1" "${2:-}"
+  vs15_srow "$1" S2P visual-publish 4 '의도된 park'
+  vs15_rec "$1" 3 '시각-판정 — 화면 하나' '**대상 화면**: detail'
+  vs15_ans "$1" 3 '디자인 시스템 다시 열기'
+}
+vs15_ro() {  # vs15_ro <follow-up> <earlier run> [<home 의 사람 답>] — the rows its first reflection leaves and how many copies it made; without the answer the sidecar stands as it is
+  [ -z "${3:-}" ] || vs15_lines "$3" "$vs15_wait" - -
+  vs15_next "$1" "$2"
+  vs15_refl act "$1" "$2"
+  printf '%s%s' "$(vs15_rows "$1")" "$( { ls "$(vs15_rd "$1")/halt" 2>/dev/null || true; } | grep -cF '#approved-' || true)"
+}
+vs15_rw='출처 런에서 디자인 시스템을 다시 열기로 함'
+vs15_reopened 20260401-ab000001 home:승인
+check "15vs: 디자인 시스템을 다시 열기로 한 뒤에는 그 전의 두 승인을 들이지 않는다" \
+  "$(vs15_ro R15VSO1 20260401-ab000001 S2P#2.md)" "시각-판정:못 들임:$vs15_rw,디자인-시스템-판정:못 들임:$vs15_rw,0"
+vs15_reopened 20260401-ab000002 home:승인
+vs15_defer 20260401-ab000002 "$(grep -c '' "$(vs15_led 20260401-ab000002)")"
+check "15vs: 다시 열기 답이 이월됐으면 승인은 들이지 않고 그 답만 중단 답 행으로 들인다" \
+  "$(vs15_ro R15VSO2 20260401-ab000002 S2P#2.md)/$( { grep '^- `중단 답` ' "$(vs15_led R15VSO2)" || true; } | { grep -F '| 선택지=디자인 시스템 다시 열기 |' || true; } | grep -cF '/halt/S2P#3.md |' || true)" \
+  "시각-판정:못 들임:$vs15_rw,디자인-시스템-판정:못 들임:$vs15_rw,0/1"
+vs15_reopened 20260401-ab000003 home:승인
+rm -f "$(vs15_rd 20260401-ab000003)/halt/S2P#3.md"
+check "15vs: 다시 열기 기록의 파일이 없어져도 그 전의 두 승인은 되살아나지 않는다" \
+  "$(vs15_ro R15VSO3 20260401-ab000003 S2P#2.md)" "시각-판정:못 들임:$vs15_rw,디자인-시스템-판정:못 들임:$vs15_rw,0"
+vs15_reopened 20260401-ab000004
+vs15_files 20260401-ab000004 대기
+check "15vs: 문서 단위 사이드카에서도 다시 열기 전의 디자인 시스템 승인을 들이지 않는다" \
+  "$(vs15_ro R15VSO4 20260401-ab000004)" "디자인-시스템-판정:못 들임:$vs15_rw,0"
+
+# A design system approved again is a new approval. The screens drawn on the one
+# before it are made anew, so theirs do not come back with it.
+vs15_reopened 20260401-ab000005 home:승인
+vs15_rec 20260401-ab000005 4 '디자인-시스템-판정 — 팔레트'
+vs15_ans 20260401-ab000005 4 승인
+check "15vs: 다시 연 디자인 시스템을 다시 승인해도 그 전의 화면 승인은 되살아나지 않는다" \
+  "$(vs15_ro R15VSO5 20260401-ab000005 S2P#2.md)" "시각-판정:못 들임:$vs15_rw,디자인-시스템-판정:들임,1"
+
+# An answer that came before the approvals voids neither.
+vs15_open 20260401-ab000006
+vs15_srow 20260401-ab000006 S2P visual-publish 1 '의도된 park'
+vs15_rec 20260401-ab000006 1 '시각-판정 — 화면 하나' '**대상 화면**: home'
+vs15_ans 20260401-ab000006 1 '디자인 시스템 다시 열기'
+vs15_rec 20260401-ab000006 2 '디자인-시스템-판정 — 팔레트'
+vs15_ans 20260401-ab000006 2 승인
+vs15_rec 20260401-ab000006 3 '시각-판정 — 화면 하나' '**대상 화면**: home'
+vs15_ans 20260401-ab000006 3 '화면별 판정' home:승인
+check "15vs: 다시 열기 뒤에 새로 준 두 승인은 들인다" "$(vs15_ro R15VSO6 20260401-ab000006 S2P#3.md)" "${vs15_both}2"
 rm -f "$vs15_base/docs/visual/docs-fixture-design-15vs.detail.html"
 
 # The words the three dispatch conditions and the router's one try are written
@@ -21882,7 +21936,8 @@ done
 rm -f "$SC15VS" "$vs15_base/docs/visual/docs-fixture-design-15vs.home.html" "$WT/$DOC15VS"
 rm -rf "$WORK/vs15"
 unset -f vs15_rd vs15_led vs15_srow vs15_rec vs15_ans vs15_open vs15_src vs15_next vs15_files vs15_go vs15_copy \
-  vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why vs15_two vs15_batches vs15_lines vs15_col vs15_again
+  vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why vs15_two vs15_batches vs15_lines vs15_col vs15_again \
+  vs15_defer vs15_reopened vs15_ro
 
 # ---------------------------------------------------------------------------
 # 15w. A screen slice is not dispatched before its screens are approved
