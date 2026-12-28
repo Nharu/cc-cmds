@@ -2292,7 +2292,8 @@ for h in '#### Dispatching the audit stage' \
          '#### Merging and applying a segment' \
          '#### Re-dispatching the implementation after review findings' \
          '### Merging a segment and recording it' \
-         '### Stopping one segment for a person'; do
+         '### Stopping one segment for a person' \
+         '### Holding a key whose stage halt waits for a person'; do
   n_body=$(grep -cxF -- "$h" "$RS_SKILL" || true)
   n_refs=$(grep -lxF -- "$h" "$RS_REFS"/*.md | wc -l | tr -d ' ')
   check "교대 「${h#\#* }」 가 본문에 없고 references 한 파일에만 표제로 있다" "${n_body:-0}|${n_refs}" "0|1"
