@@ -71658,10 +71658,10 @@ case "$rc/$(carried96 R96Q)/$msg" in
   *) bad "95d: 답 카드 없이 멈춘 시도의 답은 입양이 이름 대어 경고한다" "$rc/$(carried96 R96Q)/$msg" ;;
 esac
 led96r "$ln96r"
-g15_run R96T "$DOC96A" "$plan15c" 리뷰없음
-printf '%s\n' "$ROW96R" >> "$WORK/plan-R96T.md"
-g15_plan act R96T SA 상태=계획됨 "워크트리=$WT96R"
-check "95d: 답을 실은 채 런 종료로 멈춘 시도의 답은 입양 계획 act 가 들인다" "$rc/$(carried96 R96T)" "0/1"
+g15_run R96U "$DOC96A" "$plan15c" 리뷰없음
+printf '%s\n' "$ROW96R" >> "$WORK/plan-R96U.md"
+g15_plan act R96U SA 상태=계획됨 "워크트리=$WT96R"
+check "95d: 답을 실은 채 런 종료로 멈춘 시도의 답은 입양 계획 act 가 들인다" "$rc/$(carried96 R96U)" "0/1"
 ( cd "$WT" && git worktree remove --force "$WT96R" && git branch -D "seg/$SRC96R-S9" ) >/dev/null 2>&1
 
 gfn96() {  # gfn96 <run id> <셸 문면> [인자…] — 그 런의 원장과 런 디렉터리로 게이트 함수를 부른다. 문면은 인자를 "$@" 로 읽는다
