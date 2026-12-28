@@ -1558,13 +1558,13 @@ st_is() {
   local label="$1" l bad=''; shift
   [ "$rc" = 0 ] || bad="종료 ${rc}"
   for l in "$@"; do
-    printf '%s\n' "$out" | grep -qxF -- "$l" || bad="${bad} 없음「${l}」"
+    grep -qxF -- "$l" <<< "$out" || bad="${bad} 없음「${l}」"
   done
   [ -z "$bad" ] && pass "approval-standing: ${label}" || fail "approval-standing ${label}:${bad} — ${out}"
 }
 # st_not <label> <text> — no line of the last output holds the text.
 st_not() {
-  if [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -qF -- "$2"; then pass "approval-standing: $1"; else fail "approval-standing $1 = ${rc} ${out}"; fi
+  if [ "$rc" = 0 ] && ! grep -qF -- "$2" <<< "$out"; then pass "approval-standing: $1"; else fail "approval-standing $1 = ${rc} ${out}"; fi
 }
 # st_reqs <label> <expected 요청 lines, in order>
 st_reqs() {
@@ -1617,7 +1617,7 @@ st_sidecar 발행됨; st_approve list '대기 — 어긋남 1건'
 st_go r3; st_is "반영이 남은 승인은 승인 보류" "판정 승인 보류" "화면 list" "근거 사이드카"
 mv "$SL/r1.md" "$T/r1.save"
 st_go r3; st_is "사이드카로 정해져도 읽지 못한 것은 까닭에 남는다" "판정 승인 보류"
-printf '%s\n' "$out" | grep -q '^까닭 .*런 r1' && pass "approval-standing: 까닭이 읽지 못한 런을 적는다" || fail "approval-standing 까닭 = ${out}"
+grep -q '^까닭 .*런 r1' <<< "$out" && pass "approval-standing: 까닭이 읽지 못한 런을 적는다" || fail "approval-standing 까닭 = ${out}"
 mv "$T/r1.save" "$SL/r1.md"
 st_sidecar 발행됨; st_approve list
 sed 's/화면 입력 [0-9a-f]*/화면 입력 '"$SO"'/' "$RSC" > "$T/st.sc" && mv "$T/st.sc" "$RSC"
@@ -1691,7 +1691,7 @@ st_reqs "옛 코멘트가 먼저, 그 뒤로 승인한 화면의 앞 요청까�
 rm -rf "$RR/docs/visual-move"
 mv "$SR/r1/halt/S2P#1.md" "$T/rec.save"
 st_go r3; st_is "모든 화면의 답이 정해진 뒤 읽지 못한 기록은 까닭에만 나온다" "판정 이월 승인"
-printf '%s\n' "$out" | grep -q '^까닭 .*S2P#1.md' && pass "approval-standing: 그 기록을 까닭이 적는다" || fail "approval-standing 까닭 기록 = ${out}"
+grep -q '^까닭 .*S2P#1.md' <<< "$out" && pass "approval-standing: 그 기록을 까닭이 적는다" || fail "approval-standing 까닭 기록 = ${out}"
 st_tab "$UH" "$SB" 승인
 st_rec r1 'S2P#3.md' "$UH" "$SB" 'home, list'; st_ans r1 'S2P#3.md' '옛 코멘트 없이 수정' '머리를 줄인다
 화면 extra: 푸터를 고친다' 'extra:수정 요청'
@@ -1718,7 +1718,7 @@ st_reset; st_run r2 r1
 st_go r2; st_is "앞 런이 통째로 없으면 모름" "판정 모름"
 st_reset; st_run r1 r2; st_run r2 r1
 st_go r2; st_is "연쇄가 순환하면 모름" "판정 모름"
-printf '%s\n' "$out" | grep -q '^까닭 .*순환' && pass "approval-standing: 순환을 까닭이 적는다" || fail "approval-standing 순환 까닭 = ${out}"
+grep -q '^까닭 .*순환' <<< "$out" && pass "approval-standing: 순환을 까닭이 적는다" || fail "approval-standing 순환 까닭 = ${out}"
 st_reset; st_run r1; st_run r2 r1 /x/docs/other.md; st_run r3 r2
 st_rec r1 'S2P#1.md' "$UH" "$SB" home; st_ans r1 'S2P#1.md' 승인
 st_rec r2 'S2P#1.md' "$UH" "$SB"; st_ans r2 'S2P#1.md' 거부
