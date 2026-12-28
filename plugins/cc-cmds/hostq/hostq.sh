@@ -117,13 +117,13 @@
 #
 # The store is CC_HOSTQ_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/
 # cc-cmds/host-queue. Its `format` file reads `cc-hostq v1`; anything else, a
-# store that cannot be made, a ticket, lease or spot record that cannot be
-# written, or a lock not taken within 120 seconds is a broken queue, and the run
-# goes ahead without a lease after one warning and one `고장 때 열림` line in
-# bypass.log. Every file but bypass.log and those of
-# `starts`, which are appended to, is written under a temporary name and moved
-# into place; tickets, leases and a held lock are removed by renaming them
-# first.
+# store that cannot be made, a ticket or a lease that cannot be written, or a
+# lock not taken within 120 seconds is a broken queue, and the run goes ahead
+# without a lease after one warning and one `고장 때 열림` line in bypass.log. A
+# spot record that cannot be written is not: the run is not sent, and waits on as
+# a stay one after one warning. Every file but bypass.log and those of `starts`,
+# which are appended to, is written under a temporary name and moved into place;
+# tickets, leases and a held lock are removed by renaming them first.
 #
 # Settings come from ~/.config/cc-cmds/host-queue.conf, read line by line and
 # never sourced: HOSTQ_CAPACITY (CPU count), HOSTQ_MIN_SHARE (half the
@@ -151,7 +151,8 @@
 #          beside one, by the conditions below.
 #   stay   goes by the conditions below, and with other runs there also keeps the
 #          weight of the heavy runs that are not macos within the capacity less
-#          its reserve. After HOSTQ_AGE_SECS it ranks with the macos ones.
+#          its reserve; with no such run there the reserve does not count. After
+#          HOSTQ_AGE_SECS it ranks with the macos ones.
 #   linux  goes by the conditions of stay, with fewer than HOSTQ_LINUX_MAX linux
 #          runs there, no macos run there or waiting and no stay run waiting.
 #
@@ -180,9 +181,10 @@
 # classify.sh, HQ_V_DEVOP) weighs 1 until it has a measured weight. A light
 # run needs room in the capacity and a free device, but neither the load check
 # nor the settle time. It goes ahead of a heavy ticket blocked by load or the
-# settle time, and of one blocked by capacity until that ticket has waited
-# more than HOSTQ_AGE_SECS; then it waits behind it. Its admission does not
-# write `last-admit`, so the settle time counts heavy admissions only.
+# settle time, and of one blocked by capacity until that ticket, a linux one
+# too, has waited more than HOSTQ_AGE_SECS; then it waits behind it. Its
+# admission does not write `last-admit`, so the settle time counts heavy
+# admissions only.
 #
 # A short run that capacity, or a heavy ticket waiting on capacity, still holds
 # back 30 seconds after it arrived goes into the one extra place of the host,
@@ -1571,12 +1573,14 @@ hq_lease_end() {
 # The rule of a heavy ticket adds to that. A macos ticket goes in whatever the
 # capacity, the load, the settle time and the tickets before it while no other
 # macos run is there, and by the conditions above beside one. A stay ticket also
-# leaves its reserve free of runs that are not macos; held back by nothing but
-# that, it does not hold back a later macos ticket. A linux ticket, held to the
-# conditions of a stay one, also needs fewer linux runs than its linux_max, no
-# macos run or ticket and no stay ticket, even with no lease there; it holds
-# back later linux tickets only. HQ_MACOS is 1 when a heavy macos run is there or
-# waits, else 0.
+# leaves its reserve free of runs that are not macos, unless no heavy one of
+# those is there: a ticket heavier than what the reserve leaves could else never
+# go in beside light runs. Held back by nothing but the reserve, it does not hold
+# back a later macos ticket. A linux ticket, held to the conditions of a stay
+# one, also needs fewer linux runs than its linux_max, no macos run or ticket and
+# no stay ticket, even with no lease there. Of the heavy tickets it holds back
+# later linux ones only. HQ_MACOS is 1 when a heavy macos run is there or waits,
+# else 0.
 hq_decide() {
   local now=$1 f nl=$'\n' used=0 nlease=0 ldevs="" sorted arr name w d lt ahead=0 mine_seen=0 o
   local blocked=0 guard=0 fits left why share st taken=0 extra
@@ -1659,17 +1663,16 @@ EOF
           if [ $((used + w)) -gt "$share" ] && ! hq_load_ok; then
             why="${why:+$why, }부하 선 $(hq_load_line)"
           fi
-          if [ "$rule" != macos ] && [ "$res" -gt 0 ] && [ $((rest + w)) -gt $((C_CAPACITY - res)) ]; then
+          if [ "$rule" != macos ] && [ "$res" -gt 0 ] && [ "$rest" -gt 0 ] && [ $((rest + w)) -gt $((C_CAPACITY - res)) ]; then
             rwhy="macOS 몫 $((rest + w))/$((C_CAPACITY - res))"
           fi
         fi
         if [ "$rule" = linux ]; then
-          [ "$nlin" -lt "$lmax" ] || lwhy="Linux 개수 $nlin/$lmax"
-          [ "$HQ_MACOS" = 0 ] || lwhy="${lwhy:+$lwhy, }macOS 우선"
-          [ "$wstay" -eq 0 ] || lwhy="${lwhy:+$lwhy, }맥에 남는 실행 우선"
-        elif [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then
-          guard=1
+          [ "$nlin" -lt "$lmax" ] || lwhy="맥의 Linux $nlin/$lmax"
+          [ "$HQ_MACOS" = 0 ] || lwhy="${lwhy:+$lwhy, }macOS 실행 먼저"
+          [ "$wstay" -eq 0 ] || lwhy="${lwhy:+$lwhy, }맥에 남는 실행 먼저"
         fi
+        if [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then guard=1; fi
       fi
       if [ -z "$why$rwhy$lwhy" ]; then
         HQ_CAND=$name
@@ -1790,16 +1793,15 @@ hq_stay_put() {
   return "$rc"
 }
 
-# Turns this engine's ticket into a spot record with a new run id. 2 when the
-# queue cannot be written; nothing is sent then.
+# Turns this engine's ticket into a spot record with a new run id. When there is
+# no id to be had or the record cannot be written, 1: the ticket is still there
+# and the run can wait on this host. 2 when the lock cannot be had. Nothing is
+# sent then either.
 hq_spot_take() {
   local id
   id=$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)
   id=${id//[^0-9a-f]/}
-  if [ "${#id}" -ne 32 ]; then
-    HQ_BROKEN="실행 id 를 만들 수 없음"
-    return 2
-  fi
+  [ "${#id}" -eq 32 ] || return 1
   hq_lock || return 2
   HQ_SENT=$(hq_now)
   HQ_RUN_ID=$id
@@ -1808,9 +1810,9 @@ hq_spot_take() {
   if ! hq_put "$HQ_DIR/spot/$HQ_SPOT" "$HQ_BODY"; then
     HQ_SPOT=""
     HQ_RUN_ID=-
-    HQ_BROKEN="스팟 기록을 쓸 수 없음(${HQ_DIR})"
+    HQ_SENT=""
     hq_unlock
-    return 2
+    return 1
   fi
   hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   HQ_TICKET=""
@@ -1822,7 +1824,8 @@ hq_spot_take() {
 # Waits until this engine's ticket is admitted, printing one line when the first
 # try is refused and the progress line every 60 seconds. 0 when admitted, 2 when
 # the queue broke on the way, 3 when the run is to be made by spot.sh: its spot
-# record is then written, its ticket gone and no lease held.
+# record is then written, its ticket gone and no lease held. A run whose spot
+# record cannot be made waits on as a stay one, after one warning.
 hq_wait() {
   local start now last poll eta first=1 rc
   poll=$(hq_poll)
@@ -1838,8 +1841,13 @@ hq_wait() {
     if [ "$rc" -eq 3 ]; then
       hq_spot_ready
       if [ -z "$HQ_READY" ]; then
-        hq_spot_take || return 2
-        return 3
+        hq_spot_take
+        rc=$?
+        [ "$rc" -ne 0 ] || return 3
+        [ "$rc" -ne 2 ] || return 2
+        hq_msg "경고 — 스팟 기록을 쓸 수 없음(${HQ_DIR}), 맥에서 기다린다"
+        hq_stay_put "맥-스팟불가:실행기없음" || return 2
+        continue
       fi
       hq_msg "스팟으로 보낼 수 없음(${HQ_READY}) — 맥에서 기다린다"
       hq_stay_put "맥-스팟불가:$HQ_READY" || return 2
@@ -2180,7 +2188,8 @@ hq_verdict_read() {
 # status of spot.sh itself says nothing. A signal is passed on, spot.sh waited
 # for to its end, and without a result the request has then given up. Any other
 # run without a result comes back: it waits as hq_wait does, 0 or 2, in its old
-# place, and is not sent again.
+# place, and is not sent again. The marks of the ended child are cleared first,
+# so a signal that comes before the command starts here finds none to be passed to.
 hq_spot_run() {
   local v="$HQ_DIR/spot/.verdict.$HQ_RUN_ID"
   hq_forward_traps
@@ -2200,6 +2209,10 @@ hq_spot_run() {
     hq_sig_num "$HQ_SIGNAL"
     hq_on_wait_signal "$HQ_SIGN"
   fi
+  HQ_GO=0
+  HQ_PENDING=""
+  HQ_CHILD=""
+  HQ_SIGGED=0
   hq_msg "스팟에서 결과 없이 돌아옴(${V_WHY}) — 맥에서 기다린다"
   HQ_TICKET=$HQ_SPOT
   hq_stay_put "맥-복귀:$V_WHY" || return 2

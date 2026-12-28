@@ -2420,7 +2420,7 @@ hexid() { [[ "$1" =~ ^[0-9a-f]{32}$ ]]; }
 # lse <name> <rule> <weight> [device] [kind]: a lease by hand. tkt <name> <arrived>
 # <rule> <weight> [reserve] [linux_max] [device] [kind]: a ticket by hand. The rule
 # `light` makes a light run, `old` a record of an engine that writes no rule.
-# CLS gives a class other than the rule.
+# CLS gives a class other than the rule, OPID and OFP a living owner.
 rule_lines() {
   case "$1" in
     old) ;;
@@ -2430,13 +2430,14 @@ rule_lines() {
 }
 lse() {
   mkdir -p "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets"
-  { printf 'pid=1\nfp=x\nweight=%s\ndevice=%s\nkind=%s\nkey=k\ncmd=c\narrived=999000\nadmitted=999000\nrole=%s\ntop=-\n' \
-      "$3" "${4:--}" "${5:-무인}" "${ROLE:--}"
+  { printf 'pid=%s\nfp=%s\nweight=%s\ndevice=%s\nkind=%s\nkey=k\ncmd=c\narrived=999000\nadmitted=999000\nrole=%s\ntop=-\n' \
+      "${OPID:-1}" "${OFP:-x}" "$3" "${4:--}" "${5:-무인}" "${ROLE:--}"
     rule_lines "$2"; } > "$CC_HOSTQ_DIR/leases/$1"
 }
 tkt() {
   mkdir -p "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets"
-  { printf 'pid=1\nfp=x\nweight=%s\ndevice=%s\nkind=%s\nkey=k\ncmd=c\narrived=%s\nshare=4\nrole=-\ntop=-\n' "$4" "${7:--}" "${8:-무인}" "$2"
+  { printf 'pid=%s\nfp=%s\nweight=%s\ndevice=%s\nkind=%s\nkey=k\ncmd=c\narrived=%s\nshare=4\nrole=-\ntop=-\n' \
+      "${OPID:-1}" "${OFP:-x}" "$4" "${7:--}" "${8:-무인}" "$2"
     rule_lines "$3"
     printf 'reserve=%s\nlinux_max=%s\nid=-\nreason=-\n' "${5:-0}" "${6:-2}"; } > "$CC_HOSTQ_DIR/tickets/$1"
 }
@@ -2544,7 +2545,7 @@ lse a-1 linux 1
 tkt b-1 999990 linux 1 4
 pick "a linux ticket goes in beside one linux run" b-1
 lse a-2 linux 1
-pick "the third linux run waits" "" "Linux 개수 2/2"
+pick "the third linux run waits" "" "맥의 Linux 2/2"
 tkt b-1 999990 linux 1 4 3
 pick "the limit is the one on the ticket" b-1
 CLS=linux lse a-2 stay 1
@@ -2554,11 +2555,11 @@ CLS=linux tkt b-0 999980 stay 4 4
 pick "one that waits comes before a linux ticket" "" "macOS 몫 6/4"
 room
 tkt b-1 999990 linux 1 4 0
-pick "a limit of 0 holds with no run there" "" "Linux 개수 0/0"
+pick "a limit of 0 holds with no run there" "" "맥의 Linux 0/0"
 room
 lse a-1 macos 1
 tkt b-1 999990 linux 1 4
-pick "a macos run keeps linux tickets out" "" "macOS 우선"
+pick "a macos run keeps linux tickets out" "" "macOS 실행 먼저"
 room
 lse a-1 light 1 device:ios:A
 tkt b-1 999990 linux 1 4
@@ -2568,20 +2569,74 @@ room
 lse a-1 light 1 device:ios:A
 tkt b-1 999990 linux 1 4
 tkt b-2 999995 stay 1 4 2 device:ios:A
-pick "and a stay ticket" "" "맥에 남는 실행 우선"
+pick "and a stay ticket" "" "맥에 남는 실행 먼저"
 room
 lse a-1 linux 1
 tkt b-1 999980 linux 1 4 1
 tkt b-2 999990 linux 1 4 2
-pick "a blocked linux ticket holds back a later linux one" "" "Linux 개수 1/1"
+pick "a blocked linux ticket holds back a later linux one" "" "맥의 Linux 1/1"
 tkt b-2 999990 stay 1 4
 pick "but no stay one" b-2
 room
 lse a-1 stay 4
 lse a-2 macos 3
-tkt b-1 999000 linux 4 4
+tkt b-1 999400 linux 4 4
 tkt b-2 999990 light 1
-pick "nor a light one, even past the age limit" b-2
+pick "nor a light one up to the age limit" b-2 "무게 11/8, macOS 몫 8/4, macOS 실행 먼저"
+tkt b-1 999399 linux 4 4
+pick "past it one that lacks capacity holds back a light one" "" "무게 11/8, macOS 몫 8/4, macOS 실행 먼저"
+tkt b-0 999000 stay 1 4
+pick "but not while it stands behind a blocked heavy ticket" b-2 "macOS 몫 5/4"
+
+# reserve_room <capacity> <reserve>: a fresh store with those two settings.
+reserve_room() {
+  fresh
+  printf 'HOSTQ_CAPACITY=%s\nHOSTQ_MACOS_RESERVE=%s\n' "$1" "$2" > "$conf"
+}
+for s in "7 4 3" "8 6 2"; do
+  read -r cap res free <<< "$s"
+  reserve_room "$cap" "$res"
+  lse a-1 light 1
+  tkt b-1 999900 stay 4 "$res"
+  pick "capacity $cap, reserve $res: beside light runs alone a heavier stay ticket goes in" b-1
+  lse a-2 stay 1
+  pick "capacity $cap, reserve $res: beside a stay run it waits" "" "macOS 몫 5/$free"
+  rm -f "$CC_HOSTQ_DIR"/leases/*
+  for n in 1 2 3 4 5; do lse "a-$n" light 1; done
+  tkt b-1 999399 stay 4 "$res"
+  tkt b-2 999990 light 1
+  pick "capacity $cap, reserve $res: light runs that fill the capacity end up behind it" "" "무게 9/$cap"
+done
+reserve_room 7 4
+lse a-1 stay 4
+lse a-2 light 1
+tkt b-1 999990 macos 4
+set_load 9
+echo 999999 > "$CC_HOSTQ_DIR/last-admit"
+pick "beside a stay run heavier than the reserve leaves the first macos ticket goes in" b-1
+
+# The reasons as a reader gets them. Every owner lives, so nothing is reaped.
+room
+OPID=$$
+OFP=$( . "$engine"; hq_fp "$$" )
+lse a-1 stay 4
+lse a-2 macos 1
+tkt a-0000999990-1 999990 linux 1 4 0
+tkt a-0000999991-1 999991 stay 4 4
+want="막힘 a-0000999990-1 macOS 몫 5/4, 맥의 Linux 0/0, macOS 실행 먼저, 맥에 남는 실행 먼저"
+st=$(bash "$engine" status | grep '^사용 무게 ')
+[[ "$st" == *"$want" ]] && ok "place: status names every reason" || bad "place: status names every reason" "$st"
+bgrun prog --weight 2 -- true
+wait_until is_n tickets 3
+progress_why() {
+  grep -q "^hostq: 대기 .* · ${want/a-0000999990-1 /}\$" "$work/prog.err" && return 0
+  set_now $(($(now) + 70))
+  return 1
+}
+wait_until progress_why && ok "place: so does the progress line" || bad "place: so does the progress line" "$(cat "$work/prog.err")"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+unset OPID OFP
 
 room
 lse a-1 stay 1
@@ -2721,6 +2776,35 @@ wait_until gone "$bg"
   && ok "spot: at 30 seconds it is sent" || bad "spot: at 30 seconds it is sent" "$(cat "$work/p30.err") $(starts)"
 drop "$h1"
 
+# One that is not sent for a long time and lacks capacity holds back light runs
+# once it is past the age limit.
+for age in 600 601; do
+  pfresh
+  printf 'HOSTQ_CAPACITY=4\nHOSTQ_SPOT_AFTER_SECS=100000\n' > "$conf"
+  hold --weight 2
+  h1=$holder
+  hold --weight 1
+  h2=$holder
+  set_now 1000100
+  pbg age --weight 2 --arrived $((1000100 - age)) -- echo mac
+  x1=$bg
+  wait_until is_n tickets 1
+  bgrun lt --weight 1 -- echo in
+  if [[ "$age" == 600 ]]; then
+    wait_until gone "$bg" && [[ "$(cat "$work/lt.out")" == in && "$(tickets)" == 1 ]] \
+      && ok "spot: up to the age limit a waiting linux run lets a light one by" || bad "spot: up to the age limit a waiting linux run lets a light one by" "$(cat "$work/lt.err")"
+  else
+    wait_until is_n tickets 2
+    sleep 0.5
+    [[ "$(tickets)" == 2 && ! -s "$work/lt.out" ]] && ok "spot: past it the light one waits" || bad "spot: past it the light one waits" "$(cat "$work/lt.err")"
+  fi
+  drop "$h1"
+  drop "$h2"
+  wait_until gone "$bg"
+  wait_until gone "$x1"
+  [[ "$(cat "$work/age.out" "$work/lt.out" | tr '\n' ' ') $(nlog run)" == "mac in  0" ]] && ok "spot: both run here in the end ($age)" || bad "spot: both run here in the end ($age)" "$(cat "$work/age.err" "$work/lt.err")"
+done
+
 # Refused right before it is sent, for good even: the reserve stays as it was.
 pfresh linux $'0\n꺼짐'
 hold --weight 2
@@ -2783,6 +2867,31 @@ wait_until gone "$bg"
 [[ "$(cat "$work/back.out")" == mac && "$(nlog run)" == 1 && "$(lcols 4,5,6,12)" == "999000 맥 linux 맥-복귀:용량없음" ]] \
   && ok "back: it is not sent again" || bad "back: it is not sent again" "$(cat "$work/back.err") $(starts)"
 
+# A signal that comes back here, as the command is being launched on this host.
+# The stub `perl` holds only a start made after the mock wrote `held`.
+hbin="$work/hbin"
+mkdir -p "$hbin"
+{
+  printf '#!/bin/sh\nif [ -e "%s/held" ]; then\n' "$mk"
+  printf '  : > "%s"\n' "$work/win.up"
+  printf '  while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'fi\nexec "%s" "$@"\n' "$realperl"
+} > "$hbin/perl"
+chmod +x "$hbin/perl"
+pfresh
+always
+rm -f "$work"/win.*
+echo 'verdict 안돌았음 - 중단 "$id" -; : > "$m/held"' > "$mk/run"
+PATH="$hbin:$PATH" bgrun bl --weight 2 -- sh -c ": > '$work/win.started'"
+wait_until test -e "$work/win.up"
+kill -TERM "$bg"
+sleep 0.3
+: > "$work/win.go"
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && "$(nlog run)" == 1 && "$(sevents)" == "포기 " && "$(tickets) $(leases)" == "0 0" && ! -e "$work/win.started" ]] && clean_spot \
+  && ok "back: a signal as the command is launched here ends the run without starting it" || bad "back: a signal as the command is launched here ends the run without starting it" "rc=$rc $(starts) $(cat "$work/bl.err")"
+
 # sent_signal <signal> <exit status> <what the mock does once it got it> <name> <columns 2, 5, 6 and 12>
 sent_signal() {
   local rc
@@ -2804,15 +2913,16 @@ sent_signal() {
 sent_signal INT 130 'verdict 안돌았음 - 중단 "$id" -' "INT reaches a sent run, which has then given up" "포기 - linux -"
 sent_signal TERM 143 'verdict 안돌았음 - 중단 "$id" -' "TERM reaches a sent run, which has then given up" "포기 - linux -"
 sent_signal HUP 129 'exit 1' "HUP reaches a sent run, which has then given up" "포기 - linux -"
+sent_signal TERM 143 'verdict 돌았음 x - "$id" 1000007' "a sent run ended by a signal, whose exit status is no number, has given up" "포기 - linux -"
 sent_signal TERM 3 'verdict 돌았음 3 - "$id" 1000007' "a sent run that ended in spite of it keeps its result" "시작 스팟 linux 스팟-넘침"
 
-# The stub `mktemp` fails for the store directory that `noput` names, so no file
+# The stub `mktemp` fails for the store directories that `noput` names, so no file
 # can be put there while every other write works.
 xbin="$work/xbin"
 mkdir -p "$xbin"
 {
-  printf '#!/bin/sh\nn=$(cat "%s/noput" 2>/dev/null)\n' "$mk"
-  printf 'if [ -n "$n" ]; then case "$*" in */"$n"/.tmp.*) exit 1 ;; esac; fi\nexec "%s" "$@"\n' "$realmktemp"
+  printf '#!/bin/sh\nfor n in $(cat "%s/noput" 2>/dev/null); do\n' "$mk"
+  printf '  case "$*" in */"$n"/.tmp.*) exit 1 ;; esac\ndone\nexec "%s" "$@"\n' "$realmktemp"
 } > "$xbin/mktemp"
 chmod +x "$xbin/mktemp"
 # unwritable <name> <columns 2, 5, 6 and 12>: the run in $bg goes ahead without a
@@ -2837,10 +2947,45 @@ PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
 unwritable "a ticket" "시작 맥 linux 맥-한가"
 pfresh
 always
-echo spot > "$mk/noput"
+# The first ticket is written before the mock names the directories.
+printf '0\n0\n' > "$mk/ready"
+echo 'echo spot tickets > "$m/noput"' > "$mk/last.do"
 PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
-unwritable "a spot record, and the run is not sent" "시작 맥 linux 맥-한가"
+unwritable "a spot record and then the stay ticket" "시작 맥 linux 맥-스팟불가:실행기없음"
 [[ "$(nlog run)" == 0 ]] && ok "unwritable: spot.sh was not run for it" || bad "unwritable: spot.sh was not run for it" "$(cat "$mk/log")"
+
+# A spot record alone that cannot be written leaves the queue working: the run
+# waits as a stay one and gets a lease.
+pfresh
+echo spot > "$mk/noput"
+hold --kind ci --weight 2
+h1=$holder
+set_load 9
+PATH="$xbin:$PATH" bgrun pw --weight 2 --arrived 999990 -- sh -c 'echo "mac ${CC_HOSTQ_LEASE:+lease}"'
+unsent() { grep -qx 'reason=맥-스팟불가:실행기없음' "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null; }
+wait_until unsent
+t=$(cat "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null)
+[[ "$t" == *$'\nclass=linux\nrule=stay\nreserve=2\nid=-\n'* && "$t" == *"arrived=999990"* ]] \
+  && ok "unwritable: without a spot record the run waits on as a stay one" || bad "unwritable: without a spot record the run waits on as a stay one" "$t"
+drop "$h1"
+wait_until gone "$bg"
+[[ "$(cat "$work/pw.out")" == "mac lease" && "$(nlog run)" == 0 && "$(lcols 2,4,5,6,12,13)" == "시작 999990 맥 linux 맥-스팟불가:실행기없음 -" \
+  && "$(grep -c '경고 — 스팟 기록을 쓸 수 없음' "$work/pw.err")" == 1 ]] && ! grep -q '큐 고장' "$work/pw.err" && clean_spot \
+  && ok "unwritable: it then runs here with a lease, after one warning" || bad "unwritable: it then runs here with a lease, after one warning" "$(cat "$work/pw.out" "$work/pw.err") $(starts)"
+
+# The lock is lost right before the run is sent: `ready` answers once another
+# engine holds it.
+pfresh
+always
+printf '0\n0\n' > "$mk/ready"
+printf ': > "$m/asked"\nwhile [ ! -e "$m/go" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$$" > "$mk/last.do"
+HOSTQ_TEST_LOCK_SECS=2 bgrun pw --weight 2 -- sh -c "$nolease"
+wait_until test -e "$mk/asked"
+lock_hold
+: > "$mk/go"
+unwritable "the lock right before the run is sent" "시작 맥 linux 맥-한가"
+[[ "$(nlog run)" == 0 ]] && ok "unwritable: nor was it run without the lock" || bad "unwritable: nor was it run without the lock" "$(cat "$mk/log")"
+kill9 "$lp"
 pfresh linux $'0\n상한'
 always
 echo 'echo tickets > "$m/noput"' > "$mk/last.do"
