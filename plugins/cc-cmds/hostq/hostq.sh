@@ -828,7 +828,7 @@ hq_note() {
   hq_start_line "$1" "$2" "$HQ_ASKED" "${HQ_WEIGHT:-1}" "${HQ_LIGHT:-0}" "${O_KIND:--}" "$HQ_ORIGIN" "$HQ_KEY_SHA" \
     "$HQ_CLASS" "$why" "$HQ_RUN_ID" "${3:-맥}" || return 0
   [ "$HQ_AGAIN" != 1 ] || hq_hold_file "$HQ_ASKED" "$HQ_KEY_SHA" "${O_KIND:--}" "$HQ_ORIGIN" || true
-  if [ "$1" = 포기 ] && [ -n "$HQ_HOLD" ] && hq_put "$HQ_HOLD" "v1$tab포기$tab$HQ_START_REST"; then
+  if [ "$1" = 포기 ] && [ -n "$HQ_HOLD" ] && hq_put "$HQ_HOLD" "v1${tab}포기$tab$HQ_START_REST"; then
     HQ_NOTED=$1
     return 0
   fi
@@ -853,7 +853,7 @@ hq_note_reaped() {
   sha=$HQ_SHA
   hq_start_line 포기 "$1" "$R_asked" "$R_weight" "$R_light" "${R_kind:--}" "${R_repo:--}" "$sha" "${R_class:--}" - "${R_id:--}" || return 0
   if [ "$R_again" = 1 ] && hq_hold_file "$R_asked" "$sha" "${R_kind:--}" "${R_repo:--}" \
-    && hq_put "$HQ_HOLD" "v1$tab포기$tab$HQ_START_REST"; then
+    && hq_put "$HQ_HOLD" "v1${tab}포기$tab$HQ_START_REST"; then
     return 0
   fi
   { printf 'v1\t%s\t%s\n' 포기 "$HQ_START_REST" >> "$HQ_START_FILE"; } 2>/dev/null || hq_drop_unwritten
