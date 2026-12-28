@@ -4790,8 +4790,11 @@ residual_item_after_explicit() {
 # fence.
 #
 # What it checks, per item: the eight required fields; the closed values of
-# 분류, 잔여 사유, 검증 등급, 차단 부류, 검증 시점, 실행 주의 and 반증 시 처리
-# (an optional field only when its line is present); a present `차단 부류`
+# 분류, 잔여 사유, 검증 등급, 차단 부류, 검증 시점, 실행 주의, 반증 시 처리 and
+# 실행 범위, and the `있음 — <check>` / `없음 — <what was looked at>` shape of
+# CI 대안 (an optional field only when its line is present); both 실행 범위 and
+# CI 대안 on an item that reads `실행 주의: 장시간(>10분)` and is still graded
+# `구현 시 검증`; a present `차단 부류`
 # line that residual_item_block_class does not read back as its own value; a
 # terminal grade whose next line is not a `구현 시 검증 기록` line; a `/tmp`
 # literal anywhere in the item, fenced recipe lines included; a `실패 시 영향`
@@ -4803,7 +4806,8 @@ residual_item_after_explicit() {
 # What it leaves alone: the line rendering (a leading bullet, a key without
 # bold) — the readers above take all four renderings — and whether a
 # `사람-환경`/`외부-준비` item states `검증 시점: 구현 후`, which the design
-# ladder's own rule decides.
+# ladder's own rule decides. Whether a recipe really is a whole suite is the
+# reader's judgment too, so `실행 범위: 전량` beside `CI 대안: 있음` passes.
 residual_items_malformed() {
   local doc="$1" out cls_lines label cls n
   [ -n "$doc" ] && [ -f "$doc" ] && [ -r "$doc" ] || { echo "residual_items_malformed: 문서를 읽을 수 없음 — $doc" >&2; return 2; }
@@ -4847,7 +4851,10 @@ residual_items_malformed() {
       v["차단 부류"] = "|코드-부재|사람-환경|외부-준비|"
       v["실행 주의"] = "|유료/외부 변이|머신 상태 변이|장시간(>10분)|파괴적|"
       v["반증 시 처리"] = "|재수렴|파킹|"
+      v["실행 범위"] = "|전량|전량 아님|"
       v["검증 시점"] = ""
+      v["CI 대안"] = ""
+      nlong = split("실행 범위|CI 대안", longk, "|")
       term = "|검증됨(통과)|반증됨(실패)|검증불가(드리프트)|"
       # Headings of the whole document, outside fences, for anchor resolution:
       # the text, and for `<label>. <title>` the label alone and the label
@@ -4898,6 +4905,7 @@ residual_items_malformed() {
       for (k = 1; k <= ni; k++) {
         lab = ilab[k]
         delete have
+        islong = 0; isopen = 0
         for (i = 1; i <= nl; i++) {
           if (!((i in owner) && owner[i] == k)) continue
           s = dl[i]
@@ -4908,8 +4916,14 @@ residual_items_malformed() {
           }
           for (f in v) {
             x = keyval(s, f); if (x == "\001") continue
+            have[f] = 1
+            if (f == "실행 주의" && x == "장시간(>10분)") islong = 1
+            if (f == "검증 등급" && x == "구현 시 검증") isopen = 1
             if (f == "검증 시점") {
               if (x != "구현 전" && x != "구현 후" && x !~ /^구현 중\(.+\)$/)
+                emit(lab, f, "닫힌 어휘 밖의 값 「" x "」")
+            } else if (f == "CI 대안") {
+              if (x !~ /^(있음|없음) — .+$/)
                 emit(lab, f, "닫힌 어휘 밖의 값 「" x "」")
             } else if (!inset(x, v[f])) {
               emit(lab, f, "닫힌 어휘 밖의 값 「" x "」")
@@ -4934,6 +4948,9 @@ residual_items_malformed() {
         }
         for (j = 1; j <= nreq; j++)
           if (!(rk[j] in have)) emit(lab, rk[j], "필수 필드 없음")
+        if (islong && isopen)
+          for (j = 1; j <= nlong; j++)
+            if (!(longk[j] in have)) emit(lab, longk[j], "필수 필드 없음")
       }
       if (!secseen) print "@none"
     }
@@ -9369,9 +9386,9 @@ DOC_SIZE_WARN_BAND=24000
 
 doc_size_ceiling() {
   case "$1" in
-    audit)      printf '162000' ;;
-    reconverge) printf '196000' ;;
-    implement)  printf '180000' ;;
+    audit)      printf '166000' ;;
+    reconverge) printf '200000' ;;
+    implement)  printf '186000' ;;
   esac
 }
 

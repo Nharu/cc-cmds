@@ -121,7 +121,7 @@ for case_dir in "$fixtures"/*/; do
 done
 
 # Rule 11 reads its ceiling from run.sh's size table, which LEAD_READ_SET_CEILING
-# does not lower, so its violation needs a pre-document read past 196000 bytes.
+# does not lower, so its violation needs a pre-document read past 200000 bytes.
 # That case is built here, on the base tree, rather than kept as a fixture of
 # that size: a re-convergence lead whose Workflow Reads a generated 205000-byte
 # file before `### Step 2`.

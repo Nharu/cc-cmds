@@ -148,7 +148,7 @@ None of the following may appear anywhere under this skill: `consecutive_no_majo
 
 What this lead Reads of other files, and when: a row names a file under `plugins/cc-cmds/skills/` (or a run input `입력:<이름>`), a part of it — a verbatim heading, or the verbatim start of a line — and how far the part reaches: `절` to the next heading of the same or a higher level, `본문만` to the next heading of any level, `전체` the whole file. `파견전` rows are Read before the spawn; each later phase's rows are Read on entering that phase, never before.
 
-**파견전 상한**: 162000 바이트
+**파견전 상한**: 166000 바이트
 
 | 단계 | 디스패치 | 파일 | 부분 | 범위 |
 |---|---|---|---|---|
