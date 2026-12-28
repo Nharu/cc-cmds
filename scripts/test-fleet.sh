@@ -2971,6 +2971,18 @@ check "메모리 압력이 위급하면 수리 레코드도 기다린다 (admiss
 : > "$PACE/admission.off"
 TEST_PRESSURE=4 fleet dispatch u1 >/dev/null 2>&1
 check "admission.off 면 그때도 수리 레코드는 기동한다" "$(backlog_status "mr-$E1")" "done"
+# The queue is empty when the tick reads the pressure, and the repair record is
+# added while the tick waits for backlog.lock, which this scenario holds.
+m_fresh r-late; set_backlog; repair_append "$EA"
+mv "$PACE/backlog.jsonl" "$WORK/r-late.jsonl"; set_backlog
+pressure_read() { grep -q vm_pressure_level "$TEST_LOG_DIR/sysctl.log" 2>/dev/null; }
+mkdir "$PACE/backlog.lock"
+TEST_PRESSURE=4 fleet dispatch u1 >/dev/null 2>&1 & RL=$!; BG_PIDS="$BG_PIDS $RL"
+wait_until pressure_read
+mv "$WORK/r-late.jsonl" "$PACE/backlog.jsonl"; rm -rf "$PACE/backlog.lock"
+wait "$RL"
+check "락을 기다리는 사이 더해진 수리 레코드도 메모리 압력이 위급하면 기다린다" \
+  "$(cut -f3,4,6 "$PACE/refusals.tsv" 2>/dev/null)/$(backlog_status "mr-$EA")" "$(printf 'admission\t-\t메모리위급')/pending"
 r_fresh r-switch only; printf 'o/n\n' > "$PACE/master-repair.off"
 fleet dispatch u1 >/dev/null 2>&1
 check "스위치가 끈 저장소의 수리 레코드는 거부된다 (switch)" "$(cut -f3,6 "$PACE/refusals.tsv")/$(backlog_status "mr-$E1")" "$(printf 'switch\t-')/pending"
