@@ -5,6 +5,20 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.104.1] - 2026-12-28
+
+상태줄과 실행 패널이 관측기 `ensure` 를 기계 전체에서 30초에 한 번만 띄웁니다. `python3` 기동이 느리거나 여러 세션이 같은 순간에 그려도 기동이 겹치지 않습니다.
+
+### Fixed
+
+- `statusline.sh` 와 `run-pane.sh` 가 `observer.py ensure` 를 띄우기 전에 기동 차례를 먼저 얻고, 얻은 쪽만 띄웁니다. 지금까지는 뜨고 난 `python3` 가 `ensure.at` 을 적어, 기동이 늦어지는 동안 다른 그리기가 `ensure` 를 거듭 띄웠습니다.
+- 차례를 얻은 쪽의 기동이 실패하거나 도중에 죽으면 30초 뒤 다음 그리기가 다시 띄웁니다.
+- 파이프라인 스테이지 환경의 그리기는 아무 일도 하지 않는 `ensure` 를 띄우지 않으며, 다른 세션의 등록 차례를 쓰지 않습니다.
+
+### Post-install notes
+
+- 이전 버전의 스크립트로 그리는 세션이 함께 도는 동안에는 기동이 겹칠 수 있습니다. 세션을 새로 열면 사라집니다.
+
 ## [3.104.0] - 2026-12-27
 
 한 기계에서 동시에 일하는 런의 수에 상한을 둡니다. 새 런은 어느 경로로 시작하든 같은 입장 판정을 거치고, 자리가 없으면 대기열에 서며, 자리가 나면 함대가 띄웁니다. 사람이 시작한 런도 대기열에 설 수 있고, 급한 런·사람이 시작한 런·무인 런 순서로 나갑니다.
