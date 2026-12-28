@@ -3042,11 +3042,12 @@ bgrun rp --weight 2 --key 'r|dead' -- echo in
 wait_until is_n tickets 1
 kill9 "$bg"
 bash -c '. "$1"
+  clock=$2
   HQ_MY_FP=$(hq_fp $$)
   hq_parse_opts --kind 무인 --key own
   hq_conf_load
   hq_store_init
-  hq_now() { local t; t=$(cat "$2"); echo $((t + 1000)) > "$2"; printf "%s" "$t"; }
+  hq_now() { local t; t=$(cat "$clock"); echo $((t + 1000)) > "$clock"; printf "%s" "$t"; }
   hq_bypass() { kill -TERM $$; }
   hq_wait_traps
   hq_reap 1000900
@@ -3298,7 +3299,7 @@ run_case "하위 에이전트의 감싸지 않은 명령에도 이름을 붙인�
 run_case "하위 에이전트의 감싼 호출에도 이름을 붙인다" deny "FOO=1 $(hq_f FOO) make test — " "$(payload "FOO=1 $hq_w make test" - - agent-1)"
 run_case "감싼 호출 앞에 큐 자신의 변수만 있으면 들인다" empty "" "$(payload "CC_HOSTQ_DIR=/x HOSTQ_Y=1 $hq_w make test" true 7200000)"
 run_case "다른 엔진을 부르는 호출은 보지 않는다" empty "" "$(payload "FOO=1 bash /p/hostq/hostq.sh run -- make test" true 7200000)"
-gx='bash /p/orchestrator/gate.sh exec --manifest m --'
+gx="bash /p/orchestrator/gate.sh exec --manifest m --"
 run_case "큐 대상 게이트 exec 앞의 변수는 -- 뒤로 옮기라고 거부한다" deny '`env FOO=<값> <명령>`' "$(payload "FOO=1 $gx make test" true 7200000)"
 run_case "그 앞의 env 도 같다" deny '`env FOO=<값> <명령>`' "$(payload "env FOO=1 $gx make test" true 7200000)"
 run_case "하위 에이전트의 게이트 exec 도 같다" deny '`env FOO=<값> <명령>`' "$(payload "FOO=1 $gx make test" - - agent-1)"
