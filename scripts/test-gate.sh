@@ -61121,7 +61121,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 60b-2. 리뷰가 깨끗한 세그먼트의 CI 실패 — 부적격 실행의 park
-# --- section: 60b-2 | group: sa | covers: act, plan, snapshot | anchors: 60b: 부적격 실행은 POST 없이 park 한다, 60b: CRLF tip 워크플로는 커밋 뒤에도 줄 끝 CR 을 담는다, 60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다, 60b: 레포의 실제 워크플로 셋과 그 CRLF 사본은 X5 판독기에서 깨끗하다, 60b: X5 판독기의 어휘 경계가 모양마다 답한다, 60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다, 60b: X5 는 CRLF 줄 끝과 검증 태그 뒤에 가린 환경·uses 키를 배포 자리로 읽는다, 60b: X5 는 바닥 grep 이 맞고 면제 모양이 아닌 줄을 배포 자리로 읽는다, 60b: X5 는 트리거 paths 항목과 step run 본문의 yq 읽기 줄을 바닥에서 면제한다, 60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다,60b: X5 판독기는 앵커·태그가 붙은 키와 문서 표지 줄의 flow 문서를 배포 자리로 읽는다, 60b: X5 판독기는 run 이 아닌 키의 flow·다음 줄 값의 워크플로 경로를 배포 자리로 읽는다, 60b: X5 판독기는 flow 의 평문 값 안 따옴표를 글자로 읽는다, 60b: X5 판독기는 flow 의 따옴표 문자열을 escape 와 여러 줄에 걸쳐 한 값으로 읽는다 ---
+# --- section: 60b-2 | group: sa | covers: act, plan, snapshot | anchors: 60b: 부적격 실행은 POST 없이 park 한다, 60b: CRLF tip 워크플로는 커밋 뒤에도 줄 끝 CR 을 담는다, 60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다, 60b: 레포의 실제 워크플로 셋과 그 CRLF 사본은 X5 판독기에서 깨끗하다, 60b: X5 판독기의 어휘 경계가 모양마다 답한다, 60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다, 60b: X5 는 CRLF 줄 끝과 검증 태그 뒤에 가린 환경·uses 키를 배포 자리로 읽는다, 60b: X5 는 바닥 grep 이 맞고 면제 모양이 아닌 줄을 배포 자리로 읽는다, 60b: X5 는 트리거 paths 항목과 step run 본문의 yq 읽기 줄을 바닥에서 면제한다, 60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다, 60b: run 본문 heredoc 의 environment 줄은 park 하지 않고 수락된다, 60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다, 60b: X5 판독기는 배포 API 호출을 배포 자리로 읽는다, 60b: X5 판독기는 앵커·태그가 붙은 키와 문서 표지 줄의 flow 문서를 배포 자리로 읽는다, 60b: X5 판독기는 run 이 아닌 키의 flow·다음 줄 값의 워크플로 경로를 배포 자리로 읽는다, 60b: X5 판독기는 flow 의 평문 값 안 따옴표를 글자로 읽는다, 60b: X5 판독기는 flow 의 따옴표 문자열을 escape 와 여러 줄에 걸쳐 한 값으로 읽는다 ---
 #
 # 60b 의 둘째 조각. 픽스처는 `cb60_head` 로 새로 세운다. 같은 argv 의 둘째 park 가 행을
 # 더 쓰지 않는지는 칸과 종류마다 처음 사례에서 `cb60_park` 이 모으고 그 단언은 60b-3
@@ -61160,6 +61160,7 @@ for cb60_tipwf in "$CB60_WF"$'\n    environment: prod' "$CB60_WF"$'\n  u:\n    u
                   "$CB60_WF"$'\n      - run: gh workflow run deploy.yml' \
                   "$CB60_WF"$'\n      - run: gh -R o/r workflow run deploy.yml' \
                   "$CB60_WF"$'\n      - run: bash .github/workflows/deploy.sh' \
+                  "$CB60_WF"$'\n      - run: |\n          gh api repos/o/r/deployments -f ref=main -f environment=prod' \
                   "$CB60_WF"$'\n      - {environment: prod}' \
                   '{"name": "gate", "on": {"pull_request": {"branches": ["main"]}}, "jobs": {"t": {"runs-on": "ubuntu-latest", "environment": "prod", "steps": [{"run": "true"}]}}}' \
                   $'name: gate\non:\n  pull_request:\n    branches: [main]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          true\n        environment: prod' \
@@ -61184,9 +61185,16 @@ cb60_np=$(cb60_posts); cb60_nb=$(cb60_n blocked)
 cb60_act
 check "60b: paths 필터·run 본문·별칭의 워크플로 글자는 park 하지 않고 수락된다" \
   "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(cb60_posts) - cb60_np ))|$(( $(cb60_n blocked) - cb60_nb ))" "0|수락|1|0"
+# step `run` 본문의 heredoc 이 쓰는 JSON 의 environment 키 — 워크플로의 키가 아니라 셸 글자라 수락까지 간다.
+cb60_new "CI 재실행 — run 본문의 environment 줄"
+cb60_again "$CB60_WF"$'\n      - run: |\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF'
+cb60_np=$(cb60_posts); cb60_nb=$(cb60_n blocked)
+cb60_act
+check "60b: run 본문 heredoc 의 environment 줄은 park 하지 않고 수락된다" \
+  "$rc|$(sa_field "$(cb60_last 'CI 처분')" 상태)|$(( $(cb60_posts) - cb60_np ))|$(( $(cb60_n blocked) - cb60_nb ))" "0|수락|1|0"
 # 판독기 함수 — 기대가 1 인 픽스처는 바닥 grep 에도 깨끗해야 한다. 바닥이 맞는데 1 인 것은
-# 트리거 paths 항목, step `run` 본문의 `yq` 읽기 줄, 블록 스칼라 본문·flow 밖의 줄 전체 주석, 세 면제
-# 모양뿐이라 그것만 `cb60_x5e` 로 부른다.
+# 트리거 paths 항목, step `run` 본문의 `yq` 읽기 줄, 블록 스칼라 본문·flow 밖의 줄 전체 주석, step `run`
+# 본문의 environment 줄, 네 면제 모양뿐이라 그것만 `cb60_x5e` 로 부른다.
 cb60_x5at() {
   # cb60_x5at <기대 rc> <파일> <라벨> [e] — 파일 하나에 판독기 함수를 부른다. 넷째 인자 e 가
   # 없으면 기대 1 인 파일이 바닥 grep 에도 깨끗한지 함께 본다.
@@ -61224,7 +61232,7 @@ cb60_x5e 1 $'on:\n  pull_request:\n    paths:\n      - \'.github/workflows/gate.
 cb60_x5 1 $'jobs:\n  t:\n    steps:\n      - run: echo workflow running'
 cb60_x5 0 $'on:\n  pull_request:\n    paths:\n      - \'.github/workflows/**\''
 cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: cmd |\n          environment: prod'
-cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          environment: prod'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          environment: prod'
 check "60b: X5 판독기의 어휘 경계가 모양마다 답한다" "$cb60_x5fail" ""
 # 바닥 정규식 — master 의 X5 grep 과 바이트로 같다.
 check "60b: X5 바닥 정규식은 master 의 grep 문자열과 바이트로 같다" \
@@ -61331,6 +61339,69 @@ cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run:\n          |\n            # .g
 cb60_x5 0 $'on: push\n# .github/workflows/x.yml\njobs:\n  t:\n    steps:\n      - run: cmd |'
 cb60_x5 0 $'name: \'a\n  b\'\n# .github/workflows/x.yml\non: push\njobs: {}'
 check "60b: X5 는 블록 스칼라 본문과 flow 밖의 YAML 주석 줄을 바닥에서 면제한다" "$cb60_x5fail" ""
+# step `run` 블록 본문의 environment 줄 — 셸 글자라 heredoc·echo·셸 주석을 가리지 않고 풀린다. 본문의
+# 앵커를 부르는 별칭, 본문 밖의 키, 한 줄 `run:`, `with` 의 블록 본문, 워크플로 경로가 함께 있는 줄, 줄
+# 끝에서 열린 flow 가 있는 파일은 그대로 0 이다.
+cb60_x5fail=""
+cb60_l=$'jobs:\n  t:\n    steps:\n      - run: |\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF'
+cb60_x5e 1 "$cb60_l"
+cb60_x5cr 1 "$cb60_l" e
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: >-\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - name: x\n        run: |\n          echo "environment: dev"'
+cb60_x5e 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          # environment: dev\n          true'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: &a |\n          echo "environment: dev"\n      - uses: a/b@v1\n        with:\n          script: *a'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"\n    environment: prod'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"\n        environment: prod'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n        with:\n          script: |\n            echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n        with:\n          run: |\n            echo "environment: dev"'
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev" > .github/workflows/x.yml'
+cb60_x5 0 $'env: {a: 1,\n  b: 2}\njobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
+check "60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다" "$cb60_x5fail" ""
+# 배포 API 호출 — `/deployments` 와 `createDeployment` 는 environment 줄이 있든 없든, 읽기만 하든 맞고, 주석
+# 줄과 ` #` 꼬리는 호출이 아니라 맞지 않는다. 문자열 안의 ` #` 는 꼬리가 아니라서 그 뒤의 호출도 보인다 —
+# `=` 나 `(` 뒤에서 열린 문자열, 역슬래시가 든 문자열, 명령 치환 안에 겹친 문자열, 백틱 문자열이 그렇다.
+# 배포를 만들거나 워크플로를 시작하는 클라이언트 메서드와 `deployments_url` 도 호출이고, 맨
+# `workflow_dispatch` 는 이벤트 이름이다.
+cb60_x5fail=""
+for cb60_l in 'gh api repos/o/r/deployments -f ref=main -f environment=prod' \
+              $'curl -X POST "$API/repos/o/r/deployments" -d \'{"ref": "main", "environment": "prod"}\'' \
+              'gh api repos/o/r/deployments --jq ".[0].id"' \
+              'gh api repos/o/r/deployments/1/statuses -f state=success' \
+              $'gh api -X POST \\\n            repos/o/r/deployments -f ref=main' \
+              $'gh api graphql -f query=\'mutation { createDeployment(input: {environment: "prod"}) { clientMutationId } }\'' \
+              $'DESC="PR #$N"; curl -X POST "$API/repos/o/r/deployments" -d \'{"ref": "main", "environment": "prod"}\'' \
+              'gh api -f description="Deploy #12" repos/o/r/deployments -f environment=prod' \
+              'gh.log("PR #1"); gh.post("/repos/o/r/deployments")' \
+              'DESC="5\" #1"; gh api repos/o/r/deployments' \
+              '$d="C:\"; Log("PR #1"); Post("/repos/o/r/deployments")' \
+              $'ruby -roctokit -e \'Octokit::Client.new.create_deployment("o/r", "main", environment: "prod")\'' \
+              $'curl -d \'{"environment": "prod"}\' "${{ github.event.repository.deployments_url }}"' \
+              'client.Repositories.CreateDeployment(ctx, "o", "r", req)' \
+              'octokit.rest.actions.createWorkflowDispatch({environment: "prod"})' \
+              'octokit.rest.repos.createDispatchEvent({event_type: "x"})' \
+              'repo.get_workflow("d.yml").create_dispatch("main", {"environment": "prod"})' \
+              'repo.create_repository_dispatch("x", {"environment": "prod"})' \
+              'client.workflow_dispatch("o/r", "d.yml", "main")' \
+              'client.dispatch_event("o/r", "x")' \
+              $'X="$(gh pr create --title="PR #$N")"; gh api repos/o/r/deployments -d \'{"environment": "prod"}\'' \
+              'X="PR #1 $(gh api repos/o/r/deployments -f environment=prod)' \
+              'const d = `PR #${n}`; await octokit.rest.repos.createDeployment({environment: "prod"})' \
+              'client.workflow_dispatch "o/r", "d.yml", "main", inputs: {environment: "prod"}' \
+              'client.Repositories.Dispatch(ctx, "o", "r", opts)' \
+              'client.Repository.Deployment.Create("o", "r", d)'; do
+  cb60_x5 0 "$(printf 'jobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
+done
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            await github.rest.actions.createWorkflowDispatch({ref: "main"})'
+for cb60_l in 'echo ok # see /deployments' 'echo "$X" # see /deployments' 'X="a"; f("b") # create_deployment' \
+              '[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || exit 0' \
+              $'jq \'if .on.workflow_dispatch then 1 else 0 end\' x.json'; do
+  cb60_x5 1 "$(printf 'on:\n  workflow_dispatch:\njobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
+done
+cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: gh api repos/o/r/deployments -f ref=main -f environment=prod'
+cb60_x5 1 $'jobs:\n  t:\n    steps:\n      - run: |\n          # gh api repos/o/r/deployments\n          true'
+check "60b: X5 판독기는 배포 API 호출을 배포 자리로 읽는다" "$cb60_x5fail" ""
 # 키 노드 속성과 문서 표지 — 앵커·태그가 붙은 키도 그 이름으로 읽고, `---` 줄의 flow 문서도 읽는다.
 cb60_x5fail=""
 cb60_x5 0 $'jobs:\n  d:\n    &e environment: prod'
@@ -62931,6 +63002,8 @@ la61_again "$LA61_WF"$'\n      - uses: a/b@v1\n        with: {workflow: .github/
 la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 flow 값 워크플로 경로"
 la61_again "$LA61_WF"$'\n    # environment: prod'
 la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 주석 줄 환경 키"
+la61_again "$LA61_WF"$'\n      - run: |\n          gh api repos/o/r/deployments -f ref=main -f environment=prod'
+la61_park 라벨배포트리거 "gate.yml" "tip 워크플로의 배포 API 호출"
 la61_again
 cb60_tgt "배포트리거 식별자=branch:$SA_SEGBR"
 la61_park 라벨배포트리거 "branch:$SA_SEGBR" "식별자 branch"
@@ -62981,11 +63054,12 @@ la61_again "${LA61_WF/labeled]/labeled]$'\n'    branches: [x]}"
 la61_park 라벨배포트리거 "합친 결과 충돌 gate.yml" "합친 결과에서 워크플로가 충돌"
 check "60e: 부적격 라벨 행위는 POST 없이 그 칸으로 park 한다" "$la61_fail" ""
 # 배포 자리가 아닌 글자 — 트리거 필터의 블록 시퀀스 paths 항목이 이름 짓는 자기 워크플로 파일,
-# step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 잡 사이의 앵커·별칭은
-# 라벨배포트리거 로 park 하지 않는다. 앵커는 `jobs` 쪽에 둔다: `on` 블록 안의 앵커는 types
-# 판독기가 읽지 못함 으로 읽어 라벨새실행없음 으로 park 한다.
+# step 의 `run: |` 본문에서 옵션 없는 `yq` 가 읽는 워크플로 파일, 같은 본문의 heredoc 이 쓰는
+# JSON 의 environment 줄, 잡 사이의 앵커·별칭은 라벨배포트리거 로 park 하지 않는다. 앵커는
+# `jobs` 쪽에 둔다: `on` 블록 안의 앵커는 types 판독기가 읽지 못함 으로 읽어 라벨새실행없음 으로
+# park 한다.
 la61_new "라벨 인정 — 배포 자리가 아닌 글자"
-la61_again $'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\n    paths:\n      - \'.github/workflows/gate.yml\'\n      - \'a.txt\'\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env: &e\n      A: x\n    steps:\n      - run: |\n          yq \'.on\' .github/workflows/x.yml\n          true\n  u:\n    runs-on: ubuntu-latest\n    env: *e\n    steps:\n      - run: true'
+la61_again $'name: gate\non:\n  pull_request:\n    types: [opened, synchronize, labeled]\n    paths:\n      - \'.github/workflows/gate.yml\'\n      - \'a.txt\'\njobs:\n  t:\n    runs-on: ubuntu-latest\n    env: &e\n      A: x\n    steps:\n      - run: |\n          yq \'.on\' .github/workflows/x.yml\n          cat > cfg.json <<EOF\n          {\n            "environment": "dev",\n            "region": "x"\n          }\n          EOF\n          true\n  u:\n    runs-on: ubuntu-latest\n    env: *e\n    steps:\n      - run: true'
 la61_np=$(cb60_posts); la61_nb=$(cb60_n blocked)
 la61_act
 check "60e: paths 필터·run 본문·별칭의 워크플로 글자는 라벨 행위를 park 하지 않는다" \
