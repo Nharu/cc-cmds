@@ -18879,6 +18879,10 @@ check "15vp: 스테이지 없는 pin 은 등급 미상이다" \
   "$(vp15 "$VP15/m.md" - 'surface_of_argv0 "$1" pin "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "등급 미상"
 check "15vp: since-approval 은 다른 스테이지에서도 읽기다" \
   "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" since-approval "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc")" "읽기"
+for vp15_v in approval-standing answer-current; do
+  check "15vp: $vp15_v 는 다른 스테이지에서도 읽기다" \
+    "$(vp15 "$VP15/m.md" 'S2#1' 'surface_of_argv0 "$1" "$3" "$2"' "$CC_ORCH/visual-check.sh" "$vp15_doc" "$vp15_v")" "읽기"
+done
 # The per-screen helpers: the two that read are reads everywhere, and the move
 # of a document-level approval into per-screen lines writes the sidecar, so it
 # opens only for the publish stage on the run's own document.
@@ -20213,7 +20217,7 @@ rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
 # 15vq. The approved-screen reflection: one re-convergence per person's answer
-# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
+# --- section: 15vq | group: base | covers: act, plan, snapshot, halt-answer, gate_approval_reflection_entry, gate_approval_reflection_live, gate_approval_reflection_retry_ok, gate_approval_reflection_scope_of, gate_caller_is_visual_publish_stage, gate_stage_last_settled_row, gate_stage_row_segment, gate_stage_result_rows_of, gate_redeclare_after_reconverge, gate_replan_due_json, gate_halt_detail_scope, visual_approval_route_hint, visual_approval_verdict, gate_visual_approval_holds, visual_publish_redispatch_holds, gate_visual_redispatch_why, gate_visual_exception_attach_check, gate_visual_single_verdict, stale-screens, visual_publish_stale_screens, visual_screen_provenance, visual_approval_blocked_screen, visual_publish_standing_refusal, visual_publish_screen_refusals, gate_visual_halt_linked_close, gate_approval_reflection_screens, visual_publish_carried_record, visual_publish_answer_record, visual_record_has_name, visual_doc_approval_tail, visual_doc_line_provenance, gate_person_halt_refuse, gate_person_halts_of_key, gate_halt_answer_consumer, gate_halt_record_of_last_park, gate_carry_check, gate_answer_tracks, gate_answered_halts_json, gate_halt_answers_by_state, gate_open_answer_line_of, gate_key_deferred_answer, gate_key_imported_deferred_answer, gate_chain_halt_source, gate_chain_answer_outdated, gate_chain_halt_import, gate_ban_append_answer, gate_size_block_redispatch_row, gate_large_context_admit | anchors: 15vq: 옛 시안의 승인 답은 들이지 않고 건너뛴다, 15vq: 답한 뒤 바뀐 기록은 게이트가 들이지 않고 판정기는 모름이다,15vq: 뒤에 쓴 금지-후보 답은 큰 문맥 재파견 답을 가리지 않는다, 15vq: 뒤에 쓴 금지-후보 답은 크기 차단 뒤의 재파견을 가리지 않는다, 15vq: 같은 금지-후보 기록에 다시 쓴 답이 앞 답을 대신한다, 15vq: 이월한 답이 둘이어도 키의 이월 답 줄은 하나다, 15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들인다, 15vq: 반영이 스스로 멈춘 기록의 답은 금지-후보 답보다 앞에 나온다,15vq: 크기 보류 뒤에는 금지-후보 답만 열려 있다, 15vq: 크기 보류 뒤 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 이월한 금지-후보 답은 뒤의 크기 기록 답에 가리지 않고 다음 런이 들인다, 15vq: 들여온 금지-후보 답은 뒤의 크기 기록 답에 가리지 않는다, 15vq: 답 없는 금지-후보 동안 시각 발행 act 는 거부되고 행이 없다, 15vq: 금지-후보 를 뺀 보류 목록은 금지-후보 기록만 뺀다, 15vq: 금지-후보 와 다른 기록이 함께 있으면 반영 거절은 다른 기록만 든다, 15vq: 반영이 끝난 뒤에도 답 없는 금지-후보 기록은 답 대기 목록에 남는다, 15vq: 반영 행 뒤에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 반영 행 앞에 쓴 금지-후보 답의 시각 발행 운반이 통과한다, 15vq: 다른 원장에서도 금지-후보 기록의 마지막 정지는 반영 행을 건너뛴다, 15vq: 금지-후보 답은 운반한 시각 발행 행이 소비한다, 15vq: 시각-판정 답은 반영 행이 소비한다, 15vq: 디자인 시스템 거부가 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 디자인 시스템 거부 뒤 게이트의 재파견 거절은 그 기록과 답을 든다, 15vq: 디자인 시스템을 뒤에 승인하면 재파견 조건이 다시 선다, 15vq: 발행하지 않음 이 서 있으면 다음 배치로 재파견하지 않는다, 15vq: 발행 단계가 사본 이름으로 쓴 문서 수준 승인도 이월한 답의 반영을 연다, 15vq: 이월한 화면 승인도 다른 기록의 꼬리로는 반영을 열지 않는다, 15vq: 꼬리 없는 문서 수준 승인은 모든 화면을 다시 묻는다, 15vq: 서지 않는 문서 수준 승인은 답이 있으면 다음 배치로 재파견된다, 15vq: 앞선 런의 답으로 반영이 실패한 화면은 다시 묻고 꼬리 없는 반영 대기 화면은 묻지 않는다, 15vq: 이 런의 답이 승인한 반영 대기 화면은 다시 묻지 않는다, 15vq: 앞선 런의 반영 대기 화면은 다음 배치를 막지 않는다, 15vq: 앞선 런의 반영 대기 화면의 안내는 다시 묻는다고 말한다, 15vq: 다시 발행 뒤에는 앞서 거부한 화면의 거부가 선다,15vq: stale-screens 동사는 이 런의 답이 세운 화면을 빼고 한 줄에 하나씩 낸다, 15vq: 출처가 서지 않는 승인 화면이 있으면 다음 배치가 비어도 재파견 조건이 선다, 15vq: 이 런에서 거부한 화면의 승인 줄은 다시 물을 화면이 아니다, 15vq: 사이드카 전체의 판정이면 안내는 화면을 들지 않는다, 15vq: 뒤 배치가 다른 화면을 승인해도 앞 배치의 거부는 선다, 15vq: 배치가 남아 있으면 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 무효인 문서 수준 승인 줄이 남아 있어도 연동 닫기는 거부한 화면의 슬라이스 물음만 닫는다, 15vq: 디자인 시스템 승인은 앞서 거부한 화면의 거부를 거두지 않는다, 15vq: 사람의 답이 없으면 반영 재수렴은 거부된다, 15vq: 한 화면 답의 화면 요청 줄이 답 행의 화면 판정에 실린다,15vq: 후보 밖 줄의 예외 첨부는 거부된다, 15vq: 화면대로 고침 결정의 예외 첨부는 거부된다, 15vq: 후보 필드가 없는 기록의 예외 첨부는 거부된다, 15vq: 후보가 없음 인 기록의 예외 첨부는 거부된다, 15vq: 좌석 규칙으로 쓴 예외 첨부를 단 사람의 승인 답이 기록된다, 15vq: 승인 답 행에 예외 첨부와 그 다이제스트가 실린다,15vq: 최신 시각-판정 에 대한 사람 승인으로 쓰인 무효 승인은 재파견 조건이 선다, 15vq: 재파견 조건이 서면 정상 완료한 발행 단계를 다시 띄운다, 15vq: 재파견 거절은 서지 않은 조건을 든다, 15vq: 반영 대기 동안 승인 판정은 보류다, 15vq: 반영 대기 안내는 사람이 할 일이 없다고 말한다, 15vq: 발행 단계가 없는 런의 반영 대기 안내는 구현 승인을 다시 실행하라고 한다, 15vq: 꼬리 없는 반영 대기 안내는 발행 단계가 있어도 구현 승인을 다시 실행하라고 한다, 15vq: 범위가 다른 프롬프트는 거부된다, 15vq: 가장 마지막 시각-판정 기록이 아니면 거부된다, 15vq: 감사 단계에 살아 있는 시도가 있으면 거부된다, 15vq: 사람의 승인 답 하나로 반영 재수렴 plan 이 통과한다, 15vq: 반영 행이 세그먼트=- · 스테이지=S2P · 종류=reconverge 로 정상 완료다, 15vq: 같은 답의 두 번째 반영은 거부된다, 15vq: 마지막 반영 세션을 잇는 --resume 은 통과한다, 15vq: 다른 세션의 --resume 은 거부된다, 15vq: 반영 행은 재계획 후보가 아니다, 15vq: 반영 행 뒤에는 재선언하지 않는다, 15vq: 반영 시도가 살아 있는 동안 감사 파견은 거부된다, 15vq: 반영 시도가 살아 있는 동안 시각 발행 파견은 거부된다, 15vq: 반영 세션은 시각 발행 단계로 읽히지 않는다, 15vq: 시각 발행 정지의 재부착은 반영 행을 건너뛴다, 15vq: 반영 실패 동안 승인 판정은 보류다, 15vq: 반영 실패 안내는 반영 정지 기록을 든다, 15vq: 운반 답 갈래로 들인 반영의 실패 안내는 정지 기록에 답하라고 하지 않고 런이 끝난 뒤 다시 실행하라고 한다, 15vq: 반영 정지 기록의 좌석 답은 거부된다, 15vq: 결정 첨부 후 다시 반영 답으로 반영 plan 이 통과한다, 15vq: 비정상 종료 뒤 같은 답으로 한 번 더 들인다, 15vq: 세 번째 시도는 거부된다, 15vq: precondition-failed 정지는 한 번 더 들이는 종단이다, 15vq: 앞선 런에서 들인 승인 답이 반영을 연다, 15vq: 반영 범위 세 낱말을 범위로 읽는다, 15vq: 승인 뒤 금지-후보 답은 반영 범위를 가리지 않는다, 15vq: 읽을 수 없는 중단 기록의 답 행은 건너뛰지 않고 거절한다, 15vq: 반영이 끝나면 금지-후보 답 뒤에도 화면 슬라이스 승인 술어가 선다 ---
 #
 # A person's `승인` to the publish stage's `시각-판정` record leaves the
 # implementation approval with `**문서 반영**: 대기`, and the approval holds the
@@ -20805,6 +20809,57 @@ check "15vq: 이월한 답이 둘이면 다음 런의 첫 파견이 둘 다 들�
 check "15vq: 들인 두 사본은 저마다 출처 기록과 같다" \
   "$(cmp -s "$(dirname "$RD15VQ")/R15VQI/halt/S2P#chained-R15VQ.md" "$SREC15VQ" && printf 같음)/$(cmp -s "$(dirname "$RD15VQ")/R15VQI/halt/S2P#chained-R15VQ-2.md" "$BREC15VQ" && printf 같음)" "같음/같음"
 rm -rf "$(dirname "$RD15VQ")/R15VQI"
+# A screen verdict on an earlier design is not brought into the next run: the
+# sidecar's canvas is $vq15_url, and a record that names another canvas and
+# shows another screen bundle is passed over. A broken record of the canvas as
+# it stands is refused by the gate and unknown to `approval-standing`.
+vq15_url='https://claude.ai/artifact/VQhomeaaaaaaaaaaaaaa1'
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n\n### 화면 home\n**아티팩트**: %s\n' "$DOC15VQ" "$vq15_url" > "$SC15VQ"
+: > "$WORK/vq15.scan"
+vq15_sb=$(bash "$CC_ORCH/visual-check.sh" runtime-repin "$WT/$DOC15VQ" --scan "$WORK/vq15.scan" | sed -n 's/^화면 묶음 sha256=//p')
+check "15vq 픽스처: 지금 시안의 화면 묶음 값이 있다 (아래가 공허하지 않다)" "${#vq15_sb}" "64"
+mkdir -p "$WORK/vq15-cur"
+vq15_cur() {  # vq15_cur <url> <bundle> <선택지> — S2P#5.md on that canvas, its carried-over answer in $WORK/vq15-cur/R15VQ.md
+  local led="$WORK/vq15-cur/R15VQ.md"
+  printf '%s\n' '<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#5; run=R15VQ -->' \
+    '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정 — 화면 하나' '**분류**: gate-unanswerable' \
+    "**질문 문면**: 화면 home 의 캔버스 $1" '**선택지**:' \
+    '- `승인` — 이 화면으로 구현한다' '- `디자인 시스템 다시 열기` — 팔레트를 다시 정한다' \
+    '**선택지 리스크**: 픽스처' "**관측 상세**: 화면 묶음 sha256=$2 / 화면 수=1" \
+    '<!-- /cc-pipeline-halt v1 -->' > "$SREC15VQ"
+  { grep -vF "| 중단 기록=$SREC15VQ |" "$VQ15_BS"
+    printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s | 스킬=visual-publish-unattended | 답한 주체=사람 | 선택지=%s | 기록 다이제스트=%s | 근거=픽스처\n' \
+      "$SREC15VQ" "$3" "$(shasum -a 256 "$SREC15VQ" | cut -d' ' -f1)"
+  } > "$led"
+  vq15_def "$(vq15_aline "$led" "$SREC15VQ")" >> "$led"
+}
+vq15_src() { VQ_L="$WORK/vq15-cur/R15VQ.md" vq15 "$1"; }
+vq15_sn='gate_source_run_ledger() { printf "%s" "$LEDGER"; }; gate_carry_source_doc_same() { return 0; }
+  gate_chain_halt_source S2P visual-publish R15VQ; printf "%s/%s" "$?" "${GATE_CARRY_REC##*/}"'
+vq15_wn='gate_source_run_ledger() { printf "%s" "$LEDGER"; }; gate_carry_source_doc_same() { return 0; }
+  gate_chain_halt_source S2P visual-publish R15VQ 2>&1 | grep -c "지금 시안의 답이 아니어서"'
+vq15_old=$(printf 'old' | shasum -a 256 | cut -d' ' -f1)
+vq15_cur "$vq15_url" "$vq15_sb" 승인
+check "15vq: 지금 시안의 승인 답은 다음 런이 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+check "15vq: 지금 시안의 답에는 옛 시안 경고가 없다" "$(vq15_src "$vq15_wn")" "0"
+vq15_cur "${vq15_url%1}2" "$vq15_old" 승인
+vq15_two=$(shasum -a 256 "$WORK/vq15-cur/R15VQ.md")
+check "15vq: 옛 시안의 승인 답은 들이지 않고 건너뛴다" "$(vq15_src "$vq15_sn")" "1/"
+check "15vq: 옛 시안의 답을 건너뛰면 경고 한 줄을 낸다" "$(vq15_src "$vq15_wn")" "1"
+check "15vq: 옛 시안의 답을 건너뛰어도 앞 런 원장은 그대로다" "$(shasum -a 256 "$WORK/vq15-cur/R15VQ.md")" "$vq15_two"
+vq15_cur "${vq15_url%1}2" "$vq15_old" '디자인 시스템 다시 열기'
+check "15vq: 옛 시안 기록의 디자인 시스템 다시 열기 답은 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+vq15_cur "${vq15_url%1}2" - 승인
+check "15vq: 화면 묶음 값이 없는 기록의 답은 들인다" "$(vq15_src "$vq15_sn")" "0/S2P#5.md"
+vq15_stand() {
+  bash "$CC_ORCH/visual-check.sh" approval-standing "$WT/$DOC15VQ" --run-dir "$RD15VQ" \
+    --ledger "$WORK/vq15-cur/R15VQ.md" --manifest "$WORK/plan-R15VQ.md" 2>/dev/null | sed -n 1p
+}
+vq15_cur "$vq15_url" "$vq15_sb" 승인
+check "15vq: 게이트가 들이는 기록의 승인을 판정기도 이월 승인으로 읽는다" "$(vq15_stand)" "판정 이월 승인"
+printf '답한 뒤 붙은 줄\n' >> "$SREC15VQ"
+check "15vq: 답한 뒤 바뀐 기록은 게이트가 들이지 않고 판정기는 모름이다" "$(vq15_src "$vq15_sn")|$(vq15_stand)" "2/|판정 모름"
+rm -rf "$WORK/vq15-cur" "$WORK/vq15.scan"
 rm -rf "$WORK/vq15-bs" "$WORK/vq15-sb" "$WORK/vq15-hd" "$WORK/vq15-im"
 rm -f "$SREC15VQ"
 # The reflection finished: with the document's line written, the screen-slice
@@ -64901,7 +64956,7 @@ check "95: 둘 다 마감 PARK 면 이월 행 하나와 exit 16 이다" \
   "$(lsr93_row t12 "$lsr93_PD" "$lsr93_PD")" "16|PARK|first||-||resume,first|1|0|1|-"
 lsr93_t12=$( { grep '^- `blocked` ' "$lsr_root/t12/ledger.md" || true; } )
 case "$lsr93_t12" in
-  *"| 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄="[0-9]*" | 스테이지=S9 | 근거=계보=B:S9#2 | 관측=묶인 판정: PARK deadline "*"새 판정: PARK deadline ready_at "*"| 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다"*)
+  *"| 사유=중단 답 이월 — 마감 안에 자리 없음 | 중단 답 줄="[0-9]*" | 스테이지=S9 | 근거=계보=B:S9#2 | 관측=묶인 판정: PARK deadline "*"새 판정: PARK deadline ready_at "*"| 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다"*)
     ok "95: 이월 행이 답 줄·계보·두 판정을 싣는다" ;;
   *) bad "95 이월 행" "$lsr93_t12" ;;
 esac
@@ -65447,7 +65502,7 @@ check "95: TN1 긴 계정의 묶인 대기와 새 마감 PARK 면 이월 행 하
   "$(lsr93_row t12l "$lsr93_BWL" "$lsr93_PD")" "16|PARK|first||-||resume,first|1|0|1|-"
 lsr93_t12l=$( { grep -F '| 사유=중단 답 이월 — ' "$lsr_root/t12l/ledger.md" || true; } )
 case "$lsr93_t12l" in
-  *"| 관측=묶인 판정: WAIT resume-bound-exhausted ("*") · 새 판정: PARK deadline ready_at "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z" | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 | "*)
+  *"| 관측=묶인 판정: WAIT resume-bound-exhausted ("*") · 새 판정: PARK deadline ready_at "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z" | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다 | "*)
     ok "95: TN1 긴 계정 id 의 조합에서도 이월 행의 관측과 재개 명령이 잘리지 않는다" ;;
   *) bad "95 TN1 이월 행 잘림" "$lsr93_t12l" ;;
 esac
@@ -65511,7 +65566,7 @@ check "95: TN5 진전 축 없는 런의 마감 뒤 운반 act 는 exit 16 이다
 check "95: TN5 그 act 는 이월 행 하나와 마감 종료 행을 남기고, 종료 행이 먼저이며 라우터도 시동도 부르지 않는다" \
   "$(lsr93_tn5 "$lsr93_l")" "1|1|앞|0|-|-"
 case "$( { grep -F '| 사유=중단 답 이월 — ' "$lsr93_l" || true; } )" in
-  *"| 중단 답 줄=$lsr93_ln | "*"| 스테이지=S3 | "*"| 관측=마감 경과 | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다"*)
+  *"| 중단 답 줄=$lsr93_ln | "*"| 스테이지=S3 | "*"| 관측=마감 경과 | 재개 명령=다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다"*)
     ok "95: TN5 그 이월 행이 답 줄과 관측 마감 경과 를 싣는다" ;;
   *) bad "95 TN5 이월 행" "$(grep -F '| 사유=중단 답 이월 — ' "$lsr93_l"; cat "$lsr_root/tn5p/act.err")" ;;
 esac
@@ -67587,7 +67642,7 @@ graded_as '읽기'         '79v:visual-config.sh snapshot 은 읽기다'        
 for w79v in account models bans seed append; do
   graded_as '등급 미상'  "79v:visual-config.sh $w79v 는 등급 미상이다"        -- "$CC_ORCH/visual-config.sh" "$w79v"
 done
-for w79v in scan size approval bundle binding system reuse since-approval; do
+for w79v in scan size approval bundle binding system reuse since-approval approval-standing answer-current; do
   graded_as '읽기'       "79v:visual-check.sh $w79v 은 읽기다"                -- "$CC_ORCH/visual-check.sh" "$w79v" docs/x.md
 done
 graded_as '읽기'         '79v:visual-check.sh scan-new 는 읽기다'             -- "$CC_ORCH/visual-check.sh" scan-new /tmp/x/base.scan /tmp/x/cand.scan /tmp/x/base /tmp/x/cand

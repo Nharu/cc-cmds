@@ -8570,7 +8570,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|screen-states|next-batch) printf '읽기' ;;
+        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|approval-standing|answer-current|screen-states|next-batch) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -17757,6 +17757,23 @@ gate_chain_source_key() {
   [ -z "$k" ] || printf '%s\n' "$k"
 }
 
+gate_chain_answer_outdated() {
+  # gate_chain_answer_outdated <row kind> <earlier record> <선택지> — whether the
+  # answer is a screen verdict on canvases that are no longer the document's:
+  # the visual publish step's `시각-판정` record, answered with an option that
+  # judges or revises screens, whose canvas URLs and screen bundle both differ
+  # from the sidecar's now (`visual-check.sh answer-current` exits 1). Such an
+  # answer would approve, refuse or revise a design the person never saw. An
+  # answer that cannot be told apart is not outdated, and neither is
+  # `디자인 시스템 다시 열기`, which judges no screen. Writes nothing.
+  local rc=0
+  [ "$1" = "visual-publish" ] || return 1
+  case "$3" in 승인|'수정 요청'|거부|'화면별 판정'|'옛 코멘트 없이 수정') ;; *) return 1 ;; esac
+  halt_step_has_prefix "$2" '시각-판정' || return 1
+  bash "$GATE_DIR/visual-check.sh" answer-current "${DOC:-}" --record "$2" >/dev/null 2>&1 </dev/null || rc=$?
+  [ "$rc" = "1" ]
+}
+
 gate_chain_halt_source() {
   # gate_chain_halt_source <key> <row kind> <earlier run id> — whether the
   # earlier run of a re-kickoff left an answer to a halt of the run-scope step
@@ -17771,9 +17788,10 @@ gate_chain_halt_source() {
   # left where it is, as before: the re-kickoff notice lists it and a person
   # answers it again if it is still the question. An answer some ledger in this
   # directory already brought in — this run's, or another follow-up's — is not
-  # brought in twice. The key's two last answers (`gate_answer_tracks`) are both
-  # asked, and the first that qualifies is the one named here; the import asks
-  # again for the other.
+  # brought in twice. A screen verdict on an earlier design is passed over with
+  # a warning (`gate_chain_answer_outdated`), and the step asks again. The
+  # key's two last answers (`gate_answer_tracks`) are both asked, and the first
+  # that qualifies is the one named here; the import asks again for the other.
   local key="$1" rk="$2" src="$3" skey sledger sdir row='' ln rec n r
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
@@ -17789,6 +17807,10 @@ gate_chain_halt_source() {
     rec=$(gate_row_field "$r" '중단 기록')
     [ -n "$rec" ] || continue
     if gate_carry_already_imported "$rec"; then continue; fi
+    if gate_chain_answer_outdated "$rk" "$rec" "$(gate_row_field "$r" '선택지')"; then
+      warn "앞 런의 화면 판정 답을 들이지 않습니다 — 지금 시안의 답이 아니어서 새 시안을 발행한 뒤 다시 묻습니다: $rec"
+      continue
+    fi
     row=$r; ln=$n
     break
   done
@@ -33106,7 +33128,7 @@ gate_carry_defer_row() {
   # that stands in for a refused cone never carries them.
   local alias="$1" rowseg="$2" key="$3" lin="$4" ln="$5" obs="$6" rc=0
   local why='중단 답 이월 — 마감 안에 자리 없음'
-  local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다'
+  local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다'
   local mark=()
   [ $# -le 6 ] || mark=("${@:7}")
   gate_record_cone "$alias" "스코프=cone" "원인=막힘" "사유=$why" "중단 답 줄=$ln" \
