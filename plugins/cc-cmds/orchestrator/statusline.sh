@@ -17,7 +17,13 @@
 # source. The resolution still uses `$BASH_SOURCE` rather than `$0`, which costs
 # nothing and names this file under either seam.
 #
-# NOTHING HERE WRITES. Every run predicate comes from `liveness.sh`, which
+# DRAWING WRITES NOTHING. No state the line is drawn from is written here. The
+# one thing this file writes is the turn to start the observer: when 30 seconds
+# have passed since the last one, a background shell takes it through
+# `observer-turn.sh`, which touches `ensure.at` and its claim file in the
+# observer's own directory and nothing else.
+#
+# Every run predicate comes from `liveness.sh`, which
 # exists so that this file, the watcher and the gate answer "is this run still
 # going?" with one implementation instead of three that drift. The one verdict
 # that does not is the borrow segment's: it is a jq-free mirror of
@@ -1026,7 +1032,7 @@ idx="$CC_SL_STATE/session/$sid"
 # passed `CC_SL_STALL` but not `CC_SL_ABANDON`, then finished, then gone quiet
 # past `CC_SL_ABANDON`. Recency is the tie-break INSIDE a rank and never
 # across two. Entries whose directory is gone are skipped HERE rather than
-# pruned, because this file writes nothing by contract; the pruning belongs to
+# pruned, because drawing writes nothing by contract; the pruning belongs to
 # the gate, which does it on a sparse cycle beside the reclamation that removed
 # those directories in the first place.
 #
@@ -1258,7 +1264,7 @@ fi
 sl_split_lines() {
   # sl_split_lines <text> — sl_lines holds its non-empty lines. Word splitting
   # on newlines with globbing off, not a here-document: bash 3.2 backs a
-  # here-document with a temporary file, and this script writes nothing.
+  # here-document with a temporary file, and drawing writes nothing.
   local IFS=$'\n' x
   sl_lines=()
   set -f
@@ -1695,15 +1701,18 @@ fi
 # seconds old). Then ` · 관측기 낡음` takes an empty watcher slot.
 #
 # `ensure` is started on the first three conditions, at most every 30 seconds
-# by the epoch `ensure.at` holds, detached and with every stream closed, so
-# nothing it does reaches this line, and it carries this session's
-# registration. A dormant run starts nothing. With the switch off neither
-# happens, and this path's output and processes are what they were without an
-# observer.
+# across every session on the machine, and it carries this session's
+# registration. The epoch in `ensure.at` is only looked at here; when it is 30
+# seconds old, one background shell takes the turn with `cc_observer_turn` and
+# becomes `ensure` only if it got it. It is detached with every stream closed,
+# so neither the turn nor the start delays this line or reaches it. Without
+# `observer-turn.sh` nothing is started. A dormant run starts nothing. With the
+# switch off neither happens, and this path's output and processes are what
+# they were without an observer.
 #
 # A CALL FROM THE PANE (`CC_SL_PANE_FIELDS`) DOES NEITHER. The pane registers
 # its own session and starts `ensure` itself once it has drawn; a start from
-# here would stamp `ensure.at` first and hold the pane's registration back for
+# here would take the turn first and hold the pane's registration back for
 # 30 seconds. Its field row carries no mark either: the pane draws its own rows.
 # When the pane is computing its own facts block (`CC_PANE_FACTS_OUT=1`), the
 # field row is followed by `cc-sl-expires <epoch>`, so the pane's block expires
@@ -1732,13 +1741,12 @@ if [ "$sl_obs_on" != 0 ] && [ -f "$CC_SL_DIR/observer.py" ]; then
       sl_json_str_into transcript_path sl_tp
       sl_self=${BASH_SOURCE[0]}
       case "$sl_self" in /*) ;; *) sl_self="$CC_SL_DIR/statusline.sh" ;; esac
-      if [ "$sl_obs_on" = 1 ]; then
-        python3 "$CC_SL_DIR/observer.py" ensure --sl-session "$sl_sid" --sl-script "$sl_self" \
-          --sl-transcript "$sl_tp" </dev/null >/dev/null 2>&1 &
-      else
-        PATH="/usr/bin:$PATH" python3 "$CC_SL_DIR/observer.py" ensure --sl-session "$sl_sid" \
-          --sl-script "$sl_self" --sl-transcript "$sl_tp" </dev/null >/dev/null 2>&1 &
-      fi
+      # shellcheck source=./observer-turn.sh
+      { . "$CC_SL_DIR/observer-turn.sh" && cc_observer_turn "$sl_od" || exit 0
+        [ "$sl_obs_on" = 1 ] || export PATH="/usr/bin:$PATH"
+        exec python3 "$CC_SL_DIR/observer.py" ensure --sl-session "$sl_sid" \
+          --sl-script "$sl_self" --sl-transcript "$sl_tp"
+      } </dev/null >/dev/null 2>&1 &
     fi
     if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
       sl_p=""; sl_hbe=""

@@ -49,11 +49,14 @@
 # from `CC_CMDS_AUTOPILOT_TZ` (KST by default), and the event heading names
 # it; without that sibling they stay UTC and the heading says `UTC`.
 #
-# TOTAL, AND NOTHING HERE WRITES. Every path exits 0 with a valid head row — a
+# TOTAL, AND DRAWING WRITES NOTHING. Every path exits 0 with a valid head row — a
 # missing sibling, an unreadable run directory, a missing `ledger-path` and a
 # PATH without `jq` included; nothing here calls `jq`. `set -e` is absent for
-# the same reason it is absent from `statusline.sh`. No file or directory is
-# created.
+# the same reason it is absent from `statusline.sh`. No state the pane is drawn
+# from is written. The one thing this file writes is the turn to start the
+# observer: when 30 seconds have passed since the last one, a background shell
+# takes it through `observer-turn.sh`, which touches `ensure.at` and its claim
+# file in the observer's own directory and nothing else.
 #
 # `--glyphs` prints the glyph table, one `<glyph><TAB><class>` per line, and
 # nothing else. It is the read-only path the suite uses to hold this table
@@ -1305,11 +1308,14 @@ pane_reduce_print
 #
 # A pane showing a run in flight registers its session with the observer, so
 # that its next draws take the fast path: `ensure` with this session, this
-# script and the index, detached with every stream closed, at most every 30
-# seconds by the epoch `ensure.at` holds. Only with the switch on
-# (`CC_CMDS_OBSERVER` is not `off` and `CI` is empty) and python3 present; a
-# finished run starts nothing. The status line the pane called starts nothing
-# itself, so this is the one start a pane draw makes.
+# script and the index, at most every 30 seconds across every session on the
+# machine, the status lines included. The epoch in `ensure.at` is only looked
+# at here; when it is 30 seconds old, one background shell, detached with every
+# stream closed, takes the turn with `cc_observer_turn` and becomes `ensure`
+# only if it got it. Without `observer-turn.sh` nothing is started. Only with
+# the switch on (`CC_CMDS_OBSERVER` is not `off` and `CI` is empty) and python3
+# present; a finished run starts nothing. The status line the pane called starts
+# nothing itself, so this is the one start a pane draw makes.
 if [ "$kind" = live ] && [ "${CC_CMDS_OBSERVER:-}" != off ] && [ -z "${CI:-}" ] \
    && [ -n "$PANE_DIR" ] && [ -f "$PANE_DIR/observer.py" ]; then
   pane_py=0
@@ -1326,13 +1332,12 @@ if [ "$kind" = live ] && [ "${CC_CMDS_OBSERVER:-}" != off ] && [ -z "${CI:-}" ] 
     if [ $((pane_now - pane_at)) -ge 30 ] || [ "$pane_at" -gt "$pane_now" ]; then
       pane_self=${BASH_SOURCE[0]}
       case "$pane_self" in /*) ;; *) pane_self="$PANE_DIR/run-pane.sh" ;; esac
-      if [ "$pane_py" = 1 ]; then
-        python3 "$PANE_DIR/observer.py" ensure --pane-session "$sid" --pane-script "$pane_self" \
-          --pane-index "$idx" </dev/null >/dev/null 2>&1 &
-      else
-        PATH="/usr/bin:$PATH" python3 "$PANE_DIR/observer.py" ensure --pane-session "$sid" \
-          --pane-script "$pane_self" --pane-index "$idx" </dev/null >/dev/null 2>&1 &
-      fi
+      # shellcheck source=./observer-turn.sh
+      { . "$PANE_DIR/observer-turn.sh" && cc_observer_turn "$PANE_STATE/observer" || exit 0
+        [ "$pane_py" = 1 ] || export PATH="/usr/bin:$PATH"
+        exec python3 "$PANE_DIR/observer.py" ensure --pane-session "$sid" \
+          --pane-script "$pane_self" --pane-index "$idx"
+      } </dev/null >/dev/null 2>&1 &
     fi
   fi
 fi
