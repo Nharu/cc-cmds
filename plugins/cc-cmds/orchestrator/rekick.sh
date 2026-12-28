@@ -869,10 +869,11 @@ EOF
 #                                     `blocked` row is a dependency park
 #   cone-dep-park <seg>               <predecessor keys, space-joined> | 아님 |
 #                                     미상 — `gate_segment_cone_dep_park_unmet`:
-#                                     the keys when the segment's park stands
-#                                     only on a router run's cone rows for
-#                                     parked predecessors; 미상 when the gate
-#                                     could not tell
+#                                     the keys when the segment's own cone row
+#                                     of a router run names the predecessors it
+#                                     waits on in `미완 선행`; 미상 when the gate
+#                                     could not tell, a segment only a
+#                                     predecessor's cone holds included
 #   target-of <seg>                  <target alias> | 미상 —
 #                                     `gate_segment_target_alias`
 #   settle-answers                    per clause whose last `종료 절` row is
@@ -3270,7 +3271,8 @@ rk_continue_settle_records() {
 # predecessor's cone may hold a segment whose park has nothing to do with it.
 # The cone reading itself gives `아님` for the other halt answers that park a
 # segment (`보류`, `파킹`, `런 밖에서 처리`, a `외부-보류` route) and for an
-# act-scope `blocked` row that names the segment.
+# act-scope `blocked` row that names the segment, and `미상` for a segment only
+# a predecessor's cone holds, with no cone row of its own.
 rk_dep_preds() {
   local v
   v=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1")
@@ -3301,9 +3303,8 @@ rk_dep_preds() {
 # predecessors', which are parked segments counted themselves. A park a
 # person's answer may have caused is never one. A dependency
 # park is the driver's (`dep-park`), or a router run's (`cone-dep-park`): the
-# segment is a member of a parked predecessor's cone and reaches it through
-# its `선행`/`머지 순서`, or its own cone names that predecessor in
-# `미완 선행`. With no
+# segment's own cone names the parked predecessor in `미완 선행`. One a
+# predecessor's cone holds without such a row is `미상`. With no
 # parked segment, the causes are the evidence-request records of the clauses
 # a person last answered `불가능으로 정산하고 이어 가기`; with one, those
 # records are not causes. Nothing printed means the ledger shows no cause, and

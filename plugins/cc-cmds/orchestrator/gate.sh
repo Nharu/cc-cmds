@@ -42014,8 +42014,10 @@ gate_record_cone() {
   # The router writes it on a cone it anchors on a segment that waits on a
   # parked `선행` or `머지 순서` predecessor and has no cause of its own, and the
   # rekick seat's `gate_segment_cone_dep_park_unmet` reads such a row as a
-  # dependency park on those predecessors instead of a cause of its own. So the
-  # claim is checked here rather than taken on trust: the anchor is a segment,
+  # dependency park on those predecessors instead of a cause of its own. It is
+  # the only row that says so: a segment a predecessor's cone merely holds is
+  # asked of a person. So the claim is checked here rather than taken on trust:
+  # the anchor is a segment,
   # and every token is one of its `선행 ∪ 머지 순서` whose last `segment` row is
   # `park`. A value with no token is refused too, since the reader takes it as
   # absent. The other cone callers inside the gate never pass the field.
@@ -52399,8 +52401,9 @@ gate_segment_cone_dep_park_unmet() {
   # gate_segment_cone_dep_park_unmet <segment> — the router run's dependency
   # park. Print the predecessors the segment waits on, space-separated in
   # ledger order, and return 0 when its current park stands only on them;
-  # return 1 when it does not, and 2 when the rows contradict the segment's
-  # declared dependencies. Reads `$LEDGER` and writes nothing.
+  # return 1 when it does not, and 2 when the rows cannot tell: they contradict
+  # the segment's declared dependencies, or no row says why the segment parked.
+  # Reads `$LEDGER` and writes nothing.
   #
   # A ROUTER'S CONE ROW CARRIES THE ALIAS IN `대상`, so
   # `gate_segment_dep_park_unmet` never sees it. The rows read here are the
@@ -52422,14 +52425,16 @@ gate_segment_cone_dep_park_unmet() {
   #   3. cone rows anchored on the segment count only when every one of them
   #      names a non-empty `미완 선행` (which `gate_record_cone` checked); the
   #      union of those values is the candidate set, otherwise → 1;
-  #   4. with no cone of its own, the anchors of other `막힘`/`거절 소진` cone
-  #      rows whose `의존 세그먼트` names the segment are the candidates, and
-  #      none → 1;
-  #   5. every candidate has to be reached from the segment by following
-  #      `gate_chain_deps_of` repeatedly. An own-cone candidate outside that set
-  #      → 2; another cone's anchor outside it → 1, because a cone also takes
-  #      members by ancestry, defect identity or a run-scope step, and a member
-  #      held for those reasons is not released with its anchor's cause.
+  #   4. every own-cone candidate has to be reached from the segment by
+  #      following `gate_chain_deps_of` repeatedly: all of them → 0, one outside
+  #      that set → 2;
+  #   5. with no cone of its own the answer is never 0. The anchors of other
+  #      `막힘`/`거절 소진` cone rows whose `의존 세그먼트` names the segment are
+  #      looked at: none, or one the segment does not reach → 1, because a cone
+  #      also takes members by ancestry, defect identity or a run-scope step;
+  #      all reached → 2. Being held by a predecessor's cone does not say why
+  #      the segment itself parked — a cause of its own that left no row reads
+  #      the same — so a person is asked.
   # The free sentences (`사유`, `근거`) are never read.
   local s="${1:-}" lines line v toks t own=0 cands=" " ocands=" " reach=" " seen q nxt d rec lab
   [ -n "$s" ] || return 1
@@ -52517,6 +52522,7 @@ EOF
       *) if [ "$own" = "1" ]; then return 2; else return 1; fi ;;
     esac
   done
+  [ "$own" = "1" ] || return 2
   v=${cands# }
   printf '%s' "${v% }"
 }

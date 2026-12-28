@@ -992,7 +992,7 @@ check "12e: 의존 park 의 선행이 park 가 아니면 원인해소 세그먼�
 # 14C–14G — a router run's dependency park. The router's cone act writes its
 # row through `gate_record_cone`, which this helper calls in the gate sourced
 # for its definitions, on the source run's files; the row names the target
-# alias in `대상`, so only the new cone reading can tell the park.
+# alias in `대상`, so only the cone reading can tell the park.
 # cr_cone <label> <anchor> [field…] — one cone row, asserted to be the only
 # row the call added and to carry the router's shape. The chain variable is
 # moved onto the gate's row so later fixture rows link to it.
@@ -1027,13 +1027,14 @@ cr_seg() {
 # cr_pred <run> — the run with A parked on a record whose cause has cleared.
 cr_pred() { cr_src "$1"; cr_rec 'A#1.md' "$CR_CMD" "$CR_BR"; cr_park A 'A#1.md'; }
 
-# 14C — A's cone names its merge-order successor B, parked with it.
+# 14C — A's cone names its merge-order successor B, and no row says why B
+# parked: a cause of B's own that left no row reads the same, so it is asked.
 CR14C=20261101-ae000314
 cr_pred "$CR14C"; cr_seg B 구현 A; cr_cone 14C A; cr_seg B park A; cr_end
 out=$(cjdg "$CR14C")
-check "12e: 라우터 cone 의 머지 순서 후속은 선행의 원인 기록 하나로 판정되고 B 몫의 대기가 없다" \
-  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')/$(fired "$out")" "허용/0/1/1/"
-[ "$(col "$out" 판정)" = "허용" ] || { printf '%s\n' "$out"; tail -2 "$WORK/rk.err"; } >&2
+check "12e: 선행의 cone 에 담겼을 뿐 자기 cone 이 없는 후속은 의존 park 인지 판별하지 못했다는 대기다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(cwait "$out" '원인해소 세그먼트 B')/$(fact "$out" '원인 해소')" \
+  "대기/1/세그먼트 \`B\` 가 의존 park 인지 판별하지 못했습니다 — 원인이 풀렸는지 확인해 주세요/1/2"
 # 14D — B also anchors a cone of its own that names no `미완 선행`.
 CR14D=20261101-ae000414
 cr_pred "$CR14D"; cr_seg B 구현 A; cr_cone 14D A; cr_cone 14D-자기 B; cr_seg B park A; cr_end
@@ -1050,9 +1051,9 @@ check "12e: 그 cone 행에 미완 선행 이 그대로 남는다" \
   "$(cr_has "$(grep '^- `blocked` ' "$FX_LEDGER" | tail -n 1)" '미완 선행=A')" "예"
 # 14F — A ran again after B parked.
 CR14F=20261101-ae000614
-cr_pred "$CR14F"; cr_seg B 구현 A; cr_cone 14F A; cr_seg B park A; fx_segment A 구현; cr_end
+cr_pred "$CR14F"; cr_seg B 구현 A; cr_cone 14F B '미완 선행=A'; cr_seg B park A; fx_segment A 구현; cr_end
 out=$(cjdg "$CR14F")
-check "12e: 라우터 cone 의 선행이 park 에서 풀려 진행했으면 원인해소 세그먼트 대기다" \
+check "12e: 자기 cone 이 적은 선행이 park 에서 풀려 진행했으면 원인해소 세그먼트 대기다" \
   "$(col "$out" 판정)/$(col "$out" 대기 3)" "대기/원인해소 세그먼트 B"
 # 14G — the router declared B in A's cone, but B's `선행`/`머지 순서` does not reach A.
 CR14G=20261101-ae000714
@@ -1103,7 +1104,7 @@ cr_bwait "행위 승인이 거부된 뒤 park 된 후속도 원인해소 세그�
 # an adopted recommendation.
 CR14H6=20261101-ae001314
 cr_pred "$CR14H6"; cr_seg B 구현 A; cr_ask ap-h6; cr_ans ap-h6 거부; cr_seg B park A; cr_spend ap-h6 '거절 소비'
-cr_act ap-h9; cr_ans ap-h9 거부; cr_seg B 구현 A; cr_ask ap-h7; cr_ans ap-h7 승인; cr_spend ap-h7 채택; cr_cone 14H-옛거부 A; cr_seg B park A; cr_end
+cr_act ap-h9; cr_ans ap-h9 거부; cr_seg B 구현 A; cr_ask ap-h7; cr_ans ap-h7 승인; cr_spend ap-h7 채택; cr_cone 14H-옛거부 B '미완 선행=A'; cr_seg B park A; cr_end
 out=$(cjdg "$CR14H6")
 check "12e: 다시 진행하기 전의 거부와 채택된 답은 의존 park 를 막지 않는다" \
   "$(col "$out" 판정)/$(cnt "$out" 대기)/$(fact "$out" '원인 해소')" "허용/0/1/1"
@@ -1125,13 +1126,13 @@ CR14I=20261101-ae001514
 cr_pred "$CR14I"; cr_seg B 구현 A; cr_route B; cr_cone 14I A; cr_seg B park A; cr_end
 cr_bwait "라우터 판정 행이 지목한 후속은 선행의 cone 이 담고 있어도 원인해소 세그먼트 대기다" "$CR14I"
 CR14I2=20261101-ae001614
-cr_pred "$CR14I2"; cr_seg B 구현 A; cr_route B; cr_seg B 구현 A; cr_cone 14I-지난구간 A; cr_seg B park A; cr_end
+cr_pred "$CR14I2"; cr_seg B 구현 A; cr_route B; cr_seg B 구현 A; cr_cone 14I-지난구간 B '미완 선행=A'; cr_seg B park A; cr_end
 cr_deponly "다시 진행하기 전의 라우터 판정 행은 의존 park 를 막지 않는다" "$CR14I2"
 CR14I3=20261101-ae001714
-cr_pred "$CR14I3"; cr_seg B 구현 A; cr_route A; cr_cone 14I-다른세그먼트 A; cr_seg B park A; cr_end
+cr_pred "$CR14I3"; cr_seg B 구현 A; cr_route A; cr_cone 14I-다른세그먼트 B '미완 선행=A'; cr_seg B park A; cr_end
 cr_deponly "다른 세그먼트를 지목한 라우터 판정 행은 의존 park 를 막지 않는다" "$CR14I3"
 CR14I4=20261101-ae001814
-cr_pred "$CR14I4"; cr_seg B 구현 A; cr_route B 해소; cr_cone 14I-해소 A; cr_seg B park A; cr_end
+cr_pred "$CR14I4"; cr_seg B 구현 A; cr_route B 해소; cr_cone 14I-해소 B '미완 선행=A'; cr_seg B park A; cr_end
 cr_deponly "원인=해소 인 행은 의존 park 를 막지 않는다" "$CR14I4"
 
 # 14J — a halt answer other than `세그먼트 park` that is carried out by parking
@@ -1168,11 +1169,30 @@ cr_bwait "park 행 뒤에 선 보류 답도 후속의 제 원인이다" "$CR14J6
 # An answer no park carries out leaves the dependency park alone, and so does a
 # park answer from before the segment ran again.
 CR14J7=20261101-ae002514
-cr_pred "$CR14J7"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 재시도; cr_cone 14J-재시도 A; cr_seg B park A; cr_end
+cr_pred "$CR14J7"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 재시도; cr_cone 14J-재시도 B '미완 선행=A'; cr_seg B park A; cr_end
 cr_deponly "park 가 아닌 재시도 답은 의존 park 를 막지 않는다" "$CR14J7"
 CR14J8=20261101-ae002614
-cr_pred "$CR14J8"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 보류; cr_seg B park A; cr_seg B 구현 A; cr_cone 14J-지난구간 A; cr_seg B park A; cr_end
+cr_pred "$CR14J8"; cr_seg B 구현 A; cr_step 'Step 3 강제 표면 좌석 적용 — 픽스처'; cr_bans 보류; cr_seg B park A; cr_seg B 구현 A; cr_cone 14J-지난구간 B '미완 선행=A'; cr_seg B park A; cr_end
 cr_deponly "다시 진행하기 전의 보류 답은 의존 park 를 막지 않는다" "$CR14J8"
+
+# 14K — the shapes the router leaves when a parked predecessor holds a merge.
+# No cone names B at all: its park is asked as one with no answer.
+CR14K=20261101-ae002714
+cr_pred "$CR14K"; cr_seg B 구현 A; cr_seg B park A; cr_end
+cr_bwait "어느 cone 에도 담기지 않은 후속은 원인해소 세그먼트 대기다" "$CR14K"
+# A's cone row precedes B's own park stretch; B's own row still tells the park.
+CR14K2=20261101-ae002814
+cr_pred "$CR14K2"; cr_cone 14K-앞선선행 A; cr_seg B 구현 A; cr_seg B park A; cr_cone 14K-자기 B '미완 선행=A'; cr_end
+cr_deponly "선행의 cone 이 후속의 park 구간보다 앞서도 자기 cone 이 있으면 의존 park 다" "$CR14K2"
+# The park row stands first and B's own cone row after it, beside A's cone.
+CR14K3=20261101-ae002914
+cr_pred "$CR14K3"; cr_seg B 구현 A; cr_cone 14K-선행 A; cr_seg B park A; cr_cone 14K-뒤 B '미완 선행=A'; cr_end
+cr_deponly "park 행 뒤에 쓴 자기 cone 도 의존 park 로 읽는다" "$CR14K3"
+# A chain A ← B ← C, written from the predecessor's side.
+CR14K4=20261101-ae003014
+cr_pred "$CR14K4"; cr_seg B 구현 A; cr_seg C 구현 B
+cr_seg B park A; cr_cone 14K-사슬B B '미완 선행=A'; cr_seg C park B; cr_cone 14K-사슬C C '미완 선행=B'; cr_end
+cr_deponly "두 단계 사슬은 맨 앞 선행의 원인 하나로 판정된다" "$CR14K4"
 
 # 15 — the record the answer names is not in the run directory.
 CR15=20261101-ae000015
