@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Measure what one hour of unattended runs costs the host, per run: the number
+# of processes started and the CPU spent, by axis.
+#
+#   bash scripts/measure-run-load.sh [<plugin tree>] [--rev <commit>]
+#        [--runs <n,…>] [--compare <file>] [--script <file>] [--rounds <n>]
+#
+#   <plugin tree>     the plugin directory to measure; default plugins/cc-cmds of
+#                     this checkout
+#   --rev <commit>    measure plugins/cc-cmds as that commit has it, taken with
+#                     `git archive` so that no checkout or worktree is touched
+#   --runs <n,…>      how many runs live at once, one table each; default 1
+#   --compare <file>  add the ratio of each per-run figure to the same row of an
+#                     earlier output of this tool
+#   --script <file>   the event script; default tests/fixtures/measure-run-load/script.tsv
+#   --rounds <n>      measure n times and print medians; default 1
+#
+# WHAT IS PLAYED. Fixture runs live side by side and play the events of one hour
+# from the event script: a stage's Bash calls (the hook, then a gate `exec`),
+# ledger rows (`act`), shifts, a wait in the host queue, the dispatch and sensor
+# ticks of the host, and the passing of time under a watcher. What all runs
+# share is in the total once and divided by the number of runs.
+#
+# WHAT IS NOT MEASURED. The model, the tests a stage runs and the CI runners.
+# A process that left its parent before it was reaped is missing from the CPU
+# figure; the `떨어진 프로세스` line says how many there were.
+#
+# TWO ROUNDS PER RUN COUNT. The number of processes is read under logging stubs
+# and a DEBUG trap, which cost CPU of their own, so CPU is read in a second
+# round without them.
+#
+# THE HOUR IS NOT WAITED OUT. Counted events are played as often as the script
+# says. The watcher is read over a window and multiplied to an hour, while its
+# run goes on writing ledger rows at the hour's pace; the event script gives the
+# window's length, and the window, the factor and the heartbeats seen are in the
+# header.
+#
+# NOTHING OF A REAL RUN IS TOUCHED. Every round lives in its own `mktemp -d`
+# root and starts from `env -i`: home, state, config, pace, queue and account
+# directories are all below that root, `gh` answers from a double that knows no
+# network, and `launchctl` and the notifiers are doubles that do nothing. At the
+# end the real state root is searched for the fixture's run ids.
+#
+# The table goes to standard output, progress to standard error. Exit codes:
+# 0 measured, 1 could not measure, 2 usage.
+
+set -uo pipefail
+
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+REPO=$(cd "$script_dir/.." && pwd -P)
+DRIVER="$script_dir/measure-run-load.py"
+FIXTURES="$REPO/tests/fixtures/measure-run-load"
+
+say()  { printf 'measure-run-load: %s\n' "$1" >&2; }
+die1() { say "$1"; exit 1; }
+die2() { say "$1"; exit 2; }
+
+TREE="" REV="" RUNS=1 COMPARE="" SCRIPT="$FIXTURES/script.tsv" ROUNDS=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rev|--runs|--compare|--script|--rounds)
+      [ $# -ge 2 ] && [ -n "$2" ] || die2 "$1 에 값이 없습니다"
+      case "$1" in
+        --rev) REV=$2 ;; --runs) RUNS=$2 ;; --compare) COMPARE=$2 ;;
+        --script) SCRIPT=$2 ;; --rounds) ROUNDS=$2 ;;
+      esac
+      shift 2 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
+    -*) die2 "알 수 없는 인자: $1" ;;
+    *) [ -z "$TREE" ] || die2 "플러그인 트리는 하나만 받습니다: $1"; TREE=$1; shift ;;
+  esac
+done
+[ -z "$TREE" ] || [ -z "$REV" ] || die2 "플러그인 트리와 --rev 는 함께 쓰지 않습니다"
+case ",$RUNS," in *[!0-9,]*|*,,*|*,0*) die2 "--runs 는 쉼표로 나눈 양의 정수입니다: $RUNS" ;; esac
+case "$ROUNDS" in ''|*[!0-9]*|0*) die2 "--rounds 는 양의 정수입니다: $ROUNDS" ;; esac
+for n in ${RUNS//,/ }; do [ "$n" -le 255 ] || die2 "런은 255개까지입니다: $n"; done
+[ -z "$COMPARE" ] || [ -f "$COMPARE" ] || die2 "견줄 파일이 없습니다: $COMPARE"
+[ -f "$SCRIPT" ] || die2 "대본이 없습니다: $SCRIPT"
+
+# A fixture git ignores would measure here and be missing everywhere else.
+ignored=$(cd "$REPO" && find tests/fixtures/measure-run-load -type f 2>/dev/null \
+  | git check-ignore --no-index --stdin 2>/dev/null) || :
+[ -z "$ignored" ] || die2 "git 이 무시하는 픽스처가 있습니다: $ignored"
+
+# The commands a fixture run calls are resolved past the watch shims a test
+# tree puts on PATH (`*.shim`) and past a version manager's (`shims`): both are
+# scripts, and their own processes would be counted as the run's.
+CLEAN_PATH="" SHIM_PATH="" ifs=$IFS
+IFS=:
+for p in $PATH; do
+  case "$p" in ''|*.shim|*.shim/) continue ;; esac
+  SHIM_PATH="${SHIM_PATH:+$SHIM_PATH:}$p"
+  case "$p" in */shims|*/shims/) continue ;; esac
+  CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$p"
+done
+IFS=$ifs
+real() { PATH=$CLEAN_PATH type -P "$1" || PATH=$SHIM_PATH type -P "$1"; }
+PY=$(real python3) || die2 "python3 이 없습니다"
+BASH_BIN=$(real bash) || die2 "bash 가 없습니다"
+for n in git jq perl shasum; do real "$n" >/dev/null || die2 "$n 이 없습니다"; done
+"$PY" -I "$DRIVER" check-script "$SCRIPT" ${COMPARE:+"$COMPARE"} || exit 2
+SCRIPT=$(cd "$(dirname "$SCRIPT")" && pwd -P)/$(basename "$SCRIPT")
+
+REAL_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds"
+TOKEN=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+# Short names: the gate writes these paths into ledger rows of a capped length.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-mrl.XXXXXX") || die1 "mktemp 실패"
+WORK=$(cd "$WORK" && pwd -P)
+
+DRIVER_PID=""
+# leftovers — `<pid> <command>` of every process that names the scratch root.
+leftovers() {
+  # shellcheck disable=SC2009 # the whole command line is what is searched
+  ps -axo pid=,command= | WORK="$WORK" awk 'index($0, ENVIRON["WORK"]) { print }'
+}
+cleanup() {
+  trap '' INT TERM HUP
+  if [ -n "$DRIVER_PID" ]; then
+    kill -TERM "$DRIVER_PID" 2>/dev/null
+    wait "$DRIVER_PID" 2>/dev/null
+  fi
+  # The scratch root's name is this call's own, so what still names it is too.
+  leftovers | while read -r p _; do kill -KILL "$p" 2>/dev/null; done
+  # `CC_MEASURE_RUN_LOAD_KEEP` keeps the scratch root for reading a failure.
+  if [ -n "${CC_MEASURE_RUN_LOAD_KEEP:-}" ]; then say "작업 디렉터리를 남깁니다 — $WORK"; else rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# ---------------------------------------------------------------------------
+# The tree
+# ---------------------------------------------------------------------------
+if [ -n "$REV" ]; then
+  COMMIT=$(cd "$REPO" && git rev-parse --verify --quiet "$REV^{commit}") || die2 "커밋을 찾지 못했습니다: $REV"
+  mkdir "$WORK/rev"
+  (cd "$REPO" && git archive "$COMMIT" plugins/cc-cmds) | tar -x -C "$WORK/rev" \
+    || die2 "커밋에 plugins/cc-cmds 가 없습니다: $REV"
+  PLUGIN="$WORK/rev/plugins/cc-cmds"
+else
+  PLUGIN=$(cd "${TREE:-$REPO/plugins/cc-cmds}" 2>/dev/null && pwd -P) || die2 "플러그인 트리가 없습니다: $TREE"
+  COMMIT=$(cd "$PLUGIN" && git rev-parse --verify --quiet HEAD 2>/dev/null) || COMMIT="-"
+  if [ "$COMMIT" != - ] && [ -n "$(cd "$PLUGIN" && git status --porcelain -- . 2>/dev/null)" ]; then
+    COMMIT="$COMMIT (커밋하지 않은 변경 있음)"
+  fi
+fi
+for f in orchestrator/gate.sh orchestrator/run.sh orchestrator/fleet.sh orchestrator/watch.sh \
+         hooks/gate-pretool.sh hostq/hostq.sh; do
+  [ -f "$PLUGIN/$f" ] || die2 "플러그인 트리에 $f 가 없습니다: $PLUGIN"
+done
+
+# ---------------------------------------------------------------------------
+# The counting apparatus
+# ---------------------------------------------------------------------------
+
+# write_doubles <root> — commands that reach outside the host or the root.
+write_doubles() {
+  local d="$1/doubles" n
+  mkdir -p "$d"
+  for n in terminal-notifier osascript launchctl; do printf '#!/bin/sh\nexit 0\n' > "$d/$n"; done
+  printf '#!/bin/sh\nexit 44\n' > "$d/security"
+  # shellcheck disable=SC2016 # the double's own variables
+  printf '#!/bin/sh\necho "$*" >> "%s/log/gh-miss"\necho "gh: no answer in this fixture: $*" >&2\nexit 1\n' "$1" > "$d/gh"
+  # The model: one result line, no work.
+  printf '#!/bin/sh\necho %s\nexit 0\n' \
+    "'{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":1,\"session_id\":\"00000000-0000-4000-8000-000000000000\",\"result\":\"\"}'" > "$d/claude"
+  printf '#!/bin/sh\necho %s\n' "'{\"fired\":[],\"close\":[]}'" > "$d/metrics-noop"
+  printf '#!/bin/sh\nexit 0\n' > "$d/halt-noop"
+  chmod +x "$d"/*
+}
+
+# write_stubs <root> — one logging stub per name. A stub writes its line and
+# execs the command, so nothing in it starts a process; the ` self` mark says
+# that the process was already counted. The log is the caller's axis, except
+# that a follow-up scan has its own and so has everything the observer starts.
+write_stubs() {
+  local root=$1 d="$1/stubs" n cmd
+  mkdir -p "$d"
+  { cat "$FIXTURES/stubs"; printf '%s\n' claude gh terminal-notifier osascript launchctl security; } > "$root/stub-names"
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    if [ -e "$root/doubles/$n" ]; then cmd="$root/doubles/$n"; else cmd=$(real "$n") || continue; fi
+    {
+      # shellcheck disable=SC2016 # the stub's own variables
+      printf '#!/bin/sh\ns=; [ "$$" != "${CC_SPAWN_SELF:-}" ] || s=" self"\n: "${CC_SPAWN_LOG:=%s/log/other.log}"\n' "$root"
+      # shellcheck disable=SC2016
+      printf '[ -z "${CC_OBSERVER_PID:-}" ] || CC_SPAWN_LOG="%s/log/daemon.log"\n' "$root"
+      # shellcheck disable=SC2016
+      [ "$n" != bash ] || printf 'case "${1:-}" in */successor.sh) CC_SPAWN_LOG="%s/log/scan.log" ;; esac\n' "$root"
+      # shellcheck disable=SC2016
+      printf 'echo "$$ exec %s ppid=$PPID$s" >> "$CC_SPAWN_LOG"\nCC_SPAWN_SELF=$$; export CC_SPAWN_SELF CC_SPAWN_LOG\nexec "%s" "$@"\n' "$n" "$cmd"
+    } > "$d/$n"
+    chmod +x "$d/$n"
+  done < "$root/stub-names"
+}
+
+# write_env <root> — what every bash reads at its start. In a count round, a
+# DEBUG trap that writes a line when it first runs in a new subshell and puts
+# the stubs back in front of a PATH the target rewrote. The trap runs inside
+# the target's functions, so its names carry a prefix no target uses. In a CPU
+# round, a scan runs one level down so that its CPU can be told from the tick's.
+write_env() {
+  local root=$1
+  cat > "$root/count.env.sh" <<EOF
+__mrlx_stubs='$root/stubs'
+: "\${CC_SPAWN_LOG:=$root/log/other.log}"
+[ -z "\${CC_OBSERVER_PID:-}" ] || CC_SPAWN_LOG='$root/log/daemon.log'
+export CC_SPAWN_LOG
+EOF
+  cat >> "$root/count.env.sh" <<'EOF'
+set -T
+__mrlx_last=0 __mrlx_in= __mrlx_pid=
+if [ -n "${BASHPID:-}" ]; then
+  trap '[ -n "$__mrlx_in" ] || { __mrlx_in=1; case $PATH in "$__mrlx_stubs":*) ;; *) PATH="$__mrlx_stubs:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mrlx_last" ]; then __mrlx_last=$BASH_SUBSHELL; echo "$BASHPID fork" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$BASHPID; fi; __mrlx_in=; }; :' DEBUG
+else
+  trap '[ -n "$__mrlx_in" ] || { __mrlx_in=1; case $PATH in "$__mrlx_stubs":*) ;; *) PATH="$__mrlx_stubs:$PATH" ;; esac; if [ "$BASH_SUBSHELL" != "$__mrlx_last" ]; then __mrlx_last=$BASH_SUBSHELL; __mrlx_pid=$(/bin/sh -c "/bin/ps -o ppid= -p \$PPID") || :; __mrlx_pid=${__mrlx_pid// /}; echo "$__mrlx_pid fork" >> "$CC_SPAWN_LOG"; export CC_SPAWN_SELF=$__mrlx_pid; fi; __mrlx_in=; }; :' DEBUG
+fi
+EOF
+  # `$0` is the script's name only once the script itself runs, so the question
+  # is asked in a trap that goes off once, before the script's first command.
+  cat > "$root/cpu.env.sh" <<'EOF'
+if [ -n "${CC_MEASURE_TIMES:-}" ] && [ -z "${CC_MEASURE_SCAN:-}" ]; then
+  trap 'trap - DEBUG
+    case "$0" in
+      */successor.sh)
+        export CC_MEASURE_SCAN=1
+        "$BASH" "$0" "$@"
+        __mrlx_rc=$?
+        times >> "$CC_MEASURE_TIMES"
+        exit "$__mrlx_rc" ;;
+    esac' DEBUG
+fi
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# The fixture
+# ---------------------------------------------------------------------------
+
+sha256() { shasum -a 256 | cut -d' ' -f1; }
+
+# write_run <root> <index> — one run's repository, manifest and grant.
+write_run() {
+  local root=$1 i=$2 rid wt cg m row td pd bd line plan='{ "steps": [] }'
+  rid="20000101-$TOKEN$(printf '%02x' "$i")"
+  wt="$root/repo/$i"
+  mkdir -p "$wt" "$root/remote/$i/measure"
+  git init -q --bare "$root/remote/$i/measure/measure.git"
+  ( cd "$wt" && git init -q . \
+    && git config user.email measure@example.invalid && git config user.name measure \
+    && mkdir -p docs/pipeline-run docs/pipeline-grant \
+    && echo one > a.txt && printf 'docs/\nplan.md\n' > .gitignore \
+    && git add -A && git commit -qm one && git branch -M main \
+    && git remote add origin "$root/remote/$i/measure/measure.git" && git push -q origin main ) >/dev/null 2>&1 || return 1
+  cg=$(cd "$wt" && git rev-parse --path-format=absolute --git-common-dir) || return 1
+  m="$wt/plan.md"
+  row="- \`target\` | 별칭=measure | 메인 워크트리=$wt | 공통 git 디렉터리=$cg | 베이스 브랜치=main | 홈=예 | 원격 슬러그=measure/measure | 절단점=PR | 말단 행위 상한=없음"
+  td=$(printf '%s\n' "$row" | sed 's/[[:space:]]\{1,\}/ /g' | sort | sha256)
+  pd=$(printf '%s\n' "$plan" | sha256)
+  # shellcheck disable=SC2016 # the backticks are the manifest's own fences
+  {
+    printf '# 파이프라인 런 매니페스트 — %s\n' "$rid"
+    printf '<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=%s;\n' "$rid"
+    printf '     anchor-kind=repo; anchor-key=measure/measure;\n'
+    printf '     owner-doc=(없음); origin-worktree=%s;\n' "$wt"
+    printf '     NOT a design doc; mechanism-local, never staged by a skill -->\n\n'
+    printf '## 런 정체\n**킥오프 일시**: 2000-01-01T00:00:00Z\n**런 id**: %s\n' "$rid"
+    printf '**앵커 종류**: repo\n**앵커 키**: measure/measure\n**사용자 확인 문면**: 측정 픽스처\n\n'
+    printf '## 의도\n```text\n측정\n```\n\n'
+    printf '## 대상\n**대상 맵 다이제스트**: %s\n%s\n\n' "$td" "$row"
+    printf '## 요소\n**설계 문서**: (없음)\n**적용 주체**: (해당 없음)\n\n'
+    printf '## 실행 계획\n**계획 다이제스트**: %s\n**승인 문면**: 측정\n```json\n%s\n```\n\n' "$pd" "$plan"
+    printf '## 인가\n**런 최대 절단점**: PR\n**종료 지점**: 측정이 끝나면\n'
+    printf '**벽시계 마감**: 2099-01-01T00:00:00Z\n**시각 정합 마커**: 없음\n'
+    printf '**사다리 가용 단 수**: 4\n**미선언 상황 처분**: park\n'
+  } > "$m"
+  # The binding digest is the plugin's own computation over the manifest, put
+  # under the authorization heading as a kickoff does.
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  bd=$(cd "$wt" && env -i "${MEAS_ENV[@]}" CC_ORCH_SOURCE_ONLY=1 RUN_SH="$PLUGIN/orchestrator/run.sh" M="$m" \
+    "$BASH_BIN" -c '. "$RUN_SH"; MANIFEST="$M"; binding_set_bytes' 2>/dev/null | sha256) || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    [ "$line" != "## 인가" ] || printf '**구속 다이제스트**: %s\n' "$bd"
+  done < "$m" > "$m.bd" && mv "$m.bd" "$m"
+  cat > "$wt/docs/pipeline-grant/$rid.md" <<EOF
+# 파이프라인 인가 기록 — $rid
+<!-- cc-pipeline-grant v1; writer=autopilot; reader=orchestrator; owner-doc=(없음); origin-worktree=$wt; NOT a design doc; mechanism-local, never staged by a skill -->
+
+## 인가 $rid
+**인가 일시**: 2000-01-01T00:00:00Z
+**종료 지점**: 측정 픽스처
+**권한 절단점**: PR
+**말단 행위 상한**: 없음
+**직렬 웨이브 고지**: 해당 없음
+**시각 정합 마커**: 없음
+**사용자 확인 문면**: 측정 픽스처 인가
+**설계 문서 전체 sha256**: (해당 없음)
+**보고서**: $wt/docs/pipeline-run/$rid.md
+EOF
+}
+
+# write_root <root> <runs> <accounts> — everything a round starts from; leaves
+# the environment of its processes in MEAS_ENV.
+write_root() {
+  local root=$1 n=$2 acc=$3 i
+  mkdir -p "$root"/{home,tmp,log,config/cc-lane,state/cc-lane,pace,launch-agents,hostq,gh,repo}
+  write_doubles "$root"
+  write_env "$root"
+  : > "$root/pace/admission.off"
+  printf -- '- an untagged fixture rule\n' > "$root/personal-rules.md"
+  for ((i = 1; i <= acc; i++)); do mkdir -p "$root/home/.claude-a$i/projects"; done
+  jq -n --arg root "$root" --argjson n "$acc" '{schema: "cc-lane-accounts v1", accounts: [range(1; $n + 1)
+    | {id: "a\(.)", config_dir: "\($root)/home/.claude-a\(.)", unattended: "enabled", interactive_reserved: false}]}' \
+    > "$root/config/cc-lane/accounts.json" || return 1
+  MEAS_ENV=(
+    "PATH=$root/doubles:$CLEAN_PATH" "HOME=$root/home" "TMPDIR=$root/tmp" "USER=${USER:-measure}"
+    "LANG=${LANG:-C}" "LC_ALL=${LC_ALL:-}" "LC_CTYPE=${LC_CTYPE:-}" "SHELL=/bin/sh" "TERM=dumb"
+    "XDG_STATE_HOME=$root/state" "XDG_CONFIG_HOME=$root/config" "CLAUDE_CONFIG_DIR=$root/home/.claude-a1"
+    "FLEET_PACE_ROOT=$root/pace" "FLEET_LAUNCH_AGENTS_DIR=$root/launch-agents"
+    "FLEET_LAUNCHCTL=$root/doubles/launchctl" "CC_HOSTQ_DIR=$root/hostq"
+    "CC_CMDS_ATTENTION_ROOT=/dev/null/cc-cmds-attention" "CC_CMDS_DASHBOARD=off"
+    "CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1"
+    "GH_CONFIG_DIR=$root/gh" "GH_HOST=invalid.invalid" "GH_TOKEN=" "GITHUB_TOKEN="
+    "GH_ENTERPRISE_TOKEN=" "GITHUB_ENTERPRISE_TOKEN=" "GH_NO_UPDATE_NOTIFIER=1"
+    "CC_CLAUDE_BIN=$root/doubles/claude" "CC_GATE_PIN_SYNC_DISABLE=1"
+    "CC_METRICS_COLLECTOR=$root/doubles/metrics-noop" "CC_METRICS_FILING_FILE=$root/no-such-metrics-filing"
+    "CC_HALT_STOPS=$root/doubles/halt-noop" "CC_HALT_BACKLOG="
+    "CC_GATE_STAGE_POLICY_SOURCES=$root/no-such-map" "CC_GATE_PERSONAL_RULES_SOURCE=$root/personal-rules.md"
+  )
+  for ((i = 1; i <= n; i++)); do
+    write_run "$root" "$i" || : > "$root/fixture-failed" &
+    [ $((i % 8)) -ne 0 ] || wait
+  done
+  wait
+  [ ! -e "$root/fixture-failed" ]
+}
+
+# ---------------------------------------------------------------------------
+# The rounds
+# ---------------------------------------------------------------------------
+
+LANES=$(awk -F'\t' '$1 == "파견 틱" { print $4 }' "$SCRIPT")
+[ "$LANES" -ge 1 ] || LANES=1
+DISCARDED=0
+mkdir "$WORK/out"
+
+# play <runs> <count|cpu> <round> — one round, played once more when discarded.
+play() {
+  local n=$1 mode=$2 r=$3 try root rc acc=$1 left
+  [ "$acc" -ge "$LANES" ] || acc=$LANES
+  for try in 1 2; do
+    root="$WORK/$n${mode:0:2}$r.$try"
+    say "런 $n 개 · $([ "$mode" = count ] && echo '프로세스 수' || echo CPU) 회차 $r/$ROUNDS"
+    write_root "$root" "$n" "$acc" || die1 "픽스처를 만들지 못했습니다"
+    [ "$mode" != count ] || write_stubs "$root"
+    env -i "${MEAS_ENV[@]}" "$PY" -I "$DRIVER" drive "root=$root" "plugin=$PLUGIN" "runs=$n" "token=$TOKEN" \
+      "mode=$mode" "script=$SCRIPT" "bash=$BASH_BIN" "trace=$([ "$mode.$r" = count.1 ] && echo 1)" \
+      "out=$WORK/out/$n.$mode.$r.json" &
+    DRIVER_PID=$!
+    wait "$DRIVER_PID"; rc=$?
+    DRIVER_PID=""
+    left=$(leftovers)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      [ -n "$left" ] || break
+      sleep 1; left=$(leftovers)
+    done
+    [ -z "$left" ] || die1 "끝난 회차의 프로세스가 남아 있습니다 — $left"
+    [ -n "${CC_MEASURE_RUN_LOAD_KEEP:-}" ] || rm -rf "$root"
+    case "$rc" in
+      0) return 0 ;;
+      3) DISCARDED=$((DISCARDED + 1)) ;;
+      *) die1 "구동기가 종료 $rc 로 끝났습니다" ;;
+    esac
+  done
+  die1 "런 $n 개 회차가 두 번 어긋나 값을 내지 않습니다"
+}
+
+load_avg() { uptime | sed 's/.*load average[s]*: *//'; }
+LOAD_START=$(load_avg)
+for n in ${RUNS//,/ }; do
+  for ((r = 1; r <= ROUNDS; r++)); do
+    play "$n" count "$r"
+    play "$n" cpu "$r"
+  done
+done
+
+# The fixture's run ids carry this call's token; none may be outside the root.
+strays=$(find "$REAL_STATE" -maxdepth 3 -name "*20000101-$TOKEN*" 2>/dev/null | head -n 5)
+[ -n "$strays" ] || strays=$(grep -rl "20000101-$TOKEN" "$REAL_STATE/host-queue" "$REAL_STATE/observer" "$REAL_STATE/pace" 2>/dev/null | head -n 5)
+[ -z "$strays" ] || die1 "실제 상태 루트에 픽스처 런이 남았습니다 — $strays"
+
+# shellcheck disable=SC2016 # expanded by the measured bash
+"$PY" -I "$DRIVER" report "dir=$WORK/out" "runs=$RUNS" "compare=$COMPARE" "commit=$COMMIT" \
+  "script_sha=$(sha256 < "$SCRIPT")" "rounds=$ROUNDS" "discarded=$DISCARDED" \
+  "load_start=$LOAD_START" "load_end=$(load_avg)" \
+  "bash_version=$("$BASH_BIN" -c 'printf %s "$BASH_VERSION"')"
