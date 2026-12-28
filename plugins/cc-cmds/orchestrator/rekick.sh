@@ -763,16 +763,16 @@ rk_visual_notice() {
   [ -n "${RK_PRD:-}" ] || return 0
   out=$(bash "$RK_DIR/visual-check.sh" approval-standing "$doc" --run-dir "$RK_PRD" \
     --ledger "$RK_PL" --manifest "$RK_PM" < /dev/null 2>/dev/null) || return 0
-  [ "$(printf '%s\n' "$out" | head -n 1)" = '판정 이월 승인' ] || return 0
-  chg=$(printf '%s\n' "$out" | sed -n 's/^구속 문면 //p')
+  [ "$(head -n 1 <<< "$out")" = '판정 이월 승인' ] || return 0
+  chg=$(sed -n 's/^구속 문면 //p' <<< "$out")
   case "$chg" in
     '바뀜 '*) chg=${chg#'바뀜 '}; chg="${chg%% *}줄 ${chg#* }줄" ;;
     '비교 기준 없음'*) chg='비교 기준 없음' ;;
     *) return 0 ;;
   esac
-  ids=$(printf '%s\n' "$out" | sed -n 's/^화면 //p')
+  ids=$(sed -n 's/^화면 //p' <<< "$out")
   # The run ids of `근거 런 <id> 기록 <file>[, 런 <id> 기록 <file>]`, each once.
-  base=$(printf '%s\n' "$out" | sed -n 's/^근거 //p' | awk '{
+  base=$(sed -n 's/^근거 //p' <<< "$out" | awk '{
     n = split($0, p, ", ")
     for (i = 1; i <= n; i++) { split(p[i], w, " "); if (!seen[w[2]]++) printf "%s%s", (k++ ? ", " : ""), w[2] }
   }')
