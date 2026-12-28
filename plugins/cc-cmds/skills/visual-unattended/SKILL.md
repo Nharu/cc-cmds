@@ -174,7 +174,7 @@ The boundary check is the two-command boundary gate of `${CLAUDE_SKILL_DIR}/../_
 1. Collect before the sidecar is overwritten; the state of the sidecar being overwritten decides the source.
    - `검토 통과` → do not call `approval-standing`; take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte. Those screens were never published, so they received no answer, and the requests on the screens before them are already in the block.
    - `발행됨` → take the lines of that sidecar's `### 이어받은 수정 요청` block byte for byte first, then the `요청 ` lines `approval-standing` prints, in its order, each with `요청 ` replaced by `- `. When this attempt has not called it yet (the approved palette's row), call it now as the case rules above do. Of lines that are the same bytes after their head (`- ` or `요청 `), keep one.
-   - From either source, a line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block: it is a request that could not be carried, for the terminal message (Step 5).
+   - From either source, a line whose text is `첨부 없음` or `읽지 못함`, and a line of a screen that is not in the new screen list, does not go into the block: it is a request that could not be carried, for the terminal message (Step 5). Neither does a line that only points at comments with nothing to change in it (「캔버스 코멘트」), which is not a request item (`contract.md` §8); the terminal message names it the same way.
 2. The new sidecar holds the lines in this block, after its last `### 화면 …`, `### 자산 <id>`, `### 자산 정지` and `### Recraft 추천` block and before `### 설계 문서 어긋남` (`sidecar.md` §2). With no line there is no block.
 
    ```

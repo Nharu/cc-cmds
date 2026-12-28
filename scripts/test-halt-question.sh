@@ -33,6 +33,8 @@ truthy() { if [ "$2" = "1" ]; then ok "$1"; else bad "$1" "${3:-}"; fi; }
 
 MAX=200
 MORE='…(본문에 이어짐)'
+# 무인 시각 발행의 판정 기록에서 수정 갈래 선택지 설명 끝에 붙는 고정 문장.
+NOTE='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다. 보내지 않은 코멘트는 읽지 못하므로, 답하기 전에 Claude 에게 보내거나 고칠 내용을 메모에 적습니다'
 
 cpn() { printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' '; }
 nows() { printf '%s' "$1" | tr -d ' \t\r\n'; }
@@ -64,8 +66,21 @@ json_option_lines() {
   jqv '.options[] | if .description == "" then "- `" + .label + "`" else "- `" + .label + "` — " + .description end'
 }
 
+json_option_lines_less_note() {
+  # json_option_lines_less_note <기록> — 출력의 선택지 줄에서, 기록의 그 줄이 싣지 않은 코멘트
+  # 고정 문장만 뺀 것. 어느 라벨에 붙는지는 23 이 본다.
+  local want got i=0
+  while IFS= read -r got; do
+    i=$((i + 1))
+    want=$(record_option_lines "$1" | sed -n "${i}p")
+    case "$got" in "$want. $NOTE"|"$want $NOTE"|"$want — $NOTE") got=$want ;; esac
+    printf '%s\n' "$got"
+  done < <(json_option_lines)
+}
+
 assert_shape() {
   # assert_shape <제목> <기록> — 분량, 갈래, 선택지 바이트 동일 (실측 기록 재연에도 쓴다).
+  # 선택지는 코멘트 고정 문장만 빼고 견준다.
   local t="$1" f="$2" q name
   q=$(jqv .question)
   name=$(basename "$f"); name=${name%.md}
@@ -77,7 +92,7 @@ assert_shape() {
     요지|대체) check "$t: question 이 [$name] 으로 시작한다" "$(has "[$name] " "${q:0:$((${#name} + 3))}")" "1" ;;
     *) bad "$t: source 가 셋 중 하나" "$(jqv .source)" ;;
   esac
-  check "$t: 선택지 라벨과 설명이 기록과 바이트 동일하고 차례도 같다" "$(json_option_lines)" "$(record_option_lines "$f")"
+  check "$t: 선택지 라벨과 설명이 기록과 바이트 동일하고 차례도 같다" "$(json_option_lines_less_note "$f")" "$(record_option_lines "$f")"
 }
 
 if [ "${1:-}" = "--record" ]; then
@@ -496,6 +511,49 @@ F22d=$(mk 'c22/S2P#15.md' visual-publish-unattended '시각-판정 — 판 2' - 
 - 줄 1 — list-view · 목록 · 「$(printf '%95000s' '' | tr ' ' x)」 → 「나」")
 form "$F22d"
 check "22: 글자 총량 상한을 넘으면 종료 코드 4" "$rc" "4"
+
+# --- 23. 코멘트 고정 문장: 무인 시각 발행의 판정 기록에서만 수정 갈래 설명 끝에 붙는다 -------
+# 무인 발행 단계는 사람이 Claude 에게 보낸 코멘트만 읽는다. 시각-판정 과 디자인-시스템-판정
+# 기록의 수정 요청 · 화면별 판정 · 디자인 시스템 다시 열기 설명 끝에만 한 번 붙고, 이미 그
+# 말을 하는 설명, 다른 스텝, 다른 스킬에는 붙지 않는다.
+desc_of() { printf '%s' "$OUT" | jq -r --arg l "$1" '(.options // .questions[-1].options)[] | select(.label == $l) | .description'; }
+NOPTS='- `승인` — 씁니다
+- `수정 요청` — 요청한 곳만 고칩니다
+- `화면별 판정` — 화면마다 답합니다.
+- `디자인 시스템 다시 열기`
+- `거부` — 멈춥니다'
+mkdir -p "$WORK/c23"
+i23=0
+for step23 in '시각-판정' '시각-판정 — 판 3' '디자인-시스템-판정' '디자인-시스템-판정 — 수정 2회'; do
+  i23=$((i23 + 1))
+  F23=$(mk "c23/S2P#$i23.md" visual-publish-unattended "$step23" - "$SHORTQ" "$NOPTS" -)
+  render "$F23"
+  check "23: 「${step23}」 수정 요청 설명 끝에 붙는다" "$(desc_of '수정 요청')" "요청한 곳만 고칩니다. $NOTE"
+  check "23: 「${step23}」 마침표로 끝난 화면별 판정 설명에는 빈칸 하나로 잇는다" "$(desc_of '화면별 판정')" "화면마다 답합니다. $NOTE"
+  check "23: 「${step23}」 설명이 빈 디자인 시스템 다시 열기는 고정 문장만 싣는다" "$(desc_of '디자인 시스템 다시 열기')" "$NOTE"
+  check "23: 「${step23}」 승인과 거부의 설명은 그대로다" "$(desc_of '승인')/$(desc_of '거부')" "씁니다/멈춥니다"
+done
+F23b=$(mk 'c23/S2P#11.md' visual-publish-unattended '시각-판정' - "$SHORTQ" "- \`수정 요청\` — 요청한 곳만 고칩니다. $NOTE
+- \`거부\` — 멈춥니다" -)
+render "$F23b"
+check "23: 이미 그 문장이 있으면 다시 붙이지 않는다" "$(json_option_lines)" "$(record_option_lines "$F23b")"
+i23=20
+for case23 in 'visual-publish-unattended|발행-실패' 'visual-publish-unattended|금지-후보' 'visual-publish-unattended|시각-판정아님' 'implement-unattended|시각-판정' 'visual-unattended|디자인-시스템-판정'; do
+  i23=$((i23 + 1))
+  F23c=$(mk "c23/S2P#$i23.md" "${case23%%|*}" "${case23#*|}" - "$SHORTQ" "$NOPTS" -)
+  render "$F23c"
+  check "23: ${case23%%|*} 의 ${case23#*|} 기록에는 붙지 않는다" "$rc/$(json_option_lines)" "0/$(record_option_lines "$F23c")"
+done
+form "$F22"
+check "23: 화면 질문마다 수정 요청 설명이 고정 문장으로 끝난다" \
+  "$(printf '%s' "$OUT" | jq --arg n ". $NOTE" '[.questions[] | select(.id | startswith("screen-")) | .options[] | select(.label == "수정 요청") | .description | select(endswith($n))] | length')" "2"
+check "23: 여러 화면 기록의 answer 질문도 디자인 시스템 다시 열기 설명에 싣는다" "$(desc_of '디자인 시스템 다시 열기')" "디자인 시스템 수정 요청으로 돌아갑니다. $NOTE"
+F23p=$(mk "run/$RID21/halt/P2#1.md" visual-publish-unattended '시각-판정' - "$SHORTQ" "$NOPTS" -)
+printf -- '- `park 귀결` | 교대=1 | 대상=cc | 세그먼트=P2 | 중단 기록=%s | 기록 다이제스트=%s | 절=C1,C2 | park 라벨=수정 요청 | prev=x\n' \
+  "$F23p" "$(shasum -a 256 "$F23p" | cut -d' ' -f1)" >> "$L21"
+printf '%s\n' "$L21" > "$RD21/ledger-path"
+render "$F23p"
+check "23: park 귀결 문장은 고정 문장 뒤에 온다" "$(desc_of '수정 요청')" "요청한 곳만 고칩니다. $NOTE. $SENT21"
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]

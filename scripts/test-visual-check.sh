@@ -1674,7 +1674,7 @@ st_ans r1 'S2P#2.md' '수정 요청' '- 둘째 요청
 st_rec r2 'S2P#1.md' "$UH" "$SO" home; cp "$SR/r1/halt/S2P#2.md" "$SR/r2/halt/S2P#1.md"
 st_ans r2 'S2P#1.md' '수정 요청' "$(cat "$SR/r1/halt/S2P#2.answer.md")" 'home:수정 요청,list:수정 요청' '출처 런=r1 | 출처 기록=r1/halt/S2P#2.md'
 st_rec r3 'S2P#1.md' "$UH" "$SB"; st_ans r3 'S2P#1.md' 승인
-printf '- 옛 코멘트 하나\n  이어짐\n\n문단 둘\n' > "$T/oc"; mkdir -p "$RR/docs/visual-move"
+printf '%s\n' '- 옛 코멘트 하나' '  이어짐' '' '문단 둘' > "$T/oc"; mkdir -p "$RR/docs/visual-move"
 cp "$T/oc" "$RR/docs/visual-move/docs-reuse.코멘트.home.txt"
 echo '- list · 이전 x' > "$RR/docs/visual-move/docs-reuse.못읽음.list.txt"
 st_go r3
