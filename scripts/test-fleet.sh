@@ -147,12 +147,19 @@ printf 'run %s CLAUDE_CONFIG_DIR=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" >> "$TEST_L
 printf 'run %s|%s|%s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "${CC_RUN_LAUNCH_AUTHORIZED_AT:-}" "${CC_RUN_LAUNCH_CLASS:-}" >> "$TEST_LOG_DIR/launch.log"
 # The run markers as they stand while the driver is going, one line per marker:
 # its name, whether its first two lines name a live process, then lines 3 to 5.
+# The dispatch job drops its own marker and ends while this loop runs, so a
+# marker is read once, and one that is gone by the time its holder reads as dead
+# is not a marker of the running driver. A dead one still on disk is `no`.
 for f in "$FLEET_PACE_ROOT/busy"/*; do
   [ -f "$f" ] || continue
-  { IFS= read -r m1; IFS= read -r m2; } < "$f"
+  body=$(cat "$f" 2>/dev/null) || [ -e "$f" ] || continue
+  { IFS= read -r m1; IFS= read -r m2; } <<MARK
+$body
+MARK
   live=no
   if ( . "$(dirname "$0")/liveness.sh"; TZ=UTC0 cc_holder_is_live "$m1" "$m2" ); then live=yes; fi
-  printf '%s %s %s\n' "${f##*/}" "$live" "$(tail -n +3 "$f" | tr '\n' ' ')" >> "$TEST_LOG_DIR/marks.log"
+  [ "$live" = yes ] || [ -e "$f" ] || continue
+  printf '%s %s %s\n' "${f##*/}" "$live" "$(printf '%s\n' "$body" | tail -n +3 | tr '\n' ' ')" >> "$TEST_LOG_DIR/marks.log"
 done
 # Whether the run directory carried `host-started` when the driver was called.
 rid=$(sed -n 's/.*run-id=\([^;]*\);.*/\1/p' "${2:-/nonexistent}" 2>/dev/null | sed -n '1p')
