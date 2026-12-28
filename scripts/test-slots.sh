@@ -42,9 +42,14 @@
 # digits>-<seq, 6 digits> (the pid and its start time), weights/<job key>
 # with `/` spelled `%2F` (the weight, one whole number). Every file is written
 # under a temporary name and moved into place; every removal renames first.
-# An entry whose processes are all gone, or whose pid now belongs to a process
-# started at another time, is anybody's to remove; a slot that has no owner
-# file yet is left alone for 30 seconds after it was first seen.
+# An entry is anybody's to remove once every process it names is known to be
+# gone: no process has the pid, or ps gave a start time other than the recorded
+# one. A ps that fails, or an entry recorded without a start time, says nothing
+# and keeps the entry, because removing a live pool's entry lets a later pool
+# pass it. When another process has taken the pid of an entry recorded without a
+# start time, the entry stays while that process lives, and the pools behind it
+# wait at most until the wait cap. A slot that has no owner file yet is left
+# alone for 30 seconds after it was first seen.
 
 # The unattended default: what an unattended run reads when CC_TEST_SLOTS is
 # unset or empty, in its grammar. Off, as measured by
@@ -101,9 +106,12 @@ ts_self_pid() {
 }
 
 # The start time of pid $1 as one line, in the C locale so every reader spells
-# it the same; nothing when the pid is gone.
+# it the same; nothing when the pid is gone or the ps failed, and nothing while
+# TS_FP_OFF is set, which only the self-test sets, to stand for a failed ps.
+TS_FP_OFF=""
 ts_fp() {
   local out
+  [ -z "$TS_FP_OFF" ] || return 0
   out=$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null) || return 0
   # shellcheck disable=SC2086
   set -- $out
@@ -119,8 +127,10 @@ ts_ps_all() {
   LC_ALL=C ps -A -o pid=,lstart= 2>/dev/null
 }
 
-# The entry files among $1 whose processes are all gone, one per line, judged
-# against ONE ps of the whole host rather than a ps per process. $1 holds the
+# The entry files among $1 that name no process found alive, one per line,
+# judged against ONE ps of the whole host rather than a ps per process. They are
+# candidates: an entry recorded without a start time is among them, and the
+# caller asks about each one again before it removes it. $1 holds the
 # entries as "<file><TAB><pid><TAB><start time>" lines, plus one
 # "<file><TAB><TAB>" line per file so a file naming no process reads as gone.
 # The entries are read before the ps, so a process an entry names that is
@@ -340,14 +350,26 @@ ts_rm() {
   rm -rf "$g"
 }
 
-# 0 when a pool or proc line of owner file $1 names a live process started at
-# the time it records.
+# 1 when the process an entry names, pid $1 recorded with start time $2, is known
+# to be gone: no process has the pid, or ps gives another start time, so the
+# pid was reused. 0 otherwise, also when the start time was not recorded or ps
+# cannot give one now: on a loaded host ps itself fails.
+ts_pid_alive() {
+  local now
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  [ -n "$2" ] || return 0
+  now=$(ts_fp "$1")
+  [ -z "$now" ] || [ "$now" = "$2" ]
+}
+
+# 0 when a pool or proc line of owner file $1 names a process that is not known
+# to be gone.
 ts_owner_alive() {
   local kind pid fp
   while read -r kind pid fp; do
     case "$kind" in
       pool|proc)
-        if [ -n "$pid" ] && [ -n "$fp" ] && [ "$(ts_fp "$pid")" = "$fp" ]; then return 0; fi
+        if ts_pid_alive "$pid" "$fp"; then return 0; fi
         ;;
     esac
   done < "$1"
@@ -357,7 +379,7 @@ ts_owner_alive() {
 ts_ticket_alive() {
   local pid fp
   read -r pid fp < "$1" 2>/dev/null || [ -n "${pid:-}" ] || return 1
-  [ -n "$pid" ] && [ -n "$fp" ] && [ "$(ts_fp "$pid")" = "$fp" ]
+  ts_pid_alive "$pid" "$fp"
 }
 
 ts_seen_at() {
@@ -370,9 +392,10 @@ EOF
 }
 
 # Removes the slots and tickets of processes that are gone. The owner files
-# and tickets are read here and judged together by ts_dead_entries; when its ps
-# comes back empty each one is asked of ps per process, so a failed ps never
-# makes every owner look gone. An empty owner file or ticket names nobody.
+# and tickets are read here and judged together by ts_dead_entries, and only the
+# ones it names are asked about per process before they are removed; when its
+# ps comes back empty every one of them is. An empty owner file or ticket names
+# nobody.
 ts_reap() {
   local d f now ino id t seen="" ents="" files="" nents=0 kind pid fp dead tab='	' nl='
 '
@@ -421,26 +444,16 @@ ts_reap() {
     nents=$((nents + 1))
   done
   [ "$nents" -gt 0 ] || return 0
-  if dead=$(ts_dead_entries "$ents"); then
-    while IFS= read -r f; do
-      case "$f" in
-        '') ;;
-        */owner) ts_rm "${f%/owner}" ;;
-        *) ts_rm "$f" ;;
-      esac
-    done <<EOF
-$dead
-EOF
-    return 0
-  fi
+  dead=$(ts_dead_entries "$ents") || dead="$files"
   while IFS= read -r f; do
+    # An entry given back since it was read is not this call's to remove.
+    [ -f "$f" ] || continue
     case "$f" in
-      '') ;;
       */owner) ts_owner_alive "$f" || ts_rm "${f%/owner}" ;;
       *) ts_ticket_alive "$f" || ts_rm "$f" ;;
     esac
   done <<EOF
-$files
+$dead
 EOF
   return 0
 }
@@ -1023,6 +1036,55 @@ proc $pb $(ts_fp "$pb")
   ts_reap
   check "회수: owner 없는 자리는 30초에 지운다" "$([ -d "$T/s/slot-9" ] && echo 남음 || echo 없음)" "없음"
   clock 1000
+  # A ps that fails says nothing about a process. The switches stand for it only
+  # while ts_reap runs: ts_init under them would find no start time of its own
+  # and leave the store unused. The inner run skips these, so a failure here is
+  # reported once and not again through the inherited-variables cases.
+  if [ "$mode" != inner ]; then
+    left() { (cd "$T/s" && ls -d slot-* queue/[0-9]* 2>/dev/null | tr '\n' ' '); }
+    fresh 4
+    owner slot-1 "pool $pa $fpa
+"
+    owner slot-2 "pool $pa
+"
+    printf '%s %s\n' "$pb" "$(ts_fp "$pb")" > "$T/s/queue/0000000001-$(printf '%010d' "$pb")-000001"
+    printf '%s \n' "$pc" > "$T/s/queue/0000000002-$(printf '%010d' "$pc")-000001"
+    v=$(left)
+    TS_PS_OFF=1
+    TS_FP_OFF=1
+    ts_reap
+    TS_PS_OFF=""
+    TS_FP_OFF=""
+    out=$(left)
+    ts_reap
+    check "회수: 살아 있는 pid 의 항목은 ps 가 시작 시각을 돌려주지 못해도 남는다" "$out|$(left)" "$v|$v"
+    fresh 4
+    (exit 0) & w=$!
+    wait "$w"
+    owner slot-1 "pool $w $fpa
+"
+    owner slot-2 "pool $w
+"
+    printf '%s %s\n' "$w" "$fpa" > "$T/s/queue/0000000001-$(printf '%010d' "$w")-000001"
+    TS_PS_OFF=1
+    TS_FP_OFF=1
+    ts_reap
+    TS_PS_OFF=""
+    TS_FP_OFF=""
+    check "회수: 끝난 pid 의 항목은 ps 가 시작 시각을 돌려주지 못해도 지워진다" "$(left)" ""
+    out=""
+    for v in 1 ""; do
+      fresh 4
+      owner slot-1 "pool $pa Mon Jan  1 00:00:00 2001
+"
+      printf '%s Mon Jan 1 00:00:00 2001\n' "$pb" > "$T/s/queue/0000000001-$(printf '%010d' "$pb")-000001"
+      TS_PS_OFF="$v"
+      ts_reap
+      TS_PS_OFF=""
+      out="$out$(left)|"
+    done
+    check "회수: ps 가 다른 시작 시각을 돌려준 항목은 지워진다" "$out" "||"
+  fi
 
   # --- the wait cap and the progress line ---------------------------------------------------
   fresh 1
@@ -1219,7 +1281,7 @@ proc $pb $(ts_fp "$pb")
   rm -rf "$T"
   printf 'test-slots self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$mode" = inner ]; then w=108; else w=116; fi
+  if [ "$mode" = inner ]; then w=108; else w=119; fi
   if [ "$passed" -lt "$w" ]; then
     printf 'test-slots self-test: 통과 수 %d 가 하한 %d 에 못 미칩니다\n' "$passed" "$w" >&2
     return 1

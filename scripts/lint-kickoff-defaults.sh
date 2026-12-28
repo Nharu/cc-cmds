@@ -31,11 +31,14 @@
 #      `JUDGMENT_CLASSES_FORBIDDEN=`); it sources them, and a copy is what
 #      would let the two vocabularies drift apart.                       [fail]
 #   4  nothing under the orchestrator or the hooks except the re-kickoff
-#      helper itself and the gate names `rekick.sh`. It reads a previous run's
-#      frozen answers for a new kickoff to carry; a running run that called it
-#      would be reading answers nobody confirmed for that run. The gate names
-#      it only to refuse a stage that calls the helper's mid-run urgency mark,
-#      which is a person's command. Comments count, as in rule 1. The pattern
+#      helper itself, the gate and the successor helper names `rekick.sh`. It
+#      reads a previous run's frozen answers for a new kickoff to carry; a
+#      running run that called it would be reading answers nobody confirmed for
+#      that run. The gate names it only to refuse a stage that calls the
+#      helper's mid-run urgency mark, which is a person's command. The
+#      successor helper calls its `judge`, `await` and `hold` for a run that
+#      already ended, and records the verdict; the fleet never names it and
+#      calls the successor helper instead. Comments count, as in rule 1. The pattern
 #      is the file name, so the notification kind `rekick` the orchestrator
 #      already has is not caught.                                        [fail]
 #
@@ -73,6 +76,7 @@ skills_root="${SKILLS_ROOT:-$repo_root/plugins/cc-cmds/skills}"
 HELPER="$orch_root/kickoff-defaults.sh"
 REKICK="$orch_root/rekick.sh"
 GATE="$orch_root/gate.sh"
+SUCCESSOR="$orch_root/successor.sh"
 # The 5o paragraph lives in the boundaries reference, which Step 1 reads when it
 # reaches the questions outside the fence.
 KICKOFF="$skills_root/autopilot/references/boundaries.md"
@@ -149,6 +153,7 @@ for dir in "$orch_root" "$hooks_root"; do
     [[ -n "$f" ]] || continue
     [[ "$f" == "$REKICK" ]] && continue
     [[ "$f" == "$GATE" ]] && continue
+    [[ "$f" == "$SUCCESSOR" ]] && continue
     callers="${callers}${f}
 "
   done <<EOF
@@ -156,7 +161,7 @@ $hits
 EOF
 done
 if [[ -n "$callers" ]]; then
-  echo "FAIL: 재킥오프 보조 밖에서 rekick.sh 를 가리키는 파일이 있다 — 이전 런의 답은 킥오프만 읽는다" >&2
+  echo "FAIL: 재킥오프 보조 밖에서 rekick.sh 를 가리키는 파일이 있다 — 이전 런의 답은 킥오프와 후속 판정 도우미만 읽는다" >&2
   printf '%s' "$callers" | sed 's/^/       /' >&2
   fail=1
 fi
@@ -166,5 +171,5 @@ if [[ "$fail" != "0" ]]; then
   exit 1
 fi
 
-echo "OK:   kickoff defaults — 킥오프만 읽고, 키 집합 $(printf '%s\n' "$code_keys" | grep -c .)개가 보조와 5o 에서 일치하며, 어휘 사본이 없고, 재킥오프 보조를 부르는 런 코드가 없다"
+echo "OK:   kickoff defaults — 킥오프만 읽고, 키 집합 $(printf '%s\n' "$code_keys" | grep -c .)개가 보조와 5o 에서 일치하며, 어휘 사본이 없고, 재킥오프 보조를 부르는 런 코드가 후속 판정 도우미 밖에 없다"
 exit 0

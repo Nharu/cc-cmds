@@ -4,9 +4,14 @@
 #
 # WHAT IT HOLDS THE HOOK TO. Silence and exit 0 wherever it has nothing to keep
 # alive; exit 2 with one sentence on stderr when the period passes with a task
-# still running; exit 0 as soon as the stage log says a watched task ended; a
-# cap on wakes in a row; one waiter per session; one registration, the last of
-# the `Stop` array. Every case gets its own TMPDIR and run directory.
+# still running; exit 0 as soon as the stage log says a watched task ended,
+# before the hook started included, where the last start or completion line of
+# each watched task decides and a later start line of the same task means it
+# runs again; a cap on wakes in a row, judged after the count has started from 0
+# again for a woken turn that started a task that still runs; a mark of the last
+# wake that any one turn uses up, and that says nothing when it is not a number;
+# one waiter per session; one registration, the last of the `Stop` array. Every
+# case gets its own TMPDIR and run directory.
 #
 # Usage: bash scripts/test-stage-cache-keepalive-hook.sh
 
@@ -73,6 +78,7 @@ quiet() {  # quiet <label> — the last run ended 0 with no output and no record
   check "$1" "$rc|$out|$err|$(ends)" "0|||"
 }
 notice() { printf '{"type":"system","subtype":"task_notification","task_id":"%s","status":"completed"}' "$1"; }
+started() { printf '{"type":"system","subtype":"task_started","task_id":"%s","is_backgrounded":true}' "$1"; }
 
 # --- 1 nothing to keep alive --------------------------------------------------
 newcase; run "$(input)" CC_PIPELINE_CACHE_KEEPALIVE=
@@ -102,6 +108,7 @@ check "2 도는 shell 작업이 있으면 주기 뒤 2 로 끝난다" "$rc" "2"
 check "2 표준 출력은 비어 있다" "$out" ""
 check "2 표준 오류는 한 줄이다" "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" "1"
 case "$err" in *"call no tool"*"one word"*) ok "2 문면이 도구 없이 한 단어로 답하라고 한다" ;; *) bad "2 문면" "$err" ;; esac
+case "$err" in *"handle it now"*"call no tool"*) ok "2 문면이 받은 결과의 처리를 먼저 말한다" ;; *) bad "2 문면의 순서" "$err" ;; esac
 check "2 기록에 깨움 1 이 남는다" "$(ends)" "깨움:1"
 check "2 기록의 첫 칸은 UTC 시각이다" \
   "$(cut -f1 "$c/run/log/$STAGE.keepalive.tsv" | grep -c -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')" "1"
@@ -122,6 +129,29 @@ run "$(input)" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=2
 check "3 새 턴의 Stop 은 깨움 수를 되돌린다" "$rc|$(wakes)" "2|1"
 newcase; run "$(input)" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=0 CC_CMDS_CACHE_KEEPALIVE_POLL_SECS=x
 check "3 양의 정수가 아닌 조정값은 기본값으로 읽힌다" "$rc|$(ends)" "2|깨움:1"
+again=$(input '.stop_hook_active = true')
+again_t2=$(input '.stop_hook_active = true | .background_tasks += [{id: "t2", type: "shell", status: "running"}]')
+newcase; run "$(input)"; say "$(started t2)"; run "$again_t2" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=2
+check "3 깨운 턴에서 새 작업이 시작돼 돌고 있으면 깨움 수를 되돌린다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:1|1"
+run "$again_t2" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=2
+check "3 같은 시작 줄로 두 번 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:1 깨움:2|2"
+newcase; run "$(input)"; say "$(notice t1)"; say "$(started t1)"; run "$again"
+check "3 깨운 턴에서 재개된 작업도 깨움 수를 되돌린다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:1|1"
+newcase; run "$(input)"; say "$(started t2)"; say "$(notice t2)"; run "$again"
+check "3 깨운 턴에서 시작했다가 끝난 작업은 깨움 수를 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:2|2"
+newcase; say "$(started t1)"; run "$(input)"; run "$again"
+check "3 깨움 앞의 시작 줄은 깨움 수를 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:2|2"
+again_only_t2=$(input '.stop_hook_active = true | .background_tasks = [{id: "t2", type: "shell", status: "running"}]')
+newcase; run "$(input)"; say "$(started t2)"; run "$again_t2" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=1
+check "3 깨움 수가 상한이어도 깨운 턴에서 새 작업이 시작돼 돌고 있으면 되돌려 다시 깨운다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:1|1"
+newcase; run "$(input)"; run "$again" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=1
+say "$(started t2)"; run "$again_t2" CC_CMDS_CACHE_KEEPALIVE_MAX_WAKES=1
+check "3 상한으로 끝난 턴 뒤의 이어진 Stop 은 앞 깨움의 표지로 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "0|깨움:1 상한:1 상한:1|1"
+newcase; run "$(input)"; say "$(notice t1)"; run "$again"
+say "$(started t2)"; run "$again_only_t2"
+check "3 완료로 끝난 턴 뒤의 이어진 Stop 은 앞 깨움의 표지로 되돌리지 않는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 완료:1 깨움:2|2"
+newcase; run "$(input)"; printf 'x\n' > "$c/tmp/cc-cmds-cache-keepalive/$SAFE/mark"; say "$(started t2)"; run "$again_t2"
+check "3 숫자가 아닌 표지는 아무것도 말하지 않아 깨움 수를 잇는다" "$rc|$(ends)|$(wakes)" "2|깨움:1 깨움:2|2"
 
 # --- 4 completions in the stage log -------------------------------------------
 done_case() {  # done_case <label> <line> — the line ends a long wait with 0
@@ -150,8 +180,33 @@ pass_case "4 다른 작업의 완료 줄은 지나친다" "$(notice t2)"
 pass_case "4 다른 작업의 수명 줄은 지나친다" '{"type":"command_lifecycle","task_id":"t2"}'
 pass_case "4 완료 줄을 인용한 본문은 지나친다" '{"type":"user","message":{"content":"task_notification t1"}}'
 pass_case "4 깨진 줄은 지나친다" '{"subtype":"task_notification","task_id":"t1"'
-newcase; say "$(notice t1)"; run "$(input)"
-check "4 시작 전에 있던 완료 줄은 세지 않는다" "$rc|$(ends)" "2|깨움:1"
+newcase; say "$(notice t1)"; run "$(input)" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=600
+check "4 시작 전에 있던 지켜보는 작업의 완료 줄이면 0 으로 끝나고 완료를 남긴다" "$rc|$out|$err|$(ends)" "0|||완료:0"
+newcase; say "$(started t1)"; say "$(notice t1)"; run "$(input)" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=600
+check "4 시작 전 로그의 마지막 줄이 완료면 0 으로 끝난다" "$rc|$(ends)" "0|완료:0"
+newcase; say "$(started t1)"; say "$(notice t1)"; say "$(started t1)"; run "$(input)"
+check "4 시작 전 로그에서 완료 뒤에 다시 시작된 작업은 도는 것으로 본다" "$rc|$(ends)" "2|깨움:1"
+newcase; say "$(notice t2)"; run "$(input)"
+check "4 시작 전에 있던 다른 작업의 완료 줄은 지나친다" "$rc|$(ends)" "2|깨움:1"
+both=$(input '.background_tasks += [{id: "t2", type: "shell", status: "running"}]')
+newcase; say "$(notice t1)"; say "$(started t2)"; run "$both"
+check "4 시작 전 로그에서 지켜보는 두 작업 중 하나의 마지막 줄이 완료면 0 으로 끝난다" "$rc|$(ends)" "0|완료:0"
+newcase; say "$(notice t1)"; say "$(started t2)"; say "$(started t1)"; run "$both"
+check "4 시작 전 로그에서 지켜보는 두 작업의 마지막 줄이 모두 시작이면 도는 것으로 본다" "$rc|$(ends)" "2|깨움:1"
+newcase; say '{"type":"system","subtype":"command_lifecycle","task_id":"t1","state":"started"}'; run "$(input)"
+check "4 시작 전에 있던 지켜보는 작업의 started 수명 줄은 지나친다" "$rc|$(ends)" "2|깨움:1"
+newcase; say '{"type":"command_lifecycle","command_uuid":"u1","state":"started","uuid":"u2","session_id":"s"}'; run "$(input)"
+check "4 시작 전에 있던 예약 깨움의 started 수명 줄은 지나친다" "$rc|$(ends)" "2|깨움:1"
+# A completion line being written when the hook starts is read once it is whole.
+newcase
+line=$(notice t1)
+printf '%s\n%s' '{"type":"assistant","message":{"content":"가나다"}}' "${line%??????}" >> "$c/run/log/$STAGE.json"
+start "$(input)" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=600
+wait_until looked
+check "4 시작할 때 쓰는 중이던 완료 줄로는 아직 끝나지 않는다" "$(kill -0 "$waiting" 2>/dev/null && echo 대기 || echo 끝)" "대기"
+say "${line#"${line%??????}"}"
+finish
+check "4 시작할 때 쓰는 중이던 완료 줄도 다 쓰이면 읽는다" "$rc|$(ends)" "0|완료:0"
 # A line is read once it is whole, in whatever pieces it was written.
 newcase; start "$(input)" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=600
 line=$(notice t1)

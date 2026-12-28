@@ -17,7 +17,7 @@ unit	U15	35
 unit	U16	109
 unit	U17	53
 unit	U18	154
-unit	U19	181
+unit	U19	197
 unit	U20	3
 unit	U21	3
 unit	U22	81
@@ -47,3 +47,4 @@ cond	stubs	b2a523202e56a81f78aa8106324d295b4892625ff7c7b83d9adcabba7625203b
 cond	spec	bdb443e22d632688874e3fbca76534c3bc9e66fb9d5fe3d70553106887597ab7
 cond	fixture	40a5884b3d6a9c5f82582520030aab8c0436f6ea38e6794247b6ca36308a8828
 cond	u8-caller	stage
+cond	script-stubs	없음

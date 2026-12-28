@@ -177,6 +177,27 @@ fx_stage_dead() {
   printf '%s' "픽스처 — 죽은 스테이지" > "$FX_RUN_DIR/$seg.start"
 }
 
+fx_dead_pid() {
+  # fx_dead_pid — print the pid of a process that has exited, taken the way
+  # `fx_stage_dead` takes one.
+  local pid
+  true &
+  pid=$!
+  wait "$pid" 2>/dev/null || true
+  printf '%s\n' "$pid"
+}
+
+fx_shift_live() {
+  # fx_shift_live — a routing shift that is running: `shift.live` with its pid
+  # and matching fingerprint. The process and the fingerprint come from
+  # `fx_stage_live` under a scratch name, as in `fx_supervisor_live`, and
+  # `fx_reap` takes the process down.
+  local tmp="fx-shift.tmp"
+  fx_stage_live "$tmp"
+  { cat "$FX_RUN_DIR/$tmp.pid"; printf '\n'; cat "$FX_RUN_DIR/$tmp.start"; } > "$FX_RUN_DIR/shift.live"
+  rm -f "$FX_RUN_DIR/$tmp.pid" "$FX_RUN_DIR/$tmp.start"
+}
+
 fx_stage_reused() {
   # fx_stage_reused <segment> — a LIVE pid whose recorded fingerprint does not
   # match. This is the case `kill -0` alone gets wrong, and the one that made a
@@ -339,7 +360,7 @@ fx_heartbeat() {
   # that tied the two together could not produce it.
   local hb_age="$1" grew_age="$2" grew
   grew=$(( $(date -u +%s) - grew_age ))
-  printf '%s 원장 %s초 전 갱신 · 스테이지 0개 · 대기 승인 0건 · 비종단 세그먼트 1개 · 원장크기=1 · 마지막성장=%s\n' \
+  printf '%s 원장 %s초 전 갱신 · 스테이지 0개 · 대기 승인 0건 · 비종단 세그먼트 1개 · 생존=- · 원장크기=1 · 마지막성장=%s\n' \
     "픽스처" "$grew_age" "$grew" > "$FX_RUN_DIR/watch.heartbeat"
   [ "$hb_age" -eq 0 ] || fx_age_file "$FX_RUN_DIR/watch.heartbeat" "$hb_age"
 }

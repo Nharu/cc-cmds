@@ -22,11 +22,13 @@ edit of the user-scope `CLAUDE.md`, `stage-values-sessionstart.sh` hands an
 unattended stage its pipeline values at session start,
 `session-status-snapshot.sh` leaves each session's state and recent output in
 the attention spool, `bg-reclaim-hook.sh` puts a CPU-time limit on the
-background processes a session's Bash tool started, and
+background processes a session's Bash tool started,
+`stage-foreground-wait-pretool.sh` refuses a long foreground Bash call of an
+implementation lead, and
 `stage-cache-keepalive.sh` wakes a waiting implementation lead so that its
-prompt cache stays alive; the last eight have their
+prompt cache stays alive; the last nine have their
 contracts in later sections of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
-module, listed under `"modules"`; its section is the last one. None of the ten
+module, listed under `"modules"`; its section is the last one. None of the eleven
 raises a session banner, and the
 rules below are written for the two seats alone. The question form under
 `question-form/` is a sub-mod: `autopilot-status.tsx` is the one entry listed
@@ -303,17 +305,19 @@ nothing unless Apple events to iTerm2 are already allowed, so it cannot bring
 up a permission prompt. A hook whose session switch is off starts none, because
 the emitter checks the switch before it builds the value.
 
-**Thirty-three `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
+**Thirty-four `hooks.json` entries pin `"timeout": 5`: the two seats' entries, the
 return hook's three** (`UserPromptSubmit`, `PostToolUse` with the matcher
 `AskUserQuestion`, and `Stop`), **the session title hook's
 `UserPromptSubmit` entry, the permission prompt seat's nine, the session
 status snapshot hook's seven, the session adopt hook's two (`UserPromptSubmit`
 and `Stop`), and one each for the stage read batch hook, the witness-write
 `PreToolUse` hook, the remote reply `PreToolUse` and `PostToolUse` hooks, the
-stage values hook, the test-gate full-run hook and the host queue hook, and the
+stage values hook, the test-gate full-run hook, the host queue hook and the
+stage foreground wait hook (`stage-foreground-wait-pretool.sh`), and the
 background task reclaim hook's two (`UserPromptSubmit` and `PostToolBatch`)**. Of
-the three `Bash` entries under `PreToolUse`, the active-notify one has no
-timeout and the test-gate full-run and host queue ones have 5; the
+the four `Bash` entries under `PreToolUse`, the active-notify one has no
+timeout and the test-gate full-run, host queue and stage foreground wait ones
+have 5; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
 and the reclaim hook's `Stop` entry and the stage cache keepalive hook's run
 with `"asyncRewake": true` and `"timeout": 86400` and `600`, so "every entry"
@@ -552,15 +556,27 @@ and each piece is classified by `hostq/classify.sh`, with the repository's
   redirections stay where they were. A piece found inside a `bash -c` string
   is wrapped as the whole `bash -c ...` text. The reason asks for
   `run_in_background` true and `timeout` 7200000, or, in a subagent's call
-  (`agent_id` present), for `timeout` 600000.
+  (`agent_id` present), for `timeout` 600000. When every queued piece is a
+  short run (below), a call that is not a subagent's is told instead that a
+  foreground call will do.
 - When every queued piece is wrapped and the call is not a subagent's, a call
   whose `run_in_background` is not true or whose `timeout` is not 7200000 is
   denied with both values in the reason. The queue waits without a limit, and
   the Bash tool stops a foreground call after 10 minutes and a background call
   at its `timeout`. A subagent's call is not held to this: it must have its
   result in the same turn, and a call that waits and runs past its 10-minute
-  limit may be stopped.
+  limit may be stopped. Nor is a call whose queued pieces are all short runs.
 - Anything else prints nothing.
+
+**Short runs.** A command whose last five recorded runs have a median under 10
+seconds is a short run: the queue admits it as a light run and it seldom waits
+long. The hook asks the engine about each queued piece (`hostq.sh short`, with
+the piece's own options and argv) and takes every answer but 0 as no. The
+answer depends on the directory, so it is asked in `cwd` moved by the plain
+`cd <directory>` pieces before the piece. A `cd` of another form (`cd -`, an
+option, a directory that is not there, `pushd`), or one joined by anything but
+`&&`, `;` or a newline, makes the piece not short. A gate `exec` piece is never
+short.
 
 **`hook.log`.** A key missing from `tool_input` skips only that key's check and
 leaves a line naming the key; a command that cannot be split (an unclosed
@@ -1350,6 +1366,38 @@ tracked processes. Every warning names both commands, and `kill <pid>`.
 it, a process another session or a terminal started, and a storm of short
 processes each below the limit.
 
+## The stage foreground wait hook
+
+`stage-foreground-wait-pretool.sh` is a `PreToolUse` entry with the matcher
+`Bash` and `"timeout": 5`, right after the host queue hook. It does not raise a
+banner. The prompt cache lives 5 minutes, and an implementation lead that holds
+its turn on one foreground call longer than that writes its whole context to
+the cache again on the next request. A foreground call ends at its declared
+`timeout` (120 seconds when none is given) or is moved to the background, so
+holding the turn that long takes a long declared `timeout`; the hook reads that
+value alone, not the shape of the command, so a wait script of any name, a
+loop, a test and a build are all caught the same way.
+
+**When it acts.** Only when `CC_PIPELINE_CACHE_KEEPALIVE` is `1`, the marker
+that also turns on the cache keepalive hook below: ending the turn to wait pays
+only while that hook keeps the cache alive, so `CC_ORCH_CACHE_KEEPALIVE=off`
+turns both off. A call with `agent_id` (a subagent's) passes.
+
+**What it decides.** A call whose `tool_input.run_in_background` is not true
+and whose `tool_input.timeout` is above 180000 ms gets one line of JSON with
+`permissionDecision: "deny"`. Its reason, starting with `[cc-foreground-wait]`,
+says how many seconds the call could hold the turn, to run the same command
+with `run_in_background: true` and end the turn when it is a test, a build or a
+wait, to run nothing and end the turn when the wait is for a task already
+running, and to run it again without `timeout` when it ends quickly. Every other
+call prints nothing: a missing `timeout`, one that is not a number, input that
+is not a JSON object, and a missing `jq` included. When another `PreToolUse`
+hook, the gate's included, allows the same call, the deny still wins. Every
+path exits 0.
+
+**Not covered.** A foreground subagent call, several calls of one response that
+together run past 5 minutes, and a short call slowed down by load.
+
 ## The stage cache keepalive hook
 
 `stage-cache-keepalive.sh` is registered as the last entry of the top-level
@@ -1381,20 +1429,32 @@ exits 0, as it does without `jq` and on input that is not a JSON object:
   wake after that would put an answer about waiting in the place of the stage's
   result;
 - fewer than 30 wakes came in a row. `stop_hook_active` `false` starts the
-  count again.
+  count again. So does a woken turn that started a background task, a resumed
+  agent included: the stage log gained a `task_started` line after the wake, and
+  its `task_id` is running in this `Stop` input. A task that started and ended
+  within that turn does not count, because the lead still waits for the older
+  one.
 
 **How the wait ends.** It looks every 2 seconds:
 
 | End | Exit | Word in the record |
 |---|---|---|
 | A newer `Stop` of the same session started its own wait | 0 | `교체` |
-| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn | 0 | `완료` |
+| The stage log gained a completion of a task it saw running, or the start of a scheduled wake-up turn, or, before the hook started, held that task's completion notice with no later start line of the same task | 0 | `완료` |
 | 240 seconds passed | 2 | `깨움` |
 | 30 wakes in a row had already come (no wait starts) | 0 | `상한` |
 
 The stage log is read because the CLI holds a completion notice back until the
-hook ends. A completion is a complete line, added after the hook started, that
-is a `task_notification` or a `command_lifecycle` whose `task_id` was running.
+hook ends. When the hook starts it splits the log at the end of its last
+complete line. Before that offset it looks once, at the last `task_started` or
+`task_notification` line of each `task_id` that is running. Where that line is
+the `task_notification`, the task ended before the hook started, and the wait
+ends at once with `완료`. Where it is the `task_started`, the task is running:
+an agent resumed after its completion notice starts again under the same id.
+After the offset a completion is a complete
+line that is a `task_notification` or a `command_lifecycle` whose `task_id` was
+running, so a completion line still being written when the hook started is
+read once it is whole.
 A completion of another task is passed over: it opens no lead turn, so ending
 there would stop the wakes with no new `Stop` to start them again. A
 `command_lifecycle` without a `task_id` belongs to a scheduled wake-up, not to
@@ -1402,13 +1462,23 @@ a task. Its `started` ends the wait, because the turn it opens has a `Stop` of
 its own; any other state, `completed` included, is passed over, because the
 task still runs after that turn.
 
+**The wake's words.** The stderr line first tells the lead to handle a
+completion notice or a result it holds and has not handled, and only otherwise
+to call no tool, answer with one word and end the turn. A task that ends
+between the hook's last look and the wake can reach the lead in the same turn,
+and the lead then handles the result instead of ending the turn without it.
+
 **The cap of the CLI.** The CLI lets `Stop` hooks continue a turn 8 times in a
 row by default. The launcher sets `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=31` together
 with the marker, so the hook's own cap of 30 comes first.
 
 **State and record.** `${TMPDIR:-/tmp}/cc-cmds-cache-keepalive/<safe_sid>/`
-holds `wakes`, the count in a row, and `waiter`, the token of the newest wait;
-`<safe_sid>` is spelled as the hooks above spell it. Without a writable state
+holds `wakes`, the count in a row, `waiter`, the token of the newest wait, and
+`mark`, the byte count of the log's complete lines at the last wake;
+`<safe_sid>` is spelled as the hooks above spell it. The next hook that reaches
+the state directory reads `mark` once and removes it, and looks for new start
+lines from there. With no `mark`, or one that is not a number or lies past the
+end of the log's complete lines, the count goes on. Without a writable state
 it exits 0. Each end of the table adds one line to
 `log/<stage id>.keepalive.tsv` of the run directory: the UTC time, the word and
 the wake count, tab-separated. A record that cannot be written changes nothing.

@@ -1,0 +1,4 @@
+act --kind external-read --clause <id> -- 조회 <어댑터> <인자…>
+act --kind external-write --clause <id> -- 쓰기 clickup-comment <티켓 id> '<본문>'
+act --kind spend -- <usd> <출처>
+act --kind spend -- <usd> <source>

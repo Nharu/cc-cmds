@@ -17,13 +17,22 @@
 #    they were. A piece found inside a `bash -c` string is the
 #    whole `bash -c ...` text. The reason asks for `run_in_background` true and
 #    `timeout` 7200000, or, in a call of a subagent (`agent_id` in the input),
-#    for `timeout` 600000.
+#    for `timeout` 600000. When every queued piece is a short run, a call that
+#    is not a subagent's is told that a foreground call will do instead.
 # 2. When every queued piece is wrapped and the call is not a subagent's, a
 #    call whose `run_in_background` is not true or whose `timeout` is not
 #    7200000 is denied with both values in the reason: the queue waits without
 #    a limit, and the Bash tool stops a foreground call after 10 minutes and a
-#    background call at its `timeout`. A key missing from `tool_input` skips
-#    only that key's check and leaves a `hook.log` line naming the key.
+#    background call at its `timeout`. A call whose queued pieces are all short
+#    runs is let through whatever the two values are. A key missing from
+#    `tool_input` skips only that key's check and leaves a `hook.log` line
+#    naming the key.
+#
+# Whether a piece is a short run is the engine's answer (`hostq.sh short`, by
+# the duration record), asked in the directory the piece runs in: `cwd`, moved
+# by the plain `cd <directory>` pieces before it. A piece whose directory cannot
+# be told that way and a gate piece are not short, nor is any piece the engine
+# does not answer 0 for.
 #
 # A command that cannot be split (an unclosed quote) is let through with a
 # `hook.log` line. `hook.log` lives in the queue store (CC_HOSTQ_DIR, else
@@ -87,15 +96,21 @@ hqh_is_gate() { case "$1" in */orchestrator/gate.sh|orchestrator/gate.sh) return
 
 # Sets HQH_KIND for the stripped words in HQ_W: `wrapped` (a queue run, or a
 # gate exec of a queued argv), `gate` (any other gate or engine call) or empty.
+# HQH_RUN_AT is the index in HQ_W of the word after a queue run's `run`, or
+# empty for every other piece.
 hqh_wrapped() {
   local i=0 w0 rest
   HQH_KIND=""
+  HQH_RUN_AT=""
   [ "${#HQ_W[@]}" -gt 0 ] || return 0
   w0=${HQ_W[0]}
   case "${w0##*/}" in bash|sh|zsh|dash|ksh) i=1; w0=${HQ_W[1]:-} ;; esac
   if hqh_is_engine "$w0"; then
     HQH_KIND=gate
-    [ "${HQ_W[$((i + 1))]:-}" != run ] || HQH_KIND=wrapped
+    if [ "${HQ_W[$((i + 1))]:-}" = run ]; then
+      HQH_KIND=wrapped
+      HQH_RUN_AT=$((i + 2))
+    fi
     return 0
   fi
   hqh_is_gate "$w0" || return 0
@@ -117,8 +132,12 @@ hqh_wrapped() {
 # word end and piece end steps are wrapped to record byte offsets by the
 # splitter's own quoting, comment and here-doc rules: HQH_START[i] is where
 # piece i starts and HQH_ENDS[i] lists where each word of HQ_WORDS[i] ends.
+# HQH_SEP[i] holds every separator between piece i and the next one, and
+# HQH_LEAD those before the first piece.
 HQH_START=()
 HQH_ENDS=()
+HQH_SEP=()
+HQH_LEAD=""
 hqh_cur_ends=""
 hqh_def=$(declare -f _hq_endword) || exit 0
 eval "hqh_endword ${hqh_def#_hq_endword }"
@@ -129,11 +148,16 @@ _hq_endword() {
   hqh_endword
 }
 _hq_endpiece() {
-  local k=$HQ_N ps=$_hq_ps
+  local k=$HQ_N ps=$_hq_ps sep=${_hq_s:$1:$2}
   hqh_endpiece "$@"
   if [ "$HQ_N" != "$k" ]; then
     HQH_START[k]=$ps
     HQH_ENDS[k]=$hqh_cur_ends
+    HQH_SEP[k]=$sep
+  elif [ "$k" -gt 0 ]; then
+    HQH_SEP[k - 1]=${HQH_SEP[k - 1]}$sep
+  else
+    HQH_LEAD=$HQH_LEAD$sep
   fi
   hqh_cur_ends=""
 }
@@ -143,6 +167,7 @@ _hq_endpiece() {
 # can read, which are assignments, shell keywords (`time` among them) and the
 # builtins `command` and `exec` with their options. HQH_GAP is a space when a
 # redirection follows the last of those words with none between (`FOO=1>log`).
+# HQH_BODY_K is the count of those words, so the index of the program in HQ_W.
 hqh_body_at() {
   local LC_ALL=C k=0 w ends
   # shellcheck disable=SC2206
@@ -172,6 +197,7 @@ hqh_body_at() {
       *) break ;;
     esac
   done
+  HQH_BODY_K=$k
   HQH_AT=${HQH_START[$1]}
   HQH_GAP=""
   if [ "$k" != 0 ]; then
@@ -197,6 +223,80 @@ hqh_wrap_at() {
   HQH_FIXED="$HQH_FIXED${cmd:p}"
 }
 
+# Loads the words of piece $1 of the command into HQ_W.
+hqh_load() {
+  HQ_WORDS[$1]=${words[$1]}
+  _hq_load_words "$1"
+}
+
+# Sets HQH_CWD to the directory piece $1 runs in; 1 when it cannot be told. A
+# `cd` moves it only as a piece of exactly two words naming a directory that is
+# there. With such a piece before $1, every piece up to $1 must follow the one
+# before it by `&&`, `;` or a newline, outside parentheses and compound
+# commands; and a `cd` behind `&&`, which may have been skipped, must reach $1
+# by `&&` alone.
+hqh_cwd_of() {
+  local j=0 sep w moved=0 plain=1 prev="" cond=0
+  HQH_CWD=$cwd
+  sep=${HQH_LEAD//$'\n'/}
+  [ -z "$sep" ] || plain=0
+  while [ "$j" -le "$1" ]; do
+    hqh_load "$j"
+    case "${HQ_W[0]:-}" in
+      if|then|else|elif|fi|do|done|while|until|for|select|case|esac|function|'{'|'}') plain=0 ;;
+    esac
+    [ "$j" -lt "$1" ] || break
+    sep=${HQH_SEP[$j]//$'\n'/}
+    case "$sep" in ''|';'|'&&') ;; *) plain=0 ;; esac
+    if [ "${HQ_W[0]:-}" = cd ] && [ "${#HQ_W[@]}" = 2 ]; then
+      w=${HQ_W[1]}
+      case "$w" in ''|-*) return 1 ;; esac
+      HQH_CWD=$(CDPATH="" cd "$HQH_CWD" 2>/dev/null && [ -d "$w" ] && CDPATH="" cd "$w" 2>/dev/null && pwd) || return 1
+      moved=1
+      [ "$prev" != '&&' ] || cond=1
+    else
+      hq_strip
+      case "${HQ_W[0]:-}" in cd|pushd|popd) return 1 ;; esac
+    fi
+    [ "$cond" = 0 ] || [ "$sep" = '&&' ] || return 1
+    prev=$sep
+    j=$((j + 1))
+  done
+  [ "$moved" = 0 ] || [ "$plain" = 1 ]
+}
+
+# 0 when the engine takes queued piece $1 for a short run. $2 is `wrapped` for
+# a wrapped piece, whose own options are passed on.
+hqh_short() {
+  local args total w
+  hqh_cwd_of "$1" || return 1
+  hqh_load "$1"
+  if [ "${2:-}" = wrapped ]; then
+    total=${#HQ_W[@]}
+    args=("${HQ_W[@]}")
+    hq_strip
+    # `env -C <dir>` in front of the wrapper moves the run.
+    for w in "${args[@]:0:total-${#HQ_W[@]}}"; do
+      case "$w" in -C*|--chdir*) return 1 ;; esac
+    done
+    hqh_wrapped
+    [ -n "$HQH_RUN_AT" ] && [ "$HQH_RUN_AT" -lt "${#HQ_W[@]}" ] || return 1
+    args=("${HQ_W[@]:HQH_RUN_AT}")
+  else
+    hqh_body_at "$1"
+    [ "$HQH_BODY_K" -lt "${#HQ_W[@]}" ] || return 1
+    args=(-- "${HQ_W[@]:HQH_BODY_K}")
+  fi
+  ( cd "$HQH_CWD" && exec bash "$HQH_ENGINE" short "${args[@]}" ) </dev/null >/dev/null 2>&1
+}
+
+# 0 when every queued piece of the command is a short run.
+hqh_all_short() {
+  local k
+  for k in ${wrapped[@]+"${wrapped[@]}"}; do hqh_short "$k" wrapped || return 1; done
+  for k in ${unwrapped[@]+"${unwrapped[@]}"}; do hqh_short "$k" || return 1; done
+}
+
 deny() {
   jq -cn --arg r "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
   exit 0
@@ -209,19 +309,17 @@ fi
 n=$HQ_N
 words=("${HQ_WORDS[@]}")
 unwrapped=()
-wrapped=0
+wrapped=()
 i=0
 while [ "$i" -lt "$n" ]; do
-  HQ_WORDS[i]=${words[$i]}
-  _hq_load_words "$i"
+  hqh_load "$i"
   hq_strip
   hqh_wrapped
   case "$HQH_KIND" in
-    wrapped) wrapped=$((wrapped + 1)) ;;
+    wrapped) wrapped+=("$i") ;;
     gate) ;;
     *)
-      HQ_WORDS[i]=${words[$i]}
-      _hq_load_words "$i"
+      hqh_load "$i"
       _hq_verdict "$cwd" 0
       case "$HQ_V" in queued\ *) unwrapped+=("$i") ;; esac
       ;;
@@ -238,16 +336,18 @@ fi
 if [ "${#unwrapped[@]}" -gt 0 ]; then
   ats=()
   for i in "${unwrapped[@]}"; do
-    HQ_WORDS[i]=${words[$i]}
-    _hq_load_words "$i"
+    hqh_load "$i"
     hqh_body_at "$i"
     ats+=("$HQH_AT" "$HQH_GAP")
   done
   hqh_wrap_at "${ats[@]}"
+  if [ -z "$agent" ] && hqh_all_short; then
+    how="짧게 끝난 기록이 있는 명령이라 포그라운드로 불러도 됩니다."
+  fi
   deny "시험·빌드 실행은 호스트 큐를 거쳐야 합니다. 다음 명령으로 다시 부르십시오: $HQH_FIXED — $how"
 fi
 
-[ "$wrapped" -gt 0 ] || exit 0
+[ "${#wrapped[@]}" -gt 0 ] || exit 0
 [ -z "$agent" ] || exit 0
 bad=0
 case "$bg" in
@@ -260,5 +360,6 @@ case "$tmo" in
   7200000) ;;
   *) bad=1 ;;
 esac
-[ "$bad" = 0 ] || deny "큐를 거치는 실행은 자리를 받을 때까지 기다립니다. 같은 명령을 $how"
+[ "$bad" = 1 ] || exit 0
+hqh_all_short || deny "큐를 거치는 실행은 자리를 받을 때까지 기다립니다. 같은 명령을 $how"
 exit 0
