@@ -24,11 +24,12 @@ unattended stage its pipeline values at session start,
 the attention spool, `bg-reclaim-hook.sh` puts a CPU-time limit on the
 background processes a session's Bash tool started,
 `stage-foreground-wait-pretool.sh` refuses a long foreground Bash call of an
-implementation lead, and
+implementation lead, `process-kill-pretool.sh` refuses a command that ends
+processes by name when it would reach processes of others, and
 `stage-cache-keepalive.sh` wakes a waiting implementation lead so that its
-prompt cache stays alive; the last nine have their
+prompt cache stays alive; the last ten have their
 contracts in later sections of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
-module, listed under `"modules"`; its section is the last one. None of the eleven
+module, listed under `"modules"`; its section is the last one. None of the twelve
 raises a session banner, and the
 rules below are written for the two seats alone. The question form under
 `question-form/` is a sub-mod: `autopilot-status.tsx` is the one entry listed
@@ -315,9 +316,9 @@ and `Stop`), and one each for the stage read batch hook, the witness-write
 stage values hook, the test-gate full-run hook, the host queue hook and the
 stage foreground wait hook (`stage-foreground-wait-pretool.sh`), and the
 background task reclaim hook's two (`UserPromptSubmit` and `PostToolBatch`)**. Of
-the four `Bash` entries under `PreToolUse`, the active-notify one has no
-timeout and the test-gate full-run, host queue and stage foreground wait ones
-have 5; the
+the five `Bash` entries under `PreToolUse`, the active-notify one has no
+timeout, the test-gate full-run, host queue and stage foreground wait ones
+have 5, and the process kill one has 10; the
 `Edit|Write|MultiEdit` entry and the status line `SessionStart` entry have 10,
 and the reclaim hook's `Stop` entry and the stage cache keepalive hook's run
 with `"asyncRewake": true` and `"timeout": 86400` and `600`, so "every entry"
@@ -1406,6 +1407,57 @@ path exits 0.
 
 **Not covered.** A foreground subagent call, several calls of one response that
 together run past 5 minutes, and a short call slowed down by load.
+
+## The process kill hook
+
+`process-kill-pretool.sh` is a `PreToolUse` entry with the matcher `Bash` and
+`"timeout": 10`, right after the stage foreground wait hook. It does not raise a
+banner. `pkill`, `killall` and a `pgrep` whose result goes to `kill` pick
+processes by name, so one command can end other Claude sessions, an unattended
+run or a launchd agent. On macOS these programs also stop reading options at the
+first pattern: in `pkill -f <pattern> -u $USER -n` the words after the pattern
+are three more patterns, and the command matches nearly every process of the
+user.
+
+**When it acts.** On every Bash call whose command names one of the three
+programs, in interactive sessions and unattended stages, subagents included. It
+reads the command text, with `bash -c` strings, command substitutions and the
+argv behind `gate.sh exec … --` and `hostq.sh run … --`. A `pgrep` counts only
+when its result reaches `kill`: inside the arguments of `kill`, through
+`| xargs kill`, or through a variable, a `for` or a `while read`. A `kill` with
+written pids, `$!` or `$$`, `kill -0`, and a `pgrep` alone pass without a lookup.
+
+**What it decides.** Two checks, each answering with one line of JSON with
+`permissionDecision: "deny"` and a reason starting with `[cc-process-kill]`.
+First, a word starting with `-` after the first pattern or name is denied on
+every OS, a leading `--` or signal 0 notwithstanding, and the reason gives the
+command with its options in front; no process is looked up for this verdict.
+Second, `pgrep` lists what the command would reach, and the call is denied when
+one of the matches is a script that drives an unattended run, a Claude process
+(one this session started included), a process of another session, or, on macOS,
+a launchd agent or its descendant (apps opened from the screen, labelled
+`application.*`, are left out). A process of another session is told by
+`CLAUDE_CODE_SESSION_ID` in its environment or by its nearest Claude ancestor.
+The reason names up to five of them by kind, pid and program name, and offers
+`kill <pid …>` for this session's own matches when there are any. Matches that
+are this session's own or whose owner cannot be told pass. A variable set in the
+same command, and `USER`, `LOGNAME`, `HOME`, `UID`, `PWD` and `TMPDIR`, are
+replaced by their values; any other expansion in a pattern is looked up as `.*`,
+and one that narrows by `-P`, `-F`, `-g` or `-s` passes.
+
+The hook never runs `pkill` or `killall`. The environment of other processes
+holds credentials: two variables are picked out of a pipe, and neither the
+environment nor a command line reaches a file or the reason. A missing `jq` or
+`pgrep`, input that is not a JSON object, a command that cannot be split and a
+failed lookup print nothing. When another `PreToolUse` hook, the gate's
+included, allows the same call, the deny still wins. Every path exits 0.
+
+**Not covered.** Commands inside a script file; `ssh`, `adb` and `docker exec`;
+`xargs pkill`, `find -exec`, `eval` and `trap` strings;
+`ps | grep | awk | xargs kill` and `lsof -t | xargs kill`; and a process that
+starts between the lookup and the command. After `/clear` the session id
+changes, so a process started before it reads as another session's; its pid is
+in the reason.
 
 ## The stage cache keepalive hook
 
