@@ -18088,6 +18088,37 @@ gate_chain_approval_refused() {
   return 0
 }
 
+gate_chain_approval_reopened() {
+  # gate_chain_approval_reopened <earlier ledger> <its publish step id> <line
+  # of the approval's answer row there> — 0 when a person reopened the design
+  # system after that approval: the last `중단 답` row a person gave some record
+  # of the step is `디자인 시스템 다시 열기` and stands below that line.
+  #
+  # READ FROM THE ROWS ALONE. `visual_publish_standing_refusal` takes this
+  # answer for one that lifts a refusal, and a run that stopped before acting on
+  # it left the approval lines and the confirmation line as they were. A record
+  # whose file is gone, and an answer no `이월` row names, count the same. The
+  # order is the ledger's: a record brought in from a run before that one is
+  # named `<step id>#chained-…` and has no attempt number to compare.
+  RO_STEP="$2#" RO_LINE="$3" LC_ALL=C awk '
+    index($0, "- `중단 답` | ") == 1 {
+      n = split($0, f, / \| /); rec = ""; opt = ""; by = ""
+      for (i = 2; i <= n; i++) {
+        v = f[i]; sub(/[[:space:]]+$/, "", v)
+        if (index(v, "중단 기록=") == 1) { rec = v; sub(/^.*\//, "", rec) }
+        else if (index(v, "선택지=") == 1) opt = substr(v, length("선택지=") + 1)
+        else if (index(v, "답한 주체=") == 1) by = substr(v, length("답한 주체=") + 1)
+      }
+      if (by != "사람" || index(rec, ENVIRON["RO_STEP"]) != 1) next
+      last[rec] = NR; ans[rec] = opt
+    }
+    END {
+      for (rec in last)
+        if (ans[rec] == "디자인 시스템 다시 열기" && last[rec] + 0 > ENVIRON["RO_LINE"] + 0) exit 0
+      exit 1
+    }' "$1" 2>/dev/null
+}
+
 gate_chain_approval_lost_name() {
   # gate_chain_approval_lost_name <earlier run id> <its dir> <its ledger> <its
   # publish step id> <design document> <판정 부류> <latest record that still
@@ -18234,8 +18265,12 @@ gate_chain_approval_source() {
   # readers ask: the record is the latest of its class there (`visual-check.sh
   # run-state`), or the latest that asked about a screen when the approval is
   # read by screen, its last answer is a person's `승인` (or `화면별 판정`), the
-  # record and its attachment are still what the person answered, and no
-  # refusal of the earlier run voids it.
+  # record and its attachment are still what the person answered, no refusal of
+  # the earlier run voids it, and the person did not reopen the design system
+  # after it (`gate_chain_approval_reopened`). That last is asked of each
+  # approval and not of the run: a design system approved again is a new
+  # approval, while the screens are made anew on it, so the approval of a screen
+  # drawn before does not come back with it.
   #
   # NO LINE for a class the earlier run has no record of, or whose last answer
   # is not an approval. A record whose file is gone is not such a class when an
@@ -18245,7 +18280,8 @@ gate_chain_approval_source() {
   # state that cannot be read is `출처 판정 실패` for both classes, with `-`
   # for the record. The other reasons are `경로가 halt 밖`, `기록 파일 없음`,
   # `기록이 닫히지 않음`, `다이제스트 다름`, `설계 문서 다름`, `출처 스테이지
-  # 실행 중` and `출처 런에 거부가 서 있음`.
+  # 실행 중`, `출처 런에 거부가 서 있음` and `출처 런에서 디자인 시스템을 다시
+  # 열기로 함`.
   #
   # THE RECORD THE CHAIN CARRY BRINGS IN ON <step id> IS LEFT TO IT, before
   # and after it does: one record is not copied twice into one run. `-`, the
@@ -18327,6 +18363,8 @@ gate_chain_approval_source() {
       elif cc_stage_is_live "$sdir" "$skey"; then why='출처 스테이지 실행 중'
       elif gate_chain_approval_refused "$src" "$sdir" "$sledger" "$sman" "$doc" "$cls"; then
         why='출처 런에 거부가 서 있음'
+      elif gate_chain_approval_reopened "$sledger" "$skey" "$ln"; then
+        why='출처 런에서 디자인 시스템을 다시 열기로 함'
       fi
       if [ -n "$why" ]; then
         printf '못 들임\t%s\t%s\t%s\n' "$cls" "$t" "$why"
