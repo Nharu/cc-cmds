@@ -67950,10 +67950,16 @@ gate_verb_act() {
   # the one that ends the run. A stage whose own call ended it on a boundary is
   # refused here, before any row is written or the act is performed, exactly as
   # its next call would be.
+  #
+  # The `done` file is tested first because the boundary read forks: a run that
+  # goes on answers here with builtins alone, on every act and exec of a stage.
+  # An ending this very call made has written the file already — `gate_end_run`
+  # publishes it before the ending row — and a run whose file was lost was
+  # refused by the check above, which reads the ending row.
   case "$verb" in
     act|exec)
       local eb_bound
-      if cc_caller_is_stage && eb_bound=$(gate_run_end_boundary); then
+      if cc_caller_is_stage && [ -s "$RUN_DIR/done" ] && eb_bound=$(gate_run_end_boundary); then
         gate_run_end_stage_refuse "$eb_bound"
         exit "$GATE_EXIT_RULE"
       fi ;;
