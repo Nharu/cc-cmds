@@ -479,6 +479,16 @@ check "형제 런의 고정 사본 안 룰 파일도 거부" \
   "$(hook_decide_rr "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/rules/x.rule")" "deny"
 check "형제 런의 핀도 거부" \
   "$(hook_decide_rr "$RR/cc-cmds/run/victim/plugin-pin")" "deny"
+# 런이 새 버전으로 옮겨 가면 실행되는 코드는 세대 사본이고, 어느 사본을 실행할지와
+# 이동이 끝났는지는 그 옆의 기록이 정한다. 하나라도 스테이지가 쓸 수 있으면 스테이지가
+# 자기 런을 강제하는 코드를 고르거나 끊긴 설정을 이동의 흔적으로 꾸밀 수 있다.
+rr_moved=""
+for rr_f in plugin.g2/cc-cmds/orchestrator/gate.sh plugin.g2/landing-failed plugin-generation \
+            settings-generation settings-journal repin.live repin.failures repin.asked repin.state; do
+  rr_d=$(hook_decide_rr "$MYRUN/$rr_f")
+  [ "$rr_d" = deny ] || rr_moved="$rr_moved$rr_f=$rr_d "
+done
+check "자기 런의 세대 사본과 이동 기록은 모두 거부" "$rr_moved" ""
 # 아직 열리지 않은 런. 글롭도 아이노드도 없는 자리이고, 그 창이야말로 이 결정이
 # 덮겠다고 선언한 것이다 — 열리지 않은 런에 기록을 심어 두면 그 런의 초기화가
 # 그것을 보존한 채 시작한다.
@@ -537,6 +547,13 @@ rr_guard() {
 }
 rr_guard 워크트리쓰기 cp x "$MYRUN/plugin/cc-cmds/orchestrator/gate.sh"
 check "배시 가드: 자기 런의 고정 사본 쓰기는 rc 3" "$rr_guard_rc" "3"
+rr_moved=""
+for rr_f in plugin.g2/cc-cmds/orchestrator/gate.sh plugin.g2/landing-failed plugin-generation \
+            settings-generation settings-journal repin.live repin.failures repin.asked repin.state; do
+  rr_guard 워크트리쓰기 cp x "$MYRUN/$rr_f"
+  [ "$rr_guard_rc" = 3 ] || rr_moved="$rr_moved$rr_f=$rr_guard_rc "
+done
+check "배시 가드: 자기 런의 세대 사본과 이동 기록 쓰기도 모두 rc 3" "$rr_moved" ""
 rr_guard 워크트리쓰기 cp x "$RR/cc-cmds/run/victim/plugin/cc-cmds/orchestrator/gate.sh"
 check "배시 가드: 형제 런의 고정 사본 쓰기도 rc 3" "$rr_guard_rc" "3"
 case "$rr_guard_msg" in
@@ -682,7 +699,19 @@ rr_guard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init
 check "배시 가드: 고정 런 사본의 스크립트를 argv0 로 직접 실행하면 rc 0" "$rr_guard_rc" "0"
 rr_guard 워크트리쓰기 cp x "$PRUN/plugin/cc-cmds/orchestrator/gate.sh"
 check "배시 가드: 같은 사본을 쓰기 피연산자로 지명하면 rc 3" "$rr_guard_rc" "3"
-unset RR_G_RUN RR_G_GATEDIR
+# 옮겨 간 런의 게이트는 2세대 사본에서 돌지만, 이동 전에 뜬 스테이지는 첫 사본의 경로를
+# 그대로 부른다. 그 실행은 두 가드가 모두 통과시키고, 그 경로에 쓰는 것은 계속 막는다.
+mkdir -p "$PRUN/plugin.g2/cc-cmds/orchestrator"
+RR_G_GATEDIR="$PRUN/plugin.g2/cc-cmds/orchestrator"
+RR_P_RUNDIR="$PRUN"; RR_P_GATEDIR="$RR_G_GATEDIR"
+rr_guard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" review-x
+rr_pguard 트리밖쓰기 "$PRUN/plugin/cc-cmds/orchestrator/cc-team-witness-init.sh" review-x
+check "두 가드: 2세대에서 도는 게이트도 1세대 사본의 직접 실행을 통과시킨다" "$rr_guard_rc|$rr_pguard_rc" "0|0"
+rr_guard 워크트리쓰기 cp x "$PRUN/plugin/cc-cmds/orchestrator/gate.sh"
+check "배시 가드: 2세대에서 도는 게이트도 1세대 사본 쓰기는 rc 3" "$rr_guard_rc" "3"
+rr_pguard 트리밖쓰기 "$PRUN/plugin.g2/cc-cmds/hooks/x.sh" review-x
+check "설치본 가드: 세대 사본에서 orchestrator 밖의 실행은 면제되지 않는다 (rc 3)" "$rr_pguard_rc" "3"
+unset RR_G_RUN RR_G_GATEDIR RR_P_RUNDIR RR_P_GATEDIR
 rr_pguard 트리밖쓰기 bash "$RRP_INST/orchestrator/cc-team-witness-init.sh" review-x
 check "설치본 가드: 인터프리터로 감싼 실행은 면제되지 않는다 (rc 3)" "$rr_pguard_rc" "3"
 rr_pguard 트리밖쓰기 "$RRP_INST/orchestrator/cc-team-witness-init.sh" "$RRP_INST/orchestrator/gate.sh"
@@ -3190,7 +3219,7 @@ check "그 사유가 어긋남을 말한다" "$(ra_get "$ra_out" reason)" "라�
 check "가드 어긋남은 임대를 묻지도 않는다" "$(ra_get "$ra_out" live)/$(ra_get "$ra_out" record)" "/no"
 printf '1\n' > "$RA/run/routing-guard"
 
-# 설계 문서 크기 — 구현 파견은 문턱(구현 305000) 이상인 문서로 띄우지 않는다. 시도를
+# 설계 문서 크기 — 구현 파견은 문턱(구현 299000) 이상인 문서로 띄우지 않는다. 시도를
 # 핀하고, 중단 기록과 그 시도의 `stage-result` 행(`차단=파견 전`, `종단 부류=의도된
 # park`)을 쓰고, park 코드로 돌아와 호출자가 park 행을 쓰게 한다. 임대도 창 기록도 없다.
 # 문턱 아래 문서는 띄우고, 그 파견의 `<바이트>/<문턱>` 을 `.docsize` 로 남긴다.
@@ -3200,7 +3229,7 @@ awk 'BEGIN { l = sprintf("%0199d", 0); for (i = 0; i < 10; i++) print l }' > "$r
 ra_out=$(RA_DOC="$ra_big" ra_spawn "S4:segZ:1")
 check "문턱 이상 문서의 구현 파견은 park 코드 79 다" "$(ra_get "$ra_out" rc)" "79"
 case "$(ra_get "$ra_out" reason)" in
-  "파견 전 / 문서 크기 초과 — 설계 문서 330000 바이트가 문턱 305000 이상이라 띄우지 않았다") ok "크기 차단 사유가 바이트와 문턱을 싣는다" ;;
+  "파견 전 / 문서 크기 초과 — 설계 문서 330000 바이트가 문턱 299000 이상이라 띄우지 않았다") ok "크기 차단 사유가 바이트와 문턱을 싣는다" ;;
   *) bad "크기 차단 사유" "$(ra_get "$ra_out" reason)" ;;
 esac
 check "크기 차단은 시도를 핀하고 그 시도의 중단 기록을 쓴다" \
@@ -3208,13 +3237,13 @@ check "크기 차단은 시도를 핀하고 그 시도의 중단 기록을 쓴�
   "1|파견 전 / 문서 크기 초과|(없음)"
 ra_row=$( { grep -F -e '- `stage-result` |' "$RA/ledger.md" || true; } | { grep -F '| 파견 id=S4:segZ:1 |' || true; } | tail -1)
 check "크기 차단은 의도된 park 의 stage-result 행 하나를 쓴다" \
-  "$(printf '%s' "$ra_row" | grep -c -F -e '| 차단=파견 전 |' || true)|$(printf '%s' "$ra_row" | grep -c -F -e '| 종단 부류=의도된 park' || true)|$(printf '%s' "$ra_row" | grep -c -F -e '| 문서 크기=330000/305000 |' || true)|$(printf '%s' "$ra_row" | grep -c -F -e '| 실행 버전=1 |' || true)" \
+  "$(printf '%s' "$ra_row" | grep -c -F -e '| 차단=파견 전 |' || true)|$(printf '%s' "$ra_row" | grep -c -F -e '| 종단 부류=의도된 park' || true)|$(printf '%s' "$ra_row" | grep -c -F -e '| 문서 크기=330000/299000 |' || true)|$(printf '%s' "$ra_row" | grep -c -F -e '| 실행 버전=1 |' || true)" \
   "1|1|1|1"
 check "크기 차단은 임대도 창 기록도 남기지 않는다" \
   "$(ra_get "$ra_out" live)/$(ra_get "$ra_out" record)/$(ra_get "$ra_out" window)" "/no/0/"
 ra_out=$(RA_DOC="$ra_small" ra_spawn "S4:segY:1")
 check "문턱 아래 문서의 구현 파견은 띄우고 그 크기를 남긴다" \
-  "$(ra_get "$ra_out" rc)/$(ra_get "$ra_out" docsize)" "0/2000/305000"
+  "$(ra_get "$ra_out" rc)/$(ra_get "$ra_out" docsize)" "0/2000/299000"
 ra_out=$(RA_DOC="$ra_big" ra_spawn "S5:segX:1")
 check "크기 표 밖의 단계(리뷰)는 문서 크기로 막지 않는다" "$(ra_get "$ra_out" rc)/$(ra_get "$ra_out" docsize)" "78/"
 

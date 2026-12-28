@@ -41,8 +41,9 @@
 #              document-level record re-pinned to the address's lane, a rerun
 #              that only writes the pin, a second move keeping `이전`, --login
 #   moved      refused inside a run; the move line removed with `출처: 이동`,
-#              the progress file removed, a `못 읽음` marker per screen, the
-#              comment copies kept; nothing to close exits 0; a changed record
+#              the progress file removed, a marker per `못 읽음` and per
+#              `보낸 것 없음` screen and none for `코멘트 없음`, the comment
+#              copies kept; nothing to close exits 0; a changed record
 #              is refused
 #   account    the `이동 대기` line before the basis line on 일치 too, and the
 #              `이동 가능` line on 불일치 with each of its five conditions;
@@ -588,6 +589,8 @@ mkdir -p "$MOVEDIR"
 printf '%s\n' '<!-- cc-visual-migration v1 -->' \
   '- home · 이전 https://claude.ai/design/p/one · 이전 sha256 aa · 새 https://claude.ai/design/p/two · 코멘트 못 읽음 · 직접 편집 확인 못 함' \
   '- list · 이전 https://claude.ai/design/p/three · 이전 sha256 bb · 새 https://claude.ai/design/p/four · 코멘트 2건 · 직접 편집 없음' \
+  '- detail · 이전 https://claude.ai/design/p/five · 이전 sha256 cc · 새 https://claude.ai/design/p/six · 코멘트 보낸 것 없음 · 직접 편집 없음' \
+  '- search · 이전 https://claude.ai/design/p/seven · 이전 sha256 dd · 새 https://claude.ai/design/p/eight · 코멘트 없음 · 직접 편집 없음' \
   '**완료**: 예' > "$MOVEDIR/docs-feature.md"
 printf '%s\n' '코멘트 사본' > "$MOVEDIR/docs-feature.코멘트.list.txt"
 vc "$HM" -- moved "$DOC"
@@ -595,6 +598,8 @@ vc "$HM" -- moved "$DOC"
   && [ ! -e "$MOVEDIR/docs-feature.md" ] && pass "moved: 이동 줄을 빼고 출처 이동을 남기며 진행 파일을 지운다" || fail "moved = ${RC} $(cat "$T/err") $(cat "$ACCT")"
 [ -f "$MOVEDIR/docs-feature.코멘트.list.txt" ] && grep -q '· 코멘트 못 읽음' "$MOVEDIR/docs-feature.못읽음.home.txt" 2>/dev/null \
   && [ ! -e "$MOVEDIR/docs-feature.못읽음.list.txt" ] && pass "moved: 코멘트 사본은 남기고 못 읽음 줄은 표지 파일로 남긴다" || fail "moved 표지 = $(ls "$MOVEDIR")"
+grep -q '· 코멘트 보낸 것 없음' "$MOVEDIR/docs-feature.못읽음.detail.txt" 2>/dev/null && [ ! -e "$MOVEDIR/docs-feature.못읽음.search.txt" ] \
+  && pass "moved: 보낸 것 없음 줄도 표지 파일로 남기고 코멘트 없음 줄은 남기지 않는다" || fail "moved 보낸 것 없음 표지 = $(ls "$MOVEDIR")"
 before=$(cat "$ACCT")
 vc "$HM" -- moved "$DOC"
 [ "$RC" = 0 ] && grep -q '마감할 이동 없음' "$T/out" && [ "$(cat "$ACCT")" = "$before" ] && pass "moved: 이동 줄이 없으면 쓰지 않고 알린 뒤 종료 0" || fail "moved 무이동 = ${RC}"

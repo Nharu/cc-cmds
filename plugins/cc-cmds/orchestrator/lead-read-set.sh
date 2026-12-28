@@ -28,7 +28,9 @@
 #     `공통` rows and the rows of the given dispatcher; `입력:` rows (run inputs
 #     the lead Reads itself) and `팀원:` rows (a member's reads) are left out,
 #     and a row whose (file, part, range) repeats one earlier in the same phase
-#     is written once.
+#     is written once. `구성원공용` rows are written like any other phase's,
+#     the lead's own SKILL.md included: the lead does not Read that piece, it
+#     hands its path to every member it spawns.
 #
 #     Pieces. Every piece starts with
 #       <!-- cc-lead-read v2; lead=<skill>; dispatch=<d>; stage=<phase>; part=<k>/<N> -->
@@ -152,7 +154,7 @@
 
 # --- parser (shared with scripts/lint-lead-read-set.sh) ----------------------
 
-STAGES='파견전 호출출력 경계 라운드2+ 재진입 합성 워크스루 정합 감사:Step4 감사:Step5 감사:Step6 감사:Step7 팀원:verification 팀원:verification-실험 팀원:도메인'
+STAGES='파견전 호출출력 경계 라운드2+ 재진입 합성 워크스루 정합 감사:Step4 감사:Step5 감사:Step6 감사:Step7 구성원공용 팀원:verification 팀원:verification-실험 팀원:도메인'
 
 # Largest piece file, header line included, in LC_ALL=C bytes. Overridable so
 # a small fixture can force a split.

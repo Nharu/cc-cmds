@@ -167,7 +167,7 @@ verdict '신선한 대기자' 할당량대기 waiting
 close_is '할당량대기는 살아있음' 살아있음
 pure cc_waiting_fresh_count "$FX_RUN_DIR" "$FX_LEDGER" '' "$NOW"
 check '넘긴 now 에서 신선한 대기자 수가 0 이 아님' "$OUT" 1
-verdict '같은 픽스처가 늦은 now 에서는 신선하지 않음' 죽음 없음 "$NOW_LATE"
+verdict '갱신이 멈춰도 보유자가 살아 있으면 직접작업' 직접작업 waiting:holder "$NOW_LATE"
 pure cc_waiting_fresh_count "$FX_RUN_DIR" "$FX_LEDGER" '' "$NOW_LATE"
 check '늦은 now 에서 신선한 대기자 수는 0' "$OUT" 0
 
@@ -233,6 +233,155 @@ verdict '스테이지가 교대를 이김' 스테이지 stage
 new_run R-o15; fx_supervisor_live S1; shift_live
 verdict '감독자만 있는 스테이지도 교대를 이김' 스테이지 supervisor
 
+new_run R-o16; failover 2099-01-01T00:00:00Z; relay 'resume=7'
+verdict '계정 이전이 resume 릴레이보다 먼저' 할당량대기 failover
+new_run R-o17; relay 'resume=7' 'ci=12'
+verdict 'resume 릴레이가 CI대기를 이김' 할당량대기 relay:resume
+
+# --- 신원을 확인할 수 없는 기록과 기동자 -----------------------------------
+# A pid with nothing beside it to check against is alive while a process holds
+# it, and is no evidence once that process is gone.
+DEAD_PID=$(fx_dead_pid)
+new_run R-u1; printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid"
+verdict '짝 파일이 없는 스테이지 pid' 스테이지 stage:unpaired
+close_is '짝 파일이 없는 스테이지 pid 는 닫음이 아님' 살아있음
+: > "$FX_RUN_DIR/S1.start"; : > "$FX_RUN_DIR/S1.pgid"
+verdict '짝 파일이 비어 있어도 같음' 스테이지 stage:unpaired
+printf 'Mon Jan 1 00:00:00 2001\n' > "$FX_RUN_DIR/S1.start"
+verdict '지문이 있고 어긋나면 짝 없는 기록이 아님' 죽음 없음
+rm -f "$FX_RUN_DIR/S1.start" "$FX_RUN_DIR/S1.pgid"
+printf '%s\n' "$DEAD_PID" > "$FX_RUN_DIR/S1.pid"
+verdict '짝 파일이 없고 프로세스도 없는 스테이지 pid' 죽음 없음
+for v in 0 -1 x ''; do
+  printf '%s\n' "$v" > "$FX_RUN_DIR/S1.pid"
+  verdict "pid 가 아닌 값 '$v' 는 증거가 아님" 죽음 없음
+done
+new_run R-u2
+for v in watch checks; do printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/$v.pid"; done
+verdict '짝 없는 감시자·검사 폴러의 pid 는 스테이지가 아님' 죽음 없음
+new_run R-u3; printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid"; shift_live
+verdict '짝 없는 스테이지 pid 가 교대를 이김' 스테이지 stage:unpaired
+
+new_run R-u4; printf '%s\n\n' "$HOLDER" > "$FX_RUN_DIR/shift.live"
+verdict '지문 줄이 빈 교대 기록' 직접작업 shift.live:unpaired
+close_is '지문 줄이 빈 교대 기록은 닫음이 아님' 살아있음
+printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/shift.live"
+verdict '지문 줄이 없는 교대 기록' 직접작업 shift.live:unpaired
+printf '%s\n' "$DEAD_PID" > "$FX_RUN_DIR/shift.live"
+verdict '지문 줄이 없고 프로세스도 없는 교대 기록' 죽음 없음
+
+new_run R-u5; printf '%s\n%s\n%s\n%s\n' "$DEAD_PID" 'Mon Jan 1 00:00:00 2001' "$HOLDER" "$FP" > "$FX_RUN_DIR/shift.live"
+verdict '교대가 끝났고 기동자가 살아 있음' 직접작업 shift.launcher
+printf '\n\n%s\n%s\n' "$HOLDER" "$FP" > "$FX_RUN_DIR/shift.live"
+verdict '교대 pid 를 적기 전의 기동자' 직접작업 shift.launcher
+waiter S1
+verdict '기동자가 대기자를 이김' 직접작업 shift.launcher
+rm -f "$FX_RUN_DIR/S1.waiting"
+printf '%s\n%s\n%s\n%s\n' "$DEAD_PID" 'Mon Jan 1 00:00:00 2001' "$HOLDER" 'Mon Jan 1 00:00:00 2001' > "$FX_RUN_DIR/shift.live"
+verdict '지문이 어긋난 기동자는 증거가 아님' 죽음 없음
+
+new_run R-u6; printf '%s\n\nci=12\n' "$HOLDER" > "$FX_RUN_DIR/relay.live"
+verdict '지문 줄이 빈 릴레이 기록' 직접작업 relay:unpaired
+printf '%s\n\nci=12\n' "$DEAD_PID" > "$FX_RUN_DIR/relay.live"
+verdict '지문 줄이 비고 프로세스도 없는 릴레이 기록' 죽음 없음
+
+new_run R-u7; waiter S1
+waiter S2; printf '보유자=%s\n갱신=%s\n' "$HOLDER" "$UPD" > "$FX_RUN_DIR/S2.waiting"
+verdict '지문이 없는 대기 기록의 보유자가 신선한 대기자를 이김' 직접작업 waiting:holder
+printf '보유자=%s\n갱신=%s\n' "$DEAD_PID" "$UPD" > "$FX_RUN_DIR/S2.waiting"
+verdict '보유자가 사라진 대기 기록은 증거가 아님' 할당량대기 waiting
+
+# --- 교대와 릴레이를 한 번 더 읽음 -----------------------------------------
+# The stub stands at the last reading between the two passes and writes the
+# record there, the moment a relay hands the run to a shift.
+reread() {
+  # reread <name> <want> <command that writes the record>
+  pure cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+  check "$1 — 기록이 없는 대조" "${OUT%"$TAB"*}" "죽음${TAB}없음"
+  OUT=$(
+    eval "orig_$(declare -f cc_failover_waiting_now)"
+    cc_failover_waiting_now() { eval "$REREAD_WRITE"; orig_cc_failover_waiting_now "$@"; }
+    REREAD_WRITE=$3
+    cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+  )
+  check "$1" "${OUT%"$TAB"*}" "$2"
+}
+new_run R-r1; reread '두 읽기 사이에 생긴 교대' "직접작업${TAB}shift.live" shift_live
+new_run R-r2; reread '두 읽기 사이에 생긴 ci 릴레이' "CI대기${TAB}relay:ci" "relay 'ci=12'"
+new_run R-r3; reread '두 읽기 사이에 생긴 reset 릴레이' "할당량대기${TAB}relay:reset" "relay 'reset=5'"
+new_run R-r4; reread '두 읽기 사이에 생긴 기동자' "직접작업${TAB}shift.launcher" \
+  'printf "\n\n%s\n%s\n" "$HOLDER" "$FP" > "$FX_RUN_DIR/shift.live"'
+new_run R-r5
+n=$(
+  : > "$WORK/shift-calls"
+  eval "orig_$(declare -f cc_shift_is_live)"
+  cc_shift_is_live() { printf 'x\n' >> "$WORK/shift-calls"; orig_cc_shift_is_live "$@"; }
+  cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW" > /dev/null
+  grep -c . "$WORK/shift-calls"
+)
+check '다시 읽기는 한 번뿐' "$n" 2
+
+# --- 상태 토큰 함수와 서로 부르지 않음 -------------------------------------
+# Each of the five is noted when it is called. The part that judges what is
+# alive calls none of the others, and each caller asks it once.
+callers_of() {
+  # callers_of <command>... — the noted names, in call order, on one line.
+  : > "$WORK/graph"
+  (
+    for fn in cc_run_state cc_run_state_into cc_run_liveness cc__run_liveness_judge cc__run_state_front cc__run_alive_judge; do
+      eval "orig_$(declare -f "$fn")"
+      eval "$fn() { printf '%s\n' $fn >> \"\$WORK/graph\"; orig_$fn \"\$@\"; }"
+    done
+    "$@" > /dev/null 2>&1
+  )
+  tr '\n' ' ' < "$WORK/graph"
+}
+for ev in none shift stage; do
+  new_run "R-graph-$ev"
+  case "$ev" in shift) shift_live ;; stage) printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid" ;; esac
+  check "생존 부분은 상태 토큰 함수도 공통 판별도 부르지 않음 ($ev)" \
+    "$(callers_of cc__run_alive_judge "$FX_RUN_DIR" "$FX_LEDGER" "$NOW")" 'cc__run_alive_judge '
+  check "공통 판별은 상태 토큰 함수를 부르지 않음 ($ev)" \
+    "$(callers_of cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW")" \
+    'cc_run_liveness cc__run_liveness_judge cc__run_state_front cc__run_alive_judge '
+  check "상태 토큰 함수는 공통 판별을 부르지 않음 ($ev)" \
+    "$(callers_of cc_run_state "$FX_RUN_DIR" "$FX_LEDGER" 180 3600 "$NOW")" \
+    'cc_run_state cc__run_state_front cc__run_alive_judge '
+done
+
+# --- 상태 토큰으로 옮기기 --------------------------------------------------
+state_is() {
+  # state_is <name> <token> <CC_RUN_STATE_WAIT> <idle seconds>
+  local st="" at
+  at=$(cc_mtime "$FX_LEDGER")
+  cc_run_state_into st "$FX_RUN_DIR" "$FX_LEDGER" 180 3600 "$((at + $4))"
+  check "$1" "$st:$CC_RUN_STATE_WAIT" "$2:$3"
+}
+settling() { fx_mkrun "$1"; fx_segment S1 머지됨; : > "$FX_RUN_DIR/ends-on-done"; }
+new_run R-t1; shift_live
+state_is '조용한 직접작업 런은 진행중' 진행중 직접작업 100000
+# Refreshed so long ago that the relay is not folded into the live count.
+new_run R-t2
+printf '%s\n%s\nrefreshed=1\nstarted=1\nci=12\n' "$HOLDER" "$FP" > "$FX_RUN_DIR/relay.live"
+state_is '조용한 CI대기 런은 진행중' 진행중 CI대기 100000
+new_run R-t3; failover 2099-01-01T00:00:00Z
+state_is '조용한 할당량대기 런은 진행중' 진행중 할당량대기 100000
+new_run R-t4; printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid"
+state_is '짝 없는 스테이지 pid 는 도는중' 도는중 '' 100000
+settling R-t5; shift_live
+state_is '정산 창의 직접작업 런은 정산중' 정산중 직접작업 100000
+settling R-t6
+state_is '정산 창의 죽은 런은 정지경고' 정지경고 '' 0
+new_run R-t7
+state_is '죽은 런은 원장이 막 자랐어도 정지경고' 정지경고 '' 0
+state_is '죽은 런은 3600초부터 버려짐' 버려짐 '' 3600
+new_run R-t8; halt_record
+state_is '정지 기록만 남은 런은 시간 갈래 — 진행중' 진행중 '' 0
+state_is '정지 기록만 남은 런은 시간 갈래 — 정지경고' 정지경고 '' 180
+state_is '정지 기록만 남은 런은 시간 갈래 — 버려짐' 버려짐 '' 3600
+new_run R-t9; fx_approval a1 대기; shift_live
+state_is '승인대기는 살아 있는 교대보다 앞' 승인대기 '' 0
+
 # 살아 있는 증거가 하나라도 있으면 닫을 수 있는 판별이 나오지 않는다.
 for ev in stage waiter shift relay supervised; do
   new_run "R-live-$ev"
@@ -270,7 +419,7 @@ verdict '감독자 키가 앞설 때도 근거는 stage' 스테이지 stage
 wait "$GONE" 2>/dev/null
 OTHER_FP='Mon Jan 1 00:00:00 2001'
 new_run R-unpaired; printf '%s\n' "$HOLDER" > "$FX_RUN_DIR/S1.pid"
-verdict '짝 없는 산 스테이지 pid' 스테이지 stage-unpaired
+verdict '짝 없는 산 스테이지 pid' 스테이지 stage:unpaired
 close_is '짝 없는 산 스테이지 pid 가 있으면 닫지 않음' 살아있음
 check '짝 없는 산 pid 는 스테이지 수에 들지 않음' "$(cc_live_stages "$FX_RUN_DIR")" 0
 printf '%s\n' "$(cc_proc_pgid "$HOLDER")" > "$FX_RUN_DIR/S1.pgid"
@@ -289,18 +438,20 @@ verdict '짝 없는 감시자 pid 는 스테이지가 아님' 죽음 없음
 
 new_run R-launcher
 printf '%s\n%s\n%s\n%s\n' "$GONE" "$OTHER_FP" "$HOLDER" "$FP" > "$FX_RUN_DIR/shift.live"
-verdict '교대가 끝나도 기동자가 살아 있으면 직접작업' 직접작업 shift.live
+verdict '교대가 끝나도 기동자가 살아 있으면 직접작업' 직접작업 shift.launcher
 printf '%s\n%s\n%s\n%s\n' "$GONE" "$OTHER_FP" "$HOLDER" "$OTHER_FP" > "$FX_RUN_DIR/shift.live"
 verdict '교대와 기동자가 모두 끝났으면 증거가 아님' 죽음 없음
 printf '%s\n%s\n' "$GONE" "$OTHER_FP" > "$FX_RUN_DIR/shift.live"
 verdict '기동자 줄이 없는 끝난 교대는 증거가 아님' 죽음 없음
 printf '%s\n\n' "$HOLDER" > "$FX_RUN_DIR/shift.live"
-verdict '지문이 없는 산 교대 기록' 직접작업 shift.live-nofp
+verdict '지문이 없는 산 교대 기록' 직접작업 shift.live:unpaired
+printf '%s\n \t\n' "$HOLDER" > "$FX_RUN_DIR/shift.live"
+verdict '지문 줄에 공백만 있는 산 교대 기록' 직접작업 shift.live:unpaired
 printf '%s\n\n' "$GONE" > "$FX_RUN_DIR/shift.live"
 verdict '지문이 없는 죽은 교대 기록은 증거가 아님' 죽음 없음
 rm -f "$FX_RUN_DIR/shift.live"
 printf '%s\n\nci=12\n' "$HOLDER" > "$FX_RUN_DIR/relay.live"
-verdict '지문이 없는 산 릴레이 기록' 직접작업 relay-nofp
+verdict '지문이 없는 산 릴레이 기록' 직접작업 relay:unpaired
 close_is '지문이 없는 산 릴레이 기록이 있으면 닫지 않음' 살아있음
 printf '%s\n\nci=12\n' "$GONE" > "$FX_RUN_DIR/relay.live"
 verdict '지문이 없는 죽은 릴레이 기록은 증거가 아님' 죽음 없음
@@ -577,6 +728,25 @@ bad_args '시계가 정수를 내지 않으면 cc_run_liveness 는 2' cc_run_liv
 bad_args '시계가 정수를 내지 않으면 cc_run_close_verdict 는 2' cc_run_close_verdict "$FX_RUN_DIR" "$FX_LEDGER" "$MANIFEST"
 unset -f date
 
+# With no time there is no verdict, whatever the failing `date` printed.
+mkdir "$WORK/baddate"
+for body in 'exit 1' 'echo soon' 'exit 0' 'echo 1797000000; exit 1'; do
+  printf '#!/bin/sh\n%s\n' "$body" > "$WORK/baddate/date"; chmod +x "$WORK/baddate/date"
+  for fn in cc_run_liveness cc_run_close_verdict; do
+    set -- "$fn" "$FX_RUN_DIR" "$FX_LEDGER"
+    [ "$fn" = cc_run_liveness ] || set -- "$@" "$MANIFEST"
+    RC=0
+    OUT=$(PATH="$WORK/baddate:$PATH"; hash -r; "$@" 2>/dev/null) || RC=$?
+    check "$fn: date 가 시각을 내지 못하면 2 — $body" "$RC:$OUT" 2:
+  done
+done
+for v in '' x -1; do
+  pure cc__close_verdict_from 죽음 없음 "$FX_RUN_DIR" "$FX_LEDGER" "$MANIFEST" "$v" 0 1
+  check "now 가 '$v' 이면 판독불가" "$OUT" 판독불가
+  pure cc__close_verdict_from 죽음 없음 "$FX_RUN_DIR" "$FX_LEDGER" "$MANIFEST" "$NOW" 0 "$v"
+  check "마감이 '$v' 이면 판독불가" "$OUT" 판독불가
+done
+
 # A caller may run under `set -e`, where a test that fails outside an `if` would
 # end it before the verdict.
 pure "$BASH" -euo pipefail -c '. "$1"; cc_run_liveness "$2" "$3" "$5"; cc_run_close_verdict "$2" "$3" "$4" "$5"; cc_relay_wait_kind "$2" "$3"' \
@@ -603,6 +773,7 @@ recorded() {
       case "$fn" in
         cc__readable_file|cc_fleet_busy_is_live|cc__relay_wait_kind_into|cc_relay_wait_kind|cc__rl_set) continue ;;
         cc__run_liveness_judge|cc__run_liveness_eval|cc__fleet_now_into|cc_run_liveness) continue ;;
+        cc__run_alive_judge) continue ;;
         cc__manifest_deadline_into|cc__launch_shift_into|cc_run_deadline_epoch) continue ;;
         cc__close_verdict_from|cc_run_close_verdict) continue ;;
         cc_run_idle_seconds|cc_run_idle_seconds_into|cc_ledger_growth_at_into|cc_mtime|cc_mtime_into) continue ;;
@@ -625,6 +796,41 @@ for fn in cc_run_liveness cc_run_close_verdict; do
   if [ -s "$WORK/calls" ]; then ok "$fn: done 을 지운 대조에서는 부름"
   else bad "$fn: done 을 지운 대조에서는 부름" '기록된 호출이 없음'; fi
 done
+
+# --- 지문 창과 유휴 초 생략 ------------------------------------------------
+# `ps` is a function here that notes each call and runs the real one, so the
+# count is of the questions asked.
+ps_calls() {
+  # ps_calls <command>... — how many times `ps` ran under it.
+  : > "$WORK/ps-calls"
+  ( ps() { printf 'x\n' >> "$WORK/ps-calls"; command ps "$@"; }
+    "$@" ) > /dev/null 2>&1
+  awk 'END { print NR }' "$WORK/ps-calls"
+}
+two_verdicts() {
+  cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+  cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW"
+}
+windowed() { cc_proc_window_begin; "$@"; cc_proc_window_end; }
+window_then() { windowed "$@"; "$@"; }
+new_run R-win; fx_stage_live S1
+check '지문 창 안에서는 같은 pid 를 ps 로 한 번만 물음' "$(ps_calls windowed two_verdicts)" 1
+n=$(ps_calls two_verdicts)
+if [ "$n" -gt 1 ]; then ok '창 밖에서는 판별마다 다시 물음'; else bad '창 밖에서는 판별마다 다시 물음' "$n"; fi
+check '창을 닫으면 답을 잊고 다시 물음' "$(ps_calls window_then two_verdicts)" "$((n + 1))"
+printf 'Mon Jan  1 00:00:00 2001\n' > "$FX_RUN_DIR/S1.start"
+cc_proc_window_begin
+verdict '창 안에서도 지문이 다른 pid 는 스테이지가 아님' 죽음 없음
+cc_proc_window_end
+new_run R-winbusy; busy R-winbusy
+cc_proc_window_begin
+cc__proc_fingerprint_into n "$HOLDER"
+verdict '창이 기억한 지문이 있어도 표지는 UTC 지문으로 대조함' 직접작업 busy
+cc_proc_window_end
+no_busy
+new_run R-noidle
+check '유휴 초를 뺀 호출은 셋째 필드가 - 이고 판별은 같음' \
+  "$(CC_RL_NO_IDLE=1 cc_run_liveness "$FX_RUN_DIR" "$FX_LEDGER" "$NOW")" "죽음${TAB}없음${TAB}-"
 
 # --- 일반 파일이 아닌 원장 -------------------------------------------------
 new_run R-fifo

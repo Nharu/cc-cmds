@@ -17,7 +17,13 @@
 # source. The resolution still uses `$BASH_SOURCE` rather than `$0`, which costs
 # nothing and names this file under either seam.
 #
-# NOTHING HERE WRITES. Every run predicate comes from `liveness.sh`, which
+# DRAWING WRITES NOTHING. No state the line is drawn from is written here. The
+# one thing this file writes is the turn to start the observer: when 30 seconds
+# have passed since the last one, a background shell takes it through
+# `observer-turn.sh`, which touches `ensure.at` and its claim file in the
+# observer's own directory and nothing else.
+#
+# Every run predicate comes from `liveness.sh`, which
 # exists so that this file, the watcher and the gate answer "is this run still
 # going?" with one implementation instead of three that drift. The one verdict
 # that does not is the borrow segment's: it is a jq-free mirror of
@@ -26,9 +32,9 @@
 #
 # A FINISHED RUN THAT CANNOT WIN IS NOT JUDGED, AND THAT IS COMPUTED, NOT
 # CACHED. The selection below screens out dormant runs — no pid that answers,
-# no ledger or heartbeat inside the dormancy window — from the file times and
-# the process table on every call, and judges one only when it could still take
-# the line. Nothing is kept between calls, so a ledger that grows again puts its
+# no ledger or heartbeat inside the dormancy window, no account wait still
+# ahead — from the records, the file times and the process table on every call,
+# and judges one only when it could still take the line. Nothing is kept between calls, so a ledger that grows again puts its
 # run back into the judgement on the next render.
 #
 # Compatibility: bash 3.2 — no associative arrays, no `mapfile`, no `wait -n`.
@@ -590,9 +596,10 @@ sl_elapsed_into() {
 
 sl_render() {
   # sl_render — prints the line from the facts in `best_rid`, `best_state`,
-  # `grew`, `hb`, `sl_wpid`, `pend`, `w`, `seg`, `kind`, `elapsed`,
-  # `sl_stale_mark` and the borrow segment, judged against `now`.
-  local a line arm age_slot watch_slot watch_v
+  # `best_wait`, `best_live`, `grew`, `hb`, `sl_wpid`, `pend`, `w`, `seg`,
+  # `kind`, `elapsed`, `sl_stale_mark` and the borrow segment, judged against
+  # `now`.
+  local a line arm age_slot wait_slot watch_slot watch_v
   # The ledger's age comes from the watcher's heartbeat when there is one, and
   # from the ledger's own mtime when there is not. Measured 2026-09-07: 61 of 62
   # runs in flight published no `마지막성장`, so on the heartbeat alone this slot
@@ -619,6 +626,10 @@ sl_render() {
     age_phrase "$a"
     age_slot=" · 원장 $SL_AGE"
   fi
+
+  # What holds a run that has no stage up: `cc_run_state` names it, and this
+  # line only repeats the word.
+  wait_slot=""; [ -n "$best_wait" ] && wait_slot=" · $best_wait"
 
   # `watch.pid` is what keeps "has not come up yet" from collapsing into "died".
   # Without it both render as silence, and silence from a watcher that was never
@@ -678,11 +689,11 @@ sl_render() {
       arm=도는중
       ;;
     진행중)
-      line="⟳ ${best_rid} 스테이지 0${age_slot}"
+      line="⟳ ${best_rid} 스테이지 0${wait_slot}${age_slot}"
       arm=진행중
       ;;
     정산중)
-      line="⟳ ${best_rid} 정산 중${age_slot}"
+      line="⟳ ${best_rid} 정산 중${wait_slot}${age_slot}"
       arm=정산중
       ;;
     *)
@@ -713,12 +724,13 @@ sl_render() {
   # not set it, so the line above stays the whole output, byte for byte. The row
   # carries the values this one evaluation judged with — the token, the arm's
   # word, the clock, the ledger growth the `원장` slot used, the heartbeat mtime
-  # the watcher verdict read and that verdict — so the pane shows no word the
-  # status line did not judge and copies no threshold. Only a run line gets one;
-  # the no-run paths exit before reaching here.
+  # the watcher verdict read, that verdict, and what the state judgement found
+  # alive (`-` when the token was settled before it asked) — so the pane shows
+  # no word the status line did not judge and copies no threshold. Only a run
+  # line gets one; the no-run paths exit before reaching here.
   if [ "${CC_SL_PANE_FIELDS:-}" = "1" ]; then
-    printf '\ncc-sl\t1\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$best_rid" "$best_state" "$arm" \
-      "$now" "${grew:--}" "${hb:--}" "$watch_v"
+    printf '\ncc-sl\t1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$best_rid" "$best_state" "$arm" \
+      "$now" "${grew:--}" "${hb:--}" "$watch_v" "${best_live:--}"
   fi
   return 0
 }
@@ -739,6 +751,9 @@ sl_render() {
 # the reads. The block is read with the `read` builtin; the clock is
 # `EPOCHSECONDS`, else `printf '%(%s)T'`, and only bash 3.2, which has neither,
 # spends a `date`. This path writes nothing either.
+#
+# `wait` and `live` are the two keys a block may lack: each is empty then, and
+# the line is drawn without that word. Every other key is required.
 #
 # THE TRIM ORDER IS PART OF THE BLOCK. A block computed by a script whose drop
 # order differs from this one's would draw a different line, so the order it
@@ -801,7 +816,8 @@ sl_fast() {
   [ -n "$od" ] || return 1
   f="$od/sl/$sid.facts"
   { [ -f "$f" ] && [ -r "$f" ]; } || return 1
-  best_rid=""; best_state=""; grew=""; hb=""; sl_wpid=0; pend=""; w=""; seg=""; kind=""
+  best_rid=""; best_state=""; best_wait=""; best_live=""
+  grew=""; hb=""; sl_wpid=0; pend=""; w=""; seg=""; kind=""
   {
     IFS= read -r head || return 1
     [ "$head" = "cc-sl-facts 1" ] || return 1
@@ -837,6 +853,8 @@ sl_fast() {
         bdetail)  bit=33554432;  f_bdetail=$v ;;
         breset)   bit=67108864;  f_breset=$v ;;
         bmdhm)    bit=134217728; f_bmdhm=$v ;;
+        wait)     bit=268435456; best_wait=$v ;;
+        live)     bit=536870912; best_live=$v ;;
         *) return 1 ;;
       esac
       [ $((seen & bit)) = 0 ] || return 1
@@ -844,7 +862,7 @@ sl_fast() {
       k=""; v=""
     done
   } 2>/dev/null < "$f" || return 1
-  [ "$seen" = 268435455 ] || return 1
+  [ $((seen & 268435455)) = 268435455 ] || return 1
   for v in "$f_expires" "$grew" "$hb" "$f_start" "$f_breset"; do
     case "$v" in *[!0123456789]*) return 1 ;; esac
   done
@@ -895,6 +913,7 @@ stdin_json=""
 IFS= read -r -d '' stdin_json 2>/dev/null || true
 while [ "${stdin_json%$'\n'}" != "$stdin_json" ]; do stdin_json=${stdin_json%$'\n'}; done
 sl_stale_mark=""; sl_wpid=0; pend=""; w=""; seg=""; kind=""; elapsed=""
+best_wait=""; best_live=""
 SL_BORROW_SEG=""; SL_BORROW_SHORT=""
 sl_fast && exit 0
 sl_borrow_compute
@@ -1013,7 +1032,7 @@ idx="$CC_SL_STATE/session/$sid"
 # passed `CC_SL_STALL` but not `CC_SL_ABANDON`, then finished, then gone quiet
 # past `CC_SL_ABANDON`. Recency is the tie-break INSIDE a rank and never
 # across two. Entries whose directory is gone are skipped HERE rather than
-# pruned, because this file writes nothing by contract; the pruning belongs to
+# pruned, because drawing writes nothing by contract; the pruning belongs to
 # the gate, which does it on a sparse cycle beside the reclamation that removed
 # those directories in the first place.
 #
@@ -1021,26 +1040,36 @@ idx="$CC_SL_STATE/session/$sid"
 # remembered. Judging a run spawns several processes that read its ledger, so a
 # session that had piled up finished runs paid for every one of them on every
 # render — measured, a 24-run session under heavy load took the pane helper 40
-# seconds against its 8-second limit. A run is DORMANT when all four of these
+# seconds against its 8-second limit. A run is DORMANT when all seven of these
 # hold, and then `cc_run_state` can only give it rank 5 or 6:
 #
 #   1. no `*.pid` in its directory (any name, `watch.pid` included) names a pid
 #      that answers `kill -0` — no fingerprint, so a reused pid only costs a
 #      judgement;
 #   2. no `*.waiting` marker's last `보유자=` pid answers `kill -0`;
-#   3. `shift.live` is absent, or its first-line pid does not answer;
-#   4. the ledger and `watch.heartbeat`, whichever exist, are both older than the
-#      dormancy window: `CC_SL_ABANDON` rounded up to minutes, plus one.
+#   3. neither the shift nor the launcher `shift.live` names answers, nor the
+#      relay `relay.live` names;
+#   4. no supervisor pid in the directory (`*.sup`), under `apply/` or under
+#      `clause-exec/` answers, and neither of those two holds a launch token
+#      nobody has consumed;
+#   5. no fleet run marker that carries the run's id names a pid that answers;
+#   6. the ledger and `watch.heartbeat`, whichever exist, are both older than the
+#      dormancy window: `CC_SL_ABANDON` rounded up to minutes, plus one;
+#   7. the ledger's last account failover is not a wait whose resume time is
+#      still ahead.
 #
 # Every rank-4-or-better arm of `cc_run_state` needs one of those: a live stage
-# or a fresh waiter for 도는중, a live shift for a settling `done`, a heartbeat
-# inside 120 seconds for rank 2, and a growth time inside `CC_SL_ABANDON` for the
-# rest — and the heartbeat's `마지막성장` is written before the heartbeat file, so
-# it is never later than that file's mtime. The test is conservative: a run it
-# fails to call dormant is judged as before, at a cost and never a wrong line.
-# Conditions 1-3 use shell builtins only; condition 4 is one `find` over the
-# whole index, so the screening costs a constant number of processes. A file
-# dated in the future is inside the window and so not dormant.
+# or a fresh waiter for 도는중, a live shift for a settling `done`, any live
+# record or a wait still ahead for a quiet 진행중 or 정산중, a heartbeat inside 120
+# seconds for rank 2, and a growth time inside `CC_SL_ABANDON` for the rest — and
+# the heartbeat's `마지막성장` is written before the heartbeat file, so it is
+# never later than that file's mtime. The test is conservative: a run it fails
+# to call dormant is judged as before, at a cost and never a wrong line.
+# Conditions 1-5 use shell builtins only, condition 6 is one `find` over the
+# whole index, and condition 7 is one `grep` over the ledgers still dormant after
+# it, then one read of each that has a failover row; so the screening costs a
+# near-constant number of processes. A file dated in the future is inside the
+# window and so not dormant.
 #
 # THE ORDER THEN KEEPS THE RESULT THAT OF JUDGING EVERY RUN. Non-dormant runs are
 # judged first, in index order. If the best of them has rank 4 or better no
@@ -1049,7 +1078,7 @@ idx="$CC_SL_STATE/session/$sid"
 # stops at the first whose clock is older than the best so far once that best
 # has rank 5 or better: a terminal run there loses on time, and anything else on
 # rank. Equal clocks keep walking, because the index order still decides them.
-# A `find` or `ls` that fails turns the shortcut off for this render.
+# A `find`, `grep` or `ls` that fails turns the shortcut off for this render.
 #
 # Two read-only knobs, read like `CC_SL_PANE_FIELDS`: `CC_SL_SCREEN=0` turns the
 # screening off (every run is judged), which is what the suite compares the
@@ -1114,7 +1143,11 @@ sl_judge() {
   # The token is judged in this shell, not through `$( )`, so a run costs no
   # fork for the substitution; `set -u` is lifted around it so an unset name
   # inside the judgement leaves the token empty instead of ending the line.
-  st=""
+  # Being in this shell is also what makes the two values the judgement leaves
+  # beside its token readable here: `CC_RUN_STATE_WAIT`, what holds a run with
+  # no stage, and `CC__RL_VERDICT`, what it found alive. Both are this run's
+  # own, so they are cleared first and kept only with the run that wins.
+  st=""; CC_RUN_STATE_WAIT=""; CC__RL_VERDICT=""
   set +u
   cc_run_state_into st "$rd" "$ledger" "$CC_SL_STALL" "$CC_SL_ABANDON" "$now" 2>/dev/null
   set -u
@@ -1158,6 +1191,7 @@ sl_judge() {
      || { [ "$rank" -eq "$best_rank" ] && [ "$t" -eq "$best_t" ] && [ "$i" -lt "$best_i" ]; }; then
     best_rd=$rd; best_rid=$rid; best_state=$st; best_ledger=$ledger
     best_t=$t; best_rank=$rank; best_i=$i
+    best_wait=$CC_RUN_STATE_WAIT; best_live=$CC__RL_VERDICT
   fi
   return 0
 }
@@ -1174,11 +1208,16 @@ sl_pid_answers() {
 }
 
 sl_awake_by_pid() {
-  # sl_awake_by_pid <run-dir> — succeeds when screening conditions 1-3 find a
+  # sl_awake_by_pid <run-dir> — succeeds when screening conditions 1-5 find a
   # pid that answers, or a file they could not read (which is not evidence of
-  # dormancy).
+  # dormancy). `.launch` holds no pid: while it stands, somebody may be starting.
   local rd="$1" f l h
-  for f in "$rd"/*.pid; do
+  case "$sl_busy" in *$'\n'"${rd##*/}"$'\n'*) return 0 ;; esac
+  for f in "$rd"/apply/*.launch "$rd"/clause-exec/*.launch; do
+    [ -f "$f" ] && return 0
+  done
+  for f in "$rd"/*.pid "$rd"/*.sup "$rd"/apply/*.sup "$rd"/apply/*.sup.self \
+           "$rd"/clause-exec/*.sup "$rd"/clause-exec/*.sup.self "$rd/relay.live"; do
     [ -f "$f" ] || continue
     [ -r "$f" ] || return 0
     sl_pid_answers "$f" && return 0
@@ -1197,14 +1236,35 @@ sl_awake_by_pid() {
   if [ -f "$rd/shift.live" ]; then
     [ -r "$rd/shift.live" ] || return 0
     sl_pid_answers "$rd/shift.live" && return 0
+    # The launcher's pid is the third line.
+    h=""
+    { IFS= read -r l; IFS= read -r l; IFS= read -r h; } < "$rd/shift.live"
+    h=${h//[[:space:]]/}
+    cc_pid_exists "$h" && return 0
   fi
   return 1
 }
 
+# The run ids of the fleet run markers whose pid answers, one per line with a
+# newline at both ends. Read once for the whole index: the markers are the
+# host's, not a run's. A marker's first three lines are the pid, the start
+# fingerprint and the run id, and the directory is resolved as
+# `cc_fleet_busy_is_live` resolves it.
+sl_busy=$'\n'
+if [ "$sl_screen" = 1 ]; then
+  for f in "${FLEET_PACE_ROOT:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/cc-cmds/pace}/busy"/*; do
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    p=""; l=""; h=""
+    { IFS= read -r p; IFS= read -r l; IFS= read -r h; } 2>/dev/null < "$f"
+    p=${p//[[:space:]]/}; h=${h//[[:space:]]/}
+    [ -n "$h" ] && cc_pid_exists "$p" && sl_busy="$sl_busy$h"$'\n'
+  done
+fi
+
 sl_split_lines() {
   # sl_split_lines <text> — sl_lines holds its non-empty lines. Word splitting
   # on newlines with globbing off, not a here-document: bash 3.2 backs a
-  # here-document with a temporary file, and this script writes nothing.
+  # here-document with a temporary file, and drawing writes nothing.
   local IFS=$'\n' x
   sl_lines=()
   set -f
@@ -1271,7 +1331,7 @@ while IFS= read -r rid; do
   sl_n=$((sl_n + 1))
 done < "$idx"
 
-# Condition 4, for the whole index at once. A path `find` prints is inside the
+# Condition 6, for the whole index at once. A path `find` prints is inside the
 # window, and every run holding that path as its ledger or heartbeat is awake —
 # two runs sharing one ledger (a successor run) both are. `-L` follows a link
 # to the file's own time, as `cc_mtime` does.
@@ -1293,6 +1353,38 @@ if [ "$sl_screen" = 1 ] && [ "${#sl_paths[@]}" -gt 0 ]; then
     i=0
     while [ "$i" -lt "$sl_n" ]; do sl_dorm[$i]=0; i=$((i + 1)); done
   fi
+fi
+
+# Condition 7, only for the runs still dormant. One `grep` names the ledgers that
+# hold a failover row at all, and only those are asked whether the wait stands.
+sl_files=()
+i=0
+while [ "$i" -lt "$sl_n" ]; do
+  if [ "${sl_dorm[$i]}" = 1 ] && [ -n "${sl_led[$i]}" ] && [ -f "${sl_led[$i]}" ]; then
+    sl_files[${#sl_files[@]}]=${sl_led[$i]}
+  fi
+  i=$((i + 1))
+done
+if [ "${#sl_files[@]}" -gt 0 ]; then
+  sl_moved=$(LC_ALL=C grep -l '^- `계정 이전` ' "${sl_files[@]}" 2>/dev/null); sl_rc=$?
+  sl_split_lines "$sl_moved"
+  i=0
+  while [ "$i" -lt "$sl_n" ]; do
+    if [ "${sl_dorm[$i]}" = 1 ]; then
+      if [ "$sl_rc" -gt 1 ]; then sl_dorm[$i]=0
+      else
+        j=0
+        while [ "$j" -lt "${#sl_lines[@]}" ]; do
+          if [ "${sl_lines[$j]}" = "${sl_led[$i]}" ]; then
+            cc_failover_waiting_now "${sl_led[$i]}" "$now" 2>/dev/null && sl_dorm[$i]=0
+            break
+          fi
+          j=$((j + 1))
+        done
+      fi
+    fi
+    i=$((i + 1))
+  done
 fi
 
 # The files Pass 2 and the chosen run's facts read a time from, loaded into the
@@ -1410,10 +1502,12 @@ case "$best_state" in
     cc_open_approvals_into pend "$best_ledger"
     ;;
   정지경고)
-    # The glyph and the wording stay. `CC_SL_ABANDON` is what separates this arm
-    # from the one below, and it is now a SELECTION boundary too: this arm ranks
-    # above 종단 and the one below ranks beneath it, so which side of the mark a
-    # quiet run falls on decides whether it holds the line at all.
+    # NOTHING OF THE RUN IS ALIVE, or it waits for a person and its ledger is
+    # past `CC_SL_STALL`; a run with a live process never lands here, however
+    # quiet its ledger. `CC_SL_ABANDON` is what separates this arm from the one
+    # below, and it is a SELECTION boundary too: this arm ranks above 종단 and the
+    # one below ranks beneath it, so which side of the mark a quiet run falls on
+    # decides whether it holds the line at all.
     ;;
   버려짐)
     # THREE THINGS MADE THE OLD LINE READ AS ACTIVE, and all three are fixed
@@ -1477,25 +1571,23 @@ case "$best_state" in
     fi
     ;;
   진행중)
-    # NOT A STATE OF ITS OWN, and not the running row either. This is the
-    # residual: the run is in flight but no stage is up at this instant —
-    # between two of them, with the ledger still fresh. It outranks a finished
-    # run, and so does the stall row below — beating a finished run is no longer
-    # what `CC_SL_STALL` decides. What the mark still decides is the order
-    # between THIS row and that one, and the glyph.
-    # It says `스테이지 0` for the same reason
-    # the stall row does, because that is the true and load-bearing fact: a pid
-    # file whose process died, or whose pid was reused, must never render as a
-    # stage that is up. The only thing separating this line from the stall row
-    # is the glyph, which is exactly the difference — the same facts, one of
-    # them past the mark.
+    # NOT THE RUNNING ROW: the run is in flight but no stage is up at this
+    # instant. Something else holds it — a shift, a detached run, a driver, a
+    # wait for an account or for CI — and `best_wait` names which; or nothing
+    # does, it waits for a person, and its ledger is still inside `CC_SL_STALL`,
+    # and then the line carries no such word. It outranks a finished run, and so
+    # does the stall row.
+    # It says `스테이지 0` for the same reason the stall row does, because that is
+    # the true and load-bearing fact: a pid file whose process died, or whose pid
+    # was reused, must never render as a stage that is up.
     ;;
   정산중)
     # EVERY SEGMENT HAS ENDED BUT THE RUN HAS NOT. A run carrying the
     # `ends-on-done` marker settles its exit clauses after the last segment and
     # ends on `done`; until then it is in flight, so it keeps the running glyph
-    # and the watcher slot as 진행중 does. A quiet settlement leaves this arm
-    # through the same 정지경고 and 버려짐 ladder, so no second threshold lives here.
+    # and the watcher slot as 진행중 does, and the word for what holds it. A
+    # settlement nothing holds leaves this arm through the same 정지경고 and 버려짐
+    # ladder, so no second threshold lives here.
     ;;
   *)
     sl_exit_fallback
@@ -1570,11 +1662,12 @@ sl_facts_emit() {
   sl_fx_add hb "$hb";           sl_fx_add wpid "$sl_wpid"
   sl_fx_add bshort "$SL_BORROW_SHORT"; sl_fx_add bdetail "$bdetail"
   sl_fx_add breset "$breset";   sl_fx_add bmdhm "$bmdhm"
+  sl_fx_add wait "$best_wait";  sl_fx_add live "$best_live"
   # Every line is one key and one value: a second tab or any newline beyond the
   # ones written above would be read as something else.
   n=0; v=$out
   while [ "${v#*$'\n'}" != "$v" ]; do v=${v#*$'\n'}; n=$((n + 1)); done
-  [ "$n" = 28 ] || return 0
+  [ "$n" = 30 ] || return 0
   v=$out
   while [ -n "$v" ]; do
     t=${v%%$'\n'*}
@@ -1608,15 +1701,18 @@ fi
 # seconds old). Then ` · 관측기 낡음` takes an empty watcher slot.
 #
 # `ensure` is started on the first three conditions, at most every 30 seconds
-# by the epoch `ensure.at` holds, detached and with every stream closed, so
-# nothing it does reaches this line, and it carries this session's
-# registration. A dormant run starts nothing. With the switch off neither
-# happens, and this path's output and processes are what they were without an
-# observer.
+# across every session on the machine, and it carries this session's
+# registration. The epoch in `ensure.at` is only looked at here; when it is 30
+# seconds old, one background shell takes the turn with `cc_observer_turn` and
+# becomes `ensure` only if it got it. It is detached with every stream closed,
+# so neither the turn nor the start delays this line or reaches it. Without
+# `observer-turn.sh` nothing is started. A dormant run starts nothing. With the
+# switch off neither happens, and this path's output and processes are what
+# they were without an observer.
 #
 # A CALL FROM THE PANE (`CC_SL_PANE_FIELDS`) DOES NEITHER. The pane registers
 # its own session and starts `ensure` itself once it has drawn; a start from
-# here would stamp `ensure.at` first and hold the pane's registration back for
+# here would take the turn first and hold the pane's registration back for
 # 30 seconds. Its field row carries no mark either: the pane draws its own rows.
 # When the pane is computing its own facts block (`CC_PANE_FACTS_OUT=1`), the
 # field row is followed by `cc-sl-expires <epoch>`, so the pane's block expires
@@ -1645,13 +1741,12 @@ if [ "$sl_obs_on" != 0 ] && [ -f "$CC_SL_DIR/observer.py" ]; then
       sl_json_str_into transcript_path sl_tp
       sl_self=${BASH_SOURCE[0]}
       case "$sl_self" in /*) ;; *) sl_self="$CC_SL_DIR/statusline.sh" ;; esac
-      if [ "$sl_obs_on" = 1 ]; then
-        python3 "$CC_SL_DIR/observer.py" ensure --sl-session "$sl_sid" --sl-script "$sl_self" \
-          --sl-transcript "$sl_tp" </dev/null >/dev/null 2>&1 &
-      else
-        PATH="/usr/bin:$PATH" python3 "$CC_SL_DIR/observer.py" ensure --sl-session "$sl_sid" \
-          --sl-script "$sl_self" --sl-transcript "$sl_tp" </dev/null >/dev/null 2>&1 &
-      fi
+      # shellcheck source=./observer-turn.sh
+      { . "$CC_SL_DIR/observer-turn.sh" && cc_observer_turn "$sl_od" || exit 0
+        [ "$sl_obs_on" = 1 ] || export PATH="/usr/bin:$PATH"
+        exec python3 "$CC_SL_DIR/observer.py" ensure --sl-session "$sl_sid" \
+          --sl-script "$sl_self" --sl-transcript "$sl_tp"
+      } </dev/null >/dev/null 2>&1 &
     fi
     if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
       sl_p=""; sl_hbe=""
