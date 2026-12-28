@@ -61246,8 +61246,8 @@ cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: |\n          echo "environment
 cb60_x5 0 $'env: {a: 1,\n  b: 2}\njobs:\n  t:\n    steps:\n      - run: |\n          echo "environment: dev"'
 check "60b: X5 는 step run 블록 본문의 environment 줄만 바닥에서 면제한다" "$cb60_x5fail" ""
 # 배포 API 호출 — `/deployments` 와 `createDeployment` 는 environment 줄이 있든 없든, 읽기만 하든 맞고, 주석
-# 줄과 ` #` 꼬리는 호출이 아니라 맞지 않는다. `=` 나 `(` 뒤에서 열린 문자열 안의 ` #` 는 꼬리가 아니라서 그
-# 뒤의 호출도 보이고, 역슬래시를 escape 로 읽어야만 또는 글자로 읽어야만 문자열이 이어지는 줄도 그렇다.
+# 줄과 ` #` 꼬리는 호출이 아니라 맞지 않는다. 문자열 안의 ` #` 는 꼬리가 아니라서 그 뒤의 호출도 보인다 —
+# `=` 나 `(` 뒤에서 열린 문자열, 역슬래시가 든 문자열, 명령 치환 안에 겹친 문자열, 백틱 문자열이 그렇다.
 # 배포를 만들거나 워크플로를 시작하는 클라이언트 메서드와 `deployments_url` 도 호출이고, 맨
 # `workflow_dispatch` 는 이벤트 이름이다.
 cb60_x5fail=""
@@ -61270,12 +61270,19 @@ for cb60_l in 'gh api repos/o/r/deployments -f ref=main -f environment=prod' \
               'repo.get_workflow("d.yml").create_dispatch("main", {"environment": "prod"})' \
               'repo.create_repository_dispatch("x", {"environment": "prod"})' \
               'client.workflow_dispatch("o/r", "d.yml", "main")' \
-              'client.dispatch_event("o/r", "x")'; do
+              'client.dispatch_event("o/r", "x")' \
+              $'X="$(gh pr create --title="PR #$N")"; gh api repos/o/r/deployments -d \'{"environment": "prod"}\'' \
+              'X="PR #1 $(gh api repos/o/r/deployments -f environment=prod)' \
+              'const d = `PR #${n}`; await octokit.rest.repos.createDeployment({environment: "prod"})' \
+              'client.workflow_dispatch "o/r", "d.yml", "main", inputs: {environment: "prod"}' \
+              'client.Repositories.Dispatch(ctx, "o", "r", opts)' \
+              'client.Repository.Deployment.Create("o", "r", d)'; do
   cb60_x5 0 "$(printf 'jobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
 done
 cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            await github.rest.actions.createWorkflowDispatch({ref: "main"})'
 for cb60_l in 'echo ok # see /deployments' 'echo "$X" # see /deployments' 'X="a"; f("b") # create_deployment' \
-              '[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || exit 0'; do
+              '[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || exit 0' \
+              $'jq \'if .on.workflow_dispatch then 1 else 0 end\' x.json'; do
   cb60_x5 1 "$(printf 'on:\n  workflow_dispatch:\njobs:\n  t:\n    steps:\n      - run: |\n          %s' "$cb60_l")"
 done
 cb60_x5 0 $'jobs:\n  t:\n    steps:\n      - run: gh api repos/o/r/deployments -f ref=main -f environment=prod'

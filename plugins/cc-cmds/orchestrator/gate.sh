@@ -57850,13 +57850,16 @@ gate_ci_rerun_x5_hit() {
   #     `workflow run` (whatever options stand before it), `/dispatches`, a
   #     client method that starts a workflow (`createWorkflowDispatch`,
   #     `createDispatchEvent`, `create_dispatch`, `create_repository_dispatch`,
-  #     `dispatch_event`, `workflow_dispatch(`), a deployment API call
-  #     (`/deployments`, `deployments_url`, `createDeployment`,
-  #     `create_deployment`), or a path token under .github/workflows/ that
-  #     does not end in .yml/.yaml. The method names and `deployments_url` are
-  #     matched in any letter case. Only `workflow run` needs a word boundary
-  #     around it; the other call texts match anywhere, so a path such as
-  #     `k8s/deployments/` matches too and stays on the park side.
+  #     `dispatch_event`, `.dispatch(`, `workflow_dispatch(` or
+  #     `.workflow_dispatch <arg>,`), a deployment API call (`/deployments`,
+  #     `deployments_url`, `createDeployment`, `create_deployment`,
+  #     `.Deployment.Create`), or a path token under .github/workflows/ that
+  #     does not end in .yml/.yaml. A body line is read up to its ` #` tail; a
+  #     ` #` with a quote character after it may stand in a string, so it is no
+  #     tail. The method names and `deployments_url` are matched in any letter
+  #     case. Only `workflow run` needs a word boundary around it; the other
+  #     call texts match anywhere, so a path such as `k8s/deployments/` matches
+  #     too and stays on the park side.
   # A glob (`.github/workflows/**`) or directory token is such a token and
   # matches: the form this reader cannot judge stays on the park side. Anchors
   # and merge keys are not followed: the anchored original is read where it
@@ -57962,14 +57965,26 @@ gate_ci_rerun_x5_read() {
       sub(/[ \t]+$/, "", s)
       return s
     }
+    function tailc(s,   i) {
+      # s cut at the first ` #` with no quote character after it. A ` #` inside
+      # a string that closes on the line has the closing quote after it, however
+      # the string was opened or nested (`X="$(f "PR #1")"; …`), so only text
+      # after the last quote is ever cut.
+      for (i = 2; i <= length(s); i++)
+        if (substr(s, i, 1) == "#" && index(" \t", substr(s, i - 1, 1)) > 0 && substr(s, i) !~ quo) break
+      s = substr(s, 1, i - 1)
+      sub(/[ \t]+$/, "", s)
+      return s
+    }
     function stripc(s, body,   a, b, m, e) {
       # A body line is read both with and without escapes, since a shell may
-      # or may not take a backslash as one, and with either rule for where a
-      # quote opens a string, since code opens one after `=` or `(` too
-      # (`DESC="PR #1"; …`). Each reading is a prefix of the line, so the
-      # longest one, which is kept, hides nothing another reading shows.
+      # or may not take a backslash as one, with either rule for where a quote
+      # opens a string, since code opens one after `=` or `(` too
+      # (`DESC="PR #1"; …`), and by tailc(), since scan() follows no nested
+      # quotes and no backtick strings. Each reading is a prefix of the line,
+      # so the longest one, which is kept, hides nothing another reading shows.
       if (!body) return scan(s, 0, 1, 1, "")
-      a = ""
+      a = tailc(s)
       for (m = 1; m <= 2; m++) for (e = 0; e <= 1; e++) {
         b = scan(s, m, e, 1, "")
         if (length(b) > length(a)) a = b
@@ -57989,12 +58004,15 @@ gate_ci_rerun_x5_read() {
     function texthit(s,   l) {
       # The client method names are read in lower case, so `createDeployment`,
       # `CreateDeployment` and `create_deployment` are one name. A bare
-      # `workflow_dispatch` is an `on` key or an event name, never a call.
+      # `workflow_dispatch` is an `on` key or an event name; it is a call with a
+      # `(` after it, or as a method with a comma after its first argument, the
+      # Ruby form without parentheses.
       l = tolower(s)
       return s ~ /(^|[^A-Za-z0-9_])workflow[ \t]+run([^A-Za-z0-9_-]|$)/ || index(s, "/dispatches") > 0 || \
         index(s, "/deployments") > 0 || index(l, "deployments_url") > 0 || l ~ /create_?deployment/ || \
         l ~ /create_?(workflow_?|repository_?)?dispatch/ || l ~ /workflow_dispatch[ \t]*\(/ || \
-        index(l, "dispatch_event") > 0 || pathhit(s)
+        l ~ /\.workflow_dispatch[ \t]+[^ \t,]+[ \t]*,/ || index(l, "dispatch_event") > 0 || \
+        l ~ /\.dispatch[ \t]*\(/ || l ~ /\.deployment\.create/ || pathhit(s)
     }
     function text(s) {
       if (s ~ /\\$/) { cont = cont substr(s, 1, length(s) - 1) " "; return }
@@ -58139,6 +58157,7 @@ gate_ci_rerun_x5_read() {
       e1re = "^[ \t]*-[ \t]+(" wf "|" q wf q "|\"" wf "\")[ \t]*$"
       e2wf = "^[A-Za-z0-9_.-]+[.]ya?ml([ \t" q "\")|;]|$)"
       bnd = "|;&(`"
+      quo = "[\"`" q "]"
       delim = " \t" q "\",)]};`"
       keyre = "^(\"[^\"]*\"|" q "[^" q "]*" q "|[^ \t\"" q "{[][^:]*)[ \t]*:([ \t]|$)"
       flowkey = "(^|[{,[ \t])[\"" q "]?(environment|uses)[\"" q "]?[ \t]*:"
