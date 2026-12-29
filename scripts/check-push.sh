@@ -84,8 +84,9 @@
 #
 # THE MACOS SECTIONS OF A RUN THE REMOTE TOOK. The remote is a Linux host, so
 # scripts/check-push-remote.sh sends it the other sections and hands the named
-# ones of `make print-darwin-gate-sections` to three verbs here, beside the
-# remote run. mac leaves them to the pull request's CI when, on the merge into a
+# ones of `make print-darwin-gate-sections` to four verbs here, beside the
+# remote run, with the commit it sent: the head may move while the parts run,
+# so none of them reads it again. mac leaves them to the pull request's CI when, on the merge into a
 # fresh base, all of this holds: the merge does not conflict,
 # notify-macos-required is a required check, scripts/ci-paths.sh matches the
 # change to the notify-macos rows and the tested tree's list holds every one of
@@ -95,11 +96,15 @@
 # --weight <the smaller of the jobs and the sections> -- bash
 # scripts/check-push.sh mac-run`, or mac-run at once without that engine.
 # mac-run runs those sections alone, with the reuse records, two to four at
-# once, on the merge into a fresh base in an unattended run and on the head in
-# any other; its time budget starts when the queue lets it in. mac-failed
-# records a failure mac-run found, as accept does for its macOS part, after the
-# remote run's records are back. The result file holds `몫=` (CI or 로컬),
-# `사유=`, `절=`, `실패절=`, `베이스=`, `트리=`, `합침=` and `대역=`.
+# once, on the merge into a fresh base in an unattended run and on the commit
+# itself in any other; its time budget starts when the queue lets it in.
+# mac-failed records a failure mac-run found, as accept does for its macOS part,
+# after the remote run's records are back. mac-cut puts the end of a part that
+# neither passed nor named a failure into the commit's cause record, where the
+# remote run's pass would otherwise be the last word: an unattended mac-run keeps
+# its attempt in <result file>.cause, and mac-cut takes it from there. The result
+# file holds `몫=` (CI or 로컬), `사유=`, `절=`, `실패절=`, `베이스=`, `트리=`,
+# `합침=`, `대역=` and `커밋=`.
 #
 # Usage:
 #   bash scripts/check-push.sh run         check in a clean clone, stamp on pass
@@ -118,6 +123,8 @@
 #                                          mac-run through the host queue
 #   bash scripts/check-push.sh mac-run     run the macOS sections alone; no stamp
 #   bash scripts/check-push.sh mac-failed  record what mac-run failed on
+#   bash scripts/check-push.sh mac-cut     record that the macOS part did not
+#                                          come to a result
 #   bash scripts/check-push.sh --self-test
 #
 #   CHECK_PUSH_BASE         base commit to merge with (interactive use; an
@@ -192,9 +199,10 @@
 #                           swaps in doubles through both. An unattended run
 #                           (CC_PIPELINE_RUN_ID set) ignores both, and
 #                           CC_CHECK_PUSH_REMOTE_SSH, and says so
-#   CC_CHECK_PUSH_MAC_SECTIONS  the macOS sections of mac, mac-run and
-#                           mac-failed, and
-#   CC_CHECK_PUSH_MAC_RESULT  the file they answer in; both are set by
+#   CC_CHECK_PUSH_MAC_SECTIONS  the macOS sections of mac, mac-run, mac-failed
+#                           and mac-cut,
+#   CC_CHECK_PUSH_MAC_RESULT  the file they answer in, and
+#   CC_CHECK_PUSH_MAC_COMMIT  the commit they are for; all three are set by
 #                           scripts/check-push-remote.sh and leave the
 #                           environment once read
 #   CC_CHECK_PUSH_KEEP      0 turns the output keep below off
@@ -387,7 +395,8 @@
 # else it does not send; accept ends 0 stamped, 1 when a test failed on the
 # instance or here, and 3 when the result shows neither. mac ends 0 when CI takes
 # the sections and otherwise as mac-run does: 0 passed, 1 failed, 4 no fresh
-# base, 5 unfinished; mac-failed always ends 1.
+# base, 5 unfinished; mac-failed always ends 1, and mac-cut 0 unless it could
+# not write.
 
 set -uo pipefail
 
@@ -456,7 +465,7 @@ check_push_judge_reset() {
 check_push_judge_reset
 
 check_push_usage() {
-  printf 'check-push: 사용법 — run / items / verify / cause / request [원래 명령] / accept / mac / mac-run / mac-failed / --self-test 중 하나\n' >&2
+  printf 'check-push: 사용법 — run / items / verify / cause / request [원래 명령] / accept / mac / mac-run / mac-failed / mac-cut / --self-test 중 하나\n' >&2
   exit 2
 }
 
@@ -982,13 +991,14 @@ check_push_cause_never_load() {
 }
 
 # What ends a run: its attempt is closed, its clone and jobs go, and one that
-# did not pass says its cause last.
+# did not pass says its cause last. mac-run says none: its attempt is not in the
+# commit's record yet, so there is no count to give.
 check_push_exit() {
   local rc="$1"
   check_push_cause_close "$rc"
   tt_cleanup
   [ -z "$CP_TMP_STAMP" ] || rm -f "$CP_TMP_STAMP"
-  if [ -n "$CP_CAUSE_ID" ] && [ "$rc" != 0 ]; then
+  if [ -n "$CP_CAUSE_ID" ] && [ "$rc" != 0 ] && [ "$CP_CAUSE_F" != "${CP_MP_OUT:-}.cause" ]; then
     check_push_cause_lines "$CP_CAUSE_F" "${CP_CAUSE_F##*/}" "$CC_PIPELINE_RUN_ID" >&2
   fi
 }
@@ -2937,18 +2947,23 @@ check_push_mac_pool() {
 
 # --- the macOS part of a run the remote host took ------------------------------
 #
-# scripts/check-push-remote.sh calls these three beside the remote run, with the
-# macOS sections in CC_CHECK_PUSH_MAC_SECTIONS and the file to answer in
-# CC_CHECK_PUSH_MAC_RESULT. The header says what each does and ends with.
+# scripts/check-push-remote.sh calls these four beside the remote run, with the
+# macOS sections in CC_CHECK_PUSH_MAC_SECTIONS, the file to answer in
+# CC_CHECK_PUSH_MAC_RESULT and the commit the remote run is for in
+# CC_CHECK_PUSH_MAC_COMMIT. The header says what each does and ends with.
 
-# Takes the two variables into CP_MP_SECS and CP_MP_OUT and out of the
-# environment, so no test sees them. Without either it is a usage error.
+# Takes the three variables into CP_MP_SECS, CP_MP_OUT and CP_MP_COMMIT and out
+# of the environment, so no test sees them. Without one of them, or with a
+# commit this repository does not have, it is a usage error.
 check_push_mac_take() {
+  local c="${CC_CHECK_PUSH_MAC_COMMIT:-}"
   CP_MP_SECS=$(check_push_norm_items "${CC_CHECK_PUSH_MAC_SECTIONS:-}")
   CP_MP_OUT="${CC_CHECK_PUSH_MAC_RESULT:-}"
-  unset CC_CHECK_PUSH_MAC_SECTIONS CC_CHECK_PUSH_MAC_RESULT
-  if [ -z "$CP_MP_SECS" ] || [ -z "$CP_MP_OUT" ]; then
-    printf 'check-push: 이 동사는 check-push-remote.sh 가 부른다 — CC_CHECK_PUSH_MAC_SECTIONS 와 CC_CHECK_PUSH_MAC_RESULT 가 모두 있어야 한다\n' >&2
+  CP_MP_COMMIT=""
+  [ -z "$c" ] || CP_MP_COMMIT=$(git rev-parse --verify --quiet "$c^{commit}")
+  unset CC_CHECK_PUSH_MAC_SECTIONS CC_CHECK_PUSH_MAC_RESULT CC_CHECK_PUSH_MAC_COMMIT
+  if [ -z "$CP_MP_SECS" ] || [ -z "$CP_MP_OUT" ] || [ -z "$CP_MP_COMMIT" ]; then
+    printf 'check-push: 이 동사는 check-push-remote.sh 가 부른다 — CC_CHECK_PUSH_MAC_SECTIONS, CC_CHECK_PUSH_MAC_RESULT, CC_CHECK_PUSH_MAC_COMMIT(이 레포의 커밋)가 모두 있어야 한다\n' >&2
     exit 2
   fi
   unset TT_LOAD_LOG TT_LOAD_ATTEMPT TT_LOAD_PHASE
@@ -2965,10 +2980,10 @@ check_push_mac_traps() {
 }
 
 # Writes the result file in one move: 몫 $1, 사유 $2, 실패절 $3, 베이스 $4, 트리
-# $5, 합침 $6 and 대역 $7.
+# $5, 합침 $6 and 대역 $7, with the commit the answer is for.
 check_push_mac_put() {
-  check_push_stamp_put "$CP_MP_OUT" "$(printf '몫=%s\n사유=%s\n절=%s\n실패절=%s\n베이스=%s\n트리=%s\n합침=%s\n대역=%s' \
-    "$1" "$2" "$CP_MP_SECS" "$3" "$4" "$5" "$6" "$7")"
+  check_push_stamp_put "$CP_MP_OUT" "$(printf '몫=%s\n사유=%s\n절=%s\n실패절=%s\n베이스=%s\n트리=%s\n합침=%s\n대역=%s\n커밋=%s' \
+    "$1" "$2" "$CP_MP_SECS" "$3" "$4" "$5" "$6" "$7" "$CP_MP_COMMIT")"
 }
 
 # 0 when the pull request's macOS workflow runs every section of CP_MP_SECS for
@@ -3023,11 +3038,10 @@ check_push_mac_judge() {
 # It becomes it by exec, so a signal its caller sends reaches the engine, which
 # drops its ticket or passes the signal on.
 check_push_mac() {
-  local commit why dir engine kind n
+  local why dir engine kind n
   check_push_mac_take
-  commit=$(git rev-parse --verify --quiet HEAD) || return 1
   check_push_mac_traps
-  if check_push_mac_judge "$commit"; then
+  if check_push_mac_judge "$CP_MP_COMMIT"; then
     why="notify-macos-required 필수, notify-macos 워크플로가 이 변경에 돈다"
     check_push_mac_put CI "$why" "" "$TT_BASE" "$TT_TREE" "$TT_OUTCOME" "$(tt_doubles)" || return 1
     printf 'check-push: CI 몫(macOS) — %s (%s)\n' "$CP_MP_SECS" "$why"
@@ -3044,20 +3058,28 @@ check_push_mac() {
   [ "$n" -le "$TT_JOBS" ] || n="$TT_JOBS"
   tt_cleanup
   trap - EXIT INT TERM HUP
-  export CC_CHECK_PUSH_MAC_SECTIONS="$CP_MP_SECS" CC_CHECK_PUSH_MAC_RESULT="$CP_MP_OUT"
+  export CC_CHECK_PUSH_MAC_SECTIONS="$CP_MP_SECS" CC_CHECK_PUSH_MAC_RESULT="$CP_MP_OUT" CC_CHECK_PUSH_MAC_COMMIT="$CP_MP_COMMIT"
   [ -f "$engine" ] || exec bash "$0" mac-run
   exec bash "$engine" run --kind "$kind" --weight "$n" -- bash "$0" mac-run
 }
 
 # mac-run: the sections alone, on the merge into a fresh base in an unattended
-# run and on the head in any other, as the remote part's own run does.
+# run and on the commit itself in any other, as the remote part's own run does.
+# An unattended run keeps its attempt beside the result file, because the
+# commit's cause record is replaced by the remote's while this runs. Its 개시
+# line comes first, so an end before the attempt opens reads as one that checked
+# nothing.
 check_push_mac_run() {
   local verb=mac-run budget ff start deadline="" commit gdir base="" why="" rc
   start=$(date +%s)
   check_push_mac_take
+  commit="$CP_MP_COMMIT"
+  if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
+    CP_CAUSE_F="$CP_MP_OUT.cause"
+    printf '개시\t%s\t%s\n' "$CC_PIPELINE_RUN_ID" "$start" 2>/dev/null > "$CP_CAUSE_F" || CP_CAUSE_F=""
+  fi
   check_push_settings || return "$?"
   [ "$budget" = 0 ] || deadline=$((start + budget))
-  commit=$(git rev-parse --verify --quiet HEAD) || return 1
   gdir=$(check_push_common_dir) || return 1
   [ ! -f "$CP_MP_OUT" ] || why=$(check_push_field "$CP_MP_OUT" 사유)
   check_push_last_failed_place
@@ -3076,6 +3098,7 @@ check_push_mac_run() {
     TT_TREE=$(tt_git rev-parse --verify --quiet "$commit^{tree}") || return 1
     TT_COMMIT="$commit"
   fi
+  check_push_cause_begin "$start"
   if ! tt_check_items "$CP_MP_SECS" ""; then
     printf '%s\n' "$TT_HINT" >&2
     return 1
@@ -3110,7 +3133,7 @@ check_push_mac_run() {
 check_push_mac_failed() {
   local commit f="" vf="${CC_PIPELINE_RUN_DIR:-}/push-check/${CC_PIPELINE_SEGMENT:-}.md"
   check_push_mac_take
-  commit=$(git rev-parse --verify --quiet HEAD) || return 1
+  commit="$CP_MP_COMMIT"
   [ ! -f "$CP_MP_OUT" ] || f=$(check_push_field "$CP_MP_OUT" 실패절)
   if [ -z "$f" ]; then
     printf 'check-push: 맥몫의 결과에 실패한 절의 이름이 없어 적지 않는다\n' >&2
@@ -3124,6 +3147,47 @@ check_push_mac_failed() {
   check_push_last_failed_place
   check_push_accept_failed 맥몫 "$commit" "$(check_push_field "$CP_MP_OUT" 베이스)" "$f" "" ""
   return 1
+}
+
+# mac-cut: puts the attempt mac-run kept beside the result file into the
+# commit's cause record and says the count. An attempt without its 끝 line is
+# ended as 잘림 at once, although mac-run may still run: the caller is about to
+# stop it. A part that never reached mac-run, or whose attempt passed and gave no
+# result all the same, gets an attempt of its own cut now, so that a retry of it
+# is counted too.
+check_push_mac_cut() {
+  local side gdir id end now
+  check_push_mac_take
+  [ -n "${CC_PIPELINE_RUN_ID:-}" ] || return 0
+  gdir=$(check_push_common_dir) || return 1
+  side="$CP_MP_OUT.cause"
+  [ -f "$side" ] || side=/dev/null
+  CP_CAUSE_F="$gdir/$CP_CAUSE_DIR/$CP_MP_COMMIT"
+  mkdir -p "${CP_CAUSE_F%/*}" 2>/dev/null
+  # <the attempt, 개시 when only the start is there, or 없음> <its cause, or 없음>
+  end=$(LC_ALL=C awk -F '\t' '
+    BEGIN { id = "없음"; end = "없음" }
+    $1 == "개시" { id = "개시" }
+    $1 == "시도" { id = $2 }
+    $1 == "끝" && $2 == id { end = $5 }
+    END { printf "%s %s", id, end }' "$side" 2>/dev/null)
+  id="${end%% *}"
+  end="${end##* }"
+  if [ "$id" = "없음" ] || [ "$end" = "통과" ]; then
+    now=$(date +%s)
+    check_push_cause_begin "$now"
+    [ -n "$CP_CAUSE_ID" ] || return 1
+    tt_load_sample 시작
+    check_push_cause_end "$CP_CAUSE_F" "$CP_CAUSE_ID" 잘림 제외 ""
+  else
+    if ! cat "$side" 2>/dev/null >> "$CP_CAUSE_F"; then
+      printf 'check-push: 경고 — 원인 기록 %s 를 쓰지 못했다. 원인 셈이 끝나지 않은 맥몫을 세지 않는다\n' "$CP_CAUSE_F" >&2
+      return 1
+    fi
+    [ "$id" = "개시" ] || [ "$end" != "없음" ] || check_push_cause_end "$CP_CAUSE_F" "$id" 잘림 제외 ""
+  fi
+  check_push_cause_lines "$CP_CAUSE_F" "$CP_MP_COMMIT" "$CC_PIPELINE_RUN_ID" >&2
+  return 0
 }
 
 # Checks the result CC_SPOT_RESULT of the request CC_SPOT_REQUEST and, when every
@@ -5490,7 +5554,7 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
 
   # --- F56 원격이 받은 실행의 macOS 몫 ------------------------------------------------------
   # The head names data/mac/, which the notify-macos row of s47 matches, and has
-  # the sections s1 and s3; s3 says whether the two variables reached it. The
+  # the sections s1 and s3; s3 says whether the three variables reached it. The
   # base b56 moved on from s47, so the tested tree is a merge and not the head's.
   local res56="$T/res56" b56 h56 t56 m56t run56="$T/run56" rf56 cf56
   local S56="printf '#!/usr/bin/env bash\n# --- section: s1 | group: g | covers: x | anchors: y ---\n# --- section: s3 | group: g | covers: x | anchors: y ---\n' > scripts/test-gate.sh; printf 'env | grep -c CC_CHECK_PUSH_MAC_ > $T/leak56; [ ! -e data/s3-bad.txt ]\n' > sections/s3.sh"
@@ -5502,7 +5566,8 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
     local verb="$1"
     shift
     : > "$T/route.log"; : > "$T/order.log"; rm -f "$T/sel47-parents"
-    (cd "$W" && env CC_CHECK_PUSH_MAC_SECTIONS=s1 CC_CHECK_PUSH_MAC_RESULT="$res56" CC_CHECK_PUSH_HOSTQ="$T/bin/hostq-rec" "$@" bash "$self" "$verb" 2>&1)
+    (cd "$W" && env CC_CHECK_PUSH_MAC_SECTIONS=s1 CC_CHECK_PUSH_MAC_RESULT="$res56" CC_CHECK_PUSH_MAC_COMMIT="$(git rev-parse HEAD)" \
+      CC_CHECK_PUSH_HOSTQ="$T/bin/hostq-rec" "$@" bash "$self" "$verb" 2>&1)
   }
   g56() { sed -n "s/^$1=//p" "$res56" 2>/dev/null; }
   lanes56() { grep '^gate:--sections' "$T/order.log" | grep -v -e '--cut-digest' | sort -u | tr '\n' '|'; }
@@ -5565,7 +5630,7 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   check "F56 큐: 절 다섯, 동시 실행 9 는 4 로 돈다" "$(q56 CC_CHECK_PUSH_MAC_SECTIONS=s1,s3,s4,s5,s6 CHECK_PUSH_JOBS=9)" "hostq run --kind 대화형 --weight 4"
   has "F56 큐가 부르는 명령" "$(cat "$T/route.log")" " -- bash $self mac-run"
   : > "$T/route.log"
-  out=$(cd "$W" && env CC_PIPELINE_RUN_ID=t CC_CHECK_PUSH_MAC_SECTIONS=s1 CC_CHECK_PUSH_MAC_RESULT="$res56" CC_CHECK_PUSH_HOSTQ="$T/bin/env-double" bash "$T/cp52/scripts/check-push.sh" mac 2>&1)
+  out=$(cd "$W" && env CC_PIPELINE_RUN_ID=t CC_CHECK_PUSH_MAC_SECTIONS=s1 CC_CHECK_PUSH_MAC_RESULT="$res56" CC_CHECK_PUSH_MAC_COMMIT=HEAD CC_CHECK_PUSH_HOSTQ="$T/bin/env-double" bash "$T/cp52/scripts/check-push.sh" mac 2>&1)
   check "F56 무인 런은 엔진 대역을 무시하고 무인 표로 선다" "$(cat "$T/route.log")" "hostq run --kind 무인 --weight 1 -- bash $T/cp52/scripts/check-push.sh mac-run"
 
   # mac-run by itself, and through mac.
@@ -5579,7 +5644,7 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   has "F56 mac 이 적은 사유가 남는다" "$(g56 사유)" "필수 체크를 읽지 못했다"
   rm -f "$res56"
   out=$(m56 mac CC_CHECK_PUSH_HOSTQ="$T/bin/hostq" CC_CHECK_PUSH_MAC_SECTIONS=s3); rc=$?
-  check "F56 큐를 지나 돌고, 두 변수가 절에 새지 않는다" "$rc $(g56 절) $(grep -c '^hostq' "$T/route.log") $(cat "$T/leak56" 2>/dev/null)" "0 s3 1 0"
+  check "F56 큐를 지나 돌고, 세 변수가 절에 새지 않는다" "$rc $(g56 절) $(grep -c '^hostq' "$T/route.log") $(cat "$T/leak56" 2>/dev/null)" "0 s3 1 0"
   rm -f "$res56"
   out=$(m56 mac-run CC_PIPELINE_RUN_ID=t); rc=$?
   check "F56 mac-run: 무인은 베이스와 합친 트리다" "$rc $(g56 실패절) $(g56 베이스) $(g56 트리) $(g56 합침)" "0  $b56 $m56t 합침"
@@ -5614,12 +5679,67 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   printf '몫=로컬\n실패절=\n' > "$res56"
   out=$(m56 mac-failed CC_PIPELINE_RUN_ID=t); rc=$?
   check "F56 mac-failed: 실패한 절의 이름이 없으면 아무것도 적지 않는다" "$rc $([ -e "$rf56" ] || [ -e "$cf56" ] && echo 적음 || echo 없음)" "1 없음"
-  for v in mac mac-run mac-failed; do
+  for v in mac mac-run mac-failed mac-cut; do
     out=$(m56 "$v" CC_CHECK_PUSH_MAC_SECTIONS=); rc=$?
     n=$(m56 "$v" CC_CHECK_PUSH_MAC_RESULT= > /dev/null; echo $?)
-    check "F56 $v: 두 변수 가운데 하나라도 없으면 2" "$rc $n" "2 2"
+    n="$n $(m56 "$v" CC_CHECK_PUSH_MAC_COMMIT= > /dev/null; echo $?) $(m56 "$v" CC_CHECK_PUSH_MAC_COMMIT=0000000000000000000000000000000000000000 > /dev/null; echo $?)"
+    check "F56 $v: 세 변수 가운데 하나라도 없거나 없는 커밋이면 2" "$rc $n" "2 2 2 2"
   done
-  rm -f "$T/darwin" "$res56"
+
+  # The head moved on after the commit the parts are for: every verb keeps to
+  # the commit it was given.
+  s47_at "$M56"
+  h56=$(cd "$W" && git rev-parse HEAD)
+  t56=$(cd "$W" && git rev-parse 'HEAD^{tree}')
+  m56t=$(cd "$W" && git merge-tree --write-tree "$s47" "$h56")
+  (cd "$W" && printf 'moved\n' > data/moved.txt && sgit add -A && sgit commit -q -m moved) > /dev/null 2>&1
+  out=$(m56 mac "$CTX56" CC_CHECK_PUSH_MAC_COMMIT="$h56"); rc=$?
+  check "F56 HEAD 가 옮겨 가도 mac 은 받은 커밋을 판정하고 결과에 적는다" "$rc $(g56 몫) $(g56 트리) $(g56 커밋)" "0 CI $m56t $h56"
+  rm -f "$res56"
+  out=$(m56 mac CC_CHECK_PUSH_MAC_COMMIT="$h56" CC_CHECK_PUSH_HOSTQ="$T/bin/none"); rc=$?
+  check "F56 HEAD 가 옮겨 가도 mac 이 부른 mac-run 은 받은 커밋의 트리를 시험한다" "$rc $(g56 트리) $(g56 커밋)" "0 $t56 $h56"
+  rf56="$W/.git/cc-cmds-check-push-resume/$h56"
+  cf56="$W/.git/cc-cmds-check-push-cause/$h56"
+  printf '몫=로컬\n실패절=s1\n커밋=%s\n' "$h56" > "$res56"
+  out=$(m56 mac-failed CC_PIPELINE_RUN_ID=t CC_CHECK_PUSH_MAC_COMMIT="$h56"); rc=$?
+  check "F56 HEAD 가 옮겨 가도 mac-failed 는 받은 커밋의 기록에 적는다" \
+    "$rc $(sed -n 's/^실패항목=//p' "$rf56" 2>/dev/null) $(grep -c '^끝' "$cf56" 2>/dev/null) $([ -e "$W/.git/cc-cmds-check-push-cause/$(cd "$W" && git rev-parse HEAD)" ] && echo 옮긴쪽 || echo 없음)" "1 s1 1 없음"
+  rm -f "$rf56" "$cf56"
+  (cd "$W" && sgit checkout -q "$h56") > /dev/null 2>&1
+
+  # mac-cut puts the end of an unfinished part after the remote run's pass.
+  local pass56
+  pass56=$(printf '시도\t1-1\tt\t1\t1\n끝\t1-1\t2\t0\t통과\t검사를 통과했다')
+  # <verb's leftovers>: the count line of the commit after mac-cut, shortened.
+  cut56() {
+    mkdir -p "${cf56%/*}"
+    printf '%s\n' "$pass56" > "$cf56"
+    m56 mac-cut CC_PIPELINE_RUN_ID=t "$@" > /dev/null
+    (cd "$W" && env CC_PIPELINE_RUN_ID=t bash "$self" cause) | sed -n 's/^.* · \(마지막=.*\) · 포화 샘플=.*$/\1/p'
+  }
+  for v in "0.1 8:코드=1/3 · 부하=0/5:코드" "20 8:코드=0/3 · 부하=1/5:부하"; do
+    rm -f "$res56" "$res56.cause"
+    printf '30\n' > "$T/slow-s1"
+    out=$(m56 mac-run CC_PIPELINE_RUN_ID=t CHECK_PUSH_BUDGET_SECS=2 CC_CHECK_PUSH_STOP_GRACE=1 CC_CHECK_PUSH_LOAD_SAMPLE="${v%%:*}"); rc=$?
+    rm -f "$T/slow-s1"
+    n="${v#*:}"
+    check "F56 예산이 다한 mac-run 뒤 mac-cut: 원인 셈이 그 시도를 센다 (${v##*:})" "$rc $(cut56)" "5 마지막=${v##*:} · ${n%:*}"
+  done
+  hasnt "F56 mac-run 은 원인 셈을 말하지 않는다" "$out" "원인 셈"
+  # An attempt with no end line, whose pid still runs, is ended at once.
+  printf '개시\tt\t5\n시도\t%s-%s\tt\t%s\t%s\n' "$(date +%s)" "$$" "$(date +%s)" "$$" > "$res56.cause"
+  check "F56 mac-cut: 끝 줄이 없는 시도는 도는 중이어도 잘린 것으로 센다" "$(cut56) $(grep -c '^끝.*잘림' "$cf56")" "마지막=코드 · 코드=1/3 · 부하=0/5 1"
+  printf '개시\tt\t5\n' > "$res56.cause"
+  check "F56 mac-cut: 시도를 열기 전에 끝난 mac-run 은 세지 않고 마지막=없음 이다" "$(cut56)" "마지막=없음 · 코드=0/3 · 부하=0/5"
+  rm -f "$res56.cause"
+  check "F56 mac-cut: mac-run 에 닿지 못한 몫도 센다" "$(cut56 CC_CHECK_PUSH_LOAD_SAMPLE='0.1 8')" "마지막=코드 · 코드=1/3 · 부하=0/5"
+  check "F56 mac-cut: 큐에서 기다리다 끊겼고 호스트가 포화면 부하다" "$(cut56 CC_CHECK_PUSH_LOAD_SAMPLE='20 8')" "마지막=부하 · 코드=0/3 · 부하=1/5"
+  printf '%s\n' "$pass56" > "$res56.cause"
+  check "F56 mac-cut: 통과로 끝났는데 결과가 없는 몫도 센다" "$(cut56 CC_CHECK_PUSH_LOAD_SAMPLE='0.1 8')" "마지막=코드 · 코드=1/3 · 부하=0/5"
+  rm -f "$cf56"
+  out=$(m56 mac-cut); rc=$?
+  check "F56 mac-cut: 대화형은 아무것도 적지 않는다" "$rc $([ -e "$cf56" ] && echo 있음 || echo 없음)" "0 없음"
+  rm -f "$T/darwin" "$res56" "$res56.cause"
   (cd "$W" && sgit checkout -q h) > /dev/null 2>&1
 
   # --- F54 스팟 인스턴스의 run, request, accept --------------------------------------------
@@ -6200,8 +6320,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 789 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 789 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 802 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 802 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]
@@ -6263,6 +6383,7 @@ case "$1" in
   mac)         check_push_mac ;;
   mac-run)     check_push_mac_run ;;
   mac-failed)  check_push_mac_failed ;;
+  mac-cut)     check_push_mac_cut ;;
   cause)      check_push_cause ;;
   --self-test) check_push_self_test ;;
   *)           check_push_usage ;;
