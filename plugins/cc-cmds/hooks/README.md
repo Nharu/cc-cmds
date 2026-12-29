@@ -1469,7 +1469,12 @@ exits 0, as it does without `jq` and on input that is not a JSON object:
   within that turn does not count, because the lead still waits for the older
   one.
 
-**How the wait ends.** It looks every 2 seconds:
+**How the wait ends.** It looks every 2 seconds. A look that finds nothing new
+starts no process: the pause is a timed `read` on a pipe nobody writes to
+(`sleep` when the pipe cannot be made), and the stage log is read only when it is
+not older than `.look.<pid>.tmp`, a file the hook stamps right before each
+reading. A log written in the second of the stamp counts as changed, so no
+completion line is missed:
 
 | End | Exit | Word in the record |
 |---|---|---|
@@ -1509,7 +1514,9 @@ with the marker, so the hook's own cap of 30 comes first.
 **State and record.** `${TMPDIR:-/tmp}/cc-cmds-cache-keepalive/<safe_sid>/`
 holds `wakes`, the count in a row, `waiter`, the token of the newest wait, and
 `mark`, the byte count of the log's complete lines at the last wake;
-`<safe_sid>` is spelled as the hooks above spell it. The next hook that reaches
+`<safe_sid>` is spelled as the hooks above spell it. Each wait also keeps its own
+`.look.<pid>.tmp` and a piece of the log there and removes them when it ends;
+the pipe loses its name as soon as it is open. The next hook that reaches
 the state directory reads `mark` once and removes it, and looks for new start
 lines from there. With no `mark`, or one that is not a number or lies past the
 end of the log's complete lines, the count goes on. Without a writable state
