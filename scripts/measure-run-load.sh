@@ -113,7 +113,9 @@ for p in $PATH; do
   CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$p"
 done
 IFS=$ifs
-real() { PATH=$CLEAN_PATH type -P "$1" || PATH=$SHIM_PATH type -P "$1"; }
+# `type -P` answers with the remembered path of a command this shell has already
+# run, whatever PATH says, so what is remembered is dropped first.
+real() { hash -r; PATH=$CLEAN_PATH type -P "$1" || PATH=$SHIM_PATH type -P "$1"; }
 PY=$(real python3) || die2 "python3 이 없습니다"
 BASH_BIN=$(real bash) || die2 "bash 가 없습니다"
 for n in git jq perl shasum; do real "$n" >/dev/null || die2 "$n 이 없습니다"; done
@@ -133,11 +135,16 @@ leftovers() {
   ps -axo pid=,command= | WORK="$WORK" awk 'index($0, ENVIRON["WORK"]) { print }'
 }
 cleanup() {
+  local p
   trap '' INT TERM HUP
   if [ -n "$DRIVER_PID" ]; then
     kill -TERM "$DRIVER_PID" 2>/dev/null
     wait "$DRIVER_PID" 2>/dev/null
   fi
+  # A call cut while it wrote its fixture has children that go on writing, and
+  # they carry this script's own command line, not the scratch root's name.
+  for p in $(jobs -p); do kill -TERM "$p" 2>/dev/null; done
+  wait 2>/dev/null
   # The scratch root's name is this call's own, so what still names it is too.
   leftovers | while read -r p _; do kill -KILL "$p" 2>/dev/null; done
   if [ -n "$KEPT" ]; then
@@ -145,7 +152,15 @@ cleanup() {
     if ls "$KEPT"/*.json >/dev/null 2>&1; then rm -rf "$KEPT/lock"; else rm -rf "$KEPT"; fi
   fi
   # `CC_MEASURE_RUN_LOAD_KEEP` keeps the scratch root for reading a failure.
-  if [ -n "${CC_MEASURE_RUN_LOAD_KEEP:-}" ]; then say "작업 디렉터리를 남깁니다 — $WORK"; else rm -rf "$WORK"; fi
+  if [ -n "${CC_MEASURE_RUN_LOAD_KEEP:-}" ]; then say "작업 디렉터리를 남깁니다 — $WORK"; return; fi
+  # A command one of those children had started may still put a file into a
+  # directory that is being emptied; it ends by itself.
+  for _ in 1 2 3 4 5; do
+    rm -rf "$WORK" 2>/dev/null
+    [ -e "$WORK" ] || return
+    sleep 1
+  done
+  say "작업 디렉터리를 지우지 못했습니다 — $WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

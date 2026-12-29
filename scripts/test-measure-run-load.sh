@@ -254,12 +254,17 @@ group_count() {
   for n in gh launchctl osascript terminal-notifier security curl; do
     printf '#!/bin/sh\necho "%s $*" >> "%s/outside"\nexit 1\n' "$n" "$d" > "$d/trap/$n"
   done
-  chmod +x "$d/trap"/*
+  # A watch shim as a test tree puts it on PATH: the measurer uses `cp` itself,
+  # and the shim's own processes must not come into the figure of the copy.
+  mkdir "$d/watch.shim"
+  # shellcheck disable=SC2016 # expanded by the shim
+  printf '#!/usr/bin/env bash\n: "$(uname)" "$(uname)"\nexec "%s" "$@"\n' "$(type -P cp)" > "$d/watch.shim/cp"
+  chmod +x "$d/trap"/* "$d/watch.shim/cp"
   # An earlier output: the hook at 8 processes, and no row for `act`.
   { printf '# 대본 sha256\t%s\n' "$(shasum -a 256 < "$SHORT" | cut -d' ' -f1)"
     printf '1\t훅\t8\t8\t10\t10\n'; } > "$d/earlier.tsv"
   before=$(cd "$d/home" && find . | sort; cd "$d/home" && find . -type f -exec cksum {} + | sort)
-  env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$d/home" PATH="$d/trap:$PATH" TMPDIR="$d/tmp" \
+  env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$d/home" PATH="$d/watch.shim:$d/trap:$PATH" TMPDIR="$d/tmp" \
     bash "$MEASURE" "$d/tree" --script "$SHORT" --compare "$d/earlier.tsv" > "$d/out" 2> "$d/err"
   rc=$?
   check "계수 — 종료 0" "$rc" 0
