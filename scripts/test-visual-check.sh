@@ -790,6 +790,33 @@ done
 has_text "$SKP" "visual-publish-unattended: 화면이 없을 때만 제안을 바꾼다" 'The author may change the feature proposal only while this document has no screen'
 n=$(grep -E '^- \*\*`(시각|디자인-시스템)-판정`\*\* carries' "$SKP" | grep -cF '`**특징**` and `**의도 표현**` lines of system.md verbatim with their sources (`특징: 없음`' || true)
 [ "$n" = 2 ] && pass "visual-publish-unattended: 두 판정의 질문 문면에 특징과 의도" || fail "visual-publish-unattended: 특징과 의도를 싣는 판정 기록 ${n}곳 (기대 2)"
+n=$(grep -E '^- \*\*`(시각|디자인-시스템)-판정`\*\* carries' "$SKP" | grep -cF 'each as a list item (`- **특징**: …`, `- **의도 표현**: …`)' || true)
+[ "$n" = 2 ] && pass "visual-publish-unattended: 두 판정의 특징과 의도 줄은 목록 항목" || fail "visual-publish-unattended: 특징과 의도 줄을 목록 항목으로 싣는 판정 기록 ${n}곳 (기대 2)"
+# The question a person sees is cut at a line in the bare field form, so the
+# list-item form is run through the reader: what follows the two lines stays.
+halt_question() { # <prefix of the two lines> — the question the seat shows
+  {
+    printf '%s\n' '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정' '**질문 문면**: 화면을 승인할지 고르세요.'
+    printf '%s%s\n' "$1" '**특징**: 넓은 여백과 큰 숫자 — 저자 제안' "$1" '**의도 표현**: pill-button — 특징의 둥근 형태 — 사람'
+    printf '%s\n' '캔버스: https://example.com/canvas' '**선택지**:' '- `승인` — 승인합니다' '- `거부` — 거부합니다' '<!-- /cc-pipeline-halt v1 -->'
+  } > "$T/halt-question.md"
+  bash "$repo_root/plugins/cc-cmds/orchestrator/halt-question.sh" render --record "$T/halt-question.md" | jq -r '.question, (.options | length)'
+}
+got=$(halt_question '- ')
+case "$got" in
+  *'**특징**: 넓은 여백과 큰 숫자 — 저자 제안'*'**의도 표현**: pill-button'*'https://example.com/canvas'*$'\n'2)
+    pass "halt-question.sh: 목록 항목인 특징과 의도 뒤의 URL 이 질문에 남고 선택지는 둘" ;;
+  *) fail "halt-question.sh: 목록 항목인 특징과 의도 뒤가 질문에서 잘렸다: $got" ;;
+esac
+got=$(halt_question '')
+case "$got" in
+  *'https://example.com/canvas'*) fail "halt-question.sh: 필드 줄 꼴 뒤가 남아 위 사례가 잘림을 가리지 못한다: $got" ;;
+  *) pass "halt-question.sh: 필드 줄 꼴은 질문을 끝낸다" ;;
+esac
+has_text "$SKP" "visual-publish-unattended: 같은 값 판정은 토큰과 제안을 함께 본다" '**The same value returned** is judged on the tokens and the accepted proposal together'
+has_text "$SKP" "visual-publish-unattended: 토큰이 같고 제안만 바뀌면 그 줄만 쓴다" 'publish nothing, write those system.md lines alone in one same-directory atomic replace'
+n=$(grep -E '^\| 8 \| ' "$SKP" | grep -cF '받아들인 `특징 제안` 이 system.md 의 줄을 바꿀 때는 발행 없이 그 줄만 쓰고 정지' || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: Step 2a 8 행이 제안만 바뀐 경우를 싣는다" || fail "visual-publish-unattended: Step 2a 8 행에 제안만 바뀐 경우가 없다"
 has_text "$SKV" "visual: 구현 승인에 특징과 의도를 보인다" 'show the `**특징**` and `**의도 표현**` lines of `system.md` verbatim'
 for sk in "$SKV" "$SKP"; do
   has_text "$sk" "$(basename "$(dirname "$sk")"): 표시 없는 후보의 성격 문면" '성격: 표시 없음 — 결함으로 다룸'
