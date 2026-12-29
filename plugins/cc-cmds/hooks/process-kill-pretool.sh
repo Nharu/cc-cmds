@@ -763,10 +763,12 @@ pk_takes_next() {
   return 1
 }
 
-# 0 when word $1 is a signal option (`-9`, `-KILL`, `-SIGKILL`) of PK_PROG. Linux
-# `killall` knows signals in capitals only: its `-io 5m` is `-i` and `-o 5m`.
+# 0 when word $1 is a signal option (`-9`, `-KILL`, `-SIGKILL`) of PK_PROG. A word
+# without the `-`, as `8080` or `poll`, is a pattern. Linux `killall` knows signals
+# in capitals only: its `-io 5m` is `-i` and `-o 5m`.
 pk_is_sig() {
   local w=${1#-} rc=1
+  case "$1" in -*) ;; *) return 1 ;; esac
   case "$PK_PROG:$PK_OS" in
     killall:Darwin) ;;
     killall:*) case "$w" in [A-Z0-9]*) ;; *) return 1 ;; esac ;;

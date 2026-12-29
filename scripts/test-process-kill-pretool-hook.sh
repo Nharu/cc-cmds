@@ -273,6 +273,9 @@ late Linux 'pkill -f -TRAP foo'                '<-f><--><foo>'
 late Linux 'pkill -u ian -KILL -f foo'         '<-u><ian><-f><--><foo>'
 late Linux 'pkill -f -RTMIN+1 foo'             '<-f><--><foo>'
 late Linux 'pkill -f -- -9 foo'                '<-f><--><foo>'
+late Linux 'pkill -f -- 8080'                  '<-f><--><8080>'
+late Linux 'pkill -- poll'                     '<--><poll>'
+late Linux 'pkill -u $(id -u) -- 8080'         '<--><8080>'
 late Linux 'pkill -f -$SIG foo'                '<-f><--><foo>'
 late Linux 'pkill -m -f foo'                   '<-f><--><foo>'
 late Linux 'killall -q -SEGV foo'              '<-x><--><foo>'
@@ -284,6 +287,8 @@ late Darwin 'killall -q -SEGV foo'             '<-x><--><foo>'
 late Darwin 'killall -q -kill foo'             '<-x><--><foo>'
 late Darwin 'killall -u ian -int foo'          '<-u><ian><-x><--><foo>'
 cmd 'pkill -f -9 foo' ST_OS=Linux ST_PIDS='220 300'; says "3 자리가 뒤인 신호도 안내에 쓴다" 'kill -9 220'
+cmd 'pkill -u ian -- 8080' ST_OS=Linux ST_PIDS='220 300'; r=$(reason)
+check "3 -- 뒤의 숫자 패턴은 안내에 신호나 pid 로 쓰지 않는다" "${r##*: }" "kill 220"
 cmd 'pkill -f -0 foo' ST_OS=Linux ST_PIDS=300; quiet "3 자리가 뒤인 신호 0 도 아무것도 끝내지 않는다"
 cmd 'pkill -P 4242';                           asked "3 부모 pid 로 좁힌 것은 그대로 넘긴다" '<-P><4242>'
 
