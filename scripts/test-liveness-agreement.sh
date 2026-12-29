@@ -1366,7 +1366,7 @@ ua_case "유휴 I‴ 이식 (백틱으로 감싼 포인터와 쉼표로 끝나�
 # for the shell and the port alike. A row with no `상태` resumes nothing, a
 # later park does not bring the question back, a request naming no segment is
 # never withdrawn, and an answered one stays answered.
-id_mkrun 20261012-00000017 90000
+id_mkrun 20261012-00000018 90000
 mkdir -p "$FX_RUN_DIR/halt/shift"
 wd_req() {  # wd_req <record name> [field…] — a shift's request and its vouching row
   local r="$FX_RUN_DIR/halt/shift/$1.md"; shift
