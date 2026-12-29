@@ -136,6 +136,7 @@ run/scripts/test-visual-asset.sh	3	0
 run/scripts/test-visual-capture.sh	18	0
 run/scripts/test-visual-check.sh	77	0
 run/scripts/test-visual-config.sh	15	0
+run/scripts/test-visual-motion.sh	77	0
 run/scripts/test-visual-tokens.sh	2	0
 run/scripts/test-wait-fixture.sh	3	0
 run/scripts/test-waiting-decisions.sh	50	0
