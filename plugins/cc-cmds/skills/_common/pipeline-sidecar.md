@@ -1385,6 +1385,17 @@ conforming with no migration.
 …
 ```
 
+### 레퍼런스
+```
+- <n> | 이미지 | docs/visual/<slug>.ref-<n>.<확장자> | sha256=<64 hex> | <원본 주소나 경로>
+  가져올 점: <한 줄> | 따로 정하지 않음
+  제외할 점: <한 줄> | 없음 | 따로 정하지 않음
+- <n> | 소스 | <base 기준 경로> | sha256=- | <원본 경로>
+  …
+- <n> | 이미지 없음 | - | sha256=- | <원본 주소나 경로>
+  …
+```
+
 ### 모델값
 ```
 <visual-config.sh models 의 출력, 줄 그대로>
@@ -1489,19 +1500,31 @@ and `기타`. `**Recraft 상한**` is the most images the run may generate. Both
 are the person's answers, so neither is copied from the host. **A record without
 the line or the block reads as a cap of 0 and no named places** — a record
 frozen before them asked neither; a line or block present in another form is a
-`시각 설정 사본 불일치`, never read as 0. `### 모델값` and `### 금지 목록` are
+`시각 설정 사본 불일치`, never read as 0. **`### 레퍼런스` is written when the
+`**레퍼런스**` value does not begin with `없음`, and only then**: one item of
+three lines per reference, naming the image the kickoff fixed under
+`<base>/docs/visual/` with its sha256, the source file it only pointed at, or
+that there is no image. The `**레퍼런스**` line stays the person's answer as
+given. A record without the block — every record frozen before it existed —
+reads as `없음`; a block present in another form is a `시각 설정 사본 불일치`.
+`visual-config.sh refs-check`, which `interview-check.sh` calls, refuses a
+record whose value needs a block it lacks, whose block is out of form, or whose
+image or source file is missing or changed. The block adds no section, so the
+version token stays `cc-run-interview v3`. `### 모델값` and `### 금지 목록` are
 what the unattended visual and implement stages read instead of the host
 settings directory: `### 모델값` is `visual-config.sh models`'s output and
 `### 금지 목록` is `visual-config.sh bans`'s, each line as printed. Every
 sub-block is the first fenced block right after its heading. The grammar of the
 sub-blocks is `plugins/cc-cmds/skills/visual/references/sidecar.md` §6;
-`visual-config.sh snapshot` reads the last two. When the plan carries no `visual` step the
+`visual-config.sh snapshot` reads `### 모델값` and `### 금지 목록`, and with
+`--part refs` `### 레퍼런스`. When the plan carries no `visual` step the
 section is the one line `없음 — <사유>`. The design stage reads it to decide
 whether every slice must carry `**화면**`. `**디자인 시스템**` is written
 `레포 기존` or `claude.ai 기존` only when, at freeze time,
 `docs/visual-system/system.md` exists under the `<base>` of the repository the
 design document lives in; `interview-check.sh --base` checks it, and a record
-a re-kickoff copies does not go through that check.
+a re-kickoff copies does not go through that check. The files `### 레퍼런스`
+names are checked under that same `<base>` by the same call.
 
 **A record with no interview.** When the plan carries a `visual` step and the
 interview was not held, the kickoff still writes a record — the title line, the
