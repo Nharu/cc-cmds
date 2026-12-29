@@ -3081,6 +3081,24 @@ fleet_master_cred_read() {
   FLEET_MASTER_CRED=$( ( . "$FLEET_DIR/credentials.sh" && cred_readonly_env ) 2>/dev/null ) || FLEET_MASTER_CRED=""
 }
 
+# A trap that runs inside `read -t` is cut short when the time runs out, and its
+# `exit` is lost. So from fleet_master_sig_hold to fleet_master_sig_free, around
+# such a read, a signal is only kept, and fleet_master_sig_free ends the shell
+# for it. Both belong to a shell whose trap for TERM and INT is `exit 143`.
+FLEET_MASTER_KEPT=""
+fleet_master_sig_hold() {
+  FLEET_MASTER_KEPT=""
+  trap 'FLEET_MASTER_KEPT=1' TERM INT
+}
+fleet_master_sig_free() {
+  trap 'exit 143' TERM INT
+  [ -z "$FLEET_MASTER_KEPT" ] || exit 143
+}
+
+# The subshell level of a round's own shell, which has that trap. A command
+# substitution inside the round has none, and a signal ends it at once.
+FLEET_MASTER_ROUND_SHELL=""
+
 fleet_master_gh() {
   # fleet_master_gh <out file> api <args…> — one GET into the file, abandoned
   # after FLEET_MASTER_GH_SECONDS (rc 124). Anything but `gh api`, an argument
@@ -3094,7 +3112,7 @@ fleet_master_gh() {
   # for that line one second at a time, looking at each turn whether the
   # subshell is gone without having written. Without the pipe it looks every
   # 0.2 seconds.
-  local out="$1" a prev="" pid t=0 lim piped="" rc=0 gh="${FLEET_GH:-gh}"
+  local out="$1" a prev="" pid t=0 lim piped="" rc=0 told="" gh="${FLEET_GH:-gh}"
   shift
   if [ "${1:-}" != api ]; then fleet_log "master: 읽기 래퍼는 gh api 만 부른다 — ${1:-}"; return 2; fi
   for a in "$@"; do
@@ -3137,7 +3155,12 @@ EOF
       return 124
     fi
     if [ -z "$piped" ]; then sleep 0.2
-    elif read -r -t 1 -u 8 _; then break; fi
+    elif [ "$FLEET_MASTER_ROUND_SHELL" = "$BASH_SUBSHELL" ]; then
+      fleet_master_sig_hold
+      if read -r -t 1 -u 8 _; then told=1; fi
+      fleet_master_sig_free
+    elif read -r -t 1 -u 8 _; then told=1; fi
+    [ -z "$told" ] || break
     t=$(( t + 1 ))
   done
   wait "$pid" || rc=$?
@@ -3735,6 +3758,7 @@ fleet_master_stage() {
   trap 'fleet_backlog_unlock; [ -z "$FLEET_MASTER_LOCKD" ] || rm -rf "$FLEET_MASTER_LOCKD"' EXIT
   # A signal ends the round through `exit`, so the EXIT trap above still runs.
   trap 'exit 143' TERM INT
+  FLEET_MASTER_ROUND_SHELL=$BASH_SUBSHELL
   if ! mkdir "$lockd" 2>/dev/null; then
     holder=$(sed -n '1p' "$lockd/pid" 2>/dev/null | tr -d '[:space:]' || true)
     mt=$(fleet_mtime "$lockd")
@@ -4031,7 +4055,13 @@ fleet_master_watch() {
     fi
     i=0; n=$(fleet_master_interval)
     while [ "$i" -lt "$n" ] && kill -0 "$jpid" 2>/dev/null; do
-      if [ -n "$piped" ]; then read -r -t 1 -u 7 _ || true; else sleep 1; fi
+      if [ -n "$piped" ]; then
+        fleet_master_sig_hold
+        read -r -t 1 -u 7 _ || true
+        fleet_master_sig_free
+      else
+        sleep 1
+      fi
       i=$(( i + 1 ))
     done
   done

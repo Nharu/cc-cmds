@@ -3118,6 +3118,44 @@ for via in pipe nofifo; do
   check "끝난 관측 자식은 자리를 남기지 않는다 ($via)" "$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0"
 done
 
+# What a signal has to remove takes longer than one pause here, so the time of
+# the pause runs out while the child, or its round, is ending. /bin/bash, which
+# on macOS is the 3.2 that cuts a trap short then, runs the child.
+S_DIR="$WORK/slow-rm"; mkdir -p "$S_DIR"
+printf '#!/bin/bash\ncase "$*" in "-rf "*/watch.*|"-rf "*/master.lock) /bin/sleep 2 ;; esac\nexec "%s" "$@"\n' "$(type -P rm)" > "$S_DIR/rm"
+printf '#!/bin/bash\necho "$$" > "$G_LOG.pid"\necho "$*" >> "$G_LOG"\nexec /bin/sleep 60\n' > "$S_DIR/gh-hang"
+chmod +x "$S_DIR/rm" "$S_DIR/gh-hang"
+s_watch() {
+  # s_watch <state home> — an observer child under the slow `rm`, in $IDLE_W.
+  wait_holder >/dev/null 2>&1 & IDLE_JOB=$!; BG_PIDS="$BG_PIDS $IDLE_JOB"
+  : > "$TOOL_LOG"; : > "$G_LOG"
+  TZ=UTC0 PATH="$S_DIR:$TOOLS:$PATH" XDG_STATE_HOME="$1" FLEET_PACE_ROOT="$PACE" HOME="$HOMEX" XDG_CONFIG_HOME="$WORK/cfg" \
+    FLEET_GH="$S_DIR/gh-hang" /bin/bash "$FLEET" master-watch - "$IDLE_JOB" "$(fp_of "$IDLE_JOB")" >/dev/null 2>&1 &
+  IDLE_W=$!; BG_PIDS="$BG_PIDS $IDLE_W"
+}
+s_term() {
+  # s_term — TERM to that child; sets S_RC to its exit code, `-` when it stays.
+  kill -TERM "$IDLE_W"
+  if wait_until _wait_fixture_gone "$IDLE_W"; then S_RC=0; wait "$IDLE_W" 2>/dev/null || S_RC=$?
+  else S_RC=-; kill -KILL "$IDLE_W" 2>/dev/null; fi
+  kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null
+}
+# The round's slow `rm` calls nothing for a while either: it is over when the
+# lock is gone.
+s_idle() { [ ! -e "$PACE/master.lock" ] && idle_quiet && [ ! -e "$PACE/master.lock" ]; }
+fresh_pace watch-term; set_backlog
+s_watch "$WORK/idle"; wait_until s_idle; s_term
+check "쉬는 중에 TERM 을 받은 관측 자식은 자리를 치우고 끝난다" \
+  "$S_RC/$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "143/0"
+# The signal goes to the round alone: the read it waits for does not end first.
+m_fresh watch-term-read
+s_watch "$WORK/xdg"; wait_until [ -s "$G_LOG" ]
+S_ROUND=$(pgrep -P "$IDLE_W"); /bin/sleep 0.3; kill -TERM "$S_ROUND"
+wait_until _wait_fixture_gone "$S_ROUND" && S_END=끝남 || S_END=남음
+check "원격 읽기를 기다리다 TERM 을 받은 점검은 더 읽지도 쓰지도 않고 끝난다" \
+  "$S_END/$(count_lines "$G_LOG")/$([ -e "$PACE/$MFILE_REL" ] && echo 쓰임 || echo 없음)/$([ -e "$PACE/master.lock" ] && echo 잠김 || echo 풀림)" "끝남/1/없음/풀림"
+kill "$(cat "$G_LOG.pid")" 2>/dev/null; s_term
+
 # ===========================================================================
 # REPAIR ADMISSION — the repair run's own seat
 # ===========================================================================
