@@ -29,9 +29,9 @@
 # and everything still holding the throwaway profile.
 #
 # Chrome lays a page out at 500 pixels or wider whatever the window size, so
-# `ref` and `url` capture a width under 500 through a temporary page that holds
-# one iframe of the requested size. A site that refuses to be framed comes out
-# blank there.
+# all three subcommands capture a width under 500 through a temporary page that
+# holds one iframe of the requested size. A site that refuses to be framed comes
+# out blank there.
 #
 # --out must be an existing directory outside every git tree: the screenshots
 # are evidence for one comparison, never a file of the repository.
@@ -311,7 +311,8 @@ cmd_app() {
   done
 
   png="$out/app.png"
-  run_chrome "$chrome" "http://127.0.0.1:${port}/index.html" "$png" "$size" "$limit" closed
+  set_page "http://127.0.0.1:${port}/index.html" "$size"
+  run_chrome "$chrome" "$PAGE" "$png" "$size" "$limit" closed
   kill -TERM "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=''

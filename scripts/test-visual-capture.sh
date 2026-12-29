@@ -26,8 +26,8 @@
 #              that is not http(s), carries user information, has no host or
 #              holds a character a URL may not hold is a usage error that does
 #              not repeat the address, and so is any address inside a run
-#   narrow frame  under a width of 500 `url` and `ref` open a temporary page
-#              with one iframe of the requested size, deleted afterwards; at
+#   narrow frame  under a width of 500 `url`, `ref` and `app` open a temporary
+#              page with one iframe of the requested size, deleted afterwards; at
 #              500 the target itself is opened
 #   no index   --root without index.html is `비교 안 함`
 #   no Chrome  nothing on PATH and no macOS application path is
@@ -39,6 +39,7 @@
 #              the decoded PNG pixel is the background token's colour for the
 #              first and white for the second; and a screen that paints itself
 #              green only at a viewport width of 390 comes out green at 390x300
+#              through `ref` and, served from the loopback, through `app`
 #
 # python3, lsof and a real Chrome are required; there is no skipping branch.
 # When the helper finds no Chrome for the real render case, the suite ends
@@ -245,6 +246,7 @@ unset CC_PIPELINE_RUN_ID
 # --- narrow frame -------------------------------------------------------------
 # Under a width of 500 the browser opens a temporary page with one iframe of the
 # requested size; the fake keeps a copy, because the helper deletes the page.
+# A PORT in the expected src stands for the port `app` reports.
 narrow() { # <label> <expected src> <args...>
   local label=$1 src=$2 page
   shift 2
@@ -255,6 +257,7 @@ narrow() { # <label> <expected src> <args...>
   env -u CC_PIPELINE_RUN_ID PATH="$T/stub:$PATH" FAKE_CHROME_LOG="$LOG" FAKE_CHROME_MODE=copy \
     bash "$CAPTURE" "$@" > "$T/cap.out" 2>&1 || RC=$?
   unset FAKE_CHROME_COPY
+  src=${src/PORT/$(sed -nE 's/^서버 127\.0\.0\.1:([0-9]+)$/\1/p' "$T/cap.out")}
   page=$(sed -nE 's/^arg=(file:.*frame\.html)$/\1/p' "$LOG")
   [ "$RC" = 0 ] && [ -n "$page" ] && pass "${label}: 폭 500 미만은 임시 페이지를 연다" || fail "${label} = ${RC} $(cat "$T/cap.out") $(tail -n 1 "$LOG")"
   grep -qxF "<iframe src=\"${src}\" width=\"390\" height=\"844\"></iframe>" "$T/frame.copy" 2>/dev/null \
@@ -266,8 +269,13 @@ narrow "url 390" 'https://example.com/a/b?x=1&amp;y=%ED%95%9C#top' url "$addr" -
 if grep -q '^arg=--proxy' "$LOG"; then fail "url 390: 프록시 플래그가 있다"; else pass "url 390: 프록시 플래그가 없다"; fi
 narrow "ref 390" "$(file_url "$T/site/screen.html")" ref "$T/site/screen.html" --out "$T/out" --size 390x844
 grep -qxF 'arg=--proxy-server=127.0.0.1:9' "$LOG" && pass "ref 390: 닫힌 프록시를 유지한다" || fail "ref 390: 닫힌 프록시가 없다"
+narrow "app 390" 'http://127.0.0.1:PORT/index.html' app --root "$T/site" --out "$T/out" --size 390x844
+grep -qxF 'arg=--proxy-server=127.0.0.1:9' "$LOG" && pass "app 390: 닫힌 프록시를 유지한다" || fail "app 390: 닫힌 프록시가 없다"
 cap ok ref "$T/site/screen.html" --out "$T/out" --size 500x844
 grep -qxF "arg=$(file_url "$T/site/screen.html")" "$LOG" && pass "ref 500: 화면 파일을 바로 연다" || fail "ref 500 URL = $(tail -n 1 "$LOG")"
+cap ok app --root "$T/site" --out "$T/out" --size 500x844
+port=$(sed -nE 's/^서버 127\.0\.0\.1:([0-9]+)$/\1/p' "$T/cap.out")
+grep -qxF "arg=http://127.0.0.1:${port}/index.html" "$LOG" && pass "app 500: index.html 을 바로 연다" || fail "app 500 URL = $(tail -n 1 "$LOG")"
 
 # --- no index -----------------------------------------------------------------
 mkdir -p "$T/empty"
@@ -354,13 +362,16 @@ real_screen "$T/real/with.html" with
 real_screen "$T/real/without.html" without
 rc=0; bash "$CHECK" scan "$T/real/with.html" --tokens "$TOKENS" > "$T/real/scan.out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && pass "실제 렌더 화면은 visual-check.sh scan --tokens 에서 발견 0" || fail "실제 렌더 화면 scan --tokens = ${rc}: $(grep -vE '^# ' "$T/real/scan.out" | head -n 3)"
-# real_pixel <screen> <png name> — capture with the real browser and set PX to
-# the pixel at (200,150) of a 400x300 viewport (or of the third argument's
-# size), or to the failure; the suite ends with exit 2 when the helper finds no
-# Chrome.
+# real_pixel <screen> <png name> [size] — capture with the real browser and set
+# PX to the pixel at (200,150) of a 400x300 viewport (or of the given size), or
+# to the failure; a directory in place of the screen is captured with `app`. The
+# suite ends with exit 2 when the helper finds no Chrome.
 real_pixel() {
-  local rc=0
-  bash "$CAPTURE" ref "$1" --out "$T/real-out" --size "${3:-400x300}" --timeout 60 > "$T/real/cap.out" 2>&1 || rc=$?
+  local rc=0 sub=ref
+  local -a target
+  target=("$1")
+  if [ -d "$1" ]; then sub=app; target=(--root "$1"); fi
+  bash "$CAPTURE" "$sub" "${target[@]}" --out "$T/real-out" --size "${3:-400x300}" --timeout 60 > "$T/real/cap.out" 2>&1 || rc=$?
   if grep -qxF '비교 안 함 — Chrome 없음' "$T/real/cap.out"; then
     echo "test-visual-capture: 실제 Chrome 이 없다 — real render 사례는 건너뛰지 않는다" >&2
     exit 2
@@ -369,7 +380,7 @@ real_pixel() {
     PX="캡처 실패 ${rc}: $(cat "$T/real/cap.out")"
     return 0
   fi
-  mv "$T/real-out/ref.png" "$T/real-out/$2"
+  mv "$T/real-out/$sub.png" "$T/real-out/$2"
   PX=$(python3 -I "$T/pixel.py" "$T/real-out/$2" 200 150 2>&1 || true)
 }
 real_pixel "$T/real/with.html" with.png
@@ -379,6 +390,10 @@ real_pixel "$T/real/without.html" without.png
 printf '%s\n' '<!doctype html><style>@media (width: 390px) { body { background: #00ff00; } }</style><body></body>' > "$T/real/narrow.html"
 real_pixel "$T/real/narrow.html" narrow.png 390x300
 [ "$PX" = '#00ff00' ] && pass "real render: 폭 390 은 390 으로 배치된다" || fail "real render: 폭 390 화면 화소 = ${PX} (기대 #00ff00)"
+mkdir -p "$T/real/app"
+cp "$T/real/narrow.html" "$T/real/app/index.html"
+real_pixel "$T/real/app" narrow-app.png 390x300
+[ "$PX" = '#00ff00' ] && pass "real render: app 도 폭 390 은 390 으로 배치된다" || fail "real render: app 폭 390 화면 화소 = ${PX} (기대 #00ff00)"
 
 echo
 echo "passed=${passed} failures=${failures}"
