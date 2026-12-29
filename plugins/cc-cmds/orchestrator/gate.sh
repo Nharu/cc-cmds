@@ -50894,7 +50894,9 @@ EOF
       # that is not `park` follows it, and only the reader of the words knows
       # whether they direct a stop, so the gate names the row and writes none. A
       # segment already `park` goes back through `재개 승인` instead, and a landed
-      # one has nothing to go on with.
+      # one has nothing to go on with. The row also takes up every earlier answer
+      # to a halt record of the segment and leaves an earlier refused act approval
+      # out of the count, so the line says to carry those out first.
       if [ "${GATE_JUDGMENT_DECISION:-}" = "자유 입력 소비" ]; then
         local jnext=""
         case "$(gate_segment_field "$seg" '상태')" in
@@ -50905,7 +50907,7 @@ EOF
         if [ "$jnext" = "실행중" ] && gate_segment_merge_adopted "$seg" && gate_segment_post_merge "$seg"; then
           jnext=사후리뷰
         fi
-        [ -z "$jnext" ] || log "이 자유 입력 답이 지금이나 나중의 정지를 지시하지 않으면, 이어서 세그먼트 ${seg} 에 「상태=${jnext}」 행을 씁니다(워크트리와 계획 행의 선행을 함께) — 그 행이 없으면 이후의 park 를 사람이 멈춘 것으로 읽습니다"
+        [ -z "$jnext" ] || log "이 자유 입력 답이 지금이나 나중의 정지를 지시하지 않으면, 이어서 세그먼트 ${seg} 에 「상태=${jnext}」 행을 씁니다(워크트리와 계획 행의 선행을 함께) — 그 행이 없으면 이후의 park 를 사람이 멈춘 것으로 읽습니다. 이 세그먼트에 아직 이행하지 않은 중단 답(answered_halts)이나 거부된 행위 승인이 있으면 그것을 먼저 이행하고, 그 이행으로 park 되면 이 행을 쓰지 않습니다"
       fi
       ;;
     blocked)

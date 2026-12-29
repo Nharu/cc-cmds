@@ -44515,6 +44515,27 @@ ppk_row P park 없음; ppk_row G park; ppk_cone G
 check "34q: 재개한 뒤 선행만으로 멈춘 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
 ppk_row P 실행중 없음; ppk_go G
 check "34q: 그 세그먼트는 선행이 풀리면 재개 승인 없이 실행중이 된다" "$PPK_R" "0/1"
+# The act that spends free text names the row to go on with, in the state the
+# segment is in, and names none for a segment already parked.
+ppk_hint() {  # ppk_hint <세그먼트> <상태> — spend a free-text answer by a real act; leaves PPK_R=<종료 코드>/<안내한 상태>
+  ppk_row "$1" "$2"
+  ppk_ask "J-ppkhint$1" "$1"; ppk_ans "J-ppkhint$1" 승인 '자유 입력'
+  hwg act --manifest "$CAP_NM" --kind judgment --target infra --segment "$1" --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(hw_H)" --rationale "픽스처 — 자유 입력 답의 소비" \
+      -- 등급=2 '판단 부류=사람-결정' "기준=픽스처 물음 $1" '근거=답에 따라 한 일' "답한 승인=J-ppkhint$1"
+  case "$hw_raw" in
+    *"세그먼트 $1 에 「상태="*) PPK_R=${hw_raw#*"세그먼트 $1 에 「상태="}; PPK_R="$rc/${PPK_R%%」*}" ;;
+    *) PPK_R="$rc/없음" ;;
+  esac
+}
+ppk_hint Y 리뷰중
+check "34q: 리뷰 중인 세그먼트의 자유 입력 소비는 리뷰중 행을 안내한다" "$PPK_R" "0/리뷰중"
+case "$hw_raw" in
+  *'중단 답(answered_halts)이나 거부된 행위 승인이 있으면 그것을 먼저 이행하고'*) ok "34q: 그 안내는 이행하지 않은 다른 답을 먼저 이행하라고 한다" ;;
+  *) bad "34q: 그 안내는 이행하지 않은 다른 답을 먼저 이행하라고 한다" "$hw_raw" ;;
+esac
+ppk_hint Z park
+check "34q: park 된 세그먼트의 자유 입력 소비는 이어 쓸 행을 안내하지 않는다" "$PPK_R" "0/없음"
 
 # --- 34qp. park 귀결 — 사람이 고른 park 가 질문이 이름 댄 종료 절을 정산한다 ---
 # --- section: 34qp | group: cone | covers: act, snapshot, shift-halt, halt-answer, park-consequence, gate_halt_answer_consumer, gate_halt_answer_is_park | anchors: 34qp: 귀결 절을 단 도달 거부 기록이 park 귀결 절 줄을 싣는다, 34qp: 사람의 세그먼트 park 답이 귀결 절=C1,C2 를 싣는다, 34qp: park 귀결 을 인용한 C1 의 불가능 정산이 선다, 34qp: park-consequence 행이 park 라벨=세그먼트 park 를 싣는다, 34qp: 귀결 절을 담으면 상한을 넘는 답은 귀결 절 없이 쓰인다 ---
