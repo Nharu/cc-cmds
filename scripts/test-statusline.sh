@@ -3649,17 +3649,17 @@ check "OB9 성장 — 180초를 넘으면 성장+3600" "$(nx_fact next $((NX_G +
 check "OB9 성장 — 3600초를 넘으면 후보가 없다" "$(nx_fact next $((NX_G + 3600)))" 9999999999
 mkdir -p "$FX_RUN_DIR/apply" "$FX_RUN_DIR/clause-exec"
 for f in S1.launch apply/S1.launch clause-exec/C1.launch S1.pid.settling.77; do
-  : > "$FX_RUN_DIR/$f"; nx_stamp $((NX_NOW - 10)) "$FX_RUN_DIR/$f"
-  check "OB9 $f — 그 시각+60" "$(nx_fact next)" "$((NX_NOW + 50))"
-  check "OB9 $f — 60초째에는 아직 그 순간이다" "$(nx_fact next $((NX_NOW + 50)))" "$((NX_NOW + 50))"
-  check "OB9 $f — 지나면 다음 후보로 넘어간다" "$(nx_fact next $((NX_NOW + 51)))" "$((NX_G + 180))"
+  : > "$FX_RUN_DIR/$f"; nx_stamp $((NX_NOW - 10)) "$FX_RUN_DIR/$f"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  check "OB9 $f — 그 시각+60" "$(nx_fact next)" "$((NX_NOW + 50))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  check "OB9 $f — 60초째에는 아직 그 순간이다" "$(nx_fact next $((NX_NOW + 50)))" "$((NX_NOW + 50))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  check "OB9 $f — 지나면 다음 후보로 넘어간다" "$(nx_fact next $((NX_NOW + 51)))" "$((NX_G + 180))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
   rm -f "$FX_RUN_DIR/$f"
 done
-printf '%s\nx\nrefreshed=%s\nci=-\nreset=S1:%s,S2:%s\ndefer=\nresume=\n' "$$" "$NX_NOW" $((NX_NOW + 20)) $((NX_NOW - 40)) > "$FX_RUN_DIR/relay.live"
-check "OB9 한도 재설정 — 가장 이른 시각+유예" "$(nx_fact next)" "$((NX_NOW + 20))"
-check "OB9 한도 재설정 — 하나가 지나면 다음 것" "$(nx_fact next $((NX_NOW + 20)))" "$((NX_NOW + 80))"
-printf '%s\nx\nrefreshed=%s\nci=-\nreset=-\ndefer=\nresume=%s\n' "$$" "$NX_NOW" $((NX_NOW + 30)) > "$FX_RUN_DIR/relay.live"
-check "OB9 릴레이가 적은 재개 시각" "$(nx_fact next)" "$((NX_NOW + 30))"
+printf '%s\nx\nrefreshed=%s\nci=-\nreset=S1:%s,S2:%s\ndefer=\nresume=\n' "$$" "$NX_NOW" $((NX_NOW + 20)) $((NX_NOW - 40)) > "$FX_RUN_DIR/relay.live"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+check "OB9 한도 재설정 — 가장 이른 시각+유예" "$(nx_fact next)" "$((NX_NOW + 20))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+check "OB9 한도 재설정 — 하나가 지나면 다음 것" "$(nx_fact next $((NX_NOW + 20)))" "$((NX_NOW + 80))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+printf '%s\nx\nrefreshed=%s\nci=-\nreset=-\ndefer=\nresume=%s\n' "$$" "$NX_NOW" $((NX_NOW + 30)) > "$FX_RUN_DIR/relay.live"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+check "OB9 릴레이가 적은 재개 시각" "$(nx_fact next)" "$((NX_NOW + 30))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
 rm -f "$FX_RUN_DIR/relay.live"
 fx_row '계정 이전' "기록=픽스처" "결과=대기" "재개 시각=$(nx_iso $((NX_NOW + 70)))"
 check "OB9 계정 이전 — 원장의 재개 시각" "$(nx_fact next)" "$((NX_NOW + 70))"
