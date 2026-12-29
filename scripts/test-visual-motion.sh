@@ -108,7 +108,7 @@ cat > "$WORK/dc.src" <<'EOF'
 <style>
 body { margin: 0; background: var(--color-bg); }
 .btn { width: 60px; height: 44px; }
-.panel { height: 50px; opacity: 0; transform: translateY(8px); transition: opacity var(--duration-enter) var(--easing-enter), transform var(--duration-enter) var(--easing-enter); }
+.panel { height: 50px; background: var(--color-accent); opacity: 0; transform: translateY(8px); transition: opacity var(--duration-enter) var(--easing-enter), transform var(--duration-enter) var(--easing-enter); }
 .root[data-state="open"] .panel { opacity: 1; transform: none; }
 .dest { position: fixed; inset: 0; visibility: hidden; transform: translateX(100%); transition: transform var(--duration-page) var(--easing-enter); }
 .root[data-page="detail"] .dest { visibility: visible; transform: none; }
@@ -490,7 +490,9 @@ fake() {
 }
 verdicts() { awk -F'\t' '$1 == "대조" { printf "%s=%s ", $3, $4 }' "$WORK/out.txt"; }
 said() { # <label> <id> <verdict> <phrase of the reason>
-  if awk -F'\t' -v i="$2" -v v="$3" '$1 == "대조" && $3 == i && $4 == v' "$WORK/out.txt" | grep -qF -- "$4"; then pass "$1"; else fail "$1 = ${rc} $(grep '^대조' "$WORK/out.txt" || true) $(cat "$WORK/err.txt")"; fi
+  local line
+  line=$(awk -F'\t' -v i="$2" -v v="$3" '$1 == "대조" && $3 == i && $4 == v' "$WORK/out.txt")
+  if [[ "$line" == *"$4"* ]]; then pass "$1"; else fail "$1 = ${rc} $(grep '^대조' "$WORK/out.txt" || true) $(cat "$WORK/err.txt")"; fi
 }
 printf 'runtime\n' > "$WORK/runtime.js"
 plan "$WORK/ok.json"
