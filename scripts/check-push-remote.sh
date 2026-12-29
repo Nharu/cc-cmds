@@ -76,7 +76,8 @@
 #   - the remote passed and the macOS part ended without a result: there is no
 #     stamp, and in an unattended run `check-push.sh mac-cut` puts that end into
 #     the cause record after the remote's pass
-#   - the remote did not finish: the macOS part is stopped and 75 runs all here
+#   - the remote did not finish: the macOS part is stopped, a failure it already
+#     named is recorded, and 75 runs all here
 # INT, TERM and HUP first record a failure the macOS part already named, or,
 # after a pass there, that it was cut, and then stop both parts.
 #
@@ -221,15 +222,17 @@ cpr_mac_failed() {
 }
 
 # Records, once, what the macOS part ended with: the failure it named, or, after
-# a pass there in an unattended run, that it came to no result.
+# a pass there in an unattended run, that it came to no result. The verb ignores
+# the signals: one sent to the whole process group would end it before it wrote,
+# and this shell takes that signal once the verb is done.
 cpr_mac_note() {
   [ -z "$CPR_NOTED" ] || return 0
   if [ -n "$(cpr_mac_failed)" ]; then
     CPR_NOTED=1
-    (cpr_mac_verb mac-failed)
+    (trap '' INT TERM HUP; cpr_mac_verb mac-failed)
   elif [ -n "$CPR_PASSED" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
     CPR_NOTED=1
-    (cpr_mac_verb mac-cut)
+    (trap '' INT TERM HUP; cpr_mac_verb mac-cut)
   fi
 }
 
@@ -433,6 +436,9 @@ cpr_run_parts() {
   case "$rc" in
     ''|*[!0-9]*)
       cpr_mac_stop
+      # The run here may pass what the macOS part just failed on, and has to
+      # know that it did.
+      cpr_mac_note
       cpr_clean "$ssh_bin" "$host" "$q" "$id" "$vdir" "${so[@]}"
       cpr_say "실행이 끝까지 가지 못했다 · 여기서 돈다"
       return "$CPR_UNAVAILABLE" ;;
@@ -496,13 +502,17 @@ cpr_run_parts() {
     else
       got=""
     fi
-    CPR_PASSED=""
     if [ -n "$got" ]; then
+      CPR_PASSED=""
       [ -z "$settle" ] || rm -f "$gdir/$CPR_RESUME_DIR/$head"
     else
       rm -f "$tmp"
       cpr_mac_stop
+      # A part that was only cut here needs no record: the run here is the next
+      # attempt. A signal until then still records it.
+      [ -z "$(cpr_mac_failed)" ] || cpr_mac_note
       cpr_clean "$ssh_bin" "$host" "$q" "$id" "$vdir" "${so[@]}"
+      CPR_PASSED=""
       cpr_say "통과했으나 도장을 가져오지 못했다 · 여기서 돈다"
       return "$CPR_UNAVAILABLE"
     fi
@@ -627,6 +637,7 @@ case "${1:-}" in
         put 로컬 "$s" mt 없음; exit 1 ;;
       other) c=0000000000000000000000000000000000000000; put 로컬 "" mt 없음 ;;
       otherfail) c=0000000000000000000000000000000000000000; put 로컬 "$s" mt 없음; exit 1 ;;
+      termcut) exit 5 ;;
       noname) put 로컬 "" "" ""; exit 1 ;;
       notree) put 로컬 "" "" "" ;;
       empty) ;;
@@ -640,6 +651,7 @@ case "${1:-}" in
     esac
     exit 0 ;;
   mac-failed|mac-cut)
+    [ "${MAC_MODE:-}" != termcut ] || kill -TERM "$$" "$PPID"
     printf '%s %s 원인=%s 재개=%s\n' "$1" "$(sed -n 's/^실패절=//p' "$CC_CHECK_PUSH_MAC_RESULT")" \
       "$(cat "$g/cc-cmds-check-push-cause/$c" 2>/dev/null | tr '\n\t' '| ')" "$(cat "$g/cc-cmds-check-push-resume/$c" 2>/dev/null | tr '\n' '|')" >> "$MAC_T/mac.log"
     exit 1 ;;
@@ -878,7 +890,15 @@ EOF
   (cd "$W" && : > fail.txt); commit both-fail
   out=$(mrun fail CC_PIPELINE_RUN_ID=m2); rc=$?
   check "두 몫이 모두 실패하면 이 호스트 몫의 실패도 적는다" "$rc $(has_stamp) $(maclog)" "1 없음 mac 84|mac-failed 84 원인=원격 m2|정리 m2| 재개=시도||"
-  (cd "$W" && sgit rm -q fail.txt wait.txt waitfor.txt); commit mac-odd
+  (cd "$W" && sgit rm -q fail.txt && : > nostamp.txt); commit mac-fails-nostamp
+  out=$(mrun fail CC_PIPELINE_RUN_ID=m2); rc=$?
+  check "이 호스트 몫이 실패했고 도장을 못 가져오면 그 실패를 적고 75" "$rc $(maclog)" "75 mac 84|mac-failed 84 원인=원격 m2|정리 m2| 재개=|"
+  (cd "$W" && sgit rm -q nostamp.txt && : > drop.txt); commit mac-fails-drop
+  out=$(mrun fail CC_PIPELINE_RUN_ID=m2); rc=$?
+  check "이 호스트 몫이 실패했고 원격이 끊기면 그 실패를 적고 75" "$rc $(maclog)" "75 mac 84|mac-failed 84 원인= 재개=|"
+  (cd "$W" && sgit rm -q drop.txt wait.txt waitfor.txt); commit mac-odd
+  out=$(mrun termcut CC_PIPELINE_RUN_ID=m2); rc=$?
+  check "끊긴 몫을 적는 동안 모두에게 온 TERM: 한 번 적고 143" "$rc $(maclog)" "143 mac 84|mac-cut  원인=원격 m2|정리 m2| 재개=|"
   hh=$(cd "$W" && git rev-parse HEAD)
   lc="$W/.git/cc-cmds-check-push-cause/$hh"; lr="$W/.git/cc-cmds-check-push-resume/$hh"
   for f in noname:1 notree:1 empty:1 other:1 otherfail:1 unfinished:5 nobase:4; do

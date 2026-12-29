@@ -86,9 +86,9 @@
 # scripts/check-push-remote.sh sends it the other sections and hands the named
 # ones of `make print-darwin-gate-sections` to four verbs here, beside the
 # remote run, with the commit it sent: the head may move while the parts run,
-# so none of them reads it again. mac leaves them to the pull request's CI when, on the merge into a
-# fresh base, all of this holds: the merge does not conflict,
-# notify-macos-required is a required check, scripts/ci-paths.sh matches the
+# so none of them reads it again. mac leaves them to the pull request's CI
+# when, on the merge into a fresh base, all of this holds: the merge does not
+# conflict, notify-macos-required is a required check, scripts/ci-paths.sh matches the
 # change to the notify-macos rows and the tested tree's list holds every one of
 # them. gate-required and scripts/gate-select.sh are not asked, because that
 # workflow runs its sections whatever the gate workflow picks. Whatever is not
