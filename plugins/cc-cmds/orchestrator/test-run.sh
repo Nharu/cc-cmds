@@ -7768,6 +7768,8 @@ check "재합류한 HEAD 의 둘째 목록에 진행 중 줄이 늘었으면 머
   "$(rj27 old "$RJ27_P" "${RJ27_P}W1\tc2\tpending\n")" "3/0/2"
 check "재합류한 HEAD 의 두 목록이 같아도 진행 중 줄이 있으면 3 이다" \
   "$(rj27 old "${RJ27_P}W1\tc2\tpending\n" "${RJ27_P}W1\tc2\tpending\n")" "3/0/2"
+check "재합류한 HEAD 의 두 목록이 같고 취소된 줄이 있으면 다시 읽지 않고 행위 park 로 2 다" \
+  "$(rj27 old "${RJ27_P}W1\tc2\tcancel\n" "${RJ27_P}W1\tc2\tcancel\n")" "2/0/2"
 check "재합류한 HEAD 의 두 목록이 같고 모두 통과면 머지한다" "$(rj27 old "$RJ27_P" "$RJ27_P")" "0/1/2"
 check "재합류한 HEAD 의 목록이 비었으면 3 이다" "$(rj27 old '' '')" "3/0/1"
 check "HEAD 가 리뷰한 그대로면 목록을 더 읽지 않고 머지한다" "$(rj27 "$RJ27_HEAD" '' '')" "0/1/0"

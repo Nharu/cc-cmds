@@ -5506,6 +5506,9 @@ check "37: 워크플로 하나가 끝내 나타나지 않으면 그 이름을 �
 r37_repo nochk; printf '없음\n없음\nW1\n' > "$R37/nochk/checks"
 check "37: 앞 HEAD 에 검사가 없었으면 새 HEAD 의 검사 하나로 등록이 끝난다" \
   "$(r37_loop nochk '이동 실제')|$(cat "$R37/nochk/checked")" "0/0/쥠|3"
+r37_repo ext; printf -- '-,W1\nW1\n' > "$R37/ext/checks"
+check "37: 워크플로 밖의 검사는 늦게 붙을 수 있어 기다리지 않는다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop ext '이동 실제')|$(cat "$R37/ext/checked")" "0/0/쥠|2"
 r37_repo unread; printf '실패\n' > "$R37/unread/checks"
 check "37: push 전 검사 목록을 읽지 못하면 push 하지 않고 예산만큼 다시 본 뒤 park 없이 4 다" \
   "$(r37_loop unread '이동 실제')|$(r37_has unread)|$(r37_n unread parks '')" "4/2/줄 밖|안합침|0"

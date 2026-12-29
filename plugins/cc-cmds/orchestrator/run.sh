@@ -13185,14 +13185,19 @@ merge_checks_steady() {
   # merge_checks_steady <slug> <pr> <required-only 0|1> — 0 when two reads of
   # the check list a poll interval apart are the same, and every check on it
   # passed. A check registers when the jobs it needs are done, so a list whose
-  # every row passed can still be short of rows.
+  # every row passed can still be short of rows. 2 when the list is steady and a
+  # check on it was cancelled: `gh pr checks` does not count that as a failure,
+  # and no further read would clear it. 1 for anything else.
   local a b q='.[] | [.workflow, .name, .bucket] | @tsv'
   a=$(pr_checks_list "$1" "$2" "$3" "$q") || return 1
   [ -n "$a" ] || return 1
   sleep "$(checks_poll_sec)"
   b=$(pr_checks_list "$1" "$2" "$3" "$q") || return 1
   [ "$a" = "$b" ] || return 1
-  ! printf '%s\n' "$b" | awk -F'\t' '$NF == "pending" || $NF == "fail" || $NF == "cancel" { f = 1 } END { exit !f }'
+  printf '%s\n' "$b" | awk -F'\t' '
+    $NF == "pending" || $NF == "fail" { f = 1 }
+    $NF == "cancel" { c = 1 }
+    END { if (f) exit 1; if (c) exit 2; exit 0 }'
 }
 
 merge_gate() {
@@ -13264,14 +13269,19 @@ merge_gate() {
   # A REJOINED HEAD WAS PUSHED MINUTES AGO, so its check list may still be
   # growing, and the pass just read may cover only what had registered by then.
   # A HEAD the review read had its checks through the whole review.
-  local mfw rv_head wt_head
+  local mfw rv_head wt_head steady=0
   mfw=$(wt_path "$seg") || mfw=$(alias_root "$al")
   rv_head=$(review_head_of "$seg")
   wt_head=$( cd "$mfw" 2>/dev/null && git rev-parse HEAD 2>/dev/null ) || wt_head=""
-  if [ -n "$wt_head" ] && [ -n "$rv_head" ] && [ "$wt_head" != "$rv_head" ] \
-     && ! merge_checks_steady "$slug" "$pr" "$req_only"; then
-    merge_unknown_retry "$seg" "검사 목록이 아직 바뀌고 있다" || return $?
+  if [ -n "$wt_head" ] && [ -n "$rv_head" ] && [ "$wt_head" != "$rv_head" ]; then
+    merge_checks_steady "$slug" "$pr" "$req_only" || steady=$?
   fi
+  case "$steady" in
+    0) ;;
+    2) park "$seg" act 막힘 "게이트 park" "재합류한 HEAD 에 취소된 체크가 있다" "gh -R $slug pr checks $pr"
+       return 2 ;;
+    *) merge_unknown_retry "$seg" "검사 목록이 아직 바뀌고 있다" || return $? ;;
+  esac
 
   # THE LAST READ OF `다음` BEFORE THE MERGE. The loop above branched on it, and
   # the merge rule reads the same facts; reading it again here keeps a merge from
@@ -16963,10 +16973,10 @@ driver_pr_head() {
 
 driver_check_workflows() {
   # driver_check_workflows <slug> <pr> — the workflows that have a check on the
-  # pull request's head, one a line; a check outside a workflow stands under its
-  # own name. 1 when the list could not be read.
+  # pull request's head, one a line, and one `-` for the checks outside a
+  # workflow. 1 when the list could not be read.
   local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS"
-  pr_checks_list "$1" "$2" 0 '.[] | if (.workflow // "") == "" then .name else .workflow end'
+  pr_checks_list "$1" "$2" 0 '.[] | if (.workflow // "") == "" then "-" else .workflow end'
 }
 
 DRIVER_WAIT_MISSING=""
@@ -16978,7 +16988,9 @@ driver_wait_pushed_head() {
   # DRIVER_WAIT_MISSING. Without this the previous head's checks would be read as
   # the new one's, and a head some workflow has not reached yet as a passed one.
   # Workflows and not check names: a job that needs another registers only when
-  # that one is done. A passed deadline is 0: the loop's next lap ends on it.
+  # that one is done. The `-` of a check outside a workflow is not waited for: a
+  # service may post it only once the jobs it reports on are over. A passed
+  # deadline is 0: the loop's next lap ends on it.
   local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph names
   start=$(date -u +%s)
   while :; do
@@ -16988,7 +17000,7 @@ driver_wait_pushed_head() {
     if [ -n "$ph" ] && [ "${ph#* }" = "$3" ]; then
       names=$(driver_check_workflows "$1" "${ph%% *}") || names=""
     fi
-    DRIVER_WAIT_MISSING=$(printf '%s\n' "$4" | grep -vxF -e "$names" | grep . || true)
+    DRIVER_WAIT_MISSING=$(printf '%s\n' "$4" | grep -vxF -e "$names" -e - | grep . || true)
     if [ -n "$names" ] && [ -z "$DRIVER_WAIT_MISSING" ]; then return 0; fi
     [ $(( $(date -u +%s) - start )) -lt "$MERGE_TURN_REGISTER_SECS" ] || return 1
     sleep "$(checks_poll_sec)"

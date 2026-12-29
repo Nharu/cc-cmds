@@ -69800,9 +69800,9 @@ gate_verb_act() {
     gate_record_row "$kind" "$segment" "$alias" "$@" || return $?
   fi
 
-  # THE MERGE TURNS THIS RUN HOLDS ARE SETTLED AHEAD OF EVERY ACT, and right
-  # behind a bookkeeping row that may have moved a segment on, so a segment that
-  # no longer merges does not keep the line waiting.
+  # THE MERGE TURNS THIS RUN HOLDS AND ITS PLACES IN LINE ARE SETTLED AHEAD OF
+  # EVERY ACT, and right behind a bookkeeping row that may have moved a segment
+  # on, so a segment that no longer merges does not keep the line waiting.
   gate_merge_turn_settle
 
   # THE MERGE GUARD IS THE LAST CHECK THAT CAN REFUSE. It takes the turn and
