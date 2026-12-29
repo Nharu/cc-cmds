@@ -5402,7 +5402,8 @@ PY
   # are here rather than in the first section that calls them so that each of
   # the three cuts alone stands.
   hwg() {
-    # hwg <argv…> — the gate in process on the cap run, leaving `rc` and `msg`.
+    # hwg <argv…> — the gate in process on the cap run, leaving `rc`, `msg` and
+    # `hw_raw`, the output with the `[run] ` lines `msg` drops.
     # `HW_AR` is the auto-resolve switch for this one call (off by default, as
     # the suite runs), and `HW_SID` the session id a `close` reads its
     # transcript under.
@@ -5410,6 +5411,7 @@ PY
     out=$(cd "$WT" && XDG_STATE_HOME="$STATE_CONE" CLAUDE_CONFIG_DIR="$NCFG" \
           CLAUDE_CODE_SESSION_ID="${HW_SID:-}" CC_CMDS_AUTOPILOT_AUTO_RESOLVE="${HW_AR:-0}" \
           gate_inproc "$@" 2>&1); rc=$?
+    hw_raw=$out
     msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   }
   hw_snap() {  # hw_snap [argv…] — the cap run's snapshot, read the way `hwg` acts
@@ -32545,6 +32547,10 @@ hw_cite S3 "31ax — 첫 물음 (스위치 켬)" "$hw_q1"
 check "31ax: 답을 인용한 판단은 근거가 달라도 그 답을 소비한다" "$rc" "0"
 check "31ax: 자유 입력 답의 소비 행은 자유 입력 소비를 싣는다" \
   "$(row_field "$(cap_rows '자율 승인' | grep -F "| 해소 승인=$hw_q1 |" | tail -1)" '결정')" "자유 입력 소비"
+case "$hw_raw" in
+  *'세그먼트 S3 에 「상태=실행중」 행을 씁니다'*) ok "31ax: 자유 입력 답의 소비는 이어서 쓸 진행 행을 이름 댄다" ;;
+  *) bad "31ax: 자유 입력 답의 소비는 이어서 쓸 진행 행을 이름 댄다" "$hw_raw" ;;
+esac
 check "31ax: 인용한 소비는 승인 행을 새로 쓰지 않는다" "$(cap_rows '승인' | grep -c '| 승인 id=J-' || true)" "$hw_n_ap"
 hw_cite S3 "31ax — 첫 물음 (스위치 켬)" "$hw_q1"
 check "31ax: 소비된 답의 재인용은 거부된다" "$rc" "3"
@@ -44397,7 +44403,7 @@ ppk_go() {  # ppk_go <세그먼트> [필드…] — back to 실행중; leaves PP
   PPK_R="$rc/$(($(ppk_n segment) - n))"
 }
 ppk_row P 실행중 없음; ppk_row P park 없음
-for ppk_s in A B C D E F G H K N R U V W; do ppk_row "$ppk_s" 실행중; done
+for ppk_s in A B C D E F G H K N R U V W X; do ppk_row "$ppk_s" 실행중; done
 # A — the cone row stands first, and the refusal comes after it.
 ppk_cone A
 check "34q: 답이 없는 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
@@ -44438,9 +44444,16 @@ hw_row '중단 답' 세그먼트=W "중단 기록=$CAP_DIR/halt/W#1.md" 스킬=i
 ppk_row W park
 # V — parked for a visual approval the person then gave.
 ppk_row V park; ppk_ask J-ppkv1 V 시각-승인; ppk_ans J-ppkv1 승인; ppk_spend J-ppkv1 V 채택
+# X — free text spent, the row that says the segment went on, then the
+# predecessor's park.
+ppk_ask J-ppkx1 X; ppk_ans J-ppkx1 승인 '자유 입력'; ppk_spend J-ppkx1 X '자유 입력 소비'
+ppk_go X
+check "34q: 자유 입력 답을 소비한 뒤의 진행 행은 재개 승인 없이 선다" "$PPK_R" "0/1"
+ppk_row X park; ppk_cone X
+check "34q: 진행 행이 뒤따른 자유 입력 답은 미완 선행 원뿔을 막지 않는다" "$PPK_R" "0/1"
 check "34q: 스냅숏의 사람 park 가 사람의 답이 멈춘 세그먼트만 true 로 낸다" \
   "$(hw_snap | jq -r '[.segments[] | .id + "=" + (.["사람 park"] | tostring)] | sort | join(",")')" \
-  "A=true,B=true,C=true,D=true,E=false,F=false,G=true,H=true,K=true,N=false,P=false,R=true,U=true,V=false,W=true"
+  "A=true,B=true,C=true,D=true,E=false,F=false,G=true,H=true,K=true,N=false,P=false,R=true,U=true,V=false,W=true,X=false"
 ppk_row P 실행중 없음
 ppk_go A
 check "34q: 원뿔이 먼저 섰어도 사람이 거부한 세그먼트는 선행이 풀려 실행중이 되지 않는다" "$PPK_R" "3/0"
@@ -44468,6 +44481,9 @@ ppk_go F
 check "34q: 다시 진행하기 전의 거부는 실행중 복귀를 막지 않는다" "$PPK_R" "0/1"
 ppk_go V
 check "34q: 채택된 시각-승인 뒤의 실행중 행은 선다" "$PPK_R" "0/1"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+ppk_go X
+check "34q: 자유 입력 답을 이행하고 진행한 세그먼트는 선행이 풀리면 실행중이 된다" "$PPK_R" "0/1"
 [ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
 # The direction to resume: refused for each condition alone, then taken.
 ppk_go G '재개 승인='

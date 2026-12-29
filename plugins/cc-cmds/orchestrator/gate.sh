@@ -50889,6 +50889,24 @@ EOF
       # here was opened by a person's answer — auto-resolution refuses a question
       # without a class, so it never sends one here.
       log "판단 등급 $jgrade 기록 — 부류 ${jcls:-없음}"
+      # A FREE-TEXT ANSWER THE SEGMENT GOES ON FROM NEEDS A ROW THAT SAYS SO.
+      # `gate_segment_person_park_line` counts a spent one until a `segment` row
+      # that is not `park` follows it, and only the reader of the words knows
+      # whether they direct a stop, so the gate names the row and writes none. A
+      # segment already `park` goes back through `재개 승인` instead, and a landed
+      # one has nothing to go on with.
+      if [ "${GATE_JUDGMENT_DECISION:-}" = "자유 입력 소비" ]; then
+        local jnext=""
+        case "$(gate_segment_field "$seg" '상태')" in
+          계획됨|실행중) jnext=실행중 ;;
+          리뷰중) jnext=리뷰중 ;;
+          사후리뷰) jnext=사후리뷰 ;;
+        esac
+        if [ "$jnext" = "실행중" ] && gate_segment_merge_adopted "$seg" && gate_segment_post_merge "$seg"; then
+          jnext=사후리뷰
+        fi
+        [ -z "$jnext" ] || log "이 자유 입력 답이 지금이나 나중의 정지를 지시하지 않으면, 이어서 세그먼트 ${seg} 에 「상태=${jnext}」 행을 씁니다(워크트리와 계획 행의 선행을 함께) — 그 행이 없으면 이후의 park 를 사람이 멈춘 것으로 읽습니다"
+      fi
       ;;
     blocked)
       # THE ROUTER MAY RESOLVE A RUN-SCOPE BLOCK, AND MAY NOT CREATE ONE. Blocks
@@ -53806,7 +53824,9 @@ gate_segment_person_park_line() {
   #   1. a refusal or a free-text answer an `자율 승인` row of the segment spends
   #      (`결정=거절 소비`, `결정=자유 입력 소비`) inside the stretch. The router
   #      spends a refusal only once the `park` row stands, so the spending row
-  #      comes after it and the stretch is not cut there;
+  #      comes after it and the stretch is not cut there. After spending a
+  #      free-text answer that directs no stop, the router writes a `segment` row
+  #      in a working state, so the stretch starts after that answer;
   #   2. a `사람-결정` or `시각-승인` answer no `자율 승인` row names in `해소 승인`,
   #      wherever it stands: a `거부` or `무효`, which holds the segment until it
   #      is spent, or a free-text one. The run can end between the park and the

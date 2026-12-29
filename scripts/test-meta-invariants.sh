@@ -2138,6 +2138,11 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
 done
 check "교대 사본에 운반 행위의 대조 거절 문장이 한 번 실린다" \
   "$(mo_count "$(unfenced "$RS_SKILL")" '**A carry act (`--carry-answer`) refused this way is not the carry table'"'"'s `3` either**: write the same two rows, and do not carry that answer again in this run.')" "1"
+# A free-text answer the segment goes on from is told from one that stopped it
+# only by the `segment` row the shift writes after spending it, so the shift's
+# body, which every shift loads, has to ask for that row.
+check "교대 본문에 자유 입력 답을 소비한 뒤 진행 행을 쓰라는 문장이 한 번 실린다" \
+  "$(mo_count "$(unfenced "$RS_SKILL")" '**After `자유 입력 소비`, unless the answer directs a stop now or later, write the `segment` row the gate'"'"'s output names**: without it a later `park` reads as the person'"'"'s stop.')" "1"
 # The carry table's own file says it too, in a paragraph right after the table,
 # because item 8 of the halt-answer files hands every carry exit to that table.
 ha1_file="$PLUGIN_ROOT/skills/autopilot-router-shift/references/halt-answer-1.md"
