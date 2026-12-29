@@ -2258,6 +2258,8 @@ check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "
 # the `재진입` and `라운드2+` pieces and the Step 4 section, so each of those
 # parts must come back through one of the two: a row of those phases, or a Read
 # instruction in Step 4. Each part also resolves to one heading of its source.
+# The seat class table is read as the part of its file that stands before the
+# report record syntax, which the synthesis reads.
 # ---------------------------------------------------------------------------
 ru_step4=$(awk '/^### Step 4: /{ p = 1; print; next } p && /^##(#)? /{ exit } p' "$RU_SKILL")
 ru_rows=$(grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL")
@@ -2265,21 +2267,38 @@ for spec in \
   "_common/agent-team-protocol.md|### Round budget" \
   "review/references/01-reviewer-context-package.md|## Review Protocol (rounds per the shared Round budget)" \
   "review/references/01-reviewer-context-package.md|## Review-specific Facilitator Additions" \
-  "_common/team-model-tier.md|"; do
+  "_common/team-model-tier.md|~## Record syntax — review report"; do
   rb_file=${spec%%|*}; rb_head=${spec#*|}
-  if [ -n "$rb_head" ]; then
+  if [ "${rb_head#\~}" = "$rb_head" ]; then
     rb_read="Read \`$rb_head\` of \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
     rb_row="\`$rb_file\` | \`$rb_head\` |"
     check "$rb_file 에 「${rb_head}」 표제가 하나다" \
       "$(grep -c -x -F -- "$rb_head" "$PLUGIN_ROOT/skills/$rb_file" | tr -d ' ')" "1"
   else
-    rb_read="Read \`\${CLAUDE_SKILL_DIR}/../$rb_file\`"
-    rb_row="\`$rb_file\` | — | 전체 |"
+    # `~<heading>`: the file from its top up to that heading.
+    rb_head=${rb_head#\~}
+    rb_read="Read \`\${CLAUDE_SKILL_DIR}/../$rb_file\` up to \`$rb_head\`"
+    rb_row="\`$rb_file\` | \`# Team model tier\` | 끝:\`$rb_head\` |"
+    check "$rb_file 에 「${rb_head}」 표제가 하나다" \
+      "$(grep -c -x -F -- "$rb_head" "$PLUGIN_ROOT/skills/$rb_file" | tr -d ' ')" "1"
+    rb_head="「${rb_head}」 앞까지"
   fi
   rb_got=아니오
   [ "$(mo_count "$ru_step4" "$rb_read")" -ge 1 ] && rb_got=예
   case "$ru_rows" in *"$rb_row"*) rb_got=예 ;; esac
-  check "라운드 중 압축한 리뷰 리드가 다시 읽는다 — $rb_file ${rb_head:-전체}" "$rb_got" "예"
+  check "라운드 중 압축한 리뷰 리드가 다시 읽는다 — $rb_file $rb_head" "$rb_got" "예"
+done
+
+# A trigger piece is Read only when the lead knows it fired. A trigger that has
+# rows and no firing condition is never Read, and a condition with no rows
+# names a piece that does not exist, so each name stands in both places: a
+# table row, and the sentence that lists when each trigger fires.
+ru_fire=$(grep -E '^What this lead Reads of other files, and when: ' "$RU_SKILL" || true)
+ru_fire=${ru_fire#*"A \`트리거:\` row is Read when its trigger fires"}
+for t in 무응답 델타 비PR P1항목 집계밖 저장 정리; do
+  check "리뷰 읽기 표에 트리거 $t 의 행이 있다" \
+    "$(grep -q -F -- "| 트리거:$t | " "$RU_SKILL" && echo 예 || echo 아니오)" "예"
+  check "리뷰 읽기 표의 발화 조건이 트리거 $t 를 한 번 이름한다" "$(mo_count "$ru_fire" "\`$t\`")" "1"
 done
 
 # ---------------------------------------------------------------------------
