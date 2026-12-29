@@ -17000,11 +17000,12 @@ driver_wait_pushed_head() {
   # request reads <sha> as its head and every one of <workflows>, those the
   # previous head had checks from, has a check on it; with none named, one check
   # is enough. Past MERGE_TURN_REGISTER_SECS the workflows still missing are in
-  # DRIVER_WAIT_MISSING, and it is 2 when some workflow has a check on <sha> and
-  # none of the missing ones has a run on it: the push did not start them — they
-  # run on the pull request's opening, a label or by hand, or the base renamed or
-  # dropped them — so no check of theirs is coming. Anything else, a run list
-  # that could not be read included, is 1. Without this the previous head's
+  # DRIVER_WAIT_MISSING, and it is 2 when <sha> has a check, one outside a
+  # workflow included, and none of the missing ones has a run on it: the push did
+  # not start them — they run on the pull request's opening, a label or by hand,
+  # or the base renamed or dropped them — so no check of theirs is coming.
+  # Anything else, a run list that could not be read included, is 1; a list read
+  # as empty is a commit with no run. Without this the previous head's
   # checks would be read as the new one's, and a head some workflow has not
   # reached yet as a passed one. Workflows and not check names: a job that needs
   # another registers only when that one is done. The `-` of a check outside a
@@ -17022,9 +17023,8 @@ driver_wait_pushed_head() {
     DRIVER_WAIT_MISSING=$(printf '%s\n' "$4" | grep -vxF -e "$names" -e - | grep . || true)
     if [ -n "$names" ] && [ -z "$DRIVER_WAIT_MISSING" ]; then return 0; fi
     if [ $(( $(date -u +%s) - start )) -ge "$MERGE_TURN_REGISTER_SECS" ]; then
-      [ -n "$(printf '%s\n' "$names" | grep -vxF -e - || true)" ] || return 1
+      [ -n "$names" ] || return 1
       runs=$(driver_head_run_workflows "$1" "$3") || return 1
-      [ -n "$runs" ] || return 1
       [ -z "$(printf '%s\n' "$DRIVER_WAIT_MISSING" | grep -xF -e "$runs" || true)" ] || return 1
       return 2
     fi

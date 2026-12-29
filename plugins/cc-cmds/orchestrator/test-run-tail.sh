@@ -5374,7 +5374,8 @@ r37_in() {  # r37_in <이름> <명령…> — 그 픽스처의 런 상태와 스
     base_sha() { cat "$R37D/t"; }; review_head_of() { cat "$R37D/rv"; }
     gh() {
       case "$*" in
-        *"pr list"*) printf '77\n' ;;
+        # 원격에 세그먼트 브랜치가 없으면 PR 도 없다.
+        *"pr list"*) ! git --git-dir="$R37D/origin.git" show-ref -q --verify refs/heads/seg || printf '77\n' ;;
         *"pr view"*) git --git-dir="$R37D/origin.git" rev-parse seg ;;
         *"pr checks"*) r37_checks ;;
         # runs 파일은 새 HEAD 에 실행이 있는 워크플로다. 없으면 조회 실패다.
@@ -5491,18 +5492,20 @@ check "37: HEAD 가 리뷰한 변경을 벗어났으면 리뷰 HEAD 대조 로 p
   "$(R37PATCH=1 r37_loop refuse '거절 -')|$(r37_n refuse parks 'S act 막힘 머지 직전 리뷰 HEAD 대조')" "2/0/줄 밖|1"
 
 # 머지를 인가하지 않은 런은 베이스가 낡아도 줄에 서지도, 합치지도, push 하지도 않는다.
-r37_cut() {  # r37_cut <이름> <절단점> — 원격에 세그먼트 브랜치가 없는 채로 돈 루프의 결과
-  local o
-  r37_repo "$1"; git --git-dir="$R37/$1/origin.git" update-ref -d refs/heads/seg
-  o=$(R37CUT="$2" r37_loop "$1" '이동 실제')
-  printf '%s|%s|%s|%s|%s' "$o" "$(r37_n "$1" parks 'S act 막힘 인가 한도')" "$(r37_acts "$1")" \
-    "$(git --git-dir="$R37/$1/origin.git" for-each-ref --format='%(refname:short)' refs/heads | tr '\n' ' ')" \
-    "$( [ "$(cd "$R37/$1/wt" && git rev-parse HEAD)" = "$(cat "$R37/$1/rv")" ] && printf 그대로)"
+r37_cut() {  # r37_cut <이름> <절단점> — 루프의 결과와 그 뒤 원격 세그먼트 브랜치·워크트리 HEAD
+  local o r rv
+  o=$(R37CUT="$2" r37_loop "$1" '이동 실제'); rv=$(cat "$R37/$1/rv")
+  r=$(git --git-dir="$R37/$1/origin.git" rev-parse -q --verify refs/heads/seg || printf 없음)
+  [ "$r" != "$rv" ] || r=그대로
+  printf '%s|%s|%s|%s|%s' "$o" "$(r37_n "$1" parks 'S act 막힘 인가 한도')" "$(r37_acts "$1")" "$r" \
+    "$( [ "$(cd "$R37/$1/wt" && git rev-parse HEAD)" = "$rv" ] && printf 그대로)"
 }
-check "37: 절단점이 커밋 이면 낡은 베이스에서도 push 없이 인가 한도 로 park 한다" \
-  "$(r37_cut cutc 커밋)" "2/0/줄 밖|1||main |그대로"
-check "37: 절단점이 PR 이면 줄에 서지 않고 PR 을 그대로 둔 채 인가 한도 로 park 한다" \
-  "$(r37_cut cutp PR)" "2/0/줄 밖|1||main |그대로"
+r37_repo cutc; git --git-dir="$R37/cutc/origin.git" update-ref -d refs/heads/seg
+check "37: 절단점이 커밋 이면 낡은 베이스에서도 원격에 브랜치를 만들지 않고 인가 한도 로 park 한다" \
+  "$(r37_cut cutc 커밋)" "2/0/줄 밖|1||없음|그대로"
+r37_repo cutp
+check "37: 절단점이 PR 이면 줄에 서지 않고 PR 의 HEAD 를 그대로 둔 채 인가 한도 로 park 한다" \
+  "$(r37_cut cutp PR)" "2/0/줄 밖|1||그대로|그대로"
 
 # push 는 처음 한 번 거절된다. 합친 커밋은 워크트리에 남아 다음 바퀴에 신선하다고 읽히므로,
 # 다시 합치지 않고 push 만 다시 해야 한다.
@@ -5531,9 +5534,12 @@ check "37: 새 HEAD 에 실행이 없는 워크플로는 상한 뒤 이름을 �
 r37_repo norun; printf 'W1,W2\nW1\n' > "$R37/norun/checks"
 check "37: 새 HEAD 의 실행 목록을 읽지 못하면 빠진 워크플로를 넘기지 않고 4 다" \
   "$(MERGE_TURN_REGISTER_SECS=0 r37_loop norun '이동 실제')|$(r37_n norun warns '(없는 워크플로: W2)')" "4/0/줄 밖|1"
-r37_repo svc; printf -- '-,W1\n-\n' > "$R37/svc/checks"; printf 'W9\n' > "$R37/svc/runs"
-check "37: 새 HEAD 에 워크플로 밖의 검사만 있으면 빠진 워크플로를 넘기지 않고 4 다" \
-  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop svc '이동 실제')" "4/0/줄 밖"
+r37_repo svc; printf -- '-,W1\n-\n' > "$R37/svc/checks"; : > "$R37/svc/runs"
+check "37: 새 HEAD 에 워크플로 밖의 검사만 있고 실행이 하나도 없으면 빠진 워크플로를 경고하고 0 으로 머지에 간다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop svc '이동 실제')|$(r37_n svc warns '돌지 않은 워크플로가 있습니다 (W1)')|$(r37_has svc)" "0/0/쥠|1|합침"
+r37_repo bare; printf 'W1\n없음\n' > "$R37/bare/checks"; : > "$R37/bare/runs"
+check "37: 새 HEAD 에 검사가 하나도 없으면 실행이 없어도 빠진 워크플로를 넘기지 않고 4 다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop bare '이동 실제')|$(r37_n bare warns '(없는 워크플로: W1)')" "4/0/줄 밖|1"
 r37_repo nochk; printf '없음\n없음\nW1\n' > "$R37/nochk/checks"
 check "37: 앞 HEAD 에 검사가 없었으면 새 HEAD 의 검사 하나로 등록이 끝난다" \
   "$(r37_loop nochk '이동 실제')|$(cat "$R37/nochk/checked")" "0/0/쥠|3"
