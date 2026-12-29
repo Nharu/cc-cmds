@@ -1,0 +1,8 @@
+# One base-branch check over two repository and base branch pairs.
+include	spec-part/fleet
+include	spec-part/fleet-check
+argv	main	1
+argv	main	1
+argv	main	green
+argv	main	2
+minus	pause-cycles	1 arg 1 limit 180

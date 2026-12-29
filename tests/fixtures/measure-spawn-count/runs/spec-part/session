@@ -1,0 +1,17 @@
+env	CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND	1
+env	CC_CMDS_ATTENTION_ROOT	@ROOT@/attention-absent
+env	CC_CMDS_DASHBOARD	off
+env	CC_CMDS_OBSERVER	off
+env	FLEET_PACE_ROOT	@ROOT@/pace
+env	XDG_STATE_HOME	@ROOT@/state
+env	XDG_CONFIG_HOME	@ROOT@/config
+env	CLAUDE_CONFIG_DIR	@UNSET@
+env	TMUX	@UNSET@
+env	TMUX_PANE	@UNSET@
+env	CLAUDE_CODE_SESSION_ID	@UNSET@
+env	GH_HOST	invalid.invalid
+env	GH_TOKEN
+fixture	copy	session-state screens
+fixture	stdin	screens/stdin.json
+stop	each
+stop	exit	-

@@ -957,6 +957,53 @@ CC_CI_WAIT_CAP_SECONDS=14400
 # A constant, never read from the environment: the wait is what keeps the same
 # shift from confirming again seconds later.
 CC_CI_RERUN_RECHECK_SECONDS=120
+# The longest the job budget holds one segment push: past it the push leaves
+# with no room for its jobs. `cc_ci_wait_clock` leaves out no more than this per
+# hold, so a hold whose closing row is missing cannot push a wait limit back for
+# ever. A constant, never read from the environment.
+CC_CI_PUSH_HOLD_CAP_SECONDS=3600
+
+cc_ci_push_hold_seconds() {
+  # cc_ci_push_hold_seconds <ledger> <segment> <from epoch> <to epoch> — the
+  # seconds between the two times the job budget held that segment's push. A hold
+  # runs from the `보류 시작` of a `push 보류` row reading `상태=시작` to the `관측`
+  # of the `해제` row after it, or to <to> while none follows, and counts at most
+  # CC_CI_PUSH_HOLD_CAP_SECONDS. A `시작` row met while another hold is open ends
+  # that one, so no second is counted twice. Rows pair by segment, not by head:
+  # a commit made during a hold does not end it.
+  local ledger="$1" seg="$2" from="$3" to="$4" s e a b sum=0 tab
+  [ -n "$ledger" ] && [ -f "$ledger" ] || { printf '0'; return 0; }
+  tab=$(printf '\t')
+  while IFS="$tab" read -r s e; do
+    [ -n "$s" ] || continue
+    a=$(cc_iso_to_epoch "$s")
+    [ -n "$a" ] || continue
+    if [ "$e" = "-" ]; then b=$to; else b=$(cc_iso_to_epoch "$e"); fi
+    [ -n "$b" ] || b=$to
+    [ $((b - a)) -le "$CC_CI_PUSH_HOLD_CAP_SECONDS" ] || b=$((a + CC_CI_PUSH_HOLD_CAP_SECONDS))
+    [ "$a" -ge "$from" ] || a=$from
+    [ "$b" -le "$to" ] || b=$to
+    [ "$b" -le "$a" ] || sum=$((sum + b - a))
+  done <<EOF
+$(LC_ALL=C awk -F'|' -v seg="$seg" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function val(n,   i, f) {
+      for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, n "=") == 1) return substr(f, length(n) + 2) }
+      return ""
+    }
+    /^- `push 보류` / {
+      if (val("세그먼트") != seg) next
+      st = val("상태")
+      if (st == "시작") {
+        if (open != "") print open "\t" val("보류 시작")
+        open = val("보류 시작")
+      } else if (st == "해제" && open != "") { print open "\t" val("관측"); open = "" }
+    }
+    END { if (open != "") print open "\t-" }
+  ' "$ledger" 2>/dev/null || true)
+EOF
+  printf '%s' "$sum"
+}
 
 cc_ci_segment_row_field() {
   # cc_ci_segment_row_field <ledger> <segment> <key> — <key> of the segment's
@@ -1018,8 +1065,15 @@ cc_ci_wait_clock() {
   # written row cannot make the cap disappear. The commit time is read with
   # `format-local` under `TZ=UTC`: `cc_iso_to_epoch` drops any offset, and a
   # `%cI` of `+09:00` would shift the clock by nine hours.
+  #
+  # THE TIME THE JOB BUDGET HELD THE PUSH IS ADDED LAST, whichever source set the
+  # clock: the seconds `cc_ci_push_hold_seconds` counts between the clock and
+  # now. No check can run for a head that has not been pushed, so a hold spends
+  # neither the stall limit nor the absolute cap; both start from this clock, so
+  # one addition moves both. The evidence line stays the row the clock was read
+  # from.
   local run_dir="$1" ledger="$2" seg="$3" sha="$4" g="${5:-0}" wt="$6" r ob
-  local res="" tab t ln ep bep="" best="" bestln="" cur
+  local res="" tab t ln ep bep="" best="" bestln="" cur held
   [ -n "$seg" ] && [ -n "$sha" ] || return 0
   tab=$(printf '\t')
   r=$(cc_ci_records "$run_dir" "$ledger" "$seg" \
@@ -1080,6 +1134,11 @@ EOF
     if [ -n "$bep" ]; then
       cur=$(cc_iso_to_epoch "${res%%"$tab"*}")
       if [ -z "$cur" ] || [ "$bep" -gt "$cur" ]; then res="$best$tab$bestln"; fi
+    fi
+    if LC_ALL=C grep -qF -e '- `push 보류` ' "$ledger" 2>/dev/null; then
+      cur=$(cc_iso_to_epoch "${res%%"$tab"*}")
+      held=$(cc_ci_push_hold_seconds "$ledger" "$seg" "$cur" "$(date -u +%s)")
+      [ "$held" -eq 0 ] || res="$(cc_epoch_to_iso $((cur + held)))$tab${res#*"$tab"}"
     fi
   fi
   printf '%s' "$res"
@@ -2299,7 +2358,7 @@ cc__table_awk_lib='
 # `scripts/test-liveness-agreement.sh` holds the two copies to one answer per
 # row through `cc__launch_evidence_rows` below.
 #
-# A row is evidence only when it is a `stage-result` row that meets all four:
+# A row is evidence only when it is a `stage-result` row that meets all five:
 #
 #   session   — it has a `세션 id` and the value is neither `-` nor `미상`. The
 #               gate and the driver write `stage-result` rows with no session
@@ -2320,7 +2379,10 @@ cc__table_awk_lib='
 #               end, a limit end and every other class end with no record of
 #               their own, and treating them as evidence would leave a person
 #               nothing to read. The values are chosen, not excluded, so a class
-#               added later is not evidence until it is added here.
+#               added later is not evidence until it is added here;
+#   stopped   — it has no `런 종료 멈춤` field. An attempt the run's own end
+#               stopped carries `의도된 park` with no halt record behind it, so
+#               the wait for a person has nowhere to move to.
 #
 # A row that only carries `계보=B:<key>#<n>` — `stage-lease`, `stage-wait`,
 # `blocked` — is never evidence: those are written before a launch, for an
@@ -2351,6 +2413,7 @@ cc__launch_evidence_awk_lib='
     if (le_has(line, "차단")) return 0
     if (le_fld(line, "답 운반") != "" && sid == "미상") return 0
     if (index(le_fld(line, "관측"), "스폰 전 대기 중") == 1) return 0
+    if (le_has(line, "런 종료 멈춤")) return 0
     t = le_fld(line, "종단 부류")
     return (t == "정상 완료" || t == "의도된 park")
   }
@@ -3738,7 +3801,9 @@ cc__halt_answer_state() {
   # last such row is named by a later block's `막힌 답 줄`, `답함` when one
   # does otherwise, and `자동처리` when none does but a later attempt of the
   # record's key ran (`cc__halt_auto_next`) and the record does not put options
-  # before a person (`cc_halt_person_held`).
+  # before a person (`cc_halt_person_held`). A shift's evidence request about a
+  # parked segment's clauses reads `거둠` in place of `없음` or `되돌림` once the
+  # segment resumed (`cc_halt_withdrawn_line`).
   #
   # THE ORDER IS FIXED: the record's own answer state first, then the gate
   # record its `게이트 기록=` points at, and only when both read `없음` the
@@ -3846,11 +3911,18 @@ cc__halt_auto_next() {
 
 cc__halt_answer_state_of() {
   # cc__halt_answer_state_of <ledger> <tail> — `cc__halt_answer_state` of the
-  # record <tail> names alone, with no pointer followed.
+  # record <tail> names alone, with no pointer followed. A record a `승인 이월`
+  # row with `결과=들임` names is answered too: it is the copy of an earlier
+  # run's record a person approved there, and nobody is asked about it here.
+  #
+  # A shift's evidence request that no answer stands on reads `거둠` once the
+  # parked segment it asks about resumed (`cc_halt_withdrawn_line`). An answered
+  # one stays `답함`: the answer row stands whatever the segment does next.
+  local st
   [ -n "$1" ] && [ -f "$1" ] || { printf '없음'; return 0; }
-  awk -v t="$2" '
+  st=$(awk -v t="$2" '
     { nf = split($0, f, / \| /) }
-    index($0, "- `중단 답` | ") == 1 {
+    index($0, "- `중단 답` | ") == 1 || (index($0, "- `승인 이월` | ") == 1 && index($0 " ", " | 결과=들임 ")) {
       for (i = 2; i <= nf; i++) {
         if (index(f[i], "중단 기록=") != 1) continue
         v = substr(f[i], length("중단 기록=") + 1)
@@ -3868,7 +3940,55 @@ cc__halt_answer_state_of() {
       if (!last) { printf "없음"; exit }
       if (stamped[last ""]) { printf "되돌림"; exit }
       printf "답함"
-    }' "$1" 2>/dev/null || printf '없음'
+    }' "$1" 2>/dev/null || printf '없음')
+  case "$st:$2" in
+    답함:*) ;;
+    *:*/halt/shift/*) [ -z "$(cc_halt_withdrawn_line "$1" "$2")" ] || st='거둠' ;;
+  esac
+  printf '%s' "$st"
+}
+
+cc_halt_withdrawn_line() {
+  # cc_halt_withdrawn_line <ledger> <tail> — the ledger line that withdrew the
+  # evidence request whose record path ends in <tail>, or nothing.
+  #
+  # A REQUEST THAT ASKS ABOUT A PARKED SEGMENT'S CLAUSES IS WITHDRAWN WHEN THE
+  # SEGMENT RESUMES. Its vouching row — the last cone `blocked` row naming the
+  # record with a `기록 다이제스트` — carries that segment as `park 세그먼트`, and
+  # the first later `segment` row of the segment whose `상태` is given and is
+  # not `park` is the line. A `segment` row with no `상태` resumes nothing, and a
+  # later park does not bring the request back. A request with no
+  # `park 세그먼트` is never withdrawn.
+  #
+  # It reads no answer: whether an answer stood before the line is the caller's
+  # to ask.
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  CC_HWL_TAIL="$2" LC_ALL=C awk '
+    function fld(name,   i, s, v) {
+      v = ""
+      for (i = 2; i <= nf; i++) {
+        s = f[i]; sub(/[ \t]+$/, "", s)
+        if (index(s, name "=") == 1) v = substr(s, length(name) + 2)
+      }
+      return v
+    }
+    BEGIN { t = ENVIRON["CC_HWL_TAIL"]; ps = ""; wd = 0 }
+    index($0, "- `blocked` | ") == 1 {
+      nf = split($0, f, / \| /)
+      rec = fld("중단 기록")
+      if (length(rec) < length(t) || substr(rec, length(rec) - length(t) + 1) != t) next
+      if (fld("스코프") != "cone" || fld("기록 다이제스트") == "") next
+      ps = fld("park 세그먼트"); wd = 0
+      next
+    }
+    ps != "" && !wd && index($0, "- `segment` | ") == 1 {
+      nf = split($0, f, / \| /)
+      if (fld("id") != ps) next
+      s = fld("상태")
+      if (s != "" && s != "park") wd = NR
+    }
+    END { if (wd) printf "%s", wd }
+  ' "$1" 2>/dev/null || true
 }
 
 cc_halt_returned() {
@@ -3917,16 +4037,17 @@ cc_halt_answered() {
   # cc_halt_answered <ledger> <tail> [<record>] — succeeds when the record no
   # longer waits for a person: a `중단 답` row names it and its answer was not
   # returned (`cc_halt_returned`), the record points at a gate record that is
-  # answered so, or a later attempt of its key ran (`자동처리`). A record that
-  # waits for the host's load never waited for one (`cc_halt_load_wait`), which
-  # only a caller that passes <record> learns.
+  # answered so, a later attempt of its key ran (`자동처리`), or the parked
+  # segment it asks about resumed and took the question back (`거둠`). A record
+  # that waits for the host's load never waited for one (`cc_halt_load_wait`),
+  # which only a caller that passes <record> learns.
   #
   # Every caller asks "is this record still waiting for a person" — the count
   # below, the waiting decisions report, rekick's carried-over list, the
   # morning report's list of shift stops and the cone display's hiding rule —
   # so the automatic handling reaches all of them through this one function.
   case "$(cc__halt_answer_state "$1" "$2" "${3:-}")" in
-    답함|자동처리) return 0 ;;
+    답함|자동처리|거둠) return 0 ;;
   esac
   cc_halt_load_wait "${3:-}"
 }
@@ -3958,7 +4079,8 @@ cc_unanswered_halts() {
   # cc_unanswered_halts <run-dir> <ledger> — count of halt records under
   # `<run-dir>/halt/` that still wait for a person: no `중단 답` row names them
   # and no later attempt of their key ran, or their answer was returned to a
-  # person (`cc_halt_returned`). The test is `cc_halt_answered`'s.
+  # person (`cc_halt_returned`), and the request was not withdrawn. The test is
+  # `cc_halt_answered`'s.
   #
   # A HALT RECORD IS A QUESTION TO A PERSON, and until a row answers it the run
   # is waiting rather than idle. The answer attachment the seat writes beside a
@@ -4005,9 +4127,12 @@ cc__shift_halt_waiting_rows() {
   # answer attachment; a cone `blocked` row names it in `중단 기록` and carries
   # a `기록 다이제스트` (the gate's own test of who wrote a shift record,
   # `gate_shift_halt_row_of`, the last such row winning); `cc_halt_answered`
-  # says no answer stands (a returned answer is waiting again); and, for a
-  # `clause-<id>` anchor, no `종료 절` row of that id follows the vouching row
-  # (the gate's `gate_clause_open_request` closes a request that way).
+  # says no answer stands (a returned answer is waiting again) and the request
+  # was not withdrawn; and, for a termination clause's request, at least one of
+  # its clauses has no `종료 절` row after the vouching row (the gate's
+  # `gate_clause_open_request` closes a request that way, clause by clause).
+  # The clauses are the row's `묶인 절`, or the id of its `clause-<id>` anchor
+  # when it carries none.
   #
   # A file with no vouching row is not waiting. The gate moves the record into
   # place before it writes the row, so a pass between the two reads nothing;
@@ -4036,7 +4161,7 @@ cc__shift_halt_waiting_rows() {
         }
         return v
       }
-      BEGIN { t = ENVIRON["CC_SHW_TAIL"]; hit = ""; closed = 0 }
+      BEGIN { t = ENVIRON["CC_SHW_TAIL"]; hit = ""; nc = 0; open = 0 }
       /^- `blocked` / {
         if (fld($0, "스코프") != "cone") next
         rec = fld($0, "중단 기록")
@@ -4044,15 +4169,17 @@ cc__shift_halt_waiting_rows() {
         if (fld($0, "기록 다이제스트") == "") next
         an = fld($0, "앵커 세그먼트")
         hit = fld($0, "자리") "\t" an "\t" fld($0, "의존 세그먼트 수") "\t" fld($0, "의존 세그먼트")
-        cid = (index(an, "clause-") == 1) ? substr(an, length("clause-") + 1) : ""
-        closed = 0
+        ids = fld($0, "묶인 절")
+        if (ids == "" && index(an, "clause-") == 1) ids = substr(an, length("clause-") + 1)
+        nc = split(ids, c, /,/); open = nc
         next
       }
       /^- `종료 절` / {
-        if (hit != "" && cid != "" && fld($0, "id") == cid) closed = 1
+        id = (hit != "" && open > 0) ? fld($0, "id") : ""
+        for (i = 1; id != "" && i <= nc; i++) if (c[i] == id) { c[i] = ""; open-- }
         next
       }
-      END { if (hit != "" && !closed) print hit }
+      END { if (hit != "" && (nc == 0 || open > 0)) print hit }
     ' "$ledger" 2>/dev/null || true)
     [ -n "$row" ] || continue
     if cc_halt_answered "$ledger" "$tail" "$f"; then

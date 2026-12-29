@@ -537,6 +537,39 @@ has "TP6 끝난 원천의 이월 답: 이월된 답을 나열한다" "$OUT" \
   "이전 런 RKWCEND 의 이월된 중단 답 1건(A1#2.md: adopt as a requirement)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다"
 hasnt "TP6 끝난 원천의 이월 답: 이월 행은 넘어오지 않는 정박에 들지 않는다" "$OUT" "중단 답 이월 — A1#2.md"
 
+# A source the deadline ended while a stage was running: that stage's row carries
+# the park's class, and the record it wrote after the stop was moved aside. It
+# asked nothing, so nothing of it comes over and nothing waits on a person.
+mk_prev RKWSTOP; fx_done
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=벽시계 마감" "재킥 원인=마감" "근거=마감 도달"
+fx_row 'stage-result' "세그먼트=A1" "스테이지=A1" "종류=implement" "실행 버전=2" "세션 id=s-a1" \
+  "종단 부류=의도된 park" "런 종료 멈춤=마감" "옮긴 중단 기록=halt/A1#2.md.run-ended"
+mkdir -p "$FX_RUN_DIR/halt"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#2.md.run-ended"
+detect_case "3b 런 종료로 멈춘 스테이지" RKWSTOP
+check "3b 런 종료로 멈춘 스테이지: 게이트 종료 재킥오프다" "$(col "$OUT" 판정)/$(col "$OUT" 갈래)" "재킥오프/게이트 종료"
+hasnt "3b 런 종료로 멈춘 스테이지: 이월할 답으로 나열하지 않는다" "$OUT" "이월된 중단 답"
+hasnt "3b 런 종료로 멈춘 스테이지: 답 없는 정지 기록으로 나열하지 않는다" "$OUT" "답 없는 정지 기록"
+check "3b 런 종료로 멈춘 스테이지: cc_unanswered_halts 도 세지 않는다" "$(unanswered RKWSTOP)" "0"
+
+# The stopped attempt was carrying a person's answer: its row names the answer in
+# `답 운반`, so the answer comes over like one an `이월` row names.
+mk_prev RKWSTOPC; fx_done
+fx_row '자율 승인' "kind=boundary" "결정=종료" "대상=-" "기준=벽시계 마감" "재킥 원인=마감" "근거=마감 도달"
+mkdir -p "$FX_RUN_DIR/halt"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#1.md"
+fx_row '중단 답' "세그먼트=A1" "중단 기록=$FX_RUN_DIR/halt/A1#1.md" "선택지=적용"
+rk_def_ln=$(grep -n '^- `중단 답` ' "$FX_LEDGER" | tail -1 | cut -d: -f1)
+fx_row 'stage-result' "세그먼트=A1" "스테이지=A1" "종류=implement" "실행 버전=2" "세션 id=s-a1" \
+  "종단 부류=의도된 park" "답 운반=$rk_def_ln" "런 종료 멈춤=마감"
+detect_case "3b 답을 실은 채 멈춘 스테이지" RKWSTOPC
+has "3b 답을 실은 채 멈춘 스테이지: 싣고 있던 답을 이월된 답으로 나열한다" "$OUT" \
+  "이전 런 RKWSTOPC 의 이월된 중단 답 1건(A1#1.md: 적용)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다"
+printf '# 정지\n' > "$FX_RUN_DIR/halt/A1#2.md"
+fx_row '중단 답' "세그먼트=A1" "중단 기록=$FX_RUN_DIR/halt/A1#2.md" "선택지=정리 후 재파견"
+detect_case "3b 뒤에 다른 답이 선 멈춘 답" RKWSTOPC
+hasnt "3b 뒤에 다른 답이 선 멈춘 답: 이어받지 않을 답을 이어받는다고 하지 않는다" "$OUT" "이월된 중단 답"
+
 # A record whose last answer the routing shift handed back waits on a person
 # again: the block the gate stamped with that answer's line names it, so the
 # record is listed though a `중단 답` row names it. A person's new answer ends it.
@@ -742,6 +775,48 @@ mk_prev RKVC; fx_done
 fx_row '종료 절' "id=C1" "상태=충족" "근거=픽스처"
 detect_case "3c 완료" RKVC
 check "3c: 완료 판정에는 승인 고지가 없다" "$(col "$OUT" 판정)/$(vnote "$OUT")" "완료/"
+
+# A person's screen approval the next run cannot bring in is one more line, and
+# one it can is none. The record that approved is named by the sidecar's line.
+anote() { printf '%s\n' "$1" | awk -F'\t' '$1 == "고지" && index($2, "승인(") { print $2 }'; }
+av_src() {  # av_src <id> — an ended source whose publish step's 시각-판정 a person approved
+  local r
+  P_PLAN='{ "design_required": true, "entry_skill": "design", "steps": [ { "id": "D1", "skill": "design", "summary": "설계", "depends_on": [] }, { "id": "A1", "skill": "design-audit", "summary": "감사", "depends_on": ["D1"] }, { "id": "S2V", "skill": "visual", "summary": "시각", "depends_on": ["A1"] }, { "id": "S2P", "skill": "visual-publish", "summary": "시각 발행", "depends_on": ["S2V"] }, { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": ["A1", "S2V"] } ] }' \
+    mk_prev "$1"
+  fx_done
+  fx_blocked '세그먼트 정박' 막힘
+  mkdir -p "$FX_RUN_DIR/halt"
+  r="$FX_RUN_DIR/halt/S2P#1.md"
+  printf '%s\n' "<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; reader=orchestrator; stage=S2P#1; run=$1 -->" \
+    '**스킬**: visual-publish-unattended' '**스텝**: 시각-판정 — 화면 하나' '**분류**: gate-unanswerable' \
+    '**질문 문면**: 픽스처' '**선택지**:' '- `승인` — 이 화면으로 구현한다' '- `거부` — 화면을 만들지 않는다' \
+    '**선택지 리스크**: 픽스처' '<!-- /cc-pipeline-halt v1 -->' > "$r"
+  fx_row 'stage-result' "세그먼트=-" "스테이지=S2P" "종류=visual-publish" "종료 코드=0" "실행 버전=1" "세션 id=sp1" "종단 부류=의도된 park"
+  fx_row '중단 답' "세그먼트=S2P" "중단 기록=$r" "선택지=승인" "답한 주체=사람" "근거=픽스처" "기록 다이제스트=$(sha "$r")"
+  fx_row 'stage-result' "세그먼트=-" "스테이지=S2P" "종류=visual-publish" "종료 코드=0" "실행 버전=2" "세션 id=sp2" "종단 부류=정상 완료"
+}
+printf '# 시각 사이드카\n\n**구현 승인**: 2026-10-01 — 입력 묶음 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#1.md\n' "$Z64" "$Z64" > "$VSC"
+av_src RKAVK
+detect_case "3c 이월할 수 있는 승인" RKAVK
+check "3c: 새 런이 들일 수 있는 승인만 있으면 승인 이월 고지가 없다" "$(col "$OUT" 판정)/$(anote "$OUT")" "재킥오프/"
+av_src RKAVL; rm -f "$FX_RUN_DIR/halt/S2P#1.md"
+detect_case "3c 원본 파일이 없는 승인" RKAVL
+check "3c: 원본 파일이 없는 승인은 이어받지 못한다고 한 줄로 알린다" "$(col "$OUT" 판정)/$(anote "$OUT")" \
+  "재킥오프/이전 런 RKAVL 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음"
+# Over a sidecar of per-screen lines each screen's record is asked on its own: a
+# later record that can be brought in does not hide an older one that cannot.
+printf '# 시각 사이드카\n\n### 화면 home\n**화면 승인**: 2026-10-01T00:00:00Z — 화면 입력 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#1.md\n\n### 화면 detail\n**화면 승인**: 2026-10-01T00:00:00Z — 화면 입력 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#3.md\n' \
+  "$Z64" "$Z64" "$Z64" "$Z64" > "$VSC"
+av_src RKAVM
+sed -e 's/S2P#1/S2P#3/' -e 's/^\*\*스텝\*\*:.*$/&\
+**대상 화면**: detail/' "$FX_RUN_DIR/halt/S2P#1.md" > "$FX_RUN_DIR/halt/S2P#3.md"
+fx_row '중단 답' "세그먼트=S2P" "중단 기록=$FX_RUN_DIR/halt/S2P#3.md" "선택지=승인" "답한 주체=사람" "근거=픽스처" \
+  "기록 다이제스트=$(sha "$FX_RUN_DIR/halt/S2P#3.md")"
+rm -f "$FX_RUN_DIR/halt/S2P#1.md"
+detect_case "3c 옛 화면 승인 기록만 없음" RKAVM
+check "3c: 여러 번 나눠 물은 승인은 원본 파일이 없는 기록만 한 줄로 알린다" "$(col "$OUT" 판정)/$(anote "$OUT")" \
+  "재킥오프/이전 런 RKAVM 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음"
+rm -f "$VSC"
 
 # A sidecar with no approval line whose screens a person approved in the earlier
 # run: the notice names that run and the screens when the document changed.

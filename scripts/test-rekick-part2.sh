@@ -1091,6 +1091,30 @@ out=$(cjdg "$CR21C")
 check "12e: 사람의 마지막 답이 두 정산 답이 아니면 원인 미상 대기다" \
   "$(col "$out" 판정)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/원인해소 원인 미상/0/1"
 
+# 21a — one request asked about two clauses: its record is named after the
+# first, so both clauses' answers name it and it is one cause.
+CR21D=20261101-ae000321
+P_EXTRA="$SEAT_ROW
+- \`종료 절\` | id=C2 | 문면=둘째 절" mk_prev "$CR21D"
+fx_row 'blocked' "대상=rk" "스코프=cone" "원인=막힘" "앵커 세그먼트=clause-C1" "사유=교대 정지 — 종료 절 근거" \
+  "중단 기록=$FX_RUN_DIR/halt/shift/clause-C1#1.md" "기록 다이제스트=abc" "자리=종료 절 근거" "묶인 절=C1,C2" "park 세그먼트=Z"
+cr_settle 1 '불가능으로 정산하고 이어 가기'; cr_clause "$CR_LN"
+fx_row '종료 절' "id=C2" "상태=불가능" "근거=중단 답 줄 $CR_LN"; cr_end
+out=$(cjdg "$CR21D")
+check "12e: 두 절을 묶은 요청의 답은 원인 하나이고 대기다" \
+  "$(col "$out" 판정)/$(cnt "$out" 대기)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/1/원인해소 shift/clause-C1#1.md/0/1"
+CR21E=20261101-ae000421
+cr_src "$CR21E"
+mkdir -p "$FX_RUN_DIR/halt/shift"; printf '# 종료 절 근거 요청\n' > "$FX_RUN_DIR/halt/shift/clause-ZZ#1.md"
+fx_row 'blocked' "대상=rk" "스코프=cone" "원인=막힘" "앵커 세그먼트=clause-ZZ" "사유=교대 정지 — 종료 절 근거" \
+  "중단 기록=$FX_RUN_DIR/halt/shift/clause-ZZ#1.md" "기록 다이제스트=abc" "자리=종료 절 근거" "묶인 절=C1" "park 세그먼트=Z"
+fx_row '중단 답' "세그먼트=clause-ZZ" "중단 기록=$FX_RUN_DIR/halt/shift/clause-ZZ#1.md" \
+  '선택지=불가능으로 정산하고 이어 가기' '답한 주체=사람'
+cr_clause "$(wc -l < "$FX_LEDGER" | tr -d ' ')"; cr_end
+out=$(cjdg "$CR21E")
+check "12e: 선언되지 않은 절 이름의 기록을 가리키는 정산 답은 읽지 않고 원인 미상 대기다" \
+  "$(col "$out" 판정)/$(col "$out" 대기 3)/$(fact "$out" '원인 해소')" "대기/원인해소 원인 미상/0/1"
+
 # 22 — the judgment's time cap stops before the command.
 CR22=20261101-ae000022
 cr_src "$CR22"; cr_rec 'B#1.md' "$CR_GH" MERGED; cr_park B 'B#1.md'; cr_end

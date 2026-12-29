@@ -51,7 +51,7 @@ TERMINAL_SEGMENT_STATES = "머지됨 완료 park"
 LEDGER_H1 = ("# 파이프라인 런 보고서", "# 아침 보고서")
 KEEP_SERIES = frozenset(
     ["segment", "승인", "blocked", "cycle", "stage-result", "cost", "교대 기동", "run", "종료 절",
-     "handoff", "중단 답", "계정 이전", "버전 이동"]
+     "handoff", "중단 답", "승인 이월", "계정 이전", "버전 이동"]
 )
 # The row families, outside KEEP_SERIES, whose `PR` field names a pull request
 # of a segment; `Ledger.pr_refs` gathers them for `run_prs`.
@@ -436,7 +436,9 @@ def _halt_answer_state(numbered, tail, record=None):
     ran (`_halt_auto_next`, on the original record's tail) and the record
     does not put options before a person (`_halt_person_held`); `답함` and
     `되돌림` always come first. The person-held test reads `record`, or when
-    none is given the tail resolved as liveness.sh resolves it.
+    none is given the tail resolved as liveness.sh resolves it. A shift's
+    evidence request about a parked segment's clauses reads `거둠` in place of
+    `없음` or `되돌림` once the segment resumed (`_halt_withdrawn_line`).
     """
     st = _halt_answer_state_of(numbered, tail)
     if st == "없음" and record:
@@ -579,26 +581,54 @@ def _halt_auto_next(numbered, tail):
 
 
 def _halt_answer_state_of(numbered, tail):
-    """The state of the record `tail` names alone."""
+    """The state of the record `tail` names alone. A record a `승인 이월` row
+    with `결과=들임` names is answered too, as liveness.sh reads it."""
     last = None
     stamped = set()
     for no, ln in numbered:
-        if ln.startswith("- `중단 답` | "):
+        if ln.startswith("- `중단 답` | ") or (
+                ln.startswith("- `승인 이월` | ") and " | 결과=들임 " in ln + " "):
             for v in _field_whole_values(ln, "중단 기록"):
                 if v.endswith(tail):
                     last = no
         if ln.startswith("- `blocked` | "):
             stamped.update(_field_whole_values(ln, "막힌 답 줄"))
-    if last is None:
-        return "없음"
-    return "되돌림" if str(last) in stamped else "답함"
+    if last is not None and str(last) not in stamped:
+        return "답함"
+    if "/halt/shift/" in tail and _halt_withdrawn_line(numbered, tail) is not None:
+        return "거둠"
+    return "없음" if last is None else "되돌림"
+
+
+def _halt_withdrawn_line(numbered, tail):
+    """liveness.sh's `cc_halt_withdrawn_line` — the line that withdrew the
+    evidence request whose record path ends in `tail`, or None: the first
+    `segment` row, after the last cone row vouching for the record, that gives
+    the row's `park 세그먼트` a `상태` other than `park`."""
+    seg = ""
+    line = None
+
+    def last_of(ln, key):
+        vals = _field_whole_values(ln, key)
+        return vals[-1] if vals else ""
+
+    for no, ln in numbered:
+        if ln.startswith("- `blocked` | "):
+            if (last_of(ln, "중단 기록").endswith(tail) and last_of(ln, "스코프") == "cone"
+                    and last_of(ln, "기록 다이제스트")):
+                seg = last_of(ln, "park 세그먼트")
+                line = None
+        elif seg and line is None and ln.startswith("- `segment` | "):
+            if last_of(ln, "id") == seg and last_of(ln, "상태") not in ("", "park"):
+                line = no
+    return line
 
 
 def unanswered_halt_records(run_dir, numbered):
     """cc_unanswered_halts — (path, `없음` or `되돌림`) per record still waiting.
 
-    A record that reads `답함` or `자동처리` no longer waits for a person and
-    is left out. `numbered` is None for an empty ledger argument: no `중단 답`
+    A record that reads `답함`, `자동처리` or `거둠` no longer waits for a person
+    and is left out. `numbered` is None for an empty ledger argument: no `중단 답`
     is looked for and every record counts.
     """
     if run_dir.endswith("/"):
@@ -622,7 +652,7 @@ def unanswered_halt_records(run_dir, numbered):
             state = "없음"
             if numbered is not None:
                 state = _halt_answer_state(numbered, "/%s/%s/%s" % (leaf, sub, name), f)
-                if state in ("답함", "자동처리"):
+                if state in ("답함", "자동처리", "거둠"):
                     continue
             out.append((f, state))
     return out
@@ -755,7 +785,9 @@ def _launch_evidence(line):
     """liveness.sh's awk `launch_evidence`: a `stage-result` row of an attempt
     that really ran — a `세션 id` that is not `-` or `미상`, no `차단` field, not
     a death before the session (`답 운반` with `세션 id=미상`, or `관측`
-    beginning `스폰 전 대기 중`), and `종단 부류` `정상 완료` or `의도된 park`.
+    beginning `스폰 전 대기 중`), no `런 종료 멈춤` field (the run's own end
+    stopped it and no halt record stands behind it), and `종단 부류`
+    `정상 완료` or `의도된 park`.
     """
     if not line.startswith("- `stage-result`"):
         return False
@@ -767,6 +799,8 @@ def _launch_evidence(line):
     if _awk_fld(line, "답 운반") != "" and sid == "미상":
         return False
     if _awk_fld(line, "관측").startswith("스폰 전 대기 중"):
+        return False
+    if _awk_has(line, "런 종료 멈춤"):
         return False
     return _awk_fld(line, "종단 부류") in ("정상 완료", "의도된 park")
 
@@ -3631,6 +3665,10 @@ class Model:
                     # `run_steps`' owner once the steps are known.
                     "step": None,
                 }
+                # The boundary whose run end stopped the attempt, on such an
+                # attempt only.
+                if f.get("런 종료 멈춤"):
+                    pending["run_end_stop"] = f["런 종료 멈춤"]
                 out.append(pending)
             elif series == "cost":
                 f = split_fields(ln)
@@ -3748,7 +3786,7 @@ _DRIVER_NAME = {"audit": "S2", "split": "S2split", "visual": "S2V", "visual-publ
 _DRIVER_KIND = {"S4": "implement", "S5": "review", "S5R": "review", "S5F": "lead-fix"}
 # The plan skill of the step a segment attempt of that kind belongs to.
 _SEG_STEP_SKILL = {"implement": "implement", "review": "review", "lead-fix": "review"}
-_STATUS_ORDER = ("도는 중", "실패", "대기", "park", "끝남")
+_STATUS_ORDER = ("도는 중", "실패", "대기", "런 종료로 멈춤", "park", "끝남")
 
 
 def run_attempts(led, timeline):
@@ -3761,10 +3799,12 @@ def run_attempts(led, timeline):
         stages = _field_whole_values(ln, "스테이지")
         kind = kinds[-1] if kinds and kinds[-1] else None
         stage = stages[0] if stages else None
+        f = split_fields(ln)
         out.append({
             "line": no, "segs": segs, "stage": stage, "kind": kind, "has_kind": bool(kinds),
             "seg_kind": kind or _DRIVER_KIND.get(stage or ""),
-            "class": split_fields(ln).get("종단 부류"), "item": by_line.get(no),
+            "class": f.get("종단 부류"), "run_end_stop": f.get("런 종료 멈춤"),
+            "item": by_line.get(no),
         })
     return out
 
@@ -3773,6 +3813,8 @@ def _status_of(tries):
     if not tries:
         return "대기"
     cls = tries[-1]["class"]
+    if tries[-1]["run_end_stop"]:
+        return "런 종료로 멈춤"
     if cls == "정상 완료":
         return "끝남"
     if cls == "의도된 park":
@@ -3911,7 +3953,9 @@ def run_steps(plan_steps, attempts, segments, live, run_dir, running=()):
         for a in tries:
             owner.setdefault(a["line"], sid)
         started, ended, usd = _span(tries)
-        end_class = tries[-1]["class"] if tries else None
+        end_class = None
+        if tries:
+            end_class = "런 종료로 멈춤" if tries[-1]["run_end_stop"] else tries[-1]["class"]
         if now:
             starts = [e["start"] for e in now if e["start"] is not None]
             started = min(starts) if starts else None

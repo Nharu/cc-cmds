@@ -1,0 +1,7 @@
+# One turn of the relay's poll on a halt's confirmation command, the command run.
+include	spec-part/relay
+argv	main	confirm
+argv	main	poll
+argv	main	sleep
+stop	pause-cycles	3 arg 5 limit 600
+minus	pause-cycles	2 arg 5 limit 600

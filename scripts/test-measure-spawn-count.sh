@@ -16,9 +16,23 @@
 #     the list would be a process the run count cannot see. Two more static
 #     facts are held here: the unit list is the same in the tool, in this
 #     suite and in the gate suite's section that runs it, and every waiting
-#     loop of the orchestrator (below) is listed in `wait-loops.tsv` with the
-#     unit that measures it or the reason none does.
-#   - With `--runs`, the RUN count. It depends on the host, so it is asserted
+#     loop of the resident scripts (below) is listed in `wait-loops.tsv` with
+#     the unit that measures it or the reason none does. Both invocations hold
+#     that the baseline was written with bash 3.2, the bash the sessions run: one
+#     written with another bash would read as another host here, and skip every
+#     run assertion.
+#   - With `--runs`, first THE INCREMENT, the sums of `--increment`, on every
+#     Darwin host. They are judged on numbers fixed in `increment/` and not on
+#     a measurement, so a host whose conditions differ from the baseline's
+#     still judges them: `counts` holds a count for each unit, `sources` one
+#     interval for each constant, `want` the sums worked out apart from the
+#     tool, and `sources-now` the files that lack the three constants the tool
+#     has a value for without them, with their sums in `want-now`. Each judged
+#     state has its own `증가분 <state>` line. The caps are held at their edge:
+#     a sum equal to its cap passes and one 1/1000 above it does not. Anywhere
+#     but on Darwin one line says the sums are skipped. Whether this tree's own
+#     increment is within the caps is not asserted here.
+#   - Then, still with `--runs`, the RUN count. It depends on the host, so it is asserted
 #     only when the measuring conditions the baseline records equal the present
 #     ones. A different `uname -s` or bash version is another host, and so is a
 #     different list of stub names whose real binary is a bash script (the
@@ -30,7 +44,9 @@
 #     that moved it, and fails. Then: the calibration target counts 6, the
 #     builtin pipeline line counts 1 and the function pipeline line counts 2
 #     (the omission the tool's head comment states, measured as it states it),
-#     every unit counts no more than its bound, no command the trap saw run by
+#     the four `pause-*` controls count 2, 0, 6 and 4 (a loop that pauses with
+#     `sleep` and one that pauses with `read -t` are cut at the same turn), every
+#     unit counts no more than its bound, no command the trap saw run by
 #     name went around its stub, a unit with a twin counts the same on its
 #     small ledgers and on the grown ones, and a unit counts the same with
 #     three more live runs beside its own, copied from its run and listed where
@@ -46,13 +62,28 @@
 # of a loop already: the tool prints their second cycle less their first. The
 # slices that make a unit cheaper lower its bound with the change.
 #
-# A WAITING LOOP is a `while :; do` or `while true; do` of a file under
-# `plugins/cc-cmds/orchestrator/`, from its head line to the `done` at the
-# same indentation, whose lines other than comments hold `sleep`, a `read`
-# with `-t`, `$(date`, `date -u`, `date +`, `SECONDS`, a `*_is_live` call or
-# `kill -0`. Each is a `<file> <function>` pair (`(main)` at a script's top
-# level), and `wait-loops.tsv` lists exactly those pairs, each with the unit
-# list (comma-separated) that measures it or `제외` and the reason.
+# UNITS WITHOUT A TWIN ARE MEASURED SIDE BY SIDE by `--runs` alone: those from
+# U23 on whose bound carries `no-runs-twin` and whose spec has no `twin` row, three
+# at a time or one for each CPU when there are fewer, before the rest. Each has
+# a copy root, a log and stubs of its own, so it counts what it counts alone.
+# Verdicts are still made one unit after another. `--round` and `--units`
+# measure one unit at a time, so that a run cut off part way has kept
+# everything before the unit it was at.
+#
+# A WAITING LOOP is one of a file under `plugins/cc-cmds/orchestrator/` or
+# `plugins/cc-cmds/hostq/`, or of the cache keepalive hook, found in either of
+# two ways:
+#
+#   - the tool's `--loops`: a `while` or `until` of any form that pauses with
+#     `sleep` or a `read` given `-t`, itself or through a function it calls;
+#   - a `while :; do` or `while true; do`, from its head line to the `done` at
+#     the same indentation, whose lines other than comments hold `sleep`, a
+#     `read` with `-t`, `$(date`, `date -u`, `date +`, `SECONDS`, a `*_is_live`
+#     call or `kill -0`. It finds a loop whose pause is more than one call away.
+#
+# Each is a `<file> <function>` pair (`(main)` at a script's top level), and
+# `wait-loops.tsv` lists exactly those pairs, each with the unit list
+# (comma-separated) that measures it or `제외` and the reason.
 #
 # A TARGET THAT REWRITES PATH is the case the stub-bypass assertion is for: a
 # rewrite that puts the system directories first would hide every command after
@@ -79,9 +110,9 @@
 # bound is judged without measuring again.
 #
 #   - THE VERDICT ON EVERY UNIT is `--runs --round <name>` exiting 0 with a
-#     scope line that reads `판정 22/22`. Exit 0 alone says only that what this
+#     scope line that reads `판정 62/62`. Exit 0 alone says only that what this
 #     run selected passed; a host whose conditions differ also exits 0, with
-#     `판정 0/22`.
+#     `판정 0/62`.
 #   - AN INDEPENDENT MEASUREMENT NEEDS A NEW ROUND NAME. The same name on the
 #     same tree reads back what it kept and measures nothing.
 #   - A round no run has used for 14 days is removed by the next `--round` run.
@@ -112,7 +143,7 @@ MEASURE="$script_dir/measure-spawn-count.sh"
 FIX="$repo_root/tests/fixtures/measure-spawn-count"
 BASELINE="$FIX/baseline.tsv"
 BOUNDS_DIR="$FIX/bounds"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62"
 WAIT_LOOPS="$FIX/wait-loops.tsv"
 GATE_SUITE="$script_dir/test-gate.sh"
 # The unit that runs each target which rewrites PATH: `<target> <unit>` lines.
@@ -361,8 +392,12 @@ measure_unit() {
     [ "$u" = runs-control ] || REUSED="${REUSED:+$REUSED,}$u"
     return 0
   fi
-  bash "$MEASURE" --unit "$u" "$@" > "$WORK/$u.out" 2>"$WORK/$u.err"
-  rc=$?
+  if [ -f "$WORK/$u.rc" ]; then
+    read -r rc < "$WORK/$u.rc"
+  else
+    bash "$MEASURE" --unit "$u" "$@" > "$WORK/$u.out" 2>"$WORK/$u.err"
+    rc=$?
+  fi
   if [ "$rc" != 0 ] || ! is_int "$(field "$WORK/$u.out" "$u")"; then return "$rc"; fi
   if [ -n "$ROUND" ]; then
     now=$(input_digest 2>"$WORK/digest.err") || now=""
@@ -375,6 +410,27 @@ measure_unit() {
   fi
   [ "$u" = runs-control ] || MEASURED="${MEASURED:+$MEASURED,}$u"
   return 0
+}
+
+# measure_ahead <unit>... — measure units that have no twin side by side, each
+# exit code left in `$WORK/<unit>.rc` for `measure_unit`. A worker stops when the
+# scratch directory is gone, which is what a cut-off suite leaves it.
+measure_ahead() {
+  local j n u pids="" p
+  n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || n=1
+  is_int "$n" && [ "$n" -ge 1 ] || n=1
+  [ "$n" -le 3 ] || n=3
+  mkdir -p "$WORK/ahead"
+  for ((j = 0; j < n; j++)); do
+    ( for u in "$@"; do
+        [ -d "$WORK/ahead" ] || exit 0
+        mkdir "$WORK/ahead/$u" 2>/dev/null || continue
+        bash "$MEASURE" --unit "$u" --small-only --no-runs-twin > "$WORK/$u.out" 2>"$WORK/$u.err"
+        printf '%s\n' "$?" > "$WORK/$u.rc"
+      done ) &
+    pids="$pids $!"
+  done
+  for p in $pids; do wait "$p"; done
 }
 
 if [ -n "$ROUND" ]; then
@@ -393,6 +449,14 @@ fi
 
 bash "$MEASURE" --static > "$WORK/static.txt" 2>"$WORK/static.err"
 check "정적 셈이 성공한다" "$?" "0"
+
+REGENERATE='PATH="/bin:$PATH" /bin/bash scripts/measure-spawn-count.sh --baseline'
+cond_value() { awk -F '\t' -v n="$2" '$1 == "cond" && $2 == n { print $3; exit }' "$1"; }
+base_bash=$(cond_value "$BASELINE" bash)
+case "$base_bash" in
+  3.2|3.2.*) ok "기준선이 bash 3.2 로 만들어졌다 ($base_bash)" ;;
+  *) bad "기준선이 bash 3.2 로 만들어졌다" "cond bash 가 '$base_bash' 다 — 다시 만든다: $REGENERATE" ;;
+esac
 
 if [ "$MODE" = static ]; then
 # ---------------------------------------------------------------------------
@@ -459,10 +523,16 @@ tool_units=$(sed -n 's/^UNITS="\(.*\)"$/\1/p' "$MEASURE")
 gate_units=$(awk '/^  for s118m_u in / { sub(/^  for s118m_u in /, ""); sub(/; do.*$/, ""); print; exit }' "$GATE_SUITE")
 check "측정 도구의 단위 목록이 이 시험의 목록과 같다" "$tool_units" "$UNITS"
 check "게이트 시험 118m 의 단위 목록이 이 시험의 목록과 같다" "$gate_units" "$UNITS"
-# Every waiting loop of the orchestrator is listed with the unit that measures
-# it, or excluded with a reason: a new loop that polls a live stage is a cost
-# no bound holds until it is listed.
-( cd "$repo_root" && for f in plugins/cc-cmds/orchestrator/*.sh; do
+# Every waiting loop of the resident scripts is listed with the unit that
+# measures it, or excluded with a reason: a new loop that polls is a cost no
+# bound holds until it is listed.
+#
+# loop_pairs <file>... — the waiting loops of the files as sorted `<file>
+# <function>` lines, a relative path read from the repository root. It fails
+# when the tool could not read a file through, rather than list fewer loops.
+loop_pairs() {
+  bash "$MEASURE" --loops "$@" > "$WORK/loops.tool" 2>"$WORK/loops.err" || return 1
+  ( cd "$repo_root" && for f in "$@"; do
     awk -v f="$f" '
       function body_hit(s) {
         return (s ~ /(^|[^A-Za-z0-9_])sleep([^A-Za-z0-9_]|$)/ || s ~ /(^|[^A-Za-z0-9_])read [^;|&]*-t/ ||
@@ -482,14 +552,37 @@ check "게이트 시험 118m 의 단위 목록이 이 시험의 목록과 같다
         line = $0; sub(/^[ \t]+/, "", line)
         if (substr(line, 1, 1) != "#" && body_hit(line)) hit = 1
       }' "$f"
-  done ) | LC_ALL=C sort > "$WORK/wait-loops.found"
+  done ) > "$WORK/loops.lines" && LC_ALL=C sort -u "$WORK/loops.tool" "$WORK/loops.lines"
+}
+# loops_differ <found> <listed> — the pairs only one of the two holds, `<` in
+# the list alone and `>` in the files alone; nothing when they are the same.
+loops_differ() { diff "$2" "$1" | grep '^[<>]' | tr '\t\n' ' '; }
+
+# The enumeration on a known input, so one that finds nothing, or that reads
+# quoted text and here documents as code, cannot pass the comparison below.
+known=$(bash "$MEASURE" --loops "$FIX/loops/known.sh" 2>&1 | cut -f 2 | tr '\n' ' ')
+check "알려진 입력에서 멈추는 루프만 모든 꼴로 열거한다" "$known" \
+  "one_line condition do_below timed_read joined_option through_for calls_pauser innermost in_substitution (main) "
+
+LOOP_FILES=()
+while IFS= read -r f; do LOOP_FILES+=("$f"); done <<EOF
+$(cd "$repo_root" && ls plugins/cc-cmds/orchestrator/*.sh plugins/cc-cmds/hostq/*.sh plugins/cc-cmds/hooks/stage-cache-keepalive.sh)
+EOF
+loop_pairs "${LOOP_FILES[@]}" > "$WORK/wait-loops.found"
+check "대기 루프를 끝까지 열거한다" "$? $(tr '\n' ' ' < "$WORK/loops.err")" "0 "
 if [ -f "$WAIT_LOOPS" ]; then
   awk -F '\t' 'NR > 1 && NF >= 4 { print $1 "\t" $2 }' "$WAIT_LOOPS" | LC_ALL=C sort > "$WORK/wait-loops.listed"
-  if cmp -s "$WORK/wait-loops.found" "$WORK/wait-loops.listed"; then
+  unlisted=$(loops_differ "$WORK/wait-loops.found" "$WORK/wait-loops.listed")
+  if [ -z "$unlisted" ]; then
     ok "대기 루프 열거가 wait-loops.tsv 와 같다 ($(wc -l < "$WORK/wait-loops.found" | tr -d ' ')개)"
   else
-    bad "대기 루프 열거" "wait-loops.tsv 와 다르다 — $(diff "$WORK/wait-loops.listed" "$WORK/wait-loops.found" | grep '^[<>]' | tr '\t\n' ' ')"
+    bad "대기 루프 열거" "wait-loops.tsv 와 다르다 — $unlisted"
   fi
+  # The comparison can fail: one more file with a loop the list does not hold.
+  printf 'poll_more() {\n  until [ -e "$1" ]; do sleep 5; done\n}\n' > "$WORK/more.sh"
+  { cat "$WORK/wait-loops.found"; loop_pairs "$WORK/more.sh"; } | LC_ALL=C sort > "$WORK/wait-loops.more"
+  check "목록에 없는 대기 루프가 생기면 대조가 그 루프를 짚는다" \
+    "$(loops_differ "$WORK/wait-loops.more" "$WORK/wait-loops.found")" "> $WORK/more.sh poll_more "
   badu=$(awk -F '\t' -v units=" $UNITS " 'NR > 1 {
       if ($3 == "제외") { if ($4 == "" || $4 == "-") print $1 " " $2 ": 이유 없음"; next }
       n = split($3, a, ","); if (n == 0) print $1 " " $2 ": 단위 없음"
@@ -507,7 +600,6 @@ fi
 # named in the `script-stubs` condition, and a version manager's `shims`
 # directory is skipped, so a script there is neither a stub's target nor named.
 # ---------------------------------------------------------------------------
-cond_value() { awk -F '\t' -v n="$2" '$1 == "cond" && $2 == n { print $3; exit }' "$1"; }
 mkdir -p "$WORK/wrap" "$WORK/vm/shims"
 cat > "$WORK/wrap/sed" <<EOF
 #!/usr/bin/env bash
@@ -529,6 +621,131 @@ if [ -n "$plain_ss" ]; then
     "$(cond_value "$WORK/cond-vm.txt" script-stubs)" "$plain_ss"
 else
   bad "script-stubs 조건" "PATH 를 바꾸지 않은 --cond 에 script-stubs 행이 없다"
+fi
+
+# ---------------------------------------------------------------------------
+# The increment, on fixed counts and intervals. It comes before the conditions
+# are compared, because a host whose conditions differ must still judge it.
+# ---------------------------------------------------------------------------
+INC="$FIX/increment"
+# increment <name> <counts> <sources> [<directory>] — one run of the sums, its
+# lines in `$WORK/inc.<name>` and its exit code in INC_RC. The directory goes first on
+# PATH; `env` finds `bash` there, where this shell would use the one it knows.
+increment() {
+  env PATH="${4:+$4:}$PATH" bash "$MEASURE" --increment --counts "$2" --sources "$3" > "$WORK/inc.$1" 2>"$WORK/inc.$1.err"
+  INC_RC=$?
+}
+# want_lines <table> <all|judged|printed> — the tool's lines of a want table.
+want_lines() {
+  awk -F '\t' -v k="$2" '{ out = ($3 == "-") }
+    k == "all" || (k == "printed") == out { print "increment." $1 "=" $2 " cap=" $3 (out ? " (출력만)" : "") }' "$1"
+}
+# over <name> — the states a run says are over their cap, space-joined.
+over() { sed -n 's/^increment\.\([^=]*\)=.* 넘음$/\1/p' "$WORK/inc.$1" | tr '\n' ' '; }
+# with <counts> <unit> <count>... — the counts with these in place, on stdout.
+with() {
+  local f=$1 t=" "
+  shift
+  while [ "$#" -gt 0 ]; do t="$t$1=$2 "; shift 2; done
+  awk -v t="$t" '{ i = index(t, " " $1 "="); if (i) { r = substr(t, i + length($1) + 2); sub(/ .*/, "", r); $2 = r } print }' "$f"
+}
+
+if [ "$(uname -s)" != Darwin ]; then
+  printf '증가분 건너뜀 — Darwin 이 아니다\n'
+else
+  # Each interval has a value of its own here, so a sum that read one in
+  # another's place comes out different.
+  increment fixed "$INC/counts" "$INC/sources"
+  check "증가분이 모두 상한 안이면 종료 0" "$INC_RC $(tail -n 3 "$WORK/inc.fixed.err" | tr '\n' ' ')" "0 "
+  want_lines "$INC/want" judged > "$WORK/inc.judged"
+  while IFS= read -r line; do
+    s=${line#increment.}; s=${s%%=*}
+    check "증가분 $s" "$(grep -F -- "increment.$s=" "$WORK/inc.fixed")" "$line"
+  done < "$WORK/inc.judged"
+  want_lines "$INC/want" all > "$WORK/inc.want"
+  grep '^increment\.' "$WORK/inc.fixed" > "$WORK/inc.got"
+  check "셈하는 상태와 출력만 하는 상태가 따로 셈한 표와 줄까지 같다" "$(diff "$WORK/inc.want" "$WORK/inc.got")" ""
+
+  # A tree without the three constants: facts computed each 60 seconds, a wait
+  # set derived every turn, and the fleet's child turning each second.
+  cp -R "$INC/sources" "$WORK/inc-now" && cp -R "$INC/sources-now/." "$WORK/inc-now/"
+  increment now "$INC/counts" "$WORK/inc-now"
+  check "상수 셋이 없는 소스의 증가분 — 종료 0" "$INC_RC" "0"
+  want_lines "$INC/want-now" all > "$WORK/inc.want"
+  grep '^increment\.' "$WORK/inc.now" > "$WORK/inc.got"
+  check "상수 셋이 없는 소스는 지금 주기로 셈한다" "$(diff "$WORK/inc.want" "$WORK/inc.got")" ""
+
+  # The edge of a cap. Every interval is 1000 seconds and a derivation 2000, so
+  # a count is its own sum in 1/1000 a second. The watchers are 36 and the
+  # supervisor 180.
+  cp -R "$INC/sources" "$WORK/inc-edge"
+  find "$WORK/inc-edge" -type f > "$WORK/inc-edge.files"
+  while IFS= read -r f; do
+    sed -E -e 's/(refreshInterval = |INTERVAL=|_SECONDS=|_MAX_S = )[0-9.]+/\11000/' \
+      -e 's/( v=|- last\)\) -ge |_SECS:-\}" )[0-9]+/\11000/' \
+      -e 's/(GATE_RELAY_DERIVE_MAX_SECONDS=)[0-9]+/\12000/' "$f" > "$WORK/edge.part" && cat "$WORK/edge.part" > "$f"
+  done < "$WORK/inc-edge.files"
+  awk '{ print $1, 0 }' "$INC/counts" > "$WORK/zero"
+  # What is only printed is over 5 a second, or 1 for the session, in the same
+  # run: the observer's fallback screens, a red base beside a run that waits for
+  # something else, two waits at once, a log that grows, a second queued command
+  # and a check over two pairs.
+  with "$WORK/zero" U58 998 U22 3784 U55 2000 U5 1000 U31 1 U35 5000 U23 1 U32 5000 > "$WORK/at-cap"
+  increment at "$WORK/at-cap" "$WORK/inc-edge"
+  check "상한과 같은 합은 통과한다 — 종료 0" "$INC_RC $(over at)" "0 "
+  check "상한과 같은 세션의 합이 1.000 이다" "$(grep '^increment\.session\.none=' "$WORK/inc.at")" "increment.session.none=1.000 cap=1"
+  check "상한과 같은 런의 합이 5.000 이다" "$(grep '^increment\.run\.stage\.no-fifo\.seat=' "$WORK/inc.at")" \
+    "increment.run.stage.no-fifo.seat=5.000 cap=5"
+  for s in session.live.observer-off=1.002 run.stage.no-fifo.fleet.red-base=5.001 run.stage-ci.no-fifo.seat=5.216 \
+           run.stage-growing.no-fifo.seat=6.000 run.queue-two.no-fifo.seat=5.181 run.approval.no-fifo.fleet.two-pairs=5.036; do
+    check "출력만 하는 상태는 상한을 넘어도 판정하지 않는다 (${s%%=*})" \
+      "$(grep -F -- "increment.${s%%=*}=" "$WORK/inc.at")" "increment.$s cap=- (출력만)"
+  done
+  with "$WORK/at-cap" U58 999 > "$WORK/counts.part"
+  increment session-over "$WORK/counts.part" "$WORK/inc-edge"
+  check "세션의 합이 상한을 1/1000 넘으면 종료 1 이고 그 상태만 넘음이다" "$INC_RC $(over session-over)" "1 session.none "
+  with "$WORK/at-cap" U22 3785 > "$WORK/counts.part"
+  increment run-over "$WORK/counts.part" "$WORK/inc-edge"
+  check "런의 합이 상한을 1/1000 넘으면 종료 1 이고 그 셈을 쓰는 상태만 넘음이다" "$INC_RC $(over run-over)" \
+    "1 run.stage.no-fifo.seat run.stage.no-fifo.fleet run.queue.no-fifo.seat run.queue.no-fifo.fleet "
+
+  # What cannot be summed is exit 2, never a sum of less.
+  grep -v '^U44 ' "$INC/counts" > "$WORK/counts.part"
+  increment missing "$WORK/counts.part" "$INC/sources"
+  check "받은 셈에 단위가 빠지면 종료 2" "$INC_RC $(grep -c '^increment\.' "$WORK/inc.missing")" "2 0"
+  with "$INC/counts" U44 2x > "$WORK/counts.part"
+  increment malformed "$WORK/counts.part" "$INC/sources"
+  check "받은 셈이 정수가 아니면 종료 2" "$INC_RC $(grep -c '^increment\.' "$WORK/inc.malformed")" "2 0"
+  cp -R "$INC/sources" "$WORK/inc-unread"
+  grep -v '^readonly GATE_WAIT_POLL_SECONDS=' "$INC/sources/plugins/cc-cmds/orchestrator/gate.sh" \
+    > "$WORK/inc-unread/plugins/cc-cmds/orchestrator/gate.sh"
+  increment unread "$INC/counts" "$WORK/inc-unread"
+  check "간격을 읽지 못하면 종료 2" "$INC_RC $(grep -c '^increment\.' "$WORK/inc.unread")" "2 0"
+  mkdir -p "$WORK/elsewhere" "$WORK/bash5"
+  printf '#!/bin/sh\necho Linux\n' > "$WORK/elsewhere/uname"
+  chmod +x "$WORK/elsewhere/uname"
+  increment elsewhere "$INC/counts" "$INC/sources" "$WORK/elsewhere"
+  check "Darwin 이 아니면 도구가 종료 2 로 끝난다" "$INC_RC $(grep -c '^increment\.' "$WORK/inc.elsewhere")" "2 0"
+
+  # A PATH whose first bash is a newer one: the tool starts itself again under
+  # `/bin/bash` and the sums are the same. The stand-in answers with version 5 and
+  # runs a script as one that sees version 5; `BASH_ENV` is gone after that, so the
+  # bash started again sees its own version.
+  printf "BASH_VERSION='5.2.37(1)-release'\nunset BASH_ENV\n" > "$WORK/bash5/env"
+  cat > "$WORK/bash5/bash" <<EOF
+#!/bin/sh
+case "\$1" in
+  --version) echo 'GNU bash, version 5.2.37(1)-release'; exit 0 ;;
+  -c) case "\$2" in *BASH_VERSION*) echo '5.2.37(1)-release'; exit 0 ;; esac ;;
+esac
+BASH_ENV="$WORK/bash5/env" exec /bin/bash "\$@"
+EOF
+  chmod +x "$WORK/bash5/bash"
+  printf 'echo "$BASH_VERSION"\n' > "$WORK/bash5/ask.sh"
+  check "PATH 맨 앞의 bash 가 버전 5 로 답한다" "$(env PATH="$WORK/bash5:$PATH" bash "$WORK/bash5/ask.sh")" "5.2.37(1)-release"
+  increment bash5 "$INC/counts" "$INC/sources" "$WORK/bash5"
+  check "PATH 맨 앞의 bash 가 버전 5 여도 /bin/bash 로 다시 띄워 같은 줄을 낸다" \
+    "$INC_RC $(diff "$WORK/inc.fixed" "$WORK/inc.bash5")" "0 "
 fi
 
 # ---------------------------------------------------------------------------
@@ -556,7 +773,7 @@ if [ -n "$host" ]; then
   finish
 fi
 if [ -n "$stale" ]; then
-  bad "측정 조건이 기준선과 같다" "같은 호스트에서 다음이 다르다 — 바꾼 변경이 기준선을 다시 만들지 않았다 (bash scripts/measure-spawn-count.sh --baseline)
+  bad "측정 조건이 기준선과 같다" "같은 호스트에서 다음이 다르다 — 바꾼 변경이 기준선을 다시 만들지 않았다 ($REGENERATE)
 $stale"
   finish
 fi
@@ -597,6 +814,14 @@ check "감시 shim 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이
 PATH="$WORK/vm/shims:$PATH" bash "$MEASURE" --calibrate > "$WORK/cal-vm.txt" 2>"$WORK/cal-vm.err"
 check "버전 관리 도구의 shims 디렉터리가 PATH 앞에 있어도 교정 대상의 셈이 6 이다 (shim 의 하위 셸을 세지 않는다)" \
   "$(field "$WORK/cal-vm.txt" calibrate)" "6"
+# A loop that pauses with `sleep` and one that pauses with `read -t` are cut at
+# the same turn, with work in the turn and without. They are asked of the tool
+# itself: a round keeps the units, and these are none.
+for t in "pause-sleep 2" "pause-read 0" "pause-sleep-work 6" "pause-read-work 4"; do
+  u=${t% *}
+  bash "$MEASURE" --unit "$u" > "$WORK/$u.out" 2>"$WORK/$u.err"
+  check "정지 꼴 대조 $u 의 셈이 ${t#* } 이다" "$? $(field "$WORK/$u.out" "$u")" "0 ${t#* }"
+done
 # The positive control reads one file per run its session index lists, so the
 # run-count twin counts it three more: a twin that adds runs nothing reads
 # would leave the two counts equal and fail this, not pass every unit.
@@ -609,6 +834,16 @@ else
 fi
 check "런 수 쌍둥이의 양성 대조에서 런을 더한 측정도 스텁을 거치지 않은 명령이 없다" \
   "$(field "$WORK/runs-control.out" runs-control.runs.bypass)" "0"
+
+if [ -z "$SCOPED" ]; then
+  ahead=""
+  for u in $SELECTED; do
+    case "$u" in U[1-9]|U1[0-9]|U2[0-2]) continue ;; esac
+    grep -q '^[0-9][0-9]* \(no-twin \)\{0,1\}no-runs-twin$' "$BOUNDS_DIR/$u" 2>/dev/null &&
+      ! grep -q "^twin$(printf '\t')" "$FIX/runs/spec/$u" && ahead="$ahead $u"
+  done
+  measure_ahead $ahead
+fi
 
 for u in $SELECTED; do
   bf="$BOUNDS_DIR/$u"

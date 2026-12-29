@@ -244,6 +244,16 @@ has "halt: a pre-dispatch size record is an unbound gate-unanswerable" "$(stops)
 row stage-result '세그먼트=rc' '스테이지=rc' '종류=reconverge' '실행 버전=2' '종단 부류=정상 완료'
 check "halt: a completed attempt after the size stop resolves it" "$(stops)" ""
 
+# An attempt the run's own end stopped: its row carries the park's class and
+# `런 종료 멈춤`, it wrote no halt record, or one after the stop that the gate
+# moved aside. Neither the stage nor the moved record is an event.
+newcase
+row stage-result '세그먼트=re1' '스테이지=re1' '종류=implement' '실행 버전=1' '종단 부류=의도된 park' '런 종료 멈춤=마감'
+row stage-result '세그먼트=re2' '스테이지=re2' '종류=review' '실행 버전=1' '종단 부류=의도된 park' '런 종료 멈춤=마감' '옮긴 중단 기록=halt/re2#1.md.run-ended'
+halt 're2#1' gate-unanswerable
+mv "$RD/halt/re2#1.md" "$RD/halt/re2#1.md.run-ended"
+check "stage: an attempt the run's end stopped is no event" "$(stops)" ""
+
 # The copy `gate_adoption_halt_carry` makes of an earlier run's record and its
 # attachment, and the answer a seat writes beside a record, are not this run's
 # halt records — even when the answer body quotes a `**분류**` line.
@@ -253,6 +263,22 @@ halt 'impl#adopted-20261001-a1bbfcee' gate-unanswerable
 halt 'impl#adopted-20261001-a1bbfcee.attach' precondition-failed
 halt 'impl#2.answer' precondition-failed
 check "halt: an adopted copy and attachments are no event" "$(stops)" ""
+
+# Nor are the copies a re-kickoff's follow-up run makes: of the earlier run's
+# approvals (`gate_chain_approval_import`) and of its open answer
+# (`gate_chain_halt_import`). The stage they are keyed on completed here, and
+# no attempt number of the copy's name can resolve them.
+newcase
+row stage-result '세그먼트=-' '스테이지=S2P' '종류=visual-publish' '실행 버전=1' '종단 부류=정상 완료'
+halt 'S2P#approved-20261001-a1bbfcee-v' gate-unanswerable
+halt 'S2P#approved-20261001-a1bbfcee-v-2' gate-unanswerable
+halt 'S2P#approved-20261001-a1bbfcee-ds' gate-unanswerable
+check "halt: the copies of an earlier run's approvals are no event" "$(stops)" ""
+halt 'S2P#chained-20261001-a1bbfcee' gate-unanswerable
+check "halt: the copy of an earlier run's carried answer is no event" "$(stops)" ""
+halt 'S2P#2' gate-unanswerable
+check "halt: a record of the run's own beside those copies is still one event" \
+  "$(stops | grep -c '^halt/gate-unanswerable/')" "1"
 
 # A routing shift's stop, in the shape `act --kind shift-halt` writes: the
 # record under `halt/shift/<seg>#<n>.md` and one cone row anchored on the
@@ -410,6 +436,10 @@ check "pin: the adoption carry names its copy #adopted-" \
   "$(sed -n '/^gate_adoption_halt_carry() {/,/^}/p' "$GATE" | grep -cF '#adopted-$GATE_CARRY_SRC.md"')" "1"
 check "pin: the adoption carry names its attachment .answer.md" \
   "$(sed -n '/^gate_adoption_halt_carry() {/,/^}/p' "$GATE" | grep -cF 'adst="${dst%.md}.answer.md"')" "1"
+check "pin: the chain carry names its copy #chained-" \
+  "$(sed -n '/^gate_chain_halt_import() {/,/^}/p' "$GATE" | grep -cF '#chained-$GATE_CARRY_SRC')" "1"
+check "pin: the approval carry names its copy #approved-" \
+  "$(sed -n '/^gate_chain_approval_import() {/,/^}/p' "$GATE" | grep -cF 'dst="$RUN_DIR/halt/$key#approved-$src-$ab.md"')" "1"
 check "pin: the shift halt record is <seg>#<n>.md under the shift halt directory" \
   "$( { grep -cF 'sdst="$sdir/$seg#$sn.md"' "$GATE" || true; } )" "1"
 check "pin: the shift halt directory is the run's halt/shift" \

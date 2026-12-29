@@ -1,0 +1,8 @@
+# One turn of the relay's poll on an account with room, the ledger grown since the turn before.
+include	spec-part/relay
+env	CC_CMDS_AUTOPILOT_AUTO_RESOLVE	0
+argv	main	account
+argv	main	derive
+argv	main	fifo
+stop	pause-cycles	3 limit 600
+minus	pause-cycles	2 limit 600

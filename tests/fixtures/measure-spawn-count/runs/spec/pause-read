@@ -1,0 +1,7 @@
+fixture	copy	pause-control .
+argv	main	@ROOT@/loop.sh
+argv	main	read
+argv	main	0
+stop	pause-cycles	3 arg 1 limit 60
+minus	pause-cycles	1 arg 1 limit 60
+stop	no-file	turn-4

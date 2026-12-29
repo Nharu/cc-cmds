@@ -63,8 +63,8 @@
 #
 # AN ENDED RUN WITH SOMETHING STILL RUNNING IS `끝남 대기`, NOT `진행 중`. A
 # boundary end (deadline, ceiling, no progress) writes a non-empty `done` without
-# waiting for a live stage, so the stage's `stage-result` row lands after the
-# end. When the run directory holds a non-empty `done` (`-s`, the reading the
+# waiting for a live stage: the gate refuses that stage's next act and the stage
+# ends its turn, so its `stage-result` row lands a little after the end. When the run directory holds a non-empty `done` (`-s`, the reading the
 # candidate state uses) and the waiting predicate holds, `detect` prints
 # `판정 끝남 대기 <id>`, one `남은 프로세스` line per live process and one notice,
 # and ends. The waiting predicate is `rk_await_live`: the four predicates above,
@@ -399,8 +399,8 @@
 # (`원인=없음` when none), `중단기록=<기록 이름,…>` (the previous run's
 # unanswered halt records of that segment) and `이월=재수렴` (the gate would
 # carry the source's open answer into the new run — a `재수렴`, an answer an
-# `이월` row names, or a seat-run answer a later deadline row left unspent;
-# the token keeps its first name) or `이월=불가` (the source holds an
+# `이월` row names, an answer whose carrying attempt the run's end stopped, or a
+# seat-run answer a later deadline row left unspent; the token keeps its first name) or `이월=불가` (the source holds an
 # open answer the gate would not carry, which stays with the source), then `미입양=PR들여오기` — on an
 # `입양불가` line too, after its reason — when the frozen document declares the
 # slice `절단점: PR` and the latest landing any run of the document left for it
@@ -780,6 +780,28 @@ rk_visual_notice() {
     "$base" "$ids" "$chg"
 }
 
+# rk_approval_carry_notice — one `고지` line per approval a person gave in the
+# previous run that the new run cannot bring in, with the gate's reason
+# (`gate_chain_approval_source`). An approval that comes over is not named, and
+# a gate child that could not answer prints nothing: the re-kickoff goes on
+# either way, and the new run's gate judges again.
+rk_approval_carry_notice() {
+  local key out res cls rec why
+  key=$(manifest_field '요소' '설계 문서')
+  case "$key" in ''|'(없음)') return 0 ;; esac
+  out=$(rk_gate approval-source "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/approval.err" \
+        "$RK_PREV" "$(rk_doc_path "$key")" -)
+  while IFS="$TAB" read -r res cls rec why; do
+    [ "$res" = '못 들임' ] || continue
+    rec=${rec##*/}
+    if [ "$rec" = "-" ]; then rec=''; else rec="($rec)"; fi
+    printf '고지\t이전 런 %s 의 %s 승인%s은 새 런으로 이어받지 못합니다 — %s\n' "$RK_PREV" "$cls" "$rec" "$why"
+  done <<EOF
+$out
+EOF
+  return 0
+}
+
 # rk_wide_instant <value> — epoch seconds, or nothing. A trailing `Z` and a
 # trailing `±HHMM` are rewritten to `±HH:MM` first, and the driver's own reader
 # decides the rest: it renders the value back to itself and refuses an offset
@@ -899,10 +921,27 @@ EOF
 #                                     <절 id><TAB><선택지|-><TAB><shift/기록 이름|-><TAB><기록 다이제스트|->
 #                                     — the person's last answer on that
 #                                     clause, the gate's
-#                                     `gate_clause_settle_answer_row`; nothing
-#                                     when there is no such clause, and
-#                                     판정불가 when any line is not of that
-#                                     shape. A digest that is not 64 hex is `-`
+#                                     `gate_clause_settle_answer_row`. The
+#                                     record is keyed on a declared clause, not
+#                                     always on this one: a request that asks
+#                                     about several clauses together is named
+#                                     after the first, so several lines may
+#                                     name one record. Nothing when there is no
+#                                     such clause, and 판정불가 when any line
+#                                     is not of that shape or its record is
+#                                     keyed on no declared clause. A digest
+#                                     that is not 64 hex is `-`
+#   approval-source <run id> <doc> <step id|->
+#                                     per class of approval a person gave in that
+#                                     run, one line — 들임<TAB><부류><TAB>
+#                                     <출처 기록><TAB><출처 줄> or 못 들임<TAB>
+#                                     <부류><TAB><출처 기록|-><TAB><까닭>, the
+#                                     gate's `gate_chain_approval_source`;
+#                                     nothing when there is none, and 판정불가
+#                                     when any line is not of that shape. The
+#                                     manifest is that run's own, never the
+#                                     one-row copy: the check reads its design
+#                                     document field
 #
 # The context is the caller's to choose and the gate functions trust it: for
 # `adopt-check` and `halt-source` the manifest is a private copy holding only
@@ -1014,10 +1053,15 @@ ROWS
           if [ -n "$v" ]; then
             o=$(gate_row_field "$v" "선택지")
             r=$(gate_row_field "$v" "중단 기록"); r="shift/${r##*/}"
+            c=${r#shift/clause-}; c=${c%#*}
+            case " $(gate_clause_ids | tr "\n" " ") " in *" $c "*) ;; *) r="선언되지 않은 절" ;; esac
             d=$(gate_row_field "$v" "기록 다이제스트")
           fi
           printf "%s\t%s\t%s\t%s\n" "$k" "${o:--}" "${r:--}" "${d:--}"
         done ;;
+      approval-source)
+        printf "approval-source\n"
+        gate_chain_approval_source "$a1" "$a2" "$a3" 2>"$err" ;;
     esac
   ' _ "$g" "$@" 2>/dev/null)
   case "$mode" in
@@ -1108,7 +1152,8 @@ EOF
       case "$out" in ''|*[!A-Za-z0-9._-]*) out='미상' ;; esac ;;
     settle-answers)
       # The header proves the child ran to the reader. Every line after it is
-      # one clause's four cells, or the whole answer is refused.
+      # one clause's four cells, or the whole answer is refused. The child
+      # writes no `shift/` name for a record keyed on an undeclared clause.
       case "$out" in
         settle-answers) out='' ;;
         settle-answers$'\n'*)
@@ -1124,7 +1169,7 @@ EOF
             case "$c" in
               -) ;;
               shift/*/*) sa_bad=1; break ;;
-              "shift/clause-$a#"*) ;;
+              shift/clause-?*'#'*) ;;
               *) sa_bad=1; break ;;
             esac
             case "$d" in *[!0-9a-f]*) d='-' ;; esac
@@ -1135,6 +1180,28 @@ EOF
 $out
 EOF
           if [ -n "$sa_bad" ]; then out='판정불가'; else out=$sa_out; fi ;;
+        *) out='판정불가' ;;
+      esac ;;
+    approval-source)
+      # As above: the header, then lines of four cells whose first is one of
+      # the two results, or the whole answer is refused.
+      case "$out" in
+        approval-source) out='' ;;
+        approval-source$'\n'*)
+          out=${out#approval-source$'\n'}; sa_bad=''
+          while IFS= read -r sa_l; do
+            x=${sa_l//"$TAB"/}
+            [ $((${#sa_l} - ${#x})) -eq 3 ] || { sa_bad=1; break; }
+            case "$x" in *[[:cntrl:]]*) sa_bad=1; break ;; esac
+            IFS="$TAB" read -r a b c d <<EOF
+$sa_l
+EOF
+            [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] || { sa_bad=1; break; }
+            case "$a" in 들임|'못 들임') ;; *) sa_bad=1; break ;; esac
+          done <<EOF
+$out
+EOF
+          [ -z "$sa_bad" ] || out='판정불가' ;;
         *) out='판정불가' ;;
       esac ;;
     *) out='판정불가' ;;
@@ -2377,6 +2444,7 @@ EOF
     rk_deferred_halt_names "$RK_PL"
     rk_deferred_line 고지
     rk_visual_notice
+    rk_approval_carry_notice
     # An `이월` row is a block too, but what it holds comes over: it is named
     # above, never among the parks that do not.
     local parks np=0 why reasons=""
@@ -2572,6 +2640,7 @@ rk_detect_wait() {
   rk_deferred_halt_names "$RK_PL"
   rk_deferred_line 고지
   rk_visual_notice
+  rk_approval_carry_notice
   rk_clause_lines "$1"
   rk_resume_quotes
   rk_detect_tail
@@ -2685,29 +2754,43 @@ EOF
 
 # rk_deferred_halt_names <ledger> — sets RK_DEF_N and RK_DEF_LIST: the answers
 # the source carried over to the next run, one per `중단 답` line an `이월` row
-# (`blocked` with `사유=중단 답 이월 — …`) names, as `<record under halt/>:
-# <option>`. These are answered records, so `rk_unanswered_halt_names` does not
-# count them and the wait cause never reads them as waiting on a person: the
-# follow-up run brings each one in the first time it dispatches that step, and
-# its routing shift hands it on with a carry act instead of asking again.
+# (`blocked` with `사유=중단 답 이월 — …`) names or an attempt the source's end
+# stopped was carrying (`stage-result` with `런 종료 멈춤` and `답 운반`), as
+# `<record under halt/>: <option>` — the gate's `gate_halt_answer_deferred`.
+# A stopped attempt's answer is listed only while it is its key's last one: the
+# gate reads no other, and names an older one in a warning instead. These are
+# answered records, so `rk_unanswered_halt_names` does not count them and the
+# wait cause never reads them as waiting on a person: the follow-up run brings
+# each one in the first time it dispatches that step, and its routing shift
+# hands it on with a carry act instead of asking again.
 rk_deferred_halt_names() {
-  local led="$1" r ln row rec opt seen=" "
+  local led="$1" r ln row rec opt key last seen=" "
   RK_DEF_N=0; RK_DEF_LIST=""
   [ -f "$led" ] || return 0
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    ln=$(manifest_row_fields "$r" '중단 답 줄' | tail -n 1)
+    case "$r" in
+      '- `stage-result` '*) ln=$(manifest_row_fields "$r" '답 운반' | tail -n 1) ;;
+      *) ln=$(manifest_row_fields "$r" '중단 답 줄' | tail -n 1) ;;
+    esac
     rk_num "$ln" || continue
     case "$seen" in *" $ln "*) continue ;; esac
-    seen="$seen$ln "
     row=$(sed -n "${ln}p" "$led")
     case "$row" in '- `중단 답` '*) ;; *) continue ;; esac
+    case "$r" in
+      '- `stage-result` '*)
+        key=$(manifest_row_fields "$row" '세그먼트' | tail -n 1)
+        last=$( { grep -n '^- `중단 답` ' "$led" || true; } | { grep -F "| 세그먼트=$key |" || true; } | tail -n 1)
+        [ "${last%%:*}" = "$ln" ] || continue ;;
+    esac
+    seen="$seen$ln "
     rec=$(manifest_row_fields "$row" '중단 기록' | tail -n 1)
     opt=$(manifest_row_fields "$row" '선택지' | tail -n 1)
     RK_DEF_N=$((RK_DEF_N + 1))
     RK_DEF_LIST="${RK_DEF_LIST:+$RK_DEF_LIST, }${rec##*/halt/}: ${opt:--}"
   done <<EOF
-$( { grep '^- `blocked` ' "$led" 2>/dev/null || true; } | { grep -F '| 사유=중단 답 이월 — ' || true; })
+$( { grep '^- `blocked` ' "$led" 2>/dev/null || true; } | { grep -F '| 사유=중단 답 이월 — ' || true; }
+   { grep '^- `stage-result` ' "$led" 2>/dev/null || true; } | { grep -F '| 런 종료 멈춤=' || true; } | { grep -F '| 답 운반=' || true; })
 EOF
   return 0
 }

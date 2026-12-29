@@ -10,17 +10,21 @@
 # suite's own words. Its `--cond` prints the copied baseline's condition rows,
 # so the run assertions are reached on every host, and names a bash script
 # found as `sed` outside a `shims` directory in `script-stubs`, as the tool does.
+# Its `--increment` is the tool's own, which measures nothing on the numbers the
+# suite gives it; a second call on the same numbers and sources reads back the
+# first one's lines, because the suite runs here dozens of times.
 #
 #   1. a run killed while it measures U8 is finished by the next run of its
-#      round, which measures U8 to U22 and judges every unit;
+#      round, which measures U8 to U62 and judges every unit;
 #   2. `--units` measures the units it names, and U16 with U18, and a round
 #      measured in parts is finished by `--runs --round`;
 #   3. a kept result is not used once an input changed, and is after a commit of
 #      the same bytes;
 #   4. the verdict is made again from the kept count and the present bound;
 #   5. a round does not read another round's results;
-#   6. `--runs` alone measures everything each time, keeps nothing, calls no git
-#      and prints no line it did not print before;
+#   6. `--runs` alone measures everything each time, the units without a twin
+#      side by side, keeps nothing, calls no git and prints only its verdicts and
+#      its summary;
 #   7. a damaged record and a failed measurement are measured again;
 #   8. an input that changes during a measurement ends the run;
 #   9. the assertions that read across units hold on kept results, and fail on
@@ -57,7 +61,7 @@ SUITE="$R/scripts/test-measure-spawn-count.sh"
 FIX="$R/tests/fixtures/measure-spawn-count"
 STORE="$R/.git/cc-cmds-measure-spawn"
 TARGET="$R/plugins/cc-cmds/orchestrator/target.sh"
-ALL="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22"
+ALL="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62"
 mkdir -p "$R/scripts" "$FIX/runs" "$R/plugins/cc-cmds/orchestrator"
 cp "$script_dir/test-measure-spawn-count.sh" "$SUITE"
 cp "$repo_root/tests/fixtures/measure-spawn-count/baseline.tsv" "$FIX/baseline.tsv"
@@ -68,13 +72,15 @@ printf '54\n' > "$FIX/bounds/U1"
 printf '130\n' > "$FIX/bounds/U16"
 printf '45\n' > "$FIX/bounds/U18"
 cp -R "$repo_root/tests/fixtures/measure-spawn-count/runs/spec" "$FIX/runs/spec"
+cp -R "$repo_root/tests/fixtures/measure-spawn-count/increment" "$FIX/increment"
 printf 'echo target\n' > "$TARGET"
 
 # What the stand-in is told sits outside the repository, where no input digest
 # sees it: `caps/` the counts it prints, `cond` other condition rows, and
-# `hang`, `fail` and `touch` the unit each of those happens to.
-export FAKE_CTL="$WORK/ctl"
-mkdir -p "$FAKE_CTL"
+# `hang`, `fail` and `touch` the unit each of those happens to. `sums/` keeps the
+# increments already worked out, and REAL_MEASURE is the tool that works them out.
+export FAKE_CTL="$WORK/ctl" REAL_MEASURE="$script_dir/measure-spawn-count.sh"
+mkdir -p "$FAKE_CTL/sums"
 cp -R "$FIX/bounds" "$FAKE_CTL/caps"
 cat > "$R/scripts/measure-spawn-count.sh" <<'FAKE'
 #!/usr/bin/env bash
@@ -114,6 +120,22 @@ case "$1" in
     printf 'calibrate=6\ncalibrate.self=1\ncalibrate.unattributed=0\n'
     printf 'calibrate.pipeline-builtin=1\ncalibrate.pipeline-function=2\n'
     exit 0 ;;
+  --increment)
+    # Called as `--increment --counts <file> --sources <directory>`. The host the
+    # call sees is part of the key: the suite stands in another system and another
+    # bash. The key leaves the paths out, which every run of the suite makes anew.
+    # The lines that name them are the first run's, and the suite reads no path there.
+    key=$( { uname -s; printf '%s\n' "$BASH_VERSION"; cat "$3"
+             cd "$5" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$f"; cat "$f"; done
+           } | cksum) || exit 2
+    kept="$FAKE_CTL/sums/${key// /-}"
+    if [ ! -f "$kept.rc" ]; then
+      env -u GIT_TRACE bash "$REAL_MEASURE" "$@" > "$kept.out.$$" 2> "$kept.err.$$"
+      printf '%s\n' "$?" > "$kept.rc.$$"
+      mv "$kept.out.$$" "$kept.out" && mv "$kept.err.$$" "$kept.err" && mv "$kept.rc.$$" "$kept.rc" || exit 2
+    fi
+    cat "$kept.out"; cat "$kept.err" >&2
+    exit "$(cat "$kept.rc")" ;;
   --unit) ;;
   *) exit 2 ;;
 esac
@@ -131,6 +153,10 @@ for a in "$@"; do
 done
 case "$u" in
   runs-control) n=5 m=8 ;;
+  pause-sleep) n=2 m=2 ;;
+  pause-read) n=0 m=0 ;;
+  pause-sleep-work) n=6 m=6 ;;
+  pause-read-work) n=4 m=4 ;;
   U18) n=$(( $(cap U16) + $(cap U18) )); m=$n ;;
   *) n=$(cap "$u"); m=$n ;;
 esac
@@ -143,14 +169,15 @@ FAKE
 check "임시 레포를 만든다" "$?" 0
 
 # suite <argument>... — one run of the copied suite: RC, `$WORK/out`,
-# `$WORK/err`, and CALLED, the units the stand-in was asked to measure.
+# `$WORK/err`, and CALLED, the units the stand-in was asked to measure. The
+# `pause-*` controls are no units: every run asks for them, whatever it kept.
 suite() {
   : > "$FAKE_CTL/calls"
   bash "$SUITE" "$@" > "$WORK/out" 2> "$WORK/err"
   RC=$?
   read_calls
 }
-read_calls() { CALLED=$(awk '$1 == "--unit" { printf "%s%s", s, $2; s = " " }' "$FAKE_CTL/calls"); }
+read_calls() { CALLED=$(awk '$1 == "--unit" && $2 !~ /^pause-/ { printf "%s%s", s, $2; s = " " }' "$FAKE_CTL/calls"); }
 # has <file> <text> — 0 or 1, the text as it is.
 has() { if grep -qF -- "$2" "$1"; then echo 1; else echo 0; fi; }
 # record <round> <unit> — the one record of that name in the round, or nothing.
@@ -173,9 +200,9 @@ rm -f "$FAKE_CTL/hang" "$FAKE_CTL/hung" "$FAKE_CTL/release"
 read_calls
 check "끊긴 실행은 양성 대조와 U1~U8 을 재기 시작했다" "$CALLED" "runs-control U1 U2 U3 U4 U5 U6 U7 U8"
 suite --runs --round cut
-check "이어 잰 실행은 U8~U22 만 잰다" "$CALLED" "U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22"
+check "이어 잰 실행은 U8~U62 만 잰다" "$CALLED" "U8 ${ALL#* U8 }"
 check "이어 잰 실행 — 종료 0" "$RC" 0
-check "이어 잰 실행 — 22개를 모두 판정한다" "$(has "$WORK/out" '범위: 판정 22/22 ')" 1
+check "이어 잰 실행 — 62개를 모두 판정한다" "$(has "$WORK/out" '범위: 판정 62/62 ')" 1
 check "이어 잰 실행 — 다시 쓴 단위를 적는다" "$(has "$WORK/out" '다시 쓴 단위 U1,U2,U3,U4,U5,U6,U7 ·')" 1
 check "이어 잰 실행 — 다시 쓴 결과마다 잰 시각을 적는다" "$(grep -cE '^다시 쓴 결과: [^ ]+ \(잰 시각 [0-9T:Z-]+\)$' "$WORK/out")" 8
 check "이어 잰 실행 — 보존 자리를 적는다" "$(has "$WORK/out" "보존 자리: $STORE/cut")" 1
@@ -206,8 +233,9 @@ check "셈이 어긋난 레코드로 PATH 다시 쓰기 단언 다섯이 실패�
 suite --runs --units U3,U1,U3
 check "--units 는 고른 단위와 양성 대조만 목록 순서로 한 번씩 잰다" "$CALLED" "runs-control U1 U3"
 check "--units — 종료 0" "$RC" 0
+left=${ALL#U1 U2 U3 }
 check "--units — 범위 줄" "$(grep '^범위: ' "$WORK/out")" \
-  "범위: 판정 2/22 · 새로 잰 단위 U1,U3 · 다시 쓴 단위 없음 · 남은 단위 U2,U4,U5,U6,U7,U8,U9,U10,U11,U12,U13,U14,U15,U16,U17,U18,U19,U20,U21,U22"
+  "범위: 판정 2/62 · 새로 잰 단위 U1,U3 · 다시 쓴 단위 없음 · 남은 단위 U2,${left// /,}"
 check "--units — 고르지 않은 단위의 PATH 단언을 판정하지 않는다" "$(cat "$WORK/out" "$WORK/err" | grep -c 'PATH 를 다시 쓰는 ')" 0
 suite --runs --round parts --units U18
 check "U18 을 고르면 U16 을 함께 잰다" "$CALLED" "runs-control U16 U18"
@@ -218,9 +246,9 @@ check "--runs 없이 준 --units 는 종료 2" "$RC" 2
 suite --runs --units U10,U9,U8,U7,U6,U5,U4,U3,U2,U1 --round parts
 check "나눠 잰 둘째 실행은 양성 대조를 다시 쓴다" "$CALLED" "U1 U2 U3 U4 U5 U6 U7 U8 U9 U10"
 suite --runs --round parts
-check "나눠 잰 회차를 마무리하면 남은 단위만 잰다" "$CALLED" "U11 U12 U13 U14 U15 U17 U19 U20 U21 U22"
+check "나눠 잰 회차를 마무리하면 남은 단위만 잰다" "$CALLED" "U11 U12 U13 U14 U15 U17 ${ALL#* U18 }"
 check "나눠 잰 회차의 마무리 — 종료 0" "$RC" 0
-check "나눠 잰 회차의 마무리 — 22개를 모두 판정한다" "$(has "$WORK/out" '범위: 판정 22/22 ')" 1
+check "나눠 잰 회차의 마무리 — 62개를 모두 판정한다" "$(has "$WORK/out" '범위: 판정 62/62 ')" 1
 
 # 3. the measured input
 one() { suite --runs --round input --units U1; }
@@ -264,7 +292,7 @@ one
 cp "$FIX/bounds/U1" "$WORK/bound.U1"
 printf '54 no-twin\n' > "$FIX/bounds/U1"
 one
-check "측정 인자가 달라진 단위만 다시 잰다" "$(grep '^--unit' "$FAKE_CTL/calls")" "--unit U1 --small-only"
+check "측정 인자가 달라진 단위만 다시 잰다" "$(grep '^--unit U' "$FAKE_CTL/calls")" "--unit U1 --small-only"
 cat "$WORK/bound.U1" > "$FIX/bounds/U1"
 
 # 4. the verdict is not kept
@@ -297,11 +325,16 @@ alone() {
   # alone <label>
   rm -f "$WORK/trace"
   GIT_TRACE="$WORK/trace" suite --runs
-  check "$1 — 양성 대조와 22개를 모두 잰다" "$CALLED" "runs-control $ALL"
+  # Units measured side by side are asked for in no fixed order, so the calls are
+  # compared as a sorted list, which still shows a unit measured twice.
+  check "$1 — 양성 대조와 62개를 한 번씩 모두 잰다" \
+    "$(printf '%s\n' $CALLED | LC_ALL=C sort | tr '\n' ' ')" "$(printf '%s\n' runs-control $ALL | LC_ALL=C sort | tr '\n' ' ')"
   check "$1 — 종료 0" "$RC" 0
   check "$1 — git 을 부르지 않는다" "$([ -s "$WORK/trace" ] && echo 1 || echo 0)" 0
+  # Anywhere but on Darwin the increment is one line that says it is skipped.
   check "$1 — PASS 줄과 요약 줄만 낸다" \
-    "$(awk '!/^PASS: / && !/^test-measure-spawn-count: [0-9]+ passed, 0 failed$/' "$WORK/out" "$WORK/err")" ""
+    "$(awk -v os="$(uname -s)" '!/^PASS: / && !/^test-measure-spawn-count: [0-9]+ passed, 0 failed$/ &&
+        !(os != "Darwin" && $0 == "증가분 건너뜀 — Darwin 이 아니다")' "$WORK/out" "$WORK/err")" ""
 }
 mv "$STORE" "$WORK/store.kept"
 alone "보존 자리가 없을 때 첫 --runs"
@@ -332,7 +365,7 @@ printf 'U3\n' > "$FAKE_CTL/fail"
 suite --runs --round whole --units U1,U3
 check "실패한 측정 — 종료 1" "$RC" 1
 check "실패한 측정은 보존하지 않는다" "$(record whole U3)" ""
-check "실패한 측정의 단위는 판정하지 않은 것으로 센다" "$(has "$WORK/out" '범위: 판정 1/22 · 새로 잰 단위 없음 · 다시 쓴 단위 U1 ·')" 1
+check "실패한 측정의 단위는 판정하지 않은 것으로 센다" "$(has "$WORK/out" '범위: 판정 1/62 · 새로 잰 단위 없음 · 다시 쓴 단위 U1 ·')" 1
 rm -f "$FAKE_CTL/fail"
 suite --runs --round whole --units U1,U3
 check "실패했던 단위는 다음 실행이 다시 잰다" "$CALLED" "U3"
@@ -354,7 +387,7 @@ check "재는 동안 입력이 바뀌면 다음 단위를 재지 않는다" "$CA
 check "재는 동안 입력이 바뀌면 까닭을 적는다" "$(has "$WORK/err" 'FAIL: U2 를 재는 동안 측정 입력이 그대로다 — ')" 1
 check "재는 동안 입력이 바뀐 단위는 보존하지 않는다" "$(record moved U2)" ""
 check "그 앞에 잰 단위는 보존되어 있다" "$([ -n "$(record moved U1)" ] && echo 1 || echo 0)" 1
-check "재는 동안 입력이 바뀐 단위는 남은 단위다" "$(has "$WORK/out" '범위: 판정 1/22 · 새로 잰 단위 U1 · 다시 쓴 단위 없음 · 남은 단위 U2,')" 1
+check "재는 동안 입력이 바뀐 단위는 남은 단위다" "$(has "$WORK/out" '범위: 판정 1/62 · 새로 잰 단위 U1 · 다시 쓴 단위 없음 · 남은 단위 U2,')" 1
 rm -f "$FAKE_CTL/touch"
 
 # 10. malformed calls
@@ -367,7 +400,7 @@ refused() {
 }
 n64=$(printf '%064d' 0)
 ( cd "$STORE" && find . | LC_ALL=C sort ) > "$WORK/store.before"
-refused "모르는 단위" --runs --units U23
+refused "모르는 단위" --runs --units U63
 refused "양성 대조의 이름" --runs --units runs-control
 refused "공백으로 이은 목록" --runs --units 'U1 U2'
 refused "빈 목록" --runs --units ''
@@ -421,12 +454,12 @@ check "14일 넘은 회차만 지운다" \
 awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "cond" { if ($2 == "os") $3 = "Elsewhere"; print }' "$FIX/baseline.tsv" > "$FAKE_CTL/cond"
 suite --runs --round current
 check "다른 호스트 — 종료 0" "$RC" 0
-check "다른 호스트 — 판정한 단위가 없다" "$(has "$WORK/out" '범위: 판정 0/22 · 새로 잰 단위 없음 · 다시 쓴 단위 없음 ·')" 1
+check "다른 호스트 — 판정한 단위가 없다" "$(has "$WORK/out" '범위: 판정 0/62 · 새로 잰 단위 없음 · 다시 쓴 단위 없음 ·')" 1
 check "다른 호스트 — 아무것도 재지 않는다" "$CALLED" ""
 awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "cond" { if ($2 == "spec") $3 = "0"; print }' "$FIX/baseline.tsv" > "$FAKE_CTL/cond"
 suite --runs --units U1
 check "낡은 기준선 — 종료 1" "$RC" 1
-check "낡은 기준선 — 판정한 단위가 없다" "$(has "$WORK/out" '범위: 판정 0/22 ')" 1
+check "낡은 기준선 — 판정한 단위가 없다" "$(has "$WORK/out" '범위: 판정 0/62')" 1
 check "낡은 기준선 — 아무것도 재지 않는다" "$CALLED" ""
 
 printf 'test-measure-spawn-resume: %d passed, %d failed\n' "$passed" "$failed"

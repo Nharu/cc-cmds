@@ -11403,14 +11403,6 @@ visual_run_state() {
     --ledger "${LEDGER:-}" --manifest "${MANIFEST:-}" 2>/dev/null
 }
 
-visual_run_state_field() {
-  # visual_run_state_field <document path> <line label> — the value after the
-  # label on that line of `visual_run_state`, `없음` included.
-  local st
-  st=$(visual_run_state "$1") || return 1
-  printf '%s\n' "$st" | awk -v k="$2 " 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }'
-}
-
 visual_confirm_waiting() {
   # visual_confirm_waiting <document path> — 0 when the design system waits
   # for a person: the confirmation line is a waiting line, whatever document
@@ -11792,6 +11784,201 @@ halt_record_settle_malformed() {
   mv -n "$p" "$dst" 2>/dev/null || true
   [ -e "$dst" ] && [ ! -e "$p" ] || return 1
   printf '%s' "$dst"
+}
+
+# ---------------------------------------------------------------------------
+# A STAGE THE RUN'S OWN BOUNDARY STOPPED. Once the run has ended on a boundary
+# (`마감`, `천장`, `무진전`) the gate refuses every act of a stage still running
+# and takes its queued work back, so that stage ends where it was cut and, as
+# told, without a halt record. Nothing it did is a failure and nothing in it
+# waits for an answer. The gate leaves a mark per stage at the moment it stops
+# one, and the settlers — the gate's and this driver's — read that mark through
+# the functions below, so every writer gives one attempt the same answer.
+#
+# A stage is named here by its full id, `<stage>#<attempt>`: the value of
+# `CC_PIPELINE_STAGE_ID` and the name of its halt record.
+# ---------------------------------------------------------------------------
+run_end_stop_mark_path() {
+  # run_end_stop_mark_path <stage id> — where the mark of that stage lives; 1
+  # for an id that names no file.
+  case "${1:-}" in ''|-|.*|*/*) return 1 ;; esac
+  [ -n "${RUN_DIR:-}" ] || return 1
+  printf '%s/run-end-stop/%s' "$RUN_DIR" "$1"
+}
+
+run_end_stop_mark() {
+  # run_end_stop_mark <stage id> <원인> — leave the mark once. The first write
+  # stands: its time is the moment the stage was first stopped, and a halt
+  # record is compared against that moment. Published by `ln`, which refuses a
+  # name already taken, so two refusals at once keep one mark.
+  local p t
+  p=$(run_end_stop_mark_path "${1:-}") || return 1
+  [ ! -e "$p" ] || return 0
+  mkdir -p "${p%/*}" 2>/dev/null || return 1
+  t=$(mktemp "${p%/*}/.mark.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '시각=%s\n원인=%s\n' "$(now_iso)" "${2:-}" > "$t"; then rm -f "$t"; return 1; fi
+  ln "$t" "$p" 2>/dev/null || true
+  rm -f "$t"
+  [ -e "$p" ]
+}
+
+run_end_stop_cause() {
+  # run_end_stop_cause <stage id> — the boundary that stopped this attempt, or
+  # nothing. Nothing when the stage carries no mark, and when its halt record
+  # was there by the time of the mark: a record written before the stop is a
+  # question the stage really asked. A record of the same second counts as
+  # before, since a second cannot tell the two apart and losing a question costs
+  # more than repeating one. A record already moved aside is not at its place,
+  # so a second reading answers alike. Whether the attempt finished all the same
+  # is `run_end_stop_class`'s question. A pure reading — it is called inside
+  # command substitutions.
+  local mark rec cause mt rt
+  mark=$(run_end_stop_mark_path "${1:-}") || return 0
+  [ -f "$mark" ] || return 0
+  cause=$(sed -n 's/^원인=//p' "$mark" 2>/dev/null | sed -n '1p') || return 0
+  rec="$RUN_DIR/halt/$1.md"
+  if [ -e "$rec" ]; then
+    mt=$(cc_mtime "$mark"); rt=$(cc_mtime "$rec")
+    [ -n "$mt" ] && [ -n "$rt" ] && [ "$rt" -gt "$mt" ] || return 0
+  fi
+  printf '%s' "$cause"
+}
+
+run_end_stop_finished() {
+  # run_end_stop_finished <종단 부류> <종류> <stream> — 0 when an attempt that
+  # carries a stop mark had finished all the same. Only a kind whose own artifact
+  # is checked can say so, because everywhere else `정상 완료` proves no more than
+  # a clean exit after some act: an implementation or a lead fix refused halfway
+  # reads the same as one that was done.
+  [ "${1:-}" = "정상 완료" ] || return 1
+  case "${2:-}" in
+    # Both writers give these kinds `정상 완료` only once the artifact passed.
+    design|split|visual|visual-publish|audit|review) return 0 ;;
+    # The gate's chain has no artifact arm for this one, so its closing literal
+    # is read here, as `predicate_reconverge` reads it.
+    reconverge) grep -qF "$LIT_RECONVERGE_TERMINAL" "${3:-/dev/null}" 2>/dev/null; return ;;
+  esac
+  return 1
+}
+
+run_end_stop_class() {
+  # run_end_stop_class <stage id> <종단 부류> <종류> <stream> — the class to
+  # record: `의도된 park` for an attempt the run's end stopped before it
+  # finished, the given one otherwise.
+  if [ -n "$(run_end_stop_cause "$1")" ] && ! run_end_stop_finished "$2" "${3:-}" "${4:-}"; then
+    printf '의도된 park'
+  else
+    printf '%s' "$2"
+  fi
+}
+
+halt_record_settle_run_ended() {
+  # halt_record_settle_run_ended <stage id> — the move a row writer makes for a
+  # halt record written after the stop: it goes to `<name>.md.run-ended` beside
+  # it (`-2`, `-3` … when taken; nothing is overwritten), so no reader of
+  # `halt/*.md` takes it for a question. Prints the path it now has; 1 when the
+  # attempt has no such record. IDEMPOTENT, as
+  # `halt_record_settle_malformed` is.
+  local p m dst k=2
+  [ -n "$(run_end_stop_cause "$1")" ] || return 1
+  p="$RUN_DIR/halt/$1.md"
+  if [ ! -e "$p" ]; then
+    [ -f "$p.run-ended" ] || return 1
+    m="$p.run-ended"
+    while [ -f "$p.run-ended-$k" ]; do m="$p.run-ended-$k"; k=$((k + 1)); done
+    printf '%s' "$m"
+    return 0
+  fi
+  dst="$p.run-ended"
+  while [ -e "$dst" ]; do dst="$p.run-ended-$k"; k=$((k + 1)); done
+  mv -n "$p" "$dst" 2>/dev/null || true
+  [ -e "$dst" ] && [ ! -e "$p" ] || return 1
+  printf '%s' "$dst"
+}
+
+stage_row_run_end_stopped() {
+  # stage_row_run_end_stopped <row> — 0 when a `stage-result` row says the run's
+  # end stopped the attempt. Every reader that takes `의도된 park` for a stage
+  # that asked something asks this first: such an attempt asked nothing.
+  case "${1:-}" in *'| 런 종료 멈춤='*) return 0 ;; esac
+  return 1
+}
+
+run_end_stop_row_fields() {
+  # run_end_stop_row_fields <stage id> <종단 부류> <worktree|-> — what a row
+  # writer adds to the row of a stopped attempt, in RUN_END_STOP (the boundary),
+  # RUN_END_TREE and RUN_END_DIRTY (the worktree that still holds uncommitted
+  # changes and their file count) and RUN_END_MOVED (the moved halt record,
+  # relative to the run directory), and as ready pieces in RUN_END_ROW_PIECES.
+  # All empty for every other attempt. This is where the late halt record moves.
+  #
+  # THE WORKTREE IS ONLY READ, index refresh included. A tree that cannot be
+  # read leaves the two fields out with a warning rather than a count of zero.
+  local moved st n
+  RUN_END_STOP=""; RUN_END_TREE=""; RUN_END_DIRTY=""; RUN_END_MOVED=""; RUN_END_ROW_PIECES=()
+  [ "${2:-}" = "의도된 park" ] || return 0
+  RUN_END_STOP=$(run_end_stop_cause "$1")
+  [ -n "$RUN_END_STOP" ] || return 0
+  RUN_END_ROW_PIECES=("런 종료 멈춤=$RUN_END_STOP")
+  if [ -n "${3:-}" ] && [ "$3" != "-" ] && [ -d "$3" ]; then
+    if st=$(cd "$3" 2>/dev/null && GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=all 2>/dev/null); then
+      n=$(printf '%s\n' "$st" | awk 'NF { n++ } END { print n + 0 }')
+      if [ "$n" -gt 0 ]; then
+        RUN_END_TREE="$3"; RUN_END_DIRTY="$n"
+        RUN_END_ROW_PIECES+=("보존 워크트리=$RUN_END_TREE" "미커밋 변경=$RUN_END_DIRTY")
+      fi
+    else
+      warn "런 종료로 멈춘 $1 의 워크트리 상태를 읽지 못해 보존 정보를 적지 않습니다 — $3"
+    fi
+  fi
+  if moved=$(halt_record_settle_run_ended "$1"); then
+    RUN_END_MOVED="halt/${moved##*/}"
+    RUN_END_ROW_PIECES+=("옮긴 중단 기록=$RUN_END_MOVED")
+  elif [ -e "$RUN_DIR/halt/$1.md" ]; then
+    warn "런 종료 뒤에 쓰인 중단 기록을 옮기지 못했습니다 — $RUN_DIR/halt/$1.md"
+  fi
+  return 0
+}
+
+# The four below are the driver's side, named by the dispatch id: the attempt is
+# the one this driver pinned. A run directory without a single mark answers
+# before the attempt is counted, so the ledger is read only where a mark can be.
+stage_run_end_class() {
+  # stage_run_end_class <stage> <종단 부류> — `run_end_stop_class` of the attempt.
+  if [ -d "${RUN_DIR:-}/run-end-stop" ]; then
+    run_end_stop_class "$1#$(stage_attempt_pinned "$1")" "$2" "$(stage_kind_of "$1")" "$(stage_log_path "$1")"
+  else
+    printf '%s' "$2"
+  fi
+}
+
+stage_run_end_fields() {
+  # stage_run_end_fields <stage> <종단 부류> <worktree|-> — fills
+  # RUN_END_ROW_PIECES for the row this driver is about to write.
+  RUN_END_ROW_PIECES=()
+  [ "$2" = "의도된 park" ] && [ -d "${RUN_DIR:-}/run-end-stop" ] || return 0
+  run_end_stop_row_fields "$1#$(stage_attempt_pinned "$1")" "$2" "${3:--}"
+}
+
+stage_run_end_stopped() {
+  # stage_run_end_stopped <stage> <종단 부류> — 0 when that class is the run's end
+  # stopping the attempt rather than a halt record the stage wrote.
+  [ "$2" = "의도된 park" ] && [ -d "${RUN_DIR:-}/run-end-stop" ] \
+    && [ -n "$(run_end_stop_cause "$1#$(stage_attempt_pinned "$1")")" ]
+}
+
+park_run_end_stopped() {
+  # park_run_end_stopped <target> <scope> <stage> — the park of an attempt the
+  # run's end stopped. No halt record and no recall command is read: there is no
+  # question, and the reason is the same `예산·벽시계` every other boundary park
+  # gives. Each scope is spelled at its own `park` call, as at every other site.
+  local why
+  why="런 종료($(run_end_stop_cause "$3#$(stage_attempt_pinned "$3")"))로 멈춤 — $3"
+  case "$2" in
+    run)  park "$1" run 무효화 "예산·벽시계" "$why" ;;
+    cone) park "$1" cone 무효화 "예산·벽시계" "$why" ;;
+    *) die "런 종료로 멈춘 스테이지의 파킹 스코프를 지명하지 못했다: '$2' (대상 $1)" ;;
+  esac
 }
 
 halt_record_format_message() {
@@ -12211,7 +12398,17 @@ stage_parent_id() {
 }
 
 classify_termination() {
-  # classify_termination <stage> <exit-rc> <predicate-rc>
+  # classify_termination <stage> <exit-rc> <predicate-rc> — the class of the
+  # attempt, with one answer laid over the chain below: an attempt the run's own
+  # end stopped is `의도된 park` whatever the chain read in it, unless its kind's
+  # own artifact says it finished (`run_end_stop_finished`). Laid over rather
+  # than added as an arm, so no earlier return of the chain — a malformed
+  # record, a halt record — can answer before it.
+  stage_run_end_class "$1" "$(classify_termination_chain "$@")"
+}
+
+classify_termination_chain() {
+  # classify_termination_chain <stage> <exit-rc> <predicate-rc>
   local stage="$1" exit_rc="$2" pred_rc="$3" lx why stream
   # A HALT RECORD THE STAGE WROTE MALFORMED is not a stop. Before the halt arm
   # and before the predicate, as the halt axis already stands before both: a
@@ -12529,12 +12726,14 @@ reconverge_row() {
   [ -n "$rseg" ] || rseg="$seg"
   local dsf dsw
   dsf=$(doc_size_field "$sid"); dsw=$(doc_size_warn_field "$sid")
+  stage_run_end_fields "$sid" "$class" -
   ledger_row 'stage-result' "세그먼트=$rseg" "스테이지=S1'" "파견 id=$sid" "종류=reconverge" \
     "종료 코드=$(cat "$RUN_DIR/$sid.rc" 2>/dev/null || printf '1')" \
     "실행 버전=$(stage_attempt_pinned "$sid")" "세션 id=$(stage_session_id "$sid")" \
     "부모=$(stage_parent_id)" "압축 창=$(stage_window_of "$sid")" "레인=$(stage_lane_of "$sid")" \
     ${dsf:+"$dsf"} ${dsw:+"$dsw"} \
-    "기록자=드라이버" "종단 부류=$class" "실패 서명=$(row_signature "$sid" reconverge "$class" - -)"
+    "기록자=드라이버" "종단 부류=$class" "실패 서명=$(row_signature "$sid" reconverge "$class" - -)" \
+    ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   absorb_stage_judgment "$sid" "$sid" "$(seg_alias "$seg")"
   void_segment_plan "$seg"
 }
@@ -13338,10 +13537,12 @@ pr_cutpoint_terminal_row() {
 # different reason, and each records what it stopped.
 # ---------------------------------------------------------------------------
 
-# 1 — WALL-CLOCK DEADLINE. A dispatch gate and NEVER a kill signal: a stage in
-# flight runs to completion and is classified normally, because killing it would
-# manufacture exactly the ambiguous half-done state the rest of this driver
-# exists to avoid. But no merge happens after the deadline either — `merge_gate`
+# 1 — WALL-CLOCK DEADLINE. A dispatch gate and NEVER a kill signal: no stage
+# process is signalled, because killing it would manufacture exactly the
+# ambiguous half-done state the rest of this driver exists to avoid. A stage in
+# flight when the run ends on this boundary is stopped by the gate instead: its
+# next act is refused, its queued work is taken back, and it ends its own turn
+# (`run_end_stop_cause`). But no merge happens after the deadline either — `merge_gate`
 # is executed inline by the driver rather than spawned, so "stages in flight
 # finish" does not cover it, and a merge landing an hour after the deadline is a
 # terminal act nobody authorized for that hour.
@@ -16665,6 +16866,9 @@ review_recover() {
   acct=$(stage_account_of "$rsid")
   local om ro re
   om=$(stage_org_moves_of "$rsid"); ro=$(stage_reattach_org_of "$rsid"); re=$(stage_reattach_ctx_of "$rsid")
+  # The review runs in the repository's own checkout; what a stop can leave
+  # behind is the segment's worktree.
+  stage_run_end_fields "$rsid" "$rclass" "$(wt_path "$seg" 2>/dev/null || printf -)"
   ledger_row 'stage-result' "세그먼트=$seg" "스테이지=S5R" "파견 id=$rsid" "종료 코드=$rc" \
     "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned "$rsid")" \
     "세션 id=$(stage_session_id "$rsid")" "부모=$(stage_parent_id)" \
@@ -16672,8 +16876,9 @@ review_recover() {
     ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
     "effort=$(stage_effort_rec_of "$rsid")" "서빙 모델=$(stage_served_model_of "$(stage_log_path "$rsid")")" \
     "종단 부류=$rclass" "실패 서명=$(row_signature "$rsid" review "$rclass" - "$rp")" \
-    "복구 scratch=$dirs" "원회수=$reaped"
+    "복구 scratch=$dirs" "원회수=$reaped" ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   absorb_stage_judgment "$rsid" "$seg" "$(seg_alias "$seg")"
+  ! stage_run_end_stopped "$rsid" "$rclass" || { park_run_end_stopped "$seg" cone "$rsid"; return 1; }
   [ "$rclass" = "정상 완료" ] || { park "$seg" cone 무효화 "게이트 park" \
       "리뷰 복구 종단 부류 $rclass — 부분 계층 복구는 종료 술어 줄을 내지 않는다"; return 1; }
   spawn_lineage_release "$rsid"
@@ -16715,13 +16920,15 @@ lead_fix_stage() {
   acct=$(stage_account_of "$sid")
   local om ro re
   om=$(stage_org_moves_of "$sid"); ro=$(stage_reattach_org_of "$sid"); re=$(stage_reattach_ctx_of "$sid")
+  stage_run_end_fields "$sid" "$class" "$wt"
   ledger_row 'stage-result' "세그먼트=$seg" "스테이지=S5F" "종류=lead-fix" "파견 id=$sid" "종료 코드=$rc" \
     "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned "$sid")" \
     "세션 id=$(stage_session_id "$sid")" "부모=$(stage_parent_id)" \
     "압축 창=$(stage_window_of "$sid")" "레인=$(stage_lane_of "$sid")" ${acct:+"계정=$acct"} \
     ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
     "effort=$(stage_effort_rec_of "$sid")" "서빙 모델=$(stage_served_model_of "$(stage_log_path "$sid")")" \
-    "종단 부류=$class" "실패 서명=$(row_signature "$sid" lead-fix "$class" "$wt" -)"
+    "종단 부류=$class" "실패 서명=$(row_signature "$sid" lead-fix "$class" "$wt" -)" \
+    ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   absorb_stage_judgment "$sid" "$sid" "$(seg_alias "$seg")"
 
   # The lead fix commits in the segment's worktree, so it answers to the same
@@ -16732,6 +16939,7 @@ lead_fix_stage() {
   case "$(terminal_route_class "$class")" in
     '정상 완료') : ;;
     '의도된 park')
+      ! stage_run_end_stopped "$sid" "$class" || { park_run_end_stopped "$seg" cone "$sid"; return 1; }
       park "$seg" cone 무효화 "게이트 park" "중단 기록" "$(sed -n 's/^\*\*재호출 명령\*\*: //p' "$(halt_record_path "$sid")" 2>/dev/null)"
       return 1 ;;
     '공허한 성공'|'거절 종료')
@@ -16747,6 +16955,7 @@ lead_fix_stage() {
       fi
       if [ "$ok" = "1" ]; then
         [ "$CONTINUE_CLASS" != "라우터 판정" ] || { park_router "$seg" "$seg" cone "$CONTINUE_PARK_REASON"; return 1; }
+        ! continue_run_ended || { park_run_end_stopped "$seg" cone "$CONTINUE_RUN_ENDED"; return 1; }
         [ "$CONTINUE_CLASS" != "의도된 park" ] || { park "$seg" cone 무효화 "게이트 park" "중단 기록" "${CONTINUE_PARK_RECALL:-(없음)}"; return 1; }
         # An unfinished record is not a park: the re-check judges what is there.
         warn "$seg: 리드 수정이 끝나지 않았다 — $CONTINUE_PARK_REASON; 다시 띄우지 않고 확인 리뷰로 간다"
@@ -16868,7 +17077,9 @@ segment_cycle() {
     fi
     cycle=$((cycle + 1))
     # Loop head, one of the two places the deadline is read. A gate, not a kill:
-    # nothing in flight is touched, the next dispatch simply does not happen.
+    # the next dispatch simply does not happen. A stage still in flight is not
+    # signalled either; once this end stands, the gate refuses its next act and
+    # tells it to end its turn.
     if past_deadline; then
       park "$seg" cone 무효화 "예산·벽시계" "벽시계 마감 경과 — 다음 사이클을 디스패치하지 않는다"
       run_deadline_end "벽시계 마감 경과 — $seg 의 다음 사이클을 디스패치하지 않는다"
@@ -17107,6 +17318,7 @@ segment_cycle() {
       # counter needs the id it actually dispatched, and nothing else in the
       # row carries it.
       local dsf; dsf=$(doc_size_field "$sid")
+      stage_run_end_fields "$sid" "$class" "$wt"
       ledger_row 'stage-result' "세그먼트=$seg" "스테이지=S4" "파견 id=$sid" "종료 코드=$rc" \
         ${dsf:+"$dsf"} "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned "$sid")" \
         "세션 id=$(stage_session_id "$sid")" "부모=$(stage_parent_id)" \
@@ -17114,7 +17326,8 @@ segment_cycle() {
         ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
         "effort=$(stage_effort_rec_of "$sid")" "서빙 모델=$(stage_served_model_of "$(stage_log_path "$sid")")" \
         ${psha:+"plan_sha256=$psha"} "종단 부류=$class" \
-        "실패 서명=$(row_signature "$sid" implement "$class" "$wt" - "$sclue")"
+        "실패 서명=$(row_signature "$sid" implement "$class" "$wt" - "$sclue")" \
+        ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
       absorb_stage_judgment "$sid" "$jkey" "$(seg_alias "$seg")"
 
       fileset_escape "$seg" "$files" "$wt" || return 1
@@ -17124,13 +17337,14 @@ segment_cycle() {
       case "$(terminal_route_class "$class")" in
         '정상 완료') : ;;
         '의도된 park')
+          ! stage_run_end_stopped "$sid" "$class" || { park_run_end_stopped "$seg" cone "$sid"; return 1; }
           # A refutation stop is routed by the gate's decision on its record
           # (`s4_refutation_turn`, then `s4_park_unfinished`) rather than
           # parked here: an implementation
           # defect is fixed inside this cycle, and a parking item is pushed
           # and opened as a pull request before the park.
           if halt_refutation_token "$(halt_record_path "$sid")"; then
-            CONTINUE_CLASS='의도된 park'; CONTINUE_BLOCKED=""; CONTINUE_REFUSED=""
+            CONTINUE_CLASS='의도된 park'; CONTINUE_BLOCKED=""; CONTINUE_REFUSED=""; CONTINUE_RUN_ENDED=""
             CONTINUE_MISSING=""; CONTINUE_UNCLOSED=""
             CONTINUE_PARK_REASON="중단 기록"
             CONTINUE_HALT_RECORD=$(halt_record_path "$sid")
@@ -17352,6 +17566,7 @@ segment_cycle() {
       # graph path; and the gate's `--resume` admits a session only when it appears
       # as this segment's `세션 id`, so a stage cut mid-flight could not be
       # re-attached and had to be paid for again.
+      stage_run_end_fields "$sid" "$class" "$wt"
       ledger_row 'stage-result' "세그먼트=$seg" "스테이지=S5" "파견 id=$sid" "종료 코드=$rc" \
         "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned "$sid")" \
         "세션 id=$(stage_session_id "$sid")" "부모=$(stage_parent_id)" \
@@ -17359,8 +17574,10 @@ segment_cycle() {
         ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
         "effort=$(stage_effort_rec_of "$sid")" "서빙 모델=$(stage_served_model_of "$(stage_log_path "$sid")")" \
         "종단 부류=$class" ${transient:+"일시 원인=$transient"} \
-        "실패 서명=$(row_signature "$sid" review "$class" - "$rp")"
+        "실패 서명=$(row_signature "$sid" review "$class" - "$rp")" \
+        ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
       absorb_stage_judgment "$sid" "$seg" "$(seg_alias "$seg")"
+      ! stage_run_end_stopped "$sid" "$class" || { park_run_end_stopped "$seg" cone "$sid"; return 1; }
       if [ "$class" = "거절 종료" ]; then
         # A REFUSED REVIEW TAKES THE REFUSAL'S OWN DISPOSITION, the same one the
         # implement arm above takes: one re-attachment of the same session, then
@@ -17373,6 +17590,7 @@ segment_cycle() {
           [ "$CONTINUE_CLASS" != "라우터 판정" ] || { park_router "$seg" "$seg" cone "$CONTINUE_PARK_REASON"; return 1; }
           [ -z "$CONTINUE_REFUSED" ] || { park "$seg" cone "거절 소진" "게이트 park" "$CONTINUE_PARK_REASON"; return 1; }
           [ -z "$CONTINUE_BLOCKED" ] || { park "$seg" cone 막힘 "게이트 park" "$CONTINUE_PARK_REASON"; return 1; }
+          ! continue_run_ended || { park_run_end_stopped "$seg" cone "$CONTINUE_RUN_ENDED"; return 1; }
           park "$seg" cone 무효화 "게이트 park" "$CONTINUE_PARK_REASON" "${CONTINUE_PARK_RECALL:-(없음)}"; return 1
         fi
       elif [ "$class" != "정상 완료" ]; then
@@ -17887,6 +18105,7 @@ continue_attempt() {
     arq=$(audit_row_request "$ask" "$CONTINUE_CLASS" S2)
   fi
   local dsf; dsf=$(doc_size_field "$did")
+  stage_run_end_fields "$did" "$CONTINUE_CLASS" "$wtp"
   ledger_row 'stage-result' "세그먼트=$rseg" "스테이지=$rkind" "파견 id=$did" ${akind:+"종류=$akind"} "종료 코드=$rc" \
     ${dsf:+"$dsf"} "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned "$did")" \
     "세션 id=$(stage_session_id "$did")" "부모=$(stage_parent_id)" \
@@ -17894,7 +18113,8 @@ continue_attempt() {
     ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
     "effort=$(stage_effort_rec_of "$did")" "서빙 모델=$(stage_served_model_of "$(stage_log_path "$did")")" \
     ${psha:+"plan_sha256=$psha"} ${ask:+"골격급=$ask"} ${arq:+"재수렴 요청=$arq"} "종단 부류=$CONTINUE_CLASS" \
-    "실패 서명=$(row_signature "$did" "$skind" "$CONTINUE_CLASS" "$wtp" - "$clue")"
+    "실패 서명=$(row_signature "$did" "$skind" "$CONTINUE_CLASS" "$wtp" - "$clue")" \
+    ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   absorb_stage_judgment "$did" "$jkey" "$alias"
   # A continued audit attempt is an audit attempt too, and leaves its own
   # `감사 공시` row after its row.
@@ -17902,11 +18122,26 @@ continue_attempt() {
   # A continued design attempt leaves its own `토론 패스` row after its row.
   [ "$rkind" != "S1design" ] || run_gate_call gate_record_discussion_passes S1design "$(stage_attempt_pinned "$did")" || true
   CONTINUE_HALT_RECORD=""
-  if [ "$CONTINUE_CLASS" = "의도된 park" ]; then
+  CONTINUE_RUN_ENDED=""
+  if stage_run_end_stopped "$did" "$CONTINUE_CLASS"; then
+    # No halt record and no recall command: the attempt asked nothing, and a
+    # record it wrote after the stop has been moved aside with the row above.
+    CONTINUE_RUN_ENDED="$did"
+    CONTINUE_PARK_REASON="런 종료로 멈춤"
+    CONTINUE_PARK_RECALL=""
+  elif [ "$CONTINUE_CLASS" = "의도된 park" ]; then
     CONTINUE_PARK_REASON="중단 기록"
     CONTINUE_HALT_RECORD=$(halt_record_path "$did")
     CONTINUE_PARK_RECALL=$(sed -n 's/^\*\*재호출 명령\*\*: //p' "$CONTINUE_HALT_RECORD" 2>/dev/null || true)
   fi
+}
+
+# The dispatch id of the last `continue_attempt` the run's end stopped, empty
+# otherwise. Read together with the class: `continue_or_park` and
+# `refusal_or_park` clear the class on entry and may return before any attempt.
+CONTINUE_RUN_ENDED=""
+continue_run_ended() {
+  [ "$CONTINUE_CLASS" = "의도된 park" ] && [ -n "${CONTINUE_RUN_ENDED:-}" ]
 }
 
 refusal_count() {
@@ -18109,6 +18344,7 @@ s4_park_unfinished() {
     || { park "$seg" cone 막힘 "게이트 park" "$CONTINUE_PARK_REASON — $(unclosed_unmet_message "$CONTINUE_UNCLOSED") — 문서에 결정을 쓰고 런을 새로 연다"; return 1; }
   [ -z "$CONTINUE_MISSING" ] || [ "$CONTINUE_CLASS" = "의도된 park" ] \
     || { park "$seg" cone 막힘 "게이트 park" "$CONTINUE_PARK_REASON — $(residual_unmet_message "$CONTINUE_MISSING")"; return 1; }
+  ! continue_run_ended || { park_run_end_stopped "$seg" cone "$CONTINUE_RUN_ENDED"; return 1; }
   # A REFUTATION STOP IS ROUTED BEFORE IT IS PARKED. The implementation fixes
   # its record asks for were dispatched before this call (`s4_refutation_turn`),
   # so what reaches here is the gate's last decision: a parking item goes to
@@ -18540,6 +18776,7 @@ s0_reconverge() {
       [ "$rclass" != "정상 완료" ] || rclass='공허한 성공'
     fi
     reconverge_row "$seg" "$sid" "$rclass"
+    ! stage_run_end_stopped "$sid" "$rclass" || { park_run_end_stopped "$sid" run "$sid"; return 1; }
     if [ "$rclass" != "정상 완료" ]; then
       # Parked, not passed over as the loop's re-convergence is: the run's end
       # classification reads RUN_END_HALT_STAGE, and a halt this stage wrote
@@ -18744,13 +18981,15 @@ design_arm() {
   acct1=$(stage_account_of S1design)
   local om1 ro1 re1
   om1=$(stage_org_moves_of S1design); ro1=$(stage_reattach_org_of S1design); re1=$(stage_reattach_ctx_of S1design)
+  stage_run_end_fields S1design "$class1" -
   ledger_row 'stage-result' "세그먼트=-" "스테이지=S1design" "파견 id=S1design" "종료 코드=$rc1" \
     "아티팩트 술어 결과=$pred1" "실행 버전=$(stage_attempt_pinned S1design)" \
     "세션 id=$(stage_session_id "S1design")" "부모=$(stage_parent_id)" \
     "압축 창=$(stage_window_of S1design)" "레인=$(stage_lane_of S1design)" ${acct1:+"계정=$acct1"} \
     ${om1:+"조직 이동=$om1"} ${ro1:+"재부착 조직=$ro1"} ${re1:+"재기록 추정=$re1"} "기록자=드라이버" \
     "effort=$(stage_effort_rec_of S1design)" "서빙 모델=$(stage_served_model_of "$(stage_log_path S1design)")" \
-    "종단 부류=$class1" "실패 서명=$(row_signature S1design design "$class1" - -)"
+    "종단 부류=$class1" "실패 서명=$(row_signature S1design design "$class1" - -)" \
+    ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   absorb_stage_judgment S1design S1design "$(home_alias)"
   # The absorber above keys on the stage, not on the run-scope `-`: a `-` key is
   # every run-scope stage's at once, and the open-judgment check could not tell
@@ -18760,6 +18999,7 @@ design_arm() {
   run_gate_call gate_record_discussion_passes S1design "$(stage_attempt_pinned S1design)" || true
   # An unfrozen document does not go on to the audit or the segment plan —
   # both read the freeze as a precondition.
+  ! stage_run_end_stopped S1design "$class1" || { park_run_end_stopped S1design run S1design; return 1; }
   case "$class1" in
     '정상 완료') report_append "설계" "문서 동결 — $DOC_KEY" ;;
     '의도된 park') RUN_END_HALT_STAGE=S1design; park "S1design" run 무효화 "게이트 park" "중단 기록 존재" "$(sed -n 's/^\*\*재호출 명령\*\*: //p' "$(halt_record_path "S1design")" 2>/dev/null)"; return 1 ;;
@@ -18771,6 +19011,7 @@ design_arm() {
       else
         [ "$CONTINUE_CLASS" != "라우터 판정" ] || { park_router "S1design" "S1design" run "$CONTINUE_PARK_REASON"; return 1; }
         [ -z "$CONTINUE_BLOCKED" ] || { park "S1design" run 막힘 "게이트 park" "$CONTINUE_PARK_REASON"; return 1; }
+        ! continue_run_ended || { park_run_end_stopped S1design run "$CONTINUE_RUN_ENDED"; return 1; }
         park "S1design" run 무효화 "게이트 park" "$CONTINUE_PARK_REASON" "${CONTINUE_PARK_RECALL:-(없음)}"; return 1
       fi ;;
     # A refused design stage is NOT in the crash redispatch window above: a fresh
@@ -18785,6 +19026,7 @@ design_arm() {
         [ "$CONTINUE_CLASS" != "라우터 판정" ] || { park_router "S1design" "S1design" run "$CONTINUE_PARK_REASON"; return 1; }
         [ -z "$CONTINUE_REFUSED" ] || { park "S1design" run "거절 소진" "게이트 park" "$CONTINUE_PARK_REASON"; return 1; }
         [ -z "$CONTINUE_BLOCKED" ] || { park "S1design" run 막힘 "게이트 park" "$CONTINUE_PARK_REASON"; return 1; }
+        ! continue_run_ended || { park_run_end_stopped S1design run "$CONTINUE_RUN_ENDED"; return 1; }
         park "S1design" run 무효화 "게이트 park" "$CONTINUE_PARK_REASON" "${CONTINUE_PARK_RECALL:-(없음)}"; return 1
       fi ;;
     *) park "S1design" run 무효화 "게이트 park" "종단 부류 $class1"; return 1 ;;
@@ -18877,14 +19119,17 @@ split_arm() {
     acct=$(stage_account_of S2split)
     local om ro re
     om=$(stage_org_moves_of S2split); ro=$(stage_reattach_org_of S2split); re=$(stage_reattach_ctx_of S2split)
+    stage_run_end_fields S2split "$class" -
     ledger_row 'stage-result' "세그먼트=-" "스테이지=S2split" "파견 id=S2split" "종류=split" "종료 코드=$rc" \
       "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned S2split)" \
       "세션 id=$(stage_session_id "S2split")" "부모=$(stage_parent_id)" \
       "압축 창=$(stage_window_of S2split)" "레인=$(stage_lane_of S2split)" ${acct:+"계정=$acct"} \
       ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
       "effort=$(stage_effort_rec_of S2split)" "서빙 모델=$(stage_served_model_of "$(stage_log_path S2split)")" \
-      "종단 부류=$class" "실패 서명=$(row_signature S2split split "$class" - -)"
+      "종단 부류=$class" "실패 서명=$(row_signature S2split split "$class" - -)" \
+      ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
     absorb_stage_judgment S2split S2split "$(home_alias)"
+    ! stage_run_end_stopped S2split "$class" || { park_run_end_stopped S2split run S2split; return 1; }
     if [ "$pred" = "0" ] && [ "$class" = "정상 완료" ]; then
       report_append "분할" "베이스 분할 완료 — $(split_registry_path "$DOC")"
       spawn_lineage_release S2split
@@ -19032,6 +19277,59 @@ visual_publish_latest_verdict_record() {
   visual_publish_latest_record '시각-판정'
 }
 
+run_source_ledger() {
+  # run_source_ledger <source run id> — the path of an earlier run's ledger,
+  # the rule `gate_source_run_ledger` documents: the `ledger-path` beside this
+  # run's directory when its first line names an existing `<run id>.md`,
+  # otherwise the path beside this run's ledger, whether or not it exists.
+  # Always returns 0 and writes nothing.
+  local src="$1" lp=''
+  if [ -n "${RUN_DIR:-}" ] && [ -f "$(dirname "$RUN_DIR")/$src/ledger-path" ]; then
+    lp=$(sed -n '1p' "$(dirname "$RUN_DIR")/$src/ledger-path" 2>/dev/null || true)
+  fi
+  if [ -n "$lp" ] && [ "$(basename "$lp")" = "$src.md" ] && [ -f "$lp" ]; then
+    printf '%s' "$lp"
+  else
+    printf '%s' "$(dirname "$LEDGER")/$src.md"
+  fi
+}
+
+visual_source_run_state() {
+  # visual_source_run_state <document path> <source run id> — the lines
+  # `visual_run_state` prints, read over an earlier run's directory, ledger and
+  # manifest (the manifest sits beside the ledger). 1 when the document, the
+  # ledger or the manifest cannot be read, or `run-state` itself fails.
+  local led man
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -n "${2:-}" ] && [ -n "${RUN_DIR:-}" ] || return 1
+  led=$(run_source_ledger "$2")
+  man="$(dirname "$led")/$2.plan.md"
+  [ -r "$led" ] && [ -r "$man" ] || return 1
+  bash "$ORCH_DIR/visual-check.sh" run-state "$1" --run-dir "$(dirname "$RUN_DIR")/$2" \
+    --ledger "$led" --manifest "$man" 2>/dev/null || return 1
+}
+
+visual_ds_carried_record() {
+  # visual_ds_carried_record <source run id> <record name> — the copy in this
+  # run's `halt/` that a `승인 이월` row brought in for that run's
+  # `디자인-시스템-판정` record of that name. 1 when no such row stands.
+  local row f best=''
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${RUN_DIR:-}" ] || return 1
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$(visual_row_value "$row" '판정 부류')" = '디자인-시스템-판정' ] || continue
+    [ "$(visual_row_value "$row" '결과')" = '들임' ] || continue
+    [ "$(visual_row_value "$row" '출처 런')" = "$1" ] || continue
+    f=$(visual_row_value "$row" '출처 기록')
+    [ "${f##*/}" = "$2" ] || continue
+    f=$(visual_row_value "$row" '중단 기록')
+    best="$RUN_DIR/halt/${f##*/}"
+  done <<EOF
+$(run_section_rows '승인 이월' 2>/dev/null || true)
+EOF
+  [ -n "$best" ] && [ -f "$best" ] || return 1
+  printf '%s' "$best"
+}
+
 visual_ds_confirm_provenance() {
   # visual_ds_confirm_provenance <document path> — 0 when the person's
   # approval on the confirmation line stands in this run, as
@@ -19046,7 +19344,15 @@ visual_ds_confirm_provenance() {
   # stages use. A line written by hand names no such record and stands
   # nowhere. Prints the reason on 1. The driver's publish predicate and the
   # gate's re-dispatch rule both read it.
-  local sc base sys line src rec rid latest ans tok shown ref
+  #
+  # The record is this run's own,
+  # or the copy of an earlier run's approval that a `승인 이월` row of this run names
+  # (`visual_ds_carried_record`). The line's `런` is then that earlier run's id,
+  # the latest record and its answer are read over that run's files
+  # (`visual_source_run_state`), and the palette is read from the copy. The
+  # refusal stays this run's: the gate does not bring in an approval a refusal
+  # of the earlier run had already voided.
+  local sc base sys line src rec rid latest ans tok shown ref st
   sc=$(visual_sidecar_path "$1") || { printf '확인 출처 없음 — 설계 문서의 베이스를 풀 수 없다'; return 1; }
   base=${sc%/docs/visual/*}
   sys="$base/docs/visual-system/system.md"
@@ -19061,21 +19367,27 @@ visual_ds_confirm_provenance() {
     return 1 ;;
   esac
   rid=$(printf '%s\n' "$line" | sed -nE 's/^.* — 런 ([^[:space:]]+) — [0-9TZ:-]+[[:space:]]*$/\1/p')
-  if [ -z "${RUN_ID:-}" ] || [ "$rid" != "${RUN_ID:-}" ]; then
+  if [ -z "${RUN_ID:-}" ] \
+     || { [ "$rid" != "${RUN_ID:-}" ] && ! rec=$(visual_ds_carried_record "$rid" "$src"); }; then
     printf '확인 출처 없음 — 확인 줄의 런 %s 가 이 런(%s)이 아니다' "${rid:-(없음)}" "${RUN_ID:-(없음)}"
     return 1
   fi
-  rec="${RUN_DIR:-}/halt/$src"
+  if [ "$rid" = "$RUN_ID" ]; then
+    rec="${RUN_DIR:-}/halt/$src"
+    st=$(visual_run_state "$1" || true)
+  else
+    st=$(visual_source_run_state "$1" "$rid" || true)
+  fi
   if [ -z "${RUN_DIR:-}" ] || ! halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
     printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 이 런의 디자인-시스템-판정 기록이 아니다' "$src"
     return 1
   fi
-  latest=$(visual_run_state_field "$1" '디자인-시스템-판정 기록' || true)
+  latest=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 기록 //p')
   if [ "$latest" != "$src" ]; then
     printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 가장 마지막 디자인-시스템-판정 기록 %s 이 아니다' "$src" "${latest:-(없음)}"
     return 1
   fi
-  ans=$(visual_run_state_field "$1" '디자인-시스템-판정 사람 답' || true)
+  ans=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 사람 답 //p')
   if [ "$ans" != '승인' ]; then
     printf '확인 출처 없음 — 디자인-시스템-판정 기록 %s 에 대한 사람의 마지막 답이 「승인」 이 아니다 (%s)' "$src" "${ans:-없음}"
     return 1
@@ -19094,6 +19406,24 @@ visual_ds_confirm_provenance() {
   return 0
 }
 
+visual_person_answer_rows() {
+  # visual_person_answer_rows — the rows a person's verdict at the visual
+  # publish stage is read from: this run's `승인 이월` rows, then its `중단 답`
+  # rows, each series in ledger order. Always returns 0.
+  #
+  # A CARRIED APPROVAL COMES BEFORE EVERY ANSWER OF THIS RUN. The person gave it
+  # in the earlier run; where its row stands says only when the gate brought it
+  # in, and a run can bring it in after a person has already answered here. A
+  # reader that lets the last row win would then lift this run's refusal on an
+  # approval older than it.
+  #
+  # A row that brought an approval in carries `중단 기록`, `답한 주체`, `선택지`
+  # and `화면 판정` under the names a `중단 답` row does, and one that brought
+  # nothing in has no `중단 기록` value and so names no record.
+  run_section_rows '승인 이월' 2>/dev/null || true
+  run_section_rows '중단 답' 2>/dev/null || true
+}
+
 visual_publish_person_answer() {
   # visual_publish_person_answer <halt record> <option>... — prints the option
   # of the last `중단 답` row of this run that answers the record (its `중단
@@ -19101,7 +19431,8 @@ visual_publish_person_answer() {
   # person, when that option is one of the options. 1 when there is none, or
   # when the person's last answer to the record chose something else: a later
   # answer replaces an earlier one, so a `승인` followed by a `거부` reads as
-  # `거부`, the way `visual_publish_standing_refusal` reads the same rows.
+  # `거부`, the way `visual_publish_standing_refusal` reads the same rows
+  # (`visual_person_answer_rows`, a carried approval's among them).
   local rec="$1" row f by opt o hit=''
   shift
   while IFS= read -r row; do
@@ -19116,7 +19447,7 @@ visual_publish_person_answer() {
       if [ "$o" = "$opt" ]; then hit=$opt; fi
     done
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -n "$hit" ] || return 1
   printf '%s' "$hit"
@@ -19202,17 +19533,23 @@ visual_record_screens() {
 }
 
 visual_row_screen_verdicts() {
-  # visual_row_screen_verdicts <중단 답 row> <시각-판정 record> — one
-  # `<screen id> <판정>` line per screen the answer judged. The row's
+  # visual_row_screen_verdicts <중단 답 or 승인 이월 row> <시각-판정 record> —
+  # one `<screen id> <판정>` line per screen the answer judged. The row's
   # `화면 판정=<id>:<판정>,…` field when it has one; an older row without it
   # reads its `선택지` as the verdict on every screen the record asked about,
   # when that option is `승인`, `수정 요청` or `거부`, and judges none
   # otherwise. Every line ends in a newline, so the output of several rows
   # read in one stream stays one verdict per line.
-  local v opt id
+  #
+  # A `승인 이월` ROW GIVES ITS APPROVALS ALONE. The row carries the earlier
+  # answer's field as it stood, but only an approval passes from one run to the
+  # next: a screen refused or sent back there is asked again here, so its
+  # verdict in such a row judges nothing.
+  local v opt id kinds='승인|수정 요청|거부'
+  case "$1" in '- `승인 이월` | '*) kinds='승인' ;; esac
   v=$(visual_row_value "$1" '화면 판정')
   if [ -n "$v" ]; then
-    printf '%s\n' "$v" | tr ',' '\n' | sed -nE 's/^[[:space:]]*([a-z0-9-]+):(승인|수정 요청|거부)[[:space:]]*$/\1 \2/p'
+    printf '%s\n' "$v" | tr ',' '\n' | sed -nE "s/^[[:space:]]*([a-z0-9-]+):($kinds)[[:space:]]*\$/\\1 \\2/p"
     return 0
   fi
   opt=$(visual_row_value "$1" '선택지')
@@ -19235,7 +19572,7 @@ visual_publish_screen_answer() {
     [ "$by" = "사람" ] || continue
     last=$row
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -n "$last" ] || return 1
   last=$(visual_row_screen_verdicts "$last" "$rec" | awk -v s="$scr" '$1 == s { sub(/^[^ ]+ /, ""); print; exit }')
@@ -19246,8 +19583,8 @@ EOF
 visual_publish_screen_last_verdicts() {
   # visual_publish_screen_last_verdicts — one `<screen id> <판정>` line per
   # screen a person judged in this run, in C-locale order: walking the run's
-  # `중단 답` rows a person wrote to the publish stage's `시각-판정` records in
-  # ledger order, each screen keeps the verdict of the last row that judged it
+  # rows of a person's answers to the publish stage's `시각-판정` records in the
+  # order `visual_person_answer_rows` gives them, each screen keeps the verdict of the last row that judged it
   # (`visual_row_screen_verdicts`). A verdict holds for this run only: the
   # next run asks again.
   local row f rec
@@ -19261,7 +19598,7 @@ visual_publish_screen_last_verdicts() {
     halt_step_has_prefix "$rec" '시각-판정' || continue
     visual_row_screen_verdicts "$row" "$rec"
   done <<EOF | awk '{ id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 } END { for (id in v) print id " " v[id] }' | LC_ALL=C sort
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
 }
 
@@ -19275,7 +19612,7 @@ visual_publish_refused_screens() {
 visual_publish_screen_refusals() {
   # visual_publish_screen_refusals — one `<screen id>\t<중단 기록>\t<선택지>`
   # line per screen of `visual_publish_refused_screens`, naming the answer that
-  # last refused it, in the ledger order of those answers.
+  # last refused it, in the order `visual_person_answer_rows` gives them.
   local row f rec opt id v out=''
   [ -n "${RUN_DIR:-}" ] || return 0
   while IFS= read -r row; do
@@ -19294,7 +19631,7 @@ visual_publish_screen_refusals() {
 $(visual_row_screen_verdicts "$row" "$rec")
 EOS
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -z "$out" ] || printf '%s\n' "$out"
 }
@@ -19407,7 +19744,9 @@ visual_publish_standing_refusal() {
   # never the shape of the sidecar: a document-level `**구현 승인**` line left
   # there, void or not, does not widen a refusal to screens it did not name. A
   # row that judges no screen by id — the record lists none and the sidecar has
-  # none — is read whole: its `거부` stands until a later row.
+  # none — is read whole: its `거부` stands until a later row. A carried approval
+  # lifts no refusal of this run, since its row is read before every answer
+  # given here (`visual_person_answer_rows`).
   #
   # ONE READER FOR THE GATE AND THE DRIVER. The approval provenance, the publish
   # stage's artifact predicate and the gate's linked close all read the refusal
@@ -19443,7 +19782,7 @@ EOS
       if [ "$opt" = "발행하지 않음" ]; then st='무효'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     fi
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   if [ -z "$st" ] && [ -n "$refs" ]; then
     [ -z "$(visual_publish_unrefused_waiting "${DOC:-}")" ] || return 1
@@ -19474,15 +19813,26 @@ visual_publish_latest_screen_record() {
 visual_publish_carried_record() {
   # visual_publish_carried_record [<screen id>] — the copy under this run's
   # `halt/` (`S2P#chained-<run>.md`) of the earlier run's `시각-판정` record
-  # whose person's answer the gate brought into this run, the last such answer
-  # row's; with a screen, only a record that asked about it. 1 when there is
-  # none.
+  # whose person's answer the gate brought into this run,
+  # or the copy of an earlier run's approval that a `승인 이월` row of this run names
+  # (`S2P#approved-<run>-v.md`, or `S2P#approved-<run>-v-<n>.md` for an older
+  # record whose approval still held; a row of `판정 부류=시각-판정` and
+  # `결과=들임`) — the last such row's in the order `visual_person_answer_rows`
+  # gives them; with a screen, only a record that asked about it. 1 when there
+  # is none.
   local row f rec best=''
   [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(visual_row_value "$row" '중단 기록')
-    case "${f##*/}" in S2P#chained-*.md) ;; *) continue ;; esac
+    case "$row" in
+      '- `승인 이월` | '*)
+        case "${f##*/}" in S2P#approved-*.md) ;; *) continue ;; esac
+        [ "$(visual_row_value "$row" '판정 부류')" = '시각-판정' ] || continue
+        [ "$(visual_row_value "$row" '결과')" = '들임' ] || continue ;;
+      *)
+        case "${f##*/}" in S2P#chained-*.md) ;; *) continue ;; esac ;;
+    esac
     [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
     rec="$RUN_DIR/halt/${f##*/}"
     halt_step_has_prefix "$rec" '시각-판정' || continue
@@ -19491,7 +19841,7 @@ visual_publish_carried_record() {
     fi
     best=$rec
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   [ -n "$best" ] || return 1
   printf '%s' "$best"
@@ -19516,7 +19866,7 @@ visual_record_has_name() {
   # visual_record_has_name <halt record> <tail> — 0 when an approval line's
   # ` — 사람 답` tail names that record: its own file name, or, for the copy of
   # an earlier run's record, the name the earlier run gave it, read from the
-  # `출처 기록` of the `중단 답` row that names the copy. The stage carrying the
+  # `출처 기록` of the `중단 답` or `승인 이월` row that names the copy. The stage carrying the
   # answer out writes the copy's name and the earlier run wrote its own, so
   # this is the one place the two are read as one record; the gate's reflection
   # entry reads it too.
@@ -19530,7 +19880,7 @@ visual_record_has_name() {
     f=$(visual_row_value "$row" '출처 기록')
     [ "${f##*/}" != "$2" ] || return 0
   done <<EOF
-$(run_section_rows '중단 답' 2>/dev/null || true)
+$(visual_person_answer_rows)
 EOF
   return 1
 }
@@ -19728,8 +20078,16 @@ visual_publish_redispatch_holds() {
       printf '이 런에 S2P 의 시각-판정 기록이 없다'
       return 1
     fi
-    if [ -z "$( { run_section_rows '중단 답' 2>/dev/null || true; } \
-                | { grep -F "/halt/${latest##*/} |" || true; } | { grep -F '| 답한 주체=사람 |' || true; })" ]; then
+    # The name is held to the row's own `중단 기록`: its `출처 기록` names an
+    # earlier run's record, which may carry the same file name.
+    if [ -z "$(visual_person_answer_rows \
+                | RH_NAME="/halt/${latest##*/}" awk '{
+                    n = split($0, f, / \| /)
+                    for (i = 2; i <= n; i++) if (index(f[i], "중단 기록=") == 1) {
+                      v = f[i]; t = ENVIRON["RH_NAME"]
+                      if (length(v) >= length(t) && substr(v, length(v) - length(t) + 1) == t) print
+                    } }' \
+                | { grep -F '| 답한 주체=사람 |' || true; })" ]; then
       printf '가장 마지막 시각-판정 기록 %s 에 사람의 답이 없다 — 그 기록에 답하는 것이 먼저다' "${latest##*/}"
       return 1
     fi
@@ -20031,6 +20389,7 @@ visual_arm() {
   class=$(classify_termination S2V "$rc" "$pred")
   acct=$(stage_account_of S2V)
   om=$(stage_org_moves_of S2V); ro=$(stage_reattach_org_of S2V); re=$(stage_reattach_ctx_of S2V)
+  stage_run_end_fields S2V "$class" -
   visual_row_pieces visual "$(stage_log_path S2V)" \
     "세그먼트=-" "스테이지=S2V" "파견 id=S2V" "종류=visual" "종료 코드=$rc" \
     "아티팩트 술어 결과=$pred" "실행 버전=$(stage_attempt_pinned S2V)" \
@@ -20038,7 +20397,8 @@ visual_arm() {
     "압축 창=$(stage_window_of S2V)" "레인=$(stage_lane_of S2V)" ${acct:+"계정=$acct"} \
     ${om:+"조직 이동=$om"} ${ro:+"재부착 조직=$ro"} ${re:+"재기록 추정=$re"} "기록자=드라이버" \
     "effort=$(stage_effort_rec_of S2V)" "서빙 모델=$(stage_served_model_of "$(stage_log_path S2V)")" \
-    "종단 부류=$class" "실패 서명=$(row_signature S2V visual "$class" - -)"
+    "종단 부류=$class" "실패 서명=$(row_signature S2V visual "$class" - -)" \
+    ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   ledger_row 'stage-result' "${VISUAL_ROW_PIECES[@]}"
   absorb_stage_judgment S2V S2V "$(home_alias)"
   visual_overwrite_report "$DOC" "$RUN_DIR/S2V.sidecar-before"
@@ -20051,6 +20411,10 @@ visual_arm() {
     report_append "시각" "밤의 시각 단계 완료 — 화면 슬라이스는 고정 좌석의 구현 승인을 기다린다"
     spawn_lineage_release S2V
     return 0
+  fi
+  if stage_run_end_stopped S2V "$class"; then
+    report_append "시각" "시각 단계가 런 종료로 멈췄다 — 사람에게 묻는 것은 없다"
+    return 1
   fi
   if [ "$class" = "의도된 park" ] && visual_halt_is_ds_wait "$(halt_record_path S2V)"; then
     report_append "시각" "$VISUAL_DS_WAIT_REPORT"
@@ -20167,6 +20531,7 @@ s2_audit_attempt() {
   local om2 ro2 re2
   om2=$(stage_org_moves_of S2); ro2=$(stage_reattach_org_of S2); re2=$(stage_reattach_ctx_of S2)
   local dsf2; dsf2=$(doc_size_field S2)
+  stage_run_end_fields S2 "$class2" -
   ledger_row 'stage-result' "세그먼트=-" "스테이지=S2" "파견 id=S2" "종류=audit" "종료 코드=$rc2" \
     ${dsf2:+"$dsf2"} "아티팩트 술어 결과=$pred2" "실행 버전=$(stage_attempt_pinned S2)" \
       "세션 id=$(stage_session_id "S2")" "부모=$(stage_parent_id)" \
@@ -20174,12 +20539,14 @@ s2_audit_attempt() {
       ${om2:+"조직 이동=$om2"} ${ro2:+"재부착 조직=$ro2"} ${re2:+"재기록 추정=$re2"} "기록자=드라이버" \
       "effort=$(stage_effort_rec_of S2)" "서빙 모델=$(stage_served_model_of "$(stage_log_path S2)")" \
       "골격급=$sk2" "재수렴 요청=$rq2" \
-      "종단 부류=$class2" "실패 서명=$(row_signature S2 audit "$class2" - -)"
+      "종단 부류=$class2" "실패 서명=$(row_signature S2 audit "$class2" - -)" \
+      ${RUN_END_ROW_PIECES[@]+"${RUN_END_ROW_PIECES[@]}"}
   absorb_stage_judgment S2 S2 "$(home_alias)"
   # Every audit attempt leaves its `감사 공시` row, by the gate's own builder;
   # a re-audit is dispatched through this same place and gets its row here too.
   run_gate_call gate_record_audit_disclosure S2 "$(stage_attempt_pinned S2)" || true
   # Keyed on the stage for the reason the design stage's absorber is.
+  ! stage_run_end_stopped S2 "$class2" || { park_run_end_stopped S2 run S2; return 1; }
   case "$class2" in
     '정상 완료') : ;;
     '의도된 park') RUN_END_HALT_STAGE=S2; park "S2" run 무효화 "게이트 park" "중단 기록 존재" "$(sed -n 's/^\*\*재호출 명령\*\*: //p' "$(halt_record_path "S2")" 2>/dev/null)"; return 1 ;;
@@ -20191,6 +20558,7 @@ s2_audit_attempt() {
       else
         [ "$CONTINUE_CLASS" != "라우터 판정" ] || { park_router "S2" "S2" run "$CONTINUE_PARK_REASON"; return 1; }
         [ -z "$CONTINUE_BLOCKED" ] || { park "S2" run 막힘 "게이트 park" "$CONTINUE_PARK_REASON"; return 1; }
+        ! continue_run_ended || { park_run_end_stopped S2 run "$CONTINUE_RUN_ENDED"; return 1; }
         park "S2" run 무효화 "게이트 park" "$CONTINUE_PARK_REASON" "${CONTINUE_PARK_RECALL:-(없음)}"; return 1
       fi ;;
     *) park "S2" run 무효화 "게이트 park" "종단 부류 $class2"; return 1 ;;
@@ -20249,6 +20617,7 @@ s2_skeleton_reconverge() {
     [ "$rclass" != "정상 완료" ] || rclass='공허한 성공'
   fi
   reconverge_row - "$sid" "$rclass"
+  ! stage_run_end_stopped "$sid" "$rclass" || { park_run_end_stopped "$sid" run "$sid"; return 1; }
   if [ "$rclass" != "정상 완료" ]; then
     RUN_END_HALT_STAGE="$sid"
     park "$sid" run 무효화 "게이트 park" "골격급 재수렴이 종단 부류 $rclass 로 끝났다" \
@@ -21350,14 +21719,25 @@ run_dir_new_probe() {
   if [ ! -d "$rd" ] || [ "$run_dir_new_id" = "$1" ]; then run_dir_new=1; fi
 }
 
-# A NEW RUN STARTED BY HAND ASKS THE HOST FOR A PLACE before anything of it
+# A NEW RUN STARTED BY HAND PASSES THE HOST'S ADMISSION before anything of it
 # exists. A refusal ends here and queues nothing: this driver answers a person at
 # a terminal, and a queued launch would start later with nobody told. Only a
 # judgment refuses — when `fleet.sh admit` cannot judge, the run goes on.
 readonly ADMIT_REFUSED_EXIT=76
+run_admit_reason_into() {
+  # run_admit_reason_into <var> <run-id> — the reason of that run's last row in
+  # the admission record, or empty when there is none to read.
+  local __ar_f __ar_dir="${FLEET_PACE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/pace}" __ar_r=""
+  for __ar_f in "$__ar_dir/admission.tsv" "$__ar_dir/admission.tsv.1"; do
+    [ -r "$__ar_f" ] || continue
+    __ar_r=$(LC_ALL=C awk -F'\t' -v id="$2" 'NF == 12 && $3 == id { r = $12 } END { print r }' "$__ar_f" </dev/null 2>/dev/null) || __ar_r=""
+    [ -z "$__ar_r" ] || break
+  done
+  printf -v "$1" '%s' "$__ar_r"
+}
 run_admit_direct() {
   # run_admit_direct <run-id> — returns, or exits ADMIT_REFUSED_EXIT.
-  local class="" deadline="" sha out="" rc=0
+  local class="" deadline="" sha out="" rc=0 reason="" next=""
   [ "$run_dir_new" = 1 ] && [ "$run_dir_new_id" != "$1" ] && [ "$PREFLIGHT" != 1 ] || return 0
   # A launcher that names this run was admitted already.
   [ "${CC_RUN_LAUNCH_RUN_ID:-}" != "$1" ] || return 0
@@ -21375,9 +21755,14 @@ run_admit_direct() {
   case "$rc:$out" in
     0:허락*) return 0 ;;
     0:대기*)
-      out=${out#*$'\t'}
-      printf 'run.sh: 이 기계에 새 런을 시작할 자리가 없습니다 (대기열에 앞선 기록 %s건) — 런 %s 을 시작하지 않았고 대기열에도 세우지 않았습니다. 자리가 나면 다시 실행하세요.\n' \
-        "${out%%$'\t'*}" "$1" >&2
+      run_admit_reason_into reason "$1"
+      case "$reason" in
+        메모리위급) reason='이 기계의 메모리 압력이 위급 단계라 새 런을 시작할 수 없습니다'; next='메모리 압력이 내려가면' ;;
+        계정없음) reason='지금 쓸 수 있는 계정이 하나도 없어 새 런을 시작할 수 없습니다'; next='쓸 수 있는 계정이 생기면' ;;
+        *) reason='이 기계에서 지금 새 런을 시작할 수 없습니다'; next='잠시 뒤' ;;
+      esac
+      printf 'run.sh: %s — 런 %s 을 시작하지 않았고 대기열에도 세우지 않았습니다. %s 다시 실행하세요.\n' \
+        "$reason" "$1" "$next" >&2
       exit "$ADMIT_REFUSED_EXIT" ;;
   esac
   warn "입장 판정을 받지 못했습니다 (rc=$rc) — 판정 없이 런 $1 을 진행합니다"
