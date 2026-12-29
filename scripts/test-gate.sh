@@ -44155,7 +44155,7 @@ shh_refused "좌석 실행이 아닌 답의 고칠 곳" 3 '중단 답' "$shh_h0"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SHH_PREV_AR"
 
 # --- 34q. 종료 절 근거 요청 — 절 키 원뿔은 세그먼트를 잡지 않는다 ---
-# --- section: 34q | group: cone | covers: act, snapshot, shift-halt, gate_record_cone, gate_cone_members, gate_done_conditions | anchors: 34q: 앵커의 선행이 아닌 미완 선행은 거절되고 행이 서지 않는다, 34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다, 34q: 종료 절 근거 기록이 halt/shift/clause-C2#1.md 에 선다,34q: 절 키 원뿔의 의존 세그먼트에 세그먼트가 없다, 34q: 절 키 원소의 보류는 비어 있다, 34q: 절 키 원뿔은 종료 조건 5 에 세지 않고 10 은 남는다 ---
+# --- section: 34q | group: cone | covers: act, snapshot, shift-halt, gate_record_cone, gate_cone_members, gate_done_conditions, gate_segment_person_park_line, gate_segment_resume_approval_ok | anchors: 34q: 거부로 park 된 세그먼트는 선행이 풀려도 실행중이 되지 않는다, 34q: park 뒤에 묻고 받은 승인을 적은 실행중 행은 서고 그 id 를 싣는다, 34q: 앵커의 선행이 아닌 미완 선행은 거절되고 행이 서지 않는다, 34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다, 34q: 종료 절 근거 기록이 halt/shift/clause-C2#1.md 에 선다,34q: 절 키 원뿔의 의존 세그먼트에 세그먼트가 없다, 34q: 절 키 원소의 보류는 비어 있다, 34q: 절 키 원뿔은 종료 조건 5 에 세지 않고 10 은 남는다 ---
 #
 # A CLAUSE NO READ OF THE RUN CAN SETTLE IS ASKED OF A PERSON, NOT HELD. The
 # shift stops at `종료 절 근거` with `--segment -` and `절=<id>`; the gate makes
@@ -44361,6 +44361,130 @@ mdp_cone M1
 check "34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다" \
   "$rc/$(mdp_nblk)/$(row_field "$(cap_rows 'blocked' | tail -1)" '미완 선행')" "0/$((mdp_b0 + 1))/M1"
 [ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+
+# A SEGMENT A PERSON'S ANSWER STOPPED IS NOT BROUGHT BACK BY ITS PREDECESSOR'S
+# RELEASE. Every segment here has `선행=P`, and P is parked until the cones have
+# been tried. The question, answer and spending rows are planted in the shapes
+# the gate writes them; every cone and every return to `실행중` is a real act.
+cap_fx_new RPPK1
+mkdir -p "$CAP_DIR/halt"
+sed -i.bak '/^\*\*구속 다이제스트\*\*/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+ppk_row() {  # ppk_row <세그먼트> <상태> — one planted segment row
+  hw_row segment 교대=0 "id=$1" "워크트리=$CONE_C" "상태=$2" "선행=${3:-P}"
+}
+ppk_ask() {  # ppk_ask <승인 id> <세그먼트> [부류] — the question row
+  hw_row 승인 "승인 id=$1" 상태=대기 대상=infra 절단점=판단 "막는 세그먼트=$2" "질문 문면=픽스처 물음 $1" "판단 부류=${3:-사람-결정}"
+}
+ppk_ans() {  # ppk_ans <승인 id> <상태> [처분 사유] — the closing row, which names neither class nor segment
+  hw_row 승인 "승인 id=$1" "상태=$2" "질문 문면=픽스처 물음 $1" "처분 사유=${3:--}"
+}
+ppk_spend() {  # ppk_spend <승인 id> <세그먼트> <결정>
+  hw_row '자율 승인' kind=judgment "결정=$3" "세그먼트=$2" "해소 승인=$1" 등급=2 '판단 부류=사람-결정' '근거=픽스처'
+}
+ppk_n() { cap_rows "$1" | grep -c . || true; }
+ppk_cone() {  # ppk_cone <세그먼트> — leaves PPK_R=<종료 코드>/<늘어난 blocked 행>
+  local n; n=$(ppk_n blocked)
+  hwg act --manifest "$CAP_NM" --kind blocked --target infra --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(hw_H)" --rationale "픽스처 — 선행 park 로 멈춘 원뿔" \
+      -- 스코프=cone 원인=막힘 "앵커 세그먼트=$1" '사유=선행 park' '근거=머지 대기 P' '미완 선행=P'
+  PPK_R="$rc/$(($(ppk_n blocked) - n))"
+}
+ppk_go() {  # ppk_go <세그먼트> [필드…] — back to 실행중; leaves PPK_R=<종료 코드>/<늘어난 segment 행>
+  local s="$1" n; shift
+  n=$(ppk_n segment)
+  hwg act --manifest "$CAP_NM" --kind segment --target infra --segment "$s" --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(hw_H)" --rationale "픽스처 — 재개" -- "워크트리=$CONE_C" 상태=실행중 선행=P "$@"
+  PPK_R="$rc/$(($(ppk_n segment) - n))"
+}
+ppk_row P 실행중 없음; ppk_row P park 없음
+for ppk_s in A B C D E F G H K V; do ppk_row "$ppk_s" 실행중; done
+# A — the cone row stands first, and the refusal comes after it.
+ppk_cone A
+check "34q: 답이 없는 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
+ppk_ask J-ppka1 A; ppk_ans J-ppka1 거부; ppk_row A park; ppk_spend J-ppka1 A '거절 소비'
+# B — the refusal parks it, and the predecessor's park is recorded afterwards.
+ppk_ask J-ppkb1 B; ppk_ans J-ppkb1 거부; ppk_row B park; ppk_spend J-ppkb1 B '거절 소비'
+ppk_cone B
+check "34q: 사람이 거부해 park 된 세그먼트의 미완 선행 원뿔은 거절되고 행이 서지 않는다" "$PPK_R" "3/0"
+# C — free text spent. D — a halt answered `세그먼트 park`. E — the predecessor alone.
+ppk_ask J-ppkc1 C; ppk_ans J-ppkc1 승인 '자유 입력'; ppk_row C park; ppk_spend J-ppkc1 C '자유 입력 소비'
+hw_row '중단 답' 세그먼트=D "중단 기록=$CAP_DIR/halt/D#1.md" 스킬=implement-unattended '선택지=세그먼트 park' '답한 주체=사람' '근거=픽스처'
+ppk_row D park
+ppk_row E park; ppk_cone E
+check "34q: 선행만 기다리는 park 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
+# F — a refusal the segment went on from, then the predecessor's park.
+ppk_ask J-ppkf1 F; ppk_ans J-ppkf1 거부; ppk_row F park; ppk_spend J-ppkf1 F '거절 소비'
+ppk_row F 실행중; ppk_row F park; ppk_cone F
+check "34q: 다시 진행하기 전의 거부는 미완 선행 원뿔을 막지 않는다" "$PPK_R" "0/1"
+# G — an answer from before the refusal, then the refusal and its park.
+ppk_ask J-ppkg0 G; ppk_ans J-ppkg0 승인; ppk_ask J-ppkg1 G; ppk_ans J-ppkg1 거부
+ppk_row G park; ppk_spend J-ppkg1 G '거절 소비'
+# H — the later question was answered before the segment parked.
+ppk_ask J-ppkh1 H; ppk_ans J-ppkh1 거부; ppk_ask J-ppkh2 H; ppk_ans J-ppkh2 승인
+ppk_row H park; ppk_spend J-ppkh1 H '거절 소비'
+# K — an act's approval refused; no row spends it.
+hw_row 승인 '승인 id=A-ppkk1' 상태=대기 대상=infra 절단점=PR '막는 세그먼트=K' '질문 문면=사전 인가 밖 행위를 수행할까요'
+hw_row 승인 '승인 id=A-ppkk1' 상태=거부 '질문 문면=사전 인가 밖 행위를 수행할까요'
+ppk_row K park
+# V — parked for a visual approval the person then gave.
+ppk_row V park; ppk_ask J-ppkv1 V 시각-승인; ppk_ans J-ppkv1 승인; ppk_spend J-ppkv1 V 채택
+check "34q: 스냅숏의 사람 park 가 사람의 답이 멈춘 세그먼트만 true 로 낸다" \
+  "$(hw_snap | jq -r '[.segments[] | .id + "=" + (.["사람 park"] | tostring)] | sort | join(",")')" \
+  "A=true,B=true,C=true,D=true,E=false,F=false,G=true,H=true,K=true,P=false,V=false"
+ppk_row P 실행중 없음
+ppk_go A
+check "34q: 원뿔이 먼저 섰어도 사람이 거부한 세그먼트는 선행이 풀려 실행중이 되지 않는다" "$PPK_R" "3/0"
+case "$msg" in
+  *'재개 승인='*) ok "34q: 그 거절은 재개하는 길을 알린다" ;;
+  *) bad "34q: 그 거절은 재개하는 길을 알린다" "$msg" ;;
+esac
+ppk_go B
+check "34q: 거부로 park 된 세그먼트는 선행이 풀려도 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go C
+check "34q: 자유 입력 답을 소비한 park 는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go D
+check "34q: 세그먼트 park 로 답한 세그먼트는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go K
+check "34q: 행위 승인이 거부되어 park 된 세그먼트는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go E '재개 승인=J-ppkc1'
+check "34q: 사람의 답으로 멈추지 않은 세그먼트의 재개 승인은 거절된다" "$PPK_R" "3/0"
+ppk_go E
+check "34q: 선행만 기다리던 세그먼트는 선행이 풀리면 실행중이 된다" "$PPK_R" "0/1"
+ppk_go F
+check "34q: 다시 진행하기 전의 거부는 실행중 복귀를 막지 않는다" "$PPK_R" "0/1"
+ppk_go V
+check "34q: 채택된 시각-승인 뒤의 실행중 행은 선다" "$PPK_R" "0/1"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+# The direction to resume: refused for each condition alone, then taken.
+ppk_go G '재개 승인='
+check "34q: 빈 재개 승인은 거절된다" "$PPK_R" "3/0"
+ppk_go G '재개 승인=J-ppkg1'
+check "34q: 거부된 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_go G '재개 승인=J-ppkc1'
+check "34q: 다른 세그먼트의 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_go G '재개 승인=J-ppkg0'
+check "34q: 멈춘 답보다 앞선 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_go H '재개 승인=J-ppkh2'
+check "34q: park 되기 전에 받은 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+case "$msg" in
+  *'park 된 뒤에 받은 답만'*) ok "34q: 그 거절은 park 행의 순서를 이유로 든다" ;;
+  *) bad "34q: 그 거절은 park 행의 순서를 이유로 든다" "$msg" ;;
+esac
+ppk_ask J-ppkh3 H; ppk_ans J-ppkh3 승인 '자동 해소'
+ppk_go H '재개 승인=J-ppkh3'
+check "34q: 자동 해소로 닫힌 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_ask J-ppkg2 G; ppk_ans J-ppkg2 승인 '자유 입력'
+ppk_go G '재개 승인=J-ppkg2'
+check "34q: park 뒤에 묻고 받은 승인을 적은 실행중 행은 서고 그 id 를 싣는다" \
+  "$PPK_R/$(row_field "$(cap_rows segment | tail -1)" '재개 승인')" "0/1/J-ppkg2"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+# The answers that resumed row took back do not stop the segment again, though
+# the row spending the last one stands after it.
+ppk_spend J-ppkg2 G '자유 입력 소비'
+ppk_row P park 없음; ppk_row G park; ppk_cone G
+check "34q: 재개한 뒤 선행만으로 멈춘 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
+ppk_row P 실행중 없음; ppk_go G
+check "34q: 그 세그먼트는 선행이 풀리면 재개 승인 없이 실행중이 된다" "$PPK_R" "0/1"
 
 # --- 34qp. park 귀결 — 사람이 고른 park 가 질문이 이름 댄 종료 절을 정산한다 ---
 # --- section: 34qp | group: cone | covers: act, snapshot, shift-halt, halt-answer, park-consequence, gate_halt_answer_consumer, gate_halt_answer_is_park | anchors: 34qp: 귀결 절을 단 도달 거부 기록이 park 귀결 절 줄을 싣는다, 34qp: 사람의 세그먼트 park 답이 귀결 절=C1,C2 를 싣는다, 34qp: park 귀결 을 인용한 C1 의 불가능 정산이 선다, 34qp: park-consequence 행이 park 라벨=세그먼트 park 를 싣는다, 34qp: 귀결 절을 담으면 상한을 넘는 답은 귀결 절 없이 쓰인다 ---
