@@ -2814,6 +2814,11 @@ pick "a ticket of an older engine is judged by today's order" b-1
 tkt b-1 999980 old 1 0 2 - ci
 pick "a CI job's too" b-1
 room
+lse a-1 light 1
+tkt b-1 999980 linux 1 4
+tkt b-2 999990 old 1
+pick "a stay ticket of an older engine keeps linux tickets out" b-2 "맥에 남는 실행 먼저"
+room
 lse a-1 light 1 device:ios:A
 tkt b-1 999980 old 1 0 2 device:ios:A
 tkt b-2 999990 linux 1 4
