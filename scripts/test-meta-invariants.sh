@@ -1176,6 +1176,51 @@ for old in 'Every site except `review-cap` is a refusal' 'write nothing at all' 
     ok "visual-unattended 문면에 옛 문장 「${old}」가 없다"
   fi
 done
+# The motion check is one helper that three skills call and one contract
+# describes. Its rule ids are read by name in all of them, the one rule that
+# blocks an approval has to be named at every place that lists the blocking
+# rules, and the copy kept before a pull back has to be a write all of them allow.
+VM_PY="$PLUGIN_ROOT/orchestrator/visual-motion.py"
+VM_CONTRACT="$PLUGIN_ROOT/skills/visual/references/contract.md"
+VA_SKILL="$PLUGIN_ROOT/skills/visual/SKILL.md"
+for f in "$VA_SKILL" "$VU_SKILL" "$VP_SKILL" "$VM_CONTRACT"; do
+  for lit in 'visual-motion.py check' 'visual-motion.py frames' 'visual-motion.py table' 'visual-motion.py system'; do
+    if grep -qF -- "$lit" "$f"; then
+      ok "${f#"$PLUGIN_ROOT/skills/"} 가 모션 도우미를 부른다 — 「${lit}」"
+    else
+      bad "${f#"$PLUGIN_ROOT/skills/"} 의 모션 도우미 호출" "「${lit}」가 없다"
+    fi
+  done
+done
+for f in "$VA_SKILL" "$VU_SKILL" "$VP_SKILL" "$VP_SIDECAR"; do
+  if grep -qF -- 'docs/visual/motion/' "$f"; then
+    ok "${f#"$PLUGIN_ROOT/skills/"} 가 모션 사본의 자리를 적는다"
+  else
+    bad "${f#"$PLUGIN_ROOT/skills/"} 의 모션 사본 자리" "「docs/visual/motion/」가 없다"
+  fi
+done
+for v in motion-spec motion-reduced motion-token motion-code motion-system; do
+  if grep -qF -- "$v" "$VM_PY" && grep -qF -- "\`${v}\`" "$VM_CONTRACT"; then
+    ok "모션 규칙 id 「${v}」 가 도우미와 계약에서 같다"
+  else
+    bad "모션 규칙 id 「${v}」" "visual-motion.py 나 contract.md 한쪽에 없다"
+  fi
+done
+while IFS='|' read -r file lit; do
+  [ -n "$file" ] || continue
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/$file"; then
+    ok "${file} 가 motion-code 가 남은 화면을 승인하지 않는다 — 「${lit}」"
+  else
+    bad "${file} 의 motion-code 승인 차단" "「${lit}」가 없다"
+  fi
+done <<'EOF'
+visual/references/contract.md|**`motion-code` 가 남은 화면은 승인하지 않는다.**
+visual/SKILL.md|never while an `external-ref`, `token-block`, `token-undefined`, `dc-skeleton` or `motion-code` finding stands on that screen
+visual/SKILL.md|A screen with an `external-ref`, `token-block`, `token-undefined`, `dc-skeleton` or `motion-code` finding leaves the batch with no line written
+visual-publish-unattended/SKILL.md|never while an `external-ref`, `token-block`, `token-undefined`, `dc-skeleton` or `motion-code` finding stands
+visual-publish-unattended/SKILL.md|**When an `external-ref`, `token-block`, `token-undefined`, `dc-skeleton` or `motion-code` finding stands, the `승인` line is left out**
+visual-publish-unattended/SKILL.md|a `motion-code` finding, or an exit other than 0 and 1 → write no line for it
+EOF
 
 # ---------------------------------------------------------------------------
 # 6e. Re-attaching a cut stage is carried by BOTH router copies
