@@ -57,10 +57,10 @@ unit	U55	95
 unit	U56	103
 unit	U57	305
 unit	U58	7
-unit	U59	120
-unit	U60	63
-unit	U61	85
-unit	U62	61
+unit	U59	84
+unit	U60	44
+unit	U61	54
+unit	U62	44
 abspath	plugins/cc-cmds/orchestrator/watch.sh	1
 abspath	plugins/cc-cmds/orchestrator/checks.sh	1
 abspath	plugins/cc-cmds/orchestrator/feed.sh	1
@@ -84,7 +84,7 @@ pipeline	plugins/cc-cmds/orchestrator/rekick.sh	75
 cond	os	Darwin
 cond	bash	3.2.57(1)-release
 cond	stubs	b2a523202e56a81f78aa8106324d295b4892625ff7c7b83d9adcabba7625203b
-cond	spec	579033aaf7b43a1207394ed9265335f5a6a03aa5ee169f2abbb824010b2c08a1
-cond	fixture	62f3a6c3b5885aa56478501f07ef8355fa6d8a0c117eef7e075348251367f7f8
+cond	spec	7343fcad35d75187c73bb004c420c950de955499cb918cee46e925de8d3aecc3
+cond	fixture	811b753857a64c54e2db1c007b3fe227ab042de12c443de020d4eeb767e22a60
 cond	u8-caller	stage
 cond	script-stubs	없음

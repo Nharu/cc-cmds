@@ -2693,9 +2693,9 @@ attr	U53	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U53	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 file	U54	plugins/cc-cmds/orchestrator/gate.sh	-	513
 file	U54	plugins/cc-cmds/orchestrator/liveness.sh	-	206
-file	U54	plugins/cc-cmds/orchestrator/run.sh	-	111
+file	U54	plugins/cc-cmds/orchestrator/run.sh	-	110
 file	U54	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	64
-file	U54	(unpaired)	-	19
+file	U54	(unpaired)	-	20
 file	U54	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	19
 file	U54	(main)	-	15
 file	U54	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	13
@@ -2710,7 +2710,7 @@ attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_is_push_check	32
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_result_rows_of	32
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_run_scope_step	24
-attr	U54	plugins/cc-cmds/orchestrator/run.sh	halt_record_wellformed	24
+attr	U54	plugins/cc-cmds/orchestrator/run.sh	halt_record_wellformed	23
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	21
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_count	20
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_of_last_park	20
@@ -2775,6 +2775,7 @@ attr	U54	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_memo_load	2
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	manifest_snapshot_take	2
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U54	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
+attr	U54	(unpaired)	sed	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
@@ -2935,11 +2936,11 @@ attr	U56	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U57	plugins/cc-cmds/orchestrator/gate.sh	-	645
+file	U57	plugins/cc-cmds/orchestrator/gate.sh	-	646
 file	U57	plugins/cc-cmds/orchestrator/liveness.sh	-	212
 file	U57	plugins/cc-cmds/orchestrator/run.sh	-	114
 file	U57	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	112
-file	U57	(unpaired)	-	39
+file	U57	(unpaired)	-	38
 file	U57	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	19
 file	U57	(main)	-	15
 file	U57	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	8
@@ -2947,7 +2948,7 @@ file	U57	plugins/cc-cmds/orchestrator/checks.sh	-	5
 file	U57	plugins/cc-cmds/orchestrator/credentials.sh	-	3
 attr	U57	plugins/cc-cmds/hooks/enforcement-surfaces.sh	es_class_command	112
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_field	75
-attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_confirm_fields	65
+attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_confirm_fields	66
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	50
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_answer_route	48
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wake_keys	45
@@ -3029,7 +3030,6 @@ attr	U57	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_memo_load	2
 attr	U57	plugins/cc-cmds/orchestrator/run.sh	manifest_snapshot_take	2
 attr	U57	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U57	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	2
-attr	U57	(unpaired)	sed	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
@@ -3051,70 +3051,70 @@ attr	U57	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U57	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 file	U58	(main)	-	7
 attr	U58	(main)	main	7
-file	U59	plugins/cc-cmds/orchestrator/liveness.sh	-	79
-file	U59	(main)	-	32
-file	U59	plugins/cc-cmds/orchestrator/statusline.sh	-	8
+file	U59	plugins/cc-cmds/orchestrator/liveness.sh	-	57
+file	U59	(main)	-	22
+file	U59	plugins/cc-cmds/orchestrator/statusline.sh	-	4
 file	U59	plugins/cc-cmds/orchestrator/run-pane.sh	-	1
-attr	U59	(main)	main	32
+attr	U59	(main)	main	22
 attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_live_stage_records	16
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	15
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	10
-attr	U59	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	6
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	5
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	5
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	9
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	6
 attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_cone_blocked	5
 attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	4
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_memo_load	4
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_memo_load	4
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_stage_kind	3
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__nonterminal_segment_scan	2
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime	2
-attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_apply_phase	2
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	3
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	3
+attr	U59	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	3
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_memo_load	2
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_memo_load	2
 attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_states	2
-attr	U59	plugins/cc-cmds/orchestrator/statusline.sh	newest_stage_pid	2
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_stage_kind	2
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc__nonterminal_segment_scan	1
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime	1
+attr	U59	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_apply_phase	1
 attr	U59	plugins/cc-cmds/orchestrator/run-pane.sh	pane_hhmm	1
-file	U60	plugins/cc-cmds/orchestrator/liveness.sh	-	38
-file	U60	(main)	-	23
-file	U60	plugins/cc-cmds/orchestrator/statusline.sh	-	2
-attr	U60	(main)	main	23
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	9
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	6
+attr	U59	plugins/cc-cmds/orchestrator/statusline.sh	newest_stage_pid	1
+file	U60	plugins/cc-cmds/orchestrator/liveness.sh	-	27
+file	U60	(main)	-	16
+file	U60	plugins/cc-cmds/orchestrator/statusline.sh	-	1
+attr	U60	(main)	main	16
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	6
 attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc_cone_blocked	5
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_memo_load	4
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	3
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	3
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_apply_phase	3
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	4
 attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_states	3
-attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__nonterminal_segment_scan	2
-attr	U60	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	2
-file	U61	plugins/cc-cmds/orchestrator/liveness.sh	-	52
-file	U61	(main)	-	31
-file	U61	plugins/cc-cmds/orchestrator/statusline.sh	-	2
-attr	U61	(main)	main	31
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	15
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	10
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	5
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	2
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	2
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_memo_load	2
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_apply_phase	2
+attr	U60	plugins/cc-cmds/orchestrator/liveness.sh	cc__nonterminal_segment_scan	1
+attr	U60	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	1
+file	U61	plugins/cc-cmds/orchestrator/liveness.sh	-	33
+file	U61	(main)	-	20
+file	U61	plugins/cc-cmds/orchestrator/statusline.sh	-	1
+attr	U61	(main)	main	20
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	9
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	6
 attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc_cone_blocked	5
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime	4
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_into	4
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	3
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	2
-attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__run_alive_judge	2
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	3
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	2
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime	2
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_into	2
 attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_states	2
-attr	U61	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	2
-file	U62	plugins/cc-cmds/orchestrator/liveness.sh	-	36
-file	U62	(main)	-	23
-file	U62	plugins/cc-cmds/orchestrator/statusline.sh	-	2
-attr	U62	(main)	main	23
-attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	11
-attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	6
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	1
+attr	U61	plugins/cc-cmds/orchestrator/liveness.sh	cc__run_alive_judge	1
+attr	U61	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	1
+file	U62	plugins/cc-cmds/orchestrator/liveness.sh	-	27
+file	U62	(main)	-	16
+file	U62	plugins/cc-cmds/orchestrator/statusline.sh	-	1
+attr	U62	(main)	main	16
+attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	8
 attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc_cone_blocked	5
-attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_memo_load	4
-attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	3
-attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	3
+attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__blocked_fold	4
+attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__approval_table	2
 attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	2
+attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc__segment_table	2
+attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc_mtime_memo_load	2
 attr	U62	plugins/cc-cmds/orchestrator/liveness.sh	cc_segment_states	2
-attr	U62	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	2
+attr	U62	plugins/cc-cmds/orchestrator/statusline.sh	sl_grade_into	1
 summary	U1	C	상한=54 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=54,54,54 런4=54(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
 summary	U2	C	상한=1691 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=1691,1691,1691 런4=1691(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
 summary	U3	C	상한=24 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=24,24,24 런4=24 빠짐=없음 사유=checks 는 인자로 받은 자기 런 디렉터리만 읽고 다른 런을 찾지 않는다	구조상
@@ -3173,10 +3173,10 @@ summary	U55	A	상한=95 트리=0276f6fc+증가분 단위 호스트=개발(Darwin
 summary	U56	A	상한=103 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=103,103(셋씩 나란히 한 번, 하나씩 한 번) 사유=릴레이는 매니페스트 하나의 자기 런만 읽는다	제외
 summary	U57	A	상한=305 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=305,305(셋씩 나란히 한 번, 하나씩 한 번) 사유=릴레이는 매니페스트 하나의 자기 런만 읽는다	제외
 summary	U58	A	상한=7 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=7,7(셋씩 나란히 한 번, 하나씩 한 번) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
-summary	U59	A	상한=120 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=120,120(셋씩 나란히 한 번, 하나씩 한 번) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
-summary	U60	A	상한=63 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=63,63(셋씩 나란히 한 번, 하나씩 한 번) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
-summary	U61	A	상한=85 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=85,85(셋씩 나란히 한 번, 하나씩 한 번) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
-summary	U62	A	상한=61 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=61,61(셋씩 나란히 한 번, 하나씩 한 번) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
+summary	U59	C	상한=88 트리=a1276a34+세션 다시 계산 픽스처 호스트=개발(Darwin bash 3.2.57) 반복=84,84(하나씩 한 번, 셋씩 나란히 한 번) 이전=120(트리 0276f6fc+증가분 단위, 관측기가 상태줄과 패널을 함께 계산할 때 패널이 상태줄의 줄을 이어받아 상태줄을 다시 부르지 않는다. 상한은 다시 계산 한 번에 허용한 88 이다) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
+summary	U60	C	상한=44 트리=a1276a34+세션 다시 계산 픽스처 호스트=개발(Darwin bash 3.2.57) 반복=44,44(하나씩 한 번, 셋씩 나란히 한 번) 이전=63(트리 0276f6fc+증가분 단위, 끝난 런의 세션도 블록을 갖게 되어 직접 그리기 대신 합친 다시 계산을 잰다) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
+summary	U61	C	상한=54 트리=a1276a34+세션 다시 계산 픽스처 호스트=개발(Darwin bash 3.2.57) 반복=54,54(하나씩 한 번, 셋씩 나란히 한 번) 이전=85(트리 0276f6fc+증가분 단위, 오래 쉰 런의 세션도 블록을 갖게 되어 직접 그리기 대신 합친 다시 계산을 잰다) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
+summary	U62	C	상한=44 트리=a1276a34+세션 다시 계산 픽스처 호스트=개발(Darwin bash 3.2.57) 반복=44,44(하나씩 한 번, 셋씩 나란히 한 번) 이전=61(트리 0276f6fc+증가분 단위, 관측기가 상태줄과 패널을 함께 계산할 때 패널이 상태줄의 줄을 이어받는다) 사유=세션 화면의 런 수 쌍둥이는 U5·U6·U13·U14 가 잡는다	제외
 summary	메모	-	PATH 대조: U8 을 맨 앞 /bin 강제 PATH 아래와 강제 없이 각각 재어 239 와 239(트리 c6854456)	같음
 summary	메모	-	깨우기 FIFO 갈래 gate.sh wait 한 바퀴(U21-fifo, 상한 없음): 트리 f389ae69(슬라이스C) 에서 다시 잼, 트리 5c47d3e6(master 860c74be 와 합침) 에서 다시 재어도 3(55-52, fork 2 exec 1 self 0 bypass 0) —바퀴 경계를 date 대신 ps 스텁 기록으로 고쳤다(게이트 앞부분의 유실 디스패치 정산이 1번, 바퀴마다 시작의 스테이지 생존 판정이 1번씩). 4번째에서 3번째를 뺀 둘째 바퀴 전체는 3(55-52, fork 2 exec 1 self 0 bypass 0)이고, 7번째에서 6번째를 뺀 여섯째 바퀴도 3(67-64)이다. 슬라이스 A 트리의 값은 4(date 경계, 132-128)였고, FIFO 없는 갈래 U21 은 이 트리에서 3	3
 summary	메모	-	118m 단독 소요: test-gate --sections 118m 벽시계 844초(호스트 큐 대기 약 547초 포함, 개발 호스트), 판정 호스트 값은 macOS 레그가 낸다	844초
