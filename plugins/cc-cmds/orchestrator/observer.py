@@ -107,8 +107,9 @@ FACTS_RECOMPUTE_MAX_S = 300
 FACTS_RENEW_S = 60
 # A registration nobody has drawn from for this long is dropped.
 SEEN_MAX_S = 600
-# Passes further apart than this mean that nothing ran in between, as while the
-# machine slept. No session could draw then either, so that time is not counted.
+# Passes further apart than this mean that the observer did not run in between,
+# as while the machine slept. A session then had no fresh block to draw from and
+# could not leave its mark, so that time is not counted.
 PASS_GAP_S = 30
 # What a session's inputs are compared by. Each run's own files are listed from
 # these directories, and a file up to `SMALL_FILE` bytes is compared by content.

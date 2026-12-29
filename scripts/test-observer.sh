@@ -1117,9 +1117,19 @@ check("22 이어진 뒤 600초까지는 그리지 않아도 남는다", (left(),
 x.step(T + 9601)
 check("22 이어진 뒤에도 그리지 않으면 600초를 넘겨 내린다", (left(), left("pane")), ([], []))
 
+# The clock ran ahead and was set back: the age is counted from the new time.
+x = Fx()
+x.step(T)
+x.step(T + 9000)
+passes(x, T + 10, T + 610)
+check("22 시계가 뒤로 가면 그 시각부터 600초까지 남는다", (left(), left("pane")), (ALL, ALL))
+x.step(T + 611)
+check("22 시계가 뒤로 간 뒤에도 600초를 넘기면 내린다", (left(), left("pane")), ([], []))
+
 # The observer that slept was replaced before its first pass.
 for label, last, want in (("오래 비었으면 등록을 남긴다", T, ALL),
-                          ("끊기지 않았으면 묵은 등록을 내린다", T + 8980, []),
+                          ("31초 비었으면 등록을 남긴다", T + 8969, ALL),
+                          ("30초 전이면 묵은 등록을 내린다", T + 8970, []),
                           ("없으면 묵은 등록을 내린다", None, [])):
     x = Fx()
     x.d = observer.Daemon(last)
