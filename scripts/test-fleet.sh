@@ -60,6 +60,11 @@
 #           one repair record per event; the repair state recomputed from the
 #           record; the switch; a sticky render failure; the fix-PR hold and
 #           its 7200 s; master.lock live, stale and dead
+#   what a check starts: the watched pairs against a reader that starts
+#           processes for each record, no program more for more records, run
+#           directories or check runs, one read of the remote and how its end is
+#           learned, the credential read once a round, and an observer child that
+#           starts nothing between two checks
 #   repair admission: its own seat, the repair-seat, window,
 #           memory-pressure and switch refusals, an unrecognized record parked, the
 #           observer child's launch while the lane's run goes on, one run under
@@ -2879,6 +2884,238 @@ m_round
 check "죽은 pid 의 master.lock 은 그 라운드에 깨지고 판독이 다시 쓰인다" \
   "$(grep -c 'master.lock 을 깬다' "$WORK/master.err" || true)/$(rewritten "$PACE/$MFILE_REL")" "1/yes"
 [ -d "$PACE/master.lock" ] && bad "라운드가 끝나면 master.lock 이 남지 않는다" "남아 있다" || ok "라운드가 끝나면 master.lock 이 남지 않는다"
+
+# --- what a check starts, function by function -------------------------------------
+# `tools` holds a stand-in for every program the check may call: it writes its
+# name to $TOOL_LOG and becomes the real one.
+TOOLS="$WORK/tools"; TOOL_LOG="$WORK/tool.log"; mkdir -p "$TOOLS"
+for t in awk basename cat cut date dirname git grep head jq mkdir mkfifo mktemp mv pgrep ps rm sed shasum sleep sort stat tail tr uniq wc; do
+  real=$(type -P "$t") || continue
+  printf '#!/bin/bash\necho %s >> "%s"\nexec %s "$@"\n' "$t" "$TOOL_LOG" "$real" > "$TOOLS/$t"
+done
+chmod +x "$TOOLS"/*
+fx_call() {
+  # fx_call <state home> <function> <args...> — one function of the actor in a
+  # shell of its own. The script runs its arguments when sourced: this call finds
+  # no live process with that fingerprint and returns, which leaves the functions.
+  (
+    export XDG_STATE_HOME="$1" FLEET_PACE_ROOT="$PACE" FLEET_NOW_EPOCH="$NOW" HOME="$HOMEX" XDG_CONFIG_HOME="$WORK/cfg"
+    export FLEET_GH="${FX_GH:-$WORK/bin/gh}"
+    shift
+    # shellcheck disable=SC1090
+    . "${FX_FLEET:-$FLEET}" master-watch - "$$" none
+    fleet_master_watch_exit
+    trap - EXIT TERM INT
+    set +e
+    PATH="${FX_PATH:-$TOOLS}:$PATH"; hash -r
+    : > "$TOOL_LOG"
+    "$@"
+  )
+}
+tool_calls() { if [ $# -gt 0 ]; then grep -cx -- "$1" "$TOOL_LOG" || true; else count_lines "$TOOL_LOG"; fi; }
+
+# The reader of the watched pairs as it was when it started processes for each
+# record and each run directory: the answer to compare with.
+pairs_each() {
+  local f="$PACE_ROOT/backlog.jsonl" mans="" m rd mt rid now
+  now=$(fleet_master_real_now)
+  if [ -r "$f" ]; then
+    while IFS= read -r m; do
+      [ -n "$m" ] && [ -r "$m" ] || continue
+      rid=$(fleet_manifest_field "$m" run-id)
+      [ -z "$rid" ] || [ ! -e "$XDG_STATE_HOME/cc-cmds/run/$rid/done" ] || continue
+      mans=$(printf '%s\n%s' "$mans" "$m")
+    done <<EOF
+$(jq -rR --arg v1 "$FLEET_BACKLOG_SCHEMA" --arg v2 "$FLEET_BACKLOG_SCHEMA_V2" 'fromjson? // {} | select((.schema == $v1 or .schema == $v2) and (.status == "pending" or .status == "dispatched")) | .manifest_path // empty' "$f" 2>/dev/null)
+EOF
+  fi
+  for rd in "$XDG_STATE_HOME/cc-cmds/run"/*; do
+    [ -d "$rd" ] && [ ! -e "$rd/done" ] || continue
+    mt=$(fleet_mtime "$rd")
+    [ -n "$mt" ] && [ $(( now - mt )) -le "$FLEET_LANE_HORIZON_SECONDS" ] || continue
+    m=$(sed -n 's/^manifest=//p' "$rd/seat-call" 2>/dev/null | sed -n '1p' || true)
+    [ -n "$m" ] && [ -r "$m" ] || continue
+    mans=$(printf '%s\n%s' "$mans" "$m")
+  done
+  printf '%s\n' "$mans" | { grep -v '^$' || true; } | while IFS= read -r m; do
+    LC_ALL=C awk -F' [|] ' '
+      index($0, "- `target` ") == 1 {
+        s = ""; b = ""; w = ""
+        for (i = 2; i <= NF; i++) {
+          v = $i
+          if (sub(/^원격 슬러그=/, "", v)) s = v
+          else if (sub(/^베이스 브랜치=/, "", v)) b = v
+          else if (sub(/^메인 워크트리=/, "", v)) w = v
+        }
+        if (s != "" && b != "") printf "%s\t%s\t%s\n", s, b, w
+      }' "$m" 2>/dev/null || true
+  done | while IFS="$(printf '\t')" read -r s b w; do
+    printf '%s' "$s" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || continue
+    git check-ref-format --branch "$b" >/dev/null 2>&1 || continue
+    printf '%s\t%s\t%s\n' "$s" "$b" "$w"
+  done | awk -F'\t' '!seen[$1 FS $2]++'
+}
+P_DIR="$WORK/pairs"; P_STATE="$P_DIR/state"; P_RUN="$P_STATE/cc-cmds/run"
+p_target() { printf -- '- `target` | 별칭=r | 메인 워크트리=%s | 베이스 브랜치=%s | 홈=예 | 원격 슬러그=%s\n' "$3" "$2" "$1"; }
+p_man() {
+  # p_man <name> <run id> <slug> <base> <worktree> — a manifest; `more` rows are appended by the caller.
+  { printf '<!-- cc-run-manifest v1; run-id=%s; owner-doc=docs/x.md; -->\n\n' "$2"; p_target "$3" "$4" "$5"; } > "$P_DIR/$1.md"
+}
+p_run() { mkdir -p "$P_RUN/$1"; [ -z "${2:-}" ] || printf 'at=1\nmanifest=%s\nmanifest=/nonexistent\n' "$P_DIR/$2.md" > "$P_RUN/$1/seat-call"; }
+p_rec() { jq -cn --arg i "$1" --arg s "$2" --arg m "$P_DIR/$3.md" --arg v "${4:-cc-pace-backlog v1}" '{schema: $v, id: $i, status: $s, manifest_path: $m}'; }
+fresh_pace pairs; mkdir -p "$P_RUN"
+p_man a A o/n master /wt/a; p_man a2 A2 o/n master /wt/second; p_target o/n dev '' >> "$P_DIR/a2.md"
+p_man slug S 'no slug/x' master /wt/s; p_target only-one master /wt/s >> "$P_DIR/slug.md"; p_target o/after main /wt/after >> "$P_DIR/slug.md"
+p_man branch B o/b 'a..b' /wt/b; p_target o/b 'has space' /wt/b >> "$P_DIR/branch.md"
+p_man rundir D o/d main '/wt/with space'; p_man old O o/old main /wt/old; p_man ended E o/ended main /wt/e
+p_man backlog H o/h main /wt/h; p_man settled T o/t main /wt/t; p_man v2 V o/v main /wt/v
+printf 'no header\n' > "$P_DIR/none.md"
+# The run id is the last one of the first line that has one, and ends at `;`.
+printf '<!-- x; run-id=nope run-id=E ; -->\n<!-- y; run-id=A; -->\n' > "$P_DIR/twice.md"; p_target o/twice main /wt/x >> "$P_DIR/twice.md"
+p_run A a; p_run A2 a2; p_run D rundir; p_run D2 rundir; p_run O old; p_run F; p_run S slug; p_run B branch
+p_run E ended; : > "$P_RUN/E/done"
+printf 'manifest=%s' "$P_DIR/v2.md" > "$P_RUN/F/seat-call"
+mkdir -p "$P_RUN/G"; : > "$P_RUN/file"
+touch -t 202001010000 "$P_RUN/O"
+set_backlog "$(p_rec 1 pending backlog)" "$(p_rec 2 dispatched ended)" "$(p_rec 3 done settled)" "$(p_rec 4 pending a2)" \
+  "$(p_rec 5 pending nonexistent)" 'not json' "$(p_rec 6 dispatched twice)" "$(p_rec 7 pending backlog)" "$(p_rec 8 pending none)" \
+  "$(p_rec 9 pending settled 'other schema')"
+fx_call "$P_STATE" fleet_master_pairs > "$P_DIR/new.out" 2> "$P_DIR/new.err"
+( export PACE_ROOT="$PACE"; fx_call "$P_STATE" pairs_each ) > "$P_DIR/each.out"
+check "보는 짝의 집합과 순서와 워크트리는 기록마다 읽던 때와 같다" "$(cat "$P_DIR/new.out")" "$(cat "$P_DIR/each.out")"
+check "백로그의 짝이 먼저, 그다음 런 디렉터리의 짝이고 끝난 런의 기록·묵은 런·틀린 슬러그·틀린 브랜치는 빠진다" \
+  "$(cut -f1,2 "$P_DIR/new.out" | tr '\t\n' ' ,')" "o/h main,o/n master,o/n dev,o/d main,o/v main,o/after main,"
+check "같은 짝은 처음 본 워크트리를 쓴다" "$(awk -F'\t' '$1 == "o/n" && $2 == "master" { print $3 }' "$P_DIR/new.out")" "/wt/second"
+check "짝을 읽는 동안 오류 줄이 없다" "$(cat "$P_DIR/new.err")" ""
+
+# The numbers of records, of run directories and of check runs add no process.
+p_cost() {
+  # p_cost <records and run directories> — the programs one reading of the pairs starts.
+  local i recs=()
+  rm -rf "$P_RUN"; mkdir -p "$P_RUN"
+  for ((i = 1; i <= $1; i++)); do
+    p_man "n$i" "N$i" o/n master "/wt/$i"; p_run "N$i" "n$i"; recs+=("$(p_rec "$i" dispatched "n$i")")
+  done
+  set_backlog "${recs[@]}"
+  fx_call "$P_STATE" fleet_master_pairs > "$P_DIR/cost.out"
+  tool_calls
+}
+one=$(p_cost 1); many=$(p_cost 20)
+check "기록과 런이 20개여도 짝을 읽는 데 부르는 프로그램 수는 1개일 때와 같다" "$many" "$one"
+check "그때도 짝은 하나다" "$(cat "$P_DIR/cost.out")" "$(printf 'o/n\tmaster\t/wt/1')"
+[ "$one" -gt 0 ] && ok "짝 읽기의 프로그램 수를 센 장치가 살아 있다" || bad "짝 읽기의 프로그램 수를 센 장치가 살아 있다" "$one"
+
+m_fresh m-cost
+obs_cost() {
+  # obs_cost <check runs> <conclusion> <app> — sets OBS_N to the programs one
+  # observation starts and OBS to what it answers.
+  local i
+  for ((i = 1; i <= $1; i++)); do printf '%s\tcheck %s\tcompleted\t%s\t%s\t\n' "$i" "$i" "$2" "$3"; done > "$TEST_GH/runs.$TIP1"
+  rm -rf "$WORK/obs"; mkdir -p "$WORK/obs"
+  OBS=$(fx_call "$WORK/xdg" fleet_master_observe_sha o/n "$TIP1" 9999999999 "$WORK/obs")
+  OBS_N=$(tool_calls)
+}
+for v in 'success github-actions 초록' 'failure other-app 판정_불가'; do
+  read -r c a st <<< "$v"
+  obs_cost 1 "$c" "$a"; one=$OBS_N; obs_cost 40 "$c" "$a"
+  check "체크가 40개여도 관측 한 번의 프로그램 수는 1개일 때와 같다 (${st/_/ })" \
+    "$OBS_N/$(printf '%s' "$OBS" | jq -r '.state + "/" + (.names | length | tostring)')" "$one/${st/_/ }/40"
+done
+# An empty field of a check run does not move the ones after it.
+{ printf '5\tone\tcompleted\t\tother-app\t\n'; printf '\n6\ttwo\tcompleted\tfailure\t\thttps://example.invalid/job/7\n'; } > "$TEST_GH/runs.$TIP1"
+OBS=$(fx_call "$WORK/xdg" fleet_master_observe_sha o/n "$TIP1" 9999999999 "$WORK/obs")
+check "결론 칸이 빈 체크는 실패가 아니고 앱 칸이 빈 실패는 판정 불가다" "$(printf '%s' "$OBS" | jq -r '.state + "/" + (.names | join(","))')" "판정 불가/one,two"
+printf '101\tbuild (1)\tcompleted\tfailure\tgithub-actions\thttps://github.com/job/x/job/101\n102\t\tcompleted\tsuccess\t\t\n' > "$TEST_GH/runs.$TIP1"
+printf 'Run tests\n' > "$TEST_GH/steps.101"; printf 'log\n' > "$TEST_GH/log.101"
+OBS=$(fx_call "$WORK/xdg" fleet_master_observe_sha o/n "$TIP1" 9999999999 "$WORK/obs")
+check "실패한 체크의 이름과 실행 id 는 그 행의 것이다" \
+  "$(printf '%s' "$OBS" | jq -r '[.state, (.checks | join(",")), (.failed_runs | join(",")), (.signatures | join(","))] | join("/")')" "빨강/build (1)/101/build|Run tests"
+
+# --- one read of the remote: how its end is learned --------------------------------
+G_DIR="$WORK/ghread"; mkdir -p "$G_DIR/nofifo"
+cat > "$G_DIR/gh" <<'EOF'
+#!/bin/bash
+# gh stub: `api <what>` — what the read does, by its second argument.
+for n in 7 8; do if { : >&"$n"; } 2>/dev/null; then echo "fd $n" >> "$G_LOG"; fi; done
+echo "token ${GH_TOKEN:-없음}" >> "$G_LOG"
+case "$2" in
+  now)  echo body ;;
+  rc7)  echo part; exit 7 ;;
+  slow) /bin/sleep 3; echo late ;;
+  die)  kill -KILL "$PPID"; /bin/sleep 1 ;;
+  hang) echo "$$" > "$G_LOG.pid"; exec /bin/sleep 60 ;;
+esac
+EOF
+printf '#!/bin/bash\nexit 1\n' > "$G_DIR/nofifo/mkfifo"
+for t in "$TOOLS"/*; do [ "${t##*/}" = mkfifo ] || cp "$t" "$G_DIR/nofifo/"; done
+chmod +x "$G_DIR/gh" "$G_DIR/nofifo"/*
+export G_LOG="$G_DIR/log"
+# The actor with a one-second limit on a read, for the read that never ends.
+sed 's/^readonly FLEET_MASTER_GH_SECONDS=20 /readonly FLEET_MASTER_GH_SECONDS=1 /' "$FLEET" > "$FX/fleet-short.sh"
+check "상한을 줄인 사본은 그 한 줄만 다르다" "$(diff "$FLEET" "$FX/fleet-short.sh" | grep -c '^>' || true)" "1"
+g_read() {
+  # g_read <what> — `<rc>/<output>/<descriptor 8 still open>`.
+  # shellcheck disable=SC2034
+  FLEET_MASTER_CRED="GH_TOKEN=t0"
+  local rc=0 open=닫힘
+  fleet_master_gh "$G_DIR/out" api "$1" || rc=$?
+  if { : >&8; } 2>/dev/null; then open=열림; fi
+  export -p | grep -q 'FLEET_MASTER_CRED' && open="$open,내보냄"
+  printf '%s/%s/%s' "$rc" "$(cat "$G_DIR/out")" "$open"
+}
+g_call() { : > "$G_LOG"; G_T=$SECONDS; G_OUT=$(FX_GH="$G_DIR/gh" fx_call "$WORK/xdg" g_read "$1" 2>/dev/null); G_T=$((SECONDS - G_T)); }
+for via in pipe nofifo; do
+  if [ "$via" = pipe ]; then FX_PATH=""; how="파이프"; want=0; else FX_PATH="$G_DIR/nofifo"; how="파이프를 못 만들면 sleep"; want=1; fi
+  g_call now;  check "읽기의 끝($how): 출력과 종료 코드 0" "$G_OUT" "0/body/닫힘"
+  g_call rc7;  check "읽기의 끝($how): 실패한 gh 의 종료 코드와 출력을 그대로 돌려준다" "$G_OUT" "7/part/닫힘"
+  g_call slow; check "읽기의 끝($how): 3초 걸린 읽기" "$G_OUT/$([ "$(tool_calls sleep)" -gt 0 ] && echo 1 || echo 0)" "0/late/닫힘/$want"
+  FX_FLEET="$FX/fleet-short.sh"; g_call hang; FX_FLEET=""
+  check "읽기의 끝($how): 상한을 넘기면 124 이고 gh 는 남지 않는다" \
+    "$G_OUT/$(kill -0 "$(cat "$G_LOG.pid" 2>/dev/null)" 2>/dev/null && echo 남음 || echo 없음)" "124//닫힘/없음"
+done
+FX_PATH=""
+g_call die
+check "알리지 못하고 죽은 읽기는 상한을 기다리지 않는다" "${G_OUT%%/*}/$([ "$G_T" -lt 15 ] && echo 빠름 || echo "$G_T초")" "137/빠름"
+g_call now
+check "gh 는 기다리는 쪽의 서술자를 물려받지 않고, 자격은 gh 에만 간다" "$(cat "$G_LOG")" "token t0"
+check "읽기가 끝나면 임시 디렉터리에 파이프가 남지 않는다" "$(ls "$G_DIR" | grep -c '\.done$' || true)" "0"
+
+# The read credential is taken once a round, whatever the number of reads.
+m_fresh m-cred; gh_red "$TIP1" 101
+printf 'cred_readonly_env() { echo read >> "$TEST_LOG_DIR/cred.log"; printf "GH_TOKEN=fixture\\n"; }\n' > "$FX/credentials.sh"
+: > "$TEST_LOG_DIR/cred.log"; m_round
+check "읽기 자격은 점검 한 번에 한 번 읽는다" "$(count_lines "$TEST_LOG_DIR/cred.log")/$([ "$(gh_calls api)" -gt 2 ] && echo 여러읽기)" "1/여러읽기"
+rm -f "$FX/credentials.sh"
+
+# --- the observer child between two checks --------------------------------------------
+fresh_pace watch-idle; set_backlog; mkdir -p "$WORK/idle/cc-cmds/run"
+idle_quiet() {
+  # The stage is over once nothing has been called for a second.
+  local n; n=$(tool_calls); [ "$n" -gt 0 ] || return 1
+  /bin/sleep 1; [ "$(tool_calls)" = "$n" ]
+}
+for via in pipe nofifo; do
+  /bin/sleep 300 & IDLE_JOB=$!; BG_PIDS="$BG_PIDS $IDLE_JOB"
+  if [ "$via" = pipe ]; then p="$TOOLS"; else p="$G_DIR/nofifo"; fi
+  : > "$TOOL_LOG"
+  # `fp_of` reads the start time in UTC, so the child must too.
+  TZ=UTC0 PATH="$p:$PATH" XDG_STATE_HOME="$WORK/idle" FLEET_PACE_ROOT="$PACE" HOME="$HOMEX" XDG_CONFIG_HOME="$WORK/cfg" \
+    bash "$FLEET" master-watch - "$IDLE_JOB" "$(fp_of "$IDLE_JOB")" >/dev/null 2>&1 &
+  IDLE_W=$!; BG_PIDS="$BG_PIDS $IDLE_W"
+  if [ "$via" = pipe ]; then
+    wait_until idle_quiet; n=$(tool_calls); /bin/sleep 3
+    check "두 점검 사이의 관측 자식은 3초 동안 아무 프로그램도 부르지 않는다" "$(tool_calls)" "$n"
+    check "그동안 관측 자식은 살아 있다" "$(kill -0 "$IDLE_W" 2>/dev/null && echo 예 || echo 아니오)" "예"
+  else
+    idle_slept() { [ "$(tool_calls sleep)" -ge 2 ]; }
+    wait_until idle_slept
+    check "파이프를 만들지 못한 관측 자식은 sleep 으로 쉰다" "$(idle_slept && echo 예 || echo 아니오)" "예"
+  fi
+  kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null
+  t0=$SECONDS; wait "$IDLE_W"
+  [ $((SECONDS - t0)) -le 10 ] && ok "잡이 끝나면 관측 자식도 곧 끝난다 ($via)" || bad "잡이 끝나면 관측 자식도 곧 끝난다 ($via)" "$((SECONDS - t0))초"
+  check "끝난 관측 자식은 자리를 남기지 않는다 ($via)" "$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0"
+done
 
 # ===========================================================================
 # REPAIR ADMISSION — the repair run's own seat
