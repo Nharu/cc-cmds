@@ -17,11 +17,13 @@
 # source. The resolution still uses `$BASH_SOURCE` rather than `$0`, which costs
 # nothing and names this file under either seam.
 #
-# DRAWING WRITES NOTHING. No state the line is drawn from is written here. The
-# one thing this file writes is the turn to start the observer: when 30 seconds
-# have passed since the last one, a background shell takes it through
-# `observer-turn.sh`, which touches `ensure.at` and its claim file in the
-# observer's own directory and nothing else.
+# DRAWING WRITES NOTHING. No state the line is drawn from is written here. What
+# this file writes is all in the observer's own directory. When 30 seconds have
+# passed since the last one, a background shell takes the turn to start the
+# observer through `observer-turn.sh`, which touches `ensure.at` and its claim
+# file; and a line drawn from the observer's block marks its session as seen.
+# Asked for them by the observer, it also writes the pane's rows to the file the
+# observer names.
 #
 # Every run predicate comes from `liveness.sh`, which
 # exists so that this file, the watcher and the gate answer "is this run still
@@ -750,10 +752,14 @@ sl_render() {
 # stdin already read, so a missing or stale block costs this call nothing but
 # the reads. The block is read with the `read` builtin; the clock is
 # `EPOCHSECONDS`, else `printf '%(%s)T'`, and only bash 3.2, which has neither,
-# spends a `date`. This path writes nothing either.
+# spends a `date`. The one thing this path writes is one character into
+# `observer/sl/<sid>.seen`, with the shell's own `printf`, so that the observer
+# can tell a session somebody still looks at; a write that fails changes nothing
+# about the line.
 #
-# `wait` and `live` are the two keys a block may lack: each is empty then, and
-# the line is drawn without that word. Every other key is required.
+# `wait`, `live` and `next` are the keys a block may lack. Without either of the
+# first two the line is drawn without that word; `next` is the observer's, and
+# only its shape is checked here. Every other key is required.
 #
 # THE TRIM ORDER IS PART OF THE BLOCK. A block computed by a script whose drop
 # order differs from this one's would draw a different line, so the order it
@@ -805,7 +811,7 @@ sl_fast() {
   [ "${CC_CMDS_OBSERVER:-}" = off ] && return 1
   [ -z "${CI:-}" ] || return 1
   local sid tp od f k v cur head="" p="" seen=0 bit detail
-  local f_expires="" f_start="" f_bdetail="" f_breset="" f_bmdhm=""
+  local f_expires="" f_next="" f_start="" f_bdetail="" f_breset="" f_bmdhm=""
   sl_json_str_into session_id sid
   case "$sid" in
     ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*) return 1 ;;
@@ -855,6 +861,7 @@ sl_fast() {
         bmdhm)    bit=134217728; f_bmdhm=$v ;;
         wait)     bit=268435456; best_wait=$v ;;
         live)     bit=536870912; best_live=$v ;;
+        next)     bit=1073741824; f_next=$v; [ -n "$v" ] || return 1 ;;
         *) return 1 ;;
       esac
       [ $((seen & bit)) = 0 ] || return 1
@@ -863,7 +870,7 @@ sl_fast() {
     done
   } 2>/dev/null < "$f" || return 1
   [ $((seen & 268435455)) = 268435455 ] || return 1
-  for v in "$f_expires" "$grew" "$hb" "$f_start" "$f_breset"; do
+  for v in "$f_expires" "$f_next" "$grew" "$hb" "$f_start" "$f_breset"; do
     case "$v" in *[!0123456789]*) return 1 ;; esac
   done
   [ -n "$f_expires" ] && [ -n "$best_rid" ] || return 1
@@ -901,6 +908,7 @@ sl_fast() {
   SL_BORROW_SEG=""
   [ -n "$SL_BORROW_SHORT" ] && SL_BORROW_SEG="${SL_BORROW_SHORT}${detail}"
   sl_stale_mark=""
+  { printf 1 > "$od/sl/$sid.seen"; } 2>/dev/null || :
   sl_render
 }
 
@@ -1094,7 +1102,10 @@ now=$(date -u +%s)
 # for the rest of this process and nowhere else, so nothing outlives the
 # render and the contract above stands. The grade table itself stays in
 # `liveness.sh`; these arrays hold its answers, not a copy of it.
-sl_gk=(); sl_gv=(); sl_mk=(); sl_mv=(); sl_gw=(); sl_gws=()
+#
+# `sl_fo` marks the index positions whose judgement found an account-failover
+# wait still ahead, so that `next` reads the resume time of those runs only.
+sl_gk=(); sl_gv=(); sl_mk=(); sl_mv=(); sl_gw=(); sl_gws=(); sl_fo=()
 
 sl_grade_into() {
   # sl_grade_into <token> <var> — sets <var> to `cc_run_grade <token>`.
@@ -1147,10 +1158,11 @@ sl_judge() {
   # beside its token readable here: `CC_RUN_STATE_WAIT`, what holds a run with
   # no stage, and `CC__RL_VERDICT`, what it found alive. Both are this run's
   # own, so they are cleared first and kept only with the run that wins.
-  st=""; CC_RUN_STATE_WAIT=""; CC__RL_VERDICT=""
+  st=""; CC_RUN_STATE_WAIT=""; CC__RL_VERDICT=""; CC__RL_BASIS=""
   set +u
   cc_run_state_into st "$rd" "$ledger" "$CC_SL_STALL" "$CC_SL_ABANDON" "$now" 2>/dev/null
   set -u
+  [ "$CC__RL_BASIS" = failover ] && sl_fo[$i]=1
   [ -n "$st" ] || return 0
   sl_grade_into "$st" rank
   [ -n "$rank" ] || rank=9
@@ -1628,8 +1640,117 @@ sl_expires_into() {
   printf -v "$1" '%s' "$sl_ex_v"
 }
 
+# `next` is the earliest instant at which the line could change with no input
+# changing, and the block carries it only when the caller asks with
+# `CC_FACTS_NEXT=1`. An observer that is given it renews a block in place
+# instead of computing it again. Only instants that pass once are in it: a
+# launch token and a settling mark 60 seconds after their file's time, the
+# ledger growth passing `CC_SL_STALL` and `CC_SL_ABANDON`, a limit reset plus the
+# relay's grace, the resume time of an account failover, and the clocks of a CI
+# wait a live relay stands on. The freshness of what is rewritten all the time —
+# a heartbeat, `relay.live`, a waiting marker — is the observer's to watch.
+# With no such instant the value is `9999999999` rather than no key, because an
+# observer that finds no `next` computes again at every expiry.
+#
+# A RUN THAT HAS NONE OF THOSE FILES COSTS NO PROCESS HERE. The files are found
+# by the shell's own globbing and read with `read`; a `date` is spent per file
+# whose time is needed, and the CI clocks, which cost several processes, are read
+# only for a segment that the `ci=` of an answering relay names.
+sl_next_take() {
+  # sl_next_take <epoch> — keeps it in `sl_nx` when it lies ahead of `now` and is
+  # the earliest so far. Anything that is not a number is passed over.
+  case "$1" in ''|*[!0123456789]*) return 0 ;; esac
+  [ "$1" -gt "$now" ] && [ "$1" -lt "$sl_nx" ] && sl_nx=$1
+  return 0
+}
+
+sl_next_ci() {
+  # sl_next_ci <run-dir> <ledger> <segment> — the clocks of that segment's CI
+  # wait: the unregistered grace after each of the wait and progress clocks, and
+  # the wait's deadline. The head and the round are found as
+  # `cc_ci_relay_condition` finds them.
+  local wt h g clk pg c e
+  wt=$(cc_ci_segment_row_field "$2" "$3" '워크트리')
+  h=$(cc_ci_worktree_head "$wt")
+  if [ -z "$h" ]; then
+    h=$(cc_ci_records "$1" "$2" "$3" | awk 'NF > 0' | tail -1)
+    h=${h%%$'\t'*}
+  fi
+  [ -n "$h" ] || return 0
+  g=$(cc_ci_round_get "$(cc_ci_round "$2" "$3" "$h")" g)
+  clk=$(cc_ci_wait_clock "$1" "$2" "$3" "$h" "${g:-0}" "$wt"); clk=${clk%%$'\t'*}
+  [ -n "$clk" ] || return 0
+  pg=$(cc_ci_progress_clock "$1" "$2" "$3" "$h" "${g:-0}"); pg=${pg%%$'\t'*}
+  for c in "$clk" "$pg"; do
+    e=""
+    [ -n "$c" ] && cc_iso_to_epoch_into e "$c"
+    [ -n "$e" ] && sl_next_take $((e + CC_CI_UNREGISTERED_GRACE_SECONDS))
+  done
+  sl_next_take "$(cc_ci_wait_deadline "$clk" "$pg")"
+}
+
+sl_next_into() {
+  # sl_next_into <var> — the `next` described above.
+  local sl_nx=9999999999 i rd f l t reset resume ci grace=""
+  i=0
+  while [ "$i" -lt "$sl_n" ]; do
+    rd=${sl_rd[$i]}
+    for f in "$rd"/*.launch "$rd"/apply/*.launch "$rd"/clause-exec/*.launch "$rd"/*.pid.settling*; do
+      [ -f "$f" ] || continue
+      sl_mtime_into "$f" t
+      [ -n "$t" ] || continue
+      # Both hold through their 60th second and end after it, so a block
+      # computed in that second is already due.
+      if [ "$((t + 60))" -eq "$now" ]; then sl_nx=$now; else sl_next_take $((t + 60)); fi
+    done
+    if [ "${sl_dorm[$i]}" != 1 ]; then
+      sl_growth_into "$i" t
+      if [ -n "$t" ]; then
+        sl_next_take $((t + CC_SL_STALL)); sl_next_take $((t + CC_SL_ABANDON))
+      fi
+      if [ "${sl_fo[$i]-}" = 1 ]; then
+        t=""; cc_failover_wait_resume_into t "${sl_led[$i]}"
+        sl_next_take "$t"
+      fi
+      if [ -f "$rd/relay.live" ] && [ -r "$rd/relay.live" ]; then
+        reset=""; resume=""; ci=""
+        while IFS= read -r l || [ -n "$l" ]; do
+          case "$l" in
+            reset=*)  reset=${l#reset=} ;;
+            resume=*) resume=${l#resume=} ;;
+            ci=*)     ci=${l#ci=} ;;
+          esac
+          l=""
+        done 2>/dev/null < "$rd/relay.live"
+        sl_next_take "$resume"
+        # `<key>:<epoch>` entries, comma-joined.
+        while [ -n "$reset" ]; do
+          t=${reset%%,*}
+          case "$reset" in *,*) reset=${reset#*,} ;; *) reset="" ;; esac
+          case "$t" in *:*) t=${t##*:} ;; *) continue ;; esac
+          case "$t" in ''|*[!0123456789]*) continue ;; esac
+          [ -n "$grace" ] || grace=$(cc_reset_grace)
+          sl_next_take $((t + grace))
+        done
+        [ "$ci" = "-" ] && ci=""
+        if [ -n "$ci" ] && sl_pid_answers "$rd/relay.live"; then
+          set +u
+          while [ -n "$ci" ]; do
+            t=${ci%%,*}
+            case "$ci" in *,*) ci=${ci#*,} ;; *) ci="" ;; esac
+            [ -n "$t" ] && [ "$t" != "-" ] && sl_next_ci "$rd" "${sl_led[$i]}" "$t" 2>/dev/null
+          done
+          set -u
+        fi
+      fi
+    fi
+    i=$((i + 1))
+  done
+  printf -v "$1" '%s' "$sl_nx"
+}
+
 sl_facts_emit() {
-  local exp i t v start="" sid tp cur out bdetail breset bmdhm n
+  local exp i t v start="" sid tp cur out bdetail breset bmdhm n lines=30 next
   sl_expires_into exp
   if [ -n "$elapsed" ]; then
     sl_etime_secs_into "$elapsed" t || return 0
@@ -1654,6 +1775,10 @@ sl_facts_emit() {
   done
   sl_fx_add() { out="$out"$'\n'"$1"$'\t'"$2"; }
   sl_fx_add computed "$now";    sl_fx_add expires "$exp"
+  if [ "${CC_FACTS_NEXT:-}" = 1 ]; then
+    sl_next_into next
+    sl_fx_add next "$next"; lines=31
+  fi
   sl_fx_add dormant 0;          sl_fx_add trim "$SL_FACTS_TRIM"
   sl_fx_add rid "$best_rid";    sl_fx_add state "$best_state"
   sl_fx_add pend "$pend";       sl_fx_add w "$w"
@@ -1667,7 +1792,7 @@ sl_facts_emit() {
   # ones written above would be read as something else.
   n=0; v=$out
   while [ "${v#*$'\n'}" != "$v" ]; do v=${v#*$'\n'}; n=$((n + 1)); done
-  [ "$n" = 30 ] || return 0
+  [ "$n" = "$lines" ] || return 0
   v=$out
   while [ -n "$v" ]; do
     t=${v%%$'\n'*}
@@ -1678,14 +1803,41 @@ sl_facts_emit() {
   printf '%s\n' "$out"
 }
 
+sl_pane_rows() {
+  # sl_pane_rows — the three lines the pane takes from this script: the line as
+  # a person reads it, its field row, and `cc-sl-expires <epoch>`.
+  local exp
+  sl_render || return 1
+  sl_expires_into exp
+  printf '\ncc-sl-expires\t%s' "$exp"
+}
+
+sl_pane_rows_file() {
+  # sl_pane_rows_file <file> — writes those three lines to the file, byte for
+  # byte what a call from the pane prints. That call's stdin names the session
+  # alone, so the borrow segment is built again without a transcript path; and
+  # the field row is asked for only here, after the block, whose keys carry the
+  # caller's own `CC_SL_PANE_FIELDS`.
+  local sid CC_SL_PANE_FIELDS=1
+  sl_json_str_into session_id sid
+  stdin_json="{\"session_id\":\"$sid\"}"
+  sl_borrow_compute
+  { sl_pane_rows; } 2>/dev/null > "$1"
+}
+
+# `CC_SL_PANE_ROWS_OUT` names a file for the pane's three lines, so that one
+# computation serves both of a session's blocks: the observer hands the file to
+# `run-pane.sh`, which then has no reason to run this script again. A session
+# with no run to show left above and writes no file.
 if [ "${CC_SL_FACTS_OUT:-}" = 1 ]; then
-  if [ "${sl_dorm[$best_i]}" = 1 ]; then
-    # A session whose line is a run nobody is moving needs no precomputing, and
-    # the direct path does not register one either.
+  if [ "${sl_dorm[$best_i]}" = 1 ] && [ "${CC_FACTS_NEXT:-}" != 1 ]; then
+    # An observer that does not ask for `next` computes a block again at every
+    # expiry, which a run nobody is moving is not worth.
     printf 'cc-sl-facts 1\ndormant\t1\n'
   else
     sl_facts_emit
   fi
+  [ -z "${CC_SL_PANE_ROWS_OUT:-}" ] || sl_pane_rows_file "$CC_SL_PANE_ROWS_OUT" 2>/dev/null
   exit 0
 fi
 
@@ -1706,9 +1858,11 @@ fi
 # seconds old, one background shell takes the turn with `cc_observer_turn` and
 # becomes `ensure` only if it got it. It is detached with every stream closed,
 # so neither the turn nor the start delays this line or reaches it. Without
-# `observer-turn.sh` nothing is started. A dormant run starts nothing. With the
-# switch off neither happens, and this path's output and processes are what
-# they were without an observer.
+# `observer-turn.sh` nothing is started. A dormant run registers like any other,
+# since the observer keeps a block for it too, but never carries the mark: its
+# line says nobody is moving it, and a missing observer adds nothing to that.
+# With the switch off neither happens, and this path's output and processes are
+# what they were without an observer.
 #
 # A CALL FROM THE PANE (`CC_SL_PANE_FIELDS`) DOES NEITHER. The pane registers
 # its own session and starts `ensure` itself once it has drawn; a start from
@@ -1716,16 +1870,18 @@ fi
 # 30 seconds. Its field row carries no mark either: the pane draws its own rows.
 # When the pane is computing its own facts block (`CC_PANE_FACTS_OUT=1`), the
 # field row is followed by `cc-sl-expires <epoch>`, so the pane's block expires
-# by this selection's thresholds rather than by a copy of them.
+# by this selection's thresholds rather than by a copy of them, and with
+# `CC_FACTS_NEXT=1` by `cc-sl-next <epoch>` for the same reason.
 if [ "${CC_SL_PANE_FIELDS:-}" = "1" ] && [ "${CC_PANE_FACTS_OUT:-}" = 1 ]; then
-  sl_render || sl_exit_fallback
-  sl_expires_into sl_exp
-  printf '\ncc-sl-expires\t%s' "$sl_exp"
+  sl_pane_rows || sl_exit_fallback
+  if [ "${CC_FACTS_NEXT:-}" = 1 ]; then
+    sl_next_into sl_next
+    printf '\ncc-sl-next\t%s' "$sl_next"
+  fi
   exit 0
 fi
 sl_obs_on=0
-if [ "${CC_CMDS_OBSERVER:-}" != off ] && [ -z "${CI:-}" ] && [ -z "${CC_SL_PANE_FIELDS:-}" ] \
-   && [ "${sl_dorm[$best_i]}" != 1 ]; then
+if [ "${CC_CMDS_OBSERVER:-}" != off ] && [ -z "${CI:-}" ] && [ -z "${CC_SL_PANE_FIELDS:-}" ]; then
   if type -P python3 >/dev/null 2>&1; then sl_obs_on=1
   elif [ -x /usr/bin/python3 ]; then sl_obs_on=2
   fi
@@ -1748,7 +1904,8 @@ if [ "$sl_obs_on" != 0 ] && [ -f "$CC_SL_DIR/observer.py" ]; then
           --sl-script "$sl_self" --sl-transcript "$sl_tp"
       } </dev/null >/dev/null 2>&1 &
     fi
-    if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
+    if [ "${sl_dorm[$best_i]}" != 1 ] \
+       && [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
       sl_p=""; sl_hbe=""
       { IFS= read -r sl_p || [ -n "$sl_p" ]; } 2>/dev/null < "$sl_od/observer.pid" || sl_p=""
       case "$sl_p" in ''|*[!0123456789]*) sl_p="" ;; esac
