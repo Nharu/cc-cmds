@@ -139,14 +139,25 @@ jobs:
     # percent of the ceiling. When the parts grow past three quarters of it,
     # split into more parts rather than raising the ceiling again.
     #
+    # The list then outgrew the thirty minutes as a whole, not in one part.
+    # On 2026-12-29 the master runs that passed took 24 to 27 minutes from
+    # job start to end, and two master runs and one pull request rerun were
+    # cut at the step deadline about 28.5 minutes in, each time in a
+    # different suite (test-measure-spawn-resume.sh, test-gate-chain-equiv.sh,
+    # test-liveness-agreement.sh and the gate sections) with no assertion
+    # failing. No single part is past three quarters of the ceiling, so the
+    # rule above does not name a split, and the ceiling went up to forty-five
+    # to bring master back to green. The same reasoning as for thirty holds:
+    # this leg still does not set a pull request's critical path.
+    #
     # CC_JOB_BUDGET_S below must equal this ceiling times 60:
     # `timeout-minutes` cannot read `env`, so the
     # two are tied by a check in scripts/test-suite-guard.sh rather than by a
     # reference. Change both together.
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CC_SUITE_GUARD_STRICT: '1'
-      CC_JOB_BUDGET_S: '1800'
+      CC_JOB_BUDGET_S: '2700'
     steps:
       # First, before checkout: the step deadline is measured from here.
       - name: Record job start
