@@ -1277,6 +1277,24 @@ printf '# 중단 기록\n' > "$FX_RUN_DIR/halt/.S1.md"
 printf '# 중단 기록\n' > "$FX_RUN_DIR/halt/shift/.S1#1.md"
 ua_case "이식 — 점으로 시작하는 기록 파일은 세지 않는다" 0
 
+# AN APPROVAL BROUGHT IN FROM THE EARLIER RUN IS ANSWERED. The copy a `승인
+# 이월` row names with `결과=들임` is an answered record, and a row that brought
+# nothing in answers none, in the shell and in the port alike.
+id_mkrun 20261012-00000017 90000
+mkdir -p "$FX_RUN_DIR/halt"
+for h in 'S2P#approved-x-v' 'S2P#1'; do printf '# 중단 기록\n' > "$FX_RUN_DIR/halt/$h.md"; done
+ua_case "승인 이월 — 행 앞에는 둘 다 답 없음" 2
+fx_row '승인 이월' "세그먼트=-" "스테이지=S2P" "판정 부류=디자인-시스템-판정" "결과=못 들임" "까닭=다이제스트 다름" \
+  "출처 런=x" "출처 기록=x/halt/S2P#1.md"
+ua_case "승인 이월 — 못 들임 행은 어느 기록의 답도 아니다" 2
+check "승인 이월 — 못 들임 행만 있는 기록은 없음 이다" \
+  "$(cc__halt_answer_state "$FX_LEDGER" "/${FX_RUN_DIR##*/}/halt/S2P#1.md")" "없음"
+fx_row '승인 이월' "세그먼트=-" "스테이지=S2P" "판정 부류=시각-판정" "결과=들임" \
+  "중단 기록=$FX_RUN_DIR/halt/S2P#approved-x-v.md" "선택지=승인" "답한 주체=사람" "출처 런=x" "출처 기록=x/halt/S2P#2.md"
+ua_case "승인 이월 — 들임 행이 가리키는 사본은 답한 기록이다" 1
+check "승인 이월 — 들임 행이 가리키는 사본은 답함 이다" \
+  "$(cc__halt_answer_state "$FX_LEDGER" "/${FX_RUN_DIR##*/}/halt/S2P#approved-x-v.md")" "답함"
+
 # A SHIFT'S STOP IS A QUESTION TOO. Its record sits one level down, under
 # `halt/shift/`, and a run whose only open question is one of those still waits
 # on a person.
@@ -1347,7 +1365,7 @@ ua_case "유휴 I‴ 이식 (백틱으로 감싼 포인터와 쉼표로 끝나�
 # like the run that showed both: A#6 passed by A#7's launch evidence, A#1 and
 # A#10 answered, B#2 followed only by rows that are not evidence (a lease, a
 # wait, a death before the session, a row with no session, a crash, an external
-# end), a colon key `S4:A:0#1` passed by its next attempt, and `S5.md` with no
+# end, an attempt the run's own end stopped), a colon key `S4:A:0#1` passed by its next attempt, and `S5.md` with no
 # attempt number, which nothing passes. On the block side, a `라이브니스 침묵`
 # released by the progress after it, and three that progress does not release:
 # a `원인=막힘` row, a `원인=불명` row that names its target, and a stall
@@ -1370,6 +1388,7 @@ fx_row 'stage-result' "스테이지=B" "실행 버전=4" "세션 id=-" "차단=�
 fx_row 'stage-result' "스테이지=B" "실행 버전=5" "세션 id=sess-b5" "관측=스폰 전 대기 중 — 픽스처" "종단 부류=정상 완료"
 fx_row 'stage-result' "스테이지=B" "실행 버전=6" "세션 id=sess-b6" "종단 부류=크래시"
 fx_row 'stage-result' "스테이지=B" "실행 버전=7" "세션 id=sess-b7" "종단 부류=외부 종료"
+fx_row 'stage-result' "스테이지=B" "실행 버전=8" "세션 id=sess-b8" "종단 부류=의도된 park" "런 종료 멈춤=마감"
 fx_row 'stage-result' "스테이지=S4:A:0" "실행 버전=2" "세션 id=sess-s4" "종단 부류=의도된 park"
 fx_row 'stage-result' "스테이지=S5" "실행 버전=2" "세션 id=sess-s5" "종단 부류=정상 완료"
 fx_blocked '세그먼트 미개시' 불명

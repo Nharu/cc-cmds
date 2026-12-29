@@ -1,0 +1,1 @@
+- `segment` | id=S1 | 상태=실행중 | 워크트리=@ROOT@/state/cc-cmds/run/I1 | prev=@PREV@

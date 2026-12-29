@@ -1,0 +1,5 @@
+env	CC_HOSTQ_DIR	@ROOT@/hqs
+env	XDG_STATE_HOME	@ROOT@/state
+env	CC_HOSTQ_LEASE	@UNSET@
+fixture	copy	queue queue
+argv	main	@ROOT@/queue/wait.sh

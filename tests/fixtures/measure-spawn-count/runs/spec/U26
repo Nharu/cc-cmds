@@ -1,0 +1,11 @@
+# One turn of the cache keepalive hook's wait while the stage's log does not grow.
+env	CC_PIPELINE_CACHE_KEEPALIVE	1
+env	CC_PIPELINE_STAGE_ID	I1#1
+env	CC_PIPELINE_RUN_DIR	@ROOT@/keepalive/run
+env	TMPDIR	@ROOT@/tmp
+fixture	copy	keepalive keepalive
+fixture	mkdir	tmp
+fixture	stdin	keepalive/stdin.json
+argv	main	@HOOKS@/stage-cache-keepalive.sh
+stop	pause-cycles	3 arg 2 limit 60
+minus	pause-cycles	2 arg 2 limit 60

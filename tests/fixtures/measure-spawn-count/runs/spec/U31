@@ -1,0 +1,8 @@
+# One base-branch check at a red tip whose one event has a repair run open.
+include	spec-part/fleet
+include	spec-part/fleet-check
+argv	main	1
+argv	main	2
+argv	main	red
+argv	main	1
+minus	pause-cycles	1 arg 1 limit 180

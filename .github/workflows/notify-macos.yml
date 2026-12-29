@@ -40,6 +40,8 @@ on:
       - 'scripts/test-measure-spawn-resume.sh'
       - 'tests/fixtures/measure-spawn-count/**'
       - 'plugins/cc-cmds/hooks/gate-pretool.sh'
+      - 'plugins/cc-cmds/hostq/**'
+      - 'plugins/cc-cmds/hooks/stage-cache-keepalive.sh'
       - 'tests/fixtures/active-notify-lifecycle/**'
       - 'tests/fixtures/active-notify-hooks/**'
       - 'tests/fixtures/lint-bash-portability/**'

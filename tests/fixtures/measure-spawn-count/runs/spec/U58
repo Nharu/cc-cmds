@@ -1,0 +1,6 @@
+# Both screens of a session that has no run, drawn.
+include	spec-part/session
+fixture	mkdir	state/cc-cmds/run
+argv	sl	@ORCH@/statusline.sh
+argv	pane	@ORCH@/run-pane.sh
+argv	pane	SID1

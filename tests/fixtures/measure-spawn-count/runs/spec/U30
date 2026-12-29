@@ -1,0 +1,8 @@
+# One base-branch check: one unfinished run, forty check runs at a green tip.
+include	spec-part/fleet
+include	spec-part/fleet-check
+argv	main	1
+argv	main	40
+argv	main	green
+argv	main	1
+minus	pause-cycles	1 arg 1 limit 180
