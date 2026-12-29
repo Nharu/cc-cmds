@@ -97,7 +97,7 @@ jobs:
     # this one runs `test-darwin-narrow-rest`, and `test-run-macos` below runs
     # `test-darwin-narrow-run`. Together they are the whole list, each suite once.
     #
-    # The 30-minute ceiling is the outer safety net, not the thing that tells
+    # The 45-minute ceiling is the outer safety net, not the thing that tells
     # a hang from progress. The make step is armed (scripts/ci-step-guard.sh)
     # with a deadline inside this ceiling — the job start plus CC_JOB_BUDGET_S,
     # less a margin for its dump — and every suite under it has a deadline
@@ -115,19 +115,24 @@ jobs:
     # runner of their own, and here the sections start first with the short
     # suites laid over the other two cores.
     #
+    # Why the ceiling is 45 minutes and not 30. The sections are one entry, so
+    # no split of the list shortens them: with room to finish on a slow runner
+    # they took 1887 seconds. The ubuntu gate shards take longer than this leg,
+    # so the ceiling costs a pull request no wall clock.
+    #
     # When the list grows, estimate each job as its longest entry, plus what
     # has to wait for a core beside it, plus the steps around the test step,
     # plus a margin for runner variance. If that does not leave a quarter of the
-    # ceiling, split differently before raising the ceiling.
+    # ceiling, split differently before raising the ceiling again.
     #
     # CC_JOB_BUDGET_S below must equal this ceiling times 60:
     # `timeout-minutes` cannot read `env`, so the
     # two are tied by a check in scripts/test-suite-guard.sh rather than by a
     # reference. Change both together, here and in `test-run-macos`.
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CC_SUITE_GUARD_STRICT: '1'
-      CC_JOB_BUDGET_S: '1800'
+      CC_JOB_BUDGET_S: '2700'
     steps:
       # First, before checkout: the step deadline is measured from here.
       - name: Record job start
@@ -173,10 +178,10 @@ jobs:
     runs-on: macos-latest
     outputs:
       seconds: ${{ steps.duration.outputs.seconds }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CC_SUITE_GUARD_STRICT: '1'
-      CC_JOB_BUDGET_S: '1800'
+      CC_JOB_BUDGET_S: '2700'
     steps:
       - name: Record job start
         run: echo "CC_JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
