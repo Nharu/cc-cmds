@@ -25,7 +25,7 @@ export CC_GATE_PIN_SYNC_DISABLE := 1
 TEST_TZ := Asia/Seoul
 export TZ := $(TEST_TZ)
 
-.PHONY: lint readme check check-gate-suite policy-drift rule-enforcement testtest-rest gate-shard print-gate-shards print-gate-lanes print-gate-slots print-gate-sections print-gate-digests rest-shard print-rest-shards print-rest-goals test-active-notify test-orchestrator test-darwin test-darwin-narrow run-gate-shard-selftest run-check-gate-selftest run-rest-shard-selftest print-test-tz tz-probe check-cheap check-push check-push-verify check-push-cause check-items run-check-push-selftest run-check-push-remote-selftest run-test-tree-selftest run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest print-gate-iso-extra run-gate-isolation-selftest isolation-check isolation-sweep isolation-capacity
+.PHONY: lint readme check check-gate-suite policy-drift rule-enforcement testtest-rest gate-shard print-gate-shards print-gate-lanes print-gate-slots print-gate-sections print-gate-digests rest-shard print-rest-shards print-rest-goals test-active-notify test-orchestrator test-darwin test-darwin-narrow test-darwin-narrow-run test-darwin-narrow-rest run-gate-shard-selftest run-check-gate-selftest run-rest-shard-selftest print-test-tz tz-probe check-cheap check-push check-push-verify check-push-cause check-items run-check-push-selftest run-check-push-remote-selftest run-test-tree-selftest run-test-slots-selftest run-test-reuse-selftest run-rest-readers-selftest run-gate-timing-selftest run-ci-duration-selftest run-gate-full-selftest run-gate-select-selftest print-gate-iso-extra run-gate-isolation-selftest isolation-check isolation-sweep isolation-capacity
 
 lint:
 	bash scripts/lint-skill-invariants.sh
@@ -1051,9 +1051,8 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 two parts (`--part 1`, and `--part 2` for the
 #                                 T13~T16 section) and test-run-tail.sh, which
 #                                 holds the sections after T13~T16, T17 among
-#                                 them. Whole, it was one suite
-#                                 running alone on the runner's three cores for
-#                                 most of the job's wall clock. The three
+#                                 them. They have a CI job of their own
+#                                 (`test-darwin-narrow-run`). The three
 #                                 together run every assertion of the former
 #                                 single suite exactly once, so nothing is left
 #                                 out of the bash 3.2 run.
@@ -1146,14 +1145,23 @@ print-darwin-narrow-suites:
 $(DARWIN_NARROW_SUITES:%=darwin-run/%): darwin-run/%:
 	bash scripts/suite-guard.sh $*
 
-# The heaviest go first, so `make -j` starts them before the short ones; the two
-# test-run.sh parts and test-run-tail.sh are by far the longest. `$(DARWIN_TESTS)`
-# stays at the end so a suite added to it is still run here — make runs a
-# prerequisite named twice once.
-test-darwin-narrow: run-test-run-part1 run-test-run-part2 \
+# The list is run in two halves, one macOS CI job each, because its longest
+# entries do not fit one runner's three cores inside the job's ceiling: the
+# test-run.sh family in one, everything else in the other. A new entry goes into
+# one of the halves, never into `test-darwin-narrow` itself, or CI would not run
+# it.
+#
+# In each half the heaviest go first, so `make -j` starts them before the short
+# ones. `$(DARWIN_TESTS)` stays at the end so a suite added to it is still run
+# here — make runs a prerequisite named twice once.
+test-darwin-narrow: test-darwin-narrow-run test-darwin-narrow-rest
+
+test-darwin-narrow-run: run-test-run-part1 \
 	darwin-run/plugins/cc-cmds/orchestrator/test-run-tail.sh \
+	run-test-run-part2
+
+test-darwin-narrow-rest: run-gate-darwin-sections \
 	$(NOTIFY_TESTS:%=darwin-run/%) \
-	run-gate-darwin-sections \
 	darwin-run/scripts/test-notify-focus-ax.sh \
 	darwin-run/scripts/test-liveness-agreement.sh \
 	darwin-run/scripts/test-gate-chain-equiv.sh \
