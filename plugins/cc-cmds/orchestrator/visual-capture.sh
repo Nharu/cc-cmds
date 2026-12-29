@@ -21,6 +21,15 @@
 # exit by itself, so the helper keeps its own time limit and kills the browser
 # and everything still holding the throwaway profile.
 #
+# Both captures show the page with reduced motion on
+# (`--force-prefers-reduced-motion`): a still taken while an entrance plays
+# differs from one run to the next. `ref` also advances virtual time by two
+# seconds (`--virtual-time-budget=2000`), so a short fade that stays under
+# reduced motion has ended. `app` does not, because virtual time would move the
+# product code's own timers; it captures a second time instead, and when the two
+# pictures differ — the first or the second fell inside a fade — it captures
+# once more and keeps that last one, saying so on a `참고` line.
+#
 # --out must be an existing directory outside every git tree: the screenshots
 # are evidence for one comparison, never a file of the repository.
 #
@@ -71,32 +80,44 @@ PROFILE=''
 CHROME_PID=''
 SERVER_PID=''
 SERVER_LOG=''
+AGAIN=''
+WHY=''
+
+drop_profile() {
+  [ -n "$PROFILE" ] || return 0
+  pkill -KILL -f -- "$PROFILE" 2>/dev/null || true
+  rm -rf "$PROFILE" 2>/dev/null || true
+  PROFILE=''
+}
 
 cleanup() {
   if [ -n "$CHROME_PID" ]; then
     kill -TERM "$CHROME_PID" 2>/dev/null || true
     kill -KILL "$CHROME_PID" 2>/dev/null || true
   fi
-  if [ -n "$PROFILE" ]; then
-    pkill -KILL -f -- "$PROFILE" 2>/dev/null || true
-    rm -rf "$PROFILE"
-  fi
+  drop_profile
   if [ -n "$SERVER_PID" ]; then
     kill -TERM "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   [ -z "$SERVER_LOG" ] || rm -f "$SERVER_LOG"
+  [ -z "$AGAIN" ] || rm -rf "$AGAIN"
 }
 trap cleanup EXIT
 
-# run_chrome <chrome> <url> <png> <W,H> <timeout seconds>
+# run_chrome <chrome> <url> <png> <W,H> <timeout seconds> [<extra arg>...] —
+# 0 with the screenshot written, or 1 with the reason in WHY.
 run_chrome() {
   local chrome=$1 url=$2 png=$3 size=$4 limit=$5 ticks max rc
-  PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-profile.XXXXXX")
+  shift 5
+  drop_profile
+  PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-profile.XXXXXX") \
+    || { WHY="임시 프로필을 만들 수 없다"; return 1; }
   rm -f "$png"
   "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
     "--window-size=${size}" --proxy-server=127.0.0.1:9 --no-first-run \
     --disable-background-networking --disable-component-update --disable-sync \
+    --force-prefers-reduced-motion "$@" \
     "--user-data-dir=${PROFILE}" "--screenshot=${png}" "$url" >/dev/null 2>&1 &
   CHROME_PID=$!
   ticks=0
@@ -112,7 +133,8 @@ run_chrome() {
       if [ -s "$png" ]; then
         return 0
       fi
-      not_compared "Chrome 이 ${limit}초 안에 끝나지 않아 멈췄다"
+      WHY="Chrome 이 ${limit}초 안에 끝나지 않아 멈췄다"
+      return 1
     fi
     sleep 0.2
     ticks=$((ticks + 1))
@@ -121,7 +143,7 @@ run_chrome() {
   wait "$CHROME_PID" 2>/dev/null || rc=$?
   CHROME_PID=''
   pkill -KILL -f -- "$PROFILE" 2>/dev/null || true
-  [ -s "$png" ] || not_compared "Chrome 이 스크린숏을 쓰지 않았다 (종료 ${rc})"
+  [ -s "$png" ] || { WHY="Chrome 이 스크린숏을 쓰지 않았다 (종료 ${rc})"; return 1; }
 }
 
 check_out() {
@@ -184,12 +206,13 @@ cmd_ref() {
   chrome=$(find_chrome) || not_compared "Chrome 없음"
   dir=$(cd "$(dirname "$screen")" && pwd -P)
   png="$out/ref.png"
-  run_chrome "$chrome" "file://$(url_path "${dir}/$(basename "$screen")")" "$png" "$size" "$limit"
+  run_chrome "$chrome" "file://$(url_path "${dir}/$(basename "$screen")")" "$png" "$size" "$limit" \
+    --virtual-time-budget=2000 || not_compared "$WHY"
   echo "찍음 ${png}"
 }
 
 cmd_app() {
-  local root='' out='' size=1440x900 limit=60 chrome png port ticks
+  local root='' out='' size=1440x900 limit=60 chrome png port ticks url note=''
   while [ $# -gt 0 ]; do
     case "$1" in
       --root) [ $# -ge 2 ] || usage; root=$2; shift 2 ;;
@@ -224,11 +247,22 @@ cmd_app() {
   done
 
   png="$out/app.png"
-  run_chrome "$chrome" "http://127.0.0.1:${port}/index.html" "$png" "$size" "$limit"
+  url="http://127.0.0.1:${port}/index.html"
+  run_chrome "$chrome" "$url" "$png" "$size" "$limit" || not_compared "$WHY"
+  # The second and third pictures go to a directory of their own, so a capture
+  # that fails there leaves the first one as the result.
+  AGAIN=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-again.XXXXXX")
+  if run_chrome "$chrome" "$url" "$AGAIN/2.png" "$size" "$limit" && ! cmp -s "$png" "$AGAIN/2.png"; then
+    if run_chrome "$chrome" "$url" "$AGAIN/3.png" "$size" "$limit"; then
+      cp "$AGAIN/3.png" "$png"
+      note="참고 두 번 찍은 그림이 달라 한 번 다시 찍었다"
+    fi
+  fi
   kill -TERM "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=''
   echo "서버 127.0.0.1:${port}"
+  [ -z "$note" ] || echo "$note"
   echo "찍음 ${png}"
 }
 

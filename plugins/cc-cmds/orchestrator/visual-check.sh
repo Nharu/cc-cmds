@@ -83,7 +83,15 @@
 #                      `sc-for`, `sc-if` or `data-props`, and no tag named
 #                      `x-import` (a class name, selector or other attribute
 #                      name that only contains those letters, such as
-#                      `desc-form` or `data-props-count`, is no finding).
+#                      `desc-form` or `data-props-count`, is no finding). When
+#                      the head holds a `<script type="application/json"
+#                      data-cc-motion>` block, a hole that is the whole value
+#                      of an attribute — `{{name}}`, one identifier — is no
+#                      finding on an event attribute (`on` and an upper-case
+#                      letter), a `data-*` attribute other than `data-props`
+#                      or an `aria-*` attribute of an opening tag; a hole in
+#                      text, in part of a value, on another attribute or in an
+#                      inline script still is.
 #                      A tag sits on the line holding its name, and
 #                      two marks on one line are ordered by byte position. A
 #                      missing mark (a missing `</head>` included) or missing
@@ -885,6 +893,20 @@ dc_skeleton() {
   LC_ALL=C awk '
     function before(l1, p1, l2, p2) { return l1 < l2 || (l1 == l2 && p1 < p2) }
     function hit(ln) { print "dc-skeleton\t" ln }
+    # One attribute value has ended: its text is cv and it starts at byte cs of
+    # line cl; its name is the last word of an[]. When the value is one hole
+    # and the attribute may carry one, ho[] keeps the line with that hole
+    # blanked, which is what the hole check reads on a screen with a motion
+    # block. A name is one identifier, so such a value never spans lines.
+    function value_end(   a, b, k, pad) {
+      a = an[nt]; sub(/[[:space:]]+$/, "", a); sub(/^.*[[:space:]]/, "", a)
+      if (tc[nt] || substr(cv, 1, 2) != "{{" || substr(cv, length(cv) - 1) != "}}") return
+      if (substr(cv, 3, length(cv) - 4) !~ /^[A-Za-z_$][A-Za-z0-9_$]*$/) return
+      if (a !~ /^(on[A-Z]|data-|aria-)/ || tolower(a) == "data-props") return
+      b = (cl in ho) ? ho[cl] : mk[cl]; pad = ""
+      for (k = 1; k <= length(cv); k++) pad = pad " "
+      ho[cl] = substr(b, 1, cs - 1) pad substr(b, cs + length(cv))
+    }
     FILENAME == ARGV[1] { mk[FNR] = $0; nm = FNR; next }
     { js[FNR] = $0 }
     END {
@@ -894,18 +916,19 @@ dc_skeleton() {
         while (i <= n) {
           c = substr(s, i, 1)
           if (intag) {
-            if (q != "") { if (c == q) q = ""; at[nt] = at[nt] c; i++; continue }
-            if (c == ">") { intag = 0; i++; continue }
+            if (q != "") { if (c == q) { q = ""; value_end() } else cv = cv c; at[nt] = at[nt] c; i++; continue }
+            if (c == ">") { if (av) value_end(); intag = 0; i++; continue }
             if (naming) {
               if (c ~ /[[:space:]]/ || c == "/") naming = 0
               else { tn[nt] = tn[nt] tolower(c); i++; continue }
             }
             # an[] keeps the attribute names alone, space-separated: a quoted
             # or unquoted value adds nothing, and `=` or `/` ends a name.
-            if ((c == "\"" || c == "\047") && aeq) { q = c; aeq = 0; at[nt] = at[nt] c; an[nt] = an[nt] " "; i++; continue }
-            if (c ~ /[[:space:]]/) { av = 0; an[nt] = an[nt] " " }
-            else if (!av && aeq) av = 1
-            else if (!av) an[nt] = an[nt] ((c == "=" || c == "/") ? " " : c)
+            if ((c == "\"" || c == "\047") && aeq) { q = c; aeq = 0; cv = ""; cl = ln; cs = i + 1; at[nt] = at[nt] c; an[nt] = an[nt] " "; i++; continue }
+            if (c ~ /[[:space:]]/) { if (av) value_end(); av = 0; an[nt] = an[nt] " " }
+            else if (!av && aeq) { av = 1; cv = c; cl = ln; cs = i }
+            else if (av) cv = cv c
+            else an[nt] = an[nt] ((c == "=" || c == "/") ? " " : c)
             if (c == "=" && !av) aeq = 1
             else if (c !~ /[[:space:]]/) aeq = 0
             at[nt] = at[nt] c; i++; continue
@@ -920,10 +943,10 @@ dc_skeleton() {
           i++
         }
         # A line end inside a tag is whitespace: it ends the tag name.
-        if (intag) { naming = 0; av = 0; at[nt] = at[nt] " "; an[nt] = an[nt] " " }
+        if (intag) { if (av) value_end(); if (q != "") cv = cv " "; naming = 0; av = 0; at[nt] = at[nt] " "; an[nt] = an[nt] " " }
       }
 
-      ns = 0; nb = 0; no = 0; nc = 0; h1 = 0
+      ns = 0; nb = 0; no = 0; nc = 0; h1 = 0; motion = 0
       for (k = 1; k <= nt; k++) {
         if (!tc[k] && tn[k] == "script") {
           a = " " at[k] " "
@@ -933,6 +956,7 @@ dc_skeleton() {
           if (a ~ /[[:space:]]type[[:space:]]*=[[:space:]]*("text\/x-dc"|\047text\/x-dc\047)/ && a ~ /[[:space:]]data-dc-script([[:space:]]|=|\/)/) {
             nb++; if (nb == 1) b1 = k; else if (nb == 2) b2 = k
           }
+          if (!h1 && !no && a ~ /[[:space:]]type[[:space:]]*=[[:space:]]*("application\/json"|\047application\/json\047)/ && (" " an[k] " ") ~ /[[:space:]]data-cc-motion[[:space:]]/) motion = 1
         }
         if (tc[k] && tn[k] == "head" && !h1) h1 = k
         if (!tc[k] && tn[k] == "x-dc") { no++; if (no == 1) o1 = k; else if (no == 2) o2 = k }
@@ -964,14 +988,15 @@ dc_skeleton() {
         lo = tl[o1]; hi = tl[c1]
         # Inside the region a tag named `x-import`, or an opening tag with an
         # attribute named exactly `sc-for`, `sc-if` or `data-props`, is a
-        # finding on the tag line; `{{` is a substring in either stream.
+        # finding on the tag line; `{{` is a substring in either stream, save
+        # the holes a motion block allows (value_end above).
         for (k = 1; k <= nt; k++) {
           # The `<x-dc>` opening tag counts as inside, as its `{{` does.
           if (k != o1 && (!before(tl[o1], tp[o1], tl[k], tp[k]) || !before(tl[k], tp[k], tl[c1], tp[c1]))) continue
           if (tn[k] == "x-import" || (!tc[k] && (" " an[k] " ") ~ /[[:space:]](sc-for|sc-if|data-props)[[:space:]]/)) bad[tl[k]] = 1
         }
         for (ln = lo; ln <= hi; ln++) {
-          m = mk[ln]
+          m = (motion && h1 && (ln in ho)) ? ho[ln] : mk[ln]
           st = (ln == lo) ? tp[o1] : 1
           en = (ln == hi) ? tp[c1] - 1 : length(m)
           m = substr(m, st, en - st + 1)

@@ -11,7 +11,9 @@
 # Cases:
 #   argv       --headless, --proxy-server=127.0.0.1:9 and a --screenshot= path
 #              outside every git tree; the first name in lookup order is the
-#              one called; the file:// URL is the path percent-encoded
+#              one called; the file:// URL is the path percent-encoded; ref and
+#              app both force reduced motion, and only ref passes the virtual
+#              time budget
 #   url encoding  a screen under a directory whose name holds `#`, a space
 #              and Hangul is opened at a URL with `%23`, `%20` and the
 #              Hangul bytes as upper-case `%XX`, equal to Python's
@@ -21,7 +23,9 @@
 #   out guard  an --out inside a git tree is a usage error
 #   app        a loopback server is started, the browser fetches index.html
 #              from it under the same closed proxy and no bypass list, and the
-#              port is closed afterwards (lsof)
+#              port is closed afterwards (lsof); two equal pictures end the
+#              capture, two different ones are followed by one more, which is
+#              the one kept
 #   no index   --root without index.html is `비교 안 함`
 #   no Chrome  nothing on PATH and no macOS application path is
 #              `비교 안 함 — Chrome 없음`
@@ -95,6 +99,8 @@ print("status=%d" % o.open(sys.argv[1], timeout=5).status)' "$url" >> "$log"
     ;;
 esac
 printf '\211PNG\r\n\032\n' > "$png"
+# A page still changing: every capture so far is counted into the picture.
+[ "${FAKE_CHROME_MODE:-ok}" != moving ] || grep -c '^name=' "$log" >> "$png"
 STUB
 chmod +x "$T/stub/google-chrome"
 for n in chromium chromium-browser chrome; do
@@ -129,6 +135,9 @@ grep -qxF 'arg=--proxy-server=127.0.0.1:9' "$LOG" && pass "argv 에 --proxy-serv
 grep -qxF "arg=--screenshot=$T/out/ref.png" "$LOG" && pass "argv 의 --screenshot= 은 트리 밖 --out 아래" || fail "argv 의 --screenshot= = $(grep -- '--screenshot=' "$LOG")"
 grep -qxF 'arg=--window-size=800,600' "$LOG" && pass "argv 의 --window-size 는 --size 를 따른다" || fail "argv 의 --window-size = $(grep -- '--window-size' "$LOG")"
 grep -qxF "arg=$(file_url "$T/site/screen.html")" "$LOG" && pass "ref 는 file:// 로 연다" || fail "ref URL = $(tail -n 1 "$LOG")"
+grep -qxF 'arg=--force-prefers-reduced-motion' "$LOG" && pass "ref: 동작 줄이기를 켜고 찍는다" || fail "ref argv 에 --force-prefers-reduced-motion 이 없다"
+grep -qxF 'arg=--virtual-time-budget=2000' "$LOG" && pass "ref: 가상 시간 2초를 넘긴다" || fail "ref argv 에 --virtual-time-budget=2000 이 없다"
+[ "$(grep -c '^name=' "$LOG")" = 1 ] && pass "ref: 한 번만 찍는다" || fail "ref 가 찍은 수 = $(grep -c '^name=' "$LOG")"
 prof=$(sed -nE 's/^arg=--user-data-dir=(.*)$/\1/p' "$LOG")
 [ -n "$prof" ] && [ ! -e "$prof" ] && pass "버린 프로필 디렉터리는 끝나면 지운다" || fail "프로필 디렉터리가 남았다: ${prof}"
 
@@ -182,11 +191,22 @@ fi
 for flag in --disable-background-networking --disable-component-update --disable-sync --no-first-run; do
   grep -qxF "arg=$flag" "$LOG" && pass "app: argv 에 $flag" || fail "app argv 에 $flag 가 없다"
 done
+grep -qxF 'arg=--force-prefers-reduced-motion' "$LOG" && pass "app: 동작 줄이기를 켜고 찍는다" || fail "app argv 에 --force-prefers-reduced-motion 이 없다"
+if grep -q '^arg=--virtual-time-budget' "$LOG"; then fail "app: 가상 시간 인자를 넘긴다"; else pass "app: 가상 시간 인자를 넘기지 않는다"; fi
+[ "$(grep -c '^name=' "$LOG")" = 2 ] && ! grep -q '^참고' "$T/cap.out" && pass "app: 두 그림이 같으면 다시 찍지 않는다" || fail "app 이 찍은 수 = $(grep -c '^name=' "$LOG"): $(cat "$T/cap.out")"
+while IFS= read -r prof; do
+  [ ! -e "$prof" ] || fail "app: 프로필 디렉터리가 남았다: ${prof}"
+done < <(sed -nE 's/^arg=--user-data-dir=(.*)$/\1/p' "$LOG")
 if [ -n "$port" ] && lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
   fail "app: 끝난 뒤에도 포트 ${port} 가 열려 있다"
 else
   [ -n "$port" ] && pass "app: 끝나면 서버를 내린다 (포트 ${port} 닫힘)" || fail "app 출력에 포트가 없다"
 fi
+
+cap moving app --root "$T/site" --out "$T/out" --timeout 20
+[ "$RC" = 0 ] && [ "$(grep -c '^name=' "$LOG")" = 3 ] && [ "$(tail -n 1 "$T/out/app.png")" = 3 ] \
+  && grep -qxF '참고 두 번 찍은 그림이 달라 한 번 다시 찍었다' "$T/cap.out" \
+  && pass "app: 두 그림이 다르면 한 번만 더 찍어 그것을 남긴다" || fail "app 다시 찍기 = ${RC}, $(grep -c '^name=' "$LOG")번: $(cat "$T/cap.out")"
 
 # --- no index -----------------------------------------------------------------
 mkdir -p "$T/empty"

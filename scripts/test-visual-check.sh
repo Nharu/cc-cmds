@@ -143,7 +143,13 @@
 #              x-import tag (a lone closing one included) there, on its line,
 #              and not outside it; a class name, selector, other attribute
 #              name or attribute value that only contains those letters is
-#              no finding.
+#              no finding. With a motion block in the head, a hole that is the
+#              whole value of an event, data-* or aria-* attribute is no
+#              finding, quoted or not and on a tag's second line too, while the
+#              same screens without the block, and a hole in text, in part of a
+#              value, on another attribute, on data-props or in an inline
+#              script, still are; a block in the body, in a comment or without
+#              the JSON type opens nothing.
 #              Without --form, a broken screen included, and with --form
 #              일반 the rule never runs; a value other than DC and 일반, and a
 #              missing value, are usage errors (exit 2)
@@ -596,6 +602,32 @@ for ok in '<p class="desc-form">a</p>' '<style>.desc-format { font-weight: var(-
   '<p title="sc-if sc-for data-props">a</p>' '<p title=sc-if>a</p>'; do
   dc_case "<x-dc> 안의 ${ok} 는 금지어가 이름의 일부·값일 뿐이라 발견 없음" "" "15=${ok}"
 done
+# A motion block in the head opens whole-value holes on event, data-* and
+# aria-* attributes, and nothing else.
+MB='4=<meta charset="utf-8"><script type="application/json" data-cc-motion>{"v": 1, "items": [], "none": []}</script>'
+dc_case "모션 블록 자체는 발견 없음" "" "$MB"
+for ok in '<button onClick="{{toggle}}">a</button>' '<div data-state="{{view}}">a</div>' \
+  '<div aria-expanded="{{open}}">a</div>' "<div data-state='{{view}}'>a</div>" '<div data-state={{view}}>a</div>' \
+  '<div data-state={{view}} class="x">a</div>' '<div data-state = "{{view}}" onClick="{{toggle}}">a</div>' \
+  '<div title="a b" data-props-count="{{n}}">a</div>'; do
+  dc_case "모션 블록이 있으면 ${ok} 는 발견 없음" "" "$MB" "15=${ok}"
+  dc_case "모션 블록이 없으면 ${ok} 는 그 줄" "15" "15=${ok}"
+done
+for bad in '<p>{{name}}</p>' '<div data-state="is-{{view}}">a</div>' '<div data-state="{{view}} x">a</div>' \
+  '<div data-state="{{a}}{{b}}">a</div>' '<div data-state="{{a.b}}">a</div>' '<div data-state="{{ view }}">a</div>' \
+  '<div class="{{view}}">a</div>' '<div style="{{view}}">a</div>' '<div onclick="{{toggle}}">a</div>' \
+  '<div data-props="{{view}}">a</div>' '<div data-state="{{view}}">{{view}}</div>' \
+  '<div data-state="{{view}}" class="{{view}}">a</div>' '<script>var t = "{{x}}";</script>' \
+  '<li sc-for="i in xs">a</li>' '<p sc-if="x">a</p>' '<x-import name="card"></x-import>'; do
+  dc_case "모션 블록이 있어도 ${bad} 는 그 줄" "15" "$MB" "15=${bad}"
+done
+dc_case "여러 줄 태그의 둘째 줄 구멍도 허용한다" "" "$MB" '14=<x-dc><div' '15=data-state="{{view}}" onClick="{{toggle}}">a</div>'
+dc_case "여러 줄 태그의 둘째 줄 class 구멍은 그 줄" "15" "$MB" '14=<x-dc><div' '15=data-state="{{view}}" class="{{view}}">a</div>'
+dc_case "줄을 넘는 값의 구멍은 여는 줄" "14" "$MB" '14=<x-dc><div data-state="{{view' '15=}}">a</div>'
+dc_case "<x-dc> 여는 태그 자신의 data-state 구멍도 허용한다" "" "$MB" '14=<x-dc data-state="{{view}}">'
+dc_case "본문의 모션 블록은 구멍을 열지 않는다" "15" '13=<body><script type="application/json" data-cc-motion>{}</script>' '15=<div data-state="{{view}}">a</div>'
+dc_case "주석 안의 모션 블록은 구멍을 열지 않는다" "15" '4=<!-- <script type="application/json" data-cc-motion>{}</script> -->' '15=<div data-state="{{view}}">a</div>'
+dc_case "JSON 이 아닌 data-cc-motion 스크립트는 구멍을 열지 않는다" "15" '4=<script data-cc-motion>var a = 1;</script>' '15=<div data-state="{{view}}">a</div>'
 dc_with "$T/dcv.html" '8=' '15=<p>{{name}}</p>'
 rc=$(run_scan "$T/dcv.out" "$T/dcv.html")
 [ "$rc" = 0 ] && ! grep -q '^dc-skeleton' "$T/dcv.out" && pass "--form 없으면 골격이 어긋난 화면에도 dc-skeleton 을 내지 않는다" || fail "--form 없음 어긋난 화면 = ${rc}: $(cat "$T/dcv.out")"
