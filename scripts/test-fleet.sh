@@ -2951,7 +2951,7 @@ EOF
         if (s != "" && b != "") printf "%s\t%s\t%s\n", s, b, w
       }' "$m" 2>/dev/null || true
   done | while IFS="$(printf '\t')" read -r s b w; do
-    printf '%s' "$s" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || continue
+    [[ "$s" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || continue
     git check-ref-format --branch "$b" >/dev/null 2>&1 || continue
     printf '%s\t%s\t%s\n' "$s" "$b" "$w"
   done | awk -F'\t' '!seen[$1 FS $2]++'
@@ -3061,7 +3061,7 @@ g_read() {
   local rc=0 open=닫힘
   fleet_master_gh "$G_DIR/out" api "$1" || rc=$?
   if { : >&8; } 2>/dev/null; then open=열림; fi
-  export -p | grep -q 'FLEET_MASTER_CRED' && open="$open,내보냄"
+  case "$(export -p)" in *FLEET_MASTER_CRED*) open="$open,내보냄" ;; esac
   printf '%s/%s/%s' "$rc" "$(cat "$G_DIR/out")" "$open"
 }
 g_call() { : > "$G_LOG"; G_OUT=$(FX_GH="$G_DIR/gh" fx_call "$WORK/xdg" g_read "$1" 2>/dev/null); }
